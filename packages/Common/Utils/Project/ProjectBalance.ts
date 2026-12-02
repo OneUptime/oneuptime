@@ -1,3 +1,4 @@
+import { escapeRegExp } from "../RegExpEscape";
 import ProjectBalanceType from "../../Types/Billing/ProjectBalanceType";
 import Permission from "../../Types/Permission";
 import {
@@ -12,7 +13,7 @@ import {
  *
  * - its balance for SMS, phone calls, WhatsApp and Telegram
  *   (Project.smsOrCallCurrentBalanceInUSDCents), on Project Settings >
- *   Notifications > Notification Settings;
+ *   Notifications > Notification Channels;
  * - its AI credits (Project.aiCurrentBalanceInUSDCents), which pay for
  *   OneUptime AI on the OneUptime-hosted LLM provider, on Project Settings →
  *   AI → AI Credits.
@@ -60,7 +61,7 @@ export const PROJECT_BALANCE_RECHARGE_PERMISSIONS: ReadonlyArray<Permission> = [
  * may switch a paid channel on, and not add to the balance it spends.
  */
 export const WHO_CAN_ADD_PROJECT_BALANCE: string =
-  "a project owner or someone with Manage Billing";
+  "a Project Owner or someone with Manage Billing";
 
 export type ProjectBalanceAutoRechargeColumn =
   | "enableAutoRechargeSmsOrCallBalance"
@@ -133,7 +134,7 @@ const capitalize: (text: string) => string = (text: string): string => {
  * Who can add to a balance, and where, as the sentence after one that says
  * it is too low - for whoever reads it, who may or may not be one of them:
  * "A project owner or someone with Manage Billing can add balance in Project
- * Settings > Notification Settings."
+ * Settings > Notification Channels."
  *
  * It does not offer Auto Recharge as the way out: most readers cannot turn
  * it on, and where it is already on, it is what could not add more (its
@@ -186,7 +187,7 @@ const ONE_MESSAGE_WORDS: Readonly<Record<ProjectNotificationChannel, string>> =
  * verification code again, is refused because the project's balance is too
  * low to pay for the code: "This project's balance is too low to send SMS.
  * A project owner or someone with Manage Billing can add balance in Project
- * Settings > Notification Settings." Said to whoever asked, so it names who
+ * Settings > Notification Channels." Said to whoever asked, so it names who
  * can rather than telling the reader to.
  */
 export const getProjectBalanceTooLowMessage: (
@@ -201,7 +202,7 @@ export const getProjectBalanceTooLowMessage: (
  */
 export const INCOMING_CALL_NUMBER_BALANCE_TOO_LOW_MESSAGE: string = `Numbers for incoming calls are verified by SMS, and this project's balance is too low to send SMS. ${getProjectBalanceWhoCanAddSentence(ProjectBalanceType.SmsOrCall)}`;
 
-// An amount of money, as the balance pages show it: "0.05 USD".
+// An amount of money, as the balance pages show it: "0.05 USD", held to its unit (#8826).
 export const formatProjectBalanceAmount: (
   amountInUSDCents: number,
 ) => string = (amountInUSDCents: number): string => {
@@ -209,7 +210,7 @@ export const formatProjectBalanceAmount: (
     ? amountInUSDCents
     : 0;
 
-  return `${(cents / 100).toFixed(2)} USD`;
+  return `${(cents / 100).toFixed(2)}\u00A0USD`;
 };
 
 /*
@@ -257,6 +258,64 @@ export const getProjectBalanceMessageNotSentReason: (data: {
 };
 
 /*
+ * What getProjectBalanceMessageNotSentReason said, read back from a line
+ * that is it, whole: the balance used up, or how much was left against
+ * what one message costs, as the line writes the amounts ("0.05 USD").
+ * Null for any other line. A test page's result words it in the reader's
+ * language (#7550).
+ */
+export interface ProjectBalanceNotSentReason {
+  isUsedUp: boolean;
+  balance?: string | undefined;
+  cost?: string | undefined;
+}
+
+export const readProjectBalanceMessageNotSentReason: (data: {
+  statusMessage: string | null | undefined;
+  channel: ProjectNotificationChannel;
+}) => ProjectBalanceNotSentReason | null = (data: {
+  statusMessage: string | null | undefined;
+  channel: ProjectNotificationChannel;
+}): ProjectBalanceNotSentReason | null => {
+  const message: string = (data.statusMessage || "").trim();
+  const whoCanAdd: string = getProjectBalanceWhoCanAddSentence(
+    ProjectBalanceType.SmsOrCall,
+  );
+
+  if (!message.endsWith(` ${whoCanAdd}`)) {
+    return null;
+  }
+
+  const shortfall: string = message
+    .slice(0, message.length - whoCanAdd.length - 1)
+    .trim();
+
+  if (shortfall === "This project's balance is used up.") {
+    return { isUsedUp: true };
+  }
+
+  const oneMessage: string | undefined = ONE_MESSAGE_WORDS[data.channel];
+
+  if (!oneMessage) {
+    return null;
+  }
+
+  const less: RegExpExecArray | null = new RegExp(
+    `^This project's balance \\(([^()]+)\\) is less than ${escapeRegExp(oneMessage)} costs \\(([^()]+)\\)\\.$`,
+  ).exec(shortfall);
+
+  if (!less) {
+    return null;
+  }
+
+  return {
+    isUsedUp: false,
+    balance: less[1]!.trim(),
+    cost: less[2]!.trim(),
+  };
+};
+
+/*
  * What an AI call is refused with once the project's AI credits are used up
  * (AIService.executeWithLogging), to whoever asked - Ask AI, a Slack or
  * Microsoft Teams question, a workflow, a runbook step.
@@ -290,4 +349,4 @@ export const PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE: string = `Au
 
 // Why they get it, and how often - last.
 export const PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE: string =
-  "Project owners get this email once each time the AI credits run out.";
+  "Project Owners get this email once each time the AI credits run out.";

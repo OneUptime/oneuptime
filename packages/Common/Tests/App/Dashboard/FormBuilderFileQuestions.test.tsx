@@ -84,6 +84,7 @@ import {
   FormFieldSource,
 } from "../../../Types/Form/FormField";
 import { FormCustomFieldDefinition } from "../../../Types/Form/FormPublic";
+import { FORM_FILE_QUESTION_MAX_FILES } from "../../../Types/Form/FormFileAnswer";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 
 const CONTRACT_FIELD_ID: string = "b0000000-0000-4000-8000-0000000000f1";
@@ -134,12 +135,16 @@ describe("the palette's file questions", () => {
     expect(
       screen.getByTestId(`form-palette-question-${CustomFieldType.File}`),
     ).toHaveTextContent("File");
+    /*
+     * How many files it takes is every Multiple Files question's, a value
+     * of the sentence (#8039): never a number written into its words.
+     */
     expect(
       screen.getByTestId(
         `form-palette-question-${CustomFieldType.MultipleFiles}`,
       ),
     ).toHaveTextContent(
-      FORM_QUESTION_TYPE_TEXT[CustomFieldType.MultipleFiles].description,
+      `Up to ${FORM_FILE_QUESTION_MAX_FILES} files, such as screenshots and logs.`,
     );
   });
 
@@ -263,7 +268,12 @@ describe("the preview of a file question", () => {
     const shot: HTMLElement = screen.getByTestId("form-preview-field-shot");
 
     expect(within(shot).getByText("Upload a file")).toBeInTheDocument();
-    expect(within(shot).getByText(CUSTOM_FIELD_FILE_HINT)).toBeInTheDocument();
+    // Its limit is the picker's, filled into the sentence.
+    expect(
+      within(shot).getByText(
+        CUSTOM_FIELD_FILE_HINT.replace("{{size}}", "10 MB"),
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.getByTestId("form-preview-field-contract"),
     ).toBeInTheDocument();
@@ -314,7 +324,13 @@ describe("the preview of a file question", () => {
     expect(await screen.findByText("outage.png")).toBeInTheDocument();
     // Kept, not uploaded: a picker of one lists its file with no heading.
     expect(screen.queryByText("Uploaded files")).not.toBeInTheDocument();
-    expect(screen.getByText("PNG • 8 B")).toBeInTheDocument();
+    expect(
+      screen
+        .getAllByTestId("file-picker-file-facts")
+        .map((element: HTMLElement): string => {
+          return element.textContent || "";
+        }),
+    ).toEqual(["PNG · 8\u00A0B"]);
     expect(createMock).not.toHaveBeenCalled();
 
     await act(async () => {

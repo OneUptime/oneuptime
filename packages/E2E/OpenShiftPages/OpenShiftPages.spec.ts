@@ -1,7 +1,10 @@
 import { expect, Locator, Page, Route, test } from "@playwright/test";
 import fsPromises from "fs/promises";
 import path from "path";
+import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * OpenShift in the Kubernetes product (issue #5477), in a browser, against
@@ -139,17 +142,25 @@ test.describe("the cluster's menu", () => {
     await page.goto(CLUSTER_PATH);
 
     const menu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
 
     await expect(
       menu.getByRole("link", { name: /DeploymentConfigs/ }),
     ).toContainText("3");
+    const networkingToggle: Locator = menu.getByRole("button", {
+      name: "Networking",
+      exact: true,
+    });
+    await expect(networkingToggle).toBeVisible();
+    // Networking starts folded on the cluster Overview (#11667); opening it shows Routes and Services.
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "false");
+    await networkingToggle.click();
+    await expect(networkingToggle).toHaveAttribute("aria-expanded", "true");
     await expect(menu.getByRole("link", { name: /Routes/ })).toContainText("5");
     await expect(menu.getByRole("link", { name: /Services/ })).toContainText(
       "5",
     );
-    await expect(menu.getByText("Networking", { exact: true })).toBeVisible();
   });
 
   test("the Overview's quick links lead to them", async ({
@@ -176,7 +187,7 @@ test.describe("the cluster's menu", () => {
     await page.goto(`${CLUSTER_PATH}?cluster=plain`);
 
     const menu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
 
     await expect(menu.getByRole("link", { name: /Pods/ })).toBeVisible();
@@ -196,7 +207,7 @@ test.describe("the cluster's menu", () => {
 
     await expect(
       page
-        .getByRole("navigation", { name: "Main navigation" })
+        .getByRole("navigation", { name: "Pages in this section" })
         .getByRole("link", { name: /Routes/ }),
     ).toHaveAttribute("aria-current", "true");
   });
@@ -614,6 +625,32 @@ test.describe("a DeploymentConfig's page", () => {
   });
 });
 
+/*
+ * What a card holds lines up with its title (#6956): the OpenShift card's
+ * row of facts and the Overview's quick links and Pod Health bar sat in a
+ * second padding. A healthy cluster's card ends at the card's padding, and
+ * a failing update's card with its reason and its operators as well.
+ */
+test.describe("the Overview's cards line up with their titles", () => {
+  test("healthy, and with a failing update to read, on a laptop and a phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    for (const health of ["healthy", "failing"]) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`${CLUSTER_PATH}?health=${health}`);
+
+      await expectCardsFit(page, [
+        page.getByTestId("openshift-health-card"),
+        page
+          .getByTestId("card")
+          .filter({ hasText: "Explore workload resources" }),
+      ]);
+    }
+  });
+});
+
 test.describe("the Overview's OpenShift card", () => {
   function card(page: Page): Locator {
     return page.getByTestId("openshift-health-card");
@@ -623,9 +660,15 @@ test.describe("the Overview's OpenShift card", () => {
     return card(page).getByTestId("openshift-operator");
   }
 
-  // The hero's health pill: the first thing the page says about the cluster.
+  /*
+   * The hero's health pill, saying exactly these words: the first thing the
+   * page says about the cluster. Degraded or Unhealthy is a button that
+   * opens why, its operators included (#9537); Healthy is a plain pill.
+   */
   function heroHealth(page: Page, words: string): Locator {
-    return page.locator("span.rounded-full").filter({ hasText: words }).first();
+    return page
+      .getByTestId("kubernetes-cluster-health")
+      .filter({ hasText: new RegExp(`^${words}$`) });
   }
 
   test("a healthy cluster's card is one row, with nothing to review", async ({
@@ -812,14 +855,21 @@ test.describe("the Overview's OpenShift card", () => {
       lineHeight + 1,
     );
 
-    // The longest title of the quick links, and its count beside it.
-    const link: Locator = page
-      .getByText("OpenShift's older way to roll out pods", { exact: true })
-      .locator("xpath=ancestor::div[contains(@class, 'rounded-xl')][1]");
+    /*
+     * The longest title of the quick links, and its count beside it. Each
+     * quick link is a tile that is a link (#9222).
+     */
+    const link: Locator = page.getByRole("link").filter({
+      has: page.getByText("OpenShift's older way to roll out pods", {
+        exact: true,
+      }),
+    });
     const count: Locator = link.locator("span.rounded-full");
 
-    const linkBox: { x: number; width: number } = (await link.boundingBox())!;
-    const countBox: { x: number; width: number } = (await count.boundingBox())!;
+    const [linkBox, countBox] = (await boxesInOneFrame([link, count])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(countBox.x + countBox.width).toBeLessThanOrEqual(
       linkBox.x + linkBox.width,
@@ -897,7 +947,7 @@ test.describe("the cluster's Recommendations", () => {
   // What the menu's Recommendations entry says is left to do.
   async function menuCount(page: Page): Promise<number> {
     const entry: Locator = page
-      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("navigation", { name: "Pages in this section" })
       .getByRole("link", { name: /Recommendations/ });
 
     await expect(entry).toContainText(/[0-9]+/);
@@ -1040,4 +1090,20 @@ test("dark mode draws the pages on the dark surface", async ({
   ).toBeVisible();
 
   await screenshot(page, "route-detail-dark");
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German whole, parsed on every page load of every test. English is in the
+ * bundle now, and each other language a chunk of its own, loaded only by a
+ * page drawn in it (SuiteHelpers/FixtureLocales.js), built as the Dashboard
+ * ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de"],
+  address: (language: string): string => {
+    return language === "en"
+      ? CLUSTER_PATH
+      : `${CLUSTER_PATH}?lang=${language}`;
+  },
 });

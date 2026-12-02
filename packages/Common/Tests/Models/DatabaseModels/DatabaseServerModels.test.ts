@@ -291,12 +291,12 @@ const DATABASE_SERVER_ROOT_ONLY_COLUMNS: Array<string> = [
   "archivedAt",
   "archivedByUser",
   "archivedByUserId",
-  "deletedByUser",
-  "deletedByUserId",
   // Written by the resource AI access service after each AI command.
   "aiAccessLastVerifiedAt",
   "aiAccessLastError",
   "aiAccessConfiguredAt",
+  // Stamped by the server when someone resets its AI agent (AiAgentResetAuditLog).
+  "aiAgentResetAt",
   // Written by the metrics ingest: each engine template's latest readings and their verdict.
   "engineReadings",
   "engineReadingsAt",
@@ -366,6 +366,13 @@ function manualCreateData(): DatabaseServer {
   return data;
 }
 
+/*
+ * Who created the record is DatabaseService's to stamp, not the caller's to
+ * send (UserAttribution): the check of the record as written is told so, as
+ * DatabaseService tells it (columnsSetByServer).
+ */
+const STAMPED_BY_THE_SERVER: Array<string> = ["createdByUserId"];
+
 type CheckFunction = () => void;
 
 function checkCreate(
@@ -378,6 +385,7 @@ function checkCreate(
       modelType,
       data,
       makeProps(permissions),
+      STAMPED_BY_THE_SERVER,
     );
   };
 }
@@ -394,6 +402,7 @@ function checkColumns(
       data,
       makeProps(permissions),
       requestType,
+      STAMPED_BY_THE_SERVER,
     );
   };
 }
@@ -1114,6 +1123,7 @@ describe("Databases (DatabaseServer) models", () => {
       );
     });
 
+    // Databases' levels (#10289) follow the project-wide roles.
     test("table access control: Settings / project roles plus the granular DatabaseServer permissions", () => {
       const writeRoles: Array<Permission> = [
         Permission.ProjectOwner,
@@ -1121,6 +1131,8 @@ describe("Databases (DatabaseServer) models", () => {
         Permission.ProjectMember,
         Permission.SettingsAdmin,
         Permission.SettingsMember,
+        Permission.DatabaseAdmin,
+        Permission.DatabaseMember,
       ];
 
       expect(sorted(model.getCreatePermissions())).toEqual(
@@ -1142,6 +1154,9 @@ describe("Databases (DatabaseServer) models", () => {
           Permission.SettingsMember,
           Permission.SettingsViewer,
           Permission.ReadDatabaseServer,
+          Permission.DatabaseAdmin,
+          Permission.DatabaseMember,
+          Permission.DatabaseViewer,
         ]),
       );
     });
@@ -1184,12 +1199,13 @@ describe("Databases (DatabaseServer) models", () => {
     );
 
     /*
-     * Who created, archived or deleted it is OneUptime's to say
-     * (UserAttribution): read as declared, written by no request, and
-     * computed, so DatabaseService's own stamps pass the column check while
-     * a value a request sends is taken out before the hooks run.
+     * Who created or archived it is OneUptime's to say (UserAttribution):
+     * read as declared, written by no request, and computed, so
+     * DatabaseService's own stamps pass the column check while a value a
+     * request sends is taken out before the hooks run. Who deleted it is
+     * no column at all: a database is deleted outright (#10469).
      */
-    test("who created, archived or deleted it is written by no request", () => {
+    test("who created or archived it is written by no request", () => {
       const columns: Array<string> = UserAttribution.getColumns(model);
 
       expect(columns).toEqual(
@@ -1198,10 +1214,9 @@ describe("Databases (DatabaseServer) models", () => {
           "createdByUserId",
           "archivedByUser",
           "archivedByUserId",
-          "deletedByUser",
-          "deletedByUserId",
         ]),
       );
+      expect(columns).not.toContain("deletedByUserId");
 
       for (const column of columns) {
         const accessControl: ColumnAccessControl = columnAccess(model, column);
@@ -1381,7 +1396,7 @@ describe("Databases (DatabaseServer) models", () => {
         "workloadIdentifier",
         "otelCollectorStatus",
       ])(
-        "an update of %s is refused even for a project owner",
+        "an update of %s is refused even for a Project Owner",
         (column: string) => {
           const data: DatabaseServer = new DatabaseServer();
           (data as unknown as Record<string, unknown>)[column] = "x";
@@ -1552,8 +1567,6 @@ describe("Databases (DatabaseServer) models", () => {
         "lastMatchedAt",
         "createdByUser",
         "createdByUserId",
-        "deletedByUser",
-        "deletedByUserId",
       ]) {
         expect(columns).toContain(column);
       }
@@ -1641,8 +1654,6 @@ describe("Databases (DatabaseServer) models", () => {
         "lastMatchedAt",
         "createdByUser",
         "createdByUserId",
-        "deletedByUser",
-        "deletedByUserId",
       ]) {
         expect({ column, create: columnAccess(model, column).create }).toEqual({
           column,
@@ -1700,7 +1711,7 @@ describe("Databases (DatabaseServer) models", () => {
       );
     });
 
-    test("an endpoint cannot be rewritten in place, even by a project owner", () => {
+    test("an endpoint cannot be rewritten in place, even by a Project Owner", () => {
       const data: DatabaseServerEndpoint = new DatabaseServerEndpoint();
       data.endpoint = "somewhere-else:5432";
 
@@ -1922,12 +1933,13 @@ describe("Databases (DatabaseServer) models", () => {
           update: model.getUpdatePermissions(),
         });
 
-        // Rule tables: owners and admins write, members and viewers read.
+        // Rule tables: owners, admins and Database Admin write, members and viewers read.
         expect(sorted(model.getCreatePermissions())).toEqual(
           sorted([
             Permission.ProjectOwner,
             Permission.ProjectAdmin,
             `CreateDatabaseServer${kind}` as Permission,
+            Permission.DatabaseAdmin,
           ]),
         );
         expect(model.getReadPermissions()).toContain(
@@ -2142,7 +2154,14 @@ describe("Databases (DatabaseServer) models", () => {
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
-        expect(props!.isAssignableToTenant).toBe(true);
+        /*
+         * Offered to a custom role, but Edit Database Feed: a feed's entries
+         * are never edited, so it is retired (#8275) and grants nothing.
+         */
+        expect({ name, offered: props!.isAssignableToTenant }).toEqual({
+          name,
+          offered: name !== "EditDatabaseServerFeed",
+        });
         expect(props!.isRolePermission).toBe(false);
         expect(props!.group).toBe("Telemetry");
         expect(props!.title).toContain("Database");

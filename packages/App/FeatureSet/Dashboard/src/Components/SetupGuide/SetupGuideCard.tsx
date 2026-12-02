@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -35,6 +36,17 @@ import SetupGuideSteps, {
 } from "./SetupGuideSteps";
 import SetupGuideTopics, { SetupGuideTopicView } from "./SetupGuideTopics";
 import SetupGuideMarkdown from "./SetupGuideMarkdown";
+import {
+  getReadingDirection,
+  ReadingDirection,
+} from "Common/Types/ReadingDirection";
+import {
+  SetupGuideTranslations,
+  translateSetupGuideContent,
+} from "./SetupGuideTranslation";
+import useSetupGuideTranslation, {
+  SetupGuideTranslationState,
+} from "./UseSetupGuideTranslation";
 
 /*
  * Every in-app "connect this resource" guide: Kubernetes, Docker, Podman,
@@ -110,9 +122,23 @@ export interface ComponentProps {
    * when the project already has a key of that name.
    */
   newKeyName: string;
+  /*
+   * The service.name a Mobile key made here is pinned to, when the guide
+   * knows the app (a RUM app's Documentation tab, issue #6457). Left out,
+   * the key's form asks for it.
+   */
+  newKeyPinnedServiceName?: string | undefined;
   keyStepDescription?: string | undefined;
 
   getContent: (context: SetupGuideRenderContext) => SetupGuideContent;
+
+  /*
+   * The guide's markdown in each language but English, as a chunk per
+   * language (SetupGuideTranslation): the reader's is fetched, and every
+   * piece of the guide it has words for is drawn in them. Left out, the
+   * markdown reads as the guide writes it. A module's constant.
+   */
+  translations?: SetupGuideTranslations | undefined;
 
   /*
    * What the reader types that the commands are written with, under the
@@ -172,10 +198,14 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const guideTranslation: SetupGuideTranslationState = useSetupGuideTranslation(
+    props.translations,
+  );
   /*
    * Everything a guide says is English, as written in its data; what the
-   * card draws is looked up in the reader's language. Commands and the
-   * markdown of steps and topics stay as written.
+   * card draws is looked up in the reader's language. Commands stay as
+   * written, and so does the markdown of steps and topics, unless the
+   * guide has the reader's words for it (props.translations).
    */
   const translate: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -237,18 +267,33 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
   const secret: string = selectedKey?.secretKey?.toString() || "";
   const apiKey: string = secret || SETUP_GUIDE_API_KEY_PLACEHOLDER;
 
-  const content: SetupGuideContent = props.getContent({
+  const englishContent: SetupGuideContent = props.getContent({
     oneuptimeUrl: oneuptimeUrl,
     apiKey: apiKey,
     option: option,
     hasApiKey: Boolean(secret),
   });
 
+  /*
+   * The guide as the reader reads it: built in English, with every piece
+   * of its markdown their language has words for in them (#8341).
+   */
+  const content: SetupGuideContent = guideTranslation.words
+    ? translateSetupGuideContent(englishContent, guideTranslation.words)
+    : englishContent;
+
   const keyTypeFilter: TelemetryIngestionKeyType =
     props.getKeyTypeFilter?.(option) || TelemetryIngestionKeyType.Server;
 
   const keyStep: SetupGuideKeyStep = content.keyStep || {};
   const wrapLongLines: boolean = Boolean(content.wrapLongLines);
+  /*
+   * A guide in the reader's language reads their way, every block of it
+   * (SetupGuideContent.language); any other, each block its own way.
+   */
+  const direction: ReadingDirection | undefined = content.language
+    ? getReadingDirection(content.language)
+    : undefined;
 
   const steps: Array<SetupGuideStepView> = [
     ...(content.needsNoKey
@@ -270,6 +315,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
                 endpointHint={keyStep.endpointHint}
                 keyTypeFilter={keyTypeFilter}
                 newKeyName={props.newKeyName}
+                newKeyPinnedServiceName={props.newKeyPinnedServiceName}
                 onSelectedKeyChange={setSelectedKey}
                 hideValues={keyStep.hideValues}
               />
@@ -287,6 +333,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
               <SetupGuideMarkdown
                 text={step.markdown}
                 wrapLongLines={wrapLongLines}
+                direction={direction}
               />
             )}
             {step.variants && step.variants.length > 0 && (
@@ -303,6 +350,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
                         <SetupGuideMarkdown
                           text={variant.markdown}
                           wrapLongLines={wrapLongLines}
+                          direction={direction}
                         />
                       ),
                     };
@@ -312,7 +360,10 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
             )}
             {step.note && (
               <div data-testid="setup-guide-step-note">
-                <SetupGuideMarkdown text={translate(step.note)} />
+                <SetupGuideMarkdown
+                  text={translate(step.note)}
+                  direction={direction}
+                />
               </div>
             )}
             {/*
@@ -324,6 +375,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
                 <SetupGuideMarkdown
                   text={step.details}
                   wrapLongLines={wrapLongLines}
+                  direction={direction}
                 />
               </div>
             )}
@@ -344,6 +396,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
         <SetupGuideMarkdown
           text={topic.markdown}
           wrapLongLines={wrapLongLines}
+          direction={direction}
         />
       ),
     };
@@ -371,7 +424,10 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
     },
   );
 
-  const body: ReactElement = (
+  // The reader's words are on their way: a moment, not a flash of English.
+  const body: ReactElement = guideTranslation.isLoading ? (
+    <DetailListSkeleton fields={3} columns={1} />
+  ) : (
     <>
       {options.length > 1 && (
         <SetupGuideOptionPicker
@@ -388,7 +444,7 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
 
       {content.intro && (
         <div className="mb-6">
-          <SetupGuideMarkdown text={content.intro} />
+          <SetupGuideMarkdown text={content.intro} direction={direction} />
         </div>
       )}
 
@@ -407,11 +463,12 @@ const SetupGuideCard: FunctionComponent<ComponentProps> = (
                 return `- ${line}`;
               })
               .join("\n")}
+            direction={direction}
           />
         </div>
       )}
 
-      <SetupGuideSteps steps={steps} />
+      <SetupGuideSteps steps={steps} direction={direction} />
 
       {(advanced.length > 0 || troubleshooting.length > 0) && (
         <div className="mt-8 space-y-3">

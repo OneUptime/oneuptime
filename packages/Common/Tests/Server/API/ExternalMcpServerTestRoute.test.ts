@@ -322,8 +322,8 @@ afterAll(() => {
 
 describe("Test connection, by whoever may change the server", () => {
   test.each([
-    ["a project owner", [Permission.ProjectOwner]],
-    ["a project admin", [Permission.ProjectAdmin]],
+    ["a Project Owner", [Permission.ProjectOwner]],
+    ["a Project Admin", [Permission.ProjectAdmin]],
   ])(
     "%s connects with the saved token, reads the tools and keeps what it found",
     async (_who: string, permissions: Array<Permission>) => {
@@ -336,9 +336,26 @@ describe("Test connection, by whoever may change the server", () => {
       expect(answer["serverName"]).toBe("aws-mcp");
       expect(answer["serverVersion"]).toBe("1.4.0");
       expect(answer["transport"]).toBe("StreamableHttp");
+      /*
+       * And what a Project Admin's read-only mark needs (#11081, #11841):
+       * each tool's fingerprint, the server's word, and any caution to show
+       * before marking.
+       */
       expect(answer["tools"]).toEqual([
-        { name: "describe_instances", readsOnly: true },
-        { name: "reboot_instance", readsOnly: false },
+        {
+          name: "describe_instances",
+          readsOnly: true,
+          fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+          argumentNames: [],
+        },
+        {
+          name: "reboot_instance",
+          readsOnly: false,
+          serverMarksAsChange: true,
+          fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+          markCaution: { kind: "NameSaysItChanges", word: "reboot" },
+          argumentNames: [],
+        },
       ]);
       expect(answer["message"]).toBe(
         'Connected to "aws-mcp" over Streamable HTTP. It offers 2 tools, 1 of them only reads.',

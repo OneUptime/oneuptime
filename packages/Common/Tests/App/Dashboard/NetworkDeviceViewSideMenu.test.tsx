@@ -1,4 +1,22 @@
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ProductUsage } from "../../../Types/Product/ProductUsage";
+import {
+  ProjectProductsAnswer,
+  getEmptyProjectProductsAnswer,
+} from "../../../Types/Product/ProjectProductsAnswer";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
+import PermissionGate, {
+  PermissionGateResult,
+} from "../../../UI/Utils/PermissionGate";
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import * as React from "react";
@@ -23,6 +41,14 @@ import {
   sectionToggle,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/alert-state/get-list", "/incident-state/get-list"]);
 
 /*
  * A device's own menu, rendered against the real RouteMap.
@@ -34,6 +60,9 @@ import {
  * pages so a link to one still lands somewhere you can see. The SNMP walk
  * (issue #5184), a tool for setting a device up rather than a page of every
  * visit, folds there with them, beside the SNMP tables it helps fill.
+ *
+ * The security events about the device (issue #5769) sit beside its logs:
+ * read from the syslog it sends the probe, or naming it from anywhere else.
  *
  * Incidents and alerts can be linked to a device (issue #5341), so its
  * menu lists them under Activity, open, as a host's and a cloud resource's
@@ -60,8 +89,27 @@ async function renderDeviceMenu(): Promise<void> {
   await renderMenu(<NetworkDeviceViewSideMenu modelId={DEVICE_ID} />);
 }
 
+/*
+ * The project's products answer: Security Events in use, unless a test
+ * says otherwise, and the reader allowed to read security events
+ * (ProductsInResources).
+ */
+function givenProducts(extra: Partial<ProjectProductsAnswer> = {}): void {
+  ProjectProducts.setAnswer(PROJECT_ID, {
+    ...getEmptyProjectProductsAnswer(),
+    usage: { [ProductKey.SecurityEvents]: ProductUsage.InUse },
+    ...extra,
+  });
+}
+
 describe("a network device's own menu", () => {
   beforeEach(() => {
+    window.localStorage.clear();
+    ProjectProducts.reset();
+    givenProducts();
+    jest.spyOn(PermissionGate, "check").mockImplementation(() => {
+      return { isAllowed: true } as PermissionGateResult;
+    });
     setViewportWidth(DESKTOP_WIDTH);
     // In the project first: the menu's routes take its id from the address.
     goTo(`/dashboard/${PROJECT_ID}/network-devices`);
@@ -70,6 +118,8 @@ describe("a network device's own menu", () => {
 
   afterEach(() => {
     cleanup();
+    jest.restoreAllMocks();
+    ProjectProducts.reset();
   });
 
   test("is Device, Activity, More, Developer and Manage, in that order", async () => {
@@ -136,11 +186,22 @@ describe("a network device's own menu", () => {
         href: deviceRoute(PageMap.NETWORK_DEVICE_VIEW_EVENTS),
       },
       { title: "Logs", href: deviceRoute(PageMap.NETWORK_DEVICE_VIEW_LOGS) },
+      // The security events about it, beside the logs they are read from (#5769).
+      {
+        title: "Security Events",
+        href: deviceRoute(PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS),
+      },
       {
         title: "Monitors",
         href: deviceRoute(PageMap.NETWORK_DEVICE_VIEW_MONITORS),
       },
     ]);
+  });
+
+  test("the security events live at the device's security-events address", () => {
+    expect(deviceRoute(PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS)).toBe(
+      `/dashboard/${PROJECT_ID}/network-devices/${DEVICE_ID.toString()}/security-events`,
+    );
   });
 
   test("folds the vendor tables and the SNMP walk under More", async () => {
@@ -201,6 +262,7 @@ describe("a network device's own menu", () => {
     [PageMap.NETWORK_DEVICE_VIEW, "Overview"],
     [PageMap.NETWORK_DEVICE_VIEW_INTERFACES, "Interfaces"],
     [PageMap.NETWORK_DEVICE_VIEW_EVENTS, "Events"],
+    [PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS, "Security Events"],
     [PageMap.NETWORK_DEVICE_VIEW_MONITORS, "Monitors"],
     [PageMap.NETWORK_DEVICE_VIEW_INCIDENTS, "Incidents"],
     [PageMap.NETWORK_DEVICE_VIEW_ALERTS, "Alerts"],
@@ -215,6 +277,47 @@ describe("a network device's own menu", () => {
       expect(isExpanded("More")).toBe(false);
     },
   );
+
+  /*
+   * The Security Events entry stood on every device's menu, even on a
+   * server that had switched Security Events off (#9547). Now it follows
+   * the product, as every resource's does.
+   */
+  test.each([
+    [
+      "switched off on the server",
+      {
+        offOnServer: {
+          [ProductKey.SecurityEvents]: ServerProductOffReason.SwitchedOff,
+        },
+      },
+    ],
+    ["hidden in the project", { hidden: [ProductKey.SecurityEvents] }],
+    ["never set up", { usage: {} }],
+  ])(
+    "leaves Security Events out while it is %s",
+    async (
+      _label: string,
+      extra: Partial<ProjectProductsAnswer>,
+    ): Promise<void> => {
+      givenProducts(extra);
+
+      await renderDeviceMenu();
+
+      expect(titles(linksIn("Device"))).not.toContain("Security Events");
+      expect(titles(linksIn("Device"))).toContain("Logs");
+    },
+  );
+
+  test("leaves Security Events out for someone who may not read security events", async () => {
+    jest.spyOn(PermissionGate, "check").mockImplementation(() => {
+      return { isAllowed: false } as PermissionGateResult;
+    });
+
+    await renderDeviceMenu();
+
+    expect(titles(linksIn("Device"))).not.toContain("Security Events");
+  });
 
   test("the device's pages all stay on this device, in this project", async () => {
     await renderDeviceMenu();

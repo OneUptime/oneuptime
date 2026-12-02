@@ -2,6 +2,9 @@
 
 Una policy di reperibilità avvisa le persone per livelli. Ogni regola di escalation è un livello: chi viene avvisato e quanto attendere che qualcuno confermi prima di avvisare il livello successivo. Le regole di una policy sono elencate, in ordine, nella sua pagina **Regole di escalation**.
 
+> [!TIP]
+> Prima volta qui? Inizia dalla guida: [Essere avvisati per chiamata, SMS o push](/docs/guides/paging).
+
 ```mermaid title="Una policy di reperibilità avvisa livello per livello finché qualcuno conferma"
 flowchart TB
     trigger["Incidente o avviso"] --> level1["Level 1 avvisa"]
@@ -29,10 +32,10 @@ flowchart TB
 Quando crei una policy di reperibilità nella pagina **Policy di reperibilità**, il modulo chiede il suo **Nome** e **Chi viene avvisato per primo?**. La domanda usa lo stesso selettore di **Notifica**: pianificazioni di reperibilità, team e persone, quanti ne servono. Chi scegli diventa la prima regola di escalation della policy, **Level 1**, che attende **30 minuti** una conferma prima di avvisare il livello successivo.
 
 :::steps
-1. Vai in **Reperibilità** > **Policy di reperibilità** e fai clic su **Crea: Policy di reperibilità**.
+1. Vai in **Reperibilità** > **Policy di reperibilità** e fai clic su **Crea policy di reperibilità**.
 2. Inserisci un **Nome**.
 3. In **Chi viene avvisato per primo?**, fai clic su **Aggiungi destinatario** e scegli le pianificazioni di reperibilità, i team e le persone da avvisare per primi.
-4. Fai clic su **Crea: Policy di reperibilità**. La nuova policy si apre poi nella sua pagina **Regole di escalation**, dove puoi aggiungere altri livelli.
+4. Fai clic su **Crea policy di reperibilità**. La nuova policy si apre poi nella sua pagina **Regole di escalation**, dove puoi aggiungere altri livelli.
 :::
 
 **Chi viene avvisato per primo?** è facoltativo. Se lo lasci vuoto, la policy parte senza regole di escalation: non avvisa nessuno finché non ne aggiungi una, e la sua panoramica lo segnala. La descrizione e le etichette si trovano in **Altri campi**. La domanda viene posta solo a chi può aggiungere regole di escalation.
@@ -42,7 +45,7 @@ Quando crei una policy di reperibilità nella pagina **Policy di reperibilità**
 :::steps
 ### Apri le regole di escalation della policy
 
-Apri la policy di reperibilità, scegli **Regole di escalation** nel suo menu laterale e fai clic su **Aggiungi regola di escalation**. La finestra di dialogo è una sola pagina breve.
+Apri la policy di reperibilità, scegli **Regole di escalation** nel suo menu laterale e fai clic su **Aggiungi regola di escalation**. La finestra di dialogo è una sola pagina breve. Indica quale livello della policy aggiunge la regola.
 
 ### Scegli chi notificare
 
@@ -58,6 +61,10 @@ In **Notifica**, fai clic su **Aggiungi destinatario**, cerca e scegli tutte le 
 ### Imposta quanto attendere
 
 **Escala dopo (in minuti)** è quanto attendere una conferma prima di avvisare il livello successivo. Parte da **30 minuti**; cambialo in base al livello.
+
+![La finestra «Aggiungi regola di escalation» di una policy con un livello, con «Chiamato dopo (in minuti)» evidenziato](screen:escalation-rule-paged-after)
+
+Una regola aggiunta dopo la prima chiede invece **Chiamato dopo (in minuti)**: quanto il livello precedente attende una conferma prima che venga chiamato questo. Parte dall'attesa di quel livello e viene salvato come sua attesa; il nuovo livello attende 30 minuti finché non ne aggiungi uno dopo. Chi può aggiungere regole ma non modificarle vede **Escala dopo (in minuti)**, e la finestra di dialogo dice quando viene chiamato il nuovo livello.
 
 ### Dai un nome alla regola, se vuoi
 
@@ -89,7 +96,7 @@ Il riepilogo in cima alla pagina **Regole di escalation** mostra l'intera scala:
 
 ### Come viene raggiunta ogni persona
 
-Ogni persona avvisata da un livello viene raggiunta come indicano le sue regole di reperibilità: **Impostazioni utente** > **Regole di reperibilità**, con una scheda per incidenti, episodi di incidente, avvisi ed episodi di avviso e una scheda per gravità che indica quale metodo di notifica viene provato e dopo quanto tempo. Un amministratore del progetto può vedere e modificare le regole di un membro in **Utenti** > il membro > **Regole di reperibilità**. Vedi [Regole di reperibilità personali](/docs/notifications/on-call-rules).
+Ogni persona avvisata da un livello viene raggiunta come indicano le sue regole di reperibilità: **Impostazioni utente** > **Come contattarmi**, con una scheda per incidenti, episodi di incidente, avvisi ed episodi di avviso e una scheda per gravità che indica quale metodo di notifica viene provato e dopo quanto tempo. Un Amministratore del progetto può vedere e modificare le regole di un membro in **Utenti** > il membro > **Come contattarmi**. Vedi [Come contattarmi](/docs/notifications/on-call-rules).
 
 ```mermaid title="Chi avvisa un livello e come viene raggiunta ogni persona"
 flowchart TB
@@ -157,21 +164,23 @@ Gli altri SMS che OneUptime ti invia, ad esempio per una modifica a un incidente
 
 ### Quando un avviso non viene inviato
 
-Un avviso non inviato indica il motivo nei **Registri di reperibilità** della persona (Impostazioni utente): la sua riga mostra **Errore** e il suo messaggio di stato ne dà la ragione. Non resta più su **Invio in corso**. Il messaggio dice una di queste cose:
+Un avviso non inviato indica il motivo nei **Log di reperibilità** della persona (Impostazioni utente): la sua riga mostra **Errore** e il suo messaggio di stato ne dà la ragione. Non resta più su **Invio in corso**. Il messaggio dice una di queste cose:
 
 - il saldo del progetto non ha potuto pagarlo, e chi può aggiungere saldo;
 - il canale è disattivato nel progetto, e chi può attivarlo.
 
-I proprietari del progetto ricevono un'email una volta, finché il saldo non viene ricaricato o il canale non viene riattivato.
+I Proprietari del progetto ricevono un'email una volta, finché il saldo non viene ricaricato o il canale non viene riattivato.
 
-Su OneUptime Cloud ogni SMS, chiamata, messaggio WhatsApp e Telegram viene pagato con il saldo del progetto in **Impostazioni del progetto > Notifiche > Impostazioni notifiche**: il suo costo esatto viene scalato dal saldo quando il fornitore lo accetta, indipendentemente da quanti messaggi partono insieme.
+Un avviso che non ha potuto raggiungere il servizio di notifica di OneUptime dice `Could not reach the Notification service to send this (ECONNREFUSED).`, con il codice dell'errore di rete tra le parentesi. Un avviso il cui invio non è mai terminato, per esempio perché un server si è riavviato durante l'invio, dice `Sending did not finish within 15 minutes, so this notification may not have been sent.` Se l'invio termina comunque, il suo risultato sostituisce quel messaggio.
+
+Su OneUptime Cloud ogni SMS, chiamata, messaggio WhatsApp e Telegram viene pagato con il saldo del progetto in **Impostazioni del progetto > Notifiche > Canali di notifica**: il suo costo esatto viene scalato dal saldo quando il fornitore lo accetta, indipendentemente da quanti messaggi partono insieme.
 
 - Con la **Ricarica automatica** attiva lì, il messaggio che trova il saldo sotto la soglia aggiunge prima l'importo impostato per la ricarica automatica, addebitandolo sulla carta del progetto; i messaggi che lo trovano basso nello stesso momento addebitano la carta una sola volta.
-- Se l'addebito non riesce (non c'è un metodo di pagamento o la carta è stata rifiutata), la ricarica automatica riprova la carta un'ora dopo, e **Impostazioni notifiche** lo indica in alto fino ad allora. Aggiungere saldo a mano, o salvare di nuovo la ricarica automatica, riprova subito.
+- Se l'addebito non riesce (non c'è un metodo di pagamento o la carta è stata rifiutata), la ricarica automatica riprova la carta un'ora dopo, e **Canali di notifica** lo indica in alto fino ad allora. Aggiungere saldo a mano, o salvare di nuovo la ricarica automatica, riprova subito.
 - Gli avvisi continuano a partire con il saldo rimasto finché la ricarica automatica non riesce ad addebitare la carta.
 
 > [!IMPORTANT]
-> SMS, chiamate telefoniche, WhatsApp e Telegram sono disattivati in un nuovo progetto: su OneUptime Cloud ogni messaggio viene pagato con il saldo del progetto, e un'installazione self-hosted ha prima bisogno di un account Twilio, di un gateway per SMS e chiamate o di un bot Telegram configurato. Finché un canale è disattivato, nessuno nel progetto può aggiungere un metodo su di esso. Solo un proprietario del progetto o qualcuno con il ruolo **Amministratore della fatturazione** o il permesso **Manage Billing** può attivarne uno, nella scheda **Canali di notifica** di **Impostazioni del progetto > Notifiche > Impostazioni notifiche**: un amministratore del progetto non può. Tutti gli altri vengono informati esattamente su chi può farlo, ovunque un canale sia disattivato: sopra il proprio elenco di metodi su quel canale, nella propria checklist di configurazione e nel messaggio che ricevono quando qualcosa ne ha bisogno.
+> SMS, chiamate telefoniche, WhatsApp e Telegram sono disattivati in un nuovo progetto: su OneUptime Cloud ogni messaggio viene pagato con il saldo del progetto, e un'installazione self-hosted ha prima bisogno di un account Twilio, di un gateway per SMS e chiamate o di un bot Telegram configurato. Finché un canale è disattivato, nessuno nel progetto può aggiungere un metodo su di esso. Solo un Proprietario del progetto o qualcuno con il ruolo **Amministratore della fatturazione** o il permesso **Manage Billing** può attivarne uno, nella scheda **Canali di notifica** di **Impostazioni del progetto > Notifiche > Canali di notifica**: un Amministratore del progetto non può. Tutti gli altri vengono informati esattamente su chi può farlo, ovunque un canale sia disattivato: sopra il proprio elenco di metodi su quel canale, nella propria checklist di configurazione e nel messaggio che ricevono quando qualcosa ne ha bisogno.
 
 ## Escalation alla persona successiva nella rotazione
 
@@ -185,7 +194,7 @@ Un livello può avvisare la persona successiva nella rotazione di una pianificaz
 
 :::steps
 1. Assicurati che il primo livello della policy, **Level 1**, notifichi la pianificazione di reperibilità.
-2. Fai clic su **Aggiungi regola di escalation**, poi su **Aggiungi destinatario**, e scegli la stessa pianificazione in **Successivo nella rotazione**. Imposta **Escala dopo (in minuti)** e fai clic su **Crea regola**.
+2. Fai clic su **Aggiungi regola di escalation**, poi su **Aggiungi destinatario**, e scegli la stessa pianificazione in **Successivo nella rotazione**. Imposta **Chiamato dopo (in minuti)** e fai clic su **Crea regola**.
 3. Aggiungi un altro livello per il team o il manager che deve essere avvisato dopo.
 :::
 
@@ -238,9 +247,9 @@ Che cosa succede dopo dipende da chi altro viene avvisato:
 
 Escalare un avviso non lo conferma: l'incidente o l'avviso continua ad attendere che qualcuno lo confermi, e chi l'ha escalato può ancora confermarlo. Questa esecuzione non lo avvisa più al riguardo: un livello successivo, o una ripetizione, che lo nomina lo salta. Quando tutti quelli che ha avvisato l'hanno escalato e non resta nessuno da avvisare, gli avvisi si fermano, e il feed dell'incidente lo dice.
 
-Un avviso che un workflow invia direttamente alle persone non ha livelli: escalarlo smette di avvisarti, e quando tutti quelli che ha avvisato l'hanno escalato, gli avvisi si fermano.
+Un avviso che un flusso di lavoro invia direttamente alle persone non ha livelli: escalarlo smette di avvisarti, e quando tutti quelli che ha avvisato l'hanno escalato, gli avvisi si fermano.
 
-Ogni escalation viene registrata. La **Cronologia di esecuzione** dell'esecuzione segna la riga della persona come **Escalato**, il feed dell'incidente dice «Alex Kim escalated the page from on-call policy Payments at Level 1 of 3.», il messaggio dell'esecuzione in Slack e Microsoft Teams dice che l'ha escalato, e i suoi **Registri di reperibilità** mostrano l'avviso come **Escalato**. Un livello saltato per uno più avanti è segnato come **Saltato** nella **Cronologia di esecuzione**, e il feed dice «On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it.»
+Ogni escalation viene registrata. La **Cronologia di esecuzione** dell'esecuzione segna la riga della persona come **Escalato**, il feed dell'incidente dice «Alex Kim escalated the page from on-call policy Payments at Level 1 of 3.», il messaggio dell'esecuzione in Slack e Microsoft Teams dice che l'ha escalato, e i suoi **Log di reperibilità** mostrano l'avviso come **Escalato**. Un livello saltato per uno più avanti è segnato come **Saltato** nella **Cronologia di esecuzione**, e il feed dice «On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it.»
 
 ## Modificare, riordinare ed eliminare le regole
 
@@ -258,6 +267,7 @@ Le regole di escalation sono la risorsa `/api/on-call-duty-policy-escalation-rul
 - `escalateAfterInMinutes` non ha un valore predefinito fuori dalla dashboard. Una regola creata senza di esso non attende: il livello successivo viene avvisato non appena questo è stato eseguito. Impostalo esplicitamente: 30 è il valore suggerito dalla dashboard.
 - Una regola creata con `onCallSchedules`, `teams` o `users` (elenchi di ID) nei suoi `miscDataProps` riceve quei destinatari; è così che li invia il selettore **Notifica** della dashboard. Una regola creata senza di essi non avvisa nessuno finché non aggiungi destinatari tramite le risorse indicate sopra.
 - Una regola creata con `nextInRotationSchedules` (un elenco di ID di pianificazioni) nei suoi `miscDataProps` avvisa la persona successiva nella rotazione di ognuna di quelle pianificazioni. Nella risorsa `-schedule`, una riga con `pageNextInRotation` impostato a `true` fa lo stesso; il valore viene impostato quando la riga viene creata.
+- Una regola avvisa ogni persona, team e pianificazione una sola volta, e una pianificazione una volta per ogni modo in cui la avvisa. Aggiungere un destinatario che la regola avvisa già, tramite le risorse indicate sopra o Terraform, viene rifiutato con un errore che nomina il destinatario e la regola, e non cambia nulla. Un ID che compare due volte in un elenco di `miscDataProps` viene aggiunto una volta.
 - Le regole che prendono il nome dal livello vengono rinominate quando sposti o elimini regole nella dashboard. Cambiare `order` tramite l'API o Terraform cambia solo l'ordine.
 - Creare una policy di reperibilità su `/api/on-call-duty-policy` con `onCallSchedules`, `teams` o `users` (elenchi di ID) nei suoi `miscDataProps` le dà la sua prima regola di escalation, come fa la dashboard: **Level 1**, che li avvisa, con un `escalateAfterInMinutes` di 30. Ogni ID deve appartenere al progetto e il chiamante deve poter creare regole di escalation, altrimenti la policy non viene creata. Una policy creata senza di essi non ha regole, come prima; la risorsa Terraform delle policy non li invia.
 

@@ -7,6 +7,8 @@ import {
   StatusPageGroupCsvParseResult,
   parseStatusPageGroupCsv,
 } from "../../Utils/StatusPageGroupCsv";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   CreateStatusPageGroupFunction,
   StatusPageGroupCreateResult,
@@ -15,6 +17,7 @@ import {
   StatusPageGroupImportSummary,
   runStatusPageGroupImport,
 } from "../../Utils/StatusPageGroupImportRunner";
+import { CREATED_IMPORT_RESULT } from "../../Utils/ImportResultWords";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
@@ -23,8 +26,10 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import StatusPageGroupStatusAggregation from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ProgressBar, {
   ProgressBarSize,
@@ -33,12 +38,17 @@ import TextArea from "Common/UI/Components/TextArea/TextArea";
 import API from "Common/UI/Utils/API/API";
 import downloadFile from "Common/UI/Utils/DownloadFile";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatList, Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, {
   FunctionComponent,
   ReactElement,
   useRef,
   useState,
 } from "react";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Bulk CSV import for Status Page Groups, reached from the ⋯ menu on the
@@ -70,6 +80,7 @@ export interface ComponentProps {
 const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [csvText, setCsvText] = useState<string>("");
   const [parseResult, setParseResult] =
     useState<StatusPageGroupCsvParseResult | null>(null);
@@ -184,6 +195,17 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
         }
       }
 
+      if (row.statusAggregation !== undefined) {
+        group.statusAggregation = row.statusAggregation;
+      }
+
+      if (
+        row.statusAggregation === StatusPageGroupStatusAggregation.Threshold &&
+        row.offlineThresholdPercent !== undefined
+      ) {
+        group.offlineThresholdPercent = row.offlineThresholdPercent;
+      }
+
       const response: HTTPResponse<
         JSONObject | JSONArray | StatusPageGroup | Array<StatusPageGroup>
       > = await ModelAPI.create<StatusPageGroup>({
@@ -296,7 +318,10 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
    */
   const submitButtonText: string =
     rows.length > 0
-      ? `Import ${rows.length} Group${rows.length === 1 ? "" : "s"}`
+      ? translator.translatePlural(
+          { one: "Import {{count}} Group", other: "Import {{count}} Groups" },
+          rows.length,
+        )
       : "Import";
 
   type DescribeOptionsFunction = (row: ParsedStatusPageGroupRow) => string;
@@ -312,20 +337,30 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
     const parts: Array<string> = [];
 
     if (row.isExpandedByDefault !== undefined) {
-      parts.push(row.isExpandedByDefault ? "Expanded" : "Collapsed");
+      parts.push(
+        (row.isExpandedByDefault
+          ? translator.translateText("Expanded")
+          : translator.translateText("Collapsed")) as string,
+      );
     }
     if (row.showCurrentStatus !== undefined) {
-      parts.push(row.showCurrentStatus ? "Status shown" : "Status hidden");
+      parts.push(
+        (row.showCurrentStatus
+          ? translator.translateText("Status shown")
+          : translator.translateText("Status hidden")) as string,
+      );
     }
     if (row.showUptimePercent !== undefined) {
       parts.push(
         row.showUptimePercent
-          ? `Uptime % (${row.uptimePercentPrecision})`
-          : "No uptime %",
+          ? translator.translateTemplate("Uptime % ({{precision}})", {
+              precision: String(row.uptimePercentPrecision),
+            })
+          : (translator.translateText("No uptime %") as string),
       );
     }
 
-    return parts.join(", ");
+    return formatList(parts, translator);
   };
 
   return (
@@ -356,13 +391,17 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
     >
       <div className="space-y-4">
         <p className="text-sm text-gray-500">
-          Columns: {STATUS_PAGE_GROUP_CSV_COLUMNS.join(", ")}. Only name is
-          required — leave any other column blank to keep the default. Rows
-          whose parentName is empty or already exists import first, then their
-          children, so parents and children can live in the same file. Rows with
-          an unresolvable parent are skipped and reported. The axis columns
-          apply only when viewMode is {StatusPageGroupViewMode.Grid}; wrap their
-          comma-separated lists in quotes.
+          {/*
+           * The column names and the view mode are what the file holds,
+           * written as it holds them in every language.
+           */}
+          {translator.translateTemplate(
+            "Columns: {{columns}}. Only name is required — leave any other column blank to keep the default. Rows whose parentName is empty or already exists import first, then their children, so parents and children can live in the same file. Rows with an unresolvable parent are skipped and reported. The axis columns apply only when viewMode is {{grid}}; wrap their comma-separated lists in quotes.",
+            {
+              columns: STATUS_PAGE_GROUP_CSV_COLUMNS.join(", "),
+              grid: StatusPageGroupViewMode.Grid,
+            },
+          )}
         </p>
 
         <TextArea
@@ -438,14 +477,18 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
           />
         )}
 
-        {importError && <p className="text-sm text-red-700">{importError}</p>}
+        {importError && (
+          <p className="text-sm text-red-700">
+            <ErrorInSentence message={importError} showWhereToLook={true} />
+          </p>
+        )}
 
         {parseErrors.length > 0 && (
           <div className="rounded-md border border-red-200 bg-red-50 p-3">
             <p className="mb-1 text-sm font-medium text-red-800">
-              Fix these problems before importing:
+              {translator.translateText("Fix these problems before importing:")}
             </p>
-            <ul className="list-disc space-y-0.5 pl-5">
+            <ul className="list-disc space-y-0.5 ps-5">
               {parseErrors.map(
                 (
                   error: StatusPageGroupCsvError,
@@ -453,8 +496,15 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
                 ): ReactElement => {
                   return (
                     <li key={index} className="text-sm text-red-700">
-                      {error.line > 0 ? `Line ${error.line}: ` : ""}
-                      {error.message}
+                      {error.line > 0
+                        ? translator.translateTemplate(
+                            "Line {{line}}: {{message}}",
+                            {
+                              line: translator.formatNumber(error.line),
+                              message: errorInSentence(error.message),
+                            },
+                          )
+                        : translator.translateText(error.message)}
                     </li>
                   );
                 },
@@ -469,39 +519,72 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
           rowResults.length === 0 && (
             <div className="overflow-x-auto">
               <p className="mb-2 text-sm text-gray-600">
-                {rows.length} group{rows.length === 1 ? "" : "s"} ready to
-                import.
+                {translator.translatePlural(
+                  {
+                    one: "{{count}} group ready to import.",
+                    other: "{{count}} groups ready to import.",
+                  },
+                  rows.length,
+                )}
               </p>
               <table className="min-w-full divide-y divide-gray-200 text-sm">
                 <thead>
-                  <tr className="text-left text-xs font-medium uppercase tracking-wide text-gray-500">
-                    <th className="px-3 py-2">Line</th>
-                    <th className="px-3 py-2">Name</th>
-                    <th className="px-3 py-2">Parent</th>
-                    <th className="px-3 py-2">Description</th>
-                    <th className="px-3 py-2">View Mode</th>
-                    <th className="px-3 py-2">Options</th>
+                  <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("CSV line")}
+                    </th>
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("Name")}
+                    </th>
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("Parent")}
+                    </th>
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("Description")}
+                    </th>
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("View Mode")}
+                    </th>
+                    <th className="px-3 py-2 text-start">
+                      {translator.translateText("Options")}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {rows.map((row: ParsedStatusPageGroupRow): ReactElement => {
+                    /*
+                     * The file's line in the reader's digits, as the errors
+                     * above name it; what the file says, each value read
+                     * the way it is written (an English description's full
+                     * stop stays at its end on an Arabic page).
+                     */
                     return (
                       <tr key={row.line}>
-                        <td className="px-3 py-2 text-gray-500">{row.line}</td>
+                        <td className="px-3 py-2 text-gray-500">
+                          {translator.formatNumber(row.line)}
+                        </td>
                         <td className="px-3 py-2 font-medium text-gray-900">
-                          {row.name}
+                          <IsolatedText text={row.name} />
                         </td>
                         <td className="px-3 py-2 text-gray-600">
-                          {row.parentName || "Top level"}
+                          {row.parentName ? (
+                            <IsolatedText text={row.parentName} />
+                          ) : (
+                            translator.translateText("Top level")
+                          )}
                         </td>
                         <td className="px-3 py-2 text-gray-600">
-                          {row.description || "—"}
+                          {row.description ? (
+                            <IsolatedText text={row.description} />
+                          ) : (
+                            <TableEmptyValue />
+                          )}
                         </td>
                         <td className="px-3 py-2 text-gray-600">
-                          {row.viewMode || "—"}
+                          {row.viewMode || <TableEmptyValue />}
                         </td>
                         <td className="px-3 py-2 text-gray-600">
-                          {describeOptions(row) || "—"}
+                          {describeOptions(row) || <TableEmptyValue />}
                         </td>
                       </tr>
                     );
@@ -514,15 +597,23 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
         {rowResults.length > 0 && (
           <div className="overflow-x-auto">
             <p className="mb-2 text-sm font-medium text-gray-700">
-              Import results
+              {translator.translateText("Import results")}
             </p>
             <table className="min-w-full divide-y divide-gray-200 text-sm">
               <thead>
-                <tr className="text-left text-xs font-medium uppercase tracking-wide text-gray-500">
-                  <th className="px-3 py-2">Line</th>
-                  <th className="px-3 py-2">Name</th>
-                  <th className="px-3 py-2">Result</th>
-                  <th className="px-3 py-2">Details</th>
+                <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                  <th className="px-3 py-2 text-start">
+                    {translator.translateText("CSV line")}
+                  </th>
+                  <th className="px-3 py-2 text-start">
+                    {translator.translateText("Name")}
+                  </th>
+                  <th className="px-3 py-2 text-start">
+                    {translator.translateText("Result")}
+                  </th>
+                  <th className="px-3 py-2 text-start">
+                    {translator.translateText("Details")}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -534,30 +625,42 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
                     return (
                       <tr key={index}>
                         <td className="px-3 py-2 text-gray-500">
-                          {result.line}
+                          {translator.formatNumber(result.line)}
                         </td>
                         <td className="px-3 py-2 font-medium text-gray-900">
-                          {result.name}
+                          <IsolatedText text={result.name} />
                         </td>
                         <td className="px-3 py-2">
                           {result.status === "created" && (
-                            <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                              Created
-                            </span>
+                            <Pill
+                              text={CREATED_IMPORT_RESULT}
+                              tone={PillTone.Success}
+                            />
                           )}
                           {result.status === "failed" && (
-                            <span className="inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
-                              Failed
-                            </span>
+                            <Pill text="Failed" tone={PillTone.Danger} />
                           )}
                           {result.status === "skipped" && (
-                            <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
-                              Skipped
-                            </span>
+                            <Pill text="Skipped" tone={PillTone.Warning} />
                           )}
                         </td>
                         <td className="px-3 py-2 text-gray-600">
-                          {result.message || "—"}
+                          {/*
+                           * What went wrong, as the server said it when it
+                           * has no words of ours: read the way it is
+                           * written, its full stop at its end on a Persian
+                           * page.
+                           */}
+                          {result.message ? (
+                            <IsolatedText
+                              text={
+                                translator.translateText(result.message) ||
+                                result.message
+                              }
+                            />
+                          ) : (
+                            <TableEmptyValue />
+                          )}
                         </td>
                       </tr>
                     );

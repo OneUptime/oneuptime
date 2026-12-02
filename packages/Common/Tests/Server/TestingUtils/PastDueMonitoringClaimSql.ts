@@ -1,4 +1,3 @@
-import { EntityManager } from "typeorm";
 import { expect } from "@jest/globals";
 import { escapeRegExp } from "../../../Utils/RegExpEscape";
 
@@ -20,22 +19,32 @@ export interface CapturedStatement {
   parameters: Array<unknown>;
 }
 
-export interface ClaimServiceLike {
+export interface ClaimQueryServiceLike {
+  getRepository: unknown;
   executeTransaction: unknown;
 }
 
-type RunInTransactionFunction<TResult> = (
-  entityManager: EntityManager,
-) => Promise<TResult>;
-
 /*
- * Replaces executeTransaction on the given service instance with one that
- * hands the callback a fake EntityManager. The first query (the claim SELECT)
- * resolves to `selectRows`; every later one (the UPDATE) resolves to [].
+ * The probes' claims - monitor probes, network devices, VMware vCenters,
+ * OpenStack clouds and checks, data stores, and the on-demand jobs a probe
+ * is handed (monitor tests, device diagnostics, packet captures and
+ * connection tests: OneUptime issue #7392) - run as auto-committed
+ * statements on the service's own connection, never in a transaction
+ * (OneUptime issue #7194: a transaction held every claimed row's lock
+ * across the round trips between its statements). So they are captured at
+ * `getRepository().manager.query`, and executeTransaction is made to throw
+ * - a claim that opens one again fails here.
+ *
+ * The first statement answers `firstRows`. Every later one answers
+ * `laterRows(statement)` - by default the ids it was handed as its second
+ * parameter, as {_id} rows: every candidate still due and unlocked.
  */
-export function captureClaimStatements(
-  service: ClaimServiceLike,
-  selectRows: Array<Record<string, unknown>> = [],
+export function captureClaimQueries(
+  service: ClaimQueryServiceLike,
+  firstRows: Array<Record<string, unknown>> = [],
+  laterRows?: (
+    statement: CapturedStatement,
+  ) => Array<Record<string, unknown>> | undefined,
 ): Array<CapturedStatement> {
   const statements: Array<CapturedStatement> = [];
 
@@ -44,26 +53,48 @@ export function captureClaimStatements(
       service as { executeTransaction: () => Promise<unknown> },
       "executeTransaction",
     )
-    .mockImplementation((async <TResult>(
-      runInTransaction: RunInTransactionFunction<TResult>,
-    ): Promise<TResult> => {
-      const entityManager: {
-        query: (
-          sql: string,
-          parameters?: Array<unknown>,
-        ) => Promise<Array<Record<string, unknown>>>;
-      } = {
+    .mockImplementation((async (): Promise<never> => {
+      throw new Error(
+        "A claim must not open a transaction: its row locks would outlive its statements.",
+      );
+    }) as never);
+
+  jest
+    .spyOn(service as { getRepository: () => unknown }, "getRepository")
+    .mockReturnValue({
+      manager: {
         query: async (
           sql: string,
           parameters?: Array<unknown>,
         ): Promise<Array<Record<string, unknown>>> => {
-          statements.push({ sql, parameters: parameters || [] });
-          return statements.length === 1 ? selectRows : [];
-        },
-      };
+          const statement: CapturedStatement = {
+            sql,
+            parameters: parameters || [],
+          };
+          statements.push(statement);
 
-      return await runInTransaction(entityManager as unknown as EntityManager);
-    }) as never);
+          if (statements.length === 1) {
+            return firstRows;
+          }
+
+          const answered: Array<Record<string, unknown>> | undefined = laterRows
+            ? laterRows(statement)
+            : undefined;
+
+          if (answered) {
+            return answered;
+          }
+
+          const ids: unknown = statement.parameters[1];
+
+          return Array.isArray(ids)
+            ? ids.map((id: unknown) => {
+                return { _id: id };
+              })
+            : [];
+        },
+      },
+    } as never);
 
   return statements;
 }
@@ -92,11 +123,16 @@ export const SUBSCRIPTION_COLUMNS: Array<SubscriptionColumn> = [
 
 /*
  * Finds `(p."<column>" IS NULL OR p."<column>" = ANY($n::text[]))` in the
- * statement, asserts it appears exactly once, and returns the bound array.
+ * statement, asserts it appears `occurrences` times (once unless said) and
+ * always binds the same parameter - one list, never a second one written
+ * in - and returns the bound array. The monitor claim has it twice since
+ * #10819: in the rows it claims, and in its check for the rows it stepped
+ * over.
  */
 export function getBoundStatusList(
   statement: CapturedStatement,
   column: SubscriptionColumn,
+  occurrences: number = 1,
 ): Array<string> {
   const sql: string = normalizeSql(statement.sql);
   const quotedColumn: string = escapeRegExp(`p."${column}"`);
@@ -108,7 +144,14 @@ export function getBoundStatusList(
 
   const matches: Array<RegExpMatchArray> = [...sql.matchAll(pattern)];
 
-  expect(matches).toHaveLength(1);
+  expect(matches).toHaveLength(occurrences);
+  expect(
+    new Set(
+      matches.map((match: RegExpMatchArray): string => {
+        return match[1]!;
+      }),
+    ).size,
+  ).toBe(1);
 
   const parameterIndex: number = Number(matches[0]![1]) - 1;
 
@@ -132,11 +175,13 @@ export function claimAdmitsProject(
     paymentProviderSubscriptionStatus: string | null;
     paymentProviderMeteredSubscriptionStatus: string | null;
   },
+  occurrences: number = 1,
 ): boolean {
   return SUBSCRIPTION_COLUMNS.every((column: SubscriptionColumn) => {
     const value: string | null = project[column];
     return (
-      value === null || getBoundStatusList(statement, column).includes(value)
+      value === null ||
+      getBoundStatusList(statement, column, occurrences).includes(value)
     );
   });
 }

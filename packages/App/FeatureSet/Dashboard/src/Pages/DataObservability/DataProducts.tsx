@@ -19,7 +19,13 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 const LATE_TABLES: PluralTemplate = {
   one: "{{count}} table late",
@@ -52,7 +58,7 @@ const DataObservabilityDataProductsPage: FunctionComponent<
         setSyncError(
           translator.translateTemplate(
             "The data product is saved, but its monitor and SLO could not be set up: {{reason}}",
-            { reason: (err as Error).message },
+            { reason: errorInSentence((err as Error).message) },
           ),
         );
       }
@@ -128,14 +134,21 @@ const DataObservabilityDataProductsPage: FunctionComponent<
             getExportValue: (product: DataProduct): string => {
               return product.name || "";
             },
+            // The page's words beside the name: only the name reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (product: DataProduct): ReactElement => {
               return (
                 <div className="min-w-0">
-                  <span className="block truncate font-medium text-gray-900">
-                    {product.name}
-                  </span>
+                  <IsolatedLine
+                    as="span"
+                    text={product.name || ""}
+                    className="block truncate font-medium text-gray-900"
+                  />
                   <span className="block truncate text-xs text-gray-500">
-                    {describeDataProductSla(translator, product)}
+                    {getValueOrQuietDash(
+                      describeDataProductSla(translator, product),
+                      { isSmall: true },
+                    )}
                   </span>
                 </div>
               );
@@ -178,11 +191,13 @@ const DataObservabilityDataProductsPage: FunctionComponent<
             getElement: (product: DataProduct): ReactElement => {
               return (
                 <span className="whitespace-nowrap text-sm text-gray-700">
-                  {product.dataAsOf
-                    ? OneUptimeDate.fromNow(
-                        OneUptimeDate.fromString(product.dataAsOf),
-                      )
-                    : "-"}
+                  {product.dataAsOf ? (
+                    OneUptimeDate.fromNow(
+                      OneUptimeDate.fromString(product.dataAsOf),
+                    )
+                  ) : (
+                    <TableEmptyValue />
+                  )}
                 </span>
               );
             },
@@ -195,7 +210,7 @@ const DataObservabilityDataProductsPage: FunctionComponent<
             getElement: (product: DataProduct): ReactElement => {
               return (
                 <span className="text-sm text-gray-700">
-                  {product.ownerTeam?.name || "-"}
+                  {product.ownerTeam?.name || <TableEmptyValue />}
                 </span>
               );
             },

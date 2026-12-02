@@ -4,29 +4,29 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat (concat "Your on-call shift on " scheduleName) (concat " starts in " remainingText)) }}
 
-{{> InfoBlock info=description}}
-
-{{> InfoBlock info="Here are the details: "}}
+{{> InfoBlock plainInfo=description}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Schedule:" text=scheduleName }}
-{{> DetailBoxField title="On-Call Policies:" text=policyNames }}
-{{> DetailBoxField title="Shift Starts At:" text=startsAt }}
-{{> DetailBoxField title="Shift Ends At:" text=endsAt }}
-{{> DetailBoxField title="Reminder Lead Time:" text=leadText }}
+{{> DetailBoxField title="Schedule:" plainText=scheduleName }}
+{{#if policyNames}}
+{{> DetailBoxField title="On-Call Policies:" plainText=policyNames }}
+{{/if}}
+{{> DetailBoxField title="Starts:" plainText=startsAt }}
+{{> DetailBoxField title="Ends:" plainText=endsAt }}
 {{#if coveringFor}}
-{{> DetailBoxField title="Covering For:" text=coveringFor }}
+{{> DetailBoxField title="Covering For:" plainText=coveringFor }}
 {{/if}}
 {{> DetailBoxEnd this }}
 
+{{> ButtonBlock buttonUrl=scheduleViewLink buttonText="View Schedule"}}
 
-{{> InfoBlock info="You can view this schedule by clicking on the button below - "}}
-
-{{> ButtonBlock buttonUrl=scheduleViewLink buttonText="View on Dashboard"}}
+{{#if getCoverLink}}
+{{> ButtonBlock buttonUrl=getCoverLink buttonText="Get Cover" secondary=true}}
+{{/if}}
 
 {{> LinkBlock linkUrl=scheduleViewLink linkLabel="You can also copy and paste this link:"}}
 
-{{> InfoBlock info="You will also be told if this shift is reassigned to someone else before it starts. Reminder lead times can be changed on the Calendar Feed page under User Settings."}}
+{{> InfoBlock info="You will also be told if this shift is reassigned to someone else before it starts. Reminder lead times can be changed under Notification Settings or Calendar Feed in User Settings."}}
 
 {{> UnsubscribeOwnerEmail this }}
 

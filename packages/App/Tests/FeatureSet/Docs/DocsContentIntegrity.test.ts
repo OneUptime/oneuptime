@@ -13,6 +13,8 @@ import { DOCS_KNOWN_FAILURES } from "./DocsKnownFailures";
  *   - components are written so the renderer reads them - known names,
  *     closed, tabs inside a tab set - and nothing is left on the page as raw
  *     ":::" text;
+ *   - every bold and italic span a page opens is drawn, so no "**" or "_"
+ *     is left on the page as the reader sees it;
  *   - every link to another docs page, every #anchor, every image and file
  *     leads somewhere, and no two headings share an anchor;
  *   - every code sample is closed, and in English declares its language;

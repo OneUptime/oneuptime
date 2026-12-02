@@ -5,6 +5,7 @@ Ett formulär är öppet för alla som har dess länk, och varje inlämning kan 
 :::cards
 - [Dela länken](#dela-länken): Kopiera den, öppna den och återställ den när den sprids för långt.
 - [En länk för varje mall](#en-länk-för-varje-mall): Ett bokmärke per fall, ett enda formulär bakom alla.
+- [Bara personer som loggar in](#bara-personer-som-loggar-in): Bjud in de personer som får öppna formuläret, eller låt er identitetsleverantör logga in dem med enkel inloggning.
 - [Anpassade domäner](#anpassade-domäner): Visa formuläret på din egen domän, med ett kostnadsfritt certifikat.
 - [Vad som skyddar ett formulär](#vad-som-skyddar-ett-formulär): Varje kontroll som en begäran passerar, i ordning.
 - [Felsökning](#felsökning): Vad varje meddelande på formulärets sida betyder, och vad du ska göra.
@@ -16,6 +17,7 @@ Ett formulär är öppet för alla som har dess länk, och varje inlämning kan 
 | --- | --- |
 | **Status** | **Tar emot inlämningar** — om formulärets länk fungerar. |
 | **Delningslänk** | Varje adress som formuläret svarar på, var och en med **Kopiera länk**, och **Återställ länk**. |
+| **Vem som kan öppna det här formuläret** | **Bara personer som loggar in** — om bara de personer du väljer kan öppna formuläret, när de loggar in. |
 | **Efter inlämning** | Det **Tackmeddelande** som personer ser när de har lämnat in, under numret på det som formuläret skapade. |
 | **Fler inställningar** | **IP-tillåtelselista**, hopfälld tills du öppnar den. |
 
@@ -28,6 +30,8 @@ Kortet **Delningslänk** listar varje adress som formuläret svarar på: först 
 - **Återställ länk** ger formuläret en ny länk, efter att du har bekräftat. Den gamla länken slutar fungera direkt och visar meddelandet om att formuläret inte är tillgängligt, så alla som du delade den med behöver den nya. Använd den när en länk har spridits längre än den borde. Formulärets anpassade domäner innehåller ingen nyckel och fortsätter att fungera.
 
 Alla med länken kan öppna formuläret och lämna in det, utan ett OneUptime-konto och utan att logga in. Att vara inloggad ändrar ingenting: OneUptime vet bara vem som lämnade in utifrån det namn och den e-post som skrivs i formuläret. Behandla därför länken som ett telefonnummer till ditt jourteam. Dela den där de som ska använda den hittar den — en intranätsida, en supportrunbook, ett fäst chattmeddelande — och inte på en offentlig webbplats, om du inte vill ha inlämningar från vem som helst.
+
+För att bara de personer du väljer ska kunna öppna och lämna in formuläret slår du på **Bara personer som loggar in** — se [Bara personer som loggar in](#bara-personer-som-loggar-in).
 
 Länken innehåller en egen slumpmässig nyckel, inte formulärets ID. På en egenvärdad installation serveras den från din egen OneUptime-värd, och fungerar bara på den adress som `HTTP_PROTOCOL` och `HOST` konfigurerar: öppnad under ett annat namn för servern, eller på dess IP-adress, avvisas formulärets begäranden som om de kom från en annan webbplats.
 
@@ -49,33 +53,46 @@ Efter en inlämning säger sidan "Tack — ditt svar har skickats." och anger nu
 
 En bild i formulärets beskrivning eller tackmeddelande visas för alla som öppnar länken så länge formuläret står på **Tar emot inlämningar**. Stäng av formuläret, eller ta bort bilden, så är bilden privat igen, om inte något annat som alla ser fortfarande innehåller den.
 
+## Bara personer som loggar in
+
+Slå på **Bara personer som loggar in** under **Vem som kan öppna det här formuläret** på formulärets sida **Dela** för att bara de personer du väljer ska kunna öppna och lämna in formuläret. När du slår på det ombeds du bekräfta. Från och med då möter varje besökare först en inloggningssida, på formulärets länk och på varje anpassad domän. Den visar formulärets namn och inget annat: varken dess frågor, dess mallar eller dess logotyp, eller vem som får logga in. Efter inloggningen visar formuläret vem som är inloggad, med **Logga ut** bredvid.
+
+Öppna **Privata användare** i formulärets sidomeny för att lägga till de personer som får logga in, via e-post. Var och en får en inbjudan via e-post vars länk låter dem välja ett lösenord. Länken fungerar i 24 timmar, och **Glömt lösenordet?** på inloggningssidan skickar en ny. Tabellen visar vem som är **Registrerad**, vems inbjudan är **Inbjudan skickad** och när var och en var **Senast inloggad**. Att ta bort någon, eller ett nytt lösenord, loggar ut dem överallt vid deras nästa begäran.
+
+Öppna **Enkel inloggning** för att låta er identitetsleverantör logga in personer, med SAML eller OpenID Connect. Varje leverantör visar de värden du klistrar in i er identitetsleverantör. Alla som er identitetsleverantör släpper in blir en privat användare första gången de loggar in. Att stänga av en leverantör, eller ta bort den, loggar ut alla som den har loggat in. **Kräv SSO för inloggning** stänger av inloggning med lösenord: alla loggar då in med enkel inloggning, och alla som är inloggade med ett lösenord loggas ut vid sin nästa begäran.
+
+En inloggning gäller tills den har varit oanvänd i 30 dagar. Dess cookies skickas bara med formulärets egna begäranden, så ingen annan webbplats kan öppna eller lämna in formuläret med dem eller logga ut någon. Inloggningsförsök är begränsade för varje adress och varje konto, och inloggningssidan och sidan för glömt lösenord svarar likadant, oavsett om en adress får logga in eller inte.
+
+En inlämning nämner bara det namn och den e-post som skrivits i formuläret, som på alla andra formulär, inte den privata användare som lämnade in den. En bild i formulärets beskrivning eller tackmeddelande förblir offentlig på sin adress som inte går att gissa så länge formuläret tar emot inlämningar, som på en statussida som ber sina besökare logga in: så laddar de privata användarnas webbläsare den.
+
+På OneUptime Cloud kräver enkel inloggning **Scale**-planen, och det gör **Kräv SSO för inloggning** också. Via API:et är privata användare och leverantörer av enkel inloggning egna poster: `/form-private-user`, `/form-sso` och `/form-oidc`, var och en med behörigheter uppkallade efter sig.
+
 ## Anpassade domäner
 
 Från början visas ett formulär på sin länk, på OneUptimes egen adress. För att visa det på en egen domän, som `report.acme.com`, öppnar du formulärets sida **Anpassade domäner**, direkt efter **Dela** i sidomenyn. Den fungerar som en [statussidas anpassade domäner](/docs/status-pages/branding-and-domains#anpassade-domäner).
 
 Att lägga formuläret på din egen domän tar tre steg, och bara de två första är dina:
 
-1. **Lägg till domänen**: en underdomän och en av dina verifierade domäner.
-2. **Lägg till dess CNAME-post** hos din DNS-leverantör. Dialogrutan **DNS-inställning** öppnas med posten så snart du lägger till domänen.
+1. **Lägg till domänen**: skriv adressen som folk ska öppna, som `report.acme.com`.
+2. **Lägg till dess DNS-poster** hos din DNS-leverantör. Dialogrutan **DNS-inställning** visar dem: en CNAME-post för adressen och, första gången projektet använder en domän, en TXT-post som visar att projektet äger den.
 3. **Det kostnadsfria SSL-certifikatet utfärdas automatiskt** så snart posten har hittats. Det finns ingen knapp att trycka på.
 
 När domänen är live listar kortet **Delningslänk** den ovanför formulärets länk. Båda öppnar samma formulär.
 
 ### Lägga till en domän
 
-Klicka på **Skapa Formulärdomän**. Dialogrutan är en enda sida:
+Klicka på **Lägg till anpassad domän**. Dialogrutan frågar efter en enda sak:
 
-- **Underdomän**: bara etiketten, med platshållaren `report (leave blank for root)`. Skriv bara `report`, inte hela värdnamnet. Lämna fältet tomt eller skriv `@` för att använda rotdomänen.
-- **Domän**: en av domänerna som är verifierade under **Projektinställningar** > **Avancerad** > **Domäner**, där du med en TXT-post visar att du äger en domän. Länken **Lägg till en domän** bredvid fältet öppnar den sidan i en ny flik.
-- **Fler fält**: hopfällt. Öppna det bara för att använda ett eget certifikat: slå på **Ladda upp anpassat certifikat** och klistra in **Certifikat** och dess **Privat certifikatnyckel**.
+- **Domän**: hela adressen som folk ska öppna, med platshållaren `report.example.com`. En inklistrad länk fungerar också: bara dess värdnamn behålls. För att använda roten av en domän skriver du själva domänen.
+- **Fler fält**: hopfällt. Öppna det bara för att använda ett eget certifikat: slå på **Ladda upp anpassat certifikat** och klistra in **Certifikat** och dess **Privat certifikatnyckel**. Nyckeln lagras krypterad och visas aldrig igen. Ett certifikat och en nyckel som inte hör ihop avvisas, med orsaken under fältet som är fel.
 
-Klicka på **Skapa Formulärdomän** igen för att lägga till den. Dialogrutan stängs och den nya domänens **DNS-inställning** öppnas. En domäns namn och dess formulär ligger fast när den har lagts till, så **Redigera** ändrar bara dess certifikat: för att ändra något av dem lägger du till den nya domänen och tar bort den gamla.
+Klicka på **Fortsätt**. Om projektet har verifierat domänen som adressen ligger på, under **Projektinställningar** > **Avancerad** > **Domäner**, läggs domänen till och dess **DNS-inställning** öppnas. Om inte lägger OneUptime till den domänen i projektet, och **DNS-inställning** öppnas även med dess TXT-post, så att du verifierar den direkt där. En domäns namn och dess formulär ligger fast när den har lagts till, så **Redigera** ändrar bara dess certifikat: för att ändra något av dem lägger du till den nya domänen och tar bort den gamla. På en domän som levererar ditt eget certifikat är **Privat certifikatnyckel** tomt i dialogrutan **Redigera**: lämna det tomt för att behålla den sparade nyckeln, vilket är allt ett certifikat som förnyats med samma nyckel behöver, eller klistra in en ny nyckel. På en domän med det kostnadsfria certifikatet ber **Ladda upp anpassat certifikat** om nyckeln när du slår på det.
 
 En domän visar en statussida, en instrumentpanel eller ett formulär, så ett namn som någon av dem redan har, i vilket projekt som helst, avvisas: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS-inställning och Kontrollera nu
 
-Dialogrutan **DNS-inställning** visar posten som du lägger till hos din DNS-leverantör, varje fält med en kopieringsknapp: **Typ** `CNAME`, **Namn** hela domänen som du lade till, och **Värde** din installations CNAME-post. För en rotdomän tillåter många DNS-leverantörer ingen CNAME-post: använd i stället leverantörens ALIAS-, ANAME- eller CNAME-flattening-post med samma värde.
+Dialogrutan **DNS-inställning** visar varje post som du lägger till hos din DNS-leverantör, varje fält med en kopieringsknapp: **Typ** `CNAME`, **Namn** hela domänen som du lade till, och **Värde** din installations CNAME-post, efter domänens TXT-post så länge projektet inte har verifierat den. Under varje post säger **Kontrollera nu** vad OneUptime slog upp och vad som kom tillbaka. För en rotdomän tillåter många DNS-leverantörer ingen CNAME-post: använd i stället leverantörens ALIAS-, ANAME- eller CNAME-flattening-post med samma värde.
 
 OneUptime kontrollerar varje overifierad domän var 15:e minut, och när den hittar posten beställer den domänens kostnadsfria Let's Encrypt-certifikat i samma kontroll. Klicka på **Kontrollera nu** för att kontrollera direkt. Tills en domän är live har dess rad en åtgärd **DNS-inställning** som öppnar samma dialogruta, där **Kontrollera nu** också beställer om ett certifikat som misslyckades eller har gått ut, högst en gång per domän var 15:e minut. Förnyelsen sker automatiskt, i god tid innan certifikatet går ut.
 
@@ -99,7 +116,7 @@ Servern måste svara på port 80, där Let's Encrypt kontrollerar varje domän. 
 
 ### Vem som kan hantera domäner
 
-Projektets ägare och administratörer, och alla med **Edit Form**, kan lägga till ett formulärs domäner, kontrollera dem, utfärda deras certifikat på nytt och ta bort dem. Det kan även behörigheterna för enbart ett formulärs domäner, som **Edit Form Domain**: [Formulär – översikt](/docs/forms/index#behörigheter) listar dem. Alla som kan läsa ett formulär ser dess domäner, deras **Status** och posten i **DNS-inställning**; för dem är **Kontrollera nu** och **Reissue SSL** låsta och säger vilken behörighet som krävs. En API-nyckel fungerar på samma sätt på `/form-domain`: `verify-cname`, `order-ssl` och `reissue-ssl` kräver **Edit Form Domain** eller **Edit Form**.
+Projektägare och Projektadministratörer, och alla med **Edit Form**, kan lägga till ett formulärs domäner, kontrollera dem, utfärda deras certifikat på nytt och ta bort dem. Det kan även behörigheterna för enbart ett formulärs domäner, som **Edit Form Domain**: [Formulär – översikt](/docs/forms/index#behörigheter) listar dem. Alla som kan läsa ett formulär ser dess domäner, deras **Status** och posten i **DNS-inställning**; för dem är **Kontrollera nu** och **Reissue SSL** låsta och säger vilken behörighet som krävs. En API-nyckel fungerar på samma sätt på `/form-domain`: `verify-cname`, `order-ssl` och `reissue-ssl` kräver **Edit Form Domain** eller **Edit Form**.
 
 ## Vad som skyddar ett formulär
 
@@ -120,13 +137,14 @@ Varje begäran passerar de här kontrollerna, i den här ordningen:
 2. Den måste ligga inom frekvensgränserna.
 3. Formuläret måste finnas, stå på **Tar emot inlämningar** och höra till ett projekt med en plan som omfattar formulär.
 4. Den måste komma från en adress på **IP-tillåtelselista**, när formuläret har en.
-5. En inlämning måste klara captchan, när instansen har captcha påslaget.
-6. Varje svar måste ligga inom storleksgränserna och passa sin fråga — se [Bygga ett formulär](/docs/forms/building#storleksgränser).
-7. Det som svaren och inställningarna bildar måste kunna skapas: en incident behöver en allvarlighetsgrad, en händelse ett slut efter sin början.
-8. En inlämning måste rymmas inom formulärets timkvot — se [Frekvensgränser](#frekvensgränser).
-9. Dess filer måste rymmas inom formulärets timkvot för filer, precis innan de sparas.
+5. Den måste komma från en av formulärets privata användare, inloggad, när formuläret är inställt på **Bara personer som loggar in** — se [Bara personer som loggar in](#bara-personer-som-loggar-in).
+6. En inlämning måste klara captchan, när instansen har captcha påslaget.
+7. Varje svar måste ligga inom storleksgränserna och passa sin fråga — se [Bygga ett formulär](/docs/forms/building#storleksgränser).
+8. Det som svaren och inställningarna bildar måste kunna skapas: en incident eller ett larm behöver en allvarlighetsgrad, en händelse ett slut efter sin början.
+9. En inlämning måste rymmas inom formulärets timkvot — se [Frekvensgränser](#frekvensgränser).
+10. Dess filer måste rymmas inom formulärets timkvot för filer, precis innan de sparas.
 
-Ett formulärs logotyp och favicon är en del av formuläret: de skickas inuti svaret som öppnar det, i base64, först när det har klarat de fyra första kontrollerna, och aldrig från en egen adress. Ingen kan hämta dem utan formuläret, och ingen fil kan hämtas via sitt id genom ett formulär; själva filerna förblir privata. Ett formulär visar bara bilder som har laddats upp i dess eget projekt: en fil från ett annat projekt avvisas när formuläret sparas, och skickas aldrig till dess sida.
+Ett formulärs logotyp och favicon är en del av formuläret: de skickas inuti svaret som öppnar det, i base64, först när det har klarat de fem första kontrollerna, och aldrig från en egen adress. Ingen kan hämta dem utan formuläret, och ingen fil kan hämtas via sitt id genom ett formulär; själva filerna förblir privata. Ett formulär visar bara bilder som har laddats upp i dess eget projekt: en fil från ett annat projekt avvisas när formuläret sparas, och skickas aldrig till dess sida.
 
 ### IP-tillåtelselista
 
@@ -188,6 +206,12 @@ Varje variabel läser också sitt gamla namn, med `INCIDENT_FORM_` framför i st
 
 När din OneUptime-instans har hCaptcha påslaget visar formuläret en captcha, och en inlämning som inte har klarat den avvisas. Det finns ingen inställning per formulär. En egenvärdad installation slår på captcha med `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` och `CAPTCHA_SECRET_KEY` — samma inställningar som skyddar registrering. Utan den bär frekvensgränserna och IP-tillåtelselistan belastningen.
 
+### Skanning efter skadlig kod
+
+En egenhostad installation kan låta ClamAV skanna varje fil som skickas efter skadlig kod innan den sparas: ett formulärs filer, och filer som personer laddar upp inloggade eller med en API-nyckel. Ange en ClamAV-daemon i `CLAMAV_HOST` (och `CLAMAV_PORT`, `3310` som standard). Med Docker Compose startar `COMPOSE_PROFILES=clamav` och `CLAMAV_HOST=clamav` i `config.env` den ClamAV som följer med OneUptime; med Helm slår du på `clamav.enabled`. En fil som ClamAV flaggar avvisas med filens namn, och inget av inskicket sparas. Så länge ClamAV inte svarar avvisas varje fil med "Filer kan inte kontrolleras för virus just nu, så de togs inte emot. Försök igen om några minuter." (503), så att ingen fil sparas okontrollerad. Utan `CLAMAV_HOST` skannas inte filer, som tidigare.
+
+Den ClamAV som följer med OneUptime hämtar sina signaturer från `database.clamav.net` när den startar och håller dem uppdaterade: en anslutning ut ur ditt nätverk. På ett nätverk utan internetåtkomst anger du i `CLAMAV_HOST` (`clamav.host` i Helm-chartet) en egen ClamAV-daemon som du håller uppdaterad från en spegel inne i nätverket: se [Air-gapped installation](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Felsökning
 
 :::details Länken säger att formuläret inte är tillgängligt
@@ -220,6 +244,10 @@ När din OneUptime-instans har hCaptcha påslaget visar formuläret en captcha, 
 Formuläret frågar inte efter en allvarlighetsgrad, dess inställningar anger ingen — eller den angivna har tagits bort — och dess incidentmall anger inte heller någon. Välj en allvarlighetsgrad på formulärets sida **Vid inlämning**. Se [Ingen allvarlighetsgrad, ingen incident](/docs/forms/on-submit#så-blir-en-inlämning-en-incident).
 :::
 
+:::details Det här formuläret kan inte skapa ett larm eftersom det saknar allvarlighetsgrad
+Larmformuläret frågar inte efter en allvarlighetsgrad, och dess inställningar anger ingen — eller den angivna har tagits bort. Välj en allvarlighetsgrad på formulärets sida **Vid inlämning**. Se [Så blir en inlämning ett larm](/docs/forms/on-submit#så-blir-en-inlämning-ett-larm).
+:::
+
 :::details En inlämning avvisas
 Meddelandet säger vad som är fel: ett obligatoriskt svar saknas eller består bara av mellanslag, ett svar är för långt eller passar inte sin fråga, e-postadressen är inte en enda vanlig adress, eller ett underhållsfönster slutar innan det börjar. "Captcha-verifieringen misslyckades. Försök igen." betyder att captchan inte klarades, eller har gått ut: lös den igen. På en egenvärdad installation där varje inlämning misslyckas med captchan kontrollerar du att `CAPTCHA_SITE_KEY` och `CAPTCHA_SECRET_KEY` båda är angivna.
 :::
@@ -237,7 +265,7 @@ Det är avsiktligt: incidenter från ett formulär deklareras dolda, och underh�
 :::
 
 :::details Ingen larmades
-Ett formulärs incident kör de jourpolicyer som dess inställningar och dess mall anger, och det som dina jourregler lägger till, precis som vilken annan incident som helst. Utan någon av dem larmas ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter — på en etikett som formuläret alltid lägger till, till exempel.
+Ett formulärs incident kör de jourpolicyer som dess inställningar och dess mall anger, och det som dina jourregler lägger till, precis som vilken annan incident som helst; ett formulärs larm de policyer som dess inställningar anger och det som dina jourregler för larm lägger till. Utan någon av dem larmas ingen. Ett larm som börjar i ett senare tillstånd, som **Bekräftad**, larmar avsiktligt ingen. Lägg till en jourpolicy på formulärets sida **Vid inlämning**, eller skriv en jourregel som matchar dess incidenter eller larm — på en etikett som formuläret alltid lägger till, till exempel.
 :::
 
 ## Nästa steg
@@ -246,4 +274,5 @@ Ett formulärs incident kör de jourpolicyer som dess inställningar och dess ma
 - [Formulär – översikt](/docs/forms/index): Vad formulär är till för, behörigheter och API:et.
 - [Bygga ett formulär](/docs/forms/building): Frågorna, dolda frågor och mallar.
 - [Vad en inlämning skapar](/docs/forms/on-submit): Den incident eller händelse som varje inlämning skapar.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 :::

@@ -4,7 +4,6 @@ import Model from "../../Models/DatabaseModels/DatabaseServerOwnerUser";
 import DatabaseServerFeedService from "./DatabaseServerFeedService";
 import { DatabaseServerFeedEventType } from "../../Models/DatabaseModels/DatabaseServerFeed";
 import { Gray500, Red500 } from "../../Types/BrandColors";
-import User from "../../Models/DatabaseModels/User";
 import UserService from "./UserService";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
 import CreateBy from "../Types/Database/CreateBy";
@@ -12,7 +11,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import DatabaseServerService from "./DatabaseServerService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -96,18 +95,19 @@ export class Service extends ProjectReferencesService<Model> {
         continue;
       }
 
-      const user: User | null = await UserService.findOneById({
-        id: userId,
-        select: {
-          name: true,
-          email: true,
-        },
-        props: {
-          isRoot: true,
-        },
+      /*
+       * The entry is the channels' line too: the owner is named as the
+       * added entry names them, linked to their page - someone only
+       * invited by the name typed for them, never by an address, and no
+       * address after anybody's name (FeedPersonName, #10668). A member
+       * with no name is no longer taken off without a word.
+       */
+      const owner: MarkdownText = await UserService.getUserMarkdownString({
+        userId: userId,
+        projectId: projectId,
       });
 
-      if (!user || !user.name) {
+      if (owner.isEmpty()) {
         continue;
       }
 
@@ -118,7 +118,7 @@ export class Service extends ProjectReferencesService<Model> {
           DatabaseServerFeedEventType.OwnerUserRemoved,
         displayColor: Red500,
         feedInfoInMarkdown:
-          mdText`👨🏻‍💻 Removed **${user.name.toString()}** (${user.email?.toString()}) as an owner of ${await DatabaseServerService.getDatabaseServerMarkdownLink(
+          mdText`👨🏻‍💻 Removed **${owner}** as an owner of ${await DatabaseServerService.getDatabaseServerMarkdownLink(
             projectId,
             databaseServerId,
           )}.`.toString(),

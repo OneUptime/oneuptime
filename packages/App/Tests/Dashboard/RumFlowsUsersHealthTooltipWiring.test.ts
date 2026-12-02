@@ -22,8 +22,9 @@ import {
   SESSION_REPLAY_RECORDER_ACTIVE_WINDOW_MS,
   SESSION_REPLAY_REFUSAL_ALERT_THRESHOLD,
   SESSION_REPLAY_STALE_CHUNK_MS,
-} from "Common/Utils/Rum/SessionReplayHealth";
+} from "Common/Utils/SessionReplay/SessionReplayHealth";
 import SessionSampling from "Common/Utils/Rum/SessionSampling";
+import { SESSION_REPLAY_FRUSTRATION_LIMITS } from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import { USAGE_WARNING_PERCENT } from "../../FeatureSet/Dashboard/src/Components/SessionReplay/RecordingHealthModel";
 
 /*
@@ -183,17 +184,13 @@ const COUNTER_LIST_PATTERN: RegExp =
   /<CounterList\s+title="([^"]+)"[\s\S]*?tooltip=\{\s*RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS\.(\w+)\s*\}/g;
 const USAGE_METER_PATTERN: RegExp =
   /<UsageMeterRow\s+label="([^"]+)"\s+tooltip=\{\s*RUM_RECORDING_HEALTH_METRIC_DESCRIPTIONS\.(\w+)\s*\}/g;
-const FRUSTRATION_CONSTANT_PATTERN: (name: string) => RegExp = (
-  name: string,
-): RegExp => {
-  return new RegExp(`const ${name}: number = (\\d+);`);
-};
 /*
  * A detail-panel figure: <Stat label="..." or label={...}, then its tooltip.
- * The label is captured raw, so a template label reads as its source.
+ * The label is captured raw, so a template label reads as its source; it is
+ * matched in the squashed source, as a translated label spans lines.
  */
 const DETAIL_STAT_PATTERN: RegExp =
-  /<Stat\s+label=(\{[^\n]+\}|"[^"]+")\s+tooltip=\{RUM_USER_FLOW_METRIC_DESCRIPTIONS\.(\w+)\}/g;
+  /<Stat label=(\{[^<>]*?\}|"[^"]+") tooltip=\{RUM_USER_FLOW_METRIC_DESCRIPTIONS\.(\w+)\}/g;
 const DETAIL_LIST_PATTERN: RegExp =
   /<NeighbourList\s+title="([^"]+)"\s+tooltip=\{RUM_USER_FLOW_METRIC_DESCRIPTIONS\.(\w+)\}/g;
 
@@ -205,24 +202,15 @@ function pairs(source: string, pattern: RegExp): Array<[string, string]> {
   );
 }
 
-function frustrationConstant(name: string): number {
-  const match: RegExpMatchArray | null = FRUSTRATION.match(
-    FRUSTRATION_CONSTANT_PATTERN(name),
-  );
-
-  expect({ name, found: Boolean(match) }).toEqual({ name, found: true });
-
-  return Number(match![1]);
-}
-
 /* ------------------------------------------------------------------ */
 /* Wiring                                                              */
 /* ------------------------------------------------------------------ */
 
 describe("User Flows overview tiles carry their own text", () => {
   test("each tile label is paired with its description", () => {
+    // The (i) after the label's last word (WordsWithInfoTooltip, #8044).
     expect(OVERVIEW).toContain(
-      'import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";',
+      'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";',
     );
     expect(OVERVIEW).toContain(
       'import { RUM_USER_FLOW_METRIC_DESCRIPTIONS } from "../MetricDescriptions/RumMetricDescriptions";',
@@ -247,9 +235,14 @@ describe("User Flows overview tiles carry their own text", () => {
 
     expect(tile).toContain("tooltip: string;");
     expect(tile).not.toContain("tooltip?:");
+    // The label is drawn, and named to the (i), in the reader's language.
     expect(tile).toContain(
-      "<InfoTooltip label={props.label} text={props.tooltip} dataTestId={`${props.testId}-info`} />",
+      "const label: string = translator.translateText(props.label) || props.label;",
     );
+    expect(tile).toContain(
+      "<WordsWithInfoTooltip text={label} label={props.label} description={props.tooltip} infoDataTestId={`${props.testId}-info`} />",
+    );
+    expect(tile).not.toContain("<InfoTooltip");
   });
 
   test("the findings cards are buttons, so they carry no (i)", () => {
@@ -305,7 +298,10 @@ describe("User Flows tables carry their own text", () => {
     );
 
     expect(helper).toContain(
-      "{props.children ?? props.label} <InfoTooltip label={props.label} text={props.tooltip}",
+      "const label: string = translator.translateText(props.label) || props.label;",
+    );
+    expect(helper).toContain(
+      "{props.children ?? label} <InfoTooltip label={label} text={props.tooltip}",
     );
 
     const pagesHeader: string = squash(
@@ -376,13 +372,20 @@ describe("User Flows tables carry their own text", () => {
 
 describe("the User Flows detail panel carries its own text", () => {
   test("every figure in the node and transition panels is paired with its description", () => {
+    // The (i) after the label's last word (WordsWithInfoTooltip, #7348).
     expect(DETAIL_PANEL).toContain(
-      'import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";',
+      'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";',
     );
-    expect(pairs(DETAIL_PANEL, DETAIL_STAT_PATTERN)).toEqual([
+    expect(pairs(squash(DETAIL_PANEL), DETAIL_STAT_PATTERN)).toEqual([
       ['"Sessions"', "detailTransitionSessions"],
-      ["{`Share of ${sourceLabel}`}", "detailShareOfSource"],
-      ["{`Share of ${targetLabel}`}", "detailShareOfTarget"],
+      [
+        '{translator.translateTemplate( "Share of {{page}}", { page: sourceLabel }, { setsValuesApart: true }, )}',
+        "detailShareOfSource",
+      ],
+      [
+        '{translator.translateTemplate( "Share of {{page}}", { page: targetLabel }, { setsValuesApart: true }, )}',
+        "detailShareOfTarget",
+      ],
       ['"Returning to a seen page"', "detailReturning"],
       ['"Sessions at this step"', "detailStepSessions"],
       [
@@ -423,16 +426,29 @@ describe("the User Flows detail panel carries its own text", () => {
     expect(stat).toContain("tooltip: string;");
     expect(stat).not.toContain("tooltip?:");
     expect(stat).toContain(
-      "<InfoTooltip label={props.label} text={props.tooltip} />",
+      "const label: string = translator.translateText(props.label) || props.label;",
     );
+    /*
+     * Inside the label's own line of text, after its last word (issue
+     * #7348): never a flex sibling pushed to the card's far edge.
+     */
+    expect(stat).toContain(
+      '<p className="text-xs font-medium text-gray-500"> <WordsWithInfoTooltip text={label} label={label} description={props.tooltip} /> </p>',
+    );
+    expect(stat).not.toContain("<InfoTooltip");
     expect(stat).not.toContain("<button");
     expect(list).toContain("tooltip: string;");
     expect(list).not.toContain("tooltip?:");
 
+    expect(list).toContain(
+      "const title: string = translator.translateText(props.title) || props.title;",
+    );
+
     const info: number = indexOfOrFail(
       list,
-      "<InfoTooltip label={props.title} text={props.tooltip}",
+      "<WordsWithInfoTooltip text={title} label={title} description={props.tooltip} infoDataTestId={`${props.testId}-info`} />",
     );
+    expect(list).not.toContain("<InfoTooltip");
     const rows: number = indexOfOrFail(list, "props.items.map(");
 
     // The (i) is drawn before, and outside, the list of row buttons.
@@ -536,11 +552,12 @@ describe("Replay Health figures carry their own text", () => {
       ),
     );
 
+    // Each (i) after its title's last word (WordsWithInfoTooltip, #8044).
     expect(counterList).toContain(
-      "<InfoTooltip label={props.title} text={props.tooltip}",
+      "<WordsWithInfoTooltip text={translator.translateText(props.title) || props.title} label={props.title} description={props.tooltip}",
     );
     expect(meter).toContain(
-      "<InfoTooltip label={props.label} text={props.tooltip}",
+      "text={translator.translateText(props.label) || props.label} label={props.label} description={props.tooltip}",
     );
   });
 
@@ -687,7 +704,7 @@ describe("User Flows texts match what the page computes", () => {
     expect(RECORDER).toContain("url: this.routeRecorder.getCurrentUrl(),");
     // The read keeps each signal-bearing chunk with that url.
     expect(USER_FLOW_READ).toContain(
-      "(url, toFloat64(errorCount), toFloat64(rageClickCount + deadClickCount + errorClickCount + refreshRageCount)),",
+      "(url, toFloat64(errorCount), toFloat64(rageClickCount + deadClickCount + errorClickCount + refreshRageCount + customSignalFrustrationCount)),",
     );
     expect(RUM_USER_FLOW_METRIC_DESCRIPTIONS.pageErrors).toContain(
       "placed on the page the visitor was on when its recording chunk was sent",
@@ -720,42 +737,86 @@ describe("User Flows texts match what the page computes", () => {
     }
   });
 
-  test("Frustrated names the four signals with the recorder's own thresholds", () => {
+  test("Frustrated names the four signals and the application's own, and leaves their rules to the Frustration Signals page", () => {
     expect(USER_FLOW_READ).toContain(
-      "toFloat64(sum(rageClickCount + deadClickCount + errorClickCount + refreshRageCount)) AS flowFrustrationTotal",
+      "toFloat64(sum(rageClickCount + deadClickCount + errorClickCount + refreshRageCount + customSignalFrustrationCount)) AS flowFrustrationTotal",
     );
-    expect(frustrationConstant("RAGE_CLICK_THRESHOLD")).toBe(3);
-    expect(frustrationConstant("RAGE_CLICK_WINDOW_MS")).toBe(1000);
-    expect(frustrationConstant("DEAD_CLICK_TIMEOUT_MS")).toBe(3000);
-    expect(frustrationConstant("ERROR_CLICK_WINDOW_MS")).toBe(1000);
+    /*
+     * The default rules: each application can change them on its
+     * Frustration Signals page (issue #6443), and the recorders fall back
+     * to these when a server sends no rules.
+     */
+    expect(SESSION_REPLAY_FRUSTRATION_LIMITS.rageClickCount.defaultValue).toBe(
+      3,
+    );
+    expect(
+      SESSION_REPLAY_FRUSTRATION_LIMITS.rageClickWindowMs.defaultValue,
+    ).toBe(1000);
+    expect(
+      SESSION_REPLAY_FRUSTRATION_LIMITS.deadClickTimeoutMs.defaultValue,
+    ).toBe(3000);
+    expect(
+      SESSION_REPLAY_FRUSTRATION_LIMITS.errorClickWindowMs.defaultValue,
+    ).toBe(1000);
+    expect(
+      SESSION_REPLAY_FRUSTRATION_LIMITS.refreshRageReloadCount.defaultValue,
+    ).toBe(3);
+    expect(
+      SESSION_REPLAY_FRUSTRATION_LIMITS.refreshRageWindowSeconds.defaultValue,
+    ).toBe(60);
     expect(RUM_SESSION_MODEL).toContain(
-      '"Bursts of >=3 reloads of the same path within 60s"',
+      "Bursts of reloads of the same path, by the application's rule (by default 3 or more within 60s)",
     );
+    // The detector judges clicks by the application's rules, not fixed numbers.
+    for (const ruleRead of [
+      "this.rules.rageClick.clickCount",
+      "this.rules.rageClick.windowMs",
+      "this.rules.rageClick.radiusPx",
+      "this.rules.deadClick.timeoutMs",
+      "this.rules.errorClick.isEnabled",
+    ]) {
+      expect(FRUSTRATION).toContain(ruleRead);
+    }
 
     /*
      * Refresh rage counts page LOADS of one path, the first load included:
      * the recorder logs every start, not only reloads, so three loads (two
      * reloads, or A -> B -> A -> B -> A by full page loads) are enough -
-     * which is why the text says "loaded 3 or more times", not "reloads".
+     * which is why the text says the same page "loaded again and again",
+     * not "reloads".
      */
     expect(SESSION_ID).toContain(
       "const REFRESH_RAGE_WINDOW_MS: number = 60 * 1000;",
     );
     expect(SESSION_ID).toContain("const REFRESH_RAGE_THRESHOLD: number = 3;");
-    expect(SESSION_ID).toContain(
-      "return loadCountInWindow >= REFRESH_RAGE_THRESHOLD;",
+    expect(squash(SESSION_ID)).toContain(
+      "threshold: number = REFRESH_RAGE_THRESHOLD, ): boolean { return loadCountInWindow >= threshold;",
     );
     expect(countOf(RECORDER, "SessionId.recordPageLoad(")).toBe(1);
     expect(squash(RECORDER)).toContain(
-      "const refreshRageCount: number = SessionId.recordPageLoad( this.windowRef.location.href, Date.now(), );",
+      "const refreshRageCount: number = SessionId.recordPageLoad( this.windowRef.location.href, Date.now(), refreshRage.windowSeconds * 1000, );",
+    );
+    expect(squash(RECORDER)).toContain(
+      "SessionId.isRefreshRage(refreshRageCount, refreshRage.reloadCount)",
     );
 
     const text: string = RUM_USER_FLOW_METRIC_DESCRIPTIONS.pageFrustrated;
 
-    expect(text).toContain("3 or more clicks within a second in one spot");
-    expect(text).toContain("did nothing for 3 seconds");
-    expect(text).toContain("an error within a second of a click");
-    expect(text).toContain("the same page loaded 3 or more times in a minute");
+    /*
+     * The tooltip names the four and the application's own, and sends the
+     * reader to the page that holds this application's rules: it states no
+     * number, because the numbers are each application's to change.
+     */
+    expect(text).toContain(
+      "a rage click, a dead click, an error right after a click, the same page loaded again and again",
+    );
+    expect(text).toContain(
+      "one of your own signals that counts as frustration",
+    );
+    expect(text).toContain(
+      "each as the application's Frustration Signals page defines it",
+    );
+    expect(text).not.toMatch(/\d/);
     expect(text).not.toContain("reloads within a minute");
   });
 
@@ -774,10 +835,10 @@ describe("User Flows detail panel texts match the map it explains", () => {
     const panel: string = squash(DETAIL_PANEL);
 
     expect(panel).toContain(
-      "label={`Share of ${sourceLabel}`} tooltip={RUM_USER_FLOW_METRIC_DESCRIPTIONS.detailShareOfSource} value={formatUserFlowShare( source && source.sessions > 0 ? link.sessions / source.sessions : 0, )}",
+      'label={translator.translateTemplate( "Share of {{page}}", { page: sourceLabel }, { setsValuesApart: true }, )} tooltip={RUM_USER_FLOW_METRIC_DESCRIPTIONS.detailShareOfSource} value={formatUserFlowShare( source && source.sessions > 0 ? link.sessions / source.sessions : 0, translator, )}',
     );
     expect(panel).toContain(
-      "label={`Share of ${targetLabel}`} tooltip={RUM_USER_FLOW_METRIC_DESCRIPTIONS.detailShareOfTarget} value={formatUserFlowShare( target && target.sessions > 0 ? link.sessions / target.sessions : 0, )}",
+      'label={translator.translateTemplate( "Share of {{page}}", { page: targetLabel }, { setsValuesApart: true }, )} tooltip={RUM_USER_FLOW_METRIC_DESCRIPTIONS.detailShareOfTarget} value={formatUserFlowShare( target && target.sessions > 0 ? link.sessions / target.sessions : 0, translator, )}',
     );
     // Source and target are in lived order, whichever way the map runs.
     expect(USER_FLOW_ENGINE).toContain(
@@ -820,7 +881,7 @@ describe("User Flows detail panel texts match the map it explains", () => {
       "graph.sessions > 0 ? node.sessions / graph.sessions : 0;",
     );
     expect(panel).toContain(
-      "columnTotal > 0 ? node.sessions / columnTotal : 0, )} of the step`",
+      'hint={translator.translateTemplate("{{share}} of the step", { share: formatUserFlowShare( columnTotal > 0 ? node.sessions / columnTotal : 0, translator, ), })}',
     );
     // graph.sessions: the journeys the map draws, those with the anchor.
     expect(USER_FLOW_ENGINE).toContain("sessions: slices.length,");
@@ -994,9 +1055,9 @@ describe("Users texts match the per-person rollup", () => {
     );
   });
 
-  test("Signals adds up errors and the four frustration counters; a live session keeps a maximum", () => {
+  test("Signals adds up errors, the four frustration counters and the application's own; a live session keeps a maximum", () => {
     expect(REPLAY_READ).toContain(
-      '"(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount)"',
+      '"(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount)"',
     );
     expect(REPLAY_READ).toContain(
       '{ alias: "rollupErrorCount", expression: "toFloat64(sum(aggErrorCount))" },',
@@ -1005,7 +1066,7 @@ describe("Users texts match the per-person rollup", () => {
       "errorCount: Math.max(previous.errorCount, next.errorCount),",
     );
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.signals).toContain(
-      "rage, dead and error clicks and repeated reloads",
+      "Frustration: rage, dead and error clicks, repeated reloads and your own.",
     );
     expect(RUM_REPLAY_USERS_METRIC_DESCRIPTIONS.signals).toContain(
       "A live session can show fewer until it is closed off",

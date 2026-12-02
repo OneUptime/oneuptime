@@ -23,7 +23,7 @@ Chaque minute, OneUptime interroge chaque connexion activée dont l'intervalle d
 
 ## Avant de commencer
 
-- Dans OneUptime, le rôle Project Owner, Project Admin ou Security Admin. Les rôles Security Member et Security Viewer voient les connexions et l'historique de leurs exécutions, mais ne peuvent pas les modifier.
+- Dans OneUptime, le rôle Propriétaire du projet, Administrateur du projet ou Administrateur de la sécurité. Les rôles Membre de la sécurité et Lecteur de la sécurité voient les connexions et l'historique de leurs exécutions, mais ne peuvent pas les modifier.
 - Un super administrateur Google Workspace, pour autoriser la délégation au niveau du domaine, et un administrateur en tant que lequel le compte de service agit, avec le privilège Reports. Un super administrateur l'a.
 - Un projet Google Cloud dans lequel vous pouvez créer un compte de service et activer l'Admin SDK API.
 - Pour l'activité Drive, une édition dotée du journal d'audit de Drive, comme Business Standard, Business Plus, Enterprise ou Education.
@@ -45,10 +45,11 @@ La connexion s'authentifie avec la clé d'un compte de service et la [délégati
 1. Dans la [console d'administration Google](https://admin.google.com), en tant que super administrateur, ouvrez **Security → Access and data control → API controls → Manage domain-wide delegation**, et sélectionnez **Add new**.
 2. Saisissez l'**Unique ID** du compte de service comme **Client ID**, et `https://www.googleapis.com/auth/admin.reports.audit.readonly` comme **OAuth scope**. Sélectionnez **Authorize**. Google peut mettre quelques minutes à l'appliquer.
 3. Pour que les playbooks puissent suspendre, réactiver et déconnecter des utilisateurs (voir [Confinement](/docs/telemetry/security-cases#confinement)), ajoutez `https://www.googleapis.com/auth/admin.directory.user` et `https://www.googleapis.com/auth/admin.directory.user.security` aux champs d'application du même client, séparés par des virgules. L'administrateur en tant que lequel la connexion agit doit alors gérer ces utilisateurs.
+4. Pour qu'un [dossier de sécurité](/docs/telemetry/security-cases#comment-oneuptime-vérifie-une-étape) puisse vérifier qu'un compte ajouté à un groupe par une attaque en a bien été retiré, ajoutez `https://www.googleapis.com/auth/admin.directory.group.member.readonly` de la même façon. Ce champ d'application ne lit que les membres d'un groupe, pour un administrateur autorisé à lire les groupes. Sans lui, le dossier nomme chacune de ces modifications pour que vous la confirmiez, et indique quel champ d'application ajouter, avec un lien vers le formulaire de cette connexion dans **Événements de sécurité → Connexions** pour qui peut la modifier. **Tester la connexion** indique, sous **Read groups for security cases**, si le champ d'application est présent, avant qu'un dossier en ait besoin.
 
 ### Ajouter la connexion dans OneUptime
 
-Ouvrez **Produits → Événements de sécurité → Connexions** (`/dashboard/{projectId}/security-events/connections`), cliquez sur **Ajouter une connexion**, choisissez **Google Workspace** sous **Identité**, et cliquez sur **Suivant**. Saisissez l'**Administrator email**, cliquez sur **Suivant**, et collez le contenu du fichier de clé dans **JSON du compte de service**. À l'étape **Interrogation**, activez **Activité Drive** pour lire aussi Drive.
+Ouvrez **Produits → Événements de sécurité → Connexions** (`/dashboard/{projectId}/security-events/connections`), cliquez sur **Ajouter une connexion**, choisissez **Google Workspace** sous **Identité**, et cliquez sur **Suivant**. Saisissez l'**E-mail de l'administrateur**, cliquez sur **Suivant**, et collez le contenu du fichier de clé dans **JSON du compte de service**. À l'étape **Interrogation**, activez **Activité Drive** pour lire aussi Drive.
 
 ### La tester avant d'enregistrer
 
@@ -57,7 +58,7 @@ Cliquez sur **Tester ces paramètres** sous **Tester avant d'enregistrer**. Le t
 
 | Réglage | Ce qu'il faut saisir |
 | --- | --- |
-| **Administrator email** | L'adresse de l'administrateur en tant que lequel le compte de service agit, comme `admin@example.com`. Il doit avoir le privilège Reports. |
+| **E-mail de l'administrateur** | L'adresse de l'administrateur en tant que lequel le compte de service agit, comme `admin@example.com`. Il doit avoir le privilège Reports. |
 | **Activité Drive** | Facultatif, désactivé par défaut. Activé, chaque interrogation lit aussi les partages et téléchargements de Drive. |
 | **JSON du compte de service** | Le fichier de clé entier, qui contient `client_email` et `private_key`. Il est chiffré, jamais renvoyé par l'API et plus jamais affiché. Remplacez-le avec **Mettre à jour les identifiants** sur la connexion. |
 
@@ -103,7 +104,7 @@ Changer le **Intervalle d'interrogation (minutes)** n'y change rien : il décide
 Cliquez sur **Diagnostics** sur une connexion pour voir ses exécutions récentes et travailler avec elle à la main. Quiconque peut modifier la connexion peut les lancer ; quiconque peut la voir peut lire l'historique.
 
 - **Exécuter maintenant** lance tout de suite une interrogation, avec le curseur habituel, même quand la connexion n'est pas **Activé**.
-- **Preview audit events** lit une plage de temps de 7 jours au plus et n'importe rien.
+- **Aperçu des événements d'audit** lit une plage de temps de 7 jours au plus et n'importe rien.
 - **Importer cette plage de temps** importe une plage de 7 jours au plus, après votre confirmation, sans déplacer le curseur. Les activités déjà importées sont sautées. Google conserve 6 mois de journaux d'audit.
 - **Copier les diagnostics** sur une exécution copie son rapport pour le support. Il ne contient jamais d'identifiants.
 
@@ -117,9 +118,10 @@ Cliquez sur **Diagnostics** sur une connexion pour voir ses exécutions récente
 | **Authenticate with Google** | Google laisse le compte de service agir en tant que l'administrateur : la délégation au niveau du domaine est en place. |
 | **Read the audit logs** | Les journaux de connexion et d'administration des dernières 24 heures peuvent être lus. |
 | **Read Drive activity** | Seulement avec l'option activée : le journal de Drive peut être lu. |
+| **Read groups for security cases** | Google laisse le compte de service lire les membres d'un groupe en tant que l'administrateur, avec `https://www.googleapis.com/auth/admin.directory.group.member.readonly` : c'est avec cela qu'un dossier de sécurité vérifie une modification de groupe. Sans ce champ d'application, c'est un avertissement qui nomme le champ d'application à ajouter, puisque l'interrogation fonctionne sans lui. |
 | **Activities available to import** | Combien d'activités de connexion et d'administration contiennent les dernières 24 heures, 1 000 au plus pour chacune, `1000+` veut donc dire davantage. Aucune est un avertissement. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Le côté de OneUptime lui-même : un processus prend les tâches de la file Worker, la tâche d'interrogation s'exécute chaque minute, et le stockage des événements de sécurité répond. |
-| **Scheduled polling** | Pour une connexion enregistrée : l'interrogation est activée, aucune exécution n'est bloquée en attente d'un worker, et les interrogations s'exécutent à l'heure. |
+| **Interrogation planifiée** | Pour une connexion enregistrée : l'interrogation est activée, aucune exécution n'est bloquée en attente d'un worker, et les interrogations s'exécutent à l'heure. |
 
 Chaque requête d'un test a un délai de 20 secondes. Un test n'importe jamais rien et ne déplace jamais le curseur, et chaque vérification en échec dit ce qu'il faut changer.
 
@@ -129,7 +131,7 @@ La **Dernière erreur** de la connexion conserve le message d'erreur complet, id
 
 :::details Dernière erreur indique `token request failed`
 - `unauthorized_client` : le compte de service n'a pas de délégation au niveau du domaine pour le champ d'application. Ajoutez son **Unique ID** avec `https://www.googleapis.com/auth/admin.reports.audit.readonly` sous **Manage domain-wide delegation**.
-- `invalid_grant` avec `Invalid email or User ID` : l'**Administrator email** n'est pas un utilisateur de ce Google Workspace.
+- `invalid_grant` avec `Invalid email or User ID` : l'**E-mail de l'administrateur** n'est pas un utilisateur de ce Google Workspace.
 - `invalid_grant` avec `Invalid JWT Signature` : la clé a été supprimée ou désactivée. Créez une nouvelle clé, et enregistrez-la avec **Mettre à jour les identifiants**.
 :::
 

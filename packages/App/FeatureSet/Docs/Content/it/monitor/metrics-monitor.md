@@ -41,7 +41,7 @@ In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Met
 
 ### Aggiungere le query delle metriche
 
-In **Metrica da osservare**, scegliete una **Metrica** e come aggregarla con **Aggregate by**. Aprite **Filters & grouping** per filtrare per attributi o per raggruppare con **Raggruppa per**. Fate clic su **Aggiungi metrica** per un'altra query, o su **Aggiungi formula** per combinarle. Il grafico sotto le query mostra le ultime ore, con il valore della regola come linea rossa, così vedete i valori che la regola controllerà.
+In **Metrica da osservare**, scegliete una **Metrica** e come aggregarla con **Aggrega per**. Aprite **Filtri e raggruppamento** per filtrare per attributi o per raggruppare con **Raggruppa per**. Fate clic su **Aggiungi metrica** per un'altra query, o su **Aggiungi formula** per combinarle. Il grafico sotto le query mostra le ultime ore, con il valore della regola come linea rossa, così vedete i valori che la regola controllerà.
 
 ### Dire quando avvisare
 
@@ -63,9 +63,9 @@ Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica*
 | Campo | Cosa fa | Predefinito |
 | --- | --- | --- |
 | **Metrica** | La metrica da interrogare. | Obbligatorio |
-| **Aggregate by** | Come i valori di ogni intervallo di tempo vengono combinati in un punto dati: Media, Somma, Min, Max, Conteggio, oppure un percentile (P50, P75, P90, P95 o P99). | Media |
-| **Filter by attributes** (in **Filters & grouping**) | Solo le serie i cui attributi soddisfano queste condizioni. | Nessun filtro |
-| **Raggruppa per** (in **Filters & grouping**) | Una serie per ogni valore unico di questi attributi (vedete [Avvisi per serie](#avvisi-per-serie-group-by)). | Una sola serie |
+| **Aggrega per** | Come i valori di ogni intervallo di tempo vengono combinati in un punto dati: Media, Somma, Min, Max, Conteggio, oppure un percentile (P50, P75, P90, P95 o P99). | Media |
+| **Filtra per attributi** (in **Filtri e raggruppamento**) | Solo le serie i cui attributi soddisfano queste condizioni. | Nessun filtro |
+| **Raggruppa per** (in **Filtri e raggruppamento**) | Una serie per ogni valore unico di questi attributi (vedete [Avvisi per serie](#avvisi-per-serie-group-by)). | Una sola serie |
 
 Ogni query e ogni formula riceve una variabile (`a`, `b`, `c` e così via) nell'ordine in cui le aggiungete.
 
@@ -97,7 +97,7 @@ Più lunga è la finestra, più largo è ogni intervallo di raggruppamento, quin
 ## Come viene valutato
 
 - **Ogni minuto.** Un monitor metriche non viene controllato da sonde, quindi non ha un intervallo da impostare né una pagina **Sonde e intervallo**.
-- **Prima le query, poi le formule.** Ogni query restituisce un punto dati per intervallo di raggruppamento dell'intervallo di tempo, secondo il suo **Aggregate by**. Le formule vengono calcolate per ogni intervallo a partire dai punti dati delle query.
+- **Prima le query, poi le formule.** Ogni query restituisce un punto dati per intervallo di raggruppamento dell'intervallo di tempo, secondo il suo **Aggrega per**. Le formule vengono calcolate per ogni intervallo a partire dai punti dati delle query. Una query che conta ciò che è successo, la somma o il conteggio di un contatore o di un istogramma, conta 0 in un intervallo in cui non ha alcun punto dati, una volta che l'intervallo è finito da un minuto, quindi una quota di errori è 0% dove nulla è fallito. Un indicatore, una media o un percentile senza punto dati è sconosciuto, e la formula tralascia quell'intervallo.
 - **Poi la misura della regola.** La regola riduce i punti dati della sua metrica a ciò che confronta con il suo valore, come dice **Misurato come**:
 
 | Misurato come | Nei criteri personalizzati | La condizione viene verificata su… |
@@ -111,12 +111,13 @@ Più lunga è la finestra, più largo è ogni intervallo di raggruppamento, quin
 
 - **Criteri dall'alto verso il basso.** In un monitor senza Group By decide il primo criterio che corrisponde, quindi mettete per primo il più grave. Un monitor raggruppato controlla ogni criterio per ogni serie (vedete [La valutazione dei criteri cambia](#la-valutazione-dei-criteri-cambia)).
 - **Nessun dato non è zero.** Quando la query non restituisce punti dati nell'intervallo, la regola fa ciò che dice **Se non ci sono dati**, in **Altri campi** di **Quando avvisare**: **Niente** (il predefinito: la regola non corrisponde), **Contare come zero** o **Avvisare, come se corrispondesse**.
-- **Ogni valore richiede tutto l'intervallo di tempo.** Una serie soddisfa una regola misurata come **Ogni valore (l'intera finestra)** solo quando i suoi punti dati coprono l'intervallo di tempo, dal suo inizio a ora, senza un vuoto di più di un punto dati mancante. I dati che continuano ad arrivare in ritardo (quelli di CloudWatch, o quelli di un collector il cui orologio è indietro) contano fin dove arrivano, e l'avviso o l'incidente indica con quanto ritardo arrivano. Un host, un container o un deployment che ha appena iniziato a inviare dati, o che è rimasto in silenzio per un po', attende di avere i dati di un intero intervallo di tempo, e il registro di valutazione indica a che punto è: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Una serie il cui avviso o incidente è già aperto viene giudicata solo sui suoi punti dati, quindi un breve vuoto nei suoi dati non lo risolve. Se la metrica invia dati meno spesso di quanto duri l'intervallo di tempo, un singolo punto dati vale per tutto l'intervallo una volta che ha qualche minuto; per giudicare quanto dura un valore, l'intervallo di tempo deve coprire almeno due intervalli di invio.
+- **Una serie che finisce equivale all'assenza di dati.** Quando il receiver Prometheus di un collector non riesce più a leggere una serie, perché la sua raccolta è fallita o la serie è scomparsa, invia un marcatore di obsolescenza: un punto dati senza valore. La serie finisce lì. Un marcatore non è mai un valore pari a 0: un intervallo di raggruppamento che contiene solo marcatori non ha alcun punto dati, e un marcatore accanto a valori reali non ne cambia nessuno. Quindi una raccolta fallita non fa mai scattare una regola che avvisa sotto una soglia, e una regola che avvisa del silenzio scatta non appena l'intervallo di tempo non contiene altro che marcatori.
+- **Ogni valore richiede tutto l'intervallo di tempo.** Una serie soddisfa una regola misurata come **Ogni valore (l'intera finestra)** solo quando i suoi punti dati coprono l'intervallo di tempo, dal suo inizio a ora, senza un vuoto di più di un punto dati mancante. I dati che continuano ad arrivare in ritardo (quelli di CloudWatch, o quelli di un collector il cui orologio è indietro) contano fin dove arrivano, e l'avviso o l'incidente indica con quanto ritardo arrivano. Un host, un container o un deployment che ha appena iniziato a inviare dati, o che è rimasto in silenzio per un po', attende di avere i dati di un intero intervallo di tempo, e il log di valutazione indica a che punto è: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Una serie il cui avviso o incidente è già aperto viene giudicata solo sui suoi punti dati, quindi un breve vuoto nei suoi dati non lo risolve. Se la metrica invia dati meno spesso di quanto duri l'intervallo di tempo, un singolo punto dati vale per tutto l'intervallo una volta che ha qualche minuto; per giudicare quanto dura un valore, l'intervallo di tempo deve coprire almeno due intervalli di invio.
 - **L'interruzione di OneUptime stesso non è silenzio.** Finché l'intervallo di tempo contiene un periodo in cui OneUptime stesso non riceveva dati (si stava riavviando, veniva aggiornato o recuperava un arretrato), il controllo attende: lo stato non cambia e nessun incidente o avviso viene aperto o risolto, qualunque cosa dica **Se non ci sono dati**. Vedete [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Criteri
 
-Questi monitor valutano sempre il **Metric Value**: il valore aggregato della query di metriche o della formula configurata. **Quando avvisare** imposta un criterio a partire da **Misurato come**, **Finestra temporale**, **Condizione** e **Valore**. Quando la metrica ha un'unità, scegliete l'unità del valore accanto. La sua **Condizione** è **Sopra**, **Pari o superiore a**, **Sotto**, **Pari o inferiore a**, **Esattamente**, **Insolitamente alto**, **Insolitamente basso**, **Insolitamente alto o basso**, **Previsto sopra** o **Previsto sotto**. Per più criteri, come fasce di gravità, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Metrica**, un'**Aggregazione**, una **Condizione** e una **Soglia**.
+Questi monitor valutano sempre il **Valore della metrica**: il valore aggregato della query di metriche o della formula configurata. **Quando avvisare** imposta un criterio a partire da **Misurato come**, **Finestra temporale**, **Condizione** e **Valore**. Quando la metrica ha un'unità, scegliete l'unità del valore accanto. La sua **Condizione** è **Sopra**, **Pari o superiore a**, **Sotto**, **Pari o inferiore a**, **Esattamente**, **Tutto tranne**, **Insolitamente alto**, **Insolitamente basso**, **Insolitamente alto o basso**, **Previsto sopra** o **Previsto sotto**. Per più criteri, come fasce di gravità, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Metrica**, un'**Aggregazione**, una **Condizione** e una **Soglia**.
 
 | Condizione | Corrisponde quando il valore è… |
 | --- | --- |
@@ -125,9 +126,10 @@ Questi monitor valutano sempre il **Metric Value**: il valore aggregato della qu
 | **Minore di** | sotto la soglia |
 | **Minore o uguale a** | pari alla soglia o inferiore |
 | **Uguale a** | esattamente la soglia |
-| **Anomalously High** | sopra l'intervallo atteso per quest'ora della settimana |
-| **Anomalously Low** | sotto quell'intervallo |
-| **Anomalous** | fuori da quell'intervallo, in un senso o nell'altro |
+| **Diverso da** | tutto tranne la soglia |
+| **Anomalmente alto** | sopra l'intervallo atteso per quest'ora della settimana |
+| **Anomalmente basso** | sotto quell'intervallo |
+| **Anomalo** | fuori da quell'intervallo, in un senso o nell'altro |
 | **Previsto sopra** | è diretto sopra la soglia: la sua tendenza la supera entro la fine di **Orizzonte** |
 | **Previsto sotto** | è diretto sotto la soglia, entro la fine di **Orizzonte** |
 | **Nessun dato** | assente: la query non ha inviato nulla nella finestra |
@@ -148,7 +150,7 @@ Una somma o un conteggio conta come basso solo su un punto dati completo seguito
 
 Un monitor metriche creato in Crea monitor parte con una regola sulla sua prima query: **La media** in **Ultimi 5 minuti**, **Sopra** il **Valore** che inserite, e **Crea un avviso**.
 
-Un nuovo monitor metriche creato tramite l'API o Terraform senza criteri parte con due criteri sulla sua prima query, entrambi con l'aggregazione **Any Value**:
+Un nuovo monitor metriche creato tramite l'API o Terraform senza criteri parte con due criteri sulla sua prima query, entrambi con l'aggregazione **Qualsiasi valore**:
 
 | Criterio | Condizione | Effetto |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ Un nuovo monitor metriche creato tramite l'API o Terraform senza criteri parte c
 
 ## Esempio pratico: una coda che cresce
 
-Volete un incidente quando la coda di checkout resta profonda. La query `a` è il gauge `checkout.queue.depth`, con **Aggregate by** Max, e la **Finestra temporale** è **Ultimi 5 minuti**. Una valutazione vede questi cinque punti dati di un minuto:
+Volete un incidente quando la coda di checkout resta profonda. La query `a` è il gauge `checkout.queue.depth`, con **Aggrega per** Max, e la **Finestra temporale** è **Ultimi 5 minuti**. Una valutazione vede questi cinque punti dati di un minuto:
 
 | Minuto | 10:01 | 10:02 | 10:03 | 10:04 | 10:05 |
 | --- | --- | --- | --- | --- | --- |
@@ -193,10 +195,24 @@ Senza Group By, lo stesso monitor è un singolo scalare: la query riduce tutti g
 
 Ogni avviso per gruppo segue il proprio gruppo. Quando l'host A torna sotto la soglia, il suo avviso si risolve per conto proprio, e quello dell'host B resta aperto finché l'host B non si riprende. Il ripristino di un gruppo non chiude mai l'avviso di un altro.
 
+### Ogni serie nella panoramica
+
+La **Panoramica** del monitor elenca in **Serie** ogni serie letta dal suo ultimo controllo: le etichette della serie, come le nominano i suoi avvisi, il suo ultimo valore, i criteri che soddisfa e il suo incidente o avviso aperto. Una serie che mantiene lo stato del monitor mostra **Mantiene lo stato**. Un monitor con molte serie ne elenca 50, prima quelle che mantengono lo stato o soddisfano un criterio, e dice quante sono.
+
+### Cosa conserva ogni avviso
+
+Ogni avviso o incidente aperto per un gruppo conserva il controllo che lo ha aperto solo per quel gruppo: la sua serie, i suoi punti e il riepilogo della valutazione. Nessun controllo conservato supera 256 KB, e i log di uno che è stato ridotto per rientrarvi lo dicono.
+
+Gli avvisi e gli incidenti aperti prima conservavano tutti i gruppi della valutazione, fino a decine di megabyte ciascuno, sul record e di nuovo su ognuno dei suoi cambi di stato. Dopo l'aggiornamento, un job eseguito ogni ora li riduce poco alla volta, conservando il gruppo di ciascun record, finché non ne resta nessuno.
+
+> [!NOTE]
+> In un'installazione self-hosted, PostgreSQL riutilizza lo spazio lasciato dai controlli ridotti, ma non lo restituisce al disco. Per ridurre il database una volta ridotti, eseguite `VACUUM FULL` sulle tabelle più grandi in una finestra di manutenzione, perché blocca ogni tabella mentre la riscrive, oppure usate `pg_repack`, che non la blocca.
+
 ### La valutazione dei criteri cambia
 
-- **I monitor raggruppati valutano ogni criterio.** Così livelli di gravità diversi possono scattare su gruppi diversi nello stesso momento: con «Critical: maggiore di 95» sopra «Warning: maggiore di 80», un host al 96% apre un avviso critico mentre un host all'85% apre un avviso di warning, nello stesso controllo. Un host che supera entrambi i livelli riceve comunque esattamente un avviso, quello del primo criterio che corrisponde, quindi **ordinate i criteri dal più grave al meno grave**.
+- **I monitor raggruppati valutano ogni criterio.** Così livelli di gravità diversi possono scattare su gruppi diversi nello stesso momento: con «Critical: maggiore di 95» sopra «Warning: maggiore di 80», un host al 96% apre un avviso critico mentre un host all'85% apre un avviso di warning, nello stesso controllo. Un host che supera entrambi i livelli riceve comunque esattamente un avviso, quello del primo criterio che corrisponde, quindi **ordinate i criteri dal più grave al meno grave**. I livelli sono criteri sulla stessa metrica che differiscono solo nelle soglie. Criteri su metriche diverse aprono ciascuno il proprio avviso: un host che supera la sua soglia di CPU e la sua soglia di memoria nello stesso controllo riceve due avvisi.
 - **I monitor non raggruppati si fermano al primo criterio che corrisponde.** Scatta solo quel criterio, un motivo in più per mettere il criterio di avviso sopra quello di buona salute: un criterio di buona salute ampio messo per primo corrisponde quasi a ogni controllo e impedisce che il criterio di avviso sotto venga mai valutato.
+- **Lo stato di un monitor raggruppato torna con le serie che lo hanno cambiato.** Il monitor ha un solo stato, impostato dal primo criterio che corrisponde tra quelli che cambiano lo stato: un preavviso che si limita ad avvisare non ne imposta nessuno. Un criterio che lo riporta soltanto al suo **Stato predefinito del monitor**, senza aprire avvisi né incidenti, attende le serie che hanno soddisfatto un criterio che imposta un altro stato, e corrisponde quando ciascuna di esse lo soddisfa: un host che non è mai stato vicino alla soglia non riporta indietro il monitor. Fino ad allora il monitor mantiene il suo stato, anche quando nessun criterio che cambia lo stato corrisponde, così un criterio di buona salute poco sotto la soglia impedisce a una serie che oscilla intorno a essa di far cambiare continuamente lo stato. L'avviso di ogni serie continua a risolversi per conto proprio.
 
 | Host | Disco usato | Critical (> 95) | Warning (> 80) | Avviso generato |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Raggruppate per un attributo che identifichi davvero una cosa distinta per cui a
 Non raggruppate una metrica che è già un singolo scalare per l'intero sistema (un flag di leader dell'intero cluster, un arretrato dello scheduler o la CPU di un singolo host in un monitor per un solo host). Raggrupparla produce esattamente una serie e non cambia nulla tranne i titoli degli avvisi.
 
 I valori dell'attributo di raggruppamento sono disponibili anche come [variabili di modello](/docs/monitor/incident-alert-templating) nel titolo, nella descrizione e nelle note di rimedio dell'avviso o dell'incidente: raggruppare per `host.name` permette al titolo di dire `Disk almost full on {{host.name}}`.
+
+## Avvisare su un'espressione PromQL
+
+Un passaggio può osservare un'espressione PromQL invece di query di metriche: il linguaggio di query di Prometheus, sulle metriche del vostro progetto, come nella pagina [PromQL](/docs/telemetry/promql). Ogni serie che l'espressione restituisce viene giudicata da sola, come quelle di una query raggruppata: apre il proprio avviso o il proprio incidente, che si risolve quando quella serie si riprende o non viene più restituita.
+
+:::steps
+### Passare a PromQL
+
+In **Metrica da osservare**, fate clic su **PromQL**. **Generatore di query** torna alle query di metriche.
+
+### Scrivere l'espressione
+
+Scrivetela, per esempio `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oppure partite da **Aggiungi il nome di una metrica**. Il grafico sotto disegna ogni serie nella finestra temporale e dice cosa non va in un'espressione che non viene eseguita.
+
+### Impostare la regola
+
+In **Quando avvisare**, scegliete in **Misurato come** come viene misurata ogni serie, poi una **Finestra temporale**, una **Condizione** e un **Valore**, come per le query di metriche. L'espressione viene valutata a ogni minuto della finestra, quindi **Ogni valore (l'intera finestra)** su **Ultimi 5 minuti** chiede a una serie di superare la soglia per cinque minuti, come `for: 5m` in una regola di avviso di Prometheus.
+:::
+
+- **Un confronto nell'espressione** tiene solo le serie per cui è vero: `rate(errors_total[5m]) > 0.1` restituisce le serie sopra 0.1, e nessun'altra. Fate clic su **Sposta in Quando avvisare** per farne il confronto della regola: il grafico mostra allora ogni serie, e la regola le giudica una per una.
+- **Al massimo 100 serie per controllo.** Quando l'espressione ne restituisce di più, un controllo ne giudica 100: prima le serie con un avviso o un incidente aperto, poi le altre nell'ordine delle loro etichette. Le restanti non vengono giudicate in quel controllo, quindi per loro nulla si apre né si risolve, e l'editor dice che l'espressione ne restituisce troppe. Aggregatela con `sum by (...)` oppure aggiungete dei selettori di etichette.
+- **Valgono i limiti di ogni query PromQL**, sulle metriche dei servizi che il monitor nomina, oppure di tutto il progetto se non ne nomina nessuno.
+- **I suoi grafici disegnano l'espressione.** La scheda in cima alla pagina **Panoramica** del monitor disegna ogni serie che l'espressione restituisce, e un incidente o un avviso che apre disegna la sola serie che lo ha aperto, con il valore del criterio come linea e il lato che genera avvisi ombreggiato. La leggono come potete leggerla voi, con gli stessi limiti della pagina [PromQL](/docs/telemetry/promql).
+- **I suoi cambi di stato rimandano ai log e alle tracce della serie.** **Visualizza causa** nella **Cronologia di stato** del monitor e la notifica del cambio terminano con dei link ai log e alle tracce della serie che ha impostato lo stato. I link filtrano per gli attributi da cui provengono le etichette della serie, così come li conservano i log e gli span: `resource_host_name` è `resource.host.name`, e `job` è il nome del suo servizio. Un'etichetta che non proviene da un solo attributo viene lasciata fuori: quella creata dall'espressione, come fa `label_replace`, quella che hanno solo le metriche, come `le` e `quantile`, e quella prodotta da due attributi con nomi diversi. Ogni link dice per cosa filtra e cosa lascia fuori.
+- **Le condizioni di anomalia non sono offerte**: un'espressione non ha una cronologia propria con cui confrontarsi. Le condizioni di previsione sì.
 
 ## Risoluzione dei problemi
 

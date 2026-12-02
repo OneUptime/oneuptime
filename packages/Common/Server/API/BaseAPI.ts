@@ -15,6 +15,7 @@ import Express, {
 import Response from "../Utils/Response";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import CommonAPI from "./CommonAPI";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -23,10 +24,28 @@ import {
   LIMIT_PER_PROJECT,
 } from "../../Types/Database/LimitMax";
 import PartialEntity from "../../Types/Database/PartialEntity";
-import { coerceNumericColumnsInJSON } from "../../Types/Database/NumericColumnValue";
-import { coerceDateColumnsInJSON } from "../../Types/Database/DateColumnValue";
-import { coerceBooleanColumnsInJSON } from "../../Types/Database/BooleanColumnValue";
-import { coerceTextColumnsInJSON } from "../../Types/Database/TextColumnValue";
+import MoveInListUtil, {
+  MOVE_IN_LIST_ROUTE,
+  MoveInListRequest,
+  MoveInListResult,
+} from "../../Types/Database/MoveInList";
+import {
+  readCrudCreateItem,
+  readCrudUpdateData,
+} from "../Utils/Database/CrudRouteWrites";
+import ListChangesUtil, { ListChanges } from "../../Types/Database/ListChanges";
+import FieldsLeftOut, {
+  FIELDS_LEFT_OUT_HEADER,
+} from "../../Types/API/FieldsLeftOut";
+import ListEntries from "../Utils/Database/ListEntries";
+import RetiredColumns from "../Utils/Database/RetiredColumns";
+import RecordOwnershipRoute from "./RecordOwnershipRoute";
+import KindsWithOwners from "../../Types/Database/AccessControl/KindsWithOwners";
+import MarkdownFiles from "../Utils/File/MarkdownFiles";
+import {
+  MARKDOWN_FILES_ROUTE,
+  MarkdownFilesResult,
+} from "../../Types/File/MarkdownFiles";
 import BadDataException from "../../Types/Exception/BadDataException";
 import BadRequestException from "../../Types/Exception/BadRequestException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
@@ -125,6 +144,50 @@ export default class BaseAPI<
       },
     );
 
+    /*
+     * The pictures a record's Markdown shows - an incident's description, a
+     * Markdown custom field, a note - with their names, types and bytes, for
+     * an API key or a signed-in person (#11256):
+     *
+     *   GET or POST /<path>/:id/markdown-files
+     *
+     * The image's own address opens it only for a person signed in to the
+     * project, whatever records they may read; here the record is read as
+     * the caller, and only what the Markdown they may read shows is handed
+     * out (MarkdownFiles). Only for a model whose records can show files in
+     * Markdown.
+     */
+    if (MarkdownFiles.canShowFiles(new this.entityType())) {
+      const markdownFilesPath: string = `${new this.entityType().getCrudApiPath()?.toString()}/:id${MARKDOWN_FILES_ROUTE}`;
+      const readMarkdownFiles: (
+        req: ExpressRequest,
+        res: ExpressResponse,
+        next: NextFunction,
+      ) => Promise<void> = async (
+        req: ExpressRequest,
+        res: ExpressResponse,
+        next: NextFunction,
+      ): Promise<void> => {
+        try {
+          await this.getMarkdownFiles(req, res);
+        } catch (err) {
+          next(err);
+        }
+      };
+
+      // Each verb by its name, so the routes guard reads both (ProductCustomRoutesGuard).
+      router.get(
+        markdownFilesPath,
+        UserMiddleware.getUserMiddleware,
+        readMarkdownFiles,
+      );
+      router.post(
+        markdownFilesPath,
+        UserMiddleware.getUserMiddleware,
+        readMarkdownFiles,
+      );
+    }
+
     // Update
     router.put(
       `${new this.entityType().getCrudApiPath()?.toString()}/:id`,
@@ -174,6 +237,50 @@ export default class BaseAPI<
         }
       },
     );
+
+    /*
+     * Move, for a table whose rows make up ordered lists (issues #9573,
+     * #9609): POST /<path>/:id/move { "placeOfId": "<id>" } moves the row
+     * to the place of the row named, the rows between stepping aside
+     * (Types/Database/MoveInList). A write of the list's number through the
+     * routes above places the row alone - what Terraform needs, numbering a
+     * whole list one write per row - so a move, what someone dragging a row
+     * means, is its own request. A request with no session is answered 401,
+     * so an idle tab refreshes it.
+     */
+    /*
+     * Who owns the records a page shows, for a kind with owner tables of its
+     * own: POST /<path>/record-ownership { "ids": [...] } (#11436,
+     * Types/RecordAccess/RecordOwnership). A record's page and a list read
+     * it once, and lock the changes a grant scoped to Owned does not reach
+     * with the reason, by the shared rule.
+     */
+    if (KindsWithOwners.hasOwnerTables(new this.entityType().tableName)) {
+      RecordOwnershipRoute.register({
+        router: router,
+        apiPath: `${new this.entityType().getCrudApiPath()?.toString()}`,
+        service: service as unknown as DatabaseService<BaseModel>,
+      });
+    }
+
+    if (MoveInListUtil.getListColumn(new this.entityType())) {
+      router.post(
+        `${new this.entityType().getCrudApiPath()?.toString()}${MOVE_IN_LIST_ROUTE}`,
+        UserMiddleware.getUserMiddleware,
+        UserMiddleware.requireUserAuthentication,
+        async (
+          req: ExpressRequest,
+          res: ExpressResponse,
+          next: NextFunction,
+        ) => {
+          try {
+            await this.moveItem(req, res);
+          } catch (err) {
+            next(err);
+          }
+        },
+      );
+    }
 
     this.router = router;
     this.service = service;
@@ -232,6 +339,20 @@ export default class BaseAPI<
       throw new BadRequestException("Limit should be greater than 0");
     }
 
+    /*
+     * How far the list's count goes (countUpTo): a list that asks counts no
+     * further than this many records, or than the end of the page it reads
+     * if that is further, so the count costs that many records however many
+     * match. More than that answers the cap with isCountCapped - "10,000+" -
+     * and also says there are records after this page. A client that does
+     * not ask (the API, older dashboards) gets the exact count, as before.
+     */
+    const countUpTo: number | undefined = BaseAPI.getCountUpTo(req);
+    const countCap: number | undefined =
+      countUpTo === undefined
+        ? undefined
+        : Math.max(countUpTo, skip.toNumber() + limit.toNumber());
+
     let query: Query<BaseModel> = {};
     let select: Select<BaseModel> = {};
     let sort: Sort<BaseModel> = {};
@@ -251,32 +372,44 @@ export default class BaseAPI<
       ) as GroupBy<BaseModel>;
     }
 
+    /*
+     * Columns every record had that no model has now (RetiredColumns,
+     * #10469): the read leaves them out, and each record answers them as
+     * null, as it did.
+     */
+    const retiredColumns: Array<string> = RetiredColumns.getNamedIn(
+      new this.entityType(),
+      select,
+    );
+
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    const skipCount: boolean = BaseAPI.shouldSkipCount(req);
+
     /*
      * findBy and countBy are independent reads, so run them in parallel to
-     * cut list latency where the count is costly. The one thing that makes
-     * the sequential order load-bearing is a service-level onBeforeFind
-     * override that mutates the shared query/props objects in place (e.g.
-     * ProjectService elevates props.isRoot and pins query._id for users with
-     * no projects; the incident/alert privacy filters rewrite query keys):
-     * countBy historically ran after findBy and inherited those mutations.
-     * Services on the stock hook cannot mutate anything (and the permission
-     * pipeline copies the query before touching it, ReadPermission.ts:33),
-     * so only they run in parallel; hook-overriding services keep the
-     * sequential order and its exact semantics.
+     * cut list latency where the count is costly. Services declare whether
+     * they support parallel execution via `supportsParallelListCount`
+     * (default true when onBeforeFind is inherited from DatabaseService, false
+     * when overridden unless the service explicitly opts in after applying
+     * identical query/privacy filters in countBy). When a test stub skips the
+     * DatabaseService constructor so supportsParallelListCount is undefined,
+     * fall back to the stock onBeforeFind reference check.
      */
-    const usesStockOnBeforeFindHook: boolean =
-      (this.service as unknown as { onBeforeFind: unknown }).onBeforeFind ===
-      (DatabaseService.prototype as unknown as { onBeforeFind: unknown })
-        .onBeforeFind;
+    const canRunListCountInParallel: boolean =
+      typeof this.service.supportsParallelListCount === "boolean"
+        ? this.service.supportsParallelListCount
+        : (this.service as unknown as { onBeforeFind: unknown })
+            .onBeforeFind ===
+          (DatabaseService.prototype as unknown as { onBeforeFind: unknown })
+            .onBeforeFind;
 
     let list: Array<BaseModel>;
     let count: PositiveNumber;
 
-    if (usesStockOnBeforeFindHook) {
-      const listPromise: Promise<Array<BaseModel>> = this.service.findBy({
+    if (skipCount) {
+      list = await this.service.findBy({
         query,
         select,
         skip: skip,
@@ -285,15 +418,27 @@ export default class BaseAPI<
         sort: sort,
         props: databaseProps,
       });
-
+      count = new PositiveNumber(0);
+    } else if (canRunListCountInParallel) {
       /*
-       * Shallow copies so a countBy override that rewrites top-level query
-       * keys (the established privacy-filter pattern) can never race the
-       * concurrent findBy's reads of the shared objects.
+       * Shallow copies on both calls so a hook override (e.g. a privacy
+       * filter rewriting top-level query keys) can never race the concurrent
+       * sibling's reads of the shared objects.
        */
+      const listPromise: Promise<Array<BaseModel>> = this.service.findBy({
+        query: { ...query },
+        select,
+        skip: skip,
+        limit: limit,
+        groupBy: groupBy,
+        sort: sort,
+        props: { ...databaseProps },
+      });
+
       const countPromise: Promise<PositiveNumber> = this.service.countBy({
         query: { ...query },
         props: { ...databaseProps },
+        ...(countCap !== undefined ? { upTo: countCap } : {}),
       });
 
       /*
@@ -331,7 +476,22 @@ export default class BaseAPI<
       count = await this.service.countBy({
         query,
         props: databaseProps,
+        ...(countCap !== undefined ? { upTo: countCap } : {}),
       });
+    }
+
+    await this.onBeforeSendRecords(list);
+
+    // More matched than the cap: the count is the cap, and says so.
+    if (!skipCount && countCap !== undefined && count.toNumber() > countCap) {
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        list,
+        new PositiveNumber(countCap),
+        this.entityType,
+        { isCountCapped: true, retiredColumns: retiredColumns },
+      );
     }
 
     return Response.sendEntityArrayResponse(
@@ -340,7 +500,63 @@ export default class BaseAPI<
       list,
       count,
       this.entityType,
+      { retiredColumns: retiredColumns },
     );
+  }
+
+  /*
+   * Whether a list read asked to skip the companion countBy query (e.g. for
+   * dropdowns, polling, or infinite-scroll callers that only need the page of
+   * rows and not a total table count).
+   */
+  public static shouldSkipCount(req: ExpressRequest): boolean {
+    let value: unknown = undefined;
+
+    if (req.query && req.query["skipCount"] !== undefined) {
+      value = req.query["skipCount"];
+    } else if (req.body && req.body["skipCount"] !== undefined) {
+      value = req.body["skipCount"];
+    }
+
+    if (value === true) {
+      return true;
+    }
+
+    if (typeof value === "string") {
+      return value.trim().toLowerCase() === "true";
+    }
+
+    return false;
+  }
+
+  /*
+   * The countUpTo a list read asks for, from its body or its query string
+   * as skip and limit are read: a whole number of at least 1, or undefined
+   * when it asks for none (an exact count).
+   */
+  public static getCountUpTo(req: ExpressRequest): number | undefined {
+    let value: unknown = undefined;
+
+    if (req.query && req.query["countUpTo"] !== undefined) {
+      value = req.query["countUpTo"];
+    } else if (req.body && req.body["countUpTo"] !== undefined) {
+      value = req.body["countUpTo"];
+    }
+
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+
+    const countUpTo: number =
+      typeof value === "number" ? value : Number(String(value).trim());
+
+    if (!Number.isSafeInteger(countUpTo) || countUpTo < 1) {
+      throw new BadRequestException(
+        "The list's countUpTo must be a whole number of at least 1. Send one, such as 10000, or leave it out to count every record.",
+      );
+    }
+
+    return countUpTo;
   }
 
   @CaptureSpan()
@@ -383,6 +599,12 @@ export default class BaseAPI<
       ) as Select<BaseModel>;
     }
 
+    // Answered as null, as getList answers them (RetiredColumns).
+    const retiredColumns: Array<string> = RetiredColumns.getNamedIn(
+      new this.entityType(),
+      select,
+    );
+
     const item: BaseModel | null = await this.service.findOneById({
       id: objectId,
       select,
@@ -402,7 +624,53 @@ export default class BaseAPI<
       );
     }
 
-    return Response.sendEntityResponse(req, res, item, this.entityType);
+    await this.onBeforeSendRecords([item]);
+
+    return Response.sendEntityResponse(req, res, item, this.entityType, {
+      retiredColumns: retiredColumns,
+    });
+  }
+
+  /*
+   * The pictures the record's Markdown shows, as the caller may have them
+   * (MarkdownFiles): { files: [...], leftOut: [...] }. Who is asking comes
+   * first: an anonymous request is answered 401, whatever the id. A record
+   * that does not exist, or the caller may not read, is answered 404, as
+   * getItem answers it. Never cached: what comes back is the caller's.
+   */
+  @CaptureSpan()
+  public async getMarkdownFiles(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    const props: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    CommonAPI.assertCredentialsPresent(props);
+
+    const recordId: string = (req.params["id"] || "").trim().toLowerCase();
+
+    if (!ObjectID.isValidUUID(recordId)) {
+      throw new NotFoundException(
+        MarkdownFiles.getNotFoundMessage(new this.entityType()),
+      );
+    }
+
+    await this.onBeforeGet(req, res);
+
+    const result: MarkdownFilesResult = await MarkdownFiles.readRecordFiles({
+      service: this.service,
+      recordId: new ObjectID(recordId),
+      props: props,
+    });
+
+    Response.setNoCacheHeaders(res);
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      result as unknown as JSONObject,
+    );
   }
 
   @CaptureSpan()
@@ -410,6 +678,7 @@ export default class BaseAPI<
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
+    await this.assertProductIsOn();
     await this.onBeforeDelete(req, res);
     const idParam: string = req.params["id"] as string;
     ObjectID.validateUUID(idParam);
@@ -418,8 +687,30 @@ export default class BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    /*
+     * Choices that ride along with the delete but are not columns, as an
+     * update's do - what the workflows that run as a custom role run as
+     * once it is gone, for one (#9767). Sent in the body of the DELETE (or
+     * of POST /:id/delete-item); anything that is not a plain object is
+     * ignored, and a delete with none is the delete it always was.
+     */
+    const body: JSONObject =
+      req.body && typeof req.body === "object" && !Array.isArray(req.body)
+        ? (req.body as JSONObject)
+        : {};
+    const miscDataInBody: JSONValue | undefined = body["miscDataProps"];
+
     const numberOfDocsDeleted: number = await this.service.deleteOneById({
       id: objectId,
+      ...(miscDataInBody &&
+      typeof miscDataInBody === "object" &&
+      !Array.isArray(miscDataInBody)
+        ? {
+            miscDataProps: JSONFunctions.deserialize(
+              miscDataInBody as JSONObject,
+            ),
+          }
+        : {}),
       props: props,
     });
 
@@ -439,25 +730,85 @@ export default class BaseAPI<
     return Response.sendEmptySuccessResponse(req, res);
   }
 
+  /*
+   * POST /<path>/:id/move: moves the row to the place of the row named in
+   * placeOfId (the service's moveInList) and answers the rows given another
+   * number, each under the list's own number column. The project is the
+   * request's tenant; a project API key is asked like a member, its
+   * permissions deciding: the move is refused to whoever may not change the
+   * row's number.
+   */
+  @CaptureSpan()
+  public async moveItem(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    await this.assertProductIsOn();
+
+    const props: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    CommonAPI.assertTenantScoped(props);
+
+    const idParam: string = String(req.params["id"] || "");
+    ObjectID.validateUUID(idParam);
+
+    const request: MoveInListRequest = MoveInListUtil.parseRequest(req.body);
+
+    const result: MoveInListResult = await this.service.moveInList({
+      id: new ObjectID(idParam),
+      placeOfId: request.placeOfId,
+      props: props,
+    });
+
+    Response.setNoCacheHeaders(res);
+
+    return Response.sendJsonObjectResponse(
+      req,
+      res,
+      MoveInListUtil.resultToJSON(
+        result,
+        MoveInListUtil.getListColumn(new this.entityType()) || undefined,
+      ),
+    );
+  }
+
   @CaptureSpan()
   public async updateItem(
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
+    await this.assertProductIsOn();
     await this.onBeforeUpdate(req, res);
     const idParam: string = req.params["id"] as string;
     ObjectID.validateUUID(idParam);
     const objectId: ObjectID = new ObjectID(idParam);
     const objectIdString: string = objectId.toString();
     const body: JSONObject = req.body;
-    const dataInBody: JSONValue | undefined = body["data"];
+
+    /*
+     * Entries to add to the record's lists and take off them, beside or in
+     * place of `data` (Types/Database/ListChanges, #10135): only those
+     * entries are written, so an entry OneUptime or someone else adds at
+     * the same moment stays.
+     */
+    const entityModel: TBaseModel = new this.entityType();
+    const listChanges: ListChanges | null = ListChangesUtil.fromRequestBody({
+      body: body,
+      listColumns: ListEntries.getListColumns(entityModel),
+      modelName: entityModel.singularName || this.entityType.name || "Record",
+    });
+
+    const dataInBody: JSONValue | undefined =
+      body["data"] === undefined && listChanges ? {} : body["data"];
 
     /*
      * The update payload has to be wrapped as { "data": { ...columns... } }.
      * A flat body has no "data" key, and deserializing that undefined handed
      * back an empty object: the update then matched the row, wrote no columns
      * at all, and still answered 200. Callers were told the write succeeded
-     * while their fields were dropped on the floor.
+     * while their fields were dropped on the floor. An update that only adds
+     * entries to lists and takes them off sends no `data`.
      */
     if (
       !dataInBody ||
@@ -493,31 +844,23 @@ export default class BaseAPI<
      * asked for thirty-one names before they were text - is the text it
      * holds, as on a create. See Types/Database/TextColumnValue.
      */
-    const entityModel: TBaseModel = new this.entityType();
 
-    const item: PartialEntity<TBaseModel> = coerceTextColumnsInJSON(
-      coerceBooleanColumnsInJSON(
-        coerceDateColumnsInJSON(
-          coerceNumericColumnsInJSON(
-            JSONFunctions.deserialize(dataInBody as JSONObject),
-            entityModel,
-          ),
-          entityModel,
-        ),
-        entityModel,
-      ),
+    /*
+     * Read as CrudRouteWrites reads every write of a record through the
+     * API, so an action that makes a button's write (#10378) coerces
+     * exactly as this route does.
+     */
+    const item: PartialEntity<TBaseModel> = readCrudUpdateData(
+      dataInBody as JSONObject,
       entityModel,
-    ) as PartialEntity<TBaseModel>;
-
-    delete (item as any)["_id"];
-    delete (item as any)["createdAt"];
-    delete (item as any)["updatedAt"];
+    );
 
     /*
      * An update that carries no columns writes nothing. Saying 200 to that is
-     * the same lie in a different shape, so ask for at least one field.
+     * the same lie in a different shape, so ask for at least one field - or
+     * an entry to add to a list or take off it.
      */
-    if (Object.keys(item).length === 0) {
+    if (Object.keys(item).length === 0 && !listChanges) {
       throw new BadDataException(
         'No fields to update. Please include at least one field to update in the "data" object of the request body.',
       );
@@ -546,6 +889,7 @@ export default class BaseAPI<
       id: new ObjectID(objectIdString),
       data: item,
       miscDataProps: miscDataProps,
+      ...(listChanges ? { listChanges: listChanges } : {}),
       props: props,
     });
 
@@ -575,15 +919,14 @@ export default class BaseAPI<
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
+    await this.assertProductIsOn();
     await this.onBeforeCreate(req, res);
     const body: JSONObject = req.body;
 
-    const item: TBaseModel = BaseModel.fromJSON<TBaseModel>(
-      body["data"] as JSONObject,
-      this.entityType,
-    ) as TBaseModel;
-
     /*
+     * Read as CrudRouteWrites reads every create through the API, so an
+     * action that makes a button's create (#10378) builds the same row.
+     *
      * A create builds a brand-new row, so it must not carry the row's own
      * primary key. getRepository().save() treats an entity that already has an
      * id as an update of the existing row rather than an insert, so a stray
@@ -615,7 +958,10 @@ export default class BaseAPI<
      * untouched. `id` needs no handling: it is a prototype accessor derived
      * from `_id` (never an own property), and its setter ignores falsy values.
      */
-    (item as any)["_id"] = undefined;
+    const item: TBaseModel = readCrudCreateItem<TBaseModel>(
+      body["data"] as JSONObject,
+      this.entityType,
+    );
 
     const miscDataProps: JSONObject = JSONFunctions.deserialize(
       body["miscDataProps"] as JSONObject,
@@ -625,15 +971,50 @@ export default class BaseAPI<
       data: item,
       miscDataProps: miscDataProps,
       props: await CommonAPI.getDatabaseCommonInteractionProps(req),
+      /*
+       * Filled in by the create: what it left out because only OneUptime
+       * writes it. A column no model has now (RetiredColumns, #10469) was
+       * one such, and BaseModel.fromJSON has left it out already.
+       */
+      fieldsLeftOut: RetiredColumns.getNamedIn(
+        new this.entityType(),
+        body["data"],
+      ),
     };
 
     const savedItem: BaseModel = await this.service.create(createBy);
+
+    /*
+     * The answer names the fields the create left out because only
+     * OneUptime writes them (Types/API/FieldsLeftOut, #10136), beside the
+     * record, so a caller that copied a record - the CLI, the MCP server, a
+     * status page imported from JSON - can say so. None, no header.
+     */
+    if (createBy.fieldsLeftOut && createBy.fieldsLeftOut.length > 0) {
+      res.setHeader(
+        FIELDS_LEFT_OUT_HEADER,
+        FieldsLeftOut.toHeaderValue(createBy.fieldsLeftOut),
+      );
+    }
 
     return Response.sendEntityResponse(req, res, savedItem, this.entityType);
   }
 
   public getRouter(): ExpressRouter {
     return this.router;
+  }
+
+  /*
+   * Refuses a create, change or delete of any record of a product while the
+   * product is switched off on the server (#6815, #7479): its main record
+   * and every record that hangs off it (Types/Product/ProductRecordTables),
+   * with what happened and who can switch it on - before a hook runs. The
+   * write itself is refused again where every caller's write is
+   * (ProductWriteRefusal). Reads are never refused: products that are on
+   * show records of others.
+   */
+  public async assertProductIsOn(): Promise<void> {
+    await ServerProducts.assertRecordTableIsOn(new this.entityType().tableName);
   }
 
   public getEntityName(): string {
@@ -680,5 +1061,20 @@ export default class BaseAPI<
     _res: ExpressResponse,
   ): Promise<any> {
     return Promise.resolve(true);
+  }
+
+  /*
+   * What an API puts on the records a get-item or a get-list read found,
+   * just before they are sent: nothing, unless it says otherwise. Here, on
+   * the way out of the API, rather than in the service's read: a service
+   * that changes what it found loses realtime's shortcut for the readers
+   * who read every record of a project (readsEveryRecordInProject). The
+   * monitor's API puts each monitor's latest heartbeat over the row's
+   * (MonitorAPI, issue #8123).
+   */
+  protected async onBeforeSendRecords(
+    _records: Array<BaseModel>,
+  ): Promise<void> {
+    return Promise.resolve();
   }
 }

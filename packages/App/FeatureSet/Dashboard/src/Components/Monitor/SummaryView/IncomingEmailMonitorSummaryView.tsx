@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import IncomingEmailMonitorRequest from "Common/Types/Monitor/IncomingEmailMonitor/IncomingEmailMonitorRequest";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Detail from "Common/UI/Components/Detail/Detail";
@@ -9,10 +10,17 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import { SummaryFact, SummaryFacts, SummaryView } from "./SummaryFacts";
+import { getHeartbeatSweepScheduleText } from "./IncomingRequestMonitorSummaryView";
 
 export interface ComponentProps {
   incomingEmailMonitorRequest: IncomingEmailMonitorRequest;
   incomingEmailMonitorHeartbeatCheckedAt?: Date | undefined;
+  /*
+   * The email sweep is checking the monitor on its schedule
+   * (HeartbeatSweepSchedule, issue #8123): the fact says the schedule
+   * rather than the stamp, which is written only every few minutes.
+   */
+  isStatusCheckOnSchedule?: boolean | undefined;
 }
 
 const IncomingEmailMonitorSummaryView: FunctionComponent<ComponentProps> = (
@@ -31,7 +39,7 @@ const IncomingEmailMonitorSummaryView: FunctionComponent<ComponentProps> = (
     props.incomingEmailMonitorRequest,
   );
 
-  let lastEmailReceivedAt: string = "-";
+  let lastEmailReceivedAt: string = EMPTY_VALUE_MARK;
 
   if (!hasEmail) {
     lastEmailReceivedAt = translator.translateTemplate("No email yet");
@@ -82,18 +90,22 @@ const IncomingEmailMonitorSummaryView: FunctionComponent<ComponentProps> = (
         />
         <SummaryFact
           title="From"
-          value={props.incomingEmailMonitorRequest?.emailFrom || "-"}
+          value={props.incomingEmailMonitorRequest?.emailFrom}
         />
         <SummaryFact
           title="Subject"
-          value={props.incomingEmailMonitorRequest?.emailSubject || "-"}
+          value={props.incomingEmailMonitorRequest?.emailSubject}
         />
         {props.incomingEmailMonitorHeartbeatCheckedAt ? (
           <SummaryFact
             title="Monitor Status Check At"
-            value={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-              props.incomingEmailMonitorHeartbeatCheckedAt,
-            )}
+            value={
+              props.isStatusCheckOnSchedule
+                ? getHeartbeatSweepScheduleText(translator)
+                : OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                    props.incomingEmailMonitorHeartbeatCheckedAt,
+                  )
+            }
           />
         ) : (
           <></>

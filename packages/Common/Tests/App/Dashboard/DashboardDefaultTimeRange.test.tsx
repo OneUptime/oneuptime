@@ -231,16 +231,21 @@ async function enterEditMode(): Promise<void> {
   });
 }
 
+// The editing toolbar's Save Changes and Cancel: buttons, named by their words.
+function toolbarButton(name: "Save Changes" | "Cancel"): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
 async function saveChanges(): Promise<void> {
   await act(async () => {
-    fireEvent.click(screen.getByTitle("Save Changes"));
+    fireEvent.click(toolbarButton("Save Changes"));
   });
   await settle();
 }
 
 async function discardChanges(): Promise<void> {
   await act(async () => {
-    fireEvent.click(screen.getByTitle("Cancel"));
+    fireEvent.click(toolbarButton("Cancel"));
   });
   await act(async () => {
     fireEvent.click(screen.getByText("Discard Changes"));
@@ -328,13 +333,13 @@ describe("what the dashboard opens on", () => {
         refreshInterval: AutoRefreshInterval.ONE_MINUTE,
       }),
     );
-    const setIntervalSpy: SpyInstance<
+    const setTimeoutSpy: SpyInstance<
       (
         callback: (...args: Array<any>) => void,
         delay?: number,
         ...args: Array<any>
       ) => NodeJS.Timeout
-    > = jest.spyOn(window, "setInterval");
+    > = jest.spyOn(window, "setTimeout");
 
     await renderDashboard();
 
@@ -342,10 +347,12 @@ describe("what the dashboard opens on", () => {
     expect(
       screen.getByRole("button", { name: "Past 1 Day" }),
     ).toBeInTheDocument();
-    // The auto-refresh runs at the dashboard's interval: every minute.
+    // The auto-refresh runs at the dashboard's jittered interval: ~1 minute (±10%).
     expect(
-      setIntervalSpy.mock.calls.some((call: Array<unknown>) => {
-        return call[1] === 60000;
+      setTimeoutSpy.mock.calls.some((call: Array<unknown>) => {
+        return (
+          typeof call[1] === "number" && call[1] >= 54000 && call[1] <= 66000
+        );
       }),
     ).toBe(true);
     expect(screen.getByTitle("Auto-refresh settings")).toHaveTextContent("1m");
@@ -575,8 +582,31 @@ describe("the defaults, set on purpose while editing", () => {
 
     await renderDashboard();
     await enterEditMode();
+    await pickDefault(
+      DEFAULT_TIME_RANGE_PICKER_TEST_ID,
+      TimeRange.PAST_ONE_WEEK,
+    );
     await discardChanges();
 
+    expect(updateByIdMock).not.toHaveBeenCalled();
+    expect(canvasRange()).toBe(TimeRange.PAST_TWO_HOURS);
+  });
+
+  test("an editor on a pick of their own keeps it when Cancel ends an edit that changed nothing", async () => {
+    seedServer(makeConfig({ timeRange: TimeRange.PAST_ONE_DAY }));
+    window.localStorage.setItem(TIME_RANGE_KEY, TimeRange.PAST_TWO_HOURS);
+
+    await renderDashboard();
+    await enterEditMode();
+
+    // Nothing to throw away: back to view mode at once (issue #7173).
+    await act(async () => {
+      fireEvent.click(toolbarButton("Cancel"));
+    });
+    expect(screen.queryByText("Discard Changes")).toBeNull();
+    await settle();
+
+    expect(updateByIdMock).not.toHaveBeenCalled();
     expect(canvasRange()).toBe(TimeRange.PAST_TWO_HOURS);
   });
 });

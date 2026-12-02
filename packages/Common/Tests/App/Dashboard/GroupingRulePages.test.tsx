@@ -160,6 +160,8 @@ import {
   GroupingRuleKind,
   LEGACY_DEFAULT_ASSIGNEE_FIELD_KEY,
   LegacyDefaultAssigneeAction,
+  MINIMUM_COUNT_FIELD_NAMES,
+  MINIMUM_COUNT_SETTING_FIELD_KEY,
   getGroupingRuleSummarySelect,
   getNewGroupingRuleValues,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/GroupingRule/GroupingRuleSetup";
@@ -208,6 +210,8 @@ const SHARED_FORM_COLUMNS: Array<string> = [
   "groupByMonitor",
   "groupBySeverity",
   "groupByMonitorLabels",
+  // Group by connected services (issue #6798), on the Group By step.
+  "groupByConnectedServices",
   "enableTimeWindow",
   "timeWindowMinutes",
   "enableResolveDelay",
@@ -391,8 +395,13 @@ describe.each(PAGES)(
         `instead of a flood of ${pageCase.ruleNoun}`,
       );
       expect(table.cardProps.description).toContain("drag a rule");
-      // The in-depth help is still a click away.
-      expect(table.helpContent.markdown).toContain("Group By");
+      /*
+       * The in-depth help is still a click away, and names the steps the
+       * form shows: Which Incidents, Which Alerts.
+       */
+      expect(table.helpContent.markdown).toContain(
+        `**${GROUPING_RULE_COPY.whichStepTitle[pageCase.kind]}**`,
+      );
     });
 
     test("lists a rule's name, what it groups and whether it is on - not raw minutes", () => {
@@ -434,7 +443,7 @@ describe.each(PAGES)(
         "One episode per title",
       );
       expect(column.getExportValue!(rule)).toBe(
-        `One episode per title. New ${pageCase.ruleNoun} join while they arrive within 1 hour of the last one`,
+        `One episode per title. New ${pageCase.ruleNoun} join while they arrive within 1\u00A0hour of the last one`,
       );
     });
 
@@ -756,6 +765,7 @@ describe.each(PAGES)(
               EPISODE_OWNERS_FIELD_KEY,
               LEGACY_DEFAULT_ASSIGNEE_FIELD_KEY,
               "episodeMemberRoleAssignments",
+              MINIMUM_COUNT_SETTING_FIELD_KEY,
               "reopenWindowSetting",
               "resolveDelaySetting",
               "inactivityTimeoutSetting",
@@ -769,6 +779,7 @@ describe.each(PAGES)(
               "onCallDutyPolicies",
               EPISODE_OWNERS_FIELD_KEY,
               LEGACY_DEFAULT_ASSIGNEE_FIELD_KEY,
+              MINIMUM_COUNT_SETTING_FIELD_KEY,
               "reopenWindowSetting",
               "resolveDelaySetting",
               "inactivityTimeoutSetting",
@@ -793,7 +804,7 @@ describe.each(PAGES)(
 
       expect(headed).toEqual([
         ["onCallDutyPolicies", "On-Call & Ownership"],
-        ["reopenWindowSetting", "Episode Lifecycle"],
+        [MINIMUM_COUNT_SETTING_FIELD_KEY, "Episode Lifecycle"],
         ["description", "Details"],
       ]);
 
@@ -820,6 +831,58 @@ describe.each(PAGES)(
       );
     });
 
+    test("Wait for more incidents' chip says the count while it is on, and nothing while it is off", () => {
+      renderPage(pageCase);
+
+      const names: { enabled: string; count: string } =
+        MINIMUM_COUNT_FIELD_NAMES[pageCase.kind];
+      const noun: string =
+        pageCase.kind === GroupingRuleKind.Incident ? "incidents" : "alerts";
+      const field: ModelField<any> = findByFormKey(
+        MINIMUM_COUNT_SETTING_FIELD_KEY,
+      );
+
+      expect(field.title).toBe(
+        GROUPING_RULE_COPY.minimumCountTitle[pageCase.kind],
+      );
+      expect(field.formOnly).toBe(true);
+      expect(field.customElementDrawsOwnLabel).toBe(true);
+      expect(field.getFoldedValue).toBeDefined();
+      expect(
+        field.getFoldedValue!({ [names.enabled]: true, [names.count]: 3 }),
+      ).toBe(`3 ${noun}`);
+      expect(
+        field.getFoldedValue!({ [names.enabled]: false, [names.count]: 3 }),
+      ).toBeNull();
+      expect(
+        field.getFoldedValue!({ [names.enabled]: true, [names.count]: 1 }),
+      ).toBeNull();
+
+      // It checks the count only while it is on.
+      expect(
+        field.customValidation!({ [names.enabled]: true, [names.count]: "1" }),
+      ).toBe("Enter a whole number between 2 and 100.");
+      expect(
+        field.customValidation!({
+          [names.enabled]: false,
+          [names.count]: "1",
+        }),
+      ).toBeNull();
+
+      // Its two columns are registered, never drawn, so the form loads and saves them.
+      for (const column of [names.enabled, names.count]) {
+        const registered: ModelField<any> | undefined =
+          latestTable().formFields.find(
+            (candidate: ModelField<any>): boolean => {
+              return fieldKey(candidate) === column;
+            },
+          );
+
+        expect(registered).toBeDefined();
+        expect(registered!.showIf?.({})).toBe(false);
+      }
+    });
+
     test("a lifecycle setting's chip says its minutes while it is on, and nothing while it is off", () => {
       renderPage(pageCase);
 
@@ -828,19 +891,19 @@ describe.each(PAGES)(
           "reopenWindowSetting",
           "enableReopenWindow",
           "reopenWindowMinutes",
-          "45 minutes",
+          "45\u00A0minutes",
         ],
         [
           "resolveDelaySetting",
           "enableResolveDelay",
           "resolveDelayMinutes",
-          "45 minutes",
+          "45\u00A0minutes",
         ],
         [
           "inactivityTimeoutSetting",
           "enableInactivityTimeout",
           "inactivityTimeoutMinutes",
-          "45 minutes",
+          "45\u00A0minutes",
         ],
       ];
 
@@ -856,7 +919,7 @@ describe.each(PAGES)(
             [enabledColumn]: true,
             [minutesColumn]: 180,
           }),
-        ).toBe("3 hours");
+        ).toBe("3\u00A0hours");
         // Off, or on with 0 minutes the engines ignore: not set.
         expect(
           field.getFoldedValue!({
@@ -947,6 +1010,16 @@ describe.each(PAGES)(
       expect(stepShows("group-by", { [pageCase.labelsSwitch]: true })).toBe(
         true,
       );
+      // Connected Services is a card of its own; mixed with another, Custom.
+      expect(stepShows("group-by", { groupByConnectedServices: true })).toBe(
+        false,
+      );
+      expect(
+        stepShows("group-by", {
+          groupByConnectedServices: true,
+          groupBySeverity: true,
+        }),
+      ).toBe(true);
       expect(
         stepShows("group-by", {
           groupByMonitor: true,
@@ -998,7 +1071,7 @@ describe.each(PAGES)(
       expect(
         within(empty).getByRole("region", { name: "Start with a template" }),
       ).toBeInTheDocument();
-      expect(within(empty).getAllByRole("listitem")).toHaveLength(4);
+      expect(within(empty).getAllByRole("listitem")).toHaveLength(5);
       expect(
         within(empty).getByRole("button", { name: "Create Custom Rule" }),
       ).toBeInTheDocument();

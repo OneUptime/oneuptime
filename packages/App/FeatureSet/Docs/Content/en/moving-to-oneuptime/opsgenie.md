@@ -55,9 +55,9 @@ The report counts what was created, invited and not brought over, and lists ever
 | In Opsgenie | In OneUptime | How |
 | --- | --- | --- |
 | Users | Project members | Matched by email address. Anyone who is not in the project yet is invited to the team you pick. Blocked users are not brought over. |
-| Teams | Teams | Created with their members. A team whose name the project already has is used as it is, and its members are left alone. |
-| Schedules | On-call schedules | Each rotation becomes a layer with the same people, start, turn length and time restriction, in the schedule's time zone, owned by the schedule's team. |
-| Escalations | On-call policies | Each rule becomes an escalation rule that pages the same schedule, user or team. Rules with the same delay page together, and the wait before the next escalation rule is the difference between the delays. The escalation's repeats come over as the policy's repeats. |
+| Teams | Teams | Created with their members. A team whose name the project already has is used as it is, and its members are left alone. When two teams have the same name, the second comes over numbered, such as `Platform 2`, and the report says the name it was created with. |
+| Schedules | On-call schedules | Each rotation becomes a layer with the same people, start, turn length and time restriction, in the schedule's time zone, owned by the schedule's team. When two schedules have the same name, the second comes over numbered, such as `Primary 2`, and the report says the name it was created with. |
+| Escalations | On-call policies | Each rule becomes an escalation rule that pages the same schedule, user or team. Rules with the same delay page together, and the wait before the next escalation rule is the difference between the delays. The escalation's repeats come over as the policy's repeats. When two escalations have the same name, the second comes over numbered, such as `Primary 2`, and the report says the name it was created with. |
 | Services | Services | Created in the service catalog, owned by their team. |
 
 A schedule whose rotations put two people on call at the same time becomes one OneUptime schedule per rotation, because a OneUptime schedule has one person on call at a time. Every on-call policy that paged the schedule pages all of them.
@@ -82,10 +82,13 @@ A preview is kept for a day. Only the person who read the account can tick and s
 
 :::steps
 ### Check the on-call schedules
-Open each schedule under **On-Call Duty** > **On-Call Schedules** and check who is on call now and who is next.
+Open each schedule under **On-Call** > **On-Call Schedules** and check who is on call now and who is next.
 
 ### Make sure everyone can be paged
-People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on. **On-Call Duty** > **Readiness** shows who cannot be reached yet.
+People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on. **On-Call** > **Readiness** shows who cannot be reached yet.
+
+### Send a test page
+In the report, select **Test this policy** to page a policy you brought over once, without an incident: every message says TEST. With several policies, pick one first.
 
 ### Carry on your incident numbers
 If your team refers to incidents by number, start OneUptime's after your last one in Opsgenie: under **Incidents** > **Settings** > **Numbering**, set **Next Incident Number** on the **Next Number** card to one past it. A number then never means two different incidents.

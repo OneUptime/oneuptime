@@ -49,6 +49,50 @@ export interface VerifiedSamlResponse {
    * time rules refuse it anyway, so its use need not be remembered longer.
    */
   acceptableUntil: Date;
+
+  /*
+   * What a LogoutRequest has to name the person by, exactly as the
+   * assertion did (SAML 2.0 Core 3.7.1): the <NameID>, with its Format and
+   * qualifiers. Kept with the session when the provider signs people out
+   * of the identity provider too (#9603).
+   */
+  nameId: SamlNameId;
+
+  /*
+   * The SessionIndex of the assertion's <AuthnStatement>: the person's
+   * session at the identity provider, which a LogoutRequest names so the
+   * provider ends that one. Null when the assertion carries none.
+   */
+  sessionIndex: string | null;
+
+  /*
+   * When the identity provider says it authenticated the person: the
+   * AuthnInstant of the assertion's one <AuthnStatement> (SAML 2.0 Core
+   * 2.7.2). An identity provider that reuses a session it has says when that
+   * session signed in, so this is how Sign In Again tells a new sign-in from
+   * a remembered one (#10217, Utils/SignInAgain). Null when the assertion
+   * has no AuthnStatement, more than one, or a time that is not one.
+   */
+  authnInstant: Date | null;
+
+  /*
+   * The ID of the request this answers, as the bearer confirmation for this
+   * provider names it (SAML 2.0 Profiles 4.1.4.2: InResponseTo, signed with
+   * the assertion). Null for a sign-in started at the identity provider, and
+   * when the confirmations name different requests.
+   */
+  inResponseTo: string | null;
+}
+
+/*
+ * An assertion's <NameID>: its text - the email address OneUptime reads -
+ * and the attributes that say how to read it, each null when absent.
+ */
+export interface SamlNameId {
+  value: string;
+  format: string | null;
+  nameQualifier: string | null;
+  spNameQualifier: string | null;
 }
 
 /*
@@ -229,16 +273,27 @@ export default class SSOUtil {
   private static readonly COMMENT_NODE: number = 8;
   private static readonly DOCUMENT_NODE: number = 9;
 
+  /*
+   * The AuthnRequest a sign-in sends the browser to the identity provider
+   * with (HTTP-Redirect binding). Sign In Again (#10217) sends it with
+   * `forceAuthn`, asking the provider to authenticate the person directly
+   * rather than rely on a session it has (SAML 2.0 Core 3.4.1), and with an
+   * ID of its own (Utils/SignInAgain) that the response names back. Never
+   * IsPassive: a passive request may not authenticate anyone.
+   */
   public static createSAMLRequestUrl(data: {
     acsUrl: URL;
     signOnUrl: URL;
     issuerUrl: URL;
+    forceAuthn?: boolean | undefined;
+    requestId?: string | undefined;
   }): URL {
     const { acsUrl, signOnUrl } = data;
 
-    const samlRequest: string = `<samlp:AuthnRequest xmlns="urn:oasis:names:tc:SAML:2.0:metadata" ID="${Text.generateRandomText(
-      10,
-    ).toUpperCase()}" Version="2.0" IssueInstant="${OneUptimeDate.getCurrentDate().toISOString()}" IsPassive="false" AssertionConsumerServiceURL="${acsUrl.toString()}" xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ForceAuthn="false"><Issuer xmlns="urn:oasis:names:tc:SAML:2.0:assertion">${data.issuerUrl.toString()}</Issuer></samlp:AuthnRequest>`;
+    const requestId: string =
+      data.requestId || Text.generateRandomText(10).toUpperCase();
+
+    const samlRequest: string = `<samlp:AuthnRequest xmlns="urn:oasis:names:tc:SAML:2.0:metadata" ID="${requestId}" Version="2.0" IssueInstant="${OneUptimeDate.getCurrentDate().toISOString()}" IsPassive="false" AssertionConsumerServiceURL="${acsUrl.toString()}" xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ForceAuthn="${data.forceAuthn ? "true" : "false"}"><Issuer xmlns="urn:oasis:names:tc:SAML:2.0:assertion">${data.issuerUrl.toString()}</Issuer></samlp:AuthnRequest>`;
 
     const deflated: Buffer = zlib.deflateRawSync(samlRequest);
 
@@ -381,6 +436,11 @@ export default class SSOUtil {
     const email: Email = SSOUtil.getEmailFromAssertion(assertion);
     const name: Name | null = SSOUtil.getNameFromAssertion(assertion);
     const objectId: string | null = SSOUtil.getObjectIdFromAssertion(assertion);
+    const nameId: SamlNameId = SSOUtil.getNameIdFromAssertion(assertion);
+    const sessionIndex: string | null =
+      SSOUtil.getSessionIndexFromAssertion(assertion);
+    const authnInstant: Date | null =
+      SSOUtil.getAuthnInstantFromAssertion(assertion);
 
     const assertionId: string = SSOUtil.getIdAttribute(assertion).trim();
 
@@ -395,6 +455,12 @@ export default class SSOUtil {
       now,
     });
 
+    // Once the assertion is held to this provider: what it answers.
+    const inResponseTo: string | null = SSOUtil.getInResponseToFromAssertion(
+      assertion,
+      serviceProvider,
+    );
+
     return {
       issuerUrl,
       email,
@@ -402,6 +468,10 @@ export default class SSOUtil {
       objectId,
       assertionId,
       acceptableUntil,
+      nameId,
+      sessionIndex,
+      authnInstant,
+      inResponseTo,
     };
   }
 
@@ -835,9 +905,10 @@ export default class SSOUtil {
    * UTC (SAML 2.0 Core 1.3.3); one written with an offset is read with it,
    * and one written with no zone at all is read as UTC. Fractions of a second
    * beyond milliseconds are dropped. A date that does not exist (the 30th of
-   * February, hour 24) is not a time.
+   * February, hour 24) is not a time. The SAML sign-out messages' times are
+   * read by it too (SamlSingleLogout).
    */
-  private static parseSamlTime(value: string): number | null {
+  public static parseSamlTime(value: string): number | null {
     const text: string = value.trim();
 
     if (text.length === 0 || text.length > 64) {
@@ -920,9 +991,10 @@ export default class SSOUtil {
 
   /*
    * Parse the SAML Response once, strictly. Rejects empty input, DOCTYPE / entity
-   * declarations, and any XML that is not well-formed.
+   * declarations, and any XML that is not well-formed. The SAML sign-out
+   * messages are parsed by it too (SamlSingleLogout).
    */
-  private static parseXmlStrict(samlResponse: string): XmlDocument {
+  public static parseXmlStrict(samlResponse: string): XmlDocument {
     if (typeof samlResponse !== "string" || samlResponse.trim() === "") {
       throw new BadRequestException("SAML Response is empty");
     }
@@ -1885,6 +1957,136 @@ export default class SSOUtil {
     }
 
     return GUID.test(objectId) ? objectId.toLowerCase() : objectId;
+  }
+
+  /*
+   * The assertion's <NameID> as a LogoutRequest names it back (#9603): its
+   * text, which getEmailFromAssertion has already held to plain text and to
+   * an email address, and its Format, NameQualifier and SPNameQualifier
+   * attributes. Read from the signed assertion, so each is what the
+   * identity provider signed.
+   */
+  private static getNameIdFromAssertion(assertion: XmlElement): SamlNameId {
+    const subject: XmlElement | null = SSOUtil.getDirectChildByLocalName(
+      assertion,
+      "Subject",
+    );
+
+    const nameId: XmlElement | null = subject
+      ? SSOUtil.getDirectChildByLocalName(subject, "NameID")
+      : null;
+
+    if (!nameId) {
+      throw new BadRequestException(
+        "The SAML assertion has no Name ID. Set your identity provider to send the person's email address as the Name ID.",
+      );
+    }
+
+    SSOUtil.assertPlainTextOnly(nameId);
+
+    return {
+      value: SSOUtil.getTrimmedText(nameId),
+      format: SSOUtil.getOptionalAttribute(nameId, "Format"),
+      nameQualifier: SSOUtil.getOptionalAttribute(nameId, "NameQualifier"),
+      spNameQualifier: SSOUtil.getOptionalAttribute(nameId, "SPNameQualifier"),
+    };
+  }
+
+  /*
+   * The SessionIndex of the assertion's <AuthnStatement>, or null: the
+   * person's session at the identity provider (SAML 2.0 Core 2.7.2). The
+   * first statement that has one, as an assertion has one statement in
+   * practice.
+   */
+  private static getSessionIndexFromAssertion(
+    assertion: XmlElement,
+  ): string | null {
+    for (const statement of SSOUtil.getSamlChildren(
+      assertion,
+      "AuthnStatement",
+    )) {
+      const sessionIndex: string | null = SSOUtil.getOptionalAttribute(
+        statement,
+        "SessionIndex",
+      );
+
+      if (sessionIndex) {
+        return sessionIndex;
+      }
+    }
+
+    return null;
+  }
+
+  /*
+   * When the identity provider says it authenticated the person: the
+   * AuthnInstant of the assertion's <AuthnStatement>, read from the signed
+   * assertion. Null - which no Sign In Again counts - when there is none,
+   * when there is more than one (which sign-in would it be?), or when its
+   * time is not one: it is never a reason to refuse the sign-in itself.
+   */
+  private static getAuthnInstantFromAssertion(
+    assertion: XmlElement,
+  ): Date | null {
+    const statements: Array<XmlElement> = SSOUtil.getSamlChildren(
+      assertion,
+      "AuthnStatement",
+    );
+
+    if (statements.length !== 1) {
+      return null;
+    }
+
+    const value: string | null = SSOUtil.getOptionalAttribute(
+      statements[0]!,
+      "AuthnInstant",
+    );
+
+    const time: number | null = value ? SSOUtil.parseSamlTime(value) : null;
+
+    return time === null ? null : new Date(time);
+  }
+
+  /*
+   * The request the assertion answers, as its bearer confirmations for this
+   * provider name it (their InResponseTo), read from the signed assertion:
+   * the one they agree on, or null when none names one or they differ.
+   */
+  private static getInResponseToFromAssertion(
+    assertion: XmlElement,
+    serviceProvider: SamlServiceProvider,
+  ): string | null {
+    const named: Set<string> = new Set();
+
+    for (const confirmationData of SSOUtil.getBearerConfirmationsForThisProvider(
+      assertion,
+      serviceProvider,
+    )) {
+      const inResponseTo: string | null = SSOUtil.getOptionalAttribute(
+        confirmationData,
+        "InResponseTo",
+      );
+
+      if (inResponseTo) {
+        named.add(inResponseTo);
+      }
+    }
+
+    return named.size === 1 ? Array.from(named)[0]! : null;
+  }
+
+  // An attribute's value without space around it, or null when absent or empty.
+  private static getOptionalAttribute(
+    element: XmlElement,
+    attributeName: string,
+  ): string | null {
+    if (!element.hasAttribute(attributeName)) {
+      return null;
+    }
+
+    const value: string = (element.getAttribute(attributeName) || "").trim();
+
+    return value || null;
   }
 
   // ---- Small DOM helpers -------------------------------------------------

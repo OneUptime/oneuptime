@@ -8,12 +8,24 @@ import ServiceLevelObjectiveService from "../../../../Server/Services/ServiceLev
 import SecurityCaseService from "../../../../Server/Services/SecurityCaseService";
 import SecurityPlaybookRunService from "../../../../Server/Services/SecurityPlaybookRunService";
 import SecurityCaseTaskService from "../../../../Server/Services/SecurityCaseTaskService";
+import SecurityCaseStepCheckService from "../../../../Server/Services/SecurityCaseStepCheckService";
+import SecurityCaseAiActionService from "../../../../Server/Services/SecurityCaseAiActionService";
+import SecurityCasePullRequestService from "../../../../Server/Services/SecurityCasePullRequestService";
+import DataSecurityIssuePullRequestService from "../../../../Server/Services/DataSecurityIssuePullRequestService";
+import IncidentPostmortemActionItemService from "../../../../Server/Services/IncidentPostmortemActionItemService";
 import AIRunService from "../../../../Server/Services/AIRunService";
 import AIRunEventService from "../../../../Server/Services/AIRunEventService";
 import AIConversationMessageService from "../../../../Server/Services/AIConversationMessageService";
 import AIInsightService from "../../../../Server/Services/AIInsightService";
+import MonitorService from "../../../../Server/Services/MonitorService";
+import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
 import ExceptionInstanceService from "../../../../Server/Services/ExceptionInstanceService";
+import HostLogSessionService from "../../../../Server/Services/HostLogSessionService";
 import { RealtimeReader } from "../../../../Server/Utils/Realtime/RealtimeReadAccess";
+import FindBy from "../../../../Server/Types/AnalyticsDatabase/FindBy";
+import { OnFind } from "../../../../Server/Types/AnalyticsDatabase/Hooks";
+import Query from "../../../../Server/Types/AnalyticsDatabase/Query";
+import Select from "../../../../Server/Types/AnalyticsDatabase/Select";
 import DatabaseModels from "../../../../Models/DatabaseModels/Index";
 import AnalyticsModels from "../../../../Models/AnalyticsModels/Index";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -194,16 +206,35 @@ describe("every live update goes through the one check", () => {
     }
 
     expect(callers.length).toBeGreaterThan(0);
-    expect(Array.from(new Set(callers))).toEqual(["deliver"]);
+    /*
+     * deliver, for a record's events; deliverProjectUsageChanged, for a
+     * project's usage changing (#8626) - each after the same check.
+     */
+    expect(Array.from(new Set(callers)).sort()).toEqual([
+      "deliver",
+      "deliverProjectUsageChanged",
+    ]);
 
-    const deliver: string = methodBody(realtime, "deliver");
-    const audience: number = deliver.indexOf(
-      "RealtimeAudience.getReadableIds(",
-    );
-    const firstSend: number = deliver.indexOf("this.sendToSockets(");
+    for (const sender of ["deliver", "deliverProjectUsageChanged"]) {
+      const body: string = methodBody(realtime, sender);
+      const audience: number = body.indexOf("RealtimeAudience.getReadableIds(");
+      const firstSend: number = body.indexOf("this.sendToSockets(");
 
-    expect(audience).toBeGreaterThan(0);
-    expect(firstSend).toBeGreaterThan(audience);
+      expect([sender, audience]).toEqual([sender, expect.any(Number)]);
+      expect(audience).toBeGreaterThan(0);
+      expect(firstSend).toBeGreaterThan(audience);
+    }
+  });
+
+  test('a project\'s usage change says only "ask again", to those who read in the project', () => {
+    const usage: string = methodBody(realtime, "deliverProjectUsageChanged");
+
+    // The project's usage room, and nothing in the event.
+    expect(usage).toMatch(/RealtimeUtil\.getProjectUsageRoomId\(/);
+    expect(usage).toMatch(/this\.sendToSockets\(socketIds, roomId, \{\}\)/);
+    // Who still reads in the project, as their reader is built then.
+    expect(usage).toMatch(/access: PROJECT_USAGE_LISTENERS,/);
+    expect(usage).toMatch(/this\.getReaderOfSocket\(socket\)/);
   });
 
   test("a model event cannot be queued without the record's read access", () => {
@@ -384,11 +415,35 @@ describe("every model that sends live updates is read the way its service reads 
     SecurityCaseService,
     // A colleague ticking a task off shows on the case's Tasks page at once.
     SecurityCaseTaskService,
+    /*
+     * OneUptime checking a step of a case's Response Plan again shows on
+     * the plan at once (#10340): the Response Plan card listens for it.
+     */
+    SecurityCaseStepCheckService,
+    /*
+     * What OneUptime AI did and asked on a case (#10352), and a pull request
+     * a person linked to its Fix step (#10604): each shows on the case at once.
+     */
+    SecurityCaseAiActionService,
+    SecurityCasePullRequestService,
+    // And one a person linked to a Data Security issue (#10831): on the issue at once.
+    DataSecurityIssuePullRequestService,
+    // A colleague ticking a postmortem's action item off shows on the postmortem at once.
+    IncidentPostmortemActionItemService,
     SecurityPlaybookRunService,
     AIRunService,
     AIRunEventService,
     AIConversationMessageService,
     AIInsightService,
+    /*
+     * A monitor going offline, a probe disconnecting, a maintenance event
+     * starting at its time: the Monitors and Maintenance Events menus'
+     * counts and lists follow them (#6918).
+     */
+    MonitorService,
+    ScheduledMaintenanceService,
+    // An Android device moving a log session on shows on its host's Logs page at once (#9806).
+    HostLogSessionService,
   ] as unknown as Array<DatabaseService<BaseModel>>;
 
   const ANALYTICS_SERVICES: Array<
@@ -452,6 +507,67 @@ describe("every model that sends live updates is read the way its service reads 
           .getRealtimeReadAccess()
           .readsEveryRecord(readerOf(SERVER_ADMIN)),
       ).resolves.toBe(true);
+    },
+  );
+
+  /*
+   * A service may keep rows out of what a read lists - ExceptionInstance's
+   * keeps a crash's second report out of every list and count (#9923) - and
+   * still be decided by the read check and the read scope alone, when its
+   * find hook leaves a read of a row by its _id as it was: whoever may read
+   * the row reads it by asking, so may hear that it was written. It names
+   * that hook (getFindHookThatNarrowsNoRead). Any other hook of its own
+   * decides that nobody hears, which the check above refuses.
+   */
+  test.each(
+    ANALYTICS_SERVICES.map(
+      (service: AnalyticsDatabaseService<AnalyticsBaseModel>) => {
+        return [service.modelType.name, service];
+      },
+    ) as Array<[string, AnalyticsDatabaseService<AnalyticsBaseModel>]>,
+  )(
+    "%s: a find hook of its own is the one it names, and leaves a read of a row by its _id as it was",
+    async (
+      _model: string,
+      service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    ) => {
+      type FindHook = (
+        findBy: FindBy<AnalyticsBaseModel>,
+      ) => Promise<OnFind<AnalyticsBaseModel>>;
+
+      const ownHook: unknown = (service as unknown as Record<string, unknown>)[
+        "onBeforeFind"
+      ];
+      const baseHook: unknown = (
+        AnalyticsDatabaseService.prototype as unknown as Record<string, unknown>
+      )["onBeforeFind"];
+      const named: FindHook | null = service.getFindHookThatNarrowsNoRead();
+
+      if (ownHook === baseHook) {
+        expect(named).toBeNull();
+        return;
+      }
+
+      expect(named).toBe(ownHook);
+
+      const readById: FindBy<AnalyticsBaseModel> = {
+        query: {
+          _id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          projectId: SERVER_ADMIN.tenantId,
+        } as Query<AnalyticsBaseModel>,
+        select: { _id: true } as Select<AnalyticsBaseModel>,
+        limit: 1,
+        skip: 0,
+        props: SERVER_ADMIN,
+      };
+      const asked: Query<AnalyticsBaseModel> = { ...readById.query };
+
+      const onFind: OnFind<AnalyticsBaseModel> = await named!.call(
+        service,
+        readById,
+      );
+
+      expect(onFind.findBy.query).toEqual(asked);
     },
   );
 });

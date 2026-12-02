@@ -17,6 +17,7 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseChanges";
 import { SECURITY_PLAYBOOK_RUN_VIEWS } from "../../../FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookRunViews";
 import { UNDO_BUTTON_TITLES } from "../../../FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookRunStepRows";
+import { NOT_ENFORCED_ANYWHERE_ERROR } from "Common/Server/Utils/SecurityPlaybook/SecurityPlaybookAddressBlocks";
 import { CREATE_FROM_TEMPLATE } from "../../../FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookTemplateModel";
 import {
   ATTACK_COVERAGE_VIEW_LABELS,
@@ -32,6 +33,7 @@ import {
   RISKIEST_ENTITIES_TITLE,
 } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/EntityRisk/EntityRiskCopy";
 import { SECURITY_OVERVIEW_RISKIEST_ENTITY_LIMIT } from "Common/Types/SecurityCase/SecurityEntityRisk";
+import { SecurityEntityType } from "Common/Types/SecurityCase/SecurityEntity";
 import { ARCHIVABLE_VALUE_COPY } from "../../../FeatureSet/Dashboard/src/Components/ArchivableValue/ArchivableValueCopy";
 import {
   STATE_SETTINGS_COPY,
@@ -39,6 +41,15 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Components/StateSettings/StateSettingsCopy";
 import { getNotificationRuleDestinationDescription } from "../../../FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleCopy";
 import { canRuleCreateChannel } from "../../../FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleOwnChannel";
+import {
+  CHOOSE_UPDATES_TITLE,
+  KEY_UPDATES_TITLE,
+  UPDATES_COPY,
+  UpdateKindCopy,
+} from "../../../FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleUpdatesCopy";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import {
   SECURITY_EVENTS_MENU,
   SECURITY_EVENTS_WORKSPACE_PAGES,
@@ -70,12 +81,81 @@ import SecurityCaseStatus from "Common/Models/DatabaseModels/SecurityCaseStatus"
 import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
 import SecurityProtectedEntity from "Common/Models/DatabaseModels/SecurityProtectedEntity";
+import SecurityBlock from "Common/Models/DatabaseModels/SecurityBlock";
+import { SECURITY_BLOCK_ADMIN_PERMISSIONS } from "Common/Server/Services/SecurityBlockService";
+import {
+  SECURITY_BLOCK_DEFAULT_DURATION,
+  SECURITY_BLOCK_EXPIRING_DURATIONS,
+  SECURITY_BLOCK_LARGEST_IPV4_PREFIX,
+  SECURITY_BLOCK_LARGEST_IPV6_PREFIX,
+  SECURITY_BLOCK_WIDEST_IPV4_PREFIX,
+  SECURITY_BLOCK_WIDEST_IPV6_PREFIX,
+  SecurityBlockDuration,
+} from "Common/Types/SecurityBlocklist/SecurityBlock";
+import { SecurityProtectedAddressSource } from "Common/Types/SecurityBlocklist/SecurityProtectedAddress";
+import { GOOGLE_LOAD_BALANCER_SOURCE_RANGES } from "Common/Utils/SecurityEvent/OwnLoadBalancers";
+import {
+  BLOCK_DOMAIN_TITLE,
+  BLOCK_FILE_TITLE,
+  ENFORCED_AT_COLUMN_TITLE,
+  EVERY_MACHINE_FIELD_TITLE,
+  EXTEND_ACTION,
+  LIFT_ACTION,
+  LIFT_SELECTED_TITLE,
+  NOTHING_ENFORCES_TITLE,
+  QUARANTINE_FIELD_TITLE,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/Blocklist/BlocklistCopy";
+import {
+  BLOCKLIST_KINDS,
+  BLOCKLIST_KIND_DEFAULT_DURATIONS,
+  BLOCKLIST_KIND_WORDS,
+  BlocklistKind,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/Blocklist/BlocklistKinds";
+import { AUTOMATIC_PROTECTIONS_TITLE } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/ProtectedEntities/AutomaticProtectionsCopy";
 import SecurityLogSource from "Common/Models/DatabaseModels/SecurityLogSource";
 import {
   RESPONSE_TARGETS_COPY,
   RESPONSE_TARGET_DURATION_COPY,
 } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/ResponseTargets/ResponseTargetsCopy";
 import { SECURITY_CASE_TASKS_COPY } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Tasks/SecurityCaseTasksCopy";
+import {
+  EVENT_LINK_EXCEPTION,
+  EVENT_LINK_LOGS,
+  EVENT_LINK_TRACE,
+  KEEP_ON_CASE,
+  LOOK_NEXT_HEADING,
+  OTHER_DETECTIONS_HEADING,
+  WHAT_MATCHED_HEADING,
+  WHY_OPENED_TITLE,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Matches/SecurityCaseMatchesCopy";
+import { RESPONSE_STEPS_TITLE } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/ResponseSteps/DetectionRuleResponseStepsCopy";
+import { WAS_IT_A_BREACH } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Exposure/ExposureAssessmentCopy";
+import {
+  SECURITY_DETECTION_MATCHED_EVENTS_FIRING_MAX,
+  SECURITY_DETECTION_MATCHED_EVENTS_MAX,
+  getSecurityDetectionMatchedEventsShare,
+} from "Common/Types/SecurityCase/SecurityDetectionMatchedEvents";
+import { DETECTION_MAX_GROUPS_PER_EVALUATION } from "Common/Types/SecurityEvent/DetectionFindingConstants";
+import { THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION } from "Common/Types/SecurityEvent/ThreatIntelConstants";
+import {
+  ACTION_ADD_EXCEPTION,
+  ACTION_ASSIGN_TO_ME,
+  ACTION_BLOCK_FOR_A_DAY,
+  ACTION_CLOSE_CASE,
+  ACTION_DECLARE_INCIDENT,
+  ACTION_MARK_CONTAINED,
+  ACTION_RUN_PLAYBOOK,
+  BLOCK_CHALLENGE_INSTEAD,
+  BLOCK_FOR_SEVEN_DAYS,
+  BLOCK_FROM_CASE_MENU_ITEM,
+  BLOCK_HELP_SHOW,
+  BLOCK_UNTIL_LIFTED,
+  LINK_PULL_REQUEST,
+  RESPONSE_BY_HAND,
+  RESPONSE_PHASE_TITLES,
+  RESPONSE_TITLE,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Response/SecurityCaseResponseCopy";
+import { RESPONSE_PHASES } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Response/SecurityCaseResponseTypes";
 import { SECURITY_CASE_EVIDENCE_COPY } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Evidence/SecurityCaseEvidenceCopy";
 import {
   MAX_SECURITY_CASE_TARGET_IN_MINUTES,
@@ -93,14 +173,38 @@ import {
 import { CONTAINMENT_ENTITY_LIMIT } from "Common/Server/Utils/SecurityPlaybook/SecurityPlaybookContainment";
 import { MAX_EVIDENCE_DETECTIONS } from "Common/Server/Utils/SecurityPlaybook/SecurityCaseEvidence";
 import {
+  GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE,
   GOOGLE_WORKSPACE_DIRECTORY_SECURITY_SCOPE,
   GOOGLE_WORKSPACE_DIRECTORY_USER_SCOPE,
 } from "Common/Server/Utils/SecurityEvent/Response/GoogleWorkspaceResponseClient";
+import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import {
+  CloudConnectionField,
+  SECURITY_CASE_CHECKS_FIELD_KEY,
+  getCloudConnectionDefinition,
+} from "Common/Types/CloudConnection/CloudConnectionCatalog";
+import {
+  AWS_READ_ONLY_ACTIONS,
+  AWS_SECURITY_CASE_CHECKS_ACTIONS,
+  AWS_SECURITY_CASE_CHECKS_GROUP_NAME,
+  AWS_SECURITY_CASE_CHECKS_POLICY_NAME,
+  getAwsAccessKeySetupCommand,
+  getAwsRoleSetupCommand,
+  getAwsSecurityCaseChecksPolicyDocument,
+} from "Common/Types/CloudConnection/CloudConnectionSetupCommands";
+import { SECURITY_CASE_EVENT_SNAPSHOT_ATTRIBUTE_VALUE_MAX_LENGTH } from "Common/Types/SecurityCase/SecurityCaseEventEvidence";
+import { SHOW_ALL_CONNECTIONS } from "../../../FeatureSet/Dashboard/src/Components/Connections/LinkedConnectionCopy";
+import {
+  SECURITY_PLAYBOOK_MAX_CONDITIONS_PER_STEP,
+  SecurityPlaybookConditionMatch,
   SecurityPlaybookStepOutcome,
   describeSecurityPlaybookStepOutcome,
   getSecurityPlaybookStepOutcomes,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition";
+import {
+  RUN_WHEN_ALL_LABEL,
+  RUN_WHEN_ANY_LABEL,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityPlaybook/SecurityPlaybookStepForm";
 import { SECURITY_PLAYBOOK_TEMPLATE_DEFINITIONS } from "Common/Types/SecurityPlaybook/SecurityPlaybookTemplates";
 import { MAX_NOTIFIED_DATA_STORES } from "Common/Server/Utils/SecurityPlaybook/SecurityPlaybookDataStoreOwners";
 import Permission from "Common/Types/Permission";
@@ -142,6 +246,8 @@ import {
   SecurityPlaybookActionCategory,
   SecurityPlaybookActionDefinition,
   SecurityPlaybookActionType,
+  actsThroughBlocklist,
+  getSecurityPlaybookAction,
   getSecurityPlaybookUndoAction,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookAction";
 import SecurityPlaybookRunStatus from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
@@ -149,11 +255,54 @@ import {
   SECURITY_PLAYBOOK_MAX_STEPS,
   SecurityPlaybookStep,
   TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS,
+  assertSecurityPlaybookStepConditions,
+  parseSecurityPlaybookSteps,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookStep";
-import { matchesProtectedEntityPattern } from "Common/Types/SecurityPlaybook/SecurityProtectedEntity";
+import {
+  PROTECTED_ENTITY_TYPES,
+  findProtectingRule,
+  matchesProtectedEntityPattern,
+} from "Common/Types/SecurityPlaybook/SecurityProtectedEntity";
 import { SECURITY_PLAYBOOK_TRIGGERS } from "Common/Types/SecurityPlaybook/SecurityPlaybookTrigger";
 import { SECURITY_CASE_TEMPLATE_PLACEHOLDERS } from "Common/Utils/SecurityCase/SecurityCaseMarkdown";
 import { SECURITY_CASE_NOTIFICATION_EVENT_TYPES } from "Common/Server/Services/UserNotificationSettingService";
+import { STEP_CHECK_DOCS_PATH } from "Common/Server/Utils/SecurityCase/StepChecks/StepCheck";
+import {
+  FIX_ROUTE_MIN_PROOF,
+  FIX_ROUTE_PROOF_CONFIDENCE,
+  FIX_ROUTE_WATCH_DAYS,
+} from "Common/Server/Utils/SecurityCase/StepChecks/FixRouteStepCheck";
+import { getStepCheck } from "Common/Server/Utils/SecurityCase/StepChecks/StepCheckRegistry";
+import {
+  ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION,
+  ENTRA_ID_DIRECTORY_READ_PERMISSION,
+} from "Common/Server/Utils/SecurityEvent/Response/MicrosoftEntraIdResponseClient";
+import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import SecurityCaseStepCheckState, {
+  SECURITY_CASE_STEP_CHECK_STATES,
+} from "Common/Types/SecurityCase/SecurityCaseStepCheckState";
+import {
+  AWS_IAM_INLINE_POLICY_CALLS,
+  AWS_IAM_ROLE_CHANGES,
+} from "Common/Utils/SecurityCase/AttackAccountChanges";
+import {
+  AWS_SHARED_IDENTITY_PROVIDERS,
+  AwsIdentityProviderReach,
+  getAwsTrustedIdentityProviders,
+  isAwsIdentityProviderOpen,
+} from "Common/Utils/SecurityCase/AwsTrustPolicy";
+import {
+  CHECK_ACCOUNT_CHANGES_FACT_AWS_NOT_GRANTED,
+  CHECK_ACCOUNT_CHANGES_FACT_AWS_NO_CONNECTION,
+  CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN,
+  CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS,
+  CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS_SCOPE,
+  CHECK_ACCOUNT_CHANGE_PROVIDER_HELD,
+  STEP_CHECK_CONFIRM,
+  STEP_CHECK_DOCS_LINK,
+  STEP_CHECK_HOW_WE_KNOW,
+  STEP_CHECK_STATE_LABELS,
+} from "Common/Utils/SecurityCase/ResponsePlan/StepCheckWords";
 import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 import {
   SECURITY_CASE_NOTIFICATION_CHOICE_TEMPLATES,
@@ -165,6 +314,7 @@ import {
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
 import { NotificationRuleConditionUtil } from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
+import { JSONObject } from "Common/Types/JSON";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -195,6 +345,19 @@ const MINUTE_IN_MS: number = 60 * 1000;
 
 function englishPage(): string {
   return readPage("en", PAGE);
+}
+
+// The AWS connection's Security case checks setting, as its form asks it (#10900).
+function securityCaseChecksField(): CloudConnectionField {
+  const field: CloudConnectionField | undefined = getCloudConnectionDefinition(
+    CloudProvider.AWS,
+  )?.configFields.find((candidate: CloudConnectionField): boolean => {
+    return candidate.key === SECURITY_CASE_CHECKS_FIELD_KEY;
+  });
+
+  expect(field).toBeDefined();
+
+  return field as CloudConnectionField;
 }
 
 function source(relative: string): string {
@@ -616,7 +779,10 @@ describe("Security Cases and Playbooks docs", () => {
         return (
           title !== "OneUptime AI" &&
           title !== "Impact" &&
-          title !== "MITRE ATT&CK"
+          title !== "MITRE ATT&CK" &&
+          title !== WHY_OPENED_TITLE &&
+          title !== WAS_IT_A_BREACH &&
+          title !== RESPONSE_TITLE
         );
       });
 
@@ -629,6 +795,513 @@ describe("Security Cases and Playbooks docs", () => {
         },
       ),
     );
+  });
+
+  /*
+   * Why a case was opened and what to do about it (#9556, #9557): the
+   * Overview's two cards, in the words they draw.
+   */
+  it("says what the Overview's Why This Case Was Opened card shows, in its own words", () => {
+    const work: string = flat(section(page, "Work a case"));
+
+    for (const words of [
+      `**${WHY_OPENED_TITLE}**, on the **Overview**`,
+      `**${WHAT_MATCHED_HEADING}**`,
+      `**${EVENT_LINK_TRACE}**`,
+      `**${EVENT_LINK_LOGS}**`,
+      `**${EVENT_LINK_EXCEPTION}**`,
+      `**${LOOK_NEXT_HEADING}**`,
+      `**${OTHER_DETECTIONS_HEADING}**`,
+    ]) {
+      expect({ words, said: work.includes(words) }).toEqual({
+        words,
+        said: true,
+      });
+    }
+  });
+
+  /*
+   * What a detection keeps when it fires (#9619), the log line an event
+   * came from (#9620), and keeping an event on the case from the card
+   * (#9622): said as the card and the server do them.
+   */
+  it("says a detection keeps the events it matched, up to the number it keeps, and how to keep one on the case", () => {
+    const work: string = flat(section(page, "Work a case"));
+
+    expect(work).toContain(
+      `A detection keeps up to ${SECURITY_DETECTION_MATCHED_EVENTS_MAX} of the events it matched when it fires, and lists those, even once they are past their retention`,
+    );
+    /*
+     * One firing's budget, shared by every group it fires for (#9795): the
+     * most groups a run or a feed's check opens each keep their share.
+     */
+    const fewest: number = Math.min(
+      getSecurityDetectionMatchedEventsShare(
+        DETECTION_MAX_GROUPS_PER_EVALUATION,
+      ).maxEvents,
+      getSecurityDetectionMatchedEventsShare(
+        THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION,
+      ).maxEvents,
+    );
+
+    expect(SECURITY_DETECTION_MATCHED_EVENTS_FIRING_MAX).toBe(1000);
+    expect(work).toContain(
+      `A rule that fires for many groups at once, a correlation rule too, keeps events for every one of them: at most 1,000 in all, so each keeps at least ${fewest}, and up to ${SECURITY_DETECTION_MATCHED_EVENTS_MAX} as it fires again.`,
+    );
+    expect(work).toContain(
+      "the log line it came from opens in the Logs explorer at that line",
+    );
+    expect(work).toContain(
+      `**${KEEP_ON_CASE}**, on its row or in its panel, keeps the event on the case's **${SECURITY_CASE_EVIDENCE_COPY.title}**, naming the detection that matched it`,
+    );
+    // The Evidence page names the way in too.
+    expect(work).toContain(
+      `or with **${KEEP_ON_CASE}** on an event a detection matched`,
+    );
+  });
+
+  it("says a rule's own response steps lead the plan, and the library's rules come with theirs", () => {
+    const work: string = flat(section(page, "Work a case"));
+
+    expect(work).toContain(
+      `The steps a detection rule carries of its own, written under **${RESPONSE_STEPS_TITLE}** on its form, come first in the part of the plan they go under, and the rule library's rules come with steps of their own.`,
+    );
+  });
+
+  it("says what the Overview's Response Plan does, its sections in their order and its buttons by their words", () => {
+    const work: string = flat(section(page, "Work a case"));
+
+    expect(work).toContain(`**${RESPONSE_TITLE}**, on the **Overview**`);
+
+    const phases: Array<string> = RESPONSE_PHASES.map(
+      (phase: (typeof RESPONSE_PHASES)[number]): string => {
+        return `**${RESPONSE_PHASE_TITLES[phase]}**`;
+      },
+    );
+    const at: Array<number> = phases.map((words: string): number => {
+      return work.indexOf(words);
+    });
+
+    expect(
+      at.every((index: number): boolean => {
+        return index > -1;
+      }),
+    ).toBe(true);
+    expect(
+      [...at].sort((a: number, b: number): number => {
+        return a - b;
+      }),
+    ).toEqual(at);
+
+    for (const words of [
+      ACTION_ASSIGN_TO_ME,
+      ACTION_ADD_EXCEPTION,
+      ACTION_RUN_PLAYBOOK,
+      ACTION_DECLARE_INCIDENT,
+      ACTION_MARK_CONTAINED,
+      ACTION_CLOSE_CASE,
+      RESPONSE_BY_HAND,
+      SECURITY_CASE_TASKS_COPY.title,
+    ]) {
+      expect({ words, said: work.includes(`**${words}**`) }).toEqual({
+        words,
+        said: true,
+      });
+    }
+  });
+
+  it("says how OneUptime checks a step: each state as the plan's chip names it, its buttons by their words, and where its docs link lands", () => {
+    const heading: string = "How OneUptime checks a step";
+    const checks: string = flat(section(page, heading));
+    const states: Array<Array<string>> = rowsOf(heading);
+
+    // Every state a check can be in, in the order the model lists them, as its chip draws it.
+    expect(
+      column(states, 0).map((cell: string): string => {
+        return cell.replace(/\*\*/g, "");
+      }),
+    ).toEqual(
+      SECURITY_CASE_STEP_CHECK_STATES.map((state: string): string => {
+        return STEP_CHECK_STATE_LABELS[
+          state as keyof typeof STEP_CHECK_STATE_LABELS
+        ];
+      }),
+    );
+
+    for (const words of [
+      STEP_CHECK_CONFIRM,
+      STEP_CHECK_DOCS_LINK,
+      STEP_CHECK_HOW_WE_KNOW,
+    ]) {
+      expect({ words, said: checks.includes(`**${words}**`) }).toEqual({
+        words,
+        said: true,
+      });
+    }
+
+    // A step OneUptime cannot tell about links here, to this section.
+    expect(STEP_CHECK_DOCS_PATH).toBe(
+      `/${PAGE}#${slugifyMarkdownHeading(heading)}`,
+    );
+
+    // The Response Plan points to it.
+    expect(flat(section(page, "Work a case"))).toContain(
+      `[${heading}](#${slugifyMarkdownHeading(heading)})`,
+    );
+  });
+
+  it("says what OneUptime reads to check the Fix steps, and how much evidence proves a fix, as the checks hold it (#10347)", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+    const steps: Array<Array<string>> = rowsOf(
+      "How OneUptime checks a step",
+      1,
+    );
+    const fixWithAi: string =
+      SECURITY_PLAYBOOK_ACTIONS.find(
+        (definition: SecurityPlaybookActionDefinition): boolean => {
+          return definition.type === SecurityPlaybookActionType.FixWithAi;
+        },
+      )?.title || "";
+
+    // A row for each Fix step a check reads, as the registry holds them.
+    for (const kind of [
+      "fix:public-app",
+      "fix:credentials",
+      "fix:brute-force",
+      // What the attack changed on accounts is read back too (#10603).
+      "fix:account-changes",
+    ]) {
+      expect(getStepCheck(kind)?.kind).toBe(kind);
+    }
+    // A Fix step no check reads stays a person's, and has no row.
+    expect(getStepCheck("fix:persistence")).toBeNull();
+    expect(column(steps, 0)).toEqual(
+      expect.arrayContaining([
+        "Fix the route the attack went to",
+        "Reset the password",
+        "Make sure the accounts use MFA",
+        "Undo what changed on the account",
+      ]),
+    );
+
+    // How much evidence counts as proof, and how long the route is watched.
+    expect(FIX_ROUTE_PROOF_CONFIDENCE).toBe(0.95);
+    expect(FIX_ROUTE_MIN_PROOF).toBe(3);
+    expect(FIX_ROUTE_WATCH_DAYS).toBe(7);
+    expect(checks).toContain(
+      `at least one would almost surely (${FIX_ROUTE_PROOF_CONFIDENCE * 100}%) have got through had nothing changed, and never fewer than ${FIX_ROUTE_MIN_PROOF}.`,
+    );
+    expect(checks).toContain(
+      `watches the route for ${FIX_ROUTE_WATCH_DAYS} days after the fix ships`,
+    );
+    expect(checks).toContain("a deploy alone is not a fix");
+    expect(checks).toContain(
+      `the step stays **${STEP_CHECK_STATE_LABELS[SecurityCaseStepCheckState.LooksDone]}** for you to confirm`,
+    );
+
+    // The playbook step whose pull request is kept on the case, by its title.
+    expect(fixWithAi).toBe("Fix the code with AI");
+    expect(checks).toContain(
+      `A pull request **${fixWithAi}** opened is kept on the case`,
+    );
+    expect(flat(section(page, "Responding through OneUptime"))).toContain(
+      `Each pull request is kept on the case, and the Response Plan's Fix step reads whether it shipped and turned the attack away: see [How OneUptime checks a step](#how-oneuptime-checks-a-step).`,
+    );
+
+    // A pull request of a person's own, linked on the route's Fix step (#10604), by the button's words.
+    expect(LINK_PULL_REQUEST).toBe("Link Pull Request");
+    expect(checks).toContain(
+      `one you linked with **${LINK_PULL_REQUEST}**, or any deploy`,
+    );
+    expect(checks).toContain(
+      `**${LINK_PULL_REQUEST}**, on the route's Fix step, takes its address.`,
+    );
+    expect(checks).toContain(
+      "Its repository must be connected under Code (GitHub, GitLab, Forgejo or Gitea)",
+    );
+
+    // What the account changes' check says, in the states the card draws (#10603).
+    expect(checks).toContain(
+      `the step looks done, never checked: a change made another way may not be in the case's events`,
+    );
+    for (const state of [
+      SecurityCaseStepCheckState.NotDone,
+      SecurityCaseStepCheckState.Regressed,
+    ]) {
+      expect(checks).toContain(`**${STEP_CHECK_STATE_LABELS[state]}**`);
+    }
+    expect(checks).toContain(
+      `the ${ENTRA_ID_DIRECTORY_READ_PERMISSION} and ${ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION} application permissions`,
+    );
+
+    // The permission the Entra ID MFA read asks for, as its client names it.
+    expect(ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION).toBe(
+      "UserAuthenticationMethod.Read.All",
+    );
+    expect(checks).toContain(
+      `takes the ${ENTRA_ID_AUTHENTICATION_METHODS_PERMISSION} application permission`,
+    );
+  });
+
+  it("says the account changes' check reads a Google Workspace group with one more scope, and AWS IAM through the account's cloud connection with Security case checks on, as the readers ask for them (#10900, #10901)", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+    const undo: Array<string> | undefined = rowsOf(
+      "How OneUptime checks a step",
+      1,
+    ).find((row: Array<string>): boolean => {
+      return row[0] === "Undo what changed on the account";
+    });
+    const setting: string = securityCaseChecksField().title;
+    const settingAnchor: string = slugifyMarkdownHeading(setting);
+
+    // The row: every product it reads back in, and that what it cannot read comes with what to grant.
+    expect(undo).toBeDefined();
+    expect(undo![1]).toContain(
+      "each read back in Okta, Microsoft Entra ID, Google Workspace or AWS IAM",
+    );
+    expect(undo![1]).toContain(
+      "the step names one by one for you to confirm, with what to grant so it can",
+    );
+    expect(undo![1]).not.toContain("such as anything in AWS IAM");
+
+    // Google Workspace's group: the one more scope its client asks for.
+    expect(GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE).toBe(
+      "https://www.googleapis.com/auth/admin.directory.group.member.readonly",
+    );
+    expect(checks).toContain(
+      `in Google Workspace, the scopes [Containment](#containment) lists, and \`${GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE}\` for a group;`,
+    );
+
+    // AWS: the account's connection, the setting by the form's title, and the section that grants it.
+    expect(setting).toBe("Security case checks");
+    expect(checks).toContain(
+      `in AWS, the account's [cloud connection](/docs/telemetry/cloud-accounts#${settingAnchor}) with **${setting}** on.`,
+    );
+    expect(
+      scanMarkdown(readPage("en", "telemetry/cloud-accounts")).headings.some(
+        (heading: DocsHeading): boolean => {
+          return heading.level === 2 && heading.text === setting;
+        },
+      ),
+    ).toBe(true);
+    expect(checks).toContain(
+      "Each change in AWS is read only through a cloud connection that reaches the account it was made in: the one whose **Cloud audit logs** read its CloudTrail event, a role in that account, your organization's, or an access key of that account.",
+    );
+    expect(checks).toContain(
+      `A connection with **${setting}** off is asked nothing, so no refused call shows in your CloudTrail`,
+    );
+    // Where the link opens: the form to change it, else the list on it, named (#11553).
+    expect(checks).toContain(
+      `each change is marked undone, still there or yours to confirm, beside how to let OneUptime read the rest, which links to the connection under Cloud → Connect, or to Cloud → Connect to connect the account, if you can see it: to the connection's form if you may change it, and otherwise to the list of connections opened on that one, named, until you choose **${SHOW_ALL_CONNECTIONS}**.`,
+    );
+    expect(SHOW_ALL_CONNECTIONS).toBe("Show all connections");
+
+    // The step's own lines name the setting, and the scope, as the docs do.
+    expect(CHECK_ACCOUNT_CHANGES_FACT_AWS_NO_CONNECTION).toContain(
+      `with ${setting} on.`,
+    );
+    expect(CHECK_ACCOUNT_CHANGES_FACT_AWS_NOT_GRANTED).toContain(
+      `turn on ${setting}, and run the command it shows.`,
+    );
+    expect(CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS).toContain(
+      "add the scope {{scope}} to the connection's domain-wide delegation",
+    );
+    // The line a check writes now says where the connection is, and links to it (#11376).
+    expect(CHECK_ACCOUNT_CHANGES_FACT_GOOGLE_GROUPS_SCOPE).toContain(
+      "add the scope {{scope}} to the domain-wide delegation of the Google Workspace connection under Security Events → Connections",
+    );
+    // The same way: its form, or the list on it for a reader who may only see it (#11553).
+    expect(checks).toContain(
+      "The line that says which scope a Google Workspace connection lacks links to that connection under Security Events → Connections the same way.",
+    );
+
+    // The Google Workspace page says where the scope is added, and why.
+    const google: string = flat(
+      readPage("en", "integrations/google-workspace"),
+    );
+
+    expect(google).toContain(
+      `4. To let a [security case](/docs/telemetry/security-cases#${slugifyMarkdownHeading("How OneUptime checks a step")}) check that an account an attack added to a group was taken out of it, add \`${GOOGLE_WORKSPACE_DIRECTORY_GROUP_MEMBER_SCOPE}\` the same way.`,
+    );
+    expect(google).toContain(
+      "Without it, the case names each such change for you to confirm, and says which scope to add, with a link to this connection's form under **Security Events → Connections** for someone who may change it.",
+    );
+  });
+
+  it("says the account changes' check reads an attack's IAM role changes as the reader does, and that OneUptime never changes a role (#11038)", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+    const undo: Array<string> | undefined = rowsOf(
+      "How OneUptime checks a step",
+      1,
+    ).find((row: Array<string>): boolean => {
+      return row[0] === "Undo what changed on the account";
+    });
+
+    // Each of the role calls the step reads, named for what it does to a role.
+    expect(Object.keys(AWS_IAM_ROLE_CHANGES)).toEqual([
+      "CreateRole",
+      "UpdateAssumeRolePolicy",
+      "AttachRolePolicy",
+      "PutRolePolicy",
+    ]);
+    expect(undo![1]).toContain(
+      "and, in AWS, the roles it made, gave a policy or made trust someone else, each read back in Okta, Microsoft Entra ID, Google Workspace or AWS IAM.",
+    );
+    // The trust policy, held to the ones the attack set, as readIamTrust holds it - identity providers counted (#11378).
+    expect(checks).toContain(
+      "the role's trust policy now is held to the ones the attack set: undone once the role lets in none of the outside accounts or identity providers they let in, still there while it is the last one the attack set, and yours to confirm otherwise. OneUptime never deletes or edits a role.",
+    );
+    // The line the step says what to run again in is the one its words say.
+    expect(CHECK_ACCOUNT_CHANGES_FACT_AWS_RUN_AGAIN).toContain(
+      "run the command it shows again.",
+    );
+  });
+
+  it("says whom a role lets in through an identity provider, and which way in it marks as open to anyone, as the trust policy reader holds them (#11378)", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+
+    expect(checks).toContain(
+      "Under a role, the step names whom it lets in: the outside accounts its trust policy trusts, and each identity provider it lets in, such as GitHub Actions' OIDC provider, Google, Amazon Cognito or a SAML provider, with the claim its conditions hold the token to,",
+    );
+
+    // The example the docs quote is the line the step writes for such a trust.
+    const example: string =
+      "Tokens from token.actions.githubusercontent.com may assume the role Deploy when their sub matches repo:octo-org/app:*";
+
+    expect(checks).toContain(`as in "${example}"`);
+    expect(
+      CHECK_ACCOUNT_CHANGE_PROVIDER_HELD.split("{{provider}}")
+        .join("token.actions.githubusercontent.com")
+        .split("{{account}}")
+        .join("Deploy")
+        .split("{{claim}}")
+        .join("sub")
+        .split("{{value}}")
+        .join("repo:octo-org/app:*"),
+    ).toBe(`${example}.`);
+
+    const held: Array<string> = getAwsTrustedIdentityProviders({
+      Version: "2012-10-17",
+      Statement: {
+        Effect: "Allow",
+        Principal: {
+          Federated:
+            "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+        },
+        Action: "sts:AssumeRoleWithWebIdentity",
+        Condition: {
+          StringLike: {
+            "token.actions.githubusercontent.com:sub": "repo:octo-org/app:*",
+          },
+        },
+      },
+    }).map((provider: { reach: AwsIdentityProviderReach }): string => {
+      return provider.reach;
+    });
+
+    expect(held).toEqual([AwsIdentityProviderReach.Limited]);
+
+    // What is marked, by the claims the docs name for each provider.
+    expect(checks).toContain(
+      "A way in open to anyone is marked: a trust policy that trusts every AWS account, one that lets in GitHub Actions or another provider every organization shares without limiting the claim that tells organizations apart (`sub` for GitHub Actions, `aud` for Amazon Cognito and Google), even with a wildcard where the organization goes, and one that lets in a provider of your own without limiting `sub` or `aud`.",
+    );
+
+    // A provider of your own: `sub` or `aud` holds it, AWS STS's own audience does not.
+    const ownProvider: (condition: JSONObject) => string = (
+      condition: JSONObject,
+    ): string => {
+      return getAwsTrustedIdentityProviders({
+        Version: "2012-10-17",
+        Statement: {
+          Effect: "Allow",
+          Principal: {
+            Federated:
+              "arn:aws:iam::123456789012:oidc-provider/oidc.example.com",
+          },
+          Action: "sts:AssumeRoleWithWebIdentity",
+          Condition: condition,
+        },
+      })[0]!.reach;
+    };
+
+    expect(
+      ownProvider({ StringEquals: { "oidc.example.com:sub": "deploy" } }),
+    ).toBe(AwsIdentityProviderReach.Limited);
+    expect(
+      ownProvider({ StringEquals: { "oidc.example.com:aud": "my-app" } }),
+    ).toBe(AwsIdentityProviderReach.Limited);
+    expect(
+      ownProvider({
+        StringEquals: { "oidc.example.com:aud": "sts.amazonaws.com" },
+      }),
+    ).toBe(AwsIdentityProviderReach.Anyone);
+    expect(
+      AWS_SHARED_IDENTITY_PROVIDERS["token.actions.githubusercontent.com"]![0],
+    ).toBe("sub");
+    expect(
+      AWS_SHARED_IDENTITY_PROVIDERS["cognito-identity.amazonaws.com"],
+    ).toEqual(["aud"]);
+    expect(AWS_SHARED_IDENTITY_PROVIDERS["accounts.google.com"]).toEqual([
+      "aud",
+    ]);
+    expect(
+      isAwsIdentityProviderOpen({
+        reach: AwsIdentityProviderReach.AnyOrganization,
+      }),
+    ).toBe(true);
+  });
+
+  it("says an inline policy the attack wrote is read by its document, as the reader reads it (#11377)", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+
+    expect([...AWS_IAM_INLINE_POLICY_CALLS]).toEqual([
+      "PutUserPolicy",
+      "PutRolePolicy",
+    ]);
+    expect(checks).toContain(
+      "An inline policy the attack wrote, to a user or a role, is read by its document, since writing one replaces the document of a policy of that name: still there while its document is the one the attack wrote, and undone once the policy is deleted or its document is another, such as the old one put back.",
+    );
+    /*
+     * A longer one is read whole again from the account's event history
+     * (#11551), with the read of what changed every connection has.
+     */
+    expect(SECURITY_CASE_EVENT_SNAPSHOT_ATTRIBUTE_VALUE_MAX_LENGTH).toBe(1000);
+    expect(checks).toContain(
+      "OneUptime keeps the first 1,000 characters of each value of a CloudTrail event, so it reads a longer document, or a longer trust policy, whole again from the account's CloudTrail event history, which keeps 90 days.",
+    );
+    expect(checks).toContain(
+      "You confirm it when OneUptime cannot tell: AWS refused to read the document, the event history no longer has the attack's, or the policy is back to one the case's events show written earlier, which may be the old one or the attack's first.",
+    );
+    expect(AWS_READ_ONLY_ACTIONS).toContain("cloudtrail:LookupEvents");
+    expect(AWS_SECURITY_CASE_CHECKS_ACTIONS).not.toContain(
+      "cloudtrail:LookupEvents",
+    );
+    expect(flat(readPage("en", "telemetry/cloud-accounts"))).toContain(
+      "A document the attack wrote that is longer than the 1,000 characters OneUptime keeps of a CloudTrail event is read whole again from the account's CloudTrail event history, with the `cloudtrail:LookupEvents` every connection has to read what changed.",
+    );
+  });
+
+  it("names the switch that marks a case Contained once its containment is verified as the Case Statuses page titles it, and who may turn it off", () => {
+    const checks: string = flat(section(page, "How OneUptime checks a step"));
+    const statusesPage: string = source(
+      `${DASHBOARD}/Pages/SecurityEvents/Settings/CaseStatuses.tsx`,
+    );
+
+    expect(statusesPage).toContain('"Mark Cases Contained When Verified"');
+    expect(checks).toContain(
+      "**Mark Cases Contained When Verified**, under **Products → Security Events → Settings → Case Statuses**",
+    );
+
+    // On in every project; only a Project Owner or Project Admin changes it.
+    expect(checks).toContain("The setting is on in every project");
+    expect(checks).toContain(
+      "a Project Owner or Project Admin can turn it off",
+    );
+    expect(
+      new Project().getColumnAccessControlFor(
+        "markSecurityCaseContainedWhenVerified",
+      )?.update,
+    ).toEqual([Permission.ProjectOwner, Permission.ProjectAdmin]);
   });
 
   it("says what the case's header keeps on every page, and where a link to the case lands", () => {
@@ -818,6 +1491,8 @@ describe("Security Cases and Playbooks docs", () => {
       "Numbering",
       // When an entity's risk opens a case (Entity Risk's docs page).
       "Risk Scoring",
+      // A person erased on request (Security Events' Erase a person, #10908).
+      "Erasure Requests",
     ]);
     expect(settings?.startsCollapsed).toBe(true);
     expect(flat(section(page, "Case priorities and statuses"))).toContain(
@@ -1232,18 +1907,57 @@ describe("Security Cases and Playbooks docs", () => {
         },
       );
 
-    // Okta, CrowdStrike, Defender, and Microsoft Entra ID and Google Workspace's two each.
-    expect(disruptive).toHaveLength(8);
+    /*
+     * Okta (2), CrowdStrike, Defender, NeuVector (#11883), Microsoft Entra ID
+     * (2), Google Workspace (2), and blocking an address (#10342).
+     */
+    expect(disruptive).toHaveLength(10);
     expect(
       disruptive.every((action: SecurityPlaybookActionDefinition): boolean => {
         return action.category === SecurityPlaybookActionCategory.Contain;
       }),
     ).toBe(true);
     expect(page).toContain(
-      "The eight steps that cut someone off always do, unless a Security Admin turns it off.",
+      "The ten steps that cut someone off always do, unless a Security Admin turns it off.",
     );
     expect(flat(section(page, "Approval"))).toContain(
-      "The eight steps that cut someone off wait for approval.",
+      "The ten steps that cut someone off wait for approval.",
+    );
+  });
+
+  /*
+   * #10342: a case's address is blocked from its Response Plan in one
+   * click, through the playbook engine, with the words its card draws.
+   */
+  it("says how an address is blocked from a case, in the words the step and its menu draw", () => {
+    const text: string = flat(section(page, "Block an address from a case"));
+
+    expect(ACTION_BLOCK_FOR_A_DAY).toBe("Block for 24 Hours");
+    expect(BLOCK_CHALLENGE_INSTEAD).toBe("Challenge Instead");
+    expect(BLOCK_FOR_SEVEN_DAYS).toBe("Block for 7 Days");
+    expect(BLOCK_UNTIL_LIFTED).toBe("Block Until Lifted");
+    expect(BLOCK_HELP_SHOW).toBe("How to Block It");
+    expect(BLOCK_FROM_CASE_MENU_ITEM).toBe("Block…");
+
+    for (const words of [
+      `**${ACTION_BLOCK_FOR_A_DAY}**`,
+      `**${BLOCK_CHALLENGE_INSTEAD}**`,
+      `**${BLOCK_FOR_SEVEN_DAYS}**`,
+      `**${BLOCK_UNTIL_LIFTED}**`,
+      `**${BLOCK_HELP_SHOW}**`,
+      `**${BLOCK_FROM_CASE_MENU_ITEM}**`,
+      "**Lift**",
+    ]) {
+      expect(text).toContain(words);
+    }
+
+    // The approval rule is a playbook's: someone else's, unless the person may turn it off.
+    expect(text).toContain(
+      "It waits for someone else's approval, unless you are a Security Admin, a Project Admin or a Project Owner.",
+    );
+    // A block nothing enforces fails a playbook's step, in the step's own words.
+    expect(flat(section(page, "Containment"))).toContain(
+      `"${NOT_ENFORCED_ANYWHERE_ERROR}"`,
     );
   });
 
@@ -1269,7 +1983,7 @@ describe("Security Cases and Playbooks docs", () => {
     }
 
     expect(steps).toContain(
-      "- **Run This Step**: **Always**, or only after a result of a step before it, such as **Check entities against threat intel** finding a known-bad entity;",
+      "- **Run This Step**: **Always**, or only after results of steps before it, such as **Check entities against threat intel** finding a known-bad entity;",
     );
     expect(steps).toContain(
       "Off, a failed step stops the run. It waits under **More fields**, with **Run This Step**.",
@@ -1391,14 +2105,153 @@ describe("Security Cases and Playbooks docs", () => {
     expect(branch).toContain(
       "When the step waited on ends another way, the step that waits is skipped, and the run says why under it",
     );
-    // The skipped step's reason, as the engine writes it.
-    expect(
-      flat(
-        source(
-          "Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition.ts",
-        ),
+    // The skipped step's reason, as the engine writes it: each result it waited on.
+    const condition: string = flat(
+      source("Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition.ts"),
+    );
+
+    expect(condition).toContain(
+      "reason: `Skipped: it runs only if ${joinClauses(",
+    );
+    expect(condition).toContain(
+      "`step ${waitedOn + 1} (${definition?.title || waitedOnStep.action}) ${describeSecurityPlaybookStepOutcome(waitedOnStep.action, condition.outcome)}`",
+    );
+  });
+
+  it("says a step waits on up to five results, read as Run When's two choices say, and that all of two results of one step is refused", () => {
+    const branch: string = flat(section(page, "Branch on a step's result"));
+    const dialog: string = flat(
+      source(
+        `${DASHBOARD}/Components/SecurityPlaybook/SecurityPlaybookStepDialog.tsx`,
       ),
-    ).toContain("reason: `Skipped: it runs only if step ${waitedOn + 1}");
+    );
+
+    expect(SECURITY_PLAYBOOK_MAX_CONDITIONS_PER_STEP).toBe(5);
+    expect(branch).toContain(
+      `A step can wait on up to five results: pick each in **Run This Step**, and **Run When** asks how they are read, **${RUN_WHEN_ALL_LABEL}** or **${RUN_WHEN_ANY_LABEL}**.`,
+    );
+    // The dialog's field, its two choices, and that it asks only for two results or more.
+    expect(dialog).toContain('title: "Run When",');
+    expect(dialog).toContain(
+      "return waitsOnSeveralResults(values as JSONObject);",
+    );
+    expect(Object.values(SecurityPlaybookConditionMatch)).toEqual([
+      "All",
+      "Any",
+    ]);
+
+    // Found and found nothing of one check, both waited on: refused, as the page says.
+    expect(branch).toContain(
+      "A step that waits on all of its results can't wait on two results of one step, such as found and found nothing, since no run has both.",
+    );
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([
+          {
+            id: "check",
+            action: SecurityPlaybookActionType.CheckThreatIntel,
+            config: {},
+          },
+          {
+            id: "note",
+            action: SecurityPlaybookActionType.AddCaseNote,
+            config: { note: "n" },
+            runIf: {
+              match: SecurityPlaybookConditionMatch.All,
+              conditions: [
+                { stepId: "check", outcome: "Found" },
+                { stepId: "check", outcome: "Found Nothing" },
+              ],
+            },
+          },
+        ]),
+      );
+    }).toThrow("which one run never has together");
+  });
+
+  it("says what a Stop step does, as the engine, the dialog and the branching rule do it", () => {
+    const stop: string = flat(section(page, "Stop the run"));
+    const definition: SecurityPlaybookActionDefinition =
+      SECURITY_PLAYBOOK_ACTIONS.find(
+        (action: SecurityPlaybookActionDefinition): boolean => {
+          return action.type === SecurityPlaybookActionType.StopRun;
+        },
+      )!;
+    const dialog: string = flat(
+      source(
+        `${DASHBOARD}/Components/SecurityPlaybook/SecurityPlaybookStepDialog.tsx`,
+      ),
+    );
+    const engine: string = flat(
+      source("Common/Server/Utils/SecurityPlaybook/SecurityPlaybookEngine.ts"),
+    );
+
+    expect(stop).toContain(
+      `**${definition.title}**, under **${definition.category}**, ends the run where it is, as done: the steps after it are skipped, each saying where the run stopped, and the run succeeds.`,
+    );
+    expect(definition.category).toBe(
+      SecurityPlaybookActionCategory.FlowControl,
+    );
+    // The engine: the steps after it skipped, saying where, and the run Succeeded.
+    expect(engine).toContain(
+      "message: `Skipped: the run stopped at step ${stepNumber}.`,",
+    );
+    expect(engine).toContain("status: SecurityPlaybookRunStatus.Succeeded,");
+
+    // Why It Stops, said on the case's timeline.
+    expect(dialog).toContain('title: "Why It Stops",');
+    expect(dialog).toContain(
+      'description: "Said on the case\'s timeline when the run stops here.",',
+    );
+    expect(stop).toContain(
+      "What you write in **Why It Stops** is said on the case's timeline when the run stops there.",
+    );
+
+    // Nothing to approve, never failing, never waited on, and last when it always runs.
+    expect(stop).toContain(
+      "so it has neither **Needs Approval** nor **Carry On If It Fails**, and no step can wait on it. One that always runs ends every run, so it can only be the last step.",
+    );
+    expect(
+      parseSecurityPlaybookSteps([
+        {
+          id: "stop",
+          action: SecurityPlaybookActionType.StopRun,
+          config: {},
+          requiresApproval: true,
+          continueOnFailure: true,
+        },
+      ])[0],
+    ).toMatchObject({ requiresApproval: false, continueOnFailure: false });
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([
+          {
+            id: "stop",
+            action: SecurityPlaybookActionType.StopRun,
+            config: {},
+          },
+          {
+            id: "note",
+            action: SecurityPlaybookActionType.AddCaseNote,
+            config: { note: "n" },
+          },
+        ]),
+      );
+    }).toThrow(
+      "it always stops the run, so the steps after it would never run",
+    );
+
+    // A run it ended counts as Succeeded, as the runs table says.
+    const succeeded: Array<string> | undefined = rowsOf(
+      "Runs and approvals",
+    ).find((row: Array<string>): boolean => {
+      return row[0] === SecurityPlaybookRunStatus.Succeeded;
+    });
+
+    expect(succeeded?.[1]).toBe(
+      `Every step ran or was skipped, or a **${definition.title}** step ended it`,
+    );
+    expect(page).toContain(":::details A run ended before its last steps");
   });
 
   it("says Add tasks leaves out the tasks a case has, and Preserve the evidence keeps the events behind its detections", () => {
@@ -1456,7 +2309,10 @@ describe("Security Cases and Playbooks docs", () => {
     const containRows: Array<Array<string>> = rowsOf("Containment");
     const containTitles: Array<string> = SECURITY_PLAYBOOK_ACTIONS.filter(
       (action: SecurityPlaybookActionDefinition): boolean => {
-        return action.category === SecurityPlaybookActionCategory.Contain;
+        return (
+          action.category === SecurityPlaybookActionCategory.Contain &&
+          !actsThroughBlocklist(action.type)
+        );
       },
     ).map((action: SecurityPlaybookActionDefinition): string => {
       return action.title;
@@ -1464,6 +2320,10 @@ describe("Security Cases and Playbooks docs", () => {
 
     expect(column(containRows, 0).join(", ").split(", ").sort()).toEqual(
       [...containTitles].sort(),
+    );
+    // The blocklist's steps need no connection of their own (#10342): said beside the table.
+    expect(flat(section(page, "Containment"))).toContain(
+      `**${getSecurityPlaybookAction(SecurityPlaybookActionType.BlockAddress)!.title}** and **${getSecurityPlaybookAction(SecurityPlaybookActionType.LiftAddressBlock)!.title}** act through your [Blocklist](#blocklist), which its destinations enforce, so they need no connection of their own.`,
     );
     expect(page).toContain(
       `A step acts on at most ${CONTAINMENT_ENTITY_LIMIT} users or hosts.`,
@@ -1548,8 +2408,60 @@ describe("Security Cases and Playbooks docs", () => {
       }),
     ).toContain("Protected Entities");
     expect(page).toContain(
-      "**Protected Entities**, under **Playbooks** in the menu, lists the users and hosts no playbook contains",
+      "**Protected Entities**, under **Playbooks** in the menu, lists the users, hosts, containers, IP addresses, domains and files no playbook contains and the blocklist never blocks",
     );
+    expect(PROTECTED_ENTITY_TYPES).toEqual([
+      SecurityEntityType.User,
+      SecurityEntityType.Host,
+      SecurityEntityType.Container,
+      SecurityEntityType.IpAddress,
+      SecurityEntityType.Domain,
+      SecurityEntityType.FileHash,
+    ]);
+
+    // A domain protects itself and refuses the domains above it; `*.` protects every name under it (#10346).
+    expect(page).toContain(
+      "A domain entry, such as `status.acme.com`, is never blocked, nor is a domain above it, whose block would block it too; write `*.` before a domain, such as `*.acme.com`, to protect every name under it as well.",
+    );
+    const statusDomain: Array<{ type: SecurityEntityType; value: string }> = [
+      { type: SecurityEntityType.Domain, value: "status.acme.com" },
+    ];
+    expect(
+      findProtectingRule({
+        type: SecurityEntityType.Domain,
+        value: "acme.com",
+        rules: statusDomain,
+      }),
+    ).toBeDefined();
+    expect(
+      findProtectingRule({
+        type: SecurityEntityType.Domain,
+        value: "evil.acme.com",
+        rules: statusDomain,
+      }),
+    ).toBeUndefined();
+    expect(
+      findProtectingRule({
+        type: SecurityEntityType.Domain,
+        value: "evil.acme.com",
+        rules: [{ type: SecurityEntityType.Domain, value: "*.acme.com" }],
+      }),
+    ).toBeDefined();
+    expect(page).toContain(
+      "A file hash entry, MD5, SHA-1 or SHA-256, protects that file: list the hashes of the software you ship.",
+    );
+    expect(page).toContain(
+      "An address entry is an address or a range, such as `203.0.113.0/24`, which protects every address in it.",
+    );
+    expect(
+      findProtectingRule({
+        type: SecurityEntityType.IpAddress,
+        value: "203.0.113.77",
+        rules: [
+          { type: SecurityEntityType.IpAddress, value: "203.0.113.0/24" },
+        ],
+      }),
+    ).toBeDefined();
     expect(page).toContain(
       "A value matches whatever its case, and `*` stands for any run of characters: `svc-*` protects every service account.",
     );
@@ -1560,6 +2472,139 @@ describe("Security Cases and Playbooks docs", () => {
     );
     expect(new SecurityProtectedEntity().getCreatePermissions()).not.toContain(
       Permission.SecurityMember,
+    );
+  });
+
+  it("says what the blocklist blocks, for how long, and who may keep a block or block a wide range", () => {
+    const blocklist: string = flat(section(page, "Blocklist"));
+    const playbooks: SecurityEventsMenuSection | undefined =
+      SECURITY_EVENTS_MENU.find((menu: SecurityEventsMenuSection): boolean => {
+        return menu.title === "Playbooks";
+      });
+
+    expect(
+      playbooks?.items.map((item: SecurityEventsMenuItem): string => {
+        return item.title;
+      }),
+    ).toContain("Blocklist");
+    expect(blocklist).toContain(
+      "**Blocklist**, under **Playbooks** in the menu, lists what your project blocks, on a tab of each kind, **Addresses**, **Domains and URLs** and **Files**",
+    );
+    expect(
+      BLOCKLIST_KINDS.map((kind: BlocklistKind): string => {
+        return BLOCKLIST_KIND_WORDS[kind].plural;
+      }),
+    ).toEqual(["Addresses", "Domains and URLs", "Files"]);
+
+    // Domains, URLs and files, on every machine, for as long as each tab says (#10346).
+    expect([
+      BLOCK_DOMAIN_TITLE,
+      BLOCK_FILE_TITLE,
+      QUARANTINE_FIELD_TITLE,
+    ]).toEqual(["Block Domain or URL", "Block File", "Quarantine It"]);
+    expect(blocklist).toContain(
+      "**Block Domain or URL** and **Block File** block on every machine, through a [Microsoft Defender](/docs/integrations/microsoft-defender-xdr) or [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) connection with blocking turned on",
+    );
+    expect(BLOCKLIST_KIND_DEFAULT_DURATIONS).toEqual({
+      [BlocklistKind.Addresses]: SecurityBlockDuration.OneDay,
+      [BlocklistKind.DomainsAndUrls]: SecurityBlockDuration.SevenDays,
+      [BlocklistKind.Files]: SecurityBlockDuration.ThirtyDays,
+    });
+    expect(blocklist).toContain(
+      "A domain or a URL is blocked for 7 days and a file for 30 unless you choose otherwise.",
+    );
+    expect(EVERY_MACHINE_FIELD_TITLE).toBe("Block on Every Machine Too");
+    expect(blocklist).toContain(
+      "**Block on Every Machine Too**, on **Block Address**, blocks an address on every machine as well as at the edge",
+    );
+
+    // Every block expires: a day unless chosen otherwise.
+    expect(SECURITY_BLOCK_DEFAULT_DURATION).toBe(SecurityBlockDuration.OneDay);
+    expect(SECURITY_BLOCK_EXPIRING_DURATIONS).toEqual([
+      SecurityBlockDuration.OneHour,
+      SecurityBlockDuration.OneDay,
+      SecurityBlockDuration.SevenDays,
+      SecurityBlockDuration.ThirtyDays,
+    ]);
+    expect(blocklist).toContain(
+      "**Block Address** blocks an address or a range for 24 hours unless you choose 1 hour, 7 days or 30 days.",
+    );
+
+    // Who may keep one until it is lifted, or block a wide range, and how wide nobody goes.
+    expect([...SECURITY_BLOCK_ADMIN_PERMISSIONS].sort()).toEqual(
+      [
+        Permission.ProjectOwner,
+        Permission.ProjectAdmin,
+        Permission.SecurityAdmin,
+      ].sort(),
+    );
+    expect(SECURITY_BLOCK_LARGEST_IPV4_PREFIX).toBe(24);
+    expect(SECURITY_BLOCK_LARGEST_IPV6_PREFIX).toBe(48);
+    expect(SECURITY_BLOCK_WIDEST_IPV4_PREFIX).toBe(8);
+    expect(SECURITY_BLOCK_WIDEST_IPV6_PREFIX).toBe(16);
+    expect(blocklist).toContain(
+      "Only a Security Admin, a Project Admin or a Project Owner can keep a block until someone lifts it, or block a range wider than a /24 (a /48 for IPv6), and no one blocks a range wider than a /8 (a /16 for IPv6).",
+    );
+
+    // The row actions, and the bulk lift.
+    expect([LIFT_ACTION, EXTEND_ACTION]).toEqual(["Lift", "Extend"]);
+    expect(LIFT_SELECTED_TITLE).toBe("Lift Blocks");
+    expect(blocklist).toContain(
+      "**Lift** ends a block, on one row or several at once, and **Extend** moves its end.",
+    );
+
+    // What protects an address, each a source the check reads; and a domain or a file (#10346).
+    expect(Object.values(SecurityProtectedAddressSource).sort()).toEqual(
+      [
+        SecurityProtectedAddressSource.ProtectedEntity,
+        SecurityProtectedAddressSource.LocalRange,
+        SecurityProtectedAddressSource.Host,
+        SecurityProtectedAddressSource.KubernetesNode,
+        SecurityProtectedAddressSource.CloudResource,
+        SecurityProtectedAddressSource.NetworkDevice,
+        SecurityProtectedAddressSource.NetworkEndpoint,
+        SecurityProtectedAddressSource.AddressName,
+        SecurityProtectedAddressSource.Probe,
+        SecurityProtectedAddressSource.GlobalProbe,
+        SecurityProtectedAddressSource.OneUptimeCloud,
+        SecurityProtectedAddressSource.Edge,
+        SecurityProtectedAddressSource.GoogleFrontEnd,
+        SecurityProtectedAddressSource.TrustedProxy,
+        SecurityProtectedAddressSource.OneUptime,
+        SecurityProtectedAddressSource.EndpointProduct,
+        SecurityProtectedAddressSource.Monitor,
+        SecurityProtectedAddressSource.StatusPage,
+        SecurityProtectedAddressSource.ProjectDomain,
+        SecurityProtectedAddressSource.EmptyFile,
+      ].sort(),
+    );
+    expect(blocklist).toContain(
+      "Nor are its own domains blocked: OneUptime's, Microsoft Defender's and CrowdStrike Falcon's, the hosts your monitors check, your status pages' and verified domains, and your cloud resources' DNS names and zones, nor the hash of an empty file.",
+    );
+    expect(blocklist).toContain(
+      "Your project's own addresses are never blocked: the entries of **Protected Entities**, your hosts, Kubernetes nodes, cloud resources, network devices and endpoints, your address names and probes, OneUptime Cloud's probes, the ranges that are not on the internet, and the edge in front of your app.",
+    );
+    // #11388: Google Cloud's front ends and health checks, in every project, each range as the code holds it.
+    expect(blocklist).toContain(
+      "Nor are Google Cloud's front ends and health checks, such as `35.191.0.0/16` and `130.211.0.0/22`, which nobody but Google connects from: a block of one would cut off the visitors of a Google Cloud load balancer in front of your app and fail its health checks, whether or not you connected its Google Cloud project.",
+    );
+    for (const range of ["35.191.0.0/16", "130.211.0.0/22"]) {
+      expect(GOOGLE_LOAD_BALANCER_SOURCE_RANGES).toContain(range);
+    }
+    // #11158: the project's Trusted Proxies, at every destination.
+    expect(blocklist).toContain(
+      "Nor are your **Trusted Proxies**, which OneUptime trusts as your own: a block of one would cut off everyone it forwards.",
+    );
+    expect(AUTOMATIC_PROTECTIONS_TITLE).toBe("Protected Automatically");
+    expect(blocklist).toContain(
+      "**Protected Entities** lists them under **Protected Automatically**.",
+    );
+
+    // Where each block is enforced, and the page while nothing enforces it.
+    expect(ENFORCED_AT_COLUMN_TITLE).toBe("Enforced At");
+    expect(NOTHING_ENFORCES_TITLE).toBe("Nothing enforces these blocks yet.");
+    expect(blocklist).toContain(
+      "While nothing enforces the blocklist, the page says so, and a block is recorded but blocks nothing.",
     );
   });
 
@@ -1600,16 +2645,21 @@ describe("Security Cases and Playbooks docs", () => {
       ]!;
     });
 
-    // Okta's and Google Workspace's undo are both Unsuspend.
+    /*
+     * Okta's and Google Workspace's undo are both Unsuspend; Defender's and
+     * NeuVector's are both Release (#11883); a block's is Lift (#10342).
+     */
     expect(undoable).toEqual([
       "Unsuspend",
       "Lift Containment",
       "Release",
+      "Release",
       "Enable",
       "Unsuspend",
+      "Lift",
     ]);
     expect(flat(section(page, "Undo"))).toContain(
-      "a contained user or host also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release** or **Enable**. A sign-out cannot be undone.",
+      "a contained user, host or container also has a button of its own on its step: **Unsuspend**, **Lift Containment**, **Release**, **Enable** or **Lift**. A sign-out cannot be undone.",
     );
   });
 
@@ -1723,7 +2773,7 @@ describe("Security Cases and Playbooks docs", () => {
     );
   });
 
-  it("names the five notifications as Notification Settings lists them, on by email and push", () => {
+  it("names the seven notifications as Notification Settings lists them, on by email and push", () => {
     const settingsPage: string = source(
       `${DASHBOARD}/Pages/UserSettings/NotificationSettings.tsx`,
     );
@@ -1738,9 +2788,11 @@ describe("Security Cases and Playbooks docs", () => {
       "Playbook step waiting for my approval",
       "Security case response target",
       "Security case task assigned to me",
+      "Security case step stopped holding",
+      "OneUptime AI handed a security case to people",
     ]);
     expect(flat(section(page, "Notifications"))).toContain(
-      "OneUptime tells people about five things on a case.",
+      "OneUptime tells people about seven things on a case.",
     );
 
     for (const label of column(notificationRows, 0)) {
@@ -1762,6 +2814,8 @@ describe("Security Cases and Playbooks docs", () => {
 
     expect(column(notificationRows, 2)).toEqual([
       "Email and push, for High and Critical cases",
+      "Email and push",
+      "Email and push",
       "Email and push",
       "Email and push",
       "Email and push",
@@ -1794,7 +2848,24 @@ describe("Security Cases and Playbooks docs", () => {
     );
     // The app opens the case's own screen from them.
     expect(handlers).toMatch(
-      /case "security-case": \/\*.{0,600}?\*\/ navigationRef\.navigate\( "Inbox", buildInboxDetailNavigation\(\{ name: "SecurityCaseDetail", params: \{ caseId: entityId, projectId \},/,
+      /case "security-case": \/\*.{0,800}?\*\/ navigationRef\.navigate\( "Inbox", buildInboxDetailNavigation\(\{ name: "SecurityCaseDetail", params: \{ caseId: entityId, projectId, /,
+    );
+    /*
+     * An approval's push names its run: the screen opens on that approval,
+     * with its evidence, or says what became of it (#10341).
+     */
+    expect(
+      flat(source("Common/Server/Utils/PushNotificationUtil.ts")),
+    ).toContain("...(params.runId ? { runId: params.runId } : {}),");
+    expect(handlers).toContain(
+      '...(typeof data.runId === "string" && isUuid(data.runId) ? { runId: data.runId } : {}),',
+    );
+    expect(caseScreen).toContain(
+      "<PlaybookApprovalDecidedNotice readout={decidedApproval} />",
+    );
+    expect(approval).toContain('testID="playbook-approval-evidence"');
+    expect(englishPage()).toContain(
+      "A push about a step waiting for your approval opens on that approval, with its evidence; when somebody decided it since, the case says who, when and how the step went.",
     );
     // Where the waiting step is decided, the case taken on and closed.
     expect(approval).toContain('label="Approve"');
@@ -1930,6 +3001,72 @@ describe("Security Cases and Playbooks docs", () => {
     expect(rules).toContain("A security case never gets a channel of its own.");
   });
 
+  /*
+   * A channel meant for approvals got every assignment too (#7936): a rule's
+   * Updates step picks the notices it posts, each box as the step names it.
+   */
+  it("says a rule's Updates step picks its notices, each as the step names it, and Key updates only leaves the assignments out", () => {
+    const rules: string = section(
+      page,
+      "Post to Slack, Microsoft Teams and Mattermost channels",
+    );
+    const notices: Array<NotificationRuleUpdateKind> =
+      NotificationRuleUpdates.getChoosableKinds(
+        NotificationRuleEventType.SecurityCase,
+      );
+    const titles: Array<string> = notices.map(
+      (kind: NotificationRuleUpdateKind): string => {
+        return (
+          UPDATES_COPY[NotificationRuleEventType.SecurityCase].kinds[
+            kind
+          ] as UpdateKindCopy
+        ).title;
+      },
+    );
+
+    expect(titles).toEqual([
+      "New and raised cases",
+      "Assignments",
+      "Approvals needed",
+      "Response targets",
+      "Handed to people by OneUptime AI",
+    ]);
+    expect(rules).toContain(
+      `A rule's **Updates** step picks which of these notices it posts: ${titles
+        .slice(0, -1)
+        .map((title: string): string => {
+          return `**${title}**`;
+        })
+        .join(
+          ", ",
+        )} and **${titles[titles.length - 1]}**, one box each under **${CHOOSE_UPDATES_TITLE}**.`,
+    );
+
+    // Key updates only: every notice but the assignments.
+    expect(
+      NotificationRuleUpdates.getKeyKinds(
+        NotificationRuleEventType.SecurityCase,
+      ),
+    ).toEqual(
+      notices.filter((kind: NotificationRuleUpdateKind): boolean => {
+        return kind !== NotificationRuleUpdateKind.Assigned;
+      }),
+    );
+    expect(rules).toContain(
+      `**${KEY_UPDATES_TITLE}** posts every one but the assignments`,
+    );
+
+    // A rule saved before the step, and a new one, posts every notice.
+    expect(
+      NotificationRuleUpdates.getNewRuleUpdatesToPost(
+        NotificationRuleEventType.SecurityCase,
+      ),
+    ).toBeUndefined();
+    expect(rules).toContain(
+      "A rule saved before the step, and a new rule, posts every notice.",
+    );
+  });
+
   it("names the API's routes as the models serve them", () => {
     for (const [model, route] of [
       [new SecurityCase(), "/security-case"],
@@ -1937,6 +3074,7 @@ describe("Security Cases and Playbooks docs", () => {
       [new SecurityPlaybook(), "/security-playbook"],
       [new SecurityPlaybookRun(), "/security-playbook-run"],
       [new SecurityProtectedEntity(), "/security-protected-entity"],
+      [new SecurityBlock(), "/security-block"],
       [new SecurityCasePriority(), "/security-case-priority"],
       [new SecurityCaseStatus(), "/security-case-status"],
       [new SecurityCaseTask(), "/security-case-task"],
@@ -2091,5 +3229,144 @@ describe("Security Cases and Playbooks docs", () => {
       "Matrix",
     );
     expect(TACTIC_LIBRARY_COUNT).toBe("+{{count}} in the Rule Library");
+  });
+});
+
+/*
+ * FIX THE CODE WITH AI ON A DATA SECURITY CASE (#10740): an issue in no
+ * group gets its own pull request, a few at most - the page's number is the
+ * step's - and the step never changes a store through its cloud connection.
+ */
+describe("Fix the code with AI on a Data Security case (#10740)", () => {
+  test("asks for each issue in no group, up to the step's own cap - a telemetry leak's service once - and changes no store through its cloud", () => {
+    const capped: RegExpMatchArray | null = source(
+      "Common/Server/Utils/SecurityPlaybook/SecurityPlaybookIssueGroupFix.ts",
+    ).match(/\bMAX_CASE_ISSUES_FIXED: number = (\d+);/);
+    const words: Record<string, string> = { "5": "five" };
+
+    expect(capped?.[1]).toBe("5");
+
+    const step: string = flat(englishPage());
+
+    expect(step).toContain(
+      `and for each other issue, up to ${words[capped?.[1] || ""]}, a pull request of its own in the repository the code that declares its store is in`,
+    );
+    // A leak in a service's telemetry: the service's one pull request (#10367).
+    expect(step).toContain(
+      "or, for a leak in a service's telemetry, the service's one pull request for its leaks, in the repository they are written in.",
+    );
+    expect(step).toContain(
+      "It never changes a store through its cloud connection (see [Issues with one cause](/docs/data-security/checks-and-issues#issues-with-one-cause)).",
+    );
+  });
+});
+
+/*
+ * Connect a Cloud Account's Security case checks section (#10900): what a
+ * security case reads of an IAM user, the policy that grants it and the
+ * commands that put it there, as the setup commands write them.
+ */
+describe("Connect a Cloud Account's Security case checks section", () => {
+  const cloudAccounts: string = readPage("en", "telemetry/cloud-accounts");
+  const field: CloudConnectionField = securityCaseChecksField();
+  const checks: string = section(cloudAccounts, field.title);
+  const blocks: Array<string> = scanMarkdown(checks)
+    .fences.filter((fence: { lang: string }): boolean => {
+      return fence.lang === "bash";
+    })
+    .map((fence: { code: string }): string => {
+      return fence.code;
+    });
+
+  it("names the setting as the form asks it: folded, off until turned on, and the command changing with it", () => {
+    expect(field.isAdvanced).toBe(true);
+    expect(field.defaultValue).toBe("off");
+    expect(field.changesSetupCommand).toBe(true);
+    expect(flat(checks)).toContain(
+      `Under **More fields**, **${field.title}** is **Off** until you turn it on, and the command the form shows changes with it.`,
+    );
+    expect(flat(checks)).toContain(
+      "Each action only reads, and none reads a secret: an access key's ID and whether it is active, never the key, and that a console password is set, never the password.",
+    );
+    expect(checks).toContain(
+      `](/docs/telemetry/security-cases#${slugifyMarkdownHeading("How OneUptime checks a step")})`,
+    );
+  });
+
+  it("lists every action the policy grants, in its order, each once", () => {
+    const table: Array<Array<string>> = tables(checks)[0] as Array<
+      Array<string>
+    >;
+
+    expect(table[0]).toEqual([
+      "What the case reads of each user and role its CloudTrail events name",
+      "Actions",
+    ]);
+    expect(
+      table.slice(1).flatMap((row: Array<string>): Array<string> => {
+        return codeSpans(row[1] as string);
+      }),
+    ).toEqual([...AWS_SECURITY_CASE_CHECKS_ACTIONS]);
+    // A role's (#11038): the role and whom it trusts, then its two lists, and an inline policy's document (#11377).
+    expect(table.slice(-2)).toEqual([
+      [
+        "The role, whom its trust policy trusts, or that it is gone",
+        "`iam:GetRole`",
+      ],
+      [
+        "The role's managed policies, its inline policies' names, and the document of one the attack wrote",
+        "`iam:ListAttachedRolePolicies`, `iam:ListRolePolicies`, `iam:GetRolePolicy`",
+      ],
+    ]);
+    expect(table[4]).toEqual([
+      "Its managed policies, its inline policies' names, and the document of one the attack wrote",
+      "`iam:ListAttachedUserPolicies`, `iam:ListUserPolicies`, `iam:GetUserPolicy`",
+    ]);
+  });
+
+  it("says what a role's change reads, and that a command run before the role reads grants a user's alone (#11038)", () => {
+    expect(flat(checks)).toContain(
+      "check that what an attack changed on an IAM user or role was undone",
+    );
+    expect(flat(checks)).toContain(
+      "the user or role it made, and the trust policy it set on a role.",
+    );
+    expect(flat(checks)).toContain(
+      "A command run before the setting read roles grants a user's reads alone, and one run before it read inline policies' documents grants no document: run the connection's command again, and until you do, a case names those changes for you to confirm and says to run it.",
+    );
+    // An inline policy's document says what it grants: never a secret, and only the attack's is read (#11377).
+    expect(flat(checks)).toContain(
+      "An inline policy's document, which says what the policy grants, is read only for a policy the attack wrote, to tell its document from one a person put back.",
+    );
+  });
+
+  it("shows the role's line and the access key's command word for word, as the form shows them", () => {
+    expect(blocks).toEqual([
+      `aws iam put-role-policy --role-name "$ROLE" --policy-name ${AWS_SECURITY_CASE_CHECKS_POLICY_NAME} --policy-document '${getAwsSecurityCaseChecksPolicyDocument("on")}'`,
+      getAwsAccessKeySetupCommand({ securityCaseChecks: "on" }),
+    ]);
+    // The role's own command is the project's: the page shows only the line it adds.
+    expect(
+      getAwsRoleSetupCommand({
+        trustedPrincipalArn: "arn:aws:iam::123456789012:root",
+        externalId: "oneuptime-0123456789abcdef0123456789abcdef",
+        securityCaseChecks: "on",
+      }).split("\n"),
+    ).toContain(blocks[0] as string);
+    expect(checks).toContain(
+      `With an **Access key**, the policy goes on a group of the same name, \`${AWS_SECURITY_CASE_CHECKS_GROUP_NAME}\`, that the user joins:`,
+    );
+  });
+
+  it("says a case asks IAM nothing through a connection with it off, and that Off leaves the policy in place", () => {
+    expect(flat(checks)).toContain(
+      `asks IAM nothing through a connection whose **${field.title}** is **Off**`,
+    );
+    expect(flat(checks)).toContain(
+      "**Off** adds nothing, so it leaves what an earlier command granted in place until you delete it",
+    );
+    expect(checks).toContain(
+      `\`aws iam delete-role-policy --role-name <your role> --policy-name ${AWS_SECURITY_CASE_CHECKS_POLICY_NAME}\``,
+    );
   });
 });

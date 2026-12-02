@@ -203,6 +203,153 @@ describe("mobile recorder configuration", () => {
     ).resolves.toEqual(expect.objectContaining({ enabled: true }));
   });
 
+  test("reads the application's own signals, and none from a server without them", () => {
+    expect(normalizeReplayConfig(enabledConfig()).frustrationSignals).toEqual({
+      customSignals: [],
+    });
+    expect(
+      normalizeReplayConfig(enabledConfig({ frustrationSignals: "nonsense" }))
+        .frustrationSignals,
+    ).toEqual({ customSignals: [] });
+
+    const read: ResolvedReplayConfig = normalizeReplayConfig(
+      enabledConfig({
+        frustrationSignals: {
+          rageClick: { isEnabled: false },
+          customSignals: [
+            {
+              name: "  Checkout error  ",
+              trigger: "page",
+              match: " /checkout/error ",
+              isFrustration: true,
+            },
+            {
+              name: "Help opened",
+              trigger: "event",
+              match: "help_opened",
+              isFrustration: false,
+            },
+            {
+              name: "Declined",
+              trigger: "error",
+              match: "card declined",
+            },
+            /* A CSS selector means nothing on a native screen. */
+            {
+              name: "Disabled pay button",
+              trigger: "click",
+              match: "button.pay:disabled",
+              isFrustration: true,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(read.frustrationSignals.customSignals).toEqual([
+      {
+        name: "Checkout error",
+        trigger: "page",
+        match: "/checkout/error",
+        isFrustration: true,
+      },
+      {
+        name: "Help opened",
+        trigger: "event",
+        match: "help_opened",
+        isFrustration: false,
+      },
+      {
+        name: "Declined",
+        trigger: "error",
+        match: "card declined",
+        isFrustration: true,
+      },
+    ]);
+
+    /* A closed policy carries no signals either. */
+    expect(normalizeReplayConfig(null).frustrationSignals).toEqual({
+      customSignals: [],
+    });
+  });
+
+  /*
+   * Issue #6629: whether the app sends product analytics events, and which
+   * identify() traits they carry. Absent - a server from before them, or an
+   * application with them off - reads as off, as does anything unreadable.
+   */
+  test("reads product analytics events as off unless the policy turns them on", () => {
+    expect(normalizeReplayConfig(enabledConfig()).productAnalytics).toEqual({
+      enabled: false,
+      userPropertyKeys: [],
+    });
+    expect(normalizeReplayConfig(null).productAnalytics).toEqual({
+      enabled: false,
+      userPropertyKeys: [],
+    });
+
+    for (const productAnalytics of [
+      "on",
+      ["enabled"],
+      { enabled: "true", userPropertyKeys: ["plan"] },
+      { enabled: 1 },
+    ]) {
+      expect(
+        normalizeReplayConfig(enabledConfig({ productAnalytics }))
+          .productAnalytics.enabled,
+      ).toBe(false);
+    }
+
+    expect(
+      normalizeReplayConfig(
+        enabledConfig({
+          productAnalytics: {
+            enabled: true,
+            userPropertyKeys: [" plan ", "Plan", "role", 7, "", "__proto__"],
+          },
+        }),
+      ).productAnalytics,
+    ).toEqual({ enabled: true, userPropertyKeys: ["plan", "role"] });
+
+    /* A closed policy sends nothing either, whatever it says of the events. */
+    expect(
+      normalizeReplayConfig(
+        enabledConfig({
+          enabled: false,
+          productAnalytics: { enabled: true, userPropertyKeys: [] },
+        }),
+      ).enabled,
+    ).toBe(false);
+  });
+
+  /*
+   * Readable event properties (issue #7501): none unless the policy lists
+   * some, read as the traits product analytics keeps are; a policy that
+   * fails closed lists none.
+   */
+  test("reads the readable event property keys, and none unless the policy lists them", () => {
+    expect(
+      normalizeReplayConfig(enabledConfig()).readableEventPropertyKeys,
+    ).toEqual([]);
+    expect(
+      normalizeReplayConfig(
+        enabledConfig({
+          readableEventPropertyKeys: [" step ", "step", "setup", "", 3],
+        }),
+      ).readableEventPropertyKeys,
+    ).toEqual(["step", "setup"]);
+
+    for (const hostile of ["step", 1, { step: true }, null]) {
+      expect(
+        normalizeReplayConfig(
+          enabledConfig({ readableEventPropertyKeys: hostile }),
+        ).readableEventPropertyKeys,
+      ).toEqual([]);
+    }
+
+    expect(normalizeReplayConfig(null).readableEventPropertyKeys).toEqual([]);
+  });
+
   test("always collapses server masking to strict mobile wireframes", () => {
     const config: ResolvedReplayConfig = normalizeReplayConfig(enabledConfig());
     expect(config.maskingMode).toBe(SessionReplayMaskingMode.MaskAllText);
@@ -387,6 +534,123 @@ describe("remembered policy for offline launches", () => {
     expect(
       (await loadCachedReplayConfig(storage, NAMESPACE, NOW))?.maskingMode,
     ).toBe(SessionReplayMaskingMode.MaskAllText);
+  });
+
+  /*
+   * Frustration signals (issue #6443): the application's own page, event
+   * and error signals are part of the remembered policy, so an app launched
+   * offline still detects them, and they are re-read like the rest of it.
+   */
+  test("remembers the application's own signals and re-reads them", async () => {
+    const storage: MemoryStorage = new MemoryStorage();
+    const withSignals: ResolvedReplayConfig = normalizeReplayConfig(
+      enabledConfig({
+        frustrationSignals: {
+          customSignals: [
+            {
+              name: "Payment failed",
+              trigger: "page",
+              match: "/checkout/*/failed",
+              isFrustration: true,
+            },
+          ],
+        },
+      }),
+    );
+
+    await saveReplayConfig(storage, NAMESPACE, withSignals, NOW);
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))
+        ?.frustrationSignals,
+    ).toEqual({
+      customSignals: [
+        {
+          name: "Payment failed",
+          trigger: "page",
+          match: "/checkout/*/failed",
+          isFrustration: true,
+        },
+      ],
+    });
+
+    /* A signal tampered with on the device is no signal. */
+    storage.values.set(
+      replayConfigCacheKey(NAMESPACE),
+      JSON.stringify({
+        savedAtUnixMs: NOW,
+        config: {
+          ...withSignals,
+          frustrationSignals: {
+            customSignals: [
+              { name: "", trigger: "page", match: "/x" },
+              { name: "Unanchored", trigger: "page", match: "checkout" },
+              { name: "Unknown", trigger: "shake", match: "x" },
+            ],
+          },
+        },
+      }),
+    );
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))
+        ?.frustrationSignals,
+    ).toEqual({ customSignals: [] });
+  });
+
+  /*
+   * Product analytics (issue #6629): part of the remembered policy too, so
+   * an app launched offline still counts its events, re-read like the rest.
+   */
+  test("remembers whether product analytics events are on, and their trait keys, and re-reads them", async () => {
+    const storage: MemoryStorage = new MemoryStorage();
+    const withAnalytics: ResolvedReplayConfig = normalizeReplayConfig(
+      enabledConfig({
+        productAnalytics: { enabled: true, userPropertyKeys: ["plan"] },
+      }),
+    );
+
+    await saveReplayConfig(storage, NAMESPACE, withAnalytics, NOW);
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))?.productAnalytics,
+    ).toEqual({ enabled: true, userPropertyKeys: ["plan"] });
+
+    storage.values.set(
+      replayConfigCacheKey(NAMESPACE),
+      JSON.stringify({
+        savedAtUnixMs: NOW,
+        config: {
+          ...withAnalytics,
+          productAnalytics: { enabled: "yes", userPropertyKeys: "plan" },
+        },
+      }),
+    );
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))?.productAnalytics,
+    ).toEqual({ enabled: false, userPropertyKeys: [] });
+  });
+
+  test("remembers the readable event property keys, and a policy from before them reads none", async () => {
+    const storage: MemoryStorage = new MemoryStorage();
+    const withKeys: ResolvedReplayConfig = normalizeReplayConfig(
+      enabledConfig({ readableEventPropertyKeys: ["step"] }),
+    );
+
+    await saveReplayConfig(storage, NAMESPACE, withKeys, NOW);
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))
+        ?.readableEventPropertyKeys,
+    ).toEqual(["step"]);
+
+    const remembered: Record<string, unknown> = { ...withKeys };
+    delete remembered["readableEventPropertyKeys"];
+
+    storage.values.set(
+      replayConfigCacheKey(NAMESPACE),
+      JSON.stringify({ savedAtUnixMs: NOW, config: remembered }),
+    );
+    expect(
+      (await loadCachedReplayConfig(storage, NAMESPACE, NOW))
+        ?.readableEventPropertyKeys,
+    ).toEqual([]);
   });
 
   test("forgets on request, and never throws when storage does", async () => {

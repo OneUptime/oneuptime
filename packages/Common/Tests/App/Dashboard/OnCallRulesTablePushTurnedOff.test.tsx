@@ -83,9 +83,8 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
-import OnCallRulesTable, {
-  NotificationMethodChoice,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
+import { NotificationMethodChoice } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/NotificationMethodChoice";
+import OnCallRulesTable from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import UserEmail from "../../../Models/DatabaseModels/UserEmail";
 import UserNotificationRule from "../../../Models/DatabaseModels/UserNotificationRule";
@@ -100,18 +99,25 @@ import GlobalConfigUtil, {
   GlobalConfigVars,
 } from "../../../UI/Utils/GlobalConfig";
 import ProjectUtil from "../../../UI/Utils/Project";
+import NotificationMethodUtil from "../../../UI/Utils/NotificationMethodUtil";
 
 const PROJECT_ID: ObjectID = new ObjectID(PROJECT_ID_STRING);
 const currentUserId: ObjectID = new ObjectID(CURRENT_USER_ID_STRING);
 const OTHER_USER_ID: ObjectID = new ObjectID(OTHER_USER_ID_STRING);
 
+/*
+ * A push device by its method's own name (#7178), each option drawn as
+ * written and the page's way, as the method column draws its line.
+ */
 const PUSH_OPTION: { label: string; value: string } = {
-  label: "Push: Pixel 8",
+  label: "Push notification: Pixel 8",
   value: PUSH_DEVICE_ID,
+  ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
 };
 const EMAIL_OPTION: { label: string; value: string } = {
   label: "Email: jane@example.com",
   value: EMAIL_ID,
+  ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
 };
 
 // What readiness hands an admin's view of a member: masked, by channel.
@@ -136,6 +142,9 @@ function vars(disablePushNotifications: boolean): GlobalConfigVars {
   return {
     disableUserProjectCreation: false,
     disablePushNotifications: disablePushNotifications,
+    // The server sends email; only its push is in question here.
+    canSendEmail: true,
+    canProjectsChooseCallVoice: false,
   };
 }
 
@@ -342,10 +351,22 @@ describe("a person's own on-call rules", () => {
 });
 
 describe("an admin's view of a member's on-call rules", () => {
+  // A member's method as offered: masked, drawn as the own rules' options are.
+  function memberOption(
+    label: string,
+    value: string,
+  ): { label: string; value: string } {
+    return {
+      label: label,
+      value: value,
+      ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
+    };
+  }
+
   test("push on: the member's push device is offered, as readiness handed it over", async () => {
     await renderAndSettle(membersRules(), [
-      { label: "Push: Pixel 8", value: PUSH_DEVICE_ID },
-      { label: "Email: j•••@example.com", value: EMAIL_ID },
+      memberOption("Push notification: Pixel 8", PUSH_DEVICE_ID),
+      memberOption("Email: j•••@example.com", EMAIL_ID),
     ]);
   });
 
@@ -353,7 +374,7 @@ describe("an admin's view of a member's on-call rules", () => {
     fetchVars.mockResolvedValue(vars(true));
 
     await renderAndSettle(membersRules(), [
-      { label: "Email: j•••@example.com", value: EMAIL_ID },
+      memberOption("Email: j•••@example.com", EMAIL_ID),
     ]);
   });
 
@@ -361,7 +382,7 @@ describe("an admin's view of a member's on-call rules", () => {
     fetchVars.mockResolvedValue(vars(true));
 
     await renderAndSettle(membersRules(), [
-      { label: "Email: j•••@example.com", value: EMAIL_ID },
+      memberOption("Email: j•••@example.com", EMAIL_ID),
     ]);
 
     expect(

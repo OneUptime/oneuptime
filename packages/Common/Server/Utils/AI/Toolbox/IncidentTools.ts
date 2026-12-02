@@ -16,8 +16,21 @@ import IncidentOwnerTeamService from "../../../Services/IncidentOwnerTeamService
 import IncidentOwnerUserService from "../../../Services/IncidentOwnerUserService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import OneUptimeDate from "../../../../Types/Date";
+import MeaningSearch, {
+  MAX_SEARCH_CANDIDATES,
+  MeaningSearchCandidate,
+  MeaningSearchMatch,
+} from "../MeaningSearch";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_WIDGET_LINES,
+  AI_READ_WIDGET_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { aiActionSentence } from "../../../../Types/AI/AIActionWords";
+import { citationSentence, countFigure } from "./ReadTableWords";
 import {
   ObservabilityTool,
   ToolArgs,
@@ -265,7 +278,12 @@ export const QueryIncidentsTool: ObservabilityTool = {
       return {
         dataForLlm: serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `Incident ${incident?.incidentNumber ? `#${incident.incidentNumber}` : incidentId.toString()}`,
+        // In the reader's language (issue #7980).
+        ...citationSentence(AI_READ_CITATIONS.incident, {
+          incident: incident?.incidentNumber
+            ? `#${incident.incidentNumber}`
+            : incidentId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.IncidentView,
           params: { incidentId: incidentId.toString() },
@@ -275,7 +293,14 @@ export const QueryIncidentsTool: ObservabilityTool = {
         widget:
           rows.length > 0
             ? WidgetBuilder.incidentList({
-                title: `Incident #${incident?.incidentNumber ?? ""}`.trim(),
+                // In the reader's language (issue #8312): by its number.
+                words: {
+                  title: incident?.incidentNumber
+                    ? aiActionSentence(AI_READ_CITATIONS.incident, {
+                        incident: `#${incident.incidentNumber}`,
+                      })
+                    : aiActionSentence(AI_READ_WIDGET_TITLES.incident),
+                },
                 items: rows,
                 link: {
                   type: AIChatCitationTargetType.IncidentView,
@@ -411,21 +436,35 @@ export const QueryIncidentsTool: ObservabilityTool = {
       dataForLlm = `No rows at skip=${skip}; there are ${total} total. Lower skip to page back.\n${dataForLlm}`;
     }
 
-    const windowLabel: string = applyTimeFilter
-      ? `, last ${createdWithinHours}h`
-      : "";
-
-    let stateLabel: string = "Incidents";
+    /*
+     * What the chip under the answer names, in the reader's language (issue
+     * #7980): which incidents, over how many hours, and how many in all.
+     */
+    let titleTemplate: string = AI_READ_WIDGET_TITLES.incidents;
+    let citationTemplate: string;
     if (stateFilter === "active") {
-      stateLabel = "Active incidents";
+      titleTemplate = AI_READ_WIDGET_TITLES.activeIncidents;
+      citationTemplate = applyTimeFilter
+        ? AI_READ_CITATIONS.activeIncidentsInHours
+        : AI_READ_CITATIONS.activeIncidents;
     } else if (stateFilter === "resolved") {
-      stateLabel = "Resolved incidents";
+      titleTemplate = AI_READ_WIDGET_TITLES.resolvedIncidents;
+      citationTemplate = applyTimeFilter
+        ? AI_READ_CITATIONS.resolvedIncidentsInHours
+        : AI_READ_CITATIONS.resolvedIncidents;
+    } else {
+      citationTemplate = applyTimeFilter
+        ? AI_READ_CITATIONS.incidentsInHours
+        : AI_READ_CITATIONS.incidents;
     }
 
     return {
       dataForLlm: dataForLlm,
       rowCount: serialized.rowCount,
-      citationLabel: `${stateLabel}${windowLabel} (${total} total)`,
+      ...citationSentence(citationTemplate, {
+        ...(applyTimeFilter ? { hours: countFigure(createdWithinHours) } : {}),
+        count: countFigure(total),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.Incidents,
       },
@@ -434,10 +473,17 @@ export const QueryIncidentsTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.incidentList({
-              title: `${stateLabel} (${total})`,
-              description: applyTimeFilter
-                ? `Created in the last ${createdWithinHours}h`
-                : "Regardless of when they were created",
+              // In the reader's language (issue #8312).
+              words: {
+                title: aiActionSentence(titleTemplate, {
+                  count: countFigure(total),
+                }),
+                description: applyTimeFilter
+                  ? aiActionSentence(AI_READ_WIDGET_LINES.createdInHours, {
+                      hours: countFigure(createdWithinHours),
+                    })
+                  : aiActionSentence(AI_READ_WIDGET_LINES.regardlessOfCreation),
+              },
               items: rows,
               link: { type: AIChatCitationTargetType.Incidents },
             })
@@ -446,17 +492,29 @@ export const QueryIncidentsTool: ObservabilityTool = {
   },
 };
 
+/*
+ * The texts search_incidents looks in, as the Incident model names them:
+ * what happened, why, how it was fixed and what was learned.
+ */
+export const SEARCHED_INCIDENT_COLUMNS: Array<string> = [
+  "title",
+  "description",
+  "rootCause",
+  "remediationNotes",
+  "postmortemNote",
+];
+
 export const SearchIncidentsTool: ObservabilityTool = {
   name: "search_incidents",
   description:
-    "Search PAST incidents by free text across their title, description, root cause, remediation notes and postmortem. Use this to ground root-cause analysis in history — e.g. 'have we seen this error before, and how was it resolved?'. Returns matching incidents (most recent first) with their root cause and postmortem so you can reuse prior resolutions.",
+    "Search PAST incidents by what happened, across their title, description, root cause, remediation notes and postmortem. Matches by meaning, not one exact phrase: 'too many connections' finds an incident whose root cause says 'connection pool exhausted', and '503s' one that says 'service unavailable'. Use this to ground root-cause analysis in history — e.g. 'have we seen this error before, and how was it resolved?'. Returns the closest matches first, each with what it matched on (matchedOn) and its root cause, remediation notes and postmortem so you can reuse prior resolutions. A match by meaning alone is a lead to check, not proof.",
   inputSchema: {
     type: "object",
     properties: {
       searchText: {
         type: "string",
         description:
-          "Text to match (case-insensitive substring) across incident title, description, root cause, remediation notes and postmortem.",
+          "What happened, in your words or the error's (e.g. 'database connections exhausted', 'checkout returns 503'). Matched by meaning across incident title, description, root cause, remediation notes and postmortem; an id or error code is matched as typed too.",
       },
       createdWithinHours: {
         type: "number",
@@ -487,7 +545,7 @@ export const SearchIncidentsTool: ObservabilityTool = {
         dataForLlm:
           "Error: searchText is required. Provide the text to search past incidents for.",
         rowCount: 0,
-        citationLabel: "Incident search (no query)",
+        ...citationSentence(AI_TOOL_CITATIONS.incidentSearchNoQuery),
         redactionCount: 0,
         isTruncated: false,
       };
@@ -510,28 +568,24 @@ export const SearchIncidentsTool: ObservabilityTool = {
       -1 * createdWithinHours,
     );
 
-    const incidents: Array<Incident> = await IncidentService.findBy({
+    /*
+     * The candidates: the newest incidents the caller may read whose text
+     * says what the search says, in any of the words that say it, or holds
+     * it as typed (MeaningSearch). The condition sits on title and names
+     * every searched column, as multiSearch does.
+     */
+    const candidates: Array<Incident> = await IncidentService.findBy({
       query: {
         createdAt: QueryHelper.inBetween(startTime, endTime),
-        /*
-         * The OR-joined ILIKE Raw references the listed columns, not the
-         * attached property — this is the established multiSearch attachment
-         * pattern (see QueryUtil).
-         */
-        title: QueryHelper.multiSearch(
-          [
-            "title",
-            "description",
-            "rootCause",
-            "remediationNotes",
-            "postmortemNote",
-          ],
-          searchText,
-        ),
+        title: MeaningSearch.getCondition({
+          columns: SEARCHED_INCIDENT_COLUMNS,
+          text: searchText,
+        }),
       },
       select: {
         _id: true,
         title: true,
+        description: true,
         incidentNumber: true,
         createdAt: true,
         currentIncidentState: {
@@ -541,36 +595,86 @@ export const SearchIncidentsTool: ObservabilityTool = {
           name: true,
         },
         rootCause: true,
+        remediationNotes: true,
         postmortemNote: true,
       },
       sort: {
         createdAt: SortOrder.Descending,
       },
-      limit: limit,
+      limit: MAX_SEARCH_CANDIDATES,
       skip: 0,
       props: ctx.props,
     });
 
-    const rows: Array<JSONObject> = incidents.map((incident: Incident) => {
-      return {
-        id: incident.id?.toString(),
-        incidentNumber: incident.incidentNumber,
-        title: incident.title,
-        state: incident.currentIncidentState?.name,
-        severity: incident.incidentSeverity?.name,
-        createdAt: incident.createdAt,
-        rootCause: incident.rootCause,
-        postmortemNote: incident.postmortemNote,
-      };
+    // Ranked by meaning: the closest first, each with what it matched on.
+    const matches: Array<MeaningSearchMatch<Incident>> = MeaningSearch.rank({
+      text: searchText,
+      limit: limit,
+      candidates: candidates.map(
+        (incident: Incident): MeaningSearchCandidate<Incident> => {
+          return {
+            record: incident,
+            text: MeaningSearch.documentText({
+              title: incident.title,
+              texts: [
+                incident.rootCause,
+                incident.remediationNotes,
+                incident.description,
+                incident.postmortemNote,
+              ],
+            }),
+            wholeText: [
+              incident.title,
+              incident.description,
+              incident.rootCause,
+              incident.remediationNotes,
+              incident.postmortemNote,
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          };
+        },
+      ),
     });
+
+    const rows: Array<JSONObject> = matches.map(
+      (match: MeaningSearchMatch<Incident>) => {
+        const incident: Incident = match.record;
+
+        return {
+          id: incident.id?.toString(),
+          incidentNumber: incident.incidentNumber,
+          title: incident.title,
+          state: incident.currentIncidentState?.name,
+          severity: incident.incidentSeverity?.name,
+          createdAt: incident.createdAt,
+          matchedOn: MeaningSearch.describeMatch({
+            match: match,
+            text: searchText,
+          }),
+          similarity: Number(match.score.similarity.toFixed(2)),
+          rootCause: MeaningSearch.resultField(incident.rootCause),
+          remediationNotes: MeaningSearch.resultField(
+            incident.remediationNotes,
+          ),
+          postmortemNote: MeaningSearch.resultField(incident.postmortemNote),
+        };
+      },
+    );
 
     const serialized: SerializedResult =
       ToolResultSerializer.serializeRows(rows);
 
     return {
-      dataForLlm: serialized.text,
+      dataForLlm:
+        rows.length > 0
+          ? serialized.text
+          : `No past incident created in the last ${createdWithinHours} hours matches "${searchText}", by meaning or as typed. Try other words for what happened, or a longer createdWithinHours.`,
       rowCount: serialized.rowCount,
-      citationLabel: `Incident search "${searchText}" (${serialized.rowCount} found)`,
+      ...citationSentence(AI_READ_CITATIONS.incidentSearch, {
+        query: searchText,
+        count: countFigure(serialized.rowCount),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.Incidents,
       },
@@ -579,7 +683,13 @@ export const SearchIncidentsTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.incidentList({
-              title: `Incidents matching "${searchText}" (${rows.length})`,
+              // In the reader's language (issue #8312).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_WIDGET_TITLES.incidentsMatching,
+                  { query: searchText, count: countFigure(rows.length) },
+                ),
+              },
               items: rows,
               link: { type: AIChatCitationTargetType.Incidents },
             })

@@ -1,4 +1,5 @@
 import ProjectUtil from "Common/UI/Utils/Project";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import AnalyticsModelTable from "Common/UI/Components/ModelTable/AnalyticsModelTable";
@@ -9,7 +10,6 @@ import React, {
   FunctionComponent,
   ReactElement,
   useCallback,
-  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -23,19 +23,23 @@ import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
 import URL from "Common/Types/API/URL";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Service from "Common/Models/DatabaseModels/Service";
-import Host from "Common/Models/DatabaseModels/Host";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import useTelemetryEntityNames from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ServiceElement from "../Service/ServiceElement";
 import ProfileUtil from "../../Utils/ProfileUtil";
+import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  TelemetryServicesOnPage,
+  useTelemetryServicesOnPage,
+} from "../Telemetry/TelemetryServicesOnPage";
+import { getUnknownServiceScopeOption } from "../Telemetry/TelemetryServiceScope";
 import Route from "Common/Types/API/Route";
 import Link from "Common/UI/Components/Link/Link";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -66,6 +70,10 @@ import {
   TelemetryFirstStepsCopy,
   TelemetryFirstStepsSignal,
 } from "../Telemetry/TelemetryFirstSteps";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 const PROFILE_TYPE_FILTER_OPTIONS: Array<{ label: string; value: string }> = [
   { label: "CPU time", value: "cpu" },
@@ -118,11 +126,12 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
     React.useState<boolean>(false);
   const [attributesError, setAttributesError] = React.useState<string>("");
 
-  const [isPageLoading, setIsPageLoading] = React.useState<boolean>(true);
-  const [pageError, setPageError] = React.useState<string>("");
-
-  const [telemetryServices, setServices] = React.useState<Array<Service>>([]);
-  const [hosts, setHosts] = React.useState<Array<Host>>([]);
+  /*
+   * The services the shown rows name, read by their ids as each page of
+   * rows arrives - never the project's first 10,000 by name, past which a
+   * service's row lost its name and its colour (#10764).
+   */
+  const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
 
   const [areAdvancedFiltersVisible, setAreAdvancedFiltersVisible] =
     useState<boolean>(false);
@@ -147,69 +156,90 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
   );
 
   /*
-   * Sources on the loaded page that neither the Service nor the Host list can
-   * name — RUM applications, clusters, serverless functions, hosts past the
-   * per-project cap. Captured from the table's own fetch so the cells, which
-   * render synchronously, can show names once one lookup lands.
+   * Sources on the loaded page that the services read by their ids do not
+   * name — hosts, RUM applications, clusters, serverless functions. Captured
+   * from the table's own fetch so the cells, which render synchronously, can
+   * show names once one lookup lands. A host-level (eBPF) profile's host is
+   * named here too, by its id: the table read the project's first 10,000
+   * hosts by name for them, and one past them was named this way anyway
+   * (#10921).
    */
   const [unnamedEntityRefs, setUnnamedEntityRefs] = useState<
     Array<ProfileEntityRef>
   >([]);
 
-  const knownEntityIds: Set<string> = useMemo(() => {
-    const ids: Set<string> = new Set<string>();
-    for (const service of telemetryServices) {
-      if (service.id) {
-        ids.add(service.id.toString());
-      }
-    }
-    for (const host of hosts) {
-      if (host.id) {
-        ids.add(host.id.toString());
-      }
-    }
-    return ids;
-  }, [telemetryServices, hosts]);
+  const handleProfilesFetched: (profiles: Array<Profile>) => Promise<void> =
+    useCallback(
+      async (profiles: Array<Profile>): Promise<void> => {
+        /*
+         * The services the page's rows name are read by their ids first: a
+         * row whose source is a service is drawn from that read, and only
+         * what it does not name is asked of the shared resolver - a service
+         * never twice.
+         */
+        const services: Map<string, Service> =
+          await servicesOnPage.readServicesOf(
+            profiles
+              .filter((profile: Profile): boolean => {
+                const entityType: string =
+                  profile.primaryEntityType?.toString() || "";
 
-  const handleProfilesFetched: (profiles: Array<Profile>) => void = useCallback(
-    (profiles: Array<Profile>): void => {
-      const refs: Array<ProfileEntityRef> = collectProfileEntityRefs({
-        profiles,
-        knownIds: knownEntityIds,
-      });
-      setUnnamedEntityRefs(
-        (prev: Array<ProfileEntityRef>): Array<ProfileEntityRef> => {
-          // Same sources as last page: keep state so nothing re-renders.
-          return getProfileEntityRefsKey(prev) === getProfileEntityRefsKey(refs)
-            ? prev
-            : refs;
-        },
-      );
-    },
-    [knownEntityIds],
-  );
+                return !entityType || entityType === ServiceType.OpenTelemetry;
+              })
+              .map((profile: Profile): ObjectID | undefined => {
+                return profile.primaryEntityId;
+              }),
+          );
+
+        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+        const knownIds: Set<string> = new Set<string>();
+
+        for (const profile of profiles) {
+          const id: string = profile.primaryEntityId?.toString() || "";
+
+          if (
+            id &&
+            (services.has(id.toLowerCase()) ||
+              TelemetryServiceUtil.isUnknownServiceId(id, projectId))
+          ) {
+            knownIds.add(id);
+          }
+        }
+
+        const refs: Array<ProfileEntityRef> = collectProfileEntityRefs({
+          profiles,
+          knownIds: knownIds,
+        });
+        setUnnamedEntityRefs(
+          (prev: Array<ProfileEntityRef>): Array<ProfileEntityRef> => {
+            // Same sources as last page: keep state so nothing re-renders.
+            return getProfileEntityRefsKey(prev) ===
+              getProfileEntityRefsKey(refs)
+              ? prev
+              : refs;
+          },
+        );
+      },
+      [servicesOnPage.readServicesOf],
+    );
 
   /*
-   * What the loaded Service / Host lists call the `?serviceId=` deep-link id,
-   * if anything. A host-level (eBPF) source is linked here by its Host id.
+   * What the services the page's rows name call the `?serviceId=` deep-link
+   * id, if anything; otherwise the shared resolver names it below, by its
+   * id - a host-level (eBPF) source, linked here by its Host id, too.
    */
-  const serviceFilterListNames: {
-    serviceName: string | undefined;
-    hostName: string | undefined;
-  } = useMemo(() => {
+  const deepLinkedService: Service | undefined =
+    servicesOnPage.getService(serviceIdFilter);
+  const deepLinkedServiceName: string | undefined = useMemo(() => {
     if (!serviceIdFilter) {
-      return { serviceName: undefined, hostName: undefined };
+      return undefined;
     }
-    const host: Host | undefined = hosts.find((candidate: Host): boolean => {
-      return candidate.id?.toString() === serviceIdFilter;
-    });
-    return {
-      serviceName: telemetryServices.find((service: Service): boolean => {
-        return service.id?.toString() === serviceIdFilter;
-      })?.name,
-      hostName: host ? host.name || host.hostIdentifier : undefined,
-    };
-  }, [serviceIdFilter, telemetryServices, hosts]);
+    // The stand-in for telemetry that named no service, in the reader's words.
+    return TelemetryServiceUtil.getServiceDisplayName(
+      deepLinkedService?.name,
+      translator,
+    );
+  }, [serviceIdFilter, deepLinkedService, translator.language]);
 
   /*
    * One lookup for every name this table shows: the page's unnamed sources
@@ -217,43 +247,28 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
    * deep-link chip, whose id may not be a Service at all.
    */
   const entityIdsToResolve: Array<string> = useMemo(() => {
-    /*
-     * Wait for the Service / Host lists: until they land every id looks
-     * unnamed, and a deep link to a loaded Service would be looked up for
-     * nothing.
-     */
-    if (isPageLoading) {
-      return [];
-    }
     const ids: Array<string> = unnamedEntityRefs.map(
       (ref: ProfileEntityRef): string => {
         return ref.id;
       },
     );
     /*
-     * Skip the lookup only when the chip can name the id from the lists by
-     * itself. `knownEntityIds` is the wrong test here: it also holds a Host
-     * with neither name nor identifier, which the chip cannot print.
+     * Skip the lookup only when the services read by their ids name the
+     * chip's id by themselves.
      */
-    const isChipNamedByLists: boolean = Boolean(
+    const isChipNamedByServices: boolean = Boolean(
       serviceIdFilter &&
         getProfileServiceFilterChipDisplay({
           serviceId: serviceIdFilter,
-          serviceName: serviceFilterListNames.serviceName,
-          hostName: serviceFilterListNames.hostName,
+          serviceName: deepLinkedServiceName,
           nameMap: undefined,
         }).isResolved,
     );
-    if (serviceIdFilter && !isChipNamedByLists) {
+    if (serviceIdFilter && !isChipNamedByServices) {
       ids.push(serviceIdFilter);
     }
     return ids;
-  }, [
-    isPageLoading,
-    unnamedEntityRefs,
-    serviceIdFilter,
-    serviceFilterListNames,
-  ]);
+  }, [unnamedEntityRefs, serviceIdFilter, deepLinkedServiceName]);
 
   const entityTypeHints: Record<string, ServiceType> = useMemo(() => {
     return buildProfileEntityTypeHints(unnamedEntityRefs);
@@ -335,62 +350,18 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
     });
   }, [props.entityKeys, props.entityKeyDisplays]);
 
-  const loadServices: PromiseVoidFunction = async (): Promise<void> => {
-    try {
-      setIsPageLoading(true);
-      setPageError("");
+  /*
+   * Profiles without a service.name are tagged with the projectId
+   * (ServiceType.Unknown) and have no Service row: the filter offers them
+   * as "Unknown Service" beside its search.
+   */
+  const unknownServiceOptions: Array<DropdownOption> = useMemo(() => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
-      const telemetryServicesResponse: ListResult<Service> =
-        await ModelAPI.getList({
-          modelType: Service,
-          query: {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-          },
-          select: {
-            serviceColor: true,
-            name: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          sort: {
-            name: SortOrder.Ascending,
-          },
-        });
-
-      setServices(telemetryServicesResponse.data || []);
-
-      /*
-       * Hosts resolve names for host-level (eBPF) profiles, which carry
-       * a Host id — not a Service id — in primaryEntityId. Failure here
-       * is non-fatal: the table still renders, falling back to the
-       * entity-type label for those rows.
-       */
-      try {
-        const hostsResponse: ListResult<Host> = await ModelAPI.getList({
-          modelType: Host,
-          query: {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-          },
-          select: {
-            name: true,
-            hostIdentifier: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          sort: {
-            name: SortOrder.Ascending,
-          },
-        });
-        setHosts(hostsResponse.data || []);
-      } catch {
-        setHosts([]);
-      }
-    } catch (err) {
-      setPageError(API.getFriendlyErrorMessage(err as Error));
-    } finally {
-      setIsPageLoading(false);
-    }
-  };
+    return projectId
+      ? [getUnknownServiceScopeOption(projectId.toString())]
+      : [];
+  }, []);
 
   const loadAttributes: PromiseVoidFunction = async (): Promise<void> => {
     if (attributesLoading || attributesLoaded) {
@@ -430,12 +401,6 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
     }
   };
 
-  useEffect(() => {
-    loadServices().catch((err: Error) => {
-      setPageError(API.getFriendlyErrorMessage(err as Error));
-    });
-  }, []);
-
   const handleAdvancedFiltersToggle: (show: boolean) => void = (
     show: boolean,
   ): void => {
@@ -447,8 +412,8 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * The deep-link chip names the source once it is known — the loaded
-   * Service and Host lists first, then the shared resolver — instead of an
+   * The deep-link chip names the source once it is known — the services
+   * read by their ids first, then the shared resolver — instead of an
    * 8-character id prefix nobody can read.
    */
   const serviceFilterChip: {
@@ -458,8 +423,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
   } | null = serviceIdFilter
     ? getProfileServiceFilterChipDisplay({
         serviceId: serviceIdFilter,
-        serviceName: serviceFilterListNames.serviceName,
-        hostName: serviceFilterListNames.hostName,
+        serviceName: deepLinkedServiceName,
         nameMap: entityNames,
       })
     : null;
@@ -509,21 +473,19 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
     profileTypeFilter,
   });
 
-  if (isPageLoading) {
-    return <PageLoader isVisible={true} />;
-  }
-
   return (
     <Fragment>
-      {pageError && (
+      {servicesOnPage.error && (
         <div className="mb-4">
           <ErrorMessage
-            message={translator.translateTemplate(
-              "We couldn't load telemetry services. {{error}}",
-              { error: pageError },
-            )}
+            message={
+              <ErrorSentence
+                template="We couldn't load telemetry services. {{error}}"
+                error={servicesOnPage.error}
+              />
+            }
             onRefreshClick={() => {
-              void loadServices();
+              void servicesOnPage.retry();
             }}
           />
         </div>
@@ -532,10 +494,12 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
       {areAdvancedFiltersVisible && attributesError && (
         <div className="mb-4">
           <ErrorMessage
-            message={translator.translateTemplate(
-              "We couldn't load profile attributes. {{error}}",
-              { error: attributesError },
-            )}
+            message={
+              <ErrorSentence
+                template="We couldn't load profile attributes. {{error}}"
+                error={attributesError}
+              />
+            }
             onRefreshClick={() => {
               setAttributesLoaded(false);
               void loadAttributes();
@@ -638,8 +602,8 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
           isDeleteable={false}
           isEditable={false}
           isCreateable={false}
-          singularName="Performance Profile"
-          pluralName="Performance Profiles"
+          singularName="Performance profile"
+          pluralName="Profiles"
           name="Performance Profiles"
           isViewable={true}
           cardProps={
@@ -662,7 +626,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
           }
           query={query}
           onFetchSuccess={(profiles: Array<Profile>) => {
-            handleProfilesFetched(profiles);
+            void handleProfilesFetched(profiles);
           }}
           selectMoreFields={{
             profileId: true,
@@ -690,14 +654,16 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                 primaryEntityId: true,
               },
               type: FieldType.MultiSelectDropdown,
-              filterDropdownOptions: telemetryServices.map(
-                (service: Service) => {
-                  return {
-                    label: service.name!,
-                    value: service.id!.toString(),
-                  };
-                },
-              ),
+              /*
+               * Searched on the server as it is typed in, 50 by name; what
+               * the filter holds - from a link or a saved view - is named by
+               * its ids, one gone as "No longer available" (#10764).
+               * Archived services keep sending profiles: offered, marked.
+               */
+              filterEntityType: Service,
+              filterDropdownField: { label: "name", value: "_id" },
+              marksArchivedRecords: true,
+              filterDropdownOptions: unknownServiceOptions,
               title: "Service",
             },
             {
@@ -753,9 +719,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                  * never claims "Unknown" for a perfectly valid source.
                  */
                 const telemetryService: Service | undefined =
-                  telemetryServices.find((service: Service) => {
-                    return service.id?.toString() === entityId;
-                  });
+                  servicesOnPage.getService(entityId);
 
                 if (telemetryService) {
                   return (
@@ -765,31 +729,19 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                   );
                 }
 
+                // Its service's name is on its way: never a short id meanwhile.
+                if (servicesOnPage.isReading(entityId)) {
+                  return <InlineValueSkeleton widthClassName="w-24" />;
+                }
+
                 const entityType: string =
                   profile.primaryEntityType?.toString() || "";
 
-                if (entityType === ServiceType.Host) {
-                  const host: Host | undefined = hosts.find((h: Host) => {
-                    return h.id?.toString() === entityId;
-                  });
-                  if (host) {
-                    return (
-                      <div className="flex flex-col">
-                        <span className="text-sm text-gray-900">
-                          {host.name || host.hostIdentifier}
-                        </span>
-                        <span className="text-xs text-gray-400">
-                          {translator.translateText("Host")}
-                        </span>
-                      </div>
-                    );
-                  }
-                }
-
                 /*
-                 * Every other source (RUM application, cluster, serverless
-                 * function, …) is named by the shared resolver. Until — or
-                 * unless — it resolves, the type label over a short id.
+                 * Every other source (a host, a RUM application, a cluster,
+                 * a serverless function, …) is named by the shared resolver,
+                 * by its id, its kind in the reader's words under its name.
+                 * Until — or unless — it resolves, the kind over a short id.
                  */
                 const source: ProfileEntityDisplay = getProfileEntityDisplay({
                   entityId,
@@ -800,11 +752,12 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                 if (source.isResolved) {
                   return (
                     <div className="flex flex-col">
+                      {/* What its owner named it, drawn as written. */}
                       <span className="text-sm text-gray-900" title={entityId}>
                         {source.primary}
                       </span>
-                      <span className="text-xs text-gray-400">
-                        {source.typeLabel}
+                      <span className="text-xs text-gray-500">
+                        {translator.translateText(source.typeLabel)}
                       </span>
                     </div>
                   );
@@ -813,11 +766,11 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                 return (
                   <div className="flex flex-col">
                     <span className="text-sm text-gray-900">
-                      {source.primary}
+                      {translator.translateText(source.primary)}
                     </span>
                     {source.shortId && (
                       <span
-                        className="text-xs font-mono text-gray-400"
+                        className="text-xs font-mono text-gray-500"
                         title={entityId}
                       >
                         {source.shortId}
@@ -871,12 +824,12 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                         durationNano,
                         "nanoseconds",
                       )
-                    : "—";
+                    : EMPTY_VALUE_MARK;
 
                 return (
                   <div className="flex flex-col">
                     <span className="text-sm font-medium text-gray-900">
-                      {durationLabel}
+                      {getValueOrQuietDash(durationLabel)}
                     </span>
                     <span className="text-xs text-gray-500">
                       {translator.translatePlural(
@@ -904,7 +857,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                    * Most profiles today aren't attached to a specific
                    * request; show nothing rather than a confusing em-dash.
                    */
-                  return <span className="text-xs text-gray-300">—</span>;
+                  return <TableEmptyValue isSmall={true} />;
                 }
 
                 const traceRoute: Route = RouteUtil.populateRouteParams(
@@ -927,6 +880,7 @@ const ProfileTable: FunctionComponent<ComponentProps> = (
                         traceId: traceId,
                       },
                     )}
+                    isTitleTranslated={true}
                   >
                     <Icon icon={IconProp.Link} className="h-3.5 w-3.5" />
                     <span className="font-mono">{shortId}</span>

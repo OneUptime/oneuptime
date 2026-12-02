@@ -32,11 +32,11 @@ Ogni minuto, OneUptime conta i log che corrispondono ai filtri del monitor e son
 :::steps
 ### Iniziare un nuovo monitor
 
-Andate in **Monitor** e fate clic su **Crea monitor**. Oppure, nell'esploratore dei log, cercate i log di cui volete essere informati e fate clic su **Crea monitor** (la campanella) nella sua barra degli strumenti: il nuovo monitor parte osservando la ricerca, le gravità, i servizi e gli attributi dell'esploratore.
+Andate in **Monitor** e fate clic su **Crea monitor**. Oppure, nell'esploratore dei log, cercate i log di cui volete essere informati e fate clic su **Crea monitor** (la campanella) nella sua barra degli strumenti: il nuovo monitor parte osservando la ricerca, le gravità, i servizi e gli attributi dell'esploratore. La scheda **Log** di un servizio ha lo stesso pulsante, e il suo monitor osserva quel servizio.
 
 ### Scegliere Logs
 
-In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Registri** sotto **Telemetria**, oppure digitate `logs` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
+In **Tipo di monitor**, fate clic su **Altri tipi di monitor** e scegliete **Log** sotto **Telemetria**, oppure digitate `logs` nella casella di ricerca. Inserite un **Nome**, poi fate clic su **Avanti**.
 
 ### Scegliere di cosa vi informa il monitor
 
@@ -72,7 +72,7 @@ Fate clic su **Crea monitor**. Il monitor si apre sulla sua pagina **Panoramica*
 | **Finestra temporale** (in **Quando avvisare**) | Log degli ultimi 5 secondi fino alle ultime 24 ore. | **Ultimi 5 minuti** |
 | **Raggruppa per attributi** | Non è un filtro: conta separatamente ogni combinazione di valori di questi attributi. | Vuoto: un solo conteggio |
 | **Risolto per attributi** | Non è un filtro: il log che risolve un gruppo. Compare appena **Raggruppa per attributi** ha un attributo; vedi [Risolto da un log](#risolto-da-un-log). | Vuoto: un gruppo si risolve quando i suoi log si fermano |
-| **Filtra per servizio di telemetria** (in **Altri campi**) | Log di uno qualsiasi dei servizi scelti. | Vuoto: tutti i servizi |
+| **Filtra per servizio** (in **Altri campi**) | Log di uno qualsiasi dei servizi scelti. | Vuoto: tutti i servizi |
 | **Filtra per entità dell'infrastruttura** (in **Altri campi**) | Log di uno qualsiasi degli host, pod, container e altre entità scelti. | Vuoto: tutte le entità |
 | **Filtra per attributi** (in **Altri campi**) | Log i cui attributi soddisfano ogni condizione. Ogni condizione ha il proprio operatore, come «uguale a» o «contiene». | Vuoto: nessuna condizione |
 
@@ -86,11 +86,13 @@ Ogni log viene salvato con una di sette gravità. Per i log OpenTelemetry deriva
 | --- | --- |
 | **Traccia** | 1–4 |
 | **Debug** | 5–8 |
-| **Information** | 9–12 |
+| **Informazioni** | 9–12 |
 | **Avviso** | 13–16 |
 | **Errore** | 17–20 |
-| **Fatal** | 21–24 |
+| **Fatale** | 21–24 |
 | **Non specificato** | Tutto il resto |
+
+Un log senza numero di gravità prende la gravità dal suo testo di gravità, in maiuscolo o minuscolo: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` e `FATAL`, i loro livelli numerati come `WARN2` e grafie come `warning`, `notice`, `critical` ed `emerg`. Qualsiasi altro testo lascia la gravità non specificata.
 
 ## Come viene valutato
 
@@ -104,7 +106,7 @@ Ogni cambio di stato, con il suo motivo, viene registrato nella **Cronologia di 
 
 ## Criteri
 
-I criteri di un monitor log hanno un solo **Tipo di filtro**: **Log Count**, il numero di log che hanno corrisposto nella finestra. **Quando avvisare** imposta un criterio, la cui **Condizione** è **Più di**, **Almeno**, **Meno di**, **Al massimo**, **Esattamente**, **Insolitamente alto**, **Insolitamente basso** o **Insolitamente alto o basso**. Per più criteri, o per uno con più di un filtro, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Condizione del filtro** e, per una condizione di soglia, un **Valore**.
+I criteri di un monitor log hanno un solo **Tipo di filtro**: **Numero di log**, il numero di log che hanno corrisposto nella finestra. **Quando avvisare** imposta un criterio, la cui **Condizione** è **Più di**, **Almeno**, **Meno di**, **Al massimo**, **Esattamente**, **Insolitamente alto**, **Insolitamente basso** o **Insolitamente alto o basso**. Per più criteri, o per uno con più di un filtro, fate clic su **Modifica come criteri personalizzati** in **Altri campi** di **Cosa succede**: lì ogni criterio ha una **Condizione del filtro** e, per una condizione di soglia, un **Valore**.
 
 | Condizione del filtro | Corrisponde quando il conteggio dei log è… |
 | --- | --- |
@@ -113,9 +115,9 @@ I criteri di un monitor log hanno un solo **Tipo di filtro**: **Log Count**, il 
 | **Minore di** | sotto il valore |
 | **Minore o uguale a** | pari al valore o inferiore |
 | **Uguale a** | esattamente il valore |
-| **Anomalously High** | sopra l'intervallo atteso per quest'ora della settimana |
-| **Anomalously Low** | sotto quell'intervallo |
-| **Anomalous** | fuori da quell'intervallo, in un senso o nell'altro |
+| **Anomalmente alto** | sopra l'intervallo atteso per quest'ora della settimana |
+| **Anomalmente basso** | sotto quell'intervallo |
+| **Anomalo** | fuori da quell'intervallo, in un senso o nell'altro |
 
 Le condizioni di anomalia non hanno un **Valore**. Scegliete una **Sensibilità** (Basso, Medio, quella predefinita, oppure Alto) e, nei criteri personalizzati, una **Finestra di riferimento** di 14 (quella predefinita), 28, 60 o 90 giorni. OneUptime trasforma il conteggio in un tasso al minuto e lo confronta con finestre della stessa durata attorno alla stessa ora delle settimane precedenti, fin dove arriva la **Finestra di riferimento**; ciò che accade adesso non fa mai parte di questo confronto. Il riferimento copre solo i servizi e le gravità del monitor: i suoi filtri di testo e di attributi non ne fanno parte. Contano anche i minuti senza log, quindi un servizio spesso silenzioso non risulta insolitamente basso per il solo fatto di tacere. Una finestra risulta insolitamente alta solo rispetto alle finestre che contenevano log, e solo con almeno 20, 10 o 5 log con sensibilità Basso, Medio o Alto, così né la solita raffica di un job né le prime righe di un servizio silenzioso lo fanno scattare. Finché i servizi del monitor non hanno due settimane di storico, il criterio sta ancora imparando e non scatta.
 
@@ -123,7 +125,7 @@ Un monitor log creato in Crea monitor parte con la regola di ciò che avete scel
 
 | Scelta | Regola | Cosa succede |
 | --- | --- | --- |
-| **Troppi errori** | **Gravità del log** **Errore** e **Fatal**, **Più di** `10` in **Ultimi 5 minuti** | Crea un avviso, che si risolve da solo |
+| **Troppi errori** | **Gravità del log** **Errore** e **Fatale**, **Più di** `10` in **Ultimi 5 minuti** | Crea un avviso, che si risolve da solo |
 | **Compare un messaggio** | **Più di** `0` in **Ultimi 5 minuti** | Crea un avviso, che si risolve da solo |
 | **I log si fermano** | **Esattamente** `0` in **Ultimi 10 minuti** | Dichiara un incidente, che si risolve da solo |
 
@@ -131,8 +133,8 @@ Un monitor log creato tramite l'API o Terraform senza criteri parte con questi c
 
 | Criterio | Filtro | Effetto |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
-| Check if … is online | **Log Count** **Maggiore di** `0` | Mette il monitor online |
+| Check if … is offline | **Numero di log** **Uguale a** `0` | Mette il monitor offline e dichiara un incidente, risolto automaticamente |
+| Check if … is online | **Numero di log** **Maggiore di** `0` | Mette il monitor online |
 
 ## Esempio pratico: un picco di errori
 
@@ -140,7 +142,7 @@ Volete un incidente quando il servizio di checkout registra più di 50 errori in
 
 - **Gravità del log**: **Errore**
 - **Finestra temporale**: **Ultimi 5 minuti**
-- **Filtra per servizio di telemetria**: `checkout`
+- **Filtra per servizio**: `checkout`
 - **Quando avvisare**: **Più di** `50`
 - **Cosa succede**: **Dichiara un incidente**
 
@@ -210,7 +212,7 @@ log_component="IPSec" con_name="HQ-Branch1" status="Terminated" message="IPSec C
 ```
 
 :::steps
-1. Create un monitor **Registri** e scegliete **Compare un messaggio**.
+1. Create un monitor **Log** e scegliete **Compare un messaggio**.
 2. Impostate **Il messaggio contiene** su `terminated` e la **Finestra temporale** su **Ultimi 5 minuti**.
 3. In **Altri campi**, aggiungete il filtro di attributo `log_component` = `IPSec`.
 4. In **Raggruppa per attributi**, aggiungete `con_name`.
@@ -232,19 +234,19 @@ Il valore di ogni attributo di Group By è una [variabile di modello](/docs/moni
 
 ### La valutazione dei criteri cambia
 
-- **Ogni criterio viene valutato**, come in un monitor metriche raggruppato, quindi gruppi diversi possono soddisfare criteri diversi allo stesso tempo. Un gruppo che soddisfa due criteri riceve comunque un solo avviso, quello del primo, quindi ordinate i criteri dal più grave al meno grave.
+- **Ogni criterio viene valutato**, come in un monitor metriche raggruppato, quindi gruppi diversi possono soddisfare criteri diversi allo stesso tempo. Ogni criterio legge il conteggio dei log del gruppo, quindi due criteri che uno stesso gruppo soddisfa sono livelli dello stesso controllo: il gruppo riceve comunque un solo avviso, quello del primo, quindi ordinate i criteri dal più grave al meno grave.
 - **Un gruppo esiste solo se ha registrato qualcosa nella finestra di tempo.** Per questo i criteri **Uguale a 0** e **Minore di** scattano solo per i gruppi che hanno registrato almeno una volta; per essere avvisati quando i log smettono del tutto di arrivare, usate un monitor senza Group By.
-- **Il rilevamento delle anomalie** (**Anomalously High**, **Anomalously Low**, **Anomalous**) non viene valutato per gruppo (il suo riferimento copre l'intero monitor), quindi questi filtri non corrispondono mai su un monitor raggruppato.
-- Lo stato del monitor segue il primo criterio che un qualsiasi gruppo soddisfa. Quando nessun gruppo soddisfa alcun criterio, il monitor torna al suo stato predefinito.
+- **Il rilevamento delle anomalie** (**Anomalmente alto**, **Anomalmente basso**, **Anomalo**) non viene valutato per gruppo (il suo riferimento copre l'intero monitor), quindi questi filtri non corrispondono mai su un monitor raggruppato.
+- Lo stato del monitor segue il primo criterio che un qualsiasi gruppo soddisfa tra quelli che cambiano lo stato: uno che si limita ad avvisare non ne imposta nessuno. Un criterio che riporta soltanto il monitor al suo stato predefinito, senza aprire avvisi né incidenti, attende i gruppi che hanno soddisfatto un criterio che imposta un altro stato, finché ciascuno di essi non lo soddisfa o non registra nulla nella finestra temporale. Quando nessun gruppo soddisfa un criterio che cambia lo stato e non se ne attende nessuno, il monitor torna al suo stato predefinito.
 
 ## Risoluzione dei problemi
 
 :::details Il monitor è offline, ma il mio servizio scrive log
-Il conteggio era 0, quindi i filtri non corrispondono a nessuno dei log che il servizio invia. Aprite la pagina **Criteri** del monitor (sotto **Configurazione**) e fate clic su **Edit Monitoring Criteria**: **Log corrispondenti** mostra a cosa corrispondono i filtri in questo momento, e il grafico in **Quando avvisare** li conta in ogni finestra. Le cause più comuni sono una gravità scelta in base al testo stampato dal logger invece che al suo numero di gravità (vedete [Gravità dei log](#gravità-dei-log)), un filtro di servizio o di attributo che non corrisponde, e una finestra di tempo più breve dell'intervallo tra i log del servizio.
+Il conteggio era 0, quindi i filtri non corrispondono a nessuno dei log che il servizio invia. Aprite la pagina **Criteri** del monitor (sotto **Configurazione**) e fate clic su **Modifica criteri**: **Log corrispondenti** mostra a cosa corrispondono i filtri in questo momento, e il grafico in **Quando avvisare** li conta in ogni finestra. Le cause più comuni sono una gravità scelta in base al testo stampato dal logger invece che al suo numero di gravità (vedete [Gravità dei log](#gravità-dei-log)), un filtro di servizio o di attributo che non corrisponde, e una finestra di tempo più breve dell'intervallo tra i log del servizio.
 :::
 
 :::details C'è stato un picco, ma nessun avviso
-I criteri vengono controllati dall'alto verso il basso e decide la prima corrispondenza. Un criterio ampio sopra quello che vi aspettavate, come **Log Count** **Maggiore di** `0`, corrisponde per primo e ferma gli altri. Mettete in cima il criterio più grave.
+I criteri vengono controllati dall'alto verso il basso e decide la prima corrispondenza. Un criterio ampio sopra quello che vi aspettavate, come **Numero di log** **Maggiore di** `0`, corrisponde per primo e ferma gli altri. Mettete in cima il criterio più grave.
 :::
 
 :::details Un criterio di anomalia non scatta mai

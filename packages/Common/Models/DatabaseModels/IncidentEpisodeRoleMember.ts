@@ -189,7 +189,20 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
       Permission.IncidentViewer,
       Permission.ReadIncidentEpisodeRoleMember,
     ],
-    update: [],
+    /*
+     * Reassign hands the role to someone else in one write, as an
+     * incident's does (IncidentMember): the row keeps its episode and its
+     * role, and names another person, and the episode's incidents follow
+     * (IncidentEpisodeRoleMemberService.onUpdateSuccess).
+     */
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditIncidentEpisodeRoleMember,
+    ],
   })
   @TableColumn({
     manyToOneRelationColumn: "userId",
@@ -231,7 +244,15 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
       Permission.IncidentViewer,
       Permission.ReadIncidentEpisodeRoleMember,
     ],
-    update: [],
+    // Reassign: see the user relation above.
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.EditIncidentEpisodeRoleMember,
+    ],
   })
   @Index()
   @TableColumn({
@@ -537,68 +558,4 @@ export default class IncidentEpisodeRoleMember extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.IncidentViewer,
-      Permission.ReadIncidentEpisodeRoleMember,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.IncidentViewer,
-      Permission.ReadIncidentEpisodeRoleMember,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

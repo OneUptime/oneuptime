@@ -6,7 +6,7 @@ import {
 } from "./Context";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Outlet, useParams } from "react-router-dom";
 
@@ -42,12 +42,12 @@ const UserViewOnCallLayout: FunctionComponent = (): ReactElement => {
 
   if (!data.value.canRead) {
     return (
-      <ErrorMessage message="You do not have permission to view this user's on-call notification configuration. Ask a project owner or admin for the 'Read User Notification Rules' permission." />
+      <ErrorMessage message="You do not have permission to view this user's on-call notification configuration. Ask a Project Owner or Project Admin for the 'Read User Notification Rules' permission." />
     );
   }
 
   if (data.isLoadingUser) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (data.userError) {

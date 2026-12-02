@@ -12,17 +12,28 @@ import {
   readOnCallEmptyLevelLine,
 } from "Common/Types/OnCallDutyPolicy/OnCallEmptyLevel";
 import { isOnCallLevelSkippedByEscalationMessage } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
+import {
+  getOnCallDeletedLevelWords,
+  ON_CALL_DELETED_LEVEL_TEMPLATE,
+  ON_CALL_DELETED_LEVEL_WITH_NAME_TEMPLATE,
+} from "Common/Types/OnCallDutyPolicy/OnCallRunLevel";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import DirectPageLabel from "Common/UI/Components/OnCallDirectPage/DirectPageLabel";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
-import { PASS_ON_PAGE_TEXT } from "../PassOn/PassOnPage";
-import { withEscalatedStatusLabel } from "../PassOn/PassedOnStatus";
+import NotifiedVia, {
+  getNotifiedViaChannels,
+  NOTIFIED_VIA_TITLE,
+} from "./NotifiedVia";
+import {
+  getOnCallTimelineStatusFilterOptions,
+  ON_CALL_TIMELINE_STATUS_LABELS,
+} from "./OnCallLogStatusLabels";
 import OnCallDutyPolicyEscalationRule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyExecutionLogTimeline from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
 import User from "Common/Models/DatabaseModels/User";
@@ -30,6 +41,12 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import ResultLine from "../../OnCallTestPage/ResultLine";
+import {
+  getOnCallLogStepWords,
+  ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
+} from "./OnCallLogLineWords";
 
 /*
  * The card of one run's steps. It is the timeline of an on-call policy's
@@ -87,6 +104,67 @@ export const LEVEL_SKIPPED_BY_ESCALATION_LABEL: string = translationKey(
   "The page was escalated past this level",
 );
 
+/*
+ * A line whose escalation rule was deleted after it was written (issue
+ * #9036): the line stays, its rule cleared, and it says which level it
+ * was from what it recorded as it was written - or, written before levels
+ * were recorded, that its rule was deleted. The same words as the run's
+ * chat message (OnCallRunLevel's ON_CALL_DELETED_LEVEL_*).
+ */
+export const DELETED_LEVEL_WITH_NAME_TEMPLATE: string = translationKey(
+  "Level {{order}}: {{name}} (deleted)",
+);
+export const DELETED_LEVEL_TEMPLATE: string = translationKey(
+  "Level {{order}} (deleted)",
+);
+export const DELETED_ESCALATION_RULE_LABEL: string = translationKey(
+  "Deleted escalation rule",
+);
+
+/*
+ * The words for a deleted level, in the reader's language, from what its
+ * line recorded (getOnCallDeletedLevelWords picks which).
+ */
+export const getDeletedLevelText: (
+  translator: Translator,
+  line: {
+    escalationRuleOrder?: number | null | undefined;
+    escalationRuleName?: string | null | undefined;
+  },
+) => string = (
+  translator: Translator,
+  line: {
+    escalationRuleOrder?: number | null | undefined;
+    escalationRuleName?: string | null | undefined;
+  },
+): string => {
+  const words: {
+    template: string;
+    values: { order?: number; name?: string };
+  } = getOnCallDeletedLevelWords({
+    order: line.escalationRuleOrder,
+    name: line.escalationRuleName,
+  });
+
+  if (words.template === ON_CALL_DELETED_LEVEL_WITH_NAME_TEMPLATE) {
+    return translator.translateTemplate(DELETED_LEVEL_WITH_NAME_TEMPLATE, {
+      order: words.values.order!,
+      name: words.values.name!,
+    });
+  }
+
+  if (words.template === ON_CALL_DELETED_LEVEL_TEMPLATE) {
+    return translator.translateTemplate(DELETED_LEVEL_TEMPLATE, {
+      order: words.values.order!,
+    });
+  }
+
+  return (
+    translator.translateText(DELETED_ESCALATION_RULE_LABEL) ||
+    DELETED_ESCALATION_RULE_LABEL
+  );
+};
+
 export interface ComponentProps {
   onCallPolicyExecutionLogId: ObjectID;
 }
@@ -97,7 +175,13 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const [showViewStatusMessageModal, setShowViewStatusMessageModal] =
     useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>("");
+  /*
+   * The step whose message the dialog shows: its line is worded from the
+   * code read from it, with the person, team or schedule it is about, in
+   * the reader's language - or drawn as written (OnCallLogLineWords, #8330).
+   */
+  const [statusStep, setStatusStep] =
+    useState<OnCallDutyPolicyExecutionLogTimeline | null>(null);
 
   const getModelTable: GetReactElementFunction = (): ReactElement => {
     return (
@@ -120,8 +204,18 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
         }}
         selectMoreFields={{
           statusMessage: true,
+          // A test page's steps are worded as its result words them (#8330).
+          userNotificationEventType: true,
           // Read with every row: a row with none is a direct page's.
           onCallDutyPolicyId: true,
+          /*
+           * A policy's line with no rule had its rule deleted (issue #9036),
+           * and says which level it was from these; one whose rule is there
+           * but not readable by the reader still names its id.
+           */
+          onCallDutyPolicyEscalationRuleId: true,
+          escalationRuleOrder: true,
+          escalationRuleName: true,
           /*
            * The schedule this step targeted. Populated by the escalation runner
            * on every schedule step — including the "nobody was on call" skip,
@@ -162,7 +256,7 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
               onError: ErrorFunction,
             ) => {
               try {
-                setStatusMessage(item["statusMessage"] as string);
+                setStatusStep(item);
                 setShowViewStatusMessageModal(true);
 
                 onCompleteAction();
@@ -210,11 +304,7 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Dropdown,
             title: "Status",
             // An escalated line is stored "Passed On" and offered as Escalated.
-            filterDropdownOptions: withEscalatedStatusLabel(
-              DropdownUtil.getDropdownOptionsFromEnum(
-                OnCallDutyExecutionLogTimelineStatus,
-              ),
-            ),
+            filterDropdownOptions: getOnCallTimelineStatusFilterOptions(),
           },
         ]}
         columns={[
@@ -248,6 +338,23 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                */
               if (item && isOnCallDirectPage(item)) {
                 return <DirectPageLabel />;
+              }
+
+              /*
+               * A policy's line whose rule was deleted after it was written
+               * (issue #9036): its rule is cleared, and it says which level
+               * it was. One whose rule is there, but not readable by the
+               * reader, still names the rule's id, and says it was not found.
+               */
+              if (item && !item["onCallDutyPolicyEscalationRuleId"]) {
+                return (
+                  <span
+                    data-testid="on-call-timeline-deleted-escalation-rule"
+                    className="text-sm text-gray-500"
+                  >
+                    {getDeletedLevelText(translator, item)}
+                  </span>
+                );
               }
 
               return (
@@ -292,18 +399,13 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                */
               if (item["onCallDutyScheduleId"] && item["isNextInRotation"]) {
                 return (
-                  <div
-                    data-testid="on-call-timeline-nobody-next-in-rotation"
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200"
-                  >
-                    <Icon
-                      icon={IconProp.Alert}
-                      className="h-3.5 w-3.5 flex-shrink-0"
-                    />
-                    <span className="min-w-0 whitespace-normal break-words">
-                      {translator.translateText(NOBODY_NEXT_IN_ROTATION_LABEL)}
-                    </span>
-                  </div>
+                  <Pill
+                    text={NOBODY_NEXT_IN_ROTATION_LABEL}
+                    tone={PillTone.Warning}
+                    icon={IconProp.Alert}
+                    isWrapping={true}
+                    dataTestId="on-call-timeline-nobody-next-in-rotation"
+                  />
                 );
               }
 
@@ -315,10 +417,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                */
               if (item["onCallDutyScheduleId"]) {
                 return (
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                    <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
-                    {translator.translateText("No one was on call")}
-                  </span>
+                  <Pill
+                    text="No one was on call"
+                    tone={PillTone.Warning}
+                    icon={IconProp.Alert}
+                  />
                 );
               }
 
@@ -333,21 +436,17 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
 
               if (teamName) {
                 return (
-                  <div
-                    data-testid="on-call-timeline-team-has-no-members"
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200"
-                  >
-                    <Icon
-                      icon={IconProp.Alert}
-                      className="h-3.5 w-3.5 flex-shrink-0"
-                    />
-                    <span className="min-w-0 whitespace-normal break-words">
-                      {translator.translateTemplate(
-                        TEAM_HAS_NO_MEMBERS_TEMPLATE,
-                        { teamName: teamName },
-                      )}
-                    </span>
-                  </div>
+                  <Pill
+                    text={translator.translateTemplate(
+                      TEAM_HAS_NO_MEMBERS_TEMPLATE,
+                      { teamName: teamName },
+                    )}
+                    isUserContent={true}
+                    tone={PillTone.Warning}
+                    icon={IconProp.Alert}
+                    isWrapping={true}
+                    dataTestId="on-call-timeline-team-has-no-members"
+                  />
                 );
               }
 
@@ -362,20 +461,13 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 )
               ) {
                 return (
-                  <div
-                    data-testid="on-call-timeline-level-skipped-by-escalation"
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
-                  >
-                    <Icon
-                      icon={IconProp.ArrowCircleUp}
-                      className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
-                    />
-                    <span className="min-w-0 whitespace-normal break-words">
-                      {translator.translateText(
-                        LEVEL_SKIPPED_BY_ESCALATION_LABEL,
-                      )}
-                    </span>
-                  </div>
+                  <Pill
+                    text={LEVEL_SKIPPED_BY_ESCALATION_LABEL}
+                    tone={PillTone.Neutral}
+                    icon={IconProp.ArrowCircleUp}
+                    isWrapping={true}
+                    dataTestId="on-call-timeline-level-skipped-by-escalation"
+                  />
                 );
               }
 
@@ -399,19 +491,16 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                     data-testid="on-call-timeline-level-paged-nobody"
                     className="flex min-w-0 flex-col items-start gap-1"
                   >
-                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                      <Icon
-                        icon={IconProp.Alert}
-                        className="h-3.5 w-3.5 flex-shrink-0"
-                      />
-                      <span className="min-w-0 whitespace-normal break-words">
-                        {translator.translateText(
-                          emptyLevelLine === OnCallEmptyLevelLine.NoResponders
-                            ? LEVEL_HAS_NO_RESPONDERS_LABEL
-                            : LEVEL_PAGED_NOBODY_LABEL,
-                        )}
-                      </span>
-                    </span>
+                    <Pill
+                      text={
+                        emptyLevelLine === OnCallEmptyLevelLine.NoResponders
+                          ? LEVEL_HAS_NO_RESPONDERS_LABEL
+                          : LEVEL_PAGED_NOBODY_LABEL
+                      }
+                      tone={PillTone.Warning}
+                      icon={IconProp.Alert}
+                      isWrapping={true}
+                    />
                     {movedOnAtOnce ? (
                       <span
                         data-testid="on-call-timeline-moved-on-at-once"
@@ -431,7 +520,36 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 );
               }
 
-              return <p>-</p>;
+              return <TableEmptyValue />;
+            },
+          },
+          {
+            /*
+             * How the page reached the person named before it: the
+             * channels the step keeps (NotifiedVia). Answers stay in the
+             * record's feed.
+             */
+            field: {
+              notificationChannels: true,
+            },
+            title: NOTIFIED_VIA_TITLE,
+            type: FieldType.Element,
+            disableSort: true,
+            getElement: (
+              item: OnCallDutyPolicyExecutionLogTimeline,
+            ): ReactElement => {
+              /*
+               * A step that kept no channels is the bare dash the table
+               * turns into its quiet one, as for its other empty cells.
+               */
+              if (
+                getNotifiedViaChannels(item["notificationChannels"]).length ===
+                0
+              ) {
+                return <TableEmptyValue />;
+              }
+
+              return <NotifiedVia channels={item["notificationChannels"]} />;
             },
           },
           {
@@ -483,7 +601,7 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 );
               }
 
-              return <p>-</p>;
+              return <TableEmptyValue />;
             },
           },
           {
@@ -492,8 +610,6 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
             },
             title: "Acknowledged At",
             type: FieldType.DateTime,
-
-            noValueMessage: "-",
           },
           {
             field: {
@@ -512,7 +628,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Green}
-                    text={OnCallDutyExecutionLogTimelineStatus.NotificationSent}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.NotificationSent
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -523,7 +643,10 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                   <Pill
                     color={Green}
                     text={
-                      OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus
+                          .SuccessfullyAcknowledged
+                      ]
                     }
                   />
                 );
@@ -533,7 +656,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Red}
-                    text={OnCallDutyExecutionLogTimelineStatus.Error}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.Error
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -542,7 +669,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Yellow}
-                    text={OnCallDutyExecutionLogTimelineStatus.Skipped}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.Skipped
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -552,7 +683,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Yellow}
-                    text={OnCallDutyExecutionLogTimelineStatus.Executing}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.Executing
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -561,7 +696,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Yellow}
-                    text={OnCallDutyExecutionLogTimelineStatus.Started}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.Started
+                      ]
+                    }
                   />
                 );
               } else if (
@@ -571,7 +710,29 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 return (
                   <Pill
                     color={Yellow}
-                    text={PASS_ON_PAGE_TEXT.passedOnStatus}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.PassedOn
+                      ]
+                    }
+                  />
+                );
+              } else if (
+                /*
+                 * Another policy is paging them already, and its page stands
+                 * for this one (OnCallPageMerge): reached, as a page sent is.
+                 */
+                item["status"] ===
+                OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
+              ) {
+                return (
+                  <Pill
+                    color={Green}
+                    text={
+                      ON_CALL_TIMELINE_STATUS_LABELS[
+                        OnCallDutyExecutionLogTimelineStatus.AlreadyPaged
+                      ]
+                    }
                   />
                 );
               }
@@ -579,7 +740,11 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
               return (
                 <Pill
                   color={Red}
-                  text={OnCallDutyExecutionLogTimelineStatus.Error}
+                  text={
+                    ON_CALL_TIMELINE_STATUS_LABELS[
+                      OnCallDutyExecutionLogTimelineStatus.Error
+                    ]
+                  }
                 />
               );
             },
@@ -596,7 +761,28 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
       {showViewStatusMessageModal ? (
         <ConfirmModal
           title={"Status Message"}
-          description={statusMessage}
+          description={
+            <ResultLine
+              statusMessage={statusStep?.statusMessage || ""}
+              words={
+                statusStep
+                  ? getOnCallLogStepWords(translator, {
+                      statusMessage: statusStep.statusMessage,
+                      userNotificationEventType:
+                        statusStep.userNotificationEventType,
+                      userName:
+                        statusStep.alertSentToUser?.name?.toString() ||
+                        statusStep.alertSentToUser?.email?.toString(),
+                      teamName: statusStep.userBelongsToTeam?.name?.toString(),
+                      scheduleName:
+                        statusStep.onCallDutySchedule?.name?.toString(),
+                    })
+                  : null
+              }
+              className={ON_CALL_LOG_DIALOG_LINE_CLASS_NAME}
+              dataTestId="execution-log-timeline-status-message"
+            />
+          }
           submitButtonText={"Close"}
           onSubmit={async () => {
             setShowViewStatusMessageModal(false);

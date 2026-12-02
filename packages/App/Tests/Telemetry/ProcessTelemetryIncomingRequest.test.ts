@@ -1,14 +1,20 @@
 import { describe, expect, test, beforeEach } from "@jest/globals";
 
 /*
- * The telemetry worker's Incoming Request case.
+ * The telemetry worker's Incoming Request cases.
  *
- * It must hand the job to processIncomingRequestJobFromQueue, the entry point
- * that evaluates a coalesced monitor's NEWEST request from
+ * A job that carries its request (coalescing off, or queued by an earlier
+ * release) goes to processIncomingRequestJobFromQueue, the entry point that
+ * evaluates an earlier release's coalesced monitor's NEWEST request from
  * IncomingRequestLatestPayloadStore. Calling processIncomingRequestFromQueue
- * here instead would quietly bring back the bug it fixes: the job BullMQ keeps
- * for a waiting monitor would evaluate the request that created it, and the
- * newer ones coalescing discarded would never be evaluated.
+ * here instead would quietly bring back the bug it fixes: the job BullMQ
+ * keeps for a waiting monitor would evaluate the request that created it, and
+ * the newer ones coalescing discarded would never be evaluated.
+ *
+ * A monitor's job for its waiting requests (#10582) goes to
+ * processPendingIncomingRequestsFromQueue, told whether this run is the job's
+ * last attempt: on a failure in it, the entry point queues the monitor's next
+ * job itself, so the requests still waiting are never left without one.
  *
  * Same harness as ProcessTelemetryBodyLifecycle.test.ts: the worker handler
  * is captured by mocking QueueWorker.getWorker.
@@ -32,6 +38,7 @@ jest.mock("Common/Server/Infrastructure/QueueWorker", () => {
 
 const processIncomingRequestJobFromQueue: jest.Mock = jest.fn();
 const processIncomingRequestFromQueue: jest.Mock = jest.fn();
+const processPendingIncomingRequestsFromQueue: jest.Mock = jest.fn();
 
 jest.mock(
   "../../FeatureSet/Telemetry/Jobs/IncomingRequestIngest/ProcessIncomingRequestIngest",
@@ -40,6 +47,7 @@ jest.mock(
       __esModule: true,
       processIncomingRequestJobFromQueue,
       processIncomingRequestFromQueue,
+      processPendingIncomingRequestsFromQueue,
     };
   },
 );
@@ -78,9 +86,12 @@ jest.mock(
 );
 
 // Importing the module registers the worker via the mocked QueueWorker.
-import "../../FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry";
+import {
+  describeUnknownTelemetryJob,
+  isFinalAttemptOf,
+} from "../../FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry";
+import { QueueJob } from "Common/Server/Infrastructure/Queue";
 import { IncomingRequestIngestJobData } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
-import { isNonActionableIngestError } from "../../FeatureSet/Telemetry/Utils/NonActionableIngestError";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 
@@ -109,6 +120,7 @@ describe("ProcessTelemetry worker — Incoming Request jobs", () => {
   beforeEach(() => {
     processIncomingRequestJobFromQueue.mockReset();
     processIncomingRequestFromQueue.mockReset();
+    processPendingIncomingRequestsFromQueue.mockReset();
   });
 
   test("the worker handler was registered/captured", () => {
@@ -135,6 +147,8 @@ describe("ProcessTelemetry worker — Incoming Request jobs", () => {
     ExceptionMessages.MonitorNotFound,
     ExceptionMessages.MonitorDisabled,
     ExceptionMessages.MonitorArchived,
+    ExceptionMessages.MonitorDisabledBecauseOfManualIncident,
+    ExceptionMessages.MonitorDisabledBecauseOfScheduledMaintenanceEvent,
   ])(
     "completes the job when the monitor fails with '%s'",
     async (message: string) => {
@@ -163,33 +177,101 @@ describe("ProcessTelemetry worker — Incoming Request jobs", () => {
   });
 });
 
-describe("isNonActionableIngestError", () => {
-  test.each([
-    ExceptionMessages.MonitorNotFound,
-    ExceptionMessages.MonitorDisabled,
-    ExceptionMessages.MonitorArchived,
-  ])("is true for a BadDataException '%s'", (message: string) => {
-    expect(isNonActionableIngestError(new BadDataException(message))).toBe(
-      true,
+function pendingJob(attempts: {
+  attemptsMade: number;
+  attempts: number;
+}): unknown {
+  return {
+    id: "incoming-request-pending-1",
+    name: "ProcessTelemetry",
+    attemptsMade: attempts.attemptsMade,
+    opts: { attempts: attempts.attempts },
+    data: {
+      type: "incoming-request-pending",
+      ingestionTimestamp: "2026-11-21T09:00:00.000Z",
+      incomingRequestPending: { secretKeyHash: "abc123" },
+    },
+  };
+}
+
+describe("ProcessTelemetry worker — a monitor's waiting Incoming Requests", () => {
+  beforeEach(() => {
+    processIncomingRequestJobFromQueue.mockReset();
+    processPendingIncomingRequestsFromQueue.mockReset();
+  });
+
+  test("is a kind of job this release knows, so it is never handed back", () => {
+    expect(
+      describeUnknownTelemetryJob({
+        type: "incoming-request-pending",
+        ingestionTimestamp: new Date(),
+        incomingRequestPending: { secretKeyHash: "abc123" },
+      } as never),
+    ).toBeNull();
+  });
+
+  test("hands the job to the entry point that works through the monitor's waiting requests", async () => {
+    processPendingIncomingRequestsFromQueue.mockResolvedValueOnce(undefined);
+
+    await capturedHandler!(pendingJob({ attemptsMade: 0, attempts: 3 }));
+
+    expect(processPendingIncomingRequestsFromQueue).toHaveBeenCalledTimes(1);
+    expect(processPendingIncomingRequestsFromQueue).toHaveBeenCalledWith(
+      { secretKeyHash: "abc123" },
+      { isFinalAttempt: false },
+    );
+    expect(processIncomingRequestJobFromQueue).not.toHaveBeenCalled();
+  });
+
+  test("tells it when this run is the job's last attempt", async () => {
+    await capturedHandler!(pendingJob({ attemptsMade: 2, attempts: 3 }));
+
+    expect(processPendingIncomingRequestsFromQueue).toHaveBeenCalledWith(
+      { secretKeyHash: "abc123" },
+      { isFinalAttempt: true },
     );
   });
 
-  test("is false for any other BadDataException", () => {
-    expect(
-      isNonActionableIngestError(new BadDataException("Invalid Secret Key")),
-    ).toBe(false);
+  test("completes the job when the monitor refuses its requests", async () => {
+    processPendingIncomingRequestsFromQueue.mockRejectedValueOnce(
+      new BadDataException(ExceptionMessages.MonitorNotFound),
+    );
+
+    await expect(
+      capturedHandler!(pendingJob({ attemptsMade: 0, attempts: 3 })),
+    ).resolves.toBeUndefined();
   });
 
-  test("is false for another kind of error with the same message", () => {
-    expect(
-      isNonActionableIngestError(new Error(ExceptionMessages.MonitorNotFound)),
-    ).toBe(false);
-  });
+  test("fails the job on any other error, so BullMQ retries it after a backoff", async () => {
+    processPendingIncomingRequestsFromQueue.mockRejectedValueOnce(
+      new Error("Acquire mutex timeout"),
+    );
 
-  test.each([undefined, null, ExceptionMessages.MonitorNotFound, {}])(
-    "is false for %p, which is not an error",
-    (value: unknown) => {
-      expect(isNonActionableIngestError(value)).toBe(false);
+    await expect(
+      capturedHandler!(pendingJob({ attemptsMade: 0, attempts: 3 })),
+    ).rejects.toThrow("Acquire mutex timeout");
+  });
+});
+
+describe("isFinalAttemptOf", () => {
+  function job(attemptsMade: unknown, attempts: unknown): QueueJob {
+    return { attemptsMade, opts: { attempts } } as unknown as QueueJob;
+  }
+
+  test.each([
+    [0, 3, false],
+    [1, 3, false],
+    [2, 3, true],
+    // One attempt only: the first run is the last.
+    [0, 1, true],
+    [0, undefined, true],
+    // A count past the attempts (a stall recovered) is still the last.
+    [5, 3, true],
+    [undefined, 3, false],
+  ])(
+    "attemptsMade %p of %p attempts: last %p",
+    (attemptsMade: unknown, attempts: unknown, expected: boolean) => {
+      expect(isFinalAttemptOf(job(attemptsMade, attempts))).toBe(expected);
     },
   );
 });

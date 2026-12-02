@@ -80,7 +80,11 @@ const ROW_READERS: Record<string, string> = {
   "packages/Common/Server/Utils/UserPermission/UserPermission.ts":
     "Caches the rows and adds the Project User row every member holds.",
   "packages/Common/Server/Utils/Workflow/WorkflowPrincipal.ts":
-    "Builds the rows a workflow step's requests carry: a member's defaults and Project Admin.",
+    "Builds the rows a workflow step's requests carry: a member's defaults and what the workflow runs as - Project Admin by default, Project Owner, or a copy of a custom role's rows (#9695).",
+  "packages/Common/Server/Utils/NetworkDevice/NetworkSummaryCache.ts":
+    "Fingerprints the rows - permission, scope, team, block and labels - into the cache key of a viewer whose reads the read-permission pipeline narrows, so only the same rows share a kept Network Overview; the pipeline decides what they may read (getViewerScope).",
+  "packages/Common/Server/Utils/CloudCost/CloudCostReportSender.ts":
+    "Fingerprints the rows - permission, scope, team, block and labels - into the key of one build of a scheduled cost report (#11009), so the people whose rows are the same share it, and a row scoped to Owned adds the person, whose own resources it reaches (getAccessKey); each build reads the costs with its person's props, which decide what they may read (CloudCostReportBuilder).",
 };
 
 /*
@@ -98,10 +102,14 @@ const USER_PERMISSIONS_CALLERS: Record<string, string> = {
     "Turns a block with labels into a filter on the records' labels.",
   "packages/Common/Server/Types/Database/Permissions/ReadPermission.ts":
     "The same filter for a read: records carrying a blocked label are left out.",
+  "packages/Common/Server/Types/Database/Permissions/RelatedRecordReach.ts":
+    "The CRUD read-through-relation check (#10472): hands the allow and block rows to LabelAccess.readRows to work out which related rows a caller may read; TablePermission decides table-level grants.",
   "packages/Common/Server/Types/Database/Permissions/OwnedScopePermission.ts":
     "How far a grant the table check let through reaches (Owned scope); it decides no grant.",
   "packages/Common/Server/Types/Database/Permissions/PrivateRecordPermission.ts":
     "How far the grants the table check let through reach a private incident, alert or episode: each team's rows reach what that team owns (getReach); it decides no grant.",
+  "packages/Common/Server/Types/Database/Permissions/TeamOwnedRulePermission.ts":
+    "How far the grants the table check let through reach a rule some teams own: the teams of the allow rows that grant the write reach the rules they own (getReachingTeamIds); it decides no grant.",
   "packages/Common/Server/Types/Database/Permissions/CreateScopePermission.ts":
     "How far the create grants the table check let through reach - limited to labels, or to owned records - and the blocks with labels that take records carrying them away from a create; it decides no grant.",
   "packages/Common/Server/Types/Database/Permissions/TenantPermission.ts":
@@ -114,8 +122,10 @@ const USER_PERMISSIONS_CALLERS: Record<string, string> = {
     "The grant ceiling for an API key's permissions.",
   "packages/Common/Server/Services/OnCallDutyPolicyChildService.ts":
     "Builds the props a create runs with from the caller's rows for the table's create permissions, blocks kept; the CRUD path decides.",
+  "packages/Common/Server/Utils/RecordAccess/RecordAccessBuilder.ts":
+    "Names the teams in a private record's refusal: of the teams that own the record, those the reader's rows come from - allow or block, any team of theirs (getReaderTeamIds) - for the sentence that says which of their teams own it and may not make the change. It decides nothing: the operation was refused by the checks a write runs, and an explanation never turns a refusal into an allowance (#10272).",
   "packages/Common/Server/Utils/Permission/PropsHoldingOnly.ts":
-    "Builds the props a run reads the workflow or runbook with from the caller's rows for the grant that lets them run alone, blocks kept, after the rule let them in (WorkflowRunAccess, RunbookRunAccess); the CRUD path decides what the rows reach.",
+    "Builds the props a run reads the workflow or runbook with from the caller's rows for the grant that lets them run alone, blocks kept, after the rule let them in (WorkflowRunAccess, RunbookRunAccess) - and, the other way round, the props without some allow rows, to ask which user overrides a caller reaches without their team-scoped grant (OnCallDutyPolicyUserOverrideService); the CRUD path decides what the rows reach.",
 };
 
 // A type that is, or holds, a caller's rows.

@@ -107,7 +107,7 @@ const waitForKey: (container: HTMLElement) => Promise<void> = async (
 ): Promise<void> => {
   await waitFor(() => {
     expect(container.textContent).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}`,
+      `ONEUPTIME_INGESTION_KEY=${SECRET}`,
     );
   });
 };
@@ -149,12 +149,13 @@ describe("StorageArrayDocumentationCard", () => {
       expect.stringMatching(/^FlashArrayRecommended/),
       expect.stringMatching(/^FlashArray, older Purity/),
       expect.stringMatching(/^FlashBlade/),
+      expect.stringMatching(/^PowerScale/),
     ]);
     expect(platformRadio(0)).toHaveAttribute("aria-checked", "true");
 
     await waitForKey(container);
     expect(joinContinuedLines(container.textContent || "")).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET} STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml bash install.sh`,
+      `ONEUPTIME_INGESTION_KEY=${SECRET} STORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml bash install.sh`,
     );
     expect(container.textContent).toContain(
       "Check the array serves its own metrics",
@@ -193,7 +194,7 @@ describe("StorageArrayDocumentationCard", () => {
 
     expect(tab("Docker Compose")).toHaveAttribute("aria-selected", "true");
     expect(container.textContent).toContain(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${SECRET}\nSTORAGE_ARRAY_NAME=my-storage-array\nSTORAGE_SYSTEM=purestorage.flasharray\nSTORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml\nCOMPOSE_PROFILES=\nPURE_FA_ENDPOINT=fa-prod-01.example.com`,
+      `ONEUPTIME_INGESTION_KEY=${SECRET}\nSTORAGE_ARRAY_NAME=my-storage-array\nSTORAGE_SYSTEM=purestorage.flasharray\nSTORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml\nCOMPOSE_PROFILES=\nPURE_FA_ENDPOINT=fa-prod-01.example.com`,
     );
     expect(container.textContent).toContain("docker compose up -d");
     expect(container.textContent).not.toContain("bash install.sh");
@@ -296,9 +297,7 @@ describe("StorageArrayDocumentationCard", () => {
     expect(container.textContent).toContain(
       "-o install.sh\nSTORAGE_ARRAY_COLLECTOR_CONFIG=otel-collector-config.yaml bash install.sh",
     );
-    expect(container.textContent).not.toContain(
-      "ONEUPTIME_TELEMETRY_INGESTION_KEY=",
-    );
+    expect(container.textContent).not.toContain("ONEUPTIME_INGESTION_KEY=");
   });
 
   test("folds Advanced and Troubleshooting away", async () => {

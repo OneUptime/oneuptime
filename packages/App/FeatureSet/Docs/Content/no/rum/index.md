@@ -1,6 +1,6 @@
 # RUM – Oversikt
 
-Overvåking av reelle brukere (RUM) viser hva ekte brukere opplever i web- og mobilappene dine: sideinnlastinger, forespørsler, feil og Core Web Vitals, rapportert av appen selv i stedet for av en probe. OneUptime samler den telemetrien i en RUM-applikasjon som du kan vise i grafer, søke i og overvåke med varsler.
+Overvåking av reelle brukere (RUM) viser hva ekte brukere opplever i web- og mobilappene dine: sideinnlastinger, forespørsler, feil og Core Web Vitals, rapportert av appen selv i stedet for av en sonde. OneUptime samler den telemetrien i en RUM-applikasjon som du kan vise i grafer, søke i og overvåke med varsler.
 
 :::cards
 - [Slik fungerer det](#slik-fungerer-det): Én OpenTelemetry-pipeline, klassifisert som RUM ved ankomst.
@@ -36,20 +36,20 @@ flowchart TB
 - **Innstillinger**: **Eierregler**, **Etikettregler** og prosjektets felles **Øktavspilling**-bryter.
 - **Avansert**: **Arkivert**, applikasjonene du har arkivert.
 
-Sidemenyen til en applikasjon grupperer sidene slik; **Innstillinger**, **Utvikler** og **Avansert** er lukket fra start:
+Sidemenyen til en applikasjon grupperer sidene slik; **Utvikler** og **Avansert** er lukket fra start:
 
 | Seksjon | Sider |
 | --- | --- |
 | **Grunnleggende** | **Oversikt**, **Anbefalinger**, **Dokumentasjon** |
 | **Observerbarhet** | **Målinger**, **Logger**, **Spor**, **Klienter** |
-| **Øktavspilling** | **Øktavspilling**, **Brukerflyter**, **Brukere i avspillinger**, **Helse**, **Avspillingspolicy**, **Tilgangslogg for avspillinger**, **Dokumentasjon** |
-| **Innstillinger** | **Innstillinger** |
-| **Utvikler** | **Terraform**, **API**, **CLI**, **AI-assistenter** |
-| **Avansert** | **Slett applikasjon** |
+| **Produktanalyse** | **Brukere**, **Økter**, **Hendelser**, **Trakter**, **Brukerlojalitet**, **Brukerflyter**, **Analyseinnstillinger** |
+| **Øktavspilling** | **Øktavspilling**, **Brukere i avspillinger**, **Helse**, **Avspillingspolicy**, **Frustrasjonssignaler**, **Tilgangslogg for avspillinger**, **Dokumentasjon** |
+| **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
+| **Avansert** | **Innstillinger**, **Revisjonslogger**, **Slett applikasjon** |
 
 ## Slik gjenkjenner OneUptime RUM
 
-De fleste spørsmål av typen «appen min dukker ikke opp» ender her. OneUptime avgjør for hver telemetribatch ved ankomst, ut fra batchens **ressursattributter**:
+De fleste spørsmål av typen «appen min dukker ikke opp» ender her. Alt en **Nettleser**-nøkkel sender, er nettleser-RUM, og alt en **Mobil**-nøkkel sender, er mobil-RUM, uansett hva ressursen sier. Med enhver annen nøkkel avgjør OneUptime for hver telemetribatch ved ankomst, ut fra batchens **ressursattributter**:
 
 1. En batch der ressursen har `browser.platform`, `browser.language` eller en ikke-tom `browser.brands`, er **nettleser**-RUM.
 2. Ellers er en batch med `device.id` eller `device.model.identifier` **mobil**-RUM.
@@ -71,29 +71,30 @@ Backend-SDK-er setter aldri `browser.*`, `device.id` eller `device.model.identif
 OneUptime finner applikasjonen ut fra `service.name`, uten å skille mellom store og små bokstaver, og oppretter den når prosjektet ikke har en. En ny `service.name` starter en ny applikasjon, så hold den stabil, og skill miljøer med en etikett i stedet for et nytt navn. [Administrere applikasjoner](/docs/rum/applications) tar for seg navn, etiketter, eiere og oppbevaring.
 
 > [!IMPORTANT]
-> OpenTelemetry-SDK-et for nettleser legger ikke til `browser.*`-attributter med mindre du legger til nettleserens ressursdetektor eller setter dem selv. Med bare `service.name` blir telemetrien en backend-tjeneste, ikke en RUM-applikasjon. [Nettleseroppsett](/docs/rum/browser-setup) viser begge måtene.
+> OpenTelemetry-SDK-et for nettleser legger ikke til `browser.*`-attributter med mindre du legger til nettleserens ressursdetektor eller setter dem selv. Sendt med en Nettleser-nøkkel er telemetrien fortsatt en RUM-applikasjon, men siden **Klienter** viser ingen plattformer; med enhver annen nøkkel og bare `service.name` blir den en backend-tjeneste, ikke en RUM-applikasjon. [Nettleseroppsett](/docs/rum/browser-setup) viser begge måtene.
 
 ## Dette får du
 
 | Hvor | Hva det viser |
 | --- | --- |
-| **Oversikt** | Fliser for **Sideinnlastinger**, **Sideinnlastingstid (p95)**, **Hendelser**, **Feilrate**, **Event duration (p95)**, **Unntak**, **Klienter** og **Sessions recorded**, og trendgrafer over tidsrommet du velger. |
-| **Core Web Vitals** | Et kort i oversikten med LCP, INP, CLS, FCP og TTFB, hver vurdert mot Googles grenser, og INP for hver rute i en enkeltsideapp. Se [Core Web Vitals](/docs/rum/web-vitals) og [Enkeltsideapper](/docs/rum/web-vitals#enkeltsideapper). |
+| **Oversikt** | En webapps fliser for **Sideinnlastinger**, **Sideinnlastingstid (p95)**, **Hendelser**, **Feilrate**, **Hendelsesvarighet (p95)**, **Unntak**, **Klienter** og **Økter med opptak**, eller en mobilapps for **Økter**, **Krasjfrie økter** med de krasjfrie installasjonene, **Krasj**, **ANR-er**, **Appoppstarter**, **Kaldstart (p95)**, **Frosne rammer** og **Feilrate**, og trendgrafer over tidsrommet du velger. |
+| **Core Web Vitals** | Et kort i en webapps oversikt med LCP, INP, CLS, FCP og TTFB, hver vurdert mot Googles grenser, og INP for hver rute i en enkeltsideapp. Se [Core Web Vitals](/docs/rum/web-vitals) og [Enkeltsideapper](/docs/rum/web-vitals#enkeltsideapper). |
 | **Målinger**, **Logger**, **Spor** | Telemetriutforskerne, begrenset til denne applikasjonen. |
 | **Klienter** | Nettleserplattformene og enhetsmodellene applikasjonen er brukt på: en kort liste per plattform, aldri én rad per bruker. |
+| **Produktanalyse** | Aktive, nye, tilbakevendende og inaktive brukere, og økter etter enhet, nettleser, land og side, talt fra de innspilte øktene, og hendelsene appen din sender, som trender, trakter og lojalitet: se [Produktanalyse](/docs/rum/product-analytics). |
 | **Øktavspilling** | Opptak av ekte økter, ved siden av feilene, sporene og loggene deres: se [Øktavspilling](/docs/telemetry/session-replay). |
-| **Anbefalinger** | Ferdige monitorer for applikasjonen: dårlige Core Web Vitals, mislykkede forespørsler, nettleserunntak og, så snart den tar opp, budsjetter for Session Replay. |
+| **Anbefalinger** | Ferdige monitorer som passer applikasjonen: dårlige Core Web Vitals og nettleserunntak for en webapp; krasj, ANR-er, trege kaldstarter, frosne rammer og en app som slutter å rapportere, for en mobilapp; mislykkede forespørsler for begge; og, så snart den tar opp, budsjetter for Session Replay. |
 
-Tallene kommer fra spennene instrumenteringen din sender. **Sideinnlastinger** teller spennet `documentLoad`, som instrumenteringen for sideinnlasting registrerer ved hver fullstendige innlasting, så et ruteskifte i en enkeltsideapp er ikke en sideinnlasting.
+Tallene kommer fra spennene instrumenteringen din sender. **Sideinnlastinger** teller spennet `documentLoad`, som instrumenteringen for sideinnlasting registrerer ved hver fullstendige innlasting, så et ruteskifte i en enkeltsideapp er ikke en sideinnlasting. En mobilapps fliser teller det [OpenTelemetry Android](/docs/rum/android-setup) sender av seg selv: appens økter, krasj, ANR-er, appoppstarter og trege og frosne rammer.
 
-En applikasjon viser **Tilkoblet** så lenge telemetri kommer inn, og **Frakoblet** etter 15 minutter uten. Tid da OneUptime selv var nede eller tok igjen inntakskøen sin, teller ikke med i de 15 minuttene.
+En applikasjon viser **Mottar data** så lenge telemetri kommer inn, og **Ingen nylig trafikk** etter 15 minutter uten, noe som er normalt mens ingen bruker appen. En applikasjon som er lagt til for hånd, viser **Venter på data** til de første dataene kommer. Tid da OneUptime selv var nede eller tok igjen inntakskøen sin, teller ikke med i de 15 minuttene.
 
 ## Kom i gang
 
 :::steps
 ### Opprett en inntaksnøkkel
 
-Åpne **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og klikk på **Opprett ingestion-nøkkel**. En webapp trenger en **Nettleser**-nøkkel, som bare virker fra opprinnelsene du lister opp. En mobilapp trenger en **Server**-nøkkel, fordi et mobil-SDK ikke sender en `Origin`-header.
+Åpne **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler** og klikk på **Opprett inntaksnøkkel**. En webapp trenger en **Nettleser**-nøkkel, som bare virker fra opprinnelsene du lister opp. En mobilapp trenger en **Mobil**-nøkkel, festet til appens `service.name`: Den følger med i appen og kan derfor bare sende den appens spor, logger, målinger og øktavspillinger.
 
 ### Instrumenter appen din
 

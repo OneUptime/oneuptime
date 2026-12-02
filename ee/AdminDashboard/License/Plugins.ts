@@ -1,6 +1,7 @@
 import LicenseDetails from "./LicenseDetails";
 import LicenseSideMenuItem from "./LicenseSideMenuItem";
 import { AdminDashboardEnterprisePlugins } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
+import IconProp from "Common/Types/Icon/IconProp";
 import { LICENSE_SETTINGS_PAGE_PATH } from "Common/UI/Components/EditionLabel/LicenseSettingsPage";
 import { lazy } from "react";
 
@@ -27,6 +28,10 @@ const LicensePlugins: Pick<AdminDashboardEnterprisePlugins, LicensePluginKeys> =
     SettingsPages: [
       {
         path: LICENSE_SETTINGS_PAGE_PATH,
+        title: "License",
+        section: "Basic",
+        icon: IconProp.Key,
+        keywords: ["enterprise license", "seats", "activation", "license key"],
         component: lazy(() => {
           return import("./LicenseSettingsPage");
         }),

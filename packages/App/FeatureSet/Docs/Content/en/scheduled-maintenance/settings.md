@@ -19,10 +19,11 @@ Open **Scheduled Maintenance** from the **Products** menu in the top bar. The **
 | **Runbook Rules**  | Starts runbooks for matching events.                                |
 | **Label Rules**    | Adds labels to matching events.                                     |
 | **Reminder Rules** | Reminds owners at an interval until an event is completed.          |
+| **Audit Logs**     | Lists who created, changed or deleted any of these rules, and when. |
 
-The **Settings** section holds **Event State**, covered on [Maintenance States](/docs/scheduled-maintenance/states), **Event Templates**, covered on [Templates & Recurring Events](/docs/scheduled-maintenance/templates), then **Note Templates**, **Custom Fields**, **Measurements**, **Calendar Settings** and **Numbering**. **Calendar Settings** is covered on [Maintenance Calendar](/docs/scheduled-maintenance/calendar#external-calendars), the rest below.
+The **Settings** section holds **Maintenance State**, covered on [Maintenance States](/docs/scheduled-maintenance/states), **Maintenance Templates**, covered on [Templates & Recurring Events](/docs/scheduled-maintenance/templates), then **Note Templates**, **Public Note Approval**, **Custom Fields**, **Measurements**, **Calendar Settings** and **Numbering**. **Calendar Settings** is covered on [Maintenance Calendar](/docs/scheduled-maintenance/calendar#external-calendars), the rest below.
 
-The **Workspace** section holds the Slack and Microsoft Teams rules that post events to channels. See [Slack](/docs/workspace-connections/slack#notification-rules) and [Microsoft Teams](/docs/workspace-connections/microsoft-teams#notification-rules).
+The **Workspace** section holds the Slack and Microsoft Teams rules that post events to channels: each event as it is created, then its state changes, notes, owners added and taken off, and reminders, as each rule's **Updates** step chooses. See [Slack](/docs/workspace-connections/slack#notification-rules) and [Microsoft Teams](/docs/workspace-connections/microsoft-teams#notification-rules).
 
 ## The rules a new event passes through
 
@@ -39,18 +40,18 @@ The rules differ in how several matches resolve:
 - **Owner Rules**, **Label Rules** and **Runbook Rules** all act when they match. Owners and labels that several rules add are added once.
 - **Reminder Rules** are checked from the top of their list down, and the first match wins. Drag a rule to change its place; a new rule goes to the end.
 
-A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or red **Disabled** for each rule. Owner, label and runbook rules act on events created after you save them. To apply an owner or label rule to the events you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now).
+A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or grey **Disabled** for each rule. Owner, label and runbook rules act on events created after you save them. To apply an owner or label rule to the events you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now).
 
 ## Owner and label rules
 
 **Owner Rules** add owner users and teams to new events that match, and **Label Rules** add labels. Creating one takes two steps: **Match**, the conditions, then **Owners** or **Labels**, what the rule adds.
 
-| Condition                                                       | Matches                                                                    |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitors**, **Event Labels**, **Monitor Labels**              | Events with any of the monitors or labels you pick.                        |
-| **Event Title**, **Event Description**, **Monitor Name**, **Monitor Description** | A pattern, as a regular expression, ignoring case.        |
+On **Match**, **Applies to** starts on **All maintenance events**: the rule acts on every new event. To narrow it down, pick **Only maintenance events that match conditions** and fill in the condition that opens, then click **Add condition** for each other one. With two or more conditions, choose **Match all**, where every condition must hold, or **Match any**, where one is enough.
 
-A rule matches only when every condition you fill in holds; a condition left empty is skipped.
+| Condition                                                       | Compares with                                                              |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitors**, **Event Labels**, **Monitor Labels**              | **Has any of**, **Has all of** or **Has none of** the monitors or labels you pick. |
+| **Event Title**, **Event Description**, **Monitor Name**, **Monitor Description** | **Contains**, **Does not contain**, **Equals**, **Does not equal**, **Starts with**, **Ends with**, ignoring case, or **Matches pattern** and **Does not match pattern**, for a regular expression or a `*` wildcard. |
 
 - **A rule can inherit.** Folded under **Inherit Owners** or **Inherit Labels**, six switches hand on the owners or labels of the event's monitors, hosts, Kubernetes clusters, Docker hosts, Podman hosts and services.
 - **A new rule has to add something**: pick at least one owner or label, or turn on a switch.
@@ -69,7 +70,7 @@ A rule matches only when every condition you fill in holds; a condition left emp
 :::steps
 ### Choose which events to remind about
 
-Click **Create Scheduled Maintenance Reminder Rule**. On **Match**, leave **All scheduled maintenance events** picked to remind about every event, or pick **Only scheduled maintenance events that match conditions** and choose the **Labels** it applies to.
+Click **Create Scheduled Maintenance Reminder Rule**. On **Match**, leave **All maintenance events** picked to remind about every event, or pick **Only maintenance events that match conditions** and choose the **Labels** it applies to.
 
 ### Set the interval
 
@@ -92,7 +93,11 @@ These reminders are for your team. The reminders your status page subscribers ge
 
 ### Note templates
 
-**Scheduled Maintenance → Settings → Note Templates** holds ready-made text for maintenance updates. The **Public or Private Note Templates for Scheduled Maintenance Events** card lists them; **Create Scheduled Maintenance Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a public or private note on an event, and when they change its state, and its text can be edited before it is posted. Unlike incident note templates, maintenance note templates fill in no variables.
+**Scheduled Maintenance → Settings → Note Templates** holds ready-made text for maintenance updates. The **Public or Private Note Templates for Maintenance Events** card lists them; **Create Scheduled Maintenance Note Template** asks for a **Template Name**, a **Template Description** and the **Note**. A template is offered when someone writes a public or private note on an event, and when they change its state, and its text can be edited before it is posted. Unlike incident note templates, maintenance note templates fill in no variables.
+
+### Public note approval
+
+**Scheduled Maintenance → Settings → Public Note Approval** has the public notes of maintenance events approved before they are published. It works as the incidents' page does, with a switch and steps of its own: turn on **Require approval before public notes are published**, and choose who approves under **Who Approves**. So maintenance notes can need approval while incident notes do not, or be approved by other people. Only **Project Owner** and **Project Admin** can change it. See [Public note approval](/docs/incidents/settings#public-note-approval) for the steps, and [Public note approval](/docs/incidents/notes-owners-and-feed#public-note-approval) for what a note does while it waits.
 
 ### Custom fields
 
@@ -113,7 +118,7 @@ The **Next Number** card under it sets the number the next event gets, to carry 
 
 ## Workflows
 
-Every maintenance model has workflow triggers and actions, named after it: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** and **On Delete Scheduled Maintenance Event**, the same for **Scheduled Maintenance State Timeline** and the others, and actions such as **Create One Scheduled Maintenance Event** and **Update One Scheduled Maintenance Event**. Custom field definitions and measurement values are the exceptions: they have no workflow steps. See [Workflows Overview](/docs/workflows/index).
+Every maintenance model has workflow triggers and actions, named after it: **On Create Maintenance Event**, **On Update Maintenance Event**, **On Create or Update Maintenance Event** and **On Delete Maintenance Event**, the same for **Scheduled Maintenance State Timeline** and the others, and actions such as **Create One Maintenance Event** and **Update One Maintenance Event**. Custom field definitions and measurement values are the exceptions: they have no workflow steps. See [Workflows Overview](/docs/workflows/index).
 
 ## Who can change these
 
@@ -128,7 +133,7 @@ Rules, custom fields and measurements take **Project Owner** or **Project Admin*
 ## Troubleshooting
 
 :::details An owner rule did not add anyone to a new event
-Open the rule and check its conditions: every condition you filled in must hold. A title pattern is a regular expression, so `db upgrade` does not match "DB-Upgrade"; write `db.upgrade`. A rule also acts only on events created after it was saved: use **Run Now** for the ones you already have.
+Open the rule and check its conditions: under **Match all**, every one must hold. Text is compared as written, apart from case, so **Contains** `db upgrade` does not match "DB-Upgrade"; pick **Matches pattern** and write `db.upgrade`. A rule also acts only on events created after it was saved: use **Run Now** for the ones you already have.
 :::
 
 :::details Owners got no reminder
@@ -138,8 +143,8 @@ Check that a reminder rule matches the event's labels, that the event's **Send r
 ## Next steps
 
 :::cards
-- [Maintenance States](/docs/scheduled-maintenance/states): The Event State page, and what each state does.
-- [Templates & Recurring Events](/docs/scheduled-maintenance/templates): The Event Templates page, in depth.
+- [Maintenance States](/docs/scheduled-maintenance/states): The Maintenance State page, and what each state does.
+- [Templates & Recurring Events](/docs/scheduled-maintenance/templates): The Maintenance Templates page, in depth.
 - [Label and Owner Rules](/docs/configuration/label-and-owner-rules): The rule form, step by step.
 - [Notification Settings](/docs/notifications/notification-settings): How each owner chooses what reaches them.
 :::

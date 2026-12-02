@@ -58,6 +58,7 @@ import ResourceOverview, {
 import ChartCard from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/ChartCard";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 import SeriesPoint from "../../../UI/Components/Charts/Types/SeriesPoints";
 import {
   getTileTitleWordsClassName,
@@ -73,30 +74,16 @@ import {
   WordRun,
 } from "../../../UI/Components/HyphenatedWords/LongWords";
 import HyphenatedWords from "../../../UI/Components/HyphenatedWords/HyphenatedWords";
+import { translatableTerm } from "../../../UI/Utils/TranslateTemplate";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 // The tile names the RUM, database and cloud overviews hand ResourceOverview.
 const TILE_TITLES: ReadonlyArray<string> = [
@@ -172,10 +159,27 @@ function sentence(
 ): string {
   const worded: boolean = drawn(language, template) !== template;
 
-  return (worded ? drawn(language, template) : template).replace(
-    `{{${slot}}}`,
-    worded ? drawn(language, english) : english,
-  );
+  /*
+   * As the Translator fills it: the language's words set as it sets a
+   * line, French's colon kept with its word (NoBreakSpaces).
+   */
+  return (
+    worded
+      ? withNoBreakSpaces(drawn(language, template), template, language)
+      : template
+  ).replace(`{{${slot}}}`, worded ? drawn(language, english) : english);
+}
+
+/*
+ * The (i)'s name as InfoTooltip fills it: "About {{label}}" through the
+ * Dashboard's Translator, the title a term of the sentence, so a Japanese
+ * sentence keeps no space where the title and its words meet in their own
+ * script, "クエリについて" (#7864).
+ */
+function aboutLabel(language: string, english: string): string {
+  return dashboardTranslator(language).translateTemplate("About {{label}}", {
+    label: translatableTerm(english),
+  });
 }
 
 beforeAll(async () => {
@@ -369,7 +373,8 @@ describe("a golden-metric tile", () => {
         "Page loads",
       );
 
-      expect(status).toHaveTextContent(expected);
+      // Read as its text reads: a no-break space is a space there.
+      expect(status).toHaveTextContent(expected.replace(/\s+/g, " "));
 
       // The language's name never sits inside the English sentence.
       expect(status).toHaveTextContent(
@@ -418,7 +423,7 @@ describe("a golden-metric tile", () => {
 
       expect(
         within(root).getByRole("button", {
-          name: sentence(language, "About {{label}}", "label", "Queries"),
+          name: aboutLabel(language, "Queries"),
         }),
       ).toBeInTheDocument();
     },
@@ -450,7 +455,7 @@ describe("the line under a tile's value", () => {
   // The line each rendered tile draws under its value, in the tiles' order.
   function sublabels(): Array<HTMLElement> {
     return Array.from(
-      document.querySelectorAll<HTMLElement>("[aria-busy] div.truncate"),
+      document.querySelectorAll<HTMLElement>("[aria-busy] div.line-clamp-2"),
     );
   }
 
@@ -534,7 +539,7 @@ describe("the line under a tile's value", () => {
 
     expect(sublabels()).toEqual([]);
     expect(
-      document.querySelectorAll("[aria-busy] div.text-gray-400"),
+      document.querySelectorAll("[aria-busy] div.text-gray-500"),
     ).toHaveLength(1);
   });
 });
@@ -567,7 +572,7 @@ describe("a chart card", () => {
         });
         expect(
           screen.getByRole("button", {
-            name: sentence(language, "About {{label}}", "label", english),
+            name: aboutLabel(language, english),
           }),
         ).toBeInTheDocument();
         expect(screen.queryAllByTestId("line-chart")).toHaveLength(

@@ -1,12 +1,19 @@
 import AIRunService from "../../../Services/AIRunService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
-import AIRun from "../../../../Models/DatabaseModels/AIRun";
-import { AIRunStatusHelper } from "../../../../Types/AI/AIRunStatus";
+import CodeFixOnItsWay from "../CodeFix/CodeFixOnItsWay";
+import CodeTaskThread from "../CodeTask/CodeTaskThread";
 import AIRunType from "../../../../Types/AI/AIRunType";
 import { getTelemetryAiFixTaskTypes } from "../../../../Types/AI/TelemetryAi";
+import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
+import SuggestionOffer from "../../../../Utils/Suggestions/SuggestionOffer";
+import {
+  HIDDEN_TELEMETRY_AI_FIX_SUGGESTION,
+  NO_TELEMETRY_AI_FIX_SUGGESTION,
+  TelemetryAiFixSuggestion,
+} from "../../../../Utils/Suggestions/TelemetryAiFixSuggestion";
 
 /*
  * WHAT EVERY TELEMETRY LANE'S PULL REQUEST SHARES (Types/AI/TelemetryAi):
@@ -68,29 +75,47 @@ export default class TelemetryAiFix {
   /*
    * The Code task about this insight that is still on its way - one
    * OneUptime started, or one a person asked for from the insight - or
-   * null. Its first turn's id is the task's.
+   * null. On its way is the rule every fix holds to (CodeFixOnItsWay): a
+   * turn of it queued or running, its first turn, the fix asked again or a
+   * reply someone sent in Code, which carries no insight of its own. Its
+   * first turn's id is the task's.
    */
   @CaptureSpan()
   public static async findActiveTaskIdForInsight(data: {
     projectId: ObjectID;
     insightId: ObjectID;
   }): Promise<string | null> {
-    const run: AIRun | null = await AIRunService.findOneBy({
-      query: {
-        projectId: data.projectId,
-        runType: AIRunType.CodeFix,
-        codeFixTaskType: QueryHelper.any(getTelemetryAiFixTaskTypes()),
-        triggeredByAiInsightId: data.insightId,
-        status: QueryHelper.notIn(AIRunStatusHelper.terminalStatuses()),
-      },
-      select: { _id: true, codeTaskId: true },
-      props: { isRoot: true },
+    return await CodeFixOnItsWay.findTaskId(CodeFixOnItsWay.ofInsight(data));
+  }
+
+  /*
+   * What a finding's Fix with AI says of the Code task already on its way
+   * (findActiveTaskIdForInsight), read as the task's own page reads it for
+   * `reader`: a task a reply carried a private incident or alert into,
+   * which they do not see, is there - so no second fix is offered - and
+   * nothing of it, not even the link to it
+   * (HIDDEN_TELEMETRY_AI_FIX_SUGGESTION).
+   */
+  @CaptureSpan()
+  public static async getInProgressSuggestion(data: {
+    projectId: ObjectID;
+    taskId: string;
+    reader: DatabaseCommonInteractionProps;
+  }): Promise<TelemetryAiFixSuggestion> {
+    const hidden: Set<string> = await CodeTaskThread.findTasksHiddenFrom({
+      projectId: data.projectId,
+      taskIds: [data.taskId],
+      reader: data.reader,
     });
 
-    if (!run) {
-      return null;
+    if (hidden.size > 0) {
+      return HIDDEN_TELEMETRY_AI_FIX_SUGGESTION;
     }
 
-    return (run.codeTaskId || run.id)?.toString() || null;
+    return {
+      ...NO_TELEMETRY_AI_FIX_SUGGESTION,
+      offer: SuggestionOffer.InProgress,
+      taskId: data.taskId,
+    };
   }
 }

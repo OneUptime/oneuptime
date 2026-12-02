@@ -2,6 +2,8 @@
 
 **队列** 为你的应用使用的每个消息队列、主题和订阅提供独立的页面：哪些服务向它发布、哪些服务从它消费、有多少消息经过、有多少失败、处理耗时多长、它的追踪和指标；而一旦 broker 自身的指标到达 OneUptime，还有它的积压、消费者滞后、死信和限流。与其他所有资源一样，队列也有标签、所有者、标签和所有者规则以及归档。在 **产品 → 资源 → 队列** 下打开它们。
 
+**队列 → 拓扑** 展示消息如何在你的服务之间流动：每个队列位于向它发布的服务和从它消费的服务之间。每条连线显示其消息速率、错误率和 p95 时间，统计方式与队列的 **生产者** 和 **消费者** 卡片相同；一旦 broker 的指标到达 OneUptime，它的队列还会显示消费者滞后或积压，以及死信。你可以搜索地图、按 broker 筛选，或只保留需要关注的内容。每个队列自己的 **拓扑** 标签页展示它的消息从哪里来、到哪里去。
+
 :::cards
 - [为应用插桩](#为应用插桩): 你的 OpenTelemetry 插桩已经发送的消息 span。
 - [Broker 健康指标](#broker-健康指标): 来自你的 broker 的积压、滞后和死信，逐个系统说明。
@@ -27,7 +29,7 @@ flowchart TB
 
 追踪告诉 OneUptime 队列存在以及应用如何使用它，但不会告诉它队列有多满。这来自 broker 本身或其云提供商的监控 API；对于 [BullMQ](#bullmq)，由于它把作业保存在 Redis 中、没有可以查询的 broker，则来自应用报告的仪表。
 
-你也可以手动添加队列：在 **队列 → 创建Queue** 中填写它的消息系统和目标名称，对于 Azure Service Bus 和 Event Hubs 还要填写命名空间。表单在第一步 **消息系统** 中询问这些内容，然后询问可选的名称和描述，标签位于 **更多字段**（**队列信息**）下。只有当你的应用通过模拟器或自定义域名访问某个队列时，才把命名空间留空：它们的 span 不会指明命名空间，Azure Monitor 的指标也永远不会到达这样的队列（见 [限制](#限制)）。
+你也可以手动添加队列：在 **队列 → 创建队列** 中填写它的消息系统和目标名称，对于 Azure Service Bus 和 Event Hubs 还要填写命名空间。表单在第一步 **消息系统** 中询问这些内容，然后询问可选的名称和描述，标签位于 **更多字段**（**队列信息**）下。只有当你的应用通过模拟器或自定义域名访问某个队列时，才把命名空间留空：它们的 span 不会指明命名空间，Azure Monitor 的指标也永远不会到达这样的队列（见 [限制](#限制)）。
 
 ## 开始使用
 
@@ -213,6 +215,10 @@ builder.Services.AddOpenTelemetry()
 broker 知道任何应用都看不到的东西：有多少消息在等待、每个消费者组落后多少、什么进入了死信队列。下面的每一节都有一个系统的 Collector 配置：一份完整的 OpenTelemetry Collector 配置，以发送到 OneUptime 的 OTLP 导出器结尾。把遥测摄取密钥（**项目设置 → 遥测与 APM → 摄取密钥**）填入 `x-oneuptime-token`，如果你自托管，把 `https://oneuptime.com` 替换为你自己的主机，并用 `otel/opentelemetry-collector-contrib` 0.161.0 或更高版本运行它（这里的每份配置都已在 0.161.0 上验证）。较新的 Collector 会在日志中提示 `otlphttp` 已弃用、应改用 `otlp_http`；这两个名称是同一个导出器。要收集多个系统，把它们的接收器合并到一个 Collector 中。
 
 每个队列的 **Broker 健康状况** 部分会绘制其系统所列出的指标（仪表绘制其值，每周期计数按间隔求和，计数器绘制为每秒速率），并按每个指标的需要合并队列的序列（RabbitMQ 队列的就绪消息和未确认消息相加；落后最多的消费者组即为滞后）。Collector 发送的所有内容也都在 **指标** 浏览器中。在队列还没有收到任何列出的指标时，该部分会显示该系统的指标来自哪里，并链接到本页的相应小节。
+
+在没有被追踪的应用向队列发布或从队列消费时，该队列的 **已发布**、**已消费** 和 **错误** 磁贴以及 **消息** 图表会改为读取 broker 自己的计数：流入的消息、流出的消息，以及它的错误合计，其中被限流的请求在 **错误** 下单独计数；每一项都会在数字下方注明这一点。有 span 的队列会保留 span，因为它们说明了哪个服务做了什么。**p95 处理时间** 只来自消费者的追踪，因为没有任何 broker 会测量消费者处理一条消息需要多长时间：没有追踪时，它显示 **需要消费者追踪**。
+
+该部分顶部的 **Broker 指标** 卡片列出为该队列的系统绘制的每个指标：它在所选范围内是否到达了该队列、最后一次到达是什么时候，以及其他每个指标为什么没有到达。计数可能没有任何内容可报告（没有被限流的请求是好消息）；broker 一直在报告却从未到达的水平值，是 Collector 没有请求的指标，卡片会给出其配置需要的行；指标也可能停止到达。对于没有任何指标到达的 Service Bus 或 Event Hubs 队列，卡片还会读取其命名空间改为发送的内容（见 [Broker 健康状况一直为空](#broker-健康状况一直为空)）。卡片在摘要下方说明最近是什么读取了该队列的指标：Collector 的接收器、链接到 **云 → 连接** 的云连接，或两者都有。对于只有 [已连接的 Azure 订阅](/docs/telemetry/cloud-accounts) 读取的队列，订阅不读取的指标显示为 **仅 Collector**，并附上把它加到接收器中的行，而不是显示为缺失。
 
 ### Amazon SNS
 
@@ -589,7 +595,9 @@ OneUptime 不会在队列页面上绘制 Event Grid 的指标：Azure Monitor �
 
 ### Azure Event Hubs
 
-用 Collector 的 `azure_monitor` 接收器从 Azure Monitor 读取命名空间的指标，它按 EntityName 维度把指标拆分到每个事件中心。
+已连接的 Azure 订阅无需运行任何程序，即可按事件中心读取命名空间的关键指标。要读取全部指标，请运行 Collector 的 `azure_monitor` 接收器，它按 EntityName 维度把指标拆分到每个事件中心。
+
+[已连接的 Azure 订阅](/docs/telemetry/cloud-accounts) 为命名空间中最多 1,000 个事件中心读取 `azure_incomingmessages_total`、`azure_outgoingmessages_total`、`azure_servererrors_total` 和 `azure_throttledrequests_total`，无论命名空间有多少个事件中心，每次读取都只对每个命名空间调用一次 Azure Monitor。其余三个指标只有接收器读取，事件中心的 **Broker 指标** 卡片会把它们标为 **仅 Collector**。两者都读取某个事件中心的同一指标时，保留接收器的值并舍弃订阅的值，因此不会重复计数。
 
 接收器通过 `azure_auth` 扩展登录。在订阅上为服务主体授予 **Monitoring Reader** 角色：
 
@@ -617,6 +625,7 @@ receivers:
         UserErrors: [Total]
         QuotaExceededErrors: [Total]
         ThrottledRequests: [Total]
+        Size: [Average]
 
 processors:
   batch: {}
@@ -648,10 +657,13 @@ Azure Monitor 没有 Event Hubs 的消费者滞后指标：它的 `ConsumerLag` 
 | `azure_usererrors_total` | 用户错误 | 每周期计数 |
 | `azure_quotaexceedederrors_total` | 超出配额错误 | 每周期计数 |
 | `azure_throttledrequests_total` | 被限流的请求 | 每周期计数 |
+| `azure_size_average` | 大小 | 仪表 |
 
 ### Azure Service Bus
 
-用 Collector 的 `azure_monitor` 接收器从 Azure Monitor 读取命名空间的指标，它按 EntityName 维度把指标拆分到每个队列和主题。
+已连接的 Azure 订阅无需运行任何程序，即可按队列和主题读取命名空间的关键指标。要读取全部指标，请运行 Collector 的 `azure_monitor` 接收器，它按 EntityName 维度把指标拆分到每个队列和主题。
+
+[已连接的 Azure 订阅](/docs/telemetry/cloud-accounts) 为命名空间中最多 1,000 个队列和主题读取 `azure_activemessages_average`、`azure_deadletteredmessages_average`、`azure_incomingmessages_total`、`azure_outgoingmessages_total`、`azure_servererrors_total` 和 `azure_throttledrequests_total`，无论命名空间有多少个队列，每次读取都只对每个命名空间调用一次 Azure Monitor：每 5 分钟读取一次时，有 50 个队列的命名空间每小时调用 12 次，与只有一个队列的命名空间相同。其余六个指标只有接收器读取，队列的 **Broker 指标** 卡片会把它们标为 **仅 Collector**。两者都读取某个队列的同一指标时，保留接收器的值并舍弃订阅的值，因此不会重复计数。
 
 接收器通过 `azure_auth` 扩展登录。在订阅上为服务主体授予 **Monitoring Reader** 角色：
 
@@ -677,6 +689,8 @@ receivers:
       "Microsoft.ServiceBus/namespaces":
         ActiveMessages: [Average]
         DeadletteredMessages: [Average]
+        ScheduledMessages: [Average]
+        Size: [Average]
         IncomingMessages: [Total]
         OutgoingMessages: [Total]
         CompleteMessage: [Total]
@@ -684,6 +698,7 @@ receivers:
         ServerErrors: [Total]
         UserErrors: [Total]
         ThrottledRequests: [Total]
+        ServerSendLatency: [Average]
 
 processors:
   batch: {}
@@ -706,13 +721,17 @@ service:
 - 指标通过命名空间（`name`）和实体（`EntityName`）找到它们的队列或主题；SDK 的 span 把同一个命名空间指明为 `<namespace>.servicebus.windows.net`。针对 `orders/Subscriptions/billing` 或 `orders/$DeadLetterQueue` 的 span 与指标一样属于 `orders`。
 - `maximum_number_of_records_per_resource` 是 Azure 每个指标和命名空间返回的序列数，除非你调高，否则为 10：请让它大于你的队列和主题数量（错误指标还会把每个实体按结果进一步拆分），否则其余的不会被报告。
 - Azure Monitor 不按主题订阅拆分：一个主题的计数涵盖它的所有订阅。
-- `metrics` 列表恰好收集队列页面绘制的内容，每个指标使用它所绘制的唯一聚合方式；添加一个指标（`ScheduledMessages`、`Size`、…）即可同时收集它。
+- `metrics` 列表恰好收集队列页面绘制的内容，每个指标使用它所绘制的唯一聚合方式；添加一个指标（`IncomingRequests`、`Messages`、…）即可同时收集它。列表早于 `ScheduledMessages`、`Size` 或 `ServerSendLatency` 的 Collector 不会发送其中任何一个：队列的 **Broker 指标** 卡片会列出要添加的行。
+- [已连接的 Azure 订阅](/docs/telemetry/cloud-accounts) 也会像这个接收器一样按队列和主题拆分它的六个指标，而 **云 → 所有资源** 下该命名空间自己的页面会把它们加总。订阅[流式传输其指标](/docs/telemetry/cloud-streaming-azure)期间，它仍会读取命名空间的指标：诊断设置只发送命名空间的总计，不带 `EntityName`，而且六个中有四个根本不发送。当这个接收器发送命名空间的总计、不按队列或主题拆分时，命名空间的页面保留这些总计，而订阅的序列只到达各自的队列，因此不会有消息被计算两次。
+- 这些指标都不取决于命名空间的定价层。`ServerSendLatency` 按每次发送报告，因此在该范围内没有收到任何发送的队列不会有它。
 - 接收器每天列出一次你的命名空间，因此新命名空间最多可能需要 24 小时才会出现。
 
 | 指标 | 显示为 | 类型 |
 | --- | --- | --- |
 | `azure_activemessages_average` | 活动消息 | 仪表 |
 | `azure_deadletteredmessages_average` | 死信消息 | 仪表 |
+| `azure_scheduledmessages_average` | 计划消息 | 仪表 |
+| `azure_size_average` | 大小 | 仪表 |
 | `azure_incomingmessages_total` | 传入消息 | 每周期计数 |
 | `azure_outgoingmessages_total` | 传出消息 | 每周期计数 |
 | `azure_completemessage_total` | 已完成消息 | 每周期计数 |
@@ -720,6 +739,7 @@ service:
 | `azure_servererrors_total` | 服务器错误 | 每周期计数 |
 | `azure_usererrors_total` | 用户错误 | 每周期计数 |
 | `azure_throttledrequests_total` | 被限流的请求 | 每周期计数 |
+| `azure_serversendlatency_average` | 服务器发送延迟 | 仪表 |
 
 ### BullMQ
 
@@ -947,6 +967,8 @@ service:
 
 队列通过基于其 broker 指标的 **指标** 监视器进行监控（见 [指标监控](/docs/monitor/metrics-monitor)）。
 
+每个队列的 **建议** 选项卡会针对其代理在过去 7 天内报告的指标，提供这些现成的监视器：积压、消费者延迟、最旧消息时长、死信、错误和限流，每个都带有初始阈值和时间窗口。选择需要的监视器，一步即可创建。代理未发送的指标不会被推荐，因为其监视器永远不会触发。
+
 **从队列页面。** **Broker 健康状况** 中的每个仪表和每个每周期计数都有 **创建监视器**：它会打开一个基于该指标的新指标监视器，按在该指标中指明此队列的确切属性值进行过滤，并在指标衡量的是明显有坏方向的东西时设置初始阈值：积压、死信、消费者滞后、最旧消息的时长、限流或错误。其中有四个开始时没有阈值，因为对它们设置固定阈值会产生误导：Kafka 的分区滞后（`kafka.consumer_group.lag`），它的消费者组滞后已经涵盖了它；ActiveMQ 的消息在队列中的平均时间（`activemq.message.enqueue.average_duration`、`activemq.message.wait_time.avg`），这是自 broker 启动以来的平均值，在停滞结束后仍会长时间保持很高；以及 Pulsar 的积压时长（`pulsar_storage_backlog_age_seconds`），在 broker 无法判断时显示 `-1`。计数器没有监视器：它们的图表显示的是速率，而监视器没有速率函数。
 
 **计数器。** RabbitMQ、Apache ActiveMQ 和 Apache RocketMQ 的计数器以累计和的形式到达 Collector，`cumulative_to_delta` 处理器（较旧的 Collector 中为 `cumulativetodelta`）会把它们转换为监视器可以据此发出警报的增量。请转换一个使用自己名称的副本，绝不要转换计数器本身：队列页面把这些计数器分别当作累计总数读取，并绘制其增长速度，因此被转换为增量的计数器在 **Broker 健康状况** 下和 **指标** 选项卡上会画出无意义的图表：稳定的流量会显示为每秒 0 条消息。Apache Kafka 的偏移量（`kafka.consumer_group.offset_sum`、`kafka.partition.current_offset`）以及 Apache Pulsar 的 `pulsar_in_messages_total` 和 `pulsar_out_messages_total` 以仪表形式到达，`cumulative_to_delta` 不会处理它们：对于这些系统，请改为基于滞后和积压仪表发出警报。
@@ -1004,7 +1026,7 @@ service:
 | Pub/Sub 订阅的积压增长 | `pubsub.googleapis.com/subscription/num_undelivered_messages` | `resource.subscription_id` = `orders-billing` | Max |
 | 没有人消费某个 RabbitMQ 队列 | `rabbitmq.consumer.count` | `resource.rabbitmq.queue.name` = `orders` | Min |
 
-要用一个监视器监控某个系统的所有队列，请按该属性分组，而不是按它过滤：这样每个队列会各自发出警报（见 [按序列告警](/docs/monitor/metrics-monitor#按序列告警group-by)）。RabbitMQ 队列的深度（`rabbitmq.message.current`）以两个序列到达：`state` = `ready` 和 `state` = `unacknowledged`。**创建监视器** 构建的监视器会像队列页面一样把它们相加：每个状态一个查询，即 `a_ready` 和 `a_unacknowledged`，以及公式 `a_ready + a_unacknowledged`，其初始阈值作用于该公式的别名 `a`。手动构建的监视器也应如此，并把条件设在公式上。
+要用一个监视器监控某个系统的所有队列，请按该属性分组，而不是按它过滤：这样每个队列会各自发出警报（见 [按序列警报](/docs/monitor/metrics-monitor#按序列警报group-by)）。RabbitMQ 队列的深度（`rabbitmq.message.current`）以两个序列到达：`state` = `ready` 和 `state` = `unacknowledged`。**创建监视器** 构建的监视器会像队列页面一样把它们相加：每个状态一个查询，即 `a_ready` 和 `a_unacknowledged`，以及公式 `a_ready + a_unacknowledged`，其初始阈值作用于该公式的别名 `a`。手动构建的监视器也应如此，并把条件设在公式上。
 
 **延迟到达的指标。** 云监控 API 会在事后几分钟才发布它们的数值：使用本页的配置，`aws_cloudwatch` 接收器的最新数据点是 11 到 17 分钟之前的，而使用接收器默认的五分钟 `period` 时最多为 25 分钟；`googlecloudmonitoring` 接收器的最多为 9 分钟。因此，基于 SQS、SNS 或 Pub/Sub 指标的监视器需要比这更长的窗口，否则它看不到数据，永远不会触发；**创建监视器** 会以 30 分钟和 15 分钟的窗口创建这些监视器。
 
@@ -1037,7 +1059,7 @@ service:
 - 它的名称是 OneUptime 忽略的名称之一（见 [忽略的内容](#忽略的内容)），或者只有 SERVER span 指明它。
 - 过去 15 分钟内到达的它的 span 少于 3 个，或者项目已达到其 [自动创建额度](#自动创建额度)。
 
-如果它的 span 确实指明了它，请用相同的系统和目标手动创建它（**队列 → 创建Queue**）：它的 **追踪** 选项卡会用已存储的 span 填充。
+如果它的 span 确实指明了它，请用相同的系统和目标手动创建它（**队列 → 创建队列**）：它的 **追踪** 选项卡会用已存储的 span 填充。
 
 ### Broker 健康状况一直为空
 
@@ -1046,6 +1068,10 @@ service:
 - 接收器没有报告它。Kafka 只在消费者组提交偏移量之后才报告该组的滞后；RabbitMQ 只报告其用户有权访问的虚拟主机的队列，对其余队列不记录错误（见 [RabbitMQ](#rabbitmq)）；RabbitMQ 的计数器在第一次活动时才出现；除非调高 `maximum_number_of_records_per_resource`，否则 Azure Monitor 每个指标和命名空间返回 10 个队列；Cloud Monitoring 只读取 `metrics_list` 中的类型。
 - 它延迟了。`aws_cloudwatch` 会等待 `delay`（10 分钟）让 CloudWatch 发布，因此它的数据点会延迟 11 到 17 分钟到达，而 Pub/Sub 的指标会延迟几分钟到达。
 - 该系统没有绘制图表的指标：Azure Event Grid、NATS、ActiveMQ 以外的 JMS broker 以及 BullMQ（见各自的小节）。它们的指标在 **指标** 浏览器中。
+- 打开队列的 **Broker 指标** 卡片：它列出哪些指标已到达，以及其他指标为什么没有到达。对于没有任何指标到达的 Service Bus 或 Event Hubs 队列，它还会说明命名空间改为发送了什么，是以下三种情况之一。
+- **命名空间没有发来任何内容**：没有任何程序读取它，或者每次读取都失败。在 **云 → 连接** 中连接它的 Azure 订阅，或运行 `azure_monitor` 接收器。为连接的应用或接收器的服务主体授予 **Monitoring Reader** 角色，并查看连接的上次读取，或在 Collector 的日志中查找 `AuthorizationFailed` 或 `401`：客户端密码过期会让每次读取都停止。
+- **只有总计**：命名空间的指标作为整个命名空间的值到达，其中没有队列或主题。诊断设置只会发送这些：请连接命名空间的订阅，或同时用 `azure_monitor` 接收器读取该命名空间，两者都会按 `EntityName` 拆分它们。[已连接的 Azure 订阅](/docs/telemetry/cloud-accounts) 只在开始读取每个队列之前，或在读取队列失败时，才只发送这些：原因见 **云 → 连接** 中的上次读取。
+- **只有其他队列**：命名空间中其他队列和主题的指标已到达，但这个队列的没有。接收器的 `maximum_number_of_records_per_resource`（除非你调高，否则为 10）把它排除在外：请把它调高到大于命名空间中队列和主题的数量。已连接的订阅最多读取 1,000 个：超出时，请同时用接收器读取该命名空间。
 
 ### 一个目标出现两个队列
 

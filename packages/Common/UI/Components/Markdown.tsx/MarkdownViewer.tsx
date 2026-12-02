@@ -9,7 +9,7 @@ import React, {
   useRef,
 } from "react";
 // https://github.com/remarkjs/react-markdown
-import ReactMarkdown, { Components } from "react-markdown";
+import ReactMarkdown, { Components, Options } from "react-markdown";
 // https://github.com/remarkjs/remark-gfm
 import remarkGfm from "remark-gfm";
 import { sanitizeDiagramSvg } from "./DiagramSanitizer";
@@ -91,17 +91,24 @@ SyntaxHighlighter.registerLanguage("terraform", hcl);
 SyntaxHighlighter.registerLanguage("tf", hcl);
 import SessionAwareImage from "./SessionAwareImage";
 import {
+  MARKDOWN_IMAGE_WIDTH_ATTR,
+  ParsedMarkdownImageSize,
+  parseMarkdownImageSize,
+} from "../../../Utils/Markdown/MarkdownImageSize";
+import {
   HeldBackViewerText,
   MAX_HIGHLIGHTED_CODE_LENGTH,
   holdBackForViewer,
   rehypePutBackHeldText,
+  remarkPutBackHeldUrls,
 } from "./MarkdownViewerOverLongText";
 import { markdownUrlTransform } from "./MarkdownUrlTransform";
 import {
   getShownMarkdownReadingDirection,
   rehypeBlocksReadTheirOwnWay,
 } from "./MarkdownReadingDirection";
-import MarkdownLink from "./MarkdownLink";
+import { ReadingDirection } from "../../../Types/ReadingDirection";
+import MarkdownLink, { MARKDOWN_LINK_TEXT_CLASS_NAME } from "./MarkdownLink";
 import MarkdownBlockquote, { useMarkdownTextClassName } from "./MarkdownQuote";
 import { remarkMarkdownCallouts } from "./MarkdownCallouts";
 import OneUptimeDate from "../../../Types/Date";
@@ -329,6 +336,24 @@ export interface ComponentProps {
    * no extra remark plugin runs.
    */
   inlineReferences?: MarkdownInlineReferenceRenderers | undefined;
+  /*
+   * The way the text is read, when whoever wrote it knows: a guide
+   * OneUptime words in the reader's language (SetupGuideContent.language)
+   * is laid out that language's way, every block of it. Unset, the text
+   * and each of its blocks read the way most of their letters do
+   * (MarkdownReadingDirection), as a note someone typed: a Persian step
+   * naming more English console labels than Persian words was laid out
+   * left to right, its numbers on the wrong side.
+   */
+  readingDirection?: ReadingDirection | undefined;
+  /*
+   * Every link drawn as it looks, as its words alone: nothing to click and
+   * nowhere to go. A dashboard widget's live preview asks for it (issue
+   * #6859) - it sits over a board being edited, and a link that left the
+   * page would take what is not saved yet with it. Unlike safeMode,
+   * everything else - images above all - draws as it does anywhere.
+   */
+  showLinksAsText?: boolean | undefined;
 }
 
 /*
@@ -354,16 +379,20 @@ const INLINE_REFERENCE_TRANSFORM_OPTIONS: InlineReferenceTransformOptions = {
 const MarkdownViewerFrame: FunctionComponent<{
   inlineReferences: MarkdownInlineReferenceRenderers | undefined;
   text: string;
+  readingDirection: ReadingDirection | undefined;
   children: ReactNode;
 }> = (props: {
   inlineReferences: MarkdownInlineReferenceRenderers | undefined;
   text: string;
+  readingDirection: ReadingDirection | undefined;
   children: ReactNode;
 }): ReactElement => {
   const frame: ReactElement = (
     <div
       className="max-w-none"
-      dir={getShownMarkdownReadingDirection(props.text)}
+      dir={
+        props.readingDirection || getShownMarkdownReadingDirection(props.text)
+      }
     >
       {props.children}
     </div>
@@ -510,7 +539,7 @@ const CodeBlock: FunctionComponent<{
         </span>
         <button
           onClick={handleCopy}
-          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium transition-all duration-150 border-none cursor-pointer ${
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium transition-all duration-150 border-none cursor-pointer ${
             copied
               ? "text-green-400"
               : failed
@@ -617,10 +646,11 @@ const LocalTime: FunctionComponent<{ isoValue: string }> = ({
     );
   }
 
+  // On the clock the reader chose, else 12-hour, as it always read.
   const localFormatted: string = OneUptimeDate.getDateAsLocalFormattedString(
     parsed,
     false,
-    true,
+    OneUptimeDate.getChosen12HourFormatOr(true),
     true,
   );
 
@@ -824,6 +854,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   // Captured here because the component overrides below shadow `props`.
   const safeMode: boolean = props.safeMode === true;
+  const showLinksAsText: boolean = props.showLinksAsText === true;
   const inlineReferences: MarkdownInlineReferenceRenderers | undefined =
     props.inlineReferences;
 
@@ -850,7 +881,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
       /*
        * Custom reference tags first, so nothing in that map could ever
        * shadow the safe a/img/code renderers below (it only holds the
-       * two oneuptime-* tag names).
+       * oneuptime-* tag names: the two references and their group).
        */
       ...(hasInlineReferences
         ? (MARKDOWN_INLINE_REFERENCE_COMPONENTS as Components)
@@ -916,6 +947,17 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
             </span>
           );
         }
+        if (showLinksAsText) {
+          // As the link looks, with nothing to click (showLinksAsText).
+          return (
+            <span
+              className={MARKDOWN_LINK_TEXT_CLASS_NAME}
+              data-testid="markdown-link-text"
+            >
+              {children}
+            </span>
+          );
+        }
         /*
          * A link that leaves the app - another site, an attachment - opens
          * in a tab of its own; one to another page of the app stays in
@@ -923,7 +965,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
          */
         return <MarkdownLink {...props}>{children}</MarkdownLink>;
       },
-      img: ({ alt, ...props }: any) => {
+      img: ({ alt, src, style, ...props }: any) => {
         if (safeMode) {
           /*
            * Never emit an <img> for untrusted content — the browser would
@@ -936,12 +978,29 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
             </span>
           ) : null;
         }
+        const parsedSize: ParsedMarkdownImageSize | null =
+          typeof src === "string" ? parseMarkdownImageSize(src) : null;
+        const resolvedSrc: unknown = parsedSize ? parsedSize.url : src;
+        const resolvedWidth: number | null = parsedSize
+          ? parsedSize.width
+          : null;
+        const imageStyle: React.CSSProperties | undefined =
+          resolvedWidth !== null
+            ? { ...(style || {}), width: `${resolvedWidth}px` }
+            : style;
+        const widthAttr: Record<string, string> =
+          resolvedWidth !== null
+            ? { [MARKDOWN_IMAGE_WIDTH_ATTR]: String(resolvedWidth) }
+            : {};
         return (
           <SessionAwareImage
             className="max-w-full h-auto rounded-md border border-gray-200 my-3"
             loading="lazy"
             alt={alt}
-            {...props}
+            src={resolvedSrc as string | undefined}
+            style={imageStyle}
+            {...widthAttr}
+            {...withoutTreeNode(props)}
           />
         );
       },
@@ -1132,7 +1191,26 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
         );
       },
     };
-  }, [safeMode, hasInlineReferences]);
+  }, [safeMode, showLinksAsText, hasInlineReferences]);
+
+  /*
+   * Each block of a note reads the way most of its letters do
+   * (rehypeBlocksReadTheirOwnWay), unless whoever wrote the text gave its
+   * direction: then it reads that way whole.
+   */
+  const blockDirections: Array<typeof rehypeBlocksReadTheirOwnWay> =
+    props.readingDirection ? [] : [rehypeBlocksReadTheirOwnWay];
+
+  /*
+   * The address of every image and link with what was held back put back
+   * - a screenshot's data above all - before remark-rehype writes it out
+   * (remarkPutBackHeldUrls). Last, so every address in the tree is whole,
+   * whichever plugin made it.
+   */
+  const heldUrls: NonNullable<Options["remarkPlugins"]> =
+    heldBack.held.length > 0
+      ? [[remarkPutBackHeldUrls, { held: heldBack.held }]]
+      : [];
 
   /*
    * More Markdown than react-markdown reads in good time is left even after
@@ -1145,6 +1223,7 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
       <MarkdownViewerFrame
         inlineReferences={inlineReferences}
         text={props.text}
+        readingDirection={props.readingDirection}
       >
         {/*
          * Each of its lines reads the way its first letter does
@@ -1161,7 +1240,11 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
   }
 
   return (
-    <MarkdownViewerFrame inlineReferences={inlineReferences} text={props.text}>
+    <MarkdownViewerFrame
+      inlineReferences={inlineReferences}
+      text={props.text}
+      readingDirection={props.readingDirection}
+    >
       <ReactMarkdown
         components={components}
         urlTransform={markdownUrlTransform}
@@ -1171,13 +1254,15 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
                 remarkGfm,
                 [remarkInlineReferences, INLINE_REFERENCE_TRANSFORM_OPTIONS],
                 remarkMarkdownCallouts,
+                ...heldUrls,
               ]
-            : [remarkGfm, remarkMarkdownCallouts]
+            : [remarkGfm, remarkMarkdownCallouts, ...heldUrls]
         }
         rehypePlugins={
           /*
            * The held-back text first, so each block's direction is read
-           * from its whole text.
+           * from its whole text. A text whose direction its writer gave
+           * reads that way whole: no block is turned by its letters.
            */
           heldBack.held.length > 0
             ? [
@@ -1185,9 +1270,9 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
                   rehypePutBackHeldText,
                   { held: heldBack.held, heldLines: heldBack.heldLines },
                 ],
-                rehypeBlocksReadTheirOwnWay,
+                ...blockDirections,
               ]
-            : [rehypeBlocksReadTheirOwnWay]
+            : blockDirections
         }
       >
         {heldBack.markdown}

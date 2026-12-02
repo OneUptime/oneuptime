@@ -1,6 +1,15 @@
 import { EnableProfiling } from "../EnvironmentConfig";
 import logger, { LogAttributes } from "./Logger";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
+import {
+  OTEL_EXPORTER_OTLP_HEADERS_SETTING,
+  OTLP_EXPORTER_HEADERS_SETTING,
+  readOtlpExporterHeaders,
+  readStandardOtlpHeaders,
+} from "./Telemetry/OtlpExporterHeaders";
+import Dictionary from "../../Types/Dictionary";
+
+const ONEUPTIME_TOKEN_HEADER: string = "x-oneuptime-token";
 
 /*
  * Type-only import: erased at compile time, so it emits NO runtime require.
@@ -137,26 +146,42 @@ export default class Profiling {
 
   private static getAuthToken(): string | undefined {
     /*
-     * Extract the OneUptime token from OTLP headers
-     * Format: "x-oneuptime-token=<value>;other-header=value"
+     * The OneUptime token from the OTLP headers, read as the exporters read
+     * them ("x-oneuptime-token=<value>;other-header=value", or separated by
+     * ',' as in OTEL_EXPORTER_OTLP_HEADERS, each header split at its first
+     * '='), so a token ending in '=' arrives whole. Header names are
+     * case-insensitive, as the ingest side reads them. Telemetry.init
+     * reports a header it cannot read; this reads quietly.
+     *
+     * Without one there, the token the OTLP exporters send from
+     * OTEL_EXPORTER_OTLP_HEADERS, which they read on their own, under
+     * OneUptime's headers (#8884): an installation that sets its token only
+     * there sends its traces, metrics and logs with it, and so its profiles.
      */
-    const headersStr: string | undefined =
-      process.env["OPENTELEMETRY_EXPORTER_OTLP_HEADERS"];
+    return (
+      this.tokenIn(
+        readOtlpExporterHeaders(process.env[OTLP_EXPORTER_HEADERS_SETTING])
+          .headers,
+      ) ||
+      this.tokenIn(
+        readStandardOtlpHeaders(
+          process.env[OTEL_EXPORTER_OTLP_HEADERS_SETTING],
+        ),
+      ) ||
+      undefined
+    );
+  }
 
-    if (!headersStr) {
-      return undefined;
-    }
+  // The x-oneuptime-token header of a set of headers, by any case of its name.
+  private static tokenIn(headers: Dictionary<string>): string | undefined {
+    let token: string | undefined = undefined;
 
-    const parts: Array<string> = headersStr.split(";");
-    for (const part of parts) {
-      const [key, value]: Array<string | undefined> = part.split("=") as Array<
-        string | undefined
-      >;
-      if (key === "x-oneuptime-token" && value) {
-        return value;
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === ONEUPTIME_TOKEN_HEADER) {
+        token = headers[name];
       }
     }
 
-    return undefined;
+    return token || undefined;
   }
 }

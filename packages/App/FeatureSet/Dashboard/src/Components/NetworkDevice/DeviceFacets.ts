@@ -267,7 +267,7 @@ export const DEVICE_STATUS_FACET_OPTIONS: Array<FilterChipDropdownOption> = [
     value: DeviceStatusFacetValue.Pending,
     label: "Pending",
     sublabel:
-      "No verdict yet — never polled, no probe assigned, or no monitor bound",
+      "No verdict yet — never polled, no probe assigned, no monitor bound, or the bound monitor is turned off or archived",
   },
 ];
 
@@ -381,5 +381,17 @@ export const DEVICES_WITH_INTERFACES_DOWN_SELECTION: FacetTileSelection = {
 export const PENDING_DEVICES_FACET_SELECTION: FacetTileSelection = {
   facetKey: DEVICE_STATUS_FACET_KEY,
   values: [DeviceStatusFacetValue.Pending],
+  operator: "is",
+};
+
+/**
+ * "Devices that are down" - the Status chip on Down. The Devices page's
+ * Devices Down tile sets it, and the Network Overview's Devices tile links
+ * here with it set while any device is down: "2 down" opens those two
+ * (#9537).
+ */
+export const DOWN_DEVICES_FACET_SELECTION: FacetTileSelection = {
+  facetKey: DEVICE_STATUS_FACET_KEY,
+  values: [DeviceStatusFacetValue.Down],
   operator: "is",
 };

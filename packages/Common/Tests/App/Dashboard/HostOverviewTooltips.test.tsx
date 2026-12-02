@@ -18,6 +18,7 @@ import * as React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import type { SpyInstance } from "jest-mock";
 import Permission from "../../../Types/Permission";
+import { INFO_GLUE_ATTRIBUTE } from "../../../UI/Components/Tooltip/WordsWithInfoTooltip";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import {
   explanationOnFocus,
@@ -146,6 +147,8 @@ import {
   HOST_METRIC_DESCRIPTIONS,
   HostMetric,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/HostMetricDescriptions";
+// A tooltip draws a duration's figure held to its word (#8811).
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 
 type Row = {
   timestamp: Date;
@@ -161,6 +164,28 @@ interface AggregateCall {
 
 function minutesAgo(minutes: number): Date {
   return new Date(Date.now() - minutes * 60_000);
+}
+
+/*
+ * The element holding a tile title's words, for the tile's (i). A golden
+ * metric tile draws its (i) after the last word of its title, in a box of
+ * its own inside the element that holds the words (WordsWithInfoTooltip,
+ * issue #7348), never as the title's sibling in a flex row: the (i) is the
+ * box's last element, and the box is the last thing the words hold.
+ */
+function wordsHoldingInfo(button: HTMLElement): HTMLElement {
+  const glue: HTMLElement | null = button.closest<HTMLElement>(
+    `[${INFO_GLUE_ATTRIBUTE}]`,
+  );
+
+  expect(glue).not.toBeNull();
+  expect(glue!.lastElementChild).toBe(button);
+
+  const words: HTMLElement = glue!.parentElement as HTMLElement;
+
+  expect(words.lastChild).toBe(glue);
+
+  return words;
 }
 
 // One row per minute over the last half hour.
@@ -273,7 +298,7 @@ const PAGE_PROPS: PageComponentProps = {} as PageComponentProps;
 
 /*
  * Every (i) on the loaded page, in document order: the five tiles, the
- * five chart cards, then the two metric columns of the Filesystems table.
+ * five chart cards, then the three metric columns of the Filesystems table.
  */
 const LOADED: Array<[string, number, HostMetric]> = [
   ["CPU", 0, "cpu"],
@@ -286,8 +311,9 @@ const LOADED: Array<[string, number, HostMetric]> = [
   ["Memory", 1, "memoryChart"],
   ["Disk space", 0, "diskSpaceChart"],
   ["Network", 0, "networkChart"],
-  ["Used / Total", 0, "filesystemUsedTotal"],
-  ["Utilization", 0, "filesystemUtilization"],
+  ["Used", 0, "filesystemUtilization"],
+  ["Free", 0, "filesystemFree"],
+  ["Size", 0, "filesystemSize"],
 ];
 
 const SKELETON: Array<[string, HostMetric]> = [
@@ -338,7 +364,9 @@ describe("Host overview, loaded", () => {
 
       const button: HTMLElement = infoButtonsFor(label)[index]!;
 
-      expect(await explanationOnHover(button)).toBe(D[key]);
+      expect(await explanationOnHover(button)).toBe(
+        withDurationWordsHeld(D[key]),
+      );
     },
   );
 
@@ -348,7 +376,7 @@ describe("Host overview, loaded", () => {
     expect(await explanationOnFocus(infoButtonsFor("Load avg (1m)")[0]!)).toBe(
       D.loadAverage,
     );
-    expect(await explanationOnFocus(infoButtonsFor("Utilization")[0]!)).toBe(
+    expect(await explanationOnFocus(infoButtonsFor("Used")[0]!)).toBe(
       D.filesystemUtilization,
     );
   });
@@ -372,13 +400,16 @@ describe("Host overview, loaded", () => {
     }
   });
 
-  test("the tile (i) sits in the tile's title row, next to its title", async () => {
+  test("the tile (i) follows its title's last word, inside the title's own words (issue #7348)", async () => {
     await renderLoaded();
 
-    const button: HTMLElement = infoButtonsFor("Load avg (1m)")[0]!;
+    const words: HTMLElement = wordsHoldingInfo(
+      infoButtonsFor("Load avg (1m)")[0]!,
+    );
 
-    expect(button.parentElement).toHaveTextContent("Load avg (1m)");
-    expect(button.parentElement?.textContent).not.toContain("1.50");
+    expect(words).toHaveAttribute("data-testid", "golden-metric-tile-title");
+    expect(words).toHaveTextContent("Load avg (1m)");
+    expect(words.textContent).not.toContain("1.50");
   });
 
   test("the Availability (i) comes before the uptime badge in the card header", async () => {
@@ -395,22 +426,22 @@ describe("Host overview, loaded", () => {
   test("the Filesystems header (i)s sit inside their own column headers", async () => {
     await renderLoaded();
 
-    const usedTotal: HTMLElement = infoButtonsFor("Used / Total")[0]!;
-    const utilization: HTMLElement = infoButtonsFor("Utilization")[0]!;
+    const used: HTMLElement = infoButtonsFor("Used")[0]!;
+    const size: HTMLElement = infoButtonsFor("Size")[0]!;
 
-    expect(usedTotal.closest("th")).toHaveTextContent("Used / Total");
-    expect(utilization.closest("th")).toHaveTextContent("Utilization");
-    expect(usedTotal.closest("th")).toHaveAttribute("scope", "col");
+    expect(used.closest("th")).toHaveTextContent("Used");
+    expect(size.closest("th")).toHaveTextContent("Size");
+    expect(used.closest("th")).toHaveAttribute("scope", "col");
   });
 
   test("clicking an (i) in a table header does nothing but explain", async () => {
     await renderLoaded();
 
-    const button: HTMLElement = infoButtonsFor("Utilization")[0]!;
+    const button: HTMLElement = infoButtonsFor("Used")[0]!;
     const notCancelled: boolean = fireEvent.click(button);
 
     expect(notCancelled).toBe(false);
-    expect(infoLabels()).toContain("Utilization");
+    expect(infoLabels()).toContain("Used");
   });
 
   /*

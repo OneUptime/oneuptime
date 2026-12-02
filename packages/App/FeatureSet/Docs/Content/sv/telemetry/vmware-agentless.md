@@ -15,10 +15,10 @@ flowchart TB
     OU["OneUptime"] -->|"samla in nu,<br/>med några<br/>minuters<br/>mellanrum"| P["Din sond"]
     P -->|"HTTPS 443, skrivskyddat<br/>vSphere-API"| VC["vCenter Server<br/>eller ESXi-värd"]
     P -->|"mätvärden,<br/>så som<br/>VMware-agenten<br/>skickar dem"| OU
-    OU --> V["VMware-sidor,<br/>övervakare, larm och AI"]
+    OU --> V["VMware-sidor,<br/>monitorer, larm och AI"]
 ```
 
-Med några minuters mellanrum loggar sonden in på vCenter med kontot du sparade, läser inventariet, prestandaräknarna och vSAN-statistiken och skickar dem till OneUptime. De kommer fram precis som VMware-agentens gör, så varje VMware-sida, varje [VMware-övervakare](/docs/monitor/vmware-monitor), varje larmmall och OneUptime AI läser dem på samma sätt. Sonden behåller sin vCenter-session mellan insamlingarna, så att vCenters händelselogg inte fylls med inloggningar.
+Med några minuters mellanrum loggar sonden in på vCenter med kontot du sparade, läser inventariet, prestandaräknarna och vSAN-statistiken och skickar dem till OneUptime. De kommer fram precis som VMware-agentens gör, så varje VMware-sida, varje [VMware-monitor](/docs/monitor/vmware-monitor), varje larmmall och OneUptime AI läser dem på samma sätt. Sonden behåller sin vCenter-session mellan insamlingarna, så att vCenters händelselogg inte fylls med inloggningar.
 
 ## Sond eller agent?
 
@@ -29,8 +29,9 @@ Med några minuters mellanrum loggar sonden in på vCenter med kontot du sparade
 | Vad den behöver nå | vCenter på TCP 443, från sonden | vCenter på TCP 443, från agenten |
 | Största vCenter | Ungefär 48 MiB mätvärden per insamling | Ingen gräns |
 | ESXi-syslog och AI-agenten | Ingår inte | Ingår |
+| Om en VM swappar just nu | vSpheres egna swaphastigheter (`mem.swapoutRate`, `mem.swapinRate`) | Uträknat utifrån hur dess swappade minne ändras mellan två rapporter |
 
-Båda skickar samma data. Du kan byta en vCenter från den ena till den andra när som helst på dess sida **Inställningar**.
+Båda skickar samma data, och en sond lägger till vSpheres egna swaphastigheter, som agentens collector inte kan läsa: se [Swappat minne betyder inte att något swappas](/docs/telemetry/vmware#swappat-minne-betyder-inte-att-något-swappas). Du kan byta en vCenter från den ena till den andra när som helst på dess sida **Inställningar**.
 
 ## Innan du börjar
 
@@ -61,6 +62,8 @@ Namnet är som standard vCenters värdnamn. Klicka på **Anslut vCenter** för a
 
 vCenterns **Översikt** visar ett kort **Datainsamling**. Det visar **Kontrollerar** fram till den första insamlingen, som börjar inom en minut, sedan **Samlar in**, och inventariet fylls i.
 
+Om ingen sond kommer för vCentern på 20 minuter, eftersom den är offline eller för gammal, visar kortet **Samlar inte in** och det anges, oavsett vad den senaste insamlingen fann. När ingen sond får samla in vCentern visar kortet direkt **Samlar inte in**, med orsaken och vad som behöver ändras: inget lösenord är sparat, vCenters adress eller användarnamn saknas, ingen sond är vald för att samla in den, dess sond får inte samla in den (en delad sond på OneUptime Cloud, eller ett annat projekts), eller dess sond är frånkopplad. **Nästa insamling** är tiden då en sond samlar in den nästa gång, **På tur nu** medan den väntar på en, **Försenad** när ingen har kommit på 20 minuter, och **Inte schemalagd** så länge ingen sond får samla in den. En arkiverad vCenter samlas fortfarande in.
+
 ## Certifikat
 
 Sonden hoppar aldrig över certifikatkontrollen. Varje anslutning genomför ett fullständigt TLS-handslag, och sedan gäller:
@@ -82,8 +85,8 @@ Ett sparat lösenord skickas bara någonsin till den adress, genom den sond och 
 
 Öppna vCenterns sida **Inställningar**. Dess kort **Datainsamling** erbjuder **Samla in med en sond** för en vCenter som agenten skickar, och **Använd VMware-agenten** för en som en sond samlar in. Byte till agenten glömmer det sparade lösenordet.
 
-> [!WARNING]
-> Stoppa VMware-agenten så snart sondens första insamling lyckas. Medan båda körs kommer varje mätvärde två gånger.
+> [!TIP]
+> Stoppa VMware-agenten så snart sondens första insamling lyckas. Från och med då utelämnar OneUptime de mätvärden som agenten fortfarande skickar för vCentern, så att inget kommer två gånger, och vCenterns flöde säger det en gång om dagen så länge de fortsätter att komma.
 
 ## Referens
 
@@ -113,7 +116,7 @@ Sondens nätverk når inte vCenter på TCP 443. Tillåt trafiken genom brandväg
 :::
 
 :::details Sonden plockade inte upp detta
-Sonden är offline, eller kör en OneUptime-version som är äldre än VMware-insamlingen. Kontrollera att den är ansluten i tabellen **Anpassade probes**, och uppdatera den.
+Sonden är offline, eller kör en OneUptime-version som är äldre än VMware-insamlingen. Kontrollera att den är ansluten i tabellen **Anpassade sonder**, och uppdatera den.
 :::
 
 :::details Denna vCenter är för stor för att samlas in av en sond
@@ -123,7 +126,7 @@ Dess mätvärden är större än en uppladdning från en sond får vara. Använd
 ## Nästa steg
 
 :::cards
-- [VMware-övervakare](/docs/monitor/vmware-monitor): Larm om värdar, virtuella maskiner, datalager och kluster.
+- [VMware-monitor](/docs/monitor/vmware-monitor): Larm om värdar, virtuella maskiner, datalager och kluster.
 - [Anpassad sond](/docs/probe/custom-probe): Kör en sond i vCenters nätverk.
 - [VMware-agent](/docs/telemetry/vmware): Samla in en vCenter med agenten i stället.
 :::

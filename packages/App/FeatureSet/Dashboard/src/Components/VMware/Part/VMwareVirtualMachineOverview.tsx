@@ -3,16 +3,16 @@ import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
-import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Link from "Common/UI/Components/Link/Link";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { VMwareSwapRateSource } from "Common/Types/VMware/VMwareSwapRates";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import ResourcePartAlertsCard from "../../ResourcePart/ResourcePartAlertsCard";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
@@ -20,10 +20,12 @@ import ResourcePartDetailsCard, {
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import {
-  VMWARE_CPU_READY_WARNING_PERCENT,
+  getVMwareRulesOf,
   VMWARE_HOST_SATURATION_PERCENT,
-  getVMwareAttentionItems,
-  getVMwareAttentionKey,
+  VMwareSwapActivity,
+  formatVMwareReasonRate,
+  getVMwareSwapActivity,
+  getVMwareThresholdLine,
   hasFreshVMwareReadings,
   isVMwareIssueAbout,
   isVMwareVirtualMachineDisconnected,
@@ -40,6 +42,12 @@ import {
   formatPercent,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
 import { VMwarePartRoutes } from "./VMwarePartRoutes";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import {
+  VMwareHealthRules,
+  isPastVMwareHealthThreshold,
+} from "Common/Types/VMware/VMwareHealthRules";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * A virtual machine's Overview: whether it needs attention, how busy it is
@@ -48,18 +56,81 @@ import { VMwarePartRoutes } from "./VMwarePartRoutes";
  * trouble, and its details. A template never runs: it shows its disk alone.
  */
 
-// How the VM's own row reads in its Needs attention card.
-const THIS_VM: string = translationKey("This VM");
+/*
+ * A tile's bar turns amber where Needs attention does, at the project's
+ * rules (VMware > Settings > Health Rules), and never red.
+ */
+function amberAt(threshold: number | null): { warn: number; danger: number } {
+  return {
+    warn: getVMwareThresholdLine(threshold),
+    danger: Number.POSITIVE_INFINITY,
+  };
+}
 
-// A tile's bar turns amber where the VM's alerts and Needs attention do.
-const SATURATION_THRESHOLDS: { warn: number; danger: number } = {
-  warn: VMWARE_HOST_SATURATION_PERCENT,
-  danger: Number.POSITIVE_INFINITY,
-};
-const CPU_READY_THRESHOLDS: { warn: number; danger: number } = {
-  warn: VMWARE_CPU_READY_WARNING_PERCENT,
-  danger: Number.POSITIVE_INFINITY,
-};
+/*
+ * Which way a running VM's memory moves between it and the host's swap file
+ * now, in the reader's words: out, back in, or nowhere while some is left
+ * from earlier. Nothing until two reports could be compared, or while the
+ * VM has none swapped and none moves.
+ */
+export function getSwappingNowText(
+  activity: VMwareSwapActivity | null,
+  swappedBytes: number | null,
+  translator: Translator,
+): string | null {
+  if (!activity) {
+    return null;
+  }
+  if ((activity.swapOutBytesPerSecond ?? 0) > 0) {
+    return translator.translateTemplate("Out to disk at {{rate}}", {
+      rate: formatVMwareReasonRate(activity.swapOutBytesPerSecond!),
+    });
+  }
+  if ((activity.swapInBytesPerSecond ?? 0) > 0) {
+    return translator.translateTemplate("Back in at {{rate}}", {
+      rate: formatVMwareReasonRate(activity.swapInBytesPerSecond!),
+    });
+  }
+  if (activity.isKnownIdle && swappedBytes !== null && swappedBytes > 0) {
+    return (
+      translator.translateText("None: what is swapped is from earlier") ||
+      "None: what is swapped is from earlier"
+    );
+  }
+  return null;
+}
+
+export const SWAP_RATE_MEASURED_BY_VSPHERE: string = translationKey(
+  "Measured by vSphere",
+);
+export const SWAP_RATE_WORKED_OUT: string = translationKey(
+  "Worked out from the last two reports",
+);
+
+/*
+ * Where Swapping Now's rates came from (#11468), under it: vSphere's own
+ * counters, which a probe reads, or worked out from the swapped amount of
+ * the last two reports, which is all the VMware agent can send - and which
+ * misses memory swapped out and read back in between them. Nothing for a
+ * row that does not say.
+ */
+export function getSwapRateSourceText(
+  source: VMwareSwapRateSource | null,
+  translator: Translator,
+): string | null {
+  if (source === VMwareSwapRateSource.VSphere) {
+    return (
+      translator.translateText(SWAP_RATE_MEASURED_BY_VSPHERE) ||
+      SWAP_RATE_MEASURED_BY_VSPHERE
+    );
+  }
+  if (source === VMwareSwapRateSource.Derived) {
+    return (
+      translator.translateText(SWAP_RATE_WORKED_OUT) || SWAP_RATE_WORKED_OUT
+    );
+  }
+  return null;
+}
 
 export interface ComponentProps {
   vcenterId: ObjectID;
@@ -72,6 +143,12 @@ export interface ComponentProps {
    */
   hostRow?: VMwareResource | null | undefined;
   datacenters?: Array<VMwareResource> | undefined;
+  /*
+   * What needs attention on the VM (and, on a host vCenter cannot reach,
+   * that host): the page reads it once (getVMwarePartAttention) for this
+   * card and for the hero's status.
+   */
+  attention: ResourcePartAttention;
   routes: VMwarePartRoutes;
   // The page of the ESXi host the VM runs on.
   hostRoute?: Route | undefined;
@@ -83,6 +160,7 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const ruleBook: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -103,6 +181,9 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
     );
   }
 
+  // The VM's own rules, or its host's, cluster's or vCenter's (#11469).
+  const rules: VMwareHealthRules = getVMwareRulesOf(ruleBook, row);
+
   const hosts: Array<VMwareResource> = props.hostRow ? [props.hostRow] : [];
   const isTemplate: boolean = row.isTemplate === true;
   const isDisconnected: boolean = isVMwareVirtualMachineDisconnected({
@@ -116,21 +197,6 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
     row.isPoweredOn === true &&
     hasFreshVMwareReadings(row, props.now) &&
     !isDisconnected;
-
-  /*
-   * A disconnected VM's trouble is its host's: Needs attention lists the
-   * host vCenter cannot reach, one step from its page.
-   */
-  const attentionItems: Array<ResourceAttentionItem> = getVMwareAttentionItems({
-    rows: isDisconnected ? [row, ...hosts] : [row],
-    contextRows: [
-      ...(isDisconnected ? [] : hosts),
-      ...(props.datacenters || []),
-    ],
-    now: props.now,
-    routeFor: props.routes.getPartRoute,
-    listRouteFor: props.routes.getListRoute,
-  });
 
   const cpuPercent: number | null = isRunning
     ? toVMwareNumber(row.latestCpuPercent)
@@ -160,6 +226,10 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
     : null;
   const swapped: number | null = isRunning
     ? toVMwareNumber(row.memorySwappedBytes)
+    : null;
+  // Whether the host is moving its memory to or from its swap file now.
+  const swapActivity: VMwareSwapActivity | null = isRunning
+    ? getVMwareSwapActivity(row)
     : null;
 
   const detailRows: Array<ResourcePartDetailRow> = [
@@ -245,6 +315,39 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
       description: VMWARE_METRIC_DESCRIPTIONS.vmMemorySwapped,
     });
   }
+  /*
+   * Swapped memory is not swapping (#11157): say which way it moves now,
+   * once two reports could be compared.
+   */
+  const swappingNow: string | null = getSwappingNowText(
+    swapActivity,
+    swapped,
+    translator,
+  );
+  if (swappingNow) {
+    const sourceText: string | null = getSwapRateSourceText(
+      swapActivity?.source || null,
+      translator,
+    );
+    detailRows.push({
+      key: "swapping",
+      label: "Swapping Now",
+      value: sourceText ? (
+        <span className="flex flex-col">
+          <span>{swappingNow}</span>
+          <span
+            className="text-xs text-gray-500"
+            data-testid="vmware-vm-swap-rate-source"
+          >
+            {sourceText}
+          </span>
+        </span>
+      ) : (
+        swappingNow
+      ),
+      description: VMWARE_METRIC_DESCRIPTIONS.vmMemorySwapping,
+    });
+  }
   detailRows.push({
     key: "id",
     label: "vCenter ID",
@@ -266,15 +369,9 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
     <div data-testid="vmware-vm-overview">
       <NeedsAttentionCard
         testId="vmware-vm-attention"
-        items={attentionItems}
-        current={{
-          key: getVMwareAttentionKey(
-            VMwareResourceKind.VirtualMachine,
-            props.externalId,
-          ),
-          label: THIS_VM,
-        }}
-        description="What about this virtual machine is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -292,7 +389,7 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
               value={formatPercent(cpuPercent)}
               sublabel={cpuMhz !== null ? formatMhz(cpuMhz) : undefined}
               percent={cpuPercent}
-              thresholds={SATURATION_THRESHOLDS}
+              thresholds={amberAt(rules.hostCpuWarningPercent)}
               description={VMWARE_METRIC_DESCRIPTIONS.vmCpu}
             />
             <GoldenMetricTile
@@ -301,12 +398,15 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
               iconColor="sky"
               value={formatPercent(cpuReady)}
               sublabel={
-                cpuReady !== null && cpuReady > VMWARE_CPU_READY_WARNING_PERCENT
+                isPastVMwareHealthThreshold(
+                  cpuReady,
+                  rules.vmCpuReadyWarningPercent,
+                )
                   ? tx("waits for a free CPU")
                   : undefined
               }
               percent={cpuReady}
-              thresholds={CPU_READY_THRESHOLDS}
+              thresholds={amberAt(rules.vmCpuReadyWarningPercent)}
               description={VMWARE_METRIC_DESCRIPTIONS.vmCpuReady}
             />
             <GoldenMetricTile
@@ -323,7 +423,7 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
                   : undefined
               }
               percent={memoryPercent}
-              thresholds={SATURATION_THRESHOLDS}
+              thresholds={amberAt(rules.hostMemoryWarningPercent)}
               description={VMWARE_METRIC_DESCRIPTIONS.vmMemory}
             />
           </>
@@ -342,7 +442,7 @@ const VMwareVirtualMachineOverview: FunctionComponent<ComponentProps> = (
               : undefined
           }
           percent={diskPercent}
-          thresholds={SATURATION_THRESHOLDS}
+          thresholds={amberAt(VMWARE_HOST_SATURATION_PERCENT)}
           description={VMWARE_METRIC_DESCRIPTIONS.vmDisk}
         />
       </div>

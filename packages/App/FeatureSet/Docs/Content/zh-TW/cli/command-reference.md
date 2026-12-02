@@ -6,7 +6,7 @@
 - [全域選項](#全域選項): 每個命令都接受的選項。
 - [登入與情境](#登入與情境): login 和 context 命令。
 - [資源命令](#資源命令): 每個資源的操作、欄位和動作。
-- [其他命令](#其他命令): deploy、dbt upload、data-checks apply、whoami、resources、version 和 help。
+- [其他命令](#其他命令): deploy、dbt upload、dsym upload、data-checks apply、whoami、resources、version 和 help。
 :::
 
 ## 命令總覽
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-將 API 金鑰和位址儲存為情境，並將其設為目前情境。請參閱 [登入](/docs/cli/authentication#登入)。
+驗證並將 API 金鑰和位址儲存為情境，同時將其設為目前情境。請參閱 [登入](/docs/cli/authentication#登入)。
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | 引數或選項 | 必要 | 說明 | 預設值 |
 | --- | --- | --- | --- |
-| `<api-key>` | 是 | 你專案的 API 金鑰 | |
-| `<instance-url>` | 是 | 你的 OneUptime 位址，例如 `https://oneuptime.com` | |
+| `[api-key]` | 否 | 你專案的 API 金鑰（省略時將提示輸入） | |
+| `[instance-url]` | 否 | 你的 OneUptime 位址，例如 `https://oneuptime.com` | |
 | `--context-name <name>` | 否 | 儲存情境所用的名稱 | `default` |
+| `--api-key-stdin` | 否 | 從標準輸入讀取 API 金鑰 | |
+| `--skip-verify` | 否 | 不向 OneUptime 驗證直接儲存憑證 | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-列出記錄，最新的在前。標籤則依名稱排列，帶編號的標籤在前（`2. Team` 在 `10. Owner` 之前）。
+列出記錄，最新的在前。標籤則依名稱排列，帶編號的標籤在前（`2. Team` 在 `10. Owner` 之前）。透過拖曳排序的記錄（例如事件狀態）依該順序列出。
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-立即刪除一筆記錄，不會詢問。
+刪除一筆記錄。在終端機中會要求確認，在非互動模式下需要 `--force` 或 `-y`。
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | 引數或選項 | 必要 | 說明 |
 | --- | --- | --- |
 | `<id>` | 是 | 記錄的 ID |
-| `--force` | 否 | 會被接受，但不改變任何行為：`delete` 從不請求確認 |
+| `--force` | 否 | 略過確認（非互動模式下必要） |
+| `-y, --yes` | 否 | 略過確認（`--force` 的別名） |
+| `--workflows-run-as <value>` | 否 | 僅限自訂角色：刪除角色後，以該角色身分執行的工作流程改以什麼身分執行，`Default` 或 `CustomRole`。工作流程以其身分執行的角色，只有加上它才會被刪除 |
+| `--workflows-run-as-custom-role-id <id>` | 否 | 僅限自訂角色：與 `--workflows-run-as CustomRole` 一起，提供它們改以其身分執行的另一個自訂角色 |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-把排定維護事件移到專案的進行中狀態。
+把維護事件移到專案的進行中狀態。
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-把排定維護事件移到專案的已結束狀態。
+把維護事件移到專案的已結束狀態。
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-為事件、警示、它們的片段或排定維護事件新增備註。
+為事件、警示、它們的片段或維護事件新增備註。
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | 是 | 記錄的 ID |
 | `--note <markdown>` | 是 | 以 Markdown 撰寫的備註 |
 | `--public` | 否 | 在記錄的狀態頁面上發布備註，並通知其訂閱者。僅限事件、它們的片段和排定維護 |
+
+### `oneuptime <resource> breakdown`
+
+僅限 `cloud-cost`。某個期間內各個雲端的成本，依 **雲端 → 支出 → 成本** 的方式拆分，每一列旁邊並列上一時段：依服務、區域、帳戶、資源、應用程式平台環境、應用程式、標記的值或成本檢視的群組。它依金鑰有權讀取成本的方式讀取。請參閱 [報告與匯出](/docs/telemetry/cloud-costs#報告與匯出)。
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--by <dimension>` | 否 | 依什麼拆分支出：`service`、`region`、`account`、`resource`、`environment`、`app`、`tag` 或 `group` | `service` |
+| `--tag-key <key>` | 搭配 `--by tag` 時 | 依其值拆分支出的標記，例如 `team` | |
+| `--view <id>` | 搭配 `--by group` 時 | 依其群組拆分支出的成本檢視 | |
+| `--period <period>` | 否 | 要讀取的日期：`this-month`、`last-month`、`last-week` 或 `last-30-days`，依 UTC 日曆 | `this-month` |
+| `--start-date <date>` | 否 | 第一天，例如 `2026-11-01`，取代 `--period` | |
+| `--end-date <date>` | 否 | 最後一天，例如 `2026-11-30`，搭配 `--start-date` 使用 | |
+| `--account <id...>` | 否 | 僅限此雲端帳戶的成本；可重複以指定多個 | 所有帳戶 |
+| `--currency <code>` | 否 | 幣別，例如 `USD` | 大多數帳戶的計費幣別 |
+| `--basis <basis>` | 否 | 成本基準：`billed`、`amortized` 或 `net` | 專案的基準 |
+| `--no-compare` | 否 | 不顯示上一時段 | |
+| `--csv` | 否 | 輸出「成本」頁面上 **下載 CSV** 提供的 CSV | |
+
+### `oneuptime <resource> export`
+
+僅限 `cloud-cost`。某個期間的所有成本，作為 FOCUS 1.2 檔案，供讀取 FOCUS 的財務工具使用。一次最多 93 天。請參閱 [FOCUS](/docs/telemetry/cloud-costs#focus)。
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--period <period>` | 否 | 要匯出的日期：`this-month`、`last-month`、`last-week` 或 `last-30-days` | `last-month` |
+| `--start-date <date>` | 否 | 第一天，例如 `2026-10-01`，取代 `--period` | |
+| `--end-date <date>` | 否 | 最後一天，例如 `2026-12-31`，搭配 `--start-date` 使用 | |
+| `--account <id...>` | 否 | 僅限此雲端帳戶的成本；可重複以指定多個 | 所有帳戶 |
+| `--file <path>` | 否 | 把檔案寫到這裡 | 標準輸出 |
 
 ### 資源
 
@@ -275,7 +320,7 @@ CLI 與 OneUptime 一同發布，因此 `oneuptime resources` 列出的是你所
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | 無 |
+| `delete` | `DELETE /api/<path>/<id>/` | 無，或在提供 `--workflows-run-as` 時為 `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 動作會讀取專案的各個狀態和該記錄，然後像儀表板按鈕那樣在記錄的狀態時間軸上建立一列：對事件執行 `acknowledge` 會建立一個 `incident-state-timeline`。`add-note` 建立一個 `incident-internal-note`，加上 `--public` 時則建立一個 `incident-public-note`。電子郵件旗標會先列出專案中使用該地址的團隊成員。當 OneUptime 拒絕金鑰無法讀取的欄位時，列出或讀取會去掉該欄位重新請求。
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | 否 | dbt 專案的名稱，僅在不傳送清單時需要 | 清單中的專案 |
 | `--ingestion-key <key>` | 否 | 專案的遙測擷取金鑰 | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+在一次建置之後，從 CI 或 Xcode 建置階段傳送 iOS 應用程式的 dSYM，讓 **例外** 中它的當機和卡頓的框架以其函式命名，並在不同版本之間按函式分組。它在你的電腦上讀取每個 dSYM：一個 `.dSYM` 套件、包含它們的資料夾（例如封存的 `dSYMs` 資料夾）、App Store Connect 提供的包含它們的 zip，或 dSYM 的 DWARF 檔案。它只傳送每個二進位檔的 UUID、架構和函式名稱，並使用遙測擷取金鑰寫入，而不是 API 金鑰。函式已被移除的二進位檔會被略過，並發出警告。請參閱 [上傳 dSYM](/docs/rum/mobile-setup#上傳-dsym)。
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--app <name>` | 否 | 這些 dSYM 所屬的應用程式，以其 `service.name` 表示，與它們一起保存 | |
+| `--ingestion-key <key>` | 否 | 專案的遙測擷取金鑰 | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 讓專案的資料檢查與一個 YAML 檔案一致，因此檢查可以保存在儲存庫中，並像程式碼一樣接受審查。檔案中任何一處有錯誤，就不會套用任何內容，並以錯誤結束。檔案的格式請參閱 [檢查與對帳](/docs/data-observability/checks)。
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 列出 CLI 為之提供命令的每種記錄：它的命令、單數和複數名稱、類型和 API 路徑，以及總數。JSON 給出每種記錄的 `name`、`singularName`、`pluralName`、`modelType`、`apiPath`、`operations` 和 `actions`。
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | 選項 | 必要 | 說明 | 預設值 |
 | --- | --- | --- | --- |
 | `--type <type>` | 否 | 記錄用 `database`，遙測資料用 `analytics` | 兩者都有 |
+| `--search <term>` | 否 | 依命令名稱、單複數名稱或 API 路徑篩選資源 | |
+
+### `oneuptime doctor`
+
+檢查 CLI 憑證、伺服器可達性、CLI 與伺服器版本一致性、驗證狀態，以及使用管理員金鑰時檢查 `/api/admin/health/doctor`。
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+使用便於維運的服務、嚴重等級、時間範圍與文字搜尋篩選條件查詢並追蹤應用程式日誌。
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| 選項 | 必要 | 說明 | 預設值 |
+| --- | --- | --- | --- |
+| `--service <name>` | 否 | 依服務名稱或 UUID 篩選 | |
+| `--severity <level>` | 否 | 依嚴重等級篩選：`Trace`、`Debug`、`Information`、`Warning`、`Error` 或 `Fatal` | |
+| `--since <duration>` | 否 | 相對時間如 `15m`、`1h`、`24h`、`7d`，或 ISO 時間戳記 | `1h` |
+| `--search <text>` | 否 | 篩選符合此文字的日誌內容 | |
+| `--limit <n>` | 否 | 每次查詢傳回的最大日誌筆數 | `50` |
+| `-f, --follow` | 否 | 持續輪詢新日誌直到中斷 | |
+| `--interval <seconds>` | 否 | 啟用 `--follow` 時的輪詢間隔（秒） | `2` |
+
+### `oneuptime completion`
+
+產生適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼。
+
+```bash
+oneuptime completion <shell>
+```
+
+| 引數 | 必要 | 說明 |
+| --- | --- | --- |
+| `<shell>` | 是 | 目標 Shell：`bash`、`zsh` 或 `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | 沒有 `--api-key` 旗標提供金鑰時使用的 API 金鑰 |
 | `ONEUPTIME_URL` | 沒有 `--url` 旗標提供位址時使用的 OneUptime 位址 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 沒有 `--ingestion-key` 旗標提供金鑰時，`oneuptime deploy` 寫入所用的遙測擷取金鑰 |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 沒有 `--ingestion-key` 旗標提供金鑰時，`oneuptime deploy`、`oneuptime dbt upload` 和 `oneuptime dsym upload` 寫入所用的遙測擷取金鑰 |
 | `NO_COLOR` | 設為任意值即關閉顏色 |
 
 ## 檔案

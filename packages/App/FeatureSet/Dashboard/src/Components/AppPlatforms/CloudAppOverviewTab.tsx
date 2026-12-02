@@ -9,8 +9,10 @@ import CloudApp from "Common/Models/DatabaseModels/CloudApp";
 import CloudAppRevision from "Common/Models/DatabaseModels/CloudAppRevision";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import CloudResourceInstance from "Common/Models/DatabaseModels/CloudResourceInstance";
+import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
@@ -31,7 +33,7 @@ import {
   fetchSpanMetrics,
   formatBytes,
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatPercent,
 } from "../TelemetryResource/telemetryMetrics";
 import { CLOUD_APP_METRIC_DESCRIPTIONS } from "../MetricDescriptions/CloudMetricDescriptions";
@@ -41,21 +43,51 @@ import {
   CloudAppChangeMarker,
   CloudAppChangeMarkerKind,
   CloudAppRevisionState,
+  CloudAppState,
   countLiveInstancesByRevision,
   getCloudAppAttributeNoun,
   getCloudAppAttributes,
   getCloudAppChangeMarkers,
   getCloudAppDetailAttributeKeys,
   getCloudAppRevisionNoun,
+  getCloudAppState,
   getCloudAppTelemetryFilters,
   getShortRevision,
 } from "../../Pages/AppPlatforms/Utils/CloudApps";
 import { isCloudInstanceLive } from "../../Pages/AppPlatforms/Utils/CloudResourceTelemetryScope";
+import {
+  CLOUD_APP_CHART_LOAD_FAILED,
+  CLOUD_APP_LOAD_FAILED_SUBLABEL,
+  CloudAppSetupRow,
+  getCloudAppInstancesTileNote,
+  getCloudAppSetupRows,
+  getCloudAppTraceTileNote,
+  getCloudAppUsageTileNote,
+  isCloudAppSetupIncomplete,
+  showsCloudAppUsageTiles,
+} from "../../Pages/AppPlatforms/Utils/CloudAppTelemetrySetup";
+import {
+  AppServiceSiteInstance,
+  getAppServiceRunningInstances,
+} from "Common/Types/Cloud/AppServiceSiteActivity";
+import { CloudAppAzure } from "./useCloudAppAzure";
+import { CloudAppPlatform } from "./useCloudAppPlatform";
+import {
+  CloudAppPlatformFigure,
+  CloudAppPlatformProfile,
+  CloudAppPlatformTile,
+  getCloudAppPlatformProfile,
+} from "../../Pages/AppPlatforms/Utils/CloudAppPlatformMetrics";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { APP_INSTANCE_COUNT } from "./CloudAppCells";
 import {
   CLOUD_APP_REVISION_STATE_COLORS,
   REVISION_REPLACED,
 } from "./CloudAppRevisionsTab";
+import CloudAppAzureMonitorCard from "./CloudAppAzureMonitorCard";
+import CloudAppPlatformMonitorCard from "./CloudAppPlatformMonitorCard";
+import CloudAppSetupCheckCard from "./CloudAppSetupCheckCard";
 
 /*
  * An App Platforms app's Overview tab: how it is doing in the range picked
@@ -72,7 +104,37 @@ import {
  * (ResourceOverview): each attribute named as the app's telemetry chips
  * name it, its key under it - "Cluster" over "aws.ecs.cluster.arn" - and
  * the revision it runs under the attribute it is read from.
+ *
+ * A number is shown only where it was measured (issue #6770): an app that
+ * sends no traces reads "No traces received" where its requests, error rate
+ * and latency would be, not "0"; one whose telemetry names no instance reads
+ * "Not reported", not "0 instances"; CPU and memory read "Not on Azure App
+ * Service" where the platform gives an app none; a failed read reads "—"
+ * over "could not load". While any of that is missing the tab leads with
+ * its Setup check, which says what to send. An App Service app whose site
+ * (or slot) Azure Monitor reports has the site's own numbers under its own
+ * (CloudAppAzureMonitorCard), and an app of another platform whose provider
+ * measures the resource it runs as - a Container App, a Cloud Run, App
+ * Engine, App Runner or ECS service - has that resource's
+ * (CloudAppPlatformMonitorCard, #6794).
  */
+
+// Whether a platform's section shows the app's CPU and its memory.
+export function showsCloudAppPlatformUsage(
+  profile: CloudAppPlatformProfile | null,
+): boolean {
+  const figures: Array<CloudAppPlatformFigure> = (profile?.tiles || []).map(
+    (tile: CloudAppPlatformTile): CloudAppPlatformFigure => {
+      return tile.figure;
+    },
+  );
+
+  return (
+    figures.includes(CloudAppPlatformFigure.Cpu) &&
+    (figures.includes(CloudAppPlatformFigure.Memory) ||
+      figures.includes(CloudAppPlatformFigure.MemoryPercent))
+  );
+}
 
 export const DEPLOY_MARKER_LABEL: string = translationKey(
   "Deployed revision {{revision}}",
@@ -86,6 +148,10 @@ export const RUNNING_NOW_EMPTY: string = translationKey(
 );
 export const RUNNING_NOW_SPLIT: string = translationKey(
   "More than one revision is running: a deploy in progress, or traffic split between them.",
+);
+// The Instances tile's line while it counts what Azure says runs.
+export const APP_INSTANCES_AS_AZURE_REPORTS: string = translationKey(
+  "running, as Azure reports",
 );
 export const APP_DETAILS_DESCRIPTION: string = translationKey(
   "The resource attributes this app's telemetry is matched on, and the revision it runs.",
@@ -146,6 +212,23 @@ export interface ComponentProps {
   end: Date;
   // Bumped by a refresh: the numbers are read again.
   refreshToken: number;
+  /*
+   * The app's Traces tab on the requests its Error rate counts that failed
+   * (#9593): the page builds it, as it knows its own address and window.
+   */
+  failedRequestsRoute?: Route | undefined;
+  /*
+   * An App Service app's site in Azure, as the page read it for every tab
+   * (useCloudAppAzure): its Azure Monitor section and Setup check rows.
+   */
+  azure?: CloudAppAzure | undefined;
+  /*
+   * The resource another platform's app runs as, as the page read it
+   * (useCloudAppPlatform, #6794): its platform section and Setup check row.
+   */
+  platform?: CloudAppPlatform | undefined;
+  // Opens the steps that send the app's traces, metrics and logs.
+  onSetUpTelemetry?: (() => void) | undefined;
 }
 
 const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
@@ -155,6 +238,13 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
   const ruledListClassName: string = useCardRuledListClassName();
   const [metrics, setMetrics] = useState<SpanMetrics | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  // The site (or slot) Azure Monitor reports an App Service app as, once found.
+  const platformResource: CloudResource | null = props.azure?.site || null;
+  // Any other platform's resource, and how its section reads it.
+  const otherResource: CloudResource | null = props.platform?.resource || null;
+  const otherProfile: CloudAppPlatformProfile | null = otherResource
+    ? getCloudAppPlatformProfile(otherResource.cloudResourceType)
+    : null;
 
   const filters: Record<string, string> = getCloudAppTelemetryFilters({
     environment: props.environment,
@@ -187,7 +277,20 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
         }
       })
       .catch((): void => {
+        // Unknown, not zero: the tiles read "could not load".
         if (!ignore) {
+          setMetrics((previous: SpanMetrics | null): SpanMetrics => {
+            return {
+              total: 0,
+              errors: 0,
+              errorRatePercent: null,
+              p95DurationMs: null,
+              countSeries: previous?.countSeries || [],
+              errorSeries: previous?.errorSeries || [],
+              p95Series: previous?.p95Series || [],
+              failed: true,
+            };
+          });
           setIsLoading(false);
         }
       });
@@ -234,72 +337,222 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
     },
   );
 
-  const m: SpanMetrics | null = metrics;
+  const isRunning: boolean =
+    getCloudAppState(props.app.lastSeenAt, now) === CloudAppState.Running;
+  // Any instance the app ever named: a stale one is kept until it is swept.
+  const hasReportedInstances: boolean = props.instances.length > 0;
+
+  /*
+   * A failed read is unknown, not zero (a RUM application's tiles read the
+   * same): its tiles read "—" over "could not load".
+   */
+  const spanReadFailed: boolean = Boolean(metrics?.failed);
+  const m: SpanMetrics | null = metrics && !metrics.failed ? metrics : null;
+  // Nothing from the app's traces to show: "No traces received".
+  const traceNote: string | undefined = getCloudAppTraceTileNote({
+    app: props.app,
+    metrics,
+  });
+  const usageNote: (hasReading: boolean) => string | undefined = (
+    hasReading: boolean,
+  ): string | undefined => {
+    return getCloudAppUsageTileNote({
+      cloudPlatform: props.app.cloudPlatform,
+      isRunning,
+      hasReading,
+      translator,
+    });
+  };
+  const cpuNote: string | undefined = usageNote(avgCpu !== null);
+  const memoryNote: string | undefined = usageNote(hasMemory);
+  /*
+   * The instances Azure says the site runs (#10294): what the Instances
+   * tile counts while the app's own telemetry names none.
+   */
+  const azureInstances: Array<AppServiceSiteInstance> | null = props.azure
+    ?.activity?.instances.items
+    ? getAppServiceRunningInstances(props.azure.activity.instances.items)
+    : null;
+  const countsAzureInstances: boolean = Boolean(
+    isRunning &&
+      !hasReportedInstances &&
+      azureInstances &&
+      azureInstances.length > 0,
+  );
+  const instancesNote: string | undefined = countsAzureInstances
+    ? undefined
+    : getCloudAppInstancesTileNote({
+        isRunning,
+        hasReportedInstances,
+      });
 
   const tiles: Array<ResourceOverviewTile> = [
     {
       title: "Requests",
-      value: m ? formatCompact(m.total) : "—",
+      value: m ? formatCompact(m.total, translator) : undefined,
+      valueNote: traceNote,
       icon: IconProp.Workflow,
       iconColor: "sky",
       loading: isLoading,
-      sublabel: "selected range",
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : traceNote
+          ? undefined
+          : "selected range",
       description: CLOUD_APP_METRIC_DESCRIPTIONS.requests,
     },
     {
       title: "Error rate",
-      value: m ? formatPercent(m.errorRatePercent) : "—",
+      value: m ? formatPercent(m.errorRatePercent, translator) : undefined,
+      valueNote: traceNote,
       icon: IconProp.Alert,
       iconColor: "rose",
       loading: isLoading,
-      sublabel: m
-        ? translator.translateTemplate("{{errors}} errored", {
-            errors: formatCompact(m.errors),
-          })
-        : undefined,
-      percent: m ? m.errorRatePercent : null,
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : m && !traceNote
+          ? translator.translateTemplate("{{errors}} errored", {
+              errors: formatCompact(m.errors, translator),
+            })
+          : undefined,
+      percent: m && !traceNote ? m.errorRatePercent : null,
       higherIsBetter: false,
       thresholds: { warn: 1, danger: 5 },
+      // The requests it counts that failed, while there is a figure.
+      to: m && !traceNote ? props.failedRequestsRoute : undefined,
       description: CLOUD_APP_METRIC_DESCRIPTIONS.errorRate,
     },
     {
       title: "p95 latency",
-      value: m ? formatDurationMs(m.p95DurationMs) : "—",
+      value: m
+        ? formatDurationMsInLanguage(m.p95DurationMs, translator)
+        : undefined,
+      valueNote: traceNote,
       icon: IconProp.Clock,
       iconColor: "emerald",
       loading: isLoading,
-      sublabel: "selected range",
+      sublabel: spanReadFailed
+        ? CLOUD_APP_LOAD_FAILED_SUBLABEL
+        : traceNote
+          ? undefined
+          : "selected range",
       description: CLOUD_APP_METRIC_DESCRIPTIONS.p95Latency,
     },
     {
       title: "Instances",
-      value: formatCompact(liveInstances.length),
+      value: formatCompact(
+        countsAzureInstances && azureInstances
+          ? azureInstances.length
+          : liveInstances.length,
+        translator,
+      ),
+      valueNote: instancesNote,
       icon: IconProp.Cube,
       iconColor: "amber",
-      sublabel: translator.translateTemplate(
-        "live in the last {{minutes}} min",
-        { minutes: CLOUD_APP_LIVE_WINDOW_MINUTES },
-      ),
+      // The note says it all: the line under it would only repeat it.
+      sublabel: instancesNote
+        ? undefined
+        : countsAzureInstances
+          ? APP_INSTANCES_AS_AZURE_REPORTS
+          : translator.translateTemplate("live in the last {{minutes}} min", {
+              minutes: CLOUD_APP_LIVE_WINDOW_MINUTES,
+            }),
       description: CLOUD_APP_METRIC_DESCRIPTIONS.instances,
     },
+  ];
+
+  const usageTiles: Array<ResourceOverviewTile> = [
     {
       title: "CPU",
-      value: formatPercent(avgCpu),
+      value: formatPercent(avgCpu, translator),
+      valueNote: cpuNote,
       icon: IconProp.ChartBar,
       iconColor: "blue",
-      sublabel: "avg across live instances",
-      percent: avgCpu,
+      sublabel: cpuNote ? undefined : "avg across live instances",
+      percent: cpuNote ? undefined : avgCpu,
       description: CLOUD_APP_METRIC_DESCRIPTIONS.cpu,
     },
     {
       title: "Memory",
-      value: hasMemory ? formatBytes(totalMemory) : "—",
+      value: hasMemory ? formatBytes(totalMemory, translator) : undefined,
+      valueNote: memoryNote,
       icon: IconProp.SquareStack,
       iconColor: "violet",
-      sublabel: "total across live instances",
+      sublabel: memoryNote ? undefined : "total across live instances",
       description: CLOUD_APP_METRIC_DESCRIPTIONS.memory,
     },
   ];
+
+  /*
+   * Once the platform's section below shows the CPU and memory its provider
+   * measures - an App Service site's, a Container App's, a Cloud Run, App
+   * Engine, App Runner or ECS service's - while the app reports neither,
+   * the two tiles that would only say "Not on Azure App Service" or "Not
+   * reported" above those numbers give way, and the other four fill one
+   * row.
+   */
+  const showsUsageTiles: boolean = showsCloudAppUsageTiles({
+    hasCpuReading: avgCpu !== null,
+    hasMemoryReading: hasMemory,
+    hasPlatformUsage:
+      Boolean(platformResource) || showsCloudAppPlatformUsage(otherProfile),
+  });
+  const shownTiles: Array<ResourceOverviewTile> = showsUsageTiles
+    ? [...tiles, ...usageTiles]
+    : tiles;
+
+  /*
+   * The Setup check leads the tab while any signal is missing (#10294):
+   * every row the app has - for an App Service app its Azure Monitor
+   * connection and metrics too - and the card while one needs something
+   * done, never just because the app runs.
+   */
+  const setupRows: Array<CloudAppSetupRow> = getCloudAppSetupRows({
+    app: props.app,
+    isRunning,
+    hasReportedInstances,
+    azureMonitor: props.azure?.lookup,
+    platformMonitor: props.platform?.lookup,
+    diagnosticLogsLastReceivedAt: props.azure?.diagnosticLogsLastReceivedAt,
+    azureActivity: props.azure?.activity,
+    now,
+    translator,
+  });
+  const environmentId: string = props.app.cloudResourceId?.toString() || "";
+  const guideRoute: Route | null = environmentId
+    ? RouteUtil.populateRouteParams(
+        RouteMap[PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_DOCUMENTATION] as Route,
+        { modelId: new ObjectID(environmentId) },
+      )
+    : null;
+  const setupCheck: ReactElement =
+    isCloudAppSetupIncomplete(setupRows) &&
+    (guideRoute || props.onSetUpTelemetry) ? (
+      <CloudAppSetupCheckCard
+        rows={setupRows}
+        guideRoute={guideRoute || undefined}
+        onOpenGuide={props.onSetUpTelemetry}
+        onSetUpTelemetry={props.onSetUpTelemetry}
+        connectRoute={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.CLOUD_CONNECT] as Route,
+        )}
+      />
+    ) : (
+      <></>
+    );
+
+  /*
+   * The trace charts have nothing to draw for an app that sends no traces:
+   * the tiles and the Setup check say why, so the charts give way - to the
+   * site's own numbers, for an App Service app Azure Monitor reports.
+   */
+  const showsTraceCharts: boolean = !traceNote;
+  /*
+   * "Running now" lists the instances by revision; for an app that names
+   * none it has nothing to list, and the Setup check says why.
+   */
+  const showsRunningNow: boolean = !(isRunning && !hasReportedInstances);
+  const chartSyncId: string = `cloud-app-${props.app._id?.toString() || ""}`;
 
   const markers: Array<CloudAppChangeMarker> = getCloudAppChangeMarkers({
     revisions: props.revisions,
@@ -417,139 +670,187 @@ const CloudAppOverviewTab: FunctionComponent<ComponentProps> = (
 
   return (
     <div data-testid="cloud-app-overview">
+      {setupCheck}
+
       <div
-        className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-3"
+        className={`mb-6 grid grid-cols-2 gap-4 ${
+          showsUsageTiles ? "lg:grid-cols-3" : "lg:grid-cols-4"
+        }`}
         data-testid="cloud-app-tiles"
       >
-        {tiles.map((tile: ResourceOverviewTile): ReactElement => {
+        {shownTiles.map((tile: ResourceOverviewTile): ReactElement => {
           return <ResourceOverviewTileCard key={tile.title} {...tile} />;
         })}
       </div>
 
-      <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <ChartCard
-          title="Requests"
-          icon={IconProp.Workflow}
-          iconColor="sky"
-          series={
-            [
-              { seriesName: "Requests", data: m?.countSeries ?? [] },
-              { seriesName: "Errors", data: m?.errorSeries ?? [] },
-            ] as Array<SeriesPoint>
-          }
-          windowStart={props.start}
-          windowEnd={props.end}
-          syncId={`cloud-app-${props.app._id?.toString() || ""}`}
-          showLegend={true}
-          loading={isLoading && !m}
-          description={CLOUD_APP_METRIC_DESCRIPTIONS.requestsChart}
-          timeReferenceLines={referenceLines}
-        />
-        <ChartCard
-          title="p95 latency"
-          icon={IconProp.Clock}
-          iconColor="emerald"
-          series={
-            [
-              { seriesName: "p95 latency", data: m?.p95Series ?? [] },
-            ] as Array<SeriesPoint>
-          }
-          windowStart={props.start}
-          windowEnd={props.end}
-          syncId={`cloud-app-${props.app._id?.toString() || ""}`}
-          yFormatter={(value: number): string => {
-            return formatDurationMs(value);
-          }}
-          loading={isLoading && !m}
-          description={CLOUD_APP_METRIC_DESCRIPTIONS.latencyChart}
-          timeReferenceLines={referenceLines}
-        />
-      </div>
-
-      <div className="mb-6">
-        <Card
-          title={RUNNING_NOW_TITLE}
-          description={CLOUD_APP_METRIC_DESCRIPTIONS.rollout}
+      {showsTraceCharts ? (
+        <div
+          className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2"
+          data-testid="cloud-app-trace-charts"
         >
-          {runningRevisions.length === 0 ? (
-            <p
-              className="text-sm text-gray-500"
-              data-testid="cloud-app-running-now-empty"
-            >
-              {translator.translateText(RUNNING_NOW_EMPTY)}
-            </p>
-          ) : (
-            <>
-              <ul className="space-y-4" data-testid="cloud-app-running-now">
-                {runningRevisions.map(
-                  (entry: [string, number]): ReactElement => {
-                    const [revision, count] = entry;
-                    const share: number =
-                      totalRunning > 0 ? (count / totalRunning) * 100 : 0;
-                    const isCurrent: boolean =
-                      revision === props.app.currentRevision;
-                    const state: CloudAppRevisionState = isCurrent
-                      ? CloudAppRevisionState.Current
-                      : CloudAppRevisionState.Running;
+          <ChartCard
+            title="Requests"
+            icon={IconProp.Workflow}
+            iconColor="sky"
+            series={
+              [
+                { seriesName: "Requests", data: m?.countSeries ?? [] },
+                { seriesName: "Errors", data: m?.errorSeries ?? [] },
+              ] as Array<SeriesPoint>
+            }
+            windowStart={props.start}
+            windowEnd={props.end}
+            syncId={chartSyncId}
+            showLegend={true}
+            loading={isLoading && !m && !spanReadFailed}
+            description={CLOUD_APP_METRIC_DESCRIPTIONS.requestsChart}
+            emptyMessage={
+              spanReadFailed ? CLOUD_APP_CHART_LOAD_FAILED : undefined
+            }
+            timeReferenceLines={referenceLines}
+          />
+          <ChartCard
+            title="p95 latency"
+            icon={IconProp.Clock}
+            iconColor="emerald"
+            series={
+              [
+                { seriesName: "p95 latency", data: m?.p95Series ?? [] },
+              ] as Array<SeriesPoint>
+            }
+            windowStart={props.start}
+            windowEnd={props.end}
+            syncId={chartSyncId}
+            yFormatter={(value: number): string => {
+              return formatDurationMsInLanguage(value, translator);
+            }}
+            loading={isLoading && !m && !spanReadFailed}
+            description={CLOUD_APP_METRIC_DESCRIPTIONS.latencyChart}
+            emptyMessage={
+              spanReadFailed ? CLOUD_APP_CHART_LOAD_FAILED : undefined
+            }
+            timeReferenceLines={referenceLines}
+          />
+        </div>
+      ) : (
+        <></>
+      )}
 
-                    return (
-                      <li
-                        key={revision}
-                        data-testid="cloud-app-running-revision"
-                        data-current={isCurrent ? "true" : "false"}
-                      >
-                        <div className="flex items-center justify-between gap-3 text-sm">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="min-w-0 truncate font-mono text-gray-900"
-                              title={revision}
-                            >
-                              <bdi>
-                                {getShortRevision({
-                                  revision,
-                                  appName: props.app.name,
-                                })}
-                              </bdi>
+      {platformResource ? (
+        <CloudAppAzureMonitorCard
+          resource={platformResource}
+          start={props.start}
+          end={props.end}
+          refreshToken={props.refreshToken}
+          syncId={chartSyncId}
+          timeReferenceLines={referenceLines}
+        />
+      ) : (
+        <></>
+      )}
+
+      {otherResource && otherProfile ? (
+        <CloudAppPlatformMonitorCard
+          resource={otherResource}
+          profile={otherProfile}
+          start={props.start}
+          end={props.end}
+          refreshToken={props.refreshToken}
+          syncId={chartSyncId}
+          timeReferenceLines={referenceLines}
+        />
+      ) : (
+        <></>
+      )}
+
+      {showsRunningNow ? (
+        <div className="mb-6">
+          <Card
+            title={RUNNING_NOW_TITLE}
+            description={CLOUD_APP_METRIC_DESCRIPTIONS.rollout}
+          >
+            {runningRevisions.length === 0 ? (
+              <p
+                className="text-sm text-gray-500"
+                data-testid="cloud-app-running-now-empty"
+              >
+                {translator.translateText(RUNNING_NOW_EMPTY)}
+              </p>
+            ) : (
+              <>
+                <ul className="space-y-4" data-testid="cloud-app-running-now">
+                  {runningRevisions.map(
+                    (entry: [string, number]): ReactElement => {
+                      const [revision, count] = entry;
+                      const share: number =
+                        totalRunning > 0 ? (count / totalRunning) * 100 : 0;
+                      const isCurrent: boolean =
+                        revision === props.app.currentRevision;
+                      const state: CloudAppRevisionState = isCurrent
+                        ? CloudAppRevisionState.Current
+                        : CloudAppRevisionState.Running;
+
+                      return (
+                        <li
+                          key={revision}
+                          data-testid="cloud-app-running-revision"
+                          data-current={isCurrent ? "true" : "false"}
+                        >
+                          <div className="flex items-center justify-between gap-3 text-sm">
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="min-w-0 truncate font-mono text-gray-900"
+                                title={revision}
+                              >
+                                <bdi>
+                                  {getShortRevision({
+                                    revision,
+                                    appName: props.app.name,
+                                  })}
+                                </bdi>
+                              </span>
+                              <Pill
+                                text={CLOUD_APP_REVISION_STATE_LABELS[state]}
+                                color={CLOUD_APP_REVISION_STATE_COLORS[state]}
+                              />
                             </span>
-                            <Pill
-                              text={CLOUD_APP_REVISION_STATE_LABELS[state]}
-                              color={CLOUD_APP_REVISION_STATE_COLORS[state]}
+                            <span className="flex-shrink-0 text-gray-500">
+                              {translator.translatePlural(
+                                APP_INSTANCE_COUNT,
+                                count,
+                              )}
+                            </span>
+                          </div>
+                          <div className="mt-2 h-1.5 w-full rounded-full bg-gray-100">
+                            <div
+                              className={`h-1.5 rounded-full ${
+                                isCurrent ? "bg-emerald-500" : "bg-amber-400"
+                              }`}
+                              style={{ width: `${share}%` }}
                             />
-                          </span>
-                          <span className="flex-shrink-0 text-gray-500">
-                            {translator.translatePlural(
-                              APP_INSTANCE_COUNT,
-                              count,
-                            )}
-                          </span>
-                        </div>
-                        <div className="mt-2 h-1.5 w-full rounded-full bg-gray-100">
-                          <div
-                            className={`h-1.5 rounded-full ${
-                              isCurrent ? "bg-emerald-500" : "bg-amber-400"
-                            }`}
-                            style={{ width: `${share}%` }}
-                          />
-                        </div>
-                      </li>
-                    );
-                  },
+                          </div>
+                        </li>
+                      );
+                    },
+                  )}
+                </ul>
+                {runningRevisions.length > 1 ? (
+                  <p
+                    className="mt-4 text-sm text-gray-500"
+                    data-testid="cloud-app-running-now-split"
+                  >
+                    {translator.translateText(RUNNING_NOW_SPLIT)}
+                  </p>
+                ) : (
+                  <></>
                 )}
-              </ul>
-              {runningRevisions.length > 1 ? (
-                <p
-                  className="mt-4 text-sm text-gray-500"
-                  data-testid="cloud-app-running-now-split"
-                >
-                  {translator.translateText(RUNNING_NOW_SPLIT)}
-                </p>
-              ) : (
-                <></>
-              )}
-            </>
-          )}
-        </Card>
-      </div>
+              </>
+            )}
+          </Card>
+        </div>
+      ) : (
+        <></>
+      )}
 
       <Card title="Details" description={APP_DETAILS_DESCRIPTION}>
         <div className={ruledListClassName}>

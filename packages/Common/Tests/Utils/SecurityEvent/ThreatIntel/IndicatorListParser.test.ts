@@ -144,8 +144,10 @@ describe("each value is typed by its shape", () => {
   });
 
   test.each([
-    ["198.51.100.0/24", "a range is many addresses"],
-    ["2001:db8::/32", "an IPv6 range"],
+    // A range is one now (#11518, IndicatorRanges.test.ts); one too broad is not.
+    ["0.0.0.0/0", "a range of every IPv4 address"],
+    ["224.0.0.0/3", "a range wider than /8"],
+    ["2000::/3", "an IPv6 range wider than /16"],
     ["999.1.1.1", "not an address"],
     ["localhost", "a name without a domain"],
     ["hello", "a word"],
@@ -169,9 +171,30 @@ describe("each value is typed by its shape", () => {
     expect(classifyIndicatorValue(longUrl)).toBeNull();
   });
 
+  test("canonicalizes IPv4-mapped IPv6 and expanded IPv6 addresses", () => {
+    expect(classifyIndicatorValue("::ffff:198.51.100.7")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv4Address,
+      value: "198.51.100.7",
+    });
+    expect(classifyIndicatorValue("[::FFFF:198.51.100.7]:443")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv4Address,
+      value: "198.51.100.7",
+    });
+    expect(classifyIndicatorValue("2001:0DB8:0:0::1")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv6Address,
+      value: "2001:db8::1",
+    });
+    expect(classifyIndicatorValue("[2001:db8:0:0::1]:443")).toEqual({
+      type: ThreatIntelIndicatorType.Ipv6Address,
+      value: "2001:db8::1",
+    });
+  });
+
   test("values are stored as a STIX pattern's are, so both kinds of feed match the same events", () => {
     for (const [pattern, listValue] of [
       ["[ipv4-addr:value = '192.0.2.44']", "192.0.2.44"],
+      ["[ipv6-addr:value = '::ffff:198.51.100.7']", "::ffff:198.51.100.7"],
+      ["[ipv6-addr:value = '2001:db8:0:0::1']", "2001:db8:0:0::1"],
       ["[domain-name:value = 'C2.Evil.Example']", "C2.Evil.Example"],
       ["[url:value = 'http://Evil.Example/x']", "http://Evil.Example/x"],
       [`[file:hashes.'SHA-256' = '${SHA256.toUpperCase()}']`, SHA256],
@@ -222,12 +245,28 @@ describe("what the parse counts", () => {
 
   test("lines OneUptime cannot match are counted, not guessed at", () => {
     const result: IndicatorListParseResult = parse(
-      ["198.51.100.0/24", "hello world", "192.0.2.1"].join("\n"),
+      ["localhost", "hello world", "192.0.2.1"].join("\n"),
     );
 
     expect(valuesOf(result)).toEqual(["ipv4-addr 192.0.2.1"]);
     expect(result.unsupported).toBe(2);
     expect(result.lines).toBe(3);
+  });
+
+  test("a range is read as one, and a range too broad to match is counted apart", () => {
+    const result: IndicatorListParseResult = parse(
+      ["198.51.100.0/24", "0.0.0.0/0", "2001:db8::/32", "192.0.2.1"].join("\n"),
+    );
+
+    expect(valuesOf(result)).toEqual([
+      "ipv4-addr 198.51.100.0/24",
+      "ipv6-addr 2001:db8::/32",
+      "ipv4-addr 192.0.2.1",
+    ]);
+    expect(result.ranges).toBe(2);
+    expect(result.broadRanges).toBe(1);
+    expect(result.unsupported).toBe(0);
+    expect(result.lines).toBe(4);
   });
 
   test("the list is cut at the limit, and the rest is counted", () => {
@@ -250,6 +289,8 @@ describe("what the parse counts", () => {
         values: [],
         lines: 0,
         duplicates: 0,
+        ranges: 0,
+        broadRanges: 0,
         unsupported: 0,
         overLimit: 0,
       });

@@ -1,6 +1,9 @@
-# Nettsted-overvåking
+# Nettsted-monitor
 
-En nettstedsmonitor sjekker at en nettside svarer. Ved hver sjekk ber en sonde om sidens URL, og monitoren går frakoblet og erklærer en hendelse når siden ikke svarer eller svarer med en feil. For å kalle et endepunkt med en metode, hoder eller en brødtekst bruker du heller en [API-monitor](/docs/monitor/api-monitor).
+En nettstedsmonitor sjekker at en nettside svarer. Ved hver sjekk ber en sonde om sidens URL, og monitoren går offline og erklærer en hendelse når siden ikke svarer eller svarer med en feil. For å kalle et endepunkt med en metode, hoder eller en brødtekst bruker du heller en [API-monitor](/docs/monitor/api-monitor).
+
+> [!TIP]
+> Ny her? Følg guiden først: [Få beskjed når nettstedet eller API-et ditt går ned](/docs/guides/website-down).
 
 :::cards
 - [Opprett monitoren](#opprett-en-nettstedsmonitor): Seks trinn i dashbordet.
@@ -25,13 +28,15 @@ flowchart TB
     criteria -->|"2xx eller 3xx"| up["I drift"]
 ```
 
-Når ingen av monitorens kriterier leser svarets brødtekst (et filter **Svartekst** eller **JavaScript Expression**), sender sonden en forespørsel `HEAD` i stedet for en `GET`, og gjentar den som `GET` hvis serveren avviser `HEAD`. Tilgangsloggene på serveren din kan vise begge.
+Når ingen av monitorens kriterier leser svarets brødtekst (et filter **Svartekst** eller **JavaScript-uttrykk**), sender sonden en forespørsel `HEAD` i stedet for en `GET`, og gjentar den som `GET` hvis serveren avviser `HEAD`. Tilgangsloggene på serveren din kan vise begge.
 
-En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke nettstedet ditt som frakoblet.
+Sonden sjekker nettstedets sertifikat slik en nettleser gjør, også om utstederen har tilbakekalt det. Et tilbakekalt sertifikat får sjekken til å mislykkes på samme måte som et utløpt: monitoren blir offline, og feilårsaken sier at sertifikatet ble tilbakekalt. **Tillat selvsignerte sertifikater** slår av disse sjekkene for monitorens eget vertsnavn.
+
+En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke nettstedet ditt som offline.
 
 ## Før du starter
 
-- **En rolle som kan opprette monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en egendefinert rolle med tillatelsen Create Monitor.
+- **En rolle som kan opprette monitorer**: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Monitoradministrator eller Monitormedlem, eller en egendefinert rolle med tillatelsen Create Monitor.
 - **En sonde som når nettstedet.** Prosjektets standardsonder velges for hver nye monitor. Står det en brannmur foran nettstedet, tillater du [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et nettsted på et privat nettverk trenger en [egendefinert sonde](/docs/probe/custom-probe) i det nettverket, som får nå private adresser: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
 
 ## Opprett en nettstedsmonitor
@@ -41,21 +46,21 @@ En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resul
 
 Gå til **Monitorer**, og klikk på **Opprett monitor**. Velg **Nettsted** under **Monitortype**.
 
-### Gi den et navn
-
-Angi et **Navn**, som `Marketing site`, og klikk så på **Neste**.
-
 ### Angi URL-en
 
-Angi sidens fullstendige adresse under **Nettsted-URL**, inkludert `https://`, som `https://example.com`. For å endre omdirigeringer, sertifikater, tidsavbruddet eller nye forsøk åpner du **Flere felt** under (se [Konfigurasjonsalternativer](#konfigurasjonsalternativer)).
+Angi sidens fullstendige adresse under **Nettsted-URL**, inkludert `https://`, som `https://example.com`.
+
+### Gi den et navn
+
+**Navn** fylles ut fra det du anga, som `example.com`. Behold det, eller angi ditt eget, som `Marketing site`, og klikk så på **Neste**.
 
 ### Test den
 
-Klikk på **Test monitor**, velg en sonde under **Velg sonde**, og klikk på **Kjør test**. **Resultat av overvåkingstest** viser hva sonden fikk tilbake.
+For å endre omdirigeringer, sertifikater, tidsavbruddet eller nye forsøk åpner du **Flere felt** under **Monitor-mål** (se [Konfigurasjonsalternativer](#konfigurasjonsalternativer)). Klikk på **Test monitor**: testen starter på en sonde som sjekker monitoren. Velg en annen under **Velg sonde** om du vil, og klikk så på **Kjør test**. **Resultat av monitortest** viser hva sonden fikk tilbake. Det sier også hvilket kriterium svaret oppfyller og hva som ville fulgt: statusen, hendelsen eller varselet, og hvem som får beskjed.
 
 ### Gå gjennom kriteriene
 
-**Monitorkriterier** starter med [standardkriteriene](#standardkriterier): frakoblet når nettstedet ikke svarer eller svarer med en feil, tilkoblet ved enhver status `2xx` eller `3xx`. Endre dem ved behov, og klikk så på **Neste**.
+**Kriterier** starter med [standardkriteriene](#standardkriterier): offline når nettstedet ikke svarer eller svarer med en feil, tilkoblet ved enhver status `2xx` eller `3xx`. Endre dem ved behov, og klikk så på **Neste**.
 
 ### Velg sonder og opprett
 
@@ -66,7 +71,7 @@ Behold eller endre **Sonder** og **Overvåkingsintervall** (det starter på **Hv
 
 ### Nettsted-URL
 
-Siden som skal sjekkes, som fullstendig URL med skjema: `https://example.com`, `https://example.com/pricing` eller `http://example.com:8080/health`. Du kan sette en [overvåkingshemmelighet](/docs/monitor/monitor-secrets) inn i URL-en som `{{monitorSecrets.NAME}}`, for eksempel et token i spørrestrengen.
+Siden som skal sjekkes, som fullstendig URL med skjema: `https://example.com`, `https://example.com/pricing` eller `http://example.com:8080/health`. Du kan sette en [monitorhemmelighet](/docs/monitor/monitor-secrets) inn i URL-en som `{{monitorSecrets.NAME}}`, for eksempel et token i spørrestrengen. Feilen fra en mislykket sjekk nevner bare URL-ens skjema, vert og port, som `https://example.com`, så hemmeligheten vises aldri.
 
 ### Dynamiske URL-plassholdere
 
@@ -94,7 +99,7 @@ Bruk `{{random}}` på samme måte: `https://example.com/health?nocache={{random}
 
 ### Flere felt
 
-Disse innstillingene er brettet sammen under **Flere felt**, under URL-en. Den sammenbrettede overskriften nevner dem og viser hvilke du har endret.
+Disse innstillingene er brettet sammen under **Flere felt**, i **Monitor-mål**. Den sammenbrettede overskriften nevner dem og viser hvilke du har endret.
 
 | Felt | Standard | Hva det gjør |
 | --- | --- | --- |
@@ -126,7 +131,7 @@ Det tilsvarer curls flagg `--cert` og `--key`:
 curl --cert client.crt --key client.key https://example.com/health
 ```
 
-For å holde nøkkelen utenfor monitorens innstillinger lagrer du sertifikatet og nøkkelen som [overvåkingshemmeligheter](/docs/monitor/monitor-secrets) og angir `{{monitorSecrets.NAME}}` i disse feltene. Hemmeligheter fylles inn på serveren, og verdiene deres vises aldri i dashbordet.
+For å holde nøkkelen utenfor monitorens innstillinger lagrer du sertifikatet og nøkkelen som [monitorhemmeligheter](/docs/monitor/monitor-secrets) og angir `{{monitorSecrets.NAME}}` i disse feltene. Hemmeligheter fylles inn på serveren, og verdiene deres vises aldri i dashbordet.
 
 Klientsertifikatet presenteres bare så lenge forespørselen blir på opprinnelsen til monitorens URL (samme skjema, vert og port). Etter en omdirigering til en annen opprinnelse fortsetter sonden uten det.
 
@@ -138,18 +143,18 @@ Disse feilene prøves på nytt: tilkoblingsfeil, tidsavbrudd, svar `4xx` og `5xx
 
 ## Overvåkingskriterier
 
-Kriterier avgjør når nettstedet regnes som tilkoblet, redusert eller frakoblet, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium sjekker ett eller flere filtre:
+Kriterier avgjør når nettstedet regnes som tilkoblet, redusert eller offline, og om det erklærer en hendelse eller oppretter et varsel. Hvert kriterium sjekker ett eller flere filtre:
 
 | Filter | Betingelser | Hva det sjekker |
 | --- | --- | --- |
-| **Is Online** | **Sann**, **Usann** | Om nettstedet svarte i det hele tatt, uansett statuskode. |
+| **Er tilkoblet** | **Sann**, **Usann** | Om nettstedet svarte i det hele tatt, uansett statuskode. |
 | **Statuskode for svar** | **Lik**, **Ikke lik**, **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | HTTP-statuskoden. |
 | **Svartid (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Hvor lang tid forespørselen tok, omdirigeringer medregnet. |
 | **Svartekst** | **Inneholder**, **Inneholder ikke** | Tekst i svarets brødtekst. Det skilles mellom store og små bokstaver. |
-| **Response Header** | **Inneholder**, **Inneholder ikke** | Om svaret har et hode med dette navnet. Angi navnet med små bokstaver, som `x-cache`. |
-| **Response Header Value** | **Inneholder**, **Inneholder ikke** | Om et hode har nøyaktig denne verdien, sammenlignet med små bokstaver, som `no-store`. |
-| **JavaScript Expression** | **Evaluates To True** | Et uttrykk over svaret. Se [JavaScript-uttrykk](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Sann**, **Usann** | Om forespørselen fikk tidsavbrudd ved hvert forsøk. |
+| **Svarhode** | **Inneholder**, **Inneholder ikke** | Om svaret har et hode med dette navnet. Angi navnet med små bokstaver, som `x-cache`. |
+| **Verdi for svarhode** | **Inneholder**, **Inneholder ikke** | Om et hode har nøyaktig denne verdien, sammenlignet med små bokstaver, som `no-store`. |
+| **JavaScript-uttrykk** | **Evalueres til sann** | Et uttrykk over svaret. Se [JavaScript-uttrykk](/docs/monitor/javascript-expression). |
+| **Er tidsavbrudd for forespørsel** | **Sann**, **Usann** | Om forespørselen fikk tidsavbrudd ved hvert forsøk. |
 
 **Legg til kriterier** legger til et kriterium som allerede har navn etter filteret sitt, for eksempel _Response Time (in ms) is above 3000_. Navnet endres med filtrene til du skriver inn ditt eget. En beskrivelse er valgfri: for å legge til en åpner du kriteriets **Innstillinger**.
 
@@ -159,12 +164,12 @@ Med to eller flere filtre avgjør **Samsvarsbetingelse** om **Alle** må samsvar
 
 En ny nettstedsmonitor starter med to kriterier, så den fungerer uten at du endrer noe:
 
-- **Frakoblet** — nettstedet svarer ikke, eller svarer med en statuskode på `400` eller høyere (eller under `200`). Monitoren merkes som **Frakoblet**, og en hendelse opprettes. Hendelsen løser seg selv når nettstedet er tilbake.
+- **Offline** — nettstedet svarer ikke, eller svarer med en statuskode på `400` eller høyere (eller under `200`). Monitoren merkes som **Offline**, og en hendelse opprettes. Hendelsen løser seg selv når nettstedet er tilbake.
 - **Oppe** — nettstedet svarer med en hvilken som helst statuskode `2xx` eller `3xx`, som `200`, `204` eller `301`. Monitoren merkes som **I drift**.
 
-I listen over kriterier har de navn etter monitoren: _Check if (name) is offline_ og _Check if (name) is online_.
+I listen over kriterier har de navn etter monitoren: "Sjekk om _monitornavn_ er offline" og "Sjekk om _monitornavn_ er tilkoblet".
 
-En side som svarer `204 No Content`, eller en omdirigering du følger med **Ikke følg omdirigeringer** slått på, regnes altså som oppe. Hvis bare én statuskode betyr frisk for deg, endrer du begge kriteriene på monitorens side **Konfigurasjon → Kriterier**: for eksempel **Statuskode for svar** / **Lik** / `200` i det tilkoblede kriteriet og **Ikke lik** / `200` i det frakoblede, i stedet for de to statuskodefiltrene hvert av dem har.
+En side som svarer `204 No Content`, eller en omdirigering du følger med **Ikke følg omdirigeringer** slått på, regnes altså som oppe. Hvis bare én statuskode betyr frisk for deg, endrer du begge kriteriene på monitorens side **Konfigurasjon → Kriterier**: for eksempel **Statuskode for svar** / **Lik** / `200` i det tilkoblede kriteriet og **Ikke lik** / `200` i det offline, i stedet for de to statuskodefiltrene hvert av dem har.
 
 Kriterier sjekkes fra topp til bunn, og det første som samsvarer, avgjør hva som skjer.
 
@@ -174,17 +179,19 @@ Monitorer som ble opprettet før OneUptime endret disse standardene, beholder kr
 
 ### Evaluering over en tidsperiode
 
-**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under et filter, som tilbys for **Is Online**, **Statuskode for svar**, **Svartid (i ms)**, **Svartekst**, **Response Header**, **Response Header Value**, **JavaScript Expression** og **Is Request Timeout**. Slå den på for å vurdere et vindu av tidligere sjekker i stedet for bare den siste: velg en aggregering under **Evaluer** og et vindu fra 2 til 60 minutter under **For de siste (i minutter)**.
+**Evaluer disse kriteriene over en tidsperiode** er en avkrysningsboks under et filter, som tilbys for **Er tilkoblet**, **Statuskode for svar**, **Svartid (i ms)**, **Svartekst**, **Svarhode**, **Verdi for svarhode**, **JavaScript-uttrykk** og **Er tidsavbrudd for forespørsel**. Slå den på for å vurdere et vindu av tidligere sjekker i stedet for bare den siste: velg en aggregering under **Evaluer** og et vindu fra 2 minutter til 24 timer under **For de siste**.
 
 | Aggregering | Samsvarer når |
 | --- | --- |
-| **Gjennomsnitt**, **Sum**, **Maximum Value**, **Minimum Value** | Den verdien over vinduet oppfyller betingelsen. Bare numeriske filtre. |
-| **All Values** | Hver sjekk i vinduet oppfyller betingelsen. |
-| **Any Value** | Minst én sjekk i vinduet oppfyller betingelsen. |
+| **Gjennomsnitt**, **Sum**, **Maksimumsverdi**, **Minimumsverdi**, **Persentil** | Den verdien over vinduet oppfyller betingelsen, for eksempel p95-responstiden. Bare numeriske filtre. |
+| **Alle verdier** | Hver sjekk i vinduet oppfyller betingelsen. |
+| **Minst én verdi** | Minst én sjekk i vinduet oppfyller betingelsen. |
+| **Antall**, **Prosentandel**, **Statusskifter** | Hvor mange sjekker som oppfylte betingelsen, andelen deres, eller hvor ofte de skiftet mellom å oppfylle den og ikke, sammenlignes med tallet som er satt under. |
+| **Forrige sjekk** | Denne sjekken sammenlignet med sondens forrige sjekk, slik det er satt under **Endring fra forrige sjekk**: for eksempel en svartid som ligger mer enn 50 % over den. Et filter som er sant eller usant, slår til ved sjekken som begynte å oppfylle betingelsen. |
 
-**All Values** samsvarer først når vinduet faktisk er dekket av data. En monitor som nettopp er opprettet, eller en der sjekkene sluttet å bli registrert, har ikke nok historikk til å si noe om de siste N minuttene, så kriteriet venter i stedet for å samsvare på den ene målingen det har. **Any Value** er innstillingen for "si fra med en gang én enkelt sjekk overskrider grensen" og utløses fortsatt umiddelbart.
+**Alle verdier** samsvarer først når vinduet faktisk er dekket av data. En monitor som nettopp er opprettet, eller en der sjekkene sluttet å bli registrert, har ikke nok historikk til å si noe om de siste N minuttene, så kriteriet venter i stedet for å samsvare på den ene målingen det har. **Minst én verdi** er innstillingen for "si fra med en gang én enkelt sjekk overskrider grensen" og utløses fortsatt umiddelbart.
 
-En body, en header, en headerverdi eller et uttrykk er ikke et tall OneUptime registrerer. For disse filtrene og for **Is Request Timeout** registrerer OneUptime derfor om filteret slo til ved hver sjekk, og vurderer vinduet ut fra den registreringen med **All Values** eller **Any Value**. Slik kommer en monitor seg gjennom en omstart. En app som starter, kan svare `200` med en midlertidig side som `Application starting...`; med **All Values** setter et filter **Svartekst** som ser etter appens tittel, monitoren offline først når den midlertidige siden har vart hele vinduet.
+En body, en header, en headerverdi eller et uttrykk er ikke et tall OneUptime registrerer. For disse filtrene og for **Er tidsavbrudd for forespørsel** registrerer OneUptime derfor om filteret slo til ved hver sjekk, og vurderer vinduet ut fra den registreringen med **Alle verdier** eller **Minst én verdi**. Eller OneUptime teller den med **Antall**, **Prosentandel** eller **Statusskifter**. Slik kommer en monitor seg gjennom en omstart. En app som starter, kan svare `200` med en midlertidig side som `Application starting...`; med **Alle verdier** setter et filter **Svartekst** som ser etter appens tittel, monitoren offline først når den midlertidige siden har vart hele vinduet. Med **Forrige sjekk** slår filteret til ved sjekken der det begynte å slå til.
 
 Gjør vinduet lengre enn overvåkingsintervallet, slik at det rommer flere sjekker: en monitor som sjekkes hvert 5. minutt, har bare én sjekk i et vindu på 5 minutter.
 
@@ -202,14 +209,14 @@ Gjør vinduet lengre enn overvåkingsintervallet, slik at det rommer flere sjekk
 | --- | --- | --- | --- |
 | Merk nettstedet som redusert når det er tregt | **Svartid (i ms)** | **Større enn** | `3000` |
 | Fang en feilside som leveres med `200` | **Svartekst** | **Inneholder ikke** | `Welcome` |
-| Sjekk at et CDN-hode finnes | **Response Header** | **Inneholder** | `x-cache` |
+| Sjekk at et CDN-hode finnes | **Svarhode** | **Inneholder** | `x-cache` |
 | Godta bare `200` som frisk | **Statuskode for svar** | **Lik** | `200` |
 
-For å komme gjennom en omstart slår du på **Evaluer disse kriteriene over en tidsperiode** for filteret på svarteksten og velger **All Values** over 15 minutter.
+For å komme gjennom en omstart slår du på **Evaluer disse kriteriene over en tidsperiode** for filteret på svarteksten og velger **Alle verdier** over 15 minutter.
 
 ## Feilsøking
 
-:::details Monitoren er frakoblet, men nettstedet lastes i nettleseren min
+:::details Monitoren er offline, men nettstedet lastes i nettleseren min
 Sonden fikk et annet svar enn nettleseren din. Hendelsens rotårsak og **Overvåkingslogger** på monitoren viser hva sonden så. Vanlige årsaker:
 
 - En brannmur eller et botfilter blokkerer sondene. Tillat [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
@@ -218,7 +225,7 @@ Sonden fikk et annet svar enn nettleseren din. Hendelsens rotårsak og **Overvå
 :::
 
 :::details Sjekken feiler med "Remote response exceeded the allowed size."
-Sonden leser høyst 512 KiB av et svar, og denne siden er større. Pek monitoren mot en mindre side, som et helseendepunkt, eller fjern filtrene **Svartekst** og **JavaScript Expression**, så sonden bare trenger hodene.
+Sonden leser høyst 512 KiB av et svar, og denne siden er større. Pek monitoren mot en mindre side, som et helseendepunkt, eller fjern filtrene **Svartekst** og **JavaScript-uttrykk**, så sonden bare trenger hodene.
 :::
 
 :::details Sjekken feiler med "Monitor target exceeded 10 redirects."
@@ -232,8 +239,8 @@ URL-en slås opp til en privat adresse, og sonden som kjørte sjekken, får ikke
 ## Neste steg
 
 :::cards
-- [API-overvåking](/docs/monitor/api-monitor): Kall et endepunkt med en metode, hoder og en brødtekst.
-- [SSL-sertifikat-overvåking](/docs/monitor/ssl-certificate-monitor): Få beskjed før nettstedets sertifikat utløper.
-- [Overvåkingshemmeligheter](/docs/monitor/monitor-secrets): Hold tokener og nøkler utenfor monitorinnstillingene.
+- [API-monitor](/docs/monitor/api-monitor): Kall et endepunkt med en metode, hoder og en brødtekst.
+- [SSL-sertifikat-monitor](/docs/monitor/ssl-certificate-monitor): Få beskjed før nettstedets sertifikat utløper.
+- [Monitorhemmeligheter](/docs/monitor/monitor-secrets): Hold tokener og nøkler utenfor monitorinnstillingene.
 - [Hendelser](/docs/incidents/index): Hva som skjer etter at monitoren har erklært en.
 :::

@@ -27,7 +27,7 @@ Jede Ressource der OneUptime-API ist ein Befehl, 450 und mehr, von `incident` un
 ## Bevor Sie beginnen
 
 - **Node.js und npm**, ein aktuelles LTS-Release, um die CLI zu installieren.
-- **Ein API-Schlüssel Ihres Projekts.** Legen Sie einen unter **Projekteinstellungen → Erweitert → API-Schlüssel** mit **API-Schlüssel erstellen** an: siehe [Einen API-Schlüssel anlegen](/docs/api-reference/api-reference#einen-api-schlüssel-anlegen).
+- **Ein API-Schlüssel Ihres Projekts.** Legen Sie einen unter **Projekteinstellungen → Erweitert → API-Schlüssel** mit **API-Schlüssel erstellen** an: siehe [Einen API-Schlüssel erstellen](/docs/api-reference/api-reference#einen-api-schlüssel-erstellen).
 - **In OneUptime Cloud der Tarif Growth oder höher.** Die API-Schlüssel eines Projekts funktionieren nur dort: siehe [API-Schlüssel und SCIM unterhalb ihres Tarifs](/docs/api-reference/api-reference#api-schlüssel-und-scim-unterhalb-ihres-tarifs).
 
 ## Die CLI installieren
@@ -97,15 +97,20 @@ Die Liste zeigt jede Art von Datensatz, mit der Sie arbeiten können, und ihren 
 
 | Befehl | Was er tut | Mehr dazu |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Speichert einen API-Schlüssel und eine Adresse als Kontext | [Authentifizierung](/docs/cli/authentication#anmelden) |
+| `oneuptime login [api-key] [instance-url]` | Überprüft und speichert einen API-Schlüssel und eine Adresse als Kontext | [Authentifizierung](/docs/cli/authentication#anmelden) |
 | `oneuptime context list`, `use`, `current`, `delete` | Listet, wechselt, zeigt und löscht gespeicherte Kontexte | [Authentifizierung](/docs/cli/authentication#kontexte) |
 | `oneuptime whoami` | Zeigt die URL und den API-Schlüssel, die der nächste Befehl verwendet, und mit `--check`, ob OneUptime den Schlüssel annimmt | [Authentifizierung](/docs/cli/authentication#prüfen-was-die-cli-verwenden-wird) |
+| `oneuptime doctor` | Prüft Zugangsdaten, Servererreichbarkeit, CLI-Versionsabgleich und Admin-Status | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Fragt Anwendungsprotokolle ab oder verfolgt sie nach Dienst, Schweregrad oder Zeitraum | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Gibt ein Shell-Vervollständigungsskript für `bash`, `zsh` oder `fish` aus | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Zeichnet einen Deploy oder eine andere Änderung für die Diagramme und OneUptime AI auf | [Deploys und Änderungen](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Bringt die Datenprüfungen des Projekts mit einer Datei in Ihrem Repository in Übereinstimmung | [Befehlsreferenz](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sendet die Artefakte eines dbt-Projekts nach einem Build an Data Observability | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | Sendet die dSYMs einer iOS-App nach einem Build, damit sich ihre Abstürze und Hänger nach Funktionen lesen lassen | [Einrichtung für Mobilgeräte](/docs/rum/mobile-setup#ihre-dsyms-hochladen) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Arbeitet mit einer Art von Datensatz | [Ressourcenoperationen](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Listet die Felder einer Ressource auf und die Flags, die sie setzen | [Ressourcenoperationen](/docs/cli/resource-operations#die-felder-einer-ressource-sehen) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Tut, was die Schaltflächen des Dashboards bei Vorfällen, Warnungen und geplanten Wartungen tun | [Ressourcenoperationen](/docs/cli/resource-operations#bestätigen-beheben-und-notizen-hinzufügen) |
+| `oneuptime <resource> breakdown`, `export` | Schlüsselt die Cloud-Ausgaben eines Zeitraums auf oder exportiert sie als FOCUS-1.2-Datei, für `cloud-cost` | [Berichte und Exporte](/docs/telemetry/cloud-costs#berichte-und-exporte) |
 | `oneuptime resources` | Listet die Arten von Datensätzen mit ihren Befehlen auf | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | Gibt die Version der CLI aus | [Befehlsreferenz](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | Zeigt die Hilfe eines Befehls | [Hilfe erhalten](#hilfe-erhalten) |

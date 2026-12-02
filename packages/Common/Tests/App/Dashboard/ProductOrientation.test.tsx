@@ -24,16 +24,30 @@ import ObjectID from "../../../Types/ObjectID";
 import URL from "../../../Types/API/URL";
 import { DOCS_URL } from "../../../UI/Config";
 import DashboardNavbar from "../../../../App/FeatureSet/Dashboard/src/Components/NavBar/NavBar";
-import GettingStarted from "../../../../App/FeatureSet/Dashboard/src/Components/Home/GettingStarted";
-import HowOneUptimeWorks, {
-  HOW_IT_WORKS_FOOTNOTE,
-  HOW_IT_WORKS_STEPS,
-  HOW_IT_WORKS_TITLE,
-  HowItWorksStep,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HowOneUptimeWorks";
+import GettingStarted, {
+  HOW_ONEUPTIME_WORKS_LINE_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/GettingStarted";
+import { HOW_IT_WORKS_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HowOneUptimeWorks";
+import {
+  HOW_ONEUPTIME_WORKS_DESCRIPTION,
+  HowOneUptimeWorksOpenedFrom,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HowOneUptimeWorksDialog";
+import {
+  HOW_IT_WORKS_LOOP,
+  HowItWorksLoopStep,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Home/HowOneUptimeWorksOverview";
+import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
+import ProductKey from "../../../Types/Product/ProductKey";
+import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import Help from "../../../../App/FeatureSet/Dashboard/src/Components/Header/Help";
-import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
-import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import {
+  WelcomeAudience,
+  WelcomeStep,
+} from "../../../Types/WelcomeChecklist/WelcomeChecklist";
+import {
+  WelcomeChecklistAnswer,
+  getEmptyWelcomeChecklistAnswer,
+} from "../../../Types/WelcomeChecklist/WelcomeChecklistAnswer";
 
 /*
  * "OneUptime is vast and users get confused" — this suite pins the fixes that
@@ -44,7 +58,8 @@ import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
  *    the core products first and in the order a problem flows through them,
  *    and opens on those core products alone: every other section is one
  *    line, opened with a click or found by searching;
- *  - Home explains how the core products fit together;
+ *  - Home opens How OneUptime works, which explains how the products fit
+ *    together, from a line under the Welcome checklist's steps;
  *  - Help links to the documentation.
  *
  * react-i18next is answered from the REAL locale files, so the copy asserted
@@ -127,6 +142,31 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+/*
+ * The Welcome checklist is one server answer (issue #6803): it is answered
+ * here, half done - the monitor reported, a second person joined.
+ */
+const welcomeFetchMock: MockFunction = getJestMockFunction();
+const welcomePostMock: MockFunction = getJestMockFunction();
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Home/WelcomeChecklist/WelcomeChecklistApi",
+  () => {
+    return {
+      __esModule: true,
+      fetchWelcomeChecklist: (...args: Array<unknown>) => {
+        return welcomeFetchMock(...args);
+      },
+      postWelcomeChecklist: (...args: Array<unknown>) => {
+        return welcomePostMock(...args);
+      },
+      sendLegacyBrowserState: () => {
+        return Promise.resolve(null);
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/Navigation", () => {
   return {
     __esModule: true,
@@ -189,6 +229,50 @@ const HALF_DONE: CountFor = (modelName: string): number => {
   }
   return 0;
 };
+
+function welcomeAnswer(
+  extra?: Partial<WelcomeChecklistAnswer>,
+): WelcomeChecklistAnswer {
+  return {
+    ...getEmptyWelcomeChecklistAnswer(),
+    audience: WelcomeAudience.SetUp,
+    goals: [],
+    canChooseGoals: true,
+    steps: [
+      {
+        step: WelcomeStep.Monitor,
+        isDone: true,
+        needsPlan: null,
+        isNext: false,
+        gap: null,
+      },
+      {
+        step: WelcomeStep.OnCall,
+        isDone: false,
+        needsPlan: null,
+        isNext: true,
+        gap: null,
+      },
+      {
+        step: WelcomeStep.StatusPage,
+        isDone: false,
+        needsPlan: null,
+        isNext: false,
+        gap: null,
+      },
+      {
+        step: WelcomeStep.Team,
+        isDone: true,
+        needsPlan: null,
+        isNext: false,
+        gap: null,
+      },
+    ],
+    doneCount: 2,
+    totalCount: 4,
+    ...extra,
+  };
+}
 
 async function renderGettingStarted(): Promise<void> {
   await act(async () => {
@@ -289,6 +373,8 @@ beforeEach(() => {
   activeLocale = EN;
   getCurrentProjectIdMock.mockReturnValue(new ObjectID(PROJECT_ID));
   answerCounts(HALF_DONE);
+  welcomeFetchMock.mockResolvedValue(welcomeAnswer());
+  welcomePostMock.mockResolvedValue(welcomeAnswer({ isHiddenForMe: true }));
 });
 
 afterEach(() => {
@@ -299,6 +385,8 @@ afterEach(() => {
   countMock.mockReset();
   captureMock.mockReset();
   getCurrentProjectIdMock.mockReset();
+  welcomeFetchMock.mockReset();
+  welcomePostMock.mockReset();
 });
 
 describe("Products menu sections", () => {
@@ -313,8 +401,7 @@ describe("Products menu sections", () => {
       "Essentials",
       "Observability",
       "Security",
-      "AI",
-      "Code",
+      "AI & Code",
       "Resources",
       "Infrastructure",
       "Cloud",
@@ -349,33 +436,24 @@ describe("Products menu sections", () => {
         "Logs",
         "Metrics",
         "Traces",
-        "Performance Profiles",
+        "Profiles",
         "Exceptions",
-        "AI / LLM",
+        "LLM Observability",
         "Data Observability",
         "Topology",
       ],
     });
   });
 
-  test("AI is what you ask and read; Code is the work AI does in your code", () => {
+  test("AI & Code holds AI Insights and Code together, while Ask AI stays in the header", () => {
     openProductsMenu();
 
     const sections: Array<MenuSection> = readMenuSections();
     expect(
       sections.find((section: MenuSection): boolean => {
-        return section.heading === "AI";
+        return section.heading === "AI & Code";
       }),
-    ).toEqual({ heading: "AI", items: ["Chat", "Insights"] });
-    /*
-     * One item, Code: the repositories first, each repository's tasks
-     * inside it - not Tasks plus Code Repositories.
-     */
-    expect(
-      sections.find((section: MenuSection): boolean => {
-        return section.heading === "Code";
-      }),
-    ).toEqual({ heading: "Code", items: ["Code"] });
+    ).toEqual({ heading: "AI & Code", items: ["AI Insights", "Code"] });
   });
 
   test("the Code item says what it does, and that GitHub is connected there", () => {
@@ -418,7 +496,7 @@ describe("Products menu sections", () => {
         "Monitors",
         "Incidents",
         "Alerts",
-        "On-Call Duty",
+        "On-Call",
         "Status Pages",
         "Scheduled Maintenance",
         "SLOs",
@@ -426,7 +504,7 @@ describe("Products menu sections", () => {
     });
   });
 
-  test("Infrastructure lists what you run yourself, most common first", () => {
+  test("Infrastructure groups its 13 platforms into 4 cohesive hubs", () => {
     openProductsMenu();
 
     const infrastructure: MenuSection = readMenuSections().find(
@@ -437,6 +515,8 @@ describe("Products menu sections", () => {
 
     expect(infrastructure.items).toEqual([
       "Hosts",
+      "Network",
+      "IoT",
       "Kubernetes",
       "Docker",
       "Docker Swarm",
@@ -444,10 +524,9 @@ describe("Products menu sections", () => {
       "Proxmox",
       "OpenStack",
       "VMware",
+      "XCP-ng",
       "Ceph",
       "Storage Arrays",
-      "Network",
-      "IoT",
     ]);
   });
 
@@ -481,7 +560,7 @@ describe("Products menu sections", () => {
     ]);
   });
 
-  test("regrouping lost no product: all 47 are still listed exactly once", () => {
+  test("regrouping lost no product: all 48 are still listed exactly once", () => {
     openProductsMenu();
 
     const titles: Array<string> = readMenuSections().flatMap(
@@ -495,13 +574,14 @@ describe("Products menu sections", () => {
      * joined Infrastructure, Data Security joined Observability, and App
      * Platforms took Cloud's environments. Moving Data Security and
      * Security Events to Security added none, Data Observability (#5647)
-     * joined Observability as the 46th, and OpenStack (#5676) joined
-     * Infrastructure as the 47th.
+     * joined Observability as the 46th, OpenStack (#5676) joined
+     * Infrastructure as the 47th, and XCP-ng (#10995) as the 48th.
      */
     expect(titles).toHaveLength(47);
     expect(new Set(titles).size).toBe(47);
     expect(titles).toContain("App Platforms");
     expect(titles).not.toContain("Code Repositories");
+    expect(titles).not.toContain("Ask AI");
     expect(titles).toContain("Forms");
   });
 });
@@ -522,8 +602,7 @@ describe("the Products menu opens on the essentials", () => {
     expect(foldedSectionNames()).toEqual([
       "Observability",
       "Security",
-      "AI",
-      "Code",
+      "AI & Code",
       "Resources",
       "Infrastructure",
       "Cloud",
@@ -540,7 +619,7 @@ describe("the Products menu opens on the essentials", () => {
       "Monitors",
       "Incidents",
       "Alerts",
-      "On-Call Duty",
+      "On-Call",
       "Status Pages",
       "Scheduled Maintenance",
       "SLOs",
@@ -557,7 +636,7 @@ describe("the Products menu opens on the essentials", () => {
 
     expect(infrastructure).toHaveAttribute("aria-expanded", "false");
     expect(infrastructure).toHaveAccessibleDescription(
-      "12 products Hosts, Kubernetes, Docker, Docker Swarm, Podman, Proxmox, OpenStack, VMware, Ceph, Storage Arrays, Network, IoT",
+      "13 products Hosts, Kubernetes, Docker, Docker Swarm, Podman, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Arrays, Network, IoT",
     );
     expect(
       within(productsMenu()).getByRole("button", { name: "Cloud" }),
@@ -565,8 +644,8 @@ describe("the Products menu opens on the essentials", () => {
       "3 products Cloud, App Platforms, Serverless",
     );
     expect(
-      within(productsMenu()).getByRole("button", { name: "Code" }),
-    ).toHaveAccessibleDescription("1 product Code");
+      within(productsMenu()).getByRole("button", { name: "AI & Code" }),
+    ).toHaveAccessibleDescription("2 products AI Insights, Code");
     expect(
       within(productsMenu()).getByRole("button", { name: "Security" }),
     ).toHaveAccessibleDescription("2 products Security Events, Data Security");
@@ -625,7 +704,7 @@ describe("Products menu descriptions say what each product is for", () => {
     ["Alerts", "Problems for your team to look into before users notice."],
     ["Incidents", "Problems that affect your users — respond and resolve."],
     ["Monitors", "Check websites, APIs and servers, and know when they fail."],
-    ["On-Call Duty", "Who gets paged, and who is next if nobody answers."],
+    ["On-Call", "Who gets paged, and who is next if nobody answers."],
     ["Status Pages", "Show your customers what is up and what is down."],
   ])("%s", (title: string, description: string) => {
     openProductsMenu();
@@ -670,155 +749,166 @@ describe("Products menu descriptions say what each product is for", () => {
     expect(headings).toContain(
       lookupNested(DE, "navbar.categories.analyticsAutomation"),
     );
-    expect(headings).toContain(lookupNested(DE, "navbar.categories.code"));
+    expect(headings).toContain(lookupNested(DE, "navbar.categories.ai"));
     expect(headings).toContain(lookupNested(DE, "navbar.categories.cloud"));
     expect(headings).toContain(lookupNested(DE, "navbar.categories.security"));
     expect(headings).not.toContain("navbar.categories.cloud");
     expect(headings).not.toContain("navbar.categories.infrastructure");
-    expect(headings).not.toContain("navbar.categories.code");
+    expect(headings).not.toContain("navbar.categories.ai");
     expect(headings).not.toContain("navbar.categories.security");
   });
 });
 
 describe("How OneUptime works (Home)", () => {
-  test("the Getting Started card explains how the core products connect", async () => {
-    await renderGettingStarted();
+  /*
+   * The checklist used to draw a strip of its own - four numbered products,
+   * what fed them and a footnote - beside a dialog that tells the story at
+   * length, so a newcomer met two shapes of it. Now one line under the
+   * steps opens the dialog (#8995).
+   */
+  const line: () => HTMLElement = (): HTMLElement => {
+    return screen.getByTestId(HOW_ONEUPTIME_WORKS_LINE_TEST_ID);
+  };
 
-    const strip: HTMLElement = screen.getByTestId("how-oneuptime-works");
-    expect(strip).toHaveTextContent(HOW_IT_WORKS_TITLE);
-    expect(strip).toHaveTextContent(HOW_IT_WORKS_FOOTNOTE);
-    expect(
-      within(strip)
-        .getAllByRole("button")
-        .map((button: HTMLElement): string => {
-          return button.getAttribute("data-testid") || "";
-        }),
-    ).toEqual([
-      "how-it-works-step-monitor",
-      "how-it-works-step-incident",
-      "how-it-works-step-on-call",
-      "how-it-works-step-status-page",
-    ]);
+  // Each time the dialog was asked to open, and from where.
+  const opened: MockFunction = getJestMockFunction();
+  const listener: (event: CustomEvent) => void = (event: CustomEvent): void => {
+    opened(event.detail);
+  };
+
+  beforeEach(() => {
+    opened.mockReset();
+    GlobalEvents.addEventListener(EventName.HOW_ONEUPTIME_WORKS_OPEN, listener);
   });
 
-  test("steps are numbered in flow order and read as a sentence", async () => {
+  afterEach(() => {
+    GlobalEvents.removeEventListener(
+      EventName.HOW_ONEUPTIME_WORKS_OPEN,
+      listener,
+    );
+  });
+
+  test("the Getting Started card offers How OneUptime works in one line, under its steps", async () => {
     await renderGettingStarted();
 
-    const steps: Array<HTMLElement> = within(
-      screen.getByTestId("how-oneuptime-works"),
-    ).getAllByRole("listitem");
+    expect(line()).toHaveAccessibleName(HOW_IT_WORKS_TITLE);
+    expect(line()).toHaveAccessibleDescription(HOW_ONEUPTIME_WORKS_DESCRIPTION);
+    expect(line()).toHaveAttribute("aria-haspopup", "dialog");
+    // Under the steps, and not one of them.
+    const steps: HTMLElement = screen.getByTestId("getting-started-steps");
+    expect(steps).not.toContainElement(line());
+    expect(
+      steps.compareDocumentPosition(line()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 
-    expect(steps).toHaveLength(4);
-    HOW_IT_WORKS_STEPS.forEach((step: HowItWorksStep, index: number) => {
-      expect(steps[index]).toHaveTextContent(`${index + 1}.${step.title}`);
-      expect(steps[index]).toHaveTextContent(step.description);
+  test("the line opens the dialog, and the card tells no story of its own", async () => {
+    await renderGettingStarted();
+
+    const card: HTMLElement = screen.getByTestId("getting-started");
+    // The strip's products and footnote were the older shape of the story.
+    expect(within(card).queryByTestId("how-oneuptime-works")).toBeNull();
+    expect(
+      card.querySelector('[data-testid^="how-it-works-step-"]'),
+    ).toBeNull();
+    expect(card).not.toHaveTextContent("That is the core.");
+    expect(card).not.toHaveTextContent("feed the loop");
+
+    fireEvent.click(line());
+
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveBeenCalledWith({
+      from: HowOneUptimeWorksOpenedFrom.WelcomeChecklist,
     });
+    // The dialog, not a product's page.
+    expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  test("the strip tells the user the rest of the product is optional", async () => {
-    await renderGettingStarted();
-
-    expect(
-      screen.getByTestId("how-oneuptime-works-footnote"),
-    ).toHaveTextContent("optional");
-    expect(
-      screen.getByTestId("how-oneuptime-works-footnote"),
-    ).toHaveTextContent("Products");
-  });
-
-  test.each([
-    ["monitor", PageMap.MONITORS],
-    ["incident", PageMap.INCIDENTS],
-    ["on-call", PageMap.ON_CALL_DUTY],
-    ["status-page", PageMap.STATUS_PAGES],
-  ])(
-    "clicking the %s step opens that product in the current project",
-    async (key: string, pageMap: PageMap) => {
-      await renderGettingStarted();
-
-      fireEvent.click(screen.getByTestId(`how-it-works-step-${key}`));
-
-      expect(navigateMock).toHaveBeenCalledTimes(1);
-      const route: string = String(navigateMock.mock.calls[0]![0]);
-      expect(route).toContain(PROJECT_ID);
-      expect(route).not.toContain(":projectId");
-      expect(route).toBe(
-        RouteMap[pageMap]!.toString().replace(":projectId", PROJECT_ID),
-      );
-      expect(captureMock).toHaveBeenCalledWith(
-        "dashboard/home/how-it-works-step",
-        { projectId: PROJECT_ID, step: key },
-      );
-    },
-  );
-
-  test("the steps are the Essentials products, in the menu's order", () => {
+  test("the products menu and How OneUptime works tell the core products in the same order", () => {
     /*
-     * Home and the Products menu tell the same story; if someone reorders
-     * one, this makes them look at the other.
+     * The Products menu's Essentials and the dialog's four steps tell the
+     * same story; if someone reorders one, this makes them look at the
+     * other.
      */
     jest.useRealTimers();
     jest.useFakeTimers();
     openProductsMenu();
     const essentials: Array<string> = readMenuSections()[0]!.items;
 
-    const flow: Array<number> = [
+    const inTheMenu: Array<number> = [
       "Monitors",
       "Incidents",
-      "On-Call Duty",
+      "On-Call",
       "Status Pages",
     ].map((title: string): number => {
       return essentials.indexOf(title);
     });
-    expect(
-      flow.every((index: number) => {
-        return index >= 0;
-      }),
-    ).toBe(true);
-    expect(
-      [...flow].sort((a: number, b: number) => {
-        return a - b;
-      }),
-    ).toEqual(flow);
-    expect(
-      HOW_IT_WORKS_STEPS.map((step: HowItWorksStep) => {
-        return step.pageMap;
-      }),
-    ).toEqual([
-      PageMap.MONITORS,
-      PageMap.INCIDENTS,
-      PageMap.ON_CALL_DUTY,
-      PageMap.STATUS_PAGES,
-    ]);
-  });
-
-  test("dismissing Getting Started also removes the explainer", async () => {
-    await renderGettingStarted();
-    expect(screen.getByTestId("how-oneuptime-works")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("getting-started-dismiss"));
-
-    expect(screen.queryByTestId("how-oneuptime-works")).toBeNull();
-  });
-
-  test("a fully set-up project does not see the explainer", async () => {
-    answerCounts((): number => {
-      return 5;
+    const loop: Array<ProductKey> = HOW_IT_WORKS_LOOP.flatMap(
+      (step: HowItWorksLoopStep): Array<ProductKey> => {
+        return [...step.products];
+      },
+    );
+    const inTheSteps: Array<number> = [
+      ProductKey.Monitors,
+      ProductKey.Incidents,
+      ProductKey.OnCall,
+      ProductKey.StatusPages,
+    ].map((key: ProductKey): number => {
+      return loop.indexOf(key);
     });
+
+    for (const order of [inTheMenu, inTheSteps]) {
+      expect(
+        order.every((index: number) => {
+          return index >= 0;
+        }),
+      ).toBe(true);
+      expect(
+        [...order].sort((a: number, b: number) => {
+          return a - b;
+        }),
+      ).toEqual(order);
+    }
+  });
+
+  test("hiding the checklist keeps How OneUptime works one click away (#6803)", async () => {
+    await renderGettingStarted();
+    expect(line()).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("getting-started-dismiss"));
+    });
+
+    expect(screen.queryByTestId("getting-started")).toBeNull();
+    expect(screen.queryByTestId(HOW_ONEUPTIME_WORKS_LINE_TEST_ID)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("welcome-checklist-how-it-works"));
+    });
+
+    expect(opened).toHaveBeenCalledWith({
+      from: HowOneUptimeWorksOpenedFrom.WelcomeChecklist,
+    });
+  });
+
+  test("a fully set-up project does not see the line", async () => {
+    welcomeFetchMock.mockResolvedValue(
+      welcomeAnswer({ isFinished: true, steps: [] }),
+    );
     await renderGettingStarted();
 
-    expect(screen.queryByTestId("how-oneuptime-works")).toBeNull();
+    expect(screen.queryByTestId(HOW_ONEUPTIME_WORKS_LINE_TEST_ID)).toBeNull();
     expect(screen.queryByTestId("getting-started")).toBeNull();
   });
 
-  test("the explainer and the checklist are translated (German)", async () => {
+  test("the line and the checklist are translated (German)", async () => {
     activeLocale = DE;
     await renderGettingStarted();
 
     const card: HTMLElement = screen.getByTestId("getting-started");
     for (const english of [
       HOW_IT_WORKS_TITLE,
-      HOW_IT_WORKS_FOOTNOTE,
+      HOW_ONEUPTIME_WORKS_DESCRIPTION,
       "Create your first monitor",
       "Publish a status page",
       "steps completed",
@@ -829,14 +919,7 @@ describe("How OneUptime works (Home)", () => {
       expect(card).toHaveTextContent(german as string);
       expect(card).not.toHaveTextContent(english);
     }
-  });
-
-  test("the strip also renders on its own, outside the checklist", () => {
-    render(<HowOneUptimeWorks projectId={PROJECT_ID} />);
-
-    expect(screen.getAllByRole("listitem")).toHaveLength(
-      HOW_IT_WORKS_STEPS.length,
-    );
+    expect(line()).toHaveAccessibleName(DE[HOW_IT_WORKS_TITLE] as string);
   });
 });
 
@@ -844,11 +927,8 @@ describe("Help menu", () => {
   function openHelp(): Array<HTMLAnchorElement | HTMLElement> {
     render(<Help />);
     fireEvent.click(screen.getByRole("button"));
-    return screen.getAllByRole("link").concat(
-      screen.queryAllByRole("button").filter((element: HTMLElement) => {
-        return element.tagName !== "BUTTON";
-      }),
-    );
+    // Its rows are the menu's items, links and actions alike (#7237).
+    return screen.getAllByRole("menuitem");
   }
 
   test("links to the documentation of this OneUptime instance", () => {
@@ -863,26 +943,24 @@ describe("Help menu", () => {
     expect(docs).toHaveAttribute("target", "_blank");
   });
 
-  test("Documentation is the first entry", () => {
-    const entries: Array<HTMLElement> = openHelp();
+  test("the ways to learn come first, Documentation last among them", () => {
+    openHelp();
 
-    const texts: Array<string> = entries.map((entry: HTMLElement) => {
-      return entry.textContent || "";
+    // In document order: the four ways to learn, then the ways to ask.
+    const order: Array<string> = [
+      "Quickstart",
+      "How OneUptime works",
+      "Glossary",
+      "Documentation",
+      "Keyboard shortcuts",
+    ];
+    const entries: Array<HTMLElement> = order.map((text: string) => {
+      return screen.getByText(text).closest("a")!;
     });
-    const docsIndex: number = texts.findIndex((text: string) => {
-      return text.includes("Documentation");
-    });
-    const firstEntry: HTMLElement = screen
-      .getByText("Documentation")
-      .closest("a")!;
-    expect(docsIndex).toBeGreaterThanOrEqual(0);
-    // Nothing precedes it in document order.
-    for (const entry of entries) {
-      if (entry === firstEntry) {
-        continue;
-      }
+
+    for (let i: number = 1; i < entries.length; i++) {
       expect(
-        firstEntry.compareDocumentPosition(entry) &
+        entries[i - 1]!.compareDocumentPosition(entries[i]!) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     }

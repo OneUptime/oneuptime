@@ -79,6 +79,7 @@ flowchart TB
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -98,6 +99,7 @@ flowchart TB
 | `recordType`, `record` | पेज किस बारे में है: कोई `incident`, `alert`, `incidentEpisode` या `alertEpisode` |
 | `onCallPolicy`, `escalationRule` | वह नीति और स्तर जिसने उन्हें पेज किया |
 | `isPageAgain` | `true` जब रिकॉर्ड कुछ समय पहले स्वीकार किया गया था और अब भी हल नहीं हुआ है |
+| `isObserverPage` | `true` जब व्यक्ति को ऑब्ज़र्वर के रूप में पेज किया जाता है: कोई और जवाब देता है और उसे जानकारी दी जाती है। उसके पेज को स्वीकार करने का मतलब बस इतना है कि उसने उसे देख लिया है |
 | `actions` | वे लिंक जिन्हें आपकी सेवा [पेज पर कार्रवाई करने](#पेज-पर-कार्रवाई-करना) के लिए कॉल करती है |
 
 कई लोगों के लिए एक पेज, हर व्यक्ति के लिए एक अनुरोध होता है, हर एक में उसी व्यक्ति के अपने लिंक होते हैं, ताकि OneUptime जान सके कि किसने जवाब दिया। शीर्षक, संदेश और विवरण मिलाकर 16,384 वर्णों तक सीमित हैं; लंबा विवरण काट दिया जाता है और "… (truncated — see OneUptime for the full text)" पर ख़त्म होता है।
@@ -170,6 +172,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 ## डिलीवरी और दोबारा कोशिशें
 
-कोई अनुरोध तब डिलीवर माना जाता है जब आपकी सेवा 10 सेकंड के भीतर 2xx स्टेटस के साथ जवाब देती है। जिस अनुरोध का उसने जवाब नहीं दिया, या 408, 429 या 5xx स्टेटस के साथ जवाब दिया, उसे 1 सेकंड बाद और फिर 4 सेकंड और बाद दोबारा भेजा जाता है: कुल तीन कोशिशें। किसी भी दूसरे 4xx स्टेटस पर उसे दोबारा नहीं भेजा जाता।
+कोई अनुरोध तब डिलीवर माना जाता है जब आपकी सेवा 10 सेकंड के भीतर 2xx स्टेटस के साथ जवाब देती है। जिस अनुरोध का उसने जवाब नहीं दिया, या 408, 429 या 5xx स्टेटस के साथ जवाब दिया, उसे 1 सेकंड बाद और फिर 4 सेकंड और बाद दोबारा भेजा जाता है: कुल तीन कोशिशें। किसी भी दूसरे 4xx स्टेटस पर उसे दोबारा नहीं भेजा जाता। हर संदेश का क्या हुआ, यह [सूचना डिलीवरी मेट्रिक्स](/docs/self-hosted/notification-delivery-metrics) में चैनल की ID और नाम के साथ गिना जाता है।
 
 हर कोशिश का नतीजा व्यक्ति के ऑन-कॉल लॉग में होता है, चैनल के नाम और आपकी सेवा के दिए स्टेटस के साथ, URL कभी नहीं। जो पेज डिलीवर नहीं होता, वह ऑन-कॉल नीति को नहीं रोकता: अगर कोई स्वीकार नहीं करता, तो वह हमेशा की तरह एस्केलेट होती है। अगर आपकी सेवा ही लोगों तक पहुँचने का अकेला तरीका है, तो अपने नियमों में आगे कोई ईमेल या SMS नियम रखें।
 

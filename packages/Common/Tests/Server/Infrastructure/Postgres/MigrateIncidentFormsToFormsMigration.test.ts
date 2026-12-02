@@ -1,6 +1,10 @@
+import { RecordActorUtil } from "../../../../Types/Database/RecordActor";
 import { AddIncidentForms1796400000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1796400000000-AddIncidentForms";
 import { AddFormBranding1797700000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1797700000000-AddFormBranding";
 import { AddFormTemplates1799500000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1799500000000-AddFormTemplates";
+import { AddFormPrivateUsersAndSingleSignOn1809187140120 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187140120-AddFormPrivateUsersAndSingleSignOn";
+import { AddFormSubmissionAlert1809187540760 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187540760-AddFormSubmissionAlert";
+import { AddFormFollowUps1809188000000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188000000-AddFormFollowUps";
 import {
   LEGACY_PERMISSION_RENAMES,
   MigrateIncidentFormsToForms1797400000000,
@@ -198,7 +202,12 @@ function persistedColumns(modelType: unknown): Array<string> {
     for (const column of getMetadataArgsStorage().columns) {
       if (column.target === current) {
         const args: ColumnMetadataArgs = column;
-        names.push(args.options.name || args.propertyName);
+        const name: string = args.options.name || args.propertyName;
+
+        // Added to every table later (AddRecordCreatedByAndLastModifiedColumns, #10290).
+        if (!RecordActorUtil.isColumn(name)) {
+          names.push(name);
+        }
       }
     }
 
@@ -228,6 +237,29 @@ const ADDED_LATER: Array<{
     migration: new AddFormTemplates1799500000000(),
     table: "Form",
     columns: ["templates"],
+  },
+  {
+    // A form's link for only the people who sign in, and with SSO alone (#10249).
+    migration: new AddFormPrivateUsersAndSingleSignOn1809187140120(),
+    table: "Form",
+    columns: ["requireSignIn", "requireSsoForLogin"],
+  },
+  {
+    // The alert an alert form's submission created (#10760).
+    migration: new AddFormSubmissionAlert1809187540760(),
+    table: "FormSubmission",
+    columns: ["alertId"],
+  },
+  {
+    // Form follow-ups switch on Form and created record title on FormSubmission.
+    migration: new AddFormFollowUps1809188000000(),
+    table: "Form",
+    columns: ["enableFollowUps"],
+  },
+  {
+    migration: new AddFormFollowUps1809188000000(),
+    table: "FormSubmission",
+    columns: ["title"],
   },
 ];
 

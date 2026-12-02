@@ -17,6 +17,7 @@ import Permission from "../../../Types/Permission";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import { getJestSpyOn } from "../../Spy";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
 /*
  * New projects start with every AI feature on - but fixing, and the pull
@@ -74,8 +75,27 @@ const RETIRED_PULL_REQUEST_SWITCHES: Array<string> = [
   "enableAlertInstrumentationFixTasks",
 ];
 
+/*
+ * Letting OneUptime AI respond first to a new security case (#10353): it
+ * changes who hears about a case, and when, so it starts off for every
+ * project, new ones too, and a project turns it on.
+ */
+const RESPOND_FIRST_SWITCHES: Array<string> = [
+  "enableSecurityCaseAiRespondsFirst",
+];
+
 // The switches a new project starts without.
-const OFF_FOR_NEW_PROJECTS: Array<string> = [...FIX_SWITCHES];
+const OFF_FOR_NEW_PROJECTS: Array<string> = [
+  ...FIX_SWITCHES,
+  ...RESPOND_FIRST_SWITCHES,
+];
+
+/*
+ * Rules on who approves what OneUptime AI proposes, never a feature to turn
+ * on: asking two people to approve a riskier fix (#6148's follow-up) starts
+ * off for every project, new ones too, and a team turns it on.
+ */
+const APPROVAL_RULES: Array<string> = ["requireTwoApprovalsForRiskierFixes"];
 
 /*
  * The twelve switches, written out so a column dropped from the list fails
@@ -94,6 +114,12 @@ const AI_SWITCHES: Array<NewProjectAiDefaultColumn> = [
   "enableAutomaticIncidentInvestigation",
   "enableAutomaticAlertInvestigation",
   "enableAutomaticSecurityCaseTriage",
+  /*
+   * OneUptime AI working a case end to end (#10352): on for new projects,
+   * within the rows of What OneUptime AI may do on a case, which start
+   * where the issue recommends - containment asks first.
+   */
+  "enableAutomaticSecurityCaseResponse",
   "enableAutomaticPostmortemDraft",
   "enableAiInsights",
   "enableInsightFixTasks",
@@ -102,6 +128,7 @@ const AI_SWITCHES: Array<NewProjectAiDefaultColumn> = [
   "enableAutomaticExceptionRemediation",
   "enableAutomaticLogRemediation",
   "enableAutomaticMetricRemediation",
+  "enableAutomaticDataSecurityAi",
   "autoArchiveNonActionableExceptions",
 ];
 
@@ -146,7 +173,7 @@ async function runOnBeforeCreate(
 }
 
 describe("NEW_PROJECT_AI_DEFAULT_COLUMNS", () => {
-  it("lists the ten per-feature AI switches", () => {
+  it("lists the per-feature AI switches", () => {
     expect([...NEW_PROJECT_AI_DEFAULT_COLUMNS].sort()).toEqual(
       [...AI_SWITCHES].sort(),
     );
@@ -158,7 +185,10 @@ describe("NEW_PROJECT_AI_DEFAULT_COLUMNS", () => {
    * except the ones named below. The balance and notification-sent columns
    * are bookkeeping, Enable AI defaults to true in the column, and the
    * automatic-fix switches start off on purpose (the pull requests that are
-   * part of fixing are each auto remediation rule's).
+   * part of fixing are each auto remediation rule's). Notify Status Page
+   * Subscribers of New Incidents by Default is no AI switch at all: its
+   * description names OneUptime AI only as one of the ways an incident is
+   * declared, which follows it too.
    */
   it("covers every boolean AI feature switch on the Project model", () => {
     const project: Project = new Project();
@@ -169,7 +199,9 @@ describe("NEW_PROJECT_AI_DEFAULT_COLUMNS", () => {
       "lowAiBalanceNotificationSentToOwners",
       "failedAiBalanceChargeNotificationSentToOwners",
       "notEnabledAiNotificationSentToOwners",
+      "notifyStatusPageSubscribersOfNewIncidentsByDefault",
       ...OFF_FOR_NEW_PROJECTS,
+      ...APPROVAL_RULES,
     ];
 
     const aiBooleanColumns: Array<string> = Object.keys(project)
@@ -266,6 +298,44 @@ describe("the automatic-fix switches", () => {
       for (const retired of RETIRED_PULL_REQUEST_SWITCHES) {
         expect(description).not.toContain(retired);
       }
+    },
+  );
+});
+
+describe("the rules on who approves a fix", () => {
+  it.each(APPROVAL_RULES)(
+    "%s is a Boolean rule that defaults to off in the column, and a new project starts without it",
+    (column: string) => {
+      const project: Project = new Project();
+      const metadata: ReturnType<Project["getTableColumnMetadata"]> =
+        project.getTableColumnMetadata(column);
+
+      expect(metadata?.type).toBe(TableColumnType.Boolean);
+      expect(metadata?.defaultValue).toBe(false);
+      expect(metadata?.required).toBe(true);
+      expect(metadata?.isDefaultValueColumn).toBe(true);
+      expect(
+        NEW_PROJECT_AI_DEFAULT_COLUMNS as ReadonlyArray<string>,
+      ).not.toContain(column);
+
+      ProjectService.applyNewProjectAiDefaults(project);
+
+      expect({
+        [column]: (project as unknown as Record<string, unknown>)[column],
+      }).toEqual({ [column]: undefined });
+    },
+  );
+
+  it.each(APPROVAL_RULES)(
+    "%s is set by Project Owners and Project Admins, never on create",
+    (column: string) => {
+      const access: ReturnType<Project["getColumnAccessControlFor"]> =
+        new Project().getColumnAccessControlFor(column);
+
+      expect(access?.create).toEqual([]);
+      expect([...(access?.update || [])].sort()).toEqual(
+        [Permission.ProjectAdmin, Permission.ProjectOwner].sort(),
+      );
     },
   );
 });
@@ -397,6 +467,8 @@ describe("ProjectService.onBeforeCreate: AI defaults for a new project", () => {
         created,
         userProps(),
         DatabaseRequestType.Create,
+        // Who created it is the hook's stamp: the create's own write.
+        columnsTheCreateWrote(created),
       );
     }).not.toThrow();
   });

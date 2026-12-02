@@ -80,11 +80,14 @@ import {
 })
 @TableMetadata({
   tableName: "ScheduledMaintenanceInternalNote",
-  singularName: "Scheduled Event Internal Note",
-  pluralName: "Scheduled Event Internal Notes",
+  singularName: "Maintenance Event Internal Note",
+  pluralName: "Maintenance Event Internal Notes",
+  // Was "Scheduled Event Internal Note" (#6817): its CLI name stays.
+  apiSingularName: "Scheduled Event Internal Note",
+  apiPluralName: "Scheduled Event Internal Notes",
   icon: IconProp.Lock,
   tableDescription:
-    "Manage internal or postmortem note for your scheduled event",
+    "Manage internal or postmortem notes for your maintenance event",
 })
 export default class ScheduledMaintenanceInternalNote extends BaseModel {
   @ColumnAccessControl({
@@ -192,8 +195,7 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     type: TableColumnType.Entity,
     modelType: ScheduledMaintenance,
     title: "Scheduled Maintenance",
-    description:
-      "Relation to Scheduled Maintenance Event this resource belongs to",
+    description: "Relation to Maintenance Event this resource belongs to",
   })
   @ManyToOne(
     () => {
@@ -322,53 +324,6 @@ export default class ScheduledMaintenanceInternalNote extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "9d0e1f2a-b3c4-5d6e-af7b-8c9d0e1f2a3b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

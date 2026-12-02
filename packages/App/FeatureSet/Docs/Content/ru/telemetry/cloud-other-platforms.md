@@ -26,10 +26,10 @@ flowchart TB
 | AWS Elastic Beanstalk | `aws_elastic_beanstalk` | Детекторы `elastic_beanstalk` и `ec2` в Collector; `aws` в Node.js | `host.id` (удалите `service.instance.id` развёртывания) |
 | AWS App Runner | `aws_app_runner` | Вы (детектора нет) | `host.name` |
 | Google App Engine | `gcp_app_engine` | Детектор `gcp` (в Collector и в каждом SDK) | `faas.instance` |
-| Azure App Service | `azure_app_service` | `azureappservice` в Collector, детекторы `azure` для Node.js и .NET; `cloud.account.id` задаёте вы | `service.instance.id`, затем `host.id` |
+| Azure App Service | `azure_app_service` | `azureappservice` в Collector, детекторы `azure` для Node.js и .NET; с SDK `cloud.account.id` задаёте вы | `azure.app_service.instance.id`, иначе `service.instance.id`, затем `host.id` |
 | Azure Container Instances | `azure_container_instances` | Вы (детектора нет) | `host.name` |
 
-Для каждого раздела ниже нужен ключ приёма типа **Сервер** из раздела **Настройки проекта → Телеметрия и APM → Ключи приема** и приложение, инструментированное OpenTelemetry SDK. Если вы размещаете OneUptime самостоятельно, замените `https://oneuptime.com/otlp` на `https://YOUR-ONEUPTIME-HOST/otlp`.
+Для каждого раздела ниже нужен ключ приёма типа **Сервер** из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма** и приложение, инструментированное OpenTelemetry SDK. Если вы размещаете OneUptime самостоятельно, замените `https://oneuptime.com/otlp` на `https://YOUR-ONEUPTIME-HOST/otlp`.
 
 > [!IMPORTANT]
 > На каждой из этих платформ токен — это секрет. В каждом разделе указано хранилище секретов платформы. Токен, записанный в обычную переменную окружения, может прочитать любой, кто может прочитать конфигурацию приложения.
@@ -122,6 +122,8 @@ OTEL_NODE_RESOURCE_DETECTORS=env,host,os
 
 **Сеть:** сервис без коннектора VPC выходит в интернет напрямую. С **Outgoing network traffic: Custom VPC** исходящий трафик идёт через ваш VPC, которому нужен NAT-шлюз и исходящее правило группы безопасности для TCP 443 к хосту OneUptime.
 
+**Что показывает страница приложения:** запросы, доля ошибок и задержка берутся из трассировок приложения. Подключите аккаунт в разделе **Облако → Подключить**, и на вкладке **Обзор** приложения появится раздел **Amazon CloudWatch**: запросы сервиса, доля ответов со статусом 5xx, время ответа, CPU и память, как их измеряет App Runner, что бы ни отправляло приложение. OneUptime связывает приложение с сервисом App Runner, который называет его `cloud.resource_id`, а иначе — с тем, чьё имя совпадает с его `service.name`, в аккаунте и регионе его среды, а строка **Подключение Amazon CloudWatch** в его блоке **Проверка настройки** называет искомый сервис, пока ни один не прочитан. В разделе **Платформы приложений → Все приложения** и на вкладке **Приложения** среды приложение, которое не отправляет трассировки, вместо этого выводит показатели сервиса из Amazon CloudWatch.
+
 ## Google App Engine
 
 `cloud.platform`: `gcp_app_engine`. Детектор GCP распознаёт стандартную и гибкую среды App Engine по `GAE_SERVICE`, `GAE_VERSION` и `GAE_INSTANCE` и серверу метаданных. Он задаёт `cloud.account.id` (проект), `cloud.region`, `faas.name`, `faas.version` и `faas.instance`. Как и в Cloud Run, `faas.name` заставляет каждый сервис App Engine также появляться в разделе **Serverless-функции**, а среда объединяет проект и регион.
@@ -156,9 +158,11 @@ env_variables:
 
 **Сеть:** стандартная среда App Engine выходит в интернет напрямую. Экземпляры гибкой среды находятся в VPC: если у подсети нет внешних IP-адресов, им нужен Cloud NAT и исходящее правило брандмауэра для TCP 443 к хосту OneUptime.
 
+**Что показывает страница приложения:** запросы, доля ошибок и задержка берутся из трассировок приложения. Подключите проект в разделе **Облако → Подключить**, и на вкладке **Обзор** приложения появится раздел **Google Cloud Monitoring**: запросы сервиса, доля ответов со статусом 5xx, его задержка p95, а также CPU и память его экземпляров, как их измеряет App Engine, что бы ни отправляло приложение. OneUptime связывает приложение с сервисом App Engine, который называет его `faas.name`, в проекте его среды, а строка **Подключение Google Cloud Monitoring** в его блоке **Проверка настройки** называет искомый сервис, пока ни один не прочитан. В разделе **Платформы приложений → Все приложения** и на вкладке **Приложения** среды приложение, которое не отправляет трассировки, вместо этого выводит показатели сервиса из Google Cloud Monitoring.
+
 ## Azure App Service
 
-`cloud.platform`: `azure_app_service`. Детекторы Azure для Node.js и .NET, а также детектор `azureappservice` в Collector читают переменные `WEBSITE_*`, которые задаёт App Service. Они заполняют `cloud.platform`, `cloud.region`, `service.instance.id` (из `WEBSITE_INSTANCE_ID`), `deployment.environment` (слот) и `host.id`. Ни один из них не задаёт `cloud.account.id`: добавьте ID подписки сами, иначе в ключе среды будет пустой сегмент учётной записи.
+`cloud.platform`: `azure_app_service`. Детекторы Azure для Node.js и .NET читают переменные `WEBSITE_*`, которые задаёт App Service, и заполняют `cloud.platform`, `cloud.region`, `service.instance.id` (из `WEBSITE_INSTANCE_ID`), `deployment.environment` (слот) и `host.id`, но не `cloud.account.id`: добавьте ID подписки сами, иначе в ключе среды будет пустой сегмент учётной записи. Детектор `azureappservice` в Collector читает те же переменные, задаёт также `cloud.account.id` и называет экземпляр в `azure.app_service.instance.id`.
 
 ```bash
 OTEL_SERVICE_NAME=checkout-api
@@ -167,11 +171,16 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 # The Key Vault reference, which resolves to the whole header.
 OTEL_EXPORTER_OTLP_HEADERS=@Microsoft.KeyVault(SecretUri=https://my-vault.vault.azure.net/secrets/oneuptime-otlp-headers/)
 OTEL_RESOURCE_ATTRIBUTES=cloud.account.id=00000000-0000-0000-0000-000000000000
-# Node.js:
-OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure
 ```
 
-Детекторы SDK пишут платформу как `azure.app_service`, через точку; при получении OneUptime переписывает её в `azure_app_service`. В .NET добавьте `OpenTelemetry.Resources.Azure` и вызовите `.ConfigureResource(r => r.AddAzureAppServiceDetector())`. В других языках добавьте `cloud.provider=azure,cloud.platform=azure_app_service,cloud.region=<region>` в `OTEL_RESOURCE_ATTRIBUTES` и берите `service.instance.id` из `WEBSITE_INSTANCE_ID` в коде.
+Детекторы SDK пишут платформу как `azure.app_service`, через точку; при получении OneUptime переписывает её в `azure_app_service`. У каждого стека свой детектор ресурсов App Service: он называет каждый экземпляр и записывает в `cloud.resource_id` ID сайта, а это связывает приложение с показателями его сайта в Azure Monitor. Включите детектор своего стека:
+
+| Стек | Его детектор ресурсов App Service |
+| --- | --- |
+| .NET | `OpenTelemetry.Resources.Azure`, с `.ConfigureResource(r => r.AddAzureAppServiceDetector())` |
+| Java | Java-агент OpenTelemetry, с `OTEL_RESOURCE_PROVIDERS_AZURE_ENABLED=true` |
+| Node.js | `@opentelemetry/auto-instrumentations-node`, с `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure` |
+| Python | `opentelemetry-resource-detector-azure`, с `OTEL_EXPERIMENTAL_RESOURCE_DETECTORS=otel,azure_app_service` |
 
 :::steps
 1. Включите для приложения управляемое удостоверение, назначаемое системой (**Settings → Identity**), и выдайте ему **Key Vault Secrets User** в хранилище. Сохраните весь заголовок, `x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN`, как секрет `oneuptime-otlp-headers`.
@@ -181,6 +190,10 @@ OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure
 :::
 
 **Сеть:** App Service выходит в интернет напрямую, если не включена **VNet integration** с **Route All**. Тогда виртуальной сети нужен NAT-шлюз или маршрут к брандмауэру, который разрешает TCP 443 к хосту OneUptime.
+
+**Что показывает страница приложения:** запросы, доля ошибок и задержка берутся из трассировок приложения, поэтому у приложения, которое отправляет только журналы или метрики, там стоит **Трассировки не получены**, а его блок **Проверка настройки** говорит, что добавить. App Service не даёт приложению собственных CPU и памяти, и его плитки CPU и памяти говорят об этом. Подключите подписку в разделе **Облако → Подключить**, и на вкладке **Обзор** приложения появится раздел **Azure Monitor**: запросы, ошибки сервера и клиента, время ответа, время CPU и память сайта, как их измеряет Azure, что бы ни отправляло приложение. Вкладка **Экземпляры** приложения затем показывает экземпляры, на которых его запускает Azure, а вкладка **Ревизии** — развёртывания, которые хранит Azure. В разделе **Платформы приложений → Все приложения** и на вкладке **Приложения** среды приложение, которое не отправляет трассировки, вместо этого выводит показатели своего сайта из Azure Monitor: запросы, которые насчитал Azure, долю ответов со статусом 5xx и среднее время ответа. Приложение слота развёртывания, отличного от рабочего, который детекторы указывают в `deployment.environment`, показывает собственные показатели, экземпляры и развёртывания этого слота и никогда — показатели сайта: Azure Monitor измеряет каждый слот как отдельный ресурс.
+
+Вкладка **Настройка** приложения даёт эти параметры в виде команд Azure Cloud Shell для .NET, Java, Node.js или Python, с собственным именем, группой ресурсов и подпиской приложения в каждой команде. Чтобы получать и собственные журналы консоли, HTTP и платформы сайта, выберите также **Передавать метрики и журналы** в строке подписки в разделе **Облако → Подключить**: они появятся на вкладке **Журналы** приложения, в разделе **Из параметров диагностики Azure**. Руководство по настройке среды тоже даёт шаги для каждого стека, с заполнителями для имени и группы ресурсов приложения.
 
 ## Azure Container Instances
 
@@ -238,7 +251,15 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 :::
 
 :::details У среды App Service пустой сегмент учётной записи
-Ни один из детекторов App Service не задаёт `cloud.account.id`. Добавьте ID подписки в `OTEL_RESOURCE_ATTRIBUTES` в каждом приложении: телеметрия с ним и без него попадает в две разные среды.
+Детекторы App Service для Node.js и .NET не задают `cloud.account.id`. Добавьте ID подписки в `OTEL_RESOURCE_ATTRIBUTES` в каждом приложении: телеметрия с ним и без него попадает в две разные среды.
+:::
+
+:::details Приложение App Service не показывает запросов и экземпляров
+Запросы, доля ошибок и задержка берутся из трассировок, поэтому у приложения, которое отправляет только журналы или метрики, их нет: его блок **Проверка настройки** говорит, что добавить, а вкладка **Настройка** — как. Экземпляры берутся из `azure.app_service.instance.id` или `service.instance.id`, которые задают детекторы Azure: без них плитка **Экземпляры** показывает **Не сообщено**, пока подписка не подключена, а затем считает экземпляры, которые запускает Azure. Чтобы видеть запросы сайта, что бы ни отправляло приложение, подключите подписку: на странице приложения появится раздел **Azure Monitor**.
+:::
+
+:::details У приложения App Service нет показателей Azure Monitor
+Строка **Подключение Azure Monitor** в его блоке **Проверка настройки** говорит почему. OneUptime связывает приложение с его сайтом по `cloud.resource_id`, который задают детекторы App Service, а иначе — по его `service.name` в подписке, которую называет `cloud.account.id`: назовите приложение так же, как сайт, или добавьте `cloud.resource_id`. Подключение Azure в разделе **Облако → Подключить** должно читать эту подписку и иметь на ней роль Monitoring Reader. Приложение слота развёртывания, отличного от рабочего, связывается только с этим слотом сайта и никогда — с самим сайтом: пока подключение не прочитает слот, строка называет искомый слот.
 :::
 
 :::details Изменённая переменная Container Instances не действует

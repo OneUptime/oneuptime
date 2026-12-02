@@ -5,7 +5,7 @@ Kubernetes モニターは、OneUptime の Kubernetes エージェントがク�
 :::cards
 - [エージェントをインストールする](/docs/monitor/kubernetes-agent): Helm コマンド 1 つでクラスターを OneUptime に取り込みます。
 - [モニターを作成する](#kubernetes-モニターを作成する): クラスターを選び、テンプレート、メトリクス、クエリのいずれかを選びます。
-- [アラートテンプレート](#既製のアラートテンプレート): 報告が止まったクラスターから etcd まで、21 個の既製アラート。
+- [アラートテンプレート](#既製のアラートテンプレート): 報告が止まったクラスターから etcd まで、26 個の既製アラート。
 - [条件](#監視条件): 静的なしきい値と異常検知。
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - クラスター内で OneUptime の Kubernetes エージェントが動作していること。[Kubernetes エージェント (Helm インストール)](/docs/monitor/kubernetes-agent) を参照してください。インストールから数分後にクラスターが **Kubernetes** に表示されます。
 - コントロールプレーンのテンプレート（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）には、エージェントのコントロールプレーンのスクレイプ（`controlPlane.enabled`）が必要です。これで API サーバーはそのまま読み取れますが、etcd とスケジューラーにはエンドポイントの指定も必要です（[コントロールプレーンの監視を有効にする](/docs/telemetry/kubernetes-agent#コントロールプレーンの監視を有効にする) を参照）。マネージドクラスター（EKS、GKE、AKS）はこれらのエンドポイントを公開しないため、そこではこれらのモニターにデータが届きません。
+- コストのテンプレート（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）には、エージェントのコストの監視が必要です。これは `gke-autopilot` と `eks-fargate` のプリセットを除いて既定で有効です（[Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照）。
 
 ## Kubernetes モニターを作成する
 
@@ -85,21 +86,22 @@ flowchart TB
 
 | カテゴリ | メトリクス |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| ノード | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| コンテナ | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| ワークロード | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| コントロールプレーン | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Pod | Pod の CPU 使用量, Pod のメモリ使用量, Pod のフェーズ（コード）, Pod のファイルシステム使用量, ボリューム容量, ボリュームの空き容量, Pod のメモリ制限使用率, Pod の CPU 制限使用率, Pod のネットワーク I/O（累積、双方向） |
+| ノード | ノード CPU 使用量, ノードの割り当て可能 CPU, ノードメモリ使用量, ノードメモリワーキングセット, ノードファイルシステム使用量, ノードの割り当て可能メモリ, ノードの Ready 状態, ノードの MemoryPressure 状態, ノードの DiskPressure 状態, ノードの PIDPressure 状態, ノードファイルシステム空き容量, ノードファイルシステム容量 |
+| コンテナ | コンテナの再起動回数, コンテナの再起動回数（増加分）, コンテナの CPU 制限, コンテナの CPU 要求, コンテナのメモリ制限, コンテナのメモリ要求, コンテナ準備完了, コンテナファイルシステム空き容量, コンテナファイルシステム容量 |
+| ワークロード | Deployment の利用可能レプリカ数, Deployment の希望レプリカ数, DaemonSet の希望ノード数, DaemonSet の誤スケジュールノード数, DaemonSet の準備完了ノード数, StatefulSet の希望レプリカ数, StatefulSet の準備完了レプリカ数, Job の失敗 Pod 数, Job の失敗 Pod 数（増加分）, Job の成功 Pod 数 |
+| HPA | HPA の現在のレプリカ数, HPA の希望レプリカ数, HPA の最大レプリカ数, HPA の最小レプリカ数 |
+| コントロールプレーン | etcd にリーダーがいる, API サーバーの処理中のリクエスト, スケジューラーの保留中 Pod |
+| コスト | クラスターのコスト, アイドル時のコスト, ワークロードのコスト, ワークロードのコスト効率 |
 
 > [!NOTE]
-> **Pod CPU Usage** と **Node CPU Usage** の単位はパーセントではなくコア数です。`0.18` は 0.18 コアを意味します。**Pod Phase (Code)** はコード（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown）なので、最大または最小で集計し、合計は使わないでください。コントロールプレーンのメトリクスは、エージェントのコントロールプレーンのスクレイプが有効な場合にのみ届きます。**Node Ready Condition** は Ready で 1、NotReady で 0、Unknown で -1 になり、停止したノードは Unknown を報告します。1 未満でアラートしてください。 **Container Restarts** はコンテナの再起動数の累計で、**Container Restarts (Increase)** はエージェントがサンプルごとに送る、そのコンテナの前回のサンプル以降の再起動数です。ウィンドウ内での合計が、その間の再起動数になります。**Container Restarts** と同じ属性を持ち、コンテナの Pod のワークロード名も含みますが、再起動のたびに変わるコンテナの ID は含みません。**Job Failed Pods** は Job の失敗 Pod 数の累計で、**Job Failed Pods (Increase)** はエージェントがサンプルごとに送る、その Job の前回のサンプル以降に失敗した Pod 数です。ウィンドウ内での合計が、その間の失敗数になります。**Job Failed Pods** と同じく、Job の名前と Namespace を持ちます。
+> **Pod の CPU 使用量** と **ノード CPU 使用量** の単位はパーセントではなくコア数です。`0.18` は 0.18 コアを意味します。**Pod のフェーズ（コード）** はコード（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown）なので、最大または最小で集計し、合計は使わないでください。コントロールプレーンのメトリクスは、エージェントのコントロールプレーンのスクレイプが有効な場合にのみ届きます。**ノードの Ready 状態** は Ready で 1、NotReady で 0、Unknown で -1 になり、停止したノードは Unknown を報告します。1 未満でアラートしてください。 **コンテナの再起動回数** はコンテナの再起動数の累計で、**コンテナの再起動回数（増加分）** はエージェントがサンプルごとに送る、そのコンテナの前回のサンプル以降の再起動数です。ウィンドウ内での合計が、その間の再起動数になります。**コンテナの再起動回数** と同じ属性を持ち、コンテナの Pod のワークロード名も含みますが、再起動のたびに変わるコンテナの ID は含みません。**Job の失敗 Pod 数** は Job の失敗 Pod 数の累計で、**Job の失敗 Pod 数（増加分）** はエージェントがサンプルごとに送る、その Job の前回のサンプル以降に失敗した Pod 数です。ウィンドウ内での合計が、その間の失敗数になります。**Job の失敗 Pod 数** と同じく、Job の名前と Namespace を持ちます。
 
 ## 監視条件
 
 ### 評価される値
 
-これらのモニターは常に **Metric Value**、つまり設定したメトリクスクエリまたは数式の値を評価します。条件フォームにフィルタータイプの選択はなく、**メトリクス**、**集計**、**条件**、**しきい値** が表示されます。
+これらのモニターは常に **メトリクス値**、つまり設定したメトリクスクエリまたは数式の値を評価します。条件フォームにフィルタータイプの選択はなく、**メトリクス**、**集計**、**条件**、**しきい値** が表示されます。
 
 ### 集計の種類
 
@@ -107,22 +109,22 @@ flowchart TB
 | --- | --- |
 | 平均 | 期間内の平均値 |
 | 合計 | すべての値の合計 |
-| Maximum Value | 期間内の最大値 |
-| Minimum Value | 期間内の最小値 |
-| All Values | すべての値が条件に一致し、期間全体をカバーする必要がある |
-| Any Value | 少なくとも 1 つの値が一致すればよい |
+| 最大値 | 期間内の最大値 |
+| 最小値 | 期間内の最小値 |
+| すべての値 | すべての値が条件に一致し、期間全体をカバーする必要がある |
+| いずれかの値 | 少なくとも 1 つの値が一致すればよい |
 
 ### 条件の種類
 
-静的なしきい値は、入力した **しきい値** と比較されます。**より大きい**、**より小さい**、**以上**、**以下**、**等しい** があります。**データなし** はウィンドウ内でクエリが何も返さなかったとき、**データあり** は何か返したときに一致します。
+静的なしきい値は、入力した **しきい値** と比較されます。**より大きい**、**より小さい**、**以上**、**以下**、**等しい**、**等しくない** があります。**データなし** はウィンドウ内でクエリが何も返さなかったとき、**データあり** は何か返したときに一致します。
 
 ベースラインに基づく異常検知にしきい値は不要です。次のいずれかの条件を選ぶと、フォームには代わりに **感度** と **ベースラインウィンドウ** が表示されます。
 
 | 条件 | 値が次のときに一致 |
 | --- | --- |
-| **Anomalously High** | 想定範囲を上回る |
-| **Anomalously Low** | 想定範囲を下回る |
-| **Anomalous** | どちらかの方向に想定範囲を外れる |
+| **異常に高い** | 想定範囲を上回る |
+| **異常に低い** | 想定範囲を下回る |
+| **異常** | どちらかの方向に想定範囲を外れる |
 
 各サンプルは、**ベースラインウィンドウ**（既定は 14 日、ほかに 28、60、90 日）から作られる、週の同じ時間帯のベースラインと比較されます。**感度** は想定範囲の幅を決めます。**低 (4σ — 著しい偏差のみ)**、既定の **中 (3σ — 推奨)**、**高 (2σ — ノイズが多い、非常に安定したサービス)** から選びます。異常条件は、週のその時間帯に 2 週間分の履歴がたまるまで「Learning」状態のままで、アラートを出しません。 このモニターはクエリを属性でフィルターするため、各クエリ、およびグループ化したクエリの各系列は、メトリクスの保持期間までさかのぼって自身の履歴と比較します。保持期間が 2 週間未満の場合、合計、カウント、ヒストグラムに対するクエリはずっとこの状態のままで、それ以外はメトリクスのすべての系列と比較します。ヒストグラムのパーセンタイルは常にこの状態のままです。
 
@@ -147,7 +149,9 @@ flowchart TB
 | etcd No Leader | コントロールプレーン | etcd に選出されたリーダーがいない | 重大 |
 | API Server Request Saturation | コントロールプレーン | API サーバーが期間全体にわたって 200 件以上の処理中リクエストを抱えている | 重大 |
 | Scheduler Backlog | スケジューリング | スケジューラーの保留中 Pod のキューが 5 分間空にならない | 警告 |
-| High Node Disk Usage | ストレージ | ノードのファイルシステムの使用率が 90% を超えた | 警告 |
+| High Node Disk Usage | ストレージ | ノードのファイルシステムの使用率が 85% を超えた | 警告 |
+| Node Image Disk Almost Full | ストレージ | ノードがコンテナイメージを置くディスクの使用率が 85% を超えた | 警告 |
+| PVC Almost Full | ストレージ | 永続ボリュームクレームの使用率が 90% を超えた | 警告 |
 | DaemonSet Pods Not Ready | ワークロード | DaemonSet の準備完了 Pod がないノードが 15 分間ある | 警告 |
 | DaemonSet Misscheduled Nodes | ワークロード | DaemonSet が、ノードセレクター、アフィニティ、トレレーションに合わなくなったノードで Pod を実行している | 警告 |
 | High Node CPU Request Commitment | ノード | ノード上のコンテナの CPU リクエストの合計が割り当て可能な CPU の 90% を超えた | 警告 |
@@ -155,10 +159,17 @@ flowchart TB
 | HPA Saturated at Max Replicas | ワークロード | `minReplicas` を超えてスケールした HPA が `maxReplicas` の 90% 以上で動作している | 重大 |
 | Pod Memory Saturating Container Limit | ワークロード | Pod がコンテナのメモリ上限の 90% を超えて使用している | 重大 |
 | Pod CPU Saturating Container Limit | ワークロード | Pod がコンテナの CPU 上限の 90% を超えて使用している | 警告 |
+| Cluster Daily Cost Over Budget | コスト | 過去一日のクラスターのコストが 100 を超えた（この予算は自分の値に設定します） | 警告 |
+| Namespace Daily Cost Over Budget | コスト | 過去一日の Namespace のコストが 20 を超えた（この予算は自分の値に設定します） | 警告 |
+| High Idle Spend | コスト | 過去一日のクラスターのコストの 40% 超がアイドル容量に費やされた | 警告 |
 
 オブジェクト単位のメトリクスを使うテンプレートは、ノード、Pod、Deployment、Job、DaemonSet、HPA をそれぞれ個別に評価します。そのため、不健全な Pod が複数あるクラスターでは、クラスター全体で 1 件ではなく Pod ごとにインシデントが作成されます。
 
+コストのテンプレートは、OneUptime がエージェントの 1 時間ごとのコスト行から書き込むメトリクス（1 時間に 1 ポイント）を読み取るため、過去一日分を合計します。予算はクラスターの通貨で、既定は USD です。
+
 **High Node CPU Request Commitment** と **High Node Memory Request Commitment** は、スケジューラーと同じく、終了していない Pod のリクエストだけを数えます。Succeeded または Failed になった Pod (完了した Job の Pod など) のリクエストは、Pod が削除されるまでクラスターが報告し続けますが、それらは数えません。
+
+**Node Image Disk Almost Full** は、kubelet が報告する、実行中の各コンテナが自身のファイルを書き込むディスクを読み取ります。エージェントはノードのイメージ用ディスクそのものを報告しないためです。一般的な構成ではこれがイメージ用ディスクですが、すべてのノードでそうとは限りません。ほとんどのノードのようにイメージをルートファイルシステムに置いているノードでは、それはルートファイルシステムなので、テンプレートは **High Node Disk Usage** と同時に発火します。kubelet の分割イメージファイルシステム (`KubeletSeparateDiskGC`) では、イメージのディスクではなくコンテナが書き込むディスクになります。また、実行中のコンテナがないノードは何も報告しません。クラスターの推奨には、イメージを専用のディスクに置いているノードがある場合にだけ含まれ、そのときノード一覧には **イメージ用ディスク** 列が表示されます。**アラートの対象** の一覧にはどのクラスターでも表示されます。kubelet はデフォルトで、イメージを置くディスクが 85% に達すると未使用のイメージを削除し、空きが 15% を下回ると Pod を退避させるため、このテンプレートと **High Node Disk Usage** は 85% で発火し、イメージのガベージコレクションでディスクが下がる 80% でモニターをオンラインに戻します。イメージ専用のディスクがあるノードでは、kubelet はルートファイルシステムについては 90% から Pod を退避させるため、そこでは **High Node Disk Usage** が退避の始まる前に発火します。
 
 **Cluster Stopped Reporting** は、クラスターのエージェントから 10 分間何も届かないときに発火します。エージェントがアンインストールされたかクラッシュを繰り返している場合、API キーが取り消された場合、OneUptime への経路を失った場合、またはクラスターの API サーバーがエージェントに応答しなくなった場合です。データが戻ると解決します。データが途絶えると、ほかのテンプレートは比較するものがなくなって最後のステータスを保ったままになるため、それを知らせてくれるのはこのテンプレートです。
 
@@ -191,7 +202,7 @@ flowchart TB
 :::
 
 :::details CPU のしきい値が発火しない
-**Pod CPU Usage** と **Node CPU Usage** の単位はパーセントではなくコア数なので、しきい値 `80` は 80 コアを意味します。しきい値をコア数で設定するか、パーセントで比較する **High Node CPU Utilization** または **Pod CPU Saturating Container Limit** から始めてください。
+**Pod の CPU 使用量** と **ノード CPU 使用量** の単位はパーセントではなくコア数なので、しきい値 `80` は 80 コアを意味します。しきい値をコア数で設定するか、パーセントで比較する **High Node CPU Utilization** または **Pod CPU Saturating Container Limit** から始めてください。
 :::
 
 :::details 再起動で CrashLoopBackOff Detection が発火しなかった

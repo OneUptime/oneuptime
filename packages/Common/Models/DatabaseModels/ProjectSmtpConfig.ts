@@ -10,6 +10,7 @@ import TableBillingAccessControl from "../../Types/Database/AccessControl/TableB
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
+import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -17,8 +18,10 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import Email from "../../Types/Email";
+import MailgunRegion from "../../Types/Email/MailgunRegion";
 import MailTransportType from "../../Types/Email/MailTransportType";
 import OAuthProviderType from "../../Types/Email/OAuthProviderType";
+import ProjectAmazonSesAuthenticationType from "../../Types/Email/ProjectAmazonSesAuthenticationType";
 import SMTPAuthenticationType from "../../Types/Email/SMTPAuthenticationType";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -32,6 +35,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: PlanType.Growth,
   delete: PlanType.Growth,
 })
+@EnableDocumentation()
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [
@@ -323,72 +327,6 @@ export default class ProjectSmtpConfig extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectSMTPConfig,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectSMTPConfig,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
   /*
    * This is not required because some SMTP servers do not require authentication.
    * eg: https://learn.microsoft.com/en-us/exchange/mail-flow-best-practices/how-to-set-up-a-multifunction-device-or-application-to-send-email-using-microsoft-365-or-office-365#option-2-send-mail-directly-from-your-printer-or-application-to-microsoft-365-or-office-365-direct-send
@@ -427,17 +365,34 @@ export default class ProjectSmtpConfig extends BaseModel {
   })
   public username?: string = undefined;
 
+  /*
+   * THE CONFIG'S CREDENTIALS ARE WRITE-ONLY, AND KEPT ENCRYPTED AT REST.
+   *
+   * The SMTP password, the OAuth client secret (for a Google service
+   * account, the private key of its JSON key file) and the key of each
+   * provider with an HTTP API of its own sign in to the mail account as the
+   * project: with one alone, anyone sends mail as the project's domain. So
+   * nobody reads one back through the API - not a Viewer, not the people
+   * who may change it (read: []). They are written with the config, and
+   * only OneUptime reads them, as root, to send through it
+   * (PROJECT_SMTP_CONFIG_SEND_SELECT, ProjectSmtpConfigService
+   * .toEmailServer). The Edit dialog leaves each blank, and blank keeps the
+   * stored one (ModelForm's write-only fields).
+   *
+   * Each is stored encrypted (`encrypted: true`): DatabaseService encrypts
+   * it on every write and decrypts it on every read, a status page's read
+   * of its config through the smtpConfig relation included. The
+   * EncryptProjectCredentials data migration encrypts the passwords and
+   * client secrets stored before. Tests/Models/DatabaseModels/
+   * ProjectCredentialsAtRest holds them to it.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateProjectSMTPConfig,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ReadProjectSMTPConfig,
-    ],
+    read: [],
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -446,13 +401,15 @@ export default class ProjectSmtpConfig extends BaseModel {
   })
   @TableColumn({
     required: false,
-    type: TableColumnType.Password,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    description:
+      "The password the SMTP server is signed in to with, or the API key your provider gives you for SMTP. Used when Authentication Type is Username and Password. Write-only: kept encrypted and never returned by the API.",
     example: "your-secure-password",
   })
   @Column({
     nullable: true,
-    type: ColumnType.Password,
-    length: ColumnLength.Password,
+    type: ColumnType.VeryLongText,
   })
   public password?: string = undefined;
 
@@ -673,7 +630,7 @@ export default class ProjectSmtpConfig extends BaseModel {
     allowedValues: Object.values(MailTransportType),
     title: "Transport",
     description:
-      "How OneUptime delivers mail for this config. 'SMTP' uses the hostname/port. 'Microsoft Graph' sends via the Microsoft Graph REST API — use this when your Microsoft 365 tenant has SMTP AUTH disabled.",
+      "How OneUptime delivers mail for this config. 'SMTP' uses the hostname and port. 'Microsoft Graph' sends through the Microsoft Graph REST API, for a Microsoft 365 tenant with SMTP AUTH turned off. 'Amazon SES', 'SendGrid', 'Mailgun', 'Postmark' and 'Resend' send through that provider's HTTPS API with its own key, set in the columns named for it.",
     defaultValue: MailTransportType.SMTP,
     isDefaultValueColumn: true,
     example: "SMTP",
@@ -766,17 +723,14 @@ export default class ProjectSmtpConfig extends BaseModel {
   })
   public clientId?: string = undefined;
 
+  // Write-only and encrypted at rest, as the password above.
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.CreateProjectSMTPConfig,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ReadProjectSMTPConfig,
-    ],
+    read: [],
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -787,9 +741,10 @@ export default class ProjectSmtpConfig extends BaseModel {
     secret: true,
     required: false,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "OAuth Client Secret",
     description:
-      "The Client Secret from your OAuth application registration. Required for OAuth authentication. For Google service accounts, this is the private key from the JSON key file.",
+      "The Client Secret from your OAuth application registration. Required for OAuth authentication. For Google service accounts, this is the private key from the JSON key file. Write-only: kept encrypted and never returned by the API.",
     example: "your-client-secret",
   })
   @Column({
@@ -909,4 +864,397 @@ export default class ProjectSmtpConfig extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public oauthProviderType?: OAuthProviderType = undefined;
+
+  /*
+   * THE KEYS OF THE PROVIDERS THAT SEND THROUGH AN HTTP API OF THEIR OWN.
+   *
+   * Each transport reads only its own columns (ProjectSmtpConfigService.
+   * toEmailServer): Amazon SES its IAM access key and Region, SendGrid,
+   * Postmark and Resend their key, Mailgun its key, sending domain and
+   * region. Every key is a password-equivalent credential - with it alone,
+   * anyone sends mail as the project's domain - so, like the SMTP password
+   * and the OAuth client secret, it is write-only (see the password) and
+   * encrypted at rest, like every other stored provider credential (the
+   * Twilio auth token, the LLM provider's API key). An access key ID and a
+   * sending domain identify an account but sign in to nothing, so they stay
+   * readable by the config's wider audience, as the SMTP username does.
+   */
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Amazon SES Access Key ID",
+    description:
+      "The access key ID of an IAM user or role allowed to send with Amazon SES (ses:SendEmail). Required when Transport is Amazon SES.",
+    example: "AKIAIOSFODNN7EXAMPLE",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public amazonSesAccessKeyId?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Amazon SES Secret Access Key",
+    description:
+      "The secret access key that goes with the access key ID. Required when Transport is Amazon SES. Write-only: kept encrypted and never returned by the API.",
+    example: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public amazonSesSecretAccessKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Amazon SES Region",
+    description:
+      "The AWS Region your sender identity is verified in, such as us-east-1. Required when Transport is Amazon SES.",
+    example: "us-east-1",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public amazonSesRegion?: string = undefined;
+
+  /*
+   * HOW AMAZON SES IS SIGNED IN TO (#7378): the access key above, as every
+   * config has, or an IAM role in the project's own AWS account, which
+   * OneUptime signs in to with sts:AssumeRole and this project's email
+   * external id - no key stored (AmazonSesProjectRole). A project's own
+   * values (ProjectAmazonSesAuthenticationType), never the server's: a
+   * config that asks for the server's own IAM role is refused. Neither
+   * column is a secret, so both are read as the access key ID is.
+   */
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(ProjectAmazonSesAuthenticationType),
+    title: "Amazon SES Authentication Type",
+    description:
+      "How OneUptime signs in to Amazon SES: 'Access Key' with the access key ID and secret access key, or 'IAM Role' with an IAM role in your own AWS account (Amazon SES Role ARN), which OneUptime signs in to with this project's external ID. Read only when Transport is Amazon SES.",
+    defaultValue: ProjectAmazonSesAuthenticationType.AccessKey,
+    isDefaultValueColumn: true,
+    example: "Access Key",
+  })
+  @Column({
+    nullable: false,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    default: ProjectAmazonSesAuthenticationType.AccessKey,
+  })
+  public amazonSesAuthenticationType?: ProjectAmazonSesAuthenticationType =
+    undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    title: "Amazon SES Role ARN",
+    description:
+      "The ARN of the IAM role in your AWS account that OneUptime signs in to, when Amazon SES Authentication Type is 'IAM Role'. Its trust policy must let OneUptime's AWS account in with this project's external ID, and the role must be allowed ses:SendEmail.",
+    example: "arn:aws:iam::123456789012:role/OneUptimeSes",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public amazonSesRoleArn?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "SendGrid API Key",
+    description:
+      "A SendGrid API key with the Mail Send permission. Required when Transport is SendGrid. Write-only: kept encrypted and never returned by the API.",
+    example:
+      "SG.xxxxxxxxxxxxxxxxxxxxxx.yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public sendgridApiKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Mailgun API Key",
+    description:
+      "A Mailgun API key, or a sending API key for the domain. Required when Transport is Mailgun. Write-only: kept encrypted and never returned by the API.",
+    example: "key-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public mailgunApiKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Mailgun Domain",
+    description:
+      "The Mailgun sending domain mail goes out from, such as mg.example.com. Required when Transport is Mailgun.",
+    example: "mg.example.com",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public mailgunDomain?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectSMTPConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(MailgunRegion),
+    title: "Mailgun Region",
+    description:
+      "The region the Mailgun domain was created in: US or EU. US when not set.",
+    example: "US",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public mailgunRegion?: MailgunRegion = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Postmark Server API Token",
+    description:
+      "The API token of the Postmark server that sends, from its API Tokens tab. Required when Transport is Postmark. Write-only: kept encrypted and never returned by the API.",
+    example: "00000000-0000-0000-0000-000000000000",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public postmarkServerToken?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectSMTPConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectSMTPConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Resend API Key",
+    description:
+      "A Resend API key with sending access. Required when Transport is Resend. Write-only: kept encrypted and never returned by the API.",
+    example: "re_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.VeryLongText,
+  })
+  public resendApiKey?: string = undefined;
 }

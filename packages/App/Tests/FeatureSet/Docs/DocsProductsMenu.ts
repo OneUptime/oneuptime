@@ -8,12 +8,14 @@ import path from "path";
  * path through the Dashboard's menus, in each docs language.
  *
  * The Products menu draws each product's title from its own key
- * (navbar.items.<product>Title), which some languages word differently from
- * the flat key of the same English text: the Danish menu reads
- * "Overvågninger" where a Monitors tab reads "Monitorer", and the Italian
- * menu "AI / LLM" where the product's own pages read "IA / LLM". So a page
- * that opens a product from the menu names it as the menu draws it, and
- * every other segment of a path as a label (drawnDashboardLabel).
+ * (navbar.items.<product>Title), which languages once worded differently
+ * from the flat key of the same English text: the Danish menu read
+ * "Overvågninger" over pages titled "Monitorer", and the Italian menu "AI /
+ * LLM" over "IA / LLM". Since #8229 every menu title is its page's
+ * (OneNamePerThingGuard), and Ask AI's and AI Insights' are their panel's
+ * and page's since #7474 (MenuEntriesNameTheirPagesGuard). A page that
+ * opens a product from the menu names it as the menu draws it, and every
+ * other segment of a path as a label (drawnDashboardLabel).
  *
  * The menu files its products under groups (navbar.categories.<group>),
  * whose names some languages also word apart from the flat key: the Dutch
@@ -44,7 +46,7 @@ export const PERSIAN_PATH_SEPARATOR: string = " > ";
  * menu draws each one's title from.
  */
 export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
-  "AI / LLM": "navbar.items.llmObservabilityTitle",
+  "LLM Observability": "navbar.items.llmObservabilityTitle",
   Traces: "navbar.items.tracesTitle",
   Logs: "navbar.items.logsTitle",
   Metrics: "navbar.items.metricsTitle",
@@ -57,8 +59,9 @@ export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
   "Real User Monitoring": "navbar.items.rumTitle",
   /*
    * The Dashboards pages open their product, and the teams whose
-   * permissions they name, from the menu. The Russian menu reads
-   * "Дашборды" where the Dashboards page's own title reads "Панели".
+   * permissions they name, from the menu. The Russian menu read
+   * "Дашборды" where the Dashboards page's own title read "Панели"
+   * (both say "Панели" since #8029).
    */
   Dashboards: "navbar.items.dashboardsTitle",
   Teams: "navbar.items.teamsTitle",
@@ -69,12 +72,12 @@ export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
    */
   Inventory: "navbar.items.inventoryTitle",
   /*
-   * The AI pages open Ask AI's own page and the AI Insights inbox from the
-   * menu's AI group. Most languages' menus read "Insights" or "Chat" in
-   * English where a flat label of the same text is translated.
+   * The AI pages open the Ask AI panel and the AI Insights inbox from the
+   * menu's AI group. The menu said "Chat" and "Insights" until #7474; it
+   * says the panel's and the page's names, in every language.
    */
-  Chat: "navbar.items.aiChatTitle",
-  Insights: "navbar.items.sentinelInsightsTitle",
+  "Ask AI": "navbar.items.aiChatTitle",
+  "AI Insights": "navbar.items.sentinelInsightsTitle",
   /*
    * Code is the one product of the menu's Code group, and reads as the
    * group does in every language, so "Products → Code" names both.
@@ -99,9 +102,8 @@ export const PRODUCTS_MENU_ITEM_KEYS: Readonly<Record<string, string>> = {
  */
 export const PRODUCTS_MENU_GROUP_KEYS: Readonly<Record<string, string>> = {
   Resources: "navbar.categories.resources",
-  // The groups the AI pages open their products from.
-  AI: "navbar.categories.ai",
-  Code: "navbar.categories.code",
+  // The merged group the AI and Code pages open their products from.
+  "AI & Code": "navbar.categories.ai",
   Observability: "navbar.categories.observability",
   // The group Security Events and Data Security are filed under.
   Security: "navbar.categories.security",

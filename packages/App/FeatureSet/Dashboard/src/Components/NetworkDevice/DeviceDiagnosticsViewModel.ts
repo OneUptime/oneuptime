@@ -1,16 +1,23 @@
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import NetworkPathTrace, {
   TraceRouteHop,
 } from "Common/Types/Monitor/NetworkMonitor/NetworkPathTrace";
 import { NetworkTopologyNode } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
 import { NetworkDeviceDiagnosticPingResult } from "Common/Types/NetworkDevice/NetworkDeviceDiagnosticResult";
 import NetworkDeviceDiagnosticType from "Common/Types/NetworkDevice/NetworkDeviceDiagnosticType";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../MetricDescriptions/NetworkDeviceMetricDescriptions";
 import {
+  Translator,
+  composedValue,
+  getGlobalTranslator,
   translatePlural,
   translateTemplate,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatMilliseconds } from "../../Utils/Milliseconds";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 /*
  * The pure half of the on-demand device diagnostics (issue #3745): the
@@ -72,6 +79,13 @@ export interface DiagnosticRow {
    * only name something — Host, Reason.
    */
   description?: string | undefined;
+  /*
+   * The value is the probe's message - why a ping failed, as the probe
+   * stored it - which the drawer words in the reader's language where it is
+   * one of OneUptime's own sentences, and keeps whole in a line of its own
+   * direction otherwise (ProbeMessageLine, #8675).
+   */
+  isProbeMessage?: boolean | undefined;
 }
 
 export interface PingResultSummary {
@@ -80,29 +94,45 @@ export interface PingResultSummary {
   rows: Array<DiagnosticRow>;
 }
 
-export function formatMilliseconds(value: number | undefined): string {
+/*
+ * A round trip to a tenth, in the reader's language: "12.4 ms", "۱۲٫۴
+ * میلی‌ثانیه", "12.4 ملي ث". It wrote "۱۲٫۴ ms" in Persian with its own
+ * copy of the duration helper; it is the Dashboard's one helper now
+ * (formatMilliseconds, issue #7418), and a missing reading a dash.
+ */
+export function formatRoundTrip(
+  value: number | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
   if (value === undefined || value === null || Number.isNaN(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
 
-  return `${value.toFixed(1)} ms`;
+  return formatMilliseconds(translator, value, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
 }
 
 /*
  * "0%" rather than "0.0%": packet loss out of five packets is a whole
  * number in practice, and a decimal there reads like false precision.
  */
-export function formatPercent(value: number): string {
-  if (Number.isInteger(value)) {
-    return `${value}%`;
-  }
-
-  return `${value.toFixed(1)}%`;
+export function formatPercent(
+  value: number,
+  language?: string | undefined,
+): string {
+  return formatReaderFigure(value, {
+    decimals: Number.isInteger(value) ? 0 : 1,
+    isPercent: true,
+    language: language,
+  });
 }
 
 export function describePingResult(
   result: NetworkDeviceDiagnosticPingResult,
   hostname?: string | undefined,
+  translator: Translator = getGlobalTranslator(),
 ): PingResultSummary {
   const rows: Array<DiagnosticRow> = [];
 
@@ -117,7 +147,11 @@ export function describePingResult(
    */
   if (!result.pingResponse) {
     if (result.failureCause) {
-      rows.push({ label: "Reason", value: result.failureCause });
+      rows.push({
+        label: "Reason",
+        value: result.failureCause,
+        isProbeMessage: true,
+      });
     }
 
     // An English key: the drawer looks the headline up.
@@ -131,6 +165,8 @@ export function describePingResult(
   }
 
   const loss: number = result.pingResponse.packetLossPercent;
+  const packetsReceived: number = result.pingResponse.packetsReceived;
+  const packetsSent: number = result.pingResponse.packetsSent;
   const isDown: boolean = !result.isOnline || loss >= 100;
 
   let headline: string = translationKey("Reachable");
@@ -145,32 +181,51 @@ export function describePingResult(
   }
 
   if (isDown && result.failureCause) {
-    rows.push({ label: "Reason", value: result.failureCause });
+    rows.push({
+      label: "Reason",
+      value: result.failureCause,
+      isProbeMessage: true,
+    });
   }
 
   rows.push({
     label: "Average RTT",
-    value: formatMilliseconds(result.pingResponse.avgRoundTripTimeInMs),
+    value: formatRoundTrip(
+      result.pingResponse.avgRoundTripTimeInMs,
+      translator,
+    ),
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.pingAverageRtt,
   });
   rows.push({
     label: "Min / Max RTT",
-    value: `${formatMilliseconds(
+    value: `${formatRoundTrip(
       result.pingResponse.minRoundTripTimeInMs,
-    )} / ${formatMilliseconds(result.pingResponse.maxRoundTripTimeInMs)}`,
+      translator,
+    )} / ${formatRoundTrip(result.pingResponse.maxRoundTripTimeInMs, translator)}`,
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.pingMinMaxRtt,
   });
   rows.push({
     label: "Jitter",
-    value: formatMilliseconds(result.pingResponse.jitterInMs),
+    value: formatRoundTrip(result.pingResponse.jitterInMs, translator),
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.pingJitter,
   });
   rows.push({
     label: "Packet loss",
     value: translateTemplate("{{percent}} ({{received}}/{{sent}} received)", {
-      percent: formatPercent(loss),
-      received: result.pingResponse.packetsReceived,
-      sent: result.pingResponse.packetsSent,
+      /*
+       * The share and the pair in the sentence's digits (issue #7107):
+       * "۴۰٪ (۳/۵ دریافت‌شده)" in Persian, English digits in a sentence
+       * the reader's language has not worded yet.
+       */
+      percent: composedValue((sentence: Translator): string => {
+        return formatPercent(loss, sentence.language);
+      }),
+      received: composedValue((sentence: Translator): string => {
+        return sentence.formatNumber(packetsReceived);
+      }),
+      sent: composedValue((sentence: Translator): string => {
+        return sentence.formatNumber(packetsSent);
+      }),
     }),
     description: NETWORK_DEVICE_METRIC_DESCRIPTIONS.pingPacketLoss,
   });
@@ -228,7 +283,7 @@ export function describeTraceRoute(trace: NetworkPathTrace): TraceRouteSummary {
       : trace.dnsLookup.errorMessage
         ? translateTemplate("Lookup for {{host}} failed — {{error}}", {
             host: trace.dnsLookup.hostName,
-            error: trace.dnsLookup.errorMessage,
+            error: errorInSentence(trace.dnsLookup.errorMessage),
           })
         : translateTemplate("Lookup for {{host}} failed", {
             host: trace.dnsLookup.hostName,

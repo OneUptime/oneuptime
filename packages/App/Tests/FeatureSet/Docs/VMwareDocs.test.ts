@@ -25,7 +25,7 @@ import {
   getVMwareNativeInstallCommand,
   getVMwareNativeUpgradeCommand,
 } from "../../../FeatureSet/Dashboard/src/Pages/VMware/Utils/DocumentationMarkdown";
-import { VMWARE_AGENT_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
+import { VMWARE_AGENT_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import { parseSystemdEnvironmentFile } from "Common/Tests/App/Dashboard/SystemdEnvironmentFile";
 import { detailsBody, tabPanel } from "./DocsPageShape";
 import { describe, expect, it } from "@jest/globals";
@@ -117,7 +117,9 @@ const FENCE_LINE: RegExp = /^\s*```/;
 /* The opening fence of a mermaid diagram. */
 const MERMAID_FENCE: RegExp = /^\s*```mermaid\b/;
 /* A table row whose first cell is a backticked vcenter.* metric name. */
-const METRIC_ROW: RegExp = /^\|\s*`(vcenter\.[a-z_.]+)`\s*\|/;
+// A receiver series, or one of the swap rates OneUptime writes (#11468).
+const METRIC_ROW: RegExp =
+  /^\|\s*`((?:vcenter|oneuptime\.vmware)\.[a-z_.]+)`\s*\|/;
 /* Bare environment variable names in the compose file's environment block. */
 const COMPOSE_ENV_LINE: RegExp = /^\s*-\s*([A-Z][A-Z0-9_]+)=/;
 // A service of docker-compose.yml: a key two spaces in, under services:.
@@ -254,6 +256,30 @@ function composeEnvironmentVariables(): Array<string> {
   }
 
   expect(names.length).toBeGreaterThan(0);
+
+  return names;
+}
+
+/*
+ * The containers' names the compose file reads from .env: every service
+ * runs as `container_name: ${NAME:-default}`, so a second vCenter's agent
+ * on the same machine runs under names of its own (#11434).
+ */
+function composeContainerNameVariables(): Array<string> {
+  const compose: string = fs.readFileSync(
+    path.join(AGENT_DIR, "docker-compose.yml"),
+    "utf8",
+  );
+  const names: Array<string> = Array.from(
+    compose.matchAll(/^ {4}container_name: \$\{([A-Z][A-Z0-9_]+):-[^}]+\}$/gm),
+  ).map((match: RegExpMatchArray): string => {
+    return match[1] as string;
+  });
+
+  expect(names).toEqual([
+    "VMWARE_AGENT_CONTAINER_NAME",
+    "VMWARE_AI_AGENT_CONTAINER_NAME",
+  ]);
 
   return names;
 }
@@ -619,7 +645,9 @@ describe("VMware docs", (): void => {
          * (e.g. "(vcenter.host.cpu.utilization, one incident per host)").
          */
         const metric: string = (
-          template.description.match(/vcenter\.[a-z_.]+/) as RegExpMatchArray
+          template.description.match(
+            /(?:vcenter|oneuptime\.vmware)\.[a-z_.]+/,
+          ) as RegExpMatchArray
         )[0];
 
         expect({ template: template.name, metric, row }).toBeDefined();
@@ -653,7 +681,7 @@ describe("VMware docs", (): void => {
   });
 
   describe("telemetry page", (): void => {
-    it("documents every environment variable the agent's docker-compose.yml passes, and nothing else", (): void => {
+    it("documents every environment variable the agent's docker-compose.yml passes, and every container's name, and nothing else", (): void => {
       const table: string = section(
         readPage(TELEMETRY_PAGE),
         "## Environment variables",
@@ -670,7 +698,12 @@ describe("VMware docs", (): void => {
           return name !== null;
         });
 
-      expect(documented.sort()).toEqual(composeEnvironmentVariables().sort());
+      expect(documented.sort()).toEqual(
+        [
+          ...composeEnvironmentVariables(),
+          ...composeContainerNameVariables(),
+        ].sort(),
+      );
     });
 
     it("uses the same .env example the compose quick start and the E2E spec expect", (): void => {
@@ -805,7 +838,7 @@ describe("VMware docs", (): void => {
       expect(installScript).toContain("compose_env_quote() {");
       for (const name of [
         "ONEUPTIME_URL",
-        "ONEUPTIME_TELEMETRY_INGESTION_KEY",
+        "ONEUPTIME_INGESTION_KEY",
         "VMWARE_VCENTER_NAME",
         "VCENTER_ENDPOINT",
         "VCENTER_USERNAME",
@@ -863,7 +896,7 @@ describe("VMware docs", (): void => {
           /image: otel\/opentelemetry-collector-contrib:(\d+\.\d+\.\d+)/,
         ) as RegExpMatchArray
       )[1] as string;
-      expect(pin).toBe(VMWARE_AGENT_VERSION);
+      expect(pin).toBe(VMWARE_AGENT_COLLECTOR_VERSION);
 
       // The install, and the upgrade again: both download the pin.
       const markdown: string = readPage(TELEMETRY_PAGE);

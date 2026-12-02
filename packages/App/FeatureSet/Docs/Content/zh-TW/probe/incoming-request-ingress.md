@@ -41,7 +41,7 @@ flowchart TB
 
 ## 開始之前
 
-- **一個正在執行的自訂探測器。** 它的 **狀態** 顯示 **已連線** 。安裝方法請參閱 [自訂探針](/docs/probe/custom-probe)。
+- **一個正在執行的自訂探測器。** 它的 **狀態** 顯示 **已連線** 。安裝方法請參閱 [自訂探測器](/docs/probe/custom-probe)。
 - **一個傳入請求監測器。** 它的心跳 URL 中包含你的服務要傳送的秘密金鑰：請參閱 [傳入請求監控](/docs/monitor/incoming-request-monitor)。
 - **探測器主機上一個服務能連到的連接埠。** 範例中使用 `3875`。
 
@@ -160,10 +160,10 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | 項目 | 探測器如何處理 |
 | --- | --- |
-| 回應 | 在轉送請求之前，傳回帶空 JSON 物件（`{}`）的 `200`。與 OneUptime 一樣，無論之後發生什麼都會傳回：錯誤的秘密金鑰也會收到它。 |
+| 回應 | 在轉送請求之前，傳回帶空 JSON 物件（`{}`）的 `200`。與 OneUptime 一樣，無論之後發生什麼都會傳回：錯誤的秘密金鑰也會收到它。 服務對 URL 的檢查也會收到它，而 OneUptime 本身會依服務預期的方式回應這種檢查：請把 Slack、Microsoft Graph、Okta 和 Azure Event Grid 指向 OneUptime 本身的 URL。 |
 | 方法 | `POST` 以 `POST` 轉送。`GET` 和 `HEAD` 以 `GET` 轉送。其他方法會從探測器收到 `404`。 |
 | 標頭 | 除逐跳標頭（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Upgrade`）和 `Content-Encoding` 之外的全部標頭，因為探測器轉送的是未壓縮的本文。探測器會加上 `OneUptime-Probe-Id`。 |
-| 本文 | 最大 50 MB 的 JSON 和表單本文，與直接傳給 OneUptime 時相同。同樣地，其他本文到達監測器時為空。 |
+| 本文 | 最大 50 MB 的 JSON、表單、純文字和 `+json` 本文，與直接傳給 OneUptime 時相同：純文字或 `+json` 本文會依送達時的原樣連同它的 `Content-Type` 一起轉送。同樣地，其他本文到達監測器時為空。 已簽署請求的本文無論是什麼類型，都會逐位元組原樣轉送，因此 OneUptime 驗證簽章時仍然相符。 |
 | 重試 | 轉送失敗時，探測器最多重試 `PROBE_INGRESS_FORWARD_RETRY_LIMIT` 次，依序等待 2 秒、4 秒、8 秒，最長不超過 15 秒。之後記錄失敗並捨棄該請求。 |
 | Proxy | 設定了 `HTTP_PROXY_URL` 或 `HTTPS_PROXY_URL` 時，轉送會經過探測器的 Proxy。 |
 | 轉送目標 | `ONEUPTIME_URL` 加上 `/incoming-request-ingest/incoming-request/<secret-key>`。 |
@@ -176,7 +176,7 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 | `PROBE_INGRESS_FORWARD_TIMEOUT_MS` | `10000` | 每次轉送到 OneUptime 可用的時間，單位為毫秒。小於 `1000` 的值會回到預設值。 |
 | `PROBE_INGRESS_FORWARD_RETRY_LIMIT` | `3` | 失敗的轉送重試的次數。`0` 會關閉重試。 |
 
-探測器的一般變數（`PROBE_KEY`、`PROBE_ID`、`ONEUPTIME_URL` 和 Proxy 變數）全部適用：完整清單請參閱 [自訂探針](/docs/probe/custom-probe)。
+探測器的一般變數（`PROBE_KEY`、`PROBE_ID`、`ONEUPTIME_URL` 和 Proxy 變數）全部適用：完整清單請參閱 [自訂探測器](/docs/probe/custom-probe)。
 
 ## 安全性考量
 
@@ -192,7 +192,7 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 :::
 
 :::details 探測器記錄 `Probe ingress: failed to forward to <url> after N attempts`
-探測器在重試之後仍無法連到 OneUptime。請檢查探測器的對外連線、Proxy 設定和 `ONEUPTIME_URL` 的值。如果探測器也顯示 **已中斷** ，請參閱 [自訂探針](/docs/probe/custom-probe)，找出它的請求卡在哪裡。
+探測器在重試之後仍無法連到 OneUptime。請檢查探測器的對外連線、Proxy 設定和 `ONEUPTIME_URL` 的值。如果探測器也顯示 **已中斷** ，請參閱 [自訂探測器](/docs/probe/custom-probe)，找出它的請求卡在哪裡。
 :::
 
 :::details 探測器記錄 `Probe ingress: probe ID not available, forwarding without it`
@@ -211,5 +211,5 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 :::cards
 - [傳入請求監控](/docs/monitor/incoming-request-monitor): 決定什麼樣的心跳算正常。
-- [自訂探針](/docs/probe/custom-probe): 安裝探測器，並查看它讀取的每個設定。
+- [自訂探測器](/docs/probe/custom-probe): 安裝探測器，並查看它讀取的每個設定。
 :::

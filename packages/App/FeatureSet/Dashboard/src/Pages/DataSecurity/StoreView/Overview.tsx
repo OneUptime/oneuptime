@@ -1,12 +1,22 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
+import { isDatabaseLikeDataStoreFamily } from "../../../Components/DatabaseCrossLinks/ResolveDatabaseCrossLinks";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import DataSecurityApi from "../../../Components/DataSecurity/DataSecurityApi";
 import {
   ExposurePill,
   SensitivityPill,
   SeverityPill,
 } from "../../../Components/DataSecurity/DataSecurityPills";
+import DeclaredStoreOverview from "../../../Components/DataSecurity/DeclaredStoreOverview";
 import StoreDataPaths from "../../../Components/DataSecurity/StoreDataPaths";
+import { getDataStoreEnvironmentTitle } from "../../../Components/DataSecurity/DataSecurityCatalogTerms";
 import StoreDataTypeList from "../../../Components/DataSecurity/StoreDataTypeList";
+import StoreNextContentScan, {
+  getStoreScanNowRefusal,
+  getStoreScanStopDetail,
+} from "../../../Components/DataSecurity/StoreNextContentScan";
+import { readDataSecuritySetting } from "../../../Components/DataSecurity/UseDataSecuritySetting";
 import { getStoreProviderName } from "../../../Components/DataSecurity/StoreFieldOptions";
 import { getDataSecurityIssueRoute } from "../../../Components/DataSecurity/StoreIssuesTable";
 import StorePostureChecklist, {
@@ -27,14 +37,26 @@ import {
   useDataStoreViewContext,
 } from "./DataStoreViewContext";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
+import DataSecuritySetting from "Common/Models/DatabaseModels/DataSecuritySetting";
 import DataStore from "Common/Models/DatabaseModels/DataStore";
 import DataStoreOwnerTeam from "Common/Models/DatabaseModels/DataStoreOwnerTeam";
 import DataStoreOwnerUser from "Common/Models/DatabaseModels/DataStoreOwnerUser";
+import Probe from "Common/Models/DatabaseModels/Probe";
 import Route from "Common/Types/API/Route";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import DataCategory from "Common/Types/DataSecurity/DataCategory";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
+import {
+  DataStoreExposureCheck,
+  getDataStoreExposureCheck,
+  isDeclaredDataStoreKind,
+} from "Common/Types/DataSecurity/DataStoreKind";
+import {
+  DataStoreExposure,
+  DataStorePostureReadFrom,
+  isPostureFactUnknowable,
+} from "Common/Types/DataSecurity/DataStorePosture";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import SecuritySeverity from "Common/Types/SecuritySeverity";
@@ -43,10 +65,12 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import CardGrid from "Common/UI/Components/Card/CardGrid";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
@@ -54,11 +78,18 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import ProjectUtil from "Common/UI/Utils/Project";
 import {
   PluralTemplate,
   Translator,
+  translatableTerm,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  DataStoreContentScanFacts,
+  DataStoreContentScanStop,
+  getDataStoreContentScanStop,
+} from "Common/Utils/DataSecurity/DataStoreContentScanSchedule";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -66,6 +97,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * ONE STORE AT A GLANCE: how sensitive it is and why, how exposed it is,
@@ -76,6 +108,12 @@ import React, {
  * Scan Now samples its content again, and Check Now reads its configuration
  * again and runs its checks; each says what it started, and the page reads
  * the store again.
+ *
+ * Where OneUptime does not know how exposed a store is, it says why (#11140):
+ * not checked yet - and what will check it - or not checkable for a store of
+ * its kind, or not knowable from inside your network, where a store you run
+ * was asked. Its Configuration card says the same, never that a cloud
+ * connection will read a store no cloud lists.
  */
 
 const SEVERITY_BAR_COLORS: Readonly<Record<SecuritySeverity, string>> = {
@@ -90,7 +128,13 @@ const OVERVIEW_SELECT: Select<DataStore> = {
   _id: true,
   name: true,
   kind: true,
+  family: true,
   provider: true,
+  databaseServerId: true,
+  tableHealthDatabaseServerId: true,
+  cloudResourceId: true,
+  providerResourceId: true,
+  isTableHealthEnabled: true,
   sensitivity: true,
   sensitivityOverride: true,
   dataTypeIds: true,
@@ -106,12 +150,41 @@ const OVERVIEW_SELECT: Select<DataStore> = {
   highestIssueSeverity: true,
   riskScore: true,
   isPublicByDesign: true,
+  // Whether, and when, its content is scanned next (StoreNextContentScan).
+  projectId: true,
+  isArchived: true,
+  scanProbeId: true,
+  probeConnectionVariable: true,
+  nextContentScanAt: true,
+  /*
+   * Through the store, as the claim's join reads it: a global probe or
+   * another project's comes back as what it is. These columns are readable
+   * on a relation by anyone who may read the store.
+   */
+  scanProbe: {
+    _id: true,
+    name: true,
+    isGlobalProbe: true,
+    projectId: true,
+    connectionStatus: true,
+  },
 };
 
 interface StoreOverviewData {
   store: DataStore | null;
   topIssues: Array<DataSecurityIssue>;
   owners: Array<ResourceOwnerEntry>;
+  // The project's Data Security settings, or null for the defaults.
+  setting: DataSecuritySetting | null;
+}
+
+/*
+ * The probe a store is scanned from, or undefined when it names none or the
+ * read came back without it: then nothing is said of the probe. A probe
+ * deleted takes its stores' scanProbeId with it.
+ */
+function getScanProbe(store: DataStore | null): Probe | undefined {
+  return store?.scanProbeId && store.scanProbe ? store.scanProbe : undefined;
 }
 
 /*
@@ -277,6 +350,21 @@ async function readOwners(
   }
 }
 
+// The project's Data Security settings: the defaults when they cannot be read.
+async function readProjectSetting(
+  projectId: ObjectID | undefined,
+): Promise<DataSecuritySetting | null> {
+  if (!projectId) {
+    return null;
+  }
+
+  try {
+    return await readDataSecuritySetting(projectId);
+  } catch {
+    return null;
+  }
+}
+
 async function readTopIssues(
   dataStoreId: ObjectID,
 ): Promise<Array<DataSecurityIssue>> {
@@ -300,7 +388,7 @@ async function readTopIssues(
   }
 }
 
-const DataStoreOverview: FunctionComponent<
+const ScannedDataStoreOverview: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -328,9 +416,13 @@ const DataStoreOverview: FunctionComponent<
           readOwners(dataStoreId),
         ]);
 
+        const setting: DataSecuritySetting | null = await readProjectSetting(
+          store?.projectId || ProjectUtil.getCurrentProjectId() || undefined,
+        );
+
         if (isCurrent) {
           setError("");
-          setData({ store, topIssues, owners });
+          setData({ store, topIssues, owners, setting });
         }
       } catch (err) {
         if (isCurrent) {
@@ -364,6 +456,13 @@ const DataStoreOverview: FunctionComponent<
     setRunningAction(kind);
     setActionResult(null);
 
+    // A probe's store waits for the probe to ask for work: nothing starts now.
+    const isScannedFromProbe: boolean = Boolean(data?.store?.scanProbeId);
+    // What Check Now reads again for its kind: a cloud's settings, or nothing (#11140).
+    const checkOfKind: DataStoreExposureCheck = getDataStoreExposureCheck(
+      data?.store?.kind,
+    );
+
     try {
       if (kind === "scan") {
         await DataSecurityApi.scanNow(dataStoreId);
@@ -375,12 +474,29 @@ const DataStoreOverview: FunctionComponent<
         type: AlertType.SUCCESS,
         text:
           kind === "scan"
-            ? translator.translateText(
-                "A scan of this store's content has started. What it finds shows on What's Inside when it is done.",
-              ) || ""
-            : translator.translateText(
-                "This store's configuration is being read again and its checks run. Its issues update in a minute or two.",
-              ) || "",
+            ? isScannedFromProbe
+              ? translator.translateTemplate(
+                  "The next time {{probe}} asks for work, it scans this store's content. What it finds shows on What's Inside when it is done.",
+                  {
+                    probe:
+                      getScanProbe(data?.store || null)?.name ||
+                      translatableTerm("its probe"),
+                  },
+                )
+              : translator.translateText(
+                  "A scan of this store's content has started. What it finds shows on What's Inside when it is done.",
+                ) || ""
+            : checkOfKind === DataStoreExposureCheck.CloudApi
+              ? translator.translateText(
+                  "This store's configuration is being read again and its checks run. Its issues update in a minute or two.",
+                ) || ""
+              : checkOfKind === DataStoreExposureCheck.Endpoint
+                ? translator.translateText(
+                    "Its checks run again now. Whether it answers without credentials is asked again with its next content scan: Scan Now runs one.",
+                  ) || ""
+                : translator.translateText(
+                    "Its checks run again on what OneUptime knows of it. Its issues update in a minute or two.",
+                  ) || "",
       });
       readAgain();
     } catch (err) {
@@ -398,7 +514,7 @@ const DataStoreOverview: FunctionComponent<
   }
 
   if (!data) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   const store: DataStore | null = data.store || layoutStore;
@@ -413,11 +529,89 @@ const DataStoreOverview: FunctionComponent<
   }
 
   const kindFacts: DataStoreKindFacts = getDataStoreKindFacts(store.kind);
+  const scanProbe: Probe | undefined = getScanProbe(store);
+  // What decides whether, and when, its content is scanned next.
+  const scanFacts: DataStoreContentScanFacts = {
+    store: store,
+    scanProbe: scanProbe,
+    projectSetting: data.setting,
+  };
+  const scanStop: DataStoreContentScanStop | null =
+    getDataStoreContentScanStop(scanFacts);
   const openIssueCount: number = store.openIssueCount || 0;
   const findingCount: number = store.findingCount || 0;
   const hasConfiguration: boolean =
     Boolean(store.posture?.readAt) &&
     getPostureFactLines(store.posture).length > 0;
+  // How OneUptime learns how exposed a store of its kind is (#11140).
+  const exposureCheck: DataStoreExposureCheck = getDataStoreExposureCheck(
+    store.kind,
+  );
+
+  // What the Exposure tile says under its pill: where it was read, or why it was not.
+  const exposureDescription: string =
+    (store.isPublicByDesign
+      ? translator.translateText("Public by design")
+      : store.exposure === DataStoreExposure.CannotBeChecked
+        ? translator.translateText(
+            "OneUptime has no way to check this kind of store",
+          )
+        : store.exposure === DataStoreExposure.NotChecked
+          ? exposureCheck === DataStoreExposureCheck.Endpoint
+            ? scanStop
+              ? translator.translateText(
+                  "Asked with its content scans, which don't run now",
+                )
+              : translator.translateText("Asked with its next content scan")
+            : translator.translateText(
+                "Read from a cloud connection with Data Security on",
+              )
+          : store.exposure === DataStoreExposure.Unknown &&
+              isPostureFactUnknowable(store.posture, "publicNetworkAccess")
+            ? translator.translateText(
+                "Can't be known from inside your network",
+              )
+            : translator.translateText("Who could reach it from outside")) ||
+    "";
+
+  // Where a store you run was asked without credentials, under its checklist.
+  const askedFrom: string | null =
+    store.posture?.readFrom === DataStorePostureReadFrom.Internet
+      ? translator.translateText(
+          "Asked without credentials from OneUptime's servers, over the internet, with its last content scan.",
+        ) || null
+      : store.posture?.readFrom === DataStorePostureReadFrom.Network
+        ? scanProbe?.name
+          ? translator.translateTemplate(
+              "Asked without credentials from {{probe}} in your network, with its last content scan.",
+              { probe: scanProbe.name },
+            )
+          : translator.translateText(
+              "Asked without credentials from OneUptime's servers in your network, with its last content scan.",
+            ) || null
+        : null;
+
+  // What the Configuration card says while it has nothing read to list.
+  const configurationNotRead: string =
+    (kindFacts.isTelemetry
+      ? translator.translateText(
+          "A service's telemetry has no configuration of its own to read. What is found in it is on What's Inside.",
+        )
+      : exposureCheck === DataStoreExposureCheck.Endpoint
+        ? scanStop
+          ? translator.translateText(
+              "Not checked: whether it answers without credentials, and whether it requires TLS, is asked with its content scans, and none runs now.",
+            )
+          : translator.translateText(
+              "Not checked yet: whether it answers without credentials, and whether it requires TLS, is asked with its first content scan.",
+            )
+        : exposureCheck === DataStoreExposureCheck.CloudApi
+          ? translator.translateText(
+              "OneUptime has not read this store's configuration yet. It is read from a cloud connection with Data Security turned on.",
+            )
+          : translator.translateText(
+              "OneUptime has no way to read this kind of store's configuration, so its exposure reads Can't be checked. Its Settings say what is checked.",
+            )) || "";
 
   // Scan Now and Check Now change the store: they need the right to edit it.
   const gate: (button: CardButtonSchema) => Array<CardButtonSchema> = (
@@ -432,15 +626,15 @@ const DataStoreOverview: FunctionComponent<
     return gated ? [gated] : [];
   };
 
-  const scanDisabledReason: string | undefined = !kindFacts.isContentScannable
-    ? translator.translateText(
-        "OneUptime cannot sample this kind of store's content yet. Its configuration is still checked.",
-      )
-    : store.isContentScanEnabled === false
-      ? translator.translateText(
-          "Content scanning is off for this store. Turn it on in its Settings.",
-        )
-      : undefined;
+  /*
+   * Why Scan Now would scan nothing: by the rules the server scans by, so it
+   * never says a scan started that will not run.
+   */
+  const scanDisabledReason: string | undefined = getStoreScanNowRefusal(
+    scanFacts,
+    translator,
+    scanProbe?.name,
+  );
 
   const scanButtons: Array<CardButtonSchema> = gate({
     title: "Scan Now",
@@ -487,6 +681,24 @@ const DataStoreOverview: FunctionComponent<
 
   return (
     <div className="space-y-5">
+      {isDatabaseLikeDataStoreFamily(store.family) && store._id ? (
+        <DatabasePerspectiveBar
+          source={{
+            active: "security",
+            dataStoreId: new ObjectID(store._id.toString()),
+            name: store.name || "",
+            kind: store.kind,
+            family: store.family,
+            databaseServerId: store.databaseServerId,
+            tableHealthDatabaseServerId: store.tableHealthDatabaseServerId,
+            cloudResourceId: store.cloudResourceId,
+            providerResourceId: store.providerResourceId,
+            isTableHealthEnabled: store.isTableHealthEnabled,
+          }}
+        />
+      ) : (
+        <></>
+      )}
       {actionResult ? (
         <Alert
           type={actionResult.type}
@@ -502,7 +714,7 @@ const DataStoreOverview: FunctionComponent<
       <EventStatBar
         columns={4}
         isLaidOutByOwnWidth={true}
-        ariaLabel={translator.translateText("Data store figures")}
+        ariaLabel="Data store figures"
       >
         <EventStatTile
           variant="segment"
@@ -531,11 +743,7 @@ const DataStoreOverview: FunctionComponent<
           icon={IconProp.Globe}
           label="Exposure"
           value={<ExposurePill exposure={store.exposure} />}
-          description={
-            store.isPublicByDesign
-              ? translator.translateText("Public by design")
-              : translator.translateText("Who could reach it from outside")
-          }
+          description={exposureDescription}
         />
         <EventStatTile
           variant="segment"
@@ -574,12 +782,12 @@ const DataStoreOverview: FunctionComponent<
               <div className="flex flex-wrap gap-1.5">
                 {categories.map((category: DataCategory): ReactElement => {
                   return (
-                    <span
+                    <Pill
                       key={category}
-                      className="inline-flex items-center rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700"
-                    >
-                      {translator.translateText(category)}
-                    </span>
+                      text={category}
+                      tone={PillTone.Info}
+                      isDotHidden={true}
+                    />
                   );
                 })}
               </div>
@@ -597,12 +805,15 @@ const DataStoreOverview: FunctionComponent<
                   ? translator.translateText(
                       "Its scans found nothing sensitive.",
                     )
-                  : kindFacts.isContentScannable
-                    ? translator.translateText(
-                        "Its content has not been scanned yet.",
+                  : scanStop
+                    ? // Never "not scanned yet" of a store nothing will scan.
+                      getStoreScanStopDetail(
+                        scanStop,
+                        translator,
+                        scanProbe?.name,
                       )
                     : translator.translateText(
-                        "OneUptime cannot sample this kind of store's content yet. Its configuration is still checked.",
+                        "Its content has not been scanned yet.",
                       )}
               </p>
             )}
@@ -621,9 +832,11 @@ const DataStoreOverview: FunctionComponent<
                 {translator.translateText("Estimated Sensitive Records")}
               </dt>
               <dd className="text-lg font-semibold text-gray-900">
-                {typeof store.estimatedRecords === "number"
-                  ? translator.formatNumber(store.estimatedRecords)
-                  : "—"}
+                {typeof store.estimatedRecords === "number" ? (
+                  translator.formatNumber(store.estimatedRecords)
+                ) : (
+                  <EmptyFigure />
+                )}
               </dd>
             </dl>
             {findingCount > 0 ? (
@@ -643,20 +856,29 @@ const DataStoreOverview: FunctionComponent<
         <Card
           headerLayout="stacked"
           title="Configuration"
-          description="What its configuration says about its safety. A line says Unknown when OneUptime could not read it."
+          description="What its configuration says about its safety: Unknown where OneUptime could not read it, Can't be checked where nothing could from there."
           buttons={checkButtons}
         >
           {hasConfiguration ? (
-            <StorePostureChecklist facts={store.posture} />
+            <div className="space-y-3">
+              <StorePostureChecklist facts={store.posture} />
+              {askedFrom ? (
+                <p
+                  className="text-xs text-gray-500"
+                  data-testid="data-store-posture-asked-from"
+                >
+                  {askedFrom}
+                </p>
+              ) : (
+                <></>
+              )}
+            </div>
           ) : (
-            <p className="text-sm text-gray-500">
-              {kindFacts.isTelemetry
-                ? translator.translateText(
-                    "A service's telemetry has no configuration of its own to read. What is found in it is on What's Inside.",
-                  )
-                : translator.translateText(
-                    "OneUptime has not read this store's configuration yet. It is read from a cloud connection with Data Security turned on.",
-                  )}
+            <p
+              className="text-sm text-gray-500"
+              data-testid="data-store-configuration-not-read"
+            >
+              {configurationNotRead}
             </p>
           )}
         </Card>
@@ -758,7 +980,7 @@ const DataStoreOverview: FunctionComponent<
 
                 return (
                   <span className="text-sm text-gray-900">
-                    {name ? translator.translateText(name) : "—"}
+                    {name ? translator.translateText(name) : <EmptyValue />}
                   </span>
                 );
               },
@@ -780,10 +1002,10 @@ const DataStoreOverview: FunctionComponent<
               getElement: (item: DataStore): ReactElement => {
                 return (
                   <span className="text-sm text-gray-900">
-                    {item.environment
-                      ? translator.translateText(item.environment) ||
-                        item.environment
-                      : "—"}
+                    {getDataStoreEnvironmentTitle(
+                      translator,
+                      item.environment,
+                    ) || <EmptyValue />}
                   </span>
                 );
               },
@@ -795,10 +1017,12 @@ const DataStoreOverview: FunctionComponent<
               getElement: (item: DataStore): ReactElement => {
                 return (
                   <span className="text-sm text-gray-900">
-                    {item.discoveredFrom
-                      ? translator.translateText(item.discoveredFrom) ||
-                        item.discoveredFrom
-                      : "—"}
+                    {item.discoveredFrom ? (
+                      translator.translateText(item.discoveredFrom) ||
+                      item.discoveredFrom
+                    ) : (
+                      <EmptyValue />
+                    )}
                   </span>
                 );
               },
@@ -816,10 +1040,12 @@ const DataStoreOverview: FunctionComponent<
               getElement: (item: DataStore): ReactElement => {
                 return (
                   <span className="text-sm text-gray-900">
-                    {item.contentScanStatus
-                      ? translator.translateText(item.contentScanStatus) ||
-                        item.contentScanStatus
-                      : "—"}
+                    {item.contentScanStatus ? (
+                      translator.translateText(item.contentScanStatus) ||
+                      item.contentScanStatus
+                    ) : (
+                      <EmptyValue />
+                    )}
                   </span>
                 );
               },
@@ -837,7 +1063,20 @@ const DataStoreOverview: FunctionComponent<
             {
               field: { nextContentScanAt: true },
               title: "Next Content Scan",
-              fieldType: FieldType.DateTime,
+              fieldType: FieldType.Element,
+              /*
+               * A time only when something will scan it then: the probe's
+               * claim moves a store it may not scan a quarter of an hour on,
+               * again and again (StoreNextContentScan).
+               */
+              getElement: (): ReactElement => {
+                return (
+                  <StoreNextContentScan
+                    facts={scanFacts}
+                    probeName={scanProbe?.name}
+                  />
+                );
+              },
             },
             {
               field: { lastActivityAt: true },
@@ -854,11 +1093,36 @@ const DataStoreOverview: FunctionComponent<
               title: "Last Found",
               fieldType: FieldType.DateTime,
             },
+            {
+              // The store's line: its ID, who added it and who last changed it.
+              field: { _id: true },
+              title: "ID",
+              fieldType: FieldType.ObjectID,
+            },
           ],
         }}
       />
     </div>
   );
+};
+
+/*
+ * A store OneUptime declares (#10398) is no store a scan found: it has no
+ * sensitivity found, exposure, checks, issues or scans, so its Overview is
+ * what OneUptime declares of it (DeclaredStoreOverview).
+ */
+const DataStoreOverview: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const { dataStoreId, dataStore } = useDataStoreViewContext();
+
+  if (dataStore?.kind && isDeclaredDataStoreKind(dataStore.kind)) {
+    return (
+      <DeclaredStoreOverview dataStoreId={dataStoreId} kind={dataStore.kind} />
+    );
+  }
+
+  return <ScannedDataStoreOverview {...props} />;
 };
 
 export default DataStoreOverview;

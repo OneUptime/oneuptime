@@ -481,6 +481,15 @@ const RECORD_PAGES: Array<RecordPage> = [
     identifier: "fsid",
   },
   {
+    name: "XCP-ng pool",
+    overview: "Pages/XcpNg/View/Index.tsx",
+    model: "XcpNgPool",
+    title: "Pool Details",
+    settings: "Pages/XcpNg/View/Settings.tsx",
+    settingsPage: "XCP_NG_POOL_VIEW_SETTINGS",
+    identifier: "poolIdentifier",
+  },
+  {
     name: "Storage array",
     overview: "Pages/StorageArray/View/Index.tsx",
     model: "StorageArray",
@@ -710,8 +719,10 @@ describe("a host's Overview has one Host Details card", () => {
       "Architecture",
       "CPU Cores",
       "Total Memory",
-      "Container Runtime",
-      // When it last started (#5535), the hero's "Up 12d 4h" as a date.
+      /*
+       * No Container Runtime: only a Docker host's telemetry wrote one (#11257).
+       * When it last started (#5535), the hero's "Up 12d 4h" as a date.
+       */
       "Booted",
       "Process Count (cached)",
       "Agent Version",

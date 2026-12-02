@@ -4,12 +4,39 @@ import {
   ONEUPTIME_LABEL_ATTRIBUTE_PREFIX,
   extractOneuptimeLabelNames,
 } from "Common/Server/Utils/Telemetry/OneuptimeLabel";
+import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
+import AggregationType from "Common/Types/BaseDatabase/AggregationType";
+import { getAzureStoredMetricName } from "Common/Types/Cloud/CloudKeyMetrics";
 import {
   CLOUD_PLATFORM_ALIASES,
+  CloudProvider,
   FaasCloudPlatform,
   ManagedCloudPlatform,
 } from "Common/Types/Cloud/CloudPlatform";
+import {
+  AZURE_RESOURCE_TYPES,
+  CloudResourceTypeDescriptor,
+} from "Common/Types/Cloud/CloudResourceCatalog";
+import {
+  CloudResourceSummedParts,
+  getCloudResourceMetricAggregation,
+  getCloudResourceSummedParts,
+  hasCloudResourceSummedMetrics,
+} from "Common/Types/Cloud/CloudResourceMetricAggregation";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
+import RollingTime from "Common/Types/RollingTime/RollingTime";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
+import MetricQueryCloudAggregation from "Common/Utils/Metrics/MetricQueryCloudAggregation";
+import {
+  CLOUD_RESOURCE_AVERAGED_ROW_CAPTION,
+  CLOUD_RESOURCE_SUMMED_ROW_CAPTION,
+} from "../../../FeatureSet/Dashboard/src/Pages/Cloud/Utils/CloudMonitoredResourceScope";
+import {
+  SECURITY_EVENTS_MENU,
+  SecurityEventsMenuItem,
+  SecurityEventsMenuSection,
+} from "../../../FeatureSet/Dashboard/src/Utils/SecurityEventsNavigation";
 import {
   CLOUD_ACCOUNTS,
   CLOUD_AWS_ECS,
@@ -26,6 +53,7 @@ import {
 import {
   DocsFence,
   DocsHeading,
+  TRANSLATED_LANGUAGES,
   readPage,
   scanMarkdown,
 } from "./DocsContentSupport";
@@ -35,7 +63,7 @@ import {
   boldPaths,
   tabLabels,
 } from "./DocsPageShape";
-import { prose } from "./DocsTranslationChecks";
+import { prose, toLatinDigits } from "./DocsTranslationChecks";
 import { afterEach, describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -112,8 +140,15 @@ const INVENTORY_REGISTRY: string =
 /*
  * The products a Dashboard path on these pages starts at, with the menu
  * that path goes through and the navbar key the product's title comes from.
+ * A menu is its side menu's file, read the way the menu is built, or, for a
+ * product whose menu is data, its sections as the side menu draws them.
  */
-const PRODUCT_MENUS: Record<string, { menu: string; titleKey: string }> = {
+interface ProductMenu {
+  menu: string | Array<MenuSection>;
+  titleKey: string;
+}
+
+const PRODUCT_MENUS: Record<string, ProductMenu> = {
   "App Platforms": {
     menu: APP_PLATFORMS_SIDE_MENU,
     titleKey: "appPlatformsTitle",
@@ -122,6 +157,25 @@ const PRODUCT_MENUS: Record<string, { menu: string; titleKey: string }> = {
   "Project Settings": {
     menu: SETTINGS_SIDE_MENU,
     titleKey: "projectSettingsTitle",
+  },
+  /*
+   * The AWS WAF page (#10578) sends its reader to the Blocklist, under
+   * Security Events → Playbooks. Security Events' menu is the data
+   * SECURITY_EVENTS_MENU (Utils/SecurityEventsNavigation) its side menu
+   * draws, so the path is held to that.
+   */
+  "Security Events": {
+    menu: SECURITY_EVENTS_MENU.map(
+      (section: SecurityEventsMenuSection): MenuSection => {
+        return {
+          title: section.title,
+          items: section.items.map((item: SecurityEventsMenuItem): string => {
+            return item.title;
+          }),
+        };
+      },
+    ),
+    titleKey: "securityEventsTitle",
   },
 };
 
@@ -221,9 +275,11 @@ function menuSections(relativePath: string): Array<MenuSection> {
  * section and one of its items ("Cloud → Settings → Label Rules").
  */
 function isMenuPath(product: string, rest: Array<string>): boolean {
-  const sections: Array<MenuSection> = menuSections(
-    (PRODUCT_MENUS[product] as { menu: string }).menu,
-  );
+  const menu: string | Array<MenuSection> = (
+    PRODUCT_MENUS[product] as ProductMenu
+  ).menu;
+  const sections: Array<MenuSection> =
+    typeof menu === "string" ? menuSections(menu) : menu;
 
   if (rest.length === 1) {
     return sections.some((section: MenuSection): boolean => {
@@ -451,9 +507,37 @@ describe("the menu paths", () => {
         title: "Cloud",
         items: ["Overview", "Accounts", "All Resources", "Connect"],
       },
-      // What the accounts cost, how to spend less, and the budgets.
-      { title: "Spend", items: ["Costs", "Savings", "Budgets"] },
-      { title: "Settings", items: ["Owner Rules", "Label Rules"] },
+      /*
+       * What the accounts cost and how it is shared out, how to spend less,
+       * the commitments, the off-hours schedules, the budgets, the
+       * forecast of the months ahead, the tags the spend is told apart
+       * by (#11012), and the reports that send the costs on a schedule
+       * (#11009).
+       */
+      {
+        title: "Spend",
+        items: [
+          "Costs",
+          "Cost Groups",
+          "Savings",
+          "Commitments",
+          "Schedules",
+          "Budgets",
+          "Forecast",
+          "Tags",
+          "Reports",
+        ],
+      },
+      // The cost basis and commitment alerts, then what OneUptime AI may do with a saving.
+      {
+        title: "Settings",
+        items: [
+          "Owner Rules",
+          "Label Rules",
+          "Cost Settings",
+          "Savings AI Rules",
+        ],
+      },
       { title: "Advanced", items: ["Archived"] },
     ]);
     expect(menuSections(APP_PLATFORMS_SIDE_MENU)).toEqual([
@@ -472,6 +556,9 @@ describe("the menu paths", () => {
     expect(isMenuPath("Cloud", ["Label Rules"])).toBe(false);
     expect(isMenuPath("Cloud", ["Spend", "Costs"])).toBe(true);
     expect(isMenuPath("Cloud", ["Costs"])).toBe(false);
+    expect(isMenuPath("Cloud", ["Spend", "Commitments"])).toBe(true);
+    expect(isMenuPath("Cloud", ["Settings", "Cost Settings"])).toBe(true);
+    expect(isMenuPath("Cloud", ["Spend", "Tags"])).toBe(true);
     expect(isMenuPath("Cloud", ["Overview"])).toBe(true);
     expect(
       isMenuPath("Project Settings", ["Telemetry & APM", "Ingestion Keys"]),
@@ -544,15 +631,32 @@ describe("a cloud account's own pages", () => {
 
     expect(sections).toContainEqual({
       title: "Basic",
-      items: ["Overview", "Resources", "Topology", "Costs"],
+      items: [
+        "Overview",
+        "Resources",
+        "Topology",
+        "Recommendations",
+        "Costs",
+        "Tags",
+      ],
     });
     expect(accounts).toContain(
       "with their resources by type and Region, their **Costs**, their **Changes**, and a **Topology**",
     );
+    /*
+     * The account's recommended monitors, by type of resource, and the
+     * count its menu entry shows; a resource's own tab offers its own.
+     */
+    expect(accounts).toContain(
+      "- **Recommended monitors.** An account's **Recommendations** lists the monitors OneUptime recommends for its resources, by type of resource,",
+    );
+    expect(accounts).toContain(
+      "and the side menu counts the ones still to set up. A resource's own **Recommendations** tab offers its own.",
+    );
     // What AI did first, its agent last, as every resource's AI section.
     expect(sections).toContainEqual({
       title: "AI",
-      items: ["Logs", "AI agent"],
+      items: ["Activity", "AI agent"],
     });
     expect(sections).toContainEqual({
       title: "Activity",
@@ -630,9 +734,24 @@ describe("the environments list and its Add guide", () => {
   });
 
   it("names the status pill as the list draws it", () => {
+    // The list words each status as its Status chip does (#9751).
     expect(readSource(ENVIRONMENTS_PAGE).replace(/\s+/g, " ")).toContain(
-      'text={ isConnected ? "Connected" : isWaiting ? "Waiting" : "Disconnected" }',
+      "text={CLOUD_ENVIRONMENT_STATUS_LABELS[status]}",
     );
+
+    const statuses: string = readSource(
+      `${DASHBOARD}/Components/AppPlatforms/AppPlatformsEnvironmentStatus.ts`,
+    ).replace(/\s+/g, " ");
+
+    for (const [status, word] of [
+      ["Connected", "Connected"],
+      ["Disconnected", "Disconnected"],
+      ["Waiting", "Waiting"],
+    ]) {
+      expect(statuses).toContain(
+        `[CloudEnvironmentStatus.${status}]: translationKey("${word}"),`,
+      );
+    }
     expect(pageProse(HUB)).toContain(
       "An environment that has sent nothing yet shows **Waiting**.",
     );
@@ -825,9 +944,11 @@ describe("the token check", () => {
   });
 
   it("names the key types the answer reports", () => {
+    // A Mobile key (#6457) is a mobile app's: a collector sends with a Server key.
     expect(Object.values(TelemetryIngestionKeyType)).toEqual([
       "Server",
       "Browser",
+      "Mobile",
     ]);
     expect(readSource(OTLP_INGEST_API)).toContain("keyType: policy.keyType,");
     expect(pageProse(TROUBLESHOOTING)).toContain(
@@ -955,6 +1076,330 @@ describe("cloud resources", () => {
       .pop();
 
     expect(parent?.text).toBe("How a resource is identified");
+  });
+});
+
+/*
+ * "Alerting on a resource" says what a Service Bus or Event Hubs
+ * namespace's metric rows, and the monitors created from them, read: its
+ * queues' total where a row says "total of series", the average queue where
+ * it says "average of series". The rows read so by the catalog
+ * (CloudResourceMetricAggregation, through CloudMonitoredResourceScope), a
+ * monitor created from the explorer by MetricQueryCloudAggregation, and one
+ * created through the API or Terraform by the same, when it is written.
+ */
+describe("a namespace's totals", () => {
+  const SENTENCE_START: string =
+    "A Service Bus namespace reports its metrics once per queue and topic, and an Event Hubs namespace once per event hub.";
+  const HOUR_MS: number = 60 * 60 * 1000;
+  const SERVICE_BUS: string = "Microsoft.ServiceBus/namespaces";
+  const EVENT_HUBS: string = "Microsoft.EventHub/namespaces";
+  const RESOURCE_ID: string =
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/shop";
+
+  function sentence(): string {
+    const lines: Array<string> = pageProse(RESOURCES)
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.startsWith(SENTENCE_START);
+      });
+
+    expect(lines).toHaveLength(1);
+
+    return lines[0] as string;
+  }
+
+  // The intervals a range this many hours long is read in.
+  function intervalOver(hours: number): AggregationInterval {
+    return AggregationIntervalUtil.getAggregationIntervalForWindow({
+      startDate: new Date(0),
+      endDate: new Date(hours * HOUR_MS),
+    });
+  }
+
+  function serviceBusRead(
+    metric: string,
+    aggregation: string,
+    hours: number,
+  ): AggregationType | undefined {
+    return getCloudResourceMetricAggregation({
+      provider: CloudProvider.Azure,
+      type: SERVICE_BUS,
+      metricName: getAzureStoredMetricName(metric, aggregation),
+      aggregationInterval: intervalOver(hours),
+    });
+  }
+
+  it("sits under Alerting on a resource, after its steps", () => {
+    const page: string = englishPage(RESOURCES);
+    const lines: Array<string> = page.split("\n");
+    const at: number = lines.findIndex((line: string): boolean => {
+      return line.startsWith(SENTENCE_START);
+    });
+    const section: DocsHeading | undefined = scanMarkdown(page)
+      .headings.filter((heading: DocsHeading): boolean => {
+        return heading.level === 2 && heading.line <= at + 1;
+      })
+      .pop();
+
+    expect(section?.text).toBe("Alerting on a resource");
+    expect(lines[at - 2]).toBe(":::");
+  });
+
+  it("names the tab and the rows' captions as the namespace's Metrics tab draws them", () => {
+    expect(boldLabels(sentence())).toEqual([
+      "Metrics",
+      CLOUD_RESOURCE_SUMMED_ROW_CAPTION,
+      CLOUD_RESOURCE_AVERAGED_ROW_CAPTION,
+    ]);
+  });
+
+  it("names what each type reports its metrics once per, as the catalog does", () => {
+    const serviceBus: CloudResourceSummedParts | undefined =
+      getCloudResourceSummedParts({
+        provider: CloudProvider.Azure,
+        type: SERVICE_BUS,
+      });
+    const eventHubs: CloudResourceSummedParts | undefined =
+      getCloudResourceSummedParts({
+        provider: CloudProvider.Azure,
+        type: EVENT_HUBS,
+      });
+
+    expect(sentence()).toContain(
+      `A Service Bus namespace reports its metrics once per ${serviceBus?.each}, and an Event Hubs namespace once per ${eventHubs?.each}.`,
+    );
+    expect(sentence()).toContain(
+      `show the average ${serviceBus?.one} or ${eventHubs?.one}:`,
+    );
+  });
+
+  it("says a monitor created through the API or Terraform without an aggregation reads the total too", () => {
+    expect(sentence()).toContain(
+      "A monitor created from that row reads the total too, as does one created through the API or Terraform without an aggregation.",
+    );
+
+    // Both writes of a monitor fill a query sent without one.
+    const monitorService: string = readSource(
+      "Common/Server/Services/MonitorService.ts",
+    );
+
+    expect(
+      monitorService.split(
+        "MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(",
+      ).length - 1,
+    ).toBe(2);
+
+    // A namespace's messages in, read over an hour: Sum, the total.
+    const metricMonitor: Record<string, unknown> = {
+      rollingTime: RollingTime.Past1Hour,
+      metricViewConfig: {
+        queryConfigs: [
+          {
+            metricAliasData: { metricVariable: "a" },
+            metricQueryData: {
+              filterData: {
+                metricName: getAzureStoredMetricName(
+                  "IncomingMessages",
+                  "total",
+                ),
+                attributes: { "azuremonitor.resource_id": RESOURCE_ID },
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    expect(
+      MetricQueryCloudAggregation.fillMissingAggregations(metricMonitor),
+    ).toBe(1);
+    expect(
+      (
+        (
+          (metricMonitor["metricViewConfig"] as Record<string, unknown>)[
+            "queryConfigs"
+          ] as Array<MetricQueryConfigData>
+        )[0] as MetricQueryConfigData
+      ).metricQueryData.filterData.aggegationType,
+    ).toBe(AggregationType.Sum);
+  });
+
+  it("names the only resource types whose rows add up", () => {
+    const summed: Array<string> = AZURE_RESOURCE_TYPES.filter(
+      (descriptor: CloudResourceTypeDescriptor): boolean => {
+        return hasCloudResourceSummedMetrics(descriptor);
+      },
+    ).map((descriptor: CloudResourceTypeDescriptor): string => {
+      return descriptor.label;
+    });
+
+    expect(summed).toEqual([
+      "Container App",
+      "Service Bus Namespace",
+      "Event Hubs Namespace",
+    ]);
+  });
+
+  /*
+   * A Container App's requests add up too (#10837): the connection reads
+   * them once per status code category, and the paragraph after the
+   * namespaces' says so, in every language, with its 5xx.
+   */
+  it("says a Container App's requests add up across their status code categories, after the namespaces', in every language", () => {
+    expect(
+      getCloudResourceSummedParts({
+        provider: CloudProvider.Azure,
+        type: "Microsoft.App/containerApps",
+      })?.each,
+    ).toBe("status code category");
+    expect(
+      getCloudResourceMetricAggregation({
+        provider: CloudProvider.Azure,
+        type: "Microsoft.App/containerApps",
+        metricName: getAzureStoredMetricName("Requests", "total"),
+        aggregationInterval: intervalOver(24),
+      }),
+    ).toBe(AggregationType.Sum);
+
+    const serviceBus: RegExp = /Service.?Bus/;
+    const eventHubs: RegExp = /Event.?Hubs/;
+
+    for (const language of ["en", ...TRANSLATED_LANGUAGES]) {
+      const lines: Array<string> = readPage(language, RESOURCES).split("\n");
+      // The namespaces' sentence: the one line naming both, as above.
+      const at: number = lines.findIndex((line: string): boolean => {
+        return serviceBus.test(line) && eventHubs.test(line);
+      });
+      const next: string = lines[at + 2] || "";
+
+      expect(`${language}: ${lines[at + 1]}`).toBe(`${language}: `);
+      expect(`${language}: ${next.includes("Container App")}`).toBe(
+        `${language}: true`,
+      );
+      expect(`${language}: ${next.includes("5xx")}`).toBe(`${language}: true`);
+    }
+
+    expect(englishPage(RESOURCES)).toContain(
+      "The connection reads a Container App's requests once per status code category, to tell its 5xx responses apart, and the row of its requests adds them up the same way: it shows their total, and so does a monitor created from that row.",
+    );
+  });
+
+  it("totals a count over any range, an amount held up to 3 hours, and never a latency", () => {
+    expect(sentence()).toContain(
+      "a latency, and, over a range longer than 3 hours, an amount the namespace holds, such as messages waiting.",
+    );
+
+    // A count: the total over any range.
+    for (const hours of [1, 3, 6, 24, 24 * 7, 24 * 30]) {
+      expect(serviceBusRead("IncomingMessages", "total", hours)).toBe(
+        AggregationType.Sum,
+      );
+    }
+
+    // Messages waiting: the total up to 3 hours, the average queue past it.
+    expect(intervalOver(3)).toBe(AggregationInterval.Minute);
+    expect(serviceBusRead("ActiveMessages", "average", 3)).toBe(
+      AggregationType.Sum,
+    );
+    expect(serviceBusRead("ActiveMessages", "average", 3 + 1 / 60)).toBe(
+      undefined,
+    );
+    expect(serviceBusRead("ActiveMessages", "average", 24)).toBe(undefined);
+
+    // A latency: the average queue at any range.
+    expect(serviceBusRead("ServerSendLatency", "average", 1)).toBe(undefined);
+  });
+
+  /*
+   * Every translation says it where the English page does, with the row
+   * captions as that language's Dashboard draws them and the same 3 hours
+   * (CloudDocsTranslations holds the rest of each page to the English one,
+   * but finds a number anywhere on the page).
+   */
+  it("says the same in every language, in its Dashboard's tab and captions and with its 3 hours", () => {
+    for (const language of TRANSLATED_LANGUAGES) {
+      const locale: Record<string, string> = JSON.parse(
+        readSource(`${DASHBOARD}/Locales/${language}.json`),
+      ) as Record<string, string>;
+      const metricsTab: string = locale["Metrics"] || "";
+      const summed: string = locale[CLOUD_RESOURCE_SUMMED_ROW_CAPTION] || "";
+      const averaged: string =
+        locale[CLOUD_RESOURCE_AVERAGED_ROW_CAPTION] || "";
+      const lines: Array<string> = readPage(language, RESOURCES)
+        .split("\n")
+        .filter((line: string): boolean => {
+          return Boolean(summed) && line.includes(`**${summed}**`);
+        });
+
+      expect(`${language}: ${lines.length}`).toBe(`${language}: 1`);
+
+      const line: string = lines[0] || "";
+
+      expect(`${language}: ${boldLabels(line).join(" | ")}`).toBe(
+        `${language}: ${metricsTab} | ${summed} | ${averaged}`,
+      );
+      // Japanese says "once" with a 1 too: "1 回ずつ".
+      expect(
+        `${language}: ${(toLatinDigits(line).match(/\d+/g) || [])
+          .filter((number: string): boolean => {
+            return number !== "1";
+          })
+          .join(" ")}`,
+      ).toBe(`${language}: 3`);
+      const serviceBus: RegExp = /Service.?Bus/;
+      const eventHubs: RegExp = /Event.?Hubs/;
+
+      expect(`${language}: ${serviceBus.test(line)}`).toBe(`${language}: true`);
+      expect(`${language}: ${eventHubs.test(line)}`).toBe(`${language}: true`);
+      // The API and Terraform, by the names they go by everywhere.
+      expect(`${language}: ${line.includes("API")}`).toBe(`${language}: true`);
+      expect(`${language}: ${line.includes("Terraform")}`).toBe(
+        `${language}: true`,
+      );
+    }
+  });
+
+  it("creates a monitor that reads a summed row's total too", () => {
+    expect(
+      readSource(`${DASHBOARD}/Pages/Monitor/Create.tsx`).includes(
+        "queryConfigs: getMetricViewMonitorQueryConfigs({",
+      ),
+    ).toBe(true);
+
+    /*
+     * An hour of the explorer is read by the minute, and so is the monitor
+     * created from it, whose window is the view's: an amount held the view
+     * summed stays summed.
+     */
+    const queryConfig: MetricQueryConfigData = {
+      metricAliasData: {
+        metricVariable: "a",
+        title: undefined,
+        description: undefined,
+        legend: undefined,
+        legendUnit: undefined,
+      },
+      metricQueryData: {
+        filterData: {
+          metricName: getAzureStoredMetricName("ActiveMessages", "average"),
+          attributes: { "azuremonitor.resource_id": RESOURCE_ID },
+          aggegationType: AggregationType.Sum,
+        },
+      },
+    } as MetricQueryConfigData;
+    const monitorQueries: Array<MetricQueryConfigData> =
+      MetricQueryCloudAggregation.withQueriesFollowingInterval({
+        queryConfigs: [queryConfig],
+        from: intervalOver(1),
+        to: MetricQueryCloudAggregation.getMetricMonitorReadInterval({
+          rollingTime: RollingTime.Past1Hour,
+        }),
+      });
+
+    expect(monitorQueries[0]?.metricQueryData.filterData.aggegationType).toBe(
+      AggregationType.Sum,
+    );
   });
 });
 
@@ -1157,10 +1602,13 @@ describe("the in-app guide's tabs", () => {
     const guide: string = readSource(CLOUD_SETUP_GUIDE);
 
     expect(SHAPE_TABS).toEqual(["Sidecar collector", "SDK direct"]);
+    // Keys of the locale files: the card words each tab in the reader's language.
     expect(guide).toContain(
-      'const SIDECAR_COLLECTOR: string = "Sidecar collector";',
+      'const SIDECAR_COLLECTOR: string = translationKey("Sidecar collector");',
     );
-    expect(guide).toContain('const SDK_DIRECT: string = "SDK direct";');
+    expect(guide).toContain(
+      'const SDK_DIRECT: string = translationKey("SDK direct");',
+    );
 
     for (const page of [HUB, ...PLATFORM_PAGES]) {
       const labels: Array<string> = tabLabels(englishPage(page));

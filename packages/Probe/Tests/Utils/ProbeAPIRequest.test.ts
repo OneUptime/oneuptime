@@ -5,8 +5,14 @@ process.env["PROBE_ID"] = "11111111-2222-3333-4444-555555555555";
 
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import URL from "Common/Types/API/URL";
+import Dictionary from "Common/Types/Dictionary";
+import { JSONObject } from "Common/Types/JSON";
 import { RequestOptions } from "Common/Utils/API";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeKeyHeaders from "Common/Types/Probe/ProbeKeyHeaders";
+import ProbeReportOpening from "Common/Server/Utils/Probe/ProbeReportOpening";
+import http from "http";
 
 /*
  * Every control-plane request the probe sends (alive heartbeat, list
@@ -37,15 +43,174 @@ describe("getDefaultRequestBody", () => {
        * server says the probe has to be updated to walk them. Only a probe
        * that declares "snmpWalk" is handed SNMP walks, and the device's
        * credentials with them; only one that declares "dataSecurityScan"
-       * is handed databases to scan for Data Security.
+       * is handed databases to scan for Data Security, and only one that
+       * declares "dataSecuritySearchScan" Elasticsearch and OpenSearch
+       * clusters (#11140). One that declares "retryWhenBusy" is answered
+       * 429 by a busy scheduling endpoint, rather than an empty batch, and
+       * one that declares "retryAllWorkWhenBusy" by every other busy work
+       * endpoint too.
        */
       probeCapabilities: [
         "networkDevicePing",
         "snmpTables",
         "snmpWalk",
         "dataSecurityScan",
+        "dataSecuritySearchScan",
         "dataObservabilityCollect",
+        "retryWhenBusy",
+        "retryAllWorkWhenBusy",
+        /*
+         * Only a probe that declares "totpCodes" is handed a step that
+         * needs a one-time code; an older custom probe's step fails with a
+         * sentence saying to update it (#9759).
+         */
+        "totpCodes",
+        /*
+         * Only a probe that declares "anyRequestBody" is handed an API step
+         * whose body is a JSON array, a single value or text; an older
+         * custom probe's step fails with a sentence saying to update it
+         * (#10737).
+         */
+        "anyRequestBody",
+        /*
+         * Only a probe that declares "hideSecretValuesInLogs" is handed the
+         * values of the secrets filled into a step, which it hides in every
+         * line it logs while it runs the step (#10875).
+         */
+        "hideSecretValuesInLogs",
+        /*
+         * Only a probe that declares "snmpV3Context" is handed a device
+         * polled in an SNMPv3 context of its own (a Brocade logical
+         * switch's "VF:128"); an older probe would poll the default
+         * logical switch in its place, so it only pings that device.
+         */
+        "snmpV3Context",
       ],
+      /*
+       * The release this probe runs, from APP_VERSION: kept with its
+       * liveness stamp, so its page and the monitor forms can say when it
+       * is too old for something (#9759). "unknown" for a build without
+       * one, as this test's is.
+       */
+      probeVersion: "unknown",
+    });
+  });
+
+  test("says the release baked into the image", () => {
+    jest.isolateModules(() => {
+      const previous: string | undefined = process.env["APP_VERSION"];
+      process.env["APP_VERSION"] = "17.0.1";
+
+      try {
+        /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+        const fresh: typeof import("../../Utils/ProbeAPIRequest") = require("../../Utils/ProbeAPIRequest");
+        /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+        expect(fresh.default.getDefaultRequestBody()["probeVersion"]).toBe(
+          "17.0.1",
+        );
+        expect(fresh.getProbeBuildDeclaration()).toEqual({
+          probeCapabilities: fresh.PROBE_CAPABILITIES,
+          probeVersion: "17.0.1",
+        });
+      } finally {
+        if (previous === undefined) {
+          delete process.env["APP_VERSION"];
+        } else {
+          process.env["APP_VERSION"] = previous;
+        }
+      }
+    });
+  });
+
+  test("declares one-time codes, so the server hands this probe steps that need them", () => {
+    expect(
+      ProbeAPIRequest.getDefaultRequestBody()["probeCapabilities"],
+    ).toContain(ProbeCapability.TotpCodes);
+  });
+
+  test("declares any request body, so the server hands this probe an array, a single value or a text body", () => {
+    expect(
+      ProbeAPIRequest.getDefaultRequestBody()["probeCapabilities"],
+    ).toContain(ProbeCapability.AnyRequestBody);
+  });
+
+  test("declares it hides secret values in its log, so the server hands this probe the values to hide", () => {
+    expect(
+      ProbeAPIRequest.getDefaultRequestBody()["probeCapabilities"],
+    ).toContain(ProbeCapability.HideSecretValuesInLogs);
+  });
+
+  // #11140: its scan job samples Elasticsearch and OpenSearch, so it says so.
+  test("declares it scans search clusters, so the server hands this probe Elasticsearch and OpenSearch stores", () => {
+    const declared: unknown =
+      ProbeAPIRequest.getDefaultRequestBody()["probeCapabilities"];
+
+    expect(declared).toContain(ProbeCapability.DataSecuritySearchScan);
+    // A probe that scans search clusters scans databases too.
+    expect(declared).toContain(ProbeCapability.DataSecurityScan);
+  });
+
+  /*
+   * #10222: OneUptime reads the key and id off the start of a collection
+   * from a probe that does not send them in headers too, before it parses
+   * the rest (ProbeReportOpening). Every release writes them first.
+   */
+  test("opens with the key, then the id, so a server can read them before the rest", () => {
+    const body: JSONObject = ProbeAPIRequest.getDefaultRequestBody();
+
+    expect(Object.keys(body).slice(0, 2)).toEqual(["probeKey", "probeId"]);
+    expect(
+      ProbeReportOpening.read(
+        Buffer.from(JSON.stringify({ ...body, status: "Succeeded" })),
+      ),
+    ).toEqual({
+      probeId: "11111111-2222-3333-4444-555555555555",
+      probeKey: "test-probe-key",
+    });
+  });
+});
+
+/*
+ * A vCenter's or an OpenStack cloud's collection carries the probe's id and
+ * key in headers as well (#10222), so OneUptime checks the key before it
+ * reads a byte of the report.
+ */
+describe("getProbeKeyHeaders", () => {
+  test("names this probe: its id and key from the environment", () => {
+    expect(ProbeAPIRequest.getProbeKeyHeaders()).toEqual({
+      "x-oneuptime-probe-id": "11111111-2222-3333-4444-555555555555",
+      "x-oneuptime-probe-key": "test-probe-key",
+    });
+  });
+
+  test("carries a key an operator typed, whatever its characters, as a value HTTP can send", () => {
+    const typed: string = " pr0be (key)! clé 東京 🚀 ";
+
+    jest.isolateModules(() => {
+      const previous: string | undefined = process.env["PROBE_KEY"];
+      process.env["PROBE_KEY"] = typed;
+
+      try {
+        /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+        const fresh: typeof import("../../Utils/ProbeAPIRequest") = require("../../Utils/ProbeAPIRequest");
+        /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+        const headers: Dictionary<string> = fresh.default.getProbeKeyHeaders();
+
+        for (const [name, value] of Object.entries(headers)) {
+          expect(() => {
+            http.validateHeaderValue(name, value);
+          }).not.toThrow();
+        }
+
+        expect(ProbeKeyHeaders.read(headers)).toEqual({
+          probeId: "11111111-2222-3333-4444-555555555555",
+          probeKey: typed,
+        });
+      } finally {
+        process.env["PROBE_KEY"] = previous;
+      }
     });
   });
 });

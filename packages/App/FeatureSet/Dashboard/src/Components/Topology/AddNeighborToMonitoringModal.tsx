@@ -1,3 +1,4 @@
+import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -26,6 +27,8 @@ import Fields from "Common/UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import ProbeUtil from "../../Utils/Probe";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
@@ -101,15 +104,19 @@ interface InheritedPlacement {
  */
 const SNMP_STEP_TITLE: string = "SNMP Credentials";
 
-const SNMP_STEP_DESCRIPTION: string =
-  "Leave the community string empty to only ping the device. Add it for interfaces, inventory and health.";
+// The form looks these up in the reader's language.
+const SNMP_STEP_DESCRIPTION: string = translationKey(
+  "Leave the community string empty to only ping the device. Add it for interfaces, inventory and health.",
+);
 
-const SNMP_COMMUNITY_FIELD_DESCRIPTION: string =
-  "Leave it empty to only ping. Used by SNMP V1 and V2c, not V3.";
+const SNMP_COMMUNITY_FIELD_DESCRIPTION: string = translationKey(
+  "Leave it empty to only ping. Used by SNMP V1 and V2c, not V3.",
+);
 
 const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [probes, setProbes] = useState<Array<Probe>>([]);
   const [inherited, setInherited] = useState<InheritedPlacement>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -400,6 +407,7 @@ const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
           .map((probe: Probe) => {
             return {
               label: probe.name!,
+              isUserContent: true,
               value: probe._id!,
             };
           }),
@@ -434,11 +442,19 @@ const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
    * the loading branch the second was the word "Cancel" rendered disabled
    * under a spinner.
    */
+  const title: string = translator.translateTemplate(
+    "Add {{name}} to monitoring",
+    { name: props.node.name },
+  );
+
   if (error) {
     return (
       <ConfirmModal
-        title={`Add ${props.node.name} to monitoring`}
+        title={title}
+        isTitleTranslated={true}
         description={error}
+        // Named by its title, the action the person chose (#7680).
+        errorWhatFailed={getDialogWhatFailed(translator, title)}
         submitButtonText="Close"
         onSubmit={props.onClose}
       />
@@ -454,7 +470,8 @@ const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
      */
     return (
       <ConfirmModal
-        title={`Add ${props.node.name} to monitoring`}
+        title={title}
+        isTitleTranslated={true}
         description="Reading what the map already knows about this device..."
         submitButtonText="Cancel"
         onSubmit={props.onClose}
@@ -466,7 +483,8 @@ const AddNeighborToMonitoringModal: FunctionComponent<ComponentProps> = (
     <ModelFormModal<NetworkDevice>
       modelType={NetworkDevice}
       name="Add Unmanaged Neighbour To Monitoring"
-      title={`Add ${props.node.name} to monitoring`}
+      title={title}
+      isTitleTranslated={true}
       description={[draft.provenance, ...draft.warnings].join(" ")}
       submitButtonText="Add Device"
       modalWidth={ModalWidth.Medium}

@@ -39,9 +39,9 @@ Ein neuer Lauf ist **Geplant**, bis ein Worker ihn übernimmt und als **Wird aus
 
 Es gibt fünf Wege, auf denen eine Runbook-Ausführung entsteht:
 
-1. **Automatisch über eine Regel**: Eine [Runbook-Regel](/docs/runbooks/rules) startet sie, wenn ein passender Vorfall, eine passende Warnung oder ein passendes geplantes Wartungsereignis entsteht. Auch eine KI-Regel kann eine starten; siehe [AI SRE](/docs/ai/ai-sre).
-2. **Manuell von einem Ereignis aus**: Klicken Sie an einem Vorfall, einer Warnung oder einem geplanten Wartungsereignis auf **Runbook ausführen**. Die Ausführung hängt an diesem Ereignis.
-3. **Manuell von der Runbook-Seite aus**: Klicken Sie auf der Seite **Übersicht** eines Runbooks auf **Jetzt ausführen**. Der Lauf hängt an keinem Vorfall, keiner Warnung und keinem geplanten Wartungsereignis.
+1. **Automatisch über eine Regel**: Eine [Runbook-Regel](/docs/runbooks/rules) startet sie, wenn ein passender Vorfall, eine passende Warnung oder ein passendes Wartungsereignis entsteht. Auch eine KI-Regel kann eine starten; siehe [AI SRE](/docs/ai/ai-sre).
+2. **Manuell von einem Ereignis aus**: Klicken Sie an einem Vorfall, einer Warnung oder einem Wartungsereignis auf **Runbook ausführen**. Die Ausführung hängt an diesem Ereignis.
+3. **Manuell von der Runbook-Seite aus**: Klicken Sie auf der Seite **Übersicht** eines Runbooks auf **Jetzt ausführen**. Der Lauf hängt an keinem Vorfall, keiner Warnung und keinem Wartungsereignis.
 4. **Nach Zeitplan**: Der Zeitplan des Runbooks startet sie zu festen Zeiten. Siehe [Nach Zeitplan ausführen](/docs/runbooks/triggers#nach-zeitplan-ausführen).
 5. **Aus einem anderen Tool**: Ein `POST` an die Webhook-URL des Runbooks startet sie, mit den Werten, die der Aufruf sendet. Siehe [Den Webhook aufrufen](/docs/runbooks/triggers#den-webhook-aufrufen).
 
@@ -49,7 +49,7 @@ So starten Sie einen von Hand:
 
 :::tabs
 @tab Von einem Ereignis aus
-1. Öffnen Sie den Vorfall, die Warnung oder das geplante Wartungsereignis und gehen Sie zu seiner Seite **Runbooks**.
+1. Öffnen Sie den Vorfall, die Warnung oder das Wartungsereignis und gehen Sie zu seiner Seite **Runbooks**.
 2. Klicken Sie auf **Runbook ausführen**. Der Dialog **Ein Runbook ausführen** listet die eingeschalteten Runbooks des Projekts.
 3. Klicken Sie neben dem Runbook auf **Ausführen**. Der Lauf erscheint in der Liste des Ereignisses: Klicken Sie auf **Anzeigen**, um ihn zu öffnen.
 @tab Vom Runbook aus
@@ -58,7 +58,7 @@ So starten Sie einen von Hand:
 3. Die Ausführungsseite öffnet sich.
 :::
 
-Einen Lauf zu starten, erfordert Project Owner, Project Admin, Project Member, Runbook Admin oder Runbook Member oder die Berechtigung **Create Runbook Execution**. Runbook Viewer und Viewer sehen **Jetzt ausführen** gesperrt, mit dem Grund. Siehe [Berechtigungen](/docs/runbooks/configuration#berechtigungen).
+Einen Lauf zu starten, erfordert Projektinhaber, Projektadministrator, Projektmitglied, Runbook-Administrator oder Runbook-Mitglied oder die Berechtigung **Create Runbook Execution**. Runbook-Betrachter und Betrachter sehen **Jetzt ausführen** gesperrt, mit dem Grund. Siehe [Berechtigungen](/docs/runbooks/configuration#berechtigungen).
 
 ## Die Ausführungsansicht
 
@@ -88,6 +88,8 @@ Solange der Lauf pausiert, können Sie auch einen späteren automatisierten Schr
 | Jeder Schritt, während Schritte laufen | Nein | Nein |
 
 Abschließen, Genehmigen, Überspringen und Abbrechen erfordern dieselben Rollen wie das Starten eines Laufs oder die Berechtigung **Edit Runbook Execution**.
+
+Die Seite **Audit-Protokolle** des Runbooks zeigt, wer jeden Lauf gestartet hat, wer jeden seiner Schritte genehmigt, abgeschlossen oder übersprungen hat und wer ihn abgebrochen hat. Ein Schritt steht dort als das, was mit ihm getan wurde, etwa `Approved "Restart the API" (step 3)`, und nie mit dem, was der Schritt ausgegeben hat, oder der Notiz, die dazu hinterlassen wurde.
 
 ## Manuelle und automatisierte Schritte verzahnen
 
@@ -119,14 +121,14 @@ Eine Ausführung ist ein einmaliger, unveränderlicher Datensatz. Um das Runbook
 
 | Wo | Was es auflistet |
 | --- | --- |
-| **Protokolle → Ausführungen** eines Runbooks | Jeden Lauf dieses Runbooks, mit Filtern für Status und Startdatum und einer Spalte **Ausgelöst von**. |
+| **Erweitert → Ausführungen** eines Runbooks | Jeden Lauf dieses Runbooks, mit Filtern für Status und Startdatum und einer Spalte **Ausgelöst von**. |
 | **Runbooks → Ausführungen** | Jeden Lauf jedes Runbooks im Projekt. |
 | **Runbooks** eines Vorfalls, einer Warnung oder eines Ereignisses | Die angehängten Läufe. Die Übersicht des Ereignisses zeigt sie ebenfalls, sobald es welche gibt. |
 
 ## Fehlerbehebung
 
 :::details Jetzt ausführen ist gesperrt
-Ihre Rolle liest Runbooks, führt sie aber nicht aus: Der Button sagt „Sie haben keine Berechtigung, in diesem Projekt Runbook-Ausführungen zu starten.“ Bitten Sie um Runbook Member oder um die Berechtigung **Create Runbook Execution**.
+Ihre Rolle liest Runbooks, führt sie aber nicht aus: Der Button sagt „Sie haben keine Berechtigung, in diesem Projekt Runbook-Ausführungen zu starten.“ Bitten Sie um Runbook-Mitglied oder um die Berechtigung **Create Runbook Execution**.
 :::
 
 :::details Der Start eines Laufs schlägt mit "Runbook is disabled" oder "Runbook has no steps to run" fehl

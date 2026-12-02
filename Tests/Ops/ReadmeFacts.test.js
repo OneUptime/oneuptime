@@ -16,8 +16,8 @@
  *    repository root, so it lands in the same place from Docs/translations/,
  *    and every path names a file or directory that is there;
  *  - the top reads well in both of GitHub's themes and at any width: the
- *    logo has a dark-mode version, and the language switcher never splits a
- *    name or starts a line with its dot;
+ *    logo and the product screenshot have dark-mode versions, and the
+ *    language switcher never splits a name or starts a line with its dot;
  *  - each README says what OneUptime is in the docs' own Getting Started
  *    paragraph, in its language, and the chart's README in the same words;
  *  - the sentences beside the Docker Compose commands say what the commands
@@ -41,6 +41,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const yaml = require("js-yaml");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -67,12 +68,34 @@ const LEFT_TO_RIGHT_MARK = "\u{200E}";
 const GETTING_STARTED = "introduction/getting-started.md";
 const FENCE = "```";
 const STEP_THREE = /[3\u{06F3}]/u;
+/*
+ * The README's code blocks, in order: the one-line installer, offered first,
+ * the Docker Compose quick start, and the two Helm commands. Each block is
+ * two fences, so block n opens at fence 2n.
+ */
+const INSTALLER_BLOCK = 0;
+const QUICK_START_BLOCK = 1;
+const HELM_BLOCK = 2;
+const INSTALLER = "curl -fsSL https://oneuptime.com/install.sh | bash";
+const HOST_STEP = "# 3. Set HOST to the address people will use";
 
 // The logo pair the docs' header shows, light and dark.
 const LIGHT_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-light.svg";
 const DARK_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-dark.svg";
 const LOGO_LINE = `  <a href="https://oneuptime.com"><picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_LOGO}"><img alt="OneUptime" width="42%" src="/${LIGHT_LOGO}"></picture></a>`;
 const SVG_FILL = /fill="#([0-9a-fA-F]{6})"/g;
+
+/*
+ * The product under the intro: the home page's hero window
+ * (packages/Home/Views/Partials/home-mocks/mock-hero.ejs) on the home page's
+ * stage, once on GitHub's white page and once on its dark one, so neither
+ * theme shows it as a box of the other's colour. Its alt text is translated.
+ */
+const LIGHT_SCREENSHOT = "packages/Home/Static/img/readme/hero.png";
+const DARK_SCREENSHOT = "packages/Home/Static/img/readme/hero-dark.png";
+const SCREENSHOT_LINE = `  <picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_SCREENSHOT}"><img alt="" width="100%" src="/${LIGHT_SCREENSHOT}"></picture>`;
+const GITHUB_LIGHT_PAGE = "#ffffff";
+const GITHUB_DARK_PAGE = "#0d1117";
 
 // The language switcher: <a href="...">name</a>&nbsp;· on each line.
 const SWITCHER_OPEN = '<p align="center">';
@@ -394,6 +417,43 @@ function fillsOf(svg) {
 }
 
 /*
+ * An 8-bit RGB or RGBA PNG's size and the colour of its top-left pixel: the
+ * page a screenshot is drawn on. Every row filter predicts that pixel from
+ * nothing, so its bytes follow the first row's filter byte as they are.
+ */
+function pngOf(relativePath) {
+  const data = fs.readFileSync(path.join(REPO_ROOT, relativePath));
+  const compressed = [];
+  let header = null;
+
+  for (let offset = 8; offset < data.length; ) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("latin1", offset + 4, offset + 8);
+    const body = data.subarray(offset + 8, offset + 8 + length);
+
+    if (type === "IHDR") {
+      header = body;
+    }
+
+    if (type === "IDAT") {
+      compressed.push(body);
+    }
+
+    offset += length + 12;
+  }
+
+  const pixels = zlib.inflateSync(Buffer.concat(compressed));
+
+  return {
+    width: header.readUInt32BE(0),
+    height: header.readUInt32BE(4),
+    bitDepth: header[8],
+    colourType: header[9],
+    page: `#${pixels.subarray(1, 4).toString("hex")}`,
+  };
+}
+
+/*
  * In a right-to-left line, a neutral character (! / : and the like) that
  * ends an English phrase takes the line's direction and is drawn on the
  * phrase's other side: "**OneUptime is up!** را" shows as "!OneUptime is up"
@@ -670,7 +730,24 @@ describe("what the README says OneUptime is", () => {
 describe("installing with Docker Compose", () => {
   const packageJson = JSON.parse(read("package.json"));
   const configExample = read("config.example.env");
-  const quickStart = codeBlocksOf(ENGLISH.text)[0];
+  const quickStart = codeBlocksOf(ENGLISH.text)[QUICK_START_BLOCK];
+
+  test.each(byLanguage)(
+    "%s offers the one-line installer first, the command the Docker Compose guide gives",
+    (_language, readme) => {
+      expect(codeBlocksOf(readme.text)[INSTALLER_BLOCK]).toEqual([INSTALLER]);
+      expect(read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`).split("\n")).toContain(
+        INSTALLER,
+      );
+      // The website serves the script the command fetches, which asks for HOST.
+      expect(read("packages/Home/Routes.ts")).toContain(
+        'app.get("/install.sh", (_req: ExpressRequest, res: ExpressResponse) => {',
+      );
+      expect(read("packages/Home/Scripts/Install.sh")).toContain(
+        "Which address will people use to open OneUptime?",
+      );
+    },
+  );
 
   test.each(byLanguage)(
     "%s quotes the line npm start ends with",
@@ -686,9 +763,12 @@ describe("installing with Docker Compose", () => {
   test("npm start ends with the status check, which says OneUptime is up only once the backend holds ready", () => {
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    expect(packageJson.scripts.start.endsWith("&& npm run status-check")).toBe(
-      true,
-    );
+    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    expect(
+      packageJson.scripts.start.endsWith(
+        "&& npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+      ),
+    ).toBe(true);
     expect(packageJson.scripts["status-check"]).toContain(
       "bash ./Tests/Scripts/status-check.sh",
     );
@@ -728,26 +808,33 @@ describe("installing with Docker Compose", () => {
     },
   );
 
-  test("HOST is set before step 3, the step that starts OneUptime, in the words of the guide's Set the host name step", () => {
+  test("HOST is set in step 3, inside the block, before step 4 starts OneUptime, in the words of the guide's Set the host name step", () => {
     const guide = read(`${DOCS_CONTENT}/en/${COMPOSE_GUIDE}`);
     const hostStep = guide.indexOf("### Set the host name");
     const startStep = guide.indexOf("### Start OneUptime");
     const guideWords =
-      "to the domain name or IP address people will use to reach OneUptime, without `http://`. Keep `localhost` only to try OneUptime on your own computer.";
+      "the domain name or IP address people will use to reach OneUptime";
+    const localhostWords =
+      "Keep `localhost` only to try OneUptime on your own computer.";
 
     expect(quickStart).toContain("cp config.example.env config.env");
+    // Copying the block cannot skip HOST: step 3 sets it, after the copy
+    // and before the start.
+    expect(quickStart.indexOf(HOST_STEP)).toBeGreaterThan(
+      quickStart.indexOf("cp config.example.env config.env"),
+    );
     expect(
-      quickStart.slice(quickStart.indexOf("# 3. Start everything")),
-    ).toEqual(["# 3. Start everything", "npm start"]);
+      quickStart.slice(quickStart.indexOf("# 4. Start everything")),
+    ).toEqual(["# 4. Start everything", "npm start"]);
     // The guide sets the host name before it starts OneUptime, and so does
     // the README, in the same words.
     expect(hostStep).toBeGreaterThan(0);
     expect(startStep).toBeGreaterThan(hostStep);
     expect(guide.slice(hostStep, startStep)).toContain(
-      `Open \`config.env\` and set \`HOST\` ${guideWords}`,
+      `Open \`config.env\` and set \`HOST\` to ${guideWords}, without \`http://\`. ${localhostWords}`,
     );
     expect(ENGLISH.text).toContain(
-      `Before step 3, set \`HOST\` in \`config.env\` ${guideWords}`,
+      `In step 3, put ${guideWords} in place of \`<your-address>\`, without \`http://\`: that is \`HOST\` in \`config.env\`. ${localhostWords}`,
     );
   });
 
@@ -755,16 +842,20 @@ describe("installing with Docker Compose", () => {
     "%s says to set HOST before the commands, not after them",
     (_language, readme) => {
       const lines = readme.text.split("\n");
-      const [open, close] = fenceIndexesOf(readme.text);
+      const fences = fenceIndexesOf(readme.text);
+      const open = fences[2 * QUICK_START_BLOCK];
+      const close = fences[2 * QUICK_START_BLOCK + 1];
       const before = lineBefore(lines, open);
       const nextHeading = lines.findIndex((line, index) => {
         return index > close && HEADING.test(line);
       });
       const afterBlock = lines.slice(close + 1, nextHeading);
 
-      // The paragraph right above the block: HOST in config.env, without
-      // http://, localhost only on your own computer, before step 3.
+      // The paragraph right above the block: the address in place of the
+      // placeholder in step 3, HOST in config.env, without http://, localhost
+      // only on your own computer.
       for (const words of [
+        "`<your-address>`",
         "`HOST`",
         "`config.env`",
         "`http://`",
@@ -817,7 +908,10 @@ describe("installing with Docker Compose", () => {
     expect(guide).toContain("- **Node.js and npm**");
     expect(guide).toContain("Debian, Ubuntu or RHEL-based Linux");
     expect(ENGLISH.text).toContain(
-      "You need a Linux server with at least 8 GB of memory, and Docker, Docker Compose, Git and Node.js.",
+      "You need a Linux server with at least 8 GB of memory. On a new Ubuntu, Debian or RHEL-based server, one command installs Docker, Git and Node.js where they are missing, asks for the address people will use and starts OneUptime:",
+    );
+    expect(ENGLISH.text).toContain(
+      "Or do it step by step, with Docker, Docker Compose, Git and Node.js installed.",
     );
 
     for (const readme of READMES) {
@@ -839,7 +933,10 @@ describe("installing with Helm", () => {
   test.each(byLanguage)(
     "%s gives the two Helm commands",
     (_language, readme) => {
-      expect(codeBlocksOf(readme.text)[1]).toEqual([REPO_ADD, HELM_INSTALL]);
+      expect(codeBlocksOf(readme.text)[HELM_BLOCK]).toEqual([
+        REPO_ADD,
+        HELM_INSTALL,
+      ]);
     },
   );
 
@@ -882,10 +979,13 @@ describe("installing with Helm", () => {
       const lines = readme.text.split("\n");
       const fences = fenceIndexesOf(readme.text);
 
-      expect(fences).toHaveLength(4);
-      expect(lineBefore(lines, fences[2])).toContain("`host`");
-      expect(lineAfter(lines, fences[3])).not.toContain("`host`");
-      expect(lineAfter(lines, fences[3])).toContain(`(/${CHART_README})`);
+      const open = fences[2 * HELM_BLOCK];
+      const close = fences[2 * HELM_BLOCK + 1];
+
+      expect(fences).toHaveLength(6);
+      expect(lineBefore(lines, open)).toContain("`host`");
+      expect(lineAfter(lines, close)).not.toContain("`host`");
+      expect(lineAfter(lines, close)).toContain(`(/${CHART_README})`);
     },
   );
 });
@@ -906,19 +1006,122 @@ describe("the addresses the README gives", () => {
     },
   );
 
-  test("the free plan needs no credit card, as the first Create New Project screen says on OneUptime Cloud", () => {
-    const welcome = read(
-      "packages/App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome.tsx",
+  /*
+   * Where "no card" stops (#8246, #8422). A project needs no card on
+   * OneUptime Cloud, but every monitor except a Manual one is billed as it
+   * is used, so on the Free plan the first website check asks for a payment
+   * method. The README said "The free plan needs no credit card." It says
+   * what the Dashboard's Welcome page says on Cloud, in its language's
+   * Dashboard words.
+   */
+  const WELCOME = read(
+    "packages/App/FeatureSet/Dashboard/src/Pages/Onboarding/Welcome.tsx",
+  );
+  const WELCOME_CARD_LINE = (WELCOME.match(
+    /WELCOME_CARD_LINE: string = translationKey\(\s*"([^"]+)"/,
+  ) || [])[1];
+
+  function dashboardWords(language, key) {
+    const find = (node) => {
+      if (!node || typeof node !== "object") {
+        return undefined;
+      }
+
+      if (typeof node[key] === "string") {
+        return node[key];
+      }
+
+      for (const value of Object.values(node)) {
+        const found = find(value);
+
+        if (found) {
+          return found;
+        }
+      }
+
+      return undefined;
+    };
+
+    return find(
+      JSON.parse(
+        read(`packages/App/FeatureSet/Dashboard/src/Locales/${language}.json`),
+      ),
     );
-    const billing = welcome.indexOf("{BILLING_ENABLED && (");
-    const noCard = welcome.indexOf(
-      'translator.translateText("No credit card required.")',
+  }
+
+  // The line that links sign-up: "Sign up and create a project. ..."
+  function signUpLineOf(text) {
+    return text.split("\n").find((line) => {
+      return line.includes(`(${WEBSITE_ORIGIN}/accounts/register)`);
+    });
+  }
+
+  test("Welcome says where no card stops, on OneUptime Cloud only", () => {
+    const billing = WELCOME.indexOf("{BILLING_ENABLED && (");
+    const drawn = WELCOME.indexOf(
+      "translator.translateText(WELCOME_CARD_LINE)",
     );
 
+    expect(WELCOME_CARD_LINE).toBe(
+      "A project needs no card. On the Free plan, checking a website needs a payment method.",
+    );
     expect(billing).toBeGreaterThan(0);
-    expect(noCard).toBeGreaterThan(billing);
-    expect(noCard - billing).toBeLessThan(200);
-    expect(ENGLISH.text).toContain("The free plan needs no credit card.");
+    expect(drawn).toBeGreaterThan(billing);
+    expect(drawn - billing).toBeLessThan(200);
+  });
+
+  test.each(byLanguage)(
+    "%s says where no card stops, in the words Welcome says it in",
+    (language, readme) => {
+      const words = dashboardWords(language, WELCOME_CARD_LINE);
+
+      expect([language, typeof words]).toEqual([language, "string"]);
+      expect(signUpLineOf(readme.text)).toContain(words);
+    },
+  );
+
+  test("the English no longer says the free plan needs no card", () => {
+    expect(ENGLISH.text).not.toContain("The free plan needs no credit card.");
+    expect(signUpLineOf(ENGLISH.text)).toBe(
+      `[Sign up](${WEBSITE_ORIGIN}/accounts/register) and create a project. ${WELCOME_CARD_LINE}`,
+    );
+  });
+
+  /*
+   * The Dashboard's Help menu opens the chat the server's Help and Support
+   * settings name (Admin Dashboard > Settings > Help and Support, #10864):
+   * on a server that keeps the default, OneUptime's community Slack,
+   * ONEUPTIME_CHAT_URL, which getChatLink gives for the Default choice
+   * (Common's HelpAndSupport.test.ts holds it to that).
+   */
+  const DASHBOARD_HELP =
+    "packages/App/FeatureSet/Dashboard/src/Components/Header/Help.tsx";
+  const HELP_AND_SUPPORT =
+    "packages/Common/Types/HelpAndSupport/HelpAndSupport.ts";
+
+  // The chat the Default choice opens, as HelpAndSupport.ts spells it.
+  function defaultChatOf(text) {
+    const match = /export const ONEUPTIME_CHAT_URL: string =\s*"([^"]*)";/.exec(
+      text,
+    );
+
+    return match ? match[1] : undefined;
+  }
+
+  test("the Dashboard's Help menu opens the chat getChatLink gives: OneUptime's Slack, by default", () => {
+    const help = read(DASHBOARD_HELP);
+    const settings = read(HELP_AND_SUPPORT);
+
+    expect(help).toContain(
+      "const chat: ChatLink | null = getChatLink(helpAndSupport);",
+    );
+    expect(help).toContain("url: URL.fromStringLenient(chat.url),");
+    expect(settings).toContain(
+      "const url: string | null = getLink(setting, ONEUPTIME_CHAT_URL);",
+    );
+    expect(slackInvitesOf(defaultChatOf(settings) || "")).toEqual([
+      defaultChatOf(settings),
+    ]);
   });
 
   test.each(byLanguage)(
@@ -927,13 +1130,7 @@ describe("the addresses the README gives", () => {
       const invites = slackInvitesOf(readme.text);
 
       expect(invites).toHaveLength(1);
-      expect(
-        slackInvitesOf(
-          read(
-            "packages/App/FeatureSet/Dashboard/src/Components/Header/Help.tsx",
-          ),
-        ),
-      ).toContain(invites[0]);
+      expect(defaultChatOf(read(HELP_AND_SUPPORT))).toBe(invites[0]);
       expect(slackInvitesOf(read("packages/Home/Views/support.ejs"))).toContain(
         invites[0],
       );
@@ -981,6 +1178,34 @@ describe("the top of the README", () => {
       expect(readme.text.split("\n")).toContain(LOGO_LINE);
     },
   );
+
+  test.each(byLanguage)(
+    "%s shows the product on GitHub's own page, light or dark, and says in words what it shows",
+    (_language, readme) => {
+      const line = readme.text.split("\n").find((text) => {
+        return text.replace(ALT_TEXT, 'alt=""') === SCREENSHOT_LINE;
+      });
+
+      expect(line).toBeDefined();
+      expect(line.match(ALT_TEXT)[0]).toContain("OneUptime AI");
+    },
+  );
+
+  test("the dark screenshot is the light one's size, drawn on GitHub's dark page instead of its white one", () => {
+    const light = pngOf(LIGHT_SCREENSHOT);
+    const dark = pngOf(DARK_SCREENSHOT);
+
+    for (const screenshot of [light, dark]) {
+      expect(screenshot.bitDepth).toBe(8);
+      expect([2, 6]).toContain(screenshot.colourType);
+    }
+    expect({ width: dark.width, height: dark.height }).toEqual({
+      width: light.width,
+      height: light.height,
+    });
+    expect(light.page).toBe(GITHUB_LIGHT_PAGE);
+    expect(dark.page).toBe(GITHUB_DARK_PAGE);
+  });
 
   test("the dark logo is the light one drawn in a light colour, the pair the docs' header shows", () => {
     const light = read(LIGHT_LOGO);

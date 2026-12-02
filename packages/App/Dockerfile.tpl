@@ -33,14 +33,20 @@
 # own installs (500 MB, there only to bundle them), Common's packages that no
 # server code reaches (the Dashboard's diagrams and charts, React, Playwright,
 # esbuild, ...), Common's and the App's tests and the type-check's output (the
-# App runs Index.ts with ts-node), and the build toolchain, which stayed in the
-# layers that installed it after `apk del`. The pruned stages walk the App's
-# imports (Scripts/Docker/PruneUnreachablePackages.js) from its entry, from
-# the external calendar's worker thread (which alone requires ical.js) and,
-# for the Enterprise Edition, from ee/'s entry, which the Enterprise loader
-# requires, and from Migrate.ts, which the Helm chart's migrate job runs
-# (npm run migrate). Tests/Ops/ContainerImageHardening.test.js holds the
-# stages to this.
+# App runs the JavaScript the build compiles beside each TypeScript file, not
+# tsc's), TypeScript and ts-node (no process of the image loads them), and the
+# build toolchain, which stayed in the layers that installed it after `apk
+# del`. The pruned stages walk the App's imports
+# (Scripts/Docker/PruneUnreachablePackages.js) from its entry, from the
+# external calendar's worker thread (which alone requires ical.js), from
+# Data Security's names-and-addresses model's worker thread (which alone
+# requires ONNX Runtime's WebAssembly build), from the
+# stack-trace support every start command requires first
+# (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
+# Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
+# and from Migrate.ts, which the Helm chart's migrate job runs (npm run
+# migrate). Tests/Ops/ContainerImageHardening.test.js holds the stages to
+# this.
 
 # Pull base image nodejs image.
 # Floating on the 26.x patch + alpine3.24 so each rebuild picks up the latest
@@ -108,6 +114,18 @@ RUN mkdir /usr/src
 WORKDIR /usr/src/Common
 COPY ./packages/Common/package*.json /usr/src/Common/
 RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
+# Data Security's names-and-addresses model, which the workers run inside the
+# scanner (Common/Server/Utils/DataSecurity/Model): its files, fetched from
+# the revision NameAddressModel.json pins and checked against their SHA-256
+# (any other bytes stop the build), into /usr/src/DataSecurityModel, which
+# /usr/src carries into the image; and of ONNX Runtime's WebAssembly package
+# only what the model's thread loads in Node.js, not the builds for browsers
+# and GPUs it also ships. Before Common's sources, so a change to them does
+# not fetch the model again. Scripts/Docker/FetchDataSecurityModel.js.
+COPY ./packages/Common/Server/Utils/DataSecurity/Model/NameAddressModel.json /tmp/NameAddressModel.json
+COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js
+RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json --runtime /usr/src/Common/node_modules/onnxruntime-web \
+    && rm /tmp/FetchDataSecurityModel.js /tmp/NameAddressModel.json
 COPY ./packages/Common /usr/src/Common
 # mermaid for the docs, built from mermaid's ES module source with the
 # packages npm just installed (Common/Scripts/build-mermaid-browser.js) and
@@ -218,8 +236,11 @@ RUN npm run build-frontends:prod
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
 # the pruned stages keep (they remove /usr/src/app/build, the type-check's).
 RUN npm run build-docs-css
-# Bundle app source
-RUN npm run compile
+# Type-check app server source (not packages/App/Tests, which the pruned stages
+# delete and the Compile workflow type-checks separately via `npm run compile`).
+# The JavaScript the image runs is compiled in the pruned stages below, after
+# every bundle is built.
+RUN npm run compile-server
 # The license terms travel with both images: LICENSE (the Apache License 2.0,
 # after a preamble that carves ee/ out of it) and the NOTICE that repeats that
 # split (the enterprise target adds ee/LICENSE with ee/). Root-owned, so the
@@ -243,13 +264,16 @@ COPY ./agents/PodmanAgent /usr/src/agents/PodmanAgent
 COPY ./agents/ProxmoxAgent /usr/src/agents/ProxmoxAgent
 COPY ./agents/StorageArrayAgent /usr/src/agents/StorageArrayAgent
 COPY ./agents/VMwareAgent /usr/src/agents/VMwareAgent
+COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
 # .dockerignore leaves HelmChart/ out of the context except these two files.
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
-# The CLI's installer, served at /install/cli: it installs the npm package of
-# this release's version.
+# The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
+# and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
+COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
+COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.
@@ -269,8 +293,8 @@ COPY ./ee/package*.json /usr/src/ee/
 RUN --mount=type=cache,target=/tmp/npm npm ci --ignore-scripts --prefer-offline
 # .dockerignore keeps ee's tests, build output and any key material out.
 COPY ./ee /usr/src/ee
-# Type-check the ee server, as `npm run compile` does for core: production
-# boots transpile-only (TS_NODE_TRANSPILE_ONLY below), so this is the only type
+# Type-check the ee server, as `npm run compile` does for core: the image runs
+# the JavaScript compiled below without checking it, so this is the only type
 # check ee gets in the image. The ee UI is type-checked in CI (compile-ee), just
 # as the image never type-checks the frontends either.
 RUN ./node_modules/.bin/tsc -p tsconfig.json
@@ -331,22 +355,40 @@ EXPOSE 3002
 # ---------------------------------------------------------------------------
 # enterprise-pruned: enterprise-build with only what the Enterprise Edition
 # runs. Common is pruned to the packages the App, the external calendar's
-# worker and ee/ reach; the App loses its development packages (ts-node keeps
-# the TypeScript it runs on), the frontends their installs (their bundles are
-# built), and Common and the App their tests and the type-check's output.
+# worker, the stack-trace support and ee/ reach; the App loses its
+# development packages (ts-node and TypeScript with them: the image runs the
+# JavaScript compiled above, and the check after the prune holds it to that),
+# the frontends their installs (their bundles are built), and Common and the
+# App their tests and the type-check's output.
 # ---------------------------------------------------------------------------
 FROM enterprise-build AS enterprise-pruned
+# Compile the App's TypeScript, Common's and ee/'s to JavaScript, each file
+# beside its TypeScript, as ts-node compiled them when the image ran it (the
+# same TypeScript, the App's tsconfig and options, the same decorator
+# metadata; source maps for stack traces): the image runs JavaScript, and none
+# of its processes loads TypeScript or ts-node
+# (Common/Server/Utils/TsNode/Precompile.js). Here, after every bundle the
+# build made, so each bundle is built from the TypeScript alone: esbuild takes
+# Foo.js over Foo.ts for a file it reaches through node_modules, and the
+# frontends reach Common through node_modules/Common, so a bundle built after
+# this took Common's compiled CommonJS - past the browser stand-ins Common's
+# package.json names by their .ts - and with it the server's packages
+# (TypeORM's Node build), and failed.
+RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common --root /usr/src/ee
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry /usr/src/ee/Server/Index.ts \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
+        --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
-    && node -e "require('ts-node'); require('typescript')" \
+    && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
 
 # ---------------------------------------------------------------------------
@@ -378,13 +420,6 @@ ENV ONEUPTIME_EDITION=enterprise
 # What the App actually loaded is the edition, and that is what env.js reports.
 ENV IS_ENTERPRISE_EDITION=true
 USER node
-# The full TypeScript type-check already ran at build time (`npm run compile`
-# and the ee tsc above). Without this, ts-node/register redoes that entire check
-# on every container start before the HTTP listener binds -- minutes of boot on
-# every pod, which is what turns a rolling update into a capacity hole and makes
-# recovery from a node failure just as slow. transpile-only strips types without
-# re-checking them; type errors are caught at build and in CI, not at boot.
-ENV TS_NODE_TRANSPILE_ONLY=1
 # Run the app: package.json's start script, through sh instead of npm.
 # `npm start` stays running as node's parent, a second Node.js process in the
 # container. The Kubernetes agent's eBPF instrumentation (OBI) installs its
@@ -396,7 +431,22 @@ ENV TS_NODE_TRANSPILE_ONLY=1
 # this container's only process (PID 1) and gets SIGTERM itself, which
 # GracefulShutdown handles. Tests/Ops/NodeImageStartCommand.test.js keeps this
 # CMD the same as the start script.
-CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts" ]
+#
+# The script first sizes node's heap to the container's memory limit: three
+# quarters of it (cgroup v2's memory.max, of the process's own cgroup or the
+# one at /sys/fs/cgroup, or cgroup v1's memory.limit_in_bytes), at least 256 MB
+# and at most 8096 MB, and 8096 MB when the container has no limit. A fixed
+# 8096 MB let V8 grow the heap past a smaller limit, where the kernel killed
+# the container instead of V8 collecting harder; the quarter left is for what
+# node holds beside the heap. An operator's own --max-old-space-size in
+# NODE_OPTIONS comes after this one and wins. Every image's start script opens
+# with the same rule (Tests/Ops/NodeImageHeapLimit.test.js).
+#
+# Then node runs Index.js, the JavaScript the build compiled from Index.ts,
+# after Common's PrecompiledSourceMaps.js: it gives stack traces the TypeScript
+# files, lines and columns from the maps the build wrote, and refuses to load
+# any TypeScript (Tests/Ops/ImagesRunJavaScript.test.js).
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 
 # ---------------------------------------------------------------------------
 # community-pruned: community-build with only what the Community Edition runs,
@@ -404,16 +454,22 @@ CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS
 # calendar's worker.
 # ---------------------------------------------------------------------------
 FROM community-build AS community-pruned
+# The App's TypeScript and Common's, compiled as the Enterprise Edition's are
+# (see enterprise-pruned).
+RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
+        --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
-    && node -e "require('ts-node'); require('typescript')" \
+    && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder/Tests /usr/src/app/FeatureSet/*/node_modules
 
 # ---------------------------------------------------------------------------
@@ -441,9 +497,8 @@ LABEL com.oneuptime.edition="community"
 # (packages/App/Utils/EnterpriseLoader.ts enforceBootGuards).
 ENV IS_ENTERPRISE_EDITION=false
 USER node
-# Types were checked at build time; see the enterprise stage above.
-ENV TS_NODE_TRANSPILE_ONLY=1
-# Run the app through sh, not npm, so node is the container's only process;
-# see the enterprise stage above.
-CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts" ]
+# Run the app through sh, not npm, so node is the container's only process,
+# with a heap sized to the container's memory limit, and run the JavaScript the
+# build compiled; see the enterprise stage above.
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 {{ end }}

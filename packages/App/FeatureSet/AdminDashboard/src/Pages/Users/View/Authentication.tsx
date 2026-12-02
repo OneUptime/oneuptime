@@ -1,4 +1,5 @@
 import AdminModelAPI from "../../../Utils/ModelAPI";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -9,24 +10,34 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import UserAuthenticationStatus from "Common/Types/UserAuthenticationStatus";
 import TwoFactorAuthStatus from "Common/Types/TwoFactorAuthStatus";
-import { MINIMUM_PASSWORD_LENGTH } from "Common/Types/Password";
+import {
+  CLEAR_LOCAL_SIGN_IN_ACTION,
+  ClearLocalSignInAnswer,
+  hasLocalSignInSettings,
+  readClearLocalSignInAnswer,
+} from "Common/Types/SSO/LocalSignInClearing";
+import { SsoManagedBy } from "Common/Types/SSO/SsoManagedSignIn";
+import Checkbox from "Common/UI/Components/Checkbox/Checkbox";
+import UserUtil from "Common/UI/Utils/User";
+import { Translator } from "Common/Types/Translator";
 import IconProp from "Common/Types/Icon/IconProp";
 import User from "Common/Models/DatabaseModels/User";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
-import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import { getNewPasswordFields } from "Common/UI/Components/PasswordRequirements/NewPasswordFields";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ModelPage from "Common/UI/Components/Page/ModelPage";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { APP_API_URL } from "Common/UI/Config";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -62,6 +73,8 @@ const userAuthenticationRoute: (modelId: ObjectID, action: string) => URL = (
 
 const UserAuthentication: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const translator: Translator = useTranslator();
+  const passwordRequirementsId: string = useId();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
 
   const [status, setStatus] = useState<UserAuthenticationStatus | null>(null);
@@ -92,6 +105,26 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
   const [isSavingTwoFactor, setIsSavingTwoFactor] = useState<boolean>(false);
   const [twoFactorError, setTwoFactorError] = useState<string>("");
   const [twoFactorSuccess, setTwoFactorSuccess] = useState<string>("");
+
+  /*
+   * Clear Sign-In Settings (#9762): one dialog, and for a master admin a
+   * box to tick that says so first - their settings are cleared only when
+   * asked for by name (isMasterAdminConfirmed).
+   */
+  const [showClearSignInModal, setShowClearSignInModal] =
+    useState<boolean>(false);
+  const [isMasterAdminConfirmed, setIsMasterAdminConfirmed] =
+    useState<boolean>(false);
+  const [isClearingSignIn, setIsClearingSignIn] = useState<boolean>(false);
+  const [clearSignInError, setClearSignInError] = useState<string>("");
+  const [clearSignInResult, setClearSignInResult] = useState<
+    "cleared" | "alreadyCleared" | null
+  >(null);
+
+  // Their own settings are in User Profile, and never cleared from here.
+  const isOwnAccount: boolean =
+    UserUtil.getUserId().toString().toLowerCase() ===
+    modelId.toString().toLowerCase();
 
   const loadStatus: () => Promise<void> = async (): Promise<void> => {
     setIsStatusLoading(true);
@@ -267,6 +300,64 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
     }
   };
 
+  /*
+   * Clears their password, passkeys, security keys, authenticator apps,
+   * backup codes and two factor authentication, then reads the status
+   * again, including when another clear reached them first.
+   */
+  const clearSignIn: () => Promise<void> = async (): Promise<void> => {
+    setIsClearingSignIn(true);
+    setClearSignInError("");
+    setClearSignInResult(null);
+
+    try {
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post<JSONObject>({
+          url: userAuthenticationRoute(modelId, CLEAR_LOCAL_SIGN_IN_ACTION),
+          data: {
+            isMasterAdminConfirmed:
+              status?.isMasterAdmin === true && isMasterAdminConfirmed,
+          },
+        });
+
+      if (response instanceof HTTPErrorResponse) {
+        throw response;
+      }
+
+      const answer: ClearLocalSignInAnswer | null = readClearLocalSignInAnswer(
+        response.data,
+      );
+
+      if (answer) {
+        setClearSignInResult(
+          hasLocalSignInSettings(answer.cleared) ? "cleared" : "alreadyCleared",
+        );
+      }
+
+      setShowClearSignInModal(false);
+      setIsMasterAdminConfirmed(false);
+
+      await loadStatus();
+    } catch (err) {
+      setClearSignInError(API.getFriendlyMessage(err));
+    } finally {
+      setIsClearingSignIn(false);
+    }
+  };
+
+  /*
+   * What a password - set here, or chosen with a reset link - does for
+   * somebody whose sign-in single sign-on manages (#9762): nothing, so the
+   * cards that give one say so. Not for a master admin, whom SSO never
+   * manages.
+   */
+  const ssoManagedWarning: string | null =
+    status?.signInManagedBy === SsoManagedBy.Server
+      ? t("pages.userAuthentication.ssoManagedByServerWarning")
+      : status?.signInManagedBy === SsoManagedBy.Projects
+        ? t("pages.userAuthentication.ssoManagedByProjectsWarning")
+        : null;
+
   const yesNo: (value: boolean) => string = (value: boolean): string => {
     return value ? t("common.yes") : t("common.no");
   };
@@ -299,17 +390,21 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
       modelType={User}
       modelAPI={AdminModelAPI}
       title={t("pages.userView.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.users"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.USERS] as Route),
         },
         {
           title: t("breadcrumbs.user"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_VIEW] as Route,
             {
@@ -319,6 +414,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
         },
         {
           title: t("breadcrumbs.authentication"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_AUTHENTICATION] as Route,
             {
@@ -355,7 +451,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
             )}
 
             {!statusError && isStatusLoading && !status ? (
-              <ComponentLoader />
+              <DetailListSkeleton fields={3} />
             ) : (
               <></>
             )}
@@ -511,6 +607,17 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
           description={t("pages.userAuthentication.setPasswordCardDescription")}
         >
           <div className="mt-3">
+            {ssoManagedWarning ? (
+              <Alert
+                type={AlertType.WARNING}
+                title={ssoManagedWarning}
+                className="mb-5"
+                dataTestId="set-password-sso-managed-warning"
+              />
+            ) : (
+              <></>
+            )}
+
             {setPasswordSuccess ? (
               <Alert
                 type={AlertType.SUCCESS}
@@ -526,33 +633,16 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
               name="Set User Password"
               initialValues={{}}
               showAsColumns={1}
-              fields={[
-                {
-                  field: {
-                    password: true,
-                  },
-                  title: t("pages.userAuthentication.newPasswordLabel"),
-                  fieldType: FormFieldSchemaType.Password,
-                  required: true,
-                  disableSpellCheck: true,
-                  validation: {
-                    minLength: MINIMUM_PASSWORD_LENGTH,
-                  },
-                },
-                {
-                  field: {
-                    confirmPassword: true,
-                  },
-                  title: t("pages.userAuthentication.confirmPasswordLabel"),
-                  fieldType: FormFieldSchemaType.Password,
-                  required: true,
-                  disableSpellCheck: true,
-                  validation: {
-                    minLength: MINIMUM_PASSWORD_LENGTH,
-                    toMatchField: "password",
-                  },
-                },
-              ]}
+              fields={getNewPasswordFields<SetPasswordFormValues>({
+                translator: translator,
+                requirementsId: passwordRequirementsId,
+                passwordTitle: t("pages.userAuthentication.newPasswordLabel"),
+                confirmPasswordTitle: t(
+                  "pages.userAuthentication.confirmPasswordLabel",
+                ),
+                // Somebody else's password: no password manager saves it as the admin's.
+                isOwnPassword: false,
+              })}
               submitButtonText={t("pages.userAuthentication.setPasswordButton")}
               submitButtonStyleType={ButtonStyleType.DANGER}
               isLoading={isSettingPassword}
@@ -585,6 +675,17 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
           ]}
         >
           <div className="mt-3">
+            {ssoManagedWarning ? (
+              <Alert
+                type={AlertType.WARNING}
+                title={ssoManagedWarning}
+                className="mb-3"
+                dataTestId="reset-link-sso-managed-warning"
+              />
+            ) : (
+              <></>
+            )}
+
             {resetLinkSuccess ? (
               <Alert type={AlertType.SUCCESS} title={resetLinkSuccess} />
             ) : (
@@ -599,9 +700,113 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
           </div>
         </Card>
 
+        {/*
+         * Clear Sign-In Settings (#9762): last on the page, in the danger
+         * style, since it cannot be undone. Their password and its links,
+         * passkeys and security keys, authenticator apps, backup codes and
+         * two factor authentication go, with the sessions they signed in
+         * to without SSO. Not for your own account, whose settings are in
+         * your User Profile.
+         */}
+        <Card
+          title={t("pages.userAuthentication.clearSignInCardTitle")}
+          description={t("pages.userAuthentication.clearSignInCardDescription")}
+          buttons={[
+            {
+              title: t("pages.userAuthentication.clearSignInButton"),
+              icon: IconProp.Trash,
+              buttonStyle: ButtonStyleType.DANGER,
+              disabled: isOwnAccount,
+              tooltip: isOwnAccount
+                ? t("pages.userAuthentication.clearSignInOwnAccountTooltip")
+                : undefined,
+              onClick: () => {
+                setClearSignInError("");
+                setClearSignInResult(null);
+                setIsMasterAdminConfirmed(false);
+                setShowClearSignInModal(true);
+              },
+            },
+          ]}
+        >
+          <div className="mt-3">
+            {clearSignInResult ? (
+              <Alert
+                type={
+                  clearSignInResult === "cleared"
+                    ? AlertType.SUCCESS
+                    : AlertType.INFO
+                }
+                title={
+                  clearSignInResult === "cleared"
+                    ? t("pages.userAuthentication.clearSignInSuccess")
+                    : t("pages.userAuthentication.clearSignInAlreadyCleared")
+                }
+              />
+            ) : (
+              <></>
+            )}
+
+            {clearSignInError && !showClearSignInModal ? (
+              <Alert type={AlertType.DANGER} title={clearSignInError} />
+            ) : (
+              <></>
+            )}
+          </div>
+        </Card>
+
+        {showClearSignInModal ? (
+          <ConfirmModal
+            title={t("pages.userAuthentication.clearSignInModalTitle")}
+            isTitleTranslated={true}
+            description={
+              <div className="space-y-4">
+                <p>
+                  {t("pages.userAuthentication.clearSignInModalDescription")}
+                </p>
+                {status?.isMasterAdmin ? (
+                  <Checkbox
+                    title={t(
+                      "pages.userAuthentication.clearSignInMasterAdminConfirmation",
+                    )}
+                    value={isMasterAdminConfirmed}
+                    onChange={(value: boolean) => {
+                      setIsMasterAdminConfirmed(value);
+                    }}
+                    dataTestId="clear-sign-in-master-admin-confirmation"
+                  />
+                ) : (
+                  <></>
+                )}
+              </div>
+            }
+            submitButtonText={t(
+              "pages.userAuthentication.clearSignInModalSubmit",
+            )}
+            submitButtonType={ButtonStyleType.DANGER}
+            disableSubmitButton={
+              status?.isMasterAdmin === true && !isMasterAdminConfirmed
+            }
+            isLoading={isClearingSignIn}
+            error={clearSignInError || undefined}
+            onSubmit={() => {
+              clearSignIn().catch(() => {
+                // Surfaced through clearSignInError.
+              });
+            }}
+            onClose={() => {
+              setShowClearSignInModal(false);
+              setIsMasterAdminConfirmed(false);
+            }}
+          />
+        ) : (
+          <></>
+        )}
+
         {showRequireTwoFactorModal ? (
           <ConfirmModal
             title={t("pages.userAuthentication.twoFactorRequireModalTitle")}
+            isTitleTranslated={true}
             description={t(
               "pages.userAuthentication.twoFactorRequireModalDescription",
             )}
@@ -629,6 +834,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
             title={t(
               "pages.userAuthentication.twoFactorDoNotRequireModalTitle",
             )}
+            isTitleTranslated={true}
             description={t(
               "pages.userAuthentication.twoFactorDoNotRequireModalDescription",
             )}
@@ -654,6 +860,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
         {showResetTwoFactorModal ? (
           <ConfirmModal
             title={t("pages.userAuthentication.twoFactorResetModalTitle")}
+            isTitleTranslated={true}
             description={t(
               "pages.userAuthentication.twoFactorResetModalDescription",
             )}
@@ -679,6 +886,7 @@ const UserAuthentication: FunctionComponent = (): ReactElement => {
         {showResetLinkModal ? (
           <ConfirmModal
             title={t("pages.userAuthentication.resetLinkModalTitle")}
+            isTitleTranslated={true}
             description={t(
               "pages.userAuthentication.resetLinkModalDescription",
             )}

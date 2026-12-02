@@ -4,10 +4,20 @@ import {
   ExportChartSeries,
   chartHasData,
   chartIsTimeBased,
+  describeExportBucketTimezone,
   formatChartValue,
+  getExportChartBucketTimezone,
   toExportChartSeries,
 } from "Common/UI/Utils/AIChatExport/ChatWidgetData";
+import OneUptimeDate from "Common/Types/Date";
+import Timezone from "Common/Types/Timezone";
 import PdfDocument, { PDF_COLORS } from "./PdfDocument";
+import {
+  ReaderDateTimeFormat,
+  getDateTimeFormat,
+  getHourOption,
+  getReaderDateLocale,
+} from "Common/Types/DateLanguage";
 
 /*
  * Draws a chart widget as real vector graphics.
@@ -93,35 +103,64 @@ function niceTicks(min: number, max: number, count: number): Array<number> {
   return ticks.length > 0 ? ticks : [min, max];
 }
 
-function formatTimeLabel(date: Date, spanMs: number): string {
+/*
+ * A tick of the time axis, read in `timeZone`: the reader's (the zone User
+ * Settings picked, else the browser's), as every other time on the page -
+ * or, for a chart of day buckets, the zone they were cut in, so each day is
+ * named by the day it counted (issue #8206). The browser's own zone named
+ * them before, whatever the reader had picked.
+ */
+export function formatTimeLabel(
+  date: Date,
+  spanMs: number,
+  timeZone: string = OneUptimeDate.getCurrentTimezone(),
+): string {
   const TWO_HOURS: number = 2 * 60 * 60 * 1000;
   const TWO_DAYS: number = 2 * 24 * 60 * 60 * 1000;
   const TWO_YEARS: number = 2 * 365 * 24 * 60 * 60 * 1000;
 
+  /*
+   * On the reader's clock, as the page's tables write it (#7651): "05:14"
+   * on a 24-hour one, "5:14 AM" and "오전 5:14" on a 12-hour one, never
+   * "오전 05:14" (issue #7279). It followed the language's own clock, so a
+   * German reader on a 12-hour clock read "17:14" down the axis.
+   */
+  const use12HourFormat: boolean = OneUptimeDate.getUserPrefers12HourFormat();
+  const time: Intl.DateTimeFormatOptions = {
+    hour: getHourOption(use12HourFormat),
+    minute: "2-digit",
+    hour12: use12HourFormat,
+  };
+
+  let options: Intl.DateTimeFormatOptions = { month: "short", year: "numeric" };
+
   if (spanMs <= TWO_HOURS) {
-    return date.toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    options = time;
+  } else if (spanMs <= TWO_DAYS) {
+    options = { month: "short", day: "numeric", ...time };
+  } else if (spanMs <= TWO_YEARS) {
+    options = { month: "short", day: "numeric" };
   }
-  if (spanMs <= TWO_DAYS) {
-    return date.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
+
+  /*
+   * The wall clock from OneUptime's own zone data, as every date (#10038);
+   * for a zone no data knows, the browser's own clock rather than none.
+   */
+  const format: ReaderDateTimeFormat | null =
+    getDateTimeFormat({
+      locale: getReaderDateLocale(),
+      timezones: [timeZone],
+      options: options,
+    }) ||
+    getDateTimeFormat({
+      locale: getReaderDateLocale(),
+      timezones: [],
+      options: options,
     });
-  }
-  if (spanMs <= TWO_YEARS) {
-    return date.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-    });
-  }
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    year: "numeric",
-  });
+
+  return format
+    ? format.format(date)
+    : OneUptimeDate.getDateAsLocalShortDateTimeString(date);
 }
 
 export default class PdfChart {
@@ -310,7 +349,13 @@ export default class PdfChart {
       this.drawLines(series, toX, toY);
     }
 
-    // ---- X labels ------------------------------------------------------
+    /*
+     * ---- X labels ------------------------------------------------------
+     * Day buckets by their day where they were cut (issue #8206).
+     */
+    const bucketTimezone: Timezone | undefined =
+      getExportChartBucketTimezone(widget);
+
     this.drawXLabels({
       useCategoryAxis: useCategoryAxis,
       isTime: isTime,
@@ -321,9 +366,18 @@ export default class PdfChart {
       plotWidth: plotWidth,
       plotY1: plotY1,
       slotWidth: slotWidth,
+      timeZone: bucketTimezone || OneUptimeDate.getCurrentTimezone(),
     });
 
     this.pdf.y = plotY1 + X_AXIS_HEIGHT + 6;
+
+    // Whose days they are: the file is read anywhere.
+    if (bucketTimezone && isTime) {
+      this.pdf.paragraph(describeExportBucketTimezone(bucketTimezone), {
+        size: TICK_FONT_SIZE,
+        color: PDF_COLORS.faint,
+      });
+    }
   }
 
   private drawLines(
@@ -463,6 +517,7 @@ export default class PdfChart {
     plotWidth: number;
     plotY1: number;
     slotWidth: number;
+    timeZone: string;
   }): void {
     this.pdf.setStyle({ size: TICK_FONT_SIZE, color: PDF_COLORS.muted });
 
@@ -474,7 +529,7 @@ export default class PdfChart {
         const date: Date = new Date(category);
         const text: string =
           layout.isTime && !isNaN(date.getTime())
-            ? formatTimeLabel(date, layout.timeSpan)
+            ? formatTimeLabel(date, layout.timeSpan, layout.timeZone)
             : category;
 
         labels.push({
@@ -488,7 +543,11 @@ export default class PdfChart {
         const ratio: number = sampleCount === 1 ? 0 : i / (sampleCount - 1);
         const time: number = layout.timeMin + layout.timeSpan * ratio;
         labels.push({
-          text: formatTimeLabel(new Date(time), layout.timeSpan),
+          text: formatTimeLabel(
+            new Date(time),
+            layout.timeSpan,
+            layout.timeZone,
+          ),
           x: layout.plotX0 + layout.plotWidth * ratio,
         });
       }

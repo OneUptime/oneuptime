@@ -13,7 +13,40 @@ import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
 import CallAndSmsGatewayTest, {
   CallAndSmsGatewayTestResult,
 } from "../Utils/CallAndSmsGatewayTest";
+import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
+import ServerEmailLogReader from "../Utils/ServerSending/ServerEmailLogReader";
+import { ServerEmailLogAnswer } from "../../Types/Email/ServerEmailLog";
+import { SERVER_CHANNEL_SETUP_SELECT } from "../Utils/ServerSending/ServerChannelSetup";
+import {
+  getLetProjectsChooseCallVoice,
+  getServerTwilioCallVoice,
+  getServerTwilioEnvironment,
+  getServerTwilioProjectCallVoices,
+} from "../Utils/ServerTwilioConfig";
+import ServerTwilioEnvironment, {
+  ServerTwilioEnvironmentAnswer,
+} from "../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { getServerEmailEnvironment } from "../Utils/ServerEmailSettings";
+import ServerEmailEnvironment, {
+  ServerEmailEnvironmentAnswer,
+} from "../../Types/Email/ServerEmailEnvironment";
+import { ServerSendingStatusAnswer } from "../../Types/ServerSending/ServerSendingStatus";
+import ServerSetupChecklist from "../Utils/ServerSetup/ServerSetupChecklist";
+import ServerSetupChecklistUtil, {
+  ServerSetupChecklistAnswer,
+  ServerSetupChoiceKind,
+} from "../../Types/ServerSetup/ServerSetupChecklist";
+import BadDataException from "../../Types/Exception/BadDataException";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
+import {
+  SERVER_PRODUCTS_ROUTE,
+  toServerProductsAnswerJSON,
+} from "../../Types/Product/ServerProductsAnswer";
 import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
+import {
+  MASTER_API_KEY_ROUTE,
+  toMasterApiKeyStateJSON,
+} from "../../Types/MasterApiKey/MasterApiKeyAnswer";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
 import Select from "../Types/Database/Select";
@@ -22,6 +55,7 @@ import {
   DisableUpdateCheck,
   IsBillingEnabled,
 } from "../EnvironmentConfig";
+import ProjectCallVoice from "../../Types/Call/ProjectCallVoice";
 import SecurityAdvisoryMatcher from "../../Utils/SecurityAdvisoryMatcher";
 import UpdateStatusUtil from "../../Types/UpdateCheck/UpdateStatus";
 import EnterpriseLicenseInstanceSummary from "../../Types/EnterpriseLicense/EnterpriseLicenseInstanceSummary";
@@ -29,14 +63,53 @@ import EnterpriseMarketplaceBillingUtil, {
   EnterpriseMarketplaceBillingState,
 } from "../../Types/EnterpriseLicense/EnterpriseMarketplaceBilling";
 import VersionUtil from "../../Utils/VersionUtil";
-import UserMiddleware from "../Middleware/UserAuthorization";
+import UserMiddleware, {
+  RequestSession,
+} from "../Middleware/UserAuthorization";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
+import UserSessionService from "../Services/UserSessionService";
+import SsoRequiredSignIn from "../Utils/SsoRequiredSignIn";
+import LocalSignInClearing from "../Utils/LocalSignInClearing";
+import {
+  ClearSavedSignInSettingsAnswer,
+  SavedSignInSettingsAnswer,
+} from "../../Types/SSO/LocalSignInClearing";
+import logger from "../Utils/Logger";
+import {
+  EndSessionsWithoutSsoAnswer,
+  SessionsWithoutSsoAnswer,
+  SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+} from "../../Types/SSO/SessionsWithoutSso";
 import {
   EnterpriseLicenseSnapshot,
   EnterpriseLicenseSnapshotUtil,
   SeatUsage,
 } from "../Enterprise/EnterpriseLicenseSnapshot";
+import ResolvedRecordRetention from "../Utils/Retention/ResolvedRecordRetention";
+import {
+  ResolvedRecordKind,
+  readResolvedRecordRetentionMaximumInDays,
+} from "../../Types/Retention/ResolvedRecordRetention";
+import { RESOLVED_RECORD_RETENTION_PROJECTS_REACHED_ROUTE } from "../../Types/Retention/ResolvedRecordRetentionAnswers";
+import CommonAPI from "./CommonAPI";
+import HelpAndSupportServerSettings from "../Utils/HelpAndSupport/HelpAndSupportServerSettings";
+import HelpAndSupportSeeding from "../Utils/HelpAndSupport/HelpAndSupportSeeding";
+import { readSeededItems } from "../../Types/HelpAndSupport/HelpAndSupportSeed";
+import {
+  HELP_AND_SUPPORT_LINKS_ITEMS,
+  HELP_AND_SUPPORT_LINKS_ROUTE,
+  HELP_AND_SUPPORT_SETTINGS_ROUTE,
+  HelpItemChange,
+  readHelpAndSupportSettings,
+  readHelpItemChange,
+  toHelpAndSupportJSON,
+} from "../../Types/HelpAndSupport/HelpAndSupport";
+import {
+  HelpAndSupportAnswer,
+  toHelpAndSupportAnswerJSON,
+} from "../../Types/HelpAndSupport/HelpAndSupportAnswer";
+import ProductBrandingUtil from "../../Types/Branding/ProductBranding";
 
 /*
  * Who is asking for the license state, which decides how much of it they get.
@@ -107,27 +180,566 @@ export default class GlobalConfigAPI extends BaseAPI<
               select: {
                 disableUserProjectCreation: true,
                 disablePushNotifications: true,
+                // Whether projects choose their call voice (#11065).
+                letProjectsChooseCallVoice: true,
+                // Whether the server can send email: read, never sent on.
+                ...SERVER_CHANNEL_SETUP_SELECT,
+                serverSendingHealth: true,
               },
               props: {
                 isRoot: true,
               },
             });
 
-          return Response.sendJsonObjectResponse(req, res, {
-            disableUserProjectCreation: Boolean(
-              globalConfig?.disableUserProjectCreation,
-            ),
-            /*
-             * Whether push notifications are turned off for the whole
-             * server: the Dashboard says so in place of the push devices,
-             * and offers none in a notification rule.
-             */
-            disablePushNotifications: Boolean(
-              globalConfig?.disablePushNotifications,
-            ),
-          });
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            GlobalConfigAPI.buildVarsResponse(globalConfig),
+          );
         } catch (err) {
           next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/sending-status - whether this server can send
+     * email, SMS, calls and push notifications (ServerSendingStatus): each
+     * channel's state, since when it fails and why, what its settings are
+     * missing, and whether the server's global probes report. The banner in
+     * the Dashboard and the Admin Dashboard reads it.
+     *
+     * Master admins only: why a mail server refuses mail, and that a server
+     * is not finished, are its admins' business. Anybody else reads only
+     * GET /global-config/vars' canSendEmail.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/sending-status`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const answer: ServerSendingStatusAnswer =
+            await ServerSendingStatus.getAnswer();
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/email-log - the server's own email log (#6878,
+     * Types/Email/ServerEmailLog): one page of it, newest first, every
+     * email or the failed ones only. Master admins only - whom an email
+     * went to is personal data - and never cached.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/email-log`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const answer: ServerEmailLogAnswer = await ServerEmailLogReader.read(
+            ServerEmailLogReader.readQuery(
+              (req.query || {}) as { [name: string]: unknown },
+            ),
+          );
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/sessions-without-sso - how many people, master
+     * admins left out, are signed in without single sign-on (Types/SSO/
+     * SessionsWithoutSso): what the Require SSO card says while the server
+     * requires SSO, before it offers to sign them out. Master admins only.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/sessions-without-sso`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const answer: SessionsWithoutSsoAnswer = {
+            peopleCount:
+              await UserSessionService.countPeopleSignedInWithoutSso(),
+          };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/sessions-without-sso/end - a master admin signing
+     * out everyone who signed in without single sign-on: every such session
+     * of everyone but master admins ends on the server, its refresh token
+     * with it (UserSessionService.endSessionsSignedInWithoutSso). Refused
+     * while the server does not require SSO, when they would sign in again
+     * with their password at once. A read of the rule that fails refuses
+     * too. Master admins only.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/sessions-without-sso/end`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          if (!(await SsoRequiredSignIn.isSsoRequired())) {
+            throw new BadDataException(
+              SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+            );
+          }
+
+          const answer: EndSessionsWithoutSsoAnswer = {
+            sessionsEnded:
+              await UserSessionService.endSessionsSignedInWithoutSso(),
+          };
+
+          logger.info(
+            `A master admin signed out everyone signed in without SSO: ${answer.sessionsEnded} session(s) ended.`,
+          );
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/saved-sign-in-settings - how many people the
+     * server's SSO requirement covers, master admins left out, still have a
+     * password, passkey, security key, authenticator app, backup codes or
+     * two-factor authentication saved (Types/SSO/LocalSignInClearing,
+     * #9762): what the Require SSO card says while the server requires
+     * SSO, before it offers to clear them. Master admins only.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/saved-sign-in-settings`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          const answer: SavedSignInSettingsAnswer = {
+            peopleCount:
+              await LocalSignInClearing.countPeopleCoveredBySsoRequirement(),
+          };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/saved-sign-in-settings/clear - a master admin
+     * clearing those settings for everyone the server's SSO requirement
+     * covers (LocalSignInClearing.clearForEveryoneCoveredBySsoRequirement):
+     * never a master admin's, each person recorded in their projects' audit
+     * logs. Refused while the server does not require SSO, when the
+     * settings still sign people in; a read of the rule that fails refuses
+     * too. It cannot be undone, and the card asks first. Master admins
+     * only, by session: the master admin is the session's own person.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/saved-sign-in-settings/clear`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          /*
+           * The master admin as their session names them: the middleware
+           * read the session, and sets no userAuthorization for a handler
+           * to read.
+           */
+          const clearedByUserId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+
+          if (!clearedByUserId) {
+            throw new NotAuthenticatedException(
+              "Sign in as a master admin to clear people's sign-in settings.",
+            );
+          }
+
+          const answer: ClearSavedSignInSettingsAnswer = {
+            peopleCleared:
+              await LocalSignInClearing.clearForEveryoneCoveredBySsoRequirement(
+                {
+                  clearedByUserId: clearedByUserId,
+                },
+              ),
+          };
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/setup-checklist - what this server still needs
+     * (ServerSetupChecklist, #6824): every check of the setup checklist,
+     * worked out from the server's real state - email, HTTPS, sign-ups, SMS
+     * and calls, probes, backups, update checks, browser push, AI and single
+     * sign-on - with what each was checked against, what an admin chose,
+     * and whether the asking admin hid the card. The Admin Dashboard's
+     * Server setup page and the Dashboard's card read it.
+     *
+     * Master admins only, or the server's master API key (read-only, so the
+     * command line - `npm run doctor`, #6826 - can ask it too): a mail
+     * server's name and why it refuses mail are the server's admins'
+     * business.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/setup-checklist`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const answer: ServerSetupChecklistAnswer =
+            await ServerSetupChecklist.getAnswer({
+              readerUserId: await GlobalConfigAPI.getSessionUserId(req),
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/setup-checklist/choice - a master admin making, or
+     * undoing ({ choice: null }), the one choice a check allows: "We will use
+     * email and push only", "Keep sign-ups open", "Not needed" for probes and
+     * update checks, "This server is backed up". Kept with who chose it and
+     * when. Answers the checklist as it now stands.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/setup-checklist/choice`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const body: JSONObject = (req.body || {}) as JSONObject;
+          const check: unknown = body["check"];
+          const choice: unknown = body["choice"];
+
+          if (!ServerSetupChecklistUtil.isCheckId(check)) {
+            throw new BadDataException("Unknown setup checklist check.");
+          }
+
+          const allowed: ServerSetupChoiceKind | null =
+            ServerSetupChecklistUtil.getDefinition(check).choice;
+
+          if (choice !== null && (!allowed || choice !== allowed)) {
+            throw new BadDataException(
+              "This choice cannot be made for this check.",
+            );
+          }
+
+          const userId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+
+          await ServerSetupChecklist.choose({
+            check: check,
+            kind: choice as ServerSetupChoiceKind | null,
+            byUserId: userId,
+          });
+
+          const answer: ServerSetupChecklistAnswer =
+            await ServerSetupChecklist.getAnswer({ readerUserId: userId });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/setup-checklist/hide - a master admin hiding the
+     * setup card from the Dashboard, in every browser they use, until a
+     * required check opens that is not open now. Nobody else's card changes.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/setup-checklist/hide`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+
+          if (!userId) {
+            throw new BadDataException("Sign in to hide the setup checklist.");
+          }
+
+          await ServerSetupChecklist.hideFor(userId);
+
+          const answer: ServerSetupChecklistAnswer =
+            await ServerSetupChecklist.getAnswer({ readerUserId: userId });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            JSON.parse(JSON.stringify(answer)) as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/server-products - Admin Dashboard > Settings >
+     * Products (#6815): what is off on this server and why, the preset the
+     * switches match, and where they come from (Types/Product/
+     * ServerProductsAnswer). Master admins, or the server's master API key
+     * (read-only), as the setup checklist.
+     */
+    this.router.get(
+      SERVER_PRODUCTS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toServerProductsAnswerJSON(await ServerProducts.getAnswer()),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/server-products - a master admin applying a
+     * preset ({ preset }) or one switch ({ product, isOn }), for every
+     * project on the server. Kept with who changed it and when. Answers the
+     * page as it now stands.
+     */
+    this.router.post(
+      SERVER_PRODUCTS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const body: JSONObject =
+            req.body && typeof req.body === "object" && !Array.isArray(req.body)
+              ? (req.body as JSONObject)
+              : {};
+          const userId: ObjectID | null =
+            await GlobalConfigAPI.getSessionUserId(req);
+
+          if (body["preset"] !== undefined) {
+            await ServerProducts.applyPreset({
+              preset: body["preset"],
+              byUserId: userId,
+            });
+          } else {
+            await ServerProducts.switchProduct({
+              product: body["product"],
+              isOn: body["isOn"],
+              byUserId: userId,
+            });
+          }
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toServerProductsAnswerJSON(await ServerProducts.getAnswer()),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/help-and-support/links - where this server sends
+     * its people for help, as a signed-in person sees it (Types/
+     * HelpAndSupport, #10864-#10866): each place's choice, and the link or
+     * address of the server's own. env.js carries every choice, but holds
+     * back a chat link - often an invitation into the server's own workspace
+     * - and the mobile app's page: anybody can read env.js, and only
+     * signed-in people read this. A signed-in person, never an API key.
+     */
+    this.router.get(
+      HELP_AND_SUPPORT_LINKS_ROUTE,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          CommonAPI.assertAuthenticatedUser(
+            await CommonAPI.getDatabaseCommonInteractionProps(req),
+            "Sign in to OneUptime as yourself to see where to get help.",
+          );
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toHelpAndSupportJSON(
+              await HelpAndSupportServerSettings.getSettings(),
+              HELP_AND_SUPPORT_LINKS_ITEMS,
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/help-and-support - Admin Dashboard > Settings >
+     * Help and Support (#10864-#10866): every place that offers help, on
+     * OneUptime's default, the server's own address or link, or hidden, and
+     * what the page needs to say what each default does (Types/
+     * HelpAndSupport/HelpAndSupportAnswer). Read fresh, not from the copy
+     * pages are served from. Master admins, or the server's master API key
+     * (read-only), as Settings > Products.
+     */
+    this.router.get(
+      HELP_AND_SUPPORT_SETTINGS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toHelpAndSupportAnswerJSON(
+              await GlobalConfigAPI.getHelpAndSupportAnswer(),
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/help-and-support - a master admin changing one
+     * place ({ item, choice, value }): back to OneUptime's default, to an
+     * address or link of the server's own, to the server's own words, or
+     * hidden. Every value is checked here, whatever the page checked:
+     * links take https, http and mailto only, an address must be one valid
+     * address, and the sign-in screen's message is plain text
+     * (readHelpItemChange). Answers the page as it now stands.
+     */
+    this.router.post(
+      HELP_AND_SUPPORT_SETTINGS_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const change: HelpItemChange | string = readHelpItemChange(req.body);
+
+          if (typeof change === "string") {
+            throw new BadDataException(change);
+          }
+
+          await HelpAndSupportServerSettings.save(change);
+
+          logger.info(
+            `A master admin set where this server sends people for help: ${change.item} is now ${change.setting.choice}.`,
+          );
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toHelpAndSupportAnswerJSON(
+              await GlobalConfigAPI.getHelpAndSupportAnswer(),
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/resolved-record-retention/projects-reached?kind=
+     * Incident&maximumInDays=365 - Admin Dashboard > Settings > Data
+     * Retention (issue #6941): how many live projects that server maximum
+     * holds to a shorter length than they keep resolved incidents (alerts)
+     * for now - set to Never, or to longer - so the question asked before
+     * it is saved says how far it reaches. Master admins only.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/${RESOLVED_RECORD_RETENTION_PROJECTS_REACHED_ROUTE}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const kind: unknown = req.query["kind"];
+          const maximumInDays: number | undefined =
+            readResolvedRecordRetentionMaximumInDays(
+              req.query["maximumInDays"],
+            );
+
+          if (
+            (kind !== ResolvedRecordKind.Incident &&
+              kind !== ResolvedRecordKind.Alert) ||
+            maximumInDays === undefined
+          ) {
+            throw new BadDataException(
+              "Say which maximum to count projects for: the kind (Incident or Alert) and a maximum in days, one of the retention choices.",
+            );
+          }
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(req, res, {
+            count: await ResolvedRecordRetention.countProjectsReachedByMaximum({
+              kind: kind,
+              maximumInDays: maximumInDays,
+            }),
+          });
+        } catch (err) {
+          return next(err);
         }
       },
     );
@@ -152,6 +764,146 @@ export default class GlobalConfigAPI extends BaseAPI<
             responseStatusCode: result.statusCode || null,
             statusMessage: result.message,
           });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/master-api-key - whether the server has a master
+     * API key, and whether it is on (Admin Dashboard > Settings > API
+     * Key). Never the key, nor its hash: the key is stored hashed (#7901)
+     * and shown once, when it is made.
+     *
+     * A signed-in master admin, as the page is theirs.
+     */
+    this.router.get(
+      MASTER_API_KEY_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toMasterApiKeyStateJSON(
+              await GlobalConfigService.getMasterApiKeyState(),
+            ),
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * POST /global-config/master-api-key - a master admin making the
+     * server's master API key: a new one, in place of the one before, which
+     * stops working at once, turned on (GlobalConfigService.
+     * createMasterApiKey). The answer holds the key, the one time it is
+     * ever sent: only its hash is kept, so the page shows it once, and no
+     * cache may keep the answer.
+     *
+     * A signed-in master admin only, never the master API key: a key that
+     * leaked must not be able to replace itself and lock its admins out.
+     * The page says afterwards that they made it, and when (#8903).
+     *
+     * And only once their session has confirmed it's theirs (#10216): the
+     * key is root in every project, and lasts after the session that made
+     * it ends - whoever held a master admin's session could otherwise walk
+     * away with it.
+     */
+    this.router.post(
+      MASTER_API_KEY_ROUTE,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await MasterAdminAuthorization.assertSessionConfirmed(req);
+
+          const masterApiKey: string =
+            await GlobalConfigService.createMasterApiKey({
+              createdByUserId: await GlobalConfigAPI.getSessionUserId(req),
+            });
+
+          res.setHeader("Cache-Control", "no-store");
+
+          return Response.sendJsonObjectResponse(req, res, {
+            ...toMasterApiKeyStateJSON(
+              await GlobalConfigService.getMasterApiKeyState(),
+            ),
+            masterApiKey: masterApiKey,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/twilio-environment - whether the GLOBAL_TWILIO_
+     * environment variables set the server's Twilio account (#7515), the
+     * account they set, and what is wrong with them
+     * (Types/CallAndSMS/ServerTwilioEnvironment). Admin Dashboard >
+     * Settings > Call and SMS shows it in place of the saved account, with
+     * no Edit button. Never the auth token: only whether there is one.
+     *
+     * Master admins only, as the saved account is theirs to read.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/twilio-environment`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          /*
+           * With the voice GLOBAL_TWILIO_CALL_VOICE sets (#11064), which the
+           * Call Voice card shows in place of the saved one.
+           */
+          const answer: ServerTwilioEnvironmentAnswer =
+            ServerTwilioEnvironment.toAnswer(
+              getServerTwilioEnvironment(),
+              getServerTwilioCallVoice(),
+              /*
+               * And whether GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE sets
+               * the switch (#11462), which the Project Call Voices card then
+               * shows locked.
+               */
+              getServerTwilioProjectCallVoices(),
+            );
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * GET /global-config/email-environment - whether the GLOBAL_EMAIL_
+     * environment variables set the server's email settings (#7738), the
+     * settings they set, and what is wrong with them
+     * (Types/Email/ServerEmailEnvironment). Admin Dashboard > Settings >
+     * Emails shows them in place of the saved settings, with no Edit
+     * button. Never a password or a key: only whether each is set.
+     *
+     * Master admins only, as the saved settings are theirs to read.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/email-environment`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const answer: ServerEmailEnvironmentAnswer =
+            ServerEmailEnvironment.toAnswer(getServerEmailEnvironment());
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
         } catch (err) {
           return next(err);
         }
@@ -277,6 +1029,105 @@ export default class GlobalConfigAPI extends BaseAPI<
         }
       },
     );
+  }
+
+  /*
+   * The body of GET /global-config/vars, which anybody reads, signed in or
+   * not: switches the pages follow, and whether the server can send email -
+   * a yes or no only, never an address, a setting or why a send failed.
+   */
+  public static buildVarsResponse(
+    globalConfig: GlobalConfig | null,
+  ): JSONObject {
+    return {
+      disableUserProjectCreation: Boolean(
+        globalConfig?.disableUserProjectCreation,
+      ),
+      /*
+       * Whether push notifications are turned off for the whole server: the
+       * Dashboard says so in place of the push devices, and offers none in a
+       * notification rule.
+       */
+      disablePushNotifications: Boolean(globalConfig?.disablePushNotifications),
+      /*
+       * False while the server is known not to be able to send email - its
+       * settings are missing, or it has never managed to send one - so no
+       * page promises an email that cannot come (ServerSendingStatus.
+       * canSendEmailPubliclyFrom). Once email has worked, a later failure is
+       * told to master admins only (GET /global-config/sending-status).
+       */
+      canSendEmail: ServerSendingStatus.canSendEmailPubliclyFrom(globalConfig),
+      canSendSmsOrCall:
+        ServerSendingStatus.canSendSmsOrCallPubliclyFrom(globalConfig),
+      /*
+       * Whether a project chooses the voice of its calls through the
+       * server's Twilio account (#11065, Types/Call/ProjectCallVoice): only
+       * once a master admin let projects, and never on OneUptime Cloud. The
+       * Dashboard offers the choice only then; the server refuses it
+       * otherwise.
+       */
+      canProjectsChooseCallVoice: ProjectCallVoice.areOffered({
+        isBillingEnabled: IsBillingEnabled,
+        // Or GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE, once it is set (#11462).
+        letProjectsChooseCallVoice: getLetProjectsChooseCallVoice(
+          globalConfig?.letProjectsChooseCallVoice,
+        ),
+      }),
+    };
+  }
+
+  /*
+   * What Admin Dashboard > Settings > Help and Support is told: the settings
+   * as they are stored, read fresh, and what its defaults and its choices
+   * do on this server.
+   */
+  public static async getHelpAndSupportAnswer(): Promise<HelpAndSupportAnswer> {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        helpAndSupport: true,
+        adminNotificationEmail: true,
+        // Whether the server can send email: read, never sent on.
+        ...SERVER_CHANNEL_SETUP_SELECT,
+        serverSendingHealth: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return {
+      settings: readHelpAndSupportSettings(config?.helpAndSupport),
+      isOneUptimeCloud: IsBillingEnabled,
+      adminNotificationEmail: config?.adminNotificationEmail
+        ? config.adminNotificationEmail.toString()
+        : null,
+      canSendEmail: ServerSendingStatus.canSendEmailPubliclyFrom(config),
+      isProductRenamed: ProductBrandingUtil.isRenamed(
+        EnterpriseEdition.getProductBranding(),
+      ),
+      // What came from the server's configuration, and what it set that was refused (#10938).
+      seededItems: readSeededItems(config?.helpAndSupport),
+      seedProblems: HelpAndSupportSeeding.getProblems(),
+    };
+  }
+
+  /*
+   * The signed-in person asking, from their session, or null (the master API
+   * key, which is nobody): whose "Hide" the checklist reads, and who made a
+   * choice on it.
+   */
+  public static async getSessionUserId(
+    req: ExpressRequest,
+  ): Promise<ObjectID | null> {
+    const session: RequestSession =
+      await UserMiddleware.readRequestSession(req);
+
+    if (session.kind !== "user" || !session.session.userId) {
+      return null;
+    }
+
+    return new ObjectID(session.session.userId.toString());
   }
 
   /*

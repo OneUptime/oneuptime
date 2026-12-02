@@ -25,6 +25,10 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  DASHBOARD_LANGUAGES,
+  DOCS_LANGUAGES,
+} from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * A project's SMS, phone call, WhatsApp and Telegram channels start off, and
@@ -80,24 +84,7 @@ const DOCS_CONTENT: string = path.join(
   "Content",
 );
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Without its comments, collapsed to one line.
 function readSource(file: string): string {
@@ -252,14 +239,14 @@ describe("the four channels", () => {
       );
       expect(definition.switchOnDescription).toMatch(/^On for this project: /);
       expect(definition.offSentence).toContain(
-        "A project owner, a Billing Admin or someone with Manage Billing can turn",
+        "A Project Owner, a Billing Admin or someone with Manage Billing can turn",
       );
       expect(definition.offSentence).toContain(
-        "in Project Settings → Notifications → Notification Settings.",
+        "in Project Settings → Notifications → Notification Channels.",
       );
       expect(definition.offSentence).toContain("off in this project");
       expect(definition.offSentence.toLowerCase()).not.toContain(
-        "project admin",
+        "Project Admin",
       );
       // The empty list's heading while off does not ask for one.
       expect(definition.noItemsWhileOff).not.toContain("add");
@@ -290,7 +277,7 @@ describe("the four channels", () => {
       );
     }
 
-    // "a project owner, a Billing Admin or someone with Manage Billing"
+    // "a Project Owner, a Billing Admin or someone with Manage Billing"
     expect(titles).toEqual([
       "Project Owner",
       "Billing Admin",
@@ -307,10 +294,10 @@ describe("the four channels", () => {
         },
       ),
     ]) {
-      expect(sentence).toContain("project owner");
+      expect(sentence).toContain("Project Owner");
       expect(sentence).toContain("a Billing Admin");
       expect(sentence).toContain("Manage Billing");
-      expect(sentence.toLowerCase()).not.toContain("project admin");
+      expect(sentence.toLowerCase()).not.toContain("Project Admin");
     }
   });
 
@@ -402,15 +389,35 @@ describe("no list of a person's methods offers Add while its channel is off", ()
       expect(source).toContain(
         `useProjectChannelState( ProjectNotificationChannel.${CHANNEL_ENUM_MEMBERS[channel]}, )`,
       );
-      expect(source).toContain("isCreateable={isAddingOffered(channelState)}");
+
+      /*
+       * SMS and calls also go nowhere while neither the project nor the
+       * server has an account for them (#7151): the server comes first,
+       * and Add waits on both.
+       */
+      const isServerGated: boolean =
+        list === ChannelGatedMethodList.SMS ||
+        list === ChannelGatedMethodList.Call;
+
+      expect(source).toContain(
+        isServerGated
+          ? "isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}"
+          : "isCreateable={isAddingOffered(channelState)}",
+      );
       expect(source).not.toContain("isCreateable={true}");
       expect(source).toContain(
         `<NotificationChannelOffPanel list={ChannelGatedMethodList.${list}} state={channelState} />`,
       );
       // The empty list does not ask for one while it cannot be added.
       expect(source).toMatch(
-        /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
+        isServerGated
+          ? /noItemsMessage=\{ isChannelOff \|\| isServerUnableToSend \? getChannelGatedMethodList\(/
+          : /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
       );
+
+      if (isServerGated) {
+        expect(source).toContain("<ServerCannotSendPanel");
+      }
     },
   );
 
@@ -521,7 +528,7 @@ describe("one place for each switch", () => {
   });
 });
 
-describe("nothing tells a reader to ask a project admin, or to turn a channel on themselves", () => {
+describe("nothing tells a reader to ask a Project Admin, or to turn a channel on themselves", () => {
   /*
    * Only a project owner, a Billing Admin or someone with Manage Billing
    * may switch SMS, calls, WhatsApp or Telegram on. Sources are read without
@@ -539,18 +546,19 @@ describe("nothing tells a reader to ask a project admin, or to turn a channel on
 
   const FORBIDDEN: Array<[string, RegExp]> = [
     [
-      "asks for a project admin to turn a channel on",
+      "asks for a Project Admin to turn a channel on",
       /ask a project admin to enable (it|them|this channel)\b/i,
     ],
-    ["says a step needs a project admin", /needs? a project admin/i],
+    ["says a step needs a Project Admin", /needs? a project admin/i],
     ["labels a step 'Needs an admin'", /Needs an admin/],
     [
       "tells the reader to enable a channel in Project Settings",
       /Please enable (them|SMS|Call|call|WhatsApp|Telegram)[^"`]*Project Settings/,
     ],
     [
-      "tells the reader to turn channels on in Notification Settings",
-      /\bTurn (it|them) on in Project Settings > Notifications > Notification Settings/,
+      "tells the reader to turn channels on in Notification Channels",
+      // Notification Settings was the page's name until #6817.
+      /\bTurn (it|them) on in Project Settings > Notifications > Notification (Settings|Channels)/,
     ],
   ];
 
@@ -626,7 +634,7 @@ describe("translations", () => {
     ),
     ProjectNotificationChannelsCopy.whoCanChange,
     ProjectNotificationChannelsCopy.settingsLinkText,
-    "Channels that are off in this project are not offered. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Settings.",
+    "Channels that are off in this project are not offered. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Channels.",
     "Channels that are off in this project are not offered. Turn them on in {{settingsLink}}.",
     "You can add an email address, phone number or WhatsApp number for {{name}}, and remove any method they no longer use. Identifiers are always shown masked.",
     "You can add an email address or phone number for {{name}}, and remove any method they no longer use. Identifiers are always shown masked.",
@@ -660,8 +668,9 @@ describe("translations", () => {
 });
 
 describe("the docs", () => {
+  // In every language the docs are written in (Arabic's are English, #6466).
   test("say which switch an SMS subscription needs, by its new name, in every language", () => {
-    for (const locale of ["en", ...OTHER_LOCALES]) {
+    for (const locale of ["en", ...DOCS_LANGUAGES]) {
       const page: string = fs.readFileSync(
         path.join(DOCS_CONTENT, locale, "status-pages", "subscribers.md"),
         "utf8",
@@ -677,11 +686,21 @@ describe("the docs", () => {
           ? ProjectNotificationChannelsCopy.cardTitle
           : readLocale(locale)[ProjectNotificationChannelsCopy.cardTitle];
 
+      // The switch, by the name its language's Dashboard draws (Persian: پیامک).
+      const smsSwitch: string = getProjectNotificationChannel(
+        ProjectNotificationChannel.SMS,
+      ).title;
+      const switchName: unknown =
+        locale === "en" ? smsSwitch : readLocale(locale)[smsSwitch];
+
       expect([locale, smsLine.includes(`**${String(cardTitle)}**`)]).toEqual([
         locale,
         true,
       ]);
-      expect([locale, smsLine.includes("**SMS**")]).toEqual([locale, true]);
+      expect([locale, smsLine.includes(`**${String(switchName)}**`)]).toEqual([
+        locale,
+        true,
+      ]);
       expect([locale, smsLine.includes("Enable SMS Notifications")]).toEqual([
         locale,
         false,

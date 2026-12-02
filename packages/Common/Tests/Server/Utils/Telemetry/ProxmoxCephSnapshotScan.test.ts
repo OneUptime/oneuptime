@@ -1,5 +1,6 @@
 import {
   PVE_SNAPSHOT_METRIC_NAMES,
+  PVE_NODE_CONFIG_METRIC_NAME,
   CEPH_SNAPSHOT_METRIC_NAMES,
   ProxmoxResourceBufferEntry,
   ProxmoxClusterSnapshotBufferEntry,
@@ -15,6 +16,7 @@ import {
   proxmoxClusterCountsFromInventory,
 } from "../../../../Server/Utils/Telemetry/ProxmoxCephSnapshotScan";
 import { JSONObject } from "../../../../Types/JSON";
+import { PROXMOX_GUEST_POWER_TASK_METRIC_NAME } from "../../../../Utils/Proxmox/ProxmoxGuestPowerTask";
 
 /*
  * WI-21: the Proxmox/Ceph snapshot scan, fed with synthetic OTLP
@@ -456,6 +458,7 @@ describe("ProxmoxCephSnapshotScan - WI-24 backup coverage", () => {
       storageContent: null,
       isShared: null,
       subscriptionLevel: null,
+      reportsStatus: true,
       observedAt: new Date(BASE_MS),
     };
   }
@@ -1435,5 +1438,443 @@ describe("ProxmoxCephSnapshotScan - templates, tags, locks, storage and quorum",
         buffers.clusterBuffer.get(CLUSTER),
       );
     expect("isQuorate" in extras).toBe(false);
+  });
+});
+
+/*
+ * Issue #7439: an agent that cannot read the Proxmox VE API keeps sending
+ * the node collectors of the nodes still up, and pve_onboot_status - a
+ * guest's start-on-boot flag - is the one series of theirs the snapshot scan
+ * folds. A guest it alone reported is CONFIG-ONLY: the flush writes its flag
+ * but never its lastSeenAt, readings or counts, so a guest whose status
+ * nobody read does not look freshly reported.
+ */
+describe("ProxmoxCephSnapshotScan - what only a node's own scrape reported (issue #7439)", () => {
+  const ONBOOT_LABELS: LabelMap = {
+    id: "qemu/100",
+    node: "pve2",
+    type: "qemu",
+  };
+
+  test("the node collectors' series is pve_onboot_status, and the scan folds it", () => {
+    expect(PVE_NODE_CONFIG_METRIC_NAME).toBe("pve_onboot_status");
+    expect(PVE_SNAPSHOT_METRIC_NAMES.has(PVE_NODE_CONFIG_METRIC_NAME)).toBe(
+      true,
+    );
+  });
+
+  test("a guest only its start-on-boot flag reported is config-only, with the flag and its node", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      "pve_onboot_status",
+      datapoint({ value: 1, labels: ONBOOT_LABELS }),
+    );
+
+    const guest: ProxmoxResourceBufferEntry = proxmoxEntry(
+      buffers,
+      "Guest",
+      "qemu/100",
+    );
+    expect(guest.reportsStatus).toBe(false);
+    expect(guest.onboot).toBe(true);
+    expect(guest.parentNodeName).toBe("pve2");
+    expect(guest.isUp).toBeNull();
+  });
+
+  test.each([
+    ["pve_up", { id: "qemu/100" }],
+    [
+      "pve_guest_info",
+      { id: "qemu/100", name: "web", node: "pve2", type: "qemu" },
+    ],
+    ["pve_cpu_usage_ratio", { id: "qemu/100" }],
+    ["pve_memory_usage_bytes", { id: "qemu/100" }],
+    ["pve_uptime_seconds", { id: "qemu/100" }],
+    ["pve_ha_state", { id: "qemu/100", state: "started" }],
+    ["pve_lock_state", { id: "qemu/100", state: "backup" }],
+  ] as Array<[string, LabelMap]>)(
+    "%s reports the guest's status, so the entry is not config-only",
+    (metricName: string, labels: LabelMap) => {
+      const buffers: ProxmoxBuffers = proxmoxBuffers();
+      feedProxmox(buffers, metricName, datapoint({ value: 1, labels }));
+
+      expect(proxmoxEntry(buffers, "Guest", "qemu/100").reportsStatus).toBe(
+        true,
+      );
+    },
+  );
+
+  test("nodes and storage the cluster reported are never config-only", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      "pve_up",
+      datapoint({ value: 1, labels: { id: "node/pve1" } }),
+    );
+    feedProxmox(
+      buffers,
+      "pve_storage_info",
+      datapoint({
+        value: 1,
+        labels: { id: "storage/pve1/local", storage: "local" },
+      }),
+    );
+
+    expect(proxmoxEntry(buffers, "Node", "node/pve1").reportsStatus).toBe(true);
+    expect(
+      proxmoxEntry(buffers, "Storage", "storage/pve1/local").reportsStatus,
+    ).toBe(true);
+  });
+
+  test("in the same batch as the read the flag folds into the guest's entry, whichever arrives first", () => {
+    for (const order of [
+      ["pve_onboot_status", "pve_up"],
+      ["pve_up", "pve_onboot_status"],
+    ]) {
+      const buffers: ProxmoxBuffers = proxmoxBuffers();
+      for (const metricName of order) {
+        feedProxmox(
+          buffers,
+          metricName!,
+          datapoint({
+            value: 1,
+            labels:
+              metricName === "pve_onboot_status"
+                ? ONBOOT_LABELS
+                : { id: "qemu/100" },
+          }),
+        );
+      }
+
+      const guest: ProxmoxResourceBufferEntry = proxmoxEntry(
+        buffers,
+        "Guest",
+        "qemu/100",
+      );
+      expect([order.join(" then "), guest.reportsStatus]).toEqual([
+        order.join(" then "),
+        true,
+      ]);
+      expect(guest.onboot).toBe(true);
+      expect(guest.isUp).toBe(true);
+    }
+  });
+
+  test("a later start-on-boot flag never makes a guest the batch read config-only again", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      "pve_up",
+      datapoint({ value: 1, atMs: BASE_MS, labels: { id: "qemu/100" } }),
+    );
+    feedProxmox(
+      buffers,
+      "pve_onboot_status",
+      datapoint({ value: 0, atMs: BASE_MS + 15_000, labels: ONBOOT_LABELS }),
+    );
+
+    const guest: ProxmoxResourceBufferEntry = proxmoxEntry(
+      buffers,
+      "Guest",
+      "qemu/100",
+    );
+    expect(guest.reportsStatus).toBe(true);
+    expect(guest.onboot).toBe(false);
+  });
+
+  test("the node collectors' other series never reach the inventory at all", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    for (const metricName of [
+      "pve_replication_duration_seconds",
+      "pve_replication_last_sync_timestamp_seconds",
+      "pve_subscription_status",
+      "pve_subscription_info",
+    ]) {
+      expect(PVE_SNAPSHOT_METRIC_NAMES.has(metricName)).toBe(false);
+    }
+    expect(proxmoxEntries(buffers)).toHaveLength(0);
+  });
+
+  test("a batch with nothing but start-on-boot flags derives no cluster column, so it never turns the cluster Connected", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      "pve_onboot_status",
+      datapoint({ value: 1, labels: ONBOOT_LABELS }),
+    );
+    feedProxmox(
+      buffers,
+      "pve_onboot_status",
+      datapoint({
+        value: 0,
+        labels: { id: "lxc/101", node: "pve2", type: "lxc" },
+      }),
+    );
+
+    // The flush derives from the entries that reported a status: none here.
+    const statusEntries: Array<ProxmoxResourceBufferEntry> = proxmoxEntries(
+      buffers,
+    ).filter((e: ProxmoxResourceBufferEntry): boolean => {
+      return e.reportsStatus;
+    });
+    expect(statusEntries).toHaveLength(0);
+    const extras: ProxmoxClusterSnapshotExtras =
+      deriveProxmoxClusterSnapshotExtras(
+        statusEntries,
+        buffers.clusterBuffer.get(CLUSTER),
+      );
+    expect(extras).toEqual({});
+  });
+});
+
+/*
+ * #10017: what the Proxmox AI agent read of each stopped guest's task log
+ * (pve_guest_last_power_task, ProxmoxGuestPowerTask) - a datapoint per guest
+ * as the agent sends it: the guest's identity as the collector writes it,
+ * the task in pve.task.*, its end in Unix seconds as the value, timed when
+ * the agent read which guests are stopped.
+ */
+describe("ProxmoxCephSnapshotScan - who or what stopped a guest, from the task log", () => {
+  // What the agent read at readAtMs (BASE_MS): the task it found, if any.
+  function powerTask(data: {
+    id: string;
+    type?: string;
+    user?: string;
+    status?: string;
+    node?: string;
+    endedAtSeconds?: number;
+    readAtMs?: number;
+  }): JSONObject {
+    const [guestType, vmid] = data.id.split("/") as [string, string];
+    return datapoint({
+      value: data.endedAtSeconds ?? 0,
+      asDouble: true,
+      atMs: data.readAtMs ?? BASE_MS,
+      labels: {
+        id: data.id,
+        "pve.scope": "guest",
+        "pve.type": guestType,
+        "pve.id": vmid,
+        node: "pve1",
+        "pve.task.type": data.type ?? "",
+        "pve.task.user": data.user ?? "",
+        "pve.task.status": data.status ?? "",
+        "pve.task.node": data.node ?? "",
+      },
+    });
+  }
+
+  const STOPPED_AT_SECONDS: number = BASE_MS / 1000 - 2 * 60 * 60;
+
+  test("the metric is allow-listed under the name the agent sends", () => {
+    expect(PROXMOX_GUEST_POWER_TASK_METRIC_NAME).toBe(
+      "pve_guest_last_power_task",
+    );
+    expect(
+      PVE_SNAPSHOT_METRIC_NAMES.has(PROXMOX_GUEST_POWER_TASK_METRIC_NAME),
+    ).toBe(true);
+  });
+
+  test("a reading folds into the cluster snapshot with the task's facts - never an inventory entry", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/101",
+        type: "qmstop",
+        user: "alice@pve",
+        status: "OK",
+        node: "pve1",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+
+    // A guest's status is the exporter's to say: no row is refreshed.
+    expect(proxmoxEntries(buffers)).toHaveLength(0);
+    const snap: ProxmoxClusterSnapshotBufferEntry | undefined =
+      buffers.clusterBuffer.get(CLUSTER);
+    expect(snap?.guestPowerTasks.get("qemu/101")).toEqual({
+      externalId: "qemu/101",
+      type: "qmstop",
+      user: "alice@pve",
+      status: "OK",
+      node: "pve1",
+      at: new Date(STOPPED_AT_SECONDS * 1000),
+      readAt: new Date(BASE_MS),
+    });
+  });
+
+  test("a batch carrying only readings derives no cluster extras: what the task log says is not the cluster being read", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "lxc/200",
+        type: "vzshutdown",
+        user: "root@pam",
+        status: "OK",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+    const snap: ProxmoxClusterSnapshotBufferEntry | undefined =
+      buffers.clusterBuffer.get(CLUSTER);
+    const extras: ProxmoxClusterSnapshotExtras =
+      deriveProxmoxClusterSnapshotExtras(proxmoxEntries(buffers), snap);
+    expect(extras).toEqual({});
+    expect(snap?.sawGuestIdentity).toBe(false);
+    expect(snap?.countsFromInventory).toBe(false);
+  });
+
+  test("a failed start keeps Proxmox's own reason; a token's user is kept as written", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/103",
+        type: "qmstart",
+        user: "root@pam",
+        status: "start failed: QEMU exited with code 1",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/104",
+        type: "qmshutdown",
+        user: "automation@pve!nightly",
+        status: "OK",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+    const snap: ProxmoxClusterSnapshotBufferEntry | undefined =
+      buffers.clusterBuffer.get(CLUSTER);
+    expect(snap?.guestPowerTasks.get("qemu/103")?.status).toBe(
+      "start failed: QEMU exited with code 1",
+    );
+    expect(snap?.guestPowerTasks.get("qemu/104")?.user).toBe(
+      "automation@pve!nightly",
+    );
+  });
+
+  test("a guest whose task log holds no start or stop is a reading with no task, so what was kept of it is cleared", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({ id: "lxc/200" }),
+    );
+    expect(
+      buffers.clusterBuffer.get(CLUSTER)?.guestPowerTasks.get("lxc/200"),
+    ).toEqual({
+      externalId: "lxc/200",
+      type: null,
+      user: null,
+      status: null,
+      node: null,
+      at: null,
+      readAt: new Date(BASE_MS),
+    });
+  });
+
+  test("a task type without a time, a time without a type, or a time no date can hold, is no task", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({ id: "qemu/101", type: "qmstop", user: "alice@pve" }),
+    );
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({ id: "qemu/102", endedAtSeconds: STOPPED_AT_SECONDS }),
+    );
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/103",
+        type: "qmstop",
+        endedAtSeconds: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    const tasks: Map<string, unknown> =
+      buffers.clusterBuffer.get(CLUSTER)!.guestPowerTasks;
+    for (const id of ["qemu/101", "qemu/102", "qemu/103"]) {
+      expect(tasks.get(id)).toMatchObject({ type: null, at: null });
+    }
+  });
+
+  test("the newest reading of a guest wins, in whatever order the batch carries them", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/101",
+        type: "qmstop",
+        user: "newer@pve",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+        readAtMs: BASE_MS + 5 * 60_000,
+      }),
+    );
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/101",
+        type: "qmstop",
+        user: "older@pve",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+    expect(
+      buffers.clusterBuffer.get(CLUSTER)?.guestPowerTasks.get("qemu/101")?.user,
+    ).toBe("newer@pve");
+  });
+
+  test("only a guest has a task log of its own: a node, a storage or an id without a VMID is left out", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    for (const id of ["node/pve1", "storage/pve1/local", "qemu/", "qemu/abc"]) {
+      feedProxmox(
+        buffers,
+        PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+        datapoint({
+          value: STOPPED_AT_SECONDS,
+          asDouble: true,
+          labels: { id: id, "pve.task.type": "qmstop" },
+        }),
+      );
+    }
+    expect(buffers.clusterBuffer.get(CLUSTER)?.guestPowerTasks.size).toBe(0);
+    expect(proxmoxEntries(buffers)).toHaveLength(0);
+  });
+
+  test("a scrape and a reading in one batch keep to their own places", () => {
+    const buffers: ProxmoxBuffers = proxmoxBuffers();
+    feedProxmox(
+      buffers,
+      "pve_up",
+      datapoint({ value: 0, labels: { id: "qemu/101" } }),
+    );
+    feedProxmox(
+      buffers,
+      PROXMOX_GUEST_POWER_TASK_METRIC_NAME,
+      powerTask({
+        id: "qemu/101",
+        type: "qmstop",
+        user: "alice@pve",
+        endedAtSeconds: STOPPED_AT_SECONDS,
+      }),
+    );
+    expect(proxmoxEntry(buffers, "Guest", "qemu/101").isUp).toBe(false);
+    expect(
+      buffers.clusterBuffer.get(CLUSTER)?.guestPowerTasks.get("qemu/101")?.type,
+    ).toBe("qmstop");
   });
 });

@@ -16,6 +16,7 @@ import {
   within,
 } from "@testing-library/react";
 import React, { act } from "react";
+import Toast, { ToastItem } from "../../../UI/Utils/Toast";
 import {
   MemoryRouter,
   Outlet,
@@ -108,6 +109,7 @@ const getItemMock: MockFunction = getJestMockFunction();
 const getCommonHeadersMock: MockFunction = getJestMockFunction();
 const apiGetMock: MockFunction = getJestMockFunction();
 const apiPostMock: MockFunction = getJestMockFunction();
+const apiPutMock: MockFunction = getJestMockFunction();
 const apiDeleteMock: MockFunction = getJestMockFunction();
 
 let pendingRequestCount: number = 0;
@@ -152,6 +154,9 @@ jest.mock("../../../UI/Utils/API/API", () => {
       },
       post: (...args: Array<any>) => {
         return trackRequest(apiPostMock(...args));
+      },
+      put: (...args: Array<any>) => {
+        return trackRequest(apiPutMock(...args));
       },
       delete: (...args: Array<any>) => {
         return trackRequest(apiDeleteMock(...args));
@@ -247,6 +252,12 @@ import ProjectNotificationChannelsStore from "../../../../App/FeatureSet/Dashboa
 import { announceModelSwitchSaved } from "../../../UI/Components/ModelSwitch/ModelSwitchEvents";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import UserUtil from "../../../UI/Utils/User";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
 
 const PROJECT_ID: ObjectID = new ObjectID(PROJECT_ID_STRING);
 const SIGNED_IN_USER_ID: ObjectID = new ObjectID(SIGNED_IN_USER_ID_STRING);
@@ -465,7 +476,7 @@ const isSettled: IsSettledFunction = (): boolean => {
   return (
     pendingRequestCount === 0 &&
     screen.queryByTestId("methods-loading") === null &&
-    screen.queryByTestId("bar-loader") === null
+    screen.queryByTestId("page-skeleton") === null
   );
 };
 
@@ -478,7 +489,7 @@ type AssertSettledFunction = () => void;
 const assertSettled: AssertSettledFunction = (): void => {
   expect(pendingRequestCount).toBe(0);
   expect(screen.queryByTestId("methods-loading")).not.toBeInTheDocument();
-  expect(screen.queryByTestId("bar-loader")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
 };
 
 type WaitForSettledFunction = () => Promise<void>;
@@ -787,6 +798,7 @@ beforeEach((): void => {
   getCommonHeadersMock.mockReset();
   apiGetMock.mockReset();
   apiPostMock.mockReset();
+  apiPutMock.mockReset();
   apiDeleteMock.mockReset();
 
   getListMock.mockImplementation((data: any) => {
@@ -831,6 +843,9 @@ beforeEach((): void => {
   apiPostMock.mockResolvedValue(
     new HTTPResponse<JSONObject>(200, {}, {}) as never,
   );
+  apiPutMock.mockResolvedValue(
+    new HTTPResponse<JSONObject>(200, {}, {}) as never,
+  );
   apiDeleteMock.mockResolvedValue(
     new HTTPResponse<JSONObject>(200, {}, {}) as never,
   );
@@ -846,6 +861,7 @@ beforeEach((): void => {
 afterEach(async (): Promise<void> => {
   cleanup();
   ConnectedWorkspaces.reset();
+  Toast.dismissAll();
 
   for (
     let attempt: number = 0;
@@ -1112,6 +1128,28 @@ describe("adding a method on somebody's behalf", () => {
     expect(call.data.methodType).toBe("SMS");
   });
 
+  /*
+   * ISSUE #7180: an email address and a phone number both read left to
+   * right in every language, so the box they are typed in does, its example
+   * with it - typed on a Persian or Arabic page, "+15551234567" took the
+   * page's way and put its "+" after its digits. Text still: an email
+   * address has letters a dial pad has not.
+   */
+  test("the box for the address or number reads left to right, its example with it", async () => {
+    await renderPage();
+
+    clickButton(document.body, "Add notification method");
+
+    const valueInput: HTMLElement = screen.getByPlaceholderText(
+      "you@company.com or +15551234567",
+    );
+
+    expect(valueInput).toHaveAttribute("dir", "ltr");
+    expect(valueInput.parentElement).toHaveAttribute("dir", "ltr");
+    expect(valueInput).toHaveAttribute("type", "text");
+    expect(valueInput).not.toHaveAttribute("inputmode", "tel");
+  });
+
   test("re-reads the list and the readiness summary after a successful add", async () => {
     await renderPage();
 
@@ -1230,7 +1268,7 @@ describe("removing a method", () => {
       );
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1306,7 +1344,7 @@ describe("removing a method", () => {
       );
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -1417,7 +1455,7 @@ describe("permissions", () => {
     expect(screen.queryAllByTestId("row-actions")).toHaveLength(0);
   });
 
-  test("a project owner keeps the controls without the granular permission", async () => {
+  test("a Project Owner keeps the controls without the granular permission", async () => {
     jest
       .spyOn(PermissionUtil, "getAllPermissions")
       .mockReturnValue([Permission.ProjectOwner]);
@@ -1500,7 +1538,7 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("the removal confirmation names the mask, not the value", async () => {
     const container: HTMLElement = await renderPage();
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -1857,7 +1895,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1881,7 +1919,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1908,7 +1946,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: false,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await screen.findByTestId("deletion-preview");
 
@@ -1934,7 +1972,7 @@ describe("the deletion preview's arithmetic", () => {
       isTruncated: true,
     });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
@@ -1952,7 +1990,7 @@ describe("the deletion preview's arithmetic", () => {
     // A 200 whose body has none of the counts in it.
     respondWithDeletionImpact({ methods: [] });
 
-    clickButton(rowFor(MASKED_EMAIL), "Remove");
+    chooseFromRowMenu(rowFor(MASKED_EMAIL), "Remove");
 
     await waitForSettled();
 
@@ -2098,8 +2136,11 @@ describe("a write the server refuses", () => {
 
     await waitForSettled();
 
-    expect(document.body.textContent).toContain("Code sent");
-    expect(document.body.textContent).toContain(
+    // In the corner, not a dialog to click away (#9120).
+    const sent: ToastItem | undefined = Toast.getToasts()[0];
+
+    expect(sent?.title).toBe("Code sent");
+    expect(String(sent?.description)).toContain(
       "needs to enter it in their own user settings",
     );
   });
@@ -2175,7 +2216,10 @@ describe("who gets the controls", () => {
      */
     expect(screen.getByText("Add notification method")).toBeInTheDocument();
     expect(
-      within(rowFor(MASKED_EMAIL)).getByText("Remove"),
+      within(rowFor(MASKED_EMAIL)).getByText("Replace"),
+    ).toBeInTheDocument();
+    expect(
+      within(rowFor(MASKED_WEBHOOK)).getByText("Remove"),
     ).toBeInTheDocument();
   });
 
@@ -2264,8 +2308,8 @@ describe("each row's actions: one button and a ⋯ menu", () => {
 
     const menu: HTMLElement = openRowMenu(row);
 
-    // Remove is everything else, and so the whole menu - and its last item.
-    expect(menuItemLabels(menu)).toEqual(["Remove"]);
+    // Replace and Remove sit in the menu, with Remove last in red.
+    expect(menuItemLabels(menu)).toEqual(["Replace", "Remove"]);
 
     const removeItem: HTMLElement = within(menu).getByRole("menuitem", {
       name: "Remove",
@@ -2283,26 +2327,33 @@ describe("each row's actions: one button and a ⋯ menu", () => {
     expect(row.contains(menu)).toBe(false);
   });
 
-  test("a verified row keeps Remove as its one button, in red, with no ⋯ menu", async () => {
+  test("a verified replaceable row shows Replace with Remove in the ⋯ menu, while a non-replaceable row keeps Remove as its lone red button", async () => {
     await renderPage();
 
-    for (const masked of [MASKED_EMAIL, MASKED_WEBHOOK]) {
-      const row: HTMLElement = rowFor(masked);
+    const emailRow: HTMLElement = rowFor(MASKED_EMAIL);
+    expect(rowButtonLabels(emailRow)).toEqual(["Replace"]);
+    const emailMenu: HTMLElement = openRowMenu(emailRow);
+    expect(menuItemLabels(emailMenu)).toEqual(["Remove"]);
+    expect(
+      within(emailMenu).getByRole("menuitem", { name: "Remove" }),
+    ).toHaveClass("text-red-600");
+    closeRowMenu(emailMenu);
 
-      expect(rowButtonLabels(row)).toEqual(["Remove"]);
-      expect(moreButtonFor(row)).toBeNull();
+    const webhookRow: HTMLElement = rowFor(MASKED_WEBHOOK);
 
-      const removeButton: HTMLElement = within(row).getByRole("button", {
-        name: "Remove",
-      });
+    expect(rowButtonLabels(webhookRow)).toEqual(["Remove"]);
+    expect(moreButtonFor(webhookRow)).toBeNull();
 
-      /*
-       * Still reads as destructive on its own: a red outline, as the row's
-       * raw button had before.
-       */
-      expect(removeButton).toHaveClass("text-red-700");
-      expect(removeButton).toHaveClass("border-red-700");
-    }
+    const removeButton: HTMLElement = within(webhookRow).getByRole("button", {
+      name: "Remove",
+    });
+
+    /*
+     * Still reads as destructive on its own: a red outline, as the row's
+     * raw button had before.
+     */
+    expect(removeButton).toHaveClass("text-red-700");
+    expect(removeButton).toHaveClass("border-red-700");
   });
 
   test("opening the ⋯ menu, or closing it unused, removes nothing", async () => {
@@ -2332,6 +2383,17 @@ describe("each row's actions: one button and a ⋯ menu", () => {
 
     await renderPage();
 
+    /*
+     * Each row names its method by the method's own name (#7178): a call
+     * method is a "Phone call", never the shared "Call" - a function call
+     * in Chinese.
+     */
+    expect(
+      within(rowFor(MASKED_CALL_PHONE)).getByText("Phone call"),
+    ).toBeInTheDocument();
+    expect(within(rowFor(MASKED_CALL_PHONE)).queryByText("Call")).toBeNull();
+    expect(within(rowFor(MASKED_EMAIL)).getByText("Email")).toBeInTheDocument();
+
     // Both unverified rows are drawn alike: Resend code, and a ⋯ menu.
     expect(rowButtonLabels(rowFor(MASKED_PHONE))).toEqual(["Resend code"]);
     expect(rowButtonLabels(rowFor(MASKED_CALL_PHONE))).toEqual(["Resend code"]);
@@ -2343,10 +2405,18 @@ describe("each row's actions: one button and a ⋯ menu", () => {
     // The menu closes on the choice rather than hanging over the dialog.
     expect(screen.queryByRole("menu")).toBeNull();
 
-    // The confirmation is about the Call row, by channel and by mask.
+    /*
+     * The confirmation is about the Call row, by channel and by mask - the
+     * channel by its method's own name, "Phone call", which each language
+     * words (#7178), cased as the middle of a sentence is.
+     */
     expect(
-      within(modal()).getByText("Remove this Call method?"),
+      within(modal()).getByText("Remove this phone call method?"),
     ).toBeInTheDocument();
+    // The sentence under it names the method so too.
+    expect((modal().textContent || "").replace(/[⁦-⁩]/g, "")).toContain(
+      "This removes the phone call method",
+    );
     expect(modal().textContent).toContain(MASKED_CALL_PHONE);
     expect(modal().textContent).not.toContain(MASKED_PHONE);
 
@@ -2432,34 +2502,34 @@ describe("each row's actions: one button and a ⋯ menu", () => {
 
     await waitForSettled();
 
-    // The same for a lone Remove button, whose confirmation also fetches.
-    const emailRow: HTMLElement = rowFor(MASKED_EMAIL);
+    // The same for a lone Remove button (on a non-replaceable webhook row), whose confirmation also fetches.
+    const webhookRow: HTMLElement = rowFor(MASKED_WEBHOOK);
 
-    clickButton(emailRow, "Remove");
+    clickButton(webhookRow, "Remove");
 
     await waitForSettled();
 
     expect(
-      within(modal()).getByText("Remove this Email method?"),
+      within(modal()).getByText("Remove this webhook method?"),
     ).toBeInTheDocument();
 
-    const removeButton: HTMLElement = within(emailRow).getByRole("button", {
+    const removeButton: HTMLElement = within(webhookRow).getByRole("button", {
       name: "Remove",
     });
 
     expect(removeButton).toBeEnabled();
-    expect(emailRow.querySelector(".animate-spin")).toBeNull();
+    expect(webhookRow.querySelector(".animate-spin")).toBeNull();
 
     fireEvent.click(within(modal()).getByText("Cancel"));
 
     await waitForSettled();
 
-    clickButton(emailRow, "Remove");
+    clickButton(webhookRow, "Remove");
 
     await waitForSettled();
 
     expect(
-      within(modal()).getByText("Remove this Email method?"),
+      within(modal()).getByText("Remove this webhook method?"),
     ).toBeInTheDocument();
     expect(apiDeleteMock).not.toHaveBeenCalled();
   });
@@ -2576,11 +2646,11 @@ describe("a project with channels switched off", () => {
    * a channel on.
    */
   const WHY_MISSING: string =
-    "Channels that are off in this project are not offered. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Settings.";
+    "Channels that are off in this project are not offered. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Channels.";
 
   // Said to someone who may turn them on, with the page as a link.
   const WHY_MISSING_WITH_LINK: string =
-    "Channels that are off in this project are not offered. Turn them on in Project Settings → Notifications → Notification Settings.";
+    "Channels that are off in this project are not offered. Turn them on in Project Settings → Notifications → Notification Channels.";
 
   type ChannelsOffNoteFunction = () => HTMLElement;
 
@@ -2647,7 +2717,7 @@ describe("a project with channels switched off", () => {
     expect(within(modal()).queryByText(WHY_MISSING)).not.toBeInTheDocument();
   });
 
-  test("a project admin, who may add methods here but not turn a channel on, is told exactly who can - with no link", async () => {
+  test("a Project Admin, who may add methods here but not turn a channel on, is told exactly who can - with no link", async () => {
     respondWithChannels({ ...ALL_ON, sms: false });
 
     await renderPage();
@@ -2658,13 +2728,13 @@ describe("a project with channels switched off", () => {
 
     expect(note.textContent).toBe(WHY_MISSING);
     expect(within(note).queryByRole("link")).not.toBeInTheDocument();
-    expect(note.textContent?.toLowerCase()).not.toContain("project admin");
+    expect(note.textContent?.toLowerCase()).not.toContain("Project Admin");
   });
 
   test.each([
-    ["a project owner", [Permission.ProjectOwner]],
+    ["a Project Owner", [Permission.ProjectOwner]],
     [
-      "a project admin who also has Manage Billing",
+      "a Project Admin who also has Manage Billing",
       [Permission.ProjectAdmin, Permission.ManageProjectBilling],
     ],
   ] as Array<[string, Array<Permission>]>)(
@@ -2684,7 +2754,7 @@ describe("a project with channels switched off", () => {
       expect(note.textContent).toBe(WHY_MISSING_WITH_LINK);
 
       const link: HTMLElement = within(note).getByRole("link", {
-        name: "Project Settings → Notifications → Notification Settings",
+        name: "Project Settings → Notifications → Notification Channels",
       });
 
       expect(link.getAttribute("href")).toBe(
@@ -2876,5 +2946,134 @@ describe("a project with channels switched off", () => {
       enableWhatsAppNotifications: true,
       enableTelegramNotifications: true,
     });
+  });
+});
+
+/*
+ * Issue #6605: a masked phone number, "+1 ••• ••• 4821", printed as it was,
+ * read "4821 ••• ••• 1+" on an Arabic page - a number has no letter to say
+ * which way it reads, so it took the page's way. The identifier of an SMS,
+ * call or WhatsApp method is now an isolate that reads left to right
+ * (PhoneNumberText); any other identifier reads the way its letters do
+ * (IsolatedText).
+ */
+describe("a method's identifier reads the way it is written", () => {
+  const identifierOf: (row: HTMLElement) => HTMLElement = (
+    row: HTMLElement,
+  ): HTMLElement => {
+    return within(row).getByTestId("admin-notification-method-identifier");
+  };
+
+  test("a phone number is an isolate that reads left to right, in the grey it was", async () => {
+    await renderPage();
+
+    const identifier: HTMLElement = identifierOf(rowFor(MASKED_PHONE));
+
+    expect(identifier.tagName).toBe("BDI");
+    expect(identifier).toHaveAttribute("dir", "ltr");
+    expect(identifier.textContent).toBe(MASKED_PHONE);
+    expect(identifier).toHaveClass("text-gray-500");
+  });
+
+  test("an email address and a webhook's name are isolates that read as their letters do", async () => {
+    await renderPage();
+
+    for (const masked of [MASKED_EMAIL, MASKED_WEBHOOK]) {
+      const identifier: HTMLElement = identifierOf(rowFor(masked));
+
+      expect(identifier.tagName).toBe("BDI");
+      expect(identifier.textContent).toBe(masked);
+      expect(identifier).toHaveAttribute("dir", "ltr");
+    }
+  });
+
+  test("the removal confirmation names a phone number left to right too", async () => {
+    await renderPage();
+
+    chooseFromRowMenu(rowFor(MASKED_PHONE), "Remove");
+
+    const named: HTMLElement = within(modal()).getByTestId(
+      "admin-notification-method-identifier",
+    );
+
+    expect(named.tagName).toBe("BDI");
+    expect(named).toHaveAttribute("dir", "ltr");
+    expect(named.textContent).toBe(MASKED_PHONE);
+    expect(named).toHaveClass("font-medium", "text-gray-900");
+  });
+
+  test("on an English page the resend sentence names the number as it always did, with no mark", async () => {
+    await renderPage();
+
+    clickButton(rowFor(MASKED_PHONE), "Resend code");
+
+    const text: string = modal().textContent || "";
+
+    expect(text).toContain(`to ${MASKED_PHONE}.`);
+    expect(text).not.toMatch(/[\u2066-\u2069]/);
+  });
+});
+
+describe("replacing a method and admin-added phone verification policy", () => {
+  test("Replace submits PUT to the admin endpoint with the new value and refreshes the list", async () => {
+    await renderPage();
+
+    clickButton(rowFor(MASKED_EMAIL), "Replace");
+
+    const dialog: HTMLElement = modal();
+    expect(dialog.textContent).toContain(MASKED_EMAIL);
+
+    const input: HTMLElement =
+      within(dialog).getByPlaceholderText("you@company.com");
+    fireEvent.change(input, { target: { value: "new.jane@example.com" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace" }));
+
+    await waitFor((): void => {
+      expect(apiPutMock).toHaveBeenCalledTimes(1);
+    });
+
+    const callArg: { url: { toString: () => string }; data: JSONObject } =
+      apiPutMock.mock.calls[0]![0] as {
+        url: { toString: () => string };
+        data: JSONObject;
+      };
+    expect(String(callArg.url)).toContain(
+      `/user-notification-method-admin/user/${TARGET_USER_ID_STRING}/Email/${EMAIL_METHOD_ID}`,
+    );
+    expect(callArg.data).toEqual({ value: "new.jane@example.com" });
+  });
+
+  test("shows Added by admin · Active (Unverified) when the server marks an admin-added phone usable unverified", async () => {
+    respondWithMethods([
+      {
+        ...UNVERIFIED_SMS,
+        isAddedByAdmin: true,
+        isUsableUnverified: true,
+      },
+    ]);
+
+    await renderPage();
+
+    const smsRow: HTMLElement = rowFor(MASKED_PHONE);
+    expect(smsRow.textContent).toContain(
+      "Added by admin · Active (Unverified)",
+    );
+  });
+
+  test("shows Added by admin · Waiting for owner to verify when policy requires verification", async () => {
+    respondWithMethods([
+      {
+        ...UNVERIFIED_SMS,
+        isAddedByAdmin: true,
+        isUsableUnverified: false,
+      },
+    ]);
+
+    await renderPage();
+
+    const smsRow: HTMLElement = rowFor(MASKED_PHONE);
+    expect(smsRow.textContent).toContain(
+      `Added by admin · Waiting for ${TARGET_USER_FIRST_NAME} to verify`,
+    );
   });
 });

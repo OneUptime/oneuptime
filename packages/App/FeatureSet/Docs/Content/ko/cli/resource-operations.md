@@ -34,7 +34,7 @@ oneuptime resources
 
 | 유형 | 담는 내용 |
 | --- | --- |
-| `database` | 관리하는 레코드: 모니터, 인시던트, 알림, 상태 페이지, 팀 등 |
+| `database` | 관리하는 레코드: 모니터, 인시던트, 경고, 상태 페이지, 팀 등 |
 | `analytics` | 텔레메트리: 로그, 스팬, 메트릭, 예외 및 기타 이벤트 |
 
 `oneuptime resources --type database` 또는 `--type analytics`로 한 유형만 볼 수 있습니다. [명령 참조](/docs/cli/command-reference#리소스)에 모든 명령이 있습니다.
@@ -83,7 +83,7 @@ oneuptime incident list --all --fields title,currentIncidentState.name,createdAt
 
 목록은 키가 읽을 수 있는 각 레코드의 모든 필드를 OneUptime에 요청합니다. `--fields`는 대신 지정한 필드를 요청하고, `currentIncidentState.name`처럼 점 뒤에 쓰면 관련 레코드의 필드를 요청합니다. 표에는 6개 필드가 나오고, JSON에는 모두 나옵니다([출력 형식](/docs/cli/output-formats) 참조). `--all`은 한 번에 100개씩, 최대 100,000개까지 모든 페이지를 읽습니다. 전체 개수는 `count`가 알려 줍니다.
 
-레이블은 최신순이 아니라 이름순으로 나열됩니다. 이름이 숫자로 시작하는 레이블이 그 숫자의 순서대로 먼저 오고(`2. Team`이 `10. Owner`보다 앞), 그다음 나머지 레이블이 알파벳순으로 옵니다. 다른 순서로 나열하려면 `--sort`를 지정하세요.
+레이블은 최신순이 아니라 이름순으로 나열됩니다. 이름이 숫자로 시작하는 레이블이 그 숫자의 순서대로 먼저 오고(`2. Team`이 `10. Owner`보다 앞), 그다음 나머지 레이블이 알파벳순으로 옵니다. 끌어서 순서를 정하는 레코드(인시던트 상태 등)는 그 순서대로 나열됩니다. 다른 순서로 나열하려면 `--sort`를 지정하세요.
 
 ### 목록 필터링
 
@@ -174,7 +174,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 
 ## 인지, 해결, 메모 추가
 
-인시던트, 알림, 그 에피소드, 예정된 유지 관리 이벤트에는 대시보드 버튼이 하는 일을 하는 명령이 있습니다.
+인시던트, 경고, 그 에피소드, 유지 관리 이벤트에는 대시보드 버튼이 하는 일을 하는 명령이 있습니다.
 
 | 명령 | 하는 일 | 리소스 |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 | `resolve <id>` | 프로젝트의 해결됨 상태로 옮깁니다 | 같은 네 가지 |
 | `start <id>` | 이벤트를 프로젝트의 진행 중 상태로 옮깁니다 | `scheduled-maintenance-event` |
 | `end <id>` | 프로젝트의 종료됨 상태로 옮깁니다 | `scheduled-maintenance-event` |
-| `add-note <id> --note <markdown>` | 팀이 보는 메모를 추가하고, `--public`을 붙이면 레코드의 상태 페이지에 메모를 올립니다 | 다섯 가지 모두 |
+| `add-note <id> --note <markdown>` | 레코드를 볼 수 있는 사람만 읽을 수 있는 메모를 추가하고, `--public`을 붙이면 레코드의 상태 페이지에 메모를 올립니다 | 다섯 가지 모두 |
 
 ```bash
 oneuptime incident acknowledge 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
@@ -190,7 +190,7 @@ oneuptime incident add-note 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --note "Rolled 
 oneuptime incident resolve 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 ```
 
-`acknowledge`는 `Incident 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 acknowledged: it is in Acknowledged now.`라고 응답합니다. 이미 그 상태이거나 그보다 뒤의 상태인 레코드는 그대로 둡니다. 명령은 그렇다고 알리고 `0`으로 끝납니다. `-o json`이면 레코드의 `_id`, `action`, 무언가 바뀌었는지를 나타내는 `changed`, 레코드가 있는 `state`로 응답합니다. 알림과 알림 에피소드는 내부 메모만 받습니다.
+`acknowledge`는 `Incident 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 acknowledged: it is in Acknowledged now.`라고 응답합니다. 이미 그 상태이거나 그보다 뒤의 상태인 레코드는 그대로 둡니다. 명령은 그렇다고 알리고 `0`으로 끝납니다. `-o json`이면 레코드의 `_id`, `action`, 무언가 바뀌었는지를 나타내는 `changed`, 레코드가 있는 `state`로 응답합니다. 경고와 경고 에피소드는 내부 메모만 받습니다.
 
 ## 레코드 삭제
 
@@ -205,7 +205,21 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.`라고 응답합니다. `-o json`이면 레코드의 `_id`와 `"deleted": true`로 응답합니다.
 
 > [!CAUTION]
-> `delete`는 레코드를 바로 삭제합니다. CLI는 확인을 묻지 않으며 되돌릴 수 없습니다. 그 플래그로 작성된 스크립트를 위해 `--force`를 받지만, `--force`는 아무것도 바꾸지 않습니다.
+> 되돌릴 수 없습니다. 터미널에서는 `delete`가 레코드를 삭제하기 전에 확인을 요청합니다. 비대화형 스크립트나 파이프에서는 `--force` 또는 `-y`(`--yes`)가 없으면 거부됩니다.
+
+### 워크플로가 실행에 쓰는 사용자 지정 역할
+
+OneUptime은 워크플로가 실행에 쓰는 사용자 지정 역할을, 대신 무엇으로 실행할지 삭제에서 밝힐 때만 삭제하고, 밝히지 않은 삭제는 워크플로의 이름을 들어 거부합니다. `--workflows-run-as`로 밝히세요. `Default`는 기본 권한이고, `CustomRole`은 내가 팀에 줄 수 있는 다른 사용자 지정 역할로, 그 ID를 `--workflows-run-as-custom-role-id`에 줍니다. 프로젝트 소유자는 안 됩니다. 역할을 삭제해도 워크플로가 할 수 있는 일은 늘어나지 않습니다.
+
+```bash
+# They run with the default permissions
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as Default
+
+# They run as another custom role
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as CustomRole --workflows-run-as-custom-role-id 7d3b6c9e-8a0f-4b2c-8d5e-6f7a8b9c0d1e
+```
+
+거부된 삭제는 워크플로의 이름을 든 OneUptime의 거부 메시지를 출력하고, 이어서 다시 실행할 때 쓸 플래그를 출력합니다. 어떤 워크플로도 실행에 쓰지 않는 역할에는 두 플래그 모두 필요 없습니다.
 
 ## 레코드 개수 세기
 

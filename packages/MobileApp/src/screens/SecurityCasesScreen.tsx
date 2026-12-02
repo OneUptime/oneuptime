@@ -17,7 +17,7 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme";
 import { spacing, typography } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import {
   useListPane,
@@ -293,7 +293,7 @@ export default function SecurityCasesScreen(): React.JSX.Element {
           ) : isDenied ? (
             <EmptyState
               title="No access to security cases"
-              subtitle="Your role in this project does not include Security Events. A project admin can give you a Security role."
+              subtitle="Your role in this project does not include Security Events. A Project Admin can give you a Security role."
               icon="access"
             />
           ) : (

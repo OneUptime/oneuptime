@@ -48,6 +48,7 @@ import {
   getVMwareDisplayName,
   getVMwareHealth,
   getVMwareHostName,
+  getVMwareHostProblemItems,
   getVMwareHostState,
   getVMwareHostStatus,
   getVMwareHostsOfCluster,
@@ -401,10 +402,10 @@ describe("reading a row", () => {
   test("a reason writes a share as a whole percent and an amount in binary units", () => {
     expect(formatVMwareReasonPercent(93.6)).toBe("94%");
     expect(formatVMwareReasonPercent(90.4)).toBe("90%");
-    expect(formatVMwareReasonBytes(512)).toBe("512 B");
-    expect(formatVMwareReasonBytes(768 * 1024 * 1024)).toBe("768 MiB");
-    expect(formatVMwareReasonBytes(1.5 * GIB)).toBe("1.5 GiB");
-    expect(formatVMwareReasonBytes(2048 * GIB)).toBe("2.0 TiB");
+    expect(formatVMwareReasonBytes(512)).toBe("512\u00A0B");
+    expect(formatVMwareReasonBytes(768 * 1024 * 1024)).toBe("768\u00A0MiB");
+    expect(formatVMwareReasonBytes(1.5 * GIB)).toBe("1.5\u00A0GiB");
+    expect(formatVMwareReasonBytes(2048 * GIB)).toBe("2.0\u00A0TiB");
   });
 
   test("the datacenter of a part is found by its name, without regard to case", () => {
@@ -724,16 +725,39 @@ describe("a virtual machine", () => {
     ).toBe(false);
   });
 
-  test("a VM the host swaps to disk is critical, with how much", () => {
+  /*
+   * #11157: what the host swaps out NOW is critical; memory left in its swap
+   * file from earlier is not swapping (VMwareHealthRules.test.ts holds every
+   * swap rule at each threshold).
+   */
+  test("a VM whose memory the host is swapping out now is critical, with how fast", () => {
     const assessment: VMwareAssessment = assessVMwareVirtualMachine({
-      vm: vm("db-primary", { memorySwappedBytes: 1.5 * GIB }),
+      vm: vm("db-primary", {
+        memorySwappedBytes: 1.5 * GIB,
+        memorySwapOutBytesPerSecond: 3 * 1024 * 1024,
+        memorySwapInBytesPerSecond: 0,
+      }),
       now: NOW,
     });
     expect(assessment.severity).toBe(ResourceAttentionSeverity.Critical);
     expect(assessment.reasons).toEqual([
       {
+        text: "Host swapping memory out at {{rate}}",
+        values: { rate: "3.0\u00A0MiB/s" },
+      },
+    ]);
+  });
+
+  test("swapped memory with no swap rate known yet needs a look, never someone now", () => {
+    const assessment: VMwareAssessment = assessVMwareVirtualMachine({
+      vm: vm("db-primary", { memorySwappedBytes: 1.5 * GIB }),
+      now: NOW,
+    });
+    expect(assessment.severity).toBe(ResourceAttentionSeverity.Warning);
+    expect(assessment.reasons).toEqual([
+      {
         text: "{{amount}} of memory swapped by the host",
-        values: { amount: "1.5 GiB" },
+        values: { amount: "1.5\u00A0GiB" },
       },
     ]);
   });
@@ -749,7 +773,7 @@ describe("a virtual machine", () => {
       reasons: [
         {
           text: "{{amount}} of memory ballooned",
-          values: { amount: "768 MiB" },
+          values: { amount: "768\u00A0MiB" },
         },
       ],
     });
@@ -775,6 +799,8 @@ describe("a virtual machine", () => {
     const assessment: VMwareAssessment = assessVMwareVirtualMachine({
       vm: vm("db-primary", {
         memorySwappedBytes: GIB,
+        memorySwapOutBytesPerSecond: 512 * 1024,
+        memorySwapInBytesPerSecond: 0,
         memoryBalloonedBytes: GIB,
         cpuReadinessPercent: 20,
       }),
@@ -782,7 +808,7 @@ describe("a virtual machine", () => {
     });
     expect(assessment.severity).toBe(ResourceAttentionSeverity.Critical);
     expect(reasonTexts(assessment)).toEqual([
-      "{{amount}} of memory swapped by the host",
+      "Host swapping memory out at {{rate}}",
       "{{amount}} of memory ballooned",
       "CPU ready {{percent}}",
     ]);
@@ -827,10 +853,20 @@ describe("a virtual machine", () => {
       label: "Running",
       tone: "warning",
     });
-    expect(status({ memorySwappedBytes: 1 })).toEqual({
+    expect(
+      status({ memorySwappedBytes: GIB, memorySwapOutBytesPerSecond: 1 }),
+    ).toEqual({
       label: "Running",
       tone: "danger",
     });
+    // A few MiB left from earlier, nothing swapping: a VM that is fine (#11157).
+    expect(
+      status({
+        memorySwappedBytes: 4 * 1024 * 1024,
+        memorySwapOutBytesPerSecond: 0,
+        memorySwapInBytesPerSecond: 0,
+      }),
+    ).toEqual({ label: "Running", tone: "positive" });
   });
 });
 
@@ -917,21 +953,34 @@ describe("a datastore", () => {
 });
 
 describe("a resource pool", () => {
-  test("whose memory the host swaps needs a look", () => {
+  test("whose memory the host is swapping out needs a look; what is left from earlier does not", () => {
     expect(
       assessVMwareResourcePool({
-        pool: pool("Web", { memorySwappedBytes: 8 * 1024 * 1024 }),
+        pool: pool("Web", {
+          memorySwappedBytes: 8 * 1024 * 1024,
+          memorySwapOutBytesPerSecond: 64 * 1024,
+        }),
         now: NOW,
       }),
     ).toEqual({
       severity: ResourceAttentionSeverity.Warning,
       reasons: [
         {
-          text: "{{amount}} of memory swapped by the host",
-          values: { amount: "8.0 MiB" },
+          text: "Host swapping memory out at {{rate}}",
+          values: { rate: "64.0\u00A0KiB/s" },
         },
       ],
     });
+    expect(
+      assessVMwareResourcePool({
+        pool: pool("Web", {
+          memorySwappedBytes: 8 * 1024 * 1024,
+          memorySwapOutBytesPerSecond: 0,
+          memorySwapInBytesPerSecond: 0,
+        }),
+        now: NOW,
+      }).severity,
+    ).toBeNull();
     expect(
       assessVMwareResourcePool({ pool: pool("Web"), now: NOW }).severity,
     ).toBeNull();
@@ -1477,9 +1526,12 @@ describe("Needs attention for a whole vCenter", () => {
     silentHost("esx03"),
     datastore("ds-prod-01", { latestDiskPercent: 93 }),
     datastore("ds-prod-02", { latestDiskPercent: 84 }),
-    vm("db-primary", { memorySwappedBytes: 1.5 * GIB }),
+    vm("db-primary", {
+      memorySwappedBytes: 1.5 * GIB,
+      memorySwapOutBytesPerSecond: 1024 * 1024,
+    }),
     vm("app-03", { memoryBalloonedBytes: GIB }),
-    pool("Batch", { memorySwappedBytes: GIB }),
+    pool("Batch", { memorySwappedBytes: GIB, memorySwapOutBytesPerSecond: 1 }),
   ];
 
   test("critical first, then what needs a look, each in the order of the vCenter's kinds", () => {
@@ -1753,5 +1805,134 @@ describe("which part an open incident or alert is about", () => {
         [esx01, cacheVm],
       ),
     ).toBe(false);
+  });
+});
+
+/*
+ * "2/4 ESXi hosts connected" said two hosts were out of reach, never which
+ * or why (#9594). Beside it, a count per state opens exactly those hosts.
+ */
+describe("what the hero's host counts open", () => {
+  const routeFor: (kind: VMwareResourceKind, externalId: string) => Route = (
+    kind: VMwareResourceKind,
+    externalId: string,
+  ): Route => {
+    return new Route(`/part/${kind}/${externalId}`);
+  };
+
+  test("the hosts not responding: why, by the rules, their cluster a step from its page, and their datacenter", () => {
+    const rows: Array<VMwareResource> = [
+      datacenter("dc-east", {
+        hostCount: 4,
+        poweredOnHostCount: 3,
+        notRespondingHostCount: 1,
+        standbyHostCount: 0,
+      }),
+      cluster("prod-cluster"),
+      host("esx01"),
+      silentHost("esx03"),
+    ];
+
+    const items: Array<ReturnType<typeof getVMwareHostProblemItems>[number]> =
+      getVMwareHostProblemItems({
+        rows: rows,
+        state: VMwareHostState.NotResponding,
+        now: NOW,
+        routeFor: routeFor,
+      });
+
+    expect(items).toHaveLength(1);
+    const esx03: ReturnType<typeof getVMwareHostProblemItems>[number] =
+      items[0]!;
+    expect(esx03.key).toBe(
+      getVMwareAttentionKey(VMwareResourceKind.Host, "host/dc-east/esx03"),
+    );
+    expect(esx03.name).toBe("esx03");
+    expect(esx03.kind).toBe("ESXi host");
+    expect(esx03.severity).toBe(ResourceAttentionSeverity.Critical);
+    expect(esx03.reasons).toEqual([{ text: "Not responding" }]);
+    expect(esx03.route?.toString()).toBe(
+      `/part/${VMwareResourceKind.Host}/host/dc-east/esx03`,
+    );
+    expect(esx03.facts).toEqual([
+      {
+        key: "cluster",
+        label: "Cluster",
+        value: "prod-cluster",
+        route: new Route(
+          `/part/${VMwareResourceKind.Cluster}/cluster/dc-east/prod-cluster`,
+        ),
+      },
+      { key: "datacenter", label: "Datacenter", value: "dc-east" },
+    ]);
+
+    // The same host is no host reporting no usage: one count each.
+    expect(
+      getVMwareHostProblemItems({
+        rows: rows,
+        state: VMwareHostState.NoUsage,
+        now: NOW,
+        routeFor: routeFor,
+      }),
+    ).toEqual([]);
+  });
+
+  test("the hosts reporting no usage, where vCenter's counts cannot tell why: a look, not an outage", () => {
+    const rows: Array<VMwareResource> = [
+      // Both counts at once: a silent host could be either.
+      datacenter("dc-east", {
+        hostCount: 4,
+        poweredOnHostCount: 2,
+        notRespondingHostCount: 1,
+        standbyHostCount: 1,
+      }),
+      silentHost("esx02", { clusterName: "" }),
+    ];
+
+    const items: Array<ReturnType<typeof getVMwareHostProblemItems>[number]> =
+      getVMwareHostProblemItems({
+        rows: rows,
+        state: VMwareHostState.NoUsage,
+        now: NOW,
+        routeFor: routeFor,
+      });
+
+    expect(items).toHaveLength(1);
+    expect(items[0]!.severity).toBe(ResourceAttentionSeverity.Warning);
+    expect(items[0]!.reasons).toEqual([
+      { text: "No CPU or memory use reported" },
+    ]);
+    // A standalone host names its datacenter only.
+    expect(items[0]!.facts).toEqual([
+      { key: "datacenter", label: "Datacenter", value: "dc-east" },
+    ]);
+  });
+
+  test("hosts that run, are off or in standby, or have stopped reporting are in no count", () => {
+    const rows: Array<VMwareResource> = [
+      datacenter("dc-east", {
+        hostCount: 3,
+        poweredOnHostCount: 2,
+        notRespondingHostCount: 0,
+        standbyHostCount: 1,
+      }),
+      host("esx01"),
+      silentHost("esx02"),
+      host("esx04", { metricsUpdatedAt: STALE }),
+    ];
+
+    for (const state of [
+      VMwareHostState.NotResponding,
+      VMwareHostState.NoUsage,
+    ] as const) {
+      expect(
+        getVMwareHostProblemItems({
+          rows: rows,
+          state: state,
+          now: NOW,
+          routeFor: routeFor,
+        }),
+      ).toEqual([]);
+    }
   });
 });

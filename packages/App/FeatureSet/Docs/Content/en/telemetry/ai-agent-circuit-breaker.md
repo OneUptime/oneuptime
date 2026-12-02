@@ -60,7 +60,7 @@ A stuck agent leaves a trace you can recognize: the same tool span, again and ag
 
 :::steps
 1. Open **Monitors**, click **Create Monitor**, and pick **Traces** under **More monitor types**. Under **What should this monitor tell you about?**, pick **Something else**, and clear **Span Status**.
-2. Under **More fields**, set **Filter by Telemetry Service** to the agent's service, and **Filter by Attributes** to `gen_ai.tool.name` equal to the tool you expect it to loop on, such as `search_web`. If your instrumentation names each tool's span, put that name in **Span name contains** instead.
+2. Under **More fields**, set **Filter by Service** to the agent's service, and **Filter by Attributes** to `gen_ai.tool.name` equal to the tool you expect it to loop on, such as `search_web`. If your instrumentation names each tool's span, put that name in **Span name contains** instead.
 3. Set the **Time window** to **Last 5 minutes**.
 4. In **When to alert**, set **More than** a number no healthy run reaches in five minutes, such as `50`, and title the alert like `Agent loop: support-bot`.
 :::
@@ -169,7 +169,7 @@ To react to several trip wires, start all their titles the same way, or chain mo
 ## Test the breaker
 
 :::steps
-1. Trip it by hand. Open **Alerts**, click **Create Alert**, and create one titled `LLM budget exceeded: test`. The run appears under **Workflows → Logs → Runs**, and your endpoint gets the post.
+1. Trip it by hand. Open **Alerts**, click **Create Alert**, and create one titled `LLM budget exceeded: test`. The run appears under **Workflows → Runs**, and your endpoint gets the post.
 2. Trip it for real. Create a budget with a tiny limit, such as `0.01` USD, on a test agent's service, point a budget monitor at it, and let the agent run: the percentage passes 100, the alert opens, the workflow runs and the breaker trips. For the loop alert, give a test agent a tool that always fails.
 3. Trip it twice. Create the same alert again: your endpoint must take the second trip without changing anything.
 :::
@@ -201,7 +201,7 @@ The monitor's **Time Range** is shorter than the budget's 15 minutes between poi
 :::
 
 :::details The request never reaches your endpoint
-Open the run under **Workflows → Logs → Runs** and the **API Post (JSON)** step: it says why the request failed. On OneUptime Cloud, the endpoint must be reachable from the internet; a self-hosted installation refuses private network addresses unless an administrator allows them.
+Open the run under **Workflows → Runs** and the **API Post (JSON)** step: it says why the request failed. On OneUptime Cloud, the endpoint must be reachable from the internet; a self-hosted installation refuses private network addresses unless an administrator allows them.
 :::
 
 ## Next steps

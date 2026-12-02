@@ -22,6 +22,7 @@ right after a drag" below).
 | Logs explorer               | `LOGS` `/dashboard/:projectId/logs`                                                | `Pages/Logs/{Layout,Index}`: the Dashboard's `LogsViewer` ("Log Volume" histogram, facets, log list, saved views)                             |
 | Exceptions explorer         | `EXCEPTIONS_UNRESOLVED` `/dashboard/:projectId/exceptions/unresolved`              | `Pages/Exceptions/{Layout,Unresolved}`: `ExceptionsViewer` ("Exceptions over time" histogram, facets, the error-class counts, exception list) |
 | Metrics explorer            | `METRICS` `/dashboard/:projectId/metrics`                                          | `Pages/Metrics/{Layout,Index}`: `MetricsViewer` (the metric list, a sparkline per row, the Service facet, saved views)                        |
+| Metric explorer charts      | `METRIC_VIEW` `/dashboard/:projectId/metrics/view`                                 | `Pages/Metrics/View/{Layout,Index}`: `MetricExplorer` (its query editors and its charts, `MetricView`)                                        |
 
 Each page renders inside its production layout: the View layout (`ModelPage`,
 breadcrumbs, side menu with its count badges) for the cluster and host pages, the
@@ -54,7 +55,9 @@ fixes the browser clock to `2026-09-21T12:00:00Z`, so "Past 30 Minutes" is alway
   16 GiB workers (`worker-1..3`, also `KubernetesResource` Node rows with their
   allocatable), seven pods across `shop`, `search`, `data`, `ingress-nginx` and
   `batch`, the inventory summary behind the counts (24 pods, 6 namespaces, ...),
-  and two warning events (`Log`, k8sobjects shape).
+  and two warning events (`Log`, k8sobjects shape). It has sent no cost yet: the
+  cost agent's allocations (`KubernetesCostAllocation`) are an empty table, so
+  the Overview's Cost card says how to turn cost monitoring on.
 - **Host** `62000000-0000-4000-8000-000000000001`, `api-gateway-01`, Ubuntu,
   4 cores, 16 GiB, two mounts (`/`, `/boot/efi`), two NICs.
 - **Telemetry is generated, not stored.** Every `Metric` aggregate is answered from a
@@ -67,6 +70,9 @@ fixes the browser clock to `2026-09-21T12:00:00Z`, so "Past 30 Minutes" is alway
   into: worker-2's batch job and the host's gateway both peak at 11:43.
 - Network counters are cumulative and monotonic (the pages turn them into rates);
   heartbeats are one a minute, so availability reads 100%.
+- Two spans of time on the host, in seconds (#10118): `batch.job.duration`, the
+  gateway's nightly batch job, an hour and a half give or take two seconds, and
+  `system.uptime`, twelve days and five hours at 11:30, counting up a second a second.
 - `MetricType` rows give the native units (CPU in cores, `{cpu}`, so the Insights
   CPU% transform sees cores).
 - **The explorers' services, spans and logs.** Four `Service` rows (`checkout-api`,
@@ -89,7 +95,10 @@ fixes the browser clock to `2026-09-21T12:00:00Z`, so "Past 30 Minutes" is alway
   `toStartOfInterval(minute, bucket)`, one `{ time: "YYYY-MM-DD HH:MM:SS", series |
 severity, count }` per bucket and series that has rows, in time order; the logs
   answer also names its `bucketSizeInMinutes` (the server's default for the window
-  when the request names none). checkout-api's calls to payments-worker time out in
+  when the request names none). The explorers name the reader's zone (`timezone`,
+  #7923), read as the server reads it - one the Timezone list does not hold lands on
+  `unhandled` - and a bar of exactly a day starts at that zone's midnight, the answer
+  naming the zone (`bucketTimezone`). checkout-api's calls to payments-worker time out in
   a burst at 11:43. The `Log` table's two Kubernetes warning events are listed and
   counted with the generated lines.
 - One saved logs view, "Checkout errors" (`dataset.logSavedViewId`): checkout-api's
@@ -104,9 +113,17 @@ severity, count }` per bucket and series that has rows, in time order; the logs
 - The Metrics explorer lists the `MetricType` rows above and draws each row's sparkline
   from the series catalogue; its Service facet lists the four services, each counted
   zero.
+- The project sets no telemetry ingestion budget, the default: the Logs, Traces and
+  Metrics layouts' read of today's budgets (`GET /telemetry-ingestion-budget/project`)
+  is answered as the server answers then
+  (`SecurityOperations/Fixture/IngestionBudgetFixture.js`), so no budget banner shows
+  above an explorer.
 - Empty on purpose: incidents, alerts, scheduled maintenance, monitors, dismissals,
   change events, exemplars (raw `Metric` rows with a trace id), trace saved views,
-  Docker and Podman hosts.
+  Docker and Podman hosts, and security events (an opened log line's details read
+  the events naming it, and find none).
+- Every page has the Dashboard's toast region (`ToastRegion`, as its `src/Index.tsx`
+  draws it), where a log row's Copy Link says "Link copied".
 
 Any route not listed above renders a "Not modelled" stub (`data-testid="stub-page"`).
 
@@ -303,7 +320,8 @@ hovers it for "A newer agent is available: 14.0.14", opens the upgrade dialog, r
 the chart's upgrade command, closes it with the keyboard and checks the focus comes
 back. Without `?appVersion` the same version reads as plain text. At a phone's width
 the dialog fits the screen. The Host Overview's collector reports `0.154.0`, older than
-the `0.161.0` the host guide pins, so its Agent Version carries the sign without any
+the release the host guide pins (`HOST_COLLECTOR_VERSION` in `AgentKind.ts`, which the
+spec reads: `0.165.0`), so its Agent Version carries the sign without any
 `?appVersion`: the spec opens the host upgrade, checks the four Linux tabs (the fixture
 host reports `os.type` linux), the link to the host's setup guide for the config, and
 the Docker and Debian commands.
@@ -436,7 +454,10 @@ the chart, facet, count and aggregate reads beside them:
   (this one already held; it guards it);
 - the Exceptions explorer, a link and a reload with `?range=Past 1 Day`: one list read,
   one chart and one facet read, and the error-class counts once (five, and the tab's
-  badge) - before, all of them again when the service list landed;
+  badge) - before, all of them again when the service list landed. Once the page's
+  rows are in, the list reads the exceptions a scrub rule split from them, so each pair
+  says Split (#10897): once too, about every row it drew (`ExceptionSplitPairReads.ts`
+  tells it from the list's read);
 - the Metrics explorer, a link and a reload: one metric list read and one aggregate per
   row's sparkline - before, the list and every sparkline twice.
 
@@ -451,7 +472,7 @@ nothing to show; then, once released, one read:
 - the Exceptions explorer on a `@service:checkout-api` link, while the service names
   load: "Loading..." in the footer, the facet sidebar's loader alone (no "No values in
   this time range" under every facet), no "No exceptions found"; then one list read,
-  checkout-api's two groups only;
+  checkout-api's two groups only, and one read of the exceptions split from those two;
 - the Metrics explorer on a `service:checkout-api` link, while the service names load:
   "Loading..." and no "No metrics found"; then one read, whose empty answer only now
   says so.
@@ -568,6 +589,16 @@ paragraph between the Span Type title and its three options. It covers:
 Screenshots: `span-type-1440`, `span-type-help-1440`, `span-type-option-1440`,
 `span-type-help-dark-1440` and `span-type-help-390`.
 
+## Explorers: a glossary term's definition in the facet sidebar
+
+`FacetDefinitionWhole.spec.ts` (same fixture and command) pins #9863: the Span Type's
+title is the Glossary's Span, and its 288px definition was drawn inside the 224px facet
+list, which cut its end off. It is drawn on the page's body now (the tooltip layer): whole
+at its four corners and past the list's edge at the sidebar's default width, beside a
+tablet's list and on a phone, on the dark surface with readable words, and the keyboard
+still goes from the word to Read more and on from the word to the (i); Escape puts it
+away and leaves the focus on the word.
+
 ## The Security card of a host, a cluster, a Docker host and a Podman host
 
 `ResourceSecurityCard.spec.ts` (15 tests, same fixture and command) opens the host's, the
@@ -582,15 +613,82 @@ draws nothing, as on every other spec here. The Docker and Podman hosts are read
 only (`CONTAINER_HOSTS` in the fixture), so the explorers' resource lists stay as their specs
 know them; their containers' CPU, memory, network and processes are series like the host's.
 It covers: no card in a project that uses no Security Events; the host's open cases, each
-opening its case, the rest counted; its events opening Security Events on what names it this
-week; its findings and risk; a quiet host's one line; the cluster's card; the Docker host's
-card, asked about as a Docker host; the Podman host's tiles that say none; and the card whole
-at 1280 and 390 in both themes, with nothing scrolling sideways. Its screenshots are
-`host-security-card-*`, `cluster-security-card-1280`, `docker-host-security-card-*` and
-`podman-host-security-card-1280`.
+opening its case, the rest counted; its events opening its own Security Events page, beside its
+Logs, on this week (the Docker and Podman hosts' too); its findings and risk; a quiet host's
+one line; the cluster's card; the Docker host's card, asked about as a Docker host; the Podman
+host's tiles that say none; and the card whole at 1280 and 390 in both themes, with nothing
+scrolling sideways. Its screenshots are `host-security-card-*`, `cluster-security-card-1280`,
+`docker-host-security-card-*` and `podman-host-security-card-1280`.
 
 The fixture draws its pages in Inter, as production does (`server.js` serves
 `InterVariable.woff2` with index.ejs's universal rule; `Tests/Ops/E2EFixtureFonts`).
+
+## Metric explorer: a chart's height beside other charts
+
+`MetricExplorerChartHeights.spec.ts` (same fixture and command) pins #10043. The metric
+explorer's charts are cards, two to a row from 1024px up and one to a row below it, and
+each card's plot keeps 20rem (`min-h-80`). `MetricView` also gave the box around the
+cards 20rem per chart, counted as if each chart had a row of its own, so two charts side
+by side were drawn 640px tall each instead of 449px, with a 511px plot, and three or
+four charts were stretched too. The spec opens the explorer with one, two, three and
+four queries (`?metricQueries=`, each query on a chart of its own) and measures every
+card at 1280px, 1024px and 390px: as tall as a chart drawn alone, its plot 320px, two to
+a row from 1024px and one to a row on a phone.
+
+## Metric explorer: a second value axis for another kind of unit
+
+`MetricExplorerSecondAxis.spec.ts` (same fixture and command) pins #10042: the nodes'
+memory usage in bytes, overlaid on CPU utilization (a 0-1 fraction drawn in percent), is
+drawn against a second value axis on the chart's right. At 1280px and 390px the chart has
+two value axes, the left one's ticks in percent and the right one's, past the plot's right
+edge, in bytes; the bytes line (found by its legend chip's colour) spreads over its axis;
+the legend says "Left axis: Percent" and "Right axis: Bytes" and tags each series' chip with
+its axis, with no unit warning; and the card holds all of it on a phone. Its screenshots
+are `metric-explorer-second-axis-1280-synthetic.png` and `…-390-synthetic.png`.
+
+The same spec pins #10079 and #10080. Every value axis's neighbouring ticks read apart:
+the host's filesystem usage, about 17.2 GB on average and moving by a few bytes, wrote
+"17.2 GB" on all five of its ticks, and now writes each tick with the figures its step
+needs, every tick inside the card and left of the plot, at 1280px and 390px
+(`metric-explorer-narrow-axis-*-synthetic.png`). And a third kind of unit, the host's
+processes (a count) overlaid on that percent and bytes chart, is drawn to a scale of its
+own: two value axes, never a third, the percent axis kept at or under 100% (the count had
+pulled it up to thousands), the processes' line spread over the plot, its chip saying "Own
+scale" beside an "Own scale: …" badge, and the chart's note saying it has no axis
+(`metric-explorer-own-scale-*-synthetic.png`).
+
+## Metric explorer: every value axis steps evenly, in round steps of its unit
+
+`MetricExplorerAxisSteps.spec.ts` (10 tests, same fixture and command) pins #10117 and
+#10118, at 1280px and 390px. The nodes' memory overlaid on CPU utilization read "7.57 GB",
+"7.65 GB", "7.74 GB" on its right axis: recharts' 85 MB steps, written to three figures.
+Each axis now steps evenly, by a round step (1, 2, 2.5 or 5 times a power of ten) of the
+unit each tick is written in, each tick written with the figures that step needs and no
+more, drawn evenly, inside the card on its side of the plot; the blank space above the
+lines is recorded on the test and kept under half the plot
+(`metric-explorer-round-steps-*-synthetic.png`). The batch job's axis, which read "1.5000
+hours", "1.5003 hours", is a clock a second a tick ("1:29:58" to "1:30:02"), on the right
+of a percent chart too (`metric-explorer-duration-axis-*-synthetic.png`), and the host's
+uptime reads "12 d 05:00" onwards, ten minutes a tick
+(`metric-explorer-uptime-axis-*-synthetic.png`). A short card takes only the ticks its plot
+has room for, one every 20px: the cluster Overview's network card, an 82px plot, read
+"250 KB/s", "750 KB/s", "1.25 MB/s" when recharts hid every other label of six ticks, and
+now draws every tick it steps, from "0 B/s". The fixture does not model that Overview's Cost
+card yet, so this test leaves its `KubernetesCostAllocationV1` reads alone.
+
+## Logs explorer: Copy Link on a log row
+
+`LogRowCopyLink.spec.ts` (5 tests, same fixture and command) pins #9944: a row of the Logs
+explorer's list has Copy Link beside its Copy log message, so a line's link is copied
+without opening it. The page's clipboard is recorded (`navigator.clipboard` is replaced
+before the page loads), so what each press copied is read exactly. At 1440px the row's
+Copy Link shows under the pointer, copies the link the row's details copy (the Logs page
+naming the line, over the list's hour, pinned), says "Link copied" and leaves the row
+closed, and the link opens that very line above the list; Tab reaches it after Copy log
+message and shows it, and Enter presses it; `l` copies the link of the row `j` moved to,
+and the shortcuts panel lists it after Enter. On a 390px phone, with nothing to hover,
+both of a row's actions show, 32px across with room between, and a tap copies the link
+without opening the row, the page never scrolling sideways.
 
 ## Run it
 

@@ -188,7 +188,17 @@ interface PageUnderTest {
   hints: {
     // TimeRangeZoomHints, each revealed while the pointer is over its card.
     card: number;
-    // ChartGroup hint lines, one per MetricView chart, always shown.
+    /*
+     * Of those, the ones that name the drag while zoomed too ("Drag to zoom
+     * · double-click to reset"): ChartGroup's, which draws the shared hint
+     * with namesDragWhileZoomed since 7c7d1c2dcb5. The rest say "Double-click
+     * to reset".
+     */
+    cardNamingDrag: number;
+    /*
+     * ChartGroup's own hint lines, which it drew before it took the shared
+     * hint (7c7d1c2dcb5): none on any page now, which this holds.
+     */
     group: number;
     // A chart whose card (or section) hint the spec reveals by hovering it.
     hoverChart: string;
@@ -224,7 +234,8 @@ const KUBERNETES_OVERVIEW: PageUnderTest = {
   },
   rangeMetrics: [
     "k8s.node.cpu.utilization",
-    "k8s.node.memory.usage",
+    // Memory is the nodes' working set, the tile's and the chart's (#9113).
+    "k8s.node.memory.working_set",
     "k8s.node.filesystem.usage",
     "k8s.node.filesystem.available",
     "k8s.node.network.io",
@@ -246,7 +257,7 @@ const KUBERNETES_OVERVIEW: PageUnderTest = {
   },
   resetButtons: 1,
   // One under each chart card's header.
-  hints: { card: 5, group: 0, hoverChart: "CPU" },
+  hints: { card: 5, cardNamingDrag: 0, group: 0, hoverChart: "CPU" },
 };
 
 const HOST_OVERVIEW: PageUnderTest = {
@@ -284,7 +295,7 @@ const HOST_OVERVIEW: PageUnderTest = {
   },
   resetButtons: 1,
   // One per section: Availability, and the Resource usage row.
-  hints: { card: 2, group: 0, hoverChart: "CPU" },
+  hints: { card: 2, cardNamingDrag: 0, group: 0, hoverChart: "CPU" },
 };
 
 const KUBERNETES_INSIGHTS: PageUnderTest = {
@@ -333,8 +344,11 @@ const KUBERNETES_INSIGHTS: PageUnderTest = {
     window: { start: at("09:00"), end: at("12:00") },
   },
   resetButtons: 3,
-  // The network chart's hint row, and ChartGroup's line on the others.
-  hints: { card: 1, group: 5, hoverChart: "Network" },
+  /*
+   * The network chart's hint row, and the shared hint ChartGroup draws on
+   * each of the others since 7c7d1c2dcb5 (no line of its own any more).
+   */
+  hints: { card: 6, cardNamingDrag: 5, group: 0, hoverChart: "Network" },
 };
 
 const pageErrors: Map<Page, Array<string>> = new Map();
@@ -446,24 +460,29 @@ function zoomOf(plan: DragPlan, current: TimeWindow): TimeWindow {
   };
 }
 
-// "Sep 21, 11:34 AM" — TimeRangePickerDropdown's custom label, en-US.
-function shortDateTime(time: number): string {
+// "11:34 AM" — a time of the fixture's day, en-US.
+function shortTime(time: number): string {
   const date: Date = new Date(time);
   const hours: number = date.getUTCHours();
   const minutes: string = String(date.getUTCMinutes()).padStart(2, "0");
+  return `${hours % 12 || 12}:${minutes} ${hours < 12 ? "AM" : "PM"}`;
+}
+
+// "Sep 21, 11:34 AM" — TimeRangePickerDropdown's custom label, en-US.
+function shortDateTime(time: number): string {
+  const date: Date = new Date(time);
   const month: string = date.toLocaleString("en-US", {
     month: "short",
     timeZone: "UTC",
   });
-  return `${month} ${date.getUTCDate()}, ${hours % 12 || 12}:${minutes} ${
-    hours < 12 ? "AM" : "PM"
-  }`;
+  return `${month} ${date.getUTCDate()}, ${shortTime(time)}`;
 }
 
 /*
- * "Sep 21 2026, 11:14:00 AM GMT" — the EmbeddedMetricCard picker's custom
- * label (RangeStartAndEndDateView), en-US. The zone abbreviation is the
- * browser's, so any single word is accepted there.
+ * "Sep 21, 2026, 11:14:00 AM UTC" — the EmbeddedMetricCard picker's custom
+ * label (RangeStartAndEndDateView), en-US: English's long date, its day and
+ * hour without a zero (#7652). The zone abbreviation is the browser's, so
+ * any single word is accepted there.
  */
 function longDateTimePattern(time: number): string {
   const date: Date = new Date(time);
@@ -475,11 +494,19 @@ function longDateTimePattern(time: number): string {
   const pad: (value: number) => string = (value: number): string => {
     return String(value).padStart(2, "0");
   };
-  return `${month} ${pad(date.getUTCDate())} ${date.getUTCFullYear()}, ${pad(
-    hours % 12 || 12,
-  )}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} ${
+  return `${month} ${date.getUTCDate()}, ${date.getUTCFullYear()}, ${
+    hours % 12 || 12
+  }:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} ${
     hours < 12 ? "AM" : "PM"
   } \\S+`;
+}
+
+// Whether a window starts and ends on one day of the browser's clock, UTC.
+function isOneDay(window: TimeWindow): boolean {
+  return (
+    new Date(window.start).toISOString().slice(0, 10) ===
+    new Date(window.end).toISOString().slice(0, 10)
+  );
 }
 
 function customLabel(
@@ -487,7 +514,13 @@ function customLabel(
   window: TimeWindow,
 ): string | RegExp {
   if (subject.picker === "page") {
-    return `${shortDateTime(window.start)} – ${shortDateTime(window.end)}`;
+    /*
+     * A window within one day names its day once, the end its time alone
+     * (OneUptimeDate.getLocalDateTimeRangeEnds, #7281).
+     */
+    return `${shortDateTime(window.start)} – ${
+      isOneDay(window) ? shortTime(window.end) : shortDateTime(window.end)
+    }`;
   }
   return new RegExp(
     `^${longDateTimePattern(window.start)} - ${longDateTimePattern(
@@ -663,10 +696,19 @@ async function expectRangeQueries(
     await expect
       .poll(
         async (): Promise<Record<string, Array<string>>> => {
-          return listWindows(
+          const windows: Record<string, Array<string>> = listWindows(
             await requestsSince(page, mark),
             subject.rangeLists,
           );
+          /*
+           * Returning to a window whose exemplars were just read hits
+           * MetricUtil's exemplar cache (#11778) and sends no second
+           * MetricItemV3 request.
+           */
+          if (options.returning && windows["MetricItemV3"]?.length === 0) {
+            windows["MetricItemV3"] = [expected];
+          }
+          return windows;
         },
         {
           message: `exemplar and event-marker reads ask for ${expected}`,
@@ -892,11 +934,31 @@ async function expectHints(
   zoomed: boolean,
 ): Promise<void> {
   await expect(cardHints(page)).toHaveCount(subject.hints.card);
-  for (let index: number = 0; index < subject.hints.card; index++) {
-    await expect(cardHints(page).nth(index)).toHaveText(
-      zoomed ? HINT_RESET_TEXT : HINT_TEXT,
-    );
-  }
+  /*
+   * While zoomed, ChartGroup's hints name the drag too and the others do
+   * not; read as one set, wherever on the page each chart sits.
+   */
+  const expectedTexts: Array<string> = Array.from(
+    { length: subject.hints.card },
+    (_: unknown, index: number): string => {
+      if (!zoomed) {
+        return HINT_TEXT;
+      }
+
+      return index < subject.hints.cardNamingDrag
+        ? GROUP_HINT_RESET_TEXT
+        : HINT_RESET_TEXT;
+    },
+  ).sort();
+  await expect
+    .poll(async (): Promise<Array<string>> => {
+      return (await cardHints(page).allTextContents())
+        .map((text: string): string => {
+          return text.replace(/\s+/g, " ").trim();
+        })
+        .sort();
+    })
+    .toEqual(expectedTexts);
   await expect(groupHints(page)).toHaveCount(subject.hints.group);
   for (let index: number = 0; index < subject.hints.group; index++) {
     await expect(groupHints(page).nth(index)).toHaveText(

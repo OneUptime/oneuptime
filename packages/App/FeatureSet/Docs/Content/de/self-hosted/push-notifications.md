@@ -102,7 +102,7 @@ Setzen Sie `vapid.privateKey` oder `vapid.existingSecret.name`, nicht beides: Da
 | OneUptime → Push-Dienst des Browsers | Der HTTPS-Endpunkt aus dem Push-Abonnement des Browsers | HTTPS / normalerweise TCP 443 | Web Push. |
 | Mobile App oder Browser → OneUptime | Ihr OneUptime-Hostname | HTTPS / TCP 443 | Anmelden, das Gerät registrieren und Benachrichtigungslinks öffnen. |
 
-Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
+Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
 
 Ein selbst gehosteter OneUptime-Server leitet Pushes für andere Server nur mit `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` und einem eigenen `EXPO_ACCESS_TOKEN` weiter; ohne diese Einstellung antwortet er unter dieser Adresse mit 404. Schalten Sie sie nur auf dem Server ein, über den Ihre anderen OneUptime-Server senden, und lassen Sie nur diese Server diese Adresse erreichen.
 
@@ -119,6 +119,10 @@ Die Konnektivität der Geräte ist eine eigene Voraussetzung. iOS-Geräte brauch
 :::
 
 Bei mobilen Pushes liest OneUptime außerdem etwa 15 Minuten nach jedem Push den Zustellbeleg von Expo: Ein Push, der das Gerät nie erreicht hat, erscheint dann im Push-Log als nicht zugestellt und, bei einem Bereitschaftsalarm, auf der Bereitschafts-Zeitleiste.
+
+## Einen Test-Push senden
+
+Ein Master-Admin kann Push von der Seite des Servers prüfen: **Test-Push senden** unter **Admin Dashboard > Einstellungen > Push-Benachrichtigungen** schickt einen Test-Push an die Telefone und Browser, die er registriert hat, und an niemanden sonst. Kann nichts hinausgehen, sagt er, warum: Push ist ausgeschaltet, nichts ist registriert, oder der Server hat keine VAPID-Schlüssel für einen Browser.
 
 ## Push für den ganzen Server ausschalten
 
@@ -159,7 +163,7 @@ flowchart TB
 Damit ein Alarm den Stummmodus durchbricht, müssen vier Dinge zutreffen. Fehlt eines davon, wird der Alarm trotzdem zugestellt – nur leise.
 
 1. **Die Person hat es für dieses Gerät eingeschaltet.** Gespeichert pro Gerät, standardmäßig aus, in `UserPush.isCriticalAlertEnabled`. Telefon und Tablet derselben Person sind getrennte Entscheidungen. Versionen der App nach 1.6.0 melden es bei jedem Öffnen erneut, und zwar als aus, solange die Einstellungen des Telefons selbst keine kritischen Warnungen erlauben, damit die Geräteliste zeigt, was das Telefon wirklich tun wird.
-2. **Die Bereitschaftsregel, die den Alarm ausgelöst hat, verlangt es.** Unter **Benutzereinstellungen > Bereitschaftsregeln** steht jede Regel, die ein Telefon benachrichtigt, auf „Kritische Warnung“ – die Voreinstellung – oder auf „Normal“, das den Toneinstellungen des Telefons folgt. So kann eine Person bei einem kritischen Vorfall geweckt und bei einem kleinen leise benachrichtigt werden. Gespeichert pro Regel in `UserNotificationRule.pushNotificationLevel`.
+2. **Die Bereitschaftsregel, die die Warnung ausgelöst hat, verlangt es.** Unter **Benutzereinstellungen > Wie ich erreichbar bin** steht jede Regel, die ein Telefon benachrichtigt, auf „Kritische Warnung“ – die Voreinstellung – oder auf „Normal“, das den Toneinstellungen des Telefons folgt. So kann eine Person bei einem kritischen Vorfall geweckt und bei einem kleinen leise benachrichtigt werden. Gespeichert pro Regel in `UserNotificationRule.pushNotificationLevel`.
 3. **Der Server markiert den Alarm als kritisch.** Er sendet für iOS die kritische Sound-Payload von APNs plus `interruptionLevel: critical` und zielt für Android auf einen kritischen Benachrichtigungskanal: `oncall_critical` oder den eigenen Kanal des gewählten Alarmtons (siehe [Den Alarmton wählen](#den-alarmton-wählen)).
 4. **Das Betriebssystem erlaubt es**, und genau hier unterscheiden sich die beiden Plattformen.
 
@@ -191,7 +195,7 @@ Zwei Mechanismen wirken hier, und sie decken unterschiedliche Fälle ab:
 Android friert die Einstellungen eines Kanals ein, wenn der Kanal zum ersten Mal angelegt wird; sie lassen sich also nicht durch ein App-Update ändern – nur durch eine neue Kanal-ID.
 :::
 
-Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst stumm, dann hören Sie, ob ein echter Alarm Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
+Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst stumm, dann hören Sie, ob eine echte Warnung Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
 
 ### Den Alarmton wählen
 
@@ -204,7 +208,7 @@ Ein Gerät behält den Systemton, bis darauf eine Version der App läuft, die di
 
 ### Einen Alarm bis zur Bestätigung wiederholen
 
-Eine Push-Regel kann ihren Alarm erneut senden, bis jemand ihn bestätigt. Unter **Benutzereinstellungen > Bereitschaftsregeln** legen Sie **Wiederholen bis zur Bestätigung** beim Hinzufügen einer Push-Regel fest oder ändern es später in der Zeile der Regel: jede Minute oder alle 2, 3, 5, 10, 15 oder 30 Minuten. Der Alarm wird in diesem Abstand erneut gesendet, höchstens 10 weitere Male, und hört auf, sobald der Vorfall, die Warnung oder die Episode bestätigt ist. Gespeichert pro Regel in `UserNotificationRule.repeatEveryMinutes`, wobei 0, die Voreinstellung, den Alarm nur einmal sendet.
+Eine Push-Regel kann ihre Warnung erneut senden, bis jemand ihn bestätigt. Unter **Benutzereinstellungen > Wie ich erreichbar bin** legen Sie **Wiederholen bis zur Bestätigung** beim Hinzufügen einer Push-Regel fest oder ändern es später in der Zeile der Regel: jede Minute oder alle 2, 3, 5, 10, 15 oder 30 Minuten. Die Warnung wird in diesem Abstand erneut gesendet, höchstens 10 weitere Male, und hört auf, sobald der Vorfall, die Warnung oder die Episode bestätigt ist. Eine Alarmierung, die nach einer Bestätigung weitergeht, etwa eine erneute Alarmierung, wiederholt sich, bis jemand antwortet, den sie alarmiert hat, oder bis der Vorfall, die Warnung oder die Episode behoben ist: [Wenn mehrere Richtlinien alarmieren](/docs/on-call/policies#wenn-mehrere-richtlinien-alarmieren) nennt sie. Gespeichert pro Regel in `UserNotificationRule.repeatEveryMinutes`, wobei 0, die Voreinstellung, die Warnung nur einmal sendet.
 
 ## Fehlerbehebung
 
@@ -225,7 +229,7 @@ Eine Push-Regel kann ihren Alarm erneut senden, bis jemand ihn bestätigt. Unter
 ### Kritische Warnungen durchbrechen den Stummmodus nicht
 
 - Prüfen Sie, ob der Schalter für **dieses** Gerät an ist – die Einstellung gilt pro Gerät, und eine Neuinstallation oder ein neues, von Grund auf eingerichtetes Telefon erzeugt eine neue Geräteregistrierung (ein Telefon, das aus einem Backup des alten eingerichtet wurde, übernimmt die Registrierung des alten Telefons, sobald dieses keine Benachrichtigungen mehr empfängt, mit der Einstellung, die die App hatte)
-- Prüfen Sie die Bereitschaftsregel für diesen Schweregrad unter **Benutzereinstellungen > Bereitschaftsregeln**: Eine Push-Regel auf „Normal“ folgt den Toneinstellungen des Telefons, egal was der Schalter des Geräts sagt
+- Prüfen Sie die Bereitschaftsregel für diesen Schweregrad unter **Benutzereinstellungen > Wie ich erreichbar bin**: Eine Push-Regel auf „Normal“ folgt den Toneinstellungen des Telefons, egal was der Schalter des Geräts sagt
 - **iOS**: Bestätigen Sie, dass der Build Apples Entitlement für kritische Warnungen trägt (siehe oben) und dass Critical Alerts unter iOS Settings > Notifications > OneUptime On-Call erlaubt ist
 - **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat
 - **Android**: Wenn Sie einen Alarmton gewählt haben, muss auch dessen eigener Benachrichtigungskanal „Nicht stören“ übersteuern dürfen; der Bildschirm Alarm sound der App sagt, wenn das nicht so ist
@@ -252,6 +256,10 @@ Um das Gerät zurückzuholen, öffnen Sie darauf die mobile App, während Sie an
 
 Wenn nichts davon hilft, schreiben Sie uns an [hello@oneuptime.com](mailto:hello@oneuptime.com) mit den Fehlern aus Ihren OneUptime-Logs.
 
+### Das Admin Dashboard meldet, dass Push fehlschlägt
+
+Das Admin Dashboard meldet, dass Push fehlschlägt, wenn die eigenen Push-Benachrichtigungen des Servers nicht mehr versendet werden: Das Push-Relay, Expo Push oder Web Push hat sie abgelehnt oder war nicht erreichbar. Es nennt, seit wann, und was geantwortet wurde. Ein Push, den ein einzelnes Gerät abgelehnt hat, etwa an eine deinstallierte App, zählt nicht. Sobald wieder ein Push versendet wird, gilt Push als funktionierend. Senden Sie einen Test-Push, um es zu prüfen.
+
 ## Nächste Schritte
 
 :::cards
@@ -259,4 +267,5 @@ Wenn nichts davon hilft, schreiben Sie uns an [hello@oneuptime.com](mailto:hello
 - [Fehlerbehebung der mobilen App](/docs/mobile-desktop-apps/faq-troubleshooting): Anmelde- und Benachrichtigungsprobleme auf dem Telefon beheben.
 - [Eskalationsregeln](/docs/on-call/escalation-rules): Festlegen, wer wann alarmiert wird.
 - [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access): Was Ihr Server in Ihrem eigenen Netzwerk erreichen darf.
+- [Metriken zur Benachrichtigungszustellung](/docs/self-hosted/notification-delivery-metrics): Die Push-Nachrichten zählen, die Apple und Google annehmen, und die, die sie ablehnen.
 :::

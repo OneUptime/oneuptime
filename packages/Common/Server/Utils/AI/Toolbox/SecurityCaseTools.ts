@@ -3,6 +3,7 @@ import ThreatIntelIndicator from "../../../../Models/AnalyticsModels/ThreatIntel
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import SecurityCase from "../../../../Models/DatabaseModels/SecurityCase";
 import SecurityCaseNote from "../../../../Models/DatabaseModels/SecurityCaseNote";
+import SecurityCaseStatus from "../../../../Models/DatabaseModels/SecurityCaseStatus";
 import SecurityDetection from "../../../../Models/DatabaseModels/SecurityDetection";
 import SecurityPlaybook from "../../../../Models/DatabaseModels/SecurityPlaybook";
 import SecurityPlaybookRun from "../../../../Models/DatabaseModels/SecurityPlaybookRun";
@@ -24,11 +25,21 @@ import {
 import { ocsfSeverityFromId } from "../../../../Types/SecurityEvent/OcsfSeverity";
 import {
   SecurityPlaybookStep,
+  StopRunConfig,
   doesStepNeedApproval,
   parseSecurityPlaybookSteps,
 } from "../../../../Types/SecurityPlaybook/SecurityPlaybookStep";
-import { getSecurityPlaybookAction } from "../../../../Types/SecurityPlaybook/SecurityPlaybookAction";
-import { describeSecurityPlaybookStepOutcome } from "../../../../Types/SecurityPlaybook/SecurityPlaybookStepCondition";
+import {
+  SecurityPlaybookActionType,
+  getSecurityPlaybookAction,
+} from "../../../../Types/SecurityPlaybook/SecurityPlaybookAction";
+import {
+  SecurityPlaybookConditionMatch,
+  SecurityPlaybookStepCondition,
+  describeSecurityPlaybookStepOutcome,
+  getSecurityPlaybookConditionMatch,
+  getSecurityPlaybookStepConditions,
+} from "../../../../Types/SecurityPlaybook/SecurityPlaybookStepCondition";
 import FeedMarkdown from "../../../../Utils/Markdown/FeedMarkdown";
 import IncidentService from "../../../Services/IncidentService";
 import SecurityCaseNoteService from "../../../Services/SecurityCaseNoteService";
@@ -54,6 +65,7 @@ import ToolResultSerializer, {
   SerializedResult,
 } from "./Serializer";
 import WidgetBuilder from "./WidgetBuilder";
+import { getSecurityCaseCardWords } from "./ReadCardWords";
 import {
   ObservabilityTool,
   ToolArgs,
@@ -69,9 +81,27 @@ import {
   aiActionCardFact,
   AIActionCardWords,
   AIActionSentence,
+  aiActionPluralSentence,
   aiActionSentence,
   aiActionTerm,
+  AIActionTableCell,
 } from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_RECORD_TABLE_PLURAL_SENTENCES,
+  AI_READ_RECORD_TABLE_TERMS,
+  AI_READ_RECORD_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+  AI_TOOL_CITATION_PLURALS,
+  AI_READ_SECURITY_VERDICTS,
+} from "../../../../Types/AI/AIReadTableWords";
+import {
+  countFigure,
+  citationSentence,
+  countedValue,
+  ToolCitation,
+  termCells,
+  termsByValue,
+} from "./ReadTableWords";
 import {
   getRecordTitleName,
   prepareRecordNamesInTitle,
@@ -210,6 +240,42 @@ export function readLookupValues(args: JSONObject): Array<string> {
         }),
     ),
   ).slice(0, MAX_LOOKUP_VALUES);
+}
+
+/*
+ * What a list of cases names under Sources, in the reader's language (issue
+ * #8311): which cases - open, closed or all - and about what.
+ */
+const SECURITY_CASES_CITATIONS: Record<string, { all: string; about: string }> =
+  {
+    open: {
+      all: AI_TOOL_CITATIONS.openSecurityCases,
+      about: AI_TOOL_CITATIONS.openSecurityCasesAbout,
+    },
+    closed: {
+      all: AI_TOOL_CITATIONS.closedSecurityCases,
+      about: AI_TOOL_CITATIONS.closedSecurityCasesAbout,
+    },
+    all: {
+      all: AI_TOOL_CITATIONS.allSecurityCases,
+      about: AI_TOOL_CITATIONS.allSecurityCasesAbout,
+    },
+  };
+
+export function getSecurityCasesCitation(data: {
+  status: string;
+  entity?: string | undefined;
+  count: number;
+}): ToolCitation {
+  const templates: { all: string; about: string } =
+    SECURITY_CASES_CITATIONS[data.status] || SECURITY_CASES_CITATIONS["all"]!;
+
+  return data.entity
+    ? citationSentence(templates.about, {
+        entity: data.entity,
+        count: countFigure(data.count),
+      })
+    : citationSentence(templates.all, { count: countFigure(data.count) });
 }
 
 function caseLabel(securityCase: SecurityCase): string {
@@ -363,14 +429,33 @@ export const QuerySecurityCasesTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Security cases (${status}${entity ? `, about ${entity}` : ""}) - ${serialized.rowCount} found`,
+      // In the reader's language (issue #8311).
+      ...getSecurityCasesCitation({
+        status,
+        entity,
+        count: serialized.rowCount,
+      }),
       citationTarget: target,
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Security cases (${rows.length})`,
+              // In the reader's language (issue #7977).
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.securityCases,
+                  { count: countFigure(rows.length) },
+                ),
+                /*
+                 * The AI's verdict, as the case's page says it (issue
+                 * #8313). The status and the priority are the project's
+                 * own names for them: data, as an incident's state is.
+                 */
+                cells: termCells(rows, {
+                  aiVerdict: termsByValue(AI_READ_SECURITY_VERDICTS),
+                }),
+              },
               columns: [
                 { key: "case", title: translationKey("Case"), type: "text" },
                 { key: "title", title: translationKey("Title"), type: "text" },
@@ -404,6 +489,29 @@ function getStatusName(
   statusId: ObjectID | undefined,
 ): string {
   return SecurityCaseStatuses.find(values.statuses, statusId)?.name || "";
+}
+
+/*
+ * The colour of a case's status, as the Security Cases pages draw it
+ * (issue #7176): the dot a read's card draws before the line that names the
+ * status. None for a case with no status, a status with no colour, or one
+ * with no name - its card's line would then start with the priority, and
+ * the dot would sit beside the wrong word.
+ */
+function getStatusColor(
+  values: ProjectSecurityCaseValues,
+  statusId: ObjectID | undefined,
+): string | undefined {
+  const status: SecurityCaseStatus | null = SecurityCaseStatuses.find(
+    values.statuses,
+    statusId,
+  );
+
+  if (!status?.name) {
+    return undefined;
+  }
+
+  return status.color?.toString() || undefined;
 }
 
 function getPriorityName(
@@ -564,22 +672,34 @@ async function readOneCase(
   return {
     dataForLlm: `Case:\n${caseText.text}\n\nDetections (latest first, at most ${MAX_CASE_DETECTIONS}):\n${detectionText.text}`,
     rowCount: 1 + detectionRows.length,
-    citationLabel: `Security case ${caseLabel(securityCase)} (${detectionRows.length} ${detectionRows.length === 1 ? "detection" : "detections"})`,
+    ...citationSentence(AI_TOOL_CITATIONS.securityCase, {
+      case: caseLabel(securityCase),
+      detections: countedValue(
+        AI_TOOL_CITATION_PLURALS.detections,
+        detectionRows.length,
+      ),
+    }),
     citationTarget: target,
     redactionCount: caseText.redactionCount + detectionText.redactionCount,
     isTruncated: caseText.isTruncated || detectionText.isTruncated,
     widget: WidgetBuilder.resourceCard({
       title: "Security case",
-      resourceType: "Security Case",
       heading: caseLabel(securityCase),
-      subheading: `${getStatusName(values, securityCase.securityCaseStatusId)} · ${getPriorityName(values, securityCase.securityCasePriorityId)}`,
-      fields: [
-        {
-          label: "Detections",
-          value: String(securityCase.detectionCount || 0),
-        },
-        { label: "Entities", value: entityList(securityCase.entities) || "-" },
-      ],
+      /*
+       * In the reader's language (issue #7175): the status and priority by
+       * the names the project gave them, each entity by its kind's word.
+       */
+      words: getSecurityCaseCardWords({
+        statusName: getStatusName(values, securityCase.securityCaseStatusId),
+        priorityName: getPriorityName(
+          values,
+          securityCase.securityCasePriorityId,
+        ),
+        detectionCount: securityCase.detectionCount || 0,
+        entities: securityCase.entities,
+      }),
+      // Its status in the status's own colour, as a monitor's card has (issue #7176).
+      statusColor: getStatusColor(values, securityCase.securityCaseStatusId),
       link: target,
     }),
   };
@@ -629,18 +749,9 @@ export const LookupThreatIntelTool: ObservabilityTool = {
         now: OneUptimeDate.getCurrentDate(),
       });
 
-    // The most confident indicator for each value.
-    const best: Map<string, ActiveIndicator> = new Map();
-
-    for (const indicator of indicators) {
-      const known: ActiveIndicator | undefined = best.get(
-        indicator.indicatorValue,
-      );
-
-      if (!known || indicator.confidence > known.confidence) {
-        best.set(indicator.indicatorValue, indicator);
-      }
-    }
+    // The most confident indicator for each value: an address's own, or a range's that holds it.
+    const best: Map<string, ActiveIndicator> =
+      ThreatIntelIndicatorService.getBestIndicatorByMatchedValue(indicators);
 
     const rows: Array<JSONObject> = values.map((value: string): JSONObject => {
       const match: ActiveIndicator | undefined = best.get(value);
@@ -652,6 +763,10 @@ export const LookupThreatIntelTool: ObservabilityTool = {
             feed: match.feedName,
             indicator: match.indicatorName || match.indicatorType || "",
             confidence: match.confidence,
+            // The range an address is listed by, when it is not listed itself (#11518).
+            ...(match.indicatorValue !== value
+              ? { range: match.indicatorValue }
+              : {}),
           }
         : { value, match: "no match" };
     });
@@ -665,12 +780,32 @@ export const LookupThreatIntelTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: best.size,
-      citationLabel: `Threat intel lookup of ${values.length} ${values.length === 1 ? "value" : "values"}: ${best.size} known-bad`,
+      ...citationSentence(AI_TOOL_CITATIONS.threatIntelLookup, {
+        values: countedValue(AI_TOOL_CITATION_PLURALS.values, values.length),
+        known: countFigure(best.size),
+      }),
       citationTarget: { type: AIChatCitationTargetType.ThreatIntel },
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget: WidgetBuilder.table({
-        title: `Threat intel (${best.size} of ${values.length} known-bad)`,
+        // In the reader's language (issue #7977), with each match's verdict.
+        words: {
+          title: aiActionSentence(AI_READ_RECORD_TABLE_TITLES.threatIntel, {
+            known: countFigure(best.size),
+            count: countFigure(values.length),
+          }),
+          cells: rows.map(
+            (row: JSONObject): Record<string, AIActionTableCell> => {
+              return {
+                match: aiActionTerm(
+                  row["match"] === "known-bad"
+                    ? AI_READ_RECORD_TABLE_TERMS.knownBad
+                    : AI_READ_RECORD_TABLE_TERMS.noMatch,
+                ),
+              };
+            },
+          ),
+        },
         columns: [
           { key: "value", title: translationKey("Value"), type: "text" },
           { key: "match", title: translationKey("Match"), type: "text" },
@@ -795,13 +930,21 @@ export const SecurityEntityActivityTool: ObservabilityTool = {
     return {
       dataForLlm: `Window: the last ${hours} hour(s), ${startTime.toISOString()} - ${endTime.toISOString()}.\n${serialized.text}`,
       rowCount: activity.length,
-      citationLabel: `Security activity of ${values.length} ${values.length === 1 ? "value" : "values"} over ${hours} ${hours === 1 ? "hour" : "hours"}`,
+      ...citationSentence(AI_TOOL_CITATIONS.securityActivity, {
+        values: countedValue(AI_TOOL_CITATION_PLURALS.values, values.length),
+        hours: countedValue(AI_TOOL_CITATION_PLURALS.hours, hours),
+      }),
       citationTarget: { type: AIChatCitationTargetType.SecurityEvents },
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget: WidgetBuilder.table({
-        title: "Entity activity",
-        description: `The last ${hours} ${hours === 1 ? "hour" : "hours"}`,
+        words: {
+          title: aiActionSentence(AI_READ_RECORD_TABLE_TITLES.entityActivity),
+          description: aiActionPluralSentence(
+            AI_READ_RECORD_TABLE_PLURAL_SENTENCES.entityActivityHours,
+            hours,
+          ),
+        },
         columns: [
           { key: "value", title: translationKey("Value"), type: "text" },
           { key: "events", title: translationKey("Events"), type: "number" },
@@ -888,16 +1031,45 @@ export function describePlaybookSteps(steps: unknown): string {
       const title: string =
         getSecurityPlaybookAction(step.action)?.title || step.action;
       const notes: Array<string> = [];
-      const waitedOn: number = step.runIf
-        ? parsed.findIndex((candidate: SecurityPlaybookStep): boolean => {
-            return candidate.id === step.runIf?.stepId;
-          })
-        : -1;
+      // Each result it waits on that the playbook still holds.
+      const clauses: Array<string> = getSecurityPlaybookStepConditions(
+        step.runIf,
+      )
+        .map((condition: SecurityPlaybookStepCondition): string => {
+          const waitedOn: number = parsed.findIndex(
+            (candidate: SecurityPlaybookStep): boolean => {
+              return candidate.id === condition.stepId;
+            },
+          );
 
-      if (step.runIf && waitedOn >= 0) {
+          return waitedOn >= 0
+            ? `step ${waitedOn + 1} ${describeSecurityPlaybookStepOutcome(parsed[waitedOn]!.action, condition.outcome)}`
+            : "";
+        })
+        .filter((clause: string): boolean => {
+          return clause.length > 0;
+        });
+
+      if (clauses.length > 0) {
         notes.push(
-          `only if step ${waitedOn + 1} ${describeSecurityPlaybookStepOutcome(parsed[waitedOn]!.action, step.runIf.outcome)}`,
+          `only if ${clauses.join(
+            getSecurityPlaybookConditionMatch(step.runIf) ===
+              SecurityPlaybookConditionMatch.Any
+              ? " or "
+              : " and ",
+          )}`,
         );
+      }
+
+      // A step that ends the run, and why it says.
+      if (step.action === SecurityPlaybookActionType.StopRun) {
+        const reason: string = (
+          (step.config as unknown as StopRunConfig).reason || ""
+        ).trim();
+
+        if (reason) {
+          notes.push(`because: ${reason}`);
+        }
       }
 
       if (step.onlyIfThreatIntelMatched) {
@@ -978,7 +1150,9 @@ export const QuerySecurityPlaybooksTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Security playbooks that are on (${serialized.rowCount})`,
+      ...citationSentence(AI_TOOL_CITATIONS.securityPlaybooksOn, {
+        count: countFigure(serialized.rowCount),
+      }),
       citationTarget: { type: AIChatCitationTargetType.SecurityPlaybooks },
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
@@ -1090,7 +1264,9 @@ export const AddSecurityCaseNoteTool: ObservabilityTool = {
     return {
       dataForLlm: `Added a note to ${caseLabel(securityCase)} (note ${created.id?.toString() || ""}). It is on the case's timeline for everyone who can read the case.`,
       rowCount: 1,
-      citationLabel: `Note on ${caseLabel(securityCase)}`,
+      ...citationSentence(AI_TOOL_CITATIONS.securityCaseNote, {
+        case: caseLabel(securityCase),
+      }),
       citationTarget: target,
       redactionCount: 0,
       isTruncated: false,
@@ -1230,7 +1406,10 @@ export const RunSecurityPlaybookTool: ObservabilityTool = {
     return {
       dataForLlm: `Started the playbook "${playbook.name || ""}" on ${caseLabel(securityCase)} (run ${created.id?.toString() || ""}). Its steps: ${steps || "none"}. A step marked "needs approval" waits on the case for a person to approve it.`,
       rowCount: 1,
-      citationLabel: `Playbook ${playbook.name || ""} on ${caseLabel(securityCase)}`,
+      ...citationSentence(AI_TOOL_CITATIONS.securityCasePlaybook, {
+        playbook: playbook.name || "",
+        case: caseLabel(securityCase),
+      }),
       citationTarget: target,
       redactionCount: 0,
       isTruncated: false,

@@ -22,4 +22,5 @@ export default interface FindAllBy<TBaseModel extends BaseModel> {
    * When omitted, the method keeps fetching until no more data is returned.
    */
   limit?: PositiveNumber | number | undefined;
+  useReadReplica?: boolean | undefined;
 }

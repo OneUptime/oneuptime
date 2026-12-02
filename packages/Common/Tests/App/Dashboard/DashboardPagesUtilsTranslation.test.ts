@@ -35,8 +35,14 @@ import {
 import { buildSyncResultSummary } from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateSyncResultUtil";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import { DEFAULT_SLO_BURN_RATE_TITLE_TEMPLATE } from "../../../Utils/Slo/SloBurnRateTemplate";
-import { formatDurationCompact } from "../../../Utils/Slo/SloDuration";
-import { translateText } from "../../../UI/Utils/TranslateTemplate";
+import {
+  formatDurationCompact,
+  formatDurationCompactInLanguage,
+} from "../../../Utils/Slo/SloDuration";
+import {
+  getGlobalTranslator,
+  translateText,
+} from "../../../UI/Utils/TranslateTemplate";
 import { JSONObject } from "../../../Types/JSON";
 
 /*
@@ -65,8 +71,8 @@ const GERMAN: Record<string, string> = {
   "Calendar month ({{timezone}})": "Kalendermonat ({{timezone}})",
   "Rolling {{count}}-day window": "Gleitendes {{count}}-Tage-Fenster",
   "Rolling {{count}}-day window_one": "Gleitendes 1-Tages-Fenster",
-  "{{percentage}}% of each month: {{budget}} of downtime in a 30-day month":
-    "{{percentage}} % jedes Monats: {{budget}} Ausfallzeit in einem 30-Tage-Monat",
+  "{{percentage}} of each month: {{budget}} of downtime in a {{days}}-day month":
+    "{{percentage}} jedes Monats: {{budget}} Ausfallzeit in einem {{days}}-Tage-Monat",
   "{{budget}} of downtime per {{count}}-day window":
     "{{budget}} Ausfallzeit pro {{count}}-Tage-Fenster",
   // Pages/Slo/Utils/BurnRateRuleForm.ts
@@ -239,7 +245,7 @@ describe("before the Dashboard sets up i18next, the helpers answer in English", 
         }),
       )[0],
     ).toBe(
-      "Deploy: v2.31.0 landed 1 minute before the end of this window — deployments and config changes are the most common cause of behavior shifts.",
+      "Deploy: v2.31.0 landed 1\u00A0minute before the end of this window — deployments and config changes are the most common cause of behavior shifts.",
     );
   });
 
@@ -249,15 +255,17 @@ describe("before the Dashboard sets up i18next, the helpers answer in English", 
     ).toBe("2 Minutes");
   });
 
-  test("a template sync keeps its raw counts", () => {
+  // The summary is in the language of the translator it is handed: here the global instance's, English.
+  test("a template sync writes its counts as English writes numbers (#7710)", () => {
     expect(
       buildSyncResultSummary({
         subject: "labels",
         syncedMonitors: 10000,
         totalLinkedMonitors: 10000,
+        translator: getGlobalTranslator(),
       }).message,
     ).toBe(
-      "Synced labels onto 10000 monitors (10000 linked to this template).",
+      "Synced labels onto 10,000 monitors (10,000 linked to this template).",
     );
   });
 });
@@ -303,9 +311,17 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
       describeSloWindow({ windowType: SloWindowType.Rolling, windowDays: 28 }),
     ).toBe("Gleitendes 28-Tage-Fenster");
 
-    // 99.9% over 30 days allows 0.1% of 30 days.
-    const budget: string = formatDurationCompact(
+    /*
+     * 99.9% over 30 days allows 0.1% of 30 days, written in German units
+     * and with a German decimal comma (#6925): never "43m 12s" and "0.1 %".
+     */
+    const budget: string = formatDurationCompactInLanguage(
       Math.round(0.001 * 30 * 24 * 60 * 60),
+      "de",
+    );
+
+    expect(budget).not.toBe(
+      formatDurationCompact(Math.round(0.001 * 30 * 24 * 60 * 60)),
     );
 
     expect(
@@ -320,7 +336,9 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
         targetPercentage: 99.9,
         windowType: SloWindowType.CalendarMonth,
       }),
-    ).toBe(`0.1 % jedes Monats: ${budget} Ausfallzeit in einem 30-Tage-Monat`);
+    ).toBe(
+      `0,1${String.fromCharCode(0xa0)}% jedes Monats: ${budget} Ausfallzeit in einem 30-Tage-Monat`,
+    );
   });
 
   test("the burn rate form's description is read in the language of the moment", () => {
@@ -375,10 +393,10 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
     );
 
     expect(one[0]).toBe(
-      "Deploy: v2.31.0 kam 1 Minute vor dem Ende dieses Zeitfensters — Deployments und Konfigurationsänderungen sind die häufigste Ursache für Verhaltensänderungen.",
+      "Deploy: v2.31.0 kam 1\u00A0Minute vor dem Ende dieses Zeitfensters — Deployments und Konfigurationsänderungen sind die häufigste Ursache für Verhaltensänderungen.",
     );
     expect(several[0]).toBe(
-      "Deploy: v2.31.0 kam 3 Minuten vor dem Ende dieses Zeitfensters — Deployments und Konfigurationsänderungen sind die häufigste Ursache für Verhaltensänderungen.",
+      "Deploy: v2.31.0 kam 3\u00A0Minuten vor dem Ende dieses Zeitfensters — Deployments und Konfigurationsänderungen sind die häufigste Ursache für Verhaltensänderungen.",
     );
     expect(several).toContain(
       "Incident: API down wurde in diesem Zeitfenster gemeldet — es könnte dieselbe Ursache haben.",
@@ -410,7 +428,7 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
       });
 
     expect(scopes[0]?.description).toBe(
-      `Jedes Log aus dem Trace des letzten Auftretens, bis zu ${WINDOW_MINUTES} Minuten davor und danach.`,
+      `Jedes Log aus dem Trace des letzten Auftretens, bis zu ${WINDOW_MINUTES}\u00A0Minuten davor und danach.`,
     );
   });
 
@@ -467,8 +485,8 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
     expect(sublabels).toEqual([
       "2 melden nicht",
       "1 Umgebung getrennt",
-      "in den letzten 24 Stunden",
-      "in den letzten 15 Min. gesehen",
+      "in den letzten 24\u00A0Stunden",
+      "in den letzten 15\u00A0Min. gesehen",
     ]);
   });
 
@@ -512,6 +530,7 @@ describe("in German, the page helpers and Utils translate whole sentences", () =
         subject: "labels",
         syncedMonitors: 2,
         totalLinkedMonitors: 2,
+        translator: getGlobalTranslator(),
       }).message,
     ).toBe(
       "Labels auf 2 Monitore übertragen (2 mit dieser Vorlage verknüpft).",

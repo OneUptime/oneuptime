@@ -3,6 +3,7 @@ import DashboardKubernetesNamespaceListComponent from "Common/Types/Dashboard/Da
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardKubernetesResourceListBase from "./DashboardKubernetesResourceListBase";
@@ -20,6 +21,7 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 const ATTRIBUTE_TO_COLUMN: AttributeToColumnMap = {
   "k8s.namespace.name": "name",
@@ -37,8 +39,8 @@ const COLUMNS: Array<ResourceListColumn> = [
 
 function renderNamespaceRow(r: KubernetesResource): ReactElement {
   const id: string = (r._id as string) || "";
-  const name: string = (r.name as string) || "Unnamed";
-  const clusterName: string = (r.kubernetesCluster?.name as string) || "—";
+  const name: string = (r.name as string) || getUnnamedText();
+  const clusterName: string | undefined = r.kubernetesCluster?.name as string;
   const clusterId: string = (r.kubernetesClusterId?.toString() as string) || "";
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -62,10 +64,16 @@ function renderNamespaceRow(r: KubernetesResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {clusterName}
-      </td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
+      <ResourceListNameCell
+        name={clusterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -87,8 +95,8 @@ const NAMESPACE_LEGEND: Array<HoneycombLegendItem> = [
 
 function buildNamespaceTile(r: KubernetesResource): HoneycombTile {
   const id: string = (r._id as string) || "";
-  const name: string = (r.name as string) || "Unnamed";
-  const clusterName: string = (r.kubernetesCluster?.name as string) || "—";
+  const name: string = (r.name as string) || getUnnamedText();
+  const clusterName: string | undefined = r.kubernetesCluster?.name as string;
   const clusterId: string = (r.kubernetesClusterId?.toString() as string) || "";
   const phase: string = (r.phase as string) || "Unknown";
   const phaseStyle: { dot: string; legendLabel: string } =
@@ -129,7 +137,10 @@ const DashboardKubernetesNamespaceListComponentElement: FunctionComponent<
       componentType={DashboardComponentType.KubernetesNamespaceList}
       widgetProps={props}
       title={args.title}
-      pluralLabel="namespaces"
+      countLabel={{
+        one: "{{count}} namespace",
+        other: "{{count}} namespaces",
+      }}
       emptyMessage="No namespaces found"
       emptyIcon={IconProp.Folder}
       columns={COLUMNS}

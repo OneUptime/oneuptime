@@ -57,7 +57,7 @@ Un nouveau moniteur démarre sur **Cloud Stopped Reporting**, sous **Sur quoi al
 
 ### Vérifier les critères
 
-Ouvrez chaque critère sous **Critères du moniteur** et vérifiez sa **Métrique**, son **Agrégation**, sa **Condition** et son **Seuil**. Un modèle les remplit. Avec **Custom Metric** ou **Avancé**, le moniteur démarre avec les critères par défaut, qui ne détectent que l'absence de données envoyées par la métrique : définissez donc votre propre seuil.
+Ouvrez chaque critère sous **Critères** et vérifiez sa **Métrique**, son **Agrégation**, sa **Condition** et son **Seuil**. Un modèle les remplit. Avec **Custom Metric** ou **Avancé**, le moniteur démarre avec les critères par défaut, qui ne détectent que l'absence de données envoyées par la métrique : définissez donc votre propre seuil.
 
 ### Créer le moniteur
 
@@ -84,7 +84,7 @@ Cliquez sur **Créer un moniteur**. OneUptime ouvre la page du moniteur et l'év
 
 Un filtre ne restreint qu'une série qui porte son label : `openstack_nova_up` n'a pas de projet, donc un filtre de projet la laisse telle quelle.
 
-Gardez une fenêtre d'au moins trois collectes de ce que vous lisez : 6 minutes pour compute, network, volume et placement, 15 pour identity et image. Une fenêtre plus courte ne contient pas assez de collectes pour que **All Values** désigne une durée.
+Gardez une fenêtre d'au moins trois collectes de ce que vous lisez : 6 minutes pour compute, network, volume et placement, 15 pour identity et image. Une fenêtre plus courte ne contient pas assez de collectes pour que l'option **Toutes les valeurs** désigne une durée.
 
 ## Attributs d'identité
 
@@ -752,8 +752,8 @@ Un critère compare une des requêtes ou formules du moniteur à un seuil. Les c
 | Champ | Rôle |
 | --- | --- |
 | **Métrique** | La requête ou la formule à vérifier, par son nom de variable. |
-| **Agrégation** | Comment les valeurs de la fenêtre deviennent une seule réponse : **Moyenne**, **Somme**, **Maximum Value**, **Minimum Value**, **All Values** (chaque valeur doit correspondre, sur toute la fenêtre) ou **Any Value** (une seule suffit). |
-| **Condition** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** ou **Égal à** - ou une condition d'anomalie : **Anomalously High**, **Anomalously Low** ou **Anomalous**. **Aucune donnée** correspond quand la requête n'a rien envoyé dans la fenêtre, **Données reçues** quand elle a envoyé quoi que ce soit. **Devrait dépasser** et **Devrait passer sous** correspondent quand la tendance de la métrique sur la fenêtre aura franchi le seuil à la fin de l'**Horizon**. |
+| **Agrégation** | Comment les valeurs de la fenêtre deviennent une seule réponse : **Moyenne**, **Somme**, **Valeur maximale**, **Valeur minimale**, **Toutes les valeurs** (chaque valeur doit correspondre, sur toute la fenêtre) ou **Au moins une valeur** (une seule suffit). |
+| **Condition** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à**, **Égal à** ou **Différent de** - ou une condition d'anomalie : **Anormalement élevé**, **Anormalement bas** ou **Anormal**. **Aucune donnée** correspond quand la requête n'a rien envoyé dans la fenêtre, **Données reçues** quand elle a envoyé quoi que ce soit. **Devrait dépasser** et **Devrait passer sous** correspondent quand la tendance de la métrique sur la fenêtre aura franchi le seuil à la fin de l'**Horizon**. |
 | **Seuil** | La valeur à laquelle comparer. Une liste d'unités l'accompagne quand la métrique a une unité. Non affiché pour les conditions d'anomalie. |
 | **Sensibilité** | Conditions d'anomalie uniquement. **Faible** (4σ), **Moyen** (3σ, par défaut) ou **Élevé** (2σ). |
 | **Fenêtre de référence** | Conditions d'anomalie uniquement. 14 jours (par défaut), 28, 60 ou 90 jours d'historique. |
@@ -774,8 +774,8 @@ Un moniteur que vous ne construisez pas à partir d'un modèle démarre avec deu
 
 | Ordre | Critère | Correspond quand | Alors |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | La première requête n'a aucune donnée pendant toute la fenêtre | Passe le moniteur à **Hors ligne** et déclare l'incident « _monitor name_ is offline », qui se résout de lui-même quand le moniteur se rétablit. |
-| 2 | Check if _monitor name_ is online | La première requête a des données | Passe le moniteur à **Opérationnel**. |
+| 1 | Vérifier si _nom du moniteur_ est hors ligne | La première requête n'a aucune donnée pendant toute la fenêtre | Passe le moniteur à **Hors ligne** et déclare l'incident « _nom du moniteur_ est hors ligne », qui se résout de lui-même quand le moniteur se rétablit. |
+| 2 | Vérifier si _nom du moniteur_ est en ligne | La première requête a des données | Passe le moniteur à **Opérationnel**. |
 
 > [!IMPORTANT]
 > Une valeur de `0` est une donnée : une métrique souvent à zéro, comme les redémarrages ou les erreurs, ne met donc pas le moniteur hors ligne. Pour alerter sur une valeur, partez d'un modèle ou ajoutez un critère avec un seuil. Quand aucune donnée n'arrive du tout et qu'aucun critère ne correspond, le moniteur garde son statut et les incidents ouverts le restent : le silence n'est pas un rétablissement. Le temps pendant lequel OneUptime lui-même ne recevait rien n'est jamais une absence de données : une vérification dont la fenêtre le contient attend à la place, comme l'explique [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).

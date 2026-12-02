@@ -29,11 +29,11 @@ A partir dos quatro carimbos de tempo, a sonda calcula o **desvio do relógio**,
 > [!NOTE]
 > O desvio é medido em relação ao próprio relógio da sonda. As sondas do OneUptime Cloud mantêm seus relógios sincronizados. Em uma [sonda personalizada](/docs/probe/custom-probe), mantenha também o relógio do host sincronizado, com chrony ou systemd-timesyncd, ou um alerta de desvio pode ser sobre a sonda e não sobre o servidor.
 
-Um servidor que responde não é consultado de novo, mesmo quando responde sem uma hora confiável. Silêncio, uma porta recusada e uma consulta DNS com falha são repetidos com uma nova solicitação. Quando o servidor não responde de forma alguma, a sonda também traça a rota até ele e anexa o que encontrou como **Network Path at Time of Failure**. Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu servidor como offline.
+Um servidor que responde não é consultado de novo, mesmo quando responde sem uma hora confiável. Silêncio, uma porta recusada e uma consulta DNS com falha são repetidos com uma nova solicitação. Quando o servidor não responde de forma alguma, a sonda também traça a rota até ele e anexa o que encontrou como **Caminho de rede no momento da falha**. Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu servidor como offline.
 
 ## Antes de começar
 
-- **Uma função que possa criar monitores**: Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou uma função personalizada com a permissão Create Monitor.
+- **Uma função que possa criar monitores**: Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de monitores ou Membro de monitores, ou uma função personalizada com a permissão Create Monitor.
 - **Uma sonda que alcance a porta UDP 123 do servidor.** Qualquer sonda pode verificar um servidor de hora público. Para um servidor em uma rede privada, use uma [sonda personalizada](/docs/probe/custom-probe) dentro dessa rede. Um firewall na frente do servidor precisa deixar passar UDP, não apenas TCP, a partir dos [endereços IP das sondas do OneUptime Cloud](/docs/configuration/ip-addresses) ou da sua sonda personalizada.
 
 ## Criar um monitor NTP
@@ -43,21 +43,21 @@ Um servidor que responde não é consultado de novo, mesmo quando responde sem u
 
 Acesse **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, digite `ntp` na caixa de pesquisa e escolha **NTP**. Ele também aparece em **Mais tipos de monitor**, no grupo Rede.
 
-### Dar um nome
-
-Informe um **Nome**, como `Servidor de hora GPS`, e clique em **Próximo**.
-
 ### Informar o servidor
 
-Em **Servidor NTP**, informe o nome do host ou o endereço IP do servidor, como `time.example.com` ou `192.168.1.10`. A solicitação vai para a porta 123. Para usar outra porta, abra **Mais campos** e defina a **Porta**.
+Em **Servidor NTP**, informe o nome do host ou o endereço IP do servidor, como `time.example.com` ou `192.168.1.10`. A solicitação vai para a porta 123.
+
+### Dar um nome
+
+O **Nome** é preenchido com o que você informou, como `time.example.com`. Mantenha-o ou informe um seu, como `Servidor de hora GPS`, e clique em **Próximo**.
 
 ### Testar
 
-Clique em **Testar monitor**, escolha uma sonda em **Selecionar Sonda** e clique em **Executar teste**. **Resultado do Teste do Monitor** mostra se o servidor respondeu, se está sincronizado, o seu estrato e o quanto o seu relógio está desviado.
+Para usar outra porta, abra **Mais campos** em **Alvo do monitor** e defina a **Porta**. Clique em **Testar monitor**: o teste começa em uma sonda que verifica o monitor. Se quiser, escolha outra em **Selecionar Sonda** e depois clique em **Executar teste**. **Resultado do Teste do Monitor** mostra se o servidor respondeu, se está sincronizado, o seu estrato e o quanto o seu relógio está desviado. Ele também diz qual critério a resposta atende e o que viria a seguir: o status, o incidente ou alerta, e quem é avisado.
 
 ### Revisar os critérios
 
-**Critérios do monitor** começa com os [critérios padrão](#critérios-padrão): offline quando o servidor não fornece uma hora confiável, online quando fornece. Altere-os se precisar e clique em **Próximo**.
+**Critérios** começa com os [critérios padrão](#critérios-padrão): offline quando o servidor não fornece uma hora confiável, online quando fornece. Altere-os se precisar e clique em **Próximo**.
 
 ### Escolher as sondas e criar
 
@@ -112,14 +112,14 @@ Com dois ou mais filtros, **Condição de correspondência** decide se **Todos**
 
 Um novo monitor NTP começa com dois critérios:
 
-- **Offline** — o servidor não responde, não está sincronizado ou o seu relógio está a `1000` ms ou mais do relógio da sonda. O monitor é marcado como **Offline** e é criado um incidente chamado "_nome do monitor_ is not serving good time". Ele se resolve sozinho quando o servidor volta a fornecer uma hora confiável.
+- **Offline** — o servidor não responde, não está sincronizado ou o seu relógio está a `1000` ms ou mais do relógio da sonda. O monitor é marcado como **Offline** e é criado um incidente chamado "_nome do monitor_ não fornece uma hora confiável". Ele se resolve sozinho quando o servidor volta a fornecer uma hora confiável.
 - **Online** — o servidor responde, está sincronizado e o seu relógio está a menos de `1000` ms do relógio da sonda. O monitor é marcado como **Operacional**.
 
 Os critérios são verificados de cima para baixo, e o primeiro que corresponder decide o que acontece. Um servidor que responde com a hora errada é tratado de propósito como fora do ar: todo cliente que o segue também pegaria essa hora.
 
 ### Avaliar durante um período de tempo
 
-**Avaliar este critério durante um período de tempo** é uma caixa de seleção abaixo de cada filtro NTP. Ative-a para julgar uma janela de verificações passadas em vez da mais recente: escolha uma agregação em **Avaliar** e uma janela, de 2 a 60 minutos, em **Nos últimos (em minutos)**. Só as verificações que o servidor respondeu têm estrato, desvio e dispersão raiz, então uma janela de silêncio não tem dados para esses filtros, e **Se não houver dados** decide o que acontece.
+**Avaliar este critério durante um período de tempo** é uma caixa de seleção abaixo de cada filtro NTP. Ative-a para julgar uma janela de verificações passadas em vez da mais recente: escolha uma agregação em **Avaliar** e uma janela, de 2 minutos a 24 horas, em **No último período de**. Só as verificações que o servidor respondeu têm estrato, desvio e dispersão raiz, então uma janela de silêncio não tem dados para esses filtros, e **Se não houver dados** decide o que acontece.
 
 ### Critérios de exemplo
 
@@ -133,7 +133,7 @@ Os critérios são verificados de cima para baixo, e o primeiro que corresponder
 ## Solução de problemas
 
 :::details O servidor está no ar, mas o monitor diz que ele não respondeu
-A solicitação ou a resposta se perdeu no caminho. Um firewall que permite TCP mas não UDP, uma regra `restrict` do ntpd ou `allow` do chrony que deixa de fora o endereço da sonda, ou um servidor que só escuta em uma interface interna, todos se parecem com isso. **Network Path at Time of Failure** mostra até onde a rota chegou. Libere a sonda ou verifique o servidor a partir de uma [sonda personalizada](/docs/probe/custom-probe) dentro da rede.
+A solicitação ou a resposta se perdeu no caminho. Um firewall que permite TCP mas não UDP, uma regra `restrict` do ntpd ou `allow` do chrony que deixa de fora o endereço da sonda, ou um servidor que só escuta em uma interface interna, todos se parecem com isso. **Caminho de rede no momento da falha** mostra até onde a rota chegou. Libere a sonda ou verifique o servidor a partir de uma [sonda personalizada](/docs/probe/custom-probe) dentro da rede.
 :::
 
 :::details O monitor diz que o servidor recusou a solicitação

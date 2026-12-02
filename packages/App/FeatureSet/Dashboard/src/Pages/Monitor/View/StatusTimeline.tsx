@@ -16,9 +16,10 @@ import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import StateChangeCauseModal, {
+  useWordStateChangeCause,
+} from "../../../Components/StateTimeline/StateChangeCause";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import ModelStatusTimeline from "Common/UI/Components/StatusTimeline/ModelStatusTimeline";
@@ -42,11 +43,19 @@ import MonitorStatusEventDelete, {
 } from "Common/Utils/Monitor/MonitorStatusEventDelete";
 import { KEPT_STATUS_HISTORY_DAYS } from "Common/Types/StateTimeline/RowsKeptOnDelete";
 import SimpleLogViewer from "Common/UI/Components/SimpleLogViewer/SimpleLogViewer";
+import TrimmedLogNote from "Common/UI/Components/SimpleLogViewer/TrimmedLogNote";
+import StoredCheckEvidence from "Common/Utils/Monitor/StoredCheckEvidence";
 import {
   getStateTimelineDurationColumn,
   getStateTimelineEndsAtColumn,
 } from "Common/UI/Components/StateTimeline/StateTimelineColumns";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
+import {
+  isRecordNameAsWritten,
+  translateRecordName,
+} from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import MonitoringOffIndicator from "Common/UI/Components/StateTimeline/MonitoringOffIndicator";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
@@ -156,11 +165,21 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
 
   const [showViewLogsModal, setShowViewLogsModal] = useState<boolean>(false);
   const [logs, setLogs] = useState<string>("");
+  // The check the row kept was cut to its size limit (StoredCheckEvidence).
+  const [isLogTrimmed, setIsLogTrimmed] = useState<boolean>(false);
 
-  const [showRootCause, setShowRootCause] = useState<boolean>(false);
-  const [rootCause, setRootCause] = useState<string>("");
+  /*
+   * The status event whose cause View Cause shows: its root cause and the
+   * check it kept, whose findings it is worded from (StateChangeCause).
+   */
+  const [shownCause, setShownCause] = useState<{
+    rootCause: string;
+    changeLog: unknown;
+  } | null>(null);
 
   const translator: Translator = useTranslator();
+  const wordCause: (data: { cause: string; log: unknown }) => string =
+    useWordStateChangeCause();
 
   /*
    * The one event a delete would be refused for - the monitor's only event,
@@ -268,7 +287,7 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
   ): string => {
     const name: string = status?.name?.toString() || "";
 
-    return name ? translator.translateText(name) || name : "";
+    return translateRecordName(translator, StateListType.MonitorStatus, name);
   };
 
   /*
@@ -532,8 +551,17 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
           onFetchSuccess={() => {
             void loadDeleteLock();
           }}
+          /*
+           * Time with the monitor's monitoring off (issue #6480): marked on
+           * its entries, and drawn and counted apart from its statuses.
+           */
+          monitoringOffColumn="isMonitoringOff"
+          // And what paused it, when a pause left the time out (#11433).
+          pausedByColumn="pausedBy"
           causeColumn="rootCause"
           noCauseText={NO_ROOT_CAUSE_TEXT}
+          // In the reader's language, as the table's View Cause (#9752).
+          wordCause={wordCause}
           logColumn="statusChangeLog"
           logsDescription={LOGS_DESCRIPTION}
           noLogsText={NO_LOGS_TEXT}
@@ -578,6 +606,8 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
         selectMoreFields={{
           statusChangeLog: true,
           rootCause: true,
+          isMonitoringOff: true,
+          pausedBy: true,
         }}
         actionButtons={[
           {
@@ -588,13 +618,12 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
               item: MonitorStatusTimeline,
               onCompleteAction: VoidFunction,
             ) => {
-              setRootCause(
-                item["rootCause"]
+              setShownCause({
+                rootCause: item["rootCause"]
                   ? item["rootCause"].toString()
-                  : translator.translateText(NO_ROOT_CAUSE_TEXT) ||
-                      NO_ROOT_CAUSE_TEXT,
-              );
-              setShowRootCause(true);
+                  : "",
+                changeLog: item["statusChangeLog"],
+              });
 
               onCompleteAction();
             },
@@ -611,6 +640,9 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
                 item["statusChangeLog"]
                   ? JSON.stringify(item["statusChangeLog"], null, 2)
                   : translator.translateText(NO_LOGS_TEXT) || NO_LOGS_TEXT,
+              );
+              setIsLogTrimmed(
+                StoredCheckEvidence.isTrimmed(item["statusChangeLog"]),
               );
               setShowViewLogsModal(true);
 
@@ -683,12 +715,29 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
                 throw new BadDataException("Monitor Status not found");
               }
 
+              /*
+               * A status held with monitoring off says so, as the timeline's
+               * entry does (issue #6480): turning monitoring off or on
+               * starts a status event with the same status. The table's
+               * pill size, as Currently Active's in the Ends At column.
+               */
               return (
-                <Statusbubble
-                  color={item.monitorStatus.color || Black}
-                  shouldAnimate={false}
-                  text={item.monitorStatus.name || "Unknown"}
-                />
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Statusbubble
+                    color={item.monitorStatus.color || Black}
+                    shouldAnimate={false}
+                    text={item.monitorStatus.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.MonitorStatus,
+                      item.monitorStatus.name,
+                    )}
+                  />
+                  {item.isMonitoringOff ? (
+                    <MonitoringOffIndicator pausedBy={item.pausedBy} />
+                  ) : (
+                    <></>
+                  )}
+                </div>
               );
             },
           },
@@ -715,6 +764,7 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
           submitButtonText={"Close"}
           submitButtonStyleType={ButtonStyleType.NORMAL}
         >
+          <TrimmedLogNote isTrimmed={isLogTrimmed} />
           <SimpleLogViewer title="Status Change Log" height="500px">
             {logs}
           </SimpleLogViewer>
@@ -723,20 +773,14 @@ const StatusTimeline: FunctionComponent<PageComponentProps> = (
         <></>
       )}
 
-      {showRootCause ? (
-        <ConfirmModal
-          title={"Root Cause"}
-          description={
-            <div>
-              <MarkdownViewer text={rootCause} />
-            </div>
-          }
-          isLoading={false}
-          onSubmit={() => {
-            setShowRootCause(false);
+      {shownCause ? (
+        <StateChangeCauseModal
+          rootCause={shownCause.rootCause}
+          changeLog={shownCause.changeLog}
+          noCauseText={NO_ROOT_CAUSE_TEXT}
+          onClose={() => {
+            setShownCause(null);
           }}
-          submitButtonText={"Close"}
-          submitButtonType={ButtonStyleType.NORMAL}
         />
       ) : (
         <></>

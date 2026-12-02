@@ -104,6 +104,7 @@ const METRIC_FIELD_TITLES: Record<string, string> = {
   Proxmox: "Proxmox Metric",
   OpenStack: "OpenStack Metric",
   VMware: "VMware Metric",
+  "XCP-ng": "XCP-ng Metric",
   Ceph: "Ceph Metric",
   "Storage Array": "Storage Array Metric",
   IoT: "IoT Metric",
@@ -160,6 +161,12 @@ const TYPES: Array<InfrastructureType> = [
     stepForm: "VMwareMonitor/VMwareMonitorStepForm.tsx",
     picker: "VMwareMonitor/VMwareTemplatePicker.tsx",
     configurationTitle: "VMware Monitor Configuration",
+  },
+  {
+    name: "XCP-ng",
+    stepForm: "XcpNgMonitor/XcpNgMonitorStepForm.tsx",
+    picker: "XcpNgMonitor/XcpNgTemplatePicker.tsx",
+    configurationTitle: "XCP-ng Monitor Configuration",
   },
   {
     name: "Ceph",
@@ -609,6 +616,9 @@ describe("a resource's Recommendations use the picker's category names", () => {
       "Control Plane",
     ],
     [MonitorRecommendationResourceType.VMware, "Host", "ESXi Host"],
+    // An XCP-ng pool's headings are its templates' own words.
+    [MonitorRecommendationResourceType.XcpNg, "VM", "VM"],
+    [MonitorRecommendationResourceType.XcpNg, "Storage", "Storage"],
   ])(
     "%s %s reads %s",
     (
@@ -795,7 +805,23 @@ describe("a resource's Recommendations use the picker's category names", () => {
     );
 
     expect(list).toContain("getAlertTemplateCategoryLabel(");
-    expect(list).toContain("translator.translateText(categoryLabel)");
+    /*
+     * The label, or - for a type that names no headings (a host's, a
+     * service's) - the catalog's category, looked up as it is.
+     */
+    expect(list).toContain(
+      "translator.translateText(categoryLabel || group.category)",
+    );
+  });
+
+  test("an App Platforms app's categories have headings: what fails, traffic that stops, how slow", () => {
+    expect(
+      ALERT_TEMPLATE_CATEGORIES_BY_RESOURCE_TYPE[
+        MonitorRecommendationResourceType.CloudApp
+      ]?.map((category: AlertTemplateCategory): string => {
+        return category.label;
+      }),
+    ).toEqual(["Errors", "Throughput", "Latency"]);
   });
 });
 
@@ -834,8 +860,8 @@ describe("the words, in every language", () => {
     AGGREGATION_DESCRIPTION,
   ];
 
-  test("there are sixteen languages besides English", () => {
-    expect(NON_ENGLISH).toHaveLength(16);
+  test("there are seventeen languages besides English", () => {
+    expect(NON_ENGLISH).toHaveLength(17);
   });
 
   test.each(ADDED)(

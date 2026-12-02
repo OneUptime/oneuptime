@@ -26,7 +26,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een rol die mensen mag uitnodigen.** Project Owner, Project Admin of een rol met de machtiging **Invite New Members**. U kunt mensen alleen uitnodigen voor een team waarvan u zelf de machtigingen hebt, omdat een uitnodiging hun de toegang van het team geeft.
+- **Een rol die mensen mag uitnodigen.** Projecteigenaar, Projectbeheerder of een rol met de machtiging **Invite New Members**. U kunt mensen alleen uitnodigen voor een team waarvan u zelf de machtigingen hebt, omdat een uitnodiging hun de toegang van het team geeft.
 - **In OneUptime Cloud: ruimte in uw abonnement.** Iedereen in het project is een plaats op de factuur, vanaf het moment van de uitnodiging. Het Free-abonnement heeft ruimte voor één persoon. Zie [Facturering en gebruik](/docs/configuration/billing#uw-abonnement-en-plaatsen).
 - **Geen SCIM Push Groups.** Zolang uw identiteitsprovider de teams van het project via SCIM Push Groups beheert, nodigt u mensen daar uit en verwijdert u ze daar, niet in OneUptime.
 
@@ -43,15 +43,17 @@ Klik op **Gebruiker uitnodigen**. Het dialoogvenster **Nieuwe gebruiker uitnodig
 
 ### Het e-mailadres invullen
 
-Vul het adres in bij **E-mail**. Gebruikt nog geen OneUptime-account dit adres, dan vraagt het dialoogvenster ook om een **Naam**, waarmee het nieuwe account begint.
+Vul het adres in bij **E-mail**. Terwijl u typt, stelt **E-mail** personen uit het project voor op naam of adres, en laat het zien wie **Uitgenodigd** is en wie **Al in dit team** zit: klik op een persoon om het adres in te vullen. Op een zelfgehoste server krijgt een hoofdbeheerder ook de andere accounts van de server aangeboden, gemarkeerd met **Nog niet in dit project**, en iedereen die mensen mag uitnodigen ook, zodra een hoofdbeheerder dat toestaat in het Admin Dashboard. Voor een adres dat u zelf typt, vraagt het dialoogvenster ook om een **Naam**, die optioneel is: heeft deze persoon nog geen OneUptime-account, dan wordt het met die naam aangemaakt. Tot de persoon accepteert, toont het project die persoon met die naam, of alleen met het adres, nooit met de naam of foto van het eigen account. De uitnodigingsformulieren in het Admin Dashboard stellen personen op dezelfde manier voor.
 
 ### Het team kiezen
 
-**Team** begint bij het ledenteam van het project: het team dat Project Member voor het hele project heeft, of anders het team met de naam Members. Kies een ander team om meer of minder toegang te geven. **Team** blijft leeg als het project zo'n team niet heeft, of als u zelf niemand voor dat team zou mogen uitnodigen.
+**Team** begint bij het ledenteam van het project: het team dat Projectlid voor het hele project heeft, of anders het team met de naam Members. Kies een ander team om meer of minder toegang te geven. **Team** blijft leeg als het project zo'n team niet heeft, of als u zelf niemand voor dat team zou mogen uitnodigen.
 
 ### De uitnodiging versturen
 
 Klik op **Uitnodigen**. OneUptime e-mailt de uitnodiging en opent de pagina van die persoon. Tot de acceptatie staat die persoon als **Uitnodiging verzonden**.
+
+Op een zelfgehoste server die nog geen e-mail kan versturen, gaat er geen e-mail uit en staat die persoon als **Uitgenodigd**. Een hoofdbeheerder ziet eerst **Stuur ze hun uitnodigingslink**: kopieer de link, stuur die zelf naar die persoon en klik dan op **Klaar**. Ieder ander vraagt de beheerder van de server om [e-mail in te stellen](/docs/emails/smtp#het-formulier-openen). E-mail die later wordt ingesteld, verstuurt de uitnodigingen van daarvoor niet: de persoon komt binnen met de uitnodigingslink, of door zich te registreren met het uitgenodigde adres.
 :::
 
 > [!TIP]
@@ -59,11 +61,17 @@ Klik op **Uitnodigen**. OneUptime e-mailt de uitnodiging en opent de pagina van 
 
 ## Een uitnodiging accepteren
 
-De uitnodigingsmail noemt het project. De knop erin is **Create Your Account** voor wie nog geen OneUptime-account heeft, en **Sign In to OneUptime** voor wie er al een heeft. Na het inloggen accepteert de persoon op een van twee plekken:
+De uitnodigingsmail noemt het project en wie de persoon heeft uitgenodigd. De knop erin is **Create Your Account** voor wie nog geen OneUptime-account heeft, en **Sign In to OneUptime** voor wie er al een heeft. Gaat SSO de aanmelding van de persoon beheren, omdat het project de aanmelding van zijn mensen met SSO beheert en elk ander project waartoe de persoon behoort ook, of omdat de hele server SSO vereist, dan zegt de mail dat in plaats daarvan, en de knop erin is **Sign In with SSO**.
+
+**Create Your Account** opent de registratiepagina met het adres en de naam die u typte al ingevuld, en zegt welk project de persoon uitnodigt en wie. Wie zich daar registreert, komt in het project, zonder nog iets te hoeven accepteren. **Sign In with SSO** opent dezelfde pagina, die single sign-on aanbiedt in plaats van een wachtwoord: wie zich daar aanmeldt met een van de identiteitsproviders van het project, komt in het project.
+
+Op een zelfgehoste server die nog geen e-mail kan versturen, krijgt niemand een e-mail: de uitnodigingslink die de persoon in plaats daarvan krijgt, opent dezelfde registratiepagina, of de inlogpagina voor wie al een account heeft.
+
+Wie inlogt, of zich op een andere manier registreert, accepteert op een van twee plekken:
 
 | Waar de persoon is | Wat die ziet | Waar die op klikt |
 | --- | --- | --- |
-| Nog in geen enkel project | De uitnodiging, op de pagina waar die na het inloggen terechtkomt | **Accept & Join**, of **Decline** |
+| Nog in geen enkel project | De uitnodiging, op de pagina waar die na het inloggen terechtkomt | **Accept & Join**, of **Weigeren** |
 | Al in een ander project | De openstaande uitnodiging bij de bel rechtsboven, die **Projectuitnodigingen** opent | **Accepteren**, of **Afwijzen** |
 
 Na het accepteren zit de persoon meteen in het project, met de machtigingen van het team en de meldingsinstellingen waarmee elk lid begint: zie [Waarmee u begint](/docs/notifications/index#waarmee-je-begint). Weigeren verwijdert de uitnodiging, dus later toetreden vraagt een nieuwe.
@@ -74,9 +82,9 @@ Na het accepteren zit de persoon meteen in het project, met de machtigingen van 
 
 | Kolom | Wat die toont |
 | --- | --- |
-| **Gebruiker** | Naam en e-mailadres. |
+| **Gebruiker** | Naam en e-mailadres. Tot de persoon accepteert, de naam die u voor die persoon typte, als die er is. |
 | **Teams** | Elk team van het project waarin die persoon zit of waarvoor die is uitgenodigd. |
-| **Status** | **Lid** zodra die persoon is toegetreden, met het aantal nog niet geaccepteerde uitnodigingen voor andere teams. **Uitnodiging verzonden** tot dan. |
+| **Status** | **Lid** zodra die persoon is toegetreden, met het aantal nog niet geaccepteerde uitnodigingen voor andere teams. **Uitnodiging verzonden** tot dan, of **E-mail niet verzonden** als de maildienst de laatste uitnodigingsmail heeft geweigerd. Op een zelfgehoste server die nog geen e-mail kan versturen, in plaats daarvan **Uitgenodigd**: de uitnodiging wordt aangemaakt, maar er gaat geen e-mail uit. |
 
 Filter de lijst op **Gebruiker**, **Status** of **Team**. Klik op een rij om de pagina van die persoon te openen:
 
@@ -84,7 +92,7 @@ Filter de lijst op **Gebruiker**, **Status** of **Team**. Klik op een rij om de 
 | --- | --- |
 | **Profiel** | Naam, e-mailadres, foto en gebruikers-ID. |
 | **Teams** | De teams waarin die persoon zit. Voeg hier een team toe of verwijder er een. |
-| **Gereedheid**, **Meldingsmethoden**, **Bereikbaarheidsregels** | Of die persoon kan worden opgeroepen, en hoe. Zichtbaar voor Project Owners, Project Admins, de persoon zelf en iedereen die de meldingsregels van anderen mag lezen. Zie [Gereedheid en rapporten](/docs/on-call/readiness). |
+| **Gereedheid**, **Meldingsmethoden**, **Hoe ik bereikbaar ben** | Of die persoon kan worden opgeroepen, en hoe. Zichtbaar voor Projecteigenaren, Projectbeheerders, de persoon zelf en iedereen die de meldingsregels van anderen mag lezen. Zie [Gereedheid en rapporten](/docs/on-call/readiness). |
 | **Aangepaste velden** | De aangepaste velden van het project voor personen, als het die heeft. |
 | **Verwijderen uit project** | Die persoon uit het project halen. |
 
@@ -99,6 +107,8 @@ Klik bij **Gebruikers** op de persoon en daarna op **Teams**.
 
 Klik op **Uitnodigen**, kies het **Team** en klik in het dialoogvenster op **Uitnodigen**. Een lid zit meteen in het nieuwe team. Wie nog niet is toegetreden, krijgt nog een uitnodiging, en het accepteren van een van beide accepteert ze allebei.
 
+Uw project e-mailt iemand hoogstens één uitnodiging per uur. Een uitnodiging binnen een uur na de laatste mail, voor een ander team of nadat u de persoon hebt verwijderd, wordt aangemaakt, maar er gaat geen tweede mail uit totdat die persoon er een accepteert of weigert. **Uitnodiging opnieuw verzenden** in het rijmenu van de persoon bij **Gebruikers** verstuurt er nog steeds een.
+
 ### Uit een team halen
 
 Klik op **Verwijderen** in de rij van het team. Is het het laatste team waarin die persoon is toegetreden, dan haalt het verwijderen die uit het project, en het dialoogvenster zegt dat voordat er iets verandert.
@@ -110,18 +120,20 @@ Het Owners-team houdt altijd minstens één toegetreden lid, zodat een project n
 
 Open bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Verwijderen uit project**. Of open de persoon en kies **Verwijderen uit project** in het zijmenu. Om meerdere mensen tegelijk te verwijderen, selecteert u hun rijen en verwijdert u de selectie: elke persoon wordt op dezelfde manier verwijderd.
 
+Als uw rol mensen alleen uit sommige teams kan verwijderen, zoals de teams waarvan u eigenaar bent, is **Verwijderen uit project** vergrendeld voor iemand die ook in een team zit waaruit u die persoon niet kunt verwijderen, en noemt het de teams die de persoon in het project houden, voor zover u ze mag zien. Bij het verwijderen van meerdere mensen tegelijk wordt die persoon overgeslagen, en dat wordt gemeld.
+
 Verwijderen haalt iemand uit elk team van het project. Die persoon verliest meteen de toegang, ook als die is ingelogd, gaat uit de piketroosters en escalatieregels en krijgt de meldingen van het project niet meer. Het OneUptime-account wordt niet verwijderd, en u kunt die persoon opnieuw uitnodigen. [Gebruikers, teams en machtigingen](/docs/permissions/index#gebruikers) somt alles op wat het verlaten van een project meeneemt.
 
 ## Andere manieren om toe te treden
 
 - **Single sign-on.** Wie voor het eerst inlogt via de identiteitsprovider van het project, komt in de teams die de provider noemt. Zie [Rollen en teams voor SSO-gebruikers](/docs/identity/sso#rollen-en-teams-voor-sso-gebruikers).
 - **SCIM.** Uw identiteitsprovider maakt mensen aan en voegt ze toe aan de standaardteams van de koppeling. Zie [SCIM](/docs/identity/scim#zo-wordt-een-projectgebruiker-ingericht).
-- **Het Admin Dashboard.** Op een zelf gehoste installatie kan een hoofdbeheerder iemand aan een project toevoegen en de uitnodiging voor die persoon accepteren. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index#gebruikers).
+- **Het Admin Dashboard.** Op een zelf gehoste installatie kan een hoofdbeheerder iemand aan een project toevoegen en de uitnodiging voor die persoon accepteren. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index#gebruikers). Een hoofdbeheerder kan onder **Gebruikers** met **Gebruiker aanmaken** ook een account voor iemand maken: hij vult een naam en een e-mailadres in, en OneUptime mailt dat adres een link om een wachtwoord te kiezen, die één keer werkt, 7 dagen lang. Om het wachtwoord zelf in te stellen, opent hij **Meer velden**. Wordt de e-mail niet verzonden, dan krijgt hij de link te zien om zelf te versturen.
 
 ## Problemen oplossen
 
-:::details "This user has already been invited to this team"
-Die persoon zit al in dat team, als lid of met een uitnodiging die nog niet is geaccepteerd. Open die persoon bij **Gebruikers** om de teams te zien, of nodig die uit voor een ander team.
+:::details "This person has already been invited to this team, or is a member of it"
+Die persoon zit al in dat team, als lid of met een uitnodiging die nog niet is geaccepteerd. Open die persoon bij **Gebruikers** om de teams te zien, of nodig die uit voor een ander team. Is die persoon nog niet lid geworden, dan verstuurt **Uitnodiging opnieuw verzenden** in het rijmenu de uitnodigingsmail nog een keer.
 :::
 
 :::details "You have reached the user limit for the free plan"
@@ -129,11 +141,27 @@ In OneUptime Cloud heeft een project met het Free-abonnement ruimte voor één p
 :::
 
 :::details "Too many invitations were sent to this email address in the last hour"
-Naar één adres kunnen 10 uitnodigingen per uur worden gestuurd, voor projecten en privéstatuspagina's samen, wie ze ook stuurt. Wacht een uur en nodig de persoon daarna opnieuw uit.
+Uw project kan naar één adres 10 uitnodigingen per uur sturen, voor zijn teams en zijn privéstatuspagina's samen. Uitnodigingen van andere projecten tellen niet mee. Wacht een uur en nodig de persoon daarna opnieuw uit.
+:::
+
+:::details "This invitation cannot be sent right now"
+OneUptime stuurt naar één adres niet meer dan 50 uitnodigingen per uur vanuit alle projecten samen, en deze zou daaroverheen gaan. Er is niets aangemaakt. Probeer het over een uur opnieuw.
+:::
+
+:::details "You can remove this person from only some of their teams, so you can't remove them from the project"
+Uw rol kan mensen alleen uit sommige teams van het project verwijderen, zoals de teams waarvan u eigenaar bent, en deze persoon zit ook in andere. Verwijder de persoon uit uw eigen teams op diens pagina **Teams**, of vraag een Projecteigenaar of Projectbeheerder om de persoon uit het project te verwijderen.
 :::
 
 :::details De uitnodigingsmail is niet aangekomen, of de link is verlopen
 De uitnodiging hangt niet af van de e-mail. Vraag de persoon zich te registreren met het uitgenodigde adres: OneUptime stuurt dat adres een nieuwe link om het account af te maken. Wie al een account heeft, logt in en vindt de uitnodiging klaarstaan.
+
+Of hij verstuurd is, ziet u op het tabblad **E-mail** van de **Meldingslogboeken** van het project: de rij van elke uitnodiging zegt of die verstuurd is, en zo niet, waarom. Op een zelfgehoste server vindt een hoofdbeheerder bovendien elke e-mail die de server niet kon versturen in het [e-maillogboek](/docs/emails/email-providers#zien-wat-de-server-heeft-verstuurd) van de server.
+
+Op een zelfgehoste server die nog geen e-mail kan versturen, kan registreren ook geen nieuwe link e-mailen: in plaats daarvan krijgt die persoon de melding om de uitnodigingslink te vragen. Zodra de beheerder van de server [e-mail heeft ingesteld](/docs/emails/smtp#het-formulier-openen), werkt registreren zoals hierboven. Tot dan kan een hoofdbeheerder die persoon een nieuwe link sturen, die één keer werkt, alleen voor dat adres, 7 dagen lang: open bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Uitnodigingslink ophalen**.
+:::
+
+:::details Iemand toont E-mail niet verzonden
+De maildienst heeft de laatste uitnodigingsmail geweigerd, dus er is niets bij die persoon aangekomen. Wijs **E-mail niet verzonden** aan, of tik erop, om de reden te zien, zoals het tabblad **E-mail** van de **Meldingslogboeken** van het project die geeft. Controleer het uitgenodigde adres, en open zodra e-mail werkt bij **Gebruikers** het rijmenu van de persoon, **⋯**, en klik op **Uitnodiging opnieuw verzenden**: zodra de mail verstuurd is, staat die persoon weer als **Uitnodiging verzonden**. Op een zelfgehoste server kan de beheerder van de server die persoon in plaats daarvan de uitnodigingslink sturen: een hoofdbeheerder klikt in hetzelfde menu op **Uitnodigingslink ophalen**.
 :::
 
 :::details Gebruiker uitnodigen meldt dat gebruikers via SCIM Push Groups worden beheerd

@@ -7,13 +7,19 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import ErrorExplanation, {
+  isUnexplainedErrorMessage,
+} from "Common/UI/Components/ErrorMessage/ErrorExplanation";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import Icon, { IconType, ThickProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ProductLogo from "Common/UI/Components/ProductLogo/ProductLogo";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI, {
+  ModelAPIHttpResponse,
+} from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import EmailVerificationToken from "Common/Models/DatabaseModels/EmailVerificationToken";
 import React, { useEffect, useRef, useState } from "react";
@@ -40,6 +46,17 @@ const VerifyEmail: () => JSX.Element = () => {
    * is the one this token was sent to.
    */
   const [linkToken, setLinkToken] = useState<string>("");
+
+  // The link moved its account to a new address rather than verifying one.
+  const [isEmailChanged, setIsEmailChanged] = useState<boolean>(false);
+
+  /*
+   * The address verified by this link (or passed via ?email=), carried to
+   * /accounts/login?email=... so the person does not have to retype it.
+   */
+  const [verifiedEmail, setVerifiedEmail] = useState<string>(() => {
+    return Navigation.getQueryStringByName("email")?.trim() || "";
+  });
 
   const successHeadingRef: React.RefObject<HTMLHeadingElement> =
     useRef<HTMLHeadingElement>(null);
@@ -68,15 +85,28 @@ const VerifyEmail: () => JSX.Element = () => {
         new EmailVerificationToken();
       emailverificationToken.token = new ObjectID(token);
 
-      await ModelAPI.createOrUpdate<EmailVerificationToken>({
-        model: emailverificationToken,
-        modelType: EmailVerificationToken,
-        formType: FormType.Create,
-        miscDataProps: {},
-        requestOptions: {
-          overrideRequestUrl: apiUrl,
-        },
-      });
+      const response: ModelAPIHttpResponse<EmailVerificationToken> =
+        await ModelAPI.createOrUpdate<EmailVerificationToken>({
+          model: emailverificationToken,
+          modelType: EmailVerificationToken,
+          formType: FormType.Create,
+          miscDataProps: {},
+          requestOptions: {
+            overrideRequestUrl: apiUrl,
+          },
+        });
+
+      /*
+       * The link confirmed a new address for an account (#9821): the
+       * account now has it, and the page says so.
+       */
+      setIsEmailChanged(response.miscData?.["emailChanged"] === true);
+
+      const emailFromResponse: unknown = response.miscData?.["email"];
+
+      if (typeof emailFromResponse === "string" && emailFromResponse.trim()) {
+        setVerifiedEmail(emailFromResponse.trim());
+      }
 
       // Verified; the token is spent and must not outlive the page.
       SensitiveUrlToken.clear();
@@ -97,7 +127,8 @@ const VerifyEmail: () => JSX.Element = () => {
 
   const runInit: RunInitFunction = (): void => {
     init().catch((err: Error) => {
-      setError(err.toString());
+      // Never "TypeError: ...": what happened and what to do (#6836).
+      setError(API.getFriendlyMessage(err));
       setIsLoading(false);
     });
   };
@@ -133,6 +164,10 @@ const VerifyEmail: () => JSX.Element = () => {
   const canRequestNewLink: boolean =
     hasLinkProblem && ObjectID.isValidUUID(linkToken);
 
+  const loginRoute: Route = verifiedEmail
+    ? new Route(`/accounts/login?email=${encodeURIComponent(verifiedEmail)}`)
+    : new Route("/accounts/login");
+
   return (
     <div className="flex w-full flex-col justify-center py-8 px-4 sm:py-12 sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-md">
@@ -161,10 +196,14 @@ const VerifyEmail: () => JSX.Element = () => {
                 tabIndex={-1}
                 className="text-xl font-semibold tracking-tight text-gray-900 focus:outline-none sm:text-2xl"
               >
-                {t("verifyEmail.successTitle")}
+                {isEmailChanged
+                  ? t("verifyEmail.emailChangedTitle")
+                  : t("verifyEmail.successTitle")}
               </h1>
               <p className="mt-3 px-2 text-sm leading-relaxed text-gray-600 sm:px-0 sm:text-base">
-                {t("verifyEmail.successDescription")}
+                {isEmailChanged
+                  ? t("verifyEmail.emailChangedDescription")
+                  : t("verifyEmail.successDescription")}
               </p>
               {/*
                * Verifying signs nobody in -- the link is a bearer secret sat
@@ -173,7 +212,7 @@ const VerifyEmail: () => JSX.Element = () => {
                */}
               <div className="mt-6">
                 <Link
-                  to={new Route("/accounts/login")}
+                  to={loginRoute}
                   className="inline-flex w-full cursor-pointer justify-center rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 sm:w-auto"
                 >
                   {t("verifyEmail.continueToSignIn")}
@@ -239,7 +278,11 @@ const VerifyEmail: () => JSX.Element = () => {
                       : t("verifyEmail.errorTitle")}
                   </h1>
                   <p className="mt-3 px-2 text-sm leading-relaxed text-gray-600 sm:px-0 sm:text-base">
-                    {error}
+                    {isUnexplainedErrorMessage(error) ? (
+                      <ErrorExplanation message={error} hideWhatFailed={true} />
+                    ) : (
+                      error
+                    )}
                   </p>
                   {/*
                    * The server did not answer properly, which says nothing
@@ -251,6 +294,7 @@ const VerifyEmail: () => JSX.Element = () => {
                       <Button
                         buttonStyle={ButtonStyleType.PRIMARY}
                         title={t("verifyEmail.tryAgain")}
+                        isTitleTranslated={true}
                         dataTestId="verify-email-try-again"
                         className="w-full justify-center"
                         style={{ width: "100%", marginInlineStart: "0px" }}
@@ -276,7 +320,7 @@ const VerifyEmail: () => JSX.Element = () => {
             <p className="text-sm text-gray-500 sm:text-base">
               {t("verifyEmail.alreadyVerifiedPrompt")}{" "}
               <Link
-                to={new Route("/accounts/login")}
+                to={loginRoute}
                 className="cursor-pointer font-medium text-indigo-500 hover:text-indigo-700"
               >
                 {t("verifyEmail.loginLink")}

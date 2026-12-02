@@ -6,7 +6,7 @@ import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
 import ScreenIntro from "../components/ScreenIntro";
@@ -27,6 +27,7 @@ import type {
   OnCallStackParamList,
 } from "../navigation/types";
 import { buildInboxDetailNavigation } from "../navigation/inboxNavigation";
+import { isMergedPage } from "../oncall/mergedPage";
 
 type MyPagesNavProp = NativeStackNavigationProp<
   OnCallStackParamList,
@@ -36,6 +37,19 @@ type MyPagesNavProp = NativeStackNavigationProp<
 type TabNavProp = BottomTabNavigationProp<MainTabParamList>;
 
 type PageFilter = "all" | "unacknowledged";
+
+/*
+ * A page that waits on the reader: a responder's they have not acknowledged.
+ * An observer's page (oncall/observerPage.ts) only keeps them informed -
+ * nothing is required of them - so it is in the full list, saying whether
+ * they have seen it, and never among the pages that need a response. Nor is
+ * a page merged into another of theirs about the same record
+ * (oncall/mergedPage.ts): the page it stands on is the one that waits, and
+ * answering it answers both - counted twice, one page read as two (#8858).
+ */
+function needsResponse(page: OnCallPageItem): boolean {
+  return !page.acknowledgedAt && !page.isObserverPage && !isMergedPage(page);
+}
 
 /*
  * "Did that page reach me, and did anyone answer it?"
@@ -53,22 +67,29 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
   const navigation: MyPagesNavProp = useNavigation<MyPagesNavProp>();
 
   const { pages, isLoading, isError, refetch } = useMyOnCallPages();
-  const [filter, setFilter] = useState<PageFilter>("all");
+  const [filter, setFilter] = useState<PageFilter>("unacknowledged");
 
   const visiblePages: OnCallPageItem[] = useMemo(() => {
     if (filter === "all") {
       return pages;
     }
 
-    return pages.filter((page: OnCallPageItem) => {
-      return !page.acknowledgedAt;
-    });
+    return pages.filter(needsResponse);
   }, [pages, filter]);
 
   const unacknowledgedCount: number = useMemo(() => {
-    return pages.filter((page: OnCallPageItem) => {
-      return !page.acknowledgedAt;
-    }).length;
+    return pages.filter(needsResponse).length;
+  }, [pages]);
+
+  /*
+   * An observer's page is never "acknowledged", and a merged page waits on
+   * another: the summary says nothing needs a response, not that all is
+   * acknowledged.
+   */
+  const hasPagesAskingNoAnswer: boolean = useMemo(() => {
+    return pages.some((page: OnCallPageItem) => {
+      return Boolean(page.isObserverPage) || isMergedPage(page);
+    });
   }, [pages]);
 
   const { refreshing, onRefresh } = useRefresh(async (): Promise<void> => {
@@ -233,24 +254,26 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
         icon={unacknowledgedCount > 0 ? "alert-circle" : "checkmark-circle"}
         title={
           unacknowledgedCount === 0
-            ? "All listed pages acknowledged"
+            ? hasPagesAskingNoAnswer
+              ? "No pages need a response"
+              : "All listed pages acknowledged"
             : `${unacknowledgedCount} ${unacknowledgedCount === 1 ? "page needs" : "pages need"} a response`
         }
         message={
           unacknowledgedCount === 0
-            ? "You can review your notification history below."
-            : "Use the unacknowledged filter to focus on pages that have not been answered."
+            ? "Switch to All to review your notification history."
+            : "Showing pages that still need a response. Switch to All for full history."
         }
         style={{ marginBottom: spacing.lg }}
       />
       <SegmentedControl<PageFilter>
         style={{ marginHorizontal: 0, marginTop: 0, marginBottom: 0 }}
         segments={[
-          { key: "all", label: `All (${pages.length})` },
           {
             key: "unacknowledged",
             label: `Unacknowledged (${unacknowledgedCount})`,
           },
+          { key: "all", label: `All (${pages.length})` },
         ]}
         selected={filter}
         onSelect={(key: PageFilter) => {
@@ -270,6 +293,11 @@ export default function MyOnCallPagesScreen(): React.JSX.Element {
               icon="success"
               title="All caught up"
               subtitle="Every page in this list has been acknowledged."
+              actionLabel="Show All Pages"
+              onAction={() => {
+                selectionFeedback();
+                setFilter("all");
+              }}
             />
           </Card>
         ) : (

@@ -9,12 +9,18 @@ import AlertService from "../../../Server/Services/AlertService";
 import AutoRemediationSuggestionService from "../../../Server/Services/AutoRemediationSuggestionService";
 import CephClusterService from "../../../Server/Services/CephClusterService";
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
+import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import DatabaseServerService from "../../../Server/Services/DatabaseServerService";
 import DockerHostService from "../../../Server/Services/DockerHostService";
 import DockerSwarmClusterService from "../../../Server/Services/DockerSwarmClusterService";
 import HostService from "../../../Server/Services/HostService";
 import CloudAccountService from "../../../Server/Services/CloudAccountService";
-import { getCloudCatalogProvider } from "../../../Utils/AiRemediation/Resource/CloudOperationCatalog";
+import {
+  CloudWritePath,
+  CloudWritePathProblem,
+  formatCloudWritePath,
+  getCloudCatalogProvider,
+} from "../../../Utils/AiRemediation/Resource/CloudOperationCatalog";
 import IncidentFeedService from "../../../Server/Services/IncidentFeedService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import PodmanHostService from "../../../Server/Services/PodmanHostService";
@@ -50,6 +56,7 @@ import AiActivityInsightsReader, {
 } from "../../../Server/Utils/AI/ActivityInsights/AiActivityInsightsReader";
 import AIInsightService from "../../../Server/Services/AIInsightService";
 import {
+  RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
   RESOURCE_AI_ACCESS_INSIGHTS_PATH,
   RESOURCE_AI_ACCESS_LOGS_PATH,
   RESOURCE_AI_ACCESS_RESET_AGENT_PATH,
@@ -59,6 +66,12 @@ import {
   ResourceAiLogs,
 } from "../../../Types/AI/ResourceAiAccessApi";
 import {
+  RESOURCE_AI_ACCESS_ORGANIZATION_KEYS_PATH,
+  RESOURCE_AI_ACCESS_ORGANIZATION_PATH,
+} from "../../../Types/CloudConnection/CloudOrganizationAgents";
+import {
+  getCloudAiAgentKeyEditRefusal,
+  getCloudAiAgentKeyRefusal,
   getResourceAiAgentResetEditRefusal,
   getResourceAiAgentResetRefusal,
 } from "../../../Types/AI/ResourceAiAccessPermissions";
@@ -152,23 +165,19 @@ const mockRoutes: Array<MockRoute> = [];
 
 type RegisterRouteFunction = (
   method: string,
-) => (
-  uri: string,
-  middleware: RouterFunction,
-  handlerFunction: RouterFunction,
-) => void;
+) => (uri: string, ...functions: Array<RouterFunction>) => void;
 
 const registerRoute: RegisterRouteFunction = (method: string) => {
-  return (
-    uri: string,
-    middleware: RouterFunction,
-    handlerFunction: RouterFunction,
-  ): void => {
+  /*
+   * The user middleware first and the handler last; between them, only a
+   * refusal while a product is switched off on the server (#9489).
+   */
+  return (uri: string, ...functions: Array<RouterFunction>): void => {
     mockRoutes.push({
       method: method.toUpperCase(),
       uri,
-      middleware,
-      handlerFunction,
+      middleware: functions[0]!,
+      handlerFunction: functions[functions.length - 1]!,
     });
   };
 };
@@ -332,6 +341,14 @@ const KINDS: Array<Kind> = [
     editPermission: Permission.EditOpenStackCloud,
     subjectRelation: "openStackClouds",
     sentenceName: "OpenStack cloud",
+  },
+  {
+    resourceType: AiResourceType.XcpNgPool,
+    service: XcpNgPoolService,
+    readPermission: Permission.ReadXcpNgPool,
+    editPermission: Permission.EditXcpNgPool,
+    subjectRelation: "xcpNgPools",
+    sentenceName: "XCP-ng pool",
   },
 ];
 
@@ -761,31 +778,39 @@ describe("ResourceAiAccessAPI", () => {
     jest.restoreAllMocks();
   });
 
-  test("registers the five routes, each behind the user middleware", () => {
-    for (const path of [
+  test("registers the eight routes, each behind the user middleware", () => {
+    const paths: Array<string> = [
       RESOURCE_AI_ACCESS_STATUS_PATH,
       RESOURCE_AI_ACCESS_TEST_PATH,
       RESOURCE_AI_ACCESS_RESET_AGENT_PATH,
       RESOURCE_AI_ACCESS_LOGS_PATH,
       RESOURCE_AI_ACCESS_INSIGHTS_PATH,
-    ]) {
+      RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+      // An AWS Organization's agents (ResourceAiAccessOrganizationAPI.test).
+      RESOURCE_AI_ACCESS_ORGANIZATION_PATH,
+      RESOURCE_AI_ACCESS_ORGANIZATION_KEYS_PATH,
+    ];
+
+    for (const path of paths) {
       const route: MockRoute = matchRoute(path);
       expect(route.middleware).toBeDefined();
     }
 
-    expect([
-      RESOURCE_AI_ACCESS_STATUS_PATH,
-      RESOURCE_AI_ACCESS_TEST_PATH,
-      RESOURCE_AI_ACCESS_RESET_AGENT_PATH,
-      RESOURCE_AI_ACCESS_LOGS_PATH,
-      RESOURCE_AI_ACCESS_INSIGHTS_PATH,
-    ]).toEqual([
+    expect(paths).toEqual([
       "/resource-ai-access/status",
       "/resource-ai-access/test",
       "/resource-ai-access/reset-agent",
       "/resource-ai-access/logs",
       "/resource-ai-access/insights",
+      "/resource-ai-access/agent-key",
+      "/resource-ai-access/organization",
+      "/resource-ai-access/organization-agent-keys",
     ]);
+    expect(
+      mockRoutes.filter((route: MockRoute): boolean => {
+        return route.uri.startsWith("/resource-ai-access/");
+      }),
+    ).toHaveLength(paths.length);
     expect(
       mockRoutes.filter((route: MockRoute): boolean => {
         return route.uri === RESOURCE_AI_ACCESS_INSIGHTS_PATH;
@@ -928,6 +953,213 @@ describe("ResourceAiAccessAPI", () => {
     ).toEqual([...ALL_AI_RESOURCE_TYPES]);
   });
 
+  /*
+   * A cloud account's Test connection reads the first line of cloud
+   * whoami's output (CLOUD_WRITE_PATH_PREFIX): when the agent reads but its
+   * write role, identity or account cannot be used, every change would
+   * fail, and the test says so - ok (the commands worked), with the
+   * problem and what fixes it - instead of that the connection works. The
+   * line is taken out of what a person reads. An agent too old to write it
+   * reads as before, and no other resource's output is read for it.
+   */
+  describe("POST /test on a cloud account: whether its changes can run", () => {
+    const CLOUDS: Array<AiResourceType> = [
+      AiResourceType.AwsAccount,
+      AiResourceType.AzureSubscription,
+      AiResourceType.GoogleCloudProject,
+    ];
+    const WHOAMI_LINES: string = "Cloud: AWS\nAccount: 123456789012";
+    type WritePathMessage = (data: {
+      resourceType: AiResourceType;
+      problem: CloudWritePathProblem;
+      agentName: string;
+    }) => string;
+    let getAccessTestWritePathMessage: WritePathMessage;
+
+    // The module registers its routes as it loads: read it as the suite does.
+    beforeAll(async () => {
+      getAccessTestWritePathMessage = (
+        await import("../../../Server/API/ResourceAiAccessAPI")
+      ).getAccessTestWritePathMessage;
+    });
+
+    function answerWhoami(path: CloudWritePath | null): void {
+      runSpy.mockImplementation(async (data: unknown) => {
+        return outcome((data as { command: string }).command, {
+          output: path
+            ? `${formatCloudWritePath(path)}\n${WHOAMI_LINES}`
+            : WHOAMI_LINES,
+        });
+      });
+    }
+
+    describe.each(CLOUDS)("%s", (resourceType: AiResourceType) => {
+      const agentName: string =
+        AI_RESOURCE_TYPE_INFO[resourceType].agentDisplayName;
+
+      test.each<[CloudWritePathProblem]>([
+        ["cannot-sign-in"],
+        ["unreadable-setting"],
+        ["another-account"],
+      ])(
+        "changes that cannot run (%s): the reads worked, and the message says what stops the changes and what fixes them",
+        async (problem: CloudWritePathProblem) => {
+          answerWhoami({ state: "unusable", problem });
+
+          await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+          const response: JSONObject = lastResponse();
+
+          expect(response["ok"]).toBe(true);
+          expect(response["writePathProblem"]).toBe(problem);
+          expect(response["message"]).toBe(
+            getAccessTestWritePathMessage({ resourceType, problem, agentName }),
+          );
+          expect(String(response["message"])).toContain(
+            "Run its setup command again from Change on this page",
+          );
+          expect(String(response["message"])).not.toContain(
+            "OneUptime AI can run commands",
+          );
+        },
+      );
+
+      test.each<[CloudWritePath]>([
+        [{ state: "usable" }],
+        [{ state: "unset" }],
+      ])(
+        "changes that can run (%j): the connection works, as before",
+        async (path: CloudWritePath) => {
+          answerWhoami(path);
+
+          await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+          const response: JSONObject = lastResponse();
+
+          expect(response["ok"]).toBe(true);
+          expect(response["writePathProblem"]).toBeUndefined();
+          expect(response["message"]).toBe(
+            `OneUptime AI can run commands on "prod-1" through the ${agentName}.`,
+          );
+        },
+      );
+
+      test("an agent too old to say: the connection works, as before, and the output is as it wrote it", async () => {
+        answerWhoami(null);
+
+        await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+        const response: JSONObject = lastResponse();
+
+        expect(response["ok"]).toBe(true);
+        expect(Object.keys(response)).not.toContain("writePathProblem");
+        expect((response["results"] as Array<JSONObject>)[0]!["output"]).toBe(
+          WHOAMI_LINES,
+        );
+      });
+
+      test("the line is taken out of what a person reads; the rest of the output is kept", async () => {
+        answerWhoami({ state: "unusable", problem: "cannot-sign-in" });
+
+        await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+        expect(
+          (lastResponse()["results"] as Array<JSONObject>)[0]!["output"],
+        ).toBe(WHOAMI_LINES);
+      });
+
+      test("a whoami that failed is the connection not working, whatever its output's first line says", async () => {
+        runSpy.mockImplementation(async (data: unknown) => {
+          return outcome((data as { command: string }).command, {
+            succeeded: false,
+            exitCode: 1,
+            output: `${formatCloudWritePath({ state: "unusable", problem: "cannot-sign-in" })}\n${WHOAMI_LINES}`,
+          });
+        });
+
+        await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+        const response: JSONObject = lastResponse();
+
+        expect(response["ok"]).toBe(false);
+        expect(response["writePathProblem"]).toBeUndefined();
+        expect(response["message"]).toBe(
+          `The ${agentName} could not run the test commands successfully — see the command output below.`,
+        );
+      });
+
+      test("a line it cannot read says nothing: the connection works", async () => {
+        runSpy.mockImplementation(async (data: unknown) => {
+          return outcome((data as { command: string }).command, {
+            output: `oneuptime-write-path: {"state":"unusable","problem":"no-such-problem"}\n${WHOAMI_LINES}`,
+          });
+        });
+
+        await callRoute(RESOURCE_AI_ACCESS_TEST_PATH, body(resourceType));
+
+        expect(lastResponse()["ok"]).toBe(true);
+        expect(lastResponse()["writePathProblem"]).toBeUndefined();
+      });
+    });
+
+    test("only a cloud account's output is read for it: a Docker host's test reads as it always did", async () => {
+      runSpy.mockImplementation(async (data: unknown) => {
+        return outcome((data as { command: string }).command, {
+          output: `${formatCloudWritePath({ state: "unusable", problem: "cannot-sign-in" })}\nServer: Docker Engine`,
+        });
+      });
+
+      await callRoute(
+        RESOURCE_AI_ACCESS_TEST_PATH,
+        body(AiResourceType.DockerHost),
+      );
+
+      const response: JSONObject = lastResponse();
+
+      expect(response["ok"]).toBe(true);
+      expect(response["writePathProblem"]).toBeUndefined();
+      expect(
+        (response["results"] as Array<JSONObject>)[0]!["output"],
+      ).toContain("oneuptime-write-path:");
+    });
+
+    test("each cloud's message names its own write role, identity or account, and its own fix", () => {
+      const message: (
+        resourceType: AiResourceType,
+        problem: CloudWritePathProblem,
+      ) => string = (
+        resourceType: AiResourceType,
+        problem: CloudWritePathProblem,
+      ): string => {
+        return getAccessTestWritePathMessage({
+          resourceType,
+          problem,
+          agentName: "Cloud AI agent",
+        });
+      };
+
+      expect(message(AiResourceType.AwsAccount, "cannot-sign-in")).toBe(
+        "The Cloud AI agent reads this account, but every change will fail: it could not sign in as its write role. Run its setup command again from Change on this page: it makes the write role and lets the agent's own role assume it. The output below says what the cloud answered.",
+      );
+      expect(message(AiResourceType.AzureSubscription, "cannot-sign-in")).toBe(
+        "The Cloud AI agent reads this subscription, but every change will fail: it could not sign in as its write identity. Run its setup command again from Change on this page: it makes the write identity and attaches it where the agent runs. The output below says what the cloud answered.",
+      );
+      expect(message(AiResourceType.GoogleCloudProject, "cannot-sign-in")).toBe(
+        "The Cloud AI agent reads this project, but every change will fail: it could not sign in as its write service account. Run its setup command again from Change on this page: it makes the write service account and lets the agent's own service account ask for its token. A grant made a few minutes ago can still be on its way. The output below says what the cloud answered.",
+      );
+      expect(
+        message(AiResourceType.AzureSubscription, "unreadable-setting"),
+      ).toBe(
+        "The Cloud AI agent reads this subscription, but it makes no change: the write identity it is set up with is not one it can use. Run its setup command again from Change on this page, which sets it. The output below says what is wrong.",
+      );
+      expect(
+        message(AiResourceType.GoogleCloudProject, "another-account"),
+      ).toBe(
+        "The Cloud AI agent reads this project, but it makes no change: its write service account belongs to another project. Run its setup command again from Change on this page, in this project. The output below says which.",
+      );
+    });
+  });
+
   describe("reading the request", () => {
     test("accepts a type in any case and an agent alias", async () => {
       for (const [spelled, type] of [
@@ -982,7 +1214,7 @@ describe("ResourceAiAccessAPI", () => {
       );
 
       expect((result.thrownToNext as Error).message).toBe(
-        "resourceType is required and must be one of DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer, Host, AwsAccount, AzureSubscription, GoogleCloudProject, OpenStackCloud.",
+        "resourceType is required and must be one of DockerHost, PodmanHost, DockerSwarmCluster, ProxmoxCluster, VMwareVCenter, CephCluster, DatabaseServer, Host, AwsAccount, AzureSubscription, GoogleCloudProject, OpenStackCloud, XcpNgPool.",
       );
     });
   });
@@ -1820,6 +2052,230 @@ describe("ResourceAiAccessAPI", () => {
     },
   );
 
+  /*
+   * A cloud account's Cloud AI agent connects with a key of its account's
+   * own, which its "Let AI fix problems" makes: as setting the agent up,
+   * it takes what resetting it takes - the admin set (a labelled block
+   * refuses) and an edit of this very account. Only cloud accounts have one.
+   */
+  describe.each(
+    KINDS.filter((kind: Kind): boolean => {
+      return Boolean(getCloudCatalogProvider(kind.resourceType));
+    }),
+  )("$resourceType: POST /agent-key", (kind: Kind) => {
+    let makeKeySpy: jest.SpyInstance;
+    let changeSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      makeKeySpy = jest
+        .spyOn(CloudAccountService, "makeAiAgentKey")
+        .mockResolvedValue({
+          agentKey: `ouca_${RESOURCE_ID.toString()}_${"a".repeat(64)}`,
+          worksUntilConnectedBy: "2026-11-07T12:00:00.000Z",
+        });
+      changeSpy = jest
+        .spyOn(ResourceAiAccessService, "assertCallerMayChangeResource")
+        .mockResolvedValue(undefined);
+    });
+
+    test.each([
+      [Permission.ProjectOwner],
+      [Permission.ProjectAdmin],
+      [
+        Permission.EditAutoRemediationRule,
+        kind.readPermission,
+        kind.editPermission,
+      ],
+    ])(
+      "makes a key for this account's agent for %s, and answers it once",
+      async (...roles: Array<Permission>) => {
+        propsSpy.mockResolvedValue(userProps({ permissions: roles }));
+
+        const result: RouteCallResult = await callRoute(
+          RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+          body(kind.resourceType),
+        );
+
+        expect(result.thrownToNext).toBeUndefined();
+        expect(makeKeySpy).toHaveBeenCalledTimes(1);
+        const call: Record<string, unknown> = makeKeySpy.mock
+          .calls[0]![0] as Record<string, unknown>;
+        expect(String(call["cloudAccountId"])).toBe(RESOURCE_ID.toString());
+        expect(String(call["userId"])).toBe(USER_ID.toString());
+        expect(call["now"]).toBeInstanceOf(Date);
+        // Who made it, for the account's audit log (issue #6302).
+        expect(
+          String((call["props"] as DatabaseCommonInteractionProps).userId),
+        ).toBe(USER_ID.toString());
+        expect(
+          String((call["props"] as DatabaseCommonInteractionProps).tenantId),
+        ).toBe(PROJECT_ID.toString());
+        // Decided for this very account, under the caller's own props.
+        expect(changeSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            projectId: PROJECT_ID,
+            resourceType: kind.resourceType,
+            resourceId: RESOURCE_ID,
+          }),
+        );
+        expect(lastResponse()).toEqual({
+          agentKey: `ouca_${RESOURCE_ID.toString()}_${"a".repeat(64)}`,
+          worksUntilConnectedBy: "2026-11-07T12:00:00.000Z",
+        });
+      },
+    );
+
+    test.each([
+      [Permission.ProjectMember],
+      [kind.editPermission],
+      [kind.readPermission],
+      [Permission.SettingsAdmin],
+    ])(
+      "refuses %s: editing the account is not enough to set its agent up",
+      async (role: Permission) => {
+        propsSpy.mockResolvedValue(userProps({ permissions: [role] }));
+
+        const result: RouteCallResult = await callRoute(
+          RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+          body(kind.resourceType),
+        );
+
+        expect(result.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+        expect((result.thrownToNext as Error).message).toBe(
+          getCloudAiAgentKeyRefusal(kind.resourceType),
+        );
+        expect((result.thrownToNext as Error).message).toContain(
+          `this ${kind.sentenceName}'s Cloud AI agent`,
+        );
+        expect(makeKeySpy).not.toHaveBeenCalled();
+      },
+    );
+
+    test("refuses an admin who may not edit this account, and makes no key", async () => {
+      propsSpy.mockResolvedValue(
+        userProps({ permissions: [Permission.ProjectAdmin] }),
+      );
+      changeSpy.mockRejectedValue(new NotAuthorizedException("not yours"));
+
+      const result: RouteCallResult = await callRoute(
+        RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+        body(kind.resourceType),
+      );
+
+      expect(result.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+      expect((result.thrownToNext as Error).message).toBe(
+        getCloudAiAgentKeyEditRefusal(kind.resourceType),
+      );
+      expect(makeKeySpy).not.toHaveBeenCalled();
+    });
+
+    test("does not read a block row as a grant", async () => {
+      propsSpy.mockResolvedValue(
+        userProps({
+          permissions: [Permission.ProjectAdmin],
+          blocked: [Permission.ProjectAdmin],
+        }),
+      );
+
+      const result: RouteCallResult = await callRoute(
+        RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+        body(kind.resourceType),
+      );
+
+      expect(result.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+      expect(makeKeySpy).not.toHaveBeenCalled();
+    });
+
+    test("an account the caller may not read is answered as missing, and gets no key", async () => {
+      propsSpy.mockResolvedValue(
+        userProps({ permissions: [Permission.ProjectAdmin] }),
+      );
+      findSpies.get(kind.resourceType)!.mockResolvedValue(null);
+
+      const result: RouteCallResult = await callRoute(
+        RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+        body(kind.resourceType),
+      );
+
+      expect(result.thrownToNext).toBeInstanceOf(BadDataException);
+      expect(makeKeySpy).not.toHaveBeenCalled();
+    });
+
+    test("a master admin may", async () => {
+      propsSpy.mockResolvedValue(
+        userProps({ permissions: [], isMasterAdmin: true }),
+      );
+
+      await callRoute(
+        RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+        body(kind.resourceType),
+      );
+
+      expect(makeKeySpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("Reset agent says the agent stays out until its setup command runs again", async () => {
+      const { getResetAgentMessage } = await import(
+        "../../../Server/API/ResourceAiAccessAPI"
+      );
+
+      expect(
+        getResetAgentMessage({
+          resourceType: kind.resourceType,
+          agentName: AI_RESOURCE_TYPE_INFO[kind.resourceType].agentDisplayName,
+        }),
+      ).toBe(
+        "The Cloud AI agent was reset, and its key no longer works. Run its setup command again to connect it: Change on this page shows it, with a new key.",
+      );
+    });
+  });
+
+  describe.each(COVERED)(
+    "$resourceType: POST /agent-key is a cloud account's alone",
+    (kind: Kind) => {
+      test("an agent beside a collector connects with its ingestion key: no key is made", async () => {
+        const makeKeySpy: jest.SpyInstance = jest.spyOn(
+          CloudAccountService,
+          "makeAiAgentKey",
+        );
+        propsSpy.mockResolvedValue(
+          userProps({ permissions: [Permission.ProjectOwner] }),
+        );
+
+        const result: RouteCallResult = await callRoute(
+          RESOURCE_AI_ACCESS_AGENT_KEY_PATH,
+          body(kind.resourceType),
+        );
+
+        expect(result.thrownToNext).toBeInstanceOf(BadDataException);
+        expect((result.thrownToNext as Error).message).toBe(
+          `Only a cloud account's Cloud AI agent connects with a key of its own. The ${
+            AI_RESOURCE_TYPE_INFO[kind.resourceType].agentDisplayName
+          } connects with the telemetry ingestion key its collector uses.`,
+        );
+        expect(makeKeySpy).not.toHaveBeenCalled();
+      });
+
+      test("and its Reset agent still says it reconnects on its own", async () => {
+        const { getResetAgentMessage } = await import(
+          "../../../Server/API/ResourceAiAccessAPI"
+        );
+
+        expect(
+          getResetAgentMessage({
+            resourceType: kind.resourceType,
+            agentName:
+              AI_RESOURCE_TYPE_INFO[kind.resourceType].agentDisplayName,
+          }),
+        ).toBe(
+          `The ${
+            AI_RESOURCE_TYPE_INFO[kind.resourceType].agentDisplayName
+          } was reset. It reconnects on its own within a few minutes.`,
+        );
+      });
+    },
+  );
+
   describe.each(COVERED)("$resourceType: POST /reset-agent", (kind: Kind) => {
     let resetSpy: jest.SpyInstance;
     let agentLookup: jest.SpyInstance;
@@ -1865,7 +2321,17 @@ describe("ResourceAiAccessAPI", () => {
         expect(String(call["projectId"])).toBe(PROJECT_ID.toString());
         expect(call["resourceType"]).toBe(kind.resourceType);
         expect(String(call["resourceId"])).toBe(RESOURCE_ID.toString());
-        expect(String(call["userId"])).toBe(USER_ID.toString());
+        /*
+         * The route's own props, so the reset is recorded on the resource
+         * as theirs (issue #6302).
+         */
+        const props: DatabaseCommonInteractionProps = call[
+          "props"
+        ] as DatabaseCommonInteractionProps;
+        expect(String(props.userId)).toBe(USER_ID.toString());
+        expect(String(props.tenantId)).toBe(PROJECT_ID.toString());
+        expect(props.userType).toBe(UserType.User);
+        expect(call["userId"]).toBeUndefined();
 
         const response: JSONObject = lastResponse();
         expect(response["ok"]).toBe(true);
@@ -2089,7 +2555,7 @@ describe("ResourceAiAccessAPI", () => {
         expect(resetSpy).toHaveBeenCalledTimes(1);
       });
 
-      test("refuses a project admin blocked from editing a label this resource carries", async () => {
+      test("refuses a Project Admin blocked from editing a label this resource carries", async () => {
         serveResourceLabelled(PROD_LABEL_ID, "prod");
         propsSpy.mockResolvedValue(
           userProps({
@@ -2291,10 +2757,32 @@ describe("ResourceAiAccessAPI", () => {
         expect(spy.mock.calls.every(isCallerProps)).toBe(true);
       }
 
-      for (const spy of [jobFind, suggestionFind, countSpy]) {
+      for (const spy of [jobFind, suggestionFind]) {
         expect(spy).toHaveBeenCalled();
         expect(spy.mock.calls.every(isRootProps)).toBe(true);
       }
+
+      /*
+       * Every count as root, but the one count of the commands the page
+       * lists made as the caller too: how many they may not read.
+       */
+      const asCaller: Array<Array<unknown>> =
+        countSpy.mock.calls.filter(isCallerProps);
+
+      expect(asCaller).toHaveLength(1);
+      expect(
+        countSpy.mock.calls.every((call: Array<unknown>): boolean => {
+          return isRootProps(call) || isCallerProps(call);
+        }),
+      ).toBe(true);
+      expect(
+        (asCaller[0]![0] as { query: Record<string, unknown> }).query,
+      ).toEqual({
+        projectId: PROJECT_ID,
+        resourceType: kind.resourceType,
+        resourceId: RESOURCE_ID,
+        stepType: RunbookStepType.ResourceCommand,
+      });
     });
 
     test("an empty resource: empty lists and zero counts, and no AI run read", async () => {
@@ -2306,8 +2794,58 @@ describe("ResourceAiAccessAPI", () => {
         investigations: [],
         fixes: [],
         commandCounts: { investigation: 0, remediation: 0 },
+        hiddenCommandCount: 0,
       });
       expect(runFind).not.toHaveBeenCalled();
+    });
+
+    test("says how many of the resource's commands the caller may not read, and nothing more of them", async () => {
+      countSpy.mockImplementation(async (args: unknown) => {
+        const call: {
+          query: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        } = args as {
+          query: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        };
+
+        // The commands the page lists: 7 in all, 4 of them the caller's to read.
+        if (!call.query["createdAt"]) {
+          return new PositiveNumber(call.props.isRoot ? 7 : 4);
+        }
+
+        return new PositiveNumber(0);
+      });
+
+      await callRoute(RESOURCE_AI_ACCESS_LOGS_PATH, body(kind.resourceType));
+
+      expect(lastResponse()["hiddenCommandCount"]).toBe(3);
+      // Only the number: no job is read for it.
+      expect(jobFind.mock.calls.every(isRootProps)).toBe(true);
+    });
+
+    test("leaves the count out for a caller who may not read Runner jobs at all", async () => {
+      countSpy.mockImplementation(async (args: unknown) => {
+        if (!(args as { props: DatabaseCommonInteractionProps }).props.isRoot) {
+          throw new NotAuthorizedException(
+            "You do not have permissions to read Runner Jobs.",
+          );
+        }
+
+        return new PositiveNumber(5);
+      });
+
+      const result: RouteCallResult = await callRoute(
+        RESOURCE_AI_ACCESS_LOGS_PATH,
+        body(kind.resourceType),
+      );
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(lastResponse()).not.toHaveProperty("hiddenCommandCount");
+      expect(lastResponse()["commandCounts"]).toEqual({
+        investigation: 5,
+        remediation: 5,
+      });
     });
 
     test("investigations: runs that ran commands here UNION runs of linked incidents and alerts, deduplicated, newest first", async () => {
@@ -2659,6 +3197,45 @@ describe("ResourceAiAccessAPI", () => {
         name: true,
         email: true,
       });
+    });
+
+    /*
+     * A fix that waits for the second of two approvals says when the first
+     * was given, so the page says what it waits for (#6422); a fix that no
+     * longer waits does not.
+     */
+    test("fixes: one that waits for its second approval says when it was approved first; one that moved on does not", async () => {
+      const waiting: ObjectID = ObjectID.generate();
+      const dismissed: ObjectID = ObjectID.generate();
+      const firstApprovedAt: Date = new Date("2026-09-01T00:05:00.000Z");
+
+      suggestionFind.mockImplementation(async () => {
+        return [
+          suggestion(waiting, 2, { firstApprovedAt }),
+          suggestion(dismissed, 3, { status: "Dismissed", firstApprovedAt }),
+        ];
+      });
+
+      await callRoute(RESOURCE_AI_ACCESS_LOGS_PATH, body(kind.resourceType));
+
+      const logs: ResourceAiLogs = lastResponse() as unknown as ResourceAiLogs;
+      const firstApprovedAtOf: (id: ObjectID) => string | undefined = (
+        id: ObjectID,
+      ): string | undefined => {
+        return logs.fixes.find((fix: { id: string }) => {
+          return fix.id === id.toString();
+        })?.firstApprovedAt;
+      };
+
+      expect(firstApprovedAtOf(waiting)).toBe("2026-09-01T00:05:00.000Z");
+      expect(firstApprovedAtOf(dismissed)).toBeUndefined();
+      expect(
+        (
+          suggestionFind.mock.calls[0]![0] as {
+            select: Record<string, unknown>;
+          }
+        ).select["firstApprovedAt"],
+      ).toBe(true);
     });
 
     test("counts commands of the last 30 days by kind, leaving the connection tests out", async () => {
@@ -3169,6 +3746,7 @@ describe("ResourceAiAccessAPI", () => {
       [AiResourceType.AzureSubscription]: "cloud.account.id",
       [AiResourceType.GoogleCloudProject]: "cloud.account.id",
       [AiResourceType.OpenStackCloud]: "openstack.cloud.name",
+      [AiResourceType.XcpNgPool]: "xcp_ng.pool.id",
     };
 
     const INSIGHTS: AiActivityInsights = {

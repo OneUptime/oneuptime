@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import DockerHost from "./DockerHost";
 import PodmanHost from "./PodmanHost";
 import Host from "./Host";
@@ -90,6 +92,18 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 })
 @CrudApiEndpoint(new Route("/incident-templates"))
 @SlugifyColumn("templateName", "slug")
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_INCIDENTTEMPLATE_PROJECT_NAME_KEY",
+  ["projectId", "templateName"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "IncidentTemplate",
 })
@@ -258,6 +272,7 @@ export default class IncidentTemplate extends BaseModel {
       Permission.EditIncidentTemplate,
     ],
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -469,53 +484,6 @@ export default class IncidentTemplate extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -878,9 +846,8 @@ export default class IncidentTemplate extends BaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policies",
-    description:
-      "List of on-call duty policies affected by this incident template.",
+    title: "On-Call Policies",
+    description: "List of on-call policies affected by this incident template.",
   })
   @ManyToMany(
     () => {
@@ -974,19 +941,14 @@ export default class IncidentTemplate extends BaseModel {
    *
    * IncidentTemplateService derives it from writes to statusPages and ignores
    * any value a client sends; it is never recomputed when join rows
-   * disappear. Computed, so a client cannot set it on create; its update
-   * access control matches statusPages because the service writes it into
-   * the caller's own update.
+   * disappear. So nobody may create it (#8907): a create's value is dropped
+   * before the hooks run (refused, to a caller who may not even read it),
+   * and the value the service writes is the create's own. Its update access
+   * control matches statusPages because the service writes it into the
+   * caller's own update.
    */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.IncidentAdmin,
-      Permission.IncidentMember,
-      Permission.CreateIncidentTemplate,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,

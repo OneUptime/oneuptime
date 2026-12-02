@@ -4,6 +4,9 @@ import AggregatedResult from "../../Types/BaseDatabase/AggregatedResult";
 import MetricFormulaConfigData from "../../Types/Metrics/MetricFormulaConfigData";
 import MetricQueryConfigData from "../../Types/Metrics/MetricQueryConfigData";
 import { JSONObject, JSONValue } from "../../Types/JSON";
+import { readOwnValue, writeOwnValue } from "../LookupTable";
+import MetricZeroFill, { MetricZeroFillOptions } from "./MetricZeroFill";
+import SlicedWork, { SlicedWorkSteps } from "../SlicedWork";
 
 /**
  * Shunting-yard based evaluator for metric formulas such as
@@ -22,6 +25,15 @@ import { JSONObject, JSONValue } from "../../Types/JSON";
  * isGroupedVariable). When every referenced variable has a single
  * series the evaluator behaves exactly like the original timestamp-only
  * join — no stamping, identical output.
+ *
+ * A query that counts what happened (the Sum or Count of a counter or a
+ * histogram) has no point in a step where nothing happened. Given the
+ * catalog's word on its metric (`zeroFill`, MetricZeroFill), the formula
+ * reads it as 0 in a settled step another variable has a point in - so a
+ * failure share draws 0% where nothing failed - and in a group of the
+ * formula it has no series for. Without `zeroFill`, and for anything else
+ * (a gauge, an average, a percentile, a formula), a missing point is a gap,
+ * as it always was.
  */
 
 enum TokenType {
@@ -62,12 +74,47 @@ export interface FormulaPoint {
 interface VariableSeriesData {
   result: AggregatedResult;
   groupByAttributeKeys: Array<string>;
+  // The query behind the variable; undefined for a formula's.
+  queryConfig?: MetricQueryConfigData | undefined;
 }
+
+// A step's value of each variable, own keys only: "constructor" is a name too.
+type StepValues = Record<string, number>;
 
 interface SeriesGroupBucket {
   labels: JSONObject;
   samples: Array<AggregatedModel>;
 }
+
+export interface MetricFormulaEvaluationInput {
+  formula: string;
+  queryConfigs: Array<MetricQueryConfigData>;
+  formulaConfigs: Array<MetricFormulaConfigData>;
+  results: Array<AggregatedResult>;
+  /*
+   * What the metric catalog says of the queries' metrics, and which steps
+   * are settled: a counting query with no point in a step is then 0
+   * there. Unset: every missing point is a gap.
+   */
+  zeroFill?: MetricZeroFillOptions | undefined;
+}
+
+// The group keys a reader has written, by each key's value in turn.
+type GroupKeyTree = Map<string, GroupKeyTree | string>;
+
+// How many rows evaluateFormulaInSteps buckets between two pauses.
+const FORMULA_ROWS_PER_STEP: number = 1024;
+
+// The ISO texts of the times read lately, by their milliseconds.
+const ISO_TEXTS_MAX_ENTRIES: number = 4096;
+const isoTextByTime: Map<number, string> = new Map<number, string>();
+
+// The formulas parsed lately, by their text (toRpn).
+const PARSED_FORMULAS_MAX_ENTRIES: number = 512;
+const parsedFormulas: Map<string, Array<Token>> = new Map<
+  string,
+  Array<Token>
+>();
 
 export default class MetricFormulaEvaluator {
   /**
@@ -79,14 +126,28 @@ export default class MetricFormulaEvaluator {
    * Throws for STRUCTURAL problems (invalid formula syntax/arity,
    * unknown variable, grouped variables with no groups in common).
    * Per-point data gaps (a timestamp missing from one variable) are
-   * skipped silently, as before.
+   * skipped silently, as before - except a counting query's, which
+   * `zeroFill` reads as 0 (MetricZeroFill).
    */
-  public static evaluateFormula(input: {
-    formula: string;
-    queryConfigs: Array<MetricQueryConfigData>;
-    formulaConfigs: Array<MetricFormulaConfigData>;
-    results: Array<AggregatedResult>;
-  }): AggregatedResult {
+  public static evaluateFormula(
+    input: MetricFormulaEvaluationInput,
+  ): AggregatedResult {
+    return SlicedWork.runToEnd(
+      MetricFormulaEvaluator.evaluateFormulaInSteps(input),
+    );
+  }
+
+  /*
+   * evaluateFormula a step at a time: it pauses (yields) between groups of
+   * rows and between the series it evaluates, and its caller decides
+   * whether to hand the event loop back there (EventLoop.runInSlices) - a
+   * grouped monitor's formula over 16,000 series is 160,000 rows, a third
+   * of a second of work in one block (#10108). What it returns, and what it
+   * throws, are evaluateFormula's.
+   */
+  public static *evaluateFormulaInSteps(
+    input: MetricFormulaEvaluationInput,
+  ): SlicedWorkSteps<AggregatedResult> {
     const trimmedFormula: string = (input.formula || "").trim();
     if (!trimmedFormula) {
       return { data: [] };
@@ -124,10 +185,22 @@ export default class MetricFormulaEvaluator {
     const seriesBuckets: Record<string, Map<string, SeriesGroupBucket>> = {};
 
     for (const variableName of referencedVariables) {
-      seriesBuckets[variableName] = MetricFormulaEvaluator.bucketSeriesByGroup(
-        variableData[variableName]!,
-      );
+      seriesBuckets[variableName] =
+        yield* MetricFormulaEvaluator.bucketSeriesByGroupInSteps(
+          variableData[variableName]!,
+        );
     }
+
+    // The queries a missing point of reads as 0 (MetricZeroFill).
+    const countingVariables: Set<string> =
+      MetricFormulaEvaluator.getCountingVariables({
+        referencedVariables,
+        variableData,
+        zeroFill: input.zeroFill,
+      });
+
+    const isStepSettled: ((stepStart: Date) => boolean) | undefined =
+      input.zeroFill?.isStepSettled;
 
     /*
      * The grouped path only ENGAGES when some variable factually carries
@@ -156,6 +229,8 @@ export default class MetricFormulaEvaluator {
           rpn,
           referencedVariables,
           seriesByVariable,
+          countingVariables,
+          isStepSettled,
         }),
       };
     }
@@ -177,20 +252,61 @@ export default class MetricFormulaEvaluator {
     );
 
     /*
-     * Groups the formula is evaluated for = groups present in EVERY
-     * grouped variable. Ungrouped variables broadcast, so they don't
-     * constrain the set.
+     * A grouped counting query has no series in a group where nothing it
+     * counts happened - a service with requests and no failure has no
+     * failures series - so it is filled in the groups the formula is
+     * evaluated for instead of narrowing them. Only when it is grouped by
+     * the very attributes those groups are: a query grouped by others is
+     * never matched to them, and narrows the groups as any other does.
      */
-    let commonGroupKeys: Array<string> = Array.from(
-      seriesBuckets[groupedVariables[0]!]!.keys(),
+    const fillableGroupedVariables: Array<string> =
+      MetricFormulaEvaluator.getFillableGroupedVariables({
+        groupedVariables,
+        countingVariables,
+        seriesBuckets,
+        variableData,
+      });
+
+    const requiredGroupedVariables: Array<string> = groupedVariables.filter(
+      (variableName: string) => {
+        return !fillableGroupedVariables.includes(variableName);
+      },
     );
 
-    for (let index: number = 1; index < groupedVariables.length; index++) {
-      const buckets: Map<string, SeriesGroupBucket> =
-        seriesBuckets[groupedVariables[index]!]!;
-      commonGroupKeys = commonGroupKeys.filter((groupKey: string) => {
-        return buckets.has(groupKey);
-      });
+    /*
+     * Groups the formula is evaluated for = groups present in EVERY
+     * grouped variable that must have a point - every grouped one but the
+     * fillable counts - or, when all of them are fillable counts, in ANY of
+     * them. Ungrouped variables broadcast, so they don't constrain the set.
+     */
+    let commonGroupKeys: Array<string> = [];
+
+    if (requiredGroupedVariables.length > 0) {
+      commonGroupKeys = Array.from(
+        seriesBuckets[requiredGroupedVariables[0]!]!.keys(),
+      );
+
+      for (
+        let index: number = 1;
+        index < requiredGroupedVariables.length;
+        index++
+      ) {
+        const buckets: Map<string, SeriesGroupBucket> =
+          seriesBuckets[requiredGroupedVariables[index]!]!;
+        commonGroupKeys = commonGroupKeys.filter((groupKey: string) => {
+          return buckets.has(groupKey);
+        });
+      }
+    } else {
+      const anyGroupKeys: Set<string> = new Set<string>();
+
+      for (const variableName of fillableGroupedVariables) {
+        for (const groupKey of seriesBuckets[variableName]!.keys()) {
+          anyGroupKeys.add(groupKey);
+        }
+      }
+
+      commonGroupKeys = Array.from(anyGroupKeys);
     }
 
     if (commonGroupKeys.length === 0) {
@@ -205,11 +321,33 @@ export default class MetricFormulaEvaluator {
      */
     commonGroupKeys.sort();
 
+    /*
+     * A grouped count that is not filled across groups (grouped by other
+     * attributes) is not filled within one either: it is matched as any
+     * other grouped variable is.
+     */
+    const groupCountingVariables: Set<string> = new Set<string>(
+      Array.from(countingVariables).filter((variableName: string) => {
+        return (
+          !groupedVariables.includes(variableName) ||
+          fillableGroupedVariables.includes(variableName)
+        );
+      }),
+    );
+
     const resultData: Array<AggregatedModel> = [];
 
     for (const groupKey of commonGroupKeys) {
+      // The labels of the first grouped variable that has the group.
+      const labelSource: string | undefined = [
+        ...requiredGroupedVariables,
+        ...fillableGroupedVariables,
+      ].find((variableName: string) => {
+        return seriesBuckets[variableName]!.has(groupKey);
+      });
+
       const groupLabels: JSONObject =
-        seriesBuckets[groupedVariables[0]!]!.get(groupKey)!.labels;
+        seriesBuckets[labelSource!]!.get(groupKey)!.labels;
 
       const seriesByVariable: Record<string, Array<AggregatedModel>> = {};
       for (const variableName of referencedVariables) {
@@ -235,11 +373,160 @@ export default class MetricFormulaEvaluator {
           referencedVariables,
           seriesByVariable,
           groupAttributes: groupLabels,
+          countingVariables: groupCountingVariables,
+          isStepSettled,
         }),
       );
+
+      // A pause between two groups.
+      yield;
     }
 
     return { data: resultData };
+  }
+
+  /*
+   * The variables of a formula that a missing point of reads as 0, in order
+   * of first appearance: the queries it references that count what happened
+   * (MetricZeroFill.isCountingQuery). Empty without `zeroFill`, for a
+   * formula that cannot be read, and for a formula of formulas' formula
+   * variables - a formula's own output already holds its zeros.
+   */
+  public static getCountingVariablesOfFormula(input: {
+    formula: string;
+    queryConfigs: Array<MetricQueryConfigData>;
+    zeroFill?: MetricZeroFillOptions | undefined;
+  }): Array<string> {
+    const zeroFill: MetricZeroFillOptions | undefined = input.zeroFill;
+
+    if (!zeroFill) {
+      return [];
+    }
+
+    return MetricFormulaEvaluator.getReferencedVariables(input.formula).filter(
+      (variable: string) => {
+        const queryConfig: MetricQueryConfigData | undefined =
+          input.queryConfigs.find((candidate: MetricQueryConfigData) => {
+            return (
+              (
+                candidate.metricAliasData?.metricVariable || ""
+              ).toLowerCase() === variable
+            );
+          });
+
+        return MetricZeroFill.isCountingQuery({
+          queryConfig,
+          semanticsByMetricName: zeroFill.semanticsByMetricName,
+        });
+      },
+    );
+  }
+
+  /*
+   * The referenced query variables that count what happened, and whose read
+   * is whole: a read cut at its row limit, or to its top N series
+   * (AggregatedResult.truncated), lacks points that were only cut, and is
+   * never filled.
+   */
+  private static getCountingVariables(input: {
+    referencedVariables: Array<string>;
+    variableData: Record<string, VariableSeriesData>;
+    zeroFill?: MetricZeroFillOptions | undefined;
+  }): Set<string> {
+    const countingVariables: Set<string> = new Set<string>();
+    const zeroFill: MetricZeroFillOptions | undefined = input.zeroFill;
+
+    if (!zeroFill) {
+      return countingVariables;
+    }
+
+    for (const variableName of input.referencedVariables) {
+      const queryConfig: MetricQueryConfigData | undefined =
+        input.variableData[variableName]?.queryConfig;
+
+      if (
+        queryConfig &&
+        input.variableData[variableName]?.result.truncated !== true &&
+        MetricZeroFill.isCountingQuery({
+          queryConfig,
+          semanticsByMetricName: zeroFill.semanticsByMetricName,
+        })
+      ) {
+        countingVariables.add(variableName);
+      }
+    }
+
+    return countingVariables;
+  }
+
+  /*
+   * The grouped counting queries filled in a group they have no series in:
+   * grouped by their query's own attributes (a count grouped some other way
+   * has labels nothing can be told apart by), and by the same attributes as
+   * the groups are - those of the first grouped variable that must have a
+   * point. When every grouped variable is such a count, the groups are any
+   * of theirs, so they must all be grouped alike: counts grouped by service
+   * and by region are never filled into each other's groups. The rest are
+   * matched group by group like any other grouped variable.
+   */
+  private static getFillableGroupedVariables(input: {
+    groupedVariables: Array<string>;
+    countingVariables: Set<string>;
+    seriesBuckets: Record<string, Map<string, SeriesGroupBucket>>;
+    variableData: Record<string, VariableSeriesData>;
+  }): Array<string> {
+    const candidates: Array<string> = input.groupedVariables.filter(
+      (variableName: string) => {
+        return (
+          input.countingVariables.has(variableName) &&
+          (input.variableData[variableName]?.groupByAttributeKeys.length || 0) >
+            0
+        );
+      },
+    );
+
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    const others: Array<string> = input.groupedVariables.filter(
+      (variableName: string) => {
+        return !candidates.includes(variableName);
+      },
+    );
+
+    const keysOf: (variableName: string) => string = (
+      variableName: string,
+    ): string => {
+      const queryKeys: Array<string> =
+        input.variableData[variableName]?.groupByAttributeKeys || [];
+
+      const keys: Array<string> =
+        queryKeys.length > 0
+          ? queryKeys
+          : Object.keys(
+              input.seriesBuckets[variableName]?.values().next().value
+                ?.labels || {},
+            );
+
+      return Array.from(new Set<string>(keys)).sort().join("\u0000");
+    };
+
+    if (others.length > 0) {
+      const groupKeys: string = keysOf(others[0]!);
+
+      return candidates.filter((variableName: string) => {
+        return keysOf(variableName) === groupKeys;
+      });
+    }
+
+    const groupKeys: string = keysOf(candidates[0]!);
+
+    return candidates.every((variableName: string) => {
+      return keysOf(variableName) === groupKeys;
+    })
+      ? candidates
+      : [];
   }
 
   /**
@@ -260,6 +547,156 @@ export default class MetricFormulaEvaluator {
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Whether a formula's value grows with how long a stretch each point
+   * covers. A query read as a sum or a count does: its value over an hour
+   * is about sixty of its values over a minute. "a / b * 100" over two of
+   * them does not - a share of two counts is the same share over a minute
+   * or an hour - and neither does anything over averages or gauges.
+   *
+   * `variableScales` says whether each variable (lowercase) grows so, or
+   * null when it cannot tell. The formula is read as a product of powers of
+   * its variables: it holds at any bucket width when the powers of the
+   * growing ones cancel out (false), and grows when they do not, or when a
+   * sum mixes them (true). Null for a formula that cannot be read, or that
+   * names a variable the callback cannot tell about.
+   */
+  public static scalesWithBucketWidth(input: {
+    formula: string;
+    variableScales: (variable: string) => boolean | null;
+  }): boolean | null {
+    const trimmedFormula: string = (input.formula || "").trim();
+
+    if (!trimmedFormula) {
+      return null;
+    }
+
+    let rpn: Array<Token>;
+
+    try {
+      rpn = MetricFormulaEvaluator.toRpn(trimmedFormula);
+    } catch {
+      return null;
+    }
+
+    /*
+     * Each value on the stack: the power of the bucket width it grows with
+     * (NaN when it is a mix that grows, but not as one power), and its
+     * value when it is a constant.
+     */
+    interface Scaling {
+      power: number;
+      constant: number | null;
+    }
+
+    const stack: Array<Scaling> = [];
+
+    for (const token of rpn) {
+      if (token.type === TokenType.Number) {
+        stack.push({ power: 0, constant: parseFloat(token.value) });
+        continue;
+      }
+
+      if (token.type === TokenType.Variable) {
+        const scales: boolean | null = input.variableScales(
+          token.value.toLowerCase(),
+        );
+
+        if (scales === null) {
+          return null;
+        }
+
+        stack.push({ power: scales ? 1 : 0, constant: null });
+        continue;
+      }
+
+      const operatorValue: Operator = token.value as Operator;
+
+      if (operatorValue === "u-" || operatorValue === "u+") {
+        const operand: Scaling | undefined = stack.pop();
+
+        if (!operand) {
+          return null;
+        }
+
+        stack.push({
+          power: operand.power,
+          constant:
+            operand.constant === null
+              ? null
+              : operatorValue === "u-"
+                ? -operand.constant
+                : operand.constant,
+        });
+        continue;
+      }
+
+      const right: Scaling | undefined = stack.pop();
+      const left: Scaling | undefined = stack.pop();
+
+      if (!right || !left) {
+        return null;
+      }
+
+      const bothConstant: boolean =
+        left.constant !== null && right.constant !== null;
+
+      switch (operatorValue) {
+        case "+":
+        case "-":
+          stack.push({
+            power: left.power === right.power ? left.power : Number.NaN,
+            constant: bothConstant
+              ? operatorValue === "+"
+                ? left.constant! + right.constant!
+                : left.constant! - right.constant!
+              : null,
+          });
+          break;
+        case "*":
+          stack.push({
+            power: left.power + right.power,
+            constant: bothConstant ? left.constant! * right.constant! : null,
+          });
+          break;
+        case "/":
+          stack.push({
+            power: left.power - right.power,
+            constant:
+              bothConstant && right.constant !== 0
+                ? left.constant! / right.constant!
+                : null,
+          });
+          break;
+        case "%":
+          stack.push({
+            power: right.constant !== null ? left.power : Number.NaN,
+            constant: null,
+          });
+          break;
+        case "^":
+          stack.push({
+            power:
+              right.constant !== null
+                ? left.power * right.constant
+                : Number.NaN,
+            constant: null,
+          });
+          break;
+        default:
+          return null;
+      }
+    }
+
+    const result: Scaling | undefined = stack[0];
+
+    if (stack.length !== 1 || !result) {
+      return null;
+    }
+
+    return result.power !== 0;
   }
 
   /**
@@ -317,13 +754,13 @@ export default class MetricFormulaEvaluator {
 
       let alias: string | undefined;
       let groupByAttributeKeys: Array<string> = [];
+      let queryConfig: MetricQueryConfigData | undefined = undefined;
 
       if (index < input.queryConfigs.length) {
-        alias =
-          input.queryConfigs[index]?.metricAliasData?.metricVariable ||
-          undefined;
+        queryConfig = input.queryConfigs[index];
+        alias = queryConfig?.metricAliasData?.metricVariable || undefined;
         groupByAttributeKeys = (
-          input.queryConfigs[index]?.metricQueryData?.groupByAttributeKeys || []
+          queryConfig?.metricQueryData?.groupByAttributeKeys || []
         ).filter((key: string) => {
           return Boolean(key);
         });
@@ -341,6 +778,7 @@ export default class MetricFormulaEvaluator {
       variableMap[alias.toLowerCase()] = {
         result,
         groupByAttributeKeys,
+        queryConfig,
       };
     }
 
@@ -360,7 +798,8 @@ export default class MetricFormulaEvaluator {
    * keep the observed >=2 heuristic. A config-grouped variable with an
    * EMPTY result intentionally classifies as ungrouped: it degrades to
    * per-point gaps (empty output) instead of a structural
-   * no-groups-in-common error.
+   * no-groups-in-common error - or, when it counts what happened (a
+   * failures query nothing failed in), to a 0 in every group.
    *
    * Only consulted once the grouped path has engaged — the passthrough
    * gate in evaluateFormula deliberately does NOT use this predicate,
@@ -389,12 +828,39 @@ export default class MetricFormulaEvaluator {
    * formula-of-formula references. Rows without attributes fall into a
    * single ungrouped bucket.
    */
-  private static bucketSeriesByGroup(
+  private static *bucketSeriesByGroupInSteps(
     variable: VariableSeriesData,
-  ): Map<string, SeriesGroupBucket> {
+  ): SlicedWorkSteps<Map<string, SeriesGroupBucket>> {
     const buckets: Map<string, SeriesGroupBucket> = new Map();
+    const groupKeyOf: ((sample: AggregatedModel) => string) | null =
+      MetricFormulaEvaluator.getGroupKeyReader(variable.groupByAttributeKeys);
+    let index: number = 0;
 
     for (const sample of variable.result.data) {
+      // A pause every so many rows.
+      if (++index % FORMULA_ROWS_PER_STEP === 0) {
+        yield;
+      }
+
+      if (groupKeyOf) {
+        const groupKey: string = groupKeyOf(sample);
+        const existing: SeriesGroupBucket | undefined = buckets.get(groupKey);
+
+        if (existing) {
+          existing.samples.push(sample);
+        } else {
+          buckets.set(groupKey, {
+            labels: MetricFormulaEvaluator.extractGroupLabels({
+              sample,
+              groupByAttributeKeys: variable.groupByAttributeKeys,
+            }),
+            samples: [sample],
+          });
+        }
+
+        continue;
+      }
+
       const labels: JSONObject = MetricFormulaEvaluator.extractGroupLabels({
         sample,
         groupByAttributeKeys: variable.groupByAttributeKeys,
@@ -411,6 +877,97 @@ export default class MetricFormulaEvaluator {
     }
 
     return buckets;
+  }
+
+  /*
+   * A row's group key, as computeGroupKey(extractGroupLabels(row)) reads it
+   * for a query grouped by these attribute keys: the same "key=value|..."
+   * text, built from the row's values of the keys, sorted once, without a
+   * label set or a sort for every row. Null for a variable without keys,
+   * whose labels are whatever attributes each row carries.
+   */
+  private static getGroupKeyReader(
+    groupByAttributeKeys: Array<string>,
+  ): ((sample: AggregatedModel) => string) | null {
+    if (groupByAttributeKeys.length === 0) {
+      return null;
+    }
+
+    const sortedKeys: Array<string> = Array.from(
+      new Set<string>(groupByAttributeKeys),
+    ).sort();
+    const prefixes: Array<string> = sortedKeys.map((key: string): string => {
+      return `${key}=`;
+    });
+    const lastIndex: number = sortedKeys.length - 1;
+
+    /*
+     * The key of each group seen, by its values of the keys in that order,
+     * a level a key: a group's key is written once, and every later row of
+     * it is looked up by its values as they are.
+     */
+    const seen: GroupKeyTree = new Map<string, GroupKeyTree | string>();
+
+    const valueOf: (attributes: JSONObject, index: number) => string = (
+      attributes: JSONObject,
+      index: number,
+    ): string => {
+      const raw: JSONValue | undefined = readOwnValue(
+        attributes,
+        sortedKeys[index]!,
+      );
+
+      if (raw === undefined || raw === null) {
+        return "";
+      }
+
+      return typeof raw === "string" ? raw : String(raw);
+    };
+
+    return (sample: AggregatedModel): string => {
+      const attributes: JSONObject =
+        ((sample as unknown as JSONObject)["attributes"] as
+          | JSONObject
+          | undefined) || {};
+
+      let level: GroupKeyTree = seen;
+
+      for (let index: number = 0; index < lastIndex; index++) {
+        const value: string = valueOf(attributes, index);
+        let next: GroupKeyTree | undefined = level.get(value) as
+          | GroupKeyTree
+          | undefined;
+
+        if (!next) {
+          next = new Map<string, GroupKeyTree | string>();
+          level.set(value, next);
+        }
+
+        level = next;
+      }
+
+      const lastValue: string = valueOf(attributes, lastIndex);
+      const known: string | undefined = level.get(lastValue) as
+        | string
+        | undefined;
+
+      if (known !== undefined) {
+        return known;
+      }
+
+      let groupKey: string = "";
+
+      for (let index: number = 0; index < sortedKeys.length; index++) {
+        groupKey +=
+          (index > 0 ? "|" : "") +
+          prefixes[index]! +
+          valueOf(attributes, index);
+      }
+
+      level.set(lastValue, groupKey);
+
+      return groupKey;
+    };
   }
 
   /**
@@ -433,8 +990,20 @@ export default class MetricFormulaEvaluator {
 
     if (input.groupByAttributeKeys.length > 0) {
       for (const key of input.groupByAttributeKeys) {
-        const value: JSONValue | undefined = sampleAttributes[key];
-        labels[key] = value === undefined || value === null ? "" : value;
+        /*
+         * The sample's own attributes, written as the labels' own keys, as
+         * extractSeriesLabels reads them: a group-by key may be named
+         * constructor, toString or __proto__.
+         */
+        const value: JSONValue | undefined = readOwnValue(
+          sampleAttributes,
+          key,
+        );
+        writeOwnValue<JSONValue>(
+          labels,
+          key,
+          value === undefined || value === null ? "" : value,
+        );
       }
       return labels;
     }
@@ -442,14 +1011,14 @@ export default class MetricFormulaEvaluator {
     for (const key of Object.keys(sampleAttributes)) {
       const value: JSONValue | undefined = sampleAttributes[key];
       if (value === undefined || value === null) {
-        labels[key] = "";
+        writeOwnValue<JSONValue>(labels, key, "");
         continue;
       }
       // Nested objects/arrays can't canonicalize into a stable label.
       if (typeof value === "object") {
         continue;
       }
-      labels[key] = value;
+      writeOwnValue(labels, key, value);
     }
 
     return labels;
@@ -484,41 +1053,79 @@ export default class MetricFormulaEvaluator {
    * point. Points missing a value for any referenced variable are
    * skipped (a partial join would produce misleading numbers — e.g.
    * treating a gap as zero silently when using subtraction), as are
-   * non-finite results like divide-by-zero. Structural formula errors
-   * are impossible here: the RPN's arity is validated at parse time.
+   * non-finite results like divide-by-zero. The one exception is a
+   * counting query's missing point (`countingVariables`), which is 0 in a
+   * step another variable has a point in, once the step is settled: that
+   * query counted nothing there (MetricZeroFill). A point that is there
+   * with no number is never one to fill. Structural formula errors are
+   * impossible here: the RPN's arity is validated at parse time.
    */
   private static evaluatePointwise(input: {
     rpn: Array<Token>;
     referencedVariables: Array<string>;
     seriesByVariable: Record<string, Array<AggregatedModel>>;
     groupAttributes?: JSONObject | undefined;
+    countingVariables?: ReadonlySet<string> | undefined;
+    isStepSettled?: ((stepStart: Date) => boolean) | undefined;
   }): Array<AggregatedModel> {
-    const timestampIndex: Map<
-      string,
-      Record<string, number>
-    > = MetricFormulaEvaluator.buildTimestampIndex(
-      input.referencedVariables,
-      input.seriesByVariable,
-    );
+    const timestampIndex: Map<string, StepValues> =
+      MetricFormulaEvaluator.buildTimestampIndex(
+        input.referencedVariables,
+        input.seriesByVariable,
+      );
 
     const sortedTimestamps: Array<string> = Array.from(
       timestampIndex.keys(),
     ).sort();
 
+    const countingVariables: ReadonlySet<string> =
+      input.countingVariables || new Set<string>();
+
     const resultData: Array<AggregatedModel> = [];
 
     for (const timestampString of sortedTimestamps) {
-      const values: Record<string, number> =
-        timestampIndex.get(timestampString) || {};
+      const values: StepValues =
+        timestampIndex.get(timestampString) ||
+        MetricFormulaEvaluator.createStepValues();
 
-      const hasAllValues: boolean = input.referencedVariables.every(
-        (variable: string) => {
-          return typeof values[variable] === "number";
-        },
-      );
+      const missingVariables: Array<string> = [];
+      let hasValueThatIsNotANumber: boolean = false;
 
-      if (!hasAllValues) {
+      for (const variable of input.referencedVariables) {
+        if (!Object.prototype.hasOwnProperty.call(values, variable)) {
+          missingVariables.push(variable);
+          continue;
+        }
+
+        if (typeof values[variable] !== "number") {
+          hasValueThatIsNotANumber = true;
+        }
+      }
+
+      if (hasValueThatIsNotANumber) {
         continue;
+      }
+
+      if (missingVariables.length > 0) {
+        /*
+         * Every timestamp here is one some variable has a point at, so a
+         * step none of them has a point in never reaches this.
+         */
+        const readsMissingAsZero: boolean =
+          missingVariables.length < input.referencedVariables.length &&
+          missingVariables.every((variable: string) => {
+            return countingVariables.has(variable);
+          }) &&
+          (!input.isStepSettled ||
+            input.isStepSettled(new Date(timestampString)));
+
+        if (!readsMissingAsZero) {
+          continue;
+        }
+
+        for (const variable of missingVariables) {
+          values[variable] = 0;
+        }
       }
 
       const evaluated: number = MetricFormulaEvaluator.evaluateRpn(
@@ -551,8 +1158,8 @@ export default class MetricFormulaEvaluator {
   private static buildTimestampIndex(
     variables: Array<string>,
     seriesByVariable: Record<string, Array<AggregatedModel>>,
-  ): Map<string, Record<string, number>> {
-    const index: Map<string, Record<string, number>> = new Map();
+  ): Map<string, StepValues> {
+    const index: Map<string, StepValues> = new Map();
 
     for (const variable of variables) {
       const series: Array<AggregatedModel> | undefined =
@@ -566,11 +1173,13 @@ export default class MetricFormulaEvaluator {
           sample.timestamp,
         );
 
-        if (!index.has(timestampKey)) {
-          index.set(timestampKey, {});
+        let bucket: StepValues | undefined = index.get(timestampKey);
+
+        if (!bucket) {
+          bucket = MetricFormulaEvaluator.createStepValues();
+          index.set(timestampKey, bucket);
         }
 
-        const bucket: Record<string, number> = index.get(timestampKey) || {};
         bucket[variable] = sample.value;
       }
     }
@@ -578,9 +1187,38 @@ export default class MetricFormulaEvaluator {
     return index;
   }
 
+  /*
+   * A step's values with no prototype: a variable named constructor or
+   * toString is there only when it has a point, and one named __proto__ is
+   * a key like any other.
+   */
+  private static createStepValues(): StepValues {
+    return Object.create(null) as StepValues;
+  }
+
   private static normalizeTimestamp(timestamp: Date | string): string {
     if (timestamp instanceof Date) {
-      return timestamp.toISOString();
+      /*
+       * A formula over a grouped monitor's rows writes the same few minutes
+       * hundreds of thousands of times: each is written once (#10108). An
+       * invalid date throws, as it did, before anything is kept.
+       */
+      const timeMs: number = timestamp.getTime();
+      const written: string | undefined = isoTextByTime.get(timeMs);
+
+      if (written !== undefined) {
+        return written;
+      }
+
+      const isoText: string = timestamp.toISOString();
+
+      if (isoTextByTime.size >= ISO_TEXTS_MAX_ENTRIES) {
+        isoTextByTime.clear();
+      }
+
+      isoTextByTime.set(timeMs, isoText);
+
+      return isoText;
     }
 
     /*
@@ -759,7 +1397,31 @@ export default class MetricFormulaEvaluator {
     );
   }
 
+  /*
+   * A formula's tokens in evaluation order, parsed once per formula text: a
+   * grouped monitor evaluates its formula for every series, and asks which
+   * variables it reads for every series too. The tokens are read, never
+   * changed. A formula that does not parse is parsed (and refused) again.
+   */
   private static toRpn(expression: string): Array<Token> {
+    const kept: Array<Token> | undefined = parsedFormulas.get(expression);
+
+    if (kept) {
+      return kept;
+    }
+
+    const rpn: Array<Token> = MetricFormulaEvaluator.parseToRpn(expression);
+
+    if (parsedFormulas.size >= PARSED_FORMULAS_MAX_ENTRIES) {
+      parsedFormulas.clear();
+    }
+
+    parsedFormulas.set(expression, rpn);
+
+    return rpn;
+  }
+
+  private static parseToRpn(expression: string): Array<Token> {
     const tokens: Array<Token> = MetricFormulaEvaluator.tokenize(expression);
     const output: Array<Token> = [];
     const operatorStack: Array<Token> = [];

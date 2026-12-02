@@ -12,8 +12,8 @@ Cada vez que se ejecuta un flujo de trabajo, OneUptime guarda un registro de lo 
 
 | Página                                                 | Qué ves                                                                                            |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| **Flujos de trabajo → Registros → Ejecuciones**        | Todas las ejecuciones de todos los flujos de trabajo del proyecto. Filtra por nombre del flujo de trabajo, estado y fecha. |
-| **Flujo de trabajo → Registros → Ejecuciones**         | Solo las ejecuciones de este flujo de trabajo. Esta tiene un filtro **ID de ejecución** en lugar de un filtro de flujo de trabajo. |
+| **Flujos de trabajo → Ejecuciones**        | Todas las ejecuciones de todos los flujos de trabajo del proyecto. Filtra por nombre del flujo de trabajo, estado y fecha. |
+| **Flujo de trabajo → Ejecuciones**         | Solo las ejecuciones de este flujo de trabajo. Esta tiene un filtro **ID de ejecución** en lugar de un filtro de flujo de trabajo. |
 | **Una ejecución concreta**                             | Se abre con el botón **Ver registros** de la fila de una ejecución: las filas en sí no se pueden pulsar. |
 
 Iniciar una ejecución desde el **Constructor** abre la misma vista **Ejecución del flujo de trabajo**, que ya sigue la ejecución, así que la ves ocurrir en lugar de buscarla después.
@@ -29,7 +29,7 @@ stateDiagram-v2
     state "Esperando" as Waiting
     state "Ejecutado" as Executed
     state "Error" as Failed
-    state "Timeout" as TimedOut
+    state "Tiempo de espera agotado" as TimedOut
     [*] --> Scheduled: salta el<br/>disparador
     Scheduled --> Running: un ejecutor<br/>la recoge
     Scheduled --> Failed: nadie la<br/>recoge<br/>en 5 minutos
@@ -47,11 +47,11 @@ stateDiagram-v2
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Programado**                      | Saltó el disparador y la ejecución está en cola esperando un ejecutor. Normalmente una fracción de segundo. Una ejecución que sigue programada después de 5 minutos falla: nadie la recogió.                                                                          |
 | **En ejecución**                    | El flujo de trabajo está en curso.                                                                                                                                                                                                                                    |
-| **Esperando**                       | La ejecución está aparcada en un bloque **Sleep** y se reanudará sola. No ocupa ningún worker mientras espera.                                                                                                                                                       |
+| **Esperando**                       | La ejecución está aparcada en un bloque **Pausa** y se reanudará sola. No ocupa ningún worker mientras espera.                                                                                                                                                       |
 | **Ejecutado**                       | La ejecución llegó al final sin fallar. Es el estado de éxito: la píldora dice **Ejecutado**, no «Éxito».                                                                                                                                                             |
-| **Error**                           | Un bloque detuvo la ejecución, o falló sin nada conectado a su salida **Error**. También se usa cuando una ejecución en cola nunca se recoge, cuando se pierde la reanudación de una ejecución dormida, cuando no se puede resolver una expresión de programación y cuando el flujo de trabajo se desactivó o se archivó mientras la ejecución esperaba en un bloque **Sleep**. |
-| **Timeout**                         | La ejecución duró más de lo permitido: 2 minutos por defecto. Consulta [Cuánto puede durar una ejecución](/docs/workflows/configuration#cuánto-puede-durar-una-ejecución).                                                                                                    |
-| **Execution Exceeded Current Plan** | El proyecto ha agotado sus ejecuciones de flujos de trabajo de los últimos 30 días, o la suscripción está impagada. La ejecución se registra pero no se ejecuta. Solo en OneUptime Cloud.                                                                            |
+| **Error**                           | Un bloque detuvo la ejecución, o falló sin nada conectado a su salida **Error**. También se usa cuando una ejecución en cola nunca se recoge, cuando se pierde la reanudación de una ejecución dormida, cuando no se puede resolver una expresión de programación y cuando el flujo de trabajo se desactivó o se archivó mientras la ejecución esperaba en un bloque **Pausa**. |
+| **Tiempo de espera agotado**        | La ejecución duró más de lo permitido: 2 minutos por defecto. Consulta [Cuánto puede durar una ejecución](/docs/workflows/configuration#cuánto-puede-durar-una-ejecución).                                                                                                    |
+| **La ejecución supera el plan actual** | El proyecto ha agotado sus ejecuciones de flujos de trabajo de los últimos 30 días, o la suscripción está impagada. La ejecución se registra pero no se ejecuta. Solo en OneUptime Cloud.                                                                            |
 
 Un bloque que toma su salida **Error** — un bloque API que recibió un 4xx, por ejemplo — solo hace fallar la ejecución cuando no hay nada conectado a **Error**. Si hay bloques conectados ahí, se ejecutan, y la ejecución puede terminar igualmente como **Ejecutado**. Si no hay nada, el resto de la ejecución sigue en marcha, después termina como **Error**, y la última línea de su **Registro completo** nombra el bloque. En cualquier caso, el propio paso se dibuja en rojo para que lo encuentres.
 
@@ -81,15 +81,19 @@ Algunas ejecuciones se leen de otra manera:
 - **Una ejecución de prueba.** Una ejecución que alguien inició con **Ejecutar flujo de trabajo** o **Ejecutar solo este paso** mientras el flujo de trabajo estaba desactivado dice **Ejecución de prueba** en la parte superior, con quién la inició, y las dos listas de ejecuciones la marcan como **Ejecución de prueba** junto a su estado. Sus bloques se ejecutaron de verdad; solo el disparador del flujo de trabajo estaba en pausa. Filtra por **Ejecución de prueba** para listar solo las ejecuciones de prueba, o solo las demás.
 - **Una prueba de un solo paso.** Una ejecución iniciada con **Ejecutar solo este paso** dice **Solo se ejecutó este paso** en la parte superior. Los pasos anteriores no se ejecutaron, así que faltan los valores que lee de ellos (espera una advertencia **No se resolvió** para esos), y los pasos posteriores dicen **(no se ejecutó en esta prueba)**. Usa **Ejecutar flujo de trabajo** para probar todo el camino.
 - **Una ejecución que se detuvo entre pasos.** Si la ejecución se detuvo por un motivo que ningún paso explica — agotó su tiempo entre pasos, o falló antes de su primer paso —, el camino termina con **La ejecución se detuvo aquí** y el motivo.
-- **Una ejecución dormida.** Una ejecución que espera en un bloque **Sleep** termina con **En reposo** y la hora a la que continuará sola; los pasos posteriores al Sleep dicen **(aún no se ha ejecutado)**.
+- **Una ejecución dormida.** Una ejecución que espera en un bloque **Pausa** termina con **En reposo** y la hora a la que continuará sola; los pasos posteriores al Sleep dicen **(aún no se ha ejecutado)**.
 
 El ID que aparece bajo el título de cada paso es exactamente lo que va en una referencia `{{local.components.<id>.returnValues.…}}`, lo que hace de esta la forma más rápida de escribir bien una referencia.
 
 Los valores que se muestran son los que recibió el bloque, después de rellenar las variables y antes de que el bloque hiciera nada con ellos, con dos excepciones: los secretos y los campos que el bloque marca como sensibles se ocultan, y un valor de más de 4.000 caracteres se recorta con "… (truncated)". Una ejecución conserva sus últimos 100 pasos; una ejecución larga o reanudada a menudo muestra una nota ámbar donde se descartaron los anteriores. Las ejecuciones registradas antes de que se guardaran los nombres de las salidas muestran la salida por su ID, sin adónde llevó.
 
+Un valor que un bloque marca como sensible, como las imágenes que devuelve **Obtener archivos del Markdown**, sigue oculto en todos los bloques posteriores, también después de una **Pausa**. Un bloque posterior al que se le pasa lo muestra oculto en lo que recibió y en lo que devolvió, y su texto se oculta dondequiera que aparezca en lo que registra la ejecución: un mensaje que lo incluye o un error que lo cita. Se dejan las partes cortas que dicen qué se pasó, como el nombre o el tipo de un archivo. Los propios bloques siguen recibiendo el valor real.
+
 ### La pestaña Registro completo
 
-El registro bruto, línea a línea, que escribió el ejecutor, incluido todo lo que los propios bloques registraron, como el valor de un bloque **Log** o el `console.log` de un script. Úsalo cuando la pestaña Pasos no explique el fallo.
+El registro bruto, línea a línea, que escribió el ejecutor, incluido todo lo que los propios bloques registraron, como el valor de un bloque **Registro** o el `console.log` de un script. Úsalo cuando la pestaña Pasos no explique el fallo.
+
+Cada valor que escribe el registro, ya sea lo que un bloque recibió, lo que devolvió o lo que registró, se recorta a sus primeros 65.536 caracteres y termina con cuántos se dejaron fuera, como `… (10,420,113 more characters left out)`. Los valores recibidos y los devueltos de un bloque se recortan cada uno por su lado, para que un valor largo no oculte los demás. Los secretos y los valores sensibles se ocultan antes de recortar un valor, de modo que uno que el corte partiría sigue oculto entero.
 
 ## Copiar y descargar una ejecución
 
@@ -110,18 +114,18 @@ Una descarga no contiene nada que no pudieras leer ya en la ejecución. Los secr
 
 :::details Mi flujo de trabajo no se ejecutó
 1. Asegúrate de que el flujo de trabajo está **Habilitado**: el interruptor está en la parte superior de su **Constructor**, que lo indica encima del lienzo cuando el flujo de trabajo está desactivado. Los flujos de trabajo nuevos empiezan deshabilitados, y mientras un flujo de trabajo está desactivado su disparador no lo inicia: solo **Ejecutar flujo de trabajo** y **Ejecutar solo este paso** lo hacen, como ejecuciones de prueba. Una llamada de webhook a él recibe HTTP 400 con un mensaje que explica cómo activarlo.
-2. Para un disparador de eventos de OneUptime, confirma que el evento ocurrió de verdad: abre el registro y revisa su historial. Un disparador **On Update** con **Fields to watch** solo salta cuando cambió uno de esos campos.
+2. Para un disparador de eventos de OneUptime, confirma que el evento ocurrió de verdad: abre el registro y revisa su historial. Un disparador **On Update** con **Campos que vigilar** solo salta cuando cambió uno de esos campos.
 3. Para un disparador webhook, confirma que el otro sistema envía a la URL correcta. La mayoría de las herramientas registran cuándo envían un webhook: míralo ahí.
 4. Para un disparador programado, confirma que la expresión cron coincide con la hora que esperas. Las programaciones se ejecutan en UTC.
 
-Si la ejecución sí aparece, con el estado **Execution Exceeded Current Plan**, el proyecto ha agotado sus ejecuciones de flujos de trabajo de los últimos 30 días, o la suscripción está impagada. El registro de la ejecución indica el recuento y el límite de tu plan. Esto solo se aplica a OneUptime Cloud.
+Si la ejecución sí aparece, con el estado **La ejecución supera el plan actual**, el proyecto ha agotado sus ejecuciones de flujos de trabajo de los últimos 30 días, o la suscripción está impagada. El registro de la ejecución indica el recuento y el límite de tu plan. Esto solo se aplica a OneUptime Cloud.
 :::
 
 :::details Un bloque posterior nunca se ejecutó
 Un bloque que no se ejecuta suele ser un problema de conexión. Abre el **Constructor** y comprueba:
 
 - ¿Está conectada la salida del bloque anterior a la entrada de este bloque?
-- ¿Tomó el bloque anterior una salida distinta de la que esperabas — **Error** en lugar de **Success**, o **No** en lugar de **Yes**? La pestaña **Pasos** dice qué salida tomó y adónde llevó, o que no hay nada conectado a ella.
+- ¿Tomó el bloque anterior una salida distinta de la que esperabas — **Error** en lugar de **Éxito**, o **No** en lugar de **Sí**? La pestaña **Pasos** dice qué salida tomó y adónde llevó, o que no hay nada conectado a ella.
 :::
 
 :::details Un valor llegó vacío, o como texto {{…}}

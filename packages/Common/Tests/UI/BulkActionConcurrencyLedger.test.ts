@@ -131,11 +131,32 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Link to Incident: every link is made to the same incident, whose own follow-ons each link runs.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Components/BulkRelation/useBulkRelationActions.tsx":
+    [
+      {
+        expression: "1",
+        why: "Set and Clear a device's Site and Role and a site's Parent Site and Default Probe: a device's move re-rolls its sites' health and re-reconciles its alert-policy monitors, and a site's new parent moves its subtree under the hierarchy's lock and re-rolls both parents' health, which each write does again.",
+      },
+    ],
+  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ApplyDefaultLadder.tsx":
+    [
+      {
+        expression: SEVERAL,
+        why: "Apply the project's default paging ladder to members: each member's notification rules, audit entries and email are their own, and the project's default ladder is only read.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/DataSecurity/IssueListActions.tsx":
     [
       {
         expression: SEVERAL,
         why: "Mark Resolved, Accept Risk and Not an Issue on Data Security issues: each is an update of its own issue, written to that issue's own timeline, and nothing the issues share is checked or recomputed.",
+      },
+    ],
+  "packages/App/FeatureSet/Dashboard/src/Components/DataSecurity/OwnersToReview.tsx":
+    [
+      {
+        expression: "1",
+        why: "Approve on the owners OneUptime AI proposes (#10374): the owner rules first, one at a time, because a rule approved gives the stores it matches their owner, which settles their own proposals - each item is approved as the server sees it after the one before.",
       },
     ],
   "packages/App/FeatureSet/Dashboard/src/Components/EpisodeMembers/BulkAddToEpisodeActions.tsx":
@@ -174,6 +195,13 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Add Probe and Remove Probe: the probes a monitor runs on are its own.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveredDevices/DiscoveredDevicesTable.tsx":
+    [
+      {
+        expression: "Math.max(1, actionProps.items.length)",
+        why: "Hide from map and Show on map: one request writes the map's suppressions for the whole selection, so every device waits on that one request.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/useBulkApplyVendorTemplate.tsx":
     [
       {
@@ -186,13 +214,6 @@ const LEDGER: Record<string, Array<Choice>> = {
       {
         expression: "1",
         why: "Create Ping Monitors: every monitor created counts against the project's limit on active monitors, and each create must see the one before it.",
-      },
-    ],
-  "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/useBulkDeviceRelationActions.tsx":
-    [
-      {
-        expression: "1",
-        why: "Set Site and Role: a move into a site re-rolls that site's health and re-reconciles its alert-policy monitors, which each write does again.",
       },
     ],
   "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/useBulkOidTemplateActions.tsx":
@@ -230,11 +251,29 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Change Postmortem Status: an incident's postmortem status and its feed entry are its own.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Components/Recommendations/CloudAccountMonitorRecommendations.tsx":
+    [
+      {
+        expression: "1",
+        why: "Add fleet-wide baseline monitors for a cloud account: one monitor at a time so each counts against the plan's active monitor limit and runs the project's label, owner and workspace rules before the next.",
+      },
+      {
+        expression: "1",
+        why: "Add a recommended monitor to a cloud account's resources: one monitor at a time, as a resource's own Recommendations tab creates them, each running the project's label, owner and workspace rules before the next.",
+      },
+    ],
   "packages/App/FeatureSet/Dashboard/src/Components/SecurityCase/useSecurityCaseListActions.tsx":
     [
       {
         expression: "1",
         why: "Security case actions: one case at a time, each as the server sees it after the one before, and the list read again after.",
+      },
+    ],
+  "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/Blocklist/useBlocklistActions.tsx":
+    [
+      {
+        expression: SEVERAL,
+        why: "Lift on the Blocklist (#10338): each block is lifted on its own - its own state, who lifted it and why, a line on its own case's timeline - and the project's blocklist is reconciled by one job, which a lift only asks for again (deduplicated per project), however many are lifted together.",
       },
     ],
   "packages/App/FeatureSet/Dashboard/src/Components/SecurityEvents/Hunts/useAddEventsToCase.tsx":
@@ -244,6 +283,12 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Add to Case: one request keeps every ticked event on the case, so every event waits on that one request.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Components/Slo/SloBulkAddRun.ts": [
+    {
+      expression: "batchSize",
+      why: "Add recommended rules and Use the recommended policy: one request adds what is missing to a batch of SLOs (SLO_BULK_RECOMMENDED_RULES_BATCH_SIZE, SLO_BULK_RECOMMENDED_POLICY_BATCH_SIZE), so a batch's SLOs run together, each waiting on its batch's answer.",
+    },
+  ],
   "packages/App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageResourcePanel.tsx":
     [
       {
@@ -288,6 +333,12 @@ const LEDGER: Record<string, Array<Choice>> = {
         why: "Mute and unmute interfaces: every interface of a device rolls up into the device's health, which each write recomputes.",
       },
     ],
+  "packages/App/FeatureSet/Dashboard/src/Pages/NetworkSite/Sites.tsx": [
+    {
+      expression: SEVERAL,
+      why: "Labels on network sites: nothing a site's siblings share reads its labels.",
+    },
+  ],
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/Index.tsx": [
     {
       expression: SEVERAL,

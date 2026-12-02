@@ -1,6 +1,6 @@
 # Forms Overview
 
-A form is a page that anyone with its link can fill in, without a OneUptime account. Each submission creates something in your project: an **incident**, for problem reports, or a **scheduled maintenance event**, for change and maintenance requests. You build the form's questions in a drag-and-drop builder, decide how the answers become the record, and share the link with the people who should use it.
+A form is a page that anyone with its link can fill in, without a OneUptime account. Each submission creates something in your project: an **incident**, for problem reports, an **alert**, for warnings and things to check, or a **maintenance event**, for change and maintenance requests. You build the form's questions in a drag-and-drop builder, decide how the answers become the record, and share the link with the people who should use it.
 
 Use a form when the people who notice a problem — or who need a change — are not the people who run your incidents and maintenance: support agents, colleagues in another department, a store manager, a customer's operations team. They open the link, answer your questions and press **Submit**. Your team gets an ordinary incident or event, with the answers in its fields and a private note that records who sent it.
 
@@ -8,21 +8,25 @@ Use a form when the people who notice a problem — or who need a change — are
 - [Create your first form](#create-your-first-form): From a blank form to a link you can share.
 - [Building a Form](/docs/forms/building): Questions, answer types, hidden questions, templates and branding.
 - [What a Submission Creates](/docs/forms/on-submit): How the answers and the settings become an incident or a maintenance event.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 - [Sharing & Security](/docs/forms/sharing-and-security): The link, the IP allowlist, rate limits and troubleshooting.
 :::
 
 ## How a form works
 
-```mermaid title="From a filled-in form to an incident or a maintenance event"
+```mermaid title="From a filled-in form to an incident, an alert or a maintenance event"
 flowchart TB
     submitter["Someone with the<br/>link, no account"] --> page["The form's page"]
     page -->|Submit| checks["Protections and<br/>answer checks"]
     checks --> submission["Submission, kept<br/>with the form"]
     submission --> target{"Each Submission Creates"}
     target -->|Incident| incident["Incident, hidden<br/>from status pages"]
+    target -->|Alert| alert["Alert, for its<br/>owners to check"]
     target -->|Scheduled Maintenance| event["Maintenance event,<br/>hidden unless set"]
     incident --> response["On-call policies<br/>and rules run"]
+    alert --> response
     incident --> note["Private note: who<br/>sent it, other answers"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ When you create a form you choose what **Each Submission Creates**. You can chan
 | Each submission creates | Use it for | What happens |
 | --- | --- | --- |
 | **Incident** | Problem reports | An incident is declared at once, so your on-call policies and rules run and the people on call are told. It stays off status pages until a responder publishes it. |
+| **Alert** | Warnings and things to check | An alert is created, so its owners are told and its on-call policies and rules run, without declaring an incident. One that starts in a later state, such as **Acknowledged**, pages nobody. |
 | **Scheduled Maintenance** | Change and maintenance requests | A maintenance event is scheduled for the window the submitter asks for. Unless the form says otherwise, it stays off its status pages and tells no subscriber. |
 
-Forms start with these two, and more kinds of record will follow.
+Setting up a form also takes permission to create what each submission creates: see [Permissions](#permissions).
 
 ## Before you begin
 
 - **A plan that includes forms.** On OneUptime Cloud, forms need the **Growth** plan or above. See [Plan](#plan).
-- **Permission to create forms.** **Create Form** belongs to project owners and admins, and to the roles you give it. See [Permissions](#permissions).
+- **Permission to create forms.** **Create Form** belongs to Project Owners and Project Admins, and to the roles you give it. See [Permissions](#permissions).
 - **For an incident form, a severity.** Every incident needs one: from a question, from the form's settings or from its incident template. Without one, every submission is refused. See [What a Submission Creates](/docs/forms/on-submit#how-a-submission-becomes-an-incident).
+- **For an alert form, a severity.** Every alert needs one too: from a question or from the form's settings. See [How a submission becomes an alert](/docs/forms/on-submit#how-a-submission-becomes-an-alert).
 
 ## Create your first form
 
@@ -93,10 +99,13 @@ On **Share**, copy the link and send it to the people who should use the form. S
 | **Build** | The form's name and description, its **Branding** — logo and favicon, folded — and the builder: its questions, the question palette and **Preview**. |
 | **Templates** | Named sets of answers people can start the form from, how each asks the questions, the one it opens with, and each one's own link. |
 | **On Submit** | What each submission creates, and how every field of it is filled in. **Edit Settings** changes the defaults and what always applies. |
-| **Share** | **Accepting Submissions**, the **Share Link**, the message shown after submitting, and, under **More settings**, the **IP Allowlist**. |
-| **Custom Domains** | The form's own domains, such as `report.acme.com`, with their DNS records and certificates. See [Custom domains](/docs/forms/sharing-and-security#custom-domains). |
 | **Submissions** | Every submission made through the form, newest first, with its answers and what it created. |
+| **Share** | **Accepting Submissions**, the **Share Link**, **Who Can Open This Form**, the message shown after submitting, and, under **More settings**, the **IP Allowlist**. |
+| **Custom Domains** | The form's own domains, such as `report.acme.com`, with their DNS records and certificates. See [Custom domains](/docs/forms/sharing-and-security#custom-domains). |
+| **Private Users** | The people who may sign in to open the form, when only people who sign in can open it. See [Only people who sign in](/docs/forms/sharing-and-security#only-people-who-sign-in). |
+| **Single Sign-On** | The SAML and OpenID Connect identity providers that sign people in to the form, and **Require SSO to Sign In**. |
 | **Duplicate Form** | Under **Advanced**: a copy of the form, named for you, with its questions, templates, On Submit settings, branding, thank-you message and IP allowlist, and a link of its own. The copy starts turned off, and opens on its builder. |
+| **Audit Logs** | Under **Advanced**: every change made to the form, its custom domains and its submissions, who made it and when. |
 | **Delete Form** | Deleting the form, under **Advanced**. Its submissions are deleted with it; the incidents and events it created are not. |
 
 The **Developer** section of the form's menu holds its Terraform, API and AI assistant pages, like every other resource.
@@ -126,7 +135,7 @@ Submissions are written by the form, never by hand, and cannot be edited. Deleti
 
 ## Permissions
 
-Forms let people outside your team create incidents and maintenance events in your project, so they are managed by project owners and admins, and by the roles you give the **Form** permissions. They are in the **Form** group of the [Permission Reference](/docs/permissions/reference):
+Forms let people outside your team create incidents and maintenance events in your project, so they are managed by Project Owners and Project Admins, and by the roles you give the **Form** permissions. They are in the **Form** group of the [Permission Reference](/docs/permissions/reference):
 
 | Permission | What it allows | Who has it by default |
 | --- | --- | --- |
@@ -141,7 +150,9 @@ Forms let people outside your team create incidents and maintenance events in yo
 | **Delete Form Domain** | Removing a form's custom domains. | Project Owner, Project Admin, and **Edit Form** |
 | **Read Form Domain** | Seeing a form's custom domains, their DNS records and how far each is on its way to HTTPS. | Everyone with **Read Form** |
 
-Submissions hold what strangers typed — names, email addresses, and answers that may never reach the record — so only project owners and admins see them unless you grant **Read Form Submission**. Anyone who can read a form can see and share its link. Submitting a form needs no permission at all. For how roles and granular permissions combine, see [Users, Teams & Permissions](/docs/permissions/index).
+**Setting up a form takes permission to create what it creates.** Anyone with a form's link can create records in your project, notify their owners and page on-call, so creating a form, turning a form into another target, and changing a form's questions, templates or **On Submit** settings each also take permission to create that kind of record: Project Owner, Project Admin or Project Member, plus Incident Admin, Incident Member or **Create Incident** for incidents, Alert Admin, Alert Member or **Create Alert** for alerts, and Scheduled Maintenance Admin, Scheduled Maintenance Member or **Create Scheduled Maintenance** for maintenance events. Its name, link, **Accepting Submissions**, branding and **IP Allowlist** take the **Form** permissions alone. Without permission to create a target, that target is not offered when you create a form — and without permission to create any of them, **Create Form** is locked — and on a form's **On Submit** page it is locked with a tooltip that names the permission; a request that tries anyway is refused with "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." or "Only people who may create maintenance events can set up a form that creates them."
+
+Submissions hold what strangers typed — names, email addresses, and answers that may never reach the record — so only Project Owners and Project Admins see them unless you grant **Read Form Submission**. Anyone who can read a form can see and share its link. Submitting a form needs no permission at all. For how roles and granular permissions combine, see [Users, Teams & Permissions](/docs/permissions/index).
 
 ## Plan
 
@@ -153,7 +164,7 @@ Forms are an ordinary API resource at `/api/form`, and their submissions at `/ap
 
 ### Questions and settings
 
-A form's questions are its `fields` column, a JSON list in the order the form asks them, and its On Submit settings its `targetSettings`:
+A form's `targetType` is what each submission creates: `Incident`, `Alert` or `ScheduledMaintenance`. Its questions are its `fields` column, a JSON list in the order the form asks them, and its On Submit settings its `targetSettings` — for an alert form, `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` and `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Each question has an `id` of its own — letters, digits, `-` and `_` — a `sou
 | `source` | What it asks |
 | --- | --- |
 | `Question` | A question of the form's own, answered by `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` or `MultipleFiles`. A dropdown lists its `dropdownOptions`, one per line. |
-| `TargetField` | A field of what the form creates, named by `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` and `impactStartedAt` for an incident; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` and `labels` for a maintenance event. A field answered by choosing lists the records it offers in `allowedOptionIds`. |
-| `TargetCustomField` | One of the incident's or event's custom fields, named by `customFieldId`. |
+| `TargetField` | A field of what the form creates, named by `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` and `impactStartedAt` for an incident; `title`, `description`, `alertSeverityId`, `monitor`, `labels` and `impactStartedAt` for an alert; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` and `labels` for a maintenance event. A field answered by choosing lists the records it offers in `allowedOptionIds`. |
+| `TargetCustomField` | One of the incident's, alert's or event's custom fields, named by `customFieldId`. |
 | `Submitter` | The submitter's `Name` or `Email`, named by `submitterField`. |
 
 A question with `isHidden` set to `true` is not shown on the public page, is never required, and is answered only from the template a submission names — unless that template asks it. `isRequired` and `isHidden` are the form's default; each template can ask a question its own way.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ A file question's answer is the files as they were stored, each with its `fileId
 
 ### Workflows
 
-Forms have the generated workflow components — **On Create Form**, **On Update Form** and so on. To act on what a form created, use **On Create Incident** or **On Create Scheduled Maintenance Event**.
+Forms have the generated workflow components — **On Create Form**, **On Update Form** and so on. To act on what a form created, use **On Create Incident**, **On Create Alert** or **On Create Maintenance Event**.
 
 ### The public page's own endpoints
 
 The public page talks to two routes that need no API key: `GET /api/form/public/<shareKey>`, which returns the form's name, description and questions — and its logo, the logo's alt text and its favicon, the images base64, when it has them, and its templates, with their answers to the questions the page asks — and `POST /api/form/public/<shareKey>/submit`, which submits it, naming the template the submitter started from in `templateId`. They are the page's own endpoints, not an API to build on: every call goes through the form's protections — see [Sharing & Security](/docs/forms/sharing-and-security) — and they change with the page. To create incidents from your own code, use `POST /api/incident` with an API key — see [Declaring an Incident](/docs/incidents/declaring-incidents). On a form's [custom domain](/docs/forms/sharing-and-security#custom-domains), the page uses `GET /api/form/custom-domain` and `POST /api/form/custom-domain/submit` on that domain instead, which name no key: the domain names the form.
+
+On a form that only people who sign in can open, these routes answer `401` to anyone not signed in as one of its private users. The page first reads `GET /api/form/public/<shareKey>/sign-in-state`, or `GET /api/form/custom-domain/sign-in-state` on a custom domain, which says only whether the form asks its visitors to sign in and, when it does, its id, its name and who is signed in.
 
 ## Where your incident forms went
 
@@ -278,6 +291,7 @@ The old dashboard pages redirect to the new ones.
 :::cards
 - [Building a Form](/docs/forms/building): Questions, answer types, linked fields, custom fields and the preview.
 - [What a Submission Creates](/docs/forms/on-submit): How the answers and the On Submit settings become an incident or a maintenance event.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 - [Sharing & Security](/docs/forms/sharing-and-security): The link, the IP allowlist, rate limits, captcha and troubleshooting.
 - [Declaring an Incident](/docs/incidents/declaring-incidents): The other ways incidents are declared.
 :::

@@ -233,6 +233,7 @@ import {
   purgeErasedSessionsFromActivitySet,
   ResolvedErasureTargets,
   resolveTargetSessionIds,
+  SessionBatchErasureResult,
   writeErasureTombstones,
 } from "../../FeatureSet/Workers/Jobs/Rum/ProcessSessionErasureRequests";
 import {
@@ -252,6 +253,8 @@ import {
 } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
+import RumProductAnalyticsSessionService from "Common/Server/Services/RumProductAnalyticsSessionService";
+import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAnalyticsEventService";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 
 const projectId: ObjectID = new ObjectID("6600000000000000000000a1");
@@ -693,12 +696,27 @@ describe("Rum:ProcessSessionErasureRequests activity purge", () => {
       .spyOn(SpanService, "executeQuery")
       .mockResolvedValue(resultSetOf([]) as never);
 
+    /* Product analytics' counts before its deletes (issue #6628). */
+    for (const service of [
+      RumProductAnalyticsSessionService,
+      RumProductAnalyticsEventService,
+    ]) {
+      jest
+        .spyOn(
+          service as unknown as { executeQuery: () => Promise<unknown> },
+          "executeQuery",
+        )
+        .mockResolvedValue(resultSetOf([{ paRows: 0 }]) as never);
+    }
+
     for (const service of [
       RumSessionChunkService,
       RumSessionService,
       LogService,
       SpanService,
       ExceptionInstanceService,
+      RumProductAnalyticsSessionService,
+      RumProductAnalyticsEventService,
     ]) {
       jest
         .spyOn(
@@ -1168,7 +1186,7 @@ describe("Rum:ProcessSessionErasureRequests retry-or-fail", () => {
     expect(harness.sendEmail).not.toHaveBeenCalled();
   });
 
-  test("the final attempt marks Failed and notifies the project owners", async () => {
+  test("the final attempt marks Failed and notifies the Project Owners", async () => {
     const harness: RetryHarness = installHarness();
 
     mockRedis.connected = false;
@@ -1190,6 +1208,51 @@ describe("Rum:ProcessSessionErasureRequests retry-or-fail", () => {
     expect((harness.sendEmail.mock.calls[0]![0] as ObjectID).toString()).toBe(
       projectId.toString(),
     );
+  });
+
+  /*
+   * The failure reason is ClickHouse's or Postgres's own words, often longer
+   * than its varchar(500). Unheld, the requeue's own write was refused
+   * inside the catch: the attempt was never counted, the request stayed
+   * InProgress, and the stale reclaim ran it again as a first attempt - for
+   * ever, never Failed, no owner told.
+   */
+  test("an error longer than the reason's column is cut to it, and the attempt is still counted", async () => {
+    const harness: RetryHarness = installHarness();
+    const longError: string = `Code: 241. DB::Exception: Memory limit (for query) exceeded: ${"would use 9.31 GiB (attempt to allocate chunk of 4194304 bytes), maximum: 9.31 GiB. ".repeat(12)}`;
+    const failing: () => Promise<unknown> = (): Promise<unknown> => {
+      return Promise.reject(new Error(longError));
+    };
+
+    chunkService.executeQuery = failing;
+    sessionService.executeQuery = failing;
+
+    for (const request of [
+      buildRequest(0),
+      buildRequest(MAX_ERASURE_ATTEMPTS - 1),
+    ]) {
+      await processErasureRequest({
+        databaseName: databaseName,
+        request: request,
+      });
+    }
+
+    const requeue: { data: Record<string, unknown> } = harness.updateOneById
+      .mock.calls[0]![0] as never;
+
+    expect(requeue.data["status"]).toBe(RumSessionErasureRequestStatus.Pending);
+    expect(requeue.data["attempts"]).toBe(1);
+    expect((requeue.data["failureReason"] as string).length).toBe(500);
+    expect(longError.startsWith(requeue.data["failureReason"] as string)).toBe(
+      true,
+    );
+
+    expect(harness.markFailed).toHaveBeenCalledTimes(1);
+
+    const failed: { failureReason: string } = harness.markFailed.mock
+      .calls[0]![0] as never;
+
+    expect(failed.failureReason.length).toBe(500);
   });
 
   test("a mail failure does not throw back into the job", async () => {
@@ -1471,12 +1534,28 @@ describe("Rum:ProcessSessionErasureRequests removes pins", () => {
       .spyOn(SpanService, "executeQuery")
       .mockResolvedValue(resultSetOf([]) as never);
 
+    /*
+     * Product analytics counts what each delete is about to remove (issue
+     * #6628): a summary of each of the two sessions, three events.
+     */
+    jest
+      .spyOn(RumProductAnalyticsSessionService, "executeQuery")
+      .mockResolvedValue(resultSetOf([{ paRows: 2 }]) as never);
+    jest
+      .spyOn(RumProductAnalyticsEventService, "executeQuery")
+      .mockResolvedValue(resultSetOf([{ paRows: 3 }]) as never);
+
     const analyticsServices: Array<{ name: string; service: unknown }> = [
       { name: "chunks", service: RumSessionChunkService },
       { name: "headers", service: RumSessionService },
       { name: "logs", service: LogService },
       { name: "spans", service: SpanService },
       { name: "exceptions", service: ExceptionInstanceService },
+      { name: "productAnalytics", service: RumProductAnalyticsSessionService },
+      {
+        name: "productAnalyticsEvents",
+        service: RumProductAnalyticsEventService,
+      },
     ];
 
     for (const entry of analyticsServices) {
@@ -1496,23 +1575,30 @@ describe("Rum:ProcessSessionErasureRequests removes pins", () => {
       }) as never) as unknown as ReturnType<typeof jest.fn>;
 
     try {
-      const chunksDeleted: number = await eraseSessionBatch({
+      const erased: SessionBatchErasureResult = await eraseSessionBatch({
         databaseName: databaseName,
         projectId: projectId,
         sessionIds: [sessionId, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
       });
 
-      expect(chunksDeleted).toBe(7);
+      expect(erased).toEqual({
+        chunksDeleted: 7,
+        productAnalyticsRowsDeleted: 5,
+      });
       /*
        * The header goes last of the ClickHouse deletes: three of the four
        * request types find a session through it, so a run that dies
-       * earlier must leave it for the retry to find.
+       * earlier must leave it for the retry to find. Product analytics'
+       * summaries of the sessions, then the events they sent, go just
+       * before it.
        */
       expect(order).toEqual([
         "chunks",
         "logs",
         "spans",
         "exceptions",
+        "productAnalytics",
+        "productAnalyticsEvents",
         "headers",
         "pins",
       ]);

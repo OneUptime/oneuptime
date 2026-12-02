@@ -11,7 +11,7 @@ Kör en komplett, kostnadsfri OneUptime-instans på en enda Linux-server med Doc
 
 ## Så fungerar det
 
-Docker Compose kör varje del av OneUptime som en container på din server. All trafik kommer in genom containern `ingress`, som skickar den vidare till `app`. Appen sparar sina data i PostgreSQL, ClickHouse och Valkey. En medföljande prob kör dina monitorers kontroller och rapporterar tillbaka genom ingressen.
+Docker Compose kör varje del av OneUptime som en container på din server. All trafik kommer in genom containern `ingress`, som skickar den vidare till `app`. Appen sparar sina data i PostgreSQL, ClickHouse och Valkey. En medföljande sond kör dina monitorers kontroller och rapporterar tillbaka genom ingressen.
 
 ```mermaid title="Installationen med Docker Compose"
 flowchart TB
@@ -48,10 +48,10 @@ flowchart TB
 | --- | --- | --- |
 | `ingress` | `oneuptime/nginx` | Tar emot all trafik på port 80 och 443 och skickar den vidare till appen. Levererar HTTPS när OneUptime hanterar certifikatet. |
 | `app` | `oneuptime/app` | Dashboarden, API:t, statussidor, inläsning av telemetri och bakgrundsarbetarna. |
-| `probe-1` | `oneuptime/probe` | En global prob som kör dina monitorers kontroller. Den använder värdens nätverk. |
+| `probe-1` | `oneuptime/probe` | En global sond som kör dina monitorers kontroller. Den använder värdens nätverk. |
 | `global-runner` | `oneuptime/runner` | Den medföljande globala Runnern, som kör runbooks JavaScript-steg och OneUptime AI:s kodkorrigeringar för alla projekt. |
 | `postgres` | `postgres:15` | Konfiguration och tillstånd: monitorer, incidenter, användare. Lagras i volymen `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7` | Telemetri: loggar, mätvärden, traces och undantag. Lagras i volymen `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: loggar, mätvärden, traces och undantag. Lagras i volymen `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Cache och köer. Den sparar ingenting på disk. |
 
 > [!NOTE]
@@ -85,7 +85,7 @@ Du behöver också:
 | 80 | `ingress` | `ONEUPTIME_HTTP_PORT` | Dashboarden, API:t, inläsning av telemetri och validering hos Let's Encrypt. |
 | 443 | `ingress` | `STATUS_PAGE_HTTPS_PORT` | HTTPS för din instans när OneUptime hanterar certifikatet, och för statussidor och dashboards på egna domäner. |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Låter `npm run backup` och `restore.sh` nå PostgreSQL från själva servern. Den är bara publicerad på `127.0.0.1`. |
-| 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | Probens egen server. Inget utanför servern behöver den. |
+| 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | Sondens egen server. Inget utanför servern behöver den. |
 
 Det finns också en [videogenomgång](https://youtu.be/j1SWmMW2oL4) av installationen.
 
@@ -96,6 +96,19 @@ På en ny Ubuntu-, Debian- eller RHEL-baserad server kan ett enda kommando köra
 ```bash
 curl -fsSL https://oneuptime.com/install.sh | bash
 ```
+
+### Fristående snabbstart (ingen kloning, ingen Node.js)
+
+Om du redan har Docker med tillägget Compose v2 och vill starta OneUptime utan att klona arkivet eller installera Node.js på värden laddar du ned den fristående filen `compose.quickstart.yml` och startar den direkt:
+
+```bash
+curl -fsSLO https://oneuptime.com/compose.quickstart.yml
+docker compose -f compose.quickstart.yml up -d
+```
+
+Vid första starten skapar `init-secrets` slumpmässiga 256-bitars hemligheter i beständiga Docker-volymer så att omstarter återanvänder dem automatiskt, och ClickHouse-konfigurationen ligger inbäddad direkt i Compose-filen. För att ange en egen `HOST`, HTTPS, portar eller egna hemligheter lägger du en vanlig `.env`-fil bredvid `compose.quickstart.yml` och kör `docker compose -f compose.quickstart.yml up -d` igen.
+
+### Fullständig arkivinstallation
 
 :::steps
 ### Klona release-grenen
@@ -117,7 +130,7 @@ cp config.example.env config.env
 
 ### Ange värdnamnet
 
-Öppna `config.env` och sätt `HOST` till det domännamn eller den IP-adress som folk ska använda för att nå OneUptime, utan `http://`. Behåll `localhost` bara för att prova OneUptime på din egen dator.
+Öppna `config.env` och sätt `HOST` till det domännamn eller den IP-adress som folk ska använda för att nå OneUptime, utan `http://`. Behåll `localhost` bara för att prova OneUptime på din egen dator. En IPv6-adress skrivs inom hakparenteser, som i en webbadress, med en eventuell port efter dem: `HOST=[2001:db8::1]:8080`.
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -144,6 +157,8 @@ Före första starten ersätter du platshållarhemligheterna själv, som [Genere
 Öppna `http://` följt av din `HOST` (till exempel `http://localhost`) och registrera dig. Det första kontot på en ny instans blir dess huvudadministratör, som kan öppna Admin Dashboard på `/admin`.
 
 Alla som kan nå sidan kan registrera sig efter dig. För att förhindra det öppnar du Admin Dashboard, går till **Inställningar > Autentisering** och stänger av **Tillåt registrering**. Personer som du bjuder in till ett projekt kan fortfarande skapa sina konton.
+
+Gör sedan klart servern på `/admin/setup`, där e-post, sms och samtal ställs in och testas: se [Gör klart servern](/docs/installation/self-hosting-guide#gör-klart-servern).
 :::
 
 ### Generera slumpmässiga hemligheter
@@ -155,8 +170,8 @@ Alla som kan nå sidan kan registrera sig efter dig. För att förhindra det öp
 | `ONEUPTIME_SECRET` | Anrop mellan OneUptimes egna tjänster. |
 | `ENCRYPTION_SECRET` | Hemligheterna som OneUptime lagrar, som integrationstokens och SMTP-lösenord, och de inloggningstokens den utfärdar. |
 | `DATABASE_PASSWORD`, `CLICKHOUSE_PASSWORD`, `VALKEY_PASSWORD` | De tre datalagren. |
-| `REGISTER_PROBE_KEY` | Registrering av prober hos din instans. |
-| `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` | De globala prober som Docker Compose kan köra (`probe-1` körs som standard). |
+| `REGISTER_PROBE_KEY` | Registrering av sonder hos din instans. |
+| `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` | De globala sonder som Docker Compose kan köra (`probe-1` körs som standard). |
 | `GLOBAL_RUNNER_KEY` | Den medföljande globala Runnern, som kör alla projekts JavaScript-steg och AI-kodkorrigeringar. |
 
 > [!IMPORTANT]
@@ -203,9 +218,10 @@ Ange de här värdena i `config.env`:
 HOST=oneuptime.example.com
 PROVISION_SSL=true
 HTTP_PROTOCOL=https
+LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` måste vara ett domännamn: OneUptime kan inte få ett certifikat för en IP-adress eller för `localhost`.
+`HOST` måste vara ett domännamn: OneUptime kan inte få ett certifikat för en IP-adress eller för `localhost`. `npm start` genererar automatiskt `LETS_ENCRYPT_ACCOUNT_KEY` om den lämnas tom, och `LETS_ENCRYPT_NOTIFICATION_EMAIL` tar emot förnyelsemeddelanden från Let's Encrypt.
 
 #### Starta om med de nya inställningarna
 
@@ -232,7 +248,7 @@ ONEUPTIME_HTTP_PORT=127.0.0.1:8080
 STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ```
 
-Proben använder värdens nätverk och når OneUptime via `http://localhost`. `npm start` flyttar den till ingressens nya port, `http://localhost:8080`, och säger det.
+Sonden använder värdens nätverk och når OneUptime via `http://localhost`. `npm start` flyttar den till ingressens nya port, `http://localhost:8080`, och säger det.
 
 #### Berätta för OneUptime att den står bakom en proxy
 
@@ -251,7 +267,9 @@ TRUSTED_PROXY_HOPS=2
 npm start
 ```
 
-`npm start` kontrollerar OneUptime på den nya porten, `localhost:8080`, och avslutas med **OneUptime is up!**
+`npm start` kontrollerar OneUptime där ingressen nu lyssnar, `127.0.0.1:8080`, och avslutas med **OneUptime is up!**
+
+Bara den här servern når ingressen nu. Ingressen dirigerar begäranden efter värdnamn: bara `HOST` och `localhost` når hela applikationen, och alla andra namn, även adressen `127.0.0.1`, behandlas som en statussidas domän. Därför skickar din proxy vidare `HOST`, namnet som webbläsaren bad om, sonden anropar `http://localhost:8080`, och kontrollen som `npm start` avslutas med ansluter, precis som `npm run doctor`, till `127.0.0.1:8080` med värdnamnet `localhost:8080`.
 
 #### Konfigurera proxyn
 
@@ -303,8 +321,8 @@ server {
     location /mcp {
         proxy_pass http://127.0.0.1:8080;
         proxy_buffering off;
-        proxy_read_timeout 86400s;
-        proxy_send_timeout 86400s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 ```
@@ -377,7 +395,7 @@ Docker Compose kör en kopia av varje tjänst på en enda server, vilket passar 
 | **Besökarnas adresser** | Sidan **OneUptime-hälsa** i Admin Dashboard säger inte att flera personer loggar in från samma adress. Se [Besökarnas adresser](#besökarnas-adresser). |
 | **Säkerhetskopior** | PostgreSQL säkerhetskopieras varje dag och kopiorna lämnar servern. Se [Säkerhetskopiera och återställ](#säkerhetskopiera-och-återställ). |
 | **E-post** | En e-postserver är konfigurerad under **Inställningar > Notifieringar > E-post** i Admin Dashboard, så att OneUptime kan skicka inbjudningar och aviseringar. Se [SMTP](/docs/emails/smtp). |
-| **Disk** | Det lediga utrymmet övervakas. ClickHouse växer med den telemetri du behåller (se [Dimensionering och kapacitetsplanering](/docs/installation/sizing)); varje containers logg är begränsad till 1000 MB. |
+| **Disk** | Det lediga utrymmet övervakas. ClickHouse växer med den telemetri du behåller (se [Dimensionering och kapacitetsplanering](/docs/installation/sizing)); varje containers logg är begränsad till 50 MB (3 roterade filer). |
 | **Uppdateringar** | OneUptime uppdateras minst en gång i veckan. Nya releaser kommer ofta. Se [Uppdatera OneUptime](#uppdatera-oneuptime). |
 | **Hög tillgänglighet** | Om du behöver det byter du till [Helm-charten](https://artifacthub.io/packages/helm/oneuptime/oneuptime) på Kubernetes. |
 
@@ -401,7 +419,7 @@ PostgreSQL innehåller allt du konfigurerar: monitorer, incidenter, statussidor,
 :::steps
 ### Ge säkerhetskopieringsskriptet databaslösenordet
 
-Sätt `DATABASE_BACKUP_PASSWORD` i `config.env` till värdet av `DATABASE_PASSWORD`. Skriptet läser `config.env` som ren text, så det medföljande `${DATABASE_PASSWORD}` fylls aldrig i.
+Lämna `DATABASE_BACKUP_PASSWORD` tom i `config.env` för att automatiskt återanvända `DATABASE_PASSWORD` (eller ange ett separat lösenord om PostgreSQL körs externt).
 
 ### Kör säkerhetskopieringen
 
@@ -409,7 +427,9 @@ Sätt `DATABASE_BACKUP_PASSWORD` i `config.env` till värdet av `DATABASE_PASSWO
 npm run backup
 ```
 
-Det frågar efter ditt sudo-lösenord och skriver `Backups/db-<day of the month>.backup`, så att dagliga säkerhetskopior ersätter dem från en månad tidigare. Kör det minst en gång om dagen.
+Det kör Docker direkt utan `sudo` och skriver `Backups/db-<day of the month>.backup`, så att dagliga säkerhetskopior ersätter dem från en månad tidigare. Kör det minst en gång om dagen och säkerhetskopiera `config.env` (särskilt `ENCRYPTION_SECRET`) separat.
+
+Varje körning berättar för OneUptime hur det gick, så att Serverkonfiguration i Admin Dashboard visar när den senaste säkerhetskopian blev klar, och säger till när en säkerhetskopia misslyckades eller den senaste är mer än en vecka gammal. En körning vars dump misslyckades säger det och avslutas med ett fel, så att ett cron-jobb märker det.
 
 ### Kopiera säkerhetskopiorna från servern
 
@@ -435,12 +455,97 @@ services:
 Använd serverns egen privata adress i stället för `10.0.0.5`, aldrig en offentlig, och ge först PostgreSQL ett eget lösenord (se [Byt databasens lösenord](#byt-databasens-lösenord)). Kör sedan `npm start`, så svarar PostgreSQL även på port 5401 på den adressen.
 :::
 
-ClickHouse håller din telemetri i Docker-volymen `oneuptime_clickhouse`, och inget skript säkerhetskopierar den. Om du behöver behålla den telemetrin säkerhetskopierar du volymen med ett ClickHouse-verktyg som [clickhouse-backup](https://github.com/Altinity/clickhouse-backup), eller kopierar den medan OneUptime är stoppat.
+ClickHouse håller din telemetri i Docker-volymen `oneuptime_clickhouse`. Så här säkerhetskopierar du ClickHouse tillsammans med PostgreSQL:
 
-För att återställa PostgreSQL anger du värdena `DATABASE_RESTORE_*` i `config.env`: `DATABASE_RESTORE_PASSWORD` till värdet av `DATABASE_PASSWORD`, som för säkerhetskopior, och `DATABASE_RESTORE_FILENAME` till den säkerhetskopia som ska återställas, till exempel `db-31.backup`. Kör sedan `bash restore.sh`. Databasen som det återställer till måste redan finnas; i en körande installation gör den det.
+- **Små instanser**: ange `--with-clickhouse` (`npm run backup -- --with-clickhouse`, eller sätt `BACKUP_CLICKHOUSE=true` i `config.env`) för att exportera varje ClickHouse-tabell till `Backups/clickhouse-<day>/`.
+- **Stora telemetrivolymer (inbyggd `BACKUP DATABASE`)**: sätt `CLICKHOUSE_BACKUP_DESTINATION` i `config.env` till ett säkerhetskopieringsmål för ClickHouse som `S3('https://my-bucket.s3.amazonaws.com/oneuptime/ch-{DAY}', 'ACCESS_KEY', 'SECRET_KEY')` eller `Disk('backups', 'clickhouse-{DAY}')`, och kör `npm run backup -- --clickhouse-native-backup` (eller sätt `CLICKHOUSE_NATIVE_BACKUP=true`). ClickHouse skriver direkt till objektlagring eller backupdisken utan att strömma rader via stdout; platshållarna `{DAY}` och `{TIMESTAMP}` expanderas automatiskt.
+
+För att återställa PostgreSQL låter du PostgreSQL köra, anger `DATABASE_RESTORE_*` i `config.env` (tom `DATABASE_RESTORE_PASSWORD` återanvänder `DATABASE_PASSWORD`) och sätter `DATABASE_RESTORE_FILENAME` till den säkerhetskopia som ska återställas, till exempel `db-31.backup`. Kör sedan `npm run restore` (eller `bash restore.sh`). Databasen måste redan finnas; i en körande installation gör den det.
 
 > [!CAUTION]
 > `restore.sh` tar bort varje objekt från säkerhetskopian ur måldatabasen innan det skapas på nytt. Det frågar innan det börjar; kontrollera databasnamnet som det visar.
+
+## Kör bara det du behöver
+
+Många servrar kör OneUptime för ett enda jobb, till exempel att övervaka webbplatser och publicera en statussida. En huvudadministratör kan stänga av de produkter som ingen använder, för alla projekt på servern på en gång, under **Inställningar > Produkter** i Admin Dashboard.
+
+- **Förinställningar** sätter alla brytare med ett klick: **Övervakning och statussidor** behåller Monitorer, Incidenter, Jour, Statussidor och Schemalagt underhåll; **Incidenthantering** lägger till Larm, SLOs, Arbetsflöden och Runbooks; **Allt** behåller alla produkter. **Välj produkter en i taget** slår om en enskild produkt. Användare, Team och Projektinställningar är alltid på.
+- En produkt som är avstängd försvinner från menyn **Produkter** i varje projekt, från Hem och från Sök, och **Projektinställningar > Produkter** visar den som avstängd. En länk till en av dess sidor säger att produkten är avstängd på den här servern och vem som kan slå på den.
+- API:t, arbetsflöden och apparna för Slack, Microsoft Teams och Mattermost vägrar att skapa, ändra eller ta bort produktens poster, och Fråga AI utelämnar den. Läsning fungerar fortfarande, eftersom produkter som förblir på visar andras poster: en incident nämner sina monitorer.
+- OneUptime AI startar inget arbete på produkten: ingen undersökning, inget utkast till efteranalys, ingen åtgärd, ingen kodfix och ingen insikt. Medan Runbooks är avstängt körs en runbook fortfarande enligt sitt eget schema, sin webhook och sina regler, och inget annat startar en: varken en person, automatisk åtgärd, OneUptime AI eller en säkerhetsplaybook.
+- Ingenting tas bort, och det som redan körs fortsätter att köras: monitorer fortsätter att kontrollera, publicerade statussidor förblir uppe och telemetri fortsätter att komma in, om du inte också stoppar inläsningen. En produkt som slås på igen kommer tillbaka som den var.
+
+För att ange produkterna som kod sätter du `SERVER_PRODUCTS` i `config.env` (Helm: `products.onThisServer`) till `everything`, `monitoring-and-status-pages`, `incident-response` eller de produkter som ska förbli på, efter nyckel, till exempel `monitors,incidents,on-call,status-pages`. Det är ett startvärde: så snart en administratör sparar **Inställningar > Produkter** gäller det som hen sparade.
+
+### Profilen Övervakning och statussidor
+
+För en server som bara övervakar webbplatser och API:er och publicerar statussidor sätter du dessa i `config.env` och kör sedan `npm start`:
+
+```bash
+SERVER_PRODUCTS=monitoring-and-status-pages
+DISABLE_TELEMETRY_INGESTION=true
+GLOBAL_RUNNER_REPLICAS=0
+MQTT_INGEST_ENABLED=false
+```
+
+| Inställning | Vad den gör |
+| --- | --- |
+| `SERVER_PRODUCTS=monitoring-and-status-pages` | Varje projekt erbjuder Monitorer, Incidenter, Jour, Statussidor och Schemalagt underhåll. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime behåller inga av de loggar, mätvärden, traces eller profiler som skickas till det. Loggar, Mätvärden, Spår, Prestandaprofiler och Undantag visas som avstängda. |
+| `GLOBAL_RUNNER_REPLICAS=0` | Tjänsten `global-runner` startar inte. Bara runbooks och OneUptime AI:s kodkorrigeringar använder den. |
+| `MQTT_INGEST_ENABLED=false` | MQTT-lyssnarna som IoT-enheter skickar till stängs av. |
+
+Sex tjänster körs fortfarande: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` och `valkey`. ClickHouse blir kvar, eftersom monitorer sparar sina resultat och loggar i den. På Kubernetes sätter du `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` och `globalRunner.enabled: false` i dina Helm-values.
+
+**Vad den behöver.** Uppmätt på version 15.0.0 med Docker Compose, varje tjänst begränsad till samma 4 CPU-kärnor, som på en server med 4 kärnor. Minne är det som `docker stats` rapporterar, medelvärdet av fem mätningar med 30 sekunders mellanrum:
+
+| Tjänst | I vila | Med 100 monitorer |
+| --- | --- | --- |
+| `ingress` | 304 MiB | 302 MiB |
+| `app` | 782 MiB | 849 MiB |
+| `probe-1` | 286 MiB | 231 MiB |
+| `postgres` | 228 MiB | 269 MiB |
+| `clickhouse` | 661 MiB | 818 MiB |
+| `valkey` | 13 MiB | 17 MiB |
+| Totalt | 2 274 MiB | 2 486 MiB |
+
+I vila är 10 minuter efter att OneUptime är redo, utan monitorer. Med 100 monitorer är 30 minuter efter att 100 Website-monitorer som kontrollerar varje minut och en offentlig statussida som visar dem har lagts till. Medan OneUptime startar använder tjänsterna mer i en minut eller två: upp till 3 584 MiB tillsammans. I vila använde ingen av dem mer än en tiondel av en CPU-kärna.
+
+Efter de 30 minuterna tog PostgreSQL:s data 163 MiB och ClickHouse:s 452 MiB, nästan allt ClickHouse:s egna loggar: monitorernas kontroller tog under 2 MiB.
+
+Den här profilen körs alltså på en server med 4 CPU-kärnor och 6 GB minne, med utrymme för systemet, Docker och en uppdatering. nginx i `ingress` startar en worker per kärna, så på en server med fler kärnor använder den mer: omkring 510 MiB med 32 kärnor.
+
+En sond kontrollerar med sina standardinställningar upp till 50 monitorer samtidigt: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) med 10 monitorer var (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Den ber om fler så snart den har plats och är därför inte begränsad till 50 monitorer i minuten: mätt med 252 webbplats-, API- och portmonitorer som kontrolleras varje minut kontrollerade den var och en av dem varje minut. Sonden i version 15.0.0 frågade bara en gång i minuten och kontrollerade alltså högst 50 monitorer i minuten: för att de 100 monitorerna skulle kontrolleras varje minut satte mätningen ovan `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` i `config.env`. En sond som hamnar efter säger det i OneUptime-hälsa i Administratörspanelen: höj någon av de två inställningarna i `config.env` så att den kontrollerar fler samtidigt.
+
+## Profiler för låg RAM och skalning
+
+Två Compose-överläggsfiler följer med `docker-compose.yml` för att anpassa OneUptime till begränsade värdar eller flerkärniga servrar utan att ändra grundfilen.
+
+### Låg-RAM-överlägg (servrar med 4–8 GB)
+
+Lägg till `docker-compose.low-ram.yml` för att begränsa containerminne, finjustera PostgreSQL (`shared_buffers=128MB`, `effective_cache_size=384MB`, `max_connections=100`), begränsa Valkey (`VALKEY_MAX_MEMORY=256mb`) och ClickHouse-markcacher (`64 MiB` / `32 MiB`), stänga av telemetriinmatning och hoppa över `global-runner`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+```
+
+### Skalningsöverlägg och valfria profiler (servrar med 16+ GB)
+
+Lägg till `docker-compose.scale.yml` för att höja minnesgränserna för PostgreSQL, ClickHouse och Valkey och valfritt isolera dedikerade `worker`-, `telemetry-writer`- och `pgbouncer`-skikt med Docker Compose-profiler:
+
+```bash
+sh ./Scripts/Install/WithConfig.sh docker compose \
+  -f docker-compose.yml -f docker-compose.scale.yml \
+  --profile worker --profile telemetry-writer --profile pgbouncer up -d
+```
+
+| Profil | Vad den lägger till | Motsvarande inställningar i `config.env` |
+| --- | --- | --- |
+| `worker` | Dedikerade BullMQ-köarbetare (`WORKER_REPLICAS`, standard `2`). | Sätt `DISABLE_QUEUE_WORKERS=true` så att `app` bara sköter API/UI/inmatning. |
+| `telemetry-writer` | ClickHouse fan-in-skrivarskikt med fast storlek (`TELEMETRY_WRITER_REPLICAS`, standard `2`). | Sätt `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
+| `pgbouncer` | PgBouncer-transaktionsanslutningspool på intern port `6432`. | Sätt `DATABASE_HOST=pgbouncer` och `DATABASE_PORT=6432`. |
+
+Du kan även finjustera gränser för datalager direkt i `config.env` via `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` och `VALKEY_MAX_MEMORY`.
 
 ## Uppdatera OneUptime
 
@@ -477,7 +582,27 @@ Ta sedan bort mappen `oneuptime`.
 > [!CAUTION]
 > `--volumes` tar bort varje monitor, incident, användare och all telemetri för gott. Säkerhetskopiera först om du kan komma att behöva något av det.
 
+## Kontrollera din installation
+
+När något inte fungerar kör du doctor i mappen `oneuptime`:
+
+```bash
+npm run doctor
+```
+
+Den listar vad som är fel, det allvarligaste först, varje rad med den exakta lösningen, och slutar med **Everything looks right.** eller antalet saker att åtgärda. Den kontrollerar varje container och visar de sista raderna i loggen för dem som inte körs, `config.env`, att `HOST` når den här servern och att en proxy framför den skickar vidare värdnamnet och `X-Forwarded-Proto`, certifikatet när `PROVISION_SSL` är på, och ledigt diskutrymme. Den frågar också OneUptime vad den ser av sig själv: PostgreSQL, ClickHouse och Valkey, migreringarna, köerna, versionen och serverns konfigurationssteg, som e-post och sonder. Rader markerade med • är bra att veta men inget fel, och räknas inte: vilka produkter som är avstängda på den här servern och var det valdes. Ett namn i `SERVER_PRODUCTS` som OneUptime inte känner till markeras med ! som värt en titt. `npm start` slutar med samma kontroller och nämner bara det som behöver uppmärksamhet.
+
+För att också se de senaste felen från varje tjänst, var och en med tjänstens namn:
+
+```bash
+npm run doctor -- --logs
+```
+
+Den avslutar med koden `1` när något markerat med ✗ behöver åtgärdas, så att ett skript kan köra den. Admin Dashboard visar överst på **OneUptime-hälsa** vad OneUptime ser av sig själv, och på Kubernetes skriver `HelmChart/Public/diagnose.sh` ut det och kontrollerar sedan adressen som folk öppnar och dess certifikat.
+
 ## Felsökning
+
+Börja med `npm run doctor`: den nämner de flesta av problemen nedan, med lösningen.
 
 :::details npm start stannar innan den startar OneUptime
 `npm start` kontrollerar först servern och stannar vid allt som skulle hindra OneUptime från att fungera: Docker eller Compose-tillägget saknas, Docker körs inte eller är utom räckhåll för din användare, ett annat program håller en port, eller `HOST` är en adress som ingen webbläsare kan öppna. Varje rad markerad med ✗ säger vad du ska ändra. Ändra det och kör sedan `npm start` igen. Har en kontroll fel om din server startar du utan kontrollerna:
@@ -507,7 +632,7 @@ npm run ps
 npm run logs
 ```
 
-När varje container körs kör du kontrollen igen med `npm run status-check`. Den kontrollerar ingressen på porten som `ONEUPTIME_HTTP_PORT` anger.
+När varje container körs kör du kontrollen igen med `npm run status-check`. Den kontrollerar ingressen där `ONEUPTIME_HTTP_PORT` publicerar den, med adress och port, som `127.0.0.1:8080`, och med värdnamnet `localhost`, som en webbläsare på servern skulle göra. Med `PROVISION_SSL=true` kontrollerar den också `HOST` över HTTPS, där `STATUS_PAGE_HTTPS_PORT` publicerar ingressen.
 :::
 
 :::details Webbläsaren visar "OneUptime är inte konfigurerat för den här adressen"
@@ -539,15 +664,15 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 ```
 :::
 
-:::details Den medföljande proben visar Frånkopplad efter att du har flyttat ingressens port
-Admin Dashboard listar proben under **Inställningar > Övervakning > Globala prober**. Den når OneUptime på `GLOBAL_PROBE_1_ONEUPTIME_URL`, som är `http://localhost` (port 80) som standard. `npm start` flyttar den till ingressens port så länge den pekar på `localhost`. Har du satt den till en annan adress, eller startat OneUptime med Docker CLI, sätter du den till ingressens nya port, till exempel `http://localhost:8080`, och startar om OneUptime.
+:::details Den medföljande sonden visar Frånkopplad efter att du har flyttat ingressens port
+Admin Dashboard listar sonden under **Inställningar > Delat med alla projekt > Globala sonder**. Den når OneUptime på `GLOBAL_PROBE_1_ONEUPTIME_URL`, som är `http://localhost` (port 80) som standard. `npm start` flyttar den till ingressens port så länge den pekar på `localhost`. Har du satt den till en annan adress, eller startat OneUptime med Docker CLI, sätter du den till ingressens nya port, till exempel `http://localhost:8080`, och startar om OneUptime.
 :::
 
 ## Nästa steg
 
 :::cards
+- [Gör klart servern](/docs/installation/self-hosting-guide#gör-klart-servern): E-post, sedan sms och samtal, var och en med ett test.
+- [Snabbstart](/docs/introduction/quickstart): Din första monitor, din första jourpolicy och din första statussida.
 - [Uppgradera OneUptime](/docs/installation/upgrading): Vad varje huvudversion kräver av dig.
-- [Dimensionering och kapacitetsplanering](/docs/installation/sizing): Planera minne och disk för din telemetri.
 - [Egenvärdad arkitektur](/docs/self-hosted/architecture): Hur komponenterna hänger ihop.
-- [Enterprise Edition](/docs/self-hosted/enterprise): Vad Enterprise-imagen lägger till, och dess licens.
 :::

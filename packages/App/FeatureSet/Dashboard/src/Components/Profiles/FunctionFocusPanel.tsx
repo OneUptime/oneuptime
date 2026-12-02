@@ -5,6 +5,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -24,6 +25,7 @@ import FlamegraphView, {
 } from "./FlamegraphView";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 export interface FunctionFocusPanelProps {
   functionName: string;
@@ -219,7 +221,7 @@ const FunctionFocusPanel: FunctionComponent<FunctionFocusPanelProps> = (
             <div className="flex-shrink-0 border-b border-gray-200 bg-gray-50 px-4 py-4 sm:px-6">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="mb-1 text-[10px] uppercase tracking-wider text-gray-400">
+                  <div className="mb-1 text-xs uppercase tracking-wider text-gray-500">
                     {translator.translateText("Callers & callees")}
                   </div>
                   <h2 className="break-all font-mono text-base font-semibold text-gray-900">
@@ -227,7 +229,7 @@ const FunctionFocusPanel: FunctionComponent<FunctionFocusPanelProps> = (
                       translator.translateText("(anonymous)")}
                   </h2>
                   {props.fileName && (
-                    <p className="mt-0.5 break-all font-mono text-[11px] text-gray-500">
+                    <p className="mt-0.5 break-all font-mono text-xs text-gray-500">
                       {ProfileUtil.formatFileName(props.fileName, 96)}
                     </p>
                   )}
@@ -297,14 +299,16 @@ const FunctionFocusPanel: FunctionComponent<FunctionFocusPanelProps> = (
                     />
                     <FocusStat
                       label="Samples"
-                      value={data.sampleCount.toLocaleString()}
+                      value={data.sampleCount.toLocaleString(
+                        getReaderNumberLocale(),
+                      )}
                     />
                     <FocusStat
                       label="% of window"
                       value={
                         data.windowTotal > 0
                           ? ProfileUtil.formatPercent(windowSharePct)
-                          : "—"
+                          : undefined
                       }
                     />
                   </div>
@@ -356,7 +360,8 @@ const FunctionFocusPanel: FunctionComponent<FunctionFocusPanelProps> = (
 
 interface FocusStatProps {
   label: string;
-  value: string;
+  // No reading is no value: the tile draws the figure's quiet dash (#8264).
+  value?: string | undefined;
 }
 
 /**
@@ -370,11 +375,11 @@ const FocusStat: FunctionComponent<FocusStatProps> = (
 
   return (
     <div className="rounded-lg border border-gray-200 bg-gray-50/60 px-3 py-2">
-      <div className="text-[10px] uppercase tracking-wider text-gray-400">
+      <div className="text-xs uppercase tracking-wider text-gray-500">
         {translator.translateText(props.label)}
       </div>
       <div className="mt-0.5 font-mono text-sm font-semibold text-gray-900">
-        {props.value}
+        {getFigure(props.value)}
       </div>
     </div>
   );

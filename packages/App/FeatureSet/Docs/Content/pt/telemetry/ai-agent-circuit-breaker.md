@@ -15,7 +15,7 @@ Um agente de IA raramente falha travando. Ele falha continuando: tenta de novo u
 flowchart TB
     agent["Seu agente envia<br/>spans gen_ai.*"] --> ingest["OneUptime"]
     ingest --> wire{"Gatilho: alerta de<br/>orçamento ou de loop"}
-    wire -->|"Alerta criado"| workflow["Fluxo de trabalho:<br/>On Create Alert"]
+    wire -->|"Alerta criado"| workflow["Fluxo de trabalho:<br/>Ao criar: Alerta"]
     workflow -->|"API Post (JSON)"| endpoint["Seu endpoint de parada"]
     endpoint --> runner["O executor pausa<br/>ou para o agente"]
 ```
@@ -60,7 +60,7 @@ Um agente travado deixa um rastro reconhecível: o mesmo span de ferramenta, de 
 
 :::steps
 1. Abra **Monitores**, clique em **Criar monitor** e escolha **Traços** em **Mais tipos de monitor**. Em **Sobre o que este monitor deve avisar você?**, escolha **Outra coisa** e limpe **Status do span**.
-2. Em **Mais campos**, defina **Filtrar por serviço de telemetria** como o serviço do agente e **Filtrar por atributos** como `gen_ai.tool.name` igual à ferramenta em que você espera o loop, como `search_web`. Se a sua instrumentação dá nome ao span de cada ferramenta, coloque esse nome em **O nome do span contém**.
+2. Em **Mais campos**, defina **Filtrar por serviço** como o serviço do agente e **Filtrar por atributos** como `gen_ai.tool.name` igual à ferramenta em que você espera o loop, como `search_web`. Se a sua instrumentação dá nome ao span de cada ferramenta, coloque esse nome em **O nome do span contém**.
 3. Defina a **Janela de tempo** como **Últimos 5 minutos**.
 4. Em **Quando alertar**, defina **Mais de** um número que nenhuma execução saudável atinge em cinco minutos, como `50`, e dê ao alerta um título como `Agent loop: support-bot`.
 :::
@@ -116,7 +116,7 @@ A requisição sai do OneUptime. No OneUptime Cloud, o seu endpoint precisa ser 
 
 ## Crie o fluxo de trabalho
 
-Primeiro guarde o token do endpoint onde o fluxo de trabalho possa usá-lo sem exibi-lo: abra **Fluxos de trabalho → Variáveis globais**, clique em **Criar: Fluxo de trabalho Variável**, dê a ela o nome `AGENT_KILL_TOKEN`, coloque o token em **Conteúdo** e ative **Segredo**. Um valor secreto é removido dos registros das execuções e dos rastros das etapas.
+Primeiro guarde o token do endpoint onde o fluxo de trabalho possa usá-lo sem exibi-lo: abra **Fluxos de trabalho → Variáveis globais**, clique em **Criar: Variável do fluxo de trabalho**, dê a ela o nome `AGENT_KILL_TOKEN`, coloque o token em **Conteúdo** e ative **Segredo**. Um valor secreto é removido dos registros das execuções e dos rastros das etapas.
 
 :::steps
 ### Crie o fluxo
@@ -125,26 +125,26 @@ Abra **Produtos → Fluxos de trabalho** e clique em **Criar fluxo de trabalho**
 
 ### Adicione o gatilho
 
-Clique no bloco tracejado **Escolha o que inicia este fluxo de trabalho** e escolha **On Create Alert** no painel **Adicionar gatilho**. Clique no gatilho: **Fields to pass on** começa com o título, então clique em **Adicionar campo**, marque a descrição e clique em **Salvar**. O ID no bloco, `alert-on-create-1`, é como os blocos seguintes se referem a ele.
+Clique no bloco tracejado **Escolha o que inicia este fluxo de trabalho** e escolha **Ao criar: Alerta** no painel **Adicionar gatilho**. Clique no gatilho: **Campos a repassar** começa com o título, então clique em **Adicionar campo**, marque a descrição e clique em **Salvar**. O ID no bloco, `alert-on-create-1`, é como os blocos seguintes se referem a ele.
 
 ### Verifique o título
 
-Clique em **Adicionar componente**, escolha **If / Else** e conecte a ele o ponto **Success** do gatilho. Defina **Valor a verificar** como o título do alerta (clique em **{ }** e escolha-o), **Comparação** como **contém** e **Comparar com** como o começo que os títulos dos seus gatilhos têm em comum, como `LLM budget exceeded`.
+Clique em **Adicionar componente**, escolha **Se / Senão** e conecte a ele o ponto **Sucesso** do gatilho. Defina **Valor a verificar** como o título do alerta (clique em **{ }** e escolha-o), **Comparação** como **contém** e **Comparar com** como o começo que os títulos dos seus gatilhos têm em comum, como `LLM budget exceeded`.
 
 ### Chame o seu endpoint
 
-Adicione **API Post (JSON)** e conecte a ele o ponto **Yes** do **If / Else**. Defina a sua **URL** como o seu endpoint, como `https://agents.example.com/circuit-breaker`, e preencha os cabeçalhos e o corpo abaixo.
+Adicione **Chamada de API POST (JSON)** e conecte a ele o ponto **Sim** do **Se / Senão**. Defina a sua **URL** como o seu endpoint, como `https://agents.example.com/circuit-breaker`, e preencha os cabeçalhos e o corpo abaixo.
 
 ### Avise sobre uma falha
 
-Adicione **Send Message to Slack**, ou **Send Email**, e conecte a ele o ponto **Error** do bloco de API. Um disjuntor que não consegue desarmar é o alerta que uma pessoa precisa ver.
+Adicione **Enviar mensagem ao Slack**, ou **Enviar e-mail**, e conecte a ele o ponto **Erro** do bloco de API. Um disjuntor que não consegue desarmar é o alerta que uma pessoa precisa ver.
 
 ### Ative-o
 
 Ative **Habilitado** no topo do **Construtor**.
 :::
 
-Os **Request Headers** do bloco de API:
+Os **Cabeçalhos da Requisição** do bloco de API:
 
 ```json title="Request Headers"
 {
@@ -153,7 +153,7 @@ Os **Request Headers** do bloco de API:
 }
 ```
 
-O seu **Request Body**:
+O seu **Corpo da Requisição**:
 
 ```json title="Request Body"
 {
@@ -164,12 +164,12 @@ O seu **Request Body**:
 }
 ```
 
-Para reagir a vários gatilhos, comece todos os títulos deles do mesmo jeito, ou encadeie mais blocos **If / Else** a partir do ponto **No**. Veja [Criar um fluxo de trabalho](/docs/workflows/authoring) para a tela e [Variáveis](/docs/workflows/variables) para as referências `{{…}}`.
+Para reagir a vários gatilhos, comece todos os títulos deles do mesmo jeito, ou encadeie mais blocos **Se / Senão** a partir do ponto **Não**. Veja [Criar um fluxo de trabalho](/docs/workflows/authoring) para a tela e [Variáveis](/docs/workflows/variables) para as referências `{{…}}`.
 
 ## Teste o disjuntor
 
 :::steps
-1. Dispare-o à mão. Abra **Alertas**, clique em **Criar alerta** e crie um com o título `LLM budget exceeded: test`. A execução aparece em **Fluxos de trabalho → Registros → Execuções**, e o seu endpoint recebe a chamada.
+1. Dispare-o à mão. Abra **Alertas**, clique em **Criar alerta** e crie um com o título `LLM budget exceeded: test`. A execução aparece em **Fluxos de trabalho → Execuções**, e o seu endpoint recebe a chamada.
 2. Dispare-o de verdade. Crie um orçamento com um limite minúsculo, como `0.01` USD, no serviço de um agente de teste, aponte um monitor de orçamento para ele e deixe o agente rodar: a porcentagem passa de 100, o alerta abre, o fluxo de trabalho roda e o disjuntor desarma. Para o alerta de loop, dê a um agente de teste uma ferramenta que sempre falha.
 3. Dispare-o duas vezes. Crie o mesmo alerta de novo: o seu endpoint precisa aceitar o segundo disparo sem mudar nada.
 :::
@@ -180,7 +180,7 @@ Para reagir a vários gatilhos, comece todos os títulos deles do mesmo jeito, o
 - Um orçamento conta o dia UTC, então a sua porcentagem volta a 0 à meia-noite UTC. Um alerta de orçamento pode então se resolver, e o próximo dia ruim abre um novo alerta que desarma o disjuntor de novo.
 - Um monitor mantém o alerta aberto enquanto os critérios são atendidos. Com **Resolver alerta automaticamente** ativado, o alerta se resolve quando deixam de ser, e a próxima ultrapassagem abre um novo alerta.
 - Rearmar é uma decisão de uma pessoa dos dois lados: resolva o alerta no OneUptime e rearme o disjuntor no seu executor.
-- Cada novo alerta do projeto inicia o fluxo de trabalho. É o **If / Else** que mantém os outros alertas longe do disjuntor: não o remova.
+- Cada novo alerta do projeto inicia o fluxo de trabalho. É o **Se / Senão** que mantém os outros alertas longe do disjuntor: não o remova.
 
 ## Solução de problemas
 
@@ -189,11 +189,11 @@ Confira se **Habilitado** está ativado no topo do **Construtor**: os fluxos de 
 :::
 
 :::details O fluxo de trabalho roda, mas sempre segue o ramo No
-O título está vazio ou não corresponde. Um campo que não está em **Fields to pass on** do gatilho chega vazio, então adicione o título ali. Depois compare o título do alerta com **Comparar com**: **contém** precisa encontrar exatamente esse texto nele.
+O título está vazio ou não corresponde. Um campo que não está em **Campos a repassar** do gatilho chega vazio, então adicione o título ali. Depois compare o título do alerta com **Comparar com**: **contém** precisa encontrar exatamente esse texto nele.
 :::
 
 :::details O seu endpoint responde 401
-O cabeçalho `Authorization` não bate com o token que o seu endpoint espera. Confira o nome em `{{global.variables.AGENT_KILL_TOKEN}}` e o valor salvo na variável global. O valor de uma variável secreta não pode ser lido de volta, então, na dúvida, digite-o de novo com **Update Content**.
+O cabeçalho `Authorization` não bate com o token que o seu endpoint espera. Confira o nome em `{{global.variables.AGENT_KILL_TOKEN}}` e o valor salvo na variável global. O valor de uma variável secreta não pode ser lido de volta, então, na dúvida, digite-o de novo com **Atualizar conteúdo**.
 :::
 
 :::details O alerta de orçamento abre e se resolve sem parar
@@ -201,7 +201,7 @@ O **Intervalo de tempo** do monitor é menor que os 15 minutos entre dois pontos
 :::
 
 :::details A requisição nunca chega ao seu endpoint
-Abra a execução em **Fluxos de trabalho → Registros → Execuções** e a etapa **API Post (JSON)**: ela diz por que a requisição falhou. No OneUptime Cloud, o endpoint precisa ser acessível pela internet; uma instalação auto-hospedada recusa endereços de rede privados, a menos que um administrador os permita.
+Abra a execução em **Fluxos de trabalho → Execuções** e a etapa **Chamada de API POST (JSON)**: ela diz por que a requisição falhou. No OneUptime Cloud, o endpoint precisa ser acessível pela internet; uma instalação auto-hospedada recusa endereços de rede privados, a menos que um administrador os permita.
 :::
 
 ## Próximos passos

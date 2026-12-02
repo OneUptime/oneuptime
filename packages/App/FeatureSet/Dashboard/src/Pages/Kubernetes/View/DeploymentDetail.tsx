@@ -19,7 +19,7 @@ import DatabaseServerWorkloadBadge from "../../../Components/DatabaseServer/Data
 import { getKubernetesDatabaseWorkloadCandidates } from "../../../Components/DatabaseServer/DatabaseWorkloadLookup";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -35,6 +35,7 @@ import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetri
 import { KubernetesDeploymentObject } from "../Utils/KubernetesObjectParser";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
@@ -169,7 +170,7 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
   const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -197,12 +198,12 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "deployment_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU usage as a percentage of node allocatable CPU for pods in deployment {{deploymentName}}",
         { deploymentName: deploymentName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -229,12 +230,12 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "deployment_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pods in deployment {{deploymentName}}",
         { deploymentName: deploymentName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -291,19 +292,19 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
         title: "Desired Replicas",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentDesiredReplicas,
-        value: String(desired),
+        value: formatKubernetesCount(desired),
       },
       {
         title: "Ready Replicas",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentReadyReplicas,
-        value: String(ready),
+        value: formatKubernetesCount(ready),
       },
       {
         title: "Available",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentAvailableReplicas,
-        value: String(available),
+        value: formatKubernetesCount(available),
       },
     );
 
@@ -314,7 +315,7 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentUnavailableReplicas,
         value: (
           <StatusBadge
-            text={String(unavailable)}
+            text={formatKubernetesCount(unavailable)}
             type={StatusBadgeType.Danger}
           />
         ),
@@ -440,7 +441,7 @@ const KubernetesClusterDeploymentDetail: FunctionComponent<
               }
         }
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="Deployment" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

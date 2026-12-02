@@ -26,7 +26,7 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -36,6 +36,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import KUBERNETES_CLUSTER_ONBOARDING from "../../Components/Kubernetes/KubernetesClusterOnboarding";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import KUBERNETES_CLUSTER_SHOWCASE from "../../Components/Kubernetes/KubernetesClusterShowcase";
@@ -44,6 +46,7 @@ import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const KubernetesClusters: FunctionComponent<
   PageComponentProps
@@ -110,7 +113,7 @@ const KubernetesClusters: FunctionComponent<
   });
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -131,6 +134,14 @@ const KubernetesClusters: FunctionComponent<
    */
   return (
     <Fragment>
+      {(firstRecordWatch.count ?? 0) > 0 ? (
+        <FleetBaselineAlertsBanner
+          resourceType={MonitorRecommendationResourceType.Kubernetes}
+          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+        />
+      ) : (
+        <></>
+      )}
       <ModelTable<KubernetesCluster>
         modelType={KubernetesCluster}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
@@ -204,7 +215,7 @@ const KubernetesClusters: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -227,7 +238,9 @@ const KubernetesClusters: FunctionComponent<
             getElement: (item: KubernetesCluster): ReactElement => {
               return (
                 <span className="text-sm text-gray-700">
-                  {getKubernetesClusterProviderLabel(item.provider) || "—"}
+                  {getKubernetesClusterProviderLabel(item.provider) || (
+                    <TableEmptyValue />
+                  )}
                 </span>
               );
             },

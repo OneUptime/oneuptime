@@ -25,7 +25,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un progetto OneUptime e il diritto di creare ciò che importi.** I proprietari e gli amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
+- **Un progetto OneUptime e il diritto di creare ciò che importi.** I Proprietari del progetto e gli Amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
 - **Una chiave API di UptimeRobot.** Basta la Read-only API key: l'importazione non scrive mai in UptimeRobot. Funziona anche la Main API key, ma una chiave di un singolo monitor legge solo quel monitor.
 - **Un metodo di pagamento, su OneUptime Cloud.** I monitor che eseguono controlli vengono addebitati in base all'uso, anche con il piano Free, quindi aggiungine uno in **Impostazioni del progetto** > **Fatturazione e fatture** > **Fatturazione** prima dell'importazione. Senza, quei monitor vengono mostrati come non importati.
 
@@ -57,7 +57,7 @@ Il report conta ciò che è stato creato e non importato, ed elenca ogni element
 | Monitors | Monitor | Ogni monitor diventa un monitor dello stesso tipo, con lo stesso indirizzo, intervallo e timeout, e gli stessi codici di stato considerati attivi. |
 | Public status pages | Pagine di stato | Ogni pagina mostra gli stessi monitor: quelli che nomina, quelli con i suoi tag o tutti, con disponibilità e barre dello storico come li mostrava. Una pagina con password viene importata come privata. |
 
-- **I monitor HTTP(S) e a parola chiave** diventano monitor sito web, o monitor API quando inviano un altro metodo, intestazioni o un corpo JSON. Un monitor a parola chiave va giù quando la parola chiave compare o manca, come in UptimeRobot, e la confronta esattamente, maiuscole comprese.
+- **I monitor HTTP(S) e a parola chiave** diventano monitor sito web, o monitor API quando inviano un altro metodo, intestazioni o un corpo. Un monitor a parola chiave va giù quando la parola chiave compare o manca, come in UptimeRobot, e la confronta esattamente, maiuscole comprese.
 - **I monitor ping e porta** diventano monitor ping e porta.
 - **I monitor heartbeat** diventano monitor richieste in arrivo, che vanno giù quando non arriva nessuna richiesta per l'intervallo e il periodo di tolleranza. Ognuno ha un nuovo indirizzo in OneUptime.
 - **I monitor DNS e API** diventano monitor DNS e API.
@@ -82,7 +82,7 @@ Un'importazione crea al massimo 2.000 record: al massimo 1.000 monitor e 50 pagi
 
 Su OneUptime Cloud, i monitor che eseguono controlli hanno bisogno di un metodo di pagamento, e ciò per cui il tuo piano non ha spazio viene mostrato come non importato, con ciò che serve.
 
-Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I proprietari e gli amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
+Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I Proprietari del progetto e gli Amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
 
 ## Completa il passaggio
 
@@ -94,7 +94,7 @@ Apri ciascuno in **Monitor** e controlla i primi risultati. Un monitor heartbeat
 Aggiungi dei proprietari ai tuoi monitor, o una policy di reperibilità in **Reperibilità** > **Policy di reperibilità** agli incidenti che aprono, così le persone giuste sanno quando qualcosa si guasta.
 
 ### Fai puntare l'indirizzo della tua pagina di stato a OneUptime
-In **Pagine di stato**, apri la pagina, aggiungi il tuo dominio in **Domini personalizzati**, poi cambia il suo record DNS. I visitatori e gli iscritti arriveranno così alla nuova pagina.
+In **Pagine di stato**, apri la pagina, aggiungi il tuo dominio in **Domini personalizzati**, poi cambia il suo record DNS. I visitatori e gli iscritti arriveranno così alla nuova pagina. Fino ad allora, il report mostra dove ogni pagina importata è online su OneUptime, con **Copia link**.
 
 ### Disattiva i controlli in UptimeRobot
 Quando OneUptime controlla le stesse cose, mettile in pausa in UptimeRobot così nessuno viene avvisato due volte.

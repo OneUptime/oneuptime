@@ -4,9 +4,13 @@ import DeviceInterfacesPreview from "../../../Components/NetworkDevice/DeviceInt
 import DeviceInventoryCard from "../../../Components/NetworkDevice/DeviceInventoryCard";
 import DeviceMonitorLookupUtil, {
   DeviceMonitorContext,
+  NO_UNTIED_MONITORS,
+  UntiedMonitorsListing,
 } from "../../../Components/NetworkDevice/DeviceMonitorLookupUtil";
 import DeviceMonitorsCard from "../../../Components/NetworkDevice/DeviceMonitorsCard";
 import DeviceVendorTemplateBanner from "../../../Components/NetworkDevice/DeviceVendorTemplateBanner";
+import DeviceSnmpTrapRefusals from "../../../Components/NetworkDevice/DeviceSnmpTrapRefusals";
+import SnmpEngineIdValue from "../../../Components/Probe/SnmpEngineIdValue";
 import DeviceAttachmentCard from "../../../Components/NetworkDevice/DeviceAttachmentCard";
 import DeviceDiagnosticsCard from "../../../Components/NetworkDevice/DeviceDiagnosticsCard";
 import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
@@ -53,6 +57,7 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Device Overview — the "is it OK, and what is it?" page. Health hero on
@@ -90,7 +95,7 @@ function effectiveDetailElement(
   const detail: NetworkDeviceEffectiveInput = effectiveDetail(item, key);
 
   if (!detail.value) {
-    return <span>-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -152,6 +157,25 @@ const NetworkDeviceView: FunctionComponent<
     ModelAction.Create,
   ).isAllowed;
 
+  /*
+   * Bumped when a monitor is added to the device or taken off it, to read
+   * its monitors again.
+   */
+  const [monitorsReadCount, setMonitorsReadCount] = useState<number>(0);
+  // The monitors only a person's tie lists on the card (issue #9676).
+  const [removableMonitorIds, setRemovableMonitorIds] = useState<Set<string>>(
+    new Set<string>(),
+  );
+  // The monitors on its address tied to no device (issue #9903).
+  const [untiedMonitors, setUntiedMonitors] =
+    useState<UntiedMonitorsListing>(NO_UNTIED_MONITORS);
+
+  const readMonitorsAgain: () => void = (): void => {
+    setMonitorsReadCount((count: number): number => {
+      return count + 1;
+    });
+  };
+
   useEffect(() => {
     const fetchMonitors: PromiseVoidFunction = async (): Promise<void> => {
       try {
@@ -159,6 +183,8 @@ const NetworkDeviceView: FunctionComponent<
           await DeviceMonitorLookupUtil.getDeviceMonitorContext(modelId);
         setMonitors(context.monitors);
         setIsMonitorBacked(context.isMonitorBacked);
+        setRemovableMonitorIds(context.removableMonitorIds);
+        setUntiedMonitors(context.untiedMonitors);
       } catch (err) {
         setMonitorsError(API.getFriendlyMessage(err));
       }
@@ -170,7 +196,7 @@ const NetworkDeviceView: FunctionComponent<
       setMonitorsError(API.getFriendlyMessage(err));
       setIsMonitorsLoading(false);
     });
-  }, []);
+  }, [monitorsReadCount]);
 
   return (
     <Fragment>
@@ -181,6 +207,7 @@ const NetworkDeviceView: FunctionComponent<
        */}
       <DeviceStatusHero modelId={modelId} refreshKey={readAgainCount} />
       <DeviceVendorTemplateBanner modelId={modelId} />
+      <DeviceSnmpTrapRefusals modelId={modelId} />
       {/*
        * The device's open incidents and alerts (issue #5341): the ones linked
        * to it by a person, by the monitors that report on it, or by
@@ -339,7 +366,7 @@ const NetworkDeviceView: FunctionComponent<
               getElement: (item: NetworkDevice): ReactElement => {
                 if (!item.site?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("No site assigned")}
                     </span>
                   );
@@ -393,6 +420,34 @@ const NetworkDeviceView: FunctionComponent<
                 );
               },
             },
+            /*
+             * The engine its agent answered its last poll as (#11172): what
+             * its SNMPv3 traps are sent as, which tells them apart from
+             * those of devices that share its address. An SNMPv3 poll
+             * learns it; since #11405 a v1 or v2c poll reads it too, over
+             * the device's community or by SNMPv3 discovery. Hidden until
+             * a poll reads one.
+             */
+            {
+              field: {
+                snmpEngineId: true,
+              },
+              title: "SNMPv3 Engine ID",
+              description:
+                "Read by its polls, over any SNMP version. It tells this device's SNMPv3 traps apart from those of devices that send from the same address.",
+              fieldType: FieldType.Element,
+              showIf: (item: NetworkDevice): boolean => {
+                return Boolean(item.snmpEngineId);
+              },
+              getElement: (item: NetworkDevice): ReactElement => {
+                return (
+                  <SnmpEngineIdValue
+                    engineId={item.snmpEngineId || ""}
+                    dataTestId="network-device-details-snmpEngineId"
+                  />
+                );
+              },
+            },
             {
               field: {
                 labels: {
@@ -412,6 +467,15 @@ const NetworkDeviceView: FunctionComponent<
                   (item.labels as Array<Label> | undefined) ?? undefined;
                 return Array.isArray(labels) && labels.length > 0;
               },
+            },
+            /*
+             * The device's own ID, and who created it and last modified
+             * it, on the line its details end with (#10290).
+             */
+            {
+              field: { _id: true },
+              title: "ID",
+              fieldType: FieldType.ObjectID,
             },
           ],
         }}
@@ -437,6 +501,10 @@ const NetworkDeviceView: FunctionComponent<
         networkDeviceId={modelId.toString()}
         isMonitorBacked={isMonitorBacked}
         canCreateMonitor={canCreateMonitor}
+        onMonitorAdded={readMonitorsAgain}
+        removableMonitorIds={removableMonitorIds}
+        onMonitorRemoved={readMonitorsAgain}
+        untiedMonitors={untiedMonitors}
       />
       {/*
        * What Security Events found about it this week - firewall and

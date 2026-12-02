@@ -9,6 +9,7 @@ import {
   getAllDockerSwarmMetricCategories,
   DockerSwarmMetricDefinition,
   DockerSwarmMetricCategory,
+  getDockerSwarmMetricCategoryLabel,
 } from "Common/Types/Monitor/DockerSwarmMetricCatalog";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -35,11 +36,17 @@ const DockerSwarmMetricPicker: FunctionComponent<ComponentProps> = (
           return m.category === category;
         });
 
+      // The group's heading, a key of the catalog's (#8353).
+      const heading: string = getDockerSwarmMetricCategoryLabel(category);
+
       return {
-        label: category,
+        label: translator.translateText(heading) || heading,
         options: categoryMetrics.map((m: DockerSwarmMetricDefinition) => {
           return {
             label: `${translator.translateText(m.friendlyName)}${m.unit ? ` (${m.unit})` : ""}`,
+            // In the reader's words already: never looked up again.
+            isUserContent: true,
+            isInPageDirection: true,
             value: m.id,
           };
         }),
@@ -57,6 +64,9 @@ const DockerSwarmMetricPicker: FunctionComponent<ComponentProps> = (
   const selectedOption: DropdownOption | undefined = selectedMetric
     ? {
         label: `${translator.translateText(selectedMetric.friendlyName)}${selectedMetric.unit ? ` (${selectedMetric.unit})` : ""}`,
+        // In the reader's words already: never looked up again.
+        isUserContent: true,
+        isInPageDirection: true,
         value: selectedMetric.id,
       }
     : undefined;

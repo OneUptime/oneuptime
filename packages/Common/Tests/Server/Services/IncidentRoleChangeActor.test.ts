@@ -32,8 +32,14 @@ import WorkspaceNotificationRuleService from "../../../Server/Services/Workspace
 import WorkspaceUserAuthTokenService from "../../../Server/Services/WorkspaceUserAuthTokenService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../../../Server/Types/Database/Hooks";
+import {
+  OnCreate,
+  OnDelete,
+  OnUpdate,
+} from "../../../Server/Types/Database/Hooks";
+import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import IncidentRoleFeedText from "../../../Server/Utils/Incident/IncidentRoleFeedText";
+import OnCallPolicyIncidentRole from "../../../Server/Utils/OnCall/OnCallPolicyIncidentRole";
 import WorkflowPrincipal from "../../../Server/Utils/Workflow/WorkflowPrincipal";
 import MicrosoftTeamsUtil from "../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
@@ -116,6 +122,9 @@ const EPISODE_ID: ObjectID = new ObjectID(
   "7d000000-0000-4000-8000-00000000000a",
 );
 const ANA_ID: ObjectID = new ObjectID("7d000000-0000-4000-8000-00000000000b");
+const SCRIBE_ROLE_ID: ObjectID = new ObjectID(
+  "7d000000-0000-4000-8000-00000000000c",
+);
 
 const PEOPLE: Record<string, { name: string; email: string }> = {
   [VALERIA_ID.toString()]: {
@@ -132,6 +141,7 @@ const PEOPLE: Record<string, { name: string; email: string }> = {
 const ROLES: Record<string, string> = {
   [RESPONDER_ROLE_ID.toString()]: "Responder",
   [COMMANDER_ROLE_ID.toString()]: "Incident Commander",
+  [SCRIBE_ROLE_ID.toString()]: "Scribe",
 };
 
 const personPage: (userId: ObjectID) => string = (userId: ObjectID): string => {
@@ -687,7 +697,12 @@ describe("REGRESSION: someone takes Deane off Responder in the Dashboard", () =>
     }
   });
 
-  test("a person who never gave a name is named, and linked, by their email", async () => {
+  /*
+   * A member with no name is named by the part of their address before the
+   * "@", linked to their page - never by the whole address, which the
+   * incident's channels are not all the project's people to read (#10669).
+   */
+  test("a person who never gave a name is named, and linked, by the part of their email before the @", async () => {
     feedRows = [];
     posted = [];
     PEOPLE[ANA_ID.toString()] = { name: "", email: "ana@example.com" };
@@ -702,11 +717,12 @@ describe("REGRESSION: someone takes Deane off Responder in the Dashboard", () =>
     }
 
     expect(onlyFeedRow().feedInfoInMarkdown).toBe(
-      `👤 Removed **[ana@example.com](${personPage(ANA_ID)})** as **Responder** from ${INCIDENT_LINK}.`,
+      `👤 Removed **[ana](${personPage(ANA_ID)})** as **Responder** from ${INCIDENT_LINK}.`,
     );
     expect(slackShows().reads).toBe(
-      "👤 Valeria Mustafaeva removed ana@example.com as Responder from Incident INC-18.",
+      "👤 Valeria Mustafaeva removed ana as Responder from Incident INC-18.",
     );
+    expect(onlyFeedRow().feedInfoInMarkdown).not.toContain("ana@example.com");
   });
 
   test("nobody is named for a person who is gone: no line at all", async () => {
@@ -925,7 +941,7 @@ describe("a workflow's step", () => {
 });
 
 describe("Slack and Teams' Assign Role", () => {
-  test("the member who picked it is the one the line is by - and whoever it moved from is taken off by them too", async () => {
+  test("the member who picked it is the one the line is by: one line, the role handed on from Ana to Deane (#10270)", async () => {
     // Incident Commander takes one person: Ana holds it.
     const commander: IncidentRole = new IncidentRole();
     commander._id = COMMANDER_ROLE_ID.toString();
@@ -959,20 +975,70 @@ describe("Slack and Teams' Assign Role", () => {
       )
       .mockResolvedValue("Deane Looi" as never);
 
-    // The member's writes, as the database makes them, hooks included.
+    /*
+     * The member's write, as the database makes it once they may make it:
+     * the hook that reads the row the update is held to (Ana's), then the
+     * success hook with the row it wrote. Nothing is added or taken off.
+     */
     jest
-      .spyOn(IncidentMemberService, "create")
-      .mockImplementation(createAsTheDatabaseDoes as never);
+      .spyOn(IncidentMemberService, "findOneRowAndHoldUpdateToIt")
+      .mockResolvedValue({
+        row: memberRow({ userId: ANA_ID, roleId: COMMANDER_ROLE_ID }),
+        writesMore: false,
+      } as never);
+    // Deane holds no role on the incident yet, and is a member of the project.
+    jest.spyOn(IncidentMemberService, "findOneBy").mockResolvedValue(null);
     jest
-      .spyOn(IncidentMemberService, "deleteOneById")
-      .mockImplementation((async (deleteBy: {
+      .spyOn(TeamMemberService, "isUserMemberOfProject")
+      .mockResolvedValue(true);
+    const create: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      IncidentMemberService,
+      "create",
+    );
+    const deleteOne: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      IncidentMemberService,
+      "deleteOneById",
+    );
+    jest
+      .spyOn(IncidentMemberService, "updateOneById")
+      .mockImplementation((async (updateById: {
+        id: ObjectID;
+        data: JSONObject;
         props: DatabaseCommonInteractionProps;
       }) => {
-        await remove({
-          userId: ANA_ID,
-          roleId: COMMANDER_ROLE_ID,
-          props: deleteBy.props,
-        });
+        const updateBy: UpdateBy<IncidentMember> = {
+          query: { _id: updateById.id.toString() },
+          data: updateById.data,
+          props: updateById.props,
+          limit: 1,
+          skip: 0,
+        } as unknown as UpdateBy<IncidentMember>;
+        const hooks: {
+          onUpdatePermitted: (
+            updateBy: UpdateBy<IncidentMember>,
+          ) => Promise<void>;
+          onUpdateSuccess: (
+            onUpdate: OnUpdate<IncidentMember>,
+            ids: Array<ObjectID>,
+          ) => Promise<OnUpdate<IncidentMember>>;
+        } = IncidentMemberService as unknown as {
+          onUpdatePermitted: (
+            updateBy: UpdateBy<IncidentMember>,
+          ) => Promise<void>;
+          onUpdateSuccess: (
+            onUpdate: OnUpdate<IncidentMember>,
+            ids: Array<ObjectID>,
+          ) => Promise<OnUpdate<IncidentMember>>;
+        };
+
+        await hooks.onUpdatePermitted(updateBy);
+        await hooks.onUpdateSuccess(
+          {
+            updateBy: updateBy,
+            carryForward: null,
+          } as OnUpdate<IncidentMember>,
+          [updateById.id],
+        );
         return 1;
       }) as never);
 
@@ -1006,30 +1072,28 @@ describe("Slack and Teams' Assign Role", () => {
       props: member,
     });
 
-    expect(feedRows).toHaveLength(2);
-    expect(feedRows[0]!.feedInfoInMarkdown).toBe(
-      `👤 Added **${DEANE_LINK}** as **Incident Commander** to ${INCIDENT_LINK}.`,
+    expect(create).not.toHaveBeenCalled();
+    expect(deleteOne).not.toHaveBeenCalled();
+
+    const row: IncidentFeed = onlyFeedRow();
+    expect(row.feedInfoInMarkdown).toBe(
+      `👤 Reassigned **Incident Commander** on ${INCIDENT_LINK} from **[Ana Ruiz](${personPage(ANA_ID)})** to **${DEANE_LINK}**.`,
     );
-    expect(feedRows[1]!.feedInfoInMarkdown).toBe(
-      `👤 Removed **[Ana Ruiz](${personPage(ANA_ID)})** as **Incident Commander** from ${INCIDENT_LINK}.`,
+    expect(row.userId?.toString()).toBe(VALERIA_ID.toString());
+
+    // One line in each channel, opening with her.
+    expect(slackShows().reads).toBe(
+      "👤 Valeria Mustafaeva reassigned Incident Commander on Incident INC-18 from Ana Ruiz to Deane Looi.",
     );
-
-    for (const row of feedRows) {
-      expect(row.userId?.toString()).toBe(VALERIA_ID.toString());
-    }
-
-    const slackLines: Array<string> = posted
-      .filter((payload: WorkspaceMessagePayload): boolean => {
-        return payload.workspaceType === WorkspaceType.Slack;
-      })
-      .map((payload: WorkspaceMessagePayload): string => {
-        return (payload.messageBlocks[0] as WorkspacePayloadMarkdown).text;
-      });
-
-    expect(slackLines).toHaveLength(2);
-    for (const line of slackLines) {
-      expect(line.startsWith(`👤 ${VALERIA_LINK} `)).toBe(true);
-    }
+    expect(teamsShows().reads).toBe(
+      "👤 Valeria Mustafaeva reassigned Incident Commander on Incident INC-18 from Ana Ruiz to Deane Looi.",
+    );
+    expect(
+      (
+        postedTo(WorkspaceType.Slack)
+          .messageBlocks[0] as WorkspacePayloadMarkdown
+      ).text.startsWith(`👤 ${VALERIA_LINK} `),
+    ).toBe(true);
   });
 });
 
@@ -1040,6 +1104,8 @@ describe("OneUptime itself", () => {
 
     jest.spyOn(IncidentRoleService, "findOneBy").mockResolvedValue(primary);
     jest.spyOn(IncidentMemberService, "findOneBy").mockResolvedValue(null);
+    // Deane holds no role on it yet.
+    jest.spyOn(IncidentMemberService, "findBy").mockResolvedValue([]);
     jest
       .spyOn(TeamMemberService, "isUserMemberOfProject")
       .mockResolvedValue(true);
@@ -1109,6 +1175,24 @@ describe("OneUptime itself", () => {
     );
   });
 
+  test("an on-call policy that paged them: the line names the policy, and is by no one", async () => {
+    await add({
+      userId: DEANE_ID,
+      props: { isRoot: true },
+      miscDataProps:
+        OnCallPolicyIncidentRole.getMiscDataProps("Payments Primary"),
+    });
+
+    const row: IncidentFeed = onlyFeedRow();
+    expect(row.userId).toBeUndefined();
+    expect(slackShows().reads).toBe(
+      "👤 On-Call Policy Payments Primary added Deane Looi as Responder to Incident INC-18.",
+    );
+    expect(teamsShows().reads).toBe(
+      "👤 On-Call Policy Payments Primary added Deane Looi as Responder to Incident INC-18.",
+    );
+  });
+
   test("a request that sends a cause of its own is not believed: the person did it", async () => {
     await add({
       userId: DEANE_ID,
@@ -1132,6 +1216,109 @@ describe("OneUptime itself", () => {
     expect(slackShows().reads).toBe(
       "👤 Added Deane Looi as Responder to Incident INC-18.",
     );
+  });
+});
+
+describe("the first person to change the state, holding a role already", () => {
+  const takeCommand: () => Promise<void> = async (): Promise<void> => {
+    await (
+      IncidentStateTimelineService as unknown as {
+        autoAssignIncidentCommander: (data: {
+          incidentId: ObjectID;
+          projectId: ObjectID;
+          userId: ObjectID;
+          stateName: string;
+        }) => Promise<void>;
+      }
+    ).autoAssignIncidentCommander({
+      incidentId: INCIDENT_ID,
+      projectId: PROJECT_ID,
+      userId: DEANE_ID,
+      stateName: "Acknowledged",
+    });
+  };
+
+  let create: ReturnType<typeof jest.spyOn>;
+  let rolesGivenByPages: ReturnType<typeof jest.spyOn>;
+
+  beforeEach(() => {
+    const primary: IncidentRole = new IncidentRole();
+    primary._id = COMMANDER_ROLE_ID.toString();
+
+    jest.spyOn(IncidentRoleService, "findOneBy").mockResolvedValue(primary);
+    // Nobody commands it yet.
+    jest.spyOn(IncidentMemberService, "findOneBy").mockResolvedValue(null);
+    // Deane is its Responder.
+    jest
+      .spyOn(IncidentMemberService, "findBy")
+      .mockResolvedValue([memberRow({ userId: DEANE_ID })]);
+    jest
+      .spyOn(TeamMemberService, "isUserMemberOfProject")
+      .mockResolvedValue(true);
+
+    create = jest
+      .spyOn(IncidentMemberService, "create")
+      .mockImplementation(createAsTheDatabaseDoes as never);
+    rolesGivenByPages = jest.spyOn(
+      OnCallPolicyIncidentRole,
+      "getRoleIdsGivenByPages",
+    );
+  });
+
+  test("Responder because their page made them one: they take command, as anybody who acknowledges first does", async () => {
+    rolesGivenByPages.mockResolvedValue(
+      new Set<string>([RESPONDER_ROLE_ID.toString().toLowerCase()]),
+    );
+
+    await takeCommand();
+
+    expect(rolesGivenByPages).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      userId: DEANE_ID,
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(
+      (create.mock.calls[0]![0] as CreateBy<IncidentMember>).data
+        .incidentRoleId,
+    ).toEqual(COMMANDER_ROLE_ID);
+    expect(slackShows().reads).toBe(
+      "👤 Deane Looi became the Incident Commander of Incident INC-18 when they changed its state to Acknowledged.",
+    );
+  });
+
+  test("Responder because somebody made them one: they keep that part, and nobody is made commander", async () => {
+    rolesGivenByPages.mockResolvedValue(new Set<string>());
+
+    await takeCommand();
+
+    expect(create).not.toHaveBeenCalled();
+    expect(feedRows).toHaveLength(0);
+  });
+
+  test("a role of their own beside one a page gave: they keep their part", async () => {
+    jest
+      .spyOn(IncidentMemberService, "findBy")
+      .mockResolvedValue([
+        memberRow({ userId: DEANE_ID }),
+        memberRow({ userId: DEANE_ID, roleId: SCRIBE_ROLE_ID }),
+      ]);
+    rolesGivenByPages.mockResolvedValue(
+      new Set<string>([RESPONDER_ROLE_ID.toString().toLowerCase()]),
+    );
+
+    await takeCommand();
+
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  test("holding no role at all: the pages are not even read", async () => {
+    jest.spyOn(IncidentMemberService, "findBy").mockResolvedValue([]);
+
+    await takeCommand();
+
+    expect(rolesGivenByPages).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1228,6 +1415,76 @@ describe("a role given on an incident episode, copied to its incidents", () => {
     ).toEqual({ isRoot: true, userId: VALERIA_ID });
     expect(slackShows().reads).toBe(
       "👤 Valeria Mustafaeva removed Deane Looi as Responder from Incident INC-18.",
+    );
+  });
+
+  test("an on-call policy's that paged them about the episode: each incident's line names the policy, and tells them nothing more", async () => {
+    const create: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(IncidentMemberService, "create")
+      .mockImplementation(createAsTheDatabaseDoes as never);
+
+    const episodeRole: IncidentEpisodeRoleMember =
+      new IncidentEpisodeRoleMember();
+    episodeRole.projectId = PROJECT_ID;
+    episodeRole.incidentEpisodeId = EPISODE_ID;
+    episodeRole.userId = DEANE_ID;
+    episodeRole.incidentRoleId = RESPONDER_ROLE_ID;
+
+    await IncidentEpisodeRoleMemberService.onCreateSuccess(
+      {
+        createBy: {
+          data: episodeRole,
+          props: { isRoot: true },
+          miscDataProps:
+            OnCallPolicyIncidentRole.getMiscDataProps("Payments Primary"),
+        },
+        carryForward: null,
+      } as OnCreate<IncidentEpisodeRoleMember>,
+      episodeRole,
+    );
+
+    const createBy: CreateBy<IncidentMember> = create.mock
+      .calls[0]![0] as CreateBy<IncidentMember>;
+    expect(createBy.props).toEqual({ isRoot: true });
+    // Their page told them: no message about the role on each incident.
+    expect(createBy.data.isMemberNotified).toBe(true);
+    expect(onlyFeedRow().userId).toBeUndefined();
+    expect(slackShows().reads).toBe(
+      "👤 On-Call Policy Payments Primary added Deane Looi as Responder to Incident INC-18.",
+    );
+  });
+
+  test("a person's cause on the episode is not believed: the line is theirs, and they are told", async () => {
+    const create: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(IncidentMemberService, "create")
+      .mockImplementation(createAsTheDatabaseDoes as never);
+
+    const episodeRole: IncidentEpisodeRoleMember =
+      new IncidentEpisodeRoleMember();
+    episodeRole.projectId = PROJECT_ID;
+    episodeRole.incidentEpisodeId = EPISODE_ID;
+    episodeRole.userId = DEANE_ID;
+    episodeRole.incidentRoleId = RESPONDER_ROLE_ID;
+    episodeRole.createdByUserId = VALERIA_ID;
+
+    await IncidentEpisodeRoleMemberService.onCreateSuccess(
+      {
+        createBy: {
+          data: episodeRole,
+          props: memberProps(VALERIA_ID),
+          miscDataProps: OnCallPolicyIncidentRole.getMiscDataProps("Spoofed"),
+        },
+        carryForward: null,
+      } as OnCreate<IncidentEpisodeRoleMember>,
+      episodeRole,
+    );
+
+    const createBy: CreateBy<IncidentMember> = create.mock
+      .calls[0]![0] as CreateBy<IncidentMember>;
+    expect(createBy.miscDataProps).toBeUndefined();
+    expect(createBy.data.isMemberNotified).toBeUndefined();
+    expect(slackShows().reads).toBe(
+      "👤 Valeria Mustafaeva added Deane Looi as Responder to Incident INC-18.",
     );
   });
 

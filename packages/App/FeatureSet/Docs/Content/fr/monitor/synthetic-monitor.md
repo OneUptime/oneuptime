@@ -48,7 +48,7 @@ Les navigateurs sont Chromium et Firefox.
 :::steps
 ### Commencer un nouveau moniteur
 
-Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **Synthetic Monitor** sous **Surveillance synthétique**, ou tapez `playwright` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
+Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **Moniteur synthétique** sous **Surveillance synthétique**, ou tapez `playwright` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
 
 ### Ajouter le script
 
@@ -128,7 +128,7 @@ Les données renvoyées par le script sont sérialisées en JSON avant d'être s
 
 ### Alerter sur les données renvoyées
 
-Ce que le script renvoie comme `data` est la **Result Value** du moniteur, qu'un critère peut comparer. Quand `data` est un objet ou un tableau, renseignez **Chemin du champ (facultatif)** dans le filtre Result Value pour comparer un de ses champs — par exemple `status`, `timings.loadTime` ou `errors[0].message`. Le filtre est vérifié sur les données de chaque navigateur et taille d'écran où le moniteur s'exécute, et correspond dès que l'un d'eux correspond. Voir [Alerter sur les données renvoyées](/docs/monitor/custom-code-monitor#alerter-sur-les-données-renvoyées) pour le fonctionnement des chemins et des conditions.
+Ce que le script renvoie comme `data` est la **Valeur du résultat** du moniteur, qu'un critère peut comparer. Quand `data` est un objet ou un tableau, renseignez **Chemin du champ (facultatif)** dans le filtre Valeur du résultat pour comparer un de ses champs — par exemple `status`, `timings.loadTime` ou `errors[0].message`. Le filtre est vérifié sur les données de chaque navigateur et taille d'écran où le moniteur s'exécute, et correspond dès que l'un d'eux correspond. Voir [Alerter sur les données renvoyées](/docs/monitor/custom-code-monitor#alerter-sur-les-données-renvoyées) pour le fonctionnement des chemins et des conditions.
 
 ## Captures d'écran
 
@@ -156,8 +156,15 @@ return {
 
 Une exécution conserve jusqu'à 20 captures d'écran, chacune jusqu'à 10 Mo et 50 Mo au total. Une capture peut aussi apparaître dans l'incident ou l'alerte qu'ouvre une exécution en échec — sur sa page et dans les e-mails qui en parlent — en la plaçant dans la description d'incident ou d'alerte du moniteur. Voir [Afficher une capture d'écran](/docs/monitor/incident-alert-templating#afficher-une-capture-décran).
 
+Quand une exécution dépasse son temps, la sonde prend aussi une capture d'écran de chaque page que le script a encore ouverte, pour que vous voyiez où il s'est arrêté. La capture de la première page s'appelle `timed-out-page`, et celles des autres `timed-out-page-2`, `timed-out-page-3` et ainsi de suite, dans l'ordre où les pages ont été ouvertes. Le résumé du moniteur les affiche sous les noms « Page lorsque le script a expiré » et « Page 2 lorsque le script a expiré », et la description d'un incident ou d'une alerte peut les afficher comme toute autre capture. Elles comptent dans les limites ci-dessus, après les captures du script lui-même.
+
+Les captures d'écran d'une vérification sont conservées dans les journaux du moniteur lui-même, pas dans les journaux d'un incident ou d'une alerte, ni dans les changements de statut d'un moniteur : ceux-ci conservent le reste de la vérification, et chaque exécution dont les captures ont été omises l'indique (`areScreenshotsOmitted`). Les captures déjà enregistrées à ces endroits sont effacées après la mise à jour par une tâche qui s'exécute toutes les heures, petit à petit, jusqu'à ce qu'il n'en reste plus.
+
+> [!NOTE]
+> Sur une installation auto-hébergée, PostgreSQL réutilise l'espace laissé par les captures effacées, mais ne le rend pas au disque. Pour réduire la base de données une fois qu'elles sont effacées, exécutez `VACUUM FULL` sur les plus grosses tables pendant une fenêtre de maintenance, car il verrouille chaque table pendant qu'il la réécrit, ou utilisez `pg_repack`, qui ne le fait pas.
+
 :::details Renvoyer des captures d'écran (ancienne méthode)
-Pour la rétrocompatibilité, vous pouvez aussi renvoyer des captures d'écran dans la valeur de retour du script. Les captures renvoyées ainsi ne sont conservées **que** si le script se termine normalement — elles sont perdues s'il lève une erreur. Préférez le canal parallèle décrit plus haut quand vous voulez des preuves des échecs.
+Pour la rétrocompatibilité, vous pouvez aussi renvoyer des captures d'écran dans la valeur de retour du script. Les captures renvoyées ainsi ne sont conservées **que** si le script se termine normalement — elles sont perdues s'il lève une erreur ou dépasse son temps. Préférez le canal parallèle décrit plus haut quand vous voulez des preuves des échecs.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Pour créer un secret et choisir les moniteurs qui peuvent l'utiliser, voir [Secrets de surveillance](/docs/monitor/monitor-secrets).
+
+Un secret de code à usage unique contient la clé de configuration à deux facteurs d'un site plutôt qu'une valeur. Son `{{monitorSecrets.NAME}}` est le code valable au moment où le script démarre, et `await oneuptime.getTotpCode("NAME")` produit un nouveau code quand le script le demande, ce qui convient à une connexion qui n'arrive à sa demande de code qu'au bout de quelques pages. Voir [Se connecter avec un code à usage unique](/docs/monitor/monitor-secrets#se-connecter-avec-un-code-à-usage-unique).
 
 ## Métriques personnalisées
 
@@ -232,10 +241,10 @@ Une exécution peut capturer au plus 100 métriques, uniquement numériques, et 
 | Type de filtre | Ce qu'il vérifie |
 | --- | --- |
 | **Erreur** | L'erreur levée par une exécution, le cas échéant. |
-| **Result Value** | Les `data` renvoyées par une exécution. |
+| **Valeur du résultat** | Les `data` renvoyées par une exécution. |
 | **Temps d'exécution (en ms)** | La durée d'une exécution. |
 | **Type de navigateur** | Le navigateur utilisé par une exécution : **Égal à** ou **Différent de**. |
-| **Screen Size** | La taille d'écran utilisée par une exécution : **Égal à** ou **Différent de**. |
+| **Taille d'écran** | La taille d'écran utilisée par une exécution : **Égal à** ou **Différent de**. |
 
 Chaque filtre est vérifié sur chaque exécution, et correspond dès qu'une seule exécution y correspond. Les filtres sont vérifiés séparément, et non exécution par exécution : **Erreur** N'est pas vide avec **Type de navigateur** Égal à `Firefox` correspond quand une exécution quelconque a échoué et qu'une des exécutions a utilisé Firefox — pas seulement quand l'exécution Firefox a échoué. Pour surveiller un navigateur à part, donnez-lui son propre moniteur.
 
@@ -253,6 +262,7 @@ Dans les modèles d'incident et d'alerte, chaque exécution se trouve dans `{{sy
 | `crypto` | Une implémentation en worker de navigateur des hachages SHA-256, de HMAC-SHA-256, de `randomBytes`, `randomInt` et `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` et `error`. Les messages sont conservés avec chaque exécution. |
 | `oneuptime.captureMetric` | Capture une métrique personnalisée. Voir [Métriques personnalisées](#métriques-personnalisées). |
+| `oneuptime.getTotpCode` | Produit le code actuel d'un secret de code à usage unique : `await oneuptime.getTotpCode("NAME")`. Voir [Utiliser les secrets de moniteur](#utiliser-les-secrets-de-moniteur). |
 | `http` | Une façade de compatibilité côté client uniquement, avec mise en mémoire tampon, qui prend en charge `request`, `get` et `Agent`. |
 | `https` | L'équivalent HTTPS de la façade `http` côté client. |
 | `Buffer`, `setTimeout`, `setInterval` | Et leurs fonctions `clear`. |
@@ -284,7 +294,7 @@ Les écouteurs d'événements ne peuvent pas franchir la frontière d'isolation.
 :::
 
 :::details L'exécution expire
-Attendez des éléments précis avec `page.waitForSelector(...)` et un `timeout` plus court que la limite du script lui-même, pour que l'exécution échoue sur l'étape lente, avec une erreur explicite.
+**Afficher plus de détails** dans le résumé du moniteur montre « Page lorsque le script a expiré », la page où se trouvait le script quand son temps s'est écoulé. Pour que l'exécution échoue sur l'étape lente elle-même, avec une erreur explicite, attendez des éléments précis avec `page.waitForSelector(...)` et un `timeout` plus court que la limite du script lui-même.
 :::
 
 :::details Une sonde auto-hébergée indique que l'exécutable du navigateur est introuvable

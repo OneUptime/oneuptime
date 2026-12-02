@@ -7,6 +7,10 @@ import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
 import Project from "Common/Models/DatabaseModels/Project";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import AnalyticsModelAPI, {
+  ListResult,
+} from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon, { SizeProp, ThickProp } from "Common/UI/Components/Icon/Icon";
@@ -17,7 +21,13 @@ import { JSONArray } from "Common/Types/JSON";
 import AppLink from "@oneuptime/dashboard/Components/AppLink/AppLink";
 import PageMap from "@oneuptime/dashboard/Utils/PageMap";
 import RouteMap, { RouteUtil } from "@oneuptime/dashboard/Utils/RouteMap";
-import AuditLogChangesModal from "./AuditLogChangesModal";
+import AuditLogChangesModal, {
+  AUDIT_LOG_FIELDS_CHANGED,
+  AUDIT_LOG_HIDDEN_WORDS,
+  getChangedFieldLabels,
+  getShownResourceName,
+} from "./AuditLogChangesModal";
+import { isAuditLogNameHidden } from "Common/Types/AuditLog/AuditLogHiddenValues";
 import {
   AuditLogsStoppedCopy,
   getAuditLogsStoppedCopy,
@@ -28,15 +38,40 @@ import {
 } from "../Identity/License/EnterpriseLicenseMode";
 import useEnterpriseLicenseMode from "../Identity/License/UseEnterpriseLicenseMode";
 import {
+  AUDIT_LOG_WORKFLOW_RAN_AS_FILTER_OPTIONS,
   ResourceLink,
   ResourceMeta,
   getActorCredentialLabel,
   getActorInitials,
+  getActorTypeLabel,
+  getAuditLogWorkflowRanAs,
   getAuditLogsQuery,
   getResourceLink,
   getResourceMeta,
+  getResourceTypeFilterOptions,
+  getResourceTypeLabel,
 } from "@oneuptime/dashboard/Components/AuditLogs/AuditLogsTableUtils";
+import {
+  WorkflowRunRanAs,
+  describeWorkflowRunRanAs,
+} from "Common/UI/Components/Workflow/WorkflowRunRanAs";
 import { AuditLogsTableProps } from "@oneuptime/dashboard/Enterprise/EnterprisePlugins";
+import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
+import {
+  AUDIT_LOG_ACTION_LABELS,
+  getAuditLogActionLabel,
+} from "Common/Types/AuditLog/AuditLogActionLabel";
+import {
+  getSessionEntrySummary,
+  isSessionAuditLogAction,
+} from "Common/Types/AuditLog/AuditLogSessionEvent";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  PluralTemplate,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
@@ -45,6 +80,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * The body of the shared audit log table (OneUptime Enterprise).
@@ -69,6 +105,101 @@ import React, {
  * server records as configured, so the table says nothing about the license.
  */
 export type ComponentProps = AuditLogsTableProps;
+
+/*
+ * The words the table draws itself - its notices, empty states, actor lines
+ * and field counts - as keys of the Dashboard's locales, looked up in the
+ * reader's language (#8319). They were JSX text and template literals no
+ * locale had, so they read English beside the translated Action and
+ * Resource columns.
+ */
+export const AUDIT_LOGS_TABLE_WORDS: Readonly<{
+  notRecordingNotIncluded: string;
+  notRecordingLicenseRequired: string;
+  loggingOff: string;
+  loggingOffHint: string;
+  turnOn: string;
+  turnedOffTitle: string;
+  turnedOffDescription: string;
+  openSettings: string;
+  noEntriesTitle: string;
+  noEntriesDescription: string;
+  unnamed: string;
+  apiKey: string;
+  apiRequest: string;
+  workflow: string;
+  system: string;
+  automatedChange: string;
+  unknownUser: string;
+  noFieldsRecorded: string;
+  viewSessionDetails: string;
+  viewSignInAttemptDetails: string;
+}> = {
+  notRecordingNotIncluded: translationKey(
+    "Audit logging is not recording: not included in your Enterprise license",
+  ),
+  notRecordingLicenseRequired: translationKey(
+    "Audit logging is not recording: Enterprise license required",
+  ),
+  loggingOff: translationKey("Audit logging is off"),
+  loggingOffHint: translationKey(
+    "New changes to this project are not being recorded until audit logging is turned on in Settings.",
+  ),
+  turnOn: translationKey("Turn on"),
+  turnedOffTitle: translationKey("Audit logging is turned off"),
+  turnedOffDescription: translationKey(
+    "Changes to this project are not being recorded. Turn on audit logging to start keeping a history of who changed what, and who signed in.",
+  ),
+  openSettings: translationKey("Open Audit Logs settings"),
+  noEntriesTitle: translationKey("No audit entries yet"),
+  noEntriesDescription: translationKey(
+    "Changes made to resources in this project, and every time its members sign in or out, will appear here automatically. Create, update, or delete a resource to see an entry.",
+  ),
+  unnamed: translationKey("Unnamed"),
+  apiKey: translationKey("API Key"),
+  apiRequest: translationKey("API request"),
+  workflow: translationKey("Workflow"),
+  system: translationKey("System"),
+  automatedChange: translationKey("Automated change"),
+  unknownUser: translationKey("Unknown user"),
+  noFieldsRecorded: translationKey("No fields recorded"),
+  viewSessionDetails: translationKey("{{summary}} - view session details"),
+  // A failed sign-in made no session: its details are the attempt's.
+  viewSignInAttemptDetails: translationKey(
+    "{{summary}} - view sign-in attempt details",
+  ),
+};
+
+/*
+ * How many fields an entry that is no update kept (a created or deleted
+ * record's snapshot), in the reader's plural forms and digits. An update's
+ * count is the changes dialog's own (AUDIT_LOG_FIELDS_CHANGED).
+ */
+export const AUDIT_LOG_FIELDS_CAPTURED: PluralTemplate = {
+  one: "{{count}} field captured",
+  other: "{{count}} fields captured",
+};
+
+/*
+ * What the Changes column's button says of an entry's fields: how many an
+ * update changed, or how many any other entry kept.
+ */
+export const getAuditLogFieldCountLabel: (data: {
+  action: string | undefined;
+  count: number;
+  translator: Translator;
+}) => string = (data: {
+  action: string | undefined;
+  count: number;
+  translator: Translator;
+}): string => {
+  return data.translator.translatePlural(
+    data.action === "Update"
+      ? AUDIT_LOG_FIELDS_CHANGED
+      : AUDIT_LOG_FIELDS_CAPTURED,
+    data.count,
+  );
+};
 
 interface ActionStyle {
   label: string;
@@ -103,11 +234,104 @@ const ACTION_STYLES: { [key: string]: ActionStyle } = {
     className: "border-violet-200 bg-violet-50 text-violet-700",
     iconColor: "text-violet-600",
   },
+  /*
+   * A person's sessions (issue #6762): who signed in, signed out, and whose
+   * session OneUptime ended - on time, or because something changed.
+   */
+  SignIn: {
+    label: AUDIT_LOG_ACTION_LABELS[AuditLogAction.SignIn],
+    icon: IconProp.SignIn,
+    className: "border-indigo-200 bg-indigo-50 text-indigo-700",
+    iconColor: "text-indigo-600",
+  },
+  // A sign-in to an existing account that failed (issue #6788).
+  SignInFailed: {
+    label: AUDIT_LOG_ACTION_LABELS[AuditLogAction.SignInFailed],
+    icon: IconProp.ShieldExclamation,
+    className: "border-orange-200 bg-orange-50 text-orange-800",
+    iconColor: "text-orange-600",
+  },
+  SignOut: {
+    label: AUDIT_LOG_ACTION_LABELS[AuditLogAction.SignOut],
+    icon: IconProp.SignOut,
+    className: "border-slate-200 bg-slate-50 text-slate-700",
+    iconColor: "text-slate-500",
+  },
+  SessionTimeout: {
+    label: AUDIT_LOG_ACTION_LABELS[AuditLogAction.SessionTimeout],
+    icon: IconProp.Clock,
+    className: "border-amber-200 bg-amber-50 text-amber-800",
+    iconColor: "text-amber-600",
+  },
+  SessionRevoked: {
+    label: AUDIT_LOG_ACTION_LABELS[AuditLogAction.SessionRevoked],
+    icon: IconProp.NoSymbol,
+    className: "border-rose-200 bg-rose-50 text-rose-700",
+    iconColor: "text-rose-600",
+  },
+};
+
+/*
+ * The Action filter's choices: every action, by its words, so nobody has
+ * to know that a sign-in is recorded as "SignIn". The words are keys of the
+ * locales, looked up in the reader's language in the filter's menu, its
+ * chip and the Action column alike.
+ */
+export const AUDIT_LOG_ACTION_FILTER_OPTIONS: Array<DropdownOption> =
+  Object.values(AuditLogAction).map(
+    (action: AuditLogAction): DropdownOption => {
+      return { label: AUDIT_LOG_ACTION_LABELS[action], value: action };
+    },
+  );
+
+/*
+ * The Resource Type filter's choices (#7580): the types the table's own
+ * entries are about - one row per stored type, read when the filter opens
+ * or a filtered link is restored - each by the name the product shows
+ * today, valued by the name its entries are stored under, in the order the
+ * reader reads their names (getResourceTypeFilterOptions). Asked of the
+ * table's own query, so a resource's page offers its own types and those
+ * of what belongs to it.
+ */
+export const fetchResourceTypeFilterOptions: (data: {
+  query: Query<AuditLog>;
+  translator: Translator;
+}) => Promise<Array<DropdownOption>> = async (data: {
+  query: Query<AuditLog>;
+  translator: Translator;
+}): Promise<Array<DropdownOption>> => {
+  const result: ListResult<AuditLog> =
+    await AnalyticsModelAPI.getList<AuditLog>({
+      modelType: AuditLog,
+      query: data.query,
+      groupBy: { resourceType: true },
+      select: { resourceType: true },
+      sort: { resourceType: SortOrder.Ascending },
+      limit: LIMIT_PER_PROJECT,
+      skip: 0,
+    });
+
+  const shownLabelOf: (label: string) => string = (label: string): string => {
+    return data.translator.translateText(label) || label;
+  };
+
+  return getResourceTypeFilterOptions(
+    result.data.map((entry: AuditLog): string | undefined => {
+      return entry.resourceType;
+    }),
+    (first: string, second: string): number => {
+      return shownLabelOf(first).localeCompare(
+        shownLabelOf(second),
+        data.translator.language,
+      );
+    },
+  );
 };
 
 const AuditLogsTable: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [detailItem, setDetailItem] = useState<AuditLog | null>(null);
 
   /*
@@ -160,10 +384,17 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     return getAuditLogsQuery({
       projectId: ProjectUtil.getCurrentProjectId(),
       resourceType: props.resourceType,
+      resourceTypes: props.resourceTypes,
       resourceId: props.resourceId,
       rootResourceId: props.rootResourceId,
     });
-  }, [props.resourceType, props.resourceId, props.rootResourceId]);
+  }, [
+    props.resourceType,
+    // A list handed in anew each draw: compared by what it holds.
+    (props.resourceTypes || []).join("\n"),
+    props.resourceId,
+    props.rootResourceId,
+  ]);
 
   const extraSelect: Select<AuditLog> = {
     resourceName: true,
@@ -179,6 +410,11 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     mcpOAuthGrantId: true,
     workflowName: true,
     workflowId: true,
+    // What a workflow's step ran as, and with whose permissions (#9766).
+    workflowRunAs: true,
+    workflowRunAsCustomRoleName: true,
+    workflowRunAsGiverName: true,
+    workflowRunAsGiverApiKeyId: true,
     changes: true,
   };
 
@@ -189,6 +425,13 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
   // Set when the license has stopped recording; it wins over the switch.
   const licenseStoppedCopy: AuditLogsStoppedCopy | null =
     getAuditLogsStoppedCopy(licenseMode);
+
+  // A word of the table's own, in the reader's language.
+  const translate: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+
+  const words: typeof AUDIT_LOGS_TABLE_WORDS = AUDIT_LOGS_TABLE_WORDS;
 
   const isAuditLoggingOff: boolean = isAuditLoggingEnabled === false;
 
@@ -206,7 +449,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
       <div
         data-testid="audit-logging-license-notice"
         role="status"
-        title={`${licenseStoppedCopy.title} ${licenseStoppedCopy.description}`}
+        title={translate(licenseStoppedCopy.description)}
         className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-red-200 bg-red-50 py-1 pl-2 pr-3 text-xs text-red-800"
       >
         <Icon
@@ -216,9 +459,11 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
           className="h-3.5 w-3.5 flex-shrink-0 text-red-600"
         />
         <span className="truncate">
-          {licenseMode === EnterpriseLicenseMode.NotIncluded
-            ? "Audit logging is not recording: not included in your Enterprise license"
-            : "Audit logging is not recording: Enterprise license required"}
+          {translate(
+            licenseMode === EnterpriseLicenseMode.NotIncluded
+              ? words.notRecordingNotIncluded
+              : words.notRecordingLicenseRequired,
+          )}
         </span>
       </div>
     ) : undefined;
@@ -227,7 +472,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
     <div
       data-testid="audit-logging-disabled-notice"
       role="status"
-      title="New changes to this project are not being recorded until audit logging is turned on in Settings."
+      title={translate(words.loggingOffHint)}
       className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 py-1 pl-2 pr-3 text-xs text-amber-800"
     >
       <Icon
@@ -236,12 +481,12 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         thick={ThickProp.Thick}
         className="h-3.5 w-3.5 flex-shrink-0 text-amber-600"
       />
-      <span className="truncate">Audit logging is off</span>
+      <span className="truncate">{translate(words.loggingOff)}</span>
       <AppLink
         to={auditLogSettingsRoute}
         className="flex-shrink-0 font-semibold text-amber-900 underline-offset-2 hover:underline"
       >
-        Turn on
+        {translate(words.turnOn)}
       </AppLink>
     </div>
   ) : undefined;
@@ -259,10 +504,10 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         />
       </div>
       <div className="text-sm font-medium text-gray-900">
-        {licenseStoppedCopy.title}
+        {translate(licenseStoppedCopy.title)}
       </div>
       <div className="text-xs text-gray-500 mt-1 max-w-sm">
-        {licenseStoppedCopy.description}
+        {translate(licenseStoppedCopy.description)}
       </div>
     </div>
   ) : null;
@@ -282,17 +527,16 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         />
       </div>
       <div className="text-sm font-medium text-gray-900">
-        Audit logging is turned off
+        {translate(words.turnedOffTitle)}
       </div>
       <div className="text-xs text-gray-500 mt-1 max-w-sm">
-        Changes to this project are not being recorded. Turn on audit logging to
-        start keeping a history of who changed what.
+        {translate(words.turnedOffDescription)}
       </div>
       <AppLink
         to={auditLogSettingsRoute}
         className="mt-3 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
       >
-        Open Audit Logs settings
+        {translate(words.openSettings)}
       </AppLink>
     </div>
   ) : (
@@ -305,11 +549,10 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         />
       </div>
       <div className="text-sm font-medium text-gray-900">
-        No audit entries yet
+        {translate(words.noEntriesTitle)}
       </div>
       <div className="text-xs text-gray-500 mt-1 max-w-sm">
-        Changes made to resources in this project will appear here
-        automatically. Create, update, or delete a resource to see an entry.
+        {translate(words.noEntriesDescription)}
       </div>
     </div>
   );
@@ -341,9 +584,26 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
         showViewIdButton={false}
         filters={[
           {
+            /*
+             * The types the entries are about, by the names the rows show
+             * them by: a free-text filter on the stored value found nothing
+             * for "On-Call Schedule", which is stored as the name it kept
+             * (#7580).
+             */
             field: { resourceType: true },
-            type: FieldType.Text,
+            type: FieldType.Dropdown,
             title: "Resource Type",
+            filterEntityType: AuditLog,
+            filterDropdownField: {
+              label: "resourceType",
+              value: "resourceType",
+            },
+            fetchFilterDropdownOptions: (): Promise<Array<DropdownOption>> => {
+              return fetchResourceTypeFilterOptions({
+                query: computedQuery,
+                translator: translator,
+              });
+            },
           },
           {
             field: { resourceName: true },
@@ -352,13 +612,30 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
           },
           {
             field: { action: true },
-            type: FieldType.Text,
+            type: FieldType.Dropdown,
             title: "Action",
+            filterDropdownOptions: AUDIT_LOG_ACTION_FILTER_OPTIONS,
           },
           {
             field: { userEmail: true },
             type: FieldType.Text,
             title: "User Email",
+          },
+          {
+            /*
+             * What a workflow's step ran as (#9766): every change made with
+             * Project Owner, say, whatever workflow made it.
+             */
+            field: { workflowRunAs: true },
+            type: FieldType.Dropdown,
+            title: "Workflow Ran As",
+            filterDropdownOptions: AUDIT_LOG_WORKFLOW_RAN_AS_FILTER_OPTIONS,
+          },
+          {
+            // Whose permissions it ran with: a person's or an API key's name.
+            field: { workflowRunAsGiverName: true },
+            type: FieldType.Text,
+            title: "Workflow Permissions Given By",
           },
           {
             field: { createdAt: true },
@@ -374,7 +651,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             getElement: (item: AuditLog): ReactElement => {
               const created: Date | undefined = item.createdAt;
               if (!created) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               const createdDate: Date = new Date(created);
               return (
@@ -387,7 +664,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                   <span className="text-sm font-medium text-gray-900">
                     {OneUptimeDate.fromNow(createdDate)}
                   </span>
-                  <span className="text-[11px] text-gray-500">
+                  <span className="text-xs text-gray-500">
                     {OneUptimeDate.getDateAsLocalFormattedString(createdDate)}
                   </span>
                 </div>
@@ -401,7 +678,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             getElement: (item: AuditLog): ReactElement => {
               const action: string = item.action || "Unknown";
               const style: ActionStyle = ACTION_STYLES[action] || {
-                label: action,
+                label: getAuditLogActionLabel(action),
                 icon: IconProp.Info,
                 className: "border-gray-200 bg-gray-50 text-gray-700",
                 iconColor: "text-gray-500",
@@ -416,7 +693,8 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                     thick={ThickProp.Thick}
                     className={`h-3 w-3 ${style.iconColor}`}
                   />
-                  {style.label}
+                  {/* In the words the Action filter offers it in. */}
+                  {translator.translateText(style.label) || style.label}
                 </span>
               );
             },
@@ -427,23 +705,52 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Element,
             getElement: (item: AuditLog): ReactElement => {
               const type: string | undefined = item.resourceType;
-              const name: string | undefined = item.resourceName;
+              /*
+               * A record the reader may not read keeps its type and loses its
+               * name (#10642): the row says so, and opens nothing.
+               */
+              const isNameHidden: boolean = isAuditLogNameHidden(
+                item.resourceName,
+              );
+              const name: string | undefined = getShownResourceName(
+                item.resourceName,
+              );
               const meta: ResourceMeta = getResourceMeta(type);
+              // In the words the Resource Type filter offers it in.
+              const typeLabel: string = getResourceTypeLabel(type);
 
               const nameEl: ReactElement = (
                 <span className="text-sm font-medium text-gray-900 truncate">
                   {name || (
-                    <span className="italic text-gray-400">Unnamed</span>
+                    <span
+                      className="italic text-gray-500"
+                      data-testid={
+                        isNameHidden ? "audit-log-name-hidden" : undefined
+                      }
+                    >
+                      {translate(
+                        isNameHidden
+                          ? AUDIT_LOG_HIDDEN_WORDS.nameHidden
+                          : words.unnamed,
+                      )}
+                    </span>
                   )}
                 </span>
               );
 
-              const link: ResourceLink | null = getResourceLink({
-                meta,
-                action: item.action,
-                resourceId: item.resourceId,
-                rootResourceId: item.rootResourceId,
-              });
+              /*
+               * A row with no page of its own opens the resource it belongs
+               * to: a queue's owner opens the queue.
+               */
+              const link: ResourceLink | null = isNameHidden
+                ? null
+                : getResourceLink({
+                    meta,
+                    action: item.action,
+                    resourceId: item.resourceId,
+                    rootResourceId: item.rootResourceId,
+                    rootMeta: getResourceMeta(item.rootResourceType),
+                  });
 
               let linkedNameEl: ReactElement = nameEl;
               if (link && RouteMap[link.page]) {
@@ -456,7 +763,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                     to={route}
                     className="text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline truncate"
                   >
-                    {name || "Unnamed"}
+                    {name || translate(words.unnamed)}
                   </AppLink>
                 );
               }
@@ -475,8 +782,8 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                   </div>
                   <div className="flex flex-col min-w-0">
                     {linkedNameEl}
-                    <span className="text-[11px] text-gray-500">
-                      {type || "Resource"}
+                    <span className="text-xs text-gray-500">
+                      {translator.translateText(typeLabel) || typeLabel}
                     </span>
                   </div>
                 </div>
@@ -497,7 +804,8 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                 !item.apiKeyName;
 
               if (isApi) {
-                const apiName: string = item.apiKeyName || "API Key";
+                const apiName: string =
+                  item.apiKeyName || translate(words.apiKey);
                 return (
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-violet-100 text-violet-700">
@@ -512,8 +820,8 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       <span className="text-sm font-medium text-gray-900 truncate">
                         {apiName}
                       </span>
-                      <span className="text-[11px] text-gray-500">
-                        API request
+                      <span className="text-xs text-gray-500">
+                        {translate(words.apiRequest)}
                       </span>
                     </div>
                   </div>
@@ -522,10 +830,15 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
 
               /*
                * A step of one of the project's workflows: no person, so the
-               * workflow itself is the actor, named as it was at the time.
+               * workflow itself is the actor, named as it was at the time,
+               * with what it ran as and whose permissions those were
+               * (#9766) - for an entry recorded once entries said it.
                */
               if (userType === "Workflow") {
-                const workflowName: string = item.workflowName || "Workflow";
+                const workflowName: string =
+                  item.workflowName || translate(words.workflow);
+                const ranAs: WorkflowRunRanAs | null =
+                  getAuditLogWorkflowRanAs(item);
                 return (
                   <div
                     className="flex items-center gap-2.5 min-w-0"
@@ -543,9 +856,19 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       <span className="text-sm font-medium text-gray-900 truncate">
                         {workflowName}
                       </span>
-                      <span className="text-[11px] text-gray-500">
-                        Workflow
+                      <span className="text-xs text-gray-500">
+                        {translate(words.workflow)}
                       </span>
+                      {ranAs ? (
+                        <span
+                          className="text-xs text-gray-600 break-words"
+                          data-testid="audit-log-workflow-ran-as"
+                        >
+                          {describeWorkflowRunRanAs(translator, ranAs)}
+                        </span>
+                      ) : (
+                        <Fragment />
+                      )}
                     </div>
                   </div>
                 );
@@ -564,10 +887,10 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                     </div>
                     <div className="flex flex-col min-w-0">
                       <span className="text-sm font-medium text-gray-900">
-                        System
+                        {translate(words.system)}
                       </span>
-                      <span className="text-[11px] text-gray-500">
-                        Automated change
+                      <span className="text-xs text-gray-500">
+                        {translate(words.automatedChange)}
                       </span>
                     </div>
                   </div>
@@ -575,7 +898,7 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
               }
 
               const displayName: string =
-                item.userName || item.userEmail || "Unknown user";
+                item.userName || item.userEmail || translate(words.unknownUser);
               const initials: string = getActorInitials(
                 item.userName || item.userEmail,
               );
@@ -583,11 +906,14 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                * A person's change that came through something other than the
                * dashboard: an MCP client they connected, or the master key.
                */
-              const credentialLabel: string | null = getActorCredentialLabel({
-                userType: item.userType,
-                apiKeyName: item.apiKeyName,
-                mcpClientName: item.mcpClientName,
-              });
+              const credentialLabel: string | null = getActorCredentialLabel(
+                {
+                  userType: item.userType,
+                  apiKeyName: item.apiKeyName,
+                  mcpClientName: item.mcpClientName,
+                },
+                translator,
+              );
               return (
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
@@ -598,17 +924,17 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
                       {displayName}
                     </span>
                     {item.userEmail && item.userName ? (
-                      <span className="text-[11px] text-gray-500 truncate">
+                      <span className="text-xs text-gray-500 truncate">
                         {item.userEmail}
                       </span>
                     ) : (
-                      <span className="text-[11px] text-gray-500">
-                        {userType || "User"}
+                      <span className="text-xs text-gray-500">
+                        {translate(getActorTypeLabel(userType))}
                       </span>
                     )}
                     {credentialLabel ? (
                       <span
-                        className="text-[11px] text-violet-700 truncate"
+                        className="text-xs text-violet-700 truncate"
                         data-testid="audit-actor-credential"
                       >
                         {credentialLabel}
@@ -627,41 +953,106 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Element,
             disableSort: true,
             getElement: (item: AuditLog): ReactElement => {
+              /*
+               * A session entry is no change: it says how someone signed
+               * in, or why their session ended, in a few words, and opens
+               * the rest - device, address, times.
+               */
+              if (isSessionAuditLogAction(item.action)) {
+                const summary: string = getSessionEntrySummary({
+                  action: item.action,
+                  changes: item.changes,
+                  translator: translator,
+                });
+
+                return (
+                  <button
+                    type="button"
+                    data-testid="audit-log-session-summary"
+                    title={translator.translateTemplate(
+                      item.action === AuditLogAction.SignInFailed
+                        ? words.viewSignInAttemptDetails
+                        : words.viewSessionDetails,
+                      { summary: summary },
+                    )}
+                    onClick={() => {
+                      setDetailItem(item);
+                    }}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 hover:border-gray-300 transition-colors"
+                  >
+                    <Icon
+                      icon={IconProp.InformationCircle}
+                      size={SizeProp.Small}
+                      thick={ThickProp.Thick}
+                      className="h-3 w-3 flex-shrink-0 text-gray-500"
+                    />
+                    <span className="truncate">{summary}</span>
+                  </button>
+                );
+              }
+
               const rawChanges: JSONArray | undefined = item.changes;
               const count: number = Array.isArray(rawChanges)
                 ? rawChanges.length
                 : 0;
-              const action: string = item.action || "";
-              const isUpdate: boolean = action === "Update";
 
               if (count === 0) {
                 return (
-                  <span className="text-xs text-gray-400 italic">
-                    No fields recorded
+                  <span className="text-xs text-gray-500 italic">
+                    {translate(words.noFieldsRecorded)}
                   </span>
                 );
               }
 
-              const label: string = isUpdate
-                ? `${count} field${count === 1 ? "" : "s"} changed`
-                : `${count} field${count === 1 ? "" : "s"} captured`;
+              const label: string = getAuditLogFieldCountLabel({
+                action: item.action,
+                count: count,
+                translator: translator,
+              });
+
+              /*
+               * What an update changed, by the fields' names, so a reader
+               * scanning the log sees which fields each change was to
+               * without opening every row (#10290). The values, before
+               * and after, are behind the button.
+               */
+              const changedFields: Array<string> =
+                item.action === AuditLogAction.Update
+                  ? getChangedFieldLabels({
+                      changes: rawChanges,
+                      storedResourceType: item.resourceType,
+                      translator: translator,
+                    })
+                  : [];
 
               return (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDetailItem(item);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 hover:border-gray-300 transition-colors"
-                >
-                  <Icon
-                    icon={IconProp.List}
-                    size={SizeProp.Small}
-                    thick={ThickProp.Thick}
-                    className="h-3 w-3 text-gray-500"
-                  />
-                  {label}
-                </button>
+                <div className="flex min-w-0 flex-col items-start gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailItem(item);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 shadow-sm hover:bg-gray-50 hover:border-gray-300 transition-colors"
+                  >
+                    <Icon
+                      icon={IconProp.List}
+                      size={SizeProp.Small}
+                      thick={ThickProp.Thick}
+                      className="h-3 w-3 text-gray-500"
+                    />
+                    {label}
+                  </button>
+                  {changedFields.length > 0 ? (
+                    <span
+                      data-testid="audit-log-changed-fields"
+                      className="max-w-full break-words text-xs text-gray-500"
+                    >
+                      {changedFields.join(" · ")}
+                    </span>
+                  ) : (
+                    <></>
+                  )}
+                </div>
               );
             },
           },
@@ -674,9 +1065,15 @@ const AuditLogsTable: FunctionComponent<ComponentProps> = (
           setDetailItem(null);
         }}
         action={detailItem?.action || ""}
-        resourceType={detailItem?.resourceType}
+        resourceType={
+          detailItem?.resourceType
+            ? getResourceTypeLabel(detailItem.resourceType)
+            : undefined
+        }
+        storedResourceType={detailItem?.resourceType}
         resourceName={detailItem?.resourceName}
         changes={detailItem?.changes}
+        auditLogId={detailItem?.id?.toString()}
       />
     </Fragment>
   );

@@ -43,7 +43,7 @@ New Relic 工作流用它的过滤器挑选要发送的问题，并在问题被�
 
 ### 工作流做什么
 
-在 **Webhook** 触发器之后， **Check With JavaScript** 步骤 `read-event-1` 读取 New Relic 发送的 `state`，再由 **Incident From Another Tool**（警报模板中为 **Alert From Another Tool** ）按问题的 ID 执行它所代表的操作。事件把该 ID 保存在自定义字段 `newRelicIssueId` 中。
+在 **Webhook** 触发器之后， **用 JavaScript 检查** 步骤 `read-event-1` 读取 New Relic 发送的 `state`，再由 **来自其他工具的事件**（警报模板中为 **来自其他工具的警报** ）按问题的 ID 执行它所代表的操作。事件把该 ID 保存在自定义字段 `newRelicIssueId` 中。
 
 | New Relic 发送的内容 | 工作流做什么 |
 | --- | --- |
@@ -51,7 +51,7 @@ New Relic 工作流用它的过滤器挑选要发送的问题，并在问题被�
 | `state` 为 `ACTIVATED` 且 `isAcknowledged` 为 `true` | 确认该问题的事件，值班升级随之停止。原因记录在它的时间线上。 |
 | `state` 为 `CLOSED` | 解决该问题的事件，除非它已经解决。原因记录在它的时间线上。 |
 
-对于没有事件的问题，确认或关闭不会改变任何东西。其他任何内容，例如来自其他工具的请求，都会原样保留： `read-event-1` 走 **No**，运行的 **步骤** 会说明原因。不会有任何内容回到 New Relic：它会在信号恢复时自行关闭其问题，而这正是解决事件的依据。
+对于没有事件的问题，确认或关闭不会改变任何东西。其他任何内容，例如来自其他工具的请求，都会原样保留： `read-event-1` 走 **否**，运行的 **步骤** 会说明原因。不会有任何内容回到 New Relic：它会在信号恢复时自行关闭其问题，而这正是解决事件的依据。
 
 ### 优先级与呼叫
 
@@ -151,7 +151,7 @@ curl -X POST "<url>" \
 
 会打开一个标题为 `New Relic: High CPU on checkout-service` 的事件，并呼叫你选择的值班策略。把 `isAcknowledged` 设为 `true` 后发送同样的请求，事件就会被确认。把 `state` 设为 `CLOSED` 后发送，事件就会被解决。
 
-然后从 New Relic 测试：打开工作流的 Webhook 消息，点击 **Send test notification**。要查看是否已到达，请打开 OneUptime 工作流的 **日志 → 运行记录**。
+然后从 New Relic 测试：打开工作流的 Webhook 消息，点击 **Send test notification**。要查看是否已到达，请打开 OneUptime 工作流的 **运行记录**。
 
 ## 故障排除
 
@@ -162,7 +162,7 @@ curl -X POST "<url>" \
 :::
 
 :::details 工作流运行了，但什么也没打开
-在 **日志 → 运行记录** 中打开该运行。它的 **步骤** 中的 `read-event-1` 条目会说明它为什么走了 **No**。
+在 **运行记录** 中打开该运行。它的 **步骤** 中的 `read-event-1` 条目会说明它为什么走了 **否**。
 
 - `New Relic named no issue ID`：请保留负载中的 `"id": {{ json issueId }},` 这一行。
 - `is in no state`：请保留负载中的 `"state": {{ json state }},` 这一行。
@@ -175,7 +175,7 @@ curl -X POST "<url>" \
 
 :::details 事件被创建但从未被解决
 - New Relic 中的工作流必须在 **Notify when** 下保持 **Closed** 开启。
-- 在 **日志 → 运行记录** 中打开关闭的运行：它的最后一步会说明原因。关闭的 `id` 必须是该问题的，所以保持负载中的 `"id": {{ json issueId }},` 不变。
+- 在 **运行记录** 中打开关闭的运行：它的最后一步会说明原因。关闭的 `id` 必须是该问题的，所以保持负载中的 `"id": {{ json issueId }},` 不变。
 :::
 
 :::details 为太多问题呼叫了值班人员
@@ -197,7 +197,7 @@ curl -X POST "<url>" \
 
 :::cards
 - [工作流模板](/docs/workflows/authoring): 从模板创建工作流，并在生成器中修改它。
-- [Datadog](/docs/integrations/datadog): 相同的模板，适用于 Datadog 监控器。
+- [Datadog](/docs/integrations/datadog): 相同的模板，适用于 Datadog 监视器。
 - [升级规则](/docs/on-call/escalation-rules): 决定值班策略呼叫谁、何时呼叫。
 - [集成概述](/docs/integrations/index): 你可以连接的其他工具。
 :::

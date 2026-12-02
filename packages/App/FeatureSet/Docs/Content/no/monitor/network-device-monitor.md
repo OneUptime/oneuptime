@@ -1,4 +1,4 @@
-# Nettverksenhets-overvåking
+# Monitor for nettverksenhet
 
 Overvåk svitsjer, rutere, brannmurer, tilgangspunkter, PDU-er, kameraer og skrivere: alt som har en adresse på nettverket ditt, enten det snakker SNMP eller ikke.
 
@@ -66,9 +66,9 @@ Nettverk-menyen holder det du åpner hver dag synlig: **Oversikt**, **Enheter**,
 
 | Seksjon | Sider |
 | --- | --- |
-| **Topologi** | **Enhetstopologi**, **Endepunkter**, **Latensmatrise**, **Lokasjonslenker**, **Enhetslenker** |
-| **Regler** | **Regler for automatisk import**, **Regler for lokasjonstildeling**, **Eierregler**, **Etikettregler**, **Lenkeregler** |
-| **Innstillinger** | **Varslingsretningslinjer**, **SNMP-påloggingsinformasjon**, **Enhetsroller**, **Lokasjonstyper**, **Adressenavn**, **Maler for OID-innsamling** |
+| **Topologi** | **Enhetstopologi**, **Oppdagede enheter**, **Latensmatrise**, **Lokasjonslenker**, **Enhetslenker** |
+| **Regler** | **Regler for automatisk import**, **Regler for lokasjonstildeling**, **Navneregler**, **Eierregler**, **Etikettregler**, **Lenkeregler**, **Revisjonslogger** |
+| **Innstillinger** | **Varslingspolicyer**, **SNMP-påloggingsinformasjon**, **Enhetsroller**, **Lokasjonstyper**, **Adressenavn**, **Maler for OID-innsamling** |
 | **Avansert** | **SNMP-walk**, **Arkiverte enheter** |
 
 ## Legg til en nettverksenhet
@@ -109,7 +109,7 @@ En enhets detaljer — navn, beskrivelse, rolle, lokasjon, etiketter og adresser
 | Beskrivelse | Fritekst. | Nei |
 | Device Role | Kjernesvitsj, aksessvitsj, brannmur og så videre. Bestemmer enhetens nivå på kartet og avgrenser varslingspolicyer. | Nei |
 | MAC-adresse | Enhetens egen MAC. Kartet bruker den til å plassere en enhet som verken snakker LLDP eller CDP, på svitsjporten som lærte den; se [Enheter med bare ping og svitsjporten deres](#enheter-med-bare-ping-og-svitsjporten-deres). Læres som regel inn for deg fra en ruters ARP-tabell. | Nei |
-| Opprett også en Ping-overvåking for hendelser | Sonden pinger allerede enheten og gir den en status; en Ping-monitor er det som gjør mislykkede ping til en hendelse. Kryss av, så opprettes en på vertsnavnet, bundet til enheten, når du lagrer. Den teller mot abonnementet ditt, og hendelsene dens er slått av til du slår dem på fra monitorens side. | Nei |
+| Opprett også en Ping-monitor for hendelser | Sonden pinger allerede enheten og gir den en status; en Ping-monitor er det som gjør mislykkede ping til en hendelse. Kryss av, så opprettes en på vertsnavnet, bundet til enheten, når du lagrer. Den teller mot abonnementet ditt, og hendelsene dens er slått av til du slår dem på fra monitorens side. | Nei |
 
 Når du krysser av for Ping-monitoren, vises **Ping from probes**, monitorens egne sonder. De må nå enhetens nettverk; la feltet stå tomt for å bruke prosjektets standardsonder. Bruk heller [varslingspolicyer](#varslingspolicyer) for å varsle om mange enheter samtidig.
 
@@ -134,9 +134,10 @@ La den være foldet sammen, så blir enheten bare pinget: den sammenfoldede seks
 | SNMP v3 Authentication Key | Passordfrasen for autentisering. | Med autentisering |
 | SNMP v3 Privacy Protocol | DES, AES eller AES-256. | Med personvern |
 | SNMP v3 Privacy Key | Passordfrasen for personvern (kryptering). | Med personvern |
+| SNMP v3 Context | Bare for en agent som svarer for flere enheter på én adresse, hver i sin egen kontekst: `VF:128` for en logisk Brocade-svitsj. | Nei |
 :::
 
-Påloggingsinformasjon som er skrevet på enheten, vinner over en påloggingsprofil som er valgt ved siden av, og enhetens lokasjon kan også ha en standardprofil. Påloggingsinformasjon i en profil er kryptert i hvile. Påloggingsinformasjon som er skrevet på en enhet, er beskyttet av de samme lesetillatelsene, men er ikke kryptert i hvile: enda en grunn til å holde delt påloggingsinformasjon i en profil.
+Påloggingsinformasjon som er skrevet på enheten, vinner over en påloggingsprofil som er valgt ved siden av, og enhetens lokasjon kan også ha en standardprofil. Påloggingsinformasjon i en profil er kryptert i hvile. Påloggingsinformasjon som er skrevet på en enhet, er også kryptert i hvile og beskyttet av de samme lesetillatelsene.
 
 ## Endre mange enheter samtidig
 
@@ -146,11 +147,14 @@ En discovery-skanning av en kundes nettverk henter inn dusinvis av enheter som h
 | --- | --- |
 | **Angi lokasjon** / **Fjern lokasjon** | Flytter hver merkede enhet til lokasjonen du velger, der den teller med i lokasjonens helse; en enhet uten egen sonde tar lokasjonens standardsonde. **Fjern lokasjon** tar dem ut av lokasjonene sine. En enhet som en lokasjonstildelingsregel treffer, går tilbake til regelens lokasjon ved neste polling, så for enheter som discovery fortsetter å finne, legger du heller til en regel under **Nettverk → Regler → Regler for lokasjonstildeling**; dialogen **Angi lokasjon** lenker dit. |
 | **Angi enhetsrolle** / **Fjern enhetsrolle** | Gir hver merkede enhet én rolle, som de tjue svitsjene som alle er "Access Switch". Rollene er prosjektets egne, under **Nettverk → Innstillinger → Enhetsroller**, som dialogen lenker til. **Fjern enhetsrolle** utleder hver enhets rolle fra SNMP-identiteten igjen. |
+| **Opprett monitorer** | Gir hver merkede enhet en monitor fra malen du velger, slik en import gjør: monitoren fra en nettverksenhetsmal leser enhetens spørringer, og monitoren fra en Ping-, IP-, Port- eller NTP-mal sjekker enhetens egen adresse. En enhet som allerede har en monitor fra den malen, eller en av samme type som sjekker det samme, beholder den og får ikke en til. |
 | **Bruk produsentmal** | Legger til en [produsentmals](#produsentenes-helsemaler) helse-OID-er og SNMP-tabeller på hver merkede enhet. **Match hver enhets produsent**, dialogens første valg, velger hver enhets egen mal ut fra det SNMP-walket rapporterer, så et blandet utvalg får riktig mal overalt; eller velg én mal for alle. |
 
 Hver handling er én dialog og én lagring for hele utvalget, og hver enhet går gjennom de samme kontrollene som en redigering på sin egen side Innstillinger: tillatelser, rollens etikett- og eieromfang og grensene for hva en enhet kan samle inn.
 
 **Bruk produsentmal** viser hva den skal gjøre før den gjør noe: hvor mange enheter som får hvilken mal, og hvor mange den lar være og hvorfor. Den legger til det hver enhet allerede samler inn og fjerner ingenting, og en enhet som allerede har alt i malen, skrives ikke på nytt. Den lar være en enhet med bundet monitor (ingenting poller den), en enhet som er knyttet til en [OID Collection Template](#maler-for-oid-innsamling) (malen bestemmer hva den samler inn, så legg til produsentens OID-er der) og, ved matching, en enhet som ikke er walket via SNMP ennå, eller hvis produsent ikke har noen mal.
+
+**Opprett monitorer** kjører på serveren, opptil 5 000 enheter om gangen, og den stopper ikke når du lukker dialogen. Dialogen teller monitorene etter hvert som hver av dem opprettes, allerede finnes eller feiler, og **Stopp** stopper kjøringen etter enheten som er i ferd med å få monitoren sin. **Prøv på nytt** prøver bare enhetene som feilet, på nytt, og å kjøre den igjen på de samme enhetene oppretter ingenting to ganger. En enhet som får statusen sin fra en monitor som er bundet til den, får ingen nettverksenhetsmonitor, fordi ingenting poller den. Hver monitor teller mot abonnementet ditt: et abonnement uten plass igjen nekter å starte, og når det fylles opp underveis, vises de gjenværende enhetene blant dem som ikke fikk tildelt noen monitor, med årsaken, så de kan prøves på nytt når det er plass.
 
 Når en handling er ferdig, viser den hvor mange enheter som ble endret, hvilke som feilet og hvorfor — en enhet rollen din ikke kan redigere, en liste over grensen — og hvilke den ikke endret og hvorfor: en enhet som allerede var på den lokasjonen eller hadde den rollen, eller en som produsentmalen lar være.
 
@@ -182,6 +186,8 @@ En enhet som svarer på ping, men hvis walk feiler, er **Oppe**, merket med **SN
 
 En enhet der både ping og walk feiler, er rett og slett **Nede**, så merkingen står bare noensinne ved siden av en grønn status.
 
+Monitorer skiller de to på samme måte. **Enhet er tilgjengelig (ICMP)** vurderer pollingens ping for seg, og en ny nettverksenhetsmonitor utløser et varsel, ikke en hendelse, og forblir online når SNMP feiler på en enhet som svarer på ping: se [En ny monitors kriterier](#en-ny-monitors-kriterier).
+
 ### Slik leser du en enhets status
 
 Hvert sted som viser en enhet — listen Enheter, en lokasjons Enheter-side, oversikten, kartet — bruker de samme tre avgjørelsene og de samme tilleggene ved siden av.
@@ -190,14 +196,16 @@ Hvert sted som viser en enhet — listen Enheter, en lokasjons Enheter-side, ove
 | --- | --- |
 | **Oppe** | Den siste pollingen (ping eller SNMP), eller den bundne monitoren, nådde enheten. |
 | **Nede** | Den siste pollingen (ping eller SNMP), eller den bundne monitoren, nådde ikke enheten. |
-| **Venter** | Ingen avgjørelse ennå: aldri pollet, ingen sonde tildelt eller ingen monitor bundet. |
+| **Venter** | Ingen avgjørelse ennå: aldri pollet, ingen sonde tildelt, ingen monitor bundet, eller den bundne monitoren er slått av eller arkivert. |
 
 | Tillegg | Vises når | Hva du gjør |
 | --- | --- | --- |
 | **Foreldet** | Ingen polling er forsøkt på godt over enhetens intervall. | Kontroller at enhetens sonde er online og henger med flåten sin. |
 | **Ingen sonde** | Enheten polles av en sonde, men har ingen, eller pollingen er slått av. | Tildel en sonde som kan nå den; ingenting poller den før det. |
-| **Ingen overvåking** | Enheten bruker [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor), og ingenting er bundet. | Bind en monitor, eller bytt den tilbake til polling med sonde. |
+| **Ingen monitor** | Enheten bruker [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor), og ingenting er bundet. | Bind en monitor, eller bytt den tilbake til polling med sonde. |
 | **SNMP failing** | Oppe på ping, men det siste SNMP-walket feilet. | Kontroller påloggingsinformasjonen, SNMP-agenten eller en ACL. |
+| **Overvåking slått av** | Overvåkingen av den bundne monitoren er slått av, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Slå på overvåkingen av monitoren igjen, eller bind en annen monitor. |
+| **Monitor arkivert** | Den bundne monitoren er arkivert, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Hent monitoren ut av arkivet, eller bind en annen monitor. |
 
 Listen **Enheter** har et filter **SNMP** med tre verdier: **OK** (det siste walket lyktes), **Feiler** (det siste walket feilet) og **Not configured** (bare ping, ingen påloggingsinformasjon eller aldri pollet). "Hvilke enheter har påloggingsinformasjon som har sluttet å virke" er ett klikk unna. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhet som pinges og aldri walkes: null fungerende porter ville vært en annen påstand, og en feil påstand.
 
@@ -248,20 +256,26 @@ Merk enheter i listen **Enheter** og bruk:
 
 Siden **Enheter** viser et banner når prosjektet har enheter med overstyringen med bundet monitor uten noe bundet — enheter som ingenting poller og ingenting rapporterer om — og lenker til utvalget som retter dem.
 
+### SNMPv3-kontekster
+
+En agent kan svare for flere enheter på én adresse, hver i sin egen SNMPv3-kontekst: et Brocade-chassis med Virtual Fabrics svarer for hver logisk svitsj i konteksten `VF:` og fabric-ID-en. Legg til én enhet per logisk svitsj på den adressen, med SNMP v3, og sett for hver sin **SNMP v3-kontekst** på siden **Innstillinger**; en enhet uten kontekst spørres i agentens standardkontekst. Konteksten hører til enheten, ikke til påloggingsinformasjonen, så den gjelder uansett hvilken påloggingsprofil enheten bruker.
+
+En sonde fra før SNMPv3-kontekster ville spurt standardkonteksten i stedet, så til den er oppdatert, pinger den bare en slik enhet. Hver SNMPv3-trap nevner også konteksten sin og utløses bare på enheten som spørres i den konteksten; en trap i en kontekst ingen enhet spørres i, logges som ikke matchet.
+
 ## Lokasjonens standardverdier for overvåking
 
 En [nettverkslokasjon](/docs/monitor/network-sites#standardverdier-for-overvåking) har to standardverdier for enhetene sine. Dens **Default Probe** kopieres til en enhet som opprettes på lokasjonen, eller flyttes dit, uten egen sonde. Dens **Default SNMP Credential Profile** leses ved hver polling av en enhet på lokasjonen som ikke har egen påloggingsinformasjon. Sett begge på en lokasjon, så kan en enhet der legges til med bare adressen, og pinges og walkes fra første polling. Guiden om lokasjoner forteller hvor langt ned i lokasjonstreet hver standardverdi når.
 
 ## Overstyringen med bundet monitor
 
-Noe utstyr kan ingen sonde nå eller pinge på en nyttig måte: en enhet bak en NAT, en appliance der helsen bedre vurderes med en HTTP-sjekk, en tjeneste der det virkelige signalet er en portsjekk. For dem har **Rediger innstillinger** på enhetens side **Innstillinger** en **Monitoring Method**:
+Noe utstyr kan ingen sonde nå eller pinge på en nyttig måte: en enhet bak en NAT, en appliance der helsen bedre vurderes med en HTTP-sjekk, en tjeneste der det virkelige signalet er en portsjekk. For dem har **Rediger innstillinger** på enhetens side **Innstillinger** en **Overvåkingsmetode**:
 
 | Metode | Hva den betyr |
 | --- | --- |
 | **Sonde** | Standard. Pinges av den tildelte sonden etter dens tidsplan, og walkes via SNMP når den har påloggingsinformasjon. |
-| **Bound monitor** | Statusen til en eksisterende monitor er denne enhetens status. |
+| **Bundet monitor** | Statusen til en eksisterende monitor er denne enhetens status. |
 
-Å bytte en enhet til **Bound monitor** stopper pollingen av den. Sonden, intervallet og pollingbryteren forsvinner fra kortet **Polling & Data Collection**, enhetens gamle pollingresultater slettes, og statusen kommer fra monitoren du binder. Det er valgfritt å binde en: til du gjør det, viser enheten **Venter**, merket med **Ingen overvåking**.
+Å bytte en enhet til **Bundet monitor** stopper pollingen av den. Sonden, intervallet og pollingbryteren forsvinner fra kortet **Polling & Data Collection**, enhetens gamle pollingresultater slettes, og statusen kommer fra monitoren du binder. Det er valgfritt å binde en: til du gjør det, viser enheten **Venter**, merket med **Ingen monitor**.
 
 Å bytte tilbake til **Sonde** gjenoppretter pollingen og ber om en sonde. En monitor som var bundet, forblir bundet og fortsetter å varsle; den bestemmer bare ikke lenger enhetens status.
 
@@ -285,6 +299,8 @@ Pollingen ligger på enhetens side **Innstillinger**, på kortet **Polling & Dat
 
 Alt fra **Walk Interfaces** og nedover krever SNMP-påloggingsinformasjon: på en enhet med bare ping beholdes de innstillingene og har ikke noe walk å gjelde for.
 
+En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig, 25 som standard, og ber om flere så snart den har plass, så hver enhet polles med intervallet sitt, uansett hvor stor flåten er. Neste polling av en enhet regnes fra det hele minuttet som ligger nærmest den forrige. Når flere enheter står for tur enn sonden kan polle, viser **Status** **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter**: [En sonde er på etterskudd](/docs/probe/custom-probe#en-sonde-er-på-etterskudd) sier hva som får den til å ta igjen etterslepet.
+
 ### Walk av grensesnitt
 
 Med **Walk Interfaces** slått på og påloggingsinformasjon funnet følger hver polling hvert grensesnitts drifts- og administrative status, bits inn og ut, utnyttelse og feil. Det samme walket samler inn LLDP- og CDP-naboene for kartet.
@@ -299,9 +315,11 @@ I redigeringsverktøyet **Health OIDs** bruker **Vendor Health Template** et fer
 | --- | --- | --- |
 | Generic (Host Resources MIB) | CPU-belastning, totalt og tilgjengelig RAM, belastningsgjennomsnitt | CPU-kjerner (én rad per kjerne, uansett hvordan plattformen nummererer dem) |
 | Arista EOS | CPU-belastning, belastningsgjennomsnitt, totalt og tilgjengelig RAM | — |
+| Brocade Fabric OS (SAN switches) | Svitsjens tilstand, fastvareversjon, CPU, minne | Svitsjens status, sensorer (temperatur, vifter, strømforsyninger), utskiftbare enheter (FRU-er) |
 | Cambium Networks cnMatrix | CPU, RAM, flash, temperatur, forsyningsspenning | Vifter, PoE-porter, redundant strømforsyning |
 | Cambium Networks Enterprise Wi-Fi (cnPilot, XV, XE, XH) | CPU, ledig minne, Wi-Fi-klienter, tilkobling til cnMaestro | Wi-Fi-radioer (bånd, kanal, bredde, sendeeffekt, klienter, støygulv, airtime, tilstand), SSID-er |
 | Cisco IOS / IOS-XE | CPU, brukt og ledig minne, temperatur, viftetilstand, strømforsyningstilstand | — |
+| Cisco MDS 9000 (SAN switches) | CPU, minne | Strømforsyninger, moduler, vifteskuffer, VSAN-er |
 | Dell Force10 / OS9 | CPU, minne | — |
 | Extreme Networks EXOS / Switch Engine | CPU, temperatur, alarm for overtemperatur, strømtilstand | Strømforsyninger, vifter, minne per spor, stabelmedlemmer |
 | Extreme Networks Fabric Engine / VOSS | vIST-økt, antall I-SID-er | Fabric-adjacencies (IS-IS) navngitt etter naboen, CPU og minne per spor, temperatursensorer, vifter, strømforsyninger |
@@ -378,7 +396,7 @@ Legg til de OID-ene du vil samle inn ved hver polling, i en mal eller som enhets
 | Navn | Et lettlest navn på OID-en, for eksempel sysDescr. | Nei |
 | Beskrivelse | Hva OID-en representerer. | Nei |
 
-Innsamlede verdier vises i diagrammer på enhetens side **Målinger**, og kriteriene **SNMP OID Value**, **SNMP OID Exists** og **SNMP OID Rate (per second)** varsler om dem. En teller (Counter32 eller Counter64) bare vokser, så varsle på hvor fort den har vokst siden forrige polling. OID-velgeren i de kriteriene viser OID-ene den valgte enheten samler inn, malens og dens egne, så det er ingenting å skrive.
+Innsamlede verdier vises i diagrammer på enhetens side **Målinger**, og kriteriene **SNMP OID-verdi**, **SNMP OID finnes** og **SNMP OID-rate (per sekund)** varsler om dem. En teller (Counter32 eller Counter64) bare vokser, så varsle på hvor fort den har vokst siden forrige polling. OID-velgeren i de kriteriene viser OID-ene den valgte enheten samler inn, malens og dens egne, så det er ingenting å skrive.
 
 Lange OID-lister deles over flere SNMP GET-forespørsler slik at hver får plass i ett UDP-datagram. Hvis du holdt OID-listene dine korte fordi en eldre versjon rapporterte en enhet som svarte `tooBig`, som offline, trenger du ikke det lenger.
 
@@ -391,7 +409,7 @@ Skriv en numerisk OID under **Start-OID**, eller trykk på et av startpunktene u
 Hver rad sier hvor OID-en er kjent: en verdi som en leverandørs helsemal samler inn, en kolonne i SNMP-tabellen til en leverandørmal, en teller som grensesnitt-walken allerede viser i diagrammer for hver port, eller en OID under leverandørens MIB. Fra en rad:
 
 - **Samle inn** legger OID-en til enhetens **Device-Specific Health OIDs**: hver polling samler den inn fra den neste, og enhetens side **Målinger** viser den i et diagram. På en enhet som er koblet til en OID Collection Template, kan radens meny i stedet legge den til malen, for hver enhet som bruker den.
-- **Opprett varsel** vises når OID-en samles inn, og åpner en ny nettverksenhetsmonitor for enheten med ett kriterium på OID-en. En teller starter på **SNMP OID Rate (per second)** og en måler på **SNMP OID Value**, begge over en terskel du setter selv; en oppetid varsler under ti minutter (enheten startet på nytt), alt annet når det endrer seg fra verdien som ble lest.
+- **Opprett varsel** vises når OID-en samles inn, og åpner en ny nettverksenhetsmonitor for enheten med ett kriterium på OID-en. En teller starter på **SNMP OID-rate (per sekund)** og en måler på **SNMP OID-verdi**, begge over en terskel du setter selv; en oppetid varsler under ti minutter (enheten startet på nytt), alt annet når det endrer seg fra verdien som ble lest.
 - **Kopier OID**, i radens meny, kopierer OID-en.
 
 **Last ned**, ved siden av sammendraget av walken, lagrer det walken leste, som en fil: **snmpwalk-tekst (.txt)**, én OID per linje slik `snmpwalk -On` skriver den, som alle SNMP-verktøy og all leverandørstøtte kan lese, eller **CSV-regneark (.csv)** med navnet, MIB-en, typen og verdien til hver OID. Filen inneholder hver OID walken leste, også fortsatte walker, uansett hva filteret viser, og har navn etter enheten, undertreet og tidspunktet den ble lagret. Alle som kan lese enhetens siste walk, kan laste den ned.
@@ -425,7 +443,7 @@ Noe av det en enhet vet, er en liste: én rad per IPsec-tunnel, Wi-Fi-radio, SSI
 | Radnavn | Valgfrie kolonner der verdiene gir hver rad et navn, for eksempel en tunnels tilkoblingsnavn. Uten dem får radene navn etter indeksen sin. Et navn kan komme fra en søskentabell som deler indeksen (Fabric Engine gir IS-IS-adjacencies navn fra `rcIsisAdjHostName`), eller fra en overordnet tabell der indeksen innleder denne tabellens (Aruba Instant gir hver radio navn etter tilgangspunktet). En tabell som er indeksert etter et navn (ArubaOS indekserer SSID-ene sine etter SSID), får navn etter den dekodede indeksen. |
 | Radgrense | Hvor mange rader som beholdes: 100 som standard, høyst 250. |
 
-Tall leses som tall, og tekst som begynner med et tall, leses som det tallet (`"36"`, `"-95 dBm"`, `"80MHz"`), fordi mange produsenter legger tall i strenger. Sett en kolonnes verditype til **Text only** for verdier som bare ser numeriske ut. **Value labels** gjør koder om til ord (`0=inactive, 1=active`): råverdien er fortsatt det som vises i diagrammer og sammenlignes, etiketten er det som vises. **Healthy values** (`1`) sier hvilke verdier som betyr at alt er bra: de fargelegger raden på enhetens side **SNMP-tabeller** og driver kriteriet **SNMP Table Row Is Unhealthy**.
+Tall leses som tall, og tekst som begynner med et tall, leses som det tallet (`"36"`, `"-95 dBm"`, `"80MHz"`), fordi mange produsenter legger tall i strenger. Sett en kolonnes verditype til **Text only** for verdier som bare ser numeriske ut. **Value labels** gjør koder om til ord (`0=inactive, 1=active`): råverdien er fortsatt det som vises i diagrammer og sammenlignes, etiketten er det som vises. **Healthy values** (`1`) sier hvilke verdier som betyr at alt er bra: de fargelegger raden på enhetens side **SNMP-tabeller** og driver kriteriet **SNMP-tabellrad er ikke feilfri**.
 
 Noen kolonner i produsentmaler **justerer** også tallet de leser, for MIB-er som holder en verdi i en egen enhet: ArubaOS rapporterer sendeeffekten doblet (leses × 0.5), Aruba Instant støygulvet uten fortegn (× −1), Aerohive støygulvet pluss 256 (− 256), og Extremes kontroller kanalbredden i trinn på 20 MHz (× 20). Det justerte tallet er det som vises, tegnes i diagrammer og sammenlignes, så **Noise Floor Større enn -80** betyr det samme hos hver produsent, og tabellredigeringen viser utregningen under kolonnen.
 
@@ -494,7 +512,7 @@ Enhetens side **Grensesnitt** åpner med et kort **Transceivere**: problemene f�
 | Advarsel | En måling er ved eller over en advarselsterskel. |
 | Alarm | En måling er ved eller over en alarmterskel, eller enheten melder signaltap eller senderfeil. |
 | Ikke oppdaget | Porten hadde en modul og rapporterer ikke lenger noen, mens porten fortsatt er aktivert. Siden nevner fortsatt hva som satt der. |
-| Ingen terskler | Modulen rapporterer målinger, men enheten rapporterer ingen grenser å vurdere dem mot. Varsle om dem med **SNMP Transceiver Reading**. |
+| Ingen terskler | Modulen rapporterer målinger, men enheten rapporterer ingen grenser å vurdere dem mot. Varsle om dem med **SNMP-transceiver-måling**. |
 | Oppdaget | Modulen rapporterer ingen diagnostikk i det hele tatt: vanlig for kobber-SFP-er og direct-attach-kabler. |
 | Port deaktivert | Porten er stengt, så laseren er slått av med vilje: målingene vises, men vurderes aldri. |
 
@@ -509,6 +527,7 @@ Enhetens `sysObjectID` velger hvor målingene kommer fra: produsentens egen tabe
 | HPE Aruba ProCurve / ArubaOS-Switch | HP-ICF-TRANSCEIVER-MIB | Ja |
 | MikroTik RouterOS | MIKROTIK-MIB (`mtxrOpticalTable`), med flagg for signaltap og senderfeil | Nei |
 | Cambium Networks cnMatrix (4.5 og nyere) | CAMBIUM-NETWORKS-TRANSCEIVER-MIB | Nei |
+| Brocade Fabric OS | FA-EXT-MIB (`swSfpStatTable`), lest som tekst: `-inf` betyr ikke noe lys | Nei |
 | Alle andre enheter | ENTITY-SENSOR-MIB (RFC 3433), matchet til porter gjennom ENTITY-MIB | Nei |
 
 Den første pollingen leser alt. Senere pollinger leser bare det som endres — målingene, og serienumrene som avslører en byttet modul — og resten (terskler, identitet, hvilken modul som står i hvilken port) leses på nytt når en modul settes inn, tas ut eller byttes, og minst én gang i timen. En enhet uten noen av disse MIB-ene koster én forespørsel per MIB som prøves. Lesingen har sitt eget budsjett på 20 sekunder, og en lesing som får tidsavbrudd eller avbrytes, beholder enhetens siste gode moduler i stedet for å rapportere dem som borte.
@@ -529,7 +548,7 @@ En enhet med bare ping beholder navnet og adressen du, eller en discovery-skanni
 - MAC-adressen, fra ARP-tabellen i en gjennomgått ruter på stedet, eller ellers fra den første Ethernet-porten som den skanningen leste.
 - For en enhet som polles på et DNS-navn, adressen sonden slo opp navnet til.
 
-Disse lagres ved siden av enhetens egne felter, skrives aldri inn i dem, og hver skanning, ruter-walk eller polling som leser en av dem på nytt, oppdaterer den. En skanning leser MAC-adressen, modellen, serienummeret, fastvaren og programvareversjonen til en vert med noen få forespørsler til etter systemgruppen, i høyst fem sekunder per vert. En vert som slutter å svare på dem, teller fortsatt som en vert som har svart, og det skanningen ikke kunne lese, beholder sin siste verdi. Enhetens oversikt og elementet i inventaret viser hvilken skanning, ruter eller sonde som leste hver verdi, og når. En verdi du har lagret på enheten, erstattes aldri. Når en skanning finner en annen maskin på enhetens adresse, for eksempel en DHCP-leie som har flyttet seg, sier oversikten det, og ingenting av det den skanningen leste der, brukes.
+Disse lagres ved siden av enhetens egne felter, skrives aldri inn i dem, og hver skanning, ruter-walk eller polling som leser en av dem på nytt, oppdaterer den. En skanning leser MAC-adressen, modellen, serienummeret, fastvaren og programvareversjonen til en vert med noen få forespørsler til etter systemgruppen, i høyst fem sekunder per vert. En vert som slutter å svare på dem, teller fortsatt som en vert som har svart, og det skanningen ikke kunne lese, beholder sin siste verdi. Enhetens oversikt og elementet i inventaret viser hvilken skanning, ruter eller sonde som leste hver verdi, og når. En verdi du har lagret på enheten, erstattes aldri. Når en skanning finner en annen maskin på enhetens adresse, for eksempel en DHCP-leie som har flyttet seg, sier oversikten det, og ingenting av det den skanningen leste der, brukes. Kolonnen **Vendor / Model** i listen **Enheter** viser produsenten som enhetens opplysninger gir, og listens filter **Leverandør** og kolonnens sortering finner hver enhet etter produsenten kolonnen viser, enten den er lagret på enheten, lest av pollingen eller en skanning, eller oppgitt av nettverkskontrolleren eller listen over oppdagede enheter.
 
 En Meraki-svitsj, et Meraki-tilgangspunkt eller en Meraki-appliance gir verken serienummer eller fastvare over SNMP: når enheten polles direkte, svarer den på systemgruppen og grensesnittabellene, som gir modellen og MAC-adressen, og ikke noe mer. Når en [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) leser organisasjonen dens, henter enheten disse, og alt annet pollingen lar stå tomt, fra Meraki-dashbordet, og kortet **Inventar** nevner tilkoblingen i en rad **Meraki**.
 
@@ -571,7 +590,7 @@ Skriv området i **Skannemål**, kontroller **Sonde**, og velg **Skannemetode**:
 Bare en SNMP-skanning ber om påloggingsinformasjon: velger du **SNMP**, kommer trinnet **SNMP-påloggingsinformasjon** til, med settene med påloggingsinformasjon som skal prøves. En [ICMP-skanning](#icmp-skanninger) har ikke noe andre trinn, og **Start skanning** står på første side.
 
 ### Start skanningen
-Klikk på **Start skanning**. Sonden skanner området og rapporterer hvor mange verter den skannet og hvor mange som svarte: hvor mange som svarte på SNMP, eller, ved en ICMP-skanning, hvor mange som svarte på ping.
+Klikk på **Start skanning**. Sonden skanner området og rapporterer hvor mange verter den skannet og hvor mange som svarte: hvor mange som svarte på SNMP, eller, ved en ICMP-skanning, hvor mange som svarte på ping. For å skanne området igjen senere klikker du på **Kjør igjen** på skanningen.
 
 ### Importer det den fant
 Klikk på **Se gjennom resultater** på skanningen, velg vertene som skal importeres, og klikk på **Neste**. Velg hvor ofte de sjekkes og om hver får en monitor, og importer dem så; se [Import av det en skanning fant](#import-av-det-en-skanning-fant).
@@ -591,7 +610,7 @@ Foldet sammen under **Flere felt** på første trinn, for skanningene som trenge
 | Navn | Hva skanningen er til, så du kan skille den fra andre skanninger. Listen viser skannemålet når dette står tomt. | Tomt |
 | Slå opp Windows-navn (NetBIOS) | Spør hver vert som mangler SNMP-systemnavn, om NetBIOS-navnet, Windows-datamaskinnavnet, over UDP 137. Det navnet vinner over vertens omvendte DNS-navn. Bare private adresser og egendefinerte sonder; se [Slik får oppdagede enheter navn](#slik-får-oppdagede-enheter-navn). | På |
 | Name devices by their short hostname | Gi importerte enheter navn etter første del av et fullt kvalifisert vertsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Av |
-| Repeat this scan | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. | Av |
+| Repeat this scan | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. Slått av viser skanningen **Ved behov** og kjører igjen hver gang du klikker på **Kjør igjen**. | Av |
 
 ### Notasjon for skannemål
 
@@ -630,7 +649,7 @@ Hver vert en skanning finner, importeres som en sondepollet enhet, med skanninge
 - Verter som svarte på SNMP, importeres med adressen som svarte som vertsnavn, navnet valgt som beskrevet nedenfor, og påloggingsinformasjonen som svarte, så en v3-skanning importerer enheter som er klare for v3-walk og begynner å samle inn grensesnitt og inventar med en gang.
 - Verter som svarte på ping, men ikke på SNMP — hver vert en [ICMP-skanning](#icmp-skanninger) finner, og vertene en SNMP-skanning ikke kunne identifisere — importeres uten påloggingsinformasjon. Sonden pinger dem etter tidsplanen deres; legg til påloggingsinformasjon senere, på enheten eller som en profil på den eller lokasjonen, så begynner den samme sonden også å walke dem.
 
-En vert som allerede er registrert som enhet, er merket **Allerede lagt til** og importeres aldri to ganger. Polling gir hver importert enhet en status; for å få vite når en går ned, gir du den en monitor: velg **Én overvåking for hver enhet** når du importerer, eller la en [varslingspolicy](#varslingspolicyer) gi én til hver enhet den dekker.
+En vert som allerede er registrert som enhet, er merket **Allerede lagt til** og importeres aldri to ganger. En vert knyttes til enheten skanningens sonde kjenner: en enhet den poller, ellers den eneste med adressen på en lokasjon der den poller enheter eller er standardsonde. Hver filial kan ha sin egen `10.0.0.5`, så en enhet på en annen lokasjon med samme adresse får ikke en vert til å vise **Allerede lagt til**. En sonde som ikke poller noe og ikke er standardsonde for noen lokasjon, knytter den til den eneste enheten i prosjektet med adressen. Når mer enn én enhet har adressen, sier vertens rad hvilken den er og hvorfor, eller hvorfor sonden ikke kan skille dem, med lenker til enhetene. Når sonden ikke kan se hvilken av to enheter med adressen den fant, viser verten **Allerede lagt til** og kan ikke velges: Gi riktig enhet monitoren sin fra enhetens egen side. Polling gir hver importert enhet en status; for å få vite når en går ned, gir du den en monitor: velg **Én monitor for hver enhet** når du importerer, eller la en [varslingspolicy](#varslingspolicyer) gi én til hver enhet den dekker. En registrert vert som allerede har en monitor, viser i stedet **Allerede overvåket** med en lenke til monitoren. En som ikke har noen monitor, kan velges igjen for å gi den en: importen gir enheten malens monitor og endrer ingenting annet ved den.
 
 Når vertene du importerer, omfatter SNMP-verter, tilbyr trinnet **Overvåking** i importen bryteren **Bruk hver SNMP-verts produsentmal ved første polling (anbefalt)**, slått på som standard: hver importert SNMP-enhet får [produsentmalen](#produsentenes-helsemaler) som passer til det første walket rapporterer, helse-OID-ene og SNMP-tabellene, akkurat som enheter en automatisk importregel henter inn. En enhet der produsenten ikke har noen mal, blir stående som den er. Slå av bryteren for en batch som skal starte uten.
 
@@ -638,11 +657,17 @@ Når vertene du importerer, omfatter SNMP-verter, tilbyr trinnet **Overvåking**
 
 **Se gjennom resultater** åpner skanningens verter, de som er funnet så langt hvis den fortsatt kjører, i en dialog som importerer dem i tre trinn:
 
-1. Trinnet **Velg enheter** viser hver vert under navnet enheten får, med adressen og produsenten; alle verter som ikke er lagt til ennå, er valgt fra start. Søk etter navn, DNS-navn, adresse eller produsent, eller skriv inn et subnett (`10.48.11.0/24`) eller et oktettområde (`10.48.11-12.0-255`) for å vise vertene i det. **Svar** (**SNMP** eller **Ingen SNMP**) og **Navn** (**Med navn** eller **Bare adresse**) snevrer inn listen ytterligere. Avmerkingsboksen over listen velger eller fjerner alle viste verter, på alle sider, og bare de valgte vertene listen viser, importeres.
-2. Trinnet **Overvåking** spør med **Sjekk hvert** hvor ofte skanningens sonde sjekker enhetene, som blir hver enhets **Polling Interval (Minutes)**, og hvem som får vite det når en går ned. **Bare status** importerer dem med en status og uten monitor. **Én overvåking for hver enhet** gir hver en monitor fra malen du velger under **Overvåkingsmal**: monitoren fra en nettverksenhetsmal leser enhetens spørringer, og monitoren fra en Ping-, IP-, Port- eller NTP-mal sjekker enhetens egen adresse fra skanningens sonde etter malens plan. Maler av andre typer kan ikke sjekke en enhet og vises ikke; **Administrer maler** åpner malene dine i en ny fane, og en mal du legger til der, står i listen når du kommer tilbake. Før importen viser trinnet hva hver av malens kontroller utløser: en hendelse, et varsel eller bare monitorens status. Kontrollene i en nettverksenhetsmal som leser et SNMP-walk, står under **Bare SNMP-enheter**, fordi verter som bare svarte på ping, pinges, men walkes ikke, før de har SNMP-påloggingsinformasjon; når alle vertene bare svarte på ping, samles de kontrollene på én linje. Malen **Network device alert pack (recommended)** tilbys først, og et prosjekt som ikke har den ennå, får den når du importerer. Sammendraget ved siden av valgene sier hva importen vil opprette, også hvor mange enheter abonnementet ditt ikke har plass til å overvåke.
+1. Trinnet **Velg enheter** viser hver vert under navnet enheten får, med adressen og produsenten; alle verter som ikke er lagt til ennå, er valgt fra start, og en vert som allerede er lagt til uten monitor, kan også velges for å gi den en: den viser da **Får en monitor**. Søk etter navn, DNS-navn, adresse eller produsent, eller skriv inn et subnett (`10.48.11.0/24`) eller et oktettområde (`10.48.11-12.0-255`) for å vise vertene i det. **Svar** (**SNMP** eller **Ingen SNMP**) og **Navn** (**Med navn** eller **Bare adresse**) snevrer inn listen ytterligere. Avmerkingsboksen over listen velger eller fjerner alle viste verter, på alle sider, og bare de valgte vertene listen viser, importeres.
+2. Trinnet **Overvåking** spør med **Sjekk hvert** hvor ofte skanningens sonde sjekker enhetene, som blir hver enhets **Polling Interval (Minutes)**, og hvem som får vite det når en går ned. **Bare status** importerer dem med en status og uten monitor. **Én monitor for hver enhet** gir hver en monitor fra malen du velger under **Monitormal**: monitoren fra en nettverksenhetsmal leser enhetens spørringer, monitoren fra en Ping-, IP-, Port- eller NTP-mal sjekker enhetens egen adresse fra skanningens sonde etter malens plan, og monitoren fra en Nettsted-, API- eller SSL-sertifikatmal sjekker malens URL på samme måte, med hver enhets adresse som vert og med protokoll, port, sti og spørrestreng slik de er skrevet. Maler av andre typer kan ikke sjekke en enhet og vises ikke; **Administrer maler** åpner malene dine i en ny fane, og en mal du legger til der, står i listen når du kommer tilbake. Før importen viser trinnet hva hver av malens kontroller utløser: en hendelse, et varsel eller bare monitorens status. Kontrollene i en nettverksenhetsmal som leser et SNMP-walk, står under **Bare SNMP-enheter**, fordi verter som bare svarte på ping, pinges, men walkes ikke, før de har SNMP-påloggingsinformasjon; når alle vertene bare svarte på ping, samles de kontrollene på én linje. Malen **Network device alert pack (recommended)** tilbys først, og et prosjekt som ikke har den ennå, får den når du importerer. Sammendraget ved siden av valgene sier hva importen vil opprette, også hvor mange enheter abonnementet ditt ikke har plass til å overvåke, og teller enhetene som allerede er lagt til og får en monitor, atskilt fra de nye.
 3. Trinnet **Importer** teller enheter og monitorer hver for seg, etter hvert som hver opprettes, finnes fra før eller mislykkes. Til slutt lenker det til det som ble opprettet, og viser under årsaken hver vert det ikke importerte, og hver enhet det importerte uten monitoren sin. Et nytt forsøk prøver bare de mislykkede vertene igjen og oppretter aldri noe to ganger. **Stopp importen** stopper etter verten som importeres nå, og beholder det som ble opprettet.
 
 Importen kjører på serveren og handler på dine vegne: hver enhet og hver monitor opprettes med dine tillatelser, og det du ikke har lov til å opprette, vises med årsaken. Du kan lukke dialogen når som helst: skanningens rad viser hvor langt importen har kommet, og **Vis fremdrift** åpner den igjen. **Importer flere enheter** begynner på nytt med vertene som er igjen. Én import tar opptil 5 000 verter; importer en større skanning i deler, etter subnett eller etter hva vertene svarte på. Et prosjekts importer kjører én om gangen: en som bestilles mens en annen kjører, venter på den.
+
+### Kjøre en skanning igjen
+
+En skanning er ikke oppbrukt etter den første kjøringen. For å skanne det samme området igjen, for eksempel etter at nye enheter er installert, klikker du på **Kjør igjen** i raden til skanningen, under når den sist kjørte. Den samme skanningen kjører igjen med sitt eget mål, sin sonde, sin skannemetode og sin påloggingsinformasjon, så det opprettes ingen ny skanning: raden viser **I kø**, deretter **Skanner**, og resultatene fra den nye kjøringen erstatter de forrige etter hvert som de kommer. Enheter du allerede har importert, blir som de er. En skanning som ikke gjentas, viser **Ved behov** i listen og kjører hver gang du klikker på **Kjør igjen**.
+
+**Kjør igjen** vises så snart en kjøring er over, fullført eller mislykket: så lenge en skanning står i kø eller kjører, står fremdriften der knappen ellers står, og en ny kjøring avvises. En kjøring avvises også så lenge sonden til skanningen ikke er koblet til OneUptime, slik at skanningen beholder de siste resultatene; start sonden, eller velg en annen sonde under **Rediger**. En skanning som gjentas, beholder tidsplanen sin: den gjentas like ofte som før, og neste kjøring regnes fra når denne er ferdig. Å kjøre en skanning krever tillatelse til å redigere oppdagelsesskanninger; raden viser hvem som kjørte den sist, og revisjonsloggene registrerer hver kjøring som vedkommendes. En API-nøkkel med den tillatelsen kan også kjøre en skanning, med `POST /api/network-device-discovery-scan/<scan ID>/run`.
 
 ### Slik får oppdagede enheter navn
 
@@ -653,13 +678,13 @@ En oppdaget vert får navn etter det første av disse den har:
 3. Det omvendte DNS-navnet, PTR-oppføringen sonden slår opp etter skanningen.
 4. IP-adressen.
 
-Enhetens egne navn kommer først fordi det er navnene eierne bruker: en Windows-vert som heter `WB0024KDS03`, beholder det navnet også når den omvendte sonen kaller den `wb-0024-kds03.wbhq.com`. Det omvendte DNS-navnet beholdes også: **Se gjennom resultater** viser det ved siden av adressen, og enheten beholder det som sitt **DNS Name**. NetBIOS kutter et datamaskinnavn til 15 tegn, så et NetBIOS-navn som er starten på et lengre omvendt DNS-navn (`WB-0024-KITCHEN` for `wb-0024-kitchen-display-03.wbhq.com`), viker for det omvendte DNS-navnet.
+Enhetens egne navn kommer først fordi det er navnene eierne bruker: en Windows-vert som heter `WB0024KDS03`, beholder det navnet også når den omvendte sonen kaller den `wb-0024-kds03.wbhq.com`. Det omvendte DNS-navnet beholdes også: **Se gjennom resultater** viser det ved siden av adressen, og enheten beholder det som sitt **DNS-navn**. NetBIOS kutter et datamaskinnavn til 15 tegn, så et NetBIOS-navn som er starten på et lengre omvendt DNS-navn (`WB-0024-KITCHEN` for `wb-0024-kitchen-display-03.wbhq.com`), viker for det omvendte DNS-navnet.
 
 **Se gjennom resultater** viser navnet en enhet kommer til å få, og den får det samme navnet enten du importerer den der eller en [automatisk importregel](#importer-automatisk-med-automatiske-importregler) gjør det. Enhetens vertsnavn er alltid IP-adressen. Så lenge en enhets navn fortsatt er det discovery ga den, viser oversikten hvor navnet kom fra som **Navnekilde**.
 
 **Gi enheter navn etter det korte vertsnavnet** kutter et fullt kvalifisert navn til den første etiketten: `core-sw-01.corp.example.com` importeres som `core-sw-01`. Det gjelder et omvendt DNS-navn og et `sysName` som er et fullt kvalifisert vertsnavn; alt annet (`Core Switch`, `ubuntu-22.04`, en IP-adresse) blir stående som det er. Det endrer bare hva enhetene heter, så det trengs ingen ny skanning: **Se gjennom resultater** og automatiske importregler bruker det neste gang de gir en vert navn, og enheter som allerede er importert, beholder navnene sine.
 
-En enhet som er importert fra en vert med et omvendt DNS-navn, beholder hele navnet som sitt **DNS Name**, enten skanningen bruker korte navn eller ikke. Det vises på enhetens oversikt, søket i listen **Enheter** finner det, og lokasjonstildelingsregler matcher vertsnavnmønstre mot det, så en regel `*.store-0660.corp.example.com` fortsetter å plassere en enhet som har mistet domenet i navnet. Et NetBIOS-navn lagres aldri som DNS Name: verten rapporterer det om seg selv, og det er ikke en DNS-oppføring.
+En enhet som er importert fra en vert med et omvendt DNS-navn, beholder hele navnet som sitt **DNS-navn**, enten skanningen bruker korte navn eller ikke. Det vises på enhetens oversikt, søket i listen **Enheter** finner det, og lokasjonstildelingsregler matcher vertsnavnmønstre mot det, så en regel `*.store-0660.corp.example.com` fortsetter å plassere en enhet som har mistet domenet i navnet. Et NetBIOS-navn lagres aldri som DNS Name: verten rapporterer det om seg selv, og det er ikke en DNS-oppføring.
 
 > [!WARNING]
 > Etikett- og eierregler matcher på enhetens navn. Et mønster som er skrevet for DNS-navn (`*.wbhq.com`) eller fulle navn (`*.corp.example.com`), treffer ikke en enhet som har sitt eget navn eller det korte navnet. Lokasjonstildelingsregler prøver også DNS Name, så de fortsetter å treffe.
@@ -691,25 +716,52 @@ En skanning finner ikke alltid en verts beste navn første gang. Delresultatene 
 
 Derfor husker en enhet som discovery har gitt navn, hvor navnet kom fra. Når en fullført skanning av adressen finner et bedre navn — SNMP-systemnavnet eller NetBIOS-navnet i stedet for det omvendte DNS-navnet, et hvilket som helst navn i stedet for IP-adressen — får enheten nytt navn etter navnet en import ville gitt den nå, og DNS Name fylles ut hvis den ikke har et. Hvis en annen enhet allerede har det navnet, får enheten navnet med adressen i parentes (`FILESRV01 (10.0.0.5)`), og hvis også det er tatt, beholder den navnet sitt.
 
-Et navn blir bare bedre: en enhet beholder navnet når DNS-oppføringen endres, eller når en senere skanning ikke får noe NetBIOS-svar. En enhet med et DNS-navn får bare nytt navn av en skanning som finner det samme DNS-navnet på adressen, så når adressen nå tilhører en annen maskin (en DHCP-leie som har flyttet seg, for eksempel), tar ikke enheten den maskinens navn. En enhet du har gitt nytt navn — på siden Innstillinger, gjennom API-et eller med **Shorten Names to Hostname** — får aldri nytt navn av en skanning. Enheter som ble importert før discovery registrerte hvor navn kom fra, beholder navnene sine, unntatt en som en skanning som fortsatt pågår, importerte med IP-adressen; den får nytt navn når skanningen er fullført.
+Et navn blir bare bedre: en enhet beholder navnet når DNS-oppføringen endres, eller når en senere skanning ikke får noe NetBIOS-svar. En enhet med et DNS-navn får bare nytt navn av en skanning som finner det samme DNS-navnet på adressen, så når adressen nå tilhører en annen maskin (en DHCP-leie som har flyttet seg, for eksempel), tar ikke enheten den maskinens navn. En enhet du har gitt nytt navn — på siden Innstillinger, gjennom API-et eller med **Shorten Names to Hostname** — får aldri nytt navn av en skanning, og det samme gjelder en enhet som en [navneregel](#gi-enheter-navn-etter-navnekonvensjonen-din) har gitt navn. Enheter som ble importert før discovery registrerte hvor navn kom fra, beholder navnene sine, unntatt en som en skanning som fortsatt pågår, importerte med IP-adressen; den får nytt navn når skanningen er fullført.
 :::
+
+### Gi enheter navn etter navnekonvensjonen din
+
+Når enhetene dine følger en navnekonvensjon du har bestemt selv — `UN1216MNUPLR01` er menyspilleren i avdeling 1216 — skriver du den ned som **navneregler** under **Nettverk → Regler → Navneregler**, og da gir discovery enhetene navn etter den i stedet for etter det den finner. En regel sier hvilke enheter (et IP-område, det oppdagede navnet, MAC-adressen, produsenten og lokasjonen, med de samme betingelsene som i alle nettverksregler) og hva de heter: et **navnemønster**, tekst der delene som varierer fra enhet til enhet, står i krøllparenteser.
+
+| Plassholder | Erstattes av | Eksempel |
+| --- | --- | --- |
+| `{site.code}` | **Lokasjonskode** for enhetens lokasjon (angi den i lokasjonens innstillinger) | `1216` |
+| `{site}` | Navnet på enhetens lokasjon | `Unit 1216` |
+| `{discoveredName}` | Navnet discovery fant, som beskrevet ovenfor | `dmb-5` |
+| `{ip}`, `{ip.1}` … `{ip.4}` | IP-adressen, eller en av de fire delene i den | `51` |
+| `{mac}` | MAC-adressen, 12 sifre og bokstaver | `00050BB07FFC` |
+| `{vendor}` | Hvem som har laget enheten | `SICOM Systems` |
+| `{lookup}` | Verdien regelens oppslagstabell gir enheten | `MNUPLR01` |
+| `{n}`, `{nn}`, `{nnn}` | Det laveste tallet som gjør navnet unikt: `1`, `01`, `001` | `01` |
+
+En plassholder kan følges av filtre, det ene etter det andre: `upper`, `lower`, `first:N`, `last:N`, `digits` og `nospaces`. `{vendor|first:3|upper}` er `SIC`, og `{site|digits}` er `1216` for en lokasjon som heter "Unit 1216". Regelskjemaet tilbyr hver plassholder som en knapp og gir en eksempelenhet navn mens du skriver.
+
+Noen konvensjoner er en tabell heller enn en formel: i hver avdelings subnett er enheten på `.51` menyspilleren `MNUPLR01`, og den på `.151` den venstre skjermen `MNUSCR01`. Åpne **Oppslagstabell** i regelens trinn **Navn**, velg hva tabellen slår opp etter — den siste delen av IP-adressen, IP-adressen, MAC-adressen eller det oppdagede navnet — og skriv inn radene, lim inn to kolonner fra et regneark, eller importer en CSV-fil (**Eksporter CSV** lagrer den som fil igjen). Da gir `UN{site.code}{lookup}` menytavlene i alle avdelinger navn med én regel.
+
+Reglene prøves fra toppen av listen, og du drar dem for å endre rekkefølgen. Den første aktiverte regelen som treffer en enhet, og som har alle verdiene mønsteret trenger, gir den navn. En enhet en regel ikke kan gi navn — lokasjonen har ingen kode, adressen har ingen rad i oppslagstabellen — overlates til neste regel. Enhetsnavn er unike i et prosjekt, så et mønster med et tall tar det laveste tallet som fortsatt er ledig — `UN{site.code}DRTPLR{nn}` teller fra `01` i hver avdeling — og et mønster uten tall der en annen enhet allerede har navnet, lar enheten beholde det oppdagede navnet.
+
+Regler gir en enhet navn når den importeres: fra **Se gjennom resultater**, fra **Oppdagede enheter** med **Legg til i overvåking**, og av automatiske importregler. **Se gjennom resultater** viser under hver vert navnet enheten blir opprettet med — **Får navnet** `UN1216DRTPLR02` — eller hvorfor en regel ikke kan gi den navn, og **Legg til i overvåking** viser navnene på samme måte. En enhet en regel gir navn, beholder navnet discovery fant, som sitt **Oppdaget navn**, og opprettes i lokasjonen lokasjonstildelingsreglene gir den, så navnet og lokasjonen alltid stemmer overens. En senere skanning gir den aldri nytt navn, selv når den finner et bedre navn.
+
+For å få enhetene du allerede har, i tråd med reglene, trykker du på **Bruk på eksisterende enheter** på siden Navneregler, eller merker enheter i listen **Enheter** og bruker **Bruk navneregler**. Ingenting får nytt navn før du bekrefter: forhåndsvisningen viser hver enhet med et navn som ikke følger reglene, med navnet den ville fått, og enhetene en regel ennå ikke kan gi navn, med årsaken, og teller enhetene som allerede følger dem. Enheter som discovery eller en regel har gitt navn, er krysset av; enheter som noen har skrevet inn navnet på, vises uten kryss, så et navn en person har valgt, endres bare når du krysser det av. En enhet som allerede har et tall fra mønsteret sitt, beholder det tallet. Å bruke reglene krever tillatelse til å redigere navnereglene og til å redigere alle nettverksenheter i prosjektet.
 
 ### Importer automatisk med automatiske importregler
 
-Å gå gjennom hver skanning for hånd skalerer ikke forbi de første delnettene. **Nettverk → Regler → Regler for automatisk import** er der du skriver ned importen én gang: en regel sier hvilke oppdagede verter den gjør krav på (et IP-område, og valgfrie mønstre for systemnavn, beskrivelse og `sysObjectID`) og eventuelt hvilken monitormal og hvilken [OID Collection Template](#maler-for-oid-innsamling) enhetene den importerer, får. En regel som er merket som unntak, gjør ikke krav på noe og nedlegger veto mot de andre: slik skjæres skrivere og telefoner ut av en bred delnettsregel.
+Å gå gjennom hver skanning for hånd skalerer ikke forbi de første delnettene. **Nettverk → Regler → Regler for automatisk import** er der du skriver ned importen én gang: en regel sier hvilke oppdagede verter den gjør krav på (et IP-område, og valgfrie mønstre for systemnavn, beskrivelse og `sysObjectID`) og eventuelt hvilken monitormal og hvilken [OID Collection Template](#maler-for-oid-innsamling) enhetene den importerer, får. Monitoren fra en nettverksenhetsmal leser hver enhets spørringer, monitoren fra en Ping-, IP-, Port- eller NTP-mal sjekker hver enhets egen adresse, og monitoren fra en Nettsted-, API- eller SSL-sertifikatmal sjekker malens URL med hver enhets adresse som vert. En enhet prosjektet allerede har, får også malens monitor, med mindre den allerede har en: en monitor fra den samme malen, eller en av samme type som sjekker det samme, som er laget for den, er knyttet til den, er bundet til den eller overvåker den. En monitor av en annen type, eller en nettverksenhetsmonitor fra en annen mal eller uten mal, hindrer det aldri, så en enhet får aldri den samme monitoren to ganger, og går aldri glipp av den regelen gir. En monitor som regelen har opprettet, teller fortsatt etter at noen har flyttet den til en annen mal eller koblet den fra, så regelen oppretter den aldri på nytt. En regel som er merket som unntak, gjør ikke krav på noe og nedlegger veto mot de andre: slik skjæres skrivere og telefoner ut av en bred delnettsregel.
 
-I en regel bestemmer **Sjekk hvert** hvor ofte skanningens sonde poller hver enhet regelen importerer, slik **Sjekk hvert** gjør når du importerer fra **Se gjennom resultater**; tomt er det hvert 5. minutt. En regel med **Include Ping-Only Hosts** slått på importerer også verter som bare svarte på ping, blant dem hver vert en [ICMP-skanning](#icmp-skanninger) finner, og gir også dem monitormalen sin: sonden pinger dem, så malens kontroller av om en enhet er oppe, og av trapene den sender, virker for dem med en gang, og kontrollene som leser et SNMP-walk, så snart enheten har påloggingsinformasjon.
+Peker du en regel mot en annen mal av samme slag, tilbyr skjemaet først å flytte enhetenes monitorer dit, og det er det anbefalte valget. Regelens andre endringer lagres med en gang, monitorene flyttes på serveren, og hver beholder navnet, historikken, etikettene, eierne og hendelsene sine, og regelen bruker den nye malen når hver eneste av dem er på den, så den aldri gir en enhet en monitor til. Siden viser fremdriften til flyttingen, med **Stopp** og **Prøv på nytt**. **Lagre uten å flytte** peker regelen mot den nye malen med en gang og lar monitorene være som de er: hver enhet beholder monitoren sin og får den nye malens ved siden av.
+
+I en regel bestemmer **Sjekk hvert** hvor ofte skanningens sonde poller hver enhet regelen importerer, slik **Sjekk hvert** gjør når du importerer fra **Se gjennom resultater**; tomt er det hvert 5. minutt. En regel med **Ta med verter med bare ping** slått på importerer også verter som bare svarte på ping, blant dem hver vert en [ICMP-skanning](#icmp-skanninger) finner, og gir også dem monitormalen sin: sonden pinger dem, så malens kontroller av om en enhet er oppe, og av trapene den sender, virker for dem med en gang, og kontrollene som leser et SNMP-walk, så snart enheten har påloggingsinformasjon.
 
 Regler har ingen egen tidsplan og trenger ingen. Aktiverte regler kjører av seg selv mot hver skannings resultater etter hvert som de kommer, inkludert delresultatene en lang skanning laster opp mens den fortsatt pågår, så verter importeres innen ett minutt etter at de er funnet i stedet for på slutten av området. Slå på **Gjenta denne skanningen** på en discovery-skanning, så blir paret en fast ordning: skanningen skanner området sitt på nytt med intervallet ditt, og hver nye vert den finner, importeres uten at noen trykker på noe.
 
-Å lagre en regel bruker den også på resultater prosjektet allerede har: en regel du skriver eller aktiverer i dag, når verter som er oppdaget de siste 24 timene, innen omtrent ett minutt, så en regel som skrives etter en enkeltstående skanning, blir ikke stående og vente på en skanning som aldri kjører igjen. Eldre resultater får være, fordi å importere et miljø som ble oppdaget forrige måned, er en beslutning, ikke en bieffekt av å lagre en regel. De to knappene på en regel er måten å ta den beslutningen på, og de når hver skanning i prosjektet, uansett hvor gammel:
+Å lagre en regel bruker den også på resultater prosjektet allerede har: en regel du skriver eller aktiverer i dag, når verter som er oppdaget de siste 24 timene, innen omtrent ett minutt, så en regel som skrives etter en skanning, blir ikke stående og vente på at skanningen kjører igjen. Eldre resultater får være, fordi å importere et miljø som ble oppdaget forrige måned, er en beslutning, ikke en bieffekt av å lagre en regel. For å importere det et område inneholder i dag, klikker du på **Kjør igjen** på skanningen: de nye resultatene er ferske, og reglene importerer dem innen ett minutt etter at de kommer. For å importere de gamle resultatene slik de er, bruker du de to knappene på en regel, som når hver skanning i prosjektet, uansett hvor gammel:
 
-- **Dry Run** vurderer hver fullførte skanning og rapporterer hva regelen ville importert og overvåket. Ingenting skrives, så det er den trygge måten å se hva en regel ville gjort krav på før du aktiverer den i et miljø i drift. En deaktivert regel kan kjøres som Dry Run; bare en ekte kjøring krever at den er aktivert, og derfor starter en regel som opprettes i dashbordet, med **Aktivert** slått av: kjør en Dry Run, og slå den deretter på.
+- **Prøvekjøring** vurderer hver fullførte skanning og rapporterer hva regelen ville importert og overvåket. Ingenting skrives, så det er den trygge måten å se hva en regel ville gjort krav på før du aktiverer den i et miljø i drift. En deaktivert regel kan prøvekjøres; bare en ekte kjøring krever at den er aktivert, og derfor starter en regel som opprettes i dashbordet, med **Aktivert** slått av: gjør en prøvekjøring, og slå den deretter på.
 - **Kjør regel** gjør den samme vurderingen og utfører importen.
 
-**Hvem kan kjøre en regel.** En kjøring når hver skanning i prosjektet, så å trykke på **Dry Run** eller **Kjør regel** krever tillatelser som når hele prosjektet: tillatelse til å redigere regelen, til å opprette nettverksenheter og - når regelen har en monitormal - til å opprette monitorer, hver med omfang over alle ressursene i prosjektet. En tillatelse som er begrenset til etiketter eller til egne enheter, er ikke nok, og en teamblokkering med etiketter på å opprette enheter eller monitorer avviser kjøringen. **Kjør nå** for en lokasjonstildelingsregel eller en regel for enhetsetiketter krever tillatelse til å redigere regelen og til å redigere nettverksenheter, med omfang over hele prosjektet på samme måte (se [Kjør regler på eksisterende ressurser](/docs/configuration/run-rules-now#før-du-begynner), som navngir hver tillatelse).
+**Hvem kan kjøre en regel.** En kjøring når hver skanning i prosjektet, så å trykke på **Prøvekjøring** eller **Kjør regel** krever tillatelser som når hele prosjektet: tillatelse til å redigere regelen, til å opprette nettverksenheter og - når regelen har en monitormal - til å opprette monitorer, hver med omfang over alle ressursene i prosjektet. En tillatelse som er begrenset til etiketter eller til egne enheter, er ikke nok, og en teamblokkering med etiketter på å opprette enheter eller monitorer avviser kjøringen. **Kjør nå** for en lokasjonstildelingsregel eller en regel for enhetsetiketter krever tillatelse til å redigere regelen og til å redigere nettverksenheter, med omfang over hele prosjektet på samme måte (se [Kjør regler på eksisterende ressurser](/docs/configuration/run-rules-now#før-du-begynner), som navngir hver tillatelse).
 
-Store miljøer importeres i avmålte batcher. Å opprette en enhet eller en monitor kjører hele pipelinen — lokasjonstildeling, eiere, etiketter og, for monitorer, abonnementet, statusen og arbeidet med statussider — så en kjøring oppretter noen hundre av hver om gangen i stedet for titusener på én gang. Ett trykk på **Kjør regel** driver så mange batcher som miljøet trenger og rapporterer totalen, så en skanning av 900 rutere er ett trykk. Hvis en kjøring stopper med arbeid igjen, sier rapporten nøyaktig hvor mye ("Stopped at the run cap with 409 active Network Device monitors still to create"), og å trykke på knappen igjen fortsetter: verter som allerede er importert og monitorer som allerede er opprettet, hoppes over, så å kjøre igjen legger aldri til to ganger.
+Store miljøer importeres i avmålte batcher. Å opprette en enhet eller en monitor kjører hele pipelinen — lokasjonstildeling, eiere, etiketter og, for monitorer, abonnementet, statusen og arbeidet med statussider — så en kjøring oppretter noen hundre av hver om gangen i stedet for titusener på én gang. Ett trykk på **Kjør regel** driver så mange batcher som miljøet trenger og rapporterer totalen, så en skanning av 900 rutere er ett trykk. Hvis en kjøring stopper med arbeid igjen, sier rapporten nøyaktig hvor mye ("Stopped at the run cap with 409 active monitors still to create"), og å trykke på knappen igjen fortsetter: verter som allerede er importert og monitorer som allerede er opprettet, hoppes over, så å kjøre igjen legger aldri til to ganger.
 
 Enheter og monitorer er separat arbeid med separate grenser: en regel som får en monitormal etter at enhetene dens er importert, oppretter ingen enheter i det hele tatt, bare monitorer, og rapporten dens sier det.
 
@@ -737,7 +789,7 @@ Polling gir deg status, inventar og diagrammer. Hendelser, varsler og utkallinge
 
 ### Varslingspolicyer
 
-**Nettverk → Innstillinger → Varslingsretningslinjer** er der en flåtes varsling skrives ned én gang. En policy sier hvilke enheter (et omfang av lokasjoner, enhetsroller og etiketter) og hva de varsler om (en monitormal for nettverksenheter), så "hver lagersvitsj oppretter en hendelse når den blir utilgjengelig" er én rad i stedet for to hundre monitorer.
+**Nettverk → Innstillinger → Varslingspolicyer** er der en flåtes varsling skrives ned én gang. En policy sier hvilke enheter (et omfang av lokasjoner, enhetsroller og etiketter) og hva de varsler om (en monitormal for nettverksenheter), så "hver lagersvitsj oppretter en hendelse når den blir utilgjengelig" er én rad i stedet for to hundre monitorer.
 
 ```mermaid title="Hva en varslingspolicy vedlikeholder"
 flowchart TB
@@ -754,9 +806,11 @@ flowchart TB
 
 OneUptime holder deretter én nettverksenhetsmonitor per enhet som passer, laget fra malen, etter hvert som enheter legges til, flyttes mellom lokasjoner, får nye etiketter, arkiveres og fjernes; svitsj nummer to hundre og én er dekket i det øyeblikket den oppdages. En endring på noen få enheter brukes med en gang, og en runde hvert femte minutt tar inn større endringer, som å flytte tusen enheter til en lokasjon.
 
-- **Omfang** er OG på tvers av typer og ELLER innenfor en type: en enhet må passe lokasjonene og rollene og etikettene, der "på lokasjon A eller lokasjon B" oppfylles av hvilken som helst av dem. En tom type passer alt, så en policy med hver type tom dekker hver enhet i prosjektet, og tabellen viser **All devices** ved siden av den.
+- **Omfang** er OG på tvers av typer og ELLER innenfor en type: en enhet må passe lokasjonene og rollene og etikettene, der "på lokasjon A eller lokasjon B" oppfylles av hvilken som helst av dem. En tom type passer alt, så en policy med hver type tom dekker hver enhet i prosjektet, og tabellen viser **Alle enheter** ved siden av den.
 - Bare sondepollede enheter som har en sonde, dekkes. En enhet med overstyringen med bundet monitor har allerede sin egen monitor, og en arkivert enhet holdes utenfor.
 - Opprettede monitorer får navn etter enheten og holdes i takt med malen: rediger malens kriterier, så følger hver monitor etter; rediger en opprettet monitor for hånd, så overskriver neste synkronisering den. Å deaktivere en policy setter monitorene i hvile uten å slette dem; å slette en policy sletter monitorene den har opprettet.
+- En opprettet monitor som noen flytter til en annen mal, eller kobler fra policyens mal, er deres fra da av: policyen slipper den, erstatter eller sletter den aldri, og gir ikke enheten dens noen annen monitor. Se [Monitormaler](/docs/monitor/monitor-templates).
+- Peker du en policy mot en annen mal, flyttes monitorene dens dit i stedet for å erstattes. Før den lagrer, sier skjemaet hvor mange monitorer som flyttes: hver får kriteriene, intervallet og sondeenigheten til den nye malen, beholder navnet, historikken, etikettene, eierne og hendelsene sine, og hører fortsatt til policyen. Flyttingen kjører på serveren med fremdriften på siden, og en monitor som noen har flyttet eller koblet fra i mellomtiden, forblir slik de valgte.
 - En mal kan bare stå bak én policy, og kan ikke samtidig velges av en automatisk importregel, fordi en opprettet monitor tilhører én enhet og én mal. Skjemaet avviser de valgene med en setning. En policy overlever malen sin: den beholder navn og omfang, oppretter ingenting før en annen mal velges, og vises uten mal i tabellen.
 
 > [!IMPORTANT]
@@ -768,9 +822,9 @@ Når det ikke finnes noen policyer ennå, tilbyr siden **Create the recommended 
 
 ### Én enhet om gangen
 
-Åpne enhetens side og klikk på **Opprett monitor** på kortet **Monitors alerting on this device**. Monitorskjemaet åpner med typen Network Device og enheten valgt, og den [anbefalte varslingspakken](#anbefalt-varslingspakke) fylt ut: gå gjennom den, sett alvorlighetsgrader og vaktpolicyer, og lagre.
+Åpne enhetens side og klikk på **Opprett monitor** på kortet **Monitors alerting on this device**. Monitorskjemaet åpner med typen Nettverksenhet og enheten valgt, og den [anbefalte varslingspakken](#anbefalt-varslingspakke) fylt ut: gå gjennom den, sett alvorlighetsgrader og vaktpolicyer, og lagre.
 
-De fleste svitsjer, rutere, brannmurer og skrivere har også et nettgrensesnitt på sin egen adresse. **Overvåk nettgrensesnitt**, på det samme kortet, åpner en **Nettsted**-monitor for det: `https://` på enhetens adresse, med **Tillat selvsignerte sertifikater** slått på, siden en enhets nettgrensesnitt nesten alltid har et, kontrollert fra enhetens egen probe og med navn etter enheten. Endre URL-en hvis grensesnittet svarer på `http`, på en annen port eller under en sti, og lagre deretter. Kortet viser monitoren så lenge navnet inneholder enhetens navn og URL-en er på enhetens adresse; den endrer ikke enhetens status.
+De fleste svitsjer, rutere, brannmurer og skrivere har også et nettgrensesnitt på sin egen adresse. **Overvåk nettgrensesnitt**, på det samme kortet, åpner en **Nettsted**-monitor for det: `https://` på enhetens adresse, med **Tillat selvsignerte sertifikater** slått på, siden en enhets nettgrensesnitt nesten alltid har et, kontrollert fra enhetens egen sonde og med navn etter enheten. Endre URL-en hvis grensesnittet svarer på `http`, på en annen port eller under en sti, og lagre deretter. Kortet viser monitoren så lenge navnet inneholder enhetens navn og URL-en er på enhetens adresse; den endrer ikke enhetens status.
 
 For å opprette en fra **Monitorer** i stedet:
 
@@ -780,22 +834,24 @@ For å opprette en fra **Monitorer** i stedet:
 
 En nettverksenhetsmonitor har ikke noe eget intervall: den vurderes hver gang enhetens pollingresultater kommer inn, og hver gang en trap fra enheten kommer inn.
 
-Når pollingen stopper, vurderes monitoren likevel. Når en enhet har gått tre pollingintervaller, og minst ti minutter, uten polling, vurderes monitorene dens hvert femte minutt som en polling som ikke nådde den: et kriterium som treffer at **SNMP Device Is Online** er False, for eksempel **Device unreachable**, utløses, og hendelsen sier hvorfor ingen polling kom, for eksempel at sonden er nede eller at enheten ikke har noen sonde. En enhet med polling slått av, eller med [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor), blir latt være. Neste polling vurderer monitoren som vanlig.
+Når pollingen stopper, vurderes monitoren likevel. Når en enhet har gått tre pollingintervaller, og minst ti minutter, uten polling, vurderes monitorene dens én gang, hver gang pollingen stopper, som en polling som ikke nådde den (en sjekk kjører hvert femte minutt): et kriterium som treffer at **SNMP-enhet er tilkoblet** eller **Enhet er tilgjengelig (ICMP)** er False, for eksempel **Device unreachable**, utløses, og hendelsen sier hvorfor ingen polling kom, for eksempel at sonden er nede eller at enheten ikke har noen sonde. En enhet med polling slått av, eller med [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor), blir latt være. Neste polling vurderer monitoren som vanlig.
+
+En monitor du lager for en enhet, er knyttet til den: en du oppretter fra kortet, og en du oppretter fra **Monitorer** på adressen til en enhet som sondene dens kjenner, funnet slik vertene i en skanning finnes: en enhet de poller, ellers den eneste med adressen på en lokasjon der de poller enheter eller er standardsonde. Sonder som ikke poller noe og ikke er standardsonde for noen lokasjon, knytter den bare til en enhet uten lokasjon som er den eneste i prosjektet med adressen, så en monitor aldri knyttes til en enhet på en annen lokasjon på gjetting. I alle andre tilfeller velger du enheten under **Nettverksenhet** i skjemaets **Flere felt**, eller endrer den senere på monitorens kort **Detaljer**. **Legg til eksisterende monitor**, på enhetens kort, knytter en monitor du har laget tidligere, til enheten. En knyttet monitor vises på enhetens sider, det den utløser, knyttes til enheten, og en import eller en regel for automatisk import teller den med, så enheten aldri får en ny monitor av samme slag. **Fjern**, på raden til en knyttet monitor, fjerner koblingen når du bekrefter: Den vises ikke lenger på enheten, det den utløser fra da av, knyttes ikke til enheten, og importer og regler for automatisk import slutter å telle den med. Selve monitoren fortsetter å sjekke, uendret. En monitor som enheten viser av en annen grunn, for eksempel en som en import har laget for den, eller monitoren enheten er bundet til, har ingen **Fjern**. Når sondene til en monitor endres, finner OneUptime koblingen dens på nytt på samme måte. En monitor som ikke er knyttet til noen enhet, knyttes til enheten sondene dens nå ser. En kobling OneUptime har laget, flyttes til den enheten eller fjernes når de ikke ser noen eller ikke kan skille to. En kobling du selv har laget eller fjernet, blir slik du lot den være, og det samme gjør en kobling fra før OneUptime begynte å registrere hvem som laget den. Hver endring noteres i monitorens feed. Under enhetens egne monitorer viser kortet monitorene som sjekker adressen, men ikke er knyttet til noen enhet. **Legg til** knytter en monitor der sondene ser denne enheten. En monitor der sondene ikke kan skille enheten fra en annen enhet med adressen, eller ikke poller noen enhet og ikke er standardsonde for noen lokasjon, sier hvorfor og nevner de andre enhetene: Hvis den sjekker denne enheten, knytter du den med **Legg til eksisterende monitor**.
 
 ### En enhets hendelser og varsler
 
-En hendelse eller et varsel kan handle om en nettverksenhet. Velg enheten under **Andre berørte ressurser** når du erklærer en hendelse eller oppretter et varsel, eller la en monitor knytte den til: det en monitor utløser, knyttes til enheten den rapporterer om — enheten en nettverksenhetsmonitor overvåker, enheten monitoren er bundet til, og enheten en discovery-import opprettet monitoren for.
+En hendelse eller et varsel kan handle om en nettverksenhet. Velg enheten under **Andre berørte ressurser** når du erklærer en hendelse eller oppretter et varsel, eller la en monitor knytte den til: det en monitor utløser, knyttes til enheten den rapporterer om — enheten en nettverksenhetsmonitor overvåker, enheten monitoren er bundet til, enheten en discovery-import opprettet monitoren for, og enheten en monitor du har laget, er knyttet til.
 
 Enhetens sider **Hendelser** og **Varsler**, under **Aktivitet** i menyen, viser det som er knyttet til den, og menyen og enhetens oversikt teller de åpne. **Erklær hendelse** og **Opprett varsel** på de sidene starter med enheten valgt.
 
 ### Standardverdier for egendefinerte felt
 
-Hvis prosjektet ditt definerer egendefinerte monitorfelt — produsent, konfigurasjonselement, ansvarlig tjeneste, hva enn CMDB-en din trenger — kan en monitormal fylle dem ut. Åpne malen fra **Monitorer → Innstillinger → Maler** og angi **Custom Field Defaults**.
+Hvis prosjektet ditt definerer egendefinerte monitorfelt — produsent, konfigurasjonselement, ansvarlig tjeneste, hva enn CMDB-en din trenger — kan en monitormal fylle dem ut. Åpne malen fra **Monitorer → Innstillinger → Maler** og angi **Standardverdier for egendefinerte felt**.
 
-Hver monitor som deretter lages fra den malen, får de verdiene med seg: de du oppretter med **Opprett overvåking fra mal**, og de en automatisk importregel eller en varslingspolicy oppretter når en [discovery-skanning](#finn-enheter-med-en-nettverksskanning) henter inn tusen enheter på én gang.
+Hver monitor som deretter lages fra den malen, får de verdiene med seg: de du oppretter med **Opprett monitor fra mal**, og de en automatisk importregel eller en varslingspolicy oppretter når en [discovery-skanning](#finn-enheter-med-en-nettverksskanning) henter inn tusen enheter på én gang.
 
 - Et felt som står tomt i malen, er ikke en standardverdi: hver monitor fortsetter å fylle det ut selv, så en mal kan sette produsenten for en hel svitsjflåte mens konfigurasjonselementet forblir per enhet.
-- Standardverdier gjelder når en monitor opprettes, ikke for monitorer som allerede finnes. **Sync Custom Fields to Linked Monitors**, på det samme kortet, skyver dem ut til de eksisterende monitorene. Den overskriver feltene malen setter, inkludert verdier som er skrevet inn for hånd, og bekreftelsen navngir de feltene først; felt malen lar stå tomme, røres aldri.
+- Standardverdier gjelder når en monitor opprettes, ikke for monitorer som allerede finnes. **Synkroniser egendefinerte felt til tilknyttede monitorer**, på det samme kortet, skyver dem ut til de eksisterende monitorene. Den overskriver feltene malen setter, inkludert verdier som er skrevet inn for hånd, og bekreftelsen navngir de feltene først; felt malen lar stå tomme, røres aldri.
 
 En vanlig **Synkroniser fra mal** lar egendefinerte felt være: å skyve ut kriterier eller et intervall skriver aldri om verdiene på monitorene dine.
 
@@ -807,7 +863,10 @@ Kriterier sjekker hvert pollingresultat og hver trap, og oppretter hendelser ell
 
 | Filtertype | Hva den sjekker | Ved en polling med bare ping |
 | --- | --- | --- |
-| SNMP Device Is Online | Om enheten kan nås, via ping eller SNMP: den samme avgjørelsen som statusen. | Vurderes |
+| SNMP Device Is Online | Om enheten kan nås, via ping eller SNMP: den samme avgjørelsen som statusen. Til tross for navnet er en enhet som svarer på ping, online mens SNMP feiler. | Vurderes |
+| Device Is Reachable (ICMP) | Om enheten svarte på sondens ping ved denne pollingen, uansett hva SNMP gjorde. | Vurderes |
+| ICMP Response Time (in ms) | Den gjennomsnittlige tur-returen for pollingens ping. Ingen avgjørelse ved en polling der pingen ikke fikk noe ekko tilbake. | Vurderes |
+| ICMP Packet Loss (in %) | Andelen av pingens ekkoer som enheten ikke besvarte. | Vurderes |
 | SNMP Walk Is Succeeding | Om det siste SNMP-walket lyktes. Usann er tilstanden "SNMP failing": tilgjengelig, men grensesnitt og inventar har sluttet å bli oppdatert. | Vurderes ikke |
 | SNMP Response Time (in ms) | Walkets svartid i millisekunder, aldri pingens. | Vurderes ikke |
 | SNMP OID Value | Verdien én OID returnerte. | Vurderes ikke |
@@ -816,6 +875,7 @@ Kriterier sjekker hvert pollingresultat og hver trap, og oppretter hendelser ell
 | SNMP Interface Is Down | Sann når et administrativt aktivert grensesnitt er nede i drift. | Vurderes ikke |
 | SNMP Interface Utilization (in %) | Lenkeutnyttelsen på det travleste grensesnittet. | Vurderes ikke |
 | SNMP Interface Errors (per second) | Feilraten på det dårligste grensesnittet. | Vurderes ikke |
+| SNMP Fibre Channel Counter (per second) | Én Fibre Channel-teller for en SAN-svitsjs porter — CRC-feil, forkastede rammer, kredittap og resten — per sekund, på den verste porten i omfanget; `*` utløser ett varsel per port. | Vurderes ikke |
 | SNMP Transceiver Not Detected | Sann når en port som hadde en modul, ikke har rapportert noen på to pollinger på rad, mens porten er aktivert. | Vurderes ikke |
 | SNMP Transceiver Past Alarm Threshold | Sann når en moduls måling er ved eller over en alarmterskel enheten rapporterer, eller enheten melder signaltap eller senderfeil. | Vurderes ikke |
 | SNMP Transceiver Past Warning Threshold | Det samme ved advarselstersklene; en modul over en alarmterskel teller også. | Vurderes ikke |
@@ -829,11 +889,35 @@ Kriterier sjekker hvert pollingresultat og hver trap, og oppretter hendelser ell
 
 Ved en polling der ikke noe walk kjørte, gir kriteriene merket "Vurderes ikke" ingen avgjørelse i stedet for en negativ. Et kriterium som oppretter en hendelse når SNMP-svartiden er for høy, kan ikke utløses på en enhet som bare pinges, så en enhet med bare ping som overvåkes av walkbaserte kriterier, gir aldri falsk alarm.
 
+ICMP-sjekkene leser pingen som hver polling allerede sender fra enhetens sonde, ved siden av SNMP-walket, så de trenger ingen Ping-monitor og ingen oppdatering av sonden. De kan vurderes over et tidsrom, slik som svartidssjekkene. En polling fra en sonde som er for gammel til å pinge, gir ingen avgjørelse på dem.
+
 Grensesnittsjekkene krever **Walk Interfaces** slått på i enhetens pollinginnstillinger, slik det er som standard. OID-sjekkene leser enhetens konfigurerte helse-OID-er. Administrativt deaktiverte grensesnitt er nede med vilje og teller aldri som feil.
+
+**SNMP-grensesnittutnyttelse (i %)** tar også **Unormalt høy**, **Unormalt lav** og **Avvikende**, med **Følsomhet** og **Grunnlinjevindu** som på en [Målingsmonitor](/docs/monitor/metrics-monitor). Hvert grensesnitt i omfanget sammenlignes med sin egen utnyttelse i samme time i uken på tidligere dager, slik dette trinnet av monitoren har pollet det, så en reservelinje som går fullt hver natt, vurderes etter sine egne netter, ikke etter de rolige portene ved siden av. Hendelsen eller varselet nevner grensesnittet som ligger lengst utenfor sitt område, og hvor mange flere som ligger utenfor sitt. Et grensesnitt lærer fortsatt, og utløser ingenting, til den timen i uken har to uker av historikken dets.
+
+Utnyttelse som ble pollet før hvert trinn fikk sin egen historikk, hører ikke til noe trinn. En monitor med ett trinn leser den som sin egen, så den trenger ikke lære på nytt; en monitor med flere trinn utelater den, og hvert trinn lærer av sine egne pollinger. Historikken til et grensesnitt går så langt tilbake som monitormålinger lagres: 30 dager, med mindre en selvdriftet installasjon endrer det. Lagres de i under to uker, sammenligner en monitor med ett trinn hvert grensesnitt med området til alle grensesnittene sine samlet, og en monitor med flere trinn fortsetter å lære.
 
 Kriterier for SNMP-tabeller velger en tabell, en kolonne (for SNMP Table Value) og et radomfang. Tomt vurderer hver rad som ett samlet varsel; `*` gir et separat varsel for hver rad, der hvert løses for seg og har navn etter raden sin; alt annet navngir én rad etter navn eller indeks. Tall sammenlignes som tall, og tekst sammenlignes både med råverdien og med etiketten, så Ikke lik `active` og Ikke lik `1` fanger begge en Sophos-tunnel som er nede. En tabell der walket feilet ved denne pollingen, vurderes ikke i stedet for å leses som tom, og tabellkriterier vurderer bare det gjeldende walket, ikke et tidsrom.
 
 Transceiverkriterier har omfang som grensesnittsjekkene: tomt vurderer hver modul som ett samlet varsel, `*` gir et separat varsel for hver port med en modul (hvert løst for seg og med navn etter porten), og alt annet navngir én port etter navn eller alias. De vurderer enhetens [transceivere](#transceivere) slik de er ved denne pollingen, som allerede bærer historikken sin — hvor mange pollinger en modul har manglet, en måneds mottatt effekt — så heller ikke de vurderes over et tidsrom. En polling der lesingen av transceivere feilet, lar dem vurdere den siste gode lesingen, så et åpent varsel løses ikke ved en polling som ikke kunne se.
+
+### En ny monitors kriterier
+
+En ny nettverksenhetsmonitor starter med tre kriterier. De sjekkes i rekkefølge, og det første som treffer, setter monitorens status:
+
+| Kriterium | Treffer når | Status | Utløser |
+| --- | --- | --- | --- |
+| Offline | Enheten svarer verken på ping eller SNMP: **SNMP-enhet er tilkoblet** er Usann. | Offline | En hendelse |
+| SNMP feiler | Enheten svarer på ping, **Enhet er tilgjengelig (ICMP)** er Sann, mens walket feiler, **SNMP-walk lykkes** er Usann. | Online | Et varsel med prosjektets advarselsnivå |
+| Online | Enheten svarer på ping eller SNMP. | Online | Ingenting |
+
+At SNMP feiler, betyr ikke at enheten er offline. En endret community string, en stoppet SNMP-agent eller en ACL stopper walket på hver enhet den berører, mens hver av dem fortsatt svarer på ping og videresender trafikk. Ett problem med påloggingsinformasjon på tvers av 3 000 svitsjer er 3 000 varsler som sier at SNMP feiler, med én ting å rette, i stedet for 3 000 enheter som er nede på statussidene dine. Varselet løses ved den første pollingen der walket lykkes.
+
+Kriteriet "SNMP feiler" setter selv statusen til Online, så en enhet som var offline i én polling og kom tilbake med SNMP som fortsatt feilet, står som Online ved den pollingen, med varselet.
+
+Offline krever at begge feiler, ikke bare pingen, fordi utstyr bak en ACL som blokkerer ICMP fra sonden, fortsatt svarer på SNMP og er oppe. Hvis alle enhetene du overvåker, svarer på ping, kan du i stedet la Offline-kriteriet ditt være **Enhet er tilgjengelig (ICMP)** er Usann, og legge til kriterier med **ICMP-svartid (i ms)** eller **ICMP-pakketap (i %)** for en treg lenke eller en lenke med pakketap. For en enhet som bare pinges, meldes det aldri at SNMP feiler: uten walk vurderes ikke det kriteriet.
+
+Monitorer som ble laget før dette, beholder kriteriene de har. For å gi en av dem de nye kriteriene legger du dem til i monitorens kriterieskjema, eller i malen monitorene er laget fra, og bruker **Synkroniser fra mal**.
 
 ### Anbefalt varslingspakke
 
@@ -842,7 +926,7 @@ Klikk på **Add Recommended Alerts** i kriterieskjemaet for å legge til et ferd
 | Kriterium | Utløses når | Oppretter |
 | --- | --- | --- |
 | Device unreachable | Enheten slutter å svare på ping og SNMP. | Hendelse |
-| SNMP walk failing | Enheten svarer på ping, men SNMP-walket feiler. | Varsel |
+| SNMP walk failing | Enheten svarer på ping, men SNMP-walket feiler. Det holder monitoren online. | Varsel |
 | Interface down | Et administrativt aktivert grensesnitt går ned i drift. | Hendelse |
 | Interface saturated | Et grensesnitt går over 80 % utnyttelse. | Varsel |
 | Interface errors | Et grensesnitt registrerer mer enn 1 feil per sekund. | Varsel |
@@ -850,9 +934,15 @@ Klikk på **Add Recommended Alerts** i kriterieskjemaet for å legge til et ferd
 | Transceiver past its alarm threshold | En moduls måling er over en alarmterskel enheten rapporterer, eller enheten melder signaltap eller senderfeil. | Varsel |
 | Transceiver RX power dropping | En modul mottar minst 2 dB mindre lys enn på sin beste dag de siste 30. | Varsel |
 
-Når enheten walker [SNMP-tabeller](#snmp-tabeller) som oppgir friske verdier, legger pakken også til ett kriterium **SNMP Table Row Is Unhealthy** per slik tabell, med Row `*`: en hendelse per rad for tunneler, rutingnaboer og en kontrollers tilgangspunkter ("IPsec Tunnels: row unhealthy", eller "Access Points: row unhealthy" for et tilgangspunkt som har forsvunnet fra kontrolleren sin), og et varsel per rad for maskinvaretabeller og radioer.
+Når enheten walker [SNMP-tabeller](#snmp-tabeller) som oppgir friske verdier, legger pakken også til ett kriterium **SNMP-tabellrad er ikke feilfri** per slik tabell, med Row `*`: en hendelse per rad for tunneler, rutingnaboer og en kontrollers tilgangspunkter ("IPsec Tunnels: row unhealthy", eller "Access Points: row unhealthy" for et tilgangspunkt som har forsvunnet fra kontrolleren sin), og et varsel per rad for maskinvaretabeller og radioer.
 
-SNMP walk failing er med vilje et varsel og ikke en hendelse: enheten er ikke nede, så å vekke noen klokken 2 om natten for det ville vært feil, men inventaret har sluttet å bli oppdatert, og noen bør rette påloggingsinformasjonen. Det utløses aldri på en enhet med bare ping, fordi kriteriet ikke vurderes når det ikke kjørte noe walk.
+SNMP walk failing er med vilje et varsel og ikke en hendelse: enheten er ikke nede, så å vekke noen klokken 2 om natten for det ville vært feil, men inventaret har sluttet å bli oppdatert, og noen bør rette påloggingsinformasjonen. Det utløses aldri på en enhet med bare ping, fordi kriteriet ikke vurderes når det ikke kjørte noe walk, og heller ikke på en enhet som ikke svarer på noe, som er **Device unreachable**: det sjekker også **Enhet er tilgjengelig (ICMP)**.
+
+Det setter også monitorens status til online når det treffer. Varselet løses ved den første pollingen der walket lykkes.
+
+Pakkens andre varsler endrer ingen status, og et kriterium som ikke endrer noen status, avgjør ingen: statusen kommer fra kriteriene som endrer den, Device unreachable, Interface down og tabellenes hendelser, og når ingen av dem treffer, står monitoren på standardstatusen sin, online. En enhet som gikk glipp av en polling og kom tilbake med en port over 80 %, en port som logger feil, en modul over terskelen sin eller en vifte som har sviktet, er derfor online ved den pollingen, med varselet åpent. Tidligere ble den værende offline så lenge noen av disse varslene fortsatte å treffe, med hendelsen løst og statussiden rød: bare det første kriteriet som traff, avgjorde statusen. Monitorer som tidligere ble laget fra pakken, trenger ingen endring for dette. For å holde **SNMP walk failing** stille på en enhet som ikke svarer på noe, legger du til **Enhet er tilgjengelig (ICMP)** er Sann i det kriteriet på en mal eller monitor som tidligere ble laget fra pakken, og bruker deretter **Synkroniser fra mal** på malens monitorer; monitorene til en varslingspolicy følger malen dens av seg selv.
+
+Hvert av pakkens kriterier kontrollerer noe eget, så hvert åpner sitt eget varsel eller sin egen hendelse, uansett hva annet som treffer ved samme polling: en port over 80 % og en port som logger feil ved én polling er **Interface saturated** og **Interface errors**, to varsler som hver løses når sitt eget problem forsvinner. Et kriterium du legger til som kontrollerer det samme som et av pakkens med en annen terskel, for eksempel et kritisk nivå over 95 % for **Interface saturated**, er et nivå av det: enheten eller porten får ett varsel, fra det av de to som kommer først i listen.
 
 De tre transceiverkriteriene gir ett varsel per port (`*`), og er varsler i stedet for hendelser av samme grunn: en mørk modul tar allerede ned grensesnittet sitt, og Interface down kaller ut vakten for det, mens disse sier hvorfor, eller advarer før det skjer. 2 dB er omtrent en tredjedel av lyset borte: godt over de få tidelene av en dB en frisk lenke svinger med fra dag til dag, og tidlig nok til å rense en kontakt før lenken mister marginen sin. Ingen av dem kan utløses på en enhet som ikke rapporterer noen optikk.
 
@@ -860,7 +950,7 @@ Når du har lagt til pakken, velger du alvorlighetsgrader og vaktpolicyer for hv
 
 ## SNMP-traps
 
-Polling fanger et problem ved neste polling; traps fanger det i løpet av sekunder. Hver sonde kjører en SNMP-trapmottaker som tar imot v1- og v2c-traps og -informs og videresender dem til OneUptime.
+Polling fanger et problem ved neste polling; traps fanger det i løpet av sekunder. Hver sonde kjører en SNMP-trapmottaker som tar imot v1-, v2c- og v3-traps og -informs og videresender dem til OneUptime. Den kvitterer for hver inform, slik at enheten slutter å sende den på nytt.
 
 ```mermaid title="Fra en trap til en hendelse"
 flowchart TB
@@ -884,6 +974,7 @@ Mottakeren er slått på som standard og lytter på UDP 162. Konfigurer den på 
 | `PROBE_SNMP_TRAP_RECEIVER_ENABLED` | Sett til `false` for å slå av trapmottakeren. | `true` |
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | UDP-porten mottakeren lytter på. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Hvor mange traps den videresender per minutt før den forkaster resten. | `300` |
+| `PROBE_SNMP_ENGINE_ID` | Sondens SNMPv3-motor-ID i hex (5 til 32 oktetter). Sett den bare for å beholde motor-ID-en til en mottaker som denne sonden erstatter. | Avledet fra sondens ID |
 
 Hvis sonden kjører i Docker, publiser UDP-porten slik at traps kan nå den:
 
@@ -899,15 +990,71 @@ Pek deretter enhetenes trapdestinasjon mot sonden; på Cisco IOS for eksempel:
 snmp-server host <probe-ip> traps version 2c <community>
 ```
 
+### SNMPv3-traps og -informs
+
+En SNMPv3-trap er signert, og som regel kryptert, med en brukers nøkler, så en sonde tar bare imot en fra en bruker den kjenner: SNMPv3-påloggingsinformasjonen til enhetene som er tildelt den, og standard-påloggingsprofilen til hver lokasjon som den er **Default Probe** for. Hver enhets egen SNMP-påloggingsinformasjon, påloggingsprofilen dens og standarden for lokasjonen dens teller alle, så en enhet som polles over v2c, kan likevel sende trapene sine som lokasjonens SNMPv3-bruker, og en enhet som ikke er lagt til ennå, kan sende trapene sine som lokasjonens. Ingenting settes opp på sonden:
+
+1. Gi enheten, påloggingsprofilen dens eller lokasjonen dens SNMPv3-brukeren som enheten sender trapene sine som: brukernavn, sikkerhetsnivå og autentiserings- og personvernprotokoller med passordfrasene sine (se [SNMP-påloggingsinformasjon og påloggingsprofiler](#snmp-påloggingsinformasjon-og-påloggingsprofiler)).
+2. Pek enhetens SNMPv3-traps mot sonden. På Cisco IOS for eksempel:
+
+   ```text
+   snmp-server group TRAPS v3 priv
+   snmp-server user san-monitor TRAPS v3 auth sha <auth-passphrase> priv aes 128 <priv-passphrase>
+   snmp-server host <probe-ip> traps version 3 priv san-monitor
+   ```
+
+OneUptime gir hver sonde SNMPv3-brukerne dens hvert tretti sekund, så endret påloggingsinformasjon, en endret profil eller en enhet som flyttes til en annen sonde, gjelder innen ett minutt, mens mottakeren fortsetter å lytte. Påloggingsinformasjonen forblir kryptert i ro, som ved polling, og sonden holder den bare i minnet og logger den aldri.
+
+Hver bruker kommer med adressene til enhetene som har den, og sonden prøver først brukerne til enhetene som har kildeadressen til en trap, deretter de andre, høyst 64 brukere med samme navn per trap. En enhet som er lagt til med DNS-navnet sitt, tar med seg adressen navnet slås opp til, slått opp på nytt hvert femte minutt, så brukeren dens prøves først uansett hvor mange enheter som deler brukernavnet, slik det er med en bruker for hele flåten med en egen passordfrase per lokasjon.
+
+**Hvilke nøkler som når hvilken sonde.** En sonde får nøyaktig disse SNMPv3-brukerne, og ingen andre:
+
+| Påloggingsinformasjon | Gis til |
+| --- | --- |
+| En enhets egen SNMPv3-påloggingsinformasjon | Sonden enheten er tildelt. |
+| Påloggingsprofilen en enhet angir | Sonden enheten er tildelt. |
+| En lokasjons standard-påloggingsprofil | Sonden til hver enhet på lokasjonen, og lokasjonens egen **Default Probe**, allerede før en enhet på lokasjonen er lagt til. |
+
+Et prosjekts øvrige påloggingsprofiler, standarden til en annen lokasjon og standarden til en lokasjon som bare arver sonden sin fra en overordnet lokasjon, når ingen sonde. Brukerne til ett prosjekt når aldri sonden til et annet prosjekt. En global sonde får brukerne til hvert prosjekt som bruker den, hver med prosjektene som har den, og en trap som er signert med en av dem, lagres bare i et prosjekt der prosjektets egen påloggingsinformasjon signerte den: enhetene til ett prosjekt får aldri trapene til et annet prosjekt, uansett hvilken adresse de sender fra.
+
+Mottakeren tar imot protokollene som polling bruker: MD5-, SHA-1-, SHA-256- og SHA-512-autentisering og DES-, AES-128- og AES-256-personvern. En trap må komme med minst den sikkerheten brukeren dens er satt opp for: trapene til en authPriv-bruker avvises hvis de kommer uautentiserte eller ukrypterte.
+
+**Traps, informs og sondens motor-ID.** En trap autentiseres med enhetens egen SNMP-motor-ID, så det er ingenting å sette opp. En inform autentiseres med sondens motor-ID, som de fleste enheter finner selv. Noen trenger å få den skrevet inn: På Cisco IOS skriver du `snmp-server engineID remote <probe-ip> <engine-id>` før du oppretter brukeren. Åpne **Monitorer → Innstillinger → Sonder** og velg sonden: Kortet **SNMP-traps** viser motor-ID-en, klar til å kopieres. En global sondes står i kolonnen **SNMPv3-motor-ID** i listen **Globale sonder** samme sted, og på siden **Logger** for hver enhet på den. Den er avledet fra sondens ID og forblir derfor den samme gjennom omstarter, oppgraderinger og mellom replikaer av sonden; sett `PROBE_SNMP_ENGINE_ID` for å velge en annen.
+
+Informs kvitteres, både for v2c og v3. En inform som sendes på nytt fordi kvitteringen gikk tapt, kvitteres på nytt og registreres én gang.
+
+**Tidsvinduet.** Som `snmptrapd` fra Net-SNMP avviser mottakeren en trap der motorens boots og tid går mer enn 150 sekunder tilbake i forhold til enhetens siste trap: en avspilt eller forsinket kopi, eller en enhet som startet på nytt uten å telle omstarten i motor-bootsene sine. En inform må ligge innenfor 150 sekunder av sondens egen tid.
+
+**Avviste SNMPv3-traps** sendes aldri videre, og ingenting de inneholdt, blir lagret eller logget: bare hvor de kom fra, hvilken bruker de ble sendt som og hvorfor. Sondens kort **SNMP-traps** viser dem fra det siste døgnet, for eksempel «12 SNMPv3-traps fra 10.20.0.5 mislyktes: ukjent bruker «san-monitor»», hver med enhetene den kom fra, lenket til sidene deres, og hva som må endres. Kortet nevner bare enhetene du kan lese, så den som kan lese sonden, men ikke enhetene dens, ser hver avvisning under adressen sin. Sidene **Oversikt** og **Logger** for en enhet sier det samme om trapene som kom fra enheten: fra vertsnavnet, fra en av enhetens **Andre adresser** eller fra adressen DNS-navnet slås opp til, som OneUptime slår opp når det matcher traps med enheter. Der viser en inform som er sendt til en annen motor-ID, sondens motor-ID sammen med den, klar til å kopieres. En trap som tas imot fra den adressen som den brukeren, fjerner det.
+
+En global sonde betjener mange prosjekter, så den har ikke noe slikt kort. Det den avviser, deles opp etter prosjekt når det kommer inn, og hvert prosjekt ser bare avvisningene fra adressene til sine egne enheter, skrevet inn eller slått opp fra DNS-navnene deres, på sidene til disse enhetene. En avvisning fra en adresse som ingen enhet på sonden har, eller som enheter fra mer enn ett prosjekt har, uansett hvordan hver av dem har den, vises ikke for noe prosjekt: et DNS-navn som slås opp til en adresse som en enhet i et annet prosjekt har, viser avvisningen for ingen av dem. En trap som er sendt som et brukernavn prosjektet ditt ikke har, vises som en ukjent bruker, uansett hva annet sonden fant, siden det er det prosjektet ditt ville endret.
+
+| Årsak | Hva som må endres |
+| --- | --- |
+| Ukjent bruker | Ingen enhet på sonden har en SNMPv3-bruker med det navnet. Legg den til i enhetens påloggingsinformasjon, påloggingsprofilen dens eller standarden for lokasjonen dens, eller rett navnet på enheten. |
+| Feil passordfrase eller protokoll for autentisering | Gjør enhetens passordfrase og protokoll for autentisering lik dem OneUptime har for brukeren. |
+| Feil passordfrase eller protokoll for personvern | Gjør enhetens passordfrase og protokoll for personvern lik dem OneUptime har for brukeren. |
+| Utenfor tidsvinduet | Enhetens motorklokke gikk bakover. Trapene dens tas imot igjen så snart den teller en omstart i motor-bootsene sine. |
+| Sendt til en annen motor-ID | En inform ble sendt til en annen motor-ID enn sondens. Gi enheten sondens motor-ID. |
+| Mindre sikkerhet enn brukeren er satt opp for | Still inn sikkerhetsnivået for enhetens traps til det OneUptime har for brukeren. |
+
+I trap-historikken sier en SNMPv3-trap hva som kom, ved siden av OID-en og varbindene: versjon 3, brukeren den ble autentisert som, om den også var kryptert, og motor-ID-en til enheten som sendte den.
+
 ### Slik knyttes traps til monitorer
 
 Traps matches gjennom enhetsinventaret:
 
 1. En trap kommer inn til en sondes mottaker og videresendes til OneUptime.
-2. OneUptime ser etter nettverksenhetene som er tildelt den sonden, der vertsnavnet, eller en av **Andre adresser**, er trapens kilde-IP-adresse.
-3. Trapen logges i enhetens traphistorikk, og hver nettverksenhetsmonitor på en enhet som passer, vurderer den mot kriteriene sine, som regel et filter **SNMP Trap Received (Trap OID)**.
+2. OneUptime ser etter nettverksenhetene som er tildelt den sonden, der vertsnavnet, eller en av **Andre adresser**, er trapens kilde-IP-adresse, eller der DNS-navnet slås opp til den.
+3. Trapen logges i enhetens traphistorikk, og hver nettverksenhetsmonitor på en enhet som passer, vurderer den mot kriteriene sine, som regel et filter **SNMP-trap mottatt (trap-OID)**.
 
-Matchingen skjer på adresse, ikke på påloggingsinformasjon, så en enhet med bare ping kan likevel ta imot traps: en enhet du ikke har lesepålogging for, kan likevel sende dem. Registrer enheten med adressen den sender traps fra, eller legg til den adressen under **Andre adresser** på enhetens side **Innstillinger**. Generiske SNMPv1-traps (coldStart, linkDown, linkUp og så videre) gjøres om til standard SNMPv2-varslings-OID-er, så linkDown treffer trap-OID `1.3.6.1.6.3.1.1.5.3` uansett SNMP-versjon.
+Matchingen skjer på adresse, ikke på påloggingsinformasjon, så en enhet med bare ping kan likevel ta imot v1- og v2c-traps: en enhet du ikke har lesepålogging for, kan likevel sende dem. En SNMPv3-trap trenger i tillegg brukeren den er signert med (se [SNMPv3-traps og -informs](#snmpv3-traps-og-informs)), og matches deretter også på adressen sin, og på hvem som signerte den når enheter deler adressen. Registrer enheten med adressen den sender traps fra, eller legg til den adressen under **Andre adresser** på enhetens side **Innstillinger**. Generiske SNMPv1-traps (coldStart, linkDown, linkUp og så videre) gjøres om til standard SNMPv2-varslings-OID-er, så linkDown treffer trap-OID `1.3.6.1.6.3.1.1.5.3` uansett SNMP-versjon.
+
+En enhet som er lagt til med DNS-navnet sitt, matches på adressen navnet slås opp til, som OneUptime slår opp med serverens egen resolver når ingen enhet har trapens adresse som vertsnavn eller blant sine **Andre adresser**. Det slår opp navnene til en sonde to om gangen, så resten av serveren aldri venter på dem. Hvert svar beholdes i fem minutter og slås deretter opp på nytt i bakgrunnen mens det fortsatt gjelder, og et navn som ikke får svar, spørres på nytt etter tretti sekunder. En trap venter høyst fem sekunder på navnene som ikke har fått svar ennå, og som fortsetter å bli slått opp, så trapene etter den finner enhetene sine. Syslog-meldinger og flytposter som sonden videresender, matches på samme måte.
+
+**Enheter som sender fra én adresse.** Noen enheter sender trapene sine fra en adresse de deler: blade-servere fra administrasjonsadressen til chassiset sitt, klyngemedlemmer fra en virtuell adresse, enheter bak en NAT. En v1- eller v2c-trap bærer ikke annet enn den adressen, og går til den første enheten som har den. En SNMPv3-trap er signert, og går til enheten den kom fra. Av enhetene som har adressen dens, går den bare til dem i et prosjekt der påloggingsinformasjonen signerte den, deretter til den der pollingen leser motor-ID-en den ble sendt fra, deretter til den som har påloggingsinformasjonen som signerte den. **Oversikt** for en enhet viser enhetens egen **SNMPv3-motor-ID** så snart en polling leser den, uansett hvilken SNMP-versjon enheten polles med: en SNMPv3-polling får den fra enhetens agent, og en v1- eller v2c-polling ber agenten om dens `snmpEngineID` over enhetens community eller, når communityens SNMP-visning utelater den, ved oppdagelse av SNMPv3-motoren på enhetens adresse, som ikke krever påloggingsinformasjon. Bare enhetens egen polling setter den, aldri en trap. Gi derfor hver enhet sin egen SNMPv3-bruker, eller la pollingen lese motor-ID-en: enheter som deler standardbrukeren til en lokasjon, skilles fra hverandre så snart alle unntatt én er pollet. En trap som ingenting skiller ut, går til den første enheten som har adressen, slik en v2c-trap gjør.
+
+**En enhet som ikke er lagt til ennå.** En trap fra en adresse som ikke tilhører noen enhet, lagres som fra en ukjent kilde, og nettverkets side **Hendelser** viser adressen under **Sender syslog eller SNMP-traps, ennå ikke en enhet**, enten trapen er en hendelse eller en leverandørs egen trap som bare finnes i Logger. **Legg til som enhet** der, eller på hendelsen dens, åpner skjemaet med adressen og sonden fylt ut. På et prosjekts egen sonde lagres hver slik trap. På en global sonde lagres bare en SNMPv3-trap som er signert med ett prosjekts påloggingsinformasjon, i det prosjektet, så lenge det har en enhet på sonden eller en lokasjon som den er standardsonde for: en v1-, v2c- eller uautentisert trap kan komme fra hvem som helst, og lagres ingen steder. En trap som er signert med en lokasjons standard-påloggingsprofil, fyller også ut den lokasjonen, så den nye enheten polles av lokasjonens standardsonde med den profilen, slik naboene blir.
 
 #### Eksempel: opprett en hendelse ved linkDown
 
@@ -921,8 +1068,8 @@ Filteret tilbyr også Inneholder, Starter med og Slutter med, så ett kriterium 
 
 Noen produsenter sender hver hendelse som den samme trapen og legger hendelsen i en tekst-varbind: hver melding fra en Sophos Firewall er `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`) med meldingen i `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Kombiner de to i ett kriterium:
 
-- **SNMP Trap Received (Trap OID)**: Lik `1.3.6.1.4.1.2604.5.1.8.1.1`
-- **SNMP Trap Varbind Value**: varbind-OID `1.3.6.1.4.1.2604.5.1.8.1.2`, Inneholder `IPSec`
+- **SNMP-trap mottatt (trap-OID)**: Lik `1.3.6.1.4.1.2604.5.1.8.1.1`
+- **Varbind-verdi i SNMP-trap**: varbind-OID `1.3.6.1.4.1.2604.5.1.8.1.2`, Inneholder `IPSec`
 
 Et negativt filter (Inneholder ikke, Ikke lik, Er tom) er bare oppfylt når ingen varbind innenfor omfanget passer den positive formen. La varbind-OID-en stå tom for å søke i hver varbind trapen bærer.
 
@@ -950,6 +1097,9 @@ Hendelses- og varselmaler på en nettverksenhetsmonitor kan bruke disse variable
 | `{{trapOid}}` | Trapens OID, ved sjekker en trap utløste |
 | `{{trapSourceIp}}` | Adressen trapen kom fra, ved sjekker en trap utløste |
 | `{{trapVarbinds}}` | Varbindene trapen bar, hver med `oid` og `value` |
+| `{{trapInterface}}` | Grensesnittet en trap handler om: navnet den har med seg, eller det enhetens gjennomgang registrerte for indeksen |
+| `{{trapAlarmCounter}}` / `{{trapAlarmDirection}}` | Ved en RMON-alarm (en MDS-port-monitor-alarm) telleren som krysset terskelen sin, og `rising` eller `falling` |
+| `{{trapAlarmValue}}` / `{{trapAlarmThreshold}}` | Ved en RMON-alarm tellerens verdi og terskelen den krysset |
 | `{{tables.<key>.rowCount}}` | Radene som ble walket i en [SNMP-tabell](#snmp-tabeller), etter nøkkelen: `{{tables.ipsec_tunnels.rowCount}}` |
 | `{{tables.<key>.unhealthyRowCount}}` / `{{tables.<key>.unhealthyRows}}` | Radene med en status utenfor de friske verdiene sine, hver med `name`, `index` og `values.<column>` |
 | `{{tables.<key>.rows}}` | Hver rad (opptil 50), hver med `name`, `index` og `values.<column>`, med kolonnenavn med små bokstaver og mellomrom som `_` |
@@ -974,17 +1124,42 @@ For at kartet skal fylles ut:
 - Slå på LLDP, eller CDP på Cisco-enheter, på selve enhetene.
 - På et Meraki-nettverk kobler du til dashbordet. En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) tegner kablene Meraki kjenner, også dem til en MX som bare svarer på ping.
 
-Klikk på en ikke-administrert peer, så registrerer **Add to Monitoring** den som en sondepollet enhet. Den tar sonden naboene er enige om, så den pinges fra første polling, og du kan legge til påloggingsinformasjon senere hvis den viser seg å ha SNMP.
+Klikk på en ikke-administrert peer, så registrerer **Legg til i overvåking** den som en sondepollet enhet. Den tar sonden naboene er enige om, så den pinges fra første polling, og du kan legge til påloggingsinformasjon senere hvis den viser seg å ha SNMP.
+
+### Oppdagede enheter
+
+**Nettverk → Topologi → Oppdagede enheter** viser hver enhet svitsjene, ruterne og nettverkskontrollerne dine har sett, overvåket eller ikke. Listen åpner på **Ikke overvåket**, enhetene det ennå gjenstår å ta stilling til; **Overvåket**, **Skjult på kartet** og **Alle** viser resten. Kartets knapp **Oppdagede enheter** åpner den og sier hvor mange enheter som ikke overvåkes; på kartet til en lokasjon åpner den listen til den lokasjonen. En enhets **Navn** er klassifiseringen du ga den med **Rediger klassifisering**, ellers vertsnavnet, IP-adressen eller MAC-adressen, aldri produsenten. Ved siden av står **IP-adresse**, **MAC-adresse**, **Leverandør**, **Sett på** (svitsjen, porten og VLAN-et), **Sist sett** og **Tilstand**: **Overvåket**, med en lenke til enheten, **Bare oppdaget**, **Skjult på kartet** eller **Ikke sett nylig**. Søket finner en enhet på navn, IP-adresse, leverandør eller MAC-adresse, med eller uten skilletegn. **Sist sett** sier når en enhet sist var der.
+
+Velg enheter, eller hver enhet som samsvarer med søket, og deretter:
+
+- **Legg til i overvåking** importerer dem slik vertene fra en skanning importeres (se [Import av det en skanning fant](#import-av-det-en-skanning-fant)), med de samme valgene: hvor ofte de sjekkes, og om hver får en monitor fra en monitormal. En **Enhetsrolle** sier hva de er, og en **SNMP-påloggingsprofil** går gjennom dem; uten profil pinges en enhet og gås gjennom med standardprofilen til lokasjonen når lokasjonen har en. Hver enhet havner på lokasjonen der den ble sett, beholder MAC-adressen den ble sett med, og polles av sonden til svitsjen som så den. En enhet som allerede er lagt til, men ennå ikke har en monitor, får en fra malen du velger, og ingenting annet ved den endres: Vinduet nevner de nye enhetene og dem som får en monitor, hver for seg, og åpner på **Én monitor for hver enhet** når alle de valgte enhetene allerede er lagt til. En enhet som allerede har en monitor, holdes utenfor, og det samme gjør en enhet som ennå ikke har en IP-adresse, til ARP-tabellen til en ruter eller en nettverkskontroller rapporterer en: Vinduet nevner begge, med grunnen. Ingenting legges til to ganger: En enhet der MAC-adressen allerede tilhører en enhet i prosjektet, eller der IP-adressen allerede tilhører en enhet på lokasjonen, viser **Allerede lagt til**. Importen kjører på serveren, så du kan lukke vinduet: Listen viser importen til den er ferdig.
+- **Skjul på kartet** tar dem av topologikartet for alle i prosjektet når du har bekreftet. Ingenting slettes, og en overvåket enhet skjules aldri: Kartet tegner den som enheten den er, og overvåkingen dens endres ikke. **Vis på kartet** setter dem tilbake, og **Vis dem** ved kartets antall skjulte noder viser alle skjulte noder i prosjektet igjen på én gang.
+
+Knappene på en rad gjør det samme for én enhet. På kartet står IP-adressen til en node under navnet, og søket finner også en node på IP-adressen eller MAC-adressen, uansett hvordan en svitsj skrev den. Klikk på en oppdaget enhet på kartet, så tilbyr panelet **Legg til i overvåking**, som legger den til på samme måte, og **Skjul på kartet**.
+
+En enhet som ikke er sett på 30 dager, fjernes fra listen og kartet, med mindre den overvåkes, er klassifisert eller er lagt til eller endret av noen. Linjen under listen sier hvor lenge enheter blir værende; Prosjekteiere og Prosjektadministratorer endrer det under **Flere innstillinger → Usette enheter → Fjern etter**: 7, 14, 30, 60, 90, 180 eller 365 dager, eller **Aldri**. Listen kontrolleres hver time, og ingenting en svitsj eller kontroller har sett, fjernes mens den ikke rapporterer noe. En fjernet enhet som sees igjen, kommer tilbake som ny og vises på kartet, også om den var skjult før. Fjernede enheter blir værende i databasen i 30 dager og slettes deretter for godt, på alle installasjoner, også selvhostede.
 
 ### Velg oppsettet kartet åpner med
 
 **Map options → Arrange the map** legger ut kartet som **Automatisk**, **By network layer**, **Concentric**, **Hub and spoke** eller **Parent and child**. Kartet åpner med oppsettet som er merket **Standard**: **Automatisk** for alle enheter og **By network layer** for en lokasjon, med mindre prosjektet ditt har valgt et oppsett for alle. Alle kan bytte oppsett mens de ser på kartet; neste gang åpner det med standarden igjen.
 
-Prosjekteiere og prosjektadministratorer velger standarden: bytt til et oppsett og velg **Make default for everyone**. Deretter åpner hver visning av enhetskartet med det: **Enhetstopologi**, en lokasjon på **Kart** og fanen **Nettverk** under **Topologi**. På standardoppsettet sender **Clear default** hvert kart tilbake til sin egen standard. Flyttede posisjoner lagres for hvert oppsett i nettleseren din, så kartet åpner med plasseringen du laget i det oppsettet.
+Prosjekteiere og Prosjektadministratorer velger standarden: bytt til et oppsett og velg **Make default for everyone**. Deretter åpner hver visning av enhetskartet med det: **Enhetstopologi**, en lokasjon på **Kart** og fanen **Nettverk** under **Topologi**. På standardoppsettet sender **Clear default** hvert kart tilbake til sin egen standard. Flyttede posisjoner lagres for hvert oppsett i nettleseren din, så kartet åpner med plasseringen du laget i det oppsettet.
+
+### Finn frem i et stort nettverk
+
+I oppsettet **Parent and child** tegner en enhet med seks eller flere enheter som ikke har noe under seg, dem som et kompakt rutenett under seg i stedet for én lang rad, koblet med rettvinklede linjer som ikke krysser noen enhet eller noe navn. Oppsettet velger rutenettformen som får hele kartet til å passe på skjermen i størst mulig størrelse.
+
+En enhet med noe under seg har en knapp `−` under navnet: velg den for å skjule grenen til enheten og antallet enheter den inneholder, for eksempel `+24`, og velg antallet for å vise den igjen. **Skjul alle grener** og **Vis alle grener**, ved siden av zoomknappene, folder kartet sammen til en oversikt og ut igjen. Nettleseren din husker skjulte grener for hver lokasjon.
+
+For å se én gren for seg selv klikker du på enheten og velger **Vis bare denne grenen**. Kartet viser da enheten og alt under den, med stien fra toppen av nettverket øverst: velg et trinn for å utvide visningen til grenen til den enheten, eller **Vis hele kartet** for å se alt igjen.
+
+Søket flytter kartet til enhetene det finner. Pilene ved siden av antall treff, eller Enter i søkefeltet, går til hvert treff etter tur og markerer det med en ring. I oppsettet **Parent and child** forblir stien fra toppen av nettverket ned til hvert treff uthevet, og et treff i en skjult gren telles også, med en knapp som åpner grenene det ligger i.
+
+Når du har dratt enheter, bytter en bryter øverst på kartet mellom **Tilpasset oppsett · 2 flyttet** og **Opprinnelig oppsett**: det opprinnelige oppsettet er kartet slik OneUptime ordner det, og det tilpassede oppsettet ditt beholdes til du bytter tilbake. **Reset layout** forkaster det.
 
 ### Eksporter kartet som PDF
 
-**Eksporter PDF**, øverst på kartet, laster ned kartet du ser på som en PDF du kan legge ved en vurdering, en endringsforespørsel eller en hendelsesgjennomgang, eller lese frakoblet. Hver visning av enhetskartet har den: **Enhetstopologi**, en lokasjon på **Kart** og fanen **Nettverk** under **Topologi**.
+**Eksporter PDF**, øverst på kartet, laster ned kartet du ser på som en PDF du kan legge ved en vurdering, en endringsforespørsel eller en hendelsesgjennomgang, eller lese offline. Hver visning av enhetskartet har den: **Enhetstopologi**, en lokasjon på **Kart** og fanen **Nettverk** under **Topologi**.
 
 PDF-en inneholder:
 
@@ -1003,7 +1178,7 @@ Et klikk på en administrert enhet på kartet åpner skuffen dens, og skuffens s
 - **Ping** sender fem ICMP-ekkoforespørsler til enheten og rapporterer om den svarte, laveste, gjennomsnittlige og høyeste svartid, jitter og pakketap. En enhet som svarer på noen av dem, rapporteres som tilgjengelig, med pakketap.
 - **Traceroute** rapporterer veien fra sonden til enheten hopp for hopp — hoppnummeret, verten som svarte, og svartiden — med hopp uten svar merket `* * *` og, når ruten ikke nådde enheten, hoppet der den brøt sammen.
 
-Begge kjører fra enhetens tildelte sonde, ikke fra OneUptime-serveren, så svaret er utsikten fra der enheten faktisk overvåkes. Sonden henter forespørselen innen omtrent ti sekunder, og resultatet vises så snart den rapporterer tilbake. Hvis sonden ikke har svart innen to minutter, sier skuffen det og foreslår å kontrollere at sonden er online og kjører en versjon som støtter diagnostikk. En enhet uten sonde viser en merknad som peker på siden **Innstillinger** i stedet for knappene. Å kjøre en diagnostikk krever tillatelsen **Create Network Device Diagnostic**, som prosjektmedlemmer har; uten den er knappene skjult, men svartidsdiagrammet vises fortsatt.
+Begge kjører fra enhetens tildelte sonde, ikke fra OneUptime-serveren, så svaret er utsikten fra der enheten faktisk overvåkes. Sonden henter forespørselen innen omtrent ti sekunder, og resultatet vises så snart den rapporterer tilbake. Hvis sonden ikke har svart innen to minutter, sier skuffen det og foreslår å kontrollere at sonden er online og kjører en versjon som støtter diagnostikk. En enhet uten sonde viser en merknad som peker på siden **Innstillinger** i stedet for knappene. Å kjøre en diagnostikk krever tillatelsen **Create Network Device Diagnostic**, som Prosjektmedlemmer har; uten den er knappene skjult, men svartidsdiagrammet vises fortsatt.
 
 Resultatene beholdes i to dager og slettes deretter. De samme verktøyene finnes på enhetens oversikt, på kortet **Connectivity tools**, for når du kommer til enheten i stedet for til kartet.
 
@@ -1018,7 +1193,7 @@ For det må kartet vite hvilken lært MAC som er enhetens. Det finnes to måter,
 
 Svitsjen enheten henger på, trenger også **Collect Connected Endpoints** slått på: det er derfra porten kommer. Adresser matches innenfor enhetens lokasjon, siden hver filial har en `10.0.0.5`; en MAC treffer uansett lokasjon.
 
-En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) gjør alt dette uten at noe må slås på. Klientlisten til Meraki viser hvilken svitsj og port hver klient er på, så en enhet plasseres så snart den svitsjen er en nettverksenhet her, på samme lokasjon. Listen gir også enheten MAC-adressen, og det Meraki kaller en klient, vises i kolonnen **Vertsnavn** under **Endepunkter**. Den leses hver andre time, så en ny enhet kan bruke så lang tid på å dukke opp. Så lenge Meraki rapporterer en klient, går porten dens foran en gjennomgått videresendingstabell, fordi Meraki kan skille en tilgangsport fra en opplink. En Wi-Fi-klient plasseres bare på tilgangspunktet sitt når den er en enhet her: Telefonene på et gjestenettverk holdes utenfor kartet.
+En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) gjør alt dette uten at noe må slås på. Klientlisten til Meraki viser hvilken svitsj og port hver klient er på, så en enhet plasseres så snart den svitsjen er en nettverksenhet her, på samme lokasjon. Listen gir også enheten MAC-adressen, og det Meraki kaller en klient, er navnet på enheten under **Oppdagede enheter** og på kartet, med mindre du gir den en egen klassifisering. Den leses hver andre time, så en ny enhet kan bruke så lang tid på å dukke opp. Så lenge Meraki rapporterer en klient, går porten dens foran en gjennomgått videresendingstabell, fordi Meraki kan skille en tilgangsport fra en opplink. En Wi-Fi-klient plasseres bare på tilgangspunktet sitt når den er en enhet her: Telefonene på et gjestenettverk holdes utenfor kartet.
 
 Enhetens oversikt har et kort **Koblet til** som navngir svitsjen, porten og VLAN-et. En svitsj, ruter eller brannmur som rapporterer naboene sine over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (en lenke når den er en enhet her) og porten i den andre enden, med **Åpne kartet** ved siden av. På kartet viser enhetens skuff det samme under **Koblet til**, og lenkens skuff sier at den ble lært fra svitsjens videresendingstabell. Parent-Child-visningen tegner enheten under svitsjen. En lenke du har tegnet for hånd under **Enhetslenker** for det samme paret, slås sammen med den lærte i stedet for å doble den: den lærte porten erstatter en feilskrevet, og en forelder du har satt på den håndtegnede lenken, beholdes.
 
@@ -1045,7 +1220,7 @@ Enhetens oversikt har et kort **Koblet til** som navngir svitsjen, porten og VLA
 En enhet viser **Venter** så lenge ingenting har rapportert om den ennå. Les tillegget ved siden av statusen:
 
 - **Ingen sonde**: tildel en sonde, eller slå **Polling Enabled** på igjen. Ingenting poller enheten før du gjør det.
-- **Ingen overvåking**: enheten har [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor) uten noe bundet. Bind en monitor, eller bruk **Switch to Probe Polling** slik at sonden pinger den.
+- **Ingen monitor**: enheten har [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor) uten noe bundet. Bind en monitor, eller bruk **Switch to Probe Polling** slik at sonden pinger den.
 - Ingen tillegg i det hele tatt: enheten har en sonde og venter på første polling. I en stor flåte deler en sonde ut et begrenset antall enheter per syklus, så den første pollingen kan ta lengre tid enn enhetens intervall.
 
 Hvis en enhet med bare ping blir stående som Venter i timevis mens enheter med påloggingsinformasjon på den samme sonden går fint, sjekk den sondens versjon. En sonde fra før polling med ping først kan ikke pinge en enhet, og å gi den en enhet uten påloggingsinformasjon ville fått den til å walke med en standard-community og rapportere en frisk enhet som Down. Derfor holder serveren tilbake enheter med bare ping fra en gammel sonde og logger én advarsel per batch som navngir sonden og hvor mange enheter den holdt tilbake. De enhetene blir stående som Venter, synlig ventende og aldri feilaktig Down, til sonden oppgraderes; da rapporterer de ved neste syklus uten at noe annet må gjøres.
@@ -1110,6 +1285,14 @@ Når enhetene er der, men ikke monitorene: enheter og monitorer er separat arbei
 - Publiser og tillat UDP 162 hele veien til sonden, eller porten i `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Sjekk at enhetens vertsnavn, eller en av **Andre adresser**, er adressen den sender traps fra: det er slik traps matches mot enheter.
 - Sjekk sondens logger for bindingsfeil: porten er i bruk, eller det mangler rettigheter til en port under 1024.
+:::
+
+:::details SNMPv3-traps avvises
+- Åpne **Monitorer → Innstillinger → Sonder** og velg sonden: Kortet **SNMP-traps** viser hver avviste kilde med årsak og hva som må endres.
+- SNMPv3-brukeren må høre til en enhet som er tildelt den sonden: enhetens egen påloggingsinformasjon, påloggingsprofilen dens eller standarden for lokasjonen dens. En bruker på en enhet som er tildelt en annen sonde, teller ikke.
+- En inform trenger i tillegg sondens motor-ID, som vises på samme kort. En enhet som har fått en feil, står oppført som avsender til en annen motor-ID.
+- På en global sonde finnes det ikke noe slikt kort: sidene **Oversikt** og **Logger** for hver enhet viser avvisningene som kom fra den, også for en enhet som er lagt til med DNS-navnet sitt.
+- Etter en endring tar sonden i bruk de nye brukerne innen ett minutt.
 :::
 
 :::details Test SNMP fra sondens nettverk

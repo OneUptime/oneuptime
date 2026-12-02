@@ -37,6 +37,11 @@ import {
   MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH,
 } from "../../Types/Telemetry/AttributeSuggestionLimits";
 import crypto from "crypto";
+import IsNull from "../../Types/BaseDatabase/IsNull";
+import {
+  DashboardResourceScope,
+  getDashboardResourceScopeAttributes,
+} from "../../Types/Dashboard/DashboardResourceScope";
 import AnalyticsDatabaseService, {
   DbJSONResponse,
   Results,
@@ -103,6 +108,17 @@ export interface AttributeValueLookupWindow {
  */
 const ROWS_WITH_KEY_LIMIT: number = 10000;
 const ROWS_READ_BUDGET: number = 1000000;
+
+/*
+ * Shared row-scan budget for suggestion / key-discovery reads. ClickHouse
+ * stops reading after ROWS_READ_BUDGET rows and returns the keys / values
+ * discovered so far as a complete document (read_overflow_mode = 'break'),
+ * while the wall-clock time limit always stops with 'throw'.
+ */
+const ROWS_READ_BUDGET_SETTINGS: Record<string, number | string> = {
+  max_rows_to_read: ROWS_READ_BUDGET,
+  read_overflow_mode: "break",
+};
 
 /*
  * The window a lookup reads. The explorers send the time range on screen, so
@@ -277,33 +293,47 @@ export class TelemetryAttributeService {
       return cachedEntry.attributes;
     }
 
-    let attributes: Array<string> = [];
+    /*
+     * Coalesce concurrent cold / stale cache misses for the same key list
+     * (e.g. multiple dashboard tabs loading at once) into a single bounded
+     * ClickHouse scan.
+     */
+    const attributes: Array<string> = await SingleFlight.run(
+      `telemetry-attributes:${cacheKey}`,
+      async (): Promise<Array<string>> => {
+        let fetched: Array<string> = [];
 
-    try {
-      attributes = await TelemetryAttributeService.fetchAttributesFromDatabase({
-        projectId: data.projectId,
-        source,
-        metricName: data.metricName,
-        serviceFilter: data.serviceFilter,
-      });
-    } catch (error) {
-      if (cachedEntry) {
-        return cachedEntry.attributes;
-      }
+        try {
+          fetched = await TelemetryAttributeService.fetchAttributesFromDatabase(
+            {
+              projectId: data.projectId,
+              source,
+              metricName: data.metricName,
+              serviceFilter: data.serviceFilter,
+            },
+          );
+        } catch (error) {
+          if (cachedEntry) {
+            return cachedEntry.attributes;
+          }
 
-      throw error;
-    }
+          throw error;
+        }
 
-    await TelemetryAttributeService.storeAttributesInCache(
-      cacheKey,
-      attributes,
+        await TelemetryAttributeService.storeAttributesInCache(
+          cacheKey,
+          fetched,
+        );
+
+        if (fetched.length === 0 && cachedEntry) {
+          return cachedEntry.attributes;
+        }
+
+        return fetched;
+      },
     );
 
-    if (attributes.length === 0 && cachedEntry) {
-      return cachedEntry.attributes;
-    }
-
-    return attributes;
+    return [...attributes];
   }
 
   private static getCacheKey(
@@ -365,7 +395,7 @@ export class TelemetryAttributeService {
   }
 
   private static getLookbackStartDate(): Date {
-    return OneUptimeDate.addRemoveDays(
+    return OneUptimeDate.addRemoveDurationInDays(
       OneUptimeDate.getCurrentDate(),
       -TelemetryAttributeService.LOOKBACK_WINDOW_IN_DAYS,
     );
@@ -453,16 +483,19 @@ export class TelemetryAttributeService {
 
   /*
    * The key list runs to the explorers' time limit and stops with 'throw'
-   * (INTERACTIVE_READ_TIME_LIMIT). It used to say 'break', which reads a
-   * stopped aggregation as an empty answer it never was (see
-   * ClickhouseReadResult); a stop now fails the read, and fetchAttributes
-   * answers with the last list it had, if it has one.
+   * (INTERACTIVE_READ_TIME_LIMIT), bounds scan memory (4 threads, 8192-row
+   * blocks), and caps rows scanned via ROWS_READ_BUDGET_SETTINGS so a busy
+   * project cannot trigger an unbounded 24h full-table key scan.
    */
-  private static keyListSettings(): string {
+  private static keyListSettings(withRowsBudget: boolean): string {
     return getQuerySettings({
       maxExecutionTimeInSeconds:
         INTERACTIVE_READ_TIME_LIMIT.maxExecutionTimeInSeconds,
       timeoutOverflowMode: INTERACTIVE_READ_TIME_LIMIT.timeoutOverflowMode,
+      boundScanMemory: true,
+      additionalSettings: withRowsBudget
+        ? ROWS_READ_BUDGET_SETTINGS
+        : undefined,
     });
   }
 
@@ -548,7 +581,7 @@ export class TelemetryAttributeService {
       data.serviceFilter || {},
     );
 
-    statement.append(TelemetryAttributeService.keyListSettings());
+    statement.append(TelemetryAttributeService.keyListSettings(true));
 
     return statement;
   }
@@ -627,6 +660,12 @@ export class TelemetryAttributeService {
     serviceFilter?: TelemetryServiceFilter | undefined;
     startTime?: Date | undefined;
     endTime?: Date | undefined;
+    /*
+     * Only the values on one kind of resource's telemetry: a template's Host
+     * variable offers hosts, never a Docker host's or a pod's name
+     * (DashboardResourceScope, issue #11258).
+     */
+    resourceScope?: DashboardResourceScope | undefined;
   }): Promise<string[]> {
     const source: TelemetrySource | null = this.getTelemetrySource(
       data.telemetryType,
@@ -668,6 +707,7 @@ export class TelemetryAttributeService {
       window: window,
       attributeKey: data.attributeKey,
       searchText: searchText,
+      resourceScope: data.resourceScope,
     });
 
     const cached: AttributeValueSuggestionCacheEntry | undefined =
@@ -700,6 +740,7 @@ export class TelemetryAttributeService {
               searchText: searchText,
               serviceFilter: data.serviceFilter,
               window: window,
+              resourceScope: data.resourceScope,
             });
 
           TelemetryAttributeService.valueCache.setValues(cacheKey, found);
@@ -775,6 +816,7 @@ export class TelemetryAttributeService {
     window: AttributeValueLookupWindow;
     attributeKey: string;
     searchText?: string | undefined;
+    resourceScope?: DashboardResourceScope | undefined;
   }): string {
     const question: string = JSON.stringify([
       data.telemetryType,
@@ -786,6 +828,7 @@ export class TelemetryAttributeService {
       data.window.endTime.getTime(),
       data.attributeKey,
       data.searchText || "",
+      data.resourceScope || "",
     ]);
 
     return `${data.projectId.toString()}:${crypto
@@ -810,10 +853,7 @@ export class TelemetryAttributeService {
       timeoutOverflowMode: SUGGESTION_READ_TIME_LIMIT.timeoutOverflowMode,
       boundScanMemory: true,
       additionalSettings: withRowsBudget
-        ? {
-            max_rows_to_read: ROWS_READ_BUDGET,
-            read_overflow_mode: "break",
-          }
+        ? ROWS_READ_BUDGET_SETTINGS
         : undefined,
     });
   }
@@ -826,6 +866,7 @@ export class TelemetryAttributeService {
     searchText?: string | undefined;
     serviceFilter?: TelemetryServiceFilter | undefined;
     window?: AttributeValueLookupWindow | undefined;
+    resourceScope?: DashboardResourceScope | undefined;
   }): Statement {
     const window: AttributeValueLookupWindow =
       data.window ||
@@ -843,6 +884,7 @@ export class TelemetryAttributeService {
           searchText: data.searchText,
           window: window,
           serviceFilter: data.serviceFilter,
+          resourceScope: data.resourceScope,
         },
       );
     }
@@ -950,8 +992,11 @@ export class TelemetryAttributeService {
       source: TelemetrySource;
       attributeKey: string;
       searchText?: string | undefined;
+      resourceScope?: DashboardResourceScope | undefined;
     },
   ): void {
+    TelemetryAttributeService.appendResourceScopeFilter(statement, data);
+
     statement.append(
       SQL`
           AND ${data.source.attributesColumn}[${{
@@ -981,6 +1026,42 @@ export class TelemetryAttributeService {
     }
   }
 
+  /*
+   * Only rows of the kind a scoped variable picks among
+   * (DashboardResourceScope): the kind's identity present and not empty,
+   * each attribute that rules a row out of it empty. The same rows its
+   * widgets read (DashboardVariableInterpolation), over the exact keys the
+   * kind's resources are stored under, so a direct map subscript, as the
+   * key itself is read above: a missing key reads as ''.
+   */
+  private static appendResourceScopeFilter(
+    statement: Statement,
+    data: {
+      source: TelemetrySource;
+      resourceScope?: DashboardResourceScope | undefined;
+    },
+  ): void {
+    if (!data.resourceScope) {
+      return;
+    }
+
+    const scopeAttributes: Record<string, unknown> =
+      getDashboardResourceScopeAttributes(data.resourceScope);
+
+    for (const key of Object.keys(scopeAttributes)) {
+      const isEmpty: boolean = scopeAttributes[key] instanceof IsNull;
+
+      statement.append(
+        SQL`
+          AND ${data.source.attributesColumn}[${{
+            type: TableColumnType.Text,
+            value: key,
+          }}] `,
+      );
+      statement.append(isEmpty ? SQL`= ''` : SQL`!= ''`);
+    }
+  }
+
   private static async fetchAttributeValuesFromDatabase(data: {
     projectId: ObjectID;
     source: TelemetrySource;
@@ -989,6 +1070,7 @@ export class TelemetryAttributeService {
     searchText?: string | undefined;
     serviceFilter?: TelemetryServiceFilter | undefined;
     window: AttributeValueLookupWindow;
+    resourceScope?: DashboardResourceScope | undefined;
   }): Promise<Array<string>> {
     const statement: Statement =
       TelemetryAttributeService.buildAttributeValuesStatement(data);
@@ -1074,7 +1156,7 @@ export class TelemetryAttributeService {
         }}
         AND NOT empty(${attributeKeysColumn})`);
 
-    statement.append(TelemetryAttributeService.keyListSettings());
+    statement.append(TelemetryAttributeService.keyListSettings(false));
 
     return statement;
   }
@@ -1094,6 +1176,7 @@ export class TelemetryAttributeService {
     searchText?: string | undefined;
     window: AttributeValueLookupWindow;
     serviceFilter?: TelemetryServiceFilter | undefined;
+    resourceScope?: DashboardResourceScope | undefined;
   }): Statement {
     const statement: Statement = SQL`
       SELECT DISTINCT ${data.source.attributesColumn}[${{

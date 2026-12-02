@@ -38,7 +38,10 @@ import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateT
 import URL from "../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "../../../Types/Date";
-import { INCIDENT_ALERT_IDS_TO_LINK_KEY } from "../../../Types/Incident/IncidentAlertLink";
+import {
+  INCIDENT_ALERT_IDS_TO_LINK_KEY,
+  INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
+} from "../../../Types/Incident/IncidentAlertLink";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
@@ -98,6 +101,10 @@ const NOTHING_CARRIED: Record<string, unknown> = {
   acknowledgedAlertStateId: null,
   alertIdsToAcknowledge: [],
   declaredByAlertIncidentRuleName: null,
+  // No alerts: no alert owners to carry over.
+  carryOverAlertOwners: false,
+  // When its feed starts, taken before it is written (#10911).
+  feedStartsAt: expect.any(Date),
 };
 
 type HookFunction = (...args: Array<unknown>) => Promise<unknown>;
@@ -378,6 +385,90 @@ describe("IncidentService.onBeforeCreate with alerts to link", () => {
         .alertIdsToLink,
     ).toHaveLength(1);
   });
+
+  /*
+   * #10867: an incident declared from alerts is owned by the alerts'
+   * owners - every way it is declared - unless the declaration says
+   * otherwise (the dashboard does, once its Owners field holds them).
+   */
+  describe("carrying over the alerts' owners", () => {
+    type Carried = { carryOverAlertOwners: boolean };
+
+    test("is on for an incident declared from alerts, unless asked otherwise", async () => {
+      const result: OnCreate<Incident> = await onBeforeCreate({
+        [INCIDENT_ALERT_IDS_TO_LINK_KEY]: [ALERT_ID],
+      });
+
+      expect((result.carryForward as Carried).carryOverAlertOwners).toBe(true);
+    });
+
+    test("is on when the declaration asks for it in so many words", async () => {
+      const result: OnCreate<Incident> = await onBeforeCreate({
+        [INCIDENT_ALERT_IDS_TO_LINK_KEY]: [ALERT_ID],
+        [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: true,
+      });
+
+      expect((result.carryForward as Carried).carryOverAlertOwners).toBe(true);
+    });
+
+    test("is off when the declaration says false: the dashboard's Owners field holds them", async () => {
+      const result: OnCreate<Incident> = await onBeforeCreate({
+        [INCIDENT_ALERT_IDS_TO_LINK_KEY]: [ALERT_ID],
+        [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: false,
+      });
+
+      expect((result.carryForward as Carried).carryOverAlertOwners).toBe(false);
+    });
+
+    test("a null value is no value: the default stands", async () => {
+      const result: OnCreate<Incident> = await onBeforeCreate({
+        [INCIDENT_ALERT_IDS_TO_LINK_KEY]: [ALERT_ID],
+        [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: null,
+      });
+
+      expect((result.carryForward as Carried).carryOverAlertOwners).toBe(true);
+    });
+
+    test("is off for an incident declared from no alerts, and false is accepted there", async () => {
+      const result: OnCreate<Incident> = await onBeforeCreate({
+        [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: false,
+      });
+
+      expect(result.carryForward).toEqual(NOTHING_CARRIED);
+      expect(counter).toHaveBeenCalledTimes(1);
+    });
+
+    test("true without alerts is refused before an incident number is taken", async () => {
+      await expect(
+        onBeforeCreate({ [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: true }),
+      ).rejects.toThrow(
+        `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} only applies when the incident is declared from alerts: send the alert ids in ${INCIDENT_ALERT_IDS_TO_LINK_KEY}.`,
+      );
+
+      expect(counter).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ["text", "false"],
+      ["a number", 0],
+      ["a list", [true]],
+      ["an object", { carry: true }],
+    ])(
+      "%s is refused before an incident number is taken",
+      async (_label: string, value: unknown) => {
+        await expect(
+          onBeforeCreate({
+            [INCIDENT_ALERT_IDS_TO_LINK_KEY]: [ALERT_ID],
+            [INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY]: value as never,
+          }),
+        ).rejects.toThrow(
+          `${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY} must be true or false.`,
+        );
+
+        expect(counter).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
 
 describe("IncidentService.onCreateSuccess links the alerts it was declared with", () => {
@@ -627,7 +718,14 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
       return chain[name]!.mock.invocationCallOrder[0]!;
     }
 
-    test("the alerts are announced once, after Incident Created and the workspace channels", async () => {
+    /*
+     * #10911: declaring the incident from the alerts is what made it, so the
+     * announcement is the chain's first step - ahead of its first state, its
+     * owners, its channels and "Incident Created". Its message waits for
+     * "Incident Created" in the incident's channels
+     * (WorkspaceCreatedMessageFirst).
+     */
+    test("the alerts are announced once, first: before the first state, the channels and Incident Created", async () => {
       await onCreateSuccess(
         { alertIdsToLink: alertIds },
         createdIncident(USER_ID),
@@ -646,13 +744,34 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
 
       const summaryOrder: number = summary.mock.invocationCallOrder[0]!;
 
-      expect(order("handleIncidentWorkspaceOperationsAsync")).toBeLessThan(
-        summaryOrder,
-      );
-      expect(order("createIncidentFeedAsync")).toBeLessThan(summaryOrder);
-      // ...and it is the very next step, ahead of the rest of the chain.
       expect(summaryOrder).toBeLessThan(
         order("handleIncidentStateChangeAsync"),
+      );
+      expect(summaryOrder).toBeLessThan(
+        order("handleIncidentWorkspaceOperationsAsync"),
+      );
+      expect(summaryOrder).toBeLessThan(order("createIncidentFeedAsync"));
+    });
+
+    /*
+     * Its entry is filed a millisecond before the incident's feed starts,
+     * where "Incident Created" is filed: the first two lines of the feed,
+     * in that order, whenever each is written (#10911).
+     */
+    test("the announcement is filed just before the feed starts, and Incident Created as it starts", async () => {
+      const feedStartsAt: Date = new Date("2026-11-24T11:30:00.000Z");
+
+      await onCreateSuccess(
+        { alertIdsToLink: alertIds, feedStartsAt: feedStartsAt },
+        createdIncident(USER_ID),
+      );
+      await settle();
+
+      expect(
+        (summary.mock.calls[0]![0] as { postedAt?: Date }).postedAt,
+      ).toEqual(new Date("2026-11-24T11:29:59.999Z"));
+      expect(chain["createIncidentFeedAsync"]!.mock.calls[0]![2]).toEqual(
+        feedStartsAt,
       );
     });
 
@@ -771,7 +890,7 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
     });
   });
 
-  describe("a private incident takes on the alerts' owners", () => {
+  describe("an incident takes on the alerts' owners", () => {
     const alertIds: Array<ObjectID> = [
       new ObjectID(ALERT_ID),
       new ObjectID(ALERT_ID_2),
@@ -781,7 +900,7 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
       return chain[name]!.mock.invocationCallOrder[0]!;
     }
 
-    test("the owners are added once the incident's channels exist, after Incident Created and the announcement", async () => {
+    test("the owners are added after the announcement and the first state, before the channels are opened and Incident Created is posted", async () => {
       await onCreateSuccess(
         { alertIdsToLink: alertIds },
         createdIncident(USER_ID, true),
@@ -797,17 +916,20 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
       });
 
       /*
-       * The owners' own hooks invite them to the incident's Slack / Teams
-       * channels, so the copy must come after the step that records them.
+       * #11146: a notification rule that asks who owns the incident is
+       * matched on them when its channels are opened and "Incident
+       * Created" is posted, so the copy comes before both. The channels'
+       * setup invites them (NotificationRuleInvites), and their "owner
+       * added" messages follow "Incident Created".
        */
       const copyOrder: number = copyOwners.mock.invocationCallOrder[0]!;
 
-      expect(order("handleIncidentWorkspaceOperationsAsync")).toBeLessThan(
-        copyOrder,
-      );
-      expect(order("createIncidentFeedAsync")).toBeLessThan(copyOrder);
       expect(summary.mock.invocationCallOrder[0]!).toBeLessThan(copyOrder);
-      expect(copyOrder).toBeLessThan(order("handleIncidentStateChangeAsync"));
+      expect(order("handleIncidentStateChangeAsync")).toBeLessThan(copyOrder);
+      expect(copyOrder).toBeLessThan(
+        order("handleIncidentWorkspaceOperationsAsync"),
+      );
+      expect(copyOrder).toBeLessThan(order("createIncidentFeedAsync"));
     });
 
     test("an incident a privacy rule makes private takes on the owners too", async () => {
@@ -827,18 +949,104 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
       expect(copyOwners).toHaveBeenCalledTimes(1);
     });
 
-    test("a public incident keeps its owners as they are", async () => {
+    /*
+     * #10867: the alerts' owners own the incident whether or not it is
+     * private - they are the people working what it is about.
+     */
+    test("a public incident takes on the owners too", async () => {
+      await onCreateSuccess(
+        { alertIdsToLink: alertIds, carryOverAlertOwners: true },
+        createdIncident(USER_ID, false),
+      );
+      await settle();
+
+      expect(copyOwners).toHaveBeenCalledTimes(1);
+      expect(copyOwners).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        alertIds: alertIds,
+      });
+    });
+
+    test("a carry-forward that does not say carries them over: it is the default", async () => {
       await onCreateSuccess(
         { alertIdsToLink: alertIds },
         createdIncident(USER_ID, false),
       );
       await settle();
 
-      expect(copyOwners).not.toHaveBeenCalled();
+      expect(copyOwners).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ["a public incident", false],
+      ["a private incident", true],
+    ])(
+      "%s declared with carryOverAlertOwners false takes on no alert owner: the Owners field said who",
+      async (_label: string, isPrivate: boolean) => {
+        await onCreateSuccess(
+          { alertIdsToLink: alertIds, carryOverAlertOwners: false },
+          createdIncident(USER_ID, isPrivate),
+          userProps(Permission.ProjectMember),
+        );
+        await settle();
+
+        expect(copyOwners).not.toHaveBeenCalled();
+      },
+    );
+
+    /*
+     * Added before the owner rules run and the held "Incident Created"
+     * notification is let go: the alerts' owners are told of the incident
+     * by it, once, as every owner it starts with is.
+     */
+    test("the owners are added before the owner rules run, and before the owners handed over", async () => {
+      const ownerRules: jest.SpyInstance = jest
+        .spyOn(IncidentOwnerRuleEngineService, "applyRulesToIncident")
+        .mockResolvedValue(undefined as never);
+      const addOwners: jest.SpyInstance = jest
+        .spyOn(IncidentService, "addOwners")
+        .mockResolvedValue({
+          userIds: [],
+          teamIds: [],
+          notAdded: [],
+        } as never);
+
+      const incident: Incident = createdIncident(USER_ID, false);
+
+      await callHook<Incident>(
+        IncidentService,
+        "onCreateSuccess",
+        {
+          createBy: {
+            data: incident,
+            props: userProps(Permission.ProjectMember),
+            miscDataProps: { ownerUsers: [OTHER_USER_ID] },
+          },
+          carryForward: { alertIdsToLink: alertIds },
+        },
+        incident,
+      );
+      await settle();
+
+      const copyOrder: number = copyOwners.mock.invocationCallOrder[0]!;
+
+      expect(copyOrder).toBeLessThan(addOwners.mock.invocationCallOrder[0]!);
+      expect(copyOrder).toBeLessThan(ownerRules.mock.invocationCallOrder[0]!);
     });
 
     test("an incident declared without alerts never copies owners", async () => {
       await onCreateSuccess(null, createdIncident(USER_ID, true));
+      await settle();
+
+      expect(copyOwners).not.toHaveBeenCalled();
+    });
+
+    test("an incident declared without alerts copies none whatever the carry-forward says", async () => {
+      await onCreateSuccess(
+        { alertIdsToLink: [], carryOverAlertOwners: true },
+        createdIncident(USER_ID, false),
+      );
       await settle();
 
       expect(copyOwners).not.toHaveBeenCalled();
@@ -867,7 +1075,7 @@ describe("IncidentService.onCreateSuccess links the alerts it was declared with"
 
       expect(errorLog).toHaveBeenCalledWith(
         expect.stringContaining(
-          "Adding the owners of the alerts a private incident was declared from failed",
+          "Adding the owners of the alerts an incident was declared from failed",
         ),
         expect.anything(),
       );

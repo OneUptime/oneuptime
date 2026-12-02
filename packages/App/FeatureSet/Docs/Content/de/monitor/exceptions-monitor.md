@@ -49,11 +49,11 @@ Legen Sie in **Zu überwachende Ausnahmen** die Felder **Meldung enthält**, **A
 
 ### Weiter eingrenzen (optional)
 
-Öffnen Sie **Weitere Felder**, um nach Telemetrie-Dienst oder Infrastruktur-Entität zu filtern oder auch behobene und archivierte Ausnahmen zu zählen.
+Öffnen Sie **Weitere Felder**, um nach Telemetrie-Dienst oder Infrastruktur-Entität zu filtern, um nur nicht behandelte Ausnahmen zu zählen oder einige Typen auszuschließen, oder um auch behobene und archivierte Ausnahmen zu zählen.
 
 ### Festlegen, wann alarmiert wird
 
-Wählen Sie in **Wann alarmieren** eine **Bedingung**, die **Anzahl der Ausnahmen** und ein **Zeitfenster**. Der Satz darunter gibt die Regel in einfachen Worten wieder. Das Diagramm darunter zählt die passenden Ausnahmen in jedem Fenster der letzten Stunden, zeichnet die Zahl der Regel als Linie ein und sagt, wie oft die Regel alarmiert hätte. Seine Schaltfläche schlägt eine Zahl vor, die die Regel in dieser Zeit nicht überschritten hätte. **Alarm bei** legt fest, was die Regel vergleicht: **Ausnahmen**, **Neue Ausnahmen**, **Zurückgekommene Ausnahmen** oder **Ein Anstieg über das Übliche**. Das Diagramm wird nur für **Ausnahmen** gezeichnet. Mit **Ungewöhnlich hoch**, wie es **Ausnahmen steigen sprunghaft** einrichtet, gibt es keine Zahl einzugeben: Wählen Sie stattdessen eine **Empfindlichkeit**.
+Wählen Sie in **Wann alarmieren** eine **Bedingung**, die **Anzahl der Ausnahmen** und ein **Zeitfenster**. Der Satz darunter gibt die Regel in einfachen Worten wieder. Das Diagramm darunter zählt die passenden Ausnahmen in jedem Fenster der letzten Stunden, zeichnet die Zahl der Regel als Linie ein und sagt, wie oft die Regel alarmiert hätte. Seine Schaltfläche schlägt eine Zahl vor, die die Regel in dieser Zeit nicht überschritten hätte. **Warnung bei** legt fest, was die Regel vergleicht: **Ausnahmen**, **Neue Ausnahmen**, **Zurückgekommene Ausnahmen** oder **Ein Anstieg über das Übliche**. Das Diagramm wird nur für **Ausnahmen** gezeichnet. Mit **Ungewöhnlich hoch**, wie es **Ausnahmen steigen sprunghaft** einrichtet, gibt es keine Zahl einzugeben: Wählen Sie stattdessen eine **Empfindlichkeit**.
 
 ### Wählen, was passiert
 
@@ -72,8 +72,10 @@ Klicken Sie auf **Monitor erstellen**. Der Monitor öffnet sich auf seiner Seite
 | **Ausnahmetypen** | Ausnahmen eines dieser Typen, durch Kommas getrennt, etwa `TypeError, NullReferenceException`. Der Typname muss genau übereinstimmen. | Leer: jeder Typ |
 | **Umgebungen** | Ausnahmen aus einer dieser Umgebungen, durch Kommas getrennt – siehe [Umgebungen](#umgebungen). | Leer: jede Umgebung |
 | **Zeitfenster** (in **Wann alarmieren**) | Ausnahmen der letzten 5 Sekunden bis zu den letzten 24 Stunden. | **Letzte 5 Minuten** |
-| **Nach Telemetrie-Dienst filtern** (unter **Weitere Felder**) | Ausnahmen von einem der gewählten Dienste. | Leer: jeder Dienst |
+| **Nach Dienst filtern** (unter **Weitere Felder**) | Ausnahmen von einem der gewählten Dienste. | Leer: jeder Dienst |
 | **Nach Infrastruktur-Entität filtern** (unter **Weitere Felder**) | Ausnahmen von einem der gewählten Hosts, Pods, Container und anderen Entitäten. | Leer: jede Entität |
+| **Nur nicht behandelte Ausnahmen** (unter **Weitere Felder**) | Nur die Ausnahmen, die nicht abgefangen wurden, etwa ein Absturz: die, die der Ausnahmen-Explorer als **Nicht behandelt** markiert. Eine Ausnahme, die nicht angibt, ob sie abgefangen wurde, zählt als behandelt. | Aus |
+| **Ausnahmetypen ausschließen** (unter **Weitere Felder**) | Nicht die Ausnahmen dieser Typen, durch Kommas getrennt, etwa `ANR, Hang`. Der Typname muss genau übereinstimmen. Ein hier aufgeführter Typ wird auch dann ausgeschlossen, wenn **Ausnahmetypen** ihn ebenfalls aufführt. | Leer: kein Typ wird ausgeschlossen |
 | **Behobene Ausnahmen einbeziehen** (unter **Weitere Felder**) | Auch Ausnahmen zählen, die als behoben markiert sind. | Aus |
 | **Archivierte Ausnahmen einbeziehen** (unter **Weitere Felder**) | Auch Ausnahmen zählen, die archiviert sind. | Aus |
 
@@ -103,6 +105,17 @@ Wenn Sie den Monitor über die API erstellen, setzen Sie `environments` im `exce
 }
 ```
 
+Über die API ist **Nur nicht behandelte Ausnahmen** `unhandledOnly` und **Ausnahmetypen ausschließen** `excludedExceptionTypes`, eine Liste von Typnamen. Die Empfehlung **App Crashes** einer mobilen App setzt beides, um ihre Abstürze zu zählen und nicht ihre Hänger:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Wie er ausgewertet wird
 
 - **Jede Minute.** Ein Ausnahmen-Monitor wird nicht von Sonden geprüft, deshalb hat er kein Intervall zum Einstellen und keine Seite **Sonden & Intervall**.
@@ -116,7 +129,7 @@ Jede Statusänderung wird mit ihrem Grund in der **Status-Zeitachse** des Monito
 
 ## Kriterien
 
-Die Kriterien eines Ausnahmen-Monitors haben vier Arten von **Filtertyp**: **Exception Count**, die Anzahl der Ausnahmen, die im Fenster gepasst haben, sowie **New Exceptions**, **Regressed Exceptions** und **Exception Increase (in %)**, die unten beschrieben sind. **Wann alarmieren** richtet ein Kriterium ein, dessen **Bedingung** **Mehr als**, **Mindestens**, **Weniger als**, **Höchstens**, **Genau**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig** oder **Ungewöhnlich hoch oder niedrig** lautet. Für mehrere Kriterien oder eines mit mehr als einem Filter klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Filterbedingung** und einen **Wert**.
+Die Kriterien eines Ausnahmen-Monitors haben acht Arten von **Filtertyp**: **Anzahl der Ausnahmen**, die Anzahl der Ausnahmen, die im Fenster gepasst haben, sowie **Neue Ausnahmen**, **Erneut aufgetretene Ausnahmen**, **Anstieg der Ausnahmen (in %)**, **Sitzungen mit Ausnahmen (in %)**, **Sitzungen**, **Installationen mit Ausnahmen (in %)** und **Installationen**, die unten beschrieben sind. **Wann alarmieren** richtet ein Kriterium ein, dessen **Bedingung** **Mehr als**, **Mindestens**, **Weniger als**, **Höchstens**, **Genau**, **Ungewöhnlich hoch**, **Ungewöhnlich niedrig** oder **Ungewöhnlich hoch oder niedrig** lautet. Für mehrere Kriterien oder eines mit mehr als einem Filter klicken Sie in **Was passiert** unter **Weitere Felder** auf **Als eigene Kriterien bearbeiten**: Jedes Kriterium dort hat eine **Filterbedingung** und einen **Wert**.
 
 | Filterbedingung | Passt, wenn die Anzahl der Ausnahmen … |
 | --- | --- |
@@ -126,11 +139,11 @@ Die Kriterien eines Ausnahmen-Monitors haben vier Arten von **Filtertyp**: **Exc
 | **Kleiner als oder gleich** | den Wert erreicht oder darunter liegt |
 | **Gleich** | genau dem Wert entspricht |
 | **Ungleich** | alles außer dem Wert ist |
-| **Anomalously High** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
-| **Anomalously Low** | unter diesem Bereich liegt |
-| **Anomalous** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
+| **Anomal hoch** | über dem Bereich liegt, der für diese Stunde der Woche erwartet wird |
+| **Anomal niedrig** | unter diesem Bereich liegt |
+| **Anomal** | außerhalb dieses Bereichs liegt, in die eine oder andere Richtung |
 
-Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. Nur **Exception Count** hat sie: siehe [Sprünge gegenüber dem Normalen](#sprünge-gegenüber-dem-normalen).
+Die Anomaliebedingungen haben keinen **Wert**. Wählen Sie eine **Empfindlichkeit** – Niedrig, Mittel (der Standard) oder Hoch – und, in den eigenen Kriterien, ein **Baseline-Fenster** von 14 (der Standard), 28, 60 oder 90 Tagen. Nur **Anzahl der Ausnahmen** hat sie: siehe [Sprünge gegenüber dem Normalen](#sprünge-gegenüber-dem-normalen).
 
 Ein in „Monitor erstellen“ angelegter Ausnahmen-Monitor beginnt mit der Regel dessen, was Sie unter **Worüber soll dieser Monitor Sie informieren?** gewählt haben:
 
@@ -146,8 +159,8 @@ Ein über die API oder Terraform ohne Kriterien angelegter Ausnahmen-Monitor beg
 
 | Kriterium | Filter | Wirkung |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Größer als** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … has no exceptions | **Exception Count** **Gleich** `0` | Setzt den Monitor auf online |
+| Check if … has exceptions | **Anzahl der Ausnahmen** **Größer als** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Check if … has no exceptions | **Anzahl der Ausnahmen** **Gleich** `0` | Setzt den Monitor auf online |
 
 ## Neue, zurückgekommene und sprunghaft steigende Ausnahmen
 
@@ -155,11 +168,35 @@ Neben der Anzahl der Ausnahmen kann ein Ausnahmen-Monitor bei dem alarmieren, wo
 
 | Filtertyp | Was es im Fenster zählt |
 | --- | --- |
-| **New Exceptions** | Passende Ausnahmen, die zum ersten Mal gesehen wurden und weder behoben noch archiviert sind. |
-| **Regressed Exceptions** | Passende Ausnahmen, die Sie behoben haben, die zurückkamen und noch offen sind. |
-| **Exception Increase (in %)** | Wie weit die Anzahl passender Ausnahmen über der üblichen liegt: der Tag vor dem Fenster, je Fenster seiner Länge, mindestens eine. Zehn Ausnahmen nach einem ruhigen Tag ergeben 900 %. |
+| **Neue Ausnahmen** | Passende Ausnahmen, die zum ersten Mal gesehen wurden und weder behoben noch archiviert sind. |
+| **Erneut aufgetretene Ausnahmen** | Passende Ausnahmen, die Sie behoben haben, die zurückkamen und noch offen sind. |
+| **Anstieg der Ausnahmen (in %)** | Wie weit die Anzahl passender Ausnahmen über der üblichen liegt: der Tag vor dem Fenster, je Fenster seiner Länge, mindestens eine. Zehn Ausnahmen nach einem ruhigen Tag ergeben 900 %. |
 
 Neue und zurückgekommene Ausnahmen werden nach Dienst, Ausnahmetyp, Umgebung und Meldung gefiltert und auch nach Infrastruktur-Entität: Eine Ausnahme zählt, wenn eines ihrer Vorkommen im Fenster von einer der gewählten Entitäten kam.
+
+## Ein Anteil der Sitzungen
+
+Eine App auf Tausenden von Handys hat immer einige Abstürze, deshalb will ihr Team erfahren, wenn die Rate steigt. Für eine App, deren Spans `session.id` tragen, etwa eine mobile App, kann ein Ausnahmen-Monitor beim Anteil der Sitzungen alarmieren, in denen eine Ausnahme aufgetreten ist. Beide werden nur gelesen, wenn ein Kriterium sie prüft.
+
+| Filtertyp | Was es im Fenster liest |
+| --- | --- |
+| **Sitzungen mit Ausnahmen (in %)** | Der Anteil der Sitzungen des Fensters, in denen eine passende Ausnahme aufgetreten ist. Ohne Sitzung im Fenster gibt es keinen Anteil, und kein Kriterium, das ihn prüft, trifft zu. |
+| **Sitzungen** | Die Sitzungen des Fensters: die verschiedenen `session.id` der Spans der Dienste des Monitors. Kombinieren Sie diesen Filtertyp mit dem Anteil, damit der Anteil weniger Sitzungen keine Warnung auslöst. |
+
+Mit eingeschaltetem **Nur nicht behandelte Ausnahmen** und ausgeschlossenen Typen `ANR` und `Hang` ist der Anteil die Absturzrate einer mobilen App. Die Empfehlung **App Crash Rate** einer mobilen App alarmiert, wenn mehr als 1,09 % der Sitzungen einer Stunde abstürzen, die Rate, die Android vitals als schlechtes Verhalten wertet, sobald die Stunde mindestens 250 Sitzungen hat. **App ANR Rate** zählt nur `ANR` und `Hang`, über 0,47 %. Um eine solche Regel selbst zu schreiben, wählen Sie in **Wann alarmieren** unter **Warnung bei** die Option **Ein Anteil der Sitzungen**.
+
+## Ein Anteil der Installationen
+
+Auf einen Tag gerechnet ist die Rate, die Android vitals bewertet und die Play Console anzeigt, der Anteil der Installationen einer App, die abgestürzt sind: Stürzt die App einer Person fünfmal ab, ist das eine abgestürzte Installation. Für eine mobile App, deren Telemetrie ihre Installation nennt, kann ein Ausnahmen-Monitor bei diesem Anteil alarmieren, neben dem Anteil der Sitzungen oder an seiner Stelle.
+
+| Filtertyp | Was es im Fenster liest |
+| --- | --- |
+| **Installationen mit Ausnahmen (in %)** | Der Anteil der Installationen des Fensters, auf denen eine passende Ausnahme aufgetreten ist. Ohne Installation im Fenster gibt es keinen Anteil, und kein Kriterium, das ihn prüft, trifft zu. |
+| **Installationen** | Die Installationen des Fensters: die verschiedenen Installationen, die die Spans der Dienste des Monitors nennen. Kombinieren Sie diesen Filtertyp mit dem Anteil, damit der Anteil weniger Installationen keine Warnung auslöst. |
+
+Eine Installation ist, was die Ressource der App angibt: die `app.installation.id`, die OpenTelemetry Android ab Version 1.1 setzt, sonst die `device.id` einer iOS-App, ihre Anbieter-ID. Eine Android-Installation endet, wenn die App deinstalliert wird, daher ist eine Neuinstallation eine neue Installation. Eine iOS-Installation besteht, solange eine der Apps des Anbieters auf dem Gerät bleibt: Wird die einzige neu installiert, ist das eine neue Installation, wird eine von zweien neu installiert, nicht. Eine Installation gehört zum Fenster, wenn ihre App darin einen Span gesendet hat. Ein Absturz zählt auch dann, wenn seine Installation keinen gesendet hat, wie ein iOS-Absturz, den MetricKit einen Tag später meldet, und der Anteil übersteigt nie 100 %.
+
+**Daily Crash Rate** alarmiert, wenn an einem Tag mehr als 1,09 % von mindestens 250 Installationen abstürzen, und **Daily ANR Rate**, wenn mehr als 0,47 % von ihnen einen ANR oder einen Hänger haben. Um eine solche Regel selbst zu schreiben, wählen Sie in **Wann alarmieren** unter **Warnung bei** die Option **Ein Anteil der Installationen**.
 
 ## Sprünge gegenüber dem Normalen
 
@@ -188,12 +225,12 @@ Sie wollen einen Vorfall, wann immer die API in der Produktion eine Ausnahme wir
 | `TimeoutError` × 2 | keine | Aktiv | Nein: keine Umgebung |
 | `NullReferenceException` × 4 | `production` | Nach ihrem Auftreten behoben | Nein: behoben |
 
-Der **Exception Count** ist 3, also passt **Mehr als** `0`: Der Monitor geht offline, und ein Vorfall wird eröffnet. Sobald fünf Minuten ohne aktive Produktionsausnahme vergangen sind, trifft die Regel nicht mehr zu, der Monitor kehrt zu seinem Standardstatus zurück und der Vorfall behebt sich selbst.
+Die **Anzahl der Ausnahmen** ist 3, also passt **Mehr als** `0`: Der Monitor geht offline, und ein Vorfall wird eröffnet. Sobald fünf Minuten ohne aktive Produktionsausnahme vergangen sind, trifft die Regel nicht mehr zu, der Monitor kehrt zu seinem Standardstatus zurück und der Vorfall behebt sich selbst.
 
 ## Fehlerbehebung
 
 :::details Ausnahmen erscheinen im Explorer, aber der Monitor zählt 0
-Vergleichen Sie den Wert von **Umgebungen** mit dem Filter `env:` des Explorers: Der Abgleich ist exakt und unterscheidet Groß-/Kleinschreibung, und Ausnahmen ohne Umgebung werden ausgelassen, wenn der Filter gesetzt ist. Prüfen Sie dann, ob diese Ausnahmen behoben oder archiviert sind. Öffnen Sie die Seite **Kriterien** des Monitors (unter **Konfiguration**) und klicken Sie auf **Überwachungskriterien bearbeiten**: **Passende Ausnahmen** zeigt, worauf die Filter passen.
+Vergleichen Sie den Wert von **Umgebungen** mit dem Filter `env:` des Explorers: Der Abgleich ist exakt und unterscheidet Groß-/Kleinschreibung, und Ausnahmen ohne Umgebung werden ausgelassen, wenn der Filter gesetzt ist. Prüfen Sie dann, ob diese Ausnahmen behoben oder archiviert sind. Öffnen Sie die Seite **Kriterien** des Monitors (unter **Konfiguration**) und klicken Sie auf **Kriterien bearbeiten**: **Passende Ausnahmen** zeigt, worauf die Filter passen.
 :::
 
 :::details Der Vorfall wurde behoben, als ich die Ausnahme behoben habe

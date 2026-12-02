@@ -15,9 +15,11 @@ import {
   getWorkflowRunExportFromWorkflowLog,
   getWorkflowRunStartedBy,
 } from "Common/UI/Components/Workflow/WorkflowRunExport";
+import { WORKFLOW_RUN_RAN_AS_SELECT } from "Common/UI/Components/Workflow/WorkflowRunRanAs";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import WorkflowStatusElement from "Common/UI/Components/Workflow/WorkflowStatus";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
+import WorkflowStatusElement, {
+  getWorkflowStatusFilterOptions,
+} from "Common/UI/Components/Workflow/WorkflowStatus";
 import Navigation from "Common/UI/Utils/Navigation";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
 import React, {
@@ -94,6 +96,8 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
               name: true,
               email: true,
             },
+            // What it ran as, when more than Default (#9695).
+            ...WORKFLOW_RUN_RAN_AS_SELECT,
             // Whether the row and the run's window offer Run again.
             canRunAgain: true,
           }}
@@ -124,8 +128,8 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
               },
               title: "Workflow Status",
               type: FieldType.Dropdown,
-              filterDropdownOptions:
-                DropdownUtil.getDropdownOptionsFromEnum(WorkflowStatus),
+              // Each status in the words its pill draws: "Executed", never "Success".
+              filterDropdownOptions: getWorkflowStatusFilterOptions(),
             },
             {
               field: {

@@ -1,6 +1,6 @@
 # Monitorgroepen
 
-Een monitorgroep voegt meerdere monitoren samen tot één status. Groepeer de monitoren die samen één dienst vormen, zoals Checkout: de API, de betaaldienst en de webapp ervan. De groep toont de slechtste status onder hen, heeft een eigen beschikbaarheid, en een statuspagina kan de hele groep als één rij tonen.
+Een monitorgroep voegt meerdere monitoren samen tot één status. Groepeer de monitoren die samen één dienst vormen, zoals Checkout: de API, de betaaldienst en de webapp ervan. De groep toont de slechtste status onder hen, heeft een eigen beschikbaarheid, en een statuspagina kan de hele groep als één rij tonen. Om te kiezen tussen een monitorgroep, een service en een label, zie [Welke gebruik ik?](/docs/introduction/which-one#monitorgroep-service-of-label).
 
 :::cards
 - [Hoe de status van een groep wordt bepaald](#hoe-de-status-van-een-groep-wordt-bepaald): De slechtste status onder haar monitoren.
@@ -27,7 +27,9 @@ flowchart TB
 ```
 
 - **Gearchiveerde monitoren tellen niet mee.** Een gearchiveerde monitor wordt niet gecontroleerd, dus zijn status is bevroren; de groep laat hem weg.
+- **Monitoren met bewaking uit tellen niet mee.** Niets controleert een monitor waarvan de bewaking uit staat, dus zijn status is alleen wat zijn laatste controle zag. De groep laat hem weg uit haar status: een monitor die **Offline** stond toen zijn bewaking werd uitgezet, maakt de groep niet **Offline**. De uptime en de **Uptime grafiek** van de groep houden de geschiedenis van de monitor tot het moment waarop zijn bewaking werd uitgezet en laten de tijd daarna weg, in het dashboard en op statuspagina's. Weer aangezet, telt de monitor vanaf dat moment opnieuw mee.
 - **Een lege groep is operationeel.** Een groep zonder monitoren, of met alleen gearchiveerde, toont uw operationele status. Tot u een monitor toevoegt, toont het dashboard **Nog geen monitoren** in plaats van de status.
+- **Bewaking uit toont Uitgeschakeld.** Staat de bewaking uit voor elke monitor in een groep, dan controleert niets ze, dus toont het dashboard **Uitgeschakeld** in plaats van de status van de groep, en houden haar **Uptime grafiek** en uptime op waar de bewaking voor de laatste van hen werd uitgezet. Een statuspagina toont de groep als **Niet bewaakt**. Elke dag dat ze allemaal uit blijven, tekenen beide de balk van die dag als een dag met bewaking uit, niet als een dag zonder gegevens.
 - **De volgorde bepaalt u.** Welke status de slechtste is, volgt de volgorde onder **Monitoren → Instellingen → Monitorstatus**. Zie [Monitorstatussen](/docs/monitor/criteria-and-statuses#monitorstatussen).
 
 Een monitorgroep is geen statuspaginagroep. Een statuspaginagroep is een kop op één statuspagina die rijen bevat. Een monitorgroep is één rij die voor meerdere monitoren staat, en elke statuspagina kan haar tonen.
@@ -35,19 +37,19 @@ Een monitorgroep is geen statuspaginagroep. Een statuspaginagroep is een kop op 
 ## Voordat u begint
 
 - **Uw abonnement.** In OneUptime Cloud vereisen monitorgroepen het Scale-abonnement.
-- **De schakelaar.** Monitorgroepen zijn verborgen tot **Monitorgroepen** voor het project is ingeschakeld (zie hieronder). Inschakelen vereist de rol Project Owner, of een aangepaste rol met de machtiging Edit Project of Manage Billing.
-- **Uw rol.** Groepen maken, wijzigen en verwijderen vereist de rol Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de bijbehorende machtigingen voor monitorgroepen. Een Viewer kan groepen zien, maar niet wijzigen.
+- **De schakelaar.** Monitorgroepen zijn verborgen tot **Monitorgroepen** voor het project is ingeschakeld (zie hieronder). Inschakelen vereist de rol Projecteigenaar, of een aangepaste rol met de machtiging Edit Project of Manage Billing.
+- **Uw rol.** Groepen maken, wijzigen en verwijderen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de bijbehorende machtigingen voor monitorgroepen. Een Kijker kan groepen zien, maar niet wijzigen.
 
 ## Monitorgroepen inschakelen
 
 :::steps
-### Functievlaggen openen
+### Producten openen
 
-Ga naar **Projectinstellingen → Geavanceerd → Functievlaggen**. **Geavanceerd** is ingeklapt in het zijmenu: klap het eerst uit.
+Ga naar **Projectinstellingen → Basis → Producten**.
 
 ### De schakelaar omzetten
 
-Zet de schakelaar **Monitorgroepen** aan. Hij slaat direct op: **Monitorgroepen** verschijnt in het zijmenu van **Monitoren**, en het item **Monitoren** van elke statuspagina heet nu **Middelen**, waar u een groep kunt toevoegen.
+Zet de schakelaar **Monitorgroepen** onder **Monitoren** aan. Hij slaat direct op: **Monitorgroepen** verschijnt in het zijmenu van **Monitoren**, en het item **Monitoren** van elke statuspagina heet nu **Middelen**, waar u een groep kunt toevoegen.
 :::
 
 Zet u de schakelaar weer uit, dan verdwijnt **Monitorgroepen** uit het menu. Er wordt geen groep verwijderd.
@@ -61,7 +63,7 @@ Ga naar **Monitoren → Monitorgroepen**. De kaart **Monitorgroepen** toont elke
 
 ### De groep maken
 
-Klik op **Monitor Groep aanmaken**, vul een **Naam** en, als u wilt, een **Beschrijving** in, en klik onderaan het formulier op **Monitor Groep aanmaken**. De groep begint zonder monitoren.
+Klik op **Monitorgroep aanmaken**, vul een **Naam** en, als u wilt, een **Beschrijving** in, en klik onderaan het formulier op **Monitorgroep aanmaken**. De groep begint zonder monitoren.
 
 ### Haar monitoren toevoegen
 
@@ -80,7 +82,7 @@ Open een groep om haar pagina's in het zijmenu te zien:
 
 | Pagina | Wat ze toont |
 | --- | --- |
-| **Overzicht** | **Details van monitorgroep**, **Huidige status** en **Uptime grafiek** met het beschikbaarheidspercentage van de groep over de laatste 90 dagen. Een groep zonder monitoren biedt **Monitoren toevoegen** aan in plaats van de grafiek. |
+| **Overzicht** | **Details van monitorgroep**, **Huidige status**, **Bewaking** en **Uptime grafiek** met het beschikbaarheidspercentage van de groep over de laatste 90 dagen. Een groep zonder monitoren biedt **Monitoren toevoegen** aan in plaats van de grafiek. |
 | **Monitoren** | **Monitoren in groep**, met **Monitoren toevoegen** en **Verwijderen**. |
 | **Incidenten** | De incidenten op elke monitor in de groep. |
 | **Waarschuwingen** | De waarschuwingen op elke monitor in de groep. |
@@ -90,7 +92,22 @@ Open een groep om haar pagina's in het zijmenu te zien:
 
 De beschikbaarheid in het **Overzicht** telt elke status behalve de operationele als downtime. Een statuspagina telt alleen de statussen in haar eigen lijst **Telt als downtime**: zie [Kiezen wat de pagina toont](/docs/status-pages/index#kiezen-wat-er-op-de-pagina-komt).
 
+Elke balk van de uptime grafiek, hier en op een statuspagina, laat zien hoe lang de groep zelf die dag in elke status was: op elk moment heeft ze de slechtste status van haar monitoren, zodat een uur waarin twee ervan tegelijk offline zijn één uur van de groep is, en een dag nooit meer dan een dag wordt. De dagen zijn uw eigen dagen: het dashboard tekent ze in de tijdzone van uw gebruikersinstellingen, en een statuspagina in die van elke bezoeker. De tijd van een monitor vóór zijn eerste controle zit er niet in: zolang niets een monitor heeft gecontroleerd, is zijn status alleen de operationele status waarmee elke monitor wordt aangemaakt, dus de balken en de uptime van de groep laten die tijd weg. Het dashboard meet ze uit elke statuswijziging van de monitoren van de groep, hoeveel het er ook zijn, zoals een statuspagina dat doet.
+
 De lijst **Monitorgroepen** kan groepen filteren op eigenaar en label, labels en eigenaren voor veel groepen tegelijk instellen, en groepen als JSON exporteren of importeren.
+
+Het **Overzicht** heeft ook een kaart **Gebruikt door**: de statuspagina's die de groep tonen, en de SLOs die haar monitoren meten. Toont geen statuspagina haar, dan zegt de kaart het en linkt naar de statuspagina's. De groep verwijderen, op haar pagina of vanuit de lijst, zegt eerst welke statuspagina's haar tonen.
+
+## Bewaking uitzetten voor een hele groep
+
+De kaart **Bewaking** op het **Overzicht** van een groep zet de bewaking in één keer uit, of weer aan, voor elke monitor in de groep.
+
+- **Bewaking uitzetten** vraagt eerst om bevestiging. Daarna controleert niets de monitoren van de groep totdat de bewaking weer aan staat, dus openen ze geen incidenten of waarschuwingen, en toont de groep **Uitgeschakeld** in plaats van zijn status.
+- **Bewaking aanzetten** slaat meteen op. De volgende controle van elke monitor zet zijn status weer.
+
+Bewaking uitzetten lost ook de open incidenten en waarschuwingen van de monitoren op die zijn ingesteld op automatisch oplossen, zoals elke monitor bij herstel zou hebben gedaan. Incidenten en waarschuwingen die met de hand zijn gemeld, of waarvan de criteria niet automatisch oplossen, blijven open. De bewaking van één monitor uitzetten, op zijn pagina **Instellingen**, doet hetzelfde.
+
+De kaart verandert de monitoren, niet de groep: de eigen kaart **Bewaking** van elke monitor toont de wijziging, en een monitor die later aan de groep wordt toegevoegd, houdt zijn eigen instelling. Gearchiveerde monitoren blijven zoals ze zijn. Zolang de bewaking maar voor een deel van de monitoren uit staat, zegt de kaart voor hoeveel en biedt ze beide knoppen.
 
 ## Een groep op een statuspagina tonen
 
@@ -101,16 +118,18 @@ Ga naar **Statuspagina's**, open de pagina en klik in het zijmenu op **Middelen*
 
 ### Het dialoogvenster op een groep zetten
 
-Klik op **Monitor toevoegen**. Klik onder de keuzelijst met monitoren op **Add a Monitor Group instead.** De keuzelijst wordt **Monitor Groep**.
+Klik op **Monitor toevoegen**. Klik onder de keuzelijst met monitoren op **Voeg in plaats daarvan een monitorgroep toe.** De keuzelijst wordt **Monitorgroep**.
 
 ### De groep kiezen en toevoegen
 
 Kies de groep. **Weergavenaam**, de naam die bezoekers lezen, neemt de naam van de groep over tot u er zelf een typt. Klik op **Monitor toevoegen**: de rij verschijnt op de pagina met de status van de groep.
 :::
 
+Een rij die een monitor toont, kan in plaats daarvan een groep tonen: open zijn **Resource bewerken**, het potlood bij de rij, en klik onder de keuzelijst op **Toon in plaats daarvan een monitorgroep.** Bij de rij van een groep opent **Resource bewerken** met de groep gekozen, en **Toon in plaats daarvan een monitor.** richt de rij op een monitor. Opslaan maakt leeg wat de rij eerst toonde: een rij toont één monitor of één monitorgroep, nooit beide.
+
 Op de statuspagina staat de rij voor elke monitor in de groep:
 
-- **Haar status.** Dat is die van de groep: de slechtste van haar monitoren.
+- **Haar status.** Dat is die van de groep: de slechtste van haar monitoren met bewaking aan. Staat de bewaking voor allemaal uit, dan toont de rij **Niet bewaakt** en telt ze niet mee voor de kop erboven of voor de algemene status van de pagina.
 - **Haar incidenten.** Een incident op elke monitor in de groep verschijnt op de pagina, met de groep genoemd onder de getroffen bronnen.
 - **Haar abonnees.** Een abonnee die de groep kiest, hoort over elke monitor erin. Zie [Abonnees bronnen en gebeurtenistypen laten kiezen](/docs/status-pages/subscribers#abonnees-zelf-resources-en-gebeurtenistypen-laten-kiezen).
 
@@ -126,7 +145,7 @@ Een groep is `/api/monitor-group`, en elke monitor erin is een rij van `/api/mon
 ## Problemen oplossen
 
 :::details Monitorgroepen staat niet in het menu Monitoren
-De schakelaar **Monitorgroepen** staat uit. Zet hem aan onder **Projectinstellingen → Geavanceerd → Functievlaggen**. In OneUptime Cloud vereisen groepen ook het Scale-abonnement.
+De schakelaar **Monitorgroepen** staat uit. Zet hem aan onder **Projectinstellingen → Basis → Producten**. In OneUptime Cloud vereisen groepen ook het Scale-abonnement.
 :::
 
 :::details De groep toont Offline, maar de meeste monitoren werken
@@ -134,13 +153,13 @@ Dat is de regel: de groep toont haar slechtste monitor. Open **Monitoren** in de
 :::
 
 :::details Een statuspagina kan de groep niet toevoegen
-**Add a Monitor Group instead.** verschijnt in het dialoogvenster alleen zolang de schakelaar **Monitorgroepen** voor het project aan staat.
+**Voeg in plaats daarvan een monitorgroep toe.** verschijnt in het dialoogvenster alleen zolang de schakelaar **Monitorgroepen** voor het project aan staat.
 :::
 
 ## Volgende stappen
 
 :::cards
-- [Monitorcriteria en statussen](/docs/monitor/criteria-and-statuses): Wat de status van elke monitor bepaalt.
+- [Criteria en statussen](/docs/monitor/criteria-and-statuses): Wat de status van elke monitor bepaalt.
 - [Statuspagina – bronnen en groepen](/docs/status-pages/resources-and-groups): De rijen van een statuspagina indelen.
 - [Abonnees en aankondigingen](/docs/status-pages/subscribers): Klanten informeren over de incidenten van een groep.
 :::

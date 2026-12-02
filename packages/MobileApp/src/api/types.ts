@@ -296,8 +296,22 @@ export interface MonitorItem {
   monitorType?: string;
   currentMonitorStatus?: NamedEntityWithColor & {
     isOperationalState?: boolean;
+    isOfflineState?: boolean;
   };
   disableActiveMonitoring?: boolean;
+  /*
+   * What the row rule reads besides (utils/monitorHealth). A server older
+   * than Monitor.firstMeasuredAt is asked none of these (api/monitors), and
+   * every one is then absent.
+   */
+  isArchived?: boolean;
+  disableActiveMonitoringBecauseOfManualIncident?: boolean;
+  disableActiveMonitoringBecauseOfScheduledMaintenanceEvent?: boolean;
+  isNoProbeEnabledOnThisMonitor?: boolean;
+  isAllProbesDisconnectedFromThisMonitor?: boolean;
+  // null while nothing has measured the monitor yet.
+  firstMeasuredAt?: string | null;
+  monitoringInterval?: string | null;
   createdAt: string;
   projectId?: string;
 }
@@ -437,6 +451,11 @@ export interface OnCallOverrideItem {
   overrideUser: OnCallUserRef | null;
   routeAlertsToUser: OnCallUserRef | null;
   onCallDutyPolicy: { _id?: string; name?: string } | null;
+  /*
+   * Its policy's id, or null for a global override, whether or not the
+   * policy's name could be read: an edit and a conflict are of one scope.
+   */
+  onCallDutyPolicyId?: string | null;
   startsAt: string | null;
   endsAt: string | null;
   createdAt: string;
@@ -469,6 +488,12 @@ export interface OnCallPageItem {
    * step. It has no policy to name, and nothing about it is missing.
    */
   isDirectPage?: boolean;
+  /*
+   * An observer's page (oncall/observerPage.ts): this person was paged to be
+   * kept informed while others respond. Answering it only said they had seen
+   * it, so its acknowledgedAt is when they did.
+   */
+  isObserverPage?: boolean;
   triggeredByIncident: { _id?: string; title?: string } | null;
   triggeredByAlert: { _id?: string; title?: string } | null;
   triggeredByIncidentEpisode: { _id?: string; title?: string } | null;

@@ -162,12 +162,28 @@ export default class SchemaMigrationRunner {
       extra["lock_timeout"] = policy.lockTimeoutInMs;
     }
 
-    return {
+    /*
+     * Migrations execute raw SQL on one connection at a time: skip loading
+     * hundreds of TypeORM entity metadata graphs and avoid opening a full
+     * runtime connection pool solely to run migrations.
+     */
+    extra["max"] = 1;
+
+    const migrationOptions: Record<string, unknown> = {
       ...options,
+      entities: [],
       migrationsRun: false,
       synchronize: false,
       extra,
-    } as DataSourceOptions;
+    };
+
+    /*
+     * Schema migrations always target the primary: never open an unused
+     * read-replica pool on the migration connection.
+     */
+    delete migrationOptions["replication"];
+
+    return migrationOptions as unknown as DataSourceOptions;
   }
 
   /*

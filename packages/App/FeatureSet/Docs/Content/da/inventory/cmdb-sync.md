@@ -59,11 +59,11 @@ En synkronisering skal bruge en API-nøgle, der må læse inventaret. I OneUptim
 
 ### Giv den kun det, den skal bruge
 
-En skrivebeskyttet eksport skal bruge én tilladelse, **Read Telemetry Service**: inventaret deler telemetritilladelserne i stedet for at have sine egne. Klik på **Tilføj tilladelse** på nøglens side, og vælg den. For at skrive værdier tilbage tilføjer du også **Edit Telemetry Service**.
+En skrivebeskyttet eksport skal bruge én tilladelse, **Read Inventory Item**: inventaret deler telemetritilladelserne i stedet for at have sine egne. Klik på **Tilføj tilladelse** på nøglens side, og vælg den. For at skrive værdier tilbage tilføjer du også **Edit Inventory Item**.
 
 ### Kopiér nøglen
 
-Kopiér **API-nøgle** fra nøglens side, og gør den tilgængelig for dit job:
+Brug den nøgle, OneUptime viste dig én gang, da du oprettede den, og gør den tilgængelig for dit job:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-Hver netværksenheds `descriptiveAttributes` indeholder dens værtsnavn, IP-adresse, serienummer, MAC-adresse, mærke, model, firmware, operativsystem, rolle, site og placering: se [Aktivattributter for netværksenheder](#aktivattributter-for-netværksenheder) nedenfor. Det, polleren ellers ved, som interfaces og naboer, ligger på selve Network Device-posten: følg `resourceId` til `/api/network-device/:id/get-item`, eller hent `/api/network-device/get-list` direkte.
+Hver netværksenheds `descriptiveAttributes` indeholder dens værtsnavn, IP-adresse, serienummer, MAC-adresse, mærke, model, firmware, operativsystem, rolle, site og placering: se [Aktivattributter for netværksenheder](#aktivattributter-for-netværksenheder) nedenfor. Det, polleren ellers ved, som interfaces og naboer, ligger på selve Netværksenhed-posten: følg `resourceId` til `/api/network-device/:id/get-item`, eller hent `/api/network-device/get-list` direkte.
 
 ### Som CSV
 
@@ -171,6 +171,7 @@ Værter og netværksenheder beskrives med de samme oplysninger, gemt under de sa
 | Navn på operativsystem | `os.name` | Kun fra SDK'er, der rapporterer det: ellers nævner `os.description` operativsystemet |
 | Enhedstype | `device.type` | Valgfrit: stempl det på samme måde (`Hypervisor`, `Workstation`) |
 | Placering | `device.location` | Valgfrit: stempl det på samme måde (`Frankfurt DC, Rack B4`) |
+| Sikkerhedspatchniveau | `android.os.security_patch` | På en Android-enhed: fra Android-agenten eller dens MDM |
 
 Alt, der er markeret med Ja, kommer fra collectorens processor `resourcedetection` og står allerede i den konfiguration, OneUptime genererer for dig.
 
@@ -184,7 +185,7 @@ Attributter tilføjes og tømmes aldrig: en attribut, der holder op med at blive
 
 ## Aktivattributter for netværksenheder
 
-En netværksenhed (`entityType: network.device`) spejles fra sin Network Device-post, og dens `descriptiveAttributes` bruger de samme nøgler, som en vært bruger for de samme oplysninger, så én CMDB-kolonne indeholder serienummeret, uanset om rækken er en server eller en switch:
+En netværksenhed (`entityType: network.device`) spejles fra sin Netværksenhed-post, og dens `descriptiveAttributes` bruger de samme nøgler, som en vært bruger for de samme oplysninger, så én CMDB-kolonne indeholder serienummeret, uanset om rækken er en server eller en switch:
 
 | Felt | Nøgle | Hvor det kommer fra |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ En værdi, der er gemt på enheden, skrevet ind eller sat via API'et, erstattes 
 
 Værtsnavnet er aldrig IP-adressen. En enhed, som kun dens adresse navngiver, har `host.ip` og intet `host.name`. Når dens SNMP-walk rapporterer et systemnavn, følger `host.name` ved næste gennemløb.
 
-Disse værdier kopieres fra Network Device-posten hvert femtende minut, og de **erstatter** de tidligere værdier i stedet for at lægge sig oven i dem, så en værdi, der ryddes på enheden (en fjernet MAC-adresse, for eksempel), også forsvinder fra inventarelementet.
+Disse værdier kopieres fra Netværksenhed-posten hvert femtende minut, og de **erstatter** de tidligere værdier i stedet for at lægge sig oven i dem, så en værdi, der ryddes på enheden (en fjernet MAC-adresse, for eksempel), også forsvinder fra inventarelementet.
 
 Der er ingen version for en *tilgængelig opgradering*: SNMP har intet standardobjekt til det, så OneUptime registrerer den version, enheden kører.
 
@@ -232,9 +233,9 @@ Et element, der forsvinder mellem to kørsler, er enten udløbet (et fundet elem
 
 ## Skriv tilbage
 
-De samme endpoints tager imod skrivninger, så en synkronisering kan skubbe værdier ind i `customFields`: for eksempel det aktivmærke, din CMDB allerede ejer, stemplet på det tilsvarende OneUptime-element. Nøglen skal bruge **Edit Telemetry Service** til det.
+De samme endpoints tager imod skrivninger, så en synkronisering kan skubbe værdier ind i `customFields`: for eksempel det aktivmærke, din CMDB allerede ejer, stemplet på det tilsvarende OneUptime-element. Nøglen skal bruge **Edit Inventory Item** til det.
 
-Du kan også tilføje elementer for ting, OneUptime ikke kan se, med `POST /api/inventory-item`, en `entityType` af `external.service`, `external.database` eller `appliance` og et `displayName`. OneUptime udregner identitetsnøglen for dig, og de elementer udløber aldrig. Nøglen skal have **Create Telemetry Service** til det.
+Du kan også tilføje elementer for ting, OneUptime ikke kan se, med `POST /api/inventory-item`, en `entityType` af `external.service`, `external.database` eller `appliance` og et `displayName`. OneUptime udregner identitetsnøglen for dig, og de elementer udløber aldrig. Nøglen skal have **Create Inventory Item** til det.
 
 ## Fejlfinding
 
@@ -243,7 +244,7 @@ I OneUptime Cloud virker API-nøgler kun, mens projektet er på abonnementet **G
 :::
 
 :::details Hver forespørgsel svarer 422 You do not have permissions
-Nøglen har ingen tilladelse, der læser inventaret. En nøgle oprettet med **Vælg tilladelser senere** kan intet, før den får en: tilføj **Read Telemetry Service** på dens side, som i [Før du begynder](#før-du-begynder).
+Nøglen har ingen tilladelse, der læser inventaret. En nøgle oprettet med **Vælg tilladelser senere** kan intet, før den får en: tilføj **Read Inventory Item** på dens side, som i [Før du begynder](#før-du-begynder).
 :::
 
 :::details Listen kommer tilbage uden de kolonner, jeg skal bruge

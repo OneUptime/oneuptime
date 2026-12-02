@@ -259,6 +259,38 @@ describe("what it refuses to walk into", () => {
     }
   });
 
+  test("ignores an install moved aside, as one is to run the tests the way CI does", () => {
+    /*
+     * A package's node_modules renamed so its tests run with Common's and
+     * the App's packages alone: the commit hook ran the sync with it there,
+     * and rewrote the version of every package it holds.
+     */
+    const root = makeWorkspace("13.0.2");
+    const movedAside = [
+      writePackageJson(
+        root,
+        path.join("App", "FeatureSet", "Dashboard", "node_modules.aside", "react"),
+        { name: "react", version: "18.3.1" },
+      ),
+      writePackageJson(
+        root,
+        path.join("Common", "node_modules.off", "lodash"),
+        { name: "lodash", version: "4.17.21" },
+      ),
+    ];
+    // A folder that only contains the word is not an install.
+    const ours = writePackageJson(root, path.join("App", "my_node_modules_tool"), {
+      name: "tool",
+      version: "1.0.0",
+    });
+
+    run(root);
+
+    expect(readJson(movedAside[0]).version).toBe("18.3.1");
+    expect(readJson(movedAside[1]).version).toBe("4.17.21");
+    expect(readJson(ours).version).toBe("13.0.2");
+  });
+
   test("ignores .claude, so a nested agent worktree is not rewritten", () => {
     /*
      * The regression this entry was added for: agent worktrees are full
@@ -705,6 +737,192 @@ describe("the pre-commit hook", () => {
     expect(readJson(otherLockfile).version).toBe("13.0.2");
     expect(readJson(otherLockfile).packages["node_modules/unrelated"]).toEqual({
       version: "1.0.0",
+    });
+  });
+
+  // A repository at `version` that runs the real hook on every commit,
+  // holding a committed package.json and package-lock.json per package.
+  function hookedRepository(version, packages) {
+    const root = makeWorkspace(version);
+    const hook = path.join(root, ".github", "hooks", "pre-commit");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.copyFileSync(REAL_HOOK_PATH, hook);
+    fs.chmodSync(hook, 0o755);
+    for (const name of packages) {
+      writePackageJson(root, name, { name: name.toLowerCase(), version });
+      writeLockfile(root, name, lockfileFor(name.toLowerCase(), version));
+    }
+    expect(git(root, ["init", "-q"]).status).toBe(0);
+    expect(
+      git(root, ["config", "core.hooksPath", ".github/hooks"]).status,
+    ).toBe(0);
+    expect(git(root, ["add", "-A"]).status).toBe(0);
+    expect(
+      git(root, ["commit", "-q", "--no-verify", "-m", "fixture"]).status,
+    ).toBe(0);
+    return root;
+  }
+
+  // What the last commit holds, as `git show --name-status` lists it.
+  function committed(root) {
+    return git(root, ["show", "--name-status", "--format=", "HEAD"])
+      .stdout.trim()
+      .split("\n");
+  }
+
+  // What is left in the working tree, unstaged, as `git status` lists it.
+  function leftUnstaged(root) {
+    return git(root, ["status", "--porcelain"])
+      .stdout.split("\n")
+      .filter(Boolean)
+      .sort();
+  }
+
+  /*
+   * Unstaged edits in package.json files that the version sync did not touch
+   * must stay unstaged (#9049), while any package.json whose content the sync
+   * rewrote (for instance on a VERSION bump) is still staged.
+   */
+  describe("with unstaged package.json edits", () => {
+    test("leaves an unstaged package.json edit unstaged when VERSION is unchanged", () => {
+      const root = hookedRepository("13.0.1", ["App", "Other"]);
+      writePackageJson(root, "Other", {
+        name: "other",
+        version: "13.0.1",
+        scripts: { start: "node index.js" },
+      });
+      fs.writeFileSync(path.join(root, "notes.txt"), "unrelated\n");
+      expect(git(root, ["add", "notes.txt"]).status).toBe(0);
+
+      const commit = git(root, ["commit", "-q", "-m", "notes"]);
+
+      expect([commit.status, commit.stderr]).toEqual([0, expect.any(String)]);
+      expect(committed(root)).toEqual(["A\tnotes.txt"]);
+      expect(leftUnstaged(root)).toEqual([" M Other/package.json"]);
+      expect(readJson(path.join(root, "Other", "package.json")).scripts).toEqual(
+        { start: "node index.js" },
+      );
+    });
+
+    test("leaves an unstaged hunk unstaged when another package.json change is staged and VERSION is unchanged", () => {
+      const root = hookedRepository("13.0.1", ["App"]);
+      writePackageJson(root, "App", {
+        name: "app",
+        version: "13.0.1",
+        scripts: { build: "tsc" },
+      });
+      expect(git(root, ["add", "App/package.json"]).status).toBe(0);
+      writePackageJson(root, "App", {
+        name: "app",
+        version: "13.0.1",
+        scripts: { build: "tsc", start: "node index.js" },
+      });
+
+      const commit = git(root, ["commit", "-q", "-m", "add build script"]);
+
+      expect([commit.status, commit.stderr]).toEqual([0, expect.any(String)]);
+      expect(committed(root)).toEqual(["M\tApp/package.json"]);
+      expect(leftUnstaged(root)).toEqual([" M App/package.json"]);
+      const committedManifest = JSON.parse(
+        git(root, ["show", "HEAD:App/package.json"]).stdout,
+      );
+      expect(committedManifest.scripts).toEqual({ build: "tsc" });
+      expect(readJson(path.join(root, "App", "package.json")).scripts).toEqual({
+        build: "tsc",
+        start: "node index.js",
+      });
+    });
+
+    test("still stages every package.json that a VERSION bump rewrites", () => {
+      const root = hookedRepository("13.0.1", ["App", "Other"]);
+      writePackageJson(root, "Other", {
+        name: "other",
+        version: "13.0.1",
+        scripts: { start: "node index.js" },
+      });
+      fs.writeFileSync(path.join(root, "VERSION"), "13.0.2\n");
+      expect(git(root, ["add", "VERSION"]).status).toBe(0);
+
+      const commit = git(root, ["commit", "-q", "-m", "13.0.2"]);
+
+      expect([commit.status, commit.stderr]).toEqual([0, expect.any(String)]);
+      expect(committed(root)).toEqual([
+        "M\tApp/package-lock.json",
+        "M\tApp/package.json",
+        "M\tOther/package-lock.json",
+        "M\tOther/package.json",
+        "M\tVERSION",
+      ]);
+      expect(readJson(path.join(root, "App", "package.json")).version).toBe(
+        "13.0.2",
+      );
+      expect(readJson(path.join(root, "Other", "package.json")).version).toBe(
+        "13.0.2",
+      );
+      expect(leftUnstaged(root)).toEqual([]);
+    });
+  });
+
+  /*
+   * A package missing from the working tree when someone commits: ee/ moved
+   * aside to run the tests as CI does, say. `git diff --name-only` lists a
+   * deleted file too, and the hook staged the deletion of ee/package.json
+   * into a commit about something else entirely (#7686). A deletion is the
+   * committer's to stage, never the hook's.
+   */
+  describe("with a package's files deleted from the working tree", () => {
+
+    test.each([
+      ["its package.json", ["Ee/package.json"]],
+      ["its package-lock.json", ["Ee/package-lock.json"]],
+      [
+        "both, the package moved aside",
+        ["Ee/package-lock.json", "Ee/package.json"],
+      ],
+    ])(
+      "%s: a commit of an unrelated file holds that file alone",
+      (_deletedWhat, deleted) => {
+        const root = hookedRepository("13.0.1", ["App", "Ee"]);
+        for (const file of deleted) {
+          fs.rmSync(path.join(root, file));
+        }
+        fs.writeFileSync(path.join(root, "notes.txt"), "unrelated\n");
+        expect(git(root, ["add", "notes.txt"]).status).toBe(0);
+
+        const commit = git(root, ["commit", "-q", "-m", "notes"]);
+
+        expect([commit.status, commit.stderr]).toEqual([0, expect.any(String)]);
+        expect(committed(root)).toEqual(["A\tnotes.txt"]);
+        // Each deletion is still there, for the committer to decide on.
+        expect(leftUnstaged(root)).toEqual(
+          deleted.map((file) => {
+            return ` D ${file}`;
+          }),
+        );
+      },
+    );
+
+    test("a version bump stages what the sync rewrote, and still not the deletion", () => {
+      const root = hookedRepository("13.0.1", ["App", "Ee"]);
+      fs.rmSync(path.join(root, "Ee"), { recursive: true });
+      fs.writeFileSync(path.join(root, "VERSION"), "13.0.2\n");
+      expect(git(root, ["add", "VERSION"]).status).toBe(0);
+
+      const commit = git(root, ["commit", "-q", "-m", "13.0.2"]);
+
+      expect([commit.status, commit.stderr]).toEqual([0, expect.any(String)]);
+      expect(committed(root)).toEqual([
+        "M\tApp/package-lock.json",
+        "M\tApp/package.json",
+        "M\tVERSION",
+      ]);
+      expect(readJson(path.join(root, "App", "package.json")).version).toBe(
+        "13.0.2",
+      );
+      expect(leftUnstaged(root)).toEqual([
+        " D Ee/package-lock.json",
+        " D Ee/package.json",
+      ]);
     });
   });
 });

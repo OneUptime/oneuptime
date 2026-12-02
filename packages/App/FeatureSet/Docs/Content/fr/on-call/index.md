@@ -1,6 +1,9 @@
 # Vue d'ensemble de l'astreinte
 
-L'astreinte, c'est la façon dont OneUptime amène quelqu'un sur un problème, à toute heure. Quand un incident, une alerte ou un épisode a besoin de quelqu'un, ses politiques d'astreinte alertent des personnes niveau par niveau jusqu'à ce que quelqu'un prenne en compte, et chaque personne est jointe comme elle l'a choisi : notification push, SMS, appel, e-mail ou message de chat. Cette page montre comment les éléments s'articulent et où se trouve chacun d'eux.
+L'astreinte, c'est la façon dont OneUptime amène quelqu'un sur un problème, à toute heure. Quand un incident, une alerte ou un épisode a besoin de quelqu'un, ses politiques d'astreinte alertent des personnes niveau par niveau jusqu'à ce que quelqu'un prenne en compte, et chaque personne est jointe comme elle l'a choisi : notification push, SMS, appel, e-mail ou message de chat. Cette page montre comment les éléments s'articulent et où se trouve chacun d'eux. Le [Glossaire](/docs/introduction/glossary#politique-dastreinte) explique en une phrase ou deux chaque mot qu'utilise l'astreinte.
+
+> [!TIP]
+> Vous débutez ? Suivez d'abord le guide : [Être alerté par appel, SMS ou push](/docs/guides/paging).
 
 :::cards
 - [Comment une alerte joint quelqu'un](#comment-une-alerte-joint-quelquun): D'un nouvel incident à la personne qui répond.
@@ -37,13 +40,15 @@ La première fois qu'une alerte joint quelqu'un, OneUptime l'enregistre sur l'in
 
 ## Les éléments de base
 
+Les mots utilisés dans tout OneUptime se trouvent dans le [Glossaire](/docs/introduction/glossary).
+
 | Élément | Ce qu'il décide | En savoir plus |
 | --- | --- | --- |
 | Politique d'astreinte | Qui est alerté pour un incident ou une alerte, niveau par niveau | [Politiques d'astreinte](/docs/on-call/policies) |
 | Règle d'escalade | Un niveau d'une politique : qui il alerte, et combien de temps il attend une prise en compte | [Règles d'escalade](/docs/on-call/escalation-rules) |
 | Planning d'astreinte | Qui est d'astreinte à chaque instant, à tour de rôle | [Plannings d'astreinte](/docs/on-call/schedules) |
 | Remplacement d'utilisateur | Qui remplace quelqu'un pendant son absence | [Remplacements d'utilisateur](/docs/on-call/user-overrides) |
-| Règles d'astreinte personnelles | Comment une personne est jointe : par quelle méthode, et au bout de combien de temps | [Règles d'astreinte personnelles](/docs/notifications/on-call-rules) |
+| Comment me joindre | Comment une personne est jointe : par quelle méthode, et au bout de combien de temps | [Comment me joindre](/docs/notifications/on-call-rules) |
 | Politique d'appels entrants | Un numéro de téléphone qui fait sonner la personne d'astreinte | [Politique d'appels entrants](/docs/on-call/incoming-call-policy) |
 
 Les politiques, les règles d'escalade, les plannings et les remplacements appartiennent au projet, sous **Astreinte**. Les méthodes de notification et les règles d'astreinte personnelles appartiennent à chaque personne, sous **Paramètres utilisateur** : un administrateur peut consulter la configuration de quelqu'un, mais seule cette personne peut vérifier son téléphone ou son e-mail. Voir [Comment OneUptime vous joint](/docs/notifications/index).
@@ -57,7 +62,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** et allez dans **Plannings d'ast
 
 ### Créer une politique
 
-Allez dans **Politiques d'astreinte** et cliquez sur **Créer : Politique d'astreinte**. Sous **Qui est alerté en premier ?**, choisissez le planning. Il devient la première règle d'escalade de la politique, **Level 1**, qui attend 30 minutes une prise en compte.
+Allez dans **Politiques d'astreinte** et cliquez sur **Créer une politique d'astreinte**. Sous **Qui est alerté en premier ?**, choisissez le planning. Il devient la première règle d'escalade de la politique, **Level 1**, qui attend 30 minutes une prise en compte.
 
 ### Ajouter les niveaux suivants
 
@@ -65,7 +70,7 @@ Sur la page **Règles d'escalade** de la politique, cliquez sur **Ajouter une r�
 
 ### Exécuter la politique automatiquement
 
-La première politique d'un projet peut le faire dès sa création : laissez **La déclencher pour chaque nouvel incident et chaque nouvelle alerte** activé. Pour toute autre politique, allez dans **Incidents → Règles → Règles d'astreinte** ou **Alertes → Règles → Règles d'astreinte** et ajoutez une règle qui l'exécute pour les incidents ou les alertes qu'elle cible, par exemple chaque incident critique. Voir [Ce qui exécute une politique](/docs/on-call/policies#ce-qui-exécute-une-politique).
+La première politique d'un projet peut le faire dès sa création : laissez **La déclencher pour chaque nouvel incident et chaque nouvelle alerte** activé. Une politique suivante reçoit la même question, désactivée au départ. Pour exécuter une politique pour certains incidents ou certaines alertes seulement, par exemple chaque incident critique, allez dans **Incidents → Règles → Règles d'astreinte** ou **Alertes → Règles → Règles d'astreinte** et ajoutez une règle qui les cible. Voir [Ce qui exécute une politique](/docs/on-call/policies#ce-qui-exécute-une-politique).
 
 ### Vérifier que tout le monde est joignable
 
@@ -81,23 +86,22 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 
 | Section | Pages |
 | --- | --- |
-| **Politiques** | **Politiques d'astreinte** et **Disponibilité** : qui vos politiques peuvent réellement joindre |
-| **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes** et **Flux de calendrier** |
-| **Appels entrants** | **Politiques d'appels entrants** : un numéro de téléphone qui fait sonner la personne d'astreinte |
-| **Avancé** | **Remplacements d'utilisateur**, **Journaux d'exécution** et **Politiques archivées** |
+| **Politiques** | **Politiques d'astreinte**, **Disponibilité** : qui vos politiques peuvent réellement joindre, et **Politiques d'appels entrants** : un numéro de téléphone qui fait sonner la personne d'astreinte |
+| **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes**, **Remplacements d'utilisateur** : qui remplace quelqu'un pendant son absence, et **Flux de calendrier** |
+| **Avancé** | **Journaux d'exécution** et **Politiques archivées** |
 | **Rapports** | **Temps d'astreinte de l'utilisateur** : combien de temps chaque personne a été d'astreinte |
 | **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost** : des règles qui publient les événements d'astreinte dans un canal |
 | **Paramètres** | **Champs personnalisés**, **Règles d'étiquettes** et **Règles de propriétaire** |
-| **Développeurs** | **Terraform**, **API**, **CLI** et **Assistants IA** : l'astreinte configurée par le code |
+| **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI** et **Assistants IA** : l'astreinte configurée par le code |
 
-**Politiques**, **Plannings** et **Appels entrants** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** liste les outils de chat que le projet a connectés, ou **Connecter un espace de travail** s'il n'en a aucun.
+**Politiques** et **Plannings** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** liste les outils de chat que le projet a connectés, ou **Connecter un espace de travail** s'il n'en a aucun.
 
 Quand vous êtes d'astreinte pour une politique, la cloche en haut à droite l'indique. Cliquez dessus pour ouvrir **Mes politiques d'astreinte** : chaque politique pour laquelle vous êtes d'astreinte, dans tous vos projets, et si vous y êtes nommé, dans une équipe ou dans un planning.
 
 ## Dépannage
 
 :::details Personne n'a été alerté pour un nouvel incident
-Ouvrez la page **Exécutions d'astreinte** de l'incident. Si elle est vide, l'incident n'avait aucune politique d'astreinte : aucune n'a été choisie sur lui, et aucune règle d'astreinte ne lui correspondait. Une exécution à l'état **Execution Completed - No One Notified** a parcouru chaque règle d'escalade sans trouver personne : en général un planning où personne n'est d'astreinte. Voir [Journaux d'exécution](/docs/on-call/policies#journaux-dexécution). Une exécution **En attente** attend les heures ouvrées, pour une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées**, et n'alerte personne avant qu'elles commencent.
+Ouvrez la page **Exécutions d'astreinte** de l'incident. Si elle est vide, l'incident n'avait aucune politique d'astreinte : aucune n'a été choisie sur lui, et aucune règle d'astreinte ne lui correspondait. Une exécution à l'état **Exécution terminée - personne n'a été notifié** a parcouru chaque règle d'escalade sans trouver personne : en général un planning où personne n'est d'astreinte. Voir [Journaux d'exécution](/docs/on-call/policies#journaux-dexécution). Une exécution **En attente** attend les heures ouvrées, pour une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées**, et n'alerte personne avant qu'elles commencent.
 :::
 
 :::details Quelqu'un a été alerté sur le mauvais canal, ou pas du tout
@@ -105,7 +109,7 @@ Ouvrez **Astreinte → Disponibilité** et cliquez sur **Couverture** sur sa lig
 :::
 
 :::details Une personne en congé est toujours alertée
-Ajoutez un remplacement d'utilisateur avec elle sous **Qui est absent ?**. Un remplacement sous **Astreinte → Avancé → Remplacements d'utilisateur** couvre toutes les politiques ; un remplacement sur la page **Remplacements d'utilisateur** d'une politique ne couvre que cette politique. Voir [Remplacements d'utilisateur](/docs/on-call/user-overrides).
+Ajoutez un remplacement d'utilisateur avec elle sous **Qui est absent ?**. Un remplacement sous **Astreinte → Plannings → Remplacements d'utilisateur** couvre toutes les politiques ; un remplacement sur la page **Remplacements d'utilisateur** d'une politique ne couvre que cette politique. Voir [Remplacements d'utilisateur](/docs/on-call/user-overrides).
 :::
 
 ## Étapes suivantes

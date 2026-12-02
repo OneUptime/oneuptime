@@ -109,6 +109,14 @@ import Exception from "../../../Types/Exception/Exception";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import ForbiddenException from "../../../Types/Exception/ForbiddenException";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
+import { FORM_SIGN_IN_STATE_ROUTE } from "../../../Types/Form/FormPrivateUserSignIn";
+import {
+  FORM_FOLLOW_UP_ADD_PERSON_ROUTE,
+  FORM_FOLLOW_UP_REPLY_ROUTE,
+  FORM_FOLLOW_UP_ROUTE,
+  FORM_FOLLOW_UP_STOP_ROUTE,
+  FORM_MY_REQUESTS_ROUTE,
+} from "../../../Types/Form/FormFollowUp";
 import {
   FORM_PAGE_HEADER,
   FORM_PAGE_HEADER_VALUE,
@@ -337,7 +345,7 @@ describe("FormAPI", () => {
       };
     };
 
-    it("adds exactly the two public routes, their twins on a form's own domain and its CNAME check to the model's CRUD routes", () => {
+    it("adds exactly the two public routes, their twins on a form's own domain, its CNAME check and its follow-ups to the model's CRUD routes", () => {
       const { custom, inherited } = splitRoutes();
 
       expect(
@@ -353,6 +361,21 @@ describe("FormAPI", () => {
           `GET ${CUSTOM_DOMAIN_READ_URI}`,
           `POST ${CUSTOM_DOMAIN_SUBMIT_URI}`,
           `GET ${CUSTOM_DOMAIN_CNAME_URI}`,
+          // A form's sign-in state, on its link and on its domain (#10249).
+          `GET ${READ_URI}${FORM_SIGN_IN_STATE_ROUTE}`,
+          `GET ${CUSTOM_DOMAIN_READ_URI}${FORM_SIGN_IN_STATE_ROUTE}`,
+          // Its follow-ups (Types/Form/FormFollowUp), on both too.
+          ...[READ_URI, CUSTOM_DOMAIN_READ_URI].flatMap(
+            (prefix: string): Array<string> => {
+              return [
+                `POST ${prefix}${FORM_FOLLOW_UP_ROUTE}`,
+                `POST ${prefix}${FORM_FOLLOW_UP_REPLY_ROUTE}`,
+                `POST ${prefix}${FORM_FOLLOW_UP_ADD_PERSON_ROUTE}`,
+                `POST ${prefix}${FORM_FOLLOW_UP_STOP_ROUTE}`,
+                `GET ${prefix}${FORM_MY_REQUESTS_ROUTE}`,
+              ];
+            },
+          ),
         ].sort(),
       );
       expect(inherited.length).toBeGreaterThan(0);
@@ -685,6 +708,7 @@ describe("FormAPI", () => {
       expect(getPublicForm).toHaveBeenCalledWith({
         shareKey: SHARE_KEY,
         clientIp: TRUSTED_IP,
+        formSession: expect.any(Function),
       });
     });
 
@@ -698,6 +722,7 @@ describe("FormAPI", () => {
       expect(getPublicForm).toHaveBeenCalledWith({
         shareKey: SHARE_KEY,
         clientIp: undefined,
+        formSession: expect.any(Function),
       });
     });
 
@@ -717,7 +742,8 @@ describe("FormAPI", () => {
 
     /*
      * Forms are anonymous. A signed-in visitor, a tenant header, a user type
-     * - none of it may change what the service is asked.
+     * - none of it may change what the service is asked: of the visitor it
+     * gets only a reader of the form's own sign-in cookie (#10249).
      */
     it("never tells the service who is calling", async () => {
       await runHandler(
@@ -735,6 +761,7 @@ describe("FormAPI", () => {
       expect(getPublicForm).toHaveBeenCalledWith({
         shareKey: SHARE_KEY,
         clientIp: TRUSTED_IP,
+        formSession: expect.any(Function),
       });
     });
   });
@@ -775,6 +802,7 @@ describe("FormAPI", () => {
         request: { data: answers, captchaToken: "captcha" },
         clientIp: TRUSTED_IP,
         captchaRemoteIp: TRUSTED_IP,
+        formSession: expect.any(Function),
       });
     });
 
@@ -797,6 +825,7 @@ describe("FormAPI", () => {
         request: { data: answers },
         clientIp: TRUSTED_IP,
         captchaRemoteIp: TRUSTED_IP,
+        formSession: expect.any(Function),
       });
     });
 
@@ -927,6 +956,7 @@ describe("FormAPI", () => {
         request: { data: answers },
         clientIp: TRUSTED_IP,
         captchaRemoteIp: TRUSTED_IP,
+        formSession: expect.any(Function),
       });
     });
   });

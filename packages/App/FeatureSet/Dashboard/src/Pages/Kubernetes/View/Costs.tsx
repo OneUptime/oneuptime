@@ -52,12 +52,18 @@ import {
 } from "../Utils/KubernetesCostTableCells";
 import KubernetesRightSizingCard from "./KubernetesRightSizingCard";
 import KubernetesCostTrendChart from "./KubernetesCostTrendChart";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import KubernetesCostPricingNote from "./KubernetesCostPricingNote";
+import {
+  KubernetesCostEngineView,
+  fetchKubernetesCostEngine,
+} from "../Utils/KubernetesCostEngine";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { KUBERNETES_COST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/KubernetesClusterMetricDescriptions";
 import {
   translateTemplate,
   translateText,
 } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * `description` explains a section whose chart has no title of its own -
@@ -71,8 +77,13 @@ function getSectionTitle(
   return (
     <div className="flex items-center gap-2">
       <Icon icon={icon} className="h-5 w-5 text-gray-500" />
-      <span>{title}</span>
-      <InfoTooltip label={title} text={description} />
+      {/* The (i) after the title's last word (#7348, #8044). */}
+      <WordsWithInfoTooltip
+        className="min-w-0"
+        text={translateText(title) || title}
+        label={title}
+        description={description}
+      />
     </div>
   );
 }
@@ -103,7 +114,7 @@ function getNamespaceCellElement(namespace: string): ReactElement {
       <span className="inline-flex rounded bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
         {sentinelDisplayName(namespace)}
       </span>
-      <span className="text-xs text-gray-400">
+      <span className="text-xs text-gray-500">
         {translateText("not a workload")}
       </span>
     </span>
@@ -123,6 +134,13 @@ const KubernetesClusterCosts: FunctionComponent<
     [],
   );
   const [workloadRows, setWorkloadRows] = useState<Array<WorkloadCostRow>>([]);
+  /*
+   * Which engine priced the window's newest hour, at what prices, and how
+   * far a Kubecost reconciled them with the cloud bill.
+   */
+  const [costEngine, setCostEngine] = useState<KubernetesCostEngineView | null>(
+    null,
+  );
 
   const [namespacePage, setNamespacePage] = useState<number>(1);
   const [namespacePageSize, setNamespacePageSize] =
@@ -198,10 +216,11 @@ const KubernetesClusterCosts: FunctionComponent<
           endDate: new Date(endMs),
         };
 
-        const [trendPoints, namespaces, workloads] = await Promise.all([
+        const [trendPoints, namespaces, workloads, engine] = await Promise.all([
           fetchCostTrend(params),
           fetchNamespaceBreakdown(params),
           fetchWorkloadBreakdown(params),
+          fetchKubernetesCostEngine(params),
         ]);
 
         if (cancelled) {
@@ -211,6 +230,7 @@ const KubernetesClusterCosts: FunctionComponent<
         setTrend(trendPoints);
         setNamespaceRows(namespaces);
         setWorkloadRows(workloads);
+        setCostEngine(engine);
         setNamespacePage(1);
         setWorkloadPage(1);
       } catch (err) {
@@ -353,7 +373,7 @@ const KubernetesClusterCosts: FunctionComponent<
         getElement: (row: NamespaceCostRow): ReactElement => {
           // Idle / unallocated capacity has no requests to compare against.
           if (isSentinelNamespace(row.namespace)) {
-            return <span className="text-gray-400">-</span>;
+            return <TableEmptyValue />;
           }
           return getEfficiencyElement(row.efficiency);
         },
@@ -369,7 +389,7 @@ const KubernetesClusterCosts: FunctionComponent<
         key: "controllerName",
         getElement: (row: WorkloadCostRow): ReactElement => {
           if (!row.controllerName) {
-            return <span className="text-gray-400">-</span>;
+            return <TableEmptyValue />;
           }
           return (
             <span className="font-medium text-gray-900">
@@ -461,7 +481,7 @@ const KubernetesClusterCosts: FunctionComponent<
               title="Total Spend"
               icon={IconProp.CurrencyDollar}
               iconColor="emerald"
-              value={showFigures ? formatCost(totalSpend) : "—"}
+              value={showFigures ? formatCost(totalSpend) : undefined}
               sublabel="allocated in this window"
               description={KUBERNETES_COST_METRIC_DESCRIPTIONS.totalSpend}
             />
@@ -469,7 +489,7 @@ const KubernetesClusterCosts: FunctionComponent<
               title="Workload Spend"
               icon={IconProp.Cube}
               iconColor="blue"
-              value={showFigures ? formatCost(workloadSpend) : "—"}
+              value={showFigures ? formatCost(workloadSpend) : undefined}
               sublabel="namespaces and workloads"
               description={KUBERNETES_COST_METRIC_DESCRIPTIONS.workloadSpend}
             />
@@ -477,7 +497,7 @@ const KubernetesClusterCosts: FunctionComponent<
               title="Idle Spend"
               icon={IconProp.Clock}
               iconColor="amber"
-              value={showFigures ? formatCost(idleSpend) : "—"}
+              value={showFigures ? formatCost(idleSpend) : undefined}
               sublabel="provisioned but unused"
               description={KUBERNETES_COST_METRIC_DESCRIPTIONS.idleSpend}
             />
@@ -487,7 +507,7 @@ const KubernetesClusterCosts: FunctionComponent<
               iconColor="slate"
               value={
                 !showFigures || idlePercent === null
-                  ? "—"
+                  ? undefined
                   : `${Math.round(idlePercent)}%`
               }
               sublabel="share of total spend"
@@ -504,6 +524,16 @@ const KubernetesClusterCosts: FunctionComponent<
             startAndEndDate={startAndEndDate}
             syncid={`k8s-costs-${modelId.toString()}`}
           />
+          {/*
+           * Where the window's prices come from, under the figures they
+           * price (#9634); and when the cluster runs its own engine, which
+           * one, and whether the bundled one can go (#9633).
+           */}
+          {showFigures ? (
+            <KubernetesCostPricingNote engine={costEngine} className="mt-4" />
+          ) : (
+            <></>
+          )}
         </div>
       </EmbeddedMetricCard>
 

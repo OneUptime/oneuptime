@@ -81,11 +81,15 @@ const KIND_DESCRIPTIONS: Record<CodeTaskContextType, string> = {
   [CodeTaskContextType.Link]: translationKey(
     "A web address, given to AI as a reference.",
   ),
+  /*
+   * A task that carries a private incident or alert is read only by those
+   * who may read it (#9186), so the dialog says so where it is added.
+   */
   [CodeTaskContextType.Incident]: translationKey(
-    "AI reads the incident as it is now: its state, description and root cause.",
+    "AI reads the incident as it is now: its state, description and root cause. If it is private, only those who can see it will see this task.",
   ),
   [CodeTaskContextType.Alert]: translationKey(
-    "AI reads the alert as it is now: its state, description and root cause.",
+    "AI reads the alert as it is now: its state, description and root cause. If it is private, only those who can see it will see this task.",
   ),
   [CodeTaskContextType.Exception]: translationKey(
     "AI reads the exception's message and stack trace.",
@@ -270,9 +274,11 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
             modelType={picker.modelType}
             labelField={picker.labelField}
             valueField="_id"
-            placeholder={translator.translateText(picker.placeholder)}
+            placeholder={picker.placeholder}
             ariaLabel={translator.translateText(kind.label)}
             dataTestId="code-context-record"
+            // What is added: Add waits for one, so none is never a choice.
+            isClearable={false}
             value={recordId || null}
             onChange={(
               value: DropdownValue | Array<DropdownValue> | null,
@@ -434,7 +440,7 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
                   modelType={Service}
                   labelField="name"
                   valueField="_id"
-                  placeholder={translator.translateText("Any service")}
+                  placeholder="Any service"
                   ariaLabel={translator.translateText("Service")}
                   dataTestId="code-context-logs-service"
                   value={serviceId || null}
@@ -511,9 +517,11 @@ const CodeContextModal: FunctionComponent<ComponentProps> = (
                   modelType={Service}
                   labelField="name"
                   valueField="_id"
-                  placeholder={translator.translateText("Pick a service")}
+                  placeholder="Pick a service"
                   ariaLabel={translator.translateText("Service")}
                   dataTestId="code-context-profile-service"
+                  // Required, unlike the logs' "Any service".
+                  isClearable={false}
                   value={serviceId || null}
                   onChange={(
                     value: DropdownValue | Array<DropdownValue> | null,

@@ -1,5 +1,9 @@
 import { SecurityEntity } from "./SecurityEntity";
-import type { CloudChangeTitleFacts } from "../../Utils/Telemetry/CloudChangeTitle";
+import type { SecurityEventScope } from "../SecurityEvent/SecurityEventScope";
+import type {
+  CloudChangeTitleFacts,
+  CloudHealthTitleFacts,
+} from "../../Utils/Telemetry/CloudChangeTitle";
 
 /*
  * SECURITY CONNECTIONS: where the users, hosts and addresses Security Events
@@ -54,7 +58,11 @@ export enum SecurityConnectionKind {
    * name), the names and addresses it answers on, and its logs.
    */
   CloudResource = "CloudResource",
-  // A serverless function, by its logs: it has no name an event gives.
+  /*
+   * A serverless function: by its logs and traces (its faas.name), and by
+   * its provider's ID where its telemetry says it in full (a Lambda's ARN, a
+   * Cloud Function's resource name).
+   */
   ServerlessFunction = "ServerlessFunction",
   Service = "Service",
   // A monitor, by the host, address or URL it checks.
@@ -199,6 +207,26 @@ export const RESOURCE_SECURITY_WINDOW_IN_DAYS: number = 7;
 export const RESOURCE_SECURITY_MAX_CASES: number = 3;
 
 /*
+ * What a record's own Security Events page reads under (issue #5769): the
+ * scope every list, count, chart and facet on it carries
+ * (Types/SecurityEvent/SecurityEventScope), the record's name for the
+ * page's locked chip, and the identities the scope searches for.
+ */
+export interface ResourceSecurityScopeJson {
+  kind: SecurityConnectionKind;
+  id: string;
+  name: string;
+  /*
+   * The record's exact identities, as searched for: names folded, a cloud
+   * resource's own ID as its cloud writes it, public addresses its own.
+   */
+  values: Array<string>;
+  // Searched for by the events read from its logs alone.
+  isSearchedByLogs: boolean;
+  scope: SecurityEventScope;
+}
+
+/*
  * The attributes every event read from a log line carries about the log's
  * own resource - the row the log was sent under (a Service, a Host, a
  * Kubernetes cluster...) - so the event is connected to it exactly, whatever
@@ -208,6 +236,84 @@ export const SECURITY_LOG_RESOURCE_ID_ATTRIBUTE: string =
   "oneuptime.log.resource.id";
 export const SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE: string =
   "oneuptime.log.resource.type";
+
+/*
+ * The Docker or Podman host a container's log line was written on (#9628),
+ * by the host name its Docker or Podman agent stamps on every line (the
+ * line's resource.host.name, beside resource.container.runtime). A
+ * container's logs are filed under the container's own service, so the log
+ * resource names the service, never the host: these say which host's
+ * containers wrote it, as that host's Logs page reads them, and every event
+ * read from such a line carries one.
+ */
+export const SECURITY_LOG_DOCKER_HOST_ATTRIBUTE: string =
+  "oneuptime.log.docker.host";
+export const SECURITY_LOG_PODMAN_HOST_ATTRIBUTE: string =
+  "oneuptime.log.podman.host";
+
+/*
+ * The cloud resource a log line or a span is of (#9779): the resource
+ * attribute cloud.resource_id, which a cloud connection's stream stamps on
+ * every log it files under a resource - a function's or a database's log
+ * group, an Azure resource's diagnostic logs, a Google Cloud resource's
+ * entries (Types/Cloud/CloudLogGroups) - and which the resource's Logs page
+ * filters on. A log is filed under the connection's own service, so its log
+ * resource never names the cloud resource: this does, exactly as the line
+ * carried it, and every event read from such a line or span carries it.
+ */
+export const SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE: string =
+  "oneuptime.log.cloud.resource_id";
+
+/*
+ * The serverless function a log line or a span is of (#9780): the
+ * resource attribute faas.name, which ingest stamps on every row of a
+ * function's telemetry and its Serverless pages filter on. A Lambda's
+ * OpenTelemetry layer names its service after the function, and the
+ * service wins at ingest, so its log resource names that service, never the
+ * function: this does, and every event read from such a line or span
+ * carries it.
+ */
+export const SECURITY_LOG_FUNCTION_ATTRIBUTE: string =
+  "oneuptime.log.faas.name";
+
+/*
+ * Where a log or span row keeps those two, as the resource's Logs and
+ * Traces pages filter on them: the resource attributes, stored with their
+ * "resource." prefix.
+ */
+export const SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY: string =
+  "resource.cloud.resource_id";
+export const SECURITY_LOG_ROW_FUNCTION_KEY: string = "resource.faas.name";
+
+/*
+ * The record whose own log line or span an event was read from (#10033),
+ * by what the event carries of it: the cloud resource whose ID its stream
+ * stamped on the line (SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE) and the
+ * serverless function whose faas.name it carried
+ * (SECURITY_LOG_FUNCTION_ATTRIBUTE). The line was filed under its
+ * connection's service, or the service of the function's name, so the
+ * record it was sent under never says which these are. Each is connected
+ * exactly: the cloud resource whose providerResourceId is the ID - an
+ * Azure resource ID whatever its case - and the function whose
+ * functionIdentifier is the name.
+ */
+export interface SecurityLogOwner {
+  kind: SecurityConnectionKind;
+  // The ID as the line was stamped with it, or the function's name.
+  value: string;
+}
+
+// The kinds of record an event's own log line or span names that way.
+export const SECURITY_LOG_OWNER_KINDS: ReadonlyArray<SecurityConnectionKind> = [
+  SecurityConnectionKind.CloudResource,
+  SecurityConnectionKind.ServerlessFunction,
+];
+
+// The longest function name a line's faas.name is read as.
+export const SECURITY_LOG_FUNCTION_NAME_MAX_LENGTH: number = 255;
+
+// The most of them one request, or one read of a case's events, names.
+export const SECURITY_LOG_OWNERS_MAX: number = 20;
 
 // One way a security entity meets a record.
 export interface SecurityConnectionMatch {
@@ -247,6 +353,12 @@ export interface SecurityConnectionChangeJson {
    * change.
    */
   cloudChange?: CloudChangeTitleFacts | undefined;
+  /*
+   * What a cloud's health event's title is worded from - its source, the
+   * event and the state its provider reports - likewise. Left out for any
+   * other change.
+   */
+  cloudHealth?: CloudHealthTitleFacts | undefined;
 }
 
 // One on-call schedule a member is on, and whether they are on call for it now.
@@ -463,11 +575,18 @@ export interface ResourceSecurityJson {
   // What the security events were searched for: the record's exact identities.
   values: Array<string>;
   /*
-   * Searched for by the events read from its logs instead: a service, a
-   * serverless function, and a cloud resource with no ID or address of its
-   * own to search for.
+   * Searched for by the events read from its logs instead: a service, and a
+   * cloud resource with no ID or address of its own to search for.
    */
   isSearchedByLogs: boolean;
+  /*
+   * Whether the events read from its own logs are its too, beside the ones
+   * naming it: a network device's syslog, a container host's containers'
+   * logs, an OpenStack cloud's audit trail, a cloud resource's streamed
+   * logs, a function's logs and traces. Absent from an older server's
+   * answer: read as false.
+   */
+  isReadFromOwnLogs?: boolean | undefined;
   // The entity its Security Events page is opened on: its main name.
   entity: SecurityEntity | null;
   eventCount: number;

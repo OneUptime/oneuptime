@@ -11,8 +11,10 @@ import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode"
 import SessionReplayTriggerReason from "Common/Types/Rum/SessionReplayTriggerReason";
 import Chunker from "../src/Chunker";
 import Transport, {
+  CHUNK_POST_TIMEOUT_MS,
   CompressionResult,
   RETRY_BACKOFF_MS,
+  addRetryJitter,
 } from "../src/Transport";
 
 /*
@@ -571,9 +573,13 @@ describe("Transport", (): void => {
       expect(transport.getFlushFailureCount()).toBe(0);
       expect(transport.isDisabled()).toBe(false);
       expect(transport.isThrottled()).toBe(true);
-      expect(transport.isThrottled(Date.now() + 30_001)).toBe(false);
+      expect(transport.isThrottled(Date.now() + 29_999)).toBe(true);
+      expect(transport.isThrottled(Date.now() + 45_001)).toBe(false);
       expect(transport.getQueueDepth()).toBe(1);
-      expect(transport.getRetryDueAtUnixMs()).toBe(Date.now() + 30_000);
+      expect(transport.getRetryDueAtUnixMs()).toBeGreaterThanOrEqual(
+        Date.now() + 30_000,
+      );
+      expect(transport.getRetryDueAtUnixMs()).toBeLessThan(Date.now() + 37_500);
 
       /* The recorder is told, in the server's own words. */
       expect(directives).toEqual(["throttle"]);
@@ -616,11 +622,15 @@ describe("Transport", (): void => {
       expect(transport.getFlushFailureCount()).toBe(1);
       expect(transport.getQueueDepth()).toBe(2);
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[0]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
       expect(transport.getFlushFailureCount()).toBe(2);
       expect(transport.isDisabled()).toBe(false);
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[1]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
       expect(transport.getFlushFailureCount()).toBe(3);
       expect(transport.isDisabled()).toBe(true);
       expect(transport.getDisabledReason()).toBe("max-flush-failures");
@@ -684,11 +694,16 @@ describe("Transport", (): void => {
       await transport.send(envelopeAt(7), "[{}]");
 
       expect(transport.getQueueDepth()).toBe(1);
-      expect(transport.getRetryDueAtUnixMs()).toBe(
+      expect(transport.getRetryDueAtUnixMs()).toBeGreaterThanOrEqual(
         Date.now() + RETRY_BACKOFF_MS[0]!,
       );
+      expect(transport.getRetryDueAtUnixMs()).toBeLessThan(
+        Date.now() + Math.round(RETRY_BACKOFF_MS[0]! * 1.25),
+      );
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[0]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(transport.getQueueDepth()).toBe(0);
@@ -720,7 +735,9 @@ describe("Transport", (): void => {
       await transport.send(envelopeAt(0), "[{}]");
       expect(transport.getQueueDepth()).toBe(1);
 
-      await jest.advanceTimersByTimeAsync(10_000);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(transport.getQueueDepth()).toBe(0);
@@ -787,7 +804,9 @@ describe("Transport", (): void => {
       await transport.send(envelopeAt(0), "[{}]");
       expect(transport.getFlushFailureCount()).toBe(1);
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[0]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
       expect(transport.getFlushFailureCount()).toBe(0);
 
       expect(await transport.send(envelopeAt(1), "[{}]")).toBe(true);
@@ -960,8 +979,8 @@ describe("Transport", (): void => {
 
       expect(transport.getQueueDepth()).toBe(count);
 
-      /* Step past the throttle window for the drain under test. */
-      nowRef.nowMs += 61_000;
+      /* Step past the throttle + max jitter window for the drain under test. */
+      nowRef.nowMs += 76_000;
     };
 
     const withMockedNow: () => { nowMs: number } = (): { nowMs: number } => {
@@ -1003,22 +1022,31 @@ describe("Transport", (): void => {
       expect(transport.isDisabled()).toBe(false);
       expect(transport.getFlushFailureCount()).toBe(1);
 
-      /* Once the backoff passes, a later send drains them all, in order. */
-      nowRef.nowMs += RETRY_BACKOFF_MS[0]! + 1;
+      /* Once the backoff + jitter passes, a later send drains them all in batched order. */
+      nowRef.nowMs += Math.round(RETRY_BACKOFF_MS[0]! * 1.25) + 1;
 
       await transport.send(envelopeAt(4), "[{}]");
 
-      expect(fetchMock).toHaveBeenCalledTimes(6);
+      /*
+       * Call 0: failed 503 batch [0,1,2].
+       * Call 1: packed batch [0,1,2,3] drained in ONE request.
+       * Call 2: current chunk [4].
+       */
+      expect(fetchMock).toHaveBeenCalledTimes(3);
 
       const indexes: Array<number> = fetchMock.mock.calls
         .slice(1)
-        .map((call: Array<unknown>): number => {
+        .flatMap((call: Array<unknown>): Array<number> => {
           const init: Record<string, unknown> = call[1] as Record<
             string,
             unknown
           >;
 
-          return framesOf(init["body"] as Uint8Array)[0]?.chunkIndex ?? -1;
+          return framesOf(init["body"] as Uint8Array).map(
+            (env: SessionReplayChunkEnvelope): number => {
+              return env.chunkIndex;
+            },
+          );
         });
 
       expect(indexes).toEqual([0, 1, 2, 3, 4]);
@@ -1031,16 +1059,21 @@ describe("Transport", (): void => {
 
       await loadQueue(transport, 3, nowRef);
 
-      /* Chunk 0 is refused as oversized; 1, 2 and the current 3 are fine. */
+      /*
+       * The packed batch [0,1,2] receives 413, so Transport splits and retries
+       * individually: chunk 0 is refused (413), chunks 1 and 2 succeed (202),
+       * and then the current chunk 3 succeeds (202).
+       */
       const fetchMock: jest.Mock = jest
         .fn()
+        .mockResolvedValueOnce(respond(413))
         .mockResolvedValueOnce(respond(413))
         .mockResolvedValue(respond(202));
       globalRecord["fetch"] = fetchMock;
 
       const sent: boolean = await transport.send(envelopeAt(3), "[{}]");
 
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(5);
       expect(sent).toBe(true);
       expect(transport.getQueueDepth()).toBe(0);
       expect(transport.getDroppedChunkCount()).toBe(1);
@@ -1078,25 +1111,25 @@ describe("Transport", (): void => {
       const nowRef: { nowMs: number } = withMockedNow();
       const transport: Transport = makeTransport();
 
-      await loadQueue(transport, 2, nowRef);
+      /* 10 queued chunks: batch 1 packs [0..7], leaving [8, 9] unposted behind it. */
+      await loadQueue(transport, 10, nowRef);
 
-      /* Auth breaks while chunks 0 and 1 are queued: 401 disables at once. */
+      /* Auth breaks while chunks are queued: 401 disables at once. */
       const fetchMock: jest.Mock = jest.fn().mockResolvedValue(respond(401));
       globalRecord["fetch"] = fetchMock;
 
-      const sent: boolean = await transport.send(envelopeAt(2), "[{}]");
+      const sent: boolean = await transport.send(envelopeAt(10), "[{}]");
 
       expect(sent).toBe(false);
       expect(transport.isDisabled()).toBe(true);
       expect(transport.getDisabledReason()).toBe("http-401");
       /*
-       * Only chunk 0 hit the network. Chunk 1 (never posted) and the
-       * current chunk 2 are ACCOUNTED for as dropped — not silently
-       * vanished the way the old drain lost them.
+       * Batch 1 [0..7] hit the network; remainder [8, 9] plus current chunk 10
+       * (3 unposted chunks) are all accounted for as dropped.
        */
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(transport.getQueueDepth()).toBe(0);
-      expect(transport.getDroppedChunkCount()).toBe(2);
+      expect(transport.getDroppedChunkCount()).toBe(3);
     });
 
     it("gives up on one chunk that keeps failing without giving up on the rest", async (): Promise<void> => {
@@ -1122,16 +1155,101 @@ describe("Transport", (): void => {
       await transport.send(envelopeAt(0), "[{}]");
       await transport.send(envelopeAt(1), "[{}]");
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[0]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
       expect(transport.getFlushFailureCount()).toBe(2);
       expect(transport.getQueueDepth()).toBe(2);
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[1]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(transport.getQueueDepth()).toBe(0);
       expect(transport.getFlushFailureCount()).toBe(0);
       expect(transport.getDroppedChunkCount()).toBe(0);
       expect(transport.isDisabled()).toBe(false);
+    });
+
+    it("packs up to MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST (8) queued chunks per POST during drain", async (): Promise<void> => {
+      const nowRef: { nowMs: number } = withMockedNow();
+      const transport: Transport = makeTransport();
+
+      await loadQueue(transport, 16, nowRef);
+
+      const fetchMock: jest.Mock = jest.fn().mockResolvedValue(respond(202));
+      globalRecord["fetch"] = fetchMock;
+
+      await transport.send(envelopeAt(16), "[{}]");
+
+      /* 16 queued chunks -> 2 batches of 8 frames + 1 request for current chunk 16. */
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(
+        framesOf(fetchMock.mock.calls[0]?.[1]?.body as Uint8Array).map(
+          (env: SessionReplayChunkEnvelope): number => {
+            return env.chunkIndex;
+          },
+        ),
+      ).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(
+        framesOf(fetchMock.mock.calls[1]?.[1]?.body as Uint8Array).map(
+          (env: SessionReplayChunkEnvelope): number => {
+            return env.chunkIndex;
+          },
+        ),
+      ).toEqual([8, 9, 10, 11, 12, 13, 14, 15]);
+      expect(
+        framesOf(fetchMock.mock.calls[2]?.[1]?.body as Uint8Array).map(
+          (env: SessionReplayChunkEnvelope): number => {
+            return env.chunkIndex;
+          },
+        ),
+      ).toEqual([16]);
+    });
+
+    it("aborts a stalled chunk upload after CHUNK_POST_TIMEOUT_MS so the queue does not wedge", async (): Promise<void> => {
+      jest.useFakeTimers();
+      delete globalRecord["CompressionStream"];
+
+      let capturedSignal: AbortSignal | undefined;
+      const fetchMock: jest.Mock = jest.fn(
+        (_url: string, init: RequestInit): Promise<Response> => {
+          capturedSignal = init.signal || undefined;
+          return new Promise<Response>(
+            (
+              _resolve: (value: Response) => void,
+              reject: (reason?: unknown) => void,
+            ): void => {
+              init.signal?.addEventListener("abort", (): void => {
+                reject(new Error("aborted"));
+              });
+            },
+          );
+        },
+      );
+      globalRecord["fetch"] = fetchMock;
+
+      const transport: Transport = makeTransport();
+      const sendPromise: Promise<boolean> = transport.send(
+        envelopeAt(0),
+        "[{}]",
+      );
+
+      await jest.advanceTimersByTimeAsync(CHUNK_POST_TIMEOUT_MS);
+
+      expect(await sendPromise).toBe(false);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(transport.getQueueDepth()).toBe(1);
+    });
+
+    it("adds bounded positive jitter via addRetryJitter", (): void => {
+      const spy: jest.SpyInstance = jest
+        .spyOn(Math, "random")
+        .mockReturnValue(0.5);
+
+      expect(addRetryJitter(10_000)).toBe(11_250);
+      expect(addRetryJitter(120_000)).toBe(127_500);
+      spy.mockRestore();
     });
   });
 
@@ -1149,6 +1267,70 @@ describe("Transport", (): void => {
       expect(Transport.parseRetryAfter(respond(429))).toBe(30);
       expect(
         Transport.parseRetryAfter(respond(429, "", { "retry-after": "soon" })),
+      ).toBe(30);
+    });
+
+    /*
+     * Issue #8928: parseInt read "1.5" as 1 and "5 seconds" as 5, and
+     * Date.parse took "-5" for a day in 2001. RFC 9110 allows digits only,
+     * or a date: these are no Retry-After, and wait the default.
+     */
+    it.each([["1.5"], ["5 seconds"], ["-5"], ["0x10"], ["1e2"], ["30s"]])(
+      "reads %j as no Retry-After",
+      (retryAfter: string): void => {
+        expect(
+          Transport.parseRetryAfter(
+            respond(429, "", { "retry-after": retryAfter }),
+          ),
+        ).toBe(30);
+      },
+    );
+
+    it("waits a second for 0, never retrying at once", (): void => {
+      expect(
+        Transport.parseRetryAfter(respond(429, "", { "retry-after": "0" })),
+      ).toBe(1);
+    });
+
+    it("reads an HTTP date in all three of its shapes, from one second to the cap", (): void => {
+      const now: jest.SpyInstance = jest
+        .spyOn(Date, "now")
+        .mockReturnValue(Date.UTC(2026, 10, 16, 10, 0, 0));
+
+      try {
+        for (const [retryAfter, seconds] of [
+          ["Mon, 16 Nov 2026 10:00:45 GMT", 45],
+          ["Monday, 16-Nov-26 10:00:45 GMT", 45],
+          ["Mon Nov 16 10:00:45 2026", 45],
+          // Gone by: a server clock behind this one.
+          ["Mon, 16 Nov 2026 09:00:00 GMT", 1],
+          ["Mon, 16 Nov 2026 12:00:00 GMT", 300],
+        ] as Array<[string, number]>) {
+          expect({
+            retryAfter,
+            seconds: Transport.parseRetryAfter(
+              respond(429, "", { "retry-after": retryAfter }),
+            ),
+          }).toEqual({ retryAfter, seconds });
+        }
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("a header object whose get() throws reads as none", (): void => {
+      expect(
+        Transport.parseRetryAfter({
+          status: 429,
+          headers: {
+            get: (): never => {
+              throw new Error("headers are gone");
+            },
+          },
+        } as unknown as Response),
+      ).toBe(30);
+      expect(
+        Transport.parseRetryAfter({ status: 429 } as unknown as Response),
       ).toBe(30);
     });
   });

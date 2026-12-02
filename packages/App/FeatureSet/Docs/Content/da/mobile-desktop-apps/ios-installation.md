@@ -48,7 +48,7 @@ Brug den måde, din konto logger ind på:
 - **Sign in with SSO**, hvis din organisation bruger single sign-on. Vælg din udbyder, eller indtast din arbejds-e-mail og tryk på **Continue**. En sikker browser åbner, og du er tilbage i appen, så snart du er logget ind.
 - **Sign in with a passkey**, når du har tilføjet en i dashboardet: se [Tilføj en adgangsnøgle](/docs/introduction/your-account#tilføj-en-adgangsnøgle). Et browserark åbner for at bekræfte den og sender dig derefter tilbage.
 
-Med totrinsgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator totrinsgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
+Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din godkendelsesapp, eller en af dine backupkoder. En sikkerhedsnøgle kan ikke bruges i appen. Kræver din administrator tofaktorgodkendelse, og har du ikke sat den op endnu, sætter appen først en godkendelsesapp op sammen med dig.
 
 ### Tillad notifikationer
 Når iOS spørger, om OneUptime On-Call må sende dig notifikationer, trykker du på **Tillad**.
@@ -57,6 +57,8 @@ Appen registrerer derefter din iPhone eller iPad i hvert af dine projekter. Hver
 :::
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
+
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når enheden, også om natten på lydløs. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal kritiske advarsler tillades i iOS-indstillingerne, slås de til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når enheden
 
@@ -68,7 +70,7 @@ Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skær
 Klik på **Testnotifikation** i enhedens række. En notifikation kommer frem på enheden; tryk på den for at åbne appen.
 :::
 
-Dine vagtregler bestemmer, hvilke alarmer der går til enheden, og hvor hurtigt: se **Brugerindstillinger → Vagtregler**. En ny enhed får de samme standardregler som enhver anden metode, du tilføjer.
+Dine vagtregler bestemmer, hvilke alarmer der går til enheden, og hvor hurtigt: se **Brugerindstillinger → Sådan når man mig**. En ny enhed får de samme standardregler som enhver anden metode, du tilføjer.
 
 ## Ring igennem lydløs
 
@@ -114,12 +116,12 @@ Uden kritiske advarsler kan et Fokus eller en opsummering holde alarmer tilbage:
 
 ## Lås appen
 
-Slå **Biometrics Login** til under **Settings** i appen, så spørger appen om Face ID, Touch ID eller din kode, hver gang den starter. Kontakten vises, når Face ID eller Touch ID er sat op på enheden. **Appearance** på samme skærm vælger det lyse eller mørke udseende, eller følger enheden.
+Slå **Biometric Unlock** til under **Settings** i appen, så spørger appen om Face ID, Touch ID eller din kode, hver gang den starter. Kontakten vises, når Face ID eller Touch ID er sat op på enheden. **Appearance** på samme skærm vælger det lyse eller mørke udseende, eller følger enheden.
 
 ## Opdater, log ud eller slet appen
 
 - **Opdater.** App Store opdaterer appen; du kan også opdatere den fra din konto i App Store. Appens version står nederst på dens skærm **Settings**.
-- **Log ud.** **Settings → Log Out** logger dig ud og fjerner enheden fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
+- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner enheden fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
 - **Slet.** Hold fingeren på appens symbol, og tryk på **Fjern app** og derefter **Slet app**. Var du stadig logget ind, bliver enheden på din liste, indtil et push til den mislykkes: OneUptime markerer den så som **Modtager ikke notifikationer**. Installerer du appen igen og logger ind, kommer den post som regel tilbage med sine regler; bruger du ikke enheden mere, så slet posten med **Slet**.
 
 ## Fejlfinding
@@ -132,7 +134,7 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 - Tjek, at **Tillad notifikationer** er slået til under **Indstillinger → Notifikationer → OneUptime On-Call**, og at intet Fokus holder alarmer tilbage.
 - Tjek, at enheden står under **Push-notifikationer** i **Brugerindstillinger → Notifikationsmetoder**, og send den en **Testnotifikation**.
 - Er enheden markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind. Den registrerer enheden igen; se [Når en telefon skal registreres igen](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-skal-registreres-igen).
-- Tjek dine vagtregler under **Brugerindstillinger → Vagtregler**.
+- Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**.
 - På et selv-hostet OneUptime skal du tjekke, at din server kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
 :::
 
@@ -144,7 +146,7 @@ Slå først **Critical On-Call Alerts** til i appen: iOS tilføjer først sin ko
 Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler. Tjek, at **Kritiske advarsler** er slået til under **Indstillinger → Notifikationer → OneUptime On-Call**, og at lydstyrken på appens skærm **Alarm sound** ikke står lavt.
 :::
 
-:::details Ingen kontakt til Biometrics Login
+:::details Ingen kontakt til Biometric Unlock
 Kontakten vises, når Face ID eller Touch ID er sat op under **Indstillinger → Face ID & kode** eller **Indstillinger → Touch ID & kode**.
 :::
 

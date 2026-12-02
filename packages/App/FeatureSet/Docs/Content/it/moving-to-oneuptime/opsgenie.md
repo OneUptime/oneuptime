@@ -25,7 +25,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un progetto OneUptime e il diritto di creare ciò che importi.** I proprietari e gli amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
+- **Un progetto OneUptime e il diritto di creare ciò che importi.** I Proprietari del progetto e gli Amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
 - **Una chiave API di Opsgenie con i permessi Read e Configuration access.** Configuration access è ciò che permette a una chiave di leggere utenti, team, pianificazioni ed escalation. L'importazione non scrive mai in Opsgenie.
 - **La tua regione di Opsgenie.** Se accedi su `app.eu.opsgenie.com`, il tuo account è in Europa. Altrimenti è negli Stati Uniti.
 
@@ -55,9 +55,9 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | In Opsgenie | In OneUptime | Come |
 | --- | --- | --- |
 | Utenti | Membri del progetto | Abbinati per indirizzo email. Chi non è ancora nel progetto viene invitato nel team che scegli. Gli utenti bloccati non vengono importati. |
-| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. |
-| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e la stessa restrizione oraria, nel fuso orario della pianificazione, di proprietà del team della pianificazione. |
-| Escalation | Policy di reperibilità | Ogni regola diventa una regola di escalation che avvisa la stessa pianificazione, lo stesso utente o lo stesso team. Le regole con lo stesso ritardo avvisano insieme, e l'attesa prima della regola di escalation successiva è la differenza tra i ritardi. Le ripetizioni dell'escalation diventano le ripetizioni della policy. |
+| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. Se due team hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Platform 2`, e il report indica il nome con cui è stato creato. |
+| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e la stessa restrizione oraria, nel fuso orario della pianificazione, di proprietà del team della pianificazione. Se due pianificazioni hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
+| Escalation | Policy di reperibilità | Ogni regola diventa una regola di escalation che avvisa la stessa pianificazione, lo stesso utente o lo stesso team. Le regole con lo stesso ritardo avvisano insieme, e l'attesa prima della regola di escalation successiva è la differenza tra i ritardi. Le ripetizioni dell'escalation diventano le ripetizioni della policy. Se due escalation hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
 | Servizi | Servizi | Creati nel catalogo servizi, di proprietà del loro team. |
 
 Una pianificazione le cui rotazioni mettono due persone in reperibilità contemporaneamente diventa una pianificazione di OneUptime per ogni rotazione, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte.
@@ -76,7 +76,7 @@ Un'importazione crea al massimo 2.000 record: al massimo 500 persone, 200 team, 
 
 Su OneUptime Cloud, i record che il tuo piano non include vengono mostrati come non importati, con il piano che richiedono.
 
-Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I proprietari e gli amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
+Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I Proprietari del progetto e gli Amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
 
 ## Completa il passaggio
 
@@ -86,6 +86,9 @@ Apri ogni pianificazione in **Reperibilità** > **Pianificazioni di reperibilit�
 
 ### Assicurati che tutti possano essere avvisati
 Le persone invitate accettano l'invito, poi aggiungono un numero di telefono, un indirizzo email o l'app mobile su cui essere avvisate. **Reperibilità** > **Prontezza** mostra chi non è ancora raggiungibile.
+
+### Invia una chiamata di test
+Nel report, seleziona **Testa questa policy** per avvisare una volta una policy importata, senza un incidente: ogni messaggio dice TEST. Se le policy sono più di una, scegline prima una.
 
 ### Prosegui la numerazione dei tuoi incidenti
 Se il tuo team indica gli incidenti per numero, fai partire quelli di OneUptime dopo il tuo ultimo in Opsgenie: in **Incidenti** > **Impostazioni** > **Numerazione**, imposta **Numero successivo dell'incidente** nella scheda **Numero successivo** al numero successivo. Così un numero non indica mai due incidenti diversi.

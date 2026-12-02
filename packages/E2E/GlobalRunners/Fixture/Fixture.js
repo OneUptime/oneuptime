@@ -85,6 +85,7 @@ import RunnersPage from "../../../App/FeatureSet/Dashboard/src/Pages/Runbook/Run
 import StepsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Runbook/View/Steps";
 import VariablesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Runbook/Variables";
 import RunnerViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/Runbook/Runners/RunnerView";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import AutoRemediationRule from "Common/Models/DatabaseModels/AutoRemediationRule";
 import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
 import AutoRemediationTriggerEntity from "Common/Types/AutoRemediation/AutoRemediationTriggerEntity";
@@ -111,7 +112,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000a1";
 const RUNBOOK_ID = "20000000-0000-4000-8000-0000000000b1";
@@ -607,13 +609,27 @@ API.get = async () => new HTTPResponse(200, {}, {});
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -652,34 +668,41 @@ if (target && window.location.pathname !== target) {
 
 /*
  * Navigates as the Dashboard does (its src/Index.tsx): each navigation renders
- * at once, not in a React transition (Tests/Ops/E2EFixtureRouters).
+ * at once, not in a React transition (Tests/Ops/E2EFixtureRouters). Beside
+ * it, as there, the corner where the Dashboard says a change worked
+ * (ToastRegion): Save Steps says "Changes saved" in it (#9120).
  */
 createRoot(document.getElementById("root")).render(
-  <BrowserRouter useTransitions={false}>
-    <Routes>
-      <PageRoute
-        path="/dashboard/:projectId/runbooks/runners"
-        element={<Shell component={RunnersPage} trail="Runners" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/runbooks/runners/:id"
-        element={<Shell component={RunnerViewPage} trail="Runners / Runner" />}
-      />
-      <PageRoute
-        path="/dashboard/:projectId/runbooks/settings/variables"
-        element={
-          <Shell
-            component={VariablesPage}
-            trail="Settings / Global Variables"
-          />
-        }
-      />
-      <PageRoute
-        path="/dashboard/:projectId/runbooks/:id/steps"
-        element={
-          <Shell component={StepsPage} trail="Database failover / Steps" />
-        }
-      />
-    </Routes>
-  </BrowserRouter>,
+  <>
+    <BrowserRouter useTransitions={false}>
+      <Routes>
+        <PageRoute
+          path="/dashboard/:projectId/runbooks/runners"
+          element={<Shell component={RunnersPage} trail="Runners" />}
+        />
+        <PageRoute
+          path="/dashboard/:projectId/runbooks/runners/:id"
+          element={
+            <Shell component={RunnerViewPage} trail="Runners / Runner" />
+          }
+        />
+        <PageRoute
+          path="/dashboard/:projectId/runbooks/settings/variables"
+          element={
+            <Shell
+              component={VariablesPage}
+              trail="Settings / Global Variables"
+            />
+          }
+        />
+        <PageRoute
+          path="/dashboard/:projectId/runbooks/:id/steps"
+          element={
+            <Shell component={StepsPage} trail="Database failover / Steps" />
+          }
+        />
+      </Routes>
+    </BrowserRouter>
+    <ToastRegion />
+  </>,
 );

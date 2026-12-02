@@ -8,9 +8,11 @@ import {
   InstallScriptName,
   getInstallScriptEntry,
 } from "Common/Types/InstallScripts/InstallScripts";
+import { AgentContainerName } from "../../FeatureSet/Dashboard/src/Components/SetupGuide/AgentContainerNames";
 import {
   OPENSTACK_ACCESS_RULES_FILE,
   OPENSTACK_AGENT_CONTAINER,
+  OPENSTACK_AGENT_CONTAINER_NAMES,
   OPENSTACK_AGENT_IDENTITY_CONFIG,
   OPENSTACK_AGENT_INSTALL_DIR,
   OPENSTACK_CONNECT_METHODS,
@@ -32,6 +34,12 @@ import {
   getSetupGuideMarkdown,
 } from "../../FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import OPENSTACK_CLOUD_SHOWCASE from "../../FeatureSet/Dashboard/src/Components/OpenStack/OpenStackCloudShowcase";
+import {
+  RouteAttributes,
+  pageRoutesIn,
+  routeMapPath,
+  routesAt,
+} from "../Helpers/PageRoutes";
 
 /*
  * js-yaml from Common/node_modules, as OpenTelemetryCollectorExampleDocs.test.ts loads it
@@ -191,6 +199,8 @@ const MOUNTED_VIEW_PAGES: ReadonlyArray<[string, string]> = [
   ["Topology.tsx", "OPENSTACK_CLOUD_VIEW_TOPOLOGY"],
   ["Metrics.tsx", "OPENSTACK_CLOUD_VIEW_METRICS"],
   ["Logs.tsx", "OPENSTACK_CLOUD_VIEW_LOGS"],
+  // Its audit trail and what names it (#9628).
+  ["SecurityEvents.tsx", "OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS"],
   ["Traces.tsx", "OPENSTACK_CLOUD_VIEW_TRACES"],
   ["Checks.tsx", "OPENSTACK_CLOUD_VIEW_CHECKS"],
   ["Incidents.tsx", "OPENSTACK_CLOUD_VIEW_INCIDENTS"],
@@ -379,9 +389,13 @@ describe("every page of this merge is mounted, and nothing else is", () => {
 
   test("the cloud view renders the Overview by default", () => {
     // Otherwise a link to /openstack/:id lands on a blank layout.
-    expect(squash(routeCode)).toContain(
-      "<PageRoute index element={ <OpenStackCloudOverview",
-    );
+    expect(
+      pageRoutesIn(path.join(DASHBOARD_SRC, "Routes", "OpenStackRoutes.tsx")),
+    ).toContainEqual({
+      index: "true",
+      element:
+        "<OpenStackCloudOverview {...props} pageRoute={RouteMap[PageMap.OPENSTACK_CLOUD_VIEW] as Route} />",
+    });
   });
 
   test("no View page on disk is left unrouted", () => {
@@ -418,17 +432,25 @@ describe("every page of this merge is mounted, and nothing else is", () => {
   });
 
   test("App.tsx gives OpenStack a route of its own, and leaves Proxmox's whole", () => {
-    const app: string = squash(readSource("App.tsx"));
+    const routes: Array<RouteAttributes> = pageRoutesIn(
+      path.join(DASHBOARD_SRC, "App.tsx"),
+    );
 
     expect(dense(readSource("App.tsx"))).toContain(
       'lazy(()=>{returnimport("./Routes/OpenStackRoutes");})',
     );
-    expect(app).toContain(
-      '<PageRoute path={RouteMap[PageMap.OPENSTACK_ROOT]?.toString() || ""} element={<OpenStackRoutes {...commonPageProps} />} />',
-    );
-    expect(app).toContain(
-      '<PageRoute path={RouteMap[PageMap.PROXMOX_ROOT]?.toString() || ""} element={<ProxmoxRoutes {...commonPageProps} />} />',
-    );
+    expect(routesAt(routes, routeMapPath("OPENSTACK_ROOT"))).toEqual([
+      {
+        path: routeMapPath("OPENSTACK_ROOT"),
+        element: "<OpenStackRoutes {...commonPageProps} />",
+      },
+    ]);
+    expect(routesAt(routes, routeMapPath("PROXMOX_ROOT"))).toEqual([
+      {
+        path: routeMapPath("PROXMOX_ROOT"),
+        element: "<ProxmoxRoutes {...commonPageProps} />",
+      },
+    ]);
   });
 });
 
@@ -508,8 +530,8 @@ describe("the side menus have no dead links", () => {
       "Basic",
       "AI",
       "Control Plane",
+      // Bare Metal is a page in Compute, not a section of one entry (#9216).
       "Compute",
-      "Bare Metal",
       "Network",
       "Storage",
       "Orchestration",
@@ -629,7 +651,7 @@ describe("a service a cloud may not run", () => {
 
   test("the section itself only for a cloud that runs one of them", () => {
     const section: number = sideMenu.indexOf(
-      '<SideMenuSection title="Orchestration">',
+      '<SideMenuSection title="Orchestration"',
     );
     expect(sideMenu.substring(section - 30, section)).toContain(
       "runsHeat || runsMagnum ? (",
@@ -758,7 +780,7 @@ describe("the navbar link exists and is not commented out", () => {
     const start: number = navBar.indexOf('t("navbar.items.openstackTitle"');
     const entry: string = navBar.slice(start, start + 700);
 
-    expect(entry).toContain("icon: IconProp.Cloud");
+    expect(entry).toContain("icon: IconProp.ServerStack");
     expect(entry).not.toContain('"pve"');
     expect(entry).not.toContain('"lxc"');
     expect(entry).not.toContain("nodes and guests");
@@ -845,7 +867,7 @@ describe("the neutral icon, until the trademark check (#5751)", () => {
   });
 
   test("the showcase draws the same icon", () => {
-    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("Cloud");
+    expect(OPENSTACK_CLOUD_SHOWCASE.icon).toBe("ServerStack");
   });
 });
 
@@ -951,6 +973,81 @@ describe("no Proxmox concept leaked into the OpenStack pages", () => {
     );
     expect(readSource("Pages", "OpenStack", "Archived.tsx")).toContain(
       'userPreferencesKey="openstack-archived-table"',
+    );
+  });
+});
+
+/*
+ * A region's Degraded or Unhealthy on the Regions card opens why (#9728). It sat inside the
+ * row's link, with its (i), and a control inside a link is lost to a screen reader: the row
+ * is now a box whose name is the link, and the pill sits beside the name.
+ */
+describe("the Regions card", () => {
+  const card: string = squash(
+    stripComments(
+      readSource("Components", "OpenStack", "OpenStackRegionsCard.tsx"),
+    ),
+  );
+  const overview: string = squash(
+    stripComments(readSource("Pages", "OpenStack", "View", "Index.tsx")),
+  );
+
+  test("a region's row is a box whose name is its link, with its health and (i) beside it", () => {
+    expect(card).toContain(
+      '<ResourcePartRow to={props.route} hasControls={true} className="flex items-start gap-3" >',
+    );
+    expect(card).toContain(
+      '<ResourcePartRowName dataTestId="openstack-regions-card-name"',
+    );
+    expect(card).toContain("describedBy={factsId}");
+    expect(card).toContain(
+      'ariaCurrent={props.isSelected ? "true" : undefined}',
+    );
+    // The pill and the (i) are the row's controls, never inside its name.
+    const controls: string = card.slice(
+      card.indexOf("<ResourcePartRowControls"),
+      card.indexOf("</ResourcePartRowControls>"),
+    );
+    expect(controls).toContain("<ResourceHealthPill");
+    expect(controls).toContain('<InfoTooltip label="Region health"');
+    const name: string = card.slice(
+      card.indexOf("<ResourcePartRowName"),
+      card.indexOf("</ResourcePartRowName>"),
+    );
+    expect(name).not.toContain("<ResourceHealthPill");
+    expect(name).not.toContain("<InfoTooltip");
+    // The name comes first: the controls are painted over its stretch.
+    expect(card.indexOf("<ResourcePartRowName")).toBeLessThan(
+      card.indexOf("<ResourcePartRowControls"),
+    );
+  });
+
+  test("its pill is the shared health pill, opening that region's parts under the region's name", () => {
+    expect(card).toContain(
+      'items={props.items} testId="openstack-regions-card-health" words={{ ...OPENSTACK_REGION_HEALTH_WORDS, titleValues: { name: region.regionName }, }}',
+    );
+    expect(card).toContain(
+      "items={props.attentionByRegion[region.regionName] || []}",
+    );
+  });
+
+  test("each region's list is the Overview's, from the rows as this credential reads them", () => {
+    expect(overview).toContain(
+      "const rowsAsRead: Array<OpenStackResource> = asCredentialReadsThem( attention?.rows || [], );",
+    );
+    expect(overview).toContain(
+      "const rows: Array<OpenStackResource> = rowsAsRead.filter(inScope);",
+    );
+    expect(overview).toContain(
+      "const regionItems: Array<ResourceAttentionItem> = attentionItemsOf( rowsAsRead.filter((row: OpenStackResource): boolean => {",
+    );
+    expect(overview).toContain(
+      "attentionByRegion[one.regionName] = regionItems; healthByRegion[one.regionName] = getOpenStackHealth(regionItems);",
+    );
+    expect(overview).toContain("attentionByRegion={attentionByRegion}");
+    // One way to list what needs attention, for the cloud and for each region.
+    expect(overview).toContain(
+      "const items: Array<ResourceAttentionItem> = attentionItemsOf(rows);",
     );
   });
 });
@@ -1160,6 +1257,40 @@ describe("the inventory lists read on the server", () => {
     },
   );
 
+  /*
+   * "APIs up · 3 workers down" and "up · 2 lost" said how many and nothing
+   * else (#9594): each tile opens the workers and hypervisors it counts,
+   * as Needs attention lists them, while the read is current.
+   */
+  test("the Control plane and Hypervisors tiles open which workers and hosts, and why", () => {
+    const overview: string = dense(
+      readSource("Pages", "OpenStack", "View", "Index.tsx"),
+    );
+
+    expect(overview).toContain(
+      "constcanSayWhich:boolean=isCurrent&&!attentionError;",
+    );
+    expect(overview).toContain(
+      'testId:"openstack-tile-workers-down",items:getOpenStackWorkersDownItems({items:items,workers:workers,}),count:workerCounts.down,',
+    );
+    expect(overview).toContain(
+      'testId:"openstack-tile-hypervisors-lost",items:getOpenStackLostHypervisorItems({items:items,rows:rows,hypervisors:hypervisors,now:now,routeFor:routes.routeFor,}),',
+    );
+    // A count the read holds only some of says so under its list.
+    expect(overview).toContain(
+      "isPartial:workerCounts.down>getOpenStackWorkerCounts(workers).down,",
+    );
+    expect(overview).toContain(
+      "isPartial:hypervisorCounts.lost>getOpenStackHypervisorCounts(hypervisors).lost,",
+    );
+    expect(overview).toContain(
+      "description={OPENSTACK_METRIC_DESCRIPTIONS.controlPlane}attention={workersDownPill}/>",
+    );
+    expect(overview).toContain(
+      "description={OPENSTACK_METRIC_DESCRIPTIONS.hypervisors}attention={hypervisorsLostPill}/>",
+    );
+  });
+
   test("a cloud with nothing reported shows the guide, not zeros", () => {
     const overview: string = squash(
       readSource("Pages", "OpenStack", "View", "Index.tsx"),
@@ -1245,6 +1376,10 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
   test("every variable the agent reads is documented", () => {
     const names: Set<string> = new Set<string>();
     for (const match of compose.matchAll(/\$\{([A-Z_]+)[:}-]/g)) {
+      // Silent backwards-compatible fallback for ONEUPTIME_INGESTION_KEY (#11671).
+      if (match[1] === "ONEUPTIME_TELEMETRY_INGESTION_KEY") {
+        continue;
+      }
       names.add(match[1] as string);
     }
 
@@ -1259,10 +1394,26 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
   });
 
   test("the containers it names are the shipped compose file's", () => {
-    expect(compose).toContain(`container_name: ${OPENSTACK_AGENT_CONTAINER}`);
-    expect(compose).toContain(
-      `container_name: ${OPENSTACK_EXPORTER_CONTAINER}`,
-    );
+    // Each from .env, so a second cloud's agent runs under names of its own (#11434).
+    for (const name of OPENSTACK_AGENT_CONTAINER_NAMES.names) {
+      expect(compose).toContain(
+        `container_name: \${${name.variable}:-${name.container}}`,
+      );
+    }
+    expect(
+      OPENSTACK_AGENT_CONTAINER_NAMES.names.map(
+        (name: AgentContainerName): string => {
+          return name.container;
+        },
+      ),
+    ).toEqual([
+      OPENSTACK_AGENT_CONTAINER,
+      OPENSTACK_EXPORTER_CONTAINER,
+      "oneuptime-openstack-quota-exporter",
+      "oneuptime-openstack-database-exporter",
+      "oneuptime-openstack-worker-state-exporter",
+      "oneuptime-openstack-ai-agent",
+    ]);
   });
 
   test("the install directory is the install script's", () => {
@@ -1336,7 +1487,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).toContain(`ONEUPTIME_URL=${URL}`);
-    expect(command).toContain(`ONEUPTIME_TELEMETRY_INGESTION_KEY=${KEY}`);
+    expect(command).toContain(`ONEUPTIME_INGESTION_KEY=${KEY}`);
     expect(command).toContain("OPENSTACK_CLOUD_NAME=prod-eu");
     expect(command).toContain("bash install.sh");
   });
@@ -1349,7 +1500,7 @@ describe("the setup guide is true for agents/OpenStackAgent", () => {
     });
 
     expect(command).not.toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
-    expect(command).not.toContain("ONEUPTIME_TELEMETRY_INGESTION_KEY");
+    expect(command).not.toContain("ONEUPTIME_INGESTION_KEY");
   });
 
   test("no credential is ever put on a command line", () => {

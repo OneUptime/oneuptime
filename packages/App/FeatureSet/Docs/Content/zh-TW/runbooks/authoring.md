@@ -11,9 +11,9 @@
 
 ## 開始之前
 
-- **能撰寫 Runbook 的角色。** Project Owner、Project Admin 和 Runbook Admin 可以建立 Runbook 並儲存其步驟。使用細部權限時，您需要 **Create Runbook** 和 **Edit Runbook** 。請參閱 [權限](/docs/runbooks/configuration#權限)。
+- **能撰寫 Runbook 的角色。** 專案擁有者、專案管理員和運行手冊管理員可以建立 Runbook 並儲存其步驟。使用細部權限時，您需要 **Create Runbook** 和 **Edit Runbook** 。請參閱 [權限](/docs/runbooks/configuration#權限)。
 - **用於 Bash、SSH 和 kubectl 步驟的 Runner。** 這些步驟在您自己基礎架構中的 [Runner](/docs/runbooks/agents) 上執行，絕不在 OneUptime Worker 上執行。請先安裝一個。未選擇 Runner 的步驟會在您設定的 [專案預設 Runner](/docs/runbooks/agents#專案預設-runner) 上執行；如果沒有設定，JavaScript 步驟會在 [全域 Runner](/docs/runbooks/agents#全域-runner) 上執行。
-- **用於 SSH 和 kubectl 步驟的機密變數。** 步驟登入所用的金鑰、密碼或 kubeconfig 是一個機密 [Runbook 變數](/docs/runbooks/variables)。變數由 Project Owner 和 Project Admin 建立，Runbook Admin 在自己撰寫的步驟中選擇它們。kubectl 步驟也可以改用 Runner 自身的存取權限。
+- **用於 SSH 和 kubectl 步驟的機密變數。** 步驟登入所用的金鑰、密碼或 kubeconfig 是一個機密 [Runbook 變數](/docs/runbooks/variables)。變數由專案擁有者和專案管理員建立，運行手冊管理員在自己撰寫的步驟中選擇它們。kubectl 步驟也可以改用 Runner 自身的存取權限。
 - **用於 AI 步驟的 LLM 提供者。** 請參閱 [LLM 提供者](/docs/ai/llm-provider)。
 
 ## 建立 Runbook
@@ -25,11 +25,11 @@
 
 ### 新建 Runbook
 
-點選 **建立操作手冊** ，輸入 **名稱** ，並可選擇輸入說明 Runbook 用途的 **描述** 。 **更多欄位** 下有預設開啟的 **已啟用** 開關和 **標籤** 。新的 Runbook 會在其 **步驟** 頁面開啟。
+點選 **建立運行手冊** ，輸入 **名稱** ，並可選擇輸入說明 Runbook 用途的 **描述** 。 **更多欄位** 下有預設開啟的 **已啟用** 開關和 **標籤** 。新的 Runbook 會在其 **步驟** 頁面開啟。
 
 ### 新增步驟
 
-在 **開始編寫操作手冊** 下選擇第一個步驟的類型；在最後一個步驟下方， **再新增一個步驟** 提供同樣的七種類型。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。Runbook 有了一個步驟後，卡片頂端的 **新增步驟** 會新增一個 Manual 步驟。
+在 **開始編寫運行手冊** 下選擇第一個步驟的類型；在最後一個步驟下方， **再新增一個步驟** 提供同樣的七種類型。每個步驟開啟時會帶有 **標題** 和該類型所需的設定；其餘內容，例如 **描述** 和逾時，都摺疊在 **更多欄位** 下。Runbook 有了一個步驟後，卡片頂端的 **新增步驟** 會新增一個 Manual 步驟。
 
 ### 調整步驟順序
 
@@ -37,7 +37,7 @@
 
 ### 儲存步驟
 
-點選 **儲存步驟** 。儲存之前，編輯器會顯示 **未儲存的變更** 。儲存後您會看到 **已儲存** ，Runbook 即可 [執行](/docs/runbooks/running)。
+點選 **儲存步驟** 。儲存之前，編輯器會顯示 **未儲存的變更** 。儲存後您會看到 **已儲存** ，Runbook 即可 [執行](/docs/runbooks/running)。 儲存之前離開這些步驟時，會先詢問。點選側邊選單、麵包屑導覽或頂端列中的連結，或是瀏覽器的上一頁和下一頁按鈕，會開啟 **不儲存就離開？** 對話方塊，提供三個選擇： **儲存變更** 會儲存這些步驟，然後繼續前往您要開啟的頁面， **繼續編輯** 留在步驟上並保留您的變更， **捨棄變更** 則不儲存就繼續前往。關閉或重新載入分頁時，瀏覽器會用自己的對話方塊詢問。
 :::
 
 ## 步驟的組成
@@ -64,7 +64,7 @@
 | [kubectl](#kubectl) | Runner | 一個 Runner，以及一個 kubeconfig 變數或 Runner 自身的存取權限 |
 | [AI](#ai) | OneUptime Worker | 一個 LLM 提供者 |
 
-在下面的每個自動步驟中，步驟的 **更多欄位** 先放步驟的 **Runner** （對於在 Runner 上執行的步驟），再放 **需要核准** 和 **失敗時繼續** ，接著是步驟自己的設定（HTTP request 步驟的標頭、SSH 步驟的連接埠、金鑰複雜密碼和主機金鑰、AI 步驟的提供者和上下文開關），最後是 **描述** 和逾時。摺疊時，它會顯示步驟的 Runner，這樣不必開啟就能看到步驟在哪裡執行。
+在下面的每個自動步驟中，步驟的 **更多欄位** 先放步驟的 **Runner** （對於在 Runner 上執行的步驟），再放 **需要核准** 和 **失敗時繼續** ，接著是步驟自己的設定（HTTP request 步驟的標頭和憑證設定、SSH 步驟的連接埠、金鑰複雜密碼和主機金鑰、AI 步驟的提供者和上下文開關），最後是 **描述** 和逾時。摺疊時，它會顯示步驟的 Runner，這樣不必開啟就能看到步驟在哪裡執行。
 
 ### Manual
 
@@ -101,6 +101,8 @@ return { durationMs: Date.now() - start };
 | **方法** | `GET`、`POST`、`PUT`、`PATCH`、`DELETE` 或 `HEAD`。 | `GET` |
 | **URL** | 要呼叫的端點。 | 空白 |
 | **標頭（JSON）** | 位於 **更多欄位** 下。一個 JSON 物件，例如 `{ "Authorization": "Bearer ..." }`。不是有效 JSON 的標頭會使步驟失敗。 | 無 |
+| **允許自簽憑證** | 位於 **更多欄位** 下。開啟後，步驟接受伺服器出示的任何憑證，因此自簽憑證可以使用，但它既不檢查主機名稱也不檢查有效期，網路路徑上的任何人都可以讀取請求（包括其中的機密）並竄改回應。 | 關閉 |
+| **CA 憑證** | 在 **允許自簽憑證** 關閉時，位於 **更多欄位** 下。簽發伺服器憑證的 CA 的憑證（PEM），在伺服器憑證為自簽時伺服器本身的憑證，或存放它的一個 [Runbook 變數](/docs/runbooks/variables)。步驟隨後只信任該憑證，並且仍會檢查主機名稱和有效期。 | 無 |
 | **本文** | 方法為 `POST`、`PUT`、`PATCH` 或 `DELETE` 時顯示。能剖析為 JSON 時以 JSON 傳送，否則以文字傳送。 | 無 |
 | **請求逾時** | 在步驟失敗前等待端點回應的時間。 | 30 秒 |
 
@@ -114,6 +116,23 @@ return { durationMs: Date.now() - start };
 > [!TIP]
 > 不要把權杖寫進步驟。把它們存為機密 [Runbook 變數](/docs/runbooks/variables)，並在 URL、標頭或本文中值應出現的位置寫 `{{global.variables.NAME}}`。請求由 OneUptime 自己發送，所以機密也會填入，而步驟記錄的回應中該位置顯示為 `[REDACTED]`。在 JSON 標頭或 JSON 本文中，值會放進它所在的字串，因此值中的引號或換行不會破壞 JSON。
 
+憑證由伺服器自己簽發、或由你自己的 CA 簽發的伺服器，在步驟信任它之前都會被拒絕，並且不會傳送任何內容。步驟的錯誤以 "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." 開頭，並說明要改什麼。把簽發它的憑證貼到 **CA 憑證**：CA 的憑證，或在自簽時伺服器本身的憑證。步驟隨後會用它檢查伺服器的憑證，包括主機名稱和有效期，因此只是冒充你的伺服器的伺服器仍會被拒絕。只有在無法貼上憑證時，才開啟 **允許自簽憑證**。兩者都只作用於此步驟的請求，絕不作用於其他步驟、OneUptime 的其他請求或到輸出代理的連線。
+
+當許多步驟呼叫由你自己的 CA 簽發的服務時，把它的憑證存放在一個 [Runbook 變數](/docs/runbooks/variables) 中，並在 **CA 憑證** 中只寫 `{{global.variables.INTERNAL_CA}}`。步驟每次執行都會讀取該變數，因此 CA 更換時，你只需修改一次變數。一般變數就夠了，因為憑證不是機密；機密變數也可以，並會在步驟記錄的內容中隱藏。不存在的變數，或不包含憑證的變數，會在傳送任何內容之前讓步驟失敗，錯誤會指出該變數。在 **允許自簽憑證** 開啟期間，步驟不會讀取該變數。
+
+> [!TIP]
+> 若要改為在所有請求中一次信任你自己的 CA（包括監測器），自行託管的安裝會在其容器上設定 `NODE_EXTRA_CA_CERTS`。
+
+透過 API 和 Terraform，開關是步驟設定中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 憑證是其中的 `caCertificate`：文字形式的 PEM，或單獨的一個變數參照。當 `caCertificate` 兩者都不是或包含私密金鑰時，儲存會被拒絕。
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 一個 bash 指令碼，在您自己基礎架構中的 [Runbook 代理程式](/docs/runbooks/agents) 上以 `bash -c <script>` 執行。Bash 絕不在 OneUptime Worker 上執行。
@@ -121,7 +140,7 @@ return { durationMs: Date.now() - start };
 | 欄位 | 作用 | 預設值 |
 | --- | --- | --- |
 | **Runner** | 位於 **更多欄位** 中。執行此步驟的 Runner。只有這個 Runner 可以認領該工作。全域 Runner 只執行 JavaScript 步驟。 | 您設定的專案預設 Runner |
-| **Bash 指令碼** | 指令碼。輸出（stdout 和 stderr）最多記錄 50 KB，非零的結束代碼會使步驟失敗。 | — |
+| **Bash 指令碼** | 指令碼。輸出（stdout 和 stderr）最多記錄 50 KB，非零的結束代碼會使步驟失敗。它在 Runner 的環境中執行，但不帶 Runner 自己的 `ONEUPTIME_RUNNER_` 設定，包括其金鑰；即使腳本仍印出金鑰，也會儲存為 `[REDACTED]` 。 | — |
 | **執行逾時** | Runner 在以 `SIGKILL` 終止指令碼之前允許它執行的時間。若步驟確實需要幾分鐘，請調高此值。 | 30 秒 |
 | **領取逾時** | Worker 等待 Runner 認領工作的時間。 | 2 分鐘 |
 
@@ -138,7 +157,7 @@ if [[ "$HTTP_CODE" != "200" ]]; then
 fi
 ```
 
-如果執行到達此步驟時所選的 Runner 離線，步驟會等待至 **claim timeout** （預設 2 分鐘），然後因逾時而失敗。在依賴 Bash 步驟之前，請在 **運行手冊 → Runbook 代理程式** 下新增一個代理程式。
+如果執行到達此步驟時所選的 Runner 離線，步驟會等待至 **claim timeout** （預設 2 分鐘），然後因逾時而失敗。在依賴 Bash 步驟之前，請在 **運行手冊 → Runner** 下新增一個代理程式。
 
 > [!TIP]
 > 不要把密碼和權杖寫進指令碼。把它們存為機密 [Runbook 變數](/docs/runbooks/variables)，並在值應出現的位置寫 `{{global.variables.NAME}}`：Runner 收到的指令碼已填入值，而步驟輸出中該位置顯示為 `[REDACTED]`。
@@ -176,7 +195,7 @@ systemctl status nginx --no-pager
 | --- | --- |
 | **Runner** | 位於 **更多欄位** 中。執行 kubectl 的 Runner。它必須能連到叢集的 API 伺服器。未選擇 Runner 的步驟在專案預設 Runner 上執行。 |
 | **Kubeconfig** | 保存叢集 kubeconfig 的機密變數，或 **Runner 自身的存取權限** ：使用 Runner 自己的 kubeconfig，或在叢集內執行時使用其服務帳戶。Runner 會把 kubeconfig 寫入只有它能讀取的檔案，並在指令碼結束時刪除。 |
-| **指令碼** | kubectl 指令。輸出最多記錄 50 KB，結束代碼非零會讓步驟失敗。 |
+| **指令碼** | kubectl 指令。輸出最多記錄 50 KB，結束代碼非零會讓步驟失敗。與 Bash 步驟的腳本一樣，它執行時不帶 Runner 自己的 `ONEUPTIME_RUNNER_` 設定。 |
 | **執行逾時** | Runner 在用 `SIGKILL` 停止指令碼之前允許它執行的時長。預設 30 秒。 |
 | **領取逾時** | Worker 等待 Runner 認領工作的時間。預設 2 分鐘。 |
 
@@ -198,7 +217,7 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 | **提示詞** | 希望 AI 做什麼。例如：「檢視前面步驟的輸出，判斷繼續進行修復是否安全。」 |
 | **LLM 供應商** | 選用。 **專案預設** 使用專案的預設提供者。當步驟需要特定模型時（例如處理不能離開您網路之資料的自行託管模型），請固定一個提供者。請參閱 [LLM 提供者](/docs/ai/llm-provider)。 |
 | **包含上一步的脈絡** | 開啟後，AI 會看到此步驟之前執行過的所有步驟：標題、類型、狀態、輸出和錯誤訊息。每個步驟的輸出最多提供 4,000 個字元。 |
-| **包含觸發器脈絡** | 開啟後，AI 會看到啟動這次執行的內容：關聯的事件、警示或排定維護事件（描述、嚴重性、目前狀態、受影響的監測器、根本原因、狀態時間軸和公開備註），或手動執行 Runbook 的人。 |
+| **包含觸發器脈絡** | 開啟後，AI 會看到啟動這次執行的內容：關聯的事件、警示或維護事件（描述、嚴重性、目前狀態、受影響的監測器、根本原因、狀態時間軸和公開備註），或手動執行 Runbook 的人。 |
 
 若要讓人始終參與其中，請在 AI 步驟之後的那個步驟上開啟 **需要核准** ：AI 進行分析，人員閱讀回答，修復步驟只有在人員核准後才會執行。
 

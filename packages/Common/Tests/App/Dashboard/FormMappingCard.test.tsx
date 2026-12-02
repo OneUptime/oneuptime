@@ -86,7 +86,10 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import FormMappingCard from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/OnSubmit/FormMappingCard";
 import { FormReferenceData } from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/OnSubmit/FormOnSubmitData";
+import Alert from "../../../Models/DatabaseModels/Alert";
 import Form from "../../../Models/DatabaseModels/Form";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import {
   FormField,
   FormFieldSource,
@@ -99,6 +102,7 @@ import ObjectID from "../../../Types/ObjectID";
 import PermissionGate, {
   PermissionGateResult,
 } from "../../../UI/Utils/PermissionGate";
+import { formStepButton } from "../../Helpers/FormStepButton";
 
 const FORM_ID: string = "f0f0f0f0-0000-4000-8000-0000000000bb";
 
@@ -231,7 +235,7 @@ async function saveFromTheLastStep(): Promise<void> {
   ).getAllByRole("listitem");
 
   await act(async () => {
-    fireEvent.click(steps[steps.length - 1] as HTMLElement);
+    fireEvent.click(formStepButton(steps[steps.length - 1]!));
   });
 
   await waitFor(() => {
@@ -509,4 +513,43 @@ describe("Edit Settings", () => {
 
     expect(screen.queryByTestId("modal")).not.toBeInTheDocument();
   });
+
+  test.each([
+    [
+      FormTargetType.Incident,
+      Incident,
+      "You need the Create Incident permission.",
+    ],
+    [FormTargetType.Alert, Alert, "You need the Create Alert permission."],
+    [
+      FormTargetType.ScheduledMaintenance,
+      ScheduledMaintenance,
+      "You need the Create Scheduled Maintenance permission.",
+    ],
+  ])(
+    "someone who may edit forms but may not create %s sees Edit Settings locked",
+    async (
+      targetType: FormTargetType,
+      targetModel: new () => unknown,
+      reason: string,
+    ) => {
+      getJestSpyOn(PermissionGate, "check").mockImplementation(((
+        model: unknown,
+      ): PermissionGateResult => {
+        return model instanceof targetModel
+          ? { isAllowed: false, disabledReason: reason }
+          : { isAllowed: true };
+      }) as never);
+
+      await renderCard({ targetType, targetSettings: {} });
+
+      expect(editButton()).toBeDisabled();
+
+      await act(async () => {
+        fireEvent.click(editButton());
+      });
+
+      expect(screen.queryByTestId("modal")).not.toBeInTheDocument();
+    },
+  );
 });

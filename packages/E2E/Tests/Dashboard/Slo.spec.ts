@@ -76,7 +76,9 @@ const SLO_VIEW_TABS: Array<string> = [
   "Monitors",
   "Monitor Rules",
   "Burn Rate Rules",
+  "Error Budget Policy",
   "Metrics",
+  "Monthly Report",
   "Alerts",
   "Incidents",
   "Feed",
@@ -89,9 +91,9 @@ const SLO_VIEW_TABS: Array<string> = [
 /*
  * A side-menu section's toggle, by its heading's text (the heading is drawn
  * in capitals by CSS). Rarely used sections start folded away in every menu:
- * Advanced on the SLO list (it holds Archived), and Configuration, Rules and
- * Management on an SLO's own page. Their rows are hidden, so getByRole does
- * not find them until the section is opened.
+ * Advanced on the SLO list (it holds Archived), and Rules and Management on
+ * an SLO's own page. Their rows are hidden, so getByRole does not find them
+ * until the section is opened.
  */
 type SectionLocatorFunction = (page: Page, title: string) => Locator;
 
@@ -100,7 +102,7 @@ const sideMenuSectionToggle: SectionLocatorFunction = (
   title: string,
 ): Locator => {
   return page
-    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("navigation", { name: "Pages in this section" })
     .locator(`xpath=.//h6[normalize-space(.)='${title}']/ancestor::button[1]`);
 };
 
@@ -148,14 +150,12 @@ const openSideMenuAdvanced: OpenSideMenuAdvancedFunction = async (
 
 /*
  * The SLO view menu's sections that start folded on its overview: its
- * monitors (Configuration), its Monitor Rules and Burn Rate Rules (Rules), and
- * its owners, settings and the rest (Management).
+ * Monitor Rules, Burn Rate Rules and Error Budget Policy (Rules), and its
+ * owners, settings and the rest (Management). Its monitors sit in Overview,
+ * next to the overview itself, open: they had a Configuration section of
+ * their own, for that one entry (#9216).
  */
-const SLO_VIEW_FOLDED_SECTIONS: Array<string> = [
-  "Configuration",
-  "Rules",
-  "Management",
-];
+const SLO_VIEW_FOLDED_SECTIONS: Array<string> = ["Rules", "Advanced"];
 
 type ProjectUrlFunction = (data: { projectId: string; path: string }) => string;
 
@@ -320,7 +320,7 @@ test.describe("SLOs", () => {
      * Advanced section, folded away until that is opened.
      */
     const archivedLink: Locator = page
-      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("navigation", { name: "Pages in this section" })
       .getByRole("link", { name: "Archived", exact: true });
     const advancedToggle: Locator = sideMenuAdvancedToggle(page);
 
@@ -335,7 +335,7 @@ test.describe("SLOs", () => {
     await expect(archivedLink).toBeVisible({ timeout: 30000 });
   });
 
-  test("should create an SLO from one short form and land on its overview", async () => {
+  test("should create an SLO from its two-step form and land on its overview", async () => {
     test.setTimeout(180000);
     const page: Page = ctx.page;
 
@@ -363,17 +363,43 @@ test.describe("SLOs", () => {
     const submitButton: Locator = page.getByTestId(
       "modal-footer-submit-button",
     );
+    const nextButton: Locator = page.getByTestId("modal-footer-next-button");
 
     /*
-     * One page of three rows: the name, the target and the folded More
-     * fields section. There is no step list and no Next - the target was the only
-     * thing without a default, and it comes prefilled - so the one button
-     * creates. No Monitors field either: monitors are attached on the SLO's
-     * Monitors page or by a monitor rule.
+     * Two steps: what the SLO measures, then its objective. The Metric step
+     * between them is listed only once Metric is the answer.
+     */
+    await expect(
+      modal.getByRole("navigation", { name: "Progress" }).getByRole("listitem"),
+    ).toHaveText(["What It Measures", "Objective"]);
+
+    /*
+     * The first step asks what the SLO measures, with Monitor uptime picked:
+     * the SLO this suite builds. The services a request SLO measures are
+     * asked only for the answers that use them, and the name waits for the
+     * next step.
+     */
+    await expect(
+      form
+        .getByRole("radiogroup", { name: "What It Measures" })
+        .getByRole("radio", { name: "Monitor uptime", exact: true }),
+    ).toBeChecked();
+    await expect(form.getByText("Services", { exact: true })).toHaveCount(0);
+    await expect(form.getByLabel("Name", { exact: true })).toHaveCount(0);
+    await expect(submitButton).toHaveCount(0);
+    await expect(nextButton).toHaveText("Next");
+
+    await nextButton.click();
+
+    /*
+     * The objective: the name, the target and the folded More fields
+     * section. The target was the only thing without a default, and it
+     * comes prefilled, so this last step's button creates. No Monitors field
+     * either: monitors are attached on the SLO's Monitors page or by a
+     * monitor rule.
      */
     await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
-    await expect(form.locator('nav[aria-label="Progress"]')).toHaveCount(0);
-    await expect(page.getByTestId("modal-footer-next-button")).toHaveCount(0);
+    await expect(nextButton).toHaveCount(0);
     await expect(submitButton).toContainText("Create Service Level Objective");
     // The suggested target, there to see and change.
     await expect(form.getByLabel("Target (%)")).toHaveValue("99.9");
@@ -509,8 +535,8 @@ test.describe("SLOs", () => {
     await expect(page.getByTestId("slo-kpi-strip")).toHaveCount(0);
     /*
      * The Configuration and Monitors cards are gone from the overview. Card
-     * titles are <h2>; the side menu's own "Configuration" section is an <h6>
-     * and must not count.
+     * titles are <h2>; the side menu's section headings are <h6> and must
+     * not count.
      */
     await expect(
       page.getByRole("heading", {
@@ -587,13 +613,13 @@ test.describe("SLOs", () => {
     ).toBeVisible({ timeout: 30000 });
 
     const sideMenu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
 
     /*
-     * Configuration, Rules and Management are folded down to their titles on
-     * the overview, like every rarely used section: their pages are hidden
-     * until the section is opened.
+     * Rules and Management are folded down to their titles on the overview,
+     * like every rarely used section: their pages are hidden until the
+     * section is opened. Monitors is not: it sits in Overview, open.
      */
     for (const section of SLO_VIEW_FOLDED_SECTIONS) {
       await expect(sideMenuSectionToggle(page, section)).toHaveAttribute(
@@ -602,6 +628,9 @@ test.describe("SLOs", () => {
         { timeout: 30000 },
       );
     }
+    await expect(
+      sideMenu.getByRole("link", { name: "Monitors", exact: true }),
+    ).toBeVisible({ timeout: 30000 });
     const burnRateRulesRow: Locator = sideMenu.locator(
       "a[href$='/burn-rate-rules']",
     );
@@ -614,8 +643,8 @@ test.describe("SLOs", () => {
     await expect(monitorRulesRow).toBeHidden();
 
     /*
-     * Both rules pages sit in the Rules section: the element its toggle
-     * shows and hides holds them.
+     * Both rules pages and the error budget policy sit in the Rules section:
+     * the element its toggle shows and hides holds them.
      */
     const rulesBodyId: string | null = await sideMenuSectionToggle(
       page,
@@ -627,6 +656,9 @@ test.describe("SLOs", () => {
     await expect(rulesBody.locator("a[href$='/burn-rate-rules']")).toHaveCount(
       1,
     );
+    await expect(
+      rulesBody.locator("a[href$='/error-budget-policy']"),
+    ).toHaveCount(1);
 
     for (const section of SLO_VIEW_FOLDED_SECTIONS) {
       await openSideMenuSection(page, section);
@@ -771,11 +803,12 @@ test.describe("SLOs", () => {
     ).toHaveCount(0);
 
     /*
-     * The monitors and settings live in the side menu instead, under
-     * Configuration and Management, which start folded on the overview.
+     * The monitors and settings live in the side menu instead: Monitors next
+     * to the overview, Settings under Management, which starts folded on the
+     * overview.
      */
     const sideMenu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
     for (const section of SLO_VIEW_FOLDED_SECTIONS) {
       await openSideMenuSection(page, section);
@@ -942,6 +975,69 @@ test.describe("SLOs", () => {
         },
       )
       .toBeGreaterThan(0);
+  });
+
+  test("should render the monthly report, and keep the period picked in the address", async () => {
+    test.setTimeout(120000);
+    const page: Page = ctx.page;
+
+    const reportHeading: Locator = page
+      .getByRole("heading", {
+        name: "Monthly Report",
+        exact: true,
+      })
+      .first();
+
+    await gotoProjectPage({
+      page,
+      projectId: ctx.projectId,
+      url: sloUrl("/monthly-report"),
+      ready: reportHeading,
+    });
+
+    for (const period of ["3 months", "6 months", "9 months", "12 months"]) {
+      await expect(page.getByRole("radio", { name: period })).toBeVisible({
+        timeout: 30000,
+      });
+    }
+
+    /*
+     * The SLO's monitor was attached seconds ago, so the report holds this
+     * month so far - or, if its first status has not been written yet, says
+     * the period has no data. Either is the API's answer, read and drawn
+     * without an error.
+     */
+    const totalRow: Locator = page.getByTestId("slo-monthly-report-total-row");
+    const noData: Locator = page.getByTestId("slo-monthly-report-no-data");
+
+    await expect
+      .poll(
+        async (): Promise<number> => {
+          return (await totalRow.count()) + (await noData.count());
+        },
+        {
+          timeout: 60000,
+          message:
+            "the monthly report should draw its months or say the period has no data",
+        },
+      )
+      .toBeGreaterThan(0);
+
+    await page.getByRole("radio", { name: "3 months" }).click();
+
+    await expect
+      .poll(
+        (): string => {
+          return page.url();
+        },
+        { timeout: 30000 },
+      )
+      .toContain("months=3");
+
+    await expect(page.getByRole("radio", { name: "3 months" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
   });
 
   test("should save an edit made from the overview details card", async () => {
@@ -1287,7 +1383,7 @@ test.describe("SLOs", () => {
      */
     await openSideMenuAdvanced(page);
     await page
-      .getByRole("navigation", { name: "Main navigation" })
+      .getByRole("navigation", { name: "Pages in this section" })
       .getByRole("link", { name: "Archived", exact: true })
       .click();
     await page.waitForURL(
@@ -1376,6 +1472,17 @@ test.describe("SLOs", () => {
     await modal.waitFor({ state: "visible", timeout: 30000 });
     await page.getByTestId("modal-footer-submit-button").click();
 
+    /*
+     * The delete says so in the corner, naming the SLO (ModelDelete, #9120).
+     * Read right away: the toast goes after a few seconds unless the pointer
+     * rests on it.
+     */
+    await expect(
+      page
+        .getByTestId("toast-title")
+        .filter({ hasText: `${ctx.sloName} deleted` }),
+    ).toBeVisible({ timeout: 30000 });
+
     // Deleting navigates back to the list.
     await page.waitForURL(new RegExp(`/dashboard/${ctx.projectId}/slos/?$`), {
       timeout: 60000,
@@ -1384,11 +1491,14 @@ test.describe("SLOs", () => {
 
     /*
      * Wait for the table to render its empty state before asserting the row is
-     * gone, so a still-loading table cannot make this pass vacuously.
+     * gone, so a still-loading table cannot make this pass vacuously. The
+     * toast may still name the SLO, so the rows are what must not.
      */
     await expect(page.getByText(/No SLOs yet/i).first()).toBeVisible({
       timeout: 60000,
     });
-    await expect(page.getByText(ctx.sloName)).toHaveCount(0);
+    await expect(
+      page.getByRole("row").filter({ hasText: ctx.sloName }),
+    ).toHaveCount(0);
   });
 });

@@ -1,3 +1,4 @@
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import Link from "Common/Types/Link";
 import Footer, { FooterLink } from "Common/UI/Components/Footer/Footer";
@@ -6,6 +7,8 @@ import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import LanguageSwitcher from "../LanguageSwitcher/LanguageSwitcher";
 import ThemeSwitch from "../ThemeSwitch/ThemeSwitch";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import { useStatusPageTheme } from "../../Utils/StatusPageTheme";
 import { doesStatusPageThemeFollowDevice } from "Common/Types/StatusPage/StatusPageTheme";
 
@@ -15,14 +18,20 @@ export const FOOTER_VISITOR_CONTROLS_TEST_ID: string =
 export const FOOTER_VISITOR_CONTROLS_CLASS_NAME: string =
   "flex items-center justify-center gap-4 md:justify-start";
 
+export const FOOTER_LINKS_CLASS_NAME: string =
+  "flex flex-wrap items-center justify-center gap-x-5 gap-y-2.5 md:order-2 md:justify-end md:gap-x-6";
+
 export interface ComponentProps {
   copyright?: string | undefined;
   links: Array<Link>;
   className?: string | undefined;
   innerClassName?: string | undefined;
   copyrightClassName?: string | undefined;
+  linksClassName?: string | undefined;
   hidePoweredByOneUptimeBranding?: boolean | undefined;
   enabledLanguages?: Array<string> | null | undefined;
+  isPrivateStatusPage?: boolean | undefined;
+  isPreview?: boolean | undefined;
 }
 
 const StatusPageFooter: FunctionComponent<ComponentProps> = (
@@ -31,6 +40,19 @@ const StatusPageFooter: FunctionComponent<ComponentProps> = (
   const { t } = useTranslation();
   const { theme } = useStatusPageTheme();
   const links: Array<FooterLink> = [...props.links];
+
+  if (!props.isPrivateStatusPage) {
+    const rssRoute: Route = RouteUtil.populateRouteParams(
+      props.isPreview
+        ? (RouteMap[PageMap.PREVIEW_RSS] as Route)
+        : (RouteMap[PageMap.RSS] as Route),
+    );
+    links.push({
+      title: t("footer.rssFeed"),
+      to: rssRoute,
+      openInNewTab: true,
+    });
+  }
 
   if (!props.hidePoweredByOneUptimeBranding) {
     /*
@@ -81,6 +103,7 @@ const StatusPageFooter: FunctionComponent<ComponentProps> = (
       className={props.className}
       innerClassName={props.innerClassName}
       copyrightClassName={props.copyrightClassName}
+      linksClassName={props.linksClassName || FOOTER_LINKS_CLASS_NAME}
       copyright={props.copyright}
       links={links}
     />

@@ -36,7 +36,7 @@ flowchart TB
 
 ## Før du begynder
 
-- Et OneUptime-projekt, hvor du kan oprette indtagelsesnøgler: projektejere og -administratorer kan, og det kan alle med tilladelsen **Create Telemetry Ingestion Key** også.
+- Et OneUptime-projekt, hvor du kan oprette indtagelsesnøgler: Projektejere og Projektadministratorer kan, og det kan alle med tilladelsen Create Ingestion Key også.
 - En applikation, du kan føje et OpenTelemetry-SDK til, eller en OpenTelemetry Collector.
 - Udgående HTTPS (port 443) fra din applikation eller collector til `oneuptime.com` eller til din egen OneUptime-vært.
 
@@ -50,9 +50,9 @@ flowchart TB
 
 1. Gå til **Produkter → Projektindstillinger**.
 2. Åbn **Telemetri og APM** i sidemenuen, og vælg **Indtagelsesnøgler**.
-3. Klik på **Opret ingestion-nøgle**. Dialogen udfylder et navn og vælger nøgletypen **Server**, som en applikation eller en collector sender med. Omdøb den, hvis du vil, og klik derefter på **Opret ingestion-nøgle**.
+3. Klik på **Opret indtagelsesnøgle**. Dialogen udfylder et navn og vælger nøgletypen **Server**, som en applikation eller en collector sender med. Omdøb den, hvis du vil, og klik derefter på **Opret indtagelsesnøgle**.
 
-![Siden med telemetri-indtagelsesnøgler i projektindstillingerne](/docs/static/images/TelemetryIngestionKeys.png)
+![Listen »Indtagelsesnøgler«, med »Opret indtagelsesnøgle« fremhævet](screen:ingestion-keys)
 
 Den nye nøgle åbner på sin egen side. Kopiér dens **Hemmelig nøgle** — det er det token, du sender som `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Bruger du et framework? [Integrationsguiderne](https://oneuptime.com/integration
 Installér SDK'et, de automatiske instrumenteringer og OTLP/HTTP-exporterne:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Opret SDK'et i sin egen fil:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Over HTTP har hvert signal sin egen sti under endpointet. SDK'er og collectoren 
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Profiler | `https://oneuptime.com/otlp/v1/profiles` |
 
-Til kontinuerlig profilering sender de fleste profilere i stedet til det Pyroscope-kompatible endpoint — se [Kontinuerlig profilering](/docs/telemetry/profiles). En collector, der eksporterer OTLP-profiler, skal sætte exporterens `profiles_endpoint` til `https://oneuptime.com/otlp/v1/profiles`, fordi den som standard sender profiler til en udviklingssti, som OneUptime ikke betjener.
+Til kontinuerlig profilering sender de fleste profilere i stedet til det Pyroscope-kompatible endpoint — se [Profiler](/docs/telemetry/profiles). En collector, der eksporterer OTLP-profiler, skal sætte exporterens `profiles_endpoint` til `https://oneuptime.com/otlp/v1/profiles`, fordi den som standard sender profiler til en udviklingssti, som OneUptime ikke betjener.
 
 ### OTLP over gRPC
 
@@ -373,7 +375,7 @@ OneUptime leverer OTLP/gRPC på samme vært som webappen, på port 443 over TLS.
 
 På en selvhostet installation når gRPC kun OneUptime over HTTPS: En ukrypteret HTTP-forbindelse (h2c) afvises. Hvis din instans leveres over almindelig HTTP, så brug OTLP/HTTP.
 
-To af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Requests Per Minute Limit** og dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med, og tælles ikke med i grænsen.
+To af en nøgles indstillinger gælder kun for OTLP/HTTP: dens **Grænse for anmodninger pr. minut** og dens **Fastgjort tjenestenavn**. Data sendt over gRPC beholder den `service.name`, de blev sendt med, og tælles ikke med i grænsen.
 
 ### Svar
 
@@ -387,7 +389,7 @@ OneUptime svarer på en eksport, så snart dataene står i kø, og dataene vises
 | `413` | — | Forespørgslen er større end størrelsesgrænsen. | Send mindre batches. |
 | `415` | — | `Content-Encoding` understøttes ikke. | Brug `gzip`, `deflate` eller `zstd`, eller ingen komprimering. |
 | `422` | `PERMISSION_DENIED` | Nøglen er deaktiveret, eller det er en browsernøgle, der bruges uden for dens tilladte origins. | Aktivér nøglen igen, eller send med en servernøgle. |
-| `429` | — | Nøglens **Requests Per Minute Limit** er nået. | Først intet: Exportere prøver igen efter `Retry-After`-tiden. Hæv grænsen, hvis det bliver ved med at ske. |
+| `429` | `RESOURCE_EXHAUSTED` | Nøglens **Grænse for anmodninger pr. minut** er nået. | Først intet: Exportere prøver igen efter `Retry-After`-tiden. Hæv grænsen, hvis det bliver ved med at ske. |
 | `503` | `UNAVAILABLE` | OneUptime starter op, eller indtagelseskøen er utilgængelig. | Intet: OTLP-exportere prøver selv igen ved `503`. |
 
 `401`, `402`, `413`, `415` og `422` er permanente fejl for OTLP-exportere: Exporteren kasserer batchen og logger fejlen i stedet for at prøve igen.
@@ -407,8 +409,8 @@ Hver nøgles side under **Projektindstillinger → Telemetri og APM → Indtagel
 | **Fastgjort tjenestenavn** | Når den er sat, erstatter den `service.name` på alt, der sendes med denne nøgle over OTLP/HTTP. |
 | **Aktiveret** | Slå den fra for straks at holde op med at acceptere data, der sendes med nøglen, uden at slette den. |
 | **Udløber den** | Efter denne dato afvises nøglen. Tom betyder, at den aldrig udløber. |
-| **Requests Per Minute Limit** | Det højeste antal OTLP/HTTP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
-| **Last Used At** | Hvornår der sidst blev accepteret data med nøglen. Brug den til at finde nøgler, der trygt kan roteres eller slettes. |
+| **Grænse for anmodninger pr. minut** | Det højeste antal OTLP/HTTP-forespørgsler pr. minut, nøglen accepteres for, på tværs af alle klienter, der bruger den. Tom betyder ingen grænse på en servernøgle og 6.000 på en browsernøgle. |
+| **Senest brugt den** | Hvornår der sidst blev accepteret data med nøglen. Brug den til at finde nøgler, der trygt kan roteres eller slettes. |
 
 **Nulstil hemmelig nøgle** på nøglens side erstatter hemmeligheden. Alle applikationer og collectors, der sender med den gamle, afvises, indtil du opdaterer dem. Om browsernøgler, sikker udskiftning af en nøgle og hvad hver afvisning betyder, se [Indtagelsesnøgler](/docs/telemetry/ingestion-keys).
 

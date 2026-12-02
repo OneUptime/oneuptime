@@ -74,7 +74,7 @@ Lägg till den delade monitorn på varje sida som en resurs (se [Statussidans re
 
 ### Slå på Visa bara incidenter som är begränsade till den här sidan
 
-Slå på den på var och en av de sidorna. Den finns på kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Avancerade inställningar**, under **Visa incidenter**, och sparas i samma ögonblick som du slår om den. Därefter når ingenting en platssida om inte någon väljer den.
+Slå på den på var och en av de sidorna. Den finns på kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Inställningar**, under **Visa incidenter**, och sparas i samma ögonblick som du slår om den. Därefter når ingenting en platssida om inte någon väljer den.
 
 ### Lägg till varje målgrupps prenumeranter
 
@@ -206,7 +206,7 @@ Att tömma hela listan är något annat än att ta bort sidor: incidenten är d�
 
 Att ta bort en statussida tar bort den från varje incident som var begränsad till den. En incident vars valda sidor alla har tagits bort förblir begränsad, till ingenting: den är dold på varje statussida i stället för att visas på varje sida som listar dess monitorer. Kortet **Statussideomfång** säger det. Välj andra sidor, eller töm listan, för att visa den igen.
 
-Incidentmallar fungerar på samma sätt. En mall vars sidor alla har tagits bort förblir begränsad: en incident som ett [formulär](/docs/forms/on-submit#incidentmallen) eller ett arbetsflödes steg **Create One Incident** deklarerar utifrån den är dold på varje statussida, mallens kort **Statussideomfång** varnar dig, och **Deklarera incident** börjar utan någon vald sida och ber dig välja de sidor som incidenten gäller. Välj andra sidor i mallen, eller spara dess lista tom för att sluta begränsa de incidenter som deklareras utifrån den.
+Incidentmallar fungerar på samma sätt. En mall vars sidor alla har tagits bort förblir begränsad: en incident som ett [formulär](/docs/forms/on-submit#incidentmallen) eller ett arbetsflödes steg **Skapa Incident (en post)** deklarerar utifrån den är dold på varje statussida, mallens kort **Statussideomfång** varnar dig, och **Deklarera incident** börjar utan någon vald sida och ber dig välja de sidor som incidenten gäller. Välj andra sidor i mallen, eller spara dess lista tom för att sluta begränsa de incidenter som deklareras utifrån den.
 
 ## Ett e-postmeddelande per person
 
@@ -227,7 +227,7 @@ Varje sida som incidenten når får samma värden: de tillhör incidenten, inte 
 
 ## Så skiljer sig det från schemalagt underhåll
 
-Schemalagda underhållshändelser har också en lista **Statussidor**, men den fungerar annorlunda:
+Underhållshändelser har också en lista **Statussidor**, men den fungerar annorlunda:
 
 - **Schemalagt underhåll ersätter.** Händelsen visas på exakt sidorna i dess lista, oavsett om de listar dess monitorer.
 - **En incident begränsar.** Dess lista väljer bara bland de sidor som redan listar dess monitorer. Att välja en sida som inte listar någon av dem gör ingenting, och formuläret säger det. Lägg monitorn på den sidan först.

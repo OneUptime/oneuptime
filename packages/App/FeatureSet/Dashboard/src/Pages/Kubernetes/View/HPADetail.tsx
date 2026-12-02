@@ -11,7 +11,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -27,6 +27,7 @@ import {
 } from "../Utils/KubernetesObjectParser";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesYamlTab from "../../../Components/Kubernetes/KubernetesYamlTab";
 import StatusBadge, {
   StatusBadgeType,
@@ -118,7 +119,7 @@ const KubernetesClusterHPADetail: FunctionComponent<
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -165,22 +166,22 @@ const KubernetesClusterHPADetail: FunctionComponent<
       {
         title: "Min Replicas",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaMinReplicas,
-        value: String(objectData.spec.minReplicas),
+        value: formatKubernetesCount(objectData.spec.minReplicas),
       },
       {
         title: "Max Replicas",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaMaxReplicas,
-        value: String(objectData.spec.maxReplicas),
+        value: formatKubernetesCount(objectData.spec.maxReplicas),
       },
       {
         title: "Current Replicas",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaCurrentReplicas,
-        value: String(currentReplicas),
+        value: formatKubernetesCount(currentReplicas),
       },
       {
         title: "Desired Replicas",
         description: KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.hpaDesiredReplicas,
-        value: String(desiredReplicas),
+        value: formatKubernetesCount(desiredReplicas),
       },
       {
         title: "Scaling Status",
@@ -244,7 +245,7 @@ const KubernetesClusterHPADetail: FunctionComponent<
     },
   ];
 
-  return <Tabs tabs={tabs} onTabChange={() => {}} />;
+  return <Tabs label="HPA" tabs={tabs} onTabChange={() => {}} />;
 };
 
 export default KubernetesClusterHPADetail;

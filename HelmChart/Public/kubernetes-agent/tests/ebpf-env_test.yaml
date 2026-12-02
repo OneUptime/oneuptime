@@ -10,6 +10,7 @@ set:
   clusterName: prod-us
   oneuptime.url: https://oneuptime.example.com
   oneuptime.apiKey: key-123
+  ebpf.enabled: true
 tests:
   - it: keeps OBI's Node.js agent on by default
     asserts:
@@ -145,7 +146,11 @@ tests:
       ebpf.contextPropagation: true
       ebpf.contextPropagationMode: ip
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/ebpf/contextPropagationMode': value must be one of 'headers', 'tcp', 'all'
 
   # Current OBI refuses to start on a metrics feature it does not know, and
   # `stats` there also turns on stats_tcp_io, a probe on every TCP send and

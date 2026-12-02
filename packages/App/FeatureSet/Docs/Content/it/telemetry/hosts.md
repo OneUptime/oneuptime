@@ -33,7 +33,7 @@ Ogni host esegue una configurazione, scelta in questo ordine:
 | La prima delle **Configurazioni del collector** che si applica a lui | Una configurazione si applica quando è per il sistema dell'host e, se nomina etichette, l'host ne ha una. |
 | La predefinita di OneUptime per il suo sistema | Nessuna configurazione si applica. |
 
-La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e processi su ogni sistema; il journal e le unità systemd su Linux, dove l'host li ha; i registri eventi System, Application e Security, i log di Sysmon, Microsoft Defender e PowerShell dove l'host li ha, e i servizi Windows su Windows; e i log di installazione e Wi-Fi in `/var/log` su macOS. Esclude i file system pieni per progettazione, come i pacchetti snap e il `/dev` di macOS, così non tengono mai attivo il modello High Filesystem Usage. Segue le release di OneUptime, quindi un host con la predefinita riceve i miglioramenti che OneUptime vi apporta.
+La predefinita di OneUptime legge CPU, memoria, dischi, file system, rete e processi su ogni sistema; il journal e le unità systemd su Linux, dove l'host li ha; i log eventi System, Application e Security, i log di Sysmon, Microsoft Defender e PowerShell dove l'host li ha, e i servizi Windows su Windows; e i log di installazione e Wi-Fi in `/var/log` su macOS. Esclude i file system pieni per progettazione, come i pacchetti snap e il `/dev` di macOS, così non tengono mai attivo il modello High Filesystem Usage. Segue le release di OneUptime, quindi un host con la predefinita riceve i miglioramenti che OneUptime vi apporta.
 
 ## Prima di iniziare
 
@@ -78,6 +78,16 @@ Ogni istanza di OneUptime serve i propri programmi di installazione, quindi un'i
 
 L'ultimo passaggio della finestra di dialogo indica quando l'host si connette, con un link all'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, di solito entro un minuto, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
 :::
+
+## Cosa conta come host
+
+L'elenco **Host** mostra le macchine che inviano la propria telemetria da un collector installato sulla macchina. Anche altra telemetria nomina una macchina in `host.name`, ma non aggiunge mai un host:
+
+- quella di un host Docker o Podman, che contiene `container.runtime`: si trova sotto **Docker** o **Podman**;
+- quella di un cluster, un nodo o un pod Kubernetes, che contiene `k8s.cluster.name`, `k8s.node.name` o `k8s.pod.name`: si trova sotto **Kubernetes**;
+- quella propria di un container, che contiene `container.id`, e quella di un'applicazione, che contiene `telemetry.sdk.name`: si trova sotto il servizio dell'applicazione.
+
+Le versioni precedenti aggiungevano alcune di queste macchine come host: host Docker e Podman, nodi e pod Kubernetes, e un host per ogni pod di un'app che esporta direttamente a OneUptime, uno in più a ogni rollout. L'aggiornamento li ha archiviati, ciascuno con una voce nel suo feed che spiega il perché. Ha mantenuto ogni host che hai aggiunto tu, ogni host il cui collector è gestito da OneUptime e ogni host che ha inviato le letture proprie di un host. Quelli archiviati sono in **Avanzato → Archiviato** nell'elenco **Host**, dove **Annulla archiviazione** ne riporta indietro uno.
 
 ## Vedere quali host richiedono attenzione
 
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Crea una configurazione del collector
 
-Apri **Prodotti → Infrastruttura → Host → Configurazioni del collector** e seleziona **Crea: Configurazione del collector**. Dalle un nome, il sistema degli host a cui è destinata e, per raggiungerne solo alcuni, le loro etichette. La sua configurazione parte dalla predefinita di OneUptime per quel sistema.
+Apri **Prodotti → Infrastruttura → Host → Configurazione → Configurazioni del collector** e seleziona **Crea: Configurazione del collector**. Dalle un nome, il sistema degli host a cui è destinata e, per raggiungerne solo alcuni, le loro etichette. La sua configurazione parte dalla predefinita di OneUptime per quel sistema.
 
 ### Modifica il suo config.yaml
 
-Nella pagina della configurazione, seleziona **Modifica configurazione**, cambia lo YAML e salva. OneUptime lo controlla prima e rifiuta, spiegando il motivo, una configurazione che non può inviare: vedi [Cosa può fare una configurazione](#cosa-può-fare-una-configurazione).
+Nella pagina della configurazione, seleziona **Modifica configurazione**, cambia lo YAML e salva. OneUptime lo controlla prima e rifiuta, spiegando il motivo, una configurazione che non può inviare: vedi [Cosa può fare una configurazione](#cosa-può-fare-una-configurazione). In una configurazione Linux, mantieni gli `operators` del receiver `journald`: archiviano ogni riga del journal sotto la sua unità systemd, e la pagina di un'unità non riuscita dice da essi perché non è riuscita. Una configurazione scritta senza di loro può prenderli da **Visualizza configurazione** della configurazione predefinita Linux.
 
 ### Guardala raggiungere gli host
 
-Ogni modifica salvata è una nuova versione, e gli host a cui si applica la ricevono entro un minuto. L'elenco **Host** della configurazione mostra ogni host, lo stato del suo collector e la versione che esegue.
+Ogni modifica salvata è una nuova versione, e gli host a cui si applica la ricevono entro un minuto. La scheda **Host** della configurazione mostra ogni host, lo stato del suo collector e la versione che esegue.
 :::
 
-Un host esegue la prima configurazione dell'elenco che si applica a lui: trascina le righe in **Configurazioni del collector** per cambiare l'ordine. Metti prima le configurazioni più mirate, come una per i server web con `env:production`, e dopo quelle generali, come una per ogni host Linux. La scheda **Configurazioni predefinite di OneUptime** sotto l'elenco mostra cosa esegue un host quando nessuna configurazione si applica.
+Un host esegue la prima configurazione dell'elenco che si applica a lui: trascina le righe in **Configurazioni del collector** per cambiare l'ordine. Metti prima le configurazioni più mirate, come una per i server web con `env:production`, e dopo quelle generali, come una per ogni host Linux. Ogni riga dice quanti host eseguono la configurazione e su quanti non è riuscita. La scheda **Configurazioni predefinite di OneUptime** sotto l'elenco mostra cosa esegue un host quando nessuna configurazione si applica, e quanti host la eseguono. Per cambiarlo per un sistema, seleziona **Visualizza configurazione** sulla sua predefinita, poi **Crea una configurazione da questa**.
 
 ### Versioni e ripristino
 
-L'elenco **Versioni** di una configurazione conserva ogni modifica salvata, dalla più recente, con chi l'ha salvata e quando. Seleziona **Visualizza** per leggere una versione e **Ripristina** per inviarla di nuovo agli host: viene salvata come nuova versione che indica quale ha ripristinato, così l'elenco dice sempre cosa ha ricevuto ogni host.
+La scheda **Versioni** di una configurazione conserva ogni modifica salvata, dalla più recente, con chi l'ha salvata e quando. Seleziona **Visualizza** per leggere una versione e **Ripristina** per inviarla di nuovo agli host: viene salvata come nuova versione che indica quale ha ripristinato, così l'elenco dice sempre cosa ha ricevuto ogni host.
 
 ### Scegli una configurazione per un solo host
 
@@ -189,7 +199,7 @@ Restart-Service oneuptime-collector
 ```
 :::
 
-Su Linux il collector gira come utente non privilegiato `oneuptime-collector`, nei gruppi `systemd-journal` e `adm` per poter leggere il journal e i log in `/var/log`. Su macOS gira come root, come i demoni launchd, e su Windows come LocalSystem, per poter leggere ogni registro eventi e ogni servizio Windows.
+Su Linux il collector gira come utente non privilegiato `oneuptime-collector`, nei gruppi `systemd-journal` e `adm` per poter leggere il journal e i log in `/var/log`. Su macOS gira come root, come i demoni launchd, e su Windows come LocalSystem, per poter leggere ogni log eventi e ogni servizio Windows.
 
 ## Host configurati a mano
 
@@ -205,7 +215,7 @@ Esegui di nuovo il comando per cambiare una di queste opzioni, o per passare a u
 | `--key KEY` | `-Key KEY` | Una chiave di acquisizione della telemetria del tuo progetto. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Etichetta l'host. Ripetila per altre etichette; su Windows, elencale separate da virgole. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Dà al collector una variabile d'ambiente, per le configurazioni che leggono `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.161.0 per impostazione predefinita. |
+| `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.165.0 per impostazione predefinita. |
 | `--download-url URL` | `-DownloadUrl URL` | Scarica le release da un mirror con la stessa struttura di cartelle di GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fa passare i download e tutto il traffico del collector per un proxy HTTP. |
 | `--replace-existing` | `-ReplaceExisting` | Arresta e disattiva un collector installato a mano. |
@@ -234,6 +244,10 @@ L'host resta in OneUptime con la sua cronologia: archivialo o eliminalo nell'ele
 
 :::details Il comando dice che OneUptime ha rifiutato la chiave
 HTTP `401`: la chiave è errata, è scaduta o è stata eliminata. HTTP `422`: è disattivata, è una chiave per browser o è vincolata a un solo servizio. Scegli una chiave server attiva in **Aggiungi host** ed esegui di nuovo il comando: sostituisce la chiave sull'host.
+:::
+
+:::details Il comando dice che OneUptime non è stato trovato
+HTTP `404`: l'indirizzo a cui il collector chiede la sua configurazione, il tuo URL di OneUptime seguito da `/telemetry/opamp/v1`, non raggiunge OneUptime. Controlla che `--url` (`-Url` su Windows) sia l'indirizzo con cui apri OneUptime, senza nient'altro dopo. Se davanti a OneUptime c'è un tuo proxy o load balancer, fagli inoltrare `/telemetry/opamp/v1` a OneUptime, come inoltra `/otlp`. Il collector continua a chiedere ogni 30 secondi, quindi l'host si connette non appena l'indirizzo funziona.
 :::
 
 :::details L'host non compare

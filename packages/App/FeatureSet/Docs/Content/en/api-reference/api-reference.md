@@ -35,7 +35,7 @@ Open **Project Settings → Advanced → API Keys** and click **Create API Key**
 
 ### Copy the key
 
-The key's page opens. Copy the **API Key** from the **API Key Details** card, and keep it out of your code:
+OneUptime shows the key once, in the **Copy Your API Key** dialog: copy it before you press **Done**, as no page shows it again. Keep it out of your code:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -89,11 +89,13 @@ A list or a count takes a `query`. A field with a value matches that value; an o
 | `Includes` | Any of the values in `value` |
 | `IsNull`, `NotNull` | No value, or any value |
 
-A field of a record the resource names is filtered under its relation: `"user": { "name": { "_type": "Search", "value": "ada" } }` finds the team members whose user's name contains "ada". Filtering by a field needs permission to read it, through a relation as on the resource itself: a filter on a field you may not read is refused with a `422` that names it.
+A field of a record the resource names is filtered under its relation: `"user": { "name": { "_type": "Search", "value": "ada" } }` finds the team members whose user's name contains "ada". Filtering by a field needs permission to read it, through a relation as on the resource itself: a filter on a field you may not read is refused with a `422` that names it. Through a relation, a field only its own person may read, such as a user's time zone or their notification methods and on-call logs, is refused to everyone, in a filter and a sort alike, because the relation can name anyone's record.
 
 A resource with owners - a monitor, an incident, an on-call policy and every other one with user and team owners - is also filtered by who owns it, under `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` finds the records owned by one or more of those people and teams. `match` is `AnyOf` unless you set it: `NoneOf` finds the records none of them own, records without owners included, and `AnyOwner` and `NoOwner` find the records with any owner or with none, naming no one. A team's members are not owners of what the team owns. One filter names at most 1,000 people and teams together, a resource without owners refuses it with a `400`, and filtering by owners without permission to read them is refused with a `422`.
 
-`select` names the fields to return, and `_id` always comes back. `sort` orders them, `ASC` or `DESC`; without one, the newest come first. A list returns 10 records unless you set `limit`, up to 10,000, and `skip` passes over that many first: keep raising `skip` by `limit` until you have `count` of them. Add `?output-type=csv` to a list request for CSV instead of JSON.
+`select` names the fields to return, and `_id` always comes back. `sort` orders them, `ASC` or `DESC`; without one, the newest come first. A list returns 10 records unless you set `limit`, up to 10,000, and `skip` passes over that many first: keep raising `skip` by `limit` until you have `count` of them. On a long list, counting every match takes time: add `countUpTo`, such as `10000`, and the count stops there, or at the end of the page if that is further. When more records match, `count` is where it stopped and the answer also carries `"isCountCapped": true`: with `"countUpTo": 1`, that says whether more records follow the page. Add `?output-type=csv` to a list request for CSV instead of JSON.
+
+A field's order can also say where the records with no value in it go: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` puts the latest first and those with none last, and `FIRST` puts them first. A relation of one record sorts by a field of the record it names: `{ "incidentSeverity": { "order": "ASC" } }` lists incidents in the order of their severities. A relation given only a direction, as in `{ "incidentSeverity": "DESC" }`, is refused with a `400` that names a field to sort by instead, and so is a relation of many records, such as an incident's `labels`: each incident has a list of them, and a list has no one value to put incidents in order by. Sorting by a field needs permission to read it too, through a relation as on the resource itself: a sort by a field you may not read is refused with a `422`.
 
 For example, the monitors whose name contains "checkout", created since the start of 2026, newest first:
 
@@ -128,6 +130,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 | `400` | The request is wrong: the API key is invalid, a value is not allowed, a field cannot be written, a record it names is not yours, or it changes several projects at once. The message says what is wrong. | [Records a request names](#records-a-request-names) |
 | `402` | The project's plan does not include what the request uses. The message names the plan. | [Features your plan does not include](#features-your-plan-does-not-include) |
 | `404` | The record does not exist, is in another project, or is one you may not read: the same answer for each. | [Changing or deleting a record you may not read](#changing-or-deleting-a-record-you-may-not-read) |
+| `413` | The body is larger than OneUptime takes in the request: 1 MB holding at most 100,000 JSON values in most requests, and 50 MB in one that sends a file, a dashboard or a status page. The message says the limit. On a server you run, `REQUEST_BODY_MAX_BYTES` and `REQUEST_BODY_MAX_JSON_VALUES` raise the limit of most requests. | [Requests and answers](#requests-and-answers) |
 | `422` | You may not do this: the API key has no permission for this kind of record, you may read the record but not change it, or a permission's labels leave it out. The message says why. | [Changing or deleting a record you may not read](#changing-or-deleting-a-record-you-may-not-read) |
 | `500` | Something failed on the server. When the owner of a new record cannot be written, the record is removed again, so the create can be tried again. | [Records a request names](#records-a-request-names) |
 
@@ -156,7 +159,7 @@ On OneUptime Cloud, a project's API keys work only while the project is on **Gro
 
 Nothing is deleted or switched off. The keys and connections are kept, and they work fully again, as they are, as soon as the project is back on the plan: no new keys to make, nothing to set up again in your identity provider. A plan change takes effect within a minute.
 
-Below **Growth**, **Project Settings** > **Advanced** > **API Keys** lists the keys the project still has and says they stopped, so any of them can be deleted (revoked) on every plan. Creating or changing keys needs **Growth**. **Project Settings** > **Billing and Invoices** > **Billing** names how many API keys a lower plan stops and how many SCIM connections it limits, on each plan you can pick, and what the project's plan has stopped; the project's owners get an email when a plan change stops them. The owners of projects that were already below these plans when this started get one email saying what stopped and how to turn it back on.
+Below **Growth**, **Project Settings** > **Advanced** > **API Keys** lists the keys the project still has and says they stopped, so any of them can be deleted (revoked) on every plan. Creating or changing keys needs **Growth**. **Project Settings** > **Billing and Invoices** > **Billing** names how many API keys a lower plan stops and how many SCIM connections it limits, on each plan you can pick, and what the project's plan has stopped; the Project Owners get an email when a plan change stops them. The owners of projects that were already below these plans when this started get one email saying what stopped and how to turn it back on.
 
 Only a project's API keys and SCIM connections are affected. People are not affected: signing in to the dashboard, and MCP clients connected by signing in, work as before. Telemetry ingestion keys, probe keys and agent keys are not API keys, and keep working. Self-hosted installs have no plans, so nothing changes for them.
 
@@ -192,7 +195,7 @@ People are checked by membership: someone who is not a member of the project is 
 
 #### Records read through another one
 
-A record read through another one - an incident's or an alert's notes and state timeline, a status page's announcements, domains and groups - must also name one you may read, by the rule a read of it follows: an incident outside the labels or owners your permission to read incidents reaches, carrying a label a block on reading incidents takes away, or marked private without you among its owners, directly or through a team (project owners and admins see every private incident, alert and episode), is refused with the same `400`, and nothing is written. Each status page an announcement names must be one you may read, and a key whose permission to read status pages reaches only some of them must name at least one. A permission to create such a record needs one to read the record it is created under; without one, the create is refused with a `422` that names the permissions that would let it in:
+A record read through another one - an incident's or an alert's notes and state timeline, a status page's announcements, domains and groups - must also name one you may read, by the rule a read of it follows: an incident outside the labels or owners your permission to read incidents reaches, carrying a label a block on reading incidents takes away, or marked private without you among its owners, directly or through a team (Project Owners and Project Admins see every private incident, alert and episode), is refused with the same `400`, and nothing is written. Each status page an announcement names must be one you may read, and a key whose permission to read status pages reaches only some of them must name at least one. A permission to create such a record needs one to read the record it is created under; without one, the create is refused with a `422` that names the permissions that would let it in:
 
 ```text
 You do not have permissions to create Incident Internal Note. It is read through its Incident, and you need one of these permissions to read Incidents: …
@@ -206,7 +209,7 @@ The owners of a resource - the user and team owner records of a monitor, an on-c
 
 #### Records a write lists or names
 
-The records a create or a change lists - an incident's monitors and on-call policies, an alert's services, a scheduled maintenance event's status pages, a rule's runbooks - keep to your permission to read that kind of record when you have one, and to a block with labels on reading it either way: one outside them is refused with the same `400`. A change checks only the records it adds to a list, so the ones the list holds already stay.
+The records a create or a change lists - an incident's monitors and on-call policies, an alert's services, a maintenance event's status pages, a rule's runbooks - keep to your permission to read that kind of record when you have one, and to a block with labels on reading it either way: one outside them is refused with the same `400`. A change checks only the records it adds to a list, so the ones the list holds already stay.
 
 The one record a create or a change names in a field of its own - an alert's monitor, the monitor a status page resource shows, a cost budget's service, the incident a runbook run is linked to - keeps to the same rule, under either of its names: one outside your permission to read that kind of record, or carrying a label a block on reading it takes away, is refused with the same `400`. A change checks it only when it names another record than the one the field holds already. OneUptime's global probes and AI agents, which every project can use, stay open to every project. The records a template fills in for you are checked the same way once they are filled in, before anything is saved: the monitors, status pages and on-call policies an incident template adds to an incident declared from it must be ones you may read, as if you had picked them.
 
@@ -244,15 +247,83 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 Either name is checked the same way. The rules about the record you name hold whichever name you send it under: a status page group's parent group must be on the same status page, a status page takes at most three header links, and a group's name must be unique on its status page.
 
+#### Names another record has
+
+Teams, labels, on-call policies and on-call schedules each have a name of their own in a project, whatever its case or spacing: `Primary`, ` primary` and `PRIMARY` are one name. A create, or an update that renames one, onto a name another of its kind has is refused with a `400` that says so:
+
+```text
+There is already an on-call policy called Primary in this project. Pick another name.
+```
+
+Many other kinds have a name of their own too, such as incident severities, monitor statuses, status pages and workflows, and refuse a taken name in the same way, on a create and on a rename alike:
+
+```text
+Incident Severity with the same name already exists.
+```
+
+Beside the message, every such refusal carries a `refusalCode` that says what has the name. Tell the refusal apart by that code, not by the sentence, which may be reworded:
+
+- `"refusalCode": "name_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the name up: the Terraform provider asks again for up to 30 seconds.
+- `"refusalCode": "name_taken_by_archived"`: only an archived record has it. Unarchive that record, or pick another name: sending the request again does not help, and the Terraform provider does not.
+
+Every such refusal also carries `takenById`, the ID of the record that has the name, when your key may read it, so a program can open that record, or import it into Terraform, rather than search for it. Of a record your key may not read, the refusal says only that the name is taken.
+
+An update that sends a record's own name again, in any case, is no rename, so records that shared a name before can still be changed, and renamed apart, but never onto another record's name. For teams, labels, on-call policies and on-call schedules, `GET /api/shared-names/team` (or `label`, `on-call-policy`, `on-call-schedule`) answers which share a name: `{"groups": [["<id>", "<id>"]]}`, each group the IDs your key may read of the records whose names read alike. Archived labels and on-call policies are left out.
+
+A project that requires unique names, as a new project does, holds most other kinds you name to the same rule, monitors, monitor groups, probes, templates, API keys and pipelines among them, with the same codes. The project's `requireUniqueNames` says whether it does, and a Project Owner or Project Admin changes it under Project Settings in the Dashboard:
+
+```text
+Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
+```
+
+Records that shared a name before the project required unique names keep it until they are renamed, and one update cannot give several records of one kind the same name. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` answers whether a name is taken before you send it, and `GET /api/unique-names/duplicates` lists the names the project holds more than once, kind by kind. `GET /api/shared-names/Monitor`, or any kind the setting holds by its table's name, answers which of its records share a name, as the dashboard's lists mark them: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, each group two or more records your key may read, with when each was made. Archived records are grouped apart from the records in service.
+
+#### Values another record has
+
+Some values that are not a name belong to one record each too: a status page's, a dashboard's or a form's domain, a project domain, a host's or a Kubernetes cluster's identifier and an API key's permission among them. A create, or an update that changes one, onto a value another record has is refused with a `400` that says so:
+
+```text
+Status Page Domain with the same fullDomain already exists.
+```
+
+Beside the message, the refusal carries a `refusalCode` that says what has the value, and a `field` that names the field whose value is taken, such as `"field": "fullDomain"`. A value of several fields together comes without a `field`. Tell the refusal apart by the code, not by the sentence, which may be reworded:
+
+- `"refusalCode": "value_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the value up: the Terraform provider asks again for up to 30 seconds.
+- `"refusalCode": "value_taken_by_archived"`: only an archived record has it. Unarchive that record, or choose another value: sending the request again does not help, and the Terraform provider does not.
+
+An update that sends a record's own value again, in any case, is no change, so records that held a value together before can still be changed, and given values apart.
+
 ### Switches
 
-A field that is on or off - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` and every other `true` or `false` field - takes `true` or `false`. Text and numbers that the database reads as one of them are taken as that value, the same way for the API, Terraform and workflows: `"true"`, `"yes"`, `"on"`, `"1"` and `1` are `true`, and `"false"`, `"no"`, `"off"`, `"0"` and `0` are `false`, in any case. Everything OneUptime does with the record treats it as that value too: a scheduled maintenance event sent with `"isVisibleOnStatusPage": "true"` shows its images on the status page, and `"isEnabled": "false"` switches a resource off below its plan like `false` does. Any other value, such as `"maybe"`, `""` or `2`, is refused with a `400` that names the field:
+A field that is on or off - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` and every other `true` or `false` field - takes `true` or `false`. Text and numbers that the database reads as one of them are taken as that value, the same way for the API, Terraform and workflows: `"true"`, `"yes"`, `"on"`, `"1"` and `1` are `true`, and `"false"`, `"no"`, `"off"`, `"0"` and `0` are `false`, in any case. Everything OneUptime does with the record treats it as that value too: a maintenance event sent with `"isVisibleOnStatusPage": "true"` shows its images on the status page, and `"isEnabled": "false"` switches a resource off below its plan like `false` does. Any other value, such as `"maybe"`, `""` or `2`, is refused with a `400` that names the field:
 
 ```text
 isVisibleOnStatusPage must be true or false.
 ```
 
 An update that writes a record's values as they already are changes nothing: it does not start the record's **On Update** workflows, send live updates or add an audit log entry. `false` written over `false` counts as the same value, and so do `"false"` written over `false`, a number written as its text, a time written as the same instant in another format, and labels written as the same labels in any order. When an update changes some values and writes others back as they are, its audit log entry lists only the values that changed, and a workflow's **Fields to watch** hears only those.
+
+### Values written as JSON
+
+Some fields hold a JSON value with a shape of its own, such as an on-call schedule layer's `rotation` and `restrictionTimes`; the API reference lists each shape under its data types. OneUptime reads only the keys of that shape, so a value that leaves out the key that says what it means, spells that key another way, or gives it a value OneUptime does not know is refused with a `400` that names the key, rather than stored as a value that does nothing:
+
+```text
+restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
+```
+
+A key that is renamed keeps being read under its old name: a layer's restriction type is written under `restrictionType`, or under its older spelling `restictionType`, and an answer carries both. The older spelling is deprecated in answers: they carry it until the first major version released on or after 1 June 2027. Writes always read it.
+
+A value is also held to what it says. A layer's weekly window is on call on the days it names, so its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone. A window dated on other days is refused with a `400` that names the window, and gives a time on the named day to send instead:
+
+```text
+restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+An on-call rule's `workingHours` and a monitor criteria's `activeHours` hold weekly windows of the same shape, and are held to their days the same way: in the rule's `workingHoursTimezone`, or the criteria's `activeHoursTimezone`. A criteria's refusal names the criteria first. A rule's reads:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
 
 ### Where a project was bought
 
@@ -268,6 +339,40 @@ OneUptime records who created a record — and who archived it, resolved it, ack
 
 The API reference marks these fields read-only. A value a request sends for one beside other changes is ignored, so the rest of the change goes through; an update that sends nothing else is refused with a message naming the fields. Records that OneUptime itself creates on someone's behalf — a note posted from Slack or Microsoft Teams, an account made by an invitation — name that person.
 
+### Fields only OneUptime writes
+
+Some fields are OneUptime's alone to write: when a telemetry monitor last ran and runs next, what an agent last reported, an SLA's deadlines, when a SCIM client secret stops working. The API reference marks them read-only and leaves them out of the create and update bodies. A create that sends one, as a copy of a record you read does, goes through without it, and the new record gets OneUptime's value. An update that sends one is refused, and the answer names each such field it sent:
+
+```text
+User is not allowed to update on telemetryMonitorLastMonitorAt column of Monitor. No permission allows it: the column is changed by the server, not by a request.
+```
+
+Leave these fields out of an update. The few a person changes have a request of their own: rotating a SCIM client secret sets when it stops working, and `POST /api/host/:id/try-collector-config-again` sends a host the collector config that failed on it again. A field you and OneUptime both change, such as a record's `labels`, which label rules add to, is yours to set as before.
+
+A create that left a field out names it in the answer's `X-OneUptime-Fields-Left-Out` header, the fields separated by commas; an answer with nothing left out has no such header. The CLI prints the fields in a note, the MCP server's answer lists them in `fieldsLeftOut`, and the Terraform provider shows them in a warning.
+
+### Adding entries to a list and taking them off
+
+A change can add records to a list, or take some off, without sending the whole list: `addToList` and `removeFromList` name the IDs to add and to take off, list by list. Every entry the change does not name stays, one that someone else or a label rule adds at the same moment included:
+
+```json
+{
+  "data": { "name": "Checkout API" },
+  "addToList": { "labels": ["<label-id>"] },
+  "removeFromList": { "labels": ["<other-label-id>"] }
+}
+```
+
+Sent to `PUT /api/monitor/<id>`, this renames the monitor, adds one label to it and takes another off. Leave `data` out when the change only adds and takes off entries. An entry is the record's ID, or an object with its `_id`, as in `data`, and adding an entry the list holds already, or taking off one it does not hold, changes nothing.
+
+The lists a change can name are the ones the full API reference lists under `addToList` for the resource's `PUT` request. A change made this way is checked as the whole list it leaves would be, by the rules above: your permission to change the list, every record it adds being one of your project's that you may read, and the labels a permission restricted to labels keeps. A list sent both whole, in `data`, and in `addToList` or `removeFromList` is refused with a `400`:
+
+```text
+labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList.
+```
+
+The Terraform and Crossplane providers change a record's labels this way, so a label a rule adds while they run stays: see [Labels and other lists OneUptime adds to](/docs/terraform/complete-guide#labels-and-other-lists-oneuptime-adds-to).
+
 ## States and episodes
 
 ### The state a new record starts in
@@ -276,7 +381,7 @@ An incident, an alert, an incident episode and an alert episode can be created i
 
 ### Changing a record's state
 
-A record's state changes by a row of its state timeline - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` or `/api/scheduled-maintenance-state-timeline` - or by an update that writes its current state (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, or the relation), which records the same row. Either way one rule holds the move, for an episode as for an incident, an alert or a scheduled maintenance event: a state earlier in your project's order than the record's current one is refused before anything is saved, as is the state it is in already:
+A record's state changes by a row of its state timeline - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` or `/api/scheduled-maintenance-state-timeline` - or by an update that writes its current state (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, or the relation), which records the same row. Either way one rule holds the move, for an episode as for an incident, an alert or a maintenance event: a state earlier in your project's order than the record's current one is refused before anything is saved, as is the state it is in already:
 
 ```text
 Episode cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.
@@ -332,6 +437,44 @@ Incident not found.
 
 It used to answer `200` with an empty body. A list (`get-list`) and a count still answer `200` with the records you may read, none when there are none. The Terraform provider reads a `404` on refresh as a resource that is gone and removes it from the state, so the next plan creates it again: give the API key it uses the permissions, and the labels, to read every resource it manages. The MCP tools answer a `404` with an error that points to the matching list tool, and the CLI exits with code `3`.
 
+### Images in a record's Markdown
+
+An image pasted into Markdown, such as a screenshot in an incident's description, a Markdown custom field or a note, is a private file. Its address (`/file/image/access-token/...`) opens it only for a person signed in to the project who may read a record that shows it, or who added it, so an API key reads it through the record that shows it instead:
+
+```bash
+curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
+  -H "ApiKey: $ONEUPTIME_API_KEY"
+```
+
+The record is read as the key, as `get-item` reads it: the key needs the permission to read it, and its labels. The answer holds each image the record's Markdown shows, in the order it shows them: its `name`, `mimeType`, `sizeInBytes`, its data in `base64`, a `contentId` for an inline email attachment, the `urls` the Markdown shows it by and the `fields` it is in. Under `leftOut` are the files the Markdown shows that aren't handed out, each with a `reason`:
+
+```json
+{
+  "files": [
+    {
+      "name": "screenshot.png",
+      "mimeType": "image/png",
+      "sizeInBytes": 48213,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "contentId": "image-3f9a1c0d5e7b2a4c6d8e0f12",
+      "urls": ["https://oneuptime.com/file/image/access-token/9e1c..."],
+      "fields": ["description"]
+    }
+  ],
+  "leftOut": [
+    {
+      "name": "diagram.svg",
+      "urls": ["https://oneuptime.com/file/image/access-token/4b7d..."],
+      "fields": ["description"],
+      "reason": "NotAPicture",
+      "message": "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out."
+    }
+  ]
+}
+```
+
+Only pictures uploaded to the record's own project are handed out, up to 20 of them and 10 MB in all, and never an SVG. Every kind of record with Markdown has the same request, such as `/api/incident-public-note/<id>/markdown-files` or `/api/alert/<id>/markdown-files`. A record that doesn't exist, or that the key may not read, answers `404` as `get-item` does, and `422` when the key may not read that kind of record at all. A workflow reads the same images with [Get Files From Markdown](/docs/workflows/components#get-files-from-markdown), and the files a record holds, such as a note's attachments and its file custom fields, with [Get Attachments From Record](/docs/workflows/components#get-attachments-from-record).
+
 ## The full endpoint reference
 
 Every resource, endpoint and field is listed in the [OneUptime API reference](/reference). It is available in several languages: your language is picked from your browser, and you can switch at any time with the selector at the top of the page.
@@ -339,15 +482,15 @@ Every resource, endpoint and field is listed in the [OneUptime API reference](/r
 ## Troubleshooting
 
 :::details Every request answers 400 Invalid API Key
-The `ApiKey` header is empty, is not a key, or names a key that has expired or been reset. Copy the key again from its page under **Project Settings → Advanced → API Keys**, where its **Expires** date is too.
+The `ApiKey` header is empty, is not a key, or names a key that has expired or been reset. Find the key under **Project Settings → Advanced → API Keys** by how it ends, and check its **Expires** date. A key you no longer have cannot be shown again: reset it on its page for a new one.
 :::
 
 :::details Every request answers 402 Payment Required
 On OneUptime Cloud, API keys work only while the project is on the **Growth** plan or above. The keys are kept, and work again as they are once the project is back on the plan: see [API keys and SCIM below their plan](#api-keys-and-scim-below-their-plan).
 :::
 
-:::details Every request answers 422 You do not have permissions
-The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in.
+:::details Every request answers 422 You do not have permission
+The API key has no permission for that kind of record. A key made with **Choose permissions later** can do nothing until it gets one: open it under **Project Settings → Advanced → API Keys**, then click **Add Role** or **Add Permission**. The message names the permissions that would let the request in, and who can give one.
 :::
 
 :::details A record I can see in the dashboard answers 404

@@ -41,7 +41,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og vælger **Undtage
 
 ### Vælg, hvad monitoren skal fortælle dig om
 
-Under **Hvad skal denne overvågning fortælle dig om?** vælger du **Enhver undtagelse** eller **For mange undtagelser**. Hvert valg udfylder reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte den op. **En ny undtagelse**, **En løst undtagelse kommer tilbage** og **Undtagelser topper** advarer ved en undtagelse, der ses for første gang, ved en, der kom tilbage, efter du løste den, og ved en stigning langt over det, der er normalt for den time på ugen.
+Under **Hvad skal denne monitor fortælle dig om?** vælger du **Enhver undtagelse** eller **For mange undtagelser**. Hvert valg udfylder reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte den op. **En ny undtagelse**, **En løst undtagelse kommer tilbage** og **Undtagelser topper** advarer ved en undtagelse, der ses for første gang, ved en, der kom tilbage, efter du løste den, og ved en stigning langt over det, der er normalt for den time på ugen.
 
 ### Vælg de undtagelser, der skal tælles
 
@@ -49,7 +49,7 @@ I **Undtagelser at holde øje med** angiver du **Beskeden indeholder**, **Undtag
 
 ### Indsnævr dem (valgfrit)
 
-Åbn **Flere felter** for at filtrere efter telemetritjeneste eller infrastrukturentitet eller for også at tælle løste og arkiverede undtagelser.
+Åbn **Flere felter** for at filtrere efter telemetritjeneste eller infrastrukturentitet, for kun at tælle ikke-håndterede undtagelser eller udelade nogle typer, eller for også at tælle løste og arkiverede undtagelser.
 
 ### Sig, hvornår der skal advares
 
@@ -72,8 +72,10 @@ Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens 
 | **Undtagelsestyper** | Undtagelser af en af disse typer, adskilt af kommaer, såsom `TypeError, NullReferenceException`. Typenavnet skal matche præcist. | Tom: alle typer |
 | **Miljøer** | Undtagelser fra et af disse miljøer, adskilt af kommaer (se [Miljøer](#miljøer)). | Tom: alle miljøer |
 | **Tidsvindue** (i **Hvornår der advares**) | Undtagelser fra de seneste 5 sekunder op til de seneste 24 timer. | **Seneste 5 minutter** |
-| **Filtrér efter telemetritjeneste** (under **Flere felter**) | Undtagelser fra en af de valgte tjenester. | Tom: alle tjenester |
+| **Filtrer efter tjeneste** (under **Flere felter**) | Undtagelser fra en af de valgte tjenester. | Tom: alle tjenester |
 | **Filtrér efter infrastrukturenhed** (under **Flere felter**) | Undtagelser fra en af de valgte værter, pods, containere og andre entiteter. | Tom: alle entiteter |
+| **Kun ikke-håndterede undtagelser** (under **Flere felter**) | Kun de undtagelser, som ikke blev fanget, fx et nedbrud: dem, som undtagelses-explorer markerer som **Ikke håndteret**. En undtagelse, der ikke angiver, om den blev fanget, tæller som håndteret. | Fra |
+| **Udelad undtagelsestyper** (under **Flere felter**) | Ikke undtagelserne af disse typer, adskilt af kommaer, såsom `ANR, Hang`. Typenavnet skal matche præcist. En type, der står her, udelades, selv når **Undtagelsestyper** også nævner den. | Tom: ingen type udelades |
 | **Inkluder løste undtagelser** (under **Flere felter**) | Tæl også undtagelser, der er markeret som løst. | Fra |
 | **Inkluder arkiverede undtagelser** (under **Flere felter**) | Tæl også arkiverede undtagelser. | Fra |
 
@@ -103,6 +105,17 @@ Når du opretter monitoren via API'et, sætter du `environments` på trinnets `e
 }
 ```
 
+Gennem API'et er **Kun ikke-håndterede undtagelser** `unhandledOnly`, og **Udelad undtagelsestyper** er `excludedExceptionTypes`, en liste over typenavne. En mobilapps anbefaling **App Crashes** sætter begge for at tælle appens nedbrud og ikke dens hæng:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Sådan evalueres den
 
 - **Hvert minut.** En undtagelse-monitor tjekkes ikke af sonder, så den har intet interval at angive og ingen side **Sonder og interval**.
@@ -116,7 +129,7 @@ Hver statusændring registreres med sin årsag på monitorens **Statustidslinje*
 
 ## Kriterier
 
-En undtagelse-monitors kriterier har fire slags **Filtertype**: **Exception Count**, antallet af undtagelser, der matchede i vinduet, samt **New Exceptions**, **Regressed Exceptions** og **Exception Increase (in %)**, som beskrives nedenfor. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og en **Værdi**.
+En undtagelse-monitors kriterier har otte slags **Filtertype**: **Antal undtagelser**, antallet af undtagelser, der matchede i vinduet, samt **Nye undtagelser**, **Genopståede undtagelser**, **Stigning i undtagelser (i %)**, **Sessioner med undtagelser (i %)**, **Sessioner**, **Installationer med undtagelser (i %)** og **Installationer**, som beskrives nedenfor. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og en **Værdi**.
 
 | Filterbetingelse | Matcher, når antallet af undtagelser er… |
 | --- | --- |
@@ -126,13 +139,13 @@ En undtagelse-monitors kriterier har fire slags **Filtertype**: **Exception Coun
 | **Mindre end eller lig med** | lig med værdien eller derunder |
 | **Lig med** | præcis værdien |
 | **Ikke lig med** | alt andet end værdien |
-| **Anomalously High** | over det forventede interval for denne time på ugen |
-| **Anomalously Low** | under det interval |
-| **Anomalous** | uden for det interval, i begge retninger |
+| **Unormalt høj** | over det forventede interval for denne time på ugen |
+| **Unormalt lav** | under det interval |
+| **Unormal** | uden for det interval, i begge retninger |
 
-Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. Kun **Exception Count** har dem: se [Toppe i forhold til det normale](#toppe-i-forhold-til-det-normale).
+Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. Kun **Antal undtagelser** har dem: se [Toppe i forhold til det normale](#toppe-i-forhold-til-det-normale).
 
-En undtagelse-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne overvågning fortælle dig om?**:
+En undtagelse-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
 | Valg | Regel | Hvad der sker |
 | --- | --- | --- |
@@ -146,8 +159,8 @@ En undtagelse-monitor, der er oprettet via API'et eller Terraform uden kriterier
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Større end** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … has no exceptions | **Exception Count** **Lig med** `0` | Sætter monitoren online |
+| Check if … has exceptions | **Antal undtagelser** **Større end** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Check if … has no exceptions | **Antal undtagelser** **Lig med** `0` | Sætter monitoren online |
 
 ## Nye, tilbagevendte og stigende undtagelser
 
@@ -155,11 +168,35 @@ Ud over hvor mange undtagelser der skete, kan en undtagelse-monitor advare ved d
 
 | Filtertype | Hvad den tæller i vinduet |
 | --- | --- |
-| **New Exceptions** | Matchende undtagelser, der ses for første gang og hverken er løst eller arkiveret. |
-| **Regressed Exceptions** | Matchende undtagelser, du har løst, som kom tilbage og stadig er åbne. |
-| **Exception Increase (in %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. |
+| **Nye undtagelser** | Matchende undtagelser, der ses for første gang og hverken er løst eller arkiveret. |
+| **Genopståede undtagelser** | Matchende undtagelser, du har løst, som kom tilbage og stadig er åbne. |
+| **Stigning i undtagelser (i %)** | Hvor langt antallet af matchende undtagelser ligger over det sædvanlige: dagen før vinduet, pr. vindue af samme længde, mindst én. Ti undtagelser efter en rolig dag giver 900 %. |
 
 Nye og tilbagevendte undtagelser filtreres efter tjeneste, undtagelsestype, miljø og meddelelse og også efter infrastrukturentitet: en undtagelse tæller med, når en af dens forekomster i vinduet kom fra en af de valgte entiteter.
+
+## En andel af sessionerne
+
+En app på tusindvis af telefoner har altid nogle nedbrud, så det, teamet vil høre om, er, at raten stiger. For en app, hvis spans bærer `session.id`, såsom en mobilapp, kan en undtagelse-monitor advare ved andelen af sessioner, som en undtagelse skete i. Begge læses kun, når et kriterium tjekker dem.
+
+| Filtertype | Hvad den læser i vinduet |
+| --- | --- |
+| **Sessioner med undtagelser (i %)** | Andelen af vinduets sessioner, hvor en matchende undtagelse skete. Uden nogen session i vinduet er der ingen andel, og intet kriterium på den matcher. |
+| **Sessioner** | Vinduets sessioner: de forskellige `session.id` på spans fra monitorens tjenester. Kombinér denne filtertype med andelen, så en andel af nogle få sessioner ikke udløser en advarsel. |
+
+Med **Kun ikke-håndterede undtagelser** slået til og typerne `ANR` og `Hang` udeladt er andelen en mobilapps nedbrudsrate. En mobilapps anbefaling **App Crash Rate** advarer, når mere end 1,09 % af en times sessioner går ned, den rate, som Android vitals kalder dårlig adfærd, så snart timen har mindst 250 sessioner. **App ANR Rate** tæller kun `ANR` og `Hang`, over 0,47 %. For selv at skrive sådan en regel vælger du **En andel af sessionerne** under **Advar ved** i **Hvornår der advares**.
+
+## En andel af installationerne
+
+Over et døgn er den rate, som Android vitals bedømmer, og som Play Console viser, andelen af en apps installationer, der gik ned: en person, hvis app går ned fem gange, er én installation, der gik ned. For en mobilapp, hvis telemetri angiver dens installation, kan en undtagelse-monitor advare ved den andel, ved siden af eller i stedet for andelen af sessioner.
+
+| Filtertype | Hvad den læser i vinduet |
+| --- | --- |
+| **Installationer med undtagelser (i %)** | Andelen af vinduets installationer, hvor en matchende undtagelse skete. Uden nogen installation i vinduet er der ingen andel, og intet kriterium på den matcher. |
+| **Installationer** | Vinduets installationer: de forskellige installationer, som spans fra monitorens tjenester angiver. Kombinér denne filtertype med andelen, så en andel af nogle få installationer ikke udløser en advarsel. |
+
+En installation er det, som appens ressource angiver: det `app.installation.id`, som OpenTelemetry Android 1.1 og nyere sætter, ellers en iOS-apps `device.id`, dens leverandør-id. En Android-installation slutter, når appen afinstalleres, så en geninstallation er en ny installation. En iOS-installation varer, så længe en af leverandørens apps bliver på enheden, så en geninstallation af den eneste app er en ny installation, mens en geninstallation af én af to ikke er. En installation hører til vinduet, når dens app sendte et span i det. Et nedbrud tæller stadig, når dets installation ikke sendte noget span, for eksempel et iOS-nedbrud, som MetricKit rapporterer en dag senere, og andelen overstiger aldrig 100 %.
+
+**Daily Crash Rate** advarer, når mere end 1,09 % af mindst 250 installationer går ned på en dag, og **Daily ANR Rate**, når mere end 0,47 % af dem har en ANR eller en hængning. For selv at skrive sådan en regel vælger du **En andel af installationerne** under **Advar ved** i **Hvornår der advares**.
 
 ## Toppe i forhold til det normale
 
@@ -188,12 +225,12 @@ Du vil have en hændelse, hver gang API'et kaster en undtagelse i produktion, og
 | `TimeoutError` × 2 | intet | Aktiv | Nej: intet miljø |
 | `NullReferenceException` × 4 | `production` | Løst, efter at de opstod | Nej: løst |
 
-**Exception Count** er 3, så **Mere end** `0` matcher: monitoren går offline, og der erklæres en hændelse. Når der er gået fem minutter uden nogen aktiv produktionsundtagelse, holder reglen op med at matche, monitoren går tilbage til sin standardstatus, og hændelsen løser sig selv.
+**Antal undtagelser** er 3, så **Mere end** `0` matcher: monitoren går offline, og der erklæres en hændelse. Når der er gået fem minutter uden nogen aktiv produktionsundtagelse, holder reglen op med at matche, monitoren går tilbage til sin standardstatus, og hændelsen løser sig selv.
 
 ## Fejlfinding
 
 :::details Undtagelser vises i explorer, men monitoren tæller 0
-Sammenlign værdien i **Miljøer** med explorerens filter `env:`: sammenligningen er præcis og skelner mellem store og små bogstaver, og undtagelser uden miljø udelades, når filteret er angivet. Tjek derefter, om de undtagelser er løst eller arkiveret. Åbn monitorens side **Kriterier** (under **Konfiguration**), og klik på **Edit Monitoring Criteria**: **Matchende undtagelser** viser, hvad filtrene matcher.
+Sammenlign værdien i **Miljøer** med explorerens filter `env:`: sammenligningen er præcis og skelner mellem store og små bogstaver, og undtagelser uden miljø udelades, når filteret er angivet. Tjek derefter, om de undtagelser er løst eller arkiveret. Åbn monitorens side **Kriterier** (under **Konfiguration**), og klik på **Rediger kriterier**: **Matchende undtagelser** viser, hvad filtrene matcher.
 :::
 
 :::details Hændelsen blev løst, da jeg løste undtagelsen

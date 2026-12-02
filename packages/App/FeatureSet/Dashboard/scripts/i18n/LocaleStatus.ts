@@ -222,7 +222,14 @@ interface ExpectedEntry {
 
 const LETTER: RegExp = /\p{L}/u;
 
-const hasNoLetters: (text: string) => boolean = (text: string): boolean => {
+/*
+ * Whether an English text has no letters of its own ("{{count}}", "—",
+ * "{{group}}:"): it is never untranslated. A suite that holds a page's keys
+ * to being translated reads it here, as i18n:check does.
+ */
+export const hasNoLetters: (text: string) => boolean = (
+  text: string,
+): boolean => {
   return !LETTER.test(text.replace(/\{\{[^{}]*\}\}/g, ""));
 };
 

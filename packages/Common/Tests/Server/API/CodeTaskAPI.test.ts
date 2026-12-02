@@ -1,6 +1,10 @@
 import { mockRouter } from "./Helpers";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
+import AutoRemediationRoundRateLimit, {
+  AutoRemediationRoundRateLimitBucket,
+} from "../../../Server/Middleware/AutoRemediationRoundRateLimit";
+import CodeFixAutoRetry from "../../../Server/Utils/AI/CodeFix/CodeFixAutoRetry";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
@@ -16,11 +20,12 @@ import CodeFixReadiness, {
 } from "../../../Server/Utils/AI/CodeFix/CodeFixReadiness";
 import FixRunBudget from "../../../Server/Utils/AI/CodeFix/FixRunBudget";
 import CodeRepositoryRunnerChoice from "../../../Server/Utils/AI/CodeFix/CodeRepositoryRunnerChoice";
-import {
+import CodeTaskAccess, {
   CODE_TASK_ASK_REFUSED_MESSAGE,
   CODE_TASK_NOT_FOUND_MESSAGE,
   CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
 } from "../../../Server/Utils/AI/CodeTask/CodeTaskAccess";
+import { CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE } from "../../../Types/AI/CodeTaskTryAgain";
 import {
   CODE_TASK_PLAN_REQUIRED_MESSAGE,
   CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE,
@@ -39,15 +44,22 @@ import ProductionReviewQueue, {
 } from "../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewQueue";
 import GitHubCommandType from "../../../Types/CodeRepository/GitHubCommand";
 import { ProductionReviewTrigger } from "../../../Types/CodeRepository/ProductionReview";
+import FindBy from "../../../Server/Types/Database/FindBy";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import GitHubUtil from "../../../Server/Utils/CodeRepository/GitHub/GitHub";
 import CodeTaskPresenter from "../../../Server/Utils/AI/CodeTask/CodeTaskPresenter";
-import {
+import CodeTaskRuns, {
   CODE_TASK_BUSY_MESSAGE,
   CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE,
 } from "../../../Server/Utils/AI/CodeTask/CodeTaskRuns";
 import CodeTaskStats from "../../../Server/Utils/AI/CodeTask/CodeTaskStats";
+import CodeTaskTryAgain from "../../../Server/Utils/AI/CodeTask/CodeTaskTryAgain";
+import CodeTaskRepositoryList, {
+  CodeRepositoryListRequest,
+} from "../../../Server/Utils/AI/CodeTask/CodeTaskRepositoryList";
+import CodeTaskListQuery from "../../../Server/Utils/AI/CodeTask/CodeTaskListQuery";
 import CodeTaskThread from "../../../Server/Utils/AI/CodeTask/CodeTaskThread";
+import { AI_RUN_ABOUT_KEYS } from "../../../Server/Utils/AI/AIRunOutputReadFilter";
 import GitHubInstallationBinding from "../../../Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
 import {
   ExpressRequest,
@@ -64,9 +76,17 @@ import AIRunType from "../../../Types/AI/AIRunType";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import {
   CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE,
+  CodeRepositoryListGroup,
+  CodeRepositoryListOrder,
   CodeTaskBlockerType,
   CodeTaskContextType,
+  CodeTaskListCountsJSON,
+  CodeTaskListFilter,
   CodeTaskState,
+  CodeTaskSummaryJSON,
+  CodeTaskTurnJSON,
+  MAX_CODE_REPOSITORIES_PER_PAGE,
+  MAX_CODE_TASKS_PER_REQUEST,
 } from "../../../Types/AI/CodeTask";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
@@ -80,6 +100,10 @@ import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticated
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
 import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredException";
+import ProductSwitchedOffException from "../../../Types/Exception/ProductSwitchedOffException";
+import ProductKey from "../../../Types/Product/ProductKey";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
+import ServerProducts from "../../../Server/Utils/ServerProducts/ServerProducts";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { CodeRepositoryRunnerChoiceKind } from "../../../Types/Runner/CodeRepositoryRunner";
@@ -95,6 +119,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
+import { FindOperator } from "typeorm";
 
 /*
  * The Code API, route by route, as a person reaches it: who may read a
@@ -415,6 +440,7 @@ describe("every route is for a member of the project", () => {
       { repositoryId: REPOSITORY_ID.toString() },
     ],
     ["/code-task/get/:taskId", { taskId: TASK_ID.toString() }],
+    ["/code-task/turns/:taskId", { taskId: TASK_ID.toString() }],
     ["/code-task/progress/:taskId", { taskId: TASK_ID.toString() }],
     [
       "/code-task/branches/:repositoryId",
@@ -422,6 +448,8 @@ describe("every route is for a member of the project", () => {
     ],
     ["/code-task/create", {}],
     ["/code-task/reply/:taskId", { taskId: TASK_ID.toString() }],
+    ["/code-task/retry-many", {}],
+    ["/code-task/summaries", {}],
     ["/code-task/stop/:taskId", { taskId: TASK_ID.toString() }],
     ["/code-task/review-again/:taskId", { taskId: TASK_ID.toString() }],
     [
@@ -435,7 +463,11 @@ describe("every route is for a member of the project", () => {
 
       const { next, result } = await call(route, {
         params,
-        body: { repositoryId: REPOSITORY_ID.toString(), message: "x" },
+        body: {
+          repositoryId: REPOSITORY_ID.toString(),
+          message: "x",
+          taskIds: [TASK_ID.toString()],
+        },
       });
 
       expect(refusal(next)).toBeInstanceOf(NotAuthorizedException);
@@ -488,16 +520,24 @@ describe("every route acts as a signed-in person", () => {
       }),
     ).toEqual([
       "/code-task/repositories",
+      // Some repositories by id: what a page holds (#10764).
+      "/code-task/repositories-by-id",
       "/code-task/repository/:repositoryId",
       "/code-task/list",
       // A repository's branches, for the branch a task starts from.
       "/code-task/branches/:repositoryId",
       "/code-task/get/:taskId",
+      // A long task's turns its page does not show, a page at a time (#7128).
+      "/code-task/turns/:taskId",
       // A working turn's new steps, as each is announced (CodeTaskLive).
       "/code-task/progress/:taskId",
       "/code-task/create",
       "/code-task/reply/:taskId",
       "/code-task/retry/:taskId",
+      // A list's failed tasks, picked and tried again together.
+      "/code-task/retry-many",
+      // Several tasks at a glance: an insight's fix task.
+      "/code-task/summaries",
       "/code-task/stop/:taskId",
       // A pull request's production review, asked again.
       "/code-task/review-again/:taskId",
@@ -508,8 +548,84 @@ describe("every route acts as a signed-in person", () => {
     ]);
 
     for (const route of routes) {
-      expect(route.middlewares).toEqual([UserMiddleware.getUserMiddleware]);
+      expect(route.middlewares[0]).toBe(UserMiddleware.getUserMiddleware);
     }
+  });
+
+  /*
+   * What sets OneUptime AI to work in a repository, or stops it, is refused
+   * while the server has Code switched off (#9489), before anything is
+   * read; what Code's pages read is not.
+   */
+  test("every route that sets AI to work is refused while Code is switched off on the server, and no read is", async () => {
+    const routes: Array<{ uri: string; middlewares: Array<unknown> }> =
+      mockRouter.routes.filter((route: { uri: string }) => {
+        return route.uri.startsWith("/code-task/");
+      }) as never;
+
+    const getOff: jest.SpyInstance = jest
+      .spyOn(ServerProducts, "getOff")
+      .mockResolvedValue({
+        [ProductKey.Code]: ServerProductOffReason.SwitchedOff,
+      });
+
+    const refused: Array<string> = [];
+
+    for (const route of routes) {
+      // Behind the user: a Try again's limit per person, then the refusal.
+      const refusals: Array<unknown> = route.middlewares
+        .slice(1)
+        .filter((middleware: unknown): boolean => {
+          return (
+            AutoRemediationRoundRateLimit.bucketOf(middleware) === undefined
+          );
+        });
+
+      if (refusals.length === 0) {
+        continue;
+      }
+
+      expect({ uri: route.uri, refusals: refusals.length }).toEqual({
+        uri: route.uri,
+        refusals: 1,
+      });
+
+      const handedOn: Array<unknown> = [];
+
+      await (
+        refusals[0] as (
+          req: ExpressRequest,
+          res: ExpressResponse,
+          next: NextFunction,
+        ) => Promise<void>
+      )(
+        { body: {}, params: {} } as unknown as ExpressRequest,
+        {} as ExpressResponse,
+        ((err?: unknown): void => {
+          handedOn.push(err);
+        }) as NextFunction,
+      );
+
+      expect(handedOn).toHaveLength(1);
+      expect(handedOn[0]).toBeInstanceOf(ProductSwitchedOffException);
+      expect((handedOn[0] as ProductSwitchedOffException).message).toBe(
+        "Code is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.",
+      );
+
+      refused.push(route.uri);
+    }
+
+    expect(refused).toEqual([
+      "/code-task/create",
+      "/code-task/reply/:taskId",
+      "/code-task/retry/:taskId",
+      "/code-task/retry-many",
+      "/code-task/stop/:taskId",
+      "/code-task/review-again/:taskId",
+      "/code-task/review-pull-request/:repositoryId",
+    ]);
+
+    getOff.mockRestore();
   });
 });
 
@@ -1062,7 +1178,7 @@ describe("reading a task", () => {
     ).toMatchObject({ canSeeChanges: false, props: VIEWER });
   });
 
-  test("the verbatim log is for project owners and admins", async () => {
+  test("the verbatim log is for Project Owners and Project Admins", async () => {
     world.props = caller([Permission.ProjectAdmin]);
 
     const { result } = await call(route, {
@@ -1071,6 +1187,120 @@ describe("reading a task", () => {
 
     expect(result?.["canReadLogContent"]).toBe(true);
   });
+
+  /*
+   * A task kept open for weeks (issue #6529): its page is sent its first
+   * turn and its newest, and how many turns between them it does not show.
+   */
+  test("a long task's answer says how many turns between its first and its newest are not shown, and how long AI worked on them", async () => {
+    (
+      CodeTaskPresenter.getConversation as unknown as jest.Mock
+    ).mockImplementation(async () => {
+      return {
+        task: { id: TASK_ID.toString(), state: CodeTaskState.Done } as never,
+        turns: [],
+        turnsNotShown: { count: 5, workMilliseconds: 300000 },
+      };
+    });
+
+    const { result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    expect(result?.["turnsNotShown"]).toEqual({
+      count: 5,
+      workMilliseconds: 300000,
+    });
+  });
+
+  test("a task shown whole carries no turnsNotShown at all", async () => {
+    const { result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    expect(result).not.toHaveProperty("turnsNotShown");
+    expect(result?.["turns"]).toEqual([]);
+  });
+
+  /*
+   * A link to a turn (the Log page's ?turn=) names it in the read: a turn a
+   * long task's conversation does not show comes back on its own, with its
+   * place in the task (issue #7130).
+   */
+  test("a turn a link names is asked for by its id, and one not shown comes back with its place", async () => {
+    const LINKED_RUN_ID: string = "6f2a5c4b-8d9e-4f0a-9b1c-3d4e5f6a7b8d";
+    const linkedTurn: JSONObject = {
+      number: 4,
+      turn: { runId: LINKED_RUN_ID, state: CodeTaskState.Done },
+    };
+
+    (
+      CodeTaskPresenter.getConversation as unknown as jest.Mock
+    ).mockImplementation(async () => {
+      return {
+        task: { id: TASK_ID.toString(), state: CodeTaskState.Done } as never,
+        turns: [],
+        turnsNotShown: { count: 5, workMilliseconds: 300000 },
+        linkedTurn: linkedTurn as never,
+      };
+    });
+
+    const { next, result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+      body: { turn: LINKED_RUN_ID },
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(result?.["linkedTurn"]).toEqual(linkedTurn);
+
+    const asked: { linkedTurnId?: ObjectID; task: AIRun } = (
+      CodeTaskPresenter.getConversation as unknown as jest.Mock
+    ).mock.calls[0]![0] as never;
+
+    expect(asked.linkedTurnId?.toString()).toBe(LINKED_RUN_ID);
+    expect(asked.task.id?.toString()).toBe(TASK_ID.toString());
+  });
+
+  test.each([
+    ["no turn", {}],
+    ["a null turn", { turn: null }],
+    ["an empty turn", { turn: "" }],
+  ])(
+    "%s asks for none, and the answer carries no linkedTurn",
+    async (_name: string, body: JSONObject) => {
+      const { next, result } = await call(route, {
+        params: { taskId: TASK_ID.toString() },
+        body,
+      });
+
+      expect(next).not.toHaveBeenCalled();
+      expect(result).not.toHaveProperty("linkedTurn");
+      expect(
+        (
+          (CodeTaskPresenter.getConversation as unknown as jest.Mock).mock
+            .calls[0]![0] as { linkedTurnId?: ObjectID }
+        ).linkedTurnId,
+      ).toBeUndefined();
+    },
+  );
+
+  test.each([
+    ["not an id", "turn-4"],
+    ["a number", 4],
+    ["a list", ["6f2a5c4b-8d9e-4f0a-9b1c-3d4e5f6a7b8d"]],
+  ])(
+    "a turn that is %s is refused, and the conversation is not read",
+    async (_name: string, turn: unknown) => {
+      const { next } = await call(route, {
+        params: { taskId: TASK_ID.toString() },
+        body: { turn } as JSONObject,
+      });
+
+      expect(refusal(next)).toBeInstanceOf(BadDataException);
+      expect(refusal(next).message).toBe("A valid turn ID is required.");
+      expect(CodeTaskPresenter.getConversation).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /*
@@ -1455,25 +1685,25 @@ describe("listing every task the caller may read (Code's first page)", () => {
       .spyOn(AIRunService, "countBy")
       .mockResolvedValue(new PositiveNumber(3));
     jest.spyOn(CodeTaskPresenter, "summarize").mockResolvedValue([]);
-    // What each filter was built from, read off the query.
+    /*
+     * What the scope was built from, read off the query: every repository
+     * the caller may read, as one array (QueryHelper.anyOfIds, #10764).
+     */
     jest
-      .spyOn(QueryHelper, "inOrNull")
-      .mockImplementation((values: Array<string | ObjectID>) => {
-        return {
-          inOrNull: values.map((value: string | ObjectID) => {
-            return value.toString();
-          }),
-        } as never;
-      });
-    jest
-      .spyOn(QueryHelper, "any")
-      .mockImplementation((values: Array<string | ObjectID | number>) => {
-        return {
-          any: values.map((value: string | ObjectID | number) => {
-            return value.toString();
-          }),
-        } as never;
-      });
+      .spyOn(QueryHelper, "anyOfIds")
+      .mockImplementation(
+        (
+          values: Array<string | ObjectID>,
+          options?: { orNull?: boolean | undefined },
+        ) => {
+          return {
+            anyOfIds: values.map((value: string | ObjectID) => {
+              return value.toString();
+            }),
+            orNull: Boolean(options?.orNull),
+          } as never;
+        },
+      );
   });
 
   function readQuery(): Record<string, unknown> {
@@ -1491,20 +1721,21 @@ describe("listing every task the caller may read (Code's first page)", () => {
 
     expect(result).toEqual({ tasks: [], totalCount: 3, skip: 0, limit: 20 });
     expect(readQuery()["codeRepositoryId"]).toEqual({
-      inOrNull: [REPOSITORY_ID.toString()],
+      anyOfIds: [REPOSITORY_ID.toString()],
+      orNull: true,
     });
     expect((readQuery()["projectId"] as ObjectID).toString()).toBe(
       PROJECT_ID.toString(),
     );
     // Tasks, not their replies.
     expect(readQuery()).toHaveProperty("codeTaskId");
-    // The repositories are read as the caller.
-    expect(
-      (
-        (CodeRepositoryService.findBy as unknown as jest.Mock).mock
-          .calls[0]![0] as { props: unknown }
-      ).props,
-    ).toBe(MEMBER);
+    // The repositories are read as the caller, by their ids alone.
+    const repositoryRead: { props: unknown; select: unknown } = (
+      CodeRepositoryService.findBy as unknown as jest.Mock
+    ).mock.calls[0]![0] as { props: unknown; select: unknown };
+
+    expect(repositoryRead.props).toBe(MEMBER);
+    expect(repositoryRead.select).toEqual({ _id: true });
   });
 
   test("someone who may not read AI runs lists only their repositories' tasks", async () => {
@@ -1513,9 +1744,125 @@ describe("listing every task the caller may read (Code's first page)", () => {
     await call(route, { body: { allRepositories: true } });
 
     expect(readQuery()["codeRepositoryId"]).toEqual({
-      any: [REPOSITORY_ID.toString()],
+      anyOfIds: [REPOSITORY_ID.toString()],
+      orNull: false,
     });
-    expect(QueryHelper.inOrNull).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #10764: the scope was the first 500 repositories by name, so a task in
+   * a repository past them was left out of Code's first page, its counts
+   * and its search. It is every repository the caller may read, read a page
+   * at a time through their own permissions.
+   */
+  test("every repository the caller may read is the scope, past the 500th, read a page at a time as the caller", async () => {
+    const many: Array<CodeRepository> = [];
+
+    for (let index: number = 0; index < 12500; index++) {
+      const row: CodeRepository = new CodeRepository();
+      row._id = ObjectID.generate().toString();
+      many.push(row);
+    }
+
+    const reads: Array<{ skip: number; limit: number; props: unknown }> = [];
+
+    jest
+      .spyOn(CodeRepositoryService, "findBy")
+      .mockImplementation(async (data: FindBy<CodeRepository>) => {
+        reads.push({
+          skip: Number(data.skip),
+          limit: Number(data.limit),
+          props: data.props,
+        });
+
+        return many.slice(
+          Number(data.skip),
+          Number(data.skip) + Number(data.limit),
+        );
+      });
+
+    await call(route, { body: { allRepositories: true } });
+
+    const scope: { anyOfIds: Array<string> } = readQuery()[
+      "codeRepositoryId"
+    ] as { anyOfIds: Array<string> };
+
+    expect(scope.anyOfIds).toHaveLength(12500);
+    expect(scope.anyOfIds[12499]).toBe(many[12499]!._id);
+    // Two pages of the caller's, each through their own permissions.
+    expect(
+      reads.map((read: { skip: number; limit: number }) => {
+        return [read.skip, read.limit];
+      }),
+    ).toEqual([
+      [0, 10000],
+      [10000, 10000],
+    ]);
+    for (const read of reads) {
+      expect(read.props).toBe(MEMBER);
+    }
+  });
+
+  test("each row says which repository it is in, read by the repository's id with the page", async () => {
+    const summary: CodeTaskSummaryJSON = {
+      id: TASK_ID.toString(),
+      title: "Fix the login",
+      codeRepositoryId: REPOSITORY_ID.toString(),
+    } as CodeTaskSummaryJSON;
+    const withoutRepository: CodeTaskSummaryJSON = {
+      id: ObjectID.generate().toString(),
+      title: "A fix that found no repository",
+    } as CodeTaskSummaryJSON;
+
+    jest
+      .spyOn(CodeTaskPresenter, "summarize")
+      .mockResolvedValue([summary, withoutRepository]);
+    jest.spyOn(CodeTaskTryAgain, "markWhoMayTryAgain").mockResolvedValue();
+
+    const { result } = await call(route, {
+      body: { allRepositories: true },
+    });
+    const tasks: Array<CodeTaskSummaryJSON> = (result as JSONObject)[
+      "tasks"
+    ] as unknown as Array<CodeTaskSummaryJSON>;
+
+    expect(tasks[0]!.repository).toEqual({
+      name: "users-api",
+      provider: "GitHub",
+    });
+    expect(tasks[1]!.repository).toBeUndefined();
+
+    // Read as the caller, by the ids of the page's repositories alone.
+    const nameRead: { query: Record<string, unknown>; props: unknown } = (
+      CodeRepositoryService.findBy as unknown as jest.Mock
+    ).mock.calls.find((call: Array<unknown>): boolean => {
+      return Boolean(
+        (call[0] as { select: Record<string, unknown> }).select["name"],
+      );
+    })![0] as { query: Record<string, unknown>; props: unknown };
+
+    expect(nameRead.props).toBe(MEMBER);
+  });
+
+  test("a repository's own list says nothing of the repository on each row", async () => {
+    const summary: CodeTaskSummaryJSON = {
+      id: TASK_ID.toString(),
+      title: "Fix the login",
+      codeRepositoryId: REPOSITORY_ID.toString(),
+    } as CodeTaskSummaryJSON;
+
+    jest.spyOn(CodeTaskPresenter, "summarize").mockResolvedValue([summary]);
+    jest.spyOn(CodeTaskTryAgain, "markWhoMayTryAgain").mockResolvedValue();
+
+    const { result } = await call(route, {
+      body: { repositoryId: REPOSITORY_ID.toString() },
+    });
+
+    expect(
+      (
+        (result as JSONObject)["tasks"] as unknown as Array<CodeTaskSummaryJSON>
+      )[0]!.repository,
+    ).toBeUndefined();
   });
 
   test("no repository to read and no AI runs to read: nothing, and nothing is asked of the database", async () => {
@@ -1536,6 +1883,371 @@ describe("listing every task the caller may read (Code's first page)", () => {
     });
 
     expect(result).toEqual({ tasks: [], totalCount: 3, skip: 0, limit: 50 });
+  });
+});
+
+describe("a task list's filters, search and counts", () => {
+  const route: string = "/code-task/list";
+  const OTHER_TASK_ID: ObjectID = new ObjectID(
+    "6f2a5c4b-8d9e-4f0a-9b1c-3d4e5f6a7b8c",
+  );
+  const COUNTS: CodeTaskListCountsJSON = {
+    [CodeTaskListFilter.All]: 9,
+    [CodeTaskListFilter.InProgress]: 2,
+    [CodeTaskListFilter.WaitingForYou]: 1,
+    [CodeTaskListFilter.PullRequestOpen]: 3,
+    [CodeTaskListFilter.Failed]: 2,
+    [CodeTaskListFilter.Done]: 1,
+  };
+  let summarized: Array<Array<string>>;
+
+  function taskWithId(id: ObjectID): AIRun {
+    const value: AIRun = task();
+    value._id = id.toString();
+    return value;
+  }
+
+  beforeEach(() => {
+    summarized = [];
+    jest.spyOn(CodeTaskListQuery, "readCounts").mockResolvedValue(COUNTS);
+    jest
+      .spyOn(CodeTaskListQuery, "readPage")
+      .mockResolvedValue([OTHER_TASK_ID.toString(), TASK_ID.toString()]);
+    // The page's rows, in the database's order - not the list's.
+    jest
+      .spyOn(AIRunService, "findBy")
+      .mockResolvedValue([taskWithId(TASK_ID), taskWithId(OTHER_TASK_ID)]);
+    jest
+      .spyOn(AIRunService, "countBy")
+      .mockResolvedValue(new PositiveNumber(9));
+    jest
+      .spyOn(CodeTaskPresenter, "summarize")
+      .mockImplementation(async (data: { tasks: Array<AIRun> }) => {
+        summarized.push(
+          data.tasks.map((value: AIRun): string => {
+            return value.id!.toString();
+          }),
+        );
+        return [];
+      });
+  });
+
+  test("a filter reads its page through the list's query, in its order, with how many each filter shows", async () => {
+    const { result } = await call(route, {
+      body: {
+        repositoryId: REPOSITORY_ID.toString(),
+        filter: CodeTaskListFilter.Failed,
+        skip: 20,
+        limit: 10,
+      },
+    });
+
+    expect(result).toEqual({
+      tasks: [],
+      totalCount: 2,
+      skip: 20,
+      limit: 10,
+      counts: COUNTS,
+    });
+    expect(CodeTaskListQuery.readPage).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      // Whose tasks: none about a private record they do not see (#9165).
+      reader: world.props,
+      repositoryIds: [REPOSITORY_ID],
+      includeWithoutRepository: false,
+      isProductionReviews: false,
+      search: "",
+      filter: CodeTaskListFilter.Failed,
+      limit: 10,
+      skip: 20,
+    });
+    // The rows in the page's order.
+    expect(summarized).toEqual([
+      [OTHER_TASK_ID.toString(), TASK_ID.toString()],
+    ]);
+    expect(AIRunService.countBy).not.toHaveBeenCalled();
+  });
+
+  test("a search filters too - by title or number, its counts those of the search", async () => {
+    await call(route, {
+      body: { repositoryId: REPOSITORY_ID.toString(), search: "  #12  " },
+    });
+
+    expect(CodeTaskListQuery.readCounts).toHaveBeenCalledWith(
+      expect.objectContaining({ search: "#12" }),
+    );
+    expect(CodeTaskListQuery.readPage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        search: "#12",
+        filter: CodeTaskListFilter.All,
+      }),
+    );
+  });
+
+  test("the counts alone keep the page as it always was read, and add how many each filter shows", async () => {
+    const { result } = await call(route, {
+      body: { repositoryId: REPOSITORY_ID.toString(), withCounts: true },
+    });
+
+    expect(result).toEqual({
+      tasks: [],
+      totalCount: 9,
+      skip: 0,
+      limit: 20,
+      counts: COUNTS,
+    });
+    expect(CodeTaskListQuery.readPage).not.toHaveBeenCalled();
+    expect(AIRunService.countBy).toHaveBeenCalled();
+  });
+
+  test("an unknown filter, or none, lists every task as before - and asks for no counts", async () => {
+    for (const filter of [undefined, "everything", CodeTaskListFilter.All]) {
+      const { result } = await call(route, {
+        body: { repositoryId: REPOSITORY_ID.toString(), filter },
+      });
+
+      expect(result).not.toHaveProperty("counts");
+    }
+
+    expect(CodeTaskListQuery.readCounts).not.toHaveBeenCalled();
+    expect(CodeTaskListQuery.readPage).not.toHaveBeenCalled();
+  });
+
+  test("across repositories: every one the caller may read, and the tasks with none for who may read AI runs", async () => {
+    await call(route, {
+      body: { allRepositories: true, filter: CodeTaskListFilter.InProgress },
+    });
+
+    expect(CodeTaskListQuery.readPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        repositoryIds: [REPOSITORY_ID],
+        includeWithoutRepository: true,
+      }),
+    );
+
+    world.props = caller([Permission.ReadCodeRepository]);
+
+    await call(route, {
+      body: { allRepositories: true, filter: CodeTaskListFilter.InProgress },
+    });
+
+    expect(CodeTaskListQuery.readPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        repositoryIds: [REPOSITORY_ID],
+        includeWithoutRepository: false,
+      }),
+    );
+  });
+
+  test("a filter in a repository the caller may not read lists nothing: it is not found", async () => {
+    world.repositoryReadable = false;
+
+    const { next } = await call(route, {
+      body: {
+        repositoryId: REPOSITORY_ID.toString(),
+        filter: CodeTaskListFilter.Failed,
+      },
+    });
+
+    expect(refusal(next)).toBeInstanceOf(NotFoundException);
+    expect(CodeTaskListQuery.readPage).not.toHaveBeenCalled();
+    expect(CodeTaskListQuery.readCounts).not.toHaveBeenCalled();
+  });
+});
+
+describe("several tasks at a glance (an insight's fix tasks)", () => {
+  const route: string = "/code-task/summaries";
+  const HIDDEN_REPOSITORY_ID: ObjectID = new ObjectID(
+    "8a9b0c1d-2e3f-4a5b-9c6d-7e8f9a0b1c2d",
+  );
+  const NO_REPOSITORY_TASK_ID: ObjectID = new ObjectID(
+    "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+  );
+  const HIDDEN_TASK_ID: ObjectID = new ObjectID(
+    "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+  );
+  let summarized: Array<string>;
+
+  beforeEach(() => {
+    summarized = [];
+
+    const withoutRepository: AIRun = task();
+    withoutRepository._id = NO_REPOSITORY_TASK_ID.toString();
+    delete withoutRepository.codeRepositoryId;
+
+    const hidden: AIRun = task();
+    hidden._id = HIDDEN_TASK_ID.toString();
+    hidden.codeRepositoryId = HIDDEN_REPOSITORY_ID;
+
+    jest
+      .spyOn(AIRunService, "findBy")
+      .mockResolvedValue([task(), withoutRepository, hidden]);
+    jest
+      .spyOn(CodeTaskPresenter, "summarize")
+      .mockImplementation(async (data: { tasks: Array<AIRun> }) => {
+        summarized = data.tasks.map((value: AIRun): string => {
+          return value.id!.toString();
+        });
+        return data.tasks.map((value: AIRun) => {
+          return { id: value.id!.toString() };
+        }) as never;
+      });
+  });
+
+  test("answers only the tasks the caller may read; a task in a repository they may not read is left out", async () => {
+    const { result } = await call(route, {
+      body: {
+        taskIds: [
+          TASK_ID.toString(),
+          NO_REPOSITORY_TASK_ID.toString(),
+          HIDDEN_TASK_ID.toString(),
+        ],
+      },
+    });
+
+    expect(summarized).toEqual([
+      TASK_ID.toString(),
+      NO_REPOSITORY_TASK_ID.toString(),
+    ]);
+    expect(result).toEqual({
+      tasks: [
+        { id: TASK_ID.toString() },
+        { id: NO_REPOSITORY_TASK_ID.toString() },
+      ],
+    });
+
+    // Tasks of this project, not their replies.
+    const read: { query: Record<string, unknown>; limit: number } = (
+      AIRunService.findBy as unknown as jest.Mock
+    ).mock.calls[0]![0] as never;
+    expect((read.query["projectId"] as ObjectID).toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(read.query["runType"]).toBe(AIRunType.CodeFix);
+    expect(read.query).toHaveProperty("codeTaskId");
+    expect(read.limit).toBe(3);
+  });
+
+  test("someone who may not read AI runs does not read the tasks with no repository", async () => {
+    world.props = caller([Permission.ReadCodeRepository]);
+
+    await call(route, {
+      body: {
+        taskIds: [TASK_ID.toString(), NO_REPOSITORY_TASK_ID.toString()],
+      },
+    });
+
+    expect(summarized).toEqual([TASK_ID.toString()]);
+  });
+
+  test("no id worth reading: nothing is read", async () => {
+    const { result } = await call(route, {
+      body: { taskIds: ["not-an-id", 12, null] },
+    });
+
+    expect(result).toEqual({ tasks: [] });
+    expect(AIRunService.findBy).not.toHaveBeenCalled();
+  });
+
+  test("ids that are not a list are refused", async () => {
+    const { next } = await call(route, {
+      body: { taskIds: TASK_ID.toString() },
+    });
+
+    expect(refusal(next)).toBeInstanceOf(BadDataException);
+  });
+
+  test("each id once, and never more than fifty a request", async () => {
+    const ids: Array<string> = Array.from(
+      { length: 60 },
+      (_: unknown, index: number): string => {
+        return `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`;
+      },
+    );
+
+    await call(route, {
+      body: { taskIds: [TASK_ID.toString(), TASK_ID.toString(), ...ids] },
+    });
+
+    const read: { limit: number } = (
+      AIRunService.findBy as unknown as jest.Mock
+    ).mock.calls[0]![0] as never;
+    expect(read.limit).toBe(MAX_CODE_TASKS_PER_REQUEST);
+  });
+});
+
+describe("trying several tasks again (Retry selected)", () => {
+  const route: string = "/code-task/retry-many";
+  const OTHER_TASK_ID: ObjectID = new ObjectID(
+    "6f2a5c4b-8d9e-4f0a-9b1c-3d4e5f6a7b8c",
+  );
+
+  beforeEach(() => {
+    world.task = task();
+    world.task.status = AIRunStatus.Error;
+  });
+
+  test("each is asked again as its own Try again is; one that cannot be is said, and the rest go on", async () => {
+    const retry: jest.SpyInstance = jest
+      .spyOn(CodeTaskRuns, "retry")
+      .mockResolvedValueOnce(task())
+      .mockRejectedValueOnce(
+        new BadDataException("AI is still working on this task."),
+      );
+
+    const { next, result } = await call(route, {
+      body: { taskIds: [TASK_ID.toString(), OTHER_TASK_ID.toString()] },
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      retried: 1,
+      failed: [
+        {
+          taskId: OTHER_TASK_ID.toString(),
+          message: "AI is still working on this task.",
+        },
+      ],
+    });
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: PROJECT_ID, userId: USER_ID }),
+    );
+  });
+
+  test("someone who may only read the repository tries none again, and is told why", async () => {
+    world.props = VIEWER;
+    const retry: jest.SpyInstance = jest.spyOn(CodeTaskRuns, "retry");
+
+    const { result } = await call(route, {
+      body: { taskIds: [TASK_ID.toString()] },
+    });
+
+    expect(retry).not.toHaveBeenCalled();
+    expect(result!["retried"]).toBe(0);
+    expect((result!["failed"] as Array<JSONObject>)[0]!["message"]).toBe(
+      CODE_TASK_ASK_REFUSED_MESSAGE,
+    );
+  });
+
+  test("with AI turned off for the project, none starts", async () => {
+    world.enableAi = false;
+    const retry: jest.SpyInstance = jest.spyOn(CodeTaskRuns, "retry");
+
+    const { result } = await call(route, {
+      body: { taskIds: [TASK_ID.toString()] },
+    });
+
+    expect(retry).not.toHaveBeenCalled();
+    expect((result!["failed"] as Array<JSONObject>)[0]!["message"]).toBe(
+      AI_DISABLED_MESSAGE,
+    );
+  });
+
+  test("nothing picked is refused", async () => {
+    const { next } = await call(route, { body: { taskIds: [] } });
+
+    expect(refusal(next).message).toBe("Pick the tasks to try again.");
   });
 });
 
@@ -1584,6 +2296,259 @@ describe("stopping a task", () => {
   });
 });
 
+/*
+ * #10764: the repositories are a page the server reads over every
+ * repository the caller may read - searched, in one of Code's two lists or
+ * both, by name or by activity - and what a page holds is read by its ids.
+ */
+describe("a page of the repositories, as the body asks for it", () => {
+  function listRequest(): CodeRepositoryListRequest {
+    return (
+      (CodeTaskRepositoryList.read as unknown as jest.Mock).mock
+        .calls[0]![0] as {
+        request: CodeRepositoryListRequest;
+      }
+    ).request;
+  }
+
+  beforeEach(() => {
+    jest.spyOn(CodeTaskRepositoryList, "read").mockResolvedValue({
+      repositories: [],
+      connections: new Map(),
+      count: 0,
+      facts: {
+        total: 0,
+        connected: 0,
+        notConnected: 0,
+        areAllOnGitHub: true,
+        isAnyOnGitHub: false,
+        areAllNotConnectedOnGitHub: true,
+        isAnyNotConnectedOnGitHub: false,
+      },
+      matches: { connected: 0, notConnected: 0 },
+    });
+    jest
+      .spyOn(CodeTaskStats, "countTasksWithoutRepository")
+      .mockResolvedValue(0);
+    jest
+      .spyOn(CodeTaskStats, "getRepositoryStats")
+      .mockResolvedValue(new Map());
+  });
+
+  test("a body that names nothing reads the first page by name, as every repository read before", async () => {
+    await call("/code-task/repositories");
+
+    expect(listRequest()).toEqual({
+      search: "",
+      group: null,
+      order: CodeRepositoryListOrder.Name,
+      skip: 0,
+      limit: MAX_CODE_REPOSITORIES_PER_PAGE,
+    });
+    expect(
+      (
+        (CodeTaskRepositoryList.read as unknown as jest.Mock).mock
+          .calls[0]![0] as { props: unknown; projectId: ObjectID }
+      ).props,
+    ).toBe(MEMBER);
+  });
+
+  test("the search, the list, the order and the page are the body's, trimmed and held to their bounds", async () => {
+    await call("/code-task/repositories", {
+      body: {
+        search: "  acme/checkout  ",
+        group: CodeRepositoryListGroup.NotConnected,
+        order: CodeRepositoryListOrder.Activity,
+        skip: 520,
+        limit: 25,
+      },
+    });
+
+    expect(listRequest()).toEqual({
+      search: "acme/checkout",
+      group: CodeRepositoryListGroup.NotConnected,
+      order: CodeRepositoryListOrder.Activity,
+      skip: 520,
+      limit: 25,
+    });
+  });
+
+  test("a page is never larger than 500, never before the first, and nonsense reads as nothing named", async () => {
+    await call("/code-task/repositories", {
+      body: {
+        search: 42,
+        group: "every repository",
+        order: "newest",
+        skip: -10,
+        limit: 100000,
+      },
+    });
+
+    expect(listRequest()).toEqual({
+      search: "",
+      group: null,
+      order: CodeRepositoryListOrder.Name,
+      skip: 0,
+      limit: MAX_CODE_REPOSITORIES_PER_PAGE,
+    });
+  });
+
+  test("repositories by id: read by their ids as the caller, each once, an id that is not one left out", async () => {
+    const { result } = await call("/code-task/repositories-by-id", {
+      body: {
+        repositoryIds: [
+          REPOSITORY_ID.toString(),
+          REPOSITORY_ID.toString().toUpperCase(),
+          "not-an-id",
+          7,
+        ],
+      },
+    });
+
+    expect(
+      ((result as JSONObject)["repositories"] as Array<JSONObject>).map(
+        (repository: JSONObject): string => {
+          return String(repository["id"]);
+        },
+      ),
+    ).toEqual([REPOSITORY_ID.toString()]);
+
+    const read: { query: Record<string, unknown>; props: unknown } = (
+      CodeRepositoryService.findBy as unknown as jest.Mock
+    ).mock.calls[0]![0] as { query: Record<string, unknown>; props: unknown };
+
+    expect(read.props).toBe(MEMBER);
+    expect((read.query["projectId"] as ObjectID).toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+  });
+
+  test("repositories by id: one the caller may not read is not answered", async () => {
+    world.repositoryReadable = false;
+
+    const { result } = await call("/code-task/repositories-by-id", {
+      body: { repositoryIds: [REPOSITORY_ID.toString()] },
+    });
+
+    expect(result).toEqual({ repositories: [] });
+  });
+
+  test("repositories by id: no ids reads nothing; a body without a list is refused", async () => {
+    expect(
+      (
+        await call("/code-task/repositories-by-id", {
+          body: { repositoryIds: [] },
+        })
+      ).result,
+    ).toEqual({ repositories: [] });
+    expect(CodeRepositoryService.findBy).not.toHaveBeenCalled();
+
+    const { next } = await call("/code-task/repositories-by-id", {
+      body: { repositoryIds: REPOSITORY_ID.toString() },
+    });
+
+    expect(refusal(next)).toBeInstanceOf(BadDataException);
+  });
+
+  /*
+   * A Fix with AI picker holds its search to the repositories its fix then
+   * accepts (#10921): those the caller may ask OneUptime AI to work in, and
+   * those whose code OneUptime reads.
+   */
+  test("a picker's flags hold the page to what its fix accepts - each only when it says true", async () => {
+    await call("/code-task/repositories", {
+      body: { search: "users", askableOnly: true, codeReadableOnly: true },
+    });
+
+    expect(listRequest()).toEqual({
+      search: "users",
+      group: null,
+      order: CodeRepositoryListOrder.Name,
+      skip: 0,
+      limit: MAX_CODE_REPOSITORIES_PER_PAGE,
+      askableOnly: true,
+      codeReadableOnly: true,
+    });
+
+    (CodeTaskRepositoryList.read as unknown as jest.Mock).mockClear();
+
+    await call("/code-task/repositories", {
+      body: { askableOnly: "true", codeReadableOnly: 1 },
+    });
+
+    expect(listRequest()).not.toHaveProperty("askableOnly");
+    expect(listRequest()).not.toHaveProperty("codeReadableOnly");
+  });
+
+  test("repositories by id, held to those the caller may ask AI to work in: a member's is answered, a read-only member's is not", async () => {
+    const asked: { result: JSONObject | null } = await call(
+      "/code-task/repositories-by-id",
+      {
+        body: { repositoryIds: [REPOSITORY_ID.toString()], askableOnly: true },
+      },
+    );
+
+    expect(
+      ((asked.result as JSONObject)["repositories"] as Array<JSONObject>).map(
+        (repository: JSONObject): string => {
+          return String(repository["id"]);
+        },
+      ),
+    ).toEqual([REPOSITORY_ID.toString()]);
+
+    world.props = VIEWER;
+
+    // A read-only member reads it as ever...
+    expect(
+      (
+        (
+          await call("/code-task/repositories-by-id", {
+            body: { repositoryIds: [REPOSITORY_ID.toString()] },
+          })
+        ).result as JSONObject
+      )["repositories"],
+    ).toHaveLength(1);
+
+    // ...and a picker of what they may ask AI to work in names none.
+    expect(
+      (
+        await call("/code-task/repositories-by-id", {
+          body: {
+            repositoryIds: [REPOSITORY_ID.toString()],
+            askableOnly: true,
+          },
+        })
+      ).result,
+    ).toEqual({ repositories: [] });
+  });
+
+  test("repositories by id, held to those whose code OneUptime reads: one the GitHub App no longer reaches is not answered", async () => {
+    jest
+      .spyOn(GitHubInstallationBinding, "getBoundInstallationId")
+      .mockResolvedValue("another-installation");
+
+    expect(
+      (
+        (
+          await call("/code-task/repositories-by-id", {
+            body: { repositoryIds: [REPOSITORY_ID.toString()] },
+          })
+        ).result as JSONObject
+      )["repositories"],
+    ).toHaveLength(1);
+    expect(
+      (
+        await call("/code-task/repositories-by-id", {
+          body: {
+            repositoryIds: [REPOSITORY_ID.toString()],
+            codeReadableOnly: true,
+          },
+        })
+      ).result,
+    ).toEqual({ repositories: [] });
+  });
+});
+
 describe("the repositories, at a glance", () => {
   test("each with its stats and whether AI can reach it; the tasks with no repository are counted for those who may read them", async () => {
     jest.spyOn(CodeTaskStats, "getRepositoryStats").mockResolvedValue(
@@ -1626,6 +2591,18 @@ describe("the repositories, at a glance", () => {
           },
         },
       ],
+      // How many the search finds, and what is true of all of them (#10764).
+      count: 1,
+      facts: {
+        total: 1,
+        connected: 1,
+        notConnected: 0,
+        areAllOnGitHub: true,
+        isAnyOnGitHub: true,
+        areAllNotConnectedOnGitHub: true,
+        isAnyNotConnectedOnGitHub: false,
+      },
+      matches: { connected: 1, notConnected: 0 },
       tasksWithoutRepositoryCount: 4,
     });
     // The repositories are read as the caller.
@@ -1635,6 +2612,19 @@ describe("the repositories, at a glance", () => {
           .calls[0]![0] as { props: unknown }
       ).props,
     ).toBe(MEMBER);
+    /*
+     * And what is counted of them is the caller's too: no task about a
+     * private incident or alert they do not see (#9165).
+     */
+    expect(CodeTaskStats.getRepositoryStats).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      repositoryIds: [REPOSITORY_ID],
+      reader: MEMBER,
+    });
+    expect(CodeTaskStats.countTasksWithoutRepository).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      reader: MEMBER,
+    });
   });
 
   /*
@@ -1963,4 +2953,576 @@ describe("asking for a review of a pull request by its number", () => {
     expect(refusal(next)).toBeInstanceOf(BadDataException);
     expect(CodeRepositoryService.findOneBy).not.toHaveBeenCalled();
   });
+});
+
+/*
+ * A task about a private incident or alert (#9165) is read only by those
+ * who see the record: each of the API's own reads of tasks, which read as
+ * OneUptime, asks the reader's rule on what a task is about - its record,
+ * its fix and the task a reply belongs to (AIRunOutputReadFilter) - beside
+ * its own filter. Who sees every private record is asked nothing. What the
+ * rule then keeps is the SQL's, read on migrated Postgres
+ * (CodeFixRunReadPostgres).
+ */
+describe("a task about a private incident or alert, read by the API", () => {
+  const PROJECT_ADMIN: DatabaseCommonInteractionProps = caller([
+    Permission.ProjectAdmin,
+  ]);
+
+  function keptToTheRule(query: Record<string, unknown>): Array<string> {
+    return AI_RUN_ABOUT_KEYS.filter((key: string): boolean => {
+      return query[key] instanceof FindOperator;
+    });
+  }
+
+  function queriesOf(spy: unknown): Array<Record<string, unknown>> {
+    return (spy as jest.Mock).mock.calls.map((args: Array<unknown>) => {
+      return (args[0] as { query: Record<string, unknown> }).query;
+    });
+  }
+
+  beforeEach(() => {
+    jest.spyOn(AIRunService, "findBy").mockResolvedValue([task()]);
+    jest
+      .spyOn(AIRunService, "countBy")
+      .mockResolvedValue(new PositiveNumber(1));
+    jest.spyOn(CodeTaskPresenter, "summarize").mockResolvedValue([]);
+    jest
+      .spyOn(CodeTaskPresenter, "getConversation")
+      .mockImplementation(async () => {
+        return {
+          task: { id: TASK_ID.toString(), state: CodeTaskState.Done } as never,
+          turns: [],
+        };
+      });
+  });
+
+  test("a task's page reads the task with the reader's rule, and one it hides is not found", async () => {
+    await call("/code-task/get/:taskId", {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    const taskRead: Record<string, unknown> | undefined = queriesOf(
+      AIRunService.findOneBy,
+    ).find((query: Record<string, unknown>): boolean => {
+      return Boolean(query["_id"]);
+    });
+
+    expect(keptToTheRule(taskRead!)).toEqual([...AI_RUN_ABOUT_KEYS]);
+
+    // The rule hides it: the task is answered as one that does not exist.
+    world.task = null;
+
+    const { next } = await call("/code-task/get/:taskId", {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    expect(refusal(next).message).toBe(CODE_TASK_NOT_FOUND_MESSAGE);
+  });
+
+  test("a repository's list and its count read its tasks with the reader's rule", async () => {
+    await call("/code-task/list", {
+      body: { repositoryId: REPOSITORY_ID.toString() },
+    });
+
+    const [page] = queriesOf(AIRunService.findBy);
+    const [count] = queriesOf(AIRunService.countBy);
+
+    expect(keptToTheRule(page!)).toEqual([...AI_RUN_ABOUT_KEYS]);
+    expect(keptToTheRule(count!)).toEqual([...AI_RUN_ABOUT_KEYS]);
+    // Its own filter stays beside the rule.
+    expect((page!["codeRepositoryId"] as ObjectID).toString()).toBe(
+      REPOSITORY_ID.toString(),
+    );
+  });
+
+  test("several tasks at a glance are read with the reader's rule", async () => {
+    await call("/code-task/summaries", {
+      body: { taskIds: [TASK_ID.toString()] },
+    });
+
+    const [read] = queriesOf(AIRunService.findBy);
+
+    expect(keptToTheRule(read!)).toEqual([...AI_RUN_ABOUT_KEYS]);
+  });
+
+  test("a Project Admin, who sees every private record, is asked nothing of what a task is about", async () => {
+    world.props = PROJECT_ADMIN;
+
+    await call("/code-task/get/:taskId", {
+      params: { taskId: TASK_ID.toString() },
+    });
+    await call("/code-task/list", {
+      body: { repositoryId: REPOSITORY_ID.toString() },
+    });
+    await call("/code-task/summaries", {
+      body: { taskIds: [TASK_ID.toString()] },
+    });
+
+    const reads: Array<Record<string, unknown>> = [
+      ...queriesOf(AIRunService.findOneBy),
+      ...queriesOf(AIRunService.findBy),
+      ...queriesOf(AIRunService.countBy),
+    ];
+
+    expect(reads.length).toBeGreaterThanOrEqual(4);
+
+    for (const query of reads) {
+      expect(query["triggeredByIncidentId"]).toBeUndefined();
+      expect(query["triggeredByAlertId"]).toBeUndefined();
+      expect(query["triggeredByAutoRemediationSuggestionId"]).toBeUndefined();
+    }
+  });
+});
+
+/*
+ * SHOW EARLIER TURNS (#7128): a long task's turns its page does not show,
+ * a page at a time, read as the conversation is.
+ */
+describe("a long task's earlier turns, a page at a time", () => {
+  const route: string = "/code-task/turns/:taskId";
+  const OLDEST_SHOWN: string = "6d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a";
+
+  beforeEach(() => {
+    jest
+      .spyOn(CodeTaskPresenter, "getEarlierTurns")
+      .mockResolvedValue({ turns: [], firstNumber: 2 });
+  });
+
+  function asked(): {
+    beforeRunId: ObjectID;
+    limit: number;
+    canSeeChanges: boolean;
+    props: DatabaseCommonInteractionProps;
+  } {
+    return (CodeTaskPresenter.getEarlierTurns as unknown as jest.Mock).mock
+      .calls[0]![0] as never;
+  }
+
+  test("reads the 50 turns just before the one named, the diff for someone who may ask", async () => {
+    const { result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+      body: { before: OLDEST_SHOWN },
+    });
+
+    expect(result).toEqual({ turns: [], firstNumber: 2 });
+    expect(asked().beforeRunId.toString()).toBe(OLDEST_SHOWN);
+    expect(asked().limit).toBe(50);
+    expect(asked().canSeeChanges).toBe(true);
+    expect(asked().props).toBe(MEMBER);
+  });
+
+  test("a read-only member reads them too, without the diff", async () => {
+    world.props = VIEWER;
+
+    await call(route, {
+      params: { taskId: TASK_ID.toString() },
+      body: { before: OLDEST_SHOWN },
+    });
+
+    expect(asked().canSeeChanges).toBe(false);
+  });
+
+  test.each([
+    [5000, 50],
+    [7, 7],
+    [0, 1],
+  ])(
+    "a read asks for %j and reads %j: never more than 50, at least one",
+    async (limit: number, read: number) => {
+      await call(route, {
+        params: { taskId: TASK_ID.toString() },
+        body: { before: OLDEST_SHOWN, limit },
+      });
+
+      expect(asked().limit).toBe(read);
+    },
+  );
+
+  test("a turn that is not one of the task's replies is not found", async () => {
+    (
+      CodeTaskPresenter.getEarlierTurns as unknown as jest.Mock
+    ).mockResolvedValue(null);
+
+    const { next, result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+      body: { before: OLDEST_SHOWN },
+    });
+
+    expect(refusal(next)).toBeInstanceOf(NotFoundException);
+    expect(result).toBeNull();
+  });
+
+  test.each([[{}], [{ before: "not-a-turn" }], [{ before: 42 }]])(
+    "a read that names no turn (%j) is refused before anything is read",
+    async (body: JSONObject) => {
+      const { next } = await call(route, {
+        params: { taskId: TASK_ID.toString() },
+        body,
+      });
+
+      expect(refusal(next)).toBeInstanceOf(BadDataException);
+      expect(CodeTaskPresenter.getEarlierTurns).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a task the reader may not read is not found, and none of its turns is read", async () => {
+    world.repositoryReadable = false;
+
+    const { next } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+      body: { before: OLDEST_SHOWN },
+    });
+
+    expect(refusal(next)).toBeInstanceOf(NotFoundException);
+    expect(CodeTaskPresenter.getEarlierTurns).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * TRY AGAIN IS A PRESS OF TRY AGAIN: Code's Try again and Retry selected
+ * count against the person's presses of every Try again, an AI fix's too
+ * (AutoRemediationRoundRateLimit, #6525) - one press of Retry selected is
+ * one, however many tasks it picked.
+ */
+describe("Try again and Retry selected are limited per person, with every Try again", () => {
+  test.each(["/code-task/retry/:taskId", "/code-task/retry-many"])(
+    "%s counts as a press of Try again, right behind the signed-in user",
+    (uri: string) => {
+      const middlewares: Array<unknown> = mockRouter.match(
+        "post",
+        uri,
+      ).middlewares;
+
+      expect(middlewares[0]).toBe(UserMiddleware.getUserMiddleware);
+      expect(AutoRemediationRoundRateLimit.bucketOf(middlewares[1])).toBe(
+        AutoRemediationRoundRateLimitBucket.TryAgain,
+      );
+    },
+  );
+
+  test("no other route of Code is limited: a read, a request, a reply and Stop are not presses of Try again", () => {
+    const limited: Array<string> = (
+      mockRouter.routes as Array<{ uri: string; middlewares: Array<unknown> }>
+    )
+      .filter((route: { uri: string; middlewares: Array<unknown> }) => {
+        return (
+          route.uri.startsWith("/code-task/") &&
+          route.middlewares.some((middleware: unknown): boolean => {
+            return (
+              AutoRemediationRoundRateLimit.bucketOf(middleware) !== undefined
+            );
+          })
+        );
+      })
+      .map((route: { uri: string }): string => {
+        return route.uri;
+      });
+
+    expect(limited).toEqual([
+      "/code-task/retry/:taskId",
+      "/code-task/retry-many",
+    ]);
+  });
+});
+
+/*
+ * TRY AGAIN WHERE IT CAN BE PRESSED (#6508, #6509): a list's row - on a
+ * repository's page, on Code's own page across every repository - and an
+ * insight's Fix Task card offer it on a failed or stopped task the reader
+ * may ask again now, per repository, and on no other.
+ */
+describe("which tasks a list offers Try again on", () => {
+  let summaries: Array<CodeTaskSummaryJSON>;
+
+  function summary(
+    data: Partial<CodeTaskSummaryJSON> = {},
+  ): CodeTaskSummaryJSON {
+    return {
+      id: TASK_ID.toString(),
+      title: "Add retries",
+      recipe: CodeFixTaskType.CodeRequest,
+      state: CodeTaskState.Failed,
+      isQueued: false,
+      createdAt: new Date().toISOString(),
+      lastActivityAt: new Date().toISOString(),
+      origin: { type: "Request", label: "" } as never,
+      turnCount: 1,
+      codeRepositoryId: REPOSITORY_ID.toString(),
+      ...data,
+    };
+  }
+
+  beforeEach(() => {
+    summaries = [];
+    jest.spyOn(AIRunService, "findBy").mockResolvedValue([task()]);
+    jest
+      .spyOn(AIRunService, "countBy")
+      .mockResolvedValue(new PositiveNumber(1));
+    jest.spyOn(CodeTaskPresenter, "summarize").mockImplementation(async () => {
+      return summaries;
+    });
+  });
+
+  async function listed(
+    body: JSONObject = { repositoryId: REPOSITORY_ID.toString() },
+  ): Promise<Array<JSONObject>> {
+    const { result } = await call("/code-task/list", { body });
+
+    return (result?.["tasks"] as Array<JSONObject>) || [];
+  }
+
+  test("a failed or stopped request offers it; one working, done or waiting for an answer does not", async () => {
+    summaries = [
+      summary({ id: "a", state: CodeTaskState.Failed }),
+      summary({ id: "b", state: CodeTaskState.Stopped }),
+      summary({ id: "c", state: CodeTaskState.Working }),
+      summary({ id: "d", state: CodeTaskState.Done }),
+      summary({ id: "e", state: CodeTaskState.WaitingForYou }),
+    ];
+
+    const rows: Array<JSONObject> = await listed();
+
+    expect(
+      rows.map((row: JSONObject) => {
+        return [row["id"], row["canTryAgain"] === true];
+      }),
+    ).toEqual([
+      ["a", true],
+      ["b", true],
+      ["c", false],
+      ["d", false],
+      ["e", false],
+    ]);
+  });
+
+  test("a fix OneUptime started offers it while its task has no pull request - one would be opened twice", async () => {
+    summaries = [
+      summary({ id: "fix", recipe: CodeFixTaskType.FixException }),
+      summary({
+        id: "fix-with-pull-request",
+        recipe: CodeFixTaskType.FixFromIncident,
+        pullRequest: { number: 12, state: "open" },
+      }),
+      // A reply in it, a request, failed: asked again in its own words.
+      summary({
+        id: "fix-then-request",
+        recipe: CodeFixTaskType.FixException,
+        latestRecipe: CodeFixTaskType.CodeRequest,
+        pullRequest: { number: 13, state: "open" },
+      }),
+    ];
+
+    const rows: Array<JSONObject> = await listed();
+
+    expect(
+      rows.map((row: JSONObject) => {
+        return [row["id"], row["canTryAgain"] === true];
+      }),
+    ).toEqual([
+      ["fix", true],
+      ["fix-with-pull-request", false],
+      ["fix-then-request", true],
+    ]);
+  });
+
+  test("a task asked for on GitHub, a production review and a task with no repository never offer it", async () => {
+    summaries = [
+      summary({ id: "issue", recipe: CodeFixTaskType.GitHubIssueFix }),
+      summary({
+        id: "review",
+        recipe: CodeFixTaskType.GitHubPullRequestProductionReview,
+      }),
+      summary({ id: "nowhere", codeRepositoryId: undefined }),
+    ];
+
+    const rows: Array<JSONObject> = await listed();
+
+    for (const row of rows) {
+      expect(row["canTryAgain"]).toBeUndefined();
+    }
+  });
+
+  test("a member who may only read the repository is offered none - each row keeps its reason", async () => {
+    world.props = VIEWER;
+    summaries = [summary({ errorMessage: "The Runner went away." })];
+
+    const [row] = await listed();
+
+    expect(row!["canTryAgain"]).toBeUndefined();
+    expect(row!["errorMessage"]).toBe("The Runner went away.");
+  });
+
+  test("with AI switched off nothing is offered, and the project is asked once, not per repository", async () => {
+    world.enableAi = false;
+    const SECOND_REPOSITORY: string = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a";
+    summaries = [
+      summary({ id: "a" }),
+      summary({ id: "b", codeRepositoryId: SECOND_REPOSITORY }),
+    ];
+
+    const rows: Array<JSONObject> = await listed({ allRepositories: true });
+
+    expect(
+      rows.some((row: JSONObject): boolean => {
+        return row["canTryAgain"] === true;
+      }),
+    ).toBe(false);
+    expect(ProjectService.findOneById).toHaveBeenCalledTimes(1);
+  });
+
+  test("Code's own page offers it per repository: on the rows of a repository the reader may ask in, never on another's", async () => {
+    const CANNOT_ASK: string = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a";
+
+    jest
+      .spyOn(CodeTaskAccess, "canAskInRepository")
+      .mockImplementation(async (data: { repositoryId: ObjectID }) => {
+        return data.repositoryId.toString() !== CANNOT_ASK;
+      });
+
+    summaries = [
+      summary({ id: "here" }),
+      summary({ id: "there", codeRepositoryId: CANNOT_ASK }),
+      summary({ id: "here-too", state: CodeTaskState.Stopped }),
+    ];
+
+    const rows: Array<JSONObject> = await listed({ allRepositories: true });
+
+    expect(
+      rows.map((row: JSONObject) => {
+        return [row["id"], row["canTryAgain"] === true];
+      }),
+    ).toEqual([
+      ["here", true],
+      ["there", false],
+      ["here-too", true],
+    ]);
+    // Each repository is asked once, however many of its rows.
+    expect(CodeTaskAccess.canAskInRepository).toHaveBeenCalledTimes(2);
+  });
+
+  test("an insight's fix task is offered it as a row is", async () => {
+    summaries = [summary({ recipe: CodeFixTaskType.FixException })];
+
+    const { result } = await call("/code-task/summaries", {
+      body: { taskIds: [TASK_ID.toString()] },
+    });
+
+    expect(
+      ((result?.["tasks"] as Array<JSONObject>)[0] as JSONObject)[
+        "canTryAgain"
+      ],
+    ).toBe(true);
+  });
+});
+
+/*
+ * A FIX ONEUPTIME STARTED, ON ITS TASK'S PAGE (#6509): its failed or
+ * stopped turn is asked again unless it may already have written, and the
+ * page says why where Try again would be.
+ */
+describe("why a failed fix OneUptime started is not asked again", () => {
+  const route: string = "/code-task/get/:taskId";
+  const REPLY_ID: string = "6d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a";
+  let latest: Partial<CodeTaskTurnJSON>;
+
+  beforeEach(() => {
+    latest = {
+      runId: TASK_ID.toString(),
+      recipe: CodeFixTaskType.FixException,
+      state: CodeTaskState.Failed,
+    };
+
+    jest
+      .spyOn(CodeTaskPresenter, "getConversation")
+      .mockImplementation(async () => {
+        return {
+          task: { id: TASK_ID.toString(), state: latest.state } as never,
+          turns: [latest as CodeTaskTurnJSON],
+        };
+      });
+  });
+
+  test("one that may already have pushed or opened a pull request says so, and why", async () => {
+    const mayHaveWritten: jest.SpyInstance = jest
+      .spyOn(CodeFixAutoRetry, "mayHaveWritten")
+      .mockResolvedValue(true);
+
+    const { result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    expect(result?.["tryAgainRefusal"]).toBe(
+      CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+    );
+
+    const asked: { run: AIRun; isRunnerGone: boolean } = mayHaveWritten.mock
+      .calls[0]![0] as never;
+
+    expect(asked.run.id!.toString()).toBe(TASK_ID.toString());
+    // Its own turn: no task of its own to name.
+    expect(asked.run.codeTaskId).toBeUndefined();
+    // Every pull request of its task counts: a new turn opens its own.
+    expect(asked.isRunnerGone).toBe(true);
+  });
+
+  test("a fix asked again before names its task, so the task's pull requests count", async () => {
+    latest.runId = REPLY_ID;
+    const mayHaveWritten: jest.SpyInstance = jest
+      .spyOn(CodeFixAutoRetry, "mayHaveWritten")
+      .mockResolvedValue(true);
+
+    await call(route, { params: { taskId: TASK_ID.toString() } });
+
+    const asked: { run: AIRun } = mayHaveWritten.mock.calls[0]![0] as never;
+
+    expect(asked.run.id!.toString()).toBe(REPLY_ID);
+    expect(asked.run.codeTaskId!.toString()).toBe(TASK_ID.toString());
+  });
+
+  test("one that has not written says nothing: Try again is offered", async () => {
+    jest.spyOn(CodeFixAutoRetry, "mayHaveWritten").mockResolvedValue(false);
+
+    const { result } = await call(route, {
+      params: { taskId: TASK_ID.toString() },
+    });
+
+    expect(result).not.toHaveProperty("tryAgainRefusal");
+  });
+
+  test.each([
+    [
+      "a request's failed turn",
+      { recipe: CodeFixTaskType.CodeRequest },
+      MEMBER,
+    ],
+    ["a fix that is done", { state: CodeTaskState.Done }, MEMBER],
+    [
+      "a task asked for on GitHub",
+      { recipe: CodeFixTaskType.GitHubIssueFix },
+      MEMBER,
+    ],
+    ["a member who may only read", {}, VIEWER],
+  ])(
+    "%s: nothing is said, and nothing is asked of what the turn wrote",
+    async (
+      _name: string,
+      turn: Partial<CodeTaskTurnJSON>,
+      props: DatabaseCommonInteractionProps,
+    ) => {
+      world.props = props;
+      latest = { ...latest, ...turn };
+      const mayHaveWritten: jest.SpyInstance = jest.spyOn(
+        CodeFixAutoRetry,
+        "mayHaveWritten",
+      );
+
+      const { result } = await call(route, {
+        params: { taskId: TASK_ID.toString() },
+      });
+
+      expect(result).not.toHaveProperty("tryAgainRefusal");
+      expect(mayHaveWritten).not.toHaveBeenCalled();
+    },
+  );
 });

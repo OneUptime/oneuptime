@@ -26,7 +26,7 @@ flowchart TB
 | AWS Elastic Beanstalk | `aws_elastic_beanstalk` | कलेक्टर के `elastic_beanstalk` और `ec2` डिटेक्टर; Node.js में `aws` | `host.id` (डिप्लॉयमेंट का `service.instance.id` हटाएं) |
 | AWS App Runner | `aws_app_runner` | आप (कोई डिटेक्टर नहीं) | `host.name` |
 | Google App Engine | `gcp_app_engine` | `gcp` डिटेक्टर (कलेक्टर का और हर SDK का) | `faas.instance` |
-| Azure App Service | `azure_app_service` | कलेक्टर का `azureappservice`, Node.js और .NET के `azure` डिटेक्टर; `cloud.account.id` आप सेट करते हैं | `service.instance.id`, फिर `host.id` |
+| Azure App Service | `azure_app_service` | कलेक्टर का `azureappservice`, Node.js और .NET के `azure` डिटेक्टर; SDK के साथ `cloud.account.id` आप सेट करते हैं | `azure.app_service.instance.id`, नहीं तो `service.instance.id`, फिर `host.id` |
 | Azure Container Instances | `azure_container_instances` | आप (कोई डिटेक्टर नहीं) | `host.name` |
 
 नीचे हर सेक्शन के लिए **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से एक **सर्वर** इंजेशन कुंजी चाहिए, और OpenTelemetry SDK से इंस्ट्रूमेंट किया गया एक एप्लिकेशन। अगर आप OneUptime को खुद होस्ट करते हैं, तो `https://oneuptime.com/otlp` की जगह `https://YOUR-ONEUPTIME-HOST/otlp` इस्तेमाल करें।
@@ -122,6 +122,8 @@ OTEL_NODE_RESOURCE_DETECTORS=env,host,os
 
 **नेटवर्किंग:** बिना VPC कनेक्टर वाली सेवा सीधे इंटरनेट तक पहुँचती है। **Outgoing network traffic: Custom VPC** के साथ आउटबाउंड ट्रैफ़िक आपके VPC से होकर जाता है, जिसे NAT गेटवे और OneUptime होस्ट के लिए TCP 443 पर सिक्योरिटी ग्रुप का आउटबाउंड नियम चाहिए।
 
+**ऐप के पेज पर क्या दिखता है:** अनुरोध, त्रुटि दर और लेटेंसी ऐप के ट्रेस से आते हैं। **क्लाउड → कनेक्ट करें** में खाता कनेक्ट करें, तो ऐप के **अवलोकन** में एक **Amazon CloudWatch** सेक्शन जुड़ जाता है: सेवा के अनुरोध, 5xx स्थिति के साथ उत्तर दिए गए अनुरोधों का हिस्सा, रिस्पॉन्स टाइम, CPU और मेमोरी, जैसे App Runner उन्हें मापता है, चाहे ऐप कुछ भी भेजे। OneUptime ऐप को उस App Runner सेवा से जोड़ता है जिसका नाम उसका `cloud.resource_id` बताता है, नहीं तो उस सेवा से जिसका नाम उसके `service.name` जैसा है, उसके परिवेश के खाते और रीजन में, और उसकी **सेटअप जाँच** की **Amazon CloudWatch कनेक्शन** पंक्ति खोजी जा रही सेवा का नाम बताती है जब तक कोई पढ़ी नहीं जाती। **ऐप प्लेटफ़ॉर्म → सभी ऐप** और किसी परिवेश के **ऐप** टैब में, जो ऐप ट्रेस नहीं भेजता वह इसके बजाय Amazon CloudWatch से सेवा के आँकड़े दिखाता है।
+
 ## Google App Engine
 
 `cloud.platform`: `gcp_app_engine`। GCP डिटेक्टर `GAE_SERVICE`, `GAE_VERSION` और `GAE_INSTANCE` और मेटाडेटा सर्वर से App Engine standard और flexible को पहचानता है। यह `cloud.account.id` (प्रोजेक्ट), `cloud.region`, `faas.name`, `faas.version` और `faas.instance` सेट करता है। Cloud Run की तरह, `faas.name` की वजह से हर App Engine सेवा **Serverless फ़ंक्शन** में भी दिखती है, जबकि परिवेश प्रोजेक्ट और क्षेत्र को एक साथ रखता है।
@@ -156,9 +158,11 @@ env_variables:
 
 **नेटवर्किंग:** App Engine standard सीधे इंटरनेट तक पहुँचता है। flexible परिवेश के इंस्टेंस एक VPC में रहते हैं: अगर सबनेट पर कोई बाहरी IP नहीं है, तो उन्हें Cloud NAT चाहिए, और OneUptime होस्ट के लिए TCP 443 पर एक आउटबाउंड फ़ायरवॉल नियम।
 
+**ऐप के पेज पर क्या दिखता है:** अनुरोध, त्रुटि दर और लेटेंसी ऐप के ट्रेस से आते हैं। **क्लाउड → कनेक्ट करें** में प्रोजेक्ट कनेक्ट करें, तो ऐप के **अवलोकन** में एक **Google Cloud Monitoring** सेक्शन जुड़ जाता है: सेवा के अनुरोध, 5xx स्थिति के साथ उत्तर दिए गए अनुरोधों का हिस्सा, उसकी p95 लेटेंसी और उसके इंस्टेंस का CPU और मेमोरी, जैसे App Engine उन्हें मापता है, चाहे ऐप कुछ भी भेजे। OneUptime ऐप को उस App Engine सेवा से जोड़ता है जिसका नाम उसका `faas.name` बताता है, उसके परिवेश के प्रोजेक्ट में, और उसकी **सेटअप जाँच** की **Google Cloud Monitoring कनेक्शन** पंक्ति खोजी जा रही सेवा का नाम बताती है जब तक कोई पढ़ी नहीं जाती। **ऐप प्लेटफ़ॉर्म → सभी ऐप** और किसी परिवेश के **ऐप** टैब में, जो ऐप ट्रेस नहीं भेजता वह इसके बजाय Google Cloud Monitoring से सेवा के आँकड़े दिखाता है।
+
 ## Azure App Service
 
-`cloud.platform`: `azure_app_service`। Node.js और .NET के Azure डिटेक्टर, और कलेक्टर का `azureappservice` डिटेक्टर, App Service द्वारा सेट किए गए `WEBSITE_*` वेरिएबल पढ़ते हैं। ये `cloud.platform`, `cloud.region`, `service.instance.id` (`WEBSITE_INSTANCE_ID` से), `deployment.environment` (स्लॉट) और `host.id` भरते हैं। इनमें से कोई भी `cloud.account.id` सेट नहीं करता: सब्सक्रिप्शन ID खुद जोड़ें, वरना एनवायरनमेंट कुंजी में खाते वाला सेगमेंट खाली रहेगा।
+`cloud.platform`: `azure_app_service`। Node.js और .NET के Azure डिटेक्टर App Service द्वारा सेट किए गए `WEBSITE_*` वेरिएबल पढ़ते हैं, और `cloud.platform`, `cloud.region`, `service.instance.id` (`WEBSITE_INSTANCE_ID` से), `deployment.environment` (स्लॉट) और `host.id` भरते हैं, पर `cloud.account.id` नहीं: सब्सक्रिप्शन ID खुद जोड़ें, वरना एनवायरनमेंट कुंजी में खाते वाला सेगमेंट खाली रहेगा। कलेक्टर का `azureappservice` डिटेक्टर वही वेरिएबल पढ़ता है, `cloud.account.id` भी सेट करता है, और इंस्टेंस का नाम `azure.app_service.instance.id` में रखता है।
 
 ```bash
 OTEL_SERVICE_NAME=checkout-api
@@ -167,11 +171,16 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 # The Key Vault reference, which resolves to the whole header.
 OTEL_EXPORTER_OTLP_HEADERS=@Microsoft.KeyVault(SecretUri=https://my-vault.vault.azure.net/secrets/oneuptime-otlp-headers/)
 OTEL_RESOURCE_ATTRIBUTES=cloud.account.id=00000000-0000-0000-0000-000000000000
-# Node.js:
-OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure
 ```
 
-SDK डिटेक्टर प्लेटफ़ॉर्म को बिंदु के साथ `azure.app_service` लिखते हैं; OneUptime इसे मिलते ही `azure_app_service` में बदल देता है। .NET में `OpenTelemetry.Resources.Azure` जोड़ें और `.ConfigureResource(r => r.AddAzureAppServiceDetector())` कॉल करें। दूसरी भाषाएँ `OTEL_RESOURCE_ATTRIBUTES` में `cloud.provider=azure,cloud.platform=azure_app_service,cloud.region=<region>` जोड़ती हैं, और कोड में `service.instance.id` को `WEBSITE_INSTANCE_ID` से लेती हैं।
+SDK डिटेक्टर प्लेटफ़ॉर्म को बिंदु के साथ `azure.app_service` लिखते हैं; OneUptime इसे मिलते ही `azure_app_service` में बदल देता है। हर स्टैक का App Service के लिए अपना resource detector होता है, जो हर इंस्टेंस का नाम बताता है और `cloud.resource_id` को साइट की ID पर सेट करता है: यही ऐप को उसकी साइट के Azure Monitor आँकड़ों से जोड़ता है। अपने स्टैक वाला डिटेक्टर चालू करें:
+
+| स्टैक | उसका App Service resource detector |
+| --- | --- |
+| .NET | `OpenTelemetry.Resources.Azure`, `.ConfigureResource(r => r.AddAzureAppServiceDetector())` के साथ |
+| Java | OpenTelemetry Java एजेंट, `OTEL_RESOURCE_PROVIDERS_AZURE_ENABLED=true` के साथ |
+| Node.js | `@opentelemetry/auto-instrumentations-node`, `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,azure` के साथ |
+| Python | `opentelemetry-resource-detector-azure`, `OTEL_EXPERIMENTAL_RESOURCE_DETECTORS=otel,azure_app_service` के साथ |
 
 :::steps
 1. ऐप की सिस्टम-असाइन्ड प्रबंधित पहचान चालू करें (**Settings → Identity**), और उसे वॉल्ट पर **Key Vault Secrets User** दें। पूरा हेडर, `x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN`, सीक्रेट `oneuptime-otlp-headers` के रूप में सहेजें।
@@ -181,6 +190,10 @@ SDK डिटेक्टर प्लेटफ़ॉर्म को बिं�
 :::
 
 **नेटवर्किंग:** जब तक **VNet integration** के साथ **Route All** चालू न हो, App Service सीधे इंटरनेट तक पहुँचता है। तब VNet को NAT गेटवे चाहिए, या किसी ऐसे फ़ायरवॉल तक रूट जो OneUptime होस्ट के लिए TCP 443 की अनुमति देता हो।
+
+**ऐप के पेज पर क्या दिखता है:** अनुरोध, त्रुटि दर और लेटेंसी ऐप के ट्रेस से आते हैं, इसलिए जो ऐप सिर्फ़ लॉग या मेट्रिक्स भेजता है, उसमें वहाँ **कोई ट्रेस प्राप्त नहीं हुआ** दिखता है, और उसकी **सेटअप जाँच** बताती है कि क्या जोड़ना है। App Service किसी ऐप को उसका अपना CPU या मेमोरी नहीं देता, और उसकी CPU और मेमोरी वाली टाइलें यही बताती हैं। **क्लाउड → कनेक्ट करें** में सब्सक्रिप्शन कनेक्ट करें, तो ऐप के **अवलोकन** में एक **Azure Monitor** सेक्शन जुड़ जाता है: साइट के अनुरोध, सर्वर और क्लाइंट त्रुटियाँ, रिस्पॉन्स टाइम, CPU टाइम और मेमोरी, जैसे Azure उन्हें मापता है, चाहे ऐप कुछ भी भेजे। इसके बाद ऐप का **इंस्टेंस** टैब वे इंस्टेंस दिखाता है जिन पर Azure उसे चलाता है, और **रिविज़न** टैब वे डिप्लॉयमेंट जिन्हें Azure रखता है। **ऐप प्लेटफ़ॉर्म → सभी ऐप** और किसी परिवेश के **ऐप** टैब में, जो ऐप ट्रेस नहीं भेजता वह इसके बजाय Azure Monitor से अपनी साइट के आँकड़े दिखाता है: Azure के गिने अनुरोध, 5xx स्थिति के साथ उत्तर दिए गए अनुरोधों का हिस्सा, और औसत रिस्पॉन्स टाइम। प्रोडक्शन के अलावा किसी डिप्लॉयमेंट स्लॉट का ऐप, जिसका नाम डिटेक्टर `deployment.environment` में देते हैं, उसी स्लॉट के अपने आँकड़े, इंस्टेंस और डिप्लॉयमेंट दिखाता है, कभी अपनी साइट के नहीं: Azure Monitor हर स्लॉट को एक अलग संसाधन की तरह मापता है।
+
+ऐप का **सेटअप** टैब ये सेटिंग्स .NET, Java, Node.js या Python के लिए Azure Cloud Shell कमांड के रूप में देता है, हर कमांड में ऐप के अपने नाम, संसाधन समूह और सब्सक्रिप्शन के साथ। साइट के अपने कंसोल, HTTP और प्लैटफ़ॉर्म लॉग के लिए, **क्लाउड → कनेक्ट करें** में सब्सक्रिप्शन की पंक्ति में **मेट्रिक्स और लॉग स्ट्रीम करें** भी चुनें: वे ऐप के **लॉग** टैब में **Azure डायग्नॉस्टिक सेटिंग्स से** के नीचे दिखते हैं। परिवेश की सेटअप गाइड भी हर स्टैक के चरण देती है, ऐप के नाम और संसाधन समूह के लिए प्लेसहोल्डर के साथ।
 
 ## Azure Container Instances
 
@@ -238,7 +251,15 @@ Key Vault संदर्भ रिज़ॉल्व नहीं हुआ, �
 :::
 
 :::details किसी App Service परिवेश में खाते वाला सेगमेंट खाली है
-App Service का कोई भी डिटेक्टर `cloud.account.id` सेट नहीं करता। हर ऐप पर `OTEL_RESOURCE_ATTRIBUTES` में सब्सक्रिप्शन ID जोड़ें: इसके साथ और इसके बिना वाली टेलीमेट्री दो परिवेशों में जाती है।
+Node.js और .NET के App Service डिटेक्टर `cloud.account.id` सेट नहीं करते। हर ऐप पर `OTEL_RESOURCE_ATTRIBUTES` में सब्सक्रिप्शन ID जोड़ें: इसके साथ और इसके बिना वाली टेलीमेट्री दो परिवेशों में जाती है।
+:::
+
+:::details किसी App Service ऐप में न अनुरोध दिखते हैं न इंस्टेंस
+अनुरोध, त्रुटि दर और लेटेंसी ट्रेस से आते हैं, इसलिए जो ऐप सिर्फ़ लॉग या मेट्रिक्स भेजता है, उसके पास ये नहीं होते: उसकी **सेटअप जाँच** बताती है कि क्या जोड़ना है, और उसका **सेटअप** टैब कैसे। इंस्टेंस `azure.app_service.instance.id` या `service.instance.id` से आते हैं, जिन्हें Azure डिटेक्टर सेट करते हैं: दोनों न हों, तो सब्सक्रिप्शन कनेक्ट होने तक **इंस्टेंस** टाइल **रिपोर्ट नहीं किया गया** दिखाती है, और फिर उन इंस्टेंस को गिनती है जिन्हें Azure चलाता है। ऐप कुछ भी भेजे, साइट के अनुरोध देखने के लिए सब्सक्रिप्शन कनेक्ट करें: ऐप के पेज में एक **Azure Monitor** सेक्शन जुड़ जाता है।
+:::
+
+:::details किसी App Service ऐप में Azure Monitor के आँकड़े नहीं हैं
+उसकी **सेटअप जाँच** की **Azure Monitor कनेक्शन** पंक्ति बताती है कि क्यों। OneUptime ऐप को उसकी साइट से `cloud.resource_id` के ज़रिए जोड़ता है, जिसे App Service डिटेक्टर सेट करते हैं, नहीं तो उस सब्सक्रिप्शन में उसके `service.name` से जिसका नाम `cloud.account.id` बताता है: ऐप को उसकी साइट का नाम दें, या `cloud.resource_id` जोड़ें। **क्लाउड → कनेक्ट करें** में किसी Azure कनेक्शन को वह सब्सक्रिप्शन पढ़ना चाहिए, उस पर Monitoring Reader भूमिका के साथ। प्रोडक्शन के अलावा किसी डिप्लॉयमेंट स्लॉट का ऐप सिर्फ़ अपनी साइट के उसी स्लॉट से जुड़ता है, कभी साइट से नहीं: जब तक कोई कनेक्शन उस स्लॉट को नहीं पढ़ता, पंक्ति खोजे जा रहे स्लॉट का नाम बताती है।
 :::
 
 :::details Container Instances का बदला हुआ वेरिएबल असर नहीं करता

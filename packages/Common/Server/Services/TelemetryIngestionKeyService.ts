@@ -11,27 +11,49 @@ import OneUptimeDate from "../../Types/Date";
 import Model from "../../Models/DatabaseModels/TelemetryIngestionKey";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import CacheGenerations from "../Infrastructure/CacheGenerations";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ProjectBlockedException from "../../Types/Exception/ProjectBlockedException";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import TelemetryIngestionKeyPolicy from "../../Types/Telemetry/TelemetryIngestionKeyPolicy";
-import TelemetryIngestionKeyType from "../../Types/Telemetry/TelemetryIngestionKeyType";
+import TelemetryIngestionKeyType, {
+  readTelemetryIngestionKeyType,
+} from "../../Types/Telemetry/TelemetryIngestionKeyType";
 import OriginAllowList from "../../Utils/Telemetry/OriginAllowList";
 import logger from "../Utils/Logger";
+import TelemetryIngestionBudgetValidation, {
+  isTelemetryIngestionBudgetColumnTouched,
+} from "../Utils/Telemetry/TelemetryIngestionBudgetValidation";
+import {
+  hasAnyTelemetryIngestionBudgetSetting,
+  readTelemetryIngestionBudgetStoredSettings,
+  TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
+  TelemetryIngestionBudgetStoredSettings,
+} from "../../Types/Telemetry/TelemetryIngestionBudget";
+import { noteTelemetryIngestRefusalKey } from "../Utils/Telemetry/TelemetryIngestRefusalRecorder";
+import TelemetryIngestionKeySecretDigest from "../Utils/Telemetry/TelemetryIngestionKeySecretDigest";
 import { createHash } from "crypto";
 
 /*
- * 60s is the worst-case staleness on any single API node after a key is
- * revoked from the dashboard. We invalidate in-process immediately on
- * delete/update; this TTL is the upper bound for *other* processes.
+ * How long the lookup by secret (getPolicyFromSecretKey: the HTTP and gRPC
+ * ingest paths, and MQTT's CONNECT) keeps a key it read.
  *
- * This bound now covers more than "which project does this token belong to":
- * it also covers the kill switch, the expiry, the origin allowlist and the
- * rate limit. That is a deliberate trade. Turning a compromised key off still
- * takes effect within a minute everywhere, which is fast enough for a control
- * whose whole point is to stop a leak that has already happened, and paying a
- * Postgres round trip per ingest request to shave that to zero would cost far
- * more than it buys on a path that runs thousands of times a second.
+ * A key's entry is kept under the key's generation (CacheGenerations), which
+ * an update or a delete through this service renews (forgetKeys): the
+ * process that made the change reads the key again at once, and every other
+ * one within CacheGenerations.SHARED_READ_TTL_MS - a second - through Redis
+ * (issue #8370). So turning a leaked key off, resetting its secret or
+ * deleting it stops HTTP and gRPC senders on every server within about a
+ * second, at the cost of one in-memory generation read per request (Redis is
+ * asked at most once per key per second per process, by all the requests
+ * that ask together) - never a Postgres read per request.
+ *
+ * This TTL is the bound for what the generation cannot reach: Redis being
+ * down, and a key deleted with its project, which the database does without
+ * hooks. A minute: the kill switch, the expiry, the origin allowlist and the
+ * rate limit all live in the entry, and paying a Postgres round trip per
+ * ingest request to shave even that to zero would cost far more than it
+ * buys on a path that runs thousands of times a second.
  */
 const POSITIVE_TTL_MS: number = 60 * 1000;
 /*
@@ -39,6 +61,59 @@ const POSITIVE_TTL_MS: number = 60 * 1000;
  * bounded cache for long while still absorbing repeat hits.
  */
 const NEGATIVE_TTL_MS: number = 10 * 1000;
+
+/*
+ * How long the lookup by secret keeps a key it read for the first time in
+ * this process for that secret. Which key a secret opens is only known once
+ * the row is read, so the key's generation can only be read after that read,
+ * not before it - and a change that landed between the two would be kept
+ * under the generation after it. So a first read is kept only this long, and
+ * then read again under the generation the key had before that second read:
+ * a second, the time a change takes to reach this process through Redis
+ * anyway. It costs one more read per key per process, once.
+ */
+const FIRST_READ_TTL_MS: number = CacheGenerations.SHARED_READ_TTL_MS;
+
+/*
+ * How long a process goes by a key's current state before it reads the key
+ * again. The state is read by the key's id, for a sender that proved it holds
+ * the key's secret once and keeps sending on that proof: an MQTT session,
+ * which is checked at CONNECT and may then stay open for weeks
+ * (getCurrentPolicyById, issue #8147).
+ *
+ * An update or a delete through this service starts a new generation of the
+ * key (forgetKeys), so this process reads the key again at once, and every
+ * other process within CacheGenerations.SHARED_READ_TTL_MS, through Redis.
+ * This bound covers what that cannot reach: Redis being down, and a key
+ * deleted with its project, which the database does without hooks. It is a
+ * few seconds, so turning a leaked key off stops a session that is already
+ * open within seconds. It costs one indexed read per connected key per
+ * process per window, whatever the publish rate, so the publish path never
+ * reads Postgres for each message.
+ */
+export const CURRENT_STATE_FRESH_MS: number = 5 * 1000;
+
+/*
+ * How long a process may keep serving a key's state as it last read it,
+ * while reading it again fails (Postgres down, or failing over). A blip must
+ * not throw a whole connected fleet off, but a key must not be trusted on an
+ * old read for ever either: a minute, the bound every other ingest path's
+ * cache holds a key for. Past it, the publish fails.
+ */
+export const CURRENT_STATE_STALE_GRACE_MS: number = POSITIVE_TTL_MS;
+
+// The Redis namespace of the keys' generations, and how long one is kept.
+export const TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE: string =
+  "telemetry-ingestion-key-generation";
+const GENERATION_TTL_SECONDS: number = 24 * 60 * 60;
+
+/*
+ * How long this process remembers which key a secret opened, by the
+ * secret's digest: so the next read of that secret reads the key's
+ * generation before it reads the row (FIRST_READ_TTL_MS). As long as a
+ * generation is kept: a secret opens one key for as long as it opens any.
+ */
+const KEY_ID_BY_SECRET_TTL_MS: number = GENERATION_TTL_SECONDS * 1000;
 
 /*
  * How often a single key's lastUsedAt column may be rewritten, per process.
@@ -98,11 +173,97 @@ interface CachedIngestionKeyPolicy {
   isEnabled: boolean;
   expiresAtIso: string | null;
   requestsPerMinuteLimit: number | null;
+  // The key's own ingestion budgets, or null when it sets none.
+  ingestionBudgets: TelemetryIngestionBudgetStoredSettings | null;
 }
 
+/*
+ * A key as the lookup by secret keeps it: the key's policy, and the key's
+ * generation (CacheGenerations) it was read under. It is served only while
+ * the key still has that generation: an update or a delete of the key
+ * through any server starts a new one, and the key is read again.
+ */
+interface CachedIngestionKeyLookup {
+  policy: CachedIngestionKeyPolicy;
+  generation: string;
+}
+
+/*
+ * A key's current state as getCurrentPolicyById keeps it: the key's policy
+ * and a digest of its secret, never the secret itself
+ * (TelemetryIngestionKeySecretDigest).
+ */
+interface CachedIngestionKeyCurrentState {
+  // The key as read, or null when no key has the id: it was deleted.
+  policy: CachedIngestionKeyPolicy | null;
+  // A digest of the key's secret as read; null when there is no key.
+  secretKeyDigest: string | null;
+  // When it was read (ms), and when it is read again.
+  readAt: number;
+  readAgainAt: number;
+}
+
+// The budget columns, for the policy read's select.
+const INGESTION_BUDGET_SELECT: Record<string, boolean> = Object.fromEntries(
+  TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES.map(
+    (column: string): [string, boolean] => {
+      return [column, true];
+    },
+  ),
+);
+
+// Every column a policy is built from (toCachedPolicy).
+const POLICY_SELECT: Record<string, boolean> = {
+  _id: true,
+  projectId: true,
+  keyType: true,
+  allowedOrigins: true,
+  pinnedServiceName: true,
+  isEnabled: true,
+  expiresAt: true,
+  requestsPerMinuteLimit: true,
+  ...INGESTION_BUDGET_SELECT,
+};
+
 export class Service extends DatabaseService<Model> {
-  private policyCache: InMemoryTTLCache<CachedIngestionKeyPolicy | null> =
+  /*
+   * The lookup by secret, keyed on a digest of the secret: each key under
+   * the generation it was read under, and null for a secret no key has
+   * (kept for NEGATIVE_TTL_MS, with no generation: no key to have one).
+   */
+  private policyCache: InMemoryTTLCache<CachedIngestionKeyLookup | null> =
     new InMemoryTTLCache(10_000);
+
+  /*
+   * Which key each secret opened, by the secret's digest - never the
+   * secret - so a secret read again has its key's generation read first
+   * (FIRST_READ_TTL_MS).
+   */
+  private keyIdBySecret: InMemoryTTLCache<string> = new InMemoryTTLCache(
+    10_000,
+  );
+
+  /*
+   * Reads by secret under way (issue #8426), so the lookups that miss a
+   * secret together share one read of its row rather than each reading
+   * Postgres: a pod's first requests for a busy key, a key's entry running
+   * out, or every entry missing at once after a key changed or Redis came
+   * back. Keyed on the secret's digest - never the secret - and on the key
+   * and generation the read started under (policyReadKeyOf), so a lookup
+   * only ever takes a read of its own secret, started under the generation
+   * it saw. Each entry is removed when its read settles, landed or failed:
+   * the map holds the reads in flight, nothing more.
+   */
+  private policyReads: Map<string, Promise<CachedIngestionKeyPolicy | null>> =
+    new Map();
+
+  /*
+   * How many writes through this service this process has finished
+   * (forgetLookupsBySecret): a first read by secret that a write landed
+   * during is not kept, since it cannot tell which side of the write it
+   * read (findPolicyBySecret).
+   */
+  private writesSeen: number = 0;
 
   /*
    * Per-key throttle for the lastUsedAt stamp. Deliberately in-process rather
@@ -115,6 +276,33 @@ export class Service extends DatabaseService<Model> {
    */
   private lastUsedWriteThrottle: InMemoryTTLCache<boolean> =
     new InMemoryTTLCache(LAST_USED_THROTTLE_MAX_KEYS);
+
+  /*
+   * Each key's current state, under `<key id>|<generation>`, for
+   * getCurrentPolicyById: served for CURRENT_STATE_FRESH_MS, and kept for
+   * CURRENT_STATE_STALE_GRACE_MS in case reading it again fails.
+   */
+  private currentStateCache: InMemoryTTLCache<CachedIngestionKeyCurrentState> =
+    new InMemoryTTLCache(10_000);
+
+  // Reads of a key's current state under way: publishes that ask together share one.
+  private currentStateReads: Map<
+    string,
+    Promise<CachedIngestionKeyCurrentState>
+  > = new Map();
+
+  /*
+   * Each key's generation of current state: the shared part, from Redis, and
+   * this process's own (CacheGenerations). An update or a delete of a key
+   * starts a new one (forgetKeys), so nothing read before it is served
+   * again: in this process at once, and in every other within a second.
+   */
+  private generations: CacheGenerations = new CacheGenerations({
+    namespace: TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+    ttlSeconds: GENERATION_TTL_SECONDS,
+    maxKeys: 10_000,
+    description: "telemetry ingestion keys",
+  });
 
   public constructor() {
     super(Model);
@@ -171,6 +359,34 @@ export class Service extends DatabaseService<Model> {
       );
     }
 
+    /*
+     * A Mobile key (issue #6457) is published in every copy of an app, so
+     * the one thing that keeps a copied key to that app's telemetry is its
+     * pin: everything it writes is filed under that service name. A Mobile
+     * key without one would let a copy write as any service, so it is
+     * refused at creation, as a Browser key without origins is.
+     *
+     * It has no origins to list: a mobile SDK sends no Origin header, and
+     * the ingest guard refuses a Mobile key on a request that has one. A
+     * list given at creation would read as a protection that is not there,
+     * so it is refused; one set later (the key page edits every key's list)
+     * is ignored at ingest, as a Server key's is, without the read of the
+     * keys' types that refusing it would cost every edit of a list.
+     */
+    if (keyType === TelemetryIngestionKeyType.Mobile) {
+      if (allowedOrigins.length > 0) {
+        throw new BadDataException(
+          "A Mobile ingestion key has no allowed origins, because a mobile app sends no Origin header. Leave Allowed Origins empty, or create a Browser key for a web page.",
+        );
+      }
+
+      if (!this.validatePinnedServiceName(data["pinnedServiceName"])) {
+        throw new BadDataException(
+          "A Mobile ingestion key must be pinned to its app's service name. Set Pinned Service Name to the service.name your app sends, so a key copied out of the app can only write that app's telemetry.",
+        );
+      }
+    }
+
     if (Object.prototype.hasOwnProperty.call(data, "allowedOrigins")) {
       data["allowedOrigins"] = allowedOrigins;
     }
@@ -189,6 +405,28 @@ export class Service extends DatabaseService<Model> {
 
     if (Object.prototype.hasOwnProperty.call(data, "expiresAt")) {
       data["expiresAt"] = this.validateExpiresAt(data["expiresAt"]);
+    }
+
+    /*
+     * The key's own ingestion budgets: valid numbers, and no more than its
+     * project may send - a key budget only subdivides the project's.
+     */
+    TelemetryIngestionBudgetValidation.applyBudgetColumnRules(data, {
+      allowZero: false,
+    });
+
+    if (isTelemetryIngestionBudgetColumnTouched(data)) {
+      const budgetProjectId: ObjectID | undefined =
+        createBy.props.tenantId || createBy.data.projectId;
+
+      if (budgetProjectId) {
+        await TelemetryIngestionBudgetValidation.assertIngestionKeyBudgetsWithinProject(
+          {
+            projectId: new ObjectID(budgetProjectId.toString()),
+            patch: data,
+          },
+        );
+      }
     }
 
     if (IsBillingEnabled) {
@@ -217,6 +455,23 @@ export class Service extends DatabaseService<Model> {
      */
     this.policyCache.clear();
     return { deleteBy, carryForward: null };
+  }
+
+  /*
+   * The keys are gone: a session that connected with one is cut off on its
+   * next publish, in this process at once and in every other within a
+   * second (getCurrentPolicyById). The policy cache is cleared again too: a
+   * lookup that started before the DELETE landed may have put the row back
+   * after onBeforeDelete cleared it.
+   */
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    this.forgetLookupsBySecret();
+    await this.forgetKeys(itemIdsBeforeDelete);
+    return onDelete;
   }
 
   @CaptureSpan()
@@ -281,6 +536,18 @@ export class Service extends DatabaseService<Model> {
       data["pinnedServiceName"] = this.validatePinnedServiceName(
         data["pinnedServiceName"],
       );
+
+      /*
+       * Unpinning a Mobile key would let every copy of the app write as any
+       * service (issue #6457). Only a cleared pin needs the keys' types, so
+       * the read is paid for only then.
+       */
+      if (!data["pinnedServiceName"]) {
+        await this.assertNoMobileKeyIsBeingUpdated(
+          updateBy,
+          "A Mobile ingestion key must stay pinned to its app's service name, so a key copied out of the app can only write that app's telemetry. To retire the key, turn it off or delete it.",
+        );
+      }
     }
 
     if (isTouched("requestsPerMinuteLimit")) {
@@ -291,6 +558,37 @@ export class Service extends DatabaseService<Model> {
 
     if (isTouched("expiresAt")) {
       data["expiresAt"] = this.validateExpiresAt(data["expiresAt"]);
+    }
+
+    /*
+     * The key's own ingestion budgets, checked against each updated key's
+     * project: a key budget may only subdivide its project's.
+     */
+    TelemetryIngestionBudgetValidation.applyBudgetColumnRules(data, {
+      allowZero: false,
+    });
+
+    if (isTelemetryIngestionBudgetColumnTouched(data)) {
+      const keys: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+        updateBy,
+        { projectId: true },
+      );
+      const checkedProjects: Set<string> = new Set<string>();
+
+      for (const key of keys) {
+        if (!key.projectId || checkedProjects.has(key.projectId.toString())) {
+          continue;
+        }
+
+        checkedProjects.add(key.projectId.toString());
+
+        await TelemetryIngestionBudgetValidation.assertIngestionKeyBudgetsWithinProject(
+          {
+            projectId: key.projectId,
+            patch: data,
+          },
+        );
+      }
     }
 
     if (IsBillingEnabled && data["isEnabled"] === true) {
@@ -325,11 +623,68 @@ export class Service extends DatabaseService<Model> {
     return { updateBy, carryForward: null };
   }
 
+  /*
+   * The keys changed - switched off, a new expiry, a new secret, or any
+   * other edit: a session that connected with one is checked against the
+   * key as it is now on its next publish, in this process at once and in
+   * every other within a second (getCurrentPolicyById). The policy cache is
+   * cleared again too, for the same reason as after a delete.
+   */
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    this.forgetLookupsBySecret();
+    await this.forgetKeys(updatedItemIds);
+    return onUpdate;
+  }
+
+  /*
+   * After a write through this service: nothing the lookup by secret read
+   * before it is served again here. The keys it kept are dropped, a lookup
+   * from now on starts a read of its own rather than taking one under way
+   * (policyReads), and a first read under way when the write landed is not
+   * kept once it lands (writesSeen): it may have read the row from before
+   * the write, under the generation from after it.
+   */
+  private forgetLookupsBySecret(): void {
+    this.policyCache.clear();
+    this.policyReads.clear();
+    this.writesSeen++;
+  }
+
+  /*
+   * Starts a new generation of each key, so nothing read of it before is
+   * served again - its current state (getCurrentPolicyById) nor the lookup
+   * by secret (getPolicyFromSecretKey): in this process at once, and in
+   * every other through Redis within CacheGenerations.SHARED_READ_TTL_MS.
+   * Never throws (CacheGenerations): a change Redis does not take still
+   * counts here, and CURRENT_STATE_FRESH_MS and POSITIVE_TTL_MS bound it
+   * everywhere else.
+   */
+  private async forgetKeys(ingestionKeyIds: Array<ObjectID>): Promise<void> {
+    const keys: Array<string> = ingestionKeyIds
+      .map((ingestionKeyId: ObjectID): string => {
+        return ingestionKeyId ? ingestionKeyId.toString().toLowerCase() : "";
+      })
+      .filter((key: string): boolean => {
+        return Boolean(key);
+      });
+
+    if (keys.length === 0) {
+      return;
+    }
+
+    await this.generations.bump(keys);
+  }
+
   /**
    * Resolve an ingestion token to the full policy the ingest guards need,
    * with a short-lived in-process cache to keep the hot ingest path off
-   * Postgres. Returns null for unknown or malformed tokens (also cached, for a
-   * shorter TTL).
+   * Postgres, and one read shared by the lookups that miss it together
+   * (readPolicyBySecret). Returns null for unknown or malformed tokens (also
+   * cached, for a shorter TTL).
    *
    * A disabled or expired key still resolves so the caller can explain that
    * refusal. An otherwise usable key requires payment setup here, so every
@@ -348,12 +703,26 @@ export class Service extends DatabaseService<Model> {
       .update(secretKey)
       .digest("hex");
 
-    const cached: CachedIngestionKeyPolicy | null | undefined =
+    const cached: CachedIngestionKeyLookup | null | undefined =
       this.policyCache.get(cacheKey);
-    if (cached !== undefined) {
-      return cached === null
-        ? null
-        : this.requireBillingForPolicy(this.hydratePolicy(cached));
+
+    if (cached === null) {
+      return null;
+    }
+
+    /*
+     * Served only while the key has the generation it was read under: a key
+     * switched off, reset or deleted through any server since is read again
+     * (issue #8370). The generation is in memory, asked of Redis at most
+     * once a second per key (CacheGenerations), and never throws.
+     */
+    if (
+      cached !== undefined &&
+      (await this.generations.get(
+        Service.generationKeyOf(cached.policy.ingestionKeyId),
+      )) === cached.generation
+    ) {
+      return this.requireBillingForPolicy(this.hydratePolicy(cached.policy));
     }
 
     let secretKeyObjectId: ObjectID;
@@ -365,18 +734,119 @@ export class Service extends DatabaseService<Model> {
       return null;
     }
 
-    const token: Model | null = await this.findOneBy({
-      query: { secretKey: secretKeyObjectId },
-      select: {
-        _id: true,
-        projectId: true,
-        keyType: true,
-        allowedOrigins: true,
-        pinnedServiceName: true,
-        isEnabled: true,
-        expiresAt: true,
-        requestsPerMinuteLimit: true,
-      },
+    const snapshot: CachedIngestionKeyPolicy | null =
+      await this.readPolicyBySecret({
+        cacheKey: cacheKey,
+        secretKey: secretKeyObjectId,
+        knownKeyId: cached?.policy.ingestionKeyId,
+      });
+
+    if (!snapshot) {
+      return null;
+    }
+
+    return this.requireBillingForPolicy(this.hydratePolicy(snapshot));
+  }
+
+  /*
+   * Reads the key a secret opens, and keeps it under the generation the key
+   * had BEFORE the read: a change that lands during the read starts a newer
+   * generation, so what the read saw is never served after the change. The
+   * key is known before the read when this process read the secret before
+   * (keyIdBySecret); the first time, its generation can only be read after,
+   * and it is kept for FIRST_READ_TTL_MS only.
+   *
+   * The lookups that miss together share one read (issue #8426): a lookup
+   * takes a read under way when it is of the same secret, and started under
+   * the key and generation this lookup sees. A lookup that sees a newer
+   * generation - the key changed while that read was in flight - never takes
+   * what the read saw: it reads again, and the lookups that see what it saw
+   * share that read in turn.
+   */
+  private async readPolicyBySecret(data: {
+    cacheKey: string;
+    secretKey: ObjectID;
+    knownKeyId: string | undefined;
+  }): Promise<CachedIngestionKeyPolicy | null> {
+    const knownKeyId: string | undefined = data.knownKeyId
+      ? Service.generationKeyOf(data.knownKeyId)
+      : this.keyIdBySecret.get(data.cacheKey);
+
+    const generationBefore: string | null = knownKeyId
+      ? await this.generations.get(knownKeyId)
+      : null;
+
+    const readKey: string = Service.policyReadKeyOf({
+      cacheKey: data.cacheKey,
+      knownKeyId: knownKeyId,
+      generationBefore: generationBefore,
+    });
+
+    const underWay: Promise<CachedIngestionKeyPolicy | null> | undefined =
+      this.policyReads.get(readKey);
+
+    if (underWay) {
+      return underWay;
+    }
+
+    const read: Promise<CachedIngestionKeyPolicy | null> =
+      this.findPolicyBySecret({
+        cacheKey: data.cacheKey,
+        secretKey: data.secretKey,
+        knownKeyId: knownKeyId,
+        generationBefore: generationBefore,
+      }).finally(() => {
+        if (this.policyReads.get(readKey) === read) {
+          this.policyReads.delete(readKey);
+        }
+      });
+
+    this.policyReads.set(readKey, read);
+
+    return read;
+  }
+
+  /*
+   * A read by secret's place in policyReads: the secret's digest, and the
+   * key and generation the read started under ("" for a first read, which
+   * knows neither). A digest is hex, a key id a uuid and a generation
+   * tokens joined by "." (CacheGenerations), so "|" never occurs in any.
+   */
+  private static policyReadKeyOf(data: {
+    cacheKey: string;
+    knownKeyId: string | undefined;
+    generationBefore: string | null;
+  }): string {
+    return [
+      data.cacheKey,
+      data.knownKeyId || "",
+      data.generationBefore ?? "",
+    ].join("|");
+  }
+
+  /*
+   * One read of the row a secret opens, kept once it lands (readPolicyBySecret
+   * says under which generation). Nothing is kept when it fails: every lookup
+   * that shared it fails, and the next one reads again.
+   */
+  private async findPolicyBySecret(data: {
+    cacheKey: string;
+    secretKey: ObjectID;
+    knownKeyId: string | undefined;
+    generationBefore: string | null;
+  }): Promise<CachedIngestionKeyPolicy | null> {
+    const knownKeyId: string | undefined = data.knownKeyId;
+    const generationBefore: string | null = data.generationBefore;
+    const writesSeenBefore: number = this.writesSeen;
+
+    /*
+     * The secret is kept encrypted (#9012): the key is found by its lookup
+     * hash, then held to the secret itself (findOneByPresentedKey).
+     */
+    const token: Model | null = await this.findOneByPresentedKey({
+      column: "secretKey",
+      presentedKey: data.secretKey,
+      select: POLICY_SELECT,
       props: { isRoot: true },
     });
 
@@ -385,7 +855,13 @@ export class Service extends DatabaseService<Model> {
       | undefined;
 
     if (!token || !projectId) {
-      this.policyCache.set(cacheKey, null, NEGATIVE_TTL_MS);
+      /*
+       * Not kept when a write here landed during the read: it may be the
+       * write that gave a key this secret.
+       */
+      if (this.writesSeen === writesSeenBefore) {
+        this.policyCache.set(data.cacheKey, null, NEGATIVE_TTL_MS);
+      }
       return null;
     }
 
@@ -393,14 +869,72 @@ export class Service extends DatabaseService<Model> {
       token,
       projectId,
     );
+    const keyId: string = Service.generationKeyOf(snapshot.ingestionKeyId);
 
-    this.policyCache.set(cacheKey, snapshot, POSITIVE_TTL_MS);
-    return this.requireBillingForPolicy(this.hydratePolicy(snapshot));
+    this.keyIdBySecret.set(data.cacheKey, keyId, KEY_ID_BY_SECRET_TTL_MS);
+
+    if (generationBefore !== null && keyId === knownKeyId) {
+      this.policyCache.set(
+        data.cacheKey,
+        { policy: snapshot, generation: generationBefore },
+        POSITIVE_TTL_MS,
+      );
+      return snapshot;
+    }
+
+    // The first read of this secret here: kept briefly, then read again.
+    const generationAfter: string = await this.generations.get(keyId);
+
+    /*
+     * Unless a write through this process landed while it was read: the
+     * generation after the read is the write's, and the row may be from
+     * before it. The lookups that shared it get what it read - they asked
+     * before the write - and the next one reads again.
+     */
+    if (this.writesSeen !== writesSeenBefore) {
+      return snapshot;
+    }
+
+    this.policyCache.set(
+      data.cacheKey,
+      { policy: snapshot, generation: generationAfter },
+      FIRST_READ_TTL_MS,
+    );
+    return snapshot;
+  }
+
+  // A key's id as its generation is kept under: lower-cased (forgetKeys).
+  private static generationKeyOf(ingestionKeyId: string): string {
+    return ingestionKeyId.toLowerCase();
   }
 
   private async requireBillingForPolicy(
     policy: TelemetryIngestionKeyPolicy,
   ): Promise<TelemetryIngestionKeyPolicy> {
+    try {
+      await this.requireBillingForUsableKey(policy);
+    } catch (err) {
+      /*
+       * The caller that catches a billing refusal never holds the policy
+       * (this throws instead of returning it), so note which key it was
+       * thrown for: the ingest guards count it against that key (issue
+       * #6378, TelemetryIngestRefusalRecorder). The validation endpoint
+       * and other callers ignore the note.
+       */
+      noteTelemetryIngestRefusalKey(err, {
+        projectId: policy.projectId,
+        ingestionKeyId: policy.ingestionKeyId,
+      });
+
+      throw err;
+    }
+
+    return policy;
+  }
+
+  private async requireBillingForUsableKey(
+    policy: TelemetryIngestionKeyPolicy,
+  ): Promise<void> {
     if (
       policy.isEnabled &&
       (!policy.expiresAt || policy.expiresAt.getTime() > Date.now())
@@ -433,8 +967,6 @@ export class Service extends DatabaseService<Model> {
         allowStaleDenial: true,
       });
     }
-
-    return policy;
   }
 
   /**
@@ -463,6 +995,177 @@ export class Service extends DatabaseService<Model> {
     }
 
     return policy.projectId;
+  }
+
+  /**
+   * The key's policy as it is now, for a sender that proved it held the
+   * key's secret earlier and is still sending on that proof: an MQTT session,
+   * checked at CONNECT and then open for as long as the device keeps it
+   * (issue #8147). `secretKeyDigest` is the digest of the secret the sender
+   * presented (TelemetryIngestionKeySecretDigest.of).
+   *
+   * Null when the key was deleted, or its secret was reset since: the sender
+   * no longer holds a secret that opens it. A disabled or expired key still
+   * resolves, so the caller refuses it as it refuses it at CONNECT
+   * (TelemetryIngestionKeyGuard), naming why. Billing and a blocked project
+   * are the caller's to ask, as on every publish.
+   *
+   * Kept per process for CURRENT_STATE_FRESH_MS under the key's generation,
+   * which an update or delete through this service renews: in this process
+   * at once, and in every other within a second. Reads that ask together
+   * share one. When reading again fails, the state last read is served for
+   * up to CURRENT_STATE_STALE_GRACE_MS, and asked for again once each
+   * CURRENT_STATE_FRESH_MS; with nothing read, or past that, it throws.
+   */
+  @CaptureSpan()
+  public async getCurrentPolicyById(data: {
+    ingestionKeyId: ObjectID;
+    secretKeyDigest: string;
+  }): Promise<TelemetryIngestionKeyPolicy | null> {
+    const state: CachedIngestionKeyCurrentState = await this.getCurrentState(
+      data.ingestionKeyId,
+    );
+
+    if (
+      !state.policy ||
+      !state.secretKeyDigest ||
+      !TelemetryIngestionKeySecretDigest.matches(
+        state.secretKeyDigest,
+        data.secretKeyDigest,
+      )
+    ) {
+      return null;
+    }
+
+    return this.hydratePolicy(state.policy);
+  }
+
+  private async getCurrentState(
+    ingestionKeyId: ObjectID,
+  ): Promise<CachedIngestionKeyCurrentState> {
+    const generationKey: string = ingestionKeyId.toString().toLowerCase();
+
+    // The key's generation as it stands before the read: never throws.
+    const generation: string = await this.generations.get(generationKey);
+    const cacheKey: string = `${generationKey}|${generation}`;
+
+    const kept: CachedIngestionKeyCurrentState | undefined =
+      this.currentStateCache.get(cacheKey);
+
+    if (kept && Date.now() < kept.readAgainAt) {
+      return kept;
+    }
+
+    try {
+      return await this.readCurrentState(cacheKey, ingestionKeyId);
+    } catch (err) {
+      const now: number = Date.now();
+      const keptForMs: number = kept
+        ? kept.readAt + CURRENT_STATE_STALE_GRACE_MS - now
+        : 0;
+
+      if (!kept || keptForMs <= 0) {
+        throw err;
+      }
+
+      /*
+       * Served as last read, and not asked for again until the next
+       * window: while Postgres is down, every publish must not wait on a
+       * read that fails.
+       */
+      const stillKept: CachedIngestionKeyCurrentState = {
+        ...kept,
+        readAgainAt: now + CURRENT_STATE_FRESH_MS,
+      };
+
+      this.currentStateCache.set(cacheKey, stillKept, keptForMs);
+
+      logger.warn(
+        `TelemetryIngestionKeyService: could not read ingestion key ${generationKey} again; serving what was read ${Math.round(
+          (now - kept.readAt) / 1000,
+        )}s ago.`,
+      );
+      logger.warn(err);
+
+      return stillKept;
+    }
+  }
+
+  // One read of a key's current state at a time, kept once it lands.
+  private readCurrentState(
+    cacheKey: string,
+    ingestionKeyId: ObjectID,
+  ): Promise<CachedIngestionKeyCurrentState> {
+    const underWay: Promise<CachedIngestionKeyCurrentState> | undefined =
+      this.currentStateReads.get(cacheKey);
+
+    if (underWay) {
+      return underWay;
+    }
+
+    const read: Promise<CachedIngestionKeyCurrentState> = this.findCurrentState(
+      ingestionKeyId,
+    )
+      .then(
+        (
+          state: CachedIngestionKeyCurrentState,
+        ): CachedIngestionKeyCurrentState => {
+          this.currentStateCache.set(
+            cacheKey,
+            state,
+            CURRENT_STATE_STALE_GRACE_MS,
+          );
+          return state;
+        },
+      )
+      .finally(() => {
+        if (this.currentStateReads.get(cacheKey) === read) {
+          this.currentStateReads.delete(cacheKey);
+        }
+      });
+
+    this.currentStateReads.set(cacheKey, read);
+
+    return read;
+  }
+
+  private async findCurrentState(
+    ingestionKeyId: ObjectID,
+  ): Promise<CachedIngestionKeyCurrentState> {
+    const token: Model | null = await this.findOneBy({
+      query: { _id: ingestionKeyId },
+      select: {
+        ...POLICY_SELECT,
+        secretKey: true,
+      },
+      props: { isRoot: true },
+    });
+
+    const readAt: number = Date.now();
+    const projectId: ObjectID | undefined = token?.projectId as
+      | ObjectID
+      | undefined;
+    const secretKey: ObjectID | undefined = token?.secretKey as
+      | ObjectID
+      | undefined;
+
+    if (!token || !projectId || !secretKey) {
+      return {
+        policy: null,
+        secretKeyDigest: null,
+        readAt: readAt,
+        readAgainAt: readAt + CURRENT_STATE_FRESH_MS,
+      };
+    }
+
+    return {
+      policy: this.toCachedPolicy(token, projectId),
+      secretKeyDigest: TelemetryIngestionKeySecretDigest.of(
+        secretKey.toString(),
+      ),
+      readAt: readAt,
+      readAgainAt: readAt + CURRENT_STATE_FRESH_MS,
+    };
   }
 
   /**
@@ -544,9 +1247,9 @@ export class Service extends DatabaseService<Model> {
      * Every TelemetryIngestionKey that exists today was written before the
      * keyType column did, so it reads back as NULL (or, on a node whose model
      * metadata is momentarily behind a rolling deploy, as absent). Anything
-     * that is not exactly "Browser" resolves to Server, which is the
-     * historical behaviour in full: no origin checks, every ingest surface, no
-     * default rate limit, no pinned service name.
+     * that is not exactly "Browser" or "Mobile" resolves to Server, which is
+     * the historical behaviour in full: no origin checks, every ingest
+     * surface, no default rate limit, no pinned service name.
      *
      * Written as an allowlist of the ONE restrictive value rather than a
      * lookup that falls back on failure, so that a typo, a truncated column, a
@@ -555,10 +1258,9 @@ export class Service extends DatabaseService<Model> {
      * always towards "behaves like it always did", never towards "quietly
      * gained privileges".
      */
-    const keyType: TelemetryIngestionKeyType =
-      token.keyType === TelemetryIngestionKeyType.Browser
-        ? TelemetryIngestionKeyType.Browser
-        : TelemetryIngestionKeyType.Server;
+    const keyType: TelemetryIngestionKeyType = readTelemetryIngestionKeyType(
+      token.keyType,
+    );
 
     /*
      * Blank entries are dropped, not just non-strings. OriginAllowList.matches
@@ -641,6 +1343,9 @@ export class Service extends DatabaseService<Model> {
       ? token._id.toString()
       : ObjectID.getZeroObjectID().toString();
 
+    const ingestionBudgets: TelemetryIngestionBudgetStoredSettings =
+      readTelemetryIngestionBudgetStoredSettings(token);
+
     return {
       ingestionKeyId: ingestionKeyId,
       projectId: projectId.toString(),
@@ -650,6 +1355,14 @@ export class Service extends DatabaseService<Model> {
       isEnabled: isEnabled,
       expiresAtIso: expiresAtIso,
       requestsPerMinuteLimit: requestsPerMinuteLimit,
+      /*
+       * Garbage reads as "not set", as everywhere on the read side: a bad
+       * row lifts a key's own limit (the project's still holds) rather than
+       * blocking the key.
+       */
+      ingestionBudgets: hasAnyTelemetryIngestionBudgetSetting(ingestionBudgets)
+        ? ingestionBudgets
+        : null,
     };
   }
 
@@ -671,6 +1384,11 @@ export class Service extends DatabaseService<Model> {
       isEnabled: cached.isEnabled,
       expiresAt: cached.expiresAtIso ? new Date(cached.expiresAtIso) : null,
       requestsPerMinuteLimit: cached.requestsPerMinuteLimit,
+      ingestionBudgets: cached.ingestionBudgets
+        ? (JSON.parse(
+            JSON.stringify(cached.ingestionBudgets),
+          ) as TelemetryIngestionBudgetStoredSettings)
+        : null,
     };
   }
 
@@ -694,10 +1412,16 @@ export class Service extends DatabaseService<Model> {
       return TelemetryIngestionKeyType.Server;
     }
 
+    if (value === TelemetryIngestionKeyType.Mobile) {
+      return TelemetryIngestionKeyType.Mobile;
+    }
+
     throw new BadDataException(
       `"${String(value)}" is not a valid ingestion key type. Use "${
         TelemetryIngestionKeyType.Server
-      }" or "${TelemetryIngestionKeyType.Browser}".`,
+      }", "${TelemetryIngestionKeyType.Browser}" or "${
+        TelemetryIngestionKeyType.Mobile
+      }".`,
     );
   }
 
@@ -872,8 +1596,32 @@ export class Service extends DatabaseService<Model> {
     for (const affectedKey of affectedKeys) {
       if (affectedKey.keyType === TelemetryIngestionKeyType.Browser) {
         throw new BadDataException(
-          `A Browser ingestion key must keep at least one allowed origin. Clearing the list would stop the key accepting any telemetry - turn the key off or delete it instead. (Key ID: ${affectedKey._id})`,
+          `A Browser ingestion key must keep at least one allowed origin. Clearing the list would stop the key accepting any telemetry - turn the key off or delete it instead. The key's ID is ${affectedKey._id}.`,
         );
+      }
+    }
+  }
+
+  /*
+   * Refuse an update that would loosen a Mobile key (issue #6457) - its pin
+   * cleared, or origins it cannot use listed - when any row the update
+   * matches is one. Read and held as assertNoBrowserKeyIsBeingUpdated is.
+   */
+  private async assertNoMobileKeyIsBeingUpdated(
+    updateBy: UpdateBy<Model>,
+    message: string,
+  ): Promise<void> {
+    const affectedKeys: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        keyType: true,
+      },
+    );
+
+    for (const affectedKey of affectedKeys) {
+      if (affectedKey.keyType === TelemetryIngestionKeyType.Mobile) {
+        throw new BadDataException(message);
       }
     }
   }

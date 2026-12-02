@@ -403,7 +403,10 @@ describe("recording what was found", () => {
     expect(row["riskExpiresAt"]).toEqual(
       new Date(ago(HOUR_IN_MS).getTime() + 7 * DAY_IN_MS),
     );
-    expect(row["riskHistory"]).toEqual([{ day: "2026-10-14", score: 50 }]);
+    // When its score changed, and to what (issue #8207).
+    expect(row["riskHistory"]).toEqual([
+      { at: "2026-10-14T12:00:00.000Z", score: 50 },
+    ]);
     expect(row["criticality"]).toBeUndefined();
 
     const contributions: Array<SecurityEntityRiskContribution> = row[
@@ -461,6 +464,43 @@ describe("recording what was found", () => {
           return item.sourceKey === `rule:${RULE_A.toString()}`;
         },
       )!.hits,
+    ).toBe(2);
+  });
+
+  test("a rule's firing handed again adds its risk once, and writes nothing the second time (#10489)", async () => {
+    const firingKey: string = "run:1760432400000:each:0f3a5c7e9b1d2468";
+
+    await SecurityEntityRiskRecorder.record([finding({ firingKey })]);
+
+    expect(world.spies.create).toHaveBeenCalledTimes(1);
+    world.spies.update.mockClear();
+
+    const again: SecurityEntityRiskRecordResult =
+      await SecurityEntityRiskRecorder.record([finding({ firingKey })]);
+
+    expect(again.entitiesUpdated).toBe(0);
+    expect(world.spies.update).not.toHaveBeenCalled();
+
+    const row: StoredRow = rowOf("alice@corp.example")!;
+    const kept: SecurityEntityRiskContribution = (
+      row["contributions"] as Array<SecurityEntityRiskContribution>
+    )[0]!;
+
+    expect(kept.hits).toBe(1);
+    expect(kept.firingKeys).toEqual([firingKey]);
+    expect(row["riskScore"]).toBe(50);
+
+    // A new firing of the same rule counts, as any repeat does.
+    await SecurityEntityRiskRecorder.record([
+      finding({ firingKey: "run:1760432460000:each:0f3a5c7e9b1d2468" }),
+    ]);
+
+    expect(
+      (
+        rowOf("alice@corp.example")![
+          "contributions"
+        ] as Array<SecurityEntityRiskContribution>
+      )[0]!.hits,
     ).toBe(2);
   });
 
@@ -793,8 +833,8 @@ describe("the refresh", () => {
         "riskHistory"
       ] as Array<SecurityEntityRiskHistoryPoint>,
     ).toEqual([
-      { day: "2026-10-14", score: 75 },
-      { day: "2026-10-16", score: 25 },
+      { at: "2026-10-14T12:00:00.000Z", score: 75 },
+      { at: "2026-10-16T12:00:00.000Z", score: 25 },
     ]);
     // Which projects are due is read first; each is then refreshed under its lock.
     expect(world.order).toEqual([

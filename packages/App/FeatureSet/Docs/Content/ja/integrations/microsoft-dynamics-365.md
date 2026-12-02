@@ -104,11 +104,11 @@ Dataverse には Jira のラベルのようなものがないため、サポー�
 
 OneUptime → Dynamics 365 のテンプレートは、**プライベートインシデント** が付いたインシデントや **プライベートアラート** が付いたアラートを Dynamics 365 に送りません。レコードも、その状態も、メモも、オンにしない限り送られません。[テンプレートの動作を変更する](#テンプレートの動作を変更する) を参照してください。
 
-**モニターは自動でアラートを発生させ、その数は多くなることがあります。** **Create a Dynamics 365 case when an alert is created** は、そのすべてにサポート案件を作成します。すべてのアラートにサポート案件が必要なわけではないなら、トリガーとワークフローの残りの部分の間に **If / Else** ブロックを置き (たとえば `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}` で判定)、その **Yes** 側だけを先に接続します。
+**モニターは自動でアラートを発生させ、その数は多くなることがあります。** **Create a Dynamics 365 case when an alert is created** は、そのすべてにサポート案件を作成します。すべてのアラートにサポート案件が必要なわけではないなら、トリガーとワークフローの残りの部分の間に **条件分岐** ブロックを置き (たとえば `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}` で判定)、その **はい** 側だけを先に接続します。
 
 ### テンプレートが尋ねる内容
 
-作成ウィザードの **設定** ステップでは、最大 7 つの値を尋ねられます。どのテンプレートも最初の 5 つ (Dynamics 365 の設定) を尋ね、サポート案件を作成する 2 つのテンプレートは最後の 2 つも尋ねます。このステップは、何かを作成する前に Dynamics 365 の各設定の形式を確認し、代わりに入力すべきものを示します。形式の誤った値は、実行するまでどこでもエラーにならないためです。
+作成ウィザードの **設定** ステップでは、最大 8 つの値を尋ねられます。どのテンプレートも最初の 5 つ (Dynamics 365 の設定) を尋ね、サポート案件を作成する 2 つのテンプレートは最後の 3 つも尋ねます (最後の 1 つは省略可能です)。このステップは、何かを作成する前に Dynamics 365 の各設定の形式を確認し、代わりに入力すべきものを示します。形式の誤った値は、実行するまでどこでもエラーにならないためです。
 
 - **Dynamics 365 Environment URL** — 環境のアドレス。例: `https://yourorg.crm.dynamics.com`。[Power Platform 管理センター](https://admin.powerplatform.microsoft.com/) の **Environments**、自分の環境、**Environment URL** で確認できます。アドレスのみを入力し、`/api/data/v9.2` で終わる Web API のエンドポイントは使わず、末尾にスラッシュを付けません。
 - **Directory (Tenant) ID** — アプリの登録の **Overview** ページから。
@@ -117,10 +117,11 @@ OneUptime → Dynamics 365 のテンプレートは、**プライベートイン
 - **Case Link Column** — リンク列の論理名。例: `new_oneuptimelink`。
 - **Customer for New Cases** — サポート案件を作成する 2 つのテンプレートだけが尋ねます。すべてのサポート案件には顧客が必要ですが、OneUptime のインシデントには顧客がないため、新しいサポート案件はすべて 1 つの顧客に対して作成されます。取引先企業の ID を貼り付けるか、取引先担当者の場合は `contacts(<id>)` を貼り付けます。Dynamics 365 でレコードを開くと、アドレスの `id=` の後の部分が ID です。
 - **OneUptime URL** — サポート案件を作成する 2 つのテンプレートだけが尋ねます。OneUptime を開くアドレスで、例は `https://oneuptime.com` です。サポート案件の説明は、これを使ってインシデントやアラートにリンクします。
+- **Configuration Item Column** — 省略可能で、サポート案件を作成する 2 つのテンプレートだけが尋ねます。Dynamics 365 でサポート案件ごとに 1 つの構成アイテムが必要な場合に使う、Case テーブルのテキスト列の論理名です。例: `new_configurationitem`。新しいサポート案件は、インシデントやアラートの影響を受けるリソースのうち、`CONFIGURATION_ITEM_PRECEDENCE` が選んだ 1 つの名前をこの列に書き込みます。列を使わない場合は空欄のままにします。
 
 **テンプレートのサインイン方法。** ウィザードは、テナント、クライアント ID、シークレットを、ワークフローの **ワークフロー変数** にある 1 つの [OAuth 2.0 変数](/docs/workflows/variables#oauth-20-変数自動で更新されるトークン) `dynamicsAccessToken` に保存します。内容は Client Credentials、トークン URL `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`、スコープ `<environment URL>/.default`、そしてリクエスト本文で送信され暗号化して保存されるクライアントシークレットです。Dynamics 365 へのすべての呼び出しは `Authorization: Bearer {{local.variables.dynamicsAccessToken}}` を送信します。OneUptime は、ステップが最初に必要とするときにトークンを取得し、期限切れの前に新しいトークンを取得し、実行ログとステップのトレースでは `[REDACTED]` に置き換えます。
 
-何かを実行する前にサインインを確認するには、**ワークフロー変数** を開き、`dynamicsAccessToken` の **表示** をクリックしてから **今すぐ更新** をクリックします。**Access Token Fetched** と表示されれば、アプリの登録は正しく設定されています。そうでなければ、`AADSTS7000215: Invalid client secret provided` のような Microsoft Entra ID のエラーが問題点を示します。
+何かを実行する前にサインインを確認するには、**ワークフロー変数** を開き、`dynamicsAccessToken` の **表示** をクリックしてから **今すぐ更新** をクリックします。**アクセストークンを取得しました** と表示されれば、アプリの登録は正しく設定されています。そうでなければ、`AADSTS7000215: Invalid client secret provided` のような Microsoft Entra ID のエラーが問題点を示します。
 
 各ワークフローは個別のコピーを持ちます。クライアントシークレットを交換するときは、すべての Dynamics 365 ワークフローで `dynamicsAccessToken` を開き、**認証情報を更新** を使います。
 
@@ -133,7 +134,7 @@ OneUptime → Dynamics 365 のテンプレートは、**プライベートイン
 4. **ワークフローを作成** をクリックします。ワークフローはすべてオフの状態で作成されます。**ビルダー** の上部で **有効** をオンにしてください。
 :::
 
-まず **Create a Dynamics 365 case when an incident is declared** (アラートの場合は **Create a Dynamics 365 case when an alert is created**) から始めてください。同じ種類のほかの OneUptime → Dynamics 365 テンプレートは、このテンプレートが書き込むリンクでサポート案件を見つけます。オンにして、テスト用のインシデントを宣言するかテスト用のアラートを作成し、ワークフローの **ログ → 実行履歴** を開きます。実行は **実行済み** で終わり、最後のステップ `create-case-1` の **Response Body** に、 `CAS-01001-X1Y2Z3` のような新しいサポート案件の `ticketnumber` が含まれるはずです。
+まず **Create a Dynamics 365 case when an incident is declared** (アラートの場合は **Create a Dynamics 365 case when an alert is created**) から始めてください。同じ種類のほかの OneUptime → Dynamics 365 テンプレートは、このテンプレートが書き込むリンクでサポート案件を見つけます。オンにして、テスト用のインシデントを宣言するかテスト用のアラートを作成し、ワークフローの **実行履歴** を開きます。実行は **実行済み** で終わり、最後のステップ `create-case-1` の **レスポンスボディ** に、 `CAS-01001-X1Y2Z3` のような新しいサポート案件の `ticketnumber` が含まれるはずです。
 
 ### Dynamics 365 → OneUptime のテンプレートを接続する
 
@@ -181,10 +182,10 @@ Dynamics 365 → OneUptime のテンプレート (インシデント用 3 つ、
 
 ### 動作を確認する
 
-各実行の **ステップ** にはテンプレートが何をしたかが示されるので、 **ログ → 実行履歴** で実行を開き、どう終わったかを見てください:
+各実行の **ステップ** にはテンプレートが何をしたかが示されるので、 **実行履歴** で実行を開き、どう終わったかを見てください:
 
 - **実行済み**: 処理を完了しました。最後のステップにサポート案件、インシデント、またはアラートが示されます。
-- **実行済み** で、 **Check With JavaScript** ステップが **No** に進んだ: 意図的にイベントをスキップしました。そのステップに理由が示されます。サポート案件がこの種類のレコードにリンクされていない、メモが相手側から来た、レコードがプライベートである、新しい状態ではサポート案件がクローズされない、のいずれかです。
+- **実行済み** で、 **JavaScript でチェック** ステップが **いいえ** に進んだ: 意図的にイベントをスキップしました。そのステップに理由が示されます。サポート案件がこの種類のレコードにリンクされていない、メモが相手側から来た、レコードがプライベートである、新しい状態ではサポート案件がクローズされない、のいずれかです。
 - **エラー**: ステップが失敗しました。 **ステップ** にあるその項目に理由が示されます。Dynamics 365 への呼び出しの場合は、Dynamics 365 の応答も含まれます。
 - `link-case-1` で **エラー**: サポート案件からレコードを作成するテンプレートがレコードを作成したものの、Dynamics 365 がリンクを受け付けなかったため、ほかのテンプレートがまだ見つけられません。サポート案件の列にリンクを手動で入力してください。
 
@@ -221,7 +222,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 ### テンプレートの動作を変更する
 
-ワークフローの **ビルダー** を開き、変更したいブロックをクリックします。変更することが多い設定は、スクリプト冒頭の定数です。**Check With JavaScript** ブロックの **JavaScript Code** の、共有ヘルパーブロックのすぐ下にあります。インシデント版とアラート版は、同じブロックに同じ定数を持っています。
+ワークフローの **ビルダー** を開き、変更したいブロックをクリックします。変更することが多い設定は、スクリプト冒頭の定数です。**JavaScript でチェック** ブロックの **JavaScript コード** の、共有ヘルパーブロックのすぐ下にあります。インシデント版とアラート版は、同じブロックに同じ定数を持っています。
 
 | 定数 | テンプレートとブロック | 制御する内容 |
 | --- | --- | --- |
@@ -229,6 +230,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Dynamics 365 のサポート案件を作成 — `prepare-case-1` | プロジェクトの重大度は、順序に従ってサポート案件の優先度に割り振られます。最も重大なものは High (`1`)、最も軽いものは Low (`3`)、その間は Normal (`2`) のサポート案件になります。重大度を小文字の名前で指定すると、優先度を自分で選べます。例: `{ 'major incident': 1 }`。`DEFAULT_PRIORITY` (`2`) は、プロジェクトの一覧にない重大度や、重大度が一つしかないプロジェクトに使われます。 |
 | `CASE_ORIGIN`, `CASE_TYPE` | Dynamics 365 のサポート案件を作成 — `prepare-case-1` | 新しいサポート案件の `caseorigincode` (`3`、Web) と `casetypecode` (`2`、Problem)。ほかの列を設定するには、同じスクリプトの `CASE` に論理名で追加します。 |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Dynamics 365 のサポート案件を作成 — `prepare-case-1` | Case テーブル自体の上限である 200 文字と 2000 文字。どれだけ切り詰められても、説明には OneUptime へのリンクが残ります。Case テーブルでより多く許可している場合は上げてください。 |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Dynamics 365 のサポート案件を作成 — `prepare-case-1` | 構成アイテムの列に入る影響を受けるリソース。リストのうちレコードがリンクしている最初の種類の、名前順で最初のものです。リストはダッシュボードの順序に従い、ホストが先頭で、モニターは末尾に移されています。そのため、Kubernetes クラスターを監視するモニターのサポート案件にはクラスターの名前が入ります。サポート案件を開くときに一度だけ選ばれ、100 文字で切り詰められます。どちらの場合も、サポート案件の説明にはすべての影響を受けるリソースが記載されます。 |
 | `RESOLVED_CASE_STATUS` | Dynamics 365 のサポート案件を解決 — `plan-case-1` | 解決されたレコードがサポート案件をクローズするときのステータス。`5` は Problem Solved、`1000` は Information Provided です。 |
 | `STATE_TO_CASE_STATUS` | Dynamics 365 のサポート案件を解決 — `plan-case-1` | 独自の解決済みの状態で、状態の名前によって、別の解決済みステータスでサポート案件をクローズします。 `{ Closed: 1000 }` は Information Provided としてクローズします。サポート案件が変わるのはレコードが解決されたときだけで、Researching のようなアクティブなステータスが設定されることはありません。 |
 | `PRIORITY_RANK` | Dynamics 365 のサポート案件から作成 — `prepare-incident-1`、`prepare-alert-1` | サポート案件の優先度 (`1` High、`2` Normal、`3` Low) を、`0` (最も重大な重大度)、`1`、`2` (最も軽い重大度) に対応付けます。一覧にない優先度は中央になります。新しいプロジェクトにある二つのアラートの重大度では、`2: 1` を `2: 0` に変えない限り、Normal は Low になります。 |
@@ -269,9 +271,9 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 ### インシデントごとにサポート案件を作成する
 
 :::steps
-1. `Incidents to Dynamics 365` という名前のワークフローをゼロから作成します。点線のブロックをクリックし、**On Create Incident** トリガーを追加します。その **Fields to pass on** は **タイトル** から始まります。**フィールドを追加** をクリックし、**説明** と **インシデント番号** を選びます。ID は常に引き渡されます。
-2. **コンポーネントを追加** をクリックし、**API Post (JSON)** ブロックを追加して、トリガーの **Success** の点をそのブロックに接続します。**識別子** を `create-case`、**URL** を `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber` に設定します。
-3. **その他の項目** で、**Request Headers** を次のように設定します:
+1. `Incidents to Dynamics 365` という名前のワークフローをゼロから作成します。点線のブロックをクリックし、**インシデントの作成時** トリガーを追加します。その **引き渡すフィールド** は **タイトル** から始まります。**フィールドを追加** をクリックし、**説明** と **インシデント番号** を選びます。ID は常に引き渡されます。
+2. **コンポーネントを追加** をクリックし、**API 呼び出し POST (JSON)** ブロックを追加して、トリガーの **成功** の点をそのブロックに接続します。**識別子** を `create-case`、**URL** を `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber` に設定します。
+3. **その他の項目** で、**リクエストヘッダー** を次のように設定します:
 
    ```json
    {
@@ -284,7 +286,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
    }
    ```
 
-4. **Request Body** に、サポート案件が属する取引先企業の GUID を使ってサポート案件を設定します:
+4. **リクエストボディ** に、サポート案件が属する取引先企業の GUID を使ってサポート案件を設定します:
 
    ```json
    {
@@ -297,7 +299,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
    }
    ```
 
-5. **有効** をオンにし、テスト用のインシデントを宣言して、**ログ → 実行履歴** を開きます。`create-case` ステップに `201` と、新しい `incidentid` と `ticketnumber` を含む本文が表示されます。
+5. **有効** をオンにし、テスト用のインシデントを宣言して、**実行履歴** を開きます。`create-case` ステップに `201` と、新しい `incidentid` と `ticketnumber` を含む本文が表示されます。
 :::
 
 すべてのサポート案件には顧客が必要なので、`customerid` は必須です。取引先企業と取引先担当者のどちらも指せるため、`customerid_account@odata.bind` または `customerid_contact@odata.bind` と正確に書きます。`Prefer: return=representation` を付けると、応答がサポート案件そのものを含む `201` になり、次のブロックが `{{local.components.create-case.returnValues.response-body.incidentid}}` を読み取れます。付けない場合、Dynamics 365 は本文なしの `204` を返します。
@@ -306,7 +308,7 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 ### 優先度とステータスを対応付ける
 
-Dynamics 365 の `severitycode` には選択肢が 1 つしかないため、代わりに `prioritycode` を設定し、重大度ごとの優先度にするには **If / Else** ブロックでインシデントの重大度ごとに分岐します。次の列は数値として送ります:
+Dynamics 365 の `severitycode` には選択肢が 1 つしかないため、代わりに `prioritycode` を設定し、重大度ごとの優先度にするには **条件分岐** ブロックでインシデントの重大度ごとに分岐します。次の列は数値として送ります:
 
 | 列 | 値 |
 | --- | --- |
@@ -323,15 +325,15 @@ Dynamics 365 の `severitycode` には選択肢が 1 つしかないため、代
 これは 2 つ目のワークフローとして構築し、ここでの失敗がサポート案件の作成を妨げないようにします。
 
 :::steps
-1. **On Update Incident** トリガーを持つ `Close Dynamics 365 cases` という名前のワークフローを作成します。**Fields to watch** で **フィールドを追加** をクリックして **現在のインシデントの状態** を選びます。**Fields to pass on** で **フィールドを追加** をクリックし、**現在のインシデントの状態** を開いて **解決済みの状態** を選びます。
-2. **If / Else** ブロックを追加します: **Value to check** を `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`、**Comparison** を **is true** にします。
-3. その **Yes** 側の後に、**識別子** が `find-case` で、`Prefer` を除いた同じヘッダーと次の **URL** を持つ **API Get (JSON)** ブロックを追加します:
+1. **インシデントの更新時** トリガーを持つ `Close Dynamics 365 cases` という名前のワークフローを作成します。**監視するフィールド** で **フィールドを追加** をクリックして **現在のインシデントの状態** を選びます。**引き渡すフィールド** で **フィールドを追加** をクリックし、**現在のインシデントの状態** を開いて **解決済みの状態** を選びます。
+2. **条件分岐** ブロックを追加します: **確認する値** を `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`、**比較** を **が真** にします。
+3. その **はい** 側の後に、**識別子** が `find-case` で、`Prefer` を除いた同じヘッダーと次の **URL** を持つ **API 呼び出し GET (JSON)** ブロックを追加します:
 
    ```text
    https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid&$filter=new_oneuptimelink%20eq%20'oneuptime-incident-{{local.components.incident-on-update-1.returnValues.model._id}}'
    ```
 
-4. その後に、同じヘッダーと次の本文で `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident` に送る **API Post (JSON)** ブロックを追加します:
+4. その後に、同じヘッダーと次の本文で `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident` に送る **API 呼び出し POST (JSON)** ブロックを追加します:
 
    ```json
    {
@@ -347,7 +349,7 @@ Dynamics 365 の `severitycode` には選択肢が 1 つしかないため、代
 
 URL は書かれたとおりに送信されるため、`$filter` のスペースは `%20` と書いています。クエリは `value` のリストで応答し、`value[0]` が最初のサポート案件です。`Status` は Resolved 状態の `statuscode` で、`5` は Problem Solved です。
 
-解決には `statecode` の `PATCH` ではなく `CloseIncident` を使ってください。解決済みのサポート案件に必要な Case Resolution を記録し、管理者がステータスの遷移を設定している環境では `PATCH` が拒否されるためです。優先度やタイトルなどそれ以外の変更には、`https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` に **API Patch (JSON)** ブロックを送り、新しいサポート案件の作成を防ぐ `If-Match: *` ヘッダーと、変更する列だけを含めます。
+解決には `statecode` の `PATCH` ではなく `CloseIncident` を使ってください。解決済みのサポート案件に必要な Case Resolution を記録し、管理者がステータスの遷移を設定している環境では `PATCH` が拒否されるためです。優先度やタイトルなどそれ以外の変更には、`https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` に **API 呼び出し PATCH (JSON)** ブロックを送り、新しいサポート案件の作成を防ぐ `If-Match: *` ヘッダーと、変更する列だけを含めます。
 
 ### Dynamics 365 から変更を受け取る
 
@@ -362,8 +364,8 @@ URL は書かれたとおりに送信されるため、`$filter` のスペース
 
    セルフホストのインストールでは、URL に独自のホストが入ります。URL はパスワードと同じように扱ってください。URL を持つ人は誰でもワークフローを開始できます。漏れた場合は、同じ場所で **URL をリセット** をクリックすると、古い URL はすぐに使えなくなります。
 
-3. ほかの何よりも先に共有シークレットを確認する **If / Else** ブロックを追加します: **Value to check** に `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`、**Comparison** に **is equal to**、**Compare with** にシークレットのグローバル変数に保存した自分で決めた値を設定します。
-4. その **Yes** 側の後に、**Update One Incident** ブロックを追加します。**Query** を `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}` に、**Data (JSON Object)** を新しい `currentIncidentStateId` などの変更内容に設定します。クエリ `{"name": "Resolved"}` を持つ **Find One Incident State** ブロックで、その ID を `{{local.components.incident-state-find-one-1.returnValues.model._id}}` として得られます。
+3. ほかの何よりも先に共有シークレットを確認する **条件分岐** ブロックを追加します: **確認する値** に `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`、**比較** に **と等しい**、**比較対象** にシークレットのグローバル変数に保存した自分で決めた値を設定します。
+4. その **はい** 側の後に、**インシデントを更新（1 件）** ブロックを追加します。**クエリ** を `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}` に、**データ (JSON オブジェクト)** を新しい `currentIncidentStateId` などの変更内容に設定します。クエリ `{"name": "Resolved"}` を持つ **インシデントの状態を検索（1 件）** ブロックで、その ID を `{{local.components.incident-state-find-one-1.returnValues.model._id}}` として得られます。
 
 オンにしてから、Dynamics 365 から呼び出されるようにします:
 
@@ -378,7 +380,7 @@ Microsoft Dataverse コネクタはプレミアムです。フローの所有者
 @tab Dataverse webhook
 1. [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) でワークフローの URL を登録します: **Register New WebHook** を、**HttpHeader** 認証と `X-OneUptime-Secret` ヘッダーで登録します。
 2. `incident` に対する **Update** メッセージのステップを、必要な列に限定した **Filtering Attributes**、**PostOperation**、**Asynchronous** で登録します。
-3. ワークフローでペイロードを読み取ります。これはプラグインの実行コンテキストで、`InputParameters` は `{key, value}` のペアのリスト、変更された行は `Target` の下にあります。読み取るには **Run Custom JavaScript** ブロックが最も簡単です。
+3. ワークフローでペイロードを読み取ります。これはプラグインの実行コンテキストで、`InputParameters` は `{key, value}` のペアのリスト、変更された行は `Target` の下にあります。読み取るには **カスタム JavaScript を実行** ブロックが最も簡単です。
 
 Dataverse が呼び出すのはポート 80 と 443 だけで、応答を 60 秒待ち、`502`、`503`、`504` の場合に限って 1 回だけ再試行します。更新には変更された列しか含まれないため、それ以外の列にはポストイメージを登録してください。
 :::
@@ -389,17 +391,17 @@ Dataverse が呼び出すのはポート 80 と 443 だけで、応答を 60 秒
 
 | インシデント | アラート |
 | --- | --- |
-| **On Create Incident** (`incident-on-create-1`) | **On Create Alert** (`alert-on-create-1`) |
-| **On Update Incident** (`incident-on-update-1`) | **On Update Alert** (`alert-on-update-1`) |
+| **インシデントの作成時** (`incident-on-create-1`) | **アラートの作成時** (`alert-on-create-1`) |
+| **インシデントの更新時** (`incident-on-update-1`) | **アラートの更新時** (`alert-on-update-1`) |
 | `incidentNumber`, `currentIncidentState`, `incidentSeverity` | `alertNumber`, `currentAlertState`, `alertSeverity` |
-| **Find One Incident State** | **Find One Alert State** |
-| **Update One Incident** | **Update One Alert** |
+| **インシデントの状態を検索（1 件）** | **アラートの状態を検索（1 件）** |
+| **インシデントを更新（1 件）** | **アラートを更新（1 件）** |
 
-ワークフローのトリガーはちょうど 1 つなので、インシデントとアラートにはそれぞれ別のワークフローが必要です。両方に同じ Dynamics 365 の処理を行うには、**Manual** トリガーを持つワークフローで一度だけ構築し、両方から **Execute Workflow** ブロックで開始します。
+ワークフローのトリガーはちょうど 1 つなので、インシデントとアラートにはそれぞれ別のワークフローが必要です。両方に同じ Dynamics 365 の処理を行うには、**手動** トリガーを持つワークフローで一度だけ構築し、両方から **別のワークフローを実行** ブロックで開始します。
 
 ## トラブルシューティング
 
-まず **ログ → 実行履歴** で失敗したステップを開きます。Microsoft のどちらのエンドポイントも問題を説明する JSON 本文で応答し、API ブロックはそれを `response-body` に保持します。
+まず **実行履歴** で失敗したステップを開きます。Microsoft のどちらのエンドポイントも問題を説明する JSON 本文で応答し、API ブロックはそれを `response-body` に保持します。
 
 :::details AADSTS70011 を伴う 400、スコープが無効
 スコープが、環境の URL の後に `/.default` を付けたものになっていません。Power Platform 管理センターから URL をコピーし、末尾のスラッシュと `/api/data/...` のパスを取り除いてください。
@@ -430,15 +432,15 @@ Dataverse が呼び出すのはポート 80 と 443 だけで、応答を 60 秒
 :::
 
 :::details 429 Too Many Requests
-Dataverse のサービス保護の制限では、任意の 5 分間にユーザーあたり約 6,000 件のリクエストと 20 分の実行時間が許可されます。応答には秒単位の `Retry-After` が含まれます。まとめて処理するワークフローには **Sleep** ブロックを入れるか、処理をスケジュールされたワークフローに移します。
+Dataverse のサービス保護の制限では、任意の 5 分間にユーザーあたり約 6,000 件のリクエストと 20 分の実行時間が許可されます。応答には秒単位の `Retry-After` が含まれます。まとめて処理するワークフローには **スリープ** ブロックを入れるか、処理をスケジュールされたワークフローに移します。
 :::
 
 :::details OneUptime に何も届かない
-`curl` で自分から Webhook の URL にリクエストを送り、**ログ → 実行履歴** で探します。自分のリクエストは届き Dynamics 365 のものは届かない場合は、上流を確認します。フロー自体の実行履歴や、Dataverse の Webhook の失敗した System Jobs です。
+`curl` で自分から Webhook の URL にリクエストを送り、**実行履歴** で探します。自分のリクエストは届き Dynamics 365 のものは届かない場合は、上流を確認します。フロー自体の実行履歴や、Dataverse の Webhook の失敗した System Jobs です。
 :::
 
 :::details ワークフローは実行されるのに、インシデントが変わらない
-**Update One Incident** ブロックは、クエリに一致するものがないと `Items Updated: 0` を報告します。これはエラーではなく成功です。リクエストの ID が本当に OneUptime のインシデントのものか、`_id` でクエリしているかを確認してください。
+**インシデントを更新（1 件）** ブロックは、クエリに一致するものがないと `Items Updated: 0` を報告します。これはエラーではなく成功です。リクエストの ID が本当に OneUptime のインシデントのものか、`_id` でクエリしているかを確認してください。
 :::
 
 ## 次のステップ

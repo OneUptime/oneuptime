@@ -59,11 +59,11 @@ flowchart TB
 
 ### 必要なものだけを与える
 
-読み取り専用のエクスポートに必要な権限は **Read Telemetry Service** の 1 つです。インベントリは独自の権限を持たず、テレメトリの権限を共有します。キーのページで **権限を追加** をクリックして選びます。値を書き戻すには **Edit Telemetry Service** も追加します。
+読み取り専用のエクスポートに必要な権限は **Read Inventory Item** の 1 つです。インベントリは独自の権限を持たず、テレメトリの権限を共有します。キーのページで **権限を追加** をクリックして選びます。値を書き戻すには **Edit Inventory Item** も追加します。
 
 ### キーをコピーする
 
-キーのページから **API キー** をコピーし、ジョブで使えるようにします。
+作成したときに OneUptime が一度だけ表示したキーを使い、ジョブで使えるようにします。
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-各ネットワークデバイスの `descriptiveAttributes` には、ホスト名、IP アドレス、シリアル番号、MAC アドレス、メーカー、モデル、ファームウェア、オペレーティングシステム、ロール、サイト、場所が入っています。下の [ネットワークデバイスの資産属性](#ネットワークデバイスの資産属性) を参照してください。インターフェースや隣接機器など、ポーラーが知っているその他の情報は Network Device のレコード自体にあります。`resourceId` をたどって `/api/network-device/:id/get-item` を呼ぶか、`/api/network-device/get-list` を直接取得します。
+各ネットワークデバイスの `descriptiveAttributes` には、ホスト名、IP アドレス、シリアル番号、MAC アドレス、メーカー、モデル、ファームウェア、オペレーティングシステム、ロール、サイト、場所が入っています。下の [ネットワークデバイスの資産属性](#ネットワークデバイスの資産属性) を参照してください。インターフェースや隣接機器など、ポーラーが知っているその他の情報は ネットワークデバイス のレコード自体にあります。`resourceId` をたどって `/api/network-device/:id/get-item` を呼ぶか、`/api/network-device/get-list` を直接取得します。
 
 ### CSV として
 
@@ -171,6 +171,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 | オペレーティングシステムの名前 | `os.name` | 報告する SDK からのみ。それ以外では `os.description` が OS を示します |
 | デバイスの種類 | `device.type` | 任意。同じ方法で付与します (`Hypervisor`、`Workstation`) |
 | 場所 | `device.location` | 任意。同じ方法で付与します (`Frankfurt DC, Rack B4`) |
+| セキュリティパッチレベル | `android.os.security_patch` | Android デバイスで。Android エージェントまたはそのデバイス管理サービスから |
 
 「はい」の項目はすべてコレクターの `resourcedetection` プロセッサーから得られ、OneUptime が生成する設定にすでに含まれています。
 
@@ -184,7 +185,7 @@ CMDB がすでにハードウェア識別子をキーにしているなら、`ho
 
 ## ネットワークデバイスの資産属性
 
-ネットワークデバイス (`entityType: network.device`) は Network Device のレコードから反映され、その `descriptiveAttributes` は同じ情報についてホストと同じキーを使います。そのため、行がサーバーでもスイッチでも、CMDB の 1 つの列にシリアル番号が入ります。
+ネットワークデバイス (`entityType: network.device`) は ネットワークデバイス のレコードから反映され、その `descriptiveAttributes` は同じ情報についてホストと同じキーを使います。そのため、行がサーバーでもスイッチでも、CMDB の 1 つの列にシリアル番号が入ります。
 
 | フィールド | キー | 出どころ |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ ENTITY-MIB の行はデバイスの最初の SNMP ウォークの後に埋まり
 
 ホスト名が IP アドレスになることはありません。アドレスでしか名前が付かないデバイスには `host.ip` があり、`host.name` はありません。SNMP ウォークがシステム名を報告すると、次の処理で `host.name` が入ります。
 
-これらの値は 15 分ごとに Network Device のレコードからコピーされ、前の値に追加されるのではなく前の値を **置き換えます**。そのため、デバイスで消された値 (たとえば削除された MAC アドレス) はインベントリ項目からも消えます。
+これらの値は 15 分ごとに ネットワークデバイス のレコードからコピーされ、前の値に追加されるのではなく前の値を **置き換えます**。そのため、デバイスで消された値 (たとえば削除された MAC アドレス) はインベントリ項目からも消えます。
 
 *利用可能なアップグレード* のバージョンはありません。SNMP にはそのための標準オブジェクトがないため、OneUptime はデバイスが実行しているバージョンを記録します。
 
@@ -232,9 +233,9 @@ ENTITY-MIB の行はデバイスの最初の SNMP ウォークの後に埋まり
 
 ## 書き戻し
 
-同じエンドポイントは書き込みも受け付けるため、同期で `customFields` に値を送れます。たとえば、CMDB がすでに管理している資産タグを、対応する OneUptime の項目に付与できます。それにはキーに **Edit Telemetry Service** が必要です。
+同じエンドポイントは書き込みも受け付けるため、同期で `customFields` に値を送れます。たとえば、CMDB がすでに管理している資産タグを、対応する OneUptime の項目に付与できます。それにはキーに **Edit Inventory Item** が必要です。
 
-OneUptime から見えないものの項目も、`POST /api/inventory-item` で追加できます。`entityType` に `external.service`、`external.database`、`appliance` のいずれかを、そして `displayName` を指定します。識別キーは OneUptime が計算し、これらの項目が期限切れになることはありません。これには **Create Telemetry Service** を持つキーが必要です。
+OneUptime から見えないものの項目も、`POST /api/inventory-item` で追加できます。`entityType` に `external.service`、`external.database`、`appliance` のいずれかを、そして `displayName` を指定します。識別キーは OneUptime が計算し、これらの項目が期限切れになることはありません。これには **Create Inventory Item** を持つキーが必要です。
 
 ## トラブルシューティング
 
@@ -243,7 +244,7 @@ OneUptime Cloud では、API キーはプロジェクトが **Growth** 以上の
 :::
 
 :::details すべてのリクエストが 422 You do not have permissions を返す
-キーにインベントリを読み取る権限がありません。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。[始める前に](#始める前に) のとおり、キーのページで **Read Telemetry Service** を追加してください。
+キーにインベントリを読み取る権限がありません。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。[始める前に](#始める前に) のとおり、キーのページで **Read Inventory Item** を追加してください。
 :::
 
 :::details 必要な列がないまま一覧が返ってくる

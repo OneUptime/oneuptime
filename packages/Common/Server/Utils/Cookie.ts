@@ -20,9 +20,77 @@ import {
 } from "../../Types/Dashboard/MasterPassword";
 import CaptureSpan from "./Telemetry/CaptureSpan";
 import RequestTransport from "./RequestTransport";
+import { IdentityRoute } from "../../ServiceRoute";
 
 // The default life of an SSO sign-in's proof: thirty days.
 const SSO_SIGN_IN_LIFETIME_IN_DAYS: number = 30;
+
+/*
+ * The cookie that says which session a browser holds, for its sign-out and
+ * nothing else (JSONWebToken.signSessionSignOutToken, issue #8638). The
+ * server rotates the refresh token at every renewal and keeps only the new
+ * one, and the access-token cookie lives fifteen minutes: after a renewal
+ * whose answer the browser never got, its sign-out would otherwise carry
+ * nothing that names its session, and the session would stay signed in on
+ * the server. Set beside the refresh token and for as long, HttpOnly and
+ * SameSite=Strict, read only by POST /identity/logout.
+ */
+export const SESSION_SIGN_OUT_COOKIE_NAME: string = "user-sign-out";
+
+/*
+ * Where a browser signs out - POST /identity/logout, the address the
+ * dashboards post their sign-out to (UserUtil.logout, IDENTITY_URL) - and
+ * the only path the sign-out cookie is sent to. So no other request carries
+ * it, and a renewal that is refused, which clears the cookies it was sent,
+ * leaves it for the sign-out the dashboard sends next.
+ */
+export const SESSION_SIGN_OUT_COOKIE_PATH: string = `${IdentityRoute.toString()}/logout`;
+
+/*
+ * Where a status page signs its reader out, before the page's id: every
+ * host that serves a status page - the installation's own address, a
+ * custom domain - passes /status-page-identity-api to the identity
+ * service (Nginx/default.conf.template), and the page posts its sign-out
+ * there, on its own host. Each page's sign-out cookie is sent only to its
+ * own sign-out (getStatusPageSessionSignOutPath), and a refused renewal,
+ * which clears the page's cookies, never sees it (issue #8671).
+ */
+export const STATUS_PAGE_SIGN_OUT_COOKIE_PATH_PREFIX: string =
+  "/status-page-identity-api/logout";
+
+/*
+ * Where a dashboard's public link calls its server: every host that serves
+ * the link - the installation's own address and every custom domain of the
+ * dashboard - passes /public-dashboard-api to the app (Nginx/
+ * default.conf.template). A dashboard private user's session cookies are
+ * sent only there (setDashboardPrivateUserCookie), never to the rest of a
+ * host the dashboard shares with OneUptime's own pages.
+ */
+export const PUBLIC_DASHBOARD_API_COOKIE_PATH: string = "/public-dashboard-api";
+
+/*
+ * Where a dashboard's public link signs its private user out, before the
+ * dashboard's id (Types/Dashboard/DashboardPrivateUserSignIn): the only path
+ * its sign-out cookie is sent to.
+ */
+export const DASHBOARD_PRIVATE_USER_SIGN_OUT_COOKIE_PATH_PREFIX: string = `${PUBLIC_DASHBOARD_API_COOKIE_PATH}/private-user/logout`;
+
+/*
+ * Where a form's public link calls its server (#10249): its page, on the
+ * installation's own address (/accounts/form/<share key>) and on every
+ * custom domain of the form, calls /api/form - the form itself, its
+ * submissions and its private user's sign-in alike. A form private user's
+ * session cookies are sent only there (setFormPrivateUserCookie), never
+ * to the rest of a host the form shares with OneUptime's own pages.
+ */
+export const FORM_API_COOKIE_PATH: string = "/api/form";
+
+/*
+ * Where a form's public link signs its private user out, before the form's
+ * id (Types/Form/FormPrivateUserSignIn): the only path its sign-out cookie
+ * is sent to.
+ */
+export const FORM_PRIVATE_USER_SIGN_OUT_COOKIE_PATH_PREFIX: string = `${FORM_API_COOKIE_PATH}/private-user/logout`;
 
 export default class CookieUtil {
   // set cookie with express response
@@ -265,6 +333,27 @@ export default class CookieUtil {
       httpOnly: true,
     });
 
+    /*
+     * Which session this browser holds, for its sign-out only
+     * (SESSION_SIGN_OUT_COOKIE_NAME): renewed with the refresh token, for
+     * as long, and never sent anywhere but the sign-out.
+     */
+    CookieUtil.setCookie(
+      res,
+      CookieUtil.getSessionSignOutKey(),
+      JSONWebToken.signSessionSignOutToken({
+        userId: user.id!,
+        sessionId: sessionId,
+        expiresInSeconds: refreshTokenTtl / 1000,
+      }),
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: SESSION_SIGN_OUT_COOKIE_PATH,
+      },
+    );
+
     if (user.id) {
       // set user id cookie
       CookieUtil.setCookie(res, CookieName.UserID, user.id!.toString(), {
@@ -393,6 +482,28 @@ export default class CookieUtil {
       {
         maxAge: refreshTokenTtl,
         httpOnly: true,
+      },
+    );
+
+    /*
+     * Which session this browser holds on this page, for its sign-out on
+     * this page only (issue #8671): renewed with the refresh token, for as
+     * long, and sent to nothing but the page's sign-out.
+     */
+    CookieUtil.setCookie(
+      res,
+      CookieUtil.getStatusPageSessionSignOutKey(statusPageId),
+      JSONWebToken.signStatusPageSessionSignOutToken({
+        statusPageId: statusPageId,
+        userId: user.id!,
+        sessionId: sessionId,
+        expiresInSeconds: refreshTokenTtl / 1000,
+      }),
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: CookieUtil.getStatusPageSessionSignOutPath(statusPageId),
       },
     );
 
@@ -569,6 +680,396 @@ export default class CookieUtil {
     return `${CookieName.DashboardMasterPassword}-${id.toString()}`;
   }
 
+  /*
+   * A dashboard private user's session on one dashboard's public link
+   * (#10250), in three cookies named after the dashboard, so a browser holds
+   * one session per dashboard and per host - a cookie is its host's alone,
+   * so a custom domain and OneUptime's own address each sign in on their
+   * own:
+   *
+   *   - the access token (JsonWebTokenPurpose.DashboardPrivateUserSession),
+   *     for fifteen minutes;
+   *   - the refresh token, which renews it, for as long as the session;
+   *   - the sign-out cookie (DashboardPrivateUserSessionSignOut), for as
+   *     long, sent only to the dashboard's own sign-out.
+   *
+   * Every one is HttpOnly, SameSite=Strict - a page of another site never
+   * has a browser send them, so no other site can read the dashboard or
+   * sign its reader out - and Secure whenever the browser reached OneUptime
+   * over HTTPS (setCookie). The access and refresh tokens are sent only to
+   * the public link's API (PUBLIC_DASHBOARD_API_COOKIE_PATH), never to the
+   * rest of the host. Returns the access token.
+   */
+  @CaptureSpan()
+  public static setDashboardPrivateUserCookie(data: {
+    expressResponse: ExpressResponse;
+    dashboardId: ObjectID;
+    // The DashboardPrivateUser whose session it is.
+    privateUserId: ObjectID;
+    sessionId: ObjectID;
+    refreshToken: string;
+    refreshTokenExpiresAt: Date;
+    accessTokenExpiresInSeconds?: number | undefined;
+  }): string {
+    const accessTokenExpiresInSeconds: number =
+      data.accessTokenExpiresInSeconds ||
+      CookieUtil.DEFAULT_ACCESS_TOKEN_EXPIRY_SECONDS;
+
+    const token: string = JSONWebToken.signDashboardPrivateUserSessionToken({
+      dashboardId: data.dashboardId,
+      userId: data.privateUserId,
+      sessionId: data.sessionId,
+      expiresInSeconds: accessTokenExpiresInSeconds,
+    });
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getDashboardPrivateUserTokenKey(data.dashboardId),
+      token,
+      {
+        maxAge: accessTokenExpiresInSeconds * 1000,
+        httpOnly: true,
+        sameSite: "strict",
+        path: PUBLIC_DASHBOARD_API_COOKIE_PATH,
+      },
+    );
+
+    const refreshTokenTtl: number = Math.max(
+      data.refreshTokenExpiresAt.getTime() - Date.now(),
+      0,
+    );
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getDashboardPrivateUserRefreshTokenKey(data.dashboardId),
+      data.refreshToken,
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: PUBLIC_DASHBOARD_API_COOKIE_PATH,
+      },
+    );
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getDashboardPrivateUserSignOutKey(data.dashboardId),
+      JSONWebToken.signDashboardPrivateUserSessionSignOutToken({
+        dashboardId: data.dashboardId,
+        userId: data.privateUserId,
+        sessionId: data.sessionId,
+        expiresInSeconds: refreshTokenTtl / 1000,
+      }),
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: CookieUtil.getDashboardPrivateUserSignOutPath(data.dashboardId),
+      },
+    );
+
+    return token;
+  }
+
+  @CaptureSpan()
+  public static getDashboardPrivateUserTokenKey(dashboardId: ObjectID): string {
+    return `${CookieName.DashboardPrivateUserToken}-${dashboardId.toString()}`;
+  }
+
+  @CaptureSpan()
+  public static getDashboardPrivateUserRefreshTokenKey(
+    dashboardId: ObjectID,
+  ): string {
+    return `${CookieName.DashboardPrivateUserRefreshToken}-${dashboardId.toString()}`;
+  }
+
+  @CaptureSpan()
+  public static getDashboardPrivateUserSignOutKey(
+    dashboardId: ObjectID,
+  ): string {
+    return `${CookieName.DashboardPrivateUserSignOut}-${dashboardId.toString()}`;
+  }
+
+  // The only path a dashboard's sign-out cookie is sent to: its own sign-out.
+  @CaptureSpan()
+  public static getDashboardPrivateUserSignOutPath(
+    dashboardId: ObjectID,
+  ): string {
+    return `${DASHBOARD_PRIVATE_USER_SIGN_OUT_COOKIE_PATH_PREFIX}/${dashboardId.toString()}`;
+  }
+
+  // The access token a browser sent for this dashboard's public link, if any.
+  @CaptureSpan()
+  public static getDashboardPrivateUserTokenFromExpressRequest(
+    req: ExpressRequest,
+    dashboardId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getDashboardPrivateUserTokenKey(dashboardId),
+    );
+  }
+
+  @CaptureSpan()
+  public static getDashboardPrivateUserRefreshTokenFromExpressRequest(
+    req: ExpressRequest,
+    dashboardId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getDashboardPrivateUserRefreshTokenKey(dashboardId),
+    );
+  }
+
+  /*
+   * The sign-out cookie for this dashboard a browser sent, which it sends
+   * only to the dashboard's sign-out. Read from the cookie only: never from
+   * a body or a header.
+   */
+  @CaptureSpan()
+  public static getDashboardPrivateUserSignOutTokenFromExpressRequest(
+    req: ExpressRequest,
+    dashboardId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getDashboardPrivateUserSignOutKey(dashboardId),
+    );
+  }
+
+  /*
+   * Clears every cookie a private user's sign-in to one dashboard left in
+   * the browser, each on the path and with the attributes it was set with,
+   * so the browser removes it. Another dashboard's, a status page's and
+   * OneUptime's own are left as they are; so is the dashboard's master
+   * password cookie, which is no one's session.
+   */
+  @CaptureSpan()
+  public static removeDashboardPrivateUserCookies(
+    res: ExpressResponse,
+    dashboardId: ObjectID,
+  ): void {
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getDashboardPrivateUserTokenKey(dashboardId),
+      {
+        path: PUBLIC_DASHBOARD_API_COOKIE_PATH,
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getDashboardPrivateUserRefreshTokenKey(dashboardId),
+      {
+        path: PUBLIC_DASHBOARD_API_COOKIE_PATH,
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getDashboardPrivateUserSignOutKey(dashboardId),
+      {
+        path: CookieUtil.getDashboardPrivateUserSignOutPath(dashboardId),
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+  }
+
+  /*
+   * A form private user's session on one form's public link
+   * (#10249), in three cookies named after the form, so a browser holds
+   * one session per form and per host - a cookie is its host's alone,
+   * so a custom domain and OneUptime's own address each sign in on their
+   * own:
+   *
+   *   - the access token (JsonWebTokenPurpose.FormPrivateUserSession),
+   *     for fifteen minutes;
+   *   - the refresh token, which renews it, for as long as the session;
+   *   - the sign-out cookie (FormPrivateUserSessionSignOut), for as
+   *     long, sent only to the form's own sign-out.
+   *
+   * Every one is HttpOnly, SameSite=Strict - a page of another site never
+   * has a browser send them, so no other site can read the form or
+   * sign its reader out - and Secure whenever the browser reached OneUptime
+   * over HTTPS (setCookie). The access and refresh tokens are sent only to
+   * the public link's API (FORM_API_COOKIE_PATH), never to the
+   * rest of the host. Returns the access token.
+   */
+  @CaptureSpan()
+  public static setFormPrivateUserCookie(data: {
+    expressResponse: ExpressResponse;
+    formId: ObjectID;
+    // The FormPrivateUser whose session it is.
+    privateUserId: ObjectID;
+    sessionId: ObjectID;
+    refreshToken: string;
+    refreshTokenExpiresAt: Date;
+    accessTokenExpiresInSeconds?: number | undefined;
+  }): string {
+    const accessTokenExpiresInSeconds: number =
+      data.accessTokenExpiresInSeconds ||
+      CookieUtil.DEFAULT_ACCESS_TOKEN_EXPIRY_SECONDS;
+
+    const token: string = JSONWebToken.signFormPrivateUserSessionToken({
+      formId: data.formId,
+      userId: data.privateUserId,
+      sessionId: data.sessionId,
+      expiresInSeconds: accessTokenExpiresInSeconds,
+    });
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getFormPrivateUserTokenKey(data.formId),
+      token,
+      {
+        maxAge: accessTokenExpiresInSeconds * 1000,
+        httpOnly: true,
+        sameSite: "strict",
+        path: FORM_API_COOKIE_PATH,
+      },
+    );
+
+    const refreshTokenTtl: number = Math.max(
+      data.refreshTokenExpiresAt.getTime() - Date.now(),
+      0,
+    );
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getFormPrivateUserRefreshTokenKey(data.formId),
+      data.refreshToken,
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: FORM_API_COOKIE_PATH,
+      },
+    );
+
+    CookieUtil.setCookie(
+      data.expressResponse,
+      CookieUtil.getFormPrivateUserSignOutKey(data.formId),
+      JSONWebToken.signFormPrivateUserSessionSignOutToken({
+        formId: data.formId,
+        userId: data.privateUserId,
+        sessionId: data.sessionId,
+        expiresInSeconds: refreshTokenTtl / 1000,
+      }),
+      {
+        maxAge: refreshTokenTtl,
+        httpOnly: true,
+        sameSite: "strict",
+        path: CookieUtil.getFormPrivateUserSignOutPath(data.formId),
+      },
+    );
+
+    return token;
+  }
+
+  @CaptureSpan()
+  public static getFormPrivateUserTokenKey(formId: ObjectID): string {
+    return `${CookieName.FormPrivateUserToken}-${formId.toString()}`;
+  }
+
+  @CaptureSpan()
+  public static getFormPrivateUserRefreshTokenKey(formId: ObjectID): string {
+    return `${CookieName.FormPrivateUserRefreshToken}-${formId.toString()}`;
+  }
+
+  @CaptureSpan()
+  public static getFormPrivateUserSignOutKey(formId: ObjectID): string {
+    return `${CookieName.FormPrivateUserSignOut}-${formId.toString()}`;
+  }
+
+  // The only path a form's sign-out cookie is sent to: its own sign-out.
+  @CaptureSpan()
+  public static getFormPrivateUserSignOutPath(formId: ObjectID): string {
+    return `${FORM_PRIVATE_USER_SIGN_OUT_COOKIE_PATH_PREFIX}/${formId.toString()}`;
+  }
+
+  // The access token a browser sent for this form's public link, if any.
+  @CaptureSpan()
+  public static getFormPrivateUserTokenFromExpressRequest(
+    req: ExpressRequest,
+    formId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getFormPrivateUserTokenKey(formId),
+    );
+  }
+
+  @CaptureSpan()
+  public static getFormPrivateUserRefreshTokenFromExpressRequest(
+    req: ExpressRequest,
+    formId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getFormPrivateUserRefreshTokenKey(formId),
+    );
+  }
+
+  /*
+   * The sign-out cookie for this form a browser sent, which it sends
+   * only to the form's sign-out. Read from the cookie only: never from
+   * a body or a header.
+   */
+  @CaptureSpan()
+  public static getFormPrivateUserSignOutTokenFromExpressRequest(
+    req: ExpressRequest,
+    formId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getFormPrivateUserSignOutKey(formId),
+    );
+  }
+
+  /*
+   * Clears every cookie a private user's sign-in to one form left in
+   * the browser, each on the path and with the attributes it was set with,
+   * so the browser removes it. Another form's, a status page's and
+   * OneUptime's own are left as they are; so is the form's master
+   * password cookie, which is no one's session.
+   */
+  @CaptureSpan()
+  public static removeFormPrivateUserCookies(
+    res: ExpressResponse,
+    formId: ObjectID,
+  ): void {
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getFormPrivateUserTokenKey(formId),
+      {
+        path: FORM_API_COOKIE_PATH,
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getFormPrivateUserRefreshTokenKey(formId),
+      {
+        path: FORM_API_COOKIE_PATH,
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getFormPrivateUserSignOutKey(formId),
+      {
+        path: CookieUtil.getFormPrivateUserSignOutPath(formId),
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+  }
+
   // get all cookies with express request
   @CaptureSpan()
   public static getAllCookies(req: ExpressRequest): Dictionary<string> {
@@ -591,6 +1092,108 @@ export default class CookieUtil {
     }
 
     return `${CookieName.RefreshToken}-${id.toString()}`;
+  }
+
+  // The cookie that says which session a browser holds, for its sign-out.
+  @CaptureSpan()
+  public static getSessionSignOutKey(): string {
+    return SESSION_SIGN_OUT_COOKIE_NAME;
+  }
+
+  /*
+   * The sign-out cookie a browser sent, which it sends only to
+   * POST /identity/logout (SESSION_SIGN_OUT_COOKIE_PATH). Read from the
+   * cookie only: never from a body or a header.
+   */
+  @CaptureSpan()
+  public static getSessionSignOutTokenFromExpressRequest(
+    req: ExpressRequest,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getSessionSignOutKey(),
+    );
+  }
+
+  // Clears the sign-out cookie on the path, and with the attributes, it was set with.
+  @CaptureSpan()
+  public static removeSessionSignOutCookie(res: ExpressResponse): void {
+    CookieUtil.removeCookie(res, CookieUtil.getSessionSignOutKey(), {
+      path: SESSION_SIGN_OUT_COOKIE_PATH,
+      sameSite: "strict",
+      httpOnly: true,
+    });
+  }
+
+  // The cookie that says which session a browser holds on one status page, for its sign-out there.
+  @CaptureSpan()
+  public static getStatusPageSessionSignOutKey(statusPageId: ObjectID): string {
+    return `${SESSION_SIGN_OUT_COOKIE_NAME}-${statusPageId.toString()}`;
+  }
+
+  /*
+   * Where a status page signs its reader out, on whichever host serves the
+   * page - POST /status-page-identity-api/logout/<status page>, the address
+   * the page posts its sign-out to (UserUtil.logout in the status page,
+   * STATUS_PAGE_IDENTITY_API_URL) - and the only path its sign-out cookie
+   * is sent to.
+   */
+  @CaptureSpan()
+  public static getStatusPageSessionSignOutPath(
+    statusPageId: ObjectID,
+  ): string {
+    return `${STATUS_PAGE_SIGN_OUT_COOKIE_PATH_PREFIX}/${statusPageId.toString()}`;
+  }
+
+  /*
+   * The sign-out cookie for this status page a browser sent, which it sends
+   * only to the page's sign-out. Read from the cookie only: never from a
+   * body or a header.
+   */
+  @CaptureSpan()
+  public static getStatusPageSessionSignOutTokenFromExpressRequest(
+    req: ExpressRequest,
+    statusPageId: ObjectID,
+  ): string | undefined {
+    return CookieUtil.getCookieFromExpressRequest(
+      req,
+      CookieUtil.getStatusPageSessionSignOutKey(statusPageId),
+    );
+  }
+
+  // Clears a status page's sign-out cookie on the path, and with the attributes, it was set with.
+  @CaptureSpan()
+  public static removeStatusPageSessionSignOutCookie(
+    res: ExpressResponse,
+    statusPageId: ObjectID,
+  ): void {
+    CookieUtil.removeCookie(
+      res,
+      CookieUtil.getStatusPageSessionSignOutKey(statusPageId),
+      {
+        path: CookieUtil.getStatusPageSessionSignOutPath(statusPageId),
+        sameSite: "strict",
+        httpOnly: true,
+      },
+    );
+  }
+
+  /*
+   * Clears every cookie a sign-in to one status page left in the browser -
+   * its access token, its refresh token, its sign-out cookie and its master
+   * password - each on the path, and with the attributes, it was set with,
+   * so the browser removes it. Another page's cookies, and the dashboards',
+   * are left as they are.
+   */
+  @CaptureSpan()
+  public static removeStatusPageSessionCookies(
+    res: ExpressResponse,
+    statusPageId: ObjectID,
+  ): void {
+    CookieUtil.removeCookie(res, CookieUtil.getUserTokenKey(statusPageId));
+    CookieUtil.removeCookie(res, CookieUtil.getRefreshTokenKey(statusPageId));
+    CookieUtil.removeStatusPageSessionSignOutCookie(res, statusPageId);
+    CookieUtil.removeStatusPageMasterPasswordCookie(res, statusPageId);
   }
 
   @CaptureSpan()
@@ -618,7 +1221,12 @@ export default class CookieUtil {
     return CookieName.GlobalSSOToken;
   }
 
-  // delete all cookies.
+  /*
+   * Clears every cookie the request carries, on "/" - and the sign-out
+   * cookie on its own path, which only a sign-out carries. So a refused
+   * renewal, which is not sent it, leaves it for the sign-out the dashboard
+   * sends next (SESSION_SIGN_OUT_COOKIE_PATH).
+   */
   @CaptureSpan()
   public static removeAllCookies(
     req: ExpressRequest,
@@ -626,6 +1234,11 @@ export default class CookieUtil {
   ): void {
     const cookies: Dictionary<string> = this.getAllCookies(req);
     for (const key in cookies) {
+      if (key === this.getSessionSignOutKey()) {
+        this.removeSessionSignOutCookie(res);
+        continue;
+      }
+
       this.removeCookie(res, key);
     }
 

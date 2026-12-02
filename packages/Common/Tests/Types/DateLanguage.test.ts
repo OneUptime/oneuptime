@@ -9,6 +9,7 @@ import {
   forgetRememberedDateTexts,
   formatDecimal,
   formatDurationText,
+  formatRelativeAmount,
   formatRelativeDate,
   getDateDisplayLanguage,
   getDateLocale,
@@ -141,6 +142,7 @@ describe("the Intl locale a language writes dates in", () => {
       "zh-CN",
       "zh-TW",
       "hi",
+      "ar",
     ]) {
       const text: string = new Intl.DateTimeFormat(getDateLocale(language), {
         year: "numeric",
@@ -363,14 +365,14 @@ describe("how far a date is from now, rounded as moment's fromNow rounds", () =>
   });
 
   test.each([
-    ["de", -5 * 3600000, "vor 5 Stunden"],
-    ["de", 3 * 86400000 + 1000, "in 3 Tagen"],
+    ["de", -5 * 3600000, "vor 5\u00A0Stunden"],
+    ["de", 3 * 86400000 + 1000, "in 3\u00A0Tagen"],
     ["de", -10000, "jetzt"],
-    ["de", -60000, "vor 1 Minute"],
-    ["fr", -5 * 3600000, "il y a 5 heures"],
-    ["ja", -5 * 3600000, "5 時間前"],
-    ["ru", 3 * 86400000 + 1000, "через 3 дня"],
-    ["fa", -5 * 3600000, "۵ ساعت پیش"],
+    ["de", -60000, "vor 1\u00A0Minute"],
+    ["fr", -5 * 3600000, "il y a 5\u00A0heures"],
+    ["ja", -5 * 3600000, "5\u00A0時間前"],
+    ["ru", 3 * 86400000 + 1000, "через 3\u00A0дня"],
+    ["fa", -5 * 3600000, "۵\u00A0ساعت پیش"],
   ])(
     "in %s, %i ms from now reads %s",
     (language: string, offset: number, text: string) => {
@@ -435,7 +437,7 @@ describe("durations and figures", () => {
         unitDisplay: "long",
         listStyle: "long",
       }),
-    ).toBe("1 Stunde");
+    ).toBe("1\u00A0Stunde");
     expect(
       formatDurationText({
         parts: [],
@@ -481,7 +483,7 @@ describe("durations and figures", () => {
         unitDisplay: "long",
         listStyle: "long",
       }),
-    ).toBe("2 Stunden");
+    ).toBe("2\u00A0Stunden");
   });
 
   test.each([
@@ -569,5 +571,93 @@ describe("the digits a language writes", () => {
     expect(writeDigitsInLocale("", persian)).toBe("");
     expect(writeDigitsInLocale("ساعت", persian)).toBe("ساعت");
     expect(writeDigitsInLocale("۰۹:۰۰", persian)).toBe("۰۹:۰۰");
+  });
+});
+
+/*
+ * A caller that counts its own units writes the amount in its reader's
+ * language; a narrow column asks for the unit as the language shortens it
+ * (#7519, the Host list widget's Last Seen).
+ */
+describe("formatRelativeAmount", () => {
+  test("writes the unit in full unless it is asked for short", () => {
+    expect(
+      formatRelativeAmount({
+        count: 5,
+        unit: "minute",
+        isFuture: false,
+        locale: "de",
+      }),
+    ).toBe("vor 5\u00A0Minuten");
+    expect(
+      formatRelativeAmount({
+        count: 5,
+        unit: "minute",
+        isFuture: false,
+        locale: "de",
+        style: "short",
+      }),
+    ).toBe("vor 5\u00A0Min.");
+    expect(
+      formatRelativeAmount({
+        count: 2,
+        unit: "hour",
+        isFuture: true,
+        locale: "de",
+        style: "short",
+      }),
+    ).toBe("in 2\u00A0Std.");
+  });
+
+  test("the long and the short form of one locale are kept apart", () => {
+    const short: string | null = formatRelativeAmount({
+      count: 4,
+      unit: "hour",
+      isFuture: false,
+      locale: "en",
+      style: "short",
+    });
+    const long: string | null = formatRelativeAmount({
+      count: 4,
+      unit: "hour",
+      isFuture: false,
+      locale: "en",
+    });
+
+    expect(long).toBe("4\u00A0hours ago");
+    expect(short).not.toBe(long);
+  });
+
+  test("none behind now is the past, never the future", () => {
+    expect(
+      formatRelativeAmount({
+        count: 0,
+        unit: "second",
+        isFuture: false,
+        locale: "de",
+        style: "short",
+      }),
+    ).toBe("vor 0\u00A0Sek.");
+  });
+
+  test("writes the reader's digits: Persian's, and Arabic's Latin ones", () => {
+    expect(
+      formatRelativeAmount({
+        count: 12,
+        unit: "second",
+        isFuture: false,
+        locale: "fa",
+        style: "short",
+      }),
+    ).toBe("۱۲\u00A0ثانیه پیش");
+    expect(
+      formatRelativeAmount({
+        count: 12,
+        unit: "second",
+        isFuture: false,
+        locale: "ar",
+        style: "short",
+      }),
+    ).toBe("قبل 12\u00A0ثانية");
   });
 });

@@ -71,16 +71,24 @@ const BULK_WITHOUT_DELETE: Record<string, string> = {
     "Lists episodes from every project the person belongs to: a delete from here would be sent to whichever project is open, not to the episode's own.",
   "Dashboard/src/Pages/Monitor/View/Slos.tsx":
     "A monitor's SLOs: an SLO can measure several monitors, so it is deleted from the SLOs list, not from under one of its monitors.",
+  "Dashboard/src/Pages/Service/View/Slos.tsx":
+    "A service's SLOs, as a monitor's are: a request SLO can measure several services, so it is deleted from the SLOs list, not from under one of its services.",
   "Dashboard/src/Pages/NetworkDevice/View/Interfaces.tsx":
     "Interfaces are discovered from the device on every SNMP poll, so a deleted one comes back; Mute is how one stops being monitored.",
   "Dashboard/src/Pages/DataSecurity/DataStores.tsx":
     "Most data stores are discovered - from a cloud account, a database or a service's telemetry - and come back on the next discovery while they exist there: one is deleted from its own Delete page, which says so, and one that is gone is archived on its own.",
   "Dashboard/src/Pages/Cloud/Accounts/View/Resources.tsx":
     "An account's resources come back on its connection's next listing: they are labelled and owned in bulk here, and archived or deleted from All Resources, which says why archiving is better.",
-  "Dashboard/src/Components/TelemetryService/TelemetryServiceTable.tsx":
-    "No page uses it; the Services list is Pages/Service/Services.tsx.",
   "Dashboard/src/Components/Postmortem/PostmortemsTable.tsx":
     "Each row of Incidents > Postmortems is an incident: a Delete there would delete the incident, not its postmortem. Incidents are deleted from the incidents list; a postmortem nobody needs is moved to Not Needed.",
+  /*
+   * The Blocklist's table, one per tab - Addresses, Domains and URLs, Files
+   * (#10346) - drawn from Pages/SecurityEvents/Blocklist.tsx.
+   */
+  "Dashboard/src/Components/SecurityEvents/Blocklist/BlocklistKindTable.tsx":
+    "A block is never deleted, by any role (SecurityBlock grants no delete): lifting it is how it ends, and its record is how a case, and the next block of the same value, says it was blocked before. Lift is each tab's bulk action.",
+  "Dashboard/src/Components/DataSecurity/OwnersToReview.tsx":
+    "An owner OneUptime AI proposes is never deleted, by any role (DataSecurityAiProposal grants no delete): it is approved, changed and approved, or dismissed with why, and kept as what OneUptime AI proposed. Approve is its bulk action.",
   "AdminDashboard/src/Pages/Projects/Index.tsx":
     "Deleting a project deletes everything in it for every member: it is done on the project's own page, after its name is typed. Bulk Actions keep their own Delete.",
   "AdminDashboard/src/Pages/Users/Index.tsx":
@@ -520,6 +528,7 @@ describe("a list of another resource's members", () => {
     ).toEqual([
       "Dashboard/src/Pages/Monitor/Settings/MonitorTemplatesView.tsx",
       "Dashboard/src/Pages/MonitorGroup/View/Monitors.tsx",
+      "Dashboard/src/Pages/Service/View/Monitors.tsx",
     ]);
   });
 

@@ -410,6 +410,12 @@ test.describe("from page to page", () => {
       page.getByTestId("resource-topology-card-cloud"),
     ).toBeVisible();
 
+    const telemetryToggle: Locator = page.getByRole("button", {
+      name: /^Telemetry$/i,
+    });
+    if ((await telemetryToggle.getAttribute("aria-expanded")) === "false") {
+      await telemetryToggle.click();
+    }
     await page.getByRole("link", { name: /^Metrics$/ }).click();
 
     await expect(page).toHaveURL((url: URL): boolean => {
@@ -419,6 +425,12 @@ test.describe("from page to page", () => {
       );
     });
 
+    const activityToggle: Locator = page.getByRole("button", {
+      name: /^Activity$/i,
+    });
+    if ((await activityToggle.getAttribute("aria-expanded")) === "false") {
+      await activityToggle.click();
+    }
     await page.getByRole("link", { name: /^Alerts/ }).click();
 
     await expect(page).toHaveURL((url: URL): boolean => {

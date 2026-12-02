@@ -14,13 +14,23 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { getKnownFileSize, rememberFileSize } from "./KnownFileSizes";
 import {
   DEFAULT_MAX_FILE_SIZE_IN_BYTES,
+  FILE_PICKER_FILE_NAME_CLASS_NAME,
+  FILE_PICKER_FULL_NOTE,
+  FilePickerHint,
   FilePickerLayout,
   FilePickerPromptWords,
   formatFileSizeLimit,
   getFilePickerLayout,
   getFilePickerPromptWords,
   getMaxFileSizeInBytes,
+  isPickerOfSeveralForOneFile,
 } from "./FilePickerLayout";
+import {
+  FilePickerChoice,
+  getFilePickerLeftOutMessage,
+  sortFilePickerChoice,
+} from "./FilePickerLeftOut";
+import { joinSentences } from "../../Utils/SentenceSeparator";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import FileModel from "../../../Models/DatabaseModels/File";
 import React, {
@@ -32,13 +42,28 @@ import React, {
 } from "react";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import { getInlineSeparator } from "../../../Types/Translator";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
+import IsolatedText from "../IsolatedText/IsolatedText";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import type { AxiosProgressEvent } from "axios";
+import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
+
+/*
+ * Which files the picker left out of what it was given, and why - too
+ * large, of a kind it does not take, no room for them, several for a
+ * picker of one (FilePickerLeftOut) - drawn as every field's error is
+ * (FieldError): the error's own red, said at once. It was a lighter red of
+ * its own, 3.8:1 on the white zone.
+ */
+export const FILE_PICKER_ERROR_TEST_ID: string = "file-picker-error";
 
 export interface ComponentProps {
   initialValue?: undefined | Array<FileModel> | FileModel;
   onClick?: undefined | (() => void);
   placeholder?: undefined | string;
+  // In the reader's words already: said as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   className?: undefined | string;
   onChange?: undefined | ((value: Array<FileModel>) => void);
   value?: Array<FileModel> | undefined;
@@ -63,17 +88,18 @@ export interface ComponentProps {
   maxFileSizeInBytes?: number | undefined;
   /*
    * A picker of several files: the most it holds. It takes no more - a drop
-   * of more than there is room for adds what fits and says so - and once it
-   * is full it says how to add another.
+   * of more than there is room for adds what fits and names the files it
+   * left out - and once it is full it says how to add another.
    */
   maxFiles?: number | undefined;
   /*
    * What the picker says it takes, in place of the list of its types: for a
    * picker that takes many kinds of file, whose list would run to a
    * paragraph ("PDF, Office files, pictures, text, ZIP or PCAP, up to
-   * 10 MB.").
+   * 10 MB."). For a picker of several, a plural whose {{count}} is its
+   * maxFiles ("Up to {{count}} files of {{size}} each: ...").
    */
-  hint?: string | undefined;
+  hint?: FilePickerHint | undefined;
   /*
    * Keep the files in the browser rather than uploading them: each one the
    * picker hands back holds its bytes and no id. For a page nobody is signed
@@ -101,8 +127,6 @@ type UpdateUploadProgressFunction = (
   loaded?: number,
 ) => void;
 type RemoveUploadStatusFunction = (id: string) => void;
-type BuildFileSizeErrorFunction = (fileNames: Array<string>) => string;
-type BuildFileTypeErrorFunction = (fileNames: Array<string>) => string;
 type ResolveMimeTypeFunction = (file: File) => MimeType | undefined;
 type FormatFileSizeFunction = (file: FileModel) => string | null;
 
@@ -143,10 +167,6 @@ const FilePicker: FunctionComponent<ComponentProps> = (
   const maxFileSizeBytes: number = getMaxFileSizeInBytes(
     props.maxFileSizeInBytes,
   );
-  const maxFileSize: string = formatFileSizeLimit(maxFileSizeBytes);
-  // The everyday limit keeps its own wording (and its translations).
-  const hasOwnLimit: boolean =
-    maxFileSizeBytes !== DEFAULT_MAX_FILE_SIZE_IN_BYTES;
 
   const addUploadStatus: AddUploadStatusFunction = (
     status: UploadStatus,
@@ -245,114 +265,57 @@ const FilePicker: FunctionComponent<ComponentProps> = (
     }
   }, [props.value]);
 
-  const buildFileSizeError: BuildFileSizeErrorFunction = (
-    fileNames: Array<string>,
-  ): string => {
-    if (fileNames.length === 0) {
-      return "";
-    }
-
-    if (hasOwnLimit) {
-      if (fileNames.length === 1) {
-        return translator.translateTemplate(
-          '"{{fileName}}" exceeds the {{size}} limit.',
-          { fileName: fileNames[0] || "", size: maxFileSize },
-        );
-      }
-
-      return translator.translateTemplate(
-        "These files exceed the {{size}} limit: {{fileNames}}.",
-        { fileNames: fileNames.join(", "), size: maxFileSize },
-      );
-    }
-
-    if (fileNames.length === 1) {
-      return translator.translateTemplate(
-        '"{{fileName}}" exceeds the 10MB limit.',
-        { fileName: fileNames[0] || "" },
-      );
-    }
-
-    return translator.translateTemplate(
-      "These files exceed the 10MB limit: {{fileNames}}.",
-      { fileNames: fileNames.join(", ") },
-    );
-  };
-
-  const buildFileTypeError: BuildFileTypeErrorFunction = (
-    fileNames: Array<string>,
-  ): string => {
-    if (fileNames.length === 1) {
-      return translator.translateTemplate(
-        '"{{fileName}}" is not a type of file this field takes.',
-        { fileName: fileNames[0] || "" },
-      );
-    }
-
-    return translator.translateTemplate(
-      "These files are not a type this field takes: {{fileNames}}.",
-      { fileNames: fileNames.join(", ") },
-    );
-  };
-
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
     accept: acceptTypes,
     multiple: props.isMultiFilePicker,
     noClick: true,
     disabled: props.readOnly || isLoading,
     maxSize: maxFileSizeBytes,
-    onDropRejected: (fileRejections: Array<FileRejection>) => {
-      const oversizedFiles: Array<string> = fileRejections
-        .filter((rejection: FileRejection) => {
-          return rejection.file.size > maxFileSizeBytes;
-        })
-        .map((rejection: FileRejection) => {
-          return rejection.file.name;
-        });
-
-      if (oversizedFiles.length > 0) {
-        setError(buildFileSizeError(oversizedFiles));
-        return;
-      }
-
-      /*
-       * A file of a type the picker does not take is refused by the
-       * browser's picker and by the drop alike: say so, rather than drop it
-       * without a word.
-       */
-      const refusedTypes: Array<string> = fileRejections
-        .filter((rejection: FileRejection) => {
-          return rejection.errors.some((error: { code: string }) => {
-            return error.code === "file-invalid-type";
-          });
-        })
-        .map((rejection: FileRejection) => {
-          return rejection.file.name;
-        });
-
-      if (refusedTypes.length > 0) {
-        setError(buildFileTypeError(refusedTypes));
-        return;
-      }
-
-      // Several files dropped on a picker of one.
-      if (
-        fileRejections.some((rejection: FileRejection) => {
-          return rejection.errors.some((error: { code: string }) => {
-            return error.code === "too-many-files";
-          });
-        })
-      ) {
-        setError(translator.translateText("Add one file at a time.") || "");
-      }
-    },
-    onDrop: async (acceptedFiles: Array<File>) => {
+    /*
+     * Every choice and every drop, whatever react-dropzone made of it: what
+     * it accepted and what it refused come here together, so the picker
+     * sorts them in one place - what it adds, and each file it leaves out
+     * with why (FilePickerLeftOut).
+     */
+    onDrop: async (
+      acceptedFiles: Array<File>,
+      fileRejections: Array<FileRejection>,
+    ) => {
       if (props.readOnly) {
         return;
       }
 
+      /*
+       * The room a picker of several has left. A choice of more than fits
+       * adds what fits - the picker, full, then says how many it holds -
+       * and names the files it left out (issue #8041).
+       */
+      const choice: FilePickerChoice<File> = sortFilePickerChoice({
+        accepted: acceptedFiles,
+        refused: fileRejections,
+        room:
+          maxFiles === null ? null : Math.max(0, maxFiles - filesModel.length),
+        maxFileSizeInBytes: maxFileSizeBytes,
+      });
+
+      /*
+       * Said at once, while the files it adds upload: the line names what
+       * this choice left out, or is empty - a choice that leaves nothing
+       * out clears what the last one said.
+       */
+      const leftOutMessage: string = getFilePickerLeftOutMessage(
+        translator,
+        choice.leftOut,
+        { maxFiles: maxFiles, maxFileSizeInBytes: maxFileSizeBytes },
+      );
+
+      setError(leftOutMessage);
+
+      if (choice.toAdd.length === 0) {
+        return;
+      }
+
       setIsLoading(true);
-      setError("");
 
       try {
         // Upload these files.
@@ -407,23 +370,7 @@ const FilePicker: FunctionComponent<ComponentProps> = (
           return map[ext];
         };
 
-        const oversizedFiles: Array<string> = [];
-
-        /*
-         * What room a picker of several files has left. A drop of more than
-         * fits adds what fits, and the picker - full - says how many it holds.
-         */
-        const room: number | null =
-          maxFiles === null ? null : Math.max(0, maxFiles - filesModel.length);
-        const filesToAdd: Array<File> =
-          room === null ? acceptedFiles : acceptedFiles.slice(0, room);
-
-        for (const acceptedFile of filesToAdd) {
-          if (acceptedFile.size > maxFileSizeBytes) {
-            oversizedFiles.push(acceptedFile.name);
-            continue;
-          }
-
+        for (const acceptedFile of choice.toAdd) {
           /*
            * Kept in the browser: the file with its bytes, and no id, for the
            * page to send with what it submits.
@@ -490,10 +437,6 @@ const FilePicker: FunctionComponent<ComponentProps> = (
           }
         }
 
-        if (oversizedFiles.length > 0) {
-          setError(buildFileSizeError(oversizedFiles));
-        }
-
         if (filesResult.length > 0) {
           const updatedFiles: Array<FileModel> = props.isMultiFilePicker
             ? [...filesModel, ...filesResult]
@@ -505,7 +448,8 @@ const FilePicker: FunctionComponent<ComponentProps> = (
           props.onChange?.(updatedFiles);
         }
       } catch (err) {
-        setError(API.getFriendlyMessage(err));
+        // What it left out is still left out: said before why this failed.
+        setError(joinSentences([leftOutMessage, API.getFriendlyMessage(err)]));
       } finally {
         setIsLoading(false);
       }
@@ -530,7 +474,7 @@ const FilePicker: FunctionComponent<ComponentProps> = (
       return null;
     }
 
-    return formatBytes(bytes) || null;
+    return formatBytes(bytes, { language: translator.language }) || null;
   };
 
   const getThumbs: GetThumbsFunction = (): Array<ReactElement> => {
@@ -543,19 +487,31 @@ const FilePicker: FunctionComponent<ComponentProps> = (
         props.onChange?.(tempFileModel);
       };
 
-      const metadata: Array<string> = [];
       /*
        * "PDF", not application/pdf: a Word document's MIME type is a word of
        * 71 letters that would run off a phone's screen.
        */
       const typeLabel: string = getMimeTypeLabel(file.fileType);
-      if (typeLabel) {
-        metadata.push(typeLabel);
-      }
       const readableSize: string | null = formatFileSize(file);
-      if (readableSize) {
-        metadata.push(readableSize);
+      /*
+       * Each fact reads its own way, set off from the next as the reader's
+       * language sets facts off (getInlineSeparator: a bullet in Persian,
+       * whose zero is a dot): on a page read from the right "۴۷ KB • PDF",
+       * the type first from the right and the size with its number first -
+       * a line of bare text drew it "KB ۴۷ • PDF" (issue #7233).
+       */
+      const facts: Array<{ text: string; testId: string }> = [];
+      if (typeLabel) {
+        facts.push({ text: typeLabel, testId: "file-picker-file-type" });
       }
+      if (readableSize) {
+        facts.push({ text: readableSize, testId: "file-picker-file-size" });
+      }
+      const fileName: string =
+        file.name ||
+        translator.translateTemplate("File {{number}}", {
+          number: i + 1,
+        });
 
       return (
         <div
@@ -580,14 +536,42 @@ const FilePicker: FunctionComponent<ComponentProps> = (
               />
             </div>
             <div className="flex min-w-0 flex-col">
-              <p className="break-words text-sm font-medium text-gray-900 [overflow-wrap:anywhere]">
-                {file.name ||
-                  translator.translateTemplate("File {{number}}", {
-                    number: i + 1,
-                  })}
-              </p>
-              {metadata.length > 0 && (
-                <p className="text-xs text-gray-500">{metadata.join(" • ")}</p>
+              {/*
+               * The name as it was written: an English name on an Arabic or
+               * Persian page is a line of its own that wraps from its own
+               * start and keeps ".pdf" at its end, as the Custom Fields card
+               * draws it (IsolatedLine, issue #7233).
+               */}
+              <IsolatedLine
+                as="p"
+                text={fileName}
+                className={FILE_PICKER_FILE_NAME_CLASS_NAME}
+                dataTestId="file-picker-file-name"
+              />
+              {facts.length > 0 && (
+                <p
+                  className="text-xs text-gray-500"
+                  data-testid="file-picker-file-facts"
+                >
+                  {facts.map(
+                    (
+                      fact: { text: string; testId: string },
+                      index: number,
+                    ): ReactElement => {
+                      return (
+                        <React.Fragment key={fact.testId}>
+                          {index > 0
+                            ? getInlineSeparator(translator.language)
+                            : ""}
+                          <IsolatedText
+                            text={fact.text}
+                            dataTestId={fact.testId}
+                          />
+                        </React.Fragment>
+                      );
+                    },
+                  )}
+                </p>
               )}
             </div>
           </div>
@@ -638,7 +622,9 @@ const FilePicker: FunctionComponent<ComponentProps> = (
     translator,
     {
       placeholder: props.placeholder,
+      isPlaceholderTranslated: props.isPlaceholderTranslated,
       hint: props.hint,
+      maxFiles: maxFiles,
       mimeTypes: props.mimeTypes,
       maxFileSizeInBytes: props.maxFileSizeInBytes,
       keepFilesInBrowser: props.keepFilesInBrowser,
@@ -713,14 +699,18 @@ const FilePicker: FunctionComponent<ComponentProps> = (
                 className="text-sm text-gray-600"
                 data-testid="file-picker-full"
               >
-                {translator.translateTemplate(
-                  "This field holds up to {{count}} files. Remove one to add another.",
-                  { count: maxFiles || 0 },
+                {translator.translatePlural(
+                  FILE_PICKER_FULL_NOTE,
+                  maxFiles || 0,
                 )}
               </p>
               {/* A file dropped on it anyway, of a kind it does not take. */}
               {error && (
-                <p className="text-xs text-red-500 font-medium">{error}</p>
+                <FieldError
+                  message={error}
+                  className="text-xs font-medium"
+                  dataTestId={FILE_PICKER_ERROR_TEST_ID}
+                />
               )}
             </>
           )}
@@ -760,7 +750,11 @@ const FilePicker: FunctionComponent<ComponentProps> = (
                   <p className="text-gray-500">{promptWords.instruction}</p>
                   <p className="text-xs text-gray-500">{promptWords.hint}</p>
                   {error && (
-                    <p className="text-xs text-red-500 font-medium">{error}</p>
+                    <FieldError
+                      message={error}
+                      className="text-xs font-medium"
+                      dataTestId={FILE_PICKER_ERROR_TEST_ID}
+                    />
                   )}
                 </div>
               </div>
@@ -807,7 +801,10 @@ const FilePicker: FunctionComponent<ComponentProps> = (
                   )}
                   {upload.status === "error" && upload.errorMessage && (
                     <p className="mt-2 text-xs text-red-600 text-left">
-                      {upload.errorMessage}
+                      <ErrorInSentence
+                        message={upload.errorMessage}
+                        showWhereToLook={true}
+                      />
                     </p>
                   )}
                   {upload.status === "error" && (
@@ -835,9 +832,13 @@ const FilePicker: FunctionComponent<ComponentProps> = (
            * A picker of several heads its list, under the zone that adds to
            * it. A picker of one shows its file alone: the field's own label
            * is over it, and "Uploaded files" over one file said more than
-           * it held.
+           * it held - so does a picker of several that takes one file.
            */}
-          {props.isMultiFilePicker ? (
+          {props.isMultiFilePicker &&
+          !isPickerOfSeveralForOneFile({
+            isMultiFilePicker: props.isMultiFilePicker,
+            maxFiles: maxFiles,
+          }) ? (
             <p className="text-sm font-medium text-gray-700 text-left">
               {translator.translateText(
                 // Kept in the browser, they are sent with the form.
@@ -855,20 +856,14 @@ const FilePicker: FunctionComponent<ComponentProps> = (
        * chosen with Replace was refused: it says so here, under the file.
        */}
       {isCollapsed && error && (
-        <p
-          className="text-xs text-red-500 font-medium text-left"
-          role="alert"
-          data-testid="file-picker-error"
-        >
-          {error}
-        </p>
+        <FieldError
+          message={error}
+          className="text-xs font-medium text-left"
+          dataTestId={FILE_PICKER_ERROR_TEST_ID}
+        />
       )}
       {props.error && (
-        <FieldError
-          message={props.error}
-          className="text-sm text-red-400"
-          announce="none"
-        />
+        <FieldError message={props.error} className="text-sm" announce="none" />
       )}
     </div>
   );

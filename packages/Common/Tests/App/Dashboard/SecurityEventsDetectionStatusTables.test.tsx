@@ -169,6 +169,22 @@ jest.mock(
 );
 
 import ThreatIntelPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/ThreatIntel";
+/*
+ * The notice about events that arrived too late for the rules reads the
+ * server on its own (SecurityEventsLateArrivalsNotice.test.tsx).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/LateArrivals/LateArrivalsNotice",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
 import DetectionRulesPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/DetectionRules";
 import {
   getIndicatorTypeLabel,
@@ -187,6 +203,14 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/detection-rule-exception/get-list"]);
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -568,7 +592,7 @@ describe("the threat intel feeds table says whether each feed works", () => {
     expect(mispPolled!.getAttribute("title")).toBeTruthy();
     expect(mispPolled!.getAttribute("title")).not.toBe("25 minutes ago");
     expect(mispMatched).toHaveTextContent("Never");
-    expect(mispMatched!.className).toContain("text-gray-400");
+    expect(mispMatched!.className).toContain("text-gray-500");
 
     expect(cells("Feodo Tracker botnet C2 servers")[1]).toHaveTextContent(
       "6 hours ago",
@@ -733,7 +757,7 @@ describe("the detection rules table says whether each rule works", () => {
       screen.getByTestId("Account locked out"),
     ).getByTestId("relative-time-cell");
     expect(never).toHaveTextContent("Never");
-    expect(never.className).toContain("text-gray-400");
+    expect(never.className).toContain("text-gray-500");
 
     // Sortable still: the column is the rule's lastMatchAt.
     const lastMatch: CapturedColumn | undefined = table(

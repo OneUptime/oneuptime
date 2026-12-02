@@ -5,6 +5,8 @@ import {
   TerraformResource,
   TerraformDataSource,
   TerraformAttribute,
+  TerraformServerOwned,
+  TERRAFORM_SERVER_OWNED_KINDS,
 } from "./Types";
 import { StringUtils } from "./StringUtils";
 import {
@@ -19,6 +21,13 @@ import {
   PersonColumnKind,
 } from "Common/Utils/DeveloperDocs/PeopleByEmail";
 import { CLIENT_RESOURCE_NAMES } from "Common/Utils/DeveloperDocs/ClientResourceNames";
+import { ListOrderFacts } from "Common/Utils/DeveloperDocs/ListOrderFacts";
+import {
+  DeleteChoice,
+  DeleteChoicesOfTable,
+  getDeleteChoiceFieldName,
+  getDeleteChoices,
+} from "Common/Utils/DeveloperDocs/DeleteChoices";
 
 /*
  * The data sources written by hand (StaticFiles/), each in place of the one
@@ -164,6 +173,11 @@ export class OpenAPIParser {
       } else if (legacyName) {
         resource.legacyName = legacyName;
       }
+      const listOrder: ListOrderFacts | undefined =
+        this.getListOrderFacts().get(resourceName);
+      if (listOrder) {
+        resource.listOrder = listOrder;
+      }
       const resourceDescription: string | undefined =
         this.getTagDescriptions().get(resourceName);
       if (resourceDescription) {
@@ -175,13 +189,17 @@ export class OpenAPIParser {
         resourceName,
       );
       this.keepWhatOthersDecideReadOnly(resource);
+      this.keepWhatOneUptimeOwns(resource);
       resource.schema = this.generateResourceSchema(resource.operationSchemas);
+      this.describeWhatOneUptimeOwns(resource);
+      this.resolveChangesOnlyWith(resource);
       this.resolveRelations(resource.schema);
       for (const operationSchema of Object.values(resource.operationSchemas)) {
         this.resolveRelations(operationSchema || {});
       }
       this.addPersonEmailCompanions(resource);
       this.addMembershipImport(resource);
+      this.addDeleteChoices(resource);
 
       const writableFields: string[] = Object.entries(
         resource.operationSchemas.create || {},
@@ -420,6 +438,22 @@ export class OpenAPIParser {
     return map;
   }
 
+  /*
+   * The drag-ordered lists' facts, by resource name, from their tags
+   * (x-oneuptime-list-order): what a write of the number does, which the
+   * resource's page says in its Order section.
+   */
+  private getListOrderFacts(): Map<string, ListOrderFacts> {
+    const map: Map<string, ListOrderFacts> = new Map<string, ListOrderFacts>();
+    for (const tag of this.spec?.tags || []) {
+      const facts: ListOrderFacts | undefined = tag["x-oneuptime-list-order"];
+      if (tag.name && facts && facts.column) {
+        map.set(this.getNameOfTag(tag), facts);
+      }
+    }
+    return map;
+  }
+
   // The resources whose tag marks them telemetry (x-oneuptime-telemetry).
   private getTelemetryNames(): Set<string> {
     const names: Set<string> = new Set<string>();
@@ -636,6 +670,114 @@ export class OpenAPIParser {
         }
       }
     }
+  }
+
+  /*
+   * WHAT ONEUPTIME OWNS. An attribute OneUptime keeps once the record exists
+   * (the spec's x-oneuptime-server-owned, TableColumnMetadata.serverOwned)
+   * is never the configuration's to change, or Terraform and Crossplane
+   * would fight OneUptime over it (#9985): put a monitor's status back after
+   * its check moved it, or replace a telemetry monitor every time an
+   * evaluation moved its timestamps.
+   *
+   *   - "always": no create or update sends it, so it is read only. The
+   *     spec leaves it out of both request schemas already; this keeps a
+   *     spec that does not from making it writable.
+   *   - "after-create": a create sends it, and no update does - after the
+   *     create it is OneUptime's. It is never replaced for it either
+   *     (generateResourceSchema), and its plan keeps the state's value
+   *     (ResourceGenerator, StaticFiles/serverowned.go). One no create may
+   *     give is OneUptime's from the start: read only.
+   */
+  private keepWhatOneUptimeOwns(resource: TerraformResource): void {
+    const createSchema: Record<string, TerraformAttribute> | undefined =
+      resource.operationSchemas?.create;
+    const updateSchema: Record<string, TerraformAttribute> | undefined =
+      resource.operationSchemas?.update;
+
+    for (const schema of [createSchema, updateSchema]) {
+      for (const [name, attr] of Object.entries(schema || {})) {
+        const isCreated: boolean = Boolean(
+          createSchema &&
+            Object.prototype.hasOwnProperty.call(createSchema, name),
+        );
+
+        if (
+          attr.serverOwned === "always" ||
+          (attr.serverOwned === "after-create" &&
+            (schema === updateSchema || !isCreated))
+        ) {
+          delete schema![name];
+        }
+      }
+    }
+  }
+
+  /*
+   * What the reference says of an attribute a create may give and
+   * OneUptime keeps from then on ("after-create").
+   */
+  public static readonly AFTER_CREATE_DESCRIPTION: string =
+    "OneUptime keeps it up to date once the record exists: the value given here is the one the record starts with, and a later change of it is never sent.";
+
+  /*
+   * What the reference says of an attribute people set and OneUptime
+   * changes too ("shared", #10052): the labels a label rule adds, an
+   * exception OneUptime resolves. In words true of Terraform and of the
+   * Crossplane provider, whose kinds `kubectl explain` describes with them;
+   * what a configured value does in each is in its own guide.
+   */
+  public static readonly SHARED_DESCRIPTION: string =
+    "OneUptime changes it too, on its own: left out, it keeps the value OneUptime gives it.";
+
+  /*
+   * What the reference says of a list of related records people set and
+   * OneUptime adds to too (#10134): a configuration's entries are its own,
+   * under Terraform (StaticFiles/entries.go) and under Crossplane
+   * (shared.go) alike. The provider's exclusive_lists, which holds the list
+   * whole, is the provider's to say.
+   */
+  public static readonly SHARED_LIST_DESCRIPTION: string =
+    "OneUptime adds to it too, on its own: the entries listed here are added and taken off, and every other entry stays. Left out, it keeps the entries OneUptime gives it.";
+
+  private describeWhatOneUptimeOwns(resource: TerraformResource): void {
+    for (const attribute of Object.values(resource.schema)) {
+      const isList: boolean =
+        (attribute.type === "set" || attribute.type === "list") &&
+        attribute.elementKind === "entity";
+      const sentence: string | undefined =
+        attribute.serverOwned === "after-create"
+          ? OpenAPIParser.AFTER_CREATE_DESCRIPTION
+          : attribute.serverOwned === "shared"
+            ? isList
+              ? OpenAPIParser.SHARED_LIST_DESCRIPTION
+              : OpenAPIParser.SHARED_DESCRIPTION
+            : undefined;
+
+      if (!sentence) {
+        continue;
+      }
+
+      // Read only (no create may give it): nothing to say about a configuration.
+      if (attribute.computed && !attribute.optional && !attribute.required) {
+        continue;
+      }
+
+      attribute.description = [attribute.description, sentence]
+        .filter(Boolean)
+        .join(" ");
+    }
+  }
+
+  // The spec's x-oneuptime-server-owned, when it is one this generator knows.
+  public static readServerOwned(
+    value: unknown,
+  ): TerraformServerOwned | undefined {
+    return TERRAFORM_SERVER_OWNED_KINDS.find(
+      (kind: TerraformServerOwned): boolean => {
+        return kind === value;
+      },
+    );
   }
 
   /*
@@ -866,6 +1008,124 @@ export class OpenAPIParser {
   }
 
   /*
+   * WHAT A DELETE SAYS BESIDES THE RECORD (#9832). OneUptime deletes a
+   * custom role that workflows run as only when the delete says what they
+   * run as instead, in its miscDataProps
+   * (Common/Utils/DeveloperDocs/DeleteChoices.ts), and Terraform deletes a
+   * resource with no body - so `terraform destroy` of such a role failed,
+   * and the only way through was to change each workflow first.
+   *
+   * Each choice becomes an optional attribute named for the delete
+   * (workflows_run_as_on_delete), only ever in `schema`: no create or
+   * update sends it and no read sets it, so it keeps what the
+   * configuration says, changes nothing until the delete, and is sent in
+   * the DELETE's body then. Left unset, the delete is the one it always
+   * was, and never changes what a workflow runs as unasked.
+   */
+  private addDeleteChoices(resource: TerraformResource): void {
+    if (!resource.operations.delete) {
+      return;
+    }
+
+    const choices: DeleteChoicesOfTable | null = getDeleteChoices(
+      resource.tableName,
+    );
+
+    if (!choices) {
+      return;
+    }
+
+    const attributes: Array<string> = [];
+
+    for (const choice of choices.choices) {
+      const name: string = OpenAPIParser.getDeleteChoiceAttribute(choice.key);
+
+      if (resource.schema[name]) {
+        throw new Error(
+          `Resource "${resource.name}" has an attribute named ${name}, the name of what its delete takes in miscDataProps.${choice.key}: rename one of them (Common/Utils/DeveloperDocs/DeleteChoices.ts).`,
+        );
+      }
+
+      const attribute: TerraformAttribute = {
+        type: "string",
+        description: choice.describe((key: string): string => {
+          return `\`${OpenAPIParser.getDeleteChoiceAttribute(key)}\``;
+        }),
+        required: false,
+        optional: true,
+        computed: false,
+        deleteChoice: {
+          key: choice.key,
+          ...(choice.requiredWith
+            ? {
+                requiredWith: {
+                  attribute: OpenAPIParser.getDeleteChoiceAttribute(
+                    choice.requiredWith.key,
+                  ),
+                  value: choice.requiredWith.value,
+                },
+              }
+            : {}),
+        },
+        ...(choice.values ? { enumValues: [...choice.values] } : {}),
+        ...this.getDeleteChoiceRelation(choice),
+      };
+
+      resource.schema[name] = attribute;
+      attributes.push(name);
+    }
+
+    // The record an ID names, said as every other relation's is.
+    this.resolveRelations(resource.schema);
+
+    for (const name of attributes) {
+      const attribute: TerraformAttribute = resource.schema[name]!;
+
+      attribute.description = `${attribute.description} ${OpenAPIParser.getDeleteChoiceSentNote(choices.noun)}`;
+    }
+
+    resource.deleteChoices = {
+      noun: choices.noun,
+      whenNeeded: choices.whenNeeded,
+      attributes: attributes,
+    };
+  }
+
+  // A delete choice's attribute: workflowsRunAs -> workflows_run_as_on_delete.
+  public static getDeleteChoiceAttribute(key: string): string {
+    return StringUtils.toLegacySnakeCase(getDeleteChoiceFieldName(key));
+  }
+
+  /*
+   * When a delete choice is sent, said on each: with the delete only, from
+   * what state holds - a value set in the apply that destroys the record is
+   * not in state yet.
+   */
+  public static getDeleteChoiceSentNote(noun: string): string {
+    return `Sent only when Terraform deletes the ${noun}, and changes nothing before: set it, and apply, before you destroy the ${noun}.`;
+  }
+
+  // The record a delete choice's ID names, as the spec names relations.
+  private getDeleteChoiceRelation(
+    choice: DeleteChoice,
+  ): Pick<TerraformAttribute, "relationTag" | "relationTableName"> {
+    if (!choice.relatedTableName) {
+      return {};
+    }
+
+    const tag: { name: string } | undefined = (this.spec?.tags || []).find(
+      (candidate: { "x-oneuptime-table"?: string }): boolean => {
+        return candidate["x-oneuptime-table"] === choice.relatedTableName;
+      },
+    );
+
+    return {
+      relationTag: tag?.name || choice.relatedTableName,
+      relationTableName: choice.relatedTableName,
+    };
+  }
+
+  /*
    * What a person attribute's email companion says it is: Common's words
    * (PeopleByEmail.describePersonEmail), which the dashboard's Terraform
    * examples use for the same attribute.
@@ -1086,9 +1346,25 @@ export class OpenAPIParser {
         continue;
       }
 
+      /*
+       * A permission is required by the API, and optional here all the
+       * same, as it has always been: the spec documented it as an object a
+       * create could leave out until OneUptime#10300, and a configuration or
+       * a Crossplane manifest that takes over a row by its ID without saying
+       * its permission keeps the row's. A create without one is refused by
+       * OneUptime, in its own words.
+       */
       const required: boolean = Boolean(
-        inCreate && createSchema[name]?.required,
+        inCreate && createSchema[name]?.required && !source.isPermission,
       );
+
+      /*
+       * A create gives its first value and OneUptime keeps it from then on
+       * (keepWhatOneUptimeOwns): no update writes it, and that is no reason
+       * to replace the record - nothing a configuration says of it is
+       * compared after the create.
+       */
+      const isStartingValue: boolean = source.serverOwned === "after-create";
 
       schema[name] = {
         ...source,
@@ -1101,7 +1377,8 @@ export class OpenAPIParser {
          */
         optional: !required,
         computed: !required && inRead,
-        forceNew: inCreate && hasUpdateOperation && !inUpdate,
+        forceNew:
+          inCreate && hasUpdateOperation && !inUpdate && !isStartingValue,
       };
     }
 
@@ -1159,16 +1436,89 @@ export class OpenAPIParser {
   }
 
   /*
+   * An attribute that changes only together with a new value of another
+   * (the spec's x-oneuptime-changes-only-with) names that one by its
+   * Terraform name: a monitor secret's secret_type names secret_value. The
+   * resource's ModifyPlan refuses a plan that changes it and keeps that one
+   * (StaticFiles/changestogether.go, #9814), and its documentation says so.
+   *
+   * Both have to change in place, in the update's request: one that cannot
+   * is replaced instead (forceNew), and a companion no update writes could
+   * never come with it. Such a declaration is dropped with a warning, since
+   * the spec and the resource disagree.
+   */
+  private resolveChangesOnlyWith(resource: TerraformResource): void {
+    const updateSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.update || {};
+
+    const changesInPlace: (name: string) => boolean = (
+      name: string,
+    ): boolean => {
+      return (
+        Object.prototype.hasOwnProperty.call(updateSchema, name) &&
+        !resource.schema[name]?.forceNew
+      );
+    };
+
+    for (const [name, attribute] of Object.entries(resource.schema)) {
+      const companionApiName: string | undefined = attribute.changesOnlyWith;
+
+      if (!companionApiName) {
+        continue;
+      }
+
+      const companion: string | undefined = Object.keys(resource.schema).find(
+        (candidate: string): boolean => {
+          return (
+            candidate !== name &&
+            (resource.schema[candidate]?.apiFieldName || candidate) ===
+              companionApiName
+          );
+        },
+      );
+
+      if (!companion || !changesInPlace(name) || !changesInPlace(companion)) {
+        delete attribute.changesOnlyWith;
+        this.warnings.push(
+          `${resource.name}.${name} changes only together with ${companionApiName}, but an update cannot write both, so the plan does not check them together.`,
+        );
+        continue;
+      }
+
+      attribute.changesOnlyWith = companion;
+      attribute.description = [
+        attribute.description || "",
+        OpenAPIParser.describeChangesOnlyWith(name, companion),
+      ]
+        .join(" ")
+        .trim();
+    }
+  }
+
+  /*
+   * What the documentation adds to such an attribute: that a plan changing
+   * it alone fails, and how to change it.
+   */
+  public static describeChangesOnlyWith(
+    attribute: string,
+    companion: string,
+  ): string {
+    return `A plan that changes \`${attribute}\` and keeps \`${companion}\` fails before anything is written: give \`${companion}\` its new value in the same change.`;
+  }
+
+  /*
    * Fields every model carries for the server's own bookkeeping, which say
-   * nothing about a live resource: the soft-delete pair (always empty on
+   * nothing about a live resource: the soft-delete time (always empty on
    * anything Terraform can read) and the optimistic-locking counter. Shown,
-   * they only add a "(known after apply)" line to every plan.
+   * they only add a "(known after apply)" line to every plan. (Who deleted
+   * a record was one too, until OneUptime dropped the column no write ever
+   * filled in: #10469.)
    */
   public static isBookkeepingField(
     name: string,
     attribute: TerraformAttribute | undefined,
   ): boolean {
-    if (name === "deleted_at" || name === "deleted_by_user_id") {
+    if (name === "deleted_at") {
       return true;
     }
 
@@ -1176,9 +1526,28 @@ export class OpenAPIParser {
   }
 
   /*
+   * What the reference says of an attribute OneUptime answers once
+   * (shownOnce): where its value comes from, and when there is none.
+   */
+  public static readonly SHOWN_ONCE_DESCRIPTION: string =
+    "Kept in state from the answer to the create: OneUptime never reads it back, so a resource imported into Terraform has none. Replace the resource for a new one.";
+
+  /*
+   * What the reference says of a permission a configuration writes
+   * (isPermission): how it is written, and that the way earlier versions of
+   * the provider asked for still works.
+   */
+  public static readonly PERMISSION_DESCRIPTION: string =
+    'A permission\'s key, such as `"IncidentMember"`. Written with `jsonencode()`, as earlier versions of this provider asked, it is the same permission.';
+
+  // The spec's x-oneuptime-type of a permission column (ModelSchema).
+  public static readonly PERMISSION_TYPE: string = "Permission";
+
+  /*
    * Whether a data source attribute can be a lookup argument: a single plain
-   * value the list endpoint can match exactly. JSON, timestamps, lists and
-   * secrets cannot.
+   * value the list endpoint can match exactly. JSON, timestamps, phone
+   * numbers (kept in OneUptime's spelling, which a lookup would have to
+   * write exactly), lists and secrets cannot.
    */
   public static isLookupFilterCandidate(
     name: string,
@@ -1192,6 +1561,7 @@ export class OpenAPIParser {
     if (
       attribute.sensitive ||
       attribute.isDateTime ||
+      attribute.isPhone ||
       attribute.isMonitorSteps
     ) {
       return false;
@@ -1398,10 +1768,31 @@ export class OpenAPIParser {
      */
     const isSecret: boolean =
       prop["x-oneuptime-secret"] === true || format === "password";
+    /*
+     * Answered once, by the create that makes the record, and never read
+     * back (ModelSchema.getCreatedModelSchema): kept in state from that
+     * answer instead.
+     */
+    const isShownOnce: boolean = prop["x-oneuptime-shown-once"] === true;
+    /*
+     * Changes only together with a new value of another attribute
+     * (ModelSchema's x-oneuptime-changes-only-with), named here by its API
+     * name: resolveChangesOnlyWith names it by its Terraform name.
+     */
+    const changesOnlyWith: unknown = prop["x-oneuptime-changes-only-with"];
+    /*
+     * OneUptime keeps the value once the record exists (ModelSchema's
+     * x-oneuptime-server-owned): keepWhatOneUptimeOwns and
+     * generateResourceSchema leave it to OneUptime (#9985).
+     */
+    const serverOwned: TerraformServerOwned | undefined =
+      OpenAPIParser.readServerOwned(prop["x-oneuptime-server-owned"]);
 
     const base: TerraformAttribute = {
       type: "string",
-      description: description,
+      description: isShownOnce
+        ? `${description} ${OpenAPIParser.SHOWN_ONCE_DESCRIPTION}`.trim()
+        : description,
       required: !computed && required,
       computed: computed,
       apiFieldName: propName,
@@ -1415,6 +1806,11 @@ export class OpenAPIParser {
         ? { relationTableName }
         : {}),
       ...(isSecret ? { sensitive: true } : {}),
+      ...(isShownOnce ? { shownOnce: true } : {}),
+      ...(typeof changesOnlyWith === "string" && changesOnlyWith
+        ? { changesOnlyWith }
+        : {}),
+      ...(serverOwned ? { serverOwned } : {}),
     };
 
     /*
@@ -1432,6 +1828,41 @@ export class OpenAPIParser {
     if (this.isDateTimeSchema(prop)) {
       return {
         attribute: { ...base, type: "string", isDateTime: true },
+        requiredInCreate: required,
+      };
+    }
+
+    /*
+     * Phone numbers: a plain string, which OneUptime may keep in another
+     * spelling - "+1 415 555 0100" as "+14155550100" (StaticFiles/phone.go).
+     */
+    if (this.isPhoneSchema(prop)) {
+      return {
+        attribute: { ...base, type: "string", isPhone: true },
+        requiredInCreate: required,
+      };
+    }
+
+    /*
+     * A permission's key, such as IncidentMember: a plain string. The spec
+     * documented it as an object until OneUptime#10300, so the provider made
+     * it a JSON attribute, written with jsonencode("IncidentMember"); it
+     * still takes that as the same permission, from a configuration and
+     * from state (StaticFiles/permissionkey.go). The reference says so where
+     * it is written; read, it is the key alone.
+     */
+    if (prop["x-oneuptime-type"] === OpenAPIParser.PERMISSION_TYPE) {
+      return {
+        attribute: {
+          ...base,
+          type: "string",
+          isPermission: true,
+          description: computed
+            ? description
+            : [description, OpenAPIParser.PERMISSION_DESCRIPTION]
+                .filter(Boolean)
+                .join(" "),
+        },
         requiredInCreate: required,
       };
     }
@@ -1511,6 +1942,26 @@ export class OpenAPIParser {
         return { attribute, requiredInCreate: required };
       }
     }
+  }
+
+  /*
+   * The Phone wrapper ({_type: "Phone", value}): the spec marks it, and its
+   * example is one.
+   */
+  private isPhoneSchema(prop: any): boolean {
+    if (!prop) {
+      return false;
+    }
+    if (prop["x-oneuptime-type"] === "Phone") {
+      return true;
+    }
+    const example: any = prop.example;
+    return (
+      Boolean(example) &&
+      typeof example === "object" &&
+      example._type === "Phone" &&
+      typeof example.value === "string"
+    );
   }
 
   private isDateTimeSchema(prop: any): boolean {

@@ -1,10 +1,11 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
 import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
 import XAxisType from "Common/UI/Components/Charts/Types/XAxis/XAxisType";
+import XAxisPrecision from "Common/UI/Components/Charts/Types/XAxis/XAxisPrecision";
 import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
 import {
   XAxis as ChartXAxis,
@@ -24,11 +25,7 @@ import {
 import { getDrawnLanguage } from "Common/UI/Components/SideMenu/SideMenuEntryState";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import {
-  getTileTitleWordsClassName,
-  TILE_TITLE_LONG_WORDS,
-} from "./TileTitleWords";
-import HyphenatedWords from "Common/UI/Components/HyphenatedWords/HyphenatedWords";
+import { TILE_TITLE_LONG_WORDS } from "./TileTitleWords";
 
 export type ChartCardColor =
   | "blue"
@@ -87,11 +84,35 @@ export interface ChartCardProps {
   // What the chart plots, shown in an (i) tooltip beside the title.
   description?: string | undefined;
   /*
+   * What the empty box says instead of "No data in this time range" when
+   * the page knows why the chart is empty ("Needs consumer traces"): an
+   * English literal the card draws in the reader's language.
+   */
+  emptyMessage?: string | undefined;
+  // A link or a line drawn under it: where to read what fills the chart.
+  emptyAction?: ReactElement | undefined;
+  /*
    * Moments to mark on the chart - an app's deploys - as the metric charts
    * mark incidents and changes: a hairline through the plot, its words in
    * the chip above it.
    */
   timeReferenceLines?: Array<ChartTimeReferenceLineProps> | undefined;
+  /*
+   * What the card says when nothing is in the range, in place of "No data
+   * in this time range": why, and what to do (a RUM application's
+   * Exceptions and Logs say whether the signal is set up, issue #5770).
+   * Drawn in the same grey box, which grows to hold it.
+   */
+  emptyContent?: ReactElement | undefined;
+  /*
+   * The step of the time axis, when the page knows it: a chart of one point
+   * a day (Product Analytics) passes XAxisPrecision.EVERY_DAY, so its ticks
+   * name days ("07 Nov") however short or long the window is - never the
+   * clock times a window of a few days gets ("07 Nov, 00:00"), and never
+   * days averaged into weeks or months over a long one. Unset, the axis
+   * picks its step from the window's length, as every other card's does.
+   */
+  xAxisPrecision?: XAxisPrecision | undefined;
 }
 
 const ChartCard: FunctionComponent<ChartCardProps> = (
@@ -140,20 +161,19 @@ const ChartCard: FunctionComponent<ChartCardProps> = (
 
   const header: ReactElement = (
     <div className="flex items-center justify-between gap-2 mb-3">
-      <div className="flex min-w-0 items-center gap-1">
-        <span
-          className={`min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider ${getTileTitleWordsClassName(
-            { text: title, lang: titleLanguage },
-          )}`}
+      {/*
+       * The (i) after the title's last word, on whichever line it ends
+       * (issue #7348).
+       */}
+      <div className="flex min-w-0">
+        <WordsWithInfoTooltip
+          className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+          text={title}
           lang={titleLanguage}
-        >
-          <HyphenatedWords
-            text={title}
-            lang={titleLanguage}
-            rule={TILE_TITLE_LONG_WORDS}
-          />
-        </span>
-        <InfoTooltip label={props.title} text={props.description} />
+          rule={TILE_TITLE_LONG_WORDS}
+          label={props.title}
+          description={props.description}
+        />
       </div>
       <div className="flex shrink-0 items-center gap-2">
         {isZoomHintShown ? <TimeRangeZoomHint revealOnHover={true} /> : <></>}
@@ -177,6 +197,10 @@ const ChartCard: FunctionComponent<ChartCardProps> = (
   }
 
   if (!hasData) {
+    const emptyMessage: string = props.emptyMessage
+      ? translator.translateText(props.emptyMessage) || props.emptyMessage
+      : translator.translateText("No data in this time range") ||
+        "No data in this time range";
     /*
      * A zoom into a quiet stretch lands here, with no chart to
      * double-click. The empty plot area takes the double-click instead, so
@@ -186,17 +210,50 @@ const ChartCard: FunctionComponent<ChartCardProps> = (
      * a reset starts (and for good if the page's own range is quiet too),
      * so the word stayed highlighted.
      */
+    /*
+     * The box fills the card: beside a card whose message is longer, in
+     * the same row, both grey boxes end on one line.
+     */
+    if (props.emptyContent) {
+      return (
+        <div className="group/zoomhint flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+          {header}
+          <div
+            className={`flex min-h-44 flex-1 flex-col rounded-md bg-gray-50${
+              emptyStateReset ? " select-none" : ""
+            }`}
+            onDoubleClick={emptyStateReset}
+            data-testid="chart-card-empty-content"
+          >
+            {props.emptyContent}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="group/zoomhint rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         {header}
         <div
-          className={`flex h-44 items-center justify-center rounded-md bg-gray-50 text-sm text-gray-400${
+          className={`flex h-44 items-center justify-center rounded-md bg-gray-50 text-sm text-gray-500${
             emptyStateReset ? " select-none" : ""
           }`}
           onDoubleClick={emptyStateReset}
         >
-          {/* Every page's empty chart, in the reader's language. */}
-          {translator.translateText("No data in this time range")}
+          {/*
+           * Every page's empty chart, in the reader's language - or what the
+           * page says fills it, with where to read how. Balanced, so a label
+           * that needs two lines splits evenly and never leaves its arrow on
+           * a line of its own.
+           */}
+          {props.emptyAction ? (
+            <div className="flex flex-col items-center gap-2 px-4 text-center text-balance">
+              <span>{emptyMessage}</span>
+              {props.emptyAction}
+            </div>
+          ) : (
+            emptyMessage
+          )}
         </div>
       </div>
     );
@@ -209,6 +266,7 @@ const ChartCard: FunctionComponent<ChartCardProps> = (
       min: props.windowStart,
       max: props.windowEnd,
       aggregateType: XAxisAggregateType.Average,
+      precision: props.xAxisPrecision,
     },
   };
 
@@ -224,26 +282,44 @@ const ChartCard: FunctionComponent<ChartCardProps> = (
             return props.yFormatter!(value);
           }
         : (value: number): string => {
-            return String(Math.round(value));
+            /*
+             * A count as the page's tiles and the time axis write numbers
+             * in the reader's language: "20,000", "20.000", "۲۰٬۰۰۰" - never
+             * a bare "20000" beside a "12,480" tile.
+             */
+            return translator.formatNumber(Math.round(value));
           },
     },
   };
 
+  /*
+   * The chart sits at the foot of the card. Cards side by side in a row
+   * grow to the tallest one - a title on two lines, a legend on three - and
+   * their plots and time axes still line up, as the hover line they share
+   * (syncId) runs across them.
+   */
   return (
-    <div className="group/zoomhint rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="group/zoomhint flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       {header}
-      <LineChartElement
-        data={withTranslatedSeriesNames(props.series, translator)}
-        xAxis={xAxis}
-        yAxis={yAxis}
-        curve={ChartCurve.MONOTONE}
-        sync={true}
-        syncid={props.syncId}
-        heightInPx={176}
-        showLegend={props.showLegend ?? false}
-        allowDecimals={props.yAllowDecimals}
-        timeReferenceLines={props.timeReferenceLines}
-      />
+      <div className="mt-auto" data-testid="chart-card-chart">
+        <LineChartElement
+          data={withTranslatedSeriesNames(props.series, translator)}
+          xAxis={xAxis}
+          yAxis={yAxis}
+          curve={ChartCurve.MONOTONE}
+          sync={true}
+          syncid={props.syncId}
+          heightInPx={176}
+          /*
+           * A legend that wraps (three long series names on a phone, or in
+           * German) adds its lines to the card instead of squeezing the plot.
+           */
+          growsWhenLegendWraps={true}
+          showLegend={props.showLegend ?? false}
+          allowDecimals={props.yAllowDecimals}
+          timeReferenceLines={props.timeReferenceLines}
+        />
+      </div>
     </div>
   );
 };

@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Renders the real trace detail page against the offline fixture
@@ -50,6 +51,12 @@ interface RecordedListRequest {
   sort: Record<string, unknown>;
   skip: number;
   limit: number;
+}
+
+// A list read's `_id: new Includes([...])`, as the fixture records it.
+interface RecordedIncludes {
+  _type: string;
+  value: Array<{ value: string }>;
 }
 
 interface FixtureSpan {
@@ -245,13 +252,34 @@ test.describe("header", () => {
     expect(spanRead.sort).toEqual({ startTimeUnixNano: "ASC" });
     expect(spanRead.skip).toBe(0);
     expect(spanRead.limit).toBe(500);
-    expect(
-      state.modelListRequests.some(
-        (request: { query: Record<string, unknown> }) => {
-          return request.query["projectId"] !== undefined;
-        },
-      ),
-    ).toBe(true);
+    /*
+     * The services its spans are attributed to, read by their ids as the
+     * spans land (#10921) - never the project's first 10,000 by name.
+     */
+    const serviceReads: Array<{ query: Record<string, unknown> }> =
+      state.modelListRequests.filter((request: { modelName: string }) => {
+        return request.modelName === "Service";
+      });
+    expect(serviceReads.length).toBeGreaterThan(0);
+    const servicesRead: Set<string> = new Set();
+    for (const read of serviceReads) {
+      const ids: RecordedIncludes | undefined = read.query["_id"] as
+        | RecordedIncludes
+        | undefined;
+      expect(ids?._type, "services read by their ids").toBe("Includes");
+      for (const id of ids?.value || []) {
+        servicesRead.add(id.value.toLowerCase());
+      }
+    }
+    expect(Array.from(servicesRead).sort()).toEqual(
+      Array.from(
+        new Set(
+          state.spans.map((span: FixtureSpan): string => {
+            return span.serviceId.toLowerCase();
+          }),
+        ),
+      ).sort(),
+    );
     expect(state.analyticsCountRequests[0]!.query).toMatchObject({
       traceId: TRACES["checkout"],
     });
@@ -1126,12 +1154,11 @@ test.describe("fix performance with AI", () => {
   }) => {
     await openLoaded(page, "report");
 
-    const strip: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-suggestion").boundingBox())!;
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const button: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance").boundingBox())!;
+    const [strip, finding, button] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-suggestion"),
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(button.x).toBeGreaterThan(finding.x + finding.width);
     expect(strip.x + strip.width - (button.x + button.width)).toBeLessThan(24);
@@ -1411,10 +1438,10 @@ test.describe("tablet", () => {
   }) => {
     await openLoaded(page, "report", "repo=none");
 
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const connect: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance-connect").boundingBox())!;
+    const [finding, connect] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance-connect"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(connect.x - finding.x)).toBeLessThanOrEqual(1);
     expect(connect.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1434,10 +1461,10 @@ test.describe("tablet", () => {
   }) => {
     await openLoaded(page, "report", "fix=running");
 
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
-    const progress: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance-progress").boundingBox())!;
+    const [finding, progress] = (await boxesInOneFrame([
+      page.getByTestId("trace-performance-finding"),
+      page.getByTestId("trace-fix-performance-progress"),
+    ])) as [FrameBox, FrameBox];
 
     expect(Math.abs(progress.x - finding.x)).toBeLessThanOrEqual(1);
     expect(progress.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1593,12 +1620,11 @@ test.describe("phone", () => {
     await expect(strip).toBeVisible();
     await expectNoSidewaysScroll(page, { tolerance: 1 });
 
-    const stripBox: { x: number; y: number; width: number; height: number } =
-      (await strip.boundingBox())!;
-    const button: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-fix-performance").boundingBox())!;
-    const finding: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-performance-finding").boundingBox())!;
+    const [stripBox, button, finding] = (await boxesInOneFrame([
+      strip,
+      page.getByTestId("trace-fix-performance"),
+      page.getByTestId("trace-performance-finding"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     /*
      * Below the words, as wide as the strip's content, its label on one
      * line: beside the clock it would break in two.
@@ -1627,10 +1653,10 @@ test.describe("phone", () => {
     ]) {
       await openLoaded(page, "report", query);
 
-      const finding: { x: number; y: number; width: number; height: number } =
-        (await page.getByTestId("trace-performance-finding").boundingBox())!;
-      const action: { x: number; y: number; width: number; height: number } =
-        (await page.getByTestId(testId!).boundingBox())!;
+      const [finding, action] = (await boxesInOneFrame([
+        page.getByTestId("trace-performance-finding"),
+        page.getByTestId(testId!),
+      ])) as [FrameBox, FrameBox];
 
       expect(Math.abs(action.x - finding.x)).toBeLessThanOrEqual(1);
       expect(action.y).toBeGreaterThan(finding.y + finding.height - 1);
@@ -1674,12 +1700,11 @@ test.describe("phone", () => {
     await expect(row(page, first)).toBeInViewport();
 
     // The search has the row to itself, its count and arrows inside it.
-    const section: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-spans").boundingBox())!;
-    const search: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-search").boundingBox())!;
-    const count: { x: number; y: number; width: number; height: number } =
-      (await page.getByTestId("trace-search-count").boundingBox())!;
+    const [section, search, count] = (await boxesInOneFrame([
+      page.getByTestId("trace-spans"),
+      page.getByTestId("trace-search"),
+      page.getByTestId("trace-search-count"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(search.x).toBeGreaterThanOrEqual(section.x);
     expect(search.width).toBeGreaterThan(section.width - 40);
     expect(count.x).toBeGreaterThan(search.x);
@@ -1907,23 +1932,28 @@ test.describe("a repository to pick before the fix starts (?repo=pick)", () => {
       "trace-fix-performance-repository",
     );
     await expect(picker).toContainText("Which repository holds this code?");
-    await expect(picker).toContainText("Pick a repository");
+    // Code's searched repository field (#10921): the hint is its search box's.
+    await expect(picker.getByRole("combobox")).toHaveAttribute(
+      "placeholder",
+      "Pick a repository",
+    );
 
     const button: Locator = strip.getByTestId("trace-fix-performance");
     await expect(button).toBeDisabled();
     await screenshot(page, "performance-fix-pick-repository", false);
 
     await picker.getByRole("combobox").click();
-    // The one open menu: the picker's (other boxes on the page list options too).
-    const menu: Locator = page.locator(".ou-select__menu");
-    await expect(menu.locator(".ou-select__option")).toHaveText([
+    /*
+     * The one open list: the picker's, the connected repositories the
+     * server finds, by name (other boxes on the page list options too).
+     */
+    const menu: Locator = page.getByTestId("entity-dropdown-menu");
+    await expect(menu.getByRole("option")).toHaveText([
       "acme/billing",
       "acme/checkout-api",
       "acme/storefront-web-with-a-rather-long-repository-name",
     ]);
-    await menu
-      .locator(".ou-select__option", { hasText: "acme/checkout-api" })
-      .click();
+    await menu.getByRole("option", { name: "acme/checkout-api" }).click();
 
     await expect(button).toBeEnabled();
     await button.click();
@@ -1954,12 +1984,10 @@ test.describe("a repository to pick before the fix starts (?repo=pick)", () => {
       "trace-fix-performance-repository",
     );
     const button: Locator = strip.getByTestId("trace-fix-performance");
-    const menu: Locator = page.locator(".ou-select__menu");
+    const menu: Locator = page.getByTestId("entity-dropdown-menu");
 
     await picker.getByRole("combobox").click();
-    await menu
-      .locator(".ou-select__option", { hasText: "acme/checkout-api" })
-      .click();
+    await menu.getByRole("option", { name: "acme/checkout-api" }).click();
     await button.click();
 
     await expect(strip.getByTestId("trace-fix-performance-error")).toHaveText(
@@ -1967,16 +1995,17 @@ test.describe("a repository to pick before the fix starts (?repo=pick)", () => {
     );
     // The pick is gone with the repository: nothing to start until another is picked.
     await expect(button).toBeDisabled();
-    await expect(picker).toContainText("Pick a repository");
+    await expect(picker.getByRole("combobox")).toHaveAttribute(
+      "placeholder",
+      "Pick a repository",
+    );
 
     await picker.getByRole("combobox").click();
-    await expect(menu.locator(".ou-select__option")).toHaveText([
+    await expect(menu.getByRole("option")).toHaveText([
       "acme/billing",
       "acme/storefront-web-with-a-rather-long-repository-name",
     ]);
-    await menu
-      .locator(".ou-select__option", { hasText: "acme/billing" })
-      .click();
+    await menu.getByRole("option", { name: "acme/billing" }).click();
     await button.click();
 
     await expect(page.getByTestId("trace-fix-performance-progress")).toHaveText(
@@ -2054,8 +2083,8 @@ test.describe("a repository to pick before the fix starts (?repo=pick)", () => {
         .getByRole("combobox")
         .click();
       await expect(
-        page.locator(".ou-select__menu .ou-select__option", {
-          hasText: "acme/storefront-web-with-a-rather-long-repository-name",
+        page.getByTestId("entity-dropdown-menu").getByRole("option", {
+          name: "acme/storefront-web-with-a-rather-long-repository-name",
         }),
       ).toBeVisible();
       await page.getByTestId("trace-performance-suggestion").screenshot({

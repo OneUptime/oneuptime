@@ -29,32 +29,45 @@ import {
   useDataTypeNamer,
 } from "../../../Components/DataSecurity/IssueDataTypes";
 import { getStoreViewRoute } from "../../../Components/DataSecurity/IssueListRoute";
+import IssueAiAnalysisCard from "../../../Components/DataSecurity/IssueAiAnalysisCard";
+import IssueCodeFix from "../../../Components/DataSecurity/IssueCodeFix";
+import IssueLinkedPullRequests, {
+  LinkIssuePullRequestModal,
+} from "../../../Components/DataSecurity/IssueLinkedPullRequests";
+import { LINK_PULL_REQUEST } from "../../../Components/DataSecurity/IssueLinkedPullRequestsCopy";
+import { canLinkIssuePullRequest } from "../../../Components/DataSecurity/IssueLinkedPullRequestsModel";
 import {
   AcceptIssueRiskModal,
   AssignIssueModal,
   IssueRepositoryModal,
+  NotAnIssueModal,
 } from "../../../Components/DataSecurity/IssueModals";
 import IssueRemediation from "../../../Components/DataSecurity/IssueRemediation";
+import IssueResolution from "../../../Components/DataSecurity/IssueResolution";
 import IssueResponseAction from "../../../Components/DataSecurity/IssueResponseAction";
 import IssueRiskScore, {
   readIssueRiskFactors,
 } from "../../../Components/DataSecurity/IssueRiskScore";
 import IssueTelemetryFindings from "../../../Components/DataSecurity/IssueTelemetryFindings";
+import { isTelemetryCodeFix } from "../../../Components/DataSecurity/TelemetryFixCopy";
+import TelemetryFixModal from "../../../Components/DataSecurity/TelemetryFixModal";
+import {
+  STORE_DATA_TYPES_NOT_LOADED,
+  StoreDataTypesRead,
+  useStoreDataTypes,
+} from "../../../Components/DataSecurity/StoreDataTypes";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import useAiOffered from "../../../Utils/UseAiOffered";
 import DataSecurityIssueViewContext, {
   useDataSecurityIssueView,
 } from "./IssueViewContext";
-import CodeRepository from "Common/Models/DatabaseModels/CodeRepository";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
+import DataSecurityIssuePullRequest from "Common/Models/DatabaseModels/DataSecurityIssuePullRequest";
 import DataStore from "Common/Models/DatabaseModels/DataStore";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
-import {
-  DataSecurityExplainResult,
-  DataSecurityFixResult,
-} from "Common/Types/DataSecurity/DataSecurityApiTypes";
+import { DataSecurityFixResult } from "Common/Types/DataSecurity/DataSecurityApiTypes";
 import {
   DataSecurityCheckInfo,
   FrameworkRequirementRef,
@@ -75,18 +88,22 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import CardGrid from "Common/UI/Components/Card/CardGrid";
 import CardMoreMenu from "Common/UI/Components/Card/CardMoreMenu";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
-import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
+import IssueAiCard from "../../../Components/DataSecurity/IssueAiCard";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Toast from "Common/UI/Utils/Toast";
 import PermissionGate, {
   ModelAction,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
-import ProjectUtil from "Common/UI/Utils/Project";
 import {
   PluralTemplate,
   Translator,
@@ -126,21 +143,29 @@ const NO_DATA_TYPES: string = translationKey("No sensitive data found yet.");
 const UNKNOWN_CHECK: string = translationKey(
   "This check is no longer in the catalog. Its evidence is below.",
 );
-const OPEN_TASK: string = translationKey("Open the task");
 const HOW_TO_FIX: string = translationKey(
   "Fix it in the console, from the CLI or with Terraform, then mark it resolved: the store is checked again at once.",
 );
 // A telemetry issue is fixed at ingest and in the code that writes the data.
 const HOW_TO_FIX_TELEMETRY: string = translationKey(
-  "Scrub it at ingest from the list above, then fix the code that writes it. The issue resolves once the store is checked again.",
+  "Scrub it at ingest from the list above to contain it, then fix the code that writes it. It counts as fixed once the service's new version no longer writes the data.",
 );
 const MORE_ACTIONS: string = translationKey("More actions");
 
-type IssueDialog = "accept" | "assign" | "repository" | null;
+type IssueDialog =
+  | "accept"
+  | "assign"
+  | "repository"
+  | "notAnIssue"
+  // Fix with AI's plan for a service's telemetry leaks (#10367).
+  | "telemetryFix"
+  // A person's own pull request, linked as the issue's fix (#10831).
+  | "linkPullRequest"
+  | null;
 
+// Why Fix with AI started nothing, in the server's words.
 interface FixNotice {
   message: string;
-  taskId?: string | undefined;
 }
 
 // The requirements an issue is evidence for: its own, else its check's.
@@ -219,11 +244,15 @@ const RequirementChip: FunctionComponent<{
  *
  * The moves are in the header: Mark Resolved once it is fixed (the store
  * is checked again at once), Accept Risk with a reason and an end date,
- * and in its ⋯ Not an Issue and Assign; a closed issue offers Reopen.
- * Explain with AI and Fix with AI sit with the fix, while the project's
- * AI is on; Fix with AI asks which repository when the project has
- * several. An open issue that a response action fixes - a public bucket,
- * a shared snapshot - offers it first, as one click (IssueResponseAction).
+ * and in its ⋯ Not an Issue, with the reason (#10369), and Assign; a
+ * closed issue offers Reopen. While the project's AI is on, OneUptime AI's
+ * analysis comes right after the issue (IssueAiAnalysisCard, #10369): is
+ * it real, what it puts at risk, what the fix would break, the shortest
+ * path to fixed, with the buttons they name - it replaces Explain with AI.
+ * Fix with AI sits with the fix too; it asks which repository when the
+ * person may ask OneUptime AI to work in several, and offers only those.
+ * An open issue that a response action fixes - a public bucket, a shared
+ * snapshot - offers it first, as one click (IssueResponseAction).
  */
 const DataSecurityIssueOverviewPage: FunctionComponent<
   PageComponentProps
@@ -239,8 +268,8 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
   const [isConfirming, setIsConfirming] = useState<boolean>(false);
   const [confirmError, setConfirmError] = useState<string>("");
   const [actionError, setActionError] = useState<string>("");
-  const [explanation, setExplanation] = useState<string>("");
-  const [isExplaining, setIsExplaining] = useState<boolean>(false);
+  // OneUptime AI's draft of the reason a dialog starts from (#10369).
+  const [draftReason, setDraftReason] = useState<string>("");
   const [isFixing, setIsFixing] = useState<boolean>(false);
   const [fixNotice, setFixNotice] = useState<FixNotice | null>(null);
 
@@ -251,8 +280,33 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
   const storeId: string =
     issue.dataStoreId?.toString() || store?._id?.toString() || "";
   const storeName: string = store?.name || "";
+  /*
+   * An issue in a service's telemetry: Fix with AI shows the one pull
+   * request that stops the service writing all of its leaks first (#10367)
+   * - and for a RUM application's session replays, the one that fixes its
+   * front-end code (#10933).
+   */
+  const isServiceTelemetry: boolean = isTelemetryCodeFix({
+    isTelemetryCheck: isTelemetryFindingCheck(issue.checkId),
+    storeKind: store?.kind,
+    serviceId: store?.serviceId,
+  });
   const title: string =
     translator.translateText(check?.title || issue.title) || issue.title || "";
+
+  /*
+   * What the store holds: the data types the issue was assessed with, else
+   * the store's own, read from the store by its own read permissions -
+   * never through the issue's relation (StoreDataTypes.ts, #10238).
+   */
+  const ownDataTypeIds: Array<string> = readDataTypeIds(issue.dataTypeIds);
+  const storeDataTypes: StoreDataTypesRead = useStoreDataTypes({
+    storeId: storeId,
+    isNeeded: ownDataTypeIds.length === 0,
+    refreshToggle: view.refreshToggle,
+  });
+  const dataTypeIds: Array<string> =
+    ownDataTypeIds.length > 0 ? ownDataTypeIds : storeDataTypes.dataTypeIds;
 
   const updateGate: PermissionGateResult = PermissionGate.check(
     new DataSecurityIssue(),
@@ -284,39 +338,15 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
     }
   };
 
-  const explain: () => Promise<void> = async (): Promise<void> => {
-    setIsExplaining(true);
-    setActionError("");
-
-    try {
-      const result: DataSecurityExplainResult =
-        await DataSecurityApi.explainIssue(view.issueId);
-
-      setExplanation(result.markdown || "");
-      // Its timeline has the explanation now.
-      view.refresh();
-    } catch (err) {
-      setActionError(API.getFriendlyMessage(err));
-    }
-
-    setIsExplaining(false);
-  };
-
-  // How many repositories the project has: more than one needs a pick.
-  const countRepositories: () => Promise<number> =
-    async (): Promise<number> => {
-      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-      return await ModelAPI.count<CodeRepository>({
-        modelType: CodeRepository,
-        query: projectId ? { projectId: projectId } : {},
-      });
-    };
-
   /*
-   * Asks OneUptime AI for a pull request. With no repository named, the
-   * server answers without a run when it needs one picked - the project
-   * has several - or connected - it has none - and says which.
+   * Asks OneUptime AI for a pull request. The server answers without a run
+   * when something stands in the way - AI is off, no Runner is online, no
+   * repository the person may change is connected - and says what to fix;
+   * or, when the person may ask in several repositories, lists them to
+   * choose from (#10362). The dialog then searches them on the server, as
+   * the person types (#10921): the list says only that there is a choice.
+   * A run that started says so in a toast, and the How to Fix card says
+   * where it stands from then on (IssueCodeFix).
    */
   const askForFix: (
     codeRepositoryId?: ObjectID | undefined,
@@ -329,24 +359,14 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
     );
 
     if (result.aiRunId) {
-      setFixNotice({ message: result.message, taskId: result.aiRunId });
+      Toast.success(translator.translateText(result.message) || result.message);
       view.refresh();
       return true;
     }
 
-    if (!codeRepositoryId) {
-      let repositories: number = 0;
-
-      try {
-        repositories = await countRepositories();
-      } catch {
-        // Not readable: the server's own words say what to do.
-      }
-
-      if (repositories > 1) {
-        setDialog("repository");
-        return false;
-      }
+    if (!codeRepositoryId && (result.repositories || []).length > 0) {
+      setDialog("repository");
+      return false;
     }
 
     setFixNotice({ message: result.message });
@@ -354,9 +374,16 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
   };
 
   const fixWithAi: () => Promise<void> = async (): Promise<void> => {
-    setIsFixing(true);
     setActionError("");
     setFixNotice(null);
+
+    // A service's telemetry fix is shown before it is asked for.
+    if (isServiceTelemetry) {
+      setDialog("telemetryFix");
+      return;
+    }
+
+    setIsFixing(true);
 
     try {
       await askForFix();
@@ -394,6 +421,7 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
       buttonStyle: ButtonStyleType.OUTLINE,
       disabled: view.isWorking,
       onClick: () => {
+        setDraftReason("");
         setDialog("accept");
       },
     });
@@ -432,9 +460,10 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
           icon={ISSUE_MOVE_ICONS[IssueMove.NotAnIssue]}
           isDisabled={isLocked || view.isWorking}
           tooltip={isLocked ? updateGate.disabledReason : undefined}
+          isTooltipTranslated={true}
           onClick={() => {
-            setConfirmError("");
-            setConfirmMove(IssueMove.NotAnIssue);
+            setDraftReason("");
+            setDialog("notAnIssue");
           }}
         />,
       );
@@ -447,6 +476,7 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
         icon={ASSIGN_ISSUE_ICON}
         isDisabled={isLocked || view.isWorking}
         tooltip={isLocked ? updateGate.disabledReason : undefined}
+        isTooltipTranslated={true}
         onClick={() => {
           setDialog("assign");
         }}
@@ -460,21 +490,10 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
     );
   }
 
-  // Explain and Fix with AI, beside the fix, while the project's AI is on.
+  // Fix with AI, beside the fix, while the project's AI is on.
   const fixButtons: Array<CardButtonSchema> = [];
 
   if (isAiOffered) {
-    fixButtons.push({
-      title: "Explain with AI",
-      icon: IconProp.Bolt,
-      buttonStyle: ButtonStyleType.OUTLINE,
-      isLoading: isExplaining,
-      disabled: isExplaining,
-      onClick: () => {
-        void explain();
-      },
-    });
-
     const fixButton: CardButtonSchema | null = gate({
       title: "Fix with AI",
       icon: IconProp.Bolt,
@@ -491,11 +510,31 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
     }
   }
 
-  const dataTypeIds: Array<string> = readDataTypeIds(
-    issue.dataTypeIds && readDataTypeIds(issue.dataTypeIds).length > 0
-      ? issue.dataTypeIds
-      : store?.dataTypeIds,
-  );
+  /*
+   * Fixed it in a pull request of your own: link it, and OneUptime follows
+   * it to production as it follows OneUptime AI's (#10831). Offered on an
+   * open or a resolved issue, to who may change the issue.
+   */
+  if (canLinkIssuePullRequest({ status: issue.status, isAllowed: true })) {
+    const linkButton: CardButtonSchema | null = PermissionGate.gateCardButton(
+      {
+        title: LINK_PULL_REQUEST,
+        icon: IconProp.Link,
+        buttonStyle: ButtonStyleType.OUTLINE,
+        onClick: () => {
+          setDialog("linkPullRequest");
+        },
+      },
+      new DataSecurityIssuePullRequest(),
+      ModelAction.Create,
+      { sentence: ISSUE_MOVES_LOCKED },
+    );
+
+    if (linkButton) {
+      fixButtons.push(linkButton);
+    }
+  }
+
   const requirements: Array<FrameworkRequirementRef> = readRequirements(
     issue,
     check,
@@ -536,16 +575,15 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
           <div className="flex flex-wrap items-center gap-2">
             <SeverityPill severity={issue.severity} />
             <IssueStatusPill status={issue.status} />
-            <span
-              className="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-gray-700"
-              title={translator.translateText(
-                "From 0 to 100: severity, exposure, records held, recent activity and production.",
-              )}
-            >
-              {translator.translateTemplate(RISK_SCORE_BADGE, {
+            <Pill
+              text={translator.translateTemplate(RISK_SCORE_BADGE, {
                 score: translator.formatNumber(issue.riskScore || 0),
               })}
-            </span>
+              isUserContent={true}
+              tone={PillTone.Neutral}
+              isDotHidden={true}
+              tooltip="From 0 to 100: severity, exposure, records held, recent activity and production."
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
@@ -710,6 +748,28 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
             <></>
           )}
 
+          {/*
+           * How it was resolved (#10368): fixed in code with its pull
+           * request and version, contained at ingest - not fixed - with
+           * Fix the Code, or the leak back after its fix.
+           */}
+          <IssueResolution
+            issue={issue}
+            issueId={view.issueId}
+            onFixTheCode={
+              isAiOffered
+                ? () => {
+                    void fixWithAi();
+                  }
+                : undefined
+            }
+            isFixing={isFixing}
+            fixDisabledReason={
+              updateGate.isAllowed ? undefined : updateGate.disabledReason
+            }
+            refreshToggle={view.refreshToggle}
+          />
+
           {issue.reopenCount && issue.reopenCount > 0 ? (
             <p className="text-xs text-gray-500">
               {translator.translatePlural(REOPENED_TIMES, issue.reopenCount)}
@@ -717,8 +777,41 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
           ) : (
             <></>
           )}
+
+          {/* The issue's line: its ID, who created it and who last changed it. */}
+          <RecordActivityLine
+            modelType={DataSecurityIssue}
+            recordId={view.issueId}
+            className="border-t border-gray-100 pt-3"
+          />
         </div>
       </Card>
+
+      {isAiOffered ? (
+        <IssueAiAnalysisCard
+          issue={issue}
+          issueId={view.issueId}
+          namer={namer}
+          refreshToggle={view.refreshToggle}
+          isFixing={isFixing}
+          onAcceptRisk={(draft: string) => {
+            setDraftReason(draft);
+            setDialog("accept");
+          }}
+          onNotAnIssue={(draft: string) => {
+            setDraftReason(draft);
+            setDialog("notAnIssue");
+          }}
+          onFixWithAi={() => {
+            void fixWithAi();
+          }}
+          onChanged={() => {
+            view.refresh();
+          }}
+        />
+      ) : (
+        <></>
+      )}
 
       {/*
        * What is wrong and why it matters are what the cards say, not a
@@ -776,18 +869,43 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
               <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">
                 {translator.translateText(STORE_HOLDS_LABEL)}
               </dt>
-              <dd className="mt-1.5 flex flex-wrap items-center gap-2">
-                <SensitivityPill sensitivity={store?.sensitivity} />
-                <IssueDataTypeChips
-                  dataTypeIds={dataTypeIds}
-                  namer={namer}
-                  limit={8}
-                  emptyElement={
-                    <span className="text-sm text-gray-500">
-                      {translator.translateText(NO_DATA_TYPES)}
-                    </span>
-                  }
-                />
+              <dd
+                className="mt-1.5 flex flex-wrap items-center gap-2"
+                data-testid="data-security-issue-store-holds"
+              >
+                {/*
+                 * Only a sensitivity read: one the reader may not read, or
+                 * of a store that did not load, is not "Public" (#10281).
+                 */}
+                {store?.sensitivity ? (
+                  <SensitivityPill sensitivity={store.sensitivity} />
+                ) : (
+                  <></>
+                )}
+                {storeDataTypes.isLoading ? (
+                  <InlineValueSkeleton widthClassName="w-32" />
+                ) : storeDataTypes.error && dataTypeIds.length === 0 ? (
+                  <span
+                    className="text-sm text-gray-600"
+                    data-testid="data-security-issue-store-data-types-error"
+                  >
+                    <ErrorSentence
+                      template={STORE_DATA_TYPES_NOT_LOADED}
+                      error={storeDataTypes.error}
+                    />
+                  </span>
+                ) : (
+                  <IssueDataTypeChips
+                    dataTypeIds={dataTypeIds}
+                    namer={namer}
+                    limit={8}
+                    emptyElement={
+                      <span className="text-sm text-gray-500">
+                        {translator.translateText(NO_DATA_TYPES)}
+                      </span>
+                    }
+                  />
+                )}
               </dd>
             </div>
             {store?.exposure ? (
@@ -842,6 +960,20 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
         <></>
       )}
 
+      {/*
+       * What OneUptime AI proposed for the issue, and why it left it alone
+       * (#10364). Its analysis is the card at the top (#10369), so this one
+       * leaves it out: the two are never side by side.
+       */}
+      {issue._id ? (
+        <IssueAiCard
+          issueId={new ObjectID(issue._id.toString())}
+          hideAnalysis={true}
+        />
+      ) : (
+        <></>
+      )}
+
       <Card
         title="How to Fix"
         description={
@@ -852,6 +984,19 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
         buttons={fixButtons}
       >
         <div className="space-y-4">
+          {/* The issue keeps its fix: its pull request and where it stands (#10367). */}
+          <IssueCodeFix
+            issueId={view.issueId}
+            refreshToggle={view.refreshToggle}
+          />
+          {/* The pull requests people linked as its fix, followed to production (#10831). */}
+          <IssueLinkedPullRequests
+            issueId={view.issueId}
+            refreshToggle={view.refreshToggle}
+            onChanged={() => {
+              view.refresh();
+            }}
+          />
           {issue.status === DataSecurityIssueStatus.Open && storeId ? (
             <IssueResponseAction
               issueId={view.issueId}
@@ -868,27 +1013,13 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
           )}
           {fixNotice ? (
             <Alert
-              type={fixNotice.taskId ? AlertType.SUCCESS : AlertType.WARNING}
+              type={AlertType.WARNING}
               title={fixNotice.message}
               dataTestId="data-security-issue-fix-notice"
               onClose={() => {
                 setFixNotice(null);
               }}
             />
-          ) : (
-            <></>
-          )}
-          {fixNotice?.taskId ? (
-            <AppLink
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-indigo-600 hover:underline"
-              to={RouteUtil.populateRouteParams(
-                RouteMap[PageMap.CODE_TASK_VIEW] as Route,
-                { modelId: new ObjectID(fixNotice.taskId) },
-              )}
-            >
-              <Icon icon={IconProp.ExternalLink} className="h-4 w-4" />
-              <span>{translator.translateText(OPEN_TASK)}</span>
-            </AppLink>
           ) : (
             <></>
           )}
@@ -907,19 +1038,6 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
         </div>
       </Card>
 
-      {explanation ? (
-        <Card
-          title="Explained by OneUptime AI"
-          description="Written by OneUptime AI from this issue and its evidence. Check it before you act on it."
-        >
-          <div data-testid="data-security-issue-ai-explanation">
-            <MarkdownViewer text={explanation} safeMode={true} />
-          </div>
-        </Card>
-      ) : (
-        <></>
-      )}
-
       <Card
         title="Risk Score"
         description="Why this issue ranks where it does: its severity first, then what makes it worse on this store."
@@ -933,12 +1051,31 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
       {dialog === "accept" ? (
         <AcceptIssueRiskModal
           issues={[issue]}
+          draftReason={draftReason}
           onClose={() => {
             setDialog(null);
           }}
           onSubmit={async (acceptance: IssueAcceptance): Promise<void> => {
             await view.updateIssue(
               getIssueMoveWrite(IssueMove.Accept, acceptance),
+            );
+            setDialog(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {dialog === "notAnIssue" ? (
+        <NotAnIssueModal
+          issues={[issue]}
+          draftReason={draftReason}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onSubmit={async (reason: string): Promise<void> => {
+            await view.updateIssue(
+              getIssueMoveWrite(IssueMove.NotAnIssue, undefined, reason),
             );
             setDialog(null);
           }}
@@ -962,8 +1099,42 @@ const DataSecurityIssueOverviewPage: FunctionComponent<
         <></>
       )}
 
+      {dialog === "telemetryFix" ? (
+        <TelemetryFixModal
+          issueId={view.issueId}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onStarted={(result: DataSecurityFixResult) => {
+            setDialog(null);
+            Toast.success(
+              translator.translateText(result.message) || result.message,
+            );
+            view.refresh();
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {dialog === "linkPullRequest" ? (
+        <LinkIssuePullRequestModal
+          issueId={view.issueId}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onLinked={() => {
+            setDialog(null);
+            view.refresh();
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
       {dialog === "repository" ? (
         <IssueRepositoryModal
+          isTelemetry={isTelemetryFindingCheck(issue.checkId)}
           onClose={() => {
             setDialog(null);
           }}

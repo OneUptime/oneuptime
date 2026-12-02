@@ -24,9 +24,29 @@ import {
   AWS_INVENTORY_TYPES,
   AwsInventoryContext,
   AwsInventoryType,
+  ELASTIC_IP,
+  NAT_GATEWAY,
   addAwsLoadBalancerEdges,
+  addAwsLoadBalancerInterfaceFacts,
+  addAwsNatGatewayAddresses,
+  addAwsPassOnLoadBalancerFacts,
   buildAwsInventoryItem,
 } from "./AwsInventoryCatalog";
+import {
+  UNREAD_LOAD_BALANCER_INTERFACES,
+  listLoadBalancerInterfaces,
+} from "./AwsLoadBalancerInterfaces";
+import { listNatGatewayPublicIps } from "./AwsNatGatewayAddresses";
+import { addTargetGroupAttributes } from "./AwsTargetGroupAttributes";
+import {
+  AWS_CLASSIC_LOAD_BALANCER_TYPE,
+  AWS_ELBV2_LOAD_BALANCER_TYPE,
+} from "../../../../Utils/SecurityEvent/OwnLoadBalancers";
+
+// The Region's target groups and subnets, which load balancers' facts are read from.
+const AWS_TARGET_GROUP_TYPE: string =
+  "AWS::ElasticLoadBalancingV2::TargetGroup";
+const AWS_SUBNET_TYPE: string = "AWS::EC2::Subnet";
 
 /*
  * ONE AWS ACCOUNT'S INVENTORY: every resource of AwsInventoryCatalog's
@@ -109,8 +129,26 @@ function isNothingToList(error: unknown): boolean {
 
 function typesFor(region: string, homeRegion: string): Array<AwsInventoryType> {
   return AWS_INVENTORY_TYPES.filter((type: AwsInventoryType): boolean => {
+    // A Region of another partition, whose credentials it would refuse: none.
+    if (
+      type.metricsRegion &&
+      getAwsPartition(type.metricsRegion) !== getAwsPartition(homeRegion)
+    ) {
+      return false;
+    }
+
     return type.isGlobal ? region === homeRegion : true;
   });
+}
+
+// Where a type's resources and their metrics live: their own Region, else the one listed.
+function contextFor(
+  type: AwsInventoryType,
+  context: AwsInventoryContext,
+): AwsInventoryContext {
+  return type.metricsRegion
+    ? { ...context, region: type.metricsRegion }
+    : context;
 }
 
 async function listRegion(data: {
@@ -195,7 +233,17 @@ async function listRegion(data: {
           complete = complete && listing.complete;
         }
       } else {
-        const listing: AwsCloudControlListing = await list(type.type);
+        const listing: AwsCloudControlListing = type.lister
+          ? await type.lister({
+              transport: data.options.transport,
+              credentials: data.credentials,
+              region: data.region,
+              now: data.options.now,
+              timeoutInMs: data.options.requestTimeoutInMs,
+              sleep: data.options.sleep,
+              budget: data.budget,
+            })
+          : await list(type.type);
         listed = listing.resources;
         complete = listing.complete;
       }
@@ -210,7 +258,7 @@ async function listRegion(data: {
         const item: CloudInventoryItem | null = buildAwsInventoryItem(
           type,
           resource,
-          context,
+          contextFor(type, context),
         );
 
         if (item) {
@@ -238,7 +286,11 @@ async function listRegion(data: {
       }
 
       if (isRefused(error)) {
-        outcome.refusedTypes.push(type.type);
+        // A role set up before the type was listed: no warning, nothing archived.
+        if (!type.quietWhenRefused) {
+          outcome.refusedTypes.push(type.type);
+        }
+
         continue;
       }
 
@@ -249,12 +301,114 @@ async function listRegion(data: {
     }
   }
 
+  const targetGroups: Array<AwsListedResource> =
+    listedByType.get(AWS_TARGET_GROUP_TYPE) || [];
+
+  /*
+   * Whether each Network Load Balancer's target groups keep the client's
+   * address (#11389): Cloud Control lists none of their attributes. A read
+   * the budget stops leaves the rest without them, and their load
+   * balancers not known to keep it; the listing itself is whole.
+   */
+  if (!outcome.budgetSpent && targetGroups.length > 0) {
+    await addTargetGroupAttributes({
+      options: {
+        transport: data.options.transport,
+        credentials: data.credentials,
+        region: data.region,
+        now: data.options.now,
+        timeoutInMs: data.options.requestTimeoutInMs,
+        sleep: data.options.sleep,
+        budget: data.budget,
+      },
+      targetGroups,
+    });
+  }
+
+  /*
+   * The network interfaces the Region's load balancers reach their targets
+   * from (#11492, #11495): an Application Load Balancer's private
+   * addresses, which Security Events trusts as its own, and a Network Load
+   * Balancer's, which it never trusts while the load balancer passes on
+   * what a client wrote. One listing for the Region, only where it has a
+   * load balancer; a read the budget stops leaves them unread.
+   */
+  const hasLoadBalancers: boolean = outcome.items.some(
+    (item: CloudInventoryItem): boolean => {
+      return (
+        item.resource.resourceType === AWS_ELBV2_LOAD_BALANCER_TYPE ||
+        item.resource.resourceType === AWS_CLASSIC_LOAD_BALANCER_TYPE
+      );
+    },
+  );
+
+  addAwsLoadBalancerInterfaceFacts({
+    items: outcome.items,
+    listedByItem,
+    listing:
+      hasLoadBalancers && !outcome.budgetSpent
+        ? await listLoadBalancerInterfaces({
+            transport: data.options.transport,
+            credentials: data.credentials,
+            region: data.region,
+            now: data.options.now,
+            timeoutInMs: data.options.requestTimeoutInMs,
+            sleep: data.options.sleep,
+            budget: data.budget,
+          })
+        : UNREAD_LOAD_BALANCER_INTERFACES,
+  });
+
   addAwsLoadBalancerEdges({
     items: outcome.items,
-    targetGroups:
-      listedByType.get("AWS::ElasticLoadBalancingV2::TargetGroup") || [],
+    targetGroups,
     listedByItem,
     context,
+  });
+
+  /*
+   * A NAT gateway's public addresses: from the Elastic IPs it names (#10504),
+   * or from ec2:DescribeNatGateways when Elastic IPs could not be listed
+   * (for example on a role set up before #10504 that lacks
+   * ec2:DescribeAddresses, #10627).
+   */
+  const hasNatGateways: boolean = outcome.items.some(
+    (item: CloudInventoryItem): boolean => {
+      return item.resource.resourceType === NAT_GATEWAY;
+    },
+  );
+  const publicIpsByNatGatewayId: Map<string, Array<string>> | undefined =
+    hasNatGateways &&
+    !outcome.listedTypes.includes(ELASTIC_IP) &&
+    !outcome.budgetSpent
+      ? await listNatGatewayPublicIps({
+          transport: data.options.transport,
+          credentials: data.credentials,
+          region: data.region,
+          now: data.options.now,
+          timeoutInMs: data.options.requestTimeoutInMs,
+          sleep: data.options.sleep,
+          budget: data.budget,
+        })
+      : undefined;
+
+  addAwsNatGatewayAddresses({
+    items: outcome.items,
+    elasticIps: listedByType.get(ELASTIC_IP) || [],
+    listedByItem,
+    publicIpsByNatGatewayId,
+  });
+
+  /*
+   * Whether a Network or Classic Load Balancer passes on what a client
+   * wrote from its own addresses, and its subnets' ranges (#11389).
+   */
+  addAwsPassOnLoadBalancerFacts({
+    items: outcome.items,
+    listedByItem,
+    targetGroups,
+    areTargetGroupsListed: outcome.listedTypes.includes(AWS_TARGET_GROUP_TYPE),
+    subnets: listedByType.get(AWS_SUBNET_TYPE) || [],
   });
 
   return outcome;

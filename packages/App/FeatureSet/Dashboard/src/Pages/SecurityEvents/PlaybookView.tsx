@@ -70,6 +70,8 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import Link from "Common/Types/Link";
 import OneUptimeDate from "Common/Types/Date";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import { readFormIdList } from "../../Components/SecurityPlaybook/SecurityPlaybookStepForm";
 import React, {
   FunctionComponent,
@@ -436,9 +438,15 @@ const SecurityPlaybookViewPage: FunctionComponent<
                     item.minimumSecurityCasePriority?.name || "";
 
                   return name ? (
-                    <span>{translator.translateText(name) || name}</span>
+                    <span>
+                      {translateRecordName(
+                        translator,
+                        StateListType.SecurityCasePriority,
+                        name,
+                      )}
+                    </span>
                   ) : (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Any priority")}
                     </span>
                   );
@@ -454,7 +462,7 @@ const SecurityPlaybookViewPage: FunctionComponent<
                   return source ? (
                     <span>{translator.translateText(source) || source}</span>
                   ) : (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Any source")}
                     </span>
                   );
@@ -479,7 +487,7 @@ const SecurityPlaybookViewPage: FunctionComponent<
                       {OneUptimeDate.fromNow(item.lastRunAt)}
                     </span>
                   ) : (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Never")}
                     </span>
                   );
@@ -491,6 +499,12 @@ const SecurityPlaybookViewPage: FunctionComponent<
                 fieldType: FieldType.LongText,
                 placeholder: "No description.",
                 colSpan: 3,
+              },
+              {
+                // The playbook's line: its ID, who created it and who last changed it.
+                field: { _id: true },
+                title: "ID",
+                fieldType: FieldType.ObjectID,
               },
             ],
           }}

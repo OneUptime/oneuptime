@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynder
 
-- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
+- **Et OneUptime-projekt og retten til at oprette det, du overfører.** Projektejere og Projektadministratorer kan overføre alt. Andre roller kan også køre en import og overføre de typer poster, de må oprette. Resten vises som ikke overført, med årsagen.
 - **En incident.io-API-nøgle, der kun kan se data.** Importen skriver aldrig til incident.io, så nøglen behøver ingen tilladelse til at oprette, redigere eller administrere noget.
 
 ## Importér din incident.io-konto
@@ -54,9 +54,9 @@ Rapporten tæller, hvad der blev oprettet, inviteret og ikke overført, og viser
 | I incident.io | I OneUptime | Hvordan |
 | --- | --- | --- |
 | Brugere | Projektmedlemmer | Matches på e-mailadresse. Alle, der ikke er i projektet endnu, inviteres til det team, du vælger. Deaktiverede brugere overføres ikke. |
-| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. |
-| Vagtplaner | Vagtplaner | Hver rotation bliver et lag med de samme personer, den samme start, den samme vagtlængde og den samme arbejdstid, i vagtplanens tidszone. Den version af rotationen, der gælder nu, er den, der overføres. |
-| Eskaleringsstier | Vagtpolitikker | Hvert niveau bliver en eskaleringsregel, der tilkalder de samme vagtplaner, brugere og teams efter den samme ventetid. En gentagelse bliver politikkens gentagelser, og fra en forgrening overføres den første sti. |
+| Teams | Teams | Oprettes med deres medlemmer. Et team, hvis navn projektet allerede har, bruges som det er, og dets medlemmer røres ikke. Har to teams samme navn, overføres det andet element med et nummer, fx `Platform 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Vagtplaner | Vagtplaner | Hver rotation bliver et lag med de samme personer, den samme start, den samme vagtlængde og den samme arbejdstid, i vagtplanens tidszone. Den version af rotationen, der gælder nu, er den, der overføres. Har to vagtplaner samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
+| Eskaleringsstier | Vagtpolitikker | Hvert niveau bliver en eskaleringsregel, der tilkalder de samme vagtplaner, brugere og teams efter den samme ventetid. En gentagelse bliver politikkens gentagelser, og fra en forgrening overføres den første sti. Har to eskaleringsstier samme navn, overføres det andet element med et nummer, fx `Primary 2`, og rapporten nævner det navn, det blev oprettet med. |
 | Katalogtjenester | Tjenester | Posterne i dine katalogtyper i tjenestekategorien, oprettet i tjenestekataloget. Arkiverede poster udelades. |
 | Alvorligheder | Hændelsesalvorligheder | Oprettes i incident.io's rækkefølge, den mest alvorlige først. En alvorlighed, hvis navn projektet allerede har, bruges som den er. |
 | Statusser | Hændelsestilstande | En triagestatus svarer til den tilstand, OneUptime starter hændelser i, og en lukket status til den tilstand, hvor hændelser er løst. Aktive og pausede statusser oprettes mellem Bekræftet og Løst. |
@@ -68,7 +68,7 @@ En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan p
 ## Hvad overføres ikke
 
 - **Hændelser, alarmer og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere hændelser.
-- **Workflows, statussider, alert routes og integrationer.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
+- **Arbejdsgange, statussider, alert routes og integrationer.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
 - **Brugerdefinerede felter, hvis valgmuligheder kommer fra kataloget,** og statusser, som OneUptime ikke har en tilstand for: declined, merged, canceled og learning.
 - **Overstyringer af vagtplaner og ændringer af en rotation, der er planlagt til senere.** Forhåndsvisningen nævner hver planlagt ændring, så du kan foretage den i OneUptime, når den skal ske.
 - **Eskaleringstrin, som OneUptime ikke har et præcist modstykke til.** Et trin, der skriver i en Slack- eller Microsoft Teams-kanal, udelades, fordi arbejdsområdets notifikationsregler gør det i OneUptime, og det samme gælder et trin, der giver videre til en anden eskaleringssti. Et trin, der tilkalder den, der har vagt næste gang, overføres som det nærmeste, OneUptime har, og forhåndsvisningen fortæller, hvad der ændres.
@@ -79,16 +79,19 @@ En rotation med flere personer på vagt samtidig bliver én OneUptime-vagtplan p
 
 I OneUptime Cloud vises poster, som dit abonnement ikke omfatter, som ikke overført, med det abonnement, de kræver.
 
-En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og projektadministratorer ser forløbet og rapporten for hver import.
+En forhåndsvisning gemmes i en dag. Kun den person, der læste kontoen, kan markere elementer og starte importen. Projektejere og Projektadministratorer ser forløbet og rapporten for hver import.
 
 ## Gør skiftet færdigt
 
 :::steps
 ### Tjek vagtplanerne
-Åbn hver vagtplan under **Vagtordning** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
+Åbn hver vagtplan under **Vagt** > **Vagtplaner**, og tjek, hvem der har vagt nu, og hvem der er den næste.
 
 ### Sørg for, at alle kan tilkaldes
-Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagtordning** > **Parathed** viser, hvem der endnu ikke kan nås.
+Inviterede personer accepterer deres invitation og tilføjer derefter et telefonnummer, en e-mailadresse eller mobilappen, de kan tilkaldes på. **Vagt** > **Parathed** viser, hvem der endnu ikke kan nås.
+
+### Send et testkald
+Vælg **Test denne politik** i rapporten for at tilkalde en overført politik én gang uden en hændelse: Hver besked siger TEST. Er der flere politikker, så vælg først én.
 
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i incident.io: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.

@@ -104,11 +104,11 @@ De sjablonen voor waarschuwingen doen hetzelfde werk voor waarschuwingen. Het zi
 
 Geen van de sjablonen van OneUptime → Dynamics 365 stuurt een incident dat als **Privé-incident** is gemarkeerd, of een waarschuwing die als **Privéwaarschuwing** is gemarkeerd, naar Dynamics 365: niet het record, niet de status en niet de notities ervan, tenzij je dat aanzet. Zie [Wijzigen wat een sjabloon doet](#wijzigen-wat-een-sjabloon-doet).
 
-**Monitoren geven zelf waarschuwingen af, en soms heel veel.** **Create a Dynamics 365 case when an alert is created** opent voor elke waarschuwing een case. Tenzij elke waarschuwing een case verdient, zet je een **If / Else**-blok tussen de trigger en de rest van de workflow, bijvoorbeeld op `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, en verbind je alleen de **Yes**-kant ervan verder.
+**Monitoren geven zelf waarschuwingen af, en soms heel veel.** **Create a Dynamics 365 case when an alert is created** opent voor elke waarschuwing een case. Tenzij elke waarschuwing een case verdient, zet je een **Als / Anders**-blok tussen de trigger en de rest van de workflow, bijvoorbeeld op `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, en verbind je alleen de **Ja**-kant ervan verder.
 
 ### Wat de sjablonen vragen
 
-De stap **Configureren** van de aanmaakwizard vraagt om maximaal zeven waarden: elk sjabloon vraagt de eerste vijf, de Dynamics 365-instellingen, en de twee sjablonen die een case aanmaken vragen ook de laatste twee. De stap controleert de vorm van elke Dynamics 365-instelling voordat er iets wordt aangemaakt, en zegt wat je in plaats daarvan moet invullen, omdat een waarde met de verkeerde vorm nergens een fout geeft tot er een uitvoering is.
+De stap **Configureren** van de aanmaakwizard vraagt om maximaal acht waarden: elk sjabloon vraagt de eerste vijf, de Dynamics 365-instellingen, en de twee sjablonen die een case aanmaken vragen ook de laatste drie, waarvan de laatste optioneel is. De stap controleert de vorm van elke Dynamics 365-instelling voordat er iets wordt aangemaakt, en zegt wat je in plaats daarvan moet invullen, omdat een waarde met de verkeerde vorm nergens een fout geeft tot er een uitvoering is.
 
 - **Dynamics 365 Environment URL** — het adres van je omgeving, zoals `https://yourorg.crm.dynamics.com`, uit het [Power Platform-beheercentrum](https://admin.powerplatform.microsoft.com/) onder **Environments**, je omgeving, **Environment URL**. Alleen het adres: niet het Web API-endpoint, dat eindigt op `/api/data/v9.2`, en geen slash aan het eind.
 - **Directory (Tenant) ID** — van de pagina **Overview** van de app-registratie.
@@ -117,10 +117,11 @@ De stap **Configureren** van de aanmaakwizard vraagt om maximaal zeven waarden: 
 - **Case Link Column** — de logische naam van de koppelingskolom, zoals `new_oneuptimelink`.
 - **Customer for New Cases** — alleen de twee sjablonen die een case aanmaken, vragen hierom. Elke case heeft een klant nodig, en een OneUptime-incident heeft er geen, dus alle nieuwe cases worden op naam van één klant aangemaakt: plak de ID van een account, of `contacts(<id>)` voor een contactpersoon. Open het record in Dynamics 365: de ID ervan is het deel na `id=` in het adres.
 - **OneUptime URL** — alleen de twee sjablonen die een case aanmaken, vragen hierom: het adres waarop je OneUptime opent, zoals `https://oneuptime.com`. De beschrijving van de case linkt daarmee terug naar het incident of de waarschuwing.
+- **Configuration Item Column** — optioneel, en alleen de twee sjablonen die een case aanmaken, vragen hierom: de logische naam van een tekstkolom in de tabel Case, zoals `new_configurationitem`, voor als Dynamics 365 één configuratie-item per case nodig heeft. Elke nieuwe case schrijft daar de naam van een van de getroffen resources van zijn incident of waarschuwing, gekozen door `CONFIGURATION_ITEM_PRECEDENCE`. Laat het leeg om de kolom weg te laten.
 
 **Hoe de sjablonen zich aanmelden.** De wizard slaat de tenant, de client-ID en het geheim op in één [OAuth 2.0-variabele](/docs/workflows/variables#oauth-20-variabelen-tokens-die-zichzelf-vernieuwen), `dynamicsAccessToken`, onder **Workflow-variabelen** van de workflow: Client Credentials, de token-URL `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`, de scope `<environment URL>/.default` en het clientgeheim, verstuurd in de body van het verzoek en versleuteld opgeslagen. Elke aanroep naar Dynamics 365 stuurt `Authorization: Bearer {{local.variables.dynamicsAccessToken}}`. OneUptime haalt het token op de eerste keer dat een stap het nodig heeft, haalt een nieuw op voordat het verloopt, en vervangt het door `[REDACTED]` in uitvoeringslogboeken en staptraces.
 
-Om de aanmelding te controleren voordat er iets draait, open je **Workflow-variabelen**, klik je bij `dynamicsAccessToken` op **Bekijken** en klik je op **Nu vernieuwen**. **Access Token Fetched** betekent dat de app-registratie klopt. Anders noemt de fout van Microsoft Entra ID wat er mis is, zoals `AADSTS7000215: Invalid client secret provided`.
+Om de aanmelding te controleren voordat er iets draait, open je **Workflow-variabelen**, klik je bij `dynamicsAccessToken` op **Bekijken** en klik je op **Nu vernieuwen**. **Toegangstoken opgehaald** betekent dat de app-registratie klopt. Anders noemt de fout van Microsoft Entra ID wat er mis is, zoals `AADSTS7000215: Invalid client secret provided`.
 
 Elke workflow houdt een eigen kopie bij. Wanneer je het clientgeheim vervangt, open je `dynamicsAccessToken` in elke Dynamics 365-workflow en gebruik je **Inloggegevens bijwerken**.
 
@@ -133,7 +134,7 @@ Elke workflow houdt een eigen kopie bij. Wanneer je het clientgeheim vervangt, o
 4. Klik op **Workflow maken**. Elke workflow wordt uitgeschakeld aangemaakt: zet **Ingeschakeld** aan bovenaan de **Bouwer** ervan.
 :::
 
-Begin met **Create a Dynamics 365 case when an incident is declared**, of met **Create a Dynamics 365 case when an alert is created** voor waarschuwingen: elk ander sjabloon van OneUptime → Dynamics 365 van dezelfde soort vindt de case via de koppeling die dit sjabloon schrijft. Zet het aan, meld een testincident of maak een testwaarschuwing aan, en open **Logboeken → Uitvoeringen** van de workflow. De uitvoering hoort te eindigen als **Uitgevoerd**, en de **Response Body** van haar laatste stap, `create-case-1`, bevat het `ticketnumber` van de nieuwe case, zoals `CAS-01001-X1Y2Z3`.
+Begin met **Create a Dynamics 365 case when an incident is declared**, of met **Create a Dynamics 365 case when an alert is created** voor waarschuwingen: elk ander sjabloon van OneUptime → Dynamics 365 van dezelfde soort vindt de case via de koppeling die dit sjabloon schrijft. Zet het aan, meld een testincident of maak een testwaarschuwing aan, en open **Uitvoeringen** van de workflow. De uitvoering hoort te eindigen als **Uitgevoerd**, en de **Antwoordlichaam** van haar laatste stap, `create-case-1`, bevat het `ticketnumber` van de nieuwe case, zoals `CAS-01001-X1Y2Z3`.
 
 ### De sjablonen van Dynamics 365 → OneUptime koppelen
 
@@ -181,10 +182,10 @@ Voordat je op een van beide vertrouwt:
 
 ### Controleren of het werkt
 
-De **Stappen** van elke uitvoering zeggen wat het sjabloon deed, dus open de uitvoering in **Logboeken → Uitvoeringen** en kijk hoe ze eindigde:
+De **Stappen** van elke uitvoering zeggen wat het sjabloon deed, dus open de uitvoering in **Uitvoeringen** en kijk hoe ze eindigde:
 
 - **Uitgevoerd**: het deed zijn werk, en de laatste stap noemt de case, het incident of de waarschuwing.
-- **Uitgevoerd**, met de stap **Check With JavaScript** op **No**: het heeft de gebeurtenis bewust overgeslagen, en de stap zegt waarom: de case is niet gekoppeld aan een record van deze soort, de notitie kwam van de andere kant, het record is privé, of de nieuwe status sluit de case niet.
+- **Uitgevoerd**, met de stap **Controleren met JavaScript** op **Nee**: het heeft de gebeurtenis bewust overgeslagen, en de stap zegt waarom: de case is niet gekoppeld aan een record van deze soort, de notitie kwam van de andere kant, het record is privé, of de nieuwe status sluit de case niet.
 - **Fout**: een stap is mislukt, en zijn vermelding in **Stappen** zegt waarom. Bij een Dynamics 365-aanroep staat het antwoord van Dynamics 365 erbij.
 - **Fout** bij `link-case-1`: een sjabloon dat een record aanmaakt vanuit een case heeft het aangemaakt, maar Dynamics 365 heeft de koppeling niet geaccepteerd, dus de andere sjablonen kunnen het nog niet vinden. Typ de koppeling met de hand in de kolom van de case.
 
@@ -221,7 +222,7 @@ Laat de markeringen staan wanneer je de sjablonen bewerkt. Het zijn de constante
 
 ### Wijzigen wat een sjabloon doet
 
-Open de **Bouwer** van de workflow en klik op het blok dat je wilt wijzigen. De instellingen die je het waarschijnlijkst wilt aanpassen, zijn constanten bovenaan een script, de **JavaScript Code** van een **Check With JavaScript**-blok, net onder het gedeelde hulpblok. De versies voor incidenten en voor waarschuwingen houden dezelfde constanten in dezelfde blokken.
+Open de **Bouwer** van de workflow en klik op het blok dat je wilt wijzigen. De instellingen die je het waarschijnlijkst wilt aanpassen, zijn constanten bovenaan een script, de **JavaScript-code** van een **Controleren met JavaScript**-blok, net onder het gedeelde hulpblok. De versies voor incidenten en voor waarschuwingen houden dezelfde constanten in dezelfde blokken.
 
 | Constante | Sjabloon en blok | Wat het regelt |
 | --- | --- | --- |
@@ -229,6 +230,7 @@ Open de **Bouwer** van de workflow en klik op het blok dat je wilt wijzigen. De 
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Een Dynamics 365-case aanmaken — `prepare-case-1` | De ernstniveaus van het project worden op volgorde over de caseprioriteiten verdeeld: het zwaarste opent een High-case (`1`), het lichtste een Low-case (`3`), en de niveaus daartussen Normal-cases (`2`). Noem een ernstniveau bij naam, in kleine letters, om zelf de prioriteit te kiezen, zoals `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) is voor een ernstniveau dat niet in de lijst van het project staat, of voor een project met maar één niveau. |
 | `CASE_ORIGIN`, `CASE_TYPE` | Een Dynamics 365-case aanmaken — `prepare-case-1` | De `caseorigincode` (`3`, Web) en de `casetypecode` (`2`, Problem) van de nieuwe case. Om een andere kolom in te stellen, voeg je die toe aan `CASE` in hetzelfde script, onder de logische naam ervan. |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Een Dynamics 365-case aanmaken — `prepare-case-1` | De eigen limieten van de tabel Case, 200 en 2000 tekens. De beschrijving houdt de link terug naar OneUptime, hoeveel er ook wordt afgeknipt. Verhoog ze als je tabel Case meer toestaat. |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Een Dynamics 365-case aanmaken — `prepare-case-1` | Welke getroffen resource de kolom voor het configuratie-item krijgt: het eerste soort op de lijst waaraan het record gekoppeld is, en daarvan de eerste op naam. De lijst volgt de volgorde van het dashboard, hosts eerst, met de monitor naar het einde verplaatst, zodat een case voor de monitor die een Kubernetes-cluster bewaakt het cluster noemt. Hij wordt één keer gekozen, wanneer de case wordt geopend, en stopt bij 100 tekens. De beschrijving van de case noemt hoe dan ook elke getroffen resource. |
 | `RESOLVED_CASE_STATUS` | De Dynamics 365-case oplossen — `plan-case-1` | De status waarmee een opgelost record zijn case sluit: `5` is Problem Solved, `1000` Information Provided. |
 | `STATE_TO_CASE_STATUS` | De Dynamics 365-case oplossen — `plan-case-1` | Sluit de case met een andere opgeloste status bij een eigen opgeloste status, op naam van de status: `{ Closed: 1000 }` sluit hem als Information Provided. Alleen het oplossen van het record verandert zijn case: een actieve status zoals Researching wordt nooit gezet. |
 | `PRIORITY_RANK` | Aanmaken vanuit een Dynamics 365-case — `prepare-incident-1`, `prepare-alert-1` | Koppelt een caseprioriteit (`1` High, `2` Normal, `3` Low) aan `0` (je zwaarste ernstniveau), `1` of `2` (het lichtste). Prioriteiten die er niet in staan, komen in het midden terecht. Met de twee ernstniveaus voor waarschuwingen die een nieuw project heeft, wordt Normal Low, tenzij je `2: 1` verandert in `2: 0`. |
@@ -258,7 +260,7 @@ De sjablonen dekken de gebruikelijke gevallen. Om een richting zelf te bouwen, b
 
 Maak het token één keer aan, voor elke workflow, als een [OAuth 2.0-variabele](/docs/workflows/variables#oauth-20-variabelen-tokens-die-zichzelf-vernieuwen):
 
-1. Ga naar **Workflows → Globale variabelen**, open het menu **Meer** (**⋯**) naast **Workflow Variabele aanmaken** en kies **Create OAuth 2.0 Variable**. Noem hem `DYNAMICS_TOKEN`.
+1. Ga naar **Workflows → Globale variabelen**, open het menu **Meer** (**⋯**) naast **Workflowvariabele aanmaken** en kies **OAuth 2.0-variabele maken**. Noem hem `DYNAMICS_TOKEN`.
 2. Kies bij **Provider** **Microsoft Entra ID**, vervang `{tenant-id}` in de **Token-URL** door je Directory (tenant) ID en kies **Client Credentials**.
 3. Vul bij **Inloggegevens** de **Client-ID** en het **Client-secret** in. Stel bij **Geavanceerd** de scope in op `https://yourorg.crm.dynamics.com/.default` en maak daarna de variabele aan.
 
@@ -269,9 +271,9 @@ De scope moet je omgevings-URL zijn gevolgd door `/.default`. Een verkeerde omge
 ### Een case openen voor elk incident
 
 :::steps
-1. Maak vanaf nul een workflow met de naam `Incidents to Dynamics 365`. Klik op het gestippelde blok en voeg de trigger **On Create Incident** toe. De **Fields to pass on** ervan beginnen met **Titel**: klik op **Veld toevoegen** en kies **Beschrijving** en **Incidentnummer**. De ID wordt altijd doorgegeven.
-2. Klik op **Component toevoegen**, voeg een **API Post (JSON)**-blok toe en verbind de **Success**-punt van de trigger ermee. Stel de **Identifier** in op `create-case` en de **URL** op `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
-3. Stel onder **Meer velden** de **Request Headers** in op:
+1. Maak vanaf nul een workflow met de naam `Incidents to Dynamics 365`. Klik op het gestippelde blok en voeg de trigger **Bij aanmaken: Incident** toe. De **Velden om door te geven** ervan beginnen met **Titel**: klik op **Veld toevoegen** en kies **Beschrijving** en **Incidentnummer**. De ID wordt altijd doorgegeven.
+2. Klik op **Component toevoegen**, voeg een **API-aanroep POST (JSON)**-blok toe en verbind de **Succes**-punt van de trigger ermee. Stel de **Identifier** in op `create-case` en de **URL** op `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
+3. Stel onder **Meer velden** de **Aanvraagheaders** in op:
 
    ```json
    {
@@ -284,7 +286,7 @@ De scope moet je omgevings-URL zijn gevolgd door `/.default`. Een verkeerde omge
    }
    ```
 
-4. Stel de **Request Body** in op de case, met de GUID van het account waar je cases bij horen:
+4. Stel de **Verzoeklichaam** in op de case, met de GUID van het account waar je cases bij horen:
 
    ```json
    {
@@ -297,7 +299,7 @@ De scope moet je omgevings-URL zijn gevolgd door `/.default`. Een verkeerde omge
    }
    ```
 
-5. Zet **Ingeschakeld** aan, meld een testincident en open **Logboeken → Uitvoeringen**. De stap `create-case` toont een `201` en een body met de nieuwe `incidentid` en `ticketnumber`.
+5. Zet **Ingeschakeld** aan, meld een testincident en open **Uitvoeringen**. De stap `create-case` toont een `201` en een body met de nieuwe `incidentid` en `ticketnumber`.
 :::
 
 Elke case heeft een klant nodig, dus `customerid` is verplicht. Die kan naar een account of een contactpersoon wijzen, en daarom schrijf je `customerid_account@odata.bind` of `customerid_contact@odata.bind`, precies zo gespeld. `Prefer: return=representation` maakt het antwoord `201` met de case zelf, zodat het volgende blok `{{local.components.create-case.returnValues.response-body.incidentid}}` kan lezen. Zonder deze header antwoordt Dynamics 365 met `204` zonder body.
@@ -306,7 +308,7 @@ Elke case heeft een klant nodig, dus `customerid` is verplicht. Die kan naar een
 
 ### Prioriteit en status toewijzen
 
-Dynamics 365 levert `severitycode` met één enkele optie, dus stel in plaats daarvan `prioritycode` in, en vertak op de ernst van het incident met een **If / Else**-blok voor een prioriteit per ernstniveau. Stuur deze kolommen als getallen:
+Dynamics 365 levert `severitycode` met één enkele optie, dus stel in plaats daarvan `prioritycode` in, en vertak op de ernst van het incident met een **Als / Anders**-blok voor een prioriteit per ernstniveau. Stuur deze kolommen als getallen:
 
 | Kolom | Waarden |
 | --- | --- |
@@ -323,15 +325,15 @@ Dynamics 365 levert `severitycode` met één enkele optie, dus stel in plaats da
 Bouw dit als een tweede workflow, zodat een fout hier nooit verhindert dat er cases worden geopend.
 
 :::steps
-1. Maak een workflow met de naam `Close Dynamics 365 cases`, met de trigger **On Update Incident**. Klik in **Fields to watch** op **Veld toevoegen** en kies **Current Incident State**. Klik in **Fields to pass on** op **Veld toevoegen**, open **Current Incident State** en kies **Is Resolved State**.
-2. Voeg een **If / Else**-blok toe: **Value to check** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Comparison** **is true**.
-3. Voeg na de **Yes**-kant ervan een **API Get (JSON)**-blok toe met de **Identifier** `find-case`, dezelfde headers zonder `Prefer` en deze **URL**:
+1. Maak een workflow met de naam `Close Dynamics 365 cases`, met de trigger **Bij bijwerken: Incident**. Klik in **Velden om te volgen** op **Veld toevoegen** en kies **Current Incident State**. Klik in **Velden om door te geven** op **Veld toevoegen**, open **Current Incident State** en kies **Is Resolved State**.
+2. Voeg een **Als / Anders**-blok toe: **Te controleren waarde** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Vergelijking** **is waar**.
+3. Voeg na de **Ja**-kant ervan een **API-aanroep GET (JSON)**-blok toe met de **Identifier** `find-case`, dezelfde headers zonder `Prefer` en deze **URL**:
 
    ```text
    https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid&$filter=new_oneuptimelink%20eq%20'oneuptime-incident-{{local.components.incident-on-update-1.returnValues.model._id}}'
    ```
 
-4. Voeg daarna een **API Post (JSON)**-blok toe naar `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, met dezelfde headers en deze body:
+4. Voeg daarna een **API-aanroep POST (JSON)**-blok toe naar `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, met dezelfde headers en deze body:
 
    ```json
    {
@@ -347,7 +349,7 @@ Bouw dit als een tweede workflow, zodat een fout hier nooit verhindert dat er ca
 
 De URL wordt precies verstuurd zoals hij geschreven is, dus de spaties in `$filter` staan er als `%20`. Een query antwoordt met een `value`-lijst, en `value[0]` is de eerste case daarin. `Status` is een `statuscode` van de toestand Resolved: `5` is Problem Solved.
 
-Gebruik `CloseIncident` om op te lossen, in plaats van een `PATCH` van `statecode`: het legt de Case Resolution vast die een opgeloste case hoort te hebben, en een `PATCH` wordt geweigerd waar een beheerder statusovergangen heeft ingesteld. Stuur voor al het andere, zoals een prioriteit of een titel, een **API Patch (JSON)**-blok naar `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` met een `If-Match: *`-header, die voorkomt dat er een nieuwe case wordt aangemaakt, en alleen de kolommen die je wijzigt.
+Gebruik `CloseIncident` om op te lossen, in plaats van een `PATCH` van `statecode`: het legt de Case Resolution vast die een opgeloste case hoort te hebben, en een `PATCH` wordt geweigerd waar een beheerder statusovergangen heeft ingesteld. Stuur voor al het andere, zoals een prioriteit of een titel, een **API-aanroep PATCH (JSON)**-blok naar `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` met een `If-Match: *`-header, die voorkomt dat er een nieuwe case wordt aangemaakt, en alleen de kolommen die je wijzigt.
 
 ### Wijzigingen uit Dynamics 365 ontvangen
 
@@ -362,8 +364,8 @@ Bouw eerst de ontvangende workflow:
 
    Bij een zelfgehoste installatie heeft de URL je eigen host. Behandel de URL als een wachtwoord: iedereen die hem heeft, kan de workflow starten. Lekt hij uit, klik dan op dezelfde plek op **URL opnieuw instellen**, en de oude URL werkt meteen niet meer.
 
-3. Voeg een **If / Else**-blok toe dat vóór alles een gedeeld geheim controleert: **Value to check** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparison** **is equal to**, **Compare with** een waarde die je zelf bedenkt, bewaard in een geheime globale variabele.
-4. Voeg na de **Yes**-kant ervan een **Update One Incident**-blok toe. Stel de **Query** in op `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}`, en de **Data (JSON Object)** op de wijziging, zoals een nieuwe `currentIncidentStateId`. Een **Find One Incident State**-blok met de query `{"name": "Resolved"}` geeft je die ID als `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
+3. Voeg een **Als / Anders**-blok toe dat vóór alles een gedeeld geheim controleert: **Te controleren waarde** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Vergelijking** **is gelijk aan**, **Vergelijken met** een waarde die je zelf bedenkt, bewaard in een geheime globale variabele.
+4. Voeg na de **Ja**-kant ervan een **Incident bijwerken (één record)**-blok toe. Stel de **Query** in op `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}`, en de **Gegevens (JSON-object)** op de wijziging, zoals een nieuwe `currentIncidentStateId`. Een **Status incident zoeken (één record)**-blok met de query `{"name": "Resolved"}` geeft je die ID als `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
 
 Zet hem aan en laat Dynamics 365 hem daarna aanroepen:
 
@@ -378,7 +380,7 @@ De Microsoft Dataverse-connector is premium: de eigenaar van de flow heeft de li
 @tab Dataverse webhook
 1. Registreer de URL van de workflow met de [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, met **HttpHeader**-authenticatie en de header `X-OneUptime-Secret`.
 2. Registreer een stap voor het bericht **Update** op `incident`, met **Filtering Attributes** beperkt tot de kolommen die je nodig hebt, **PostOperation** en **Asynchronous**.
-3. Lees in de workflow de payload: dat is de uitvoeringscontext van de plug-in, waarin `InputParameters` een lijst van `{key, value}`-paren is en de gewijzigde rij onder `Target` staat. Een **Run Custom JavaScript**-blok is de eenvoudigste manier om hem te lezen.
+3. Lees in de workflow de payload: dat is de uitvoeringscontext van de plug-in, waarin `InputParameters` een lijst van `{key, value}`-paren is en de gewijzigde rij onder `Target` staat. Een **Eigen JavaScript uitvoeren**-blok is de eenvoudigste manier om hem te lezen.
 
 Dataverse roept alleen de poorten 80 en 443 aan, wacht 60 seconden op een antwoord en probeert het één keer opnieuw, alleen bij `502`, `503` en `504`. Een update bevat alleen de kolommen die zijn gewijzigd, dus registreer een post-image voor de andere.
 :::
@@ -389,17 +391,17 @@ Waarschuwingen werken op dezelfde manier. Wissel het recordtype om, en verder ve
 
 | Incident | Waarschuwing |
 | --- | --- |
-| **On Create Incident** (`incident-on-create-1`) | **On Create Alert** (`alert-on-create-1`) |
-| **On Update Incident** (`incident-on-update-1`) | **On Update Alert** (`alert-on-update-1`) |
+| **Bij aanmaken: Incident** (`incident-on-create-1`) | **Bij aanmaken: Waarschuwing** (`alert-on-create-1`) |
+| **Bij bijwerken: Incident** (`incident-on-update-1`) | **Bij bijwerken: Waarschuwing** (`alert-on-update-1`) |
 | `incidentNumber`, `currentIncidentState`, `incidentSeverity` | `alertNumber`, `currentAlertState`, `alertSeverity` |
-| **Find One Incident State** | **Find One Alert State** |
-| **Update One Incident** | **Update One Alert** |
+| **Status incident zoeken (één record)** | **Status waarschuwing zoeken (één record)** |
+| **Incident bijwerken (één record)** | **Waarschuwing bijwerken (één record)** |
 
-Een workflow heeft precies één trigger, dus incidenten en waarschuwingen hebben elk een eigen workflow nodig. Om hetzelfde Dynamics 365-werk voor beide te doen, bouw je het één keer in een workflow met een **Manual**-trigger, en start je die vanuit beide met een **Execute Workflow**-blok.
+Een workflow heeft precies één trigger, dus incidenten en waarschuwingen hebben elk een eigen workflow nodig. Om hetzelfde Dynamics 365-werk voor beide te doen, bouw je het één keer in een workflow met een **Handmatig**-trigger, en start je die vanuit beide met een **Andere workflow uitvoeren**-blok.
 
 ## Problemen oplossen
 
-Open eerst de mislukte stap in **Logboeken → Uitvoeringen**. Beide Microsoft-endpoints antwoorden met een JSON-body die het probleem uitlegt, en het API-blok bewaart die in `response-body`.
+Open eerst de mislukte stap in **Uitvoeringen**. Beide Microsoft-endpoints antwoorden met een JSON-body die het probleem uitlegt, en het API-blok bewaart die in `response-body`.
 
 :::details 400 met AADSTS70011, de scope is niet geldig
 De scope is niet je omgevings-URL gevolgd door `/.default`. Kopieer de URL uit het Power Platform-beheercentrum en laat een slash aan het eind en elk `/api/data/...`-pad weg.
@@ -430,15 +432,15 @@ Een regel voor duplicaatdetectie gaf een treffer. Maak de regel nauwer, of stop 
 :::
 
 :::details 429 Too Many Requests
-De servicebeschermingslimieten van Dataverse staan ongeveer 6.000 verzoeken toe, en 20 minuten uitvoeringstijd, per gebruiker in elke periode van vijf minuten. Het antwoord bevat `Retry-After`, in seconden. Zet een **Sleep**-blok in een workflow die in pieken werkt, of verplaats het werk naar een geplande workflow.
+De servicebeschermingslimieten van Dataverse staan ongeveer 6.000 verzoeken toe, en 20 minuten uitvoeringstijd, per gebruiker in elke periode van vijf minuten. Het antwoord bevat `Retry-After`, in seconden. Zet een **Pauze**-blok in een workflow die in pieken werkt, of verplaats het werk naar een geplande workflow.
 :::
 
 :::details Er komt niets aan in OneUptime
-Stuur zelf een verzoek naar de webhook-URL met `curl`, en zoek het op in **Logboeken → Uitvoeringen**. Komt het jouwe aan en dat van Dynamics 365 niet, kijk dan eerder in de keten: de uitvoeringsgeschiedenis van de flow zelf, of de mislukte System Jobs van een Dataverse-webhook.
+Stuur zelf een verzoek naar de webhook-URL met `curl`, en zoek het op in **Uitvoeringen**. Komt het jouwe aan en dat van Dynamics 365 niet, kijk dan eerder in de keten: de uitvoeringsgeschiedenis van de flow zelf, of de mislukte System Jobs van een Dataverse-webhook.
 :::
 
 :::details De workflow draait, maar het incident verandert niet
-Een **Update One Incident**-blok meldt `Items Updated: 0` wanneer de query niets vond, en dat is een succes, geen fout. Controleer of de ID in het verzoek echt die van het OneUptime-incident is, en of je op `_id` zoekt.
+Een **Incident bijwerken (één record)**-blok meldt `Items Updated: 0` wanneer de query niets vond, en dat is een succes, geen fout. Controleer of de ID in het verzoek echt die van het OneUptime-incident is, en of je op `_id` zoekt.
 :::
 
 ## Volgende stappen

@@ -17,6 +17,11 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -62,7 +67,7 @@ export function hasAnySlo(counts: SloStatusSummaryCounts): boolean {
 
 /**
  * A row of counts above the SLO list: how many live SLOs are Healthy, At Risk,
- * Budget Exhausted, Misconfigured, Paused and Disabled. Clicking a tile filters
+ * Budget Exhausted, Waiting, Misconfigured, Paused and Disabled. Clicking a tile filters
  * the list to exactly the SLOs it counted, and clicking it again clears that.
  *
  * Archived SLOs are never counted, matching the list below them.
@@ -70,6 +75,7 @@ export function hasAnySlo(counts: SloStatusSummaryCounts): boolean {
 const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [counts, setCounts] = useState<SloStatusSummaryCounts | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [hasError, setHasError] = useState<boolean>(false);
@@ -150,7 +156,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
     });
     /*
      * Keyed on the string VALUE of the project id, not the ObjectID instance:
-     * a caller that rebuilds the id every render must not re-fire six counts.
+     * a caller that rebuilds the id every render must not re-fire the counts.
      */
   }, [props.projectId.toString(), props.refreshToken]);
 
@@ -159,7 +165,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
   }
 
   /*
-   * A project without a live SLO has nothing to count. Six zeros - Budget
+   * A project without a live SLO has nothing to count. A row of zeros - Budget
    * Exhausted, Misconfigured, Paused, each with what it means - sat above
    * the empty list's one next step (Create SLO) before there was anything
    * to be healthy or not. The strip shows once there is an SLO.
@@ -171,7 +177,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
   /*
    * Until the first counts land, skeletons hold the strip's place only where
    * this browser last saw an SLO. On a project it never saw with one - a new
-   * project - they flashed six grey boxes over the empty list and vanished.
+   * project - they flashed grey boxes over the empty list and vanished.
    */
   if (!counts && !hadSlosBefore) {
     return <></>;
@@ -181,8 +187,12 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
     <div
       data-testid="slo-status-summary-cards"
       role="group"
-      aria-label="SLO status summary"
-      className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6"
+      aria-label={translator.translateTemplate("SLO status summary")}
+      /*
+       * Seven tiles: one row on a wide screen, rows of four and three
+       * beside the side menu, and two at a time on a phone.
+       */
+      className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4 2xl:grid-cols-7"
     >
       {SLO_STATUS_SUMMARY_TILES.map((tile: SloStatusSummaryTile) => {
         const count: number = counts?.[tile.key] || 0;
@@ -212,11 +222,15 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
              * Says what the tile contributes, not that the list equals it: the
              * Owner and Labels chips still layer on top.
              */
-            ariaLabel={
+            ariaLabel={translator.translateTemplate(
               isSelected
-                ? `${tile.label}: ${count}. Filtering the SLO list below - activate to remove this filter.`
-                : `${tile.label}: ${count}. Activate to filter the SLO list below to these SLOs.`
-            }
+                ? "{{status}}: {{count}}. Filtering the SLO list below - activate to remove this filter."
+                : "{{status}}: {{count}}. Activate to filter the SLO list below to these SLOs.",
+              {
+                status: translatableTerm(tile.label),
+                count: translator.formatNumber(count),
+              },
+            )}
             value={
               isLoading ? (
                 <div className="mt-1 space-y-2">
@@ -228,7 +242,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
                   <div
                     data-testid={`slo-status-count-${tile.key}`}
                     className={`text-2xl font-semibold tabular-nums ${
-                      count > 0 ? tile.attentionClassName : "text-gray-400"
+                      count > 0 ? tile.attentionClassName : "text-gray-500"
                     }`}
                   >
                     {count}
@@ -242,7 +256,7 @@ const SloStatusSummaryCards: FunctionComponent<ComponentProps> = (
                           getSloStatusSummaryTileColor(tile).toString(),
                       }}
                     ></span>
-                    <span>{tile.caption}</span>
+                    <span>{translator.translateText(tile.caption)}</span>
                   </div>
                 </div>
               )

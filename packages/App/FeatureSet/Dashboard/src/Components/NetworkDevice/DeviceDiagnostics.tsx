@@ -1,4 +1,7 @@
 import TracerouteHopsTable from "./TracerouteHopsTable";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import ProbeMessageLine from "../Monitor/SummaryView/ProbeMessageLine";
 import {
   DIAGNOSTIC_MAX_CONSECUTIVE_POLL_FAILURES,
   DIAGNOSTIC_MAX_POLL_ATTEMPTS,
@@ -28,10 +31,9 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Link from "Common/UI/Components/Link/Link";
 import Loader, { LoaderType } from "Common/UI/Components/Loader/Loader";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -46,6 +48,7 @@ import {
   translateTemplate,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   networkDeviceId: ObjectID;
@@ -436,17 +439,22 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
                 <div key={index} className="flex justify-between gap-4">
                   {/*
                    * The statistic rows carry a description; Host and Reason
-                   * do not, and InfoTooltip draws nothing for them.
+                   * do not, and draw their words alone. The (i) follows the
+                   * term's last word (#7348, #8044).
                    */}
-                  <dt className="flex items-center gap-1">
-                    <span>{label}</span>
-                    <InfoTooltip
-                      label={label}
-                      text={diagnosticRow.description}
+                  <dt className="min-w-0">
+                    <WordsWithInfoTooltip
+                      text={label}
+                      label={diagnosticRow.label}
+                      description={diagnosticRow.description}
                     />
                   </dt>
                   <dd className="font-medium text-right break-all">
-                    {diagnosticRow.value}
+                    {diagnosticRow.isProbeMessage ? (
+                      <ProbeMessageLine message={diagnosticRow.value} />
+                    ) : (
+                      getValueOrQuietDash(diagnosticRow.value)
+                    )}
                   </dd>
                 </div>
               );
@@ -487,8 +495,15 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
         ) : (
           <></>
         )}
+        {/*
+         * The trace's own message, as the probe stored it: OneUptime's own
+         * sentence ("Traceroute could not run: ...") in the reader's words,
+         * any other in a line of its own direction (#8675).
+         */}
         {summary.note ? (
-          <p className="mt-1 text-xs text-gray-500">{summary.note}</p>
+          <p className="mt-1 text-xs text-gray-500">
+            <ProbeMessageLine message={summary.note} />
+          </p>
         ) : (
           <></>
         )}
@@ -515,8 +530,13 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
     if (result.kind === "error") {
       return (
         <p className="text-sm text-red-700">
-          {result.message ||
-            translateString("The diagnostic could not be started.")}
+          <ErrorInSentence
+            message={
+              result.message ||
+              translateString("The diagnostic could not be started.")
+            }
+            showWhereToLook={true}
+          />
         </p>
       );
     }
@@ -572,7 +592,7 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
       <>
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            title={translateString("Ping") || "Ping"}
+            title="Ping"
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.OUTLINE}
             dataTestId="network-device-diagnostic-ping"
@@ -584,7 +604,7 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
             }}
           />
           <Button
-            title={translateString("Traceroute") || "Traceroute"}
+            title="Traceroute"
             buttonSize={ButtonSize.Small}
             buttonStyle={ButtonStyleType.OUTLINE}
             dataTestId="network-device-diagnostic-traceroute"
@@ -641,7 +661,7 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
 
   const getBodyElement: GetBodyElementFunction = (): ReactElement => {
     if (isDeviceLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={3} columns={1} />;
     }
 
     if (deviceError) {
@@ -650,7 +670,7 @@ const DeviceDiagnostics: FunctionComponent<ComponentProps> = (
           className="text-sm text-red-700"
           data-testid="network-device-diagnostics-error"
         >
-          {deviceError}
+          <ErrorInSentence message={deviceError} showWhereToLook={true} />
         </p>
       );
     }

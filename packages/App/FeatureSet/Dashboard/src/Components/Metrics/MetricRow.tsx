@@ -12,7 +12,10 @@ import OneUptimeDate from "Common/Types/Date";
 import MetricSparkline, { SparklinePoint } from "./MetricSparkline";
 import ObjectID from "Common/Types/ObjectID";
 import { getVisibleMetricServices } from "./MetricRowData";
-import { getMetricServicesWithin } from "./Utils/MetricRowScope";
+import {
+  getMetricRowCaption,
+  getMetricServicesWithin,
+} from "./Utils/MetricRowScope";
 import {
   METRIC_ROW_CONTAINER_CLASS_NAME,
   METRIC_ROW_DESCRIPTION_CLASS_NAME,
@@ -24,6 +27,7 @@ import {
   METRIC_ROW_VALUE_TEXT_CLASS_NAME,
 } from "./MetricRowLayout";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -50,6 +54,12 @@ export interface MetricRowProps {
    * host has said already is drawn as given.
    */
   valueCaption?: string | undefined;
+  /*
+   * The time of the newest point (ISO), for a caption that ends with how
+   * long ago it was: "every hour · 2h ago" (#10026). Unset: the caption
+   * alone.
+   */
+  valueCaptionSince?: string | undefined;
   /*
    * The unit the value is in, when the host knows the metric's declared
    * unit is wrong for its scope. Unset: the metric's own unit.
@@ -139,15 +149,27 @@ const MetricRow: FunctionComponent<MetricRowProps> = (
             <BreakableName text={metric.name || "(unnamed)"} />
           </span>
           {readableUnit && (
-            <span className="flex-shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-600">
+            <span className="flex-shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-indigo-600">
               {readableUnit}
             </span>
           )}
         </div>
-        {/* Description */}
+        {/*
+         * Description, read the way it is written: a provider's English one
+         * on a Persian page kept its full stop at its start. One a monitor
+         * stored from its catalog (a Database monitor's) is a key of the
+         * Dashboard's, so it is looked up here, once, and reads in the
+         * reader's language (#8014); a provider's is no key and reads as
+         * the provider wrote it.
+         */}
         {metric.description && (
           <p className={METRIC_ROW_DESCRIPTION_CLASS_NAME}>
-            {metric.description}
+            <IsolatedText
+              text={
+                translator.translateText(metric.description) ||
+                metric.description
+              }
+            />
           </p>
         )}
         {/* Services */}
@@ -170,7 +192,7 @@ const MetricRow: FunctionComponent<MetricRowProps> = (
               );
             })}
             {services.length > 4 && (
-              <span className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium text-gray-500">
+              <span className="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium text-gray-500">
                 {translator.translateTemplate("+{{count}} more", {
                   count: translator.formatNumber(services.length - 4),
                 })}
@@ -191,25 +213,44 @@ const MetricRow: FunctionComponent<MetricRowProps> = (
             className={METRIC_ROW_VALUE_TEXT_CLASS_NAME}
           >
             <div className="font-mono text-sm font-semibold tabular-nums text-gray-900">
-              {ValueFormatter.formatValue(
-                displayedValue,
-                rawUnit,
-                formatterOptions,
-              )}
-              {props.valueSuffix || ""}
+              {/*
+               * A number and its unit read left to right on every page: on a
+               * Persian one "65 Count" read "Count 65", while "4.95K Count"
+               * beside it kept its order. font-mono again on the isolate:
+               * the page's `* { font-family }` outranks inheriting it.
+               */}
+              <bdi
+                dir="ltr"
+                data-testid="metric-row-value-number"
+                className="font-mono"
+              >
+                {ValueFormatter.formatValue(
+                  displayedValue,
+                  rawUnit,
+                  formatterOptions,
+                )}
+                {props.valueSuffix || ""}
+              </bdi>
             </div>
+            {/*
+             * Gray 500, not 400: at 10px, gray 400 on white is 2.5:1, and
+             * the caption is what tells a total from an average.
+             */}
             {displayedTime && (
-              <div className="mt-0.5 font-mono text-[10px] text-gray-400 tabular-nums">
+              <div className="mt-0.5 font-mono text-xs text-gray-500 tabular-nums">
                 {displayedTime}
               </div>
             )}
             {!displayedTime && props.valueCaption && (
               <div
                 data-testid="metric-row-value-caption"
-                className="mt-0.5 text-[10px] text-gray-400"
+                className="mt-0.5 text-xs text-gray-500"
               >
-                {translator.translateText(props.valueCaption) ||
-                  props.valueCaption}
+                {getMetricRowCaption({
+                  caption: props.valueCaption,
+                  captionSince: props.valueCaptionSince,
+                  translator,
+                })}
               </div>
             )}
           </div>

@@ -2,6 +2,33 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import "@testing-library/jest-dom";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import * as React from "react";
+
+/*
+ * The Recommendations entry counts what is left to set up, which it reads
+ * from the server; this suite is about where each entry sits and points,
+ * so the entry is drawn as the plain menu item it renders, with its icon.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationsSideMenuItem",
+  () => {
+    const SideMenuItem: React.FunctionComponent<Record<string, unknown>> =
+      jest.requireActual(
+        "../../../UI/Components/SideMenu/SideMenuItem",
+      ).default;
+    const IconProp: Record<string, string> = jest.requireActual(
+      "../../../Types/Icon/IconProp",
+    ).default;
+
+    return {
+      __esModule: true,
+      default: (props: Record<string, unknown>): React.ReactElement => {
+        return (
+          <SideMenuItem link={props["link"]} icon={IconProp["Sparkles"]} />
+        );
+      },
+    };
+  },
+);
 import MessageQueueSideMenu from "../../../../App/FeatureSet/Dashboard/src/Pages/MessageQueue/SideMenu";
 import MessageQueueViewSideMenu from "../../../../App/FeatureSet/Dashboard/src/Pages/MessageQueue/View/SideMenu";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
@@ -68,17 +95,21 @@ describe("the Queues product side menu", () => {
     ]);
   });
 
-  test("the Queues section reaches the list and the install guide", async () => {
+  test("the Queues section reaches the list, the topology and the install guide", async () => {
     await renderMenu(<MessageQueueSideMenu />);
 
     expect(linksIn("Queues")).toEqual([
       { title: "All Queues", href: routeFor(PageMap.MESSAGE_QUEUES) },
       {
+        title: "Topology",
+        href: routeFor(PageMap.MESSAGE_QUEUES_TOPOLOGY),
+      },
+      {
         title: "Documentation",
         href: routeFor(PageMap.MESSAGE_QUEUES_DOCUMENTATION),
       },
     ]);
-    expect(iconCountIn("Queues")).toBe(2);
+    expect(iconCountIn("Queues")).toBe(3);
   });
 
   test("the archive waits in Advanced, which starts collapsed", async () => {
@@ -157,7 +188,7 @@ describe("the Queues product side menu", () => {
       }),
     ];
 
-    expect(productPages).toHaveLength(5);
+    expect(productPages).toHaveLength(6);
     for (const key of productPages) {
       expect(hrefs).toContain(routeFor(key));
     }
@@ -200,6 +231,14 @@ describe("one queue's side menu", () => {
 
     expect(linksIn("Basic")).toEqual([
       { title: "Overview", href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW) },
+      {
+        title: "Topology",
+        href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY),
+      },
+      {
+        title: "Recommendations",
+        href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS),
+      },
     ]);
     expect(linksIn("Observability")).toEqual([
       { title: "Traces", href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW_TRACES) },
@@ -220,6 +259,10 @@ describe("one queue's side menu", () => {
       },
     ]);
     expect(linksIn("Advanced")).toEqual([
+      {
+        title: "Audit Logs",
+        href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW_AUDIT_LOGS),
+      },
       {
         title: "Delete Queue",
         href: queueRoute(PageMap.MESSAGE_QUEUE_VIEW_DELETE),
@@ -247,10 +290,11 @@ describe("one queue's side menu", () => {
       },
     );
 
-    expect(developerHrefs).toHaveLength(4);
-    expect(viewPages).toHaveLength(7);
-    expect(hrefs).toHaveLength(7);
-    expect(new Set(hrefs).size).toBe(7);
+    // Terraform, Crossplane, API, CLI and AI Assistants.
+    expect(developerHrefs).toHaveLength(5);
+    expect(viewPages).toHaveLength(10);
+    expect(hrefs).toHaveLength(10);
+    expect(new Set(hrefs).size).toBe(10);
     for (const key of viewPages) {
       expect(hrefs).toContain(queueRoute(key));
     }
@@ -273,13 +317,15 @@ describe("one queue's side menu", () => {
   test("every entry carries an icon", async () => {
     await renderMenu(<MessageQueueViewSideMenu modelId={QUEUE_ID} />);
 
-    expect(iconCountIn("Basic")).toBe(1);
+    expect(iconCountIn("Basic")).toBe(3);
     expect(iconCountIn("Observability")).toBe(2);
     expect(iconCountIn("Settings")).toBe(3);
-    expect(iconCountIn("Advanced")).toBe(1);
+    expect(iconCountIn("Advanced")).toBe(2);
   });
 
   test.each([
+    [PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY, "Topology", "Basic"],
+    [PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS, "Recommendations", "Basic"],
     [PageMap.MESSAGE_QUEUE_VIEW_TRACES, "Traces", "Observability"],
     [PageMap.MESSAGE_QUEUE_VIEW_METRICS, "Metrics", "Observability"],
     [PageMap.MESSAGE_QUEUE_VIEW_OWNERS, "Owners", "Settings"],

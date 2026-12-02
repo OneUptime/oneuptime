@@ -17,6 +17,8 @@ import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import PaidUsageConsent from "./PaidUsageConsent";
 import Icon, { SizeProp, ThickProp } from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Link from "Common/UI/Components/Link/Link";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
@@ -28,6 +30,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * Pay-as-you-go signposting for Free plan projects.
@@ -53,7 +56,7 @@ export const ACTIVE_MONITOR_PRICE_TEXT: string = formatPriceInUSD(
   ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
 );
 
-export const TELEMETRY_PRICE_SENTENCE: string = `${TELEMETRY_PRICE_PER_GB_TEXT} per GB ingested, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS} day retention`;
+export const TELEMETRY_PRICE_SENTENCE: string = `${TELEMETRY_PRICE_PER_GB_TEXT} per GB ingested, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS}${NO_BREAK_SPACE}day retention`;
 
 /*
  * Session replay rides on the same ingestion key and is metered at its own,
@@ -61,7 +64,7 @@ export const TELEMETRY_PRICE_SENTENCE: string = `${TELEMETRY_PRICE_PER_GB_TEXT} 
  * would understate a replay-heavy bill twentyfold, so both numbers travel
  * together everywhere the key's price is stated.
  */
-export const SESSION_REPLAY_PRICE_SENTENCE: string = `${SESSION_REPLAY_PRICE_PER_GB_TEXT} per GB, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS} day retention`;
+export const SESSION_REPLAY_PRICE_SENTENCE: string = `${SESSION_REPLAY_PRICE_PER_GB_TEXT} per GB, with ${TELEMETRY_PRICE_RETENTION_IN_DAYS}${NO_BREAK_SPACE}day retention`;
 
 export const TELEMETRY_RATES_SENTENCE: string = `Logs, traces, metrics, profiles and security events are billed at ${TELEMETRY_PRICE_SENTENCE}. Session replay recordings are billed at ${SESSION_REPLAY_PRICE_SENTENCE}.`;
 
@@ -129,15 +132,11 @@ const PayAsYouGoCard: FunctionComponent<PayAsYouGoCardProps> = (
                 <h3 className="text-base font-semibold text-gray-900">
                   {props.featureName}
                 </h3>
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
-                  <Icon
-                    icon={IconProp.CurrencyDollar}
-                    size={SizeProp.Small}
-                    thick={ThickProp.Thick}
-                    className="h-2.5 w-2.5"
-                  />
-                  {translator.translateText("Pay as you go")}
-                </span>
+                <Pill
+                  text="Pay as you go"
+                  tone={PillTone.Warning}
+                  icon={IconProp.CurrencyDollar}
+                />
               </div>
               <p className="mt-1 text-sm text-gray-700">{props.summary}</p>
               <ul className="mt-3 space-y-1.5">

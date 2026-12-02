@@ -1,5 +1,7 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import Select from "Common/Server/Types/Database/Select";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
 import Dictionary from "Common/Types/Dictionary";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
@@ -9,19 +11,13 @@ import ObjectID from "Common/Types/ObjectID";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
 import { SMSMessage } from "Common/Types/SMS/SMS";
-import { WhatsAppMessagePayload } from "Common/Types/WhatsApp/WhatsAppMessage";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import ServiceLevelObjectiveOwnerTeamService from "Common/Server/Services/ServiceLevelObjectiveOwnerTeamService";
 import ServiceLevelObjectiveOwnerUserService from "Common/Server/Services/ServiceLevelObjectiveOwnerUserService";
 import ServiceLevelObjectiveService from "Common/Server/Services/ServiceLevelObjectiveService";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
-import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
-import ServiceLevelObjectiveOwnerTeam from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerTeam";
-import ServiceLevelObjectiveOwnerUser from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerUser";
-import User from "Common/Models/DatabaseModels/User";
 
 /**
  * Notifies users who were just added as owners of a Service Level Objective —
@@ -35,196 +31,149 @@ import User from "Common/Models/DatabaseModels/User";
  * any persistent failure, e.g. a user with an unroutable channel, into an
  * infinite re-notification loop that re-sends every minute.
  */
+import OwnerNotificationDeliveries, {
+  OwnerNotificationDelivery,
+} from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
+import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
+import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+
+// What the slo the owners were added to is read with.
+const SLO_SELECT: Select<ServiceLevelObjective> = {
+  _id: true,
+  name: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  targetPercentage: true,
+  windowType: true,
+  windowDays: true,
+};
+
 RunCron(
   "SloOwners:SendOwnerAddedNotification",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
-    const sloOwnerTeams: Array<ServiceLevelObjectiveOwnerTeam> =
-      await ServiceLevelObjectiveOwnerTeamService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          serviceLevelObjectiveId: true,
-          teamId: true,
-        },
-      });
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    /*
+     * The owners a run that stopped part way left untold - a worker killed
+     * between the take and the last owner (#8509) - told first, exactly
+     * them, from the SLO as it is now (OwnerNotificationDeliveries).
+     */
+    await OwnerNotificationDeliveries.resume({
+      kinds: [OwnerNotificationKind.ServiceLevelObjectiveOwnerAdded],
+      notify: async (delivery: OwnerNotificationDelivery): Promise<void> => {
+        const slo: ServiceLevelObjective | null =
+          await readServiceLevelObjective(delivery.notification.resourceId);
 
-    const sloOwnersMap: Dictionary<Array<User>> = {};
-
-    for (const sloOwnerTeam of sloOwnerTeams) {
-      const sloId: ObjectID = sloOwnerTeam.serviceLevelObjectiveId!;
-      const teamId: ObjectID = sloOwnerTeam.teamId!;
-
-      const users: Array<User> = await TeamMemberService.getUsersInTeams([
-        teamId,
-      ]);
-
-      if (sloOwnersMap[sloId.toString()] === undefined) {
-        sloOwnersMap[sloId.toString()] = [];
-      }
-
-      for (const user of users) {
-        (sloOwnersMap[sloId.toString()] as Array<User>).push(user);
-      }
-
-      // mark this as notified.
-      await ServiceLevelObjectiveOwnerTeamService.updateOneById({
-        id: sloOwnerTeam.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    const sloOwnerUsers: Array<ServiceLevelObjectiveOwnerUser> =
-      await ServiceLevelObjectiveOwnerUserService.findAllBy({
-        query: {
-          isOwnerNotified: false,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          serviceLevelObjectiveId: true,
-          userId: true,
-          user: {
-            email: true,
-            name: true,
-          },
-        },
-      });
-
-    for (const sloOwnerUser of sloOwnerUsers) {
-      const sloId: ObjectID = sloOwnerUser.serviceLevelObjectiveId!;
-      const user: User = sloOwnerUser.user!;
-
-      if (sloOwnersMap[sloId.toString()] === undefined) {
-        sloOwnersMap[sloId.toString()] = [];
-      }
-
-      (sloOwnersMap[sloId.toString()] as Array<User>).push(user);
-
-      // mark this as notified.
-      await ServiceLevelObjectiveOwnerUserService.updateOneById({
-        id: sloOwnerUser.id!,
-        data: {
-          isOwnerNotified: true,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    // send notifications to all of these users.
-
-    for (const sloId in sloOwnersMap) {
-      if (!sloOwnersMap[sloId]) {
-        continue;
-      }
-
-      if ((sloOwnersMap[sloId] as Array<User>).length === 0) {
-        continue;
-      }
-
-      const ownerUsers: Array<User> = sloOwnersMap[sloId] as Array<User>;
-
-      const slo: ServiceLevelObjective | null =
-        await ServiceLevelObjectiveService.findOneById({
-          id: new ObjectID(sloId),
-          props: {
-            isRoot: true,
-          },
-
-          select: {
-            _id: true,
-            name: true,
-            projectId: true,
-            project: {
-              name: true,
-            },
-            targetPercentage: true,
-            windowType: true,
-            windowDays: true,
-          },
-        });
-
-      if (!slo || !slo.projectId) {
-        continue;
-      }
-
-      /*
-       * A team row expands to every member row, pending invitations included.
-       * ensureSettingExistsForUser below would seed a setting for a pending
-       * invitee and reach someone who never joined, so tell only the accepted
-       * members of the project - the same people findOwners reports as owners.
-       */
-      const users: Array<User> =
-        await TeamMemberService.filterUsersToProjectMembers({
-          projectId: slo.projectId,
-          users: ownerUsers,
-        });
-
-      if (users.length === 0) {
-        continue;
-      }
-
-      const sloName: string = slo.name || "SLO";
-      const projectName: string = slo.project?.name || "OneUptime";
-
-      const sloViewLink: string = (
-        await ServiceLevelObjectiveService.getSloLinkInDashboard(
-          slo.projectId,
-          slo.id!,
-        )
-      ).toString();
-
-      /*
-       * "99.9% over a rolling 30 days" / "99.9% over the calendar month" —
-       * windowDays is meaningless for a CalendarMonth window (the model
-       * documents it as ignored), so it is only rendered for Rolling.
-       */
-      const windowDescription: string =
-        slo.windowType === SloWindowType.CalendarMonth
-          ? "the calendar month"
-          : `a rolling ${slo.windowDays || 30} days`;
-
-      const objectiveDescription: string = slo.targetPercentage
-        ? `${slo.targetPercentage}% over ${windowDescription}`
-        : `measured over ${windowDescription}`;
-
-      const emailSubject: string =
-        "You have been added as the owner of the service level objective.";
-
-      /*
-       * SimpleMessage is the generic owner-added email path (the same one the
-       * NetworkDeviceOwners job uses): every dedicated *OwnerAdded.hbs template
-       * hardcodes its resource's labels and detail fields, so reusing one would
-       * mean an email that calls this SLO a monitor. A near-duplicate
-       * SloOwnerAdded.hbs would add a template for one sentence of copy.
-       */
-      const vars: Dictionary<string> = {
-        subject: emailSubject,
-        message: `You have been added as the owner of the service level objective ${sloName} in the project ${projectName}. Its objective is ${objectiveDescription}. You can view the SLO here: ${sloViewLink}`,
-      };
-
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_SLO_OWNER_ADDED_NOTIFICATION;
-
-      for (const user of users) {
-        if (!user.id) {
-          continue;
+        if (!slo) {
+          await delivery.giveUp("the SLO is gone");
+          return;
         }
 
+        await notifyOwnersAdded({
+          slo: slo,
+          deliveries: [delivery],
+        });
+      },
+    });
+
+    /*
+     * Every record's new owner rows, a page at a time, oldest first: its
+     * team rows and user rows told of together, each person once, each row
+     * taken by one run alone; the run stops between records at its deadline
+     * and the next carries on (OwnersAdded, issue #8862).
+     */
+    await tellOwnersAdded<ServiceLevelObjective>({
+      jobName: "SloOwners:SendOwnerAddedNotification",
+      kind: OwnerNotificationKind.ServiceLevelObjectiveOwnerAdded,
+      recordIdColumn: "serviceLevelObjectiveId",
+      teamService: ServiceLevelObjectiveOwnerTeamService,
+      userService: ServiceLevelObjectiveOwnerUserService,
+      recordService: ServiceLevelObjectiveService,
+      recordSelect: SLO_SELECT,
+      deadline: deadline,
+      tell: async (
+        record: ServiceLevelObjective,
+        deliveries: Array<OwnerNotificationDelivery>,
+      ): Promise<void> => {
+        await notifyOwnersAdded({
+          slo: record,
+          deliveries: deliveries,
+        });
+      },
+    });
+  },
+);
+
+async function readServiceLevelObjective(
+  serviceLevelObjectiveId: ObjectID,
+): Promise<ServiceLevelObjective | null> {
+  return await ServiceLevelObjectiveService.findOneById({
+    id: serviceLevelObjectiveId,
+    props: {
+      isRoot: true,
+    },
+    select: SLO_SELECT,
+  });
+}
+
+/*
+ * Tells each delivery's owners that they were added as owners of the
+ * SLO, each once (OwnerNotificationDelivery.tell).
+ */
+async function notifyOwnersAdded(data: {
+  slo: ServiceLevelObjective;
+  deliveries: Array<OwnerNotificationDelivery>;
+}): Promise<void> {
+  const slo: ServiceLevelObjective = data.slo;
+  const projectId: ObjectID | undefined = slo.projectId;
+
+  if (!projectId || ownersToTell(data.deliveries).length === 0) {
+    return;
+  }
+
+  const sloName: string = slo.name || "SLO";
+  const projectName: string = slo.project?.name || "OneUptime";
+
+  const sloViewLink: string = (
+    await ServiceLevelObjectiveService.getSloLinkInDashboard(projectId, slo.id!)
+  ).toString();
+
+  /*
+   * "99.9% over a rolling 30 days" / "99.9% over the calendar month" —
+   * windowDays is meaningless for a CalendarMonth window (the model
+   * documents it as ignored), so it is only rendered for Rolling.
+   */
+  const windowDescription: string =
+    slo.windowType === SloWindowType.CalendarMonth
+      ? "the calendar month"
+      : `a rolling ${slo.windowDays || 30} days`;
+
+  const objectiveDescription: string = slo.targetPercentage
+    ? `${slo.targetPercentage}% over ${windowDescription}`
+    : `measured over ${windowDescription}`;
+
+  const emailSubject: string =
+    "You have been added as the owner of the service level objective.";
+
+  /*
+   * SimpleMessage is the generic owner-added email path (the same one the
+   * NetworkDeviceOwners job uses): every dedicated *OwnerAdded.hbs template
+   * hardcodes its resource's labels and detail fields, so reusing one would
+   * mean an email that calls this SLO a monitor. A near-duplicate
+   * SloOwnerAdded.hbs would add a template for one sentence of copy.
+   */
+  const vars: Dictionary<string> = {
+    subject: emailSubject,
+    message: `You have been added as the owner of the service level objective ${sloName} in the project ${projectName}. Its objective is ${objectiveDescription}. You can view the SLO here: ${sloViewLink}`,
+  };
+
+  const eventType: NotificationSettingEventType =
+    NotificationSettingEventType.SEND_SLO_OWNER_ADDED_NOTIFICATION;
+
+  for (const delivery of data.deliveries) {
+    for (const user of delivery.owners) {
+      await delivery.tell(user, async (): Promise<void> => {
         const emailMessage: EmailEnvelope = {
           templateType: EmailTemplateType.SimpleMessage,
           vars: vars,
@@ -256,52 +205,39 @@ RunCron(
           });
 
         /*
-         * WhatsApp: there is no registered WhatsApp template for any SLO event
-         * type, so createWhatsAppMessageFromTemplate would throw here. A plain
-         * body payload is sent instead — the same thing Slo/EvaluateSlos does.
+         * A send that fails is the owner's alone: tell() says so and goes
+         * on to the next owner, who is told all the same.
          */
-        const whatsAppMessage: WhatsAppMessagePayload = {
-          body: sms.message,
-        };
 
         /*
-         * Per-owner isolation: one owner with a broken notification setting must
-         * not cost the remaining owners of this SLO their notification. The
-         * markers are already flipped, so there is nothing to roll back.
+         * SEND_SLO_OWNER_ADDED_NOTIFICATION is newer than most existing
+         * users, and sendUserNotification silently no-ops when no setting row
+         * exists — seed the default row first so owners added today are
+         * actually reached.
          */
-        try {
-          /*
-           * SEND_SLO_OWNER_ADDED_NOTIFICATION is newer than most existing
-           * users, and sendUserNotification silently no-ops when no setting row
-           * exists — seed the default row first so owners added today are
-           * actually reached.
-           */
-          await UserNotificationSettingService.ensureSettingExistsForUser({
-            userId: user.id,
-            projectId: slo.projectId,
-            eventType: eventType,
-          });
+        await UserNotificationSettingService.ensureSettingExistsForUser({
+          userId: user.id!,
+          projectId: projectId,
+          eventType: eventType,
+        });
 
-          await UserNotificationSettingService.sendUserNotification({
-            userId: user.id,
-            projectId: slo.projectId,
-            emailEnvelope: emailMessage,
-            smsMessage: sms,
-            callRequestMessage: callMessage,
-            pushNotificationMessage: pushMessage,
-            whatsAppMessage: whatsAppMessage,
-            eventType: eventType,
-          });
-        } catch (err) {
-          logger.error(
-            `SloOwners:SendOwnerAddedNotification - Error notifying user ${user.id.toString()} that they were added as an owner of SLO ${slo.id?.toString()}: ${err}`,
-            {
-              projectId: slo.projectId.toString(),
-              sloId: slo.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      }
+        await UserNotificationSettingService.sendUserNotification({
+          userId: user.id!,
+          projectId: projectId,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage: pushMessage,
+          /*
+           * No WhatsApp message: WhatsApp delivers only Meta-approved
+           * templates and none is approved for an SLO's new owners
+           * (Types/WhatsApp/WhatsAppEventTemplates), so none is handed over
+           * and the channel is skipped. The plain body it used to hand over
+           * was refused, a failed WhatsApp log each time (#9715).
+           */
+          eventType: eventType,
+        });
+      });
     }
-  },
-);
+  }
+}

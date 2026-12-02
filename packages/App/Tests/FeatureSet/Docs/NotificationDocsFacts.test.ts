@@ -22,6 +22,7 @@ import {
   WEBHOOK_SIGNATURE_HEADER,
 } from "./NotificationDocsPages";
 import { readPage, scanMarkdown } from "./DocsContentSupport";
+import { GETTING_STARTED_PLACES, exploreCardLines } from "./GettingStartedPage";
 import {
   MenuSection,
   menuSections,
@@ -34,6 +35,7 @@ import {
 } from "./DocsDashboardMenus";
 import { boldPaths } from "./DocsPageShape";
 import { escapeRegExp } from "./DocsTranslationChecks";
+import { expectPushRepeatPastAcknowledgement } from "./PushRepeatPastAcknowledgement";
 import {
   ON_CALL_RULE_KIND_DEFINITIONS,
   OnCallRuleKindDefinition,
@@ -61,9 +63,15 @@ import {
 } from "Common/Types/NotificationRule/NotificationRepeat";
 import PushNotificationLevel from "Common/Types/NotificationRule/PushNotificationLevel";
 import {
+  CANT_TAKE_IT_ESCALATE,
   ON_CALL_PAGE_CALL_PASS_ON_DIGIT,
-  getOnCallPageCallPassOnPrompt,
 } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
+import {
+  ON_CALL_PAGE_CALL_ACKNOWLEDGE_DIGIT,
+  ON_CALL_PAGE_CALL_PROMPT,
+} from "Common/Utils/Call/OnCallPageCall";
+import { NO_NOTIFICATION_RULES_STATUS_MESSAGE } from "Common/Types/OnCallDutyPolicy/OnCallPageLine";
+import { getUserOnCallLogRecordAcknowledgedMessage } from "Common/Types/OnCallDutyPolicy/OnCallPageEnding";
 import {
   PROJECT_NOTIFICATION_CHANNEL_UPDATE_PERMISSIONS,
   WHO_MAY_TURN_THEM_ON,
@@ -79,6 +87,13 @@ import UserTelegram from "Common/Models/DatabaseModels/UserTelegram";
 import UserWebhook from "Common/Models/DatabaseModels/UserWebhook";
 import UserWhatsApp from "Common/Models/DatabaseModels/UserWhatsApp";
 import { ON_CALL_PAGE_SMS_ACTION } from "Common/Utils/Sms/OnCallPageSms";
+import {
+  getEnglishPageTranslator,
+  getOnCallPageAcknowledge,
+  getOnCallPageCantTakeItEscalate,
+  getOnCallPageTapToAcknowledge,
+} from "Common/Types/OnCallDutyPolicy/OnCallPageWords";
+import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
 import { describe, expect, it } from "@jest/globals";
 import crypto from "crypto";
 import fs from "fs";
@@ -236,11 +251,20 @@ function rowStartingWith(rows: Array<string>, first: string): Array<string> {
 function menuTable(markdown: string): Array<MenuSection> {
   return tableRows(markdown).map((row: string): MenuSection => {
     const cells: Array<string> = tableCells(row);
-    const pages: string = (cells[1] || "").split(": ")[0] || "";
+    /*
+     * A section's pages come before its first colon, or, where a section
+     * holds pages of different kinds (Paging & Calls), each "; "-separated
+     * part names its page before its own colon.
+     */
+    const pages: Array<string> = (cells[1] || "")
+      .split("; ")
+      .flatMap((part: string): Array<string> => {
+        return boldNames(part.split(": ")[0] || "");
+      });
 
     return {
       title: boldNames(cells[0] || "")[0] || "",
-      items: boldNames(pages),
+      items: pages,
     };
   });
 }
@@ -477,28 +501,29 @@ describe("the Notifications group in the docs", () => {
     }
   });
 
-  it("takes its Norwegian title from the Norwegian User Settings menu, since Notifications and Alerts are both Varsler there", () => {
+  // Norwegian once read Varsler for both, and the group was Notifikasjoner (#8719).
+  it("takes its Norwegian title from the Norwegian Dashboard, now that Notifications is Varslinger and Alerts Varsler there", () => {
     const norwegian: Record<string, unknown> = JSON.parse(
       readDashboardSource("Locales/no.json"),
     ) as Record<string, unknown>;
-
-    expect(norwegian["Notifications"]).toBe(norwegian["Alerts"]);
-    expect(
-      (norwegian["Alerts & Notifications"] as string).toLowerCase(),
-    ).toContain(
-      (NOTIFICATIONS_GROUP_TITLE_OVERRIDES["no"] as string).toLowerCase(),
+    const docs: { navGroups: Record<string, string> } = JSON.parse(
+      readPackageFile("App/FeatureSet/Docs/Locales/no.json"),
     );
+
+    expect(NOTIFICATIONS_GROUP_TITLE_OVERRIDES).toEqual({});
+    expect(norwegian["Notifications"]).toBe("Varslinger");
+    expect(norwegian["Alerts"]).toBe("Varsler");
+    expect(docs.navGroups[NOTIFICATIONS_NAV_GROUP]).toBe("Varslinger");
+    expect(norwegian["Alerts & Notifications"]).toBe("Varsler og varslinger");
   });
 
   it("is linked from Getting Started's Incident Response cards, right after On-call, and from Core Concepts' on-call section", () => {
-    const gettingStarted: Array<string> = section(
+    // Explore the docs folds each sidebar section since #6822.
+    const gettingStarted: Array<string> = exploreCardLines(
       readPage("en", "introduction/getting-started"),
-      "### Incident Response",
-    )
-      .split("\n")
-      .filter((line: string): boolean => {
-        return line.startsWith("- [");
-      });
+      GETTING_STARTED_PLACES.explore,
+      "Incident Response",
+    );
     // The On-call card opens the On Call group at its overview.
     const onCall: number = gettingStarted.findIndex((line: string): boolean => {
       return line.includes("(/docs/on-call/index)");
@@ -647,7 +672,7 @@ describe("User Settings, where everything on these pages is", () => {
     expect(captures(entries, QUOTED_TITLE)).toEqual([
       "Readiness",
       "Notification Methods",
-      "On-Call Rules",
+      "How to Reach Me",
     ]);
     expect(memberMenu).toContain('title: "On-Call",');
 
@@ -665,7 +690,7 @@ describe("User Settings, where everything on these pages is", () => {
       readDashboardSource("Pages/Users/View/OnCall/NotificationMethods.tsx"),
     ).toContain("AN ADMINISTRATOR CAN ADD A METHOD BUT CANNOT MAKE IT");
     expect(english(REACHING_YOU)).toContain(
-      "they open your row and its **On-Call** section, with **Readiness**, **Notification Methods** and **On-Call Rules**. They can add a method for you there, but the code goes to the method itself, so only you can verify it.",
+      "they open your row and its **On-Call** section, with **Readiness**, **Notification Methods** and **How to Reach Me**. They can add a method for you there, but the code goes to the method itself, so only you can verify it.",
     );
   });
 });
@@ -720,16 +745,26 @@ describe("what a new member starts with", () => {
       expect(forMethod).toContain(`NotificationRuleType.${ruleType}`);
     }
 
+    /*
+     * At once, unless the project has a default ladder (#7449): then the
+     * method's channel follows it, at each of its waits, or gets no rule.
+     */
+    expect(forMethod).toContain(
+      "steps === null ? [{ notifyAfterMinutes: 0 }] : steps;",
+    );
     expect(
       functionSource(
         ruleService,
         "private async createSeverityScopedRules(",
         "private async createSingleRule(",
       ),
-    ).toContain("rule.notifyAfterMinutes = 0;");
+    ).toContain("rule.notifyAfterMinutes = step.notifyAfterMinutes;");
 
     expect(english(REACHING_YOU)).toContain(
-      "1. Your sign-in email is added as a verified email method.\n2. For every severity, on each of the four tabs of **On-Call Rules**, a rule emails you as soon as you are paged.",
+      "1. Your sign-in email is added as a verified email method.\n2. For every severity, on each of the four tabs of **How to Reach Me**, a rule emails you as soon as you are paged.",
+    );
+    expect(english(REACHING_YOU)).toContain(
+      "When your project has a default ladder, your email and every method you verify follow it instead: see [The default ladder](/docs/notifications/on-call-rules#the-default-ladder).",
     );
   });
 
@@ -846,6 +881,67 @@ describe("the setup checklist", () => {
         .sort(),
     ).toEqual([...words].sort());
   });
+
+  // As the Dashboard's source says it, its whitespace run together.
+  const flatSource: (relative: string) => string = (
+    relative: string,
+  ): string => {
+    return readDashboardSource(relative).replace(/\s+/g, " ");
+  };
+
+  it("is where User Settings opens while an essential step is left, and Notification Methods after (#7039)", () => {
+    expect(
+      flatSource(
+        "Components/UserSettings/SetupChecklist/UserSettingsLanding.ts",
+      ),
+    ).toContain(
+      "return hasEssentialStepsLeft ? PageMap.USER_SETTINGS_SETUP : PageMap.USER_SETTINGS_NOTIFICATION_METHODS;",
+    );
+    // Essential: a step the progress bar counts, or a headline that pages would not reach.
+    expect(
+      flatSource("Components/UserSettings/SetupChecklist/ChecklistModel.ts"),
+    ).toContain(
+      "checklist.completedCount < checklist.totalCount || checklist.headlineStatus === SetupHeadlineStatus.NotReachable || checklist.headlineStatus === SetupHeadlineStatus.NeedsSetup",
+    );
+    expect(checklist).toContain(
+      "While a step is left, **User Settings** opens on this checklist, and on **Notification Methods** once nothing essential is left. A link to any other page of **User Settings** still opens that page.",
+    );
+  });
+
+  it("is what the bell's Finish setting up your notifications opens, for someone on a policy, until it is hidden for a week (#7040)", () => {
+    const nudge: string = flatSource(
+      "Components/Header/NotificationSetupNudge.ts",
+    );
+
+    expect(nudge).toContain(
+      'title: translationKey("Finish setting up your notifications")',
+    );
+    expect(nudge).toContain('hide: translationKey("Hide for a week")');
+    expect(nudge).toContain(
+      "NOTIFICATION_SETUP_NUDGE_HIDDEN_FOR_IN_MS: number = 7 * 24 * 60 * 60 * 1000;",
+    );
+    // Nobody a policy pages has nothing to be reached for yet.
+    expect(nudge).toContain(
+      "if (!readiness || readiness.reachedVia.length === 0) { return null; }",
+    );
+    // The three reasons, in the words the page gives them.
+    expect(nudge).toContain(
+      'nothingReaches: translationKey("Nothing can reach you yet.")',
+    );
+    expect(nudge).toContain(
+      'ruleGaps: translationKey("Some severities have no notification rule yet.")',
+    );
+    expect(nudge).toContain(
+      'noPhone: translationKey( "This project asks everyone on call to have a phone method.", )',
+    );
+    // The checklist, or How to Reach Me for the phone.
+    expect(nudge).toContain(
+      "return reason === NotificationSetupReason.NoPhone ? PageMap.USER_SETTINGS_ON_CALL_RULES : PageMap.USER_SETTINGS_SETUP;",
+    );
+    expect(checklist).toContain(
+      "When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.",
+    );
+  });
 });
 
 // ---- When no rule matches ----------------------------------------------------
@@ -913,7 +1009,7 @@ describe("when a page finds no rule", () => {
       "const NOTIFICATION_WINDOW_IN_MS: number = 24 * 60 * 60 * 1000;",
     );
     expect(english(REACHING_YOU)).toContain(
-      "You get an email saying so, and so do the on-call policy's owners, or the project's owners when the policy has none.",
+      "You get an email saying so, and so do the on-call policy's owners, or the Project Owners when the policy has none.",
     );
   });
 
@@ -930,15 +1026,23 @@ describe("when a page finds no rule", () => {
       )?.update,
     ).toEqual([Permission.ProjectOwner, Permission.ManageProjectBilling]);
 
+    /*
+     * The line a page with no rule writes is one of the page lines the
+     * server and the Dashboard share (OnCallPageLine, #7260), and the
+     * service writes it.
+     */
     const logService: string = readCommonSource(
       "Server/Services/UserOnCallLogService.ts",
     );
 
+    expect(NO_NOTIFICATION_RULES_STATUS_MESSAGE).toContain(
+      "User should add the rules in User Settings > How to Reach Me.",
+    );
     expect(logService).toContain(
-      "User should add the rules in User Settings > On-Call Rules.",
+      "statusMessage: NO_NOTIFICATION_RULES_STATUS_MESSAGE,",
     );
     expect(english(PERSONAL_ON_CALL_RULES)).toContain(
-      "A project owner, or someone with **Manage Billing**, can set the project's `disableOnCallNotificationFallback` through the API.",
+      "A Project Owner, or someone with **Manage Billing**, can set the project's `disableOnCallNotificationFallback` through the API.",
     );
   });
 
@@ -1254,7 +1358,11 @@ describe("notification methods", () => {
       );
       expect(sender).toContain('.createHmac("sha256", message.secret)');
       expect(sender).toContain(".update(bodyString)");
-      expect(sender).toContain("doNotFollowRedirects: true,");
+      // Sent through SafeWebhookRequest, which never follows a redirect.
+      expect(sender).toContain("await SafeWebhookRequest.send<JSONObject>(");
+      expect(readCommonSource("Server/Utils/SafeWebhookRequest.ts")).toContain(
+        "doNotFollowRedirects: true,",
+      );
       expect(sender.match(WEBHOOK_TIMEOUT)?.[1]).toBe("10_000");
 
       expect(methods).toContain(
@@ -1452,7 +1560,7 @@ describe("notification methods", () => {
         Permission.ProjectAdmin,
       );
       expect(WHO_MAY_TURN_THEM_ON).toBe(
-        "a project owner, a Billing Admin or someone with Manage Billing",
+        "a Project Owner, a Billing Admin or someone with Manage Billing",
       );
       expect(PermissionHelper.getTitle(Permission.BillingAdmin)).toBe(
         "Billing Admin",
@@ -1466,10 +1574,10 @@ describe("notification methods", () => {
       expect(
         sectionByTitle(projectSettingsMenu(), "Notifications").items,
       ).toEqual(
-        expect.arrayContaining(["Notification Settings", "Notification Logs"]),
+        expect.arrayContaining(["Notification Channels", "Notification Logs"]),
       );
       expect(methods).toContain(
-        "A project owner, a **Billing Admin** or someone with **Manage Billing** turns it on, in the **Notification Channels** card on **Project Settings → Notifications → Notification Settings**. A project admin cannot.",
+        "A Project Owner, a **Billing Admin** or someone with **Manage Billing** turns it on, in the **Notification Channels** card on **Project Settings → Notifications → Notification Channels**. A Project Admin cannot.",
       );
     });
   });
@@ -1675,6 +1783,19 @@ describe("personal on-call rules", () => {
     );
   });
 
+  /*
+   * A page that goes on after an acknowledgement - a page again, a page to
+   * observers, a person's page, a policy started by hand - repeats its push
+   * on too, until somebody it paged answers it or its record is resolved
+   * (#7840): the page says so, by the worker's rule.
+   */
+  it("says a page that goes on after an acknowledgement repeats until somebody it paged answers it, as the worker sends it", () => {
+    expectPushRepeatPastAcknowledgement({
+      page: rules,
+      stopsLine: `It repeats up to ${MAX_NOTIFICATION_REPEATS} more times, and stops as soon as the incident, alert or episode is acknowledged.`,
+    });
+  });
+
   it("asks a phone for its push sound, and any push device for its repeat", () => {
     expect(table).toContain("isExpoPushDeviceType(device.deviceType)");
     expect(rules).toContain(
@@ -1688,6 +1809,10 @@ describe("personal on-call rules", () => {
     );
 
     expect(pending).toContain("EVERY_MINUTE");
+    /*
+     * The page's ending is written by the shared builder (dc9e9009f7a),
+     * once for each kind of record a page can be about.
+     */
     for (const record of [
       "incident",
       "alert",
@@ -1695,7 +1820,10 @@ describe("personal on-call rules", () => {
       "incident episode",
     ]) {
       expect(pending).toContain(
-        `"Execution completed because ${record} is acknowledged."`,
+        `getUserOnCallLogRecordAcknowledgedMessage("${record}")`,
+      );
+      expect(getUserOnCallLogRecordAcknowledgedMessage(record)).toBe(
+        `Execution completed because ${record} is acknowledged.`,
       );
     }
     expect(rules).toContain(
@@ -1708,16 +1836,41 @@ describe("personal on-call rules", () => {
       "Server/Services/UserNotificationRuleService.ts",
     );
 
+    /*
+     * Every page's call is built by one builder, which asks for 1
+     * (Utils/Call/OnCallPageCall) - in English, and in the person's
+     * language beside it (#11066), with their call translator
+     * (Utils/Call/CallInLanguage).
+     */
+    expect(ruleService).toContain("data: buildOnCallPageCallData(input),");
     expect(ruleService).toContain(
-      "introMessage: `To acknowledge this alert, press 1. ${getOnCallPageCallPassOnPrompt()}`,",
+      "return buildOnCallPageCallData(input, callTranslator);",
+    );
+    expect(ruleService).toContain(
+      "const inLanguage: CallInLanguage | undefined = getCallInLanguage(",
+    );
+    expect(ON_CALL_PAGE_CALL_ACKNOWLEDGE_DIGIT).toBe("1");
+    expect(ON_CALL_PAGE_CALL_PROMPT.startsWith("Press 1 to acknowledge")).toBe(
+      true,
     );
     // A text's one link acknowledges the page (Utils/Sms/OnCallPageSms).
     expect(ON_CALL_PAGE_SMS_ACTION).toBe("Ack or escalate:");
     expect(ruleService).toContain(
       "link: await this.buildOnCallAcknowledgeShortUrl(",
     );
-    expect(ruleService).toContain(">Tap to acknowledge</a>");
-    expect(ruleService).toContain("[Acknowledge](${data.ackUrl.toString()})");
+    // In the person's language (OnCallPageWords): English reads as it did.
+    expect(ruleService).toContain(
+      "${this.escapeTelegramHtml(getOnCallPageTapToAcknowledge(data.translator))}</a>",
+    );
+    expect(getOnCallPageTapToAcknowledge(getEnglishPageTranslator())).toBe(
+      "Tap to acknowledge",
+    );
+    expect(ruleService).toContain(
+      "[${getOnCallPageAcknowledge(data.translator)}](${data.ackUrl.toString()})",
+    );
+    expect(getOnCallPageAcknowledge(getEnglishPageTranslator())).toBe(
+      "Acknowledge",
+    );
     expect(ruleService).toContain(
       "acknowledge_url: acknowledgeUrl.toString(),",
     );
@@ -1737,14 +1890,19 @@ describe("personal on-call rules", () => {
     );
 
     expect(ON_CALL_PAGE_CALL_PASS_ON_DIGIT).toBe("2");
-    expect(getOnCallPageCallPassOnPrompt()).toBe(
-      `If you can't take it, press ${ON_CALL_PAGE_CALL_PASS_ON_DIGIT} to escalate.`,
+    expect(ON_CALL_PAGE_CALL_PROMPT).toBe(
+      `Press 1 to acknowledge, or ${ON_CALL_PAGE_CALL_PASS_ON_DIGIT} to escalate.`,
+    );
+    // Telegram's links, one place for every record a page is about.
+    expect(ruleService).toContain(
+      '`⬆️ <a href="${this.escapeTelegramHtml(data.passOnUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageCantTakeItEscalate(data.translator))}</a>`',
     );
     expect(ruleService).toContain(
-      '`⬆️ <a href="${this.escapeTelegramHtml(passOnUrl.toString())}">${CANT_TAKE_IT_ESCALATE}</a>`',
+      "mdText`⬆️ [${getOnCallPageCantTakeItEscalate(data.translator)}](${data.passOnUrl.toString()})`",
     );
-    expect(ruleService).toContain(
-      "mdText`⬆️ [${CANT_TAKE_IT_ESCALATE}](${data.passOnUrl.toString()})`",
+    // The same words as everywhere else says them, in English.
+    expect(getOnCallPageCantTakeItEscalate(getEnglishPageTranslator())).toBe(
+      CANT_TAKE_IT_ESCALATE,
     );
     expect(rules).toContain(
       `When you cannot take a page, the same messages let you escalate it, and a call asks you to press ${ON_CALL_PAGE_CALL_PASS_ON_DIGIT}: the policy pages its next level straight away, and you are not paged again for it. See [Escalating a page](/docs/on-call/escalation-rules#escalating-a-page).`,
@@ -1759,10 +1917,92 @@ describe("personal on-call rules", () => {
     expect(backfill).toContain("schedule: EVERY_FIVE_MINUTE");
     expect(backfill).toContain("mirroredRules");
     expect(backfill).toContain('methodColumn: "userEmailId",');
-    expect(backfill).toContain("notifyAfterMinutes: 0,");
     expect(backfill).toContain("if (intent.hasOptOut) {");
+    /*
+     * The verified email at once - or as the project's default ladder sends
+     * email, when it has one (#9444): at each of its email steps, or never.
+     */
+    expect(backfill).toContain(
+      "await PagingLadderService.getProjectDefault(severity.projectId)",
+    );
+    expect(
+      functionSource(
+        backfill,
+        "const getNewSeverityEmailWaits: GetNewSeverityEmailWaitsFunction",
+        "type HasJoinedSinceSeverityFunction",
+      ),
+    ).toContain(
+      "if (defaultSteps.length === 0) {\n    return [0];\n  }\n\n  return getPagingLadderDefaultStepsForChannel({\n    defaultSteps: defaultSteps,\n    channel: OnCallPageChannel.Email,\n  })",
+    );
+    expect(backfill).toContain(
+      "for (const notifyAfterMinutes of data.emailWaits) {",
+    );
+    // A push rule sounds and repeats as the person's other cards do (#7452).
+    expect(backfill).toContain("getPagingLadderStepsForNewCell");
+    expect(backfill).toContain("rule.pushNotificationLevel =");
+    expect(backfill).toContain(
+      "rule.repeatEveryMinutes = getRepeatEveryMinutes(",
+    );
     expect(rules).toContain(
-      "A severity your project adds later gets rules within a few minutes, made from the choices you already made on that tab: the same methods, after the same delays. If you had no rules on that tab, it gets your verified email, at once.",
+      "A severity your project adds later gets rules within a few minutes, made from the choices you already made on that tab: the same methods, after the same delays, and a push that sounds and repeats the same way. If you had no rules on that tab, it gets your verified email, at once. When your project has a default ladder, your email follows it instead: see [The default ladder](#the-default-ladder).",
+    );
+  });
+
+  it("starts your own ladder from the project's default, mapped as Readiness applies it, saved only by Save Changes (#9445)", () => {
+    const words: string = readDashboardSource(
+      "Components/NotificationRule/PagingLadder/PagingLadderWords.ts",
+    );
+    const editor: string = readDashboardSource(
+      "Components/NotificationRule/PagingLadder/PagingLadderEditor.tsx",
+    );
+
+    expect(words).toContain(
+      'start: translationKey("Start From the Project\'s Default"),',
+    );
+    // Beside Different for Some Severities, until the steps are the default's.
+    expect(editor).toContain("title={PAGING_LADDER_DEFAULT_START_COPY.start}");
+    expect(editor).toContain("title={PAGING_LADDER_COPY.differentForSome}");
+    expect(editor).toContain(
+      "const isStartOffered: boolean = Boolean(defaultStart) && !isDraftTheDefault;",
+    );
+    // It fills the draft; the ladder's own Save Changes saves it.
+    expect(
+      functionSource(
+        editor,
+        "const startFromDefault: () => void",
+        // The next function: the save the bar and the leave question run.
+        "const saveSteps: (keepDifferences: boolean)",
+      ),
+    ).not.toContain("onSave");
+    expect(
+      readDashboardSource("Components/NotificationRule/HowToReachMe.tsx"),
+    ).toContain("getPagingLadderDefaultStart({");
+    // The mapping Readiness's Apply Default Ladder saves.
+    expect(
+      functionSource(
+        readCommonSource("Types/NotificationRule/PagingLadderDefault.ts"),
+        "export const getPagingLadderDefaultStart",
+        "export const isMissingRequiredPhoneMethod",
+      ),
+    ).toContain("getPagingLadderFromDefault({");
+    expect(rules).toContain(
+      "To follow it yourself, click **Start From the Project's Default**, beside **Different for Some Severities**. Your steps become the default's, with your own verified methods: a way you have not verified is left out and named, and you keep your own steps in its place. Nothing changes until you click **Save Changes**.",
+    );
+  });
+
+  it("marks a step your server can't send right now, and says once who can set it up (#9446)", () => {
+    const marks: string = readDashboardSource(
+      "Components/NotificationRule/PagingLadder/StepsNotSentNow.tsx",
+    );
+
+    expect(marks).toContain('translationKey("Not sent right now")');
+    // GET /project-can-send's three yes-or-noes, as Notification Methods reads them.
+    expect(
+      readDashboardSource("Components/NotificationRule/HowToReachMe.tsx"),
+    ).toContain("useProjectCanSend()");
+    expect(marks).toContain("SERVER_CANNOT_SEND_COPY");
+    expect(rules).toContain(
+      "When your server cannot send email, SMS or phone calls right now, a step of that kind is marked **Not sent right now**, and the page says once who can set it up.",
     );
   });
 
@@ -2027,13 +2267,43 @@ describe("notification settings", () => {
     expect(settingService).toContain(
       "since sendUserNotification no-ops when no row exists",
     );
-    expect(page).toContain(
-      '"Click any channel to switch it on or off. Changes save automatically."',
-    );
     expect(settings).toContain(
       "A channel that is on sends to every verified method you have on it in this project, not just one.",
     );
-    expect(settings).toContain("Changes save automatically.");
+  });
+
+  /*
+   * #8887: each cell is the shared switch, a card of several events opens on
+   * All events, a channel that cannot reach you is no column but a link
+   * under "Channels not set up yet", and a card says "Saved".
+   */
+  it("says how a switch is flipped, saved, and switched for a whole card, as the matrix draws it", () => {
+    const matrix: string = readDashboardSource(
+      "Components/NotificationSettings/NotificationMatrix.tsx",
+    );
+    const words: string = readDashboardSource(
+      "Components/NotificationSettings/NotificationSettingsWords.ts",
+    );
+
+    expect(matrix).toContain(
+      'import Toggle from "Common/UI/Components/Toggle/Toggle";',
+    );
+    expect(matrix).toContain("<SaveStatus");
+    expect(words).toContain('allEvents: translationKey("All events"),');
+    expect(words).toContain(
+      'notSetUpChannels: translationKey("Channels not set up yet"),',
+    );
+    expect(words).toContain('setUp: translationKey("Set up"),');
+    expect(settings).toContain(
+      "Click a channel's switch to turn it on, and again to turn it off. A card's first row, **All events**, turns a channel on or off for every event of the card. Each change saves at once, and the card says **Saved**.",
+    );
+    expect(settings).toContain(
+      "A channel you have not set up yet is not a column: it is listed under **Channels not set up yet**, above the tabs, as a link to set it up.",
+    );
+    expect(settings).toContain(
+      "Its column says **Set up** under its name, and its switches can only be turned off.",
+    );
+    expect(settings).not.toContain("circle");
   });
 
   it("lists, tab by tab, the events a new member starts with, and the rest", () => {
@@ -2084,8 +2354,10 @@ describe("notification settings", () => {
     }
 
     /*
-     * The two shift reminders, the five security case events and a hunt's
-     * finds start on by push too, and they alone.
+     * The two shift reminders, the six security case events (a step that
+     * stopped holding since #10340), a hunt's finds and a public note
+     * waiting for the person's approval start on by push too, and they
+     * alone.
      */
     const byPush: Array<string> = Array.from(push).map(
       (type: string): string => {
@@ -2102,14 +2374,17 @@ describe("notification settings", () => {
         "Playbook step waiting for my approval",
         "Security case response target",
         "Security case task assigned to me",
+        "Security case step stopped holding",
+        "OneUptime AI handed a security case to people",
         "Hunt found security events",
+        "Public note waiting for my approval",
       ].sort(),
     );
     expect(settings).toContain(
       "and by push too: **Before my on-call shift starts**, **My upcoming on-call shift is reassigned**",
     );
     expect(settings).toContain(
-      "| **Security** | By push too: **New security case** (High and Critical cases), **Security case assigned to me**, **Playbook step waiting for my approval**, **Security case response target**, **Security case task assigned to me**, **Hunt found security events** | None |",
+      "| **Security** | **Added as data store owner**, and by push too: **New security case** (High and Critical cases), **Security case assigned to me**, **Playbook step waiting for my approval**, **Security case response target**, **Security case task assigned to me**, **Security case step stopped holding**, **OneUptime AI handed a security case to people**, **Hunt found security events** | None |",
     );
   });
 
@@ -2137,7 +2412,11 @@ describe("notification settings", () => {
       tabSections("onCall").map((card: SettingsSection): string => {
         return card.title;
       }),
-    ).toEqual(["On-Call", "Incoming Call Policies"]);
+    ).toEqual([
+      "On-Call",
+      "On-Call Policies and Schedules",
+      "Incoming Call Policies",
+    ]);
     expect(settings).toContain(
       "such as **Incident Episodes** on the **Incidents** tab.",
     );
@@ -2146,8 +2425,119 @@ describe("notification settings", () => {
     );
   });
 
+  /*
+   * #9700: one switch for being made an owner of any service or piece of
+   * infrastructure, on a card of its own; and the On-Call tab is about the
+   * on-call records the person owns too, not only about their shifts.
+   */
+  it("says what the one switch for services and infrastructure covers, and that the On-Call tab is about owned records too", () => {
+    const labels: Record<string, string> = eventLabels();
+
+    expect(
+      labels["SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION"],
+    ).toBe("Added as service or infrastructure owner");
+    expect(
+      tabSections("monitoring").find((card: SettingsSection): boolean => {
+        return card.title === "Services and Infrastructure";
+      })?.eventTypes,
+    ).toEqual([
+      "SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION",
+      "SEND_XCP_NG_API_TOKEN_EXPIRING_NOTIFICATION",
+    ]);
+    expect(settings).toContain(
+      "**Added as service or infrastructure owner**, on the **Services and Infrastructure** card, is one switch for every service, RUM application, database, queue, host, cluster, cloud resource and other piece of infrastructure you are made an owner of.",
+    );
+
+    expect(
+      tabSections("onCall").find((card: SettingsSection): boolean => {
+        return card.title === "On-Call Policies and Schedules";
+      })?.eventTypes,
+    ).toEqual([
+      "SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION",
+      "SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION",
+    ]);
+    expect(settings).toContain(
+      "The **On-Call** tab is about you, and about the on-call records you own:",
+    );
+    expect(settings).toContain(
+      `- **${labels["SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION"]}**, **${labels["SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION"]}** and **${labels["SEND_INCOMING_CALL_POLICY_OWNER_ADDED_NOTIFICATION"]}** tell you when you are made an owner of one,`,
+    );
+  });
+
+  /*
+   * #9715: WhatsApp delivers only Meta-approved templates, and an update
+   * with none has no WhatsApp switch: its card says WhatsApp is not
+   * available, from the map the server sends by.
+   */
+  it("says WhatsApp is offered only for the updates it can send, as the matrix draws it", () => {
+    const matrix: string = readDashboardSource(
+      "Components/NotificationSettings/NotificationMatrix.tsx",
+    );
+    const words: string = readDashboardSource(
+      "Components/NotificationSettings/NotificationSettingsWords.ts",
+    );
+
+    expect(matrix).toContain(
+      'import { isNotificationChannelOfferedForEvent } from "Common/Types/WhatsApp/WhatsAppEventTemplates";',
+    );
+    expect(words).toContain('"{{channel}} is not available for these events."');
+    expect(words).toContain('"{{channel}} is not available for this event."');
+    expect(settings).toContain(
+      "- WhatsApp delivers only messages Meta has approved, and OneUptime has them for updates about incidents, alerts, episodes, monitors, probes, AI agents, status pages, maintenance events and most on-call shifts. Other updates, such as an SLO's status, a missed call, a security case or being made an owner of a service, have no WhatsApp switch, and their card says WhatsApp is not available.",
+    );
+    expect(settings).toContain(
+      ":::details There is no WhatsApp switch for an update",
+    );
+  });
+
+  // #9758: a monitor group's and a Runner's new owners are told, each on its card.
+  it("names the monitor group's and the Runner's owner switches, on the cards the page puts them on", () => {
+    const labels: Record<string, string> = eventLabels();
+
+    expect(labels["SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION"]).toBe(
+      "Added as monitor group owner",
+    );
+    expect(labels["SEND_RUNNER_OWNER_ADDED_NOTIFICATION"]).toBe(
+      "Added as Runner owner",
+    );
+    expect(
+      tabSections("monitoring").find((card: SettingsSection): boolean => {
+        return card.title === "Monitors";
+      })?.eventTypes,
+    ).toContain("SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION");
+    expect(
+      tabSections("monitoring").find((card: SettingsSection): boolean => {
+        return card.title === "Dashboards & Automation";
+      })?.eventTypes,
+    ).toContain("SEND_RUNNER_OWNER_ADDED_NOTIFICATION");
+    expect(settings).toContain(
+      "**Added as monitor group owner**, on the **Monitors** card, and **Added as Runner owner**, on the **Dashboards & Automation** card, tell you when someone adds you as an owner of a monitor group or a Runner.",
+    );
+  });
+
   it("tells a record's owners, members of its owner teams included, or the project's owners when it has none, but tells only the person added that they were", () => {
     const jobs: string = path.join(PACKAGES_DIR, "App/FeatureSet/Workers/Jobs");
+
+    /*
+     * A job falls back on its own, or through planForOwnersOf, which reads
+     * the project's owners for a record with none (#8509).
+     */
+    expect(
+      readCommonSource(
+        "Server/Utils/Notification/OwnerNotificationDeliveries.ts",
+      ),
+    ).toContain(
+      "owners = await ProjectService.getOwners(data.notification.projectId);",
+    );
+
+    const fallsBack: (source: string) => boolean = (
+      source: string,
+    ): boolean => {
+      return (
+        source.includes("ProjectService.getOwners(") ||
+        source.includes("OwnerNotificationDeliveries.planForOwnersOf(")
+      );
+    };
 
     for (const job of [
       "IncidentOwners/SendCreatedResourceNotification.ts",
@@ -2158,9 +2548,7 @@ describe("notification settings", () => {
     ]) {
       expect({
         job,
-        fallsBack: fs
-          .readFileSync(path.join(jobs, job), "utf8")
-          .includes("ProjectService.getOwners("),
+        fallsBack: fallsBack(fs.readFileSync(path.join(jobs, job), "utf8")),
       }).toEqual({ job, fallsBack: true });
     }
 
@@ -2171,9 +2559,7 @@ describe("notification settings", () => {
     ]) {
       expect({
         job,
-        fallsBack: fs
-          .readFileSync(path.join(jobs, job), "utf8")
-          .includes("ProjectService.getOwners("),
+        fallsBack: fallsBack(fs.readFileSync(path.join(jobs, job), "utf8")),
       }).toEqual({ job, fallsBack: false });
     }
 
@@ -2181,7 +2567,7 @@ describe("notification settings", () => {
       "AlertOwnerTeamService.findBy(",
     );
     expect(settings).toContain(
-      "When a record has no owners, it goes to the project's owners instead.",
+      "When a record has no owners, it goes to the Project Owners instead.",
     );
   });
 
@@ -2217,20 +2603,119 @@ describe("notification settings", () => {
     );
   });
 
-  it("sends shift reminders at the times picked on the Calendar Feed page", () => {
+  it("sends shift reminders at the lead times picked under Notification Settings or Calendar Feed", () => {
     expect(page).toContain(
-      '"Reminders ahead of a shift, at the lead times you pick on the Calendar Feed page."',
+      '"Reminders ahead of a shift, at the lead times you pick below."',
     );
-    expect(sectionByTitle(userSettingsMenu(), "Calendar").items).toEqual([
-      "Calendar Feed",
-    ]);
+    expect(
+      sectionByTitle(userSettingsMenu(), "Profile & Calendar").items,
+    ).toEqual(["Calendar Feed", "Custom Fields"]);
     expect(settings).toContain(
-      "**Before my on-call shift starts** sends reminders at the times you pick on **User Settings → Calendar → Calendar Feed**",
+      "**Before my on-call shift starts** sends reminders ahead of your shifts (1 day ahead by default), at the lead times you pick directly below it or on **User Settings → Profile & Calendar → Calendar Feed**",
     );
   });
 });
 
 // ---- The On-Call Logs a person reads ------------------------------------------
+
+/*
+ * Task fu-i18n-larger: a person's on-call pages are written in their own
+ * language (User.language), on every channel whose words OneUptime writes
+ * itself; WhatsApp stays English, and so does a call, unless the account
+ * that places it speaks with one of OneUptime's voices (#11066). How
+ * OneUptime Reaches You says which, and Your Account says where the
+ * language is picked.
+ */
+describe("the language of your pages", () => {
+  const ruleService: string = readCommonSource(
+    "Server/Services/UserNotificationRuleService.ts",
+  );
+  const reachingYou: string = english(REACHING_YOU);
+  const languageSection: string = section(
+    reachingYou,
+    "## The language of your pages",
+  );
+
+  it("reads the person's language once a delivery, and writes in it", () => {
+    expect(ruleService).toContain(
+      "await UserLanguage.getLanguage(notificationRuleItem.userId),",
+    );
+    expect(ruleService).toContain(
+      "const translator: Translator = getServerTranslator(",
+    );
+    expect(languageSection).toContain(
+      "Until you pick one, they are in English.",
+    );
+  });
+
+  it("lists the channels in the person's language, a call's when its account has a voice, and keeps WhatsApp in English", () => {
+    const rows: Array<string> = tableRows(languageSection);
+
+    expect(rows).toEqual([
+      "| Email, SMS, push notifications and Telegram | Your language |",
+      "| Your own Slack, Microsoft Teams and Mattermost messages | Your language |",
+      "| Phone calls | Your language, when the Twilio account that calls speaks with one of OneUptime's voices; otherwise English. See [What a phone call says](/docs/notifications/on-call-rules#what-a-phone-call-says) |",
+      "| WhatsApp | English |",
+    ]);
+
+    // Email, SMS, push, Telegram, chat and call generators take the translator...
+    for (const generator of [
+      "generateEmailTemplateForIncidentCreated(",
+      "generateSmsTemplateForIncidentCreated(",
+      "generateTelegramBodyForIncidentCreated(",
+      "generateWorkspaceMessageBlocksForIncidentCreated(",
+      "generateCallTemplateForIncidentCreated(",
+    ]) {
+      const start: number = ruleService.indexOf(`public async ${generator}`);
+
+      expect([generator, start >= 0]).toEqual([generator, true]);
+      expect([
+        generator,
+        ruleService.slice(start, ruleService.indexOf("{", start)),
+      ]).toEqual([generator, expect.stringContaining("translator")]);
+    }
+
+    // ...and WhatsApp's does not: its template is Meta's, in English.
+    for (const generator of ["generateWhatsAppTemplateForIncidentCreated("]) {
+      const start: number = ruleService.indexOf(`public async ${generator}`);
+
+      expect([generator, start >= 0]).toEqual([generator, true]);
+      expect([
+        generator,
+        ruleService.slice(start, ruleService.indexOf("): Promise<", start)),
+      ]).toEqual([generator, expect.not.stringContaining("translator")]);
+    }
+  });
+
+  it("names a default state as the person's language writes it, and leaves the team's words as written", () => {
+    const german: string = getServerTranslator("de").translateText(
+      "Critical Incident",
+    ) as string;
+
+    expect(german).not.toBe("Critical Incident");
+    expect(languageSection).toContain(
+      "such as Identified and Critical Incident",
+    );
+    expect(languageSection).toContain("What your team wrote reads as written");
+  });
+
+  it("points a reader whose pages are English to where the language is picked", () => {
+    expect(reachingYou).toContain(
+      ":::details My pages are in English, though the dashboard is not",
+    );
+    expect(reachingYou).toContain(
+      "WhatsApp messages stay in English, and so do phone calls through a Twilio account that keeps its default voice.",
+    );
+    expect(reachingYou).toContain(
+      "Pick it in the language menu at the bottom of any page, or under **Language** on **User Profile**.",
+    );
+    expect(
+      readPackageFile(
+        "App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/Index.tsx",
+      ),
+    ).toContain('title: "Language",');
+  });
+});
 
 describe("the On-Call Logs a page leaves", () => {
   it("lists every page with View Timeline and View Status Message", () => {
@@ -2241,8 +2726,9 @@ describe("the On-Call Logs a page leaves", () => {
     expect(logs).toContain('viewButtonText={"View Timeline"}');
     expect(logs).toContain('title: "View Status Message",');
     expect(logs).toContain("UserNotificationExecutionStatus.Error");
+    // Each as its notification log says it (#11416, #11525).
     expect(english(PERSONAL_ON_CALL_RULES)).toContain(
-      "**View Timeline** shows every message it sent and whether it was delivered.",
+      "**View Timeline** shows every message it sent and what became of it, as its notification log says it: **Delivered** for an SMS its carrier delivered, **Read** for a WhatsApp message you opened, and **Calling** while a call still rings.",
     );
     expect(english(REACHING_YOU)).toContain(
       "For a row whose status is **Error**, **View Status Message** says why",

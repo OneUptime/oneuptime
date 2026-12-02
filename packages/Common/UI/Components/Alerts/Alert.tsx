@@ -1,6 +1,7 @@
+import { isUnexplainedErrorMessage } from "../ErrorMessage/ErrorExplanation";
+import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 import Icon from "../Icon/Icon";
-import IsolatedText from "../IsolatedText/IsolatedText";
-import { getLineDirection } from "../../Utils/LineDirection";
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Color from "../../../Types/Color";
@@ -44,27 +45,16 @@ export interface ComponentProps {
 }
 
 /*
- * A message's words, read the way they are written: an answer from the
- * server is in English - "Promo code is invalid." - and on a Persian page,
- * laid out right to left, its full stop came first. Words that read the
- * other way from the page are drawn in an isolate of their own
- * (IsolatedText); words in the page's own way, and a message the page draws
- * as an element of its own (links, bold names), are drawn as they are.
+ * A message's words are read the way they are written (readAsWritten): an
+ * answer from the server is in English - "Promo code is invalid." - and on
+ * a Persian page, laid out right to left, its full stop came first.
+ *
+ * A title that is an error nobody explained - API.getFriendlyMessage's
+ * sentence for a gateway's 502, a server failure with its reference,
+ * OneUptime not reached - says why and what to do next in the reader's
+ * language with ErrorInSentence, and the reference with a copy button
+ * (#7537): about forty cards show why a button failed as an Alert's title.
  */
-const readAsWritten: (
-  message: string | ReactElement | undefined,
-  pageLanguage: string,
-) => string | ReactElement | undefined = (
-  message: string | ReactElement | undefined,
-  pageLanguage: string,
-): string | ReactElement | undefined => {
-  return typeof message === "string" &&
-    getLineDirection(message, pageLanguage) ? (
-    <IsolatedText text={message} />
-  ) : (
-    message
-  );
-};
 
 const Alert: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -196,7 +186,23 @@ const Alert: FunctionComponent<ComponentProps> = (
                 </div>
               )}
               {translatedTitle && (
-                <div>{readAsWritten(translatedTitle, translator.language)}</div>
+                <div>
+                  {isUnexplainedErrorMessage(props.title) ? (
+                    /*
+                     * An error nobody explained, as API.getFriendlyMessage
+                     * writes it (#7537): why and what to do next in the
+                     * reader's language, the reference with its copy
+                     * button - never the English sentence, which a
+                     * gateway's 502 has no key for.
+                     */
+                    <ErrorInSentence
+                      message={props.title as string}
+                      showWhereToLook={true}
+                    />
+                  ) : (
+                    readAsWritten(translatedTitle, translator.language)
+                  )}
+                </div>
               )}
             </div>
             {translatedTextOnRight && (

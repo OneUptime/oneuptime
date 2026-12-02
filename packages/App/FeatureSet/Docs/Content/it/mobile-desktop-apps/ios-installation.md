@@ -58,6 +58,8 @@ L'app registra poi l'iPhone o iPad in ciascuno dei tuoi progetti. Ogni progetto 
 
 L'app mostra un progetto alla volta: tocca il nome del progetto in cima a una schermata per cambiarlo. Un progetto che richiede il single sign-on risulta **SSO Required** in **Settings → Manage Projects** finché non tocchi lì **Authenticate with SSO**.
 
+Su una nuova installazione, l'app apre poi **Get Ready for On-Call** una volta: tre passaggi perché un avviso raggiunga il dispositivo, anche di notte in modalità silenziosa. Consenti le notifiche, tocca **Turn On Critical Alerts**, poi **Send Test Page**, e riconosci l'avviso di prova dalla sua notifica. **Not Now** chiude la schermata, e **Settings → Get Ready for On-Call** la riapre quando vuoi. Se gli avvisi critici vanno consentiti nelle Impostazioni di iOS, si attivano appena torni nell'app.
+
 ## Controllare che gli avvisi arrivino al dispositivo
 
 :::steps
@@ -68,7 +70,7 @@ Nella dashboard, apri **Impostazioni utente → Metodi di notifica** e la scheda
 Fai clic su **Notifica di test** sulla riga del dispositivo. Sul dispositivo arriva una notifica; toccala per aprire l'app.
 :::
 
-Le tue regole di reperibilità decidono quali avvisi vanno al dispositivo, e con quale rapidità: vedi **Impostazioni utente → Regole di reperibilità**. Un nuovo dispositivo riceve le stesse regole predefinite di qualsiasi altro metodo che aggiungi.
+Le tue regole di reperibilità decidono quali avvisi vanno al dispositivo, e con quale rapidità: vedi **Impostazioni utente → Come contattarmi**. Un nuovo dispositivo riceve le stesse regole predefinite di qualsiasi altro metodo che aggiungi.
 
 ## Suonare in modalità silenziosa
 
@@ -114,12 +116,12 @@ Senza avvisi critici, una modalità Full immersion o un riepilogo possono tratte
 
 ## Bloccare l'app
 
-Attiva **Biometrics Login** in **Settings** nell'app, e a ogni avvio ti chiederà Face ID, Touch ID o il codice. L'interruttore compare quando Face ID o Touch ID è configurato sul dispositivo. **Appearance**, nella stessa schermata, sceglie l'aspetto chiaro o scuro, o segue il dispositivo.
+Attiva **Biometric Unlock** in **Settings** nell'app, e a ogni avvio ti chiederà Face ID, Touch ID o il codice. L'interruttore compare quando Face ID o Touch ID è configurato sul dispositivo. **Appearance**, nella stessa schermata, sceglie l'aspetto chiaro o scuro, o segue il dispositivo.
 
 ## Aggiornare, uscire o eliminare l'app
 
 - **Aggiornare.** L'App Store aggiorna l'app; puoi anche aggiornarla dal tuo account nell'App Store. La versione dell'app è in fondo alla sua schermata **Settings**.
-- **Uscire.** **Settings → Log Out** ti disconnette e rimuove il dispositivo dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
+- **Uscire.** **Settings → Sign Out** ti disconnette e rimuove il dispositivo dai tuoi dispositivi push in ogni progetto, insieme alle sue regole di reperibilità. Se accedi di nuovo, torna con le regole predefinite.
 - **Eliminare.** Tocca e tieni premuta l'icona dell'app, poi tocca **Rimuovi app** e **Elimina app**. Se eri ancora connesso, il dispositivo resta nel tuo elenco finché un push verso di esso non fallisce: OneUptime lo segna allora come **Non riceve notifiche**. Se reinstalli l'app e accedi, quella voce di solito torna, con le sue regole; se non usi più il dispositivo, elimina la voce con **Elimina**.
 
 ## Risoluzione dei problemi
@@ -132,7 +134,7 @@ L'app non è riuscita a raggiungere `https://<your-oneuptime>/api/status`. Contr
 - Controlla che **Consenti notifiche** sia attivo in **Impostazioni → Notifiche → OneUptime On-Call**, e che nessuna modalità Full immersion trattenga gli avvisi.
 - Controlla che il dispositivo compaia in **Notifiche push** in **Impostazioni utente → Metodi di notifica**, e inviagli una **Notifica di test**.
 - Se il dispositivo è segnato **Non riceve notifiche**, apri l'app da connesso. Registra di nuovo il dispositivo; vedi [Quando un telefono deve registrarsi di nuovo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-un-telefono-deve-registrarsi-di-nuovo).
-- Controlla le tue regole di reperibilità in **Impostazioni utente → Regole di reperibilità**.
+- Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).
 :::
 
@@ -144,7 +146,7 @@ Attiva prima **Critical On-Call Alerts** nell'app: iOS aggiunge il suo interrutt
 Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca. Controlla che **Avvisi critici** sia attivo in **Impostazioni → Notifiche → OneUptime On-Call**, e che il volume nella schermata **Alarm sound** dell'app non sia basso.
 :::
 
-:::details Manca l'interruttore Biometrics Login
+:::details Manca l'interruttore Biometric Unlock
 L'interruttore compare quando Face ID o Touch ID è configurato in **Impostazioni → Face ID e codice** o **Impostazioni → Touch ID e codice**.
 :::
 

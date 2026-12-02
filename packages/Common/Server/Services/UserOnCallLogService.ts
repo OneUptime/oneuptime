@@ -37,36 +37,61 @@ import IncidentEpisodeService from "./IncidentEpisodeService";
 import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import logger from "../Utils/Logger";
+import OnCallRuleClaimsInFlight, {
+  OnCallRuleClaimInFlight,
+  OnCallRuleClaimSettlement,
+} from "../Utils/OnCall/OnCallRuleClaimsInFlight";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
+import { ON_CALL_PAGE_SENT_STATUS_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import {
+  getOnCallFallbackFailedStatusMessage,
+  getOnCallFallbackNotifiedStatusMessage,
+  getOnCallNoVerifiedMethodStatusMessage,
+  getOnCallOptedOutStatusMessage,
+  NO_LONGER_A_PROJECT_MEMBER_STATUS_MESSAGE,
+  NO_NOTIFICATION_RULES_STATUS_MESSAGE,
+  NOT_A_PROJECT_MEMBER_STATUS_MESSAGE,
+} from "../../Types/OnCallDutyPolicy/OnCallPageLine";
+import {
+  ON_CALL_TEST_PAGE_RULES_RAN_MESSAGE,
+  ON_CALL_TEST_PAGE_RUN_UNREADABLE_MESSAGE,
+  OnCallTestPageRecordKind,
+  getOnCallTestPageRuleType,
+  isOnCallTestPage,
+  isOnCallTestPageRecordKind,
+  sortRulesAsAPageReachesThem,
+} from "../../Types/OnCallDutyPolicy/OnCallTestPage";
+import Query from "../Types/Database/Query";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import ColumnLength from "../../Types/Database/ColumnLength";
+import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
+import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
+import OnCallDutyPolicyExecutionLogService from "./OnCallDutyPolicyExecutionLogService";
+import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTimeline";
+import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
+import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
+import IncidentSeverityService from "./IncidentSeverityService";
+import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
+import AlertSeverityService from "./AlertSeverityService";
 
 /*
  * The status message the zero-rule dead-end wrote before the fallback existed,
- * kept verbatim. A project that sets `disableOnCallNotificationFallback` is
- * asking for precisely the old behaviour, so it must still receive precisely
- * the old words - operators grep their execution logs for this sentence, and a
- * characterisation test pins it character for character.
+ * kept verbatim (Types/OnCallDutyPolicy/OnCallPageLine), and why a log sent
+ * nothing to somebody who is not a member of the project. Kept where they
+ * always were too, for whoever reads them from here.
  */
-export const NO_NOTIFICATION_RULES_STATUS_MESSAGE: string =
-  "No notification rules found for this user. User should add the rules in User Settings > On-Call Rules.";
+export {
+  NO_NOTIFICATION_RULES_STATUS_MESSAGE,
+  NOT_A_PROJECT_MEMBER_STATUS_MESSAGE,
+};
 
 /*
  * Why an on-call notification log stopped part way: the person left the
- * project (UserOnCallLog:ExecutePendingExecutions asks before every tick), so
- * the rules still due for them - "call me after 10 minutes" - are not run.
+ * project. Kept with the other lines a person's page says
+ * (Types/OnCallDutyPolicy/OnCallPageLine), where the on-call logs read it
+ * back (#8551).
  */
-export const NO_LONGER_A_PROJECT_MEMBER_STATUS_MESSAGE: string =
-  "Stopped because this user is no longer a member of the project. Their remaining notification rules were not run.";
-
-/*
- * Why an on-call notification log sent nothing at all: the person it pages
- * is not a member of the project (they left, or never accepted their
- * invitation). The rules that choose what a page goes through are read only
- * while the person is a member, so this is what is left when somebody who is
- * not one reaches this far - when the escalation could not read membership
- * and paged as before.
- */
-export const NOT_A_PROJECT_MEMBER_STATUS_MESSAGE: string =
-  "Not sent because this user is not a member of the project.";
+export { NO_LONGER_A_PROJECT_MEMBER_STATUS_MESSAGE };
 
 /*
  * FindWhereProperty is constrained to object types, so the parameter is `any`
@@ -114,6 +139,35 @@ export const notOptOutRuleQuery: NotOptOutRuleQueryFunction =
     return QueryHelper.notInOrNull(["true"]);
   };
 
+/*
+ * Whether an `UPDATE ... RETURNING` sent through TypeORM's query() wrote a
+ * row. TypeORM's postgres query() answers a top-level UPDATE with
+ * [rows, rowCount] - an array of two whether or not anything matched - so
+ * reading that array's length as the rows made every claim of a
+ * notification (claimNotificationExecution) a win and every give-back of
+ * one (releaseNotificationRuleClaim) a success: two overlapping runs of the
+ * person's-log worker both sent the same notification, and a rule whose
+ * claim was not given back was sent again. A plain array is read as the
+ * rows (a driver that answers with them, or a statement that is a SELECT);
+ * anything else wrote nothing. A row is an object, never an array, so the
+ * two shapes cannot be mistaken for each other.
+ */
+export function updateReturnedARow(result: unknown): boolean {
+  if (!Array.isArray(result)) {
+    return false;
+  }
+
+  if (
+    result.length === 2 &&
+    Array.isArray(result[0]) &&
+    typeof result[1] === "number"
+  ) {
+    return result[0].length > 0;
+  }
+
+  return result.length > 0;
+}
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
@@ -138,16 +192,155 @@ export class Service extends DatabaseService<Model> {
     userNotificationRuleId: ObjectID;
     // Absent (or 0) for the rule's first push.
     repeatNumber?: number | undefined;
+    // The moment the claim holds, so it can be given back (issue #8407); now when absent.
+    claimedAt?: Date | undefined;
   }): Promise<boolean> {
-    const ruleId: string = data.userNotificationRuleId.toString();
-
     return await this.claimNotificationExecution({
       userOnCallLogId: data.userOnCallLogId,
-      claimKey:
-        data.repeatNumber && data.repeatNumber > 0
-          ? getRepeatClaimKey(ruleId, data.repeatNumber)
-          : ruleId,
+      claimKey: this.getNotificationRuleClaimKey(data),
+      claimedAt: data.claimedAt,
     });
+  }
+
+  // A rule's claim key: the rule's id for its first push, a key of its own for each repeat.
+  public getNotificationRuleClaimKey(data: {
+    userNotificationRuleId: ObjectID;
+    repeatNumber?: number | undefined;
+  }): string {
+    const ruleId: string = data.userNotificationRuleId.toString();
+
+    return data.repeatNumber && data.repeatNumber > 0
+      ? getRepeatClaimKey(ruleId, data.repeatNumber)
+      : ruleId;
+  }
+
+  /*
+   * Gives a rule's claim back, so the next tick sends it (issue #8407): its
+   * send failed before anything of it reached a sender (OnCallSendAttempt),
+   * so sending it again pages nobody twice. Only the claim taken at
+   * `claimedAt` - the one the caller took - is given back: one UPDATE that
+   * removes the key while it still holds that moment. Returns whether it
+   * did (updateReturnedARow); throws as the database does.
+   */
+  @CaptureSpan()
+  public async releaseNotificationRuleClaim(data: {
+    userOnCallLogId: ObjectID;
+    claimKey: string;
+    claimedAt: Date;
+  }): Promise<boolean> {
+    const result: unknown = await this.getRepository().manager.query(
+      `UPDATE "UserOnCallLog"
+           SET "executedNotificationRules" = (
+                 COALESCE("executedNotificationRules", '{}')::jsonb - $2::text
+               )::json
+         WHERE "_id" = $1::uuid
+           AND (COALESCE("executedNotificationRules", '{}')::jsonb ->> $2::text) = $3::text
+         RETURNING "_id"`,
+      [
+        data.userOnCallLogId.toString(),
+        data.claimKey,
+        data.claimedAt.toISOString(),
+      ],
+    );
+
+    return updateReturnedARow(result);
+  }
+
+  /*
+   * A rule's claim whose page never finished (OnCallRuleClaimsInFlight,
+   * issue #8407), at the log's next try: the person's-log worker
+   * (UserOnCallLog:ExecutePendingExecutions) settles it before it works on
+   * the log.
+   *
+   * Left alone while its page may still be on its way - less than
+   * SETTLE_AFTER_MS old, unless it was owed back. Forgotten when the log no
+   * longer holds it: it was given back, or never taken. Kept when a
+   * notification row of its rule was written since it was taken: that send
+   * may have reached its sender, and sending it again could page twice.
+   * Otherwise nothing of it was sent, and it is given back - and taken off
+   * `log`, as the worker read it, so this try sends the rule. Says which
+   * it was; throws as the database does, and the claim stays in flight for
+   * the try after.
+   */
+  @CaptureSpan()
+  public async settleRuleClaimInFlight(data: {
+    // The log, as the worker read it: with its executedNotificationRules.
+    log: Model;
+    claim: OnCallRuleClaimInFlight;
+    now: Date;
+  }): Promise<OnCallRuleClaimSettlement> {
+    const log: Model = data.log;
+    const claim: OnCallRuleClaimInFlight = data.claim;
+
+    if (
+      !claim.owed &&
+      data.now.getTime() - claim.claimedAt.getTime() <
+        OnCallRuleClaimsInFlight.SETTLE_AFTER_MS
+    ) {
+      return OnCallRuleClaimSettlement.NotYet;
+    }
+
+    const executed: JSONObject = log.executedNotificationRules || {};
+
+    if (
+      !OnCallRuleClaimsInFlight.isClaimTakenAt(claim, executed[claim.claimKey])
+    ) {
+      await OnCallRuleClaimsInFlight.forget(log.id);
+      return OnCallRuleClaimSettlement.Settled;
+    }
+
+    if (!claim.owed) {
+      const rowsSinceTheClaim: PositiveNumber =
+        await UserOnCallLogTimelineService.countBy({
+          query: {
+            userNotificationLogId: log.id!,
+            // The fallback has no rule: any notification of the log since is its own.
+            ...(claim.ruleId
+              ? { userNotificationRuleId: new ObjectID(claim.ruleId) }
+              : {}),
+            // A little before: the row's moment is the database's, the claim's this process's.
+            createdAt: QueryHelper.greaterThanEqualTo(
+              OneUptimeDate.addRemoveSeconds(claim.claimedAt, -30),
+            ),
+          },
+          skip: 0,
+          limit: 1,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (rowsSinceTheClaim.toNumber() > 0) {
+        logger.warn(
+          `On-call log ${log.id?.toString()}: the page of notification rule ${claim.ruleId} claimed at ${claim.claimedAt.toISOString()} never finished, and wrote a notification; it may have been sent, so it is not sent again.`,
+        );
+
+        await OnCallRuleClaimsInFlight.forget(log.id);
+        return OnCallRuleClaimSettlement.Settled;
+      }
+    }
+
+    const released: boolean = await this.releaseNotificationRuleClaim({
+      userOnCallLogId: log.id!,
+      claimKey: claim.claimKey,
+      claimedAt: claim.claimedAt,
+    });
+
+    await OnCallRuleClaimsInFlight.forget(log.id);
+
+    if (!released) {
+      return OnCallRuleClaimSettlement.Settled;
+    }
+
+    logger.warn(
+      `On-call log ${log.id?.toString()}: the page of notification rule ${claim.ruleId} claimed at ${claim.claimedAt.toISOString()} never reached a sender; its claim is given back, and it is sent now.`,
+    );
+
+    const remaining: JSONObject = { ...executed };
+    delete remaining[claim.claimKey];
+    log.executedNotificationRules = remaining;
+
+    return OnCallRuleClaimSettlement.GivenBack;
   }
 
   /**
@@ -160,7 +353,9 @@ export class Service extends DatabaseService<Model> {
    * mirrors OnCallDutyPolicyExecutionLogService.claimEscalationAdvance: a single
    * conditional UPDATE that sets executedNotificationRules[key] only when the
    * key is absent and RETURNs the affected row, so exactly one concurrent run
-   * wins and the loser skips.
+   * wins and the loser skips. Its answer is read with updateReturnedARow:
+   * TypeORM answers an UPDATE with [rows, rowCount], which read as the rows
+   * made every claim a win.
    *
    * The key is a string rather than a rule id because not every delivery attempt
    * has a rule behind it. The verified-method fallback runs precisely BECAUSE no
@@ -180,15 +375,17 @@ export class Service extends DatabaseService<Model> {
   public async claimNotificationExecution(data: {
     userOnCallLogId: ObjectID;
     claimKey: string;
+    // The moment the claim holds (releaseNotificationRuleClaim); now when absent.
+    claimedAt?: Date | undefined;
   }): Promise<boolean> {
     const ruleKey: string = data.claimKey;
+    const nowIso: string = (
+      data.claimedAt || OneUptimeDate.getCurrentDate()
+    ).toISOString();
 
     try {
-      const nowIso: string = OneUptimeDate.getCurrentDate().toISOString();
-
-      const rows: Array<{ _id: string }> =
-        await this.getRepository().manager.query(
-          `UPDATE "UserOnCallLog"
+      const result: unknown = await this.getRepository().manager.query(
+        `UPDATE "UserOnCallLog"
              SET "executedNotificationRules" = jsonb_set(
                    COALESCE("executedNotificationRules", '{}')::jsonb,
                    ARRAY[$2::text],
@@ -198,10 +395,10 @@ export class Service extends DatabaseService<Model> {
            WHERE "_id" = $1::uuid
              AND NOT (COALESCE("executedNotificationRules", '{}')::jsonb ? $2::text)
            RETURNING "_id"`,
-          [data.userOnCallLogId.toString(), ruleKey, nowIso],
-        );
+        [data.userOnCallLogId.toString(), ruleKey, nowIso],
+      );
 
-      return Array.isArray(rows) && rows.length > 0;
+      return updateReturnedARow(result);
     } catch (err) {
       logger.error(
         "claimNotificationRuleExecution atomic claim failed; falling back to non-atomic marking.",
@@ -228,7 +425,8 @@ export class Service extends DatabaseService<Model> {
         return false;
       }
 
-      executed[ruleKey] = OneUptimeDate.getCurrentDate();
+      // The same moment the atomic claim holds, so it can be given back the same way.
+      executed[ruleKey] = nowIso;
 
       await this.updateOneById({
         id: log.id!,
@@ -243,11 +441,161 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  /*
+   * A PAGE MERGED INTO THE PERSON'S OPEN PAGE FROM ANOTHER POLICY'S RUN
+   * TAKES THE PAGE OVER (Types/OnCallDutyPolicy/OnCallPageMerge): that page
+   * ended without their answer, so from now on this one pages them itself.
+   * It is paging again (Executing), its line says why, and what the other
+   * page sent is written as its own sent deliveries, before any of its
+   * rules is claimed, so none of them is sent twice. Throws as the database
+   * does: the worker tries again.
+   */
+  @CaptureSpan()
+  public async takeOverMergedPage(data: {
+    userOnCallLogId: ObjectID;
+    statusMessage: string;
+    // Its own sent deliveries, with the other page's: claim keys and when.
+    executedNotificationRules: JSONObject;
+  }): Promise<void> {
+    await this.updateOneById({
+      id: data.userOnCallLogId,
+      data: {
+        status: UserNotificationExecutionStatus.Executing,
+        statusMessage: data.statusMessage,
+        executedNotificationRules: { ...data.executedNotificationRules },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * A PERSON'S LOG WITH NO RULE FOR ITS PAGE, THAT NEVER SENT ANYTHING, AT
+   * THE PERSON'S-LOG WORKER (issues #8469, #8470).
+   *
+   * A log's start pages a person with no rule for the page through their
+   * verified methods (handleNoMatchingNotificationRule, the fallback). A
+   * start that never got as far - its process stopped, or the database
+   * failed before it counted the person's rules - was handed to the worker
+   * (TimeoutStuckExecutions), which found no rules and completed the log
+   * having sent nothing; a fallback that failed for a moment ended the log
+   * in Error. Either way the person was paged by nothing.
+   *
+   * The worker hands such a log here, once it has checked the record still
+   * needs somebody: the start's no-rule handling runs for it - an opt-out,
+   * the project's switch, the fallback - and ends it as the start would
+   * have. A fallback that fails for a moment is thrown for the worker's
+   * next try, and ended as failed, with its alert, at the worker's last.
+   */
+  @CaptureSpan()
+  public async sendToLogWithNoRules(data: {
+    log: Model;
+    notificationRuleType: NotificationRuleType;
+    incidentSeverityId?: ObjectID | undefined;
+    alertSeverityId?: ObjectID | undefined;
+    // The worker's last try of the log: a fallback that fails ends it.
+    isLastTry: boolean;
+  }): Promise<void> {
+    await this.handleNoMatchingNotificationRule({
+      createdItem: data.log,
+      notificationRuleType: data.notificationRuleType,
+      incidentSeverityId: data.incidentSeverityId,
+      alertSeverityId: data.alertSeverityId,
+      severityName: await this.readSeverityNameForMessage({
+        incidentSeverityId: data.incidentSeverityId,
+        alertSeverityId: data.alertSeverityId,
+      }),
+      onRetryableFailure: data.isLastTry ? "end" : "rethrow",
+    });
+  }
+
+  // The severity's name, for prose: "this severity" when it cannot be read.
+  private async readSeverityNameForMessage(data: {
+    incidentSeverityId?: ObjectID | undefined;
+    alertSeverityId?: ObjectID | undefined;
+  }): Promise<string> {
+    try {
+      if (data.incidentSeverityId) {
+        const severity: IncidentSeverity | null =
+          await IncidentSeverityService.findOneById({
+            id: data.incidentSeverityId,
+            select: { name: true },
+            props: { isRoot: true },
+          });
+
+        return severity?.name || "this severity";
+      }
+
+      if (data.alertSeverityId) {
+        const severity: AlertSeverity | null =
+          await AlertSeverityService.findOneById({
+            id: data.alertSeverityId,
+            select: { name: true },
+            props: { isRoot: true },
+          });
+
+        return severity?.name || "this severity";
+      }
+    } catch (err) {
+      logger.debug(
+        `Could not read the name of a severity for an on-call message; it says "this severity": ${err}`,
+      );
+    }
+
+    return "this severity";
+  }
+
+  /*
+   * An immediate rule of a new log failed as the log started (issue #8407):
+   * a database error as it was sent, say. The log is handed to the
+   * person's-log worker (UserOnCallLog:ExecutePendingExecutions) now, which
+   * sends within a minute what the start did not - a rule whose send
+   * reached no sender gave its claim back - and tries a log that keeps
+   * failing a few more times before it ends it (OnCallPolicyRunRetry). It
+   * used to stay Started, and TimeoutStuckExecutions ended it in Error five
+   * minutes later: the person's rules - all of them - were never sent.
+   *
+   * Nothing is thrown back to the page that created the log: the person is
+   * paged from here, and the page goes on to the next person.
+   */
+  private async handStartedLogToTheWorker(
+    createdItem: Model,
+    error: unknown,
+  ): Promise<void> {
+    logger.error(
+      `On-call log ${createdItem.id?.toString()}: a notification rule failed as the log started; the person's-log worker sends what is left of it.`,
+    );
+    logger.error(error);
+
+    await this.updateOneById({
+      id: createdItem.id!,
+      data: {
+        status: UserNotificationExecutionStatus.Executing,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
-    createBy.data.status = UserNotificationExecutionStatus.Scheduled;
+    /*
+     * Every page starts Scheduled, and its start runs its rules - except a
+     * page merged into the person's open page from another policy's run
+     * (UserNotificationRuleService.recordMergedPage), which starts Already
+     * Paged and runs none (Types/OnCallDutyPolicy/OnCallPageMerge).
+     */
+    if (
+      createBy.data.status !== UserNotificationExecutionStatus.AlreadyPaged ||
+      !createBy.data.mergedIntoUserOnCallLogId
+    ) {
+      createBy.data.status = UserNotificationExecutionStatus.Scheduled;
+    }
 
     return {
       createBy,
@@ -299,6 +647,10 @@ export class Service extends DatabaseService<Model> {
         case UserNotificationExecutionStatus.PassedOn:
           status = OnCallDutyExecutionLogTimelineStatus.PassedOn;
           break;
+        // Merged into their open page from another policy's run (OnCallPageMerge).
+        case UserNotificationExecutionStatus.AlreadyPaged:
+          status = OnCallDutyExecutionLogTimelineStatus.AlreadyPaged;
+          break;
         default:
           throw new BadDataException("Invalid status");
       }
@@ -325,7 +677,9 @@ export class Service extends DatabaseService<Model> {
          * - unless the step already says what became of the page: skipped
          * (an opt-out, somebody who left), failed, or acknowledged. Moving
          * those back to "Notification Sent" claimed a page went out that
-         * never did.
+         * never did. So does a page merged into the person's open page from
+         * another policy's run that ends without taking the page over
+         * (OnCallPageMerge): it sent nothing, the other page did.
          */
         if (
           status === OnCallDutyExecutionLogTimelineStatus.NotificationSent &&
@@ -334,6 +688,7 @@ export class Service extends DatabaseService<Model> {
             OnCallDutyExecutionLogTimelineStatus.Skipped,
             OnCallDutyExecutionLogTimelineStatus.Error,
             OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged,
+            OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
           ].includes(stepStatus)
         ) {
           continue;
@@ -376,6 +731,16 @@ export class Service extends DatabaseService<Model> {
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    /*
+     * A page merged into the person's open page from another policy's run
+     * sends nothing as it starts: that page's notifications stand for it,
+     * and its line says so already (OnCallPageMerge). The person's-log
+     * worker reads it each minute, for whether that page is still open.
+     */
+    if (createdItem.status === UserNotificationExecutionStatus.AlreadyPaged) {
+      return createdItem;
+    }
+
     // update this item to be processed.
     await this.updateOneById({
       id: createdItem.id!,
@@ -386,6 +751,16 @@ export class Service extends DatabaseService<Model> {
         isRoot: true,
       },
     });
+
+    /*
+     * A test page (OnCallTestPage) has no record to read a severity from:
+     * its run says which kind of page and severity it stands in for, and
+     * every rule of the person's for that runs now (runTestPageRules).
+     */
+    if (isOnCallTestPage(createdItem)) {
+      await this.runTestPageRules(createdItem);
+      return createdItem;
+    }
 
     const notificationRuleType: NotificationRuleType =
       this.getNotificationRuleType(createdItem.userNotificationEventType!);
@@ -634,29 +1009,34 @@ export class Service extends DatabaseService<Model> {
         },
       });
 
-    for (const immediateNotificationRuleItem of immediateNotificationRule) {
-      await UserNotificationRuleService.executeNotificationRuleItem(
-        immediateNotificationRuleItem.id!,
-        {
-          userNotificationLogId: createdItem.id!,
-          projectId: createdItem.projectId!,
-          triggeredByIncidentId: createdItem.triggeredByIncidentId,
-          triggeredByAlertId: createdItem.triggeredByAlertId,
-          triggeredByAlertEpisodeId: createdItem.triggeredByAlertEpisodeId,
-          triggeredByIncidentEpisodeId:
-            createdItem.triggeredByIncidentEpisodeId,
-          userNotificationEventType: createdItem.userNotificationEventType!,
-          onCallPolicyExecutionLogId:
-            createdItem.onCallDutyPolicyExecutionLogId,
-          onCallPolicyId: createdItem.onCallDutyPolicyId,
-          onCallPolicyEscalationRuleId:
-            createdItem.onCallDutyPolicyEscalationRuleId,
-          userBelongsToTeamId: createdItem.userBelongsToTeamId,
-          onCallDutyPolicyExecutionLogTimelineId:
-            createdItem.onCallDutyPolicyExecutionLogTimelineId,
-          onCallScheduleId: createdItem.onCallDutyScheduleId,
-        },
-      );
+    try {
+      for (const immediateNotificationRuleItem of immediateNotificationRule) {
+        await UserNotificationRuleService.executeNotificationRuleItem(
+          immediateNotificationRuleItem.id!,
+          {
+            userNotificationLogId: createdItem.id!,
+            projectId: createdItem.projectId!,
+            triggeredByIncidentId: createdItem.triggeredByIncidentId,
+            triggeredByAlertId: createdItem.triggeredByAlertId,
+            triggeredByAlertEpisodeId: createdItem.triggeredByAlertEpisodeId,
+            triggeredByIncidentEpisodeId:
+              createdItem.triggeredByIncidentEpisodeId,
+            userNotificationEventType: createdItem.userNotificationEventType!,
+            onCallPolicyExecutionLogId:
+              createdItem.onCallDutyPolicyExecutionLogId,
+            onCallPolicyId: createdItem.onCallDutyPolicyId,
+            onCallPolicyEscalationRuleId:
+              createdItem.onCallDutyPolicyEscalationRuleId,
+            userBelongsToTeamId: createdItem.userBelongsToTeamId,
+            onCallDutyPolicyExecutionLogTimelineId:
+              createdItem.onCallDutyPolicyExecutionLogTimelineId,
+            onCallScheduleId: createdItem.onCallDutyScheduleId,
+          },
+        );
+      }
+    } catch (err) {
+      await this.handStartedLogToTheWorker(createdItem, err);
+      return createdItem;
     }
 
     // update this item to be processed.
@@ -670,12 +1050,15 @@ export class Service extends DatabaseService<Model> {
       },
     });
 
-    // update oncall timeline item as well.
+    /*
+     * Update oncall timeline item as well. The record's feed names the
+     * notifications that just went out (OnCallPageChannel), not this.
+     */
     await OnCallDutyPolicyExecutionLogTimelineService.updateOneById({
       id: createdItem.onCallDutyPolicyExecutionLogTimelineId!,
       data: {
         status: OnCallDutyExecutionLogTimelineStatus.NotificationSent,
-        statusMessage: "Alert Sent",
+        statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE,
       },
       props: {
         isRoot: true,
@@ -683,6 +1066,270 @@ export class Service extends DatabaseService<Model> {
     });
 
     return createdItem;
+  }
+
+  /*
+   * THE RULES A PAGE RUNS FOR A PERSON: theirs, while they are a member of
+   * the project, of the page's kind (ruleType) and severity, opt-out rows
+   * left out (notOptOutRuleQuery) - the cell a real page counts and runs.
+   * A test page (OnCallTestPage) reads its rules with it, so it runs exactly
+   * the rules a real page of its kind and severity would.
+   */
+  public getPagingRulesQuery(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    ruleType: NotificationRuleType;
+    incidentSeverityId?: ObjectID | undefined;
+    alertSeverityId?: ObjectID | undefined;
+  }): Query<UserNotificationRule> {
+    return {
+      userId: ProjectMembership.userIdWhileMember({
+        userId: data.userId,
+        projectId: data.projectId,
+      }),
+      projectId: data.projectId,
+      ruleType: data.ruleType,
+      incidentSeverityId: data.incidentSeverityId,
+      alertSeverityId: data.alertSeverityId,
+      isOptOut: notOptOutRuleQuery(),
+    };
+  }
+
+  /*
+   * A TEST PAGE'S RULES, FOR ONE PERSON (OnCallTestPage).
+   *
+   * The run says which kind of page the test stands in for - an incident or
+   * an alert - and which severity. The person's rules for that cell are the
+   * rules a real page of it runs (getPagingRulesQuery), and they all run
+   * now, in the order a real page would reach them - the immediate ones
+   * first, then "after 5 minutes", then "after 10" - without the waits; a
+   * push does not repeat. A rule that fails says so on the person's
+   * timeline, and the others still run.
+   *
+   * With no rule for the cell, it is the real page's no-rule path
+   * (handleNoMatchingNotificationRule): an opt-out says so, a project that
+   * turned the fallback off gets its error, and otherwise the person's
+   * verified methods are paged - only, being a test, nobody else is told
+   * the page could not be delivered: the test's result says it.
+   */
+  private async runTestPageRules(createdItem: Model): Promise<void> {
+    const run: OnCallDutyPolicyExecutionLog | null =
+      createdItem.onCallDutyPolicyExecutionLogId
+        ? await OnCallDutyPolicyExecutionLogService.findOneById({
+            id: createdItem.onCallDutyPolicyExecutionLogId,
+            select: {
+              _id: true,
+              testPageRecordKind: true,
+              testPageSeverityId: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          })
+        : null;
+
+    if (
+      !run ||
+      !isOnCallTestPageRecordKind(run.testPageRecordKind) ||
+      !run.testPageSeverityId
+    ) {
+      await this.writeNoRuleOutcome({
+        createdItem: createdItem,
+        status: UserNotificationExecutionStatus.Error,
+        timelineStatus: OnCallDutyExecutionLogTimelineStatus.Error,
+        statusMessage: ON_CALL_TEST_PAGE_RUN_UNREADABLE_MESSAGE,
+      });
+
+      return;
+    }
+
+    const recordKind: OnCallTestPageRecordKind = run.testPageRecordKind;
+    const severityId: ObjectID = run.testPageSeverityId;
+    const notificationRuleType: NotificationRuleType =
+      getOnCallTestPageRuleType(recordKind);
+
+    const incidentSeverityId: ObjectID | undefined =
+      recordKind === OnCallTestPageRecordKind.Incident ? severityId : undefined;
+    const alertSeverityId: ObjectID | undefined =
+      recordKind === OnCallTestPageRecordKind.Alert ? severityId : undefined;
+
+    const rules: Array<UserNotificationRule> =
+      await UserNotificationRuleService.findBy({
+        query: this.getPagingRulesQuery({
+          userId: createdItem.userId!,
+          projectId: createdItem.projectId!,
+          ruleType: notificationRuleType,
+          incidentSeverityId: incidentSeverityId,
+          alertSeverityId: alertSeverityId,
+        }),
+        select: {
+          _id: true,
+          notifyAfterMinutes: true,
+        },
+        sort: {
+          notifyAfterMinutes: SortOrder.Ascending,
+          createdAt: SortOrder.Ascending,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (rules.length === 0) {
+      if (await this.isNotAProjectMember(createdItem)) {
+        await this.writeNoRuleOutcome({
+          createdItem: createdItem,
+          status: UserNotificationExecutionStatus.Completed,
+          timelineStatus: OnCallDutyExecutionLogTimelineStatus.Skipped,
+          statusMessage: NOT_A_PROJECT_MEMBER_STATUS_MESSAGE,
+        });
+
+        return;
+      }
+
+      await this.handleNoMatchingNotificationRule({
+        createdItem: createdItem,
+        notificationRuleType: notificationRuleType,
+        incidentSeverityId: incidentSeverityId,
+        alertSeverityId: alertSeverityId,
+        severityName: await this.getTestPageSeverityName({
+          recordKind: recordKind,
+          severityId: severityId,
+        }),
+      });
+
+      return;
+    }
+
+    for (const rule of sortRulesAsAPageReachesThem(rules)) {
+      try {
+        await UserNotificationRuleService.executeNotificationRuleItem(
+          rule.id!,
+          {
+            userNotificationLogId: createdItem.id!,
+            projectId: createdItem.projectId!,
+            userNotificationEventType: UserNotificationEventType.TestPage,
+            onCallPolicyExecutionLogId:
+              createdItem.onCallDutyPolicyExecutionLogId,
+            onCallPolicyId: createdItem.onCallDutyPolicyId,
+            onCallPolicyEscalationRuleId:
+              createdItem.onCallDutyPolicyEscalationRuleId,
+            userBelongsToTeamId: createdItem.userBelongsToTeamId,
+            onCallDutyPolicyExecutionLogTimelineId:
+              createdItem.onCallDutyPolicyExecutionLogTimelineId,
+            onCallScheduleId: createdItem.onCallDutyScheduleId,
+          },
+        );
+      } catch (err) {
+        logger.error(
+          `Test page: could not run notification rule ${rule.id?.toString()} for UserOnCallLog ${createdItem.id?.toString()}: ${err}`,
+        );
+
+        await this.recordTestPageRuleError({
+          createdItem: createdItem,
+          ruleId: rule.id!,
+          error: err as Error,
+        });
+      }
+    }
+
+    /*
+     * Every rule ran: the log is complete, and its step says the page went
+     * out (onUpdateSuccess) - unless somebody acknowledged the test while
+     * its rules ran, whose words stay as they are.
+     */
+    await this.updateOneBy({
+      query: {
+        _id: createdItem.id!.toString(),
+        acknowledgedAt: QueryHelper.isNull(),
+      },
+      data: {
+        status: UserNotificationExecutionStatus.Completed,
+        statusMessage: ON_CALL_TEST_PAGE_RULES_RAN_MESSAGE,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  // A rule of a test page that could not run, on the person's timeline.
+  private async recordTestPageRuleError(data: {
+    createdItem: Model;
+    ruleId: ObjectID;
+    error: Error;
+  }): Promise<void> {
+    try {
+      const row: UserOnCallLogTimeline = new UserOnCallLogTimeline();
+      row.projectId = data.createdItem.projectId!;
+      row.userNotificationLogId = data.createdItem.id!;
+      row.userId = data.createdItem.userId!;
+      row.userNotificationEventType = UserNotificationEventType.TestPage;
+      row.userNotificationRuleId = data.ruleId;
+      row.status = UserNotificationStatus.Error;
+      row.statusMessage = (
+        data.error?.message || "This notification rule could not run."
+      ).substring(0, ColumnLength.LongText);
+
+      if (data.createdItem.onCallDutyPolicyExecutionLogId) {
+        row.onCallDutyPolicyExecutionLogId =
+          data.createdItem.onCallDutyPolicyExecutionLogId;
+      }
+
+      if (data.createdItem.onCallDutyPolicyExecutionLogTimelineId) {
+        row.onCallDutyPolicyExecutionLogTimelineId =
+          data.createdItem.onCallDutyPolicyExecutionLogTimelineId;
+      }
+
+      if (data.createdItem.onCallDutyPolicyId) {
+        row.onCallDutyPolicyId = data.createdItem.onCallDutyPolicyId;
+      }
+
+      await UserOnCallLogTimelineService.create({
+        data: row,
+        props: {
+          isRoot: true,
+        },
+      });
+    } catch (err) {
+      logger.error(err);
+    }
+  }
+
+  // The name of the severity a test page stands in for, for its messages.
+  private async getTestPageSeverityName(data: {
+    recordKind: OnCallTestPageRecordKind;
+    severityId: ObjectID;
+  }): Promise<string> {
+    try {
+      const severity: IncidentSeverity | AlertSeverity | null =
+        data.recordKind === OnCallTestPageRecordKind.Alert
+          ? await AlertSeverityService.findOneById({
+              id: data.severityId,
+              select: {
+                name: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            })
+          : await IncidentSeverityService.findOneById({
+              id: data.severityId,
+              select: {
+                name: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+
+      return severity?.name?.toString() || "this severity";
+    } catch (err) {
+      logger.error(err);
+      return "this severity";
+    }
   }
 
   /**
@@ -726,6 +1373,13 @@ export class Service extends DatabaseService<Model> {
     incidentSeverityId: ObjectID | undefined;
     alertSeverityId: ObjectID | undefined;
     severityName: string;
+    /*
+     * A fallback that failed before anything of it reached a sender, and
+     * can be tried again (issue #8469): handed to the person's-log worker
+     * as the log starts, thrown for the worker's next try when it is the
+     * worker's, ended as failed at the worker's last try.
+     */
+    onRetryableFailure?: "hand-to-worker" | "rethrow" | "end" | undefined;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
 
@@ -748,9 +1402,10 @@ export class Service extends DatabaseService<Model> {
       });
 
     if (optOutRule) {
-      const optOutMessage: string = `You have opted out of notifications for ${
-        data.severityName
-      } ${this.getRuleTypeLabelForMessage(data.notificationRuleType)}.`;
+      const optOutMessage: string = getOnCallOptedOutStatusMessage({
+        severityName: data.severityName,
+        pagedFor: this.getRuleTypeLabelForMessage(data.notificationRuleType),
+      });
 
       /*
        * Completed, not Error: the system did exactly what it was told to do.
@@ -846,11 +1501,58 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
+     * Another run holds the fallback's claim on this log: it fell back for
+     * it at the same moment, and is sending. It owns what happens next - the
+     * log's status, its line, any alert to the owners - so nothing is
+     * written over its page here: an Error would say a page that is going
+     * out reached nobody, and stop the try again that run may ask for.
+     * (While a claim always read as won, two runs both sent the fallback.)
+     */
+    if (fallbackResult?.isHeldByAnotherRun) {
+      logger.info(
+        `On-call fallback for UserOnCallLog ${createdItem.id?.toString()} is being sent by another run; this one leaves the log to it.`,
+      );
+
+      return;
+    }
+
+    /*
      * The fallback found that the person is not a member of the project (they
      * left between the rule count and the fallback): nothing was sent, and
      * nothing about them needs fixing, so the log says so and no owner is
      * told a page went undelivered.
      */
+    /*
+     * The fallback failed before it sent anything, for a reason a retry can
+     * outlast - the database lost as it read the person's methods - and its
+     * claim was given back (issue #8469): it is tried again rather than the
+     * log ended in Error, and the person paged by nothing. As the log starts,
+     * the person's-log worker takes it from here (sendToLogWithNoRules), and
+     * tries it a few more times before it ends it.
+     */
+    if (fallbackResult?.toTryAgainAfter && data.onRetryableFailure !== "end") {
+      if (data.onRetryableFailure === "rethrow") {
+        throw fallbackResult.toTryAgainAfter;
+      }
+
+      logger.error(
+        `On-call fallback for UserOnCallLog ${createdItem.id?.toString()} failed before it sent anything; the person's-log worker tries it again.`,
+      );
+      logger.error(fallbackResult.toTryAgainAfter);
+
+      await this.updateOneById({
+        id: createdItem.id!,
+        data: {
+          status: UserNotificationExecutionStatus.Executing,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return;
+    }
+
     if (
       fallbackResult &&
       fallbackResult.outcome === FallbackNotificationOutcome.NotAProjectMember
@@ -866,9 +1568,10 @@ export class Service extends DatabaseService<Model> {
     }
 
     if (fallbackResult && fallbackResult.notified) {
-      const notifiedMessage: string = `No notification rule configured for ${
-        data.severityName
-      }; notified via fallback (${fallbackResult.channelsUsed.join(", ")}).`;
+      const notifiedMessage: string = getOnCallFallbackNotifiedStatusMessage({
+        severityName: data.severityName,
+        channelsUsed: fallbackResult.channelsUsed,
+      });
 
       /*
        * Executing, matching the normal path: there are no further rules to fire,
@@ -927,8 +1630,11 @@ export class Service extends DatabaseService<Model> {
         status: UserNotificationExecutionStatus.Error,
         timelineStatus: OnCallDutyExecutionLogTimelineStatus.Error,
         statusMessage: isPermanentlyUndeliverable
-          ? `${responderLabel} has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods.`
-          : `${responderLabel} has no notification rule for ${data.severityName} and the fallback delivery attempt failed, so this page was not delivered. Check the worker logs, then add a rule in User Settings > On-Call Rules.`,
+          ? getOnCallNoVerifiedMethodStatusMessage(responderLabel)
+          : getOnCallFallbackFailedStatusMessage({
+              responderLabel: responderLabel,
+              severityName: data.severityName,
+            }),
       });
     }
 
@@ -975,6 +1681,15 @@ export class Service extends DatabaseService<Model> {
     severityName: string;
     fallbackChannelsUsed: Array<string>;
   }): void {
+    /*
+     * A test page (OnCallTestPage) tells nobody else: its result says what
+     * could not be delivered, and why, to whoever sent it - owners are not
+     * emailed about a page that was only a test.
+     */
+    if (isOnCallTestPage(data.createdItem)) {
+      return;
+    }
+
     OnCallNotificationAlertingService.notifyOfUndeliverablePage({
       projectId: data.createdItem.projectId!,
       userId: data.createdItem.userId!,

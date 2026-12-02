@@ -43,8 +43,11 @@ const TENANT_HEADER: string = "headers: ModelAPI.getCommonHeaders(),";
 const PROJECT_SCOPED_ROUTES: Array<string> = [
   "/sync-to-linked-monitors",
   "/sync-to-monitor/",
-  "/link-monitor/",
-  "/unlink-monitor/",
+  /*
+   * A template's /unlink-monitor/ is reached through the template change
+   * module since #11411, and checked there (below). Its /link-monitor/ is
+   * reached by nothing in the Dashboard: a link is a change (#11574).
+   */
   "/incident/generate-postmortem-from-ai/",
   "/incident-episode/generate-postmortem-from-ai/",
   "/incident/subscriber-audience",
@@ -61,6 +64,28 @@ const PROJECT_SCOPED_ROUTES: Array<string> = [
    * created, and who they would add: the review step of the create forms.
    */
   "/owner-rule-preview",
+  /*
+   * Whether a public note posted now on an incident, an episode or a
+   * maintenance event is on a status page, and notifies anyone: what the
+   * note composer says (#9735).
+   */
+  "/public-note-reach",
+  /*
+   * Whether an announcement on the status pages picked on its form shows
+   * and notifies anyone: what Create Announcement's line says (#9775).
+   */
+  "/status-page-announcement/reach",
+  /*
+   * The same of a maintenance event's and a maintenance template's pages:
+   * what their Subscriber Notifications line says (#9920).
+   */
+  "/scheduled-maintenance/reach",
+  "/scheduled-maintenance-template/reach",
+  /*
+   * What the reader may do on an incident, an alert, an episode or a
+   * maintenance event, which its pages ask once as they open (#10272).
+   */
+  "/record-access",
 ];
 
 /*
@@ -149,6 +174,45 @@ const GUARDED_PAGES: Array<GuardedPage> = [
     page: ["Components", "OwnersOnCreate", "OwnerRulePreviewApi.ts"],
     routePrefix: "/owner-rule-preview",
   },
+  /*
+   * The note composer, a note being edited and the delete dialog ask where
+   * a public note is shown - each event through its own API - through this
+   * one hook.
+   */
+  {
+    page: ["Components", "EventNotes", "usePublicNoteReach.ts"],
+    routePrefix: "/public-note-reach",
+  },
+  /*
+   * The announcement forms' Schedule line and their notify boxes ask what
+   * the status pages picked do through this one hook.
+   */
+  {
+    page: ["Components", "Announcement", "useAnnouncementReach.ts"],
+    routePrefix: "/status-page-announcement/reach",
+  },
+  /*
+   * The maintenance forms' Subscriber Notifications line and the notes
+   * under their boxes ask what the status pages picked do - an event's and
+   * a template's each through its own API - through this one hook.
+   */
+  {
+    page: [
+      "Components",
+      "ScheduledMaintenance",
+      "useScheduledMaintenanceReach.ts",
+    ],
+    routePrefix: "/scheduled-maintenance",
+  },
+  /*
+   * Each record's view layout asks what the reader may do on it - an
+   * incident's, an alert's, an episode's and a maintenance event's each
+   * through its own API - through this one module.
+   */
+  {
+    page: ["Components", "RecordAccess", "RecordAccessApi.ts"],
+    routePrefix: "/record-access",
+  },
 ];
 
 /*
@@ -178,6 +242,47 @@ const NOTE_GENERATOR_PAGES: Array<Array<string>> = [
   ["Components", "EventNotes", "NoteKinds", "AlertNoteKinds.ts"],
   ["Components", "EventNotes", "NoteKinds", "IncidentNoteKinds.tsx"],
   ["Components", "EventNotes", "NoteKinds", "ScheduledMaintenanceNoteKinds.ts"],
+];
+
+/*
+ * Changing monitors' template (#11411) reaches its routes through one
+ * module, Components/Monitor/TemplateChange/MonitorTemplateChangeApi.ts: a
+ * template's page and the monitor lists' dialogs call its functions, each
+ * hands getJson or postJson one of its table's routes
+ * (MONITOR_TEMPLATE_CHANGE_ROUTES), and those two make the module's only raw
+ * calls, to the route they are handed. Link Existing Monitors and Move to
+ * Another Template start one change the server runs
+ * (/monitor-template-change/...), and Unlink from Template posts a
+ * template's /unlink-monitor/. The table builds each route, so the raw-call
+ * sweep above never sees one in a call; they are checked through the module
+ * instead, as the note generator's are. What each call sends and how its
+ * answer is read is tested in MonitorTemplateChangeApi.test.ts.
+ */
+const MONITOR_TEMPLATE_CHANGE_FILE: Array<string> = [
+  "Components",
+  "Monitor",
+  "TemplateChange",
+  "MonitorTemplateChangeApi.ts",
+];
+
+// The routes only the module may name. A template's /unlink-monitor/ is one.
+const MONITOR_TEMPLATE_CHANGE_MODULE_ROUTES: Array<string> = [
+  "/monitor-template-change/",
+  "/unlink-monitor/",
+];
+
+/*
+ * A template's /link-monitor/, which nothing in the Dashboard reaches: Link
+ * Existing Monitors and Move to Another Template start a change the server
+ * runs, which links each monitor itself (#11574). Before #11411 the browser
+ * linked monitors one request at a time.
+ */
+const LINK_ONE_MONITOR_ROUTE: string = "/link-monitor/";
+
+// How the module asks for the routes it is the way to.
+const MONITOR_TEMPLATE_CHANGE_CALLS: Array<string> = [
+  "await postJson(MONITOR_TEMPLATE_CHANGE_ROUTES.start, {",
+  "await postJson( MONITOR_TEMPLATE_CHANGE_ROUTES.unlinkOne( data.monitorTemplateId, data.monitorId, ),",
 ];
 
 interface RawApiCall {
@@ -605,6 +710,89 @@ describe("project-scoped routes reached through the shared note generator", () =
   );
 });
 
+describe("project-scoped routes reached through the template change module", () => {
+  const moduleFile: string = path.join(
+    DASHBOARD_SRC,
+    ...MONITOR_TEMPLATE_CHANGE_FILE,
+  );
+  const moduleText: string = squash(fs.readFileSync(moduleFile, "utf8"));
+
+  test("the module sends the tenant header on each of its two raw calls", () => {
+    const calls: Array<RawApiCall> = readRawApiCalls(moduleFile);
+
+    expect(countRawApiCallSites(fs.readFileSync(moduleFile, "utf8"))).toBe(2);
+    expect(
+      calls.map((call: RawApiCall): string => {
+        return call.verb;
+      }),
+    ).toEqual(["get", "post"]);
+
+    for (const call of calls) {
+      expect(call.balanced).toBe(true);
+      expect(call.body).toContain(TENANT_HEADER);
+      // To the route it is handed, and nowhere else.
+      expect(call.body).toContain("url: apiUrl(route),");
+    }
+
+    expect(moduleText).toContain(
+      "function apiUrl(route: string): URL { return URL.fromString(APP_API_URL.toString()).addRoute(route); }",
+    );
+  });
+
+  test("every route the module asks for is one of its table's", () => {
+    // Each getJson( or postJson( but the helpers' own declarations.
+    const handed: Array<string> = [
+      ...moduleText.matchAll(/(?<!function )\b(?:getJson|postJson)\( ?/g),
+    ].map((match: RegExpMatchArray): string => {
+      return moduleText.slice(match.index! + match[0].length).slice(0, 34);
+    });
+
+    expect(handed.length).toBeGreaterThanOrEqual(
+      MONITOR_TEMPLATE_CHANGE_CALLS.length,
+    );
+
+    for (const argument of handed) {
+      expect(argument).toMatch(/^`?(\$\{)?MONITOR_TEMPLATE_CHANGE_ROUTES\./);
+    }
+
+    for (const call of MONITOR_TEMPLATE_CHANGE_CALLS) {
+      expect(moduleText).toContain(call);
+    }
+  });
+
+  test("only the module names its routes", () => {
+    const pagesNamingRoutes: Array<string> = [];
+
+    for (const file of listSourceFiles(DASHBOARD_SRC)) {
+      const fileText: string = fs.readFileSync(file, "utf8");
+
+      if (
+        MONITOR_TEMPLATE_CHANGE_MODULE_ROUTES.some((route: string) => {
+          return fileText.includes(route);
+        })
+      ) {
+        pagesNamingRoutes.push(path.relative(DASHBOARD_SRC, file));
+      }
+    }
+
+    expect(pagesNamingRoutes).toEqual([
+      path.join(...MONITOR_TEMPLATE_CHANGE_FILE),
+    ]);
+  });
+
+  test("no file names a template's link-monitor route: a link is a change the server runs (#11574)", () => {
+    const filesNamingIt: Array<string> = [];
+
+    for (const file of listSourceFiles(DASHBOARD_SRC)) {
+      if (fs.readFileSync(file, "utf8").includes(LINK_ONE_MONITOR_ROUTE)) {
+        filesNamingIt.push(path.relative(DASHBOARD_SRC, file));
+      }
+    }
+
+    expect(filesNamingIt).toEqual([]);
+  });
+});
+
 /*
  * Per-page pins. The sweep above catches a header dropped from any call site;
  * these name the pages so a failure points straight at the file that
@@ -725,18 +913,22 @@ describe("user-scoped notification endpoints carry projectId in the body", () =>
   /*
    * The user-level routes are left out above because they are still asked
    * for: a route that went away, or started naming a project, would leave a
-   * stale exception behind.
+   * stale exception behind. A browser is registered, and its subscription
+   * renewed, in one module (RegisterThisBrowser), for Push.tsx's Register
+   * Device and the on-call setup's "Use this browser" (#7149).
    */
+  const REGISTER_THIS_BROWSER: string = path.join(
+    DASHBOARD_SRC,
+    "Components",
+    "NotificationMethods",
+    "RegisterThisBrowser.ts",
+  );
+
   test.each(USER_LEVEL_ROUTES)(
-    "Push.tsx still requests %s, and names no project in it",
+    "RegisterThisBrowser.ts still requests %s, and names no project in it",
     (userLevelRoute: string) => {
       const calls: Array<RawApiCall> = readRawApiCalls(
-        path.join(
-          DASHBOARD_SRC,
-          "Components",
-          "NotificationMethods",
-          "Push.tsx",
-        ),
+        REGISTER_THIS_BROWSER,
       ).filter((call: RawApiCall): boolean => {
         return call.body.includes(userLevelRoute);
       });
@@ -748,6 +940,65 @@ describe("user-scoped notification endpoints carry projectId in the body", () =>
       }
     },
   );
+
+  test("RegisterThisBrowser.ts registers a browser in the project it is handed, and each caller hands it the current one", () => {
+    const registers: Array<RawApiCall> = readRawApiCalls(
+      REGISTER_THIS_BROWSER,
+    ).filter((call: RawApiCall): boolean => {
+      return call.body.includes("/user-push/register");
+    });
+
+    expect(registers).toHaveLength(1);
+    expect(registers[0]!.body).toContain("projectId: data.projectId");
+
+    // Each caller, and how it names the current project.
+    for (const [caller, project] of [
+      [
+        "Components/NotificationMethods/Push.tsx",
+        "projectId: ProjectUtil.getCurrentProjectId()!.toString()",
+      ],
+      [
+        "Components/GuidedSetup/OnCall/OnCallSetupApi.ts",
+        "projectId: currentProjectId().toString()",
+      ],
+    ] as Array<[string, string]>) {
+      const source: string = fs.readFileSync(
+        path.join(DASHBOARD_SRC, ...caller.split("/")),
+        "utf8",
+      );
+      const start: number = source.indexOf(
+        "await registerThisBrowserForPush({",
+      );
+
+      expect({ caller, registers: start !== -1 }).toEqual({
+        caller,
+        registers: true,
+      });
+
+      const call: string = source.slice(start, source.indexOf("})", start));
+
+      expect({ caller, namesTheProject: call.includes(project) }).toEqual({
+        caller,
+        namesTheProject: true,
+      });
+    }
+
+    // The setup's current project is the one the Dashboard has open.
+    expect(
+      fs.readFileSync(
+        path.join(
+          DASHBOARD_SRC,
+          "Components",
+          "GuidedSetup",
+          "OnCall",
+          "OnCallSetupApi.ts",
+        ),
+        "utf8",
+      ),
+    ).toContain(
+      "const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();",
+    );
+  });
 
   test.each([
     ["Email.tsx", "Email", "/user-email"],

@@ -1,3 +1,8 @@
+import {
+  formatRelativeAmount,
+  RelativeDateUnit,
+} from "Common/Types/DateLanguage";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 /*
  * "2 hours ago", "in 3 days", "vor 2 Stunden", "dans 3 jours" - the times
  * Home puts next to an incident, a maintenance window or the last refresh.
@@ -14,7 +19,7 @@
 export interface RelativeTimeParts {
   // Negative for the past, positive for the future: format(-2, "hour").
   value: number;
-  unit: Intl.RelativeTimeFormatUnit;
+  unit: RelativeDateUnit;
 }
 
 const SECOND_IN_MS: number = 1000;
@@ -92,11 +97,38 @@ const formatInEnglish: (parts: RelativeTimeParts) => string = (
     return "now";
   }
 
-  const unit: string = magnitude === 1 ? parts.unit : `${parts.unit}s`;
+  // "5 minutes": a duration's word, held to its number like a unit (#8669).
+  const word: string = magnitude === 1 ? parts.unit : `${parts.unit}s`;
 
   return parts.value < 0
-    ? `${magnitude} ${unit} ago`
-    : `in ${magnitude} ${unit}`;
+    ? `${magnitude}${NO_BREAK_SPACE}${word} ago`
+    : `in ${magnitude}${NO_BREAK_SPACE}${word}`;
+};
+
+/*
+ * A time already put in a unit, in the reader's language: Intl's words,
+ * plural forms and digits (formatRelativeAmount, the number held to its
+ * unit: "vor 2\u00A0Stunden", "2\u00A0hours ago", #8456), or English
+ * where Intl cannot. For a caller that puts a time in its unit its own
+ * way - a note's age, in whole minutes and hours - and says it as Home
+ * does.
+ */
+export const formatRelativeTimeParts: (data: {
+  parts: RelativeTimeParts;
+  language?: string | undefined;
+}) => string = (data: {
+  parts: RelativeTimeParts;
+  language?: string | undefined;
+}): string => {
+  return (
+    formatRelativeAmount({
+      count: Math.abs(data.parts.value),
+      unit: data.parts.unit,
+      isFuture: data.parts.value > 0,
+      locale: data.language || "en",
+      numeric: "auto",
+    }) || formatInEnglish(data.parts)
+  );
 };
 
 export const formatRelativeTime: (data: {
@@ -108,18 +140,13 @@ export const formatRelativeTime: (data: {
   now: Date;
   language?: string | undefined;
 }): string => {
-  const parts: RelativeTimeParts = getRelativeTimeParts({
-    date: data.date,
-    now: data.now,
+  return formatRelativeTimeParts({
+    parts: getRelativeTimeParts({
+      date: data.date,
+      now: data.now,
+    }),
+    language: data.language,
   });
-
-  try {
-    return new Intl.RelativeTimeFormat(data.language || "en", {
-      numeric: "auto",
-    }).format(parts.value, parts.unit);
-  } catch {
-    return formatInEnglish(parts);
-  }
 };
 
 // Whether a time is close enough to now to say "just now" instead.

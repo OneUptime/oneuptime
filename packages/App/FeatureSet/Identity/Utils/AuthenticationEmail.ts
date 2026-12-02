@@ -1,4 +1,4 @@
-import { AccountsRoute, DashboardRoute } from "Common/ServiceRoute";
+import { AccountsRoute } from "Common/ServiceRoute";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import Hostname from "Common/Types/API/Hostname";
 import Protocol from "Common/Types/API/Protocol";
@@ -14,8 +14,13 @@ import { VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE } from "Common/Server/Mid
 import EmailVerificationTokenService from "Common/Server/Services/EmailVerificationTokenService";
 import MailService from "Common/Server/Services/MailService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
-import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
+import RequestOriginUtil, {
+  DEFAULT_EMAIL_TIMEZONE,
+} from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
 import logger from "Common/Server/Utils/Logger";
+import TwoFactorBackupCodeNotification, {
+  BackupCodeUse,
+} from "Common/Server/Utils/TwoFactorBackupCodeNotification";
 import RequestOrigin from "Common/Types/RequestOrigin";
 import UserRegistrationToken, {
   REGISTRATION_TOKEN_EXPIRY_IN_DAYS,
@@ -168,19 +173,21 @@ export default class AuthenticationEmail {
   }
 
   /**
-   * Tell a user that one of their two factor backup codes was just spent.
+   * Tell a user that one of their two factor backup codes was just spent to
+   * sign in.
    *
    * THIS IS THE COMPENSATING CONTROL FOR THE WHOLE FEATURE. A backup code
    * turns "password plus a device you are holding" into "password plus a
    * string somebody could have photographed", so the account owner has to
    * learn about it through a channel the person who used the code does not
-   * control. That is why this goes to the address on the account rather than
-   * being rendered on the page that just signed in: a sign-in the owner did
-   * not perform still lands in their inbox.
+   * control: the address on the account, not the page that just signed in.
    *
-   * The remaining count is in the mail for the same reason. "You have 2 left"
-   * is what turns a vague unease into an action, and a user who reads "9 left"
-   * on a sign-in they do not remember knows exactly how far in someone is.
+   * The email itself - its words in the owner's language, the count that is
+   * left and the advice that goes with it, where the code was spent from -
+   * is Common's (Utils/TwoFactorBackupCodeNotification.sendCodeUsedEmail),
+   * which Confirm It's You sends too when a backup code confirms it's them
+   * (#10219). This is the sign-in's way to it, the one the sign-in route
+   * calls, once per code spent.
    *
    * Never awaited by the login path, and never allowed to fail it. The user
    * has already proved the password and spent a real code by the time this is
@@ -193,55 +200,15 @@ export default class AuthenticationEmail {
     // The sign-in's request: where the code was spent from.
     origin?: RequestOrigin | undefined;
   }): Promise<void> {
-    if (!data.user.email) {
+    if (!data.user.id) {
       return;
     }
 
-    const host: Hostname = await DatabaseConfig.getHost();
-    const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
-
-    const twoFactorAuthUrl: string = new URL(
-      httpProtocol,
-      host,
-      new Route(DashboardRoute.toString()).addRoute(
-        "/user-profile/two-factor-auth",
-      ),
-    ).toString();
-
-    /*
-     * Graded advice rather than one line, because the useful action changes
-     * with the number. Somebody with eight codes left needs no prompting;
-     * somebody with none is one lost phone away from needing an
-     * administrator, and telling them that AFTER it happens is too late.
-     */
-    let remainingCodeMessage: string =
-      "You can see how many codes you have left, and generate a new set, from your user profile.";
-
-    if (data.remainingCodeCount === 0) {
-      remainingCodeMessage =
-        "<strong>That was your last backup code.</strong> If you lose access to your authenticator app or security key now, you will need an administrator to reset two factor authentication on your account. Generate a new set of backup codes as soon as you sign in.";
-    } else if (data.remainingCodeCount <= 3) {
-      remainingCodeMessage =
-        "You are running low on backup codes. Generate a new set from User Profile &gt; Two Factor Authentication -- doing so replaces every code you are currently holding.";
-    }
-
-    await MailService.sendMail({
-      toEmail: data.user.email,
-      subject: `A backup code was used to sign in to your ${ProductBrandingText.getProductName()} account`,
-      isSubjectLiteral: true,
-      templateType: EmailTemplateType.TwoFactorBackupCodeUsed,
-      vars: {
-        signedInAt: OneUptimeDate.getCurrentDateAsFormattedString(),
-        remainingCodeCount: data.remainingCodeCount.toString(),
-        remainingCodeMessage: remainingCodeMessage,
-        twoFactorAuthUrl: twoFactorAuthUrl,
-        homeUrl: new URL(httpProtocol, host).toString(),
-        // Which address, place and device the code was spent from.
-        ...RequestOriginUtil.getEmailVars({
-          origin: data.origin,
-          timezone: data.user.timezone,
-        }),
-      },
+    await TwoFactorBackupCodeNotification.sendCodeUsedEmail({
+      userId: data.user.id,
+      remainingCodeCount: data.remainingCodeCount,
+      usedFor: BackupCodeUse.SignIn,
+      origin: data.origin,
     });
   }
 
@@ -289,7 +256,15 @@ export default class AuthenticationEmail {
       isSubjectLiteral: true,
       templateType: EmailTemplateType.TwoFactorWrongCodes,
       vars: {
-        enteredAt: OneUptimeDate.getCurrentDateAsFormattedString(),
+        /*
+         * In the account's own zone and on its own clock (#10304), as the
+         * request's time beside it: the server's zone said another hour.
+         */
+        enteredAt: OneUptimeDate.getDateAsFormattedStringInTimezone({
+          date: OneUptimeDate.getCurrentDate(),
+          timezone: data.user.timezone || DEFAULT_EMAIL_TIMEZONE,
+          use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data.user),
+        }),
         wrongCodeCount: data.wrongCodesInARow.toString(),
         isMagicLinkSignIn: data.isMagicLinkSignIn ? "true" : "false",
         forgotPasswordUrl: new URL(
@@ -306,6 +281,7 @@ export default class AuthenticationEmail {
         ...RequestOriginUtil.getEmailVars({
           origin: data.origin,
           timezone: data.user.timezone,
+          clockFormat: data.user.clockFormat,
         }),
       },
     });
@@ -326,6 +302,12 @@ export default class AuthenticationEmail {
   public static async sendCompleteRegistrationEmail(data: {
     userId: ObjectID;
     email: Email;
+    /*
+     * For /resend-verification-email, whose reply says a mail went out: a
+     * send that fails throws, as sendVerificationEmail's does. A sign-up
+     * sends this after it has answered (#9816), and swallows a failure.
+     */
+    awaitDelivery?: boolean | undefined;
   }): Promise<void> {
     const registrationLink: URL =
       await UserRegistrationToken.generateRegistrationLink({
@@ -341,13 +323,8 @@ export default class AuthenticationEmail {
       service: "identity",
     });
 
-    /*
-     * Awaited, unlike sendVerificationEmail above. The signup handler replies
-     * "we have emailed you a link" the moment this returns, and a reply that
-     * races the mail it is describing is worse than a slightly slower one.
-     */
-    try {
-      await MailService.sendMail({
+    const isDelivered: boolean = await AuthenticationEmail.isDelivered(
+      MailService.sendMail({
         toEmail: data.email,
         subject: `Finish setting up your ${ProductBrandingText.getProductName()} account`,
         isSubjectLiteral: true,
@@ -360,17 +337,113 @@ export default class AuthenticationEmail {
             " days, and can only be used once.",
           homeUrl: new URL(httpProtocol, host).toString(),
         },
-      });
+      }),
+      data.userId,
+    );
+
+    /*
+     * Otherwise swallowed on purpose: whoever typed the address must not be
+     * able to tell, from a mail that failed, that it had an invitation
+     * waiting - the thing this whole path exists to hide.
+     */
+    if (!isDelivered && data.awaitDelivery) {
+      throw new ServiceUnavailableException(
+        VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE,
+      );
+    }
+  }
+
+  /*
+   * Sent when a sign-up names an address that already has an account
+   * (#9816). The sign-up page tells whoever typed the address to check
+   * their email, as it tells everybody, so it says nothing about whether
+   * the address has an account; this email, to the address itself, is the
+   * only place that is said. Nothing was created or changed, and the email
+   * says so, with a way to sign in and a way to reset the password - the
+   * likeliest reason somebody signs up again is that they forgot they had
+   * an account, or its password - and when, from where and on which device
+   * the sign-up came, so the owner can tell their own from a stranger's.
+   *
+   * `awaitDelivery` as for sendCompleteRegistrationEmail: the resend route
+   * says a mail went out, and fails when it did not.
+   */
+  public static async sendAccountAlreadyExistsEmail(data: {
+    user: User;
+    origin?: RequestOrigin | undefined;
+    awaitDelivery?: boolean | undefined;
+  }): Promise<void> {
+    if (!data.user.email) {
+      return;
+    }
+
+    const host: Hostname = await DatabaseConfig.getHost();
+    const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
+
+    const isDelivered: boolean = await AuthenticationEmail.isDelivered(
+      MailService.sendMail({
+        toEmail: data.user.email,
+        subject: `You already have a ${ProductBrandingText.getProductName()} account`,
+        isSubjectLiteral: true,
+        templateType: EmailTemplateType.AccountAlreadyExists,
+        vars: {
+          signInLink: new URL(
+            httpProtocol,
+            host,
+            new Route(AccountsRoute.toString()).addRoute("/login"),
+          ).toString(),
+          forgotPasswordUrl: new URL(
+            httpProtocol,
+            host,
+            new Route(AccountsRoute.toString()).addRoute("/forgot-password"),
+          ).toString(),
+          homeURL: new URL(httpProtocol, host).toString(),
+          ...RequestOriginUtil.getEmailVars({
+            origin: data.origin,
+            timezone: data.user.timezone,
+            clockFormat: data.user.clockFormat,
+          }),
+        },
+      }),
+      data.user.id || undefined,
+    );
+
+    if (!isDelivered && data.awaitDelivery) {
+      throw new ServiceUnavailableException(
+        VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE,
+      );
+    }
+  }
+
+  /*
+   * Whether a send went out: it neither threw nor came back as an
+   * HTTPErrorResponse - the shared API client returns error statuses rather
+   * than throwing them, so awaiting alone would miss every refusal the mail
+   * service sends back. A failure is logged here, never thrown.
+   */
+  private static async isDelivered(
+    sending: Promise<unknown>,
+    userId: ObjectID | undefined,
+  ): Promise<boolean> {
+    try {
+      const response: unknown = await sending;
+
+      if (response instanceof HTTPErrorResponse) {
+        logger.error(response, {
+          userId: userId?.toString(),
+          service: "identity",
+        });
+
+        return false;
+      }
+
+      return true;
     } catch (err) {
-      /*
-       * Swallowed on purpose. Surfacing a mail failure here would turn the
-       * response into an oracle for whether the address had a pending
-       * invitation, which is the thing this whole path exists to hide.
-       */
       logger.error(err, {
-        userId: data.userId.toString(),
+        userId: userId?.toString(),
         service: "identity",
       });
+
+      return false;
     }
   }
 }

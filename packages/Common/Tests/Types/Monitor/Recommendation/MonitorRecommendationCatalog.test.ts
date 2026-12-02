@@ -14,7 +14,10 @@ import ObjectID from "../../../../Types/ObjectID";
 import { getAllCephAlertTemplates } from "../../../../Types/Monitor/CephAlertTemplates";
 import { getAllDockerAlertTemplates } from "../../../../Types/Monitor/DockerAlertTemplates";
 import { getAllDockerSwarmAlertTemplates } from "../../../../Types/Monitor/DockerSwarmAlertTemplates";
-import { getAllHostAlertTemplates } from "../../../../Types/Monitor/HostAlertTemplates";
+import {
+  getAllHostAlertTemplates,
+  getAndroidHostAlertTemplates,
+} from "../../../../Types/Monitor/HostAlertTemplates";
 import { getAllIoTAlertTemplates } from "../../../../Types/Monitor/IotAlertTemplates";
 import { getAllKubernetesAlertTemplates } from "../../../../Types/Monitor/KubernetesAlertTemplates";
 import { getAllKubernetesEventAlertTemplates } from "../../../../Types/Monitor/KubernetesEventAlertTemplates";
@@ -35,12 +38,19 @@ import {
   getRumAlertTemplates,
 } from "../../../../Types/Monitor/RumAlertTemplates";
 import { getAllVMwareAlertTemplates } from "../../../../Types/Monitor/VMwareAlertTemplates";
+import { getAllXcpNgAlertTemplates } from "../../../../Types/Monitor/XcpNgAlertTemplates";
+import { getAllXcpNgEventAlertTemplates } from "../../../../Types/Monitor/XcpNgEventAlertTemplates";
 import {
   StorageArrayAlertTemplate,
   getAllStorageArrayAlertTemplates,
   getStorageArrayAlertTemplatesForSystem,
 } from "../../../../Types/Monitor/StorageArrayAlertTemplates";
 import StorageSystem from "../../../../Types/StorageArray/StorageSystem";
+import {
+  StorageArrayLogAlertTemplate,
+  getAllStorageArrayLogAlertTemplates,
+  getStorageArrayLogAlertTemplatesForSystem,
+} from "../../../../Types/Monitor/StorageArrayLogAlertTemplates";
 import {
   getAllServiceAlertTemplates,
   getLanguagesWithServiceAlertTemplates,
@@ -54,6 +64,14 @@ import {
 } from "../../../../Types/Monitor/DatabaseAlertTemplates";
 import { getAllDataObservabilityAlertTemplates } from "../../../../Types/Monitor/DataObservabilityAlertTemplates";
 import { getAllDataPipelineAlertTemplates } from "../../../../Types/Monitor/DataPipelineAlertTemplates";
+import { getAllCloudAlertTemplates } from "../../../../Types/Monitor/CloudAlertTemplates";
+import { getAllCloudAppAlertTemplates } from "../../../../Types/Monitor/CloudAppAlertTemplates";
+import { getAllServerlessAlertTemplates } from "../../../../Types/Monitor/ServerlessAlertTemplates";
+import { getAllMessageQueueAlertTemplates } from "../../../../Types/Monitor/MessageQueueAlertTemplates";
+import {
+  getAllManagedDeviceAlertTemplates,
+  getManagedDeviceAlertTemplatesFor,
+} from "../../../../Types/Monitor/ManagedDeviceAlertTemplates";
 
 /*
  * Resource types whose recommendation set is EMPTY without context, on
@@ -68,6 +86,30 @@ const RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET: Array<MonitorRecommendationRes
   [
     MonitorRecommendationResourceType.DatabaseServer,
     MonitorRecommendationResourceType.StorageArray,
+    /*
+     * A cloud resource's templates are its cloud's and its type's, and read
+     * metrics under the attributes its own row records: with no context,
+     * there is no resource to read (getCloudAlertTemplatesFor).
+     */
+    MonitorRecommendationResourceType.CloudResource,
+    /*
+     * An App Platforms app's templates read its own telemetry by the filter
+     * its row and its environment's make: with no context there is no filter,
+     * and a monitor filtered on nothing would read the whole project
+     * (getCloudAppAlertTemplatesFor).
+     */
+    MonitorRecommendationResourceType.CloudApp,
+    /*
+     * A serverless function's templates read its spans by its faas.name:
+     * with no context there is none, and a monitor filtered on nothing
+     * would read every function (getServerlessAlertTemplatesFor).
+     */
+    MonitorRecommendationResourceType.ServerlessFunction,
+    /*
+     * A queue's templates filter on the series its broker reported: with no
+     * context nothing has been reported (getMessageQueueAlertTemplatesFor).
+     */
+    MonitorRecommendationResourceType.MessageQueue,
   ];
 
 /*
@@ -127,15 +169,22 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
       getAllKubernetesAlertTemplates().length +
       getAllKubernetesEventAlertTemplates().length +
       getAllOpenShiftAlertTemplates().length,
+    /*
+     * And Node Image Disk Almost Full on a cluster with a node that keeps
+     * its images on a disk of its own alone (#10056).
+     */
     contextFreeTemplateCount:
-      getAllKubernetesAlertTemplates().length +
+      getAllKubernetesAlertTemplates().length -
+      1 +
       getAllKubernetesEventAlertTemplates().length,
     identifierFieldName: "clusterIdentifier",
   },
   {
     resourceType: MonitorRecommendationResourceType.Host,
     monitorTypes: [MonitorType.Host],
-    templateCount: getAllHostAlertTemplates().length,
+    // An Android device's own are offered to a host whose OS is Android alone (#9802).
+    templateCount:
+      getAllHostAlertTemplates().length + getAndroidHostAlertTemplates().length,
     contextFreeTemplateCount: getAllHostAlertTemplates().length,
     identifierFieldName: "hostIdentifier",
   },
@@ -200,6 +249,18 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
     identifierFieldName: "vcenterIdentifier",
   },
   {
+    resourceType: MonitorRecommendationResourceType.XcpNg,
+    // Metric templates, and the Logs monitors over what XCP-ng says (#10997).
+    monitorTypes: [MonitorType.XcpNg, MonitorType.Logs],
+    templateCount:
+      getAllXcpNgAlertTemplates().length +
+      getAllXcpNgEventAlertTemplates().length,
+    contextFreeTemplateCount:
+      getAllXcpNgAlertTemplates().length +
+      getAllXcpNgEventAlertTemplates().length,
+    identifierFieldName: "poolIdentifier",
+  },
+  {
     resourceType: MonitorRecommendationResourceType.Ceph,
     monitorTypes: [MonitorType.Ceph],
     templateCount: getAllCephAlertTemplates().length,
@@ -208,8 +269,15 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
   },
   {
     resourceType: MonitorRecommendationResourceType.StorageArray,
-    monitorTypes: [MonitorType.StorageArray],
-    templateCount: getAllStorageArrayAlertTemplates().length,
+    /*
+     * The metric templates, and the alerts a platform's array sends as logs
+     * (StorageArrayLogAlertTemplates: a PowerStore's syslog), which are Logs
+     * monitors scoped to the array.
+     */
+    monitorTypes: [MonitorType.StorageArray, MonitorType.Logs],
+    templateCount:
+      getAllStorageArrayAlertTemplates().length +
+      getAllStorageArrayLogAlertTemplates().length,
     /*
      * Zero, and deliberately so — see RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET.
      * An array whose platform is not known yet is offered nothing.
@@ -226,27 +294,32 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
   },
   {
     resourceType: MonitorRecommendationResourceType.RumApplication,
+    // Logs for a mobile app's crash, ANR and frame events (#9589).
     monitorTypes: [
       MonitorType.Metrics,
       MonitorType.Traces,
+      MonitorType.Logs,
       MonitorType.Exceptions,
     ],
     templateCount: getAllRumAlertTemplates().length,
     /*
-     * Everything but the session replay budget alerts, which wait until the
-     * application is known to record replays. `getRumAlertTemplates(undefined)`
-     * is the module's own answer to "what applies to an application we know
-     * nothing about".
+     * The browser set, less the session replay budget alerts, which wait
+     * until the application is known to record replays: an application of
+     * no known kind gets the browser templates, and none of a mobile app's.
+     * `getRumAlertTemplates(undefined)` is the module's own answer to "what
+     * applies to an application we know nothing about".
      */
     contextFreeTemplateCount: getRumAlertTemplates(undefined).length,
     identifierFieldName: "rumApplicationId",
   },
   {
     resourceType: MonitorRecommendationResourceType.Service,
+    // Logs for the spike in a service's error logs (#7146).
     monitorTypes: [
       MonitorType.Metrics,
       MonitorType.Traces,
       MonitorType.Exceptions,
+      MonitorType.Logs,
     ],
     templateCount: getAllServiceAlertTemplates().length,
     /*
@@ -285,6 +358,59 @@ const MODULE_EXPECTATIONS: Array<ModuleExpectation> = [
     templateCount: getAllDataPipelineAlertTemplates().length,
     contextFreeTemplateCount: getAllDataPipelineAlertTemplates().length,
     identifierFieldName: "dataPipelineId",
+  },
+  {
+    resourceType: MonitorRecommendationResourceType.CloudResource,
+    monitorTypes: [MonitorType.Metrics],
+    // Every cloud's and every type's templates.
+    templateCount: getAllCloudAlertTemplates().length,
+    /*
+     * Zero, and deliberately so - see RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET:
+     * a template reads one cloud's metrics of one type of resource.
+     */
+    contextFreeTemplateCount: 0,
+    identifierFieldName: "cloudResourceId",
+  },
+  {
+    resourceType: MonitorRecommendationResourceType.CloudApp,
+    // A count of its spans is a Traces monitor; a latency percentile, Metrics.
+    monitorTypes: [MonitorType.Traces, MonitorType.Metrics],
+    templateCount: getAllCloudAppAlertTemplates().length,
+    // Zero: see RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET.
+    contextFreeTemplateCount: 0,
+    identifierFieldName: "cloudAppId",
+  },
+  {
+    resourceType: MonitorRecommendationResourceType.ServerlessFunction,
+    // A count of its error spans is a Traces monitor.
+    monitorTypes: [MonitorType.Traces],
+    templateCount: getAllServerlessAlertTemplates().length,
+    // Zero: see RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET.
+    contextFreeTemplateCount: 0,
+    identifierFieldName: "serverlessFunctionId",
+  },
+  {
+    resourceType: MonitorRecommendationResourceType.MessageQueue,
+    // Every template reads a broker health gauge.
+    monitorTypes: [MonitorType.Metrics],
+    templateCount: getAllMessageQueueAlertTemplates().length,
+    // Zero: see RESOURCE_TYPES_WITHOUT_CONTEXT_FREE_SUBSET.
+    contextFreeTemplateCount: 0,
+    identifierFieldName: "messageQueueId",
+  },
+  {
+    resourceType: MonitorRecommendationResourceType.DeviceManagementConnection,
+    // Every template reads the check-ins the connection's reads write (#9835).
+    monitorTypes: [MonitorType.Metrics],
+    templateCount: getAllManagedDeviceAlertTemplates().length,
+    /*
+     * A connection whose service is not known is Esper's, as every one was
+     * before #9837: it is offered Esper's templates, and each other service's
+     * connection its own (Intune's, Workspace ONE's, SOTI's).
+     */
+    contextFreeTemplateCount:
+      getManagedDeviceAlertTemplatesFor(undefined).length,
+    identifierFieldName: "deviceManagementConnectionId",
   },
 ];
 
@@ -1146,15 +1272,74 @@ describe("MonitorRecommendationCatalog", () => {
       });
     }
 
+    // A platform's metric templates, then the ones over its logs.
     function idsFor(system: StorageSystem): Array<string> {
-      return getAllStorageArrayAlertTemplates()
-        .filter((template: StorageArrayAlertTemplate) => {
-          return template.storageSystems.includes(system);
-        })
-        .map((template: StorageArrayAlertTemplate) => {
-          return template.id;
-        });
+      return [
+        ...getAllStorageArrayAlertTemplates()
+          .filter((template: StorageArrayAlertTemplate) => {
+            return template.storageSystems.includes(system);
+          })
+          .map((template: StorageArrayAlertTemplate) => {
+            return template.id;
+          }),
+        ...getStorageArrayLogAlertTemplatesForSystem(system).map(
+          (template: StorageArrayLogAlertTemplate) => {
+            return template.id;
+          },
+        ),
+      ];
     }
+
+    // Every template of the catalog: metric and log.
+    function everyTemplateId(): Array<string> {
+      return [
+        ...getAllStorageArrayAlertTemplates().map(
+          (template: StorageArrayAlertTemplate) => {
+            return template.id;
+          },
+        ),
+        ...getAllStorageArrayLogAlertTemplates().map(
+          (template: StorageArrayLogAlertTemplate) => {
+            return template.id;
+          },
+        ),
+      ];
+    }
+
+    it("offers a PowerStore its metric templates, then the ones over the alerts it sends by syslog", () => {
+      const ids: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.DellPowerStore,
+      });
+
+      expect(ids).toEqual(idsFor(StorageSystem.DellPowerStore));
+      expect(ids.slice(-3)).toEqual([
+        "powerstore-critical-alert",
+        "powerstore-major-alert",
+        "powerstore-port-link-down",
+      ]);
+      for (const id of ids) {
+        expect(id.startsWith("powerstore-")).toBe(true);
+      }
+      const logs: Array<MonitorRecommendation> =
+        MonitorRecommendationCatalog.getRecommendations(
+          MonitorRecommendationResourceType.StorageArray,
+          { storageSystem: StorageSystem.DellPowerStore },
+        ).filter((recommendation: MonitorRecommendation) => {
+          return recommendation.monitorType === MonitorType.Logs;
+        });
+      expect(
+        logs.map((recommendation: MonitorRecommendation) => {
+          return recommendation.templateId;
+        }),
+      ).toEqual(ids.slice(-3));
+      // A Pure array sends no such logs: it is offered none.
+      for (const system of [
+        StorageSystem.PureStorageFlashArray,
+        StorageSystem.PureStorageFlashBlade,
+      ]) {
+        expect(getStorageArrayLogAlertTemplatesForSystem(system)).toEqual([]);
+      }
+    });
 
     it("offers a FlashArray only the FlashArray templates", () => {
       const ids: Array<string> = storageArrayTemplateIds({
@@ -1191,35 +1376,80 @@ describe("MonitorRecommendationCatalog", () => {
     });
 
     it("offers nothing to an array of a platform OneUptime ships no templates for", () => {
-      expect(
-        storageArrayTemplateIds({ storageSystem: "netapp.ontap" }),
-      ).toEqual([]);
+      expect(storageArrayTemplateIds({ storageSystem: "hitachi.vsp" })).toEqual(
+        [],
+      );
       // The module itself would hand such a platform every template.
-      expect(
-        getStorageArrayAlertTemplatesForSystem("netapp.ontap").length,
-      ).toBe(getAllStorageArrayAlertTemplates().length);
+      expect(getStorageArrayAlertTemplatesForSystem("hitachi.vsp").length).toBe(
+        getAllStorageArrayAlertTemplates().length,
+      );
     });
 
-    it("the two platforms' sets partition the whole catalog", () => {
-      const flashArray: Array<string> = storageArrayTemplateIds({
-        storageSystem: StorageSystem.PureStorageFlashArray,
-      });
-      const flashBlade: Array<string> = storageArrayTemplateIds({
-        storageSystem: StorageSystem.PureStorageFlashBlade,
+    it("offers a PowerScale cluster exactly the PowerScale set", () => {
+      const ids: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.DellPowerScale,
       });
 
-      expect(
-        flashArray.filter((id: string) => {
-          return flashBlade.includes(id);
-        }),
-      ).toEqual([]);
-      expect([...flashArray, ...flashBlade].sort()).toEqual(
-        getAllStorageArrayAlertTemplates()
-          .map((template: StorageArrayAlertTemplate) => {
-            return template.id;
-          })
-          .sort(),
-      );
+      expect(ids).toEqual(idsFor(StorageSystem.DellPowerScale));
+      expect(ids).toHaveLength(13);
+      for (const id of ids) {
+        expect(id.startsWith("powerscale-")).toBe(true);
+      }
+    });
+
+    it("the platforms' sets partition the whole catalog", () => {
+      // FlashArray, FlashBlade, PowerStore, ONTAP, PowerMax, PowerScale and HPE 3PAR / Primera / Alletra.
+      const sets: Array<Array<string>> = [
+        StorageSystem.PureStorageFlashArray,
+        StorageSystem.PureStorageFlashBlade,
+        StorageSystem.DellPowerStore,
+        StorageSystem.NetAppOntap,
+        StorageSystem.DellPowerMax,
+        StorageSystem.DellPowerScale,
+        StorageSystem.Hpe3par,
+        StorageSystem.HpeNimble,
+      ].map((storageSystem: StorageSystem): Array<string> => {
+        return storageArrayTemplateIds({ storageSystem });
+      });
+      const all: Array<string> = sets.flat();
+
+      // No template is two platforms'.
+      expect(new Set(all).size).toBe(all.length);
+      expect([...all].sort()).toEqual([...everyTemplateId()].sort());
+      // An ONTAP cluster is offered ONTAP's own, its heartbeat first.
+      const ontap: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.NetAppOntap,
+      });
+      expect(ontap[0]).toBe("netapp-cluster-stopped-reporting");
+      for (const id of ontap) {
+        expect(id.startsWith("netapp-")).toBe(true);
+      }
+      // A PowerMax is offered PowerMax's own (#11004), its heartbeat first.
+      const powerMax: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.DellPowerMax,
+      });
+      expect(powerMax[0]).toBe("powermax-array-stopped-reporting");
+      for (const id of powerMax) {
+        expect(id.startsWith("powermax-")).toBe(true);
+      }
+      // An HPE 3PAR / Primera / Alletra 9000 array is offered HPE's own (#11842), its heartbeat first.
+      const hpe: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.Hpe3par,
+      });
+      expect(hpe[0]).toBe("hpewsapi-array-stopped-reporting");
+      expect(hpe).toHaveLength(15);
+      for (const id of hpe) {
+        expect(id.startsWith("hpewsapi-")).toBe(true);
+      }
+      // An HPE Alletra 6000 / Nimble group is offered Nimble's own (#11856), its heartbeat first.
+      const nimble: Array<string> = storageArrayTemplateIds({
+        storageSystem: StorageSystem.HpeNimble,
+      });
+      expect(nimble[0]).toBe("hpenimble-array-stopped-reporting");
+      expect(nimble).toHaveLength(14);
+      for (const id of nimble) {
+        expect(id.startsWith("hpenimble-")).toBe(true);
+      }
     });
 
     it("ignores context meant for other resource types", () => {
@@ -1238,10 +1468,12 @@ describe("MonitorRecommendationCatalog", () => {
           MonitorRecommendationResourceType.StorageArray,
         );
 
-      expect(all.length).toBe(getAllStorageArrayAlertTemplates().length);
+      expect(all.length).toBe(everyTemplateId().length);
 
       for (const recommendation of all) {
-        expect(recommendation.monitorType).toBe(MonitorType.StorageArray);
+        expect([MonitorType.StorageArray, MonitorType.Logs]).toContain(
+          recommendation.monitorType,
+        );
         expect(
           MonitorRecommendationCatalog.getRecommendationById(
             recommendation.recommendationId,
@@ -1263,6 +1495,18 @@ describe("MonitorRecommendationCatalog", () => {
           monitorName: "pure-prod-01",
         });
 
+        if (recommendation.monitorType === MonitorType.Logs) {
+          // A log template reads the array's own lines only.
+          expect(
+            step.data!.logMonitor!.attributes["resource.storage.array.name"],
+          ).toBe("pure-prod-01");
+          expect(
+            step.data!.logMonitor!.resolvedByAttributes![
+              "resource.storage.array.name"
+            ],
+          ).toBe("pure-prod-01");
+          continue;
+        }
         expect(step.data!.storageArrayMonitor!.arrayIdentifier).toBe(
           "pure-prod-01",
         );
@@ -1330,11 +1574,61 @@ describe("MonitorRecommendationCatalog", () => {
       }
     });
 
-    it("offers all eleven, in the module's order, to an application that records and has a budget", () => {
+    it("offers all eleven browser ones, in the module's order, to an application that records and has a budget", () => {
       const offered: Array<string> = rumRecommendationIds(FULL_REPLAY_CONTEXT);
 
       expect(offered).toHaveLength(11);
-      expect(offered).toEqual(idsOf(getAllRumAlertTemplates()));
+      expect(offered).toEqual(idsOf(getRumAlertTemplates(FULL_REPLAY_CONTEXT)));
+      expect(offered).toEqual(
+        rumRecommendationIds({
+          ...FULL_REPLAY_CONTEXT,
+          rumClientKind: "browser",
+        }),
+      );
+    });
+
+    /*
+     * The application's kind reaches the module as `clientKind`: forgotten,
+     * a mobile app would be offered the Web Vitals and none of its own
+     * monitors, while every other test stays green (#9589).
+     */
+    it("forwards the application's kind, so a mobile app gets its own set", () => {
+      const mobile: Array<string> = rumRecommendationIds({
+        rumClientKind: "mobile",
+      });
+
+      expect(mobile).toEqual(
+        idsOf(getRumAlertTemplates({ clientKind: "mobile" })),
+      );
+      expect(mobile).toHaveLength(11);
+      expect(mobile).toContain(
+        buildRecommendationId(
+          MonitorRecommendationResourceType.RumApplication,
+          "rum-app-crashes",
+        ),
+      );
+      // The per-install daily rates (#9924), beside the hourly ones.
+      expect(mobile).toContain(
+        buildRecommendationId(
+          MonitorRecommendationResourceType.RumApplication,
+          "rum-app-daily-crash-rate",
+        ),
+      );
+      expect(mobile).not.toContain(
+        buildRecommendationId(
+          MonitorRecommendationResourceType.RumApplication,
+          "rum-poor-lcp",
+        ),
+      );
+      expect(
+        rumRecommendationIds({
+          ...FULL_REPLAY_CONTEXT,
+          rumClientKind: "mobile",
+        }),
+      ).toHaveLength(15);
+      expect(rumRecommendationIds({ rumClientKind: null })).toEqual(
+        rumRecommendationIds(),
+      );
     });
 
     /*
@@ -1393,7 +1687,8 @@ describe("MonitorRecommendationCatalog", () => {
           MonitorRecommendationResourceType.RumApplication,
         );
 
-      expect(all).toHaveLength(11);
+      // 5 web vitals, 2 shared, 10 mobile, 4 budgets.
+      expect(all).toHaveLength(21);
       expect(all.length).toBe(getAllRumAlertTemplates().length);
 
       for (const templateId of BUDGET_TEMPLATE_IDS) {

@@ -102,7 +102,7 @@ Defina `vapid.privateKey` ou `vapid.existingSecret.name`, não os dois: o chart 
 | OneUptime → serviço de push do navegador | O endpoint HTTPS guardado na inscrição de push do navegador | HTTPS / normalmente TCP 443 | Web Push. |
 | App móvel ou navegador → OneUptime | O seu nome de host do OneUptime | HTTPS / TCP 443 | Entrar, registrar o dispositivo e abrir os links das notificações. |
 
-Se você alterar `PUSH_NOTIFICATION_RELAY_URL`, libere o nome de host de destino e a porta configurada. Um relay personalizado precisa implementar a API de relay do OneUptime. Esses padrões e a troca entre relay e entrega direta são definidos na [configuração do OneUptime](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) e no [serviço de push](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts). As requisições diretas ao Expo usam o endpoint documentado no [guia de envio do Expo](https://docs.expo.dev/push-notifications/sending-notifications/). O OneUptime lê os recibos de entrega do relay no mesmo endereço, com `/receipts` no lugar de `/send`. Um relay sem essa rota ainda entrega pushes; um dispositivo cujo app foi removido só é percebido quando um push posterior para ele é recusado.
+Se você alterar `PUSH_NOTIFICATION_RELAY_URL`, libere o nome de host de destino e a porta configurada. Um relay personalizado precisa implementar a API de relay do OneUptime. Esses padrões e a troca entre relay e entrega direta são definidos na [configuração do OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) e no [serviço de push](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). As requisições diretas ao Expo usam o endpoint documentado no [guia de envio do Expo](https://docs.expo.dev/push-notifications/sending-notifications/). O OneUptime lê os recibos de entrega do relay no mesmo endereço, com `/receipts` no lugar de `/send`. Um relay sem essa rota ainda entrega pushes; um dispositivo cujo app foi removido só é percebido quando um push posterior para ele é recusado.
 
 Um servidor do OneUptime auto-hospedado repassa pushes de outros servidores só com `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` e um `EXPO_ACCESS_TOKEN` próprio; sem essa configuração, ele responde 404 nesse endereço. Ative-a só no servidor pelo qual seus outros servidores do OneUptime enviam, e deixe que só esses servidores cheguem a esse endereço.
 
@@ -119,6 +119,10 @@ A conectividade dos dispositivos é um requisito à parte. Dispositivos iOS prec
 :::
 
 Para os pushes móveis, o OneUptime também lê o recibo de entrega do Expo cerca de 15 minutos depois de cada push: um push que nunca chegou ao dispositivo aparece então como não entregue no log de push e, para um alerta de plantão, na linha do tempo do plantão.
+
+## Enviando um push de teste
+
+Um administrador master pode verificar o push do lado do servidor: **Enviar push de teste**, em **Admin Dashboard > Configurações > Notificações push**, envia um push de teste para os celulares e navegadores que ele registrou, e para mais ninguém. Quando nada pode sair, ele diz por quê: o push está desativado, nada está registrado ou o servidor não tem chaves VAPID para um navegador.
 
 ## Desativando o push para o servidor inteiro
 
@@ -159,7 +163,7 @@ flowchart TB
 Quatro coisas precisam ser verdadeiras para um alerta ignorar o modo silencioso. Se faltar qualquer uma delas, o alerta ainda é entregue – só que em silêncio.
 
 1. **A pessoa ligou a configuração nesse dispositivo.** Guardada por dispositivo, desligada por padrão, em `UserPush.isCriticalAlertEnabled`. O celular e o tablet de uma mesma pessoa são decisões separadas. Versões do app posteriores à 1.6.0 informam isso de novo sempre que são abertas, como desligado enquanto as configurações do próprio celular não permitirem alertas críticos, para que a lista de dispositivos mostre o que o celular vai realmente fazer.
-2. **A regra de plantão que enviou o alerta pede isso.** Em **Configurações do usuário > Regras de Plantão**, cada regra que notifica um celular está em “Alerta crítico”, o padrão, ou em “Normal”, que segue as configurações de som do celular – assim uma pessoa pode ser acordada por um incidente crítico e avisada em silêncio por um menor. Guardada por regra em `UserNotificationRule.pushNotificationLevel`.
+2. **A regra de plantão que enviou o alerta pede isso.** Em **Configurações do usuário > Como me contatar**, cada regra que notifica um celular está em “Alerta crítico”, o padrão, ou em “Normal”, que segue as configurações de som do celular – assim uma pessoa pode ser acordada por um incidente crítico e avisada em silêncio por um menor. Guardada por regra em `UserNotificationRule.pushNotificationLevel`.
 3. **O servidor marca o alerta como crítico.** Ele envia o payload de som crítico do APNs mais `interruptionLevel: critical` para iOS, e usa um canal de notificação crítico para Android: `oncall_critical`, ou o canal próprio do alarme escolhido (veja [Escolhendo o som do alarme](#escolhendo-o-som-do-alarme)).
 4. **O sistema operacional permite**, e é aí que as duas plataformas diferem.
 
@@ -204,7 +208,7 @@ Um dispositivo mantém o som do sistema até rodar uma versão do app que oferec
 
 ### Repetindo um alerta até a confirmação
 
-Uma regra de push pode enviar seu alerta de novo até alguém confirmá-lo. Em **Configurações do usuário > Regras de Plantão**, defina **Repetir até a confirmação** ao adicionar uma regra de push, ou altere depois na linha da regra: a cada minuto, ou a cada 2, 3, 5, 10, 15 ou 30 minutos. O alerta é enviado de novo nesse intervalo, no máximo mais 10 vezes, e para assim que o incidente, alerta ou episódio é confirmado. Guardado por regra em `UserNotificationRule.repeatEveryMinutes`, onde 0, o padrão, envia o alerta uma única vez.
+Uma regra de push pode enviar seu alerta de novo até alguém confirmá-lo. Em **Configurações do usuário > Como me contatar**, defina **Repetir até a confirmação** ao adicionar uma regra de push, ou altere depois na linha da regra: a cada minuto, ou a cada 2, 3, 5, 10, 15 ou 30 minutos. O alerta é enviado de novo nesse intervalo, no máximo mais 10 vezes, e para assim que o incidente, alerta ou episódio é confirmado. Um acionamento que continua depois de uma confirmação, como um novo acionamento, se repete até que alguém que ele acionou responda ou que o incidente, o alerta ou o episódio seja resolvido: [Quando várias políticas acionam](/docs/on-call/policies#quando-várias-políticas-acionam) os lista. Guardado por regra em `UserNotificationRule.repeatEveryMinutes`, onde 0, o padrão, envia o alerta uma única vez.
 
 ## Solução de problemas
 
@@ -225,7 +229,7 @@ Uma regra de push pode enviar seu alerta de novo até alguém confirmá-lo. Em *
 ### Os alertas críticos não ignoram o modo silencioso
 
 - Verifique se o interruptor está ligado **nesse** dispositivo – a configuração é por dispositivo, e uma reinstalação ou um celular novo configurado do zero cria um novo registro de dispositivo (um celular configurado a partir de um backup do antigo assume o registro do celular antigo assim que este deixa de receber notificações, com a configuração que o app tinha)
-- Verifique a regra de plantão dessa gravidade em **Configurações do usuário > Regras de Plantão**: uma regra de push em “Normal” segue as configurações de som do celular, seja qual for o interruptor do dispositivo
+- Verifique a regra de plantão dessa gravidade em **Configurações do usuário > Como me contatar**: uma regra de push em “Normal” segue as configurações de som do celular, seja qual for o interruptor do dispositivo
 - **iOS**: confirme que o build tem o entitlement de alertas críticos da Apple (veja acima) e que Critical Alerts está permitido em iOS Settings > Notifications > OneUptime On-Call
 - **Android**: confirme que o app tem acesso ao Não Perturbe em Settings > Notifications > Do Not Disturb access
 - **Android**: se você escolheu um som de alarme, o canal de notificação próprio dele também precisa ter permissão para ignorar o Não Perturbe; a tela Alarm sound do app avisa quando não tem
@@ -252,6 +256,10 @@ Pelo relay de push (sem `EXPO_ACCESS_TOKEN`) funciona da mesma forma: o relay in
 
 Se nada disso ajudar, escreva para [hello@oneuptime.com](mailto:hello@oneuptime.com) com os erros dos seus logs do OneUptime.
 
+### O Admin Dashboard diz que o push está falhando
+
+O Admin Dashboard diz que o push está falhando quando as notificações push do próprio servidor deixam de sair: o relay de push, o Expo Push ou o Web Push as recusou, ou não pôde ser alcançado. Ele diz desde quando e o que foi respondido. Um push que um único dispositivo recusou, como um para um app desinstalado, não conta. Assim que um push volta a sair, o push aparece como funcionando. Envie um push de teste para conferir.
+
 ## Próximos passos
 
 :::cards
@@ -259,4 +267,5 @@ Se nada disso ajudar, escreva para [hello@oneuptime.com](mailto:hello@oneuptime.
 - [Solução de problemas do app móvel](/docs/mobile-desktop-apps/faq-troubleshooting): Corrija problemas de login e de notificação no celular.
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Decida quem é alertado, e quando.
 - [Acesso à rede privada](/docs/self-hosted/private-network-access): O que o seu servidor pode alcançar na sua própria rede.
+- [Métricas de entrega de notificações](/docs/self-hosted/notification-delivery-metrics): Contar as notificações push que a Apple e o Google aceitam e as que recusam.
 :::

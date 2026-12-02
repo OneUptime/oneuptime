@@ -1,6 +1,6 @@
-# Servicecatalogus
+# Services
 
-De servicecatalogus toont de applicaties en microservices die u draait. OneUptime voegt een service toe zodra de telemetrie ervan voor het eerst binnenkomt, en brengt daarna de logboeken, traces, metrieken, uitzonderingen, incidenten en eigenaren van die service samen op één pagina, zodat iedereen ziet wat een service doet, van wie hij is en hoe het ermee gaat.
+Services toont de applicaties en microservices die u draait. OneUptime voegt een service toe zodra de telemetrie ervan voor het eerst binnenkomt, en brengt daarna de logboeken, traces, metrieken, uitzonderingen, incidenten en eigenaren van die service samen op één pagina, zodat iedereen ziet wat een service doet, van wie hij is en hoe het ermee gaat. Om te kiezen tussen een service, een monitorgroep en een label, zie [Welke gebruik ik?](/docs/introduction/which-one#monitorgroep-service-of-label).
 
 :::cards
 - [Hoe een service in de catalogus komt](#hoe-een-service-in-de-catalogus-komt): Zijn `service.name`, bij zijn eerste telemetrie.
@@ -26,7 +26,7 @@ flowchart TB
 - **De naam is de identiteit van de service.** Hoofdletters en kleine letters tellen niet mee bij de vergelijking, dus `Checkout-API` en `checkout-api` zijn één service. Een nieuwe `service.name` begint een nieuwe service.
 - **Containers geven zichzelf een naam.** Telemetrie van de Docker- en Podman-agents geeft een service de naam van zijn container als er geen `service.name` is.
 - **Een ingestiesleutel kan de service vastleggen.** OpenTelemetry-gegevens die worden verzonden met een sleutel met een **Vastgezette servicenaam** komen onder die naam terecht, wat hun `service.name` ook zegt. Zie [Ingestiesleutels](/docs/telemetry/ingestion-keys#een-browsersleutel-afschermen).
-- **Browsers en telefoons zijn geen services.** Telemetrie uit een browser of een mobiele app hoort in plaats daarvan bij een [RUM-applicatie](/docs/rum/applications).
+- **Browsers en telefoons zijn geen services.** Telemetrie uit een browser of een mobiele app, en alles wat met een Browser- of Mobiel-sleutel wordt verstuurd, hoort in plaats daarvan bij een [RUM-applicatie](/docs/rum/applications).
 - **Labels kunnen met de telemetrie meekomen.** Een resource-attribuut met de naam `oneuptime.label.<name>` geeft de service het label `<name>:<value>`, zoals `oneuptime.label.team=payments` voor `team:payments`.
 
 Telkens als er telemetrie binnenkomt, schuift **Laatst gezien** van de service op, en worden de details ververst uit de resource-attributen die meekomen:
@@ -43,7 +43,7 @@ Telkens als er telemetrie binnenkomt, schuift **Laatst gezien** van de service o
 ## Voordat u begint
 
 - **Binnenkomende telemetrie** met een `service.name`. Zie [OpenTelemetry](/docs/telemetry/open-telemetry): `OTEL_SERVICE_NAME` stelt hem in.
-- **Een rol die services mag lezen.** Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member of Settings Viewer, of een aangepaste rol met de machtiging Read Service. Services aanmaken, wijzigen en verwijderen vraagt Project Owner, Project Admin, Project Member, Settings Admin of Settings Member, of de bijbehorende servicemachtigingen.
+- **Een rol die services mag lezen.** Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Instellingenbeheerder, Instellingenlid of Instellingenkijker, of een aangepaste rol met de machtiging Read Service. Services aanmaken, wijzigen en verwijderen vraagt Projecteigenaar, Projectbeheerder, Projectlid, Instellingenbeheerder of Instellingenlid, of de bijbehorende servicemachtigingen.
 
 ## Een service vinden
 
@@ -57,17 +57,22 @@ Om een service toe te voegen voordat de telemetrie ervan binnenkomt, bijvoorbeel
 
 ## De pagina's van een service
 
-Het zijmenu van een service heeft vijf secties:
+Het zijmenu van een service heeft zes secties:
 
 | Sectie | Pagina's |
 | --- | --- |
-| **Basis** | **Overzicht**: verzoeken, foutpercentage en p95-latentie uit de spans, grafieken en de details. **Aanbevelingen**: kant-en-klare monitors voor de service, gekozen op basis van de taal. **Eigenaren**: de mensen en teams die verantwoordelijk zijn. **Feed**: alles wat er met de service gebeurd is, van hoe hij is aangemaakt tot elke wijziging sindsdien. |
-| **Telemetrie** | De **Logboeken**, **Traces**, **Metrieken**, **Prestatieprofielen**, **Uitzonderingen** en **Source maps**, al gefilterd op deze service. |
-| **Activiteit** | De **Incidenten**, **Waarschuwingen** en gebeurtenissen van **Geplande onderhoud** die de service raken. |
-| **Ontwikkelaars** | **Terraform**, **API**, **CLI** en **AI-assistenten**: de service vanuit code beheerd. Deze sectie is eerst ingeklapt. |
+| **Basis** | **Overzicht**: verzoeken, foutpercentage en p95-latentie uit de spans, grafieken, runtime-deployments, catalogusmetadata en details. **Aanbevelingen**: kant-en-klare monitoren voor de service, gekozen voor de taal ervan. **Monitoren**: de monitoren die deze service bewaken, waar je bestaande monitoren kunt koppelen of een nieuwe vooraf gekoppelde monitor kunt aanmaken. **Afhankelijkheden**: upstream aanroepers en downstream services, databases en wachtrijen die uit telemetrie zijn ontdekt. **SLOs**: de SLO's die de verzoeken ervan meten, waar je er een kunt aanmaken die de service al meet. **Eigenaren**: de mensen en teams die ervoor verantwoordelijk zijn. **Aangepaste velden**: de eigen aangepaste metadatavelden van je project op de service. **Feed**: alles wat ermee is gebeurd, van hoe hij is aangemaakt tot elke wijziging sindsdien. |
+| **Telemetrie** | De **Logboeken**, **Beveiligingsgebeurtenissen**, **Traces**, **Metrieken**, **Profielen**, **Uitzonderingen** en **Source maps**, al gefilterd op deze service. |
+| **Activiteit** | De **Incidenten**, **Waarschuwingen** en gebeurtenissen van **Gepland onderhoud** die de service raken. |
+| **Beveiliging** | **Gegevensbeveiliging**: de gevoelige gegevens in de logs, traces en uitzonderingen van de service, en wat er te verhelpen is ([Gevoelige gegevens in telemetrie](/docs/data-security/telemetry)). **Compliance**: hoe die gegevens ervoor staan tegenover elk kader, met een schakelaar die een kader of een eis voor deze service uitschakelt ([Compliance van Gegevensbeveiliging](/docs/data-security/compliance#op-de-pagina-van-een-resource)). Deze sectie verschijnt zodra Gegevensbeveiliging de telemetrie van de service heeft gescand, en is eerst ingeklapt. |
+| **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: de service vanuit code beheerd. Deze sectie is eerst ingeklapt. |
 | **Geavanceerd** | **Instellingen**, **Auditlogboeken** en **Service verwijderen**. **Geavanceerd** is eerst ingeklapt: klap het eerst uit. |
 
+Naast de naam toont het **Overzicht** van een service of de telemetrie binnenkomt: **Ontvangt gegevens** zolang er in de afgelopen 30 minuten iets is binnengekomen, **Geen recente gegevens** zodra er niets meer binnenkomt, en **Wachten op gegevens** vóór de eerste telemetrie. Een service die alleen spans stuurt terwijl die verzoeken afhandelt, toont **Geen recente gegevens** zodra niemand de service aanroept, dus dat alleen is geen storing.
+
 Eigenaren tellen ook buiten de pagina: een rol met het bereik Owned leest de telemetrie van de services die van u of uw teams zijn. Zie [Telemetrie](/docs/permissions/index#telemetrie).
+
+Het **Overzicht** van een service heeft een kaart **Gebruikt door**: de monitoren die de service bewaken, en de SLOs die ze meten. De service archiveren of verwijderen, op haar pagina's of vanuit de lijst, zegt deze eerst. Wat u niet mag openen, wordt geteld maar niet genoemd.
 
 ## Een service wijzigen
 
@@ -78,11 +83,15 @@ Open de service, klap **Geavanceerd** uit in het zijmenu en klik op **Instelling
 
 ### Hernoemen of beschrijven
 
-Klik bij **Servicegegevens** op **Details bewerken** om de **Naam**, de **Beschrijving** of de **Labels** te wijzigen. De naam moet blijven overeenkomen met de `service.name` die de telemetrie meldt: wijzig hem ook in uw OpenTelemetry-configuratie, anders maakt de volgende telemetrie een nieuwe service aan.
+Klik bij **Servicegegevens** op **Details bewerken** om **Weergavenaam**, **Beschrijving**, **Servicenaam (service.name)** of **Labels** te wijzigen. Telemetrie wordt gekoppeld via **Servicenaam (service.name)**, dus het hernoemen van de weergavenaam is veilig en houdt bestaande telemetrie gekoppeld aan dezelfde service.
 
 ### Kleur en technologiestack kiezen
 
 Klik bij **Service-instellingen** op **Instellingen bewerken**. De **Servicekleur** markeert de service in grafieken en lijsten; een nieuwe service krijgt een eigen kleur. **Technologiestack** is optioneel: laat het leeg om de taal te tonen die uit de telemetrie is herkend.
+
+### Operationele metagegevens instellen
+
+Klik bij **Operationele metagegevens** op **Operationele metagegevens bewerken** om **Serviceniveau**, **Levenscyclus**, **Standaard bereikbaarheidsbeleid**, **Repository-URL** en **Primaire runbook-URL** van de service in te stellen.
 :::
 
 Op dezelfde pagina staat de bewaartermijn van de service, ingeklapt onder **Meer instellingen**. De kaarten **Bewaartermijn telemetriegegevens** en **Bewaring per telemetrietype** bewaren de telemetrie korter of langer dan de standaardbewaartermijn van het project. Ze horen bij de [Enterprise Edition](/docs/self-hosted/enterprise), en bij het Scale-abonnement op OneUptime Cloud; zonder die kaarten toont de pagina wat ze toevoegen, en houdt de service de bewaartermijn van het project.
@@ -112,11 +121,15 @@ Controleer of de telemetrie ervan een `service.name` bevat. Telemetrie uit een b
 **Laatst gezien** wordt ongeveer één keer per minuut bijgewerkt, niet bij elke batch, dus het kan ongeveer een minuut achterlopen op de live telemetrie.
 :::
 
+:::details Een service toont "Geen recente gegevens"
+In de afgelopen 30 minuten is er niets van de service binnengekomen. Dat is te verwachten bij een service die alleen telemetrie stuurt terwijl die verzoeken afhandelt, als niemand de service aanroept. Zou de service verzoeken moeten afhandelen, controleer dan of die draait, of de OpenTelemetry-exporter OneUptime bereikt en of die nog dezelfde `service.name` meldt: een nieuwe naam begint een nieuwe service.
+:::
+
 ## Volgende stappen
 
 :::cards
 - [Logboekverkenner](/docs/telemetry/logs-explorer): De logboeken van een service doorzoeken.
 - [Traceverkenner](/docs/telemetry/traces-explorer): De verzoeken ervan volgen.
-- [Uitzonderingen volgen](/docs/telemetry/exceptions): De fouten die hij gooit beoordelen.
+- [Uitzonderingen](/docs/telemetry/exceptions): De fouten die hij gooit beoordelen.
 - [Label- en eigenaarsregels](/docs/configuration/label-and-owner-rules): Nieuwe services labels en eigenaren geven.
 :::

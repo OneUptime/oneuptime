@@ -68,7 +68,11 @@ import StatusPageEmailLogo from "Common/Server/Utils/StatusPage/StatusPageEmailL
 import SubscriberMarkdownTemplateValues from "Common/Server/Utils/StatusPage/SubscriberMarkdownTemplateValues";
 import { mdText } from "Common/Utils/Markdown/FeedMarkdown";
 import SubscriberLanguage from "Common/Server/Utils/StatusPage/SubscriberLanguage";
-import SubscriberMessageText from "Common/Server/Utils/StatusPage/SubscriberMessageText";
+import SubscriberTemplateValues from "Common/Server/Utils/StatusPage/SubscriberTemplateValues";
+import { StateListType } from "Common/Utils/StateOrder";
+import SubscriberMessageText, {
+  SubscriberEmailText,
+} from "Common/Server/Utils/StatusPage/SubscriberMessageText";
 import StateChangeNoteMessage from "Common/Types/StatusPage/StateChangeNoteMessage";
 import { writeInLanguage } from "Common/Server/Utils/ServerTranslation";
 import { DEFAULT_READER_LANGUAGE } from "Common/Types/ReaderLanguage";
@@ -571,14 +575,30 @@ RunCron(
                * the resource list is added per format below and unsubscribeUrl per
                * subscriber.
                */
-              const templateVariables: Record<string, string> = {
-                statusPageName: statusPageName,
-                statusPageUrl: statusPageURL,
-                detailsUrl: episodeDetailsUrl,
-                episodeSeverity: episode.incidentSeverity?.name || " - ",
-                episodeTitle: episode.title || "",
-                episodeState: episodeStateName,
-              };
+              const templateVariables: Record<string, string> =
+                SubscriberTemplateValues.inPageLanguage(statuspage, {
+                  statusPageName: statusPageName,
+                  statusPageUrl: statusPageURL,
+                  detailsUrl: episodeDetailsUrl,
+                  // Default severity and state names in the page's language.
+                  episodeSeverity: SubscriberTemplateValues.stateName(
+                    StateListType.IncidentSeverity,
+                    episode.incidentSeverity?.name,
+                    " - ",
+                  ),
+                  episodeTitle: episode.title || "",
+                  episodeState: SubscriberTemplateValues.stateName(
+                    StateListType.IncidentState,
+                    episodeStateName,
+                  ),
+                });
+
+              // A resource list that lists none, in the page's language.
+              const noResourcesText: string =
+                SubscriberTemplateValues.textInPageLanguage(
+                  statuspage,
+                  SubscriberEmailText.none,
+                );
 
               /*
                * The custom email body is HTML: it is wrapped only by
@@ -589,7 +609,7 @@ RunCron(
                 {
                   ...templateVariables,
                   resourcesAffected: SafeHtml.fromTrustedHtml(
-                    resourcesAffectedHtml || "None",
+                    resourcesAffectedHtml || SafeHtml.escape(noResourcesText),
                   ),
                 };
 
@@ -600,7 +620,8 @@ RunCron(
                */
               const plainTextTemplateVariables: Record<string, string> = {
                 ...templateVariables,
-                resourcesAffected: resourcesAffectedPlainText || "None",
+                resourcesAffected:
+                  resourcesAffectedPlainText || noResourcesText,
               };
 
               /*
@@ -902,11 +923,13 @@ RunCron(
                             episodeSeverity: episode.incidentSeverity?.name
                               ? SubscriberMessageText.nameInLanguage(
                                   translator,
+                                  StateListType.IncidentSeverity,
                                   episode.incidentSeverity.name,
                                 )
                               : " - ",
                             episodeState: SubscriberMessageText.nameInLanguage(
                               translator,
+                              StateListType.IncidentState,
                               episodeStateName,
                             ),
                           };
@@ -1102,6 +1125,7 @@ RunCron(
                         return StatusPageSubscriberWebhookUtil.sendWebhookNotification(
                           {
                             webhookUrl: subscriberWebhook,
+                            isAddedByTeam: subscriber.isAddedByTeam,
                             payload: {
                               eventType: "EpisodeStateChanged",
                               statusPageId: statuspage.id!.toString(),

@@ -1,7 +1,8 @@
 import { ButtonStyleType } from "../Button/Button";
-import EmptyState from "../EmptyState/EmptyState";
+import EmptyState, { EmptyStateSize } from "../EmptyState/EmptyState";
 import ConfirmModal from "../Modal/ConfirmModal";
 import SideOver from "../SideOver/SideOver";
+import Toggle from "../Toggle/Toggle";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
 import RunForm, { RUN_WORKFLOW_SUBMIT_TITLE, RunFormHandle } from "./RunForm";
 import { getRunRecordLabel } from "./RunRecordField";
@@ -40,13 +41,24 @@ import React, {
  * so the confirmation says so, and names the record a record trigger runs
  * with.
  */
+export interface WorkflowRunOptions {
+  isDryRun?: boolean | undefined;
+  failOnUnresolvedReferences?: boolean | undefined;
+}
+
 export const RunModalCopy: {
   readonly description: string;
   readonly confirmTitle: string;
+  readonly confirmDryRunTitle: string;
   readonly confirmRunsForReal: string;
+  readonly confirmDryRun: string;
   readonly confirmCreated: string;
   readonly confirmUpdated: string;
   readonly confirmDeleted: string;
+  readonly dryRunToggleTitle: string;
+  readonly dryRunToggleDescription: string;
+  readonly strictToggleTitle: string;
+  readonly strictToggleDescription: string;
   readonly noTriggerTitle: string;
   readonly noTriggerDescription: string;
   readonly noTriggerViewOnlyDescription: string;
@@ -55,8 +67,12 @@ export const RunModalCopy: {
     "Start a run now, from the trigger, with the values you choose.",
   ),
   confirmTitle: translationKey("Run this workflow now?"),
+  confirmDryRunTitle: translationKey("Simulate this workflow now?"),
   confirmRunsForReal: translationKey(
     "Every step runs for real: anything it sends, writes or deletes actually happens.",
+  ),
+  confirmDryRun: translationKey(
+    "Dry run: evaluates triggers, conditions, branches and templates without sending messages, calling external URLs, or writing records.",
   ),
   confirmCreated: translationKey(
     "It runs as if {{record}} had just been created. Every step runs for real: anything it sends, writes or deletes actually happens.",
@@ -66,6 +82,14 @@ export const RunModalCopy: {
   ),
   confirmDeleted: translationKey(
     "It runs as if {{record}} had just been deleted, but nothing is deleted. Every step runs for real: anything it sends, writes or deletes actually happens.",
+  ),
+  dryRunToggleTitle: translationKey("Dry run (simulate)"),
+  dryRunToggleDescription: translationKey(
+    "Evaluate triggers, branches and templates without sending messages, calling external URLs, or changing records.",
+  ),
+  strictToggleTitle: translationKey("Fail on unresolved variables"),
+  strictToggleDescription: translationKey(
+    "Stop the run if any {{...}} reference does not resolve to a value.",
   ),
   /*
    * Run Workflow on a workflow with no trigger. A run starts from the
@@ -186,7 +210,10 @@ export const RunConfirmDescription: FunctionComponent<
 
 export interface ComponentProps {
   onClose: () => void;
-  onRun: (trigger: NodeDataProp) => void;
+  onRun: (
+    trigger: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
+  ) => void;
   trigger: NodeDataProp;
   /*
    * The workflow being run. A record trigger's record is looked up in its
@@ -228,6 +255,9 @@ const RunModal: FunctionComponent<ComponentProps> = (
   const [pickedRecord, setPickedRecord] = useState<RunRecordOption | null>(
     null,
   );
+  const [isDryRun, setIsDryRun] = useState<boolean>(false);
+  const [failOnUnresolvedReferences, setFailOnUnresolvedReferences] =
+    useState<boolean>(false);
 
   const runFormRef: React.MutableRefObject<RunFormHandle | null> =
     useRef<RunFormHandle | null>(null);
@@ -317,12 +347,20 @@ const RunModal: FunctionComponent<ComponentProps> = (
 
         {showRunConfirmation && (
           <ConfirmModal
-            title={RunModalCopy.confirmTitle}
+            title={
+              isDryRun
+                ? RunModalCopy.confirmDryRunTitle
+                : RunModalCopy.confirmTitle
+            }
             description={
-              <RunConfirmDescription
-                recordTrigger={recordTrigger}
-                record={recordName}
-              />
+              isDryRun ? (
+                RunModalCopy.confirmDryRun
+              ) : (
+                <RunConfirmDescription
+                  recordTrigger={recordTrigger}
+                  record={recordName}
+                />
+              )
             }
             onClose={() => {
               setShowRunConfirmation(false);
@@ -335,10 +373,21 @@ const RunModal: FunctionComponent<ComponentProps> = (
                * Sent the way the trigger receives its values for real: the
                * JSON typed into the panel as JSON (RunValues).
                */
-              props.onRun({
+              const runPayload: NodeDataProp = {
                 ...component,
                 arguments: getRunValues(component),
-              });
+              };
+
+              if (isDryRun || failOnUnresolvedReferences) {
+                props.onRun(runPayload, {
+                  ...(isDryRun ? { isDryRun: true } : {}),
+                  ...(failOnUnresolvedReferences
+                    ? { failOnUnresolvedReferences: true }
+                    : {}),
+                });
+              } else {
+                props.onRun(runPayload);
+              }
               props.onClose();
             }}
             submitButtonType={ButtonStyleType.PRIMARY}
@@ -346,21 +395,47 @@ const RunModal: FunctionComponent<ComponentProps> = (
         )}
 
         {component.nodeType === NodeType.Node && (
-          <RunForm
-            ref={runFormRef}
-            component={component}
-            workflowId={props.workflowId}
-            loadRunRecords={props.loadRunRecords}
-            onRunRecordChange={(record: RunRecordOption | null) => {
-              setPickedRecord(record);
-            }}
-            onFormChange={(component: NodeDataProp) => {
-              setComponent({ ...component });
-            }}
-            onHasFormValidationErrors={(value: boolean) => {
-              setHasFormValidationErrors(value);
-            }}
-          />
+          <>
+            <RunForm
+              ref={runFormRef}
+              component={component}
+              workflowId={props.workflowId}
+              loadRunRecords={props.loadRunRecords}
+              onRunRecordChange={(record: RunRecordOption | null) => {
+                setPickedRecord(record);
+              }}
+              onFormChange={(component: NodeDataProp) => {
+                setComponent({ ...component });
+              }}
+              onHasFormValidationErrors={(value: boolean) => {
+                setHasFormValidationErrors(value);
+              }}
+            />
+
+            <div
+              className="mt-4 space-y-3 rounded-md border border-gray-200 bg-gray-50 p-3"
+              data-testid="run-modal-safety-options"
+            >
+              <Toggle
+                title={RunModalCopy.dryRunToggleTitle}
+                description={RunModalCopy.dryRunToggleDescription}
+                value={isDryRun}
+                dataTestId="run-modal-dry-run-toggle"
+                onChange={(value: boolean) => {
+                  setIsDryRun(value);
+                }}
+              />
+              <Toggle
+                title={RunModalCopy.strictToggleTitle}
+                description={RunModalCopy.strictToggleDescription}
+                value={failOnUnresolvedReferences}
+                dataTestId="run-modal-strict-toggle"
+                onChange={(value: boolean) => {
+                  setFailOnUnresolvedReferences(value);
+                }}
+              />
+            </div>
+          </>
         )}
 
         {hasNoTrigger && (
@@ -374,7 +449,7 @@ const RunModal: FunctionComponent<ComponentProps> = (
                   ? RunModalCopy.noTriggerDescription
                   : RunModalCopy.noTriggerViewOnlyDescription
               }
-              paddingClassName="pt-10 pb-6"
+              size={EmptyStateSize.Inline}
             />
           </div>
         )}

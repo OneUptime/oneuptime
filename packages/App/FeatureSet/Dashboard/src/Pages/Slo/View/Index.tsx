@@ -4,6 +4,10 @@ import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSk
 import SloActiveBurnEventsCard from "../../../Components/Slo/SloActiveBurnEventsCard";
 import SloBudgetBurnDownCard from "../../../Components/Slo/SloBudgetBurnDownCard";
 import SloBurnRateRulesSummaryCard from "../../../Components/Slo/SloBurnRateRulesSummaryCard";
+import SloPagingChainCard from "../../../Components/Slo/SloPagingChainCard";
+import UsedByCard from "../../../Components/UsedBy/UsedByCard";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import SloErrorBudgetPolicyTierCard from "../../../Components/Slo/SloErrorBudgetPolicyTierCard";
 import SloFeed from "../../../Components/Slo/SloFeed";
 import SloKpiStrip from "../../../Components/Slo/SloKpiStrip";
 import SloNoticeBanner from "../../../Components/Slo/SloNoticeBanner";
@@ -15,8 +19,10 @@ import useSloOverviewData, {
 } from "../../../Components/Slo/useSloOverviewData";
 import Label from "Common/Models/DatabaseModels/Label";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import Route from "Common/Types/API/Route";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
@@ -26,6 +32,8 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import { getLowestBurnRateThreshold } from "Common/Utils/Slo/SloProjection";
+import { isComparedWithCurrentBurnRate } from "Common/Utils/Slo/SloEvaluation";
+import { isEventSliType } from "Common/Utils/Slo/SloRequestSli";
 import React, {
   Fragment,
   FunctionComponent,
@@ -42,7 +50,9 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
  * SLO Overview — the "are we within budget?" page.
  *
  * Top to bottom: the notice banner for anything that stops measurement; the
- * hero with the verdict and what the SLO is; the four headline numbers; then
+ * hero with the verdict and what the SLO is; while the SLO is in a tier of
+ * its error budget policy, that tier and what the team agreed to do there;
+ * the four headline numbers; then
  * the incident overview's two-thirds / one-third grid — how the budget has
  * been spent and recent activity, beside the editable name, description and
  * labels, open events and burn rate rules. Configuration lives
@@ -142,12 +152,31 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       return rule.isEnabled === true;
     });
 
+  // A disabled tier is no part of the policy: the burn-down draws no line for it.
+  const enabledPolicyTiers: Array<ServiceLevelObjectiveErrorBudgetPolicyTier> =
+    data.policyTiers.filter(
+      (tier: ServiceLevelObjectiveErrorBudgetPolicyTier) => {
+        return tier.isEnabled === true;
+      },
+    );
+
+  /*
+   * A request SLO measures its services' requests, never monitors: it
+   * chose its services when it was created, and its notice banner says so
+   * if it has none.
+   */
+  const isRequestSlo: boolean = isEventSliType(slo.sliType);
+
+  const serviceCount: number = (
+    (slo.services as Array<Service> | undefined) || []
+  ).length;
+
   /*
    * Only when both are KNOWN to be zero: a failed rule count must not turn a
    * working SLO's overview into onboarding.
    */
   const isGettingStarted: boolean =
-    monitorIds.length === 0 && data.monitorRuleCount === 0;
+    !isRequestSlo && monitorIds.length === 0 && data.monitorRuleCount === 0;
 
   /*
    * A new SLO's "no monitors attached" notice IS the getting-started card; a
@@ -167,6 +196,7 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           sloId={modelId}
           slo={slo}
           monitorCount={monitorIds.length}
+          serviceCount={serviceCount}
           owners={data.owners}
           isLoadingOwners={data.isLoadingOwners}
           isRefreshing={data.isRefreshing}
@@ -176,6 +206,14 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         />
       </div>
 
+      {/* Draws nothing unless the SLO is in a tier of its error budget policy. */}
+      <SloErrorBudgetPolicyTierCard
+        className="mb-5"
+        sloId={modelId}
+        slo={slo}
+        tiers={data.policyTiers}
+      />
+
       {isGettingStarted ? (
         <></>
       ) : (
@@ -183,11 +221,14 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           className="mb-5"
           slo={slo}
           lowestEnabledBurnRateThreshold={getLowestBurnRateThreshold(
-            enabledBurnRateRules.map(
-              (rule: ServiceLevelObjectiveBurnRateRule) => {
+            enabledBurnRateRules
+              .filter((rule: ServiceLevelObjectiveBurnRateRule): boolean => {
+                // The last hour cannot speak for a rule that looks back days.
+                return isComparedWithCurrentBurnRate(rule.longWindowInMinutes);
+              })
+              .map((rule: ServiceLevelObjectiveBurnRateRule) => {
                 return rule.burnRateThreshold;
-              },
-            ),
+              }),
           )}
           now={now}
         />
@@ -209,6 +250,7 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   ? OneUptimeDate.fromString(slo.lastEvaluatedAt).toISOString()
                   : ""
               }
+              policyTiers={enabledPolicyTiers}
             />
           )}
 
@@ -275,7 +317,7 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
                     if (labels.length === 0) {
                       return (
-                        <span className="text-gray-400">
+                        <span className="text-gray-500">
                           {translator.translateText("No labels")}
                         </span>
                       );
@@ -284,6 +326,15 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     return <LabelsElement labels={labels} />;
                   },
                 },
+                /*
+                 * The SLO's own ID, and who created it and last modified
+                 * it, on the line its details end with (#10290).
+                 */
+                {
+                  field: { _id: true },
+                  title: "ID",
+                  fieldType: FieldType.ObjectID,
+                },
               ],
             }}
           />
@@ -291,11 +342,26 @@ const SloView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             sloId={modelId}
             refreshToken={data.refreshCount}
           />
+          <SloPagingChainCard
+            sloId={modelId}
+            rules={data.burnRateRules}
+            error={data.burnRateRulesError}
+          />
           <SloBurnRateRulesSummaryCard
             sloId={modelId}
             rules={data.burnRateRules}
             currentBurnRate={slo.currentBurnRate}
             error={data.burnRateRulesError}
+          />
+          {/*
+           * What uses the SLO (#7437): its burn-rate rules and error budget
+           * policy, which go with it, and the dashboards that show it.
+           */}
+          <UsedByCard
+            recordKind={UsedByRecordKind.Slo}
+            recordId={modelId}
+            headerLayout="stacked"
+            refreshToken={data.refreshCount}
           />
         </div>
       </div>

@@ -19,8 +19,10 @@ import NetworkSiteViewEndpoints from "../Pages/NetworkSite/View/Endpoints";
 import NetworkSiteViewTraffic from "../Pages/NetworkSite/View/Traffic";
 import NetworkSiteViewStatusTimeline from "../Pages/NetworkSite/View/StatusTimeline";
 import NetworkSiteViewScheduledMaintenance from "../Pages/NetworkSite/View/ScheduledMaintenance";
+import NetworkSiteViewOwners from "../Pages/NetworkSite/View/Owners";
 import NetworkSiteViewSettings from "../Pages/NetworkSite/View/Settings";
 import NetworkSiteViewDelete from "../Pages/NetworkSite/View/Delete";
+import NetworkSiteViewAuditLogs from "../Pages/NetworkSite/View/AuditLogs";
 import NetworkSiteModel from "Common/Models/DatabaseModels/NetworkSite";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
 import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPages";
@@ -177,11 +179,35 @@ const NetworkSiteRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.NETWORK_SITE_VIEW_OWNERS)}
+          element={
+            <NetworkSiteViewOwners
+              {...props}
+              pageRoute={RouteMap[PageMap.NETWORK_SITE_VIEW_OWNERS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.NETWORK_SITE_VIEW_SETTINGS)}
           element={
             <NetworkSiteViewSettings
               {...props}
               pageRoute={RouteMap[PageMap.NETWORK_SITE_VIEW_SETTINGS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <NetworkSiteViewAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS] as Route
+              }
             />
           }
         />

@@ -137,7 +137,7 @@ const OTHER_STATUS_PAGE_ID: ObjectID = new ObjectID(
 );
 
 const GROWTH_REFUSAL: string =
-  "Please upgrade your plan to Growth to access this feature";
+  "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.";
 
 const NOT_THIS_PROJECTS: string =
   "You are not authorized to access this project's data.";
@@ -548,7 +548,7 @@ afterEach(() => {
 });
 
 describe.each(ROUTES)("$name", (route: TestRoute) => {
-  test("the project owner sends it", async () => {
+  test("the Project Owner sends it", async () => {
     expect(await send(route, OWNER)).toBe("sent");
     expect(route.sends()).toBe(1);
   });

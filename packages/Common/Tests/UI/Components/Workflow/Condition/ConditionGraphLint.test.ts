@@ -202,10 +202,12 @@ describe("isArgumentRequired", () => {
     ).toEqual([
       ["outside-id", { argumentId: "record-id" }],
       ["outside-id", { argumentId: "record-id" }],
+      ["webhook-url", { argumentId: "channel-name" }],
       [
         "input-2",
         { argumentId: "operator", values: ["is empty", "is not empty"] },
       ],
+      ["webhook-url", { argumentId: "channel-name" }],
     ]);
   });
 });

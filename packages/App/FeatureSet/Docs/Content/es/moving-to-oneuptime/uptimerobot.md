@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los propietarios y administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
+- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los Propietarios del proyecto y los Administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
 - **Una clave de API de UptimeRobot.** Basta con la Read-only API key: la importación nunca escribe en UptimeRobot. La Main API key también sirve, pero una clave de un solo monitor solo lee ese monitor.
 - **Un método de pago, en OneUptime Cloud.** Los monitores que hacen comprobaciones se cobran según su uso, incluso en el plan Free, así que añade uno en **Ajustes del proyecto** > **Facturación y facturas** > **Facturación** antes de importar. Sin él, esos monitores se muestran como no traídos.
 
@@ -57,7 +57,7 @@ El informe cuenta lo que se creó y no se trajo, y muestra cada elemento con un 
 | Monitors | Monitores | Cada monitor se convierte en un monitor del mismo tipo, con la misma dirección, intervalo y tiempo de espera, y los mismos códigos de estado que cuentan como disponible. |
 | Public status pages | Páginas de estado | Cada página muestra los mismos monitores: los que nombra, los que tienen sus etiquetas o todos, con la disponibilidad y las barras de historial como las mostraba. Una página con contraseña se trae como privada. |
 
-- **Los monitores HTTP(S) y de palabra clave** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo JSON. Un monitor de palabra clave cae cuando su palabra clave aparece o falta, como en UptimeRobot, y la busca exactamente, mayúsculas incluidas.
+- **Los monitores HTTP(S) y de palabra clave** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo. Un monitor de palabra clave cae cuando su palabra clave aparece o falta, como en UptimeRobot, y la busca exactamente, mayúsculas incluidas.
 - **Los monitores de ping y de puerto** se convierten en monitores de ping y de puerto.
 - **Los monitores de latido** se convierten en monitores de solicitudes entrantes, que caen cuando no llega ninguna solicitud durante el intervalo y el periodo de gracia. Cada uno tiene una dirección nueva en OneUptime.
 - **Los monitores DNS y de API** se convierten en monitores DNS y de API.
@@ -82,7 +82,7 @@ Una importación crea como máximo 2.000 registros: como máximo 1.000 monitores
 
 En OneUptime Cloud, los monitores que hacen comprobaciones necesitan un método de pago, y lo que no cabe en tu plan se muestra como no traído, con lo que necesita.
 
-Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los propietarios y administradores del proyecto ven el progreso y el informe de cada importación.
+Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los Propietarios del proyecto y los Administradores del proyecto ven el progreso y el informe de cada importación.
 
 ## Completa el cambio
 
@@ -94,7 +94,7 @@ Abre cada uno en **Monitores** y revisa sus primeros resultados. Un monitor de l
 Añade propietarios a tus monitores, o una política de guardia en **Guardia** > **Políticas de guardia** a los incidentes que abren, para que las personas adecuadas se enteren cuando algo falle.
 
 ### Apunta la dirección de tu página de estado a OneUptime
-En **Páginas de estado**, abre la página, añade tu dominio en **Dominios personalizados** y luego cambia su registro DNS. Así tus visitantes y suscriptores llegarán a la nueva página.
+En **Páginas de estado**, abre la página, añade tu dominio en **Dominios personalizados** y luego cambia su registro DNS. Así tus visitantes y suscriptores llegarán a la nueva página. Hasta entonces, el informe muestra dónde está en línea en OneUptime cada página que trajiste, con **Copiar enlace**.
 
 ### Desactiva las comprobaciones en UptimeRobot
 Cuando OneUptime compruebe lo mismo, pausa las comprobaciones en UptimeRobot para que nadie reciba dos avisos.

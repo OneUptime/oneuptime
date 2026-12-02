@@ -1,9 +1,9 @@
 import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import TranscriptText, {
   TranscriptLine,
 } from "Common/Utils/VideoCall/TranscriptText";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Input from "Common/UI/Components/Input/Input";
@@ -170,7 +170,7 @@ const CallTranscriptModal: FunctionComponent<ComponentProps> = (
       />
     );
   } else if (lines === null) {
-    body = <ComponentLoader />;
+    body = <TableSkeleton rows={5} columns={2} hasHeader={false} />;
   } else if (lines.length === 0) {
     body = (
       <p className="text-sm text-gray-500">
@@ -185,7 +185,7 @@ const CallTranscriptModal: FunctionComponent<ComponentProps> = (
           id="call-transcript-search"
           dataTestId="call-transcript-search"
           value={query}
-          placeholder={translator.translateText("Find in the transcript")}
+          placeholder="Find in the transcript"
           onChange={(value: string) => {
             setQuery(value);
             setShown(TRANSCRIPT_ROWS_SHOWN_AT_ONCE);
@@ -291,6 +291,7 @@ const CallTranscriptModal: FunctionComponent<ComponentProps> = (
       title={translator.translateTemplate("Transcript of the {{call}}", {
         call: props.callLabel,
       })}
+      isTitleTranslated={true}
       modalWidth={ModalWidth.Large}
       onClose={props.onClose}
       closeButtonText="Close"

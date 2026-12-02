@@ -133,15 +133,33 @@ function lastStatusUpdate(updateSpy: jest.SpyInstance): UpdateCall {
   return updates[updates.length - 1]!;
 }
 
+function spyOnExecutionUpdates(
+  onWrite?: (args: { data: JSONObject }) => Promise<void>,
+): jest.SpyInstance {
+  const updateSpy: jest.SpyInstance = jest
+    .spyOn(RunbookExecutionService, "updateOneById")
+    .mockImplementation((async (args: { data: JSONObject }) => {
+      if (onWrite) {
+        await onWrite(args);
+      }
+    }) as never);
+
+  jest
+    .spyOn(RunbookExecutionService, "updateColumnsByIdWithoutHooks")
+    .mockImplementation((async (args: { data: JSONObject }) => {
+      await RunbookExecutionService.updateOneById(args as never);
+    }) as never);
+
+  return updateSpy;
+}
+
 async function run(
   execution: RunbookExecution | null,
 ): Promise<jest.SpyInstance> {
   jest
     .spyOn(RunbookExecutionService, "findOneById")
     .mockResolvedValue(execution);
-  const updateSpy: jest.SpyInstance = jest
-    .spyOn(RunbookExecutionService, "updateOneById")
-    .mockResolvedValue(undefined as never);
+  const updateSpy: jest.SpyInstance = spyOnExecutionUpdates();
 
   await new RunRunbook().runExecution({
     runbookExecutionId: new ObjectID("exec1"),
@@ -315,6 +333,42 @@ describe("RunRunbook state machine", () => {
     expect(last.status).toBe(RunbookExecutionStatus.Failed);
     expect(last.failureReason).toContain("Call flaky API");
     expect(last.failureReason).toContain("HTTP 503");
+  });
+
+  /*
+   * A step's error is what something else said - a Runner's report of a
+   * script's or a Kubernetes API's error, an LLM provider's - and is often
+   * longer than failureReason's varchar(500). Unheld, the write that closes
+   * the run was refused, the run stayed Running until the stuck-execution
+   * sweep failed it as interrupted, and why it failed was lost (the same
+   * failure as issue #6144's code-fix runs).
+   */
+  test("a step's error longer than the reason's column still closes the run, with its beginning", async () => {
+    const longError: string = `Kubernetes API 403: ${'admission webhook "validate.kyverno.svc" denied the request: resource Deployment/checkout/checkout-api was blocked due to the following policies. '.repeat(8)}`;
+
+    runHttpStepMock.mockResolvedValue({
+      success: false,
+      output: "",
+      errorMessage: longError,
+    });
+
+    const failing: RunbookStepExecutionState = pending(
+      makeStep(RunbookStepType.HttpRequest, { title: "Scale up the API" }),
+    );
+
+    const updateSpy: jest.SpyInstance = await run(makeExecution([failing]));
+
+    // The step's own record keeps the whole error.
+    expect(failing.errorMessage).toBe(longError);
+
+    const last: UpdateCall = lastStatusUpdate(updateSpy);
+    expect(last.status).toBe(RunbookExecutionStatus.Failed);
+    expect(last.failureReason!.length).toBe(500);
+    expect(
+      `Step "Scale up the API" failed: ${longError}`.startsWith(
+        last.failureReason!,
+      ),
+    ).toBe(true);
   });
 
   test("continueOnFailure lets the run finish despite a failed step", async () => {
@@ -493,9 +547,7 @@ describe("RunRunbook state machine", () => {
       .mockResolvedValueOnce({
         status: RunbookExecutionStatus.Cancelled,
       } as unknown as RunbookExecution);
-    const updateSpy: jest.SpyInstance = jest
-      .spyOn(RunbookExecutionService, "updateOneById")
-      .mockResolvedValue(undefined as never);
+    const updateSpy: jest.SpyInstance = spyOnExecutionUpdates();
 
     await new RunRunbook().runExecution({
       runbookExecutionId: new ObjectID("exec1"),
@@ -527,9 +579,7 @@ describe("RunRunbook state machine", () => {
       .mockResolvedValueOnce(execution)
       .mockResolvedValueOnce(execution)
       .mockResolvedValueOnce(null);
-    jest
-      .spyOn(RunbookExecutionService, "updateOneById")
-      .mockResolvedValue(undefined as never);
+    spyOnExecutionUpdates();
 
     await new RunRunbook().runExecution({
       runbookExecutionId: new ObjectID("exec1"),
@@ -831,11 +881,11 @@ function storeRow(stepExecutions: Array<RunbookStepExecutionState>): {
       } as unknown as RunbookExecution;
     }) as never);
 
-  const updateSpy: jest.SpyInstance = jest
-    .spyOn(RunbookExecutionService, "updateOneById")
-    .mockImplementation((async (args: { data: JSONObject }) => {
+  const updateSpy: jest.SpyInstance = spyOnExecutionUpdates(
+    async (args: { data: JSONObject }) => {
       Object.assign(row, copyOf(args.data));
-    }) as never);
+    },
+  );
 
   return { row, updateSpy };
 }

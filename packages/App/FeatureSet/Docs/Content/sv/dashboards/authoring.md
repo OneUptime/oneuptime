@@ -11,7 +11,7 @@ För att skapa en instrumentpanel öppnar du **Produkter → Instrumentpaneler**
 
 ## Innan du börjar
 
-Projektägare och -administratörer kan skapa och redigera alla instrumentpaneler. Alla andra behöver en teambehörighet: `CreateDashboard` för att skapa instrumentpaneler och `EditDashboard` för att ändra dem. Projektmedlemmar och läsare kan läsa instrumentpaneler utan någon av dem. Den som inte får redigera en instrumentpanel kan ändå öppna dess **⋯**-meny, där **Redigera instrumentpanel** är låst och talar om vilken behörighet som krävs.
+Projektägare och Projektadministratörer kan skapa och redigera alla instrumentpaneler. Alla andra behöver en teambehörighet: `CreateDashboard` för att skapa instrumentpaneler och `EditDashboard` för att ändra dem. Projektmedlemmar och Tittare kan läsa instrumentpaneler utan någon av dem. Den som inte får redigera en instrumentpanel kan ändå öppna dess **⋯**-meny, där **Redigera instrumentpanel** är låst och talar om vilken behörighet som krävs.
 
 ## Skapa instrumentpanelen
 
@@ -37,11 +37,13 @@ Mallarna, efter den kategori som väljaren listar dem under:
 
 | Kategori | Mallar |
 | --- | --- |
-| Övervakning och APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Övervakning och APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidenthantering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Rekommenderade** innehåller Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard och Metrics Dashboard. En mall är en utgångspunkt, inte en koppling: när instrumentpanelen är skapad ändrar du den som du vill. Mallen uppdaterar den inte senare.
+
+Varje infrastrukturmall visar bara sin egen sorts resurs, genom sin variabels [Resurstyp](/docs/dashboards/variables#telemetry-attribute): en Docker Swarm Dashboard i ett projekt utan swarm förblir tom, och säger det, i stället för att visa behållarna och loggarna från allt annat.
 
 ## Redigera och spara
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Dina ändringar är bara dina tills du sparar dem. Inget sparas medan du redigerar, så andra ser fortfarande instrumentpanelen som den var.
+Dina ändringar är bara dina tills du sparar dem. Inget sparas medan du redigerar, så andra ser fortfarande instrumentpanelen som den var. Så fort du ändrar något visar verktygsfältet **Osparade ändringar** där det stod **Redigerar**.
 
 - **Spara ändringar** sparar widgetarna, deras placeringar och storlekar, variablerna samt standardtidsintervallet och standarden för automatisk uppdatering, allt på en gång, och går tillbaka till visningsläge. Om sparandet nekas, till exempel för att du har förlorat behörigheten under tiden, stannar du i redigeringsläge med dina ändringar, och orsaken visas ovanför rutnätet.
-- **Avbryt** frågar först, eftersom den kastar dina ändringar: **Kasta ändringar** går tillbaka till instrumentpanelen som den sparades, och **Fortsätt redigera** tar dig tillbaka till ditt arbete.
+- **Avbryt** går tillbaka till visningsläge. Om du har ändrat något frågar den först, eftersom den kastar dina ändringar: **Kasta ändringar** går tillbaka till instrumentpanelen som den sparades, och **Fortsätt redigera** tar dig tillbaka till ditt arbete.
+
+Att lämna instrumentpanelen med osparade ändringar frågar också först. En länk i sidomenyn, brödsmulorna eller det övre fältet, eller webbläsarens bakåt- och framåtknappar, öppnar **Lämna utan att spara?** med tre val: **Spara ändringar** sparar instrumentpanelen och går sedan vidare till sidan du var på väg till, **Fortsätt redigera** stannar på instrumentpanelen med dina ändringar, och **Kasta ändringar** går vidare utan att spara. Avvisas sparandet stannar du på instrumentpanelen, och frågan säger varför. Stänger eller laddar du om fliken frågar webbläsaren med sin egen dialogruta. En instrumentpanel som du öppnade för redigering och inte ändrade frågar ingenting, och inte heller en som du just har sparat.
 
 Medan du redigerar pausas den automatiska uppdateringen, och ett inzoomat tidsintervall går tillbaka till intervallet du valde.
 
@@ -76,7 +80,7 @@ Klicka på den. Widgeten hamnar på den första lediga platsen i rutnätet där 
 
 ### Ange vad den visar
 
-Inställningsdialogen visar en **Live Preview** av widgeten ovanför inställningarna, och förhandsvisningen följer varje ändring du gör. Välj vad widgeten läser (en mätvärdesfråga, ett filter, en text) och hur den ser ut, och klicka sedan på **Klar**.
+Inställningsdialogen visar en **Live Preview** av widgeten ovanför inställningarna, och förhandsvisningen följer varje ändring du gör. Välj vad widgeten läser (en mätvärdesfråga, ett filter, en text) och hur den ser ut, och klicka sedan på **Tillämpa** för att behålla ändringarna eller **Avbryt** för att kasta ändringar på den widgeten.
 
 ### Placera den
 
@@ -102,7 +106,7 @@ För att ändra en widget senare klickar du på den medan du redigerar. Dess ins
 
 I visningsläge anger verktygsfältets tidsintervallväljare fönstret som alla diagram-, tal-, logg- och spårwidgetar läser. Välj en förinställning från de senaste 5 minuterna till de senaste 3 månaderna, eller en egen start och ett eget slut. Instrumentpanelen öppnas på sitt standardtidsintervall: den senaste timmen, om inte någon som redigerar den väljer ett annat.
 
-Listor över incidenter, larm, övervakare och resurser visar sitt aktuella tillstånd, oavsett tidsintervall.
+Listor över incidenter, larm, monitorer och resurser visar sitt aktuella tillstånd, oavsett tidsintervall.
 
 Bredvid tidsintervallet läser menyn för automatisk uppdatering varje widget igen med 5, 10 eller 30 sekunders eller 1, 5 eller 15 minuters mellanrum, med en nedräkning till nästa uppdatering. Låt den vara av medan du felsöker, så att vyn står still. Instrumentpanelen öppnas med sin standard för automatisk uppdatering: av, om inte någon som redigerar den väljer en annan.
 
@@ -132,7 +136,13 @@ Zoom fungerar bara i visningsläge; i redigeringsläge flyttar och ändrar dragn
 
 ## Helskärm
 
-**⋯ → Helskärm** visar instrumentpanelens widgetar på hela skärmen, för en väggskärm eller ett möte. Tryck på Esc för att lämna den.
+Helskärm visar bara instrumentpanelen, på hela skärmen: dess verktygsfält och dess widgetar, utan det övre fältet, sidomenyn eller brödsmulorna runt omkring. Allt fungerar som på instrumentpanelens sida, och för samma personer: redigering, att lägga till och ta bort widgetar, tidsintervallet, automatisk uppdatering och variablerna.
+
+- **Helskärm**, den fyrkantiga knappen i slutet av instrumentpanelens verktygsfält, eller **⋯ → Helskärm** visar instrumentpanelen i helskärm. Din webbläsare går också i helskärm, där den tillåter det.
+- **Öppna i ny flik**, i instrumentpanelens **⋯**-meny eller i en rads **⋯**-meny i listan **Instrumentpaneler**, öppnar instrumentpanelen i helskärm i en egen flik. I den fliken sätter **Fyll skärmen** också din webbläsare i helskärm.
+- **Avsluta helskärm**, eller Esc, går tillbaka till instrumentpanelens sida och tar också din webbläsare ur helskärm. Efter **Fyll skärmen** tar det första Esc bara din webbläsare ur helskärm.
+
+En instrumentpanel i helskärm har en egen adress, som slutar med `?view=full-screen`: spara den som bokmärke eller öppna den på en väggskärm, så öppnas instrumentpanelen i helskärm. Använd en [spellista](/docs/dashboards/playlists) för att visa flera instrumentpaneler efter varandra på en skärm.
 
 ## Tips för instrumentpaneler som håller över tid
 

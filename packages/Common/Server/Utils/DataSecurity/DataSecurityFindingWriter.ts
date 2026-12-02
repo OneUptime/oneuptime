@@ -8,7 +8,10 @@ import AIService from "../../Services/AIService";
 import {
   queueDataSecurityEvaluation,
   queueDataSecurityFieldSuggestions,
+  queueDataSecurityFindingVerdicts,
+  queueDataTypeDiscovery,
 } from "./DataSecurityJobs";
+import DataTypeProving from "./DataTypeProving";
 import { withPendingFields } from "./FieldSuggestionState";
 import {
   ContentScanResult,
@@ -16,9 +19,10 @@ import {
   MAX_READ_LOG_ENTRIES,
 } from "./DataSecurityScanTypes";
 import logger from "../Logger";
+import DataSecurityIntegrations from "./DataSecurityIntegrations";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import OneUptimeDate from "../../../Types/Date";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DataCategory from "../../../Types/DataSecurity/DataCategory";
 import { FINDING_FRESHNESS_IN_DAYS } from "../../../Types/DataSecurity/DataSecurityCheckCatalog";
@@ -27,6 +31,7 @@ import {
   DataTypeInfo,
   getBuiltInDataType,
 } from "../../../Types/DataSecurity/DataTypeCatalog";
+import { readFindingSampleRecords } from "../../../Types/DataSecurity/FindingSampleRecord";
 import { FieldClassification } from "../../../Utils/DataSecurity/FieldClassifier";
 
 /*
@@ -47,7 +52,8 @@ import { FieldClassification } from "../../../Utils/DataSecurity/FieldClassifier
  * The fields a scan could not place are kept on the store for OneUptime AI
  * (DataStore.fieldSuggestionState) when the project's Enable AI is on, and
  * the suggestion job is queued; its suggestions come back through
- * recordFieldSuggestions. A suggestion never takes the place of a
+ * recordFieldSuggestions. With Enable AI on, OneUptime AI's verdicts on
+ * the findings that wait for a person are queued too (#10372). A suggestion never takes the place of a
  * detector's finding, and a finding a person confirmed keeps its High
  * confidence whatever a later scan is sure of.
  */
@@ -116,6 +122,7 @@ export default class DataSecurityFindingWriter {
       ? DataSecurityScanStatus.Succeeded
       : DataSecurityScanStatus.PartlySucceeded;
 
+    const created: { count: number } = { count: 0 };
     const findingsWritten: number = await this.writeFindings({
       projectId: input.projectId,
       dataStoreId: input.dataStoreId,
@@ -123,6 +130,7 @@ export default class DataSecurityFindingWriter {
       keepMaskedSamples: input.keepMaskedSamples,
       customDataTypes: input.customDataTypes,
       now,
+      created,
     });
 
     const scanId: ObjectID | null = await this.writeScan({
@@ -137,9 +145,12 @@ export default class DataSecurityFindingWriter {
       findingsFound: findingsWritten,
     });
 
+    const isAiEnabled: boolean =
+      findingsWritten > 0 || (result.unplacedFields || []).length > 0
+        ? await AIService.isProjectAIEnabled(input.projectId)
+        : false;
     const hasUnplacedFields: boolean =
-      (result.unplacedFields || []).length > 0 &&
-      (await AIService.isProjectAIEnabled(input.projectId));
+      (result.unplacedFields || []).length > 0 && isAiEnabled;
 
     await this.updateStore({
       dataStoreId: input.dataStoreId,
@@ -151,10 +162,49 @@ export default class DataSecurityFindingWriter {
     });
 
     await this.pruneOldFindings(input.dataStoreId, now);
+
+    /*
+     * What the data types being proven here would have found (#10371):
+     * counts, kept on their proposals - never a finding.
+     */
+    if (result.shadowCounts) {
+      await DataTypeProving.recordStoreScan({
+        projectId: input.projectId,
+        dataStoreId: input.dataStoreId,
+        result,
+        scannedAt: now,
+      });
+    }
+
     await queueDataSecurityEvaluation(input.projectId);
+
+    /*
+     * Data found in a new place of a store whose telemetry issue is open
+     * already: OneUptime AI works on that issue again, so the new place is
+     * contained as an issue that just opened would be (#10366).
+     */
+    if (created.count > 0) {
+      await DataSecurityIntegrations.onNewTelemetryFindings({
+        projectId: input.projectId,
+        dataStoreId: input.dataStoreId,
+      });
+    }
 
     if (hasUnplacedFields) {
       await queueDataSecurityFieldSuggestions({
+        projectId: input.projectId,
+        dataStoreId: input.dataStoreId,
+      });
+      // The same unknown shape in many stores is a data type of its own (#10371).
+      await queueDataTypeDiscovery(input.projectId);
+    }
+
+    /*
+     * OneUptime AI's verdicts on what this scan found that waits for a
+     * person (#10372): a little after it, once with its field suggestions.
+     */
+    if (findingsWritten > 0 && isAiEnabled) {
+      await queueDataSecurityFindingVerdicts({
         projectId: input.projectId,
         dataStoreId: input.dataStoreId,
       });
@@ -278,6 +328,8 @@ export default class DataSecurityFindingWriter {
     now: Date;
     // OneUptime AI's suggestions: never written over a detector's finding.
     isSuggestion?: boolean | undefined;
+    // How many findings were new: counted here for the caller.
+    created?: { count: number } | undefined;
   }): Promise<number> {
     const wanted: Map<
       string,
@@ -316,6 +368,7 @@ export default class DataSecurityFindingWriter {
             findingKey: true,
             isConfirmed: true,
             isAiSuggested: true,
+            isFoundByContext: true,
           },
           skip: 0,
           limit: 500,
@@ -352,6 +405,7 @@ export default class DataSecurityFindingWriter {
         isFreeText: classification.isFreeText,
         isNameHinted: classification.nameHinted,
         isFoundByName: classification.foundByName,
+        isFoundByModel: classification.foundByModel === true,
         locationKind: location.locationKind,
         lastSeenAt: data.now,
         isAiSuggested: classification.isAiSuggested === true,
@@ -361,6 +415,17 @@ export default class DataSecurityFindingWriter {
         columns["aiReason"] = null;
       } else if (classification.aiReason !== undefined) {
         columns["aiReason"] = classification.aiReason.slice(0, 500);
+      }
+
+      /*
+       * A telemetry scan says which records of its sample held the data:
+       * this scan's, the newest that saw it, replace the last one's. Any
+       * other scan says nothing, and leaves them be.
+       */
+      if (location.sampleRecords) {
+        columns["sampleRecords"] = readFindingSampleRecords(
+          location.sampleRecords[classification.dataTypeId] || [],
+        ) as unknown as JSONArray;
       }
 
       if (description.category) {
@@ -384,6 +449,16 @@ export default class DataSecurityFindingWriter {
           delete columns["confidence"];
         }
 
+        /*
+         * Found only beside its words or under its location's name, by this
+         * scan or one before (#11502): kept once seen, since a later scan's
+         * sample may hold none of those values while the place still sends
+         * them, and a scrub rule's own pattern would keep them.
+         */
+        columns["isFoundByContext"] =
+          classification.foundByContext === true ||
+          row?.isFoundByContext === true;
+
         if (row?.id) {
           await DataStoreFindingService.updateColumnsByIdWithoutHooks({
             id: row.id,
@@ -406,6 +481,10 @@ export default class DataSecurityFindingWriter {
             data: finding,
             props: { isRoot: true },
           });
+
+          if (data.created) {
+            data.created.count++;
+          }
         }
 
         written++;
@@ -522,6 +601,16 @@ export default class DataSecurityFindingWriter {
       columns["estimatedRecords"] = Math.round(data.result.estimatedRecords);
     }
 
+    /*
+     * How exposed a self-managed store is, as its own endpoint answered
+     * this scan (#11140): its posture, read now, from which the
+     * evaluation this scan queues works out its exposure.
+     */
+    if (data.result.posture) {
+      columns["posture"] = data.result.posture as unknown as JSONObject;
+      columns["configurationReadAt"] = data.now;
+    }
+
     if (data.keepUnplacedFields) {
       columns["fieldSuggestionState"] = withPendingFields({
         previous: store.fieldSuggestionState,
@@ -541,7 +630,8 @@ export default class DataSecurityFindingWriter {
     now: Date,
   ): Promise<void> {
     try {
-      const cutoff: Date = OneUptimeDate.addRemoveDays(
+      // A length of time, the same on every server (issue #8236).
+      const cutoff: Date = OneUptimeDate.addRemoveDurationInDays(
         now,
         -FINDING_RETENTION_IN_DAYS,
       );

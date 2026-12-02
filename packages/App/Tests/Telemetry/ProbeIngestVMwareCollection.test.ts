@@ -1,3 +1,4 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
 import VMwareVCenterConnectionTestService from "Common/Server/Services/VMwareVCenterConnectionTestService";
 import VMwareVCenterService from "Common/Server/Services/VMwareVCenterService";
@@ -105,6 +106,8 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
     __esModule: true,
     default: {
       isAuthorizedServiceMiddleware: jest.fn(),
+      isAuthorizedFromHeadersMiddleware: jest.fn(),
+      isAuthorizedFromReportOpening: jest.fn(),
     },
   };
 });
@@ -125,9 +128,12 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
  */
 import VMwareCollectionRouter, {
   getCollectionClaimLimit,
-  parseInflatedJsonBody,
   readRunningVMwareVCenterIds,
 } from "../../FeatureSet/Telemetry/API/ProbeIngest/VMwareCollection";
+import {
+  parseCollectionBody,
+  readCollectionBody,
+} from "../../FeatureSet/Telemetry/Middleware/ProbeCollectionRequest";
 
 const vcenters: {
   claimForCollection: jest.Mock;
@@ -317,9 +323,17 @@ describe("wiring", () => {
     },
   );
 
-  test("a compressed collection report is read as JSON before the probe is authenticated from it", () => {
+  /*
+   * #10222, #10260: the key is checked before the report is read - from the
+   * headers before a byte is read, or, for an older probe, from the start
+   * of its report before the rest is read (readCollectionBody) - and the
+   * report is parsed only after.
+   */
+  test("a collection's key is checked before its report is read", () => {
     expect(mockRouter.match("post", COLLECTION_URI).middlewares).toEqual([
-      parseInflatedJsonBody,
+      ProbeAuthorization.isAuthorizedFromHeadersMiddleware,
+      readCollectionBody,
+      parseCollectionBody,
       ProbeAuthorization.isAuthorizedServiceMiddleware,
     ]);
   });
@@ -329,7 +343,7 @@ describe("wiring", () => {
     async (uri: string) => {
       await call(uri, makeRequest({ probeId: null }));
 
-      expect(refusal()).toBe("Probe not found");
+      expect(refusal()).toBe(ProbeConnectionRefusals.unknownProbe);
     },
   );
 
@@ -592,7 +606,7 @@ describe("the route helpers", () => {
       body: Buffer.from(JSON.stringify(collectionReport())),
     });
 
-    parseInflatedJsonBody(
+    parseCollectionBody(
       inflated,
       mockResponse,
       next as unknown as NextFunction,
@@ -608,7 +622,7 @@ describe("the route helpers", () => {
     });
     const brokenNext: NextSpy = jest.fn();
 
-    parseInflatedJsonBody(
+    parseCollectionBody(
       broken,
       mockResponse,
       brokenNext as unknown as NextFunction,
@@ -621,7 +635,7 @@ describe("the route helpers", () => {
     const parsed: ExpressRequest = makeRequest({ body: { status: "Failed" } });
     const parsedNext: NextSpy = jest.fn();
 
-    parseInflatedJsonBody(
+    parseCollectionBody(
       parsed,
       mockResponse,
       parsedNext as unknown as NextFunction,

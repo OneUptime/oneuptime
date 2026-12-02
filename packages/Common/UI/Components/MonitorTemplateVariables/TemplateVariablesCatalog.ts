@@ -617,6 +617,35 @@ export default class TemplateVariablesCatalog {
                 "Array of {oid, value} varbinds carried by the trap — only set on trap-triggered checks.",
             },
             {
+              key: "trapInterface",
+              description:
+                "The interface a trap is about - a link trap's, or an RMON alarm's (an MDS port-monitor alarm): the name the trap carries, else the name the device's last walk recorded for its index.",
+              example: "fc1/5",
+            },
+            {
+              key: "trapAlarmCounter",
+              description:
+                "For an RMON alarm trap (risingAlarm, hcRisingAlarm and their falling twins): the counter that crossed its threshold.",
+              example: "Credit loss",
+            },
+            {
+              key: "trapAlarmValue",
+              description:
+                "For an RMON alarm trap: the counter's value when it crossed the threshold.",
+              example: "3",
+            },
+            {
+              key: "trapAlarmThreshold",
+              description: "For an RMON alarm trap: the threshold it crossed.",
+              example: "1",
+            },
+            {
+              key: "trapAlarmDirection",
+              description:
+                "For an RMON alarm trap: rising, or falling back below the threshold.",
+              example: "rising",
+            },
+            {
               key: "tables.<key>.rowCount",
               description:
                 "Rows walked in one of the device's SNMP tables, by the table's key.",
@@ -958,15 +987,26 @@ export default class TemplateVariablesCatalog {
               example: "2",
             },
             {
+              key: "behindProbeNames",
+              description:
+                "The names of the connected probes that are behind, separated by commas.",
+              example: "US Probe",
+            },
+            {
+              key: "behindProbeCount",
+              description: "How many of the probes are behind.",
+              example: "1",
+            },
+            {
               key: "probeStatusSummary",
               description:
-                "One sentence naming the disconnected probes, or saying that every probe is connected.",
+                "One sentence naming the disconnected probes, or the ones behind, or saying that every probe is connected.",
               example: "1 of 3 probes is disconnected: EU Probe.",
             },
             {
               key: "probes",
               description:
-                "Array of {probeName, isConnected, isGlobalProbe, lastAliveAt}.",
+                "Array of {probeName, isConnected, isBehind, isGlobalProbe, lastAliveAt}.",
             },
           ],
         };

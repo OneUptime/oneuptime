@@ -84,6 +84,30 @@ const MARKDOWN_COLUMNS_ADDED_LATER: Array<string> = [
   "DataAsset.description",
   // And a data pipeline's (#5634).
   "DataPipeline.description",
+  // A public note waiting for approval keeps its text apart until it is published.
+  "IncidentEpisodePublicNote.pendingNote",
+  "IncidentPublicNote.pendingNote",
+  "ScheduledMaintenancePublicNote.pendingNote",
+  // An SLO's error budget policy tiers, and what each says and raises (#5825).
+  "ServiceLevelObjectiveErrorBudgetPolicyTier.alertDescriptionTemplate",
+  "ServiceLevelObjectiveErrorBudgetPolicyTier.alertRemediationNotes",
+  "ServiceLevelObjectiveErrorBudgetPolicyTier.incidentDescriptionTemplate",
+  "ServiceLevelObjectiveErrorBudgetPolicyTier.incidentRemediationNotes",
+  "ServiceLevelObjectiveErrorBudgetPolicyTier.whatWeDo",
+  // A postmortem's action items, each with its description (#6801).
+  "IncidentPostmortemActionItem.description",
+  /*
+   * What OneUptime AI proposes about a Data Security issue - the change, why,
+   * how it is proven and undone (#10364) - came after it too.
+   */
+  "DataSecurityAiProposal.changeMarkdown",
+  "DataSecurityAiProposal.proofMarkdown",
+  "DataSecurityAiProposal.reasonMarkdown",
+  "DataSecurityAiProposal.undoMarkdown",
+  // Form submission conversation messages (#11533) came after the backfill.
+  "FormSubmissionMessage.message",
+  // Service catalog custom fields (#11677) came after the backfill.
+  "Service.customFields",
 ];
 
 async function statementsFor(

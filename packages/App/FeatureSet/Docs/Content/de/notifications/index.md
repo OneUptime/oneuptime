@@ -7,6 +7,7 @@ OneUptime erreicht Sie auf zwei Wegen. Es alarmiert Sie, wenn während Ihrer Ber
 - [Wo Sie sie finden](#wo-sie-sie-finden): Die Seiten der Benutzereinstellungen, Abschnitt für Abschnitt.
 - [Womit Sie starten](#womit-sie-starten): Die Methoden, Regeln und Einstellungen, die ein neues Mitglied erhält.
 - [Wenn keine Regel passt](#wenn-keine-regel-passt): Wie ein Alarm Sie trotzdem erreicht, und wer davon erfährt.
+- [Die Sprache Ihrer Alarme](#die-sprache-ihrer-alarme): Alarme in der Sprache, die Sie gewählt haben, und was auf Englisch bleibt.
 :::
 
 ## So funktioniert es
@@ -28,7 +29,7 @@ flowchart TB
 | Seite | Was sie enthält | Die Frage, die sie beantwortet |
 | --- | --- | --- |
 | **Benachrichtigungsmethoden** | Ihre E-Mail-Adressen, Telefonnummern, WhatsApp-Nummern, Telegram-, Slack-, Microsoft Teams- und Mattermost-Konten, Push-Geräte und Webhooks | Wo kann OneUptime mich erreichen? |
-| **Bereitschaftsregeln** | Für jede Art von Alarm und jeden Schweregrad: welche Methode versucht wird und nach welcher Zeit | Wie werde ich in der Bereitschaft alarmiert? |
+| **Wie ich erreichbar bin** | Für jede Art von Alarm und jeden Schweregrad: welche Methode versucht wird und nach welcher Zeit | Wie werde ich in der Bereitschaft alarmiert? |
 | **Benachrichtigungseinstellungen** | Für jedes Ereignis zu einem Datensatz, der Ihnen gehört, oder zu Ihren Schichten: welche Kanäle genutzt werden | Wovon erfahre ich sonst noch, und wo? |
 
 Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellungen** einzuschalten, alarmiert Sie nie, und eine Methode, die Sie nicht verifiziert haben, wird nie genutzt, was auch immer Ihre Regeln sagen.
@@ -42,27 +43,25 @@ Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellung
 
 | Abschnitt | Seiten |
 | --- | --- |
-| **Erste Schritte** | **Einrichtungs-Checkliste**: was noch einzurichten ist, in der Reihenfolge, die zählt |
-| **Warnungen & Benachrichtigungen** | **Benachrichtigungsmethoden**, **Bereitschaftsregeln**, **Benachrichtigungseinstellungen** und **E-Mail-Einstellungen**, wo Sie festlegen, wie viele E-Mails Ihre Neuigkeiten ergeben |
-| **Bereitschaftsprotokolle** | **Bereitschaftsprotokolle**: jeder Alarm an Sie in diesem Projekt, und was gesendet wurde |
-| **Richtlinie für eingehende Anrufe** | **Eingehende Telefonnummern**: die Nummer, unter der eine Richtlinie für eingehende Anrufe Sie anruft |
-| **Kalender** | **Kalender-Feed**: Ihre Schichten in Ihrer Kalender-App, und Erinnerungen, bevor sie beginnen |
-| **Profil** | **Benutzerdefinierte Felder**: Angaben, die Ihr Projekt von seinen Mitgliedern erfragt |
+| **Erste Schritte** | **Geführtes Onboarding**: eine Schritt-für-Schritt-Einführung, wie OneUptime Sie erreicht; **Einrichtungs-Checkliste**: was noch einzurichten ist, in der Reihenfolge, die zählt |
+| **Warnungen & Benachrichtigungen** | **Benachrichtigungsmethoden**, **Wie ich erreichbar bin**, **Benachrichtigungseinstellungen** und **E-Mail-Einstellungen**, wo Sie festlegen, wie viele E-Mails Ihre Neuigkeiten ergeben |
+| **Alarmierung und Anrufe** | **Bereitschaftsprotokolle**: jeder Alarm an Sie in diesem Projekt, und was gesendet wurde; **Eingehende Telefonnummern**: die Nummer, unter der eine Richtlinie für eingehende Anrufe Sie anruft |
+| **Profil und Kalender** | **Kalender-Feed**: Ihre Schichten in Ihrer Kalender-App, und Erinnerungen, bevor sie beginnen; **Benutzerdefinierte Felder**: Angaben, die Ihr Projekt von seinen Mitgliedern erfragt |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**: Ihr eigenes Konto, in jedem Arbeitsbereich, den das Projekt verbunden hat |
 
 **Erste Schritte** und **Warnungen & Benachrichtigungen** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** erscheint nur, wenn das Projekt Slack, Microsoft Teams oder Mattermost verbunden hat.
 
-Projekteigentümer und Admins können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Bereitschaftsregeln**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können.
+Projektinhaber und Projektadministratoren können Ihre Einrichtung ebenfalls ansehen: Unter **Benutzer** öffnen sie Ihre Zeile und deren Abschnitt **Bereitschaft**, mit **Einsatzbereitschaft**, **Benachrichtigungsmethoden** und **Wie ich erreichbar bin**. Sie können dort eine Methode für Sie hinzufügen, aber der Code geht an die Methode selbst, sodass nur Sie sie verifizieren können.
 
 ## Womit Sie starten
 
 Wenn Sie einem Projekt mit einer verifizierten Anmelde-E-Mail beitreten, richtet OneUptime Sie so ein, dass ein Alarm Sie immer erreichen kann:
 
 1. Ihre Anmelde-E-Mail wird als verifizierte E-Mail-Methode hinzugefügt.
-2. Für jeden Schweregrad, auf jedem der vier Tabs der **Bereitschaftsregeln**, schickt Ihnen eine Regel eine E-Mail, sobald Sie alarmiert werden.
+2. Für jeden Schweregrad, auf jedem der vier Tabs der **Wie ich erreichbar bin**, schickt Ihnen eine Regel eine E-Mail, sobald Sie alarmiert werden.
 3. Eine Reihe von Neuigkeiten zu dem, was Ihnen gehört, und zu Ihren Schichten ist per E-Mail eingeschaltet. Siehe [Benachrichtigungseinstellungen](/docs/notifications/notification-settings#was-für-ein-neues-mitglied-eingeschaltet-ist).
 
-Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel für jeden Schweregrad, die gesendet wird, sobald Sie alarmiert werden. Eine Telefonnummer für SMS zu verifizieren heißt also, dass jeder Alarm Ihnen auch eine SMS schickt. Um SMS nur für kritische Alarme zu behalten, löschen Sie die SMS-Regeln der anderen Schweregrade. Siehe [Persönliche Bereitschaftsregeln](/docs/notifications/on-call-rules#die-regeln-mit-denen-sie-starten).
+Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel für jeden Schweregrad, die gesendet wird, sobald Sie alarmiert werden. Eine Telefonnummer für SMS zu verifizieren heißt also, dass jeder Alarm Ihnen auch eine SMS schickt. Um SMS nur für kritische Alarme zu behalten, löschen Sie die SMS-Regeln der anderen Schweregrade. Siehe [Wie ich erreichbar bin](/docs/notifications/on-call-rules#die-regeln-mit-denen-sie-starten). Hat Ihr Projekt einen Standardablauf, folgen Ihre E-Mail und jede Methode, die Sie verifizieren, stattdessen ihm: siehe [Der Standardablauf](/docs/notifications/on-call-rules#der-standardablauf).
 
 ## Die Einrichtungs-Checkliste
 
@@ -71,7 +70,7 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 | Abschnitt | Was er prüft |
 | --- | --- |
 | **Damit wir Sie erreichen können** | Sie haben eine Methode, jede hinzugefügte Methode ist verifiziert, und mindestens eine davon liegt auf einem Kanal, den das Projekt eingeschaltet hat |
-| **Wie Sie alarmiert werden möchten** | Jeder Schweregrad hat eine Regel, auf jedem der vier Tabs der **Bereitschaftsregeln** |
+| **Wie Sie alarmiert werden möchten** | Jeder Schweregrad hat eine Regel, auf jedem der vier Tabs der **Wie ich erreichbar bin** |
 | **Auf dem Laufenden bleiben** | Sie erfahren, wann eine Schicht beginnt, und hinter jedem Kanal, den Sie in den **Benachrichtigungseinstellungen** eingeschaltet haben, steht eine verifizierte Methode |
 | **Wünschenswert** | Eine Nummer für eingehende Anrufe, Ihre Slack- und Microsoft Teams-Konten, ein Kalender-Link und Ihre Profilfelder |
 
@@ -86,6 +85,10 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 | **Noch kann Sie nichts erreichen** | Keine Ihrer Methoden kann genutzt werden: Keine ist verifiziert, oder jede verifizierte liegt auf einem Kanal, den dieses Projekt ausgeschaltet hat |
 | **Sie sind eingerichtet und haben gerade keine Bereitschaft** | Alles ist bereit für den Tag, an dem eine Richtlinie Sie nennt |
 
+Solange ein Schritt offen ist, öffnen sich die **Benutzereinstellungen** auf dieser Checkliste, und auf **Benachrichtigungsmethoden**, sobald nichts Wesentliches mehr offen ist. Ein Link zu einer anderen Seite der **Benutzereinstellungen** öffnet weiterhin diese Seite.
+
+Wenn Sie in einer Bereitschaftsrichtlinie stehen und Ihre Einrichtung nicht fertig ist, zeigt die Glocke oben auf jeder Seite **Richten Sie Ihre Benachrichtigungen fertig ein**, und warum: Nichts kann Sie erreichen, ein Schweregrad hat keine Regel, oder Ihr Projekt verlangt eine Telefonmethode, die Sie nicht verifiziert haben. Sie öffnet diese Checkliste, oder **Wie ich erreichbar bin** für das Telefon. **Eine Woche ausblenden** blendet sie in diesem Browser aus, und sie verschwindet von selbst, sobald Ihre Einrichtung fertig ist.
+
 ## Wenn keine Regel passt
 
 Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie keine Regel haben, etwa für einen Schweregrad, der nach Ihrem Beitritt hinzugekommen ist. OneUptime alarmiert Sie trotzdem, über das, was Sie verifiziert haben:
@@ -94,16 +97,33 @@ Ein Alarm kann Sie für eine Art und einen Schweregrad erreichen, für die Sie k
 2. Wenn Sie keine davon haben, eine kostenpflichtige Methode, in dieser Reihenfolge: SMS, ein Telefonanruf, WhatsApp, Telegram. Es ist die erste, die Sie verifiziert haben, auf einem Kanal, den das Projekt eingeschaltet hat.
 3. Wenn Sie auch davon keine haben, ein Webhook.
 
-Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Eigentümer des Projekts, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Persönliche Bereitschaftsregeln](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
+Sie erhalten darüber eine E-Mail, ebenso die Eigentümer der Bereitschaftsrichtlinie, oder die Projektinhaber, wenn die Richtlinie keine hat. Ist gar nichts verifiziert, kann der Alarm nicht zugestellt werden, und die E-Mail sagt stattdessen das. Diese E-Mails werden zurückgehalten, solange weitere Alarme eintreffen, sodass ein Sturm von Alarmen kein Sturm von E-Mails wird. Wie Sie die fehlende Regel hinzufügen, steht unter [Wie ich erreichbar bin](/docs/notifications/on-call-rules#wenn-ein-schweregrad-keine-regel-hat).
+
+## Die Sprache Ihrer Alarme
+
+Ihre Alarme werden in Ihrer Sprache geschrieben: der, die Sie im Sprachmenü unten auf jeder Seite wählen, oder unter **Sprache** im **Benutzerprofil**. Bis Sie eine wählen, sind sie auf Englisch.
+
+| Kanal | Sprache |
+| --- | --- |
+| E-Mail, SMS, Push-Benachrichtigungen und Telegram | Ihre Sprache |
+| Ihre eigenen Nachrichten in Slack, Microsoft Teams und Mattermost | Ihre Sprache |
+| Telefonanrufe | Ihre Sprache, wenn das Twilio-Konto, das anruft, mit einer der Stimmen von OneUptime spricht; sonst Englisch. Siehe [Was ein Anruf sagt](/docs/notifications/on-call-rules#was-ein-anruf-sagt) |
+| WhatsApp | Englisch |
+
+Was sich ändert, sind die Worte von OneUptime: Betreffzeilen, Überschriften, Schaltflächen und Sätze sowie die Namen, mit denen jedes neue Projekt startet, etwa Identifiziert und Kritischer Vorfall. Was Ihr Team geschrieben hat, bleibt, wie es geschrieben wurde: Titel, Beschreibungen, Grundursachen und die Namen von Projekten, Teams und Status, die Ihr Projekt selbst benannt hat. Eine SMS in einer Sprache mit eigener Schrift, etwa Russisch, Japanisch oder Persisch, braucht mehr Teile als eine auf Englisch.
 
 ## Fehlerbehebung
 
 :::details Ich hatte Bereitschaft, aber nichts hat mich erreicht
-Öffnen Sie **Benutzereinstellungen → Bereitschaftsprotokolle**. Keine Zeile für den Vorfall bedeutet, dass seine Bereitschaftsrichtlinie Sie nie alarmiert hat: Prüfen Sie ihre Eskalationsregeln und wer Bereitschaft hatte. Bei einer Zeile mit dem Status **Fehler** sagt **Statusmeldung anzeigen**, warum, etwa ein Kanal, den das Projekt ausgeschaltet hat. Prüfen Sie dann, ob Ihre Methoden verifiziert sind und ob **Ihre Einrichtungs-Checkliste** unter **Damit wir Sie erreichen können** nichts mehr offen hat.
+Öffnen Sie **Benutzereinstellungen → Alarmierung und Anrufe → Bereitschaftsprotokolle**. Keine Zeile für den Vorfall bedeutet, dass seine Bereitschaftsrichtlinie Sie nie alarmiert hat: Prüfen Sie ihre Eskalationsregeln und wer Bereitschaft hatte. Bei einer Zeile mit dem Status **Fehler** sagt **Statusmeldung anzeigen**, warum, etwa ein Kanal, den das Projekt ausgeschaltet hat. Prüfen Sie dann, ob Ihre Methoden verifiziert sind und ob **Ihre Einrichtungs-Checkliste** unter **Damit wir Sie erreichen können** nichts mehr offen hat.
 :::
 
 :::details Ich bekomme E-Mails zu Datensätzen, nach denen ich nie gefragt habe
-Sie sind Eigentümer des Datensatzes, direkt oder über ein Team, oder der Datensatz hat keine Eigentümer und Sie sind ein Projekteigentümer. Schalten Sie das Ereignis unter **Benutzereinstellungen → Benachrichtigungseinstellungen** aus, oder verringern Sie die Menge unter **Benutzereinstellungen → E-Mail-Einstellungen**.
+Sie sind Eigentümer des Datensatzes, direkt oder über ein Team, oder der Datensatz hat keine Eigentümer und Sie sind ein Projektinhaber. Schalten Sie das Ereignis unter **Benutzereinstellungen → Benachrichtigungseinstellungen** aus, oder verringern Sie die Menge unter **Benutzereinstellungen → E-Mail-Einstellungen**.
+:::
+
+:::details Meine Alarme sind auf Englisch, das Dashboard aber nicht
+Das Dashboard folgt Ihrem Browser, bis Sie eine Sprache wählen. Wählen Sie sie im Sprachmenü unten auf jeder Seite oder unter **Sprache** im **Benutzerprofil**. WhatsApp-Nachrichten bleiben auf Englisch, ebenso Telefonanrufe über ein Twilio-Konto, das seine Standardstimme behält.
 :::
 
 :::details Ich habe eine Telefonnummer hinzugefügt, aber sie steht nicht in meinen Regeln
@@ -114,7 +134,7 @@ Eine Nummer kommt in Ihre Regeln, sobald sie verifiziert ist. Klicken Sie in ihr
 
 :::cards
 - [Benachrichtigungsmethoden](/docs/notifications/notification-methods): Fügen Sie die Adressen hinzu, unter denen OneUptime Sie erreichen darf, und verifizieren Sie sie.
-- [Persönliche Bereitschaftsregeln](/docs/notifications/on-call-rules): Legen Sie fest, welche Methode jeder Alarm versucht, und wann.
+- [Wie ich erreichbar bin](/docs/notifications/on-call-rules): Legen Sie fest, welche Methode jeder Alarm versucht, und wann.
 - [Benachrichtigungseinstellungen](/docs/notifications/notification-settings): Wählen Sie die Neuigkeiten, von denen Sie erfahren, und über welche Kanäle.
 - [Eskalationsregeln](/docs/on-call/escalation-rules): Wie eine Bereitschaftsrichtlinie Stufe für Stufe entscheidet, wer alarmiert wird.
 :::

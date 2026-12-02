@@ -192,6 +192,7 @@ import { getSsoProviderFormSteps } from "../../../UI/Components/Sso/SsoProviderF
 import { TeamPermissionGrant } from "../../../UI/Utils/GrantablePermission";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 import {
   ADMIN,
@@ -249,22 +250,22 @@ interface Caller {
 
 const CALLERS: Array<Caller> = [
   {
-    name: "a project owner",
+    name: "a Project Owner",
     rows: [allow(Permission.ProjectOwner)],
     grantable: PROJECT_TEAMS,
   },
   {
-    name: "a project admin",
+    name: "a Project Admin",
     rows: [allow(Permission.ProjectAdmin)],
     grantable: [ADMIN, READERS],
   },
   {
-    name: "a project admin who is also in Members",
+    name: "a Project Admin who is also in Members",
     rows: [allow(Permission.ProjectAdmin), allow(Permission.ProjectMember)],
     grantable: [ADMIN, MEMBERS, FRONTEND, READERS],
   },
   {
-    name: "a project owner blocked from Project Owner, who is also an admin",
+    name: "a Project Owner blocked from Project Owner, who is also an admin",
     rows: [
       allow(Permission.ProjectOwner),
       block(Permission.ProjectOwner),
@@ -357,6 +358,17 @@ beforeEach(() => {
   // Each case signs in someone else: nothing read for another case is kept.
   clearSsoTeamGrantsCache();
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+
+  /*
+   * An SSO provider's name is one of its kind in its project, so its form asks
+   * the server, a moment after a name is typed, whether another provider has it
+   * (DuplicateNameNotice, #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
 });
 
 afterEach(() => {
@@ -822,7 +834,7 @@ describe("the note under Teams", () => {
 
     expect(note).toHaveAttribute("role", "note");
     expect(note).toHaveTextContent(
-      "You can't add people to Owners through this provider: it gives more access than you have. Choose teams you could invite someone to, or ask a project owner to save this provider.",
+      "You can't add people to Owners through this provider: it gives more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save this provider.",
     );
   });
 
@@ -901,7 +913,7 @@ describe("the note under Teams", () => {
   });
 
   test.each([
-    ["a project owner", false],
+    ["a Project Owner", false],
     ["a master admin", true],
   ])(
     "%s is never warned, and nothing is read for them",
@@ -1078,7 +1090,7 @@ describe("in the SAML provider form", () => {
     });
   }
 
-  test("a project admin who starts a provider on Owners is told on Sign-in", async () => {
+  test("a Project Admin who starts a provider on Owners is told on Sign-in", async () => {
     signIn(CALLERS[1]!);
 
     await renderForm({
@@ -1203,7 +1215,7 @@ describe("in the SAML provider form", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("a project owner sees no note", async () => {
+  test("a Project Owner sees no note", async () => {
     signIn(CALLERS[0]!);
 
     await renderForm({
@@ -1256,9 +1268,9 @@ describe("the note's words in every language", () => {
     "../../../../App/FeatureSet/Dashboard/src/Locales",
   );
   const OTHER: string =
-    "You can't add people to {{teams}} through this provider: they give more access than you have. Choose teams you could invite someone to, or ask a project owner to save this provider.";
+    "You can't add people to {{teams}} through this provider: they give more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save this provider.";
   const ONE: string =
-    "You can't add people to {{teams}} through this provider: it gives more access than you have. Choose teams you could invite someone to, or ask a project owner to save this provider.";
+    "You can't add people to {{teams}} through this provider: it gives more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save this provider.";
   const SWITCH_OFF: string =
     "Switching it off, with nothing else changed, is still allowed.";
 
@@ -1286,7 +1298,7 @@ describe("the note's words in every language", () => {
         return file.replace(/\.json$/, "");
       });
 
-    expect(languages).toHaveLength(16);
+    expect(languages).toHaveLength(17);
 
     for (const language of languages) {
       const entries: Record<string, string> = readLocale(language);

@@ -1,28 +1,41 @@
 import { Command, Option } from "commander";
 import { ResourceInfo, ResolvedCredentials } from "../Types/CLITypes";
 import { executeApiRequest, ApiOperation } from "../Core/ApiClient";
+import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
+import Headers from "Common/Types/API/Headers";
 import { CLIOptions, getResolvedCredentials } from "../Core/ConfigManager";
 import {
   createJsonOption,
   createOutputOption,
   formatOutput,
   isJsonOutputRequested,
+  printInfo,
   printSuccess,
   printWarning,
   resolveOutputFormat,
 } from "../Core/OutputFormatter";
 import { handleError } from "../Core/ErrorHandler";
 import {
+  confirmAction,
+  isInteractiveTerminal,
+} from "../Utils/InteractivePrompt";
+import {
   generateAllFieldsSelect,
   generateSelectFromFields,
   getRefusedSelectColumn,
 } from "../Utils/SelectFieldGenerator";
+import {
+  addDeleteChoiceFlags,
+  getDeleteChoicesRefusalHint,
+  readDeleteChoiceFlags,
+} from "../Utils/DeleteChoiceFlags";
 import { addFieldFlags, readFieldFlags } from "../Utils/FieldFlags";
 import { resolvePeople, ResolvedPeople } from "../Utils/People";
 import { printResourceFields } from "../Utils/ResourceFieldsTable";
 import { describeResource } from "../Utils/ResourceFields";
 import { getParentOptions } from "../Utils/CommandOptions";
 import { registerActionCommands } from "./ActionCommands";
+import { registerCloudCostCommands } from "./CloudCostCommands";
 import { DatabaseBaseModelType } from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import {
   CLI_FIELDS_SUBCOMMAND,
@@ -441,6 +454,8 @@ function registerCreateCommand(
             missingMessage: `Give the new ${resource.singularName}'s fields: with their flags (\`oneuptime ${resource.name} create --help\` lists them), or as JSON with --data or --file.`,
           });
 
+          let fieldsLeftOut: Array<string> = [];
+
           const result: JSONValue = await executeApiRequest({
             apiUrl: creds.apiUrl,
             apiKey: creds.apiKey,
@@ -448,10 +463,24 @@ function registerCreateCommand(
             operation: "create" as ApiOperation,
             data: write.data,
             miscDataProps: write.miscDataProps,
+            onAnswerHeaders: (headers: Headers): void => {
+              fieldsLeftOut = FieldsLeftOut.fromHeaders(headers);
+            },
           });
 
           // eslint-disable-next-line no-console
           console.log(formatOutput(result, resolveOutputFormat(cmd)));
+
+          /*
+           * What the create left out because only OneUptime writes it, as
+           * a copy of a record read before carries it (#10136): on
+           * standard error, so standard output holds only the record.
+           */
+          const leftOut: string | null = FieldsLeftOut.getNote(fieldsLeftOut);
+
+          if (leftOut) {
+            printWarning(leftOut);
+          }
         } catch (error) {
           handleError(error, {
             resource: resource.name,
@@ -515,41 +544,103 @@ function registerDeleteCommand(
   resourceCmd: Command,
   resource: ResourceInfo,
 ): void {
-  resourceCmd
+  const command: Command = resourceCmd
     .command("delete <id>")
     .description(`Delete ${withIndefiniteArticle(resource.singularName)}`)
     .option("--force", "Skip confirmation")
+    .option("-y, --yes", "Skip confirmation (alias for --force)");
+
+  /*
+   * What the delete says besides the record, for a resource whose delete
+   * takes it: what the workflows that run as a custom role run as instead
+   * (Utils/DeleteChoiceFlags, #9949).
+   */
+  addDeleteChoiceFlags(command, resource);
+
+  command
     .addOption(createOutputOption())
     .addOption(createJsonOption())
-    .action(async (id: string, _options: { force?: boolean }, cmd: Command) => {
-      try {
-        const parentOpts: CLIOptions = getParentOptions(resourceCmd);
-        const creds: ResolvedCredentials = getResolvedCredentials(parentOpts);
+    .action(
+      async (
+        id: string,
+        options: { force?: boolean; yes?: boolean } & Record<string, unknown>,
+        cmd: Command,
+      ) => {
+        // Sent only when given: a delete that says nothing sends no body.
+        let miscDataProps: JSONObject = {};
 
-        await executeApiRequest({
-          apiUrl: creds.apiUrl,
-          apiKey: creds.apiKey,
-          apiPath: resource.apiPath,
-          operation: "delete" as ApiOperation,
-          id,
-        });
+        try {
+          miscDataProps = readDeleteChoiceFlags({ resource, options, id });
 
-        if (isJsonOutputRequested(cmd)) {
-          // eslint-disable-next-line no-console
-          console.log(
-            formatOutput({ _id: id, deleted: true }, resolveOutputFormat(cmd)),
+          const parentOpts: CLIOptions = getParentOptions(resourceCmd);
+          const creds: ResolvedCredentials = getResolvedCredentials(parentOpts);
+
+          const skipConfirmation: boolean = Boolean(
+            options.force || options.yes,
           );
-          return;
-        }
 
-        printSuccess(`${resource.singularName} ${id} deleted successfully.`);
-      } catch (error) {
-        handleError(error, {
-          resource: resource.name,
-          operation: CliOperation.Delete,
-        });
-      }
-    });
+          if (!skipConfirmation) {
+            if (!isInteractiveTerminal()) {
+              throw new Error(
+                `Refusing to delete ${resource.singularName} ${id} in non-interactive mode without --force (or --yes).`,
+              );
+            }
+
+            const confirmed: boolean = await confirmAction(
+              `Delete ${resource.singularName} ${id}? This cannot be undone.`,
+            );
+
+            if (!confirmed) {
+              if (isJsonOutputRequested(cmd)) {
+                // eslint-disable-next-line no-console
+                console.log(
+                  formatOutput(
+                    { _id: id, deleted: false, cancelled: true },
+                    resolveOutputFormat(cmd),
+                  ),
+                );
+                return;
+              }
+
+              printInfo("Deletion cancelled.");
+              return;
+            }
+          }
+
+          await executeApiRequest({
+            apiUrl: creds.apiUrl,
+            apiKey: creds.apiKey,
+            apiPath: resource.apiPath,
+            operation: "delete" as ApiOperation,
+            id,
+            miscDataProps,
+          });
+
+          if (isJsonOutputRequested(cmd)) {
+            // eslint-disable-next-line no-console
+            console.log(
+              formatOutput(
+                { _id: id, deleted: true },
+                resolveOutputFormat(cmd),
+              ),
+            );
+            return;
+          }
+
+          printSuccess(`${resource.singularName} ${id} deleted successfully.`);
+        } catch (error) {
+          handleError(error, {
+            resource: resource.name,
+            operation: CliOperation.Delete,
+            hint: getDeleteChoicesRefusalHint({
+              error,
+              resource,
+              sent: miscDataProps,
+            }),
+          });
+        }
+      },
+    );
 }
 
 function registerCountCommand(
@@ -676,6 +767,8 @@ export function addResourceSubcommands(resourceCmd: Command): void {
 
   registerFieldsCommand(resourceCmd, resource);
   registerActionCommands(resourceCmd, resource);
+  // Cloud costs broken down and exported (#11009).
+  registerCloudCostCommands(resourceCmd, resource);
   addFieldFlagsWhenRun(resourceCmd, resource);
 }
 

@@ -2,6 +2,9 @@
 
 Un metodo di notifica è un indirizzo su cui OneUptime può raggiungervi in un progetto: un indirizzo e-mail, un numero di telefono per SMS o chiamate, un numero WhatsApp, un account Telegram, il vostro account Slack, Microsoft Teams o Mattermost, un telefono o un browser per le notifiche push, oppure un webhook. Li aggiungete in **Impostazioni utente → Metodi di notifica**, li verificate, e OneUptime inizia subito a usarli per le vostre chiamate.
 
+> [!TIP]
+> Prima volta qui? Inizia dalla guida: [Essere avvisati per chiamata, SMS o push](/docs/guides/paging).
+
 :::cards
 - [Scegliere un metodo](#scegliere-un-metodo): Cosa serve a ogni metodo, e come viene verificato.
 - [Aggiungere e verificare un metodo](#aggiungere-e-verificare-un-metodo): E-mail, SMS, chiamate e WhatsApp, con un codice di 6 cifre.
@@ -33,8 +36,8 @@ Ogni scheda dei **Metodi di notifica** contiene uno o più riquadri, uno per tip
 | **Numeri di telefono per le notifiche tramite chiamata** | **Contatto diretto** | Un numero di telefono | Un codice letto in una chiamata, o nessuno per un numero verificato per gli SMS |
 | **Numeri WhatsApp per le notifiche** | **Contatto diretto** | Un numero WhatsApp | Un codice su WhatsApp |
 | **Account Telegram per le notifiche** | **Contatto diretto** | Il vostro account Telegram | Un messaggio al bot di OneUptime |
-| **Slack Account for Notifications** | **App dell'area di lavoro** | Il vostro account Slack | Collegare il vostro account all'area di lavoro del progetto |
-| **Microsoft Teams Account for Notifications** | **App dell'area di lavoro** | Il vostro account Microsoft Teams | Collegare il vostro account all'area di lavoro del progetto |
+| **Account Slack per le notifiche** | **App dell'area di lavoro** | Il vostro account Slack | Collegare il vostro account all'area di lavoro del progetto |
+| **Account Microsoft Teams per le notifiche** | **App dell'area di lavoro** | Il vostro account Microsoft Teams | Collegare il vostro account all'area di lavoro del progetto |
 | **Account Mattermost per le notifiche** | **App dell'area di lavoro** | Il vostro account Mattermost | Collegare il vostro account all'area di lavoro del progetto |
 | **Dispositivi per notifiche push** | **Notifiche push** | Un telefono con l'app OneUptime On-Call, o un browser | Registrare il dispositivo |
 | **Webhook per le notifiche** | **Webhook** | Un endpoint HTTPS vostro | Nessuno |
@@ -64,7 +67,7 @@ La riga ora risulta **Verificato**. Avete chiuso la finestra troppo presto? Fate
 :::
 
 - Un codice vale 15 minuti. Cinque tentativi sbagliati lo annullano, e ne serve uno nuovo.
-- **Send a new code**, oppure **Call me with a new code** per un numero per chiamate, si trova nella finestra. Potete chiederne uno un minuto dopo il precedente.
+- **Invia un nuovo codice**, oppure **Chiamami con un nuovo codice** per un numero per chiamate, si trova nella finestra. Potete chiederne uno un minuto dopo il precedente.
 - Un numero verificato per gli SMS è verificato anche per le chiamate. Aggiungerlo in **Numeri di telefono per le notifiche tramite chiamata** non richiede un codice, e verificare un numero SMS verifica anche il numero per chiamate che avete aggiunto per esso.
 - La vostra e-mail di accesso è già lì, verificata, dal giorno in cui siete entrati nel progetto.
 
@@ -77,11 +80,11 @@ In **Account Telegram per le notifiche**, fate clic su **Aggiungi: Account Teleg
 
 ### Scrivete al bot
 
-Fate clic su **Verifica** nella nuova riga. La finestra **Verifica account Telegram** vi offre tre modi per raggiungere il bot di OneUptime: scansionare il codice QR con il telefono, fare clic su **Open in Telegram**, oppure cercare il bot in Telegram e inviargli il comando `/start` mostrato nella finestra.
+Fate clic su **Verifica** nella nuova riga. La finestra **Verifica account Telegram** vi offre tre modi per raggiungere il bot di OneUptime: scansionare il codice QR con il telefono, fare clic su **Apri in Telegram**, oppure cercare il bot in Telegram e inviargli il comando `/start` mostrato nella finestra.
 
 ### Confermate
 
-Tornati in OneUptime, fate clic su **I've sent the message — check**. Appena il bot riceve il vostro messaggio, l'account è verificato.
+Tornati in OneUptime, fate clic su **Ho inviato il messaggio: verifica**. Appena il bot riceve il vostro messaggio, l'account è verificato.
 :::
 
 **Ruota il codice** crea un nuovo codice per un account non ancora verificato. Il codice QR e il link aperti prima smettono di funzionare. Su un OneUptime self-hosted, l'amministratore del server collega un bot Telegram prima che chiunque possa collegare un account.
@@ -89,8 +92,8 @@ Tornati in OneUptime, fate clic su **I've sent the message — check**. Appena i
 ## Slack, Microsoft Teams e Mattermost
 
 1. Collegate il vostro account all'area di lavoro del progetto: **Impostazioni utente → Area di lavoro → Slack**, **Microsoft Teams** oppure **Mattermost**. Vedete [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) e [Mattermost](/docs/workspace-connections/mattermost).
-2. Nella scheda **App dell'area di lavoro**, fate clic su **Add Slack Account**, **Add Microsoft Teams Account** o **Aggiungi account Mattermost**. L'account risulta verificato appena viene aggiunto.
-3. Fate clic su **Send Test Message** nella sua riga. Le chiamate arrivano come messaggi diretti dall'app di OneUptime o, in Mattermost, dal bot del progetto.
+2. Nella scheda **App dell'area di lavoro**, fate clic su **Aggiungi account Slack**, **Aggiungi account Microsoft Teams** o **Aggiungi account Mattermost**. L'account risulta verificato appena viene aggiunto.
+3. Fate clic su **Invia messaggio di prova** nella sua riga. Le chiamate arrivano come messaggi diretti dall'app di OneUptime o, in Mattermost, dal bot del progetto.
 
 ## Notifiche push
 
@@ -164,13 +167,15 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Un webhook non richiede verifica, quindi aggiungerlo aggiunge subito le sue regole. Gli indirizzi privati e interni vengono rifiutati, a meno che l'amministratore di un server self-hosted non li consenta: vedete [Accesso alla rete privata](/docs/self-hosted/private-network-access#webhook-e-workflow).
+Un webhook non richiede verifica, quindi aggiungerlo aggiunge subito le sue regole. Gli indirizzi privati e interni vengono rifiutati, a meno che l'amministratore di un server self-hosted non li consenta: vedete [Accesso alla rete privata](/docs/self-hosted/private-network-access#webhook-e-flussi-di-lavoro).
+
+L'indirizzo del vostro webhook è memorizzato cifrato, e solo voi lo rileggete: un indirizzo Slack, Microsoft Teams o Discord contiene un segreto, e chiunque lo abbia può inviare al vostro endpoint. Le vostre regole di notifica indicano il webhook con il suo **Nome**, e i log dei webhook del progetto conservano dell'indirizzo solo lo schema e l'host.
 
 ## Attivare un canale per il progetto
 
 **SMS**, **Chiamate telefoniche**, **WhatsApp** e **Telegram** partono disattivati in ogni nuovo progetto, perché ogni messaggio costa: su OneUptime Cloud si paga con il saldo del progetto, mentre SMS e chiamate passano dall'account Twilio del progetto quando quello predefinito li invia. E-mail, push, Slack, Microsoft Teams, Mattermost e webhook sono sempre attivi.
 
-Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metodo: il suo riquadro non ha un pulsante per aggiungere, e dice chi può attivarlo. Lo attiva un proprietario del progetto, un **Amministratore della fatturazione** o qualcuno con **Manage Billing**, nel riquadro **Canali di notifica** di **Impostazioni del progetto → Notifiche → Impostazioni notifiche**. Un amministratore del progetto non può. Su un OneUptime self-hosted, SMS e chiamate richiedono inoltre un account Twilio o un gateway proprio, e Telegram un bot collegato dall'amministratore del server; vedete [Integrazione Twilio](/docs/self-hosted/twilio-integration) e [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway).
+Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metodo: il suo riquadro non ha un pulsante per aggiungere, e dice chi può attivarlo. Lo attiva un Proprietario del progetto, un **Amministratore della fatturazione** o qualcuno con **Manage Billing**, nel riquadro **Canali di notifica** di **Impostazioni del progetto → Notifiche → Canali di notifica**. Un Amministratore del progetto non può. Su un OneUptime self-hosted, SMS e chiamate richiedono inoltre un account Twilio o un gateway proprio, e Telegram un bot collegato dall'amministratore del server; vedete [Integrazione Twilio](/docs/self-hosted/twilio-integration) e [Gateway per SMS e chiamate](/docs/self-hosted/sms-and-call-gateway).
 
 ## Eliminare un metodo
 
@@ -183,21 +188,25 @@ Quel canale è disattivato in questo progetto. Il riquadro dice chi può attivar
 :::
 
 :::details Il codice non è mai arrivato
-Le e-mail possono richiedere qualche minuto, e a volte finiscono nello spam; gli SMS possono richiedere un minuto. Aspettate un minuto, poi fate clic su **Send a new code** nella finestra. **Impostazioni del progetto → Notifiche → Registri di notifica** mostra cosa è successo al messaggio.
+Le e-mail possono richiedere qualche minuto, e a volte finiscono nello spam; gli SMS possono richiedere un minuto. Aspettate un minuto, poi fate clic su **Invia un nuovo codice** nella finestra. **Impostazioni del progetto → Notifiche → Log di notifica** mostra cosa è successo al messaggio. Chi può leggere quei log vede **Apri i Log di notifica** sotto il codice, che apre la scheda del messaggio; agli altri viene detto di chiedere a un Proprietario del progetto o Amministratore del progetto.
 :::
 
 :::details L'aggiunta del mio account Slack non riesce
-Collegate prima il vostro account in **Impostazioni utente → Area di lavoro → Slack**, poi fate di nuovo clic su **Add Slack Account**. La finestra di errore ha un pulsante che vi porta lì.
+Collegate prima il vostro account in **Impostazioni utente → Area di lavoro → Slack**, poi fate di nuovo clic su **Aggiungi account Slack**. La finestra di errore ha un pulsante che vi porta lì.
 :::
 
 :::details Il mio telefono non riceve notifiche push
 Controllate che il telefono compaia in **Dispositivi per notifiche push**, e inviategli una **Notifica di test**. Vedete [FAQ e risoluzione dei problemi](/docs/mobile-desktop-apps/faq-troubleshooting#notifiche).
 :::
 
+### La pagina dice che questo server non può inviare SMS
+
+Il tuo server al momento non ha un modo funzionante per inviare SMS o fare chiamate: non è configurato nulla, oppure ciò che è configurato non funziona. Finché non funziona, la pagina lo dice e non puoi aggiungere un numero per questo. Chiedi all'amministratore del tuo server, che al suo posto vede un link alle impostazioni. Un progetto con la propria configurazione Twilio invia tramite quella e non ne risente. Per l'email vale lo stesso.
+
 ## Passi successivi
 
 :::cards
-- [Regole di reperibilità personali](/docs/notifications/on-call-rules): Decidete quale metodo prova ogni chiamata, e quando.
+- [Come contattarmi](/docs/notifications/on-call-rules): Decidete quale metodo prova ogni chiamata, e quando.
 - [Impostazioni notifiche](/docs/notifications/notification-settings): Scegliete gli aggiornamenti di cui venite a sapere, e su quali canali.
 - [Panoramica delle app](/docs/mobile-desktop-apps/index): Ricevete le chiamate sul telefono o sul computer.
 - [Come OneUptime vi raggiunge](/docs/notifications/index): Come si combinano metodi, regole e impostazioni.

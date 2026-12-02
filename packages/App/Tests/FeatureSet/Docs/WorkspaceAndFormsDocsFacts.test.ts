@@ -1,9 +1,20 @@
 import { DOCS_LANGUAGES, readPage } from "./DocsContentSupport";
-import { dashboardLabel, drawnDashboardLabel } from "./DocsDashboardLabels";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { boldSpans, inlineCode } from "./DocsTranslationChecks";
+import FormSignInCopy from "../../../FeatureSet/Dashboard/src/Components/FormBuilder/FormSignInCopy";
 import FormsCopy from "../../../FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import { PublicAddressCopy } from "../../../FeatureSet/Dashboard/src/Components/CustomDomain/PublicAddressCopy";
 import { RECORD_CHANNEL_TEXT } from "../../../FeatureSet/Dashboard/src/Components/Workspace/RecordChannelMembers";
+import {
+  CHOOSE_UPDATES_TITLE,
+  EVERY_UPDATE_TITLE,
+  KEY_UPDATES_TITLE,
+  isUpdatesEventType,
+} from "../../../FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleUpdatesCopy";
+import NotificationRuleUpdates, {
+  ALWAYS_POSTED_UPDATE_KINDS,
+  NotificationRuleUpdateKind,
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import { AlertEpisodeFeedEventType } from "Common/Models/DatabaseModels/AlertEpisodeFeed";
 import { AlertFeedEventType } from "Common/Models/DatabaseModels/AlertFeed";
@@ -106,6 +117,13 @@ const SOURCES: Record<string, string> = {
   teamsApi: "Common/Server/API/MicrosoftTeamsAPI.ts",
   teamsSignInAuthority: `${WORKSPACE_UTILS}/MicrosoftTeams/MicrosoftTeamsSignInAuthority.ts`,
   summaryTable: `${DASHBOARD}/Components/Workspace/WorkspaceSummaryTable.tsx`,
+  summaryTeamsTeam: `${DASHBOARD}/Components/Workspace/WorkspaceSummaryTeamsTeam.ts`,
+  ruleTestChannel: `${DASHBOARD}/Components/Workspace/WorkspaceRuleTestChannel.ts`,
+  ruleService: "Common/Server/Services/WorkspaceNotificationRuleService.ts",
+  scheduledMaintenanceService:
+    "Common/Server/Services/ScheduledMaintenanceService.ts",
+  monitorService: "Common/Server/Services/MonitorService.ts",
+  onCallPolicyService: "Common/Server/Services/OnCallDutyPolicyService.ts",
   planLeftoverCopy: `${DASHBOARD}/Components/Billing/PlanLeftoverCopy.ts`,
   planLeftoverGate: `${DASHBOARD}/Components/Workspace/WorkspacePlanLeftoverGate.tsx`,
   slackCard: `${DASHBOARD}/Components/Slack/SlackIntegration.tsx`,
@@ -128,6 +146,10 @@ const SOURCES: Record<string, string> = {
   monitorsTeamsPage: `${DASHBOARD}/Pages/Monitor/WorkspaceConnectionMicrosoftTeams.tsx`,
   onCallSlackPage: `${DASHBOARD}/Pages/OnCallDuty/WorkspaceConnectionSlack.tsx`,
   onCallTeamsPage: `${DASHBOARD}/Pages/OnCallDuty/WorkspaceConnectionMicrosoftTeams.tsx`,
+  sloSideMenu: `${DASHBOARD}/Pages/Slo/SideMenu.tsx`,
+  sloSlackPage: `${DASHBOARD}/Pages/Slo/WorkspaceConnectionSlack.tsx`,
+  sloTeamsPage: `${DASHBOARD}/Pages/Slo/WorkspaceConnectionMicrosoftTeams.tsx`,
+  sloMattermostPage: `${DASHBOARD}/Pages/Slo/WorkspaceConnectionMattermost.tsx`,
   eventVideoCallsCard: `${DASHBOARD}/Components/VideoCall/EventVideoCallsCard.tsx`,
   videoCallConnectionsTable: `${DASHBOARD}/Components/VideoCall/VideoCallConnectionsTable.tsx`,
   videoCallOAuthConnectModal: `${DASHBOARD}/Components/VideoCall/VideoCallOAuthConnectModal.tsx`,
@@ -135,12 +157,17 @@ const SOURCES: Record<string, string> = {
   startVideoCallModal: `${DASHBOARD}/Components/VideoCall/StartVideoCallModal.tsx`,
   questionPalette: `${DASHBOARD}/Components/FormBuilder/Builder/QuestionPalette.tsx`,
   questionCard: `${DASHBOARD}/Components/FormBuilder/Builder/QuestionCard.tsx`,
+  formBuilder: `${DASHBOARD}/Components/FormBuilder/Builder/FormBuilder.tsx`,
+  leaveQuestion: `${DASHBOARD}/Components/UnsavedChanges/LeaveWithoutSavingQuestion.tsx`,
   formSharePage: `${DASHBOARD}/Pages/Forms/View/Share.tsx`,
   formStatusCard: `${DASHBOARD}/Components/FormBuilder/FormStatusCard.tsx`,
   formShareLinkCard: `${DASHBOARD}/Components/FormBuilder/FormShareLinkCard.tsx`,
+  formSignInCard: `${DASHBOARD}/Components/FormBuilder/FormSignInCard.tsx`,
   accountsLocale: "App/FeatureSet/Accounts/src/Locales/en.json",
   oauthState: `${WORKSPACE_UTILS}/WorkspaceOAuthState.ts`,
   slackManifest: `${WORKSPACE_UTILS}/Slack/app-manifest.json`,
+  slackOrganization: `${WORKSPACE_UTILS}/Slack/SlackOrganization.ts`,
+  slackApi: "Common/Server/API/SlackAPI.ts",
   teamsReplies: `${WORKSPACE_UTILS}/MicrosoftTeams/MicrosoftTeamsReplies.ts`,
   teamsIncidentActions: `${WORKSPACE_UTILS}/MicrosoftTeams/Actions/Incident.ts`,
   teamsOnCallActions: `${WORKSPACE_UTILS}/MicrosoftTeams/Actions/OnCallDutyPolicy.ts`,
@@ -160,6 +187,7 @@ const SOURCES: Record<string, string> = {
   videoCallMessages: "Common/Server/Utils/VideoCall/VideoCallMessages.ts",
   videoCallTokenStore:
     "Common/Server/Utils/VideoCall/OAuth/VideoCallOAuthTokenStore.ts",
+  zoomTranscriptReconnectNotice: `${DASHBOARD}/Components/VideoCall/ZoomTranscriptReconnectNotice.tsx`,
   videoCallKeepAliveJob:
     "App/FeatureSet/Workers/Jobs/VideoCall/KeepVideoCallSignInsAlive.ts",
   incidentPage: `${DASHBOARD}/Pages/Incidents/View/Index.tsx`,
@@ -304,6 +332,73 @@ function tableHeaded(
 }
 
 // The line of a piece of markdown that starts with the words given.
+/*
+ * A translated page's section at the place the English page has the
+ * section of this title: the same level-2 heading, counted from the top,
+ * up to the next one. Translated pages lay out their sections as the
+ * English page does, line for line.
+ */
+function sectionWhereEnglishHas(
+  language: string,
+  page: string,
+  englishTitle: string,
+): string {
+  const headings: (markdown: string) => Array<number> = (
+    markdown: string,
+  ): Array<number> => {
+    return markdown
+      .split("\n")
+      .map((line: string, index: number): number => {
+        return line.startsWith("## ") ? index : -1;
+      })
+      .filter((index: number): boolean => {
+        return index >= 0;
+      });
+  };
+
+  const english: Array<string> = englishPage(page).split("\n");
+  const englishAt: number = headings(englishPage(page)).findIndex(
+    (index: number): boolean => {
+      return english[index] === `## ${englishTitle}`;
+    },
+  );
+
+  expect({ page, englishTitle, found: englishAt >= 0 }).toEqual({
+    page,
+    englishTitle,
+    found: true,
+  });
+
+  const markdown: string = readPage(language, page);
+  const lines: Array<string> = markdown.split("\n");
+  const starts: Array<number> = headings(markdown);
+  const start: number = starts[englishAt] as number;
+  const end: number = starts[englishAt + 1] ?? lines.length;
+
+  return lines.slice(start + 1, end).join("\n");
+}
+
+// A translated page's line at the place the English page has this line.
+function lineAtEnglishLine(
+  language: string,
+  page: string,
+  englishStart: string,
+): string {
+  const index: number = englishPage(page)
+    .split("\n")
+    .findIndex((line: string): boolean => {
+      return line.startsWith(englishStart);
+    });
+
+  expect({ page, englishStart, found: index >= 0 }).toEqual({
+    page,
+    englishStart,
+    found: true,
+  });
+
+  return readPage(language, page).split("\n")[index] || "";
+}
+
 function lineStarting(markdown: string, start: string): string {
   const line: string | undefined = markdown
     .split("\n")
@@ -426,7 +521,13 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
   it("finds the Slack, Microsoft Teams and Mattermost pages, and Video Calls, under Project Settings > Workspace, as the settings menu lists them", () => {
     expect(
       menuSectionItems(readSource("settingsSideMenu"), "Workspace"),
-    ).toEqual(["Slack", "Microsoft Teams", "Mattermost", "Video Calls"]);
+    ).toEqual([
+      "Slack",
+      "Microsoft Teams",
+      "Mattermost",
+      "Notification Rules",
+      "Video Calls",
+    ]);
 
     expect(englishPage(SLACK)).toContain(
       "**Project Settings** > **Workspace** > **Slack**",
@@ -523,10 +624,7 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     const missing: Array<string> = DOCS_LANGUAGES.flatMap(
       (language: string): Array<string> => {
         return CONNECT_ENTRY_PAGES.filter((page: string): boolean => {
-          // Persian's incident pages keep the Dashboard's English names.
-          const drawn: string = page.startsWith("incidents/")
-            ? dashboardLabel(language, entry)
-            : drawnDashboardLabel(language, entry);
+          const drawn: string = drawnDashboardLabel(language, entry);
 
           return !readPage(language, page).includes(`**${drawn}**`);
         }).map((page: string): string => {
@@ -547,7 +645,9 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
         teams: "scheduledMaintenanceTeamsPage",
       },
       Monitors: { slack: "monitorsSlackPage", teams: "monitorsTeamsPage" },
-      "On-Call Duty": { slack: "onCallSlackPage", teams: "onCallTeamsPage" },
+      "On-Call": { slack: "onCallSlackPage", teams: "onCallTeamsPage" },
+      // The rules that post SLOs' error budget policy changes.
+      SLOs: { slack: "sloSlackPage", teams: "sloTeamsPage" },
     };
 
     for (const page of CHAT_PAGES) {
@@ -599,11 +699,44 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     }
   });
 
-  it("walks a notification rule's steps as the form does, the Video Call step for incidents and alerts only", () => {
+  it("walks a notification rule's steps as the form does, the Updates step for the rules that choose their updates, the Video Call step for incidents and alerts only", () => {
     const table: string = readSource("ruleTable");
     const steps: Array<string> = formStepTitles(table);
 
-    expect(steps).toEqual(["Basic", "Conditions", "Destination", "Video Call"]);
+    expect(steps).toEqual([
+      "Basic",
+      "Conditions",
+      "Destination",
+      "Updates",
+      "Video Call",
+    ]);
+
+    /*
+     * The Updates step is offered for exactly the rules that choose their
+     * updates (#7581): incidents, alerts, both kinds of episode, scheduled
+     * maintenance, on-call policies (#7549) and security cases (#7936),
+     * which the row names.
+     */
+    expect(table).toContain("...(isUpdatesEventType(props.eventType)");
+    expect(
+      sorted(
+        Object.values(NotificationRuleEventType).filter(
+          (eventType: NotificationRuleEventType): boolean => {
+            return isUpdatesEventType(eventType);
+          },
+        ),
+      ),
+    ).toEqual(
+      sorted([
+        NotificationRuleEventType.Incident,
+        NotificationRuleEventType.Alert,
+        NotificationRuleEventType.IncidentEpisode,
+        NotificationRuleEventType.AlertEpisode,
+        NotificationRuleEventType.ScheduledMaintenance,
+        NotificationRuleEventType.OnCallDutyPolicy,
+        NotificationRuleEventType.SecurityCase,
+      ]),
+    );
 
     // The Video Call step is offered for exactly the incident and alert rules.
     const canStart: string = bracketed(
@@ -640,8 +773,140 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
           return `**${step}**`;
         }),
       );
-      expect(rows[3]?.[1]).toMatch(/^Incidents and alerts only: /);
+      expect(rows[4]?.[1]).toMatch(/^Incidents and alerts only: /);
       expect(rows[0]?.[1]).toBe("**Rule Name** and **Rule Description**.");
+
+      /*
+       * The Updates row: who has the step, and its three choices by name.
+       * It lists kinds of record, so the maintenance one is a maintenance
+       * event, as the rest of the page calls it (#8090).
+       */
+      const updates: string = rows[3]?.[1] || "";
+
+      expect(updates).toMatch(
+        /^Incidents, alerts, episodes, maintenance events, on-call policies and security cases only: /,
+      );
+      expect(boldSpans(updates)).toEqual([
+        EVERY_UPDATE_TITLE,
+        KEY_UPDATES_TITLE,
+        CHOOSE_UPDATES_TITLE,
+      ]);
+
+      // An incident's key updates, as the step lists them.
+      expect(
+        NotificationRuleUpdates.getKeyKinds(NotificationRuleEventType.Incident),
+      ).toEqual([
+        NotificationRuleUpdateKind.ResolvedAndReopened,
+        NotificationRuleUpdateKind.SeverityChanges,
+        NotificationRuleUpdateKind.PublicNotes,
+        NotificationRuleUpdateKind.Postmortem,
+      ]);
+      expect(updates).toContain(
+        "for an incident, its resolution or reopening, severity changes, public notes and the postmortem;",
+      );
+
+      /*
+       * An on-call policy's key updates, which a new on-call policy rule
+       * starts with, where every other new rule starts on every update.
+       */
+      expect(
+        NotificationRuleUpdates.getKeyKinds(
+          NotificationRuleEventType.OnCallDutyPolicy,
+        ),
+      ).toEqual([
+        NotificationRuleUpdateKind.OnCallNow,
+        NotificationRuleUpdateKind.NobodyOnCall,
+      ]);
+      expect(
+        NotificationRuleUpdates.getNewRuleUpdatesToPost(
+          NotificationRuleEventType.OnCallDutyPolicy,
+        ),
+      ).toEqual(
+        NotificationRuleUpdates.getKeyKinds(
+          NotificationRuleEventType.OnCallDutyPolicy,
+        ),
+      );
+      expect(
+        NotificationRuleUpdates.getNewRuleUpdatesToPost(
+          NotificationRuleEventType.Incident,
+        ),
+      ).toBeUndefined();
+      expect(updates).toContain(
+        "a new rule starts with it, except an on-call policy's.",
+      );
+      expect(updates).toContain(
+        "for an on-call policy, who is on call now and when nobody is, which a new on-call policy rule starts with;",
+      );
+
+      // A security case's key notices, as its step lists them (#7936).
+      expect(
+        NotificationRuleUpdates.getKeyKinds(
+          NotificationRuleEventType.SecurityCase,
+        ),
+      ).toEqual([
+        NotificationRuleUpdateKind.PriorityReached,
+        NotificationRuleUpdateKind.ApprovalRequested,
+        NotificationRuleUpdateKind.ResponseTargets,
+        // OneUptime AI handing a case to people (#10352).
+        NotificationRuleUpdateKind.AI,
+      ]);
+      expect(updates).toContain(
+        "for a security case, new and raised cases, approvals needed, response targets and cases OneUptime AI hands to people.",
+      );
+
+      // Custom field changes and still-open reminders, boxes of their own (#7937, #7938).
+      for (const eventType of [
+        NotificationRuleEventType.Incident,
+        NotificationRuleEventType.Alert,
+      ]) {
+        expect(NotificationRuleUpdates.getChoosableKinds(eventType)).toEqual(
+          expect.arrayContaining([
+            NotificationRuleUpdateKind.CustomFields,
+            NotificationRuleUpdateKind.Reminders,
+          ]),
+        );
+      }
+      expect(updates).toContain(
+        "an incident's or an alert's custom field changes and the reminders that a record is still open among them.",
+      );
+
+      // What every rule posts, whatever it picks.
+      expect(ALWAYS_POSTED_UPDATE_KINDS).toEqual([
+        NotificationRuleUpdateKind.Created,
+        NotificationRuleUpdateKind.VideoCallStarted,
+      ]);
+      expect(updates).toContain(
+        "Whatever you pick, the rule posts the record's first message, and a video call when one starts.",
+      );
+      // A security case's notices are all its rule posts: none is posted whatever it picks.
+      expect(
+        NotificationRuleUpdates.getChoosableKinds(
+          NotificationRuleEventType.SecurityCase,
+        ).filter((kind: NotificationRuleUpdateKind): boolean => {
+          return NotificationRuleUpdates.isAlwaysPosted(kind);
+        }),
+      ).toEqual([]);
+      expect(updates).toContain(
+        "A security case has no first message: its rule posts only the notices it picks.",
+      );
+
+      // A channel gets an update a rule that posts there chose.
+      expect(lineStarting(englishPage(page), "Every later update")).toContain(
+        "when a rule that posts there chooses it in its **Updates** step.",
+      );
+    }
+
+    // Mattermost's rules are Slack's, the updates they post included.
+    expect(
+      lineStarting(englishPage(MATTERMOST), "A notification rule says"),
+    ).toContain(
+      "[Notification rules](/docs/workspace-connections/slack#notification-rules) for conditions, destinations, the updates a rule posts and who joins a channel.",
+    );
+
+    for (const page of CHAT_PAGES) {
+      expect(lineStarting(englishPage(page), "Creating a rule walks")).toBe(
+        "Creating a rule walks up to five steps:",
+      );
       expect(
         sourceSays(readSource("ruleTable"), "Rule Name") &&
           sourceSays(readSource("ruleTable"), "Rule Description"),
@@ -809,6 +1074,41 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
    * channel and when the channel is created, as the form asks it and the
    * server does it.
    */
+  it("matches a new record on the owners it is created with, its creator's among them, for each kind the pages name (#11188, #11224)", () => {
+    for (const page of CHAT_PAGES) {
+      expect(englishPage(page)).toContain(
+        "A new incident, alert, episode, maintenance event, monitor or on-call policy is matched on the owners and labels it is created with, whoever adds them — its form, its owner and label rules, the person who created it,",
+      );
+    }
+
+    // Each kind whose creator is made its owner as its create returns says so, and is waited for.
+    for (const name of [
+      "scheduledMaintenanceService",
+      "monitorService",
+      "onCallPolicyService",
+    ]) {
+      expect({
+        name,
+        waitsForItsCreator: readSource(name).includes(
+          "CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);",
+        ),
+      }).toEqual({ name, waitsForItsCreator: true });
+    }
+
+    /*
+     * An on-call policy is announced once its create has returned, after
+     * the wait - not inside its create hook, before its creator is its owner.
+     */
+    const policy: string = readSource("onCallPolicyService");
+
+    expect(policy).toContain(
+      "void this.announceCreatedPolicy(onCreate, createdItem);",
+    );
+    expect(policy).toContain(
+      "eventType: NotificationRuleEventType.OnCallDutyPolicy,",
+    );
+  });
+
   it("says who joins a rule's channel, and when the channel is created", () => {
     const copy: string = readSource("ruleCopy");
     const slack: string = englishPage(SLACK);
@@ -912,11 +1212,163 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
       expect(line).toContain("**Content** (**What to Include**)");
     }
 
-    // Teams asks which team each channel is in.
+    // Teams asks which team each channel is in: picked from a list (#7118).
     expect(
       lineStarting(englishPage(TEAMS), "The summary form has four steps: "),
-    ).toContain(
-      "**Basic Info** (its name, the channels and their **Team Name**)",
+    ).toContain("**Basic Info** (its name, the channels and their **Team**)");
+  });
+
+  /*
+   * #7118: a Microsoft Teams summary picks its team from the connection's
+   * teams, as a rule does, with the rule form's Team words; the typed
+   * Team Name is what the form asks for only when the teams cannot be
+   * listed. The page says both, and how a typed name is kept and matched.
+   */
+  it("says a Teams summary picks its Team from a list, and when it asks for a typed Team Name", () => {
+    const summaryTable: string = readSource("summaryTable");
+    const teamsTeam: string = readSource("summaryTeamsTeam");
+
+    expect(summaryTable).toContain("title: TEAM_TITLE,");
+    expect(summaryTable).toContain('title: "Team Name",');
+    expect(teamsTeam).toContain("/microsoft-teams/teams");
+    expect(readSource("ruleCopy")).toContain(
+      'export const TEAM_TITLE: string = translationKey("Team");',
+    );
+
+    const summaries: string = section(englishPage(TEAMS), 2, "Summaries");
+    const picker: string = lineStarting(summaries, "**Team** lists the teams");
+
+    expect(picker).toContain("shows when there is more than one");
+    expect(picker).toContain("keeps it, shown as typed, until you pick a team");
+    expect(picker).toContain("asks for the **Team Name** as text");
+    expect(picker).toContain("a name two teams share is refused");
+  });
+
+  /*
+   * #7117: Send Test Now's two answers and each channel's Notification
+   * Logs row, in every language's Slack and Microsoft Teams Summaries, as
+   * the Dashboard draws them; and Mattermost's summaries answer the same.
+   */
+  it("says what Send Test Now answers and where each channel's result is, in every language, as the Dashboard draws it", () => {
+    const summaryTable: string = readSource("summaryTable");
+    const logsTable: string = readSource("workspaceLogsTable");
+
+    expect(summaryTable).toContain('title: "Send Test Now",');
+    expect(summaryTable).toContain('translator.translateText("Summary Sent")');
+    expect(summaryTable).toContain("title={`Test Failed`}");
+    expect(logsTable).toContain('title: "Reason",');
+
+    for (const language of DOCS_LANGUAGES) {
+      const bold: (english: string) => string = (english: string): string => {
+        return `**${drawnDashboardLabel(language, english)}**`;
+      };
+
+      /*
+       * Where it is said: a chat page's Summaries section - the section
+       * a translation has where the English page has it - and the line of
+       * Mattermost's page that says how its rules and summaries are tested.
+       */
+      const places: Array<{ page: string; text: string }> = [
+        ...CHAT_PAGES.map((page: string): { page: string; text: string } => {
+          return {
+            page: page,
+            text: sectionWhereEnglishHas(language, page, "Summaries"),
+          };
+        }),
+        {
+          page: MATTERMOST,
+          text: lineAtEnglishLine(
+            language,
+            MATTERMOST,
+            "**Test Rule** on a rule's row posts a test message for that rule to the channels it names, as it does for Slack.",
+          ),
+        },
+      ];
+
+      for (const place of places) {
+        for (const label of [
+          "Send Test Now",
+          "Summary Sent",
+          "Test Failed",
+          "Notification Logs",
+          "Reason",
+        ]) {
+          expect({ language, page: place.page, label, named: true }).toEqual({
+            language,
+            page: place.page,
+            label,
+            named: place.text.includes(bold(label)),
+          });
+        }
+      }
+
+      for (const place of places.slice(0, CHAT_PAGES.length)) {
+        for (const label of ["Success", "Error", "Last Sent"]) {
+          expect({ language, page: place.page, label, named: true }).toEqual({
+            language,
+            page: place.page,
+            label,
+            named: place.text.includes(bold(label)),
+          });
+        }
+      }
+    }
+
+    for (const page of CHAT_PAGES) {
+      const summaries: string = section(englishPage(page), 2, "Summaries");
+      const answers: string = lineStarting(
+        summaries,
+        "**Send Test Now** on a summary's row posts it at once.",
+      );
+
+      expect(answers).toContain("**Summary Sent** says every channel got it");
+      expect(answers).toContain(
+        "**Test Failed** says how many channels did not",
+      );
+      expect(answers).toContain("The channels that got the test keep it.");
+      expect(answers).toContain(
+        "**Project Settings** > **Notifications** > **Notification Logs**",
+      );
+      expect(answers).toContain("**Error** with why under **Reason**");
+      expect(answers).toContain(
+        "**Last Sent** moves only when at least one channel got the summary.",
+      );
+    }
+  });
+
+  /*
+   * #7265: testing a rule that creates channels creates a real one, named
+   * as the rule names them with random letters (WorkspaceChannelName
+   * .forTest), and invites the person testing - nobody else (testRule
+   * invites only testByUserId). The pages said it invited "the rule's
+   * people".
+   */
+  it("says testing a rule that creates channels creates a real one and invites you, as the server and the dialog do", () => {
+    const service: string = readSource("ruleService");
+    const testChannel: string = readSource("ruleTestChannel");
+
+    expect(service).toContain("userIds: [data.testByUserId],");
+    expect(service).toContain("WorkspaceChannelName.forTest({");
+    expect(testChannel).toContain(
+      'export const TEST_RULE_CHANNEL_EXAMPLE_LETTERS: string = "abcde";',
+    );
+
+    for (const page of CHAT_PAGES) {
+      const testing: string = section(englishPage(page), 2, "Testing a rule");
+
+      expect(testing).not.toContain("invites the rule's people");
+      expect(testing).toContain("`prod-abcde`");
+      expect(testing).toContain("the dialog says so before the test runs");
+      expect(testing).toContain(
+        "**Test Notification Sent** says where to look when the test went out, and **Test Failed** says why when it did not.",
+      );
+    }
+
+    expect(section(englishPage(SLACK), 2, "Testing a rule")).toContain(
+      "and invites you to it",
+    );
+    expect(section(englishPage(TEAMS), 2, "Testing a rule")).toContain(
+      "which everyone in the team can see",
     );
   });
 
@@ -1132,10 +1584,10 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     );
     expect(steps).toContain("Click **Send Test Message** on its row.");
     expect(steps).toContain(
-      "Disconnecting your Mattermost account removes this method and the on-call rules that use it.",
+      "Disconnecting your Mattermost account removes this method and the steps of How to Reach Me that use it.",
     );
     expect(page).toContain(
-      "Disconnecting disconnects every member's own Mattermost account too, and removes their Mattermost notification methods and the on-call rules that use them.",
+      "Disconnecting disconnects every member's own Mattermost account too, and removes their Mattermost notification methods and the steps of How to Reach Me that use them.",
     );
   });
 
@@ -1830,7 +2282,7 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(
       lineStarting(
         channelSection,
-        "An incident, alert, episode or scheduled maintenance event with a Slack channel of its own has a ",
+        "An incident, alert, episode or maintenance event with a Slack channel of its own has a ",
       ),
     ).toContain(`**${RECORD_CHANNEL_TEXT.slackChannel}** card`);
 
@@ -1926,6 +2378,136 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(englishPage(TEAMS)).toContain(
       `**${RECORD_CHANNEL_TEXT.teamsChannel}** card, which says who can open the channel`,
     );
+  });
+
+  /*
+   * #6784: a Slack Enterprise organization's default workspace, when
+   * OneUptime is removed from it. The one left that comes first
+   * alphabetically takes over (pickDefaultWorkspaceId, by
+   * orderWorkspaces), and it is stored whenever it is not the one stored
+   * (getOfConnection) - so OneUptime added to the old workspace again does
+   * not move it back. Installs store the first workspace by name, so a
+   * default nobody chose is stored too.
+   */
+  it("says where a Slack organization's default workspace goes when OneUptime is removed from it, as the server moves and stores it", () => {
+    const organization: string = readSource("slackOrganization");
+    const install: string = readSource("slackApi");
+
+    // A default no longer listed gives way to the first left, by name.
+    expect(organization).toMatch(
+      /public static pickDefaultWorkspaceId\([\s\S]*?return SlackOrganization\.orderWorkspaces\(\{\s*workspaces: data\.workspaces,\s*defaultWorkspaceId: undefined,\s*\}\)\[0\]\?\.id;/,
+    );
+    expect(organization).toContain(
+      "return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);",
+    );
+
+    // Stored wherever it is not the one stored, so it does not move back.
+    expect(organization).toContain(
+      "const isDefaultToStore: boolean =\n      Boolean(defaultWorkspaceId) && defaultWorkspaceId !== storedDefaultId;",
+    );
+    expect(organization).toContain(
+      "...(isDefaultToStore ? { defaultWorkspaceId: defaultWorkspaceId } : {}),",
+    );
+    expect(install).toMatch(
+      /const firstWorkspaceId: string \| undefined =\s*SlackOrganization\.pickDefaultWorkspaceId\(\{\s*workspaces: miscData\.workspaces \|\| \[\],\s*\}\);\s*if \(firstWorkspaceId\) \{\s*miscData\.defaultWorkspaceId = firstWorkspaceId;\s*\}/,
+    );
+
+    expect(
+      section(englishPage(SLACK), 2, "Slack Enterprise organizations"),
+    ).toContain(
+      "If OneUptime is removed from the default workspace, the remaining workspace that comes first alphabetically becomes the default. It stays the default when OneUptime is added to the old workspace again.",
+    );
+  });
+
+  /*
+   * A new on-call rule starts on the key updates however it is made
+   * (#7971): the server gives one made through the API or with Terraform
+   * the list the Dashboard's form starts with, null asks for every update,
+   * and an edit that leaves the list out keeps the rule's. Each language's
+   * On-call messages line, and the upgrade guide's note, say it with the
+   * very JSON the server takes.
+   */
+  it("says a rule made through the API or with Terraform starts on the key updates, in every language, with the server's JSON", () => {
+    const keyUpdates: string = `\`${JSON.stringify(
+      NotificationRuleUpdates.getNewRuleUpdatesToPost(
+        NotificationRuleEventType.OnCallDutyPolicy,
+      ),
+    ).replace(/","/g, '", "')}\``;
+
+    expect(keyUpdates).toBe('`["OnCallNow", "NobodyOnCall"]`');
+
+    // What the server does with the JSON it is sent.
+    expect(
+      NotificationRuleUpdates.withNewRuleUpdates({
+        rule: {},
+        eventType: NotificationRuleEventType.OnCallDutyPolicy,
+      }),
+    ).toEqual({
+      updatesToPost: NotificationRuleUpdates.getNewRuleUpdatesToPost(
+        NotificationRuleEventType.OnCallDutyPolicy,
+      ),
+    });
+    expect(
+      NotificationRuleUpdates.withNewRuleUpdates({
+        rule: { updatesToPost: null },
+        eventType: NotificationRuleEventType.OnCallDutyPolicy,
+      }),
+    ).toEqual({ updatesToPost: null });
+
+    for (const language of DOCS_LANGUAGES) {
+      const slack: string = readPage(language, SLACK);
+      const onCallLine: string | undefined = slack
+        .split("\n")
+        .find((line: string): boolean => {
+          return line.includes('`"updatesToPost": null`');
+        });
+
+      expect({ language, found: Boolean(onCallLine) }).toEqual({
+        language,
+        found: true,
+      });
+      expect({ language, code: inlineCode(onCallLine || "") }).toEqual({
+        language,
+        code: ['"updatesToPost": null', "updatesToPost", "updatesToPost"],
+      });
+
+      const upgrading: string = readPage(language, "installation/upgrading");
+
+      expect({ language, says: upgrading.includes(keyUpdates) }).toEqual({
+        language,
+        says: true,
+      });
+    }
+  });
+
+  /*
+   * A value a rule's condition holds that names nothing now says "No longer
+   * in this project" on the card and the Conditions step (#7807), and an
+   * On-Call Policy Name condition switches to the policies it names (#7806):
+   * each language names the words and the button as its Dashboard draws
+   * them.
+   */
+  it("names the words for a deleted value and the switch to On-Call Policy as each Dashboard draws them", () => {
+    for (const language of DOCS_LANGUAGES) {
+      for (const page of [SLACK, TEAMS]) {
+        const markdown: string = readPage(language, page);
+
+        for (const label of [
+          "No longer in this project",
+          "Use On-Call Policy instead",
+          "On-Call Policy Name",
+        ]) {
+          const drawn: string = drawnDashboardLabel(language, label);
+
+          expect({
+            language,
+            page,
+            label,
+            named: markdown.includes(`**${drawn}**`),
+          }).toEqual({ language, page, label, named: true });
+        }
+      }
+    }
   });
 });
 
@@ -2037,6 +2619,30 @@ describe("Video Calls, against the Dashboard and the worker", () => {
     );
   });
 
+  /*
+   * Zoom expires a sign-in made before an app update that added scopes 90
+   * days after the update (#9269): the docs never say such a connection
+   * "starts calls as before" again, and say the 90 days the Video Calls
+   * page's notice says.
+   */
+  it("says a Zoom sign-in made before transcripts stops starting calls 90 days after the app's update, as the Video Calls page does", () => {
+    const markdown: string = englishPage(VIDEO_CALLS);
+    const oneClick: string = section(markdown, 2, "Connect in one click");
+
+    expect(readSource("zoomTranscriptReconnectNotice")).toContain(
+      "90 days after OneUptime's Zoom app was updated, Zoom stops accepting this connection's sign-in, and the connection stops starting calls.",
+    );
+    expect(oneClick).toContain(
+      "Once OneUptime's Zoom app is updated to read them, Zoom stops accepting such a connection's sign-in 90 days later, and it stops starting calls.",
+    );
+    expect(oneClick).toContain(
+      "From then on, OneUptime asks you to sign it in again: **Reconnect** on its row asks Zoom for the transcript permissions.",
+    );
+    expect(oneClick).not.toMatch(
+      /A Zoom connection[^.\n]*starts calls as before/,
+    );
+  });
+
   it("names who may start and remove calls, and who may connect a provider, as the models hold them", () => {
     const call: IncidentVideoCall = new IncidentVideoCall();
     const callRoles: Array<string> = titlesOf(
@@ -2111,6 +2717,8 @@ describe("Forms, against the builder, the Share page and the public page", () =>
     for (const key of [
       "paletteQuestions",
       "paletteIncidentFields",
+      // An alert form's fields (#10760).
+      "paletteAlertFields",
       "paletteScheduledMaintenanceFields",
       "paletteCustomFields",
       "paletteSubmitter",
@@ -2132,6 +2740,7 @@ describe("Forms, against the builder, the Share page and the public page", () =>
       FormsCopy.addQuestionTitle,
       FormsCopy.paletteQuestions,
       FormsCopy.paletteIncidentFields,
+      FormsCopy.paletteAlertFields,
       FormsCopy.paletteScheduledMaintenanceFields,
       FormsCopy.paletteCustomFields,
       FormsCopy.paletteSubmitter,
@@ -2158,6 +2767,40 @@ describe("Forms, against the builder, the Share page and the public page", () =>
         return `**${issue}**`;
       }),
     );
+  });
+
+  it("says leaving the builder with unsaved changes asks first, in the question it draws (issue #7401)", () => {
+    const builder: string = readSource("formBuilder");
+    const question: string = readSource("leaveQuestion");
+    const page: string = englishPage(BUILDING);
+
+    // Held while the questions differ from the saved ones; the tab too.
+    expect(builder).toContain(
+      "const isDirty: boolean = !areFormFieldsEqual(fields, savedFields);",
+    );
+    expect(builder).toContain("useLeaveGuard(isDirty)");
+    expect(builder).toContain("useUnsavedChanges(isDirty)");
+    expect(builder).toContain("<LeaveWithoutSavingQuestion");
+    // The guard raises the browser's own question: no listener of its own.
+    expect(builder).not.toContain("beforeunload");
+    expect(question).toContain('title={"Leave without saving?"}');
+    expect(question).toContain('closeButtonText={"Keep Editing"}');
+    expect(question).toContain('title="Discard Changes"');
+    // Save Changes saves the questions as the builder's does, then leaves (issue #7402).
+    expect(question).toContain(
+      'submitButtonText={isSaving ? "Saving..." : "Save Changes"}',
+    );
+    expect(builder).toContain(
+      "onSaveChanges={isReadOnly ? undefined : saveFields}",
+    );
+
+    expect(page).toContain(
+      `Until you save, the builder says **${FormsCopy.unsavedChanges}** and offers **${FormsCopy.discardChanges}**. Leaving the builder before you save asks first.`,
+    );
+    expect(page).toContain(
+      "A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open **Leave without saving?** with three choices: **Save Changes** saves the questions and then goes on to the page you were opening, **Keep Editing** stays in the builder with your changes, and **Discard Changes** goes on without saving. Closing or reloading the tab asks with your browser's own dialog.",
+    );
+    expect(page).not.toContain("the browser asks before you leave the page");
   });
 
   it("names the builder's and the Templates page's buttons as they draw them, and a card's badge as it composes it", () => {
@@ -2217,6 +2860,7 @@ describe("Forms, against the builder, the Share page and the public page", () =>
     const order: Array<number> = [
       share.indexOf("<FormStatusCard"),
       share.indexOf("<FormShareLinkCard"),
+      share.indexOf("<FormSignInCard"),
       share.indexOf("title: FormsCopy.afterSubmittingTitle"),
       share.indexOf("<AdvancedPageSection"),
       share.indexOf("<IpAllowlistSettings"),
@@ -2230,6 +2874,9 @@ describe("Forms, against the builder, the Share page and the public page", () =>
     ).toBe(true);
     expect(readSource("formStatusCard")).toContain(
       "title={FormsCopy.statusCardTitle}",
+    );
+    expect(readSource("formSignInCard")).toContain(
+      "cardTitle={FormSignInCopy.cardTitle}",
     );
 
     const linkCard: string = readSource("formShareLinkCard");
@@ -2264,6 +2911,8 @@ describe("Forms, against the builder, the Share page and the public page", () =>
       [
         FormsCopy.statusCardTitle,
         FormsCopy.shareLinkTitle,
+        // Only people who sign in (#10249), right after the link it guards.
+        FormSignInCopy.cardTitle,
         FormsCopy.afterSubmittingTitle,
         MORE_SETTINGS_SECTION_TITLE,
       ].map((title: string): string => {
@@ -2293,8 +2942,10 @@ describe("Forms, against the builder, the Share page and the public page", () =>
       });
     }
     expect(rows[0]?.[1]).toContain(`**${FormsCopy.acceptingSubmissions}**`);
-    expect(rows[2]?.[1]).toContain(`**${FormsCopy.successMessageTitle}**`);
-    expect(rows[3]?.[1]).toContain(`**${FormsCopy.ipAllowlistTitle}**`);
+    // The card's one switch, as the card draws it (#10249).
+    expect(rows[2]?.[1]).toContain(`**${FormSignInCopy.switchTitle}**`);
+    expect(rows[3]?.[1]).toContain(`**${FormsCopy.successMessageTitle}**`);
+    expect(rows[4]?.[1]).toContain(`**${FormsCopy.ipAllowlistTitle}**`);
   });
 
   it("quotes the public page's words as the Accounts locale has them", () => {

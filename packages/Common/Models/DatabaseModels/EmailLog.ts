@@ -24,6 +24,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import MailStatus from "../../Types/Mail/MailStatus";
@@ -64,6 +65,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["projectId", "createdAt"]) // Notification logs table: time-range filter per project
 @Index(["projectId", "status"]) // Notification logs table: status filter per project
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_EMAILLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class EmailLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -207,6 +210,39 @@ export default class EmailLog extends BaseModel {
   })
   public subject?: string = undefined;
 
+  /*
+   * Which of OneUptime's emails it was, as the server's email log names it
+   * (ServerEmailLog.templateType): "InviteMember.hbs" for an invitation.
+   * The Users list finds a person's invitation emails by it, to say when
+   * the latest one was not sent (#9511). Empty on rows written before it
+   * was kept, and on an email written without a template.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadEmailLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Template",
+    description: "Which of OneUptime's emails it was.",
+    canReadOnRelationQuery: false,
+    example: "InviteMember.hbs",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public templateType?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -248,8 +284,8 @@ export default class EmailLog extends BaseModel {
     required: true,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(MailStatus),
-    title: "Status of the SMS",
-    description: "Status of the SMS sent",
+    title: "Status of the Email",
+    description: "Status of the email sent",
     canReadOnRelationQuery: false,
     example: "Success",
   })
@@ -760,8 +796,8 @@ export default class EmailLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
-    title: "On-Call Duty Policy",
-    description: "On-Call Duty Policy associated with this email (if any)",
+    title: "On-Call Policy",
+    description: "On-Call Policy associated with this email (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
   @ManyToOne(
@@ -794,9 +830,8 @@ export default class EmailLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy ID",
-    description:
-      "ID of On-Call Duty Policy associated with this email (if any)",
+    title: "On-Call Policy ID",
+    description: "ID of On-Call Policy associated with this email (if any)",
     example: "b8c9d0e1-cdef-67f1-89ab-89abcdef0123",
   })
   @Column({
@@ -821,9 +856,9 @@ export default class EmailLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyEscalationRuleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicyEscalationRule,
-    title: "On-Call Duty Policy Escalation Rule",
+    title: "On-Call Policy Escalation Rule",
     description:
-      "On-Call Duty Policy Escalation Rule associated with this email (if any)",
+      "On-Call Policy Escalation Rule associated with this email (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
   @ManyToOne(
@@ -833,7 +868,11 @@ export default class EmailLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the escalation rule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -857,9 +896,9 @@ export default class EmailLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Escalation Rule ID",
+    title: "On-Call Policy Escalation Rule ID",
     description:
-      "ID of On-Call Duty Policy Escalation Rule associated with this email (if any)",
+      "ID of On-Call Policy Escalation Rule associated with this email (if any)",
     example: "c9d0e1f2-def0-78f2-9abc-9abcdef01234",
   })
   @Column({
@@ -884,9 +923,8 @@ export default class EmailLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyPolicyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On-Call Duty Policy Schedule",
-    description:
-      "On-Call Duty Policy Schedule associated with this email (if any)",
+    title: "On-Call Schedule",
+    description: "On-Call Schedule associated with this email (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
   @ManyToOne(
@@ -896,7 +934,11 @@ export default class EmailLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the schedule keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -919,9 +961,8 @@ export default class EmailLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Duty Policy Schedule ID",
-    description:
-      "ID of On-Call Duty Policy Schedule associated with this email (if any)",
+    title: "On-Call Schedule ID",
+    description: "ID of On-Call Schedule associated with this email (if any)",
     example: "d0e1f2a3-ef01-89f3-abcd-abcdef012345",
   })
   @Column({
@@ -957,7 +998,11 @@ export default class EmailLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * A record of what was sent: deleting the team keeps it and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -990,52 +1035,4 @@ export default class EmailLog extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "f2a3b4c5-0123-abf5-cdef-cdef01234567",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "f2a3b4c5-0123-abf5-cdef-cdef01234567",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

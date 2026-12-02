@@ -1,4 +1,5 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Button, { ButtonSize, ButtonStyleType } from "../Button/Button";
 import FieldError from "../Forms/Fields/FieldError";
 import Label from "../../../Models/DatabaseModels/Label";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -15,7 +16,9 @@ import {
   DropdownOptionGroup,
   DropdownOptionLabel,
   DropdownValue,
+  getDropdownOptionText,
 } from "../Dropdown/Dropdown";
+import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
 import { DropdownChange } from "../Dropdown/DropdownChange";
 import React, {
   FunctionComponent,
@@ -28,14 +31,39 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Translator, translationKey } from "../../Utils/TranslateTemplate";
+import {
+  translateNamedAction,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import PermissionGate, { ModelAction } from "../../Utils/PermissionGate";
+import EntityQuickCreateModal from "./EntityQuickCreateModal";
+import type { EntityQuickCreateConfig } from "./QuickCreateConfig";
 import joinAriaIds from "../../Utils/AriaIds";
-import { canPickByLabel, withLabels, withSearch } from "./EntityDropdownQuery";
+import {
+  canPickByLabel,
+  withLabels,
+  withSearchIn,
+} from "./EntityDropdownQuery";
 import { getEntityDropdownEmptyListText } from "./EntityDropdownEmptyList";
+import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "./EntityDropdownNotFound";
+import useLabelSearch, { LabelSearch } from "./LabelSearch";
 import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import ArchiveSwitchSelect from "../../Utils/ArchiveSwitchSelect";
 import ArchivedTag from "../ArchivedTag/ArchivedTag";
-import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
+import {
+  SharedNameMark,
+  getSharedNameFacts,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+  getSharedNameSelect,
+} from "../../Utils/SharedNameOptions";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+  SharedNameValueDetail,
+} from "../Dropdown/SharedNameOptionLines";
 
 /*
  * EntityDropdown is the generalized successor to react-select-based Dropdown.
@@ -106,6 +134,8 @@ export interface EntityDropdownProps {
   onFocus?: (() => void) | undefined;
   onBlur?: (() => void) | undefined;
   placeholder?: string | undefined;
+  // In the reader's words already: drawn as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   className?: string | undefined;
   isMultiSelect?: boolean | undefined;
   tabIndex?: number | undefined;
@@ -117,6 +147,15 @@ export interface EntityDropdownProps {
   // What describes the field besides its error, read first: its help.
   ariaDescribedby?: string | undefined;
   disabled?: boolean | undefined;
+  /*
+   * Whether a single pick can be taken back to nothing: its Clear button,
+   * and Backspace or Delete on the value. A required pick passes false -
+   * one is always picked, and Clear only emptied what the form then said
+   * was required - as FormField's plain Dropdown has since #5482
+   * (isClearable={!required}). A multi-select is not affected: each chip
+   * keeps its own Remove. Unset, true.
+   */
+  isClearable?: boolean | undefined;
 
   /*
    * Entity backing. When set, the popover fetches options server-side and
@@ -169,6 +208,80 @@ export interface EntityDropdownProps {
    * connected yet." Unset, "Nothing to pick yet." (EntityDropdownEmptyList).
    */
   emptyListText?: string | undefined;
+  /*
+   * What a value the field holds reads as once looking it up found no such
+   * record - a monitor or a label a rule's condition names, since deleted
+   * (#7807): in English, to look up, drawn in muted italics as the rule's
+   * card draws it, and removable like any pick. Unset, such a value shows
+   * its id, as before: a form whose values the database keeps whole has
+   * none.
+   *
+   * A value held by a record's id that is no id at all - a filter restored
+   * from a hand-edited link - is never looked up: it names no record, and
+   * the server refuses a read that holds one whole (#11272). It reads as
+   * one no longer there, in these words, or the shared ones where they are
+   * unset (ENTITY_DROPDOWN_NOT_FOUND_LABEL, "No longer available").
+   */
+  notFoundLabel?: string | undefined;
+  /*
+   * When valueField is not the record's id - an inventory item picked by its
+   * entityKey, an OpenStack project by its externalId, a metric by its name
+   * - what else names one record by it: the cloud a project id belongs to,
+   * say. A value the field holds is read by valueField within this (and
+   * the project), never narrowed by `query`, so one that is no longer
+   * pickable is still named. Unset, the value alone. Ignored while
+   * valueField is "_id" (a value is read by its id, as always).
+   */
+  heldValueQuery?: Record<string, unknown> | undefined;
+  /*
+   * The columns the reader's search looks in. Unset, labelField alone, as
+   * always: an inventory item is found by its name or by its key.
+   */
+  searchFields?: Array<string> | undefined;
+  /*
+   * A column drawn beside each option's name in the list, muted - an
+   * inventory item's type ("Pod"), so two of one name are told apart.
+   * Unset, none.
+   */
+  descriptionField?: string | undefined;
+  /*
+   * Whether archived values are offered too, marked Archived: a list's
+   * filter, whose records that have one stay findable by it (#10646).
+   * Unset, a dropdown of values that can be archived offers the live ones
+   * only (ArchivedValuePicker).
+   */
+  listsArchivedValues?: boolean | undefined;
+  /*
+   * Whether each record is read with its archive switch and marked Archived
+   * when it is: a model whose records can be archived though they are no
+   * values a record picks - a service, which archiving hides from its list
+   * while its telemetry keeps arriving - and which ArchivedValuePicker
+   * leaves alone (#10764). A search's read and a held value's read both
+   * select it. Unset, only an archivable value is marked.
+   */
+  marksArchivedRecords?: boolean | undefined;
+  /*
+   * How a record reads as an option, past the one built from labelField,
+   * colorField and descriptionField: a network device named by its hostname
+   * when it has no name, and without its hostname beside a name that is the
+   * same (#10646). Every record the dropdown reads - a search's, a held
+   * value's, a label's entries - goes through it. Unset, as built.
+   */
+  formatOption?:
+    | ((option: DropdownOption, record: BaseModel) => DropdownOption)
+    | undefined;
+  /*
+   * Take the focus as it is drawn, with its list closed: a picker that
+   * takes the place of the control that had it (a workspace rule's
+   * condition switched from a policy's name to the policies it names).
+   */
+  autoFocus?: boolean | undefined;
+  /*
+   * Allow creating a new related record directly from the open dropdown menu
+   * without abandoning the form. Newly created records are added to the
+   * options cache and automatically selected.
+   */
+  allowQuickCreate?: boolean | EntityQuickCreateConfig | undefined;
 }
 
 const SEARCH_DEBOUNCE_MS: number = 250;
@@ -364,6 +477,53 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   const colorField: string | undefined = props.colorField || detectedColorField;
 
   /*
+   * The table its entries are records of, which says how each one's name
+   * reads (Common/Utils/DefaultRecordNames). Unknown for a list of static
+   * options, which no table names.
+   */
+  const tableName: string | undefined = useMemo(() => {
+    if (!modelType) {
+      return undefined;
+    }
+    try {
+      return new modelType().tableName || undefined;
+    } catch {
+      return undefined;
+    }
+  }, [modelType]);
+
+  /*
+   * AN ENTRY'S LABEL, AS ITS READER READS IT - by the rule a Dropdown's
+   * option reads by (getDropdownOptionText), decided entry by entry:
+   *
+   *   - an option that says how it reads (isUserContent) reads so: true,
+   *     drawn as written; false, looked up in the reader's language;
+   *   - any other entry is a record of the dropdown's table, and its name
+   *     reads by that table's list (isRecordNameAsWritten): a label named
+   *     "Network" as written, never "Red", and the default state
+   *     "Resolved" in the reader's words ("Resuelto"), as its badge reads
+   *     it. A list of static options names no table, so its labels are
+   *     drawn as written, as they always were here.
+   *
+   * The chips, the value picked, the list and a label's preview all draw an
+   * entry through this, so they never disagree.
+   */
+  const getOptionText: (option: DropdownOption) => string = useCallback(
+    (option: DropdownOption): string => {
+      return getDropdownOptionText(
+        {
+          label: option.label,
+          isUserContent:
+            option.isUserContent ??
+            isRecordNameAsWritten(tableName, option.label),
+        },
+        translator.translateText,
+      );
+    },
+    [tableName, translator],
+  );
+
+  /*
    * The query is read from a ref when a request goes out, and the search
    * re-runs when its content changes - not when a caller hands in an equal
    * object on every render, which would search again on every render.
@@ -373,12 +533,56 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
    * (ArchivedValuePicker); a value a record already has is read by its id
    * below, archived or not.
    */
-  const pickerQuery: Record<string, unknown> =
-    ArchivedValuePicker.getPickerQuery(modelType, props.query);
+  const pickerQuery: Record<string, unknown> = props.listsArchivedValues
+    ? { ...(props.query || {}) }
+    : ArchivedValuePicker.getPickerQuery(modelType, props.query);
+  /*
+   * The archive switch of a record that is no value (marksArchivedRecords):
+   * every read selects it, so an archived one is marked wherever it shows -
+   * for a reader who may read it (ArchiveSwitchSelect). The server refuses
+   * a whole read that selects a column its reader may not read, and then
+   * the search would offer nothing (#11561).
+   */
+  const recordArchiveSelect: Record<string, true> = props.marksArchivedRecords
+    ? ArchiveSwitchSelect.getSelect(modelType)
+    : {};
+  /*
+   * What a search reads to mark an archived value it offers: a list's filter
+   * offers them (listsArchivedValues).
+   */
+  const archivedSelect: Record<string, true> = {
+    ...(props.listsArchivedValues
+      ? ArchivedValuePicker.getSelectedValueSelect(modelType)
+      : {}),
+    ...recordArchiveSelect,
+  };
   const baseQueryRef: React.MutableRefObject<Record<string, unknown>> =
     useRef<Record<string, unknown>>(pickerQuery);
   baseQueryRef.current = pickerQuery;
   const baseQueryKey: string = JSON.stringify(pickerQuery);
+  /*
+   * The columns a search looks in (searchFields; labelField unless named),
+   * and what a held value is read within (heldValueQuery), read from refs
+   * as the query is.
+   */
+  const searchFields: Array<string> =
+    props.searchFields && props.searchFields.length > 0
+      ? props.searchFields
+      : [labelField];
+  const searchFieldsRef: React.MutableRefObject<Array<string>> =
+    useRef<Array<string>>(searchFields);
+  searchFieldsRef.current = searchFields;
+  const searchFieldsKey: string = searchFields.join("|");
+  const heldValueQueryRef: React.MutableRefObject<
+    Record<string, unknown> | undefined
+  > = useRef<Record<string, unknown> | undefined>(props.heldValueQuery);
+  heldValueQueryRef.current = props.heldValueQuery;
+  const descriptionField: string | undefined = props.descriptionField;
+  // Read from a ref, so a caller's inline function never searches again.
+  const formatOptionRef: React.MutableRefObject<
+    EntityDropdownProps["formatOption"]
+  > = useRef<EntityDropdownProps["formatOption"]>(props.formatOption);
+  formatOptionRef.current = props.formatOption;
   const hasLabelsAutoDetected: boolean = useMemo(() => {
     return detectLabelsField(modelType);
   }, [modelType]);
@@ -407,6 +611,30 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
 
   const optionsCacheRef: React.MutableRefObject<Map<string, DropdownOption>> =
     useRef<Map<string, DropdownOption>>(new Map());
+
+  /*
+   * The values a finished look-up found no record for (notFoundLabel): a
+   * record since deleted. One still being looked up is not among them.
+   */
+  const notFoundKeysRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set());
+
+  /*
+   * A VALUE HELD BY A RECORD'S ID THAT IS NO ID AT ALL (#11272): a list's
+   * filter restored from a hand-edited link, a setting saved before its
+   * column held ids. It names no record, so it is never looked up: the
+   * server refuses a read that holds one whole, and every value read with
+   * it kept its raw id instead of its name. It reads as one no longer
+   * there (notFoundLabel), from the first paint, and stays until the
+   * reader takes it out. A value of another column (an inventory item's
+   * entityKey, a metric's name) and a static option are any text, and are
+   * held as they are.
+   */
+  const isHeldById: boolean = Boolean(modelType) && valueField === "_id";
+  const namesNoRecord: (key: string) => boolean = (key: string): boolean => {
+    return isHeldById && !ObjectID.isValidUUID(key);
+  };
 
   /*
    * Seed the cache *during render* rather than in a useEffect. A pure-effect
@@ -513,15 +741,70 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
 
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<Array<DropdownOption>>([]);
+  /*
+   * The search the server answered searchResults for (trimmed, lower-cased):
+   * its answer to the search typed now is shown as it came - a record found
+   * by another of its searchFields (a repository by its organization) has
+   * no word of the search in its name (#10764). Only an answer to an earlier
+   * search, while the next one is on its way, is narrowed to what was typed.
+   */
+  const [searchResultsQuery, setSearchResultsQuery] = useState<string | null>(
+    null,
+  );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const [activeTab, setActiveTab] = useState<"options" | "labels">("options");
+  const [isQuickCreateOpen, setIsQuickCreateOpen] = useState<boolean>(false);
+  const [quickCreateInitialSearch, setQuickCreateInitialSearch] =
+    useState<string>("");
+  const [createdOptions, setCreatedOptions] = useState<Array<DropdownOption>>(
+    [],
+  );
+
+  const quickCreateConfig: EntityQuickCreateConfig | undefined =
+    typeof props.allowQuickCreate === "object"
+      ? props.allowQuickCreate
+      : undefined;
+
+  const quickCreateModelMeta: {
+    canCreate: boolean;
+    singularName: string;
+  } = useMemo(() => {
+    if (
+      !props.allowQuickCreate ||
+      props.disabled ||
+      !modelType ||
+      valueField !== "_id"
+    ) {
+      return { canCreate: false, singularName: "Item" };
+    }
+
+    try {
+      const tempModel: BaseModel = new modelType();
+      const canCreate: boolean = PermissionGate.check(
+        tempModel,
+        ModelAction.Create,
+      ).isAllowed;
+
+      return {
+        canCreate,
+        singularName: tempModel.singularName?.trim() || "Item",
+      };
+    } catch {
+      return { canCreate: false, singularName: "Item" };
+    }
+  }, [props.allowQuickCreate, props.disabled, modelType, valueField]);
+
+  const quickCreateButtonLabel: string = quickCreateConfig?.buttonText
+    ? translator.translateText(quickCreateConfig.buttonText) ||
+      quickCreateConfig.buttonText
+    : translateNamedAction(translator, {
+        template: "Create New {{itemName}}",
+        itemName: quickCreateModelMeta.singularName,
+      });
 
   // Labels tab state.
-  const [allLabels, setAllLabels] = useState<Array<Label>>([]);
-  const [isLoadingLabels, setIsLoadingLabels] = useState<boolean>(false);
-  const [labelsLoaded, setLabelsLoaded] = useState<boolean>(false);
   const [selectedLabelIds, setSelectedLabelIds] = useState<Array<string>>([]);
   const [isApplyingLabels, setIsApplyingLabels] = useState<boolean>(false);
   const [labelError, setLabelError] = useState<string>("");
@@ -799,10 +1082,56 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       if (raw["isArchived"] === true) {
         option.isArchived = true;
       }
-      return option;
+      // What tells it apart, drawn beside its name (descriptionField).
+      if (descriptionField) {
+        const descriptionRaw: unknown = raw[descriptionField];
+
+        if (
+          descriptionRaw !== undefined &&
+          descriptionRaw !== null &&
+          String(descriptionRaw).trim()
+        ) {
+          option.description = String(descriptionRaw);
+        }
+      }
+      /*
+       * A team, a label, an on-call policy or a schedule, listed by its
+       * name: what tells it from another of the same name (#10064).
+       */
+      if (labelField === "name") {
+        const sharedName: DropdownOption["sharedName"] =
+          getSharedNameFacts(item);
+
+        if (sharedName) {
+          option.sharedName = sharedName;
+        }
+      }
+      // How the caller has the record read (formatOption).
+      return formatOptionRef.current
+        ? formatOptionRef.current(option, item)
+        : option;
     },
-    [labelField, valueField, colorField],
+    [labelField, valueField, colorField, descriptionField],
   );
+
+  /*
+   * The columns every read selects beside the name: the value's own column
+   * when it is not the id (an inventory item's entityKey) - the option's
+   * value is read from it - and the description's. Nothing more for a
+   * dropdown by id with no description, as before.
+   */
+  const valueSelect: Record<string, true> = {
+    ...(valueField !== "_id" ? { [valueField]: true } : {}),
+    ...(descriptionField ? { [descriptionField]: true } : {}),
+  };
+
+  /*
+   * The columns each read selects beside the name, so records of one name
+   * can be told apart: nothing for a model of any other kind, or a list
+   * that is not by name.
+   */
+  const sharedNameSelect: Record<string, true> =
+    labelField === "name" ? getSharedNameSelect(modelType) : {};
 
   /*
    * Server-side search. Runs when the popover is open on the options tab.
@@ -822,14 +1151,17 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     debounceRef.current = window.setTimeout(
       async () => {
         try {
-          const query: Query<BaseModel> = withSearch(
+          const query: Query<BaseModel> = withSearchIn(
             baseQueryRef.current,
-            labelField,
+            searchFieldsRef.current,
             trimmed,
           ) as Query<BaseModel>;
           const baseSelect: Record<string, true> = {
             _id: true,
             [labelField]: true,
+            ...valueSelect,
+            ...sharedNameSelect,
+            ...archivedSelect,
           } as Record<string, true>;
           if (colorField) {
             baseSelect[colorField] = true;
@@ -856,9 +1188,11 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             optionsCacheRef.current.set(valueKey(opt.value), opt);
           }
           setSearchResults(options);
+          setSearchResultsQuery(trimmed.toLowerCase());
         } catch {
           if (mySeq === searchSeqRef.current) {
             setSearchResults([]);
+            setSearchResultsQuery(trimmed.toLowerCase());
           }
         } finally {
           if (mySeq === searchSeqRef.current) {
@@ -878,6 +1212,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     colorField,
     modelToOption,
     baseQueryKey,
+    searchFieldsKey,
   ]);
 
   /*
@@ -890,9 +1225,10 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     if (!modelType) {
       return;
     }
+    // A value that is no id is never asked for: it names no record.
     const missing: Array<string> = selectedKeys.filter(
       (key: string): boolean => {
-        return !optionsCacheRef.current.has(key);
+        return !optionsCacheRef.current.has(key) && !namesNoRecord(key);
       },
     );
     if (missing.length === 0) {
@@ -904,19 +1240,32 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
         const baseSelect: Record<string, true> = {
           _id: true,
           [labelField]: true,
+          ...valueSelect,
+          ...sharedNameSelect,
           // An archived value a record still has is marked as one.
           ...ArchivedValuePicker.getSelectedValueSelect(modelType),
+          ...recordArchiveSelect,
         } as Record<string, true>;
         if (colorField) {
           baseSelect[colorField] = true;
         }
+        /*
+         * Read by the column the values are, never by the search's query:
+         * an id names one record; another column's value (an inventory
+         * item's entityKey) is read within heldValueQuery, and may name
+         * more than one.
+         */
+        const isIdValue: boolean = valueField === "_id";
         const result: ListResult<BaseModel> = await modelAPI.getList<BaseModel>(
           {
             modelType: modelType,
-            query: {
-              _id: new Includes(missing),
-            } as Query<BaseModel>,
-            limit: missing.length,
+            query: (isIdValue
+              ? { _id: new Includes(missing) }
+              : {
+                  ...(heldValueQueryRef.current || {}),
+                  [valueField]: new Includes(missing),
+                }) as Query<BaseModel>,
+            limit: isIdValue ? missing.length : LIMIT_PER_PROJECT,
             skip: 0,
             select: baseSelect as never,
             sort: {},
@@ -929,6 +1278,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
           const opt: DropdownOption | null = modelToOption(item);
           if (opt) {
             optionsCacheRef.current.set(valueKey(opt.value), opt);
+          }
+        }
+        // Asked for, and not there: no such record any more.
+        for (const key of missing) {
+          if (!optionsCacheRef.current.has(key)) {
+            notFoundKeysRef.current.add(key);
           }
         }
         // Force a re-render so chips pick up the resolved labels.
@@ -953,62 +1308,33 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   ]);
 
   /*
-   * Lazy-load the project's labels the first time the user clicks the
-   * Labels tab — same gating as AffectedResourcesPicker. DON'T add
-   * isLoadingLabels to the deps; setting it inside the effect would
-   * self-cancel the in-flight request.
+   * The Labels tab's labels: the ones whose name holds what is typed,
+   * searched on the server while the tab is open (useLabelSearch) - never
+   * the project's first 10,000 filtered here (#10646).
    */
-  useEffect(() => {
-    if (!labelsTabEnabled || activeTab !== "labels" || labelsLoaded) {
-      return;
-    }
-    let cancelled: boolean = false;
-    const loadLabels: () => Promise<void> = async (): Promise<void> => {
-      setIsLoadingLabels(true);
-      setLabelError("");
-      try {
-        const result: ListResult<Label> = await modelAPI.getList<Label>({
-          modelType: Label,
-          query: {} as Query<Label>,
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { _id: true, name: true, color: true } as never,
-          sort: { name: SortOrder.Ascending } as never,
-        });
-        if (cancelled) {
-          return;
-        }
-        setAllLabels(result.data || []);
-        setLabelsLoaded(true);
-      } catch {
-        if (cancelled) {
-          return;
-        }
-        setLabelError(
-          "Failed to load labels. You may not have permission to read labels.",
-        );
-      } finally {
-        if (!cancelled) {
-          setIsLoadingLabels(false);
-        }
-      }
-    };
-    void loadLabels();
-    return () => {
-      cancelled = true;
-    };
-  }, [labelsTabEnabled, activeTab, labelsLoaded, modelAPI]);
+  const labelSearch: LabelSearch = useLabelSearch({
+    isActive: labelsTabEnabled && isOpen && activeTab === "labels",
+    searchText: searchQuery,
+    modelAPI: modelAPI,
+  });
+  const filteredLabels: Array<Label> = labelSearch.labels;
 
-  const filteredLabels: Array<Label> = useMemo(() => {
-    const q: string = searchQuery.trim().toLowerCase();
-    if (q === "") {
-      return allLabels;
-    }
-    return allLabels.filter((label: Label): boolean => {
-      const name: string = (label.name || "").toLowerCase();
-      return name.includes(q);
-    });
-  }, [allLabels, searchQuery]);
+  /*
+   * The labels of the Labels tab that share a name (#10064), each with the
+   * pill its list draws and what sets it apart.
+   */
+  const labelSharedNameMarks: Map<string, SharedNameMark> = useMemo(() => {
+    return getSharedNameMarks(
+      filteredLabels.map((label: Label) => {
+        return {
+          value: label._id?.toString() || "",
+          label: label.name || "",
+          sharedName: getSharedNameFacts(label),
+        };
+      }),
+      translator,
+    );
+  }, [filteredLabels, translator.language]);
 
   /*
    * Available results = initialFlat (the form's pre-fetched set, which has
@@ -1026,30 +1352,64 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       if (q === "") {
         return true;
       }
-      return opt.label.toLowerCase().includes(q);
+      // The English finds an entry, and so does what the list shows for it.
+      return (
+        opt.label.toLowerCase().includes(q) ||
+        getOptionText(opt).toLowerCase().includes(q)
+      );
     };
-    const seen: Set<string> = new Set();
+    const seen: Map<string, number> = new Map();
     const out: Array<DropdownOption> = [];
+    for (const opt of createdOptions) {
+      const key: string = valueKey(opt.value);
+      if (seen.has(key) || !matches(opt)) {
+        continue;
+      }
+      seen.set(key, out.length);
+      out.push(opt);
+    }
     for (const opt of initialFlat) {
       const key: string = valueKey(opt.value);
       if (seen.has(key) || !matches(opt)) {
         continue;
       }
-      seen.add(key);
+      seen.set(key, out.length);
       out.push(opt);
     }
     if (modelType) {
+      // The server's answer to this very search: as it came (searchFields).
+      const isAnswerToThisSearch: boolean = searchResultsQuery === q;
+
       for (const opt of searchResults) {
         const key: string = valueKey(opt.value);
-        if (seen.has(key) || !matches(opt)) {
+        if (!isAnswerToThisSearch && !matches(opt)) {
           continue;
         }
-        seen.add(key);
+        const at: number | undefined = seen.get(key);
+        if (at !== undefined) {
+          /*
+           * The form's own list knew the option without what tells it
+           * from another of its name: the search's read does (#10064).
+           */
+          if (!out[at]!.sharedName && opt.sharedName) {
+            out[at] = { ...out[at]!, sharedName: opt.sharedName };
+          }
+          continue;
+        }
+        seen.set(key, out.length);
         out.push(opt);
       }
     }
     return out;
-  }, [modelType, searchResults, searchQuery, initialFlat]);
+  }, [
+    modelType,
+    createdOptions,
+    searchResults,
+    searchResultsQuery,
+    searchQuery,
+    initialFlat,
+    getOptionText,
+  ]);
 
   /*
    * Filter out the currently-selected key(s) ONLY in multi-select. For
@@ -1164,6 +1524,57 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
     notify([], selectedKeys);
   };
 
+  const closeQuickCreateModal: () => void = (): void => {
+    keepMenuClosedOnFocusRef.current = true;
+    setIsQuickCreateOpen(false);
+    window.setTimeout(() => {
+      keepMenuClosedOnFocusRef.current = false;
+    }, 0);
+  };
+
+  const handleQuickCreated: (createdModel: BaseModel) => void = (
+    createdModel: BaseModel,
+  ): void => {
+    const newOption: DropdownOption | null = modelToOption(createdModel);
+
+    closeQuickCreateModal();
+
+    if (!newOption) {
+      return;
+    }
+
+    const enrichedOption: DropdownOption = {
+      ...newOption,
+      isUserContent: isRecordNameAsWritten(tableName, newOption.label),
+    };
+    const key: string = valueKey(enrichedOption.value);
+
+    optionsCacheRef.current.set(key, enrichedOption);
+    setCreatedOptions((prev: Array<DropdownOption>): Array<DropdownOption> => {
+      const filtered: Array<DropdownOption> = prev.filter(
+        (existing: DropdownOption): boolean => {
+          return valueKey(existing.value) !== key;
+        },
+      );
+
+      return [enrichedOption, ...filtered];
+    });
+
+    if (isMulti) {
+      if (!selectedKeys.includes(key)) {
+        const next: Array<string> = [...selectedKeys, key];
+        setSelectedKeys(next);
+        notify(next, selectedKeys);
+      }
+      setSearchQuery("");
+      return;
+    }
+
+    setSelectedKeys([key]);
+    notify([key], selectedKeys);
+    setSearchQuery("");
+  };
+
   /*
    * Bulk-add via labels: fetch every entity tagged with any selected label
    * and merge into the current selection. Caps generous (LIMIT_PER_PROJECT)
@@ -1183,6 +1594,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       const baseSelect: Record<string, true> = {
         _id: true,
         [labelField]: true,
+        ...sharedNameSelect,
       } as Record<string, true>;
       if (colorField) {
         baseSelect[colorField] = true;
@@ -1218,11 +1630,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
        */
       props.onLabelsBulkAdded?.(
         selectedLabelIds.map((labelId: string): BulkAddedLabel => {
-          const label: Label | undefined = allLabels.find(
-            (candidate: Label): boolean => {
-              return candidate._id?.toString() === labelId;
-            },
-          );
+          // Named by the search that offered it, whatever is typed now.
+          const label: Label | undefined = labelSearch.getLabel(labelId);
 
           return { id: labelId, name: label?.name || "" };
         }),
@@ -1284,6 +1693,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       const baseSelect: Record<string, true> = {
         _id: true,
         [labelField]: true,
+        ...sharedNameSelect,
       } as Record<string, true>;
       if (colorField) {
         baseSelect[colorField] = true;
@@ -1353,6 +1763,31 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
       if (cached) {
         return cached;
       }
+      /*
+       * A value that is no id names no record, on every picker held by id:
+       * in the page's words where it has some, else the shared ones - never
+       * as written, and never looked up (namesNoRecord).
+       */
+      if (namesNoRecord(key)) {
+        return {
+          value: key,
+          label: props.notFoundLabel || ENTITY_DROPDOWN_NOT_FOUND_LABEL,
+          isUserContent: false,
+          isNotFound: true,
+        };
+      }
+      /*
+       * A value no record answers to any more says so, where the page asks
+       * (notFoundLabel), in words to look up - never as a name as written.
+       */
+      if (props.notFoundLabel && notFoundKeysRef.current.has(key)) {
+        return {
+          value: key,
+          label: props.notFoundLabel,
+          isUserContent: false,
+          isNotFound: true,
+        };
+      }
       return { value: key, label: key };
     });
     /*
@@ -1361,7 +1796,41 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
      * graph honest — when the parent hands us new options, this memo
      * recomputes against the freshly-seeded cache.
      */
-  }, [selectedKeys, initialFlat, inboundOptions]);
+  }, [
+    selectedKeys,
+    initialFlat,
+    inboundOptions,
+    props.notFoundLabel,
+    isHeldById,
+  ]);
+
+  /*
+   * Records that share a name (#10064), among every one the dropdown
+   * knows - the list and what is picked, which a multi-select takes out of
+   * the list - each with its list's pill and what sets it apart.
+   */
+  const sharedNameMarks: Map<string, SharedNameMark> = useMemo(() => {
+    const known: Map<string, DropdownOption> = new Map();
+
+    for (const opt of [...optionsList, ...selectedOptions]) {
+      const key: string = valueKey(opt.value);
+      const before: DropdownOption | undefined = known.get(key);
+
+      if (!before || (!before.sharedName && opt.sharedName)) {
+        known.set(key, opt);
+      }
+    }
+
+    return getSharedNameMarks(Array.from(known.values()), translator);
+  }, [optionsList, selectedOptions, translator.language]);
+
+  const getSharedNameMark: (
+    opt: DropdownOption,
+  ) => SharedNameMark | undefined = (
+    opt: DropdownOption,
+  ): SharedNameMark | undefined => {
+    return sharedNameMarks.get(getSharedNameOptionKey(opt.value));
+  };
 
   /*
    * Visual label color extracted from option.color (which can be either a
@@ -1406,9 +1875,30 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
    * popover is open the input takes over for typing.
    */
   const placeholderText: string =
-    translator.translateText(props.placeholder || "Select...") || "";
+    props.isPlaceholderTranslated && props.placeholder
+      ? props.placeholder
+      : translator.translateText(props.placeholder || "Select...") || "";
   const showSingleSelectedText: boolean =
     !isMulti && !isOpen && selectedOptions.length > 0;
+
+  /*
+   * autoFocus: the focus, once, as the dropdown is drawn - on the search
+   * box, or a single pick's value button - with the list kept closed.
+   */
+  useLayoutEffect(() => {
+    if (!props.autoFocus) {
+      return;
+    }
+
+    if (valueButtonRef.current) {
+      valueButtonRef.current.focus();
+      return;
+    }
+
+    keepMenuClosedOnFocusRef.current = true;
+    inputRef.current?.focus();
+    keepMenuClosedOnFocusRef.current = false;
+  }, []);
 
   useLayoutEffect(() => {
     if (!focusInputAfterClearRef.current || showSingleSelectedText) {
@@ -1423,12 +1913,19 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
   }, [showSingleSelectedText]);
 
   /*
+   * Whether the single pick can be cleared from the field: not while it is
+   * locked, and not when it is required (isClearable={false}) - one is
+   * always picked, and another is picked from the list in its place.
+   */
+  const canClearPick: boolean = !props.disabled && props.isClearable !== false;
+
+  /*
    * Clears what a closed single-select shows: its Clear button, or Backspace
    * or Delete on the value button, as in a text field. Focus then goes to the
    * search input that takes the two buttons' place (focusInputAfterClearRef).
    */
   const clearShownValue: () => void = (): void => {
-    if (props.disabled) {
+    if (!canClearPick) {
       return;
     }
 
@@ -1504,9 +2001,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                  */}
                 <span
                   data-testid="entity-dropdown-chip-label"
-                  className="min-w-0 [overflow-wrap:anywhere]"
+                  data-not-found={opt.isNotFound ? "true" : undefined}
+                  className={`min-w-0 [overflow-wrap:anywhere] ${
+                    opt.isNotFound ? "font-normal italic text-gray-500" : ""
+                  }`}
                 >
-                  {opt.label}
+                  {getOptionText(opt)}
                 </span>
                 {opt.isArchived && (
                   <ArchivedTag
@@ -1514,12 +2014,19 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     dataTestId="entity-dropdown-archived-tag"
                   />
                 )}
+                {/*
+                 * One of records that share a name: what sets it apart,
+                 * so two picked twins read as two (#10064).
+                 */}
+                {getSharedNameMark(opt) && (
+                  <SharedNameValueDetail mark={getSharedNameMark(opt)!} />
+                )}
                 {!props.disabled && (
                   <button
                     type="button"
                     aria-label={translator.translateTemplate(
                       "Remove {{option}}",
-                      { option: opt.label },
+                      { option: getOptionText(opt) },
                     )}
                     onClick={(): void => {
                       removeKey(key);
@@ -1609,13 +2116,16 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 props.onFocus?.();
               }}
               onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => {
-                if (event.key !== "Backspace" && event.key !== "Delete") {
+                if (
+                  (event.key !== "Backspace" && event.key !== "Delete") ||
+                  !canClearPick
+                ) {
                   return;
                 }
                 event.preventDefault();
                 clearShownValue();
               }}
-              className={`-m-px flex w-[calc(100%+2px)] items-center justify-between rounded-lg border border-transparent px-3 py-2 text-left text-sm ${
+              className={`-m-px flex min-h-[40px] w-[calc(100%+2px)] items-center justify-between rounded-lg border border-transparent px-3 py-2 text-left text-sm ${
                 props.disabled ? "cursor-not-allowed text-gray-400" : ""
               }`}
             >
@@ -1635,15 +2145,30 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     />
                   );
                 })()}
-                <span id={valueLabelId} className="font-medium text-gray-900">
-                  {selectedOptions[0]!.label}
+                <span
+                  id={valueLabelId}
+                  data-not-found={
+                    selectedOptions[0]!.isNotFound ? "true" : undefined
+                  }
+                  className={
+                    selectedOptions[0]!.isNotFound
+                      ? "font-normal italic text-gray-500"
+                      : "font-medium text-gray-900"
+                  }
+                >
+                  {getOptionText(selectedOptions[0]!)}
                 </span>
                 {selectedOptions[0]!.isArchived && (
                   <ArchivedTag dataTestId="entity-dropdown-archived-tag" />
                 )}
+                {getSharedNameMark(selectedOptions[0]!) && (
+                  <SharedNameValueDetail
+                    mark={getSharedNameMark(selectedOptions[0]!)!}
+                  />
+                )}
               </span>
               <div className="flex items-center gap-1 text-gray-400">
-                {!props.disabled && (
+                {canClearPick && (
                   <span
                     aria-hidden="true"
                     data-testid="entity-dropdown-clear-place"
@@ -1653,7 +2178,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 <Icon icon={IconProp.ChevronDown} className="h-4 w-4" />
               </div>
             </button>
-            {!props.disabled && (
+            {canClearPick && (
               <button
                 type="button"
                 aria-label={translator.translateText("Clear selection")}
@@ -1809,9 +2334,9 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   removeKey(selectedKeys[selectedKeys.length - 1] as string);
                 }
               }}
-              className="block w-full rounded-lg bg-transparent px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none disabled:cursor-not-allowed disabled:text-gray-500"
+              className="block min-h-[38px] w-full rounded-lg bg-transparent px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:outline-none disabled:cursor-not-allowed disabled:text-gray-500"
             />
-            {!isMulti && selectedKeys.length > 0 && !props.disabled && (
+            {!isMulti && selectedKeys.length > 0 && canClearPick && (
               <button
                 type="button"
                 aria-label={translator.translateText("Clear selection")}
@@ -1900,12 +2425,12 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 <Icon icon={IconProp.Tag} className="h-3.5 w-3.5" />
                 {translator.translateText("Labels")}
                 {selectedLabelIds.length > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-[10px] font-semibold text-indigo-700">
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700">
                     {selectedLabelIds.length}
                   </span>
                 )}
               </button>
-              <span className="ml-auto pr-1 text-[11px] text-gray-400">
+              <span className="ml-auto pr-1 text-xs text-gray-500">
                 {translator.translateText(
                   activeTab === "options"
                     ? "Pick individually"
@@ -1969,6 +2494,8 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     const isCurrentSelection: boolean =
                       !isMulti && selectedKeys[0] === key;
                     const colorStr: string | undefined = optionColorString(opt);
+                    const sharedNameMark: SharedNameMark | undefined =
+                      getSharedNameMark(opt);
                     return (
                       <button
                         key={key}
@@ -2010,9 +2537,43 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                          * shrinking alike cut a short name ("infra") to
                          * "in..." beside a long description on a phone.
                          */}
-                        <span className="min-w-0 flex-1 truncate">
-                          {opt.label}
-                        </span>
+                        {sharedNameMark ? (
+                          /*
+                           * One of records that share a name (#10064): the
+                           * pill its list draws beside the name, and under
+                           * it what sets this one apart.
+                           */
+                          <span className="min-w-0 flex-1">
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="min-w-0 truncate">
+                                {getOptionText(opt)}
+                              </span>
+                              <SharedNamePill mark={sharedNameMark} />
+                            </span>
+                            <SharedNameDetail
+                              mark={sharedNameMark}
+                              className={`block truncate text-xs ${
+                                isHighlighted
+                                  ? "text-indigo-100"
+                                  : "text-gray-500"
+                              }`}
+                            />
+                          </span>
+                        ) : (
+                          <span className="min-w-0 flex-1 truncate">
+                            {getOptionText(opt)}
+                          </span>
+                        )}
+                        {/*
+                         * An archived value a list's filter offers
+                         * (listsArchivedValues), marked as one.
+                         */}
+                        {opt.isArchived && (
+                          <ArchivedTag
+                            isCompact={true}
+                            dataTestId="entity-dropdown-option-archived-tag"
+                          />
+                        )}
                         {opt.description && (
                           <span
                             className={`max-w-[50%] flex-none truncate text-xs ${
@@ -2052,9 +2613,32 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
             </div>
           )}
 
+          {activeTab === "options" && quickCreateModelMeta.canCreate && (
+            <div className="flex flex-shrink-0 items-center border-t border-gray-100 bg-gray-50/70 px-1.5 py-1.5">
+              <button
+                type="button"
+                data-testid="entity-dropdown-quick-create-button"
+                onMouseDown={(
+                  event: React.MouseEvent<HTMLButtonElement>,
+                ): void => {
+                  event.preventDefault();
+                }}
+                onClick={(): void => {
+                  setQuickCreateInitialSearch(searchQuery.trim());
+                  setIsOpen(false);
+                  setIsQuickCreateOpen(true);
+                }}
+                className="flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-start text-sm font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <Icon icon={IconProp.Add} className="h-4 w-4 shrink-0" />
+                <span className="truncate">{quickCreateButtonLabel}</span>
+              </button>
+            </div>
+          )}
+
           {activeTab === "labels" && (
             <div className="flex-1 overflow-auto py-1">
-              {isLoadingLabels && (
+              {labelSearch.isLoading && (
                 <div className="flex items-center px-3 py-2 text-gray-500">
                   <svg
                     className="animate-spin -ml-0.5 mr-2 h-4 w-4 text-indigo-500"
@@ -2080,34 +2664,44 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                   <span>{translator.translateText("Loading labels...")}</span>
                 </div>
               )}
-              {!isLoadingLabels && labelError !== "" && (
-                <div className="px-3 py-2 text-red-600">
-                  {translator.translateText(labelError)}
-                </div>
-              )}
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
+                (labelError || labelSearch.error) !== "" && (
+                  <div className="px-3 py-2 text-red-600">
+                    {translator.translateText(labelError || labelSearch.error)}
+                  </div>
+                )}
+              {!labelSearch.isLoading &&
                 labelError === "" &&
-                labelsLoaded &&
-                allLabels.length === 0 && (
-                  <div className="px-3 py-2 text-gray-500">
+                labelSearch.error === "" &&
+                labelSearch.hasLoaded &&
+                filteredLabels.length === 0 &&
+                searchQuery.trim() === "" && (
+                  <div
+                    className="px-3 py-2 text-gray-500"
+                    data-testid="entity-dropdown-no-labels"
+                  >
                     {translator.translateText(
                       "No labels found in this project. Create labels first to use this shortcut.",
                     )}
                   </div>
                 )}
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
                 labelError === "" &&
-                labelsLoaded &&
-                allLabels.length > 0 &&
-                filteredLabels.length === 0 && (
-                  <div className="px-3 py-2 text-gray-500">
+                labelSearch.error === "" &&
+                labelSearch.hasLoaded &&
+                filteredLabels.length === 0 &&
+                searchQuery.trim() !== "" && (
+                  <div
+                    className="px-3 py-2 text-gray-500"
+                    data-testid="entity-dropdown-no-matching-labels"
+                  >
                     {translator.translateTemplate(
                       "No labels match “{{search}}”.",
                       { search: searchQuery.trim() },
                     )}
                   </div>
                 )}
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
                 filteredLabels.map(
                   (label: Label, idx: number): ReactElement => {
                     const labelId: string = label._id ? String(label._id) : "";
@@ -2209,13 +2803,31 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="truncate">
-                              {label.name ||
-                                translator.translateText("Unnamed Label")}
-                            </span>
+                            {labelSharedNameMarks.get(labelId) ? (
+                              <span className="min-w-0 flex-1">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="min-w-0 truncate">
+                                    {label.name ||
+                                      translator.translateText("Unnamed Label")}
+                                  </span>
+                                  <SharedNamePill
+                                    mark={labelSharedNameMarks.get(labelId)!}
+                                  />
+                                </span>
+                                <SharedNameDetail
+                                  mark={labelSharedNameMarks.get(labelId)!}
+                                  className="block truncate text-xs text-gray-500"
+                                />
+                              </span>
+                            ) : (
+                              <span className="truncate">
+                                {label.name ||
+                                  translator.translateText("Unnamed Label")}
+                              </span>
+                            )}
                           </button>
                           {preview !== undefined && (
-                            <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+                            <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
                               {preview.length}
                               {preview.length >= LABEL_PREVIEW_LIMIT ? "+" : ""}
                             </span>
@@ -2272,7 +2884,7 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                                         className="inline-flex items-center gap-1 rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] text-gray-700"
                                       >
                                         <span className="max-w-[10rem] truncate">
-                                          {item.label}
+                                          {getOptionText(item)}
                                         </span>
                                       </span>
                                     );
@@ -2286,13 +2898,35 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                     );
                   },
                 )}
+              {/*
+               * More labels match than one search lists: how many, and how
+               * to find the rest - typing more of a name narrows them.
+               */}
+              {!labelSearch.isLoading &&
+                labelSearch.count > filteredLabels.length && (
+                  <p
+                    className="px-3 py-2 text-xs text-gray-500"
+                    data-testid="entity-dropdown-more-labels"
+                  >
+                    {translator.translateTemplate(
+                      "Showing {{shown}} of {{total}}. Type to narrow the list.",
+                      {
+                        shown: translator.formatNumber(filteredLabels.length),
+                        total: translator.formatNumber(labelSearch.count),
+                      },
+                    )}
+                  </p>
+                )}
             </div>
           )}
 
           {activeTab === "labels" && selectedLabelIds.length > 0 && (
             <div className="flex flex-shrink-0 items-center justify-between gap-2 border-t border-gray-100 bg-gray-50 px-2 py-1.5">
-              <button
-                type="button"
+              <Button
+                title="Clear"
+                buttonStyle={ButtonStyleType.SECONDARY_LINK}
+                buttonSize={ButtonSize.Small}
+                disabled={isApplyingLabels}
                 onMouseDown={(
                   event: React.MouseEvent<HTMLButtonElement>,
                 ): void => {
@@ -2301,18 +2935,28 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 onClick={(): void => {
                   setSelectedLabelIds([]);
                 }}
-                disabled={isApplyingLabels}
-                className={`rounded px-2 py-1 text-xs font-medium text-gray-600 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${getHandDrawnButtonStateClassName(
-                  {
-                    isLocked: isApplyingLabels,
-                    hoverClassName: "hover:bg-white hover:text-gray-800",
-                  },
-                )}`}
-              >
-                {translator.translateText("Clear")}
-              </button>
-              <button
-                type="button"
+              />
+              {/*
+                The shared Button, kept from taking the focus as it is
+                pressed (onMouseDown): the search field above keeps it,
+                and the list stays open while the entries are added.
+              */}
+              <Button
+                title={
+                  isApplyingLabels
+                    ? translator.translateText("Adding...")
+                    : translator.translatePlural(
+                        {
+                          one: "Add entries from {{count}} label",
+                          other: "Add entries from {{count}} labels",
+                        },
+                        selectedLabelIds.length,
+                      )
+                }
+                isTitleTranslated={true}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                buttonSize={ButtonSize.Small}
+                isLoading={isApplyingLabels}
                 onMouseDown={(
                   event: React.MouseEvent<HTMLButtonElement>,
                 ): void => {
@@ -2321,50 +2965,22 @@ const EntityDropdown: FunctionComponent<EntityDropdownProps> = (
                 onClick={(): void => {
                   void applyLabelSelection();
                 }}
-                disabled={isApplyingLabels}
-                className={`inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1 text-xs font-semibold text-white shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 ${getHandDrawnButtonStateClassName(
-                  {
-                    isBusy: isApplyingLabels,
-                    hoverClassName: "hover:bg-indigo-700",
-                  },
-                )}`}
-              >
-                {isApplyingLabels && (
-                  <svg
-                    className="h-3.5 w-3.5 animate-spin"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                    />
-                  </svg>
-                )}
-                {isApplyingLabels
-                  ? translator.translateText("Adding...")
-                  : translator.translatePlural(
-                      {
-                        one: "Add entries from {{count}} label",
-                        other: "Add entries from {{count}} labels",
-                      },
-                      selectedLabelIds.length,
-                    )}
-              </button>
+              />
             </div>
           )}
         </div>
+      )}
+
+      {isQuickCreateOpen && modelType && (
+        <EntityQuickCreateModal
+          modelType={modelType}
+          modelAPI={modelAPI}
+          labelField={labelField}
+          initialSearchText={quickCreateInitialSearch}
+          config={quickCreateConfig}
+          onClose={closeQuickCreateModal}
+          onCreated={handleQuickCreated}
+        />
       )}
 
       {props.error && <FieldError id={errorId} message={props.error} />}

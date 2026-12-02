@@ -236,8 +236,9 @@ const RETENTION_FIELD_PATTERN: RegExp = new RegExp(
   "field\\s*:\\s*\\{\\s*sessionReplayRetentionInDays\\s*:\\s*true\\s*,?\\s*\\}",
   "g",
 );
+/* The choices are the closed set, worded in the reader's language. */
 const LIMITS_RETENTION_FIELD_PATTERN: RegExp = new RegExp(
-  '\\{\\s*field:\\s*\\{\\s*sessionReplayRetentionInDays:\\s*true\\s*\\},\\s*title:\\s*"Retention",\\s*stepId:\\s*"limits",\\s*fieldType:\\s*FormFieldSchemaType\\.Dropdown,\\s*dropdownOptions:\\s*SESSION_REPLAY_RETENTION_OPTIONS,',
+  '\\{\\s*field:\\s*\\{\\s*sessionReplayRetentionInDays:\\s*true\\s*\\},\\s*title:\\s*"Retention",\\s*stepId:\\s*"limits",\\s*fieldType:\\s*FormFieldSchemaType\\.Dropdown,\\s*dropdownOptions:\\s*getSessionReplayRetentionOptions\\(\\s*translator\\s*\\),',
 );
 const RETENTION_READ_PATTERN: RegExp = new RegExp(
   "select:\\s*\\{\\s*sessionReplayRetentionInDays:\\s*true,?\\s*\\}",
@@ -311,20 +312,25 @@ describe("Application replay settings page composition", () => {
     const health: string = fs.readFileSync(
       nodePath.join(
         __dirname,
-        "../../../Common/Utils/Rum/SessionReplayHealth.ts",
+        "../../../Common/Utils/SessionReplay/SessionReplayHealth.ts",
       ),
       "utf8",
     );
-    const projectOff: string = health.slice(
-      indexOfOrFail(health, "if (!policy.isProjectEnabled) {"),
-      indexOfOrFail(health, "if (!policy.isApplicationEnabled) {"),
-    );
+    // Whitespace-insensitive: the title and the label are looked up whole.
+    const projectOff: string = health
+      .slice(
+        indexOfOrFail(health, "if (!policy.isProjectEnabled) {"),
+        indexOfOrFail(health, "if (!policy.isApplicationEnabled) {"),
+      )
+      .replace(/\s+/g, " ");
 
     expect(projectOff).toContain('state: "disabled-project"');
     expect(projectOff).toContain(
-      'title: "Session replay is switched off for this project"',
+      'title: translateWord( "Session replay is switched off for this project", translator, )',
     );
-    expect(projectOff).toContain('action("Turn it on", "project-settings")');
+    expect(projectOff).toContain(
+      'action( translateWord("Turn it on", translator), "project-settings", )',
+    );
   });
 
   test("composes health -> policy -> privacy summary -> install test -> targeted capture, in that order", () => {
@@ -898,8 +904,12 @@ describe("Replay access log page", () => {
       AUDIT_PAGE.match(WATCH_BUCKET_PATTERN);
 
     expect(bucket?.[1]).toBeDefined();
+    // "< 15s", the bucket in the reader's short unit and digits (#8455).
     expect(AUDIT_PAGE).toContain(
-      "return `< ${SESSION_REPLAY_WATCH_BUCKET_SECONDS}s`;",
+      "return `< ${formatCompactDuration(translator, {",
+    );
+    expect(AUDIT_PAGE).toContain(
+      "seconds: SESSION_REPLAY_WATCH_BUCKET_SECONDS,",
     );
     expect(RUM_REPLAY_ACCESS_METRIC_DESCRIPTIONS.watched).toContain(
       `Rounded down to ${bucket?.[1]}-second steps`,

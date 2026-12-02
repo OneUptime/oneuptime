@@ -238,10 +238,16 @@ const ALL_KNOWN_TEST_ROUTES: ReadonlyArray<KnownTestRoute> = [
     why: "Signs in to a Meraki organization with a key and counts its networks, as whoever may edit network controller connections (assertCanOperate), through the data source transport; stores nothing and sends nobody a message.",
   },
   {
+    file: "packages/Common/Server/API/DeviceManagementConnectionAPI.ts",
+    path: "/test",
+    rule: "check",
+    why: "Signs in to an Esper tenant with a key and counts its Android devices, as whoever may edit device management connections (assertCanOperate), through the data source transport; stores nothing and sends nobody a message.",
+  },
+  {
     file: "packages/Common/Server/API/CloudConnectionAPI.ts",
     path: "/test",
     rule: "check",
-    why: "Signs in to an AWS account, Azure subscription or Google Cloud project with read-only access and counts a few of its resources, as a project owner or admin; imports nothing and sends nobody a message.",
+    why: "Signs in to an AWS account, Azure subscription or Google Cloud project with read-only access and counts a few of its resources, as a Project Owner or Project Admin; imports nothing and sends nobody a message.",
   },
   {
     file: "packages/Common/Server/API/ExternalMcpServerAPI.ts",
@@ -272,6 +278,18 @@ const ALL_KNOWN_TEST_ROUTES: ReadonlyArray<KnownTestRoute> = [
     path: "/probe/openstack/test",
     rule: "check",
     why: "A probe reports the cloud connection test it ran, as the probe the test names; sends nobody a message.",
+  },
+  {
+    file: "packages/App/FeatureSet/Telemetry/API/ProbeIngest/StorageArrayCollection.ts",
+    path: "/probe/storage-array/test",
+    rule: "check",
+    why: "A probe reports the storage array connection test it ran (#11242), as the probe the test names; sends nobody a message.",
+  },
+  {
+    file: "packages/App/FeatureSet/Telemetry/API/ProbeIngest/XcpNgCollection.ts",
+    path: "/probe/xcp-ng/test",
+    rule: "check",
+    why: "A probe reports the Xen Orchestra or pool connection test it ran (#11222), as the probe the test names; sends nobody a message.",
   },
   {
     file: "ee/Server/AuditLogExport/API/AuditLogExportAPI.ts",

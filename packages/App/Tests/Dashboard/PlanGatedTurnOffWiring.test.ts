@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * A paid feature can always be switched off, on any plan.
@@ -15,7 +16,7 @@ import path from "path";
  *   - a choice that leaves a paid one - making a public dashboard private,
  *     a private status page public - needs no plan, and its dialog says what
  *     coming back takes (ChoiceRows' CHOICE_PLAN_LEFTOVER_COPY);
- *   - "Require SSO for Login" stays reachable under the Scale upsell while a
+ *   - "Require SSO to Sign In" stays reachable under the Scale upsell while a
  *     project still requires SSO, and locks once off (turning it on again
  *     needs Scale);
  *   - a retention override a trial left set is shown, with a Remove button,
@@ -44,24 +45,7 @@ const DASHBOARD_SRC: string = path.join(
 const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const NEW_SENTENCES: Array<string> = [
   "Your plan does not include this setting. You can turn it off, but turning it on again needs the {{planName}} plan.",

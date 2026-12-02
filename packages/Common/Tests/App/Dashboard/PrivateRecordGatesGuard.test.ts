@@ -80,6 +80,8 @@ const ASKED_WITHOUT_THE_SCOPE: Record<string, string> = {
     "The postmortems list's row status change: no record's page; the server holds each incident to the rule.",
   "Components/Alert/DeclareIncidentFromAlert.ts":
     "Takes its link's options from the alert header that calls it (ChangeAlertState hands it the alert's private record options).",
+  "Pages/Incidents/Create.tsx":
+    "The declare page carrying its alerts' owners onto the incident it creates (#10888): no record's page yet, as the owners join the new incident, and the server holds each owner it adds to the rule.",
 };
 
 // The PermissionGate calls that decide whether a change is offered.
@@ -319,7 +321,143 @@ describe("every gate on a change of a private record or a part of one", () => {
         // The AI card's request to have OneUptime AI acknowledge it.
         "Pages/Incidents/View/Index.tsx",
         "Pages/Alerts/View/Index.tsx",
+        /*
+         * What is done about the record (#8913): Execute On-Call Policy and
+         * Execute Runbook in each feed's menu, and the AI card's Page now.
+         */
+        "Components/Incident/IncidentFeed.tsx",
+        "Components/Alert/AlertFeed.tsx",
+        "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
+        "Components/AlertEpisode/AlertEpisodeFeed.tsx",
+        "Components/AI/AiHoldNotice.tsx",
       ]),
+    );
+  });
+
+  test("the feeds lock both a page and a runbook run about the record with its scope", () => {
+    const actionsOf: (file: string) => Array<string> = (
+      file: string,
+    ): Array<string> => {
+      return GATES_ON_PRIVATE_PARTS.filter((gate: Gate): boolean => {
+        return gate.file === file && gate.asksWithTheScope;
+      }).map((gate: Gate): string => {
+        return `${gate.model} ${gate.action}`;
+      });
+    };
+
+    for (const file of [
+      "Components/Incident/IncidentFeed.tsx",
+      "Components/Alert/AlertFeed.tsx",
+    ]) {
+      expect(actionsOf(file)).toEqual(
+        expect.arrayContaining([
+          "OnCallDutyPolicyExecutionLog Create",
+          "RunbookExecution Create",
+        ]),
+      );
+    }
+
+    for (const file of [
+      "Components/IncidentEpisode/IncidentEpisodeFeed.tsx",
+      "Components/AlertEpisode/AlertEpisodeFeed.tsx",
+      "Components/AI/AiHoldNotice.tsx",
+    ]) {
+      expect(actionsOf(file)).toEqual(
+        expect.arrayContaining(["OnCallDutyPolicyExecutionLog Create"]),
+      );
+    }
+  });
+
+  /*
+   * Gates the sweep cannot read, since they ask a list of permissions
+   * rather than a model (PermissionGate.checkPermissions): a fix's Approve,
+   * Dry run again and Dismiss, and the Runbooks card's Run Runbook, each of
+   * which starts a runbook run about the record (#8913). Each asks with the
+   * scope a runbook run takes on the record's page.
+   */
+  test("a fix's buttons and Run Runbook, asked with a permission list, ask with the scope of a runbook run", () => {
+    const step: string = read(
+      "Components/AutoRemediation/RemediationStep.tsx",
+    ).replace(/\s+/g, " ");
+
+    expect(step).toContain(
+      "const PRIVATE_RECORD_FIX_RUN: RunbookExecution = new RunbookExecution();",
+    );
+    expect(step).toContain(
+      "usePrivateRecordGateOptions(PRIVATE_RECORD_FIX_RUN)",
+    );
+    expect(step).toContain(
+      'getRemediationFixActGate("approveOrDismiss", fixPrivateRecordOptions)',
+    );
+    expect(step).toContain(
+      'getRemediationFixActGate( canApprove ? "approveOrDismiss" : "dismiss", fixPrivateRecordOptions, )',
+    );
+    // Every ask of the fix's gate takes the scope.
+    expect(step.split("getRemediationFixActGate(").length - 1).toBe(2);
+
+    const runbooks: string = read(
+      "Components/Runbook/EntityRunbooks.tsx",
+    ).replace(/\s+/g, " ");
+
+    expect(runbooks).toContain(
+      "usePrivateRecordGateOptions(PRIVATE_RECORD_RUN)",
+    );
+    expect(runbooks).toContain("getRunbookRunGate(privateRecordOptions)");
+  });
+
+  /*
+   * Opening a pull request from a private record (#9106, #9165): Open fix
+   * pull request on the AI card, and Open a pull request to the code - with
+   * its Try again - under a fix's step. The server holds both to what
+   * approving one of the record's fixes takes (assertReachesFixSubject), so
+   * each asks the gate a fix's buttons ask, with the scope a runbook run
+   * takes on the record's page - and nothing else offers them.
+   */
+  test("a private record's pull request buttons ask with the scope of a runbook run", () => {
+    for (const file of [
+      "Components/AutoRemediation/RemediationCodeFix.tsx",
+      "Components/AutoRemediation/DeclaredCodeChangeLine.tsx",
+    ]) {
+      const code: string = read(file).replace(/\s+/g, " ");
+
+      expect({ file, has: code }).toEqual({
+        file,
+        has: expect.stringContaining(
+          "const PRIVATE_RECORD_FIX_RUN: RunbookExecution = new RunbookExecution();",
+        ),
+      });
+      expect(code).toContain(
+        "getFixPullRequestGate(usePrivateRecordGateOptions(PRIVATE_RECORD_FIX_RUN))",
+      );
+    }
+
+    // Open fix pull request is drawn only where no lock stands in its place.
+    expect(
+      read("Components/AutoRemediation/RemediationCodeFix.tsx").replace(
+        /\s+/g,
+        " ",
+      ),
+    ).toContain(
+      "} else if (suggestion.offer === SuggestionOffer.Act && lockReason) {",
+    );
+
+    // Open a pull request to the code, and its Try again, likewise.
+    const line: string = read(
+      "Components/AutoRemediation/DeclaredCodeChangeLine.tsx",
+    ).replace(/\s+/g, " ");
+
+    expect(line).toContain("if (!change && lockReason) {");
+    expect(line).toContain(
+      "change.state === DeclaredCodeChangeState.Failed && !lockReason ?",
+    );
+
+    // The gate is the fix's own list, its sentence the pull request's.
+    const gate: string = read(
+      "Components/AutoRemediation/RemediationFixActGate.ts",
+    ).replace(/\s+/g, " ");
+
+    expect(gate).toContain(
+      "return PermissionGate.checkPermissions(RUNBOOK_RUN_PERMISSIONS, { ...privateRecordOptions, sentence: REMEDIATION_FIX_PULL_REQUEST_WHO_MAY_OPEN, });",
     );
   });
 
@@ -399,6 +537,45 @@ describe("the shared cards and tables", () => {
     "packages/Common/UI/Components/CustomFields/CustomFieldsDetail.tsx",
   ];
 
+  const SCOPE_FILE: string = "packages/Common/UI/Utils/PrivateRecordScope.ts";
+
+  /*
+   * The hooks that hand a gate the private record scope of the model it
+   * draws: usePrivateRecordGateOptions, and the two that start from it for
+   * a gate about one record (useRecordGateOptions: a detail card, a delete)
+   * and for a list's rows (useListGateOptions), which leave out only the
+   * page's own answer where it is about another record of the page's kind
+   * (#11259). The test below holds both to starting from it.
+   */
+  const SCOPE_HOOKS: Array<string> = [
+    "usePrivateRecordGateOptions",
+    "useRecordGateOptions",
+    "useListGateOptions",
+  ];
+
+  // The body of a function PrivateRecordScope.ts exports, as written.
+  function bodyOf(name: string): string {
+    const source: ts.SourceFile = ts.createSourceFile(
+      SCOPE_FILE,
+      fs.readFileSync(path.join(REPOSITORY_ROOT, SCOPE_FILE), "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    let body: string = "";
+
+    source.forEachChild((node: ts.Node): void => {
+      if (
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === name &&
+        node.body
+      ) {
+        body = node.body.getText(source);
+      }
+    });
+
+    return body.replace(/\s+/g, " ");
+  }
+
   test.each(SHARED)(
     "%s asks with the scope of the model it draws",
     (file: string) => {
@@ -406,8 +583,35 @@ describe("the shared cards and tables", () => {
         .readFileSync(path.join(REPOSITORY_ROOT, file), "utf8")
         .replace(/\s+/g, " ");
 
-      expect(code).toContain("usePrivateRecordGateOptions(");
+      expect({
+        file,
+        asksWithTheScope: SCOPE_HOOKS.some((hook: string): boolean => {
+          return code.includes(`${hook}(`);
+        }),
+      }).toEqual({ file, asksWithTheScope: true });
       expect(code).toContain('from "../../Utils/PrivateRecordScope"');
     },
   );
+
+  test.each(["useRecordGateOptions", "useListGateOptions"])(
+    "%s starts from the private record scope of its model, and keeps it",
+    (hook: string) => {
+      const body: string = bodyOf(hook);
+
+      expect(body).toContain(
+        "const options: PermissionGateOptions | undefined = usePrivateRecordGateOptions(model);",
+      );
+      // What it hands back is those options, less the page's answer at most.
+      expect(body).toContain("options: options,");
+      expect(body).toContain("withoutAnswerForOtherRecords(");
+    },
+  );
+
+  test("leaving out the page's answer keeps the private record scope", () => {
+    const body: string = bodyOf("withoutAnswerForOtherRecords");
+
+    expect(body).toContain("delete rest.recordAccess;");
+    expect(body).not.toContain("delete rest.held");
+    expect(body).not.toContain("delete rest.privateRecordReason");
+  });
 });

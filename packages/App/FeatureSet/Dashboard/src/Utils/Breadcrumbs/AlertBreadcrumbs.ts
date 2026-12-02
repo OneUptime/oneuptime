@@ -48,7 +48,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.ALERT_VIEW_ON_CALL_POLICY_EXECUTION_LOGS,
-      ["Project", "Alerts", "View Alert", "On Call Executions"],
+      ["Project", "Alerts", "View Alert", "On-Call Executions"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERT_VIEW_INTERNAL_NOTE, [
       "Project",
@@ -103,7 +103,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "View Alert",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERT_VIEW_SETTINGS, [
       "Project",
@@ -157,6 +157,22 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Numbering",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_RETENTION, [
+      "Project",
+      "Alerts",
+      "Settings",
+      "Data Retention",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_LIFECYCLE, [
+      "Project",
+      "Alerts",
+      "Settings",
+      "States & Severities",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS,
+      ["Project", "Alerts", "Settings", "Templates & Fields"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_STATE, [
       "Project",
       "Alerts",
@@ -212,7 +228,7 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Alerts",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_AI, [
       "Project",
@@ -222,6 +238,12 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
 
     // Alert Rules
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_ALL_RULES, [
+      "Project",
+      "Alerts",
+      "Rules",
+      "All Rules",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_GROUPING_RULES, [
       "Project",
       "Alerts",
@@ -302,6 +324,12 @@ export function getAlertsBreadcrumbs(path: string): Array<Link> | undefined {
       "Alerts",
       "Rules",
       "Reminder Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Alerts",
+      "Rules",
+      "Audit Logs",
     ]),
 
     // Episodes

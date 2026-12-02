@@ -166,7 +166,7 @@ describe("the SLA breached email", () => {
 
     for (const row of [
       "Incident Title: Checkout API is down",
-      "Resolution Deadline: Oct 26 2026, 11:59 AM GMT",
+      "Resolution Deadline: Oct 26, 2026, 11:59 AM GMT",
       "SLA Rule: P1 customer SLA",
       "Current State: Investigating",
       "Open For: 2 hours, 30 minutes",
@@ -193,7 +193,7 @@ describe("the SLA breached email", () => {
 
     expect(resolution).toContain("Resolution Deadline:");
     expect(resolution).not.toContain("Response Deadline:");
-    expect(response).toContain("Response Deadline: Oct 26 2026, 11:59 AM GMT");
+    expect(response).toContain("Response Deadline: Oct 26, 2026, 11:59 AM GMT");
     expect(response).not.toContain("Resolution Deadline:");
 
     for (const text of [resolution, response]) {
@@ -229,7 +229,7 @@ describe("the SLA breached email", () => {
     expect(visibleText(html)).toContain("View on Dashboard");
   });
 
-  test("says why it came: as an owner, or as a project owner of an incident with none", () => {
+  test("says why it came: as an owner, or as a Project Owner of an incident with none", () => {
     expect(visibleText(render())).toContain(
       "You are receiving this email because you are the owner of this resource.",
     );

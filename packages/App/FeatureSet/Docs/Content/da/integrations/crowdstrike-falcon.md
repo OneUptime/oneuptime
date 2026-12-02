@@ -1,11 +1,12 @@
 # CrowdStrike Falcon
 
-Importér advarsler fra [CrowdStrike Falcon](https://www.crowdstrike.com/platform/), fra registreringer på endpoints, identiteter og i skyen, i OneUptimes sikkerhedsbegivenheder. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem via Falcon Alerts API med en API-klient, som du opretter, og skriver aldrig til Falcon.
+Importér advarsler fra [CrowdStrike Falcon](https://www.crowdstrike.com/platform/), fra registreringer på endpoints, identiteter og i skyen, i OneUptimes sikkerhedsbegivenheder. Der søger du i dem ved siden af dine logs, traces og metrikker, korrelerer dem med alle andre kilder og kalder vagten op for dem, der betyder noget. OneUptime læser dem via Falcon Alerts API med en API-klient, som du opretter, og skriver kun til Falcon for at blokere de filer, du blokerer, når du slår det til.
 
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En API-klient med ét omfang og forbindelsens formular.
 - [Hvad der importeres](#hvad-der-importeres): Hvordan hver Falcon-advarsel bliver en sikkerhedsbegivenhed.
 - [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvad et travlt CID gør ved det.
+- [Blokér filer med CrowdStrike](#blokér-filer-med-crowdstrike): Stop filerne på din blokeringsliste på hver vært.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
 
@@ -23,9 +24,9 @@ Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er g�
 
 ## Før du går i gang
 
-- I OneUptime rollen Project Owner, Project Admin eller Security Admin. Security Member og Security Viewer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
+- I OneUptime rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator. Sikkerhedsmedlem og Sikkerhedsseer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
 - Et Falcon-kunde-ID (CID) og en bruger af Falcon-konsollen, der kan administrere API-klienter: rollen Falcon Administrator eller en brugerdefineret rolle med tilladelsen API clients and keys.
-- Udgående HTTPS fra OneUptime-appen og -workerne til API-værten for din Falcon-sky, angivet under **Falcon cloud** nedenfor.
+- Udgående HTTPS fra OneUptime-appen og -workerne til API-værten for din Falcon-sky, angivet under **Falcon-sky** nedenfor.
 
 ## Opsæt forbindelsen
 
@@ -33,7 +34,7 @@ Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er g�
 ### Opret en API-klient
 
 1. Åbn **Support and resources → API clients and keys** i Falcon-konsollen, og vælg **Create API client**.
-2. Giv den et navn, for eksempel `OneUptime security events`. Slå **Alerts → Read** til under **API scopes**, og lad alle andre omfang være slået fra: forbindelsen skriver aldrig til Falcon.
+2. Giv den et navn, for eksempel `OneUptime security events`. Slå **Alerts → Read** til under **API scopes**, og lad alle andre omfang være slået fra: At læse advarsler skriver intet til Falcon. At blokere filer kræver to mere (se [Blokér filer med CrowdStrike](#blokér-filer-med-crowdstrike)).
 3. Opret klienten. Falcon viser dens klient-ID, dens hemmelighed og dens basis-URL én gang. Kopiér alle tre nu: hemmeligheden kan nulstilles senere, men vises aldrig igen.
 
 ### Find din Falcon-sky
@@ -59,7 +60,8 @@ Klik på **Test disse indstillinger** under **Test, før du gemmer**. Testen log
 | Indstilling | Hvad du skal angive |
 | --- | --- |
 | **Klient-ID** | API-klientens ID, sådan som Falcon viste det, da du oprettede klienten. |
-| **Falcon cloud** | Den sky, dit CID ligger i: **US-1 (api.crowdstrike.com)**, **US-2 (api.us-2.crowdstrike.com)**, **EU-1 (api.eu-1.crowdstrike.com)** eller **US-GOV-1 (api.laggar.gcw.crowdstrike.com)**. Hver anmodning går til den skys API-vært. |
+| **Falcon-sky** | Den sky, dit CID ligger i: **US-1 (api.crowdstrike.com)**, **US-2 (api.us-2.crowdstrike.com)**, **EU-1 (api.eu-1.crowdstrike.com)** eller **US-GOV-1 (api.laggar.gcw.crowdstrike.com)**. Hver anmodning går til den skys API-vært. |
+| **Blokér filer med CrowdStrike** | Slået fra på en ny forbindelse. Slået til stopper den filerne på dit projekts blokeringsliste på hver vært, og kræver **IOC Management → Read** og **Write** (se [Blokér filer med CrowdStrike](#blokér-filer-med-crowdstrike)). |
 | **Klienthemmelighed** | API-klientens hemmelighed. Den krypteres, returneres aldrig af API'et og vises aldrig igen. Erstat den med **Opdater legitimationsoplysninger** på forbindelsen. |
 
 Trinnet **Hentning** har også en valgfri **Beskrivelse**, **Hentningsinterval (minutter)**, et heltal fra `1` til `1440`, der starter på `5`, og **Aktiveret**, som starter slået til. En forbindelse, der ikke er aktiveret, kan stadig testes og polles manuelt.
@@ -110,7 +112,7 @@ Når en kørsel slet ikke kan komme forbi den gemte markør, for eksempel fordi 
 
 1. **Indsnævr.** Den næste poll læser et vindue, der er halvt så langt, fra det samme startpunkt, og bliver ved med at halvere, indtil et vindue læses helt, ned til ét minut. Kørslens advarsel siger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Voks igen.** Når et vindue er læst helt, er det næste igen dobbelt så langt, op til 24 timer.
-3. **Gå forbi et enkelt minut.** Hvis selv ét minut indeholder mere, end en poll kan læse, går pollingen forbi det, så nyere advarsler bliver ved med at komme. Kørslen forbliver **Delvis**, og **Seneste fejl** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importér det minut med **Import this time range** for at hente det, én kørsel kan læse.
+3. **Gå forbi et enkelt minut.** Hvis selv ét minut indeholder mere, end en poll kan læse, går pollingen forbi det, så nyere advarsler bliver ved med at komme. Kørslen forbliver **Delvis**, og **Seneste fejl** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importér det minut med **Importér dette tidsinterval** for at hente det, én kørsel kan læse.
 
 En kørsel, der mislykkes helt, med en fejl fra Falcon, beholder markøren og vindueslængden, og den næste poll læser det samme vindue igen. Den eneste undtagelse er en anmodning, der fik timeout: markøren bliver, men det næste vindue er halvt så langt, fordi et vindue, der er for tungt til at blive besvaret i tide, ville få timeout ved hvert forsøg. At ændre **Hentningsinterval (minutter)** ændrer intet af dette: det afgør, hvor ofte en poll starter, ikke hvor dens vindue begynder.
 
@@ -119,9 +121,20 @@ En kørsel, der mislykkes helt, med en fejl fra Falcon, beholder markøren og vi
 Klik på **Diagnosticering** på en forbindelse for at se dens seneste kørsler og arbejde med den manuelt. Alle, der kan ændre forbindelsen, kan starte disse handlinger; alle, der kan se den, kan læse historikken.
 
 - **Kør nu** starter straks en poll med den sædvanlige markør, også når forbindelsen ikke er **Aktiveret**.
-- **Preview alerts** læser et tidsinterval på op til 7 dage og importerer intet.
-- **Import this time range** importerer et interval på op til 7 dage, efter at du har bekræftet, uden at flytte markøren. Advarsler, der allerede er importeret, springes over.
-- **Copy diagnostics** på en kørsel kopierer dens rapport til support. Den indeholder aldrig legitimationsoplysninger.
+- **Forhåndsvis advarsler** læser et tidsinterval på op til 7 dage og importerer intet.
+- **Importér dette tidsinterval** importerer et interval på op til 7 dage, efter at du har bekræftet, uden at flytte markøren. Advarsler, der allerede er importeret, springes over.
+- **Kopiér diagnosticering** på en kørsel kopierer dens rapport til support. Den indeholder aldrig legitimationsoplysninger.
+
+## Blokér filer med CrowdStrike
+
+Slå **Blokér filer med CrowdStrike** til på en forbindelse, og filerne på dit projekts [blokeringsliste](/docs/telemetry/security-cases#blokeringsliste) stoppes på hver vært, som Falcon beskytter. Hver fil bliver en egen IOC af dens SHA-256- eller MD5-hash, med kilden `OneUptime` og handlingen `prevent`, på Windows-, Mac- og Linux-værter, som udløber, når blokeringen udløber. En fil, der også skal i karantæne, blokeres, og Falcon sætter den i karantæne, som værtens forebyggelsespolitik siger. Falcon genkender ingen SHA-1-hash og registrerer kun et domæne eller en adresse, så den får ingen af dem: Blokér dem med [Microsoft Defender](/docs/integrations/microsoft-defender-xdr).
+
+Kontakten er slået fra på en ny forbindelse. Sådan slår du den til:
+
+1. Åbn **Support and resources → API clients and keys** i Falcon-konsollen, redigér API-klienten, og slå **IOC Management → Read** og **Write** til.
+2. Slå **Blokér filer med CrowdStrike** til på forbindelsen, og klik på **Test forbindelse**: **Block with CrowdStrike Falcon** kontrollerer begge omfang uden at ændre nogen IOC.
+
+En IOC, som Falcon afviser, vises som ikke håndhævet på blokeringslisten, med årsagen. OneUptime læser og ændrer kun de IOC'er, den har tilføjet for denne forbindelse, aldrig en, som en person har lavet.
 
 ## Test forbindelse
 
@@ -129,12 +142,13 @@ Klik på **Diagnosticering** på en forbindelse for at se dens seneste kørsler 
 
 | Kontrol | Hvad den kontrollerer |
 | --- | --- |
-| **Konfiguration** | **Klient-ID**, **Falcon cloud** og **Klienthemmelighed** er til stede og velformede. Der kontaktes intet, når dette mislykkes. |
+| **Konfiguration** | **Klient-ID**, **Falcon-sky** og **Klienthemmelighed** er til stede og velformede. Der kontaktes intet, når dette mislykkes. |
 | **Authenticate with CrowdStrike Falcon** | `POST /oauth2/token` med API-klientens ID og hemmelighed, på din skys vært, returnerer et token. |
 | **Read alerts from the Falcon Alerts API** | En advarselsforespørgsel efter én advarsel (`limit=1`) over de seneste 24 timer accepteres, hvilket beviser omfanget **Alerts → Read**. |
 | **Alerts available to import** | Hvor mange advarsler der er oprettet inden for de seneste 24 timer og de seneste 7 dage. Ingen inden for 7 dage er en advarsel, ikke en fejl: polling importerer nye advarsler, efterhånden som Falcon opretter dem. |
+| **Block with CrowdStrike Falcon** | Kun med **Blokér filer med CrowdStrike** slået til: API-klienten har **IOC Management → Read** og **Write**. Kontrollen siger, hvor mange egne IOC'er OneUptime har i Falcon, og ændrer ingen. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, poll-jobbet kører hvert minut, og lageret for sikkerhedsbegivenheder svarer. |
-| **Scheduled polling** | For en gemt forbindelse: polling er slået til, ingen kørsel sidder fast og venter på en worker, og polls kører til tiden. |
+| **Planlagt hentning** | For en gemt forbindelse: polling er slået til, ingen kørsel sidder fast og venter på en worker, og polls kører til tiden. |
 
 Hver anmodning i en test har en frist på 20 sekunder. En test importerer aldrig noget og flytter aldrig markøren, og hver mislykket kontrol siger, hvad du skal ændre. **Kopiér rapport** kopierer tjeklisten som JSON, uden legitimationsoplysninger eller tokens.
 
@@ -143,13 +157,13 @@ Hver anmodning i en test har en frist på 20 sekunder. En test importerer aldrig
 Forbindelsens **Seneste fejl** og hver mislykket kontrol gemmer hele fejlmeddelelsen, med legitimationsoplysninger maskeret, bag et præfiks, der navngiver det trin, der mislykkedes. Når en forbindelse har en fejl, vælger du **Vis fejl** i dens kolonne **Handlinger** for at læse den og **Kopiér fejl** i dialogboksen for at kopiere den. Læs præfikset først.
 
 :::details Last Error starter med `CrowdStrike Falcon token request`
-- `CrowdStrike Falcon token request failed (HTTP 401)` eller `(HTTP 403)`: Falcon afviste API-klientens ID og hemmelighed, før Alerts API blev kontaktet. Kontrollér, at **Falcon cloud** er dit CID's sky, da en klient fra en anden sky afvises her, at **Klient-ID** er klientens, og at **Klienthemmelighed** er den hemmelighed, der blev udstedt med den. Hvis hemmeligheden er gået tabt, så nulstil den i Falcon-konsollen, og gem den med **Opdater legitimationsoplysninger**.
+- `CrowdStrike Falcon token request failed (HTTP 401)` eller `(HTTP 403)`: Falcon afviste API-klientens ID og hemmelighed, før Alerts API blev kontaktet. Kontrollér, at **Falcon-sky** er dit CID's sky, da en klient fra en anden sky afvises her, at **Klient-ID** er klientens, og at **Klienthemmelighed** er den hemmelighed, der blev udstedt med den. Hvis hemmeligheden er gået tabt, så nulstil den i Falcon-konsollen, og gem den med **Opdater legitimationsoplysninger**.
 - `CrowdStrike Falcon token request returned ...`: Falcon svarede med noget ubrugeligt, en brødtekst, der ikke er JSON, eller uden `access_token`. Det er som regel en proxy eller gateway imellem, ikke legitimationsoplysningerne.
 :::
 
 :::details Last Error starter med `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: tokenet blev accepteret, men API-klienten har ikke omfanget **Alerts → Read**. Slå det til for klienten under **API clients and keys**, og gem. Det gælder for det næste token, så test igen efter et minut.
-- `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API afviste tokenet, hvilket næsten altid betyder, at **Falcon cloud** ikke er den sky, der udstedte klienten.
+- `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API afviste tokenet, hvilket næsten altid betyder, at **Falcon-sky** ikke er den sky, der udstedte klienten.
 - `CrowdStrike Falcon alerts query failed (HTTP 429)` eller `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begrænser denne API-klients hastighed. OneUptimes HTTP-klient gemmer ikke svarheadere ved en fejl, så meddelelsen slutter som regel med `the X-RateLimit-RetryAfter header was not available` i stedet for at citere den. Planlagte polls prøver selv igen. Bliver det ved, så giv OneUptime sin egen API-klient i stedet for en, der deles med andre værktøjer.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon afviste forespørgslen. Forbindelsen sender et fast FQL-filter på `created_timestamp`, så kopiér rapporten, og send den til OneUptimes support.
 - `CrowdStrike Falcon alerts query returned ...` eller `CrowdStrike Falcon alerts fetch returned ...`: Falcon svarede `200` med en brødtekst, der ikke er JSON, eller som ikke har en form, forbindelsen kender. Det rapporteres i stedet for at blive opfattet som et tomt vindue, så markøren aldrig går forbi advarsler, som ingen har læst.
@@ -167,7 +181,7 @@ Forbindelsens **Seneste fejl** og hver mislykket kontrol gemmer hele fejlmeddele
 :::details En kørsel er Partial
 - `Stopped after 19 requests before reading the whole window`: vinduet indeholdt mere end de 9.000 advarsler, én kørsel læser. Intet går tabt: den næste poll starter efter den sidst læste advarsel. En forbindelse, der forbliver **Delvis** poll efter poll, indhenter et efterslæb, og dens **Senest hentet** og **Seneste importerede hændelse** bliver ved med at rykke frem. Tallet kan ligge lidt over 19, når tokenet blev fornyet under kørslen.
 - `Falcon returned alerts out of created_timestamp order, so this run cannot name a point to resume from.`: forespørgslen ignorerede rækkefølgen fra ældst til nyest, så kørslen kan ikke flytte markøren til sin sidste advarsel, og den næste poll læser i stedet et kortere vindue. Hvis det bliver ved, så send kørslens rapport til OneUptimes support.
-- `More records were created in the one minute from ... than one poll can read`: pollingen gik forbi det minut. Importér det med **Import this time range** i **Diagnosticering**. En import læser lige så meget som en poll.
+- `More records were created in the one minute from ... than one poll can read`: pollingen gik forbi det minut. Importér det med **Importér dette tidsinterval** i **Diagnosticering**. En import læser lige så meget som en poll.
 :::
 
 :::details Last Polled er Never, og Last Error er tom
@@ -175,7 +189,7 @@ Ingen poll har kørt, så intet har nået Falcon. **Test forbindelse** viser det
 :::
 
 :::details Testen lykkes, men ingen begivenheder vises
-Læs **Alerts available to import**: en advarsel dér betyder, at Falcon ikke har oprettet nogen advarsler inden for de seneste 7 dage, så der er intet at importere endnu. Ellers åbner du **Diagnosticering**, tjekker den seneste polls vindue og tal og bruger **View events in this time range** på en kørsel for at åbne tidsintervallet for de advarsler, den importerede.
+Læs **Alerts available to import**: en advarsel dér betyder, at Falcon ikke har oprettet nogen advarsler inden for de seneste 7 dage, så der er intet at importere endnu. Ellers åbner du **Diagnosticering**, tjekker den seneste polls vindue og tal og bruger **Vis hændelser i dette tidsrum** på en kørsel for at åbne tidsintervallet for de advarsler, den importerede.
 :::
 
 ## Hvad du får

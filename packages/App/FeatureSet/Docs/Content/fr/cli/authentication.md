@@ -20,14 +20,16 @@ Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet a l'of
 `oneuptime login` enregistre une clé API et l'adresse de votre OneUptime comme contexte, et en fait le contexte actuel :
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument ou option | Ce que c'est |
 | --- | --- |
-| `<api-key>` | Une clé API de votre projet |
-| `<instance-url>` | L'adresse de votre OneUptime : `https://oneuptime.com`, ou celle de votre propre serveur, comme `https://oneuptime.example.com` |
+| `[api-key]` | Une clé API de votre projet (omettez-la pour une saisie sécurisée, utilisez `--api-key-stdin` ou définissez `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | L'adresse de votre OneUptime : `https://oneuptime.com`, ou celle de votre propre serveur, comme `https://oneuptime.example.com` |
 | `--context-name <name>` | Le nom sous lequel enregistrer le contexte. Par défaut : `default` |
+| `--api-key-stdin` | Lire la clé API depuis l'entrée standard |
+| `--skip-verify` | Enregistrer les identifiants sans les valider auprès de OneUptime |
 
 Par exemple, un contexte nommé `production` :
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Elle répond `Logged in successfully. Context "production" is now active.` Une barre oblique à la fin de l'adresse est retirée, et une nouvelle connexion sous le même nom remplace ce contexte.
 
 > [!NOTE]
-> `login` enregistre la clé sans interroger OneUptime à son sujet. Lancez `oneuptime whoami --check` pour voir que OneUptime l'accepte.
+> `login` vérifie la clé auprès de OneUptime avant de l'enregistrer, sauf si `--skip-verify` est fourni. Dans un terminal, omettez `[api-key]` pour la saisir de manière masquée, ou transmettez-la avec `--api-key-stdin`.
 
 ## Contextes
 
@@ -199,7 +201,7 @@ Les formats de sortie et la taille des listes ne sont pas enregistrés ici : pas
 :::
 
 :::details Le message « API error (400): Invalid API Key »
-La clé n'est pas une clé API de OneUptime, a expiré ou a été réinitialisée. Copiez-la de nouveau depuis sa page dans **Paramètres du projet → Avancé → Clés API**, où se trouve aussi sa date sous **Expire**, et reconnectez-vous sous le même nom de contexte. La commande se termine avec le code `2`.
+La clé n'est pas une clé API de OneUptime, a expiré ou a été réinitialisée. Retrouvez-la dans **Paramètres du projet → Avancé → Clés API** à la façon dont elle se termine, et vérifiez sa date sous **Expire**. Une clé que vous n'avez plus ne peut pas être affichée de nouveau : réinitialisez-la sur sa page, et reconnectez-vous avec la nouvelle sous le même nom de contexte. La commande se termine avec le code `2`.
 :::
 
 :::details Le message « API error (402): API keys need the Growth plan »

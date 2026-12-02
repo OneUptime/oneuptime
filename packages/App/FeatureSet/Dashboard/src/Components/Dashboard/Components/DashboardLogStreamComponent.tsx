@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import DashboardLogStreamComponent from "Common/Types/Dashboard/DashboardComponents/DashboardLogStreamComponent";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import AnalyticsModelAPI, {
   ListResult,
@@ -13,8 +14,9 @@ import AnalyticsModelAPI, {
 import Log from "Common/Models/AnalyticsModels/Log";
 import DashboardResourceList from "../Utils/DashboardResourceList";
 import API from "Common/UI/Utils/API/API";
-import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -29,6 +31,7 @@ import {
   LogFilter,
 } from "Common/Types/Log/LogQueryToFilter";
 import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInterpolation";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -217,16 +220,7 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
   }
 
   if (error) {
-    return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-2">
-        <div className="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center">
-          <div className="h-5 w-5 text-gray-300">
-            <Icon icon={IconProp.List} />
-          </div>
-        </div>
-        <p className="text-xs text-gray-400 text-center max-w-48">{error}</p>
-      </div>
-    );
+    return <DashboardWidgetError icon={IconProp.List} error={error} />;
   }
 
   return (
@@ -238,11 +232,15 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
       }}
     >
       {props.component.arguments.title && (
-        <div className="flex items-center justify-between mb-2 px-1">
-          <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+        <div className="flex items-center justify-between gap-2 mb-2 px-1">
+          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
             {props.component.arguments.title}
           </span>
-          <span className="text-xs text-gray-300 tabular-nums">
+          {/*
+           * One line beside a title that wraps, as a list's count is:
+           * squeezed by a long title, "12 entries" broke in two.
+           */}
+          <span className="shrink-0 whitespace-nowrap text-xs text-gray-500 tabular-nums">
             {translator.translatePlural(
               { one: "{{count}} entry", other: "{{count}} entries" },
               logs.length,
@@ -283,28 +281,35 @@ const DashboardLogStreamComponentElement: FunctionComponent<ComponentProps> = (
                 </div>
                 {time && (
                   <span
-                    className="text-xs text-gray-400 shrink-0 tabular-nums whitespace-nowrap"
+                    className="text-xs text-gray-500 shrink-0 tabular-nums whitespace-nowrap"
                     style={{ fontSize: "11px" }}
                     title={time.title}
                   >
-                    {time.label}
+                    {getValueOrQuietDash(time.label, { isSmall: true })}
                   </span>
                 )}
-                <span
-                  className="text-xs text-gray-600 truncate flex-1 font-mono"
-                  style={{ fontSize: "11px" }}
-                >
-                  {body}
-                </span>
+                {/*
+                 * The service's own words, English on an Arabic board as
+                 * often as not: read their way and cut at their own end,
+                 * where the board's way cut off the start that tells one
+                 * line from the next.
+                 */}
+                <DashboardWidgetLine
+                  as="span"
+                  text={body}
+                  className="text-[11px] leading-4 text-gray-600 truncate flex-1 font-mono"
+                />
               </div>
             );
           })}
-          {logs.length === 0 && (
-            <div className="px-4 py-8 text-center text-gray-400 text-sm">
-              {translator.translateText("No logs found")}
-            </div>
-          )}
         </div>
+        {/*
+         * Nothing in the window: the widget's icon over the shared no-data
+         * line (#8038), in the middle of the box its lines would fill.
+         */}
+        {logs.length === 0 && (
+          <DashboardWidgetEmpty icon={IconProp.List} message="No logs found" />
+        )}
       </div>
     </div>
   );

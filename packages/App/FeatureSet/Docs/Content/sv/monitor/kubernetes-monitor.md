@@ -5,7 +5,7 @@ En Kubernetes-monitor varnar på de mätvärden som OneUptimes Kubernetes-agent 
 :::cards
 - [Installera agenten](/docs/monitor/kubernetes-agent): Ett Helm-kommando tar in klustret i OneUptime.
 - [Skapa monitorn](#skapa-en-kubernetes-monitor): Välj klustret, sedan en mall, ett mätvärde eller en fråga.
-- [Larmmallar](#färdiga-larmmallar): Tjugoett färdiga larm, från ett tyst kluster till etcd.
+- [Larmmallar](#färdiga-larmmallar): Tjugosex färdiga larm, från ett tyst kluster till etcd.
 - [Kriterier](#övervakningskriterier): Statiska trösklar och avvikelseidentifiering.
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - OneUptimes Kubernetes-agent körs i klustret. Se [Kubernetes-agent (Helm-installation)](/docs/monitor/kubernetes-agent); klustret visas under **Kubernetes** några minuter efter installationen.
 - För kontrollplansmallarna (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): agentens insamling från kontrollplanet, `controlPlane.enabled`, som läser API-servern direkt; etcd och schemaläggaren behöver dessutom sina slutpunkter angivna (se [Aktivera övervakning av kontrollplanet](/docs/telemetry/kubernetes-agent#aktivera-övervakning-av-kontrollplanet)). Hanterade kluster (EKS, GKE, AKS) exponerar inte de här slutpunkterna, så där får de monitorerna aldrig några data.
+- För kostnadsmallarna (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): agentens kostnadsövervakning, som är på som standard utom med presetarna `gke-autopilot` och `eks-fargate` (se [Kubernetes-kostnadsobserverbarhet](/docs/telemetry/kubernetes-cost)).
 
 ## Skapa en Kubernetes-monitor
 
@@ -43,8 +44,8 @@ En ny monitor börjar med **Cluster Stopped Reporting** under **Vad som ska larm
 | Var | Vad du väljer |
 | --- | --- |
 | **Vad som ska larmas om** | En [färdig larmmall](#färdiga-larmmallar). Den fyller i mätvärdet, omfattningen, tidsintervallet och kriterierna; du kan fortfarande ändra **Tidsintervall**. |
-| **Custom Metric** | Ett mätvärde från [måttkatalogen](#måttkatalog), sedan dess **Resursomfattning**, filter, **Aggregering** (Genomsnitt, Maximum, Minimum, Summa eller Antal) och **Tidsintervall**. |
-| **Avancerad** | **Resursomfattning**, filter och **Tidsintervall**, samt dina egna måttfrågor och formler under **Välj mått**, med ett livediagram över resultatet. |
+| **Custom Metric** | Ett mätvärde från [mätvärdeskatalogen](#mätvärdeskatalog), sedan dess **Resursomfattning**, filter, **Aggregering** (Genomsnitt, Maximum, Minimum, Summa eller Antal) och **Tidsintervall**. |
+| **Avancerad** | **Resursomfattning**, filter och **Tidsintervall**, samt dina egna mätvärdesfrågor och formler under **Välj mätvärden**, med ett livediagram över resultatet. |
 
 ### Ange kriterierna
 
@@ -73,33 +74,34 @@ En containers och en podds mätvärden bär namnen på de arbetsbelastningar som
 
 ### Tidsintervall
 
-**Tidsintervall** är det fönster som måttfrågan täcker varje gång monitorn utvärderas, från **Past 1 Minute** upp till **Past 365 Days**. Korta fönster (1 till 15 minuter) passar för larm; längre fönster jämnar ut brusiga mätvärden.
+**Tidsintervall** är det fönster som mätvärdesfrågan täcker varje gång monitorn utvärderas, från **Past 1 Minute** upp till **Past 365 Days**. Korta fönster (1 till 15 minuter) passar för larm; längre fönster jämnar ut brusiga mätvärden.
 
-### Måttfrågor och formler
+### Mätvärdesfrågor och formler
 
 På fliken **Avancerad** anger varje fråga ett mätvärde, hur dess värden aggregeras och valfria attributfilter. En **formel** kombinerar frågor med aritmetik – mallarna för nodutnyttjande delar till exempel användningen med den allokerbara kapaciteten.
 
-## Måttkatalog
+## Mätvärdeskatalog
 
 Fliken **Custom Metric** erbjuder de här mätvärdena, grupperade efter resurstyp:
 
 | Kategori | Mätvärden |
 | --- | --- |
-| Podd | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| Nod | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| Container | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| Arbetsbelastning | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| Kontrollplan | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Podd | Poddens CPU-förbrukning, Pod-minnesanvändning, Poddens fas (kod), Poddens filsystemsanvändning, Volymkapacitet, Ledigt utrymme på volym, Poddens utnyttjande av minnesgränsen, Poddens utnyttjande av CPU-gränsen, Poddens nätverks-I/O (ackumulerad, båda riktningarna) |
+| Nod | Nodens CPU-förbrukning, Nodens allokerbara CPU, Minnesanvändning för nod, Nodens working set för minne, Filsystemsanvändning för nod, Nodens allokerbara minne, Nodens Ready-villkor, Nodens MemoryPressure-villkor, Nodens DiskPressure-villkor, Nodens PIDPressure-villkor, Nodens tillgängliga filsystem, Nodens filsystemskapacitet |
+| Container | Containerns omstarter, Containerns omstarter (ökning), Containerns CPU-gräns, Containerns CPU-begäran, Containerns minnesgräns, Containerns minnesbegäran, Container redo, Containerns tillgängliga filsystem, Containerns filsystemskapacitet |
+| Arbetsbelastning | Deploymentens tillgängliga repliker, Deploymentens önskade repliker, DaemonSetets önskade noder, DaemonSetets felschemalagda noder, DaemonSetets redo noder, StatefulSetets önskade repliker, StatefulSetets redo repliker, Jobbets misslyckade poddar, Jobbets misslyckade poddar (ökning), Jobbets lyckade poddar |
+| HPA | HPA:ns aktuella repliker, HPA:ns önskade repliker, HPA:ns maximala repliker, HPA:ns minimala repliker |
+| Kontrollplan | etcd har en ledare, API-serverns pågående förfrågningar, Schemaläggarens väntande poddar |
+| Kostnad | Klusterkostnad, Inaktiv kostnad, Arbetsbelastningens kostnad, Arbetsbelastningens kostnadseffektivitet |
 
 > [!NOTE]
-> **Pod CPU Usage** och **Node CPU Usage** anges i kärnor, inte procent: `0.18` är 0,18 av en kärna. **Pod Phase (Code)** är en kod (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – aggregera den med Maximum eller Minimum, aldrig Summa. Kontrollplansmått kommer bara när agentens insamling från kontrollplanet är påslagen. **Node Ready Condition** är 1 vid Ready, 0 vid NotReady och -1 vid Unknown, vilket är vad en nod som gått ner rapporterar: larma vid mindre än 1. **Container Restarts** är containerns löpande omstartsräknare; **Container Restarts (Increase)** är det agenten skickar med varje mätning: omstarterna sedan dess förra mätning av containern, så summan över ett fönster är omstarterna i det. Den bär det som **Container Restarts** bär, inklusive arbetsbelastningsnamnen för containerns podd, men inte containerns ID, som ändras vid varje omstart. **Job Failed Pods** är ett Jobs löpande räknare för misslyckade poddar; **Job Failed Pods (Increase)** är det agenten skickar med varje mätning: Jobbets poddar som har misslyckats sedan dess förra mätning av Jobbet, så summan över ett fönster är felen i det. Den bär det som **Job Failed Pods** bär: Jobbets namn och namnrymd.
+> **Poddens CPU-förbrukning** och **Nodens CPU-förbrukning** anges i kärnor, inte procent: `0.18` är 0,18 av en kärna. **Poddens fas (kod)** är en kod (1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown) – aggregera den med Maximum eller Minimum, aldrig Summa. Kontrollplansmätvärden kommer bara när agentens insamling från kontrollplanet är påslagen. **Nodens Ready-villkor** är 1 vid Ready, 0 vid NotReady och -1 vid Unknown, vilket är vad en nod som gått ner rapporterar: larma vid mindre än 1. **Containerns omstarter** är containerns löpande omstartsräknare; **Containerns omstarter (ökning)** är det agenten skickar med varje mätning: omstarterna sedan dess förra mätning av containern, så summan över ett fönster är omstarterna i det. Den bär det som **Containerns omstarter** bär, inklusive arbetsbelastningsnamnen för containerns podd, men inte containerns ID, som ändras vid varje omstart. **Jobbets misslyckade poddar** är ett Jobs löpande räknare för misslyckade poddar; **Jobbets misslyckade poddar (ökning)** är det agenten skickar med varje mätning: Jobbets poddar som har misslyckats sedan dess förra mätning av Jobbet, så summan över ett fönster är felen i det. Den bär det som **Jobbets misslyckade poddar** bär: Jobbets namn och namnrymd.
 
 ## Övervakningskriterier
 
 ### Vad som utvärderas
 
-De här monitorerna utvärderar alltid **Metric Value** – värdet av den konfigurerade måttfrågan eller formeln. Kriterieformuläret har ingen väljare för filtertyp; det visar **Mätvärde**, **Aggregering**, **Villkor** och **Tröskel**.
+De här monitorerna utvärderar alltid **Mätvärde** – värdet av den konfigurerade mätvärdesfrågan eller formeln. Kriterieformuläret har ingen väljare för filtertyp; det visar **Mätvärde**, **Aggregering**, **Villkor** och **Tröskel**.
 
 ### Aggregeringstyper
 
@@ -107,22 +109,22 @@ De här monitorerna utvärderar alltid **Metric Value** – värdet av den konfi
 | --- | --- |
 | Genomsnitt | Genomsnittligt värde över tidsfönstret |
 | Summa | Summan av alla värden |
-| Maximum Value | Högsta värdet i tidsfönstret |
-| Minimum Value | Lägsta värdet i tidsfönstret |
-| All Values | Alla värden måste matcha kriteriet och täcka hela tidsfönstret |
-| Any Value | Minst ett värde måste matcha |
+| Maxvärde | Högsta värdet i tidsfönstret |
+| Minvärde | Lägsta värdet i tidsfönstret |
+| Alla värden | Alla värden måste matcha kriteriet och täcka hela tidsfönstret |
+| Minst ett värde | Minst ett värde måste matcha |
 
 ### Villkor
 
-Statiska trösklar jämförs med det **Tröskel** du anger: **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** och **Lika med**. **Inga data** stämmer när frågan inte gav något i fönstret, och **Har data** när den gav något.
+Statiska trösklar jämförs med det **Tröskel** du anger: **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med**, **Lika med** och **Inte lika med**. **Inga data** stämmer när frågan inte gav något i fönstret, och **Har data** när den gav något.
 
 Avvikelseidentifiering mot en baslinje behöver ingen tröskel. Välj ett av de här villkoren så visar formuläret i stället **Känslighet** och **Baslinjefönster**:
 
 | Villkor | Matchar när värdet |
 | --- | --- |
-| **Anomalously High** | Stiger över det förväntade intervallet |
-| **Anomalously Low** | Sjunker under det förväntade intervallet |
-| **Anomalous** | Lämnar det förväntade intervallet åt något håll |
+| **Onormalt hög** | Stiger över det förväntade intervallet |
+| **Onormalt låg** | Sjunker under det förväntade intervallet |
+| **Avvikande** | Lämnar det förväntade intervallet åt något håll |
 
 Varje mätning jämförs med en baslinje för samma timme i veckan, byggd från **Baslinjefönster** (14 dagar som standard; 28, 60 eller 90 dagar). **Känslighet** anger hur brett det förväntade intervallet är: **Låg (4σ — endast grova avvikelser)**, **Medel (3σ — rekommenderas)**, som är standard, eller **Hög (2σ — brusigare, mycket stabila tjänster)**. Avvikelsevillkor stannar i ett "Learning"-läge och ger inga larm förrän den timmen i veckan har två veckors historik. Den här monitorn filtrerar sina frågor på attribut, så varje fråga, och varje serie i en grupperad fråga, jämförs med sin egen historik, så långt tillbaka som dina metriker sparas. Är det under två veckor stannar en summa, ett antal eller en fråga på ett histogram i det tillståndet för alltid, och allt annat jämförs med alla serier i metriken. En percentil av ett histogram stannar alltid i det tillståndet.
 
@@ -147,7 +149,9 @@ Listan under **Vad som ska larmas om** visar de här mallarna, grupperade efter 
 | etcd No Leader | Kontrollplan | etcd har ingen vald ledare | Kritisk |
 | API Server Request Saturation | Kontrollplan | API-servern håller 200 eller fler pågående begäranden under hela fönstret | Kritisk |
 | Scheduler Backlog | Schemaläggning | Schemaläggarens kö av väntande poddar är inte tom på 5 minuter | Varning |
-| High Node Disk Usage | Lagring | En nods filsystem är mer än 90 % fullt | Varning |
+| High Node Disk Usage | Lagring | En nods filsystem är mer än 85 % fullt | Varning |
+| Node Image Disk Almost Full | Lagring | Disken där en nod lagrar sina containeravbildningar är mer än 85 % full | Varning |
+| PVC Almost Full | Lagring | Ett persistent volume claim är mer än 90 % fullt | Varning |
 | DaemonSet Pods Not Ready | Arbetsbelastning | Ett DaemonSet har noder utan en redo podd från det i 15 minuter | Varning |
 | DaemonSet Misscheduled Nodes | Arbetsbelastning | Ett DaemonSet kör poddar på noder som inte längre matchar dess nodselektor, affinitet eller toleranser | Varning |
 | High Node CPU Request Commitment | Nod | En nods summerade CPU-förfrågningar från containrar överstiger 90 % av dess allokerbara CPU | Varning |
@@ -155,10 +159,17 @@ Listan under **Vad som ska larmas om** visar de här mallarna, grupperade efter 
 | HPA Saturated at Max Replicas | Arbetsbelastning | En HPA som skalats över sin `minReplicas` kör på 90 % eller mer av sin `maxReplicas` | Kritisk |
 | Pod Memory Saturating Container Limit | Arbetsbelastning | En podd använder mer än 90 % av sina containrars minnesgräns | Kritisk |
 | Pod CPU Saturating Container Limit | Arbetsbelastning | En podd använder mer än 90 % av sina containrars CPU-gräns | Varning |
+| Cluster Daily Cost Over Budget | Kostnad | Klustrets kostnad under det senaste dygnet överstiger 100, en budget som du ändrar till din egen | Varning |
+| Namespace Daily Cost Over Budget | Kostnad | En namnrymds kostnad under det senaste dygnet överstiger 20, en budget som du ändrar till din egen | Varning |
+| High Idle Spend | Kostnad | Mer än 40 % av klustrets kostnad under det senaste dygnet gick till ledig kapacitet | Varning |
 
 Mallar på mätvärden per objekt utvärderar varje nod, podd, deployment, job, DaemonSet eller HPA för sig, så att ett kluster med flera ohälsosamma poddar får en incident per podd i stället för en för hela klustret.
 
+Kostnadsmallarna läser de mätvärden som OneUptime skriver utifrån agentens kostnadsrader per timme, en punkt i timmen, så de summerar det senaste dygnet; deras budgetar anges i klustrets valuta, USD som standard.
+
 **High Node CPU Request Commitment** och **High Node Memory Request Commitment** räknar bara requests från poddar som inte är klara, så som schemaläggaren gör. Klustret fortsätter att rapportera requests från en podd som är Succeeded eller Failed, till exempel från ett avslutat Job, tills podden tas bort: de räknas inte.
+
+**Node Image Disk Almost Full** läser disken som kubelet rapporterar att varje körande container skriver sina egna filer till, eftersom agenten inte själv rapporterar en nods avbildningsdisk. I de vanliga uppläggen är det avbildningsdisken, men inte på varje nod: där en nod lagrar sina avbildningar på sitt rotfilsystem, som de flesta gör, är det rotfilsystemet, så mallen utlöses tillsammans med **High Node Disk Usage**; med kubelets delade avbildningsfilsystem (`KubeletSeparateDiskGC`) är det disken som containrarna skriver till och inte avbildningarnas disk; och en nod utan körande container rapporterar ingenting. Ett klusters rekommendationer erbjuder den när någon nod lagrar sina avbildningar på en egen disk, vilket nodlistan då visar i kolumnen **Avbildningsdisk**; listan under **Vad som ska larmas om** har den för alla kluster. Som standard tar kubelet bort oanvända avbildningar när en disk med avbildningarna är 85 % full och vräker poddar när mindre än 15 % av den är ledig, så den här mallen och **High Node Disk Usage** utlöses vid 85 % och tar monitorn online igen vid 80 %, den nivå som kubelets rensning av avbildningar för ner disken till. På en nod vars avbildningar har en egen disk vräker kubelet poddar efter rotfilsystemet från 90 %, så där utlöses **High Node Disk Usage** innan vräkningen börjar.
 
 **Cluster Stopped Reporting** utlöses när ingenting kommer från klustrets agent på tio minuter: agenten har avinstallerats eller kraschar hela tiden, dess API-nyckel har återkallats, den har tappat sin väg till OneUptime, eller klustrets API-server har slutat svara den. Den återställs när data kommer tillbaka. När data upphör har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här mallen som säger till.
 
@@ -191,7 +202,7 @@ Kluster registrerar sig själva utifrån agentens data, under det `clusterName` 
 :::
 
 :::details En CPU-tröskel utlöses aldrig
-**Pod CPU Usage** och **Node CPU Usage** anges i kärnor, inte procent, så en tröskel på `80` betyder 80 kärnor. Ange tröskeln i kärnor, eller utgå från **High Node CPU Utilization** eller **Pod CPU Saturating Container Limit**, som jämför en procentandel.
+**Poddens CPU-förbrukning** och **Nodens CPU-förbrukning** anges i kärnor, inte procent, så en tröskel på `80` betyder 80 kärnor. Ange tröskeln i kärnor, eller utgå från **High Node CPU Utilization** eller **Pod CPU Saturating Container Limit**, som jämför en procentandel.
 :::
 
 :::details CrashLoopBackOff Detection utlöstes inte vid en omstart
@@ -206,7 +217,7 @@ Mallen utlöses när en podd i ett Job misslyckas inom 15 minuter, och rensas fe
 
 :::cards
 - [Kubernetes-agent (Helm-installation)](/docs/monitor/kubernetes-agent): Installera, uppgradera och finjustera agenten med Helm.
-- [Kubernetes-agent](/docs/telemetry/kubernetes-agent): Namnrymdsfilter, kontrollplansmått, filter för loggallvarlighet och AI-agenten.
-- [Metrikövervakning](/docs/monitor/metrics-monitor): Varna på vilket mätvärde som helst, även agentens anpassade mått och eBPF-mått.
+- [Kubernetes-agent](/docs/telemetry/kubernetes-agent): Namnrymdsfilter, kontrollplansmätvärden, filter för loggallvarlighet och AI-agenten.
+- [Metrikövervakning](/docs/monitor/metrics-monitor): Varna på vilket mätvärde som helst, även agentens anpassade mätvärden och eBPF-mätvärden.
 - [Incident- och larmmallar](/docs/monitor/incident-alert-templating): Lägg in podden eller noden som passerar gränsen i incidenttitlar.
 :::

@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import AppLink from "../../Components/AppLink/AppLink";
@@ -36,7 +37,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import { useCardRuledListClassName } from "Common/UI/Components/Card/CardSurface";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Pill from "Common/UI/Components/Pill/Pill";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -53,6 +54,8 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * App Platforms' Overview, the page the product opens on: how the apps on
@@ -224,7 +227,7 @@ const PlatformGroupRows: FunctionComponent<{
             {group.providerLabel ? (
               <>
                 <bdi>{group.providerLabel}</bdi>
-                {" · "}
+                <InlineSeparator />
               </>
             ) : (
               <></>
@@ -236,7 +239,12 @@ const PlatformGroupRows: FunctionComponent<{
           className={PLATFORM_STATE_CLASS_NAME}
           data-testid="app-platforms-platform-status"
         >
-          <Pill text={toneText} color={TONE_COLORS[tone]} />
+          <Pill
+            text={toneText}
+            // Worded above, in the reader's language: drawn as given (#8067).
+            isUserContent={true}
+            color={TONE_COLORS[tone]}
+          />
         </div>
       </div>
       <ul className="mt-3 space-y-2 ps-9">
@@ -263,7 +271,7 @@ const PlatformGroupRows: FunctionComponent<{
                 )}
                 className="min-w-0 break-words text-sm font-medium text-gray-900 hover:underline"
               >
-                {row.name || "—"}
+                {row.name || <TableEmptyValue />}
               </AppLink>
               <span
                 className={
@@ -402,7 +410,7 @@ const AppPlatformsOverview: FunctionComponent<
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   const openAdd: () => void = (): void => {
@@ -477,7 +485,7 @@ const AppPlatformsOverview: FunctionComponent<
         ) : groups ? (
           <PlatformGroupList groups={groups} />
         ) : (
-          <PageLoader isVisible={true} />
+          <CardListSkeleton />
         )}
       </Card>
       {addDialog}

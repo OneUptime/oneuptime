@@ -1,6 +1,10 @@
 import APIReferenceRoutes from "./FeatureSet/APIReference/Index";
 import BaseAPIRoutes from "./FeatureSet/BaseAPI/Index";
 import DocsRoutes from "./FeatureSet/Docs/Index";
+import DocsFeedbackStore from "./FeatureSet/Docs/Utils/DocsFeedbackStore";
+import DocsSiteLinks from "Common/Server/Utils/HelpAndSupport/DocsSiteLinks";
+import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
+import ProductFeedbackService from "Common/Server/Services/ProductFeedbackService";
 import InstallRoutes from "./FeatureSet/Install/Index";
 import FrontendRoutes from "./FeatureSet/Frontend/Index";
 // import FeatureSets.
@@ -18,6 +22,7 @@ import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import RelaxedScimTeamLocksReport from "Common/Server/Utils/RelaxedScimTeamLocksReport";
 import Express, {
   ExpressApplication,
+  ExpressRequest,
   ExpressRouter,
 } from "Common/Server/Utils/Express";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -32,16 +37,36 @@ import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
+import {
+  getServerTwilioCallVoice,
+  getServerTwilioEnvironment,
+  getServerTwilioProjectCallVoices,
+} from "Common/Server/Utils/ServerTwilioConfig";
+import ServerTwilioEnvironment, {
+  ServerTwilioCallVoiceReading,
+  ServerTwilioEnvironmentReading,
+  ServerTwilioProjectCallVoicesReading,
+} from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
+import { getServerEmailEnvironment } from "Common/Server/Utils/ServerEmailSettings";
+import ServerEmailEnvironment, {
+  ServerEmailEnvironmentReading,
+} from "Common/Types/Email/ServerEmailEnvironment";
 import Realtime from "Common/Server/Utils/Realtime";
 import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
+import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
+import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
+import { JSONObject } from "Common/Types/JSON";
 import {
   ClusterKeyWarning,
   DatastorePasswordWarning,
+  DisableQueueWorkers,
   InboundEmailWebhookSecretWarning,
+  ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
   RunDatabaseMigrationsOnBoot,
 } from "Common/Server/EnvironmentConfig";
@@ -56,6 +81,50 @@ import OpenAPIUtil from "Common/Server/Utils/OpenAPI";
 import "Common/Server/Utils/OnCall/OnCallShiftReminderListener";
 
 const APP_NAME: string = "api";
+
+const APP_ROLE: string = (process.env["APP_ROLE"] || "all")
+  .trim()
+  .toLowerCase();
+
+const ENABLED_FEATURES_SET: Set<string> | null = (
+  process.env["ENABLED_FEATURES"] || ""
+).trim()
+  ? new Set(
+      (process.env["ENABLED_FEATURES"] || "")
+        .split(",")
+        .map((feature: string): string => {
+          return feature.trim().toLowerCase();
+        })
+        .filter((feature: string): boolean => {
+          return feature.length > 0;
+        }),
+    )
+  : null;
+
+const isFeatureSetEnabled: (feature: string) => boolean = (
+  feature: string,
+): boolean => {
+  if (ENABLED_FEATURES_SET) {
+    return ENABLED_FEATURES_SET.has(feature.toLowerCase());
+  }
+
+  if (APP_ROLE === "ingest" || APP_ROLE === "telemetry-writer") {
+    return feature === "telemetry";
+  }
+
+  if (APP_ROLE === "status-page") {
+    return (
+      feature === "frontend" || feature === "identity" || feature === "base-api"
+    );
+  }
+
+  return true;
+};
+
+const isClickhouseConnectNonFatal: boolean =
+  process.env["CLICKHOUSE_CONNECT_NON_FATAL"] === "true" ||
+  APP_ROLE === "ingest" ||
+  APP_ROLE === "status-page";
 
 const init: PromiseVoidFunction = async (): Promise<void> => {
   try {
@@ -77,9 +146,23 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        */
       StartupGate.assertOpen();
 
-      // Ready only while Postgres, Valkey and ClickHouse are all reachable.
+      /*
+       * Ready while Postgres and Valkey are reachable: almost every request
+       * needs them. Not ClickHouse. Only some routes read it (the telemetry
+       * explorers and charts, the monitors that judge a window from it), and
+       * every pod shares it, so when it restarts it is away for all of them
+       * at once. A readiness that waited for it took every app, worker and
+       * telemetry-writer pod out of its Service together, with no pod left
+       * to send traffic to: on 2026-11-28 each of six ClickHouse restarts in
+       * an hour took the whole product down with it. While it is away those
+       * routes fail on their own and its client reconnects, and everything
+       * else keeps being served. A pod that cannot reach it still never
+       * starts (ClickhouseAppInstance.connect below fails init, which exits),
+       * so a release that cannot reach ClickHouse still never becomes ready.
+       * GET /status/analytics-database reports it.
+       */
       return await InfrastructureStatus.checkStatusWithRetry({
-        checkClickhouseStatus: true,
+        checkClickhouseStatus: false,
         checkPostgresStatus: true,
         checkRedisStatus: true,
         retryCount: 3,
@@ -164,41 +247,150 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       logger.warn(InboundEmailWebhookSecretWarning);
     }
 
+    /*
+     * The server's Twilio account set by the GLOBAL_TWILIO_ environment
+     * variables (#7515), said once: that they set it, so nobody looks for it
+     * in the Admin Dashboard, and what is wrong with them - or which are set
+     * without GLOBAL_TWILIO_ACCOUNT_SID, and so read by nothing.
+     */
+    const twilioEnvironment: ServerTwilioEnvironmentReading =
+      getServerTwilioEnvironment();
+    const twilioEnvironmentNotice: string | null =
+      ServerTwilioEnvironment.getStartupNotice(twilioEnvironment);
+    const twilioEnvironmentWarning: string | null =
+      ServerTwilioEnvironment.getStartupWarning(twilioEnvironment);
+
+    if (twilioEnvironmentNotice) {
+      logger.info(twilioEnvironmentNotice);
+    }
+
+    if (twilioEnvironmentWarning) {
+      logger.warn(twilioEnvironmentWarning);
+    }
+
+    /*
+     * The voice GLOBAL_TWILIO_CALL_VOICE sets for the server's calls
+     * (#11064), said once, and a voice OneUptime does not offer, by the
+     * variable's name: calls speak with the account's default voice until
+     * it names one.
+     */
+    const twilioCallVoice: ServerTwilioCallVoiceReading =
+      getServerTwilioCallVoice();
+    const twilioCallVoiceNotice: string | null =
+      ServerTwilioEnvironment.getCallVoiceStartupNotice(twilioCallVoice);
+    const twilioCallVoiceWarning: string | null =
+      ServerTwilioEnvironment.getCallVoiceStartupWarning(twilioCallVoice);
+
+    if (twilioCallVoiceNotice) {
+      logger.info(twilioCallVoiceNotice);
+    }
+
+    if (twilioCallVoiceWarning) {
+      logger.warn(twilioCallVoiceWarning);
+    }
+
+    /*
+     * Whether projects choose their call voice, as GLOBAL_TWILIO_LET_
+     * PROJECTS_CHOOSE_CALL_VOICE sets it (#11462), said once - and, by the
+     * variable's name, a value that is neither true nor false (projects
+     * speak with the server's voice until it is fixed), or one set on
+     * OneUptime Cloud, where it is ignored.
+     */
+    const twilioProjectCallVoices: ServerTwilioProjectCallVoicesReading =
+      getServerTwilioProjectCallVoices();
+    const twilioProjectCallVoicesNotice: string | null =
+      ServerTwilioEnvironment.getLetProjectsChooseCallVoiceStartupNotice(
+        twilioProjectCallVoices,
+      );
+    const twilioProjectCallVoicesWarning: string | null =
+      ServerTwilioEnvironment.getLetProjectsChooseCallVoiceStartupWarning(
+        twilioProjectCallVoices,
+      );
+
+    if (twilioProjectCallVoicesNotice) {
+      logger.info(twilioProjectCallVoicesNotice);
+    }
+
+    if (twilioProjectCallVoicesWarning) {
+      logger.warn(twilioProjectCallVoicesWarning);
+    }
+
+    /*
+     * The server's email settings set by the GLOBAL_EMAIL_ environment
+     * variables (#7738), said once: that they set them, so nobody looks for
+     * them in the Admin Dashboard, and what is wrong with them - or which
+     * are set without GLOBAL_EMAIL_SERVER_TYPE, or not read by the settings
+     * they describe, and so change nothing.
+     */
+    const emailEnvironment: ServerEmailEnvironmentReading =
+      getServerEmailEnvironment();
+    const emailEnvironmentNotice: string | null =
+      ServerEmailEnvironment.getStartupNotice(emailEnvironment);
+    const emailEnvironmentWarning: string | null =
+      ServerEmailEnvironment.getStartupWarning(emailEnvironment);
+
+    if (emailEnvironmentNotice) {
+      logger.info(emailEnvironmentNotice);
+    }
+
+    if (emailEnvironmentWarning) {
+      logger.warn(emailEnvironmentWarning);
+    }
+
     // Connect to Redis
     await Redis.connect();
 
     /*
-     * Reset stale completed/failed job counts left over from prior runs. Sweeps
-     * every BullMQ queue once at startup so the admin Health page's Completed/
-     * Failed counts don't linger across a pod (re)start, regardless of when each
-     * queue next produces a job. Fire-and-forget: a large backlog shouldn't
-     * delay readiness, and the sweep self-gates to run at most once per queue.
+     * Reset stale completed/failed job counts left over from prior runs. Run
+     * on worker-enabled pods so API and TelemetryWriter pods do not eagerly
+     * open every BullMQ queue on startup.
      */
-    Queue.cleanAllQueuesOnStartup().catch((err: unknown) => {
-      logger.error("Failed to clean queues on startup");
-      logger.error(err);
-    });
+    if (!DisableQueueWorkers) {
+      Queue.cleanAllQueuesOnStartup().catch((err: unknown) => {
+        logger.error("Failed to clean queues on startup");
+        logger.error(err);
+      });
+    }
 
-    // Connect to Clickhouse database
-    await ClickhouseAppInstance.connect(
-      ClickhouseAppInstance.getDatasourceOptions(),
-    );
-    await ClickhouseIngestInstance.connect(
-      ClickhouseIngestInstance.getDatasourceOptions(),
-    );
     /*
-     * Migration pool (higher socket-idle timeout) — only connect it where it
-     * is actually used: the boot schema sync + data migrations run here only
-     * when RunDatabaseMigrationsOnBoot is set (same gate as Workers/Index.ts).
-     * When migrations are handled by the dedicated migrate Job
-     * (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), runtime pods never touch this
-     * pool, so connecting it would just waste an HTTP socket pool + a
-     * CREATE DATABASE/ping on every boot.
+     * Connect to Clickhouse database.
+     * Non-analytics roles (such as dedicated OTLP/probe ingest or status-page
+     * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
+     * continue booting when ClickHouse is unavailable so ingestion keeps
+     * buffering into Valkey and status pages stay online during ClickHouse
+     * restarts or maintenance.
      */
-    if (RunDatabaseMigrationsOnBoot) {
-      await ClickhouseMigrationInstance.connect(
-        ClickhouseMigrationInstance.getDatasourceOptions(),
+    try {
+      await ClickhouseAppInstance.connect(
+        ClickhouseAppInstance.getDatasourceOptions(),
       );
+      await ClickhouseIngestInstance.connect(
+        ClickhouseIngestInstance.getDatasourceOptions(),
+      );
+      /*
+       * Migration pool (higher socket-idle timeout) — only connect it where it
+       * is actually used: the boot schema sync + data migrations run here only
+       * when RunDatabaseMigrationsOnBoot is set (same gate as Workers/Index.ts).
+       * When migrations are handled by the dedicated migrate Job
+       * (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), runtime pods never touch this
+       * pool, so connecting it would just waste an HTTP socket pool + a
+       * CREATE DATABASE/ping on every boot.
+       */
+      if (RunDatabaseMigrationsOnBoot) {
+        await ClickhouseMigrationInstance.connect(
+          ClickhouseMigrationInstance.getDatasourceOptions(),
+        );
+      }
+    } catch (clickhouseErr) {
+      if (isClickhouseConnectNonFatal) {
+        logger.warn(
+          `ClickHouse connection failed during startup for APP_ROLE="${APP_ROLE}"; continuing because ClickHouse is non-fatal for this role.`,
+          { service: "api" },
+        );
+        logger.warn(clickhouseErr, { service: "api" });
+      } else {
+        throw clickhouseErr;
+      }
     }
 
     // Initialize the app with service name and status checks
@@ -260,35 +452,95 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       expressApp.use("/api/admin/health", enterpriseAdminHealthRouter);
     }
 
-    // Admin OneUptime Health overview (master-admin only).
+    /*
+     * Admin OneUptime Health overview: master-admin routes, and the doctor's
+     * POST, which takes the cluster key (App/API/AdminHealth.ts).
+     */
     expressApp.use("/api/admin/health", AdminHealthAPI);
 
-    // Initialize feature sets
-    await IdentityRoutes.init();
-    await NotificationRoutes.init();
-    await BaseAPIRoutes.init();
-    await MCPRoutes.init();
-    await FrontendRoutes.init();
-    await DocsRoutes.init();
-    // The agents' install scripts, at /install/<agent>.
-    await InstallRoutes.init();
-    await APIReferenceRoutes.init();
-    await WorkersRoutes.init();
-    await TelemetryRoutes.init();
-    await WorkflowRoutes.init();
-    await RunbookRoutes.init();
+    // Initialize feature sets (scoped by APP_ROLE / ENABLED_FEATURES when set)
+    if (isFeatureSetEnabled("identity")) {
+      await IdentityRoutes.init();
+    }
+    if (isFeatureSetEnabled("notification")) {
+      await NotificationRoutes.init();
+    }
+    if (isFeatureSetEnabled("base-api")) {
+      await BaseAPIRoutes.init();
+    }
+    if (isFeatureSetEnabled("mcp")) {
+      await MCPRoutes.init();
+    }
+    if (isFeatureSetEnabled("frontend")) {
+      await FrontendRoutes.init();
+    }
+    if (isFeatureSetEnabled("docs")) {
+      /*
+       * "Was this page helpful?" kept for this server's admins, once a master
+       * admin switches that on (#7209): the docs keep answers through this,
+       * and keep nothing without it.
+       */
+      DocsFeedbackStore.useKeeper(ProductFeedbackService);
+      /*
+       * The docs and the API reference link to this server's own help, or
+       * leave OneUptime's GitHub and Slack out, as Admin Dashboard > Settings
+       * > Help and Support says (#10940): they read it through this, and link
+       * to what they always did without it.
+       */
+      DocsSiteLinksStore.useReader((req: ExpressRequest) => {
+        return DocsSiteLinks.getLinks(req);
+      });
+      await DocsRoutes.init();
+    }
+    if (isFeatureSetEnabled("install")) {
+      // The agents' install scripts, at /install/<agent>.
+      await InstallRoutes.init();
+    }
+    if (isFeatureSetEnabled("api-reference")) {
+      await APIReferenceRoutes.init();
+    }
+    if (isFeatureSetEnabled("workers")) {
+      await WorkersRoutes.init();
+    }
+    if (isFeatureSetEnabled("telemetry")) {
+      await TelemetryRoutes.init();
+    }
+    if (isFeatureSetEnabled("workflow")) {
+      await WorkflowRoutes.init();
+    }
+    if (isFeatureSetEnabled("runbook")) {
+      await RunbookRoutes.init();
+    }
 
     // Add default routes to the app
     await App.addDefaultRoutes();
 
-    /*
-     * Build the OpenAPI spec GET /api/openapi/spec serves (about ten seconds
-     * of CPU), before requests come in. Only its gzipped JSON is kept.
-     */
-    OpenAPIUtil.getOpenAPISpecResponse();
-
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
+
+    /*
+     * Connected to every datastore, with the schema this code needs, and
+     * started: the queue workers take jobs from now on. Not before - a
+     * worker that took jobs while this process still waited for the
+     * migrate Job failed every one of them, and they were dropped
+     * (QueueWorker).
+     */
+    QueueWorker.startProcessingJobs();
+
+    /*
+     * A new record's other messages wait in Valkey for its Created message,
+     * with what they say (WorkspaceCreatedMessageFirst). From now on this
+     * server also posts those of another App server that was killed before
+     * posting them - an OOM kill, a lost node - each in its turn and once
+     * (#11235).
+     */
+    WorkspaceCreatedMessageFirst.takeOverForStoppedServers(
+      (stored: JSONObject): Promise<void> => {
+        return WorkspaceNotificationRuleService.postStoredWorkspaceMarkdownNotification(
+          stored,
+        );
+      },
+    );
 
     /*
      * Record, from now on, that OneUptime is receiving: the time between the
@@ -296,6 +548,31 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * monitor is marked down for it (issue #2825).
      */
     InstanceReceivingHeartbeat.start();
+
+    /*
+     * Pre-warm the gzipped OpenAPI spec GET /api/openapi/spec serves (~10s of
+     * CPU) asynchronously AFTER StartupGate.open() so ingress pod boots and
+     * emergency HPA scale-outs become ready immediately instead of stalling
+     * readiness probes for 10 seconds. Only runs on ingress-serving pods that
+     * mount the base API; if /api/openapi/spec is hit before the timer fires,
+     * OpenAPIUtil.getOpenAPISpecResponse() builds and caches it lazily on demand.
+     */
+    if (ReceivesIngressTraffic && isFeatureSetEnabled("base-api")) {
+      const openApiPrewarmTimer: ReturnType<typeof setTimeout> = setTimeout(
+        () => {
+          try {
+            OpenAPIUtil.getOpenAPISpecResponse();
+          } catch (openApiErr) {
+            logger.error("Failed to pre-warm OpenAPI spec response:", {
+              service: "api",
+            });
+            logger.error(openApiErr, { service: "api" });
+          }
+        },
+        5000,
+      );
+      openApiPrewarmTimer.unref();
+    }
   } catch (err) {
     logger.error("App Init Failed:", { service: "api" });
     logger.error(err, { service: "api" });

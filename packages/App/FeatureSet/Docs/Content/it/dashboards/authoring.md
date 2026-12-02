@@ -11,7 +11,7 @@ Per creare una dashboard, apri **Prodotti → Dashboard** e fai clic su **Crea d
 
 ## Prima di iniziare
 
-I proprietari e gli amministratori del progetto possono creare e modificare tutte le dashboard. Tutti gli altri hanno bisogno di un'autorizzazione del team: `CreateDashboard` per creare dashboard ed `EditDashboard` per modificarle. I membri e i visualizzatori del progetto possono leggere le dashboard senza nessuna delle due. Chi non può modificare una dashboard apre comunque il suo menu **⋯**, dove **Modifica dashboard** è bloccato e indica l'autorizzazione necessaria.
+I Proprietari del progetto e gli Amministratori del progetto possono creare e modificare tutte le dashboard. Tutti gli altri hanno bisogno di un'autorizzazione del team: `CreateDashboard` per creare dashboard ed `EditDashboard` per modificarle. I Membri del progetto e i Visualizzatori del progetto possono leggere le dashboard senza nessuna delle due. Chi non può modificare una dashboard apre comunque il suo menu **⋯**, dove **Modifica dashboard** è bloccato e indica l'autorizzazione necessaria.
 
 ## Creare la dashboard
 
@@ -37,11 +37,13 @@ I modelli, in base alla categoria sotto cui li elenca il selettore:
 
 | Categoria | Modelli |
 | --- | --- |
-| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoraggio e APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Risposta agli incidenti | Incident Dashboard, Alert Dashboard |
-| Infrastruttura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruttura | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Consigliati** contiene Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard e Metrics Dashboard. Un modello è un punto di partenza, non un collegamento: una volta creata la dashboard, modificala come vuoi. Il modello non la aggiorna più in seguito.
+
+Ogni modello di infrastruttura mostra solo il proprio genere di risorsa, tramite il [Tipo di risorsa](/docs/dashboards/variables#telemetry-attribute) della sua variabile: una Docker Swarm Dashboard in un progetto senza swarm resta vuota, e lo dice, invece di mostrare i container e i log di tutto il resto.
 
 ## Modificare e salvare
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Le tue modifiche restano solo tue finché non le salvi. Durante la modifica non viene salvato nulla, quindi gli altri continuano a vedere la dashboard com'era.
+Le tue modifiche restano solo tue finché non le salvi. Durante la modifica non viene salvato nulla, quindi gli altri continuano a vedere la dashboard com'era. Appena cambi qualcosa, la barra degli strumenti mostra **Modifiche non salvate** al posto di **Modifica in corso**.
 
 - **Salva modifiche** salva i widget, le loro posizioni e dimensioni, le variabili, e l'intervallo di tempo e l'aggiornamento automatico predefiniti, tutto insieme, e torna in modalità di lettura. Se il salvataggio viene rifiutato, per esempio perché nel frattempo hai perso l'autorizzazione, resti in modifica con le tue modifiche e il motivo sopra la griglia.
-- **Annulla** chiede prima conferma, perché butta via le tue modifiche: **Annulla modifiche** torna alla dashboard com'era salvata, e **Continua a modificare** ti riporta al tuo lavoro.
+- **Annulla** torna in modalità di lettura. Se hai cambiato qualcosa, chiede prima conferma, perché butta via le tue modifiche: **Annulla modifiche** torna alla dashboard com'era salvata, e **Continua a modificare** ti riporta al tuo lavoro.
+
+Anche lasciare la dashboard con modifiche non salvate chiede prima conferma. Un link nel menu laterale, nel percorso di navigazione o nella barra superiore, o i pulsanti Indietro e Avanti del browser, aprono **Uscire senza salvare?** con tre scelte: **Salva modifiche** salva la dashboard e poi prosegue verso la pagina che stavi aprendo, **Continua a modificare** resta sulla dashboard con le tue modifiche, e **Annulla modifiche** prosegue senza salvare. Se il salvataggio viene rifiutato, resti sulla dashboard e la domanda dice perché. Chiudere o ricaricare la scheda chiede conferma con la finestra di dialogo del browser. Una dashboard aperta in modifica e lasciata com'era non chiede nulla, e nemmeno una che hai appena salvato.
 
 Durante la modifica, l'aggiornamento automatico è in pausa, e un intervallo di tempo ingrandito torna all'intervallo che avevi scelto.
 
@@ -76,7 +80,7 @@ Fai clic su di esso. Il widget si posiziona nel primo spazio libero della grigli
 
 ### Impostare cosa mostra
 
-La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Fatto**.
+La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Applica** per mantenere le modifiche o su **Annulla** per annullare le modifiche a quel widget.
 
 ### Metterlo al suo posto
 
@@ -132,7 +136,13 @@ Lo zoom funziona solo in modalità di lettura; in modalità di modifica, trascin
 
 ## Schermo intero
 
-**⋯ → Schermo intero** mostra i widget della dashboard su tutto lo schermo, per un display a parete o una riunione. Premi Esc per uscire.
+Lo schermo intero mostra solo la dashboard, su tutto lo schermo: la sua barra degli strumenti e i suoi widget, senza la barra superiore, il menu laterale o il percorso di navigazione intorno. Tutto funziona come nella pagina della dashboard, e per le stesse persone: la modifica, l'aggiunta e la rimozione dei widget, l'intervallo di tempo, l'aggiornamento automatico e le variabili.
+
+- **Schermo intero**, il pulsante quadrato alla fine della barra degli strumenti della dashboard, o **⋯ → Schermo intero** mostra la dashboard a schermo intero. Anche il tuo browser passa a schermo intero, dove lo consente.
+- **Apri in una nuova scheda**, nel menu **⋯** della dashboard o nel menu **⋯** di una riga dell'elenco **Dashboard**, apre la dashboard a schermo intero in una scheda tutta sua. In quella scheda, **Riempi lo schermo** porta a schermo intero anche il tuo browser.
+- **Esci da schermo intero**, o Esc, torna alla pagina della dashboard e fa uscire anche il tuo browser dallo schermo intero. Dopo **Riempi lo schermo**, il primo Esc fa uscire solo il tuo browser dallo schermo intero.
+
+Una dashboard a schermo intero ha un proprio indirizzo, che termina con `?view=full-screen`: aggiungilo ai preferiti o aprilo su uno schermo a parete, e la dashboard si apre a schermo intero. Per mostrare più dashboard una dopo l'altra su uno schermo, usa una [playlist](/docs/dashboards/playlists).
 
 ## Consigli per dashboard che invecchiano bene
 

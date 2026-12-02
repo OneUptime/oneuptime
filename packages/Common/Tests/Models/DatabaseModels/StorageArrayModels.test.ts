@@ -19,6 +19,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -458,7 +459,6 @@ describe("Storage Array database models", () => {
         "isArchived",
         "archivedAt",
         "archivedByUserId",
-        "deletedByUserId",
         "labels",
         "retainTelemetryDataForDays",
         "telemetryRetentionConfig",
@@ -658,7 +658,6 @@ describe("Storage Array database models", () => {
         "metricsUpdatedAt",
         "lastSeenAt",
         "createdByUserId",
-        "deletedByUserId",
         ...RESOURCE_DECIMAL_COLUMNS,
       ]) {
         expect(columns).toContain(column);
@@ -1024,7 +1023,14 @@ describe("Storage Array database models", () => {
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
-        expect(props!.isAssignableToTenant).toBe(true);
+        /*
+         * Offered to a custom role, but Edit Storage Array Feed: a feed's
+         * entries are never edited, so it is retired (#8275).
+         */
+        expect({ name, offered: props!.isAssignableToTenant }).toEqual({
+          name,
+          offered: name !== "EditStorageArrayFeed",
+        });
         expect(props!.isRolePermission).toBe(false);
         expect(props!.group).toBe("Telemetry");
         expect(props!.title).toContain("Storage Array");
@@ -1033,16 +1039,36 @@ describe("Storage Array database models", () => {
         expect(props!.description).not.toMatch(/Ceph|Proxmox|vCenter/);
       }
 
-      // No stray extra members — the catalogue must not sprout a 24th.
+      /*
+       * No stray extra members — the catalogue must not sprout a 24th. The
+       * product's levels (#10289) are a family of their own, pinned below.
+       */
       const storageArrayEnumMembers: Array<string> = Array.from(
         enumValues,
       ).filter((value: string) => {
-        return value.includes("StorageArray");
+        return (
+          value.includes("StorageArray") && !isProductLevelPermission(value)
+        );
       });
 
       expect(storageArrayEnumMembers.sort()).toEqual(
         [...STORAGE_ARRAY_PERMISSIONS].sort(),
       );
+
+      // Storage Arrays' three levels, and no other array-named permission.
+      expect(
+        Array.from(enumValues)
+          .filter((value: string) => {
+            return (
+              value.includes("StorageArray") && isProductLevelPermission(value)
+            );
+          })
+          .sort(),
+      ).toEqual([
+        "StorageArrayAdmin",
+        "StorageArrayMember",
+        "StorageArrayViewer",
+      ]);
     });
 
     test("array Delete/Edit/Read are label-scoped access-control permissions; everything else is not", () => {

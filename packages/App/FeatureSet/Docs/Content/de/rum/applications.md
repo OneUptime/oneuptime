@@ -1,6 +1,6 @@
 # Anwendungen verwalten
 
-OneUptime legt eine RUM-Anwendung an, sobald die Telemetrie Ihrer App zum ersten Mal eintrifft. Diese Seite behandelt, was Sie danach verwalten: den Namen der Anwendung, ihre Beschriftungen und Eigentümer, wie lange ihre Daten aufbewahrt werden, das Archivieren, wer sie sehen darf und Alarme.
+OneUptime legt eine RUM-Anwendung an, sobald die Telemetrie Ihrer App zum ersten Mal eintrifft. Diese Seite behandelt, was Sie danach verwalten: den Namen der Anwendung, ihre Beschriftungen und Eigentümer, wie lange ihre Daten aufbewahrt werden, das Archivieren, wer sie sehen darf und Warnungen.
 
 :::cards
 - [Wie eine Anwendung entsteht](#wie-eine-anwendung-entsteht): Über `service.name` zugeordnet, beim ersten Batch angelegt.
@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - Der `service.name` ist die Identität der Anwendung und wird ohne Rücksicht auf Groß- und Kleinschreibung verglichen: `Storefront-Web` und `storefront-web` sind eine Anwendung.
-- Ein neuer `service.name` beginnt eine neue Anwendung. Die alte behält ihren Verlauf und wird **Getrennt**, die neue beginnt leer, und beide werden nie zusammengeführt.
+- Ein neuer `service.name` beginnt eine neue Anwendung. Die alte behält ihren Verlauf und zeigt **Kein aktueller Datenverkehr**, sobald ihre Daten ausbleiben, die neue beginnt leer, und beide werden nie zusammengeführt.
 - Verwenden Sie einen `service.name` pro App, nicht einen pro Umgebung. Unterscheiden Sie Umgebungen mit einer Beschriftung wie `oneuptime.label.env=production`, damit sie sich eine Anwendung und einen Verlauf teilen.
 
 ### Eine Anwendung umbenennen
@@ -52,13 +52,19 @@ Danach öffnet sich die Einrichtungsanleitung der Anwendung von selbst, mit dem 
 
 Hat das Projekt bereits eine Anwendung mit diesem `service.name`, ob entdeckt, früher hinzugefügt oder archiviert, sagt das Formular das, statt eine zweite anzulegen.
 
-## Verbindungsstatus
+## Status
 
-Eine Anwendung zeigt **Verbunden**, solange Telemetrie eintrifft, und **Getrennt** nach 15 Minuten ohne Telemetrie. OpenTelemetry-Telemetrie und Datenverkehr der Sitzungswiedergabe zählen beide.
+Der **Status** einer Anwendung sagt, ob ihre Daten eintreffen, und beim Darüberfahren mit der Maus, was er bedeutet. OpenTelemetry-Telemetrie und Datenverkehr der Sitzungswiedergabe zählen beide.
+
+| Status | Bedeutung |
+| --- | --- |
+| **Empfängt Daten** | In den letzten 15 Minuten ist Telemetrie eingetroffen. |
+| **Kein aktueller Datenverkehr** | Früher ist Telemetrie eingetroffen, in den letzten 15 Minuten aber keine. Eine App sendet nur Daten, solange Menschen sie nutzen. Das ist also normal, wenn sie niemand nutzt, etwa über Nacht. |
+| **Warten auf Daten** | Noch ist nichts eingetroffen: Die Anwendung wurde von Hand angelegt, und ihre App hat noch nichts gesendet. Ihre **Übersicht** zeigt, wie Sie sie einrichten. |
 
 **Zuletzt gesehen** wird alle paar Minuten aktualisiert statt bei jedem Batch, kann dem Live-Verkehr also um bis zu etwa fünf Minuten hinterherhinken; die 15 Minuten lassen dafür Raum. Zeit, in der OneUptime selbst ausgefallen war oder seine Ingest-Warteschlange aufholte, zählt nicht dazu.
 
-**Getrennt** ist für sich allein kein Fehler: Ein internes Werkzeug ohne Besucher über Nacht ist tatsächlich getrennt. Wenn Menschen die App benutzen, lesen Sie [RUM-Fehlerbehebung](/docs/rum/troubleshooting).
+**Kein aktueller Datenverkehr** ist kein Fehler. Wenn Menschen die App gerade nutzen, steht auf der **Übersicht** der Anwendung, was zu prüfen ist, und [RUM-Fehlerbehebung](/docs/rum/troubleshooting) geht jede Prüfung durch.
 
 ## Beschriftungen
 
@@ -131,7 +137,7 @@ Eine längere Telemetrie-Aufbewahrung hält Aufzeichnungen nicht länger. Zähle
 **Archivieren** blendet eine Anwendung aus **Alle Anwendungen** aus, während sie weiter Telemetrie sammelt. Archivieren Sie eine App, die Sie nicht mehr beobachten, deren Verlauf Sie aber behalten wollen.
 
 - Klicken Sie auf der Seite **Einstellungen** der Anwendung auf **Archivieren**, oder wählen Sie in der Liste mehrere Anwendungen aus und archivieren Sie sie gemeinsam.
-- Archivierte Anwendungen liegen unter **Real User Monitoring → Erweitert → Archiviert**. **Erweitert** ist im Seitenmenü anfangs eingeklappt: Klicken Sie darauf, um **Archiviert** anzuzeigen. Dort holen Sie eine Anwendung mit **Aus Archiv entfernen** zurück, oder mehrere auf einmal.
+- Archivierte Anwendungen liegen unter **Real User Monitoring → Erweitert → Archiviert**. **Erweitert** ist im Seitenmenü anfangs eingeklappt: Klicken Sie darauf, um **Archiviert** anzuzeigen. Dort holen Sie eine Anwendung mit **Aus dem Archiv holen** zurück, oder mehrere auf einmal.
 
 **Anwendung löschen** im Abschnitt **Erweitert** des Seitenmenüs der Anwendung entfernt die Anwendung endgültig. Sendet die App noch Telemetrie, legt ihr nächster Batch die Anwendung neu an, ohne ihre Einstellungen; beenden Sie also zuerst die Instrumentierung.
 
@@ -139,7 +145,7 @@ Um die Daten einer einzelnen Person statt einer ganzen Anwendung zu löschen, st
 
 ## Berechtigungen
 
-Jeder mit der Viewer-Rolle des Projekts sieht RUM-Anwendungen und ihre Telemetrie. Die Sitzungswiedergabe gehört absichtlich nicht zu dieser Rolle: Aufzeichnungen auflisten, eine ansehen und lesen, wer zugesehen hat, sind getrennte Berechtigungen. Projekteigentümer und -administratoren haben sie alle. Die Berechtigungsauswahl führt jede Berechtigung unter ihrem Titel, hier kursiv angegeben.
+Jeder mit der Betrachter-Rolle des Projekts sieht RUM-Anwendungen und ihre Telemetrie. Die Sitzungswiedergabe gehört absichtlich nicht zu dieser Rolle: Aufzeichnungen auflisten, eine ansehen und lesen, wer zugesehen hat, sind getrennte Berechtigungen. Projektinhaber und Projektadministratoren haben sie alle. Die Berechtigungsauswahl führt jede Berechtigung unter ihrem Titel, hier kursiv angegeben.
 
 | Berechtigung | Erlaubt einem Mitglied |
 | --- | --- |
@@ -157,19 +163,21 @@ Eine sinnvolle Aufteilung: Geben Sie einem Support-Mitarbeiter `ReadRumApplicati
 
 ## Alarme für RUM-Daten
 
-RUM-Telemetrie besteht aus gewöhnlichen Logs, Metriken und Traces, daher gibt es keinen eigenen RUM-Monitor: Die üblichen Monitore funktionieren damit. Am schnellsten beginnen Sie auf der Seite **Empfehlungen** der Anwendung, die Monitore anbietet, die bereits auf die Anwendung beschränkt sind:
+RUM-Telemetrie besteht aus gewöhnlichen Logs, Metriken und Traces, daher gibt es keinen eigenen RUM-Monitor: Die üblichen Monitore funktionieren damit. Am schnellsten beginnen Sie auf der Seite **Empfehlungen** der Anwendung, die Monitore anbietet, die bereits auf die Anwendung beschränkt sind, und zwar die, die zu einer Web-App oder einer mobilen App passen:
 
 | Gruppe | Empfehlungen |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint und Slow Time to First Byte. Siehe [Core Web Vitals](/docs/rum/web-vitals). |
-| Fehler | Failed User Operations und Unhandled Browser Exceptions. |
-| Sitzungswiedergabe | Die vier [Alarme zum Speicherbudget](/docs/telemetry/session-replay#alarme-zum-speicherbudget), die warnen, bevor das Tageslimit des Projekts oder das Monatsbudget der Anwendung aufgebraucht ist. Sie werden angeboten, sobald die Anwendung eine Wiedergabe aufgezeichnet hat, das Monatspaar erst, wenn sie auch ein Monatsbudget hat. |
+| Core Web Vitals | Für eine Web-App: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint und Slow Time to First Byte. Siehe [Core Web Vitals](/docs/rum/web-vitals). |
+| Fehler | App Crashes und App Not Responding (ANR) für eine mobile App sowie ihre Raten, App Crash Rate und App ANR Rate, für eine App mit Hunderten von Sitzungen pro Stunde, und Daily Crash Rate und Daily ANR Rate, der Anteil der Installationen eines Tages, die abgestürzt oder eingefroren sind; Failed User Operations für beide und Unhandled Browser Exceptions für eine Web-App. |
+| Leistung | Für eine mobile App: Slow Cold Start, wenn ein Kaltstart 5 Sekunden oder länger dauert, was Android vitals als übermäßig lang wertet, und Frozen Frames, wenn das Rendern eines Frames länger als 700 ms dauert. |
+| Verfügbarkeit | Für eine mobile App: App Stopped Reporting, wenn die App 30 Minuten lang keine Spans sendet, und Device Stopped Reporting, wenn eines ihrer Geräte eine Stunde lang keine sendet, nachdem es in der vergangenen Woche welche gesendet hat. |
+| Sitzungswiedergabe | Die vier [Warnungen zum Speicherbudget](/docs/telemetry/session-replay#warnungen-zum-speicherbudget), die warnen, bevor das Tageslimit des Projekts oder das Monatsbudget der Anwendung aufgebraucht ist. Sie werden angeboten, sobald die Anwendung eine Wiedergabe aufgezeichnet hat, das Monatspaar erst, wenn sie auch ein Monatsbudget hat. |
 
 Um einen eigenen Monitor zu bauen, wählen Sie den, der das Signal liest:
 
 - [Metriken-Monitor](/docs/monitor/metrics-monitor): eine Core Web Vital oder jede Metrik, die Ihre App sendet.
-- [Traces-Monitor](/docs/monitor/traces-monitor): die clientseitige Fehlerrate oder Latenz.
-- [Logs-Monitor](/docs/monitor/logs-monitor): ein Muster in Browser-Logs.
+- [Traces-Monitor](/docs/monitor/traces-monitor): die clientseitige Fehlerrate oder Latenz oder App-Starts, die langsamer sind als eine von Ihnen festgelegte Dauer.
+- [Logs-Monitor](/docs/monitor/logs-monitor): ein Muster in Browser-Logs oder die Ereignisse `app.crash`, `device.anr` und `app.jank` einer mobilen App.
 - [Ausnahmen-Monitor](/docs/monitor/exceptions-monitor): neue oder sprunghaft steigende clientseitige Ausnahmen.
 
 Beschränken Sie einen selbst gebauten Monitor auf die Anwendung, damit ein Backend-Dienst mit ähnlicher Signatur ihn nicht auslöst.
@@ -180,5 +188,5 @@ Beschränken Sie einen selbst gebauten Monitor auf die Anwendung, damit ein Back
 - [Sitzungswiedergabe](/docs/telemetry/session-replay): Aufzeichnen, was Benutzer sahen, mit eigener Richtlinie und Aufbewahrung.
 - [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules): Beide Regelformulare, Schritt für Schritt.
 - [Regeln auf vorhandene Ressourcen anwenden](/docs/configuration/run-rules-now): Eine neue Regel auf Ihre vorhandenen Anwendungen anwenden.
-- [RUM-Fehlerbehebung](/docs/rum/troubleshooting): Wenn eine Anwendung fehlt, leer ist oder getrennt ist.
+- [RUM-Fehlerbehebung](/docs/rum/troubleshooting): Wenn eine Anwendung fehlt oder leer ist oder keinen aktuellen Datenverkehr zeigt, obwohl Menschen sie nutzen.
 :::

@@ -20,12 +20,15 @@ flowchart TB
     open -->|Ja| join["Voegt zich erbij"]
     open -->|Nee| reopen(["Een opgeloste binnen<br/>het heropenvenster?"])
     reopen -->|Ja| reopened["Heropent die"]
-    reopen -->|Nee| created["Opent een<br/>nieuwe episode"]
+    reopen -->|Nee| enough(["Genoeg overeenkomende<br/>waarschuwingen lopend?"])
+    enough -->|Ja| created["Opent een nieuwe episode<br/>met ze allemaal"]
+    enough -->|Nog niet| waits["Wacht in haar eentje"]
 ```
 
 - **De voorwaarden van de regel** bepalen op welke waarschuwingen ze van toepassing is. Een regel zonder voorwaarden geldt voor elke nieuwe waarschuwing.
-- **De groeperingssleutel** bepaalt welke waarschuwingen een episode delen: die met dezelfde monitor, dezelfde ernst, dezelfde titel, of welke combinatie de regel ook gebruikt. Een regel die op niets groepeert, plaatst elke waarschuwing waarop ze overeenkomt in één episode.
+- **De groeperingssleutel** bepaalt welke waarschuwingen een episode delen: die met dezelfde monitor, dezelfde ernst, dezelfde titel, die bij services die elkaar aanroepen op de servicekaart, of welke combinatie de regel ook gebruikt. Een regel die op niets groepeert, plaatst elke waarschuwing waarop ze overeenkomt in één episode.
 - **Het tijdvenster** bepaalt hoe lang een episode waarschuwingen blijft opnemen. Staat het aan, dan voegt een waarschuwing zich alleen bij als ze binnen het venster na de laatste waarschuwing van de episode binnenkomt. Staat het uit, dan blijven overeenkomende waarschuwingen zich aansluiten tot de episode is opgelost.
+- **Wachten op meer waarschuwingen** bepaalt wanneer een nieuwe episode wordt geopend. Staat het uit, waarmee een nieuwe regel begint, dan opent de eerste overeenkomende waarschuwing er een. Staat het aan, dan wacht een waarschuwing in haar eentje tot er zoveel overeenkomende waarschuwingen van haar groep lopen als je hebt ingesteld, en dan opent er één episode met ze allemaal. Zie [Een episode alleen voor meerdere waarschuwingen openen](#een-episode-alleen-voor-meerdere-waarschuwingen-openen).
 
 Groeperen gebeurt wanneer een waarschuwing wordt aangemaakt. Een regel die je vandaag toevoegt, groepeert de waarschuwingen die daarna worden aangemaakt; de bestaande worden niet opnieuw gegroepeerd.
 
@@ -38,12 +41,13 @@ Ga naar **Waarschuwingen → Regels → Groeperingsregels**. De sectie **Regels*
 
 ### Beginnen vanuit een sjabloon
 
-Een project zonder groeperingsregels ziet vier kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
+Een project zonder groeperingsregels ziet vijf kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
 
 | Sjabloon                                             | Groepeert                                                                 | Tijdvenster |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- | ----------- |
 | **Waarschuwingen van dezelfde monitor groeperen**    | Eén episode per monitor                                                   | 30 minuten  |
 | **Waarschuwingen groeperen die tegelijk gebeuren**   | Eén gedeelde episode, welke monitor ook                                   | 10 minuten  |
+| **Waarschuwingen van verbonden services groeperen** | Eén episode voor services die elkaar aanroepen op de servicekaart | 30 minuten  |
 | **Waarschuwingen groeperen op ernst**                | Eén episode per ernstniveau                                               | 30 minuten  |
 | **Herhalingen van dezelfde waarschuwing groeperen**  | Eén episode per waarschuwingstitel, zonder te letten op cijfers en hoofdletters | 1 uur  |
 
@@ -52,7 +56,7 @@ Een project zonder groeperingsregels ziet vier kant-en-klare regels in plaats va
 :::steps
 #### Kiezen hoe je groepeert
 
-Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel voor waarschuwingen maken** op de kaart zodra je regels hebt. In de stap **Groepering** stelt **Waarschuwingen groeperen op** één vraag: **Monitor**, **Alles samen**, **Ernst**, **Titel** of **Aangepast**. De **Naam** volgt je antwoord tot je zelf een naam typt.
+Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel voor waarschuwingen maken** op de kaart zodra je regels hebt. In de stap **Groepering** stelt **Waarschuwingen groeperen op** één vraag: **Monitor**, **Alles samen**, **Verbonden services**, **Ernst**, **Titel** of **Aangepast**. De **Naam** volgt je antwoord tot je zelf een naam typt.
 
 #### Het tijdvenster instellen
 
@@ -60,7 +64,7 @@ Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel 
 
 #### Velden combineren, voor Aangepast
 
-**Aangepast** voegt een stap **Groeperen op** toe met vijf schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels** en **Groeperen op monitorlabels**. Labels groeperen op hun exacte set.
+**Aangepast** voegt een stap **Groeperen op** toe met zes schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels** en **Groeperen op verbonden services**. Labels groeperen op hun exacte set.
 
 #### Afbakenen
 
@@ -72,10 +76,32 @@ Al het andere wat een regel kan doen, staat ingeklapt onder **Meer velden** aan 
 | Groep                                | Instellingen                                                                                               |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | **Bereikbaarheid en eigenaarschap**  | **Bereikbaarheidsbeleid** dat draait wanneer de regel een episode opent, en **Episode-eigenaren**.         |
-| **Episodelevenscyclus**              | **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, elk een schakelaar met zijn minuten. |
+| **Episodelevenscyclus**              | **Wachten op meer waarschuwingen**, een schakelaar met een aantal, dan **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, elk een schakelaar met zijn minuten. |
 | **Details**                          | De **Beschrijving** van de regel, het **Episodetitelsjabloon**, het **Episodebeschrijvingssjabloon** en **Episodelabels**. |
 
 Regels worden van boven naar beneden in de lijst gecontroleerd, en de eerste overeenkomst wint: sleep een regel om haar plek te wijzigen. Zet specifieke regels boven brede. De kolom **Groepering** in de lijst zegt in één zin wat elke regel doet, zoals "Eén episode per monitor".
+
+### Een episode alleen voor meerdere waarschuwingen openen
+
+**Wachten op meer waarschuwingen**, onder **Episodelevenscyclus**, houdt een losse waarschuwing buiten een episode. Zet het aan en geef aan hoeveel: **Een episode openen zodra 3 overeenkomende waarschuwingen lopen**, van 2 tot 100.
+
+- **Tot dan wacht elke waarschuwing in haar eentje.** Een waarschuwing die geen open episode van haar groep vindt om zich bij te voegen, en geen opgeloste om te heropenen, opent niets en voert alleen haar eigen bereikbaarheidsbeleid uit, zoals een waarschuwing waarop geen regel overeenkomt.
+- **Dan opent één episode met ze allemaal.** De waarschuwing waarmee het aantal is bereikt, opent de episode met elke waarschuwing die wachtte. De episode neemt haar titel, monitor en ernst over van de eerste daarvan en stijgt naar de hoogste ernst, en de waarschuwingen daarna voegen zich er zoals gewoonlijk bij.
+- **Alleen lopende waarschuwingen tellen.** Een waarschuwing die intussen is opgelost, is voorbij, dus een monitor die steeds uitvalt en herstelt, opent nooit uit zichzelf een episode. Zolang **Alleen waarschuwingen groeperen die kort na elkaar binnenkomen** aanstaat, moeten de waarschuwingen bovendien binnen het venster daarvan na elkaar zijn binnengekomen.
+- **Het telt per groep.** Met **Alles samen** tellen alle overeenkomende waarschuwingen, dus opent er alleen een episode bij een storing die meerdere monitors tegelijk laat afgaan. Met **Monitor** opent de episode van een monitor zodra die monitor meerdere lopende waarschuwingen heeft.
+
+De kolom **Groepering** in de lijst zegt "Opent een episode zodra 3 overeenkomende waarschuwingen lopen". Via de API en Terraform heet het `enableMinimumAlertCount` en `minimumAlertCount`.
+
+### Waarschuwingen van verbonden services groeperen
+
+Als een service uitvalt, beginnen de services die hem aanroepen ook te falen, en elk geeft een waarschuwing op zijn eigen monitor. **Verbonden services** zet die waarschuwingen in één episode, met de [servicekaart](/docs/telemetry/topology) die OneUptime uit je traces tekent.
+
+- De services van een waarschuwing zijn de services die eraan gekoppeld zijn onder **Getroffen resources**, en de services die aan haar monitor gekoppeld zijn.
+- Een waarschuwing komt in een open episode van de regel als een van haar services een service van een waarschuwing in die episode is, die aanroept of erdoor wordt aangeroepen, zodat een storing die zich verspreidt in één episode blijft.
+- Verbonden betekent één aanroep verwijderd: twee services die alleen dezelfde database of externe API aanroepen, zijn niet verbonden, anders zou een afhankelijkheid die de helft van je services aanroept elke waarschuwing in één episode zetten.
+- Een waarschuwing zonder service wordt per monitor gegroepeerd, zoals **Monitor** groepeert.
+
+Een aanroep die 30 dagen niet is gezien, verdwijnt van de servicekaart, en daarmee de verbinding. De kolom **Groepering** in de lijst zegt "Waarschuwingen van verbonden services delen één episode". Via de API en Terraform heet het `groupByConnectedServices`.
 
 ## Titels van episodes
 
@@ -115,14 +141,15 @@ flowchart TB
     grouped -->|"Sluit aan bij een episode"| none["Verder draait er niets"]
 ```
 
-- **Een nieuwe episode** voert het **Bereikbaarheidsbeleid** van de regel uit, plus dat van elke overeenkomende regel op het tabblad **Episode Rules** van **Waarschuwingen → Regels → Bereikbaarheidsregels**.
+- **Een nieuwe episode** voert het **Bereikbaarheidsbeleid** van de regel uit, plus dat van elke overeenkomende regel op het tabblad **Episoderegels** van **Waarschuwingen → Regels → Bereikbaarheidsregels**.
 - **Een waarschuwing die zich bij een open episode voegt,** voert alleen haar eigen beleid uit. Dat van de episode draait niet opnieuw.
+- **Een waarschuwing die op meer waarschuwingen wacht,** voert ook alleen haar eigen beleid uit. Staat **Wachten op meer waarschuwingen** aan en is het beleid van de regel het enige dat oproept, dan roept een losse waarschuwing niemand op tot er genoeg van lopen.
 - **Wie de oproep van een episode beantwoordt,** bevestigt de episode, en daarmee elke waarschuwing erin.
 
 > [!TIP]
 > Om één keer per probleem op te roepen in plaats van één keer per waarschuwing, zet je het bereikbaarheidsbeleid op je groeperingsregels en laat je het weg bij de waarschuwingen: uit de criteria van de monitor, het aanmaakformulier en je bereikbaarheidsregels voor waarschuwingen.
 
-Ook de eigenaren van de episode horen ervan: **Waarschuwingsepisode aangemaakt**, **Status van waarschuwingsepisode gewijzigd** en **Waarschuwing toegevoegd aan waarschuwingsepisode** staan standaard aan per e-mail, onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Waarschuwingen**. De **Episode-eigenaren** van de regel worden eigenaar van elke episode die ze opent, en worden ingelicht zoals elke andere eigenaar.
+Ook de eigenaren van de episode horen ervan: **Waarschuwingsepisode aangemaakt**, **Status van waarschuwingsepisode gewijzigd** en **Waarschuwing toegevoegd aan waarschuwingsepisode** staan standaard aan per e-mail, onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Waarschuwingen**. De **Episode-eigenaren** van de regel worden eigenaar van elke episode die ze opent, en worden ingelicht zoals elke andere eigenaar. Ze worden toegevoegd voordat Slack en Microsoft Teams van de episode horen, zodat een meldingsregel die vraagt wie eigenaar is van een episode, haar aanmaakbericht plaatst.
 
 ## Een episode met de hand aanmaken
 
@@ -139,7 +166,7 @@ Vul bij **Episodedetails** de **Titel** in en, als je wilt, een **Ernst van waar
 
 Kies bij **Bereikbaarheid en eigenaren** een **Bereikbaarheidsbeleid** dat draait wanneer de episode wordt aangemaakt, en haar **Eigenaren**. Klik daarna op **Episode aanmaken**.
 
-Elk team waarvan je lid bent, is onder **Eigenaren** één klik verwijderd, en de samenvatting noemt de eigenaarsregels die er meer zullen toevoegen.
+Elk team waarvan je lid bent, is onder **Eigenaren** één klik verwijderd, en de samenvatting noemt de eigenaarsregels die er meer zullen toevoegen. De eigenaren die je kiest, die van de eigenaarsregels en de labels van overeenkomende labelregels worden toegevoegd voordat Slack en Microsoft Teams van de episode horen, zodat een meldingsregel die vraagt wie eigenaar is van een episode, of welke labels ze heeft, haar ook plaatst.
 
 ### De waarschuwingen toevoegen
 
@@ -152,15 +179,14 @@ Een episode die je zelf aanmaakt, heeft geen groeperingsregel, dus toont de lijs
 
 | Sectie in het zijmenu | Pagina's                                                                    |
 | --------------------- | --------------------------------------------------------------------------- |
-| **Overzicht** | **Overzicht**, **Statustijdlijn** |
-| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstelnotities** |
-| **Team** | **Eigenaren** |
-| **Waarschuwingen** | **Lidwaarschuwingen** |
-| **Notities** | **Privénotities** |
-| **Ontwikkelaars** | **Terraform**, **API**, **CLI**, **AI-assistenten** |
+| **Overzicht** | **Overzicht**, **Statustijdlijn**, **Lidwaarschuwingen**, **Eigenaren** |
+| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstel**, **Privénotities** |
+| **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenten** |
 | **Geavanceerd** | **Auditlogboeken**, **Episode verwijderen** |
 
-**Ontwikkelaars** en **Geavanceerd** beginnen ingeklapt. Op het **Overzicht** noemt de kop de **Eigenaren** van de episode, teams eerst, en de eerste tegel, **Aangemaakt**, zegt wanneer de episode werd aangemaakt — **Automatisch**, als een groeperingsregel haar opende. De kaart **Wat er gebeurde** opent de pagina — de beschrijving van de episode en haar **Hoofdoorzaak** — dan **Alerts in this episode** en de **Episodefeed**, naast de kaart **Episodedetails**: haar nummer, status, ernst, aantal waarschuwingen, groeperingsregel en bereikbaarheidsbeleid. De kop heeft **Bevestigen** en **Oplossen**, en **Episode verplaatsen naar** in het menu **⋯**.
+**Ontwikkelaars** en **Geavanceerd** beginnen ingeklapt. Op het **Overzicht** noemt de kop de **Eigenaren** van de episode, teams eerst, en de eerste tegel, **Aangemaakt**, zegt wanneer de episode werd aangemaakt — **Automatisch**, als een groeperingsregel haar opende. De kaart **Wat er gebeurde** opent de pagina — de beschrijving van de episode en haar **Hoofdoorzaak** — dan **Waarschuwingen in deze episode** en de **Episodefeed**, naast de kaart **Episodedetails**: haar nummer, status, ernst, aantal waarschuwingen, groeperingsregel en bereikbaarheidsbeleid. De kop heeft **Bevestigen** en **Oplossen**, en **Episode verplaatsen naar** in het menu **⋯**.
+
+De pagina **Hoofdoorzaak** toont naast de hoofdoorzaak de metrieken achter de episode: die van de eerste waarschuwing, de vroegst aangemaakte, zoals de telemetriekaart van het **Overzicht** ze toont, rond het begin van de episode en met de momenten ervan gemarkeerd, zodat u ze over elk bereik rond de episode kunt lezen terwijl u opschrijft waarom ze gebeurde. Heeft die waarschuwing geen momentopname van een metriekcontrole bewaard (een waarschuwing die met de hand op een metriekmonitor is gemaakt, bijvoorbeeld), dan toont de pagina de metrieken van die monitor zoals de monitor ze nu leest, en zegt dat.
 
 **Waarschuwingen → Actieve episodes** toont de episodes die nog niet zijn opgelost, en de badge ernaast telt ze.
 

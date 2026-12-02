@@ -49,7 +49,7 @@ Stel in **Te bewaken uitzonderingen** de velden **Bericht bevat**, **Uitzonderin
 
 ### Verder verfijnen (optioneel)
 
-Open **Meer velden** om te filteren op telemetrieservice of infrastructuurentiteit, of om ook opgeloste en gearchiveerde uitzonderingen te tellen.
+Open **Meer velden** om te filteren op telemetrieservice of infrastructuurentiteit, om alleen niet-afgehandelde uitzonderingen te tellen of sommige typen uit te sluiten, of om ook opgeloste en gearchiveerde uitzonderingen te tellen.
 
 ### Zeggen wanneer er gewaarschuwd wordt
 
@@ -72,8 +72,10 @@ Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zij
 | **Uitzonderingstypen** | Uitzonderingen van een van deze typen, gescheiden door komma's, zoals `TypeError, NullReferenceException`. De typenaam moet precies overeenkomen. | Leeg: elk type |
 | **Omgevingen** | Uitzonderingen uit een van deze omgevingen, gescheiden door komma's (zie [Omgevingen](#omgevingen)). | Leeg: elke omgeving |
 | **Tijdvenster** (in **Wanneer waarschuwen**) | Uitzonderingen van de laatste 5 seconden tot de laatste 24 uur. | **Laatste 5 minuten** |
-| **Filteren op telemetrieservice** (onder **Meer velden**) | Uitzonderingen van een van de gekozen services. | Leeg: elke service |
+| **Filteren op service** (onder **Meer velden**) | Uitzonderingen van een van de gekozen services. | Leeg: elke service |
 | **Filteren op infrastructuurentiteit** (onder **Meer velden**) | Uitzonderingen van een van de gekozen hosts, pods, containers en andere entiteiten. | Leeg: elke entiteit |
+| **Alleen niet-afgehandelde uitzonderingen** (onder **Meer velden**) | Alleen de uitzonderingen die niet zijn opgevangen, zoals een crash: de uitzonderingen die de uitzonderingenverkenner als **Niet-afgehandeld** markeert. Een uitzondering die niet aangeeft of ze is opgevangen, telt als afgehandeld. | Uit |
+| **Uitzonderingstypen uitsluiten** (onder **Meer velden**) | Niet de uitzonderingen van deze typen, gescheiden door komma's, zoals `ANR, Hang`. De typenaam moet precies overeenkomen. Een type dat hier staat, wordt uitgesloten, zelfs als **Uitzonderingstypen** het ook noemt. | Leeg: er wordt geen type uitgesloten |
 | **Opgeloste uitzonderingen opnemen** (onder **Meer velden**) | Ook uitzonderingen tellen die als opgelost zijn gemarkeerd. | Uit |
 | **Gearchiveerde uitzonderingen opnemen** (onder **Meer velden**) | Ook gearchiveerde uitzonderingen tellen. | Uit |
 
@@ -103,6 +105,17 @@ Wanneer u de monitor via de API maakt, stelt u `environments` in de `exceptionMo
 }
 ```
 
+Via de API is **Alleen niet-afgehandelde uitzonderingen** `unhandledOnly` en **Uitzonderingstypen uitsluiten** `excludedExceptionTypes`, een lijst met typenamen. De aanbeveling **App Crashes** van een mobiele app stelt beide in, om de crashes te tellen en niet de vastlopers:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Hoe hij wordt geëvalueerd
 
 - **Elke minuut.** Een uitzonderingen-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
@@ -116,7 +129,7 @@ Elke statuswijziging wordt, met de reden ervan, vastgelegd op de **Statustijdlij
 
 ## Criteria
 
-De criteria van een uitzonderingen-monitor hebben vier soorten **Filtertype**: **Exception Count**, het aantal uitzonderingen dat in het venster overeenkwam, en **New Exceptions**, **Regressed Exceptions** en **Exception Increase (in %)**, die hieronder worden beschreven. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en een **Waarde**.
+De criteria van een uitzonderingen-monitor hebben acht soorten **Filtertype**: **Aantal uitzonderingen**, het aantal uitzonderingen dat in het venster overeenkwam, en **Nieuwe uitzonderingen**, **Opnieuw opgetreden uitzonderingen**, **Toename van uitzonderingen (in %)**, **Sessies met uitzonderingen (in %)**, **Sessies**, **Installaties met uitzonderingen (in %)** en **Installaties**, die hieronder worden beschreven. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en een **Waarde**.
 
 | Filtervoorwaarde | Komt overeen wanneer het aantal uitzonderingen… |
 | --- | --- |
@@ -126,11 +139,11 @@ De criteria van een uitzonderingen-monitor hebben vier soorten **Filtertype**: *
 | **Kleiner dan of gelijk aan** | gelijk is aan de waarde of lager |
 | **Gelijk aan** | precies de waarde is |
 | **Niet gelijk aan** | alles behalve de waarde is |
-| **Anomalously High** | boven het verwachte bereik voor dit uur van de week ligt |
-| **Anomalously Low** | onder dat bereik ligt |
-| **Anomalous** | buiten dat bereik ligt, in welke richting ook |
+| **Afwijkend hoog** | boven het verwachte bereik voor dit uur van de week ligt |
+| **Afwijkend laag** | onder dat bereik ligt |
+| **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 
-De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. Alleen **Exception Count** heeft ze: zie [Pieken ten opzichte van wat normaal is](#pieken-ten-opzichte-van-wat-normaal-is).
+De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. Alleen **Aantal uitzonderingen** heeft ze: zie [Pieken ten opzichte van wat normaal is](#pieken-ten-opzichte-van-wat-normaal-is).
 
 Een uitzonderingen-monitor die in Monitor maken is aangemaakt, begint met de regel van wat u onder **Waarover moet deze monitor je informeren?** hebt gekozen:
 
@@ -146,8 +159,8 @@ Een uitzonderingen-monitor die via de API of Terraform zonder criteria is aangem
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Groter dan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … has no exceptions | **Exception Count** **Gelijk aan** `0` | Zet de monitor online |
+| Check if … has exceptions | **Aantal uitzonderingen** **Groter dan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Check if … has no exceptions | **Aantal uitzonderingen** **Gelijk aan** `0` | Zet de monitor online |
 
 ## Nieuwe, teruggekomen en piekende uitzonderingen
 
@@ -155,11 +168,35 @@ Naast hoeveel uitzonderingen er waren, kan een uitzonderingen-monitor waarschuwe
 
 | Filtertype | Wat het telt in het venster |
 | --- | --- |
-| **New Exceptions** | Overeenkomende uitzonderingen die voor het eerst zijn gezien en niet opgelost of gearchiveerd zijn. |
-| **Regressed Exceptions** | Overeenkomende uitzonderingen die u hebt opgelost, die terugkwamen en nog open zijn. |
-| **Exception Increase (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. |
+| **Nieuwe uitzonderingen** | Overeenkomende uitzonderingen die voor het eerst zijn gezien en niet opgelost of gearchiveerd zijn. |
+| **Opnieuw opgetreden uitzonderingen** | Overeenkomende uitzonderingen die u hebt opgelost, die terugkwamen en nog open zijn. |
+| **Toename van uitzonderingen (in %)** | Hoeveel het aantal overeenkomende uitzonderingen boven het gewone ligt: de dag voor het venster, per venster van dezelfde lengte, minstens één. Tien uitzonderingen na een rustige dag geven 900%. |
 
 Nieuwe en teruggekomen uitzonderingen worden gefilterd op service, uitzonderingstype, omgeving en bericht, en ook op infrastructuurentiteit: een uitzondering telt mee wanneer een van haar voorvallen in het venster van een van de gekozen entiteiten kwam.
+
+## Een aandeel van de sessies
+
+Een app op duizenden telefoons heeft altijd wel wat crashes, dus wat het team wil horen, is dat het percentage stijgt. Voor een app waarvan de spans `session.id` dragen, zoals een mobiele app, kan een uitzonderingen-monitor waarschuwen bij het aandeel van de sessies waarin een uitzondering optrad. Beide worden alleen gelezen wanneer een criterium ze controleert.
+
+| Filtertype | Wat het leest in het venster |
+| --- | --- |
+| **Sessies met uitzonderingen (in %)** | Het aandeel van de sessies in het venster waarin een overeenkomende uitzondering optrad. Zonder sessie in het venster is er geen aandeel, en komt geen criterium erop overeen. |
+| **Sessies** | De sessies in het venster: de verschillende `session.id` van de spans van de services van de monitor. Combineer dit filtertype met het aandeel, zodat een aandeel van een paar sessies geen waarschuwing geeft. |
+
+Met **Alleen niet-afgehandelde uitzonderingen** aan en de typen `ANR` en `Hang` uitgesloten, is het aandeel het crashpercentage van een mobiele app. De aanbeveling **App Crash Rate** van een mobiele app waarschuwt wanneer meer dan 1,09% van de sessies van een uur crasht, het percentage dat Android vitals slecht gedrag noemt, zodra het uur minstens 250 sessies heeft. **App ANR Rate** telt alleen `ANR` en `Hang`, boven 0,47%. Om zelf zo'n regel te schrijven, kiest u **Een aandeel van de sessies** onder **Waarschuwen bij** in **Wanneer waarschuwen**.
+
+## Een aandeel van de installaties
+
+Over een dag is het percentage dat Android vitals beoordeelt en de Play Console toont het aandeel van de installaties van een app dat crashte: iemand bij wie de app vijf keer crasht, is één installatie die crashte. Voor een mobiele app waarvan de telemetrie de installatie noemt, kan een uitzonderingen-monitor waarschuwen bij dat aandeel, naast of in plaats van het aandeel van de sessies.
+
+| Filtertype | Wat het leest in het venster |
+| --- | --- |
+| **Installaties met uitzonderingen (in %)** | Het aandeel van de installaties in het venster waarop een overeenkomende uitzondering optrad. Zonder installatie in het venster is er geen aandeel, en komt geen criterium erop overeen. |
+| **Installaties** | De installaties in het venster: de verschillende installaties die de spans van de services van de monitor noemen. Combineer dit filtertype met het aandeel, zodat een aandeel van een paar installaties geen waarschuwing geeft. |
+
+Een installatie is wat de resource van de app noemt: de `app.installation.id` die OpenTelemetry Android vanaf versie 1.1 instelt, anders de `device.id` van een iOS-app, zijn leveranciers-ID. Een Android-installatie eindigt wanneer de app wordt verwijderd, dus een herinstallatie is een nieuwe installatie. Een iOS-installatie blijft bestaan zolang een van de apps van de leverancier op het apparaat staat, dus de enige opnieuw installeren levert een nieuwe installatie op, en een van twee opnieuw installeren niet. Een installatie hoort bij het venster wanneer de app er een span in stuurde. Een crash telt ook mee wanneer de installatie ervan geen span stuurde, zoals een iOS-crash die MetricKit een dag later meldt, en het aandeel komt nooit boven 100%.
+
+**Daily Crash Rate** waarschuwt wanneer meer dan 1,09% van minstens 250 installaties op een dag crasht, en **Daily ANR Rate** wanneer meer dan 0,47% ervan een ANR of een vastloper heeft. Om zelf zo'n regel te schrijven, kiest u **Een aandeel van de installaties** onder **Waarschuwen bij** in **Wanneer waarschuwen**.
 
 ## Pieken ten opzichte van wat normaal is
 
@@ -188,12 +225,12 @@ U wilt een incident telkens wanneer de API in productie een uitzondering gooit, 
 | `TimeoutError` × 2 | geen | Actief | Nee: geen omgeving |
 | `NullReferenceException` × 4 | `production` | Opgelost nadat ze optraden | Nee: opgelost |
 
-De **Exception Count** is 3, dus **Meer dan** `0` komt overeen: de monitor gaat offline en er wordt een incident gemeld. Zodra er vijf minuten voorbij zijn zonder actieve productie-uitzondering, komt de regel niet meer overeen, gaat de monitor terug naar zijn standaardstatus en lost het incident zichzelf op.
+Het **Aantal uitzonderingen** is 3, dus **Meer dan** `0` komt overeen: de monitor gaat offline en er wordt een incident gemeld. Zodra er vijf minuten voorbij zijn zonder actieve productie-uitzondering, komt de regel niet meer overeen, gaat de monitor terug naar zijn standaardstatus en lost het incident zichzelf op.
 
 ## Problemen oplossen
 
 :::details Uitzonderingen verschijnen in de verkenner, maar de monitor telt 0
-Vergelijk de waarde van **Omgevingen** met het filter `env:` van de verkenner: de vergelijking is exact en hoofdlettergevoelig, en uitzonderingen zonder omgeving worden weggelaten wanneer het filter is ingesteld. Controleer daarna of die uitzonderingen zijn opgelost of gearchiveerd. Open de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Edit Monitoring Criteria**: **Overeenkomende uitzonderingen** toont wat de filters selecteren.
+Vergelijk de waarde van **Omgevingen** met het filter `env:` van de verkenner: de vergelijking is exact en hoofdlettergevoelig, en uitzonderingen zonder omgeving worden weggelaten wanneer het filter is ingesteld. Controleer daarna of die uitzonderingen zijn opgelost of gearchiveerd. Open de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Criteria bewerken**: **Overeenkomende uitzonderingen** toont wat de filters selecteren.
 :::
 
 :::details Het incident werd opgelost toen ik de uitzondering oploste

@@ -1,8 +1,8 @@
 import Span from "Common/Models/AnalyticsModels/Span";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import Service from "Common/Models/DatabaseModels/Service";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Navigation from "Common/UI/Utils/Navigation";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { withoutOpenStackCloudName } from "Common/Utils/OpenStack/OpenStackTraces";
@@ -65,9 +65,9 @@ const OpenStackControlPlaneMapCard: FunctionComponent<ComponentProps> = (
       title="Control plane"
       description="What your widest traces crossed: which service called which, how often and how long it took. A service no traced request reached is not on it, and that says nothing about its health."
     >
-      <div className="p-4" data-testid="openstack-control-plane-map">
+      <div data-testid="openstack-control-plane-map">
         {read.isLoading && !read.data ? (
-          <PageLoader isVisible={true} />
+          <ChartSkeleton hasLegend={false} />
         ) : read.error ? (
           <ErrorMessage message={read.error} />
         ) : (

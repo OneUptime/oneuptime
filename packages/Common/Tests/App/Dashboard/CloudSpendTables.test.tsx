@@ -21,26 +21,28 @@ import { MemoryRouter } from "react-router-dom";
  *     OneUptime holds it), what would change and what it saves a month in
  *     its own currency; the strip above, or what each cloud needs before
  *     any is read; the accounts whose recommendations are not read.
- *   - Budgets: created in two steps (what a month may cost and for which
- *     account; when to alert), the currency most accounts are billed in
- *     and 80% and 100% to start with; each row says what the month has
- *     cost against it, where it is heading and how it is doing.
+ *   - Budgets: in CloudBudgetsAndForecast (#11008).
  */
 
 const mockCapturedTableProps: Array<Record<string, unknown>> = [];
 
 jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
+  const react: typeof React = jest.requireActual("react") as typeof React;
+
   return {
     __esModule: true,
-    default: (props: Record<string, unknown>): null => {
+    // A mark where the table is drawn, so a page's order can be read.
+    default: (props: Record<string, unknown>): React.ReactElement => {
       mockCapturedTableProps.push(props);
-      return null;
+      return react.createElement("div", {
+        "data-testid": "captured-model-table",
+        "data-table-id": props["id"],
+      });
     },
   };
 });
 
 import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
-import CloudBudget from "../../../Models/DatabaseModels/CloudBudget";
 import CloudCostRecommendation from "../../../Models/DatabaseModels/CloudCostRecommendation";
 import Route from "../../../Types/API/Route";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -48,19 +50,18 @@ import {
   CloudCostState,
   CloudSavingKind,
 } from "../../../Types/Cloud/CloudCost";
+import { CloudCommitmentKind } from "../../../Types/Cloud/CloudCommitments";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import CloudSavingsTable, {
   getSavingChangeText,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudSavingsTable";
-import CloudBudgets, {
-  ALERT_AT_NOT_PERCENTS,
-  ALL_ACCOUNTS,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Budgets";
 import CloudSavings from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Savings";
+import CloudSavingsApi from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudSavingsApi";
 import { SAVINGS_GAPS_NONE_READ_DESCRIPTION } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostGapsCard";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
@@ -69,14 +70,6 @@ interface CapturedColumn<T> {
   field: Record<string, unknown>;
   getElement?: (item: T) => React.ReactElement;
   isHiddenByDefault?: boolean;
-}
-
-interface CapturedFormField {
-  title: string;
-  stepId?: string;
-  required?: boolean;
-  collapsibleSection?: unknown;
-  customValidation?: (values: Record<string, unknown>) => string | null;
 }
 
 const ACCOUNT_ROW: string = "10000000-0000-4000-8000-0000000000b1";
@@ -134,6 +127,21 @@ beforeEach(() => {
       };
     },
   );
+  /*
+   * What acting on savings came to (#11010): nothing changed yet, so the
+   * Savings page draws no strip, approval card or changes of its own.
+   */
+  getJestSpyOn(CloudSavingsApi, "getSummary").mockResolvedValue({
+    currency: "USD",
+    savedThisMonth: 0,
+    realisedCount: 0,
+    measuringCount: 0,
+    promisedMonthly: 0,
+    scheduledHoursThisMonth: 0,
+    changesCount: 0,
+    waitingCount: 0,
+    waitingForYouCount: 0,
+  });
 });
 
 afterEach(() => {
@@ -356,7 +364,7 @@ describe("the ways to spend less, as a table", () => {
   });
 
   test("what would change, as the recommender says it", () => {
-    expect(getSavingChangeText(recommendation())).toBe(
+    expect(getSavingChangeText(recommendation(), "en")).toBe(
       "m5.2xlarge → m5.xlarge",
     );
     expect(
@@ -365,6 +373,7 @@ describe("the ways to spend less, as a table", () => {
           recommendedConfiguration: " ",
           currentConfiguration: "Idle for 14 days",
         }),
+        "en",
       ),
     ).toBe("Idle for 14 days");
     expect(
@@ -373,8 +382,15 @@ describe("the ways to spend less, as a table", () => {
           currentConfiguration: "",
           recommendedConfiguration: "",
         }),
+        "en",
       ),
     ).toBe("");
+  });
+
+  test("on a page read from the right, the arrow points on from what runs now", () => {
+    expect(
+      withoutIsolateMarks(getSavingChangeText(recommendation(), "fa")),
+    ).toBe("m5.2xlarge ← m5.xlarge");
   });
 });
 
@@ -466,220 +482,136 @@ describe("Cloud > Savings", () => {
     expect(gap).toHaveTextContent("cost-optimization-hub:ListRecommendations");
     expect(gap).toHaveTextContent("Cost Optimization Hub");
   });
-});
 
-describe("Cloud > Budgets", () => {
-  async function openBudgets(): Promise<void> {
+  test("each account's commitments, under the ways to spend less: the page's own list first", async () => {
+    accountsForTest = [
+      account({
+        savingsSummary: {
+          state: CloudCostState.Reading,
+          count: 1,
+          monthlySavings: 40,
+          byKind: {
+            [CloudSavingKind.Commitment]: { count: 1, monthlySavings: 40 },
+          },
+          currency: "EUR",
+          commitments: {
+            state: CloudCostState.Reading,
+            currency: "EUR",
+            days: 30,
+            kinds: [
+              {
+                kind: CloudCommitmentKind.SavingsPlans,
+                coveredSpend: 600,
+                onDemandSpend: 400,
+                commitmentSpend: 500,
+                unusedSpend: 25,
+              },
+            ],
+            readAt: new Date().toISOString(),
+          },
+          readAt: new Date().toISOString(),
+        },
+      }),
+    ];
+
     await act(async () => {
       render(
         <MemoryRouter>
-          <CloudBudgets {...pageProps} />
+          <CloudSavings {...pageProps} />
         </MemoryRouter>,
       );
     });
-  }
 
-  test("created in two steps, in the currency most accounts are billed in, alerting at 80% and 100%", async () => {
-    await openBudgets();
-
-    expect(lastTable()).toMatchObject({
-      modelType: CloudBudget,
-      id: "cloud-budgets-table",
-      isCreateable: true,
-      isEditable: true,
-      isDeleteable: true,
-      rowSwitch: { column: "isEnabled" },
-      createInitialValues: {
-        currency: "EUR",
-        alertThresholds: "80,100",
-        alertOnProjection: true,
-        isEnabled: true,
-      },
-    });
-    expect(
-      (lastTable()["formSteps"] as Array<{ id: string }>).map(
-        (step: { id: string }) => {
-          return step.id;
-        },
-      ),
-    ).toEqual(["budget", "alerts"]);
-
-    const fields: Array<CapturedFormField> = lastTable()[
-      "formFields"
-    ] as Array<CapturedFormField>;
-    const byStep: (stepId: string) => Array<string> = (
-      stepId: string,
-    ): Array<string> => {
-      return fields
-        .filter((field: CapturedFormField): boolean => {
-          return field.stepId === stepId;
-        })
-        .map((field: CapturedFormField): string => {
-          return field.title;
-        });
-    };
-
-    expect(byStep("budget")).toEqual([
-      "Name",
-      "Monthly Amount",
-      "Account",
-      "Currency",
-      "Description",
-    ]);
-    expect(byStep("alerts")).toEqual([
-      "Alert At",
-      "Alert When On Course To Pass",
-      "Alert Severity",
-      "On-Call Policies",
-    ]);
-    // The currency and a description wait under More fields.
-    expect(
-      fields
-        .filter((field: CapturedFormField): boolean => {
-          return Boolean(field.collapsibleSection);
-        })
-        .map((field: CapturedFormField): string => {
-          return field.title;
-        }),
-    ).toEqual(["Currency", "Description"]);
-    expect(titles("columns")).toEqual([
-      "Name",
-      "Applies To",
-      "This Month",
-      "Status",
-    ]);
-  });
-
-  test("a row: what the month has cost against it, where it is heading, how it is doing", async () => {
-    await openBudgets();
-
-    const budget: CloudBudget = new CloudBudget();
-    Object.assign(budget, {
-      _id: "10000000-0000-4000-8000-0000000000d1",
-      name: "Production",
-      monthlyAmount: 5000,
-      currency: "USD",
-      spentThisMonth: 4100,
-      projectedThisMonth: 6200,
-      alertThresholds: "80,100",
-      lastCheckedAt: new Date(),
-      isEnabled: true,
-    });
-
-    const month: HTMLElement = drawn(
-      column<CloudBudget>("This Month").getElement!(budget),
-    );
-    expect(month).toHaveTextContent("$4,100 of $5,000");
-    expect(month).toHaveTextContent("On course for $6,200");
-
-    const status: HTMLElement = drawn(
-      column<CloudBudget>("Status").getElement!(budget),
-    );
-    expect(within(status).getByTestId("cloud-budget-status")).toHaveAttribute(
-      "data-tone",
-      "warning",
-    );
-    expect(status).toHaveTextContent("Passed 80%");
-
-    expect(
-      drawn(column<CloudBudget>("Applies To").getElement!(budget)),
-    ).toHaveTextContent(ALL_ACCOUNTS);
+    const card: HTMLElement = await screen.findByTestId("cloud-commitments");
+    expect(card).toHaveTextContent("web-prod");
+    expect(card).toHaveTextContent("Savings Plans");
+    expect(card).toHaveTextContent("Covers 60%");
+    expect(card).toHaveTextContent("€25.00 unused");
 
     /*
-     * Its name and description are the team's own words, each set apart
-     * in its own direction: on a Persian page an English description keeps
-     * its full stop at its end.
+     * The strip, the ways to spend less it sums up, then the commitments:
+     * what the page is for comes first.
      */
-    budget.description = "Every account, before credits.";
-    const isolated: Array<string> = Array.from(
-      drawn(column<CloudBudget>("Name").getElement!(budget)).querySelectorAll(
-        "bdi",
-      ),
-    ).map((element: Element): string => {
-      return element.textContent || "";
-    });
-    expect(isolated).toEqual(["Production", "Every account, before credits."]);
-
-    budget.cloudAccountId = new ObjectID(ACCOUNT_ROW);
-    budget.cloudAccount = { name: "web-prod" } as CloudAccount;
+    const table: HTMLElement = screen.getByTestId("captured-model-table");
+    expect(table).toHaveAttribute("data-table-id", "cloud-savings-table");
     expect(
-      within(
-        drawn(column<CloudBudget>("Applies To").getElement!(budget)),
-      ).getByRole("link", { name: "web-prod" }),
-    ).toHaveAttribute(
-      "href",
-      expect.stringContaining(`/cloud/accounts/${ACCOUNT_ROW}/costs`),
-    );
-
-    // Paused: no longer checked, so what it last said of the month is old.
-    budget.isEnabled = false;
-    const paused: HTMLElement = drawn(
-      column<CloudBudget>("This Month").getElement!(budget),
-    );
-    expect(paused).toHaveTextContent("$4,100 of $5,000");
-    expect(paused).not.toHaveTextContent("On course for");
+      screen.getByTestId("cloud-savings-strip").compareDocumentPosition(table) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
-      drawn(column<CloudBudget>("Status").getElement!(budget)),
-    ).toHaveTextContent("Paused");
-    budget.isEnabled = true;
-
-    // Not checked yet: nothing said of where it is heading.
-    Object.assign(budget, { lastCheckedAt: undefined });
-    expect(
-      drawn(column<CloudBudget>("This Month").getElement!(budget)),
-    ).not.toHaveTextContent("On course for");
+      table.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
-  test("a budget's amount reads as it was set, and nothing spent as nothing: $0 of $500, not $0.00 of $500.00", async () => {
-    await openBudgets();
+  test("the accounts whose recommendations are not read close the page, after the commitments", async () => {
+    accountsForTest = [
+      account({
+        _id: ACCOUNT_ROW,
+        savingsSummary: {
+          state: CloudCostState.Reading,
+          count: 1,
+          monthlySavings: 40,
+          byKind: {},
+          currency: "USD",
+          commitments: {
+            state: CloudCostState.NotAllowed,
+            message:
+              "The role may not read Savings Plans and Reserved Instances from Cost Explorer.",
+            currency: "USD",
+            days: 30,
+            kinds: [],
+            readAt: new Date().toISOString(),
+          },
+          readAt: new Date().toISOString(),
+        },
+      }),
+      account({
+        _id: RESOURCE_ROW,
+        name: "data-lake",
+        savingsSummary: {
+          state: CloudCostState.NotAllowed,
+          message:
+            "User is not authorized to perform cost-optimization-hub:ListRecommendations",
+          count: 0,
+          monthlySavings: 0,
+          byKind: {},
+          currency: "USD",
+          readAt: new Date().toISOString(),
+        },
+      }),
+    ];
 
-    const budget: CloudBudget = new CloudBudget();
-    Object.assign(budget, {
-      _id: "10000000-0000-4000-8000-0000000000d2",
-      name: "Sandbox",
-      monthlyAmount: 500,
-      currency: "USD",
-      spentThisMonth: 0,
-      projectedThisMonth: 0,
-      alertThresholds: "80,100",
-      isEnabled: true,
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <CloudSavings {...pageProps} />
+        </MemoryRouter>,
+      );
     });
 
-    const nothing: HTMLElement = drawn(
-      column<CloudBudget>("This Month").getElement!(budget),
-    );
-    expect(nothing).toHaveTextContent("$0 of $500");
-    expect(nothing).not.toHaveTextContent(".00");
+    const card: HTMLElement = await screen.findByTestId("cloud-commitments");
+    const gaps: HTMLElement = screen.getByTestId("cloud-savings-gaps");
 
-    // A spend in cents keeps them; a budget with cents keeps its own.
-    Object.assign(budget, { spentThisMonth: 203.69, monthlyAmount: 237.5 });
+    // web-prod's commitments are refused: what to do, with its cloud's guide.
+    expect(within(card).getByTestId("cloud-commitment-step")).toHaveTextContent(
+      "Run the connection's setup command again: it lets the connection read Savings Plans and Reserved Instances.",
+    );
     expect(
-      drawn(column<CloudBudget>("This Month").getElement!(budget)),
-    ).toHaveTextContent("$203.69 of $237.50");
+      card.compareDocumentPosition(gaps) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(gaps).toHaveTextContent("data-lake");
   });
 
-  test("Alert At says when it is not a list of percents, rather than the budget alerting at 80% and 100% instead", async () => {
-    await openBudgets();
-
-    const alertAt: CapturedFormField = (
-      lastTable()["formFields"] as Array<CapturedFormField>
-    ).find((field: CapturedFormField): boolean => {
-      return field.title === "Alert At";
-    })!;
-    expect(alertAt.customValidation).toBeDefined();
-
-    // As people write them: commas, spaces, percent signs.
-    for (const written of ["80,100", "50%, 90%", " 75 ; 100 ", "120"]) {
-      expect(alertAt.customValidation!({ alertThresholds: written })).toBe(
-        null,
+  test("no account's commitments read: no Commitments card", async () => {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <CloudSavings {...pageProps} />
+        </MemoryRouter>,
       );
-    }
+    });
 
-    // Not a percent, out of 1 to 1000, or nothing at all: said.
-    for (const written of ["abc", "80, ninety", "0", "1500", " , ", ""]) {
-      expect(alertAt.customValidation!({ alertThresholds: written })).toBe(
-        ALERT_AT_NOT_PERCENTS,
-      );
-    }
+    await screen.findByTestId("cloud-savings-not-read");
+    expect(screen.queryByTestId("cloud-commitments")).toBeNull();
   });
 });

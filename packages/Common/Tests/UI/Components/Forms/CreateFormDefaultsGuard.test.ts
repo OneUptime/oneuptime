@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#ask-only-what-you-cannot-work-out
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -101,19 +102,18 @@ const ADMIN_ADDED_SUBSCRIBER_MESSAGE_REASON: string =
  * nothing. Its own tests hold that answer to the columns.
  */
 export const SWITCHES_OFF_THEIR_COLUMN_DEFAULT: Array<ListedSwitch> = [
-  ...[
-    ["SMSSubscribers.tsx", "SMS"],
-    ["SlackSubscribers.tsx", "Slack"],
-    ["MicrosoftTeamsSubscribers.tsx", "Microsoft Teams"],
-    ["WebhookSubscribers.tsx", "Webhook"],
-  ].map(([file, kind]: Array<string>): ListedSwitch => {
-    return {
-      file: `${DASHBOARD}/Pages/StatusPages/View/${file}`,
-      form: `ModelTable: Status Page > ${kind} Subscribers`,
-      key: "sendYouHaveSubscribedMessage",
-      reason: ADMIN_ADDED_SUBSCRIBER_MESSAGE_REASON,
-    };
-  }),
+  /*
+   * Every channel's subscriber list is this one component since #9125
+   * (SMS, Slack, Microsoft Teams and webhook ask; email asks When you add
+   * them instead). Its table is named per channel (SubscriberListChannels),
+   * so the scanner numbers it.
+   */
+  {
+    file: `${DASHBOARD}/Components/StatusPage/StatusPageSubscriberList.tsx`,
+    form: "ModelTable #1",
+    key: "sendYouHaveSubscribedMessage",
+    reason: ADMIN_ADDED_SUBSCRIBER_MESSAGE_REASON,
+  },
   {
     file: `${DASHBOARD}/Pages/NetworkDevice/Discovery.tsx`,
     form: "ModelTable: Network Device Discovery Scans",
@@ -140,6 +140,13 @@ export const SWITCHES_OFF_THEIR_COLUMN_DEFAULT: Array<ListedSwitch> = [
     form: "ModelTable: Settings > Network Device Auto Import Rules",
     key: "isEnabled",
     reason: AUTO_IMPORT_RULES_REASON,
+  },
+  {
+    file: `${DASHBOARD}/Pages/DataObservability/BiDashboards.tsx`,
+    form: "ModelTable: Data Observability > BI Tools",
+    key: "alertOnFailedRefreshes",
+    reason:
+      "On for a Power BI tool added now, by someone looking at the switch and what it says it keeps. The column's off speaks for every tool added before the alerts existed, and for one added through the API: the monitor it keeps is billed like any other, so it is made only when the person saving asks for it.",
   },
 ];
 
@@ -489,7 +496,7 @@ const STATE_SETTINGS_PAGES: Array<[string, string]> = [
 
 const INCIDENT_ROLES_FORM: ColorForm = {
   file: `${DASHBOARD}/Pages/Incidents/Settings/IncidentRoles.tsx`,
-  form: "ModelTable: Incidents > Settings > Incident Roles",
+  form: "ModelTable: Incidents > Settings > Fields & Workflow",
   key: "color",
 };
 
@@ -845,12 +852,31 @@ describe("the project's create forms", () => {
   test("read every colour field a create form shows", () => {
     expect(colorFields.length).toBeGreaterThanOrEqual(COLOR_FORMS.length);
 
+    /*
+     * EntityQuickCreateModal is a generic ModelFormModal host whose modelType
+     * is passed as a prop at runtime (no static model file), and it seeds the
+     * runtime model's first color column to Blue500 itself.
+     */
+    const GENERIC_COLOR_FORM_HOSTS: ReadonlySet<string> = new Set<string>([
+      "packages/Common/UI/Components/EntityDropdown/EntityQuickCreateModal.tsx",
+    ]);
+
+    for (const hostFile of GENERIC_COLOR_FORM_HOSTS) {
+      const hostSource: string = fs.readFileSync(
+        path.join(REPOSITORY_ROOT, hostFile),
+        "utf8",
+      );
+
+      expect(hostSource).toContain("baseInitial[colorColumnName] = Blue500;");
+    }
+
     // A form whose model could not be loaded is not judged at all: none is.
     expect(
       forms
         .filter((form: FormFacts): boolean => {
           return (
             form.hasCreateForm !== false &&
+            !GENERIC_COLOR_FORM_HOSTS.has(form.file) &&
             form.fields.some((field: FormFieldFacts): boolean => {
               return field.fieldType === COLOR_FIELD_TYPE;
             }) &&

@@ -15,15 +15,15 @@ Dashboards følger dit projekts [tilladelser](/docs/permissions/index). Hver han
 
 | For at | Kræves |
 | --- | --- |
-| Læse dashboards | `ReadDashboard`, eller en projektrolle: Project Owner, Project Admin, Project Member, Viewer eller en Settings-rolle |
-| Oprette dashboards | `CreateDashboard`, Project Owner eller Project Admin |
-| Ændre et dashboard: dets widgets, variabler, deling og branding, og arkivere det | `EditDashboard`, Project Owner eller Project Admin |
-| Slette et dashboard | `DeleteDashboard`, Project Owner eller Project Admin |
-| Tilføje og fjerne ejere | Tilladelserne for dashboard-ejere, Project Owner, Project Admin eller Project Member |
-| Tilføje og ændre brugerdefinerede domæner | Tilladelserne for dashboard-domæner, Project Owner, Project Admin, Project Member, Settings Admin eller Settings Member |
-| Oprette ejerregler og etiketregler | Tilladelserne for regler, Project Owner eller Project Admin |
+| Læse dashboards | `ReadDashboard`, eller en projektrolle: Projektejer, Projektadministrator, Projektmedlem, Seer eller en Settings-rolle |
+| Oprette dashboards | `CreateDashboard`, Projektejer eller Projektadministrator |
+| Ændre et dashboard: dets widgets, variabler, deling og branding, og arkivere det | `EditDashboard`, Projektejer eller Projektadministrator |
+| Slette et dashboard | `DeleteDashboard`, Projektejer eller Projektadministrator |
+| Tilføje og fjerne ejere | Tilladelserne for dashboard-ejere, Projektejer, Projektadministrator eller Projektmedlem |
+| Tilføje og ændre brugerdefinerede domæner | Tilladelserne for dashboard-domæner, Projektejer, Projektadministrator, Projektmedlem, Indstillingsadministrator eller Indstillingsmedlem |
+| Oprette ejerregler og etiketregler | Tilladelserne for regler, Projektejer eller Projektadministrator |
 
-Et Project Member læser altså alle dashboards, men skal have `CreateDashboard` og `EditDashboard` for at bygge dem. Læsning, redigering og sletning kan hver især begrænses til de dashboards, et team ejer, eller til dashboards med bestemte etiketter: se [Omfang: hvor langt en tilladt rettighed rækker](/docs/permissions/index#omfang-hvor-langt-en-tilladt-rettighed-rækker).
+Et Projektmedlem læser altså alle dashboards, men skal have `CreateDashboard` og `EditDashboard` for at bygge dem. Læsning, redigering og sletning kan hver især begrænses til de dashboards, et team ejer, eller til dashboards med bestemte etiketter: se [Omfang: hvor langt en tilladt rettighed rækker](/docs/permissions/index#omfang-hvor-langt-en-tilladt-rettighed-rækker).
 
 Tildel dem på et teams side **Tilladelser**: åbn **Produkter → Teams**, og vælg teamet.
 
@@ -60,6 +60,7 @@ Hvem der kan se et dashboard uden for projektet, er ét valg på dets side **Del
 1. **Kun personer i dette projekt** (standard): dashboardet har intet offentligt link; dets offentlige adresse viser en side med "ikke fundet".
 2. **Alle med linket**: alle, der har det offentlige link, kan se det uden at logge ind.
 3. **Alle med linket og en adgangskode**: besøgende indtaster en adgangskode, før dashboardet vises.
+4. **Kun personer, der logger ind**: kun de private brugere, du inviterer, og de personer, jeres single sign-on lukker ind, ser det, når de har logget ind.
 
 Under **Yderligere indstillinger** på samme side afviser **IP-tilladelsesliste** (abonnementet Scale) anmodninger til det offentlige link fra enhver IP-adresse, der ikke står på den. Den mest aflåste offentlige opsætning er **Alle med linket og en adgangskode** med en IP-tilladelsesliste: nyttigt til partnerportaler, hvor du vil have begge lag.
 
@@ -80,23 +81,23 @@ En eksport indeholder dashboardets egne indstillinger, herunder dets widgets og 
 
 ## Arkivering af et dashboard
 
-Arkivér et dashboard, du ikke bruger mere, men vil beholde. Et arkiveret dashboard forsvinder fra listen **Dashboards**, og hvis det er offentligt, holder dets offentlige link op med at virke: dets URL og brugerdefinerede domæner svarer "Dashboard not found". Dets widgets, variabler, branding, domæner og offentlige indstillinger bevares alle, så når du fjerner det fra arkivet, er det præcis, som det var, offentligt link inklusive.
+Arkiver et dashboard, du ikke bruger mere, men vil beholde. Et arkiveret dashboard forsvinder fra listen **Dashboards**, og hvis det er offentligt, holder dets offentlige link op med at virke: dets URL og brugerdefinerede domæner svarer "Dashboard not found". Dets widgets, variabler, branding, domæner og offentlige indstillinger bevares alle, så når du fjerner det fra arkivet, er det præcis, som det var, offentligt link inklusive.
 
 ```mermaid title="Arkivering bevarer alt; sletning fjerner det"
 flowchart TB
     A["I listen Dashboards,<br/>dets offentlige link<br/>virker"] -->|"Arkiver"| R["Arkiveret: skjult<br/>fra listen, offentligt<br/>link slået fra"]
-    R -->|"Fjern fra arkiv"| A
+    R -->|"Fjern fra arkivet"| A
     A -->|"Slet"| X["Væk, sammen med dets<br/>brugerdefinerede domæner"]
     R -->|"Slet"| X
 ```
 
-For at arkivere ét dashboard åbner du det, går til dets side **Indstillinger** og klikker på **Arkiver**. For at arkivere flere vælger du dem i listen **Dashboards** og vælger **Arkiver**. For at hente et tilbage åbner du **Dashboards → Avanceret → Arkiveret**, vælger det og vælger **Fjern fra arkiv**, eller du åbner det og klikker på **Fjern fra arkiv** i banneret øverst på dets sider.
+For at arkivere ét dashboard åbner du det, går til dets side **Indstillinger** og klikker på **Arkiver**. For at arkivere flere vælger du dem i listen **Dashboards** og vælger **Arkiver**. For at hente et tilbage åbner du **Dashboards → Avanceret → Arkiveret**, vælger det og vælger **Fjern fra arkivet**, eller du åbner det og klikker på **Fjern fra arkivet** i banneret øverst på dets sider.
 
 Arkivering er det reversible alternativ til sletning: brug det først, når du er i tvivl.
 
 ## Sletning af et dashboard
 
-Åbn dashboardets side **Slet**. Sletning kan ikke fortrydes: dashboardet, dets widgets og variabler og alle brugerdefinerede domæner, der er knyttet til det, fjernes. Din telemetri berøres ikke.
+Åbn dashboardets side **Slet dashboard**. Sletning kan ikke fortrydes: dashboardet, dets widgets og variabler og alle brugerdefinerede domæner, der er knyttet til det, fjernes. Din telemetri berøres ikke.
 
 Hvis dashboardet er offentligt på et brugerdefineret domæne, holder adressen op med at svare, så snart du sletter det. For at blive ved med at servere adressen tilføjer du domænet til et andet dashboard, efter at du har slettet dette: et domæne tilhører ét dashboard ad gangen.
 

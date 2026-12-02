@@ -1,0 +1,300 @@
+name: Crossplane Provider
+
+# Generates the Crossplane provider (Scripts/CrossplaneProvider) from the
+# Terraform provider, tests its generator and the Go it generates, builds its
+# package, and runs packages/E2E/Crossplane: that package installed by
+# Crossplane in a kind cluster, managing a OneUptime this job brings up.
+#
+# Each leg builds, checks and installs the package of its runner's platform.
+# Pull requests, pushes and releases run on amd64 alone; the nightly run
+# tests the arm64 package too, on an arm64 runner, so a package that only
+# breaks there (#6617) is found before a release publishes it. The release
+# itself checks both packages before it pushes them (release.yml).
+#
+# The concurrency group is the one terraform-provider-e2e.yml explains: a
+# pull request's group is "<workflow name>-<PR number>", the group
+# cancel-closed-pr-runs.yml joins to stop it; release.yml passes its run id as
+# release_run_id, so every release run has a group of its own; and the nightly
+# run has its own as well.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.release_run_id || github.event.pull_request.number || github.event.schedule || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+on:
+  # The provider is made from every resource of the API, so a change anywhere
+  # can change it. A pull request or a push runs this when it changes the
+  # generators, the test or this workflow; main runs it every night for the
+  # rest, and every release runs it before publishing the package. The
+  # English docs pages count too: the test checks their manifests.
+  pull_request:
+    paths:
+      - "Scripts/CrossplaneProvider/**"
+      - "Scripts/TerraformProvider/**"
+      - "packages/E2E/Crossplane/**"
+      - "packages/App/FeatureSet/Docs/Content/en/crossplane/**"
+      - "packages/E2E/Terraform/e2e-tests/scripts/setup-test-account.sh"
+      - ".github/actions/setup-crossplane-tools/**"
+      - ".github/workflows/crossplane-provider.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "Scripts/CrossplaneProvider/**"
+      - "Scripts/TerraformProvider/**"
+      - "packages/E2E/Crossplane/**"
+      - "packages/App/FeatureSet/Docs/Content/en/crossplane/**"
+      - "packages/E2E/Terraform/e2e-tests/scripts/setup-test-account.sh"
+      - ".github/actions/setup-crossplane-tools/**"
+      - ".github/workflows/crossplane-provider.yml"
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  # release.yml calls this as the gate of publish-crossplane-provider. Nothing
+  # below may rely on pull_request-only context.
+  workflow_call:
+    inputs:
+      # The calling release run's id, for the concurrency group above.
+      release_run_id:
+        type: string
+        required: false
+      # Optional pre-generated Terraform/ artifact from release.yml so this
+      # workflow does not regenerate the Terraform provider a second time.
+      provider_artifact:
+        type: string
+        required: false
+        default: ""
+      # When true (set by release.yml), also build the arm64 package and upload
+      # both .xpkg packages as an artifact after E2E passes so
+      # publish-crossplane-provider can verify and publish them without
+      # regenerating and rebuilding everything from scratch.
+      upload_packages:
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  crossplane-e2e:
+    # The amd64 leg keeps the name pull requests wait on.
+    name: Crossplane provider${{ matrix.arch == 'arm64' && ' on arm64' || '' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      # The nightly arm64 leg's failure says nothing about amd64's.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'schedule' && '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]' || '[{"arch":"amd64","runner":"ubuntu-latest"}]') }}
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+      APP_TAG: latest
+      # Consistent across generator, vet/test, and build-package.sh so Go
+      # reuses compiled packages from GOCACHE instead of recompiling from scratch.
+      CGO_ENABLED: "0"
+      # Go's soft memory limit: both generations, the test and the build
+      # compile the Terraform provider. A guard rail: as one package, one
+      # compile of it alone took ~15 GB of the runner's 16 without it; split
+      # into packages, a compile holds under 1 GiB
+      # (Scripts/TerraformProvider/Core/GoCommand.ts).
+      GOMEMLIMIT: 10GiB
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Before the OneUptime stack, kind's node image and the test registry
+      # are pulled: through mirror.gcr.io, not anonymously from Docker Hub.
+      - uses: ./.github/actions/docker-hub-mirror
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: 'npm'
+
+      # No Go cache: the provider's modules and build cache come to several
+      # GB, in a repository whose cache space the npm and pinned-tool caches
+      # share.
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Set up the Crossplane tools
+        uses: ./.github/actions/setup-crossplane-tools
+
+      # Both are on ubuntu-latest and ubuntu-24.04-arm; installed the way the
+      # Helm chart tests do where an image lacks them, kubectl for the
+      # runner's own architecture.
+      - name: Install helm and kubectl if missing
+        run: |
+          set -euo pipefail
+          command -v helm >/dev/null || curl -fsSL --retry 5 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          if ! command -v kubectl >/dev/null; then
+            case "${RUNNER_ARCH}" in
+              X64) arch=amd64 ;;
+              ARM64) arch=arm64 ;;
+              *)
+                echo "::error title=No kubectl::No kubectl is downloaded for ${RUNNER_ARCH}."
+                exit 1
+                ;;
+            esac
+            ver="$(curl -fsSL --retry 5 https://dl.k8s.io/release/stable.txt)"
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/${ver}/bin/linux/${arch}/kubectl"
+            sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
+          fi
+          helm version --short
+          kubectl version --client
+
+      # Generation runs both generators through the root's ts-node, against
+      # Common's sources; the Crossplane generator's own install is for its
+      # type check and tests.
+      - name: Install root dependencies
+        uses: ./.github/actions/npm-install
+
+      - name: Install Common dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+
+      - name: Install Script dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Scripts
+
+      - name: Install Crossplane generator dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Scripts/CrossplaneProvider
+
+      - name: Type-check the Crossplane generator
+        working-directory: Scripts/CrossplaneProvider
+        run: npm run compile
+
+      # Runs even when the type check failed, so one run reports both.
+      - name: Run Crossplane generator unit tests
+        if: ${{ !cancelled() }}
+        working-directory: Scripts/CrossplaneProvider
+        run: npm test
+
+      # Before the OneUptime stack starts: generation loads the whole codebase
+      # through ts-node and builds a large Go program, and overlapping that
+      # with the running services is more than a runner's memory.
+      - name: Download pre-generated Terraform provider
+        if: ${{ inputs.provider_artifact != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.provider_artifact }}
+          path: Terraform
+
+      - name: Generate Terraform provider
+        if: ${{ inputs.provider_artifact == '' }}
+        run: npm run generate-terraform-provider
+
+      - name: Generate Crossplane provider
+        run: npm run generate-crossplane-provider
+
+      - name: Vet and unit test the generated Crossplane provider
+        working-directory: Crossplane/provider-oneuptime
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -trimpath ./...
+
+      # The runner's platform only: the release builds arm64 below when
+      # upload_packages is enabled.
+      - name: Build the provider's package
+        run: |
+          set -euo pipefail
+          bash ./Scripts/CrossplaneProvider/build-package.sh \
+            --version "$(head -n 1 VERSION)" --platforms linux/${{ matrix.arch }}
+
+      # Its image's platform, its binary's architecture and its package.yaml,
+      # and the binary started on this runner: a package that cannot run here
+      # fails in a second, not after the stack is up.
+      - name: Check the provider's package
+        run: bash ./Scripts/CrossplaneProvider/check-package.sh --platforms linux/${{ matrix.arch }} --run
+
+      # When called by release.yml, also build the arm64 package while the Go
+      # build cache is warm and before the OneUptime stack starts (keeping
+      # peak memory well under 16 GB). publish-crossplane-provider then checks
+      # both packages under QEMU and publishes them without regenerating.
+      - name: Build the arm64 provider package for release publishing
+        if: ${{ inputs.upload_packages && github.ref == 'refs/heads/release' && matrix.arch == 'amd64' }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/CrossplaneProvider/build-package.sh \
+            --version "$(head -n 1 VERSION)" --platforms linux/arm64
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      # The App and Nginx images build FROM public.ecr.aws's node image; seeded
+      # first, from Docker Hub when ECR will not serve it, as the Terraform
+      # E2E job does (terraform-provider-e2e.yml explains why).
+      - name: Warm base images
+        run: |
+          set -euo pipefail
+          npm run config-to-dev
+          npm run prerun
+          bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
+
+      # Only the bring-up is retried; the test runs once. `app` and `ingress`
+      # are the services the API needs (terraform-provider-e2e.yml explains
+      # the choice and the chaining). The App builds its frontends once and
+      # watches none: its five watchers, building again at once beside the
+      # API's first boot, took the stack past this runner's 16 GB, and the job
+      # lost its runner here (terraform-provider-e2e.yml explains it too).
+      - name: Start OneUptime services
+        uses: nick-fields/retry@v3
+        env:
+          ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
+        with:
+          timeout_minutes: 30
+          max_attempts: 3
+          retry_wait_seconds: 60
+          command: npm run dev --services="app ingress" && npm run status-check
+
+      # A user, a project and a ProjectOwner API key, written to the Terraform
+      # suite's test-env.sh, which the next step reads.
+      - name: Set up test account
+        run: bash ./packages/E2E/Terraform/e2e-tests/scripts/setup-test-account.sh
+
+      - name: Run Crossplane E2E tests
+        run: |
+          set -euo pipefail
+          # ONEUPTIME_URL and ONEUPTIME_API_KEY, from "Set up test account".
+          source ./packages/E2E/Terraform/e2e-tests/test-env.sh
+          bash ./packages/E2E/Crossplane/e2e-tests/scripts/run-tests.sh
+
+      - name: Upload built Crossplane packages for release publishing
+        if: ${{ inputs.upload_packages && github.ref == 'refs/heads/release' && matrix.arch == 'amd64' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossplane-provider-packages-${{ inputs.release_run_id }}
+          path: Crossplane/packages/provider-oneuptime-*.xpkg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: |
+          # The compose file, project directory and exported config.env that
+          # `npm run dev` used (terraform-provider-e2e.yml explains why).
+          set +e
+          export $(grep -v '^#' config.env | xargs) 2>/dev/null
+          COMPOSE="docker compose --project-directory . -f Scripts/Dev/docker-compose.dev.yml"
+          $COMPOSE ps -a
+          for service in app ingress postgres clickhouse valkey; do
+            echo ""
+            echo "===== ${service} (last 300 lines) ====="
+            $COMPOSE logs --tail=300 --no-color "${service}" 2>&1
+          done

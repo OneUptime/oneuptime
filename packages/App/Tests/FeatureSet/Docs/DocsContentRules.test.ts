@@ -666,6 +666,123 @@ describe("the rules, on pages written here", () => {
         "a/one:6 -> /docs/static/images/missing.png (no such file in Static/)",
       ]);
     });
+
+    /*
+     * A screenshot (#6823) names a shot, which every language shows from
+     * its English picture when it has none of its own.
+     */
+    it("holds a screenshot to a shot with its English picture, shown as an image", async () => {
+      expect(
+        await failuresOf(
+          "images",
+          {
+            pages: {
+              de: {
+                "a/one": md(
+                  "# One",
+                  "![Der Schritt](screen:website-down-who)",
+                  "![Kein Bild](screen:no-such-shot)",
+                  "![Kein Name](screen:Not_A_Name)",
+                  "[Ein Link](screen:website-down-who)",
+                  "`![Code](screen:in-code)`",
+                ),
+              },
+            },
+            staticFiles: ["images/screens/en/website-down-who.webp"],
+          },
+          "de",
+        ),
+      ).toEqual([
+        "a/one:3 -> screen:no-such-shot (no such screenshot: list it in Docs/Screens/DocsScreenList.ts and run npm run docs-screens in packages/E2E)",
+        "a/one:4 -> screen:Not_A_Name (no such screenshot: list it in Docs/Screens/DocsScreenList.ts and run npm run docs-screens in packages/E2E)",
+        "a/one:5 -> screen:website-down-who (a screenshot is shown as an image: ![alt text](screen:website-down-who))",
+      ]);
+    });
+
+    it("reads a German picture alone as no screenshot: English is what every language falls back to", async () => {
+      expect(
+        await failuresOf("images", {
+          pages: {
+            en: { "a/one": md("# One", "![The step](screen:only-german)") },
+          },
+          staticFiles: ["images/screens/de/only-german.webp"],
+        }),
+      ).toEqual([
+        "a/one:2 -> screen:only-german (no such screenshot: list it in Docs/Screens/DocsScreenList.ts and run npm run docs-screens in packages/E2E)",
+      ]);
+    });
+  });
+
+  describe("screenAlt", () => {
+    const fake: FakeDocs = {
+      pages: {
+        en: {
+          "a/one": md(
+            "# One",
+            '![The step "Who should be told?"](screen:website-down-who)',
+            "",
+            '![The step "Send a test"](screen:website-down-test)',
+            "",
+            "![](screen:website-down-address)",
+          ),
+        },
+        de: {
+          "a/one": md(
+            "# Eins",
+            "![Der Schritt „Wer soll informiert werden?“](screen:website-down-who)",
+            "",
+            '![The step "Send a test"](screen:website-down-test)',
+            "",
+            "![   ](screen:website-down-address)",
+          ),
+        },
+        ja: {
+          "a/one": md(
+            "# 一",
+            "![ステップ「誰に知らせますか？」](screen:website-down-who)",
+            "",
+            "![ステップ「テストを送信する」](screen:website-down-test)",
+            "",
+            "![ステップ「何を確認しますか？」](screen:website-down-address)",
+          ),
+        },
+      },
+    };
+
+    it("reports a screenshot with no words for what it shows", async () => {
+      expect(await failuresOf("screenAlt", fake)).toEqual([
+        "a/one:6 -> screen:website-down-address (no alt text: say in words what the screenshot shows)",
+      ]);
+    });
+
+    it("reports a translation that keeps the English page's alt text, or none", async () => {
+      expect(await failuresOf("screenAlt", fake, "de")).toEqual([
+        "a/one:4 -> screen:website-down-test (the alt text is the English page's: translate it)",
+        "a/one:6 -> screen:website-down-address (no alt text: say in words what the screenshot shows)",
+      ]);
+      // English with no alt text at all is not copied by a translation that has some.
+      expect(await failuresOf("screenAlt", fake, "ja")).toEqual([]);
+    });
+
+    it("reads alt text as Markdown writes it, and leaves images that are not screenshots and code alone", async () => {
+      expect(
+        await failuresOf("screenAlt", {
+          pages: {
+            en: {
+              "a/one": md(
+                "# One",
+                "![A \\[bracketed\\] word](screen:website-down-who)",
+                "![](/docs/static/images/monitors.png)",
+                "`![](screen:in-code)`",
+                "```markdown",
+                "![](screen:in-a-fence)",
+                "```",
+              ),
+            },
+          },
+        }),
+      ).toEqual([]);
+    });
   });
 
   describe("noRelativeLinks", () => {
@@ -678,7 +795,7 @@ describe("the rules, on pages written here", () => {
                 "# One",
                 "[a](./authentication.md) [b](../cli/index) [c](monitor/website-monitor.md)",
                 "[d](/docs/monitor/website-monitor.md#x) [e](/docs/monitor/website-monitor)",
-                "[f](https://github.com/OneUptime/oneuptime/blob/master/README.md)",
+                "[f](https://github.com/OneUptime/oneuptime/blob/main/README.md)",
               ),
             },
           },
@@ -760,6 +877,161 @@ describe("the rules, on pages written here", () => {
             },
           },
         }),
+      ).toEqual([]);
+    });
+  });
+
+  describe("emphasisClosed", () => {
+    const SHOWS: string = "shows a span's markers to the reader:";
+
+    it("reports a bold span that ends in punctuation and runs into a particle, quoting it", async () => {
+      // The lines #11153 found on the Korean incident pages.
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/colon": md(
+                  "# 콜론",
+                  "",
+                  "그 아래 **상태 페이지 구독자:**에 알림이 표시됩니다.",
+                ),
+                "a/bracket": md(
+                  "# 괄호",
+                  "",
+                  "**드롭다운(단일 선택)**이나 드롭다운(다중 선택) 필드의 옵션을 바꿉니다.",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        `a/bracket ${SHOWS} "**드롭다운(단일 선택)**이나 드롭다운(다중 선택) 필드의 옵션을 바…"`,
+        `a/colon ${SHOWS} "그 아래 **상태 페이지 구독자:**에 알림이 표시됩니다."`,
+      ]);
+    });
+
+    it("reports a span opened after a letter by punctuation, and an underscore italic inside a word", async () => {
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ja: {
+                "a/open": md("# 開く", "", "設定を**「保存」**します。"),
+              },
+            },
+          },
+          "ja",
+        ),
+      ).toEqual([`a/open ${SHOWS} "設定を**「保存」**します。"`]);
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/italic": md(
+                  "# 기울임",
+                  "",
+                  "레이블은 _Acme Corp_처럼 조직 이름입니다.",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        `a/italic ${SHOWS} "레이블은 _Acme Corp_처럼 조직 이름입니다."`,
+      ]);
+    });
+
+    it("quotes each span left open apart, around its markers, wherever it is drawn", async () => {
+      const filler: string = "가".repeat(120);
+
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/two": md(
+                  "# 둘",
+                  "",
+                  `시작 **미리 보기:**가 ${filler} 끝에 **노트 검색…**는 찾습니다.`,
+                ),
+                "a/table": md(
+                  "# 표",
+                  "",
+                  "| 필드 | 뜻 |",
+                  "| --- | --- |",
+                  "| 하나 | **로그(GB/일)**에 입력합니다 |",
+                ),
+                "a/details": md(
+                  "# 접기",
+                  "",
+                  ":::details 더 보기",
+                  "**×**로 뺍니다.",
+                  ":::",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
+      ).toEqual([
+        // A folded section's title and a table's cells are drawn on the line of their text.
+        `a/details ${SHOWS} "더 보기**×**로 뺍니다."`,
+        `a/table ${SHOWS} "필드뜻하나**로그(GB/일)**에 입력합니다"`,
+        `a/two ${SHOWS} "시작 **미리 보기:**가 ${"가".repeat(22)}…"`,
+        `a/two ${SHOWS} "…${"가".repeat(20)} 끝에 **노트 검색…**는 찾습니다."`,
+      ]);
+    });
+
+    it("quotes the text as the reader reads it, entities decoded", async () => {
+      expect(
+        await failuresOf("emphasisClosed", {
+          pages: {
+            en: {
+              "a/one": md("# One", "", "Open **Q&A:**it's there."),
+            },
+          },
+        }),
+      ).toEqual([`a/one ${SHOWS} "Open **Q&A:**it's there."`]);
+    });
+
+    it("passes spans closed before a space or punctuation, code, diagrams, names and globs", async () => {
+      expect(
+        await failuresOf(
+          "emphasisClosed",
+          {
+            pages: {
+              ko: {
+                "a/one": md(
+                  "# 하나",
+                  "",
+                  "그 아래 **상태 페이지 구독자:** 에 표시되고, **설정**을 엽니다.",
+                  "",
+                  "레이블은 *Acme Corp*처럼 조직 이름입니다. **(any)**, **비밀번호를 잊으셨나요?**",
+                  "",
+                  "`**x**`와 `_y_`는 코드이고, pve_network_receive_bytes, openstack_* 시리즈와 iot_* 메트릭은 이름입니다.",
+                  "",
+                  "```bash",
+                  "export A=**not_bold**",
+                  "```",
+                  "",
+                  "```mermaid",
+                  "flowchart LR",
+                  '    A["**Probe**:가"] --> B["con_name"]',
+                  "```",
+                ),
+              },
+            },
+          },
+          "ko",
+        ),
       ).toEqual([]);
     });
   });

@@ -24,13 +24,13 @@ flowchart TB
 
 - **Uno stack in ogni regione.** Il comando distribuisce uno stack CloudFormation in ogni regione da cui trasmetti. Il suo flusso di metriche e i suoi filtri di sottoscrizione ai log passano tutto a due flussi Firehose, e Firehose lo consegna a OneUptime su HTTPS.
 - **La chiave del flusso dice di chi è.** Firehose invia la chiave del flusso della connessione con ogni consegna. La chiave indica la connessione, e quindi il progetto: nulla in una consegna decide dove viene scritta. OneUptime conserva solo lo SHA-256 della chiave.
-- **Le letture lasciano al flusso le metriche trasmesse.** Finché un flusso consegna un namespace di una regione, le letture della connessione smettono di scrivere le metriche di quel namespace, così nessun punto dati viene contato due volte. Le letture continuano a trovare le risorse, il loro stato e le loro modifiche, e riprendono un namespace dopo 15 minuti senza consegne.
+- **Le letture lasciano al flusso le metriche trasmesse.** Finché un flusso consegna un namespace di una regione, le letture della connessione smettono di leggere e scrivere ogni metrica principale di quel namespace che lo stack del flusso contiene, così CloudWatch non addebita più la lettura di ciò che il flusso invia e nessun punto dati viene contato due volte. Anche lo stato di una risorsa e i suoi riquadri principali vengono giudicati in base al flusso: ogni valore è la statistica della lettura su cinque minuti del flusso, quindi è il valore che otterrebbe una lettura. Quando il flusso di una regione non ha consegnato nulla per 10 minuti, le letture tornano a leggere quelle metriche da CloudWatch, e l'ultima lettura della connessione lo segnala. Continuano a scrivere le metriche principali che un flusso lascia loro, come la dimensione giornaliera di un bucket S3 e quelle che uno stack creato prima di esse non contiene. Le letture continuano a trovare le risorse, il loro stato e le loro modifiche, e riprendono un namespace dopo 15 minuti senza consegne.
 - **Non si perde nulla mentre OneUptime non può accettarlo.** Firehose invia di nuovo un lotto rifiutato per un'ora al massimo, poi lo conserva per 30 giorni nel bucket S3 dello stack.
 
 ## Prima di iniziare
 
 - **Un account AWS collegato.** Collegalo prima in **Cloud → Collega**: vedi [Collegare un account cloud](/docs/telemetry/cloud-accounts).
-- **Un proprietario o un amministratore del progetto.** Solo loro possono creare una chiave del flusso e interrompere la trasmissione.
+- **Un Proprietario del progetto o un Amministratore del progetto.** Solo loro possono creare una chiave del flusso e interrompere la trasmissione.
 - **AWS CloudShell in quell'account**, con l'accesso di qualcuno che può creare stack CloudFormation e ruoli IAM.
 - **Un indirizzo HTTPS, per un OneUptime self-hosted.** Firehose consegna solo a indirizzi `https://` sulla porta 443, con un certificato di cui AWS si fida, e l'indirizzo deve essere raggiungibile da AWS.
 
@@ -43,9 +43,11 @@ Vai in **Cloud → Collega** e, nella riga dell'account AWS, scegli **Trasmetti 
 
 ### Scegliere cosa trasmettere
 
-**Metriche** trasmette ogni metrica chiave di ogni risorsa, una volta al minuto: le metriche che OneUptime mostra nei grafici e con cui valuta ogni risorsa. **Metriche e log** aggiunge CloudWatch Logs, e **Registri** trasmette solo CloudWatch Logs.
+**Metriche** trasmette ogni metrica chiave di ogni risorsa, una volta al minuto: le metriche che OneUptime mostra nei grafici e con cui valuta ogni risorsa. **Metriche e log** aggiunge CloudWatch Logs, e **Log** trasmette solo CloudWatch Logs.
 
 Per i log, indica i **Gruppi di log** uno per riga, per nome nella **Regione** accanto o per ARN nella loro regione, oppure scegli **Tutti i gruppi di log dell'account, anche quelli nuovi**. Un comando sottoscrive al massimo 50 gruppi di log per nome, in al massimo 10 regioni.
+
+AWS consente una sola sottoscrizione ai log a livello di account per regione e due filtri di sottoscrizione per gruppo di log. Prima di distribuire qualsiasi cosa, il comando controlla entrambe le cose: se un altro strumento, come un SIEM, occupa già la sottoscrizione a livello di account di una regione, o un gruppo di log che hai indicato non esiste o ha già due filtri di sottoscrizione, dice quale e non configura nulla.
 
 ### Creare una chiave del flusso
 
@@ -66,6 +68,7 @@ La finestra chiede ogni pochi secondi cosa è arrivato. Firehose consegna entro 
 | --- | --- |
 | **Tutte le metriche, non solo quelle chiave** | Trasmette tutte le metriche che CloudWatch ha per l'account, comprese le tue. AWS addebita ogni aggiornamento di metrica che un flusso invia, quindi può costare molte volte di più |
 | **Regioni** | Da dove trasmettere: all'inizio, le regioni in cui la connessione ha trovato risorse. Se lasciato vuoto, il comando trasmette dalla regione di AWS CloudShell. Al massimo 30 |
+| **Tutti gli account dell'organizzazione** | Per una connessione che legge una AWS Organization: il comando, eseguito nel suo account di gestione, crea gli stessi stack anche in ogni account membro tramite uno StackSet, e negli account che entrano in seguito. Tutti i gruppi di log o nessuno: i gruppi con nome appartengono a un solo account |
 | **Configuralo in un altro modo** | Gli endpoint delle metriche e dei log e la chiave, per configurare i flussi con Terraform o la console |
 
 **Scarica il modello** salva il modello che il comando distribuisce, per distribuirlo a modo tuo.
@@ -76,7 +79,8 @@ La finestra chiede ogni pochi secondi cosa è arrivato. Firehose consegna entro 
 | --- | --- |
 | Metriche | Sulle risorse cloud che misurano, con i nomi e gli attributi che danno loro le letture della connessione |
 | Log | Nell'esploratore dei log, sotto il servizio di telemetria della connessione, con l'account, la regione e il gruppo di log come attributi |
-| Log di un gruppo di log che AWS chiama come una risorsa | Anche su quella risorsa: la sua pagina in Cloud ottiene una scheda **Registri** |
+| Log di un gruppo di log che AWS chiama come una risorsa | Anche su quella risorsa: la sua pagina in Cloud ottiene una scheda **Log** |
+| Log di un servizio App Runner, di un ambiente Elastic Beanstalk o di un task o un cluster ECS | Anche sul suo ambiente in Piattaforme applicative: la sua scheda **Log** |
 
 Un gruppo di log viene archiviato sotto una risorsa quando AWS gli ha dato il nome di una:
 
@@ -93,8 +97,11 @@ Un gruppo di log viene archiviato sotto una risorsa quando AWS gli ha dato il no
 | `/aws/apprunner/<service>/<service-id>/<log>` | `AWS::AppRunner::Service` |
 | `/aws/elasticbeanstalk/<environment>/<log>` | `AWS::ElasticBeanstalk::Environment` |
 | `/aws/ecs/containerinsights/<cluster>/performance` | `AWS::ECS::Cluster` |
+| `/aws/vendedlogs/states/<state-machine>-Logs` | `AWS::StepFunctions::StateMachine` |
 
-Ogni log porta l'ID della risorsa come `cloud.resource_id`, e i log di una funzione Lambda portano anche `faas.name`, così compaiono anche sulla funzione in Serverless. Un gruppo di log con un altro nome viene trasmesso lo stesso, sotto il suo account e la sua regione. La gravità di un log è quella che indica il suo messaggio, come la scrive Lambda.
+Ogni log porta l'ID della risorsa come `cloud.resource_id`, e i log di una funzione Lambda portano anche `faas.name`, così compaiono anche sulla funzione in Serverless. Un gruppo di log con un altro nome viene trasmesso lo stesso, sotto il suo account e la sua regione. La gravità di un log è quella che indica il suo messaggio, come la scrive Lambda, PostgreSQL o MySQL.
+
+Anche i log di un servizio App Runner, di un ambiente Elastic Beanstalk e di un cluster ECS portano `cloud.platform`, e così quelli di un task ECS, dal gruppo di log che la console ECS chiama `/ecs/<task-definition-family>`, con `aws.ecs.task.family`. Con l'account e la regione, questo li porta sul loro ambiente in Piattaforme applicative, che compare con loro se nessuna app vi ha ancora inviato dati. Non creano nessuna app: un'app prende il nome dalla sua telemetria, come spiega [Ambienti cloud](/docs/telemetry/cloud-environments).
 
 ## Cosa crea lo stack
 
@@ -127,9 +134,13 @@ for REGION in us-east-1 eu-west-1; do
   aws cloudformation delete-stack --region "$REGION" --stack-name OneUptimeStream-6f1c3a2e
 done
 ```
+
+Per una connessione che legge una AWS Organization, esegui il comando della finestra di dialogo nell'account di gestione: se l'organizzazione era trasmessa, elimina anche gli stack di ogni account membro e lo StackSet.
 :::
 
 Per cambiare ciò che uno stack trasmette, apri di nuovo **Trasmetti metriche e log**, scegli **Crea una nuova chiave** ed esegui il nuovo comando. La chiave che sostituisce continua a funzionare per 24 ore, così nessuna consegna viene rifiutata mentre gli stack si aggiornano. Al massimo 3 chiavi sostituite funzionano contemporaneamente.
+
+Quando la riga dell'account indica **Aggiorna la trasmissione**, vuol dire che i suoi stack sono stati creati prima che OneUptime trasmettesse ogni metrica principale e, finché non vengono aggiornati, la connessione legge da CloudWatch le metriche principali che non contengono, così non ne manca nessuna. Scegli **Aggiorna la trasmissione**: la finestra mostra un comando che aggiorna ogni stack sul posto, senza una nuova chiave. Recupera da CloudFormation il modello dello stack stesso, dà al suo flusso di metriche i filtri attuali delle metriche principali e al suo flusso Firehose delle metriche gli attributi comuni del modello, e lo distribuisce con la chiave esistente, così lo stack mantiene i suoi gruppi di log. Richiede `jq`, che AWS CloudShell include. Per una connessione che legge una AWS Organization, eseguilo nell'account di gestione: aggiorna anche lo StackSet, e quindi gli stack di ogni account membro. AWS riavvia un flusso di metriche i cui filtri cambiano, e invia solo i punti dati che arrivano dopo.
 
 ## Configuralo in un altro modo
 
@@ -143,8 +154,9 @@ Assegna a ogni flusso Firehose una destinazione endpoint HTTP con questi valori,
 | Codifica dei contenuti | `GZIP` |
 | Buffer | 1 MiB o 60 secondi |
 | Durata dei tentativi | 3600 secondi, con un bucket S3 per ciò che non è stato possibile consegnare |
+| Attributi comuni | Sul flusso Firehose delle metriche, `oneuptime-stream-template` impostato su `3` e `oneuptime-stream-metrics` impostato su `key`, oppure su `all` per un flusso di tutte le metriche. Solo quando i filtri del flusso di metriche sono quelli del modello, che **Scarica il modello** fornisce da copiare |
 
-Per un OneUptime self-hosted, sostituisci `https://oneuptime.com` con l'indirizzo HTTPS del tuo OneUptime. L'endpoint delle metriche accetta anche un flusso di metriche nel formato JSON.
+Per un OneUptime self-hosted, sostituisci `https://oneuptime.com` con l'indirizzo HTTPS del tuo OneUptime. L'endpoint delle metriche accetta anche un flusso di metriche nel formato JSON. Senza gli attributi comuni, OneUptime considera che un flusso di metriche configurato così contenga solo le metriche principali con cui sono iniziati i flussi, e legge le altre da CloudWatch. Con essi, lascia al flusso ogni metrica principale contenuta nel modello, come fa per uno stack creato dal comando.
 
 OneUptime risponde a ogni consegna come Firehose si aspetta:
 
@@ -166,6 +178,10 @@ Controlla che il comando sia terminato in ogni regione senza errori: `aws cloudf
 
 :::details La connessione dice Flusso rifiutato
 La finestra e il tooltip della riga dicono perché. Una chiave sbagliata significa che gli stack funzionano con una chiave che non funziona più: crea una nuova chiave ed esegui di nuovo il comando. Firehose continua a inviare ciò che conserva, e viene accettato appena la chiave è giusta.
+:::
+
+:::details Il comando dice `Nothing was set up`
+Le righe sopra dicono perché, ciascuna con la sua regione o il suo gruppo di log. Se un altro strumento occupa la sottoscrizione ai log a livello di account di una regione, indica invece i gruppi di log da trasmettere, oppure rimuovi la policy di quello strumento. Se un gruppo di log ha già due filtri di sottoscrizione, rimuovine uno o lascia fuori il gruppo. Se il gruppo di log non esiste, controlla il suo nome e la sua regione, oppure indica il suo ARN. Poi esegui di nuovo il comando.
 :::
 
 :::details I log di una funzione Lambda non compaiono sulla sua pagina

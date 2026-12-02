@@ -1,3 +1,4 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -7,13 +8,11 @@ import ObjectID from "Common/Types/ObjectID";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import IncidentPrivacyRule from "Common/Models/DatabaseModels/IncidentPrivacyRule";
 import IncidentEpisodePrivacyRule from "Common/Models/DatabaseModels/IncidentEpisodePrivacyRule";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
@@ -23,27 +22,30 @@ import {
 } from "../../../Utils/Form/EventRuleForm";
 
 const incidentPrivacyDocumentation: string = `
-### How Incident Privacy Rules Work
+A privacy rule makes every new incident it matches private: only its owners, Project Admins and Project Owners can see it.
 
-A privacy rule makes every new incident it matches private: only the incident's owners (the people and teams named as its owners), project admins and project owners can see it.
+## How It Works
 
-### Match Criteria
+- A matching incident is private from the moment it is declared. One matching rule is enough.
+- Privacy is decided before anything else happens to the incident, so its Slack or Microsoft Teams channel is private too.
+- To make incidents you already have private, open a rule and select **Run Now**. Nothing is made public again.
 
-The conditions a new incident must meet.
+## Match Criteria
 
-### What It Does
-
-A matching incident is private from the moment it is created. One matching rule is enough. Privacy is decided before anything else happens to the incident, so its Slack or Microsoft Teams channel is private too.
+The conditions a new incident must meet, such as its monitors, severity, labels or title.
 `;
 
 const incidentEpisodePrivacyDocumentation: string = `
-### How Incident Episode Privacy Rules Work
+An episode privacy rule makes every new incident episode it matches private: only its owners, Project Admins and Project Owners can see it.
 
-An episode privacy rule makes every new incident episode it matches private: only its owners, project admins and project owners can see it.
+## How It Works
 
-### Match Criteria
+- A matching episode is private from the moment it opens. One matching rule is enough.
+- To make episodes you already have private, open a rule and select **Run Now**. Nothing is made public again.
 
-The conditions a new episode must meet.
+## Match Criteria
+
+The conditions a new episode must meet, such as its severity, labels or title.
 `;
 
 interface RulesTableProps {
@@ -109,11 +111,7 @@ const IncidentRulesTable: FunctionComponent<RulesTableProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: IncidentPrivacyRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}
@@ -277,11 +275,7 @@ const EpisodeRulesTable: FunctionComponent<RulesTableProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: IncidentEpisodePrivacyRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}
@@ -374,6 +368,7 @@ const IncidentPrivacyRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   return (
     <Fragment>
       <Tabs
+        label="Incident Privacy Rules"
         tabs={[
           {
             name: "Incident Rules",

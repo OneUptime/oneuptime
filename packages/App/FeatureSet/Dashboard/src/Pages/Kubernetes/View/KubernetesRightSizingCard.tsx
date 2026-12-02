@@ -11,6 +11,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
 import API from "Common/UI/Utils/API/API";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import React, {
   Fragment,
   FunctionComponent,
@@ -42,6 +43,7 @@ import {
 import { KUBERNETES_RIGHT_SIZING_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/KubernetesClusterMetricDescriptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   kubernetesClusterId: ObjectID;
@@ -65,12 +67,9 @@ function getRequestChangeElement(
 ): ReactElement {
   if (resource.verdict === RightSizingVerdict.Unavailable) {
     return (
-      <span
-        className="text-gray-400"
+      <TableEmptyValue
         title={resource.unavailableReason || translateText("Not enough data.")}
-      >
-        -
-      </span>
+      />
     );
   }
 
@@ -80,7 +79,7 @@ function getRequestChangeElement(
         <span className="tabular-nums text-gray-600">
           {format(resource.current)}
         </span>
-        <span className="text-xs text-gray-400">
+        <span className="text-xs text-gray-500">
           {translateText("right-sized")}
         </span>
       </span>
@@ -97,12 +96,12 @@ function getRequestChangeElement(
 
   return (
     <span className="inline-flex items-center gap-1.5 tabular-nums">
-      <span className="text-gray-400 line-through">
+      <span className="text-gray-500 line-through">
         {resource.current === null
           ? translateText("none")
           : format(resource.current)}
       </span>
-      <span className={arrowClassName}>&rarr;</span>
+      <DirectionArrow className={arrowClassName} />
       <span className="font-medium text-gray-900">
         {format(resource.recommended)}
       </span>
@@ -123,7 +122,7 @@ function getSavingsElement(
     return (
       <span className="tabular-nums font-medium text-emerald-700">
         {formatCost(recommendation.estimatedMonthlySavings)}
-        <span className="ml-1 text-xs font-normal text-gray-400">/mo</span>
+        <span className="ml-1 text-xs font-normal text-gray-500">/mo</span>
       </span>
     );
   }
@@ -132,12 +131,12 @@ function getSavingsElement(
     return (
       <span className="tabular-nums text-amber-700">
         +{formatCost(recommendation.estimatedMonthlyIncrease)}
-        <span className="ml-1 text-xs font-normal text-gray-400">/mo</span>
+        <span className="ml-1 text-xs font-normal text-gray-500">/mo</span>
       </span>
     );
   }
 
-  return <span className="text-gray-400">-</span>;
+  return <TableEmptyValue />;
 }
 
 function getContainerElement(
@@ -368,7 +367,7 @@ const KubernetesRightSizingCard: FunctionComponent<ComponentProps> = (
             iconColor="emerald"
             value={
               isLoading || !summary
-                ? "—"
+                ? undefined
                 : formatCost(summary.totalMonthlySavings)
             }
             sublabel="per month, if applied"
@@ -381,7 +380,9 @@ const KubernetesRightSizingCard: FunctionComponent<ComponentProps> = (
             icon={IconProp.BarsArrowDown}
             iconColor="amber"
             value={
-              isLoading || !summary ? "—" : `${summary.overprovisionedCount}`
+              isLoading || !summary
+                ? undefined
+                : translator.formatNumber(summary.overprovisionedCount)
             }
             sublabel="containers asking for too much"
             description={
@@ -393,7 +394,9 @@ const KubernetesRightSizingCard: FunctionComponent<ComponentProps> = (
             icon={IconProp.BarsArrowUp}
             iconColor="violet"
             value={
-              isLoading || !summary ? "—" : `${summary.underprovisionedCount}`
+              isLoading || !summary
+                ? undefined
+                : translator.formatNumber(summary.underprovisionedCount)
             }
             sublabel="throttle or OOM risk"
             description={
@@ -404,7 +407,11 @@ const KubernetesRightSizingCard: FunctionComponent<ComponentProps> = (
             title="Analyzed"
             icon={IconProp.Cube}
             iconColor="slate"
-            value={isLoading || !summary ? "—" : `${summary.analyzedCount}`}
+            value={
+              isLoading || !summary
+                ? undefined
+                : translator.formatNumber(summary.analyzedCount)
+            }
             sublabel="containers with cost data"
             description={KUBERNETES_RIGHT_SIZING_METRIC_DESCRIPTIONS.analyzed}
           />
@@ -431,7 +438,11 @@ const KubernetesRightSizingCard: FunctionComponent<ComponentProps> = (
                     "{{missing}} of {{count}} containers reported no memory peak, so their memory requests were left unsized. Peaks come from Prometheus — a memory request sized from an hourly average is how containers get OOMKilled, so we would rather say nothing. Set cost.engine.prometheusUrl on the agent to fill this in.",
                 },
                 summary.analyzedCount,
-                { missing: summary.missingMemoryPeakCount },
+                {
+                  missing: translator.formatNumber(
+                    summary.missingMemoryPeakCount,
+                  ),
+                },
               )}
             />
           </div>

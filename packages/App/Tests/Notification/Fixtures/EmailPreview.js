@@ -29,7 +29,7 @@ const root = path.resolve(__dirname, "../../../../..");
 const templatePath = "packages/App/FeatureSet/Notification/Templates";
 const templates = path.join(root, templatePath);
 const output = path.join(root, "output/playwright/email-design");
-const beforeRef = process.env.EMAIL_PREVIEW_BASE || "origin/master";
+const beforeRef = process.env.EMAIL_PREVIEW_BASE || "origin/main";
 const home = "https://oneuptime.example.com";
 const project = `${home}/dashboard/harbor`;
 const status = "https://status.harbor.example.com";
@@ -262,6 +262,7 @@ const common = {
   endsAt: "Tue 8 Sep, 10:00 Europe/London",
   coveringFor: "Jamie Chen",
   scheduleViewLink: `${project}/on-call-duty/schedules/payments`,
+  getCoverLink: `${project}/on-call-duty/user-overrides?coverStartsAt=2026-09-07T09%3A00%3A00.000Z&coverEndsAt=2026-09-08T09%3A00%3A00.000Z`,
   description:
     "Your on-call shift on Payments starts in 30 minutes. Review the handover notes and confirm you can receive notifications.",
   invoiceNumber: "INV-2026-0094",
@@ -364,9 +365,34 @@ const cases = [
     },
   },
   {
+    slug: "welcome-account-ready",
+    label: "Welcome, account ready (self-hosted)",
+    template: "SignupAccountReadyEmail.hbs",
+    vars: {
+      dashboardLink: `${home}/dashboard`,
+    },
+  },
+  {
+    slug: "welcome-account-ready-admin",
+    label: "Welcome, account ready (self-hosted, first account)",
+    template: "SignupAccountReadyEmail.hbs",
+    vars: {
+      dashboardLink: `${home}/dashboard`,
+      isMasterAdmin: "true",
+      adminDashboardLink: `${home}/admin`,
+    },
+  },
+  {
     slug: "password-reset",
     label: "Password reset",
     template: "ForgotPassword.hbs",
+  },
+  {
+    // A self-hosted server's help line: its admin, not OneUptime's support (#8190).
+    slug: "password-reset-self-hosted",
+    label: "Password reset (self-hosted)",
+    template: "ForgotPassword.hbs",
+    vars: { isSelfHosted: "true" },
   },
   {
     slug: "incident",

@@ -51,6 +51,7 @@ import {
 import { LlmMessagePartType } from "../../../Utils/Telemetry/LlmMessageParser";
 import { LlmAnswerIssue } from "../../../Types/Telemetry/LlmAnswerIssue";
 import { LlmCallKind } from "../../../Types/Telemetry/LlmCallKind";
+import { LLM_USAGE_HIDDEN_GROUP_KEY } from "../../../Types/Telemetry/LlmUsageApi";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -75,6 +76,7 @@ function renderStep(
     isCurrent?: boolean;
     personLabel?: string;
     onReplayFromHere?: (() => void) | undefined;
+    isContentHidden?: boolean;
   } = {},
 ): HTMLElement {
   render(
@@ -86,6 +88,7 @@ function renderStep(
         traceRoute={TRACE_ROUTE}
         setupRoute={SETUP_ROUTE}
         onReplayFromHere={props.onReplayFromHere}
+        isContentHidden={props.isContentHidden}
       />
     </MemoryRouter>,
   );
@@ -135,6 +138,25 @@ describe("what the person said", () => {
         personLabel: "",
       }),
     ).toHaveTextContent("User");
+  });
+
+  /*
+   * A person a scrub rule hid speaks as "User" too (#10631): never the
+   * hidden key, nor what a rule left - whoever hands the step its person.
+   */
+  test.each([
+    [LLM_USAGE_HIDDEN_GROUP_KEY],
+    ["j***@***.com"],
+    ["[HASHED:3f9a1c0e7b2d4a68]"],
+    ["auth0|[HASHED:3f9a1c0e]"],
+  ])("a person a scrub rule hid (%s) is 'User'", (personLabel: string) => {
+    const element: HTMLElement = renderStep(
+      makeStep(LlmTranscriptStepType.UserMessage, { text: "Hi" }),
+      { personLabel },
+    );
+
+    expect(element.querySelector("span.font-medium")?.textContent).toBe("User");
+    expect(element).not.toHaveTextContent(personLabel);
   });
 
   test("an attachment is named, never loaded", () => {
@@ -271,7 +293,8 @@ describe("what the AI answered", () => {
     const details: HTMLElement = screen.getByTestId("llm-step-details");
 
     expect(toggle).toHaveTextContent("Hide details");
-    expect(details).toHaveTextContent("openai");
+    // The provider by its name, not its GenAI value ("openai").
+    expect(details).toHaveTextContent("OpenAI");
     expect(details).toHaveTextContent("1,200 / 300");
     expect(details).toHaveTextContent("content_filter");
     expect(details).toHaveTextContent("booking-agent");
@@ -470,6 +493,25 @@ describe("failures, unrecorded answers, activity and instructions", () => {
     expect(
       screen.getByText("How to record prompts and answers").closest("a"),
     ).toHaveAttribute("href", SETUP_ROUTE.toString());
+    expect(screen.getByTestId("llm-step-meta")).toBeInTheDocument();
+  });
+
+  test("an answer whose content is hidden - its log events were not read - is not said to be unrecorded", () => {
+    renderStep(makeStep(LlmTranscriptStepType.SilentAnswer, {}), {
+      isContentHidden: true,
+    });
+
+    expect(
+      screen.getByText("The AI answered. What it said isn't shown."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("The AI answered. What it said was not recorded."),
+    ).not.toBeInTheDocument();
+    // Recording is not what is missing: no way to set it up.
+    expect(
+      screen.queryByText("How to record prompts and answers"),
+    ).not.toBeInTheDocument();
+    // Its time, tokens and cost still show.
     expect(screen.getByTestId("llm-step-meta")).toBeInTheDocument();
   });
 

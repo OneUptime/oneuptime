@@ -2,13 +2,21 @@ import {
   DETECTION_RULE_TYPE_DESCRIPTIONS,
   DetectionRuleShape,
 } from "./DetectionRuleShape";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { formatNameList } from "../AiAccess/AiAccessModes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { DetectionRuleType } from "Common/Types/SecurityEvent/SigmaCorrelation";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator, composedValue } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getArrowOn } from "Common/Types/DirectionArrow";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatTimespan } from "./Timespan";
+
+// A timespan in its largest whole unit, as these sentences say one (Timespan).
+export { formatTimespan };
 
 /*
  * What a correlation rule looks for, in one sentence: the Detection Rules
@@ -16,49 +24,6 @@ import React, { FunctionComponent, ReactElement } from "react";
  * rule's details. "Fires when Failed sign-in → Successful sign-in happen in
  * this order for the same principalIp within 10 minutes."
  */
-
-const TIMESPAN_UNITS: Array<{
-  seconds: number;
-  plural: { one: string; other: string };
-}> = [
-  {
-    seconds: 7 * 24 * 60 * 60,
-    plural: { one: "{{count}} week", other: "{{count}} weeks" },
-  },
-  {
-    seconds: 24 * 60 * 60,
-    plural: { one: "{{count}} day", other: "{{count}} days" },
-  },
-  {
-    seconds: 60 * 60,
-    plural: { one: "{{count}} hour", other: "{{count}} hours" },
-  },
-  {
-    seconds: 60,
-    plural: { one: "{{count}} minute", other: "{{count}} minutes" },
-  },
-  {
-    seconds: 1,
-    plural: { one: "{{count}} second", other: "{{count}} seconds" },
-  },
-];
-
-// A timespan in its largest whole unit: "10 minutes", "2 weeks".
-export function formatTimespan(
-  seconds: number,
-  translator: Translator,
-): string {
-  for (const unit of TIMESPAN_UNITS) {
-    if (seconds >= unit.seconds && seconds % unit.seconds === 0) {
-      return translator.translatePlural(unit.plural, seconds / unit.seconds);
-    }
-  }
-
-  return translator.translatePlural(
-    { one: "{{count}} second", other: "{{count}} seconds" },
-    seconds,
-  );
-}
 
 /*
  * The sentence names the rules a correlation reads and the fields it groups
@@ -206,7 +171,9 @@ function describeMarkedShape(
           );
 
     case DetectionRuleType.TemporalOrdered: {
-      const steps: string = shape.stepTitles.map(markRule).join(" → ");
+      const steps: string = shape.stepTitles
+        .map(markRule)
+        .join(` ${getArrowOn(translator.language)} `);
 
       return grouped
         ? translator.translateTemplate(
@@ -296,22 +263,14 @@ export const DetectionRuleTypeLabel: FunctionComponent<{
   shape: DetectionRuleShape;
   dataTestId?: string | undefined;
 }): ReactElement => {
-  const translator: Translator = useTranslator();
-
   return (
-    <span
-      className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-700"
-      title={translator.translateText(
-        DETECTION_RULE_TYPE_DESCRIPTIONS[props.shape.type],
-      )}
-      data-testid={props.dataTestId}
-    >
-      <Icon
-        icon={getDetectionRuleTypeIcon(props.shape.type)}
-        className="h-3 w-3 flex-shrink-0 text-gray-500"
-      />
-      {translator.translateText(props.shape.typeTitle)}
-    </span>
+    <Pill
+      text={props.shape.typeTitle}
+      tone={PillTone.Neutral}
+      icon={getDetectionRuleTypeIcon(props.shape.type)}
+      tooltip={DETECTION_RULE_TYPE_DESCRIPTIONS[props.shape.type]}
+      dataTestId={props.dataTestId}
+    />
   );
 };
 
@@ -345,22 +304,23 @@ const DetectionRuleSummary: FunctionComponent<{
         <span className="font-semibold">
           {translator.translateText(props.shape.typeTitle)}
         </span>
-        {" · "}
+        <InlineSeparator />
         {/*
          * The rules it reads by their titles, set apart from the sentence's
-         * own words, and each field as the column name it is.
+         * own words (bdi: the arrow between two of them points the way the
+         * page reads), and each field as the column name it is.
          */}
         {describeDetectionRuleShapeParts(props.shape, translator).map(
           (part: DetectionRuleSentencePart, index: number): ReactElement => {
             if (part.kind === "rule") {
               return (
-                <span
+                <bdi
                   key={index}
                   className="font-medium"
                   data-testid="detection-rule-summary-rule"
                 >
                   {part.text}
-                </span>
+                </bdi>
               );
             }
 

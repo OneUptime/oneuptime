@@ -19,6 +19,7 @@ import {
   OpenShiftClusterHealth,
   OpenShiftOperatorHealth,
 } from "../../Pages/Kubernetes/Utils/KubernetesOpenShiftHealth";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * THE OPENSHIFT CARD ON A CLUSTER'S OVERVIEW.
@@ -64,7 +65,7 @@ const OperatorCondition: FunctionComponent<ConditionProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const statusClass: string = !props.status
-    ? "text-gray-400"
+    ? "text-gray-500"
     : props.status === props.healthyStatus
       ? "text-gray-600"
       : "font-medium text-amber-700";
@@ -74,7 +75,9 @@ const OperatorCondition: FunctionComponent<ConditionProps> = (
       <span className="text-gray-500">
         {translator.translateText(props.title)}
       </span>{" "}
-      <span className={statusClass}>{props.status || "—"}</span>
+      <span className={statusClass}>
+        {props.status || <EmptyValue isSmall={true} />}
+      </span>
     </span>
   );
 };
@@ -198,7 +201,7 @@ const OpenShiftHealthCard: FunctionComponent<ComponentProps> = (
         title="OpenShift"
         description="The version this cluster runs, and what its cluster operators report."
       >
-        <div className="grid grid-cols-1 gap-4 pb-1 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div data-testid="openshift-version">
             <div className="text-sm text-gray-500">
               {translator.translateText("Version")}
@@ -244,8 +247,8 @@ const OpenShiftHealthCard: FunctionComponent<ComponentProps> = (
               {translator.translateTemplate(
                 "{{healthy}} of {{total}} healthy",
                 {
-                  healthy: health.counts.healthy,
-                  total: health.counts.total,
+                  healthy: translator.formatNumber(health.counts.healthy),
+                  total: translator.formatNumber(health.counts.total),
                 },
               )}
             </div>
@@ -298,6 +301,7 @@ const OpenShiftHealthCard: FunctionComponent<ComponentProps> = (
                       { count: health.counts.total },
                     )
               }
+              isTitleTranslated={true}
               buttonStyle={ButtonStyleType.NORMAL}
               onClick={() => {
                 setIsShowingAll(!isShowingAll);

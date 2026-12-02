@@ -6,8 +6,9 @@ first focus, the Duplicate, Reset and Delete cards (`DuplicateModel`,
 `ResetObjectID`, `ModelDelete`) and their dialogs, `CollapsibleSection` and
 `SideMenuSection`, the pills (`Label`, `BooleanValue`, `DropdownValueBadge`),
 the stat tiles (`InfoCard`), the multi-selects' chips (`Dropdown`,
-`EntityDropdown`), `PeopleAvatar`, and the radios and checkboxes
-(`ChoiceRows`, `Checkbox`; `?section=choices`), and a rule's conditions
+`EntityDropdown`), a single pick open and locked (`Dropdown`),
+`PeopleAvatar`, and the radios and checkboxes (`ChoiceRows`, `Checkbox`;
+`?section=choices`), and a rule's conditions
 (`RuleCriteriaBuilder`, `?section=rules`) at the widths rule forms give
 them. A network device's Connectivity tools are
 the real `DeviceDiagnostics`. It bundles the production components with
@@ -53,6 +54,9 @@ The suite checks what jsdom cannot:
 - a label, a yes/no and a choice are one pill; a stat tile's name has no
   capitals, tracking or dot; a multi-select's chips show whole names on a
   phone;
+- a dropdown that cannot be changed is grey and does not point, while one
+  that can is white and points, also under the pointer; in the dark theme
+  the two are filled apart too;
 - a team's avatar stands out from a dark card at 3:1 on every edge, its
   initials at 4.5:1;
 - in the dark theme, radios and checkboxes are the theme's own rather than the
@@ -68,7 +72,62 @@ The suite checks what jsdom cannot:
   "H...") one picker a line; in a dialog with no steps the field and the
   operator side by side over the value; on a page one line - each at 1280
   pixels, with the longest operator ("Does not match pattern") whole, right
-  to left, dark, and all of them a phone's at 390 pixels.
+  to left, dark, and all of them a phone's at 390 pixels;
+- a metric chart's title row (`ChartGroup`, `?section=charts`, with
+  `?lang=ru|fr` and `?zoomed=1`): on a 390 pixel phone in Russian, and on a
+  touch screen with no hover, no zoom hint and every title whole; at 1280 in
+  English the hint beside each title; at 1024 in French while zoomed, the
+  hint under a title it has no room beside (#8048); and no value axis tick
+  wraps or starts off the chart at 1280 or 390, a request rate written
+  "1.5K req/s" (#8049);
+- empty and loading states (`EmptyState`, `ComponentLoader`, `PageLoader`,
+  a `Page` that loads, `?section=states`), at 1280 and 390 pixels, light and
+  dark: an empty card's message starts near its title, a loading card is
+  about as tall as the same card empty, every bar is one grey, the inline,
+  card and page presets grow in that order, and a page that loads draws a
+  card-shaped skeleton under its header instead of a bar (#9135);
+- with the keyboard alone (`?section=keyboard`): two rows of tabs on one page
+  name each panel by its tab, share no id and move with the arrow keys; Tab
+  reaches an item in the header's notification bell, Enter opens it and
+  Escape closes the panel back onto the bell; a finished form step is reached
+  with Tab and opened with Space, and the step being filled in is not a
+  button. On a 390 pixel touch phone, light and dark, the tabs and steps are
+  44 pixels tall and attribute filter chips wrap with every word on the
+  screen (#9136); a table cell's help is an (i) Tab reaches, whose words
+  show on its focus and hide with Escape (#9223); a network diagram's bands
+  and addresses are buttons Tab reaches, with a drawn focus, that Enter and
+  Space press (#9222); the CSV upload area lights up under a dragged file,
+  reads a dropped CSV, refuses anything else by name in an alert, and Tab
+  reaches its file input, whose focus rings the area (#9224);
+- a stepped edit dialog (`BasicFormModal`, "Edit SMTP Config" on
+  `?section=keyboard`): at 1280 pixels Next walks on, a step's row opens it
+  from any corner, the far end too, and Save Changes is on the last step,
+  each by the mouse and by Tab with Enter or Space; on a 390 pixel touch
+  phone, light and dark, Next and Save Changes are on the screen and work by
+  a tap and by the keyboard (#9245);
+- popups opened in boxes that clip are whole over the page, drawn on the
+  tooltip layer (`LayeredPopover`). `?section=popups` (`Popups.spec.ts`) has
+  a logs toolbar's menus in a list's card, Copy attributes in a row that
+  scrolls sideways, and a definition in a 224 pixel facet list (#9859, #9861,
+  #9863). `?section=layered-popups` (`LayeredPopups.spec.ts`) has an
+  explorer's search and the logs search in a short scrolling drawer, whose
+  syntax help and suggestions keep the search's focus, arrows, caret, Enter,
+  Tab and Escape (#9909). It also has Ask AI's pickers in a card that rounds
+  its corners, Code's repository picker in a request box that clips, and a
+  player's sessions menu (#9910). Each is checked at 1280 and 390 pixels,
+  with its keyboard;
+- what a keyboard and a screen reader meet on every page (`?section=a11y`,
+  `KeyboardAndLandmarks.spec.ts`), at 1280 and 390 pixels, light and dark,
+  and in Persian: the top bar, the trail and a side menu are three
+  navigation landmarks named "Main menu", "Breadcrumb" and "Pages in this
+  section", in the reader's language (#7963); a confirmation whose body
+  holds links opens on its action, so Enter does what it asks and follows
+  no link, and a delete opens on Cancel (#7360); a list's saved views are
+  renamed and deleted with the keyboard alone, each view's Rename and Delete
+  menu items named with the view and the focus back on Saved Views after
+  each dialog, its row read from the right in Persian (#6922); and a
+  secret's "Click to reveal" is a button found by its words, the secret by
+  its test id (#7964).
 
 `Fixture/Fixture.js` records every read on `window.__fixture.reads`, every
 write on `window.__fixture.updates`, and every read it does not model on
@@ -93,6 +152,6 @@ node SharedUi/Fixture/server.js
 
 Then open
 `http://127.0.0.1:4329/dashboard/10000000-0000-4000-8000-000000000001/shared-ui`,
-with `?section=buttons|dialogs|sections|pills|avatars` for one part,
+with `?section=buttons|dialogs|sections|pills|avatars|states|keyboard|popups|layered-popups|a11y` for one part,
 `&theme=dark`, `&lang=de|ja|fa|zh-CN`, `&layout=side-menu` or `&read=<ms>`.
 `SHARED_UI_FIXTURE_PORT` moves it to another port.

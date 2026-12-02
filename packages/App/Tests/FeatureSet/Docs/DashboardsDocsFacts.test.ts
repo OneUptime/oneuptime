@@ -86,6 +86,7 @@ import { ComponentArgument } from "Common/Types/Dashboard/DashboardComponents/Co
 import { DataSourceValueReduce } from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceValueComponent";
 import { DashboardValueTrendDirection } from "Common/Types/Dashboard/DashboardComponents/DashboardValueComponent";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
+import { PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES } from "Common/Types/Dashboard/PublicDashboardServedSettings";
 import DefaultDashboardSize from "Common/Types/Dashboard/DashboardSize";
 import {
   DashboardTemplate,
@@ -142,10 +143,12 @@ import DataSourceType, {
   DataSourceTypeProps,
   DataSourceTypeUtil,
 } from "Common/Types/DataSource/DataSourceType";
+import { PROJECT_METRICS_DATA_SOURCE_ID } from "Common/Types/DataSource/ProjectMetricsDataSource";
 import HashedString from "Common/Types/HashedString";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
+import { isProductLevelPermission } from "Common/Types/Product/ProductLevels";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
 import { startsCollapsed } from "Common/UI/Components/SideMenu/SideMenuSectionState";
@@ -170,9 +173,24 @@ import DashboardVariableUrlState, {
 import DataSourceQueryText from "Common/Utils/DataSource/DataSourceQueryText";
 import DataSourceValueReducer from "Common/Utils/DataSource/DataSourceValueReducer";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
+import MetricQueryOverlay, {
+  OverlayAxis,
+  OverlayAxisReading,
+  OverlayChartAxes,
+  OverlayUnitFit,
+} from "Common/Utils/Metrics/MetricQueryOverlay";
+import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import ModelImportExport from "Common/Utils/ModelImportExport";
 import { SLO_METRIC_SLO_NAME_ATTRIBUTE } from "Common/Utils/Slo/SloMetricType";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import {
+  DASHBOARD_FULL_SCREEN_VIEW,
+  DASHBOARD_VIEW_LINK_PARAMETER,
+} from "Common/Utils/Dashboard/DashboardFullScreenLink";
+import {
+  DashboardFullScreenKeyAction,
+  getDashboardFullScreenKeyAction,
+} from "../../../FeatureSet/Dashboard/src/Components/Dashboard/Utils/DashboardFullScreenKeys";
 import { afterEach, describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -212,12 +230,16 @@ const DASHBOARD_MENU: string = `${DASHBOARDS_PAGES_DIR}/View/SideMenu.tsx`;
 const DASHBOARD_SETTINGS: string = `${DASHBOARDS_PAGES_DIR}/View/Settings.tsx`;
 const DASHBOARD_VIEW: string = `${DASHBOARD_COMPONENTS_DIR}/DashboardView.tsx`;
 const TOOLBAR: string = `${DASHBOARD_COMPONENTS_DIR}/Toolbar/DashboardToolbar.tsx`;
+// The leave question every editor that holds unsaved work asks (#7401).
+const LEAVE_QUESTION: string = `${DASHBOARD_APP}/Components/UnsavedChanges/LeaveWithoutSavingQuestion.tsx`;
 const ADD_WIDGET_DIALOG: string = `${DASHBOARD_COMPONENTS_DIR}/Toolbar/AddWidgetModal.tsx`;
 const VARIABLES_DIALOG: string = `${DASHBOARD_COMPONENTS_DIR}/Toolbar/DashboardVariablesModal.tsx`;
 const SETTINGS_DIALOG: string = `${DASHBOARD_COMPONENTS_DIR}/Canvas/ComponentSettingsModal.tsx`;
 const GAUGE_WIDGET: string = `${WIDGET_COMPONENTS_DIR}/DashboardGaugeComponent.tsx`;
 const VALUE_VIEW: string = `${WIDGET_COMPONENTS_DIR}/ValueWidgetView.tsx`;
 const DATA_SOURCE_PLACEHOLDER: string = `${WIDGET_COMPONENTS_DIR}/DataSourceWidgetPlaceholder.tsx`;
+// The Funnel and Retention widgets' shared frame and words (issue #6630).
+const PRODUCT_ANALYTICS_WIDGET: string = `${WIDGET_COMPONENTS_DIR}/DashboardProductAnalyticsWidget.tsx`;
 const RESOURCE_OWNERS: string = `${DASHBOARD_APP}/Components/ResourceOwners/useResourceOwners.tsx`;
 const DASHBOARD_ROUTES: string = `${DASHBOARD_APP}/Utils/RouteMap.ts`;
 const ENTERPRISE_ELIGIBILITY: string = `${DASHBOARD_APP}/Enterprise/EnterpriseEligibility.ts`;
@@ -233,6 +255,7 @@ const PLAYLIST_COMPONENTS_DIR: string = `${DASHBOARD_COMPONENTS_DIR}/Playlist`;
 const PLAYLIST_PLAYER: string = `${PLAYLIST_COMPONENTS_DIR}/PlaylistPlayer.tsx`;
 const PLAYLIST_PLAYER_BAR: string = `${PLAYLIST_COMPONENTS_DIR}/PlaylistPlayerBar.tsx`;
 const PLAYLIST_DASHBOARDS_FIELD: string = `${PLAYLIST_COMPONENTS_DIR}/PlaylistDashboardsField.tsx`;
+const PLAYLIST_DASHBOARDS: string = `${PLAYLIST_COMPONENTS_DIR}/PlaylistDashboards.ts`;
 const USE_PLAYLIST_PLAYER: string = `${PLAYLIST_COMPONENTS_DIR}/UsePlaylistPlayer.ts`;
 const ATTRIBUTE_SERVICE: string =
   "Common/Server/Services/TelemetryAttributeService.ts";
@@ -251,6 +274,13 @@ const NOT_ON_PUBLIC_DASHBOARDS: string = "not available on public dashboards";
 
 // A widget's component file, named for its type: DashboardLogChartComponent.tsx.
 const WIDGET_COMPONENT_FILE: RegExp = /^Dashboard(\w+)Component\.tsx$/;
+
+/*
+ * The Funnel and Retention widgets draw in a shared frame, whose words say
+ * so for both kinds (PRODUCT_ANALYTICS_WIDGET_WORDS): a widget that draws
+ * in it says it too.
+ */
+const PRODUCT_ANALYTICS_WIDGET_FRAME: string = "<ProductAnalyticsWidgetFrame";
 
 const NUMBER_WORDS: ReadonlyArray<string> = [
   "zero",
@@ -602,10 +632,22 @@ function refreshIntervals(): Array<number> {
 }
 
 // The titles of the roles in a permission list, and its other permissions.
-function rolesAndGrants(permissions: ReadonlyArray<Permission>): {
+function rolesAndGrants(everyPermission: ReadonlyArray<Permission>): {
   roles: Array<string>;
   grants: Array<string>;
 } {
+  /*
+   * The tables name the project-wide and area roles and Dashboards' own
+   * permissions. Dashboards' levels (#10289) follow the project-wide roles
+   * on every Dashboards record, and are described once, for every product,
+   * on the permissions page.
+   */
+  const permissions: Array<Permission> = everyPermission.filter(
+    (permission: Permission): boolean => {
+      return !isProductLevelPermission(permission);
+    },
+  );
+
   return {
     roles: permissions
       .filter((permission: Permission): boolean => {
@@ -1049,13 +1091,13 @@ describe("Authoring a Dashboard, against the product", () => {
     }
 
     expect(before).toContain(
-      "Project owners and admins can create and edit every dashboard.",
+      "Project Owners and Project Admins can create and edit every dashboard.",
     );
     expect(before).toContain(
       `\`${Permission.CreateDashboard}\` to create dashboards, and \`${Permission.EditDashboard}\` to change them`,
     );
     expect(before).toContain(
-      "Project members and viewers can read dashboards without either.",
+      "Project Members and Viewers can read dashboards without either.",
     );
   });
 
@@ -1087,12 +1129,20 @@ describe("Authoring a Dashboard, against the product", () => {
 
     for (const control of [
       "Editing",
+      "Unsaved changes",
       "Add Widget",
       "Variables",
       "Cancel",
       "Save Changes",
     ]) {
-      expect(toolbar).toContain(`translator.translateText("${control}")`);
+      // Drawn as words, as a Pill's text, or as the title of a shared Button, which translates it (302656298df).
+      expect({
+        control,
+        drawn:
+          toolbar.includes(`translator.translateText("${control}")`) ||
+          toolbar.includes(`text="${control}"`) ||
+          new RegExp(`<Button\\s+title="${control}"`).test(toolbar),
+      }).toEqual({ control, drawn: true });
       expect(editAndSave).toContain(bold(control));
     }
 
@@ -1102,6 +1152,126 @@ describe("Authoring a Dashboard, against the product", () => {
       `${bold("Discard Changes")} goes back to the dashboard as it was saved, and ${bold(
         "Keep Editing",
       )} returns to your work`,
+    );
+  });
+
+  /*
+   * A dashboard shown full screen (#10409): the toolbar's controls, the
+   * Dashboards list's row action, the key that leaves it and its address,
+   * as the page names them.
+   */
+  it("says how full screen opens, in this tab and in a new one, how it closes, and its address, as the product does it", () => {
+    const toolbar: string = readSource(TOOLBAR);
+    const list: string = readSource(DASHBOARDS_LIST);
+    const fullScreen: string = sectionOf(page, "## Full screen");
+
+    // The toolbar: its ⋯ menu's items, and the row's end.
+    for (const item of ["Full Screen", "Exit Full Screen", "Open in New Tab"]) {
+      expect(toolbar).toContain(`text={"${item}"}`);
+    }
+    expect(toolbar).toContain('translator.translateText("Full Screen")');
+    expect(toolbar).toContain('translator.translateText("Fill the Screen")');
+    expect(
+      new RegExp('<Button\\s+title="Exit Full Screen"').test(toolbar),
+    ).toBe(true);
+    expect(toolbar).toContain('shortcutHint="Esc"');
+
+    // Each row's ⋯ menu on the Dashboards list.
+    expect(list).toContain('title: "Open in New Tab"');
+    expect(list).toContain("placement: ActionButtonPlacement.MoreMenu");
+
+    for (const label of [
+      "Full Screen",
+      "⋯ → Full Screen",
+      "Open in New Tab",
+      "Dashboards",
+      "Fill the Screen",
+      "Exit Full Screen",
+    ]) {
+      expect({ label, named: fullScreen.includes(bold(label)) }).toEqual({
+        label,
+        named: true,
+      });
+    }
+
+    // Escape leaves it, as the page says.
+    expect(
+      getDashboardFullScreenKeyAction({
+        event: { key: "Escape" },
+        hasOpenLayer: false,
+        isBrowserFullScreen: false,
+      }),
+    ).toBe(DashboardFullScreenKeyAction.Exit);
+    expect(fullScreen).toContain(
+      `${bold("Exit Full Screen")}, or Esc, goes back to the dashboard's page`,
+    );
+
+    // Its address, as a link to it names it.
+    expect(fullScreen).toContain(
+      `\`?${DASHBOARD_VIEW_LINK_PARAMETER}=${DASHBOARD_FULL_SCREEN_VIEW}\``,
+    );
+  });
+
+  it("says Cancel asks only when something changed, and leaving asks while changes are unsaved (issue #7173)", () => {
+    const toolbar: string = readSource(TOOLBAR);
+    const view: string = readSource(DASHBOARD_VIEW);
+    const question: string = readSource(LEAVE_QUESTION);
+    const editAndSave: string = sectionOf(page, "## Edit and save");
+
+    // Cancel with nothing changed goes straight back to view mode.
+    expect(toolbar).toContain("if (props.hasUnsavedChanges === false) {");
+    expect(view).toContain("hasUnsavedChanges={hasUnsavedChanges}");
+    expect(editAndSave).toContain(
+      `${bold("Cancel")} goes back to view mode. If you changed something, it asks first`,
+    );
+
+    /*
+     * Leaving: the board's own question, held while the board differs from
+     * the one editing started from - the beforeunload dialog included.
+     */
+    expect(view).toContain("useLeaveGuard(hasUnsavedChanges)");
+    expect(view).toContain("useUnsavedChanges(hasUnsavedChanges)");
+    // Asked with the question the runbook steps and the form builder ask too.
+    expect(view).toContain("<LeaveWithoutSavingQuestion");
+    expect(view).toContain("prompt={leavePrompt}");
+    expect(question).toContain('title={"Leave without saving?"}');
+    expect(question).toContain('closeButtonText={"Keep Editing"}');
+    /*
+     * Save Changes, the board's own save, then on - only once it worked
+     * (issue #7402) - and Discard Changes beside it.
+     */
+    expect(question).toContain(
+      'submitButtonText={isSaving ? "Saving..." : "Save Changes"}',
+    );
+    expect(question).toContain('title="Discard Changes"');
+    expect(question).toContain(
+      "await props.prompt.saveAndLeave(onSaveChanges);",
+    );
+    expect(view).toContain("onSaveChanges={saveChanges}");
+    expect(editAndSave).toContain(
+      `A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open ${bold(
+        "Leave without saving?",
+      )} with three choices: ${bold(
+        "Save Changes",
+      )} saves the dashboard and then goes on to the page you were opening, ${bold(
+        "Keep Editing",
+      )} stays on the dashboard with your changes, and ${bold(
+        "Discard Changes",
+      )} goes on without saving. If the save is refused, you stay on the dashboard, and the question says why.`,
+    );
+    // The toolbar says so while there is something to save (issue #7403).
+    expect(toolbar).toContain('text="Unsaved changes"');
+    expect(toolbar).toContain("props.hasUnsavedChanges ? (");
+    expect(editAndSave).toContain(
+      `Once you change something, the toolbar says ${bold(
+        "Unsaved changes",
+      )} where it said ${bold("Editing")}.`,
+    );
+    expect(editAndSave).toContain(
+      "Closing or reloading the tab asks with your browser's own dialog.",
+    );
+    expect(editAndSave).toContain(
+      "A dashboard you opened for editing and did not change asks nothing, and neither does one you just saved.",
     );
   });
 
@@ -1129,7 +1299,7 @@ describe("Authoring a Dashboard, against the product", () => {
     );
 
     expect(view).toContain(
-      "// Don't auto-refresh in edit mode\n    if (dashboardMode === DashboardMode.Edit) {\n      return;\n    }",
+      "const autoRefreshIntervalMs: number | null =\n    dashboardMode === DashboardMode.Edit\n      ? null\n      : getAutoRefreshIntervalInMs(autoRefreshInterval);",
     );
     expect(
       sliceOf(view, "timeRangeZoom.resetZoom();", "};").includes(
@@ -1204,13 +1374,19 @@ describe("Authoring a Dashboard, against the product", () => {
     const dialog: string = readSource(SETTINGS_DIALOG);
 
     expect(dialog).toContain('translator.translateText("Live Preview")');
-    expect(dialog).toContain('closeButtonText="Done"');
+    expect(dialog).toContain(
+      'submitButtonText={isKnownType ? "Apply" : undefined}',
+    );
+    expect(dialog).toContain(
+      'closeButtonText={isKnownType ? "Cancel" : "Close"}',
+    );
     expect(dialog).toContain("title={`Duplicate Widget`}");
     expect(dialog).toContain("title={`Delete Widget`}");
 
     for (const name of [
       "Live Preview",
-      "Done",
+      "Apply",
+      "Cancel",
       "Duplicate Widget",
       "Delete Widget",
     ]) {
@@ -1352,10 +1528,15 @@ describe("Dashboard Widgets, against the widget catalog and the widgets' setting
       type: DashboardComponentType;
       settings: Array<string>;
     }> = [
+      /*
+       * A chart's added queries and formulas are drawn by Add Query and Add
+       * Formula, not under their settings' names (see "names a chart's
+       * query controls as its settings form draws them").
+       */
       {
         heading: "### Chart",
         type: DashboardComponentType.Chart,
-        settings: ["Chart Type", "Additional Queries", "Formulas"],
+        settings: ["Chart Type"],
       },
       {
         heading: "### Value",
@@ -1434,6 +1615,135 @@ describe("Dashboard Widgets, against the widget catalog and the widgets' setting
     expect(sectionOf(page, "### Chart")).toContain(
       `draws it as a ${listOf(kinds, "or")} chart`,
     );
+  });
+
+  /*
+   * Issue #9961: the page said "Additional Queries overlay more metrics on
+   * the same axes", a setting the form never draws, of a chart that drew
+   * each added query on a chart of its own. It names the buttons and the
+   * switch as the settings form draws them, and says what the switch does.
+   */
+  it("names a chart's query controls as its settings form draws them, and what overlaying does", () => {
+    const chart: string = sectionOf(page, "### Chart");
+    const settingsForm: string = readSource(
+      `${DASHBOARD_COMPONENTS_DIR}/Canvas/ArgumentsForm.tsx`,
+    );
+    const queryConfig: string = readSource(
+      `${DASHBOARD_APP}/Components/Metrics/MetricQueryConfig.tsx`,
+    );
+
+    for (const button of ["Add Query", "Add Formula"]) {
+      expect(settingsForm).toContain(`title="${button}"`);
+      expect(chart).toContain(bold(button));
+    }
+
+    expect(queryConfig).toContain(
+      'translator.translateText("Display Settings")',
+    );
+    expect(queryConfig).toContain('title="Overlay with previous query"');
+    expect(chart).toContain(
+      `turn on ${bold("Overlay with previous query")} in its ${bold(
+        "Display Settings",
+      )}`,
+    );
+
+    // Every added query has the switch, and the first query does not.
+    expect(settingsForm).toContain(
+      "canOverlayWithPreviousQuery={index + primaryOffset > 0}",
+    );
+    expect(
+      sliceOf(
+        settingsForm,
+        "const getMetricsQueryConfigForm",
+        "type GetEntityDropdownFormFunction",
+      ),
+    ).not.toContain("canOverlayWithPreviousQuery");
+    expect(chart).toContain("Every query after the first has the switch");
+
+    // Each query its own chart, until overlaid; a chain shares one chart.
+    const chain: Array<MetricQueryConfigData> = [
+      { overlayWithPreviousQuery: undefined },
+      { overlayWithPreviousQuery: true },
+      { overlayWithPreviousQuery: true },
+    ] as unknown as Array<MetricQueryConfigData>;
+
+    expect(MetricQueryOverlay.getChartCount(chain.slice(0, 1), 0)).toBe(1);
+    expect(MetricQueryOverlay.getChartCount(chain, 0)).toBe(1);
+    expect(
+      MetricQueryOverlay.getChartCount(
+        [chain[0]!, {} as MetricQueryConfigData, chain[2]!],
+        0,
+      ),
+    ).toBe(2);
+    expect(chart).toContain("Each query draws a chart of its own");
+    expect(chart).toContain("so three or more queries can share one");
+
+    // The units, as MetricQueryOverlay reads them.
+    expect(
+      MetricQueryOverlay.readUnit({ chartUnit: "GB", queryUnit: "MB" }).fit,
+    ).toBe(OverlayUnitFit.Converted);
+    expect(
+      MetricQueryOverlay.readUnit({ chartUnit: "ms", queryUnit: "s" }).fit,
+    ).toBe(OverlayUnitFit.Converted);
+    expect(
+      MetricQueryOverlay.readUnit({ chartUnit: "%", queryUnit: "By" }).fit,
+    ).toBe(OverlayUnitFit.Different);
+    expect(chart).toContain(
+      "such as megabytes on a chart in gigabytes, or seconds on a chart in milliseconds",
+    );
+    expect(chart).toContain("such as bytes on a chart in percent");
+    expect(queryConfig).toContain(
+      "This query is in {{unit}} and the previous query's chart in {{chartUnit}}",
+    );
+
+    /*
+     * Issue #10042: a unit of another kind is drawn against a second axis,
+     * on the right, and its switch says so; the legend names each axis's
+     * unit and each series' axis; only a third kind fits neither axis, and
+     * is drawn to a scale of its own, with no axis (#10080).
+     */
+    const charts: string = readSource(
+      `${DASHBOARD_APP}/Components/Metrics/MetricCharts.tsx`,
+    );
+    const axes: OverlayChartAxes = MetricQueryOverlay.readChartAxes([
+      { unit: "%" },
+      { unit: "By" },
+      { unit: "ms" },
+    ]);
+
+    expect(
+      axes.readings.map((reading: OverlayAxisReading) => {
+        return reading.axis;
+      }),
+    ).toEqual([OverlayAxis.First, OverlayAxis.Second, OverlayAxis.OwnScale]);
+    expect(axes.readings[2]!.fit).toBe(OverlayUnitFit.Same);
+    expect(axes.ownScaleLeadIndexes).toEqual([2]);
+    expect(chart).toContain(
+      "takes its title, its chart type and its left value axis from its first query",
+    );
+    expect(chart).toContain(
+      "A query in a unit of another kind, such as bytes on a chart in percent, is drawn against a second value axis on the chart's right, in its own unit, and the switch says so.",
+    );
+    expect(queryConfig).toContain(
+      "so it is drawn against the chart's right axis.",
+    );
+    expect(charts).toContain('"Left axis: {{unit}}"');
+    expect(charts).toContain('"Right axis: {{unit}}"');
+    expect(charts).toContain('translator.translateText("Right axis")');
+    expect(chart).toContain(
+      "The legend under the chart names each axis's unit and the axis each series is drawn against.",
+    );
+    expect(queryConfig).toContain(
+      "so it is drawn to a scale of its own, with no axis. Read its values in the chart's legend and tooltip.",
+    );
+    expect(charts).toContain('"Own scale: {{unit}}"');
+    expect(charts).toContain('translator.translateText("Own scale")');
+    expect(chart).toContain(
+      "Only a third kind of unit fits neither axis: it is drawn to a scale of its own, with no axis, and the chart and the switch both say so. Read its values in the legend and the tooltip, or give such a query its own chart to read it against an axis.",
+    );
+
+    // The setting the page names no longer: no such label is drawn.
+    expect(chart).not.toContain(bold("Additional Queries"));
   });
 
   it("combines queries with the operators the formula evaluator knows, as in the page's example", () => {
@@ -1733,6 +2043,91 @@ describe("Dashboard Widgets, against the widget catalog and the widgets' setting
     );
   });
 
+  /*
+   * The Funnel and User Retention widgets (issue #6630) show what a team
+   * saved on a RUM application's Funnels and User Retention pages.
+   */
+  it("describes the Product Analytics group's widgets in their own section, and how they open their page", () => {
+    const section: string = sectionOf(page, "## Product analytics");
+    const widgets: Array<string> = labelsOf(
+      catalogCategory("Product Analytics"),
+    );
+    const frame: string = readSource(PRODUCT_ANALYTICS_WIDGET);
+
+    expect(widgets).toEqual(["Funnel", "User Retention"]);
+    expect(column(tables(section)[0], 0)).toEqual(widgets.map(bold));
+
+    // The link each draws to its page, by its own words.
+    for (const open of ["Open in Funnels", "Open in User Retention"]) {
+      expect(frame).toContain(`open: translationKey("${open}"),`);
+      expect(section).toContain(bold(open));
+    }
+
+    // Titled with the saved one's name unless the widget has a title.
+    expect(frame).toContain(
+      'const title: string = props.title?.trim() || view?.name || "";',
+    );
+    expect(section).toContain(
+      "The widget takes its name as its title unless you give it one",
+    );
+    expect(section).toContain(
+      "(/docs/rum/product-analytics#saved-funnels-and-retention-tables)",
+    );
+
+    /*
+     * Issue #6717: their numbers count an application's end users, so a
+     * public dashboard serves both only their titles, and the section says
+     * so, as the widget's editor does.
+     */
+    for (const componentType of [
+      DashboardComponentType.ProductAnalyticsFunnel,
+      DashboardComponentType.ProductAnalyticsRetention,
+    ]) {
+      expect(
+        PUBLIC_DASHBOARD_UNDRAWN_WIDGET_TYPES.includes(componentType),
+      ).toBe(true);
+    }
+    expect(section).toContain(
+      "Seeing it takes what seeing the page takes. A public dashboard shows only its title: its numbers count your application's end users.",
+    );
+    expect(catalogCategory("Product Analytics").description).toContain(
+      "Not available on public dashboards.",
+    );
+  });
+
+  /*
+   * Issue #6721: a User Retention widget too narrow for its table draws the
+   * periods that fit, from the first, and says under the table how many it
+   * leaves out - a link to the table on its page, like the corner's.
+   */
+  it("says a narrow User Retention widget draws the periods that fit and how many more there are", () => {
+    const section: string = sectionOf(page, "## Product analytics");
+    const widget: string = readSource(
+      `${WIDGET_COMPONENTS_DIR}/DashboardProductAnalyticsRetentionComponent.tsx`,
+    );
+    const table: string = readSource(
+      `${DASHBOARD_APP}/Components/ProductAnalytics/ProductAnalyticsRetentionTable.tsx`,
+    );
+
+    expect(table).toContain(
+      "export function countProductAnalyticsRetentionPeriodsThatFit(",
+    );
+    expect(widget).toContain(
+      "fitToWidthInPx={getRetentionWidgetTableWidthInPx(",
+    );
+    for (const words of [
+      '"{{count}} more days"',
+      '"{{count}} more weeks"',
+      '"{{count}} more months"',
+    ]) {
+      expect(widget).toContain(`other: ${words},`);
+    }
+    expect(widget).toContain("<ProductAnalyticsWidgetPageLink");
+    expect(section).toContain(
+      "A widget too narrow for every period of its table draws the first ones that fit and says under the table how many more there are; that line opens the table on its page too.",
+    );
+  });
+
   it("gives the Log Chart's and the Trace Chart's choices as their settings offer them", () => {
     const table: Array<Array<string>> = rowsOf(
       tables(sectionOf(page, "## Logs, traces and security"))[0],
@@ -1877,15 +2272,19 @@ describe("Dashboard Widgets, against the widget catalog and the widgets' setting
     );
   });
 
-  it("names the widgets a public dashboard cannot show, and drops the External Data Sources ones", () => {
+  it("names the widgets a public dashboard cannot show, and serves the External Data Sources ones only on this project's metrics, without their queries", () => {
     const refusing: Array<string> = fs
       .readdirSync(path.join(PACKAGES_DIR, WIDGET_COMPONENTS_DIR))
       .filter((file: string): boolean => {
+        if (!WIDGET_COMPONENT_FILE.test(file)) {
+          return false;
+        }
+
+        const source: string = readSource(`${WIDGET_COMPONENTS_DIR}/${file}`);
+
         return (
-          WIDGET_COMPONENT_FILE.test(file) &&
-          readSource(`${WIDGET_COMPONENTS_DIR}/${file}`).includes(
-            NOT_ON_PUBLIC_DASHBOARDS,
-          )
+          source.includes(NOT_ON_PUBLIC_DASHBOARDS) ||
+          source.includes(PRODUCT_ANALYTICS_WIDGET_FRAME)
         );
       })
       .map((file: string): string => {
@@ -1901,31 +2300,68 @@ describe("Dashboard Widgets, against the widget catalog and the widgets' setting
         );
       }) || "";
 
-    expect(refusing.length).toBeGreaterThanOrEqual(5);
+    expect(refusing.length).toBeGreaterThanOrEqual(7);
     expect(boldSpans(refusingLine).sort()).toEqual([...refusing].sort());
+    // The shared frame says it for both of its kinds.
+    for (const kind of ["Funnels", "Retention tables"]) {
+      expect(readSource(PRODUCT_ANALYTICS_WIDGET)).toContain(
+        `${kind} are ${NOT_ON_PUBLIC_DASHBOARDS}.`,
+      );
+    }
 
-    // The data source widgets never reach the visitor: the config drops them.
+    /*
+     * The data source widgets reach the visitor only on this project's
+     * metrics, and never with their queries' text (issue #10226): one on an
+     * external data source, or set up with no query, is dropped.
+     */
     const config: DashboardViewConfig = {
       _type: "DashboardViewConfig",
       heightInDashboardUnits: 10,
       components: [
-        { componentType: DashboardComponentType.DataSourceChart },
-        { componentType: DashboardComponentType.DataSourceTable },
+        {
+          componentType: DashboardComponentType.DataSourceChart,
+          arguments: {
+            queries: [
+              {
+                dataSourceId: PROJECT_METRICS_DATA_SOURCE_ID,
+                query: "sum(rate(http_requests_total[5m]))",
+              },
+            ],
+          },
+        },
+        {
+          componentType: DashboardComponentType.DataSourceTable,
+          arguments: {
+            query: {
+              dataSourceId: ObjectID.generate().toString(),
+              query: "SELECT 1",
+            },
+          },
+        },
+        { componentType: DashboardComponentType.DataSourceValue },
         { componentType: DashboardComponentType.Chart },
       ],
     } as unknown as DashboardViewConfig;
-    const served: Array<string> = (
-      PublicDashboardViewConfig.sanitize(config)?.components || []
-    ).map((component: DashboardBaseComponent): string => {
-      return component.componentType;
-    });
+    const servedComponents: Array<DashboardBaseComponent> =
+      PublicDashboardViewConfig.sanitize(config)?.components || [];
+    const served: Array<string> = servedComponents.map(
+      (component: DashboardBaseComponent): string => {
+        return component.componentType;
+      },
+    );
 
-    expect(served).toEqual([DashboardComponentType.Chart]);
+    expect(served).toEqual([
+      DashboardComponentType.DataSourceChart,
+      DashboardComponentType.Chart,
+    ]);
+    expect(JSON.stringify(servedComponents)).not.toContain(
+      "http_requests_total",
+    );
     expect(readSource(DATA_SOURCE_PLACEHOLDER)).toContain(
       `External data sources are ${NOT_ON_PUBLIC_DASHBOARDS}`,
     );
     expect(publicSection).toContain(
-      "The External Data Sources widgets are left out of a public dashboard altogether, because their settings are the query itself.",
+      "The External Data Sources widgets show their data when they read **This project's metrics (PromQL)**, never their queries. A widget on an external data source is left out of a public dashboard altogether.",
     );
   });
 });
@@ -2649,7 +3085,7 @@ describe("External Data Sources, against the connectors and their limits", () =>
     );
 
     expect(before).toContain(
-      `Project owners and admins can add data sources; anyone else needs \`${Permission.CreateDataSource}\`, with \`${Permission.EditDataSource}\` and \`${Permission.DeleteDataSource}\` to change and remove them.`,
+      `Project Owners and Project Admins can add data sources; anyone else needs \`${Permission.CreateDataSource}\`, with \`${Permission.EditDataSource}\` and \`${Permission.DeleteDataSource}\` to change and remove them.`,
     );
     expect(before).toContain("members and viewers included");
   });
@@ -2925,7 +3361,7 @@ describe("External Data Sources, against the connectors and their limits", () =>
     );
   });
 
-  it("puts a variable into a query, several values joined with |, and leaves an unpicked one as written", () => {
+  it("puts a variable into PromQL as Grafana's Prometheus does, and into any other query several values joined with |, an unpicked one left as written", () => {
     const job: DashboardVariable = {
       id: "job",
       name: "job",
@@ -2936,16 +3372,46 @@ describe("External Data Sources, against the connectors and their limits", () =>
     };
     const nothing: DashboardVariable = { ...job, selectedValues: [] };
     const promql: string = fenceCode(DATA_SOURCES, "PromQL");
+    const fill: (
+      dataSourceId: string,
+      dataSourceType: DataSourceType | undefined,
+      query: string,
+      variable: DashboardVariable,
+    ) => string = (
+      dataSourceId: string,
+      dataSourceType: DataSourceType | undefined,
+      query: string,
+      variable: DashboardVariable,
+    ): string => {
+      return DataSourceQueryText.applyVariablesForSource({
+        dataSourceId,
+        dataSourceType,
+        queryText: query,
+        variables: [variable],
+      });
+    };
+    const outside: string = "6c7a8b9c-0000-4000-8000-000000000001";
 
     expect(promql).toContain('job=~"{{job}}"');
-    expect(DataSourceQueryText.applyVariables(promql, [job])).toContain(
-      'job=~"api|web"',
+
+    // This project's metrics and a Prometheus: any of the values, each as written; nothing picked, every value.
+    for (const [id, type] of [
+      [PROJECT_METRICS_DATA_SOURCE_ID, undefined],
+      [outside, DataSourceType.Prometheus],
+    ] as Array<[string, DataSourceType | undefined]>) {
+      expect(fill(id, type, promql, job)).toContain('job=~"(api|web)"');
+      expect(fill(id, type, promql, nothing)).toContain('job=~".*"');
+    }
+
+    // Any other query: joined with |, which a LogQL regex matcher reads; nothing picked, as written.
+    const logql: string = 'sum(count_over_time({job=~"{{job}}"}[5m]))';
+
+    expect(fill(outside, DataSourceType.Loki, logql, job)).toBe(
+      'sum(count_over_time({job=~"api|web"}[5m]))',
     );
-    expect(DataSourceQueryText.applyVariables(promql, [nothing])).toContain(
-      'job=~"{{job}}"',
-    );
+    expect(fill(outside, DataSourceType.Loki, logql, nothing)).toBe(logql);
     expect(page).toContain(
-      'Several values of a multi-select variable are joined with `|`, which is what a PromQL or LogQL regular expression matcher needs: `job=~"{{job}}"`. A variable with nothing picked leaves the placeholder as written',
+      "A query on this project's metrics or on a Prometheus is filled as Grafana's Prometheus data source fills it: in `job=~\"{{job}}\"`, several values of a multi-select variable match any one of them, each as written, and a variable with nothing picked matches every value. In any other query, several values are joined with `|`, which is what a LogQL regular expression matcher needs, and a variable with nothing picked is left as written",
     );
   });
 
@@ -3006,12 +3472,16 @@ describe("External Data Sources, against the connectors and their limits", () =>
   });
 
   it("shows a value's unit as the widget formats it", () => {
+    /*
+     * The widget holds a figure to its unit with a no-break space (#8457);
+     * the page writes them with the plain one prose has.
+     */
     const bytes: string = ValueFormatter.formatValueCompact(1500000, "Bytes", {
       metricName: "",
-    }).formatted;
+    }).formatted.replace(/\u00A0/g, " ");
     const milliseconds: string = ValueFormatter.formatValueCompact(2400, "ms", {
       metricName: "",
-    }).formatted;
+    }).formatted.replace(/\u00A0/g, " ");
 
     expect(page).toContain(
       `\`Bytes\` reads as ${bytes}, \`ms\` as ${milliseconds}.`,
@@ -3083,11 +3553,13 @@ describe("Sharing & Public Dashboards, against the public link's checks", () => 
     ipWhitelist?: string;
     password?: boolean;
     isArchived?: boolean;
+    requireSignIn?: boolean;
   }): Dashboard {
     const dashboard: Dashboard = new Dashboard();
 
     dashboard.isPublicDashboard = data.isPublicDashboard ?? true;
     dashboard.isArchived = data.isArchived ?? false;
+    dashboard.requireSignIn = data.requireSignIn ?? false;
 
     if (data.ipWhitelist) {
       dashboard.ipWhitelist = data.ipWhitelist;
@@ -3105,14 +3577,19 @@ describe("Sharing & Public Dashboards, against the public link's checks", () => 
     dashboard: Dashboard,
     clientIp: string,
     hasUnlockCookie: boolean = false,
+    hasSignedInSession: boolean = false,
   ): PublicDashboardAccess {
     return PublicDashboardAccessPolicy.decide({
       dashboard: dashboard,
-      visitor: { clientIp: clientIp, hasUnlockCookie: hasUnlockCookie },
+      visitor: {
+        clientIp: clientIp,
+        hasUnlockCookie: hasUnlockCookie,
+        hasSignedInSession: hasSignedInSession,
+      },
     }).access;
   }
 
-  it("runs the visitor's checks in the diagram's order: shared, then the IP allowlist, then the password", () => {
+  it("runs the visitor's checks in the diagram's order: shared, then the IP allowlist, then sign-in, then the password", () => {
     const office: string = "203.0.113.7";
     const elsewhere: string = "198.51.100.20";
     const diagram: string = fenceCode(
@@ -3157,15 +3634,46 @@ describe("Sharing & Public Dashboards, against the public link's checks", () => 
       PublicDashboardAccess.Granted,
     );
 
+    // On the list, a dashboard that asks its visitors to sign in: sign-in, never the password.
+    expect(
+      accessFor(
+        publicDashboard({ ipWhitelist: office, requireSignIn: true }),
+        elsewhere,
+        false,
+        true,
+      ),
+    ).toBe(PublicDashboardAccess.Forbidden);
+    expect(
+      accessFor(
+        publicDashboard({ requireSignIn: true, password: true }),
+        elsewhere,
+        true,
+      ),
+    ).toBe(PublicDashboardAccess.SignInRequired);
+    expect(
+      accessFor(
+        publicDashboard({ requireSignIn: true, password: true }),
+        elsewhere,
+        false,
+        true,
+      ),
+    ).toBe(PublicDashboardAccess.Granted);
+
     expect(diagram).toContain('shared -->|"No"| missing["A not-found page"]');
     expect(diagram).toContain(
       'shared -->|"Yes"| allowed("Is their address on<br/>the IP allowlist?")',
     );
     expect(diagram).toContain(
-      'allowed -->|"Yes, or<br/>no list"| locked("Is a password<br/>required?")',
+      'allowed -->|"Yes, or<br/>no list"| signin("Must visitors<br/>sign in?")',
     );
     expect(diagram).toContain(
       'allowed -->|"No"| denied["An Access<br/>Denied page"]',
+    );
+    expect(diagram).toContain(
+      'signin -->|"Yes"| signinpage["The sign-in<br/>page"]',
+    );
+    expect(diagram).toContain(
+      'signin -->|"No"| locked("Is a password<br/>required?")',
     );
   });
 
@@ -3384,7 +3892,11 @@ describe("Dashboard Configuration & Permissions, against the models", () => {
     expect(
       PublicDashboardAccessPolicy.decide({
         dashboard: archived,
-        visitor: { clientIp: undefined, hasUnlockCookie: false },
+        visitor: {
+          clientIp: undefined,
+          hasUnlockCookie: false,
+          hasSignedInSession: false,
+        },
       }).access,
     ).toBe(PublicDashboardAccess.NotFound);
     // The setting stays as it was, for unarchiving to put back.
@@ -3468,7 +3980,7 @@ describe("Dashboard Playlists, against the playlist model and the player", () =>
         dashboardCount: 3,
         intervalInSeconds: DASHBOARD_PLAYLIST_DEFAULT_INTERVAL_IN_SECONDS,
       }),
-    ).toBe("3 dashboards, 1 minute each");
+    ).toBe("3 dashboards, 1\u00A0minute each");
 
     expect(list).toContain('title: "Play",');
     expect(createSection).toContain(
@@ -3489,14 +4001,30 @@ describe("Dashboard Playlists, against the playlist model and the player", () =>
 
     const field: string = readSource(PLAYLIST_DASHBOARDS_FIELD);
 
+    /*
+     * The picker's name. The picker is an EntityDropdown since #10580, which
+     * finds every dashboard by name, and EntityDropdown draws its aria-label
+     * as it is given, so the field looks the name up in the reader's
+     * language itself, once.
+     */
+    expect(field).toContain("<EntityDropdown");
     expect(field).toContain(
-      'ariaLabel={translator.translateText("Add a dashboard")}',
+      'ariaLabel={translator.translateText("Add a dashboard") || ""}',
     );
+    expect(field).not.toContain("isAriaLabelTranslated");
     expect(createSection).toContain(
       `pick each one from ${bold("Add a dashboard")}`,
     );
-    // The picker's options: not archived, and not in the list yet.
-    expect(field).toContain("!dashboard.isArchived &&");
+    /*
+     * The picker's options, as it asks the API for them: not archived, and
+     * not in the list yet.
+     */
+    const addable: string = readSource(PLAYLIST_DASHBOARDS);
+    expect(field).toContain(
+      "query={getAddablePlaylistDashboardsQuery(dashboards)}",
+    );
+    expect(addable).toContain("isArchived: false,");
+    expect(addable).toContain("_id: new IncludesNone(ids)");
     expect(createSection).toContain("Archived dashboards are not offered.");
   });
 
@@ -3630,9 +4158,7 @@ describe("Dashboard Playlists, against the playlist model and the player", () =>
     );
 
     // Paused, the bar says so.
-    expect(readSource(PLAYLIST_PLAYER_BAR)).toContain(
-      'translator.translateText("Paused")',
-    );
+    expect(readSource(PLAYLIST_PLAYER_BAR)).toContain('text="Paused"');
     expect(playSection).toContain(`the bar says ${bold("Paused")}`);
   });
 

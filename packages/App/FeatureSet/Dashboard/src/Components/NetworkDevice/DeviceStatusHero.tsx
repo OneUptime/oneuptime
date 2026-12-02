@@ -1,6 +1,8 @@
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
+  DEVICE_BOUND_MONITOR_SELECT,
   DEVICE_STATUS_SELECT,
+  MONITOR_ARCHIVED_QUALIFIER,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
   NO_MONITOR_QUALIFIER,
@@ -11,6 +13,7 @@ import DeviceStatusUtil, {
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
+  getBoundMonitorNotCheckedQualifier,
   getStaleTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
@@ -20,14 +23,28 @@ import DeviceStatusUtil, {
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import AppLink from "../AppLink/AppLink";
+import { getDownInterfacesRoute } from "./InterfaceListRoute";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../MetricDescriptions/NetworkDeviceMetricDescriptions";
+import MonitoringSwitchCopy, {
+  TURN_MONITORING_ON_BUTTON_TEST_ID,
+  TURN_MONITORING_ON_ERROR_TEST_ID,
+} from "../Monitor/MonitoringSwitchCopy";
+import useTurnMonitoringOn, {
+  TurnMonitoringOn,
+} from "../Monitor/useTurnMonitoringOn";
 import Route from "Common/Types/API/Route";
 import { Gray500, Green, Red500, Yellow500 } from "Common/Types/BrandColors";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -39,6 +56,8 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -62,6 +81,11 @@ export interface DeviceHeroTileTitleProps {
  * the monitor that raises incidents. Tiles that only name something (Site,
  * Polled By) pass no description and get no (i). The loading skeleton draws
  * no titles at all, so this is the only branch that needs one.
+ *
+ * The (i) is in the title's own line of text, after its last word
+ * (WordsWithInfoTooltip): a title that wraps - German
+ * "Hardware-Betriebszeit" in a tile two to a row on a phone - keeps it
+ * after the word it ends on, not at the tile's far edge (issue #7348).
  */
 export const DeviceHeroTileTitle: FunctionComponent<
   DeviceHeroTileTitleProps
@@ -69,9 +93,168 @@ export const DeviceHeroTileTitle: FunctionComponent<
   const translator: Translator = useTranslator();
 
   return (
-    <div className="flex items-center gap-1 text-sm font-medium text-gray-500">
-      <span>{translator.translateText(props.title)}</span>
-      <InfoTooltip label={props.title} text={props.description} />
+    <div
+      className="text-sm font-medium text-gray-500"
+      data-testid="device-hero-tile-title"
+    >
+      <WordsWithInfoTooltip
+        text={translator.translateText(props.title) || props.title}
+        label={props.title}
+        description={props.description}
+      />
+    </div>
+  );
+};
+
+export interface DeviceMonitorNotCheckedProps {
+  monitorId: ObjectID;
+  // Archived wins over turned off (getBoundMonitorNotCheckedQualifier).
+  isArchived: boolean;
+  // The monitor's own pages, where it is unarchived.
+  monitorRoute: Route;
+  // Reads the device again once its monitor's monitoring is back on.
+  readDeviceAgain: () => Promise<void>;
+}
+
+export interface DeviceMonitorNotCheckedActionsProps
+  extends DeviceMonitorNotCheckedProps {
+  // Spacing from what is above it, which differs by surface.
+  className?: string | undefined;
+}
+
+/*
+ * The ways out for a device whose bound monitor nothing checks (issue
+ * #6965): "Turn monitoring on" when its monitoring is off, and "Open
+ * monitor" always. The device Overview hero's Monitor Status tile draws
+ * them under its words (DeviceMonitorNotChecked), and the Network Map's
+ * drawer under the device's status (issue #7346), so the two offer the
+ * same press, gated the same way.
+ *
+ * Turned off, "Turn monitoring on" is the monitor pages' own
+ * (useTurnMonitoringOn, gated on the Monitoring switch's column): a
+ * one-press fix needs no trip to another page. Archived, only the monitor
+ * is opened, whose banner unarchives it - archiving is a bigger decision
+ * than a switch.
+ *
+ * The save stamps the device with its monitor's status before it answers
+ * (MonitorService.onUpdateSuccess), so the device is read again right after
+ * it, and the press stays busy until that read is in: the surface moves
+ * from "turned off" to the monitor's status, with no moment of a live
+ * button beside words that are no longer true.
+ */
+export const DeviceMonitorNotCheckedActions: FunctionComponent<
+  DeviceMonitorNotCheckedActionsProps
+> = (props: DeviceMonitorNotCheckedActionsProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const [isReadingAgain, setIsReadingAgain] = useState<boolean>(false);
+
+  const turnMonitoringOn: TurnMonitoringOn = useTurnMonitoringOn({
+    monitorId: props.monitorId,
+    onTurnedOn: (): void => {
+      setIsReadingAgain(true);
+      props
+        .readDeviceAgain()
+        .catch(() => {
+          // A read that fails keeps what the surface shows as it was.
+        })
+        .finally(() => {
+          setIsReadingAgain(false);
+        });
+    },
+  });
+
+  /*
+   * Left out only while the permission snapshot has not arrived, as on the
+   * monitor's own pages: someone who may not turn monitoring on sees it
+   * locked, with why.
+   */
+  const showsTurnOn: boolean =
+    !props.isArchived &&
+    (turnMonitoringOn.gate.isAllowed ||
+      Boolean(turnMonitoringOn.gate.disabledReason));
+  const isBusy: boolean = turnMonitoringOn.isSaving || isReadingAgain;
+
+  return (
+    <>
+      <div
+        className={`flex flex-wrap items-center gap-x-3 text-xs${
+          props.className ? ` ${props.className}` : ""
+        }`}
+      >
+        {showsTurnOn && (
+          /*
+           * A link's look and hover, as the tile's other ways out. Its
+           * spinner is drawn at the line's height and inside the tile's
+           * edge, so a press neither pushes the link below it down nor
+           * sticks out past the words above it. Its words start where the
+           * tile's do: a button centres them, and a narrow tile wraps a
+           * long one (German's Überwachung einschalten at 390px).
+           */
+          <Button
+            title={MonitoringSwitchCopy.turnOnButton}
+            buttonStyle={ButtonStyleType.LINK}
+            buttonSize={ButtonSize.ExtraSmall}
+            className={`text-start text-xs font-medium [&_svg]:me-1.5 [&_svg]:ms-0 [&_svg]:h-4 [&_svg]:w-4${
+              isBusy ? "" : " hover:underline"
+            }`}
+            dataTestId={TURN_MONITORING_ON_BUTTON_TEST_ID}
+            isLoading={isBusy}
+            disabled={!turnMonitoringOn.gate.isAllowed}
+            tooltip={turnMonitoringOn.gate.disabledReason}
+            onClick={turnMonitoringOn.turnOn}
+          />
+        )}
+        <AppLink
+          to={props.monitorRoute}
+          className="font-medium text-indigo-600 hover:underline"
+        >
+          {translator.translateText("Open monitor") || ""}
+        </AppLink>
+      </div>
+      {turnMonitoringOn.error ? (
+        <p
+          role="alert"
+          data-testid={TURN_MONITORING_ON_ERROR_TEST_ID}
+          className="mt-1 text-xs text-red-700"
+        >
+          <ErrorInSentence
+            message={turnMonitoringOn.error}
+            showWhereToLook={true}
+          />
+        </p>
+      ) : (
+        <></>
+      )}
+    </>
+  );
+};
+
+/*
+ * The Monitor Status tile of a device whose bound monitor nothing checks
+ * (issue #6965): what the monitor is, in the words its own pages use, and
+ * the ways out under it (DeviceMonitorNotCheckedActions).
+ */
+export const DeviceMonitorNotChecked: FunctionComponent<
+  DeviceMonitorNotCheckedProps
+> = (props: DeviceMonitorNotCheckedProps): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <div data-testid="device-hero-monitor-not-checked">
+      <div className="text-sm text-gray-500">
+        {translator.translateText(
+          props.isArchived
+            ? "Its monitor is archived"
+            : MonitoringSwitchCopy.bannerTitle,
+        )}
+      </div>
+      <DeviceMonitorNotCheckedActions
+        monitorId={props.monitorId}
+        isArchived={props.isArchived}
+        monitorRoute={props.monitorRoute}
+        readDeviceAgain={props.readDeviceAgain}
+        className="mt-1"
+      />
     </div>
   );
 };
@@ -108,6 +291,8 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
           ...DEVICE_STATUS_SELECT,
           // For the "No monitor" qualifier and the Monitor Status tile's links.
           monitorId: true,
+          // For the "Monitoring off" and "Monitor archived" qualifiers.
+          ...DEVICE_BOUND_MONITOR_SELECT,
           lastRebootedAt: true,
           hostname: true,
           vendor: true,
@@ -204,6 +389,21 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
   const isUnbound: boolean =
     isMonitorBacked && isUnboundMonitorBackedDevice(device);
   /*
+   * Bound to a monitor that is not checked - its monitoring is off, or it
+   * is archived - so the device has no verdict from it (issue #6965). Only
+   * beside a Pending: the qualifier says why it will not change on its own.
+   */
+  const notCheckedQualifier: {
+    text: string;
+    tooltip: string;
+    pendingTooltip: string;
+  } | null =
+    reachability === NetworkDeviceStatus.Pending
+      ? getBoundMonitorNotCheckedQualifier(device)
+      : null;
+  const isBoundMonitorArchived: boolean =
+    notCheckedQualifier === MONITOR_ARCHIVED_QUALIFIER;
+  /*
    * The probe-polled counterparts. "No probe" is the Pending that never
    * resolves by itself on THIS kind of device; "SNMP failing" qualifies an
    * Up — the device answers ping, the walk does not, and the interfaces and
@@ -251,9 +451,11 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
         tooltip={
           isUnbound
             ? UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP
-            : isMonitorBacked
-              ? BOUND_MONITOR_PENDING_TOOLTIP
-              : NEVER_POLLED_PENDING_TOOLTIP
+            : notCheckedQualifier
+              ? notCheckedQualifier.pendingTooltip
+              : isMonitorBacked
+                ? BOUND_MONITOR_PENDING_TOOLTIP
+                : NEVER_POLLED_PENDING_TOOLTIP
         }
       />
     );
@@ -320,6 +522,12 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
   const alertPoliciesRoute: Route = RouteUtil.populateRouteParams(
     RouteMap[PageMap.NETWORK_DEVICE_SETTINGS_ALERT_POLICIES] as Route,
   );
+  // The bound monitor, where its monitoring is turned on again or it is unarchived.
+  const boundMonitorRoute: Route | null = device.monitorId
+    ? RouteUtil.populateRouteParams(RouteMap[PageMap.MONITOR_VIEW] as Route, {
+        modelId: new ObjectID(device.monitorId.toString()),
+      })
+    : null;
 
   const siteRoute: Route | null = device.site?._id
     ? RouteUtil.populateRouteParams(
@@ -366,7 +574,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
 
     if (!lastPolledAt) {
       return (
-        <span className="text-gray-400">
+        <span className="text-gray-500">
           {translator.translateText("Not polled yet")}
         </span>
       );
@@ -412,6 +620,14 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                 tooltip={NO_MONITOR_QUALIFIER.tooltip}
               />
             )}
+            {notCheckedQualifier && (
+              <Pill
+                text={notCheckedQualifier.text}
+                color={Gray500}
+                size={PillSize.Normal}
+                tooltip={notCheckedQualifier.tooltip}
+              />
+            )}
             {isUnpolled && (
               <Pill
                 text={NO_PROBE_QUALIFIER.text}
@@ -440,24 +656,35 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
             )}
           </div>
           <div className="mt-1.5 text-xs text-gray-500">
+            {/*
+             * Not checked: the qualifier beside the verdict names why, and
+             * the Monitor Status tile says it in full, so this line says
+             * what it means for the verdict - it stays as it is until then.
+             */}
             {isUnbound
               ? translator.translateText("Nothing is bound to report on it yet")
-              : isMonitorBacked
+              : notCheckedQualifier
                 ? translator.translateText(
-                    "Reported by the monitor bound to this device",
+                    isBoundMonitorArchived
+                      ? "Not checked until its monitor is unarchived"
+                      : "Not checked until monitoring is back on",
                   )
-                : lastSeenAt
-                  ? translator.translateTemplate("Last seen {{time}}", {
-                      time: OneUptimeDate.fromNow(lastSeenAt),
-                    })
-                  : translator.translateText(
-                      isUnpolled
-                        ? "Nothing polls this device yet"
-                        : "Never answered a poll",
-                    )}
+                : isMonitorBacked
+                  ? translator.translateText(
+                      "Reported by the monitor bound to this device",
+                    )
+                  : lastSeenAt
+                    ? translator.translateTemplate("Last seen {{time}}", {
+                        time: OneUptimeDate.fromNow(lastSeenAt),
+                      })
+                    : translator.translateText(
+                        isUnpolled
+                          ? "Nothing polls this device yet"
+                          : "Never answered a poll",
+                      )}
           </div>
           {!isMonitorBacked && isPollNewerThanContact && lastPolledAt && (
-            <div className="mt-0.5 text-xs text-gray-400">
+            <div className="mt-0.5 text-xs text-gray-500">
               {translator.translateTemplate("Last polled {{time}}", {
                 time: OneUptimeDate.fromNow(lastPolledAt),
               })}
@@ -485,12 +712,16 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
             {device.currentMonitorStatus?.name ? (
               <Pill
                 text={device.currentMonitorStatus.name}
+                isUserContent={isRecordNameAsWritten(
+                  StateListType.MonitorStatus,
+                  device.currentMonitorStatus.name,
+                )}
                 color={device.currentMonitorStatus.color || Gray500}
                 size={PillSize.Normal}
               />
             ) : isUnbound ? (
               <div>
-                <div className="text-sm text-gray-400">
+                <div className="text-sm text-gray-500">
                   {translator.translateText("No monitor bound")}
                 </div>
                 <div className="mt-1 flex flex-wrap gap-x-3 text-xs">
@@ -508,6 +739,21 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                   </AppLink>
                 </div>
               </div>
+            ) : notCheckedQualifier && boundMonitorRoute && device.monitorId ? (
+              /*
+               * A monitor is bound and nothing checks it - its monitoring
+               * is off, or it is archived - so there is no report to wait
+               * for: it reports again once it is checked, which is done
+               * right here, or on the monitor.
+               */
+              <DeviceMonitorNotChecked
+                monitorId={new ObjectID(device.monitorId.toString())}
+                isArchived={isBoundMonitorArchived}
+                monitorRoute={boundMonitorRoute}
+                readDeviceAgain={(): Promise<void> => {
+                  return fetchDevice({ keepsShownOnError: true });
+                }}
+              />
             ) : isMonitorBacked ? (
               /*
                * A monitor is bound and has not reported yet: it is the
@@ -557,7 +803,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
            */}
           {isMonitorBacked ? (
             <div
-              className="mt-1.5 text-sm text-gray-400"
+              className="mt-1.5 text-sm text-gray-500"
               title={translator.translateText(
                 "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
               )}
@@ -566,7 +812,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
             </div>
           ) : hasNoSnmpInventory(device) ? (
             <div
-              className="mt-1.5 text-sm text-gray-400"
+              className="mt-1.5 text-sm text-gray-500"
               title={translator.translateText(NO_SNMP_INTERFACES_LABEL.tooltip)}
             >
               {translator.translateText(NO_SNMP_INTERFACES_LABEL.text)}
@@ -578,18 +824,30 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                   count: translator.formatNumber(interfacesUp),
                 })}
               </span>
-              <span className="text-gray-400"> · </span>
-              <span
-                className={
-                  interfacesDown > 0
-                    ? "font-semibold text-red-700"
-                    : "text-gray-500"
-                }
-              >
-                {translator.translateTemplate("{{count}} down", {
-                  count: translator.formatNumber(interfacesDown),
-                })}
+              <span className="text-gray-400">
+                <InlineSeparator />
               </span>
+              {/*
+               * "2 down" opens which two (#9596): the device's Interfaces,
+               * its table on the interfaces that are down.
+               */}
+              {interfacesDown > 0 ? (
+                <AppLink
+                  to={getDownInterfacesRoute(props.modelId)}
+                  dataTestId="device-hero-interfaces-down"
+                  className="rounded font-semibold text-red-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  {translator.translateTemplate("{{count}} down", {
+                    count: translator.formatNumber(interfacesDown),
+                  })}
+                </AppLink>
+              ) : (
+                <span className="text-gray-500">
+                  {translator.translateTemplate("{{count}} down", {
+                    count: translator.formatNumber(interfacesDown),
+                  })}
+                </span>
+              )}
             </div>
           )}
           {!isMonitorBacked && interfacesTotal > 0 && (
@@ -636,7 +894,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
           />
           <div className="mt-1.5 text-sm text-gray-900">
             {uptimeText || (
-              <span className="text-gray-400">
+              <span className="text-gray-500">
                 {translator.translateText("Unknown")}
               </span>
             )}
@@ -654,7 +912,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                 {device.site.name}
               </AppLink>
             ) : (
-              <span className="text-gray-400">
+              <span className="text-gray-500">
                 {translator.translateText("No site assigned")}
               </span>
             )}
@@ -671,7 +929,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
                * for one to assign (#3447).
                */
               <span
-                className="text-gray-400"
+                className="text-gray-500"
                 title={translator.translateText(
                   "Monitor-backed devices are not polled by a probe. Their status comes from the monitor bound to them.",
                 )}
@@ -680,7 +938,7 @@ const DeviceStatusHero: FunctionComponent<ComponentProps> = (
               </span>
             ) : (
               device.probe?.name || (
-                <span className="text-gray-400">
+                <span className="text-gray-500">
                   {translator.translateText("No probe")}
                 </span>
               )

@@ -73,7 +73,7 @@ Crea un archivo `.env` junto a ellos. Contiene la clave de ingesta, así que man
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,11 +111,12 @@ El script de instalación escribe las cuatro primeras en `/opt/oneuptime-docker-
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | Tu URL de OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. Usa `http://` y su puerto si la instancia solo admite HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | No | El nombre del clúster en OneUptime, y la clave con la que se unen los datos de cada nodo: marcado en todo como el atributo de recurso `docker.swarm.cluster.name`. Mantenlo estable: cambiarlo más tarde registra un segundo clúster. Su valor predeterminado es `docker-swarm`. |
 | `DOCKER_SWARM_NODE_NAME` | No | El nombre del nodo, marcado en las métricas y los logs de sus contenedores como el atributo de recurso `docker.swarm.node.name`, por el que filtra un [monitor de Docker Swarm](/docs/monitor/docker-swarm-monitor#ajustes-del-monitor). El script de instalación lo establece en el nombre de host del nodo, tal como lo muestra `docker node ls`. Vacío: no se marca ningún nombre de nodo. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | No | Cada cuánto toma el sondeador de inventario una instantánea, en segundos. Su valor predeterminado es `300`. |
 | `DOCKER_API_VERSION` | No | La versión de la API de Docker Engine que hablan el colector y el sondeador de inventario. Vacía por defecto: usan la del propio daemon, así que funciona cualquier Docker Engine a partir de 20.10. Establécela solo para fijar una versión (consulta [Solución de problemas](#solución-de-problemas)). El agente de IA la negocia salvo que fijes una. |
+| `ONEUPTIME_LOG_OPERATOR_1` a `ONEUPTIME_LOG_OPERATOR_5` | No | Operators del colector propios, cada uno en JSON, para un formato de log que el agente no lee. Consulta [Leer un formato de log propio](#leer-un-formato-de-log-propio). |
 
 Los ajustes propios del agente de IA están en [Agente de IA](#agente-de-ia).
 
@@ -162,6 +163,23 @@ processors:
 
 El colector lee su configuración solo al iniciarse: ejecuta `docker compose restart oneuptime-docker-swarm-agent`. El clúster muestra entonces las etiquetas `team:platform` y `env:production`. Las etiquetas se comparan sin distinguir mayúsculas de minúsculas, así que una etiqueta `Production` existente se reutiliza en lugar de duplicarse, y el agente nunca quita una etiqueta que alguien añadió en OneUptime.
 
+## Leer un formato de log propio
+
+El agente lee los niveles de los formatos que escriben la mayoría de los programas. Para un formato que no lee, como uno interno, dale hasta cinco operators del colector propios, cada uno en JSON en `ONEUPTIME_LOG_OPERATOR_1` a `ONEUPTIME_LOG_OPERATOR_5`. Se ejecutan en cada línea de log de contenedor después de que el agente haya leído su contenedor y su flujo, y antes de que lea el nivel de la línea. Para fijar el nivel de una línea, escríbelo en `attributes.severity_text` como una palabra que el agente lee, por ejemplo `ERROR`, `warn` o `critical`, y pasa la línea a `severity-router`, el primer paso del agente. Un operator que fija él mismo la severidad, como un `severity_parser`, ve su resultado sobrescrito: el agente lee el nivel de cada línea después de tus operators.
+
+Para líneas como `<<E>> payment failed`, cuya letra es el nivel, ejecuta el script de instalación con el operator definido:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+sh install.sh
+```
+
+El script escribe cada operator en `.env` entre comillas simples, y los comprueba con el propio `validate` del colector antes de sustituir el `.env` que tienes. Si el colector los rechaza, el script se detiene con el mensaje del colector, y el agente sigue funcionando con lo que tenía. Un operator que está en `.env` se queda ahí cuando vuelves a ejecutar el script sin él; uno que contiene una comilla simple se rechaza, porque `.env` no puede guardarlo.
+
+Con Docker Compose, ponlos en el `.env` junto a `docker-compose.yml`, cada valor entre comillas simples, y ejecuta `docker compose up -d`. El servicio `oneuptime-docker-swarm-agent-config-check` hace antes la misma comprobación, y el agente solo arranca si la supera.
+
+[Agente de Kubernetes](/docs/telemetry/kubernetes-agent#leer-un-formato-de-log-propio) explica los operators del ejemplo, que el agente de Kubernetes también acepta.
+
 ## Ejecutar como servicio de systemd
 
 Para iniciar el agente con el nodo y reiniciarlo cuando falle, instala su unidad de systemd. Supone que el agente está en `/opt/oneuptime-docker-swarm-agent`, donde lo pone el script de instalación:
@@ -183,7 +201,7 @@ curl -fsSL https://oneuptime.com/install/docker-swarm-agent -o install.sh
 sh install.sh
 ```
 
-El script vuelve a escribir `.env` a partir de tus respuestas. Solo conserva las listas de destinos del agente de IA y lo que puede hacer la IA (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`): vuelve a añadir cualquier variable que hayas fijado tú, como `DOCKER_API_VERSION`. ¿Activaste las correcciones de IA? Ejecútalo como `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` para mantenerlas activadas. ¿Dejaste fuera el agente de IA? Pasa de nuevo `--no-ai-agent`.
+El script vuelve a escribir `.env` a partir de tus respuestas. Solo conserva las listas de destinos del agente de IA, lo que puede hacer la IA (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`) y tus operators de logs (`ONEUPTIME_LOG_OPERATOR_1` a `ONEUPTIME_LOG_OPERATOR_5`): vuelve a añadir cualquier variable que hayas fijado tú, como `DOCKER_API_VERSION`. ¿Activaste las correcciones de IA? Ejecútalo como `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` para mantenerlas activadas. ¿Dejaste fuera el agente de IA? Pasa de nuevo `--no-ai-agent`.
 
 Con Docker Compose, vuelve a descargar los tres archivos en la carpeta del agente (y vuelve a hacer cualquier cambio que hicieras en `docker-compose.yml`), y descarga las imágenes y reinicia:
 
@@ -203,7 +221,7 @@ docker compose down
 
 ## Agente de IA
 
-El `docker-compose.yml` del swarm (e `install.sh`) también ejecuta el **Agente de IA de Docker Swarm**: un tercer contenedor, `oneuptime-docker-swarm-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), que ejecuta los comandos `docker` de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este clúster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — y, solo si lo permites, aplica correcciones como un reinicio gradual de un servicio concreto. Lee las mismas `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` y `DOCKER_SWARM_CLUSTER_NAME` que el colector, así que sirve exactamente a este clúster, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
+El `docker-compose.yml` del swarm (e `install.sh`) también ejecuta el **Agente de IA de Docker Swarm**: un tercer contenedor, `oneuptime-docker-swarm-ai-agent` (imagen `oneuptime/resource-ai-agent:release`), que ejecuta los comandos `docker` de solo lectura que pide OneUptime AI mientras investiga un incidente o una alerta en este clúster — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — y, solo si lo permites, aplica correcciones como un reinicio gradual de un servicio concreto. Lee las mismas `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` y `DOCKER_SWARM_CLUSTER_NAME` que el colector, así que sirve exactamente a este clúster, y aparece en la página **IA → Agente de IA** del clúster en OneUptime.
 
 - **Las investigaciones con IA están activadas por defecto.** En cuanto el agente se conecta, OneUptime AI investiga con él los incidentes y alertas de este clúster, y la **Vista general** del clúster muestra el estado del agente. Para detenerlo, establece `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente (**Cambiar** en **Lo que puede hacer la IA**, en la página del agente de IA, muestra cómo), u omite el agente.
 - Como el sondeador de inventario, **debe ejecutarse en un nodo manager**: los comandos de nodos, servicios y tareas solo existen en los managers. En un worker no ejecuta nada y no se registra para el clúster hasta que el nodo sea manager (su `/status` dice por qué). Ejecuta uno por clúster.
@@ -225,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details El clúster nunca aparece
-Ejecuta primero el script de diagnóstico. Si no, lee los logs del colector (`docker compose logs oneuptime-docker-swarm-agent`), comprueba que `ONEUPTIME_SERVICE_TOKEN` y `ONEUPTIME_URL` en `.env` son correctos y que el nodo llega a tu URL de OneUptime.
+Ejecuta primero el script de diagnóstico. Si no, lee los logs del colector (`docker compose logs oneuptime-docker-swarm-agent`), comprueba que `ONEUPTIME_INGESTION_KEY` y `ONEUPTIME_URL` en `.env` son correctos y que el nodo llega a tu URL de OneUptime.
 :::
 
 :::details No aparece ningún inventario

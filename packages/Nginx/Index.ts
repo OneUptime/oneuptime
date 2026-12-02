@@ -6,6 +6,8 @@ import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
 import App from "Common/Server/Utils/StartServer";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import Profiling from "Common/Server/Utils/Profiling";
 
 process.env["SERVICE_NAME"] = "ingress";
 
@@ -13,6 +15,13 @@ const APP_NAME: string = process.env["SERVICE_NAME"];
 
 const init: PromiseVoidFunction = async (): Promise<void> => {
   try {
+    Telemetry.init({
+      serviceName: APP_NAME,
+    });
+
+    Profiling.init({
+      serviceName: APP_NAME,
+    });
     const readyCheck: PromiseVoidFunction = async (): Promise<void> => {
       // Ready only while Postgres, which the certificate jobs read, is reachable.
       return await InfrastructureStatus.checkStatusWithRetry({

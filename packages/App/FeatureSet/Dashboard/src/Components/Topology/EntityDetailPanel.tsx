@@ -1,4 +1,8 @@
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -24,11 +28,22 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import OneUptimeDate from "Common/Types/Date";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import {
+  composedValue,
+  formatInline,
+  formatList,
+  translatableTerm,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import {
   formatCallRate,
   formatDurationMs,
   formatErrorRate,
-  labelForRelationship,
+  sentenceForRelationship,
   metaForEntityType,
 } from "./TopologyMeta";
 import {
@@ -60,6 +75,23 @@ import {
   TypedRowLink,
   resolveDatabaseServerLink,
 } from "../Inventory/ResolveTypedRowLink";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import { PluralTemplate } from "Common/Types/Translator";
+
+/*
+ * A section's count lines, each one sentence: the count where the reader's
+ * language puts it, in its plural forms and digits. They read "Showing" and
+ * "of" a word at a time, in English's order (#8290).
+ */
+export const NO_LONGER_IN_INVENTORY: PluralTemplate = {
+  one: "{{count}} no longer in inventory",
+  other: "{{count}} no longer in inventory",
+};
+
+export const SHOWING_CONNECTIONS: string = translationKey(
+  "Showing {{shown}} of {{total}}",
+);
 
 /*
  * Right-hand detail drawer for anything on a topology map. It keeps the user
@@ -86,6 +118,10 @@ import {
 export interface EntityTrafficSummary {
   inbound: TrafficTotals;
   outbound: TrafficTotals;
+  /*
+   * The map's status line, in the reader's language already ("2 aktive
+   * Vorfälle"): drawn as given, since a line with a count in it is no key.
+   */
   statusLabel: string;
   statusColor: string;
   subtitle: string;
@@ -130,7 +166,7 @@ interface SectionConfig {
 const SECTIONS: Array<SectionConfig> = [
   {
     section: "calls",
-    title: "Calls",
+    title: translationKey("Calls"),
     testId: "entity-detail-calls",
     showMetrics: true,
     infrastructureLinks: false,
@@ -138,7 +174,7 @@ const SECTIONS: Array<SectionConfig> = [
   },
   {
     section: "calledBy",
-    title: "Called by",
+    title: translationKey("Called by"),
     testId: "entity-detail-called-by",
     showMetrics: true,
     infrastructureLinks: false,
@@ -146,7 +182,7 @@ const SECTIONS: Array<SectionConfig> = [
   },
   {
     section: "runsOn",
-    title: "Runs on",
+    title: translationKey("Runs on"),
     testId: "entity-detail-runs-on",
     showMetrics: false,
     infrastructureLinks: true,
@@ -154,7 +190,7 @@ const SECTIONS: Array<SectionConfig> = [
   },
   {
     section: "related",
-    title: "Related infrastructure",
+    title: translationKey("Related infrastructure"),
     testId: "entity-detail-related",
     showMetrics: false,
     infrastructureLinks: false,
@@ -218,22 +254,22 @@ interface ResolvedLink<T> {
  * both are long, and neither reads at a glance.
  */
 const DETAIL_ATTRIBUTES: Array<{ key: string; label: string }> = [
-  { key: "telemetry.sdk.language", label: "Language" },
-  { key: "db.system.name", label: "Database engine" },
-  { key: "network.protocol.name", label: "Protocol" },
-  { key: "k8s.pod.name", label: "Pod name" },
-  { key: "k8s.node.name", label: "Node" },
-  { key: "os.type", label: "Operating system" },
-  { key: "os.version", label: "OS Version" },
-  { key: "host.arch", label: "Architecture" },
-  { key: "host.ip", label: "IP Address" },
-  { key: "host.mac", label: "MAC Address" },
-  { key: "device.manufacturer", label: "Manufacturer" },
-  { key: "device.model.name", label: "Model Name" },
-  { key: "host.serial_number", label: "Serial Number" },
-  { key: "device.firmware.version", label: "Firmware Version" },
-  { key: "cloud.provider", label: "Cloud provider" },
-  { key: "cloud.region", label: "Region" },
+  { key: "telemetry.sdk.language", label: translationKey("Language") },
+  { key: "db.system.name", label: translationKey("Database engine") },
+  { key: "network.protocol.name", label: translationKey("Protocol") },
+  { key: "k8s.pod.name", label: translationKey("Pod name") },
+  { key: "k8s.node.name", label: translationKey("Node") },
+  { key: "os.type", label: translationKey("Operating system") },
+  { key: "os.version", label: translationKey("OS Version") },
+  { key: "host.arch", label: translationKey("Architecture") },
+  { key: "host.ip", label: translationKey("IP Address") },
+  { key: "host.mac", label: translationKey("MAC Address") },
+  { key: "device.manufacturer", label: translationKey("Manufacturer") },
+  { key: "device.model.name", label: translationKey("Model Name") },
+  { key: "host.serial_number", label: translationKey("Serial Number") },
+  { key: "device.firmware.version", label: translationKey("Firmware Version") },
+  { key: "cloud.provider", label: translationKey("Cloud provider") },
+  { key: "cloud.region", label: translationKey("Region") },
 ];
 
 function normalizeHostName(value: string | undefined): string {
@@ -297,11 +333,16 @@ function toInventoryItem(entity: EntityDetail): InventoryItem {
   return item;
 }
 
-/** One active incident/alert row: title link + severity line. */
+/*
+ * One active incident/alert row: title link + severity line, the severity
+ * read by its list (Common/Utils/DefaultRecordNames): "Critical Incident" in
+ * the reader's words, one the project named itself as written.
+ */
 function renderStatusItem(
   item: ServiceStatusItem,
   viewRoute: Route,
   fallbackColor: string,
+  severityText: string,
 ): ReactElement {
   return (
     <li key={item.id} className="py-2">
@@ -313,12 +354,12 @@ function renderStatusItem(
       >
         {item.title}
       </Link>
-      {item.severityName ? (
+      {severityText ? (
         <p
           className="mt-0.5 text-xs font-medium"
           style={{ color: item.severityColor || fallbackColor }}
         >
-          {item.severityName}
+          {severityText}
         </p>
       ) : (
         <></>
@@ -331,6 +372,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const t: (value: string) => string = (value: string): string => {
     return translateString(value) || value;
   };
@@ -492,11 +534,12 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
       } else {
         const load: () => Promise<void> = async (): Promise<void> => {
           try {
+            const projectId: ObjectID = ProjectUtil.getCurrentProjectId()!;
             const result: ListResult<Service> = await ModelAPI.getList<Service>(
               {
                 modelType: Service,
                 query: {
-                  projectId: ProjectUtil.getCurrentProjectId()!,
+                  projectId: projectId,
                   name: entity.displayName!,
                 },
                 select: { _id: true },
@@ -505,10 +548,37 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                 limit: 1,
               },
             );
-            if (!cancelled && result.data[0]?._id) {
+
+            let matchedId: string | undefined = result.data[0]?._id?.toString();
+
+            if (!matchedId) {
+              const serviceNameAttr: string | undefined =
+                typeof entity.identifyingAttributes?.["service.name"] ===
+                "string"
+                  ? (entity.identifyingAttributes["service.name"] as string)
+                  : entity.displayName;
+
+              if (serviceNameAttr) {
+                const byTelemetryName: ListResult<Service> =
+                  await ModelAPI.getList<Service>({
+                    modelType: Service,
+                    query: {
+                      projectId: projectId,
+                      telemetryServiceName: serviceNameAttr,
+                    },
+                    select: { _id: true },
+                    sort: {},
+                    skip: 0,
+                    limit: 1,
+                  });
+                matchedId = byTelemetryName.data[0]?._id?.toString();
+              }
+            }
+
+            if (!cancelled && matchedId) {
               setServiceLink({
                 forId: entity.id,
-                value: result.data[0]._id.toString(),
+                value: matchedId,
               });
             }
           } catch {
@@ -829,23 +899,33 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
           <div className="mt-1 grid grid-cols-3 gap-2">
             <div>
               <p className="text-sm font-semibold text-gray-900">
-                {formatCallRate(totals.calls, props.metricsWindowSeconds)}
+                {formatCallRate(
+                  totals.calls,
+                  props.metricsWindowSeconds,
+                  translator,
+                )}
               </p>
-              <p className="text-[11px] text-gray-400">{t("requests")}</p>
+              <p className="text-xs text-gray-500">{t("requests")}</p>
             </div>
             <div>
               <p className="text-sm font-semibold text-gray-900">
-                {formatErrorRate(totals.calls, totals.errors)}
+                {getValueOrQuietDash(
+                  formatErrorRate(totals.calls, totals.errors, translator),
+                )}
               </p>
-              <p className="text-[11px] text-gray-400">{t("errors")}</p>
+              <p className="text-xs text-gray-500">{t("errors")}</p>
             </div>
             <div>
               <p className="text-sm font-semibold text-gray-900">
-                {totals.avgDurationMs === null
-                  ? "—"
-                  : formatDurationMs(totals.avgDurationMs)}
+                {getValueOrQuietDash(
+                  totals.avgDurationMs === null ? (
+                    <EmptyValue />
+                  ) : (
+                    formatDurationMs(totals.avgDurationMs, translator)
+                  ),
+                )}
               </p>
-              <p className="text-[11px] text-gray-400">{t("avg latency")}</p>
+              <p className="text-xs text-gray-500">{t("avg latency")}</p>
             </div>
           </div>
         ) : (
@@ -866,11 +946,30 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
     const otherLabel: string =
       row.otherName ||
       (row.otherKnown ? t("Unnamed resource") : t("Undiscovered resource"));
-    const verb: string = t(labelForRelationship(row.relationshipType));
-    const sentence: string =
+    // The stored edge's own sentence, with this resource at its end of it.
+    const ends: { from: string; to: string } =
       row.direction === "out"
-        ? `${displayName} ${verb} ${otherLabel}`
-        : `${otherLabel} ${verb} ${displayName}`;
+        ? { from: displayName, to: otherLabel }
+        : { from: otherLabel, to: displayName };
+    /*
+     * Each name keeps the way it is written inside the sentence (a pod's
+     * hyphens stay where they are in an Arabic one) and a long one breaks
+     * after its own dots and hyphens, not at whatever letter fills the line.
+     * The sentence reads the way its own words do (dir auto skips the
+     * names): a type this Dashboard does not know is worded in English,
+     * and on a Persian page it kept its names in English order.
+     */
+    const sentence: ReactElement = (
+      <span dir="auto" data-testid="entity-connection-sentence">
+        <TranslatedSentence
+          template={sentenceForRelationship(row.relationshipType)}
+          slots={{
+            from: <IsolatedText text={ends.from} breaksLikeAName={true} />,
+            to: <IsolatedText text={ends.to} breaksLikeAName={true} />,
+          }}
+        />
+      </span>
+    );
     const hasMetrics: boolean = Boolean(
       config.showMetrics && row.callCount && row.callCount > 0,
     );
@@ -912,10 +1011,13 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
           <button
             type="button"
             className="w-full rounded-md text-left text-sm font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            aria-label={`${t("View details for")} ${otherLabel}`}
+            aria-label={translator.translateTemplate(
+              "View details for {{name}}",
+              { name: otherLabel },
+            )}
             onClick={open}
           >
-            {sentence} <span aria-hidden={true}>→</span>
+            {sentence} <DirectionArrow isDecorative={true} />
           </button>
         ) : (
           <p className="text-sm text-gray-900">{sentence}</p>
@@ -923,9 +1025,32 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
         {(hasMetrics || typeLabel) && (
           <p className="mt-0.5 text-xs text-gray-500">
             {typeLabel ? t(typeLabel) : ""}
-            {typeLabel && hasMetrics ? " · " : ""}
+            {typeLabel && hasMetrics ? <InlineSeparator /> : null}
             {hasMetrics
-              ? `${formatCallRate(row.callCount!, props.metricsWindowSeconds)} · ${formatErrorRate(row.callCount, row.errorCount)} errors · avg ${formatDurationMs(row.avgDurationMs)}`
+              ? formatInline(
+                  [
+                    formatCallRate(
+                      row.callCount!,
+                      props.metricsWindowSeconds,
+                      translator,
+                    ),
+                    translator.translateTemplate("{{rate}} errors", {
+                      rate: formatErrorRate(
+                        row.callCount,
+                        row.errorCount,
+                        translator,
+                      ),
+                    }),
+                    translator.translateTemplate("avg {{duration}}", {
+                      duration: composedValue(
+                        (sentence: Translator): string => {
+                          return formatDurationMs(row.avgDurationMs, sentence);
+                        },
+                      ),
+                    }),
+                  ],
+                  translator,
+                )
               : ""}
           </p>
         )}
@@ -978,8 +1103,10 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
         </h3>
         {config.reportsUnknown && section.unknownTotal > 0 && (
           <p className="mt-0.5 text-xs text-gray-500">
-            {section.unknownTotal.toLocaleString()}{" "}
-            {t("no longer in inventory")}
+            {translator.translatePlural(
+              NO_LONGER_IN_INVENTORY,
+              section.unknownTotal,
+            )}
           </p>
         )}
         <ul className="mt-1 divide-y divide-gray-100">
@@ -993,7 +1120,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
               {moreError.action === "reload"
                 ? t("Could not reload this list.")
                 : t("Could not load more connections.")}
-              {moreError.detail ? ` ${errorDetail(moreError, t)}` : ""}
+              {moreError.detail ? <> {errorDetail(moreError, t)}</> : ""}
             </p>
             {isOutdated && (
               <button
@@ -1019,7 +1146,10 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
             <button
               type="button"
               className={actionClassNameOf("reload")}
-              aria-label={`${t("Reload list")}: ${title}`}
+              aria-label={translator.translateTemplate(
+                "Reload list: {{title}}",
+                { title: translatableTerm(config.title) },
+              )}
               disabled={Boolean(pending)}
               aria-busy={pending === "reload"}
               ref={registerFocusable(reloadFocusId(config.section))}
@@ -1034,13 +1164,20 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
         {section.nextOffset !== null && !isOutdated && (
           <div className="mt-1 flex items-center justify-between gap-2">
             <p className="text-xs text-gray-500">
-              {t("Showing")} {section.rows.length.toLocaleString()} {t("of")}{" "}
-              {formatConnectionTotal(section.total, loaded.isScanLimited)}
+              {translator.translateTemplate(SHOWING_CONNECTIONS, {
+                shown: translator.formatNumber(section.rows.length),
+                total: formatConnectionTotal(
+                  section.total,
+                  loaded.isScanLimited,
+                ),
+              })}
             </p>
             <button
               type="button"
               className={actionClassNameOf("more")}
-              aria-label={`${t("Show more")}: ${title}`}
+              aria-label={translator.translateTemplate("Show more: {{title}}", {
+                title: translatableTerm(config.title),
+              })}
               disabled={Boolean(pending)}
               aria-busy={pending === "more"}
               onClick={() => {
@@ -1081,6 +1218,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                */
               <Button
                 title={t("Reload page")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.OUTLINE}
                 onClick={() => {
                   Navigation.reload();
@@ -1089,6 +1227,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
             ) : (
               <Button
                 title={t("Try again")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.OUTLINE}
                 onClick={() => {
                   setAttempt((previous: number): number => {
@@ -1183,7 +1322,22 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
       ? matchedDevice.value
       : null;
 
-  const description: string = props.traffic?.subtitle || typeMeta.label;
+  /*
+   * The SideOver looks its description up, so its own line is handed the
+   * type's English. The line a screen reader hears when the drawer moves
+   * to another entity is drawn here, so it is put in the reader's words
+   * here: the map's subtitle (already the reader's), or the type's label
+   * in the reader's language - "api, پاد Kubernetes" - joined as the
+   * language lists two things (formatList). A drawer opened from the
+   * explorer has no subtitle, and read "api, K8s Pod" in every language
+   * (#8260).
+   */
+  const spokenDescription: string =
+    props.traffic?.subtitle || t(typeMeta.label);
+  const focusLine: string = formatList(
+    [displayName, spokenDescription],
+    translator,
+  );
 
   /*
    * One SideOver for every state and every entity, so it stays mounted
@@ -1191,8 +1345,11 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
    */
   return (
     <SideOver
+      // The entity's own name, and its kind in the reader's words: as given.
       title={displayName}
-      description={description}
+      isTitleTranslated={true}
+      description={spokenDescription}
+      isDescriptionTranslated={true}
       onClose={props.onClose}
       size={SideOverSize.Small}
     >
@@ -1207,7 +1364,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
           className="sr-only"
           data-testid="entity-detail-focus-target"
         >
-          {`${displayName}, ${description}`}
+          {focusLine}
         </div>
         {isMissing ? (
           <p
@@ -1226,7 +1383,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                   aria-hidden={true}
                 />
                 <span data-testid="entity-detail-status">
-                  {t(props.traffic.statusLabel)}
+                  {props.traffic.statusLabel}
                 </span>
               </div>
             )}
@@ -1235,6 +1392,7 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
               <div className="flex flex-wrap gap-2">
                 <Button
                   title={t(props.focusButtonLabel || "Explore connections")}
+                  isTitleTranslated={true}
                   buttonStyle={ButtonStyleType.OUTLINE}
                   onClick={() => {
                     props.onFocus?.(entityKey);
@@ -1245,9 +1403,15 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
 
             {props.traffic && (
               <div className="grid gap-2">
-                {renderTraffic("Requests it answered", props.traffic.inbound)}
-                {renderTraffic("Calls it made", props.traffic.outbound)}
-                <p className="text-xs text-gray-400">
+                {renderTraffic(
+                  translationKey("Requests it answered"),
+                  props.traffic.inbound,
+                )}
+                {renderTraffic(
+                  translationKey("Calls it made"),
+                  props.traffic.outbound,
+                )}
+                <p className="text-xs text-gray-500">
                   {t("Latest ~15-minute window.")}
                 </p>
               </div>
@@ -1267,6 +1431,11 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                         item,
                         RouteMap[PageMap.INCIDENT_VIEW] as Route,
                         "#dc2626",
+                        translateRecordName(
+                          translator,
+                          StateListType.IncidentSeverity,
+                          item.severityName,
+                        ),
                       );
                     },
                   )}
@@ -1289,6 +1458,11 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                         item,
                         RouteMap[PageMap.ALERT_VIEW] as Route,
                         "#f59e0b",
+                        translateRecordName(
+                          translator,
+                          StateListType.AlertSeverity,
+                          item.severityName,
+                        ),
                       );
                     },
                   )}
@@ -1368,16 +1542,17 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                       </Link>
                     </li>
                   )}
-                  {fullEntity.id && (
+                  {serviceId && (
                     <li>
                       <Link
                         to={RouteUtil.populateRouteParams(
-                          RouteMap[PageMap.INVENTORY_VIEW] as Route,
-                          { modelId: new ObjectID(fullEntity.id) },
+                          RouteMap[PageMap.SERVICE_VIEW] as Route,
+                          { modelId: new ObjectID(serviceId) },
                         )}
                         className="font-medium text-indigo-600 hover:text-indigo-800"
+                        dataTestId="entity-detail-open-service-link"
                       >
-                        {t("Inventory details")}
+                        {t("Open service")}
                       </Link>
                     </li>
                   )}
@@ -1391,6 +1566,19 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                         className="font-medium text-indigo-600 hover:text-indigo-800"
                       >
                         {t("Traces for this service")}
+                      </Link>
+                    </li>
+                  )}
+                  {fullEntity.id && (
+                    <li>
+                      <Link
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.INVENTORY_VIEW] as Route,
+                          { modelId: new ObjectID(fullEntity.id) },
+                        )}
+                        className="font-medium text-indigo-600 hover:text-indigo-800"
+                      >
+                        {t("Inventory details")}
                       </Link>
                     </li>
                   )}
@@ -1413,7 +1601,12 @@ const EntityDetailPanel: FunctionComponent<ComponentProps> = (
                         )}
                         className="font-medium text-indigo-600 hover:text-indigo-800"
                       >
-                        {t("Network device:")} {device.name || "device"}
+                        {translator.translateTemplate(
+                          "Network device: {{name}}",
+                          {
+                            name: device.name || translatableTerm("device"),
+                          },
+                        )}
                       </Link>
                     </li>
                   )}

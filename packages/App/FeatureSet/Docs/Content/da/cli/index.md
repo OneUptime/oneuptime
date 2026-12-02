@@ -97,15 +97,20 @@ Listen viser hver slags post, du kan arbejde med, og dens kommando, for eksempel
 
 | Kommando | Hvad den gør | Læs mere |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Gemmer en API-nøgle og en adresse som en kontekst | [Godkendelse](/docs/cli/authentication#log-ind) |
+| `oneuptime login [api-key] [instance-url]` | Bekræfter og gemmer en API-nøgle og en adresse som en kontekst | [Godkendelse](/docs/cli/authentication#log-ind) |
 | `oneuptime context list`, `use`, `current`, `delete` | Viser, skifter, oplyser og sletter gemte kontekster | [Godkendelse](/docs/cli/authentication#kontekster) |
 | `oneuptime whoami` | Viser den URL og API-nøgle, som den næste kommando vil bruge, og med `--check` om OneUptime tager imod nøglen | [Godkendelse](/docs/cli/authentication#tjek-hvad-clien-vil-bruge) |
+| `oneuptime doctor` | Kontrollerer legitimationsoplysninger, servertilgængelighed, versionsmatch for CLI og administratortilstand | [Kommandoreference](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Forespørger eller følger applikationslogfiler filtreret efter tjeneste, alvorlighedsgrad eller tid | [Kommandoreference](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Udskriver et shell-fuldførelsesscript til `bash`, `zsh` eller `fish` | [Kommandoreference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerer en udrulning eller en anden ændring til grafer og OneUptime AI | [Udrulninger og ændringer](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Får projektets datatjek til at matche en fil i dit repository | [Kommandoreference](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sender et dbt-projekts artefakter efter et build til Dataobservabilitet | [Kommandoreference](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | Sender en iOS-apps dSYMs efter et build, så dens nedbrud og hængninger kan læses efter funktion | [Mobilopsætning](/docs/rum/mobile-setup#upload-dine-dsymer) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Arbejder med én slags post | [Ressourceoperationer](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Viser en ressources felter og de flag, der sætter dem | [Ressourceoperationer](/docs/cli/resource-operations#se-en-ressources-felter) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Gør det, som dashboardets knapper gør på hændelser, advarsler og planlagt vedligeholdelse | [Ressourceoperationer](/docs/cli/resource-operations#bekræft-løs-og-tilføj-noter) |
+| `oneuptime <resource> breakdown`, `export` | Opdeler en periodes cloudforbrug eller eksporterer det som en FOCUS 1.2-fil, for `cloud-cost` | [Rapporter og eksporter](/docs/telemetry/cloud-costs#rapporter-og-eksporter) |
 | `oneuptime resources` | Viser slagsene af poster med deres kommandoer | [Kommandoreference](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | Udskriver CLI'ens version | [Kommandoreference](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | Viser hjælpen til en kommando | [Få hjælp](#få-hjælp) |

@@ -1,6 +1,12 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
@@ -40,8 +46,18 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:MonitorTest",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.MonitorTests)
+      ) {
+        return;
+      }
+
       if (isMonitorTestFetchInProgress) {
         logger.debug(
           "Previous monitor test fetch is still in flight. Skipping this tick.",
@@ -50,6 +66,7 @@ const InitJob: VoidFunction = (): void => {
       }
 
       isMonitorTestFetchInProgress = true;
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.MonitorTests);
 
       let monitorTests: Array<MonitorTest> = [];
 
@@ -78,6 +95,11 @@ class FetchMonitorTestAndProbe {
     try {
       logger.debug("MONITOR TEST: Fetching monitor  list");
 
+      // The server asked this probe to wait (ServerBusy): it asks later.
+      if (ServerBusy.isBackingOff("monitor tests")) {
+        return [];
+      }
+
       const monitorListUrl: URL = URL.fromString(
         PROBE_INGEST_URL.toString(),
       ).addRoute("/monitor-test/list");
@@ -94,8 +116,14 @@ class FetchMonitorTestAndProbe {
           options: ProbeAPIRequest.getDefaultRequestOptions(monitorListUrl),
         });
 
+      // Not the list itself: its tests hold their secrets' values.
       logger.debug("MONITOR TEST: Fetched monitor test list");
-      logger.debug(result);
+
+      // Too busy to hand out tests now: they stay due for the next tick.
+      if (ServerBusy.isBusyAnswer(result)) {
+        ServerBusy.note("monitor tests", result);
+        return [];
+      }
 
       return BaseModel.fromJSONArray(result.data as JSONArray, MonitorTest);
     } catch (err) {
@@ -137,16 +165,30 @@ class FetchMonitorTestAndProbe {
 
     for (const result of results) {
       if (monitorTests && monitorTests[resultIndex]) {
-        logger.debug("Monitor Test:");
-        logger.debug(monitorTests[resultIndex]);
+        // Its id, never the test: it holds its secrets' values.
+        logger.debug(
+          `Monitor Test: ${monitorTests[resultIndex]?.id?.toString() || ""}`,
+        );
       }
 
+      /*
+       * Never the results themselves: the debug line of each step's result,
+       * the values of its secrets hidden, is written as the test runs
+       * (MonitorUtil.probeMonitorTest, #10875).
+       */
       if (result.status === "rejected") {
         logger.error("Error in probing monitor:");
         logger.error(result.reason);
       } else {
-        logger.debug("Probed monitor: ");
-        logger.debug(result.value);
+        logger.debug(
+          `Probed monitor test: ${
+            result.value.filter(
+              (stepResult: ProbeMonitorResponse | null): boolean => {
+                return stepResult !== null;
+              },
+            ).length
+          } of ${result.value.length} steps reported a result`,
+        );
       }
 
       resultIndex++;

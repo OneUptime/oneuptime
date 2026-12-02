@@ -61,6 +61,7 @@ import {
   makeUser,
   matchesQuery,
   oid,
+  readFakeLayersOfSchedules,
 } from "../Utils/OnCall/OnCallResolverTestHarness";
 import {
   afterEach,
@@ -645,6 +646,97 @@ describe("an escalation rule that pages the next person in the rotation", () => 
     ]);
   });
 
+  /*
+   * #9316: the level reads the schedule's layers once for both. A save of
+   * the layers landing between its two lookups - here, right after the
+   * first read - must not page the on-call person from the layers as they
+   * were and the next person from the layers as saved.
+   */
+  describe("a save of the schedule's layers landing between the two", () => {
+    let reads: number;
+
+    // After the level's first read of the layers, `save` is written.
+    function saveAfterTheFirstRead(save: () => void): void {
+      reads = 0;
+      jest
+        .spyOn(OnCallDutyPolicyScheduleService, "readLayersOfSchedules")
+        .mockImplementation((async (scheduleIds: Array<ObjectID>) => {
+          const read: ReturnType<typeof readFakeLayersOfSchedules> =
+            readFakeLayersOfSchedules(db, scheduleIds);
+
+          reads++;
+
+          if (reads === 1) {
+            save();
+          }
+
+          return read;
+        }) as never);
+    }
+
+    // Who takes turns in the Weekdays layer from now on, in this order.
+    function turns(...userIds: Array<string>): void {
+      db.layerUsers = userIds.map((userId: string, index: number) => {
+        return makeLayerUser({
+          id: `0e400000-0000-4000-8000-00000000020${index}`,
+          scheduleId: SCHEDULE,
+          layerId: LAYER,
+          projectId: PROJECT,
+          userId,
+          order: index + 1,
+        });
+      });
+    }
+
+    beforeEach(() => {
+      attach({
+        id: "0e400000-0000-4000-8000-000000000306",
+        ruleId: LEVEL_1,
+        pageNextInRotation: false,
+      });
+      attach({
+        id: "0e400000-0000-4000-8000-000000000307",
+        ruleId: LEVEL_1,
+        pageNextInRotation: true,
+      });
+    });
+
+    test("Ria added at the top: Alex and Sam, from the layers as they were - not Alex twice", async () => {
+      saveAfterTheFirstRead(() => {
+        turns(RIA, ALEX, SAM, KIM);
+      });
+
+      await runLevel(LEVEL_1);
+
+      expect(reads).toBe(1);
+      expect(pagedUserIds()).toEqual([ALEX, SAM]);
+    });
+
+    test("Alex taken out: Alex and Sam, from the layers as they were - not Alex and Kim", async () => {
+      saveAfterTheFirstRead(() => {
+        turns(SAM, KIM);
+      });
+
+      await runLevel(LEVEL_1);
+
+      expect(reads).toBe(1);
+      expect(pagedUserIds()).toEqual([ALEX, SAM]);
+    });
+
+    test("the level paged again reads the layers as saved: the save is seen whole, Sam and Kim", async () => {
+      saveAfterTheFirstRead(() => {
+        turns(SAM, KIM);
+      });
+
+      await runLevel(LEVEL_1);
+      paged = [];
+      await runLevel(LEVEL_1);
+
+      expect(reads).toBe(2);
+      expect(pagedUserIds()).toEqual([SAM, KIM]);
+    });
+  });
+
   test("Alex away: Sam is on call in Alex's place, and Kim is the next person", async () => {
     awayUntilFriday({ who: ALEX });
     attach({
@@ -1039,6 +1131,16 @@ describe("a rule created with the next person in a rotation", () => {
         counted++;
         return new PositiveNumber(1);
       }) as never);
+    // The policy's last rule, at 1: a rule created without a number goes after it.
+    jest
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "findOneBy")
+      .mockImplementation((async () => {
+        counted++;
+        const last: OnCallDutyPolicyEscalationRule =
+          new OnCallDutyPolicyEscalationRule();
+        last.order = 1;
+        return last;
+      }) as never);
     jest
       .spyOn(OnCallDutyPolicyEscalationRuleService, "findBy")
       .mockResolvedValue([] as never);
@@ -1234,6 +1336,7 @@ describe("a rule that pages the next person in the rotation does not put the on-
       .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
       .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
     jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+    jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
     jest
       .spyOn(UserService, "getUserMarkdownString")
       .mockImplementation((async (data: { userId: ObjectID }) => {
@@ -1441,11 +1544,14 @@ describe("adding and removing a next-in-rotation schedule on a rule", () => {
   };
 
   let feed: Array<string>;
+  // The short line the policy's channels hear instead (issue #7549).
+  let chat: Array<string | undefined>;
   let told: Array<string>;
   let timeLogsStarted: number;
 
   beforeEach(() => {
     feed = [];
+    chat = [];
     told = [];
     timeLogsStarted = 0;
 
@@ -1464,8 +1570,12 @@ describe("adding and removing a next-in-rotation schedule on a rule", () => {
       .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
     jest
       .spyOn(OnCallDutyPolicyFeedService, "createOnCallDutyPolicyFeedItem")
-      .mockImplementation((async (data: { feedInfoInMarkdown: string }) => {
+      .mockImplementation((async (data: {
+        feedInfoInMarkdown: string;
+        chatInfoInMarkdown?: string | undefined;
+      }) => {
         feed.push(data.feedInfoInMarkdown);
+        chat.push(data.chatInfoInMarkdown);
       }) as never);
     jest
       .spyOn(UserNotificationSettingService, "sendUserNotification")
@@ -1525,6 +1635,14 @@ describe("adding and removing a next-in-rotation schedule on a rule", () => {
     );
     expect(told).toEqual([]);
     expect(timeLogsStarted).toBe(0);
+  });
+
+  test("its channels hear one line: the schedule and the policy, not the escalation rule and its order", async () => {
+    await added(true);
+
+    expect(chat).toEqual([
+      "📅 Added schedule **Payments primary** (next in rotation) to on-call policy [Payments](https://oneuptime.example/policy).",
+    ]);
   });
 
   test("added as on call, as before: Alex is told and her on-call time starts", async () => {

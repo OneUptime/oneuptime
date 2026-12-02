@@ -164,6 +164,7 @@ import type RealBaseAPI from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import User from "../../../UI/Utils/User";
 import FakeAxiosServer, {
+  RENEWED_SESSION,
   FakeTransport,
   SentRequest,
 } from "../../UI/Utils/API/FakeAxiosServer";
@@ -1195,15 +1196,15 @@ describe("The readiness detail", () => {
       "does not cover Sam Doe, so they are unknown rather than ready",
     );
     /*
-     * Where the full list is, as the bar names the product: On-Call Duty,
-     * not "On-Call", which is no menu.
+     * Where the full list is, as the bar names the product: On-Call, not
+     * "On-Call Duty", its name until #6817.
      */
     expect(screen.getByTestId("rule-responder-unchecked")).toHaveTextContent(
-      "Open On-Call Duty > Readiness for the full list.",
+      "Open On-Call > Readiness for the full list.",
     );
     expect(
       screen.getByTestId("rule-responder-unchecked"),
-    ).not.toHaveTextContent("On-Call > Readiness");
+    ).not.toHaveTextContent("On-Call Duty");
   });
 
   test("a team that could not be read says so, and says what follows from it", () => {
@@ -1706,7 +1707,7 @@ describe("Sending the reminder after the session lapsed", () => {
     .toString();
 
   const NO_CREDENTIALS_BODY: JSONObject = {
-    message: "Authentication required. Please log in to access this resource.",
+    message: "Authentication required. Please sign in to access this resource.",
   };
 
   const realBaseAPI: typeof RealBaseAPI = (
@@ -1731,7 +1732,8 @@ describe("Sending the reminder after the session lapsed", () => {
       return realBaseAPI.post(args[0]);
     });
 
-    logoutSpy = jest.spyOn(User, "logout").mockImplementation((): void => {});
+    // No identity provider to sign out of too.
+    logoutSpy = jest.spyOn(User, "logout").mockResolvedValue(null);
 
     navigateSpy = jest
       .spyOn(Navigation, "navigate")
@@ -1780,7 +1782,7 @@ describe("Sending the reminder after the session lapsed", () => {
           },
         },
       ])
-      .on(HTTPMethod.POST, REFRESH_URL, [{ status: 200 }]);
+      .on(HTTPMethod.POST, REFRESH_URL, [RENEWED_SESSION]);
 
     const statuses: SetupReminderStatuses = await requestSetupReminders([
       USER_ALEX,
@@ -1828,7 +1830,7 @@ describe("Sending the reminder after the session lapsed", () => {
           },
         },
       ])
-      .on(HTTPMethod.POST, REFRESH_URL, [{ status: 200 }]);
+      .on(HTTPMethod.POST, REFRESH_URL, [RENEWED_SESSION]);
 
     const statuses: SetupReminderStatuses = await requestSetupReminders([
       USER_ALEX,

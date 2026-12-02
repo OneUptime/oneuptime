@@ -43,9 +43,26 @@ import TelemetryUsageBillingService, {
 import TelemetryUsageBilling from "../../../Models/DatabaseModels/TelemetryUsageBilling";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  ProductAnalyticsDerivedMetric,
+  isProductAnalyticsDerivedMetricName,
+} from "../../../Types/Rum/ProductAnalyticsEvents";
+import {
+  KubernetesCostMetric,
+  isKubernetesCostMetricName,
+} from "../../../Types/Kubernetes/KubernetesCostMetrics";
+import { SESSION_REPLAY_SIGNAL_SESSIONS_METRIC } from "../../../Types/Rum/SessionReplaySignalMetric";
+import {
+  VMWARE_SWAP_RATE_METRICS,
+  isVMwareSwapRateMetricName,
+} from "../../../Types/VMware/VMwareSwapRates";
 import SessionReplayBudgetMetricType from "../../../Types/Rum/SessionReplayBudgetMetricType";
 import ServiceType from "../../../Types/Telemetry/ServiceType";
 import SessionReplayBudgetMetricTypeUtil from "../../../Utils/SessionReplay/SessionReplayBudgetMetricType";
+import TelemetryIngestionBudgetMetricType from "../../../Types/Telemetry/TelemetryIngestionBudgetMetricType";
+import TelemetryIngestionBudgetMetricTypeUtil from "../../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
+import TelemetryUsageMetricType from "../../../Types/Telemetry/TelemetryUsageMetricType";
+import TelemetryUsageMetricTypeUtil from "../../../Utils/Telemetry/TelemetryUsageMetricType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -72,7 +89,7 @@ const INCIDENT_ID: string = "66666666-6666-4666-8666-666666666666";
 const HOST_ID: string = "77777777-7777-4777-8777-777777777777";
 
 describe("TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES", () => {
-  test("is exactly OneUptime's own operational data: monitors, alerts, incidents, SLOs, table health, pipeline runs, data products and reconciliations", () => {
+  test("is exactly OneUptime's own operational data: monitors, alerts, incidents, SLOs, table health, pipeline runs, data products, reconciliations, BI refreshes and managed devices' check-ins", () => {
     expect([...TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES].sort()).toEqual(
       [
         ServiceType.Monitor,
@@ -83,8 +100,22 @@ describe("TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES", () => {
         ServiceType.DataPipeline,
         ServiceType.DataProduct,
         ServiceType.DataReconciliation,
+        ServiceType.DataBiConnection,
+        ServiceType.DeviceManagementConnection,
       ].sort(),
     );
+  });
+
+  // #9835: how long since each device checked in, written at every read.
+  test("never bills the minutes since each managed device checked in, which OneUptime writes itself", () => {
+    expect(
+      isTelemetryBillingExcludedEntityType(
+        ServiceType.DeviceManagementConnection,
+      ),
+    ).toBe(true);
+    expect(
+      isTelemetryBillingExcludedEntityType("DeviceManagementConnection"),
+    ).toBe(true);
   });
 
   test("never bills Data Observability's oneuptime.data.table.*, oneuptime.data.pipeline.* or oneuptime.data.product.* rows", () => {
@@ -99,6 +130,9 @@ describe("TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES", () => {
     );
     expect(
       isTelemetryBillingExcludedEntityType(ServiceType.DataReconciliation),
+    ).toBe(true);
+    expect(
+      isTelemetryBillingExcludedEntityType(ServiceType.DataBiConnection),
     ).toBe(true);
   });
 });
@@ -328,22 +362,64 @@ describe("the staging loop uses the shared exclusion", () => {
 
 const RUM_APPLICATION_ID: string = "88888888-8888-4888-8888-888888888888";
 
-const EVERY_BUDGET_METRIC_NAME: Array<string> = (
-  Object.values(SessionReplayBudgetMetricType) as Array<string>
-).sort();
+/*
+ * The session replay budget series and, since #5917, the telemetry ingestion
+ * budget series: both are OneUptime's own readings about a budget, written
+ * past ingest, so neither may cost the project they report on anything.
+ */
+const EVERY_BUDGET_METRIC_NAME: Array<string> = [
+  ...(Object.values(SessionReplayBudgetMetricType) as Array<string>),
+  ...(Object.values(TelemetryIngestionBudgetMetricType) as Array<string>),
+];
+
+/*
+ * And, since #6444, the product analytics event counts: the event pipeline
+ * counts them from events the project already sent, and OTLP ingest refuses
+ * their prefix as it refuses the budget ones (isProductAnalyticsDerivedMetricName),
+ * so they cost the project nothing either.
+ */
+const EVERY_EXCLUDED_METRIC_NAME: Array<string> = [
+  ...EVERY_BUDGET_METRIC_NAME,
+  ...(Object.values(ProductAnalyticsDerivedMetric) as Array<string>),
+  /*
+   * And the Kubernetes cost metrics (#9548), worked out from allocation rows
+   * the cluster already sent.
+   */
+  ...(Object.values(KubernetesCostMetric) as Array<string>),
+  /*
+   * And the sessions that hit each of an application's own signals (#6518),
+   * counted from recordings the project already sent.
+   */
+  SESSION_REPLAY_SIGNAL_SESSIONS_METRIC,
+  /*
+   * And the telemetry usage readings (#6355): each resource's usage of the
+   * telemetry the project already sent, written by the usage sweep.
+   */
+  ...(Object.values(TelemetryUsageMetricType) as Array<string>),
+  /*
+   * And the VMware swap rates (#11468): how fast each VM and resource pool
+   * swaps now, written by the VMware flush from what a vCenter already sent.
+   */
+  ...(VMWARE_SWAP_RATE_METRICS as ReadonlyArray<string>),
+].sort();
 
 describe("TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES", () => {
-  test("is exactly the session replay budget series, every one of them", () => {
+  test("is exactly the session replay and ingestion budget series, the product analytics event counts, the Kubernetes cost metrics, the signal session counts and the telemetry usage readings, every one of them", () => {
     expect([...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES].sort()).toEqual(
-      EVERY_BUDGET_METRIC_NAME,
+      EVERY_EXCLUDED_METRIC_NAME,
     );
   });
 
   test("names only series OTLP ingest refuses, so no customer row can be stored under one for free", () => {
     for (const name of TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES) {
-      expect(SessionReplayBudgetMetricTypeUtil.isReservedMetricName(name)).toBe(
-        true,
-      );
+      expect(
+        SessionReplayBudgetMetricTypeUtil.isReservedMetricName(name) ||
+          TelemetryIngestionBudgetMetricTypeUtil.isReservedMetricName(name) ||
+          TelemetryUsageMetricTypeUtil.isReservedMetricName(name) ||
+          isProductAnalyticsDerivedMetricName(name) ||
+          isKubernetesCostMetricName(name) ||
+          isVMwareSwapRateMetricName(name),
+      ).toBe(true);
     }
   });
 
@@ -357,7 +433,7 @@ describe("TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES", () => {
   });
 });
 
-describe("stageTelemetryUsageForProject excludes the budget series from the Metrics scan only", () => {
+describe("stageTelemetryUsageForProject excludes the budget and product analytics series from the Metrics scan only", () => {
   interface StagedRumUsage {
     primaryEntityId: ObjectID;
     primaryEntityType?: ServiceType | undefined;
@@ -450,7 +526,7 @@ describe("stageTelemetryUsageForProject excludes the budget series from the Metr
     jest.restoreAllMocks();
   });
 
-  test("the Metrics scan is told to leave out every budget metric name", async () => {
+  test("the Metrics scan is told to leave out every metric name billing leaves out", async () => {
     await TelemetryUsageBillingService.stageTelemetryUsageForProject({
       projectId: PROJECT_ID,
       productType: ProductType.Metrics,
@@ -465,7 +541,7 @@ describe("stageTelemetryUsageForProject excludes the budget series from the Metr
     } = scans.metrics.mock.calls[0]![0];
 
     expect([...(scanArguments.excludeNames || [])].sort()).toEqual(
-      EVERY_BUDGET_METRIC_NAME,
+      EVERY_EXCLUDED_METRIC_NAME,
     );
     // Nothing else about the scan changed.
     expect(scanArguments.projectId).toBe(PROJECT_ID);
@@ -495,7 +571,8 @@ describe("stageTelemetryUsageForProject excludes the budget series from the Metr
 
   test.each([
     [ProductType.Traces, ["spans", "exceptions"]],
-    [ProductType.Logs, ["logs"]],
+    // And the exceptions found in the logs, billed with them (issue #6590).
+    [ProductType.Logs, ["logs", "exceptions"]],
     [ProductType.SecurityEvents, ["securityEvents"]],
     [ProductType.Profiles, ["profiles", "profileSamples"]],
     [ProductType.SessionReplay, ["sessionReplay"]],

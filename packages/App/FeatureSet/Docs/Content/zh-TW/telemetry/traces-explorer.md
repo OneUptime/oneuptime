@@ -36,8 +36,8 @@ flowchart TB
 
 ## 開始之前
 
-- **正在到達的追蹤。** 使用 [OpenTelemetry](/docs/telemetry/open-telemetry) 檢測你的服務。**設定指南** 分頁會顯示適合你的語言的程式碼。
-- **可以讀取遙測的角色。** Project Owner、Project Admin、Project Member、Viewer、Telemetry Admin、Telemetry Member 或 Telemetry Viewer，或者擁有 Read Telemetry Service Traces 權限的自訂角色。角色的範圍決定你能看到誰的 span：請參閱 [遙測](/docs/permissions/index#遙測)。
+- **正在到達的追蹤。** 使用 [OpenTelemetry](/docs/telemetry/open-telemetry) 檢測你的服務。**設定指南** 分頁會顯示適合你的語言的程式碼。 在第一批資料抵達之前，此頁面會提供 **引導式設定**，引導你從第一批日誌、指標和追蹤一直到針對它們的警示；旁邊的 **傳送您的第一批追蹤** 只開啟設定指南。
+- **可以讀取遙測的角色。** 專案擁有者、專案管理員、專案成員、檢視者、遙測管理員、遙測成員或遙測檢視者，或者擁有 Read Traces 權限的自訂角色。角色的範圍決定你能看到誰的 span：請參閱 [遙測](/docs/permissions/index#遙測)。
 
 ## 尋找請求
 
@@ -150,7 +150,7 @@ OneUptime AI 每天（UTC）最多自行開啟 5 個 Pull Request，每則發現
 ### 查看它做了什麼
 
 - **追蹤 → 人工智慧 → 洞察** 列出 OneUptime 發現的內容，每則發現都附有證據和 **在追蹤中開啟**，它會在 **檢視者** 中開啟這則發現所涉及的、發現當時那一小時的 span。對於失敗的操作，**建立監測器** 會針對其失敗的 span 設定一個追蹤監測器。
-- **追蹤 → 人工智慧 → 日誌** 依最新優先列出每次調查和每個 Pull Request，以及各自的狀態和每次調查的發現。
+- **追蹤 → 人工智慧 → 活動** 依最新優先列出每次調查和每個 Pull Request，以及各自的狀態和每次調查的發現。Pull Request 會顯示其任務在 Code 中目前的狀態：失敗後透過再試一次再次請求的修正不再顯示為失敗，並會顯示它開啟的 Pull Request。
 - 在「程式碼」中，任務會說明是 OneUptime 啟動的，並附有指向其發現的連結，Pull Request 則會說明開啟它的原因。
 
 ## span 到達時會發生什麼
@@ -183,6 +183,6 @@ span 通常在請求結束後一分鐘內到達。點選追蹤頁面上的 **重
 :::cards
 - [搜尋語法](/docs/telemetry/search-syntax): 搜尋框能理解的所有篩選條件。
 - [追蹤監控](/docs/monitor/traces-monitor): 在請求失敗或變慢時收到警示。
-- [例外狀況追蹤](/docs/telemetry/exceptions): 分流你的 span 記錄的錯誤。
+- [例外](/docs/telemetry/exceptions): 分流你的 span 記錄的錯誤。
 - [日誌瀏覽器](/docs/telemetry/logs-explorer): 閱讀一個請求寫下的日誌行。
 :::

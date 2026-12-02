@@ -3,7 +3,7 @@
 Stuur waarschuwingen van [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) naar OneUptime, zodat elke afgaande waarschuwing een incident wordt dat je team met dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Alertmanager post zijn meldingen naar een webhook-ontvanger, dus aan geen van beide kanten hoef je iets te installeren.
 
 :::cards
-- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een Incoming Request-monitor of een eigen workflow.
+- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een monitor voor inkomende verzoeken of een eigen workflow.
 - [Waarschuwingen ontvangen met een monitor](#waarschuwingen-ontvangen-met-een-monitor): Eén incident per waarschuwing, opgelost bij herstel.
 - [Alertmanager configureren](#alertmanager-configureren): Een webhook-ontvanger en de route die hem gebruikt.
 - [Problemen oplossen](#problemen-oplossen): Wanneer waarschuwingen niet aankomen of incidenten open blijven.
@@ -33,19 +33,19 @@ Stel eerst OneUptime in: dat geeft je de URL waar Alertmanager naartoe stuurt.
 
 | Weg | Gebruik hem als |
 | --- | --- |
-| Een Incoming Request-monitor (aanbevolen) | Je wilt dat elke waarschuwing een incident is dat de dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Er valt niets te bouwen. |
+| Een monitor voor inkomende verzoeken (aanbevolen) | Je wilt dat elke waarschuwing een incident is dat de dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Er valt niets te bouwen. |
 | Een workflow met een Webhook-trigger | Je hebt eigen logica nodig: waarschuwingen filteren, ze omvormen of eerst andere systemen aanroepen. Een workflow opent één incident per melding, niet per waarschuwing, en lost het niet op bij herstel. |
 
 Beide krijgen dezelfde JSON van dezelfde ontvanger, dus je kunt met de ene beginnen en later overstappen door één URL in `alertmanager.yml` te wijzigen.
 
 ## Waarschuwingen ontvangen met een monitor
 
-Een [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke melding doet.
+Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke melding doet.
 
 :::steps
 ### De monitor maken
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Incoming Request** onder **Monitortype**, noem hem `Alertmanager` en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Alertmanager` en klik op **Volgende**.
 
 ### Een incident declareren voor elke afgaande waarschuwing
 
@@ -58,13 +58,13 @@ Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor 
 
 ### Eén incident per waarschuwing openen
 
-Open in hetzelfde criterium **Instellingen** en zet **Group incidents and alerts by a payload field** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
+Open in hetzelfde criterium **Instellingen** en zet **Incidenten en waarschuwingen groeperen op een veld uit de payload** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
 
 | Veld | Waarde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Een apart incident openen voor elke…** | `requestBody.alerts[*].fingerprint` |
+| **Veld dat herstel aangeeft** | `requestBody.alerts[*].status` |
+| **Waarde die hersteld betekent** | `resolved` |
 
 ### De monitor weer online brengen
 
@@ -81,12 +81,12 @@ https://oneuptime.com/heartbeat/<secret key>
 Een zelf gehoste installatie heeft een eigen host in plaats van `oneuptime.com`.
 :::
 
-`[*]` leest elke waarschuwing van een melding, dus een melding met drie waarschuwingen kan drie incidenten openen, tot **Max incidents per request** (`100`, tenzij je het wijzigt). De eigen `status` van elke waarschuwing bepaalt wat er met haar incident gebeurt: wanneer één waarschuwing van een melding is opgelost en er nog twee afgaan, wordt alleen het incident van de opgeloste waarschuwing gesloten. Zie [Waarschuwingen uit een ander systeem ontvangen](/docs/monitor/incoming-request-monitor#waarschuwingen-uit-een-ander-systeem-ontvangen) voor wat elke instelling doet.
+`[*]` leest elke waarschuwing van een melding, dus een melding met drie waarschuwingen kan drie incidenten openen, tot **Max. incidenten per verzoek** (`100`, tenzij je het wijzigt). De eigen `status` van elke waarschuwing bepaalt wat er met haar incident gebeurt: wanneer één waarschuwing van een melding is opgelost en er nog twee afgaan, wordt alleen het incident van de opgeloste waarschuwing gesloten. Zie [Waarschuwingen uit een ander systeem ontvangen](/docs/monitor/incoming-request-monitor#waarschuwingen-uit-een-ander-systeem-ontvangen) voor wat elke instelling doet.
 
 > [!WARNING]
 > Groepeer op een waarde die binnen één melding per waarschuwing verschilt. De `fingerprint` van Alertmanager is een hash van de hele labelset van een waarschuwing, dus die verschilt altijd. Een label in de `group_by` van je route verschilt nooit: dat is juist wat de waarschuwingen in één melding zet. Groeperen op `requestBody.alerts[*].labels.alertname` met de route hieronder vouwt elke waarschuwing van een melding samen tot één incident, dat de status van de eerste waarschuwing krijgt.
 
-Koppel de monitor op een OpenStack-cloud ook aan de cloud. De eigen instellingen van een Incoming Request-monitor noemen geen cloud, dus zijn incidenten komen onder **Incidenten** terecht en niet bij de cloud. Open **Overzicht → Gekoppelde resources** van de monitor en voeg de OpenStack-cloud toe: elk incident staat dan ook op de pagina **Incidenten** van die cloud. [OpenStack per deploymenttool](/docs/telemetry/openstack-deployment-tools) heeft de receiver voor elke tool die een Alertmanager draait, op de plek waar die tool hem leest.
+Koppel de monitor op een OpenStack-cloud ook aan de cloud. De eigen instellingen van een monitor voor inkomende verzoeken noemen geen cloud, dus zijn incidenten komen onder **Incidenten** terecht en niet bij de cloud. Open **Overzicht → Gekoppelde resources** van de monitor en voeg de OpenStack-cloud toe: elk incident staat dan ook op de pagina **Incidenten** van die cloud. [OpenStack per deploymenttool](/docs/telemetry/openstack-deployment-tools) heeft de receiver voor elke tool die een Alertmanager draait, op de plek waar die tool hem leest.
 
 ## De incidenten een naam geven
 
@@ -193,11 +193,11 @@ Klik op het gestippelde blok **Kies wat deze workflow start** en kies **Webhook*
 
 ### Controleren dat de melding afgaat
 
-Klik op **Component toevoegen**, voeg een blok **If / Else** toe en verbind de punt **Out** van de trigger ermee. Zet **Value to check** op `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** op **is equal to** en **Compare with** op `firing`.
+Klik op **Component toevoegen**, voeg een blok **Als / Anders** toe en verbind de punt **Uitgaand** van de trigger ermee. Zet **Te controleren waarde** op `{{local.components.webhook-1.returnValues.request-body.status}}`, **Vergelijking** op **is gelijk aan** en **Vergelijken met** op `firing`.
 
 ### Het incident declareren
 
-Voeg een blok **Create One Incident** toe en verbind de kant **Yes** van het blok **If / Else** ermee. Kies onder **Incident Template** een sjabloon dat de ernst en het bereikbaarheidsbeleid instelt dat moet worden opgeroepen (zie [Incidentsjablonen](/docs/incidents/settings#incidentsjablonen)). Stel onder **JSON Object** in wat van Alertmanager komt:
+Voeg een blok **Incident aanmaken (één record)** toe en verbind de kant **Ja** van het blok **Als / Anders** ermee. Kies onder **Incidentsjabloon** een sjabloon dat de ernst en het bereikbaarheidsbeleid instelt dat moet worden opgeroepen (zie [Incidentsjablonen](/docs/incidents/settings#incidentsjablonen)). Stel onder **JSON-object** in wat van Alertmanager komt:
 
 ```json
 {
@@ -206,14 +206,14 @@ Voeg een blok **Create One Incident** toe en verbind de kant **Yes** van het blo
 }
 ```
 
-Zonder sjabloon moet **JSON Object** ook `incidentSeverityId` bevatten, de ID van een van de incidenternstniveaus van het project.
+Zonder sjabloon moet **JSON-object** ook `incidentSeverityId` bevatten, de ID van een van de incidenternstniveaus van het project.
 
 ### De workflow inschakelen
 
 Zet **Ingeschakeld** aan bovenaan de **Bouwer**. Een uitgeschakelde workflow antwoordt Alertmanager met `400`.
 :::
 
-Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **No** van het blok **If / Else**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
+Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **Nee** van het blok **Als / Anders**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
 
 ## Alertmanager zelf bewaken
 
@@ -222,7 +222,7 @@ Geen van beide wegen merkt het wanneer Prometheus of Alertmanager stopt met werk
 :::steps
 ### De watchdog-monitor maken
 
-Maak een tweede Incoming Request-monitor, met de naam `Alertmanager watchdog`. Zet het filter van het eerste criterium, het criterium dat de monitor offline zet, op **Incoming Request**, **Not Recieved In Minutes**, `10`, en het filter van het tweede criterium op **Incoming Request**, **Recieved In Minutes**, `10`. Het dashboard spelt beide zo. Kopieer de **Heartbeat URL** van de nieuwe monitor.
+Maak een tweede monitor voor inkomende verzoeken, met de naam `Alertmanager watchdog`. Zet het filter van het eerste criterium, het criterium dat de monitor offline zet, op **Inkomende aanvraag**, **Niet ontvangen in minuten**, `10`, en het filter van het tweede criterium op **Inkomende aanvraag**, **Ontvangen in minuten**, `10`. Het dashboard spelt beide zo. Kopieer de **Heartbeat URL** van de nieuwe monitor.
 
 ### De watchdog-waarschuwing ernaartoe sturen
 
@@ -264,9 +264,9 @@ Wanneer de watchdog-waarschuwing tien minuten niet is aangekomen, gaat de watchd
 :::details Incidenten gaan open maar worden nooit opgelost
 - Controleer dat geen enkele ontvanger `send_resolved: false` instelt: dan stuurt Alertmanager nooit een herstel.
 - Het incident van het criterium heeft **Incident automatisch oplossen** nodig, onder **Meer velden**.
-- **Field that signals recovery** moet `requestBody.alerts[*].status` zijn, en **Value that means recovered** precies `resolved`. De vergelijking is hoofdlettergevoelig.
-- Waarschuwingen van een melding boven **Max incidents per request** worden helemaal niet gelezen, dus hun herstel gaat ook verloren.
-- Een herstel dat in een uitbarsting is overgeslagen (zie hieronder) laat zijn incident voorgoed open: Alertmanager herhaalt afgaande waarschuwingen, maar nooit een herstel. Los zo'n incident met de hand op.
+- **Veld dat herstel aangeeft** moet `requestBody.alerts[*].status` zijn, en **Waarde die hersteld betekent** precies `resolved`. De vergelijking is hoofdlettergevoelig.
+- Waarschuwingen van een melding boven **Max. incidenten per verzoek** worden helemaal niet gelezen, dus hun herstel gaat ook verloren.
+- Een herstel dat is overgeslagen omdat er te veel meldingen wachtten (zie hieronder) laat zijn incident voorgoed open: Alertmanager herhaalt afgaande waarschuwingen, maar nooit een herstel. Los zo'n incident met de hand op.
 :::
 
 :::details Er gaat geen incident open
@@ -282,11 +282,11 @@ Een verwijzing naar een veld dat de melding niet heeft, blijft staan zoals ze ge
 :::
 
 :::details Te veel incidenten
-Groepeer je route op minder labels, of verhoog `group_interval`, zodat Alertmanager samenhangende waarschuwingen samen stuurt. Een lagere **Max incidents per request** beperkt de incidenten van één melding, maar waarschuwingen boven de grens worden niet gelezen, dus hun herstel gaat ook verloren.
+Groepeer je route op minder labels, of verhoog `group_interval`, zodat Alertmanager samenhangende waarschuwingen samen stuurt. Een lagere **Max. incidenten per verzoek** beperkt de incidenten van één melding, maar waarschuwingen boven de grens worden niet gelezen, dus hun herstel gaat ook verloren.
 :::
 
-:::details Meldingen worden tijdens een uitbarsting overgeslagen
-Wanneer een nieuwer verzoek een monitor bereikt voordat een eerder verzoek is geëvalueerd, evalueert OneUptime alleen het nieuwste, zodat één afzender een monitor niet kan overspoelen. De laatste melding van een uitbarsting wordt altijd geëvalueerd, maar een eerdere over andere waarschuwingen kan worden overgeslagen, omdat Alertmanager elke groep naar dezelfde URL stuurt. Verhoog `group_wait` en `group_interval` om de meldingen te spreiden. Zet op een zelf gehoste installatie `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` in de omgeving van de OneUptime-app om elk verzoek te evalueren.
+:::details Een uitbarsting van meldingen
+Een monitor waarvan het criterium groepeert op een veld, zoals deze handleiding het instelt, toetst elke melding die hij krijgt, één tegelijk en in de volgorde van binnenkomst, dus een uitbarsting van afgaande en opgeloste waarschuwingen opent en lost het incident van elke waarschuwing op. Tot 1.000 meldingen, of 16 MB ervan, wachten op hun toetsing; daarboven worden de oudste wachtende overgeslagen, en de kaart **Monitorsamenvatting** zegt hoeveel. Verhoog `group_wait` en `group_interval` om minder, grotere meldingen te sturen. Een monitor zonder groepering toetst alleen de nieuwste melding die op hem wacht.
 :::
 
 ## Beveiliging

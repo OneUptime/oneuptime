@@ -20,6 +20,7 @@ export const AUTHORING: string = "dashboards/authoring";
 export const WIDGETS: string = "dashboards/widgets";
 export const VARIABLES: string = "dashboards/variables";
 export const DATA_SOURCES: string = "dashboards/data-sources";
+export const IMPORT: string = "dashboards/import";
 export const SHARING: string = "dashboards/sharing";
 export const PLAYLISTS: string = "dashboards/playlists";
 export const CONFIGURATION: string = "dashboards/configuration";
@@ -31,6 +32,7 @@ export const DASHBOARDS_PAGES: ReadonlyArray<DashboardsDocsPageEntry> = [
   { page: WIDGETS, navTitle: "Dashboard Widgets" },
   { page: VARIABLES, navTitle: "Dashboard Variables & Filters" },
   { page: DATA_SOURCES, navTitle: "External Data Sources" },
+  { page: IMPORT, navTitle: "Import from Grafana and Datadog" },
   { page: SHARING, navTitle: "Sharing & Public Dashboards" },
   { page: PLAYLISTS, navTitle: "Dashboard Playlists" },
   { page: CONFIGURATION, navTitle: "Dashboard Configuration & Permissions" },
@@ -46,7 +48,6 @@ export const CREATE_BUTTONS: Readonly<Record<string, ReadonlyArray<string>>> = {
   [DASHBOARDS_INDEX]: ["Create Dashboard"],
   [AUTHORING]: ["Create Dashboard"],
   [DATA_SOURCES]: ["Create Data Source"],
-  [SHARING]: ["Create Dashboard Domain"],
   [PLAYLISTS]: ["Create Playlist"],
 };
 
@@ -93,27 +94,19 @@ export const PERMISSION_NAMES: Readonly<Record<string, ReadonlyArray<string>>> =
  * keeps them as written:
  *
  *   - the toolbar's ⋯ menu, a symbol in every language;
- *   - widget settings and options with no locale key, which the settings
- *     form and its dropdowns draw as the widget's code writes them;
  *   - the public dashboard's Access Denied page, an app with no locale.
+ *
+ * The widget settings and options (Chart Type, Reduce, ...) were here until
+ * every Dashboard locale worded them, as the settings form draws them now:
+ * each page names them as its Dashboard does.
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
     [DASHBOARDS_INDEX]: ["⋯"],
     [AUTHORING]: ["⋯"],
-    [WIDGETS]: [
-      "Chart Type",
-      "Additional Queries",
-      "Trend Direction",
-      "Metrics & Columns",
-      "Reduce across time",
-      "Run JavaScript",
-      "Open links in a new tab",
-      "Allow forms to submit",
-      "Tile",
-    ],
+    [WIDGETS]: [],
     [VARIABLES]: [],
-    [DATA_SOURCES]: ["Reduce"],
+    [DATA_SOURCES]: [],
     [SHARING]: ["Access Denied"],
   };
 
@@ -158,11 +151,11 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "SQL stays read-only.",
     "Credentials are write-only.",
     "Addresses are checked.",
-    "Public dashboards never run them.",
+    "Public dashboards run only what you saved.",
   ],
   [SHARING]: [
     "Add the domain",
-    "Add its CNAME record",
+    "Add its DNS records",
     "The free SSL certificate is issued automatically",
     "The record is not found yet.",
     "The record is found.",

@@ -9,24 +9,17 @@ import {
 } from "@jest/globals";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
-import PermissionPicker from "../../../../UI/Components/Forms/Fields/PermissionPicker";
+import PermissionPicker, {
+  PERMISSION_NOT_GRANTABLE_REASON,
+} from "../../../../UI/Components/Forms/Fields/PermissionPicker";
+import GrantablePermission from "../../../../UI/Utils/GrantablePermission";
 import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../../Types/Permission";
+import { getJestSpyOn } from "../../../Spy";
 
-/*
- * THE FULL LIST OF PERMISSIONS (Forms/Fields/PermissionPicker), behind Add
- * Permission on a team's and a custom role's page.
- *
- * Opened on a permission already picked - Edit on a row - it showed that
- * permission's group from the top: "Read Telemetry Service Log" sat some
- * hundred rows down the Telemetry list, out of sight, and nothing said which
- * row was the pick to anyone not seeing the tint (custom roles UI review).
- * The pick is now pressed (aria-pressed), and the list scrolls to it once,
- * so a person looking at the dialog sees it; picking another row neither
- * jumps nor scrolls.
- */
+let mockTranslations: Record<string, string> = {};
 
 jest.mock("../../../../UI/Utils/Translation", () => {
   return {
@@ -34,7 +27,11 @@ jest.mock("../../../../UI/Utils/Translation", () => {
     default: () => {
       return {
         translateString: (value: string | undefined): string | undefined => {
-          return value;
+          if (!value) {
+            return value;
+          }
+
+          return mockTranslations[value] || value;
         },
         translateValue: (value: unknown): unknown => {
           return value;
@@ -216,5 +213,307 @@ describe("the full list of permissions", () => {
     // The first group is the project's: Project Owner would be listed there.
     expect(findRow(Permission.ProjectOwner)).toBeNull();
     expect(rowOf(Permission.ProjectAdmin)).toBeInTheDocument();
+  });
+});
+
+/*
+ * The four Service Telemetry Link permissions guard nothing (#7637), so the
+ * Services group no longer lists them, and no search finds them - while the
+ * group's permissions that guard something are listed as before.
+ */
+describe("the Services group", () => {
+  const RETIRED: Array<Permission> = [
+    Permission.CreateServiceTelemetryService,
+    Permission.ReadServiceTelemetryService,
+    Permission.EditServiceTelemetryService,
+    Permission.DeleteServiceTelemetryService,
+  ];
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  test("lists the service permissions, and no Service Telemetry Link one", () => {
+    // Opened on Read Service: its group, Services, is the one shown.
+    render(
+      <PermissionPicker
+        onChange={() => {}}
+        initialValue={Permission.ReadService}
+      />,
+    );
+
+    for (const permission of [
+      Permission.CreateService,
+      Permission.ReadService,
+      Permission.EditService,
+      Permission.DeleteService,
+    ]) {
+      expect(rowOf(permission)).toBeInTheDocument();
+    }
+
+    for (const permission of RETIRED) {
+      expect({ permission, row: findRow(permission) }).toEqual({
+        permission,
+        row: null,
+      });
+    }
+
+    expect(screen.queryByText(/Service Telemetry Link/)).toBeNull();
+  });
+
+  // Each group in the side list, with the count it shows beside its name.
+  function groupCounts(): Record<string, string> {
+    const counts: Record<string, string> = {};
+
+    for (const button of screen.getAllByRole("button")) {
+      const name: Element | null = button.querySelector("span.truncate");
+
+      if (name) {
+        counts[name.textContent || ""] =
+          button.querySelectorAll("span")[1]?.textContent || "";
+      }
+    }
+
+    return counts;
+  }
+
+  test("a search for them finds none, in any group", () => {
+    // Opened on Read Service, so the search reads the Services group.
+    render(
+      <PermissionPicker
+        onChange={() => {}}
+        initialValue={Permission.ReadService}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("Search permissions..."), {
+      target: { value: "Telemetry Link" },
+    });
+
+    for (const permission of RETIRED) {
+      expect(findRow(permission)).toBeNull();
+    }
+    expect(screen.queryByText(/Service Telemetry Link/)).toBeNull();
+    expect(
+      screen.getByText("No permissions match your search."),
+    ).toBeInTheDocument();
+
+    const counts: Record<string, string> = groupCounts();
+    expect(counts["Services"]).toBe("0");
+    expect(
+      Object.values(counts).every((count: string): boolean => {
+        return count === "0";
+      }),
+    ).toBe(true);
+
+    // The search itself works: a service permission is found by its name.
+    fireEvent.change(screen.getByPlaceholderText("Search permissions..."), {
+      target: { value: "Read Service" },
+    });
+    expect(rowOf(Permission.ReadService)).toBeInTheDocument();
+    expect(Number(groupCounts()["Services"])).toBeGreaterThan(0);
+  });
+});
+
+/*
+ * OneUptime issue #8451: the maintenance event feed's permissions were called "Scheduled
+ * Maintenance Log", so a search for "feed" found every feed's permissions but these two.
+ */
+describe("the Scheduled Maintenance group's feed permissions", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  // Each group in the side list, with the count it shows beside its name.
+  function groupCounts(): Record<string, string> {
+    const counts: Record<string, string> = {};
+
+    for (const button of screen.getAllByRole("button")) {
+      const name: Element | null = button.querySelector("span.truncate");
+
+      if (name) {
+        counts[name.textContent || ""] =
+          button.querySelectorAll("span")[1]?.textContent || "";
+      }
+    }
+
+    return counts;
+  }
+
+  function search(query: string): void {
+    fireEvent.change(screen.getByPlaceholderText("Search permissions..."), {
+      target: { value: query },
+    });
+  }
+
+  function renderOnTheFeed(): void {
+    render(
+      <PermissionPicker
+        onChange={() => {}}
+        initialValue={Permission.ReadScheduledMaintenanceFeed}
+      />,
+    );
+  }
+
+  test("are listed in their group as Create and Read Scheduled Maintenance Feed", () => {
+    renderOnTheFeed();
+
+    expect(rowOf(Permission.CreateScheduledMaintenanceFeed)).toHaveTextContent(
+      "Create Scheduled Maintenance Feed",
+    );
+    expect(rowOf(Permission.ReadScheduledMaintenanceFeed)).toHaveTextContent(
+      "Read Scheduled Maintenance Feed",
+    );
+    // The retired Edit one is never offered.
+    expect(findRow(Permission.EditScheduledMaintenanceFeed)).toBeNull();
+    expect(screen.queryByText(/Scheduled Maintenance Log$/)).toBeNull();
+  });
+
+  test("a search for 'feed' finds them in the Scheduled Maintenance group, as it finds every other feed's", () => {
+    renderOnTheFeed();
+    search("feed");
+
+    expect(
+      rowOf(Permission.CreateScheduledMaintenanceFeed),
+    ).toBeInTheDocument();
+    expect(rowOf(Permission.ReadScheduledMaintenanceFeed)).toBeInTheDocument();
+
+    const counts: Record<string, string> = groupCounts();
+
+    expect(Number(counts["Scheduled Maintenance"])).toBeGreaterThanOrEqual(2);
+    expect(Number(counts["Incident"])).toBeGreaterThanOrEqual(2);
+  });
+
+  test("someone who knew them by their old name still finds them", () => {
+    renderOnTheFeed();
+    search("Scheduled Maintenance Log");
+
+    expect(
+      rowOf(Permission.CreateScheduledMaintenanceFeed),
+    ).toBeInTheDocument();
+    expect(rowOf(Permission.ReadScheduledMaintenanceFeed)).toBeInTheDocument();
+    expect(groupCounts()["Scheduled Maintenance"]).toBe("2");
+  });
+});
+
+describe("multi-select, grant ceiling enforcement, and localized search (#11685)", () => {
+  afterEach(() => {
+    mockTranslations = {};
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  test("multi-select mode lets users pick multiple permissions, remove one, or clear all", () => {
+    const multiSnapshots: Array<Array<Permission>> = [];
+    const singleSnapshots: Array<Permission | null> = [];
+
+    render(
+      <PermissionPicker
+        isMultiSelect={true}
+        onChange={(value: Permission | null): void => {
+          singleSnapshots.push(value);
+        }}
+        onMultiChange={(values: Array<Permission>): void => {
+          multiSnapshots.push(values);
+        }}
+        initialValue={Permission.ReadService}
+      />,
+    );
+
+    expect(
+      screen.getByTestId("permission-picker-selected-bar"),
+    ).toHaveTextContent("1 permission selected");
+
+    fireEvent.click(rowOf(Permission.CreateService));
+    fireEvent.click(rowOf(Permission.EditService));
+
+    expect(multiSnapshots[multiSnapshots.length - 1]).toEqual([
+      Permission.ReadService,
+      Permission.CreateService,
+      Permission.EditService,
+    ]);
+    expect(singleSnapshots[singleSnapshots.length - 1]).toBe(
+      Permission.ReadService,
+    );
+    expect(
+      screen.getByTestId("permission-picker-selected-bar"),
+    ).toHaveTextContent("3 permissions selected");
+
+    // Removing a chip removes just that permission.
+    fireEvent.click(
+      screen.getByTestId(
+        `permission-picker-selected-${Permission.CreateService}`,
+      ),
+    );
+    expect(multiSnapshots[multiSnapshots.length - 1]).toEqual([
+      Permission.ReadService,
+      Permission.EditService,
+    ]);
+
+    // Clear all empties the selection.
+    fireEvent.click(screen.getByTestId("permission-picker-clear-all"));
+    expect(multiSnapshots[multiSnapshots.length - 1]).toEqual([]);
+    expect(singleSnapshots[singleSnapshots.length - 1]).toBeNull();
+    expect(screen.queryByTestId("permission-picker-selected-bar")).toBeNull();
+  });
+
+  test("enforces GrantablePermission inline, disabling ungrantable permissions with explanation", () => {
+    getJestSpyOn(GrantablePermission, "canCurrentUserGrant").mockImplementation(
+      (permission: Permission): boolean => {
+        return permission === Permission.ReadService;
+      },
+    );
+
+    const picks: Array<Permission | null> = [];
+
+    render(
+      <PermissionPicker
+        enforceGrantCeiling={true}
+        initialValue={Permission.ReadService}
+        onChange={(value: Permission | null): void => {
+          picks.push(value);
+        }}
+      />,
+    );
+
+    const allowedRow: HTMLElement = rowOf(Permission.ReadService);
+    const blockedRow: HTMLElement = rowOf(Permission.DeleteService);
+
+    expect(allowedRow).not.toBeDisabled();
+    expect(blockedRow).toBeDisabled();
+    expect(blockedRow).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByTestId(
+        `permission-picker-locked-${Permission.DeleteService}`,
+      ),
+    ).toHaveTextContent(PERMISSION_NOT_GRANTABLE_REASON);
+
+    fireEvent.click(blockedRow);
+    expect(picks).toEqual([]);
+  });
+
+  test("translates group names, permission titles, and descriptions and matches localized searches", () => {
+    mockTranslations = {
+      Services: "Dienste",
+      "Read Service": "Dienst lesen",
+      "Allows reading services in the project.":
+        "Erlaubt das Lesen von Diensten im Projekt.",
+    };
+
+    render(
+      <PermissionPicker
+        onChange={() => {}}
+        initialValue={Permission.ReadService}
+      />,
+    );
+
+    expect(screen.getByText("Dienste")).toBeInTheDocument();
+    expect(screen.getByText("Dienst lesen")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("Search permissions..."), {
+      target: { value: "Dienst lesen" },
+    });
+
+    expect(screen.getByText("Dienst lesen")).toBeInTheDocument();
   });
 });

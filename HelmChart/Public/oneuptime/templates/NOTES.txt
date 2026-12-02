@@ -3,19 +3,22 @@
   and that the first account to sign up becomes its admin. host is the one
   address OneUptime serves its own pages at - every other address is taken
   for a status page's custom domain - so while it is still localhost, how to
-  set it is said too (tests/notes-first-run_test.yaml).
+  set it is said too (tests/notes-first-run_test.yaml). No address is printed
+  for an IPv6 host without brackets, which the chart refuses
+  (oneuptime.validateHost).
 */ -}}
+{{- include "oneuptime.validateHost" $ -}}
 OneUptime is installed. Its pods take a few minutes to start; watch them with:
 
   kubectl get pods --namespace {{ $.Release.Namespace }}
 
 Then open {{ $.Values.httpProtocol | default "http" }}://{{ $.Values.host }} and sign up. The first account becomes the admin of this OneUptime.
-{{- if has (lower (toString $.Values.host)) (list "localhost" "127.0.0.1") }}
+{{- if has (lower (toString $.Values.host)) (list "localhost" "127.0.0.1" "[::1]") }}
 
 host is {{ $.Values.host }}, so only this computer can open OneUptime. To open it from other computers, set host to the address people will use: a domain name that points at the nginx service, or the service's external IP address, which this shows once it has one:
 
   kubectl get svc --namespace {{ $.Release.Namespace }} {{ $.Release.Name }}-nginx
-  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reuse-values --set host=<that address>
+  helm upgrade {{ $.Release.Name }} oneuptime/oneuptime --namespace {{ $.Release.Namespace }} --reset-then-reuse-values --set host=<that address>
 {{- end }}
 {{- $legacyCacheKeys := list }}
 {{- if .Values.redis }}{{- $legacyCacheKeys = append $legacyCacheKeys "redis" }}{{- end }}
@@ -112,8 +115,8 @@ IGNORED VALUES: {{ join ", " $ignoredPrivateNetworkValues }}
 
 billing.enabled is true, so these chart probes -- global probes shared by every
 project on this instance -- stay public-only: their API, Website, External
-Status Page and Custom JavaScript Code monitors still refuse private network
-addresses, and each probe logs a warning at startup. To monitor an internal
+Status Page, Custom JavaScript Code and Synthetic monitors still refuse private
+network addresses, and each probe logs a warning at startup. To monitor an internal
 target, deploy a private probe on that network and select it on the monitor.
 {{- else }}
 
@@ -207,6 +210,26 @@ raise startupProbe.failureThreshold.
 {{- end }}
 {{- end }}
 {{- /*
+  An HPA measures CPU and memory utilization against the pods' requests, and
+  cannot use a target its pods do not request. The chart cannot see requests
+  a cluster adds by itself (a LimitRange, GKE Autopilot), so it says so here
+  instead of leaving the HPA out (oneuptime.autoscalerRequestWarnings,
+  tests/hpa-request-warning_test.yaml).
+*/}}
+{{- $unmeasurableAutoscalers := include "oneuptime.autoscalerRequestWarnings" . }}
+{{- if $unmeasurableAutoscalers }}
+
+WARNING: some services autoscale on a resource their pods do not request:
+{{ $unmeasurableAutoscalers }}
+
+A HorizontalPodAutoscaler measures utilization against the pods' requests, so
+it cannot measure these. It then never scales the service down, and does not
+scale it at all when it can measure nothing. Set the requests listed (a limit
+works too: Kubernetes copies it to the request) and run helm upgrade. If your
+cluster gives pods default requests itself, such as a LimitRange or GKE
+Autopilot, autoscaling already works and you can ignore this.
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'
@@ -217,7 +240,7 @@ raise startupProbe.failureThreshold.
   nginx.service.externalTrafficPolicy names a choice.
 */}}
 {{- $gatewayServiceType := default "ClusterIP" .Values.nginx.service.type }}
-{{- if and (or (has $gatewayServiceType (list "LoadBalancer" "NodePort")) .Values.nginx.service.externalIPs) (not .Values.nginx.service.externalTrafficPolicy) }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) (or (has $gatewayServiceType (list "LoadBalancer" "NodePort")) .Values.nginx.service.externalIPs) (not .Values.nginx.service.externalTrafficPolicy) }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 
@@ -239,6 +262,35 @@ the address from the cluster either way: docs/configuration.md in the chart,
 
 To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
 {{- end }}
+{{- /*
+  nginx.http2: false turns HTTP/2 off for host on the gateway, for when nginx
+  fixes a vulnerability in HTTP/2 and OneUptime cannot be upgraded yet
+  (#9846). Every helm upgrade keeps it off until it is set back, and OTLP
+  over gRPC to host is refused meanwhile, so the notes say so at every
+  install and upgrade while it is off (#9973): the upgrade that brings a
+  fixed nginx is the time to set it back. Only where it changes anything: a
+  gateway this chart runs, which serves host over HTTPS itself
+  (ssl.provision, with a host to name the certificate by); otherwise it
+  speaks HTTP/1.1 alone. false is read as templates/nginx.yaml reads it, and
+  host without its port as the gateway names it
+  (tests/notes-nginx-http2_test.yaml).
+*/}}
+{{- $http2Host := trim (toString (default "" .Values.host)) }}
+{{- $gatewayProvisionsSsl := and (kindIs "map" .Values.ssl) .Values.ssl.provision }}
+{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayProvisionsSsl $http2Host (eq (toString .Values.nginx.http2) "false") }}
+{{- if hasPrefix "[" $http2Host }}
+{{- $http2Host = regexReplaceAll `^(\[[^\]]*\]).*$` $http2Host "${1}" }}
+{{- else }}
+{{- $http2Host = regexReplaceAll `:[0-9]*$` $http2Host "" }}
+{{- end }}
+
+HTTP/2 is off for {{ $http2Host }} (nginx.http2: false), so OTLP over gRPC to it is refused.
+
+Upgrades keep it off: once the gateway runs a fixed nginx, set
+nginx.http2: true in your values and run helm upgrade. OTLP over HTTP and
+browsers keep working over HTTP/1.1 meanwhile. Details:
+https://oneuptime.com/docs/self-hosted/hardening
+{{- end }}
 {{- if .Values.vllm.enabled }}
 
 vLLM (local LLM server) is enabled. Its OpenAI-compatible endpoint inside the cluster is:
@@ -255,6 +307,37 @@ To use it with OneUptime AI features, go to AI Agents > LLM Providers > Create L
 - Model Name: {{ if .Values.vllm.servedModelName }}{{ .Values.vllm.servedModelName }}{{ else }}{{ .Values.vllm.model }}{{ end }}
 - API Key: the value of vllm.apiKey{{ if not .Values.vllm.apiKey }} (not set, so any placeholder value works){{ end }}
 {{- end }}
+{{- end }}
+
+{{- /*
+  GitOps (`helm template` / Argo CD / Flux) notice when secrets are
+  auto-generated via randAlphaNum: Helm's `lookup` function returns empty during
+  client-side rendering, so generated keys would change on every render and
+  corrupt encrypted columns or mismatch running databases.
+*/ -}}
+{{- $autoGeneratedSecrets := list }}
+{{- if and (not .Values.oneuptimeSecret) (not (((.Values.externalSecrets).oneuptimeSecret).existingSecret).name) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "externalSecrets.oneuptimeSecret.existingSecret" }}
+{{- end }}
+{{- if and (not .Values.encryptionSecret) (not (((.Values.externalSecrets).encryptionSecret).existingSecret).name) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "externalSecrets.encryptionSecret.existingSecret" }}
+{{- end }}
+{{- if and (not .Values.registerProbeKey) (not (((.Values.externalSecrets).registerProbeKey).existingSecret).name) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "externalSecrets.registerProbeKey.existingSecret" }}
+{{- end }}
+{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) (not .Values.postgresql.auth.postgresPassword) (not .Values.postgresql.auth.password) (not (include "oneuptime.postgresql.existingSecretName" .)) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "postgresql.auth.existingSecret" }}
+{{- end }}
+{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) (not .Values.clickhouse.auth.password) (not (.Values.clickhouse.auth.existingSecret).name) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "clickhouse.auth.existingSecret" }}
+{{- end }}
+{{- $valkeyForNotes := include "oneuptime.valkey" . | fromYaml }}
+{{- if and $valkeyForNotes.enabled (not $valkeyForNotes.auth.password) (not ($valkeyForNotes.auth.existingSecret).name) }}
+{{- $autoGeneratedSecrets = append $autoGeneratedSecrets "valkey.auth.existingSecret" }}
+{{- end }}
+{{- if $autoGeneratedSecrets }}
+
+Note for GitOps (Argo CD / Flux / helm template): some secrets are auto-generated because no explicit value or existingSecret was supplied ({{ join ", " $autoGeneratedSecrets }}). Under `helm template`, `lookup` cannot read live cluster Secrets so auto-generated keys are re-randomized on every render. Supply existing Secrets for those fields before deploying with GitOps.
 {{- end }}
 
 🚀 OneUptime is deployed! 🚀

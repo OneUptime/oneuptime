@@ -32,6 +32,8 @@ import DataAssetOwnerTeamService from "../../../Services/DataAssetOwnerTeamServi
 import DataAssetOwnerUserService from "../../../Services/DataAssetOwnerUserService";
 import DataStoreOwnerTeamService from "../../../Services/DataStoreOwnerTeamService";
 import DataStoreOwnerUserService from "../../../Services/DataStoreOwnerUserService";
+import DataPipelineOwnerTeamService from "../../../Services/DataPipelineOwnerTeamService";
+import DataPipelineOwnerUserService from "../../../Services/DataPipelineOwnerUserService";
 import RumApplicationOwnerTeamService from "../../../Services/RumApplicationOwnerTeamService";
 import RumApplicationOwnerUserService from "../../../Services/RumApplicationOwnerUserService";
 import ProxmoxClusterOwnerTeamService from "../../../Services/ProxmoxClusterOwnerTeamService";
@@ -46,6 +48,8 @@ import DockerSwarmClusterOwnerTeamService from "../../../Services/DockerSwarmClu
 import DockerSwarmClusterOwnerUserService from "../../../Services/DockerSwarmClusterOwnerUserService";
 import VMwareVCenterOwnerTeamService from "../../../Services/VMwareVCenterOwnerTeamService";
 import VMwareVCenterOwnerUserService from "../../../Services/VMwareVCenterOwnerUserService";
+import XcpNgPoolOwnerTeamService from "../../../Services/XcpNgPoolOwnerTeamService";
+import XcpNgPoolOwnerUserService from "../../../Services/XcpNgPoolOwnerUserService";
 import DatabaseServerOwnerTeamService from "../../../Services/DatabaseServerOwnerTeamService";
 import DatabaseServerOwnerUserService from "../../../Services/DatabaseServerOwnerUserService";
 import MessageQueueOwnerTeamService from "../../../Services/MessageQueueOwnerTeamService";
@@ -54,6 +58,8 @@ import IoTFleetOwnerTeamService from "../../../Services/IoTFleetOwnerTeamService
 import IoTFleetOwnerUserService from "../../../Services/IoTFleetOwnerUserService";
 import NetworkDeviceOwnerTeamService from "../../../Services/NetworkDeviceOwnerTeamService";
 import NetworkDeviceOwnerUserService from "../../../Services/NetworkDeviceOwnerUserService";
+import NetworkSiteOwnerTeamService from "../../../Services/NetworkSiteOwnerTeamService";
+import NetworkSiteOwnerUserService from "../../../Services/NetworkSiteOwnerUserService";
 import StatusPageOwnerTeamService from "../../../Services/StatusPageOwnerTeamService";
 import StatusPageOwnerUserService from "../../../Services/StatusPageOwnerUserService";
 import WorkflowOwnerTeamService from "../../../Services/WorkflowOwnerTeamService";
@@ -78,6 +84,8 @@ import RunnerOwnerTeamService from "../../../Services/RunnerOwnerTeamService";
 import RunnerOwnerUserService from "../../../Services/RunnerOwnerUserService";
 import AIAgentOwnerTeamService from "../../../Services/AIAgentOwnerTeamService";
 import AIAgentOwnerUserService from "../../../Services/AIAgentOwnerUserService";
+import TeamOwnerTeamService from "../../../Services/TeamOwnerTeamService";
+import TeamOwnerUserService from "../../../Services/TeamOwnerUserService";
 /*
  * The resources whose ids can appear in a telemetry row's polymorphic
  * serviceId also expose their own service (for label-scope resolution).
@@ -100,6 +108,7 @@ import CephClusterService from "../../../Services/CephClusterService";
 import StorageArrayService from "../../../Services/StorageArrayService";
 import DockerSwarmClusterService from "../../../Services/DockerSwarmClusterService";
 import VMwareVCenterService from "../../../Services/VMwareVCenterService";
+import XcpNgPoolService from "../../../Services/XcpNgPoolService";
 import DatabaseServerService from "../../../Services/DatabaseServerService";
 import IoTFleetService from "../../../Services/IoTFleetService";
 import NetworkDeviceService from "../../../Services/NetworkDeviceService";
@@ -341,6 +350,20 @@ const ownerTableRegistry: Map<string, OwnerTablePair> = new Map<
     },
   ],
   [
+    /*
+     * A data pipeline (#6551): its runs take their owners from it
+     * (DataPipelineRun's @OwnedThrough). Its metrics name the pipeline in an
+     * attribute, never a telemetry row's serviceId.
+     */
+    "DataPipeline",
+    {
+      ownerUserService: DataPipelineOwnerUserService,
+      ownerTeamService: DataPipelineOwnerTeamService,
+      fkColumn: "dataPipelineId",
+      canOwnTelemetry: false,
+    },
+  ],
+  [
     "RumApplication",
     {
       ownerUserService: RumApplicationOwnerUserService,
@@ -408,6 +431,21 @@ const ownerTableRegistry: Map<string, OwnerTablePair> = new Map<
       fkColumn: "vmwareVCenterId",
       canOwnTelemetry: true,
       modelService: VMwareVCenterService,
+    },
+  ],
+  [
+    /*
+     * Ingest stamps the pool's id on every row of its telemetry (serviceType
+     * XcpNgPool), so owning a pool grants its metrics, as a Proxmox
+     * cluster's or a vCenter's owners are granted theirs.
+     */
+    "XcpNgPool",
+    {
+      ownerUserService: XcpNgPoolOwnerUserService,
+      ownerTeamService: XcpNgPoolOwnerTeamService,
+      fkColumn: "xcpNgPoolId",
+      canOwnTelemetry: true,
+      modelService: XcpNgPoolService,
     },
   ],
   [
@@ -564,6 +602,22 @@ const ownerTableRegistry: Map<string, OwnerTablePair> = new Map<
   ],
   [
     /*
+     * A network site (#10188): a device is put in one, a site under another,
+     * a site link, an endpoint, a rule and a maintenance event name one, and
+     * the Sites page draws the whole tree - its parents too. So, like a
+     * probe, every reader of sites reads every one; a grant scoped to Owned
+     * changes and deletes only the sites its holder or their teams own.
+     */
+    "NetworkSite",
+    {
+      ownerUserService: NetworkSiteOwnerUserService,
+      ownerTeamService: NetworkSiteOwnerTeamService,
+      fkColumn: "networkSiteId",
+      ownedScopeLeavesReads: true,
+    },
+  ],
+  [
+    /*
      * A runbook's steps, a cluster's AI and a code repository's AI work run
      * on a runner picked here.
      */
@@ -582,6 +636,30 @@ const ownerTableRegistry: Map<string, OwnerTablePair> = new Map<
       ownerUserService: AIAgentOwnerUserService,
       ownerTeamService: AIAgentOwnerTeamService,
       fkColumn: "aiAgentId",
+      ownedScopeLeavesReads: true,
+    },
+  ],
+  [
+    /*
+     * The people who look after a team: with a team permission scoped to
+     * Owned (Invite New Members, Remove Team Members, Edit Team, Edit Team
+     * Permissions, Delete Team) its holder acts only on the teams they or
+     * their teams own - and on those teams' members, permissions, custom
+     * roles and compliance rules (@OwnedThrough("teamId")). Whoever creates
+     * a team with Create Team scoped to Owned becomes its first owner.
+     *
+     * Every team is read by everyone who may read teams, as before: a
+     * team is picked as an owner, an on-call responder and a notification
+     * recipient everywhere, and who is in it is shown with it. Owners and
+     * Admin, which come with every project, have no owners (TeamService
+     * .assertTeamCanHaveOwners). The owner tables name the team by
+     * ownedTeamId: teamId is a team owner's column in every owner table.
+     */
+    "Team",
+    {
+      ownerUserService: TeamOwnerUserService,
+      ownerTeamService: TeamOwnerTeamService,
+      fkColumn: "ownedTeamId",
       ownedScopeLeavesReads: true,
     },
   ],

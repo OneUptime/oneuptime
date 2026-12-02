@@ -1,4 +1,5 @@
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
+import RowActionsStore from "../ActionButton/RowActionsStore";
 import { DetailValueContext } from "../Detail/DetailValueContext";
 import {
   TableCardContext,
@@ -8,7 +9,10 @@ import {
   TableFoldedColumnsContext,
 } from "./TableCellContext";
 import TableRow from "./TableRow";
-import { TABLE_CARDS_CLASS_NAME } from "./TableLayout";
+import {
+  TABLE_CARDS_CLASS_NAME,
+  TABLE_ROWS_DRAWN_CLASS_NAME,
+} from "./TableLayout";
 import Column from "./Types/Column";
 import Columns from "./Types/Columns";
 import GenericObject from "../../../Types/GenericObject";
@@ -22,6 +26,8 @@ import { DragAndDropLibrary } from "../DragAndDrop/DragAndDropLoader";
 export interface ComponentProps<T extends GenericObject> {
   data: Array<T>;
   getRowProps?: ((item: T) => React.HTMLAttributes<HTMLElement>) | undefined;
+  // A line about a row across its whole width, or null (Table's getRowNote).
+  getRowNote?: ((item: T) => ReactElement | null) | undefined;
   id: string;
   columns: Columns<T>;
   actionButtons?: undefined | Array<ActionButtonSchema<T>> | undefined;
@@ -92,6 +98,13 @@ export interface ComponentProps<T extends GenericObject> {
    * column's as the table folds (TableRow).
    */
   getColumnId?: ((column: Column<T>) => string | undefined) | undefined;
+  /*
+   * Where the table keeps what each row's actions have open - a question,
+   * an error, the ⋯ menu - by the row's key (RowActionsStore): this body
+   * draws its rows again as a card or as a row whenever the table changes
+   * how it fits, and they stay open.
+   */
+  rowActionsStore?: RowActionsStore<T> | undefined;
 }
 
 type TableBodyFunction = <T extends GenericObject>(
@@ -250,6 +263,8 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
         >
           {props.data &&
             props.data.map((item: T, i: number) => {
+              const rowKey: string | number = getRowKey(item, i);
+
               return (
                 <TableRow
                   isBulkActionsEnabled={props.isBulkActionsEnabled}
@@ -259,10 +274,13 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
                   dragAndDropScope={props.dragAndDropScope}
                   enableDragAndDrop={props.enableDragAndDrop}
                   dragAndDrop={props.dragAndDrop}
-                  key={getRowKey(item, i)}
+                  key={rowKey}
+                  rowKey={String(rowKey)}
+                  rowActionsStore={props.rowActionsStore}
                   {...getDragProps(i)}
                   item={item}
                   rowProps={props.getRowProps?.(item)}
+                  rowNote={props.getRowNote?.(item) || null}
                   columns={props.columns}
                   actionButtons={props.actionButtons}
                   dragDropIdField={props.dragDropIdField}
@@ -279,15 +297,21 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
       );
     }
 
-    // Desktop view: render as table
+    /*
+     * Desktop view: render as table. The rows say so of themselves, for the
+     * table's measuring (TableLayout's TABLE_ROWS_DRAWN_CLASS_NAME).
+     */
     return (
       <tbody
         id={props.id}
         ref={provided?.innerRef}
+        className={TABLE_ROWS_DRAWN_CLASS_NAME}
         {...provided?.droppableProps}
       >
         {props.data &&
           props.data.map((item: T, i: number) => {
+            const rowKey: string | number = getRowKey(item, i);
+
             return (
               <TableRow
                 isLastRow={i === props.data.length - 1}
@@ -300,10 +324,13 @@ const TableBody: TableBodyFunction = <T extends GenericObject>(
                 dragAndDropScope={props.dragAndDropScope}
                 enableDragAndDrop={props.enableDragAndDrop}
                 dragAndDrop={props.dragAndDrop}
-                key={getRowKey(item, i)}
+                key={rowKey}
+                rowKey={String(rowKey)}
+                rowActionsStore={props.rowActionsStore}
                 {...getDragProps(i)}
                 item={item}
                 rowProps={props.getRowProps?.(item)}
+                rowNote={props.getRowNote?.(item) || null}
                 columns={props.columns}
                 actionButtons={props.actionButtons}
                 dragDropIdField={props.dragDropIdField}

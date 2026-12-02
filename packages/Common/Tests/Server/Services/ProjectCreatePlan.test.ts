@@ -29,6 +29,7 @@ import {
   test,
 } from "@jest/globals";
 import type { Mock } from "jest-mock";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
 jest.mock("../../../Server/EnvironmentConfig", () => {
   const billingFlag: typeof import("../Enterprise/TestBillingFlag") =
@@ -74,7 +75,7 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
  *
  * Runs the real hook and the real DatabaseService create path; only the
  * user lookup, the project-creation switch, the duplicate-name count, the
- * server's sign-in rules (no Require SSO for Login: SsoRequirementChanges.
+ * server's sign-in rules (no Require SSO to Sign In: SsoRequirementChanges.
  * beforeProjectCreate asks) and the repository are stubbed. Nothing is
  * saved: the repository's save
  * answers REACHED_SAVE, which is how a create that passed every check
@@ -103,7 +104,7 @@ const PLAN_IDS: ReadonlyArray<[string, PlanType]> = [
 ];
 
 const ENTERPRISE_REFUSAL: string =
-  "Please upgrade your plan to Enterprise to access this feature";
+  "This feature needs the Enterprise plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.";
 
 const REACHED_SAVE: string = "REACHED_SAVE";
 
@@ -196,6 +197,8 @@ const checkColumns: (createBy: CreateBy<Project>) => string = (
       createBy.data,
       createBy.props,
       DatabaseRequestType.Create,
+      // Who created it is the hook's stamp: the create's own write.
+      columnsTheCreateWrote(createBy.data),
     );
 
     return "allowed";

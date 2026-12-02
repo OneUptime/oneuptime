@@ -34,6 +34,15 @@ import {
   goTo,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests leave that read unanswered: refused at
+ * once, as the network refused it, and the menu lists every product
+ * (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project-products"]);
 
 /*
  * The Dashboard's products menu draws each category as a row of one list,
@@ -52,8 +61,7 @@ const CATEGORIES: Array<string> = [
   "Observability",
   // Security Events and Data Security, filed under Observability until #5550.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   // Cloud, App Platforms and Serverless: what a cloud runs for you.
@@ -122,11 +130,17 @@ describe("the Dashboard's catalog", () => {
   });
 
   test("chooses no icon for a category", () => {
+    // The sections that keep their own order whatever is in use (#6814).
     expect(Object.keys(catalog())).toEqual([
       "navItems",
       "moreMenuItems",
       "moreMenuCategoriesOpenByDefault",
+      "moreMenuCategoriesInFixedOrder",
       "rightElement",
+    ]);
+    expect(catalog().moreMenuCategoriesInFixedOrder).toEqual([
+      "Essentials",
+      "Settings",
     ]);
   });
 });

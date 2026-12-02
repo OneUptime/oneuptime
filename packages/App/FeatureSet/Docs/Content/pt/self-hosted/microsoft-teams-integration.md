@@ -253,7 +253,7 @@ As [configurações de acesso à rede privada](/docs/self-hosted/private-network
 
 ### Acesso de saída e restrições de IP
 
-Permita a resolução de DNS e o HTTPS de saída a partir do app do OneUptime. Use `graph.microsoft.com`, `login.microsoftonline.com`, os endpoints de autenticação e de canal do Bot Framework, e a URL do serviço conector fornecida para uma conversa. O conector de fallback da nuvem comercial é `https://smba.trafficmanager.net/teams/`; as URLs de serviço das conversas podem ser diferentes. Aplique as [orientações de firewall da Microsoft](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) e inspecione o tráfego bloqueado durante os testes; esta não é uma lista completa de nomes de host. Em uma [nuvem do governo dos EUA](#nuvens-do-governo-dos-eua), esses são os hosts da própria nuvem.
+Permita a resolução de DNS e o HTTPS de saída a partir do app do OneUptime. Use `graph.microsoft.com`, `login.microsoftonline.com`, os endpoints de autenticação e de canal do Bot Framework, e a URL do serviço conector fornecida para uma conversa. O conector de fallback da nuvem comercial é `https://smba.trafficmanager.net/teams/`; as URLs de serviço das conversas podem ser diferentes. Aplique as [orientações de firewall da Microsoft](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) e inspecione o tráfego bloqueado durante os testes; esta não é uma lista completa de nomes de host. Em uma [nuvem do governo dos EUA](#nuvens-do-governo-dos-eua), esses são os hosts da própria nuvem. Através de um proxy de saída, o bot alcança todos eles por ele, exceto os hosts em `NO_PROXY`, como o resto do servidor: veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
 
 A Microsoft não oferece suporte a listas fixas de IPs permitidos para o tráfego de entrada do Bot Framework, porque os endereços de origem dela mudam. As faixas de IP de mídia dos clientes do Teams não descrevem as origens dos webhooks de bots. Mantenha a autenticação do Bot Framework ativada em vez de tratar um IP de origem como prova de identidade.
 
@@ -361,7 +361,7 @@ Conceda **TeamsAppInstallation.ReadForTeam.All** (passo 2) para que o OneUptime 
 
 A instalação é por equipe. Adicionar o OneUptime a uma equipe não faz nada pelas outras, e conectar a integração também não: isso concede acesso de *leitura* ao Graph em todo o locatário, por isso o seletor de canais pode mostrar canais de equipes nas quais o bot não pode publicar. Conclua o **passo 9** em cada equipe em que você quer notificações.
 
-### "Regra de teste" funciona, mas as notificações reais nunca chegam
+### "Testar regra" funciona, mas as notificações reais nunca chegam
 
 Verifique quais destinos a regra realmente tem ativados. Uma regra só exercita aquilo para o que está configurada: com **Criar um canal para cada incidente** ativado, o teste cria um canal e publica nele, o que prova que o bot pode publicar *na equipe em que esse canal foi criado*, e nada sobre qualquer outra equipe. **Configurações do projeto > Notificações > Logs de notificação** registra cada envio de teste, incluindo o erro exato da Microsoft quando um falha.
 

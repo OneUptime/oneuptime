@@ -28,12 +28,12 @@ import React, { FunctionComponent, ReactElement } from "react";
  * provider table offers create, edit and delete, there is no "Disable"
  * row action and no license banner or notice, requiring SSO (on the two SAML
  * pages) can always be changed - the project's and the status page's
- * "Require SSO for Login" are switches that save on flip and ask first,
+ * "Require SSO to Sign In" are switches that save on flip and ask first,
  * with a red button - and the page never asks the server for the license. On OneUptime Cloud (billing on) only the
  * plan decides: a project below Scale, or one whose plan cannot be read,
  * sees the Scale plan upsell - never the Enterprise Edition one. A paid
  * feature can always be switched off, on any plan: a project a Scale trial
- * left requiring SSO keeps its "Require SSO for Login" switch under the
+ * left requiring SSO keeps its "Require SSO to Sign In" switch under the
  * upsell, where it can be turned off (RequireSsoForLoginLeftover), and so
  * does a status page (StatusPageRequireSsoLeftover). Configuration a lower
  * plan cannot use can still be seen, switched off and removed: the
@@ -105,6 +105,9 @@ jest.mock("../../../UI/Config", () => {
   mocked["DASHBOARD_URL"] = urlModule.default.fromString(
     "https://oneuptime.example.com/dashboard",
   );
+  mocked["ACCOUNTS_URL"] = urlModule.default.fromString(
+    "https://oneuptime.example.com/accounts",
+  );
   mocked["STATUS_PAGE_URL"] = urlModule.default.fromString(
     "https://oneuptime.example.com/status-page",
   );
@@ -126,6 +129,9 @@ jest.mock("@oneuptime/ee-dashboard", () => {
 const mockProviderRow: { _id: string } = {
   _id: "33333333-3333-4333-8333-333333333333",
 };
+
+// Each stand-in table's props as last drawn, by its id: what a test reads of a column.
+const mockTableProps: Record<string, Record<string, unknown>> = {};
 
 /*
  * The team a project's new SAML or OIDC provider starts on
@@ -243,6 +249,8 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
     columns?: Array<MockColumn> | undefined;
   }): ReactElement => {
     const [created, setCreated] = react.useState<string>("");
+
+    mockTableProps[props.id] = props as unknown as Record<string, unknown>;
 
     const visibleActions: Array<MockActionButton> = (
       props.actionButtons || []
@@ -518,6 +526,10 @@ import { getJestSpyOn } from "../../Spy";
 import Clipboard from "../../../UI/Utils/Clipboard";
 import URL from "../../../Types/API/URL";
 import { APP_API_URL } from "../../../UI/Config";
+import ProjectSSO from "../../../Models/DatabaseModels/ProjectSso";
+import { SAML_SIGN_IN_AGAIN_NOTE_TEST_ID } from "../../../UI/Components/Sso/SamlSignInAgainNote";
+import { drawsItsOwnLines } from "../../../UI/Components/Table/ColumnLineText";
+import { SamlSignInAgainAdvice } from "../../../Types/SSO/SamlSignInAgainAdvice";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const STATUS_PAGE_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -545,7 +557,7 @@ const countUrl: (crudPath: string) => string = (crudPath: string): string => {
 };
 
 /*
- * The "Require SSO for Login" switch cards, as the stand-in draws them: the
+ * The "Require SSO to Sign In" switch cards, as the stand-in draws them: the
  * project's (RequireSsoForLoginCard) and the status page's
  * (StatusPageRequireSsoCard, which replaced its "Force SSO for Login" card).
  */
@@ -559,7 +571,7 @@ const REQUIRE_SSO_SWITCH_CARDS: Array<string> = [
   STATUS_PAGE_REQUIRE_SSO_SWITCH_CARD,
 ];
 
-// A page's "Require SSO for Login" switch: the record it saves on.
+// A page's "Require SSO to Sign In" switch: the record it saves on.
 interface RequireSsoSwitch {
   testId: string;
   model: string;
@@ -606,7 +618,10 @@ interface PageCase {
   // The list's columns, and those a phone leaves out.
   columns: Array<string>;
   columnsHiddenOnMobile: Array<string>;
-  // The card with the test link: drawn once there is a provider to try.
+  /*
+   * The card with the link to test with: drawn once there is a provider to
+   * try. A project's is its SSO sign-in link, to share as well (#9918).
+   */
   testTitle: string;
   upsellTitle: string;
   featureName: string;
@@ -646,26 +661,36 @@ const PAGE_CASES: Array<PageCase> = [
     printed: [
       `https://oneuptime.example.com/${PROJECT_ID}/${PROVIDER_ID}`,
       `https://oneuptime.example.com/identity/idp-login/${PROJECT_ID}/${PROVIDER_ID}`,
+      // Where the identity provider answers a sign-out, and sends its own (#9603).
+      `https://oneuptime.example.com/identity/idp-logout/${PROJECT_ID}/${PROVIDER_ID}`,
     ],
     turnOnNote: SAML_TURN_ON_NOTE,
     startsOnMembersTeam: true,
-    testLink: `https://oneuptime.example.com/dashboard/${PROJECT_ID}/sso`,
+    testLink: `https://oneuptime.example.com/accounts/sso/${PROJECT_ID}`,
     requireSsoSwitch: {
       testId: REQUIRE_SSO_SWITCH_CARD,
       model: "Project",
       modelId: PROJECT_ID,
     },
-    // What the identity provider gives, then how people sign in.
+    /*
+     * What the identity provider gives, then how people sign in, and last
+     * whether signing out signs people out of the provider too, with the
+     * provider's own sign-out URL (#9603).
+     */
     formFields: [
       "name",
       "signOnURL",
       "issuerURL",
       "publicCertificate",
       "teams",
+      // The verified domains it serves at Sign in with SSO (#9824).
+      "domains",
       "isEnabled",
       "signatureMethod",
       "digestMethod",
       "description",
+      "singleLogoutURL",
+      "signOutOfIdentityProvider",
     ],
     attachesToStatusPage: false,
     names: {
@@ -673,9 +698,10 @@ const PAGE_CASES: Array<PageCase> = [
       plural: "SAML Providers",
       createVerb: "Add",
     },
-    columns: ["Name", "Description", "Teams", "Enabled"],
+    // The verified domains "Sign in with SSO" finds it by (#9918).
+    columns: ["Name", "Description", "Teams", "Domains", "Enabled"],
     columnsHiddenOnMobile: ["Description"],
-    testTitle: "Test Single Sign On (SSO)",
+    testTitle: "SSO Sign-in Link",
     ...PROJECT_SSO_UPSELL,
     retiredPluginKey: "SettingsSSO",
     leftover: {
@@ -699,29 +725,37 @@ const PAGE_CASES: Array<PageCase> = [
     printed: [
       `https://oneuptime.example.com/identity/oidc-callback/${PROJECT_ID}/${PROVIDER_ID}`,
       `https://oneuptime.example.com/${PROJECT_ID}/${PROVIDER_ID}`,
+      // Where the provider sends people once it has signed them out (#9535).
+      "https://oneuptime.example.com/accounts",
     ],
     turnOnNote: OIDC_TURN_ON_NOTE,
     startsOnMembersTeam: true,
-    testLink: `https://oneuptime.example.com/dashboard/${PROJECT_ID}/sso`,
+    testLink: `https://oneuptime.example.com/accounts/sso/${PROJECT_ID}`,
     // The page's one switch: an OIDC sign-in meets it as a SAML one does.
     requireSsoSwitch: {
       testId: REQUIRE_SSO_SWITCH_CARD,
       model: "Project",
       modelId: PROJECT_ID,
     },
-    // What the identity provider gives, then how people sign in.
+    /*
+     * What the identity provider gives, then how people sign in, and last
+     * whether signing out signs people out of the provider too (#9535).
+     */
     formFields: [
       "name",
       "issuerURL",
       "clientId",
       "clientSecret",
       "teams",
+      // The verified domains it serves at Sign in with SSO (#9824).
+      "domains",
       "isEnabled",
       "discoveryURL",
       "scopes",
       "emailClaimName",
       "nameClaimName",
       "description",
+      "signOutOfIdentityProvider",
     ],
     attachesToStatusPage: false,
     names: {
@@ -729,9 +763,10 @@ const PAGE_CASES: Array<PageCase> = [
       plural: "OIDC Providers",
       createVerb: "Add",
     },
-    columns: ["Name", "Description", "Teams", "Enabled"],
+    // The verified domains "Sign in with SSO" finds it by (#9918).
+    columns: ["Name", "Description", "Teams", "Domains", "Enabled"],
     columnsHiddenOnMobile: ["Description"],
-    testTitle: "Test Single Sign On (SSO)",
+    testTitle: "SSO Sign-in Link",
     ...PROJECT_SSO_UPSELL,
     retiredPluginKey: "SettingsOIDC",
     leftover: {
@@ -965,7 +1000,7 @@ const expectConfigurationScreen: (pageCase: PageCase) => void = (
     );
     expect(requireSso).toHaveAttribute("data-column", "requireSsoForLogin");
     expect(requireSso).toHaveAttribute("data-card-title", "SSO Settings");
-    expect(requireSso).toHaveAttribute("data-title", "Require SSO for Login");
+    expect(requireSso).toHaveAttribute("data-title", "Require SSO to Sign In");
     expect(requireSso).toHaveAttribute("data-asks-turning-on", "true");
     expect(requireSso).toHaveAttribute("data-danger-turning-on", "true");
     expect(requireSso).toHaveAttribute("data-asks-turning-off", "false");
@@ -1557,6 +1592,175 @@ describe.each(PAGE_CASES)("$name: adding a provider", (pageCase: PageCase) => {
 });
 
 /*
+ * Signing people out of a project's SAML provider too (#9603) takes two
+ * things at the identity provider: the Single Logout URL the dialog prints,
+ * and the certificate OneUptime signs its sign-out requests with, which the
+ * dialog links to. A status page's SAML provider signs nobody out of its
+ * identity provider, so its dialog has neither.
+ */
+describe("a SAML provider's sign-out at the identity provider", () => {
+  const projectSaml: PageCase = PAGE_CASES.find((pageCase: PageCase) => {
+    return pageCase.name === "Settings > SSO";
+  })!;
+  const statusPageSaml: PageCase = PAGE_CASES.find((pageCase: PageCase) => {
+    return pageCase.name === "Status page > SSO";
+  })!;
+
+  test("a project's dialog says what the identity provider needs, and links to the signing certificate", () => {
+    renderPage(projectSaml);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: projectSaml.viewAction }),
+    );
+
+    const modal: HTMLElement = screen.getByTestId("modal");
+    const note: HTMLElement = within(modal).getByTestId(
+      "sso-config-sign-out-note",
+    );
+
+    expect(note).toHaveTextContent(
+      "To sign people out of the identity provider too, also give it the Single Logout URL and OneUptime's signing certificate. Download Signing Certificate",
+    );
+
+    const link: HTMLElement = within(note).getByTestId(
+      "sso-config-signing-certificate",
+    );
+
+    expect(link).toHaveTextContent("Download Signing Certificate");
+    expect(link).toHaveAttribute(
+      "href",
+      "https://oneuptime.example.com/identity/saml-signing-certificate",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  test("a status page's dialog has no Single Logout URL and no certificate", () => {
+    renderPage(statusPageSaml);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: statusPageSaml.viewAction }),
+    );
+
+    const modal: HTMLElement = screen.getByTestId("modal");
+
+    expect(
+      within(modal).queryByTestId("sso-config-sign-out-note"),
+    ).not.toBeInTheDocument();
+    expect(within(modal).queryByText(/idp-logout/)).not.toBeInTheDocument();
+    expect(statusPageSaml.formFields).not.toContain(
+      "signOutOfIdentityProvider",
+    );
+  });
+});
+
+/*
+ * WHAT SIGN IN AGAIN NEEDS OF A SAML PROVIDER, BESIDE IT (#10530). The
+ * project's SAML table reads each provider's issuer and sign-on URL, and
+ * its Name column draws, under a Keycloak provider's name, that Sign In
+ * Again cannot be checked through it, and under an Okta provider's, Honor
+ * Force Authentication. A status page's SAML table says nothing of it:
+ * nobody signs in again through a status page's provider.
+ */
+describe("a SAML provider's row says what Sign In Again needs of it", () => {
+  interface NameColumn {
+    title: string;
+    getElement?: ((item: unknown) => ReactElement) | undefined;
+    getLineText?: unknown;
+  }
+
+  const projectSaml: PageCase = PAGE_CASES.find((pageCase: PageCase) => {
+    return pageCase.name === "Settings > SSO";
+  })!;
+  const statusPageSaml: PageCase = PAGE_CASES.find((pageCase: PageCase) => {
+    return pageCase.name === "Status page > SSO";
+  })!;
+
+  function nameColumn(): NameColumn {
+    return (mockTableProps["sso-table"]!["columns"] as Array<NameColumn>)[0]!;
+  }
+
+  function provider(data: {
+    name: string;
+    issuerURL: string;
+    signOnURL: string;
+  }): ProjectSSO {
+    const saml: ProjectSSO = new ProjectSSO();
+    saml.name = data.name;
+    saml.issuerURL = data.issuerURL;
+    saml.signOnURL = URL.fromString(data.signOnURL);
+    return saml;
+  }
+
+  function adviceUnder(saml: ProjectSSO): string | null {
+    const cell: ReturnType<typeof render> = render(
+      nameColumn().getElement!(saml),
+    );
+    const note: HTMLElement | null = within(cell.container).queryByTestId(
+      SAML_SIGN_IN_AGAIN_NOTE_TEST_ID,
+    );
+    const advice: string | null = note?.getAttribute("data-advice") || null;
+
+    expect(cell.container).toHaveTextContent(saml.name!);
+    cell.unmount();
+
+    return advice;
+  }
+
+  test("the project's SAML table reads the issuer and the sign-on URL, and draws its names in their own lines", () => {
+    renderPage(projectSaml);
+
+    expect(mockTableProps["sso-table"]!["selectMoreFields"]).toEqual({
+      issuerURL: true,
+      signOnURL: true,
+    });
+    expect(nameColumn().title).toBe("Name");
+    expect(nameColumn().getLineText).toBe(drawsItsOwnLines);
+  });
+
+  test("under a Keycloak provider: Sign In Again cannot be checked through it; under Okta: Honor Force Authentication; under any other, nothing", () => {
+    renderPage(projectSaml);
+
+    expect(
+      adviceUnder(
+        provider({
+          name: "Acme Keycloak",
+          issuerURL: "https://keycloak.example.com/realms/acme",
+          signOnURL: "https://keycloak.example.com/realms/acme/protocol/saml",
+        }),
+      ),
+    ).toBe(SamlSignInAgainAdvice.KeycloakCannotBeChecked);
+    expect(
+      adviceUnder(
+        provider({
+          name: "Acme Okta",
+          issuerURL: "http://www.okta.com/exk1a2b3c4D5E6F7g8h9",
+          signOnURL:
+            "https://acme.okta.com/app/acme_oneuptime_1/exk1a2b3c4D5E6F7g8h9/sso/saml",
+        }),
+      ),
+    ).toBe(SamlSignInAgainAdvice.TurnOnOktaHonorForceAuthentication);
+    expect(
+      adviceUnder(
+        provider({
+          name: "Contoso Entra ID",
+          issuerURL:
+            "https://sts.windows.net/72f988bf-86f1-41af-91ab-2d7cd011db47/",
+          signOnURL:
+            "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/saml2",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  test("a status page's SAML providers say nothing of Sign In Again", () => {
+    renderPage(statusPageSaml);
+
+    expect(mockTableProps["sso-table"]!["selectMoreFields"]).toBeUndefined();
+    expect(nameColumn().getElement).toBeUndefined();
+  });
+});
+
+/*
  * The two dialogs say the same thing about a provider that is off, each
  * naming what its identity provider is given.
  */
@@ -1650,7 +1854,7 @@ describe.each(
  * line about the test link, which is not on that page - and turning it off
  * asks nothing, as on the full page.
  */
-describe("Settings > SSO below Scale: Require SSO for Login stays reachable while the project requires it", () => {
+describe("Settings > SSO below Scale: Require SSO to Sign In stays reachable while the project requires it", () => {
   const settingsSso: PageCase = PAGE_CASES.find(
     (pageCase: PageCase): boolean => {
       return pageCase.name === "Settings > SSO";
@@ -1694,7 +1898,10 @@ describe("Settings > SSO below Scale: Require SSO for Login stays reachable whil
       expect(requireSso).toHaveAttribute("data-card-title", "SSO Settings");
       // No "test with the link above": the link is not on this page.
       expect(requireSso).toHaveAttribute("data-card-description", "");
-      expect(requireSso).toHaveAttribute("data-title", "Require SSO for Login");
+      expect(requireSso).toHaveAttribute(
+        "data-title",
+        "Require SSO to Sign In",
+      );
       // Turning it off asks nothing; turning it on still asks, in red.
       expect(requireSso).toHaveAttribute("data-asks-turning-off", "false");
       expect(requireSso).toHaveAttribute("data-asks-turning-on", "true");
@@ -1736,7 +1943,13 @@ describe("Settings > SSO below Scale: Require SSO for Login stays reachable whil
         })![0],
       ).toEqual(
         expect.objectContaining({
-          data: { select: { requireSsoForLogin: true } },
+          /*
+           * With the switch that hangs under it while the project requires
+           * SSO (Manage Sign-In with SSO, #9763), read by the same request.
+           */
+          data: {
+            select: { requireSsoForLogin: true, manageSignInWithSso: true },
+          },
         }),
       );
     },
@@ -1875,7 +2088,7 @@ describe("Settings > SSO below Scale: Require SSO for Login stays reachable whil
     await settle();
 
     const testLinkCard: () => HTMLElement | null = (): HTMLElement | null => {
-      return screen.queryByTestId("project-sign-in-test");
+      return screen.queryByTestId("project-sso-sign-in-link");
     };
 
     expect(testLinkCard()).toBeNull();
@@ -1887,7 +2100,7 @@ describe("Settings > SSO below Scale: Require SSO for Login stays reachable whil
 
     expect(testLinkCard()).not.toBeNull();
     expect(testLinkCard()).toHaveTextContent(
-      `Sign in through one of these providers before you require SSO: ${settingsSso.testLink}`,
+      `Share this link so people can sign in with these providers, whatever their email's domain. Try it before you require SSO.${settingsSso.testLink}`,
     );
 
     // Then a SAML one too; the OIDC one goes: still one to test.
@@ -1909,7 +2122,7 @@ describe("Settings > SSO below Scale: Require SSO for Login stays reachable whil
     });
 
     expect(testLinkCard()).toBeNull();
-    expect(screen.queryByText("Test Single Sign On (SSO)")).toBeNull();
+    expect(screen.queryByText("SSO Sign-in Link")).toBeNull();
     expect(screen.getByTestId(REQUIRE_SSO_SWITCH_CARD)).toHaveAttribute(
       "data-card-description",
       "",
@@ -2066,7 +2279,7 @@ describe.each(PAGE_CASES)(
   },
 );
 
-describe("Status page > SSO below Scale: Require SSO for Login stays reachable while the status page requires it", () => {
+describe("Status page > SSO below Scale: Require SSO to Sign In stays reachable while the status page requires it", () => {
   const statusPageSso: PageCase = PAGE_CASES.find(
     (pageCase: PageCase): boolean => {
       return pageCase.name === "Status page > SSO";
@@ -2100,7 +2313,10 @@ describe("Status page > SSO below Scale: Require SSO for Login stays reachable w
       expect(requireSso).toHaveAttribute("data-model", "StatusPage");
       expect(requireSso).toHaveAttribute("data-model-id", STATUS_PAGE_ID);
       expect(requireSso).toHaveAttribute("data-column", "requireSsoForLogin");
-      expect(requireSso).toHaveAttribute("data-title", "Require SSO for Login");
+      expect(requireSso).toHaveAttribute(
+        "data-title",
+        "Require SSO to Sign In",
+      );
       // No "test with the link above": the link is not on this page.
       expect(requireSso).toHaveAttribute("data-card-description", "");
       // It starts from the status page already read for it.

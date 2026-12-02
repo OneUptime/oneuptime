@@ -15,15 +15,15 @@ Dashbord følger prosjektets [tillatelser](/docs/permissions/index). Hver handli
 
 | For å | Kreves |
 | --- | --- |
-| Lese dashbord | `ReadDashboard`, eller en prosjektrolle: Project Owner, Project Admin, Project Member, Viewer eller en Settings-rolle |
-| Opprette dashbord | `CreateDashboard`, Project Owner eller Project Admin |
-| Endre et dashbord: widgetene, variablene, delingen og merkevaren, og arkivere det | `EditDashboard`, Project Owner eller Project Admin |
-| Slette et dashbord | `DeleteDashboard`, Project Owner eller Project Admin |
-| Legge til og fjerne eiere | Tillatelsene for dashbordeiere, Project Owner, Project Admin eller Project Member |
-| Legge til og endre egendefinerte domener | Tillatelsene for dashborddomener, Project Owner, Project Admin, Project Member, Settings Admin eller Settings Member |
-| Opprette eierregler og etikettregler | Tillatelsene for regler, Project Owner eller Project Admin |
+| Lese dashbord | `ReadDashboard`, eller en prosjektrolle: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser eller en Settings-rolle |
+| Opprette dashbord | `CreateDashboard`, Prosjekteier eller Prosjektadministrator |
+| Endre et dashbord: widgetene, variablene, delingen og merkevaren, og arkivere det | `EditDashboard`, Prosjekteier eller Prosjektadministrator |
+| Slette et dashbord | `DeleteDashboard`, Prosjekteier eller Prosjektadministrator |
+| Legge til og fjerne eiere | Tillatelsene for dashbordeiere, Prosjekteier, Prosjektadministrator eller Prosjektmedlem |
+| Legge til og endre egendefinerte domener | Tillatelsene for dashborddomener, Prosjekteier, Prosjektadministrator, Prosjektmedlem, Innstillingsadministrator eller Innstillingsmedlem |
+| Opprette eierregler og etikettregler | Tillatelsene for regler, Prosjekteier eller Prosjektadministrator |
 
-Et Project Member leser altså alle dashbord, men trenger `CreateDashboard` og `EditDashboard` for å bygge dem. Lesing, redigering og sletting kan hver for seg begrenses til dashbordene et team eier, eller til dashbord med bestemte etiketter: se [Omfang: hvor langt en tillatt rettighet rekker](/docs/permissions/index#omfang-hvor-langt-en-tillatt-rettighet-rekker).
+Et Prosjektmedlem leser altså alle dashbord, men trenger `CreateDashboard` og `EditDashboard` for å bygge dem. Lesing, redigering og sletting kan hver for seg begrenses til dashbordene et team eier, eller til dashbord med bestemte etiketter: se [Omfang: hvor langt en tillatt rettighet rekker](/docs/permissions/index#omfang-hvor-langt-en-tillatt-rettighet-rekker).
 
 Tildel dem på et teams side **Tillatelser**: åpne **Produkter → Team**, og velg teamet.
 
@@ -60,6 +60,7 @@ Hvem som kan se et dashbord utenfor prosjektet, er ett valg på siden **Deling**
 1. **Bare personer i dette prosjektet** (standard): dashbordet har ingen offentlig lenke; den offentlige adressen viser en side med "ikke funnet".
 2. **Alle med lenken**: alle som har den offentlige lenken, kan se det uten å logge på.
 3. **Alle med lenken og et passord**: besøkende skriver inn et passord før dashbordet vises.
+4. **Bare personer som logger inn**: bare de private brukerne du inviterer, og personene den enkle påloggingen deres slipper inn, ser det når de har logget på.
 
 Under **Flere innstillinger** på samme side avviser **IP-tillatelsesliste** (abonnementet Scale) forespørsler til den offentlige lenken fra enhver IP-adresse som ikke står på den. Det mest låste offentlige oppsettet er **Alle med lenken og et passord** med en IP-tillatelsesliste: nyttig for partnerportaler der du vil ha begge lagene.
 
@@ -85,18 +86,18 @@ Arkiver et dashbord du ikke bruker lenger, men vil ta vare på. Et arkivert dash
 ```mermaid title="Arkivering beholder alt; sletting fjerner det"
 flowchart TB
     A["I listen Dashbord,<br/>den offentlige<br/>lenken virker"] -->|"Arkiver"| R["Arkivert: borte<br/>fra listen, offentlig<br/>lenke slått av"]
-    R -->|"Fjern fra arkiv"| A
+    R -->|"Fjern fra arkivet"| A
     A -->|"Slett"| X["Borte, sammen med de<br/>egendefinerte domenene"]
     R -->|"Slett"| X
 ```
 
-For å arkivere ett dashbord åpner du det, går til siden **Innstillinger** og klikker på **Arkiver**. For å arkivere flere velger du dem i listen **Dashbord** og velger **Arkiver**. For å hente ett tilbake åpner du **Dashbord → Avansert → Arkivert**, velger det og velger **Fjern fra arkiv**, eller du åpner det og klikker på **Fjern fra arkiv** i banneret øverst på sidene.
+For å arkivere ett dashbord åpner du det, går til siden **Innstillinger** og klikker på **Arkiver**. For å arkivere flere velger du dem i listen **Dashbord** og velger **Arkiver**. For å hente ett tilbake åpner du **Dashbord → Avansert → Arkivert**, velger det og velger **Fjern fra arkivet**, eller du åpner det og klikker på **Fjern fra arkivet** i banneret øverst på sidene.
 
 Arkivering er det reversible alternativet til sletting: bruk det først når du er usikker.
 
 ## Slette et dashbord
 
-Åpne dashbordets side **Slett**. Sletting kan ikke angres: dashbordet, widgetene og variablene, og alle egendefinerte domener som er knyttet til det, fjernes. Telemetrien din berøres ikke.
+Åpne dashbordets side **Slett dashbord**. Sletting kan ikke angres: dashbordet, widgetene og variablene, og alle egendefinerte domener som er knyttet til det, fjernes. Telemetrien din berøres ikke.
 
 Hvis dashbordet er offentlig på et egendefinert domene, slutter adressen å svare så snart du sletter det. For å fortsette å servere adressen legger du domenet til et annet dashbord etter at du har slettet dette: et domene hører til ett dashbord om gangen.
 

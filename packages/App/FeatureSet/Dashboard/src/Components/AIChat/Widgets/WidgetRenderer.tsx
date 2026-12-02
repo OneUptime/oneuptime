@@ -11,7 +11,13 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import { navigateToCitationTarget } from "../CitationTargetNav";
 import { formatEvidenceLabel } from "../../../Utils/InvestigationEvidenceFormat";
-import ChartWidget from "./ChartWidget";
+import {
+  DrawnWidgetHeading,
+  getDrawnWidgetHeading,
+  WORDED_HEADING_LINE_CLASS_NAME,
+} from "../TableWords";
+import ToolActionSentence from "../ToolActionSentence";
+import LazyChartWidget from "./LazyChartWidget";
 import DataTableWidget from "./DataTableWidget";
 import EntityListWidget from "./EntityListWidget";
 import ResourceCardWidget from "./ResourceCardWidget";
@@ -38,7 +44,8 @@ function renderBody(widget: AIChatWidget): ReactElement {
   switch (widget.type) {
     case AIChatWidgetType.TimeSeriesChart:
     case AIChatWidgetType.BarChart:
-      return <ChartWidget widget={widget} />;
+      // A file of its own, which recharts comes with (LazyChartWidget).
+      return <LazyChartWidget widget={widget} />;
     case AIChatWidgetType.Table:
       return <DataTableWidget widget={widget} />;
     case AIChatWidgetType.TraceWaterfall:
@@ -69,9 +76,20 @@ const WidgetCard: FunctionComponent<{ widget: AIChatWidget }> = ({
   }
 
   const link: AIChatCitationTarget | undefined = widget.data.link;
+  /*
+   * A table a read left says its title and the line under it in the
+   * reader's language (issue #7394): "Monitore (4)", as the cards above
+   * it say their words (TableWords). So do a chart, a list of incidents,
+   * alerts or exceptions and a trace waterfall (issue #8312). A widget
+   * saved before it had words reads as its tool wrote it.
+   */
+  const heading: DrawnWidgetHeading = getDrawnWidgetHeading(widget, translator);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+    <div
+      data-testid="ai-chat-widget"
+      className="overflow-hidden rounded-xl border border-gray-200 bg-white"
+    >
       <div className="flex items-center justify-between gap-2 border-b border-gray-100 bg-gray-50/60 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <Icon
@@ -79,8 +97,23 @@ const WidgetCard: FunctionComponent<{ widget: AIChatWidget }> = ({
             className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
           />
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-gray-900">
-              {widget.title}
+            {/*
+              A worded title and its line wrap, never cut, their lines
+              balanced (TableWords' WORDED_HEADING_LINE_CLASS_NAME). A
+              title as its tool wrote it keeps its one line, as it always
+              did.
+            */}
+            <div
+              data-testid="ai-chat-widget-title"
+              className={`${
+                heading.title ? WORDED_HEADING_LINE_CLASS_NAME : "truncate"
+              } text-xs font-semibold text-gray-900`}
+            >
+              {heading.title ? (
+                <ToolActionSentence sentence={heading.title} />
+              ) : (
+                widget.title
+              )}
             </div>
             {/*
               A tool dates its widget with the window it read, as ISO
@@ -88,13 +121,23 @@ const WidgetCard: FunctionComponent<{ widget: AIChatWidget }> = ({
               as the evidence list draws them, in the reader's own time
               ("Sep 14, 5:49 PM – 6:04 PM"). The whole text is the title.
             */}
-            {widget.description && (
+            {heading.description ? (
               <div
-                className="truncate text-[10px] text-gray-400"
-                title={widget.description}
+                data-testid="ai-chat-widget-description"
+                className={`${WORDED_HEADING_LINE_CLASS_NAME} text-[10px] text-gray-400`}
               >
-                {formatEvidenceLabel(widget.description)}
+                <ToolActionSentence sentence={heading.description} />
               </div>
+            ) : (
+              widget.description && (
+                <div
+                  data-testid="ai-chat-widget-description"
+                  className="truncate text-xs text-gray-500"
+                  title={widget.description}
+                >
+                  {formatEvidenceLabel(widget.description)}
+                </div>
+              )
             )}
           </div>
         </div>
@@ -104,7 +147,7 @@ const WidgetCard: FunctionComponent<{ widget: AIChatWidget }> = ({
             onClick={() => {
               navigateToCitationTarget(link);
             }}
-            className="flex flex-shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
+            className="flex flex-shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-900"
           >
             {translator.translateText("Open")}
             <Icon icon={IconProp.ExternalLink} className="h-3 w-3" />

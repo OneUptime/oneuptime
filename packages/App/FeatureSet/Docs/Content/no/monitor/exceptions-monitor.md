@@ -1,4 +1,4 @@
-# Unntak-overvåking
+# Unntak-monitor
 
 En unntaksmonitor teller innenfor et tidsvindu unntakene tjenestene dine rapporterer til OneUptime som samsvarer med filtrene dine (melding, unntakstype, miljø, tjeneste). Når antallet oppfyller kriteriene dine, endrer den monitorens status, oppretter et varsel eller erklærer en hendelse. Bruk den til å bli varslet om hvert nytt krasj i produksjon, om én unntakstype eller om en plutselig økning i feil.
 
@@ -41,7 +41,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og velger **Unntak**
 
 ### Velg hva monitoren skal fortelle deg om
 
-Under **Hva skal denne overvåkingen fortelle deg om?** velger du **Hvilket som helst unntak** eller **For mange unntak**. Hvert valg fyller ut regelen, som du kan endre lenger ned. Velg **Noe annet** for å sette den opp selv. **Et nytt unntak**, **Et løst unntak kommer tilbake** og **Unntakene topper seg** varsler ved et unntak som ses for første gang, ved et som kom tilbake etter at du løste det, og ved en økning langt over det som er normalt for den timen i uken.
+Under **Hva skal denne monitoren fortelle deg om?** velger du **Hvilket som helst unntak** eller **For mange unntak**. Hvert valg fyller ut regelen, som du kan endre lenger ned. Velg **Noe annet** for å sette den opp selv. **Et nytt unntak**, **Et løst unntak kommer tilbake** og **Unntakene topper seg** varsler ved et unntak som ses for første gang, ved et som kom tilbake etter at du løste det, og ved en økning langt over det som er normalt for den timen i uken.
 
 ### Velg unntakene som skal telles
 
@@ -49,7 +49,7 @@ I **Unntak å følge med på** angir du **Meldingen inneholder**, **Unntakstyper
 
 ### Snevre dem inn (valgfritt)
 
-Åpne **Flere felt** for å filtrere etter telemetritjeneste eller infrastrukturentitet, eller for også å telle løste og arkiverte unntak.
+Åpne **Flere felt** for å filtrere etter telemetritjeneste eller infrastrukturentitet, for å telle bare uhåndterte unntak eller utelate noen typer, eller for også å telle løste og arkiverte unntak.
 
 ### Si når det skal varsles
 
@@ -72,8 +72,10 @@ Klikk på **Opprett monitor**. Monitoren åpnes på siden **Oversikt**, og den f
 | **Unntakstyper** | Unntak av en av disse typene, atskilt med komma, som `TypeError, NullReferenceException`. Typenavnet må samsvare nøyaktig. | Tom: alle typer |
 | **Miljøer** | Unntak fra et av disse miljøene, atskilt med komma (se [Miljøer](#miljøer)). | Tom: alle miljøer |
 | **Tidsvindu** (i **Når det skal varsles**) | Unntak fra de siste 5 sekundene opp til de siste 24 timene. | **Siste 5 minutter** |
-| **Filtrer etter telemetritjeneste** (under **Flere felt**) | Unntak fra en av de valgte tjenestene. | Tom: alle tjenester |
+| **Filtrer etter tjeneste** (under **Flere felt**) | Unntak fra en av de valgte tjenestene. | Tom: alle tjenester |
 | **Filtrer etter infrastrukturenhet** (under **Flere felt**) | Unntak fra en av de valgte vertene, podene, containerne og andre entitetene. | Tom: alle entiteter |
+| **Bare uhåndterte unntak** (under **Flere felt**) | Bare unntakene som ingenting fanget, for eksempel et krasj: de som unntaksutforskeren merker som **Uhåndtert**. Et unntak som ikke sier om det ble fanget, telles som håndtert. | Av |
+| **Utelat unntakstyper** (under **Flere felt**) | Ikke unntakene av disse typene, atskilt med komma, som `ANR, Hang`. Typenavnet må samsvare nøyaktig. En type som står her, utelates selv om **Unntakstyper** også har den med. | Tom: ingen type utelates |
 | **Inkluder løste unntak** (under **Flere felt**) | Tell også unntak som er merket som løst. | Av |
 | **Inkluder arkiverte unntak** (under **Flere felt**) | Tell også arkiverte unntak. | Av |
 
@@ -103,6 +105,17 @@ Når du oppretter monitoren via API-et, setter du `environments` på trinnets `e
 }
 ```
 
+Via API-et er **Bare uhåndterte unntak** `unhandledOnly` og **Utelat unntakstyper** `excludedExceptionTypes`, en liste med typenavn. Anbefalingen **App Crashes** for en mobilapp setter begge, slik at den teller appens krasj og ikke når appen fryser:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Slik evalueres den
 
 - **Hvert minutt.** En unntaksmonitor sjekkes ikke av sonder, så den har ikke noe intervall å angi og ingen side **Sonder og intervall**.
@@ -116,7 +129,7 @@ Hver statusendring registreres med årsaken på monitorens **Statustidslinje**.
 
 ## Kriterier
 
-Kriteriene til en unntaksmonitor har fire slags **Filtertype**: **Exception Count**, antallet unntak som samsvarte i vinduet, og **New Exceptions**, **Regressed Exceptions** og **Exception Increase (in %)**, som beskrives nedenfor. **Når det skal varsles** setter opp ett kriterium, der **Betingelse** er **Mer enn**, **Minst**, **Færre enn**, **Høyst**, **Nøyaktig**, **Uvanlig høy**, **Uvanlig lav** eller **Uvanlig høy eller lav**. For flere kriterier, eller ett med mer enn ett filter, klikker du på **Rediger som egne kriterier** under **Flere felt** i **Hva som skjer**: hvert kriterium der har et **Filtervilkår** og en **Verdi**.
+Kriteriene til en unntaksmonitor har åtte slags **Filtertype**: **Antall unntak**, antallet unntak som samsvarte i vinduet, og **Nye unntak**, **Unntak med regresjon**, **Økning i unntak (i %)**, **Økter med unntak (i %)**, **Økter**, **Installasjoner med unntak (i %)** og **Installasjoner**, som beskrives nedenfor. **Når det skal varsles** setter opp ett kriterium, der **Betingelse** er **Mer enn**, **Minst**, **Færre enn**, **Høyst**, **Nøyaktig**, **Uvanlig høy**, **Uvanlig lav** eller **Uvanlig høy eller lav**. For flere kriterier, eller ett med mer enn ett filter, klikker du på **Rediger som egne kriterier** under **Flere felt** i **Hva som skjer**: hvert kriterium der har et **Filtervilkår** og en **Verdi**.
 
 | Filtervilkår | Samsvarer når antallet unntak er… |
 | --- | --- |
@@ -126,13 +139,13 @@ Kriteriene til en unntaksmonitor har fire slags **Filtertype**: **Exception Coun
 | **Mindre enn eller lik** | lik verdien eller lavere |
 | **Lik** | nøyaktig verdien |
 | **Ikke lik** | alt annet enn verdien |
-| **Anomalously High** | over det forventede området for denne timen i uken |
-| **Anomalously Low** | under det området |
-| **Anomalous** | utenfor det området, i hvilken som helst retning |
+| **Unormalt høy** | over det forventede området for denne timen i uken |
+| **Unormalt lav** | under det området |
+| **Avvikende** | utenfor det området, i hvilken som helst retning |
 
-Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. Bare **Exception Count** har dem: se [Topper sammenlignet med det normale](#topper-sammenlignet-med-det-normale).
+Avviksvilkårene har ingen **Verdi**. Velg en **Følsomhet** (Lav, Middels, som er standard, eller Høy) og, i de egne kriteriene, et **Grunnlinjevindu** på 14 (standard), 28, 60 eller 90 dager. Bare **Antall unntak** har dem: se [Topper sammenlignet med det normale](#topper-sammenlignet-med-det-normale).
 
-En unntaksmonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne overvåkingen fortelle deg om?**:
+En unntaksmonitor som er opprettet i Opprett monitor, starter med regelen for det du valgte under **Hva skal denne monitoren fortelle deg om?**:
 
 | Valg | Regel | Hva som skjer |
 | --- | --- | --- |
@@ -146,8 +159,8 @@ En unntaksmonitor som er opprettet via API-et eller Terraform uten kriterier, st
 
 | Kriterium | Filter | Virkning |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Større enn** `0` | Setter monitoren som frakoblet og erklærer en hendelse som løses automatisk |
-| Check if … has no exceptions | **Exception Count** **Lik** `0` | Setter monitoren som tilkoblet |
+| Check if … has exceptions | **Antall unntak** **Større enn** `0` | Setter monitoren som offline og erklærer en hendelse som løses automatisk |
+| Check if … has no exceptions | **Antall unntak** **Lik** `0` | Setter monitoren som tilkoblet |
 
 ## Nye, tilbakevendte og stigende unntak
 
@@ -155,11 +168,35 @@ I tillegg til hvor mange unntak som skjedde, kan en unntaksmonitor varsle ved de
 
 | Filtertype | Hva den teller i vinduet |
 | --- | --- |
-| **New Exceptions** | Samsvarende unntak som ses for første gang og verken er løst eller arkivert. |
-| **Regressed Exceptions** | Samsvarende unntak du har løst, som kom tilbake og fortsatt er åpne. |
-| **Exception Increase (in %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. |
+| **Nye unntak** | Samsvarende unntak som ses for første gang og verken er løst eller arkivert. |
+| **Unntak med regresjon** | Samsvarende unntak du har løst, som kom tilbake og fortsatt er åpne. |
+| **Økning i unntak (i %)** | Hvor langt antallet samsvarende unntak ligger over det vanlige: dagen før vinduet, per vindu av samme lengde, minst ett. Ti unntak etter en rolig dag gir 900 %. |
 
 Nye og tilbakevendte unntak filtreres etter tjeneste, unntakstype, miljø og melding, og også etter infrastrukturenhet: et unntak telles når en av forekomstene i vinduet kom fra en av de valgte enhetene.
+
+## En andel av øktene
+
+En app på tusenvis av telefoner har alltid noen krasj, så det teamet vil høre om, er at raten stiger. For en app der spans har `session.id`, for eksempel en mobilapp, kan en unntaksmonitor varsle ved andelen av øktene der et unntak skjedde. Begge filtertypene leses bare når et kriterium sjekker dem.
+
+| Filtertype | Hva den leser i vinduet |
+| --- | --- |
+| **Økter med unntak (i %)** | Andelen av vinduets økter der et samsvarende unntak skjedde. Uten økter i vinduet finnes det ingen andel, og ingen kriterier på den samsvarer. |
+| **Økter** | Vinduets økter: de distinkte `session.id` i spans fra monitorens tjenester. Kombiner den med andelen, så en andel av noen få økter ikke varsler. |
+
+Med **Bare uhåndterte unntak** slått på og typene `ANR` og `Hang` utelatt er andelen en mobilapps krasjrate. Anbefalingen **App Crash Rate** for en mobilapp varsler når mer enn 1,09 % av øktene i en time krasjer, raten Android vitals kaller dårlig oppførsel, så snart timen har minst 250 økter. **App ANR Rate** teller bare `ANR` og `Hang`, over 0,47 %. For å skrive en slik regel selv velger du **En andel av øktene** under **Varsle ved** i **Når det skal varsles**.
+
+## En andel av installasjonene
+
+Over et døgn er raten Android vitals vurderer og Play Console viser, andelen av en apps installasjoner som krasjet: en person der appen krasjer fem ganger, er én installasjon som krasjet. For en mobilapp der telemetrien angir installasjonen, kan en unntaksmonitor varsle ved den andelen, ved siden av eller i stedet for andelen av øktene.
+
+| Filtertype | Hva den leser i vinduet |
+| --- | --- |
+| **Installasjoner med unntak (i %)** | Andelen av vinduets installasjoner der et samsvarende unntak skjedde. Uten installasjoner i vinduet finnes det ingen andel, og ingen kriterier på den samsvarer. |
+| **Installasjoner** | Vinduets installasjoner: de distinkte installasjonene som spans fra monitorens tjenester angir. Kombiner den med andelen, så en andel av noen få installasjoner ikke varsler. |
+
+En installasjon er det appens ressurs angir: `app.installation.id` som OpenTelemetry Android 1.1 og nyere setter, ellers `device.id` til en iOS-app, appens leverandør-ID. En Android-installasjon slutter når appen avinstalleres, så en reinstallasjon er en ny installasjon. En iOS-installasjon varer så lenge en av leverandørens apper blir værende på enheten, så å installere den eneste på nytt gir en ny installasjon, mens å installere én av to på nytt ikke gjør det. En installasjon hører til vinduet når appen sendte et span i det. Et krasj teller likevel når installasjonen ikke sendte noe span, slik som et iOS-krasj MetricKit rapporterer en dag senere, og andelen blir aldri over 100 %.
+
+**Daily Crash Rate** varsler når mer enn 1,09 % av minst 250 installasjoner krasjer i løpet av et døgn, og **Daily ANR Rate** når mer enn 0,47 % av dem får en ANR eller et heng. For å skrive en slik regel selv velger du **En andel av installasjonene** under **Varsle ved** i **Når det skal varsles**.
 
 ## Topper sammenlignet med det normale
 
@@ -188,12 +225,12 @@ Du vil ha en hendelse hver gang API-et kaster et unntak i produksjon, og ingenti
 | `TimeoutError` × 2 | ingen | Aktivt | Nei: intet miljø |
 | `NullReferenceException` × 4 | `production` | Løst etter at de oppsto | Nei: løst |
 
-**Exception Count** er 3, så **Mer enn** `0` samsvarer: monitoren blir frakoblet, og en hendelse erklæres. Når det har gått fem minutter uten noe aktivt produksjonsunntak, slutter regelen å samsvare, monitoren går tilbake til standardstatusen sin, og hendelsen løser seg selv.
+**Antall unntak** er 3, så **Mer enn** `0` samsvarer: monitoren blir offline, og en hendelse erklæres. Når det har gått fem minutter uten noe aktivt produksjonsunntak, slutter regelen å samsvare, monitoren går tilbake til standardstatusen sin, og hendelsen løser seg selv.
 
 ## Feilsøking
 
 :::details Unntak vises i utforskeren, men monitoren teller 0
-Sammenlign verdien i **Miljøer** med utforskerens filter `env:`: sammenligningen er nøyaktig og skiller mellom store og små bokstaver, og unntak uten miljø utelates når filteret er angitt. Sjekk deretter om unntakene er løst eller arkivert. Åpne monitorens side **Kriterier** (under **Konfigurasjon**), og klikk på **Edit Monitoring Criteria**: **Samsvarende unntak** viser hva filtrene samsvarer med.
+Sammenlign verdien i **Miljøer** med utforskerens filter `env:`: sammenligningen er nøyaktig og skiller mellom store og små bokstaver, og unntak uten miljø utelates når filteret er angitt. Sjekk deretter om unntakene er løst eller arkivert. Åpne monitorens side **Kriterier** (under **Konfigurasjon**), og klikk på **Rediger kriterier**: **Samsvarende unntak** viser hva filtrene samsvarer med.
 :::
 
 :::details Hendelsen ble løst da jeg løste unntaket
@@ -211,8 +248,8 @@ Se på **Statustidslinje**: Den viser det forventede området, antallet som tren
 ## Neste steg
 
 :::cards
-- [Trase-overvåking](/docs/monitor/traces-monitor): Bli varslet om mislykkede spans og endepunkter.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Bli varslet om loggmengde og -innhold.
+- [Trase-monitor](/docs/monitor/traces-monitor): Bli varslet om mislykkede spans og endepunkter.
+- [Logg-monitor](/docs/monitor/logs-monitor): Bli varslet om loggmengde og -innhold.
 - [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating): Skriv nyttige titler og beskrivelser for varsler.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Send unntak til OneUptime.
 :::

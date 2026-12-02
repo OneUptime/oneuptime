@@ -16,7 +16,7 @@ import Permission, {
   PermissionHelper,
   UserPermission,
 } from "../../../../Types/Permission";
-import Text from "../../../../Types/Text";
+import nextQueryParameterName from "../QueryParameterName";
 import {
   combineWithPrivacyClause,
   shouldBypassRecordPrivacy,
@@ -180,11 +180,21 @@ export default class PrivateRecordPermission {
    * the API's words, which Slack and Microsoft Teams repeat.
    */
   public static readonly PRIVATE_WRITE_REASON: string =
-    "It is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a project admin to give one of the teams that own it this permission, or to add you as an owner.";
+    "It is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.";
 
   // The same, for a part of a private record: an incident's note, say.
   public static getPrivateParentWriteReason(parentNoun: string): string {
-    return `The ${parentNoun} it belongs to is private, so it is changed only with the permissions of the teams that own that ${parentNoun} and of the people named as its owners, and none of them lets you do this. Ask a project admin to give one of the teams that own it this permission, or to add you as an owner.`;
+    return `The ${parentNoun} it belongs to is private, so it is changed only with the permissions of the teams that own that ${parentNoun} and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.`;
+  }
+
+  /*
+   * The same, naming the record, for something done about it rather than
+   * to it (#8913): after "You do not have permission to page now." or "...
+   * to approve this fix." - a page about a private incident, a runbook run
+   * linked to it, a fix OneUptime AI proposed for it.
+   */
+  public static getPrivateRecordWriteReason(noun: string): string {
+    return `This ${noun} is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.`;
   }
 
   // The kind of private record a table holds, if any: "Incident".
@@ -494,7 +504,7 @@ export default class PrivateRecordPermission {
       prefix: string,
       value: string | Array<string>,
     ) => string = (prefix: string, value: string | Array<string>): string => {
-      const name: string = `${prefix}_${Text.generateRandomText(10)}`;
+      const name: string = `${prefix}_${nextQueryParameterName()}`;
       data.parameters[name] = value;
       return name;
     };

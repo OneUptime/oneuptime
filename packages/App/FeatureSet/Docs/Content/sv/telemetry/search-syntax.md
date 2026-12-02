@@ -49,7 +49,7 @@ flowchart TB
 | --- | --- | --- |
 | `field:value` | Ett inbyggt fält i signalen | `severity:error` |
 | `@attribute:value` | Ett OpenTelemetry-attribut på raden | `@http.status_code:500` |
-| lösa ord | Meddelandet (loggar), span-namnet (spår), måttnamnet (mätvärden) eller undantagsmeddelandet (undantag) | `connection refused` |
+| lösa ord | Meddelandet (loggar), span-namnet (spår), mätvärdesnamnet (mätvärden) eller undantagsmeddelandet (undantag) | `connection refused` |
 
 Ett löst `key:value` vars nyckel inte är ett känt fält behandlas som ett attribut, så `k8s.pod:api-0` och `@k8s.pod:api-0` betyder samma sak. Prefixet `@` betyder alltid "sök i attributen", med ett undantag: i utforskaren för undantag filtrerar `@type:`, `@service:`, `@env:` och `@class:` fortfarande de fälten.
 
@@ -129,7 +129,7 @@ Fältnamn skiljer inte på versaler och gemener: `statusMessage:` och `statusmes
 
 ### Spår
 
-Spårfält tar ett vanligt värde eller en lista som `status:(ok OR unset)`, och `duration` tar även `>` och `<`. Jokertecken, `~`, `!` och ett `-` först fungerar här bara på attribut.
+Spårfält tar ett vanligt värde eller en lista som `status:(ok OR unset)`, och `duration` tar även `>`, `>=`, `<` och `<=`. Jokertecken, `~`, `!` och ett `-` först fungerar här bara på attribut.
 
 | Fält | Anteckningar |
 | --- | --- |
@@ -137,7 +137,7 @@ Spårfält tar ett vanligt värde eller en lista som `status:(ok OR unset)`, och
 | `name` | Span-namn. Ett enda värde matchar vilken del av det som helst. Lösa ord söker också i det |
 | `status` | `ok`, `error`, `unset` (unset = Ingen felstatus angiven, OpenTelemetry-standarden) |
 | `kind` | `server`, `client`, `producer`, `consumer`, `internal` |
-| `duration` | Millisekunder: `duration:>500`, `duration:<200` eller ett exakt värde |
+| `duration` | Millisekunder: `duration:>500`, `duration:>=500`, `duration:<200`, `duration:<=200` eller ett exakt värde |
 | `statusMessage` | Statusmeddelandets text. Ett enda värde matchar vilken del av den som helst |
 | `hasException` | `true` eller `false` |
 | `trace`, `span` | ID:n |
@@ -146,7 +146,7 @@ Spårfält tar ett vanligt värde eller en lista som `status:(ok OR unset)`, och
 
 | Fält | Anteckningar |
 | --- | --- |
-| `name` | Måttnamn. Ett vanligt värde matchar vilken del av det som helst, så `name:http.server` hittar `http.server.request.duration`. Lösa ord söker också i det |
+| `name` | Mätvärdesnamn. Ett vanligt värde matchar vilken del av det som helst, så `name:http.server` hittar `http.server.request.duration`. Lösa ord söker också i det |
 | `service` | Tjänstnamn. Ett vanligt värde matchar vilken del av det som helst |
 
 ### Undantag

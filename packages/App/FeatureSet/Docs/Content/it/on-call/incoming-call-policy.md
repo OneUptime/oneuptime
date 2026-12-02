@@ -19,7 +19,7 @@ flowchart TB
 :::cards
 - [Configurare una policy](#configurare-una-policy): Dal tuo account Twilio a una chiamata di prova, in sette passaggi.
 - [Come viene instradata una chiamata](#come-viene-instradata-una-chiamata): Chi squilla, per quanto tempo e che cosa sente chi chiama.
-- [Chiamate perse](#chiamate-perse): Chi viene informato e come reagire in un workflow.
+- [Chiamate perse](#chiamate-perse): Chi viene informato e come reagire in un flusso di lavoro.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Chiamate che non arrivano mai o che non raggiungono mai nessuno.
 :::
 
@@ -38,13 +38,14 @@ flowchart TB
 :::steps
 ### Aggiungi il tuo account Twilio
 
-Vai in **Impostazioni del progetto** > **Notifiche** > **Impostazioni notifiche** e apri **Altre impostazioni**. Nella scheda **Configurazione Twilio**, fai clic su **Crea configurazione Twilio** e compila il modulo:
+Vai in **Impostazioni del progetto** > **Notifiche** > **Canali di notifica** e apri **Altre impostazioni**. Nella scheda **Configurazione Twilio**, fai clic su **Crea configurazione Twilio** e compila il modulo:
 
 - **Nome** e **Descrizione**: a che cosa serve l'account, ad esempio «Linea di supporto».
+- **Usa questo account per**: **Chiamate e SMS**, oppure **Solo chiamate** se i numeri dell'account non possono inviare SMS. Le chiamate in entrata funzionano con entrambe le scelte.
 - **SID dell'account Twilio**: dalla console di Twilio. Inizia con `AC`.
 - **Token di autenticazione Twilio**: dalla console di Twilio.
-- **Numero di telefono principale Twilio**: un numero di quell'account, per gli SMS e le chiamate che invia. In **Altri campi**, facoltativi: numeri per i destinatari di altri paesi e numeri per gli SMS se i numeri dell'account possono solo effettuare chiamate (vedi [Numeri separati per chiamate e SMS](/docs/self-hosted/twilio-integration#numeri-separati-per-chiamate-e-sms)).
-- **Imposta come predefinito del progetto**: attivo per la prima configurazione Twilio del progetto, così anche gli SMS e le chiamate ai membri del progetto passano da questo account. Disattivalo se l'account serve solo per le chiamate in entrata.
+- **Numero di telefono principale Twilio**: un numero di quell'account, per le chiamate che effettua e per i suoi SMS quando ne invia. In **Altri campi**, facoltativi: numeri per i destinatari di altri paesi e numeri per gli SMS se i numeri dell'account possono solo effettuare chiamate (vedi [Numeri separati per chiamate e SMS](/docs/self-hosted/twilio-integration#numeri-separati-per-chiamate-e-sms)).
+- **Imposta come predefinito del progetto**: attivo per la prima configurazione Twilio del progetto, così anche le chiamate ai membri del progetto passano da questo account, e i loro SMS quando è usato per **Chiamate e SMS**. Disattivalo se l'account serve solo per le chiamate in entrata.
 
 ### Crea la policy
 
@@ -52,7 +53,7 @@ Vai in **Reperibilità** > **Policy chiamate in entrata** e fai clic su **Crea: 
 
 ### Scegli l'account Twilio
 
-La **Panoramica** della policy mostra una scheda **Configurazione** con tre passaggi numerati. Nel primo, fai clic su **Seleziona**, scegli l'account in **Configurazione Twilio** e fai clic su **Salva**.
+La **Panoramica** della policy mostra una scheda **Configurazione** con tre passaggi numerati. Nel primo, fai clic su **Seleziona**, scegli l'account in **Configurazione Twilio** e fai clic su **Salva**. L'elenco offre solo le configurazioni usate per **Chiamate e SMS** o **Solo chiamate**. Una policy la cui configurazione viene poi impostata su **Solo SMS** la mantiene, e la sua scheda dice cosa cambiare.
 
 ### Aggiungi un numero di telefono
 
@@ -68,14 +69,14 @@ Ogni persona che una regola può far squillare aggiunge e verifica il proprio nu
 
 ### Chiama il numero
 
-Quando i tre passaggi sono completati, la scheda diventa **Numeri di telefono e configurazione Twilio**. Chiama il numero da un telefono qualsiasi, poi apri i **Registri chiamate** della policy per vedere chi ha squillato.
+Quando i tre passaggi sono completati, la scheda diventa **Numeri di telefono e configurazione Twilio**. Chiama il numero da un telefono qualsiasi, poi apri i **Log chiamate** della policy per vedere chi ha squillato.
 :::
 
 ## Come viene instradata una chiamata
 
 1. Twilio invia la chiamata a OneUptime, che legge il **Messaggio di benvenuto** della policy.
 2. OneUptime fa squillare la persona indicata dalla prima regola di escalation: quella persona, oppure chi è reperibile in quel momento nella pianificazione di reperibilità della regola, sostituzioni utente comprese. Il suo telefono mostra il numero della policy come chiamante.
-3. Se risponde entro la **Durata dello squillo** della regola, chi chiama viene messo in contatto, e il registro chiamate annota chi ha risposto.
+3. Se risponde entro la **Durata dello squillo** della regola, chi chiama viene messo in contatto, e il log chiamate annota chi ha risposto.
 4. Altrimenti chi chiama sente «Connecting you to the next available engineer.» e squilla la persona della regola successiva.
 5. Dopo l'ultima regola decide il **Criterio di ripetizione** della policy: **Squilla di nuovo dalla prima regola** fa squillare di nuovo ogni regola, tante altre volte quante indica, e **Termina la chiamata** no. Poi chi chiama sente il **Messaggio di mancata risposta**, e la chiamata termina.
 
@@ -143,7 +144,7 @@ Un numero le cui chiamate vanno già altrove lo indica con «Currently has a web
 
 OneUptime imposta il webhook vocale del numero su `https://<your host>/notification/incoming-call/voice`, costruito da `HOST` e `HTTP_PROTOCOL` su un'installazione self-hosted. Per spostare una policy su un altro account Twilio, rilascia prima i suoi numeri: l'account può cambiare solo finché la policy non ne ha.
 
-Per rilasciare un numero, fai clic su **Rilascia** accanto a esso e conferma con **Rilascia numero**.
+Per rilasciare un numero, fai clic su **Rilascia numero** accanto a esso e conferma con **Rilascia numero**.
 
 > [!CAUTION]
 > Rilasciare un numero lo restituisce a Twilio, anche un numero portato con **Usa un numero di telefono esistente**, e potresti non riaverlo. Eliminare una policy, o la configurazione Twilio che usa, rilascia anche i suoi numeri.
@@ -153,36 +154,43 @@ Per rilasciare un numero, fai clic su **Rilascia** accanto a esso e conferma con
 Una regola fa squillare una persona sul numero che ha verificato per le chiamate in entrata in questo progetto, e salta chi non ne ha uno. Ogni persona aggiunge il proprio:
 
 :::steps
-1. Apri **Impostazioni utente** > **Policy chiamate in entrata** > **Numeri di telefono in entrata**. **Policy chiamate in entrata** è una sezione del menu laterale che parte chiusa.
+1. Apri **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**. **Reperibilità e chiamate** è una sezione del menu laterale che parte chiusa.
 2. Nella scheda **Numeri di telefono per l'instradamento delle chiamate in entrata**, fai clic su **Aggiungi: Numero di telefono per l'instradamento delle chiamate in entrata** e inserisci il numero con il prefisso internazionale, ad esempio `+15551234567`.
-3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS in **Codice di verifica**, e fai clic su **Verifica**. **Send a new code** ne invia un altro.
+3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS, nella lingua in cui usi OneUptime, in **Codice di verifica**, e fai clic su **Verifica**. **Invia un nuovo codice** ne invia un altro.
 :::
 
 Ogni persona può avere un numero verificato per progetto. Per cambiarlo, elimina prima il vecchio numero. Questi numeri sono separati dai numeri di telefono in **Metodi di notifica**, usati dagli avvisi di reperibilità. Vedi [Metodi di notifica](/docs/notifications/notification-methods).
 
-I numeri per le chiamate in entrata vengono verificati via SMS, quindi gli **SMS** devono prima essere attivi per il progetto. Un proprietario del progetto o qualcuno con il ruolo **Amministratore della fatturazione** o il permesso **Manage Billing** li attiva nella scheda **Canali di notifica** di **Impostazioni del progetto > Notifiche > Impostazioni notifiche**.
+I numeri per le chiamate in entrata vengono verificati via SMS, quindi gli **SMS** devono prima essere attivi per il progetto. Un Proprietario del progetto o qualcuno con il ruolo **Amministratore della fatturazione** o il permesso **Manage Billing** li attiva nella scheda **Canali di notifica** di **Impostazioni del progetto > Notifiche > Canali di notifica**.
 
 ## Messaggi vocali e impostazioni della policy
 
 Apri la policy e scegli **Impostazioni** in **Avanzato** nel suo menu laterale. Ha tre schede:
 
-- **Rispondi alle chiamate**: **Rispondi alle chiamate ai numeri di questa policy** si salva appena lo cambi. Disattivato, chi chiama sente che la linea non è disponibile e nessuno viene chiamato; i suoi numeri, le regole e i registri chiamate vengono conservati. Prima di disattivarlo viene chiesta conferma, con **Smetti di rispondere alle chiamate**. Finché è disattivato, la **Panoramica** della policy lo indica, con **Riprendi a rispondere alle chiamate** per riattivarlo.
+- **Rispondi alle chiamate**: **Rispondi alle chiamate ai numeri di questa policy** si salva appena lo cambi. Disattivato, chi chiama sente che la linea non è disponibile e nessuno viene chiamato; i suoi numeri, le regole e i log chiamate vengono conservati. Prima di disattivarlo viene chiesta conferma, con **Smetti di rispondere alle chiamate**. Finché è disattivato, la **Panoramica** della policy lo indica, con **Riprendi a rispondere alle chiamate** per riattivarlo.
 - **Criterio di ripetizione**: cosa succede quando nessuno risponde dopo l'ultima regola. **Modifica** chiede **Se nessuno risponde dopo l'ultima regola**: **Termina la chiamata**, oppure **Squilla di nuovo dalla prima regola** e **Quante volte ancora?**.
-- **Messaggi vocali**: cosa sente chi chiama. **Modifica messaggi** li cambia.
+- **Messaggi vocali**: cosa sente chi chiama, e la lingua in cui sono scritti. **Modifica messaggi** li cambia.
 
 | Impostazione | Che cosa fa | Per una nuova policy |
 | --- | --- | --- |
 | **Messaggio di benvenuto** | Letto quando qualcuno chiama, prima che venga chiamato chiunque. | "Please wait while we connect you to the on-call engineer." |
 | **Messaggio di mancata risposta** | Letto quando ogni regola ha squillato e nessuno ha risposto, prima che la chiamata termini. | "No one is available. Please try again later." |
 | **Messaggio di nessuno disponibile** | Letto quando non si può chiamare nessuno, per esempio quando nessuno è reperibile. | "We are sorry, but no on-call engineer is currently available. Please try again later or contact support." |
+| **Lingua** | La lingua in cui sono scritti i messaggi, nella quale chi chiama li sente. In **Altri campi** di **Modifica messaggi**. | Inglese |
 | **Rispondi alle chiamate ai numeri di questa policy** | Disattivato, ogni chiamante sente "Sorry, this service is currently disabled." e la chiamata termina. | Attivo |
 | **Se nessuno risponde dopo l'ultima regola** | **Termina la chiamata**, oppure **Squilla di nuovo dalla prima regola**. | **Termina la chiamata** |
 
-Twilio legge i messaggi con una voce sintetica, quindi scrivili come vuoi che suonino. Un messaggio lasciato vuoto viene letto con le parole di OneUptime, che la scheda mostra al suo posto.
+Twilio legge i messaggi con una voce sintetica, quindi scrivili come vuoi che suonino. Un messaggio lasciato vuoto viene letto con le parole di OneUptime, che la scheda mostra al suo posto. Quelle parole, e un messaggio che non hai cambiato da quando la policy è stata creata, sono contrassegnati come **Predefinito**.
 
-## Registri chiamate
+### Messaggi nella tua lingua
 
-Ogni chiamata compare nella pagina **Registri chiamate** della policy, in **Registri** nel suo menu laterale: il **Chiamante**, il **Numero chiamato**, il suo **Stato**, chi ha risposto (**Risposto da**), la **Durata** e quando è iniziata (**Iniziato il**). Fai clic su **Visualizza cronologia** su una chiamata per vedere la sua **Cronologia chiamata**: ogni persona che ha squillato, su quale numero e come è finito ogni tentativo.
+Scrivi i messaggi nella lingua del tuo team e sceglila in **Lingua**: chi chiama li sente con una voce di quella lingua, femminile se la configurazione Twilio della policy parla con una voce femminile e maschile se parla con una maschile. Anche le parole di OneUptime nella chiamata vengono dette in quella lingua: un messaggio lasciato vuoto, «La stiamo mettendo in contatto con il prossimo ingegnere disponibile.» prima che squilli la persona successiva, e la frase di una policy che non risponde alle chiamate. Sotto la lingua, la scheda nomina la voce che la parla, per esempio **Letto da Vicki · Amazon Polly.**
+
+Una configurazione Twilio che mantiene la voce predefinita del suo account parla solo inglese, quindi le sue chiamate sono in inglese qualunque sia la lingua, e la scheda lo dice. Scegli una voce per essa in **Voce delle chiamate**: vedi [La voce con cui parlano le chiamate](/docs/self-hosted/twilio-integration#la-voce-con-cui-parlano-le-chiamate). Viene offerta ogni lingua in cui una chiamata può essere pronunciata; il persiano no, perché nessuna voce lo parla. Una policy la cui lingua è l'inglese, come ogni policy finché non ne scegli un'altra, suona come ha sempre fatto.
+
+## Log chiamate
+
+Ogni chiamata compare nella pagina **Log chiamate** della policy, in **Base** nel suo menu laterale: il **Chiamante**, il **Numero chiamato**, il suo **Stato**, chi ha risposto (**Risposto da**), la **Durata** e quando è iniziata (**Iniziato il**). Fai clic su **Visualizza cronologia** su una chiamata per vedere la sua **Cronologia chiamata**: ogni persona che ha squillato, su quale numero e come è finito ogni tentativo.
 
 | Stato | Che cosa è successo |
 | --- | --- |
@@ -198,28 +206,28 @@ Una chiamata è persa quando termina senza raggiungere nessuno: il suo stato è 
 
 ### Chi viene avvisato
 
-Quando una chiamata viene persa, OneUptime avvisa i proprietari della policy: gli utenti e i membri dei team aggiunti nella pagina **Proprietari** della policy. Se la policy non ha proprietari, vengono avvisati invece i proprietari del progetto.
+Quando una chiamata viene persa, OneUptime avvisa i proprietari della policy: gli utenti e i membri dei team aggiunti nella pagina **Proprietari** della policy. Se la policy non ha proprietari, vengono avvisati invece i Proprietari del progetto.
 
-L'avviso dice chi ha chiamato, quale numero ha composto, perché nessuno ha risposto, chi ha squillato e come è finito ogni tentativo. Collega la chiamata nel registro chiamate.
+L'avviso dice chi ha chiamato, quale numero ha composto, perché nessuno ha risposto, chi ha squillato e come è finito ogni tentativo. Collega la chiamata nel log chiamate.
 
 I proprietari ricevono un'email per impostazione predefinita. Ognuno può scegliere altri canali (SMS, chiamata, push e altro) o disattivarlo in **Impostazioni utente** > **Impostazioni notifiche**, in **Reperibilità** > **Policy chiamate in entrata** > **Chiamata persa**. Vedi [Impostazioni notifiche](/docs/notifications/notification-settings).
 
-### Reagire alle chiamate perse in un workflow
+### Reagire alle chiamate perse in un flusso di lavoro
 
-I registri delle chiamate in entrata sono disponibili come trigger dei workflow:
+I log delle chiamate in entrata sono disponibili come trigger dei flussi di lavoro:
 
-- **On Create Incoming Call Log** si attiva quando arriva una chiamata.
-- **On Update Incoming Call Log** si attiva mentre la chiamata procede. L'aggiornamento che imposta **Ended At** è la fine della chiamata.
+- **Alla creazione: Log chiamata in entrata** si attiva quando arriva una chiamata.
+- **All'aggiornamento: Log chiamata in entrata** si attiva mentre la chiamata procede. L'aggiornamento che imposta **Ended At** è la fine della chiamata.
 
 Per agire solo sulle chiamate perse, ad esempio per pubblicarle in Slack o Microsoft Teams o aprire un ticket:
 
 :::steps
-1. Aggiungi il trigger **On Update Incoming Call Log**. Imposta **Fields to watch** su **Ended At** e seleziona i campi da usare, come **Status**, **Caller Phone Number** e **Routing Phone Number**.
-2. Aggiungi un passaggio **If / Else**. Controlla lo **Status** del trigger, con il confronto **è diverso da** e `Completed`.
-3. Collega i tuoi passaggi alla porta **Yes**.
+1. Aggiungi il trigger **All'aggiornamento: Log chiamata in entrata**. Imposta **Campi da osservare** su **Ended At** e seleziona i campi da usare, come **Status**, **Caller Phone Number** e **Routing Phone Number**.
+2. Aggiungi un passaggio **Se / Altrimenti**. Controlla lo **Status** del trigger, con il confronto **è diverso da** e `Completed`.
+3. Collega i tuoi passaggi alla porta **Sì**.
 :::
 
-Un workflow può leggere i registri chiamate con **Find One** e **Find Many**, ma non può crearli né modificarli.
+Un flusso di lavoro può leggere i log chiamate con **Find One** e **Find Many**, ma non può crearli né modificarli.
 
 ## Chi può aggiungere e rilasciare numeri di telefono
 
@@ -228,7 +236,7 @@ I numeri di telefono di una policy seguono gli stessi ruoli della policy stessa:
 - **Cercare numeri** - cercare su Twilio un numero da prenotare, o elencare i numeri che il tuo account Twilio ha già - richiede il permesso di leggere le policy chiamate in entrata e di leggere le configurazioni di chiamate e SMS, perché legge il tuo account Twilio tramite una di esse. **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Visualizzatore**, **Amministratore delle impostazioni**, **Membro delle impostazioni** e **Visualizzatore delle impostazioni** li hanno entrambi. In un ruolo personalizzato, sono **Read Incoming Call Policy** e **Read Call and SMS**.
 - **Prenotare un numero, usarne uno esistente e rilasciarne uno** richiedono il permesso di modificare le policy chiamate in entrata: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore delle impostazioni** e **Membro delle impostazioni**, oppure **Edit Incoming Call Policy** in un ruolo personalizzato. Cambiano i numeri di una policy che puoi modificare: con un ruolo limitato ad alcune etichette, le policy che hanno quelle etichette.
 
-Un blocco di team senza etichette su uno di questi permessi lo toglie. Per chiunque altro, **Aggiungi numero di telefono** e **Rilascia** restano nella pagina, bloccati, e il loro suggerimento dice che cosa serve. L'API rifiuta la richiesta con una frase che dice che cosa serve: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." oppure "Adding or releasing a phone number needs permission to edit incoming call policies." Prenotare un numero viene addebitato sul tuo account Twilio, non sul saldo di OneUptime, quindi non richiede alcun permesso di fatturazione.
+Un blocco di team senza etichette su uno di questi permessi lo toglie. Per chiunque altro, **Aggiungi numero di telefono** e **Rilascia numero** restano nella pagina, bloccati, e il loro suggerimento dice che cosa serve. L'API rifiuta la richiesta con una frase che dice che cosa serve: "Looking up phone numbers needs permission to read incoming call policies and call and SMS settings." oppure "Adding or releasing a phone number needs permission to edit incoming call policies." Prenotare un numero viene addebitato sul tuo account Twilio, non sul saldo di OneUptime, quindi non richiede alcun permesso di fatturazione.
 
 ## Creare policy con l'API o Terraform
 
@@ -237,9 +245,11 @@ Un blocco di team senza etichette su uno di questi permessi lo toglie. Per chiun
 | Policy chiamate in entrata | `/api/incoming-call-policy` |
 | Le loro regole di escalation | `/api/incoming-call-policy-escalation-rule` |
 | I loro numeri di telefono, sola lettura | `/api/incoming-call-policy-phone-number` |
-| Registri chiamate, sola lettura | `/api/incoming-call-log` |
+| Log chiamate, sola lettura | `/api/incoming-call-log` |
 
 Una regola creata tramite l'API senza `escalateAfterSeconds` squilla per 20 secondi, come una che Terraform crea senza `escalate_after_seconds`.
+
+I messaggi di una policy sono i suoi `greetingMessage`, `noAnswerMessage` e `noOneAvailableMessage`, e la loro lingua è il suo `greetingLanguage`: `de`, `ja`, `zh-TW` o un'altra lingua in cui una chiamata può essere pronunciata, oppure vuoto per l'inglese. Una lingua in cui nessuna chiamata può essere pronunciata viene rifiutata.
 
 ### Impostazioni di una regola di escalation
 
@@ -259,7 +269,7 @@ Una regola creata tramite l'API senza `escalateAfterSeconds` squilla per 20 seco
 :::
 
 :::details La chiamata viene presa, ma non squilla nessuno
-Il registro chiamate indica **Non riuscito**. Verifica che **Rispondi alle chiamate** sia attivo nelle **Impostazioni** della policy, che la pianificazione di reperibilità di ogni regola abbia qualcuno reperibile in questo momento e che le persone che le regole fanno squillare abbiano un numero verificato in **Impostazioni utente** > **Policy chiamate in entrata** > **Numeri di telefono in entrata**, in questo progetto. Le regole fanno squillare solo membri del progetto.
+Il log chiamate indica **Non riuscito**. Verifica che **Rispondi alle chiamate** sia attivo nelle **Impostazioni** della policy, che la pianificazione di reperibilità di ogni regola abbia qualcuno reperibile in questo momento e che le persone che le regole fanno squillare abbiano un numero verificato in **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**, in questo progetto. Le regole fanno squillare solo membri del progetto.
 :::
 
 :::details Le chiamate finiscono in segreteria
@@ -275,7 +285,7 @@ L'account può cambiare solo finché la policy non ha numeri di telefono: la pag
 :::
 
 :::details Il codice per il numero di una persona non arriva
-Gli SMS devono essere attivi per il progetto. Su OneUptime Cloud, un progetto senza una propria configurazione Twilio predefinita paga gli SMS con il suo saldo, che deve superare 1 USD. I codici possono impiegare un minuto ad arrivare; fai clic su **Send a new code** per inviarne un altro, e **Impostazioni del progetto** > **Notifiche** > **Registri di notifica** mostra che cosa gli è successo.
+Gli SMS devono essere attivi per il progetto. Su OneUptime Cloud, un progetto senza una propria configurazione Twilio predefinita paga gli SMS con il suo saldo, che deve superare 1 USD. I codici possono impiegare un minuto ad arrivare; fai clic su **Invia un nuovo codice** per inviarne un altro, e **Impostazioni del progetto** > **Notifiche** > **Log di notifica** mostra che cosa gli è successo. Chi può leggere quei log vede **Apri i Log di notifica** nella finestra, che apre la loro scheda SMS.
 :::
 
 ## Passaggi successivi
@@ -283,6 +293,6 @@ Gli SMS devono essere attivi per il progetto. Su OneUptime Cloud, un progetto se
 :::cards
 - [Regole di escalation](/docs/on-call/escalation-rules): Come una policy di reperibilità avvisa le persone, livello per livello.
 - [Pianificazioni di reperibilità](/docs/on-call/schedules): Costruisci le rotazioni che le tue regole fanno squillare.
-- [Workflow](/docs/workflows/index): Reagisci alle chiamate perse: pubblicale in un canale o apri un ticket.
+- [Flussi di lavoro](/docs/workflows/index): Reagisci alle chiamate perse: pubblicale in un canale o apri un ticket.
 - [Integrazione SMS e voce di Twilio](/docs/self-hosted/twilio-integration): Configura Twilio per un'installazione self-hosted.
 :::

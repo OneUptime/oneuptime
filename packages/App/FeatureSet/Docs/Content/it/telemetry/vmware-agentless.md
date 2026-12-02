@@ -28,9 +28,10 @@ Ogni pochi minuti la sonda accede a vCenter con l'account che hai salvato, legge
 | Dove è conservato l'account | Crittografato in OneUptime, inviato solo alla sonda | Nel file `.env` dell'agent |
 | Cosa deve raggiungere | vCenter sulla porta TCP 443, dalla sonda | vCenter sulla porta TCP 443, dall'agent |
 | vCenter più grande | Circa 48 MiB di metriche per raccolta | Nessun limite |
-| Syslog ESXi e l'agent AI | Non inclusi | Inclusi |
+| Syslog ESXi e l'agent IA | Non inclusi | Inclusi |
+| Se una VM sta facendo swapping adesso | Le velocità di swap proprie di vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Ricavato da come cambia la sua memoria in swap tra due rapporti |
 
-Entrambi inviano gli stessi dati. Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
+Entrambi inviano gli stessi dati, e una sonda aggiunge le velocità di swap proprie di vSphere, che il collector dell'agent non può leggere: vedi [Memoria in swap non vuol dire swapping in corso](/docs/telemetry/vmware#memoria-in-swap-non-vuol-dire-swapping-in-corso). Puoi passare un vCenter dall'uno all'altro in qualsiasi momento dalla sua pagina **Impostazioni**.
 
 ## Prima di iniziare
 
@@ -61,6 +62,8 @@ Il nome predefinito è il nome host di vCenter. Fai clic su **Collega vCenter** 
 
 La **Panoramica** del vCenter mostra una scheda **Raccolta dati**. Indica **Verifica in corso** fino alla prima raccolta, che parte entro un minuto, poi **In raccolta**, e l'inventario si popola.
 
+Se per 20 minuti nessuna sonda si occupa del vCenter, perché è offline o troppo vecchia, la scheda indica **Nessuna raccolta** e lo dice, qualunque cosa abbia trovato l'ultima raccolta. Quando nessuna sonda può raccogliere il vCenter, indica subito **Nessuna raccolta**, con il motivo e cosa cambiare: non è salvata alcuna password, manca l'indirizzo o il nome utente di vCenter, nessuna sonda è impostata per raccoglierlo, la sua sonda non può raccoglierlo (una sonda condivisa su OneUptime Cloud, o quella di un altro progetto), oppure la sua sonda è disconnessa. **Prossima raccolta** è l'ora in cui una sonda lo raccoglie la prossima volta, **Previsto ora** mentre ne aspetta una, **In ritardo** quando nessuna se n'è occupata per 20 minuti, e **Non pianificato** finché nessuna sonda può raccoglierlo. Un vCenter archiviato continua a essere raccolto.
+
 ## Certificati
 
 La sonda non salta mai la verifica dei certificati. Ogni connessione completa un handshake TLS completo, e poi:
@@ -82,8 +85,8 @@ Una password salvata viene inviata soltanto all'indirizzo, tramite la sonda e al
 
 Apri la pagina **Impostazioni** del vCenter. La sua scheda **Raccolta dati** offre **Raccogli con una sonda** per un vCenter inviato dall'agent, e **Usa l'agent VMware** per uno raccolto da una sonda. Il passaggio all'agent dimentica la password salvata.
 
-> [!WARNING]
-> Arresta l'agent VMware appena la prima raccolta della sonda riesce. Finché sono in esecuzione entrambi, ogni metrica arriva due volte.
+> [!TIP]
+> Arresta l'agent VMware appena la prima raccolta della sonda riesce. Da quel momento, OneUptime scarta le metriche che l'agent invia ancora per il vCenter, così nessuna arriva due volte, e il feed del vCenter lo segnala una volta al giorno finché continuano ad arrivare.
 
 ## Riferimento
 

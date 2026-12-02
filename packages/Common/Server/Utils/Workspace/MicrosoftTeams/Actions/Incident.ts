@@ -1,4 +1,5 @@
 import { MicrosoftTeamsIncidentActionType } from "./ActionTypes";
+import MicrosoftTeamsTimezone from "../MicrosoftTeamsTimezone";
 import MicrosoftTeamsIncidentMoreActions from "./IncidentMoreActions";
 import logger from "../../../Logger";
 import ObjectID from "../../../../../Types/ObjectID";
@@ -17,6 +18,10 @@ import URL from "../../../../../Types/API/URL";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import WorkspaceProjectReferenceValidator from "../../WorkspaceProjectReferenceValidator";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
   WorkspaceEventStanding,
@@ -32,10 +37,12 @@ import OnCallDutyPolicyExecutionLog from "../../../../../Models/DatabaseModels/O
 import ColumnLength from "../../../../../Types/Database/ColumnLength";
 import { truncateToLength } from "../../../Database/TruncateColumnValue";
 import MicrosoftTeamsCardChoices, {
+  MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
   MicrosoftTeamsCardChoiceList,
 } from "../MicrosoftTeamsCardChoices";
 import MicrosoftTeamsReplies from "../MicrosoftTeamsReplies";
 import MicrosoftTeamsActionAnswer from "../MicrosoftTeamsActionAnswer";
+import WorkspaceHeldPublicNote from "../../WorkspaceHeldPublicNote";
 import {
   WorkspaceAnswer,
   WorkspaceLatePress,
@@ -64,6 +71,17 @@ import WorkspaceIncidentFromAlert, {
   WorkspaceDeclaringAlert,
 } from "../../WorkspaceIncidentFromAlert";
 import MicrosoftTeamsAffectedResources from "../MicrosoftTeamsAffectedResources";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../../WorkspaceIncidentDeclaredByHand";
+import WorkspaceIncidentSubscriberNotification, {
+  WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD,
+  WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT,
+  WorkspaceNotifySubscribersField,
+} from "../../WorkspaceIncidentSubscriberNotification";
+import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
+import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
 
 // Incident.title is a LongText column.
 const MICROSOFT_TEAMS_INCIDENT_TITLE_MAX_LENGTH: number = ColumnLength.LongText;
@@ -78,6 +96,15 @@ export interface MicrosoftTeamsNewIncidentAffectedResources {
   isAiEnabled: boolean;
 }
 
+/*
+ * An incident a card declared: as IncidentService.create gave it back, and
+ * as it was sent to be created - what the confirmation reads it from.
+ */
+export interface MicrosoftTeamsDeclaredIncident {
+  created: Incident;
+  declared: Incident;
+}
+
 // The lists the "Create New Incident" card offers.
 export interface MicrosoftTeamsNewIncidentFormChoices {
   severities: MicrosoftTeamsCardChoiceList;
@@ -90,7 +117,7 @@ export interface MicrosoftTeamsNewIncidentFormChoices {
 export default class MicrosoftTeamsIncidentActions {
   // What a change-state card says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No incident states are available to you in this project. Ask a project admin for access to them.";
+    "No incident states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static isIncidentAction(data: { actionType: string }): boolean {
@@ -290,7 +317,7 @@ export default class MicrosoftTeamsIncidentActions {
         incident.declaredAt || incident.createdAt || undefined;
       // The title and the state and severity names are plain text, escaped as MarkdownEscape says a title must be.
       const message: string =
-        mdText`**Incident Details**\n\n**Title:** ${incident.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(incident.description || "No description")}\n**State:** ${incident.currentIncidentState?.name || "Unknown"}\n**Severity:** ${incident.incidentSeverity?.name || "Unknown"}\n**Declared At:** ${declaredAt ? new Date(declaredAt).toLocaleString() : "Unknown"}`.toString();
+        mdText`**Incident Details**\n\n**Title:** ${incident.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(incident.description || "No description")}\n**State:** ${incident.currentIncidentState?.name || "Unknown"}\n**Severity:** ${incident.incidentSeverity?.name || "Unknown"}\n**Declared At:** ${declaredAt ? MicrosoftTeamsTimezone.formatForActivity(declaredAt, turnContext.activity) : "Unknown"}`.toString();
 
       await turnContext.sendActivity(message);
       return;
@@ -317,6 +344,11 @@ export default class MicrosoftTeamsIncidentActions {
               projectId: projectId,
             })
           : false,
+        isPublicNoteApprovalRequired:
+          await WorkspaceHeldPublicNote.isApprovalRequired({
+            type: WorkspaceEventType.Incident,
+            projectId: projectId,
+          }),
       });
       await turnContext.sendActivity({
         attachments: [
@@ -388,8 +420,10 @@ export default class MicrosoftTeamsIncidentActions {
         });
 
         // Posted by the member, as the dashboard posts it for them.
+        let publicNote: IncidentPublicNote | null = null;
+
         if (isPublic) {
-          await IncidentPublicNoteService.addNote({
+          publicNote = await IncidentPublicNoteService.addNote({
             incidentId: incidentId,
             note: note.toString(),
             projectId: projectId,
@@ -404,6 +438,18 @@ export default class MicrosoftTeamsIncidentActions {
           });
         }
 
+        /*
+         * Held for approval: posted to no channel until it is approved, so
+         * its answer says it waits, and for whom (WorkspaceHeldPublicNote),
+         * rather than that it was added.
+         */
+        const heldAnswer: WorkspaceAnswer | null =
+          await WorkspaceHeldPublicNote.getAnswerForAddedNote({
+            event: { type: WorkspaceEventType.Incident, id: incidentId },
+            note: publicNote,
+            props: databaseProps,
+          });
+
         if (submitted.isPublicAskedOnPrivateRecord) {
           // Not the note they chose: what it became, and why.
           await MicrosoftTeamsActionAnswer.reply({
@@ -413,6 +459,11 @@ export default class MicrosoftTeamsIncidentActions {
               recordId: incidentId,
               props: databaseProps,
             }),
+          });
+        } else if (heldAnswer) {
+          await MicrosoftTeamsActionAnswer.reply({
+            turnContext: turnContext,
+            answer: heldAnswer,
           });
         } else {
           await MicrosoftTeamsReplies.sendBestEffort(
@@ -468,7 +519,7 @@ export default class MicrosoftTeamsIncidentActions {
       );
       if (!card) {
         await turnContext.sendActivity(
-          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call Duty > Policies, or ask a project admin for access to one.",
+          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call > On-Call Policies, or ask a Project Admin for access to one.",
         );
         return;
       }
@@ -695,6 +746,28 @@ export default class MicrosoftTeamsIncidentActions {
       });
 
       /*
+       * Notify Status Page Subscribers, as the toggle was left - or null for
+       * a card that did not ask (WorkspaceIncidentSubscriberNotification).
+       * In a channel or a group chat whoever submits the card answers it:
+       * an answer from somebody who may not give one is refused, with why
+       * (answered as the refusal above is), and nothing is declared.
+       */
+      const subscriberChoice: boolean | null =
+        WorkspaceIncidentSubscriberNotification.readSubmitted(
+          value[WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD],
+        );
+
+      const subscriberChoiceRefusal: string | null =
+        WorkspaceIncidentSubscriberNotification.getRefusal({
+          props: databaseProps,
+          choice: subscriberChoice,
+        });
+
+      if (subscriberChoiceRefusal) {
+        throw new NotAuthorizedException(subscriberChoiceRefusal);
+      }
+
+      /*
        * The affected resources picked, read again as the member who submits
        * the card - only what they may view now, of this project, and not
        * archived (WorkspaceAffectedResources) - and, for a card declared in
@@ -728,10 +801,10 @@ export default class MicrosoftTeamsIncidentActions {
           ? alertLink
           : null;
 
-      let createdIncident: Incident;
+      let declaredIncident: MicrosoftTeamsDeclaredIncident;
 
       try {
-        createdIncident = await this.createIncidentInProject({
+        declaredIncident = await this.createIncidentInProject({
           projectId,
           props: databaseProps,
           title,
@@ -745,6 +818,7 @@ export default class MicrosoftTeamsIncidentActions {
           alert: linkedAlert,
           // Private like its alert, linked or not (WorkspaceIncidentFromAlert).
           isPrivate: alertLink?.isPrivate === true,
+          subscriberChoice: subscriberChoice,
         });
       } catch (error) {
         MicrosoftTeamsReplies.logFailure(
@@ -764,11 +838,15 @@ export default class MicrosoftTeamsIncidentActions {
         return;
       }
 
+      const createdIncident: Incident = declaredIncident.created;
+
       /*
        * The incident exists from here on, so nothing below may report the
        * create as failed: a user told it failed submits again, which creates
        * a second incident and pages its on-call policies a second time. The
        * confirmation goes first; removing the submitted form is a courtesy.
+       * It says whether status page subscribers will be told, from the
+       * incident as created and from who it reaches - which never throws.
        */
       await MicrosoftTeamsReplies.sendBestEffort(
         turnContext,
@@ -780,6 +858,18 @@ export default class MicrosoftTeamsIncidentActions {
             linked: toLink.linked,
             alert: linkedAlert?.name,
           }),
+          startedAcknowledgedLine:
+            await WorkspaceIncidentDeclaredByHand.getConfirmationLine({
+              projectId: projectId,
+              created: createdIncident,
+            }),
+          subscribersLine:
+            await WorkspaceIncidentSubscriberNotification.getConfirmationLine({
+              projectId: projectId,
+              props: databaseProps,
+              created: createdIncident,
+              declared: declaredIncident.declared,
+            }),
         }),
       );
       await MicrosoftTeamsReplies.deleteBestEffort(
@@ -841,9 +931,12 @@ export default class MicrosoftTeamsIncidentActions {
   /*
    * The confirmation: the incident by its number, as Slack's names it -
    * "✅ Incident INC-43 created successfully. View incident" - with a link
-   * to it when one can be built, and what it is linked to
-   * (WorkspaceAffectedResources.getLinkedLine). The link is words, not the
-   * address itself, which ran past a phone's screen.
+   * to it when one can be built, what it is linked to
+   * (WorkspaceAffectedResources.getLinkedLine), that it started
+   * acknowledged, when it did (WorkspaceIncidentDeclaredByHand), and whether
+   * status page subscribers will be told (WorkspaceIncidentSubscriberNotification
+   * .getConfirmationLine), each in a paragraph of its own. The link is
+   * words, not the address itself, which ran past a phone's screen.
    */
   public static async getIncidentCreatedMessage(data: {
     projectId: ObjectID;
@@ -851,10 +944,22 @@ export default class MicrosoftTeamsIncidentActions {
     // "INC-43", or "#43" in a project without a prefix; null for none.
     incidentNumber?: string | null | undefined;
     linkedLine?: MarkdownText | null | undefined;
+    // That it started acknowledged (WorkspaceIncidentDeclaredByHand).
+    startedAcknowledgedLine?: MarkdownText | null | undefined;
+    subscribersLine?: MarkdownText | null | undefined;
   }): Promise<string> {
-    const linked: MarkdownText = data.linkedLine
-      ? mdText`\n\n${data.linkedLine}`
-      : FeedMarkdown.empty();
+    const linked: MarkdownText = FeedMarkdown.join(
+      [data.linkedLine, data.startedAcknowledgedLine, data.subscribersLine]
+        .filter(
+          (line: MarkdownText | null | undefined): line is MarkdownText => {
+            return Boolean(line);
+          },
+        )
+        .map((line: MarkdownText): MarkdownText => {
+          return mdText`\n\n${line}`;
+        }),
+      "",
+    );
 
     const created: MarkdownText = data.incidentNumber
       ? mdText`✅ **Incident ${data.incidentNumber}** created successfully.`
@@ -949,7 +1054,9 @@ export default class MicrosoftTeamsIncidentActions {
     alert?: WorkspaceAlertToLink | null | undefined;
     // Declared from a private alert, linked or not.
     isPrivate?: boolean | undefined;
-  }): Promise<Incident> {
+    // Notify Status Page Subscribers as the toggle was left; null for none.
+    subscriberChoice?: boolean | null | undefined;
+  }): Promise<MicrosoftTeamsDeclaredIncident> {
     const { projectId } = data;
 
     const monitorIdArray: Array<ObjectID> =
@@ -1024,11 +1131,30 @@ export default class MicrosoftTeamsIncidentActions {
       incident.isPrivate = true;
     }
 
-    // Save the incident - linked to its alert, as one declared from it.
+    /*
+     * Status page subscribers are told as the toggle was left. A card that
+     * did not ask follows the project's "Notify status page subscribers by
+     * default" (Incidents > Settings > Subscriber Notifications), as every
+     * Teams card did before it asked.
+     */
+    await WorkspaceIncidentSubscriberNotification.applyToIncident({
+      incident: incident,
+      projectId: projectId,
+      choice:
+        data.subscriberChoice === undefined ? null : data.subscriberChoice,
+    });
+
+    /*
+     * Save the incident - linked to its alert, as one declared from it - as
+     * declared by hand, as on Declare Incident: the project's switch may
+     * start it acknowledged (#11137, WorkspaceIncidentDeclaredByHand).
+     */
     const createdIncident: Incident = await IncidentService.create({
       data: incident,
       props: data.props,
-      ...(data.alert ? { miscDataProps: data.alert.miscDataProps } : {}),
+      miscDataProps: WorkspaceIncidentDeclaredByHand.withDeclaredByHand(
+        data.alert?.miscDataProps,
+      ),
     });
 
     logger.debug(
@@ -1039,7 +1165,7 @@ export default class MicrosoftTeamsIncidentActions {
       },
     );
 
-    return createdIncident;
+    return { created: createdIncident, declared: incident };
   }
 
   /*
@@ -1050,6 +1176,8 @@ export default class MicrosoftTeamsIncidentActions {
   public static buildAddIncidentNoteCard(data: {
     incidentId: string;
     isPrivateRecord: boolean;
+    // The project asks for public notes to be approved (WorkspaceNoteForm.getPublicOption).
+    isPublicNoteApprovalRequired?: boolean | undefined;
   }): JSONObject {
     const noteInput: JSONObject = {
       type: "Input.Text",
@@ -1113,11 +1241,15 @@ export default class MicrosoftTeamsIncidentActions {
           value: WorkspaceNoteFormType.Public,
           choices: [
             {
-              title: WORKSPACE_NOTE_FORM_TEXT.publicOption,
+              title: WorkspaceNoteForm.getPublicOption(
+                Boolean(data.isPublicNoteApprovalRequired),
+              ),
               value: WorkspaceNoteFormType.Public,
             },
             {
-              title: WORKSPACE_NOTE_FORM_TEXT.privateOption,
+              title: WorkspaceNoteForm.getRecordPrivateOption(
+                PrivateRecordKind.Incident,
+              ),
               value: WorkspaceNoteFormType.Private,
             },
           ],
@@ -1155,15 +1287,24 @@ export default class MicrosoftTeamsIncidentActions {
         select: {
           name: true,
           _id: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: 50,
       });
 
-    const choices: Array<{ title: string; value: string }> = onCallPolicies
-      .map((policy: OnCallDutyPolicy) => {
+    // Two policies of one name told apart in their titles (#10314).
+    const choices: Array<{ title: string; value: string }> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
+      })
+    )
+      .map((option: WorkspaceNamedOption) => {
         return {
-          title: policy.name || "",
-          value: policy._id?.toString() || "",
+          title: option.label,
+          value: option.value,
         };
       })
       .filter((choice: { title: string; value: string }) => {
@@ -1192,6 +1333,10 @@ export default class MicrosoftTeamsIncidentActions {
           style: "compact",
           choices: choices,
         },
+        // How long the policy pages, as the Dashboard's form says (#9006).
+        MicrosoftTeamsCardChoices.buildNoteElement(
+          getExecuteOnCallPolicyFormDescription(OnCallPageRecordType.Incident),
+        ),
       ],
       actions: [
         {
@@ -1306,12 +1451,30 @@ export default class MicrosoftTeamsIncidentActions {
     affectedResources?: MicrosoftTeamsNewIncidentAffectedResources | undefined;
     // The open alert of the channel the card is declared in.
     declaringAlert?: WorkspaceDeclaringAlert | null | undefined;
+    /*
+     * Notify Status Page Subscribers, as it starts; left out when not given
+     * (WorkspaceIncidentSubscriberNotification.getField).
+     */
+    notifySubscribers?: WorkspaceNotifySubscribersField | null | undefined;
+    /*
+     * Whether picking at least one on-call policy is required on this card
+     * (#11488): marks the picker required and keeps it from being trimmed off.
+     */
+    isOnCallPolicyRequired?: boolean | undefined;
+    /*
+     * Under the on-call policies, while the project starts incidents
+     * declared by hand acknowledged (WorkspaceIncidentDeclaredByHand); left
+     * out otherwise.
+     */
+    onCallPoliciesHint?: string | undefined;
   }): JSONObject {
     return MicrosoftTeamsCardChoices.fitCardToBudget<
       keyof MicrosoftTeamsNewIncidentFormChoices
     >({
       lists: data.choices,
-      trimmableKeys: ["monitors", "labels", "onCallDutyPolicies"],
+      trimmableKeys: data.isOnCallPolicyRequired
+        ? ["monitors", "labels"]
+        : ["monitors", "labels", "onCallDutyPolicies"],
       budgetInBytes: data.budgetInBytes,
       buildCard: (
         shown: Record<
@@ -1325,6 +1488,9 @@ export default class MicrosoftTeamsIncidentActions {
           createInOneUptimeUrl: data.createInOneUptimeUrl,
           affectedResources: data.affectedResources,
           declaringAlert: data.declaringAlert,
+          notifySubscribers: data.notifySubscribers,
+          isOnCallPolicyRequired: data.isOnCallPolicyRequired,
+          onCallPoliciesHint: data.onCallPoliciesHint,
         });
       },
     }).card;
@@ -1336,6 +1502,9 @@ export default class MicrosoftTeamsIncidentActions {
     createInOneUptimeUrl?: string | null | undefined;
     affectedResources?: MicrosoftTeamsNewIncidentAffectedResources | undefined;
     declaringAlert?: WorkspaceDeclaringAlert | null | undefined;
+    notifySubscribers?: WorkspaceNotifySubscribersField | null | undefined;
+    isOnCallPolicyRequired?: boolean | undefined;
+    onCallPoliciesHint?: string | undefined;
   }): JSONObject {
     const { shown } = data;
     const initialTitle: string = (
@@ -1481,16 +1650,60 @@ export default class MicrosoftTeamsIncidentActions {
       });
     }
 
+    /*
+     * Notify Status Page Subscribers, right after the monitors, as on
+     * Declare New Incident's Resources Affected: status pages show an
+     * incident through its monitors. The Dashboard's name for the box
+     * beside the toggle, its question right under it, and the toggle on or
+     * off as the project starts it. It always sends "true" or "false".
+     */
+    if (data.notifySubscribers) {
+      bodyElements.push(
+        {
+          type: "Input.Toggle",
+          id: WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD,
+          label: WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT.label,
+          title: WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT.box,
+          value: data.notifySubscribers.isTickedByDefault ? "true" : "false",
+          valueOn: "true",
+          valueOff: "false",
+          wrap: true,
+        },
+        MicrosoftTeamsCardChoices.buildNoteElement(
+          data.notifySubscribers.description,
+        ),
+      );
+    }
+
     // Add on-call policy multi-select if we have policies
     if (shown.onCallDutyPolicies.choices.length > 0) {
+      const isOnCallPolicyRequired: boolean = Boolean(
+        data.isOnCallPolicyRequired,
+      );
       bodyElements.push({
         type: "Input.ChoiceSet",
         id: "onCallDutyPolicies",
-        label: "Execute On-Call Policies (Optional)",
+        label: isOnCallPolicyRequired
+          ? "Execute On-Call Policies"
+          : "Execute On-Call Policies (Optional)",
         style: "compact",
         isMultiSelect: true,
+        ...(isOnCallPolicyRequired
+          ? {
+              isRequired: true,
+              errorMessage:
+                WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPolicyRequiredError,
+            }
+          : {}),
         choices: shown.onCallDutyPolicies.choices,
       });
+
+      // Left empty, it starts acknowledged where the project says so.
+      if (!isOnCallPolicyRequired && data.onCallPoliciesHint) {
+        bodyElements.push(
+          MicrosoftTeamsCardChoices.buildNoteElement(data.onCallPoliciesHint),
+        );
+      }
     }
 
     addNotShownNote(shown.onCallDutyPolicies, "on-call policies");

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import Route from "Common/Types/API/Route";
 import { STATE_SETTINGS_COPY } from "../../../Components/StateSettings/StateSettingsCopy";
 import { getStateSettingsDeleteLockedReason } from "../../../Components/StateSettings/StateSettingsRows";
 import {
@@ -15,6 +16,7 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import ModelListCache from "Common/UI/Utils/ModelListCache";
 import Navigation from "Common/UI/Utils/Navigation";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import IncidentDeclaredByHandStartCard from "../../../Components/Incident/IncidentDeclaredByHandStartCard";
 import useArchivableValues, {
   ArchivableValues,
 } from "../../../Components/ArchivableValue/UseArchivableValues";
@@ -35,6 +37,11 @@ const DEFINITION: StateListDefinition =
  * one saying what an incident in it counts as. The created, acknowledged and
  * resolved states are built in - renamed, never deleted - and keep their
  * order (the server refuses a move that would break it, and says why).
+ *
+ * Under them, the one switch that says which of them an incident someone
+ * declares by hand starts in (#11137, IncidentDeclaredByHandStartCopy): off
+ * for every project, saving the moment it is flipped, locked and saying why
+ * for anyone but a project owner or admin.
  */
 const IncidentStatesPage: FunctionComponent<
   PageComponentProps
@@ -69,6 +76,10 @@ const IncidentStatesPage: FunctionComponent<
         dragDropIndexField="order"
         sortBy="order"
         sortOrder={SortOrder.Ascending}
+        /* The docs page for this list (#6822): what each state does, and why their order matters. */
+        documentationLink={Route.fromString(
+          "/docs/incidents/states-and-severities",
+        )}
         cardProps={{
           title: STATE_SETTINGS_COPY[StateListType.IncidentState].title,
           description:
@@ -105,6 +116,7 @@ const IncidentStatesPage: FunctionComponent<
         showRefreshButton={true}
       />
       {archive.element}
+      <IncidentDeclaredByHandStartCard />
     </Fragment>
   );
 };

@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - Le `service.name` est l'identité de l'application, comparée sans tenir compte de la casse : `Storefront-Web` et `storefront-web` sont une seule application.
-- Un nouveau `service.name` démarre une nouvelle application. L'ancienne garde son historique et passe à **Déconnecté**, la nouvelle démarre vide, et les deux ne sont jamais fusionnées.
+- Un nouveau `service.name` démarre une nouvelle application. L'ancienne garde son historique et affiche **Aucun trafic récent** dès que ses données s'arrêtent, la nouvelle démarre vide, et les deux ne sont jamais fusionnées.
 - Utilisez un `service.name` par application, pas un par environnement. Distinguez les environnements par une étiquette comme `oneuptime.label.env=production`, pour qu'ils partagent une application et un historique.
 
 ### Renommer une application
@@ -52,13 +52,19 @@ Son guide de configuration s'ouvre alors de lui-même, avec le nom de l'applicat
 
 Si le projet a déjà une application avec ce `service.name`, découverte, ajoutée auparavant ou archivée, le formulaire le signale au lieu d'en créer une seconde.
 
-## État de la connexion
+## Statut
 
-Une application affiche **Connecté** tant que de la télémétrie arrive, et **Déconnecté** après 15 minutes sans aucune. La télémétrie OpenTelemetry et le trafic de relecture de session comptent tous les deux.
+Le **Statut** d'une application indique si ses données arrivent, et le survoler indique ce qu'il signifie. La télémétrie OpenTelemetry et le trafic de relecture de session comptent tous les deux.
+
+| Statut | Ce que cela signifie |
+| --- | --- |
+| **Reçoit des données** | De la télémétrie est arrivée au cours des 15 dernières minutes. |
+| **Aucun trafic récent** | De la télémétrie est arrivée auparavant, mais aucune au cours des 15 dernières minutes. Une application n'envoie des données que lorsque des personnes l'utilisent : c'est donc normal quand personne ne le fait, la nuit par exemple. |
+| **En attente de données** | Rien n'est encore arrivé : l'application a été ajoutée à la main, et son app n'a encore rien envoyé. Sa **Vue d'ensemble** montre comment la configurer. |
 
 **Dernière fois vu** est actualisé toutes les quelques minutes plutôt qu'à chaque lot : il peut donc avoir jusqu'à environ cinq minutes de retard sur le trafic réel, et les 15 minutes en tiennent compte. Le temps pendant lequel OneUptime lui-même était arrêté ou rattrapait sa file d'ingestion n'est pas compté.
 
-**Déconnecté** n'est pas une erreur en soi : un outil interne sans visiteurs la nuit est réellement déconnecté. Si des personnes utilisent l'application, consultez [Dépannage RUM](/docs/rum/troubleshooting).
+**Aucun trafic récent** n'est pas une erreur. Si des personnes utilisent l'application en ce moment, la **Vue d'ensemble** de l'application indique quoi vérifier, et [Dépannage RUM](/docs/rum/troubleshooting) passe en revue chaque vérification.
 
 ## Étiquettes
 
@@ -139,7 +145,7 @@ Pour effacer les données d'une personne plutôt que toute une application, dép
 
 ## Autorisations
 
-Toute personne ayant le rôle Viewer du projet peut voir les applications RUM et leur télémétrie. La relecture de session ne fait délibérément pas partie de ce rôle : lister les enregistrements, en regarder un et lire qui a regardé sont des autorisations distinctes. Les propriétaires et administrateurs du projet les ont toutes. Les sélecteurs d'autorisations listent chaque autorisation par son titre, indiqué ici en italique.
+Toute personne ayant le rôle Lecteur du projet peut voir les applications RUM et leur télémétrie. La relecture de session ne fait délibérément pas partie de ce rôle : lister les enregistrements, en regarder un et lire qui a regardé sont des autorisations distinctes. Les Propriétaires du projet et Administrateurs du projet les ont toutes. Les sélecteurs d'autorisations listent chaque autorisation par son titre, indiqué ici en italique.
 
 | Autorisation | Permet à un membre de |
 | --- | --- |
@@ -157,19 +163,21 @@ Une répartition utile : donnez à un ingénieur du support `ReadRumApplication`
 
 ## Alertes sur les données RUM
 
-La télémétrie RUM se compose de journaux, de métriques et de traces ordinaires : il n'y a donc pas de moniteur RUM à part, les moniteurs habituels fonctionnent dessus. Le plus rapide est de commencer par la page **Recommandations** de l'application, qui propose des moniteurs déjà limités à l'application :
+La télémétrie RUM se compose de journaux, de métriques et de traces ordinaires : il n'y a donc pas de moniteur RUM à part, les moniteurs habituels fonctionnent dessus. Le plus rapide est de commencer par la page **Recommandations** de l'application, qui propose des moniteurs déjà limités à l'application, ceux qui conviennent à une application web ou à une application mobile :
 
 | Groupe | Recommandations |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint et Slow Time to First Byte. Voir [Core Web Vitals](/docs/rum/web-vitals). |
-| Erreurs | Failed User Operations, et Unhandled Browser Exceptions. |
+| Core Web Vitals | Pour une application web : Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint et Slow Time to First Byte. Voir [Core Web Vitals](/docs/rum/web-vitals). |
+| Erreurs | App Crashes et App Not Responding (ANR) pour une application mobile, et leurs taux, App Crash Rate et App ANR Rate, pour une application qui compte des centaines de sessions par heure, et Daily Crash Rate et Daily ANR Rate, la part des installations d'une journée qui ont planté ou se sont bloquées ; Failed User Operations pour les deux, et Unhandled Browser Exceptions pour une application web. |
+| Performances | Pour une application mobile : Slow Cold Start, quand un démarrage à froid prend 5 secondes ou plus, ce qu'Android vitals considère comme excessif, et Frozen Frames, quand le rendu d'une image prend plus de 700 ms. |
+| Disponibilité | Pour une application mobile : App Stopped Reporting, quand l'application n'envoie aucun span pendant 30 minutes, et Device Stopped Reporting, quand l'un de ses appareils n'en envoie aucun pendant une heure après en avoir envoyé au cours de la semaine écoulée. |
 | Relecture de session | Les quatre [alertes de budget de stockage](/docs/telemetry/session-replay#alertes-de-budget-de-stockage), qui préviennent avant que la limite quotidienne du projet ou le budget mensuel de l'application soit épuisé. Elles sont proposées dès que l'application a enregistré une relecture, et la paire mensuelle dès qu'elle a aussi un budget mensuel. |
 
 Pour créer votre propre moniteur, choisissez celui qui lit le signal :
 
 - [Surveillance des métriques](/docs/monitor/metrics-monitor) : une Core Web Vital, ou toute métrique que votre application envoie.
-- [Surveillance des traces](/docs/monitor/traces-monitor) : le taux d'erreurs ou la latence côté client.
-- [Surveillance des journaux](/docs/monitor/logs-monitor) : un motif dans les journaux du navigateur.
+- [Surveillance des traces](/docs/monitor/traces-monitor) : le taux d'erreurs ou la latence côté client, ou les démarrages de l'application plus lents qu'une durée que vous définissez.
+- [Surveillance des journaux](/docs/monitor/logs-monitor) : un motif dans les journaux du navigateur, ou les événements `app.crash`, `device.anr` et `app.jank` d'une application mobile.
 - [Surveillance des exceptions](/docs/monitor/exceptions-monitor) : des exceptions côté client nouvelles ou en hausse brutale.
 
 Limitez à l'application un moniteur que vous créez, pour qu'un service backend à la signature semblable ne le déclenche pas.
@@ -180,5 +188,5 @@ Limitez à l'application un moniteur que vous créez, pour qu'un service backend
 - [Relecture de session](/docs/telemetry/session-replay): Enregistrez ce que les utilisateurs ont vu, avec sa propre politique et sa propre rétention.
 - [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules): Les deux formulaires de règle, étape par étape.
 - [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now): Appliquez une nouvelle règle aux applications que vous avez déjà.
-- [Dépannage RUM](/docs/rum/troubleshooting): Quand une application manque, est vide ou Déconnecté.
+- [Dépannage RUM](/docs/rum/troubleshooting): Quand une application manque ou est vide, ou n'a aucun trafic récent alors que des personnes l'utilisent.
 :::

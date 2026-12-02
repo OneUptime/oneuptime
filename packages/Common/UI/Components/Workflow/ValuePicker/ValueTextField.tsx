@@ -59,8 +59,16 @@ export interface ValueTextFieldProps {
   /** Enter starts a new line, and the box grows with what is in it. */
   multiline: boolean;
   placeholder?: string | undefined;
+  // In the reader's words already: drawn as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   ariaLabelledby?: string | undefined;
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   error?: string | undefined;
   autoFocus?: boolean | undefined;
   tabIndex?: number | undefined;
@@ -151,9 +159,17 @@ const ValueTextField: FunctionComponent<ValueTextFieldProps> = (
           onChange={props.onChange}
           multiline={props.multiline}
           describeReference={picker.describeReference}
-          placeholder={translator.translateText(props.placeholder)}
+          placeholder={
+            props.isPlaceholderTranslated
+              ? props.placeholder
+              : translator.translateText(props.placeholder)
+          }
           ariaLabelledby={props.ariaLabelledby}
-          ariaLabel={translator.translateText(props.ariaLabel)}
+          ariaLabel={
+            props.isAriaLabelTranslated
+              ? props.ariaLabel
+              : translator.translateText(props.ariaLabel)
+          }
           ariaDescribedby={props.error ? errorId : undefined}
           ariaInvalid={Boolean(props.error)}
           ariaControls={isInlineOpen ? inlineListboxId : undefined}

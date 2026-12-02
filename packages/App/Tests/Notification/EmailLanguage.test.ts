@@ -14,6 +14,13 @@ import EmailMessage from "Common/Types/Email/EmailMessage";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import { SERVER_LOCALES } from "Common/Server/Utils/ServerTranslation";
+import {
+  DASHBOARD_SHARED_TEXT_SOURCES,
+  findServerTextKeys,
+  getDashboardSharedKeys,
+  ServerTextKey,
+} from "Common/Scripts/I18n/ServerLocales";
+import { readDashboardLocale } from "Common/Tests/Helpers/DashboardLocales";
 import { visibleText } from "Common/Tests/Helpers/HtmlText";
 import { readStartTag } from "Common/Tests/Helpers/MarkupReferences";
 import MailService, {
@@ -21,13 +28,24 @@ import MailService, {
 } from "../../FeatureSet/Notification/Services/MailService";
 import {
   EMAIL_LANGUAGE_VARIABLE_NAMES,
+  MAILTO_LINK_STYLE,
   getEmailHtmlValue,
   getEmailLanguageFromRoot,
   getEmailLanguageVariables,
   getEmailValueDirection,
+  getMailtoHref,
   registerEmailLanguageHelpers,
+  writeEmailNumber,
 } from "../../FeatureSet/Notification/Utils/EmailLanguage";
 import "../../FeatureSet/Notification/Utils/Handlebars";
+import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
+import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
+import { StatusPageReport } from "Common/Types/StatusPage/StatusPageReport";
+import StatusPageReportTreeUtil, {
+  StatusPageReportStructure,
+} from "Common/Utils/StatusPage/Report";
 
 /*
  * AN EMAIL'S OWN WORDS, IN ITS READER'S LANGUAGE.
@@ -147,6 +165,7 @@ const SUBSCRIBER_TEMPLATES: Array<EmailTemplateType> = [
   EmailTemplateType.ConfirmStatusPageSubscription,
   EmailTemplateType.SubscribedToStatusPage,
   EmailTemplateType.ManageExistingStatusPageSubscriberSubscription,
+  EmailTemplateType.StatusPageSubscriberReport,
 ];
 
 /*
@@ -191,9 +210,24 @@ interface WordedSentence {
   worded: string;
 }
 
+// Every sentence the server's code and email templates look up.
+const SERVER_TEXT_KEYS: Array<ServerTextKey> = findServerTextKeys();
+
+/*
+ * The words of a record the server makes for a person - a new monitor's
+ * criteria, the name a status page starts with ("{{project}} Status") -
+ * which the server's locale set copies from the Dashboard's
+ * (DASHBOARD_SHARED_TEXT_SOURCES, #7247). No email looks one up (the first
+ * test of the subscriber emails holds that), so they are no email's words,
+ * and a name a subscriber reads ("Zorbex Status") is not one of them left
+ * in English.
+ */
+const RECORD_WORDS: Set<string> = getDashboardSharedKeys(SERVER_TEXT_KEYS);
+
 /*
  * The sentences a language words apart from the English, of two words or
- * more - a single word ("Incident") can be part of a name in any email.
+ * more - a single word ("Incident") can be part of a name in any email -
+ * that an email can show: not a record's words (RECORD_WORDS).
  */
 const wordedApart: (language: string) => Array<WordedSentence> = (
   language: string,
@@ -209,7 +243,11 @@ const wordedApart: (language: string) => Array<WordedSentence> = (
 
   return Object.keys(english)
     .filter((key: string): boolean => {
-      return locale[key] !== english[key] && key.trim().includes(" ");
+      return (
+        locale[key] !== english[key] &&
+        key.trim().includes(" ") &&
+        !RECORD_WORDS.has(key)
+      );
     })
     .map((key: string): WordedSentence => {
       return { english: key, worded: locale[key]! };
@@ -331,6 +369,19 @@ describe("getEmailLanguageVariables", () => {
     });
   });
 
+  test("Arabic is read from the right too", () => {
+    expect(getEmailLanguageVariables("ar")).toEqual({
+      emailLanguage: "ar",
+      emailDirection: "rtl",
+      isEmailRightToLeft: "true",
+    });
+    expect(getEmailLanguageVariables("ar-EG")).toEqual({
+      emailLanguage: "ar",
+      emailDirection: "rtl",
+      isEmailRightToLeft: "true",
+    });
+  });
+
   test("names only the variables MailService reserves", () => {
     for (const name of Object.keys(getEmailLanguageVariables("fa"))) {
       expect(EMAIL_LANGUAGE_VARIABLE_NAMES).toContain(name);
@@ -374,7 +425,7 @@ describe("the email language helpers", () => {
         { emailLanguage: "fr" },
       ),
     ).toBe(
-      "Ce lien expire dans 24 heures. Si vous ne vous êtes pas abonné, ignorez cet e-mail : vous ne serez pas abonné.",
+      "Ce lien expire dans 24\u00A0heures. Si vous ne vous êtes pas abonné, ignorez cet e-mail\u00A0: vous ne serez pas abonné.",
     );
     expect(render('{{{tHtml "It\'s <b>"}}}', {})).toBe("It&#x27;s &lt;b&gt;");
   });
@@ -398,6 +449,89 @@ describe("the email language helpers", () => {
         { emailLanguage: "es", name: "<Acme & Co>" },
       ),
     ).toBe("Se ha publicado un nuevo anuncio para &lt;Acme &amp; Co&gt;.");
+  });
+
+  /*
+   * A sentence that names an address people write to, the address a
+   * mailto: link in it (#10941): the server's own support address in an
+   * account email's "Need help? Write to ...".
+   */
+  const LINK: string = `<a href="mailto:it-help@example.com" style="${MAILTO_LINK_STYLE}">it-help@example.com</a>`;
+
+  test("ttMailtoHtml: the sentence in English, the address a mailto: link", () => {
+    expect(
+      render('{{ttMailtoHtml "Need help? Write to {{address}}." address=a}}', {
+        a: "it-help@example.com",
+      }),
+    ).toBe(`Need help? Write to ${LINK}.`);
+  });
+
+  test("ttMailtoHtml: in the email's language, the link where the language puts the address", () => {
+    expect(
+      render('{{ttMailtoHtml "Need help? Write to {{address}}." address=a}}', {
+        a: "it-help@example.com",
+        emailLanguage: "de",
+      }),
+    ).toBe(`Brauchen Sie Hilfe? Schreiben Sie an ${LINK}.`);
+    expect(
+      render('{{ttMailtoHtml "Need help? Write to {{address}}." address=a}}', {
+        a: "it-help@example.com",
+        emailLanguage: "ja",
+      }),
+    ).toBe(`お困りですか？${LINK} までご連絡ください。`);
+  });
+
+  test("ttMailtoHtml: every other value goes in escaped, as written", () => {
+    expect(
+      render(
+        '{{ttMailtoHtml "Need help? Ask {{inviter}}, who invited you, or write to {{address}}." inviter=name address=a}}',
+        { a: "it-help@example.com", name: "<b>Ada</b> & Co" },
+      ),
+    ).toBe(
+      `Need help? Ask &lt;b&gt;Ada&lt;/b&gt; &amp; Co, who invited you, or write to ${LINK}.`,
+    );
+  });
+
+  test("ttMailtoHtml: an address with markup in it is escaped, in the link and in its words", () => {
+    const html: string = render(
+      '{{ttMailtoHtml "Need help? Write to {{address}}." address=a}}',
+      { a: '"><img src=x onerror=alert(1)>@example.com' },
+    );
+
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain('"><');
+    expect(html).toContain("&lt;img");
+    expect(html.match(/<a /g)?.length).toBe(1);
+  });
+
+  test("ttMailtoHtml: printed raw in a slot, it is not escaped twice", () => {
+    expect(
+      render(
+        '{{{ttMailtoHtml "If you did not expect this, contact support at {{address}}." address=a}}}',
+        { a: "it-help@example.com" },
+      ),
+    ).toBe(`If you did not expect this, contact support at ${LINK}.`);
+  });
+
+  test("ttMailtoHtml: no address, no link, and nothing in its place", () => {
+    expect(
+      render(
+        '{{ttMailtoHtml "Need help? Write to {{address}}." address=a}}',
+        {},
+      ),
+    ).toBe("Need help? Write to .");
+  });
+
+  test("a mailto: link's address is encoded either side of its @, so nothing reads as a query", () => {
+    expect(getMailtoHref("it-help@example.com")).toBe(
+      "mailto:it-help@example.com",
+    );
+    expect(getMailtoHref("it+help@example.com")).toBe(
+      "mailto:it%2Bhelp@example.com",
+    );
+    expect(getMailtoHref("it?subject=x@example.com")).toBe(
+      "mailto:it%3Fsubject%3Dx@example.com",
+    );
   });
 
   test("a missing value reads as nothing, never as its placeholder", () => {
@@ -428,6 +562,60 @@ describe("the email language helpers", () => {
         isEmailRightToLeft: "true",
       }),
     ).toBe("right|left");
+  });
+
+  test("tNumber: a count as the email's language writes it, as it always was in English", () => {
+    expect(render("{{tNumber n}}", { n: 1234 })).toBe("1234");
+    expect(render("{{tNumber n}}", { n: 3, emailLanguage: "de" })).toBe("3");
+    expect(render("{{tNumber n}}", { n: 1234, emailLanguage: "de" })).toBe(
+      "1.234",
+    );
+    expect(render("{{tNumber n}}", { n: 1234, emailLanguage: "fa" })).toBe(
+      "۱٬۲۳۴",
+    );
+    expect(render("{{tNumber n}}", { n: 0, emailLanguage: "fa" })).toBe("۰");
+  });
+
+  test("tNumber: nothing for a missing count, and anything else as it is", () => {
+    expect(render("[{{tNumber n}}]", {})).toBe("[]");
+    expect(render("[{{tNumber n}}]", { n: null, emailLanguage: "fa" })).toBe(
+      "[]",
+    );
+    expect(render("{{tNumber n}}", { n: "12", emailLanguage: "fa" })).toBe(
+      "12",
+    );
+    expect(render("{{tNumber n}}", { n: "<b>", emailLanguage: "de" })).toBe(
+      "&lt;b&gt;",
+    );
+  });
+});
+
+describe("writeEmailNumber", () => {
+  test("English writes a count exactly as Handlebars always did", () => {
+    for (const value of [0, 7, 1234, 1000000, 2.5]) {
+      expect(writeEmailNumber(value, "en")).toBe(String(value));
+    }
+  });
+
+  test("every other language writes it its own way", () => {
+    expect(writeEmailNumber(1234, "fr")).not.toBe("1234");
+    expect(writeEmailNumber(1234, "ja")).toBe("1,234");
+    expect(writeEmailNumber(12, "fa")).toBe("۱۲");
+  });
+
+  test("Arabic writes its counts in Latin digits", () => {
+    expect(writeEmailNumber(12, "ar")).toBe("12");
+    expect(writeEmailNumber(0, "ar")).toBe("0");
+    expect(writeEmailNumber(1234, "ar")).toMatch(/^1\D?234$/);
+  });
+
+  test("a language OneUptime does not write in is English", () => {
+    expect(writeEmailNumber(1234, "tlh")).toBe("1234");
+  });
+
+  test("a value that is not a finite number is written as it is", () => {
+    expect(writeEmailNumber(Number.NaN, "de")).toBe("NaN");
+    expect(writeEmailNumber(undefined, "de")).toBe("");
   });
 });
 
@@ -490,6 +678,40 @@ describe("MailService.render", () => {
     expect(visibleText(rendered.body)).toContain(
       "حادثه جدید: \u{2068}Zorbex checkout\u{2069}",
     );
+  });
+
+  test("an Arabic email reads from the right, in Arabic, its figures in Latin digits", async () => {
+    const rendered: RenderedEmail = await MailService.render(
+      email(EmailTemplateType.SubscriberIncidentCreated, "ar", {
+        ...SUBSCRIBER_VARIABLES,
+        incidentSeverityColor: "#dc2626",
+        incidentSeverityTextColor: "#b91c1c",
+      }),
+    );
+
+    expect(attributeOf(startTagOf(rendered.body, "<html"), "lang")).toBe("ar");
+    expect(attributeOf(startTagOf(rendered.body, "<html"), "dir")).toBe("rtl");
+    expect(attributeOf(startTagOf(rendered.body, "<body"), "dir")).toBe("rtl");
+
+    expect(
+      attributeOf(startTagOf(rendered.body, 'class="st-ColorDot"'), "style"),
+    ).toContain("margin: 0 0 0 8px;");
+
+    const text: string = visibleText(rendered.body);
+
+    // The title is isolated, so it reads its own way in the Arabic heading.
+    expect(text).toContain("حادثة جديدة: \u{2068}Zorbex checkout\u{2069}");
+    expect(text).toContain(
+      "أُبلغ عن حادثة جديدة قد تؤثر في الخدمات التي اشتركت فيها.",
+    );
+    expect(text).toContain("الخطورة Zorbex severity");
+    expect(text).toContain("الموارد المتأثرة Zorbex API");
+    expect(text).toContain("عرض تفاصيل الحادثة");
+    expect(text).toContain("إلغاء الاشتراك");
+    expect(text).toContain("مدعوم من OneUptime");
+    expect(text).not.toContain("New Incident");
+    expect(text).not.toContain("Powered by");
+    expect(text).not.toMatch(/[٠-٩۰-۹]/);
   });
 
   test("an English email keeps its colour dot where it always was", async () => {
@@ -657,6 +879,29 @@ describe("values in an email read from the right", () => {
 });
 
 describe("every subscriber email, in every language", () => {
+  /*
+   * The record words the check below leaves out are no email's: no
+   * template, and no file but the ones the server shares with the
+   * Dashboard, looks one up.
+   */
+  test("looks up none of the words of a record the server makes for a person", () => {
+    expect(RECORD_WORDS.has("{{project}} Status")).toBe(true);
+    expect(RECORD_WORDS.has("Check if {{monitorName}} is online")).toBe(true);
+
+    const lookedUpElsewhere: Array<string> = SERVER_TEXT_KEYS.filter(
+      (key: ServerTextKey): boolean => {
+        return (
+          RECORD_WORDS.has(key.key) &&
+          !DASHBOARD_SHARED_TEXT_SOURCES.includes(key.file)
+        );
+      },
+    ).map((key: ServerTextKey): string => {
+      return `${key.file}: ${key.key}`;
+    });
+
+    expect(lookedUpElsewhere).toEqual([]);
+  });
+
   test.each(SUBSCRIBER_TEMPLATES)(
     "%s reads none of OneUptime's English words in another language",
     async (templateType: EmailTemplateType) => {
@@ -721,4 +966,541 @@ describe("every subscriber email, in every language", () => {
       }
     },
   );
+});
+
+/*
+ * The email that tells subscribers of a new maintenance event names the
+ * record one way (#7907): the row that holds the event's title is titled
+ * with the word the sentence above it uses (#7900) - the language's
+ * Dashboard word for a Maintenance Event - never the plain word for
+ * maintenance (German "Wartung", under "... ein Wartungsereignis
+ * angekündigt."). The plain word sits inside most languages' word for the
+ * event, so the row is held to the whole word.
+ */
+describe("the new maintenance event email, in every language", () => {
+  const NEW_EVENT: EmailTemplateType =
+    EmailTemplateType.SubscriberScheduledMaintenanceEventCreated;
+  const ANNOUNCED: string =
+    "A maintenance event has been announced for services you're subscribed to.";
+
+  test("German: the sentence and the event's row both say Wartungsereignis", async () => {
+    const text: string = visibleText(
+      (await MailService.render(email(NEW_EVENT, "de"))).body,
+    );
+
+    expect(text).toContain(
+      "Für von Ihnen abonnierte Dienste wurde ein Wartungsereignis angekündigt.",
+    );
+    expect(text).toContain("Wartungsereignis Zorbex upgrade");
+  });
+
+  test.each(["en", ...TRANSLATED_LANGUAGES])(
+    "%s: the event's row is titled with the Dashboard's word, which the sentence above it says",
+    async (language: string) => {
+      const word: string | undefined =
+        readDashboardLocale(language)["Maintenance Event"];
+      const sentence: string | undefined =
+        SERVER_LOCALES[language]?.[ANNOUNCED];
+      const text: string = visibleText(
+        (await MailService.render(email(NEW_EVENT, language))).body,
+      );
+
+      expect({
+        language,
+        word: Boolean(word),
+        sentence: Boolean(sentence),
+      }).toEqual({ language, word: true, sentence: true });
+
+      expect({
+        language,
+        row: text.includes(`${word} Zorbex upgrade`),
+        sentence: text.includes(sentence!),
+        sentenceSaysWord: sentence!.toLowerCase().includes(word!.toLowerCase()),
+      }).toEqual({
+        language,
+        row: true,
+        sentence: true,
+        sentenceSaysWord: true,
+      });
+    },
+  );
+});
+
+/*
+ * The email that pages a person on call (fu-i18n-larger), in the language
+ * they picked: every word of OneUptime's own - the title, what happened,
+ * the labels, the buttons, why they get it - and every value as written.
+ * UserNotificationRuleService words its values (a default state, "No root
+ * cause identified") and puts the language on the envelope.
+ */
+const ON_CALL_PAGE_TEMPLATES: Array<EmailTemplateType> = [
+  EmailTemplateType.AcknowledgeIncident,
+  EmailTemplateType.AcknowledgeAlert,
+  EmailTemplateType.AcknowledgeIncidentEpisode,
+  EmailTemplateType.AcknowledgeAlertEpisode,
+];
+
+// The values of all four, no word of any language.
+const ON_CALL_PAGE_VARIABLES: Record<string, string> = {
+  logoUrl: "",
+  year: "2026",
+  projectName: "Zorbex project",
+  currentState: "Zorbex state",
+  resourcesAffected: "Zorbex API",
+  rootCause: "<p>Zorbex cause</p>",
+  passOnLink: "https://zorbex.example.test/pass-on/1",
+  incidentTitle: "Zorbex checkout",
+  incidentNumber: "ZRB-1",
+  incidentSeverity: "Zorbex severity",
+  incidentDescription: "<p>Zorbex description</p>",
+  acknowledgeIncidentLink: "https://zorbex.example.test/acknowledge/1",
+  alertTitle: "Zorbex alert",
+  alertNumber: "ZRB-2",
+  alertSeverity: "Zorbex severity",
+  alertDescription: "<p>Zorbex description</p>",
+  acknowledgeAlertLink: "https://zorbex.example.test/acknowledge/2",
+  episodeNumber: "ZRB-3",
+  incidentEpisodeTitle: "Zorbex incident episode",
+  incidentEpisodeSeverity: "Zorbex severity",
+  incidentEpisodeDescription: "<p>Zorbex description</p>",
+  acknowledgeIncidentEpisodeLink: "https://zorbex.example.test/acknowledge/3",
+  incidentsList: "<p>Zorbex member</p>",
+  incidentsCount: "2",
+  alertEpisodeTitle: "Zorbex alert episode",
+  alertEpisodeSeverity: "Zorbex severity",
+  alertEpisodeDescription: "<p>Zorbex description</p>",
+  acknowledgeAlertEpisodeLink: "https://zorbex.example.test/acknowledge/4",
+  alertsList: "<p>Zorbex member</p>",
+  alertsCount: "2",
+};
+
+describe("every on-call page email, in every language", () => {
+  const LETTER: RegExp = /\p{L}/u;
+
+  /*
+   * Whether a text holds these words as words of their own - "Incident",
+   * but not inside Spanish's "Incidente".
+   */
+  const holdsWords: (text: string, words: string) => boolean = (
+    text: string,
+    words: string,
+  ): boolean => {
+    let at: number = text.indexOf(words);
+
+    while (at !== -1) {
+      if (
+        !LETTER.test(text.charAt(at - 1)) &&
+        !LETTER.test(text.charAt(at + words.length))
+      ) {
+        return true;
+      }
+
+      at = text.indexOf(words, at + 1);
+    }
+
+    return false;
+  };
+
+  const renderPage: (
+    templateType: EmailTemplateType,
+    language: string | undefined,
+  ) => Promise<RenderedEmail> = (
+    templateType: EmailTemplateType,
+    language: string | undefined,
+  ): Promise<RenderedEmail> => {
+    return MailService.render(
+      email(templateType, language, ON_CALL_PAGE_VARIABLES),
+    );
+  };
+
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s reads none of OneUptime's English words in another language",
+    async (templateType: EmailTemplateType) => {
+      const english: string = visibleText(
+        (await renderPage(templateType, undefined)).body,
+      );
+      const problems: Array<string> = [];
+
+      for (const language of TRANSLATED_LANGUAGES) {
+        const text: string = visibleText(
+          (await renderPage(templateType, language)).body,
+        );
+
+        for (const sentence of wordedApart(language)) {
+          for (const words of wordsOf(sentence.english)) {
+            if (!english.includes(words)) {
+              continue;
+            }
+
+            if (holdsWords(text, words) && !sentence.worded.includes(words)) {
+              problems.push(`${language}: "${words}"`);
+            }
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+    },
+  );
+
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s keeps every value it is given, in every language",
+    async (templateType: EmailTemplateType) => {
+      const english: string = visibleText(
+        (await renderPage(templateType, undefined)).body,
+      );
+      const values: Array<string> = Object.values(
+        ON_CALL_PAGE_VARIABLES,
+      ).filter((value: string): boolean => {
+        return (
+          (value.startsWith("Zorbex") || value.startsWith("ZRB-")) &&
+          english.includes(value)
+        );
+      });
+
+      // Its title, number, project, state, resources and severity at least.
+      expect(values.length).toBeGreaterThanOrEqual(6);
+
+      for (const language of TRANSLATED_LANGUAGES) {
+        const text: string = visibleText(
+          (await renderPage(templateType, language)).body,
+        );
+
+        for (const value of values) {
+          expect([language, value, text.includes(value)]).toEqual([
+            language,
+            value,
+            true,
+          ]);
+        }
+      }
+    },
+  );
+
+  test("German: what happened, the details, the buttons and why you get it", async () => {
+    const text: string = visibleText(
+      (await renderPage(EmailTemplateType.AcknowledgeIncident, "de")).body,
+    );
+
+    expect(text).toContain("Vorfall ZRB-1: Zorbex checkout");
+    expect(text).toContain(
+      "Im Projekt Zorbex project wurde ein neuer Vorfall erstellt.",
+    );
+    expect(text).toContain("Vorfallstitel");
+    expect(text).toContain("Aktueller Status");
+    expect(text).toContain(
+      "HANDLUNG ERFORDERLICH: Bitte bestätigen Sie diesen Vorfall mit der Schaltfläche unten.",
+    );
+    expect(text).toContain("Vorfall bestätigen");
+    expect(text).toContain(
+      "Keine Zeit? Eskalieren Sie, und Sie werden für diesen Vorfall nicht erneut alarmiert.",
+    );
+    expect(text).toContain("Eskalieren");
+    expect(text).toContain("Warum erhalte ich diese E-Mail?");
+    expect(text).not.toContain("Acknowledge Incident");
+    expect(text).not.toContain("ACTION REQUIRED");
+  });
+
+  test("an episode's list is headed in the language, its count as the language writes it", async () => {
+    const text: string = visibleText(
+      (await renderPage(EmailTemplateType.AcknowledgeIncidentEpisode, "de"))
+        .body,
+    );
+
+    expect(text).toContain("Vorfälle in dieser Episode (2)");
+    expect(text).toContain("Zorbex member");
+  });
+
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s in Persian reads from the right",
+    async (templateType: EmailTemplateType) => {
+      const rendered: RenderedEmail = await renderPage(templateType, "fa");
+
+      expect(attributeOf(startTagOf(rendered.body, "<html"), "lang")).toBe(
+        "fa",
+      );
+      expect(attributeOf(startTagOf(rendered.body, "<html"), "dir")).toBe(
+        "rtl",
+      );
+    },
+  );
+
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s without a language reads in English, laid out from the left",
+    async (templateType: EmailTemplateType) => {
+      const rendered: RenderedEmail = await renderPage(templateType, undefined);
+      const text: string = visibleText(rendered.body);
+
+      expect(attributeOf(startTagOf(rendered.body, "<html"), "lang")).toBe(
+        "en",
+      );
+      expect(attributeOf(startTagOf(rendered.body, "<html"), "dir")).toBe(
+        undefined,
+      );
+      expect(text).toContain("ACTION REQUIRED: Please acknowledge this");
+      expect(text).toContain("You can also copy and paste this link:");
+      expect(text).toContain("Why am I receiving this email?");
+    },
+  );
+
+  /*
+   * An observer's page (OnCallObserverPage): the service words what an
+   * observer's page is and why they get it, and leaves the escalate link
+   * out; the template words its own line and button. In every language.
+   */
+  const OBSERVER_VARIABLES: Record<string, string> = {
+    ...ON_CALL_PAGE_VARIABLES,
+    observerPageInfo: "Zorbex observer notice",
+    observerPageWhy: "Zorbex observer why",
+  };
+  delete OBSERVER_VARIABLES["passOnLink"];
+
+  const renderObserverPage: (
+    templateType: EmailTemplateType,
+    language: string | undefined,
+  ) => Promise<RenderedEmail> = (
+    templateType: EmailTemplateType,
+    language: string | undefined,
+  ): Promise<RenderedEmail> => {
+    return MailService.render(
+      email(templateType, language, OBSERVER_VARIABLES),
+    );
+  };
+
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s as an observer's page reads none of OneUptime's English words in another language",
+    async (templateType: EmailTemplateType) => {
+      const english: string = visibleText(
+        (await renderObserverPage(templateType, undefined)).body,
+      );
+      const problems: Array<string> = [];
+
+      // The observer's own line and button are there in English, to be worded.
+      expect(english).toContain("Seen it? Let the people responding know.");
+      expect(english).toContain("I've seen it");
+      expect(english).not.toContain("Escalate");
+
+      for (const language of TRANSLATED_LANGUAGES) {
+        const text: string = visibleText(
+          (await renderObserverPage(templateType, language)).body,
+        );
+
+        for (const sentence of wordedApart(language)) {
+          for (const words of wordsOf(sentence.english)) {
+            if (!english.includes(words)) {
+              continue;
+            }
+
+            if (holdsWords(text, words) && !sentence.worded.includes(words)) {
+              problems.push(`${language}: "${words}"`);
+            }
+          }
+        }
+
+        // The button is one short sentence: worded too.
+        if (text.includes("I've seen it")) {
+          problems.push(`${language}: "I've seen it"`);
+        }
+
+        // What the service worded, and why they get it, as given.
+        for (const value of ["Zorbex observer notice", "Zorbex observer why"]) {
+          if (!text.includes(value)) {
+            problems.push(`${language}: no "${value}"`);
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+    },
+  );
+
+  test("German observer's page: seen it, the button, and nothing to escalate", async () => {
+    const text: string = visibleText(
+      (await renderObserverPage(EmailTemplateType.AcknowledgeIncident, "de"))
+        .body,
+    );
+
+    expect(text).toContain(
+      "Gesehen? Geben Sie den Zuständigen Bescheid. Der Vorfall wird dadurch nicht bestätigt.",
+    );
+    expect(text).toContain("Ich habe es gesehen");
+    expect(text).not.toContain("Vorfall bestätigen");
+    expect(text).not.toContain("Eskalieren");
+    expect(text).not.toContain("HANDLUNG ERFORDERLICH");
+  });
+
+  /*
+   * The header's name keeps its space from OneUptime's logo on the side it
+   * meets it: the right, in an email laid out from the right.
+   */
+  test.each(ON_CALL_PAGE_TEMPLATES)(
+    "%s in Persian keeps the logo's name apart from the logo, on the right",
+    async (templateType: EmailTemplateType) => {
+      const persian: string = (await renderPage(templateType, "fa")).body;
+      const english: string = (await renderPage(templateType, undefined)).body;
+
+      const nameCell: (html: string) => string = (html: string): string => {
+        return attributeOf(startTagOf(html, 'aria-hidden="true"'), "style")!;
+      };
+
+      expect(nameCell(persian)).toContain("padding-right: 10px;");
+      expect(nameCell(persian)).not.toContain("padding-left");
+      // An email read from the left keeps it where it always was.
+      expect(nameCell(english)).toContain("padding-left: 10px;");
+      expect(nameCell(english)).not.toContain("padding-right");
+    },
+  );
+});
+
+/*
+ * The uptime report, with a report in it: its stat strip, its table and a
+ * group's count of resources - none of them in English in another
+ * language, every name in it kept.
+ */
+describe("the uptime report, in every language", () => {
+  // Between two words of a text.
+  const WHITESPACE_REGEX: RegExp = /\s+/;
+
+  const ZONE_GROUP: ObjectID = new ObjectID(
+    "61000000-0000-4000-8000-000000000001",
+  );
+
+  const report: () => StatusPageReport = (): StatusPageReport => {
+    const group: StatusPageGroup = new StatusPageGroup();
+    group._id = ZONE_GROUP.toString();
+    group.name = "Zorbex zone";
+    group.order = 1;
+
+    const resource: StatusPageResource = new StatusPageResource();
+    resource.displayName = "Zorbex gateway";
+    resource.statusPageGroupId = ZONE_GROUP;
+
+    const otherResource: StatusPageResource = new StatusPageResource();
+    otherResource.displayName = "Zorbex ledger";
+    otherResource.statusPageGroupId = ZONE_GROUP;
+
+    const structure: StatusPageReportStructure = StatusPageReportTreeUtil.build(
+      {
+        entries: [resource, otherResource].map(
+          (statusPageResource: StatusPageResource) => {
+            return {
+              statusPageResource: statusPageResource,
+              reportItem: {
+                resourceName: statusPageResource.displayName || "",
+                totalIncidentCount: 1,
+                uptimePercent: 99.5,
+                uptimePercentAsString: "99.5%",
+                // No word of OneUptime's own ("minutes" is one: a page's durations).
+                downtimeInHoursAndMinutes: "Zorbex span",
+              },
+            };
+          },
+        ),
+        statusPageGroups: [group],
+        groupMetricsByGroupId: {},
+      },
+    );
+
+    return {
+      reportDates: "Zorbex dates",
+      reportPeriodName: "Zorbex period",
+      reportStartDate: "Zorbex start",
+      reportEndDate: "Zorbex end",
+      reportTimezone: "UTC",
+      totalResources: 2,
+      totalIncidents: 2,
+      averageUptimePercent: "99.5%",
+      totalDowntimeInHoursAndMinutes: "Zorbex span",
+      resources: structure.resources,
+      groups: structure.groups,
+      ungroupedResources: structure.resourcesWithoutGroup,
+      rows: structure.rows,
+      hasGroups: true,
+    };
+  };
+
+  const reportEmail: (language: string | undefined) => EmailMessage = (
+    language: string | undefined,
+  ): EmailMessage => {
+    return {
+      toEmail: new Email("alice@example.test"),
+      subject: "A subject",
+      isSubjectLiteral: true,
+      templateType: EmailTemplateType.StatusPageSubscriberReport,
+      vars: {
+        ...SUBSCRIBER_VARIABLES,
+        hasResources: "true",
+        report: report() as unknown as JSONObject,
+      },
+      ...(language ? { language: language } : {}),
+    };
+  };
+
+  test("reads none of OneUptime's English words in another language", async () => {
+    const english: string = visibleText(
+      (await MailService.render(reportEmail(undefined))).body,
+    );
+    const problems: Array<string> = [];
+
+    // The table and the strip are there in English, to be worded.
+    expect(english).toContain("Breakdown by group");
+    expect(english).toContain("Zorbex zone &middot; 2 resources");
+
+    for (const language of TRANSLATED_LANGUAGES) {
+      const text: string = visibleText(
+        (await MailService.render(reportEmail(language))).body,
+      );
+
+      for (const sentence of wordedApart(language)) {
+        for (const words of wordsOf(sentence.english)) {
+          if (!english.includes(words)) {
+            continue;
+          }
+
+          if (text.includes(words) && !sentence.worded.includes(words)) {
+            problems.push(`${language}: "${words}"`);
+          }
+        }
+      }
+
+      // Its labels, one word each, are its own too: none is a word of it.
+      const textWords: Array<string> = text.split(WHITESPACE_REGEX);
+
+      for (const label of ["Downtime", "Uptime", "Resources"]) {
+        const worded: string | undefined = SERVER_LOCALES[language]![label];
+
+        if (worded !== label && textWords.includes(label)) {
+          problems.push(`${language}: "${label}"`);
+        }
+      }
+    }
+
+    expect(problems).toEqual([]);
+  });
+
+  test("keeps every name and figure it is given, in every language", async () => {
+    for (const language of [undefined, ...TRANSLATED_LANGUAGES]) {
+      const text: string = visibleText(
+        (await MailService.render(reportEmail(language))).body,
+      );
+
+      for (const value of [
+        "Zorbex Status",
+        "Zorbex zone",
+        "Zorbex gateway",
+        "Zorbex ledger",
+        "Zorbex period",
+        "Zorbex start",
+        "Zorbex end",
+        "Zorbex span",
+        "99.5%",
+      ]) {
+        expect([language, value, text.includes(value)]).toEqual([
+          language,
+          value,
+          true,
+        ]);
+      }
+    }
+  });
 });

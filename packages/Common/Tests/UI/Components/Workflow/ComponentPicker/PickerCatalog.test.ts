@@ -168,7 +168,12 @@ describe("what the picker leads with", () => {
       "Merge JSON",
       "Update Zabbix Problem",
       "Execute Workflow",
+      "Run Runbook",
+      "Transform Data",
+      "For Each (Loop)",
       "Sleep",
+      "Get Files From Markdown",
+      "Get Attachments From Record",
     ]);
 
     for (const title of titlesOf(ACTIONS.popular)) {

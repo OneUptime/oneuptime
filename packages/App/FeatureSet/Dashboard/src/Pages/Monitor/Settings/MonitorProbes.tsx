@@ -1,4 +1,8 @@
 import ProbeStatusElement from "../../../Components/Probe/ProbeStatus";
+import ProbeVersionElement from "../../../Components/Probe/ProbeVersion";
+import SnmpEngineIdValue from "../../../Components/Probe/SnmpEngineIdValue";
+import SnmpTrapReceiverUtil from "Common/Types/Probe/SnmpTrapReceiver";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -49,6 +53,7 @@ import {
   MONITOR_THIS_PROBE_TITLE,
 } from "../../../Utils/MonitorThisProbe";
 import { PROBE_ON_NEW_MONITORS_COPY } from "../../../Components/Probe/ProbeOnNewMonitorsCopy";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -178,12 +183,25 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
               "/probe/global-probes",
             ),
           }}
-          noItemsMessage={"No probes found."}
+          noItemsMessage={"No global probes yet."}
           showRefreshButton={true}
           searchableFields={["name", "description"]}
           selectMoreFields={{
             // The Name cell renders the probe logo, which no column declares.
             iconFileId: true,
+            // When a disconnected one was last seen, under its Status (#9597).
+            lastAlive: true,
+            /*
+             * Whether it is behind, since when and by how much, for its
+             * Status: the global probes said Connected while they were
+             * handed nothing to check.
+             */
+            checksLateSince: true,
+            checksLastLateAt: true,
+            checksLastLateDueAt: true,
+            devicePollsLateSince: true,
+            devicePollsLastLateAt: true,
+            devicePollsLastLateDueAt: true,
           }}
           actionButtons={[monitorThisProbeAction]}
           filters={[
@@ -210,6 +228,8 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title: "Name",
               type: FieldType.Text,
 
+              // A mark beside the name: the name reads its own way, the cell the page's.
+              getLineText: drawsItsOwnLines,
               getElement: (item: Probe): ReactElement => {
                 return <ProbeElement probe={item} />;
               },
@@ -230,6 +250,36 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
               getElement: (item: Probe): ReactElement => {
                 return <ProbeStatusElement probe={item} />;
+              },
+            },
+            /*
+             * What a device sending a global probe SNMPv3 informs is given
+             * (#11173): the one fact of its trap receiver that belongs to no
+             * project, which the global probes route hands back alone.
+             */
+            {
+              field: {
+                snmpTrapReceiver: true,
+              },
+              title: "SNMPv3 Engine ID",
+              type: FieldType.Element,
+              hideOnMobile: true,
+              // The route sorts by nothing it hands back whole: by no report.
+              disableSort: true,
+              getElement: (item: Probe): ReactElement => {
+                const engineId: string | undefined =
+                  SnmpTrapReceiverUtil.parseReport(
+                    item.snmpTrapReceiver,
+                  )?.engineId;
+
+                return engineId ? (
+                  <SnmpEngineIdValue
+                    engineId={engineId}
+                    dataTestId="global-probe-snmp-engine-id"
+                  />
+                ) : (
+                  <TableEmptyValue />
+                );
               },
             },
           ]}
@@ -274,8 +324,17 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
           selectMoreFields={{
             key: true,
             iconFileId: true,
+            // Whether it is behind, and by how much, for its Status (#9488, #9499).
+            checksLateSince: true,
+            checksLastLateAt: true,
+            checksLastLateDueAt: true,
+            devicePollsLateSince: true,
+            devicePollsLastLateAt: true,
+            devicePollsLastLateDueAt: true,
+            // When a disconnected one was last seen, under its Status (#9597).
+            lastAlive: true,
           }}
-          noItemsMessage={"No probes found."}
+          noItemsMessage={"No custom probes yet."}
           viewPageRoute={Navigation.getCurrentRoute()}
           formFields={[
             {
@@ -386,6 +445,8 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
               title: "Name",
               type: FieldType.Text,
 
+              // A mark beside the name: the name reads its own way, the cell the page's.
+              getLineText: drawsItsOwnLines,
               getElement: (item: Probe): ReactElement => {
                 return <ProbeElement probe={item} />;
               },
@@ -412,7 +473,27 @@ const ProbePage: FunctionComponent<PageComponentProps> = (): ReactElement => {
               type: FieldType.Element,
 
               getElement: (item: Probe): ReactElement => {
-                return <ProbeStatusElement probe={item} />;
+                return (
+                  <ProbeStatusElement probe={item} isProjectProbe={true} />
+                );
+              },
+            },
+            {
+              /*
+               * The release each probe runs (#9815), and "Update available"
+               * when it is older than this OneUptime, linked to how to
+               * update a probe. Not sorted: a release is kept as text, and
+               * 17.10.0 would sort before 17.9.0. The global probes above
+               * have none: OneUptime updates them.
+               */
+              field: {
+                reportedVersion: true,
+              },
+              title: "Version",
+              type: FieldType.Element,
+              disableSort: true,
+              getElement: (item: Probe): ReactElement => {
+                return <ProbeVersionElement probe={item} variant="cell" />;
               },
             },
             {

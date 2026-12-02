@@ -3,6 +3,11 @@ import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import AttemptLine, { AttemptLinePart } from "./AttemptLine";
+import ProbeMessageLine from "./ProbeMessageLine";
+
+export const PROBE_ATTEMPT_FAILURE_TEST_ID: string = "probe-attempt-failure";
 
 export interface ComponentProps {
   attempts: Array<ProbeAttempt>;
@@ -37,47 +42,49 @@ const ProbeAttemptsView: FunctionComponent<ComponentProps> = (
           const attemptedAt: Date = new Date(attempt.attemptedAt);
           const responseReceivedAt: Date = new Date(attempt.responseReceivedAt);
 
+          const parts: Array<AttemptLinePart> = [
+            {
+              text: translator.translateTemplate(
+                "Attempt {{number}}/{{total}}",
+                {
+                  number: translator.formatNumber(
+                    attempt.attemptNumber ?? index + 1,
+                  ),
+                  total: translator.formatNumber(totalAttempts),
+                },
+              ),
+            },
+            {
+              text:
+                translator.translateText(failed ? "Failed" : "Succeeded") ||
+                (failed ? "Failed" : "Succeeded"),
+              className: failed ? "text-red-700" : "text-green-700",
+            },
+          ];
+
+          if (typeof attempt.responseTimeInMs === "number") {
+            parts.push({
+              text: formatMilliseconds(translator, attempt.responseTimeInMs, {
+                maximumFractionDigits: 0,
+              }),
+            });
+          }
+
+          if (typeof attempt.responseCode === "number") {
+            parts.push({
+              text: translator.translateTemplate("HTTP {{code}}", {
+                code: attempt.responseCode,
+              }),
+            });
+          }
+
           return (
             <li
               key={attempt.attemptNumber ?? index}
               className="text-sm text-gray-700"
             >
-              <div>
-                <span className="font-mono">
-                  {translator.translateTemplate(
-                    "Attempt {{number}}/{{total}}",
-                    {
-                      number: attempt.attemptNumber,
-                      total: totalAttempts,
-                    },
-                  )}
-                </span>
-                <span className="mx-2 text-gray-400">—</span>
-                <span className={failed ? "text-red-700" : "text-green-700"}>
-                  {translator.translateText(failed ? "Failed" : "Succeeded")}
-                </span>
-                {typeof attempt.responseTimeInMs === "number" && (
-                  <>
-                    <span className="mx-2 text-gray-400">—</span>
-                    <span>
-                      {translator.translateTemplate("{{value}} ms", {
-                        value: Math.round(attempt.responseTimeInMs),
-                      })}
-                    </span>
-                  </>
-                )}
-                {typeof attempt.responseCode === "number" && (
-                  <>
-                    <span className="mx-2 text-gray-400">—</span>
-                    <span>
-                      {translator.translateTemplate("HTTP {{code}}", {
-                        code: attempt.responseCode,
-                      })}
-                    </span>
-                  </>
-                )}
-              </div>
-              <div className="ml-4 mt-1 text-xs text-gray-500">
+              <AttemptLine testId="probe-attempt-line" parts={parts} />
+              <div className="ms-4 mt-1 text-xs text-gray-500">
                 {translator.translateTemplate(
                   "Started {{started}} → Responded {{responded}}",
                   {
@@ -96,9 +103,19 @@ const ProbeAttemptsView: FunctionComponent<ComponentProps> = (
                   },
                 )}
               </div>
+              {/*
+               * The attempt's own error - the network's or the runtime's,
+               * in English - in a line of its own direction, so on an
+               * Arabic or Persian page it reads left to right with its
+               * punctuation at its end, indented from where the page's
+               * lines start.
+               */}
               {failed && attempt.failureCause && (
-                <div className="ml-4 mt-1 text-xs text-red-700 break-all">
-                  {attempt.failureCause}
+                <div className="ms-4 mt-1 text-xs text-red-700">
+                  <ProbeMessageLine
+                    message={attempt.failureCause}
+                    dataTestId={PROBE_ATTEMPT_FAILURE_TEST_ID}
+                  />
                 </div>
               )}
             </li>

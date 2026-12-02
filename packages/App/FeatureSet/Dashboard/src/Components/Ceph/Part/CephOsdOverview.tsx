@@ -1,4 +1,5 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import CephResource from "Common/Models/DatabaseModels/CephResource";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -14,20 +15,17 @@ import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
 } from "../../ResourcePart/ResourcePartDetailsCard";
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
-import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import {
   CephOsdReadings,
   formatCephLatency,
-  getCephAttentionItems,
-  getCephAttentionKey,
   getCephOsdReadings,
   isCephIssueAbout,
   toCephDate,
 } from "../../../Pages/Ceph/Utils/CephHealth";
 import {
   CEPH_OSD_ALERT_TEMPLATE_IDS,
-  THIS_OSD_LABEL,
   getCephOsdLatencyTone,
   getCephOsdUsedTone,
   toCephTileTone,
@@ -50,14 +48,18 @@ export interface ComponentProps {
   clusterName: string;
   externalId: string;
   row: CephResource | null;
-  newestSeenAt: Date | null;
+  /*
+   * What needs attention on the OSD: the page reads it once
+   * (getCephPartAttention) for this card and for the hero's status.
+   */
+  attention: ResourcePartAttention;
   routes: CephPartRoutes;
   now: Date;
   refreshToken?: number | undefined;
 }
 
 function formatShare(percent: number | null): string {
-  return percent === null ? "—" : `${percent.toFixed(1)}%`;
+  return percent === null ? EMPTY_VALUE_MARK : `${percent.toFixed(1)}%`;
 }
 
 const CephOsdOverview: FunctionComponent<ComponentProps> = (
@@ -84,13 +86,6 @@ const CephOsdOverview: FunctionComponent<ComponentProps> = (
       </p>
     );
   }
-
-  const attentionItems: Array<ResourceAttentionItem> = getCephAttentionItems({
-    rows: [row],
-    routeFor: props.routes.getPartRoute,
-    now: props.now,
-    newestSeenAt: props.newestSeenAt,
-  });
 
   // A down OSD's readings are its last ones, not what it does now.
   const readings: CephOsdReadings | null =
@@ -155,12 +150,9 @@ const CephOsdOverview: FunctionComponent<ComponentProps> = (
     <div data-testid="ceph-osd-overview">
       <NeedsAttentionCard
         testId="ceph-osd-attention"
-        items={attentionItems}
-        current={{
-          key: getCephAttentionKey("Osd", props.externalId),
-          label: THIS_OSD_LABEL,
-        }}
-        description="What about this OSD is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       {/*
@@ -204,7 +196,7 @@ const CephOsdOverview: FunctionComponent<ComponentProps> = (
             iconColor="amber"
             value={
               readings.applyLatencyMs === null
-                ? "—"
+                ? undefined
                 : formatCephLatency(readings.applyLatencyMs)
             }
             sublabel={
@@ -229,7 +221,7 @@ const CephOsdOverview: FunctionComponent<ComponentProps> = (
             iconColor="violet"
             value={
               readings.pgCount === null
-                ? "—"
+                ? undefined
                 : translator.formatNumber(Math.round(readings.pgCount))
             }
             sublabel="held on this OSD"

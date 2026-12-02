@@ -25,6 +25,7 @@ import {
 } from "../../../Utils/DeveloperDocs/TerraformSchema";
 import { OpenAPIParser } from "../../../../../Scripts/TerraformProvider/Core/OpenAPIParser";
 import { ResourceGenerator } from "../../../../../Scripts/TerraformProvider/Core/ResourceGenerator";
+import { providerGoFilePath } from "../../../../../Scripts/TerraformProvider/Core/ProviderShards";
 import {
   OpenAPISpec,
   TerraformAttribute,
@@ -195,7 +196,9 @@ describe("the Terraform provider", () => {
       const go: string = fs.readFileSync(
         path.join(
           outputDir,
-          "internal/provider/resource_incoming_call_policy_escalation_rule.go",
+          providerGoFilePath(
+            "resource_incoming_call_policy_escalation_rule.go",
+          ),
         ),
         "utf-8",
       );
@@ -299,7 +302,7 @@ describe("the dashboard's Developer pages", () => {
     expect(
       recipes.some((recipe: DeveloperDocsRecipe): boolean => {
         return (recipe.description || "").includes(
-          `for ${DEFAULT_INCOMING_CALL_RING_SECONDS} seconds before the next rule`,
+          `for ${DEFAULT_INCOMING_CALL_RING_SECONDS}\u00A0seconds before the next rule`,
         );
       }),
     ).toBe(true);

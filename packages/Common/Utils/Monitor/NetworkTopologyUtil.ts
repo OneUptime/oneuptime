@@ -3,12 +3,16 @@ import NetworkTopology, {
   NetworkTopologyEdge,
   NetworkTopologyEdgeEndpoint,
   NetworkTopologyLinkProtocol,
+  NetworkTopologyMonitorNotChecked,
   NetworkTopologyNode,
   NetworkTopologyNodeStatus,
 } from "../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import LldpNeighbor from "../../Types/Monitor/SnmpMonitor/LldpNeighbor";
 import CdpNeighbor from "../../Types/Monitor/SnmpMonitor/CdpNeighbor";
-import EndpointAttachmentUtil, { normalizeMac } from "./EndpointAttachmentUtil";
+import EndpointAttachmentUtil, {
+  ENDPOINT_WALK_WINDOW_MS,
+  normalizeMac,
+} from "./EndpointAttachmentUtil";
 import {
   MerakiAdvertisedName,
   getCiscoPhoneMac,
@@ -31,6 +35,10 @@ import DeviceReachabilityUtil, {
   NetworkDeviceReachability,
 } from "../NetworkDevice/DeviceReachabilityUtil";
 import { NetworkDeviceControllerLink } from "../../Types/NetworkDevice/NetworkDeviceDiscoveredDetails";
+import {
+  getDiscoveredDeviceName,
+  isIpAddressLiteral,
+} from "../NetworkDevice/DiscoveredDeviceIdentity";
 
 export interface TopologyDeviceInput {
   id: string;
@@ -156,6 +164,16 @@ export interface TopologyDeviceInput {
    */
   isEndpointCollectionEnabled?: boolean | undefined;
   isDescribedByController?: boolean | undefined;
+  /*
+   * The bound monitor of a monitor-backed device, when nothing checks it
+   * (issue #7346), decided by the caller from the monitor's own columns
+   * (Utils/NetworkDevice/BoundMonitorNotChecked). Copied onto the node as it
+   * is, so the map's drawer and the node's tooltip can say why the device
+   * reads "unknown" and open that monitor. It decides nothing here: the
+   * status is the stamp's, and the server leaves the stamp empty for a
+   * monitor nothing checks.
+   */
+  monitorNotChecked?: NetworkTopologyMonitorNotChecked | undefined;
 }
 
 /*
@@ -457,11 +475,27 @@ const BUILT_IN_CORE_LAYER_ROLES: ReadonlySet<string> = new Set<string>([
 
 /*
  * How long an ARP/FDB-learned endpoint keeps its "up" colour after the last
- * walk that saw it. Taken from the shared device rule at its default
- * interval so the map's two node kinds age out on comparable timescales.
+ * walk that saw it. Shares ENDPOINT_WALK_WINDOW_MS with EndpointAttachmentUtil
+ * and the device Overview's "Connected to" card so every surface ages
+ * endpoints out on the exact same 60-minute window.
  */
-const ENDPOINT_FRESH_WINDOW_MS: number =
-  DeviceReachabilityUtil.getStaleWindowInMinutes(undefined) * 60 * 1000;
+const ENDPOINT_FRESH_WINDOW_MS: number = ENDPOINT_WALK_WINDOW_MS;
+
+/*
+ * How long one endpoint row's sighting stays current, by who saw it: the
+ * window the map keeps an endpoint "up" for and adopts one by its address
+ * within. The Discovered Devices list asks here too (issue #5775), so the
+ * list and the map agree about which rows are current, and so about which
+ * are monitored.
+ */
+export function getEndpointSightingWindowMs(
+  attachmentSource: string | undefined,
+): number {
+  return EndpointAttachmentUtil.getSightingWindowMs(
+    attachmentSource,
+    ENDPOINT_FRESH_WINDOW_MS,
+  );
+}
 
 export default class NetworkTopologyUtil {
   /*
@@ -622,6 +656,28 @@ export default class NetworkTopologyUtil {
          */
         macAddress: normalizeMac(device.macAddress),
       };
+
+      /*
+       * Only when there is one, so a node whose monitor is checked - and
+       * every node of an older caller - carries no such field at all.
+       */
+      if (device.monitorNotChecked) {
+        deviceNode.monitorNotChecked = {
+          monitorId: device.monitorNotChecked.monitorId,
+          reason: device.monitorNotChecked.reason,
+        };
+      }
+
+      /*
+       * The address it is polled at, when that is an IP: drawn under its
+       * name and searched by (issue #5775). A device registered by a DNS
+       * name has no address of its own to show here - the endpoint row a
+       * switch learned for it may still lend it one (stampAdoptedIdentity).
+       */
+      const polledAddress: string = (device.hostname || "").trim();
+      if (isIpAddressLiteral(polledAddress)) {
+        deviceNode.ipAddress = polledAddress;
+      }
 
       /*
        * The configured role, when the project has one for this key. The
@@ -1138,15 +1194,13 @@ export default class NetworkTopologyUtil {
       const nodeId: string = `endpoint:${endpoint.id}`;
       /*
        * What somebody called it, then what it can be told by: a person's
-       * classification, then the name it has in its controller, ahead of a
-       * maker's name, which every register in a store shares.
+       * classification, the name it has in its controller, its address, its
+       * MAC. Never its maker's name, which every register in a store shares
+       * (issue #5775: a map of identical "Verifone" boxes) - the maker is
+       * the line under an unnamed device's address instead.
        */
       const endpointName: string =
-        endpoint.classification ||
-        endpoint.hostname ||
-        endpoint.vendor ||
-        endpoint.ipAddress ||
-        endpoint.macAddress;
+        getDiscoveredDeviceName(endpoint) || endpoint.macAddress;
       const endpointRole: NetworkTopologyDeviceRole = classifyEndpointRole({
         classification: endpoint.classification,
         vendor: endpoint.vendor,

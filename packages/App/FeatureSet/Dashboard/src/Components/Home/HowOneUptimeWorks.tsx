@@ -1,140 +1,116 @@
-import PageMap from "../../Utils/PageMap";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import Navigation from "Common/UI/Utils/Navigation";
-import UiAnalytics from "Common/UI/Utils/Analytics";
+import {
+  CORE_CONCEPTS_DOCS_PAGE,
+  GLOSSARY_INDEX_DOCS_PAGE,
+  getDocsPageUrl,
+} from "Common/UI/Utils/Glossary";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
- * OneUptime ships dozens of products, and a new user cannot tell which of them
- * they need or how they relate. This strip answers that in one line: the four
- * core products, in the order a problem flows through them. Everything else is
- * optional and lives in the Products menu, which the footnote says out loud.
+ * HOW ONEUPTIME WORKS: ITS NAME, THE TWO WORDS IT DEFINES, AND ITS DOCS.
+ *
+ * OneUptime ships dozens of products, and a new user cannot tell which of
+ * them they need or how they relate. One dialog answers that, from any page
+ * and however old the project (HowOneUptimeWorksDialog): the four steps a
+ * problem moves through, with the products that do each, then every
+ * product, by category (HowOneUptimeWorksOverview, #8891). Help, Search,
+ * Explore OneUptime on Home and a new project's Welcome checklist open it.
+ *
+ * The checklist used to draw a strip of its own from here - four numbered
+ * products, what fed them, and a footnote - an older, shorter shape of the
+ * same story. A newcomer met both, so the checklist opens the dialog now
+ * (#8995), and what is left here is what the dialog and Home share: the
+ * name, the two words Detect defines, and the docs that explain it all.
  *
  * Strings are English literals looked up as flat keys in the locale files
  * (useTranslateValue), the same convention the rest of the dashboard uses.
  */
 
-export interface HowItWorksStep {
-  key: string;
-  title: string;
-  description: string;
-  icon: IconProp;
-  iconClassName: string;
-  pageMap: PageMap;
-}
-
 export const HOW_IT_WORKS_TITLE: string = "How OneUptime works";
 
-export const HOW_IT_WORKS_FOOTNOTE: string =
-  "That is the core. Logs, metrics, traces, infrastructure and everything else are optional — find them under Products when you need them.";
+/*
+ * The two words Detect's sentence defines (telemetry, infrastructure): what
+ * they are is the Glossary's to say. The words the dashboard already names
+ * them by (the Products menu's Infrastructure; French writes it as English
+ * does).
+ */
+export const FEEDS_TELEMETRY_TEXT: string = "Telemetry";
 
-export const HOW_IT_WORKS_STEPS: Array<HowItWorksStep> = [
-  {
-    key: "monitor",
-    title: "Monitors",
-    description: "Check your websites, APIs and servers around the clock.",
-    icon: IconProp.AltGlobe,
-    iconClassName: "bg-blue-50 text-blue-600 ring-blue-200",
-    pageMap: PageMap.MONITORS,
-  },
-  {
-    key: "incident",
-    title: "Incidents & Alerts",
-    description:
-      "A failed check opens an incident when users are affected, or an alert for your team to look into.",
-    icon: IconProp.Alert,
-    iconClassName: "bg-rose-50 text-rose-600 ring-rose-200",
-    pageMap: PageMap.INCIDENTS,
-  },
-  {
-    key: "on-call",
-    title: "On-Call Duty",
-    description: "Pages the right person, and escalates if nobody answers.",
-    icon: IconProp.Call,
-    iconClassName: "bg-stone-100 text-stone-600 ring-stone-300",
-    pageMap: PageMap.ON_CALL_DUTY,
-  },
-  {
-    key: "status-page",
-    title: "Status Pages",
-    description: "Keep your customers informed while you fix it.",
-    icon: IconProp.CheckCircle,
-    iconClassName: "bg-emerald-50 text-emerald-600 ring-emerald-200",
-    pageMap: PageMap.STATUS_PAGES,
-  },
-];
+export const FEEDS_INFRASTRUCTURE_TEXT: string = "Infrastructure";
 
-export interface ComponentProps {
-  projectId: string;
+/*
+ * The docs pages that explain it all, in the reader's language, by the
+ * titles those pages have there.
+ */
+export const HOW_IT_WORKS_CORE_CONCEPTS: string =
+  translationKey("Core Concepts");
+
+export const HOW_IT_WORKS_GLOSSARY: string = translationKey("Glossary");
+
+export const DOCS_LINK_CLASS_NAME: string =
+  "inline-flex items-center gap-1 font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus-visible:underline";
+
+export const HOW_ONEUPTIME_WORKS_DOCS_TEST_ID: string =
+  "how-oneuptime-works-docs";
+
+export interface DocsLinksProps {
+  // Size and spacing where they are drawn.
+  className?: string | undefined;
 }
 
-const HowOneUptimeWorks: FunctionComponent<ComponentProps> = (
-  props: ComponentProps,
+/*
+ * Core Concepts and the Glossary, in a new tab, in the reader's language
+ * where the docs have it, under the dialog's overview.
+ */
+export const HowOneUptimeWorksDocsLinks: FunctionComponent<DocsLinksProps> = (
+  props: DocsLinksProps,
 ): ReactElement => {
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
   const tx: (value: string) => string = (value: string): string => {
     return translateString(value) ?? value;
   };
 
+  const docsLinks: Array<{ key: string; text: string; url: string }> = [
+    {
+      key: "core-concepts",
+      text: HOW_IT_WORKS_CORE_CONCEPTS,
+      url: getDocsPageUrl(CORE_CONCEPTS_DOCS_PAGE, language),
+    },
+    {
+      key: "glossary",
+      text: HOW_IT_WORKS_GLOSSARY,
+      url: getDocsPageUrl(GLOSSARY_INDEX_DOCS_PAGE, language),
+    },
+  ];
+
   return (
     <div
-      className="rounded-lg border border-gray-200 bg-gray-50 p-4"
-      data-testid="how-oneuptime-works"
+      className={`flex flex-wrap gap-x-4 gap-y-1 ${props.className || ""}`}
+      data-testid={HOW_ONEUPTIME_WORKS_DOCS_TEST_ID}
     >
-      <div className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">
-        {tx(HOW_IT_WORKS_TITLE)}
-      </div>
-      <ol className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-        {HOW_IT_WORKS_STEPS.map((step: HowItWorksStep, index: number) => {
-          const openStep: () => void = (): void => {
-            UiAnalytics.capture("dashboard/home/how-it-works-step", {
-              projectId: props.projectId,
-              step: step.key,
-            });
-            Navigation.navigate(
-              RouteUtil.populateRouteParams(RouteMap[step.pageMap] as Route),
-            );
-          };
-
+      {docsLinks.map(
+        (link: { key: string; text: string; url: string }): ReactElement => {
           return (
-            <li key={step.key} className="flex min-w-0">
-              <button
-                type="button"
-                onClick={openStep}
-                data-testid={`how-it-works-step-${step.key}`}
-                className="group flex w-full items-start gap-3 rounded-md p-2 text-left transition hover:bg-white hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                <span
-                  className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md ring-1 ring-inset ${step.iconClassName}`}
-                >
-                  <Icon icon={step.icon} className="h-4 w-4" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5 text-sm font-medium text-gray-900">
-                    <span className="text-gray-400">{index + 1}.</span>
-                    {tx(step.title)}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-5 text-gray-500">
-                    {tx(step.description)}
-                  </span>
-                </span>
-              </button>
-            </li>
+            <a
+              key={link.key}
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid={`${HOW_ONEUPTIME_WORKS_DOCS_TEST_ID}-${link.key}`}
+              className={DOCS_LINK_CLASS_NAME}
+            >
+              {tx(link.text)}
+              <Icon
+                icon={IconProp.ExternalLink}
+                className="h-3.5 w-3.5 flex-shrink-0"
+              />
+            </a>
           );
-        })}
-      </ol>
-      <p
-        className="mt-3 px-2 text-xs text-gray-500"
-        data-testid="how-oneuptime-works-footnote"
-      >
-        {tx(HOW_IT_WORKS_FOOTNOTE)}
-      </p>
+        },
+      )}
     </div>
   );
 };
-
-export default HowOneUptimeWorks;

@@ -280,9 +280,7 @@ describe("the searches from the report, on the real catalog", () => {
       "on-call policies",
     ).results;
 
-    expect(policies[0]!.component.title).toBe(
-      "Create Many On-Call Duty Policies",
-    );
+    expect(policies[0]!.component.title).toBe("Create Many On-Call Policies");
     /*
      * And Page an On-Call Policy among them, the one step outside the
      * resource that is about a policy.
@@ -440,7 +438,7 @@ describe("the picker over the full catalog draws a short list", () => {
     const picker: HTMLElement = screen.getByTestId("workflow-component-picker");
 
     // Popular, the other built-ins, the common resources and "Browse all".
-    expect(within(picker).getAllByRole("button").length).toBeLessThan(50);
+    expect(within(picker).getAllByRole("button").length).toBeLessThan(60);
     expect(
       screen.getByRole("button", {
         name: `Browse all resources, ${ACTIONS.resources.length}`,

@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#lists
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -162,7 +163,12 @@ const LEFT_OUT: Record<string, LeftOut> = {
       tables: 1,
       why: "A matrix of the hours a policy covers, read across and down: every cell one width.",
     },
-  "packages/App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings.tsx":
+  "packages/App/FeatureSet/Dashboard/src/Components/ProductAnalytics/ProductAnalyticsRetentionTable.tsx":
+    {
+      tables: 1,
+      why: "A retention heatmap, a cohort a row and a period a column, read across and down: every period cell one width.",
+    },
+  "packages/App/FeatureSet/Dashboard/src/Components/NotificationSettings/NotificationMatrix.tsx":
     {
       tables: 1,
       why: "A grid of switches, an event a row and a channel a column.",
@@ -176,6 +182,11 @@ const LEFT_OUT: Record<string, LeftOut> = {
     {
       tables: 2,
       why: "A preview of a file's groups before they are imported, and what the import did with each line.",
+    },
+  "packages/App/FeatureSet/AdminDashboard/src/Components/User/BulkImportUserProfilesModal.tsx":
+    {
+      tables: 1,
+      why: "A preview of a CSV file's user profile rows before they are imported.",
     },
   "packages/App/FeatureSet/Dashboard/src/Components/StatusPage/HistoryChartBarColorPreview.tsx":
     {
@@ -196,6 +207,11 @@ const LEFT_OUT: Record<string, LeftOut> = {
     {
       tables: 1,
       why: "The variables an AI agent's install takes, in our words, laid out for the install panel.",
+    },
+  "packages/App/FeatureSet/Dashboard/src/Components/NetworkDevice/Naming/NamingLookupTableEditor.tsx":
+    {
+      tables: 1,
+      why: "A naming rule's lookup table, edited in the rule form: two inputs and a remove button a row, each input filling its cell.",
     },
 };
 

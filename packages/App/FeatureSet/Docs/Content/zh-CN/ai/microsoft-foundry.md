@@ -39,7 +39,7 @@ flowchart TB
 | Claude | Anthropic Messages | `https://contoso-ai.services.ai.azure.com/anthropic` |
 
 > [!IMPORTANT]
-> OneUptime 的 AI 功能会调用工具：工作时它们会查询您的监控器、事件和遥测数据。请部署支持工具调用（function calling）的模型。提供商的 **测试** 按钮会替您检查这一点。
+> OneUptime 的 AI 功能会调用工具：工作时它们会查询您的监视器、事件和遥测数据。请部署支持工具调用（function calling）的模型。提供商的 **测试** 按钮会替您检查这一点。
 
 ## 开始之前
 
@@ -295,7 +295,7 @@ curl https://contoso-ai.services.ai.azure.com/anthropic/v1/messages \
 ```
 :::
 
-OneUptime 自己的请求包含更多内容：它的指令、对话、模型可以调用的工具，以及令牌上限。它从回答中读取文本、工具调用、模型停止的原因和令牌用量，这些用量会在 **项目设置** > **人工智能** > **AI 日志** 中逐个请求列出。提供商的 **附加参数** 会加入每个请求。
+OneUptime 自己的请求包含更多内容：它的指令、对话、模型可以调用的工具，以及令牌上限。它从回答中读取文本、工具调用、模型停止的原因和令牌用量，这些用量会在 **项目设置** > **人工智能** > **AI 活动** 中逐个请求列出。提供商的 **附加参数** 会加入每个请求。
 
 ## Microsoft Entra ID 与不使用密钥的资源
 

@@ -1,13 +1,16 @@
 import FormBrandingSection from "../Branding/FormBrandingSection";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import {
   FORM_BRANDING_SELECT,
   FormBrandingValues,
   readFormBrandingValues,
 } from "../Branding/FormBrandingValues";
+import { loadFormCustomFields } from "../FormBuilderData";
 import {
-  loadFormCustomFields,
-  loadFormRecordOptions,
-} from "../FormBuilderData";
+  FormRecordOptionsWanted,
+  getFormRecordOptionsWanted,
+  loadWantedFormRecordOptions,
+} from "../Templates/FormQuestionData";
 import {
   areFormFieldsEqual,
   createPaletteField,
@@ -22,13 +25,14 @@ import {
   updateFormField,
 } from "../FormBuilderState";
 import FormsCopy from "../FormsCopy";
+import { getFormTargetSetUpGate } from "../OnSubmit/FormTargetChoices";
+import LeaveWithoutSavingQuestion from "../../UnsavedChanges/LeaveWithoutSavingQuestion";
 import FormPreviewModal from "./FormPreviewModal";
 import QuestionCard from "./QuestionCard";
 import QuestionPalette, { PaletteItem } from "./QuestionPalette";
 import Form from "Common/Models/DatabaseModels/Form";
 import {
   FormField,
-  FormFieldSource,
   readFormFields,
   translateFormFieldDefaults,
   validateFormFields,
@@ -37,15 +41,12 @@ import {
   FormCustomFieldDefinition,
   FormRecordOption,
 } from "Common/Types/Form/FormPublic";
-import {
-  FormTargetFieldDefinition,
-  FormTargetOptionsSource,
-  getFormTargetField,
-} from "Common/Types/Form/FormTargetCatalog";
+import { FormTargetOptionsSource } from "Common/Types/Form/FormTargetCatalog";
 import { readFormTargetSettings } from "Common/Types/Form/FormTargetSettings";
 import FormTargetType, {
   readFormTargetType,
 } from "Common/Types/Form/FormTargetType";
+import BadDataException from "Common/Types/Exception/BadDataException";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -55,8 +56,9 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
@@ -64,8 +66,11 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
+import { announceModelHeaderChanged } from "Common/UI/Components/Page/ModelHeaderEvents";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { useUnsavedChanges } from "Common/UI/Utils/NewVersion/UnsavedChanges";
+import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
 import PermissionGate, {
   ModelAction,
   PermissionGateResult,
@@ -87,6 +92,7 @@ import {
   DropResult,
 } from "react-beautiful-dnd";
 import useAsyncEffect from "use-async-effect";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The form builder (Forms > a form > Build): the form as the people it is
@@ -102,8 +108,10 @@ import useAsyncEffect from "use-async-effect";
  *
  * Changes are a draft until Save Changes, which writes the questions in one
  * request - the server checks them against the form's target, and says what
- * is wrong if anything is. Closing or reloading the tab with unsaved changes
- * asks first.
+ * is wrong if anything is. Leaving the builder with unsaved changes asks
+ * first: another page opened from the side menu, a crumb or any link, the
+ * browser's Back and Forward buttons ("Leave without saving?", issue
+ * #7401), and closing or reloading the tab (the browser's own question).
  *
  * Over the questions, folded, is the form's Branding (FormBrandingSection):
  * its logo and favicon, the OneUptime ones until it has its own. They are
@@ -152,42 +160,128 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
   const [branding, setBranding] = useState<FormBrandingValues>({});
   const [brandingError, setBrandingError] = useState<string>("");
 
-  // Sources whose records are loaded or on their way, so each loads once.
-  const requestedSourcesRef: React.MutableRefObject<
-    Set<FormTargetOptionsSource>
-  > = useRef<Set<FormTargetOptionsSource>>(new Set());
+  /*
+   * The records of each kind loaded or on their way, so each loads once:
+   * the kind whole (isEveryRecord), or the ids read so far.
+   */
+  const requestedRecordsRef: React.MutableRefObject<
+    Map<FormTargetOptionsSource, { isEveryRecord: boolean; ids: Set<string> }>
+  > = useRef<
+    Map<FormTargetOptionsSource, { isEveryRecord: boolean; ids: Set<string> }>
+  >(new Map());
 
   const targetType: FormTargetType = readFormTargetType(form?.targetType);
 
   const isDirty: boolean = !areFormFieldsEqual(fields, savedFields);
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  // A draft of the questions: nothing reloads the page under it.
+  useUnsavedChanges(isDirty);
+
+  /*
+   * And leaving it asks first (LeaveGuard): a side menu entry, a crumb, the
+   * header, the browser's Back and Forward buttons - and closing or
+   * reloading the tab, through the browser's own question, which the guard
+   * raises while it is held. Only the closing of the tab used to ask; the
+   * side menu, the crumbs and Back dropped the draft without a word.
+   */
+  const leavePrompt: LeavePrompt = useLeaveGuard(isDirty);
+
+  /*
+   * Name, description and branding are the form's own and take Edit Form
+   * alone; changing the questions takes permission to create the kind of
+   * record the form creates as well (FormService.assertMaySetUpTarget).
+   */
+  const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
     ModelAction.Update,
   );
+  const updateGate: PermissionGateResult =
+    form && formUpdateGate.isAllowed
+      ? getFormTargetSetUpGate(targetType)
+      : formUpdateGate;
+  const isFormDetailsReadOnly: boolean = !formUpdateGate.isAllowed;
   const isReadOnly: boolean = !updateGate.isAllowed;
 
-  // The records a choice can offer, loaded the first time one needs them.
+  /*
+   * The records a choice offers, loaded the first time a question needs
+   * them, as the server reads them for the public page (#10646): the ones
+   * the questions name, by their ids, and a kind whole only where a
+   * question offers every record of it (severities). A question's picker
+   * searches the server itself (QuestionCard); these name what the cards
+   * and the preview show. A record picked since is read when it is picked.
+   */
   const ensureRecordOptions: (
     source: FormTargetOptionsSource,
+    wanted: FormRecordOptionsWanted,
   ) => Promise<void> = async (
     source: FormTargetOptionsSource,
+    wanted: FormRecordOptionsWanted,
   ): Promise<void> => {
-    if (requestedSourcesRef.current.has(source)) {
+    const requested: { isEveryRecord: boolean; ids: Set<string> } =
+      requestedRecordsRef.current.get(source) || {
+        isEveryRecord: false,
+        ids: new Set<string>(),
+      };
+
+    if (requested.isEveryRecord) {
       return;
     }
 
-    requestedSourcesRef.current.add(source);
+    const toRead: FormRecordOptionsWanted = wanted.isEveryRecord
+      ? { isEveryRecord: true, ids: [] }
+      : {
+          isEveryRecord: false,
+          ids: wanted.ids.filter((id: string): boolean => {
+            return !requested.ids.has(id);
+          }),
+        };
+
+    const isFirstRead: boolean = !requestedRecordsRef.current.has(source);
+
+    requestedRecordsRef.current.set(source, {
+      isEveryRecord: toRead.isEveryRecord,
+      ids: new Set<string>([...requested.ids, ...toRead.ids]),
+    });
+
+    if (!toRead.isEveryRecord && toRead.ids.length === 0) {
+      // Nothing to read: the kind is known to have none to name.
+      if (isFirstRead) {
+        setRecordOptions((current: RecordOptions): RecordOptions => {
+          return current[source] ? current : { ...current, [source]: [] };
+        });
+      }
+
+      return;
+    }
 
     try {
       const options: Array<FormRecordOption> =
-        await loadFormRecordOptions(source);
+        await loadWantedFormRecordOptions(source, toRead);
 
       setRecordOptions((current: RecordOptions): RecordOptions => {
-        return { ...current, [source]: options };
+        if (toRead.isEveryRecord) {
+          return { ...current, [source]: options };
+        }
+
+        const known: Array<FormRecordOption> = current[source] || [];
+        const knownIds: Set<string> = new Set<string>(
+          known.map((option: FormRecordOption): string => {
+            return option.id;
+          }),
+        );
+
+        return {
+          ...current,
+          [source]: [
+            ...known,
+            ...options.filter((option: FormRecordOption): boolean => {
+              return !knownIds.has(option.id);
+            }),
+          ],
+        };
       });
     } catch (err) {
-      requestedSourcesRef.current.delete(source);
+      requestedRecordsRef.current.set(source, requested);
       setSaveError(API.getFriendlyMessage(err));
     }
   };
@@ -196,17 +290,11 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
     questions: Array<FormField>,
     target: FormTargetType,
   ) => void = (questions: Array<FormField>, target: FormTargetType): void => {
-    for (const question of questions) {
-      if (question.source !== FormFieldSource.TargetField) {
-        continue;
-      }
-
-      const definition: FormTargetFieldDefinition | undefined =
-        getFormTargetField(target, question.targetField);
-
-      if (definition?.optionsSource) {
-        void ensureRecordOptions(definition.optionsSource);
-      }
+    for (const [source, wanted] of getFormRecordOptionsWanted({
+      targetType: target,
+      fields: questions,
+    })) {
+      void ensureRecordOptions(source, wanted);
     }
   };
 
@@ -256,31 +344,25 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
   };
 
   useAsyncEffect(async () => {
-    requestedSourcesRef.current = new Set();
+    requestedRecordsRef.current = new Map();
     setRecordOptions({});
     setSelectedId(null);
     await load();
   }, [props.formId.toString()]);
 
-  // Leaving the page (closing the tab) with unsaved changes asks first.
+  /*
+   * A record a question's picker adds is read by its id once it is picked,
+   * so its card and the preview name it; one read already is not read again.
+   */
+  const wantedRecordsKey: string = JSON.stringify(
+    Array.from(getFormRecordOptionsWanted({ targetType, fields }).entries()),
+  );
+
   useEffect(() => {
-    if (!isDirty) {
-      return;
+    if (form) {
+      ensureRecordOptionsForFields(fields, targetType);
     }
-
-    const warn: (event: BeforeUnloadEvent) => void = (
-      event: BeforeUnloadEvent,
-    ): void => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", warn);
-
-    return () => {
-      window.removeEventListener("beforeunload", warn);
-    };
-  }, [isDirty]);
+  }, [wantedRecordsKey]);
 
   const applyChange: (change: FormFieldsChange) => void = (
     change: FormFieldsChange,
@@ -301,9 +383,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
       translate: tx,
     })[0] as FormField;
 
-    if (item.kind === "target" && item.definition.optionsSource) {
-      void ensureRecordOptions(item.definition.optionsSource);
-    }
+    ensureRecordOptionsForFields([field], targetType);
 
     applyChange(
       insertFormField({
@@ -370,19 +450,22 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
     }
   };
 
-  const save: () => Promise<void> = async (): Promise<void> => {
+  /*
+   * The questions as Save Changes writes them - the builder's, and the one
+   * in the question leaving the builder asks. Rejects with why they were
+   * not saved: a question to fix first, or the server's refusal.
+   */
+  const saveFields: () => Promise<void> = async (): Promise<void> => {
     const problem: string | null = validateFormFields({
       value: fields,
       targetType: targetType,
     });
 
     if (problem) {
-      setSaveError(problem);
-      return;
+      throw new BadDataException(problem);
     }
 
     setIsSaving(true);
-    setSaveError("");
 
     try {
       await ModelAPI.updateById<Form>({
@@ -392,14 +475,22 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
           fields: fields as unknown as JSONArray,
         },
       });
+    } finally {
+      setIsSaving(false);
+    }
 
-      setSavedFields(fields);
-      setHasJustSaved(true);
+    setSavedFields(fields);
+    setHasJustSaved(true);
+  };
+
+  const save: () => Promise<void> = async (): Promise<void> => {
+    setSaveError("");
+
+    try {
+      await saveFields();
     } catch (err) {
       setSaveError(API.getFriendlyMessage(err));
     }
-
-    setIsSaving(false);
   };
 
   const onDragEnd: (result: DropResult) => void = (
@@ -425,7 +516,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
         title={FormsCopy.builderTitle}
         description={FormsCopy.builderDescription}
       >
-        <ComponentLoader />
+        <CardListSkeleton count={3} lines={2} />
       </Card>
     );
   }
@@ -447,16 +538,23 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
     customFields: customFields,
   });
 
+  /*
+   * A severity question starts on the form's own severity, as the public
+   * page's does (the target handler's getDefaultOptionValues): an
+   * incident's or an alert's, whichever the form creates.
+   */
   const defaultOptionValues: Partial<Record<string, string>> = {};
-  const incidentSeverityId: unknown = (
-    readFormTargetSettings({
-      targetType: targetType,
-      value: form.targetSettings,
-    }) as JSONObject
-  )["incidentSeverityId"];
+  const storedSettings: JSONObject = readFormTargetSettings({
+    targetType: targetType,
+    value: form.targetSettings,
+  }) as JSONObject;
 
-  if (typeof incidentSeverityId === "string") {
-    defaultOptionValues["incidentSeverityId"] = incidentSeverityId;
+  for (const key of ["incidentSeverityId", "alertSeverityId"]) {
+    const severityId: unknown = storedSettings[key];
+
+    if (typeof severityId === "string") {
+      defaultOptionValues[key] = severityId;
+    }
   }
 
   const statusText: string = isDirty
@@ -471,7 +569,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
         formId={props.formId}
         formName={details.name}
         values={branding}
-        isReadOnly={isReadOnly}
+        isReadOnly={isFormDetailsReadOnly}
         error={brandingError}
         onSaved={() => {
           void reloadBranding();
@@ -524,7 +622,14 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
               <div className="mb-4">
                 <Alert
                   type={AlertType.DANGER}
-                  title={<span>{saveError}</span>}
+                  title={
+                    <span>
+                      <ErrorInSentence
+                        message={saveError}
+                        showWhereToLook={true}
+                      />
+                    </span>
+                  }
                   dataTestId="form-builder-save-error"
                 />
               </div>
@@ -574,7 +679,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                 >
                   {details.name}
                 </h3>
-                {isReadOnly ? (
+                {isFormDetailsReadOnly ? (
                   <></>
                 ) : (
                   <Button
@@ -608,7 +713,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                   icon={IconProp.ClipboardDocumentList}
                   title={FormsCopy.emptyCanvasTitle}
                   description={FormsCopy.emptyCanvasDescription}
-                  paddingClassName="py-10"
+                  size={EmptyStateSize.Inline}
                 />
               </div>
             ) : (
@@ -642,6 +747,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                                     >
                                       <QuestionCard
                                         field={field}
+                                        allFields={fields}
                                         index={index}
                                         count={fields.length}
                                         targetType={targetType}
@@ -773,6 +879,14 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
           onSuccess={() => {
             setIsEditingDetails(false);
             void reloadDetails();
+            /*
+             * The page's header - "Form - Customer feedback" - shows the
+             * name too, and kept the old one until a reload (issue #6766).
+             */
+            announceModelHeaderChanged({
+              modelType: Form,
+              modelId: props.formId,
+            });
           }}
           formProps={{
             id: "form-details-form",
@@ -807,6 +921,20 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
+
+      {/*
+       * Someone is leaving the builder while its questions have unsaved
+       * changes. Save Changes saves them as the builder's does, then goes
+       * where they were going; Keep Editing stays with the draft as it is;
+       * Discard Changes goes without saving. Someone who may not change the
+       * form is not offered a save the server would refuse. Last, so it
+       * opens above the preview or any other dialog the builder has open.
+       */}
+      <LeaveWithoutSavingQuestion
+        prompt={leavePrompt}
+        description="You have unsaved changes to this form's questions. If you leave now, they will be lost."
+        onSaveChanges={isReadOnly ? undefined : saveFields}
+      />
     </>
   );
 };

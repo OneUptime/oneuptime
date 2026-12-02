@@ -39,7 +39,7 @@ Sleep een kaart aan zijn greep om hem te verplaatsen, of gebruik **Omhoog** en *
 
 ### Het formulier opslaan
 
-**Wijzigingen opslaan** slaat alle wijzigingen in één keer op. Tot je opslaat, zegt de bouwer **Niet-opgeslagen wijzigingen** en biedt **Wijzigingen verwerpen** aan, en vraagt de browser het na voordat je de pagina verlaat.
+**Wijzigingen opslaan** slaat alle wijzigingen in één keer op. Tot je opslaat, zegt de bouwer **Niet-opgeslagen wijzigingen** en biedt **Wijzigingen verwerpen** aan. Wie de bouwer verlaat voordat alles is opgeslagen, krijgt eerst een vraag. Een link in het zijmenu, het kruimelpad of de bovenste balk, of de knoppen Terug en Vooruit van je browser, openen **Verlaten zonder op te slaan?** met drie keuzes: **Wijzigingen opslaan** slaat de vragen op en gaat dan door naar de pagina die je opende, **Doorgaan met bewerken** blijft in de bouwer met je wijzigingen, en **Wijzigingen verwerpen** gaat door zonder op te slaan. Het tabblad sluiten of opnieuw laden vraagt het via het eigen dialoogvenster van je browser.
 :::
 
 - **De kop van het formulier** toont de naam en beschrijving zoals de openbare pagina dat zal doen. **Naam en beschrijving bewerken** wijzigt ze.
@@ -57,7 +57,7 @@ Ingeklapt toont de sectie **Logo** en **Favicon** — als ingesteld weergegeven 
 | Veld | Wat het is |
 | --- | --- |
 | **Logo** | Getoond bovenaan de pagina van het formulier, boven de naam, in plaats van het logo van OneUptime. Een PNG-, JPEG-, GIF-, WebP- of SVG-afbeelding van maximaal 512 KB. Verwijder het om terug te gaan naar het logo van OneUptime. |
-| **Logo Alt Text** | Wat het logo zegt, voorgelezen door schermlezers: meestal de naam van je organisatie. Gevraagd zodra er een logo is. Laat het leeg en schermlezers slaan het logo over — de naam van het formulier volgt er toch op. Het logo verwijderen maakt dit ook leeg. |
+| **Alternatieve tekst voor logo** | Wat het logo zegt, voorgelezen door schermlezers: meestal de naam van je organisatie. Gevraagd zodra er een logo is. Laat het leeg en schermlezers slaan het logo over — de naam van het formulier volgt er toch op. Het logo verwijderen maakt dit ook leeg. |
 | **Favicon** | Het pictogram in het browsertabblad zolang het formulier openstaat, in plaats van het favicon van OneUptime. Een PNG-, JPEG-, GIF-, WebP-, SVG- of ICO-afbeelding van maximaal 128 KB; een vierkante PNG, SVG of ICO werkt het best. Verwijder het om terug te gaan naar het favicon van OneUptime. |
 
 Het logo houdt de hoogte van het OneUptime-logo dat het vervangt, en een breed logo wordt aan de breedte van de pagina aangepast. Elke afbeelding wordt gecontroleerd als ze wordt opgeslagen — vanuit het dashboard, de API, Terraform of een workflow: ze moet in het eigen project van het formulier zijn geüpload, van een van de typen hierboven zijn en niet groter dan haar limiet. Een logo dat geen van die afbeeldingen is, wordt geweigerd met "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", een te groot logo met "The logo must be 512 KB or smaller.", en een logo waarvan de upload weg is — of dat in een ander project is geüpload — met "The logo's file could not be found. Upload the logo again." Een favicon wordt op dezelfde manier geweigerd, met "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." en "The favicon's file could not be found. Upload the favicon again."
@@ -66,7 +66,7 @@ Het logo houdt de hoogte van het OneUptime-logo dat het vervangt, en een breed l
 
 ## Wat je kunt toevoegen
 
-**Vraag toevoegen** toont vier groepen: **Vragen** van het formulier zelf, **Incidentvelden** of **Velden van gepland onderhoud** van wat het formulier aanmaakt, **Aangepaste velden** en **Inzender**.
+**Vraag toevoegen** toont vier groepen: **Vragen** van het formulier zelf, **Incidentvelden**, **Waarschuwingsvelden** of **Velden van gepland onderhoud** van wat het formulier aanmaakt, **Aangepaste velden** en **Inzender**.
 
 ### Eigen vragen van het formulier
 
@@ -92,7 +92,7 @@ Een vraag **Bestand** of **Meerdere bestanden** neemt bestanden van de computer 
 
 ### Velden van wat het formulier aanmaakt
 
-De velden van een incident, of van een geplande onderhoudsgebeurtenis, die een inzender kan beantwoorden. Het antwoord wordt de waarde van het veld.
+De velden van een incident, een waarschuwing of een onderhoudsgebeurtenis die een inzender kan beantwoorden. Het antwoord wordt de waarde van het veld.
 
 | Incidentveld | Beantwoord met |
 | --- | --- |
@@ -100,6 +100,15 @@ De velden van een incident, of van een geplande onderhoudsgebeurtenis, die een i
 | **Beschrijving** | Opgemaakte tekst, tot 20.000 tekens. |
 | **Ernst** | Een van je incidenternstniveaus. |
 | **Monitoren** | Elk van de monitoren die je aanbiedt — de getroffen monitoren van het incident. |
+| **Labels** | Elk van de labels die je aanbiedt. |
+| **Begin van de impact** | Een datum en tijd: wanneer het probleem begon, zoals de inzender het zich herinnert. |
+
+| Waarschuwingsveld | Beantwoord met |
+| --- | --- |
+| **Titel** | Eén regel, tot 500 tekens. |
+| **Beschrijving** | Opgemaakte tekst, tot 20.000 tekens. |
+| **Ernst** | Een van je waarschuwingsernstniveaus. |
+| **Monitor** | Een van de monitoren die je aanbiedt — de monitor van de waarschuwing. Een waarschuwing gaat over één monitor. |
 | **Labels** | Elk van de labels die je aanbiedt. |
 | **Begin van de impact** | Een datum en tijd: wanneer het probleem begon, zoals de inzender het zich herinnert. |
 
@@ -115,11 +124,11 @@ De velden van een incident, of van een geplande onderhoudsgebeurtenis, die een i
 
 Elk veld kan één keer worden gevraagd; de lijst markeert de velden die al op het formulier staan met **Toegevoegd**. Een veld dat het formulier niet vraagt — of dat leeg blijft — wordt ingevuld vanuit de [instellingen Bij verzenden](/docs/forms/on-submit) van het formulier.
 
-**Aangeboden keuzes.** Een openbare pagina mag niet je hele project aan vreemden tonen, dus een veld dat wordt beantwoord door records te kiezen, biedt alleen de records aan die jij kiest. **Monitoren**, **Labels** en **Statuspagina's** tonen precies de keuzes die je aanbiedt, en worden pas gevraagd als je er minstens één aanbiedt. **Ernst** biedt alle incidenternstniveaus aan tenzij je het beperkt, omdat ernstniveaus niet geheim zijn. Antwoorden buiten de aangeboden keuzes worden geweigerd.
+**Aangeboden keuzes.** Een openbare pagina mag niet je hele project aan vreemden tonen, dus een veld dat wordt beantwoord door records te kiezen, biedt alleen de records aan die jij kiest. **Monitoren**, **Monitor**, **Labels** en **Statuspagina's** tonen precies de keuzes die je aanbiedt, en worden pas gevraagd als je er minstens één aanbiedt. **Ernst** biedt alle incidenternstniveaus aan, of in een waarschuwingsformulier alle waarschuwingsernstniveaus, tenzij je het beperkt, omdat ernstniveaus niet geheim zijn. Antwoorden buiten de aangeboden keuzes worden geweigerd.
 
 ### Aangepaste velden
 
-Je aangepaste velden voor incidenten — of voor gepland onderhoud, bij een onderhoudsformulier — elk een vraag waarvan het antwoord de waarde van het veld wordt. De vraag neemt het type en de opties over van het aangepaste veld, en begint met de naam ervan als vraag en de beschrijving als helptekst, die je kunt wijzigen. Een aangepast veld **Bestand** of **Meerdere bestanden** wordt gevraagd als bestandsvraag, en de bestanden komen in het veld.
+Je aangepaste velden voor incidenten — of voor waarschuwingen bij een waarschuwingsformulier, en voor gepland onderhoud bij een onderhoudsformulier — elk een vraag waarvan het antwoord de waarde van het veld wordt. De vraag neemt het type en de opties over van het aangepaste veld, en begint met de naam ervan als vraag en de beschrijving als helptekst, die je kunt wijzigen. Een aangepast veld **Bestand** of **Meerdere bestanden** wordt gevraagd als bestandsvraag, en de bestanden komen in het veld.
 
 Een formulier vraagt alleen de aangepaste velden die je eraan toevoegt, wat **Tonen bij aanmaken** ook zegt: elk veld dat een formulier vraagt, toont zijn naam, beschrijving en opties aan iedereen met de link. Als een aangepast veld wordt verwijderd, blijft zijn vraag op het formulier staan maar wordt hij niet meer gevraagd, en de kaart zegt dat — verwijder de vraag. Een veld dat opnieuw met dezelfde naam wordt aangemaakt, is een nieuw veld: voeg het opnieuw toe.
 
@@ -231,6 +240,7 @@ Na het verzenden zegt de pagina "Bedankt — je antwoord is verzonden." en geeft
 | Antwoord | Limiet |
 | --- | --- |
 | De **Titel** van een incident | 500 tekens, spaties aan beide uiteinden niet meegeteld. |
+| De **Titel** van een waarschuwing | 500 tekens, spaties aan beide uiteinden niet meegeteld. |
 | De **Titel** van een onderhoudsgebeurtenis | 100 tekens. |
 | **Beschrijving** | 20.000 tekens. |
 | Elk ander tekstantwoord | 10.000 tekens. |
@@ -246,6 +256,7 @@ Een inzending die een limiet overschrijdt, een verplicht antwoord weglaat of een
 
 :::cards
 - [Wat een inzending aanmaakt](/docs/forms/on-submit): Hoe de antwoorden en de instellingen Bij verzenden een incident of een onderhoudsgebeurtenis worden.
+- [Een inzending opvolgen](/docs/forms/follow-ups): Wie verstuurt, volgt de eigen aanvraag, schrijft uw team en voegt anderen toe.
 - [Delen & beveiliging](/docs/forms/sharing-and-security): De link delen, een link voor elk sjabloon, en wat ze beschermt.
 - [Incidentinstellingen en automatisering](/docs/incidents/settings): Aangepaste velden en sjablonen voor incidenten.
 :::

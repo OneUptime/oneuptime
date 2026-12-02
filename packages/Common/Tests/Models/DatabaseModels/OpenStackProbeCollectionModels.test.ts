@@ -447,15 +447,44 @@ describe("what the hand-written SQL names", () => {
       "OpenStackProbeCollectionStore.ts",
     );
 
-    expect(statements.length).toBeGreaterThanOrEqual(2);
+    /*
+     * The claim is one statement (OneUptime issue #7390): it locks the due
+     * clouds and moves them on, so the SELECT and the UPDATE are one literal.
+     */
+    expect(
+      statements.filter((statement: string): boolean => {
+        return (
+          statement.includes('FROM "OpenStackCloud" c') &&
+          statement.includes('UPDATE "OpenStackCloud" AS c')
+        );
+      }),
+    ).toHaveLength(1);
 
-    const named: Array<string> = statements.flatMap(
-      (statement: string): Array<string> => {
+    /*
+     * And the rule it keeps clouds by, a list of its own (getCollectableSql),
+     * which the claim and the set-aside of the clouds it stepped over both
+     * read (Utils/Probe/ClaimSetAside, OneUptime issue #7919).
+     */
+    const source: string = sourceOf("OpenStackProbeCollectionStore.ts");
+    const ruleStart: number = source.indexOf(
+      "public static getCollectableSql(",
+    );
+
+    expect(ruleStart).toBeGreaterThan(-1);
+
+    const rule: string = source.slice(
+      ruleStart,
+      source.indexOf("].join(", ruleStart),
+    );
+
+    const named: Array<string> = [
+      ...statements.flatMap((statement: string): Array<string> => {
         return statement.includes('"OpenStackCloud"')
           ? namesIn(statement, /\bc\."(\w+)"/g)
           : [];
-      },
-    );
+      }),
+      ...namesIn(rule, /\bc\."(\w+)"/g),
+    ];
 
     // Not vacuous: these are what the claim turns on.
     for (const column of [
@@ -491,14 +520,24 @@ describe("what the hand-written SQL names", () => {
       "OpenStackConnectionTestStore.ts",
     );
 
-    expect(statements.length).toBeGreaterThanOrEqual(4);
+    // The claim, one statement (OneUptime issue #7392), and the two expiries.
+    expect(statements.length).toBeGreaterThanOrEqual(3);
 
+    /*
+     * The test table's names: the ones its alias t qualifies, and the
+     * unqualified ones an UPDATE sets or compares. The claim reads and
+     * writes in one statement and joins Probe as pr, whose names - and its
+     * CTEs', "pending"."_id" - are qualified by another name, so they are
+     * left out.
+     */
     const named: Array<string> = statements.flatMap(
       (statement: string): Array<string> => {
-        // A SELECT here says FOR UPDATE too, so this looks for the table's name.
-        return statement.includes('UPDATE "')
-          ? namesIn(statement, /"(\w+)"\s*(?:=|<|IS\b)/g)
-          : namesIn(statement, /\bt\."(\w+)"/g);
+        return [
+          ...namesIn(statement, /\bt\."(\w+)"/g),
+          ...(statement.includes('UPDATE "')
+            ? namesIn(statement, /(?<![.\w])"(\w+)"\s*(?:=|<|IS\b)/g)
+            : []),
+        ];
       },
     );
 

@@ -11,9 +11,9 @@ Sie schreiben ein Runbook als geordnete Liste von Schritten auf seiner Seite **S
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Runbooks schreibt.** Project Owner, Project Admin und Runbook Admin erstellen Runbooks und speichern ihre Schritte. Mit granularen Berechtigungen brauchen Sie **Create Runbook** und **Edit Runbook**. Siehe [Berechtigungen](/docs/runbooks/configuration#berechtigungen).
+- **Eine Rolle, die Runbooks schreibt.** Projektinhaber, Projektadministrator und Runbook-Administrator erstellen Runbooks und speichern ihre Schritte. Mit granularen Berechtigungen brauchen Sie **Create Runbook** und **Edit Runbook**. Siehe [Berechtigungen](/docs/runbooks/configuration#berechtigungen).
 - **Ein Runner, für Bash-, SSH- und kubectl-Schritte.** Diese Schritte laufen auf einem [Runner](/docs/runbooks/agents) in Ihrer eigenen Infrastruktur, nie auf dem OneUptime Worker. Installieren Sie zuerst einen. Ein Schritt, der keinen Runner wählt, läuft auf dem [Standard-Runner des Projekts](/docs/runbooks/agents#der-standard-runner-des-projekts), wenn Sie einen festgelegt haben; ein JavaScript-Schritt läuft sonst auf einem [globalen Runner](/docs/runbooks/agents#globale-runner).
-- **Eine geheime Variable, für SSH- und kubectl-Schritte.** Der Schlüssel, das Passwort oder die kubeconfig, mit denen sich ein Schritt anmeldet, ist eine geheime [Runbook-Variable](/docs/runbooks/variables). Project Owner und Project Admin erstellen Variablen, und Runbook Admin wählt sie in den Schritten aus, die er schreibt. Ein kubectl-Schritt kann stattdessen den eigenen Zugriff des Runners verwenden.
+- **Eine geheime Variable, für SSH- und kubectl-Schritte.** Der Schlüssel, das Passwort oder die kubeconfig, mit denen sich ein Schritt anmeldet, ist eine geheime [Runbook-Variable](/docs/runbooks/variables). Projektinhaber und Projektadministrator erstellen Variablen, und Runbook-Administrator wählt sie in den Schritten aus, die er schreibt. Ein kubectl-Schritt kann stattdessen den eigenen Zugriff des Runners verwenden.
 - **Ein LLM-Anbieter, für KI-Schritte.** Siehe [LLM-Anbieter](/docs/ai/llm-provider).
 
 ## Ein Runbook erstellen
@@ -37,7 +37,7 @@ Schritte laufen **der Reihe nach**. Um die Reihenfolge zu ändern, ziehen Sie ei
 
 ### Die Schritte speichern
 
-Klicken Sie auf **Schritte speichern**. Bis dahin zeigt der Editor **Nicht gespeicherte Änderungen**. Nach dem Speichern sehen Sie **Gespeichert**, und das Runbook ist bereit zum [Ausführen](/docs/runbooks/running).
+Klicken Sie auf **Schritte speichern**. Bis dahin zeigt der Editor **Nicht gespeicherte Änderungen**. Nach dem Speichern sehen Sie **Gespeichert**, und das Runbook ist bereit zum [Ausführen](/docs/runbooks/running). Wer die Schritte vor dem Speichern verlässt, wird zuerst gefragt. Ein Link im Seitenmenü, in den Breadcrumbs oder in der oberen Leiste sowie die Zurück- und Vorwärts-Schaltflächen Ihres Browsers öffnen **Ohne Speichern verlassen?** mit drei Möglichkeiten: **Änderungen speichern** speichert die Schritte und öffnet dann die Seite, die Sie öffnen wollten, **Weiter bearbeiten** bleibt mit Ihren Änderungen bei den Schritten, und **Änderungen verwerfen** geht weiter, ohne zu speichern. Beim Schließen oder Neuladen des Tabs fragt Ihr Browser mit seinem eigenen Dialog.
 :::
 
 ## Aufbau eines Schritts
@@ -64,7 +64,7 @@ Jeder Schritt hat diese Felder. Ein automatisierter Schritt zeigt seinen **Titel
 | [kubectl](#kubectl) | Einem Runner | Einen Runner und eine kubeconfig-Variable oder den eigenen Zugriff des Runners |
 | [AI](#ai) | Dem OneUptime Worker | Einen LLM-Anbieter |
 
-In jedem der folgenden automatisierten Schritte stehen unter **Weitere Felder** des Schritts zuerst sein **Runner**, bei einem Schritt, der auf einem läuft, dann **Genehmigung erforderlich** und **Bei Fehler fortfahren**, dann die eigenen zusätzlichen Einstellungen des Schritts - die Header eines HTTP-Aufrufs, Port, Passphrase des Schlüssels und Host-Schlüssel eines SSH-Schritts, Anbieter und Kontextschalter eines KI-Schritts - und zuletzt die **Beschreibung** und die Timeouts. Eingeklappt nennt es den Runner des Schritts, sodass Sie sehen, wo ein Schritt läuft, ohne ihn zu öffnen.
+In jedem der folgenden automatisierten Schritte stehen unter **Weitere Felder** des Schritts zuerst sein **Runner**, bei einem Schritt, der auf einem läuft, dann **Genehmigung erforderlich** und **Bei Fehler fortfahren**, dann die eigenen zusätzlichen Einstellungen des Schritts - die Header und Zertifikatseinstellungen eines HTTP-Aufrufs, Port, Passphrase des Schlüssels und Host-Schlüssel eines SSH-Schritts, Anbieter und Kontextschalter eines KI-Schritts - und zuletzt die **Beschreibung** und die Timeouts. Eingeklappt nennt es den Runner des Schritts, sodass Sie sehen, wo ein Schritt läuft, ohne ihn zu öffnen.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Ein ausgehender HTTP-Aufruf, ausgeführt vom OneUptime Worker. Es wird kein Runn
 | **Methode** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` oder `HEAD`. | `GET` |
 | **URL** | Der aufzurufende Endpunkt. | Leer |
 | **Header (JSON)** | Unter **Weitere Felder**. Ein JSON-Objekt, etwa `{ "Authorization": "Bearer ..." }`. Header, die kein gültiges JSON sind, lassen den Schritt fehlschlagen. | Keine |
+| **Selbstsignierte Zertifikate zulassen** | Unter **Weitere Felder**. Ist der Schalter an, nimmt der Schritt jedes Zertifikat, das der Server zeigt, sodass ein selbstsigniertes funktioniert, prüft dann aber weder den Hostnamen noch den Gültigkeitszeitraum, und jeder auf dem Netzwerkpfad könnte die Anfrage samt ihren Geheimnissen lesen und die Antwort ändern. | Aus |
+| **CA-Zertifikat** | Unter **Weitere Felder**, solange **Selbstsignierte Zertifikate zulassen** aus ist. Das Zertifikat im PEM-Format der CA, die das Zertifikat des Servers signiert hat, oder das eigene des Servers, wenn es selbstsigniert ist, oder eine [Runbook-Variable](/docs/runbooks/variables), die es enthält. Der Schritt vertraut dann nur diesem Zertifikat und prüft weiterhin den Hostnamen und den Gültigkeitszeitraum. | Keins |
 | **Body** | Wird bei `POST`, `PUT`, `PATCH` und `DELETE` angezeigt. Wird als JSON gesendet, wenn er sich als JSON parsen lässt, sonst als Text. | Keiner |
 | **Anfrage-Timeout** | Wie lange auf die Antwort des Endpunkts gewartet wird, bevor der Schritt fehlschlägt. | 30 Sekunden |
 
@@ -114,6 +116,23 @@ Nützlich für: einen PagerDuty-Vorfall öffnen, an einen Slack-Webhook posten, 
 > [!TIP]
 > Halten Sie Tokens aus dem Schritt heraus. Speichern Sie sie als geheime [Runbook-Variablen](/docs/runbooks/variables) und schreiben Sie `{{global.variables.NAME}}` dorthin, wo der Wert hingehört, in die URL, die Header oder den Body. OneUptime sendet die Anfrage selbst, setzt also auch Geheimnisse ein, und die Antwort, die der Schritt erfasst, zeigt an ihrer Stelle `[REDACTED]`. In JSON-Headern oder einem JSON-Body kommt ein Wert in seinen String, sodass ein Anführungszeichen oder ein Zeilenumbruch darin das JSON nicht zerbricht.
 
+Ein Server mit einem Zertifikat, das er selbst signiert hat oder das Ihre eigene CA signiert hat, wird abgelehnt, bis der Schritt ihm vertraut, und es wird nichts gesendet. Der Fehler des Schritts sagt, was zu ändern ist: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Fügen Sie das Zertifikat, das es signiert hat, unter **CA-Zertifikat** ein: das der CA oder das eigene des Servers, wenn es selbstsigniert ist. Der Schritt prüft das Zertifikat des Servers dann dagegen, samt Hostnamen und Gültigkeitszeitraum, sodass ein Server, der sich nur als Ihrer ausgibt, weiterhin abgelehnt wird. Schalten Sie **Selbstsignierte Zertifikate zulassen** nur ein, wenn Sie keines einfügen können. Beides gilt nur für die Anfrage dieses Schritts, nie für einen anderen Schritt, eine andere Anfrage von OneUptime oder die Verbindung zu einem ausgehenden Proxy.
+
+Wenn viele Schritte Dienste aufrufen, die Ihre eigene CA signiert hat, legen Sie deren Zertifikat in einer [Runbook-Variablen](/docs/runbooks/variables) ab und schreiben Sie nur `{{global.variables.INTERNAL_CA}}` in **CA-Zertifikat**. Der Schritt liest die Variable bei jedem Lauf, sodass Sie bei einem Wechsel der CA nur die Variable einmal ändern. Eine einfache Variable genügt, denn ein Zertifikat ist kein Geheimnis; eine geheime funktioniert ebenso und wird in dem, was der Schritt erfasst, verborgen. Eine Variable, die es nicht gibt oder die kein Zertifikat enthält, lässt den Schritt fehlschlagen, bevor etwas gesendet wird, und der Fehler nennt die Variable. Solange **Selbstsignierte Zertifikate zulassen** an ist, liest der Schritt die Variable nicht.
+
+> [!TIP]
+> Um stattdessen Ihrer eigenen CA für alle Anfragen auf einmal zu vertrauen, Monitore eingeschlossen, setzt eine selbst gehostete Installation `NODE_EXTRA_CA_CERTS` auf ihren Containern.
+
+Über die API und Terraform ist der Schalter `allowSelfSignedCertificates` in der Konfiguration des Schritts, `true` oder `false`, und das CA-Zertifikat ihr `caCertificate`: das PEM als Text oder ein einzelner Variablenverweis. Ein Speichern wird abgelehnt, wenn `caCertificate` keines von beiden ist oder einen privaten Schlüssel enthält.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runbook-Agent](/docs/runbooks/agents) in Ihrer eigenen Infrastruktur. Bash läuft nie auf dem OneUptime Worker.
@@ -121,7 +140,7 @@ Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runbook-Agent](/d
 | Feld | Was es tut | Standard |
 | --- | --- | --- |
 | **Runner** | Unter **Weitere Felder**. Der Runner, der den Schritt ausführt. Nur dieser Runner darf den Job übernehmen. Globale Runner führen nur JavaScript-Schritte aus. | Der Standard-Runner des Projekts, wenn Sie einen festgelegt haben |
-| **Bash-Skript** | Das Skript. Die Ausgabe (stdout und stderr) wird bis zu 50 KB erfasst, und ein Exit-Code ungleich null lässt den Schritt fehlschlagen. | — |
+| **Bash-Skript** | Das Skript. Die Ausgabe (stdout und stderr) wird bis zu 50 KB erfasst, und ein Exit-Code ungleich null lässt den Schritt fehlschlagen. Es läuft mit der Umgebung des Runners, ohne die eigenen `ONEUPTIME_RUNNER_`-Einstellungen des Runners, seinen Schlüssel eingeschlossen; ein Schlüssel, den ein Skript trotzdem ausgibt, wird als `[REDACTED]` gespeichert. | — |
 | **Ausführungs-Timeout** | Wie lange der Runner das Skript laufen lässt, bevor er es mit `SIGKILL` beendet. Erhöhen Sie ihn für Schritte, die zu Recht Minuten dauern. | 30 Sekunden |
 | **Übernahme-Timeout** | Wie lange der Worker darauf wartet, dass der Runner den Job übernimmt. | 2 Minuten |
 
@@ -176,7 +195,7 @@ kubectl-Befehle gegen einen Cluster ausführen. Das Skript läuft mit bash auf d
 | --- | --- |
 | **Runner** | Unter **Weitere Felder**. Der Runner, der kubectl ausführt. Er muss den API-Server des Clusters erreichen können. Ein Schritt, der keinen wählt, läuft auf dem Standard-Runner des Projekts. |
 | **Kubeconfig** | Die geheime Variable, die die kubeconfig des Clusters enthält, oder **Der eigene Zugriff des Runners**: die eigene kubeconfig des Runners oder sein Dienstkonto, wenn er im Cluster läuft. Der Runner schreibt eine kubeconfig in eine Datei, die nur er lesen kann, und entfernt sie, wenn das Skript endet. |
-| **Skript** | Die kubectl-Befehle. Die Ausgabe wird bis zu 50 KB erfasst, und ein Exit-Code ungleich null lässt den Schritt fehlschlagen. |
+| **Skript** | Die kubectl-Befehle. Die Ausgabe wird bis zu 50 KB erfasst, und ein Exit-Code ungleich null lässt den Schritt fehlschlagen. Wie das Skript eines Bash-Schritts läuft es ohne die eigenen `ONEUPTIME_RUNNER_`-Einstellungen des Runners. |
 | **Ausführungs-Timeout** | Wie lange der Runner das Skript laufen lässt, bevor er es mit `SIGKILL` stoppt. Standard 30 Sekunden. |
 | **Übernahme-Timeout** | Wie lange der Worker darauf wartet, dass der Runner den Job übernimmt. Standard 2 Minuten. |
 
@@ -198,7 +217,7 @@ Lassen Sie die KI mitten im Lauf etwas analysieren, zusammenfassen oder entschei
 | **Prompt** | Was die KI tun soll. Zum Beispiel: „Prüfe die Ausgabe der vorherigen Schritte und sag, ob die Behebung sicher fortgesetzt werden kann.“ |
 | **LLM-Anbieter** | Optional. **Projektstandard** nutzt den Standardanbieter des Projekts. Legen Sie einen Anbieter fest, wenn der Schritt ein bestimmtes Modell braucht, etwa ein selbst gehostetes für Daten, die Ihr Netz nicht verlassen dürfen. Siehe [LLM-Anbieter](/docs/ai/llm-provider). |
 | **Kontext vorheriger Schritte einbeziehen** | Ist es an, sieht die KI alles über die Schritte, die vor diesem liefen: Titel, Typ, Status, Ausgabe und Fehlermeldungen. Sie erhält bis zu 4.000 Zeichen der Ausgabe jedes Schritts. |
-| **Auslöserkontext einbeziehen** | Ist es an, sieht die KI, was den Lauf gestartet hat: den verknüpften Vorfall, die Warnung oder das geplante Wartungsereignis (Beschreibung, Schweregrad, aktueller Zustand, betroffene Monitore, Grundursache, Zustandsverlauf und öffentliche Notizen) oder wer das Runbook von Hand gestartet hat. |
+| **Auslöserkontext einbeziehen** | Ist es an, sieht die KI, was den Lauf gestartet hat: den verknüpften Vorfall, die Warnung oder das Wartungsereignis (Beschreibung, Schweregrad, aktueller Zustand, betroffene Monitore, Grundursache, Zustandsverlauf und öffentliche Notizen) oder wer das Runbook von Hand gestartet hat. |
 
 Damit ein Mensch eingebunden bleibt, schalten Sie **Genehmigung erforderlich** an dem Schritt nach einem KI-Schritt ein: Die KI analysiert, eine reagierende Person liest ihre Antwort, und der behebende Schritt läuft erst, wenn sie ihn genehmigt.
 

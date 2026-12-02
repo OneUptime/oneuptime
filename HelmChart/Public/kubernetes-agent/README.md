@@ -17,7 +17,7 @@ helm repo update
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER> \
   --set aiAgent.enabled=true
 ```
@@ -46,7 +46,7 @@ On `gke-autopilot` and `eks-fargate` the preset also leaves out the eBPF auto-in
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -58,7 +58,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -70,7 +70,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -92,7 +92,7 @@ Creating the SCCs takes cluster-admin rights, as the chart's ClusterRole already
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set aiAgent.enabled=true \
   --set preset=openshift-restricted
@@ -133,7 +133,7 @@ If you try the default `standard` preset on a cluster that blocks hostPath, the 
 
 When an incident or alert is raised on this cluster, OneUptime AI investigates it. The **Kubernetes AI agent** gives it a terminal: it runs read-only `kubectl` the way an on-call engineer would (describe the failing pod, read its events, tail the crashing container's logs, check node capacity) and shows every command it ran on the incident page.
 
-**It is on by default, and read-only.** It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.apiKey` and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
+**It is on by default, and read-only.** It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
 
 To add it to an existing install, refresh the chart index first and then upgrade:
 
@@ -149,7 +149,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 Good to know:
 
 - **Self-hosted OneUptime: upgrade the server first.** The agent needs a OneUptime server of this chart's version or newer. On an older server it logs that the server has no Kubernetes AI agent API and keeps retrying every few minutes. (The chart's eBPF tracer also wants a current server — see [Upgrading](#upgrading).)
-- **Not connecting?** The agent's log says why — whether a refusal clears on its own (while a previous agent pod, or the in-cluster Runner it replaces, is still shutting down) or what you need to change: `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100`. An API key with a **Pinned Service Name** cannot register the agent; give the chart a key without one.
+- **Not connecting?** The agent's log says why — whether a refusal clears on its own (while a previous agent pod, or the in-cluster Runner it replaces, is still shutting down) or what you need to change: `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100`. An ingestion key with a **Pinned Service Name** cannot register the agent; give the chart a key without one.
 - **It is not a OneUptime Runner.** It never appears on the Runners page, never gets a Kubernetes credential, and never runs runbooks or Bash/SSH steps: it uses its own ServiceAccount only. It is also not related to the "AI Agent" retired in OneUptime 12.
 - **Egress proxy?** Set `HTTPS_PROXY` and `NO_PROXY` with `aiAgent.extraEnv`.
 - **Private registry or mirror?** Set `aiAgent.image.repository` (and `aiAgent.imagePullSecrets`).
@@ -207,7 +207,7 @@ In every mode, bypass-approval included, a write in **kube-system**, **kube-publ
 
 Two layers bound what the agent can do, and they do different jobs:
 
-- **The command policy** — evaluated by the server and re-checked by the agent before it spawns `kubectl` — refuses some commands outright, in every mode and even with a human approving them: `exec`, `attach`, `cp`, `port-forward`, `proxy`, `debug`, `run`, `edit`, `apply`, `replace`, `diff`, kubectl plugins and any verb not on its list, any file input or file-reading output format (`-f`, `-k`, `-o jsonpath-file=…`, `-o go-template-file=…`, `-o custom-columns-file=…`, `--template`, or a bare `-o jsonpath` with no inline template), credential, impersonation (`--as`, `--as-group`, `--as-uid`, `--as-user-extra`), cluster-selection, `--kuberc`, raw-API and verbose-logging flags, Secret objects in any verb (OneUptime AI never reads, changes, deletes or creates a Secret — `create secret`, `create token` and `set env --resolve` included), anything that grants RBAC (`create role`, `clusterrole`, `rolebinding` or `clusterrolebinding`, `set subject`), `certificate approve`, `set serviceaccount`, `create deployment`, `create cronjob` or `create job` with `--image` (`create job --from=cronjob/…` stays a riskier change), `expose --overrides` or `--override-type` (the override can make kubectl create a Job, a ClusterRoleBinding or any other kind of object instead of a Service), a `patch` body that is not JSON (kubectl would read it as YAML, whose tags can spell a field no check sees), patches that change a pod template's ServiceAccount, volumes or security settings (host ports, the user-namespace opt-out `hostUsers` and the runtime class `runtimeClassName` included), patches that replace a whole part of a pod template instead of setting fields in it (a strategic-merge `$patch: replace`, a merge patch that sets a whole `containers` list, or a JSON patch that replaces or removes the pod spec), a label or annotation on Namespace objects picked by `--all` or a selector instead of by name, any write — `patch`, `label`, `annotate`, `set` — to RBAC objects, CustomResourceDefinitions, APIServices, admission webhook configurations or admission policies, writes across `--all-namespaces`, `delete --all`, and deleting namespaces, nodes, volumes, CRDs or cluster roles. Flags are parsed the way kubectl parses them — combined short flags are split so `-As` is caught, `--cascade`/`--dry-run`/`--validate` never swallow the next word, and only `-n`/`--namespace`, `--request-timeout` and `--match-server-version` may precede the verb (or the subcommand of `rollout`/`set`/`create`/`auth`/`cluster-info`/`top`) — so a denied flag or kind cannot hide behind another. The agent ships its own pinned kubectl (v1.36.6) and turns kuberc off, so a kuberc file cannot rewrite a command after the policy has checked it.
+- **The command policy** — evaluated by the server and re-checked by the agent before it spawns `kubectl` — refuses some commands outright, in every mode and even with a human approving them: `exec`, `attach`, `cp`, `port-forward`, `proxy`, `debug`, `run`, `edit`, `apply`, `replace`, `diff`, kubectl plugins and any verb not on its list, any file input or file-reading output format (`-f`, `-k`, `-o jsonpath-file=…`, `-o go-template-file=…`, `-o custom-columns-file=…`, `--template`, or a bare `-o jsonpath` with no inline template), credential, impersonation (`--as`, `--as-group`, `--as-uid`, `--as-user-extra`), cluster-selection, `--kuberc`, raw-API and verbose-logging flags, Secret objects in any verb (OneUptime AI never reads, changes, deletes or creates a Secret — `create secret`, `create token` and `set env --resolve` included), anything that grants RBAC (`create role`, `clusterrole`, `rolebinding` or `clusterrolebinding`, `set subject`), `certificate approve`, `set serviceaccount`, `create deployment`, `create cronjob` or `create job` with `--image` (`create job --from=cronjob/…` stays a riskier change), `expose --overrides` or `--override-type` (the override can make kubectl create a Job, a ClusterRoleBinding or any other kind of object instead of a Service), a `patch` body that is not JSON (kubectl would read it as YAML, whose tags can spell a field no check sees), patches that change a pod template's ServiceAccount, volumes or security settings (host ports, the user-namespace opt-out `hostUsers` and the runtime class `runtimeClassName` included), patches that replace a whole part of a pod template instead of setting fields in it (a strategic-merge `$patch: replace`, a merge patch that sets a whole `containers` list, or a JSON patch that replaces or removes the pod spec), a label or annotation on Namespace objects picked by `--all` or a selector instead of by name, any write — `patch`, `label`, `annotate`, `set` — to RBAC objects, CustomResourceDefinitions, APIServices, admission webhook configurations or admission policies, writes across `--all-namespaces`, `delete --all`, and deleting namespaces, nodes, volumes, CRDs or cluster roles. Flags are parsed the way kubectl parses them — combined short flags are split so `-As` is caught, `--cascade`/`--dry-run`/`--validate` never swallow the next word, and only `-n`/`--namespace`, `--request-timeout` and `--match-server-version` may precede the verb (or the subcommand of `rollout`/`set`/`create`/`auth`/`cluster-info`/`top`) — so a denied flag or kind cannot hide behind another. The agent ships its own pinned kubectl (v1.36.7) and turns kuberc off, so a kuberc file cannot rewrite a command after the policy has checked it.
 - **The RBAC in this chart.** Read-only mode grants only get/list/watch (plus pod logs and the access reviews `kubectl auth can-i` needs), cluster-wide. `aiAgent.fixes` (any level but `off`) adds a separate role with patch/update on Deployments, StatefulSets, DaemonSets, ReplicaSets and their scale subresource, Jobs, CronJobs, Pods and HPAs; create on Jobs (`create job --from=cronjob/…`) and HPAs; and delete on **Pods and Jobs only**. With `aiAgent.remediation.nodeOperations` (on unless you turn it off) a third role adds patch on nodes and create on `pods/eviction` for cordon, uncordon, taint and drain; with it off, that role is not rendered and the chart tells the agent (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`), which refuses cordon, uncordon, drain, taint and label/annotate/patch on a node before it spawns `kubectl` — and OneUptime, which the agent tells, refuses such a fix already when it is proposed or approved. No role grants secrets, `pods/exec`, `pods/attach`, `pods/portforward`, `nodes/proxy`, ServiceAccount tokens, impersonation, CRDs, RBAC writes or wildcards, so a plan that deletes any other kind (a Deployment, say), or labels a Service, is refused by the API server with `Forbidden` even after a human approves it. The layers are not copies of each other: to RBAC, `kubectl apply` on an existing Deployment, `edit`, `replace`, `--all-namespaces` writes and `delete --all` are ordinary patch, update and delete calls, and only the policy stops them.
 
 ### What the write access amounts to
@@ -236,13 +236,13 @@ With `aiAgent.remediation.namespaces` empty, the remediation role is bound with 
 
 ## Keep the ingestion key in a Secret
 
-`--set oneuptime.apiKey` stores the key in the release's values, which Helm keeps with every revision. To keep it out of them, create a Secret in the release's namespace with the key under `api-key`, and name it in `oneuptime.existingSecretName` instead:
+`--set oneuptime.ingestionKey` (or legacy `--set oneuptime.apiKey`) stores the key in the release's values, which Helm keeps with every revision. To keep it out of them, create a Secret in the release's namespace with the key under `api-key`, and name it in `oneuptime.existingSecretName` instead:
 
 ```bash
 kubectl create namespace oneuptime-agent
 kubectl create secret generic oneuptime-ingestion-key \
   --namespace oneuptime-agent \
-  --from-literal=api-key=<YOUR_API_KEY>
+  --from-literal=api-key=<YOUR_INGESTION_KEY>
 
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
@@ -251,7 +251,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
-Every agent workload then reads the key from that Secret, and the chart creates no Secret of its own. Set `oneuptime.apiKey` or `oneuptime.existingSecretName`, not both: the chart refuses the two together. The Secret can come from anywhere that writes one, such as the External Secrets Operator or the Secrets Store CSI driver. On Amazon EKS, the agent is also an [EKS add-on](https://oneuptime.com/docs/telemetry/kubernetes-agent#install-as-an-amazon-eks-add-on), which reads its key this way.
+Every agent workload then reads the key from that Secret, and the chart creates no Secret of its own. Set `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) or `oneuptime.existingSecretName`, not both: the chart refuses the two together. The Secret can come from anywhere that writes one, such as the External Secrets Operator or the Secrets Store CSI driver. On Amazon EKS, the agent is also an [EKS add-on](https://oneuptime.com/docs/telemetry/kubernetes-agent#install-as-an-amazon-eks-add-on), which reads its key this way.
 
 ## Tuning resources (CPU & memory)
 
@@ -267,9 +267,9 @@ Every component the agent ships has its own `resources` block in [`values.yaml`]
 | eBPF auto-instrumentation (DaemonSet) | `ebpf.resources` | `100m` / `256Mi` | `1000m` / `1Gi` | on by default |
 | Continuous profiler (DaemonSet) | `profiling.resources` | `200m` / `512Mi` | `2000m` / `2Gi` | opt-in (`profiling.enabled=true`) |
 | Bundled kube-state-metrics (Deployment) | `kubeStateMetrics.resources` | `50m` / `128Mi` | `200m` / `256Mi` | opt-in (`kubeStateMetrics.enabled=true`) |
-| Cost allocation poller (Deployment) | `cost.agent.resources` | `50m` / `64Mi` | `200m` / `256Mi` | opt-in (`cost.enabled=true`) |
-| Bundled OpenCost engine (Deployment) | `cost.opencost.resources` | `50m` / `128Mi` | `500m` / `1Gi` | with `cost.enabled=true` unless `cost.engine.url` is set |
-| Bundled cost Prometheus (Deployment) | `cost.prometheus.resources` | `50m` / `256Mi` | `500m` / `1Gi` | with `cost.enabled=true` unless `cost.engine.url` is set |
+| Cost allocation poller (Deployment) | `cost.agent.resources` | `50m` / `64Mi` | `200m` / `256Mi` | on by default (`cost.enabled: auto`), except on the `gke-autopilot` and `eks-fargate` presets |
+| Bundled OpenCost engine (Deployment) | `cost.opencost.resources` | `50m` / `128Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
+| Bundled cost Prometheus (Deployment) | `cost.prometheus.resources` | `50m` / `256Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
 | Kubernetes AI agent (Deployment) | `aiAgent.resources` | `50m` / `64Mi` | `500m` / `256Mi` | on by default (`aiAgent.enabled=false` turns it off) |
 
 CPU is in cores (`500m` = half a core). Memory is in bytes (`Mi` = mebibytes, `Gi` = gibibytes). These map straight to the standard Kubernetes [resource requests and limits](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) on the underlying pods.
@@ -282,7 +282,7 @@ For one or two changes at install or upgrade time:
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<NAME> \
   --set deployment.resources.requests.cpu=500m \
   --set deployment.resources.requests.memory=2Gi \
@@ -328,7 +328,7 @@ Apply it with `-f`:
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<NAME> \
   -f my-values.yaml
 ```
@@ -495,7 +495,7 @@ Apply any of these with `-f`:
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<NAME> \
   -f large.yaml
 ```
@@ -519,8 +519,8 @@ After installing or upgrading, run `kubectl top pod -n oneuptime-agent` to see a
 | Key | Description |
 | --- | --- |
 | `oneuptime.url` | URL of your OneUptime instance (e.g. `https://oneuptime.com`). |
-| `oneuptime.apiKey` | Telemetry ingestion key, sent as the `x-oneuptime-token` header. Create one at **Project Settings → Telemetry & APM → Ingestion Keys** — a project API key does not work here. |
-| `oneuptime.existingSecretName` | Instead of `oneuptime.apiKey`: the name of a Secret in the release's namespace that holds the ingestion key under `api-key`. The chart then creates no Secret of its own. See [Keep the ingestion key in a Secret](#keep-the-ingestion-key-in-a-secret). |
+| `oneuptime.ingestionKey` | Telemetry ingestion key, sent as the `x-oneuptime-token` header. Create one at **Project Settings → Telemetry & APM → Ingestion Keys** — a project API key does not work here. Legacy alias: `oneuptime.apiKey` (deprecated, still supported). |
+| `oneuptime.existingSecretName` | Instead of `oneuptime.ingestionKey`: the name of a Secret in the release's namespace that holds the ingestion key under `api-key`. The chart then creates no Secret of its own. See [Keep the ingestion key in a Secret](#keep-the-ingestion-key-in-a-secret). |
 | `clusterName` | Unique name for this cluster. Stamped as `k8s.cluster.name` on every record. |
 
 ### Common
@@ -532,7 +532,7 @@ After installing or upgrading, run `kubectl top pod -n oneuptime-agent` to see a
 | `namespaceFilters.rules[].action` | — | `include` or `exclude`. |
 | `namespaceFilters.rules[].namespaces` | — | Namespace names or patterns such as `team-*`. |
 | `namespaceFilters.rules[].scopes` | — | One or more of `podLogs`, `ebpfDiscovery`, `metrics`, or `traces`. `podLogs` and `ebpfDiscovery` filter at source; the other scopes filter after metadata enrichment. |
-| `filters.logs.minSeverity` | `""` | Drop **pod log** records below this severity: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`. Empty keeps everything. Applies in both log modes. Does **not** filter Kubernetes events or resource specs — a low-volume, high-value signal the agent always sends (a Warning event as `WARN`, the rest as `INFO`); thin them out with Drop Filters in OneUptime. In `api` mode, lines with no recognisable level are kept (the Kubernetes API cannot tell stdout from stderr). |
+| `filters.logs.minSeverity` | `""` | Drop **pod log** records below this severity: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`. Empty keeps everything. Applies in both log modes. Does **not** filter Kubernetes events or resource specs — a low-volume, high-value signal the agent always sends (a Warning event as `WARN`, the rest as `INFO`); thin them out with Drop Filters in OneUptime. A stderr line with no recognisable level has no severity (Unspecified) and is kept; in `api` mode, every line with no recognisable level is kept (the Kubernetes API cannot tell stdout from stderr). |
 | `filters.metrics.exclude` | `[]` | Metric names to drop, across every receiver. Applied on top of `include`, so exclude wins. |
 | `filters.metrics.include` | `[]` | When non-empty, **only** these metric names are sent. A forgotten name silently removes the monitors built on it — prefer `exclude`. |
 | `filters.metrics.matchType` | `strict` | How `filters.metrics.*` entries match: `strict` (exact name) or `regexp` (RE2, **unanchored**, no lookahead). An invalid pattern makes the collector fail to start — a CrashLoopBackOff that stops logs too, not just metrics. Helm cannot validate it; test before rollout. |
@@ -541,6 +541,7 @@ After installing or upgrading, run `kubectl top pod -n oneuptime-agent` to see a
 | `logs.enabled` | `true` | Turn pod log collection on or off. Metrics are unaffected — the node collector keeps running for kubelet / cAdvisor / host metrics and just stops reading pod logs. |
 | `logs.mode` | `""` *(derived from `preset`)* | Advanced override — `daemonset`, `api`, or `disabled`. Explicit value always wins over the preset. |
 | `logs.windowsPods.enabled` | `false` | Hybrid mode for mixed-OS clusters: run the API log tailer alongside the DaemonSet, restricted to pods on Windows nodes (which the Linux-only DaemonSet cannot reach). Linux pods keep node-local file tailing; no log line ships twice. Only meaningful in `daemonset` log mode. |
+| `logs.extraOperators` | `[]` | Collector (stanza) operators of your own, for a log format the agent does not read: they run on every pod log line after it is put back together and its pod and stream are read, and before the agent reads its level. Write a level to `attributes.severity_text`, as a word the agent reads (`ERROR`, `warn`, `critical`, ...), and the agent reads it first; hand a line on to `severity-router`. The chart checks each operator at install time, against what the collector of `image.tag` refuses (type, the settings it needs, fields, ids, outputs, regexes, the strings of its expressions), and refuses one that sets the severity itself or a router that would drop lines. `daemonset` log mode only: refused with the API log tailer. `values.yaml` has a worked example. |
 | `ebpf.enabled` | `true` | Auto-capture HTTP/gRPC traces from every pod via OpenTelemetry eBPF Instrumentation. Off on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets, whatever it says. See section below. |
 | `profiling.enabled` | `false` | Continuous CPU flame graphs via OpenTelemetry eBPF Profiler — separate DaemonSet, samples stacks at 19Hz, no SDK needed. Off by default; opt in for more telemetry. Off on the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets, whatever it says. |
 | `hostMetrics.enabled` | `true` | Per-node OS metrics (disk I/O, filesystem inodes, NIC errors, paging, load average) via the OTel `hostmetrics` receiver. Each series carries the collecting node's `k8s.node.name`, so it breaks down per node. Off on the presets without `hostPath` (`gke-autopilot`, `eks-fargate`, `openshift-restricted`), whatever it says. |
@@ -548,14 +549,21 @@ After installing or upgrading, run `kubectl top pod -n oneuptime-agent` to see a
 | `csi.enabled` | `false` | Scrape Prometheus metrics from CSI (storage) driver pods. |
 | `coreDns.enabled` | `false` | Scrape Prometheus metrics from CoreDNS (`kube-dns` Service by default). |
 | `resourceSpecs.enabled` | `true` | Pull full K8s object specs (labels, env vars, status) for the dashboard. |
+| `resourceSpecs.compliance` | `true` | Read RBAC (Roles, ClusterRoles and their bindings), ServiceAccounts and NetworkPolicies, read-only and never a Secret, to score the cluster against the CIS Kubernetes Benchmark on its Compliance page. Grants the agent `get`, `list` and `watch` on those objects. `false` leaves the benchmark's RBAC, service account and NetworkPolicy controls "Not evaluated"; the Pod Security Standards are scored from the pods either way. Needs collector 0.125.0 or later. |
 | `controlPlane.enabled` | `false` | Scrape etcd / api-server / scheduler / controller-manager, each at the endpoints in its own list (`controlPlane.<component>.endpoints`). The API server defaults to its in-cluster address, `https://kubernetes.default.svc:443/metrics`; etcd, the scheduler and the controller manager run on the control-plane nodes, so they have no default (the agent's pod has no host network) and are scraped once you list addresses it can reach. An `http://` endpoint is scraped in plain HTTP (etcd's metrics port, 2381), and `controlPlane.etcd.clientCertSecret` names a Secret (`ca.crt`, `tls.crt`, `tls.key`) with the client certificate etcd's HTTPS port asks for. Self-managed clusters only — managed offerings typically don't expose these endpoints. On the OpenShift presets there is nothing to list: see below. |
 | `kubeletstats.utilizationMetrics.enabled` | `true` | Saturation metrics — container & pod CPU/memory as a percentage of request and limit. No extra scrape; derived from data the kubelet already returns. The Pod CPU / Memory Saturating Container Limit monitors read them. A container with no limit (or request) gets none of these series, and a pod only when every container in it has one. |
-| `kubeletstats.volumeMetrics.enabled` | `true` | Per-PVC disk usage (`k8s.volume.available`, `k8s.volume.capacity`). One series per PVC per pod — bounded for most clusters, heavier on stateful workloads with thousands of PVCs. |
+| `kubeletstats.volumeMetrics.enabled` | `true` | Disk usage of the volumes that hold data (`k8s.volume.capacity`, `k8s.volume.available`, `k8s.volume.inodes`, `k8s.volume.inodes.free`): claims, generic ephemeral ones too, emptyDirs and hostPaths, each persistent volume claim's named by `k8s.persistentvolumeclaim.name`. Powers the used, free and capacity figures on the Persistent Volume Claims and Persistent Volumes pages, a nearly full claim under the cluster's Needs attention, and the PVC Almost Full monitor template. A pod's configMap, secret and downwardAPI volumes and its projected service account tokens (`kube-api-access-*`, and the EKS, Azure Workload Identity, Istio and Linkerd tokens) are dropped on the node: their capacity says nothing about any disk. A few series per volume per pod — bounded for most clusters, heavier on stateful workloads with thousands of PVCs. |
+| `kubeletstats.nodesProxy` | `auto` | Whether the agent's ClusterRole grants `nodes/proxy`, for `kubeletstats` to read each node's pod list from its kubelet (`/pods`): each container's ID, each volume's claim, and the requests and limits the utilization metrics divide by. A kubelet that refuses the list gets nothing sent from its node. A kubelet from Kubernetes 1.33 on lets it read the list with `nodes/pods`, which the ClusterRole always grants; an older one asks for `nodes/proxy`, which reaches the whole kubelet API (running commands in the node's containers included) and fails CIS Kubernetes Benchmark 5.1.10, as the cluster's Compliance page says. `auto` grants it while the cluster runs Kubernetes older than 1.36, as Helm reads its version: a kubelet may be up to three minor versions older than the API server, so only from 1.36 is every kubelet 1.33 or later. `false` never grants it (once every node runs 1.33 or later); `true` always does (kubelets with `KubeletFineGrainedAuthz` switched off). |
 | `cadvisor.enabled` | `true` | Scrape this node's kubelet `/metrics/cadvisor` endpoint for CFS throttling and OOM kill counters that `kubeletstats` doesn't translate. An allowlist drops everything except 3 metrics at the receiver. |
 | `kubeStateMetrics.enabled` | `false` | Pull cluster-state metrics (pod phases, scheduling status, container waiting reasons, resource quotas) from kube-state-metrics. `mode: bundled` (default) deploys a small KSM Deployment for you; `mode: external` scrapes an existing KSM via `endpoint`. |
-| `cost.enabled` | `false` | Kubernetes cost observability — a complete install on its own: bundles the OpenCost engine plus a minimal dedicated Prometheus, polls per-workload cost allocations, and scrapes cost metrics. Cloud list prices need no credentials; on-prem clusters set `cost.opencost.customPricing`. Already run Kubecost/OpenCost? Set `cost.engine.url` (e.g. `http://opencost.opencost.svc.cluster.local:9003`) and nothing is bundled. Powers the Kubernetes Costs pages and the Kubernetes Cost dashboard template in OneUptime. |
-| `cost.engine.prometheusUrl` | `""` | Prometheus the cost agent reads per-container memory **peaks** from, which right-sizing recommendations need and the Allocation API cannot supply — engines report averages, and an hourly mean hides the burst that OOMKills a container. Empty resolves to the bundled Prometheus when the engine is bundled, and to nothing when `cost.engine.url` is set, so **external-engine installs must set this** to get memory recommendations. Without it CPU recommendations still work (they come from stored hourly averages) and memory ones are simply unavailable. A Prometheus outage never blocks spend collection. |
-| `cost.engine.prometheusCadvisorJob` | `""` | Prometheus job label of the cAdvisor scrape. Empty uses `kubernetes-nodes-cadvisor`, which is what the bundled Prometheus names it; override when pointing at your own Prometheus. |
+| `cost.enabled` | `auto` | Kubernetes cost monitoring. `auto` turns it on, except on the `gke-autopilot` and `eks-fargate` presets, which bill every pod by its requests and which OpenCost cannot price by node; `true` turns it on on any preset, and `false` turns it off (`--set cost.enabled=false`). It bundles the OpenCost engine plus a minimal dedicated Prometheus (about 150m CPU and 450Mi of memory requested with the cost agent), polls per-workload cost allocations, and scrapes the engine's price metrics. Cloud list prices on AWS, Azure and Google Cloud need no credentials; elsewhere OpenCost uses its default rates, or yours in `cost.opencost.customPricing`, and the cluster's Costs page and overview say which. Already run Kubecost/OpenCost? The cost agent reads it instead of the bundled engine (`cost.engine.preferExisting`); set `cost.engine.url: auto` to stop bundling one. Powers the cluster's cost overview and Costs pages, the `oneuptime.kubernetes.cost.*` metrics and the Kubernetes Cost dashboard template in OneUptime. On an air-gapped cluster, mirror `cost.opencost.image`, `cost.prometheus.image` and `cost.agent.image` too, or turn it off. |
+| `cost.engine.url` | `""` | Which cost engine prices the cluster. Empty bundles OpenCost and the Prometheus it needs. `auto` bundles nothing: the cost agent finds the OpenCost or Kubecost the cluster runs, in any namespace, through the Kubernetes API (Kubecost first; one that does not answer, needs a sign-in or answers for several clusters is passed over), and the collector scrapes that engine's price metrics where the agent finds them (see `cost.metrics.endpoint`). A URL (`http://` or `https://`) bundles nothing and reads that engine; any of its Services will do, e.g. `http://kubecost-cost-analyzer.kubecost.svc.cluster.local:9090` (Kubecost 2), `http://kubecost-frontend.kubecost.svc.cluster.local:9090` (Kubecost 3) or `http://opencost.opencost.svc.cluster.local:9003`. The chart cannot look for an engine itself: Helm's `lookup` sees nothing under `helm template`, Argo CD or a dry run. |
+| `cost.engine.preferExisting` | `true` | With the bundled engine: the cost agent reads the cluster's own OpenCost or Kubecost instead when it runs one and answers, looking when it starts and hourly, and the cluster's overview says the bundled engine is not needed. The price metrics the collector scrapes follow the engine the agent reads, so the Kubernetes Cost dashboard and the Costs pages show one engine's prices. `false` always reads the bundled engine, as does a rate card in `cost.opencost.customPricing`. The agent never stops the bundled engine itself (it writes nothing to the cluster, a GitOps tool would scale it back, and it is the fallback, warm only while it runs): stop it with `--set cost.engine.url=auto`, and with Kubecost 3, which reads no Prometheus, add `--set cost.engine.prometheusUrl=<a Prometheus that scrapes cAdvisor>` or keep it, since memory right-sizing reads its peaks from the bundled Prometheus. `--set cost.engine.url=""` bundles it again. |
+| `cost.engine.prometheusUrl` | `""` | Prometheus the cost agent reads per-container memory **peaks** from, which right-sizing recommendations need and the Allocation API cannot supply — engines report averages, and an hourly mean hides the burst that OOMKills a container. Empty: the bundled Prometheus for the bundled engine, and for the cluster's own engine (`cost.engine.url` `auto` or a URL, or the one `preferExisting` reads) the Prometheus that engine reads, which the agent finds at run time — OpenCost's `PROMETHEUS_SERVER_ENDPOINT`, or the Prometheus Kubecost 2 bundles — and uses once it answers for this cluster's cAdvisor memory series. Kubecost 3 reads no Prometheus: the bundled one stands in when the chart runs it, and otherwise the agent's `/healthz` (and `troubleshoot.sh`) says why there are no peaks. Set it to name a Prometheus yourself, whatever the engine. Without one, CPU recommendations still work (they come from stored hourly averages) and memory ones are unavailable. A Prometheus outage never blocks spend collection. |
+| `cost.engine.prometheusCadvisorJob` | `""` | Prometheus job label of the cAdvisor scrape. Empty: read off the Prometheus in use — `kubernetes-nodes-cadvisor` when it has it (the bundled one, Kubecost's and the community chart's), `kubelet` in kube-prometheus-stack's. Set it when that Prometheus scrapes cAdvisor under more than one job. |
+| `cost.metrics.endpoint` | `""` | Where the collector scrapes the cost engine's price metrics (`node_total_hourly_cost`, `pv_hourly_cost` and the rest) for the Kubernetes Cost dashboard and Metric Explorer. Empty: wherever the engine the cost agent reads serves them — the bundled OpenCost's `/metrics` until the agent reads the cluster's own engine instead (`cost.engine.preferExisting`), then that engine's, and with `cost.engine.url` set to `auto` or a URL, that engine's. The bundled OpenCost the agent always reads (`preferExisting: false`, or a rate card) is scraped where the chart puts it. A Kubecost frontend and OpenCost's UI answer `/metrics` with their web page, so the agent tries the engine's `/metrics`, then the `/model/metrics` a frontend proxies (Kubecost 2, OpenCost's UI), then the finops agent in the engine's namespace (Kubecost 3), takes the first with price series, and the collector asks it for that address (Prometheus `http_sd`). Until it finds one nothing is scraped, and its `/healthz` and `troubleshoot.sh` say why. Set a URL to name the endpoint yourself, e.g. for a Kubecost 3 behind an ingress. |
+| `cost.prometheus.cadvisorMetricsAllowlist` | the eight cAdvisor families OpenCost queries | The cAdvisor series the bundled Prometheus keeps, as regular expressions the whole name must match. cAdvisor exports some sixty families per container and nothing else reads this Prometheus, so the rest are dropped at scrape, which keeps its memory down. Empty keeps every series. |
+| `cost.prometheus.nodesProxy` | `auto` | How the bundled Prometheus reads each node's cAdvisor. From the node's own kubelet (`https://<node>:10250/metrics/cadvisor`), which authorizes it as `nodes/metrics`; or through the API server's node proxy, which needs `nodes/proxy` and so fails CIS Kubernetes Benchmark 5.1.10. `auto` reads through the API server on the `eks-fargate` preset only, where no pod reaches a node's kubelet, and from the kubelet everywhere else. `true` reads through the API server: where the network keeps pods from the nodes' port 10250, or on an EKS cluster that runs some of its pods on Fargate, whose usage is read no other way (the kubelet path leaves Fargate nodes out). `false` reads from the kubelet. |
 | `cost.prometheus.retention` | `7d` | History the bundled cost TSDB keeps. Spend alone needs only a couple of days, but right-sizing reads memory peaks back over a multi-day lookback and a window older than retention yields no peak at all. Note `cost.prometheus.persistence.enabled` is `false` by default, so a pod restart still discards this history. |
 | `aiAgent.enabled` | `true` | The Kubernetes AI agent: lets OneUptime AI run read-only `kubectl` on this cluster while it investigates incidents and alerts. See [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) for write access and every `aiAgent.*` value. |
 
@@ -573,6 +581,22 @@ namespaceFilters:
       scopes: [podLogs]
 ```
 
+To skip single pods rather than a namespace, annotate their pod template
+`oneuptime.com/pod-logs: "false"`. The agent then leaves their stdout and
+stderr alone in both log modes (the node collector drops their records
+before they leave the node; the log tailer opens no stream), and keeps their
+eBPF traces, metrics and Kubernetes events. Only the value `"false"` counts.
+The OneUptime chart annotates its own pods this way while
+`openTelemetryExporter` sends their logs (`openTelemetryExporter.skipAgentPodLogs`).
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
 ### Continuous profiling (`profiling.*`) — off by default
 
 A separate DaemonSet runs the [`otelcol-ebpf-profiler`](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) distribution — the same OTel project that produces the OBI auto-instrumentation, with a different build of the collector that bundles the [OpenTelemetry eBPF Profiler receiver](https://github.com/open-telemetry/opentelemetry-ebpf-profiler). It samples stacks at 19Hz across every supported runtime (Go, Java, .NET, Python, Ruby, Node, PHP, Perl, C/C++, Rust) and ships OTLP profiles directly to OneUptime (the in-cluster collector has no profiles pipeline, so they do not go through it).
@@ -583,7 +607,7 @@ Profiling is **off by default** — it's heavier than the OBI auto-instrumentati
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<NAME> \
   --set profiling.enabled=true
 ```
@@ -601,10 +625,61 @@ Profiling needs nodes whose `hostPID` is the kernel's root PID namespace, as any
 | `profiling.tracers` | `""` *(all)* | Comma-separated list of language tracers to load. Narrow to e.g. `"go,python"` if you don't care about the others. |
 | `profiling.obiProcessContext` | `true` | Correlate samples with OBI's trace context. With `profiling.enabled`, also asks OBI to keep that context filled (`OTEL_EBPF_BPF_POPULATE_TRACE_CONTEXT=true`), which OBI v0.14+ otherwise skips. Has no effect when `ebpf.enabled` is false. |
 
+### Node benchmark (`compliance.nodeBenchmark.*`) — off by default
+
+A cluster's **Compliance** page scores the CIS Kubernetes Benchmark's policy controls from what the Kubernetes API shows (`resourceSpecs.compliance`). The rest of the benchmark, the API server's, controller manager's, scheduler's, etcd's and kubelet's flags and the permissions of their files, can only be read on the nodes. With `compliance.nodeBenchmark.enabled`, [kube-bench](https://github.com/aquasecurity/kube-bench) reads them there on a schedule, and the page scores them as part of the CIS benchmark: each control passing or failing, by node, with the accept and turn-off switches every control has.
+
+**What it costs.** Read this before you turn it on:
+
+- **Root, with the node's process namespace.** Each run starts a pod that runs as root (UID 0) with `hostPID: true`, which kube-bench needs to read the kubelet's and the control plane's command lines from the node's `/proc`. It is not privileged, drops every Linux capability but `DAC_OVERRIDE` (so root can read past a file's mode: a drop-in directory without the search bit, a file of etcd's), forbids privilege escalation and runs on a read-only root filesystem with the runtime's default seccomp profile.
+- **Read-only mounts of the node's Kubernetes directories.** `/etc/kubernetes`, which on a control plane node holds the cluster's CA key, its other private keys and `admin.conf`; `/var/lib/kubelet`, which holds the kubelet's configuration beside every pod's mounted volumes on that node, Secrets and service account tokens among them; `/etc/systemd`; and, by platform, `/lib/systemd` (the generic benchmark), `/home/kubernetes` (GKE) or `/etc/default` (AKS). On a control plane node the generic benchmark adds etcd's data directory and the node's `/etc/passwd` and `/etc/group`, for the owners it checks. Every one is read-only.
+- **A third-party image.** kube-bench is Aqua Security's, not OneUptime's: you trust it with that access for the seconds a run takes. The chart pins a version (`compliance.nodeBenchmark.image.tag`); pin it by digest (`image.digest`) and mirror it to your own registry (`image.repository`) to run exactly the image you reviewed. Air-gapped clusters mirror it like the agent's other images.
+- **What limits it.** Its service account is bound to no role and mounts no token, so a run can't reach the Kubernetes API. A NetworkPolicy keeps its pods off the network, ingress and egress, where the network plugin enforces NetworkPolicies. It sends OneUptime nothing of its own: it writes each check's number and result, never the benchmark's text, as its container's termination message, which the pod's status carries and the agent's resource snapshots already send (`resourceSpecs`). Its pods exist for a run and the last run's results; none runs between runs.
+
+```bash
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set compliance.nodeBenchmark.enabled=true
+```
+
+The first run is at the schedule's next time (every six hours by default). To run it now:
+
+```bash
+kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench-now -n oneuptime-agent
+```
+
+**Which benchmark, on which nodes.** One pod runs in each node group (`nodeGroups`, by default one on any worker) and, where the cluster runs its own control plane, one on a control plane node. kube-bench checks what runs on its node itself: the API server's, controller manager's and scheduler's controls only where they run, and etcd's only where etcd does, so an external etcd is never failed. Nodes configured alike need one run between them, so list a node group per set of them (an EKS node group, a GKE or AKS node pool) with the `nodeSelector`, `affinity` and `tolerations` that put it there.
+
+| Platform | `benchmark` (`auto` picks) | Scored | Stays unknown |
+| --- | --- | --- | --- |
+| Self-managed (kubeadm, kind, Kubespray and the like) | `cis-1.12`, the generic CIS benchmark | Sections 1 to 4: control plane files, API server, controller manager, scheduler, etcd, worker node files, kubelet, kube-proxy | The controls kube-bench marks manual, which need a person's review |
+| EKS | `eks-1.8.0`, the CIS Amazon EKS Benchmark | Its worker node section: the kubelet's files and configuration | The control plane: the API server's, controller manager's, scheduler's and etcd's flags and files are AWS's, and no pod reaches them. The benchmark's control plane logging and managed services sections, which read AWS's API |
+| GKE | `gke-1.9.0`, the CIS GKE Benchmark | Its worker node files | The control plane, which is Google's, and the benchmark's managed services section, which reads Google Cloud's API |
+| AKS | `aks-1.8` (set it: AKS's version names no provider) | Its worker node section: the kubelet's files and configuration | The control plane, which is Microsoft's, and the benchmark's managed services section, which reads Azure's API |
+| GKE Autopilot, EKS Fargate, `openshift-restricted` | Left out | | No pod there may read the node's files or share its processes |
+| OpenShift | Left out | | OpenShift's benchmark reads the cluster through `oc` with a cluster reader's rights; OpenShift's Compliance Operator scores it |
+| k3s, RKE2 | Left out by `auto` | | Their components' flags live in the node's journal and in Rancher's own paths; `cis-1.12` runs the generic benchmark anyway |
+
+`auto` reads EKS and GKE off the cluster's Kubernetes version (`v1.32.4-eks-…`, `v1.33.2-gke.…`), as Helm reads it from the API server at `helm install` and `helm upgrade`. A cluster that ran the generic benchmark on EKS, GKE or AKS says on its Compliance page which `benchmark` to set.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `compliance.nodeBenchmark.enabled` | `false` | Run kube-bench on the nodes. Left out on `gke-autopilot`, `eks-fargate` and the OpenShift presets, and with `resourceSpecs.enabled: false`, which carries its results. |
+| `compliance.nodeBenchmark.schedule` | `37 */6 * * *` | When it runs, as a CronJob schedule. |
+| `compliance.nodeBenchmark.timeZone` | `""` | The IANA time zone the schedule is read in; empty for the controller manager's, UTC on most clusters. |
+| `compliance.nodeBenchmark.benchmark` | `auto` | `auto`, `cis-1.12`, `cis-1.11`, `eks-1.8.0`, `gke-1.9.0` or `aks-1.8`. |
+| `compliance.nodeBenchmark.controlPlane` | `auto` | Also run on a control plane node. `auto` does unless the benchmark is EKS's, GKE's or AKS's. |
+| `compliance.nodeBenchmark.nodeGroups` | `[{name: workers}]` | One pod in each group each run. Each has a `name` (lowercase letters, digits and hyphens, at most 20), and optional `nodeSelector`, `affinity` and `tolerations`. A group with neither `nodeSelector` nor `affinity` prefers a worker node, and runs on the control plane node of a one-node cluster. |
+| `compliance.nodeBenchmark.image.repository` | `docker.io/aquasec/kube-bench` | Where the image comes from; a mirror on an air-gapped cluster. |
+| `compliance.nodeBenchmark.image.tag` | `v0.16.0` | The kube-bench version, which ships the benchmarks above. |
+| `compliance.nodeBenchmark.image.digest` | `""` | A `sha256:` digest, which wins over the tag. |
+| `compliance.nodeBenchmark.resources` | 50m/64Mi, 500m/256Mi | Requests and limits; a run takes seconds. |
+| `compliance.nodeBenchmark.activeDeadlineSeconds` | `600` | A run that takes longer is stopped. |
+
 ### Other data collection knobs
 
 - **`hostMetrics.*`** — host-level OS metrics from the OTel `hostmetrics` receiver, scraped inside the log-collector DaemonSet (no extra pods). Fills the gaps that `kubeletstats` doesn't cover. Every `system.*` series is stamped with the collecting node's `k8s.node.name`, so it groups per node like the `kubeletstats` node metrics; `hostMetrics.collectionInterval` (default `30s`) is the lever if the row volume is more than you need.
-- **`kubeletstats.utilizationMetrics.*`** / **`kubeletstats.volumeMetrics.*`** — opt-in metric groups in the existing `kubeletstats` receiver. The first enables 8 derived saturation series (CPU/memory as % of request & limit) for containers and pods, which the Pod CPU / Memory Saturating Container Limit monitors read; the second adds per-PVC disk usage, for your own charts and metric monitors. Both run inside the existing DaemonSet — no extra pods, no extra scrapes. Separately, and with no flag, the chart always enables `k8s.node.cpu.usage` and `k8s.pod.cpu.usage` (CPU in use, in cores), which `kubeletstats` also leaves off by default. The High Node CPU Utilization monitor divides `k8s.node.cpu.usage` by the node's allocatable CPU and never fires without it. They add one series per node and one per pod, with no extra scrape. Drop them with `filters.metrics.exclude` if you really don't want them.
+- **`kubeletstats.utilizationMetrics.*`** / **`kubeletstats.volumeMetrics.*`** — opt-in metric groups in the existing `kubeletstats` receiver. The first enables 8 derived saturation series (CPU/memory as % of request & limit) for containers and pods, which the Pod CPU / Memory Saturating Container Limit monitors read; the second adds the disk usage of the volumes that hold data, named by their persistent volume claim, which the Persistent Volume Claims pages, the cluster's Needs attention and the PVC Almost Full monitor read (configMap, secret, downwardAPI and projected token volumes are dropped on the node). Both run inside the existing DaemonSet — no extra pods, no extra scrapes. Separately, and with no flag, the chart always enables `k8s.node.cpu.usage` and `k8s.pod.cpu.usage` (CPU in use, in cores), which `kubeletstats` also leaves off by default. The High Node CPU Utilization monitor divides `k8s.node.cpu.usage` by the node's allocatable CPU and never fires without it. They add one series per node and one per pod, with no extra scrape. Drop them with `filters.metrics.exclude` if you really don't want them.
 - **`cadvisor.*`** — scrapes the kubelet's `/metrics/cadvisor` endpoint from each node's DaemonSet pod for the container metrics `kubeletstats` doesn't translate: CFS throttling counters (`container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total`) and OOM kill events (`container_oom_events_total`). A relabel allowlist keeps only those three series so cardinality stays bounded. No built-in monitor template reads them; they are for your own charts and metric monitors.
 - **`kubeStateMetrics.*`** — pulls cluster-state metrics from kube-state-metrics: pod phases (Pending / Terminating), pod scheduling status (`kube_pod_status_scheduled`, for pods that fail to schedule), container waiting reasons (CrashLoopBackOff, ImagePullBackOff), and resource quota usage. Off by default because the `bundled` mode adds a small KSM Deployment to the chart's footprint. If you already run KSM in the cluster, set `kubeStateMetrics.mode: external` and `kubeStateMetrics.endpoint: <url>` to scrape that instead. The URL is scraped where it points: `https://` over TLS, and a path other than `/metrics` at that path. A URL with credentials, a query string or a fragment is refused when the chart renders, since a scrape job cannot carry them. An https endpoint needs a certificate from a public CA; there is no setting yet to trust a private CA, skip verification or send credentials. A relabel allowlist forwards only the metric families it names (KSM exports ~100 by default): each entry is a regular expression the whole metric name must match, so `kube_pod_status` keeps nothing and `kube_pod_status_.*` keeps every `kube_pod_status_*` metric. No built-in monitor template reads them; they are for your own charts and metric monitors.
 - **`auditLogs.*`** — Kubernetes API audit logs. Off by default because most managed K8s platforms don't expose them as files. Enable on self-managed clusters where you set `--audit-log-path`.
@@ -626,7 +701,7 @@ Turn it off if you don't want it:
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<NAME> \
   --set ebpf.enabled=false
 ```
@@ -796,6 +871,14 @@ Add any `--set` you need to either command: it overrides what the release had.
 >
 > What it cannot see: a template gets the merged values, never which of them you set. A release on this chart's defaults never warns, so a value you pin on purpose is never reported; a release on an older chart's defaults has its OBI tag named even when you pinned it, and the fix keeps a pinned value as it is. A values file that copies a whole older `values.yaml` (or `helm get values --all`) pins that chart's defaults, `chartDefaultsVersion` among them, and warns on every upgrade: keep only the values you changed in it, and upgrade with `-f` and that file but without `--reuse-values` or `--reset-then-reuse-values`, which would keep the copy the release stored.
 
+> **With the bundled cost engine, the Kubernetes Cost dashboard's prices follow the engine the cost agent reads.** When the agent reads the cluster's own Kubecost or OpenCost instead of the bundled OpenCost (`cost.engine.preferExisting`), the collector now scrapes that engine's price metrics, so the dashboard shows the prices the cluster's Costs pages show. The collector's `cost-engine` job asks the agent where to scrape (Prometheus `http_sd`, through the agent's Service on port 13134), as it already did with `cost.engine.url` set; it logs `Unable to refresh target groups` once if it starts before the agent. Nothing to do, unless you pinned `cost.agent.image.tag` to a release older than this chart: that agent answers no `/scrape-targets`, so the dashboard would get no prices. Leave the tag empty, or pin this chart's version. Memory right-sizing now reads the Prometheus the cluster's own engine reads, found by the agent, so with `cost.engine.url` set it needs `cost.engine.prometheusUrl` only for Kubecost 3, which reads none.
+
+> **A Kubecost that reads your cloud bill now brings its reconciled prices into OneUptime.** It reconciles each hour with the bill about two days later, after the cost agent sent the hour at list prices, so the cost agent reads each hour such a Kubecost priced again, 36 hours, 47 hours and 4 days after it, and sends what changed; the Costs pages say how far the figures are reconciled. Nothing to do, but a OneUptime older than this chart skips these later readings, so upgrade OneUptime too. Kubecost keeps hourly figures for 49 hours by default, so an hour it reconciles after that keeps the figure last read; to bring every reconciliation in, keep its hourly figures 4 days (`kubecostAggregator.etlHourlyStoreDurationHours: 96` on Kubecost 2, `aggregator.retention1h: 96` on Kubecost 3).
+
+> **The agent grants `nodes/proxy` only where a node needs it.** Charts before this one granted it on every cluster, so every cluster running the agent failed CIS Kubernetes Benchmark 5.1.10 on the cluster's Compliance page. Nothing to do: on Kubernetes 1.36 and later the upgrade drops it, and `kubeletstats` reads each node's pod list with `nodes/pods` instead; the bundled cost Prometheus now reads cAdvisor from each node's kubelet (`nodes/metrics`), except on the `eks-fargate` preset. On an older cluster the role keeps `nodes/proxy` for kubelets older than 1.33, which allow the pod list only with it; once every node runs 1.33 or later, upgrade with `--set kubeletstats.nodesProxy=false` to drop it, or, on the Amazon EKS add-on, add `{"kubeletstats": {"nodesProxy": false}}` to its configuration values. The cluster's Compliance page says which of these applies. See [`kubeletstats.nodesProxy` and `cost.prometheus.nodesProxy`](#common).
+
+> **The collectors' components carry the names collector 0.165.0 gives them.** `kubelet_stats`, `k8s_attributes`, `k8s_objects`, `host_metrics`, `file_log`, `resource_detection` and `cumulative_to_delta`, and the `otlp_http` exporter, replace the aliases collector 0.165.0 still takes but warns about at startup (`kubeletstats`, `k8sattributes`, `k8sobjects`, `hostmetrics`, `filelog`, `resourcedetection`, `cumulativetodelta`, `otlphttp`), which a later collector will drop. Nothing to do: each is renamed only on a collector that knows its new name, so a release that keeps an older collector image (an upgrade with `--reuse-values`, or a pinned `image.tag`) keeps the old names. No state is kept under a component's name: the node collector reads pod logs from the end of each file when it starts (`start_at: end`), so, as on any upgrade, lines written while its pods restart are not read, and nothing else is lost.
+
 > ⚠️ **Job Failures reads `k8s.job.failed_pods.increase`, which an agent from an older chart does not send.** Upgrade the agent first: a monitor made from the template against an older agent never fires. A monitor made from the template before the upgrade keeps reading how much `k8s.job.failed_pods` grew within each minute, which misses about half of a Job's failures: delete it and create it again from the template. See [Job failures](#job-failures).
 
 > ⚠️ **CrashLoopBackOff Detection reads `k8s.container.restarts.increase`, which an agent from an older chart does not send.** Upgrade the agent first: a monitor made from the template against an older agent never fires. A monitor made from the template before the upgrade keeps reading how much `k8s.container.restarts` grew within each minute, which misses about half of a crash loop's restarts: delete it and create it again from the template. Agents from the first charts that send the increase send it without the workload names, so a monitor scoped to a workload gets none of its restarts from them until they are upgraded. See [Container restarts](#container-restarts).
@@ -865,7 +948,7 @@ It only reads cluster state and runs a couple of probes — it changes nothing. 
 To validate a key by hand (`200` = valid, `401` = unknown/revoked):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" "$ONEUPTIME_URL/otlp/v1/validate"
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" "$ONEUPTIME_URL/otlp/v1/validate"
 ```
 
 ### Mixed-OS clusters (Windows node pools)
@@ -887,7 +970,7 @@ This runs the API log tailer alongside the DaemonSet, restricted to pods on Wind
 Two things to know when enabling hybrid mode:
 
 - **Tailer image version**: the Windows-only restriction lives in the tailer image (`NODE_OS_INCLUDE`), which ships with the same OneUptime release as this chart. An **older tailer image ignores it and tails every pod** — silently shipping every Linux pod's logs twice. If you pin `logs.api.image.tag`, use a version no older than this chart's release; if a node may have cached a stale `release` tag (the default `pullPolicy` is `IfNotPresent`), add `--set logs.api.image.pullPolicy=Always` for the upgrade.
-- **Severity filtering**: with `filters.logs.minSeverity` set, lines with no recognizable severity keyword are dropped on the DaemonSet path (it sees the stdout/stderr marker on disk and assigns INFO/ERROR fallbacks before filtering) but kept on the API path (the log API strips the marker, so the tailer errs toward keeping). Windows pods can therefore ship more keyword-less lines than Linux pods under a severity filter.
+- **Severity filtering**: with `filters.logs.minSeverity` set, stdout lines with no recognizable level are dropped as INFO on the DaemonSet path (it sees the stdout/stderr marker on disk; a stderr line with no recognizable level has no severity, and is kept) but kept on the API path (the log API strips the marker, so the tailer errs toward keeping). Windows pods can therefore ship more unlabelled stdout lines than Linux pods under a severity filter.
 
 ### Application pods crash with SIGSEGV after enabling log ↔ trace correlation
 
@@ -1099,5 +1182,5 @@ keys in [`values.yaml`](values.yaml) for all options.
 
 ## Source
 
-- Chart: [`HelmChart/Public/kubernetes-agent/`](https://github.com/OneUptime/oneuptime/tree/master/HelmChart/Public/kubernetes-agent)
-- Log-tailer image: [`agents/KubernetesLogTailer/`](https://github.com/OneUptime/oneuptime/tree/master/agents/KubernetesLogTailer)
+- Chart: [`HelmChart/Public/kubernetes-agent/`](https://github.com/OneUptime/oneuptime/tree/main/HelmChart/Public/kubernetes-agent)
+- Log-tailer image: [`agents/KubernetesLogTailer/`](https://github.com/OneUptime/oneuptime/tree/main/agents/KubernetesLogTailer)

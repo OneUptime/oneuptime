@@ -1,3 +1,4 @@
+import IncidentOrAlertNote from "../IncidentOrAlertNote";
 import MonitorCriteriaAlertForm from "../MonitorCriteriaAlertForm";
 import MonitorCriteriaIncidentForm, {
   IncidentRoleOption,
@@ -53,8 +54,6 @@ export interface ComponentProps {
   monitorStatusDropdownOptions: Array<DropdownOption>;
   incidentSeverityDropdownOptions: Array<DropdownOption>;
   alertSeverityDropdownOptions: Array<DropdownOption>;
-  onCallPolicyDropdownOptions: Array<DropdownOption>;
-  labelDropdownOptions: Array<DropdownOption>;
   userDropdownOptions: Array<DropdownOption>;
   incidentRoleOptions?: Array<IncidentRoleOption> | undefined;
   seriesAttributeKeys: Array<string>;
@@ -144,6 +143,16 @@ const TelemetryRuleActions: FunctionComponent<ComponentProps> = (
         id={actionLabelId}
         title="When the rule matches"
         hideOptionalLabel={true}
+        /*
+         * The difference between an alert and an incident, beside the
+         * choice, with both words defined.
+         */
+        description={
+          <IncidentOrAlertNote
+            marksTerms={true}
+            className="text-sm leading-5 text-gray-500"
+          />
+        }
       />
       <Radio
         ariaLabelledby={actionLabelId}
@@ -184,8 +193,6 @@ const TelemetryRuleActions: FunctionComponent<ComponentProps> = (
             key={`alert-${rule.alert.id}`}
             initialValue={rule.alert}
             alertSeverityDropdownOptions={props.alertSeverityDropdownOptions}
-            onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-            labelDropdownOptions={props.labelDropdownOptions}
             monitorType={props.monitorType}
             seriesAttributeKeys={props.seriesAttributeKeys}
             onChange={(alert: CriteriaAlert) => {
@@ -209,8 +216,6 @@ const TelemetryRuleActions: FunctionComponent<ComponentProps> = (
             incidentSeverityDropdownOptions={
               props.incidentSeverityDropdownOptions
             }
-            onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-            labelDropdownOptions={props.labelDropdownOptions}
             userDropdownOptions={props.userDropdownOptions}
             incidentRoleOptions={props.incidentRoleOptions}
             monitorType={props.monitorType}
@@ -294,8 +299,7 @@ const TelemetryRuleActions: FunctionComponent<ComponentProps> = (
                 TelemetryRuleCopy.editAsCustomCriteriaDescription,
               )}
             </p>
-            {/* md:-ml-3 takes back the Button's own md:ml-3. */}
-            <div className="mt-2 md:-ml-3">
+            <div className="mt-2">
               <Button
                 title={TelemetryRuleCopy.editAsCustomCriteria}
                 buttonSize={ButtonSize.Small}

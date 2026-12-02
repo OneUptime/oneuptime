@@ -17,6 +17,7 @@ import MetricMonitorResponse from "../../../../Types/Monitor/MetricMonitor/Metri
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
 import RollingTime from "../../../../Types/RollingTime/RollingTime";
 import SnmpMonitorResponse from "../../../../Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
+import PingMonitorResponse from "../../../../Types/Monitor/PingMonitor/PingMonitorResponse";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
 import ObjectID from "../../../../Types/ObjectID";
 
@@ -318,7 +319,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 60 ms (min 60 ms, max 60 ms) across 3 data points.",
+      "Metric Value (a) recorded latest 60\u00A0ms (min 60\u00A0ms, max 60\u00A0ms) across 3 data points.",
     );
   });
 
@@ -339,7 +340,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 60 ms (min 40 ms, max 60 ms) across 2 data points.",
+      "Metric Value (a) recorded latest 60\u00A0ms (min 40\u00A0ms, max 60\u00A0ms) across 2 data points.",
     );
   });
 
@@ -364,9 +365,9 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 2.5 sec across 1 data point.",
+      "Metric Value (a) recorded latest 2.5\u00A0sec across 1 data point.",
     );
-    expect(observation).toContain("2.5 sec");
+    expect(observation).toContain("2.5\u00A0sec");
   });
 
   /*
@@ -389,9 +390,9 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 2.5 GB across 1 data point.",
+      "Metric Value (a) recorded latest 2.5\u00A0GB across 1 data point.",
     );
-    expect(observation).toContain("2.5 GB");
+    expect(observation).toContain("2.5\u00A0GB");
   });
 
   /*
@@ -423,9 +424,9 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
      * than silently repaired.
      */
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 5 GB across 1 data point.",
+      "Metric Value (a) recorded latest 5\u00A0GB across 1 data point.",
     );
-    expect(observation).toContain("5 GB");
+    expect(observation).toContain("5\u00A0GB");
     /*
      * Still reported in the threshold unit's FAMILY — the label the user
      * chose won, which is the behaviour this test guards. It reads "GB"
@@ -503,7 +504,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 60 ms (min 40 ms, max 60 ms) across 2 data points.",
+      "Metric Value (a) recorded latest 60\u00A0ms (min 40\u00A0ms, max 60\u00A0ms) across 2 data points.",
     );
   });
 
@@ -549,7 +550,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (b) recorded latest 3 sec (min 1 sec, max 3 sec) across 3 data points.",
+      "Metric Value (b) recorded latest 3\u00A0sec (min 1\u00A0sec, max 3\u00A0sec) across 3 data points.",
     );
     // The a-series (ms, 40/60) must not leak in.
     expect(observation).not.toContain("(a)");
@@ -647,7 +648,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (c) recorded latest 2.5 sec (min 1.5 sec, max 2.5 sec) across 2 data points.",
+      "Metric Value (c) recorded latest 2.5\u00A0sec (min 1.5\u00A0sec, max 2.5\u00A0sec) across 2 data points.",
     );
     // The formula alias, not the base query, is summarized.
     expect(observation).toContain("(c)");
@@ -676,9 +677,9 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 1.5 Gbit across 1 data point.",
+      "Metric Value (a) recorded latest 1.5\u00A0Gbit across 1 data point.",
     );
-    expect(observation).toContain("1.5 Gbit");
+    expect(observation).toContain("1.5\u00A0Gbit");
   });
 
   /*
@@ -703,10 +704,10 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — metric
       MonitorCriteriaObservationBuilder.describeFilterObservation(inputs);
 
     expect(observation).toBe(
-      "Metric Value (a) recorded latest 5 sec across 1 data point.",
+      "Metric Value (a) recorded latest 5\u00A0sec across 1 data point.",
     );
     // Unconverted value, but labelled with the threshold unit.
-    expect(observation).toContain("5 sec");
+    expect(observation).toContain("5\u00A0sec");
   });
 });
 
@@ -851,6 +852,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — networ
     isOnline?: boolean | undefined;
     failureCause?: string | undefined;
     snmpResponse?: SnmpMonitorResponse | undefined;
+    pingResponse?: PingMonitorResponse | undefined;
   }): {
     monitor: Monitor;
     criteriaFilter: CriteriaFilter;
@@ -873,6 +875,7 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — networ
         failureCause: input.failureCause ?? "",
         isOnline: input.isOnline,
         snmpResponse: input.snmpResponse,
+        pingResponse: input.pingResponse,
         monitoredAt: new Date(),
       },
     };
@@ -957,5 +960,199 @@ describe("MonitorCriteriaObservationBuilder.describeFilterObservation — networ
         }),
       ),
     ).toBe("SNMP walk succeeded.");
+  });
+
+  /*
+   * Issue #11071. The device's ping on its own: what this poll's echoes
+   * found, beside whatever the walk did - a switch with broken SNMP
+   * credentials reads "answered ping" while its walk reads failed.
+   */
+  test("Device Is Reachable (ICMP) says what the ping found, whatever the walk did", () => {
+    const failedWalk: SnmpMonitorResponse = {
+      isOnline: false,
+      responseTimeInMs: 0,
+      failureCause: "SNMP request timed out",
+      oidResponses: [],
+    };
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          snmpResponse: failedWalk,
+          pingResponse: {
+            packetsSent: 3,
+            packetsReceived: 3,
+            packetLossPercent: 0,
+            avgRoundTripTimeInMs: 2,
+            isReachable: true,
+          },
+        }),
+      ),
+    ).toBe("Device answered ping (ICMP).");
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          pingResponse: {
+            packetsSent: 3,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+          },
+        }),
+      ),
+    ).toBe("Device did not answer ping (ICMP).");
+
+    // A ping-only poll's cause is the ping's own, and is said.
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: false,
+          failureCause: "Request timed out",
+          pingResponse: {
+            packetsSent: 3,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+          },
+        }),
+      ),
+    ).toBe("Device did not answer ping (ICMP): Request timed out");
+
+    // Beside a walk, the poll's cause is the walk's, and is not the ping's.
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: false,
+          failureCause: "SNMP request timed out",
+          snmpResponse: failedWalk,
+          pingResponse: {
+            packetsSent: 3,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+          },
+        }),
+      ),
+    ).toBe("Device did not answer ping (ICMP).");
+
+    /*
+     * Issue #11880: when pingResponse carries its own failureCause beside a
+     * successful (or failed) SNMP walk, surface why the ping failed instead
+     * of hiding it behind a generic sentence.
+     */
+    const okWalk: SnmpMonitorResponse = {
+      isOnline: true,
+      responseTimeInMs: 42,
+      failureCause: "",
+      oidResponses: [],
+    };
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          failureCause: "",
+          snmpResponse: okWalk,
+          pingResponse: {
+            packetsSent: 0,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+            failureCause: "No ICMP echo reply from 10.249.62.11 (2 sent)",
+          },
+        }),
+      ),
+    ).toBe(
+      "Device did not answer ping (ICMP): No ICMP echo reply from 10.249.62.11 (2 sent)",
+    );
+
+    // Probe-side ICMP privilege errors blame the probe, not the device.
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpIsReachable,
+          isOnline: true,
+          failureCause: "",
+          snmpResponse: okWalk,
+          pingResponse: {
+            packetsSent: 0,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+            failureCause:
+              "ICMP ping is not usable on this probe: ping: socket: Operation not permitted",
+          },
+        }),
+      ),
+    ).toBe(
+      "The device's ping could not be sent from this probe: ICMP ping is not usable on this probe: ping: socket: Operation not permitted",
+    );
+  });
+
+  test("the ping's response time and loss read in milliseconds and percent", () => {
+    const ping: PingMonitorResponse = {
+      packetsSent: 3,
+      packetsReceived: 2,
+      packetLossPercent: 33.333,
+      avgRoundTripTimeInMs: 12.346,
+      isReachable: true,
+    };
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpResponseTime,
+          isOnline: true,
+          pingResponse: ping,
+        }),
+      ),
+    ).toBe("ICMP response time was 12.35ms.");
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpPacketLossPercent,
+          isOnline: true,
+          pingResponse: ping,
+        }),
+      ),
+    ).toBe("ICMP packet loss was 33.33%.");
+
+    expect(
+      MonitorCriteriaObservationBuilder.describeFilterObservation(
+        buildProbeInputs({
+          checkOn: CheckOn.IcmpResponseTime,
+          isOnline: false,
+          pingResponse: {
+            packetsSent: 3,
+            packetsReceived: 0,
+            packetLossPercent: 100,
+            isReachable: false,
+          },
+        }),
+      ),
+    ).toBe("No echo came back, so the ping has no response time.");
+  });
+
+  test("a poll from a probe that ran no ping says so, never 'did not answer'", () => {
+    for (const checkOn of [
+      CheckOn.IcmpIsReachable,
+      CheckOn.IcmpResponseTime,
+      CheckOn.IcmpPacketLossPercent,
+    ]) {
+      expect(
+        MonitorCriteriaObservationBuilder.describeFilterObservation(
+          buildProbeInputs({ checkOn: checkOn, isOnline: true }),
+        ),
+      ).toBe("The device's ping was not recorded on this poll.");
+    }
   });
 });

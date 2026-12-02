@@ -13,7 +13,7 @@ import React, {
 } from "react";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Card from "Common/UI/Components/Card/Card";
@@ -114,7 +114,7 @@ const UserSettingsCustomFields: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -127,7 +127,7 @@ const UserSettingsCustomFields: FunctionComponent<
         title="Custom Fields"
         description="Custom fields help you add additional information to your profile."
       >
-        <ErrorMessage message="No custom fields have been defined for team members in this project. Project administrators can add custom fields in Users → Settings → Custom Fields." />
+        <ErrorMessage message="No custom fields have been defined for team members in this project. Project Admins can add custom fields in Users → Settings → Custom Fields." />
       </Card>
     );
   }

@@ -12,6 +12,9 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -46,6 +49,8 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * THE READINESS WARNING, ON THE PAGE RATHER THAN IN THE MODAL.
@@ -1152,7 +1157,7 @@ export const describeResponderVia: (via: Array<ResponderVia>) => string = (
 
   return translateTemplate("Reached {{routes}}.", {
     routes: translateTemplate("{{items}} and {{last}}", {
-      items: parts.slice(0, -1).join(", "),
+      items: joinList(parts.slice(0, -1)),
       last: parts[parts.length - 1]!,
     }),
   });
@@ -1271,22 +1276,17 @@ const getReminderRow: (params: {
    * nothing else here means one was.
    */
   if (params.status.state === "sent") {
-    /*
-     * A span rather than a paragraph, because Icon renders a <div>: an HTML
-     * parser closes an open <p> the moment it meets one, which leaves the icon
-     * and the sentence as siblings OUTSIDE the green pill anywhere this markup
-     * is parsed from a string rather than built by React.
-     */
     return (
-      <span
-        data-testid="setup-reminder-sent"
-        className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"
-      >
-        <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5" />
-        {translator.translateTemplate("Setup reminder sent to {{name}}.", {
+      <Pill
+        dataTestId="setup-reminder-sent"
+        text={translator.translateTemplate("Setup reminder sent to {{name}}.", {
           name: name,
         })}
-      </span>
+        isUserContent={true}
+        tone={PillTone.Success}
+        icon={IconProp.CheckCircle}
+        className="mt-2.5"
+      />
     );
   }
 
@@ -1317,10 +1317,12 @@ const getReminderRow: (params: {
           data-testid="setup-reminder-not-sent"
           className="mt-2 text-xs font-medium leading-relaxed text-red-700"
         >
-          {translator.translateTemplate(
-            "No reminder was sent. {{reason}} Ask {{name}} to finish their notification setup in User Settings.",
-            { reason: params.status.message, name: name },
-          )}
+          <ErrorSentence
+            template="No reminder was sent. {{reason}} Ask {{name}} to finish their notification setup in User Settings."
+            error={params.status.message}
+            errorPlaceholder="reason"
+            values={{ name: name }}
+          />
         </p>
       ) : (
         <></>
@@ -1336,14 +1338,12 @@ const getReminderRow: (params: {
           data-testid="setup-reminder-unknown"
           className="mt-2 text-xs font-medium leading-relaxed text-amber-800"
         >
-          {translator.translateTemplate(
-            "We could not confirm whether a reminder reached {{name}}. {{reason}} Check with {{firstName}} before sending another.",
-            {
-              name: name,
-              reason: params.status.message,
-              firstName: getFirstName(name),
-            },
-          )}
+          <ErrorSentence
+            template="We could not confirm whether a reminder reached {{name}}. {{reason}} Check with {{firstName}} before sending another."
+            error={params.status.message}
+            errorPlaceholder="reason"
+            values={{ name: name, firstName: getFirstName(name) }}
+          />
         </p>
       ) : (
         <></>
@@ -1374,13 +1374,15 @@ const getMethodSummary: (
   return (
     <p className="mt-1.5 text-xs text-gray-500">
       {translator.translateTemplate("Verified: {{methods}}.", {
-        methods: verified
-          .map((method: ReadinessMethodWire): string => {
-            return `${translator.translateTerm(method.methodType)} ${
-              method.maskedIdentifier
-            }`.trim();
-          })
-          .join(", "),
+        methods: joinList(
+          verified.map((method: ReadinessMethodWire): string => {
+            // "Phone call", never the shared "Call" (#11418).
+            return `${NotificationMethodUtil.getMethodName(
+              translator,
+              method.methodType,
+            )} ${method.maskedIdentifier}`.trim();
+          }),
+        ),
       })}
     </p>
   );
@@ -1577,7 +1579,7 @@ export const RuleReadinessDetails: FunctionComponent<
             {report.unchecked.length > 0 ? (
               <p className="mt-0.5 text-sm leading-relaxed text-gray-600">
                 {translator.translateTemplate(
-                  "The readiness answer for this policy does not cover {{names}}, so they are unknown rather than ready. Open On-Call Duty > Readiness for the full list.",
+                  "The readiness answer for this policy does not cover {{names}}, so they are unknown rather than ready. Open On-Call > Readiness for the full list.",
                   {
                     names: report.unchecked
                       .map((issue: ResponderIssue): string => {
@@ -1634,6 +1636,8 @@ export const RuleReadinessDetails: FunctionComponent<
   return (
     <Modal
       title={props.ruleName}
+      // The record's own name, as written: never looked up as an English key.
+      isTitleTranslated={true}
       description={translator.translatePlural(
         {
           one: "Whether the {{count}} person this level notifies can actually be paged.",

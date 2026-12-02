@@ -14,7 +14,7 @@ flowchart TB
 
 ## Quelles règles peuvent être exécutées
 
-- **Règles d'étiquettes** et **Règles de propriétaire**, pour chaque ressource qui en a : moniteurs, incidents, épisodes d'incident, alertes, épisodes d'alerte, événements de maintenance planifiée, pages de statut, services, hôtes, clusters Kubernetes, hôtes Docker, clusters Docker Swarm, hôtes Podman, clusters Proxmox, clouds OpenStack, vCenter VMware, clusters Ceph, baies de stockage, bases de données, magasins de données, tables, files d'attente, flottes IoT, fonctions serverless, ressources cloud, applications RUM, tableaux de bord, politiques d'astreinte, plannings d'astreinte, politiques d'appels entrants, workflows, runbooks, équipements réseau et SLO.
+- **Règles d'étiquettes** et **Règles de propriétaire**, pour chaque ressource qui en a : moniteurs, incidents, épisodes d'incident, alertes, épisodes d'alerte, événements de maintenance, pages de statut, services, hôtes, clusters Kubernetes, hôtes Docker, clusters Docker Swarm, hôtes Podman, clusters Proxmox, clouds OpenStack, vCenter VMware, pools XCP-ng, clusters Ceph, baies de stockage, bases de données, magasins de données, tables, pipelines, files d'attente, flottes IoT, fonctions serverless, ressources cloud, applications RUM, tableaux de bord, politiques d'astreinte, plannings d'astreinte, politiques d'appels entrants, flux de travail, runbooks, équipements réseau et SLO.
 - **Règles de confidentialité**, pour les incidents, les alertes, les épisodes d'incident et les épisodes d'alerte.
 - **Règles de moniteurs** sur une page de statut. Elles resynchronisent déjà la page chaque fois qu'une règle est enregistrée ; en exécuter une la resynchronise immédiatement.
 - **Règles de moniteurs** sur un SLO. Elles resynchronisent déjà le SLO chaque fois qu'une règle est enregistrée ; en exécuter une resynchronise immédiatement les moniteurs du SLO. Voir [Moniteurs et règles de moniteurs](/docs/slo/monitor-rules).
@@ -35,7 +35,7 @@ Les règles d'un réseau demandent la même chose quand vous les exécutez sur l
 :::steps
 ### Ouvrir la liste des règles
 
-Ouvrez la page des règles, par exemple **Moniteurs → Paramètres → Règles d'étiquettes**.
+Ouvrez la page des règles, par exemple **Moniteurs → Règles → Règles d'étiquettes**.
 
 ### Sélectionner Run Now
 

@@ -4,6 +4,22 @@
   only parts gated on pod-log collection. Everything else here is metrics.
 */}}
 {{- $wantLogs := eq (include "kubernetes-agent.daemonSetLogsEnabled" .) "true" }}
+{{- /*
+  logs.extraOperators, which the pod log receiver below runs, is checked on
+  every render by templates/extra-log-operators-check.yaml (issue #11225).
+*/}}
+{{- /*
+  The types the renamed components go by on the collector this renders for:
+  kubelet_stats, host_metrics, file_log, k8s_attributes, resource_detection
+  and otlp_http, or the old types on a collector from before the rename
+  (kubernetes-agent.componentType).
+*/}}
+{{- $kubeletStats := include "kubernetes-agent.componentType" (dict "root" . "type" "kubelet_stats") }}
+{{- $hostMetrics := include "kubernetes-agent.componentType" (dict "root" . "type" "host_metrics") }}
+{{- $fileLog := include "kubernetes-agent.componentType" (dict "root" . "type" "file_log") }}
+{{- $k8sAttributes := include "kubernetes-agent.componentType" (dict "root" . "type" "k8s_attributes") }}
+{{- $resourceDetection := include "kubernetes-agent.componentType" (dict "root" . "type" "resource_detection") }}
+{{- $otlpHttp := include "kubernetes-agent.componentType" (dict "root" . "type" "otlp_http") }}
 {{- if eq (include "kubernetes-agent.daemonSetEnabled" .) "true" }}
 apiVersion: v1
 kind: ConfigMap
@@ -20,7 +36,7 @@ data:
 
     receivers:
       # Collect node, pod, and container resource metrics from kubelet
-      kubeletstats:
+      {{ $kubeletStats }}:
         collection_interval: {{ .Values.collectionInterval }}
         auth_type: serviceAccount
         endpoint: "https://${env:NODE_IP}:10250"
@@ -34,8 +50,26 @@ data:
           {{- end }}
         extra_metadata_labels:
           - container.id
-        k8s_api_config:
-          auth_type: serviceAccount
+          {{- if .Values.kubeletstats.volumeMetrics.enabled }}
+          # Which claim a volume's usage belongs to. The kubelet's stats name a
+          # volume only as its pod calls it ("data", "kube-api-access-x7k2p");
+          # with this the receiver reads the pod's spec from the kubelet's pod
+          # list, which container.id already reads, and gives each volume its
+          # k8s.volume.type and, for a persistent volume claim, the claim's
+          # name: k8s.persistentvolumeclaim.name. OneUptime files the usage
+          # (k8s.volume.capacity, k8s.volume.available, k8s.volume.inodes*) under
+          # that claim, as its Persistent Volume Claims pages show, and the
+          # "PVC Almost Full" monitor template groups by it. Without it no
+          # volume names its claim.
+          - k8s.volume.type
+          {{- end }}
+        # No k8s_api_config. Set, the receiver also asks the API server for
+        # each claim's PersistentVolume, then names an in-tree AWS, GCE or
+        # local disk's k8s.volume.type for the disk instead of
+        # persistentVolumeClaim, and drops the volume's metrics whenever that
+        # read fails. OneUptime finds a claim by its name and type, which the
+        # pod list already gives, and reads nothing else the PersistentVolume
+        # adds.
         # One `metrics:` map for every optional metric this receiver turns
         # on. Keep it that way: a second `metrics:` key under kubeletstats
         # is a duplicate mapping key, and the collector refuses the config.
@@ -118,6 +152,9 @@ data:
                 - source_labels: [__name__]
                   regex: "^({{ join "|" .Values.cadvisor.metricsAllowlist }})$"
                   action: keep
+                - source_labels: [container]
+                  regex: "^$"
+                  action: drop
       {{- end }}
 
       {{- if eq (include "kubernetes-agent.hostMetricsEnabled" .) "true" }}
@@ -125,7 +162,7 @@ data:
       # queue depth, filesystem inode usage, NIC error counters, load
       # average, paging stats. Reads /proc and /sys directly (mounted
       # under /host).
-      hostmetrics:
+      {{ $hostMetrics }}:
         collection_interval: {{ .Values.hostMetrics.collectionInterval }}
         root_path: /host
         scrapers:
@@ -152,6 +189,16 @@ data:
               fs_types: [ext4, ext3, ext2, xfs, btrfs, zfs]
               match_type: strict
           network:
+            exclude:
+              interfaces:
+                - "^veth.*"
+                - "^docker.*"
+                - "^br-.*"
+                - "^cali.*"
+                - "^flannel.*"
+                - "^cni.*"
+                - "^lo$"
+              match_type: regexp
           paging:
           processes:
       {{- end }}
@@ -160,7 +207,7 @@ data:
       # Kubernetes API server audit log. Self-managed clusters only;
       # managed K8s (EKS / GKE / AKS / DOKS) routes audit logs to the
       # cloud provider's sink instead of writing them to a file.
-      filelog/audit:
+      {{ $fileLog }}/audit:
         include:
           {{- range .Values.auditLogs.paths }}
           - {{ . | quote }}
@@ -180,7 +227,7 @@ data:
               debug: ["none"]
           - type: add
             field: resource["k8s.cluster.name"]
-            value: {{ .Values.clusterName | quote }}
+            value: {{ include "kubernetes-agent.clusterName" . | quote }}
           - type: add
             field: resource["service.name"]
             value: "kubernetes-audit"
@@ -199,7 +246,7 @@ data:
       {{- $podLogExclude := include "kubernetes-agent.namespaceRulePatterns" (dict "root" . "action" "exclude" "scope" "podLogs") | fromJsonArray }}
       {{- $openStack := (.Values.logs).openStack | default dict }}
       {{- $openStackCloud := $openStack.cloudName | default "" }}
-      filelog:
+      {{ $fileLog }}:
         include:
           {{- if $podLogInclude }}
           {{- range $podLogInclude }}
@@ -397,91 +444,488 @@ data:
           - type: move
             from: attributes.uid
             to: resource["k8s.pod.uid"]
-          # Container runtimes (Docker, containerd, CRI-O) do not record a
-          # severity on the log line, so OTel LogRecords arrive at OneUptime
-          # with severity_number=0 and render as "Unspecified" on the Logs
-          # page. Derive a best-effort severity: route to body-based extraction
-          # when the body carries a recognizable severity keyword, else fall
-          # back to stdout/stderr mapping. Using a router rather than
-          # regex_parser's on_error keeps this compatible with OTel Collector
-          # v0.96.0, which a --reuse-values upgrade keeps.
+          {{- with (.Values.logs).extraOperators }}
+          # logs.extraOperators (issue #11225): operators of your own, for a
+          # format the readers below do not know, on every line after it is
+          # put back together and its pod and stream are read, and before its
+          # level is. A level one writes to attributes.severity_text is read
+          # first, by the router below, through the one severity parser.
+          {{- toYaml . | nindent 10 }}
+          {{- end }}
+          # Container runtimes (Docker, containerd, CRI-O) record no severity on
+          # a log line, only the stream it was written to, so OTel LogRecords
+          # would arrive at OneUptime with severity_number=0. A router rather
+          # than regex_parser's on_error keeps this compatible with OTel
+          # Collector v0.96.0, which a --reuse-values upgrade keeps.
           #
-          # A level keyword is only believed when it sits where a LEVEL sits, not
-          # merely because the word turns up somewhere in the line. Two shapes
-          # count, and the pattern is those two, in this order:
+          # Derive a severity: the router hands each line to the FIRST reader
+          # that knows where its format keeps the level.
           #
-          #   1. LINE PREAMBLE. The keyword is on the first line of the record and
-          #      everything before it is preamble: punctuation, digits, and word
-          #      tokens that end on a structural delimiter (. ] = - : / | ) }).
-          #      That is "[ERROR] ...", Monolog's "app.INFO: ...", "2026-08-31
-          #      07:25:04 INFO ...", Python's "... - myapp - INFO - ..." and
-          #      logfmt's leading "level=error ...". Prose is not: "Connection
-          #      error, retrying" stops the preamble dead at "Connection ",
-          #      because a bare word followed by a space is not a preamble token.
-          #      The repetition is LAZY, so the first keyword in preamble
-          #      position wins rather than the last.
-          #   2. LEVEL FIELD. The keyword is the value of a level-ish key anywhere
-          #      in the line -- level / lvl / severity / severity_text / levelname
-          #      / log.level / log_level -- quoted or not, separated by ":" or
-          #      "=". That is zap and logrus JSON ({"level":"info"}) and logfmt
-          #      whose level is not the first field (ts=... level=error msg=...).
+          #   1. parse-klog-severity. klog and glog (every Kubernetes
+          #      component, cert-manager, ingress-nginx's controller) put the
+          #      level in the first letter, glued to the date: "I1123
+          #      19:09:25.286486 1 solver.go:104] ..." is INFO, W is WARN, E
+          #      ERROR, F FATAL.
+          #   2. add-exception-severity. What a runtime prints for an exception
+          #      names no level but is an error: Python's "Traceback (most
+          #      recent call last):", Java's "Exception in thread ..." and
+          #      "Caused by: ...", .NET's "Unhandled exception.", Rust's "thread
+          #      'main' panicked at ...", and a line that starts with an
+          #      exception's class ("TypeError: ...",
+          #      "java.lang.IllegalStateException: ..."). ERROR.
+          #   3. add-warning-severity. Python's warnings module and Node's
+          #      process warnings name a category, not a level: "/app/x.py:3:
+          #      DeprecationWarning: ..." and "(node:1) [DEP0005]
+          #      DeprecationWarning: ...". WARN.
+          #   4. parse-numeric-severity. pino and bunyan write the level as a
+          #      number among the top-level fields, {"level":30,...}: 10 TRACE,
+          #      20 DEBUG, 30 INFO, 40 WARN, 50 ERROR, 60 FATAL.
+          #   5. The formats that keep the level in a place of their own, each
+          #      read there and nowhere else (issue #11226), so a word that is a
+          #      level only in its own format ("System", "Fine", a "#") is read
+          #      in no other line:
+          #        parse-mongodb-severity  MongoDB's "s" (F E W I, D1 to D5);
+          #        parse-cnpg-severity     CloudNativePG's wrapped PostgreSQL
+          #                                record: its "error_severity", not
+          #                                the wrapper's "level";
+          #        parse-clef-severity     Serilog's compact JSON: "@l";
+          #        add-clef-information    ...which writes no "@l" for
+          #                                Information: INFO;
+          #        parse-redis-severity    Redis's and Valkey's symbol: .
+          #                                debug, - verbose, * notice, #
+          #                                warning;
+          #        parse-nest-severity     NestJS's ConsoleLogger, after its
+          #                                locale's time;
+          #        parse-logrus-severity   logrus with colours: TRAC, DEBU,
+          #                                ERRO, FATA, PANI;
+          #        parse-mysql-severity    MySQL 8's [System] and its others;
+          #        parse-jul-severity      java.util.logging's FINEST to
+          #                                CONFIG, in capitals before a colon;
+          #        parse-sidekiq-severity  Sidekiq 7's "pid=1 tid=x INFO:";
+          #        parse-php-severity      PHP's error log, "PHP Warning:  ";
+          #        parse-gitea-severity    Gitea's [I], after its caller.
+          #   6. parse-severity-from-body. A level word, believed only where a
+          #      level sits, not merely because the word turns up in the line:
+          #        LINE PREAMBLE. The word is on the first line and everything
+          #        before it is preamble: punctuation, digits, word tokens that
+          #        end on a structural delimiter (. ] = - : / | ) }), colour
+          #        codes, and a time at the very start, read with its letters
+          #        (RFC 3339's T and Z, a zone such as UTC or GMT, ctime's day
+          #        and month, zerolog's 3:04PM). That is "[ERROR] ...",
+          #        Monolog's "app.INFO: ...", hclog's
+          #        "2026-11-23T18:58:14.670Z [INFO] ...", Python's "... - myapp
+          #        - INFO - ..." and PostgreSQL's "2026-11-23 18:53:14.906 GMT
+          #        [27] LOG:  ...". Prose is not: "Connection error, retrying"
+          #        stops at "Connection ", a bare word followed by a space. The
+          #        repetition is lazy, so the first word in preamble position
+          #        wins.
+          #        LEVEL FIELD. The word is the value of a level key anywhere in
+          #        the line, quoted or not, after ":" or "=": level, lvl,
+          #        severity, severity_text, levelname, level_name, log.level,
+          #        log_level, hclog's @level, Serilog's @l. That is zap, logrus
+          #        and slog JSON, and logfmt.
+          #      The preamble is anchored, so it beats a level field further
+          #      along the line. The words are the OTel names, PSR-3's and
+          #      syslog's, and the ones formats write for them: PostgreSQL's LOG
+          #      (in capitals only: "Log rotated" is prose), MySQL's Note,
+          #      java.util.logging's SEVERE, .NET's trce, dbug and fail,
+          #      zerolog's and Serilog's three letters (INF, WRN, ...), log15's
+          #      eror, zap's DPanic.
+          #   7. parse-slog-severity. Go's log/slog between its four names,
+          #      level=ERROR+4 or "level":"INFO+2", where the general read found
+          #      no level, so a line that one reads keeps that level.
+          #   8. add-fallback-severity. A line nothing read, on stdout: INFO, as
+          #      stdout is a program's ordinary output.
+          # A line nothing read on STDERR gets no severity at all (the router's
+          # default, severity-unspecified). stderr is where programs write their
+          # diagnostics, every level of them: klog, zap's production config,
+          # logrus, hclog, Python's logging and PostgreSQL write everything
+          # there. So the stream says nothing about such a line's level. It used
+          # to make one ERROR, which stored every unread INFO and WARN line on
+          # stderr as an Error (issue #10972). OneUptime shows it as
+          # Unspecified, and a severity filter keeps it, having no level to
+          # compare.
           #
-          # The preamble branch is anchored, so when it matches it is the leftmost
-          # match and beats a level field further along the same line. Both
-          # branches take end-of-body as a trailing delimiter, so Docker (whose
-          # json-file driver keeps the newline in the `log` field) and Podman
-          # (whose CRI format does not) read the same line the same way.
-          #
-          # A line matching neither shape takes the stream fallback below, exactly
-          # as it did before any of this existed. Every keyword in the alternation
-          # MUST also resolve in `severity-parser` below: stanza's built-in preset
-          # knows nothing of notice/crit/critical/panic/alert/emerg/emergency, and
-          # an unmapped keyword leaves the record Unspecified, which is worse than
-          # the stream guess it replaced.
-          # Tests/Ops/ContainerAgentLogSeverity.test.js pins all of it, the corpus
-          # of lines that must NOT match included.
+          # Every text a reader lifts MUST resolve in `severity-parser` below:
+          # stanza's built-in preset knows only
+          # trace/debug/info/warn/warning/error/err/fatal, and an unmapped text
+          # leaves the record Unspecified. The patterns are linear in
+          # JavaScript's backtracking engine as well as in RE2, since the
+          # Kubernetes agent's API-mode tailer runs the same source there: a
+          # time is read once, at the start of the line, and only the
+          # colour-code token consumes an ESC.
+          # Tests/Ops/ContainerAgentLogSeverity.test.js pins all of it over a
+          # corpus of real lines (Tests/Ops/Utils/LogSeverityCorpus.js), prose
+          # that must not be read included, and
+          # Tests/Ops/agent-log-severity-behaviour.sh runs that corpus through
+          # the real collector.
           - type: router
             id: severity-router
             routes:
+              - output: severity-parser
+                expr: 'attributes["severity_text"] != nil'
+              - output: parse-klog-severity
+                expr: 'body matches "^([IWEF])\\d{4}(?:\\d{4})? \\d\\d:\\d\\d:\\d\\d\\.\\d{6} +\\d+ [^ :\\]]+:\\d+\\]"'
+              - output: add-exception-severity
+                expr: 'body matches "^(?:Traceback \\(most recent call last\\):|Exception in thread \"|Caused by: |Unhandled [Ee]xception[.:]|thread \\x27[^\\x27]*\\x27 panicked at |(?:[A-Za-z_$][\\w$]*\\.)*(?:[A-Z][\\w$]*)?(?:Error|Exception)(?::(?:\\s|$)|[\\r\\n]|$))"'
+              - output: add-warning-severity
+                expr: 'body matches "^(?:\\S+:\\d+: |\\(node:\\d+\\) (?:\\[[A-Z]+\\d+\\] )?)[A-Z][A-Za-z]*Warning: "'
+              - output: parse-numeric-severity
+                expr: 'body matches "^\\{(?:\"(?:[^\"\\\\]|\\\\.)*\":(?:\"(?:[^\"\\\\]|\\\\.)*\"|-?\\d+(?:\\.\\d+)?|true|false|null),)*?\"level\":([1-6]0)[,}]"'
+              - output: parse-mongodb-severity
+                expr: 'body matches "^\\{\"t\":\\{\"[$]date\":\"[^\"]*\"\\},\"s\":\"([FEWI]|D[1-5])\""'
+              - output: parse-cnpg-severity
+                expr: 'body matches "^\\{\"level\":\"[a-z]+\",\"ts\":\"[^\"]*\",\"logger\":\"postgres\",\"msg\":\"record\",.*?\"error_severity\":\"(DEBUG|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC)\""'
+              - output: parse-clef-severity
+                expr: 'body matches "^\\{\"@t\":\"[^\"\\\\]*\",\"@mt?\":\"(?:[^\"\\\\]|\\\\.)*\",(?:\"@r\":\\[(?:\"(?:[^\"\\\\]|\\\\.)*\",?)*\\],)?(?:\"@i\":\"[0-9a-f]+\",)?\"@l\":\"(Verbose|Debug|Information|Warning|Error|Fatal)\""'
+              - output: add-clef-information
+                expr: 'body matches "^\\{\"@t\":\"[^\"\\\\]*\",\"@mt?\":\""'
+              - output: parse-redis-severity
+                expr: 'body matches "^\\d+:[CMSX] \\d\\d? [A-Z][a-z]{2} \\d{4} \\d\\d:\\d\\d:\\d\\d\\.\\d{3} ([.*#-]) "'
+              - output: parse-nest-severity
+                expr: 'body matches "^(?:\\x1b\\[[0-9;]*m)?\\[Nest\\] \\d+  - (?:\\x1b\\[[0-9;]*m)?[^\\x1b\\n]*?\\d(?: ?[AP]M)? (?:\\x1b\\[[0-9;]*m)? *(VERBOSE|DEBUG|LOG|WARN|ERROR|FATAL)(?:\\x1b\\[[0-9;]*m)? "'
+              - output: parse-logrus-severity
+                expr: 'body matches "^\\x1b\\[\\d+m(TRAC|DEBU|INFO|WARN|ERRO|FATA|PANI)\\x1b\\[0m\\[[^\\]\\n]*\\] "'
+              - output: parse-mysql-severity
+                expr: 'body matches "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{6}(?:Z|[+-]\\d\\d:\\d\\d) \\d+ \\[(System|ERROR|Warning|Note)\\] \\[MY-\\d{6}\\] "'
+              - output: parse-jul-severity
+                expr: 'body matches "^(FINEST|FINER|FINE|CONFIG): "'
+              - output: parse-sidekiq-severity
+                expr: 'body matches "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z )?pid=\\d+ tid=[a-z0-9]+(?: [a-z_]+=[^ =]+)* (DEBUG|INFO|WARN|ERROR|FATAL): "'
+              - output: parse-php-severity
+                expr: 'body matches "^PHP (Fatal error|Parse error|Recoverable fatal error|Warning|Notice|Deprecated):  "'
+              - output: parse-gitea-severity
+                expr: 'body matches "^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:\\S+\\(\\) )?\\[([TDIWEF])\\] "'
               - output: parse-severity-from-body
-                expr: 'body matches "(?i)(?:^(?:[^A-Za-z\"\\n]|[A-Za-z][A-Za-z0-9_]*[ \\t]*[.:=,/>|)}\\]-])*?|(?:^|[\\s,{\\[])\"?(?:log[._]?level|severity_?text|severity|levelname|level|lvl)\"?[ \\t]*[:=][ \\t]*\"?)(TRACE|DEBUG|INFO|NOTICE|WARNING|WARN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|ERR|FATAL|PANIC)(?:$|[\\s\\]:=,)\"}|>])"'
-            default: add-fallback-severity
+                expr: 'body matches "(?i)(?:^(?:(?:\\x1b\\[[0-9;]*m)*(?:\\[(?:\\x1b\\[[0-9;]*m)*)?(?:\\d{4}-\\d\\d-\\d\\d[T ]\\d\\d:\\d\\d(?::\\d\\d(?:[.,]\\d+)?)?(?:Z|[+-]\\d\\d(?::?\\d\\d)?)?(?:[ \\t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\\d\\d? \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? \\d{4}|\\d\\d?:\\d\\d(?-i:AM|PM)))?(?:[^A-Za-z\"\\n\\x1b]|\\x1b\\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \\t]*[.:=,/>|)}\\]-])*?|(?:^|[\\s,{\\[])\"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)\"?[ \\t]*[:=][ \\t]*\"?)(TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\\s\\]:=,)\"}|>\\x1b]|/[A-Za-z][A-Za-z0-9_-]*\\])"'
+              - output: parse-slog-severity
+                expr: 'body matches "(?:^|[\\s{,])\"?level\"?[=:]\"?(DEBUG-[1-4]|DEBUG\\+[1-3]|INFO\\+[1-3]|WARN\\+[1-3]|ERROR\\+[1-7])(?:$|[\\s\",}])"'
+              - output: add-fallback-severity
+                expr: 'attributes["log.iostream"] != "stderr"'
+            default: severity-unspecified
+          # 1. klog and glog: the first letter is the level.
           - type: regex_parser
-            id: parse-severity-from-body
-            regex: '(?i)(?:^(?:[^A-Za-z"\n]|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?|(?:^|[\s,{\[])"?(?:log[._]?level|severity_?text|severity|levelname|level|lvl)"?[ \t]*[:=][ \t]*"?)(?P<severity_text>TRACE|DEBUG|INFO|NOTICE|WARNING|WARN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|ERR|FATAL|PANIC)(?:$|[\s\]:=,)"}|>])'
+            id: parse-klog-severity
+            regex: '^(?P<severity_text>[IWEF])\d{4}(?:\d{4})? \d\d:\d\d:\d\d\.\d{6} +\d+ [^ :\]]+:\d+\]'
             parse_from: body
             output: severity-parser
+          # 2. An exception's header: an error, though it names no level.
+          - type: add
+            id: add-exception-severity
+            field: attributes.severity_text
+            value: ERROR
+            output: severity-parser
+          # 3. A Python or Node warning category: a warning.
+          - type: add
+            id: add-warning-severity
+            field: attributes.severity_text
+            value: WARN
+            output: severity-parser
+          # 4. pino and bunyan: a number among the top-level fields.
+          - type: regex_parser
+            id: parse-numeric-severity
+            regex: '^\{(?:"(?:[^"\\]|\\.)*":(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null),)*?"level":(?P<severity_text>[1-6]0)[,}]'
+            parse_from: body
+            output: severity-parser
+          # 5. MongoDB's JSON: the "s" right after the time (F E W I, D1-D5).
+          - type: regex_parser
+            id: parse-mongodb-severity
+            regex: '^\{"t":\{"[$]date":"[^"]*"\},"s":"(?P<severity_text>[FEWI]|D[1-5])"'
+            parse_from: body
+            output: severity-parser
+          # 6. CloudNativePG wraps each PostgreSQL record in a line of its own
+          #    manager, whose "level" says only that it logged one: the record's
+          #    "error_severity" is the level.
+          - type: regex_parser
+            id: parse-cnpg-severity
+            regex: '^\{"level":"[a-z]+","ts":"[^"]*","logger":"postgres","msg":"record",.*?"error_severity":"(?P<severity_text>DEBUG|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC)"'
+            parse_from: body
+            output: severity-parser
+          # 7. Serilog's compact JSON (CLEF): "@l" after the message.
+          - type: regex_parser
+            id: parse-clef-severity
+            regex: '^\{"@t":"[^"\\]*","@mt?":"(?:[^"\\]|\\.)*",(?:"@r":\[(?:"(?:[^"\\]|\\.)*",?)*\],)?(?:"@i":"[0-9a-f]+",)?"@l":"(?P<severity_text>Verbose|Debug|Information|Warning|Error|Fatal)"'
+            parse_from: body
+            output: severity-parser
+          # 8. ...which leaves "@l" out for Information.
+          - type: add
+            id: add-clef-information
+            field: attributes.severity_text
+            value: INFO
+            output: severity-parser
+          # 9. Redis and Valkey: a symbol after the time.
+          - type: regex_parser
+            id: parse-redis-severity
+            regex: '^\d+:[CMSX] \d\d? [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d\.\d{3} (?P<severity_text>[.*#-]) '
+            parse_from: body
+            output: severity-parser
+          # 10. NestJS's ConsoleLogger: the level after its locale's time.
+          - type: regex_parser
+            id: parse-nest-severity
+            regex: '^(?:\x1b\[[0-9;]*m)?\[Nest\] \d+  - (?:\x1b\[[0-9;]*m)?[^\x1b\n]*?\d(?: ?[AP]M)? (?:\x1b\[[0-9;]*m)? *(?P<severity_text>VERBOSE|DEBUG|LOG|WARN|ERROR|FATAL)(?:\x1b\[[0-9;]*m)? '
+            parse_from: body
+            output: severity-parser
+          # 11. logrus with colours: four letters, then the time in brackets.
+          - type: regex_parser
+            id: parse-logrus-severity
+            regex: '^\x1b\[\d+m(?P<severity_text>TRAC|DEBU|INFO|WARN|ERRO|FATA|PANI)\x1b\[0m\[[^\]\n]*\] '
+            parse_from: body
+            output: severity-parser
+          # 12. MySQL 8's error log, [System] among its levels.
+          - type: regex_parser
+            id: parse-mysql-severity
+            regex: '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}(?:Z|[+-]\d\d:\d\d) \d+ \[(?P<severity_text>System|ERROR|Warning|Note)\] \[MY-\d{6}\] '
+            parse_from: body
+            output: severity-parser
+          # 13. java.util.logging's lower levels, in capitals before a colon.
+          - type: regex_parser
+            id: parse-jul-severity
+            regex: '^(?P<severity_text>FINEST|FINER|FINE|CONFIG): '
+            parse_from: body
+            output: severity-parser
+          # 14. Sidekiq 7: the level after its pid, thread and job.
+          - type: regex_parser
+            id: parse-sidekiq-severity
+            regex: '^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z )?pid=\d+ tid=[a-z0-9]+(?: [a-z_]+=[^ =]+)* (?P<severity_text>DEBUG|INFO|WARN|ERROR|FATAL): '
+            parse_from: body
+            output: severity-parser
+          # 15. PHP's own error log line.
+          - type: regex_parser
+            id: parse-php-severity
+            regex: '^PHP (?P<severity_text>Fatal error|Parse error|Recoverable fatal error|Warning|Notice|Deprecated):  '
+            parse_from: body
+            output: severity-parser
+          # 16. Gitea: a letter in brackets, after its caller.
+          - type: regex_parser
+            id: parse-gitea-severity
+            regex: '^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:\S+\(\) )?\[(?P<severity_text>[TDIWEF])\] '
+            parse_from: body
+            output: severity-parser
+          # 17. A level word where a level sits.
+          - type: regex_parser
+            id: parse-severity-from-body
+            regex: '(?i)(?:^(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?|(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?)(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\])'
+            parse_from: body
+            output: severity-parser
+          # 18. Go's log/slog between its four names: level=ERROR+4.
+          - type: regex_parser
+            id: parse-slog-severity
+            regex: '(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}])'
+            parse_from: body
+            output: severity-parser
+          # 19. Nothing read, on stdout: a program's ordinary output.
           - type: add
             id: add-fallback-severity
             field: attributes.severity_text
-            value: 'EXPR(attributes["log.iostream"] == "stderr" ? "ERROR" : "INFO")'
+            value: INFO
             output: severity-parser
+          # Promote the text onto the LogRecord, so OTel consumers see a real
+          # severity_number. Each text is stored at the number OneUptime's
+          # ingest stores the same word at (LOG_SEVERITY_NUMBER_BY_TEXT in
+          # packages/Common/Types/Log/LogSeverity.ts, issue #11228), so a line
+          # is stored the same way whether it comes through this agent or a
+          # Fluent or OTLP sender: Tests/Ops/LogSeverityOneTable.test.js holds
+          # this block to that table, number for number. Each alias is under one
+          # level only: stanza reads this block as a map, in no set order.
           - type: severity_parser
             id: severity-parser
             parse_from: attributes.severity_text
             preset: default
             mapping:
+              # .NET's trce, zerolog's TRC, logrus's TRAC, java.util.logging's
+              # FINEST, Gitea's T; pino's 10. And Go's log/slog between its
+              # names, at its level plus 9, as OpenTelemetry's slog bridge
+              # numbers it.
+              trace:
+                - trce
+                - trc
+                - trac
+                - finest
+                - t
+                - "10"
+                - debug-4
+              trace2:
+                - debug-3
+              trace3:
+                - debug-2
+              trace4:
+                - debug-1
+              # .NET's dbug, zerolog's DBG, Serilog's VRB and Verbose, NestJS's
+              # VERBOSE, logrus's DEBU, java.util.logging's FINER, Gitea's D,
+              # MongoDB's D1 to D5, Redis's "."; pino's 20.
+              debug:
+                - dbug
+                - dbg
+                - vrb
+                - verbose
+                - debu
+                - finer
+                - d
+                - d1
+                - d2
+                - d3
+                - d4
+                - d5
+                - "."
+                - "20"
+              # Redis's "-" (verbose, above its debug), java.util.logging's
+              # FINE.
+              debug2:
+                - "-"
+                - fine
+                - debug+1
+              # java.util.logging's CONFIG.
+              debug3:
+                - config
+                - debug+2
+              debug4:
+                - debug+3
+              # MySQL's Note and System, PostgreSQL's and NestJS's LOG,
+              # zerolog's INF, .NET's and Serilog's Information; klog's I,
+              # pino's 30.
+              info:
+                - note
+                - system
+                - log
+                - inf
+                - information
+                - i
+                - "30"
+              # syslog's notice and Redis's "*" (its notice): INFO2, above INFO,
+              # as Appendix B maps notice.
+              info2:
+                - notice
+                - "*"
+                - info+1
+              info3:
+                - info+2
+              info4:
+                - info+3
+              # zerolog's WRN, Redis's "#", PHP's Deprecated; klog's W, pino's
+              # 40.
               warn:
                 - warning
+                - wrn
+                - "#"
+                - deprecated
+                - w
+                - "40"
+              warn2:
+                - warn+1
+              warn3:
+                - warn+2
+              warn4:
+                - warn+3
+              # log15's eror, logrus's ERRO, .NET's fail, java.util.logging's
+              # SEVERE, PHP's Recoverable fatal error; klog's E, pino's 50.
               error:
                 - err
+                - eror
+                - erro
+                - fail
+                - severe
+                - recoverable fatal error
+                - e
+                - "50"
+              # syslog's crit, and zap's DPanic (it panics only in development):
+              # ERROR2.
+              error2:
                 - crit
-                - critical
-              # PSR-3 / syslog put alert and emergency above critical, and
-              # neither has a built-in mapping; nginx writes it as [emerg].
-              fatal:
-                - panic
+                - dpanic
+                - error+1
+              # syslog's and PSR-3's alert: ERROR3, an error that asks for
+              # action.
+              error3:
                 - alert
+                - error+2
+              error4:
+                - error+3
+              # A crash, or an application logger's top level: Python's and
+              # .NET's critical, a panic (Go's, PostgreSQL's, logrus's PANI,
+              # zerolog's PNC), logrus's FATA, PHP's Fatal error and Parse
+              # error, syslog's emerg; zerolog's FTL; klog's F, pino's 60.
+              fatal:
+                - critical
+                - panic
+                - pnc
+                - pani
+                - fata
+                - fatal error
+                - parse error
+                - ftl
                 - emerg
                 - emergency
-              info:
-                - notice
+                - f
+                - "60"
+                - error+4
+              fatal2:
+                - error+5
+              fatal3:
+                - error+6
+              fatal4:
+                - error+7
+          # Remove the now-redundant attribute so the value is not duplicated as
+          # an attribute beside the record's own severity.
           - type: remove
             id: remove-severity-attr
             field: attributes.severity_text
+          # Nothing read, on stderr: the router's default, which leaves the
+          # record with no severity. The end of the chain, after the cleanup.
+          - type: noop
+            id: severity-unspecified
       {{- end }}
 
     processors:
+      {{- if .Values.kubeletstats.volumeMetrics.enabled }}
+      # The volume series nobody reads, dropped before they leave the node
+      # (issues #9644, #9842). The volume group reports every volume a pod
+      # mounts, five series each, on every pod: its service account token,
+      # and its configMap, secret and downwardAPI volumes. Those hold a few
+      # small files on a memory-backed filesystem, so their capacity says
+      # nothing about any disk, and they were most of the group's series.
+      # Kept: a claim's volume (k8s.persistentvolumeclaim.name), an emptyDir
+      # and a hostPath, which fill a node's disk, and every volume this
+      # cannot name, among them a generic ephemeral volume's claim, which
+      # OneUptime files under the claim its pod made, `<pod>-<volume>`.
+      #
+      # The receiver gives a volume k8s.volume.type from its pod's spec
+      # (extra_metadata_labels above) for configMap, secret, downwardAPI,
+      # emptyDir, hostPath and persistentVolumeClaim volumes. It gives a
+      # projected or an `ephemeral:` volume none: collector 0.165.0 has no
+      # case for either in its setResourcesFromVolume, and
+      # opentelemetry-collector-contrib#52198 asks for `projected` and
+      # `ephemeral`. So:
+      #   - a volume typed `projected` is dropped by its type, whatever it is
+      #     called, once the collector names it;
+      #   - until then a projected token is told by its name: the service
+      #     account token Kubernetes mounts in every pod
+      #     (kube-api-access-<suffix>), and the tokens the EKS (IRSA, Pod
+      #     Identity), Azure Workload Identity, Istio and Linkerd webhooks
+      #     add. On such a collector a projected volume of any other name is
+      #     still sent;
+      #   - a volume typed `ephemeral` is a claim's, and is kept.
+      #
+      # Twice, once for each name a volume can go by (#10055): the receiver
+      # names it k8s.volume.name and k8s.volume.type, and semantic
+      # conventions now name them k8s.pod.volume.name and k8s.pod.volume.type
+      # (semantic-conventions#4272), which the receiver is to follow,
+      # perhaps sending both names for a while. A volume of either name, or
+      # both, is dropped once, and kept by the same rules; it counts as typed
+      # when either name types it, so a token's name drops only a volume no
+      # name types.
+      #
+      # The same OTTL runs on collector 0.96.0, which --reuse-values keeps.
+      # tests/volume-series-filter_test.yaml pins it, and
+      # Tests/Ops/agent-volume-series-behaviour.sh runs it, on volumes named
+      # both ways.
+      filter/volume-series:
+        error_mode: ignore
+        metrics:
+          metric:
+            - 'resource.attributes["k8s.volume.name"] != nil and resource.attributes["k8s.persistentvolumeclaim.name"] == nil and (resource.attributes["k8s.volume.type"] == "configMap" or resource.attributes["k8s.volume.type"] == "secret" or resource.attributes["k8s.volume.type"] == "downwardAPI" or resource.attributes["k8s.volume.type"] == "projected" or (resource.attributes["k8s.volume.type"] == nil and resource.attributes["k8s.pod.volume.type"] == nil and IsMatch(resource.attributes["k8s.volume.name"], "^(kube-api-access-[a-z0-9]+|aws-iam-token|eks-pod-identity-token|azure-identity-token|istio-token|linkerd-identity-token)$")))'
+            - 'resource.attributes["k8s.pod.volume.name"] != nil and resource.attributes["k8s.persistentvolumeclaim.name"] == nil and (resource.attributes["k8s.pod.volume.type"] == "configMap" or resource.attributes["k8s.pod.volume.type"] == "secret" or resource.attributes["k8s.pod.volume.type"] == "downwardAPI" or resource.attributes["k8s.pod.volume.type"] == "projected" or (resource.attributes["k8s.pod.volume.type"] == nil and resource.attributes["k8s.volume.type"] == nil and IsMatch(resource.attributes["k8s.pod.volume.name"], "^(kube-api-access-[a-z0-9]+|aws-iam-token|eks-pod-identity-token|azure-identity-token|istio-token|linkerd-identity-token)$")))'
+      {{- end }}
+
       # kubelet CPU under the names OneUptime reads. The kubeletstats
       # receiver stopped sending k8s.node.cpu.utilization,
       # k8s.pod.cpu.utilization and container.cpu.utilization in collector
@@ -538,9 +982,14 @@ data:
               - delete_key(attributes, "k8s.container.name") where attributes["oneuptime.k8s.pod_level"] == true
               - delete_key(attributes, "oneuptime.k8s.pod_level")
 
-      # Enrich with K8s metadata
-      k8sattributes:
+      # Enrich with K8s metadata — scoped strictly to pods scheduled on this node
+      # so each DaemonSet collector watches only its own node's pods instead of
+      # caching the entire cluster (prevents O(N^2) apiserver list/watch storms
+      # and DaemonSet OOMs at cluster scale).
+      {{ $k8sAttributes }}:
         auth_type: serviceAccount
+        filter:
+          node_from_env_var: NODE_NAME
         extract:
           metadata:
             - k8s.pod.name
@@ -564,6 +1013,16 @@ data:
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
             {{- include "kubernetes-agent.deploymentConfigPodLabel" . | nindent 12 }}
             {{- end }}
+          {{- if $wantLogs }}
+          # A pod that sends its own logs over OTLP opts out of pod log
+          # collection with the annotation oneuptime.com/pod-logs: "false";
+          # filter/pod-logs-opt-out drops its records, and transform removes
+          # this attribute from everything else.
+          annotations:
+            - tag_name: oneuptime.k8s.pod_logs
+              key: oneuptime.com/pod-logs
+              from: pod
+          {{- end }}
         pod_association:
           - sources:
               - from: resource_attribute
@@ -584,7 +1043,7 @@ data:
             value: {{ include "kubernetes-agent.clusterName" . | quote }}
             action: upsert
           - key: service.name
-            value: "kubernetes-agent-{{ .Values.clusterName }}"
+            value: {{ printf "kubernetes-agent-%s" (include "kubernetes-agent.clusterName" .) | quote }}
             action: upsert
           # Node identity. Every receiver in this collector reads
           # node-local data — /proc and /sys for hostmetrics, this node's
@@ -624,12 +1083,35 @@ data:
               - set(attributes["service.name"], attributes["k8s.deployment.name"]) where attributes["k8s.deployment.name"] != nil and attributes["k8s.deployment.name"] != ""
               - set(attributes["service.name"], attributes["k8s.statefulset.name"]) where attributes["k8s.statefulset.name"] != nil and attributes["k8s.statefulset.name"] != "" and attributes["k8s.deployment.name"] == nil
               - set(attributes["service.name"], attributes["k8s.daemonset.name"]) where attributes["k8s.daemonset.name"] != nil and attributes["k8s.daemonset.name"] != "" and attributes["k8s.deployment.name"] == nil and attributes["k8s.statefulset.name"] == nil
+              {{- if $wantLogs }}
+              - delete_key(attributes, "oneuptime.k8s.pod_logs")
+              {{- end }}
         metric_statements:
           - context: resource
             statements:
               - set(attributes["service.name"], attributes["k8s.deployment.name"]) where attributes["k8s.deployment.name"] != nil and attributes["k8s.deployment.name"] != ""
               - set(attributes["service.name"], attributes["k8s.statefulset.name"]) where attributes["k8s.statefulset.name"] != nil and attributes["k8s.statefulset.name"] != "" and attributes["k8s.deployment.name"] == nil
               - set(attributes["service.name"], attributes["k8s.daemonset.name"]) where attributes["k8s.daemonset.name"] != nil and attributes["k8s.daemonset.name"] != "" and attributes["k8s.deployment.name"] == nil and attributes["k8s.statefulset.name"] == nil
+              {{- if $wantLogs }}
+              - delete_key(attributes, "oneuptime.k8s.pod_logs")
+              {{- end }}
+
+      {{- if $wantLogs }}
+
+      # Pod log collection is opt-out per pod: a pod annotated
+      # oneuptime.com/pod-logs: "false" (read by the k8s attributes processor
+      # above) sends its own logs over OTLP, so its stdout and stderr would
+      # arrive twice - once without the trace, severity and attributes its own
+      # copy carries.
+      # Its records are dropped here, before batch, so they never leave the
+      # node. Only pod logs match: this collector receives no OTLP, and the
+      # audit logs it reads belong to no pod.
+      filter/pod-logs-opt-out:
+        error_mode: ignore
+        logs:
+          log_record:
+            - 'resource.attributes["oneuptime.k8s.pod_logs"] == "false"'
+      {{- end }}
 
       {{- if or (eq (include "kubernetes-agent.logFiltersEnabled" .) "true") (eq (include "kubernetes-agent.metricFiltersEnabled" .) "true") }}
       {{- include "kubernetes-agent.filterProcessor" (dict "root" . "signals" (list "logs" "metrics")) | nindent 6 }}
@@ -637,6 +1119,7 @@ data:
 
       batch:
         send_batch_size: 1024
+        send_batch_max_size: 4096
         timeout: 10s
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
@@ -651,8 +1134,9 @@ data:
         {{- include "kubernetes-agent.memoryLimiter" (.Values.logs.resources.limits.memory | default "512Mi") | nindent 8 }}
 
     exporters:
-      otlphttp:
+      {{ $otlpHttp }}:
         endpoint: "{{ .Values.oneuptime.url }}/otlp"
+        compression: gzip
         headers:
           x-oneuptime-token: "${env:ONEUPTIME_API_KEY}"
         # Bound how much un-exported telemetry can buffer in RAM when the
@@ -684,21 +1168,25 @@ data:
       pipelines:
         metrics:
           receivers:
-            - kubeletstats
+            - {{ $kubeletStats }}
             {{- if .Values.cadvisor.enabled }}
             - prometheus/cadvisor
             {{- end }}
             {{- if eq (include "kubernetes-agent.hostMetricsEnabled" .) "true" }}
-            - hostmetrics
+            - {{ $hostMetrics }}
             {{- end }}
           processors:
             - memory_limiter
+            {{- if .Values.kubeletstats.volumeMetrics.enabled }}
+            # First: a dropped volume series costs nothing further down.
+            - filter/volume-series
+            {{- end }}
             # In this order: the filter clears the way for the copies.
             - filter/cpu-utilization
             - transform/cpu-utilization
             # Around k8sattributes: pod-level telemetry stays pod-level.
             - transform/pod-level-mark
-            - k8sattributes
+            - {{ $k8sAttributes }}
             - transform/pod-level-unmark
             {{- if eq (include "kubernetes-agent.metricFiltersEnabled" .) "true" }}
             # After k8sattributes so namespace conditions can match; before
@@ -707,22 +1195,25 @@ data:
             {{- end }}
             - resource
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
-            - resourcedetection/openshift
+            - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
             - batch
           exporters:
-            - otlphttp
+            - {{ $otlpHttp }}
         {{- if $wantLogs }}
         logs:
           receivers:
-            - filelog
+            - {{ $fileLog }}
             {{- if .Values.auditLogs.enabled }}
-            - filelog/audit
+            - {{ $fileLog }}/audit
             {{- end }}
           processors:
             - memory_limiter
-            - k8sattributes
+            - {{ $k8sAttributes }}
+            # Right after the k8s attributes processor, which reads the
+            # annotation this filter matches.
+            - filter/pod-logs-opt-out
             {{- if eq (include "kubernetes-agent.logFiltersEnabled" .) "true" }}
             # Severity is set by the receiver's operator chain above, so the
             # filter sees a real severity_number by the time it runs here.
@@ -730,11 +1221,11 @@ data:
             {{- end }}
             - resource
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
-            - resourcedetection/openshift
+            - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
             - batch
           exporters:
-            - otlphttp
+            - {{ $otlpHttp }}
         {{- end }}
 {{- end }}

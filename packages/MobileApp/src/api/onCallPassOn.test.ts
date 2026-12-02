@@ -240,6 +240,68 @@ describe("reading the answers", () => {
     ]);
   });
 
+  test("pages: an observer's page is marked as one, and only by a true isObserverPage - a responder's says nothing", () => {
+    const pages: ReturnType<typeof toOnCallPassOnPages> = toOnCallPassOnPages({
+      pages: [
+        { executionLogId: "observer", preview: PREVIEW, isObserverPage: true },
+        { executionLogId: "responder", preview: PREVIEW },
+        { executionLogId: "text", preview: PREVIEW, isObserverPage: "true" },
+        { executionLogId: "one", preview: PREVIEW, isObserverPage: 1 },
+      ],
+    });
+
+    expect(
+      pages.map(
+        (page: { executionLogId: string; isObserverPage?: boolean }) => {
+          return [page.executionLogId, page.isObserverPage];
+        },
+      ),
+    ).toEqual([
+      ["observer", true],
+      ["responder", undefined],
+      ["text", undefined],
+      ["one", undefined],
+    ]);
+    expect(pages[1]).not.toHaveProperty("isObserverPage");
+  });
+
+  test("pages: a page somebody asked for is marked as one, and only by a true isAskedFor - a page again says nothing", () => {
+    const pages: ReturnType<typeof toOnCallPassOnPages> = toOnCallPassOnPages({
+      pages: [
+        {
+          executionLogId: "asked",
+          preview: PREVIEW,
+          isPageAgain: true,
+          isAskedFor: true,
+        },
+        { executionLogId: "again", preview: PREVIEW, isPageAgain: true },
+        {
+          executionLogId: "text",
+          preview: PREVIEW,
+          isPageAgain: true,
+          isAskedFor: "true",
+        },
+      ],
+    });
+
+    expect(
+      pages.map(
+        (page: {
+          executionLogId: string;
+          isPageAgain?: boolean;
+          isAskedFor?: boolean;
+        }) => {
+          return [page.executionLogId, page.isPageAgain, page.isAskedFor];
+        },
+      ),
+    ).toEqual([
+      ["asked", true, true],
+      ["again", true, undefined],
+      ["text", true, undefined],
+    ]);
+    expect(pages[1]).not.toHaveProperty("isAskedFor");
+  });
+
   test("acknowledged: a count of pages again, and anything else is none", () => {
     expect(toAcknowledgedCount({ acknowledged: 2 })).toBe(2);
     expect(toAcknowledgedCount({ acknowledged: 1.7 })).toBe(1);

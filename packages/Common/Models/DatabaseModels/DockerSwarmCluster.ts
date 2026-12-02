@@ -15,6 +15,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -85,11 +86,17 @@ import {
 @Index(["projectId", "isArchived"])
 @TableMetadata({
   tableName: "DockerSwarmCluster",
-  singularName: "DockerSwarm Cluster",
-  pluralName: "DockerSwarm Clusters",
+  singularName: "Docker Swarm Cluster",
+  pluralName: "Docker Swarm Clusters",
+  /*
+   * Was "DockerSwarm Cluster" (#7474): the API, Terraform, the CLI and the
+   * audit log go on calling it so (Common/Utils/ModelApiName).
+   */
+  apiSingularName: "DockerSwarm Cluster",
+  apiPluralName: "DockerSwarm Clusters",
   icon: IconProp.ServerStack,
   tableDescription:
-    "Docker Swarm clusters that are being monitored in this project. Each cluster is auto-discovered when the OneUptime DockerSwarm Agent sends metrics, or can be manually registered.",
+    "Docker Swarm clusters that are being monitored in this project. Each cluster is auto-discovered when the OneUptime Docker Swarm Agent sends metrics, or can be manually registered.",
 })
 @Entity({
   name: "DockerSwarmCluster",
@@ -208,7 +215,7 @@ export default class DockerSwarmCluster extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description:
-      "Name of this DockerSwarm cluster. This is the join key — it must match the docker.swarm.cluster.name OTel resource attribute stamped by the OneUptime DockerSwarm Agent.",
+      "Name of this Docker Swarm cluster. This is the join key — it must match the docker.swarm.cluster.name OTel resource attribute stamped by the OneUptime Docker Swarm Agent.",
     example: "pve-production",
   })
   @Column({
@@ -281,7 +288,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     title: "Description",
-    description: "Friendly description for this DockerSwarm cluster",
+    description: "Friendly description for this Docker Swarm cluster",
     example: "Production Docker Swarm cluster running in US East region",
   })
   @Column({
@@ -317,6 +324,7 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Connection status of the OTel Collector agent (connected or disconnected)",
     example: "connected",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -350,8 +358,9 @@ export default class DockerSwarmCluster extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Agent Version",
     description:
-      "Version of the OneUptime DockerSwarm agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
+      "Version of the OneUptime Docker Swarm agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
     example: "1.0.0",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -386,6 +395,7 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "Docker Engine version reported by the swarm manager this agent talks to.",
     example: "27.3.1",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -418,6 +428,7 @@ export default class DockerSwarmCluster extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When metrics were last received from this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -447,6 +458,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Node Count",
     description: "Cached count of nodes in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -478,6 +490,7 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Ready Node Count",
     description:
       "Cached count of nodes whose status is 'ready' in this cluster. Rendered as 'Nodes X/Y ready' next to nodeCount.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -508,6 +521,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Manager Node Count",
     description: "Cached count of nodes with the manager role in this cluster.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -538,6 +552,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Service Count",
     description: "Cached count of swarm services in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -569,6 +584,7 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Task Count",
     description:
       "Cached count of swarm tasks (service instances) in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -600,6 +616,7 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Running Task Count",
     description:
       "Cached count of tasks in the running state. Rendered as 'Tasks X/Y running' next to taskCount.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -630,6 +647,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Stack Count",
     description: "Cached count of deployed compose stacks in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -661,6 +679,7 @@ export default class DockerSwarmCluster extends BaseModel {
     title: "Network Count",
     description:
       "Cached count of swarm-scoped (overlay) networks in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -924,70 +943,6 @@ export default class DockerSwarmCluster extends BaseModel {
   public archivedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadDockerSwarmCluster,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadDockerSwarmCluster,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1021,6 +976,7 @@ export default class DockerSwarmCluster extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1073,7 +1029,7 @@ export default class DockerSwarmCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Retain Telemetry Data For Days",
     description:
-      "Number of days to retain telemetry data for this DockerSwarm cluster. Leave blank to use the project-wide default.",
+      "Number of days to retain telemetry data for this Docker Swarm cluster. Leave blank to use the project-wide default.",
   })
   @Column({
     type: ColumnType.Number,
@@ -1120,7 +1076,7 @@ export default class DockerSwarmCluster extends BaseModel {
     required: false,
     title: "Telemetry Data Retention Overrides",
     description:
-      "Per-pillar retention overrides for this DockerSwarm cluster (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the DockerSwarm cluster default, then the project's retention settings.",
+      "Per-pillar retention overrides for this Docker Swarm cluster (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the Docker Swarm cluster default, then the project's retention settings.",
   })
   @Column({
     type: ColumnType.JSON,
@@ -1171,6 +1127,7 @@ export default class DockerSwarmCluster extends BaseModel {
     description:
       "When on, OneUptime AI runs read-only commands (docker service ls, service ps, service logs, node ls) on this Docker Swarm cluster, through its Docker Swarm AI agent, while investigating incidents and alerts linked to it, and uses their output, with secret values redacted, as evidence. Nothing is ever changed by an investigation. On by default. Anyone who may edit the Docker Swarm cluster can turn it on or off.",
     defaultValue: true,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1215,6 +1172,7 @@ export default class DockerSwarmCluster extends BaseModel {
       "Disabled: AI never proposes or runs a change on this Docker Swarm cluster. RequireApproval: AI composes a command plan and a human approves it with one click before anything runs. Automatic: safe changes (SafeWrite) run without a human; a riskier change is proposed for approval unless the Docker Swarm cluster's allowlist names its exact shape. BypassApproval: every change the policy allows — safe AND riskier — runs on its own, except what always needs a human. In EVERY mode: Denied commands never run, commands the policy marks requiresHuman always ask, and the agent itself refuses every write unless it was started with ONEUPTIME_AI_ALLOW_WRITES=true (and then only on the targets ONEUPTIME_AI_WRITE_TARGETS allows, never its protected targets). Anyone who may edit the Docker Swarm cluster can lower the mode; raising it needs Project Owner, Project Admin or Edit AI Rule.",
     defaultValue: ResourceAiRemediationMode.Disabled,
     example: ResourceAiRemediationMode.RequireApproval,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -1345,4 +1303,39 @@ export default class DockerSwarmCluster extends BaseModel {
     nullable: true,
   })
   public aiAccessConfiguredAt?: Date = undefined;
+
+  /*
+   * When someone last reset this Docker Swarm cluster's AI agent (Reset
+   * agent, on its AI agent page): the Docker Swarm AI agent's key stopped
+   * working at once, and the agent registers again by itself. Only the
+   * server writes it, as the reset is made, and the reset's audit log entry
+   * names it (issue #6302): the agent's own row is what the agent reports,
+   * which the audit log leaves out.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadDockerSwarmCluster,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "AI Agent Reset At",
+    description:
+      "When this Docker Swarm cluster's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiAgentResetAt?: Date = undefined;
 }

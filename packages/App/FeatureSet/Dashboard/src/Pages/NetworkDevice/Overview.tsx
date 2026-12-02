@@ -25,7 +25,11 @@ import {
   isNetworkQuickActionRequested,
 } from "../../Components/Network/NetworkQuickActions";
 import { getDeviceListRouteForFacet } from "../../Components/NetworkDevice/DeviceListFacetRoute";
-import { DEVICES_WITH_INTERFACES_DOWN_SELECTION } from "../../Components/NetworkDevice/DeviceFacets";
+import { getUnhealthySitesRoute } from "../../Components/NetworkSite/SiteListRoute";
+import {
+  DEVICES_WITH_INTERFACES_DOWN_SELECTION,
+  DOWN_DEVICES_FACET_SELECTION,
+} from "../../Components/NetworkDevice/DeviceFacets";
 import { formatRelativeTime } from "../../Components/Home/HomeRelativeTime";
 import NetworkAlertPolicy from "Common/Models/DatabaseModels/NetworkAlertPolicy";
 import Route from "Common/Types/API/Route";
@@ -44,9 +48,11 @@ import CardGrid from "Common/UI/Components/Card/CardGrid";
 import { CARD_GRID_CENTERED_STATE_CLASS_NAME } from "Common/UI/Components/Card/CardGridLayout";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -60,6 +66,10 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 const RECENT_SCAN_LIMIT: number = 5;
 
@@ -211,7 +221,7 @@ const NetworkOverview: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -234,10 +244,14 @@ const NetworkOverview: FunctionComponent<
    */
   if (fleet.total === 0) {
     return (
-      <NetworkGetStarted
-        enabledAlertPolicyCount={enabledAlertPolicyCount}
-        isAddProbeRequested={isAddProbeRequested}
-      />
+      <div className="space-y-5">
+        <NetworkGetStarted
+          enabledAlertPolicyCount={enabledAlertPolicyCount}
+          isAddProbeRequested={isAddProbeRequested}
+        />
+        {/* What Network shows once a device reports (ProductOnboarding). */}
+        <ProductShowcase product={ProductKey.Network} hidesSteps={true} />
+      </div>
     );
   }
 
@@ -305,10 +319,17 @@ const NetworkOverview: FunctionComponent<
           title="Devices"
           tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.fleetDevices}
           onClick={() => {
+            /*
+             * While any device is down, the red "2 down" is what the tile
+             * is read for: it opens those two, the list's Status chip set
+             * (#9537). Otherwise every device.
+             */
             Navigation.navigate(
-              RouteUtil.populateRouteParams(
-                RouteMap[PageMap.NETWORK_DEVICES] as Route,
-              ),
+              fleet.down > 0
+                ? getDeviceListRouteForFacet(DOWN_DEVICES_FACET_SELECTION)
+                : RouteUtil.populateRouteParams(
+                    RouteMap[PageMap.NETWORK_DEVICES] as Route,
+                  ),
             );
           }}
           value={
@@ -323,7 +344,9 @@ const NetworkOverview: FunctionComponent<
                     fleet.up,
                   )}
                 </span>
-                <span className="text-gray-400"> · </span>
+                <span className="text-gray-400">
+                  <InlineSeparator />
+                </span>
                 <span
                   className={
                     fleet.down > 0
@@ -338,7 +361,9 @@ const NetworkOverview: FunctionComponent<
                 </span>
                 {fleet.pending > 0 && (
                   <Fragment>
-                    <span className="text-gray-400"> · </span>
+                    <span className="text-gray-400">
+                      <InlineSeparator />
+                    </span>
                     <span className="text-gray-500">
                       {translator.translatePlural(
                         {
@@ -383,10 +408,16 @@ const NetworkOverview: FunctionComponent<
           title="Sites"
           tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.fleetSites}
           onClick={() => {
+            /*
+             * While any site is unhealthy, the sites the count says are
+             * (#9596): the Sites page presses its Unhealthy Sites tile.
+             */
             Navigation.navigate(
-              RouteUtil.populateRouteParams(
-                RouteMap[PageMap.NETWORK_SITES] as Route,
-              ),
+              unhealthySiteCount > 0
+                ? getUnhealthySitesRoute()
+                : RouteUtil.populateRouteParams(
+                    RouteMap[PageMap.NETWORK_SITES] as Route,
+                  ),
             );
           }}
           value={
@@ -415,7 +446,7 @@ const NetworkOverview: FunctionComponent<
           }
         />
         <InfoCard
-          title="Endpoints"
+          title="Discovered Devices"
           tooltip={NETWORK_DEVICE_METRIC_DESCRIPTIONS.fleetEndpoints}
           onClick={() => {
             Navigation.navigate(
@@ -476,7 +507,7 @@ const NetworkOverview: FunctionComponent<
                         to={getDeviceRoute(device.id)}
                         className="truncate text-sm font-medium text-gray-900 hover:underline"
                       >
-                        {device.name || "—"}
+                        {device.name || <EmptyValue />}
                       </AppLink>
                       <div className="flex flex-shrink-0 items-center gap-2 text-sm">
                         {device.isDown ? (
@@ -558,7 +589,7 @@ const NetworkOverview: FunctionComponent<
                         to={getSiteRoute(site.id)}
                         className="truncate text-sm font-medium text-gray-900 hover:underline"
                       >
-                        {site.name || "—"}
+                        {site.name || <EmptyValue />}
                       </AppLink>
                       <div className="flex flex-shrink-0 items-center gap-2">
                         {site.siteType && (
@@ -569,6 +600,10 @@ const NetworkOverview: FunctionComponent<
                         {site.statusName && (
                           <Pill
                             text={site.statusName}
+                            isUserContent={isRecordNameAsWritten(
+                              StateListType.MonitorStatus,
+                              site.statusName,
+                            )}
                             color={
                               site.statusColor
                                 ? Color.fromString(site.statusColor)
@@ -592,13 +627,11 @@ const NetworkOverview: FunctionComponent<
            * the (i) says so, and where ping-only devices went.
            */
           title={
-            <span className="inline-flex items-center gap-1.5">
-              {FLEET_BY_VENDOR_TITLE}
-              <InfoTooltip
-                label={FLEET_BY_VENDOR_TITLE}
-                text={NETWORK_DEVICE_METRIC_DESCRIPTIONS.fleetByVendor}
-              />
-            </span>
+            <WordsWithInfoTooltip
+              text={FLEET_BY_VENDOR_TITLE}
+              label={FLEET_BY_VENDOR_TITLE}
+              description={NETWORK_DEVICE_METRIC_DESCRIPTIONS.fleetByVendor}
+            />
           }
           description="What your network is made of, from SNMP-discovered vendor identity."
         >
@@ -720,7 +753,7 @@ const NetworkOverview: FunctionComponent<
                     >
                       <div className="min-w-0">
                         <div className="truncate text-sm font-medium text-gray-900">
-                          {scanName || scan.cidr || "—"}
+                          {scanName || scan.cidr || <EmptyValue />}
                         </div>
                         {secondaryLine && (
                           <div className="truncate text-xs text-gray-500">

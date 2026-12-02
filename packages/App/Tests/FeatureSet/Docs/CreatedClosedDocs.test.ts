@@ -6,6 +6,7 @@ import { StartingStage } from "Common/Utils/StartingStage";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
 
 /*
  * A record created already acknowledged or resolved pages nobody, and one
@@ -140,15 +141,22 @@ describe("the Persian declare page keeps the section in step", () => {
   const text: string = section(page, FA_HEADING);
 
   test("the section is there, with the same field names and the feed line as written", () => {
+    // The fields, as the Persian Dashboard draws them (#7100).
+    for (const label of [
+      "Initial State",
+      "Initial Incident State",
+      "OneUptime AI",
+      "Ask OneUptime AI",
+      "Change Monitor Status to",
+      "Incident Created",
+      "Notify Status Page Subscribers",
+    ]) {
+      expect(text).toContain(`**${drawnDashboardLabel("fa", label)}**`);
+    }
+
+    // The API field, and the feed line in the English the server writes.
     for (const name of [
-      "**Initial State**",
-      "**Initial Incident State**",
       "`currentIncidentStateId`",
-      "**OneUptime AI**",
-      "**Ask OneUptime AI**",
-      "**Change Monitor Status to**",
-      "**Incident Created**",
-      "**Notify Status Page Subscribers**",
       "_No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._",
     ]) {
       expect(text).toContain(name);
@@ -163,7 +171,7 @@ describe("the Persian declare page keeps the section in step", () => {
 
   test("it names the resolved state and every state below it, as the English does", () => {
     expect(text).toContain(
-      "**در وضعیت برطرف‌شده پروژه‌تان یا پس از آن** — **Resolved**",
+      `**در وضعیت برطرف‌شده پروژه‌تان یا پس از آن** — **${drawnDashboardLabel("fa", "Resolved")}**`,
     );
   });
 });
@@ -252,14 +260,14 @@ const ESCALATION_SENTENCES: Record<string, string> = {
   hi: "जो घटना, अलर्ट या एपिसोड पहले से स्वीकार की गई या सुलझाई गई स्थिति में बनाया जाता है — यानी बाद में दर्ज किया जाता है — वह अपनी कोई भी नीति नहीं चलाता: किसी को पेज नहीं किया जाता, और उसका feed नीतियों के नाम के साथ यही बताता है।",
   it: "Un incidente, un avviso o un episodio creato già riconosciuto o risolto — registrato a posteriori — non esegue nessuna delle sue policy: nessuno viene avvisato, e il suo feed lo indica nominandole.",
   ja: "すでに確認済みまたは解決済みの状態で作成されたインシデント、アラート、エピソード（後から記録したもの）は、どのポリシーも実行しません。誰も呼び出されず、そのフィードにポリシー名とともにその旨が記録されます。",
-  ko: "이미 인지됨 또는 해결됨 상태로 생성된 인시던트, 알림, 에피소드(사후에 기록한 것)는 어떤 정책도 실행하지 않습니다. 아무도 호출되지 않으며, 피드에 정책 이름과 함께 그 사실이 남습니다.",
+  ko: "이미 인지됨 또는 해결됨 상태로 생성된 인시던트, 경고, 에피소드(사후에 기록한 것)는 어떤 정책도 실행하지 않습니다. 아무도 호출되지 않으며, 피드에 정책 이름과 함께 그 사실이 남습니다.",
   nl: "Een incident, waarschuwing of episode die al bevestigd of opgelost wordt aangemaakt — achteraf vastgelegd — voert geen enkel beleid uit: niemand wordt opgeroepen, en de feed meldt dat, met de namen van het beleid erbij.",
-  no: "En hendelse, et varsel eller en episode som opprettes allerede bekreftet eller løst — registrert i etterkant — kjører ingen av retningslinjene sine: ingen varsles, og feeden sier det og nevner dem ved navn.",
+  no: "En hendelse, et varsel eller en episode som opprettes allerede bekreftet eller løst — registrert i etterkant — kjører ingen av policyene sine: ingen varsles, og feeden sier det og nevner dem ved navn.",
   pt: "Um incidente, alerta ou episódio criado já confirmado ou resolvido — registrado depois do fato — não executa nenhuma de suas políticas: ninguém é acionado, e o feed dele informa isso, citando-as.",
   ru: "Инцидент, оповещение или эпизод, созданные уже подтверждёнными или устранёнными, — то есть записанные задним числом, — не запускают ни одной своей политики: никого не оповещают, а их Feed сообщает об этом и называет эти политики.",
   sv: "En incident, ett larm eller en episod som skapas redan bekräftad eller löst — registrerad i efterhand — kör ingen av sina policyer: ingen larmas, och dess feed säger det och nämner dem vid namn.",
   "zh-CN":
-    "以已确认或已解决状态创建的事件、告警或片段（即事后补录的）不会执行任何策略：不会呼叫任何人，其 Feed 会记录这一点并列出这些策略。",
+    "以已确认或已解决状态创建的事件、警报或片段（即事后补录的）不会执行任何策略：不会呼叫任何人，其 Feed 会记录这一点并列出这些策略。",
   "zh-TW":
     "以已確認或已解決狀態建立的事件、警示或片段（即事後補登的）不會執行任何策略：不會呼叫任何人，其 Feed 會記下這一點並列出這些策略。",
 };

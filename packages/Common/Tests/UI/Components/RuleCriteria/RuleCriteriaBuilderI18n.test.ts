@@ -21,6 +21,7 @@ import {
   RULE_CRITERIA_SUBJECT_COPY,
   RuleCriteriaSubjectCopy,
 } from "../../../../UI/Components/RuleCriteria/RuleCriteriaSubjectCopy";
+import { DASHBOARD_LANGUAGES } from "../../../Helpers/TranslatedLanguages";
 
 /*
  * The conditions builder is drawn in the dashboard, which looks every string
@@ -50,24 +51,7 @@ const LOCALES_DIR: string = path.join(
   "Locales",
 );
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 type ReadLocaleFunction = (locale: string) => Record<string, string>;
 
@@ -181,15 +165,21 @@ describe("the conditions builder in every dashboard language", () => {
     expect(BUILDER_STRINGS).toContain("Match all");
     expect(BUILDER_STRINGS).toContain("Is in");
     expect(BUILDER_STRINGS).toContain("Applies to");
-    expect(APPLIES_TO_STRINGS).toHaveLength(72);
+    // With the AI rules for savings' two (#11010) and XCP-ng pools' two.
+    expect(APPLIES_TO_STRINGS).toHaveLength(80);
     expect(BUILDER_STRINGS).toContain("All incidents");
     expect(BUILDER_STRINGS).toContain("Only incidents that match conditions");
     expect(BUILDER_STRINGS).toContain("Only data stores that match conditions");
+    // Data Observability's pipeline owner rules name their records (#9527).
+    expect(BUILDER_STRINGS).toContain("Only pipelines that match conditions");
     // App Platforms names the cloud rules' records as it names its rows.
     expect(BUILDER_STRINGS).toContain("All cloud environments");
     expect(BUILDER_STRINGS).toContain(
       "Only cloud environments that match conditions",
     );
+    // Data Security → AI's AI rules are about its issues (#10364).
+    expect(BUILDER_STRINGS).toContain("All issues");
+    expect(BUILDER_STRINGS).toContain("Only issues that match conditions");
     expect(WRITTEN_CRITERIA_NAMES.length).toBeGreaterThan(80);
     expect(WRITTEN_CRITERIA_NAMES).toContain("Incident Title");
     expect(WRITTEN_CRITERIA_NAMES).toContain("Kubernetes Cluster Name");

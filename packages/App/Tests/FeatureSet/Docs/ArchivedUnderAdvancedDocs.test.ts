@@ -44,11 +44,13 @@ function readPage(relativePath: string): string {
 
 /*
  * A bold menu path that ends at an Archived page, such as
- * **Workflows → Archived** or **Inventory → Advanced → Archived**.
+ * **Workflows → Archived** or **Inventory → Advanced → Archived**, whichever
+ * way its arrows point (a Persian page points "←" from a step in Persian
+ * words, #7611).
  */
-const ARCHIVED_MENU_PATH: RegExp = /\*\*([^*\n]*→\s*Archived[^*\n]*)\*\*/g;
+const ARCHIVED_MENU_PATH: RegExp = /\*\*([^*\n]*[→←]\s*Archived[^*\n]*)\*\*/g;
 
-const THROUGH_ADVANCED: RegExp = /(^|→\s*)Advanced\s*→\s*Archived/;
+const THROUGH_ADVANCED: RegExp = /(^|[→←]\s*)Advanced\s*[→←]\s*Archived/;
 
 interface MenuPathMention {
   page: string;
@@ -114,13 +116,15 @@ describe("docs send readers to Archived through Advanced", () => {
     },
   );
 
-  it("the Workflows overview lists Advanced → Archived after Logs → Runs, in the Workflows menu's order", () => {
+  // Runs left its one-entry Logs section for the menu's first section (#9216).
+  it("the Workflows overview lists Advanced → Archived after Runs, in the Workflows menu's order", () => {
     const page: string = readPage("en/workflows/index.md");
-    const logs: number = page.indexOf("- **Logs → Runs**");
+    const runs: number = page.indexOf("- **Runs** — ");
     const archived: number = page.indexOf("- **Advanced → Archived**");
 
-    expect(logs).toBeGreaterThan(-1);
-    expect(archived).toBeGreaterThan(logs);
+    expect(runs).toBeGreaterThan(-1);
+    expect(archived).toBeGreaterThan(runs);
+    expect(page).not.toContain("**Logs → Runs**");
     expect(page).not.toMatch(/^- \*\*Archived\*\*/m);
   });
 

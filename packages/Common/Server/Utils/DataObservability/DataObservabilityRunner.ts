@@ -22,7 +22,6 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import DataStoreService from "../../Services/DataStoreService";
 import QueryHelper from "../../Types/Database/QueryHelper";
-import logger from "../Logger";
 import {
   DATA_OBSERVABILITY_KINDS,
   getCollectorEngineOfKind,
@@ -41,6 +40,7 @@ import TableHealthIngest, {
   IngestStore,
   TableHealthIngestResult,
 } from "./TableHealthIngest";
+import { readSkippedTables } from "../../../Types/DataObservability/SkippedTables";
 
 /*
  * TABLE HEALTH COLLECTED BY ONEUPTIME'S OWN WORKERS.
@@ -66,6 +66,8 @@ export default class DataObservabilityRunner {
         kind: new Includes([...DATA_OBSERVABILITY_KINDS]),
         connectionString: QueryHelper.notNull(),
         scanProbeId: QueryHelper.isNull(),
+        // Read by its Database Agent (#11148), however Data Security samples it.
+        tableHealthDatabaseServerId: QueryHelper.isNull(),
         nextTableHealthCollectionAt: QueryHelper.lessThanEqualToOrNull(now),
       },
       select: { _id: true, projectId: true },
@@ -151,12 +153,14 @@ export default class DataObservabilityRunner {
         connectionString: true,
         scanExclusions: true,
         scanProbeId: true,
+        tableHealthDatabaseServerId: true,
         isTableHealthEnabled: true,
         isArchived: true,
         cloudConnectionId: true,
         cloudAccountNumber: true,
         region: true,
         tableHealthCollectedAt: true,
+        tableHealthSkippedTables: true,
         watchedPaths: true,
       },
       props: { isRoot: true },
@@ -170,8 +174,8 @@ export default class DataObservabilityRunner {
       return null;
     }
 
-    // A probe's store is collected by its probe.
-    if (store.scanProbeId) {
+    // A probe's store is collected by its probe, and a Database Agent's by its agent (#11148).
+    if (store.scanProbeId || store.tableHealthDatabaseServerId) {
       return null;
     }
 
@@ -231,15 +235,18 @@ export default class DataObservabilityRunner {
               return typeof exclusion === "string";
             },
           ),
+          // What the database refused at earlier collections, skipped until each one's next try (#9541).
+          skippedTables: readSkippedTables(
+            store.tableHealthSkippedTables,
+            OneUptimeDate.getCurrentDate(),
+          ),
         },
       );
     } catch (error) {
       const message: string =
         error instanceof Error ? error.message : String(error);
 
-      logger.debug(
-        `Data Observability: collecting store ${store.id.toString()} failed: ${message}`,
-      );
+      // recordFailure logs it, as it does a probe's.
       await TableHealthIngest.recordFailure({
         storeId: store.id,
         error: message,

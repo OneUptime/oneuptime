@@ -41,6 +41,8 @@ import NotFoundException from "../../Types/Exception/NotFoundException";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import { MAINTENANCE_CALENDAR_FILE_NAME } from "../../Types/ScheduledMaintenance/MaintenanceCalendar";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * The HTTP face of the team's calendar link for scheduled maintenance.
@@ -108,7 +110,7 @@ export const PUBLISH_LOCK_NAMESPACE: string =
 export const PUBLISH_LOCK_TIMEOUT_MS: number = 10000;
 
 export const READ_EVERY_EVENT_MESSAGE: string =
-  "You can see only some of this project's scheduled maintenance events, so its calendar link, which shows every event, is not yours to use. Ask a project admin for access to every event.";
+  "You can see only some of this project's maintenance events, so its calendar link, which shows every event, is not yours to use. Ask a Project Admin for access to every event.";
 
 export const NO_TEAM_FEED_MESSAGE: string =
   "This project has no calendar link for scheduled maintenance yet. Publish one first.";
@@ -680,6 +682,7 @@ router.post(
   TEAM_FEED_PUBLISH_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.ScheduledMaintenance),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -746,6 +749,7 @@ router.post(
   TEAM_FEED_ROTATE_ROUTE,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
+  ServerProductRoutes.refuseWhileOff(ProductKey.ScheduledMaintenance),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -780,9 +784,11 @@ router.post(
         props: props,
       });
 
+      // Recorded in the audit log as this person's reset of the link.
       const rotation: CalendarFeedRotation =
         await ScheduledMaintenanceCalendarFeedService.rotateTokenById({
           id: existing.id,
+          props: props,
         });
 
       const feed: ScheduledMaintenanceCalendarFeed | null =

@@ -94,6 +94,17 @@ const BUCKETS: Array<[string, Array<StoredPoint>]> = [
     [{ value: 30, count: 3, sum: 30, min: 2, max: 20 }],
   ],
   [
+    "a histogram point that leaves its optional sum out (#11647)",
+    [{ value: null, count: 10, sum: null, min: null, max: null }],
+  ],
+  [
+    "a histogram point with no sum beside one with its sum",
+    [
+      { value: null, count: 10, sum: null, min: null, max: null },
+      { value: 30, count: 3, sum: 30, min: null, max: null },
+    ],
+  ],
+  [
     "scalar and distribution rows in one bucket",
     [
       { value: 4 },

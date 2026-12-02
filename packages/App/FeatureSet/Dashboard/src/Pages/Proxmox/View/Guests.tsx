@@ -11,6 +11,7 @@ import {
 } from "../Utils/ProxmoxResourceUtils";
 import { sortProxmoxGuests } from "../Utils/ProxmoxPartFacts";
 import {
+  PROXMOX_GUEST_DISK_COLUMNS,
   getProxmoxGuestColumns,
   toProxmoxListResource,
 } from "../../../Components/Proxmox/ProxmoxResourceColumns";
@@ -21,7 +22,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import OneUptimeDate from "Common/Types/Date";
@@ -69,7 +70,7 @@ const ProxmoxClusterGuests: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -97,6 +98,7 @@ const ProxmoxClusterGuests: FunctionComponent<
         age: PROXMOX_METRIC_DESCRIPTIONS.guestsTableUptime,
       }}
       tableIdPrefix="proxmox"
+      storageUsageColumns={PROXMOX_GUEST_DISK_COLUMNS}
       emptyMessage="No guests reported yet. Make sure the Proxmox agent is sending metrics."
       columns={getProxmoxGuestColumns({
         rows: rows,

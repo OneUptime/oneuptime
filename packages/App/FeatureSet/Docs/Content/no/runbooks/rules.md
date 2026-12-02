@@ -1,6 +1,6 @@
 # Runbook-regler
 
-Runbook-regler starter runbooks automatisk når en **hendelse**, et **varsel** eller en **planlagt vedlikeholdshendelse** opprettes, så ingen må huske å kjøre dem midt i et driftsavbrudd. Hvert produkt har sin egen regelside i menyen **Regler**:
+Runbook-regler starter runbooks automatisk når en **hendelse**, et **varsel** eller en **vedlikeholdshendelse** opprettes, så ingen må huske å kjøre dem midt i et driftsavbrudd. Hvert produkt har sin egen regelside i menyen **Regler**:
 
 - Hendelser → Regler → **Runbook-regler**
 - Varsler → Regler → **Runbook-regler**
@@ -35,21 +35,21 @@ Når en regel utløses, skjer dette for hvert runbook den peker på:
 1. Runbooket lastes inn.
 2. Trinnene kopieres som et **øyeblikksbilde** over på en ny runbook-kjøring.
 3. Kjøringen settes i køen til runbook-workeren.
-4. Kjøringen knyttes til kildeenheten: den vises på siden **Runbooks** for hendelsen, varselet eller den planlagte vedlikeholdshendelsen og i runbookets liste **Kjøringer**.
+4. Kjøringen knyttes til kildeenheten: den vises på siden **Runbooks** for hendelsen, varselet eller vedlikeholdshendelsen og i runbookets liste **Kjøringer**.
 
 Du ser alle kjøringer, startet av en regel eller ikke, under **Runbooks → Kjøringer**, filtrert etter status, runbook eller startdato.
 
 ## Før du begynner
 
 - **Et runbook som kan kjøre.** Det må ha minst ett trinn og **Kjør dette runbooket** slått på på siden **Innstillinger**. Se [Skrive et runbook](/docs/runbooks/authoring).
-- **Tillatelse til å administrere regler.** Project Owner, Project Admin og Runbook Admin oppretter runbook-regler, det samme gjør alle med tillatelsen **Create Runbook Rule**.
+- **Tillatelse til å administrere regler.** Prosjekteier, Prosjektadministrator og Runbook-administrator oppretter runbook-regler, det samme gjør alle med tillatelsen **Create Runbook Rule**.
 
 ## Opprett en runbook-regel
 
 :::steps
 ### Åpne Runbook-regler
 
-I **Hendelser**, **Varsler** eller **Planlagt vedlikehold** åpner du **Regler → Runbook-regler** og klikker **Opprett Runbook Rule**.
+I **Hendelser**, **Varsler** eller **Planlagt vedlikehold** åpner du **Regler → Runbook-regler** og klikker **Opprett Runbook-regel**.
 
 ### Legg til betingelser
 
@@ -57,7 +57,7 @@ Under **Treff** starter **Gjelder for** på hver ny begivenhet av denne typen, f
 
 ### Velg runbooks
 
-Under **Runbooks** velger du ett eller flere **Runbooks å starte**. Regelens **Navn** følger dem, for eksempel "Kjør Database failover", til du skriver inn ditt eget, og en **Beskrivelse** venter under **Flere felt**. Klikk **Opprett Runbook Rule**. Regelen er aktiv så snart den er opprettet, og vises i listen med statusen **Aktivert**.
+Under **Runbooks** velger du ett eller flere **Runbooks å starte**. Regelens **Navn** følger dem, for eksempel "Kjør Database failover", til du skriver inn ditt eget, og en **Beskrivelse** venter under **Flere felt**. Klikk **Opprett Runbook-regel**. Regelen er aktiv så snart den er opprettet, og vises i listen med statusen **Aktivert**.
 :::
 
 ## Hvordan en regel er bygd opp
@@ -72,17 +72,17 @@ Under **Runbooks** velger du ett eller flere **Runbooks å starte**. Regelens **
 
 ## Betingelser
 
-Hver betingelse sammenligner én ting ved hendelsen, varselet eller den planlagte vedlikeholdshendelsen med en verdi du angir. En runbook-regel tilbyr de samme kriteriene som produktets andre regler: en runbook-regel for hendelser treffer på det samme som en personvern- eller vaktregel for hendelser.
+Hver betingelse sammenligner én ting ved hendelsen, varselet eller vedlikeholdshendelsen med en verdi du angir. En runbook-regel tilbyr de samme kriteriene som produktets andre regler: en runbook-regel for hendelser treffer på det samme som en personvern- eller vaktregel for hendelser.
 
 | Kriterium | Hva det kontrollerer |
 | --- | --- |
-| **Monitorer** | Monitorene hendelsen eller den planlagte vedlikeholdshendelsen berører, eller monitoren som utløste varselet. |
-| **Hendelse Alvorligheter** / **Varsel Alvorligheter** | Alvorlighetsgraden til hendelsen eller varselet. Planlagte vedlikeholdshendelser har ingen alvorlighetsgrad, så reglene deres tilbyr det ikke. |
+| **Monitorer** | Monitorene hendelsen eller vedlikeholdshendelsen berører, eller monitoren som utløste varselet. |
+| **Alvorlighetsgrader for hendelser** / **Alvorlighetsgrader for varsler** | Alvorlighetsgraden til hendelsen eller varselet. Vedlikeholdshendelser har ingen alvorlighetsgrad, så reglene deres tilbyr det ikke. |
 | **Hendelsesetiketter** / **Varseletiketter** | Etikettene på selve hendelsen, varselet eller vedlikeholdshendelsen (for planlagt vedlikehold heter kriteriet også **Hendelsesetiketter**), inkludert dem etikettregler la til ved opprettelsen. |
-| **Overvåkingsetiketter** | Etikettene på monitorene. Gi monitorene dine etiketten `production` eller `staging` for å kjøre et runbook bare i ett miljø. |
+| **Monitoretiketter** | Etikettene på monitorene. Gi monitorene dine etiketten `production` eller `staging` for å kjøre et runbook bare i ett miljø. |
 | **Hendelsestittel** / **Varseltittel** | Tittelen (også for planlagt vedlikehold, der dashbordet bruker **Hendelsestittel**). |
 | **Hendelsesbeskrivelse** / **Varselbeskrivelse** | Beskrivelsen (også for planlagt vedlikehold, der dashbordet bruker samme betegnelse). |
-| **Overvåkingsnavn** / **Overvåkingsbeskrivelse** | Navnet eller beskrivelsen til monitorene. |
+| **Monitornavn** / **Monitorbeskrivelse** | Navnet eller beskrivelsen til monitorene. |
 
 Velg en operator for hver betingelse:
 
@@ -95,10 +95,10 @@ Med to eller flere betingelser velger du **Samsvar med alle** (hver betingelse m
 
 - En regel uten betingelser gjelder hver begivenhet av sin type (en global "kjør alltid"-regel).
 - Flere regler kan treffe samme begivenhet. Hvert treff utløses, og unionen av runbookene deres kjører: hvert runbook får sin egen kjøring, og et runbook som to regler som treffer peker på, kjører én gang.
-- Monitorbetingelser kontrolleres én monitor om gangen. Med **Samsvar med alle** krever "**Overvåkingsnavn** inneholder `api`" og "**Overvåkingsetiketter** har en av _Production_" én monitor som oppfyller begge, ikke én monitor for hver.
+- Monitorbetingelser kontrolleres én monitor om gangen. Med **Samsvar med alle** krever "**Monitornavn** inneholder `api`" og "**Monitoretiketter** har en av _Production_" én monitor som oppfyller begge, ikke én monitor for hver.
 - Runbook-regler kjører etter etikettregler, så en etikett som en etikettregel setter på en ny hendelse, et nytt varsel eller en ny begivenhet, kan starte et runbook.
 - En hendelse eller et varsel som opprettes allerede løst, starter ingen runbooks: det var over før det ble registrert. Se [Erklært allerede bekreftet eller løst](/docs/incidents/declaring-incidents#erklært-allerede-bekreftet-eller-løst).
-- En betingelse på et annet produkts alvorlighetsgrad — for eksempel **Varsel Alvorligheter** i en hendelsesregel — kan aldri bli sann, så API-et nekter å lagre den.
+- En betingelse på et annet produkts alvorlighetsgrad — for eksempel **Alvorlighetsgrader for varsler** i en hendelsesregel — kan aldri bli sann, så API-et nekter å lagre den.
 - Regler evalueres én gang, når begivenheten opprettes. Å redigere tittelen, alvorlighetsgraden eller etikettene til en hendelse senere utløser ikke reglene på nytt.
 
 ## Eksempler
@@ -136,7 +136,7 @@ Conditions:  (none)
 Runbooks:    [Capture pre-incident state]
 ```
 
-Utløses ved hver hendelse: nyttig for å registrere øyeblikksbilder av systemets tilstand, metrikker og lignende til postmortem.
+Utløses ved hver hendelse: nyttig for å registrere øyeblikksbilder av systemets tilstand, målinger og lignende til postmortem.
 
 ## Deaktiverte runbooks
 
@@ -165,7 +165,7 @@ Regler ser begivenheten slik den ble opprettet, med etikettene etikettregler la 
 :::
 
 :::details API-et avviser en regel med "can only be used by"
-Et alvorlighetskriterium hører til ett produkt. **Varsel Alvorligheter** i en hendelsesregel, eller **Hendelse Alvorligheter** i en varselregel, kunne aldri treffe, så regelen avvises med en melding som "Alert Severities can only be used by alert runbook rules." Fjern den betingelsen. Dashbordet tilbyr bare hvert produkts egne kriterier.
+Et alvorlighetskriterium hører til ett produkt. **Alvorlighetsgrader for varsler** i en hendelsesregel, eller **Alvorlighetsgrader for hendelser** i en varselregel, kunne aldri treffe, så regelen avvises med en melding som "Alert Severities can only be used by alert runbook rules." Fjern den betingelsen. Dashbordet tilbyr bare hvert produkts egne kriterier.
 :::
 
 ## Neste steg

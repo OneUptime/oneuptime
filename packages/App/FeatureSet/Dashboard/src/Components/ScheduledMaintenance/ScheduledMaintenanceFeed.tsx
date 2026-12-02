@@ -104,6 +104,8 @@ export const SCHEDULED_MAINTENANCE_FEED_KINDS: Record<
     SHARED_FEED_ENTRY_KINDS.LabelRuleExecuted,
   [ScheduledMaintenanceFeedEventType.ChannelMemberAdded]:
     SHARED_FEED_ENTRY_KINDS.ChannelMemberAdded,
+  [ScheduledMaintenanceFeedEventType.PublicNoteApproval]:
+    SHARED_FEED_ENTRY_KINDS.PublicNoteApproval,
 };
 
 export const SCHEDULED_MAINTENANCE_FEED_ICONS: Record<
@@ -301,7 +303,7 @@ const ScheduledMaintenanceFeedElement: FunctionComponent<ComponentProps> = (
           noItemsMessage={getFeedNoItemsMessage({
             options: feedOptions.options,
             noItemsMessage:
-              "Nothing has happened to this scheduled maintenance event yet.",
+              "Nothing has happened to this maintenance event yet.",
           })}
           sortOrder={feedOptions.options.sortOrder}
         />

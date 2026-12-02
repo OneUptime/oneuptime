@@ -14,8 +14,10 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  *
  * Now Create asks for the name, with the description and the labels under
  * More fields, and opens the new page's Overview. While the page shows no
- * monitors, its Overview starts with that one next step (Add Monitors, which
- * opens its Resources page).
+ * monitors, its Overview starts with that one next step: Add Monitors, which
+ * opens the dialog that puts them on the page right there, beside the link
+ * to the page (#7466). It opened the page's Resources page, where a second
+ * Add opened the picker, and the link was back on the Overview.
  *
  * The link card showed one address, the page's address on OneUptime's own
  * domain, whatever custom domains the page had. It now lists every address
@@ -33,6 +35,14 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 export const StatusPageOverviewCopy: {
   // The create form and the details card's Edit dialog.
   namePlaceholder: string;
+  /*
+   * The page's own description is your team's: visitors never see it. It
+   * was "Description", one of three a status page had - beside the
+   * Branding page's search engine description and the intro text visitors
+   * read (#9130) - so it is titled "Internal Description" and says whose
+   * it is.
+   */
+  descriptionHelp: string;
   descriptionPlaceholder: string;
   // The link card, first on the Overview.
   linkCardTitle: string;
@@ -45,9 +55,15 @@ export const StatusPageOverviewCopy: {
   firstStepTitle: string;
   firstStepDescription: string;
   firstStepReaderDescription: string;
+  // Its button, and the title of the dialog it opens.
   firstStepButton: string;
+  // What the toast that says they were added offers next.
+  viewStatusPage: string;
 } = {
   namePlaceholder: translationKey("e.g., Acme Status"),
+  descriptionHelp: translationKey(
+    "Only your team sees this. Visitors read the intro text, set on Branding.",
+  ),
   descriptionPlaceholder: translationKey("e.g., For customers in Europe"),
   linkCardTitle: translationKey("Status Page Link"),
   linkCardDescription: translationKey("Where visitors find your status page."),
@@ -66,6 +82,7 @@ export const StatusPageOverviewCopy: {
     "Visitors see no status here until monitors are added on its Resources page.",
   ),
   firstStepButton: translationKey("Add Monitors"),
+  viewStatusPage: translationKey("View Status Page"),
 };
 
 // The link card's body, where the addresses and Copy link are.

@@ -68,42 +68,45 @@ export const ROLE_NAMES: ReadonlyArray<string> = [
 
 /*
  * The workflow builder's components for the maintenance models: their
- * titles are made from each model's name (BaseModelComponent), in English,
- * so every language writes them as the English does.
+ * titles are made from each model's name (BaseModelComponent). The builder
+ * draws them in the reader's words (#8708), so a translation names each as
+ * its builder draws it (drawnStepName), and the English as written.
  */
 export const WORKFLOW_COMPONENTS: ReadonlyArray<string> = [
-  "On Create Scheduled Maintenance Event",
-  "On Update Scheduled Maintenance Event",
-  "On Create or Update Scheduled Maintenance Event",
-  "On Delete Scheduled Maintenance Event",
-  "Create One Scheduled Maintenance Event",
-  "Update One Scheduled Maintenance Event",
+  "On Create Maintenance Event",
+  "On Update Maintenance Event",
+  "On Create or Update Maintenance Event",
+  "On Delete Maintenance Event",
+  "Create One Maintenance Event",
+  "Update One Maintenance Event",
 ];
 
 /*
  * Bold words every language writes as the English does, by page: the
- * permissions' titles, the workflow components and the model a component is
- * named after, and the "⋯" that opens a menu. (A built-in role's name reads
- * in the page's language, as its Dashboard draws it.)
+ * permissions' titles, the model a workflow component is named after, and
+ * the "⋯" that opens a menu. The workflow components are listed here too,
+ * and a translation writes them as its builder draws them (keptWords). (A
+ * built-in role's name reads in the page's language, as its Dashboard draws
+ * it.)
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [MAINTENANCE_OVERVIEW]: ["Create One Scheduled Maintenance Event", "⋯"],
+    [MAINTENANCE_OVERVIEW]: ["Create One Maintenance Event", "⋯"],
     [CREATING_EVENTS]: [
       "Create Scheduled Maintenance",
-      "On Create Scheduled Maintenance Event",
-      "Create One Scheduled Maintenance Event",
+      "On Create Maintenance Event",
+      "Create One Maintenance Event",
     ],
     [MAINTENANCE_STATES]: ["⋯"],
     [TEMPLATES_AND_RECURRING]: [],
     [RULES_AND_SETTINGS]: [
-      "On Create Scheduled Maintenance Event",
-      "On Update Scheduled Maintenance Event",
-      "On Create or Update Scheduled Maintenance Event",
-      "On Delete Scheduled Maintenance Event",
+      "On Create Maintenance Event",
+      "On Update Maintenance Event",
+      "On Create or Update Maintenance Event",
+      "On Delete Maintenance Event",
       "Scheduled Maintenance State Timeline",
-      "Create One Scheduled Maintenance Event",
-      "Update One Scheduled Maintenance Event",
+      "Create One Maintenance Event",
+      "Update One Maintenance Event",
       "Create Scheduled Maintenance Owner Rule",
     ],
     // The + a day of the calendar shows, and the list's menu.
@@ -117,6 +120,11 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
  */
 export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [MAINTENANCE_OVERVIEW]: [
+    /*
+     * The comparison table's first row. A data store's compliance fact is
+     * titled by a key of its own, "What it is (store identity)", so the bare
+     * phrase is no label of the Dashboard and the row is worded freely.
+     */
     "What it is",
     "Its monitors",
     "How it moves on",
@@ -129,6 +137,12 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Chat.",
     "Code.",
     "Its monitors are not checked.",
+    /*
+     * A status page's words for a day the event's pause left out of uptime
+     * (#11433): each language names it as its status page labels the day's
+     * bar (TelemetryMonitorAndStatusPageDocsFacts).
+     */
+    "paused for scheduled maintenance",
     "Its other resources stay quiet.",
     "Network sites and SLOs hold back.",
     "Your status pages show it.",
@@ -150,6 +164,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Until then, subscribers hear nothing.",
     "Its page says so.",
     "Change it, or publish right away.",
+    // What its Edit and its details say of its status pages (#9974).
+    "What its status pages do.",
   ],
   [MAINTENANCE_STATES]: [
     "The clock",
@@ -157,7 +173,6 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "The timeline",
     "A list row",
     "Bulk change",
-    "Chat",
     "The API",
     "Its monitors stop being checked",
     "Its status pages list it as in progress",
@@ -170,7 +185,16 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Archived states are listed apart",
     "The four built-in states can't be archived",
   ],
-  [TEMPLATES_AND_RECURRING]: ["Your plan.", "Your role."],
+  [TEMPLATES_AND_RECURRING]: [
+    "Your plan.",
+    "Your role.",
+    // The days a recurring template's events work out differently (#10037).
+    "A day the month does not have.",
+    "The night the clocks go forward.",
+    "The night the clocks go back.",
+    "Every few hours.",
+    "A time zone without daylight saving time.",
+  ],
   [RULES_AND_SETTINGS]: [
     "A rule can inherit.",
     "A new rule has to add something",
@@ -179,14 +203,15 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
 };
 
 /*
- * Labels whose Dashboard key ends in a space: the event form's status page
- * field is titled "Show event on these status pages " in the code, so the
- * locales key it with the space, and draw it with one. A page names it
- * without the space, drawn as the locale words the key, trimmed.
+ * Bold words that are Dashboard labels by coincidence, but are prose where
+ * the English page uses them, so each translation words them freely.
  */
-export const LABELS_KEYED_WITH_A_SPACE: ReadonlyArray<string> = [
-  "Show event on these status pages",
-];
+export const PROSE_LABELS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  [MAINTENANCE_STATES]: [
+    // Slack and Microsoft Teams chat buttons, not the Dashboard's Chat label.
+    "Chat",
+  ],
+};
 
 /*
  * The server's own words a page quotes: the refusals of a move up the list

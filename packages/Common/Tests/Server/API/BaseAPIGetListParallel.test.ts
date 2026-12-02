@@ -101,6 +101,28 @@ jest.mock(
         getTableColumnMetadata: jest.fn().mockImplementation(() => {
           return null;
         }),
+        /*
+         * BaseAPI asks every model whether its rows make up an ordered list
+         * (Types/Database/MoveInList) before it adds the move route. This
+         * table's make up none, so it has no move route.
+         */
+        getListOrder: jest.fn().mockImplementation(() => {
+          return null;
+        }),
+        /*
+         * Modules BaseAPI loads read a model's permission lists when they
+         * load: Data Security's issue groups take who may read them from
+         * DataSecurityIssue's read list (DataSecurityIssueGroups), and Ask
+         * AI's Data Security actions take who may apply a decision to
+         * similar findings from DataStoreFinding's update list
+         * (DataSecurityButtons) and who may change a store's owners from
+         * its owner rows' create and delete lists
+         * (DataSecurityStoreActionTools). This table's lists name no one.
+         */
+        createRecordPermissions: [],
+        readRecordPermissions: [],
+        updateRecordPermissions: [],
+        deleteRecordPermissions: [],
       };
     });
   },
@@ -187,6 +209,7 @@ type ServiceStub = {
   findBy: jest.Mock;
   countBy: jest.Mock;
   onBeforeFind?: (...args: Array<unknown>) => Promise<unknown>;
+  supportsParallelListCount?: boolean;
 };
 
 /*
@@ -291,7 +314,7 @@ describe("BaseAPI.getList findBy/countBy parallel dispatch", () => {
       countDeferred.resolve(count);
       await pending;
 
-      // Same envelope as before: (req, res, list, count, entityType).
+      // Same envelope as before: (req, res, list, count, entityType, options).
       expect(Response.sendEntityArrayResponse).toHaveBeenCalledTimes(1);
       expect(Response.sendEntityArrayResponse).toHaveBeenCalledWith(
         request,
@@ -299,6 +322,7 @@ describe("BaseAPI.getList findBy/countBy parallel dispatch", () => {
         list,
         count,
         BaseModel,
+        { retiredColumns: [] },
       );
     });
 
@@ -494,6 +518,7 @@ describe("BaseAPI.getList findBy/countBy parallel dispatch", () => {
         list,
         count,
         BaseModel,
+        { retiredColumns: [] },
       );
     });
 
@@ -515,6 +540,116 @@ describe("BaseAPI.getList findBy/countBy parallel dispatch", () => {
       );
       expect(service.countBy).not.toHaveBeenCalled();
       expect(Response.sendEntityArrayResponse).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("supportsParallelListCount explicit opt-in & opt-out", () => {
+    it("runs findBy and countBy in parallel when supportsParallelListCount is true even with an overridden onBeforeFind", async () => {
+      const service: ServiceStub = createServiceStub();
+      service.onBeforeFind = jest.fn() as unknown as (
+        ...args: Array<unknown>
+      ) => Promise<unknown>;
+      service.supportsParallelListCount = true;
+
+      const api: BaseAPI<BaseModel, DatabaseService<BaseModel>> = createApi(
+        service,
+      );
+      const findDeferred: Deferred<Array<BaseModel>> =
+        createDeferred<Array<BaseModel>>();
+      const countDeferred: Deferred<PositiveNumber> =
+        createDeferred<PositiveNumber>();
+
+      service.findBy.mockReturnValue(findDeferred.promise);
+      service.countBy.mockReturnValue(countDeferred.promise);
+
+      const pending: Promise<void> = api.getList(createListRequest(), res);
+      await flushMicrotasks();
+
+      expect(service.findBy).toHaveBeenCalledTimes(1);
+      expect(service.countBy).toHaveBeenCalledTimes(1);
+
+      findDeferred.resolve([]);
+      countDeferred.resolve(new PositiveNumber(5));
+      await pending;
+    });
+
+    it("serializes findBy and countBy when supportsParallelListCount is explicitly false", async () => {
+      const service: ServiceStub = createServiceStub();
+      service.supportsParallelListCount = false;
+
+      const api: BaseAPI<BaseModel, DatabaseService<BaseModel>> = createApi(
+        service,
+      );
+      const findDeferred: Deferred<Array<BaseModel>> =
+        createDeferred<Array<BaseModel>>();
+      const countDeferred: Deferred<PositiveNumber> =
+        createDeferred<PositiveNumber>();
+
+      service.findBy.mockReturnValue(findDeferred.promise);
+      service.countBy.mockReturnValue(countDeferred.promise);
+
+      const pending: Promise<void> = api.getList(createListRequest(), res);
+      await flushMicrotasks();
+
+      expect(service.findBy).toHaveBeenCalledTimes(1);
+      expect(service.countBy).not.toHaveBeenCalled();
+
+      findDeferred.resolve([]);
+      countDeferred.resolve(new PositiveNumber(0));
+      await pending;
+      expect(service.countBy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("skipCount option in BaseAPI.getList", () => {
+    it("skips countBy and returns count 0 when req.body.skipCount is true", async () => {
+      const service: ServiceStub = createServiceStub();
+      const api: BaseAPI<BaseModel, DatabaseService<BaseModel>> = createApi(
+        service,
+      );
+
+      const list: Array<BaseModel> = [
+        { id: "row-1" },
+      ] as unknown as Array<BaseModel>;
+      service.findBy.mockResolvedValue(list);
+      service.countBy.mockResolvedValue(new PositiveNumber(99));
+
+      const request: OneUptimeRequest = createListRequest({
+        skipCount: true,
+      });
+      await api.getList(request, res);
+
+      expect(service.findBy).toHaveBeenCalledTimes(1);
+      expect(service.countBy).not.toHaveBeenCalled();
+      expect(Response.sendEntityArrayResponse).toHaveBeenCalledWith(
+        request,
+        res,
+        list,
+        new PositiveNumber(0),
+        BaseModel,
+        { retiredColumns: [] },
+      );
+    });
+
+    it("skips countBy when req.query.skipCount is 'true'", async () => {
+      const service: ServiceStub = createServiceStub();
+      const api: BaseAPI<BaseModel, DatabaseService<BaseModel>> = createApi(
+        service,
+      );
+
+      service.findBy.mockResolvedValue([]);
+      service.countBy.mockResolvedValue(new PositiveNumber(10));
+
+      const request: OneUptimeRequest = {
+        query: { skipCount: "true" },
+        headers: {},
+        body: {},
+      } as unknown as OneUptimeRequest;
+
+      await api.getList(request, res);
+
+      expect(service.findBy).toHaveBeenCalledTimes(1);
+      expect(service.countBy).not.toHaveBeenCalled();
     });
   });
 });

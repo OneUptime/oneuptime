@@ -15,15 +15,15 @@ Dashboards folgen den [Berechtigungen](/docs/permissions/index) Ihres Projekts. 
 
 | Um | Braucht es |
 | --- | --- |
-| Dashboards zu lesen | `ReadDashboard` oder eine Projektrolle: Project Owner, Project Admin, Project Member, Viewer oder eine Settings-Rolle |
-| Dashboards zu erstellen | `CreateDashboard`, Project Owner oder Project Admin |
-| Ein Dashboard zu ändern: seine Widgets, Variablen, Freigabe, sein Branding, und es zu archivieren | `EditDashboard`, Project Owner oder Project Admin |
-| Ein Dashboard zu löschen | `DeleteDashboard`, Project Owner oder Project Admin |
-| Eigentümer hinzuzufügen und zu entfernen | Die Berechtigungen für Dashboard-Eigentümer, Project Owner, Project Admin oder Project Member |
-| Eigene Domains hinzuzufügen und zu ändern | Die Berechtigungen für Dashboard-Domains, Project Owner, Project Admin, Project Member, Settings Admin oder Settings Member |
-| Eigentümer- und Beschriftungsregeln zu erstellen | Die Berechtigungen für Regeln, Project Owner oder Project Admin |
+| Dashboards zu lesen | `ReadDashboard` oder eine Projektrolle: Projektinhaber, Projektadministrator, Projektmitglied, Betrachter oder eine Settings-Rolle |
+| Dashboards zu erstellen | `CreateDashboard`, Projektinhaber oder Projektadministrator |
+| Ein Dashboard zu ändern: seine Widgets, Variablen, Freigabe, sein Branding, und es zu archivieren | `EditDashboard`, Projektinhaber oder Projektadministrator |
+| Ein Dashboard zu löschen | `DeleteDashboard`, Projektinhaber oder Projektadministrator |
+| Eigentümer hinzuzufügen und zu entfernen | Die Berechtigungen für Dashboard-Eigentümer, Projektinhaber, Projektadministrator oder Projektmitglied |
+| Eigene Domains hinzuzufügen und zu ändern | Die Berechtigungen für Dashboard-Domains, Projektinhaber, Projektadministrator, Projektmitglied, Einstellungs-Administrator oder Einstellungs-Mitglied |
+| Eigentümer- und Beschriftungsregeln zu erstellen | Die Berechtigungen für Regeln, Projektinhaber oder Projektadministrator |
 
-Ein Project Member liest also jedes Dashboard, braucht aber `CreateDashboard` und `EditDashboard`, um welche zu bauen. Lesen, Bearbeiten und Löschen lassen sich jeweils auf die Dashboards beschränken, die einem Team gehören, oder auf Dashboards mit bestimmten Beschriftungen: siehe [Geltungsbereich: wie weit eine Erlaubnis reicht](/docs/permissions/index#geltungsbereich-wie-weit-eine-erlaubt-berechtigung-reicht).
+Ein Projektmitglied liest also jedes Dashboard, braucht aber `CreateDashboard` und `EditDashboard`, um welche zu bauen. Lesen, Bearbeiten und Löschen lassen sich jeweils auf die Dashboards beschränken, die einem Team gehören, oder auf Dashboards mit bestimmten Beschriftungen: siehe [Geltungsbereich: wie weit eine Erlaubnis reicht](/docs/permissions/index#geltungsbereich-wie-weit-eine-erlaubt-berechtigung-reicht).
 
 Vergeben Sie sie auf der Seite **Berechtigungen** eines Teams: Öffnen Sie **Produkte → Teams** und wählen Sie das Team.
 
@@ -60,6 +60,7 @@ Wer ein Dashboard außerhalb des Projekts sehen kann, ist eine einzige Wahl auf 
 1. **Nur Personen in diesem Projekt** (Standard) — Das Dashboard hat keinen öffentlichen Link; seine öffentliche Adresse zeigt eine Seite „nicht gefunden“.
 2. **Alle mit dem Link** — Wer den öffentlichen Link hat, kann es sehen, ohne sich anzumelden.
 3. **Alle mit dem Link und einem Passwort** — Besucher geben ein Passwort ein, bevor das Dashboard erscheint.
+4. **Nur angemeldete Personen** — nur die privaten Benutzer, die Sie einladen, und die Personen, die Ihr Single Sign-On einlässt, sehen es, sobald sie sich angemeldet haben.
 
 Unter **Weitere Einstellungen** auf derselben Seite weist die **IP-Zulassungsliste** (Tarif Scale) Anfragen an den öffentlichen Link von jeder IP-Adresse ab, die nicht darauf steht. Die am stärksten abgeschottete öffentliche Einrichtung ist **Alle mit dem Link und einem Passwort** mit einer IP-Zulassungsliste — nützlich für Partnerportale, bei denen Sie beide Schichten wollen.
 
@@ -90,13 +91,13 @@ flowchart TB
     R -->|"Löschen"| X
 ```
 
-Um ein Dashboard zu archivieren, öffnen Sie es, gehen Sie zu seiner Seite **Einstellungen** und klicken Sie auf **Archivieren**. Um mehrere zu archivieren, wählen Sie sie in der Liste **Dashboards** aus und wählen **Archivieren**. Um eines zurückzuholen, öffnen Sie **Dashboards → Erweitert → Archiviert**, wählen es aus und wählen **Aus Archiv entfernen**, oder öffnen Sie es und klicken Sie auf **Aus Archiv entfernen** im Banner oben auf seinen Seiten.
+Um ein Dashboard zu archivieren, öffnen Sie es, gehen Sie zu seiner Seite **Einstellungen** und klicken Sie auf **Archivieren**. Um mehrere zu archivieren, wählen Sie sie in der Liste **Dashboards** aus und wählen **Archivieren**. Um eines zurückzuholen, öffnen Sie **Dashboards → Erweitert → Archiviert**, wählen es aus und wählen **Aus dem Archiv holen**, oder öffnen Sie es und klicken Sie auf **Aus dem Archiv holen** im Banner oben auf seinen Seiten.
 
 Archivieren ist die umkehrbare Alternative zum Löschen: Greifen Sie zuerst dazu, wenn Sie unsicher sind.
 
 ## Ein Dashboard löschen
 
-Öffnen Sie die Seite **Löschen** des Dashboards. Löschen lässt sich nicht rückgängig machen: Das Dashboard, seine Widgets und Variablen und alle ihm zugeordneten eigenen Domains werden entfernt. Ihre Telemetrie bleibt unberührt.
+Öffnen Sie die Seite **Dashboard löschen** des Dashboards. Löschen lässt sich nicht rückgängig machen: Das Dashboard, seine Widgets und Variablen und alle ihm zugeordneten eigenen Domains werden entfernt. Ihre Telemetrie bleibt unberührt.
 
 Ist das Dashboard unter einer eigenen Domain öffentlich, antwortet die Adresse nicht mehr, sobald Sie es löschen. Um die Adresse weiter zu bedienen, fügen Sie die Domain nach dem Löschen einem anderen Dashboard hinzu: Eine Domain gehört jeweils zu einem Dashboard.
 

@@ -128,13 +128,14 @@ const NETWORK_DEVICE_SERVICE: string = readSource(
 );
 
 /*
- * Just `getFleetSummary`'s aggregate — the file also holds several other
- * queries, and an assertion made against the whole of it could pass on a
- * predicate that belongs to a different one.
+ * Just `getFleetScan`'s aggregate - what the strip counts from (the fleet
+ * scan the Overview and the Sites strip share) - since the file also holds
+ * several other queries, and an assertion made against the whole of it could
+ * pass on a predicate that belongs to a different one.
  */
-const FLEET_SUMMARY_QUERY: string = ((): string | never => {
+const FLEET_SCAN_QUERY: string = ((): string | never => {
   const start: number = NETWORK_DEVICE_SERVICE.indexOf(
-    "public async getFleetSummary(",
+    "public async getFleetScan(",
   );
   const end: number = NETWORK_DEVICE_SERVICE.indexOf(
     "public async getVendorBreakdown(",
@@ -143,12 +144,33 @@ const FLEET_SUMMARY_QUERY: string = ((): string | never => {
 
   if (start === -1 || end === -1) {
     throw new Error(
-      "Could not slice getFleetSummary out of NetworkDeviceService.ts — the shape of the file changed, so these assertions are no longer pointing at what they name.",
+      "Could not slice getFleetScan out of NetworkDeviceService.ts — the shape of the file changed, so these assertions are no longer pointing at what they name.",
     );
   }
 
   return NETWORK_DEVICE_SERVICE.slice(start, end);
 })();
+
+// The scan's columns, and how its buckets add up to the strip's numbers.
+const DEVICE_HEALTH_AGGREGATION: string = readSource(
+  path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "Common",
+    "Server",
+    "Utils",
+    "NetworkDevice",
+  ),
+  "DeviceHealthAggregation.ts",
+);
+
+// The strip's endpoint.
+const NETWORK_SUMMARY_API: string = readSource(
+  path.join(__dirname, "..", "..", "FeatureSet", "BaseAPI", "API"),
+  "NetworkSummary.ts",
+);
 
 /**
  * The names a page destructures off useResourceOwners. Everything the facet bar
@@ -215,7 +237,7 @@ describe("the Devices page wires its table to the facet bar", () => {
    */
   test("the base query hides archived devices, as every count does", () => {
     expect(DEVICES_PAGE).toContain("isArchived: false");
-    expect(FLEET_SUMMARY_QUERY).toContain("isArchived: false");
+    expect(FLEET_SCAN_QUERY).toContain("isArchived: false");
   });
 
   /*
@@ -231,8 +253,21 @@ describe("the Devices page wires its table to the facet bar", () => {
     expect(DEVICE_CARDS).not.toContain("ModelAPI.getList");
     expect(DEVICE_CARDS).not.toContain("ModelAPI.count");
     expect(DEVICE_CARDS).not.toContain("LIMIT_PER_PROJECT");
-    expect(FLEET_SUMMARY_QUERY).toContain(
-      squash('COALESCE(SUM("NetworkDevice"."interfacesDown"), 0)'),
+    // The strip prints the fleet scan's numbers...
+    expect(NETWORK_SUMMARY_API).toContain(
+      squash("devicesUp: scan.summary.devicesUp,"),
+    );
+    // ...whose buckets sum their dark ports, added up whole.
+    expect(FLEET_SCAN_QUERY).toContain(
+      squash("select: DEVICE_FLEET_SCAN_AGGREGATES,"),
+    );
+    expect(DEVICE_HEALTH_AGGREGATION).toContain(
+      squash(
+        'expression: `COALESCE(SUM(${column("interfacesDown")}), 0)`, alias: DeviceHealthGroupAlias.InterfacesDownTotal,',
+      ),
+    );
+    expect(DEVICE_HEALTH_AGGREGATION).toContain(
+      squash("summary.interfacesDown += bucket.interfacesDownTotal;"),
     );
   });
 
@@ -242,13 +277,17 @@ describe("the Devices page wires its table to the facet bar", () => {
    * the rows it counted.
    */
   test("the counts still partition the fleet on isReachable", () => {
-    for (const predicate of [
-      '"NetworkDevice"."isReachable" = true',
-      '"NetworkDevice"."isReachable" = false',
-      '"NetworkDevice"."isReachable" IS NULL',
-    ]) {
-      expect(FLEET_SUMMARY_QUERY).toContain(squash(predicate));
-    }
+    // The scan buckets by isReachable, and each bucket goes to one tile.
+    expect(DEVICE_HEALTH_AGGREGATION).toContain(
+      squash(
+        'expression: column("isReachable"), alias: DeviceHealthGroupAlias.IsReachable,',
+      ),
+    );
+    expect(DEVICE_HEALTH_AGGREGATION).toContain(
+      squash(
+        "if (bucket.isReachable === true) { summary.devicesUp += bucket.deviceCount; } else if (bucket.isReachable === false) { summary.devicesDown += bucket.deviceCount; } else { summary.devicesPending += bucket.deviceCount; }",
+      ),
+    );
   });
 
   /*
@@ -371,12 +410,14 @@ describe("no Devices column filter collides with a chip", () => {
   /*
    * ...and the popup is still the only home for what no chip can express, so
    * emptying it in the name of the rule above would cost the user free-text
-   * search over the columns nothing else filters.
+   * search over the columns nothing else filters. The Vendor filter reads
+   * the maker the server keeps on each device (`manufacturer`), the one its
+   * Vendor / Model column shows, not the `vendor` column alone (#9363).
    */
   test("the popup still offers the free-text filters it alone provides", () => {
     expect(filters).toContain("name: true");
     expect(filters).toContain("hostname: true");
-    expect(filters).toContain("vendor: true");
+    expect(filters).toContain("manufacturer: true");
   });
 });
 
@@ -499,9 +540,14 @@ describe("the Sites page turns a tile click into a moved chip", () => {
   )[1]!.split("return (")[0]!;
 
   test("the strip is handed the live chips and a click handler", () => {
+    /*
+     * And told when the counts arrive, so a link that names the Unhealthy
+     * tile (?show=unhealthy, the Network Overview's "2 unhealthy") presses
+     * it with the very chip the count came with (#9596).
+     */
     expect(SITES_PAGE).toContain(
       squash(
-        "<SiteSummaryCards refreshToggle={refreshToggle} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} />",
+        "<SiteSummaryCards refreshToggle={refreshToggle} facetSelections={facetSelections} facetOperators={facetOperators} onTileClick={onSummaryTileClick} onCountsLoaded={onSummaryCountsLoaded} />",
       ),
     );
   });
@@ -775,7 +821,17 @@ describe("SiteSummaryCards", () => {
      * guarantee: the ids cannot be re-derived from anything else because there
      * is nothing else on the client to derive them from.
      */
-    expect(SITE_CARDS).toContain("setCounts(await fetchSiteSummary());");
+    expect(SITE_CARDS).toContain(
+      squash(
+        "const summary: SiteSummaryCounts = await fetchSiteSummary(); setCounts(summary);",
+      ),
+    );
+    // A tile a link names is pressed with the chip of the same response.
+    expect(SITE_CARDS).toContain(
+      squash(
+        "return getSiteFacetSelectionForTile(tile, { unhealthyStatusIds: summary.unhealthyStatusIds || [], });",
+      ),
+    );
     expect(SITE_CARDS).toContain(
       squash(
         "const selection: FacetTileSelection | null = getSiteFacetSelectionForTile(tile, { unhealthyStatusIds: counts?.unhealthyStatusIds || [], });",
@@ -947,10 +1003,17 @@ describe("useResourceOwners exposes the chips a tile moves", () => {
       'setOwnerOperator("is");',
       'setLabelOperator("is");',
       "setFacetOperators({});",
-      "setFacetMatchingIds({});",
     ]) {
       expect(body).toContain(reset);
     }
+
+    /*
+     * No chip's matches are read ahead of the list any more: every chip is
+     * answered in the list's own query (#11211), so there is no cache of
+     * matching ids left to clear.
+     */
+    expect(HOOK).not.toContain("setFacetMatchingIds");
+    expect(HOOK).not.toContain("computeMatchingResourceIds");
   });
 
   /*

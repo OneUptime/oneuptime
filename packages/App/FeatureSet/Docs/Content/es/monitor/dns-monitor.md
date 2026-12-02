@@ -17,8 +17,8 @@ En cada comprobación, una sonda pide a un servidor DNS un tipo de registro de u
 flowchart TB
     query["Consultar el tipo de registro"] --> answer{"¿Se devolvieron registros?"}
     answer -->|"No, quedan reintentos"| query
-    answer -->|"No, sin reintentos"| offline["DNS Is Online: False"]
-    answer -->|"Sí"| online["DNS Is Online: True"]
+    answer -->|"No, sin reintentos"| offline["DNS en línea: Falso"]
+    answer -->|"Sí"| online["DNS en línea: Verdadero"]
     online --> ad["Comprobar el indicador AD"]
     ad --> criteria["Comprobar los criterios"]
     offline --> criteria
@@ -28,7 +28,7 @@ Una sonda que ha perdido su propia conexión de red no informa de ningún result
 
 ## Antes de empezar
 
-- **Un rol que pueda crear monitores**: Project Owner, Project Admin, Project Member, Monitor Admin o Monitor Member, o un rol personalizado con el permiso Create Monitor.
+- **Un rol que pueda crear monitores**: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de monitores o Miembro de monitores, o un rol personalizado con el permiso Create Monitor.
 - **Una sonda que pueda llegar al servidor DNS.** Las sondas predeterminadas de su proyecto se eligen para cada monitor nuevo. Para consultar un servidor DNS de una red privada, como un resolutor interno, use una [sonda personalizada](/docs/probe/custom-probe) dentro de esa red.
 
 ## Crear un monitor de DNS
@@ -48,11 +48,11 @@ Introduzca el **Nombre de dominio** que se va a consultar, como `example.com`, y
 
 ### Probarlo
 
-Haga clic en **Probar monitor**, elija una sonda en **Seleccionar sonda** y haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra los registros que recibió la sonda.
+Haga clic en **Probar monitor**: la prueba empieza en una sonda que comprueba el monitor. Si quiere, elija otra en **Seleccionar sonda** y luego haga clic en **Ejecutar prueba**. **Resultado de la prueba del monitor** muestra los registros que recibió la sonda. También dice qué criterio cumple la respuesta y qué vendría después: el estado, el incidente o la alerta, y a quién se avisa.
 
 ### Revisar los criterios
 
-**Criterios del monitor** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando el nombre no se resuelve, en línea cuando se resuelve. Para comprobar qué dicen los registros, añada un filtro **DNS Record Value** y haga clic en **Siguiente**.
+**Criterios** empieza con los [criterios predeterminados](#criterios-predeterminados): sin conexión cuando el nombre no se resuelve, en línea cuando se resuelve. Para comprobar qué dicen los registros, añada un filtro **Valor del registro DNS** y haga clic en **Siguiente**.
 
 ### Elegir sondas y crear
 
@@ -72,7 +72,7 @@ Mantenga o cambie las **Sondas** y el **Intervalo de monitoreo** (empieza en **C
 
 ### Tipos de registro
 
-Un criterio **DNS Record Value** compara su texto con cada registro tal como lo escribe la sonda, así que respete este formato:
+Un criterio **Valor del registro DNS** compara su texto con cada registro tal como lo escribe la sonda, así que respete este formato:
 
 | Tipo de registro | Qué contiene | Formato del valor, para los criterios |
 | --- | --- | --- |
@@ -95,15 +95,15 @@ Los criterios deciden cuándo el nombre cuenta como en línea, degradado o sin c
 
 | Filtro | Condiciones | Qué comprueba |
 | --- | --- | --- |
-| **DNS Is Online** | **Verdadero**, **Falso** | Si la consulta devolvió al menos un registro del tipo. |
-| **DNS Response Time (in ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Cuánto tardó la consulta. |
-| **DNS Record Exists** | **Verdadero**, **Falso** | Si volvió algún registro del tipo. |
-| **DNS Record Value** | **Contiene**, **No contiene**, **Empieza por**, **Termina en**, **Igual a**, **Distinto de** | Los valores de los registros. El filtro coincide cuando coincide un solo registro. |
-| **DNSSEC Is Valid** | **Verdadero**, **Falso** | Si un resolutor validador pone el indicador AD en la respuesta. |
+| **DNS en línea** | **Verdadero**, **Falso** | Si la consulta devolvió al menos un registro del tipo. |
+| **Tiempo de respuesta de DNS (en ms)** | **Mayor que**, **Menor que**, **Mayor o igual que**, **Menor o igual que** | Cuánto tardó la consulta. |
+| **Registro DNS presente** | **Verdadero**, **Falso** | Si volvió algún registro del tipo. |
+| **Valor del registro DNS** | **Contiene**, **No contiene**, **Empieza por**, **Termina en**, **Igual a**, **Distinto de** | Los valores de los registros. El filtro coincide cuando coincide un solo registro. |
+| **DNSSEC válido** | **Verdadero**, **Falso** | Si un resolutor validador pone el indicador AD en la respuesta. |
 
-**DNS Record Value** coincide cuando coincide _cualquiera_ de los registros. Con varios registros `A`, **Igual a** `93.184.216.34` coincide cuando uno de ellos es esa dirección, y **Distinto de** coincide cuando uno de ellos no lo es.
+**Valor del registro DNS** coincide cuando coincide _cualquiera_ de los registros. Con varios registros `A`, **Igual a** `93.184.216.34` coincide cuando uno de ellos es esa dirección, y **Distinto de** coincide cuando uno de ellos no lo es.
 
-**DNSSEC Is Valid** pregunta al servidor de **Servidor DNS (opcional)**, en su **Puerto**, o a Google Public DNS (`8.8.8.8`) cuando está vacío, así que el servidor que indique debe validar DNSSEC. El filtro no tiene valor, y no coincide en ningún sentido, cuando la sonda no puede hacer esa comprobación. Para una comprobación completa de una zona firmada, use un [monitor de DNSSEC](/docs/monitor/dnssec-monitor).
+**DNSSEC válido** pregunta al servidor de **Servidor DNS (opcional)**, en su **Puerto**, o a Google Public DNS (`8.8.8.8`) cuando está vacío, así que el servidor que indique debe validar DNSSEC. El filtro no tiene valor, y no coincide en ningún sentido, cuando la sonda no puede hacer esa comprobación. Para una comprobación completa de una zona firmada, use un [monitor de DNSSEC](/docs/monitor/dnssec-monitor).
 
 Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir **Todos** o basta con **Cualquiera**. Las **Acciones** de un criterio deciden qué hace: cambiar el estado del monitor, crear una alerta, declarar un incidente, o varias de estas cosas.
 
@@ -111,22 +111,24 @@ Con dos o más filtros, **Condición de coincidencia** decide si deben coincidir
 
 Un monitor de DNS nuevo empieza con dos criterios:
 
-- **Sin conexión** — el nombre no se resuelve, o no tiene ningún registro del tipo, después de todos los reintentos. El monitor se marca como **Sin conexión** y se crea un incidente llamado «_monitor name_ is offline». El incidente se resuelve solo cuando el nombre vuelve a resolverse.
+- **Sin conexión** — el nombre no se resuelve, o no tiene ningún registro del tipo, después de todos los reintentos. El monitor se marca como **Sin conexión** y se crea un incidente llamado «_nombre del monitor_ está sin conexión». El incidente se resuelve solo cuando el nombre vuelve a resolverse.
 - **En línea** — el nombre se resuelve. El monitor se marca como **Operativo**.
 
 Los criterios se comprueban de arriba abajo, y el primero que coincide decide qué ocurre. Cuando ninguno coincide, el monitor muestra su estado predeterminado: **Operativo**, salvo que elija otro en **Más campos**, debajo de los criterios.
 
 ### Evaluar durante un periodo de tiempo
 
-**Evaluar estos criterios durante un periodo de tiempo** es una casilla bajo un filtro, disponible para **DNS Is Online** y **DNS Response Time (in ms)**. Actívela para juzgar una ventana de comprobaciones pasadas en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 a 60 minutos, en **Durante los últimos (en minutos)**.
+**Evaluar estos criterios durante un periodo de tiempo** es una casilla bajo un filtro, disponible para **DNS en línea**, **Tiempo de respuesta de DNS (en ms)** y **Valor del registro DNS**. Actívela para juzgar una ventana de comprobaciones pasadas en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 minutos a 24 horas, en **En el último período de**. Para **Valor del registro DNS** la única opción es **Comprobación anterior**: consulte [Cuando cambia la respuesta DNS](#cuando-cambia-la-respuesta-dns).
 
 | Agregación | Coincide cuando |
 | --- | --- |
-| **Promedio**, **Suma**, **Maximum Value**, **Minimum Value** | Ese valor, en la ventana, cumple la condición. Solo **DNS Response Time (in ms)**. |
-| **All Values** | Cada comprobación de la ventana cumple la condición. |
-| **Any Value** | Al menos una comprobación de la ventana cumple la condición. |
+| **Promedio**, **Suma**, **Valor máximo**, **Valor mínimo**, **Percentil** | Ese valor, en la ventana, cumple la condición, como el tiempo de respuesta p95. Solo **Tiempo de respuesta de DNS (en ms)**. |
+| **Todos los valores** | Cada comprobación de la ventana cumple la condición. |
+| **Cualquier valor** | Al menos una comprobación de la ventana cumple la condición. |
+| **Recuento**, **Porcentaje**, **Cambios de estado** | Cuántas comprobaciones cumplieron la condición, su proporción o cuántas veces pasaron de cumplirla a no cumplirla se compara con el número definido debajo. |
+| **Comprobación anterior** | Esta comprobación, comparada con la comprobación anterior de la sonda según **Cambio respecto a la comprobación anterior**: un tiempo de respuesta más de un 50 % por encima, por ejemplo. Un filtro verdadero o falso coincide en la comprobación que empezó a cumplir la condición. **Valor del registro DNS** compara la respuesta entera: vea más abajo. |
 
-**All Values** solo coincide cuando la ventana está realmente cubierta de datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Any Value** es el ajuste para «avíseme en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
+La opción **Todos los valores** solo coincide cuando la ventana está realmente cubierta de datos. Un monitor recién creado, o uno cuyas comprobaciones dejaron de registrarse, no tiene historial suficiente para decir nada de los últimos N minutos, así que el criterio espera en lugar de coincidir con la única lectura que tiene. **Cualquier valor** es el ajuste para «avíseme en cuanto una sola comprobación supere el umbral» y sigue disparándose de inmediato.
 
 **Si no hay datos** decide qué ocurre mientras la ventana no puede respaldar el criterio:
 
@@ -136,15 +138,30 @@ Los criterios se comprueban de arriba abajo, y el primero que coincide decide qu
 | **Disparador** | La falta de datos cuenta como el problema. | Comprobaciones en las que el silencio es en sí un fallo. |
 | **Treat As Zero** | La ventana se compara como un único cero. | Contadores en los que no tener eventos significa realmente cero. |
 
+### Cuando cambia la respuesta DNS
+
+Para saber cuándo cambia la respuesta de un nombre, como una dirección que se ha movido, un servidor de correo sustituido o un registro añadido o desaparecido, compare **Valor del registro DNS** con la comprobación anterior:
+
+1. Añada un filtro con **Valor del registro DNS** y **Distinto de**.
+2. Marque **Evaluar estos criterios durante un periodo de tiempo**. **Comprobación anterior** es la única opción en **Evaluar** para este filtro, y no necesita ningún valor.
+3. En **En el último período de**, elija cuánto tiempo atrás puede estar la comprobación anterior: más que el intervalo de monitorización.
+
+La respuesta se compara entera: todos los registros del tipo, sin su TTL. Los mismos registros en otro orden son la misma respuesta, y también lo es un nombre con otras mayúsculas y minúsculas, ya que los nombres DNS no distinguen entre ellas. Un registro añadido, eliminado o cambiado da una respuesta distinta. **Igual a** coincide en el caso contrario, con una respuesta igual a la de la comprobación anterior, para un criterio que debe cumplirse mientras la respuesta se mantenga estable.
+
+La respuesta de cada sonda se compara con la respuesta anterior de esa sonda, y la de cada paso con la suya, así que un nombre que responde distinto en distintas regiones no es un cambio. Una comprobación que no recibe respuesta, porque el nombre no se resuelve o la consulta agota el tiempo de espera, no se compara: para eso está el filtro **DNS en línea**. La siguiente comprobación que recibe respuesta se compara con la última respuesta anterior, si está dentro de **En el último período de**. Sin una respuesta anterior en la ventana, como en la primera comprobación del monitor, decide **Si no hay datos**, como en cualquier comparación con la comprobación anterior.
+
+El incidente o la alerta dice cuál era la respuesta y cuál es ahora: "The DNS answer is different from the previous check, 2 minutes ago: it was A 93.184.216.34, and is now A 203.0.113.7."
+
 ### Criterios de ejemplo
 
 | Objetivo | Filtro | Condición | Valor |
 | --- | --- | --- | --- |
-| Sin conexión cuando el nombre deja de resolverse | **DNS Is Online** | **Falso** | — |
-| Alertar cuando cambia el único registro `A` de un nombre | **DNS Record Value** | **Distinto de** | `93.184.216.34` |
-| Alertar cuando un registro `MX` apunta fuera de su dominio | **DNS Record Value** | **No contiene** | `example.com` |
-| Marcar el DNS como degradado cuando es lento | **DNS Response Time (in ms)** | **Mayor que** | `500` |
-| Alertar cuando falla la validación de DNSSEC | **DNSSEC Is Valid** | **Falso** | — |
+| Sin conexión cuando el nombre deja de resolverse | **DNS en línea** | **Falso** | — |
+| Alertar cuando cambia la respuesta de un nombre | **Valor del registro DNS**, evaluado con **Comprobación anterior** | **Distinto de** | — |
+| Alertar cuando cambia el único registro `A` de un nombre | **Valor del registro DNS** | **Distinto de** | `93.184.216.34` |
+| Alertar cuando un registro `MX` apunta fuera de su dominio | **Valor del registro DNS** | **No contiene** | `example.com` |
+| Marcar el DNS como degradado cuando es lento | **Tiempo de respuesta de DNS (en ms)** | **Mayor que** | `500` |
+| Alertar cuando falla la validación de DNSSEC | **DNSSEC válido** | **Falso** | — |
 
 ## Solución de problemas
 
@@ -157,14 +174,18 @@ dig @8.8.8.8 example.com A
 :::
 
 :::details Un criterio Distinto de se dispara aunque la dirección correcta está ahí
-**DNS Record Value** coincide cuando coincide un solo registro. Con varios registros, **Distinto de** se dispara en cuanto uno de ellos es distinto. Para comprobar que un valor concreto está entre los registros, apóyese en el orden de los criterios, ya que gana el primero que coincide:
+**Valor del registro DNS** coincide cuando coincide un solo registro. Con varios registros, **Distinto de** se dispara en cuanto uno de ellos es distinto. Para comprobar que un valor concreto está entre los registros, apóyese en el orden de los criterios, ya que gana el primero que coincide:
 
-1. Mantenga arriba el criterio sin conexión predeterminado: **DNS Is Online** / **Falso**.
-2. Debajo, añada un criterio con **DNS Record Value** / **Igual a** / el valor que espera, que marque el monitor como **Operativo**.
-3. Debajo de ese, añada un criterio con **DNS Is Online** / **Verdadero**, que marque el monitor como **Sin conexión** y declare un incidente. Solo coincide con respuestas que no tienen el valor.
+1. Mantenga arriba el criterio sin conexión predeterminado: **DNS en línea** / **Falso**.
+2. Debajo, añada un criterio con **Valor del registro DNS** / **Igual a** / el valor que espera, que marque el monitor como **Operativo**.
+3. Debajo de ese, añada un criterio con **DNS en línea** / **Verdadero**, que marque el monitor como **Sin conexión** y declare un incidente. Solo coincide con respuestas que no tienen el valor.
 :::
 
-:::details DNSSEC Is Valid nunca coincide
+:::details Un criterio que compara la respuesta con la comprobación anterior salta en cada comprobación
+El servidor devuelve una parte distinta de un gran grupo de registros en cada consulta, como hacen algunos nombres con balanceo de carga. Cada una de esas respuestas es un conjunto distinto de registros. Pregunte en **Servidor DNS (opcional)** a un servidor que devuelva el grupo entero, o compruebe en su lugar el valor que espera con **Valor del registro DNS** / **Igual a**.
+:::
+
+:::details DNSSEC válido nunca coincide
 El servidor de **Servidor DNS (opcional)** no valida DNSSEC, así que nunca pone el indicador AD, o la sonda no pudo hacer la comprobación. Deje el campo vacío para validar con `8.8.8.8`, o use un [monitor de DNSSEC](/docs/monitor/dnssec-monitor).
 :::
 

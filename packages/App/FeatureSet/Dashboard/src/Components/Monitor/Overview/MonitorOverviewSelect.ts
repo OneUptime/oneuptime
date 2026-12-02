@@ -17,6 +17,11 @@ export const MONITOR_OVERVIEW_BASE_SELECT: Select<Monitor> = {
   _id: true,
   monitorType: true,
   createdAt: true,
+  /*
+   * Whether anything has measured it yet: what the Monitors list and status
+   * pages go by, so the hero says what they say (issue #8899).
+   */
+  firstMeasuredAt: true,
   currentMonitorStatusId: true,
   currentMonitorStatus: {
     _id: true,
@@ -44,6 +49,11 @@ export const MONITOR_OVERVIEW_BASE_SELECT: Select<Monitor> = {
   incomingEmailMonitorRequest: true,
   incomingEmailMonitorLastEmailReceivedAt: true,
   incomingEmailMonitorHeartbeatCheckedAt: true,
+  /*
+   * Whether an import made it for a network device: such a monitor is that
+   * device's already, so its details card offers no tie (issue #9545).
+   */
+  autoProvisionedNetworkDeviceId: true,
 };
 
 /*
@@ -96,6 +106,10 @@ export const MONITOR_OVERVIEW_STATUS_ROW_SELECT: Select<MonitorStatusTimeline> =
     startsAt: true,
     endsAt: true,
     monitorStatusId: true,
+    // "Recent status changes" marks a status held with monitoring off.
+    isMonitoringOff: true,
+    // Or paused, and by what (#11433).
+    pausedBy: true,
     monitorStatus: {
       _id: true,
       name: true,

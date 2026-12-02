@@ -24,6 +24,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -46,6 +47,7 @@ import {
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import StatusPageReportPeriodType from "../../Types/StatusPage/StatusPageReportPeriodType";
 import StatusPageTheme from "../../Types/StatusPage/StatusPageTheme";
+import StatusPageVisualTheme from "../../Types/StatusPage/StatusPageVisualTheme";
 import { DEFAULT_STATUS_PAGE_LANGUAGE } from "../../Types/StatusPage/StatusPageLanguage";
 
 @OperationalResource()
@@ -538,6 +540,7 @@ export default class StatusPage extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -591,52 +594,6 @@ export default class StatusPage extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   /*
    * Archiving takes a status page offline without deleting it, its
@@ -831,7 +788,11 @@ export default class StatusPage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * Deleting the favicon's file keeps the status page, without its
+       * favicon (issue #9069).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "delete",
     },
   )
@@ -920,7 +881,11 @@ export default class StatusPage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * Deleting the logo's file keeps the status page, without its
+       * logo (issue #9069).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "delete",
     },
   )
@@ -1109,7 +1074,11 @@ export default class StatusPage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * Deleting the cover image's file keeps the status page, without its
+       * cover image (issue #9069).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "delete",
     },
   )
@@ -1621,8 +1590,8 @@ export default class StatusPage extends BaseModel {
   @TableColumn({
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
-    title: "Show Scheduled Event Labels",
-    description: "Show Scheduled Event Labels on Status Page?",
+    title: "Show Maintenance Event Labels",
+    description: "Show Maintenance Event Labels on Status Page?",
     defaultValue: false,
   })
   @Column({
@@ -1756,7 +1725,7 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Allow Subscribers to subscribe to event types",
     description:
-      "Can subscribers choose which event type like Announcements, Incidents, Scheduled Events to subscribe to?",
+      "Can subscribers choose which event type like Announcements, Incidents, Maintenance Events to subscribe to?",
     defaultValue: false,
   })
   @Column({
@@ -2629,15 +2598,15 @@ export default class StatusPage extends BaseModel {
   })
   public callSmsConfigId?: ObjectID = undefined;
 
+  /*
+   * Whether the page's owners were told it was created: OneUptime's to say,
+   * written by the job that tells them
+   * (StatusPageOwner:SendCreatedResourceEmail), so nobody may give a new page
+   * a value in it (#8907), as for a monitor's or an incident's. A page created
+   * as already told was never announced to its owners.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.CreateProjectStatusPage,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2992,6 +2961,62 @@ export default class StatusPage extends BaseModel {
   })
   public theme?: StatusPageTheme = undefined;
 
+  /*
+   * Visual design style of the public status page (Modern, Bold, Minimal, or
+   * Compact), independent of its Light / Dark / System color scheme. Free on
+   * every plan.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(StatusPageVisualTheme),
+    title: "Page Style",
+    required: false,
+    defaultValue: StatusPageVisualTheme.Modern,
+    description:
+      "The visual design theme of the public status page: Modern, Bold, Minimal, or Compact.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    default: StatusPageVisualTheme.Modern,
+  })
+  public visualTheme?: StatusPageVisualTheme = undefined;
+
+  /*
+   * The monitor statuses that count as downtime on the page: a setting, which
+   * whoever creates or edits the page may choose (#8907, #8939). When a create
+   * names none, StatusPageService.onBeforeCreate fills in every status of the
+   * project that is not operational.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -3025,7 +3050,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: MonitorStatus,
     isDefaultValueColumn: true,
-    computed: true,
     title: "Downtime Monitor Statuses",
     description:
       'List of monitors statuses that are considered as "down" for this status page.',
@@ -3262,6 +3286,7 @@ export default class StatusPage extends BaseModel {
     title: "Send Next Report By",
     description:
       "When the next report goes out. The server works it out from the schedule.",
+    serverOwned: ServerOwned.Always,
   })
   @Index()
   @Column({
@@ -3879,6 +3904,23 @@ export default class StatusPage extends BaseModel {
   })
   public showEpisodeLabelsOnStatusPage?: boolean = undefined;
 
+  /*
+   * How the page lays out an incident that belongs to an episode it shows,
+   * while it shows both lists (showIncidentsOnStatusPage and
+   * showEpisodesOnStatusPage). On, the episode is one card that lists its
+   * incidents - the ones the page shows on their own - and the resources
+   * they affect, and those incidents get no card of their own; an incident
+   * in no episode the page shows keeps its own card
+   * (Common/Utils/StatusPage/IncidentGrouping). Off, every incident and
+   * every episode has a card of its own, as pages always had them.
+   *
+   * On for a new page. A page made before the setting existed keeps it off,
+   * so it shows what it always showed until someone turns it on
+   * (AddGroupIncidentsByEpisodeToStatusPage).
+   *
+   * Not plan-gated, like onlyShowScopedIncidents: it shows nothing the page
+   * does not show already, only how.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -3910,8 +3952,51 @@ export default class StatusPage extends BaseModel {
   @TableColumn({
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
-    title: "Show Scheduled Maintenance Events on Status Page",
-    description: "Show Scheduled Maintenance Events on Status Page?",
+    title: "Show Incidents Grouped by Episode",
+    description:
+      "When on, an episode shows on the status page as one card that lists its incidents and the resources they affect, instead of a card for each of its incidents.",
+    defaultValue: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: true,
+    nullable: false,
+  })
+  public groupIncidentsByEpisode?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateProjectStatusPage,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadProjectStatusPage,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditProjectStatusPage,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Show Maintenance Events on Status Page",
+    description: "Show Maintenance Events on Status Page?",
     defaultValue: true,
   })
   @Column({
@@ -4142,6 +4227,8 @@ export default class StatusPage extends BaseModel {
   @Index()
   @TableColumn({
     secret: true,
+    encrypted: true,
+    presentedKey: true,
     type: TableColumnType.ShortText,
     required: false,
     title: "Embedded Overall Status Token",
@@ -4149,8 +4236,7 @@ export default class StatusPage extends BaseModel {
       "Security token required to access the embedded overall status badge. This token must be provided in the URL.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
   })
   @ColumnBillingAccessControl({

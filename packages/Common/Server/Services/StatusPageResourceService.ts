@@ -1,3 +1,5 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
@@ -10,9 +12,10 @@ import MonitorGroupResourceService from "./MonitorGroupResourceService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ContiguousOrder from "../Utils/Database/ContiguousOrder";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { MoveInListResult } from "../../Types/Database/MoveInList";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
-import PositiveNumber from "../../Types/PositiveNumber";
 import Model from "../../Models/DatabaseModels/StatusPageResource";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import MonitorGroupResource from "../../Models/DatabaseModels/MonitorGroupResource";
@@ -39,18 +42,45 @@ interface StatusPageResourceTarget {
 }
 
 /*
- * A resource moved to another place by a non-root update: where it was, where
- * it goes, and its list. Read before the update (onBeforeUpdate) and acted on
- * after it (onUpdateSuccess), only if the update wrote that resource.
+ * The columns that name the list a resource is numbered in: its status page
+ * and its group (or no group), in its project.
  */
-interface ResourceMove {
-  resourceId: ObjectID;
-  previousOrder: number;
-  newOrder: number;
-  statusPageId: ObjectID;
-  statusPageGroupId: ObjectID | null;
-  projectId: ObjectID;
-}
+const ORDER_LIST_COLUMNS: Array<string> = [
+  "statusPageId",
+  "statusPageGroupId",
+  "projectId",
+];
+
+/*
+ * A resource shows one thing: a monitor, or a monitor group. A row that named
+ * both was shown as its monitor in the dashboard's list and on most of the
+ * status page, but its subscribers heard about incidents on the group's
+ * monitors, it blocked adding the group to the page again, and it went when
+ * the group was deleted (issue #6540: the edit form wrote a monitor onto a
+ * monitor group's row and left the group).
+ */
+export const BOTH_TARGETS_MESSAGE: string =
+  "A status page resource shows a monitor or a monitor group, not both. Send one of them.";
+
+/*
+ * Nor nothing (issue #6558). A resource that names neither has no status to
+ * show: the public page leaves it out, the Dashboard's list names it after
+ * its display name alone, and no incident, maintenance event or subscriber
+ * ever reaches it. The Dashboard's pickers are required, so such a row only
+ * came from the API - a script, Terraform, an MCP client - and is refused
+ * there now, on create.
+ */
+export const NO_TARGET_MESSAGE: string =
+  "A status page resource needs a monitor or a monitor group to show, and this one has neither. Send the monitor or the monitor group it shows.";
+
+/*
+ * And on update: a write that clears what a resource shows, and names
+ * nothing in its place, would leave it showing nothing. Pointing it at the
+ * other kind is one write that names it (the reference it leaves out is
+ * cleared then).
+ */
+export const TARGET_CLEARED_MESSAGE: string =
+  "A status page resource needs a monitor or a monitor group to show, and this change leaves it with neither. Send the monitor or the monitor group it shows in the same change.";
 
 /**
  * Named after what the operator sees rather than what the column is, because
@@ -301,10 +331,65 @@ export class Service extends ProjectReferencesService<Model> {
     return Boolean(existingResource);
   }
 
+  /*
+   * What a resource shows - one monitor, or one monitor group (#6540,
+   * #6558) - is the write's own shape: checked before anything is looked
+   * up, the project check of its references included (ProjectReferences
+   * Service runs this first). A create that names both, or neither, is
+   * refused here, whoever sends it: the Dashboard, the API, Terraform, an
+   * MCP client, a workflow or OneUptime's own imports.
+   */
+  protected override async checkCreateBeforeReferences(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    const target: StatusPageResourceTarget = this.getResourceMonitorTarget(
+      createBy.data as unknown as Record<string, unknown>,
+    );
+
+    if (target.monitorId && target.monitorGroupId) {
+      throw new BadDataException(BOTH_TARGETS_MESSAGE);
+    }
+
+    if (!target.monitorId && !target.monitorGroupId) {
+      throw new BadDataException(NO_TARGET_MESSAGE);
+    }
+  }
+
+  /*
+   * The same for an update, as far as the write tells by itself: one that
+   * names both is refused, and so is one that clears both. A write that
+   * clears one alone leaves the resource what the other holds, which only
+   * the stored row says (onBeforeUpdate reads it); a write that touches
+   * neither - a rename, a move - leaves what the resource shows alone.
+   */
+  protected override async checkUpdateBeforeReferences(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
+    const target: StatusPageResourceTarget =
+      this.getResourceMonitorTarget(updateData);
+
+    if (target.monitorId && target.monitorGroupId) {
+      throw new BadDataException(BOTH_TARGETS_MESSAGE);
+    }
+
+    if (
+      !target.monitorId &&
+      !target.monitorGroupId &&
+      RelationIdUtil.isPresent(updateData, MONITOR_KEYS) &&
+      RelationIdUtil.isPresent(updateData, MONITOR_GROUP_KEYS)
+    ) {
+      throw new BadDataException(TARGET_CLEARED_MESSAGE);
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    // Runs checkCreateBeforeReferences first: one target, named.
     await super.onBeforeCreate(createBy);
 
     const createData: Record<string, unknown> =
@@ -323,7 +408,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!statusPageId) {
       throw new BadDataException(
-        "Status Page Resource statusPageId is required",
+        "Pick the status page to add this resource to.",
       );
     }
 
@@ -337,9 +422,13 @@ export class Service extends ProjectReferencesService<Model> {
       createBy.props.tenantId || createBy.data.projectId;
 
     if (!projectId) {
-      throw new BadDataException("Status Page Resource projectId is required");
+      throw new BadDataException("The status page resource has no project.");
     }
 
+    /*
+     * The one target checkCreateBeforeReferences let through, kept in its
+     * ID column for the duplicate check and for the saved row.
+     */
     const target: StatusPageResourceTarget = this.getResourceMonitorTarget(
       createData,
       true,
@@ -356,19 +445,20 @@ export class Service extends ProjectReferencesService<Model> {
       throw duplicateResourceException(target);
     }
 
+    /*
+     * A resource created at a number keeps it, and moves no other resource
+     * (ContiguousOrder): one created without a number goes after the last
+     * resource of its list.
+     */
     if (!createBy.data.order) {
-      const count: PositiveNumber = await this.countBy({
-        query: this.getOrderList({
+      createBy.data.order = await ContiguousOrder.getAppendOrder({
+        service: this,
+        list: this.getOrderList({
           statusPageId: statusPageId,
           statusPageGroupId: statusPageGroupId,
           projectId: projectId,
         }),
-        props: {
-          isRoot: true,
-        },
       });
-
-      createBy.data.order = count.toNumber() + 1;
     }
 
     return {
@@ -378,30 +468,44 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The resources at the new resource's place and after it move one place
-   * down - now that it exists, so a create that is refused or fails leaves
-   * the status page's order as it was.
+   * Moves a resource to the place another resource of its list holds (POST
+   * /status-page-resource/:id/move, Types/Database/MoveInList): the
+   * resources between them step one place towards where it was, in one
+   * transaction holding the list's resources. What a drag in the
+   * Dashboard's list sends; a write of `order` places the resource alone.
    */
+  @CaptureSpan()
+  public override async moveInList(data: {
+    id: ObjectID;
+    placeOfId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<MoveInListResult> {
+    const moved: { changedRows: Array<{ id: string; order: number }> } =
+      await ContiguousOrder.move({
+        service: this,
+        rowId: data.id,
+        placeOfId: data.placeOfId,
+        listColumns: ORDER_LIST_COLUMNS,
+        props: data.props,
+      });
+
+    return { changedRows: moved.changedRows };
+  }
+
   @CaptureSpan()
   protected override async onCreateSuccess(
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
-    if (
-      createdItem.id &&
-      createdItem.order &&
-      createdItem.statusPageId &&
-      createdItem.projectId
-    ) {
-      await ContiguousOrder.afterCreate({
-        service: this,
-        list: this.getOrderList({
-          statusPageId: createdItem.statusPageId,
-          statusPageGroupId: createdItem.statusPageGroupId || null,
-          projectId: createdItem.projectId,
-        }),
-        createdItemId: createdItem.id,
-        order: createdItem.order,
+    /*
+     * The project's first status page that shows a monitor (issue #6830): a
+     * monitor, or a monitor group, put on a page. A resource that shows
+     * something else does not count.
+     */
+    if (createdItem.monitorId || createdItem.monitorGroupId) {
+      ProjectMilestoneService.reachInBackground({
+        projectId: createdItem.projectId,
+        milestone: ActivationMilestone.FirstStatusPageMonitorAdded,
       });
     }
 
@@ -414,23 +518,19 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnDelete<Model>> {
     if (!deleteBy.query._id && !deleteBy.props.isRoot) {
       throw new BadDataException(
-        "_id should be present when deleting status page resource. Please try the delete with objectId",
+        "Name the status page resource to delete by its ID.",
       );
     }
 
-    let resource: Model | null = null;
-
     if (!deleteBy.props.isRoot) {
       /*
-       * The one resource the delete removes, and the delete held to
-       * it: the resources after it move up a place once it is gone.
+       * The one resource the delete removes, and the delete held to it.
+       * The resources after it keep their numbers (ContiguousOrder): a gap
+       * is read past like any other.
        */
       const found: { row: Model | null; deletesMore: boolean } =
         await this.findOneRowAndHoldDeleteToIt(deleteBy, {
-          order: true,
-          statusPageId: true,
-          statusPageGroupId: true,
-          projectId: true,
+          _id: true,
         });
 
       if (found.deletesMore) {
@@ -438,52 +538,10 @@ export class Service extends ProjectReferencesService<Model> {
           "Delete one status page resource at a time.",
         );
       }
-
-      resource = found.row;
     }
 
     return {
       deleteBy,
-      carryForward: resource,
-    };
-  }
-
-  /*
-   * The resources after a deleted one close its gap - only when the resource
-   * was actually deleted, within its own list and project.
-   */
-  @CaptureSpan()
-  protected override async onDeleteSuccess(
-    onDelete: OnDelete<Model>,
-    itemIdsBeforeDelete: ObjectID[],
-  ): Promise<OnDelete<Model>> {
-    const deleteBy: DeleteBy<Model> = onDelete.deleteBy;
-    const resource: Model | null = onDelete.carryForward;
-
-    if (
-      !deleteBy.props.isRoot &&
-      resource &&
-      resource.id &&
-      resource.order &&
-      resource.statusPageId &&
-      resource.projectId &&
-      itemIdsBeforeDelete.some((id: ObjectID): boolean => {
-        return id.toString() === resource.id!.toString();
-      })
-    ) {
-      await ContiguousOrder.afterDelete({
-        service: this,
-        list: this.getOrderList({
-          statusPageId: resource.statusPageId,
-          statusPageGroupId: resource.statusPageGroupId || null,
-          projectId: resource.projectId,
-        }),
-        order: resource.order,
-      });
-    }
-
-    return {
-      deleteBy: deleteBy,
       carryForward: null,
     };
   }
@@ -492,16 +550,78 @@ export class Service extends ProjectReferencesService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    // Runs checkUpdateBeforeReferences first: never both, never both cleared.
     await super.onBeforeUpdate(updateBy);
 
     /*
      * Pointing an existing resource at a monitor the page already lists is the
      * same duplicate onBeforeCreate refuses, just reached from the edit form.
      */
+    const updateData: Record<string, unknown> =
+      updateBy.data as unknown as Record<string, unknown>;
+
     const updatedTarget: StatusPageResourceTarget =
-      this.getResourceMonitorTarget(
-        updateBy.data as unknown as Record<string, unknown>,
-      );
+      this.getResourceMonitorTarget(updateData);
+
+    /*
+     * A write that clears one of the two and names nothing in its place
+     * leaves each resource it writes what the other holds: a monitor's row
+     * holds no group, so clearing its monitor leaves it showing nothing,
+     * while clearing the group a monitor's row never had changes nothing.
+     * Only the stored rows say which, so they are read - the rows the update
+     * writes, and the update held to them - and a resource left with neither
+     * is refused (#6558).
+     */
+    const writesMonitor: boolean = RelationIdUtil.isPresent(
+      updateData,
+      MONITOR_KEYS,
+    );
+
+    if (
+      !updatedTarget.monitorId &&
+      !updatedTarget.monitorGroupId &&
+      (writesMonitor ||
+        RelationIdUtil.isPresent(updateData, MONITOR_GROUP_KEYS))
+    ) {
+      const resourcesBeingCleared: Array<Model> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          _id: true,
+          monitorId: true,
+          monitorGroupId: true,
+        });
+
+      for (const resourceBeingCleared of resourcesBeingCleared) {
+        // What the reference the write leaves alone still holds.
+        const leftShowing: ObjectID | undefined = writesMonitor
+          ? resourceBeingCleared.monitorGroupId
+          : resourceBeingCleared.monitorId;
+
+        if (!leftShowing) {
+          throw new BadDataException(TARGET_CLEARED_MESSAGE);
+        }
+      }
+    }
+
+    /*
+     * Pointing a resource at a monitor makes it show that monitor instead of
+     * the monitor group it showed, and the other way round: the reference
+     * the write leaves out is cleared, as the edit form means when its link
+     * swaps the picker. A write that names it - a clear included - says
+     * itself what it holds.
+     */
+    if (
+      updatedTarget.monitorId &&
+      !RelationIdUtil.isPresent(updateData, MONITOR_GROUP_KEYS)
+    ) {
+      RelationIdUtil.stamp(updateData, MONITOR_GROUP_KEYS, null);
+    }
+
+    if (
+      updatedTarget.monitorGroupId &&
+      !RelationIdUtil.isPresent(updateData, MONITOR_KEYS)
+    ) {
+      RelationIdUtil.stamp(updateData, MONITOR_KEYS, null);
+    }
 
     if (updatedTarget.monitorId || updatedTarget.monitorGroupId) {
       // Every resource the update writes, and the update held to them.
@@ -584,82 +704,11 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * A resource moved to another place: where it is now is read here, and
-     * the resources it passes step aside once the update has moved it - only
-     * those strictly between its old and new place. Nothing is written before
-     * the update.
+     * A resource given another number takes it, and no other resource moves
+     * (ContiguousOrder): Terraform numbers a list's resources one write
+     * each, all at once. Moving a resource past others is moveInList.
      */
-    let move: ResourceMove | null = null;
-
-    // The one row an update names by its id is the one it moves.
-    const movedId: ObjectID | null = Service.getOneRowIdNamedBy(updateBy.query);
-
-    if (updateBy.data.order && !updateBy.props.isRoot && movedId) {
-      const resource: Model | null = await this.findOneBy({
-        query: {
-          _id: movedId,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          order: true,
-          statusPageId: true,
-          statusPageGroupId: true,
-          projectId: true,
-          _id: true,
-        },
-      });
-
-      if (
-        resource &&
-        resource.id &&
-        resource.order &&
-        resource.statusPageId &&
-        resource.projectId
-      ) {
-        move = {
-          resourceId: resource.id,
-          previousOrder: resource.order,
-          newOrder: updateBy.data.order as number,
-          statusPageId: resource.statusPageId,
-          statusPageGroupId: resource.statusPageGroupId || null,
-          projectId: resource.projectId,
-        };
-      }
-    }
-
-    return { updateBy, carryForward: move };
-  }
-
-  @CaptureSpan()
-  protected override async onUpdateSuccess(
-    onUpdate: OnUpdate<Model>,
-    updatedItemIds: Array<ObjectID>,
-  ): Promise<OnUpdate<Model>> {
-    const move: ResourceMove | null =
-      (onUpdate.carryForward as ResourceMove) || null;
-
-    if (
-      move &&
-      updatedItemIds.some((id: ObjectID): boolean => {
-        return id.toString() === move.resourceId.toString();
-      })
-    ) {
-      await ContiguousOrder.afterMove({
-        service: this,
-        list: this.getOrderList({
-          statusPageId: move.statusPageId,
-          statusPageGroupId: move.statusPageGroupId,
-          projectId: move.projectId,
-        }),
-        movedItemId: move.resourceId,
-        previousOrder: move.previousOrder,
-        newOrder: move.newOrder,
-      });
-    }
-
-    return onUpdate;
+    return { updateBy, carryForward: null };
   }
 
   /*

@@ -76,30 +76,15 @@ import ReplayCard, {
   REPLAY_CARD_PERMISSION_COPY,
   REPLAY_CARD_PLAN_COPY,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayCard";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 // Every sentence and word the card draws, as its English keys.
 const CARD_WORDS: ReadonlyArray<string> = [
@@ -157,10 +142,17 @@ function readLocale(language: string): Record<string, unknown> {
   ) as Record<string, unknown>;
 }
 
+// The locale's words as the card draws them: French's marks kept with them (NoBreakSpaces).
 function drawn(language: string, english: string): string {
   const value: unknown = locales[language]?.[english];
 
-  return typeof value === "string" && value.length > 0 ? value : english;
+  if (typeof value !== "string" || value.length === 0) {
+    return english;
+  }
+
+  return value === english
+    ? value
+    : withNoBreakSpaces(value, english, language);
 }
 
 function translatorFor(language: string): Translator {

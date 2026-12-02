@@ -1,6 +1,6 @@
 # مراحل مانیتور
 
-`monitor_steps` ویژگی‌ای از `oneuptime_monitor` است که می‌گوید مانیتور چه چیزی را بررسی می‌کند و هر نتیجه چگونه سنجیده می‌شود: نشانی‌ای که باید بررسی شود، درخواستی که باید فرستاده شود، و معیارهایی که یک نتیجه را به وضعیت مانیتور، حادثه یا هشدار تبدیل می‌کنند. این صفحه همهٔ بخش‌های آن را توضیح می‌دهد.
+`monitor_steps` ویژگی‌ای از `oneuptime_monitor` است که می‌گوید مانیتور چه چیزی را بررسی می‌کند و هر نتیجه چگونه سنجیده می‌شود: نشانی‌ای که باید بررسی شود، درخواستی که باید فرستاده شود، و معیارهایی که یک نتیجه را به وضعیت مانیتور، حادثه یا هشدار تبدیل می‌کنند. این صفحه همهٔ بخش‌های آن را توضیح می‌دهد. داشبورد معیارهای هر مرحله را در صفحهٔ **معیارها** مانیتور نشان می‌دهد، همان‌طور که [معیارها و وضعیت‌ها](/docs/monitor/criteria-and-statuses) توضیح می‌دهد.
 
 :::cards
 - [یک بررسی چگونه سنجیده می‌شود](#یک-بررسی-چگونه-سنجیده-میشود): معیارها به ترتیب، و نخستین معیاری که مطابقت دارد.
@@ -11,7 +11,7 @@
 
 ## یک بررسی چگونه سنجیده می‌شود
 
-هر بررسی یک نتیجه می‌دهد: پاسخ یک پراب، مقدار برگشتی یک اسکریپت، یا تله‌متری‌ای که بررسی می‌خواند. سپس معیارهای مرحله آن را به ترتیب خودشان می‌سنجند. نخستین معیاری که فیلترهایش مطابقت داشته باشند تصمیم می‌گیرد چه رخ دهد: می‌تواند وضعیت مانیتور را تغییر دهد، حادثه باز کند و هشدار باز کند. معیارهای پس از آن برای آن بررسی دیده نمی‌شوند.
+هر بررسی یک نتیجه می‌دهد: پاسخ یک پراب، مقدار برگشتی یک اسکریپت، یا تله‌متری‌ای که بررسی می‌خواند. سپس معیارهای مرحله آن را به ترتیب خودشان می‌سنجند. نخستین معیاری که فیلترهایش مطابقت داشته باشند تصمیم می‌گیرد چه رخ دهد: می‌تواند وضعیت مانیتور را تغییر دهد، حادثه باز کند و هشدار باز کند. معیارهای پس از آن برای آن بررسی دیده نمی‌شوند، مگر اینکه وضعیتی را تغییر ندهد (`change_monitor_status` خاموش): آن‌گاه معیارهای پس از آن که وضعیت را تغییر می‌دهند فقط برای وضعیت سنجیده می‌شوند، و نخستین آن‌ها که مطابقت داشته باشد آن را تعیین می‌کند. اگر هیچ‌کدام چنین نکند، مانیتور به وضعیت پیش‌فرض خود می‌رود.
 
 ```mermaid title="هر بررسی چگونه سنجیده می‌شود"
 flowchart TB
@@ -165,6 +165,7 @@ resource "oneuptime_monitor" "website" {
 | `request_type` | string | وب‌سایت، API | متد HTTP: `GET`، `POST`، `PUT`، `DELETE`، `HEAD` یا `PATCH`. وقتی تعیین نشده باشد سرور `GET` را به کار می‌برد. |
 | `request_headers` | map(string) | وب‌سایت، API | سرآیندهایی که فرستاده می‌شوند: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | بدنهٔ درخواست، به‌صورت متن. |
+| `request_body_format` | string | API | اینکه `request_body` چگونه فرستاده می‌شود: `json`، پیش‌فرض، برای هر مقدار JSON؛ `text` برای بدنه‌ای که دقیقاً همان‌طور که نوشته شده فرستاده می‌شود، مانند XML یا فیلدهای فرم. |
 | `do_not_follow_redirects` | bool | وب‌سایت، API | به‌جای دنبال کردن تغییر مسیرها، در نخستین پاسخ بایستد. |
 | `allow_self_signed_certificates` | bool | وب‌سایت، API | گواهی TLS خودامضا را بپذیرد. |
 | `tls_client_certificate` | string | وب‌سایت، API | یک گواهی کلاینت برای TLS دوطرفه: PEM، یا یک ارجاع `{{monitorSecrets.name}}`. |
@@ -172,15 +173,16 @@ resource "oneuptime_monitor" "website" {
 | `tls_client_key_passphrase` | string (حساس) | وب‌سایت، API | عبارت عبور کلید خصوصی. |
 | `request_timeout_in_ms` | number | بررسی‌هایی که یک پراب انجام می‌دهد | هر تلاش چقدر می‌تواند طول بکشد، به میلی‌ثانیه. پراب هر مقدار بالاتر از ۶۰٬۰۰۰ را به ۶۰٬۰۰۰ کاهش می‌دهد. |
 | `retry_count` | number | بررسی‌هایی که یک پراب انجام می‌دهد | تلاش‌های دوباره پس از شکست نخستین تلاش: `0` یک بار بررسی می‌کند، `3` تا چهار بار. پراب هر مقدار بالاتر از ۳ را به ۳ کاهش می‌دهد. |
-| `custom_code` | string | Custom JavaScript Code، Synthetic | اسکریپتی که مرحله اجرا می‌کند. |
+| `custom_code` | string | کد JavaScript سفارشی، Synthetic | اسکریپتی که مرحله اجرا می‌کند. |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`، `Tablet` و `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` و `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | تلاش‌های دوباره وقتی اسکریپت شکست می‌خورد: `0` آن را یک بار اجرا می‌کند. |
+| `do_not_sync_fields` | list(string) | قالب‌های مانیتور | فیلدهایی که هر مانیتور ساخته‌شده از قالب، وقتی قالب مراحلش را روی آن همگام می‌کند، به‌عنوان مال خودش نگه می‌دارد، مانند `monitorDestination` یا `dnsMonitor.queryName`: همان‌هایی که کارت **تنظیمات همگام‌سازی قالب** آن فهرست می‌کند. |
 | `criteria` | list (الزامی) | همه | هر نتیجه چگونه سنجیده می‌شود: [ویژگی‌های معیار](#ویژگیهای-معیار) را ببینید. |
 
 ### تنظیمات هر نوع مانیتور
 
-نوع‌های مانیتوری که چیزی بیش از یک نشانی برای تعیین دارند، تنظیماتشان (یک کوئری لاگ، یک اتصال پایگاه داده، یک کلاستر برای پایش) را در ویژگی خودشان نگه می‌دارند، به‌صورت JSON خام که با `jsonencode()` نوشته می‌شود: `log_monitor`، `trace_monitor`، `llm_monitor`، `metric_monitor`، `exception_monitor`، `profile_monitor`، `dns_monitor`، `domain_monitor`، `dnssec_monitor`، `sql_monitor`، `database_monitor`، `external_status_page_monitor`، `network_device_monitor`، `kubernetes_monitor`، `docker_monitor`، `docker_swarm_monitor`، `host_monitor`، `podman_monitor`، `proxmox_monitor`، `openstack_monitor`، `vmware_monitor`، `ceph_monitor`، `storage_array_monitor`، `iot_monitor` و `probe_status_monitor`.
+نوع‌های مانیتوری که چیزی بیش از یک نشانی برای تعیین دارند، تنظیماتشان (یک کوئری لاگ، یک اتصال پایگاه داده، یک کلاستر برای پایش) را در ویژگی خودشان نگه می‌دارند، به‌صورت JSON خام که با `jsonencode()` نوشته می‌شود: `log_monitor`، `security_events_monitor`، `trace_monitor`، `llm_monitor`، `metric_monitor`، `exception_monitor`، `profile_monitor`، `dns_monitor`، `domain_monitor`، `dnssec_monitor`، `sql_monitor`، `database_monitor`، `external_status_page_monitor`، `network_device_monitor`، `kubernetes_monitor`، `docker_monitor`، `docker_swarm_monitor`، `host_monitor`، `podman_monitor`، `proxmox_monitor`، `openstack_monitor`، `vmware_monitor`، `xcp_ng_monitor`، `ceph_monitor`، `storage_array_monitor`، `iot_monitor` و `probe_status_monitor`.
 
 JSON آن‌ها همان JSON داشبورد است، با کلیدهای camelCase. یک ID در آن همان‌طور نوشته می‌شود که API می‌نویسد: `{ _type = "ObjectID", value = "..." }`. یک مانیتور Logs که خطاهای یک سرویس را می‌شمارد:
 
@@ -237,6 +239,10 @@ resource "oneuptime_monitor" "checkout_errors" {
 | `description` | string | توضیحی که داشبورد نشان می‌دهد. |
 | `filter_condition` | string (الزامی) | `All`: همهٔ فیلترها باید مطابقت داشته باشند. `Any`: یکی کافی است. |
 | `filters` | list (الزامی) | شرط‌ها، دست‌کم یکی: [مرجع فیلترها](#مرجع-فیلترها) را ببینید. |
+| `recovery_filters` | list | فیلترهایی مثل فیلترهای `filters` که باید پیش از آنکه معیار از عمل بازایستد مطابقت داشته باشند، به جای اینکه به محض عدم مطابقت `filters` بازایستد. |
+| `recovery_filter_condition` | string | اینکه `recovery_filters` چگونه ترکیب می‌شوند: `All` (پیش‌فرض) یا `Any`. |
+| `active_hours` | object | معیار فقط در این `days` (دوشنبه `0` است، یکشنبه `6`)، از `from` تا `to` (`"08:00"`) ارزیابی می‌شود؛ بیرون از آن، مثل یک معیار غیرفعال نادیده گرفته می‌شود. |
+| `active_hours_timezone` | string | منطقه زمانی‌ای که `active_hours` در آن خوانده می‌شود، مثل `Europe/Oslo`. آن را همراه با `active_hours` تنظیم کنید. |
 | `change_monitor_status` | bool | اینکه آیا یک مطابقت وضعیت مانیتور را تغییر می‌دهد. |
 | `monitor_status_id` | string | ID آن `oneuptime_monitor_status` که باید به آن تغییر کند. وقتی `change_monitor_status` برابر `true` است آن را تعیین کنید. |
 | `create_incidents` | bool | اینکه آیا یک مطابقت حادثه باز می‌کند. |
@@ -249,7 +255,7 @@ resource "oneuptime_monitor" "checkout_errors" {
 
 ### حادثه‌ها و هشدارها
 
-هر مورد از `incidents`، `title` و `description` (هر دو الزامی)، `incident_severity_id`، `auto_resolve_incident`، `remediation_notes`، `on_call_policy_ids`، `label_ids`، `owner_team_ids`، `owner_user_ids`، `show_incident_on_status_page` و `is_private` را می‌پذیرد. هر مورد از `alerts` همین‌ها را می‌پذیرد، با `alert_severity_id` و `auto_resolve_alert`، و بدون `show_incident_on_status_page`.
+هر مورد از `incidents`، `title` و `description` (هر دو الزامی)، `incident_severity_id`، `auto_resolve_incident`، `remediation_notes`، `on_call_policy_ids`، `label_ids`، `owner_team_ids`، `owner_user_ids`، `incident_member_roles`، `show_incident_on_status_page` و `is_private` را می‌پذیرد. هر مورد از `alerts` همین‌ها را می‌پذیرد، با `alert_severity_id` و `auto_resolve_alert`، و بدون `show_incident_on_status_page` و `incident_member_roles`. `incident_member_roles` به افراد در هر حادثه‌ای که معیار باز می‌کند نقشی می‌دهد، مثلاً فرماندهٔ حادثه: یک `{ role_id, user_id }` برای هر فرد و نقش.
 
 این معیار مانیتور را offline علامت می‌زند، حادثه‌ای باز می‌کند که سیاست آنکال را فرامی‌خواند، و وقتی سایت برگشت آن را حل می‌کند:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### کی بازیابی می‌شود و کی ارزیابی می‌شود
+
+این معیار سایت را فقط در ساعت‌های کاری اسلو، دوشنبه تا جمعه، ارزیابی می‌کند و آن را offline نگه می‌دارد تا وقتی که ۱۰ دقیقه به همهٔ بررسی‌ها پاسخ داده باشد:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## مرجع فیلترها
 
 هر فیلتر `check_on` (به چه چیزی نگاه کند)، `filter_type` (چگونه مقایسه کند) و `value` (با چه چیزی مقایسه کند، به‌صورت رشته؛ برای بررسی‌های درست‌یا‌نادرست مانند `True` و `False` آن را ننویسید) دارد.
 
-یک فیلتر می‌تواند به‌جای آخرین بررسی، یک بازهٔ زمانی را هم بسنجد: `evaluate_over_time = true` را تعیین کنید، طول بازه را در `evaluate_over_time_minutes`، و در `evaluate_over_time_type` اینکه بازه چگونه خوانده شود: `Average`، `Sum`، `Maximum Value`، `Minimum Value`، `All Values` یا `Any Value`.
+یک فیلتر می‌تواند به‌جای آخرین بررسی، یک بازهٔ زمانی را هم بسنجد: `evaluate_over_time = true` را تعیین کنید، طول بازه را در `evaluate_over_time_minutes`، و در `evaluate_over_time_type` اینکه بازه چگونه خوانده شود: `Average`، `Sum`، `Maximum Value`، `Minimum Value`، `Percentile`، `All Values`، `Any Value`، `Count`، `Percentage`، `Status Changes` یا `Previous Check`. `Percentile` صدک `evaluate_over_time_percentile` را با مقدار فیلتر مقایسه می‌کند (اگر تنظیم نشود ۹۵). `Count`، `Percentage` و `Status Changes` برای هر پراب، بررسی‌هایی از بازه را که شرط را برآورده کردند، سهم آن‌ها به درصد، یا دفعاتی که بین برآوردن و برآورده نکردن آن تغییر کردند می‌شمارند و آن عدد را همان‌طور که `evaluate_over_time_count_filter_type` می‌گوید با `evaluate_over_time_count_value` مقایسه می‌کنند (اگر تنظیم نشود `Greater Than` ۰).
 
 `All Values` یعنی همهٔ بررسی‌های بازه قاعده را نقض کرده‌اند، پس فقط وقتی مطابقت دارد که بازه با داده پوشیده شده باشد: مانیتوری که تازه ساخته شده است به‌جای مطابقت در نخستین بررسی، منتظر پر شدن بازه‌اش می‌ماند. بازه‌ای دست‌کم دو برابر `monitoring_interval` مانیتور به آن بدهید؛ وگرنه بازه یک بررسی را در خود دارد، و «همهٔ مقدارها» همان معنای «هر مقداری» را می‌دهد. `Any Value` عمداً با یک بررسیِ ناقضِ قاعده مطابقت دارد.
 
 `evaluate_over_time_no_data_policy` می‌گوید فیلتر تا وقتی بازه دادهٔ کافی ندارد چه کند: `Ignore` (پیش‌فرض) مطابقت ندارد، `Trigger` نبود داده را مانند یک heartbeat خرابی به حساب می‌آورد، و `Treat As Zero` بازه را به‌صورت یک صفر تنها مقایسه می‌کند.
+
+`Previous Check` هر بررسی را با بررسی قبلی همان پراب مقایسه می‌کند که حداکثر `evaluate_over_time_minutes` پیش از آن انجام شده باشد. یک مقدار اندازه‌گیری‌شده `value` نمی‌گیرد: `filter_type` آن را با مقدار قبلی که به اندازهٔ `evaluate_over_time_change_value` جابه‌جا شده مقایسه می‌کند، رو به بالا برای `Greater Than` و رو به پایین برای `Less Than`، به صورت `Amount` با یکای خود بررسی یا `Percentage` از مقدار قبلی، همان‌طور که `evaluate_over_time_change_type` می‌گوید (اگر تنظیم نشود `Amount` ۰: هر افزایش یا کاهشی). فیلتری که درست یا نادرست است روی بررسی‌ای مطابقت دارد که شروع به برآوردن شرط کرد. بدون بررسی قبلی، `evaluate_over_time_no_data_policy` تصمیم می‌گیرد.
+
+این معیار وقتی بررسی‌ای بیش از دو برابرِ بررسی قبلی طول بکشد یک هشدار باز می‌کند:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### یک فیلتر چه چیزی را می‌تواند بررسی کند
 
@@ -302,7 +380,7 @@ criteria = [
 | وب‌سایت / API | `Is Online`، `Response Time (in ms)`، `Response Status Code`، `Response Body`، `Response Header`، `Response Header Value`، `JavaScript Expression`، `Is Request Timeout` |
 | Ping / IP | `Is Online`، `Response Time (in ms)`، `Packet Loss (in %)`، `Jitter (in ms)`، `Is Request Timeout` |
 | پورت | `Is Online`، `Response Time (in ms)` (کل زمان اتصال در داشبورد)، `Port DNS Lookup Time (in ms)`، `Port TCP Connect Time (in ms)`، `Is Request Timeout` |
-| گواهی SSL | `Is Valid Certificate`، `Is Not A Valid Certificate`، `Is Self Signed Certificate`، `Is Expired Certificate`، `Expires In Days`، `Expires In Hours` |
+| گواهی SSL | `Is Valid Certificate`، `Is Not A Valid Certificate`، `Is Self Signed Certificate`، `Is Expired Certificate`، `Is Revoked Certificate`، `Expires In Days`، `Expires In Hours` |
 | درخواست ورودی | `Incoming Request`، `Request Body`، `Request Header`، `Request Header Value`، `JavaScript Expression` |
 | ایمیل ورودی | `Email Received`، `Email Subject`، `Email From Address`، `Email To Address`، `Email Body` |
 | سرور | `Is Online`، `CPU Usage (in %)`، `Memory Usage (in %)`، `Disk Usage (in %)` (با `disk_path`)، `Server Process Name` |
@@ -402,6 +480,14 @@ monitor_steps = [{
 ## مانیتور بدون مرحله
 
 `monitor_steps` اختیاری است، ولی مانیتوری که بدون آن ساخته شود معیاری برای سنجیدن نتیجه ندارد: پراب‌ها از مانیتور بدون مرحله می‌گذرند، و مانیتور در همان وضعیتی می‌ماند که با آن شروع کرده است. state شما ویژگی را خالی نگه می‌دارد، و پلن تمیز می‌ماند. یک مانیتور دستی هرگز به مرحله نیاز ندارد: وضعیت آن را خودتان تعیین می‌کنید. هر نوع دیگر برای بررسی هر چیزی دست‌کم به یک مرحله نیاز دارد.
+
+## آنچه apply نگه می‌دارد
+
+apply‌ای که `monitor_steps` را تغییر می‌دهد کل مراحل را می‌فرستد، و OneUptime مراحلی را که نگه می‌دارد با آن‌ها جایگزین می‌کند. تنظیمی که پیکربندی شما می‌تواند بنویسد و ننوشته است حذف می‌شود، همان‌طور که plan نشان می‌دهد. در عوض، دو نوع تنظیم همان‌طور که OneUptime نگه‌شان می‌دارد حفظ می‌شوند، چون هیچ planی نمی‌تواند نشانشان دهد. apply ابتدا مراحلی را که OneUptime نگه می‌دارد می‌خواند، و اگر نتواند، بدون نوشتن چیزی شکست می‌خورد.
+
+تنظیمی که ارائه‌دهنده هیچ ویژگی‌ای برایش ندارد، مانند `snmpMonitor` که مراحل نوع مانیتور SNMP بازنشسته هنوز نگه می‌دارند، یا تنظیمی که OneUptime جدیدتری دارد و نسخهٔ ارائه‌دهندهٔ شما هنوز آن را نمی‌شناسد، روی مرحله، معیار، حادثه یا هشدار خودش می‌ماند. هر کدام همان‌طور جفت می‌شود که OneUptime آن‌ها را برای نگه داشتن شناسه‌هایشان جفت می‌کند: مرحله با جایگاهش، معیار با نامش و حادثه یا هشدار با عنوانش، وگرنه با جایگاه. وقتی پیکربندی شما آن مرحله، معیار، حادثه یا هشدار را حذف کند، تنظیم هم همراهش می‌رود.
+
+تنظیمی که با `jsonencode()` می‌نویسید، مانند `dns_monitor`، `incident_grouping` یا `metric_monitor_options` یک فیلتر، با آنچه می‌نویسد مقایسه می‌شود. OneUptime ممکن است چیزهای بیشتری در آن نگه دارد، پیش‌فرضی از خودش یا کلیدی که در داشبورد تنظیم شده: این تغییر نیست، و apply آن را نگه می‌دارد. کلیدی که از `jsonencode()` بیرون بیاورید حذف می‌شود. در یک فهرست، آنچه OneUptime بیشتر نگه می‌دارد مورد به مورد حفظ می‌شود، تا وقتی فهرست به اندازهٔ فهرست OneUptime مورد دارد.
 
 ## قالب انتقال
 

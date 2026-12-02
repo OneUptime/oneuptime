@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - The `service.name` is the application's identity, compared without regard to case: `Storefront-Web` and `storefront-web` are one application.
-- A new `service.name` starts a new application. The old one keeps its history and turns **Disconnected**, the new one starts empty, and the two are never merged.
+- A new `service.name` starts a new application. The old one keeps its history and shows **No recent traffic** once its data stops, the new one starts empty, and the two are never merged.
 - Use one `service.name` per app, not one per environment. Tell environments apart with a label such as `oneuptime.label.env=production`, so they share one application and one history.
 
 ### Rename an application
@@ -52,13 +52,19 @@ Its setup guide then opens on its own, with the app name as the snippet's `servi
 
 If the project already has an application with that `service.name`, whether discovered, added before or archived, the form says so instead of creating a second one.
 
-## Connection status
+## Status
 
-An application shows **Connected** while telemetry arrives and **Disconnected** after 15 minutes without any. OpenTelemetry telemetry and Session Replay traffic both count.
+An application's **Status** says whether its data is arriving, and hovering over it says what it means. OpenTelemetry telemetry and Session Replay traffic both count.
+
+| Status | What it means |
+| --- | --- |
+| **Receiving data** | Telemetry arrived in the last 15 minutes. |
+| **No recent traffic** | Telemetry arrived before, but none in the last 15 minutes. An app sends data only while people use it, so this is normal when nobody does, such as overnight. |
+| **Waiting for data** | Nothing has arrived yet: the application was added by hand, and its app has not sent anything. Its **Overview** shows how to set it up. |
 
 **Last Seen** is refreshed every few minutes rather than on every batch, so it can trail live traffic by up to about five minutes, and the 15 minutes leave room for that. Time when OneUptime itself was down or catching up on its ingest queue does not count towards them.
 
-**Disconnected** is not an error on its own: an internal tool with no visitors overnight is genuinely disconnected. If people are using the app, see [RUM Troubleshooting](/docs/rum/troubleshooting).
+**No recent traffic** is not an error. If people are using the app right now, the application's **Overview** lists what to check, and [RUM Troubleshooting](/docs/rum/troubleshooting) goes through each check.
 
 ## Labels
 
@@ -139,7 +145,7 @@ To erase one person's data rather than a whole application, file an erasure requ
 
 ## Permissions
 
-Anyone with the project's Viewer role can see RUM applications and their telemetry. Session Replay is deliberately not part of that role: listing recordings, watching one and reading who watched are separate permissions. Project owners and admins hold them all. The permission pickers list each permission by its title, shown here in italics.
+Anyone with the project's Viewer role can see RUM applications and their telemetry. Session Replay is deliberately not part of that role: listing recordings, watching one and reading who watched are separate permissions. Project Owners and Project Admins hold them all. The permission pickers list each permission by its title, shown here in italics.
 
 | Permission | Lets a member |
 | --- | --- |
@@ -157,19 +163,21 @@ A useful split: give a support engineer `ReadRumApplication` and `ReadRumSession
 
 ## Alerting on RUM data
 
-RUM telemetry is ordinary logs, metrics and traces, so there is no separate RUM monitor: the usual monitors work on it. The quickest start is the application's **Recommendations** page, which offers monitors already scoped to the application:
+RUM telemetry is ordinary logs, metrics and traces, so there is no separate RUM monitor: the usual monitors work on it. The quickest start is the application's **Recommendations** page, which offers monitors already scoped to the application, the ones that fit a web app or a mobile app:
 
 | Group | Recommendations |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint and Slow Time to First Byte. See [Core Web Vitals](/docs/rum/web-vitals). |
-| Errors | Failed User Operations, and Unhandled Browser Exceptions. |
+| Core Web Vitals | For a web app: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint and Slow Time to First Byte. See [Core Web Vitals](/docs/rum/web-vitals). |
+| Errors | App Crashes and App Not Responding (ANR) for a mobile app, and their rates, App Crash Rate and App ANR Rate, for an app with hundreds of sessions an hour, and Daily Crash Rate and Daily ANR Rate, the share of a day's installs that crashed or froze; Failed User Operations for both, and Unhandled Browser Exceptions for a web app. |
+| Performance | For a mobile app: Slow Cold Start, when a cold start takes 5 seconds or more, which Android vitals counts as excessive, and Frozen Frames, when a frame takes longer than 700 ms to draw. |
+| Availability | For a mobile app: App Stopped Reporting, when the app sends no spans for 30 minutes, and Device Stopped Reporting, when one of its devices sends none for an hour after sending some in the past week. |
 | Session Replay | The four [storage budget alerts](/docs/telemetry/session-replay#storage-budget-alerts), which warn before the project's daily limit or the application's monthly budget runs out. They are offered once the application has recorded a replay, and the monthly pair once it also has a monthly budget. |
 
 To build a monitor of your own, pick the one that reads the signal:
 
 - [Metrics Monitor](/docs/monitor/metrics-monitor): a Core Web Vital, or any metric your app sends.
-- [Traces Monitor](/docs/monitor/traces-monitor): the client-side error rate or latency.
-- [Logs Monitor](/docs/monitor/logs-monitor): a pattern in browser logs.
+- [Traces Monitor](/docs/monitor/traces-monitor): the client-side error rate or latency, or app starts slower than a duration you set.
+- [Logs Monitor](/docs/monitor/logs-monitor): a pattern in browser logs, or a mobile app's `app.crash`, `device.anr` and `app.jank` events.
 - [Exceptions Monitor](/docs/monitor/exceptions-monitor): new or spiking client-side exceptions.
 
 Scope a monitor you build to the application, so that a backend service with a similar signature does not trigger it.
@@ -180,5 +188,5 @@ Scope a monitor you build to the application, so that a backend service with a s
 - [Session Replay](/docs/telemetry/session-replay): Record what users saw, with its own policy and retention.
 - [Label and Owner Rules](/docs/configuration/label-and-owner-rules): Both rule forms, step by step.
 - [Run Rules on Existing Resources](/docs/configuration/run-rules-now): Apply a new rule to the applications you already have.
-- [RUM Troubleshooting](/docs/rum/troubleshooting): When an application is missing, empty or Disconnected.
+- [RUM Troubleshooting](/docs/rum/troubleshooting): When an application is missing or empty, or has no recent traffic while people use it.
 :::

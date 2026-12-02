@@ -28,6 +28,8 @@ import { COSTS_NOT_READ_YET } from "./CloudOverviewTiles";
 import { CloudCardFooterLink } from "./CloudSpendCard";
 import CloudConnectionLogo from "./Connect/CloudConnectionLogo";
 import { CloudAccountRow } from "./UseCloudAccounts";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * Cloud Overview's Accounts: each connected account with whether a
@@ -149,7 +151,7 @@ const CloudAccountsCard: FunctionComponent<ComponentProps> = (
                       )}
                       className="min-w-0 break-words text-sm font-medium text-gray-900 hover:underline"
                     >
-                      {account.name || account.accountId || "—"}
+                      {account.name || account.accountId || <EmptyValue />}
                     </AppLink>
                     <Pill
                       text={status.label}
@@ -158,7 +160,7 @@ const CloudAccountsCard: FunctionComponent<ComponentProps> = (
                   </div>
                   <div className="mt-0.5 text-xs text-gray-500">
                     <bdi className="break-all">{where}</bdi>
-                    {" · "}
+                    <InlineSeparator />
                     {translator.translatePlural(
                       ACCOUNT_RESOURCES,
                       account.resourceCount,
@@ -180,12 +182,23 @@ const CloudAccountsCard: FunctionComponent<ComponentProps> = (
                           })}
                         </bdi>
                       </div>
-                      <div className="text-[11px] text-gray-500">
+                      <div className="text-xs text-gray-500">
                         {translator.translateText(SO_FAR_THIS_MONTH)}
                       </div>
                     </>
                   ) : summary ? (
-                    <span className="text-xs text-amber-700">
+                    /*
+                     * Queued waits its turn, as an account not read yet
+                     * does: grey. The others need someone: amber.
+                     */
+                    <span
+                      className={
+                        summary.state === CloudCostState.Queued
+                          ? "text-xs text-gray-500"
+                          : "text-xs text-amber-700"
+                      }
+                      data-state={summary.state}
+                    >
                       {translator.translateText(
                         COST_STATE_LABELS[summary.state],
                       )}

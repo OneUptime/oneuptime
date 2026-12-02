@@ -38,6 +38,8 @@ In full, OneUptime reads these settings in this order, and the first one set dec
 - **Settings 1 to 5 are retention overrides.** They are part of the [Enterprise Edition](/docs/self-hosted/enterprise), and of the Scale plan on OneUptime Cloud. Without them, every record is kept for the project's default.
 - **A change applies to new telemetry.** A record keeps the date it was stamped with: a shorter retention does not delete it sooner, and a longer one does not keep it longer. New records follow a change within about five minutes.
 - **Exceptions follow what they were found in.** An exception is kept as long as the span or log it came from. Session replays have a retention of their own: see [Other data with its own retention](#other-data-with-its-own-retention).
+- **Security events are kept the same way.** Detection rules, Run on Past Events and hunts read back only as far as security events are kept, and say so where they would need more: see [Security Events](/docs/telemetry/security-events).
+- **Server-wide maximum retention.** On a self-hosted installation, the instance admin can set **Maximum Telemetry Retention (Days)** and **Default Telemetry Retention (Days)** in the Admin Dashboard (with optional per-project exceptions). New records never exceed the effective maximum, while saved settings are kept untouched.
 
 ## Before you begin
 
@@ -79,7 +81,7 @@ A field left blank falls back to the next setting in the order above, so a sever
 
 Open the service's or resource's **Settings** page, then **More settings**. Its **Telemetry Data Retention** card holds **Retain Telemetry Data For (Days)**, one number for everything it sends, and its **Retention by Telemetry Type** card has the same fields as the project's. Leave a field blank to use the project's settings.
 
-Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Proxmox and Ceph clusters, storage arrays, vCenters, databases, serverless functions, cloud environments, RUM applications and IoT fleets all have these cards. See the [Service Catalog](/docs/telemetry/services#change-a-service) for a service's **Settings** page.
+Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Proxmox and Ceph clusters, storage arrays, vCenters, databases, serverless functions, cloud environments, RUM applications and IoT fleets all have these cards. See [Services](/docs/telemetry/services#change-a-service) for a service's **Settings** page.
 
 ### When the plan or license no longer includes overrides
 
@@ -93,10 +95,12 @@ Services, hosts, Kubernetes clusters, Docker and Podman hosts, Docker Swarm, Pro
 | Session replays | 7 days unless changed | The RUM application's replay policy: see [Managing Applications](/docs/rum/applications#session-replay-retention). |
 | Monitor logs, one row per check | 1 day unless changed | On a self-hosted installation, **Monitor Log Retention (Days)** in the Admin Dashboard |
 | Monitor metrics, and the metrics SLOs record | 30 days unless changed | On a self-hosted installation, **Monitor Metric Retention (Days)** in the Admin Dashboard |
+| [Telemetry usage](/docs/telemetry/usage), one count per resource, signal and day | 120 days unless changed | On a self-hosted installation, **Telemetry Usage Retention (Days)** in the Admin Dashboard |
+| Resolved incidents and alerts, with their timelines, notes and files | Until the project picks a length | **Incidents → Settings → Data Retention** and **Alerts → Settings → Data Retention**: see [Data retention](/docs/incidents/settings#data-retention). On a self-hosted installation, **Keep for at most** in the Admin Dashboard holds every project to a limit |
 
 ## What retention costs
 
-- **On OneUptime Cloud**, telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. **Project Settings → Billing and Invoices → Usage History** shows, day by day, how much each service sent and how long it is kept.
+- **On OneUptime Cloud**, telemetry is billed per GB ingested, and the per-GB price includes 15 days of retention. Longer retention costs proportionally more: 30 days costs twice as much per GB as 15. Shorter retention costs proportionally less, but retention under 7 days is billed as 7 days. **Project Settings → Telemetry & APM → Usage** shows, day by day, how much each service sent and how long it is kept.
 - **When you self-host**, telemetry lives in ClickHouse, and retention multiplies its disk. See [Sizing](/docs/installation/sizing#retention-and-how-it-affects-storage).
 
 Telemetry you do not need costs nothing if it is never stored: [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules) drop it as it arrives.
@@ -120,6 +124,6 @@ Expired records stop showing in searches, charts and lists as soon as they expir
 :::cards
 - [Ingestion Keys](/docs/telemetry/ingestion-keys): Send telemetry into your project.
 - [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules): Keep only the telemetry you need.
-- [Service Catalog](/docs/telemetry/services): Set a service's own retention.
+- [Services](/docs/telemetry/services): Set a service's own retention.
 - [Enterprise Edition](/docs/self-hosted/enterprise): What retention overrides come with.
 :::

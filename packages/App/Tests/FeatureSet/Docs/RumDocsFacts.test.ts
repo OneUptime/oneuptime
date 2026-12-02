@@ -62,11 +62,13 @@ import { stepCount, tables } from "./DocsPageShape";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { sectionInLanguage } from "./NetworkDocsLabels";
 import {
+  ANDROID_SETUP,
   APPLICATION_SIDE_MENU,
   BROWSER_SETUP,
   MOBILE_SETUP,
   RUM_INDEX,
   RUM_SETUP_PAGES,
+  RUM_TROUBLESHOOTING,
   RumDocsPageEntry,
   WEB_VITALS,
   WEB_VITAL_RATING_LABELS,
@@ -96,9 +98,30 @@ import { DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE } from "Common/Types/Telemetry/
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
+  MOBILE_ALLOWED_INGEST_SURFACES,
 } from "Common/Types/Telemetry/TelemetryIngestSurface";
+import {
+  RUM_CLIENT_KIND_BROWSER,
+  RUM_CLIENT_KIND_MOBILE,
+} from "Common/Types/Rum/RumClientKind";
+import PinRumClientResource from "Common/Server/Utils/Telemetry/PinRumClientResource";
 import { SessionRotationReason } from "Common/Utils/Rum/SessionIdentity";
 import OriginAllowList from "Common/Utils/Telemetry/OriginAllowList";
+import {
+  APP_NOT_RESPONDING_EXCEPTION_TYPES,
+  HANG_EXCEPTION_TYPE,
+  METRICKIT_CRASH_EVENT_NAME,
+  METRICKIT_HANG_EVENT_NAME,
+  MobileAppFaultKind,
+  getMobileAppFaultKind,
+} from "Common/Utils/Telemetry/MobileAppFaults";
+import {
+  APP_START_SPAN_NAME,
+  APP_START_TYPE_ATTRIBUTE,
+  STORED_APP_INSTALL_ATTRIBUTES,
+} from "Common/Types/Rum/MobileAppTelemetry";
+import { DSYM_RETENTION_DAYS } from "Common/Server/Services/TelemetryDsymService";
+import { MATCH_WINDOW_MS } from "Common/Utils/Telemetry/AppleCrashMatch";
 import { extractOneuptimeLabelNames } from "Common/Server/Utils/Telemetry/OneuptimeLabel";
 import { ExpressRequest } from "Common/Server/Utils/Express";
 import { describe, expect, it, jest } from "@jest/globals";
@@ -131,6 +154,7 @@ const SOURCES: Record<string, string> = {
     "packages/Common/UI/Components/SideMenu/SideMenuSectionState.ts",
   rumApplicationService:
     "packages/Common/Server/Services/RumApplicationService.ts",
+  rumApplicationStatus: "packages/Common/Types/Rum/RumApplicationStatus.ts",
   ingestMiddleware: "packages/Common/Server/Middleware/TelemetryIngest.ts",
   corsOptions: "packages/Common/Server/Utils/CorsOptions.ts",
   startServer: "packages/Common/Server/Utils/StartServer.ts",
@@ -142,13 +166,14 @@ const SOURCES: Record<string, string> = {
   performanceRecorder:
     "packages/App/FeatureSet/BrowserRecorder/src/PerformanceRecorder.ts",
   mobileRecorderPackage: "packages/App/FeatureSet/MobileRecorder/package.json",
+  mobileRumSignalData: `${DASHBOARD}/Components/Rum/MobileOverview/MobileRumSignalData.ts`,
 };
 
 const INLINE_CODE: RegExp = /`([^`]+)`/g;
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 // A side menu's section or a link's title: `title="Basic"` or `title: "Overview"`.
 const MENU_TITLE: RegExp =
-  /<SideMenuSection title="([^"]+)">|title: "([^"]+)"/g;
+  /<SideMenuSection title="([^"]+)"[^>]*>|title: "([^"]+)"/g;
 // The Developer section, added to a view menu by a helper.
 const DEVELOPER_SECTION_CALL: string = "getDeveloperSideMenuSection(";
 // A Developer page's title in DeveloperDocsPages.ts.
@@ -446,7 +471,12 @@ describe("RUM Overview: where RUM lives in the Dashboard", () => {
       expect(folded).toContain(`"${title}",`);
     }
 
-    for (const title of ["Basic", "Observability", "Session Replay"]) {
+    for (const title of [
+      "Basic",
+      "Observability",
+      "Product Analytics",
+      "Session Replay",
+    ]) {
       expect(folded).not.toContain(`  "${title}",`);
     }
   });
@@ -470,6 +500,7 @@ describe("RUM Overview: where RUM lives in the Dashboard", () => {
 
     expect(developerItems).toEqual([
       "Terraform",
+      "Crossplane",
       "API",
       "CLI",
       "AI Assistants",
@@ -497,9 +528,7 @@ describe("RUM Overview: where RUM lives in the Dashboard", () => {
       ]);
     }
 
-    expect(where).toContain(
-      "**Settings**, **Developer** and **Advanced** start folded",
-    );
+    expect(where).toContain("**Developer** and **Advanced** start folded");
   });
 });
 
@@ -569,6 +598,48 @@ describe("RUM Overview: how OneUptime recognises RUM", () => {
         key,
         type: classify({ "device.manufacturer": "Dell Inc.", [key]: "x" }),
       }).toEqual({ key, type: null });
+    }
+  });
+
+  /*
+   * A Browser or a Mobile key files everything it sends as its kind of RUM,
+   * whatever the sender's resource says (#6457, #10539): the worker keeps
+   * only what a client says about itself, stamps the kind, and the stamp is
+   * read before the rules below.
+   */
+  it("files everything a Browser or Mobile key sends as that key's RUM, whatever its resource says", () => {
+    expect(recognises).toContain(
+      "Everything a **Browser** key sends is browser RUM, and everything a **Mobile** key sends is mobile RUM, whatever its resource says. With any other key, OneUptime decides,",
+    );
+
+    for (const kind of [RUM_CLIENT_KIND_BROWSER, RUM_CLIENT_KIND_MOBILE]) {
+      const block: JSONObject = {
+        resource: {
+          attributes: resource({
+            "service.name": "storefront",
+            "host.name": "db-1",
+            "k8s.cluster.name": "prod",
+          }),
+        },
+      };
+
+      // Without the key, a host's resource is no RUM at all.
+      expect(
+        classify({
+          "service.name": "storefront",
+          "host.name": "db-1",
+          "k8s.cluster.name": "prod",
+        }),
+      ).toBeNull();
+
+      PinRumClientResource.pinInPlace({ resourceSpans: [block] }, kind);
+
+      expect({
+        kind,
+        type: ingest["getRumClientType"](
+          (block["resource"] as JSONObject)["attributes"] as JSONArray,
+        ),
+      }).toEqual({ kind, type: kind });
     }
   });
 
@@ -661,13 +732,19 @@ describe("RUM Overview: how OneUptime recognises RUM", () => {
 describe("RUM Overview: what you get", () => {
   const what: string = section(RUM_INDEX, "## What you get");
 
-  it("names the overview's tiles, in the order the page draws them", () => {
+  it("names the overview's tiles, a web app's and then a mobile app's, in the order the page draws them", () => {
     const overview: string = source("overview");
     const tilesSource: string = overview.slice(
       overview.indexOf("const tiles: Array<ResourceOverviewTile> = ["),
       overview.indexOf("const syncId"),
     );
+    // A mobile app's Overview draws tiles of its own (#9588).
+    const mobileTilesSource: string = overview.slice(
+      overview.indexOf("const mobileTiles: Array<ResourceOverviewTile> = ["),
+      overview.indexOf("const mobileCharts"),
+    );
     const tiles: Array<string> = allMatches(tilesSource, TITLE, 1);
+    const mobileTiles: Array<string> = allMatches(mobileTilesSource, TITLE, 1);
 
     expect(tiles).toEqual([
       "Page loads",
@@ -679,7 +756,26 @@ describe("RUM Overview: what you get", () => {
       "Clients",
       "Sessions recorded",
     ]);
-    expect(boldOf(rowOf(what, "**Overview**")[1] as string)).toEqual(tiles);
+    expect(mobileTiles).toEqual([
+      "Sessions",
+      "Crash-free sessions",
+      "Crashes",
+      "ANRs",
+      "App starts",
+      "Cold start (p95)",
+      "Frozen frames",
+      "Error rate",
+    ]);
+    expect(boldOf(rowOf(what, "**Overview**")[1] as string)).toEqual([
+      ...tiles,
+      ...mobileTiles,
+    ]);
+  });
+
+  it("says a mobile app's tiles count what OpenTelemetry Android sends", () => {
+    expect(what).toContain(
+      "A mobile app's tiles count what [OpenTelemetry Android](/docs/rum/android-setup) sends on its own",
+    );
   });
 
   it("counts page loads from the documentLoad span", () => {
@@ -702,37 +798,75 @@ describe("RUM Overview: what you get", () => {
       "rum-poor-inp",
       "rum-failed-user-operations",
       "rum-unhandled-exceptions",
+      "rum-app-crashes",
+      "rum-app-not-responding",
+      "rum-slow-cold-start",
+      "rum-frozen-frames",
+      "rum-app-stopped-reporting",
       "rum-session-replay-daily-budget-spent",
     ]) {
       expect(ids).toContain(id);
     }
 
     expect(rowOf(what, "**Recommendations**")[1]).toBe(
-      "Ready-made monitors for the application: poor Core Web Vitals, failed requests, browser exceptions and, once it records, Session Replay budgets.",
+      "Ready-made monitors that fit the application: poor Core Web Vitals and browser exceptions for a web app; crashes, ANRs, slow cold starts, frozen frames and an app that stops reporting for a mobile app; failed requests for both; and, once it records, Session Replay budgets.",
     );
   });
 
-  it("turns Disconnected after 15 minutes of silence, counted only while OneUptime was receiving", () => {
+  /*
+   * Issue #6191: an application nobody uses for a while is idle, not
+   * broken, so the status says No recent traffic - never Disconnected - and
+   * the pages say so in the Dashboard's own words.
+   */
+  it("says Receiving data, then No recent traffic after 15 minutes of silence counted only while OneUptime was receiving, and Waiting for data before the first", () => {
     const service: string = source("rumApplicationService");
+    const status: string = source("rumApplicationStatus");
     const list: string = source("rumApplications");
 
     expect(service).toContain(
-      "await ReceivingCoverage.getSilenceCutoff({\n      silenceInMinutes: 15,\n    });",
+      "await ReceivingCoverage.getSilenceCutoff({\n      silenceInMinutes: RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,\n    });",
     );
-    expect(list).toContain('text={isConnected ? "Connected" : "Disconnected"}');
+    expect(status).toContain(
+      "export const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: number = 15;",
+    );
+    for (const label of [
+      "Receiving data",
+      "No recent traffic",
+      "Waiting for data",
+    ]) {
+      expect(status).toContain(`translationKey("${label}")`);
+    }
+    // The list draws the status's words, never the stored value.
+    expect(list).toContain("describeRumApplicationStatus({");
+    expect(list).toContain("text={status.label}");
+    expect(list).not.toMatch(/text=\{[^}]*"(?:Connected|Disconnected)"/);
     expect(what).toContain(
-      "An application shows **Connected** while telemetry arrives and **Disconnected** after 15 minutes without any.",
+      "An application shows **Receiving data** while telemetry arrives and **No recent traffic** after 15 minutes without any, which is normal while nobody uses the app. One added by hand shows **Waiting for data** until its first data arrives.",
     );
 
     for (const page of [MOBILE_SETUP]) {
       expect(englishPage(page)).toContain(
-        "**Disconnected** after 15 minutes without telemetry",
+        "The status turns to **No recent traffic** after 15 minutes without telemetry",
       );
+    }
+  });
+
+  it("no RUM page calls an application Connected or Disconnected", () => {
+    const connectionWord: RegExp = /\bdisconnected\b|\*\*Connected\*\*/i;
+
+    for (const page of [RUM_INDEX, BROWSER_SETUP, MOBILE_SETUP, WEB_VITALS]) {
+      expect({
+        page,
+        says: connectionWord.test(englishPage(page)),
+      }).toEqual({
+        page,
+        says: false,
+      });
     }
   });
 });
 
-describe("Ingestion keys: a Browser key for the web, a Server key for mobile", () => {
+describe("Ingestion keys: a Browser key for the web, a Mobile key for mobile", () => {
   it("draws the key's create form and page with the labels the pages name", () => {
     const form: string = source("ingestionKeyForm");
     const view: string = source("ingestionKeyView");
@@ -743,6 +877,7 @@ describe("Ingestion keys: a Browser key for the web, a Server key for mobile", (
       "Key Type",
       "Browser",
       "Server",
+      "Mobile",
       "Browser Settings",
       "Allowed Origins",
       "Pinned Service Name",
@@ -791,33 +926,72 @@ describe("Ingestion keys: a Browser key for the web, a Server key for mobile", (
     );
   });
 
-  it("gives a web app a Browser key and a mobile app a Server key", () => {
+  /*
+   * Whatever ships in an app is public, so a mobile app is never told to
+   * ship a Server key (#6457): it ships a Mobile key, pinned to the app.
+   */
+  it("gives a web app a Browser key and a mobile app a Mobile key", () => {
     expect(getRumIngestionKeyType("browser")).toBe(
       TelemetryIngestionKeyType.Browser,
     );
     expect(getRumIngestionKeyType("mobile")).toBe(
-      TelemetryIngestionKeyType.Server,
+      TelemetryIngestionKeyType.Mobile,
     );
 
     const getStarted: string = section(RUM_INDEX, "## Get started");
 
     expect(getStarted).toContain("A web app needs a **Browser** key");
     expect(getStarted).toContain(
-      "A mobile app needs a **Server** key, because a mobile SDK sends no `Origin` header.",
+      "A mobile app needs a **Mobile** key, pinned to the app's `service.name`: it ships inside the app, so it can send only that app's traces, logs, metrics and session replays.",
     );
+
+    // No page of the RUM docs tells a mobile app to ship a Server key.
+    const mobileAppServerKey: RegExp = /mobile app (?:needs|a) \*\*Server\*\*/;
+
+    for (const page of [
+      RUM_INDEX,
+      MOBILE_SETUP,
+      ANDROID_SETUP,
+      RUM_TROUBLESHOOTING,
+    ]) {
+      const text: string = englishPage(page);
+
+      expect({
+        page,
+        server: mobileAppServerKey.test(text),
+      }).toEqual({
+        page,
+        server: false,
+      });
+      expect({
+        page,
+        sendsWithServer: text.includes("with a **Server** ingestion key"),
+      }).toEqual({
+        page,
+        sendsWithServer: false,
+      });
+    }
   });
 
-  it("lets a Browser key write only OTLP traces, logs, metrics and session replays", () => {
+  it("lets a Browser key write only OTLP traces, logs, metrics, session replays and Sentry events", () => {
     expect([...BROWSER_ALLOWED_INGEST_SURFACES].sort()).toEqual(
       [
         TelemetryIngestSurface.OtelTraces,
         TelemetryIngestSurface.OtelLogs,
         TelemetryIngestSurface.OtelMetrics,
         TelemetryIngestSurface.SessionReplay,
+        // A browser app's Sentry DSN, which is public by design (#7742).
+        TelemetryIngestSurface.Sentry,
       ].sort(),
     );
     expect(englishPage(BROWSER_SETUP)).toContain(
-      "A Browser key writes OTLP traces, logs and metrics, and session replays; every other ingest route refuses it.",
+      "A Browser key writes OTLP traces, logs and metrics, session replays, and events from a [Sentry browser SDK](/docs/telemetry/compatible-endpoints#sentry-sdks); every other ingest route refuses it.",
+    );
+    // The link opens the section that gives a browser app's DSN a Browser key.
+    expect(
+      section("telemetry/compatible-endpoints", "## Sentry SDKs"),
+    ).toContain(
+      "A browser app's DSN is public, so use a **Browser** ingestion key there, with your site's origins on it.",
     );
   });
 
@@ -884,8 +1058,9 @@ describe("Ingestion keys: a Browser key for the web, a Server key for mobile", (
       "- `422` with `This telemetry ingestion key has been disabled.`",
     );
 
+    // It sends a mobile app to the Mobile key, and a server to a Server key (#6457).
     const noOrigin: string =
-      "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a server ingestion key for requests that are not sent by a browser.";
+      "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.";
 
     expect(middleware).toContain(noOrigin);
     expect(mobile).toContain(`a \`422\` that reads \`${noOrigin}\``);
@@ -897,8 +1072,9 @@ describe("Ingestion keys: a Browser key for the web, a Server key for mobile", (
     expect(routes).toContain('router.get(\n  "/otlp/v1/validate",');
     expect(routes).toContain("valid: true,");
     expect(routes).toContain("{ statusCode: new StatusCode(401) }");
+    // What a Browser key is accepted for, Sentry's browser SDKs included (#7872).
     expect(routes).toContain(
-      "It is accepted only from a browser, only from one of its allowed origins",
+      "It is accepted only from a browser, only from one of its allowed origins, and only for OTLP traces, logs and metrics, session replays, and events from a Sentry browser SDK.",
     );
 
     const check: string = [
@@ -1098,7 +1274,7 @@ describe("Mobile Setup", () => {
     ).toBe("mobile");
   });
 
-  it("needs a Server key: a Browser key's origin check refuses a request without Origin", () => {
+  it("needs a Mobile key: a Browser key's origin check refuses a request without Origin", () => {
     expect(mobile).toContain(
       "A **Browser** key is refused from a mobile app: it is checked against the `Origin` header, which mobile SDKs do not send.",
     );
@@ -1124,8 +1300,153 @@ describe("Mobile Setup", () => {
     expect(replay).toContain(
       "**Allowed Origins** list your app as `app://` followed by its Android application ID or iOS bundle ID",
     );
+    // A React Native app ships one key: its Mobile key records too (#10540).
+    expect(replay).toContain(
+      "It sends with the same **Mobile** key as your OpenTelemetry SDK, with the key's **Pinned Service Name** as its `appIdentifier`, so the app ships one key.",
+    );
+    expect(
+      MOBILE_ALLOWED_INGEST_SURFACES.has(TelemetryIngestSurface.SessionReplay),
+    ).toBe(true);
     // The page no longer says mobile apps cannot be recorded.
     expect(mobile).not.toContain("Session Replay is browser-only");
+  });
+
+  /*
+   * #9712: an iOS app's crashes and hangs, from opentelemetry-swift's
+   * MetricKit instrumentation. The section's names and types are the ones
+   * ingest files them under, and its Overview claims the reads it makes.
+   */
+  describe("iOS crashes and hangs", () => {
+    const ios: string = section(MOBILE_SETUP, "## iOS crashes and hangs");
+
+    it("names the events ingest files as a crash and a hang", () => {
+      expect(ios).toContain(
+        `| A crash | \`${METRICKIT_CRASH_EVENT_NAME}\` | An unhandled exception`,
+      );
+      expect(ios).toContain(
+        `| A hang | \`${METRICKIT_HANG_EVENT_NAME}\` | An unhandled exception of type **${HANG_EXCEPTION_TYPE}**`,
+      );
+      expect(
+        getMobileAppFaultKind({ "event.name": METRICKIT_CRASH_EVENT_NAME }),
+      ).toBe(MobileAppFaultKind.Crash);
+      expect(
+        getMobileAppFaultKind({ "event.name": METRICKIT_HANG_EVENT_NAME }),
+      ).toBe(MobileAppFaultKind.Hang);
+    });
+
+    it("says the ANRs tile counts hangs, as its read does", () => {
+      expect(ios).toContain(
+        "its **ANRs** tile counts the hangs with Android's ANRs",
+      );
+      expect(
+        source("mobileRumSignalData").includes(
+          "exceptionTypes: [...APP_NOT_RESPONDING_EXCEPTION_TYPES]",
+        ),
+      ).toBe(true);
+      expect([...APP_NOT_RESPONDING_EXCEPTION_TYPES]).toContain(
+        HANG_EXCEPTION_TYPE,
+      );
+    });
+
+    it("exports logs, which MetricKit reports diagnostics as, and registers the instrumentation", () => {
+      for (const needle of [
+        "OtlpHttpLogExporter(",
+        'endpoint: URL(string: "https://oneuptime.com/otlp/v1/logs")!',
+        "OpenTelemetry.registerLoggerProvider(",
+        "BatchLogRecordProcessor(logRecordExporter: logExporter)",
+        "import MetricKitInstrumentation",
+        "MXMetricManager.shared.add(metricKitInstrumentation)",
+      ]) {
+        expect(ios).toContain(needle);
+      }
+    });
+
+    it("names the span an iOS app records for its starts, which the Overview reads", () => {
+      expect(ios).toContain(
+        `a span named \`${APP_START_SPAN_NAME}\`, with \`${APP_START_TYPE_ATTRIBUTE}\` set to \`cold\`, \`warm\` or \`hot\``,
+      );
+    });
+
+    it("warns that MetricKit reports late", () => {
+      expect(ios).toContain(
+        "so a crash or a hang can arrive minutes or a day after it happened",
+      );
+    });
+
+    /*
+     * #9922: the dSYMs that name a crash's frames, uploaded by the CLI or
+     * by curl to the route ingest reads them from, and kept as long as the
+     * page says.
+     */
+    it("uploads dSYMs with the CLI, or as they are with curl, to the route that stores them", () => {
+      const DSYM_UPLOAD_PATH: string = "/dsyms/v1/upload";
+
+      expect(ios).toContain(
+        'oneuptime dsym upload "$ARCHIVE_PATH/dSYMs" --app storefront-ios --url https://oneuptime.com',
+      );
+      // The path the CLI posts to, read from its source: the CLI is its own package.
+      expect(
+        fs.readFileSync(
+          path.join(REPO_DIR, "packages/CLI/Commands/DsymCommands.ts"),
+          "utf8",
+        ),
+      ).toContain(`DSYM_UPLOAD_PATH: string = "${DSYM_UPLOAD_PATH}"`);
+      expect(ios).toContain(
+        `curl --fail -X POST "https://oneuptime.com${DSYM_UPLOAD_PATH}"`,
+      );
+      expect(
+        fs.readFileSync(
+          path.join(
+            REPO_DIR,
+            "packages/App/FeatureSet/Telemetry/API/DsymIngest.ts",
+          ),
+          "utf8",
+        ),
+      ).toContain(`"${DSYM_UPLOAD_PATH}"`);
+      expect(ios).toContain(`kept by its UUID for ${DSYM_RETENTION_DAYS} days`);
+    });
+
+    it("says the frames are named by function and grouped by it across releases", () => {
+      expect(ios).toContain(
+        "A frame of your app's code is named by its function, such as `CartViewController.checkout()`, once the dSYM of its build is uploaded",
+      );
+      expect(ios).toContain(
+        "so a crash stays one exception from one release to the next",
+      );
+    });
+
+    // #9923: the matching rule, as AppleCrashMatch holds two reports to it.
+    it("counts a crash KSCrash and MetricKit both report once, by the rule ingest pairs them by", () => {
+      expect(MATCH_WINDOW_MS).toBe(26 * 60 * 60 * 1000);
+      expect(ios).toContain("They are no more than 26 hours apart");
+      expect(ios).toContain(
+        "the first report to arrive is the occurrence, and the second is kept beside it, in the same exception",
+      );
+      expect(ios).toContain("the occurrence reads **Reported twice**");
+      expect(
+        fs.readFileSync(
+          path.join(
+            REPO_DIR,
+            "packages/App/FeatureSet/Dashboard/src/Components/Exceptions/OccuranceTable.tsx",
+          ),
+          "utf8",
+        ),
+      ).toContain('text="Reported twice"');
+    });
+
+    // #9924: an iOS app's installs, from the device.id the page sets.
+    it("counts an iOS app's installs by the device.id its resource sets", () => {
+      expect(STORED_APP_INSTALL_ATTRIBUTES).toEqual([
+        "resource.app.installation.id",
+        "resource.device.id",
+      ]);
+      expect(mobile).toContain(
+        '"device.id": .string(UIDevice.current.identifierForVendor?.uuidString ?? ""),',
+      );
+      expect(ios).toContain(
+        "An install is the `device.id` of the resource above, the app's identifier for vendor",
+      );
+    });
   });
 });
 
@@ -1187,11 +1508,18 @@ describe("Core Web Vitals", () => {
     }
 
     /*
-     * No translation lookup in the card: every language's card draws its
-     * ratings in English, whatever words another screen gave the locales
-     * (a showcase's Good, #5289).
+     * No translation lookup in the ratings: every language's card draws
+     * them in English, whatever words another screen gave the locales (a
+     * showcase's Good, #5289). The card's own title and empty state are
+     * the reader's language (#6658); the chips are not.
      */
-    expect(card).not.toMatch(/useTranslat|translateString|translateTerm/);
+    const ratingLabelBody: string =
+      card.split("export const ratingLabel")[1]?.split("\n};")[0] || "";
+
+    expect(ratingLabelBody).toContain('return "Good";');
+    expect(ratingLabelBody).not.toMatch(
+      /useTranslat|translateString|translateTerm|translateText|translator/,
+    );
 
     for (const row of table.slice(1)) {
       const vital: WebVitalDefinition = definition(
@@ -1323,8 +1651,12 @@ describe("Core Web Vitals", () => {
     const card: string = source("routeBreakdownCard");
 
     expect(WebVitalRouteAttributeKeys).toEqual(["app.route", "url.template"]);
+    // The card's title, "INP by route", in the reader's language (#6658).
     expect(card).toContain(
-      "const title: string = `${props.vital.key.toUpperCase()} by route`;",
+      "const vitalName: string = props.vital.key.toUpperCase();",
+    );
+    expect(card).toContain(
+      'const title: string = translator.translateTemplate("{{vital}} by route", {',
     );
     expect(card).toContain(
       `export const WEB_VITALS_DOCS_URL: string =\n  "/docs/${WEB_VITALS}#single-page-apps";`,

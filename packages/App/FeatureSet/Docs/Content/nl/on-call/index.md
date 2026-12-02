@@ -1,12 +1,15 @@
 # Bereikbaarheid – Overzicht
 
-Bereikbaarheidsdienst is hoe OneUptime iemand op elk uur bij een probleem krijgt. Als een incident, een waarschuwing of een episode iemand nodig heeft, roept het bereikbaarheidsbeleid ervan mensen niveau voor niveau op tot iemand bevestigt, en elke persoon wordt bereikt zoals die dat heeft gekozen: een pushmelding, een sms, een oproep, een e-mail of een chatbericht. Deze pagina laat zien hoe de onderdelen samenhangen en waar elk onderdeel staat.
+Bereikbaarheidsdienst is hoe OneUptime iemand op elk uur bij een probleem krijgt. Als een incident, een waarschuwing of een episode iemand nodig heeft, roept het bereikbaarheidsbeleid ervan mensen niveau voor niveau op tot iemand bevestigt, en elke persoon wordt bereikt zoals die dat heeft gekozen: een pushmelding, een sms, een oproep, een e-mail of een chatbericht. Deze pagina laat zien hoe de onderdelen samenhangen en waar elk onderdeel staat. De [Woordenlijst](/docs/introduction/glossary#bereikbaarheidsbeleid) legt elk woord dat bereikbaarheid gebruikt in een zin of twee uit.
+
+> [!TIP]
+> Nieuw hier? Volg eerst de handleiding: [Opgeroepen worden via telefoon, sms of push](/docs/guides/paging).
 
 :::cards
 - [Hoe een oproep iemand bereikt](#hoe-een-oproep-iemand-bereikt): Van een nieuw incident tot de persoon die antwoordt.
 - [De bouwstenen](#de-bouwstenen): Beleid, escalatieregels, schema's, overschrijvingen en persoonlijke regels.
 - [Bereikbaarheid instellen](#bereikbaarheid-instellen): Van niets tot een team dat wordt opgeroepen, in vijf stappen.
-- [Waar de bereikbaarheid staat](#waar-de-bereikbaarheid-staat): Het menu Bereikbaarheidsdienst, sectie voor sectie.
+- [Waar de bereikbaarheid staat](#waar-de-bereikbaarheid-staat): Het menu Bereikbaarheid, sectie voor sectie.
 :::
 
 ## Hoe een oproep iemand bereikt
@@ -37,23 +40,25 @@ De eerste keer dat een oproep iemand bereikt, legt OneUptime dat vast op het inc
 
 ## De bouwstenen
 
+De woorden die in heel OneUptime worden gebruikt, staan in de [Woordenlijst](/docs/introduction/glossary).
+
 | Bouwsteen | Wat die bepaalt | Meer lezen |
 | --- | --- | --- |
 | Bereikbaarheidsbeleid | Wie wordt opgeroepen voor een incident of waarschuwing, niveau voor niveau | [Bereikbaarheidsbeleid](/docs/on-call/policies) |
 | Escalatieregel | Eén niveau van een beleid: wie het oproept en hoe lang het op een bevestiging wacht | [Escalatieregels](/docs/on-call/escalation-rules) |
 | Bereikbaarheidsschema | Wie op elk moment dienst heeft, om de beurt | [Bereikbaarheidsschema's](/docs/on-call/schedules) |
 | Gebruikersoverschrijving | Wie iemand vervangt terwijl die afwezig is | [Gebruikersoverschrijvingen](/docs/on-call/user-overrides) |
-| Persoonlijke bereikbaarheidsregels | Hoe één persoon wordt bereikt: via welke methode en na hoeveel tijd | [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules) |
+| Hoe ik bereikbaar ben | Hoe één persoon wordt bereikt: via welke methode en na hoeveel tijd | [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules) |
 | Beleid voor inkomende oproepen | Een telefoonnummer dat overgaat bij wie dienst heeft | [Beleid voor inkomende oproepen](/docs/on-call/incoming-call-policy) |
 
-Beleid, escalatieregels, schema's en overschrijvingen horen bij het project, onder **Bereikbaarheidsdienst**. Meldingsmethoden en persoonlijke bereikbaarheidsregels horen bij elke persoon zelf, onder **Gebruikersinstellingen**: een beheerder kan de instellingen van iemand bekijken, maar alleen die persoon kan de eigen telefoon of e-mail verifiëren. Zie [Hoe OneUptime je bereikt](/docs/notifications/index).
+Beleid, escalatieregels, schema's en overschrijvingen horen bij het project, onder **Bereikbaarheid**. Meldingsmethoden en persoonlijke bereikbaarheidsregels horen bij elke persoon zelf, onder **Gebruikersinstellingen**: een beheerder kan de instellingen van iemand bekijken, maar alleen die persoon kan de eigen telefoon of e-mail verifiëren. Zie [Hoe OneUptime je bereikt](/docs/notifications/index).
 
 ## Bereikbaarheid instellen
 
 :::steps
 ### Een schema maken
 
-Open **Bereikbaarheidsdienst** via het menu **Producten** en ga naar **Bereikbaarheidsschema's**. Klik op **Bereikbaarheidsschema maken**, geef het een naam en kies onder **Wie wisselen elkaar af?** de personen in de volgorde waarin ze elkaar afwisselen. Zie [Bereikbaarheidsschema's](/docs/on-call/schedules).
+Open **Bereikbaarheid** via het menu **Producten** en ga naar **Bereikbaarheidsschema's**. Klik op **Bereikbaarheidsschema maken**, geef het een naam en kies onder **Wie wisselen elkaar af?** de personen in de volgorde waarin ze elkaar afwisselen. Zie [Bereikbaarheidsschema's](/docs/on-call/schedules).
 
 ### Een beleid maken
 
@@ -65,11 +70,11 @@ Klik op de pagina **Escalatieregels** van het beleid op **Escalatieregel toevoeg
 
 ### Het beleid automatisch uitvoeren
 
-Het eerste beleid van een project kan dit al bij het aanmaken: laat **Activeren bij elk nieuw incident en elke nieuwe waarschuwing** aan staan. Voor elk ander beleid gaat u naar **Incidenten → Regels → Bereikbaarheidsregels** of **Waarschuwingen → Regels → Bereikbaarheidsregels** en voegt u een regel toe die het uitvoert voor de incidenten of waarschuwingen die erbij passen, bijvoorbeeld elk kritiek incident. Zie [Wat een beleid uitvoert](/docs/on-call/policies#wat-een-beleid-uitvoert).
+Het eerste beleid van een project kan dit al bij het aanmaken: laat **Activeren bij elk nieuw incident en elke nieuwe waarschuwing** aan staan. Een later beleid krijgt dezelfde vraag, in het begin uit. Om een beleid alleen voor sommige incidenten of waarschuwingen uit te voeren, bijvoorbeeld elk kritiek incident, gaat u naar **Incidenten → Regels → Bereikbaarheidsregels** of **Waarschuwingen → Regels → Bereikbaarheidsregels** en voegt u een regel toe die erbij past. Zie [Wat een beleid uitvoert](/docs/on-call/policies#wat-een-beleid-uitvoert).
 
 ### Controleren of iedereen bereikbaar is
 
-Open **Bereikbaarheidsdienst → Gereedheid**. Iedereen die je beleid kan oproepen staat daar als **Gereed**, **Moet worden ingesteld** of **Onbereikbaar**, met wat er ontbreekt. Zie [Gereedheid en rapporten](/docs/on-call/readiness).
+Open **Bereikbaarheid → Gereedheid**. Iedereen die je beleid kan oproepen staat daar als **Gereed**, **Moet worden ingesteld** of **Onbereikbaar**, met wat er ontbreekt. Zie [Gereedheid en rapporten](/docs/on-call/readiness).
 :::
 
 > [!NOTE]
@@ -77,35 +82,34 @@ Open **Bereikbaarheidsdienst → Gereedheid**. Iedereen die je beleid kan oproep
 
 ## Waar de bereikbaarheid staat
 
-Open **Bereikbaarheidsdienst** via het menu **Producten** in de bovenste balk. Het opent op **Bereikbaarheidsbeleid**, op `/dashboard/{projectId}/on-call-duty/policies`, en het zijmenu bevat de rest:
+Open **Bereikbaarheid** via het menu **Producten** in de bovenste balk. Het opent op **Bereikbaarheidsbeleid**, op `/dashboard/{projectId}/on-call-duty/policies`, en het zijmenu bevat de rest:
 
 | Sectie | Pagina's |
 | --- | --- |
-| **Beleidsregels** | **Bereikbaarheidsbeleid** en **Gereedheid**: wie je beleid echt bereikt |
-| **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's** en **Agendafeeds** |
-| **Inkomende gesprekken** | **Beleid inkomende gesprekken**: een telefoonnummer dat overgaat bij wie dienst heeft |
-| **Geavanceerd** | **Gebruikersoverschrijvingen**, **Uitvoeringslogboeken** en **Gearchiveerde beleidsregels** |
+| **Beleidsregels** | **Bereikbaarheidsbeleid**, **Gereedheid**: wie je beleid echt bereikt, en **Beleid inkomende gesprekken**: een telefoonnummer dat overgaat bij wie dienst heeft |
+| **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's**, **Gebruikersoverschrijvingen**: wie iemand vervangt terwijl die afwezig is, en **Agendafeeds** |
+| **Geavanceerd** | **Uitvoeringslogboeken** en **Gearchiveerde beleidsregels** |
 | **Rapporten** | **Bereikbaarheidstijd gebruiker**: hoe lang elke persoon dienst had |
 | **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
 | **Instellingen** | **Aangepaste velden**, **Labelregels** en **Eigenaarsregels** |
-| **Ontwikkelaars** | **Terraform**, **API**, **CLI** en **AI-assistenten**: bereikbaarheid ingericht vanuit code |
+| **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: bereikbaarheid ingericht vanuit code |
 
-**Beleidsregels**, **Schema's** en **Inkomende gesprekken** staan open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open als je op een van de pagina's ervan bent. **Werkruimte** toont de chattools die het project heeft gekoppeld, of **Werkruimte koppelen** als het er geen heeft.
+**Beleidsregels** en **Schema's** staan open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open als je op een van de pagina's ervan bent. **Werkruimte** toont de chattools die het project heeft gekoppeld, of **Werkruimte koppelen** als het er geen heeft.
 
 Als je dienst hebt voor een beleid, laat de bel rechtsboven dat zien. Klik erop om **Mijn bereikbaarheidsbeleid** te openen: elk beleid waarvoor je dienst hebt, in al je projecten, en of je er direct in staat, via een team of via een schema.
 
 ## Probleemoplossing
 
 :::details Niemand werd opgeroepen voor een nieuw incident
-Open de pagina **Bereikbaarheidsuitvoeringen** van het incident. Is die leeg, dan had het incident geen bereikbaarheidsbeleid: er is er geen op gekozen en geen bereikbaarheidsregel paste erbij. Een uitvoering met **Execution Completed - No One Notified** is door elke escalatieregel gegaan zonder iemand te vinden: meestal een schema waarin niemand dienst heeft. Zie [Uitvoeringslogboeken](/docs/on-call/policies#uitvoeringslogboeken). Een uitvoering met **Wachten** wacht op werktijden, voor een bereikbaarheidsregel op **Alleen tijdens werktijden**, en roept niemand op tot ze beginnen.
+Open de pagina **Bereikbaarheidsuitvoeringen** van het incident. Is die leeg, dan had het incident geen bereikbaarheidsbeleid: er is er geen op gekozen en geen bereikbaarheidsregel paste erbij. Een uitvoering met **Uitvoering voltooid - niemand gemeld** is door elke escalatieregel gegaan zonder iemand te vinden: meestal een schema waarin niemand dienst heeft. Zie [Uitvoeringslogboeken](/docs/on-call/policies#uitvoeringslogboeken). Een uitvoering met **Wachten** wacht op werktijden, voor een bereikbaarheidsregel op **Alleen tijdens werktijden**, en roept niemand op tot ze beginnen.
 :::
 
 :::details Iemand werd via het verkeerde kanaal opgeroepen, of helemaal niet
-Open **Bereikbaarheidsdienst → Gereedheid** en klik op **Dekking** in de rij van die persoon. Je ziet de methoden die die heeft geverifieerd en elke ernst waarvoor die geen regel heeft. Alleen die persoon kan dat oplossen, onder **Gebruikersinstellingen**: stuur een herinnering om de instellingen af te ronden vanaf dezelfde pagina. Zie [Gereedheid en rapporten](/docs/on-call/readiness). Op OneUptime Cloud kan een telefoon die onbekende bellers blokkeert een oproep stilzetten: zet [de nummers van OneUptime](/docs/on-call/phone-number-whitelist) op de lijst met toegestane nummers.
+Open **Bereikbaarheid → Gereedheid** en klik op **Dekking** in de rij van die persoon. Je ziet de methoden die die heeft geverifieerd en elke ernst waarvoor die geen regel heeft. Alleen die persoon kan dat oplossen, onder **Gebruikersinstellingen**: stuur een herinnering om de instellingen af te ronden vanaf dezelfde pagina. Zie [Gereedheid en rapporten](/docs/on-call/readiness). Op OneUptime Cloud kan een telefoon die onbekende bellers blokkeert een oproep stilzetten: zet [de nummers van OneUptime](/docs/on-call/phone-number-whitelist) op de lijst met toegestane nummers.
 :::
 
 :::details Iemand op vakantie wordt nog steeds opgeroepen
-Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving onder **Bereikbaarheidsdienst → Geavanceerd → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+Voeg een gebruikersoverschrijving toe met die persoon onder **Wie is afwezig?**. Een overschrijving onder **Bereikbaarheid → Schema's → Gebruikersoverschrijvingen** geldt voor elk beleid; een op de pagina **Gebruikersoverschrijvingen** van een beleid geldt alleen voor dat beleid. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 :::
 
 ## Volgende stappen

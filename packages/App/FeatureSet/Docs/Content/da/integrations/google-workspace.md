@@ -23,7 +23,7 @@ Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er g�
 
 ## Før du går i gang
 
-- I OneUptime rollen Project Owner, Project Admin eller Security Admin. Security Member og Security Viewer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
+- I OneUptime rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator. Sikkerhedsmedlem og Sikkerhedsseer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
 - En superadministrator i Google Workspace til at tillade domænedækkende delegering, og en administrator, som tjenestekontoen handler som, med rettigheden Reports. En superadministrator har den.
 - Et Google Cloud-projekt, hvor du kan oprette en tjenestekonto og slå Admin SDK API til.
 - Til Drev-aktivitet: en udgave med Drevs auditlog, som Business Standard, Business Plus, Enterprise eller Education.
@@ -45,10 +45,11 @@ Forbindelsen logger på med en tjenestekontos nøgle og [domænedækkende delege
 1. I [Google Administrationskonsol](https://admin.google.com) åbner du som superadministrator **Security → Access and data control → API controls → Manage domain-wide delegation** og vælger **Add new**.
 2. Angiv tjenestekontoens **Unique ID** som **Client ID**, og `https://www.googleapis.com/auth/admin.reports.audit.readonly` som **OAuth scope**. Vælg **Authorize**. Google kan bruge et par minutter på at anvende det.
 3. For at lade playbooks suspendere, ophæve suspendering af og logge brugere ud (se [Inddæmning](/docs/telemetry/security-cases#inddæmning)) tilføjer du `https://www.googleapis.com/auth/admin.directory.user` og `https://www.googleapis.com/auth/admin.directory.user.security` til den samme klients scopes, adskilt af kommaer. Den administrator, forbindelsen handler som, skal så være en, der administrerer de brugere.
+4. For at lade en [sikkerhedssag](/docs/telemetry/security-cases#sådan-kontrollerer-oneuptime-et-trin) tjekke, at en konto, som et angreb føjede til en gruppe, er taget ud af den igen, tilføjer du `https://www.googleapis.com/auth/admin.directory.group.member.readonly` på samme måde. Dette scope læser en gruppes medlemmer og intet andet, for en administrator, der må læse grupper. Uden det nævner sagen hver sådan ændring, så du kan bekræfte den, og siger, hvilket scope du skal tilføje, med et link til denne forbindelses formular under **Sikkerhedshændelser → Forbindelser** for den, der må ændre den. **Test forbindelse** siger under **Read groups for security cases**, om scopet er der, før en sag har brug for det.
 
 ### Tilføj forbindelsen i OneUptime
 
-Åbn **Produkter → Sikkerhedshændelser → Forbindelser** (`/dashboard/{projectId}/security-events/connections`), klik på **Tilføj forbindelse**, vælg **Google Workspace** under **Identitet**, og klik på **Næste**. Angiv **Administrator email**, klik på **Næste**, og indsæt nøglefilens indhold i **Tjenestekontoens JSON**. Slå **Drev-aktivitet** til i trinnet **Hentning** for også at læse Drev.
+Åbn **Produkter → Sikkerhedshændelser → Forbindelser** (`/dashboard/{projectId}/security-events/connections`), klik på **Tilføj forbindelse**, vælg **Google Workspace** under **Identitet**, og klik på **Næste**. Angiv **Administratorens e-mail**, klik på **Næste**, og indsæt nøglefilens indhold i **Tjenestekontoens JSON**. Slå **Drev-aktivitet** til i trinnet **Hentning** for også at læse Drev.
 
 ### Test den, før du gemmer
 
@@ -57,7 +58,7 @@ Klik på **Test disse indstillinger** under **Test, før du gemmer**. Testen log
 
 | Indstilling | Hvad du skal angive |
 | --- | --- |
-| **Administrator email** | Adressen på den administrator, tjenestekontoen handler som, som `admin@example.com`. Den skal have rettigheden Reports. |
+| **Administratorens e-mail** | Adressen på den administrator, tjenestekontoen handler som, som `admin@example.com`. Den skal have rettigheden Reports. |
 | **Drev-aktivitet** | Valgfri, slået fra som standard. Slået til læser hver poll også deling og downloads i Drev. |
 | **Tjenestekontoens JSON** | Hele nøglefilen, der indeholder `client_email` og `private_key`. Den krypteres, returneres aldrig af API'et og vises aldrig igen. Erstat den med **Opdater legitimationsoplysninger** på forbindelsen. |
 
@@ -94,7 +95,7 @@ Hver log har sit eget budget, i sider med 1.000 aktiviteter: 10 til logins, 5 hv
 
 1. **Indsnævr.** Den næste poll læser et vindue, der er halvt så langt, fra det samme startpunkt, og bliver ved med at halvere, indtil et vindue læses helt, ned til ét minut. Kørslens advarsel siger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` Aktiviteter, der allerede er importeret fra det længere vindue, springes over som dubletter.
 2. **Voks igen.** Når et vindue er læst helt, flyttes markøren til dets slutning, og det næste vindue er igen dobbelt så langt, op til 24 timer.
-3. **Gå forbi et enkelt minut.** Hvis selv ét minut indeholder mere, end en poll kan læse, går pollingen forbi det, så nyere aktiviteter bliver ved med at komme. Kørslen forbliver **Delvis**, og **Seneste fejl** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importér det minut med **Import this time range** for at hente det, én kørsel kan læse.
+3. **Gå forbi et enkelt minut.** Hvis selv ét minut indeholder mere, end en poll kan læse, går pollingen forbi det, så nyere aktiviteter bliver ved med at komme. Kørslen forbliver **Delvis**, og **Seneste fejl** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importér det minut med **Importér dette tidsinterval** for at hente det, én kørsel kan læse.
 
 At ændre **Hentningsinterval (minutter)** ændrer intet af dette: det afgør, hvor ofte en poll starter, ikke hvor dens vindue begynder.
 
@@ -103,9 +104,9 @@ At ændre **Hentningsinterval (minutter)** ændrer intet af dette: det afgør, h
 Klik på **Diagnosticering** på en forbindelse for at se dens seneste kørsler og arbejde med den manuelt. Alle, der kan ændre forbindelsen, kan starte disse handlinger; alle, der kan se den, kan læse historikken.
 
 - **Kør nu** starter straks en poll med den sædvanlige markør, også når forbindelsen ikke er **Aktiveret**.
-- **Preview audit events** læser et tidsinterval på op til 7 dage og importerer intet.
-- **Import this time range** importerer et interval på op til 7 dage, efter at du har bekræftet, uden at flytte markøren. Aktiviteter, der allerede er importeret, springes over. Google gemmer 6 måneders auditlogs.
-- **Copy diagnostics** på en kørsel kopierer dens rapport til support. Den indeholder aldrig legitimationsoplysninger.
+- **Forhåndsvis revisionshændelser** læser et tidsinterval på op til 7 dage og importerer intet.
+- **Importér dette tidsinterval** importerer et interval på op til 7 dage, efter at du har bekræftet, uden at flytte markøren. Aktiviteter, der allerede er importeret, springes over. Google gemmer 6 måneders auditlogs.
+- **Kopiér diagnosticering** på en kørsel kopierer dens rapport til support. Den indeholder aldrig legitimationsoplysninger.
 
 ## Test forbindelse
 
@@ -117,9 +118,10 @@ Klik på **Diagnosticering** på en forbindelse for at se dens seneste kørsler 
 | **Authenticate with Google** | Google lader tjenestekontoen handle som administratoren: den domænedækkende delegering er på plads. |
 | **Read the audit logs** | Login- og administrationsloggene fra de seneste 24 timer kan læses. |
 | **Read Drive activity** | Kun med indstillingen slået til: Drevs log kan læses. |
+| **Read groups for security cases** | Google lader tjenestekontoen læse en gruppes medlemmer som administratoren med `https://www.googleapis.com/auth/admin.directory.group.member.readonly`: det er det, en sikkerhedssag tjekker en gruppeændring med. Uden scopet er det en advarsel, der nævner det scope, der skal tilføjes, da polling virker uden det. |
 | **Activities available to import** | Hvor mange login- og administrationsaktiviteter de seneste 24 timer indeholder, højst 1.000 af hver, så `1000+` betyder flere. Ingen er en advarsel. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, poll-jobbet kører hvert minut, og lageret for sikkerhedsbegivenheder svarer. |
-| **Scheduled polling** | For en gemt forbindelse: polling er slået til, ingen kørsel sidder fast og venter på en worker, og polls kører til tiden. |
+| **Planlagt hentning** | For en gemt forbindelse: polling er slået til, ingen kørsel sidder fast og venter på en worker, og polls kører til tiden. |
 
 Hver anmodning i en test har en frist på 20 sekunder. En test importerer aldrig noget og flytter aldrig markøren, og hver mislykket kontrol siger, hvad du skal ændre.
 
@@ -129,7 +131,7 @@ Forbindelsens **Seneste fejl** gemmer hele fejlmeddelelsen, med legitimationsopl
 
 :::details Seneste fejl siger `token request failed`
 - `unauthorized_client`: tjenestekontoen har ingen domænedækkende delegering til omfanget. Tilføj dens **Unique ID** med `https://www.googleapis.com/auth/admin.reports.audit.readonly` under **Manage domain-wide delegation**.
-- `invalid_grant` med `Invalid email or User ID`: **Administrator email** er ikke en bruger i dette Google Workspace.
+- `invalid_grant` med `Invalid email or User ID`: **Administratorens e-mail** er ikke en bruger i dette Google Workspace.
 - `invalid_grant` med `Invalid JWT Signature`: nøglen er slettet eller deaktiveret. Opret en ny nøgle, og gem den med **Opdater legitimationsoplysninger**.
 :::
 

@@ -45,6 +45,7 @@ const PROJECT_ROLES: Array<Permission> = [
   Permission.EditProject,
   Permission.ManageProjectBilling,
   Permission.UnAuthorizedSsoUser,
+  Permission.ProjectApiKey,
   Permission.ProjectUser,
 ];
 
@@ -118,7 +119,7 @@ describe("Project.dataResidency column access", () => {
      * reads. `name` is writable by a project owner, so if this throws, the
      * factory is broken and the refusals below prove nothing.
      */
-    it("lets a project owner write a column the owner is allowed to write", () => {
+    it("lets a Project Owner write a column the owner is allowed to write", () => {
       expect(
         checkColumnWrite(
           { name: "Renamed" },
@@ -155,11 +156,21 @@ describe("Project.dataResidency column access", () => {
      * Pinned against `name`, the other value on the same Project Details card:
      * anyone who can see the project's name on that card has to be able to
      * see its data residency next to it, or ModelDetail drops the field from
-     * the select and the row silently never appears.
+     * the select and the row silently never appears. The name's list also
+     * names the SSO marker, for the project list a session that has not
+     * signed in with the SSO its project requires reads (#11653); that
+     * session opens no card, and a key reads the card through Project API
+     * Key where the name's list names the marker.
      */
-    it("is readable by exactly the roles that can read the project's name", () => {
+    it("is readable by exactly the roles that can read the project's name on that card", () => {
       expect([...accessControl[COLUMN].read].sort()).toEqual(
-        [...accessControl["name"].read].sort(),
+        [...accessControl["name"].read]
+          .map((permission: Permission): Permission => {
+            return permission === Permission.UnAuthorizedSsoUser
+              ? Permission.ProjectApiKey
+              : permission;
+          })
+          .sort(),
       );
     });
   });
@@ -171,7 +182,7 @@ describe("Project.dataResidency column access", () => {
       Permission.ProjectMember,
       Permission.Viewer,
       Permission.ReadProject,
-      Permission.UnAuthorizedSsoUser,
+      Permission.ProjectApiKey,
       Permission.ProjectUser,
     ]) {
       it(`is readable with only ${permission}`, () => {
@@ -180,6 +191,15 @@ describe("Project.dataResidency column access", () => {
         );
       });
     }
+
+    it("is not readable with only the SSO marker: before the SSO sign-in its project requires, a session reads the project's name, not where its data lives (#11653)", () => {
+      expect(
+        columnsFor([Permission.UnAuthorizedSsoUser], DatabaseRequestType.Read),
+      ).not.toContain(COLUMN);
+      expect(
+        columnsFor([Permission.UnAuthorizedSsoUser], DatabaseRequestType.Read),
+      ).toContain("name");
+    });
 
     it("lets a project member select it alongside the project's id and name", () => {
       expect(() => {
@@ -365,7 +385,7 @@ describe("Project.dataResidency column access", () => {
      * bypass would no longer be what lets the admin through - and any customer
      * could relabel their own project.
      */
-    it("still refuses the same write from a project owner who is not a master admin", async () => {
+    it("still refuses the same write from a Project Owner who is not a master admin", async () => {
       await expect(
         checkUpdate(
           { dataResidency: "EU (Frankfurt)" },

@@ -5,6 +5,7 @@ import React, {
   useState,
 } from "react";
 import OneUptimeDate from "Common/Types/Date";
+import { getReminderIntervalInMinutes } from "Common/Types/Reminder/ReminderInterval";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -68,7 +69,8 @@ const getMatchingIntervalInMinutes: (
       });
 
     if (severityMatches && labelMatches) {
-      return rule.reminderIntervalInMinutes || null;
+      // Read as the workers read it: below a minute reminds nobody.
+      return getReminderIntervalInMinutes(rule.reminderIntervalInMinutes);
     }
   }
 
@@ -87,7 +89,7 @@ const TimeUnit: FunctionComponent<{
       <span className="text-2xl font-semibold leading-none tabular-nums text-gray-900">
         {props.pad ? String(props.value).padStart(2, "0") : props.value}
       </span>
-      <span className="mt-1 text-[10px] font-medium uppercase tracking-wide text-gray-400">
+      <span className="mt-1 text-xs font-medium uppercase tracking-wide text-gray-500">
         {translator.translateText(props.label)}
       </span>
     </div>

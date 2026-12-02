@@ -24,7 +24,7 @@ flowchart TB
 - Overrides are honoured. When someone covers for you, the event moves to them (`(covering for <Name>)` is appended) and stays the same event in your calendar app, so it updates in place instead of duplicating. A partial override splits the shift into touching events.
 - Two days of history and 90 days ahead by default. You can widen this to 60 days back and 180 days ahead; a feed that would exceed 5,000 events is shortened and says so in its calendar description.
 - Events are marked free (`TRANSP:TRANSPARENT`), so a subscribed feed never blocks your availability, and nothing is marked private, so a shared team calendar shows titles to everyone who can see it.
-- Times are sent in UTC and converted by your calendar app; the description spells out the wall-clock time in the schedule's zone and in yours. Set your own time zone as **Timezone** on your **Profile** (your picture at the top right of the dashboard), and the schedule's in its **Schedule timezone** card on its **Layers** page. A schedule without a time zone is expanded in the server's zone, as paging is, and the event says so.
+- Times are sent in UTC and converted by your calendar app; the description spells out the wall-clock time in the schedule's zone and in yours. Set your own time zone as **Timezone** on your **User Profile** (your picture at the top right of the dashboard), and the schedule's in its **Schedule timezone** card on its **Layers** page. A schedule without a time zone is expanded in the server's zone, as paging is, and the event says so.
 
 Standing assignments — a user or team named directly on an escalation policy rule — have no start or end and do not appear in any feed. On OneUptime Cloud, feeds follow the same plan as on-call schedules (Growth); a project below that plan gets an empty calendar rather than an error.
 
@@ -32,9 +32,9 @@ Standing assignments — a user or team named directly on an escalation policy r
 
 | Link | Who creates it | What it contains | Where |
 | --- | --- | --- | --- |
-| **Personal feed** | Each user, one per project | Your shifts on every schedule in that project, plus the shifts where you cover for someone (optional) | **User Settings** > **Calendar** > **Calendar Feed** |
+| **Personal feed** | Each user, one per project | Your shifts on every schedule in that project, plus the shifts where you cover for someone (optional) | **User Settings** > **Profile & Calendar** > **Calendar Feed** |
 | **Schedule feed** | Anyone who can edit the schedule; anyone who can read it may copy the link | Everyone's shifts on one schedule, with optional coverage-gap events | The schedule's page, card **Subscribe to this schedule** |
-| **Project feed** | Anyone who can edit on-call schedules; anyone who can read them may copy the link | Everyone's shifts on every schedule in the project, with optional coverage-gap events | **On-Call Duty** > **Calendar Feeds** |
+| **Project feed** | Anyone who can edit on-call schedules; anyone who can read them may copy the link | Everyone's shifts on every schedule in the project, with optional coverage-gap events | **On-Call** > **Calendar Feeds** |
 
 The links look like this:
 
@@ -54,7 +54,7 @@ Personal feeds are per project: a second project gets a second link and a second
 :::steps
 ### Open your calendar feed
 
-Open **User Settings** > **Calendar** > **Calendar Feed** in the project whose shifts you want. **Calendar** is a section of the side menu that starts folded.
+Open **User Settings** > **Profile & Calendar** > **Calendar Feed** in the project whose shifts you want. **Profile & Calendar** is a section of the side menu that starts folded.
 
 ### Generate the link
 
@@ -184,8 +184,8 @@ Feed URLs never redirect. They answer `200` on whichever scheme reaches OneUptim
 Calendar apps do not deliver alarms from subscribed feeds — Google drops them, Apple strips them by default, Outlook flattens them — so OneUptime sends its own.
 
 :::steps
-1. Open **User Settings** > **Calendar** > **Calendar Feed**.
-2. On the **Remind me before shifts** card, pick lead times: **1 week**, **1 day**, **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
+1. Open **User Settings** > **Notification Settings** (On-Call tab) under **Before my on-call shift starts**, or **User Settings** > **Profile & Calendar** > **Calendar Feed** on the **Remind me before shifts** card.
+2. Pick lead times: **1 week**, **1 day** (on by default), **1 hour**, **15 min** or, with **Custom**, a custom value between 15 minutes and 14 days. You can pick several at once.
 3. Choose how reminders reach you under **Before my on-call shift starts** on **User Settings** > **Notification Settings** (On-Call tab). Email and push are on by default.
 :::
 
@@ -206,7 +206,7 @@ On a schedule's page the card **Subscribe to this schedule** has two halves: **O
 
 ### Project feed
 
-**On-Call Duty** > **Calendar Feeds** holds the card **Everyone's shifts in this project (shared link)** — one shared link covering every schedule in the project — with the same publish, regenerate and disable actions, and a link to your personal feed page.
+**On-Call** > **Calendar Feeds** holds the card **Everyone's shifts in this project (shared link)** — one shared link covering every schedule in the project — with the same publish, regenerate and disable actions, and a link to your personal feed page.
 
 ### Shared link settings
 
@@ -233,7 +233,7 @@ When a person leaves their last team in a project, OneUptime also removes them f
 
 ## Planning, not audit
 
-The feed shows the rotation **as it is configured now**, including for past days: an override entered afterwards rewrites history in the calendar. For hours actually spent on call, fairness reviews and compensation, use **On-Call Duty** > **Reports** > **User On Call Time**, which is written from what the pager actually did. See [User On Call Time](/docs/on-call/readiness#user-on-call-time).
+The feed shows the rotation **as it is configured now**, including for past days: an override entered afterwards rewrites history in the calendar. For hours actually spent on call, fairness reviews and compensation, use **On-Call** > **Reports** > **User On-Call Time**, which is written from what the pager actually did. See [User On-Call Time](/docs/on-call/readiness#user-on-call-time).
 
 ## Security
 
@@ -246,7 +246,7 @@ The feed shows the rotation **as it is configured now**, including for past days
 OneUptime's own Nginx keeps feed requests out of its logs:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ So a token never lands in a log file next to a client address; the application n
 
 ## Self-hosted configuration
 
-Nothing needs to be switched on: feeds work on every install. Four environment variables control them, set in `config.env` for Docker Compose or under `onCallCalendarFeed` in the Helm values (see the chart's [configuration reference](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
+Nothing needs to be switched on: feeds work on every install. Four environment variables control them, set in `config.env` for Docker Compose or under `onCallCalendarFeed` in the Helm values (see the chart's [configuration reference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds)):
 
 | Variable | Helm value | Default | Effect |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Nothing needs to be switched on: feeds work on every install. Four environment v
 Also relevant:
 
 - **`HOST` and `HTTP_PROTOCOL`** build the links. If `HOST` is empty or `localhost`, or `HTTP_PROTOCOL` is `http`, the feed page shows a warning and the links will not work from outside. If `HOST` is a private address — `10.x`, `172.16–31.x`, `192.168.x`, a name without a dot such as a container name, or a name under `.internal`, `.local`, `.lan` and the like — the page says Google Calendar and Outlook on the web cannot reach the link; apps on a computer in the same network still can.
-- **`TRUSTED_PROXY_HOPS`** decides which address the per-address limit counts. The default `1` is right for the stock Docker Compose and Helm layouts; add one for every proxy of your own — a CDN, WAF or load balancer — that appends to `X-Forwarded-For`, otherwise every calendar client looks like the same address and shares one budget. See [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in the chart documentation.
+- **`TRUSTED_PROXY_HOPS`** decides which address the per-address limit counts. The default `1` is right for the stock Docker Compose and Helm layouts; add one for every proxy of your own — a CDN, WAF or load balancer — that appends to `X-Forwarded-For`, otherwise every calendar client looks like the same address and shares one budget. See [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in the chart documentation.
 - **Redis** backs the caches and the rate limiter. Both degrade gracefully: without Redis, feeds still render, only more slowly, and the limiter lets requests through.
 - In the Helm chart's split mode (`worker.enabled: true`) feeds render on the API tier, so size that tier for a burst of calendar clients polling at the top of the hour.
 - The Nginx access-log exemption shown above is part of the shipped `packages/Nginx/default.conf.template`; keep it if you customise the template.
@@ -327,7 +327,7 @@ These apps validate TLS on the device. Import your internal CA into the device's
 :::
 
 :::details Times are wrong
-All times in the file are UTC; the calendar app converts to its own zone. If shifts look shifted by a fixed offset, check the schedule's time zone (**Schedule timezone** on its **Layers** page) and your own (**Timezone** on your **Profile**). A schedule without a time zone is expanded in the server's zone and the event says so.
+All times in the file are UTC; the calendar app converts to its own zone. If shifts look shifted by a fixed offset, check the schedule's time zone (**Schedule timezone** on its **Layers** page) and your own (**Timezone** on your **User Profile**). A schedule without a time zone is expanded in the server's zone and the event says so.
 :::
 
 :::details The feed says it was shortened

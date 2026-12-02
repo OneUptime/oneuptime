@@ -49,7 +49,7 @@ Dans **Exceptions à surveiller**, renseignez **Le message contient**, **Types d
 
 ### Affiner (facultatif)
 
-Ouvrez **Plus de champs** pour filtrer par service de télémétrie ou entité d'infrastructure, ou pour compter aussi les exceptions résolues et archivées.
+Ouvrez **Plus de champs** pour filtrer par service de télémétrie ou entité d'infrastructure, pour ne compter que les exceptions non gérées ou exclure certains types, ou pour compter aussi les exceptions résolues et archivées.
 
 ### Dire quand alerter
 
@@ -72,8 +72,10 @@ Cliquez sur **Créer un moniteur**. Le moniteur s'ouvre sur sa page **Vue d'ense
 | **Types d'exception** | Les exceptions de l'un de ces types, séparés par des virgules, comme `TypeError, NullReferenceException`. Le nom du type doit correspondre exactement. | Vide : tous les types |
 | **Environnements** | Les exceptions de l'un de ces environnements, séparés par des virgules – voir [Environnements](#environnements). | Vide : tous les environnements |
 | **Fenêtre de temps** (dans **Quand alerter**) | Les exceptions des 5 dernières secondes jusqu'aux 24 dernières heures. | **Dernières 5 minutes** |
-| **Filtrer par service de télémétrie** (sous **Plus de champs**) | Les exceptions de l'un des services choisis. | Vide : tous les services |
+| **Filtrer par service** (sous **Plus de champs**) | Les exceptions de l'un des services choisis. | Vide : tous les services |
 | **Filtrer par entité d'infrastructure** (sous **Plus de champs**) | Les exceptions de l'un des hôtes, pods, conteneurs et autres entités choisis. | Vide : toutes les entités |
+| **Uniquement les exceptions non gérées** (sous **Plus de champs**) | Seulement les exceptions que rien n'a interceptées, comme un plantage : celles que l'explorateur d'exceptions marque **Non géré**. Une exception qui n'indique pas si elle a été interceptée compte comme gérée. | Désactivé |
+| **Exclure des types d'exception** (sous **Plus de champs**) | Toutes les exceptions sauf celles de ces types, séparés par des virgules, comme `ANR, Hang`. Le nom du type doit correspondre exactement. Un type listé ici est exclu même quand **Types d'exception** le liste aussi. | Vide : aucun type n'est exclu |
 | **Inclure les exceptions résolues** (sous **Plus de champs**) | Compter aussi les exceptions marquées comme résolues. | Désactivé |
 | **Inclure les exceptions archivées** (sous **Plus de champs**) | Compter aussi les exceptions archivées. | Désactivé |
 
@@ -103,6 +105,17 @@ Quand vous créez le moniteur via l'API, définissez `environments` dans le `exc
 }
 ```
 
+Via l'API, **Uniquement les exceptions non gérées** est `unhandledOnly` et **Exclure des types d'exception** est `excludedExceptionTypes`, une liste de noms de types. La recommandation **App Crashes** d'une application mobile définit les deux, pour compter ses plantages et non ses blocages :
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Comment il est évalué
 
 - **Chaque minute.** Un moniteur d'exceptions n'est pas vérifié par des sondes ; il n'a donc pas d'intervalle à régler ni de page **Sondes et intervalle**.
@@ -116,7 +129,7 @@ Chaque changement de statut est enregistré, avec sa raison, dans la **Chronolog
 
 ## Critères
 
-Les critères d'un moniteur d'exceptions ont quatre sortes de **Type de filtre** : **Exception Count**, le nombre d'exceptions qui ont correspondu dans la fenêtre, ainsi que **New Exceptions**, **Regressed Exceptions** et **Exception Increase (in %)**, décrits plus bas. **Quand alerter** configure un critère, dont la **Condition** est **Plus de**, **Au moins**, **Moins de**, **Au plus**, **Exactement**, **Anormalement haut**, **Anormalement bas** ou **Anormalement haut ou bas**. Pour plusieurs critères, ou un critère avec plus d'un filtre, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Condition de filtre** et une **Valeur**.
+Les critères d'un moniteur d'exceptions ont huit sortes de **Type de filtre** : **Nombre d'exceptions**, le nombre d'exceptions qui ont correspondu dans la fenêtre, ainsi que **Nouvelles exceptions**, **Exceptions en régression**, **Augmentation des exceptions (en %)**, **Sessions avec exceptions (en %)**, **Sessions**, **Installations avec exceptions (en %)** et **Installations**, décrits plus bas. **Quand alerter** configure un critère, dont la **Condition** est **Plus de**, **Au moins**, **Moins de**, **Au plus**, **Exactement**, **Anormalement haut**, **Anormalement bas** ou **Anormalement haut ou bas**. Pour plusieurs critères, ou un critère avec plus d'un filtre, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Condition de filtre** et une **Valeur**.
 
 | Condition de filtre | Correspond quand le nombre d'exceptions est… |
 | --- | --- |
@@ -126,11 +139,11 @@ Les critères d'un moniteur d'exceptions ont quatre sortes de **Type de filtre**
 | **Inférieur ou égal à** | égal ou inférieur à la valeur |
 | **Égal à** | exactement la valeur |
 | **Différent de** | tout sauf la valeur |
-| **Anomalously High** | au-dessus de la plage attendue pour cette heure de la semaine |
-| **Anomalously Low** | en dessous de cette plage |
-| **Anomalous** | hors de cette plage, dans un sens ou dans l'autre |
+| **Anormalement élevé** | au-dessus de la plage attendue pour cette heure de la semaine |
+| **Anormalement bas** | en dessous de cette plage |
+| **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 
-Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. Seul **Exception Count** les a : voir [Les pics par rapport à la normale](#les-pics-par-rapport-à-la-normale).
+Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. Seul **Nombre d'exceptions** les a : voir [Les pics par rapport à la normale](#les-pics-par-rapport-à-la-normale).
 
 Un moniteur d'exceptions créé dans « Créer un moniteur » commence avec la règle correspondant à ce que vous avez choisi sous **De quoi ce moniteur doit-il vous informer ?** :
 
@@ -146,8 +159,8 @@ Un moniteur d'exceptions créé via l'API ou Terraform sans critères commence a
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Supérieur à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … has no exceptions | **Exception Count** **Égal à** `0` | Passe le moniteur en ligne |
+| Check if … has exceptions | **Nombre d'exceptions** **Supérieur à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Check if … has no exceptions | **Nombre d'exceptions** **Égal à** `0` | Passe le moniteur en ligne |
 
 ## Exceptions nouvelles, revenues et en hausse
 
@@ -155,11 +168,35 @@ Au-delà du nombre d'exceptions, un moniteur d'exceptions peut alerter sur ce qu
 
 | Type de filtre | Ce qu'il compte dans la fenêtre |
 | --- | --- |
-| **New Exceptions** | Les exceptions correspondantes vues pour la première fois, ni résolues ni archivées. |
-| **Regressed Exceptions** | Les exceptions correspondantes que vous avez résolues, revenues et toujours ouvertes. |
-| **Exception Increase (in %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. |
+| **Nouvelles exceptions** | Les exceptions correspondantes vues pour la première fois, ni résolues ni archivées. |
+| **Exceptions en régression** | Les exceptions correspondantes que vous avez résolues, revenues et toujours ouvertes. |
+| **Augmentation des exceptions (en %)** | De combien le nombre d'exceptions correspondantes dépasse l'habitude : la veille de la fenêtre, par fenêtre de même durée, au moins une. Dix exceptions après une journée calme donnent 900 %. |
 
 Les exceptions nouvelles et revenues sont filtrées par service, type d'exception, environnement et message, et aussi par entité d'infrastructure : une exception compte quand l'une de ses occurrences dans la fenêtre vient de l'une des entités choisies.
+
+## Une part des sessions
+
+Une application installée sur des milliers de téléphones a toujours quelques plantages : ce que son équipe veut savoir, c'est si le taux de plantage augmente. Pour une application dont les spans portent `session.id`, comme une application mobile, un moniteur d'exceptions peut alerter sur la part des sessions dans lesquelles une exception s'est produite. Les deux ne sont lus que lorsqu'un critère les vérifie.
+
+| Type de filtre | Ce qu'il lit dans la fenêtre |
+| --- | --- |
+| **Sessions avec exceptions (en %)** | La part des sessions de la fenêtre dans lesquelles une exception correspondante s'est produite. Sans session dans la fenêtre, il n'y a pas de part, et aucun critère qui la vérifie ne correspond. |
+| **Sessions** | Les sessions de la fenêtre : les `session.id` distincts des spans des services du moniteur. Associez-le à la part, pour qu'une part calculée sur quelques sessions seulement n'alerte pas. |
+
+Avec **Uniquement les exceptions non gérées** activé et les types `ANR` et `Hang` exclus, la part est le taux de plantage d'une application mobile. La recommandation **App Crash Rate** d'une application mobile alerte quand plus de 1,09 % des sessions d'une heure plantent, le taux qu'Android vitals considère comme un comportement insatisfaisant, dès que l'heure compte au moins 250 sessions. **App ANR Rate** compte `ANR` et `Hang` seuls, au-delà de 0,47 %. Pour écrire vous-même une telle règle, choisissez **Une part des sessions** sous **Alerter sur** dans **Quand alerter**.
+
+## Une part des installations
+
+Sur une journée, le taux qu'Android vitals évalue et que la Play Console affiche est la part des installations d'une application qui ont planté : une personne dont l'application plante cinq fois compte pour une seule installation qui a planté. Pour une application mobile dont la télémétrie nomme son installation, un moniteur d'exceptions peut alerter sur cette part, à côté de la part des sessions ou à sa place.
+
+| Type de filtre | Ce qu'il lit dans la fenêtre |
+| --- | --- |
+| **Installations avec exceptions (en %)** | La part des installations de la fenêtre sur lesquelles une exception correspondante s'est produite. Sans installation dans la fenêtre, il n'y a pas de part, et aucun critère qui la vérifie ne correspond. |
+| **Installations** | Les installations de la fenêtre : les installations distinctes que nomment les spans des services du moniteur. Associez-le à la part, pour qu'une part calculée sur quelques installations seulement n'alerte pas. |
+
+Une installation est ce que nomme la ressource de l'application : l'`app.installation.id` que définissent OpenTelemetry Android 1.1 et les versions ultérieures, sinon le `device.id` d'une application iOS, son identifiant fournisseur. Une installation Android prend fin quand l'application est désinstallée : une réinstallation est donc une nouvelle installation. Une installation iOS dure tant que l'une des applications du même fournisseur reste sur l'appareil : réinstaller la seule est donc une nouvelle installation, et réinstaller l'une des deux ne l'est pas. Une installation compte dans la fenêtre quand son application y a envoyé un span. Un plantage compte quand même si son installation n'en a envoyé aucun, comme un plantage iOS que MetricKit signale un jour plus tard, et la part ne dépasse jamais 100 %.
+
+**Daily Crash Rate** alerte quand plus de 1,09 % d'au moins 250 installations plantent en une journée, et **Daily ANR Rate** quand plus de 0,47 % d'entre elles ont un ANR ou un blocage. Pour écrire vous-même une telle règle, choisissez **Une part des installations** sous **Alerter sur** dans **Quand alerter**.
 
 ## Les pics par rapport à la normale
 
@@ -188,12 +225,12 @@ Vous voulez un incident chaque fois que l'API lève une exception en production,
 | `TimeoutError` × 2 | aucun | Active | Non : pas d'environnement |
 | `NullReferenceException` × 4 | `production` | Résolue après les occurrences | Non : résolue |
 
-L'**Exception Count** vaut 3, donc **Plus de** `0` correspond : le moniteur passe hors ligne et un incident est déclaré. Une fois cinq minutes passées sans exception de production active, la règle ne correspond plus, le moniteur revient à son statut par défaut et l'incident se résout de lui-même.
+Le **Nombre d'exceptions** vaut 3, donc **Plus de** `0` correspond : le moniteur passe hors ligne et un incident est déclaré. Une fois cinq minutes passées sans exception de production active, la règle ne correspond plus, le moniteur revient à son statut par défaut et l'incident se résout de lui-même.
 
 ## Dépannage
 
 :::details Des exceptions apparaissent dans l'explorateur, mais le moniteur compte 0
-Comparez la valeur de **Environnements** au filtre `env:` de l'explorateur : la correspondance est exacte et sensible à la casse, et les exceptions sans environnement sont écartées quand le filtre est défini. Vérifiez ensuite si ces exceptions sont résolues ou archivées. Ouvrez la page **Critères** du moniteur (sous **Configuration**) et cliquez sur **Modifier les critères de surveillance** : **Exceptions correspondantes** montre ce que les filtres sélectionnent.
+Comparez la valeur de **Environnements** au filtre `env:` de l'explorateur : la correspondance est exacte et sensible à la casse, et les exceptions sans environnement sont écartées quand le filtre est défini. Vérifiez ensuite si ces exceptions sont résolues ou archivées. Ouvrez la page **Critères** du moniteur (sous **Configuration**) et cliquez sur **Modifier les critères** : **Exceptions correspondantes** montre ce que les filtres sélectionnent.
 :::
 
 :::details L'incident s'est résolu quand j'ai résolu l'exception

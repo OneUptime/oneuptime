@@ -11,9 +11,9 @@ Un runbook se escribe como una lista ordenada de pasos en su página **Pasos**. 
 
 ## Antes de empezar
 
-- **Un rol que escriba runbooks.** Project Owner, Project Admin y Runbook Admin crean runbooks y guardan sus pasos. Con permisos granulares necesitas **Create Runbook** y **Edit Runbook**. Consulta [Permisos](/docs/runbooks/configuration#permisos).
+- **Un rol que escriba runbooks.** Propietario del proyecto, Administrador del proyecto y Administrador de runbooks crean runbooks y guardan sus pasos. Con permisos granulares necesitas **Create Runbook** y **Edit Runbook**. Consulta [Permisos](/docs/runbooks/configuration#permisos).
 - **Un Runner, para los pasos Bash, SSH y kubectl.** Estos pasos se ejecutan en un [Runner](/docs/runbooks/agents) dentro de tu propia infraestructura, nunca en el Worker de OneUptime. Instala uno primero. Un paso que no elige ningún Runner se ejecuta en el [Runner predeterminado del proyecto](/docs/runbooks/agents#el-runner-predeterminado-del-proyecto), si has definido uno; si no, un paso JavaScript se ejecuta en un [Runner global](/docs/runbooks/agents#runners-globales).
-- **Una variable secreta, para los pasos SSH y kubectl.** La clave, la contraseña o el kubeconfig con que inicia sesión un paso es una [variable de runbook](/docs/runbooks/variables) secreta. Project Owner y Project Admin crean las variables, y Runbook Admin las elige en los pasos que escribe. Un paso kubectl puede usar en su lugar el acceso propio del Runner.
+- **Una variable secreta, para los pasos SSH y kubectl.** La clave, la contraseña o el kubeconfig con que inicia sesión un paso es una [variable de runbook](/docs/runbooks/variables) secreta. Propietario del proyecto y Administrador del proyecto crean las variables, y Administrador de runbooks las elige en los pasos que escribe. Un paso kubectl puede usar en su lugar el acceso propio del Runner.
 - **Un proveedor de LLM, para los pasos de IA.** Consulta [Proveedores de LLM](/docs/ai/llm-provider).
 
 ## Crear un runbook nuevo
@@ -37,7 +37,7 @@ Los pasos se ejecutan **en orden**. Para cambiar el orden, arrastra un paso por 
 
 ### Guardar los pasos
 
-Haz clic en **Guardar pasos**. Hasta entonces, el editor muestra **Cambios sin guardar**. Una vez guardado, ves **Guardado** y el runbook está listo para [ejecutarse](/docs/runbooks/running).
+Haz clic en **Guardar pasos**. Hasta entonces, el editor muestra **Cambios sin guardar**. Una vez guardado, ves **Guardado** y el runbook está listo para [ejecutarse](/docs/runbooks/running). Salir de los pasos antes de guardar pregunta primero. Un enlace del menú lateral, de la ruta de navegación o de la barra superior, o los botones Atrás y Adelante de tu navegador, abren **¿Salir sin guardar?** con tres opciones: **Guardar cambios** guarda los pasos y luego sigue hacia la página que estabas abriendo, **Seguir editando** se queda en los pasos con tus cambios, y **Descartar cambios** sigue sin guardar. Cerrar o recargar la pestaña pregunta con el propio diálogo de tu navegador.
 :::
 
 ## Anatomía de un paso
@@ -64,7 +64,7 @@ Cada paso tiene estos campos. Un paso automatizado muestra su **Título** y los 
 | [kubectl](#kubectl) | Un Runner | Un Runner, y una variable de kubeconfig o el acceso propio del Runner |
 | [AI](#ai) | El Worker de OneUptime | Un proveedor de LLM |
 
-En cada paso automatizado de abajo, **Más campos** del paso contiene primero su **Runner**, en un paso que se ejecuta en uno, luego **Requerir aprobación** y **Continuar en caso de error**, luego los ajustes propios del paso - los encabezados de una llamada HTTP, el puerto, la frase de contraseña de la clave y la clave de host de un paso SSH, el proveedor y los interruptores de contexto de un paso de IA - y por último la **Descripción** y los tiempos de espera. Plegado, nombra el Runner del paso, para que veas dónde se ejecuta un paso sin abrirlo.
+En cada paso automatizado de abajo, **Más campos** del paso contiene primero su **Runner**, en un paso que se ejecuta en uno, luego **Requerir aprobación** y **Continuar en caso de error**, luego los ajustes propios del paso - los encabezados y los ajustes de certificado de una llamada HTTP, el puerto, la frase de contraseña de la clave y la clave de host de un paso SSH, el proveedor y los interruptores de contexto de un paso de IA - y por último la **Descripción** y los tiempos de espera. Plegado, nombra el Runner del paso, para que veas dónde se ejecuta un paso sin abrirlo.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Una llamada HTTP saliente, hecha por el Worker de OneUptime. No hace falta ning�
 | **Método** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` o `HEAD`. | `GET` |
 | **URL** | El endpoint al que se llama. | Vacío |
 | **Encabezados (JSON)** | En **Más campos**. Un objeto JSON, como `{ "Authorization": "Bearer ..." }`. Unos encabezados que no son JSON válido hacen fallar el paso. | Ninguno |
+| **Permitir certificados autofirmados** | En **Más campos**. Activado, el paso acepta cualquier certificado que muestre el servidor, así que uno autofirmado funciona, pero no comprueba ni el nombre de host ni las fechas de validez, y cualquiera en la ruta de red podría leer la solicitud, secretos incluidos, y cambiar la respuesta. | Desactivado |
+| **Certificado de la CA** | En **Más campos**, mientras **Permitir certificados autofirmados** está desactivado. El certificado, en PEM, de la CA que firmó el certificado del servidor, o el propio del servidor si es autofirmado, o una [variable de runbook](/docs/runbooks/variables) que lo contenga. El paso confía entonces solo en ese certificado, y sigue comprobando el nombre de host y las fechas de validez. | Ninguno |
 | **Cuerpo** | Se muestra para `POST`, `PUT`, `PATCH` y `DELETE`. Se envía como JSON si se puede interpretar como JSON, y como texto en caso contrario. | Ninguno |
 | **Tiempo de espera de la solicitud** | Cuánto se espera la respuesta del endpoint antes de hacer fallar el paso. | 30 segundos |
 
@@ -114,6 +116,23 @@ El paso tiene éxito con una respuesta `2xx` o `3xx` y falla con cualquier otra,
 > [!TIP]
 > Mantén los tokens fuera del paso. Guárdalos como [variables de runbook](/docs/runbooks/variables) secretas y escribe `{{global.variables.NAME}}` donde va el valor, en la URL, los encabezados o el cuerpo. OneUptime envía la solicitud él mismo, así que inserta también los secretos, y la respuesta que registra el paso muestra `[REDACTED]` en su lugar. En encabezados o un cuerpo JSON, un valor va dentro de su cadena, así que unas comillas o un salto de línea en él no rompen el JSON.
 
+Un servidor cuyo certificado firmó él mismo, o firmó tu propia CA, se rechaza hasta que el paso confíe en él, y no se envía nada. El error del paso dice qué cambiar: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Pega el certificado que lo firmó en **Certificado de la CA**: el de la CA, o el propio del servidor si es autofirmado. El paso comprueba entonces el certificado del servidor con él, nombre de host y fechas de validez incluidos, así que un servidor que solo se hace pasar por el tuyo sigue siendo rechazado. Activa **Permitir certificados autofirmados** solo si no puedes pegar uno. Cualquiera de los dos se aplica solo a la solicitud de este paso, nunca a otro paso, a otra solicitud de OneUptime ni a la conexión con un proxy de salida.
+
+Cuando muchos pasos llaman a servicios que firmó tu propia CA, guarda su certificado en una [variable de runbook](/docs/runbooks/variables) y escribe solo `{{global.variables.INTERNAL_CA}}` en **Certificado de la CA**. El paso lee la variable cada vez que se ejecuta, así que cuando la CA cambia, cambias la variable una sola vez. Basta con una variable normal, porque un certificado no es un secreto; una secreta también sirve, y se oculta en lo que registra el paso. Una variable que no existe, o que no contiene ningún certificado, hace fallar el paso antes de que se envíe nada, y el error nombra la variable. Mientras **Permitir certificados autofirmados** está activado, el paso no lee la variable.
+
+> [!TIP]
+> Para confiar en cambio en tu propia CA en todas las solicitudes a la vez, monitores incluidos, una instalación autoalojada define `NODE_EXTRA_CA_CERTS` en sus contenedores.
+
+Mediante la API y Terraform, el interruptor es el `allowSelfSignedCertificates` de la configuración del paso, `true` o `false`, y el certificado de la CA es su `caCertificate`: el PEM como texto, o una sola referencia a una variable. Un guardado se rechaza cuando `caCertificate` no es ninguna de las dos cosas o contiene una clave privada.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Un script de bash que se ejecuta con `bash -c <script>` en un [agente de runbook](/docs/runbooks/agents) de tu propia infraestructura. Bash nunca se ejecuta en el Worker de OneUptime.
@@ -121,7 +140,7 @@ Un script de bash que se ejecuta con `bash -c <script>` en un [agente de runbook
 | Campo | Qué hace | Predeterminado |
 | --- | --- | --- |
 | **Runner** | En **Más campos**. El Runner que ejecuta el paso. Solo ese Runner puede reclamar el trabajo. Los Runners globales solo ejecutan pasos JavaScript. | El Runner predeterminado del proyecto, si has definido uno |
-| **Script de Bash** | El script. La salida (stdout y stderr) se captura hasta 50 KB, y un código de salida distinto de cero hace fallar el paso. | — |
+| **Script de Bash** | El script. La salida (stdout y stderr) se captura hasta 50 KB, y un código de salida distinto de cero hace fallar el paso. Se ejecuta con el entorno del Runner, sin los ajustes `ONEUPTIME_RUNNER_` propios del Runner, incluida su clave; una clave que un script imprima de todos modos se guarda como `[REDACTED]`. | — |
 | **Tiempo de espera de ejecución** | Cuánto tiempo deja el Runner que se ejecute el script antes de matarlo con `SIGKILL`. Auméntalo para los pasos que tardan minutos con razón. | 30 segundos |
 | **Tiempo de espera de reclamación** | Cuánto tiempo espera el Worker a que el Runner reclame el trabajo. | 2 minutos |
 
@@ -176,7 +195,7 @@ Ejecutar comandos kubectl contra un clúster. El script se ejecuta con bash en e
 | --- | --- |
 | **Runner** | En **Más campos**. El Runner que ejecuta kubectl. Debe poder llegar al servidor de API del clúster. Un paso que no elige ninguno se ejecuta en el Runner predeterminado del proyecto. |
 | **Kubeconfig** | La variable secreta que contiene el kubeconfig del clúster, o **El acceso propio del Runner**: el kubeconfig propio del Runner, o su cuenta de servicio cuando se ejecuta en el clúster. El Runner escribe un kubeconfig en un archivo que solo él puede leer, y lo elimina cuando termina el script. |
-| **Script** | Los comandos kubectl. La salida se captura hasta 50 KB, y un código de salida distinto de cero hace fallar el paso. |
+| **Script** | Los comandos kubectl. La salida se captura hasta 50 KB, y un código de salida distinto de cero hace fallar el paso. Como el script de un paso de Bash, se ejecuta sin los ajustes `ONEUPTIME_RUNNER_` propios del Runner. |
 | **Tiempo de espera de ejecución** | Cuánto tiempo deja el Runner que se ejecute el script antes de detenerlo con `SIGKILL`. 30 segundos por defecto. |
 | **Tiempo de espera de reclamación** | Cuánto tiempo espera el Worker a que el Runner reclame el trabajo. 2 minutos por defecto. |
 
@@ -198,7 +217,7 @@ Pide a la IA que analice, resuma o decida algo a mitad de la ejecución. La resp
 | **Indicación** | Lo que debe hacer la IA. Por ejemplo: «Revisa la salida de los pasos anteriores y di si es seguro continuar con la remediación». |
 | **Proveedor de LLM** | Opcional. **Predeterminado del proyecto** usa el proveedor predeterminado del proyecto. Fija un proveedor cuando el paso necesite un modelo concreto, como uno autoalojado para datos que no deben salir de tu red. Consulta [Proveedores de LLM](/docs/ai/llm-provider). |
 | **Incluir el contexto del paso anterior** | Si está activado, la IA ve todo sobre los pasos que se ejecutaron antes que este: título, tipo, estado, salida y mensajes de error. Recibe hasta 4.000 caracteres de la salida de cada paso. |
-| **Incluir el contexto del desencadenante** | Si está activado, la IA ve qué inició la ejecución: el incidente, la alerta o el evento de mantenimiento programado vinculado (su descripción, gravedad, estado actual, monitores afectados, causa raíz, historial de estados y notas públicas), o quién ejecutó el runbook a mano. |
+| **Incluir el contexto del desencadenante** | Si está activado, la IA ve qué inició la ejecución: el incidente, la alerta o el evento de mantenimiento vinculado (su descripción, gravedad, estado actual, monitores afectados, causa raíz, historial de estados y notas públicas), o quién ejecutó el runbook a mano. |
 
 Para mantener a una persona en el circuito, activa **Requerir aprobación** en el paso que sigue a un paso de IA: la IA analiza, alguien lee su respuesta y el paso de remediación solo se ejecuta cuando esa persona lo aprueba.
 

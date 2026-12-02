@@ -125,6 +125,18 @@ export const createAuditLogRecorderSpy: () => MockedAuditLogRecorder =
       recordDownload: jest.fn(async (): Promise<void> => {
         return undefined;
       }) as unknown as MockedAuditLogRecorder["recordDownload"],
+      recordSessionEvents: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }) as unknown as MockedAuditLogRecorder["recordSessionEvents"],
+      recordSignInFailures: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }) as unknown as MockedAuditLogRecorder["recordSignInFailures"],
+      recordSignInSettingsCleared: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }) as unknown as MockedAuditLogRecorder["recordSignInSettingsCleared"],
+      recordStatusPageSessionEvents: jest.fn(async (): Promise<void> => {
+        return undefined;
+      }) as unknown as MockedAuditLogRecorder["recordStatusPageSessionEvents"],
       invalidateProjectSettings: jest.fn((): void => {
         return undefined;
       }) as unknown as MockedAuditLogRecorder["invalidateProjectSettings"],

@@ -1,6 +1,6 @@
-# Måttutforskare
+# Mätvärdesutforskare
 
-Mätvärden är siffrorna som dina tjänster och din infrastruktur rapporterar över tid: antal förfrågningar, latenser, CPU, ködjup. Måttutforskaren visar varje mätvärde som ditt projekt tar emot, visar vilket som helst av dem i ett diagram, kombinerar dem med formler och gör om ett diagram till en monitor eller en widget på en instrumentpanel.
+Mätvärden är siffrorna som dina tjänster och din infrastruktur rapporterar över tid: antal förfrågningar, latenser, CPU, ködjup. Mätvärdesutforskaren visar varje mätvärde som ditt projekt tar emot, visar vilket som helst av dem i ett diagram, kombinerar dem med formler och gör om ett diagram till en monitor eller en widget på en instrumentpanel.
 
 :::cards
 - [Hitta ett mätvärde](#hitta-ett-mätvärde): Sök i listan över namn på mätvärden.
@@ -23,24 +23,25 @@ flowchart TB
     chart --> dash["En widget på en<br/>instrumentpanel"]
 ```
 
-Utforskaren har fem flikar:
+Utforskaren har sex flikar:
 
 | Flik | Vad den är till för |
 | --- | --- |
 | **Tittare** | Listan över mätvärden, vart och ett med ett litet diagram och sitt senaste värde. Den öppnas på den senaste timmen. |
 | **Insikter** | Vilka tjänster som rapporterar mätvärden, och hur många. |
 | **AI** | Problemen som OneUptime hittar i dina mätvärden (för många värden, histogram-buckets som inte passar, saknade mätvärden), och vad OneUptime AI gjorde åt dem. Se [Förbättra mätvärden och lägg till de som saknas med AI](#förbättra-mätvärden-och-lägg-till-de-som-saknas-med-ai). |
-| **Installationsguide** | Hur du skickar mätvärden med OpenTelemetry med en av dina inmatningsnycklar. |
+| **PromQL** | Fråga efter dina mätvärden med PromQL, frågespråket i Prometheus, och anslut Grafana till dem. Se [Fråga efter mätvärden med PromQL](/docs/telemetry/promql). |
+| **Installationsguide** | Hur du skickar mätvärden med OpenTelemetry med en av dina intagningsnycklar. |
 | **Inställningar** | **Pipelineregler** och **Inspelningsregler**: vad som händer med mätvärden när de kommer in. |
 
 ## Innan du börjar
 
-- **Mätvärden som kommer in.** Skicka dem med [OpenTelemetry](/docs/telemetry/open-telemetry), eller från en agent som [OpenTelemetry Collector för värdar](/docs/telemetry/host-otel-collector) eller [Kubernetes-agenten](/docs/telemetry/kubernetes-agent).
-- **En roll som får läsa telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en anpassad roll med behörigheten Read Telemetry Service Metrics. Se [Telemetri](/docs/permissions/index#telemetri) för vilka mätvärden den läser.
+- **Mätvärden som kommer in.** Skicka dem med [OpenTelemetry](/docs/telemetry/open-telemetry), eller från en agent som [OpenTelemetry Collector för värdar](/docs/telemetry/host-otel-collector) eller [Kubernetes-agenten](/docs/telemetry/kubernetes-agent). Tills de första data kommer erbjuder den här sidan **Guidad installation**, som tar dig från dina första loggar, mätvärden och spår till larm på dem, bredvid **Skicka dina första mätvärden**, installationsguiden ensam.
+- **En roll som får läsa telemetri.** Projektägare, Projektadministratör, Projektmedlem, Tittare, Telemetriadministratör, Telemetrimedlem eller Telemetritittare, eller en anpassad roll med behörigheten Read Metrics. Se [Telemetri](/docs/permissions/index#telemetri) för vilka mätvärden den läser.
 
 ## Hitta ett mätvärde
 
-Gå till **Produkter → Observerbarhet → Mått**. **Tittare** visar varje mätvärde som ditt projekt har tagit emot, efter namn, vart och ett med ett litet diagram över tidsintervallet och sitt senaste värde.
+Gå till **Produkter → Observerbarhet → Mätvärden**. **Tittare** visar varje mätvärde som ditt projekt har tagit emot, efter namn, vart och ett med ett litet diagram över tidsintervallet och sitt senaste värde.
 
 - Sök i namnen med lösa ord eller `name:`, till exempel hittar `name:http.server` mätvärdet `http.server.request.duration`. Se [Söksyntax](/docs/telemetry/search-syntax#mätvärden).
 - Filtrera på **Tjänst** i sidopanelen för att bara se de mätvärden som en tjänst rapporterar. Klicka på minustecknet bredvid en tjänst för att i stället dölja de mätvärden den rapporterar.
@@ -55,21 +56,23 @@ Klicka på mätvärdet i **Tittare**. Utforskaren öppnas med en fråga, `a`, f�
 
 ### Välj hur det ska aggregeras
 
-Under **Aggregate by** väljer du hur värdena i varje punkt i diagrammet kombineras: Avg, som är standard, Sum, Min, Max, Count, eller en percentil, P50, P75, P90, P95 eller P99. En percentil av ett histogram, till exempel varaktigheten för en förfrågan, räknas ut från dess hinkar.
+Under **Aggregera efter** väljer du hur värdena i varje punkt i diagrammet kombineras: Avg, som är standard, Sum, Min, Max, Count, eller en percentil, P50, P75, P90, P95 eller P99. En percentil av ett histogram, till exempel varaktigheten för en förfrågan, räknas ut från dess hinkar.
 
 ### Filtrera och gruppera det
 
-Öppna **Filters & grouping**. **Filter by attributes** behåller de datapunkter vars attribut matchar, till exempel en viss `http.route`, och **Gruppera efter** ritar en linje per värde av de attribut du väljer, till exempel en linje per värd.
+Öppna **Filter och gruppering**. **Filtrera på attribut** behåller de datapunkter vars attribut matchar, till exempel en viss `http.route`, och **Gruppera efter** ritar en linje per värde av de attribut du väljer, till exempel en linje per värd.
 
 ### Justera diagrammet
 
-Öppna **Display Settings** för att välja **Chart type** (linje, yta eller stapel), rita en **Warning Threshold** och en **Critical Threshold** i diagrammet, eller slå på **Convert to per-second rate**.
+Öppna **Visningsinställningar** för att välja **Diagramtyp** (linje, yta eller stapel), rita en **Varningströskel** och ett **Kritiskt tröskelvärde** i diagrammet, eller slå på **Räkna om till takt per sekund**.
 :::
 
 > [!TIP]
-> En räknare som bara ökar, som `system.disk.io`, läses bäst som en takt. Slå på **Convert to per-second rate** för att visa hur snabbt den ändras i stället för dess löpande summa; utforskaren föreslår det när den känner igen en sådan räknare.
+> En räknare som bara ökar, som `system.disk.io`, läses bäst som en takt. Slå på **Räkna om till takt per sekund** för att visa hur snabbt den ändras i stället för dess löpande summa; utforskaren föreslår det när den känner igen en sådan räknare.
 
-Varje fråga ritar sitt eget diagram. För att rita en fråga i samma diagram som den före den slår du på **Overlay with previous query** i dess **Display Settings**.
+Varje fråga ritar sitt eget diagram. För att rita en fråga i samma diagram som den före den slår du på **Lägg över föregående fråga** i dess **Visningsinställningar**.
+
+Ett överlagrat diagram läser sin vänstra värdeaxel i sin första frågas enhet och räknar om en fråga i en annan enhet av samma slag till den, som megabyte i ett diagram i gigabyte. En fråga i en enhet av ett annat slag, som byte i ett diagram i procent, ritas mot en andra värdeaxel till höger i diagrammet, i sin egen enhet, och förklaringen under diagrammet anger vilken axel varje serie ritas mot. Bara ett tredje slags enhet passar inte på någon av axlarna: den ritas på en egen skala, utan axel, och både diagrammet och brytaren säger det. Läs av dess värden i förklaringen och verktygstipset.
 
 ## Kombinera frågor med en formel
 
@@ -84,6 +87,10 @@ Klicka på **Lägg till formel** och skriv **Formel** med frågornas variabler, 
 :::
 
 En variabel kan skrivas med eller utan sitt `$`, med stora eller små bokstäver. En formel som nämner en fråga som du inte har definierat säger det i stället för att rita.
+
+En fråga som räknar det som hände, summan eller antalet av en räknare eller ett histogram, har ingen datapunkt i ett steg där inget hände, så en formel läser den som 0 där: `$b / $a * 100` ritar 0 i ett steg utan misslyckanden. En mätare, ett medelvärde eller en percentil utan datapunkt är okänd, och formeln utelämnar det steget. Den utelämnar också ett steg där ingen av dess frågor har en datapunkt, och ett som slutade för mindre än en minut sedan, vars sista datapunkter fortfarande kan vara på väg.
+
+En serie som en collector har markerat som inaktuell, eftersom skrapningen misslyckades eller serien har försvunnit, har ingen datapunkt från det ögonblicket fram till nästa värde. Ett diagram visar en lucka där, aldrig en 0, och ett medelvärde, ett minimum eller ett antal för steget läser bara de verkliga värdena.
 
 ## Utforska runt ett diagram
 
@@ -102,13 +109,13 @@ Dra över ett diagram för att zooma in på ett ögonblick, och dubbelklicka fö
 ## Använd det du har visat i diagrammet
 
 - **Åtgärder → Skapa monitor från den här vyn** öppnar en ny monitor för mätvärden med de här frågorna och formlerna ifyllda. Se [Metrikövervakning](/docs/monitor/metrics-monitor).
-- **Åtgärder → Add to dashboard** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
+- **Åtgärder → Lägg till i instrumentpanel** lägger till diagrammet på en instrumentpanel som du väljer. Du behöver behörighet att redigera den instrumentpanelen.
 - **Kopiera länk** kopierar en länk till exakt den här vyn: frågor, formler och tidsintervall.
 - **Sparade vyer** behåller vyn under ett namn för alla i projektet. **Tittare** har egna sparade vyer för sin sökning och sina filter. Sparade vyer fungerar som i [Loggutforskare](/docs/telemetry/logs-explorer#spara-en-vy).
 
 ## Insikter i mätvärden
 
-Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mått**, **Rapporteringstjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem.
+Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärden**, **Rapporterande tjänster** och genomsnittet per tjänst. Den delar in mätvärdena i kategorier och visar tjänsterna som rapporterar dem.
 
 ## Förbättra mätvärden och lägg till de som saknas med AI
 
@@ -127,7 +134,7 @@ Ett fynd lagrar aldrig ett attributs värden: bara attributets namn, hur många 
 
 ### Slå på det
 
-**Mått → AI → Inställningar** har reglaget **Förbättra mätvärden och lägg till de som saknas**, som är på för nya projekt. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Mätvärden → AI → Inställningar** har reglaget **Förbättra mätvärden och lägg till de som saknas**, som är på för nya projekt. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
@@ -145,8 +152,8 @@ Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LL
 
 ### Se vad den gjorde
 
-- **Mått → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Mått**, som öppnar dess mätvärde för dess tjänst, från timmen då det hittades. En tjänst utan mätvärden, eller utan mätvärden för sina förfrågningar, erbjuder i stället **Öppna i Spår**: de spans som dess mätvärden skulle mäta.
-- **Mått → AI → Loggar** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade.
+- **Mätvärden → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Mätvärden**, som öppnar dess mätvärde för dess tjänst, från timmen då det hittades. En tjänst utan mätvärden, eller utan mätvärden för sina förfrågningar, erbjuder i stället **Öppna i Spår**: de spans som dess mätvärden skulle mäta.
+- **Mätvärden → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
 - I Kod säger uppgiften att OneUptime startade den, med en länk till dess fynd, och pull requesten säger varför den öppnades.
 
 ### Registrera förfrågningsmätvärden utan att ändra kod
@@ -176,25 +183,27 @@ Starta om collectorn. Varje tjänst vars spår passerar genom den skickar då `t
 
 ## Vad som händer med mätvärden när de kommer in
 
-**Mått → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster.
+**Mätvärden → Inställningar → Pipelineregler** ändrar mätvärden när de kommer in, innan de lagras. Reglerna körs i listans ordning, som du ändrar genom att dra; en regel för en tjänst körs före reglerna för alla tjänster.
 
 | Regeltyp | Vad den gör |
 | --- | --- |
 | Filter (tillåtelselista) | Behåller bara de datapunkter som matchar och kastar resten. |
 | Kassera | Kastar de datapunkter som matchar. |
-| Byt namn på mått | Byter namn på mätvärdet. |
+| Byt namn på mätvärde | Byter namn på mätvärdet. |
 | Byt namn på attribut | Byter namn på ett attributs nyckel i matchande datapunkter. |
 | Lägg till attribut | Lägger till ett attribut i matchande datapunkter. |
 | Ta bort attribut | Tar bort ett attribut, till exempel ett med för många värden för att vara användbart. |
 | Maskera attribut | Ersätter ett attributs värde med en platshållare. |
 | Stickprov | Behåller en procentandel av de matchande datapunkterna. |
 
-**Mått → Inställningar → Inspelningsregler** räknar ut nya mätvärden från andra mätvärden, varje minut. Se [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules) för hur inspelningsregler fungerar.
+En regel verkar på varje datapunkt, eller bara på dem som dess filter matchar. Ett filter jämför mätvärdets namn eller ett attribut med ett värde eller ett reguljärt uttryck, eller frågar med **Matchar mönstertyp** om det innehåller en e-postadress, ett kreditkortsnummer, ett socialförsäkringsnummer, ett telefonnummer, en IP-adress, ett postnummer eller en koordinat, hittad så som en rensningsregel för loggar eller spår med den **Mönstertyp** hittar den, under attributets nyckel: ett nationellt telefonnummer ensamt under `user.phone` är ett sådant, och det är även en amerikansk ZIP-kod ensam under `address.zip`. Ett attribut som innehåller en lista eller en map läses som den JSON-text det lagras som, av **Matchar mönstertyp** och av ett reguljärt uttryck, så att ett telefonnummer som skickas som tal i `[{"system": "phone", "value": 2012345678}]` är ett sådant. Regeln **Maskera attribut** som [Datasäkerhet](/docs/data-security/telemetry) skapar för en IP-adress, en e-postadress, ett kortnummer, ett telefonnummer, ett socialförsäkringsnummer, ett postnummer eller en exakt position i ett attribut använder det. En regel av typen Kassera, Ta bort attribut eller Maskera attribut, som döljer data, matchar också sitt reguljära uttryck i ett värde som läses som Datasäkerhet läser det: med dess procentkodade tecken lästa, som ett formulär skriver en URL:s frågesträng, med ett plustecken för varje mellanslag, med alla skriftsystems siffror lästa som ASCII-siffror, med ett nummers tecken och avgränsare med full bredd och de andra strecken mellan dess siffror lästa som ASCII-tecken och med bokstäver med full bredd lästa som ASCII-tecken. De andra reglerna matchar värdet som det är skrivet.
+
+**Mätvärden → Inställningar → Inspelningsregler** räknar ut nya mätvärden från andra mätvärden, varje minut. Se [Inspelningsregler för loggar](/docs/telemetry/log-recording-rules) för hur inspelningsregler fungerar.
 
 ## Felsökning
 
 :::details En räknares diagram går bara uppåt
-Det är en kumulativ räknare. Slå på **Convert to per-second rate** i frågans **Display Settings**.
+Det är en kumulativ räknare. Slå på **Räkna om till takt per sekund** i frågans **Visningsinställningar**.
 :::
 
 :::details Listan säger att inga mätvärden hittades

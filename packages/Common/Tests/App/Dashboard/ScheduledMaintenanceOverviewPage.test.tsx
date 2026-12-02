@@ -17,10 +17,12 @@ import {
   render,
   RenderResult,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 
 /*
  * The scheduled maintenance overview page, rendered for real with its heavy
@@ -84,6 +86,10 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       updateById: (...args: Array<any>) => {
         return updateByIdMock(...args);
+      },
+      // The project's header, for what the event's status pages do (#9920).
+      getCommonHeaders: (): Record<string, string> => {
+        return { tenantid: "88888888-8888-4888-8888-888888888888" };
       },
     },
   };
@@ -190,6 +196,21 @@ jest.mock(
   },
 );
 
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/EntityRunbooks",
   () => {
@@ -354,7 +375,13 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
   };
 });
 
-import ScheduledMaintenanceView from "../../../../App/FeatureSet/Dashboard/src/Pages/ScheduledMaintenanceEvents/View/Index";
+import ScheduledMaintenanceView, {
+  STATUS_PAGES_NOT_SHOWN_NOTE_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/ScheduledMaintenanceEvents/View/Index";
+import {
+  MaintenanceRemindersReason,
+  MaintenanceStatusPagesReason,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
 import ChangeMonitorStatusToElement from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorStatus/ChangeMonitorStatusToElement";
 import StartedEventMonitorStatus from "../../../../App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/StartedEventMonitorStatus";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
@@ -387,6 +414,23 @@ import {
   RecordStatusPageSuggestions,
   RecordStatusPageSuggestionsProps,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageSuggestions";
+import {
+  MAINTENANCE_NOTIFIES,
+  SCHEDULED_MAINTENANCE_REACH_ROUTE,
+  ScheduledMaintenanceReachAnswer,
+  ScheduledMaintenanceReachAsk,
+  answerScheduledMaintenanceReach,
+  maintenanceNothingSent,
+} from "./ScheduledMaintenanceReachAnswers";
+import { PublicNoteNothingSentReason } from "../../../Types/StatusPage/PublicNoteReach";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The event's own chat channels, which its header reads for Open in Slack:
+ * left unanswered, as links that could not be read (no button). The
+ * project's header is stood in for since #9920's band asks with it.
+ */
+refuseRequestsTo(["/workspace-channel-link/"]);
 
 const MINUTE: number = 60 * 1000;
 const HOUR: number = 60 * MINUTE;
@@ -711,6 +755,13 @@ describe("Scheduled maintenance overview page", () => {
     for (const key of Object.keys(detailItemsByCardName)) {
       delete detailItemsByCardName[key];
     }
+
+    /*
+     * The page asks what the status pages an event is on do with it, for
+     * its header's band and its details card (#9920, #9974): they show it
+     * and notify, unless a test says otherwise.
+     */
+    answerScheduledMaintenanceReach();
   });
 
   afterEach(() => {
@@ -728,16 +779,14 @@ describe("Scheduled maintenance overview page", () => {
 
       const skeleton: HTMLElement = screen.getByRole("status");
 
-      expect(skeleton).toHaveTextContent("Loading scheduled maintenance event");
+      expect(skeleton).toHaveTextContent("Loading maintenance event");
       expect(screen.queryByTestId("change-state")).toBe(null);
       expect(screen.queryByTestId("feed")).toBe(null);
 
       item.resolve(makeEvent());
       await flush();
 
-      expect(screen.queryByText("Loading scheduled maintenance event")).toBe(
-        null,
-      );
+      expect(screen.queryByText("Loading maintenance event")).toBe(null);
       expect(screen.getByTestId("change-state")).toBeInTheDocument();
       expect(screen.getByTestId("feed")).toBeInTheDocument();
       expect(changeStateMountMock).toHaveBeenCalledTimes(1);
@@ -890,9 +939,7 @@ describe("Scheduled maintenance overview page", () => {
       await renderPage();
 
       expect(
-        screen.getByText(
-          "This scheduled maintenance event could not be found.",
-        ),
+        screen.getByText("This maintenance event could not be found."),
       ).toBeInTheDocument();
       expect(screen.queryByRole("status")).toBe(null);
     });
@@ -944,7 +991,7 @@ describe("Scheduled maintenance overview page", () => {
 
       expect(screen.queryByText("First event")).toBe(null);
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Loading scheduled maintenance event",
+        "Loading maintenance event",
       );
 
       second.resolve(makeEvent({ title: "Second event" }));
@@ -1031,7 +1078,7 @@ describe("Scheduled maintenance overview page", () => {
 
       expect(screen.queryByText("Server exploded")).toBe(null);
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Loading scheduled maintenance event",
+        "Loading maintenance event",
       );
 
       backAgain.resolve(makeEvent({ title: "First event, reloaded" }));
@@ -1158,7 +1205,7 @@ describe("Scheduled maintenance overview page", () => {
      * page; the first two, then "+N more". An event on none says so.
      */
     const STATUS_PAGE_CASES: Array<[Array<string>, Array<string>, string]> = [
-      [[], [], "None"],
+      [[], [], "Not shown on any status page"],
       [["Only page"], ["Only page"], ""],
       [["A", "B", "C"], ["A", "B"], "+1 more"],
       [["A", "B", "C", "D", "E"], ["A", "B"], "+3 more"],
@@ -1185,7 +1232,9 @@ describe("Scheduled maintenance overview page", () => {
               return child.textContent || "";
             })
             .filter((text: string): boolean => {
-              return !text.startsWith("+") && text !== "None";
+              return (
+                !text.startsWith("+") && text !== "Not shown on any status page"
+              );
             }),
         ).toEqual(shown);
         if (rest) {
@@ -1198,7 +1247,7 @@ describe("Scheduled maintenance overview page", () => {
             return name.trim();
           }).length === 0
         ) {
-          expect(list).toHaveTextContent(/^None$/);
+          expect(list).toHaveTextContent(/^Not shown on any status page$/);
           expect(list).toHaveClass("text-gray-500");
         }
       },
@@ -1443,6 +1492,77 @@ describe("Scheduled maintenance overview page", () => {
   });
 
   describe("details card", () => {
+    /*
+     * #9974: "Shown on Status Pages" lists the pages the event was put on,
+     * and says - once the server has - that none of them shows it.
+     */
+    describe("the status pages it is on", () => {
+      const PAGE_IDS: Array<string> = [
+        "c0000000-0000-4000-8000-000000000001",
+        "c0000000-0000-4000-8000-000000000002",
+      ];
+
+      function eventOnPages(): ScheduledMaintenance {
+        const event: ScheduledMaintenance = makeEvent();
+
+        (event.statusPages || []).forEach(
+          (statusPage: StatusPage, index: number): void => {
+            statusPage._id = PAGE_IDS[index]!;
+          },
+        );
+
+        return event;
+      }
+
+      async function renderDetails(
+        answer: ScheduledMaintenanceReachAnswer,
+      ): Promise<HTMLElement> {
+        answerScheduledMaintenanceReach(answer);
+        const event: ScheduledMaintenance = eventOnPages();
+        detailItemsByCardName["Scheduled Maintenance Details"] = event;
+        getItemMock.mockResolvedValue(event as never);
+
+        await renderPage();
+        await flush();
+
+        return screen.getByTestId("card-Scheduled Maintenance Details");
+      }
+
+      test("none of them shows maintenance events: the card says so under them", async () => {
+        const card: HTMLElement = await renderDetails(
+          maintenanceNothingSent(PublicNoteNothingSentReason.NoStatusPages),
+        );
+
+        expect(
+          within(card).getByTestId(STATUS_PAGES_NOT_SHOWN_NOTE_TEST_ID),
+        ).toHaveTextContent(
+          "None of the status pages picked shows maintenance events.",
+        );
+      });
+
+      test.each([
+        ["they show it and notify", MAINTENANCE_NOTIFIES],
+        [
+          "they show it but notify nobody",
+          maintenanceNothingSent(PublicNoteNothingSentReason.NotificationsOff),
+        ],
+        ["the answer is not known yet", "never"],
+        [
+          "they could not be asked about",
+          new HTTPErrorResponse(403, { message: "No." }, {}),
+        ],
+      ] as Array<[string, ScheduledMaintenanceReachAnswer]>)(
+        "%s: no note",
+        async (_label: string, answer: ScheduledMaintenanceReachAnswer) => {
+          const card: HTMLElement = await renderDetails(answer);
+
+          expect(
+            within(card).queryByTestId(STATUS_PAGES_NOT_SHOWN_NOTE_TEST_ID),
+          ).toBeNull();
+        },
+      );
+    });
+
     test("uses the compact style, one column, no timeline pre-fetch and the agreed field order", async () => {
       getItemMock.mockResolvedValue(makeEvent() as never);
 
@@ -1941,17 +2061,20 @@ describe("Scheduled maintenance overview page", () => {
       "proxmoxClusters",
       "openStackClouds",
       "vmwareVCenters",
+      "xcpNgPools",
       "cephClusters",
       "storageArrays",
       "dockerSwarmClusters",
       "iotFleets",
       "databaseServers",
+      // A held cloud resource silences the monitors reading its metrics.
+      "cloudResources",
       "networkSites",
       "services",
     ];
 
     /*
-     * Split as Create Scheduled Maintenance Event is: the monitors in a
+     * Split as Create Maintenance Event is: the monitors in a
      * picker of their own, the status they change to right under them,
      * every other resource the model supports in a second picker - together
      * each relation once.
@@ -1993,11 +2116,13 @@ describe("Scheduled maintenance overview page", () => {
         "ProxmoxCluster",
         "OpenStackCloud",
         "VMwareVCenter",
+        "XcpNgPool",
         "CephCluster",
         "StorageArray",
         "DockerSwarmCluster",
         "IoTFleet",
         "DatabaseServer",
+        "CloudResource",
         "NetworkSite",
         "Service",
       ]);
@@ -2467,14 +2592,14 @@ describe("Scheduled maintenance overview page", () => {
       return found!;
     }
 
-    test("walks Event and Status Pages", async () => {
+    test("walks Maintenance Details and Status Pages", async () => {
       const card: EditCard = await editCard();
 
       expect(
         card.formSteps.map((step: { id: string; title: string }): string => {
           return `${step.id}: ${step.title}`;
         }),
-      ).toEqual(["event: Event", "status-pages: Status Pages"]);
+      ).toEqual(["event: Maintenance Details", "status-pages: Status Pages"]);
 
       expect(rowsOn(card, "event")).toEqual([
         "title",
@@ -2543,10 +2668,24 @@ describe("Scheduled maintenance overview page", () => {
       );
 
       expect(footer).toBeDefined();
-      expect(footer!.type).toBe(RecordStatusPageSuggestions);
 
-      const props: RecordStatusPageSuggestionsProps = footer!
-        .props as RecordStatusPageSuggestionsProps;
+      /*
+       * The note that says what the pages picked will do (#9974), then the
+       * suggestions.
+       */
+      const children: Array<React.ReactElement> = React.Children.toArray(
+        (footer!.props as { children?: React.ReactNode }).children,
+      ) as Array<React.ReactElement>;
+
+      expect(
+        children.map((child: React.ReactElement): unknown => {
+          return child.type;
+        }),
+      ).toEqual([MaintenanceStatusPagesReason, RecordStatusPageSuggestions]);
+
+      const suggestions: React.ReactElement = children[1]!;
+      const props: RecordStatusPageSuggestionsProps =
+        suggestions.props as RecordStatusPageSuggestionsProps;
 
       expect(props.modelType).toBe(ScheduledMaintenance);
       expect(props.modelId.toString()).toBe(EVENT_ID);
@@ -2566,14 +2705,23 @@ describe("Scheduled maintenance overview page", () => {
         "99999999-9999-4999-8999-999999999999",
       ]);
 
-      // Nothing else on the dialog suggests anything.
+      /*
+       * Nothing else on the dialog suggests anything: the reminders' footer
+       * says which of them are not sent (#9974).
+       */
       expect(
         card.formFields
           .filter((field: EditField): boolean => {
             return Boolean(field.getFooterElement);
           })
           .map(keyOf),
-      ).toEqual(["statusPages"]);
+      ).toEqual(["statusPages", "sendSubscriberNotificationsOnBeforeTheEvent"]);
+      expect(
+        fieldOf(card, "sendSubscriberNotificationsOnBeforeTheEvent")
+          .getFooterElement!({}, undefined, {
+          setValue: setValue as unknown as (value: unknown) => void,
+        })!.type,
+      ).toBe(MaintenanceRemindersReason);
     });
 
     test("shows the event's own window: no default times on an Edit", async () => {
@@ -2653,6 +2801,28 @@ describe("Scheduled maintenance overview page", () => {
       onPublished: () => void;
     }
 
+    const PAGE_IDS: Array<string> = [
+      "b0000000-0000-4000-8000-000000000001",
+      "b0000000-0000-4000-8000-000000000002",
+    ];
+
+    /*
+     * What the server answers about the status pages it is on (#9920), and
+     * what it was asked: pages that show maintenance events and notify,
+     * unless a test says otherwise.
+     */
+    let reachAnswer: ScheduledMaintenanceReachAnswer = MAINTENANCE_NOTIFIES;
+    let reachAsks: Array<ScheduledMaintenanceReachAsk> = [];
+
+    beforeEach(() => {
+      reachAnswer = MAINTENANCE_NOTIFIES;
+      reachAsks = answerScheduledMaintenanceReach(
+        (): ScheduledMaintenanceReachAnswer => {
+          return reachAnswer;
+        },
+      );
+    });
+
     function waitingEvent(): ScheduledMaintenance {
       const event: ScheduledMaintenance = makeEvent();
       event.isVisibleOnStatusPage = true;
@@ -2660,6 +2830,11 @@ describe("Scheduled maintenance overview page", () => {
       event.shouldStatusPageSubscribersBeNotifiedOnEventCreated = true;
       event.subscriberNotificationStatusOnEventScheduled =
         StatusPageSubscriberNotificationStatus.Pending;
+      (event.statusPages || []).forEach(
+        (statusPage: StatusPage, index: number): void => {
+          statusPage._id = PAGE_IDS[index]!;
+        },
+      );
       return event;
     }
 
@@ -2698,8 +2873,125 @@ describe("Scheduled maintenance overview page", () => {
       );
       expect(props.scheduledMaintenanceId.toString()).toBe(EVENT_ID);
       // Its subscribers hear it is scheduled then, and the band says so.
-      expect(props.areSubscribersTold).toBe(true);
+      await waitFor(() => {
+        expect((noticeElement()!.props as NoticeProps).areSubscribersTold).toBe(
+          true,
+        );
+      });
+      // Asked of the pages it is on, as its Edit would save them.
+      expect(reachAsks).toHaveLength(1);
+      expect(reachAsks[0]).toMatchObject({
+        route: SCHEDULED_MAINTENANCE_REACH_ROUTE,
+        statusPageIds: PAGE_IDS,
+        recordId: EVENT_ID,
+      });
     });
+
+    /*
+     * #9920: the 'scheduled' notification goes out at the publish time only
+     * when one of the status pages it is on shows maintenance events and
+     * notifies their subscribers - so the band says they are told only then,
+     * and promises nothing while that is not known.
+     */
+    test.each([
+      [
+        "never notify",
+        maintenanceNothingSent(PublicNoteNothingSentReason.NotificationsOff),
+      ],
+      [
+        "hide maintenance events",
+        maintenanceNothingSent(PublicNoteNothingSentReason.NoStatusPages),
+      ],
+      ["are not known yet", "never"],
+      [
+        "could not be asked about",
+        new HTTPErrorResponse(403, { message: "No." }, {}),
+      ],
+    ] as Array<[string, ScheduledMaintenanceReachAnswer]>)(
+      "status pages that %s: the band promises its subscribers nothing",
+      async (_label: string, answer: ScheduledMaintenanceReachAnswer) => {
+        reachAnswer = answer;
+        getItemMock.mockResolvedValue(waitingEvent() as never);
+
+        await renderPage();
+        await flush();
+
+        expect(reachAsks).toHaveLength(1);
+        expect((noticeElement()!.props as NoticeProps).areSubscribersTold).toBe(
+          false,
+        );
+      },
+    );
+
+    test("an event with no band asks about its status pages once, for its details card", async () => {
+      const event: ScheduledMaintenance = waitingEvent();
+      event.publishOnStatusPageAt = new Date(Date.now() - HOUR);
+      getItemMock.mockResolvedValue(event as never);
+
+      await renderPage();
+      await flush();
+
+      expect(noticeElement()).toBeUndefined();
+      expect(reachAsks).toHaveLength(1);
+      expect(reachAsks[0]).toMatchObject({
+        route: SCHEDULED_MAINTENANCE_REACH_ROUTE,
+        statusPageIds: PAGE_IDS,
+        recordId: EVENT_ID,
+      });
+    });
+
+    test("an event on no status page asks nothing", async () => {
+      const event: ScheduledMaintenance = waitingEvent();
+      event.statusPages = [];
+      getItemMock.mockResolvedValue(event as never);
+
+      await renderPage();
+      await flush();
+
+      expect(noticeElement()).toBeUndefined();
+      expect(reachAsks).toEqual([]);
+    });
+
+    /*
+     * #9974: the band says it shows on its pages from the publish time only
+     * once the server has said one of them shows maintenance events - and
+     * that none does, when none does.
+     */
+    test.each([
+      ["show maintenance events and notify", MAINTENANCE_NOTIFIES, null],
+      [
+        "never notify",
+        maintenanceNothingSent(PublicNoteNothingSentReason.NotificationsOff),
+        PublicNoteNothingSentReason.NotificationsOff,
+      ],
+      [
+        "hide maintenance events",
+        maintenanceNothingSent(PublicNoteNothingSentReason.NoStatusPages),
+        PublicNoteNothingSentReason.NoStatusPages,
+      ],
+      ["are not known yet", "never", undefined],
+    ] as Array<[string, ScheduledMaintenanceReachAnswer, unknown]>)(
+      "status pages that %s: the band is handed what the server said",
+      async (
+        _label: string,
+        answer: ScheduledMaintenanceReachAnswer,
+        handed: unknown,
+      ) => {
+        reachAnswer = answer;
+        getItemMock.mockResolvedValue(waitingEvent() as never);
+
+        await renderPage();
+        await flush();
+
+        expect(
+          (
+            noticeElement()!.props as NoticeProps & {
+              statusPagesReason: unknown;
+            }
+          ).statusPagesReason,
+        ).toBe(handed);
+      },
+    );
 
     test("an event whose subscribers are told nothing has a band that promises them nothing", async () => {
       const event: ScheduledMaintenance = waitingEvent();

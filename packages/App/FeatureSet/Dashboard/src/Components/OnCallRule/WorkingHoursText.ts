@@ -1,3 +1,9 @@
+import {
+  ReaderDateTimeFormat,
+  getDateLocale,
+  getDateTimeFormat,
+  writeClockInLocale,
+} from "Common/Types/DateLanguage";
 import RestrictionTimes from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import WorkingHours, {
   WorkingHoursSpan,
@@ -5,6 +11,7 @@ import WorkingHours, {
 import OnCallRuleWhenToPage from "Common/Types/OnCallDutyPolicy/OnCallRuleWhenToPage";
 import { JSONObject } from "Common/Types/JSON";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { joinClauses, joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * AN ON-CALL RULE'S WORKING HOURS, IN THE READER'S WORDS.
@@ -130,31 +137,39 @@ export interface WorkingHoursOfRule {
   workingHoursTimezone?: string | null | undefined;
 }
 
-// "17:00" as the reader's clock shows it: "17:00", or "5:00 PM".
+/*
+ * "17:00" as the reader's clock shows it: "17:00", "17.00" in Danish,
+ * "۱۷:۰۰" in Persian (writeClockInLocale, #7914), or "5:00 PM" on a
+ * 12-hour clock. A clock of the day, not an instant: written at UTC.
+ */
 export const formatClock: (
   clock: string,
   options: WorkingHoursTextOptions,
 ) => string = (clock: string, options: WorkingHoursTextOptions): string => {
   const minuteOfDay: number | null = WorkingHours.parseClock(clock);
+  const locale: string = getDateLocale(options.translator.language);
 
-  if (minuteOfDay === null || !options.use12HourFormat) {
+  if (minuteOfDay === null) {
     return clock;
   }
 
-  try {
-    return new Intl.DateTimeFormat(options.translator.language || "en", {
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-      timeZone: "UTC",
-    }).format(
-      new Date(
-        Date.UTC(2024, 0, 1, Math.floor(minuteOfDay / 60), minuteOfDay % 60),
-      ),
-    );
-  } catch {
-    return clock;
+  if (!options.use12HourFormat) {
+    return writeClockInLocale(clock, locale);
   }
+
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: locale,
+    timezones: ["UTC"],
+    options: { hour: "numeric", minute: "2-digit", hour12: true },
+  });
+
+  return format
+    ? format.format(
+        new Date(
+          Date.UTC(2024, 0, 1, Math.floor(minuteOfDay / 60), minuteOfDay % 60),
+        ),
+      )
+    : clock;
 };
 
 /*
@@ -195,17 +210,18 @@ export const describeDays: (
     runs.push([day]);
   }
 
-  return runs
-    .map((run: Array<number>): string => {
+  // The days' names joined as they are written: "دوشنبه، چهارشنبه" in Persian.
+  return joinList(
+    runs.map((run: Array<number>): string => {
       if (run.length >= 3) {
         return `${name(run[0]!)}${WORKING_HOURS_RANGE_DASH}${name(
           run[run.length - 1]!,
         )}`;
       }
 
-      return run.map(name).join(", ");
-    })
-    .join(", ");
+      return joinList(run.map(name));
+    }),
+  );
 };
 
 // From one time to another: "09:00–17:00", or "9:00 AM – 5:00 PM".
@@ -241,8 +257,8 @@ const describeSpan: (
   }
 
   // Hours over several days say where each begins and ends: "Fri 17:00 – Mon 09:00".
-  return span.days
-    .map((day: number): string => {
+  return joinList(
+    span.days.map((day: number): string => {
       const endDay: number = (day + span.endsDaysLater) % 7;
 
       return `${describeDays([day], options.translator)} ${formatClock(
@@ -252,8 +268,8 @@ const describeSpan: (
         span.to,
         options,
       )}`;
-    })
-    .join(", ");
+    }),
+  );
 };
 
 /*
@@ -284,11 +300,18 @@ export const describeWorkingHours: (
     return null;
   }
 
-  const hours: string = spans
-    .map((span: WorkingHoursSpan): string => {
+  /*
+   * Days that keep different hours are clauses of one line, set off with
+   * the semicolon of the script their names are written in: "Mon–Thu
+   * 08:30–18:00; Fri 08:30–15:00", "؛ " in Persian, "；" in Chinese - and
+   * " ; " in French, whose day names the translator gave.
+   */
+  const hours: string = joinClauses(
+    spans.map((span: WorkingHoursSpan): string => {
       return describeSpan(span, options);
-    })
-    .join("; ");
+    }),
+    options.translator.language,
+  );
 
   return options.withTimezone === false
     ? hours
@@ -341,6 +364,28 @@ export const getWorkingHoursSummary: (
  * The rule's row: "Pages only Mon–Fri 09:00–17:00 (Europe/London)" - or
  * null for a rule that pages right away, or whose hours never open.
  */
+/*
+ * Under the name of a rule that waits for working hours with a window to
+ * check (#11522): one saved on other days than its times fall on, which
+ * the upgrade left as it pages. Its form says which, and what to do.
+ */
+export const WORKING_HOURS_TO_CHECK: string = translationKey(
+  "Working hours to check",
+);
+
+// Whether a rule that waits for its working hours has a window to check.
+export const hasWorkingHoursToCheck: (rule: WorkingHoursOfRule) => boolean = (
+  rule: WorkingHoursOfRule,
+): boolean => {
+  return (
+    rule.whenToPage === OnCallRuleWhenToPage.WorkingHours &&
+    WorkingHours.getWindowsToCheck({
+      hours: rule.workingHours,
+      timezone: rule.workingHoursTimezone,
+    }).length > 0
+  );
+};
+
 export const getWorkingHoursRowSummary: (
   rule: WorkingHoursOfRule,
   options: WorkingHoursTextOptions,

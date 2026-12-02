@@ -61,17 +61,21 @@ Ange **Attributnyckel**, till exempel `service.name`, `host.name` eller `k8s.nam
 
 Det här är den vanligaste källan, eftersom den inte behöver någon egen lista: värdena är de som du redan skickar.
 
+En Telemetry Attribute-variabel kan också ha en **Resurstyp**: **Kubernetes-kluster**, **Värdar**, **Docker Swarm-kluster**, **Proxmox-kluster**, **OpenStack-moln**, **VMware-vCenter**, **XCP-ng-pooler**, **Ceph-kluster** eller **Lagringsarrayer**. Med en typ visar varje widget bara den typens data, redan innan ett värde har valts: **Alla** heter **Alla värdar**, **Alla kluster** och så vidare och visar alla, och att välja värden begränsar det till dem. Väljaren erbjuder bara den typens namn, så en variabel av typen **Värdar** erbjuder dina värdar, aldrig en Docker-värd eller en podd. Så länge inget av typen rapporterar till OneUptime än säger instrumentpanelen det ovanför sina widgetar, med en knapp för att konfigurera en, till exempel **Konfigurera Kubernetes**.
+
+Infrastrukturmallarna ger sin variabel dess typ, och instrumentpaneler som skapades från dem innan typerna fanns fick sin vid uppgraderingen. För att läsa hela projektet igen ställer du in variabelns **Resurstyp** på **Valfri resurstyp**.
+
 ### Project Labels
 
 Välj befintliga projektetiketter att erbjuda som en rullgardinslista på instrumentpanelen. Skapa till exempel en variabel med namnet `UNIT`, sätt dess källa till **Projektetiketter** och välj etiketterna `0660` och `0661`.
 
 Instrumentpanelen sparar de valda etiketternas id:n och visningsnamn. Filtreringen använder id:na, så att byta namn på en projektetikett bryter inte dess koppling. Visningsnamnen sparas med instrumentpanelen; välj en omdöpt etikett igen i variabelredigeraren för att uppdatera dess visade namn. Offentliga instrumentpaneler visar samma sparade val.
 
-I en widget **Övervakningslista** öppnar du **Filter → Etikettvariabel** och väljer `UNIT`. När du väljer `0660` visas nu övervakarna som har den etiketten. Andra widgetar påverkas inte, om de inte uttryckligen stöder och kopplar variabeln: **SLO-lista** har samma inställning **Etikettvariabel**.
+I en widget **Övervakningslista** öppnar du **Filter → Etikettvariabel** och väljer `UNIT`. När du väljer `0660` visas nu monitorerna som har den etiketten. Andra widgetar påverkas inte, om de inte uttryckligen stöder och kopplar variabeln: **SLO-lista** har samma inställning **Etikettvariabel**.
 
-Fasta widgetfilter fortsätter att gälla. Med en fast etikett `network` och `UNIT` satt till `0660` måste en övervakare till exempel ha båda etiketterna. Flera valda enheter matchar vilken som helst av de valda enheterna. Att välja **Alla** tar bara bort variabelns villkor och behåller de fasta filtren för etikett, status och övervakartyp.
+Fasta widgetfilter fortsätter att gälla. Med en fast etikett `network` och `UNIT` satt till `0660` måste en monitor till exempel ha båda etiketterna. Flera valda enheter matchar vilken som helst av de valda enheterna. Att välja **Alla** tar bara bort variabelns villkor och behåller de fasta filtren för etikett, status och monitortyp.
 
-En saknad variabel eller ett val utanför dess konfigurerade alternativ visar ett fel. En vald etikett utan matchande övervakare visar den tomma listan. Ta uttryckligen bort widgetens koppling när den inte längre behövs.
+En saknad variabel eller ett val utanför dess konfigurerade alternativ visar ett fel. En vald etikett utan matchande monitorer visar den tomma listan. Ta uttryckligen bort widgetens koppling när den inte längre behövs.
 
 ### Custom List och Text Input
 
@@ -83,7 +87,7 @@ En Query-variabel från en äldre instrumentpanel behålls och visar en textruta
 
 Med **Tillåt flerval** markerat väljer tittarna ett eller flera värden, och widgetarna visar vilket som helst av dem. Ett tomt urval betyder **Alla**, och en flervalsvariabel börjar alltid på **Alla**, så dess **Standard** är nedtonad.
 
-En enkelvalsvariabel börjar på sin **Standard**, eller på **Alla** när den inte har någon. **Alla** tar bort variabelns filter, så att widgetarna visar allt.
+En enkelvalsvariabel börjar på sin **Standard**, eller på **Alla** när den inte har någon. **Alla** tar bort variabelns filter, så att widgetarna visar allt. På en variabel med en **Resurstyp** visar de allt av den typen.
 
 Använd flerval för att jämföra "checkout och payments tillsammans" utan att lämna instrumentpanelen. Undvik det där talen inte går att lägga ihop mellan värden, till exempel ett medelvärde av medelvärden.
 
@@ -93,7 +97,7 @@ Varje källa når widgetarna på sitt eget sätt:
 
 - Variabler av typen **Telemetriattribut** filtrerar widgetar utan att du behöver ställa in något på dem: varje mätvärdesdiagram, värde, mätare och tabell; **Loggdiagram**, **Loggström**, **Spårdiagram** och **Spårtabell**; och infrastrukturlistorna vars resurser har attributet, till exempel `host.name` på värdlistor och `k8s.namespace.name` på Kubernetes-listor. Ett diagram över ett mätvärde utan attributet visar ingen data medan ett värde är valt: välj **Alla** för att se det igen. **Spårlista** och incident- och larmlistorna följer dem inte.
 - Variabler av typen **Projektetiketter** filtrerar en **Övervakningslista** eller en **SLO-lista** vars **Etikettvariabel** namnger dem.
-- **Vilken variabel som helst** kan skrivas in i text som `{{name}}`: i en [HTML-widget](/docs/dashboards/widgets#html), i frågan till en [extern datakälla](/docs/dashboards/data-sources), och i titeln på en **Övervakningslista** eller en **SLO-lista**. En titel som `{{UNIT}} NETWORK` visar `0660 NETWORK`, `0660, 0661 NETWORK` eller `All NETWORK`. En titel styr bara den visade texten; konfigurera **Etikettvariabel** för att filtrera övervakarfrågan.
+- **Vilken variabel som helst** kan skrivas in i text som `{{name}}`: i en [HTML-widget](/docs/dashboards/widgets#html), i frågan till en [extern datakälla](/docs/dashboards/data-sources), och i titeln på en **Övervakningslista** eller en **SLO-lista**. En titel som `{{UNIT}} NETWORK` visar `0660 NETWORK`, `0660, 0661 NETWORK` eller `All NETWORK`. En titel styr bara den visade texten; konfigurera **Etikettvariabel** för att filtrera monitorfrågan.
 
 [SLO-widgeten](/docs/dashboards/widgets#slo) kan följa en Telemetry Attribute-variabel på nyckeln `sloName`, så att tittarna väljer vilket SLO den visar.
 

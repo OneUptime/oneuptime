@@ -11,6 +11,7 @@ import { Route as PageRoute, Routes } from "react-router-dom";
 // Pages
 import KubernetesClusters from "../Pages/Kubernetes/Clusters";
 import KubernetesCosts from "../Pages/Kubernetes/Costs";
+import KubernetesCompliance from "../Pages/Kubernetes/Compliance";
 import KubernetesClusterView from "../Pages/Kubernetes/View/Index";
 import KubernetesClusterViewNamespaces from "../Pages/Kubernetes/View/Namespaces";
 import KubernetesClusterViewNamespaceDetail from "../Pages/Kubernetes/View/NamespaceDetail";
@@ -45,6 +46,9 @@ import KubernetesClusterViewServices from "../Pages/Kubernetes/View/Services";
 import KubernetesClusterViewServiceDetail from "../Pages/Kubernetes/View/ServiceDetail";
 import KubernetesClusterViewVPADetail from "../Pages/Kubernetes/View/VPADetail";
 import KubernetesClusterViewEvents from "../Pages/Kubernetes/View/Events";
+import KubernetesClusterViewSecurityEvents from "../Pages/Kubernetes/View/SecurityEvents";
+import KubernetesClusterViewDataSecurity from "../Pages/Kubernetes/View/DataSecurity";
+import KubernetesClusterViewCompliance from "../Pages/Kubernetes/View/Compliance";
 import KubernetesClusterViewInsights from "../Pages/Kubernetes/View/Insights";
 import KubernetesClusterViewAiAgent, {
   KubernetesClusterViewAiRedirect,
@@ -71,6 +75,7 @@ import KubernetesClusterViewDocumentation from "../Pages/Kubernetes/View/Documen
 import KubernetesDocumentation from "../Pages/Kubernetes/Documentation";
 import KubernetesSettingsOwnerRules from "../Pages/Kubernetes/Settings/OwnerRules";
 import KubernetesSettingsLabelRules from "../Pages/Kubernetes/Settings/LabelRules";
+import KubernetesRulesAuditLogs from "../Pages/Kubernetes/Settings/RulesAuditLogs";
 import KubernetesArchived from "../Pages/Kubernetes/Archived";
 import KubernetesClusterLabelRule from "Common/Models/DatabaseModels/KubernetesClusterLabelRule";
 import KubernetesClusterOwnerRule from "Common/Models/DatabaseModels/KubernetesClusterOwnerRule";
@@ -112,6 +117,15 @@ const KubernetesRoutes: FunctionComponent<ComponentProps> = (
           }
         />
         <PageRoute
+          path={KubernetesRoutePath[PageMap.KUBERNETES_COMPLIANCE] || ""}
+          element={
+            <KubernetesCompliance
+              {...props}
+              pageRoute={RouteMap[PageMap.KUBERNETES_COMPLIANCE] as Route}
+            />
+          }
+        />
+        <PageRoute
           path={
             KubernetesRoutePath[PageMap.KUBERNETES_SETTINGS_OWNER_RULES] || ""
           }
@@ -148,6 +162,21 @@ const KubernetesRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.KUBERNETES_SETTINGS_LABEL_RULES] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            KubernetesRoutePath[PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS] ||
+            ""
+          }
+          element={
+            <KubernetesRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS] as Route
               }
             />
           }
@@ -717,6 +746,53 @@ const KubernetesRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS] as Route
+              }
+            />
+          }
+        />
+
+        {/* Security Events: what the cluster's audit log, and any source, says about it */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS,
+          )}
+          element={
+            <KubernetesClusterViewSecurityEvents
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS
+                ] as Route
+              }
+            />
+          }
+        />
+
+        {/* Data Security: the databases running on the cluster, and what to fix on them */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY,
+          )}
+          element={
+            <KubernetesClusterViewDataSecurity
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY] as Route
+              }
+            />
+          }
+        />
+
+        {/* Compliance: how those databases stand, and what is turned off for the cluster */}
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE,
+          )}
+          element={
+            <KubernetesClusterViewCompliance
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE] as Route
               }
             />
           }

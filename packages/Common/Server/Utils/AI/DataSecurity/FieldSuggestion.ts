@@ -10,17 +10,17 @@ import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { FieldClassification } from "../../../../Utils/DataSecurity/FieldClassifier";
 import { UnplacedField } from "../../../../Utils/DataSecurity/UnplacedFields";
-import AIService, {
-  AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
-  AILogResponse,
-} from "../../../Services/AIService";
+import AIService, { AILogResponse } from "../../../Services/AIService";
 import DataStoreFindingService from "../../../Services/DataStoreFindingService";
 import DataStoreService from "../../../Services/DataStoreService";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
   MAX_FINDINGS_PER_STORE,
 } from "../../DataSecurity/DataSecurityFindingWriter";
-import { queueDataSecurityEvaluation } from "../../DataSecurity/DataSecurityJobs";
+import {
+  queueDataSecurityEvaluation,
+  queueDataSecurityFindingVerdicts,
+} from "../../DataSecurity/DataSecurityJobs";
 import DataSecurityRunner from "../../DataSecurity/DataSecurityRunner";
 import {
   DataStoreLocationKind,
@@ -35,9 +35,10 @@ import {
   toStoredFieldSuggestionState,
 } from "../../DataSecurity/FieldSuggestionState";
 import logger from "../../Logger";
+import ProjectLanguage from "../../Notification/ProjectLanguage";
+import DataSecurityAiCall from "./DataSecurityAiCall";
 import {
   buildFieldSuggestionPrompt,
-  FIELD_SUGGESTION_SYSTEM_PROMPT,
   FieldSuggestionAnswer,
   FieldSuggestionDataType,
   getFieldReference,
@@ -56,7 +57,8 @@ import {
  * one constrained call, which of the data types the project scans for each
  * one holds (FieldSuggestionPrompt), and writes each type it names as a
  * finding of its own: Low confidence, no value matched, marked as OneUptime
- * AI's with its reason. It counts toward nothing - the store's
+ * AI's with its reason, written in the project's language (#6105: the one
+ * most of its people read, ProjectLanguage). It counts toward nothing - the store's
  * sensitivity, its checks, its issues - until a person confirms it on the
  * store's What's Inside; Not Sensitive turns it down.
  *
@@ -219,6 +221,7 @@ export default class DataSecurityFieldSuggestion {
       const asked: Map<string, FieldSuggestionAnswer> | null = await this.ask({
         projectId: data.projectId,
         dataStoreId: data.dataStoreId,
+        language: await ProjectLanguage.getLanguage(data.projectId),
         storeKind: store.kind || "",
         dataTypes: setup.dataTypes,
         fields: toAsk,
@@ -306,6 +309,14 @@ export default class DataSecurityFieldSuggestion {
       await queueDataSecurityEvaluation(data.projectId);
     }
 
+    // The suggestions wait for a person: OneUptime AI's verdicts on them (#10372).
+    if (outcome.written > 0) {
+      await queueDataSecurityFindingVerdicts({
+        projectId: data.projectId,
+        dataStoreId: data.dataStoreId,
+      });
+    }
+
     return outcome;
   }
 
@@ -387,6 +398,7 @@ export default class DataSecurityFieldSuggestion {
   private static async ask(data: {
     projectId: ObjectID;
     dataStoreId: ObjectID;
+    language: string;
     storeKind: string;
     dataTypes: Array<FieldSuggestionDataType>;
     fields: Array<UnplacedField>;
@@ -401,31 +413,26 @@ export default class DataSecurityFieldSuggestion {
     let response: AILogResponse;
 
     try {
-      response = await AIService.executeWithLogging({
+      /*
+       * Through the one Data Security call (DataSecurityAiCall): nothing of
+       * the prompt - the store's field names - nor of the answer, nor a
+       * provider's error, in the AI Logs every project member reads; filed
+       * under AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE, which the
+       * autonomous budget counts; on the project's own model.
+       */
+      response = await DataSecurityAiCall.ask({
         projectId: data.projectId,
-        feature: AI_DATA_SECURITY_FIELD_SUGGESTION_FEATURE,
-        /*
-         * No prompt previews in the AI Logs: they would name the store's
-         * fields, and the AI Logs are read by every project member.
-         */
-        storeContentPreviews: false,
-        storeErrorDetails: false,
+        prompt: buildFieldSuggestionPrompt({
+          storeKind: data.storeKind,
+          dataTypes: data.dataTypes,
+          fields: data.fields,
+          language: data.language,
+        }),
         temperature: 0,
         maxTokens: FIELD_SUGGESTION_MAX_COMPLETION_TOKENS,
         requestTimeoutInMs: FIELD_SUGGESTION_TIMEOUT_IN_MS,
         requestRetries: 0,
         protectRequestParameters: true,
-        messages: [
-          { role: "system", content: FIELD_SUGGESTION_SYSTEM_PROMPT },
-          {
-            role: "user",
-            content: buildFieldSuggestionPrompt({
-              storeKind: data.storeKind,
-              dataTypes: data.dataTypes,
-              fields: data.fields,
-            }),
-          },
-        ],
       });
     } catch (error) {
       // Enable AI, an LLM provider, credits, a daily limit: the project's settings, not a fault.

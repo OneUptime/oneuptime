@@ -50,8 +50,15 @@ assert_eq() { # expected actual description
 # exits at the first match, and a printf still writing into the pipe then dies
 # of SIGPIPE, which pipefail turns into a failed match. On Ubuntu that failed
 # checks against the fetch step (a few KB) about one run in ten.
+#
+# An empty needle or pattern fails each of these (#11526): grep finds the
+# empty string in any text, so assert_contains and assert_file_matches passed
+# one whatever the text held, and a needle read from a lookup that came back
+# empty checked nothing. The first group below plants one in each.
 assert_contains() { # haystack needle description
-    if grep -qF -- "$2" <<<"$1"; then
+    if [ -z "$2" ]; then
+        fail "$3" "the text to look for is empty, which any text holds"
+    elif grep -qF -- "$2" <<<"$1"; then
         pass "$3"
     else
         fail "$3" "expected output to contain '$2', got '$1'"
@@ -59,7 +66,9 @@ assert_contains() { # haystack needle description
 }
 
 assert_file_matches() { # file regex description
-    if grep -Eq -- "$2" "$1"; then
+    if [ -z "$2" ]; then
+        fail "$3" "the pattern to look for is empty, which every line matches"
+    elif grep -Eq -- "$2" "$1"; then
         pass "$3"
     else
         fail "$3" "no line in $(basename "$1") matched /$2/"
@@ -67,11 +76,30 @@ assert_file_matches() { # file regex description
 }
 
 assert_file_not_matches() { # file regex description
-    if grep -Eq -- "$2" "$1"; then
+    if [ -z "$2" ]; then
+        fail "$3" "the pattern to look for is empty, which every line matches"
+    elif grep -Eq -- "$2" "$1"; then
         fail "$3" "$(basename "$1") unexpectedly matched /$2/: $(grep -En -- "$2" "$1" | head -3)"
     else
         pass "$3"
     fi
+}
+
+# outcome <assertion> <its arguments...>: "pass" or "fail", as the tally
+# scores it, kept apart from the tally of this run.
+outcome() {
+    (
+        PASSED=0
+        FAILED=0
+        "$@" >/dev/null 2>&1
+        if [ "$FAILED" -gt 0 ]; then
+            echo fail
+        elif [ "$PASSED" -gt 0 ]; then
+            echo pass
+        else
+            echo none
+        fi
+    )
 }
 
 group() {
@@ -248,6 +276,40 @@ in_engine() { # engine ("" = unset) , snippet
         env TF_CLI="$engine" bash -c "source '$LIB'; $snippet" 2>&1
     fi
 }
+
+#######################################
+group "The self-test's own assertions can fail"
+#######################################
+
+# Each one on what it should refuse, scored apart from this run's tally.
+PLANTED="$FAKE_BIN/planted-workflow.yml"
+printf '%s\n' "      - name: Fetch the pinned engine" \
+    "        run: bash ./Scripts/GHA/fetch_pinned_artifact.sh" >"$PLANTED"
+
+assert_eq fail "$(outcome assert_contains "the fetch step ran" "" x)" \
+    "assert_contains fails on an empty needle, which any text holds"
+assert_eq fail "$(outcome assert_contains "" "" x)" \
+    "assert_contains fails on an empty needle in an empty text"
+assert_eq fail "$(outcome assert_contains "the fetch step ran" "the build" x)" \
+    "assert_contains fails on a needle the text lacks"
+assert_eq pass "$(outcome assert_contains "the fetch step ran" "fetch step" x)" \
+    "assert_contains passes on a needle the text holds"
+assert_eq fail "$(outcome assert_file_matches "$PLANTED" "" x)" \
+    "assert_file_matches fails on an empty pattern, which every line matches"
+assert_eq fail "$(outcome assert_file_matches "$PLANTED" '^ +run: npm ' x)" \
+    "assert_file_matches fails on a pattern no line matches"
+assert_eq pass "$(outcome assert_file_matches "$PLANTED" 'fetch_pinned_artifact\.sh$' x)" \
+    "assert_file_matches passes on a pattern a line matches"
+assert_eq fail "$(outcome assert_file_not_matches "$PLANTED" "" x)" \
+    "assert_file_not_matches fails on an empty pattern"
+assert_eq fail "$(outcome assert_file_not_matches "$PLANTED" 'fetch_pinned' x)" \
+    "assert_file_not_matches fails on a pattern a line matches"
+assert_eq pass "$(outcome assert_file_not_matches "$PLANTED" '^ +run: npm ' x)" \
+    "assert_file_not_matches passes on a pattern no line matches"
+assert_eq fail "$(outcome assert_eq a b x)" \
+    "assert_eq fails on two values that differ"
+assert_eq pass "$(outcome assert_eq a a x)" \
+    "assert_eq passes on two that are the same"
 
 #######################################
 group "Engine dispatch"
@@ -947,6 +1009,22 @@ else
         "a bring-up attempt whose build fails ends there, with the build's exit code, before status-check"
     assert_eq "exit 0: npm run dev --services=${DEV_SERVICES};npm run status-check" "$(bring_up 0)" \
         "a bring-up attempt whose build succeeds goes on to status-check"
+
+    # The bring-up starts the App in dev mode, where a watcher per frontend
+    # builds its frontend again, the five at once beside the API's first boot,
+    # and holds it in memory: more than the runner's 16 GB, and the job lost
+    # its runner in "Start OneUptime services". ONEUPTIME_DEV_WATCH_FRONTENDS
+    # set to false starts none (packages/App/scripts/dev.sh), in the step's
+    # env or else the job's (six spaces in) or the workflow's (two);
+    # Tests/Ops/DevFrontendWatchers.test.js holds dev.sh and the dev compose
+    # file to it.
+    WATCH_FRONTENDS="$(step_value "$(workflow_steps_with 'npm run dev --services=')" ONEUPTIME_DEV_WATCH_FRONTENDS)"
+    for indent in '      ' '  '; do
+        [ -z "$WATCH_FRONTENDS" ] || break
+        WATCH_FRONTENDS="$(sed -nE "s/^${indent}ONEUPTIME_DEV_WATCH_FRONTENDS:[[:space:]]*//p" "$WORKFLOW" | head -1)"
+    done
+    assert_eq "false" "$(tr -d "\"'" <<<"$WATCH_FRONTENDS")" \
+        "the bring-up starts the App without its frontend watchers (ONEUPTIME_DEV_WATCH_FRONTENDS=false)"
 
     assert_file_matches "$WORKFLOW" 'TF_CLI: terraform' \
         "the workflow runs the suite against Terraform"

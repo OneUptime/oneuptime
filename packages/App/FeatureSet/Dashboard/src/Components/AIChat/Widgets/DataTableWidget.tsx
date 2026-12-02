@@ -1,5 +1,7 @@
 import { AIChatWidget, AIChatWidgetColumn } from "Common/Types/AI/AIChatTypes";
+import { isNoValue } from "Common/Types/EmptyValueMark";
 import { JSONObject } from "Common/Types/JSON";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useResizableColumns, {
@@ -8,10 +10,16 @@ import useResizableColumns, {
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import {
+  ChatTableCellPiece,
   ChatTableCellText,
+  getChatTableCellPieces,
   getChatTableCellText,
+  getChatTableWordParts,
 } from "Common/UI/Utils/AIChatExport/ChatWidgetData";
+import { AIActionTableWords } from "Common/Types/AI/AIActionWords";
 import React, { FunctionComponent, ReactElement } from "react";
+import { DrawnActionSentence } from "../ToolActionWords";
+import { getDrawnTableCell, getKnownTableWords } from "../TableWords";
 
 export interface ComponentProps {
   widget: AIChatWidget;
@@ -32,6 +40,13 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
   const columns: Array<AIChatWidgetColumn> = props.widget.data.columns || [];
   const allRows: Array<JSONObject> = props.widget.data.rows || [];
   const rows: Array<JSONObject> = allRows.slice(0, MAX_ROWS);
+  /*
+   * A read's table says its cells that are OneUptime's words - a
+   * monitor's type, Disabled - in the reader's language, as the card
+   * above it does (issue #7394, TableWords); every other cell is data,
+   * drawn as stored.
+   */
+  const words: AIActionTableWords | null = getKnownTableWords(props.widget);
 
   /*
    * Its columns as wide as a person makes them (Common's
@@ -52,7 +67,7 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
 
   if (columns.length === 0 || rows.length === 0) {
     return (
-      <div className="py-3 text-center text-xs text-gray-400">
+      <div className="py-3 text-center text-xs text-gray-500">
         {translator.translateText("No rows.")}
       </div>
     );
@@ -66,7 +81,7 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
         {...resizableColumns.tableAttributes}
       >
         <thead>
-          <tr className="border-b border-gray-200 text-[11px] uppercase tracking-wide text-gray-400">
+          <tr className="border-b border-gray-200 text-[11px] uppercase tracking-wide text-gray-500">
             {columns.map((column: AIChatWidgetColumn) => {
               /*
                * A tool names its columns in English, marked as keys
@@ -107,19 +122,30 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
                 className="border-b border-gray-100 last:border-0"
               >
                 {columns.map((column: AIChatWidgetColumn) => {
+                  const worded: DrawnActionSentence | null = getDrawnTableCell({
+                    words,
+                    rowIndex,
+                    columnKey: column.key,
+                    stored: row[column.key],
+                    translator,
+                  });
                   const cell: ChatTableCellText = getChatTableCellText(
-                    row[column.key],
+                    worded ? worded.text : row[column.key],
                     column,
                   );
 
                   /*
                    * Every column on screen, at any width: a number and a
-                   * date keep their one line, and text wraps - anywhere,
-                   * an endpoint has no spaces to wrap at - up to three
+                   * date keep their one line, and text wraps up to three
                    * lines, the whole value on hover. Cut at one line 22rem
                    * wide, the first column of a table filled a phone and
                    * pushed the others out of sight, with nothing to say
-                   * they were there.
+                   * they were there. A word wraps whole, broken only when
+                   * it is wider than its column; a long one, or a path - an
+                   * endpoint has no spaces to wrap at - anywhere, after its
+                   * slashes and before its host's dots first (issue
+                   * #6969): broken anywhere, every word let a phone's table
+                   * split "Operational" into "Operationa" and "l".
                    *
                    * A date is written as every table writes one, "Oct 14,
                    * 11:57 AM" (Table/TableDate), and whole under the
@@ -139,15 +165,58 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
                             ? "whitespace-nowrap"
                             : "min-w-[5rem] text-left"
                       }`}
-                      title={cell.fullText}
+                      title={isNoValue(cell.text) ? undefined : cell.fullText}
                     >
-                      {column.type === "number" ? (
+                      {/*
+                       * A cell with nothing in it - the export's plain-text
+                       * mark - is the quiet dash, read out as "Not set" (#8679).
+                       */}
+                      {isNoValue(cell.text) ? (
+                        <TableEmptyValue />
+                      ) : column.type === "number" ? (
                         cell.text
                       ) : cell.dateTime ? (
                         <time dateTime={cell.dateTime}>{cell.text}</time>
                       ) : (
-                        <span className="line-clamp-3 [overflow-wrap:anywhere]">
-                          {cell.text}
+                        <span className="line-clamp-3 break-words">
+                          {getChatTableCellPieces(cell.text).map(
+                            (
+                              piece: ChatTableCellPiece,
+                              index: number,
+                            ): ReactElement => {
+                              /*
+                               * A path wraps after its slashes first, and a
+                               * host before its dots: the browser breaks
+                               * anywhere only in a part with no <wbr> left
+                               * that fits the line.
+                               */
+                              return piece.breaksAnywhere ? (
+                                <span
+                                  key={index}
+                                  data-testid="ai-chat-table-cell-long-word"
+                                  className="[overflow-wrap:anywhere]"
+                                >
+                                  {getChatTableWordParts(piece.text).map(
+                                    (
+                                      part: string,
+                                      partIndex: number,
+                                    ): ReactElement => {
+                                      return (
+                                        <React.Fragment key={partIndex}>
+                                          {partIndex > 0 ? <wbr /> : null}
+                                          {part}
+                                        </React.Fragment>
+                                      );
+                                    },
+                                  )}
+                                </span>
+                              ) : (
+                                <React.Fragment key={index}>
+                                  {piece.text}
+                                </React.Fragment>
+                              );
+                            },
+                          )}
                         </span>
                       )}
                     </td>
@@ -159,7 +228,7 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
         </tbody>
       </table>
       {allRows.length > rows.length && (
-        <div className="px-2.5 py-1.5 text-[11px] text-gray-400">
+        <div className="px-2.5 py-1.5 text-xs text-gray-500">
           {translator.translatePlural(
             {
               one: "Showing {{shown}} of {{count}} row.",

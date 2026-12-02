@@ -42,9 +42,6 @@ import {
  * repository, branch or pull request the run touches. Those are already fixed.
  */
 export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
-  // Wall clock for the code agent, matching the other pull-request recipes.
-  protected static readonly CODE_AGENT_TIMEOUT_MS: number = 30 * 60 * 1000;
-
   /*
    * How much of the conversation and diff is worth carrying into the prompt.
    * Past this, more context stops helping and starts crowding out the code the
@@ -54,11 +51,16 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
   protected static readonly MAX_COMMENT_LENGTH: number = 2000;
   protected static readonly MAX_PROMPT_DIFF_LENGTH: number = 40000;
 
-  // Carry out one GitHub run against a cloned repository.
+  /*
+   * Carry out one GitHub run against a cloned repository. The token it was
+   * cloned with says whether OneUptime opens a pull request the run opens
+   * (RepositoryToken.opensPullRequestOnServer).
+   */
   protected abstract runTask(data: {
     context: TaskContext;
     details: GitHubTaskDetails;
     repositoryConfig: RepositoryConfig;
+    repositoryToken: RepositoryToken;
     cloneResult: CloneResult;
     repositoryManager: RepositoryManager;
     agent: CodeAgent;
@@ -168,6 +170,7 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
         context,
         details,
         repositoryConfig,
+        repositoryToken: tokenData,
         cloneResult,
         repositoryManager,
         agent,
@@ -215,7 +218,7 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
     const codeAgentTask: CodeAgentTask = {
       workingDirectory: data.repositoryPath,
       prompt: data.prompt,
-      timeoutMs: GitHubTaskHandlerBase.CODE_AGENT_TIMEOUT_MS,
+      // No timeoutMs: the agent keeps to the run's time limit, which the server gives it.
       ...(data.productionTelemetry ? { productionTelemetry: true } : {}),
       ...(data.skipsChangeChecks ? { skipsChangeChecks: true } : {}),
     };

@@ -24,7 +24,7 @@ flowchart TB
 - Les remplacements sont pris en compte. Quand quelqu'un vous remplace, l'événement passe à cette personne (`(covering for <Name>)` est ajouté) et reste le même événement dans votre application de calendrier : il se met à jour sur place au lieu d'être dupliqué. Un remplacement partiel découpe la permanence en événements contigus.
 - Deux jours d'historique et 90 jours à venir par défaut. Vous pouvez étendre cela à 60 jours en arrière et 180 jours en avant ; un flux qui dépasserait 5 000 événements est raccourci et le signale dans la description de son calendrier.
 - Les événements sont marqués comme disponibles (`TRANSP:TRANSPARENT`), un flux abonné ne bloque donc jamais votre disponibilité, et rien n'est marqué comme privé : un calendrier d'équipe partagé montre les titres à tous ceux qui peuvent le voir.
-- Les heures sont envoyées en UTC et converties par votre application de calendrier ; la description précise l'heure locale dans le fuseau du planning et dans le vôtre. Définissez votre propre fuseau comme **Fuseau horaire** dans votre **Profil** (votre photo en haut à droite du tableau de bord), et celui du planning dans la carte **Fuseau horaire du planning** de sa page **Couches**. Un planning sans fuseau horaire est calculé dans le fuseau du serveur, comme pour les alertes, et l'événement le signale.
+- Les heures sont envoyées en UTC et converties par votre application de calendrier ; la description précise l'heure locale dans le fuseau du planning et dans le vôtre. Définissez votre propre fuseau comme **Fuseau horaire** dans votre **Profil utilisateur** (votre photo en haut à droite du tableau de bord), et celui du planning dans la carte **Fuseau horaire du planning** de sa page **Couches**. Un planning sans fuseau horaire est calculé dans le fuseau du serveur, comme pour les alertes, et l'événement le signale.
 
 Les affectations permanentes — un utilisateur ou une équipe nommé directement dans une règle de politique d'escalade — n'ont ni début ni fin et n'apparaissent dans aucun flux. Sur OneUptime Cloud, les flux suivent la même offre que les plannings d'astreinte (Growth) ; un projet en dessous de cette offre reçoit un calendrier vide plutôt qu'une erreur.
 
@@ -32,7 +32,7 @@ Les affectations permanentes — un utilisateur ou une équipe nommé directemen
 
 | Lien | Qui le crée | Ce qu'il contient | Où |
 | --- | --- | --- | --- |
-| **Flux personnel** | Chaque utilisateur, un par projet | Vos permanences sur tous les plannings de ce projet, plus celles où vous remplacez quelqu'un (facultatif) | **Paramètres utilisateur** > **Calendrier** > **Flux de calendrier** |
+| **Flux personnel** | Chaque utilisateur, un par projet | Vos permanences sur tous les plannings de ce projet, plus celles où vous remplacez quelqu'un (facultatif) | **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier** |
 | **Flux de planning** | Quiconque peut modifier le planning ; quiconque peut le lire peut copier le lien | Les permanences de tous sur un planning, avec des événements de trous de couverture en option | La page du planning, carte **S'abonner à ce planning** |
 | **Flux de projet** | Quiconque peut modifier les plannings d'astreinte ; quiconque peut les lire peut copier le lien | Les permanences de tous sur tous les plannings du projet, avec des événements de trous de couverture en option | **Astreinte** > **Flux de calendrier** |
 
@@ -54,7 +54,7 @@ Les flux personnels sont propres à chaque projet : un deuxième projet donne un
 :::steps
 ### Ouvrir votre flux de calendrier
 
-Ouvrez **Paramètres utilisateur** > **Calendrier** > **Flux de calendrier** dans le projet dont vous voulez les permanences. **Calendrier** est une section du menu latéral qui commence repliée.
+Ouvrez **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier** dans le projet dont vous voulez les permanences. **Profil et calendrier** est une section du menu latéral qui commence repliée.
 
 ### Générer le lien
 
@@ -184,7 +184,7 @@ Les URL de flux ne redirigent jamais. Elles répondent `200` quel que soit le sc
 Les applications de calendrier ne délivrent pas les alarmes des flux abonnés — Google les supprime, Apple les retire par défaut, Outlook les aplatit — ; OneUptime envoie donc les siennes.
 
 :::steps
-1. Ouvrez **Paramètres utilisateur** > **Calendrier** > **Flux de calendrier**.
+1. Ouvrez **Paramètres utilisateur** > **Profil et calendrier** > **Flux de calendrier**.
 2. Sur la carte **Me rappeler avant les permanences**, choisissez des délais : **1 semaine**, **1 jour**, **1 heure**, **15 min** ou, avec **Personnalisé**, une valeur personnalisée entre 15 minutes et 14 jours. Vous pouvez en choisir plusieurs à la fois.
 3. Choisissez comment les rappels vous parviennent sous **Avant le début de ma permanence d'astreinte** dans **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte). L'e-mail et le push sont activés par défaut.
 :::
@@ -246,7 +246,7 @@ Le flux montre la rotation **telle qu'elle est configurée aujourd'hui**, y comp
 Le Nginx de OneUptime tient les requêtes de flux hors de ses journaux :
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Un jeton n'atterrit donc jamais dans un fichier journal à côté d'une adresse 
 
 ## Configuration auto-hébergée
 
-Rien n'est à activer : les flux fonctionnent sur toute installation. Quatre variables d'environnement les contrôlent, définies dans `config.env` pour Docker Compose ou sous `onCallCalendarFeed` dans les valeurs Helm (voir la [référence de configuration](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) du chart) :
+Rien n'est à activer : les flux fonctionnent sur toute installation. Quatre variables d'environnement les contrôlent, définies dans `config.env` pour Docker Compose ou sous `onCallCalendarFeed` dans les valeurs Helm (voir la [référence de configuration](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) du chart) :
 
 | Variable | Valeur Helm | Par défaut | Effet |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Rien n'est à activer : les flux fonctionnent sur toute installation. Quatre var
 À noter aussi :
 
 - **`HOST` et `HTTP_PROTOCOL`** construisent les liens. Si `HOST` est vide ou vaut `localhost`, ou si `HTTP_PROTOCOL` vaut `http`, la page du flux affiche un avertissement et les liens ne fonctionneront pas depuis l'extérieur. Si `HOST` est une adresse privée — `10.x`, `172.16–31.x`, `192.168.x`, un nom sans point comme un nom de conteneur, ou un nom sous `.internal`, `.local`, `.lan` et similaires —, la page indique que Google Agenda et Outlook sur le web ne peuvent pas atteindre le lien ; les applications sur un ordinateur du même réseau le peuvent toujours.
-- **`TRUSTED_PROXY_HOPS`** détermine quelle adresse compte pour la limite par adresse. La valeur par défaut `1` convient aux déploiements Docker Compose et Helm standard ; ajoutez-en un pour chaque proxy à vous — CDN, WAF ou répartiteur de charge — qui ajoute à `X-Forwarded-For`, sinon chaque client de calendrier semble venir de la même adresse et tous partagent un seul budget. Voir [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) dans la documentation du chart.
+- **`TRUSTED_PROXY_HOPS`** détermine quelle adresse compte pour la limite par adresse. La valeur par défaut `1` convient aux déploiements Docker Compose et Helm standard ; ajoutez-en un pour chaque proxy à vous — CDN, WAF ou répartiteur de charge — qui ajoute à `X-Forwarded-For`, sinon chaque client de calendrier semble venir de la même adresse et tous partagent un seul budget. Voir [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) dans la documentation du chart.
 - **Redis** porte les caches et la limitation de débit. Les deux se dégradent proprement : sans Redis, les flux sont toujours générés, simplement plus lentement, et la limitation laisse passer les requêtes.
 - En mode séparé du chart Helm (`worker.enabled: true`), les flux sont générés sur le niveau API ; dimensionnez ce niveau pour un afflux de clients de calendrier qui interrogent au début de chaque heure.
 - L'exemption du journal d'accès Nginx montrée plus haut fait partie du `packages/Nginx/default.conf.template` livré ; conservez-la si vous personnalisez le modèle.
@@ -327,7 +327,7 @@ Ces applications valident TLS sur l'appareil. Importez votre autorité de certif
 :::
 
 :::details Les heures sont fausses
-Toutes les heures du fichier sont en UTC ; l'application de calendrier les convertit dans son propre fuseau. Si les permanences semblent décalées d'un écart fixe, vérifiez le fuseau du planning (**Fuseau horaire du planning** sur sa page **Couches**) et le vôtre (**Fuseau horaire** dans votre **Profil**). Un planning sans fuseau horaire est calculé dans le fuseau du serveur, et l'événement le signale.
+Toutes les heures du fichier sont en UTC ; l'application de calendrier les convertit dans son propre fuseau. Si les permanences semblent décalées d'un écart fixe, vérifiez le fuseau du planning (**Fuseau horaire du planning** sur sa page **Couches**) et le vôtre (**Fuseau horaire** dans votre **Profil utilisateur**). Un planning sans fuseau horaire est calculé dans le fuseau du serveur, et l'événement le signale.
 :::
 
 :::details Le flux indique qu'il a été raccourci

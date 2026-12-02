@@ -4,6 +4,8 @@
 
 环境列在 应用平台 中，这是一个独立的产品：**应用平台 → 概览** 按平台对环境分组，并把已经停止上报的环境排在最前面，**应用平台 → 所有应用** 列出环境中运行的每个应用，**应用平台 → 所有环境** 列出所有环境。云账户中的资源，例如虚拟机、存储桶和托管数据库，位于 云 中：参见 [云资源](/docs/telemetry/cloud-resources)。
 
+要查看某个云账户的环境或应用，请用 **云账户** 筛选标签筛选 **所有环境** 或 **所有应用**：它按云列出环境所在的每个账户，只保留你选择的账户，或其余所有账户。在 **云 → 概览** 上，**应用平台** 卡片会统计你已连接的云账户中的环境和应用，每个计数都会打开对应的列表，并已将筛选标签设为这些账户。清除该标签即可查看完整列表。
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Fargate 或 EC2 上的任务，以及每个任务的 CPU 和内存。
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): 服务和作业，它们也会作为无服务器函数列出。
@@ -32,6 +34,7 @@ flowchart TB
 - **环境负责汇总。** 平台、账户和区域都相同的工作负载会进入同一个环境。各个服务仍在 **服务** 中保留各自的行。
 - **每个运行中的任务都是一个实例。** 环境的 **实例** 选项卡会列出运行中的任务、实例或副本，并在平台能提供时显示实时的 CPU 和内存。
 - **每个服务都是一个应用。** ECS 服务、Cloud Run 服务或 Container App 都是其环境的一个应用，OneUptime 会记录它运行的修订版本：参见 [应用与部署](#应用与部署)。
+- **流式传输的 CloudWatch Logs 也算在内。** [流式传输其 CloudWatch Logs](/docs/telemetry/cloud-streaming) 的 AWS 账户，会把其 App Runner 服务、Elastic Beanstalk 环境以及 ECS 任务和集群的日志放到各自环境的 **日志** 选项卡中；如果还没有应用向该环境上报过，环境会随这些日志一起出现。它们不会创建应用：应用由其自身的遥测命名。
 
 ## 开始之前
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | 资源检测器 | `faas.instance` | [其他云平台](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | 资源检测器 | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | 手动设置 | `host.name` | [其他云平台](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | 资源检测器 | `host.id` | [其他云平台](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | 资源检测器 | `azure.app_service.instance.id` | [其他云平台](/docs/telemetry/cloud-other-platforms) |
 
 - **资源检测器：** SDK 或 Collector 的 `resourcedetection` 处理器中的 OpenTelemetry 资源检测器会替你设置 `cloud.*` 属性。
 - **手动设置：** 没有检测器，所以你要把属性写进 `OTEL_RESOURCE_ATTRIBUTES`。平台页面会给出确切的那一行。
-- **Azure 检测器知道得更少。** Container Apps 检测器既不知道区域也不知道订阅，App Service 检测器不知道订阅：缺少的部分需要你自己设置。
+- **Azure 检测器知道得更少。** Container Apps 检测器既不知道区域也不知道订阅，Node.js 和 .NET 的 App Service 检测器不知道订阅（Collector 的检测器知道）：缺少的部分需要你自己设置。
 - **带点号的 Azure 写法也能用。** Node.js 和 .NET 的 Azure 检测器写入的是 `azure.container_apps` 和 `azure.app_service`。OneUptime 收到后会把它们改写为上面带下划线的值。
 
 ## OneUptime 如何识别环境
@@ -85,10 +88,11 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 2. `aws.ecs.task.arn`（缩短为任务 ID）
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 平台自身的标识有意排在最前面。sidecar Collector 和应用的 SDK 都能看到它，而且它在重启后保持不变。SDK 通常会为每个进程生成一个新的 `service.instance.id`（Node.js SDK 默认如此），因此如果先用它作为键，一个 ECS 任务就会被拆成两行。只有当平台没有设置自己的标识时，才会使用 `service.instance.id`。[支持的平台](#支持的平台) 中的 **实例标识** 列给出了每个平台上典型配置所使用的属性。
 
@@ -98,7 +102,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 ## 应用与部署
 
-环境运行的每个服务都是该环境的一个应用，名称与平台控制台中的名称一致。**应用平台 → 所有应用** 列出每个应用及其正在运行的修订版本，以及过去一小时的请求、错误率和 p95 延迟；环境的 **应用** 选项卡列出该环境自己的应用。
+环境运行的每个服务都是该环境的一个应用，名称与平台控制台中的名称一致。**应用平台 → 所有应用** 列出每个应用及其正在运行的修订版本，以及过去一小时的请求、错误率和 p95 延迟；环境的 **应用** 选项卡列出该环境自己的应用。不发送追踪的 App Service 应用会在那里改为显示 Azure Monitor 提供的其站点数据：Azure 统计的请求、以 5xx 状态响应的比例和平均响应时间。Container Apps、Cloud Run、App Engine 或 App Runner 上的应用也是如此，显示其云测得的数据；ECS 应用的请求只来自它的追踪。
 
 | 平台 | 应用 | 区分依据 | 修订版本 |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 - **两者都是变更。** 每一次都会成为应用和环境图表上的一条虚线、环境 **动态** 中的一行，以及 OneUptime AI 调查该环境的事件时会读取的一条 [变更事件](/docs/telemetry/change-events)。**应用平台 → 概览** 上的 **近期部署** 列出最新的几次。
 - **每个应用每小时最多记录 12 个新修订版本。** 否则，随每次构建变化的 `service.version` 会变成每分钟一次部署。
 
-应用的页面有显示其请求、错误、延迟、实例和当前运行的修订版本的 **概览**，显示每个修订版本数据的 **修订版本** 选项卡，以及筛选到该应用的 **实例**、**日志** 和 **追踪** 选项卡。**设置警报** 会打开 **服务** 中该应用所属服务的推荐监控器。
+应用的页面有显示其请求、错误、延迟、实例和当前运行的修订版本的 **概览**，显示每个修订版本数据的 **修订版本** 选项卡，筛选到该应用的 **实例**、**日志** 和 **追踪** 选项卡，以及列出 OneUptime 为其推荐的监视器的 **建议** 选项卡：操作失败、错误激增、流量中断和请求缓慢，从应用自身的 span 及其 `http.server.request.duration` 读取，每个都关联到应用的环境。**设置警报** 会打开该选项卡；对于名称太长、无法用来筛选其遥测数据的应用，它会改为打开 **服务** 中该应用所属服务的推荐监视器。
+
+应用从未发送过的数字不会显示为 0。没有发送过追踪的应用，其请求、错误率和延迟磁贴显示 **未收到追踪**；正在运行、但遥测数据没有指明任何实例的应用，其 **实例** 磁贴显示 **未报告**。在应用发送追踪、日志、实例和版本之前，它的 **概览** 顶部会显示 **设置检查**：每种遥测数据一行，标明 **已接收**、**未收到** 或 **需要设置**，以及需要添加什么。
 
 30 天内没有发送任何数据的应用会连同其修订版本一起被删除；30 天内没有任何实例上报的修订版本也会被删除，除非应用仍在运行它。在自托管的 OneUptime 上，可以用 `CLOUD_APP_RETENTION_DAYS` 设置这个 30。
 

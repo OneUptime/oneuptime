@@ -357,8 +357,23 @@ describe("the connect-return page", () => {
     ).toBe(`/dashboard/${PROJECT_ID}/code?notice=github-installed`);
   });
 
+  test("OneUptime added from the Zoom App Marketplace tells Video Calls so", () => {
+    expect(
+      getConnectReturnPath({
+        projectId: PROJECT_ID,
+        provider: "zoom",
+        error: null,
+        notice: "zoom-added",
+      }),
+    ).toBe(
+      `/dashboard/${PROJECT_ID}/settings/video-calls?provider=zoom&notice=zoom-added`,
+    );
+  });
+
   test.each([
     ["another provider's notice", "slack", "github-installed"],
+    ["Zoom's notice for Google Meet", "google-meet", "zoom-added"],
+    ["Zoom's notice for GitHub", "github", "zoom-added"],
     ["an unknown notice", "github", "<b>anything</b>"],
     ["an empty notice", "github", ""],
   ])(
@@ -390,6 +405,18 @@ describe("the connect-return page", () => {
     ).toBeNull();
     expect(
       ConnectCallbackUtil.readNotice(ConnectProvider.GitHub, null),
+    ).toBeNull();
+    expect(
+      ConnectCallbackUtil.readNotice(ConnectProvider.Zoom, "zoom-added"),
+    ).toBe(ConnectProviderNotice.ZoomAdded);
+    expect(
+      ConnectCallbackUtil.readNotice(
+        ConnectProvider.MicrosoftTeamsMeetings,
+        "zoom-added",
+      ),
+    ).toBeNull();
+    expect(
+      ConnectCallbackUtil.readNotice(ConnectProvider.Zoom, "github-installed"),
     ).toBeNull();
   });
 
@@ -488,35 +515,43 @@ describe("the pages the callbacks send the browser to are the Dashboard's", () =
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_SLACK_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_SLACK_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.MicrosoftTeams]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MICROSOFT_TEAMS_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]: PageMap.USER_SETTINGS_ONBOARDING,
       },
       [ConnectProvider.Mattermost]: {
         [ConnectStartPage.ProjectSettings]:
           PageMap.SETTINGS_MATTERMOST_INTEGRATION,
         [ConnectStartPage.UserSettings]:
           PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION,
+        [ConnectStartPage.MemberOnboarding]:
+          PageMap.SETTINGS_MATTERMOST_INTEGRATION,
       },
       [ConnectProvider.GitHub]: {
         [ConnectStartPage.ProjectSettings]: PageMap.CODE,
         [ConnectStartPage.UserSettings]: PageMap.CODE,
+        [ConnectStartPage.MemberOnboarding]: PageMap.CODE,
       },
       // A project's video calls live in its settings only.
       [ConnectProvider.Zoom]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.GoogleMeet]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
       [ConnectProvider.MicrosoftTeamsMeetings]: {
         [ConnectStartPage.ProjectSettings]: PageMap.SETTINGS_VIDEO_CALLS,
         [ConnectStartPage.UserSettings]: PageMap.SETTINGS_VIDEO_CALLS,
+        [ConnectStartPage.MemberOnboarding]: PageMap.SETTINGS_VIDEO_CALLS,
       },
     };
 

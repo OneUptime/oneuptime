@@ -1,6 +1,6 @@
 # Обзор CLI
 
-CLI OneUptime, `oneuptime`, управляет вашим проектом OneUptime из терминала или скрипта. Она выводит, читает, создаёт, изменяет, удаляет и считает мониторы, инциденты, оповещения, страницы состояния и другие записи, которые предлагает API OneUptime, с API-ключом вашего проекта.
+CLI OneUptime, `oneuptime`, управляет вашим проектом OneUptime из терминала или скрипта. Она выводит, читает, создаёт, изменяет, удаляет и считает мониторы, инциденты, оповещения, страницы статуса и другие записи, которые предлагает API OneUptime, с API-ключом вашего проекта.
 
 :::cards
 - [Как работает CLI](#как-работает-cli): Команда, запросы к API, которые она отправляет, и её ответ.
@@ -97,15 +97,20 @@ oneuptime resources
 
 | Команда | Что делает | Подробнее |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Сохраняет API-ключ и адрес как контекст | [Аутентификация](/docs/cli/authentication#вход) |
+| `oneuptime login [api-key] [instance-url]` | Проверяет и сохраняет API-ключ и адрес как контекст | [Аутентификация](/docs/cli/authentication#вход) |
 | `oneuptime context list`, `use`, `current`, `delete` | Выводит, переключает, показывает и удаляет сохранённые контексты | [Аутентификация](/docs/cli/authentication#контексты) |
 | `oneuptime whoami` | Показывает URL и API-ключ, которые использует следующая команда, а с `--check` — принимает ли OneUptime ключ | [Аутентификация](/docs/cli/authentication#проверьте-что-будет-использовать-cli) |
+| `oneuptime doctor` | Проверяет учетные данные, доступность сервера, соответствие версий CLI и состояние администрирования | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Запрашивает или отслеживает журналы приложений с фильтрами по сервису, уровню или времени | [Справочник команд](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh` или `fish` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Записывает развёртывание или другое изменение для графиков и OneUptime AI | [Развёртывания и изменения](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Приводит проверки данных проекта в соответствие с файлом в вашем репозитории | [Справочник команд](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Отправляет артефакты проекта dbt после сборки в «Наблюдаемость данных» | [Справочник команд](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | Отправляет dSYM приложения iOS после сборки, чтобы его сбои и зависания читались по функциям | [Настройка для мобильных устройств](/docs/rum/mobile-setup#загружайте-файлы-dsym) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Работает с одним видом записей | [Операции с ресурсами](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Выводит поля ресурса и флаги, которые их задают | [Операции с ресурсами](/docs/cli/resource-operations#поля-ресурса) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Делает то же, что кнопки панели управления для инцидентов, оповещений и плановых обслуживаний | [Операции с ресурсами](/docs/cli/resource-operations#подтвердить-устранить-и-добавить-заметки) |
+| `oneuptime <resource> breakdown`, `export` | Разбивает облачные расходы за период или экспортирует их файлом FOCUS 1.2, для `cloud-cost` | [Отчёты и экспорт](/docs/telemetry/cloud-costs#отчёты-и-экспорт) |
 | `oneuptime resources` | Выводит виды записей с их командами | [Справочник команд](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | Выводит версию CLI | [Справочник команд](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | Показывает справку по команде | [Получение справки](#получение-справки) |

@@ -15,9 +15,11 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import { getDateDisplayLanguage } from "Common/Types/DateLanguage";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -32,6 +34,7 @@ import {
 import { useEmbeddedMetricCardRefreshNonce } from "../../../Components/Metrics/EmbeddedMetricCardRefresh";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export const NETWORK_THROUGHPUT_SKELETON_TEST_ID: string =
   "chart-loading-skeleton";
@@ -203,7 +206,7 @@ const KubernetesNetworkThroughputChart: FunctionComponent<ComponentProps> = (
        */
       return (
         <div
-          className="flex select-none items-center justify-center text-sm text-gray-400"
+          className="flex select-none items-center justify-center text-sm text-gray-500"
           style={{ height: `${heightInPx}px` }}
           onDoubleClick={zoom?.onTimeRangeReset}
         >
@@ -231,8 +234,11 @@ const KubernetesNetworkThroughputChart: FunctionComponent<ComponentProps> = (
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -276,10 +282,10 @@ const KubernetesNetworkThroughputChart: FunctionComponent<ComponentProps> = (
             className="h-4 w-4 shrink-0 text-red-500"
           />
           <span>
-            {translator.translateTemplate(
-              "Couldn't refresh — showing previously loaded data. {{error}}",
-              { error: error },
-            )}
+            <ErrorSentence
+              template="Couldn't refresh — showing previously loaded data. {{error}}"
+              error={error}
+            />
           </span>
         </div>
       ) : null}

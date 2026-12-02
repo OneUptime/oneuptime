@@ -1,6 +1,6 @@
 # Formulär – översikt
 
-Ett formulär är en sida som alla med länken kan fylla i, utan ett OneUptime-konto. Varje inlämning skapar något i ditt projekt: en **incident**, för felrapporter, eller en **planerad underhållshändelse**, för ändrings- och underhållsbegäranden. Du bygger formulärets frågor i en dra-och-släpp-redigerare, bestämmer hur svaren blir posten och delar länken med dem som ska använda den.
+Ett formulär är en sida som alla med länken kan fylla i, utan ett OneUptime-konto. Varje inlämning skapar något i ditt projekt: en **incident**, för felrapporter, ett **larm**, för varningar och saker som bör kontrolleras, eller en **underhållshändelse**, för ändrings- och underhållsbegäranden. Du bygger formulärets frågor i en dra-och-släpp-redigerare, bestämmer hur svaren blir posten och delar länken med dem som ska använda den.
 
 Använd ett formulär när de som märker ett problem, eller behöver en ändring, inte är de som hanterar dina incidenter och ditt underhåll: supportpersonal, kolleger på en annan avdelning, en butikschef, en kunds driftteam. De öppnar länken, svarar på dina frågor och trycker på **Skicka**. Ditt team får en vanlig incident eller händelse, med svaren i dess fält och en privat anteckning som visar vem som skickade den.
 
@@ -8,21 +8,25 @@ Använd ett formulär när de som märker ett problem, eller behöver en ändrin
 - [Skapa ditt första formulär](#skapa-ditt-första-formulär): Från ett tomt formulär till en länk som du kan dela.
 - [Bygga ett formulär](/docs/forms/building): Frågor, svarstyper, dolda frågor, mallar och varumärke.
 - [Vad en inlämning skapar](/docs/forms/on-submit): Hur svaren och inställningarna blir en incident eller en underhållshändelse.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 - [Delning & säkerhet](/docs/forms/sharing-and-security): Länken, IP-tillåtelselistan, hastighetsgränser och felsökning.
 :::
 
 ## Så fungerar ett formulär
 
-```mermaid title="Från ett ifyllt formulär till en incident eller en underhållshändelse"
+```mermaid title="Från ett ifyllt formulär till en incident, ett larm eller en underhållshändelse"
 flowchart TB
     submitter["Någon med länken,<br/>utan konto"] --> page["Formulärets sida"]
     page -->|Skicka| checks["Skydd och<br/>kontroll av svar"]
     checks --> submission["Inlämning, sparad<br/>med formuläret"]
     submission --> target{"Varje inlämning skapar"}
     target -->|Incident| incident["Incident, dold<br/>på statussidor"]
+    target -->|Larm| alert["Larm, som ägarna<br/>ska kontrollera"]
     target -->|Schemalagt underhåll| event["Underhållshändelse,<br/>dold om inget annat anges"]
     incident --> response["Jourpolicyer och<br/>regler körs"]
+    alert --> response
     incident --> note["Privat anteckning: vem som skickade,<br/>övriga svar"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ När du skapar ett formulär väljer du vad **Varje inlämning skapar**. Du kan 
 | Varje inlämning skapar | Används för | Vad som händer |
 | --- | --- | --- |
 | **Incident** | Felrapporter | En incident deklareras direkt, så att dina jourpolicyer och regler körs och de som har jour får veta det. Den hålls borta från statussidor tills någon som hanterar den publicerar den. |
+| **Larm** | Varningar och saker som bör kontrolleras | Ett larm skapas, så att dess ägare får veta det och dess jourpolicyer och regler körs, utan att en incident deklareras. Ett som börjar i ett senare tillstånd, som **Bekräftad**, larmar ingen. |
 | **Schemalagt underhåll** | Ändrings- och underhållsbegäranden | En underhållshändelse schemaläggs för det tidsfönster som avsändaren ber om. Om inte formuläret säger något annat hålls den borta från sina statussidor och meddelar inga prenumeranter. |
 
-Formulär börjar med de här två, och fler sorters poster kommer.
+Att sätta upp ett formulär kräver också behörighet att skapa det varje inlämning skapar: se [Behörigheter](#behörigheter).
 
 ## Innan du börjar
 
 - **En plan som omfattar formulär.** På OneUptime Cloud kräver formulär planen **Growth** eller högre. Se [Plan](#plan).
-- **Behörighet att skapa formulär.** **Create Form** har projektägare och -administratörer, och de roller som du ger den till. Se [Behörigheter](#behörigheter).
+- **Behörighet att skapa formulär.** **Create Form** har Projektägare och Projektadministratörer, och de roller som du ger den till. Se [Behörigheter](#behörigheter).
 - **För ett incidentformulär, en allvarlighetsgrad.** Varje incident behöver en: från en fråga, från formulärets inställningar eller från dess incidentmall. Utan den avvisas varje inlämning. Se [Vad en inlämning skapar](/docs/forms/on-submit#så-blir-en-inlämning-en-incident).
+- **För ett larmformulär, en allvarlighetsgrad.** Varje larm behöver också en: från en fråga eller från formulärets inställningar. Se [Så blir en inlämning ett larm](/docs/forms/on-submit#så-blir-en-inlämning-ett-larm).
 
 ## Skapa ditt första formulär
 
@@ -93,10 +99,13 @@ Under **Dela** kopierar du länken och skickar den till dem som ska använda for
 | **Bygg** | Formulärets namn och beskrivning, dess **Varumärke** (logotyp och favicon, hopfällt) och redigeraren: dess frågor, frågepaletten och **Förhandsgranskning**. |
 | **Mallar** | Namngivna uppsättningar av svar som man kan börja formuläret från, hur var och en ställer frågorna, den som formuläret öppnas med och varje malls egen länk. |
 | **Vid inlämning** | Vad varje inlämning skapar och hur varje fält i den fylls i. **Redigera inställningar** ändrar standardvärdena och det som alltid gäller. |
-| **Dela** | **Tar emot inlämningar**, **Delningslänk**, meddelandet efter inlämning och, under **Fler inställningar**, **IP-tillåtelselista**. |
-| **Anpassade domäner** | Formulärets egna domäner, som `report.acme.com`, med deras DNS-poster och certifikat. Se [Anpassade domäner](/docs/forms/sharing-and-security#anpassade-domäner). |
 | **Inlämningar** | Varje inlämning via formuläret, den senaste först, med dess svar och det som den skapade. |
+| **Dela** | **Tar emot inlämningar**, **Delningslänk**, **Vem som kan öppna det här formuläret**, meddelandet efter inlämning och, under **Fler inställningar**, **IP-tillåtelselista**. |
+| **Anpassade domäner** | Formulärets egna domäner, som `report.acme.com`, med deras DNS-poster och certifikat. Se [Anpassade domäner](/docs/forms/sharing-and-security#anpassade-domäner). |
+| **Privata användare** | De personer som får logga in för att öppna formuläret, när bara personer som loggar in kan öppna det. Se [Bara personer som loggar in](/docs/forms/sharing-and-security#bara-personer-som-loggar-in). |
+| **Enkel inloggning** | De SAML- och OpenID Connect-identitetsleverantörer som loggar in personer i formuläret, och **Kräv SSO för inloggning**. |
 | **Duplicera formulär** | Under **Avancerad**: en kopia av formuläret, namngiven åt dig, med dess frågor, mallar, inställningar under Vid inlämning, varumärke, tackmeddelande och IP-tillåtelselista, och en egen länk. Kopian är avstängd från början och öppnas i sin redigerare. |
+| **Granskningsloggar** | Under **Avancerad**: varje ändring av formuläret, dess anpassade domäner och dess inlämningar, vem som gjorde den och när. |
 | **Ta bort formulär** | Borttagning av formuläret, under **Avancerad**. Dess inlämningar tas bort med det; de incidenter och händelser som det skapade gör det inte. |
 
 Avsnittet **Utvecklare** i formulärets meny innehåller dess sidor för Terraform, API och AI-assistenter, precis som för alla andra resurser.
@@ -113,7 +122,7 @@ En mall och ett formulär besparar dig båda att skriva samma incident två gån
 | Vad man ser | Dina monitorer, policyer, ägare och varje fält | Formulärets namn, beskrivning och frågor, och bara de alternativ som du erbjuder |
 | Statussidor | Det som mallen och deklarationsformuläret säger | Dold tills någon som hanterar den publicerar incidenten |
 
-De fungerar tillsammans. Ge ett incidentformulär en **Incident Mall** på dess sida **Vid inlämning**, så deklareras varje incident som det deklarerar från den mallen: bygg mallen för det som ditt team behöver på incidenten, och formuläret för det som du vill fråga avsändaren om.
+De fungerar tillsammans. Ge ett incidentformulär en **Incidentmall** på dess sida **Vid inlämning**, så deklareras varje incident som det deklarerar från den mallen: bygg mallen för det som ditt team behöver på incidenten, och formuläret för det som du vill fråga avsändaren om.
 
 ## Inlämningar
 
@@ -126,22 +135,24 @@ Inlämningar skrivs av formuläret, aldrig för hand, och kan inte redigeras. Om
 
 ## Behörigheter
 
-Formulär låter personer utanför ditt team skapa incidenter och underhållshändelser i ditt projekt, så de hanteras av projektägare och -administratörer, och av de roller som du ger behörigheterna **Form**. De finns i gruppen **Form** i [Behörighetsreferens](/docs/permissions/reference):
+Formulär låter personer utanför ditt team skapa incidenter och underhållshändelser i ditt projekt, så de hanteras av Projektägare och Projektadministratörer, och av de roller som du ger behörigheterna **Form**. De finns i gruppen **Form** i [Behörighetsreferens](/docs/permissions/reference):
 
 | Behörighet | Vad den tillåter | Vem har den som standard |
 | --- | --- | --- |
-| **Create Form** | Skapa formulär och duplicera dem. | Project Owner, Project Admin |
-| **Edit Form** | Ändra ett formulär: dess frågor, varumärke, mallar, inställningar under Vid inlämning, **Tar emot inlämningar**, dess länk och **IP-tillåtelselista**. | Project Owner, Project Admin |
-| **Delete Form** | Ta bort ett formulär, och därmed dess inlämningar. | Project Owner, Project Admin |
-| **Read Form** | Se formulär, deras frågor, inställningar och länkar. | De ovanstående, plus Project Member, Viewer och rollerna för incidenter och planerat underhåll |
-| **Read Form Submission** | Se inlämningarna och deras svar. | Project Owner, Project Admin |
-| **Delete Form Submission** | Ta bort inlämningar. | Project Owner, Project Admin |
-| **Create Form Domain** | Lägga till en [anpassad domän](/docs/forms/sharing-and-security#anpassade-domäner) i ett formulär. | Project Owner, Project Admin och **Edit Form** |
-| **Edit Form Domain** | Kontrollera ett formulärs anpassade domäner, och beställa, utfärda på nytt eller byta deras certifikat. | Project Owner, Project Admin och **Edit Form** |
-| **Delete Form Domain** | Ta bort ett formulärs anpassade domäner. | Project Owner, Project Admin och **Edit Form** |
+| **Create Form** | Skapa formulär och duplicera dem. | Projektägare, Projektadministratör |
+| **Edit Form** | Ändra ett formulär: dess frågor, varumärke, mallar, inställningar under Vid inlämning, **Tar emot inlämningar**, dess länk och **IP-tillåtelselista**. | Projektägare, Projektadministratör |
+| **Delete Form** | Ta bort ett formulär, och därmed dess inlämningar. | Projektägare, Projektadministratör |
+| **Read Form** | Se formulär, deras frågor, inställningar och länkar. | De ovanstående, plus Projektmedlem, Tittare och rollerna för incidenter och schemalagt underhåll |
+| **Read Form Submission** | Se inlämningarna och deras svar. | Projektägare, Projektadministratör |
+| **Delete Form Submission** | Ta bort inlämningar. | Projektägare, Projektadministratör |
+| **Create Form Domain** | Lägga till en [anpassad domän](/docs/forms/sharing-and-security#anpassade-domäner) i ett formulär. | Projektägare, Projektadministratör och **Edit Form** |
+| **Edit Form Domain** | Kontrollera ett formulärs anpassade domäner, och beställa, utfärda på nytt eller byta deras certifikat. | Projektägare, Projektadministratör och **Edit Form** |
+| **Delete Form Domain** | Ta bort ett formulärs anpassade domäner. | Projektägare, Projektadministratör och **Edit Form** |
 | **Read Form Domain** | Se ett formulärs anpassade domäner, deras DNS-poster och hur långt var och en har kommit på vägen till HTTPS. | Alla med **Read Form** |
 
-Inlämningar innehåller det som främlingar har skrivit (namn, e-postadresser och svar som kanske aldrig når posten), så bara projektägare och -administratörer ser dem, om du inte ger **Read Form Submission**. Alla som kan läsa ett formulär kan se och dela dess länk. Att skicka ett formulär kräver ingen behörighet alls. Hur roller och detaljerade behörigheter samverkar kan du läsa i [Användare, team och behörigheter](/docs/permissions/index).
+**Att sätta upp ett formulär kräver behörighet att skapa det som det skapar.** Alla med ett formulärs länk kan skapa poster i ditt projekt, meddela deras ägare och larma jour, så för att skapa ett formulär, ändra vad ett formulär skapar eller ändra ett formulärs frågor, mallar eller inställningar under **Vid inlämning** krävs i varje fall också behörighet att skapa den sortens post: Projektägare, Projektadministratör eller Projektmedlem, samt Incidentadministratör, Incidentmedlem eller **Create Incident** för incidenter, Larmadministratör, Larmmedlem eller **Create Alert** för larm, och Underhållsadministratör, Underhållsmedlem eller **Create Scheduled Maintenance** för underhållshändelser. Dess namn, länk, **Tar emot inlämningar**, varumärke och **IP-tillåtelselista** kräver bara behörigheterna **Form**. Utan behörighet att skapa ett mål erbjuds inte det målet när du skapar ett formulär — och utan behörighet för något av dem är **Skapa formulär** låst — och på formulärets sida **Vid inlämning** är det låst med ett verktygstips som nämner behörigheten; en begäran som görs ändå avvisas med "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." eller "Only people who may create maintenance events can set up a form that creates them."
+
+Inlämningar innehåller det som främlingar har skrivit (namn, e-postadresser och svar som kanske aldrig når posten), så bara Projektägare och Projektadministratörer ser dem, om du inte ger **Read Form Submission**. Alla som kan läsa ett formulär kan se och dela dess länk. Att skicka ett formulär kräver ingen behörighet alls. Hur roller och detaljerade behörigheter samverkar kan du läsa i [Användare, team och behörigheter](/docs/permissions/index).
 
 ## Plan
 
@@ -153,7 +164,7 @@ Formulär är en vanlig API-resurs på `/api/form`, och deras inlämningar på `
 
 ### Frågor och inställningar
 
-Ett formulärs frågor är dess kolumn `fields`, en JSON-lista i den ordning som formuläret ställer dem, och dess inställningar under Vid inlämning är dess `targetSettings`:
+Ett formulärs `targetType` är det som varje inlämning skapar: `Incident`, `Alert` eller `ScheduledMaintenance`. Dess frågor är dess kolumn `fields`, en JSON-lista i den ordning som formuläret ställer dem, och dess inställningar under Vid inlämning är dess `targetSettings` — för ett larmformulär `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` och `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Varje fråga har ett eget `id` (bokstäver, siffror, `-` och `_`), en `source`, 
 | `source` | Vad den frågar |
 | --- | --- |
 | `Question` | En av formulärets egna frågor, besvarad enligt `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` eller `MultipleFiles`. En listruta listar sina `dropdownOptions`, en per rad. |
-| `TargetField` | Ett fält i det som formuläret skapar, angivet med `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` och `impactStartedAt` för en incident; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` och `labels` för en underhållshändelse. Ett fält som besvaras genom att välja listar de poster som det erbjuder i `allowedOptionIds`. |
-| `TargetCustomField` | Ett av incidentens eller händelsens anpassade fält, angivet med `customFieldId`. |
+| `TargetField` | Ett fält i det som formuläret skapar, angivet med `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` och `impactStartedAt` för en incident; `title`, `description`, `alertSeverityId`, `monitor`, `labels` och `impactStartedAt` för ett larm; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` och `labels` för en underhållshändelse. Ett fält som besvaras genom att välja listar de poster som det erbjuder i `allowedOptionIds`. |
+| `TargetCustomField` | Ett av incidentens, larmets eller händelsens anpassade fält, angivet med `customFieldId`. |
 | `Submitter` | Avsändarens `Name` eller `Email`, angivet med `submitterField`. |
 
 En fråga med `isHidden` satt till `true` visas inte på den offentliga sidan, är aldrig obligatorisk och besvaras bara från den mall som en inlämning anger, om inte den mallen ställer den. `isRequired` och `isHidden` är formulärets standard; varje mall kan ställa en fråga på sitt eget sätt.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ Svaret på en filfråga är filerna så som de sparades, var och en med sin `fil
 
 ### Arbetsflöden
 
-Formulär har de genererade arbetsflödeskomponenterna: **On Create Form**, **On Update Form** och så vidare. Använd **On Create Incident** eller **On Create Scheduled Maintenance Event** för att agera på det som ett formulär har skapat.
+Formulär har de genererade arbetsflödeskomponenterna: **Vid skapande: Formulär**, **Vid uppdatering: Formulär** och så vidare. Använd **Vid skapande: Incident**, **Vid skapande: Larm** eller **Vid skapande: Underhållshändelse** för att agera på det som ett formulär har skapat.
 
 ### Den offentliga sidans egna slutpunkter
 
 Den offentliga sidan pratar med två vägar som inte kräver någon API-nyckel: `GET /api/form/public/<shareKey>`, som returnerar formulärets namn, beskrivning och frågor (och, när det har dem, dess logotyp, logotypens alternativtext och dess favicon, bilderna som base64, samt dess mallar med deras svar på de frågor som sidan ställer), och `POST /api/form/public/<shareKey>/submit`, som skickar formuläret och i `templateId` anger den mall som avsändaren började från. Det är sidans egna slutpunkter, inte ett API att bygga vidare på: varje anrop passerar formulärets skydd (se [Delning & säkerhet](/docs/forms/sharing-and-security)), och de ändras med sidan. Använd `POST /api/incident` med en API-nyckel för att skapa incidenter från din egen kod: se [Deklarera en incident](/docs/incidents/declaring-incidents). På ett formulärs [anpassade domän](/docs/forms/sharing-and-security#anpassade-domäner) använder sidan i stället `GET /api/form/custom-domain` och `POST /api/form/custom-domain/submit` på den domänen, som inte nämner någon nyckel: domänen pekar ut formuläret.
+
+På ett formulär som bara personer som loggar in kan öppna svarar de här vägarna `401` till alla som inte är inloggade som en av dess privata användare. Sidan läser först `GET /api/form/public/<shareKey>/sign-in-state`, eller `GET /api/form/custom-domain/sign-in-state` på en anpassad domän, som bara säger om formuläret ber sina besökare logga in och, om det gör det, dess id, dess namn och vem som är inloggad.
 
 ## Vart dina incidentformulär tog vägen
 
@@ -278,6 +291,7 @@ De gamla sidorna i instrumentpanelen omdirigerar till de nya.
 :::cards
 - [Bygga ett formulär](/docs/forms/building): Frågor, svarstyper, länkade fält, anpassade fält och förhandsgranskningen.
 - [Vad en inlämning skapar](/docs/forms/on-submit): Hur svaren och inställningarna under Vid inlämning blir en incident eller en underhållshändelse.
+- [Följa upp en inlämning](/docs/forms/follow-ups): Den som skickar följer sin förfrågan, skriver till ditt team och lägger till andra.
 - [Delning & säkerhet](/docs/forms/sharing-and-security): Länken, IP-tillåtelselistan, hastighetsgränser, captcha och felsökning.
 - [Deklarera en incident](/docs/incidents/declaring-incidents): De andra sätten att deklarera incidenter.
 :::

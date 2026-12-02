@@ -30,9 +30,12 @@ import Permission from "../../../Types/Permission";
 import { SecurityConnectorTestReport } from "../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import {
+  PUSHED_ALERTS_NOTHING_TO_POLL,
   SecurityEventConnectorDefinition,
+  areSecurityEventConnectorAlertsPushed,
   getSecurityEventConnectorDefinition,
 } from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
+import { countRefusals, withoutRefusals } from "./RouteRefusals";
 
 /*
  * The two custom routes on the Security Event Connection API, which serve
@@ -246,7 +249,9 @@ describe("route registration", () => {
         UserMiddleware.getUserMiddleware,
         UserMiddleware.requireUserAuthentication,
       ]);
-      expect(route(uri).handlers).toHaveLength(3);
+      // Its chain as it was, beside the refusal while its product is off (#7479).
+      expect(withoutRefusals(route(uri).handlers)).toHaveLength(3);
+      expect(countRefusals(route(uri).handlers)).toBe(1);
     },
   );
 });
@@ -262,9 +267,13 @@ describe("POST /security-event-connection/:connectionId/run", () => {
       setPermission(permission);
       await runHandler(req, res, next);
       expect(next).not.toHaveBeenCalled();
+      /*
+       * Its product too: one that sends its alerts (CrowdSec, #11158) has
+       * nothing to poll. Never its config or its secrets.
+       */
       expect(SecurityEventConnectionService.findOneBy).toHaveBeenCalledWith({
         query: { _id: CONNECTION.toString(), projectId: PROJECT },
-        select: { _id: true, projectId: true },
+        select: { _id: true, projectId: true, provider: true },
         props,
       });
       expect(SecurityEventConnectionService.findOneById).not.toHaveBeenCalled();
@@ -282,6 +291,58 @@ describe("POST /security-event-connection/:connectionId/run", () => {
       });
     },
   );
+
+  describe("a connection whose product sends its alerts (CrowdSec, #11158)", () => {
+    beforeEach(() => {
+      const crowdSec: SecurityEventConnection = new SecurityEventConnection();
+      crowdSec.id = CONNECTION;
+      crowdSec.projectId = PROJECT;
+      crowdSec.provider = SecurityEventConnectorProvider.CrowdSec;
+      jest
+        .spyOn(SecurityEventConnectionService, "findOneBy")
+        .mockResolvedValue(crowdSec);
+    });
+
+    test("is a product whose alerts are pushed (the check below is not vacuous)", () => {
+      expect(
+        areSecurityEventConnectorAlertsPushed(
+          SecurityEventConnectorProvider.CrowdSec,
+        ),
+      ).toBe(true);
+      expect(
+        areSecurityEventConnectorAlertsPushed(
+          SecurityEventConnectorProvider.OktaSystemLog,
+        ),
+      ).toBe(false);
+    });
+
+    test.each(["poll", "preview", "backfill"])(
+      "refuses a %s, saying there is nothing to poll, and queues nothing",
+      async (type: string) => {
+        req.body = { type };
+        await runHandler(req, res, next);
+        expect(next).toHaveBeenCalledWith(
+          new BadDataException(PUSHED_ALERTS_NOTHING_TO_POLL),
+        );
+        expect(
+          SecurityEventConnectionRunExecutor.enqueue,
+        ).not.toHaveBeenCalled();
+        expect(Response.sendJsonObjectResponse).not.toHaveBeenCalled();
+      },
+    );
+
+    test("queues its test", async () => {
+      req.body = { type: "test" };
+      await runHandler(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(SecurityEventConnectionRunExecutor.enqueue).toHaveBeenCalledWith({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+        requestedByUserId: OTHER,
+        options: { type: "test" },
+      });
+    });
+  });
 
   test.each([
     Permission.SecurityMember,

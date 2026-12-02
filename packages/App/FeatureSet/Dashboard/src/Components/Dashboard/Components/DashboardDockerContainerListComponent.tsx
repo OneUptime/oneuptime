@@ -7,9 +7,11 @@ import React, {
   useState,
 } from "react";
 import DashboardDockerContainerListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardDockerContainerListComponent";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import {
@@ -41,6 +43,16 @@ import ObjectID from "Common/Types/ObjectID";
 import DashboardModelQueryInterpolation, {
   AttributeToColumnMap,
 } from "Common/Utils/Dashboard/ModelQueryVariableInterpolation";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getGlobalTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 const ATTRIBUTE_TO_COLUMN: AttributeToColumnMap = {
   "container.name": "name",
@@ -90,9 +102,17 @@ function getContainerStateInfo(state: string | undefined): {
   );
 }
 
-function formatBytes(bytes: number | null | undefined): string {
+/*
+ * A container's memory in the reader's digits and decimal sign (#7519):
+ * "1.25 GiB" in English as it always read, "1,25 GiB" in German, "۱٫۲۵
+ * GiB" in Persian.
+ */
+export function formatBytes(
+  bytes: number | null | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
   if (bytes === null || bytes === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB"];
   let value: number = bytes;
@@ -101,13 +121,36 @@ function formatBytes(bytes: number | null | undefined): string {
     value /= 1024;
     unitIdx++;
   }
-  const precision: number = value >= 100 ? 0 : value >= 10 ? 1 : 2;
-  return `${value.toFixed(precision)} ${units[unitIdx]}`;
+  // Plain bytes are whole: "512 B", never "512.00 B" (issue #7417).
+  const precision: number =
+    unitIdx === 0 || value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${formatReaderFigure(value, {
+    decimals: precision,
+    language: translator.language,
+  })}\u00A0${units[unitIdx]}`;
+}
+
+// A container's CPU, as a share: "12.5%", "12,5 %", "۱۲٫۵٪".
+export function formatCpuPercent(
+  percent: number | null | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
+  if (percent === null || percent === undefined || !Number.isFinite(percent)) {
+    return EMPTY_VALUE_MARK;
+  }
+
+  return formatReaderFigure(percent, {
+    decimals: 1,
+    isPercent: true,
+    language: translator.language,
+  });
 }
 
 const DashboardDockerContainerListComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
+  // The reader's language, for the figures each row writes.
+  const translator: Translator = useTranslator();
   const [containers, setContainers] = useState<Array<DockerResource>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -227,14 +270,14 @@ const DashboardDockerContainerListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = containers.map(
     (container: DockerResource): HoneycombTile => {
       const id: string = (container._id as string) || "";
-      const name: string = (container.name as string) || "Unnamed";
-      const image: string = (container.imageName as string) || "—";
+      const name: string = (container.name as string) || getUnnamedText();
+      const image: string | undefined = container.imageName as string;
       const stateRaw: string | undefined = container.state as
         | string
         | undefined;
       const stateInfo: { color: string; label: string } =
         getContainerStateInfo(stateRaw);
-      const hostName: string = (container.dockerHost?.name as string) || "—";
+      const hostName: string | undefined = container.dockerHost?.name as string;
       const hostId: string =
         (container.dockerHostId?.toString() as string) || "";
 
@@ -265,8 +308,8 @@ const DashboardDockerContainerListComponentElement: FunctionComponent<
   const rows: Array<ReactElement> = containers.map(
     (container: DockerResource) => {
       const id: string = (container._id as string) || "";
-      const name: string = (container.name as string) || "Unnamed";
-      const image: string = (container.imageName as string) || "—";
+      const name: string = (container.name as string) || getUnnamedText();
+      const image: string | undefined = container.imageName as string;
       const cpu: number | null =
         typeof container.latestCpuPercent === "number"
           ? (container.latestCpuPercent as number)
@@ -275,7 +318,7 @@ const DashboardDockerContainerListComponentElement: FunctionComponent<
         typeof container.latestMemoryBytes === "number"
           ? (container.latestMemoryBytes as number)
           : null;
-      const hostName: string = (container.dockerHost?.name as string) || "—";
+      const hostName: string | undefined = container.dockerHost?.name as string;
       const hostId: string =
         (container.dockerHostId?.toString() as string) || "";
 
@@ -300,21 +343,35 @@ const DashboardDockerContainerListComponentElement: FunctionComponent<
           key={id}
           className="hover:bg-gray-50/50 transition-colors duration-100 group"
         >
-          <td className="px-3 py-2 text-xs text-gray-700 truncate">
+          <ResourceListNameCell
+            name={name}
+            className="px-3 py-2 text-xs text-gray-700 truncate"
+          >
             {detailLink}
-          </td>
-          <td className="px-3 py-2 text-xs text-gray-500 truncate font-mono">
-            {image}
+          </ResourceListNameCell>
+          <ResourceListNameCell
+            name={image}
+            className="px-3 py-2 text-xs text-gray-500 truncate font-mono"
+          />
+          <td className="px-3 py-2 text-xs text-gray-600 tabular-nums text-right">
+            {getValueOrQuietDash(
+              cpu !== null ? (
+                formatCpuPercent(cpu, translator)
+              ) : (
+                <TableEmptyValue isSmall={true} />
+              ),
+              { isSmall: true },
+            )}
           </td>
           <td className="px-3 py-2 text-xs text-gray-600 tabular-nums text-right">
-            {cpu !== null ? `${cpu.toFixed(1)}%` : "—"}
+            {getValueOrQuietDash(formatBytes(mem, translator), {
+              isSmall: true,
+            })}
           </td>
-          <td className="px-3 py-2 text-xs text-gray-600 tabular-nums text-right">
-            {formatBytes(mem)}
-          </td>
-          <td className="px-3 py-2 text-xs text-gray-500 truncate">
-            {hostName}
-          </td>
+          <ResourceListNameCell
+            name={hostName}
+            className="px-3 py-2 text-xs text-gray-500 truncate"
+          />
         </tr>
       );
     },
@@ -323,7 +380,10 @@ const DashboardDockerContainerListComponentElement: FunctionComponent<
   return (
     <DashboardResourceListBase
       title={args.title}
-      pluralLabel="containers"
+      countLabel={{
+        one: "{{count}} container",
+        other: "{{count}} containers",
+      }}
       columns={COLUMNS}
       count={containers.length}
       isLoading={isLoading}

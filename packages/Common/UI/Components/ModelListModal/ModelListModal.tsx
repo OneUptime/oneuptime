@@ -12,13 +12,18 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   modelType: { new (): TBaseModel };
   titleField: string;
   isSearchEnabled?: boolean | undefined;
+  // Searched on the server as the person types (ModelList's searchesServer).
+  searchesServer?: boolean | undefined;
   descriptionField?: string | undefined;
   selectMultiple?: boolean | undefined;
   select: Select<TBaseModel>;
   modalTitle: string;
+  // The modalTitle is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isModalTitleTranslated?: boolean | undefined;
   modalDescription: string;
   noItemsMessage: string;
   headerField?: string | ((item: TBaseModel) => ReactElement) | undefined;
+  topContent?: ReactElement | undefined;
 }
 
 const ModelListModal: <TBaseModel extends BaseModel>(
@@ -31,6 +36,7 @@ const ModelListModal: <TBaseModel extends BaseModel>(
   return (
     <Modal
       title={props.modalTitle}
+      isTitleTranslated={props.isModalTitleTranslated}
       description={props.modalDescription}
       onClose={props.onClose}
       disableSubmitButton={selectedList.length === 0}
@@ -42,6 +48,11 @@ const ModelListModal: <TBaseModel extends BaseModel>(
         props.onSave(selectedList);
       }}
     >
+      {props.topContent ? (
+        <div className="mb-4">{props.topContent}</div>
+      ) : (
+        <></>
+      )}
       <ModelList<TBaseModel>
         {...props}
         id="model-list-modal"

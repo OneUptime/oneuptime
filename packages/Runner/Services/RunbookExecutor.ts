@@ -1,16 +1,25 @@
-import { JOB_HEARTBEAT_INTERVAL_MS } from "../Config";
-import AgentClient, { ClaimedJob } from "./RunnerClient";
+import { JOB_HEARTBEAT_INTERVAL_MS, MAX_OUTPUT_BYTES } from "../Config";
+import AgentClient, {
+  ClaimedJob,
+  RunnerIngestUnavailableError,
+} from "./RunnerClient";
 import SSHExecutor from "./SSHExecutor";
 import KubernetesExecutor from "./KubernetesExecutor";
 import KubectlExecutor from "./KubectlExecutor";
 import KubectlScriptExecutor from "./KubectlScriptExecutor";
-import { runBash, truncateOutput } from "../Utils/RunBash";
+import { runBash } from "../Utils/RunBash";
+import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
+import { getJavaScriptStepOutcome } from "../Utils/JavaScriptSandbox/JavaScriptStepResult";
 import { redactSecretValues } from "Common/Types/Runbook/SecretOutputRedaction";
+import { redactRunnerOwnCredentials } from "../Utils/RunnerCredentialRedaction";
 import { KUBECONFIG_CREDENTIAL_TYPE } from "Common/Types/Runbook/RunnerFeatures";
 import RunnerCapabilities from "../Utils/RunnerCapabilities";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import VMUtil from "Common/Server/Utils/VM/VMAPI";
 import CommandPolicy from "Common/Utils/AiRemediation/CommandPolicy";
 import ReturnResult from "Common/Types/IsolatedVM/ReturnResult";
@@ -31,8 +40,6 @@ interface ExecResult {
   errorMessage?: string | undefined;
 }
 
-const truncate: (s: string) => string = truncateOutput;
-
 /*
  * The environment a Bash step runs with: the Runner's own, plus the run's
  * inputs as ONEUPTIME_INPUT_<NAME>, ONEUPTIME_INPUTS and ONEUPTIME_TRIGGER
@@ -40,7 +47,9 @@ const truncate: (s: string) => string = truncateOutput;
  * a value a caller sent can neither run as a command nor replace PATH,
  * LD_PRELOAD or anything else the shell or this Runner reads. Without
  * inputs - an older server, or a step type that takes none - the step gets
- * the Runner's environment as it always did.
+ * the Runner's environment as it always did. Either way RunBash takes the
+ * Runner's own settings out of it - its id and key among them
+ * (RunnerOwnEnvironment) - before the script runs.
  */
 export function getBashEnvironment(
   job: Pick<ClaimedJob, "inputs" | "trigger">,
@@ -95,6 +104,34 @@ export function redactJobResult(
   };
 }
 
+/*
+ * A step's result with the Runner's own credentials - its key above all -
+ * replaced by [REDACTED], in its output and its error, before anything
+ * leaves this host (RunnerCredentialRedaction). A step runs without them in
+ * its environment, but as this Runner's user, and one that read the key
+ * from elsewhere and printed it would hand it to everyone who reads the
+ * run. The server does the same again with the key the result is sent with.
+ */
+export function redactRunnerCredentialsFromResult(
+  result: ExecResult,
+): ExecResult {
+  const output: string = redactRunnerOwnCredentials(result.output);
+  const errorMessage: string | undefined =
+    typeof result.errorMessage === "string"
+      ? redactRunnerOwnCredentials(result.errorMessage)
+      : undefined;
+
+  if (output === result.output && errorMessage === result.errorMessage) {
+    return result;
+  }
+
+  return {
+    ...result,
+    output: output,
+    ...(errorMessage !== undefined ? { errorMessage: errorMessage } : {}),
+  };
+}
+
 // A step's kubeconfig, as the server sent it; "" for the Runner's own access.
 export function getKubeconfigFromCredential(credential: unknown): string {
   if (!credential || typeof credential !== "object") {
@@ -111,6 +148,20 @@ export function getKubeconfigFromCredential(credential: unknown): string {
 }
 
 /*
+ * What a JavaScript step that requests a private address is told it can do
+ * instead, appended to the refusal's own sentence (so each starts with a
+ * space). No setting widens a JavaScript step's sandbox on any Runner, so
+ * neither names one: the way to an address on a network is a Bash step on a
+ * Runner inside it, which has that host's own network access. Picking
+ * another Runner for the JavaScript step would change nothing.
+ */
+export const OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: string =
+  " A JavaScript step reaches public addresses only. Use a Bash step to call an address on this Runner's network.";
+
+export const GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT: string =
+  " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
+
+/*
  * The egress policy of a JavaScript step's sandbox. On any Runner the
  * strict one applies, because nothing here asks for more: public addresses
  * only. A global Runner - one OneUptime runs for every project - says so
@@ -118,6 +169,10 @@ export function getKubeconfigFromCredential(credential: unknown): string {
  * nothing in this host's environment can widen it), and keeps DNS answers
  * out of a refusal's words, as a shared probe does: one project's script
  * must not learn what the network the global Runner sits in looks like.
+ *
+ * Either way a refusal of a private address says what does reach one. On a
+ * project's own Runner the guard would otherwise name the API server's
+ * webhook settings, which no Runner reads (issue #6589).
  */
 export function getJavaScriptSandboxPolicy(): {
   allowPrivateNetworkRequests?: boolean;
@@ -126,15 +181,15 @@ export function getJavaScriptSandboxPolicy(): {
   includeResolutionDetailInError?: boolean;
 } {
   if (!GlobalRunnerMode.isActive()) {
-    return {};
+    return {
+      privateNetworkHint: OWN_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT,
+    };
   }
 
   return {
     allowPrivateNetworkRequests: false,
     privateNetworkAccessIsAllowed: false,
-    // Appended to the refusal's own sentence, so it starts with a space.
-    privateNetworkHint:
-      " Global Runners reach the internet only. Pick one of your own Runners for a step that calls an address on your network.",
+    privateNetworkHint: GLOBAL_RUNNER_JAVASCRIPT_PRIVATE_NETWORK_HINT,
     includeResolutionDetailInError: false,
   };
 }
@@ -152,6 +207,10 @@ export function getJavaScriptSandboxPolicy(): {
  * with this host's own network access. Run agents where you would run any
  * other operator-authored automation - the trust boundary is the Runbook
  * author, not the isolate.
+ *
+ * In this Runner's own process: what a project's own Runner does, whose
+ * JavaScript steps are its project's own, as its Bash steps are. A global
+ * Runner runs each in a process of its own (runJavaScriptInOwnProcess).
  */
 async function runJavaScriptLocally(data: {
   script: string;
@@ -169,26 +228,7 @@ async function runJavaScriptLocally(data: {
       },
     });
 
-    const lines: string[] = [...(result.logMessages || [])];
-    if (result.returnValue !== undefined) {
-      lines.push(
-        `Return: ${
-          typeof result.returnValue === "string"
-            ? result.returnValue
-            : JSON.stringify(result.returnValue, null, 2)
-        }`,
-      );
-    }
-    const output: string = truncate(lines.join("\n"));
-
-    if (result.scriptError) {
-      return {
-        success: false,
-        output,
-        errorMessage: result.scriptError.message,
-      };
-    }
-    return { success: true, output };
+    return getJavaScriptStepOutcome(result, MAX_OUTPUT_BYTES);
   } catch (err) {
     return {
       success: false,
@@ -196,6 +236,28 @@ async function runJavaScriptLocally(data: {
       errorMessage: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+/*
+ * A global Runner's JavaScript step: the same isolate, with the same limits
+ * and the same egress policy, in a process started for this step alone - as
+ * a user of its own where the container allows it, with none of this
+ * Runner's environment or files - and ended with it (JavaScriptSandbox).
+ * The Runner's key and a code fix's token and workspace are then out of the
+ * step's reach even if its code got out of the isolate.
+ */
+function runJavaScriptInOwnProcess(data: {
+  script: string;
+  timeoutInMs: number;
+  args?: JSONObject | undefined;
+}): Promise<ExecResult> {
+  return JavaScriptSandbox.runStep({
+    script: data.script,
+    args: data.args || {},
+    timeoutInMs: data.timeoutInMs,
+    maxOutputBytes: MAX_OUTPUT_BYTES,
+    policy: getJavaScriptSandboxPolicy(),
+  });
 }
 
 /*
@@ -343,21 +405,29 @@ function prepareStep(job: ClaimedJob): PreparedStep {
   }
 
   if (job.stepType === RunbookStepType.JavaScript) {
+    const step: {
+      script: string;
+      timeoutInMs: number;
+      args?: JSONObject | undefined;
+    } = {
+      script: job.script,
+      timeoutInMs: job.timeoutInMs,
+      ...(job.inputs !== undefined
+        ? {
+            args: getRunbookInputArgs({
+              inputs: job.inputs,
+              trigger: job.trigger,
+            }),
+          }
+        : {}),
+    };
+
     return {
       isRefused: false,
       run: (): Promise<ExecResult> => {
-        return runJavaScriptLocally({
-          script: job.script,
-          timeoutInMs: job.timeoutInMs,
-          ...(job.inputs !== undefined
-            ? {
-                args: getRunbookInputArgs({
-                  inputs: job.inputs,
-                  trigger: job.trigger,
-                }),
-              }
-            : {}),
-        });
+        return GlobalRunnerMode.isActive()
+          ? runJavaScriptInOwnProcess(step)
+          : runJavaScriptLocally(step);
       },
     };
   }
@@ -498,6 +568,15 @@ export const RESULT_RETRY_MAX_DELAY_MS: number = 8_000;
 export const NOT_RUN_LEASE_LOST_MESSAGE: string =
   "The Runner did not run this step: when it was about to start it, the server answered that the job is no longer this Runner's (its lease lapsed and it was timed out, or it already ended).";
 
+/*
+ * Reported, followed by the server's reason, instead of running the step
+ * when a heartbeat of the job said to stop before the step started:
+ * OneUptime AI was turned off for the project (Enable AI) after this Runner
+ * claimed the AI command. No exit code and no output: it did not run.
+ */
+export const NOT_RUN_STOPPED_MESSAGE: string =
+  "The Runner did not run this step: when it was about to start it, OneUptime said to stop";
+
 export function getResultRetryDelayMs(retryNumber: number): number {
   return Math.min(
     RESULT_RETRY_BASE_DELAY_MS * Math.pow(2, Math.max(0, retryNumber - 1)),
@@ -522,6 +601,14 @@ interface JobLease {
   isLost: boolean;
   // The job is done here; a heartbeat answered after this is ignored.
   isFinished: boolean;
+  /*
+   * Why the server said to stop the job (a heartbeat that renewed the lease
+   * answered stop: true), or null. Kept from the first heartbeat that says
+   * it. A step it reaches before it starts never starts.
+   */
+  stopReason: string | null;
+  // The step was started: a stop from now on leaves it to finish.
+  hasStarted: boolean;
 }
 
 function describeError(err: unknown): string {
@@ -554,10 +641,37 @@ function markLeaseLost(data: { job: ClaimedJob; lease: JobLease }): void {
 }
 
 /*
+ * A heartbeat that renewed the lease and said to stop (RunnerClient
+ * .jobHeartbeat's onStop): OneUptime AI was turned off for the project
+ * since this Runner claimed the AI command. The first reason is kept, and
+ * runStep starts no step that has one. A step already running is left to
+ * finish, and its result reported: one command, which stopping halfway
+ * could leave worse off than finishing it, as a resource AI agent leaves a
+ * command it started. The log says so, since nothing else will.
+ */
+function noteStop(
+  data: { job: ClaimedJob; lease: JobLease },
+  reason: string,
+): void {
+  if (data.lease.isFinished || data.lease.stopReason) {
+    return;
+  }
+
+  data.lease.stopReason = reason;
+
+  if (data.lease.hasStarted) {
+    logger.warn(
+      `The server said to stop job ${data.job.jobId} (${reason}). Its step had already started, so it is left to finish and its result is reported.`,
+    );
+  }
+}
+
+/*
  * The heartbeat that keeps a running step's lease alive. It also moves the
  * Runner's view of the lease: a renewal extends it, and "no longer yours"
  * ends it, so the result is not retried against a job the server has let go.
- * A heartbeat that gets no answer changes nothing.
+ * A renewal that says to stop is still a renewal (noteStop). A heartbeat
+ * that gets no answer changes nothing.
  */
 function renewLeaseInBackground(data: {
   job: ClaimedJob;
@@ -569,7 +683,11 @@ function renewLeaseInBackground(data: {
 
   const sentAtMs: number = Date.now();
 
-  AgentClient.jobHeartbeat(data.job.jobId)
+  AgentClient.jobHeartbeat(data.job.jobId, {
+    onStop: (reason: string): void => {
+      noteStop(data, reason);
+    },
+  })
     .then((isStillOurs: boolean) => {
       if (data.lease.isFinished) {
         return;
@@ -600,7 +718,9 @@ function renewLeaseInBackground(data: {
  * the step runs anyway. Only an answer that the job is no longer this
  * Runner's stops it (returns false): the server has already given up on the
  * job, possibly recorded it as never started, and may have moved on, so
- * running it now would act on the cluster behind the platform's back.
+ * running it now would act on the cluster behind the platform's back. An
+ * answer that renews the lease may also say to stop (noteStop): runStep
+ * then does not start the step.
  */
 async function markStepStarting(data: {
   job: ClaimedJob;
@@ -611,7 +731,12 @@ async function markStepStarting(data: {
   try {
     const isStillOurs: boolean = await AgentClient.jobHeartbeat(
       data.job.jobId,
-      { timeoutInMs: PRE_SPAWN_HEARTBEAT_TIMEOUT_MS },
+      {
+        timeoutInMs: PRE_SPAWN_HEARTBEAT_TIMEOUT_MS,
+        onStop: (reason: string): void => {
+          noteStop(data, reason);
+        },
+      },
     );
 
     if (isStillOurs) {
@@ -660,6 +785,25 @@ async function runStep(data: {
         errorMessage: NOT_RUN_LEASE_LOST_MESSAGE,
       };
     }
+
+    /*
+     * Told to stop before the step started - by that heartbeat, or one
+     * before it: OneUptime AI was turned off for the project since the
+     * claim. The step does not run; the result says why, with no exit code.
+     */
+    if (data.lease.stopReason) {
+      logger.warn(
+        `The server said to stop job ${data.job.jobId} before its step started (${data.lease.stopReason}); it was not run.`,
+      );
+
+      return {
+        success: false,
+        output: "",
+        errorMessage: `${NOT_RUN_STOPPED_MESSAGE}: ${data.lease.stopReason}`,
+      };
+    }
+
+    data.lease.hasStarted = true;
 
     return await prepared.run();
   } catch (err) {
@@ -715,6 +859,7 @@ async function deliverResult(data: {
     attempt++
   ) {
     let failure: string;
+    let retryAfterSeconds: number | null = null;
 
     try {
       const isAccepted: boolean = await AgentClient.submitJobResult(submission);
@@ -732,6 +877,9 @@ async function deliverResult(data: {
       return;
     } catch (err) {
       failure = describeError(err);
+      if (err instanceof RunnerIngestUnavailableError) {
+        retryAfterSeconds = err.retryAfterSeconds;
+      }
     }
 
     if (attempt >= RESULT_SUBMIT_MAX_ATTEMPTS) {
@@ -741,7 +889,15 @@ async function deliverResult(data: {
       return;
     }
 
-    const delayMs: number = getResultRetryDelayMs(attempt);
+    const baseDelayMs: number = getResultRetryDelayMs(attempt);
+    const delayMs: number =
+      retryAfterSeconds !== null && retryAfterSeconds > 0
+        ? Math.max(
+            baseDelayMs,
+            Math.ceil(retryAfterSeconds * 1000) +
+              Math.round(Math.random() * 500),
+          )
+        : baseDelayMs;
 
     if (
       data.lease.isLost ||
@@ -765,41 +921,135 @@ async function deliverResult(data: {
 
 export default class Executor {
   public static async executeAndReport(job: ClaimedJob): Promise<void> {
-    const lease: JobLease = {
-      confirmedUntilMs: Date.now() + JOB_LEASE_MS,
-      isLost: false,
-      isFinished: false,
-    };
+    const subtype: string = String(job.stepType || "unknown");
 
-    /*
-     * Refresh the lease in the background so a long-running script
-     * doesn't get reclaimed by another agent or marked TimedOut by the
-     * Worker. It keeps going while the result is being delivered, so a
-     * retry is not cut short by a lease the Runner let lapse itself, and is
-     * cleared in finally.
-     */
-    const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(() => {
-      renewLeaseInBackground({ job, lease });
-    }, JOB_HEARTBEAT_INTERVAL_MS);
+    await TelemetryContext.runWithIsolatedContext(
+      {
+        runbookExecutionId: job.jobId,
+      },
+      async (): Promise<void> => {
+        await Telemetry.startActiveSpan({
+          name: `runner.job runbook/${subtype}`,
+          options: {
+            root: true,
+            attributes: {
+              "job.kind": "runbook",
+              "job.subtype": subtype,
+            },
+          },
+          fn: async (span: Span): Promise<void> => {
+            const metricsEnabled: boolean =
+              typeof Telemetry.isMetricsEnabled === "function" &&
+              Telemetry.isMetricsEnabled();
+            const startNs: bigint = process.hrtime.bigint();
+            let activeIncremented: boolean = false;
+            let outcome: "success" | "failed" | "error" = "error";
 
-    try {
-      logger.info(
-        `Executing ${job.stepType} job ${job.jobId} (step ${job.stepId})`,
-      );
+            if (
+              metricsEnabled &&
+              typeof AppMetrics.getRunnerJobsActive === "function"
+            ) {
+              try {
+                AppMetrics.getRunnerJobsActive().add(1, {
+                  "job.kind": "runbook",
+                });
+                activeIncremented = true;
+              } catch {
+                // Ignore metrics errors.
+              }
+            }
 
-      const result: ExecResult = redactJobResult(
-        await runStep({ job, lease }),
-        job,
-      );
+            const lease: JobLease = {
+              confirmedUntilMs: Date.now() + JOB_LEASE_MS,
+              isLost: false,
+              isFinished: false,
+              stopReason: null,
+              hasStarted: false,
+            };
 
-      await deliverResult({ job, result, lease });
-    } catch (err) {
-      // runStep and deliverResult handle their own failures; this is a net.
-      logger.error(`Executor error for job ${job.jobId}`);
-      logger.error(err);
-    } finally {
-      lease.isFinished = true;
-      clearInterval(heartbeatTimer);
-    }
+            /*
+             * Refresh the lease in the background so a long-running script
+             * doesn't get reclaimed by another agent or marked TimedOut by the
+             * Worker. It keeps going while the result is being delivered, so a
+             * retry is not cut short by a lease the Runner let lapse itself, and is
+             * cleared in finally.
+             */
+            const heartbeatTimer: ReturnType<typeof setInterval> = setInterval(
+              () => {
+                renewLeaseInBackground({ job, lease });
+              },
+              JOB_HEARTBEAT_INTERVAL_MS,
+            );
+
+            try {
+              logger.info(
+                `Executing ${job.stepType} job ${job.jobId} (step ${job.stepId})`,
+              );
+
+              const result: ExecResult = redactRunnerCredentialsFromResult(
+                redactJobResult(await runStep({ job, lease }), job),
+              );
+
+              outcome = result.success ? "success" : "failed";
+
+              await deliverResult({ job, result, lease });
+
+              span.setAttribute("runner.job.outcome", outcome);
+              span.setStatus({
+                code: result.success ? SpanStatusCode.OK : SpanStatusCode.ERROR,
+                ...(result.success
+                  ? {}
+                  : {
+                      message: result.errorMessage || "Runbook step failed",
+                    }),
+              });
+            } catch (err) {
+              outcome = "error";
+              span.setAttribute("runner.job.outcome", outcome);
+              Telemetry.recordExceptionOnSpan({ span, exception: err });
+              // runStep and deliverResult handle their own failures; this is a net.
+              logger.error(`Executor error for job ${job.jobId}`);
+              logger.error(err);
+            } finally {
+              lease.isFinished = true;
+              clearInterval(heartbeatTimer);
+
+              if (activeIncremented) {
+                try {
+                  AppMetrics.getRunnerJobsActive().add(-1, {
+                    "job.kind": "runbook",
+                  });
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
+
+              if (metricsEnabled) {
+                const durationMs: number =
+                  Number(process.hrtime.bigint() - startNs) / 1e6;
+                const attrs: Record<string, string> = {
+                  "job.kind": "runbook",
+                  "job.subtype": subtype,
+                  outcome,
+                };
+
+                try {
+                  if (typeof AppMetrics.getRunnerJobCounter === "function") {
+                    AppMetrics.getRunnerJobCounter().add(1, attrs);
+                  }
+                  if (typeof AppMetrics.getRunnerJobDuration === "function") {
+                    AppMetrics.getRunnerJobDuration().record(durationMs, attrs);
+                  }
+                } catch {
+                  // Ignore metrics errors.
+                }
+              }
+
+              span.end();
+            }
+          },
+        });
+      },
+    );
   }
 }

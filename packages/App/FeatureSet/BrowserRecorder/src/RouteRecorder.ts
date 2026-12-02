@@ -1,5 +1,3 @@
-import UrlScrubber from "Common/Utils/Rum/UrlScrubber";
-
 /*
  * SPA route changes.
  *
@@ -14,13 +12,14 @@ import UrlScrubber from "Common/Utils/Rum/UrlScrubber";
  *
  * Hash routers (Angular's HashLocationStrategy, React's HashRouter, Vue's
  * hash mode, every `#/`-routed admin tool) keep the whole route in the
- * fragment. UrlScrubber drops the fragment, so comparing scrubbed URLs saw
- * `#/orders` -> `#/orders/42` as no change at all: those apps reported one
- * page per session and never got a forced snapshot. The fragment's PATH
- * (a hash beginning `#/` or `#!/`) now takes part in both the comparison and
- * the stored URL, scrubbed the same way a real path is, while a plain
- * in-page anchor (`#pricing`) stays ignored and any query inside the hash is
- * dropped.
+ * fragment. Comparing URLs scrubbed of their fragment saw `#/orders` ->
+ * `#/orders/42` as no change at all: those apps reported one page per
+ * session and never got a forced snapshot. UrlScrubber keeps the fragment's
+ * PATH (a hash beginning `#/` or `#!/`), scrubbed the same way a real path
+ * is, so it takes part in both the comparison and the stored URL, while a
+ * plain in-page anchor (`#pricing`) stays ignored and any query inside the
+ * hash is dropped. It is the same rule the ingest scrubs every URL with
+ * again, so what the recorder keeps is what is stored.
  */
 
 export const ROUTE_CUSTOM_EVENT_TAG: string = "oneuptime.route";
@@ -47,9 +46,6 @@ const MIN_MS_BETWEEN_FORCED_SNAPSHOTS: number = 5000;
  * when the recorder rolls the session over.
  */
 export const MAX_ROUTES_RECORDED: number = 500;
-
-/* A fragment that is a route rather than an in-page anchor. */
-const HASH_ROUTE_PATTERN: RegExp = /^#!?\//;
 
 export interface RecordedRoute {
   from: string;
@@ -89,6 +85,18 @@ export interface RouteRecorderOptions {
    * still works on its own.
    */
   isSuspended?: () => boolean;
+
+  /*
+   * Asked first, every time the address changes, before anything here
+   * reads it: may the recording name the page now at the address? The
+   * replay policy's page rules say no for a page they keep out of
+   * recordings (issue #7502), and the recorder holds capture there and then
+   * - inside the history call, before the router draws the page. A page it
+   * may not name is never the current URL: no route to it is recorded, and
+   * no chunk is sent as if from it. Optional, so the module still works on
+   * its own.
+   */
+  allowsPage?: (kind: RecordedRoute["kind"]) => boolean;
 }
 
 type HistoryMethod = (
@@ -128,13 +136,21 @@ export default class RouteRecorder {
     };
   }
 
-  public start(windowRef: Window = window): void {
+  /*
+   * `isPageRecorded` false: the page the recorder starts on is one the
+   * replay policy keeps out (issue #7502), and is never the current URL -
+   * the first route recorded starts from no page at all.
+   */
+  public start(
+    windowRef: Window = window,
+    isPageRecorded: boolean = true,
+  ): void {
     if (this.started) {
       return;
     }
 
     this.started = true;
-    this.currentUrl = windowRef.location.href;
+    this.currentUrl = isPageRecorded ? windowRef.location.href : "";
 
     const historyRecord: Record<string, unknown> =
       windowRef.history as unknown as Record<string, unknown>;
@@ -177,8 +193,14 @@ export default class RouteRecorder {
       };
     }
 
-    windowRef.addEventListener("popstate", this.popstateListener);
-    windowRef.addEventListener("hashchange", this.hashchangeListener);
+    /*
+     * In the capture phase: at the window, capturing listeners run before
+     * the others, so the page's own router - listening the ordinary way -
+     * draws the page it navigated back to only after the replay policy was
+     * asked about it (allowsPage).
+     */
+    windowRef.addEventListener("popstate", this.popstateListener, true);
+    windowRef.addEventListener("hashchange", this.hashchangeListener, true);
   }
 
   public stop(windowRef: Window = window): void {
@@ -201,8 +223,8 @@ export default class RouteRecorder {
       this.originalReplaceState = null;
     }
 
-    windowRef.removeEventListener("popstate", this.popstateListener);
-    windowRef.removeEventListener("hashchange", this.hashchangeListener);
+    windowRef.removeEventListener("popstate", this.popstateListener, true);
+    windowRef.removeEventListener("hashchange", this.hashchangeListener, true);
 
     this.cancelDeferredSnapshot(windowRef);
   }
@@ -219,9 +241,23 @@ export default class RouteRecorder {
   /*
    * Not private: the recorder also calls this on a bfcache restore, where the
    * URL may have changed while the page was frozen and no history event
-   * fired at all.
+   * fired at all, and once it goes on recording on a page the replay policy
+   * records (`hasSnapshot`: capture began on a fresh snapshot of it, so no
+   * second one is asked for).
    */
-  public handle(kind: RecordedRoute["kind"], windowRef: Window = window): void {
+  public handle(
+    kind: RecordedRoute["kind"],
+    windowRef: Window = window,
+    hasSnapshot?: boolean,
+  ): void {
+    /*
+     * The replay policy first (issue #7502), before the address is read: a
+     * page it keeps out is never the current URL, never a route.
+     */
+    if (this.options.allowsPage && !this.options.allowsPage(kind)) {
+      return;
+    }
+
     const rawUrl: string = windowRef.location.href;
 
     const from: string = this.describe(this.currentUrl);
@@ -260,6 +296,10 @@ export default class RouteRecorder {
     this.options.emitCustomEvent(ROUTE_CUSTOM_EVENT_TAG, route);
     this.options.onRouteChange(atUnixMs, route);
 
+    if (hasSnapshot) {
+      this.lastForcedSnapshotAtMs = atUnixMs;
+    }
+
     if (
       atUnixMs - this.lastForcedSnapshotAtMs >=
       MIN_MS_BETWEEN_FORCED_SNAPSHOTS
@@ -296,44 +336,11 @@ export default class RouteRecorder {
   }
 
   /*
-   * The scrubbed URL plus, for a hash router, the scrubbed route inside the
-   * fragment. This is what is compared and what is stored.
+   * The scrubbed URL, a hash router's route included (UrlScrubber keeps
+   * it). This is what is compared and what is stored.
    */
   private describe(rawUrl: string): string {
-    const scrubbed: string = this.options.scrubUrl(rawUrl);
-    const hashRoute: string = RouteRecorder.scrubHashRoute(rawUrl);
-
-    return hashRoute ? `${scrubbed}${hashRoute}` : scrubbed;
-  }
-
-  /*
-   * `#/orders/42?token=x` -> `#/orders/42`, with identifier-shaped segments
-   * redacted exactly as a real path's would be. Empty for a URL whose
-   * fragment is an in-page anchor or absent.
-   */
-  public static scrubHashRoute(rawUrl: string): string {
-    const hashIndex: number = rawUrl.indexOf("#");
-
-    if (hashIndex === -1) {
-      return "";
-    }
-
-    const hash: string = rawUrl.slice(hashIndex);
-
-    if (!HASH_ROUTE_PATTERN.test(hash)) {
-      return "";
-    }
-
-    const prefix: string = hash.startsWith("#!") ? "#!" : "#";
-    let route: string = hash.slice(prefix.length);
-
-    const queryIndex: number = route.indexOf("?");
-
-    if (queryIndex !== -1) {
-      route = route.slice(0, queryIndex);
-    }
-
-    return `${prefix}${UrlScrubber.scrubPath(route)}`;
+    return this.options.scrubUrl(rawUrl);
   }
 
   /*

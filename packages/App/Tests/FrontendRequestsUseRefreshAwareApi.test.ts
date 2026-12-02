@@ -88,11 +88,6 @@ const BARE_CLIENT_ALLOWLIST: Array<AllowlistEntry> = [
       "GET /api/global-config/vars is anonymous by design and loads before any session exists, so there is nothing to refresh.",
   },
   {
-    file: "App/FeatureSet/StatusPage/src/Utils/User.ts",
-    reason:
-      "Logout is called from handleError; going through the status page client would recurse into handleError on a failed logout.",
-  },
-  {
     file: "App/FeatureSet/Dashboard/src/Components/Runbook/Triggers/RunbookWebhookCard.tsx",
     reason:
       "Send Test Request calls the runbook's public webhook URL, whose key is the credential: no session rides on it, so there is nothing to refresh. The UI client's handleError would answer the webhook's own 403 (the runbook is turned off) by navigating to the Forbidden page, where the card should say why.",
@@ -104,6 +99,11 @@ const BARE_CLIENT_ALLOWLIST: Array<AllowlistEntry> = [
  * checks apply.
  */
 const RAW_TRANSPORT_ALLOWLIST: Array<AllowlistEntry> = [
+  {
+    file: "Common/UI/Utils/SignOutRequest.ts",
+    reason:
+      "The sign-out of the dashboards and of private status pages (issue #9508). The page changes right after it, and a browser cancels a request still on its way when the page changes - Firefox at once - so it needs fetch keepalive, which XMLHttpRequest has not. It ends a session rather than needing one: there is nothing to refresh, and a client that refreshed or signed out again on its failure would loop.",
+  },
   {
     file: "App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayPlayer.tsx",
     reason:
@@ -118,6 +118,16 @@ const RAW_TRANSPORT_ALLOWLIST: Array<AllowlistEntry> = [
     file: "App/FeatureSet/Dashboard/src/Utils/ExternalStatusPageComponentCatalog.ts",
     reason:
       "Reads another company's status page (its Statuspage, incident.io or OneUptime components list) for the External Status Page monitor's Components picker, not OneUptime's API: it sends nothing of OneUptime's - credentials omit, no referrer, no session to refresh - and reads the answer itself, for at most 4 MB within 15 seconds.",
+  },
+  {
+    file: "Common/UI/Utils/Glossary.ts",
+    reason:
+      "Reads the docs' public Glossary data (DOCS_URL/glossary/<lang>.json, the docs' glossary route) for the product's term definitions, not the API: the route needs no session, so there is nothing to refresh. A failed read is forgotten and asked again, and the definition still links to the Glossary page.",
+  },
+  {
+    file: "Common/UI/Utils/DocsSearch.ts",
+    reason:
+      "Reads the docs' public search (DOCS_URL/search/<lang>.json, the docs' search route) for Search's Documentation group, not the API: the route needs no session, so there is nothing to refresh. A read that fails is no results, so it must never sign the person out or open the Forbidden page, as the API client does on a 401 or a 403, while they type in Search.",
   },
 ];
 

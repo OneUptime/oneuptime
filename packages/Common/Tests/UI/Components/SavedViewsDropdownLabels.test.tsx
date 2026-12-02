@@ -2,10 +2,13 @@ import SavedViewsDropdown, {
   SavedViewsDropdownProps,
 } from "../../../UI/Components/TelemetryViewer/components/SavedViewsDropdown";
 import { SavedViewOption } from "../../../UI/Components/TelemetryViewer/types";
+import { TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME } from "../../../UI/Components/Table/TableHeaderControls";
 import IconProp from "../../../Types/Icon/IconProp";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import "@testing-library/jest-dom";
 import {
   RenderResult,
+  act,
   cleanup,
   fireEvent,
   render,
@@ -348,9 +351,26 @@ describe("the trigger", () => {
  * when its start has no room - measured as it is styled (w-72), never as
  * it first measures: the Dashboard's Tailwind runtime writes the w-72 rule
  * after the panel is in the page, and it measured its longest name.
+ *
+ * It is drawn over the page from its trigger (LayeredPopover, #9859), so
+ * Popper places it from the edge picked here: bottom-start or bottom-end.
  */
 describe("the panel's place", () => {
   const originalInnerWidth: number = window.innerWidth;
+
+  // Where Popper placed the panel, once its first placement has run.
+  async function placementOf(panel: HTMLElement): Promise<string | null> {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    return (
+      panel
+        .closest<HTMLElement>(`.${LAYERED_POPOVER_CLASS_NAME}`)
+        ?.getAttribute("data-popper-placement") || null
+    );
+  }
 
   function placeTrigger(box: {
     left: number;
@@ -389,25 +409,24 @@ describe("the panel's place", () => {
     });
   });
 
-  test("opens from the trigger's start while there is room", () => {
+  test("opens from the trigger's start while there is room", async () => {
     placeTrigger({ left: 712, right: 831, viewportWidth: 1280 });
     draw();
 
     const panel: HTMLElement = open();
 
     expect(panel).toHaveAttribute("data-align", "left");
-    expect(panel).toHaveClass("left-0");
-    expect(panel).not.toHaveClass("right-0");
+    expect(await placementOf(panel)).toBe("bottom-start");
   });
 
-  test("opens from the trigger's end when its start would run off the screen", () => {
+  test("opens from the trigger's end when its start would run off the screen", async () => {
     placeTrigger({ left: 625, right: 744, viewportWidth: 768 });
     draw();
 
     const panel: HTMLElement = open();
 
     expect(panel).toHaveAttribute("data-align", "right");
-    expect(panel).toHaveClass("right-0");
+    expect(await placementOf(panel)).toBe("bottom-end");
     // And never wider than a phone's screen.
     expect(panel).toHaveClass("w-72", "max-w-[calc(100vw-1rem)]");
   });
@@ -421,5 +440,98 @@ describe("the panel's place", () => {
     placeTrigger({ left: 16, right: 135, viewportWidth: 390 });
     draw({ dropdownAlignment: "right" });
     expect(open()).toHaveAttribute("data-align", "right");
+  });
+
+  /*
+   * A phone's window grows with whatever runs past its screen: the panel,
+   * first drawn from the trigger's start before its width applied, made
+   * innerWidth 900 on a 390px phone - room enough by that - and it stayed
+   * off the screen, the page scrolling sideways under it. The page's own
+   * width (the root element's) does not grow.
+   */
+  test("on a phone, opens by the page's width, not a window grown past the screen", () => {
+    placeTrigger({ left: 211, right: 353, viewportWidth: 900 });
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: 390,
+    });
+
+    try {
+      draw();
+      expect(open()).toHaveAttribute("data-align", "right");
+    } finally {
+      Reflect.deleteProperty(document.documentElement, "clientWidth");
+    }
+  });
+});
+
+/*
+ * THE TRIGGER'S SIZE. A chip in an explorer's toolbar of chips; in a card's
+ * header, as tall as its buttons and its time range (38px at every width,
+ * as a card header's buttons are since #9128), where a chip stood 30px
+ * among them.
+ */
+describe("the trigger's size", () => {
+  test("a chip unless the host says otherwise", () => {
+    draw();
+
+    expect(trigger()).toHaveClass("px-2.5", "py-1.5", "text-xs");
+    expect(trigger()).not.toHaveClass("text-sm");
+  });
+
+  test("a header's control in a header", () => {
+    draw({ triggerSize: "header", showTriggerIcon: true });
+
+    expect(TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME.split(" ")).toEqual(["py-2"]);
+    expect(trigger()).toHaveClass(
+      "px-3",
+      ...TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME.split(" "),
+      "text-sm",
+      "border-gray-300",
+    );
+    expect(trigger()).not.toHaveClass("py-1.5", "py-2.5", "text-xs");
+  });
+});
+
+/*
+ * A ROW'S ACTIONS. Kept beside the name, see-through until the row was
+ * hovered, they took its width all the same - "Sign-up to fi..." in a
+ * German panel - showed nothing to a keyboard's focus, and nothing at all
+ * on a touch screen, whose taps still hit them. Where the pointer can
+ * hover they are now out of the layout until the row is hovered or
+ * focused; on a touch screen they take a line under the name.
+ */
+describe("a row's actions", () => {
+  test("shown while the row is hovered or focused; under the name on a touch screen", () => {
+    draw({
+      selectedSavedViewId: "h3",
+      onEdit: jest.fn(),
+      onDelete: jest.fn(),
+      onUpdateCurrent: jest.fn(),
+    });
+
+    const panel: HTMLElement = open();
+    const row: HTMLElement = within(panel)
+      .getByRole("button", { name: "Threat intel matches" })
+      .closest("div.group") as HTMLElement;
+    const actions: HTMLElement = within(row).getByRole("button", {
+      name: "Update",
+    }).parentElement as HTMLElement;
+
+    expect(actions).not.toHaveClass("opacity-0");
+    expect(actions).toHaveClass(
+      "[@media(hover:hover)]:group-[:not(:hover):not(:focus-within)]:hidden",
+      "[@media(hover:none)]:basis-full",
+    );
+    expect(row).toHaveClass("[@media(hover:none)]:flex-wrap");
+
+    // Tab from the name reaches them, in order.
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button: HTMLElement): string => {
+          return button.getAttribute("aria-label") || button.textContent || "";
+        }),
+    ).toEqual(["Threat intel matches", "Update", "Edit", "Delete"]);
   });
 });

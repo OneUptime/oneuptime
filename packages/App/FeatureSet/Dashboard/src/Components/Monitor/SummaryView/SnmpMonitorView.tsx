@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import PingMonitorResponse from "Common/Types/Monitor/PingMonitor/PingMonitorResponse";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import SnmpMonitorResponse, {
@@ -11,6 +12,7 @@ import useResizableColumns, {
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import SnmpInterfacesView from "./SnmpInterfacesView";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
@@ -20,8 +22,11 @@ import {
   SummaryFacts,
   SummaryView,
 } from "./SummaryFacts";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatPercent } from "../../NetworkDevice/DeviceDiagnosticsViewModel";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -64,6 +69,8 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const snmpResponse: SnmpMonitorResponse | undefined =
     props.probeMonitorResponse?.snmpResponse;
+  const pingResponse: PingMonitorResponse | undefined =
+    props.probeMonitorResponse?.pingResponse;
 
   /*
    * The values' columns as wide as a person makes them (Common's
@@ -85,16 +92,60 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
     responseTimeInMs = Math.round(responseTimeInMs);
   }
 
+  /*
+   * Mirrors SnmpMonitorCriteria.isIcmpReachable: the probe's own ping verdict
+   * when present, otherwise packet loss short of 100%.
+   */
+  const isPingReachable: boolean | undefined = pingResponse
+    ? typeof pingResponse.isReachable === "boolean"
+      ? pingResponse.isReachable
+      : typeof pingResponse.packetLossPercent === "number" &&
+        pingResponse.packetLossPercent < 100
+    : undefined;
+
+  const topLevelFailureCause: string = (
+    props.probeMonitorResponse.failureCause || ""
+  ).trim();
+  const pingFailureCause: string = (pingResponse?.failureCause || "").trim();
+  const showPingError: boolean = Boolean(
+    pingFailureCause && pingFailureCause !== topLevelFailureCause,
+  );
+
   const probeAttempts: Array<ProbeAttempt> =
     props.probeMonitorResponse.probeAttempts || [];
   const totalAttempts: number =
     props.probeMonitorResponse.totalAttempts ?? probeAttempts.length;
   const hadRetries: boolean = totalAttempts > 1;
 
+  const pingPacketLossValue: string | undefined =
+    pingResponse &&
+    typeof pingResponse.packetLossPercent === "number" &&
+    Number.isFinite(pingResponse.packetLossPercent)
+      ? pingResponse.packetsSent > 0
+        ? translator.translateTemplate(
+            "{{percent}} ({{received}}/{{sent}} received)",
+            {
+              percent: composedValue((sentence: Translator): string => {
+                return formatPercent(
+                  pingResponse.packetLossPercent,
+                  sentence.language,
+                );
+              }),
+              received: composedValue((sentence: Translator): string => {
+                return sentence.formatNumber(pingResponse.packetsReceived);
+              }),
+              sent: composedValue((sentence: Translator): string => {
+                return sentence.formatNumber(pingResponse.packetsSent);
+              }),
+            },
+          )
+        : formatPercent(pingResponse.packetLossPercent, translator.language)
+      : undefined;
+
   return (
     <SummaryView dataTestId="snmp-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(
@@ -103,7 +154,11 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
         />
         <SummaryFact
           title="Response Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         <SummaryFact
           title="Monitored At"
@@ -112,19 +167,57 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.probeMonitorResponse.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {props.probeMonitorResponse.failureCause ? (
           <SummaryFact
             isWide={true}
             title="Error"
-            value={props.probeMonitorResponse.failureCause.toString()}
+            value={
+              <ProbeMessageLine
+                message={props.probeMonitorResponse.failureCause.toString()}
+              />
+            }
           />
         ) : (
           <></>
         )}
       </SummaryFacts>
+
+      {pingResponse && (
+        <SummaryFacts dataTestId="snmp-monitor-ping-facts">
+          <SummaryFact
+            title="ICMP Reachability"
+            value={translator.translateTemplate(
+              isPingReachable ? "Reachable" : "Unreachable",
+            )}
+          />
+          <SummaryFact
+            title="ICMP Response Time"
+            value={
+              isPingReachable &&
+              typeof pingResponse.avgRoundTripTimeInMs === "number" &&
+              Number.isFinite(pingResponse.avgRoundTripTimeInMs)
+                ? formatMilliseconds(
+                    translator,
+                    pingResponse.avgRoundTripTimeInMs,
+                  )
+                : undefined
+            }
+          />
+          <SummaryFact title="Packet Loss" value={pingPacketLossValue} />
+          {showPingError ? (
+            <SummaryFact
+              isWide={true}
+              title="Ping Error"
+              value={<ProbeMessageLine message={pingFailureCause} />}
+            />
+          ) : (
+            <></>
+          )}
+        </SummaryFacts>
+      )}
 
       {(snmpResponse?.interfaces || snmpResponse?.interfaceWalkFailure) && (
         <SnmpInterfacesView
@@ -200,14 +293,16 @@ const SnmpMonitorView: FunctionComponent<ComponentProps> = (
                           <OidBreakingAtDots oid={oidResponse.oid} />
                         </td>
                         <td className="px-4 py-2 text-sm text-gray-500">
-                          {oidResponse.name || "-"}
+                          {oidResponse.name || <TableEmptyValue />}
                         </td>
                         <td
                           className={`px-4 py-2 text-sm text-gray-900 ${SUMMARY_TABLE_VALUE_CLASS_NAME}`}
                         >
-                          {oidResponse.value !== null
-                            ? String(oidResponse.value)
-                            : "-"}
+                          {oidResponse.value !== null ? (
+                            String(oidResponse.value)
+                          ) : (
+                            <TableEmptyValue />
+                          )}
                         </td>
                         <td className="px-4 py-2 text-sm text-gray-500">
                           {oidResponse.type}

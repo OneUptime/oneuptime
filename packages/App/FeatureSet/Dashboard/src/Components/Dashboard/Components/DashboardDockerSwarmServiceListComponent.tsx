@@ -1,8 +1,10 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import DashboardDockerSwarmServiceListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardDockerSwarmServiceListComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -22,6 +24,10 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDockerSwarmServiceListComponent;
@@ -92,7 +98,7 @@ function formatReplicas(r: DockerSwarmResource): string {
       ? Number(r.desiredReplicas)
       : null;
   if (running === null && desired === null) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (desired === null) {
     return `${running ?? 0}`;
@@ -130,7 +136,7 @@ function getServiceRoute(r: DockerSwarmResource): Route | undefined {
 }
 
 function getServiceDisplayName(r: DockerSwarmResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
 function getServiceStatus(r: DockerSwarmResource): {
@@ -218,11 +224,18 @@ function renderServiceRow(r: DockerSwarmResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
       <td className="px-3 py-2 text-xs text-gray-500 capitalize">
-        {(r.serviceMode as string) || "—"}
+        {(r.serviceMode as string) || <TableEmptyValue isSmall={true} />}
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500">{formatReplicas(r)}</td>
+      <td className="px-3 py-2 text-xs text-gray-500">
+        {getValueOrQuietDash(formatReplicas(r), { isSmall: true })}
+      </td>
       <td className="px-3 py-2">
         <span
           className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -235,9 +248,10 @@ function renderServiceRow(r: DockerSwarmResource): ReactElement {
           <span style={{ color: status.textColor }}>{status.text}</span>
         </span>
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {(r.image as string) || "—"}
-      </td>
+      <ResourceListNameCell
+        name={r.image as string}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -247,7 +261,7 @@ function buildServiceTile(r: DockerSwarmResource): HoneycombTile {
   const name: string = getServiceDisplayName(r);
   const status: { text: string; dot: string; textColor: string } =
     getServiceStatus(r);
-  const clusterName: string = (r.dockerSwarmCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.dockerSwarmCluster?.name as string;
 
   return {
     id: id || name,
@@ -257,9 +271,9 @@ function buildServiceTile(r: DockerSwarmResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "Mode", value: (r.serviceMode as string) || "—" },
+        { label: "Mode", value: r.serviceMode as string },
         { label: "Replicas", value: formatReplicas(r) },
-        { label: "Image", value: (r.image as string) || "—" },
+        { label: "Image", value: r.image as string },
         { label: "Cluster", value: clusterName },
       ],
     },
@@ -304,7 +318,10 @@ const DashboardDockerSwarmServiceListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="docker-swarm-resource"
       title={args.title}
-      pluralLabel="services"
+      countLabel={{
+        one: "{{count}} service",
+        other: "{{count}} services",
+      }}
       emptyMessage="No Docker Swarm services found"
       emptyIcon={IconProp.Cube}
       columns={COLUMNS}

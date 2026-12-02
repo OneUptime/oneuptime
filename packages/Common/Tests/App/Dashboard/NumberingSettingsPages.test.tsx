@@ -168,7 +168,7 @@ const PAGES: Array<PageUnderTest> = [
     productCrumb: "Scheduled Maintenance",
     rows: [["Events", "SM-", "SM-42"]],
     description:
-      "The short text in front of scheduled maintenance event numbers, like SM- in SM-42.",
+      "The short text in front of maintenance event numbers, like SM- in SM-42.",
     editDescription:
       "Only new events use the new prefix. Existing ones keep their numbers.",
   },
@@ -1031,8 +1031,8 @@ describe("translations", () => {
     }),
   ];
 
-  test("there are 17 locale files", () => {
-    expect(LOCALE_FILES).toHaveLength(17);
+  test("there are 18 locale files", () => {
+    expect(LOCALE_FILES).toHaveLength(18);
   });
 
   test.each(SHOWN)("%j has a translation in every locale", (text: string) => {

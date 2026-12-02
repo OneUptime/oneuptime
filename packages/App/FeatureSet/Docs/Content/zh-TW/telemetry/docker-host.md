@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必要 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
-| `ONEUPTIME_SERVICE_TOKEN` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `DOCKER_HOST_NAME` | 否 | 主機在 OneUptime 中的名稱。預設為 `docker-host`，因此請為每台主機設定自己的名稱。 |
 | `DOCKER_API_VERSION` | 否 | 代理程式使用的 Docker Engine API 版本。預設為空：代理程式會與常駐程式協商版本，因此從 20.10 起的每個 Docker Engine 都能使用。僅在需要固定某個版本時才設定它（請參閱 [疑難排解](#疑難排解)）。 |
+| `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` | 否 | 你自己的 Collector operators，每個都以 JSON 形式提供，用於代理程式讀取不了的日誌格式。請參閱 [讀取自訂日誌格式](#讀取自訂日誌格式)。 |
 
 若要變更某個值，請移除代理程式並重新執行其指令（Docker CLI），或編輯 `docker-compose.yml` 並執行 `docker compose up -d`（Docker Compose）。
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | 容器指標 | 每個容器每 30 秒一次：CPU（用量、百分比、節流）、記憶體（用量、限制、百分比）、網路和區塊 I/O、執行時間、重新啟動次數和處理程序數。 |
 | 容器日誌 | 每個容器的 stdout 和 stderr，來自其 `json-file` 日誌檔案。 |
 
-每個容器的指標和日誌都會歸入一個以該容器命名的服務下。每一行日誌的嚴重性取自它所寫明的等級，例如 `[ERROR]`、`level=warn` 或 `{"level":"info"}`；沒有寫明等級的行則採用其所在串流的嚴重性：stderr 為 `ERROR`，stdout 為 `INFO`。以空白或右括號開頭的行會併入前一行，因此堆疊追蹤會以單一記錄送達。代理程式自身的日誌不會被收集。
+每個容器的指標和日誌都會歸入一個以該容器命名的服務下。每一行日誌的嚴重性取自它所寫明的等級，例如 `[ERROR]`、`level=warn` 或 `{"level":"info"}`，例外的 traceback 視為 `ERROR`。沒有寫明等級的行在 stdout 上為 `INFO`，而在程式寫入各個等級診斷訊息的 stderr 上沒有嚴重性。以空白或右括號開頭的行會併入前一行，因此堆疊追蹤會以單一記錄送達。代理程式自身的日誌不會被收集。
 
 [Docker 監控](/docs/monitor/docker-monitor#收集的指標) 列出了每個指標及其意義。
 
@@ -202,6 +203,33 @@ services:
 
 然後重新啟動 Docker 並重新建立容器。容器會一直使用建立時的日誌驅動程式，因此只重新啟動它是不夠的。
 
+## 讀取自訂日誌格式
+
+代理程式能讀取大多數程式所寫格式中的等級。對於它讀取不了的格式，例如公司內部的格式，最多可以給它五個你自己的 Collector operators，每個都以 JSON 形式寫在 `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` 中。它們會作用於每一行容器日誌，時機是在代理程式讀取其容器和串流之後，在讀取該行的等級之前。若要設定某一行的等級，請將它以代理程式能讀取的字詞寫入 `attributes.severity_text`，例如 `ERROR`、`warn` 或 `critical`，並把該行交給代理程式的第一步 `severity-router`。自行設定嚴重性的 operator（例如 `severity_parser`）的結果會被覆寫：代理程式會在你的 operators 之後讀取每一行的等級。
+
+對於 `<<E>> payment failed` 這樣以字母表示等級的行：
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+Collector 遇到無法建置的 operator 時不會啟動，因此請在代理程式執行它們之前先檢查：
+
+- 帶著這些變數執行 `install.sh` 時，它會先用 Collector 自己的 `validate` 檢查它們，然後才變更你現有的代理程式。如果 Collector 拒絕它們，指令碼會停止並顯示 Collector 的訊息，你的代理程式則會繼續執行。
+- 使用 Docker Compose 時，將它們寫入 `docker-compose.yml` 旁邊的 `.env`，每個值都用單引號括起來，然後執行 `docker compose up -d`。`oneuptime-docker-agent-config-check` 服務會先執行同樣的檢查，只有檢查通過，代理程式才會啟動。
+- 使用 Docker CLI 時，請自己執行檢查，帶上代理程式的其他變數，然後用同樣的 `-e` 旗標啟動代理程式：
+
+```bash
+docker run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e DOCKER_HOST_NAME="my-docker-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Kubernetes 代理程式](/docs/telemetry/kubernetes-agent#讀取自訂日誌格式) 說明了範例中的 operators，Kubernetes 代理程式也接受這些 operators。
+
 ## 升級代理程式
 
 當代理程式比你的 OneUptime 舊時，主機 **概覽** 上的 **代理程式版本** 旁邊會出現警告標誌。選取該標誌即可看到這些指令。
@@ -243,7 +271,7 @@ docker compose down
 
 ## AI 代理程式
 
-上面的指令和 Compose 檔案、Docker 代理程式的 [`install.sh`](https://oneuptime.com/install/docker-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml)，都會執行 **Docker AI 代理程式**：第二個容器 `oneuptime-docker-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`），它會在 OneUptime AI 調查此主機上的事件或警示時，執行 OneUptime AI 要求的唯讀 `docker` 指令——`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`——而且只有在你允許時才會套用修正，例如重新啟動指定的容器。它會讀取與 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN` 和 `DOCKER_HOST_NAME`，因此它服務的正是這台主機，並會出現在 OneUptime 中該主機的 **AI 代理程式** 頁面上。
+上面的指令和 Compose 檔案、Docker 代理程式的 [`install.sh`](https://oneuptime.com/install/docker-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml)，都會執行 **Docker AI 代理程式**：第二個容器 `oneuptime-docker-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`），它會在 OneUptime AI 調查此主機上的事件或警示時，執行 OneUptime AI 要求的唯讀 `docker` 指令——`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`、`docker stats --no-stream`——而且只有在你允許時才會套用修正，例如重新啟動指定的容器。它會讀取與 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_HOST_NAME`，因此它服務的正是這台主機，並會出現在 OneUptime 中該主機的 **AI 代理程式** 頁面上。
 
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該主機上的事件和警示，主機的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - 除非你以 `ONEUPTIME_AI_ALLOW_WRITES=true` 啟動它，否則它是唯讀的；`ONEUPTIME_AI_WRITE_TARGETS`（例如 `web-*,api-*`）會限制修正可以觸及哪些容器。啟動時也要帶上 `ONEUPTIME_AI_FIXES`，以指定修正的執行方式——`ask-for-approval`（由人逐一核准）、`automatic` 或 `bypass-approval`——AI 代理程式頁面會以唯讀方式顯示它（[由代理程式設定的 AI 可以執行的操作](/docs/ai/infrastructure-ai-agents#ai-可以做什麼由代理程式設定)）。
@@ -281,7 +309,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details 主機顯示為已中斷
 1. 檢查代理程式是否正在執行：`docker ps --filter name=oneuptime-docker-agent`
 2. 在它的日誌中尋找錯誤：`docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. 檢查 `ONEUPTIME_URL` 和 `ONEUPTIME_SERVICE_TOKEN`：金鑰必須是有效且未被停用的擷取金鑰。
+3. 檢查 `ONEUPTIME_URL` 和 `ONEUPTIME_INGESTION_KEY`：金鑰必須是有效且未被停用的擷取金鑰。
 4. 檢查主機能否透過網路連線到你的 OneUptime URL。
 :::
 
@@ -296,7 +324,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::
 
 :::details Container Restart Loop 從不觸發，或漏掉重新啟動
-舊版代理程式不會傳送 `container.restarts.increase`，也就是自它上一次對每個容器取樣以來的重新啟動次數，範本會把它們相加。[升級代理程式](#升級代理程式)：從它對每個容器的第二次取樣起，每次重新啟動都會計入。升級之前用該範本建立的監控器讀取的則是 `container.restarts` 在每分鐘內成長了多少，會漏掉迴圈中大約一半的重新啟動：請刪除它，再用範本重新建立。
+舊版代理程式不會傳送 `container.restarts.increase`，也就是自它上一次對每個容器取樣以來的重新啟動次數，範本會把它們相加。[升級代理程式](#升級代理程式)：從它對每個容器的第二次取樣起，每次重新啟動都會計入。升級之前用該範本建立的監測器讀取的則是 `container.restarts` 在每分鐘內成長了多少，會漏掉迴圈中大約一半的重新啟動：請刪除它，再用範本重新建立。
 :::
 
 :::details 指標有送達，但沒有容器日誌

@@ -1,4 +1,7 @@
 import PageMap from "../../Utils/PageMap";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import ConnectedWorkspaces, {
   WORKSPACE_TYPES,
@@ -13,11 +16,11 @@ import {
 import Route from "Common/Types/API/Route";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import ProviderLogoImage from "Common/UI/Components/ProviderLogo/ProviderLogoImage";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { getArrowOn } from "Common/Types/DirectionArrow";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -43,7 +46,7 @@ export interface WorkspaceTileProps {
 export const WorkspaceConnectionTile: FunctionComponent<WorkspaceTileProps> = (
   props: WorkspaceTileProps,
 ): ReactElement => {
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
   const copy: WorkspaceConnectionCopy =
     WORKSPACE_CONNECTION_COPY[props.workspaceType];
 
@@ -66,20 +69,15 @@ export const WorkspaceConnectionTile: FunctionComponent<WorkspaceTileProps> = (
           <span className="text-sm font-medium text-gray-900">
             {translateString(copy.name)}
           </span>
-          <span
-            data-testid={`workspace-connection-status-${props.workspaceType}`}
-            className={
-              props.isConnected
-                ? "inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"
-                : "inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200"
-            }
-          >
-            {translateString(
+          <Pill
+            text={
               props.isConnected
                 ? WORKSPACE_CONNECTIONS_PAGE_COPY.connected
-                : WORKSPACE_CONNECTIONS_PAGE_COPY.notConnected,
-            )}
-          </span>
+                : WORKSPACE_CONNECTIONS_PAGE_COPY.notConnected
+            }
+            tone={props.isConnected ? PillTone.Success : PillTone.Neutral}
+            dataTestId={`workspace-connection-status-${props.workspaceType}`}
+          />
         </div>
         <div className="mt-1 text-sm text-gray-500">
           {translateString(copy.description)}
@@ -88,7 +86,7 @@ export const WorkspaceConnectionTile: FunctionComponent<WorkspaceTileProps> = (
           to={RouteUtil.populateRouteParams(RouteMap[actionPage] as Route)}
           className="mt-2 inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-700"
         >
-          {`${translateString(actionTitle)} →`}
+          {`${translateString(actionTitle)} ${getArrowOn(language)}`}
         </Link>
       </div>
     </li>
@@ -146,7 +144,7 @@ const WorkspaceConnectionsOverview: FunctionComponent<ComponentProps> = (
       />
     );
   } else {
-    body = <ComponentLoader />;
+    body = <TableSkeleton rows={3} />;
   }
 
   return (

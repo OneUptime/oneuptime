@@ -1,6 +1,6 @@
 # Data Observability
 
-Data Observability watches the tables your company relies on, in PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks and Athena, and tells you when their data is late, missing, wrong or broken, before the people who use it notice. It learns each table's rhythm on its own, reads each database's catalog so that no value leaves it, and ties every data problem to the pipeline run, the deploy or the upstream table behind it.
+Data Observability watches the tables your company relies on, in PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena and Microsoft Dataverse, and tells you when their data is late, missing, wrong or broken, before the people who use it notice. It learns each table's rhythm on its own, reads each database's catalog so that no value leaves it, and ties every data problem to the pipeline run, the deploy or the upstream table behind it.
 
 It answers four questions:
 
@@ -37,7 +37,7 @@ flowchart TB
 - **Nothing to configure per table.** Rhythms, schedules and usual run times are learned from what each table and pipeline does, and a monitor recommended for a database covers every table in it, including ones created later.
 - **One issue per cause.** An alert whose upstream table, pipeline or database already has an alert open joins that alert as its consequence, already acknowledged, so a broken load pages once.
 - **Every alert explains itself.** It ranks the likely cause, says what depends on the table and who owns it, and learns from what you say about it: mark one **Not an Issue** and the same thing stays quiet next time.
-- **OneUptime AI knows your data.** Investigations of data alerts start from the table's writers, runs and upstream tables; Ask AI, Slack, Microsoft Teams and AI agents can ask whether a table is fresh; and a check can be written from a sentence. See [OneUptime AI and the API](/docs/data-observability/ai-and-api).
+- **OneUptime AI knows your data.** Investigations of data alerts start from the table's writers, runs and lineage; Ask AI, Slack, Microsoft Teams and AI agents can ask whether a table is fresh and what it is built from; and a check can be written from a sentence. See [OneUptime AI and the API](/docs/data-observability/ai-and-api).
 
 ## Before you begin
 
@@ -49,16 +49,22 @@ flowchart TB
 :::steps
 ### Connect a database
 
-Open **Data Observability**, go to **Databases** and choose **Connect a Database**. Pick the engine, and give a read-only connection string, or the name of the environment variable your probe reads it from. [Connect a Database](/docs/data-observability/connect) shows each engine's login.
+Open **Data Observability** and choose **Connect a Database**, on the **Overview** or on **Databases**. Pick the engine, and give a read-only connection string, or the name of the environment variable your probe reads it from. [Connect a Database](/docs/data-observability/connect) shows each engine's login.
 
-### See its tables
+### Turn on its recommended alerts
+
+A database you connect opens on its **Recommended Alerts**, because nobody hears of its tables until some are on. Add the ones you want: a table that is late, one whose rows fall sharply or run unusually low, one whose columns change, and a database that stops reporting. Each is an ordinary monitor: on-call, owners, maintenance windows and status pages work as for any other.
+
+### Read the Overview
 
 Within five minutes its tables appear under **Tables**, each with its rows, size and when it last changed. Its freshness is known once a table has changed twice: **Fresh** while it keeps its rhythm, **Late** once it misses it.
 
-### Add the recommended alerts
-
-On **Databases**, choose **Recommended Alerts** for the database, and add the ones you want: a table that is late, one whose rows fall sharply or run unusually low, one whose columns change, and a database that stops reporting. Each is an ordinary monitor: on-call, owners, maintenance windows and status pages work as for any other.
+The **Overview** then says what needs someone now, worst first: a database that could not be read, a pipeline run that failed or is late, a check that is failing or could not run, a reconciliation that drifted, and a late data product or table. Each says who owns it and whether its alert is open, or that nobody is told because its database has no alert on, and opens the page where it is put right. Until the project is set up, the **Overview** lists the steps left: alerts on every database, owners for the tables, a check, and your pipeline runs. The number beside **Overview** in the menu counts what needs someone, and **Issues**, under it, lists every one, a page at a time, filtered by kind, database, owner (or **No owner**) and whether an alert is open. Each count on the **Overview** opens its list: **Needs Attention** opens **Issues**, **Late Tables** opens **Tables** showing only the late ones, and **Failing Checks** opens **Checks** showing only the failing ones.
 :::
+
+## Where things are
+
+The menu follows the questions you ask of your data. Its first section holds the everyday pages: **Overview**, **Issues**, **Tables**, **Pipelines**, **Schema Changes**, **Databases** and **Storage Paths**. **Quality** holds the rules the data must keep, **Checks** and **Reconciliations**, and **Usage** who relies on it and what it costs: **Data Products**, **BI Dashboards**, **Warehouse Spend** and **Unused Tables**. **Rules** (**Owner Rules** and **Label Rules**), **Help** and **Advanced** (**Settings** and **Dropped Tables**) stay folded until you open them.
 
 ## What it costs
 
@@ -74,5 +80,5 @@ A self-hosted OneUptime pays nothing for tables.
 - [Checks and Reconciliations](/docs/data-observability/checks): Rules on a table's values, comparing a table with its copy, and dbt's tests.
 - [Lineage and Pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran and Airbyte, and one issue per cause.
 - [Data Products](/docs/data-observability/data-products): Freshness SLAs for the people who use data, on status pages and as SLOs.
-- [OneUptime AI and the API](/docs/data-observability/ai-and-api): Investigations, a check from a sentence, freshness for AI agents, and every endpoint.
+- [OneUptime AI and the API](/docs/data-observability/ai-and-api): Investigations, a check from a sentence, freshness and lineage for AI agents, and every endpoint.
 :::

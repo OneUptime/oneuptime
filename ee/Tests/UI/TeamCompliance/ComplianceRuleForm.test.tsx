@@ -145,13 +145,13 @@ const METHOD_RULE_TYPES: Array<ComplianceRuleType> = ALL_RULE_TYPES.filter(
  * someone with Manage Billing - not "a project admin", who may not.
  */
 const CALL_NOTE: string =
-  "Call notifications also have to be switched on for the project, or nobody will be reached this way. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Settings.";
+  "Call notifications also have to be switched on for the project, or nobody will be reached this way. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
 const WHATSAPP_NOTE: string =
-  "Members cannot add a WhatsApp number until WhatsApp is switched on for the project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Settings.";
+  "Members cannot add a WhatsApp number until WhatsApp is switched on for the project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
 const CALL_AND_SMS_NOTE: string =
-  "Call and SMS notifications also have to be switched on for the project, or nobody will be reached those ways. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Settings.";
+  "Call and SMS notifications also have to be switched on for the project, or nobody will be reached those ways. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
 const CALL_SMS_AND_TELEGRAM_NOTE: string =
-  "Call, SMS and Telegram notifications also have to be switched on for the project, or nobody will be reached those ways. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Settings.";
+  "Call, SMS and Telegram notifications also have to be switched on for the project, or nobody will be reached those ways. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
 const PAUSED_NOTE: string =
   "This rule is saved paused: it is listed but nobody is checked against it until you turn it on.";
 
@@ -327,6 +327,82 @@ describe("the rule form's fields", () => {
     );
   });
 
+  /*
+   * A server whose admins took the mobile app away (Admin Dashboard >
+   * Settings > Help and Support, #10945): the push device rule says what a
+   * member can register there, a browser, and every other card is as it
+   * was. A server that offers the app, or a call that does not say, keeps
+   * the catalog's sentence.
+   */
+  test("on a server without the mobile app, the push device card names a browser only", () => {
+    const pushCard: (
+      isMobileAppOffered?: boolean,
+    ) => CardSelectOption | undefined = (
+      isMobileAppOffered?: boolean,
+    ): CardSelectOption | undefined => {
+      return getRuleTypeCardOptions(undefined, isMobileAppOffered)
+        .flatMap((group: CardSelectOptionGroup) => {
+          return group.options;
+        })
+        .find((option: CardSelectOption) => {
+          return option.value === ComplianceRuleType.HasNotificationPushMethod;
+        });
+    };
+
+    expect(pushCard(false)?.description).toBe(
+      "Members have a browser registered for push notifications.",
+    );
+    expect(pushCard(true)?.description).toBe(
+      "Members have the mobile app or a browser registered for push notifications.",
+    );
+    expect(pushCard()?.description).toBe(pushCard(true)?.description);
+
+    const others: (isMobileAppOffered: boolean) => Array<unknown> = (
+      isMobileAppOffered: boolean,
+    ): Array<unknown> => {
+      return getRuleTypeCardOptions(undefined, isMobileAppOffered).map(
+        (group: CardSelectOptionGroup) => {
+          return group.options.filter((option: CardSelectOption) => {
+            return (
+              option.value !== ComplianceRuleType.HasNotificationPushMethod
+            );
+          });
+        },
+      );
+    };
+
+    expect(others(false)).toEqual(others(true));
+  });
+
+  test("only the push device rule has a sentence without the app", () => {
+    expect(
+      COMPLIANCE_RULE_DEFINITIONS.filter(
+        (definition: ComplianceRuleDefinition) => {
+          return Boolean(definition.descriptionWithoutApp);
+        },
+      ).map((definition: ComplianceRuleDefinition) => {
+        return definition.ruleType;
+      }),
+    ).toEqual([ComplianceRuleType.HasNotificationPushMethod]);
+  });
+
+  test("the form's rule type picker takes the server's answer", () => {
+    const pickerFor: (isMobileAppOffered: boolean) => unknown = (
+      isMobileAppOffered: boolean,
+    ): unknown => {
+      return getComplianceRuleFormFields(
+        undefined,
+        undefined,
+        isMobileAppOffered,
+      ).find((field: ModelField<TeamComplianceSetting>) => {
+        return Boolean(field.field && "ruleType" in field.field);
+      })?.cardSelectOptions;
+    };
+
+    expect(pickerFor(false)).toEqual(getRuleTypeCardOptions(undefined, false));
+    expect(pickerFor(true)).toEqual(getRuleTypeCardOptions(undefined, true));
+  });
+
   test("each card says what the catalog says", () => {
     for (const group of getRuleTypeCardOptions()) {
       for (const option of group.options) {
@@ -399,7 +475,7 @@ describe("the rule form's fields", () => {
         return option.label;
       }),
     ).toEqual([
-      "Call",
+      "Call (phone call)",
       "SMS",
       "Push notification",
       "Email",
@@ -989,7 +1065,7 @@ describe("the live preview", () => {
   ])(
     "switched off, %s reaches nobody - and the note says so",
     (channel: ComplianceNotificationChannel, label: string) => {
-      const note: string = `${label} notifications also have to be switched on for the project, or nobody will be reached this way. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Settings.`;
+      const note: string = `${label} notifications also have to be switched on for the project, or nobody will be reached this way. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.`;
 
       expect(getProjectSwitchNote(channel)).toBe(note);
       expect(getProjectSwitchNotes([channel])).toEqual([note]);
@@ -1060,15 +1136,15 @@ describe("the live preview", () => {
 
         expect(note.endsWith(getWhoCanTurnOnSentence(pronoun))).toBe(true);
         expect(note).toContain(
-          "A project owner, a Billing Admin or someone with Manage Billing can turn",
+          "A Project Owner, a Billing Admin or someone with Manage Billing can turn",
         );
         expect(note).toContain(
-          "in Project Settings > Notifications > Notification Settings.",
+          "in Project Settings > Notifications > Notification Channels.",
         );
         expect(note.toLowerCase()).not.toContain("project admin");
         expect(note).not.toMatch(/\bPlease enable\b/);
         // The location is said once, at the end - not again in brackets.
-        expect(note.split("Notification Settings").length - 1).toBe(1);
+        expect(note.split("Notification Channels").length - 1).toBe(1);
       }
     },
   );
@@ -1578,6 +1654,16 @@ describe("Slack, Microsoft Teams and Mattermost follow the project's workspaces"
     });
 
     describe("the custom channel follows the server's custom channels", () => {
+      /*
+       * The project's workspaces answered by a stand-in, as the tests above
+       * do: the modal asks for them, and a real request is refused
+       * (Tests/jest.setup.ts, #8731). None are connected - these cases are
+       * about the custom channel alone.
+       */
+      beforeEach(() => {
+        ConnectedWorkspaces.setConnected(PROJECT_ID, []);
+      });
+
       const corpoApp: () => CustomNotificationChannel =
         (): CustomNotificationChannel => {
           const channel: CustomNotificationChannel =

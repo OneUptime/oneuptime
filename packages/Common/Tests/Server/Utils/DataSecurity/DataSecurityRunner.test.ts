@@ -14,6 +14,9 @@ import {
 import * as DatabaseSampler from "../../../../Server/Utils/DataSecurity/Content/DatabaseSampler";
 import * as DatabaseConnectionGuard from "../../../../Server/Utils/DataObservability/DatabaseConnectionGuard";
 import * as ObjectStoreSampler from "../../../../Server/Utils/DataSecurity/Content/ObjectStoreSampler";
+import * as SearchStoreSampler from "../../../../Server/Utils/DataSecurity/Content/SearchStoreSampler";
+import { SearchSamplerContext } from "../../../../Server/Utils/DataSecurity/Content/SearchStoreSampler";
+import { DataStorePostureReadFrom } from "../../../../Types/DataSecurity/DataStorePosture";
 import DataSecurityDiscovery from "../../../../Server/Utils/DataSecurity/DataSecurityDiscovery";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
@@ -27,9 +30,28 @@ import {
   emptyContentScanResult,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityScanTypes";
 import * as TelemetryDataScanner from "../../../../Server/Utils/DataSecurity/Telemetry/TelemetryDataScanner";
+import {
+  CLAIM_DUE_DATA_STORES_FOR_WORKERS_STATEMENT,
+  DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT,
+  DATA_SECURITY_WORKER_CLAIM_IN_HOURS,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityWorkerClaim";
+import {
+  MAX_TELEMETRY_STORES_NOT_SCANNED,
+  PROJECT_TELEMETRY_SCANNABLE_STATEMENT,
+  TELEMETRY_STORES_NOT_SCANNED_STATEMENT,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityTelemetryScanRule";
+import { SubscriptionStatusUtil } from "../../../../Types/Billing/SubscriptionStatus";
 import * as TelemetryScrubCoverage from "../../../../Server/Utils/DataSecurity/Telemetry/TelemetryScrubCoverage";
+import {
+  CONTENT_SCAN_MODEL_TIME_IN_MS,
+  TELEMETRY_SCAN_MODEL_TIME_IN_MS,
+  TELEMETRY_STORE_MODEL_TIME_IN_MS,
+} from "../../../../Server/Utils/DataSecurity/Model/ModelBudget";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
-import { EncryptionSecret } from "../../../../Server/EnvironmentConfig";
+import {
+  EncryptionSecret,
+  IsBillingEnabled,
+} from "../../../../Server/EnvironmentConfig";
 import { deriveFingerprintKey } from "../../../../Server/Utils/DataSecurity/Fingerprint";
 import CloudConnectionService from "../../../../Server/Services/CloudConnectionService";
 import DataSecurityCustomDataTypeService from "../../../../Server/Services/DataSecurityCustomDataTypeService";
@@ -46,7 +68,6 @@ import DataSecurityScan from "../../../../Models/DatabaseModels/DataSecurityScan
 import DataSecuritySetting from "../../../../Models/DatabaseModels/DataSecuritySetting";
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import DataStoreFinding from "../../../../Models/DatabaseModels/DataStoreFinding";
-import Includes from "../../../../Types/BaseDatabase/Includes";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
@@ -58,6 +79,8 @@ import DataSensitivity from "../../../../Types/DataSecurity/DataSensitivity";
 import {
   DataStoreKind,
   DataStoreProvider,
+  TELEMETRY_DATA_STORE_KINDS,
+  WORKER_CLAIMED_DATA_STORE_KINDS,
 } from "../../../../Types/DataSecurity/DataStoreKind";
 import { customDataTypeId } from "../../../../Utils/DataSecurity/CustomDataTypeDetector";
 import { FieldClassification } from "../../../../Utils/DataSecurity/FieldClassifier";
@@ -105,6 +128,16 @@ let azureReaderSpy: jest.SpyInstance;
 let containersSpy: jest.SpyInstance;
 let querySpy: jest.Mock;
 let errorSpy: jest.SpyInstance;
+// What the workers' rule answers for the store a scan was handed.
+let scannableRows: Array<JSONObject>;
+// Answers for the rule's next questions, in turn, before scannableRows.
+let scannableAnswers: Array<Array<JSONObject>>;
+// What the workers' claim hands out.
+let claimRows: Array<JSONObject>;
+// Whether the project's telemetry may be read: a row when it may.
+let projectTelemetryRows: () => Array<JSONObject>;
+// The project's telemetry stores whose content scanning is off, each time asked.
+let telemetryOffRows: () => Array<JSONObject>;
 
 const SETTINGS: CloudConnectionSettings = {
   provider: CloudProvider.AWS,
@@ -178,7 +211,33 @@ beforeEach(() => {
   settingsSpy = jest
     .spyOn(CloudConnectionService, "getConnectorSettings")
     .mockResolvedValue(SETTINGS);
-  querySpy = jest.fn(async () => {
+  scannableRows = [{ _id: STORE_ID.toString() }];
+  scannableAnswers = [];
+  claimRows = [];
+  projectTelemetryRows = (): Array<JSONObject> => {
+    return [{ _id: PROJECT_ID.toString() }];
+  };
+  telemetryOffRows = (): Array<JSONObject> => {
+    return [];
+  };
+  // Each statement answers what its test set; anything else is an account read.
+  querySpy = jest.fn(async (sql: string) => {
+    if (sql === DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT) {
+      return scannableAnswers.shift() || scannableRows;
+    }
+
+    if (sql === CLAIM_DUE_DATA_STORES_FOR_WORKERS_STATEMENT) {
+      return claimRows;
+    }
+
+    if (sql === PROJECT_TELEMETRY_SCANNABLE_STATEMENT) {
+      return projectTelemetryRows();
+    }
+
+    if (sql === TELEMETRY_STORES_NOT_SCANNED_STATEMENT) {
+      return telemetryOffRows();
+    }
+
     return accountRows;
   });
   jest.spyOn(DataStoreService, "getRepository").mockReturnValue({
@@ -364,9 +423,93 @@ describe("listProjectIds", () => {
       expect(sql).toContain(table);
     }
   });
+
+  /*
+   * So the stores OneUptime keeps for a project's security are declared
+   * without anyone opening Data Security first (#10398): a project whose
+   * Security Events reads something, or whose devices report flows.
+   */
+  test("every project whose Security Events reads something or whose devices report network flows", async () => {
+    querySpy.mockResolvedValue([] as never);
+
+    await DataSecurityRunner.listProjectIds();
+
+    const sql: string = querySpy.mock.calls[0]![0] as unknown as string;
+
+    for (const table of [
+      '"SecurityEventConnection"',
+      '"SecurityLogSource"',
+      '"SecurityTelemetrySource"',
+      '"NetworkDevice"',
+    ]) {
+      expect(sql).toContain(
+        `SELECT DISTINCT "projectId" FROM ${table} WHERE "deletedAt" IS NULL`,
+      );
+    }
+  });
 });
 
 describe("getScanSetup", () => {
+  /*
+   * The names-and-addresses model (#10373): on for content scans unless the
+   * project turned Find Names And Street Addresses off; for the hourly
+   * telemetry scan only when the project turned its telemetry switch on
+   * too, under it. Each with its own budget of model time.
+   */
+  describe("the names-and-addresses model", () => {
+    async function modelOf(
+      scope: "content" | "telemetry" | "none",
+    ): Promise<ContentScanOptions["model"]> {
+      return (
+        await DataSecurityRunner.getScanSetup(PROJECT_ID, undefined, scope)
+      ).options.model;
+    }
+
+    test("a content scan reads free text with it by default, within the content scan's two minutes", async () => {
+      setting = new DataSecuritySetting();
+
+      const model: ContentScanOptions["model"] = await modelOf("content");
+
+      expect(model).toBeDefined();
+      expect(model!.budget.limitInMs).toBe(CONTENT_SCAN_MODEL_TIME_IN_MS);
+    });
+
+    test("a project that turned it off scans content without it", async () => {
+      setting.isModelScanEnabled = false;
+
+      expect(await modelOf("content")).toBeUndefined();
+    });
+
+    test("the hourly telemetry scan reads without it until the project turns telemetry on", async () => {
+      setting = new DataSecuritySetting();
+
+      expect(await modelOf("telemetry")).toBeUndefined();
+
+      setting.isTelemetryModelScanEnabled = true;
+
+      const model: ContentScanOptions["model"] = await modelOf("telemetry");
+
+      expect(model).toBeDefined();
+      expect(model!.budget.limitInMs).toBe(TELEMETRY_SCAN_MODEL_TIME_IN_MS);
+      expect(model!.budget.storeLimitInMs).toBe(
+        TELEMETRY_STORE_MODEL_TIME_IN_MS,
+      );
+    });
+
+    test("the telemetry switch does nothing while the switch above it is off", async () => {
+      setting.isModelScanEnabled = false;
+      setting.isTelemetryModelScanEnabled = true;
+
+      expect(await modelOf("telemetry")).toBeUndefined();
+    });
+
+    test("a configuration read never has it", async () => {
+      setting = new DataSecuritySetting();
+
+      expect(await modelOf("none")).toBeUndefined();
+    });
+  });
+
   test("a scan's limits are the project's, with sensible defaults where it set none", async () => {
     setting.maxObjectsPerScan = 500;
     setting.maxBytesPerObject = 4096;
@@ -523,36 +666,53 @@ describe("getScanSetup", () => {
 });
 
 describe("claimDueStores", () => {
-  test("claims the scannable stores that are due and no probe scans, holding each for an hour first", async () => {
-    const due: DataStore = new DataStore(STORE_ID);
-    due.projectId = PROJECT_ID;
-    const orphan: DataStore = new DataStore(ObjectID.generate());
-    const findSpy: jest.SpyInstance = jest
-      .spyOn(DataStoreService, "findBy")
-      .mockResolvedValue([due, orphan] as never);
-    const holdSpy: jest.SpyInstance = jest
-      .spyOn(DataStoreService, "updateColumnsByIdWithoutHooks")
-      .mockResolvedValue(undefined as never);
+  test("claims in one statement the stores a worker may scan, holding each for an hour, the longest overdue first", async () => {
+    const other: ObjectID = ObjectID.generate();
+    claimRows = [
+      { _id: STORE_ID.toString(), projectId: PROJECT_ID.toString() },
+      { _id: other.toString(), projectId: PROJECT_ID.toString() },
+      // A row that is not ids is never handed on.
+      { _id: "not-an-id", projectId: PROJECT_ID.toString() },
+    ];
+    const findSpy: jest.SpyInstance = jest.spyOn(DataStoreService, "findBy");
+    const holdSpy: jest.SpyInstance = jest.spyOn(
+      DataStoreService,
+      "updateColumnsByIdWithoutHooks",
+    );
 
     const claimed: Array<{ projectId: ObjectID; dataStoreId: ObjectID }> =
       await DataSecurityRunner.claimDueStores(50);
 
     expect(
-      claimed.map((store: { dataStoreId: ObjectID }) => {
-        return store.dataStoreId.toString();
+      claimed.map((store: { projectId: ObjectID; dataStoreId: ObjectID }) => {
+        return [store.projectId.toString(), store.dataStoreId.toString()];
       }),
-    ).toEqual([STORE_ID.toString()]);
+    ).toEqual([
+      [PROJECT_ID.toString(), STORE_ID.toString()],
+      [PROJECT_ID.toString(), other.toString()],
+    ]);
 
-    const findBy: { query: JSONObject; limit: number; props: JSONObject } =
-      findSpy.mock.calls[0]![0];
+    // The claim is the statement, which holds the stores itself.
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(querySpy.mock.calls[0]![0]).toBe(
+      CLAIM_DUE_DATA_STORES_FOR_WORKERS_STATEMENT,
+    );
+    expect(querySpy.mock.calls[0]![1]).toEqual([
+      NOW,
+      [...WORKER_CLAIMED_DATA_STORE_KINDS],
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      50,
+      new Date(
+        NOW.getTime() + DATA_SECURITY_WORKER_CLAIM_IN_HOURS * HOUR_IN_MS,
+      ),
+    ]);
+    expect(DATA_SECURITY_WORKER_CLAIM_IN_HOURS).toBe(1);
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(holdSpy).not.toHaveBeenCalled();
+  });
 
-    expect(findBy.limit).toBe(50);
-    expect(findBy.props).toEqual({ isRoot: true });
-    expect(findBy.query["isArchived"]).toBe(false);
-    expect(findBy.query["isContentScanEnabled"]).toBe(true);
-    expect(
-      ((findBy.query["kind"] as Includes).values as Array<string>).sort(),
-    ).toEqual(
+  test("the kinds it claims are the ones a worker samples: SQL Server, Elasticsearch and OpenSearch among them", () => {
+    expect([...WORKER_CLAIMED_DATA_STORE_KINDS].sort()).toEqual(
       [
         DataStoreKind.AwsS3Bucket,
         DataStoreKind.AzureStorageAccount,
@@ -561,24 +721,299 @@ describe("claimDueStores", () => {
         DataStoreKind.PostgreSql,
         DataStoreKind.MySql,
         DataStoreKind.SqlServer,
+        DataStoreKind.Elasticsearch,
+        DataStoreKind.OpenSearch,
       ].sort(),
     );
+  });
 
-    const nextScan: RawOperator = findBy.query[
-      "nextContentScanAt"
-    ] as unknown as RawOperator;
+  test("nothing due, or nothing asked for: nothing claimed", async () => {
+    claimRows = [];
 
-    expect(nextScan.getSql("next")).toContain("next <=");
-    expect(nextScan.getSql("next")).toContain("IS NULL");
-    expect(Object.values(nextScan.objectLiteralParameters)).toContainEqual(NOW);
-    expect(
-      (findBy.query["scanProbeId"] as unknown as RawOperator).getSql("probe"),
-    ).toContain("IS NULL");
-    expect(holdSpy).toHaveBeenCalledTimes(1);
-    expect(holdSpy).toHaveBeenCalledWith({
-      id: STORE_ID,
-      data: { nextContentScanAt: new Date(NOW.getTime() + HOUR_IN_MS) },
+    expect(await DataSecurityRunner.claimDueStores(50)).toEqual([]);
+    expect(await DataSecurityRunner.claimDueStores(0)).toEqual([]);
+    // A limit of none never reaches the database.
+    expect(querySpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("scanStore: the workers' rule, asked before any content is read (#8325)", () => {
+  test("a store the rule hands out is read: the rule is asked first, for the store, its project, the kinds a worker samples and the served subscriptions", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
     });
+    connectionOf("content");
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(querySpy.mock.calls[0]![0]).toBe(
+      DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT,
+    );
+    expect(querySpy.mock.calls[0]![1]).toEqual([
+      STORE_ID.toString(),
+      PROJECT_ID.toString(),
+      [...WORKER_CLAIMED_DATA_STORE_KINDS],
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+    ]);
+    expect(querySpy.mock.invocationCallOrder[0]!).toBeLessThan(
+      (DataStoreService.findOneBy as unknown as jest.Mock).mock
+        .invocationCallOrder[0]!,
+    );
+    expect(sampleSpy).toHaveBeenCalledTimes(1);
+    expect(recordScanSpy).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * The rule is SQL (getWorkerContentScannableSql): what makes it refuse is
+   * read condition by condition in DataStoreContentScanSchedule's test, and
+   * run against Postgres in DataStoreProbeClaimPostgres's. Here, what the
+   * scan does when it refuses: for each of these the statement finds no row.
+   */
+  test.each([
+    ["the store's Scan Content switch turned off after the claim"],
+    ["the project's Scan Content switch turned off after the claim"],
+    ["the project suspended, blocked or deleted after the claim"],
+    ["the store archived, or given a scan probe, after the claim"],
+    ["a scan Scan Now queued for a store no claim hands out"],
+  ])("%s: nothing is read, and nothing written", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("content");
+    scannableRows = [];
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(DataStoreService.findOneBy).not.toHaveBeenCalled();
+    expect(
+      DataSecuritySettingService.getOrCreateForProject,
+    ).not.toHaveBeenCalled();
+    expect(CloudConnectionService.findOneBy).not.toHaveBeenCalled();
+    expect(settingsSpy).not.toHaveBeenCalled();
+    expect(awsReaderSpy).not.toHaveBeenCalled();
+    expect(sampleSpy).not.toHaveBeenCalled();
+    expect(sampleDatabaseSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+    expect(recordFailedSpy).not.toHaveBeenCalled();
+  });
+
+  test("a database the rule refuses is never connected to", async () => {
+    storeOf({
+      kind: DataStoreKind.PostgreSql,
+      connectionString: "postgres://reader:x@db.internal/app",
+    });
+    scannableRows = [];
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(
+      DatabaseConnectionGuard.assertDatabaseConnectionAllowed,
+    ).not.toHaveBeenCalled();
+    expect(sampleDatabaseSpy).not.toHaveBeenCalled();
+  });
+
+  test("the rule failing to answer is a failure of the job, before any content is read", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("content");
+    querySpy.mockRejectedValueOnce(new Error("Postgres went away"));
+
+    await expect(
+      DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID),
+    ).rejects.toThrow("Postgres went away");
+    expect(sampleSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * And asked again before anything is written: a scan reads for minutes, 8 for a bucket, and a
+ * switch turned off, or a project suspended, while it read kept its findings and their masked
+ * samples - the window OneUptime issue #8391 closed for a probe's results.
+ */
+describe("scanStore: the workers' rule, asked again before anything is written", () => {
+  function scansAsked(): Array<number> {
+    return querySpy.mock.calls
+      .map((call: Array<unknown>, index: number): number => {
+        return call[0] === DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT
+          ? querySpy.mock.invocationCallOrder[index]!
+          : -1;
+      })
+      .filter((order: number): boolean => {
+        return order >= 0;
+      });
+  }
+
+  function bucket(): ContentScanResult {
+    return {
+      ...emptyContentScanResult(),
+      locations: [
+        {
+          location: "exports/*.csv",
+          locationKind: DataStoreLocationKind.Object,
+          classifications: [classification("email-address")],
+        },
+      ],
+      objectsRead: 4,
+    };
+  }
+
+  test("the normal case: asked before the read and again after it, then written", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("content");
+    sampleSpy.mockResolvedValue(bucket());
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    const asked: Array<number> = scansAsked();
+
+    expect(asked).toHaveLength(2);
+    // Once before the read, once after it and before the write.
+    expect(asked[0]!).toBeLessThan(sampleSpy.mock.invocationCallOrder[0]!);
+    expect(asked[1]!).toBeGreaterThan(sampleSpy.mock.invocationCallOrder[0]!);
+    expect(asked[1]!).toBeLessThan(recordScanSpy.mock.invocationCallOrder[0]!);
+    // The same question both times.
+    expect(
+      querySpy.mock.calls.filter((call: Array<unknown>): boolean => {
+        return call[0] === DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT;
+      }),
+    ).toEqual([
+      [
+        DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT,
+        [
+          STORE_ID.toString(),
+          PROJECT_ID.toString(),
+          [...WORKER_CLAIMED_DATA_STORE_KINDS],
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      ],
+      [
+        DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT,
+        [
+          STORE_ID.toString(),
+          PROJECT_ID.toString(),
+          [...WORKER_CLAIMED_DATA_STORE_KINDS],
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      ],
+    ]);
+    expect(recordScanSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["the store's Scan Content switch turned off while the scan read"],
+    ["the project's Scan Content switch turned off while the scan read"],
+    ["the project suspended, blocked or deleted while the scan read"],
+    ["the store archived, or given a scan probe, while the scan read"],
+  ])(
+    "%s: what it read of the bucket is not written, nor a failure",
+    async () => {
+      storeOf({
+        kind: DataStoreKind.AwsS3Bucket,
+        cloudConnectionId: CONNECTION_ID,
+      });
+      connectionOf("content");
+      sampleSpy.mockImplementation(async (): Promise<ContentScanResult> => {
+        // Turned off while the bucket was read.
+        scannableRows = [];
+        return bucket();
+      });
+
+      await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+      expect(sampleSpy).toHaveBeenCalledTimes(1);
+      expect(recordScanSpy).not.toHaveBeenCalled();
+      expect(recordFailedSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a database whose switch was turned off while it was read: nothing of it written", async () => {
+    storeOf({
+      kind: DataStoreKind.PostgreSql,
+      connectionString: "postgres://reader:x@db.internal/app",
+    });
+    sampleDatabaseSpy.mockImplementation(
+      async (): Promise<ContentScanResult> => {
+        scannableRows = [];
+        return bucket();
+      },
+    );
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(sampleDatabaseSpy).toHaveBeenCalledTimes(1);
+    expect(recordScanSpy).not.toHaveBeenCalled();
+    expect(recordFailedSpy).not.toHaveBeenCalled();
+  });
+
+  test("a scan that would be recorded as skipped, of a store turned off meanwhile: nothing recorded", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("configuration");
+    // Scannable when the scan starts, not when it would write.
+    scannableAnswers = [[{ _id: STORE_ID.toString() }], []];
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(scansAsked()).toHaveLength(2);
+    expect(recordFailedSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("the rule failing to answer after the read: the scan is recorded as failed, and nothing it read is written", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("content");
+    sampleSpy.mockResolvedValue(bucket());
+
+    const answer: (sql: string) => Promise<unknown> =
+      querySpy.getMockImplementation() as (sql: string) => Promise<unknown>;
+    let asked: number = 0;
+
+    querySpy.mockImplementation(async (sql: string): Promise<unknown> => {
+      if (sql === DATA_STORE_SCANNABLE_BY_WORKERS_STATEMENT && ++asked === 2) {
+        throw new Error("Postgres went away");
+      }
+
+      return await answer(sql);
+    });
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(recordScanSpy).not.toHaveBeenCalled();
+    expect(recordFailedSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (recordFailedSpy.mock.calls[0]![0] as { errorMessage: string })
+        .errorMessage,
+    ).toBe("Postgres went away");
+  });
+
+  test("a store turned back on before the write: written as usual", async () => {
+    storeOf({
+      kind: DataStoreKind.AwsS3Bucket,
+      cloudConnectionId: CONNECTION_ID,
+    });
+    connectionOf("content");
+    sampleSpy.mockResolvedValue(bucket());
+    scannableAnswers = [
+      [{ _id: STORE_ID.toString() }],
+      [{ _id: STORE_ID.toString() }],
+    ];
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(recordScanSpy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -645,7 +1080,7 @@ describe("scanStore: what the cloud connection allows", () => {
       startedAt: NOW,
       status: DataSecurityScanStatus.Skipped,
       errorMessage:
-        "Content scanning needs the connection's content permission, or a connection string for a database.",
+        "Content scanning needs the connection's content permission, or a connection string for a store you run.",
     });
   });
 
@@ -787,11 +1222,26 @@ describe("scanStore: what the cloud connection allows", () => {
     });
   });
 
-  test("a SQL Server database is not sampled: its kind is not one Data Security reads the content of", async () => {
+  test("a SQL Server database is sampled with its connection string, as SQL Server (#8322)", async () => {
     storeOf({
       kind: DataStoreKind.SqlServer,
       connectionString: "mssql://reader:x@sql.internal:1433/app",
     });
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    // It was claimed every hour and skipped: "needs ... a connection string".
+    expect(recordFailedSpy).not.toHaveBeenCalled();
+    expect(sampleDatabaseSpy).toHaveBeenCalledTimes(1);
+    expect(sampleDatabaseSpy.mock.calls[0]![0]).toEqual({
+      engine: "sqlserver",
+      connectionString: "mssql://reader:x@sql.internal:1433/app",
+    });
+    expect(scanned()).toEqual(emptyContentScanResult());
+  });
+
+  test("a SQL Server database with no connection string is skipped, and says why", async () => {
+    storeOf({ kind: DataStoreKind.SqlServer });
 
     await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
 
@@ -1382,6 +1832,72 @@ describe("scanTelemetry", () => {
     });
   });
 
+  /*
+   * #9755: each service's metrics are read in turn from where the last scan
+   * stopped, which its metrics store keeps (contentScanState).
+   */
+  test("each service's metrics go on in turn from where its metrics store says the last scan stopped", async () => {
+    const other: ObjectID = new ObjectID(
+      "66666666-6666-4666-8666-666666666666",
+    );
+    const storeOf: (serviceId: ObjectID, state: unknown) => DataStore = (
+      serviceId: ObjectID,
+      state: unknown,
+    ): DataStore => {
+      const store: DataStore = new DataStore(ObjectID.generate());
+      store.serviceId = serviceId;
+      store.contentScanState = state as JSONObject;
+      return store;
+    };
+    const findSpy: jest.SpyInstance = jest
+      .spyOn(DataStoreService, "findBy")
+      .mockResolvedValue([
+        storeOf(SERVICE_ID, {
+          [TelemetryDataScanner.METRIC_ROTATION_CURSOR_STATE_KEY]: 123456,
+          plaintextPasswordFields: [],
+        }),
+        // A store whose scans kept no place yet, and one whose state is not one.
+        storeOf(other, { plaintextPasswordFields: [] }),
+        storeOf(ObjectID.generate(), {
+          [TelemetryDataScanner.METRIC_ROTATION_CURSOR_STATE_KEY]: "123",
+        }),
+      ] as never);
+    const scanSpy: jest.SpyInstance = jest
+      .spyOn(TelemetryDataScanner, "scanProjectTelemetry")
+      .mockResolvedValue([]);
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(findSpy.mock.calls[0]![0]).toMatchObject({
+      query: { projectId: PROJECT_ID, kind: DataStoreKind.TelemetryMetrics },
+      select: { serviceId: true, contentScanState: true },
+      props: { isRoot: true },
+    });
+    expect(scanSpy.mock.calls[0]![0].metricCursors).toEqual(
+      new Map([[SERVICE_ID.toString().toLowerCase(), 123456]]),
+    );
+  });
+
+  test("when the metrics stores cannot be read, every rotation starts again and the scan still runs", async () => {
+    jest
+      .spyOn(DataStoreService, "findBy")
+      .mockRejectedValue(new Error("Postgres went away"));
+    const warnSpy: jest.SpyInstance = jest
+      .spyOn(logger, "warn")
+      .mockImplementation((): void => {});
+    const scanSpy: jest.SpyInstance = jest
+      .spyOn(TelemetryDataScanner, "scanProjectTelemetry")
+      .mockResolvedValue([]);
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(scanSpy.mock.calls[0]![0].metricCursors).toEqual(new Map());
+    expect(warnSpy).toHaveBeenCalledWith(
+      `DataSecurity: could not read where project ${PROJECT_ID.toString()}'s metrics were read up to; each service's turn starts again:`,
+    );
+  });
+
   test("a project that turned telemetry scanning off reads nothing", async () => {
     setting.isTelemetryScanEnabled = false;
     const scanSpy: jest.SpyInstance = jest.spyOn(
@@ -1426,5 +1942,387 @@ describe("scanTelemetry", () => {
       `DataSecurity: could not read the scrub rules of project ${PROJECT_ID.toString()}:`,
     );
     expect(findSpy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * THE TELEMETRY SCAN HONOURS THE SWITCHES THAT TURN IT OFF (#8323, #8325).
+ * It read every service of every project: a store's own Scan Content
+ * switch did nothing, and a suspended project's telemetry was sampled like
+ * any other. What makes the project's statement find no row (a project
+ * not served, telemetry scanning off) is read condition by condition in
+ * DataStoreContentScanSchedule's test and run against Postgres in
+ * DataStoreProbeClaimPostgres's.
+ */
+describe("scanTelemetry: the switches that turn it off", () => {
+  const SERVICE_ID: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+  const OTHER_SERVICE_ID: ObjectID = new ObjectID(
+    "66666666-6666-4666-8666-666666666666",
+  );
+  const OTHER_STORE_ID: ObjectID = new ObjectID(
+    "77777777-7777-4777-8777-777777777777",
+  );
+
+  let scanSpy: jest.SpyInstance;
+  let ensureSpy: jest.SpyInstance;
+
+  function resultOf(
+    serviceId: ObjectID,
+    kind: DataStoreKind,
+  ): TelemetryDataScanner.TelemetryStoreScan {
+    return {
+      serviceId: serviceId.toString(),
+      serviceName: "checkout",
+      kind,
+      result: emptyContentScanResult(),
+    };
+  }
+
+  function switchedOff(serviceId: ObjectID, kind: DataStoreKind): JSONObject {
+    return { storeKey: `telemetry:${serviceId.toString()}:${kind}`, kind };
+  }
+
+  function recordedStores(): Array<string> {
+    return recordScanSpy.mock.calls.map((call: Array<unknown>): string => {
+      return String((call[0] as { dataStoreId: ObjectID }).dataStoreId);
+    });
+  }
+
+  beforeEach(() => {
+    scanSpy = jest
+      .spyOn(TelemetryDataScanner, "scanProjectTelemetry")
+      .mockResolvedValue([
+        resultOf(SERVICE_ID, DataStoreKind.TelemetryLogs),
+        resultOf(OTHER_SERVICE_ID, DataStoreKind.TelemetryLogs),
+      ]);
+    ensureSpy = jest
+      .spyOn(DataSecurityDiscovery, "ensureTelemetryStore")
+      .mockImplementation(async (data: { serviceId: ObjectID }) => {
+        return data.serviceId.toString() === SERVICE_ID.toString()
+          ? STORE_ID
+          : OTHER_STORE_ID;
+      });
+    jest
+      .spyOn(TelemetryScrubCoverage, "getScrubCoverage")
+      .mockResolvedValue({ rules: [] });
+    jest.spyOn(DataStoreFindingService, "findBy").mockResolvedValue([]);
+  });
+
+  test("the normal case: the project is asked about first, then every service is read and written, none left out", async () => {
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    const projectAsks: Array<Array<unknown>> = querySpy.mock.calls.filter(
+      (call: Array<unknown>): boolean => {
+        return call[0] === PROJECT_TELEMETRY_SCANNABLE_STATEMENT;
+      },
+    );
+
+    expect(querySpy.mock.calls[0]![0]).toBe(
+      PROJECT_TELEMETRY_SCANNABLE_STATEMENT,
+    );
+    expect(projectAsks[0]![1]).toEqual([
+      PROJECT_ID.toString(),
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+    ]);
+    // Asked before reading, and again before writing.
+    expect(projectAsks).toHaveLength(2);
+
+    const offAsks: Array<Array<unknown>> = querySpy.mock.calls.filter(
+      (call: Array<unknown>): boolean => {
+        return call[0] === TELEMETRY_STORES_NOT_SCANNED_STATEMENT;
+      },
+    );
+
+    expect(offAsks).toHaveLength(2);
+    expect(offAsks[0]![1]).toEqual([
+      PROJECT_ID.toString(),
+      [...TELEMETRY_DATA_STORE_KINDS],
+      MAX_TELEMETRY_STORES_NOT_SCANNED,
+    ]);
+    expect(
+      (scanSpy.mock.calls[0]![0] as { ownersNotScanned: Map<string, unknown> })
+        .ownersNotScanned.size,
+    ).toBe(0);
+    expect(recordedStores()).toEqual([
+      STORE_ID.toString(),
+      OTHER_STORE_ID.toString(),
+    ]);
+  });
+
+  test("a project that is not served (suspended, blocked, a sample, deleted) or scans no telemetry: nothing is read, nothing made", async () => {
+    projectTelemetryRows = (): Array<JSONObject> => {
+      return [];
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(
+      DataSecuritySettingService.getOrCreateForProject,
+    ).not.toHaveBeenCalled();
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("a project whose telemetry scanning is off: nothing is read, even when the statement is not yet told", async () => {
+    setting.isTelemetryScanEnabled = false;
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("a service whose store turned Scan Content off is handed to the read to leave out, by kind", async () => {
+    telemetryOffRows = (): Array<JSONObject> => {
+      return [
+        switchedOff(SERVICE_ID, DataStoreKind.TelemetryLogs),
+        switchedOff(OTHER_SERVICE_ID, DataStoreKind.TelemetrySessionReplays),
+      ];
+    };
+    scanSpy.mockResolvedValue([
+      resultOf(OTHER_SERVICE_ID, DataStoreKind.TelemetryLogs),
+    ]);
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    const notScanned: Map<DataStoreKind, Set<string>> = (
+      scanSpy.mock.calls[0]![0] as {
+        ownersNotScanned: Map<DataStoreKind, Set<string>>;
+      }
+    ).ownersNotScanned;
+
+    expect(
+      Array.from(notScanned.get(DataStoreKind.TelemetryLogs) || []),
+    ).toEqual([SERVICE_ID.toString()]);
+    expect(
+      Array.from(notScanned.get(DataStoreKind.TelemetrySessionReplays) || []),
+    ).toEqual([OTHER_SERVICE_ID.toString()]);
+    expect(notScanned.has(DataStoreKind.TelemetryTraces)).toBe(false);
+    // The other service's logs, whose store scans, are written.
+    expect(recordedStores()).toEqual([OTHER_STORE_ID.toString()]);
+  });
+
+  test("a result for a switched-off store is never written, should a read return one", async () => {
+    telemetryOffRows = (): Array<JSONObject> => {
+      return [switchedOff(SERVICE_ID, DataStoreKind.TelemetryLogs)];
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+    expect(recordedStores()).toEqual([OTHER_STORE_ID.toString()]);
+  });
+
+  test("only that kind of the service is left out: its other stores are written", async () => {
+    telemetryOffRows = (): Array<JSONObject> => {
+      return [switchedOff(SERVICE_ID, DataStoreKind.TelemetryLogs)];
+    };
+    scanSpy.mockResolvedValue([
+      resultOf(SERVICE_ID, DataStoreKind.TelemetryLogs),
+      resultOf(SERVICE_ID, DataStoreKind.TelemetryTraces),
+    ]);
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(recordScanSpy).toHaveBeenCalledTimes(1);
+    expect(ensureSpy.mock.calls[0]![0]).toMatchObject({
+      kind: DataStoreKind.TelemetryTraces,
+    });
+  });
+
+  test("a store's switch turned off while the scan read: what it read of that service is not written", async () => {
+    let asked: number = 0;
+    telemetryOffRows = (): Array<JSONObject> => {
+      asked++;
+      return asked === 1
+        ? []
+        : [switchedOff(SERVICE_ID, DataStoreKind.TelemetryLogs)];
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(asked).toBe(2);
+    expect(recordedStores()).toEqual([OTHER_STORE_ID.toString()]);
+  });
+
+  test("the project suspended, or its telemetry scanning turned off, while the scan read: nothing is written", async () => {
+    let asked: number = 0;
+    projectTelemetryRows = (): Array<JSONObject> => {
+      asked++;
+      return asked === 1 ? [{ _id: PROJECT_ID.toString() }] : [];
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("which stores turned scanning off cannot be read: nothing is read, rather than one a person turned off", async () => {
+    telemetryOffRows = (): Array<JSONObject> => {
+      throw new Error("Postgres went away");
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      `DataSecurity: could not read which telemetry stores of project ${PROJECT_ID.toString()} turned content scanning off; its telemetry is not scanned this time:`,
+    );
+  });
+
+  test("they cannot be read again before writing: nothing is written", async () => {
+    let asked: number = 0;
+    telemetryOffRows = (): Array<JSONObject> => {
+      asked++;
+
+      if (asked > 1) {
+        throw new Error("Postgres went away");
+      }
+
+      return [];
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("more switched-off stores than one read takes: nothing is read, as the scan cannot tell which to leave out", async () => {
+    telemetryOffRows = (): Array<JSONObject> => {
+      return Array.from(
+        { length: MAX_TELEMETRY_STORES_NOT_SCANNED },
+        (): JSONObject => {
+          return switchedOff(ObjectID.generate(), DataStoreKind.TelemetryLogs);
+        },
+      );
+    };
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+
+  test("a scan that found nothing asks nothing more and writes nothing", async () => {
+    scanSpy.mockResolvedValue([]);
+
+    await DataSecurityRunner.scanTelemetry(PROJECT_ID);
+
+    expect(
+      querySpy.mock.calls.filter((call: Array<unknown>): boolean => {
+        return call[0] === TELEMETRY_STORES_NOT_SCANNED_STATEMENT;
+      }),
+    ).toHaveLength(1);
+    expect(recordScanSpy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A search cluster you run (#11140): read over its HTTP API, every request
+ * guarded as a data source's is - never through the database guard, which
+ * reads a driver's hosts - and asked how exposed it is from where the
+ * workers run: over the internet on OneUptime Cloud, inside a network on a
+ * OneUptime someone hosts.
+ */
+describe("scanStore: a search cluster you run", () => {
+  test.each([DataStoreKind.Elasticsearch, DataStoreKind.OpenSearch])(
+    "%s is read over its HTTP API, and what it found - its posture with it - is written",
+    async (kind: DataStoreKind) => {
+      const searchSpy: jest.SpyInstance = jest
+        .spyOn(SearchStoreSampler, "sampleSearchStore")
+        .mockImplementation(async (): Promise<ContentScanResult> => {
+          return {
+            ...emptyContentScanResult(),
+            objectsRead: 2,
+            posture: {
+              readAt: NOW.toISOString(),
+              readFrom: DataStorePostureReadFrom.Network,
+              anonymousRead: false,
+            },
+          };
+        });
+
+      storeOf({
+        kind,
+        connectionString: "https://reader:x@search.internal:9200",
+      });
+
+      await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+      expect(searchSpy).toHaveBeenCalledTimes(1);
+
+      const [store, , context] = searchSpy.mock.calls[0] as [
+        { kind: string; connectionString: string },
+        unknown,
+        SearchSamplerContext,
+      ];
+
+      expect(store).toEqual({
+        kind,
+        connectionString: "https://reader:x@search.internal:9200",
+      });
+      expect(typeof context.transport).toBe("function");
+      expect(context.readFrom).toBe(
+        IsBillingEnabled
+          ? DataStorePostureReadFrom.Internet
+          : DataStorePostureReadFrom.Network,
+      );
+      expect(sampleDatabaseSpy).not.toHaveBeenCalled();
+      expect(
+        DatabaseConnectionGuard.assertDatabaseConnectionAllowed,
+      ).not.toHaveBeenCalled();
+      expect(recordScanSpy).toHaveBeenCalledTimes(1);
+      expect(
+        (
+          (recordScanSpy.mock.calls[0]![0] as { result: ContentScanResult })
+            .result.posture as JSONObject
+        )["anonymousRead"],
+      ).toBe(false);
+    },
+  );
+
+  test("without a connection string: skipped, saying what it needs", async () => {
+    const searchSpy: jest.SpyInstance = jest.spyOn(
+      SearchStoreSampler,
+      "sampleSearchStore",
+    );
+
+    storeOf({ kind: DataStoreKind.Elasticsearch });
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(skippedWith()["errorMessage"]).toBe(
+      "Content scanning needs the connection's content permission, or a connection string for a store you run.",
+    );
+  });
+
+  test("a cluster that cannot be reached is a failed scan with its reason", async () => {
+    jest
+      .spyOn(SearchStoreSampler, "sampleSearchStore")
+      .mockRejectedValue(
+        new Error("Could not connect to the cluster: Connection Refused."),
+      );
+
+    storeOf({
+      kind: DataStoreKind.OpenSearch,
+      connectionString: "https://reader:x@search.internal:9200",
+    });
+
+    await DataSecurityRunner.scanStore(PROJECT_ID, STORE_ID);
+
+    expect(recordFailedSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (recordFailedSpy.mock.calls[0]![0] as { errorMessage: string })
+        .errorMessage,
+    ).toBe("Could not connect to the cluster: Connection Refused.");
+    expect(recordScanSpy).not.toHaveBeenCalled();
   });
 });

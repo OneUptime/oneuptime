@@ -1,11 +1,11 @@
 import Log from "Common/Models/AnalyticsModels/Log";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Icon from "Common/UI/Components/Icon/Icon";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI, {
@@ -50,6 +50,7 @@ import {
   mergePodLogReads,
 } from "../../../Utils/TracePodLogs";
 import ExceptionSegmentedControl from "../../Exceptions/ExceptionSegmentedControl";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   podEntityKey: string;
@@ -257,7 +258,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
           {line.log.body?.toString() || ""}
         </span>
         <span
-          className="flex-none tabular-nums text-gray-400"
+          className="flex-none tabular-nums text-gray-500"
           title={
             Number.isFinite(timeUnixNano)
               ? OneUptimeDate.getLocalTimeString(
@@ -277,7 +278,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
     if (isLoading || readKey !== shownReadKey) {
       return (
         <div className="flex h-16 items-center justify-center">
-          <ComponentLoader />
+          <TableSkeleton rows={2} hasHeader={false} />
         </div>
       );
     }
@@ -288,7 +289,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
           className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
           role="alert"
         >
-          {error}
+          <ErrorInSentence message={error} showWhereToLook={true} />
         </div>
       );
     }
@@ -309,11 +310,11 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
               key={group.position}
               data-testid={`span-pod-logs-${group.position}`}
             >
-              <h5 className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+              <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
                 {getPodLogGroupTitle(translator, group.position)}
               </h5>
               {group.position === "before" && result.isBeforeCut && (
-                <p className="mb-1 text-[11px] text-gray-400">
+                <p className="mb-1 text-xs text-gray-500">
                   {describePodLogCut({ translator, part: "before" })}
                 </p>
               )}
@@ -328,7 +329,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
           );
         })}
         {result.isAfterCut && (
-          <p className="text-[11px] text-gray-400">
+          <p className="text-xs text-gray-500">
             {describePodLogCut({ translator, part: "fromStart" })}
           </p>
         )}
@@ -342,7 +343,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
         <button
           type="button"
           aria-expanded={isAdvancedOpen}
-          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-gray-500 hover:text-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="inline-flex items-center gap-1 rounded text-xs font-medium text-gray-500 hover:text-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           data-testid="span-pod-logs-advanced"
           onClick={() => {
             setIsAdvancedOpen(!isAdvancedOpen);
@@ -356,7 +357,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
         </button>
         {isAdvancedOpen && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <span className="text-[11px] text-gray-500">
+            <span className="text-xs text-gray-500">
               {translator.translateText(SPAN_POD_LOGS_LOOK_AROUND)}
             </span>
             <ExceptionSegmentedControl<string>
@@ -407,7 +408,7 @@ const SpanPodLogs: FunctionComponent<ComponentProps> = (
       {isOpen && (
         <div id={bodyId} className="space-y-3">
           <p
-            className="text-[11px] leading-relaxed text-gray-500"
+            className="text-xs leading-relaxed text-gray-500"
             data-testid="span-pod-logs-window"
           >
             {describeSpanPodLogWindow({

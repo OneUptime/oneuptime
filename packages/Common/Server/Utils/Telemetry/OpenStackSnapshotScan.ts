@@ -43,6 +43,7 @@ import {
 } from "../../../Types/OpenStack/OpenStackScale";
 import { getOpenStackRatedFactKey } from "../../../Types/OpenStack/OpenStackSpendSnapshot";
 import logger from "../Logger";
+import { readOwnValue, writeOwnValue } from "../../../Utils/LookupTable";
 import {
   foldOpenStackControlPlaneDatapoint,
   isOpenStackControlPlaneDatapoint,
@@ -862,7 +863,8 @@ function foldServiceState(data: {
   ) {
     const records: JSONObject =
       (entry.facts[AGENT_RECORDS_FACT] as JSONObject) || {};
-    records[agentId] = data.value > 0;
+    // Keyed by the exporter's id label: written as the map's own key, "__proto__" too.
+    writeOwnValue<JSONValue>(records, agentId, data.value > 0);
     entry.facts[AGENT_RECORDS_FACT] = records;
   }
   /*
@@ -973,7 +975,14 @@ function setPlacementReading(data: {
   resource: string;
   value: number;
 }): void {
-  const reading: PlacementReading = data.entry.placement[data.resource] || {};
+  /*
+   * The entry's own reading only, written back as its own key: the
+   * resource class is the exporter's resourcetype label, and a plain read
+   * of one named __proto__ found the prototype every object shares, which
+   * the lines below then wrote total, reserved, ratio or usage onto.
+   */
+  const reading: PlacementReading =
+    readOwnValue(data.entry.placement, data.resource) || {};
   if (data.metricName === "openstack_placement_resource_total") {
     reading.total = data.value;
   } else if (data.metricName === "openstack_placement_resource_reserved") {
@@ -985,7 +994,7 @@ function setPlacementReading(data: {
   } else {
     reading.usage = data.value;
   }
-  data.entry.placement[data.resource] = reading;
+  writeOwnValue(data.entry.placement, data.resource, reading);
 }
 
 function foldHypervisor(data: {
@@ -1295,8 +1304,9 @@ function setInstanceMetadataLabels(
       continue;
     }
     const value: string | null = getLabel(attributes, key);
+    // The operator's label, under the name they gave it: "__proto__" too.
     if (value) {
-      labels[key] = value;
+      writeOwnValue<JSONValue>(labels, key, value);
     }
   }
 
@@ -1411,7 +1421,12 @@ function foldFlavorFits(data: {
     const group: JSONObject = answer[
       scope === "zone" ? "byZone" : "byAggregate"
     ] as JSONObject;
-    group[getLabel(data.attributes, "scope_name") || ""] = data.value;
+    // A zone or an aggregate is named by its operator: "__proto__" is one too.
+    writeOwnValue<JSONValue>(
+      group,
+      getLabel(data.attributes, "scope_name") || "",
+      data.value,
+    );
   }
 
   entry.facts["placementAnswer"] = answer;
@@ -2140,7 +2155,14 @@ function foldIpAvailability(data: {
     getLabel(data.attributes, "cidr") ||
     "default";
   const subnets: JSONObject = (entry.facts["ipsBySubnet"] as JSONObject) || {};
-  const subnet: JSONObject = (subnets[subnetKey] as JSONObject) || {};
+  /*
+   * The subnet's own entry only, written back as its own key: the key is
+   * the exporter's subnet_name or cidr label, and a plain read of one named
+   * __proto__ found the prototype every object shares, which the lines
+   * below then wrote total, used, cidr and ipVersion onto.
+   */
+  const subnet: JSONObject =
+    (readOwnValue(subnets, subnetKey) as JSONObject | undefined) || {};
   subnet[
     data.metricName === "openstack_neutron_network_ip_availabilities_total"
       ? "total"
@@ -2154,7 +2176,7 @@ function foldIpAvailability(data: {
   if (ipVersion) {
     subnet["ipVersion"] = ipVersion;
   }
-  subnets[subnetKey] = subnet;
+  writeOwnValue<JSONValue>(subnets, subnetKey, subnet);
   entry.facts["ipsBySubnet"] = subnets;
 }
 
@@ -2269,12 +2291,17 @@ function foldL3AgentOfRouter(data: {
   });
   setIdentity(entry, { regionName: data.region });
   const agents: JSONObject = (entry.facts["l3Agents"] as JSONObject) || {};
-  agents[agentId] = {
+  /*
+   * As the map's own key: an agent whose id label is "__proto__" was
+   * assigned there, and its record replaced the map's prototype instead of
+   * being one of the router's agents.
+   */
+  writeOwnValue<JSONValue>(agents, agentId, {
     host: getLabel(data.attributes, "agent_host"),
     isAlive: getLabel(data.attributes, "agent_alive") === "true",
     isAdminUp: getLabel(data.attributes, "agent_admin_up") === "true",
     haState: getLabel(data.attributes, "ha_state"),
-  };
+  });
   entry.facts["l3Agents"] = agents;
   entry.facts["l3AgentsReportedAt"] = getRouterAgentsReportTime(
     data.observedAt,
@@ -2520,10 +2547,11 @@ function foldRated(data: {
   const fact: string = getOpenStackRatedFactKey(data.region);
   const rated: JSONObject = (entry.facts[fact] as JSONObject) || {};
 
-  rated[period] = {
+  // The period is CloudKitty's label, so the map's own key, as with the agents above.
+  writeOwnValue<JSONValue>(rated, period, {
     total: data.value,
     readAt: data.observedAt.toISOString(),
-  };
+  });
   entry.facts[fact] = rated;
 }
 

@@ -47,6 +47,23 @@ const FRONTENDS: Array<[string, string]> = [
   ["PublicDashboard", "/public-dashboard/dist/"],
 ];
 
+const APP_FEATURE_SETS: string = path.join(
+  REPOSITORY_ROOT,
+  "packages",
+  "App",
+  "FeatureSet",
+);
+
+// A page that declares UTF-8.
+const UTF8_PAGE: RegExp = /<meta charset="utf-8"\s*\/?>/i;
+
+// A letter written as an escape: \xNN, \uNNNN or \u{N...}.
+const ESCAPED_LETTER: RegExp =
+  /\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]+\})/;
+
+// Words in German, Persian, Japanese and Russian, and an arrow.
+const WORDS_OUTSIDE_ASCII: string = "Schließen ذخیره 保存 Сохранить →";
+
 interface ConfigSnapshot {
   entryPoints: Array<string>;
   bundle: boolean;
@@ -63,6 +80,8 @@ interface ConfigSnapshot {
    * though the field is always present when it is not.
    */
   keepNames?: boolean;
+  // Optional for the same reason: a config that sets none arrives as undefined.
+  charset?: string;
   treeShaking: boolean;
   splitting: boolean;
   publicPath: string;
@@ -140,6 +159,7 @@ function readConfig(
       sourcemap: cfg.sourcemap,
       minify: cfg.minify,
       keepNames: cfg.keepNames,
+      charset: cfg.charset,
       treeShaking: cfg.treeShaking,
       splitting: cfg.splitting,
       publicPath: cfg.publicPath,
@@ -268,6 +288,62 @@ describe("the frontend build config's production output settings", () => {
     });
   });
 
+  /*
+   * #8650: written as ASCII, every letter outside it became a \u escape,
+   * six bytes for a Persian letter UTF-8 writes in two: the Dashboard's
+   * Persian, Arabic, Russian and Hindi locale chunks were twice the size of
+   * the words they carry. Every frontend loads its build as module scripts,
+   * which a browser always reads as UTF-8.
+   */
+  describe("charset", () => {
+    test("writes UTF-8 in production and in development, for every frontend", () => {
+      for (const nodeEnv of ["production", null, "development"]) {
+        for (const [serviceName, publicPath] of FRONTENDS) {
+          expect([
+            nodeEnv,
+            serviceName,
+            readConfig(nodeEnv, publicPath, serviceName).charset,
+          ]).toEqual([nodeEnv, serviceName, "utf8"]);
+        }
+      }
+    });
+
+    test("every frontend loads what it builds as a module script, from a page that declares UTF-8", () => {
+      for (const [serviceName] of FRONTENDS) {
+        const view: string = fs.readFileSync(
+          path.join(APP_FEATURE_SETS, serviceName, "views", "index.ejs"),
+          "utf8",
+        );
+
+        // The page reads as UTF-8.
+        expect([serviceName, UTF8_PAGE.test(view)]).toEqual([
+          serviceName,
+          true,
+        ]);
+
+        // Its entry is a module, which a browser reads as UTF-8 whatever the server says.
+        const entryTags: Array<string> = (
+          view.match(/<script[^>]*src="[^"]*\/dist\/[^"]*"[^>]*>/g) || []
+        ).filter((tag: string): boolean => {
+          return !tag.includes("/assets/");
+        });
+
+        expect([serviceName, entryTags.length > 0]).toEqual([
+          serviceName,
+          true,
+        ]);
+
+        for (const tag of entryTags) {
+          expect([serviceName, tag, tag.includes('type="module"')]).toEqual([
+            serviceName,
+            tag,
+            true,
+          ]);
+        }
+      }
+    });
+  });
+
   describe("sourcemaps (unchanged behaviour)", () => {
     test("stay inline in development", () => {
       expect(readConfig(null).sourcemap).toBe("inline");
@@ -302,6 +378,7 @@ describe("the frontend build config's production output settings", () => {
         "sourcemap",
         "minify",
         "keepNames",
+        "charset",
         "treeShaking",
         "splitting",
         "publicPath",
@@ -370,23 +447,31 @@ describe("the frontend build config's production output settings", () => {
       expect(config.external).toEqual(["react-native-sqlite-storage"]);
     });
 
-    test("keeps all four plugins wired, in order", () => {
+    test("keeps all five plugins wired, in order", () => {
       /*
        * Minified output still has to go through the mermaid guard, the
-       * refractor shim and the CSS/asset loaders. None of them fails loudly
-       * when dropped: without the guard a prebuilt mermaid bundle, with its
-       * own copies of mermaid's dependencies, can come back unnoticed, and
-       * without the CSS loader the page is silently unstyled.
+       * refractor shim, the single-copy resolver and the CSS/asset loaders.
+       * None of them fails loudly when dropped: without the guard a prebuilt
+       * mermaid bundle, with its own copies of mermaid's dependencies, can
+       * come back unnoticed, without the resolver a public dashboard bundles
+       * recharts twice again (issue #9335), and without the CSS loader the
+       * page is silently unstyled.
        */
-      expect(readConfig("production").pluginNames).toEqual([
-        "mermaid-from-source",
-        "refractor-compatibility",
-        "css",
-        "file-loader",
-      ]);
+      for (const nodeEnv of ["production", null]) {
+        expect([nodeEnv, readConfig(nodeEnv).pluginNames]).toEqual([
+          nodeEnv,
+          [
+            "mermaid-from-source",
+            "refractor-compatibility",
+            "single-copy-packages",
+            "css",
+            "file-loader",
+          ],
+        ]);
+      }
     });
 
-    test("runs a frontend's additionalPlugins after the shared four, without new config keys", () => {
+    test("runs a frontend's additionalPlugins after the shared five, without new config keys", () => {
       // The Dashboard passes its runtime-locales plugin this way.
       const output: string = runNode(
         `
@@ -415,6 +500,7 @@ describe("the frontend build config's production output settings", () => {
       expect(withExtras.pluginNames).toEqual([
         "mermaid-from-source",
         "refractor-compatibility",
+        "single-copy-packages",
         "css",
         "file-loader",
         "first-extra",
@@ -586,6 +672,9 @@ describe("the frontend build config's production output settings", () => {
           1,
           myDistinctiveFunctionName(2),
         );
+
+        // Words in four scripts, as a locale chunk carries them (#8650).
+        globalThis.words = "${WORDS_OUTSIDE_ASCII}";
         `,
       );
 
@@ -629,6 +718,23 @@ describe("the frontend build config's production output settings", () => {
 
       return JSON.parse(runNode(script, nodeEnv)) as BuildResult;
     }
+
+    test("writes letters outside ASCII as they are, never as escapes, in both modes", () => {
+      for (const nodeEnv of ["production", null]) {
+        const result: BuildResult = buildFixture(nodeEnv);
+
+        expect([nodeEnv, result.ok, result.error]).toEqual([nodeEnv, true, ""]);
+        expect([nodeEnv, result.output.includes(WORDS_OUTSIDE_ASCII)]).toEqual([
+          nodeEnv,
+          true,
+        ]);
+        // No \xNN or \uNNNN escape stands in for one of them.
+        expect([
+          nodeEnv,
+          ESCAPED_LETTER.test(withoutInlineSourcemap(result.output)),
+        ]).toEqual([nodeEnv, false]);
+      }
+    });
 
     test("produces minified output for a production build", () => {
       const result: BuildResult = buildFixture("production");
@@ -719,6 +825,183 @@ describe("the frontend build config's production output settings", () => {
        * esbuild's exact codegen, which shifts between versions.
        */
       expect(productionBytes / developmentBytes).toBeLessThanOrEqual(0.8);
+    });
+  });
+
+  describe("stylesheets go into a production bundle without their comments", () => {
+    /*
+     * The CSS plugin puts each stylesheet in the bundle as a string, which
+     * minifying leaves as written, so every page downloaded every comment of
+     * Theme.css (27 KB of them) before it drew (first-load-budgets.js). A
+     * production build takes them out itself. These build a stylesheet with
+     * createConfig and run the bundle against a stand-in document, reading
+     * the text it puts on the page.
+     */
+    const STYLESHEET: string = [
+      "/* About the rule below, for whoever edits it. */",
+      ".my-distinctive-rule {",
+      "  color: red; /* After a declaration. */",
+      '  content: "/* In a string, so not a comment. */";',
+      "  background-image: url(/images/a/*b*/c.png);",
+      "}",
+      "/*! A license, which stays. */",
+      ".first/* Between two parts of one selector. */.second {",
+      "  color: blue;",
+      "}",
+      "",
+    ].join("\n");
+
+    interface StylesheetBuild {
+      ok: boolean;
+      error: string;
+      stylesheets: Array<string>;
+    }
+
+    function buildStylesheet(nodeEnv: string | null): StylesheetBuild {
+      const root: string = makeTempDir("oneuptime-esbuild-css-");
+      const entry: string = path.join(root, "Entry.js");
+      const outdir: string = path.join(root, "out");
+
+      fs.writeFileSync(path.join(root, "Styles.css"), STYLESHEET);
+      fs.writeFileSync(entry, 'import "./Styles.css";\n');
+
+      const script: string = `
+        const c = require(${JSON.stringify(ESBUILD_CONFIG)});
+        const fs = require("fs");
+        const path = require("path");
+        const vm = require("vm");
+
+        const esbuild = require(require.resolve("esbuild", {
+          paths: [path.dirname(${JSON.stringify(ESBUILD_CONFIG)})],
+        }));
+
+        const cfg = c.createConfig({
+          serviceName: "Dashboard",
+          publicPath: "/dashboard/dist/",
+        });
+
+        cfg.entryPoints = [${JSON.stringify(entry)}];
+        cfg.outdir = ${JSON.stringify(outdir)};
+
+        esbuild.build(cfg).then(function () {
+          const stylesheets = [];
+
+          vm.runInNewContext(
+            fs.readFileSync(path.join(${JSON.stringify(outdir)}, "Entry.js"), "utf8"),
+            {
+              document: {
+                createElement: function () {
+                  return {};
+                },
+                head: {
+                  appendChild: function (style) {
+                    stylesheets.push(style.textContent);
+                  },
+                },
+              },
+            },
+          );
+
+          console.log(JSON.stringify({
+            ok: true,
+            error: "",
+            stylesheets: stylesheets,
+          }));
+        }).catch(function (error) {
+          console.log(JSON.stringify({
+            ok: false,
+            error: String((error && error.message) || error),
+            stylesheets: [],
+          }));
+        });
+      `;
+
+      return JSON.parse(runNode(script, nodeEnv)) as StylesheetBuild;
+    }
+
+    test("a production build puts the stylesheet on the page with its comments taken out, and nothing else", () => {
+      const result: StylesheetBuild = buildStylesheet("production");
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+
+      /*
+       * The comment alone on its line goes with the line. A comment with
+       * nothing but a selector's two parts beside it becomes an empty one,
+       * which keeps them two parts (as the comment did); "/*" in a string or
+       * an unquoted url( is no comment at all, and a license stays.
+       */
+      expect(result.stylesheets).toEqual([
+        [
+          ".my-distinctive-rule {",
+          "  color: red; ",
+          '  content: "/* In a string, so not a comment. */";',
+          "  background-image: url(/images/a/*b*/c.png);",
+          "}",
+          "/*! A license, which stays. */",
+          ".first/**/.second {",
+          "  color: blue;",
+          "}",
+          "",
+        ].join("\n"),
+      ]);
+    });
+
+    test("a development build puts the stylesheet on the page as written", () => {
+      const result: StylesheetBuild = buildStylesheet(null);
+
+      expect([result.ok, result.error]).toEqual([true, ""]);
+      expect(result.stylesheets).toEqual([STYLESHEET]);
+    });
+
+    test("only what the CSS syntax reads as a comment is taken out", () => {
+      // Each stylesheet, and what removeCSSComments makes of it.
+      const cases: Array<[string, string]> = [
+        // A quote a backslash escapes does not end the string.
+        [
+          '.a::before { content: "\\"/* x */"; }',
+          '.a::before { content: "\\"/* x */"; }',
+        ],
+        [
+          ".a::before { content: '/* x */'; }",
+          ".a::before { content: '/* x */'; }",
+        ],
+        // A backslash escapes the slash, so no comment starts there.
+        [".a\\/*b*/ {}", ".a\\/*b*/ {}"],
+        // An unquoted url( ends at its parenthesis, however it is written.
+        [
+          ".a { background: URL( /a/*b*/c.png ); }",
+          ".a { background: URL( /a/*b*/c.png ); }",
+        ],
+        // A comment over several lines of its own goes with them.
+        [
+          ".a {\n  color: red;\n  /*\n   * Why.\n   */\n  margin: 0;\n}\n",
+          ".a {\n  color: red;\n  margin: 0;\n}\n",
+        ],
+        // Taken out, it would make one name of two.
+        ["a/* x */b", "a/**/b"],
+        ["/* @license MIT */\n.a {}", "/* @license MIT */\n.a {}"],
+        ["/* @preserve */\n.a {}", "/* @preserve */\n.a {}"],
+        [".a {}\n/* At the end. */", ".a {}\n"],
+      ];
+
+      const script: string = `
+        const c = require(${JSON.stringify(ESBUILD_CONFIG)});
+        const stylesheets = ${JSON.stringify(
+          cases.map((testCase: [string, string]): string => {
+            return testCase[0];
+          }),
+        )};
+
+        console.log(JSON.stringify(stylesheets.map(function (css) {
+          return c.removeCSSComments(css);
+        })));
+      `;
+
+      expect(JSON.parse(runNode(script, "production"))).toEqual(
+        cases.map((testCase: [string, string]): string => {
+          return testCase[1];
+        }),
+      );
     });
   });
 });

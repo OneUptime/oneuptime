@@ -4,6 +4,8 @@ import {
   TerraformResource,
   TerraformAttribute,
   TerraformRelation,
+  HeldEntryAttribute,
+  SharedAttribute,
 } from "./Types";
 import { FileGenerator } from "./FileGenerator";
 import { StringUtils } from "./StringUtils";
@@ -15,6 +17,40 @@ import {
   MembershipKind,
 } from "Common/Utils/DeveloperDocs/PeopleByEmail";
 import { isSetAtCreate } from "Common/Utils/DeveloperDocs/SetAtCreate";
+import {
+  MONITOR_STEPS_VALUES_CASES_FILE,
+  monitorStepsValuesCasesFile,
+} from "./MonitorStepsValuesCases";
+import {
+  MONITOR_STEPS_ACTIVE_HOURS_CASES_FILE,
+  monitorStepsActiveHoursCasesFile,
+} from "./MonitorStepsActiveHoursCases";
+import {
+  MONITOR_STEPS_SERVER_DEFAULTS_CASES_FILE,
+  monitorStepsServerDefaultsCasesFile,
+} from "./MonitorStepsServerDefaultsCases";
+import {
+  MONITOR_STEPS_API_KEYS_FILE,
+  MONITOR_STEPS_IDENTITY_CASES_FILE,
+  MONITOR_STEPS_SYNC_FIELDS_GO_FILE,
+  monitorStepsApiKeysFile,
+  monitorStepsIdentityCasesFile,
+  monitorStepsSyncFieldsGoFile,
+} from "./MonitorStepsApiKeys";
+import { PHONE_CASES_FILE, phoneCasesFile } from "./PhoneCases";
+import {
+  HANDWRITTEN_RESOURCES,
+  HandwrittenResource,
+} from "./HandwrittenResources";
+import {
+  PROVIDER_PACKAGE_DIR,
+  SHARD_COUNT,
+  providerDotImport,
+  shardNames,
+  shardOf,
+  shardRegistrationFile,
+  writeAllShardsPackage,
+} from "./ProviderShards";
 import path from "path";
 import fs from "fs";
 
@@ -54,9 +90,9 @@ export class ResourceGenerator {
   public static readonly RECORD_ID_VALIDATORS: Readonly<
     Record<string, string>
   > = {
-    string: "recordIDValidators",
-    set: "recordIDSetValidators",
-    list: "recordIDListValidators",
+    string: "RecordIDValidators",
+    set: "RecordIDSetValidators",
+    list: "RecordIDListValidators",
   };
 
   /*
@@ -67,9 +103,9 @@ export class ResourceGenerator {
   public static readonly DATA_SOURCE_RECORD_ID_VALIDATORS: Readonly<
     Record<string, string>
   > = {
-    string: "dataSourceRecordIDValidators",
-    set: "dataSourceRecordIDSetValidators",
-    list: "dataSourceRecordIDListValidators",
+    string: "DataSourceRecordIDValidators",
+    set: "DataSourceRecordIDSetValidators",
+    list: "DataSourceRecordIDListValidators",
   };
 
   // The ID validators of an attribute of `type` that holds `relation`'s IDs.
@@ -96,7 +132,29 @@ export class ResourceGenerator {
     attr: TerraformAttribute,
     resource?: TerraformResource,
   ): boolean {
-    return isSetAtCreate(resource?.tableName || "", attr.apiFieldName || name);
+    /*
+     * A secret answered once (shownOnce) is set by the create too, and kept
+     * in state from its answer: nothing reads it back.
+     */
+    return (
+      Boolean(attr.shownOnce) ||
+      isSetAtCreate(resource?.tableName || "", attr.apiFieldName || name)
+    );
+  }
+
+  /*
+   * The attributes OneUptime answers once, in the create's answer, and never
+   * reads back (the spec's x-oneuptime-shown-once): a project API key's
+   * api_key. Set from that answer, kept by every read and update after it.
+   */
+  public static getShownOnceAttributes(
+    resource: TerraformResource,
+  ): Array<[string, TerraformAttribute]> {
+    return Object.entries(resource.schema).filter(
+      ([name, attr]: [string, TerraformAttribute]): boolean => {
+        return name !== "id" && Boolean(attr.shownOnce);
+      },
+    );
   }
 
   /*
@@ -167,7 +225,8 @@ export class ResourceGenerator {
    * The plan modifier that keeps the state's value where the
    * configuration's means the same thing (StaticFiles/importsettle.go), for
    * an attribute a configuration writes: a timestamp the same instant, a
-   * number the same to OneUptime, a JSON value that is a subset of the
+   * number the same to OneUptime, a phone number OneUptime keeps as the same
+   * number (StaticFiles/phone.go), a JSON value that is a subset of the
    * record an import read. Null for every other attribute.
    */
   public static getImportSettleModifier(
@@ -175,6 +234,18 @@ export class ResourceGenerator {
   ): string | null {
     if (attr.type === "string" && attr.isDateTime) {
       return "RFC3339KeepSameInstant()";
+    }
+
+    if (attr.type === "string" && attr.isPhone) {
+      return "PhoneKeepSameNumber()";
+    }
+
+    /*
+     * A permission's key, written plainly or with jsonencode() as earlier
+     * versions of the provider asked (StaticFiles/permissionkey.go).
+     */
+    if (attr.type === "string" && attr.isPermission) {
+      return "PermissionKeepSameKey()";
     }
 
     if (attr.type === "number") {
@@ -193,11 +264,217 @@ export class ResourceGenerator {
     return null;
   }
 
+  /*
+   * The plan modifier that keeps the state's value once the record exists
+   * (StaticFiles/serverowned.go), for an attribute a create gives and
+   * OneUptime keeps from then on (serverOwned "after-create"): a monitor's
+   * current status. Null for every other attribute, and for one no
+   * configuration writes.
+   */
+  public static getKeepAfterCreateModifier(
+    name: string,
+    attr: TerraformAttribute,
+  ): string | null {
+    if (
+      name === "id" ||
+      attr.serverOwned !== "after-create" ||
+      !(attr.optional || attr.required)
+    ) {
+      return null;
+    }
+
+    const modifierByType: Record<string, string> = {
+      string: "StringKeepAfterCreate()",
+      bool: "BoolKeepAfterCreate()",
+      number: "NumberKeepAfterCreate()",
+      list: "ListKeepAfterCreate()",
+      set: "SetKeepAfterCreate()",
+    };
+
+    return modifierByType[attr.type] || null;
+  }
+
+  /*
+   * The attributes a create gives and OneUptime keeps from then on, by
+   * their Go field names: after a create or an update each keeps its
+   * planned value, whatever the configuration says (keepPlannedValues).
+   */
+  public static getKeptAfterCreateAttributes(
+    resource: TerraformResource,
+  ): Array<string> {
+    return Object.entries(resource.schema)
+      .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+        return (
+          ResourceGenerator.getKeepAfterCreateModifier(name, attr) !== null
+        );
+      })
+      .map(([name]: [string, TerraformAttribute]): string => {
+        return StringUtils.toPascalCase(
+          StringUtils.toTerraformAttributeName(name),
+        );
+      });
+  }
+
+  /*
+   * The attributes people set and OneUptime changes too (serverOwned
+   * "shared", StaticFiles/shared.go): the labels a label rule adds, an
+   * exception OneUptime resolves. Left out of a configuration, the plan
+   * keeps OneUptime's value, even where the attribute has a default; under
+   * Crossplane, a manifest's value is sent when it changes, and a list
+   * keeps the entries OneUptime added. By Terraform name, with whether each
+   * is a list or a set, held entry by entry.
+   */
+  public static getSharedAttributes(
+    resource: TerraformResource,
+  ): Array<SharedAttribute> {
+    return Object.entries(resource.schema)
+      .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+        return (
+          name !== "id" &&
+          attr.serverOwned === "shared" &&
+          Boolean(attr.optional || attr.required)
+        );
+      })
+      .map(([name, attr]: [string, TerraformAttribute]): SharedAttribute => {
+        return {
+          name: StringUtils.toTerraformAttributeName(name),
+          entries: attr.type === "set" || attr.type === "list",
+        };
+      })
+      .sort((a: SharedAttribute, b: SharedAttribute): number => {
+        return a.name.localeCompare(b.name);
+      });
+  }
+
+  /*
+   * The lists OneUptime adds to as well that a configuration holds by the
+   * entries it declares (StaticFiles/entries.go, #10134): each list or set
+   * of related records people and OneUptime both change - a record's
+   * labels, an incident's on-call policies, an SLO's monitors - by
+   * Terraform name, with its Go field, its API name and its type.
+   */
+  public static getHeldEntryAttributes(
+    resource: TerraformResource,
+  ): Array<HeldEntryAttribute> {
+    return Object.entries(resource.schema)
+      .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+        return (
+          name !== "id" &&
+          attr.serverOwned === "shared" &&
+          Boolean(attr.optional || attr.required) &&
+          (attr.type === "set" || attr.type === "list") &&
+          attr.elementKind === "entity"
+        );
+      })
+      .map(([name, attr]: [string, TerraformAttribute]): HeldEntryAttribute => {
+        const terraformName: string =
+          StringUtils.toTerraformAttributeName(name);
+
+        return {
+          name: terraformName,
+          fieldName: StringUtils.toPascalCase(terraformName),
+          apiName: attr.apiFieldName || name,
+          type: attr.type as "set" | "list",
+        };
+      })
+      .sort((a: HeldEntryAttribute, b: HeldEntryAttribute): number => {
+        return a.name.localeCompare(b.name);
+      });
+  }
+
+  /*
+   * A resource's methods that hold its lists OneUptime adds to as well to
+   * the entries a configuration declares (StaticFiles/entries.go): their
+   * state after a read, and after a create or an update. Nothing for a
+   * resource with none.
+   */
+  public static generateHeldEntryMethods(
+    resource: TerraformResource,
+    resourceTypeName: string,
+  ): string {
+    const held: Array<HeldEntryAttribute> =
+      ResourceGenerator.getHeldEntryAttributes(resource);
+
+    if (held.length === 0) {
+      return "";
+    }
+
+    const afterRead: string = held
+      .map((attribute: HeldEntryAttribute): string => {
+        return `    data.${attribute.fieldName} = ${StringUtils.toPascalCase(attribute.type)}EntriesAfterRead(r.client, declared, "${attribute.name}", prior.${attribute.fieldName}, data.${attribute.fieldName})`;
+      })
+      .join("\n");
+
+    const afterWrite: string = held
+      .map((attribute: HeldEntryAttribute): string => {
+        return `    data.${attribute.fieldName}, isDeclared = ${StringUtils.toPascalCase(attribute.type)}EntriesAfterWrite(r.client, isCreate, declared["${attribute.name}"], config.${attribute.fieldName}, plan.${attribute.fieldName}, data.${attribute.fieldName})
+    declared["${attribute.name}"] = isDeclared`;
+      })
+      .join("\n");
+
+    return `
+// heldEntriesAfterRead holds each list OneUptime adds to as well (${held
+      .map((attribute: HeldEntryAttribute): string => {
+        return attribute.name;
+      })
+      .join(", ")}) to
+// the entries the configuration declares that the record still has, after
+// a read (see entries.go).
+func (r *${resourceTypeName}Resource) heldEntriesAfterRead(ctx context.Context, private PrivateState, data *${resourceTypeName}ResourceModel, prior *${resourceTypeName}ResourceModel) {
+    declared := ReadDeclaredEntries(ctx, private)
+${afterRead}
+}
+
+// heldEntriesAfterWrite is the state of each such list after a create or an
+// update, and which of them the configuration declares from then on (see
+// entries.go): the caller keeps them in the private state.
+func (r *${resourceTypeName}Resource) heldEntriesAfterWrite(ctx context.Context, before PrivateState, data *${resourceTypeName}ResourceModel, plan *${resourceTypeName}ResourceModel, config *${resourceTypeName}ResourceModel, isCreate bool) DeclaredEntries {
+    declared := DeclaredEntries{}
+    if !isCreate {
+        declared = ReadDeclaredEntries(ctx, before)
+    }
+    var isDeclared bool
+${afterWrite}
+    return declared
+}
+`;
+  }
+
+  /*
+   * The step of a resource's ModifyPlan for what people and OneUptime both
+   * change (PlanShared, StaticFiles/shared.go), or nothing for a resource
+   * with none.
+   */
+  public static generatePlanSharedCall(resource: TerraformResource): string {
+    const shared: Array<SharedAttribute> =
+      ResourceGenerator.getSharedAttributes(resource);
+
+    if (shared.length === 0) {
+      return "";
+    }
+
+    const attributes: string = shared
+      .map((attribute: SharedAttribute): string => {
+        return `        {Name: "${attribute.name}", Entries: ${attribute.entries}},`;
+      })
+      .join("\n");
+
+    return `
+    // What people and OneUptime both change: OneUptime's change is never one
+    // to undo (see shared.go).
+    PlanShared(ctx, req, resp, r.client, []SharedAttribute{
+${attributes}
+    })
+`;
+  }
+
   private providerName: string;
+  private goModuleName: string;
 
   public constructor(config: TerraformProviderConfig, spec: OpenAPISpec) {
     this.spec = spec;
     this.providerName = config.providerName;
+    this.goModuleName = config.goModuleName;
     this.fileGenerator = new FileGenerator(config.outputDir);
   }
 
@@ -258,7 +535,7 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
         : ""
     }
     return []resource.StateMover{
-        legacyNameStateMover("${this.providerName}_${formerName}", r.schemaDefinition()),
+        LegacyNameStateMover("${this.providerName}_${formerName}", r.schemaDefinition()),
     }
 }
 `;
@@ -278,10 +555,45 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
      */
     await this.copyStaticFile("jsonsubset.go", "internal/provider");
     await this.copyStaticFile("jsonsubset_test.go", "internal/provider");
+    /*
+     * A restriction's type under either of its spellings, through the real
+     * protocol server against servers that answer it under both, its name
+     * alone and its older spelling alone (#11514).
+     */
+    await this.copyStaticFile(
+      "restrictiontype_plan_test.go",
+      "internal/provider",
+    );
     await this.copyStaticFile("rfc3339.go", "internal/provider");
     await this.copyStaticFile("rfc3339_test.go", "internal/provider");
     /*
-     * numberFromAPI, which every number attribute - of resources and data
+     * Phone numbers, which OneUptime may keep in another spelling (#7777):
+     * the type, its plan modifier and validator, and their tests, which read
+     * what the server's own code keeps for each of a list of numbers
+     * (Core/PhoneCases.ts).
+     */
+    await this.copyStaticFile("phone.go", "internal/provider");
+    await this.copyStaticFile("phone_test.go", "internal/provider");
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      PHONE_CASES_FILE,
+      phoneCasesFile(),
+    );
+    /*
+     * A permission's key (OneUptime#10300): the type, its plan modifier and
+     * validator, which take the key written with jsonencode(), as earlier
+     * versions asked, as the same permission; their tests; and a create,
+     * refresh, plan, import and lookup of each permission resource through
+     * the real protocol server, from either form and from state in either.
+     */
+    await this.copyStaticFile("permissionkey.go", "internal/provider");
+    await this.copyStaticFile("permissionkey_test.go", "internal/provider");
+    await this.copyStaticFile(
+      "permission_roundtrip_test.go",
+      "internal/provider",
+    );
+    /*
+     * NumberFromAPI, which every number attribute - of resources and data
      * sources alike - is read through, and its tests: the shapes the API
      * answers numbers in, and a create, read, plan and lookup of the
      * resource issue #4719 was about, through the real protocol server.
@@ -292,8 +604,24 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       "apinumber_roundtrip_test.go",
       "internal/provider",
     );
+    /*
+     * A runbook whose steps the API answers as a JSON array, created,
+     * refreshed, updated and looked up through the real protocol server
+     * (OneUptime/terraform-provider-oneuptime#18).
+     */
+    await this.copyStaticFile(
+      "jsonarray_roundtrip_test.go",
+      "internal/provider",
+    );
     await this.copyStaticFile("jsonenvelope.go", "internal/provider");
     await this.copyStaticFile("jsonenvelope_test.go", "internal/provider");
+    /*
+     * The provider's one public package: the Crossplane provider
+     * (Scripts/CrossplaneProvider) runs this provider in process through it,
+     * as Go lets no other module import internal/provider.
+     */
+    await this.copyStaticFile("xpprovider.go", "xpprovider");
+    await this.copyStaticFile("xpprovider_test.go", "xpprovider");
     await this.copyStaticFileIfExists("monitorsteps.go", "internal/provider");
     await this.copyStaticFileIfExists(
       "monitorsteps_test.go",
@@ -301,6 +629,101 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     );
     // An NTP monitor's check_on values (#4617), which shipped untested.
     await this.copyStaticFile("monitorsteps_ntp_test.go", "internal/provider");
+    /*
+     * The values in a monitor's steps the server reads written another way
+     * (#6723): a rolling time ("15 minutes" is "Past 15 Minutes") and a
+     * filter's aggregation and no-data policy ("avg" is "Average"), compared
+     * as the server stores them and refused at plan time where it refuses
+     * them. The tests check every rule against cases this generator writes
+     * from the server's own code, and apply, refresh and plan a monitor
+     * through the real protocol server.
+     */
+    await this.copyStaticFile("monitorstepsvalues.go", "internal/provider");
+    await this.copyStaticFile(
+      "monitorstepsvalues_test.go",
+      "internal/provider",
+    );
+    await this.copyStaticFile(
+      "monitorstepsvalues_roundtrip_test.go",
+      "internal/provider",
+    );
+    /*
+     * A project's own Twilio account and mail server (#7737), applied,
+     * refreshed, updated and imported through the real protocol server: the
+     * credentials sent and read back, is_project_default sent as false when
+     * left out, and the defaults for SMS and calls OneUptime sets. It drives
+     * Terraform with monitorstepsvalues_roundtrip_test.go's helpers.
+     */
+    await this.copyStaticFile(
+      "notificationchannels_roundtrip_test.go",
+      "internal/provider",
+    );
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      MONITOR_STEPS_VALUES_CASES_FILE,
+      monitorStepsValuesCasesFile(),
+    );
+    /*
+     * A criteria's recovery condition and active hours (#10822): active_hours
+     * converted both ways as the server's WorkingHours does, checked against
+     * cases this generator writes from it, and a monitor whose criteria have
+     * both set in the dashboard imported, planned, applied and refreshed
+     * through the real protocol server.
+     */
+    await this.copyStaticFile(
+      "monitorsteps_recovery_activehours_test.go",
+      "internal/provider",
+    );
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      MONITOR_STEPS_ACTIVE_HOURS_CASES_FILE,
+      monitorStepsActiveHoursCasesFile(),
+    );
+    /*
+     * A setting added in the Dashboard to steps Terraform wrote (#10907):
+     * what OneUptime writes of its own is no change, a setting of its own
+     * is, and the state keeps no default it does not need. Checked against
+     * what the server's own code answers for steps written sparsely
+     * (Core/MonitorStepsServerDefaultsCases.ts), and through the real
+     * protocol server: the plan shows the setting, and the apply that
+     * follows does what the plan said.
+     */
+    await this.copyStaticFile("monitorstepsdrift.go", "internal/provider");
+    await this.copyStaticFile("monitorstepsdrift_test.go", "internal/provider");
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      MONITOR_STEPS_SERVER_DEFAULTS_CASES_FILE,
+      monitorStepsServerDefaultsCasesFile(),
+    );
+    /*
+     * What Terraform cannot write of a monitor's steps (#10984): an apply
+     * that changes the steps keeps it as OneUptime holds it, on the item the
+     * server matches it to (Core/MonitorStepsApiKeys.ts writes how it
+     * matches, from MonitorStepsIdentityUtil), and every key OneUptime's API
+     * schema holds either has an attribute or a decision; the Go test fails
+     * on one that has neither. do_not_sync_fields' values are generated from
+     * MonitorTemplateSyncFieldUtil.
+     */
+    await this.copyStaticFile("monitorstepsunmanaged.go", "internal/provider");
+    await this.copyStaticFile(
+      "monitorstepsunmanaged_test.go",
+      "internal/provider",
+    );
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider",
+      MONITOR_STEPS_SYNC_FIELDS_GO_FILE,
+      monitorStepsSyncFieldsGoFile(),
+    );
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      MONITOR_STEPS_API_KEYS_FILE,
+      monitorStepsApiKeysFile(),
+    );
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      MONITOR_STEPS_IDENTITY_CASES_FILE,
+      monitorStepsIdentityCasesFile(),
+    );
     await this.copyStaticFile(
       "provider_schema_smoke_test.go",
       "internal/provider",
@@ -314,6 +737,16 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("legacynames_test.go", "internal/provider");
 
     /*
+     * The packages the generated resources and data sources are in (#7591,
+     * Core/ProviderShards.ts): what each hands over and the order the
+     * provider lists them in, its tests, and the external test that links
+     * every shard into this package's tests.
+     */
+    await this.copyStaticFile("shards.go", "internal/provider");
+    await this.copyStaticFile("shards_order_test.go", "internal/provider");
+    await this.copyStaticFile("shards_test.go", "internal/provider");
+
+    /*
      * Imports that settle: the plan modifiers that keep what an import read
      * where the configuration says the same thing another way, and their
      * tests - the modifiers alone, and an import of each kind of attribute
@@ -322,6 +755,59 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("importsettle.go", "internal/provider");
     await this.copyStaticFile("importsettle_test.go", "internal/provider");
     await this.copyStaticFile("import_plan_test.go", "internal/provider");
+
+    /*
+     * What changes only together with a new value of another attribute (a
+     * monitor secret's secret_type, with secret_value): the plan's refusal
+     * of a change of the one alone, and its tests - the refusal on its own,
+     * and type-only, value-only and type-and-value changes of a monitor
+     * secret through the real protocol server against a fake API (#9814).
+     */
+    await this.copyStaticFile("changestogether.go", "internal/provider");
+    await this.copyStaticFile("changestogether_test.go", "internal/provider");
+    await this.copyStaticFile(
+      "changestogether_plan_test.go",
+      "internal/provider",
+    );
+
+    /*
+     * What OneUptime keeps once a record exists (#9985): the plan modifiers
+     * that keep the state's value of an attribute a create gives - a
+     * monitor's status - and their tests, on their own and through the
+     * real protocol server against a fake API.
+     */
+    await this.copyStaticFile("serverowned.go", "internal/provider");
+    await this.copyStaticFile("serverowned_test.go", "internal/provider");
+    await this.copyStaticFile("serverowned_plan_test.go", "internal/provider");
+
+    /*
+     * What people and OneUptime both change (#10052): the plan that keeps
+     * OneUptime's value when the configuration leaves one out, and, under
+     * Crossplane, sends a manifest's value only when it changes and keeps
+     * the entries OneUptime added to a list - and its tests, on their own
+     * and through the real protocol server against a fake API.
+     */
+    await this.copyStaticFile("shared.go", "internal/provider");
+    await this.copyStaticFile("shared_test.go", "internal/provider");
+    await this.copyStaticFile("shared_plan_test.go", "internal/provider");
+
+    /*
+     * A list OneUptime adds to as well, held to the entries a configuration
+     * declares and updated entry by entry (#10134, #10135), and what a
+     * create left out because only OneUptime writes it (#10136) - and its
+     * tests, on their own and through the real protocol server.
+     */
+    await this.copyStaticFile("entries.go", "internal/provider");
+    await this.copyStaticFile("entries_test.go", "internal/provider");
+    await this.copyStaticFile("entries_plan_test.go", "internal/provider");
+
+    /*
+     * How the Crossplane provider, which runs this provider in process,
+     * reads a field a manifest leaves out: as the record's, even one with a
+     * default - and its tests, through the real protocol server.
+     */
+    await this.copyStaticFile("crossplane.go", "internal/provider");
+    await this.copyStaticFile("crossplane_test.go", "internal/provider");
 
     /*
      * People named by email address beside their user IDs (user_email
@@ -336,6 +822,16 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     // The ID of another record is a UUID, refused otherwise at plan time.
     await this.copyStaticFile("ids.go", "internal/provider");
     await this.copyStaticFile("ids_test.go", "internal/provider");
+
+    /*
+     * What a delete says besides the record (#9832): a custom role's
+     * workflows_run_as_on_delete, sent in the DELETE's body, the hint a
+     * refused destroy gets, and the validator of a choice that goes with
+     * another - with their tests, the last through the real protocol
+     * server and a stand-in for the API.
+     */
+    await this.copyStaticFile("deletechoices.go", "internal/provider");
+    await this.copyStaticFile("deletechoices_test.go", "internal/provider");
 
     /*
      * A choice takes one of its values (the spec's enum, a OneOf
@@ -358,6 +854,22 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
      * fails generation instead of silently testing nothing.
      */
     await this.copyStaticFile("client_test.go", "internal/provider");
+    // And its asking again while a name is another resource's (#9855).
+    await this.copyStaticFile("client_name_taken_test.go", "internal/provider");
+    /*
+     * And its error for every refusal of a taken name the server sends, as
+     * the server answers it (#11397: NameTakenByPostgres holds the server to
+     * each one recorded there).
+     */
+    await this.copyStaticFile(
+      "client_name_taken_recorded_test.go",
+      "internal/provider",
+    );
+    // And while a domain or an identifier is (#10319).
+    await this.copyStaticFile(
+      "client_value_taken_test.go",
+      "internal/provider",
+    );
 
     /*
      * The acceptance tests: the core resources through a real Terraform and
@@ -372,6 +884,37 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("acceptance_test.go", "internal/provider");
     // People named by email address: invitations, on-call, owners, lookups.
     await this.copyStaticFile("acceptance_people_test.go", "internal/provider");
+    // A schedule's layers given a new turn order in one apply (#9038).
+    await this.copyStaticFile(
+      "acceptance_schedule_layers_test.go",
+      "internal/provider",
+    );
+    // A custom role that workflows run as, destroyed (#9832).
+    await this.copyStaticFile(
+      "acceptance_custom_role_test.go",
+      "internal/provider",
+    );
+
+    /*
+     * The resources written by hand (Core/HandwrittenResources.ts), with
+     * their tests. A name the spec gives a resource too would be two
+     * resources of one name, so generation stops there.
+     */
+    for (const handwritten of HANDWRITTEN_RESOURCES) {
+      if (
+        resources.some((resource: TerraformResource) => {
+          return resource.name === handwritten.name;
+        })
+      ) {
+        throw new Error(
+          `The spec gives a resource named ${handwritten.name}, which is written by hand (Core/HandwrittenResources.ts): rename one of them.`,
+        );
+      }
+
+      for (const fileName of handwritten.staticFiles) {
+        await this.copyStaticFile(fileName, "internal/provider");
+      }
+    }
 
     /*
      * Package-level ObjectType registry shared by every resource and the
@@ -415,14 +958,19 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     return true;
   }
 
+  // A generated resource's file, in the shard its name picks.
   private async generateResource(resource: TerraformResource): Promise<void> {
     const resourceGoContent: string = this.generateResourceGoFile(resource);
-    const fileName: string = `resource_${resource.name}.go`;
+    const fileName: string = ResourceGenerator.resourceFileName(resource);
     await this.fileGenerator.writeFileInDir(
-      "internal/provider",
+      `${PROVIDER_PACKAGE_DIR}/${shardOf(fileName)}`,
       fileName,
       resourceGoContent,
     );
+  }
+
+  public static resourceFileName(resource: TerraformResource): string {
+    return `resource_${resource.name}.go`;
   }
 
   private generateResourceGoFile(resource: TerraformResource): string {
@@ -733,13 +1281,30 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       ([name, attr]: [string, any]) => {
         return (
           attr.type === "string" &&
-          attr.isComplexObject &&
+          (attr.isComplexObject || attr.isPhone || attr.isPermission) &&
           !(attr.computed && !attr.optional) &&
           !isProjectIdName(name)
         );
       },
     );
-    if (hasEnumValidators || hasEnvelopeValidators) {
+    /*
+     * A delete choice that goes with another and holds no ID lists its
+     * validator itself; one that holds an ID appends it to the ID's.
+     */
+    const hasDeleteChoiceValidatorList: boolean = Object.values(
+      resource.schema,
+    ).some((attr: TerraformAttribute) => {
+      return (
+        attr.type === "string" &&
+        Boolean(attr.deleteChoice?.requiredWith) &&
+        !attr.relation
+      );
+    });
+    if (
+      hasEnumValidators ||
+      hasEnvelopeValidators ||
+      hasDeleteChoiceValidatorList
+    ) {
       imports.push(
         "github.com/hashicorp/terraform-plugin-framework/schema/validator",
       );
@@ -769,9 +1334,14 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
       })
       .join("\n");
 
-    return `package provider
+    /*
+     * A shard of its own (Core/ProviderShards.ts), which names the provider
+     * package's helpers as its own through the dot import.
+     */
+    return `package ${shardOf(ResourceGenerator.resourceFileName(resource))}
 
 import (
+    ${providerDotImport(this.goModuleName)}
 ${importStatements}
 )
 
@@ -864,15 +1434,15 @@ func (r *${resourceTypeName}Resource) ImportState(ctx context.Context, req resou
 ${
   resource.membershipImport
     ? `    // By its own ID, or by what it joins and who or what joins it: <${resource.membershipImport.parentAttribute}>/${resource.membershipImport.personEmailAttribute ? "<email address or user id>" : `<${resource.membershipImport.personAttribute}>`} (see people.go).
-    id, email, ok := importIDOfMembership(ctx, r.client, req.ID, membershipImport{
-        listPath:        "${resource.membershipImport.listPath}",
-        parentField:     "${resource.membershipImport.parentApiField}",
-        parentAttribute: "${resource.membershipImport.parentAttribute}",
-        parentNoun:      "${resource.membershipImport.parentNoun}",
-        personField:     "${resource.membershipImport.personApiField}",
-        personAttribute: "${resource.membershipImport.personAttribute}",
-        byEmail:         ${Boolean(resource.membershipImport.personEmailAttribute)},
-        kind:            "${resource.membershipImport.kind}",
+    id, email, ok := ImportIDOfMembership(ctx, r.client, req.ID, MembershipImport{
+        ListPath:        "${resource.membershipImport.listPath}",
+        ParentField:     "${resource.membershipImport.parentApiField}",
+        ParentAttribute: "${resource.membershipImport.parentAttribute}",
+        ParentNoun:      "${resource.membershipImport.parentNoun}",
+        PersonField:     "${resource.membershipImport.personApiField}",
+        PersonAttribute: "${resource.membershipImport.personAttribute}",
+        ByEmail:         ${Boolean(resource.membershipImport.personEmailAttribute)},
+        Kind:            "${resource.membershipImport.kind}",
     }, &resp.Diagnostics)
     if !ok {
         return
@@ -888,7 +1458,7 @@ ${
     _ = email`
     }`
     : resource.operations.read
-      ? `    resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)${this.generateMarkImported(resource)}`
+      ? `    resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)${this.generateMarkImported(resource)}${this.generateMarkEntriesAdopted(resource)}`
       : `    // Without a read endpoint, a passthrough import would silently create
     // id-only state that can never be refreshed. Fail loudly instead.
     resp.Diagnostics.AddError(
@@ -898,7 +1468,7 @@ ${
 }
 }
 
-${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}
+${this.generateKeepPlannedValuesMethod(resource, resourceTypeName)}${ResourceGenerator.generateHeldEntryMethods(resource, resourceTypeName)}
 // Helper method to convert Terraform map to Go interface{}
 func (r *${resourceTypeName}Resource) convertTerraformMapToInterface(terraformMap types.Map) interface{} {
     if terraformMap.IsNull() || terraformMap.IsUnknown() {
@@ -1022,7 +1592,7 @@ func (r *${resourceTypeName}Resource) bigFloatToFloat64(bf *big.Float) interface
 // Helper method to check if a type string is a valid OneUptime ObjectType.
 // The registry itself lives in objecttypes.go, shared across the package.
 func (r *${resourceTypeName}Resource) isValidOneUptimeObjectType(typeStr string) bool {
-    return validOneUptimeObjectTypes[typeStr]
+    return ValidOneUptimeObjectTypes[typeStr]
 }
 `;
   }
@@ -1034,9 +1604,9 @@ func (r *${resourceTypeName}Resource) isValidOneUptimeObjectType(typeStr string)
   private async generateObjectTypesFile(): Promise<void> {
     const content: string = `package provider
 
-// validOneUptimeObjectTypes lists every {_type: ...} wrapper the OneUptime
+// ValidOneUptimeObjectTypes lists every {_type: ...} wrapper the OneUptime
 // API emits. Generated from Common/Types/JSON.ts ObjectType.
-var validOneUptimeObjectTypes = map[string]bool{
+var ValidOneUptimeObjectTypes = map[string]bool{
 ${this.generateValidObjectTypesMap()}
 }
 `;
@@ -1056,13 +1626,20 @@ ${this.generateValidObjectTypesMap()}
       /*
        * Complex JSON string fields use a custom type whose semantic-equality
        * tolerates server-side defaults (see jsonsubset.go); RFC3339 fields use
-       * a custom type whose semantic-equality compares instants (rfc3339.go).
+       * a custom type whose semantic-equality compares instants (rfc3339.go),
+       * and phone numbers one that compares them as OneUptime keeps them
+       * (phone.go).
        */
       let goType: string = this.mapTerraformTypeToGo(attr.type);
       if (attr.type === "monitor_steps") {
         goType = "MonitorStepsValue";
       } else if (attr.type === "string" && attr.isDateTime) {
         goType = "RFC3339Value";
+      } else if (attr.type === "string" && attr.isPhone) {
+        goType = "PhoneValue";
+      } else if (attr.type === "string" && attr.isPermission) {
+        // A permission's key, plain or JSON-encoded (permissionkey.go).
+        goType = "PermissionKeyValue";
       } else if (attr.type === "string" && attr.isComplexObject) {
         goType = "JSONSubsetValue";
       }
@@ -1125,10 +1702,21 @@ ${this.generateValidObjectTypesMap()}
      * Complex JSON string fields use JSONSubsetType so the framework treats
      * server-supplied defaults as semantically equal to the planned value.
      * RFC3339 fields use RFC3339Type so server-side timestamp normalization
-     * (e.g. "...Z" -> "...000Z") is not reported as drift.
+     * (e.g. "...Z" -> "...000Z") is not reported as drift. Phone numbers use
+     * PhoneType, so a number OneUptime keeps as its digits ("+1 415 555
+     * 0100" as "+14155550100") is not either.
      */
     if (attr.type === "string" && attr.isDateTime) {
       options.push("CustomType: RFC3339Type{}");
+    } else if (attr.type === "string" && attr.isPhone) {
+      options.push("CustomType: PhoneType{}");
+    } else if (attr.type === "string" && attr.isPermission) {
+      /*
+       * A permission's key and the same key written with jsonencode() are
+       * one value (PermissionKeyType), so a read keeps the form the state
+       * holds and an apply the form the plan does.
+       */
+      options.push("CustomType: PermissionKeyType{}");
     } else if (attr.type === "string" && attr.isComplexObject) {
       options.push("CustomType: JSONSubsetType{}");
     }
@@ -1302,6 +1890,17 @@ ${this.generateValidObjectTypesMap()}
       modifiers.push(`${modifierPackage}.RequiresReplace()`);
     }
 
+    /*
+     * Last, a value a create gives and OneUptime keeps from then on
+     * (serverowned.go): once the record exists the plan is the state's
+     * value, whatever the configuration says.
+     */
+    const keepAfterCreate: string | null =
+      ResourceGenerator.getKeepAfterCreateModifier(name, attr);
+    if (keepAfterCreate) {
+      modifiers.push(keepAfterCreate);
+    }
+
     let planModifiers: string = "";
     if (modifiers.length > 0 && modifierInterface) {
       planModifiers = `,
@@ -1335,6 +1934,28 @@ ${this.generateValidObjectTypesMap()}
                 }`;
     } else if (
       attr.type === "string" &&
+      attr.isPhone &&
+      !isComputedOnly &&
+      !isProjectIdField
+    ) {
+      // A number OneUptime takes (phone.go): its refusal at plan time.
+      validators = `,
+                Validators: []validator.String{
+                    PhoneValidator(),
+                }`;
+    } else if (
+      attr.type === "string" &&
+      attr.isPermission &&
+      !isComputedOnly &&
+      !isProjectIdField
+    ) {
+      // A permission's key, never JSON of another kind (permissionkey.go).
+      validators = `,
+                Validators: []validator.String{
+                    PermissionKeyValidator(),
+                }`;
+    } else if (
+      attr.type === "string" &&
       attr.isComplexObject &&
       !isComputedOnly &&
       !isProjectIdField
@@ -1351,6 +1972,29 @@ ${this.generateValidObjectTypesMap()}
         validators = `,
                 Validators: ${helper}("${this.providerName}_${attr.relation.name}")`;
       }
+    }
+
+    /*
+     * A delete choice that goes with another - given only while that one
+     * has its value, and needed then (StaticFiles/deletechoices.go) - is
+     * held to it too, beside what its kind of value takes.
+     */
+    const requiredWith: { attribute: string; value: string } | undefined = (
+      attr as TerraformAttribute
+    ).deleteChoice?.requiredWith;
+    if (requiredWith && attr.type === "string") {
+      const withValidator: string = `DeleteChoiceRequiredWith("${requiredWith.attribute}", "${GoCodeGenerator.escapeString(requiredWith.value)}")`;
+      const relationHelper: string | undefined = attr.relation
+        ? ResourceGenerator.getRecordIdValidators(attr.relation, attr.type)
+        : undefined;
+
+      validators = relationHelper
+        ? `,
+                Validators: append(${relationHelper}("${this.providerName}_${attr.relation!.name}"), ${withValidator})`
+        : `,
+                Validators: []validator.String{
+                    ${withValidator},
+                }`;
     }
 
     return `schema.${attrType}Attribute{
@@ -1387,19 +2031,19 @@ ${this.generateValidObjectTypesMap()}
       // Planned by the resource's ModifyPlan (generateModifyPlan).
       options.push(
         isSet
-          ? `Validators: personIDsValidators("${attr.person.emailAttribute}", ${attr.person.isRequired})`
-          : `Validators: personIDValidators("${attr.person.emailAttribute}", ${attr.person.isRequired})`,
+          ? `Validators: PersonIDsValidators("${attr.person.emailAttribute}", ${attr.person.isRequired})`
+          : `Validators: PersonIDValidators("${attr.person.emailAttribute}", ${attr.person.isRequired})`,
       );
     } else {
       options.push(
         isSet
-          ? `PlanModifiers: personEmailsPlanModifiers("${attr.personEmailOf}")`
-          : `PlanModifiers: personEmailPlanModifiers("${attr.personEmailOf}")`,
+          ? `PlanModifiers: PersonEmailsPlanModifiers("${attr.personEmailOf}")`
+          : `PlanModifiers: PersonEmailPlanModifiers("${attr.personEmailOf}")`,
       );
       options.push(
         isSet
-          ? "Validators: personEmailsValidators()"
-          : "Validators: personEmailValidators()",
+          ? "Validators: PersonEmailsValidators()"
+          : "Validators: PersonEmailValidators()",
       );
     }
 
@@ -1412,13 +2056,19 @@ ${this.generateValidObjectTypesMap()}
    * The resource's ModifyPlan, which runs after every attribute's plan
    * modifiers.
    *
-   * First the people it names (people.go planPersonID): found by email
+   * First the people it names (people.go PlanPersonID): found by email
    * address here, on the configured resource - a plan modifier would have
    * no client to ask with. It also asks for the replacement a different
    * person needs where the API cannot change them, so the ID attribute has
    * no RequiresReplace of its own.
    *
-   * Then, for every resource, keepStateWhenNothingChanges
+   * Then what changes only together with a new value of another attribute
+   * (TerraformAttribute.changesOnlyWith, changestogether.go): a plan that
+   * changes a monitor secret's secret_type and keeps its secret_value fails
+   * here, before anything is written, instead of in an update the server
+   * refuses half-way through an apply (#9814).
+   *
+   * Then, for every resource, KeepStateWhenNothingChanges
    * (importsettle.go): a plan whose every attribute a configuration sets
    * came out the same as the state - a timestamp, number, JSON value or
    * monitor steps written another way, kept by their plan modifiers - makes
@@ -1435,13 +2085,23 @@ ${this.generateValidObjectTypesMap()}
       })
       .map(([name, attr]: [string, TerraformAttribute]) => {
         const person: NonNullable<TerraformAttribute["person"]> = attr.person!;
-        return `    ${person.isList ? "planPeopleIDs" : "planPersonID"}(ctx, r.client, req, resp, personAttribute{
-        id:       "${this.sanitizeAttributeName(name)}",
-        email:    "${person.emailAttribute}",
-        invites:  ${person.invitesByEmail},
-        replaces: ${Boolean(attr.forceNew)},
+        return `    ${person.isList ? "PlanPeopleIDs" : "PlanPersonID"}(ctx, r.client, req, resp, PersonAttribute{
+        ID:       "${this.sanitizeAttributeName(name)}",
+        Email:    "${person.emailAttribute}",
+        Invites:  ${person.invitesByEmail},
+        Replaces: ${Boolean(attr.forceNew)},
     })`;
       });
+
+    const changedTogether: Array<[string, string]> =
+      ResourceGenerator.getChangedTogetherAttributes(resource).map(
+        ([name, companion]: [string, string]): [string, string] => {
+          return [
+            this.sanitizeAttributeName(name),
+            this.sanitizeAttributeName(companion),
+          ];
+        },
+      );
 
     const label: string = resource.name.replace(/_/g, " ");
 
@@ -1452,16 +2112,45 @@ ${this.generateValidObjectTypesMap()}
 // and keeps`
         : "keeps"
     } the state when nothing a configuration sets changes (see
-// importsettle.go).
+// importsettle.go).${changedTogether
+      .map(([name, companion]: [string, string]): string => {
+        return `\n// It refuses a plan that changes ${name} and keeps ${companion} (see\n// changestogether.go).`;
+      })
+      .join("")}
 func (r *${resourceTypeName}Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
     // Destroying: nothing to plan.
     if req.Plan.Raw.IsNull() {
         return
     }
-${people.length > 0 ? `\n${people.join("\n")}\n` : ""}
-    keepStateWhenNothingChanges(ctx, req, resp)
+
+    // Under Crossplane, what a manifest leaves out is the record's (see crossplane.go).
+    KeepLeftOutUnderCrossplane(ctx, req, resp)
+${ResourceGenerator.generatePlanSharedCall(resource)}${people.length > 0 ? `\n${people.join("\n")}\n` : ""}${changedTogether
+      .map(([name, companion]: [string, string]): string => {
+        return `\n    RequireChangedTogether(ctx, req, resp, "${name}", "${companion}")\n`;
+      })
+      .join("")}
+    KeepStateWhenNothingChanges(ctx, req, resp)
 }
 `;
+  }
+
+  /*
+   * The attributes that change only together with a new value of another,
+   * each with that other one: [secret_type, secret_value] for a monitor
+   * secret (the spec's x-oneuptime-changes-only-with, resolved by the
+   * parser).
+   */
+  public static getChangedTogetherAttributes(
+    resource: TerraformResource,
+  ): Array<[string, string]> {
+    return Object.entries(resource.schema)
+      .filter(([, attr]: [string, TerraformAttribute]): boolean => {
+        return Boolean(attr.changesOnlyWith);
+      })
+      .map(([name, attr]: [string, TerraformAttribute]): [string, string] => {
+        return [name, attr.changesOnlyWith as string];
+      });
   }
 
   /*
@@ -1494,6 +2183,31 @@ ${people.length > 0 ? `\n${people.join("\n")}\n` : ""}
       .sort();
   }
 
+  /*
+   * An import adopts the record's entries of each list OneUptime adds to
+   * as well: its first read takes the record's whole list into the state
+   * (StaticFiles/entries.go), as the configuration's.
+   */
+  private generateMarkEntriesAdopted(resource: TerraformResource): string {
+    const held: Array<HeldEntryAttribute> =
+      ResourceGenerator.getHeldEntryAttributes(resource);
+
+    if (held.length === 0) {
+      return "";
+    }
+
+    return `
+
+    // An import adopts the record's entries of each list OneUptime adds to as well (see entries.go).
+    if r.client.HoldsDeclaredEntries() {
+        resp.Diagnostics.Append(DeclaredEntries{${held
+          .map((attribute: HeldEntryAttribute): string => {
+            return `"${attribute.name}": true`;
+          })
+          .join(", ")}}.Write(ctx, resp.Private)...)
+    }`;
+  }
+
   // An import names the attributes that hold what it read.
   private generateMarkImported(resource: TerraformResource): string {
     const attributes: Array<string> =
@@ -1506,7 +2220,7 @@ ${people.length > 0 ? `\n${people.join("\n")}\n` : ""}
     return `
     // These hold the record as OneUptime keeps it, keys it fills in itself
     // included, until an update writes them (see importsettle.go).
-    resp.Diagnostics.Append(markImportedFromServer(ctx, resp.Private, []string{${attributes
+    resp.Diagnostics.Append(MarkImportedFromServer(ctx, resp.Private, []string{${attributes
       .map((attribute: string) => {
         return `"${attribute}"`;
       })
@@ -1561,7 +2275,7 @@ ${attributes
   /*
    * Before a create or an update: the user IDs of the people named by an
    * address the plan could not find yet - someone this apply has just
-   * invited (people.go personIDForWrite). A team member named by address is
+   * invited (people.go PersonIDForWrite). A team member named by address is
    * invited by it instead, so its ID is not needed.
    */
   private generatePersonIDsForWrite(
@@ -1577,10 +2291,10 @@ ${attributes
 
       lines.push(
         person.isSet
-          ? `    if !personIDsForWrite(ctx, r.client, &data.${person.idField}, data.${person.emailField}, "${person.emailAttribute}", &resp.Diagnostics) {
+          ? `    if !PersonIDsForWrite(ctx, r.client, &data.${person.idField}, data.${person.emailField}, "${person.emailAttribute}", &resp.Diagnostics) {
         return
     }`
-          : `    if !personIDForWrite(ctx, r.client, &data.${person.idField}, data.${person.emailField}, "${person.emailAttribute}", &resp.Diagnostics) {
+          : `    if !PersonIDForWrite(ctx, r.client, &data.${person.idField}, data.${person.emailField}, "${person.emailAttribute}", &resp.Diagnostics) {
         return
     }`,
       );
@@ -1649,7 +2363,7 @@ ${lines.join("\n")}
         if wrapper, ok := ${responseVar}["data"].(map[string]interface{}); ok {
             created = wrapper
         }
-        if id := apiStringValue(created["${person.apiFieldName}"]); id != "" {
+        if id := APIStringValue(created["${person.apiFieldName}"]); id != "" {
             data.${person.idField} = types.StringValue(id)
         } else {
             data.${person.idField} = types.StringNull()
@@ -1669,14 +2383,14 @@ ${lines.join("\n")}
 
   /*
    * After a create or an update: the address of a person the configuration
-   * named by ID, read now (people.go personEmailAfterWrite).
+   * named by ID, read now (people.go PersonEmailAfterWrite).
    */
   private generatePersonEmailsAfterWrite(resource: TerraformResource): string {
     const lines: Array<string> = this.getPersonAttributes(resource).map(
       (person: PersonAttributeFields) => {
         return person.isSet
-          ? `    data.${person.emailField} = personEmailsAfterWrite(ctx, r.client, data.${person.idField}, data.${person.emailField})`
-          : `    data.${person.emailField} = personEmailAfterWrite(ctx, r.client, data.${person.idField}, data.${person.emailField})`;
+          ? `    data.${person.emailField} = PersonEmailsAfterWrite(ctx, r.client, data.${person.idField}, data.${person.emailField})`
+          : `    data.${person.emailField} = PersonEmailAfterWrite(ctx, r.client, data.${person.idField}, data.${person.emailField})`;
       },
     );
 
@@ -1711,14 +2425,14 @@ ${lines.join("\n")}
   /*
    * After a refresh: the address stays while the resource names the same
    * person, and is read when there is none (an import) or the person changed
-   * outside Terraform (people.go personEmailAfterRead).
+   * outside Terraform (people.go PersonEmailAfterRead).
    */
   private generatePersonEmailsAfterRead(resource: TerraformResource): string {
     const lines: Array<string> = this.getPersonAttributes(resource).map(
       (person: PersonAttributeFields) => {
         return person.isSet
-          ? `    data.${person.emailField} = personEmailsAfterRead(ctx, r.client, prior${person.idField}, data.${person.idField}, prior${person.emailField})`
-          : `    data.${person.emailField} = personEmailAfterRead(ctx, r.client, prior${person.idField}, data.${person.idField}, prior${person.emailField})`;
+          ? `    data.${person.emailField} = PersonEmailsAfterRead(ctx, r.client, prior${person.idField}, data.${person.idField}, prior${person.emailField})`
+          : `    data.${person.emailField} = PersonEmailAfterRead(ctx, r.client, prior${person.idField}, data.${person.idField}, prior${person.emailField})`;
       },
     );
 
@@ -1740,6 +2454,9 @@ ${lines.join("\n")}`;
       .filter(([name, attr]: [string, TerraformAttribute]) => {
         if (name === "id" || attr.format === "binary") {
           return false;
+        }
+        if (ResourceGenerator.getKeepAfterCreateModifier(name, attr)) {
+          return true;
         }
         const flags: SchemaFlags = ResourceGenerator.getSchemaFlags(
           name,
@@ -1793,13 +2510,30 @@ ${lines.join("\n")}`;
       return "";
     }
 
+    const keptAfterCreate: Array<string> =
+      ResourceGenerator.getKeptAfterCreateAttributes(resource);
+
     const assignments: string = fields
       .map((field: string) => {
+        if (keptAfterCreate.includes(field)) {
+          return `    if !plan.${field}.IsUnknown() {
+        data.${field} = plan.${field}
+    }`;
+        }
         return `    if config.${field}.IsNull() && !plan.${field}.IsUnknown() {
         data.${field} = plan.${field}
     }`;
       })
       .join("\n");
+
+    const afterCreateNote: string =
+      keptAfterCreate.length > 0
+        ? `
+// An attribute a create gives and OneUptime keeps from then on (${keptAfterCreate.join(", ")};
+// see serverowned.go) keeps its planned value whatever the configuration says:
+// the create's value, or the state's after it, which OneUptime may move on
+// before the write is read back.`
+        : "";
 
     return `
 // keepPlannedValues puts back, after a create or an update, the planned value
@@ -1808,7 +2542,7 @@ ${lines.join("\n")}`;
 // status a probe last reported...), so the value read back after the write can
 // already differ from the plan, and Terraform would fail the apply with
 // "Provider produced inconsistent result after apply". The next refresh reads
-// the server's value, which is never a diff for an attribute nobody configured.
+// the server's value, which is never a diff for an attribute nobody configured.${afterCreateNote}
 func (r *${resourceTypeName}Resource) keepPlannedValues(data *${resourceTypeName}ResourceModel, plan *${resourceTypeName}ResourceModel, config *${resourceTypeName}ResourceModel) {
 ${assignments}
 }
@@ -1886,7 +2620,7 @@ ${assignments}
     let readBackCode: string = `
     // No read endpoint for this resource: map the create response directly.
     // Update the model with response data
-${this.generateResponseMapping(resource, resourceVarName + "Response", true)}${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}`;
+${this.generateResponseMapping(resource, resourceVarName + "Response", true, true)}${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}${this.generateHeldEntriesAfterWriteCall(resource, true)}`;
 
     if (resource.operations.read) {
       const readPath: string = this.buildPathExpression(
@@ -1907,6 +2641,7 @@ ${this.generateResponseMapping(resource, resourceVarName + "Response", true)}${t
         return
     }
     data.Id = types.StringValue(createdId)
+${this.generateShownOnceMapping(resource, resourceVarName + "Response")}
 ${this.generatePersonIDsFromCreateResponse(resource, resourceVarName + "Response")}
     /*
      * The server has committed the row. Persist what we know to state BEFORE
@@ -1947,20 +2682,23 @@ ${this.generateSelectParameter(resource)}
     // Update the model with the authoritative read response
 ${this.generateResponseMapping(resource, "readResponse", true)}
     // The read response is authoritative, but never let it clobber the id we just received.
-    data.Id = types.StringValue(createdId)${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}`;
+    data.Id = types.StringValue(createdId)${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}${this.generateHeldEntriesAfterWriteCall(resource, true)}`;
     }
 
     /*
      * A membership that exists already says how to import it instead
-     * (people.go alreadyInvitedHint).
+     * (people.go AlreadyInvitedHint).
      */
     const createError: string =
       resource.membershipImport?.kind === MembershipKind.Member
-        ? `resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to create ${resource.name}: %s%s", err, alreadyInvitedHint(err, "${this.providerName}_${resource.name}", "${resource.membershipImport.parentAttribute}")))`
+        ? `resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to create ${resource.name}: %s%s", err, AlreadyInvitedHint(err, "${this.providerName}_${resource.name}", "${resource.membershipImport.parentAttribute}")))`
         : `resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to create ${resource.name}: %s", err))`;
 
     return `
 func (r *${resourceTypeName}Resource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+    // A name another record has is refused with what to import (see client.go's ForResource).
+    ctx = ForResource(ctx, "${this.providerName}_${resource.name}")
+
     var data ${resourceTypeName}ResourceModel
 
     // Read Terraform plan data into the model
@@ -1993,6 +2731,12 @@ ${this.generateGuardedCreateRequestBody(resource, resourceVarName)}${this.genera
         ${createError}
         return
     }
+
+    // What OneUptime left out because only it writes it, if anything (see entries.go).
+    resp.Diagnostics.Append(FieldsLeftOutWarning(httpResp, "${resource.name.replace(/_/g, " ")}")...)
+
+    // What the write does that someone should know, if anything (see entries.go).
+    resp.Diagnostics.Append(WriteWarnings(httpResp, "${resource.name.replace(/_/g, " ")}")...)
 ${readBackCode}
 
     // Write logs using the tflog package
@@ -2002,7 +2746,7 @@ ${
   this.getImportedFromServerAttributes(resource).length > 0
     ? `
     // Nothing a create made was imported (see importsettle.go).
-    resp.Diagnostics.Append(forgetImportedFromServer(ctx, resp.Private)...)`
+    resp.Diagnostics.Append(ForgetImportedFromServer(ctx, resp.Private)...)`
     : ""
 }
     // Save data into Terraform state
@@ -2079,7 +2823,14 @@ func (r *${resourceTypeName}Resource) Read(ctx context.Context, req resource.Rea
     if resp.Diagnostics.HasError() {
         return
     }
-
+${
+  ResourceGenerator.getHeldEntryAttributes(resource).length > 0
+    ? `
+    // The state before the read: the entries the configuration declared (see entries.go).
+    prior := data
+`
+    : ""
+}
     // Create select parameter to get full object
     selectParam := map[string]interface{}{
 ${this.generateSelectParameter(resource)}
@@ -2105,7 +2856,14 @@ ${this.generatePriorPeople(resource)}
     }
 
     // Update the model with response data
-${this.generateResponseMapping(resource, resourceVarName + "Response", false)}${this.generatePersonEmailsAfterRead(resource)}
+${this.generateResponseMapping(resource, resourceVarName + "Response", false)}${this.generatePersonEmailsAfterRead(resource)}${
+      ResourceGenerator.getHeldEntryAttributes(resource).length > 0
+        ? `
+
+    // A list OneUptime adds to as well holds the entries the configuration declares (see entries.go).
+    r.heldEntriesAfterRead(ctx, req.Private, &data, &prior)`
+        : ""
+    }
 
     // Save updated data into Terraform state
     resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -2158,12 +2916,15 @@ ${this.generateSelectParameter(resource)}
 
     // Update the model with response data from the Read operation
 ${this.generateResponseMapping(resource, "readResponse", false)}
-    data.Id = state.Id${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}`
+    data.Id = state.Id${this.generateKeepPlannedValuesCall(resource)}${this.generatePersonEmailsAfterWrite(resource)}${this.generateListChangesCheck(resource)}${this.generateHeldEntriesAfterWriteCall(resource, false)}`
       : `
     // No read endpoint for this resource: the planned values become state.${this.generatePersonEmailsAfterWrite(resource)}`;
 
     return `
 func (r *${resourceTypeName}Resource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+    // A name another record has is refused with what to import (see client.go's ForResource).
+    ctx = ForResource(ctx, "${this.providerName}_${resource.name}")
+
     var data ${resourceTypeName}ResourceModel
     var state ${resourceTypeName}ResourceModel
 
@@ -2180,18 +2941,18 @@ func (r *${resourceTypeName}Resource) Update(ctx context.Context, req resource.U
     }
 
     // Use the ID from the current state
-    data.Id = state.Id
+    data.Id = state.Id${this.generateShownOnceKeptOnUpdate(resource)}
 ${this.generateWrittenFromConfig(resource)}${hasRead ? this.generatePlanAndConfigCapture(resource, resourceTypeName) : ""}${this.generatePersonIDsForWrite(resource, false)}
     // Create API request body
     ${resourceVarName}Request := map[string]interface{}{
         "data": map[string]interface{}{},
     }
-${this.generateConditionalUpdateRequestBodyWithDeclaration(resource, resourceVarName)}
+${this.generateConditionalUpdateRequestBodyWithDeclaration(resource, resourceVarName, finalReadPath)}
 
     // Only call the API when there are changed fields to send. An empty
     // update body is rejected by the API; state is still refreshed below so
     // this method never writes unverified plan values into state.
-    if len(${resourceVarName}Request["data"].(map[string]interface{})) > 0 {
+    if len(${resourceVarName}Request["data"].(map[string]interface{})) > 0${this.hasHeldEntriesInUpdate(resource) ? " || listChanges.Any()" : ""} {
         httpResp, err := r.client.${httpMethod}(ctx, ${finalUpdatePath}, ${resourceVarName}Request)
         if err != nil {
             resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update ${resource.name}, got error: %s", err))
@@ -2206,13 +2967,16 @@ ${this.generateConditionalUpdateRequestBodyWithDeclaration(resource, resourceVar
             return
         }
         _ = ${resourceVarName}Response
+
+        // What the write does that someone should know, if anything (see entries.go).
+        resp.Diagnostics.Append(WriteWarnings(httpResp, "${resource.name.replace(/_/g, " ")}")...)
     }
 ${readBackCode}${
       this.getImportedFromServerAttributes(resource).length > 0
         ? `
 
     // What this update wrote is what the configuration says now (see importsettle.go).
-    resp.Diagnostics.Append(keepImportedFromServer(ctx, resp.Private, writtenFromConfig)...)`
+    resp.Diagnostics.Append(KeepImportedFromServer(ctx, resp.Private, writtenFromConfig)...)`
         : ""
     }
 
@@ -2220,6 +2984,87 @@ ${readBackCode}${
     resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 `;
+  }
+
+  /*
+   * Whether a resource's update sends a list OneUptime adds to as well:
+   * entry by entry, in listChanges (StaticFiles/entries.go).
+   */
+  private hasHeldEntriesInUpdate(resource: TerraformResource): boolean {
+    return this.getHeldEntriesInUpdate(resource).length > 0;
+  }
+
+  // The held-entry attributes the update schema writes.
+  private getHeldEntriesInUpdate(
+    resource: TerraformResource,
+  ): Array<HeldEntryAttribute> {
+    const updateSchema: Record<string, TerraformAttribute> =
+      resource.operationSchemas?.update || {};
+    const written: Set<string> = new Set<string>(
+      Object.entries(updateSchema)
+        .filter(([name, attr]: [string, TerraformAttribute]): boolean => {
+          return name !== "id" && !attr.computed;
+        })
+        .map(([name]: [string, TerraformAttribute]): string => {
+          return this.sanitizeAttributeName(name);
+        }),
+    );
+
+    return ResourceGenerator.getHeldEntryAttributes(resource).filter(
+      (attribute: HeldEntryAttribute): boolean => {
+        return written.has(attribute.name);
+      },
+    );
+  }
+
+  /*
+   * After an update's read-back: what it added to each list OneUptime adds
+   * to as well is there, and what it took off is gone (EntryChanges.Check).
+   */
+  private generateListChangesCheck(resource: TerraformResource): string {
+    const held: Array<HeldEntryAttribute> =
+      this.getHeldEntriesInUpdate(resource);
+
+    if (held.length === 0) {
+      return "";
+    }
+
+    return `
+
+    // What this update added to a list OneUptime adds to as well is there, and what it took off is gone (see entries.go).
+${held
+  .map((attribute: HeldEntryAttribute): string => {
+    return `    resp.Diagnostics.Append(listChanges.Check("${attribute.apiName}", data.${attribute.fieldName})...)`;
+  })
+  .join("\n")}
+    if resp.Diagnostics.HasError() {
+        return
+    }`;
+  }
+
+  /*
+   * After a create's or an update's read-back: the state of each list
+   * OneUptime adds to as well, and which the configuration declares
+   * (StaticFiles/entries.go).
+   */
+  private generateHeldEntriesAfterWriteCall(
+    resource: TerraformResource,
+    isCreate: boolean,
+  ): string {
+    if (ResourceGenerator.getHeldEntryAttributes(resource).length === 0) {
+      return "";
+    }
+
+    if (this.getKeptPlannedAttributes(resource).length === 0) {
+      throw new Error(
+        `${resource.name} has a list OneUptime adds to as well but no planned value to hold it to: getKeptPlannedAttributes must keep it.`,
+      );
+    }
+
+    return `
+
+    // A list OneUptime adds to as well holds the entries the configuration declares (see entries.go).
+    resp.Diagnostics.Append(r.heldEntriesAfterWrite(ctx, ${isCreate ? "nil" : "req.Private"}, &data, &plan, &config, ${isCreate}).Write(ctx, resp.Private)...)`;
   }
 
   private generateDeleteMethod(
@@ -2254,6 +3099,34 @@ ${readBackCode}${
       finalPath = `"${pathWithParams}"`;
     }
 
+    /*
+     * What the delete says besides the record (TerraformResource
+     * .deleteChoices): what state holds of each choice, sent in the
+     * DELETE's body, and the hint a refusal for a choice none was given
+     * gets (StaticFiles/deletechoices.go).
+     */
+    const deleteChoices: Array<{ key: string; attribute: string }> =
+      ResourceGenerator.getDeleteChoiceAttributes(resource);
+    const hasDeleteChoices: boolean = deleteChoices.length > 0;
+    const deleteChoicesCode: string = hasDeleteChoices
+      ? `
+    // What the delete says besides the ${resource.name.replace(/_/g, " ")}, from state (see deletechoices.go).
+    deleteChoices := []DeleteChoice{
+${deleteChoices
+  .map((choice: { key: string; attribute: string }) => {
+    return `        {Key: "${choice.key}", Attribute: "${choice.attribute}", Value: data.${StringUtils.toPascalCase(this.sanitizeAttributeName(choice.attribute))}},`;
+  })
+  .join("\n")}
+    }
+`
+      : "";
+    const deleteCall: string = hasDeleteChoices
+      ? `r.client.DeleteWithBody(ctx, ${finalPath}, DeleteChoicesBody(deleteChoices))`
+      : `r.client.Delete(ctx, ${finalPath})`;
+    const refusal: string = hasDeleteChoices
+      ? `resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to delete ${resource.name}: %s%s", err, DeleteChoicesHint(err, deleteChoices, "${GoCodeGenerator.escapeString(this.getDeleteChoicesHint(resource))}")))`
+      : `resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to delete ${resource.name}: %s", err))`;
+
     return `
 func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
     var data ${resourceTypeName}ResourceModel
@@ -2264,9 +3137,9 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     if resp.Diagnostics.HasError() {
         return
     }
-
+${deleteChoicesCode}
     // Make API call
-    httpResp, err := r.client.Delete(ctx, ${finalPath})
+    httpResp, err := ${deleteCall}
     if err != nil {
         resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete ${resource.name}, got error: %s", err))
         return
@@ -2276,7 +3149,7 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     // orphans real infrastructure. 404 means it is already gone.
     if httpResp.StatusCode >= 400 && httpResp.StatusCode != http.StatusNotFound {
         err = r.client.ParseResponse(httpResp, nil)
-        resp.Diagnostics.AddError("OneUptime API Error", fmt.Sprintf("Unable to delete ${resource.name}: %s", err))
+        ${refusal}
         return
     }
     if httpResp.Body != nil {
@@ -2284,6 +3157,52 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }
 }
 `;
+  }
+
+  /*
+   * The attributes that are choices the resource's delete takes
+   * (TerraformResource.deleteChoices), with their keys in miscDataProps, in
+   * the order the choices are given.
+   */
+  public static getDeleteChoiceAttributes(
+    resource: TerraformResource,
+  ): Array<{ key: string; attribute: string }> {
+    return (resource.deleteChoices?.attributes || [])
+      .map((attribute: string) => {
+        return {
+          attribute: attribute,
+          key: resource.schema[attribute]?.deleteChoice?.key || "",
+        };
+      })
+      .filter((choice: { key: string; attribute: string }) => {
+        return Boolean(choice.key);
+      });
+  }
+
+  /*
+   * What a destroy OneUptime refused for a choice it needs adds, in
+   * Terraform's words: which attributes say it, and that a delete sends
+   * what state holds - so set it, apply, then destroy again. The API's own
+   * words say miscDataProps, which a Terraform configuration never writes.
+   */
+  public getDeleteChoicesHint(resource: TerraformResource): string {
+    const attributes: Array<string> = resource.deleteChoices?.attributes || [];
+    const main: Array<string> = attributes.filter((attribute: string) => {
+      return !resource.schema[attribute]?.deleteChoice?.requiredWith;
+    });
+    const companions: Array<string> = attributes
+      .filter((attribute: string) => {
+        return Boolean(resource.schema[attribute]?.deleteChoice?.requiredWith);
+      })
+      .map((attribute: string) => {
+        const requiredWith: { attribute: string; value: string } =
+          resource.schema[attribute]!.deleteChoice!.requiredWith!;
+
+        return ` - with ${attribute} when ${requiredWith.attribute} is "${requiredWith.value}" -`;
+      });
+    const names: string = main.join(" or ");
+
+    return `To say it in Terraform, set ${names} on this ${this.providerName}_${resource.name}${companions.join("")} and run terraform apply, then destroy it again: Terraform deletes a resource with what its state holds.`;
   }
 
   private generateStubCreateMethod(resourceTypeName: string): string {
@@ -2433,6 +3352,8 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
   private generateConditionalUpdateRequestBodyWithDeclaration(
     resource: TerraformResource,
     resourceVarName: string,
+    // The read endpoint's path expression, "" when the resource has none.
+    readPath: string = "",
   ): string {
     const updateSchema: any = resource.operationSchemas?.update || {};
     const conditionalAssignments: string[] = [];
@@ -2462,6 +3383,30 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
         resourceVarName +
         'Request["data"].(map[string]interface{})',
     );
+
+    /*
+     * A list OneUptime adds to as well is sent entry by entry, in the
+     * request's addToList and removeFromList (StaticFiles/entries.go,
+     * #10135), but under exclusive_lists.
+     */
+    const heldInUpdate: Map<string, HeldEntryAttribute> = new Map<
+      string,
+      HeldEntryAttribute
+    >(
+      this.getHeldEntriesInUpdate(resource).map(
+        (attribute: HeldEntryAttribute): [string, HeldEntryAttribute] => {
+          return [attribute.name, attribute];
+        },
+      ),
+    );
+
+    if (heldInUpdate.size > 0) {
+      conditionalAssignments.push(
+        "    // The entries this update adds to a list OneUptime adds to as well, and takes off it (see entries.go).",
+      );
+      conditionalAssignments.push("    listChanges := NewEntryChanges()");
+    }
+
     conditionalAssignments.push("");
 
     for (const [name, attr] of Object.entries(updateSchema)) {
@@ -2491,8 +3436,63 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
         terraformAttr,
       );
 
+      const held: HeldEntryAttribute | undefined =
+        heldInUpdate.get(sanitizedName);
+
+      if (held) {
+        conditionalAssignments.push(
+          `    ${changeCheckCondition} {
+        if r.client.ChangesEntriesOneByOne() {
+            listChanges.Diff("${held.name}", "${held.apiName}", data.${fieldName}, state.${fieldName})
+        } else {
+            ${valueAssignment}
+        }
+    }`,
+        );
+        continue;
+      }
+
+      /*
+       * An update that writes a monitor's steps replaces the steps OneUptime
+       * holds: what of them this provider has no attribute for is read first
+       * and kept as it is (StaticFiles/monitorstepsunmanaged.go, #10984). A
+       * read that fails fails the update, rather than send steps that would
+       * remove it.
+       */
+      if (terraformAttr.isMonitorSteps && readPath) {
+        const value: string = `${StringUtils.toCamelCase(fieldName)}Value`;
+        const held: string = `held${fieldName}`;
+
+        conditionalAssignments.push(
+          `    ${changeCheckCondition} {
+        ${value}, ${StringUtils.toCamelCase(fieldName)}Diags := MonitorStepsToAPI(ctx, data.${fieldName}.ListValue)
+        resp.Diagnostics.Append(${StringUtils.toCamelCase(fieldName)}Diags...)
+        if resp.Diagnostics.HasError() {
+            return
+        }
+        if ${value} != nil {
+            // What OneUptime holds of the steps that this provider cannot write stays as it is (see monitorstepsunmanaged.go).
+            ${held}, heldErr := MonitorStepsHeld(ctx, r.client, ${readPath}, "${apiFieldName}")
+            if heldErr != nil {
+                resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read the steps OneUptime holds of the ${resource.name.replace(/_/g, " ")} before writing its new ones, which keeps the settings this provider cannot write: %s", heldErr))
+                return
+            }
+            ${value} = MonitorStepsKeepUnmanaged(ctx, ${value}, state.${fieldName}.ListValue, ${held})
+        }
+        requestDataMap["${apiFieldName}"] = ${value}
+    }`,
+        );
+        continue;
+      }
+
       conditionalAssignments.push(
         `    ${changeCheckCondition} {\n        ${valueAssignment}\n    }`,
+      );
+    }
+
+    if (heldInUpdate.size > 0) {
+      conditionalAssignments.push(
+        `    listChanges.AddTo(${resourceVarName}Request)`,
       );
     }
 
@@ -2544,6 +3544,14 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
             return
         }
         requestDataMap["${apiFieldName}"] = ${StringUtils.toCamelCase(fieldName)}Value`;
+    }
+
+    /*
+     * A permission is sent as its key, the way OneUptime takes it, also
+     * when the configuration writes it with jsonencode() (permissionkey.go).
+     */
+    if (terraformAttr.type === "string" && terraformAttr.isPermission) {
+      return `requestDataMap["${apiFieldName}"] = PermissionKeyOf(data.${fieldName}.ValueString())`;
     }
 
     /*
@@ -2601,6 +3609,10 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       if (!Object.prototype.hasOwnProperty.call(readSchema, name)) {
         continue;
       }
+      // Answered by the create alone: no read holds it.
+      if (attr.shownOnce) {
+        continue;
+      }
 
       const apiFieldName: string = attr.apiFieldName || name;
       selectFields.push(`        "${apiFieldName}": true,`);
@@ -2616,6 +3628,8 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     resource: TerraformResource,
     responseVar: string,
     isCreateMethod: boolean = false,
+    // The create's own answer, which alone holds what it answers once.
+    isCreateAnswer: boolean = false,
   ): string {
     const mappings: string[] = [];
 
@@ -2648,6 +3662,15 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
        * value the user configured is preserved instead of being nulled out.
        */
       if (!Object.prototype.hasOwnProperty.call(readSchema, name)) {
+        continue;
+      }
+
+      /*
+       * Answered once, by the create (shownOnce): a read's answer never
+       * holds it, so mapping one would clear it from state. Set from the
+       * create's answer (generateShownOnceMapping) and kept after.
+       */
+      if (attr.shownOnce && !isCreateAnswer) {
         continue;
       }
 
@@ -2694,6 +3717,68 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     return mappings.join("\n");
   }
 
+  /*
+   * What a create answers once (shownOnce), from that answer: the one time
+   * the provider is told it. Set before anything else is saved to state,
+   * so a read-back that fails cannot lose it.
+   */
+  private generateShownOnceMapping(
+    resource: TerraformResource,
+    responseVar: string,
+  ): string {
+    const shownOnce: Array<[string, TerraformAttribute]> =
+      ResourceGenerator.getShownOnceAttributes(resource);
+
+    if (shownOnce.length === 0) {
+      return "";
+    }
+
+    const mappings: string[] = [
+      ``,
+      `    // What the create answers once, and nothing reads back: kept from its answer.`,
+      `    var shownOnceMap map[string]interface{}`,
+      `    if wrapper, ok := ${responseVar}["data"].(map[string]interface{}); ok {`,
+      `        shownOnceMap = wrapper`,
+      `    } else {`,
+      `        shownOnceMap = ${responseVar}`,
+      `    }`,
+    ];
+
+    for (const [name, attr] of shownOnce) {
+      const sanitizedName: string = this.sanitizeAttributeName(name);
+      const fieldName: string = StringUtils.toPascalCase(sanitizedName);
+      const apiFieldName: string = attr.apiFieldName || name;
+
+      mappings.push(
+        `    ${this.generateResponseSetter(
+          attr,
+          `data.${fieldName}`,
+          `shownOnceMap["${apiFieldName}"]`,
+          true,
+          sanitizedName,
+        )}`,
+      );
+    }
+
+    return mappings.join("\n");
+  }
+
+  /*
+   * What an update keeps of what the create answered once: its value in
+   * state, which no read can tell again - null for an imported record.
+   */
+  private generateShownOnceKeptOnUpdate(resource: TerraformResource): string {
+    return ResourceGenerator.getShownOnceAttributes(resource)
+      .map(([name]: [string, TerraformAttribute]): string => {
+        const fieldName: string = StringUtils.toPascalCase(
+          this.sanitizeAttributeName(name),
+        );
+
+        return `\n    // Answered once, by the create: kept as state holds it.\n    data.${fieldName} = state.${fieldName}`;
+      })
+      .join("");
+  }
+
   private generateResponseSetter(
     attr: TerraformAttribute,
     fieldName: string,
@@ -2712,12 +3797,16 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
       case "monitor_steps":
         /*
          * Typed nested monitor steps: conversion (and dropping of
-         * server-injected extras like ids) lives in monitorsteps.go.
+         * server-injected extras like ids) lives in monitorsteps.go. What
+         * OneUptime writes of its own that the prior steps - the state a read
+         * refreshes, the plan an apply carries out - leave out is left out of
+         * state, so a setting added in the Dashboard is what a plan shows
+         * (MonitorStepsKeepWritten, monitorstepsdrift.go, #10907).
          */
         return `{
         mappedSteps, stepsDiags := MonitorStepsFromAPI(ctx, ${responseValue})
         resp.Diagnostics.Append(stepsDiags...)
-        ${fieldName} = MonitorStepsValue{ListValue: mappedSteps}
+        ${fieldName} = MonitorStepsValue{ListValue: MonitorStepsKeepWritten(ctx, ${fieldName}.ListValue, mappedSteps)}
     }`;
       case "string":
         // Handle binary format fields (like base64 file content) specially
@@ -2764,6 +3853,39 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }`;
         }
 
+        /*
+         * Phone numbers arrive as a {_type: "Phone", value} wrapper. Unwrap
+         * to the number; PhoneType's semantic equality keeps the
+         * configuration's spelling when OneUptime answers the number as its
+         * digits.
+         */
+        if (attr.isPhone) {
+          return `if obj, ok := ${responseValue}.(map[string]interface{}); ok {
+        if val, ok := obj["value"].(string); ok && val != "" {
+            ${fieldName} = NewPhoneValue(val)
+        } else {
+            ${fieldName} = NewPhoneNull()
+        }
+    } else if val, ok := ${responseValue}.(string); ok && val != "" {
+        ${fieldName} = NewPhoneValue(val)
+    } else {
+        ${fieldName} = NewPhoneNull()
+    }`;
+        }
+
+        /*
+         * A permission arrives as its key. PermissionKeyType's semantic
+         * equality keeps the plan's or the state's form when it is the same
+         * key written with jsonencode() (permissionkey.go).
+         */
+        if (attr.isPermission) {
+          return `if val, ok := ${responseValue}.(string); ok && val != "" {
+        ${fieldName} = NewPermissionKeyValue(val)
+    } else {
+        ${fieldName} = NewPermissionKeyNull()
+    }`;
+        }
+
         if (isComplexObject) {
           /*
            * For complex object strings, check if it's a wrapper object with _type and value fields
@@ -2801,6 +3923,13 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
             }
         } else if jsonBytes, err := json.Marshal(obj); err == nil {
             // Fallback to JSON marshaling for other complex objects
+            ${fieldName} = NewJSONSubsetValue(string(jsonBytes))
+        } else {
+            ${fieldName} = NewJSONSubsetNull()
+        }
+    } else if arr, ok := ${responseValue}.([]interface{}); ok {
+        // A JSON array column, such as a runbook's steps: the array, as JSON
+        if jsonBytes, err := json.Marshal(r.normalizeURLWrappers(arr)); err == nil {
             ${fieldName} = NewJSONSubsetValue(string(jsonBytes))
         } else {
             ${fieldName} = NewJSONSubsetNull()
@@ -2845,6 +3974,13 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
             }
         } else if jsonBytes, err := json.Marshal(obj); err == nil {
             // Fallback to JSON marshaling for other complex objects
+            ${fieldName} = types.StringValue(string(jsonBytes))
+        } else {
+            ${fieldName} = types.StringNull()
+        }
+    } else if arr, ok := ${responseValue}.([]interface{}); ok {
+        // A JSON array column: the array, as JSON
+        if jsonBytes, err := json.Marshal(r.normalizeURLWrappers(arr)); err == nil {
             ${fieldName} = types.StringValue(string(jsonBytes))
         } else {
             ${fieldName} = types.StringNull()
@@ -3034,76 +4170,104 @@ func (r *${resourceTypeName}Resource) Delete(ctx context.Context, req resource.D
     }
   }
 
+  /*
+   * The resources' places in GetResources, which lists them in this order:
+   * the generated ones, those written by hand, then the deprecated aliases
+   * of the renamed ones under their old names. Each shard hands over its own
+   * (its resources.go), the provider package holds the ones written by hand
+   * (resources.go there), and StaticFiles/shards.go puts them back in order.
+   */
   private async updateProviderWithResources(
     resources: TerraformResource[],
   ): Promise<void> {
-    // Generate the list of resource functions
-    const resourceFunctions: string = resources
-      .map((resource: TerraformResource) => {
-        const resourceTypeName: string = StringUtils.toPascalCase(
-          resource.name,
-        );
-        return `        New${resourceTypeName}Resource,`;
-      })
-      .join("\n");
-
     const renamedResources: Array<TerraformResource> = resources.filter(
       (resource: TerraformResource) => {
         return Boolean(resource.legacyName);
       },
     );
+    const firstHandwritten: number = resources.length;
+    const firstAlias: number = firstHandwritten + HANDWRITTEN_RESOURCES.length;
 
-    const legacyAliasFunctions: string = renamedResources
-      .map((resource: TerraformResource) => {
-        return `        New${StringUtils.toPascalCase(resource.name)}LegacyResource,`;
-      })
-      .join("\n");
+    type Held = {
+      entries: Array<{ order: number; constructor: string }>;
+      aliases: Array<{
+        order: number;
+        name: string;
+        legacyName: string;
+        constructor: string;
+        legacyConstructor: string;
+      }>;
+    };
+    const shards: Map<string, Held> = new Map(
+      shardNames().map((shard: string): [string, Held] => {
+        return [shard, { entries: [], aliases: [] }];
+      }),
+    );
+    const shardHolding: (resource: TerraformResource) => Held = (
+      resource: TerraformResource,
+    ): Held => {
+      return shards.get(shardOf(ResourceGenerator.resourceFileName(resource)))!;
+    };
 
-    const legacyAliasEntries: string = renamedResources
-      .map((resource: TerraformResource) => {
-        const resourceTypeName: string = StringUtils.toPascalCase(
-          resource.name,
-        );
-        return `    {Name: "${resource.name}", LegacyName: "${resource.legacyName}", New: New${resourceTypeName}Resource, NewLegacy: New${resourceTypeName}LegacyResource},`;
-      })
-      .join("\n");
+    resources.forEach((resource: TerraformResource, index: number) => {
+      shardHolding(resource).entries.push({
+        order: index,
+        constructor: `New${StringUtils.toPascalCase(resource.name)}Resource`,
+      });
+    });
+    renamedResources.forEach((resource: TerraformResource, index: number) => {
+      const typeName: string = StringUtils.toPascalCase(resource.name);
+      shardHolding(resource).entries.push({
+        order: firstAlias + index,
+        constructor: `New${typeName}LegacyResource`,
+      });
+      shardHolding(resource).aliases.push({
+        order: resources.indexOf(resource),
+        name: resource.name,
+        legacyName: resource.legacyName!,
+        constructor: `New${typeName}Resource`,
+        legacyConstructor: `New${typeName}LegacyResource`,
+      });
+    });
 
-    /*
-     * This would update the provider.go file to include the resources
-     * For now, we'll create a separate file with the resource list
-     */
-    const resourceListContent: string = `package provider
-
-import (
-    "github.com/hashicorp/terraform-plugin-framework/resource"
-)
-
-// GetResources returns all available resources
-func GetResources() []func() resource.Resource {
-    return []func() resource.Resource{
-${resourceFunctions}${
-      legacyAliasFunctions
-        ? `
-        // Deprecated aliases: the names these resources had before resource
-        // type names kept mixed-case words whole.
-${legacyAliasFunctions}`
-        : ""
+    for (const [shard, held] of shards) {
+      await this.fileGenerator.writeFileInDir(
+        `${PROVIDER_PACKAGE_DIR}/${shard}`,
+        "resources.go",
+        shardRegistrationFile({
+          shard,
+          goModuleName: this.goModuleName,
+          kind: "Resources",
+          entries: held.entries,
+          aliases: held.aliases,
+        }),
+      );
     }
-    }
-}
 
-// legacyResourceAliases pairs each renamed resource with the alias that keeps
-// its old name working.
-var legacyResourceAliases = []legacyResourceAlias{
-${legacyAliasEntries}
-}
-`;
+    const handwritten: string = HANDWRITTEN_RESOURCES.map(
+      (resource: HandwrittenResource, index: number) => {
+        return `    {Order: ${firstHandwritten + index}, New: ${resource.goConstructor}},`;
+      },
+    ).join("\n");
 
     await this.fileGenerator.writeFileInDir(
-      "internal/provider",
+      PROVIDER_PACKAGE_DIR,
       "resources.go",
-      resourceListContent,
+      `package provider
+
+// generatedShards is how many packages hold the generated resources and data
+// sources, ${PROVIDER_PACKAGE_DIR}/${shardNames()[0]} to ${shardNames()[SHARD_COUNT - 1]}: each hands what it
+// holds to this package (shards.go).
+const generatedShards = ${SHARD_COUNT}
+
+// The resources written by hand, in their places among the generated ones.
+var handwrittenResources = []OrderedResource{
+${handwritten}
+}
+`,
     );
+
+    await writeAllShardsPackage(this.fileGenerator, this.goModuleName);
   }
 
   private generateOriginalValueStorage(resource: TerraformResource): string {
@@ -3120,6 +4284,13 @@ ${legacyAliasEntries}
         storage.push(
           `    original${fieldName}Value := data.${fieldName}.ValueString()`,
         );
+        /*
+         * Read only where the create's answer is mapped back and leaves the
+         * field out. A field the server never answers with (write-only, as
+         * the test fixture's file is) is never mapped back, and Go refuses
+         * a variable declared and not used: the provider did not build.
+         */
+        storage.push(`    _ = original${fieldName}Value`);
         storage.push(``);
       }
     }

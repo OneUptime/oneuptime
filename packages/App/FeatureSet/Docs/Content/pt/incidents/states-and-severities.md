@@ -37,7 +37,7 @@ flowchart TB
 
 O modelo `IncidentState` tem `name`, `description`, `color` e `order`, mais três booleanos: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Tudo o que o produto faz com os estados se baseia nesses booleanos e em `order` — nunca no nome do estado. É por isso que você pode renomear **Resolvido** para «Closed» sem quebrar nada: o indicador acompanha a linha.
 
-O modelo `IncidentSeverity` tem `name`, `description`, `color` e `order`, e nada mais. Não há indicadores. Nada no OneUptime trata por si só **Critical Incident** de forma diferente de **Minor Incident** — a severidade só importa onde você aponta algo para ela, como o critério de correspondência **Incidente Severidades** de uma regra de plantão.
+O modelo `IncidentSeverity` tem `name`, `description`, `color` e `order`, e nada mais. Não há indicadores. Nada no OneUptime trata por si só **Incidente crítico** de forma diferente de **Incidente menor** — a severidade só importa onde você aponta algo para ela, como o critério de correspondência **Severidades dos incidentes** de uma regra de plantão.
 
 Algumas regras rápidas:
 
@@ -65,7 +65,7 @@ Três estados são criados com o projeto, nesta ordem. A criação é idempotent
 
 | Indicador             | Propósito                                                                                                                                                                                            |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isCreatedState`      | O estado que um incidente recebe quando ninguém escolheu um. Se nenhum estado do projeto tiver esse indicador, criar um incidente falha com um erro que pede que você adicione um estado de criação de incidentes nas configurações. |
+| `isCreatedState`      | O estado que um incidente recebe quando ninguém escolheu um — a menos que o projeto faça os incidentes declarados manualmente começarem confirmados e um deles não acione nenhuma política de plantão: veja [Incidentes declarados manualmente](#incidentes-declarados-manualmente). Se nenhum estado do projeto tiver esse indicador, criar um incidente falha com um erro que pede que você adicione um estado de criação de incidentes nas configurações. |
 | `isAcknowledgedState` | Marca o estado confirmado do projeto: aquele para o qual **Confirmar** leva um incidente e que dá nome ao bloco de estatística de confirmação. Um incidente nele, em qualquer estado posterior, ou resolvido, está confirmado — **Confirmar** não é mais oferecido para ele, o plantão para de acionar por ele e seu SLA é marcado como respondido. |
 | `isResolvedState`     | Marca o estado resolvido do projeto: aquele para o qual **Resolver** leva um incidente e que o bloco de estatística de resolução mostra. Um incidente nele, ou em qualquer estado posterior, está resolvido — ele sai de **Incidentes ativos** e da seção ativa de uma página de status, e seu SLA é marcado como resolvido. |
 
@@ -76,6 +76,28 @@ Espera-se que só um estado por projeto tenha cada indicador — as buscas pegam
 
 Como a interface lê os nomes dos estados de forma dinâmica, renomear um estado muda o que você vê em todo lugar — os blocos de estatísticas (**Confirmado em** e **Resolvido em** com os nomes iniciais), a confirmação **Marcar incidente como …** de um estado personalizado e a etiqueta na lista de incidentes seguem o nome que você deu à linha.
 
+## Incidentes declarados manualmente
+
+Todo incidente novo começa no seu estado de criação e espera ali até ser confirmado. Quando você mesmo declara um, em geral é você quem está respondendo a ele: você se torna o Comandante do incidente ao declará-lo, e confirmá-lo é só mais um clique. Em vez disso, um projeto pode fazer esses incidentes começarem confirmados.
+
+:::steps
+1. Abra **Incidentes → Configurações → Estado do incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+2. Abaixo da lista de estados, ative **Iniciar incidentes declarados manualmente como reconhecidos**. Ele é salvo assim que você o altera.
+:::
+
+Ele fica desativado em todos os projetos até você ativá-lo, então atualizar o OneUptime nunca muda quem é acionado. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária.
+
+Enquanto ele está ativado, um incidente declarado manualmente — com **Declarar incidente**, de onde quer que você o abra, ou com o formulário de incidente no Slack ou no Microsoft Teams — começa no seu estado confirmado quando as duas condições a seguir são atendidas:
+
+- **Nenhum estado é escolhido para ele**, nem por você nem pelo modelo a partir do qual ele é declarado. Um estado escolhido prevalece, como sempre.
+- **Ele não aciona nenhuma política de plantão**, nem uma escolhida por você nem uma do modelo dele. Se você escolher uma política, o incidente começa no seu estado de criação, como antes, para que a política acione as pessoas dela.
+
+Como começa confirmado, ele não aciona ninguém: como em qualquer incidente [declarado já confirmado](/docs/incidents/declaring-incidents#declarado-já-confirmado-ou-resolvido), nenhuma política de plantão é executada, nem mesmo uma que uma regra de plantão adicione. Seu SLA já começa como respondido, e seu tempo até a confirmação é zero, o que entra no cálculo do seu MTTA.
+
+**Declarar incidente** avisa isso antes de você declarar: abaixo de **Estado Inicial**, abaixo de **Política de plantão** enquanto nenhuma estiver escolhida, e no resumo, que então sempre lista **Estado Inicial**. Ele nunca preenche **Estado Inicial** por você: um estado escolhido ali prevalece, e assim as políticas de plantão que você escolhesse na última etapa não acionariam ninguém. O Slack e o Microsoft Teams avisam isso abaixo das políticas de plantão deles e na mensagem que confirma o incidente.
+
+Os incidentes que ninguém declara manualmente — abertos por monitores ou por regras de incidentes dos alertas, pela API, pelo Terraform, por fluxos de trabalho ou formulários, a partir de um caso de segurança ou pelo OneUptime AI — começam no seu estado de criação, como antes. Pela API, o interruptor é o campo `startIncidentsDeclaredByHandAcknowledged` do projeto.
+
 ## Adicionar seus próprios estados
 
 Um estado que você adiciona é uma etapa da sua resposta que os três iniciais não nomeiam: «Investigating», «Mitigated», «Monitoring», «Closed».
@@ -83,7 +105,7 @@ Um estado que você adiciona é uma etapa da sua resposta que os três iniciais 
 :::steps
 ### Abrir a lista de estados
 
-Vá em **Incidentes → Configurações → Estado do incidente**. O cartão **Incidente Estados** lista seus estados na ordem deles, uma linha cada: uma alça para arrastá-lo, sua cor e seu nome, como **Conta como** um incidente nele, e sua descrição. A frase abaixo do título diz isso claramente: os incidentes só descem por esta lista.
+Vá em **Incidentes → Configurações → Estado do incidente**. O cartão **Estados do incidente** lista seus estados na ordem deles, uma linha cada: uma alça para arrastá-lo, sua cor e seu nome, como **Conta como** um incidente nele, e sua descrição. A frase abaixo do título diz isso claramente: os incidentes só descem por esta lista.
 
 ### Criar o estado
 
@@ -115,16 +137,22 @@ Você não pode definir os três indicadores por este formulário — eles perte
 
 ## A ordem é uma restrição real, não uma preferência de exibição
 
-A ordem é aplicada quando uma mudança de estado é gravada, não só quando a lista é desenhada:
+A ordem é aplicada quando uma mudança de estado é gravada, não só quando a lista é desenhada. Uma mesma regra vale para toda mudança de estado de um incidente, de um alerta, de um episódio de incidentes ou de alertas e de um evento de manutenção, quem quer que a faça — o painel, o Slack, o Microsoft Teams, a API, o Terraform, um workflow ou o próprio OneUptime — e seja ela enviada como uma linha da linha do tempo de estados do registro ou como uma atualização do estado atual dele:
 
-- **Transições para trás são rejeitadas.** Mover um incidente para um estado que fica antes, na ordem, do seu estado atual falha com um erro que nomeia os dois estados.
+- **Transições para trás são rejeitadas.** Mover um incidente para um estado que fica antes, na ordem, do seu estado atual falha com um erro que nomeia os dois estados: «Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.» Um episódio está sujeito à mesma regra que os incidentes que agrupa, com a sua própria mensagem de erro («Episode cannot transition to …»), então um episódio resolvido não volta para um estado anterior — nem, por meio dele, os seus incidentes. Uma atualização que faria um registro voltar é recusada antes que qualquer coisa seja salva.
 - **Selecionar de novo o estado atual é rejeitado.** Colocar um incidente no estado em que ele já está falha com «Incident state cannot be same as previous state.»
 - **Uma linha retroativa não pode duplicar a vizinha.** Inserir uma linha da linha do tempo cujo estado é igual ao da linha seguinte também é recusado.
-- **Os botões do cabeçalho seguem a posição dos estados marcados na ordem.** **Confirmar** e **Resolver** são oferecidos conforme o lugar do estado atual na lista ordenada. Um estado personalizado colocado *depois* do estado resolvido nunca mostra um botão **Resolver**, porque um incidente nele já conta como resolvido.
+- **Os botões do cabeçalho seguem a posição dos estados marcados na ordem.** **Confirmar** e **Resolver** são oferecidos conforme o lugar do estado atual na lista ordenada. Um estado personalizado colocado *depois* do estado resolvido nunca mostra um botão **Resolver**, porque um incidente nele já conta como resolvido. O menu de estados do cabeçalho e o formulário de mudança de estado no Slack e no Microsoft Teams oferecem apenas os estados depois do atual; para um registro no último estado da lista, o Slack e o Teams dizem «There is no later state to move this incident to.» em vez de abrir um formulário vazio.
 
 Então, quando adicionar um estado, coloque-o onde um incidente realmente passaria por ele. Ordená-lo errado não só parece estranho — torna transições impossíveis. Mover um estado para mais adiante muda como contam os incidentes que já estão nele, no momento em que você o solta.
 
-Pela API e pelo Terraform, a ordem é a coluna `order`: números menores vêm primeiro. Um estado criado sem ela vai para logo acima do estado resolvido; um criado ou atualizado com um número ocupa esse lugar, e os estados no caminho descem uma posição. Números que ninguém mais tem são mantidos como escritos, então um estado gerenciado pelo Terraform lê de volta o número que recebeu.
+Um episódio só move seus incidentes para onde eles podem ir. Quando um episódio muda de estado, cada um dos seus incidentes só é movido junto se a ordem do próprio incidente permitir a mudança: um incidente que já está nesse estado, ou além dele — resolvido por conta própria, ou em um estado personalizado depois do estado resolvido — fica onde está.
+
+Uma única mudança volta a subir na lista: a reabertura por uma regra de agrupamento. Uma regra configurada para reabrir episódios resolvidos recentemente reabre um episódio resolvido quando um incidente correspondente chega dentro da sua janela, levando o episódio de volta ao seu estado de criação. É uma mudança feita pelo próprio OneUptime — nada do que você envia pode pedi-la — e ela não reabre os incidentes do episódio.
+
+Para corrigir um estado definido por engano, exclua a linha dele na página da linha do tempo de estados do registro (veja [A linha do tempo de estados](#a-linha-do-tempo-de-estados)). O registro volta ao estado da sua última linha restante; um episódio cuja linha de resolução você excluir fica aberto de novo, e o horário de resolução dele é apagado.
+
+Pela API e pelo Terraform, a ordem é a coluna `order`: números menores vêm primeiro. Um estado criado sem ela vai para logo acima do estado resolvido. Um número que você escreve é mantido como escrito e não move nenhum outro estado, então um estado gerenciado pelo Terraform lê de volta o número que recebeu; de dois estados com o mesmo número, o mais antigo é mostrado primeiro. Os estados embutidos continuam mantendo a sua ordem: uma escrita que colocaria dois deles no mesmo número, ou fora de ordem, é recusada.
 
 ## As severidades iniciais
 
@@ -132,9 +160,9 @@ Três severidades são criadas com o projeto, nesta ordem, da mais severa para a
 
 | Severidade            | `order` | Cor       | Descrição inicial                                                                                                                                                                         |
 | --------------------- | ------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Critical Incident** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
-| **Major Incident**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
-| **Minor Incident**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
+| **Incidente crítico** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
+| **Incidente grave**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
+| **Incidente menor**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
 
 A severidade é obrigatória quando você declara um incidente, e é obrigatória em cada especificação de incidente nos critérios de um monitor, então todo incidente — manual ou automático — chega com uma. Veja [Declarar um incidente](/docs/incidents/declaring-incidents) para o fluxo de declaração e [Modelos de incidentes e alertas](/docs/monitor/incident-alert-templating) para o caminho guiado por monitores.
 
@@ -149,7 +177,7 @@ Duas diferenças em relação aos estados:
 - **Não há proteção contra exclusão.** Qualquer severidade pode ser excluída, incluindo as três iniciais.
 - **Não há indicadores a herdar, nem «Conta como».** Uma severidade nova se comporta exatamente como as iniciais — é um rótulo com uma cor e uma posição.
 
-Onde a severidade faz mais do que descrever: em **Incidentes → Regras → Regras de Plantão**, o campo **Incidente Severidades** de uma regra é um critério de correspondência. Listar **Critical Incident** ali é como se expressa «acionar a equipe de banco de dados para tudo o que for crítico» — a política de plantão fica na regra, não na severidade.
+Onde a severidade faz mais do que descrever: em **Incidentes → Regras → Regras de plantão**, o campo **Severidades dos incidentes** de uma regra é um critério de correspondência. Listar **Incidente crítico** ali é como se expressa «acionar a equipe de banco de dados para tudo o que for crítico» — a política de plantão fica na regra, não na severidade.
 
 **Alterar a severidade de um incidente** — em **Editar** no cartão **Detalhes do incidente** do incidente, pela API ou pelo Terraform (`incidentSeverityId`), com um workflow ou com as ferramentas de IA — faz as mesmas quatro coisas, seja como for enviada: o feed do incidente recebe uma entrada **Incident updated** que nomeia a nova severidade, os prazos de SLA do incidente são recalculados, sua regra de lembrete é reavaliada, e as métricas de incidentes contam uma mudança de severidade. Salvar a severidade que o incidente já tem não faz nada disso, então editar só o título de um incidente deixa seus prazos de SLA, seus lembretes e sua contagem de mudanças de severidade como estavam. A severidade de um alerta funciona do mesmo jeito para a entrada de feed e os lembretes dele.
 
@@ -158,7 +186,7 @@ Onde a severidade faz mais do que descrever: em **Incidentes → Regras → Regr
 Arquive um estado ou uma severidade que sua equipe não deve mais usar, em vez de excluí-lo. Arquivar não altera nenhum incidente. Excluir um estado remove suas linhas do histórico de cada incidente, e uma severidade não pode ser excluída enquanto houver incidentes com ela.
 
 - **Arquivar** fica no menu **⋯** da linha. Ele pede confirmação primeiro e lista as regras, modelos, medições, critérios de monitor e fluxos de trabalho configurados para usar o valor: eles continuam usando-o até que você os altere.
-- **As regras de plantão de cada pessoa continuam.** Para uma gravidade, a caixa de diálogo também diz quantas pessoas têm regras de plantão para ela. Essas regras ficam como estão, então os incidentes que a têm continuam acionando essas pessoas. Na página **Regras de Plantão** de cada pessoa, a gravidade arquivada aparece por último, marcada como **Arquivado**: suas regras podem ser alteradas ou removidas, mas não é possível adicionar novas.
+- **As regras de plantão de cada pessoa continuam.** Para uma gravidade, a caixa de diálogo também diz quantas pessoas têm regras de plantão para ela. Essas regras ficam como estão, então os incidentes que a têm continuam acionando essas pessoas. Na página **Como me contatar** de cada pessoa, a gravidade arquivada aparece por último, marcada como **Arquivado**: suas regras podem ser alteradas ou removidas, mas não é possível adicionar novas.
 - **Ninguém pode escolhê-lo novamente.** O formulário de declaração, **Alterar estado**, o cabeçalho do incidente, Slack, Microsoft Teams, regras, modelos e critérios de monitor o deixam de fora. A API, o Terraform e o MCP o recusam, indicando o valor e onde desarquivá-lo.
 - **Os incidentes o mantêm.** Um incidente que o tem o mantém em toda edição posterior, sua linha do tempo de estados ainda o mostra e você ainda pode filtrar por ele.
 - **Os valores arquivados são listados à parte**, na seção recolhida **Estados de incidente arquivados** ou **Severidades de incidente arquivadas** abaixo da tabela, com quem arquivou cada um e quando. **Desarquivar** devolve um como era.
@@ -172,9 +200,9 @@ Um incidente muda de estado de cinco formas:
 
 | Forma                     | Onde                                                                                        | O que pede                                                                                                                                                                                                   |
 | ------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Botões do cabeçalho**   | O cabeçalho do incidente: **Confirmar** e **Resolver**, e **Alterar estado para** no menu **⋯** dele | Uma confirmação curta — **Confirmar incidente** ou **Resolver incidente** — com **Notificar assinantes da página de status** e, recolhida em **Adicionar uma nota pública**, a **Nota pública** opcional e seu seletor **Selecionar Modelo de Nota** (quando o projeto tem modelos de notas). |
+| **Botões do cabeçalho**   | O cabeçalho do incidente: **Confirmar** e **Resolver**, e **Alterar estado para** no menu **⋯** dele | Uma confirmação curta — **Confirmar incidente** ou **Resolver incidente** — com **Notificar assinantes da página de status** e, recolhida em **Adicionar uma nota pública**, a **Nota pública** opcional e seu seletor **Selecionar Modelo de Nota** (quando o projeto tem modelos de notas). Uma resolução também recolhe uma causa raiz opcional em **Adicionar a causa raiz**. |
 | **Linha do tempo de estado** | **Linha do tempo de estado** no menu lateral do incidente                                | Uma linha adicionada manualmente, com **Status do Incidente**, **Começa em** e **Notificar assinantes da página de status**.                                                                                |
-| **Linha da lista** | O menu **⋯** na linha de um incidente na lista de incidentes: **Confirmar**, **Resolver** e **Alterar estado** | A confirmação do cabeçalho, com o nome do incidente. Um incidente que outra mudança já moveu fica como está, e a caixa de diálogo diz por quê. |
+| **Linha da lista** | O menu **⋯** na linha de um incidente na lista de incidentes: **Confirmar**, **Resolver** e **Alterar estado** | A confirmação do cabeçalho, com o nome do incidente. Um incidente que outra mudança já moveu fica como está, e a caixa de diálogo diz por quê. Ela não pede a causa raiz. |
 | **Alteração em massa**    | **Confirmar**, **Resolver** ou **Alterar estado** em uma seleção na lista de incidentes                                    | Uma página com o estado, **Notificar assinantes da página de status** e o mesmo **Adicionar uma nota pública** recolhido.                                                                                   |
 | **Automaticamente**       | Um critério de monitor, ou seu próprio código                                               | Um critério com **Resolver incidente automaticamente** ativado resolve seu incidente quando o critério deixa de ser atendido. A API muda o estado criando uma linha em `/api/incident-state-timeline`.       |
 
@@ -198,10 +226,16 @@ Alertas e episódios seguem a mesma regra, com seus estados de alerta.
 
 Um incidente é resolvido quando passa de um estado acima do seu estado resolvido para o estado resolvido, ou para qualquer estado posterior — qualquer que seja a das cinco formas acima que o mova. Cada resolução:
 
-- **Devolve os monitores que o incidente retém.** Um incidente declarado aberto retém seus monitores: ele os colocou no status de **Alterar status do monitor para**, quando nomeia um, e, declarado manualmente, pausou o monitoramento deles. Uma edição enquanto ele está aberto — adicionar monitores, ou mudar esse status — também faz com que ele os retenha. Resolver retoma o monitoramento deles e os devolve ao estado operacional, a menos que outro incidente aberto ainda esteja sobre eles, e a partir daí o incidente não retém mais nada. Então um incidente declarado já resolvido não devolve nada, nem uma segunda resolução depois de uma reabertura: um status que seus monitores receberam nesse meio-tempo — das sondas deles, de uma manutenção ou definido manualmente — permanece.
+- **Devolve os monitores que o incidente retém.** Um incidente declarado aberto retém seus monitores: ele os colocou no status de **Alterar status do monitor para**, quando nomeia um, e, declarado manualmente com **Pausar o monitoramento** marcado, pausou o monitoramento deles, exceto nos monitores configurados para manter o monitoramento durante incidentes. Uma edição enquanto ele está aberto — adicionar monitores, ou mudar esse status — também faz com que ele os retenha. Resolver retoma o monitoramento deles e os devolve ao estado operacional, a menos que outro incidente aberto ainda esteja sobre eles, e a partir daí o incidente não retém mais nada. Um monitor que outro incidente aberto declarado manualmente ainda pausa continua pausado; um incidente reaberto desde a resolução não retém nada, então não mantém nada pausado. Então um incidente declarado já resolvido não devolve nada, nem uma segunda resolução depois de uma reabertura: um status que seus monitores receberam nesse meio-tempo — das sondas deles, de uma manutenção ou definido manualmente — permanece. Veja [Monitoramento enquanto um incidente está aberto](/docs/incidents/declaring-incidents#monitoramento-enquanto-um-incidente-está-aberto).
 - **Marca o SLA como resolvido** e, quando os rascunhos de post-mortem do OneUptime AI estão ativados, redige um post-mortem.
 
 Passar de **Resolvido** para um estado posterior — **Closed**, por exemplo — não é uma segunda resolução: nada disso é executado de novo, e nenhum SLA novo começa. Um incidente declarado antes de o OneUptime começar a registrar isso devolve seus monitores na próxima resolução, como antes.
+
+## Escrever a causa raiz ao resolver
+
+Quando o cabeçalho do incidente o resolve, com **Resolver** ou com **Alterar estado para** um estado resolvido, a confirmação recolhe uma **Causa raiz** opcional em **Adicionar a causa raiz**: por que aconteceu. O que você escreve ali passa a ser a causa raiz do incidente, como se você tivesse escrito na página **Causa raiz** dele, e a investigação da OneUptime AI sobre o incidente é comparada com ela (veja [Como a OneUptime AI está se saindo](/docs/ai/ai-sre#como-a-oneuptime-ai-está-se-saindo)). Se deixar vazio, o incidente é resolvido como antes e mantém a causa raiz que tem.
+
+Escrevê-la exige permissão para editar o incidente, além da permissão para alterar o estado dele: quem não a tem não vê **Adicionar a causa raiz**, e uma mudança de estado que essa pessoa envie com uma causa raiz é recusada inteira, então o incidente mantém o estado. Pela API, envie-a com a linha que você cria em `/api/incident-state-timeline`, como `writtenRootCause` em `miscDataProps`.
 
 ## A linha do tempo de estados
 
@@ -216,7 +250,7 @@ Cada alteração tem duas ações:
 - **Ver causa** — abre uma caixa de diálogo **Causa raiz** que mostra o Markdown registrado com aquela mudança de estado.
 - **Ver registros** — abre uma caixa de diálogo explicando por que o status mudou, com um visualizador **Registro de Estado do Incidente**.
 
-**Linha do tempo** e **Tabela**, no cabeçalho do cartão, alternam entre a linha do tempo e a tabela que a página era antes: uma linha por alteração com **Começa em**, **Termina em** e **Duração**, filtros, visualizações salvas e ações em massa. A sua escolha fica guardada no navegador, para todas as linhas do tempo de status. Alertas, episódios e eventos de manutenção programada desenham as suas linhas do tempo de estado da mesma forma. A **Linha do tempo de status** de um monitor e de um local de rede abre, em vez disso, no último mês, escolhido como qualquer outro intervalo de tempo, com o período anterior e o seguinte a um clique.
+**Linha do tempo** e **Tabela**, no cabeçalho do cartão, alternam entre a linha do tempo e a tabela que a página era antes: uma linha por alteração com **Começa em**, **Termina em** e **Duração**, filtros, visualizações salvas e ações em massa. A sua escolha fica guardada no navegador, para todas as linhas do tempo de status. Alertas, episódios e eventos de manutenção desenham as suas linhas do tempo de estado da mesma forma. A **Linha do tempo de status** de um monitor e de um local de rede abre, em vez disso, no último mês, escolhido como qualquer outro intervalo de tempo, com o período anterior e o seguinte a um clique.
 
 No painel, as linhas da linha do tempo podem ser adicionadas e excluídas, mas não editadas; um incidente sempre mantém pelo menos uma linha. Pela API, o `startsAt` de uma linha pode ser corrigido, e toda medição calculada a partir da linha do tempo o acompanha.
 
@@ -278,7 +312,7 @@ Quatro coisas distintas decidem se um incidente aparece em uma página pública,
 - **A página está ao alcance do incidente.** A página lista um dos monitores do incidente e, se o incidente estiver limitado a algumas páginas de status, é uma delas. Uma página com **Mostrar apenas incidentes limitados a esta página** ativado mostra só os incidentes limitados a ela. Veja [Uma página de status por público](/docs/status-pages/one-status-page-per-audience).
 - **O estado atual fica acima do estado resolvido.** É isso que tira um incidente da seção ativa: a consulta da página de status busca incidentes cujo estado atual fica acima do seu estado resolvido, então o estado resolvido e qualquer estado posterior tiram o incidente. Você não arquiva nem fecha nada — você o resolve, e ele vai para o histórico.
 
-**Incidentes privados nunca aparecem.** Ativar **Incidente privado** oculta o incidente de todas as páginas de status, independentemente dos interruptores acima, e o restringe a seus proprietários, mais os administradores e proprietários do projeto. Nada dele chega também a um assinante de página de status: nem sua criação, nem suas mudanças de estado, nem suas notas públicas, nem seu post-mortem. As imagens da sua descrição, do seu post-mortem, dos seus campos personalizados e das suas notas públicas não ficam visíveis para todos enquanto ele é privado. Ele também não aceita notas públicas: veja [Incidentes privados aceitam apenas notas privadas](/docs/incidents/notes-owners-and-feed#incidentes-privados-aceitam-apenas-notas-privadas).
+**Incidentes privados nunca aparecem.** Ativar **Incidente privado** oculta o incidente de todas as páginas de status, independentemente dos interruptores acima, e o restringe a seus proprietários, mais os Administradores do projeto e Proprietários do projeto. Nada dele chega também a um assinante de página de status: nem sua criação, nem suas mudanças de estado, nem suas notas públicas, nem seu post-mortem. As imagens da sua descrição, do seu post-mortem, dos seus campos personalizados e das suas notas públicas não ficam visíveis para todos enquanto ele é privado. Ele também não aceita notas públicas: veja [Incidentes privados aceitam apenas notas privadas](/docs/incidents/notes-owners-and-feed#incidentes-privados-aceitam-apenas-notas-privadas).
 
 Os dois interruptores são mantidos em sincronia, então a página **Configurações** do incidente sempre mostra o que as páginas de status fazem:
 
@@ -290,7 +324,7 @@ Isso vale seja qual for a forma como o incidente é gravado: o painel, a API, o 
 **Os episódios seguem a mesma regra.** Um episódio de incidente privado fica oculto de todas as páginas de status, diga o que disser seu interruptor **Visível na página de status**, e seus assinantes não ficam sabendo de nada sobre ele. Na página **Configurações** do episódio, o interruptor diz isso, e fica desativado enquanto o episódio for privado. Um incidente privado nunca leva seu episódio para uma página de status: um episódio só chega a uma página por meio de incidentes que não são privados.
 
 :::details Atualizar a partir de uma versão sem estas regras
-Incidentes e episódios salvos como privados com **Visível na página de status** ainda ativado, de antes destas regras, têm o interruptor desativado quando você atualiza. Nada é enviado a ninguém. As imagens que um incidente ou episódio assim tinha tornado visíveis para todos voltam a ser privadas, a menos que algo que suas páginas de status mostram ainda as contenha. O mesmo vale para as imagens em notas públicas de incidentes, episódios e eventos de manutenção programada que suas páginas de status não mostram, que antes continuavam visíveis para todos.
+Incidentes e episódios salvos como privados com **Visível na página de status** ainda ativado, de antes destas regras, têm o interruptor desativado quando você atualiza. Nada é enviado a ninguém. As imagens que um incidente ou episódio assim tinha tornado visíveis para todos voltam a ser privadas, a menos que algo que suas páginas de status mostram ainda as contenha. O mesmo vale para as imagens em notas públicas de incidentes, episódios e eventos de manutenção que suas páginas de status não mostram, que antes continuavam visíveis para todos.
 :::
 
 Quanto histórico resolvido a página mantém é uma configuração da página de status, não do incidente. Veja [Recursos e grupos da página de status](/docs/status-pages/resources-and-groups) para saber como os monitores da página decidem quais incidentes aparecem.

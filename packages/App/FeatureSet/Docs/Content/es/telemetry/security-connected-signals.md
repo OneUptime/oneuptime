@@ -33,6 +33,7 @@ OneUptime busca cada valor entre los elementos del proyecto, dice qué tan segur
 - **Conectado**, una pestaña de cada evento de seguridad: abra un evento en **Productos → Eventos de seguridad → Eventos**. Lista lo que nombra el evento, en la hora en torno a él.
 - La página de una entidad, en **Productos → Eventos de seguridad → Riesgo de entidades**: dónde conoce OneUptime al usuario, el host o la dirección, en torno a su último evento de seguridad.
 - Una tarjeta **Seguridad** en la página de cada host, host de Docker, host de Podman, clúster de Kubernetes, nube OpenStack, dispositivo de red, recurso en la nube, función serverless, servicio, monitor, miembro y elemento de inventario: los casos de seguridad abiertos que lo nombran, cuántos eventos de seguridad y hallazgos lo nombraron en los últimos 7 días, el más grave de ellos y su riesgo. **Abrir en Eventos de seguridad** lo abre allí. La tarjeta de un monitor trata de los hosts y las direcciones que comprueba.
+- **Eventos de seguridad** en el menú de un host, un host de Docker o de Podman, un clúster de Kubernetes, una nube OpenStack, un dispositivo de red, un recurso en la nube, una función serverless o un servicio, junto a sus registros: los eventos de seguridad sobre él en una página propia, leídos de sus propios registros o que lo nombran, y la página que abre su tarjeta **Seguridad**. Los registros propios de un host de Docker o de Podman son los registros de sus contenedores, y los eventos de un servicio son los leídos de sus registros y trazas. Los eventos propios de un clúster vienen de su registro de auditoría - un shell abierto en un pod, un secreto leído, un rol cambiado -, que el agente de Kubernetes de OneUptime envía con `auditLogs.enabled`, o que conecta desde EKS, GKE o AKS, y los de una nube OpenStack, de su pista de auditoría. Los de un recurso en la nube vienen del registro de auditoría de su nube, que lo nombra por su propio ID - CloudTrail, el registro de actividad de Azure, los registros de auditoría de Google Cloud, leídos con **Registros de auditoría de la nube** o desde sus registros -, y de los registros que envía la transmisión de su cuenta; uno que OneUptime solo conoce por un nombre que le dan sus métricas, sin registros propios ni un nombre o una dirección propios, no tiene ni la entrada ni una tarjeta **Seguridad**: ningún evento puede nombrarlo. Los de una función serverless vienen de sus registros y trazas, sea cual sea el servicio en que estén archivados, y del registro de auditoría de su nube en cuanto su telemetría define `cloud.account.id` y `cloud.region`; los registros de auditoría de una función de Azure llegan en cambio a la página de su aplicación de funciones. La entrada aparece en un proyecto que usa Eventos de seguridad, para quien pueda leer eventos de seguridad.
 - Una tarjeta **Seguridad** en la página de un incidente, cuando un caso de seguridad declaró el incidente (**Declarado desde**) o casos abiertos nombran un host o un clúster al que afecta (**Casos abiertos que nombran lo que afecta**).
 
 ## Cómo se empareja un valor
@@ -46,11 +47,12 @@ Cada usuario, host y dirección que nombra un caso o un evento se busca entre lo
 | Una forma corta o completa del nombre de un elemento, como `web-1` y `web-1.acme.internal` | Ese elemento | Posible |
 | Una dirección IP pública que solo tiene un host o dispositivo de red, o en la que solo responde un recurso en la nube | Ese elemento | Exacta |
 | Una dirección IP privada, o una que tienen varios elementos | Cada elemento que la tiene | Posible |
-| El ID propio de un recurso en la nube: un ARN de AWS, un ID de recurso de Azure o un nombre de recurso de Google Cloud | Ese recurso en la nube | Exacta |
+| El ID propio de un recurso en la nube: un ARN de AWS o un nombre de recurso de Google Cloud tal como se escribió, o un ID de recurso de Azure, en mayúsculas o minúsculas | Ese recurso en la nube | Exacta |
 | Un host, una dirección IP pública o el host de una URL que comprueba un monitor | Ese monitor | Exacta |
 | Una dirección IP privada que comprueba un monitor | Ese monitor | Posible |
 | El correo electrónico de un miembro | Ese miembro | Exacta |
 | El elemento con el que se envió una línea de registro, para los eventos leídos de sus registros | Ese host, clúster, nube OpenStack, recurso en la nube, función serverless o servicio | Exacta |
+| El recurso en la nube o la función serverless de la que vino una línea de registro, por su `cloud.resource_id` o su `faas.name`, para los eventos leídos de sus registros | Ese recurso en la nube o esa función serverless | Exacta |
 | Un simple nombre de usuario, un hash de archivo o un proceso | Nada: ningún elemento se identifica por ellos | - |
 
 - Una posible coincidencia muestra **Posible coincidencia** junto a su nombre y dice por qué. Nunca se cuenta en la página del elemento, y un incidente que declara el caso nunca se vincula a ella.
@@ -87,7 +89,7 @@ Debajo de los elementos, Señales conectadas busca en sus registros y trazas, en
 
 ## Quién ve qué
 
-- Señales conectadas y la tarjeta **Seguridad** de un elemento requieren un rol que pueda leer eventos de seguridad: Security Admin, Security Member, Security Viewer, Project Owner o Project Admin. Nadie más ve datos de seguridad en ninguna página. Consulte [Roles](/docs/permissions/reference#roles).
+- Señales conectadas y la tarjeta **Seguridad** de un elemento requieren un rol que pueda leer eventos de seguridad: Administrador de seguridad, Miembro de seguridad, Visor de seguridad, Propietario del proyecto o Administrador del proyecto. Nadie más ve datos de seguridad en ninguna página. Consulte [Roles](/docs/permissions/reference#roles).
 - La tarjeta **Seguridad** de un incidente requiere un rol que pueda leer casos de seguridad.
 - Cada elemento se lee con su propio rol, y también lo que tiene: un rol que no puede leer programaciones de guardia no ve las de un miembro. Un tipo de elemento que su rol no puede leer se omite, y la página lo dice; uno que no se pudo leer en este momento también lo dice, con **Volver a intentar**.
 - La página de un elemento muestra su tarjeta **Seguridad** solo en un proyecto que usa Eventos de seguridad: uno que recibió un evento de seguridad en los últimos 7 días.
@@ -123,7 +125,7 @@ La tarjeta aparece para un monitor que comprueba un host, una dirección o una U
 :::
 
 :::details La página dice que su rol no puede ver un tipo de elemento
-Cada elemento se lee con su propio rol. Pida a un Project Owner o a un Project Admin un rol que pueda leer ese tipo de elemento.
+Cada elemento se lee con su propio rol. Pida a un Propietario del proyecto o a un Administrador del proyecto un rol que pueda leer ese tipo de elemento.
 :::
 
 ## Próximos pasos

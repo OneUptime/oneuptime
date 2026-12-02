@@ -1,3 +1,5 @@
+import ProductEvents from "Common/UI/Utils/ProductEvents";
+import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import AIConversation from "Common/Models/DatabaseModels/AIConversation";
 import AIConversationMessage, {
   AIConversationMessageFeedback,
@@ -31,7 +33,16 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { isAIAccessibleOnCurrentPlan } from "../AI/AIPlanGate";
 import EventName from "../../Utils/EventName";
+import { getAskAiReaderTimezone } from "./AskAiReaderTimezone";
 import WorkflowChangesSeen from "./WorkflowChangedByAi";
+import {
+  getSetupApprovedEvent,
+  takeNewSetupProposal,
+} from "./AskAiSetupEvents";
+import {
+  getAnswerRatedEvent,
+  takeNewDocsNotCovered,
+} from "./AskAiAnswerEvents";
 import AIChatUnavailableReason, {
   getAIChatUnavailableReason,
 } from "./AIChatAvailability";
@@ -74,6 +85,12 @@ export interface UseAiChat {
   isConversationView: boolean;
   error: string;
   setError: (error: string) => void;
+  /*
+   * The question the server refused to take - over a limit, its
+   * subscription unpaid, too busy right now - for the docs results drawn
+   * beside why (#7063). "" once a question is taken or the error is gone.
+   */
+  refusedQuestion: string;
   providers: Array<ChatProvider>;
   /*
    * True once the provider list has actually loaded — lets the UI tell "no
@@ -173,6 +190,17 @@ export function useAiChat(options: {
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isAwaitingResponse, setIsAwaitingResponse] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  /*
+   * The question the server refused, with the error it refused it with:
+   * its docs show while that error does, and go with it (#7063).
+   */
+  const [refused, setRefused] = useState<{
+    question: string;
+    error: string;
+  } | null>(null);
+  const refusedQuestion: string =
+    refused && error && refused.error === error ? refused.question : "";
+
   const [providers, setProviders] = useState<Array<ChatProvider>>([]);
   const [providersLoaded, setProvidersLoaded] = useState<boolean>(false);
   /*
@@ -211,6 +239,16 @@ export function useAiChat(options: {
     useRef<AIChatPermissionMode>(permissionMode);
   permissionModeRef.current = permissionMode;
 
+  /*
+   * The language the Dashboard is read in, sent with every question and
+   * every approval: a monitor Ask AI sets up names its criteria, incident
+   * and alert in it, as the guided setup does for the same person (#7247).
+   */
+  const languageRef: React.MutableRefObject<string> = useRef<string>(
+    translator.language,
+  );
+  languageRef.current = translator.language;
+
   const pageContextRef: React.MutableRefObject<DashboardPageContext | null> =
     useRef<DashboardPageContext | null>(null);
   pageContextRef.current = pageContext;
@@ -241,6 +279,27 @@ export function useAiChat(options: {
   const messagesSignatureRef: React.MutableRefObject<string> =
     useRef<string>("");
   const eventsSignatureRef: React.MutableRefObject<string> = useRef<string>("");
+  /*
+   * The answers whose setup plan was counted as proposed (issue #6829), and
+   * the messages as last drawn, which an approval reads its plan from.
+   */
+  const setupPlansSeenRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  /*
+   * The answers seen being written, and those already decided, for
+   * ask_ai/docs_not_covered (#7064): counted once, and only for an answer
+   * the person watched being written.
+   */
+  const answersBeingWrittenRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const answersDecidedRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const messagesRef: React.MutableRefObject<Array<AIConversationMessage>> =
+    useRef<Array<AIConversationMessage>>([]);
+  messagesRef.current = messages;
 
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const projectIdString: string = projectId?.toString() || "";
@@ -444,6 +503,39 @@ export function useAiChat(options: {
           setMessages(ordered);
         }
 
+        /*
+         * A setup plan waiting on its card (issue #6829), counted once per
+         * answer: its parts and how many, never what they name.
+         */
+        for (const message of ordered) {
+          const proposed: JSONObject | null = takeNewSetupProposal({
+            message: message,
+            seen: setupPlansSeenRef.current,
+            permissionMode: String(permissionModeRef.current || ""),
+          });
+
+          if (proposed) {
+            ProductEvents.send(ProductEventName.AskAiSetupProposed, proposed);
+          }
+
+          /*
+           * An answer the docs did not cover (#7064), once: the docs pages
+           * it read, never the question.
+           */
+          const notCovered: JSONObject | null = takeNewDocsNotCovered({
+            message: message,
+            writing: answersBeingWrittenRef.current,
+            counted: answersDecidedRef.current,
+          });
+
+          if (notCovered) {
+            ProductEvents.send(
+              ProductEventName.AskAiDocsNotCovered,
+              notCovered,
+            );
+          }
+        }
+
         // A workflow's Builder behind the panel reads what was just done to it.
         for (const workflowId of workflowChangesSeen.current.read({
           conversationId: conversationId.toString(),
@@ -587,8 +679,13 @@ export function useAiChat(options: {
      * resolved to the same context, their choice must hold — silently
      * re-attaching would send context they just removed.
      */
+    /*
+     * What the page is about, whichever of its pages is on screen (#7062):
+     * a monitor's Overview and its Criteria are one monitor, Project
+     * Settings' pages one Project Settings.
+     */
     const signature: string = detected
-      ? `${projectIdString}:${AIChatPageContextHelper.getIdentity(detected)}`
+      ? `${projectIdString}:${AIChatPageContextHelper.getSubjectIdentity(detected)}`
       : "";
     const contextChanged: boolean =
       signature !== lastContextSignatureRef.current;
@@ -596,17 +693,18 @@ export function useAiChat(options: {
 
     setPageContext((current: DashboardPageContext | null) => {
       /*
-       * The same record again (Ask AI opened on it once more): what the
-       * last read said about it stays until the read below comes back, so
-       * its chip and its questions do not fall back to the generic ones
-       * and change again each time Ask AI opens.
+       * The same record again (Ask AI opened on it once more, or on
+       * another of its pages): what the last read said about it stays
+       * until the read below comes back, so its chip and its questions do
+       * not fall back to the generic ones and change again each time Ask
+       * AI opens.
        */
       if (
         detected &&
         current &&
         !contextChanged &&
-        AIChatPageContextHelper.getIdentity(current) ===
-          AIChatPageContextHelper.getIdentity(detected)
+        AIChatPageContextHelper.getSubjectIdentity(current) ===
+          AIChatPageContextHelper.getSubjectIdentity(detected)
       ) {
         return {
           ...detected,
@@ -633,11 +731,11 @@ export function useAiChat(options: {
             return;
           }
           setPageContext((current: DashboardPageContext | null) => {
-            // Only decorate the context this fetch was started for.
+            // Only decorate the record this fetch was started for.
             if (
               !current ||
-              AIChatPageContextHelper.getIdentity(current) !==
-                AIChatPageContextHelper.getIdentity(detected)
+              AIChatPageContextHelper.getSubjectIdentity(current) !==
+                AIChatPageContextHelper.getSubjectIdentity(detected)
             ) {
               return current;
             }
@@ -842,6 +940,9 @@ export function useAiChat(options: {
             data: {
               content: content,
               permissionMode: permissionModeRef.current,
+              language: languageRef.current,
+              // A chart over days cuts them at the reader's midnight (#7922).
+              ...getAskAiReaderTimezone(),
               ...(activeConversationIdRef.current
                 ? { conversationId: activeConversationIdRef.current }
                 : {}),
@@ -871,6 +972,17 @@ export function useAiChat(options: {
           "conversationId"
         ] as string;
 
+        setRefused(null);
+
+        /*
+         * A question Ask AI took (issue #6830) - never its words: whether it
+         * started a conversation, and the permission mode it runs under.
+         */
+        ProductEvents.send(ProductEventName.AskAiQuestionAsked, {
+          is_new_conversation: !activeConversationIdRef.current,
+          permission_mode: String(permissionModeRef.current || ""),
+        });
+
         if (!activeConversationIdRef.current) {
           activeConversationIdRef.current = conversationId;
           setActiveConversationId(conversationId);
@@ -889,7 +1001,10 @@ export function useAiChat(options: {
           }
         }, 1500);
       } catch (err) {
-        setError(API.getFriendlyMessage(err));
+        const refusal: string = API.getFriendlyMessage(err);
+        setError(refusal);
+        // Looked up in the docs beside why it was refused (#7063).
+        setRefused({ question: content, error: refusal });
         setMessages((current: Array<AIConversationMessage>) => {
           return current.filter((message: AIConversationMessage) => {
             return message.id?.toString() !== optimisticMessage.id?.toString();
@@ -927,6 +1042,23 @@ export function useAiChat(options: {
       setIsSubmittingApproval(true);
 
       /*
+       * A setup plan's card answered (issue #6829): how many parts were
+       * approved and skipped, never what they name.
+       */
+      const answered: AIConversationMessage | undefined =
+        messagesRef.current.find((message: AIConversationMessage) => {
+          return message.id?.toString() === assistantMessageId;
+        });
+      const approved: JSONObject | null = getSetupApprovedEvent({
+        toolActions: answered?.toolActions || [],
+        decisions: decisions,
+      });
+
+      if (approved) {
+        ProductEvents.send(ProductEventName.AskAiSetupApproved, approved);
+      }
+
+      /*
        * Optimistically move the message off "waiting" so the spinner and
        * polling resume immediately — the detached resume flips it server-side a
        * moment later and the poll reconciles.
@@ -951,6 +1083,10 @@ export function useAiChat(options: {
               conversationId: activeConversationIdRef.current,
               assistantMessageId: assistantMessageId,
               decisions: decisions,
+              // What an approved setup action writes its records in (#7247).
+              language: languageRef.current,
+              // The zone the charts of the resumed answer cut days in (#7922).
+              ...getAskAiReaderTimezone(),
             },
             headers: ModelAPI.getCommonHeaders(),
           });
@@ -1065,6 +1201,22 @@ export function useAiChat(options: {
         if (response instanceof HTTPErrorResponse) {
           throw response;
         }
+
+        /*
+         * How an answer was rated, or that its rating was cleared (issue
+         * #6830), and what kind of answer it was (#7064).
+         */
+        ProductEvents.send(
+          ProductEventName.AskAiAnswerRated,
+          getAnswerRatedEvent({
+            feedback: feedback,
+            message: messagesRef.current.find(
+              (message: AIConversationMessage): boolean => {
+                return message.id?.toString() === messageId;
+              },
+            ),
+          }),
+        );
       } catch (err) {
         setError(API.getFriendlyMessage(err));
         if (activeConversationIdRef.current) {
@@ -1123,6 +1275,7 @@ export function useAiChat(options: {
     isConversationView,
     error,
     setError,
+    refusedQuestion,
     providers,
     providersLoaded,
     unavailableReason,

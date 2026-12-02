@@ -36,6 +36,12 @@ const IMPORT_LINE: string =
   'import { HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/HostMetricDescriptions";';
 const TOOLTIP_IMPORT: string =
   'import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";';
+// A title's (i) after its last word (WordsWithInfoTooltip, #8044).
+const WORDS_WITH_INFO_IMPORT: string =
+  'import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";';
+// A chart card's title, in the reader's words, with its (i).
+const CHART_TITLE_WITH_INFO: string =
+  '<WordsWithInfoTooltip className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider" text={translator.translateText(params.title) || params.title} label={params.title} description={params.description} />';
 const REFERENCE_PATTERN: RegExp = /HOST_METRIC_DESCRIPTIONS\.([A-Za-z]+)/g;
 const TITLE_ATTRIBUTE: RegExp = /title="([^"]+)"/;
 /*
@@ -82,9 +88,11 @@ const FILESYSTEMS_FILE: string = path.join(
   "Host",
   "HostFilesystemsTable.tsx",
 );
+// The shared storage bar's Used, then Free and Size (#9647), in column order.
 const FILESYSTEMS_KEYS: Array<HostMetric> = [
-  "filesystemUsedTotal",
   "filesystemUtilization",
+  "filesystemFree",
+  "filesystemSize",
 ];
 
 function readFilesystemsCode(): string {
@@ -351,14 +359,26 @@ describe("Host overview", () => {
   });
 
   test("the hero's health pill carries its (i)", () => {
+    // The shared pill (ResourceHealthPill), which opens why when it is not Healthy.
     const pill: string = between(
       code,
-      'data-testid="host-hero-health"',
+      "<ResourceHealthPill",
       "text={HOST_METRIC_DESCRIPTIONS.hostHealth}",
     );
 
-    expect(pill).toContain("{healthLabel}");
+    expect(pill).toContain('testId="host-hero-health"');
+    /*
+     * Its dialog answers "what failed?": a failed systemd unit's row there
+     * adds systemd's result, exit status and lines (isDetailed, #10129).
+     */
+    expect(pill).toContain("items={getAttentionItems(host, true)}");
     expect(pill).toContain('<InfoTooltip label="Host Health"');
+  });
+
+  test("the Needs attention card lists the same rows, without the pill's dialog's detail", () => {
+    expect(code).toContain(
+      '<NeedsAttentionCard testId="host-needs-attention" items={getAttentionItems(host)}',
+    );
   });
 
   test("the Details card says when the host booted, with its caption", () => {
@@ -405,18 +425,9 @@ describe("Host overview", () => {
     );
 
     expect(definition).toContain("description?: string;");
-    expect(
-      countOf(
-        skeleton,
-        "<InfoTooltip label={params.title} text={params.description} />",
-      ),
-    ).toBe(1);
-    expect(
-      countOf(
-        loaded,
-        "<InfoTooltip label={params.title} text={params.description} />",
-      ),
-    ).toBe(1);
+    expect(countOf(skeleton, CHART_TITLE_WITH_INFO)).toBe(1);
+    expect(countOf(loaded, CHART_TITLE_WITH_INFO)).toBe(1);
+    expect(definition).not.toContain("<InfoTooltip");
   });
 
   test("the loaded chart header keeps the uptime badge after the (i)", () => {
@@ -426,40 +437,39 @@ describe("Host overview", () => {
       "<LineChartElement",
     );
 
-    expect(
-      definition.indexOf(
-        "<InfoTooltip label={params.title} text={params.description} />",
-      ),
-    ).toBeLessThan(definition.indexOf("{params.headerExtra ?? null}"));
+    expect(definition.indexOf(CHART_TITLE_WITH_INFO)).toBeGreaterThanOrEqual(0);
+    expect(definition.indexOf(CHART_TITLE_WITH_INFO)).toBeLessThan(
+      definition.indexOf("{params.headerExtra ?? null}"),
+    );
   });
 
-  test("the Filesystems table explains its two metric columns", () => {
+  test("the Filesystems table explains its three metric columns", () => {
     /*
      * Drawn by the product's table (HostFilesystemsTable): a column's (i)
      * is its headerTooltip, which the table's header cell draws beside the
      * column's name - and a phone's card beside the field's.
      */
     const table: string = readFilesystemsCode();
-    const usedTotal: string = between(
+    const used: string = between(table, 'title: "Used",', "getElement:");
+    const free: string = between(
       table,
-      'title: "Used / Total",',
+      'title: "Free (storage space)",',
       "getElement:",
     );
-    const utilization: string = between(
-      table,
-      'title: "Utilization",',
-      "getElement:",
-    );
+    const size: string = between(table, 'title: "Size",', "getElement:");
 
-    expect(usedTotal).toMatch(HEADER_TOOLTIP_PROPERTY);
-    expect(usedTotal).toContain(
-      "headerTooltip: HOST_METRIC_DESCRIPTIONS.filesystemUsedTotal,",
-    );
-    expect(utilization).toContain(
+    expect(used).toMatch(HEADER_TOOLTIP_PROPERTY);
+    expect(used).toContain(
       "headerTooltip: HOST_METRIC_DESCRIPTIONS.filesystemUtilization,",
     );
+    expect(free).toContain(
+      "headerTooltip: HOST_METRIC_DESCRIPTIONS.filesystemFree,",
+    );
+    expect(size).toContain(
+      "headerTooltip: HOST_METRIC_DESCRIPTIONS.filesystemSize,",
+    );
     // Mount, Type and Device are names, not metrics.
-    expect(countOf(table, "headerTooltip:")).toBe(2);
+    expect(countOf(table, "headerTooltip:")).toBe(3);
 
     // The overview draws the table, and no table of its own.
     expect(code).toContain("<HostFilesystemsTable");
@@ -470,7 +480,7 @@ describe("Host overview", () => {
     const field: string = between(
       code,
       "field: { processCount: true, },",
-      "fieldType: FieldType.Number,",
+      "fieldType: FieldType.Element,",
     );
 
     expect(field).toContain('title: "Process Count (cached)"');
@@ -479,8 +489,22 @@ describe("Host overview", () => {
     );
   });
 
+  test("the cached process count is written in the reader's digits", () => {
+    const element: string = between(
+      code,
+      "field: { processCount: true, },",
+      "field: { agentVersion: true, },",
+    );
+
+    expect(element).toContain(
+      "translator.formatNumber(Number(item.processCount))",
+    );
+    expect(element).toContain("<EmptyValue />");
+  });
+
   test("imports the (i) it draws", () => {
     expect(readRaw("Overview.tsx")).toContain(TOOLTIP_IMPORT);
+    expect(readRaw("Overview.tsx")).toContain(WORDS_WITH_INFO_IMPORT);
   });
 });
 
@@ -531,15 +555,11 @@ describe("Host process view", () => {
     );
 
     expect(definition).toContain("description?: string;");
-    expect(
-      countOf(
-        definition,
-        "<InfoTooltip label={params.title} text={params.description} />",
-      ),
-    ).toBe(2);
-    expect(
-      definition.indexOf("<InfoTooltip label={params.title}"),
-    ).toBeLessThan(definition.indexOf("animate-pulse"));
+    expect(countOf(definition, CHART_TITLE_WITH_INFO)).toBe(2);
+    expect(definition).not.toContain("<InfoTooltip");
+    expect(definition.indexOf(CHART_TITLE_WITH_INFO)).toBeLessThan(
+      definition.indexOf("animate-pulse"),
+    );
   });
 });
 
@@ -585,9 +605,11 @@ describe.each([
       );
 
       expect(tile).toContain("description?: string | undefined;");
+      // The (i) after the title's last word (WordsWithInfoTooltip, #8044).
       expect(tile).toContain(
-        "{translator.translateText(props.title)} </span> <InfoTooltip label={props.title} text={props.description} />",
+        '<WordsWithInfoTooltip className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider" text={translator.translateText(props.title) || props.title} label={props.title} description={props.description} />',
       );
+      expect(tile).not.toContain("<InfoTooltip");
     });
 
     test("every tile carries the description for its own title", () => {
@@ -603,18 +625,22 @@ describe.each([
     test("the timeline heading (the chart has no card title) carries its (i)", () => {
       const heading: string = between(
         code,
-        `{translator.translateText("${timeline}")} </h2>`,
-        "/>",
+        '<h2 className="min-w-0 text-sm font-semibold text-gray-900"> <WordsWithInfoTooltip',
+        "</h2>",
       );
 
-      expect(heading).toContain(`<InfoTooltip label="${timeline}"`);
+      // The heading's words, then its (i) after the last of them (#8044).
       expect(heading).toContain(
-        `text={HOST_METRIC_DESCRIPTIONS.${timelineKey}}`,
+        `text={ translator.translateText("${timeline}") || "${timeline}" }`,
+      );
+      expect(heading).toContain(`label="${timeline}"`);
+      expect(heading).toContain(
+        `description={HOST_METRIC_DESCRIPTIONS.${timelineKey}}`,
       );
     });
 
     test("imports the (i) it draws", () => {
-      expect(readRaw(page)).toContain(TOOLTIP_IMPORT);
+      expect(readRaw(page)).toContain(WORDS_WITH_INFO_IMPORT);
     });
   },
 );

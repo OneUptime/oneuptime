@@ -66,8 +66,8 @@ The Network menu keeps what you open every day in view: **Overview**, **Devices*
 
 | Section | Pages |
 | --- | --- |
-| **Topology** | **Device Topology**, **Endpoints**, **Latency Matrix**, **Site Links**, **Device Links** |
-| **Rules** | **Auto Import Rules**, **Site Assignment Rules**, **Owner Rules**, **Label Rules**, **Link Rules** |
+| **Topology** | **Device Topology**, **Discovered Devices**, **Latency Matrix**, **Site Links**, **Device Links** |
+| **Rules** | **Auto Import Rules**, **Site Assignment Rules**, **Naming Rules**, **Owner Rules**, **Label Rules**, **Link Rules**, **Audit Logs** |
 | **Settings** | **Alert Policies**, **SNMP Credentials**, **Device Roles**, **Site Types**, **Address Names**, **OID Collection Templates** |
 | **Advanced** | **SNMP Walk**, **Archived Devices** |
 
@@ -134,9 +134,10 @@ Leave it folded and the device is pinged only: the folded section says so in one
 | SNMP v3 Authentication Key | The authentication passphrase. | With authentication |
 | SNMP v3 Privacy Protocol | DES, AES or AES-256. | With privacy |
 | SNMP v3 Privacy Key | The privacy (encryption) passphrase. | With privacy |
+| SNMP v3 Context | Only for an agent that answers several devices at one address, each in its own context: a Brocade logical switch's `VF:128`. | No |
 :::
 
-Credentials typed on the device win over a credential profile picked beside them, and the device's site can carry a default profile as well. Credentials on a profile are encrypted at rest. Credentials typed onto a device are guarded by the same read permissions but are not encrypted at rest: one more reason to keep shared credentials on a profile.
+Credentials typed on the device win over a credential profile picked beside them, and the device's site can carry a default profile as well. Credentials on a profile are encrypted at rest. Credentials typed onto a device are encrypted at rest too, and guarded by the same read permissions.
 
 ## Changing Many Devices at Once
 
@@ -146,11 +147,14 @@ A discovery scan of a customer's network brings in dozens of devices that belong
 | --- | --- |
 | **Set Site** / **Clear Site** | Moves every selected device into the site you pick, where it counts towards the site's health; a device without a probe of its own picks up the site's default probe. **Clear Site** takes them out of their sites. A device that a site assignment rule matches goes back to the rule's site on its next poll, so for devices discovery keeps finding, add a rule under **Network → Rules → Site Assignment Rules** instead; the **Set Site** dialog links to it. |
 | **Set Device Role** / **Clear Device Role** | Gives every selected device one role, such as the twenty switches that are all "Access Switch". Roles are the project's own, under **Network → Settings → Device Roles**, which the dialog links to. **Clear Device Role** works each device's role out from its SNMP identity again. |
+| **Create Monitors** | Gives every selected device a monitor from the template you pick, as an import does: a Network Device template's monitor reads the device's polls, and a Ping, IP, Port or NTP template's monitor checks the device's own address. A device that already has a monitor from that template, or one of the same kind checking the same thing, keeps it and gets no second one. |
 | **Apply Vendor Template** | Adds a [vendor template](#vendor-health-templates)'s health OIDs and SNMP tables to every selected device. **Match each device's vendor**, the dialog's first choice, picks each device's own template from what its SNMP walk reports, so a mixed selection gets the right one everywhere; or pick one template for all of them. |
 
 Each action is one dialog and one save for the whole selection, and every device goes through the same checks as an edit on its own Settings page: permissions, the label and owner scope of your role, and the limits on what a device may collect.
 
 **Apply Vendor Template** shows what it will do before it does anything: how many devices get which template, and how many it leaves alone and why. It adds to what each device already collects and removes nothing, and a device that already has everything in the template is not written again. It leaves alone a monitor-backed device (nothing polls it), a device linked to an [OID Collection Template](#oid-collection-templates) (the template decides what it collects, so add the vendor's OIDs there), and, when matching, a device not walked over SNMP yet or whose vendor has no template.
+
+**Create Monitors** runs on the server, up to 5,000 devices at a time, and closing its dialog does not stop it. The dialog counts the monitors as each is created, found there already, or fails, and **Stop** stops the run after the device being given its monitor. **Retry** tries again only the devices that failed, and running it again on the same devices creates nothing twice. A device that takes its status from a monitor bound to it gets no Network Device monitor, because nothing polls it. Each monitor counts towards your plan: a plan with no room left refuses to start, and when it fills up partway, the devices left are listed as given no monitor, with the reason, to try again once there is room.
 
 When an action finishes, it lists how many devices changed, which failed and why — a device your role may not edit, a list over its limit — and which it did not change and why: a device already in that site or role, or one the vendor template leaves alone.
 
@@ -182,6 +186,8 @@ A device that answers ping but whose walk fails is **Up**, tagged **SNMP failing
 
 A device whose ping and walk both fail is simply **Down**, so the tag only ever sits beside a green pill.
 
+Monitors tell the two apart the same way. **Device Is Reachable (ICMP)** judges the poll's ping on its own, and a new Network Device monitor raises an alert, not an incident, and stays online when SNMP fails on a device that answers ping: see [A new monitor's criteria](#a-new-monitors-criteria).
+
 ### Reading a device's status
 
 Every place that shows a device — the Devices list, a site's Devices page, the Overview, the map — uses the same three verdicts and the same qualifiers beside them.
@@ -190,7 +196,7 @@ Every place that shows a device — the Devices list, a site's Devices page, the
 | --- | --- |
 | **Up** | The last poll (ping or SNMP), or the bound monitor, reached the device. |
 | **Down** | The last poll (ping or SNMP), or the bound monitor, could not reach the device. |
-| **Pending** | No verdict yet: never polled, no probe assigned, or no monitor bound. |
+| **Pending** | No verdict yet: never polled, no probe assigned, no monitor bound, or the bound monitor is turned off or archived. |
 
 | Qualifier | Shown when | What to do |
 | --- | --- | --- |
@@ -198,6 +204,8 @@ Every place that shows a device — the Devices list, a site's Devices page, the
 | **No probe** | The device is probe-polled but has no probe, or its polling is off. | Assign a probe that can reach it; nothing polls it until then. |
 | **No monitor** | The device uses the [bound-monitor override](#the-bound-monitor-override) and nothing is bound. | Bind a monitor, or switch it back to probe polling. |
 | **SNMP failing** | Up on ping, but the last SNMP walk failed. | Check the credentials, the SNMP agent or an ACL. |
+| **Monitoring off** | The bound monitor's monitoring is turned off, so the device reads **Pending** rather than the status the monitor was left at. | Turn the monitor's monitoring back on, or bind another monitor. |
+| **Monitor archived** | The bound monitor is archived, so the device reads **Pending** rather than the status the monitor was left at. | Unarchive the monitor, or bind another monitor. |
 
 The **Devices** list has an **SNMP** filter with three values: **OK** (the last walk succeeded), **Failing** (the last walk failed) and **Not configured** (pinged only, no credentials, or never polled). "Which devices have credentials that stopped working" is one click. The list's **Interfaces (Up / Down)** column reads **No SNMP** rather than `0 / 0` for a device that is pinged and never walked: zero working ports would be a different claim, and a wrong one.
 
@@ -248,6 +256,12 @@ Select devices on the **Devices** list and use:
 
 The **Devices** page shows a banner when the project holds devices on the bound-monitor override with nothing bound — devices that nothing polls and nothing reports on — and links to the selection that fixes them.
 
+### SNMPv3 Contexts
+
+An agent can answer several devices at one address, each in its own SNMPv3 context: a Brocade chassis with Virtual Fabrics answers each logical switch in the context `VF:` and its fabric ID. Add one device per logical switch at that address, with SNMP v3, and set each one's **SNMP v3 Context** on its **Settings** page; a device with no context is polled in the agent's default one. The context is the device's, not its credentials', so it holds whichever credential profile the device uses.
+
+A probe from before SNMPv3 contexts would poll the default context in its place, so until it is updated it only pings such a device. Each SNMPv3 trap names its context too, and is raised on the device polled in that context only; a trap in a context no device is polled in is logged as unmatched.
+
 ## Site Monitoring Defaults
 
 A [Network Site](/docs/monitor/network-sites#monitoring-defaults) carries two defaults for the devices in it. Its **Default Probe** is copied onto a device created or moved into the site without a probe of its own. Its **Default SNMP Credential Profile** is read on every poll of a device in the site that has no credentials of its own. Set both on a site and a device there can be added by its address alone, then pinged and walked from its first poll. The site guide says how far each default reaches down the site tree.
@@ -285,6 +299,8 @@ Polling lives on the device's **Settings** page, on the **Polling & Data Collect
 
 Everything from **Walk Interfaces** down needs SNMP credentials: on a ping-only device those settings are kept and have no walk to apply to.
 
+A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` devices at once, 25 by default, and asks for more as soon as it has room, so each device is polled on its interval however big the fleet. A device's next poll is counted from the whole minute nearest its last one. When more devices are due than the probe can poll, its **Status** reads **Behind** and its page shows **Network Device Polls**: [A probe is behind](/docs/probe/custom-probe#a-probe-is-behind) says what lets it catch up.
+
 ### Interface Walking
 
 With **Walk Interfaces** on and credentials found, every poll tracks each interface's operational and administrative status, bits in and out, utilization and errors. The same walk collects the LLDP and CDP neighbours for the map.
@@ -299,9 +315,11 @@ In the **Health OIDs** editor, **Vendor Health Template** applies a prebuilt set
 | --- | --- | --- |
 | Generic (Host Resources MIB) | CPU load, total and available RAM, load average | CPU cores (one row per core, however the platform numbers them) |
 | Arista EOS | CPU load, load average, total and available RAM | — |
+| Brocade Fabric OS (SAN switches) | Switch state, firmware version, CPU, memory | Switch status, sensors (temperature, fans, power supplies), field-replaceable units |
 | Cambium Networks cnMatrix | CPU, RAM, flash, temperature, supply voltage | Fans, PoE ports, redundant power supply |
 | Cambium Networks Enterprise Wi-Fi (cnPilot, XV, XE, XH) | CPU, free memory, Wi-Fi clients, cnMaestro connection | Wi-Fi radios (band, channel, width, TX power, clients, noise floor, airtime, state), SSIDs |
 | Cisco IOS / IOS-XE | CPU, memory used and free, temperature, fan state, power supply state | — |
+| Cisco MDS 9000 (SAN switches) | CPU, memory | Power supplies, modules, fan trays, VSANs |
 | Dell Force10 / OS9 | CPU, memory | — |
 | Extreme Networks EXOS / Switch Engine | CPU, temperature, over-temperature alarm, power state | Power supplies, fans, memory per slot, stack members |
 | Extreme Networks Fabric Engine / VOSS | vIST session, I-SID count | Fabric (IS-IS) adjacencies named by neighbour, CPU and memory per slot, temperature sensors, fans, power supplies |
@@ -509,6 +527,7 @@ The device's `sysObjectID` picks where the readings come from: the vendor's own 
 | HPE Aruba ProCurve / ArubaOS-Switch | HP-ICF-TRANSCEIVER-MIB | Yes |
 | MikroTik RouterOS | MIKROTIK-MIB (`mtxrOpticalTable`), with loss of signal and transmitter fault flags | No |
 | Cambium Networks cnMatrix (4.5 and later) | CAMBIUM-NETWORKS-TRANSCEIVER-MIB | No |
+| Brocade Fabric OS | FA-EXT-MIB (`swSfpStatTable`), read as text: `-inf` is no light | No |
 | Every other device | ENTITY-SENSOR-MIB (RFC 3433), matched to ports through ENTITY-MIB | No |
 
 The first poll reads everything. Later polls read only what changes — the readings, and the serial numbers that tell a swapped optic apart — and the rest (thresholds, identity, which optic sits in which port) is read again when an optic is inserted, removed or swapped, and at least once an hour. A device with none of these MIBs costs one request per MIB tried. The read has its own 20-second budget, and a read that times out or is cut short keeps the device's last good optics rather than reporting them gone.
@@ -529,7 +548,7 @@ A ping-only device keeps the name and address you, or a discovery scan, gave it.
 - Its MAC address, from the ARP table of a walked router in its site, or else from the first Ethernet port that scan read.
 - For a device polled at a DNS name, the address its probe resolved the name to.
 
-These are kept beside the device's own fields, never written into them, and each scan, router walk or poll that reads one again brings it up to date. A scan reads a host's MAC address, model, serial number, firmware and software version with a few more requests after its system group, for at most five seconds per host. A host that stops answering them still counts as having answered, and what the scan could not read keeps its last value. The device's Overview and its Inventory item say which scan, router or probe read each value, and when. A value you saved on the device is never replaced. When a scan finds another machine at the device's address, such as a DHCP lease that moved, the Overview says so, and nothing that scan read there is used.
+These are kept beside the device's own fields, never written into them, and each scan, router walk or poll that reads one again brings it up to date. A scan reads a host's MAC address, model, serial number, firmware and software version with a few more requests after its system group, for at most five seconds per host. A host that stops answering them still counts as having answered, and what the scan could not read keeps its last value. The device's Overview and its Inventory item say which scan, router or probe read each value, and when. A value you saved on the device is never replaced. When a scan finds another machine at the device's address, such as a DHCP lease that moved, the Overview says so, and nothing that scan read there is used. The **Devices** list's **Vendor / Model** column shows the maker the device's details give, and the list's **Vendor** filter and the column's sort find each device by the maker the column shows, whether it was saved on the device, read by its poll or a scan, or named by its network controller or the Discovered Devices list.
 
 A Meraki switch, access point or appliance reads no serial number or firmware over SNMP: polled directly, it answers the system group and the interface tables, which give its model and its MAC address, and nothing more. When a [Meraki connection](/docs/monitor/network-traffic#cisco-meraki-without-netflow) reads its organization, the device takes those, and whatever else its poll leaves empty, from the Meraki dashboard, and its **Inventory** card names the connection in a **Meraki** row.
 
@@ -571,7 +590,7 @@ Type the range in **Scan Target**, check the **Probe**, and pick the **Scan meth
 Only an SNMP scan asks for credentials: picking **SNMP** adds the **SNMP Credentials** step, with the credential sets to try. An [ICMP scan](#icmp-scans) has no second step, and **Start Scan** is on the first page.
 
 ### Start the scan
-Click **Start Scan**. The probe sweeps the range and reports how many hosts it scanned and how many answered: how many answered SNMP, or, on an ICMP scan, how many answered ping.
+Click **Start Scan**. The probe sweeps the range and reports how many hosts it scanned and how many answered: how many answered SNMP, or, on an ICMP scan, how many answered ping. To sweep the range again later, click **Run Again** on the scan.
 
 ### Import what it found
 Click **Review Results** on the scan, pick the hosts to import, and click **Next**. Choose how often they are checked and whether each gets a monitor, then import them; see [Importing what a scan found](#importing-what-a-scan-found).
@@ -591,7 +610,7 @@ Folded under **More fields** on the first step, for the scans that need them:
 | Name | What the scan is for, so you can tell it apart from other scans. The list shows the scan target when this is empty. | Empty |
 | Look up Windows names (NetBIOS) | Ask each host that has no SNMP system name for its NetBIOS name, its Windows computer name, over UDP 137. That name wins over the host's reverse-DNS name. Private addresses and custom probes only; see [How discovered devices are named](#how-discovered-devices-are-named). | On |
 | Name devices by their short hostname | Name imported devices by the first part of a fully qualified hostname: `core-sw-01` instead of `core-sw-01.corp.example.com`. | Off |
-| Repeat this scan | Run the scan again on an interval, the **Rescan Interval (Minutes)**, at least 15 minutes, to keep discovery going; see [auto import rules](#importing-automatically-with-auto-import-rules). Hosts a repeated scan finds wait for your review unless an auto import rule matches them. | Off |
+| Repeat this scan | Run the scan again on an interval, the **Rescan Interval (Minutes)**, at least 15 minutes, to keep discovery going; see [auto import rules](#importing-automatically-with-auto-import-rules). Hosts a repeated scan finds wait for your review unless an auto import rule matches them. Off, the scan reads **On demand** and runs again whenever you click **Run Again**. | Off |
 
 ### Scan Target Notation
 
@@ -630,7 +649,7 @@ Every host a scan finds imports as a probe-polled device, with the scan's probe 
 - Hosts that answered SNMP import with the address that answered as the hostname, the name chosen as below, and the credentials that answered, so a v3 scan imports devices ready to walk over v3 that start collecting interfaces and inventory at once.
 - Hosts that answered ping but not SNMP — every host an [ICMP scan](#icmp-scans) finds, and the hosts an SNMP scan could not identify — import with no credentials. The probe pings them on their schedule; add credentials later, on the device or as a profile on it or its site, and the same probe starts walking them too.
 
-A host already registered as a device is marked **Already added** and is never imported twice. Polling gives each imported device a status; to hear when one goes down, give it a monitor: choose **A monitor for each device** when you import, or let an [alert policy](#alert-policies) give one to every device it covers.
+A host already registered as a device is marked **Already added** and is never imported twice. A host is matched to a device the scan's probe knows: one it polls, or else the one at that address in a site where it polls devices or is the default probe. Every branch can have its own `10.0.0.5`, so another site's device at the address does not make a host **Already added**. A probe that polls nothing and is no site's default probe matches the only device in the project at the address. When more than one device has the address, the host's row says which one it is and why, or why the probe cannot tell them apart, with links to the devices. When the probe cannot tell which of two devices at the address it found, the host reads **Already added** and cannot be selected: give the right device its monitor from its own page. Polling gives each imported device a status; to hear when one goes down, give it a monitor: choose **A monitor for each device** when you import, or let an [alert policy](#alert-policies) give one to every device it covers. A registered host that already has a monitor says **Already monitored** instead, with a link to its monitor. One that has no monitor can be selected again to give it one: the import gives the device the template's monitor and changes nothing else about it.
 
 When the hosts you import include SNMP ones, the import's **Monitoring** step offers **Apply each SNMP host's vendor template on its first poll (recommended)**, on by default: each imported SNMP device gets the [vendor template](#vendor-health-templates) for what its first walk reports, its health OIDs and SNMP tables, just as devices an auto import rule brings in do. A device whose vendor has no template is left as it is. Turn the switch off for a batch that should start without.
 
@@ -638,11 +657,17 @@ When the hosts you import include SNMP ones, the import's **Monitoring** step of
 
 **Review Results** opens the scan's hosts, the ones found so far if it is still running, in a dialog that imports them in three steps:
 
-1. **Choose devices** lists each host under the name its device will get, with its address and vendor; every host not yet added starts selected. Search by name, DNS name, address or vendor, or type a subnet (`10.48.11.0/24`) or an octet range (`10.48.11-12.0-255`) to list the hosts in it. **Responded** (**SNMP** or **No SNMP**) and **Name** (**Named** or **Address only**) narrow the list further. The checkbox above the list selects or clears every host shown, on every page, and only the selected hosts the list shows are imported.
-2. **Monitoring** asks how often the scan's probe checks the devices, **Check every**, which becomes each device's **Polling Interval (Minutes)**, and who hears when one goes down. **Status only** imports them with a status and no monitor. **A monitor for each device** gives each one a monitor from the template you pick under **Monitor template**: a Network Device template's monitor reads the device's polls, and a Ping, IP, Port or NTP template's monitor checks the device's own address from the scan's probe, on the template's schedule. Templates of other kinds cannot check a device and are not listed; **Manage templates** opens your templates in a new tab, and a template you add there is listed when you come back. Before you import, the step shows what each of the template's checks raises: an incident, an alert, or only the monitor's status. A Network Device template's checks that read an SNMP walk are listed under **SNMP devices only**, because hosts that answered ping only are pinged, not walked, until they have SNMP credentials; when every host answered ping only, those checks fold into one line. **Network device alert pack (recommended)** is offered first, and a project that does not have it yet gets it when you import. The summary beside the choices says what the import will create, including any devices your plan has no room to monitor.
+1. **Choose devices** lists each host under the name its device will get, with its address and vendor; every host not yet added starts selected, and a host added already with no monitor can be selected too, to give it one: it then says **Gets a monitor**. Search by name, DNS name, address or vendor, or type a subnet (`10.48.11.0/24`) or an octet range (`10.48.11-12.0-255`) to list the hosts in it. **Responded** (**SNMP** or **No SNMP**) and **Name** (**Named** or **Address only**) narrow the list further. The checkbox above the list selects or clears every host shown, on every page, and only the selected hosts the list shows are imported.
+2. **Monitoring** asks how often the scan's probe checks the devices, **Check every**, which becomes each device's **Polling Interval (Minutes)**, and who hears when one goes down. **Status only** imports them with a status and no monitor. **A monitor for each device** gives each one a monitor from the template you pick under **Monitor template**: a Network Device template's monitor reads the device's polls, a Ping, IP, Port or NTP template's monitor checks the device's own address from the scan's probe, on the template's schedule, and a Website, API or SSL Certificate template's monitor checks the template's URL the same way, with each device's address as its host and its scheme, port, path and query as written. Templates of other kinds cannot check a device and are not listed; **Manage templates** opens your templates in a new tab, and a template you add there is listed when you come back. Before you import, the step shows what each of the template's checks raises: an incident, an alert, or only the monitor's status. A Network Device template's checks that read an SNMP walk are listed under **SNMP devices only**, because hosts that answered ping only are pinged, not walked, until they have SNMP credentials; when every host answered ping only, those checks fold into one line. **Network device alert pack (recommended)** is offered first, and a project that does not have it yet gets it when you import. The summary beside the choices says what the import will create, including any devices your plan has no room to monitor, and counts the devices already added that get a monitor apart from the new ones.
 3. **Import** counts devices and monitors apart, as each is created, found already there, or fails. When it ends, it links to what it created and lists, under the reason, every host it did not import and every device it imported without its monitor. A retry tries again only the hosts that failed, and never creates anything twice. **Stop import** stops after the host being imported and keeps what was created.
 
 The import runs on the server and acts as you: each device and monitor is created with your permissions, and one you may not create is listed with the reason. You can close the dialog at any time: the scan's row shows how far the import has got, and **View progress** opens it again. **Import more devices** starts over with the hosts that are left. One import takes up to 5,000 hosts, so import a larger scan in parts, by subnet or by what the hosts answered. A project's imports run one at a time: one asked for while another runs waits for it.
+
+### Running a scan again
+
+A scan is not used up by its first run. To sweep the same range again, after new devices are installed, say, click **Run Again** on the scan's row, under when it last ran. The same scan runs again with its own target, probe, scan method and credentials, so no second scan is made: its row turns **Queued**, then **Scanning**, and the new run's results replace the ones before as they arrive. Devices you already imported stay as they are. A scan that does not repeat reads **On demand** in the list, and runs whenever you click **Run Again**.
+
+**Run Again** is there once a run has ended, completed or failed: while a scan is queued or scanning, its progress takes the button's place, and a second run is refused. A run is refused too while the scan's probe is not connected to OneUptime, so the scan keeps its last results; start the probe, or pick another probe in **Edit**. A scan that repeats keeps its schedule: it repeats as often as before, its next run counted from when this one finishes. Running a scan takes permission to edit discovery scans; its row names who ran it last, and the audit logs record each run as theirs. An API key with that permission can run a scan too, with `POST /api/network-device-discovery-scan/<scan ID>/run`.
 
 ### How discovered devices are named
 
@@ -691,25 +716,52 @@ A scan does not always find a host's best name the first time. The partial resul
 
 So a device that discovery named remembers where its name came from. When a completed scan of its address finds a better name — its SNMP system name or NetBIOS name instead of its reverse-DNS name, any name instead of its IP address — the device is renamed to the name an import would give it now, and its DNS Name is filled in if it has none. If another device already has that name, the device is named with its address in brackets (`FILESRV01 (10.0.0.5)`), and if that is taken too, it keeps its name.
 
-A name is only ever improved: a device keeps its name when its DNS record changes, or when a later scan gets no NetBIOS reply. A device with a DNS name is renamed only by a scan that finds that same DNS name at its address, so when the address now belongs to another machine (a DHCP lease that moved, say) the device does not take that machine's name. A device you renamed — on its Settings page, through the API, or with **Shorten Names to Hostname** — is never renamed by a scan. Devices imported before discovery recorded where names came from keep their names, except that one a still-running scan imported by its IP address is renamed when that scan completes.
+A name is only ever improved: a device keeps its name when its DNS record changes, or when a later scan gets no NetBIOS reply. A device with a DNS name is renamed only by a scan that finds that same DNS name at its address, so when the address now belongs to another machine (a DHCP lease that moved, say) the device does not take that machine's name. A device you renamed — on its Settings page, through the API, or with **Shorten Names to Hostname** — is never renamed by a scan, and nor is a device a [naming rule](#naming-devices-by-your-naming-convention) named. Devices imported before discovery recorded where names came from keep their names, except that one a still-running scan imported by its IP address is renamed when that scan completes.
 :::
+
+### Naming devices by your naming convention
+
+When your devices follow a naming convention of your own — `UN1216MNUPLR01` is the menu player of unit 1216 — write it down as **naming rules** under **Network → Rules → Naming Rules**, and discovery names devices by it instead of by what it finds. A rule says which devices (an IP range, the discovered name, the MAC address, the vendor and the site, with the same conditions as every network rule) and what they are called: a **name pattern**, text with the parts that differ from device to device in curly braces.
+
+| Placeholder | Is replaced by | Example |
+| --- | --- | --- |
+| `{site.code}` | The device's site's **Site Code** (set it on the site's settings) | `1216` |
+| `{site}` | The device's site's name | `Unit 1216` |
+| `{discoveredName}` | The name discovery found, as described above | `dmb-5` |
+| `{ip}`, `{ip.1}` … `{ip.4}` | The IP address, or one of its four parts | `51` |
+| `{mac}` | The MAC address, 12 digits and letters | `00050BB07FFC` |
+| `{vendor}` | Who made the device | `SICOM Systems` |
+| `{lookup}` | The value the rule's lookup table gives the device | `MNUPLR01` |
+| `{n}`, `{nn}`, `{nnn}` | The lowest number that makes the name unique: `1`, `01`, `001` | `01` |
+
+A placeholder can be followed by filters, one after the other: `upper`, `lower`, `first:N`, `last:N`, `digits` and `nospaces`. `{vendor|first:3|upper}` is `SIC`, and `{site|digits}` is `1216` for a site called "Unit 1216". The rule form offers each placeholder as a button and names an example device as you type.
+
+Some conventions are a table rather than a formula: in every unit's subnet the device at `.51` is the menu player `MNUPLR01`, the one at `.151` the left screen `MNUSCR01`. Open **Lookup table** in the rule's **Name** step, choose what it is keyed by — the last part of the IP address, the IP address, the MAC address or the discovered name — and type the rows, paste two columns from a spreadsheet, or import a CSV file (**Export CSV** saves it back). Then `UN{site.code}{lookup}` names every unit's menu boards with one rule.
+
+Rules are tried from the top of the list, and you drag them to reorder. The first enabled rule that matches a device, and has every value its pattern needs, names it. A device a rule cannot name — its site has no code, its address has no row in the lookup table — is left to the next rule. Device names are unique in a project, so a pattern with a number takes the lowest number still free — `UN{site.code}DRTPLR{nn}` counts from `01` in each unit — and one without a number whose name another device already has leaves the device under its discovered name.
+
+Rules name a device when it is imported: from **Review Results**, from **Discovered Devices** with **Add to monitoring**, and by auto import rules. **Review Results** shows, under each host, the name it will be created under — **Will be named** `UN1216DRTPLR02` — or why a rule cannot name it, and **Add to monitoring** lists the names the same way. A device a rule names keeps the name discovery found as its **Discovered Name**, and is created in the site the site assignment rules give it, so its name and its site always agree. A later scan never renames it, even when it finds a better name.
+
+To bring the devices you already have into line, press **Apply to existing devices** on the Naming Rules page, or select devices on the **Devices** list and use **Apply Naming Rules**. Nothing is renamed until you confirm: the preview lists every device whose name does not follow the rules with the name it would get, the devices a rule cannot name yet with the reason, and counts the devices that already follow them. Devices named by discovery or by a rule are ticked; devices whose names someone typed are listed unticked, so a name a person chose is changed only when you tick it. A device that already carries a number of its pattern keeps that number. Applying the rules takes permission to edit the naming rules and to edit every network device in the project.
 
 ### Importing Automatically with Auto Import Rules
 
-Reviewing every scan by hand does not scale past the first few subnets. **Network → Rules → Auto Import Rules** is where you write the import down once: a rule says which discovered hosts to claim (an IP range, and optional system name, description and `sysObjectID` patterns) and, optionally, which monitor template and [OID Collection Template](#oid-collection-templates) the devices it imports get. A rule marked as an exclusion claims nothing and vetoes the others: that is how printers and phones are carved out of a broad subnet rule.
+Reviewing every scan by hand does not scale past the first few subnets. **Network → Rules → Auto Import Rules** is where you write the import down once: a rule says which discovered hosts to claim (an IP range, and optional system name, description and `sysObjectID` patterns) and, optionally, which monitor template and [OID Collection Template](#oid-collection-templates) the devices it imports get. A Network Device template's monitor reads each device's polls, a Ping, IP, Port or NTP template's monitor checks each device's own address, and a Website, API or SSL Certificate template's monitor checks the template's URL with each device's address as its host. A device the project already has gets the template's monitor too, unless it has one already: a monitor from the same template, or of the same kind checking the same thing, made for it, tied to it, bound to it or watching it. A monitor of another kind, or a Network Device monitor from another template or none, never stops it, so a device never gets the same monitor twice, and never misses the one the rule gives. A monitor the rule made still counts after someone moves it to another template or unlinks it, so the rule never makes it again. A rule marked as an exclusion claims nothing and vetoes the others: that is how printers and phones are carved out of a broad subnet rule.
+
+Pointing a rule at another template of the same kind offers to move its devices' monitors there first, which is the recommended choice. The rule's other changes are saved at once, the monitors move on the server, each keeping its name, history, labels, owners and incidents, and the rule uses the new template once every one of them is on it, so it never gives a device a second monitor. The page shows the move's progress, with **Stop** and **Retry**. **Save Without Moving** points the rule at the new template now and leaves the monitors as they are: each device keeps its monitor and gets the new template's beside it.
 
 A rule's **Check every** sets how often the scan's probe polls each device the rule imports, as **Check every** does when you import from **Review Results**; left empty, it is every 5 minutes. A rule with **Include Ping-Only Hosts** on also imports the hosts that answered ping only, every host an [ICMP scan](#icmp-scans) finds among them, and gives them its monitor template too: the probe pings them, so the template's checks on whether a device is up, and on the traps it sends, work for them at once, and its checks that read an SNMP walk start once the device has credentials.
 
 Rules have no schedule of their own and need none. Enabled rules run by themselves against each scan's results as they arrive, including the partial results a long sweep uploads while it is still running, so hosts are imported within a minute of being found rather than at the end of the range. Turn on **Repeat this scan** on a discovery scan and the pair becomes a standing arrangement: the scan sweeps its range again on your interval, and every new host it finds is imported without anyone pressing anything.
 
-Saving a rule also applies it to results the project already has: a rule you write or enable today reaches hosts discovered in the last 24 hours within about a minute, so a rule written after a one-off scan is not left waiting for a scan that will never run again. Older results are left alone, because importing an estate discovered last month is a decision, not a side effect of saving a rule. The two buttons on a rule are how you make that decision, and they reach every scan in the project, however old:
+Saving a rule also applies it to results the project already has: a rule you write or enable today reaches hosts discovered in the last 24 hours within about a minute, so a rule written after a scan ran is not left waiting for the scan to run again. Older results are left alone, because importing an estate discovered last month is a decision, not a side effect of saving a rule. To import what a range holds today, click **Run Again** on its scan: the new results are fresh, and the rules import them within a minute of their arriving. To import the old results as they are, use the two buttons on a rule, which reach every scan in the project, however old:
 
 - **Dry Run** evaluates every completed scan and reports what the rule would import and monitor. Nothing is written, so it is the safe way to see what a rule would claim before you enable it on a live estate. A disabled rule can be dry-run; only a real run needs it enabled, which is why a rule created in the dashboard starts with **Enabled** off: dry-run it, then switch it on.
 - **Run Rule** does the same evaluation and performs the import.
 
 **Who may run a rule.** A run reaches every scan of the project, so pressing **Dry Run** or **Run Rule** takes permissions that reach the whole project: permission to edit the rule, to create network devices and - when the rule has a Monitor Template - to create monitors, each scoped to all resources in the project. A permission restricted to labels or to owned devices is not enough, and a team's block with labels on creating devices or monitors refuses the run. A site assignment or device label rule's **Run Now** takes permission to edit the rule and to edit network devices, reaching the whole project the same way (see [Run Rules on Existing Resources](/docs/configuration/run-rules-now#before-you-begin), which names each permission).
 
-Large estates import in paced batches. Creating a device or a monitor runs the full pipeline — site assignment, owners, labels and, for monitors, the plan, status and status page work — so a run creates a few hundred of each at a time rather than tens of thousands at once. One press of **Run Rule** drives as many batches as the estate needs and reports the total, so a scan of 900 routers is one press. If a run stops with work left, the report says exactly how much ("Stopped at the run cap with 409 active Network Device monitors still to create"), and pressing the button again continues: hosts already imported and monitors already created are skipped, so running again never adds twice.
+Large estates import in paced batches. Creating a device or a monitor runs the full pipeline — site assignment, owners, labels and, for monitors, the plan, status and status page work — so a run creates a few hundred of each at a time rather than tens of thousands at once. One press of **Run Rule** drives as many batches as the estate needs and reports the total, so a scan of 900 routers is one press. If a run stops with work left, the report says exactly how much ("Stopped at the run cap with 409 active monitors still to create"), and pressing the button again continues: hosts already imported and monitors already created are skipped, so running again never adds twice.
 
 Devices and monitors are separate work with separate limits: a rule that gains a monitor template after its devices were imported creates no devices at all, only monitors, and its report says so.
 
@@ -757,6 +809,8 @@ OneUptime then keeps one Network Device monitor per matching device, made from t
 - **Scope** is AND across kinds and OR within a kind: a device must match the sites and the roles and the labels, where "in site A or site B" is met by either. An empty kind matches everything, so a policy with every kind empty covers every device in the project, and the table says **All devices** against it.
 - Only probe-polled devices that have a probe are covered. A device on the bound-monitor override has a monitor of its own already, and an archived device is left alone.
 - Provisioned monitors are named after the device and kept in step with the template: edit the template's criteria and every monitor follows; edit a provisioned monitor by hand and the next sync overwrites it. Disabling a policy stands its monitors down without deleting them; deleting a policy deletes the monitors it provisioned.
+- A provisioned monitor that someone moves to another template, or unlinks from the policy's template, is theirs from then on: the policy lets it go, never replaces or deletes it, and gives its device no other monitor. See [Monitor Templates](/docs/monitor/monitor-templates).
+- Pointing a policy at another template moves its monitors there instead of replacing them. Before it saves, the form says how many monitors move: each takes the new template's criteria, interval and probe agreement, keeps its name, history, labels, owners and incidents, and stays the policy's. The move runs on the server, its progress shown on the page, and a monitor someone moved or unlinked meanwhile is left as they chose.
 - A template can back one policy only, and cannot at the same time be picked by an auto import rule, because a provisioned monitor belongs to one device and one template. The form refuses those choices with a sentence. A policy outlives its template: it keeps its name and scope, provisions nothing until another template is picked, and shows with no template in the table.
 
 > [!IMPORTANT]
@@ -780,11 +834,13 @@ To create one from **Monitors** instead:
 
 A Network Device monitor has no interval of its own: it is evaluated every time the device's poll results arrive, and every time a trap from the device arrives.
 
-When the polls stop, the monitor is still evaluated. Once a device has gone three polling intervals, and at least ten minutes, without a poll, its monitors are evaluated every five minutes as a poll that could not reach it: a criteria that matches **SNMP Device Is Online** being False, such as **Device unreachable**, fires, and the incident says why no poll came, for example that the probe is down or that the device has no probe. A device with polling turned off, or on the [bound-monitor override](#the-bound-monitor-override), is left alone. The next poll evaluates the monitor as usual.
+When the polls stop, the monitor is still evaluated. Once a device has gone three polling intervals, and at least ten minutes, without a poll, its monitors are evaluated as a poll that could not reach it, once each time the polls stop (a check looks every five minutes): a criteria that matches **SNMP Device Is Online** or **Device Is Reachable (ICMP)** being False, such as **Device unreachable**, fires, and the incident says why no poll came, for example that the probe is down or that the device has no probe. A device with polling turned off, or on the [bound-monitor override](#the-bound-monitor-override), is left alone. The next poll evaluates the monitor as usual.
+
+A monitor you make for a device is tied to it: one you create from the card, and one you create from **Monitors** on the address of a device its probes know, found as a scan's hosts are: a device they poll, or else the one at that address in a site where they poll devices or are the default probe. Probes that poll nothing and are no site's default probe tie it only to a device in no site that is the only one in the project at the address, so a monitor is never tied to another site's device by guesswork. In any other case, pick the device under **Network Device** in the form's **More fields**, or change it later on the monitor's **Details** card. **Add Existing Monitor**, on the device's card, ties one you made before. A tied monitor is listed on the device's pages, what it raises is linked to the device, and an import or an auto import rule counts it, so the device never gets a second monitor like it. **Remove**, on a tied monitor's row, unties it once you confirm: it is no longer listed on the device, what it raises from then on is not linked to the device, and imports and auto import rules stop counting it. The monitor itself keeps checking, unchanged. A monitor the device lists for another reason, such as one an import made for it or the monitor it is bound to, has no **Remove**. When a monitor's probes change, OneUptime works its tie out again the same way. A monitor tied to no device is tied to the device its probes now see. A tie OneUptime made moves to that device, or comes off when they see none or cannot tell two apart. A tie you set or took off stays as you left it, and so does one made before OneUptime began to record who set it. Each change is written on the monitor's feed. Under the device's own monitors, its card lists the monitors that check its address but are tied to no device. **Add** ties one whose probes see this device. One whose probes cannot tell it from another device at the address, or poll no device and are no site's default probe, says why and names the other devices: if it checks this device, tie it with **Add Existing Monitor**.
 
 ### A device's incidents and alerts
 
-An incident or an alert can be about a network device. Pick the device under **Other Affected Resources** when you declare an incident or create an alert, or let a monitor link it: what a monitor raises is linked to the device it reports on — the device a Network Device monitor watches, the device bound to the monitor, and the device a discovery import made the monitor for.
+An incident or an alert can be about a network device. Pick the device under **Other Affected Resources** when you declare an incident or create an alert, or let a monitor link it: what a monitor raises is linked to the device it reports on — the device a Network Device monitor watches, the device bound to the monitor, the device a discovery import made the monitor for, and the device a monitor you made is tied to.
 
 The device's **Incidents** and **Alerts** pages, under **Activity** in its menu, list what is linked to it, and the menu and the device's overview count the open ones. **Declare Incident** and **Create Alert** on those pages start with the device picked.
 
@@ -799,7 +855,7 @@ Every monitor made from that template afterwards carries those values: those you
 
 A plain **Sync from Template** leaves custom fields alone: pushing criteria or an interval never rewrites the values on your monitors.
 
-## Monitoring Criteria
+## Criteria
 
 Criteria check each poll result and trap, and open incidents or alerts.
 
@@ -807,7 +863,10 @@ Criteria check each poll result and trap, and open incidents or alerts.
 
 | Filter type | What it checks | On a ping-only poll |
 | --- | --- | --- |
-| SNMP Device Is Online | Whether the device is reachable, by ping or SNMP: the same verdict as its status. | Evaluated |
+| SNMP Device Is Online | Whether the device is reachable, by ping or SNMP: the same verdict as its status. Despite its name, a device that answers ping is online while its SNMP fails. | Evaluated |
+| Device Is Reachable (ICMP) | Whether the device answered its probe's ping on this poll, whatever SNMP did. | Evaluated |
+| ICMP Response Time (in ms) | The average round trip of the poll's ping. No verdict on a poll whose ping got no echo back. | Evaluated |
+| ICMP Packet Loss (in %) | The share of the ping's echoes the device did not answer. | Evaluated |
 | SNMP Walk Is Succeeding | Whether the last SNMP walk succeeded. False is the "SNMP failing" state: reachable, but interfaces and inventory have stopped refreshing. | Not evaluated |
 | SNMP Response Time (in ms) | The walk's response time in milliseconds, never the ping's. | Not evaluated |
 | SNMP OID Value | The value one OID returned. | Not evaluated |
@@ -816,6 +875,7 @@ Criteria check each poll result and trap, and open incidents or alerts.
 | SNMP Interface Is Down | True when an administratively enabled interface is operationally down. | Not evaluated |
 | SNMP Interface Utilization (in %) | The busiest interface's link utilization. | Not evaluated |
 | SNMP Interface Errors (per second) | The worst interface's error rate. | Not evaluated |
+| SNMP Fibre Channel Counter (per second) | One Fibre Channel counter of a SAN switch's ports — CRC errors, discards, credit loss and the rest — per second, on the worst port in scope; `*` raises one alert per port. | Not evaluated |
 | SNMP Transceiver Not Detected | True when a port that had an optic has not reported one for two polls in a row, while the port is enabled. | Not evaluated |
 | SNMP Transceiver Past Alarm Threshold | True when an optic's reading is at or past an alarm threshold the device reports, or the device flags a loss of signal or a transmitter fault. | Not evaluated |
 | SNMP Transceiver Past Warning Threshold | The same at the warning thresholds; an optic past an alarm threshold counts too. | Not evaluated |
@@ -829,11 +889,35 @@ Criteria check each poll result and trap, and open incidents or alerts.
 
 On a poll where no walk ran, the criteria marked "Not evaluated" return no verdict rather than a failing one. A criteria that opens an incident when the SNMP response time is too high cannot fire on a device that is only pinged, so a ping-only device watched by walk-based criteria never raises a false alarm.
 
+The ICMP checks read the ping every poll already sends from the device's probe, beside its SNMP walk, so they need no Ping monitor and no probe update. They can be judged over a stretch of time, like the response time checks. A poll from a probe too old to ping has no verdict on them.
+
 The interface checks need **Walk Interfaces** on in the device's polling settings, which it is by default. The OID checks read the device's configured health OIDs. Administratively disabled interfaces are down on purpose and never count as failures.
+
+**SNMP Interface Utilization (in %)** also takes **Anomalously High**, **Anomalously Low** and **Anomalous**, with a **Sensitivity** and a **Baseline Window** as on a [Metrics monitor](/docs/monitor/metrics-monitor). Each interface in scope is compared with its own utilization at the same hour of the week on earlier days, as this step of the monitor polled it, so a backup link that runs full every night is judged by its own nights, not by the quiet ports beside it. The incident or alert names the interface furthest outside its range, and how many more are outside theirs. An interface is still learning, and raises nothing, until that hour of the week has two weeks of its history.
+
+Utilization polled before each step kept its own history belongs to no step. A monitor with one step reads it as its own, so it does not learn again; a monitor with several steps leaves it out, and each step learns from its own polls. An interface's history reaches back as long as monitor metrics are kept, 30 days unless a self-hosted installation changes that. If they are kept for under two weeks, a monitor with one step compares each interface with the range of all its interfaces together, and a monitor with several steps stays learning.
 
 SNMP table criteria pick a table, a column (for SNMP Table Value) and a row scope. Empty judges every row as one combined alert; `*` raises a separate alert for every row, each resolving on its own and named after its row; anything else names one row by its name or index. Numbers compare as numbers, and text compares against both the raw value and its label, so Not Equal To `active` and Not Equal To `1` both catch a Sophos tunnel that is down. A table whose walk failed on this poll is not evaluated rather than read as empty, and table criteria judge the current walk only, not a stretch of time.
 
 Transceiver criteria are scoped like the interface checks: empty judges every optic as one combined alert, `*` raises a separate alert for every port with an optic (each resolving on its own and named after its port), and anything else names one port by its name or alias. They judge the device's [transceivers](#transceivers) as of this poll, which already carry their history — how many polls an optic has been missing, a month of received power — so they are not evaluated over a stretch of time either. A poll whose transceiver read failed leaves them judging the last good read, so an open alert does not resolve on a poll that could not look.
+
+### A new monitor's criteria
+
+A new Network Device monitor starts with three criteria. They are checked in order, and the first that matches sets the monitor's status:
+
+| Criteria | Matches when | Status | Raises |
+| --- | --- | --- | --- |
+| Offline | The device answers neither ping nor SNMP: **SNMP Device Is Online** is False. | Offline | An incident |
+| SNMP is failing | The device answers ping, **Device Is Reachable (ICMP)** is True, while its walk fails, **SNMP Walk Is Succeeding** is False. | Online | An alert, at the project's warning severity |
+| Online | The device answers ping or SNMP. | Online | Nothing |
+
+SNMP failing is not offline. A changed community string, a stopped SNMP agent or an ACL stops the walk on every device it touches, while each of them still answers ping and forwards traffic. One credential problem across 3,000 switches is 3,000 alerts that say SNMP is failing, with one thing to fix, rather than 3,000 devices down on your status pages. The alert resolves on the first poll whose walk succeeds.
+
+The SNMP is failing criteria sets the status to Online itself, so a device that was offline for a poll and came back with SNMP still failing reads Online on that poll, with the alert.
+
+Offline asks for both to fail, not for the ping alone, because gear behind an ACL that drops ICMP from the probe still answers SNMP, and is up. If every device you watch answers ping, you can make **Device Is Reachable (ICMP)** being False your Offline instead, and add **ICMP Response Time (in ms)** or **ICMP Packet Loss (in %)** criteria for a slow or lossy link. A device that is only pinged is never told its SNMP is failing: with no walk, that criteria is not evaluated.
+
+Monitors made before this keep the criteria they have. To give one the new criteria, add it on the monitor's criteria form, or on the template its monitors are made from and use **Sync from Template**.
 
 ### Recommended Alert Pack
 
@@ -842,7 +926,7 @@ Click **Add Recommended Alerts** on the criteria form to add a prebuilt set of c
 | Criteria | Fires when | Creates |
 | --- | --- | --- |
 | Device unreachable | The device stops answering ping and SNMP. | Incident |
-| SNMP walk failing | The device answers ping but its SNMP walk is failing. | Alert |
+| SNMP walk failing | The device answers ping but its SNMP walk is failing. It keeps the monitor online. | Alert |
 | Interface down | An administratively enabled interface goes operationally down. | Incident |
 | Interface saturated | An interface runs above 80% utilization. | Alert |
 | Interface errors | An interface logs more than 1 error per second. | Alert |
@@ -852,7 +936,13 @@ Click **Add Recommended Alerts** on the criteria form to add a prebuilt set of c
 
 When the device walks [SNMP tables](#snmp-tables) that declare healthy values, the pack also adds one **SNMP Table Row Is Unhealthy** criteria per such table, with Row `*`: an incident per row for tunnels, routing neighbours and a controller's access points ("IPsec Tunnels: row unhealthy", or "Access Points: row unhealthy" for an access point gone from its controller), and an alert per row for hardware tables and radios.
 
-SNMP walk failing is an alert rather than an incident on purpose: the device is not down, so waking somebody at 2am for it would be wrong, but its inventory has stopped refreshing and somebody should fix the credentials. It never fires on a ping-only device, because the criteria is not evaluated when no walk ran.
+SNMP walk failing is an alert rather than an incident on purpose: the device is not down, so waking somebody at 2am for it would be wrong, but its inventory has stopped refreshing and somebody should fix the credentials. It never fires on a ping-only device, because the criteria is not evaluated when no walk ran, nor on a device that answers nothing, which is **Device unreachable**: it checks **Device Is Reachable (ICMP)** too.
+
+It also sets the monitor's status to online when it matches. Its alert resolves on the first poll whose walk succeeds.
+
+The pack's other alerts change no status, and a criteria that changes no status decides none: the status comes from the criteria that change it, Device unreachable, Interface down and the tables' incidents, and when none of them matches the monitor is on its default status, online. So a device that missed a poll and came back with a port above 80%, a port logging errors, an optic past its threshold or a fan failed is online on that poll, with the alert open. It used to stay offline for as long as any of those alerts kept matching, its incident resolved and its status page red: only the first criteria that matched decided the status. Monitors made from the pack before need no change for this. To keep **SNMP walk failing** quiet on a device that answers nothing, add **Device Is Reachable (ICMP)** is True to that criteria on a template or monitor made from the pack before, then use **Sync from Template** on the template's monitors; an alert policy's monitors follow its template on their own.
+
+Each of the pack's criteria checks something of its own, so each opens its own alert or incident, whatever else matches on the same poll: a port above 80% and a port logging errors on one poll are **Interface saturated** and **Interface errors**, two alerts, each resolving when its own problem clears. A criteria you add that checks the same thing as one of the pack's with another threshold, such as a critical band above 95% for **Interface saturated**, is a band of it: the device or port gets one alert, from whichever of the two comes first in the list.
 
 The three transceiver criteria raise one alert per port (`*`), and are alerts rather than incidents for the same reason: a dark optic already takes its interface down, and Interface down pages for that, while these say why, or warn before it happens. 2 dB is about a third of the light gone: well past the few tenths of a dB a healthy link wobbles by from day to day, and early enough to clean a connector before the link loses its margin. None of them can fire on a device that reports no optics.
 
@@ -860,7 +950,7 @@ After adding the pack, pick severities and on-call policies for each criteria as
 
 ## SNMP Traps
 
-Polling catches a problem on the next poll; traps catch it in seconds. Every probe runs an SNMP trap receiver that takes v1 and v2c traps and informs and forwards them to OneUptime.
+Polling catches a problem on the next poll; traps catch it in seconds. Every probe runs an SNMP trap receiver that takes v1, v2c and v3 traps and informs and forwards them to OneUptime. It acknowledges every inform, so the device stops sending it again.
 
 ```mermaid title="From a trap to an incident"
 flowchart TB
@@ -884,6 +974,7 @@ The receiver is on by default and listens on UDP 162. Configure it on the probe 
 | `PROBE_SNMP_TRAP_RECEIVER_ENABLED` | Set to `false` to turn the trap receiver off. | `true` |
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | The UDP port the receiver listens on. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | How many traps it forwards per minute before dropping the rest. | `300` |
+| `PROBE_SNMP_ENGINE_ID` | The probe's SNMPv3 engine ID, in hex (5 to 32 octets). Set it only to keep the engine ID of a receiver this probe replaces. | Derived from the probe's ID |
 
 If the probe runs in Docker, publish the UDP port so traps can reach it:
 
@@ -899,15 +990,71 @@ Then point your devices' trap destination at the probe; on Cisco IOS, for exampl
 snmp-server host <probe-ip> traps version 2c <community>
 ```
 
+### SNMPv3 Traps and Informs
+
+An SNMPv3 trap is signed, and usually encrypted, with a user's keys, so a probe takes one only from a user it knows: the SNMPv3 credentials of the devices assigned to it, and the default credential profile of each site whose **Default Probe** it is. Each device's own SNMP credentials, its credential profile and its site's default all count, so a device polled over v2c can still send its traps as the site's SNMPv3 user, and a device not added yet can send its traps as its site's. Nothing is set up on the probe:
+
+1. Give the device, its credential profile or its site the SNMPv3 user the device sends its traps as: user name, security level, and the authentication and privacy protocols and passphrases (see [SNMP Credentials and Credential Profiles](#snmp-credentials-and-credential-profiles)).
+2. Point the device's SNMPv3 traps at the probe. On Cisco IOS, for example:
+
+   ```text
+   snmp-server group TRAPS v3 priv
+   snmp-server user san-monitor TRAPS v3 auth sha <auth-passphrase> priv aes 128 <priv-passphrase>
+   snmp-server host <probe-ip> traps version 3 priv san-monitor
+   ```
+
+OneUptime hands each probe its SNMPv3 users every thirty seconds, so a credential changed, a profile changed or a device moved to another probe is taken within a minute, while the receiver keeps listening. The credentials stay encrypted at rest, as they do for polling, and the probe keeps them in memory only and never logs them.
+
+Each user comes with the addresses of the devices that carry it, and the probe tries the users of the devices at a trap's source address first, then the others, at most 64 users of one name per trap. A device added by its DNS name brings the address its name resolves to, looked up again every five minutes, so its user is tried first however many devices share its user name, as a fleet-wide user with a passphrase per site does.
+
+**Which keys reach which probe.** A probe is handed exactly these SNMPv3 users, and no others:
+
+| Credentials | Handed to |
+| --- | --- |
+| A device's own SNMPv3 credentials | The probe the device is assigned to. |
+| The credential profile a device names | The probe the device is assigned to. |
+| A site's default credential profile | The probe of each device at the site, and the site's own **Default Probe**, even before a device at the site is added. |
+
+A project's other credential profiles, another site's default, and the default of a site that only inherits its probe from a parent site reach no probe. One project's users never reach another project's probe. A global probe is handed the users of every project that uses it, each with the projects that hold it, and a trap signed with one is kept only in a project whose own credentials signed it: one project's devices never get another project's traps, whatever address they send from.
+
+The receiver takes the protocols polling uses: MD5, SHA-1, SHA-256 and SHA-512 authentication, and DES, AES-128 and AES-256 privacy. A trap must come with at least the security its user is set up for: an authPriv user's traps are refused if they arrive unauthenticated or unencrypted.
+
+**Traps, informs and the probe's engine ID.** A trap is authenticated with the device's own SNMP engine ID, so there is nothing to set up. An inform is authenticated with the probe's engine ID, which most devices discover by themselves. Some need it typed in: on Cisco IOS, enter `snmp-server engineID remote <probe-ip> <engine-id>` before you create the user. Open **Monitors → Settings → Probes** and pick the probe: its **SNMP Traps** card shows the engine ID to copy. A global probe's is in the **SNMPv3 Engine ID** column of the **Global Probes** list there, and on the **Logs** page of each device on it. It is derived from the probe's ID, so it stays the same across restarts, upgrades and replicas of the probe; set `PROBE_SNMP_ENGINE_ID` to choose another.
+
+Informs are acknowledged, v2c and v3 alike. An inform sent again because its acknowledgement was lost is acknowledged again, and recorded once.
+
+**The time window.** Like Net-SNMP's `snmptrapd`, the receiver refuses a trap whose engine boots and time go back past the device's last trap by more than 150 seconds: a replayed or delayed copy, or a device that restarted without counting the restart in its engine boots. An inform must be within 150 seconds of the probe's own time.
+
+**Refused SNMPv3 traps** are never forwarded, and nothing they carried is kept or logged: only where they came from, the user they were sent as and why. The probe's **SNMP Traps** card lists the last day's, such as "12 SNMPv3 traps from 10.20.0.5 failed: unknown user “san-monitor”", each with the devices it came from, linked to their pages, and what to change. It names only the devices you may read, so someone who may read the probe but not its devices sees each refusal by its address. A device's **Overview** and **Logs** pages say the same of the traps that came from the device: from its hostname, from one of its **Other Addresses**, or from the address its DNS name resolves to, which OneUptime looks up as it matches traps to devices. There, an inform sent to another engine ID shows the probe's engine ID with it, to copy. A trap taken from that address as that user clears it.
+
+A global probe serves many projects, so it has no such card. What it refuses is split by project as it arrives, and each project sees only the refusals from its own devices' addresses, typed in or resolved from their DNS names, on those devices' pages. A refusal from an address no device on the probe has, or that devices of more than one project have, however each has it, is shown to no project: a DNS name that resolves to an address another project's device has shows the refusal to neither. A trap sent as a user name your project does not have reads as an unknown user, whatever else the probe found, as that is what your project would change.
+
+| Reason | What to change |
+| --- | --- |
+| Unknown user | No device on the probe has an SNMPv3 user of that name. Add it to the device's credentials, its credential profile or its site's default, or correct the name on the device. |
+| Wrong authentication passphrase or protocol | Make the device's authentication passphrase and protocol the same as OneUptime's for that user. |
+| Wrong privacy passphrase or protocol | Make the device's privacy passphrase and protocol the same as OneUptime's for that user. |
+| Outside the time window | The device's engine clock went back. Its traps are taken again once it counts a restart in its engine boots. |
+| Sent to another engine ID | An inform was sent to another engine ID than the probe's. Give the device the probe's engine ID. |
+| Less security than the user is set up for | Set the device's trap security level to the one OneUptime has for the user. |
+
+In the trap history an SNMPv3 trap says what arrived, beside its OID and varbinds: version 3, the user it was authenticated as, whether it was encrypted too, and the engine ID of the device that sent it.
+
 ### How Traps Map to Monitors
 
 Traps are matched through the device inventory:
 
 1. A trap arrives at a probe's receiver and is forwarded to OneUptime.
-2. OneUptime looks for the network devices assigned to that probe whose hostname, or one of whose **Other Addresses**, is the trap's source IP address.
+2. OneUptime looks for the network devices assigned to that probe whose hostname, or one of whose **Other Addresses**, is the trap's source IP address, or whose DNS name resolves to it.
 3. The trap is logged in the device's trap history, and every Network Device monitor on a matching device evaluates it against its criteria, typically an **SNMP Trap Received (Trap OID)** filter.
 
-Matching is by address, not by credentials, so a ping-only device can still receive traps: a device you hold no read credentials for can still send them. Register the device with the address it sends traps from, or add that address to its **Other Addresses** on its **Settings** page. SNMPv1 generic traps (coldStart, linkDown, linkUp and so on) are turned into their standard SNMPv2 notification OIDs, so linkDown matches trap OID `1.3.6.1.6.3.1.1.5.3` whatever the SNMP version.
+Matching is by address, not by credentials, so a ping-only device can still receive v1 and v2c traps: a device you hold no read credentials for can still send them. An SNMPv3 trap also needs the user it is signed with (see [SNMPv3 Traps and Informs](#snmpv3-traps-and-informs)), and is then matched by its address too, and by who signed it when devices share the address. Register the device with the address it sends traps from, or add that address to its **Other Addresses** on its **Settings** page. SNMPv1 generic traps (coldStart, linkDown, linkUp and so on) are turned into their standard SNMPv2 notification OIDs, so linkDown matches trap OID `1.3.6.1.6.3.1.1.5.3` whatever the SNMP version.
+
+A device added by its DNS name is matched by the address its name resolves to, which OneUptime looks up with the server's own resolver when no device has the trap's address as its hostname or among its **Other Addresses**. It looks up a probe's names two at a time, so the rest of the server never waits for them. Each answer is kept for five minutes and then looked up again in the background while it still counts, and a name that gets no answer is asked again after thirty seconds. A trap waits at most five seconds for the names not answered yet, which keep resolving, so the traps after it find their devices. Syslog messages and flow records the probe forwards are matched the same way.
+
+**Devices that send from one address.** Some devices send their traps from an address they share: blades from their chassis's management address, cluster members from a virtual address, devices behind a NAT. A v1 or v2c trap carries nothing but that address, and goes to the first device that has it. An SNMPv3 trap is signed, and goes to the device it came from. Of the devices that have its address, it goes only to those of a project whose credentials signed it, then to the one whose polls read the engine ID it was sent from, then to the one that carries the credentials that signed it. A device's **Overview** shows its own **SNMPv3 Engine ID** once a poll reads it, whatever SNMP version the device is polled with: an SNMPv3 poll learns it from the device's agent, and a v1 or v2c poll asks the agent for its `snmpEngineID` over the device's community or, when the community's view leaves it out, by SNMPv3 engine discovery at the device's address, which needs no credentials. Only a device's own poll sets it, never a trap. So give each device its own SNMPv3 user, or let its polls read its engine ID: devices that share a site's default user are told apart once all but one of them have been polled. A trap nothing tells apart goes to the first device that has the address, as a v2c trap does.
+
+**A device not added yet.** A trap from an address that is no device's is kept as from an unknown source, and the network's **Events** page lists the address under **Sending syslog or SNMP traps, not a device yet**, whether the trap is an event or a vendor's own trap that is in Logs only. **Add as device** there, or on its event, opens with the address and the probe filled in. On a project's own probe every such trap is kept. On a global probe only an SNMPv3 trap signed with one project's credentials is kept, in that project, while it has a device on the probe or a site whose Default Probe it is: a v1, v2c or unauthenticated trap could be anyone's, and is kept nowhere. A trap signed with a site's default credential profile fills in that site too, so the new device is polled by the site's Default Probe with that profile, as its neighbours are.
 
 #### Example: raise an incident on linkDown
 
@@ -950,6 +1097,9 @@ Incident and alert templates on a Network Device monitor can use these variables
 | `{{trapOid}}` | The trap OID, on checks a trap triggered |
 | `{{trapSourceIp}}` | The address the trap came from, on checks a trap triggered |
 | `{{trapVarbinds}}` | The varbinds the trap carried, each with `oid` and `value` |
+| `{{trapInterface}}` | The interface a trap is about: the name it carries, or the one the device's walk recorded for its index |
+| `{{trapAlarmCounter}}` / `{{trapAlarmDirection}}` | On an RMON alarm (an MDS port-monitor alarm), the counter that crossed its threshold, and `rising` or `falling` |
+| `{{trapAlarmValue}}` / `{{trapAlarmThreshold}}` | On an RMON alarm, the counter's value and the threshold it crossed |
 | `{{tables.<key>.rowCount}}` | The rows walked in an [SNMP table](#snmp-tables), by its key: `{{tables.ipsec_tunnels.rowCount}}` |
 | `{{tables.<key>.unhealthyRowCount}}` / `{{tables.<key>.unhealthyRows}}` | The rows with a status outside their healthy values, each with `name`, `index` and `values.<column>` |
 | `{{tables.<key>.rows}}` | Every row (up to 50), each with `name`, `index` and `values.<column>`, with column names in lower case and spaces as `_` |
@@ -976,11 +1126,36 @@ For the map to fill in:
 
 Click an unmanaged peer and **Add to Monitoring** registers it as a probe-polled device. It takes the probe its neighbours agree on, so it is pinged from its first poll, and you can add credentials later if it turns out to have SNMP.
 
+### Discovered devices
+
+**Network → Topology → Discovered Devices** lists every device your switches, routers and network controllers have seen, monitored or not. It opens on **Not monitored**, the devices still to decide on; **Monitored**, **Hidden from map** and **All** show the others. The map's **Discovered Devices** button opens it and says how many devices are not monitored; on a site's map, it opens that site's list. A device's **Name** is the classification you gave it with **Edit classification**, else its hostname, IP address or MAC address, never its maker. Beside it are its **IP Address**, **MAC Address**, **Vendor**, **Seen On** (the switch, its port and the VLAN), **Last Seen** and **State**: **Monitored**, with a link to the device, **Discovered only**, **Hidden from map** or **Not seen recently**. The search finds a device by its name, IP address, vendor or MAC address, with or without separators. **Last Seen** says when a device was last there.
+
+Select devices, or every device that matches the search, then:
+
+- **Add to monitoring** imports them as a scan's hosts are imported (see [Importing what a scan found](#importing-what-a-scan-found)), with the same choices: how often they are checked, and whether each gets a monitor from a monitor template. A **Device Role** says what they are, and an **SNMP Credential Profile** walks them; with no profile, a device is pinged, and walked with its site's default profile when the site has one. Each device goes into the site it was seen in, keeps the MAC address it was seen with, and is polled by the probe of the switch that saw it. A device that is added already but has no monitor gets one from the template you pick, and nothing else about it changes: the window names the new devices and the ones that get a monitor apart, and opens on **A monitor for each device** when every device you selected is added already. A device that already has a monitor is left out, and so is a device with no IP address yet, until a router's ARP table or a network controller reports one: the window lists both, with why. Nothing is added twice: a device whose MAC address already belongs to a device in the project, or whose IP address already belongs to a device in its site, reads **Already added**. The import runs on the server, so you can close the window: the list shows the import until it is done.
+- **Hide from map** takes them off the topology map for everyone in the project, once you confirm. Nothing is deleted, and a monitored device is never hidden: the map draws it as the device it is, and its monitoring does not change. **Show on map** puts them back, and **Show them**, beside the map's count of hidden nodes, shows every node hidden in the project again at once.
+
+A row's own buttons do the same for one device. On the map, a node's IP address is drawn under its name, and the search finds a node by its IP address or MAC address too, however a switch printed it. Click a discovered device on the map and its panel offers **Add to Monitoring**, which adds it the same way, as well as **Hide from map**.
+
+A device not seen for 30 days is removed from the list and the map, unless it is monitored, classified, or one someone added or changed. The line under the list says how long devices stay; Project Owners and Project Admins change it under **More settings → Unseen Devices → Remove after**: 7, 14, 30, 60, 90, 180 or 365 days, or **Never**. The list is checked every hour, and nothing a switch or controller saw is removed while it isn't reporting. A removed device that is seen again comes back as a new one, shown on the map even if it was hidden before. Removed devices stay in the database for 30 days and are then deleted for good, on every installation, self-hosted ones included.
+
 ### Choose the layout the map opens on
 
 **Map options → Arrange the map** lays the map out as **Automatic**, **By network layer**, **Concentric**, **Hub and spoke** or **Parent and child**. The map opens on the layout tagged **Default**: **Automatic** for all devices and **By network layer** for a site, unless your project has chosen a layout for everyone. Anyone can switch layouts while they look; the map opens on the default again next time.
 
 Project Owners and Project Admins choose the default: switch to a layout and select **Make default for everyone**. Every view of the device map then opens on it: **Device Topology**, a site on the **Map**, and the **Network** tab of **Topology**. On the default layout, **Clear default** returns each map to its own default. Dragged positions are saved for each layout in your browser, so the map opens with the arrangement you made in that layout.
+
+### Find your way around a large network
+
+In the **Parent and child** layout, a device with six or more devices that have nothing below them draws them as a compact grid under it instead of one long row, joined to it by right-angle lines that never cross a device or its name. The layout picks the grid shape that fits the whole map on screen at the largest size.
+
+A device with something below it has a `−` button under its name: select it to collapse the branch to the device and the number of devices it holds, such as `+24`, and select the number to expand it again. **Collapse all branches** and **Expand all branches**, beside the zoom buttons, fold the map down to its outline and open it again. Your browser remembers collapsed branches for each site.
+
+To look at one branch on its own, click its device and select **Show only this branch**. The map shows that device and everything below it, with the path from the top of the network at the top of the map: select a step to widen the view to that device's branch, or **Show whole map** to see everything again.
+
+The search moves the map to the devices it finds. The arrows beside the number of matches, or Enter in the search box, go to each match in turn and ring it. In the **Parent and child** layout, the path from the top of the network down to each match stays lit, and a match in a collapsed branch is counted too, with a button that opens the branches it is in.
+
+Once you have dragged devices, a switch at the top of the map moves between **Custom layout · 2 moved** and **Original layout**: the original layout is the map as OneUptime lays it out, and your custom layout is kept until you switch back. **Reset layout** discards it.
 
 ### Export the map as a PDF
 
@@ -1003,7 +1178,7 @@ Clicking a managed device on the map opens its drawer, and the drawer's **Connec
 - **Ping** sends five ICMP echo requests to the device and reports whether it answered, the minimum, average and maximum round-trip time, the jitter and the packet loss. A device that answers some of them is reported as reachable, with packet loss.
 - **Traceroute** reports the path from the probe to the device hop by hop — the hop number, the host that answered and its round-trip time — with timed-out hops marked `* * *` and, when the route did not reach the device, the hop it broke at.
 
-Both run from the device's assigned probe, not from the OneUptime server, so the answer is the view from where the device is actually monitored. The probe picks the request up within about ten seconds and the result appears as soon as it reports back. If the probe has not answered within two minutes, the drawer says so and suggests checking that the probe is online and runs a version that supports diagnostics. A device with no probe shows a note pointing at its **Settings** page instead of the buttons. Running a diagnostic needs the **Create Network Device Diagnostic** permission, which project members have; without it the buttons are hidden, but the round-trip chart still shows.
+Both run from the device's assigned probe, not from the OneUptime server, so the answer is the view from where the device is actually monitored. The probe picks the request up within about ten seconds and the result appears as soon as it reports back. If the probe has not answered within two minutes, the drawer says so and suggests checking that the probe is online and runs a version that supports diagnostics. A device with no probe shows a note pointing at its **Settings** page instead of the buttons. Running a diagnostic needs the **Create Network Device Diagnostic** permission, which Project Members have; without it the buttons are hidden, but the round-trip chart still shows.
 
 Results are kept for two days and then deleted. The same tools are on the device's Overview, in the **Connectivity tools** card, for when you arrive at the device rather than at the map.
 
@@ -1018,7 +1193,7 @@ For that, the map has to know which learned MAC is the device's. There are two w
 
 The switch the device hangs off needs **Collect Connected Endpoints** on as well: that is where the port comes from. Addresses are matched within the device's site, since every branch has a `10.0.0.5`; a MAC matches whatever the site.
 
-A [Meraki connection](/docs/monitor/network-traffic#cisco-meraki-without-netflow) does all of this with nothing to turn on. Meraki's client list says which switch and port each client is on, so a device is placed once that switch is a network device here, in the same site. The list gives the device its MAC address too, and what Meraki calls a client appears in the **Hostname** column under **Endpoints**. It is read every two hours, so a new device can take that long to appear. While Meraki reports a client, its port outranks a walked forwarding table, because Meraki can tell an access port from an uplink. A Wi-Fi client is placed on its access point only when it is a device here: the phones on a guest network stay off the map.
+A [Meraki connection](/docs/monitor/network-traffic#cisco-meraki-without-netflow) does all of this with nothing to turn on. Meraki's client list says which switch and port each client is on, so a device is placed once that switch is a network device here, in the same site. The list gives the device its MAC address too, and what Meraki calls a client is the device's name in **Discovered Devices** and on the map, unless you give it a classification of your own. It is read every two hours, so a new device can take that long to appear. While Meraki reports a client, its port outranks a walked forwarding table, because Meraki can tell an access port from an uplink. A Wi-Fi client is placed on its access point only when it is a device here: the phones on a guest network stay off the map.
 
 The device's Overview has a **Connected to** card naming the switch, port and VLAN. A switch, router or firewall that reports its neighbours over LLDP or CDP lists them there instead: its own port, the neighbour (a link when it is a device here) and the port at the far end, with **Open the map** beside them. On the map, the device's drawer shows the same under **Connected to**, and the link's drawer says it was learned from the switch's forwarding table. The Parent-Child view draws the device beneath its switch. A link you drew by hand under **Device Links** for the same pair merges with the learned one rather than doubling it: the learned port replaces a mistyped one, and a parent you set on the hand-drawn link is kept.
 
@@ -1110,6 +1285,14 @@ When the devices are all there but the monitors are not: devices and monitors ar
 - Publish and allow UDP 162 through to the probe, or the port in `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Check that the device's hostname, or one of its **Other Addresses**, is the address it sends traps from: that is how traps are matched to devices.
 - Check the probe's logs for bind errors: the port in use, or no privileges for a port below 1024.
+:::
+
+:::details SNMPv3 traps are refused
+- Open **Monitors → Settings → Probes** and pick the probe: its **SNMP Traps** card lists every refused source with its reason and what to change.
+- The SNMPv3 user must belong to a device assigned to that probe: its own credentials, its credential profile or its site's default. A user on a device assigned to another probe does not count.
+- An inform also needs the probe's engine ID, shown on the same card. A device that was given a wrong one is listed as sending to another engine ID.
+- On a global probe there is no such card: each device's **Overview** and **Logs** pages list the refusals that came from it, a device added by its DNS name included.
+- After a change, the probe takes the new users within a minute.
 :::
 
 :::details Testing SNMP from the probe's network

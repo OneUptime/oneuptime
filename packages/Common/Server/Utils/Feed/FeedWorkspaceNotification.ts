@@ -1,5 +1,7 @@
 import ObjectID from "../../../Types/ObjectID";
+import { NotificationRuleUpdateKind } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import SavedChatMessage from "../../../Types/Workspace/SavedChatMessage";
+import WorkspacePostedMessage from "../../../Types/Workspace/WorkspacePostedMessage";
 import {
   MessageBlocksByWorkspaceType,
   WorkspaceChannelToSkip,
@@ -41,6 +43,14 @@ export interface FeedWorkspaceNotification {
    */
   leadWithAuthor?: boolean | undefined;
   appendMessageBlocks?: Array<MessageBlocksByWorkspaceType> | undefined;
+  /*
+   * The key the posts are kept under (WorkspaceLiveMessageKey), so a later
+   * change edits them where they are: a fix's message, which says who
+   * approved or dismissed it once someone did (RemediationChatMessage).
+   * The entry's own blocks are kept with each, so an edit rewrites only
+   * the appended ones.
+   */
+  keepPostsAs?: string | undefined;
   // Not posted in this channel: the note came from a message there.
   exceptChannel?: WorkspaceChannelToSkip | undefined;
   /*
@@ -48,6 +58,25 @@ export interface FeedWorkspaceNotification {
    * the post does not say enough (WorkspacePayload text).
    */
   notificationText?: string | undefined;
+  /*
+   * Which updates the entry is, for the rules that choose the updates they
+   * post (NotificationRuleUpdates), where its feed type alone does not say:
+   * a state change that resolves the incident, an edit that changes its
+   * severity. Left out, it is its feed type's (FeedUpdateKinds).
+   */
+  updateKinds?: Array<NotificationRuleUpdateKind> | undefined;
+  /*
+   * Told where the entry's message was posted, once it is: an entry
+   * OneUptime may take back later - what OneUptime AI read in a call's
+   * transcript, deleted with the transcript (IncidentCallSummaryFeed).
+   */
+  onPosted?: ((messages: Array<WorkspacePostedMessage>) => void) | undefined;
+  /*
+   * The entry is the record's Created message, which announces it: posted
+   * at once, ahead of every other message about the record that its create
+   * holds back until it (WorkspaceCreatedMessageFirst).
+   */
+  announcesRecord?: boolean | undefined;
 }
 
 /*
@@ -118,20 +147,41 @@ export default class FeedWorkspaceNotificationUtil {
   public static toWorkspaceNotification(data: {
     workspaceNotification: FeedWorkspaceNotification;
     author?: FeedWorkspaceAuthor | undefined;
+    /*
+     * Which updates the entry is (FeedUpdateKinds.resolve): it is posted
+     * only where a rule wants one of them. Left out, it is posted wherever
+     * the record's messages go - a monitor's or an on-call policy's entry,
+     * whose rules post every update.
+     */
+    updateKinds?: Array<NotificationRuleUpdateKind> | undefined;
   }): {
     sendWorkspaceNotification: boolean;
     appendMessageBlocks?: Array<MessageBlocksByWorkspaceType> | undefined;
+    keepPostsAs?: string | undefined;
     exceptChannel?: WorkspaceChannelToSkip | undefined;
     authorUserId?: ObjectID | undefined;
     authorApiKeyName?: string | undefined;
+    updateKinds?: Array<NotificationRuleUpdateKind> | undefined;
+    onPosted?: ((messages: Array<WorkspacePostedMessage>) => void) | undefined;
+    announcesRecord?: boolean | undefined;
   } {
     return {
       sendWorkspaceNotification:
         data.workspaceNotification.sendWorkspaceNotification,
       appendMessageBlocks: data.workspaceNotification.appendMessageBlocks,
+      ...(data.workspaceNotification.keepPostsAs
+        ? { keepPostsAs: data.workspaceNotification.keepPostsAs }
+        : {}),
       exceptChannel: data.workspaceNotification.exceptChannel,
       authorUserId: data.author?.authorUserId,
       authorApiKeyName: data.author?.authorApiKeyName,
+      ...(data.updateKinds ? { updateKinds: data.updateKinds } : {}),
+      ...(data.workspaceNotification.onPosted
+        ? { onPosted: data.workspaceNotification.onPosted }
+        : {}),
+      ...(data.workspaceNotification.announcesRecord
+        ? { announcesRecord: true }
+        : {}),
     };
   }
 }

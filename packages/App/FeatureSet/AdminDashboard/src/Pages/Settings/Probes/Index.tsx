@@ -4,8 +4,7 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
 import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
-import { Green, Red } from "Common/Types/BrandColors";
-import OneUptimeDate from "Common/Types/Date";
+import GlobalProbeStatusElement from "../../../Components/Probe/GlobalProbeStatus";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import Banner from "Common/UI/Components/Banner/Banner";
@@ -16,11 +15,11 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
 import ProbeElement from "Common/UI/Components/Probe/Probe";
-import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 const Settings: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
@@ -31,19 +30,23 @@ const Settings: FunctionComponent = (): ReactElement => {
   return (
     <Page
       title={t("pages.settings.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.settings"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS] as Route,
           ),
         },
         {
           title: t("breadcrumbs.globalProbes"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SETTINGS_PROBES] as Route,
           ),
@@ -56,7 +59,7 @@ const Settings: FunctionComponent = (): ReactElement => {
       <Banner
         openInNewTab={true}
         title={t("pages.settings.probes.bannerTitle")}
-        description={t("pages.settings.probes.bannerDescription")}
+        description={t("pages.settings.probes.bannerGuide")}
         link={Route.fromString("/docs/probe/custom-probe")}
         hideOnMobile={true}
       />
@@ -78,7 +81,7 @@ const Settings: FunctionComponent = (): ReactElement => {
           isGlobalProbe: true,
         }}
         modelAPI={AdminModelAPI}
-        noItemsMessage={t("pages.settings.probes.noItems")}
+        noItemsMessage={t("pages.settings.probes.emptyMessage")}
         showRefreshButton={true}
         onBeforeCreate={(item: Probe) => {
           item.isGlobalProbe = true;
@@ -123,6 +126,13 @@ const Settings: FunctionComponent = (): ReactElement => {
         selectMoreFields={{
           key: true,
           iconFileId: true,
+          // Whether it is behind, and how far (GlobalProbeStatus).
+          checksLateSince: true,
+          checksLastLateAt: true,
+          checksLastLateDueAt: true,
+          devicePollsLateSince: true,
+          devicePollsLastLateAt: true,
+          devicePollsLastLateDueAt: true,
         }}
         actionButtons={[
           {
@@ -172,6 +182,8 @@ const Settings: FunctionComponent = (): ReactElement => {
             title: "Name",
             type: FieldType.Text,
 
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (item: Probe): ReactElement => {
               return <ProbeElement probe={item} />;
             },
@@ -180,7 +192,6 @@ const Settings: FunctionComponent = (): ReactElement => {
             field: {
               description: true,
             },
-            noValueMessage: "-",
             title: "Description",
             type: FieldType.LongText,
             hideOnMobile: true,
@@ -192,31 +203,9 @@ const Settings: FunctionComponent = (): ReactElement => {
             title: "Status",
             type: FieldType.Text,
 
+            // As OneUptime Health shows it: Connected, Behind by how far (#9488) or Disconnected.
             getElement: (item: Probe): ReactElement => {
-              if (
-                item &&
-                item["lastAlive"] &&
-                OneUptimeDate.getNumberOfMinutesBetweenDates(
-                  OneUptimeDate.fromString(item["lastAlive"]),
-                  OneUptimeDate.getCurrentDate(),
-                ) < 5
-              ) {
-                return (
-                  <Statusbubble
-                    text={t("common.connected")}
-                    color={Green}
-                    shouldAnimate={true}
-                  />
-                );
-              }
-
-              return (
-                <Statusbubble
-                  text={t("common.disconnected")}
-                  color={Red}
-                  shouldAnimate={false}
-                />
-              );
+              return <GlobalProbeStatusElement probe={item} />;
             },
           },
         ]}
@@ -225,9 +214,10 @@ const Settings: FunctionComponent = (): ReactElement => {
       {showKeyModal && currentProbe ? (
         <ConfirmModal
           title={t("pages.settings.probes.keyModalTitle")}
+          isTitleTranslated={true}
           description={
             <div>
-              <span>{t("pages.settings.probes.keyModalDescription")}</span>
+              <span>{t("pages.settings.probes.keyModalSecret")}</span>
               <br />
               <br />
               <span>

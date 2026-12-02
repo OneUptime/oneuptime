@@ -171,6 +171,17 @@ async function addLayerToEmptySchedule(): Promise<OnCallDutyPolicyScheduleLayer>
     fireEvent.click(screen.getByRole("button", { name: "Add Layer" }));
   });
 
+  // Staged in the draft first — no DB write until Save changes.
+  expect(createMock).not.toHaveBeenCalled();
+
+  const saveButton: HTMLElement = await screen.findByRole("button", {
+    name: "Save changes",
+  });
+
+  await act(async (): Promise<void> => {
+    fireEvent.click(saveButton);
+  });
+
   await waitFor(() => {
     expect(createMock).toHaveBeenCalledTimes(1);
   });
@@ -204,13 +215,13 @@ describe("a schedule with no layers", () => {
     const state: HTMLElement = card.querySelector("#no-layers") as HTMLElement;
 
     expect(state.className.split(" ")).toContain("py-8");
+    expect(state).toHaveAttribute("data-size", "inline");
     expect(state.className).not.toContain("pt-52");
 
     const add: HTMLElement = screen.getByRole("button", { name: "Add Layer" });
 
-    expect((add.parentElement as HTMLElement).className).toContain(
-      "[&>button]:md:ml-0",
-    );
+    // Truly centred: the Button carries no margin of its own (#9128).
+    expect(add.className).not.toMatch(/(^|\s)(md:)?!?m[ls]-/u);
   });
 });
 
@@ -236,8 +247,13 @@ describe("Add Layer on a schedule with no layers", () => {
 
     const after: number = Date.now();
 
-    expect(layer.startsAt!.getTime()).toBeGreaterThanOrEqual(before);
+    /*
+     * From the minute it was added in, already begun, with no seconds for
+     * Rotation starts at to show (#7593).
+     */
+    expect(layer.startsAt!.getTime()).toBeGreaterThan(before - 60 * 1000);
     expect(layer.startsAt!.getTime()).toBeLessThanOrEqual(after);
+    expect(layer.startsAt!.getTime() % (60 * 1000)).toBe(0);
 
     expect(layer.rotation?.intervalType).toBe(EventInterval.Week);
     expect(layer.rotation?.intervalCount.toNumber()).toBe(1);

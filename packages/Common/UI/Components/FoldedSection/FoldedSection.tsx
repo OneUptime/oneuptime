@@ -1,9 +1,12 @@
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import IconProp from "../../../Types/Icon/IconProp";
 import bringIntoView from "../../Utils/BringIntoView";
 import { getListSeparator } from "../../Utils/ListSeparator";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import Icon from "../Icon/Icon";
+import Pill from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import {
   FoldedSectionItem,
   FoldedSectionItemsShown,
@@ -25,6 +28,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 
 /*
  * A fold: options most people never need, out of the way until someone
@@ -453,7 +457,7 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
                     aria-hidden="true"
                     className="pe-0.5 ps-1.5 text-gray-400"
                   >
-                    ·
+                    <InlineSeparator markOnly />
                   </span>
                 ) : (
                   <></>
@@ -498,7 +502,10 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
                   data-testid="folded-section-description"
                 >
                   {typeof props.description === "string"
-                    ? translate(props.description)
+                    ? readAsWritten(
+                        translate(props.description),
+                        translator.language,
+                      )
                     : props.description}
                 </span>
               ) : (
@@ -610,7 +617,10 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
               data-testid="folded-section-description"
             >
               {typeof props.description === "string"
-                ? translate(props.description)
+                ? readAsWritten(
+                    translate(props.description),
+                    translator.language,
+                  )
                 : props.description}
             </span>
           ) : (
@@ -649,12 +659,13 @@ const FoldedSection: FunctionComponent<ComponentProps> = (
               {showBadge ? (
                 <>
                   {showContents ? renderSeparator() : <></>}
-                  <span
-                    className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700"
-                    data-testid="folded-section-badge"
-                  >
-                    {badgeText}
-                  </span>
+                  <Pill
+                    text={badgeText}
+                    isUserContent={true}
+                    tone={PillTone.Neutral}
+                    isDotHidden={true}
+                    dataTestId="folded-section-badge"
+                  />
                 </>
               ) : (
                 <></>

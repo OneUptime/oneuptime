@@ -52,7 +52,12 @@ import {
   CreatedRecordKind,
 } from "../../../FeatureSet/Dashboard/src/Components/CreateFromRecord/CreateFromRecord";
 import { getTemplateNextEventAt } from "../../../FeatureSet/Dashboard/src/Utils/ScheduledMaintenanceTemplateSchedule";
+import MaintenanceTemplateSchedule, {
+  MaintenanceTemplateEvent,
+  MaintenanceTemplateScheduleData,
+} from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
+import { getStatusPageHistoryInDays } from "Common/Utils/StatusPage/HistoryWindow";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import ScheduledMaintenanceCustomField from "Common/Models/DatabaseModels/ScheduledMaintenanceCustomField";
 import ScheduledMaintenanceInternalNote from "Common/Models/DatabaseModels/ScheduledMaintenanceInternalNote";
@@ -89,6 +94,12 @@ import {
 } from "Common/Utils/StateOrder";
 import ScheduledMaintenanceStartUtil from "Common/Utils/ScheduledMaintenanceStart";
 import ScheduledMaintenancePublication from "Common/Types/ScheduledMaintenance/ScheduledMaintenancePublication";
+import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import { SCHEDULED_MAINTENANCE_FEED_UPDATE_KINDS } from "Common/Server/Utils/Feed/FeedUpdateKinds";
+import { ScheduledMaintenanceFeedEventType } from "Common/Models/DatabaseModels/ScheduledMaintenanceFeed";
 import {
   DEFAULT_MAINTENANCE_DURATION_IN_MINUTES,
   MaintenanceWindow,
@@ -101,7 +112,33 @@ import {
   getMeasurementPresets,
 } from "Common/Utils/Measurement/MeasurementMoments";
 import EventInterval from "Common/Types/Events/EventInterval";
+import Recurring from "Common/Types/Events/Recurring";
+import OneUptimeDate from "Common/Types/Date";
 import ScheduledMaintenanceReminderStopState from "Common/Types/Reminder/ScheduledMaintenanceReminderStopState";
+import FilterCondition from "Common/Types/Filter/FilterCondition";
+import RuleCriteria, {
+  RULE_CRITERIA_SCHEMA_VERSION,
+  RuleCriteriaFilter,
+  RuleCriteriaOperator,
+} from "Common/Types/Rules/RuleCriteria";
+import {
+  getRuleCriteriaSubjectForModel,
+  RuleCriteriaSubject,
+} from "Common/Types/Rules/RuleCriteriaSubject";
+import { RuleCriteriaMatcher } from "Common/Utils/Rules/RuleCriteriaMatcher";
+import RulePatternMatchUtil from "Common/Utils/Rules/RulePatternMatchUtil";
+import Field from "Common/UI/Components/Forms/Types/Field";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import {
+  RULE_CRITERIA_OPERATOR_LABELS,
+  RuleCriteriaCopy,
+  getDefaultRuleCriteriaOperator,
+  getRuleCriteriaOperatorsForField,
+} from "Common/UI/Components/RuleCriteria/RuleCriteriaFields";
+import {
+  RuleCriteriaSubjectCopy,
+  getRuleCriteriaSubjectCopy,
+} from "Common/UI/Components/RuleCriteria/RuleCriteriaSubjectCopy";
 import {
   ONLY_STATE_DELETE_MESSAGES,
   StateRowDeleteEffect,
@@ -415,8 +452,15 @@ const LIST_TABLE: string = readDashboardSource(
 const CREATE_PAGE: string = readDashboardSource(
   "Pages/ScheduledMaintenanceEvents/Create.tsx",
 );
+const STATUS_PAGES_FIELD_COPY: string = readDashboardSource(
+  "Components/ScheduledMaintenance/MaintenanceStatusPagesCopy.ts",
+);
 const FORM_MODULE: string = readDashboardSource(
   "Components/ScheduledMaintenance/ScheduledMaintenanceForm.ts",
+);
+// What the Subscriber Notifications line says, for the pages picked (#9920).
+const REACH_MODULE: string = readDashboardSource(
+  "Components/ScheduledMaintenance/ScheduledMaintenanceReach.ts",
 );
 const EVENT_OVERVIEW_PAGE: string = readDashboardSource(
   "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
@@ -525,9 +569,13 @@ describe("the Scheduled Maintenance group in the docs", () => {
 
   it("opens the product from the Products menu, by the menu item the Dashboard draws", () => {
     const navigation: string = readDashboardSource("Utils/NavigationItems.tsx");
+    const title: number = navigation.indexOf(
+      't("navbar.items.scheduledMaintenanceTitle")',
+    );
+    // The item, from its key to the next item's.
     const item: string = navigation.slice(
-      navigation.indexOf('t("navbar.items.scheduledMaintenanceTitle")') - 200,
-      navigation.indexOf('t("navbar.items.scheduledMaintenanceTitle")') + 400,
+      navigation.lastIndexOf("key: ProductKey.", title),
+      navigation.indexOf("key: ProductKey.", title),
     );
 
     expect(item).toContain("PageMap.SCHEDULED_MAINTENANCE_EVENTS");
@@ -562,8 +610,8 @@ describe("the Scheduled Maintenance menu, as the overview draws it", () => {
         return menuSection.title;
       }),
     ).toEqual([
+      // Maintenance Calendar joined Overview from a one-entry Calendar (#9216).
       "Overview",
-      "Calendar",
       "Workspace",
       "Rules",
       "Settings",
@@ -571,7 +619,7 @@ describe("the Scheduled Maintenance menu, as the overview draws it", () => {
     ]);
   });
 
-  it("says Overview and Calendar are open and the rest start folded, and what Developer holds", () => {
+  it("says Overview is open and the rest start folded, and what Developer holds", () => {
     const menu: Array<MenuSection> = maintenanceMenu();
     const open: Array<string> = openSections(menu, MAINTENANCE_MENU_SOURCE);
     const folded: Array<string> = menu
@@ -582,16 +630,17 @@ describe("the Scheduled Maintenance menu, as the overview draws it", () => {
         return !open.includes(title);
       });
 
-    expect(open).toEqual(["Overview", "Calendar"]);
+    // The Calendar section went in #9216; its page is in Overview.
+    expect(open).toEqual(["Overview"]);
     expect(where).toContain(
-      `${listed(open)} are open; ${listed(folded)} start folded, and a section opens by itself when you are on one of its pages.`,
+      `${listed(open)} is open; ${listed(folded)} start folded, and a section opens by itself when you are on one of its pages.`,
     );
     expect(where).toContain(
       `**Developer** holds ${listed(developerSection().items)}, for managing maintenance from code.`,
     );
   });
 
-  it("counts the events in progress on the Ongoing Events badge: ongoing, or in a state of the project's own between Ongoing and Ended", () => {
+  it("counts the events in progress on the Ongoing Maintenance Events badge: ongoing, or in a state of the project's own between Ongoing and Ended", () => {
     expect(MAINTENANCE_MENU_FILE).toContain(
       "useInProgressScheduledMaintenanceStateIds()",
     );
@@ -602,7 +651,7 @@ describe("the Scheduled Maintenance menu, as the overview draws it", () => {
       readDashboardSource("Pages/ScheduledMaintenanceEvents/Ongoing.tsx"),
     ).toContain("useInProgressScheduledMaintenanceStateIds()");
     expect(where).toContain(
-      "**All Events** and **Ongoing Events**, whose badge counts the events in progress right now.",
+      "**All Maintenance Events**, **Ongoing Maintenance Events**, whose badge counts the events in progress right now, and **Maintenance Calendar**",
     );
   });
 
@@ -725,15 +774,17 @@ describe("an event's own menu, as the overview draws it", () => {
     expect(menuTable(pages)).toEqual(eventMenu());
   });
 
-  it("says Overview, Team and Notes are open and the rest start folded", () => {
-    // The incident page's sections, as an incident's and an alert's menus have them.
+  it("says Overview and Notes are open and the rest start folded", () => {
+    /*
+     * The incident page's sections, as an incident's and an alert's menus
+     * have them. Owners joined Overview from a one-entry Team section (#9216).
+     */
     expect(openSections(eventMenu(), EVENT_MENU_SOURCE)).toEqual([
       "Overview",
-      "Team",
       "Notes",
     ]);
     expect(pages).toContain(
-      "**Overview**, **Team** and **Notes** are open; the other sections start folded until you click them.",
+      "**Overview** and **Notes** are open; the other sections start folded until you click them.",
     );
   });
 
@@ -900,12 +951,10 @@ describe("where events come from", () => {
   );
 
   it("opens the form from the list and from a resource's Scheduled Maintenance tab, and from a template", () => {
-    expect(LIST_TABLE).toContain(
-      'title: "Create Scheduled Maintenance Event",',
-    );
+    expect(LIST_TABLE).toContain('title: "Create Maintenance Event",');
     expect(LIST_TABLE).toContain('title: "Create from Template",');
     expect(sources).toContain(
-      "Click **Create Scheduled Maintenance Event** on the list of events, or on the **Scheduled Maintenance** tab of a host, a cluster, a service, a network site or another resource, which picks that resource for you.",
+      "Click **Create Maintenance Event** on the list of events, or on the **Scheduled Maintenance** tab of a host, a cluster, a service, a network site or another resource, which picks that resource for you.",
     );
     expect(sources).toContain(
       "**Create from Template** fills the form in from a template you saved for work you do often.",
@@ -964,20 +1013,21 @@ describe("what an event affects", () => {
     "## What an event affects",
   );
 
-  it("stops checking its monitors, says so on their pages and shows the status picked for them", () => {
+  it("stops checking its monitors, says on their pages that they are paused and shows the status picked for them", () => {
     expect(TIMELINE_SERVICE).toContain(
       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true, /// This will stop active monitoring.",
     );
     expect(TIMELINE_SERVICE).toContain(
       "await this.applyMonitorStatusWhenStarting({",
     );
+    // Paused, and what the pause does (#11433): it said "disabled".
     expect(
       readDashboardSource("Components/Monitor/DisabledWarning.tsx"),
     ).toContain(
-      'const PAUSED_TITLE: string = translationKey("This monitor is disabled");',
+      'export const PAUSED_TITLE: string = translationKey("This monitor is paused");',
     );
     expect(affects).toContain(
-      "Every monitor under **Monitors** stops being checked, and each one's pages say **This monitor is disabled**.",
+      "Every monitor under **Monitors** stops being checked, and each one's pages say **This monitor is paused**, with what the pause does and how to have it checked again.",
     );
   });
 
@@ -988,20 +1038,78 @@ describe("what an event affects", () => {
       ),
     );
 
+    // The flag written back, on one line or two.
+    const flagWritten: number = release.search(
+      /disableActiveMonitoringBecauseOfScheduledMaintenanceEvent:\s*false/,
+    );
+    // Cleared only when no other event still holds the monitor.
+    const heldChecked: number = release.indexOf("if (!isHeldByAnotherEvent) {");
+
     expect(release).toContain("isOperationalState: true,");
     expect(release).toContain(
       "await this.isMonitorHeldInMaintenanceByAnyEvent(",
     );
-    expect(release.indexOf("if (isHeldByAnotherEvent) {")).toBeLessThan(
-      release.indexOf(
-        "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent:\n                  false",
-      ),
-    );
+    expect(heldChecked).toBeGreaterThan(-1);
+    expect(flagWritten).toBeGreaterThan(heldChecked);
     expect(EVENT_SERVICE).toContain(
       "protected override async onDeleteSuccess(",
     );
     expect(affects).toContain(
       "When the event ends, or is deleted, checks resume and each monitor goes back to operational, unless another event in progress still holds it.",
+    );
+  });
+
+  /*
+   * A monitor that several pauses hold is in the most severe status they
+   * set (#11432): the event's end and an incident's resolve both leave it in
+   * the most severe status of what still holds it (putInHeldStatus), and an
+   * event that starts puts its status only on the monitors nothing holds in
+   * a more severe one (getMonitorsTakingStatus).
+   */
+  it("gives a monitor other events or incidents declared by hand still hold the most severe of their statuses, and keeps a more severe one while the event runs", () => {
+    const release: string = TIMELINE_SERVICE.slice(
+      TIMELINE_SERVICE.indexOf(
+        "public async enableActiveMonitoringForMonitors(",
+      ),
+    );
+
+    // The event ends: the most severe status of what still holds the monitor.
+    expect(release).toContain(
+      "await MonitorIncidentPause.putInHeldStatus({ state: pause })",
+    );
+    // An incident resolved: the same.
+    expect(readCommonSource("Server/Services/IncidentService.ts")).toContain(
+      "await MonitorIncidentPause.putInHeldStatus({",
+    );
+    // An event that starts or is given monitors: not over a more severe status.
+    expect(EVENT_SERVICE).toContain(
+      "await MonitorIncidentPause.getMonitorsTakingStatus({",
+    );
+    expect(
+      readCommonSource("Server/Utils/Monitor/MonitorIncidentPause.ts"),
+    ).toContain("public static getMostSevereStatus(");
+    expect(affects).toContain(
+      "A monitor that other events, or incidents declared by hand, hold in a status of their own goes to the most severe of those statuses instead, and one they hold in a more severe status than the event's keeps it while the event runs: see [Monitoring while an incident is open](/docs/incidents/declaring-incidents#monitoring-while-an-incident-is-open).",
+    );
+  });
+
+  it("leaves the time of monitors it puts in no status out of uptime, status pages and SLOs, and counts the status it picks", () => {
+    // Its start, and the edits of an event in progress, mark that time.
+    expect(TIMELINE_SERVICE).toContain(
+      "await this.markUptimeOfMonitors(scheduledMaintenanceEvent);",
+    );
+    expect(EVENT_SERVICE).toContain(
+      "await ScheduledMaintenanceStateTimelineService.markUptimeOfMonitors(",
+    );
+    // An event that picks a status counts it.
+    expect(
+      readCommonSource("Server/Utils/Monitor/MonitorIncidentPause.ts"),
+    ).toContain("public static getStatusSettingMaintenanceEvents(");
+    expect(affects).toContain(
+      "If you picked a **Change Monitor Status to**, the monitors show that status, on your status pages too, and their uptime counts it. If you did not, each monitor keeps the status its last check saw, and its uptime, status pages and SLOs leave the time out, as they leave out time with monitoring turned off",
+    );
+    expect(affects).toContain(
+      "Its **Status Timeline** marks where that time starts and ends.",
     );
   });
 
@@ -1088,9 +1196,12 @@ describe("the overview's troubleshooting", () => {
   });
 
   it("drops an event from a status page after the page's history window, 14 days unless changed", () => {
+    // The server reads the window through one helper (#9182), unset is 14.
     expect(readCommonSource("Server/API/StatusPageAPI.ts")).toContain(
-      "statusPage.showScheduledEventHistoryInDays || 14,",
+      "getStatusPageHistoryInDays(\n      statusPage.showScheduledEventHistoryInDays,",
     );
+    expect(getStatusPageHistoryInDays(undefined)).toBe(14);
+    expect(getStatusPageHistoryInDays(null)).toBe(14);
     expect(
       new StatusPage().getTableColumnMetadata("showScheduledEventHistoryInDays")
         .defaultValue,
@@ -1312,10 +1423,10 @@ describe("the seeded maintenance states", () => {
 
   it("gives the list's path as the menu holds it", () => {
     expect(sectionByTitle(maintenanceMenu(), "Settings").items[0]).toBe(
-      "Event State",
+      "Maintenance State",
     );
     expect(states).toContain(
-      "> The list is under **Scheduled Maintenance → Settings → Event State**. **Settings** starts folded in the side menu: expand it first.",
+      "> The list is under **Scheduled Maintenance → Settings → Maintenance State**. **Settings** starts folded in the side menu: expand it first.",
     );
   });
 });
@@ -1374,7 +1485,7 @@ describe("what moves an event", () => {
     );
 
     expect(stateKinds).toContain(
-      '"Select the state to change scheduled maintenance events to. Events already at or past the selected state will be skipped.",',
+      '"Select the state to change maintenance events to. Events already at or past the selected state will be skipped.",',
     );
     expect(stateKinds).toContain(
       '"Post a public note about this state change to the status page. The same note is added to every event you selected.",',
@@ -1606,7 +1717,7 @@ describe("what starting and ending do", () => {
     );
   });
 
-  it("tells owners who turned the state change notification on, and lists the event under Ongoing Events", () => {
+  it("tells owners who turned the state change notification on, and lists the event under Ongoing Maintenance Events", () => {
     expect(
       readWorkerSource(
         "ScheduledMaintenanceOwners/SendStateChangeNotification.ts",
@@ -1615,10 +1726,10 @@ describe("what starting and ending do", () => {
       "NotificationSettingEventType.SEND_SCHEDULED_MAINTENANCE_STATE_CHANGED_OWNER_NOTIFICATION",
     );
     expect(sectionByTitle(maintenanceMenu(), "Overview").items).toContain(
-      "Ongoing Events",
+      "Ongoing Maintenance Events",
     );
     expect(startAndEnd).toContain(
-      "- **Its owners are told**, if they turned the state change notification on, and the event appears under **Ongoing Events**.",
+      "- **Its owners are told**, if they turned the state change notification on, and the event appears under **Ongoing Maintenance Events**.",
     );
   });
 });
@@ -1704,8 +1815,12 @@ describe("the header's clock", () => {
     expect(CHANGE_STATE).toContain(
       '"Planned to end at {{time}}, but it has not been marked as {{state}} yet.",',
     );
-    expect(CHANGE_STATE).toContain(
-      "values={{ state: translatableTerm(props.nextStateName) }}",
+    /*
+     * The state named by its list (Common/Utils/DefaultRecordNames): the
+     * default "Ongoing" in the reader's words, a project's own as written.
+     */
+    expect(CHANGE_STATE.replace(/\s+/g, " ")).toContain(
+      "values={{ state: recordNameInSentence( StateListType.ScheduledMaintenanceState, props.nextStateName, ), }}",
     );
     expect(clock).toContain(
       "- **Start overdue**: the event is still waiting after its **Starts At**.",
@@ -1982,7 +2097,7 @@ describe("an event's state timeline", () => {
     expect(
       ONLY_STATE_DELETE_MESSAGES[StateTimelineRecord.ScheduledMaintenance],
     ).toBe(
-      "The event's only state can't be deleted: a scheduled maintenance event always has a state. To change it, add a new state.",
+      "The event's only state can't be deleted: a maintenance event always has a state. To change it, add a new state.",
     );
     expect(timeline).toContain(
       "In the dashboard, rows can be added and deleted, but not edited, and an event always keeps at least one.",
@@ -2035,24 +2150,27 @@ describe("the create form", () => {
   const creating: string = english(CREATING_EVENTS);
   const fieldsTable: string = section(creating, "## The form's fields");
 
-  it("walks two steps, Event and Resources Affected, then the review with the create button", () => {
+  it("walks two steps, Maintenance Details and Resources Affected, then the review with the create button", () => {
     const steps: string = CREATE_PAGE.slice(
       CREATE_PAGE.indexOf("steps={["),
       CREATE_PAGE.indexOf("]}", CREATE_PAGE.indexOf("steps={[")),
     );
 
-    expect(quotedTitles(steps)).toEqual(["Event", "Resources Affected"]);
+    expect(quotedTitles(steps)).toEqual([
+      "Maintenance Details",
+      "Resources Affected",
+    ]);
     expect(CREATE_PAGE).toContain(
-      'submitButtonText={"Create Scheduled Maintenance Event"}',
+      'submitButtonText={"Create Maintenance Event"}',
     );
     expect(creating).toContain(
-      "Click **Next** to see the review, check it, then click **Create Scheduled Maintenance Event**. The event's own page opens.",
+      "Click **Next** to see the review, check it, then click **Create Maintenance Event**. The event's own page opens.",
     );
   });
 
   it("has a row per field, on the step the form asks it", () => {
     const stepTitles: Record<string, string> = {
-      event: "Event",
+      event: "Maintenance Details",
       "resources-affected": "Resources Affected",
     };
     const rows: Array<Array<string>> = tableRows(fieldsTable).map(
@@ -2089,12 +2207,29 @@ describe("the create form", () => {
             `get${field}FormField(?:<ScheduledMaintenance>)?\\(\\{\\s*stepId: "event",`,
           ),
         );
-        expect(step).toBe("Event");
+        expect(step).toBe("Maintenance Details");
+        continue;
+      }
+
+      // Defined once, for Create, the event's Edit and the templates (#9131).
+      if (field === "Show event on these status pages") {
+        expect(CREATE_PAGE).toMatch(
+          /getMaintenanceStatusPagesFormField<ScheduledMaintenance>\(\{\s*stepId: "resources-affected",/,
+        );
+        expect(STATUS_PAGES_FIELD_COPY).toContain(
+          'pickerTitle: translationKey("Show event on these status pages")',
+        );
+        expect(step).toBe("Resources Affected");
         continue;
       }
 
       if (field === "Subscriber Notifications") {
-        expect(FORM_MODULE).toContain('title: "Subscriber Notifications",');
+        expect(FORM_MODULE).toContain(
+          'SUBSCRIBER_NOTIFICATIONS_SECTION_TITLE: string = translationKey(\n  "Subscriber Notifications",',
+        );
+        expect(REACH_MODULE).toContain(
+          "title: SUBSCRIBER_NOTIFICATIONS_SECTION_TITLE,",
+        );
         expect(
           stepOf(fieldObject(CREATE_PAGE, "When the event is scheduled")),
         ).toBe("resources-affected");
@@ -2118,7 +2253,7 @@ describe("the create form", () => {
       "Only the title has to be typed; everything else starts with a sensible default.",
     );
     expect(fieldsTable).toContain(
-      "| **Title**                            | **Event**          | Empty, and required",
+      "| **Title**                            | **Maintenance Details** | Empty, and required",
     );
   });
 
@@ -2212,11 +2347,29 @@ describe("the create form", () => {
     expect(CREATE_PAGE).toContain(
       "const eventSubscriberNotificationsSection: FormFieldCollapsibleSection<ScheduledMaintenance> =\n  getEventSubscriberNotificationsSection<ScheduledMaintenance>();",
     );
-    expect(FORM_MODULE).toContain(
-      "getPublishingSummary(values),\n        ...getSubscriberNotificationSummary(values),",
+    /*
+     * When it shows, then who is told - for the status pages picked, which
+     * the line follows (#9920): it promises nothing of pages that hide
+     * maintenance events or send nothing.
+     */
+    expect(REACH_MODULE).toContain(
+      "getPublishingSummary(values, now),\n    ...getWhoIsToldSentences({",
+    );
+    expect(REACH_MODULE).toContain(
+      "MAINTENANCE_NOT_SHOWN_ON_PAGES_PICKED: string =\n  MAINTENANCE_NOT_SHOWN_ON_PAGES_PICKED_TEXT;",
+    );
+    expect(
+      readDashboardSource(
+        "Components/ScheduledMaintenance/ScheduledMaintenancePublishing.ts",
+      ),
+    ).toContain(
+      'MAINTENANCE_NOT_SHOWN_ON_PAGES_PICKED_TEXT: string =\n  translationKey("None of the status pages picked shows maintenance events.");',
     );
     expect(creating).toContain(
       "**Subscriber Notifications**, folded, says in one line when the event shows on them and who is told when; open it to pick **At a date and time** under **Publish on Status Pages**, or to change **When the event is scheduled**, **When the event starts**, **When the event ends** or **Reminders before the event**.",
+    );
+    expect(creating).toContain(
+      "The line follows the status pages picked: when none is picked, none of them shows maintenance events, or the ones that do send their subscribers nothing, it says so instead of saying who is told.",
     );
     expect(fieldsTable).toContain(
       "Published right away, all three moments on, no reminders",
@@ -2232,12 +2385,15 @@ describe("the create form", () => {
     );
 
     expect(prefill).toContain(
-      'export const SCHEDULED_MAINTENANCE_PREFILL_PAYLOAD_KEYS: Array<AffectedResourcesPayloadKey> =\n  [\n    ...MONITOR_LINKED_RESOURCE_KEYS.filter(\n      (key: MonitorLinkedResourceKey): boolean => {\n        return key !== "cloudResources";\n      },\n    ),\n    "networkSites",\n  ];',
+      'export const SCHEDULED_MAINTENANCE_PREFILL_PAYLOAD_KEYS: Array<AffectedResourcesPayloadKey> =\n  [...MONITOR_LINKED_RESOURCE_KEYS, "networkSites"];',
     );
-    // A maintenance event holds no cloud resources, and the page says so.
+    /*
+     * A maintenance event holds cloud resources too, and silences their
+     * monitors while it is in progress: the page says so.
+     */
     expect(prefill).toContain('"cloudResources",\n  "services",\n];');
     expect(creating).toContain(
-      "Remove any you do not want. Cloud resources are not added: a maintenance event does not hold them.",
+      "Remove any you do not want. Cloud resources are added too: while the event is in progress, their monitors open no incident or alert.",
     );
     expect(suggestions).toContain(
       'export const ADD_ALL_SUGGESTED_STATUS_PAGES: string = translationKey("Add all");',
@@ -2287,10 +2443,12 @@ describe("starting from a resource or a template", () => {
         CreateFromRecordKind.DockerHost,
         CreateFromRecordKind.PodmanHost,
         CreateFromRecordKind.VMwareVCenter,
+        CreateFromRecordKind.XcpNgPool,
         CreateFromRecordKind.OpenStackCloud,
         CreateFromRecordKind.StorageArray,
         CreateFromRecordKind.IoTFleet,
         CreateFromRecordKind.DatabaseServer,
+        CreateFromRecordKind.CloudResource,
         CreateFromRecordKind.Service,
         CreateFromRecordKind.NetworkSite,
       ].sort(),
@@ -2306,21 +2464,38 @@ describe("starting from a resource or a template", () => {
     }
 
     expect(start).toContain(
-      "On the **Scheduled Maintenance** tab of a host, a Kubernetes, Proxmox, Ceph or Docker Swarm cluster, a Docker or Podman host, a vCenter, an OpenStack cloud, a storage array, an IoT fleet, a database, a service or a network site, **Create Scheduled Maintenance Event** opens the same form with that resource already picked under **Other Affected Resources**",
+      "On the **Scheduled Maintenance** tab of a host, a Kubernetes, Proxmox, Ceph or Docker Swarm cluster, a Docker or Podman host, a vCenter, an XCP-ng pool, an OpenStack cloud, a storage array, an IoT fleet, a database, a cloud resource, a service or a network site, **Create Maintenance Event** opens the same form with that resource already picked under **Other Affected Resources**",
     );
   });
 
-  it("picks, from an inventory item's tab, the host, service or Kubernetes cluster it points at", () => {
+  it("picks, from an inventory item's tab, the linked resource it points at", () => {
     expect(
       readDashboardSource("Components/Inventory/LinkedResource.ts"),
     ).toContain(
-      'export enum LinkedResourceKind {\n  Service = "Service",\n  Host = "Host",\n  KubernetesCluster = "KubernetesCluster",\n}',
+      [
+        "export enum LinkedResourceKind {",
+        '  Service = "Service",',
+        '  Host = "Host",',
+        '  KubernetesCluster = "KubernetesCluster",',
+        '  DockerHost = "DockerHost",',
+        '  PodmanHost = "PodmanHost",',
+        '  ProxmoxCluster = "ProxmoxCluster",',
+        '  OpenStackCloud = "OpenStackCloud",',
+        '  VMwareVCenter = "VMwareVCenter",',
+        '  XcpNgPool = "XcpNgPool",',
+        '  CephCluster = "CephCluster",',
+        '  StorageArray = "StorageArray",',
+        '  DockerSwarmCluster = "DockerSwarmCluster",',
+        '  DatabaseServer = "DatabaseServer",',
+        '  CloudResource = "CloudResource",',
+        "}",
+      ].join("\n"),
     );
     expect(
       readDashboardSource("Pages/Inventory/View/ScheduledMaintenance.tsx"),
     ).toContain("createFrom={getCreateFromRecordForLinkedResource(resource)}");
     expect(start).toContain(
-      "An inventory item's tab picks the host, service or Kubernetes cluster the item points at.",
+      "An inventory item's tab picks the linked resource the item points at — a service, host, Kubernetes, Proxmox, Ceph or Docker Swarm cluster, Docker or Podman host, vCenter, XCP-ng pool, OpenStack cloud, storage array, database or cloud resource.",
     );
   });
 
@@ -2380,16 +2555,18 @@ describe("what happens when an event is created", () => {
     );
   });
 
-  it("works through the steps in the page's order: chat, feed, state timeline, owners and labels, runbook rules, reminders", () => {
+  it("works through the steps in the page's order: state timeline, owners and labels, chat and feed, runbook rules, reminders (#11188)", () => {
     expect(
       inOrder(
         positionsIn(createSuccessSteps(EVENT_SERVICE), [
-          "this.handleScheduledMaintenanceWorkspaceOperationsAsync(",
-          "this.createScheduledMaintenanceFeedAsync(",
           "this.createScheduledMaintenanceStateTimelineAsync(",
           "this.addOwners(",
           "ScheduledMaintenanceOwnerRuleEngineService.applyRulesToScheduledMaintenance(",
           "ScheduledMaintenanceLabelRuleEngineService.applyRulesToScheduledMaintenance(",
+          "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate(",
+          "this.handleScheduledMaintenanceWorkspaceOperationsAsync(",
+          "this.createScheduledMaintenanceFeedAsync(",
+          "WorkspaceCreatedMessageFirst.postHeld(",
           "RunbookRuleEngineService.applyRulesToScheduledMaintenance(",
           "this.refreshReminderSchedule({",
         ]),
@@ -2398,14 +2575,32 @@ describe("what happens when an event is created", () => {
     expect(
       inOrder(
         positionsIn(happens, [
-          "**Your chat tools hear of it.**",
           "**Its state timeline starts.**",
           "**Owners and labels are added**",
+          "**Your chat tools hear of it.**",
           "**Runbook rules start**",
           "**Reminders are scheduled**",
         ]),
       ),
     ).toBe(true);
+  });
+
+  it("matches the chat rules on the owners and labels it is created with, and posts what was said meanwhile after it (#11188)", () => {
+    const steps: string = createSuccessSteps(EVENT_SERVICE);
+
+    // Its creator, made its owner as the create returns, is waited for.
+    expect(EVENT_SERVICE).toContain(
+      "CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);",
+    );
+    expect(steps).toContain(
+      "eventType: NotificationRuleEventType.ScheduledMaintenance,",
+    );
+    // Everything else said about it waits for its created message.
+    expect(steps).toContain("await WorkspaceCreatedMessageFirst.hold({");
+    expect(EVENT_SERVICE).toContain("announcesRecord: true,");
+    expect(happens).toContain(
+      "The rules see the owners and labels the event was created with, so a rule that asks who owns an event, or how it is labelled, posts it too. Whatever was said about the event meanwhile, such as the owners just added, follows it in those channels.",
+    );
   });
 
   it("lets a Workspace rule create a channel for the event", () => {
@@ -2574,7 +2769,31 @@ describe("publishing an event later", () => {
       "<ScheduledMaintenanceStatusPagesCell item={item} />",
     );
     expect(later).toContain(
-      "- **Its page says so.** Its header says **Not on status pages yet**, with the time it shows from, and **Publish Now** publishes it at once, after asking. Its **Settings** say the same, and the list of events shows the time under its status pages.",
+      "- **Its page says so.** Its header says **Not on status pages yet**, with the time it shows from, and **Publish Now** publishes it at once, after asking. When none of its status pages shows maintenance events, the header says that instead of the time. Its **Settings** say the same, and the list of events shows the time under its status pages.",
+    );
+    // That sentence, in place of the time, when the server says none of them does.
+    expect(publishing).toContain(
+      "if (data.statusPagesReason === PublicNoteNothingSentReason.NoStatusPages) {\n    return {\n      band: MAINTENANCE_NOT_SHOWN_ON_PAGES_PICKED_TEXT,\n      namesTheTime: false,",
+    );
+  });
+
+  /*
+   * #9974: the Edit's Status Pages step says what the pages picked will do
+   * when that is nothing, and which reminders are not sent; the details
+   * card says it under the pages when none of them shows the event.
+   */
+  it("says on the Edit, and on the details card, when its status pages show it to nobody or tell nobody", () => {
+    const overview: string = readDashboardSource(
+      "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
+    );
+
+    expect(overview).toContain("<MaintenanceStatusPagesReason");
+    expect(overview).toContain("<MaintenanceRemindersReason");
+    expect(overview).toContain(
+      "getStatusPagesListedReason(statusPagesReach.reach)",
+    );
+    expect(later).toContain(
+      "- **What its status pages do.** On the same step, a note under the status pages says when the pages picked will show the event to nobody or tell nobody, and why, and a note under **Reminders before the event** says which reminders are not sent. The **Maintenance Details** card says it under **Shown on Status Pages** when none of them shows maintenance events.",
     );
   });
 
@@ -2650,10 +2869,13 @@ describe("changing an event later", () => {
       details.indexOf("]}", details.indexOf("formSteps={[")),
     );
 
-    expect(quotedTitles(steps)).toEqual(["Event", "Status Pages"]);
+    expect(quotedTitles(steps)).toEqual([
+      "Maintenance Details",
+      "Status Pages",
+    ]);
     expect(details).toContain('editButtonText="Edit"');
     expect(later).toContain(
-      "| The title, the window or the labels         | **Edit** on the **Maintenance Details** card of its **Overview**, step **Event** |",
+      "| The title, the window or the labels         | **Edit** on the **Maintenance Details** card of its **Overview**, step **Maintenance Details** |",
     );
     expect(later).toContain(
       "| The status pages, when it is published, or the reminders | The same **Edit**, step **Status Pages**",
@@ -2811,7 +3033,7 @@ describe("creating events from code", () => {
       'resource "oneuptime_scheduled_maintenance_event"',
     );
     expect(code).toContain(
-      "The same event as code is the `oneuptime_scheduled_maintenance_event` Terraform resource: see [Examples](/docs/terraform/examples#scheduled-maintenance). A workflow creates one with its **Create One Scheduled Maintenance Event** step",
+      "The same event as code is the `oneuptime_scheduled_maintenance_event` Terraform resource: see [Examples](/docs/terraform/examples#scheduled-maintenance). A workflow creates one with its **Create One Maintenance Event** step",
     );
   });
 });
@@ -2835,42 +3057,46 @@ describe("maintenance templates", () => {
     );
   });
 
-  it("walk the form's steps: Template Info, Event, Resources Affected, Recurring - Status Pages on the view page's Edit", () => {
+  it("walk the form's steps: Template Info, Maintenance Details, Resources Affected, Recurring, First Event - Status Pages on the view page's Edit", () => {
     expect(TEMPLATES_PAGE).toContain(
-      '{\n      title: "Template Info",\n      id: "template-info",\n    },\n    {\n      title: "Event",\n      id: "event",\n    },\n    {\n      title: data.excludeAffectedResources\n        ? "Status Pages"\n        : "Resources Affected",\n      id: "resources-affected",\n    },\n    {\n      title: "Recurring",\n      id: "recurring",\n    },',
+      '{\n      title: "Template Info",\n      id: "template-info",\n    },\n    {\n      title: "Maintenance Details",\n      id: "event",\n    },\n    {\n      title: data.excludeAffectedResources\n        ? "Status Pages"\n        : "Resources Affected",\n      id: "resources-affected",\n    },\n    {\n      title: "Recurring",\n      id: "recurring",\n    },\n    {\n      title: "First Event",\n      id: "first-event",\n      showIf: isRecurring,\n    },',
     );
     expect(TEMPLATE_VIEW_PAGE).toContain("excludeAffectedResources: true,");
     expect(templates).toContain(
-      "Its **Edit** walks **Template Info**, **Event**, **Status Pages** and **Recurring**.",
+      "Its **Edit** walks **Template Info**, **Maintenance Details**, **Status Pages** and **Recurring**, then **First Event** for a template that recurs.",
     );
   });
 
-  it("asks for a name and a description, both required, on Template Info", () => {
-    for (const title of ["Template Name", "Template Description"]) {
-      const field: string = fieldObject(TEMPLATES_PAGE, title);
+  it("asks for a required name and an optional description on Template Info", () => {
+    const nameField: string = fieldObject(TEMPLATES_PAGE, "Template Name");
+    const descriptionField: string = fieldObject(
+      TEMPLATES_PAGE,
+      "Template Description",
+    );
 
-      expect(stepOf(field)).toBe("template-info");
-      expect(field).toContain("required: true");
-    }
+    expect(stepOf(nameField)).toBe("template-info");
+    expect(nameField).toContain("required: true");
+    expect(stepOf(descriptionField)).toBe("template-info");
+    expect(descriptionField).toContain("required: false");
 
     expect(templates).toContain(
-      "On **Template Info**, give it a **Template Name** and a **Template Description**, so your team knows when to use it. Both are required.",
+      "On **Template Info**, give it a **Template Name** and, optionally, a **Template Description**, so your team knows when to use it.",
     );
   });
 
-  it("is created from the Event Templates page by its create button", () => {
+  it("is created from the Maintenance Templates page by its create button", () => {
     expect(sectionByTitle(maintenanceMenu(), "Settings").items).toContain(
-      "Event Templates",
+      "Maintenance Templates",
     );
     expect(`Create ${new ScheduledMaintenanceTemplate().singularName}`).toBe(
       "Create Scheduled Maintenance Template",
     );
     expect(templates).toContain(
-      "Go to **Scheduled Maintenance → Settings → Event Templates**. **Settings** starts folded in the side menu: expand it first. Click **Create Scheduled Maintenance Template**.",
+      "Go to **Scheduled Maintenance → Settings → Maintenance Templates**. **Settings** starts folded in the side menu: expand it first. Click **Create Scheduled Maintenance Template**.",
     );
   });
 
-  it("always asks for Change Monitor Status to, and takes five kinds of other affected resource", () => {
+  it("always asks for Change Monitor Status to, and takes every kind of other affected resource an event takes", () => {
     const status: string = fieldObject(
       TEMPLATES_PAGE,
       "Change Monitor Status to",
@@ -2882,10 +3108,10 @@ describe("maintenance templates", () => {
 
     expect(status).not.toContain("showIf");
     expect(others).toContain(
-      '"Host",\n                "KubernetesCluster",\n                "DockerHost",\n                "PodmanHost",\n                "Service",',
+      '"Host",\n                "KubernetesCluster",\n                "DockerHost",\n                "PodmanHost",\n                "ProxmoxCluster",\n                "OpenStackCloud",\n                "VMwareVCenter",\n                "XcpNgPool",\n                "CephCluster",\n                "StorageArray",\n                "DockerSwarmCluster",\n                "IoTFleet",\n                "DatabaseServer",\n                "CloudResource",\n                "NetworkSite",\n                "Service",',
     );
     expect(templates).toContain(
-      "A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes hosts, Kubernetes clusters, Docker hosts, Podman hosts and services.",
+      "A template asks for **Change Monitor Status to** even when it names no monitors: the status also applies to the monitors you add when you schedule an event from it. Under **Other Affected Resources**, a template takes the same resources as a maintenance event: hosts, clusters, databases, cloud resources, network sites, services and more.",
     );
   });
 
@@ -2914,15 +3140,15 @@ describe("maintenance templates", () => {
     );
   });
 
-  it("say so when the project has none, and link to Event Templates", () => {
+  it("say so when the project has none, and link to Maintenance Templates", () => {
     expect(LIST_TABLE).toContain(
-      'description="This project has no scheduled maintenance templates yet. Create them in Scheduled Maintenance → Settings → Event Templates."',
+      'description="This project has no scheduled maintenance templates yet. Create them in Scheduled Maintenance → Settings → Maintenance Templates."',
     );
     expect(LIST_TABLE).toContain(
       "PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_TEMPLATES",
     );
     expect(templates).toContain(
-      "When the project has no template yet, **Create from Template** says so, and links to **Event Templates**.",
+      "When the project has no template yet, **Create from Template** says so, and links to **Maintenance Templates**.",
     );
   });
 
@@ -2960,30 +3186,66 @@ describe("recurring events", () => {
   const RECURRING_TEMPLATES_QUERY: string =
     "query: {\n          isRecurringEvent: true,\n          scheduleNextEventAt: QueryHelper.lessThanEqualTo(";
 
-  it("asks for the schedule on the Recurring step, only once Recurring Event is on", () => {
+  /*
+   * Recurring holds the switch, how often and the time zone; the first
+   * event's times have a step of their own, First Event, shown only once
+   * the template recurs - six fields would overload one step (#10037).
+   */
+  it("asks for the schedule on the Recurring and First Event steps, only once Recurring Event is on", () => {
     expect(stepOf(fieldObject(TEMPLATES_PAGE, "Recurring Event"))).toBe(
       "recurring",
     );
 
-    for (const title of [
-      "First Event Scheduled At",
-      "First Event Starts At",
-      "First Event Ends At",
-      "How often should this event recur?",
-    ]) {
+    for (const [title, step] of [
+      ["How often should this event recur?", "recurring"],
+      ["Timezone", "recurring"],
+      ["First Event Scheduled At", "first-event"],
+      ["First Event Starts At", "first-event"],
+      ["First Event Ends At", "first-event"],
+    ] as Array<[string, string]>) {
       const field: string = fieldObject(TEMPLATES_PAGE, title);
 
-      expect(stepOf(field)).toBe("recurring");
+      expect([title, stepOf(field)]).toEqual([title, step]);
       expect(field).toContain("showIf: isRecurring,");
     }
 
     expect(firstColumn(recurring)).toEqual([
       "**Recurring Event**",
+      "**How often should this event recur?**",
+      "**Timezone**",
       "**First Event Scheduled At**",
       "**First Event Starts At**",
       "**First Event Ends At**",
-      "**How often should this event recur?**",
     ]);
+    expect(recurring).toContain(
+      "The first three are on the **Recurring** step. The first event's times are on the **First Event** step, which appears once **Recurring Event** is on.",
+    );
+  });
+
+  /*
+   * The time zone starts on the reader's own, as the page says of a new
+   * template; one saved before templates had a time zone reads UTC.
+   */
+  it("starts a new template on the reader's time zone, and an older one on UTC", () => {
+    const field: string = fieldObject(TEMPLATES_PAGE, "Timezone");
+
+    expect(field).toContain(
+      "defaultValue: OneUptimeDate.getCurrentTimezone(),",
+    );
+    expect(field).toContain("required: isRecurring,");
+    expect(
+      tableRows(recurring)
+        .map(tableCells)
+        .find((cells: Array<string>): boolean => {
+          return cells[0] === "**Timezone**";
+        })?.[1],
+    ).toBe(
+      "The time zone the events keep their time of day in. A new template starts on yours.",
+    );
+    expect(MaintenanceTemplateSchedule.DEFAULT_TIMEZONE).toBe("UTC");
+    expect(recurring).toContain(
+      "A template created before templates had a time zone shows **UTC**, the time zone its events were worked out in until then.",
+    );
   });
 
   /*
@@ -3060,7 +3322,7 @@ describe("recurring events", () => {
     );
   });
 
-  it("is run every minute: the job moves a template's next time on by one interval and creates the event", () => {
+  it("is run every minute: the job creates the event and moves a template's next time on to the schedule's next event", () => {
     expect(recurringJob).toContain(
       "{ schedule: EVERY_MINUTE, runOnStartup: false }",
     );
@@ -3069,25 +3331,213 @@ describe("recurring events", () => {
       inOrder(
         positionsIn(recurringJob, [
           "scheduleNextEventAt: nextScheduledTime,",
-          "scheduledMaintenanceEvent = await ScheduledMaintenanceService.create({",
+          "await ScheduledMaintenanceService.create(createBy);",
         ]),
       ),
     ).toBe(true);
     expect(recurring).toContain(
-      "A job checks the recurring templates every minute. When a template's next time comes, it moves that time on by one interval and creates the event.",
+      "A job checks the recurring templates every minute. When a template's next time comes, it creates the event and moves that time on to the next event of the schedule.",
     );
   });
 
-  it("keeps each event's distances from the first one, one interval later", () => {
-    expect(recurringJob).toContain(
-      "scheduledMaintenanceEvent.startsAt = OneUptimeDate.addRemoveMinutes(\n          eventscheduledTime,\n          minutesBetwenScheduledAndStartTime,",
-    );
-    expect(recurringJob).toContain(
-      "scheduledMaintenanceEvent.endsAt = OneUptimeDate.addRemoveMinutes(\n          eventscheduledTime,\n          minutesBetweenScheduledAndEndTime,",
-    );
-    expect(recurring).toContain(
-      "every later event keeps the same distances, one interval later.",
-    );
+  /*
+   * Every event is the first one moved on whole intervals of the
+   * template's time zone's calendar (#10037), and the page says what that
+   * does on the days that are not like the others. Each of its sentences is
+   * checked here on the schedule itself.
+   */
+  describe("keeps every event's times of day on the template's own clock", () => {
+    function wallClockOf(
+      instant: Date,
+      zone: string,
+      format: string = "YYYY-MM-DD HH:mm",
+    ): string {
+      return OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
+        date: instant,
+        format: format,
+        timezone: zone,
+      });
+    }
+
+    // The first event's start and end as instants (ISO 8601, UTC).
+    function schedule(data: {
+      zone: string;
+      startsAt: string;
+      endsAt: string;
+      interval: EventInterval;
+      count?: number;
+    }): MaintenanceTemplateScheduleData {
+      const startsAt: Date = new Date(data.startsAt);
+
+      return MaintenanceTemplateSchedule.read({
+        firstEventScheduledAt: new Date(startsAt.getTime() - 60 * 60 * 1000),
+        firstEventStartsAt: startsAt,
+        firstEventEndsAt: new Date(data.endsAt),
+        recurringInterval: Recurring.fromJSON({
+          _type: "Recurring",
+          value: {
+            intervalType: data.interval,
+            intervalCount: { _type: "PositiveNumber", value: data.count || 1 },
+          },
+        }),
+        timezone: data.zone,
+      })!;
+    }
+
+    function startOf(
+      data: MaintenanceTemplateScheduleData,
+      index: number,
+      zone: string,
+    ): string {
+      return wallClockOf(
+        MaintenanceTemplateSchedule.getEvent(data, index).startsAt,
+        zone,
+      );
+    }
+
+    it("the job creates each event at the times the schedule works out, on the template's clock", () => {
+      expect(recurringJob).toContain(
+        "MaintenanceTemplateSchedule.getDueEvent({",
+      );
+      expect(recurringJob).toContain(
+        "scheduledMaintenanceEvent.startsAt = eventTimes.startsAt;",
+      );
+      expect(recurringJob).toContain(
+        "scheduledMaintenanceEvent.endsAt = eventTimes.endsAt;",
+      );
+      expect(recurringJob).toContain("timezone: true,");
+      expect(recurring).toContain(
+        "every later event is the first one moved on whole intervals of that time zone's calendar, at the same times of day.",
+      );
+    });
+
+    it("02:00 to 04:00 in Berlin is 02:00 to 04:00 there in summer and in winter", () => {
+      // 02:00 to 04:00 CEST on 4 July.
+      const data: MaintenanceTemplateScheduleData = schedule({
+        zone: "Europe/Berlin",
+        startsAt: "2026-07-04T00:00:00.000Z",
+        endsAt: "2026-07-04T02:00:00.000Z",
+        interval: EventInterval.Week,
+      });
+
+      // 4 July (CEST) and 21 November (CET).
+      for (const index of [0, 20]) {
+        const event: MaintenanceTemplateEvent =
+          MaintenanceTemplateSchedule.getEvent(data, index);
+
+        expect(wallClockOf(event.startsAt, "Europe/Berlin").slice(11)).toBe(
+          "02:00",
+        );
+        expect(wallClockOf(event.endsAt, "Europe/Berlin").slice(11)).toBe(
+          "04:00",
+        );
+      }
+
+      expect(recurring).toContain(
+        "a window from 02:00 to 04:00 in Berlin is from 02:00 to 04:00 there in summer and in winter.",
+      );
+    });
+
+    it("a monthly event on the 31st is on 30 April and 28 February, and back on the 31st; a yearly one on 29 February is on the 28th", () => {
+      const monthly: MaintenanceTemplateScheduleData = schedule({
+        zone: "UTC",
+        startsAt: "2027-01-31T02:00:00.000Z",
+        endsAt: "2027-01-31T04:00:00.000Z",
+        interval: EventInterval.Month,
+      });
+
+      expect(
+        [1, 2, 3].map((index: number): string => {
+          return startOf(monthly, index, "UTC").slice(0, 10);
+        }),
+      ).toEqual(["2027-02-28", "2027-03-31", "2027-04-30"]);
+
+      const yearly: MaintenanceTemplateScheduleData = schedule({
+        zone: "UTC",
+        startsAt: "2028-02-29T02:00:00.000Z",
+        endsAt: "2028-02-29T04:00:00.000Z",
+        interval: EventInterval.Year,
+      });
+
+      expect(startOf(yearly, 1, "UTC").slice(0, 10)).toBe("2029-02-28");
+      expect(recurring).toContain(
+        "- **A day the month does not have.** A monthly event on the 29th, 30th or 31st is on the last day of a shorter month, such as 30 April or 28 February, and back on its own day in the months that have it. A yearly event on 29 February is on 28 February in other years.",
+      );
+    });
+
+    it("02:30 the night the clocks go forward is 03:30, and 01:30 the night they go back in New York is the first of the two", () => {
+      // 02:30 to 05:00 EST on 13 March.
+      const forward: MaintenanceTemplateScheduleData = schedule({
+        zone: "America/New_York",
+        startsAt: "2027-03-13T07:30:00.000Z",
+        endsAt: "2027-03-13T10:00:00.000Z",
+        interval: EventInterval.Day,
+      });
+
+      expect(startOf(forward, 1, "America/New_York")).toBe("2027-03-14 03:30");
+
+      // 01:30 to 05:00 EDT on 31 October.
+      const back: MaintenanceTemplateScheduleData = schedule({
+        zone: "America/New_York",
+        startsAt: "2026-10-31T05:30:00.000Z",
+        endsAt: "2026-10-31T09:00:00.000Z",
+        interval: EventInterval.Day,
+      });
+
+      expect(
+        wallClockOf(
+          MaintenanceTemplateSchedule.getEvent(back, 1).startsAt,
+          "America/New_York",
+          "YYYY-MM-DD HH:mm z",
+        ),
+      ).toBe("2026-11-01 01:30 EDT");
+
+      expect(recurring).toContain(
+        "- **The night the clocks go forward.** A time that does not exist that night, such as 02:30 when 02:00 jumps to 03:00, moves on by the jump, to 03:30.",
+      );
+      expect(recurring).toContain(
+        "- **The night the clocks go back.** A time that happens twice that night, such as 01:30 in New York, is the first of the two.",
+      );
+    });
+
+    it("every few hours, hours are counted as they pass", () => {
+      const data: MaintenanceTemplateScheduleData = schedule({
+        zone: "America/New_York",
+        // 12:00 to 13:00 EDT on 31 October.
+        startsAt: "2026-10-31T16:00:00.000Z",
+        endsAt: "2026-10-31T17:00:00.000Z",
+        interval: EventInterval.Hour,
+        count: 12,
+      });
+
+      // Two events of 12 hours on, across the night the clocks go back: 11:00.
+      expect(startOf(data, 2, "America/New_York")).toBe("2026-11-01 11:00");
+      expect(recurring).toContain(
+        "- **Every few hours.** Hours are counted as they pass, so a template that recurs every few hours moves an hour on the clock when it changes.",
+      );
+    });
+
+    it("British Columbia, on UTC-7 since November 2026, keeps the same offset", () => {
+      const data: MaintenanceTemplateScheduleData = schedule({
+        zone: "America/Vancouver",
+        // 02:00 to 04:00 PDT on 30 October.
+        startsAt: "2026-10-30T09:00:00.000Z",
+        endsAt: "2026-10-30T11:00:00.000Z",
+        interval: EventInterval.Day,
+      });
+
+      for (const index of [0, 5, 60, 150]) {
+        expect(
+          MaintenanceTemplateSchedule.getEvent(data, index)
+            .startsAt.toISOString()
+            .slice(11, 16),
+        ).toBe("09:00");
+      }
+
+      expect(recurring).toContain(
+        "- **A time zone without daylight saving time.** A time zone that no longer changes its clocks, such as British Columbia's (America/Vancouver) since November 2026, keeps the same offset, so nothing moves.",
+      );
+    });
   });
 
   it("copies the template into each event, owners included", () => {
@@ -3154,7 +3604,7 @@ describe("recurring events", () => {
   /*
    * Turned off, the service clears the template's next time and nothing
    * else; turned back on, it works the next time out from the first event,
-   * the schedule's next time after now (Recurring.getNextDate).
+   * the schedule's next time after now (MaintenanceTemplateSchedule).
    */
   it("keeps the schedule of a template turned off, and picks it up at its next time when it is turned back on", () => {
     const update: string = TEMPLATE_SERVICE.slice(
@@ -3177,10 +3627,11 @@ describe("recurring events", () => {
       expect(update).not.toContain(`newTemplate.${kept} =`);
     }
     expect(update).toContain(
-      "newTemplate.scheduleNextEventAt = this.getNextEventTime({\n            dateAndTime: firstEventScheduledAt,\n            recurringInterval: recurringInterval,\n          });",
+      "const nextEventAt: Date | undefined = this.getNextEventTime({\n          firstEventScheduledAt: firstEventScheduledAt,",
     );
+    expect(update).toContain("newTemplate.scheduleNextEventAt = nextEventAt;");
     expect(TEMPLATE_SERVICE).toContain(
-      "return Recurring.getNextDate(data.dateAndTime, data.recurringInterval);",
+      "return MaintenanceTemplateSchedule.getNextEventAt(template);",
     );
     expect(templates).toContain(
       "A template turned off keeps its schedule: turn it back on, and it picks up at the schedule's next time, skipping the times it was off.",
@@ -3211,9 +3662,10 @@ describe("where maintenance settings live", () => {
     ).items;
 
     expect(items).toEqual([
-      "Event State",
-      "Event Templates",
+      "Maintenance State",
+      "Maintenance Templates",
       "Note Templates",
+      "Public Note Approval",
       "Custom Fields",
       "Measurements",
       "Calendar Settings",
@@ -3236,17 +3688,24 @@ describe("where maintenance settings live", () => {
       "ScheduledMaintenanceEventsRoutePath",
     );
     const keys: Array<string> = Array.from(
+      // A long key is broken across lines by the formatter: PageMap\n.KEY.
       MAINTENANCE_MENU_SOURCE.matchAll(
-        /PageMap\.(SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_\w+)/g,
+        /PageMap\s*\.\s*(SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_\w+)/g,
       ),
     ).map((match: RegExpMatchArray): string => {
       return match[1] as string;
     });
     const routeMap: string = readDashboardSource("Utils/RouteMap.ts");
 
-    // Four Rules pages and seven Settings pages, Calendar Settings among them.
-    expect(keys.length).toBe(11);
+    /*
+     * Five Rules pages - the four rules and their Audit Logs (#10462) - and
+     * eight Settings pages, Calendar Settings among them.
+     */
+    expect(keys.length).toBe(13);
     expect(keys).toContain("SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_CALENDAR");
+    expect(keys).toContain(
+      "SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS",
+    );
 
     for (const key of keys) {
       const route: string =
@@ -3264,6 +3723,51 @@ describe("where maintenance settings live", () => {
     expect(where).toContain(
       "at an address beginning `/dashboard/{projectId}/scheduled-maintenance-events/settings/`.",
     );
+  });
+
+  it("says what the Workspace rules post of an event - its owners added and taken off among it - as its services post them (#11223)", () => {
+    expect(where).toContain(
+      "The **Workspace** section holds the Slack and Microsoft Teams rules that post events to channels: each event as it is created, then its state changes, notes, owners added and taken off, and reminders, as each rule's **Updates** step chooses.",
+    );
+
+    // Each owner line is posted: added and taken off, a person and a team.
+    for (const file of [
+      "Server/Services/ScheduledMaintenanceOwnerUserService.ts",
+      "Server/Services/ScheduledMaintenanceOwnerTeamService.ts",
+    ]) {
+      expect({
+        file,
+        linesPosted:
+          readCommonSource(file).split("sendWorkspaceNotification: true,")
+            .length - 1,
+      }).toEqual({ file, linesPosted: 2 });
+    }
+
+    // They are the Owners update, a box of the Updates step, as each update named is.
+    for (const type of [
+      ScheduledMaintenanceFeedEventType.OwnerUserAdded,
+      ScheduledMaintenanceFeedEventType.OwnerTeamAdded,
+      ScheduledMaintenanceFeedEventType.OwnerUserRemoved,
+      ScheduledMaintenanceFeedEventType.OwnerTeamRemoved,
+    ]) {
+      expect({
+        type,
+        kind: SCHEDULED_MAINTENANCE_FEED_UPDATE_KINDS[type],
+      }).toEqual({ type, kind: NotificationRuleUpdateKind.Owners });
+    }
+
+    expect(
+      NotificationRuleUpdates.getChoosableKinds(
+        NotificationRuleEventType.ScheduledMaintenance,
+      ),
+    ).toEqual([
+      NotificationRuleUpdateKind.StateChanges,
+      NotificationRuleUpdateKind.PublicNotes,
+      NotificationRuleUpdateKind.PrivateNotes,
+      NotificationRuleUpdateKind.Owners,
+      NotificationRuleUpdateKind.Reminders,
+      NotificationRuleUpdateKind.Other,
+    ]);
   });
 });
 
@@ -3311,9 +3815,8 @@ describe("the rules a new event passes through", () => {
 
   it("fires every matching owner, label and runbook rule, adding each owner and label once", () => {
     expect(OWNER_RULES_PAGE).toContain(
-      "Already-assigned owners are not duplicated.",
+      "Every rule that matches adds its owners. An owner the event already has is not added twice.",
     );
-    expect(OWNER_RULES_PAGE).toContain("Multiple matching rules all fire");
     expect(passes).toContain(
       "- **Owner Rules**, **Label Rules** and **Runbook Rules** all act when they match. Owners and labels that several rules add are added once.",
     );
@@ -3335,10 +3838,15 @@ describe("the rules a new event passes through", () => {
     expect(ruleRun).toContain(
       'ScheduledMaintenanceOwnerRule = "ScheduledMaintenanceOwnerRule",',
     );
-    expect(OWNER_RULES_PAGE).toContain('<Pill color={Green} text="Enabled" />');
-    expect(OWNER_RULES_PAGE).toContain('<Pill color={Red} text="Disabled" />');
+    expect(OWNER_RULES_PAGE).toContain(
+      "<EnabledPill isEnabled={item.isEnabled} />",
+    );
+    // A rule switched off is grey (the Paused tone), not red: #9184.
+    expect(readCommonSource("UI/Components/Pill/EnabledPill.tsx")).toMatch(
+      /text="Disabled"\s+tone=\{PillTone\.Paused\}/,
+    );
     expect(passes).toContain(
-      "A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or red **Disabled** for each rule.",
+      "A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or grey **Disabled** for each rule.",
     );
   });
 });
@@ -3361,59 +3869,298 @@ describe("owner and label rules", () => {
     );
   });
 
-  it("match on the conditions the table lists, the patterns as case-insensitive regular expressions", () => {
-    for (const page of [OWNER_RULES_PAGE, LABEL_RULES_PAGE]) {
-      const titles: Array<string> = quotedTitles(
-        page.slice(page.indexOf("formFields={[")),
-      ).filter((title: string): boolean => {
-        return [
-          "Monitors",
-          "Event Labels",
-          "Monitor Labels",
-          "Event Title",
-          "Event Description",
-          "Monitor Name",
-          "Monitor Description",
-        ].includes(title);
-      });
+  /*
+   * The Match step is the shared condition builder (#9026): each match field
+   * is a condition, and the operators it offers come from the field's type -
+   * a list (the monitors and labels picked) or text (the event's and its
+   * monitors' words). The table says both, as the builder names them.
+   */
+  it("match on the conditions the table lists, with the operators the builder offers each", () => {
+    const listConditions: Array<string> = [
+      "Monitors",
+      "Event Labels",
+      "Monitor Labels",
+    ];
+    const textConditions: Array<string> = [
+      "Event Title",
+      "Event Description",
+      "Monitor Name",
+      "Monitor Description",
+    ];
 
-      expect(titles).toEqual([
-        "Monitors",
-        "Event Labels",
-        "Monitor Labels",
-        "Event Title",
-        "Event Description",
-        "Monitor Name",
-        "Monitor Description",
-      ]);
-      expect(page).toContain(
-        '"Case-insensitive regex matched against event and monitor text."',
+    for (const page of [OWNER_RULES_PAGE, LABEL_RULES_PAGE]) {
+      const formFields: string = page.slice(page.indexOf("formFields={["));
+      const titles: Array<string> = quotedTitles(formFields).filter(
+        (title: string): boolean => {
+          return [...listConditions, ...textConditions].includes(title);
+        },
+      );
+
+      expect(titles).toEqual([...listConditions, ...textConditions]);
+
+      for (const title of listConditions) {
+        const field: string = fieldObject(formFields, title);
+
+        expect({ title, step: stepOf(field) }).toEqual({
+          title,
+          step: "match-criteria",
+        });
+        expect(field).toContain(
+          "fieldType: FormFieldSchemaType.MultiSelectDropdown,",
+        );
+      }
+
+      for (const title of textConditions) {
+        const field: string = fieldObject(formFields, title);
+
+        expect({ title, step: stepOf(field) }).toEqual({
+          title,
+          step: "match-criteria",
+        });
+        expect(field).toContain("fieldType: FormFieldSchemaType.Text,");
+      }
+    }
+
+    // What the builder offers a list field and a text field, by name.
+    const operatorNames: (
+      field: Field<ScheduledMaintenanceOwnerRule>,
+    ) => Array<string> = (
+      field: Field<ScheduledMaintenanceOwnerRule>,
+    ): Array<string> => {
+      return getRuleCriteriaOperatorsForField(field).map(
+        (operator: RuleCriteriaOperator): string => {
+          return RULE_CRITERIA_OPERATOR_LABELS[operator];
+        },
+      );
+    };
+    const listOperators: Array<string> = operatorNames({
+      field: { monitors: true },
+      title: "Monitors",
+      stepId: "match-criteria",
+      fieldType: FormFieldSchemaType.MultiSelectDropdown,
+    });
+    const textOperators: Array<string> = operatorNames({
+      field: { titlePattern: true },
+      title: "Event Title",
+      stepId: "match-criteria",
+      fieldType: FormFieldSchemaType.Text,
+    });
+
+    expect(listOperators).toEqual(["Has any of", "Has all of", "Has none of"]);
+    expect(textOperators).toEqual([
+      "Contains",
+      "Does not contain",
+      "Equals",
+      "Does not equal",
+      "Starts with",
+      "Ends with",
+      "Matches pattern",
+      "Does not match pattern",
+    ]);
+
+    // A row names its conditions as a list: "**A**, **B**, **C**".
+    const commaListed: (names: Array<string>) => string = (
+      names: Array<string>,
+    ): string => {
+      return names
+        .map((name: string): string => {
+          return `**${name}**`;
+        })
+        .join(", ");
+    };
+
+    expect(firstColumn(rules)).toEqual([
+      commaListed(listConditions),
+      commaListed(textConditions),
+    ]);
+
+    const comparesWith: Array<string> = tableRows(rules).map(
+      (row: string): string => {
+        return tableCells(row)[1] || "";
+      },
+    );
+
+    expect(comparesWith[0]).toBe(
+      `${listed(listOperators, "or")} the monitors or labels you pick.`,
+    );
+    expect(comparesWith[1]).toBe(
+      `${commaListed(textOperators.slice(0, 6))}, ignoring case, or ${listed(textOperators.slice(6))}, for a regular expression or a \`*\` wildcard.`,
+    );
+
+    // Both engines test text through the one case-insensitive matcher.
+    for (const engine of [
+      "Server/Services/ScheduledMaintenanceOwnerRuleEngineService.ts",
+      "Server/Services/ScheduledMaintenanceLabelRuleEngineService.ts",
+    ]) {
+      expect(readCommonSource(engine)).toContain(
+        "return RulePatternMatchUtil.testRegex(pattern, value);",
       );
     }
 
-    expect(firstColumn(rules)).toEqual([
-      "**Monitors**, **Event Labels**, **Monitor Labels**",
-      "**Event Title**, **Event Description**, **Monitor Name**, **Monitor Description**",
-    ]);
-    expect(rules).toContain(
-      "A pattern, as a regular expression, ignoring case.",
+    expect(RulePatternMatchUtil.testRegex("^db upgrade$", "DB Upgrade")).toBe(
+      true,
     );
   });
 
-  it("match only when every condition filled in holds", () => {
+  /*
+   * A rule starts on every new event: Applies to answers "All maintenance
+   * events" until someone narrows it, and the engines match a rule with no
+   * conditions to every event (emptyResult). With two or more conditions the
+   * builder asks Match all, where it starts, or Match any (#9026: the page
+   * said every condition filled in had to hold).
+   */
+  it("apply to every new event until narrowed, then match all or any of their conditions", () => {
+    const builder: string = readCommonSource(
+      "UI/Components/RuleCriteria/RuleCriteriaBuilder.tsx",
+    );
+    const copy: RuleCriteriaSubjectCopy = getRuleCriteriaSubjectCopy(
+      RuleCriteriaSubject.ScheduledMaintenanceEvents,
+    );
+
+    for (const model of [
+      "ScheduledMaintenanceOwnerRule",
+      "ScheduledMaintenanceLabelRule",
+    ]) {
+      expect({ model, subject: getRuleCriteriaSubjectForModel(model) }).toEqual(
+        {
+          model,
+          subject: RuleCriteriaSubject.ScheduledMaintenanceEvents,
+        },
+      );
+    }
+
+    expect(copy).toEqual({
+      all: "All maintenance events",
+      matching: "Only maintenance events that match conditions",
+    });
+    expect(RuleCriteriaCopy.appliesToTitle).toBe("Applies to");
+    expect(RuleCriteriaCopy.addCondition).toBe("Add condition");
+    expect(RuleCriteriaCopy.matchAll).toBe("Match all");
+    expect(RuleCriteriaCopy.matchAny).toBe("Match any");
+    expect(RuleCriteriaCopy.matchAllHint).toBe("Every condition must be true.");
+    expect(RuleCriteriaCopy.matchAnyHint).toBe(
+      "At least one condition must be true.",
+    );
+    expect(builder).toContain(
+      "next.filterCondition || criteria.filterCondition || FilterCondition.All,",
+    );
+    expect(builder).toContain("[FilterCondition.All, FilterCondition.Any]");
+    expect(builder).toContain(
+      "{isFilterConditionNeeded(criteria.filters) && (",
+    );
+
+    // No conditions: every event. Saved criteria: all of them, or any one.
+    for (const engine of [
+      "Server/Services/ScheduledMaintenanceOwnerRuleEngineService.ts",
+      "Server/Services/ScheduledMaintenanceLabelRuleEngineService.ts",
+    ]) {
+      const source: string = readCommonSource(engine);
+      const start: number = source.indexOf(
+        "return await RuleCriteriaMatcher.matchesWithLegacy({",
+      );
+      // The call's own options, up to the legacy matcher it is handed.
+      const call: string = source.slice(
+        start,
+        source.indexOf("matchesLegacyRule:", start),
+      );
+
+      expect({ engine, found: start >= 0 }).toEqual({ engine, found: true });
+      expect(call).toContain("emptyResult: true,");
+    }
+
+    const criteria: (
+      filterCondition: FilterCondition,
+      filters: Array<RuleCriteriaFilter>,
+    ) => RuleCriteria = (
+      filterCondition: FilterCondition,
+      filters: Array<RuleCriteriaFilter>,
+    ): RuleCriteria => {
+      return {
+        schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
+        filterCondition: filterCondition,
+        filters: filters,
+      };
+    };
+    const holds: RuleCriteriaFilter = {
+      field: "titlePattern",
+      operator: RuleCriteriaOperator.Contains,
+      value: "database",
+    };
+    const fails: RuleCriteriaFilter = {
+      field: "descriptionPattern",
+      operator: RuleCriteriaOperator.Contains,
+      value: "network",
+    };
+    const matches: (value: RuleCriteria) => boolean = (
+      value: RuleCriteria,
+    ): boolean => {
+      return RuleCriteriaMatcher.matchesSync({
+        criteria: value,
+        emptyResult: true,
+        matchesFilter: (filter: RuleCriteriaFilter): boolean => {
+          return filter === holds;
+        },
+      });
+    };
+
+    expect(matches(criteria(FilterCondition.All, []))).toBe(true);
+    expect(matches(criteria(FilterCondition.All, [holds, fails]))).toBe(false);
+    expect(matches(criteria(FilterCondition.All, [holds]))).toBe(true);
+    expect(matches(criteria(FilterCondition.Any, [holds, fails]))).toBe(true);
+    expect(matches(criteria(FilterCondition.Any, [fails]))).toBe(false);
+
     expect(OWNER_RULES_PAGE).toContain(
-      "A rule matches an event only when **all** specified criteria pass. Empty criteria are skipped.",
+      "choose whether all of them or any one must match.",
     );
     expect(rules).toContain(
-      "A rule matches only when every condition you fill in holds; a condition left empty is skipped.",
+      `On **Match**, **${RuleCriteriaCopy.appliesToTitle}** starts on **${copy.all}**: the rule acts on every new event. To narrow it down, pick **${copy.matching}** and fill in the condition that opens, then click **${RuleCriteriaCopy.addCondition}** for each other one. With two or more conditions, choose **${RuleCriteriaCopy.matchAll}**, where every condition must hold, or **${RuleCriteriaCopy.matchAny}**, where one is enough.`,
     );
+    expect(rules).not.toContain("every condition you fill in");
+    expect(rules).not.toContain("a condition left empty is skipped");
+  });
+
+  /*
+   * A rule that adds nobody: under Match all every condition must hold, and
+   * a text condition starts on Contains, which compares the words as
+   * written - so the troubleshooting points at Matches pattern for a title
+   * whose words vary.
+   */
+  it("troubleshoot a rule that adds nobody with Match all, Contains and Matches pattern", () => {
+    const body: string = detailsBody(
+      english(RULES_AND_SETTINGS),
+      "An owner rule did not add anyone to a new event",
+    );
+
+    expect(
+      getDefaultRuleCriteriaOperator<ScheduledMaintenanceOwnerRule>({
+        field: { titlePattern: true },
+        title: "Event Title",
+        stepId: "match-criteria",
+        fieldType: FormFieldSchemaType.Text,
+      }),
+    ).toBe(RuleCriteriaOperator.Contains);
+    // Contains compares the words as written, apart from case.
+    expect(RulePatternMatchUtil.testRegex("db upgrade", "DB-Upgrade")).toBe(
+      false,
+    );
+    expect(RulePatternMatchUtil.testRegex("db.upgrade", "DB-Upgrade")).toBe(
+      true,
+    );
+    expect(body).toContain(
+      `Open the rule and check its conditions: under **${RuleCriteriaCopy.matchAll}**, every one must hold. Text is compared as written, apart from case, so **${RULE_CRITERIA_OPERATOR_LABELS[RuleCriteriaOperator.Contains]}** \`db upgrade\` does not match "DB-Upgrade"; pick **${RULE_CRITERIA_OPERATOR_LABELS[RuleCriteriaOperator.MatchesPattern]}** and write \`db.upgrade\`.`,
+    );
+    expect(body).not.toContain("every condition you filled in must hold");
   });
 
   it("fold six inherit switches, and refuse a new rule that adds nothing", () => {
     expect(RULE_FORM).toContain('title: "Inherit Labels",');
     expect(RULE_FORM).toContain('title: "Inherit Owners",');
-    expect(OWNER_RULES_PAGE.match(/`Inherit Owners From [^`]+`/g)?.length).toBe(
-      6,
+    // One switch each, in the maintenance event's Inherit Owners fold.
+    expect(
+      RULE_FORM.match(/"Assign every owner of the event's [^"]+"/g)?.length,
+    ).toBe(6);
+    expect(OWNER_RULES_PAGE).toContain(
+      "Under **Inherit Owners**, a rule can also add the owners of the event's monitors, and of the hosts, Kubernetes clusters, Docker hosts, Podman hosts and services it affects.",
     );
     expect(RULE_FORM).toContain("A new rule must add something:");
     expect(rules).toContain(
@@ -3506,7 +4253,7 @@ describe("reminder rules", () => {
       "Create Scheduled Maintenance Reminder Rule",
     );
     expect(reminders).toContain(
-      "Click **Create Scheduled Maintenance Reminder Rule**. On **Match**, leave **All scheduled maintenance events** picked",
+      "Click **Create Scheduled Maintenance Reminder Rule**. On **Match**, leave **All maintenance events** picked",
     );
     expect(reminders).toContain(
       'pick when to remind them under **Remind Owners**. Its **Name** follows both, such as "Remind every 30 minutes while it is in progress"',
@@ -3638,10 +4385,10 @@ describe("the Settings section's pages", () => {
 
   it("name the note template card, create button and fields, offered on notes and state changes", () => {
     expect(NOTE_TEMPLATES_PAGE).toContain(
-      '"Public or Private Note Templates for Scheduled Maintenance Events",',
+      '"Public or Private Note Templates for Maintenance Events",',
     );
     expect(NOTE_TEMPLATES_PAGE).toContain(
-      "Pick one when writing a public or private note on a scheduled maintenance event, or when changing its state, and edit it before posting.",
+      "Pick one when writing a public or private note on a maintenance event, or when changing its state, and edit it before posting.",
     );
     expect(
       `Create ${new ScheduledMaintenanceNoteTemplate().singularName}`,
@@ -4001,7 +4748,7 @@ describe("who can change maintenance", () => {
     };
 
     expect(description(Permission.ScheduledMaintenanceMember)).toContain(
-      "Creates, changes and deletes scheduled maintenance events with their notes, state timelines and owners, and scheduled maintenance and note templates.",
+      "Creates, changes and deletes maintenance events with their notes, state timelines and owners, and scheduled maintenance and note templates.",
     );
     expect(description(Permission.ScheduledMaintenanceAdmin)).toContain(
       "Does everything Scheduled Maintenance Member does, and also creates, changes and deletes maintenance states.",
@@ -4142,9 +4889,9 @@ describe("the readers", () => {
       "resources-affected",
     );
     expect(stepOf(fieldObject(CREATE_PAGE, "Title"))).toBe("event");
-    expect(
-      fieldObject(CREATE_PAGE, "Show event on these status pages"),
-    ).toContain('title: "Show event on these status pages ",');
+    expect(STATUS_PAGES_FIELD_COPY).toContain(
+      'pickerTitle: translationKey("Show event on these status pages")',
+    );
   });
 
   it("read the seeded states with their colours", () => {

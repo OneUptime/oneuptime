@@ -11,9 +11,9 @@ Você escreve um runbook como uma lista ordenada de etapas na página **Etapas**
 
 ## Antes de começar
 
-- **Uma função que escreve runbooks.** Project Owner, Project Admin e Runbook Admin criam runbooks e salvam suas etapas. Com permissões granulares, você precisa de **Create Runbook** e **Edit Runbook**. Consulte [Permissões](/docs/runbooks/configuration#permissões).
+- **Uma função que escreve runbooks.** Proprietário do projeto, Administrador do projeto e Administrador de runbooks criam runbooks e salvam suas etapas. Com permissões granulares, você precisa de **Create Runbook** e **Edit Runbook**. Consulte [Permissões](/docs/runbooks/configuration#permissões).
 - **Um Runner, para etapas Bash, SSH e kubectl.** Essas etapas são executadas em um [Runner](/docs/runbooks/agents) dentro da sua própria infraestrutura, nunca no Worker do OneUptime. Instale um primeiro. Uma etapa que não escolhe nenhum Runner roda no [Runner padrão do projeto](/docs/runbooks/agents#o-runner-padrão-do-projeto), se você definiu um; caso contrário, uma etapa JavaScript roda em um [Runner global](/docs/runbooks/agents#runners-globais).
-- **Uma variável secreta, para etapas SSH e kubectl.** A chave, a senha ou o kubeconfig com que uma etapa entra é uma [variável de runbook](/docs/runbooks/variables) secreta. Project Owner e Project Admin criam as variáveis, e Runbook Admin as escolhe nas etapas que escreve. Uma etapa kubectl pode usar, em vez disso, o acesso próprio do Runner.
+- **Uma variável secreta, para etapas SSH e kubectl.** A chave, a senha ou o kubeconfig com que uma etapa entra é uma [variável de runbook](/docs/runbooks/variables) secreta. Proprietário do projeto e Administrador do projeto criam as variáveis, e Administrador de runbooks as escolhe nas etapas que escreve. Uma etapa kubectl pode usar, em vez disso, o acesso próprio do Runner.
 - **Um provedor de LLM, para etapas de IA.** Consulte [Provedores de LLM](/docs/ai/llm-provider).
 
 ## Criar um runbook
@@ -37,7 +37,7 @@ As etapas são executadas **em ordem**. Para mudar a ordem, arraste uma etapa pe
 
 ### Salvar as etapas
 
-Clique em **Salvar etapas**. Até fazer isso, o editor mostra **Alterações não guardadas**. Depois de salvar, você vê **Salvo**, e o runbook está pronto para [ser executado](/docs/runbooks/running).
+Clique em **Salvar etapas**. Até fazer isso, o editor mostra **Alterações não guardadas**. Depois de salvar, você vê **Salvo**, e o runbook está pronto para [ser executado](/docs/runbooks/running). Sair das etapas antes de salvar pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva as etapas e depois segue para a página que você estava abrindo, **Continuar Editando** fica nas etapas com suas alterações, e **Descartar alterações** segue sem salvar. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador.
 :::
 
 ## Anatomia de uma etapa
@@ -64,7 +64,7 @@ Toda etapa tem estes campos. Uma etapa automatizada mostra seu **Título** e as 
 | [kubectl](#kubectl) | Um Runner | Um Runner, e uma variável de kubeconfig ou o acesso próprio do Runner |
 | [AI](#ai) | O Worker do OneUptime | Um provedor de LLM |
 
-Em cada etapa automatizada abaixo, **Mais campos** da etapa traz primeiro o **Runner** dela, para uma etapa que roda em um, depois **Exigir aprovação** e **Continuar em caso de falha**, depois as configurações próprias da etapa - os headers de uma chamada HTTP, a porta, a frase secreta da chave e a chave do host de uma etapa SSH, o provedor e os interruptores de contexto de uma etapa de IA - e por último a **Descrição** e os tempos limite. Recolhido, ele nomeia o Runner da etapa, para você ver onde uma etapa roda sem abri-la.
+Em cada etapa automatizada abaixo, **Mais campos** da etapa traz primeiro o **Runner** dela, para uma etapa que roda em um, depois **Exigir aprovação** e **Continuar em caso de falha**, depois as configurações próprias da etapa - os headers e as configurações de certificado de uma chamada HTTP, a porta, a frase secreta da chave e a chave do host de uma etapa SSH, o provedor e os interruptores de contexto de uma etapa de IA - e por último a **Descrição** e os tempos limite. Recolhido, ele nomeia o Runner da etapa, para você ver onde uma etapa roda sem abri-la.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Uma chamada HTTP de saída, feita pelo Worker do OneUptime. Nenhum Runner é nec
 | **Método** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` ou `HEAD`. | `GET` |
 | **URL** | O endpoint a chamar. | Vazio |
 | **Cabeçalhos (JSON)** | Em **Mais campos**. Um objeto JSON, como `{ "Authorization": "Bearer ..." }`. Headers que não são JSON válido fazem a etapa falhar. | Nenhum |
+| **Permitir certificados autoassinados** | Em **Mais campos**. Ativado, a etapa aceita qualquer certificado que o servidor apresente, então um autoassinado funciona, mas ela não verifica nem o nome do host nem as datas de validade, e qualquer pessoa no caminho da rede poderia ler a solicitação, segredos incluídos, e alterar a resposta. | Desativado |
+| **Certificado da CA** | Em **Mais campos**, enquanto **Permitir certificados autoassinados** está desativado. O certificado, em PEM, da CA que assinou o certificado do servidor, ou o do próprio servidor quando ele é autoassinado, ou uma [variável de runbook](/docs/runbooks/variables) que o contenha. A etapa então confia apenas nesse certificado, e continua verificando o nome do host e as datas de validade. | Nenhum |
 | **Corpo** | Mostrado para `POST`, `PUT`, `PATCH` e `DELETE`. Enviado como JSON quando puder ser interpretado como JSON, e como texto caso contrário. | Nenhum |
 | **Tempo limite da solicitação** | Por quanto tempo esperar a resposta do endpoint antes de fazer a etapa falhar. | 30 segundos |
 
@@ -114,6 +116,23 @@ A etapa dá certo com uma resposta `2xx` ou `3xx` e falha com qualquer outra, co
 > [!TIP]
 > Mantenha tokens fora da etapa. Guarde-os como [variáveis de runbook](/docs/runbooks/variables) secretas e escreva `{{global.variables.NAME}}` onde o valor deve ficar, na URL, nos headers ou no corpo. O OneUptime envia a requisição ele mesmo, então insere também os segredos, e a resposta que a etapa registra mostra `[REDACTED]` no lugar deles. Em headers ou um corpo JSON, um valor fica dentro da sua string, então aspas ou uma quebra de linha nele não quebram o JSON.
 
+Um servidor cujo certificado ele mesmo assinou, ou que sua própria CA assinou, é recusado até que a etapa confie nele, e nada é enviado. O erro da etapa diz o que mudar: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Cole o certificado que o assinou em **Certificado da CA**: o da CA, ou o do próprio servidor quando ele é autoassinado. A etapa então verifica o certificado do servidor com ele, nome do host e datas de validade incluídos, então um servidor que só finge ser o seu continua sendo recusado. Ative **Permitir certificados autoassinados** só quando não puder colar um. Cada um vale apenas para a solicitação desta etapa, nunca para outra etapa, outra solicitação do OneUptime ou a conexão com um proxy de saída.
+
+Quando muitas etapas chamam serviços que sua própria CA assinou, guarde o certificado dela em uma [variável de runbook](/docs/runbooks/variables) e escreva apenas `{{global.variables.INTERNAL_CA}}` em **Certificado da CA**. A etapa lê a variável toda vez que é executada, então, quando a CA muda, você muda a variável uma única vez. Uma variável comum basta, pois um certificado não é um segredo; uma secreta também funciona, e fica oculta no que a etapa registra. Uma variável que não existe, ou que não contém nenhum certificado, faz a etapa falhar antes que algo seja enviado, e o erro nomeia a variável. Enquanto **Permitir certificados autoassinados** estiver ativado, a etapa não lê a variável.
+
+> [!TIP]
+> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `NODE_EXTRA_CA_CERTS` nos seus contêineres.
+
+Pela API e pelo Terraform, o interruptor é o `allowSelfSignedCertificates` da configuração da etapa, `true` ou `false`, e o certificado da CA é o seu `caCertificate`: o PEM como texto, ou uma única referência de variável. Um salvamento é recusado quando `caCertificate` não é nenhum dos dois, ou contém uma chave privada.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs/runbooks/agents) na sua própria infraestrutura. Bash nunca roda no Worker do OneUptime.
@@ -121,7 +140,7 @@ Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
 | **Runner** | Em **Mais campos**. O Runner que executa a etapa. Só esse Runner pode assumir o trabalho. Runners globais rodam só etapas JavaScript. | O Runner padrão do projeto, se você definiu um |
-| **Script Bash** | O script. A saída (stdout e stderr) é capturada até 50 KB, e um código de saída diferente de zero faz a etapa falhar. | — |
+| **Script Bash** | O script. A saída (stdout e stderr) é capturada até 50 KB, e um código de saída diferente de zero faz a etapa falhar. Ele é executado com o ambiente do Runner, sem as configurações `ONEUPTIME_RUNNER_` do próprio Runner, incluindo a chave dele; uma chave que um script imprima mesmo assim é salva como `[REDACTED]`. | — |
 | **Tempo limite de execução** | Por quanto tempo o Runner deixa o script rodar antes de matá-lo com `SIGKILL`. Aumente-o para etapas que legitimamente levam minutos. | 30 segundos |
 | **Tempo limite para assumir** | Por quanto tempo o Worker espera o Runner assumir o trabalho. | 2 minutos |
 
@@ -176,7 +195,7 @@ Executar comandos kubectl em um cluster. O script roda com bash no Runner, que t
 | --- | --- |
 | **Runner** | Em **Mais campos**. O Runner que executa o kubectl. Ele precisa alcançar o servidor de API do cluster. Uma etapa que não escolhe nenhum roda no Runner padrão do projeto. |
 | **Kubeconfig** | A variável secreta que guarda o kubeconfig do cluster, ou **O acesso próprio do Runner**: o kubeconfig do próprio Runner, ou a conta de serviço dele quando roda dentro do cluster. O Runner grava um kubeconfig em um arquivo que só ele pode ler, e o remove quando o script termina. |
-| **Script** | Os comandos kubectl. A saída é capturada até 50 KB, e um código de saída diferente de zero faz a etapa falhar. |
+| **Script** | Os comandos kubectl. A saída é capturada até 50 KB, e um código de saída diferente de zero faz a etapa falhar. Como o script de uma etapa de Bash, ele é executado sem as configurações `ONEUPTIME_RUNNER_` do próprio Runner. |
 | **Tempo limite de execução** | Por quanto tempo o Runner deixa o script rodar antes de pará-lo com `SIGKILL`. Padrão de 30 segundos. |
 | **Tempo limite para assumir** | Por quanto tempo o Worker espera o Runner assumir o trabalho. 2 minutos por padrão. |
 
@@ -198,7 +217,7 @@ Peça à IA para analisar, resumir ou decidir algo no meio da execução. A resp
 | **Prompt** | O que a IA deve fazer. Por exemplo: "Revise a saída das etapas anteriores e diga se é seguro prosseguir com a remediação." |
 | **Provedor de LLM** | Opcional. **Padrão do projeto** usa o provedor padrão do projeto. Fixe um provedor quando a etapa precisar de um modelo específico, como um auto-hospedado para dados que não podem sair da sua rede. Consulte [Provedores de LLM](/docs/ai/llm-provider). |
 | **Incluir o contexto da etapa anterior** | Se ligado, a IA vê tudo sobre as etapas que rodaram antes desta: título, tipo, status, saída e mensagens de erro. Ela recebe até 4.000 caracteres da saída de cada etapa. |
-| **Incluir o contexto do gatilho** | Se ligado, a IA vê o que iniciou a execução: o incidente, alerta ou evento de manutenção programada vinculado (descrição, severidade, estado atual, monitores afetados, causa raiz, histórico de estados e notas públicas), ou quem executou o runbook manualmente. |
+| **Incluir o contexto do gatilho** | Se ligado, a IA vê o que iniciou a execução: o incidente, alerta ou evento de manutenção vinculado (descrição, severidade, estado atual, monitores afetados, causa raiz, histórico de estados e notas públicas), ou quem executou o runbook manualmente. |
 
 Para manter uma pessoa no circuito, ligue **Exigir aprovação** na etapa que vem depois de uma etapa de IA: a IA analisa, alguém lê a resposta, e a etapa de remediação só roda depois que essa pessoa a aprova.
 

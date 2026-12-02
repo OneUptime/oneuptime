@@ -28,12 +28,14 @@ import UserMattermostService from "./UserMattermostService";
 import UserWebhookService from "./UserWebhookService";
 import CustomNotificationChannelService from "./CustomNotificationChannelService";
 import GlobalConfigService from "./GlobalConfigService";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import CustomNotificationChannelDeliveryService from "./CustomNotificationChannelDeliveryService";
 import TeamService from "./TeamService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import OnCallDutyPolicyEscalationRuleService from "./OnCallDutyPolicyEscalationRuleService";
 import UserService from "./UserService";
 import CustomChannelActionToken from "../Utils/OnCall/CustomChannelActionToken";
+import { getSendingWebhookMessage } from "../Utils/OnCall/OnCallNotificationStatus";
 import {
   CUSTOM_CHANNEL_METHOD_LABEL,
   CustomChannelPerson,
@@ -59,11 +61,17 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "./OnCallReadinessService";
 import UserOnCallLogService from "./UserOnCallLogService";
+import OnCallPolicyIncidentRole from "../Utils/OnCall/OnCallPolicyIncidentRole";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
+import {
+  whenNotificationRequestAnswers,
+  whenNotificationRequestFails,
+  whenSendFails,
+} from "../Utils/OnCall/OnCallSendFailure";
 import URL from "../../Types/API/URL";
 import AuditLogAction from "../../Types/AuditLog/AuditLogAction";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import CallRequest from "../../Types/Call/CallRequest";
+import CallRequest, { CallInLanguage } from "../../Types/Call/CallRequest";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -95,6 +103,7 @@ import Phone from "../../Types/Phone";
 import SMS from "../../Types/SMS/SMS";
 import TelegramMessage from "../../Types/Telegram/TelegramMessage";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import WhatsAppMessage from "../../Types/WhatsApp/WhatsAppMessage";
 import {
   renderWhatsAppTemplate,
@@ -127,13 +136,44 @@ import UserOnCallLog from "../../Models/DatabaseModels/UserOnCallLog";
 import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTimeline";
 import OnCallPageLinks from "../Utils/OnCall/OnCallPageLinks";
 import {
-  CANT_TAKE_IT_ESCALATE,
-  getOnCallPageCallPassOnPrompt,
-} from "../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+  OnCallPageCallInput,
+  buildOnCallPageCallData,
+} from "../../Utils/Call/OnCallPageCall";
+import {
+  getEnglishPageTranslator,
+  getOnCallPageAcknowledge,
+  getOnCallPageCantTakeItEscalate,
+  getOnCallPageChatHeadline,
+  getOnCallPageEmailSubject,
+  getOnCallPageKindLabel,
+  getOnCallPageNoResources,
+  getOnCallPageNoRootCause,
+  getOnCallPageOnCallWhyLine,
+  getOnCallPageRecordLabel,
+  getOnCallPageSmsWords,
+  getOnCallPageStateName,
+  getOnCallPageTapToAcknowledge,
+  getOnCallPageUntitledMember,
+  getOnCallPageViewInOneUptime,
+  OnCallPageKind,
+  OnCallPageSmsWords,
+} from "../../Types/OnCallDutyPolicy/OnCallPageWords";
+import { StateListType } from "../../Utils/StateOrder";
+import { DEFAULT_READER_LANGUAGE } from "../../Types/ReaderLanguage";
+import { Translator } from "../../Types/Translator";
+import { getServerTranslator } from "../Utils/ServerTranslation";
+import getCallInLanguage from "../Utils/Call/CallInLanguage";
+import UserLanguage from "../Utils/Notification/UserLanguage";
+import OnCallRuleClaimsInFlight, {
+  OnCallRuleClaimInFlight,
+} from "../Utils/OnCall/OnCallRuleClaimsInFlight";
+import OnCallSendAttempt from "../Utils/OnCall/OnCallSendAttempt";
+import OnCallRunFailure, {
+  OnCallRunFailureKind,
+} from "../Utils/OnCall/OnCallRunFailure";
 import {
   OnCallPageAgainNotice,
   getOnCallAcknowledgementTimeoutInMinutes,
-  getOnCallPageAgainCallSentence,
   getOnCallPageAgainEmailLine,
   getOnCallPageAgainHeadline,
   getOnCallPageAgainWhyLine,
@@ -141,17 +181,30 @@ import {
 } from "../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import {
   OnCallPersonPageNotice,
-  getOnCallPersonPageCallMessage,
   getOnCallPersonPageCallSentence,
   getOnCallPersonPageEmailLine,
   getOnCallPersonPageEmailMessageLine,
   getOnCallPersonPageEmailSubject,
   getOnCallPersonPageLead,
-  getOnCallPersonPageMessage,
+  getOnCallPersonPageQuotedMessage,
   getOnCallPersonPageWhyLine,
   isOnCallPersonPage,
+  isOnCallPolicyStartedByHandNotice,
 } from "../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import { isOnCallPolicyStartedByHand } from "../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import {
+  OnCallObserverPageRecordKind,
+  getOnCallObserverPageAcknowledgeLabel,
+  getOnCallObserverPageEmailSubject,
+  getOnCallObserverPageEmailWhy,
+  getOnCallObserverPageLead,
+  getOnCallObserverPageNotice,
+  getOnCallObserverPageSmsAction,
+  getOnCallObserverPageSmsLead,
+  isOnCallObserverPage,
+} from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
+import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyExecutionLogService from "./OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyScheduleService from "./OnCallDutyPolicyScheduleService";
 import Alert from "../../Models/DatabaseModels/Alert";
@@ -184,9 +237,10 @@ import { ONEUPTIME_PRODUCT_NAME } from "../../Types/Branding/ProductBranding";
 import {
   buildOnCallPageSms,
   OnCallPageSmsKind,
+  OnCallPageSmsLanguage,
 } from "../../Utils/Sms/OnCallPageSms";
 import PushNotificationMessage from "../../Types/PushNotification/PushNotificationMessage";
-import { ON_CALL_PAGE_PUSH_CATEGORY } from "../../Types/PushNotification/PushNotificationCategory";
+import { getOnCallPagePushCategory } from "../../Types/PushNotification/PushNotificationCategory";
 import logger, { LogAttributes } from "../Utils/Logger";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -196,6 +250,28 @@ import EpisodeMemberEmailList, {
   EpisodeMemberEmailListItem,
   INCIDENT_NUMBER_BADGE,
 } from "../Utils/Mail/EpisodeMemberEmailList";
+import OnCallTestPageDelivery from "../Utils/OnCall/OnCallTestPageDelivery";
+import { OnCallPageChannel } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import {
+  PAGING_METHOD_COLUMNS,
+  PagingMethodColumn,
+  getChannelForPagingMethodColumn,
+} from "../../Types/NotificationRule/PagingLadder";
+import {
+  PagingLadderDefaultStep,
+  getPagingLadderDefaultStepsForChannel,
+  readPagingLadderDefault,
+} from "../../Types/NotificationRule/PagingLadderDefault";
+import {
+  getOnCallCustomChannelSendFailedMessage,
+  getOnCallSendFailedMessage,
+  getOnCallWorkspaceSendFailedMessage,
+} from "../../Types/OnCallDutyPolicy/OnCallSendFailureLine";
+import { getOnCallTestPageNotVerifiedMessage } from "../../Types/OnCallDutyPolicy/OnCallTestPageLine";
+import {
+  ON_CALL_PAGE_RECORD_NOT_FOUND_MESSAGE,
+  OnCallPageRecordGoneException,
+} from "../../Types/OnCallDutyPolicy/OnCallPageRecordGone";
 
 // The record a page to a custom channel is about, with the words its push would carry.
 interface CustomChannelPagedRecord {
@@ -204,6 +280,16 @@ interface CustomChannelPagedRecord {
   project: CustomChannelReference;
   record: CustomChannelRecord;
 }
+
+/*
+ * One rule a verified method starts with in every card: at once, or at a
+ * step of the project's default ladder (#7449), a push one with its sound
+ * and repeat.
+ */
+type DefaultRuleStep = Pick<
+  PagingLadderDefaultStep,
+  "notifyAfterMinutes" | "pushNotificationLevel" | "repeatEveryMinutes"
+>;
 
 export interface NotificationMethodDescriptor {
   userEmailId?: ObjectID;
@@ -251,6 +337,28 @@ export interface ExecuteNotificationRuleOptions {
   repeatNumber?: number | undefined;
 }
 
+/*
+ * What a person's page is about, and where it sits in its run: everything
+ * their log of it (UserOnCallLog) is written with, whether its notification
+ * rules run (startUserNotificationRulesExecution) or it is merged into their
+ * open page from another policy's run (recordMergedPage).
+ */
+export interface UserOnCallLogPageOptions {
+  projectId: ObjectID;
+  triggeredByIncidentId?: ObjectID | undefined;
+  triggeredByAlertId?: ObjectID | undefined;
+  triggeredByAlertEpisodeId?: ObjectID | undefined;
+  triggeredByIncidentEpisodeId?: ObjectID | undefined;
+  userNotificationEventType: UserNotificationEventType;
+  onCallPolicyExecutionLogId?: ObjectID | undefined;
+  onCallPolicyId: ObjectID | undefined;
+  onCallPolicyEscalationRuleId?: ObjectID | undefined;
+  userBelongsToTeamId?: ObjectID | undefined;
+  onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
+  onCallScheduleId?: ObjectID | undefined;
+  overridedByUserId?: ObjectID | undefined;
+}
+
 export interface ExecuteFallbackNotificationOptions
   extends ExecuteNotificationRuleOptions {
   userId: ObjectID;
@@ -258,6 +366,23 @@ export interface ExecuteFallbackNotificationOptions
   ruleType: NotificationRuleType;
   // Only used to explain, in prose, which severity had no rule configured.
   severityName: string;
+}
+
+/*
+ * All the fallback needs to pick what to page a person by: whom, in which
+ * project, for which kind of page - whether it then sends to what it picks
+ * (executeFallbackNotification) or only says what it would (getFallbackRules,
+ * for a test page's preview).
+ */
+export type FallbackRecipient = Pick<
+  ExecuteFallbackNotificationOptions,
+  "projectId" | "userId" | "ruleType"
+>;
+
+// One method the fallback picked: its channel's name, and an unsaved rule naming it.
+export interface FallbackRule {
+  channelName: string;
+  rule: Model;
 }
 
 /*
@@ -296,6 +421,8 @@ export enum FallbackNotificationOutcome {
    * holds the fallback claim on this log and owns the outcome. All three are
    * transient from the caller's point of view — none of them is evidence that
    * the responder is unreachable, so none of them justifies a terminal status.
+   * The last is told apart by isHeldByAnotherRun: the run holding the claim
+   * is sending, and writes the log's outcome itself.
    */
   DeliveryFailed = "DeliveryFailed",
 
@@ -317,6 +444,19 @@ export interface FallbackNotificationResult {
    */
   notified: boolean;
   channelsUsed: Array<string>;
+  /*
+   * The fallback failed, for a reason a retry can outlast, before anything
+   * of it reached a sender, and its claim was given back: it can be tried
+   * again (issue #8469). What it failed with.
+   */
+  toTryAgainAfter?: unknown;
+  /*
+   * Another run holds the fallback's claim on this log: it fell back for it
+   * at the same moment, and owns what happens next - its send, the log's
+   * status, any alert. Nothing was sent by this one, and its caller writes
+   * nothing over that run's page (DeliveryFailed).
+   */
+  isHeldByAnotherRun?: boolean | undefined;
 }
 
 /*
@@ -327,6 +467,16 @@ export interface FallbackNotificationResult {
  * can never collide with one.
  */
 export const FALLBACK_NOTIFICATION_CLAIM_KEY: string = "__fallback__";
+
+// What a page's text message is about, as its words in a language name it.
+const ON_CALL_PAGE_KIND_OF_SMS_KIND: Readonly<
+  Record<OnCallPageSmsKind, OnCallPageKind>
+> = {
+  [OnCallPageSmsKind.Incident]: OnCallPageKind.Incident,
+  [OnCallPageSmsKind.Alert]: OnCallPageKind.Alert,
+  [OnCallPageSmsKind.IncidentEpisode]: OnCallPageKind.IncidentEpisode,
+  [OnCallPageSmsKind.AlertEpisode]: OnCallPageKind.AlertEpisode,
+};
 
 /*
  * ---------------------------------------------------------------------------
@@ -710,19 +860,126 @@ export class Service extends ProjectReferencesService<Model> {
      * notify — double-paging the responder for one escalation (audit F7). The
      * previous read-check-then-blind-save was a non-atomic TOCTOU. If the claim
      * was already taken (or the log is gone), skip.
+     *
+     * A send that fails before anything of it reached a sender
+     * (OnCallSendAttempt) - a database error reading the rule, the
+     * incident, the project's Twilio settings, or writing the
+     * notification's row - gives its claim back, so the next tick sends the
+     * rule once. It used to keep it, and the rule - "call me after 10
+     * minutes" - was never sent at all (issue #8407). One that reached a
+     * sender keeps it: sending it again would page twice.
+     *
+     * The claim is kept in flight (OnCallRuleClaimsInFlight) from just
+     * before it is taken until its page is handed over or the claim is
+     * given back, so one whose give-back fails, or whose process stops
+     * before the send, is settled by the person's-log worker at the log's
+     * next try.
      */
+    const claim: OnCallRuleClaimInFlight = {
+      claimKey: UserOnCallLogService.getNotificationRuleClaimKey({
+        userNotificationRuleId: userNotificationRuleId,
+        repeatNumber: options.repeatNumber,
+      }),
+      ruleId: userNotificationRuleId.toString(),
+      claimedAt: OneUptimeDate.getCurrentDate(),
+      owed: false,
+    };
+
+    await OnCallRuleClaimsInFlight.keep(options.userNotificationLogId, claim);
+
     const claimedRuleExecution: boolean =
       await UserOnCallLogService.claimNotificationRuleExecution({
         userOnCallLogId: options.userNotificationLogId,
         userNotificationRuleId: userNotificationRuleId,
         repeatNumber: options.repeatNumber,
+        claimedAt: claim.claimedAt,
       });
 
     if (!claimedRuleExecution) {
       // already executed by this or a concurrent run.
+      await OnCallRuleClaimsInFlight.forget(options.userNotificationLogId);
       return;
     }
 
+    const attempt: OnCallSendAttempt = OnCallSendAttempt.begin();
+
+    try {
+      await attempt.run((): Promise<void> => {
+        return this.sendClaimedNotificationRule(
+          userNotificationRuleId,
+          options,
+        );
+      });
+    } catch (err) {
+      /*
+       * A record found gone, or data a retry cannot fix, ends the person's
+       * log (UserOnCallLog:ExecutePendingExecutions): there is no next try
+       * to send the rule on, and its claim stays.
+       */
+      const isTriedAgain: boolean =
+        !(err instanceof OnCallPageRecordGoneException) &&
+        OnCallRunFailure.classify(err) !== OnCallRunFailureKind.Permanent;
+
+      if (attempt.handedToASender || !isTriedAgain) {
+        await OnCallRuleClaimsInFlight.forget(options.userNotificationLogId);
+      } else {
+        await this.giveBackNotificationRuleClaim({
+          claim: claim,
+          logId: options.userNotificationLogId,
+        });
+      }
+
+      throw err;
+    }
+
+    await OnCallRuleClaimsInFlight.forget(options.userNotificationLogId);
+  }
+
+  /*
+   * A claimed rule's send failed before anything of it reached a sender
+   * (executeNotificationRuleItem): its claim is given back, and the next
+   * tick sends it. Kept in flight as owed first, so a give-back that fails
+   * too - the database is often still failing - is made by the worker at
+   * the log's next try. Never throws.
+   */
+  private async giveBackNotificationRuleClaim(data: {
+    claim: OnCallRuleClaimInFlight;
+    // The person's log the claim is on.
+    logId: ObjectID;
+  }): Promise<void> {
+    const logId: ObjectID = data.logId;
+
+    await OnCallRuleClaimsInFlight.keep(logId, { ...data.claim, owed: true });
+
+    try {
+      await UserOnCallLogService.releaseNotificationRuleClaim({
+        userOnCallLogId: logId,
+        claimKey: data.claim.claimKey,
+        claimedAt: data.claim.claimedAt,
+      });
+    } catch (err) {
+      logger.error(
+        `Notification rule ${data.claim.ruleId} sent nothing for on-call log ${logId.toString()}, and its claim could not be given back; the person's-log worker gives it back at the log's next try.`,
+      );
+      logger.error(err);
+      return;
+    }
+
+    await OnCallRuleClaimsInFlight.forget(logId);
+
+    logger.warn(
+      `Notification rule ${data.claim.ruleId} failed before it reached a sender for on-call log ${logId.toString()}; its claim is given back, and it is sent on the log's next try.`,
+    );
+  }
+
+  /*
+   * A rule this call claimed, sent: read with its methods, checked, and
+   * handed to the delivery half (executeNotificationRuleItem).
+   */
+  private async sendClaimedNotificationRule(
+    userNotificationRuleId: ObjectID,
+    options: ExecuteNotificationRuleOptions,
+  ): Promise<void> {
     // find notification rule item.
     const notificationRuleItem: Model | null = await this.findOneById({
       id: userNotificationRuleId!,
@@ -748,11 +1005,13 @@ export class Service extends ProjectReferencesService<Model> {
         userCall: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userSms: {
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
           userId: true,
         },
         userWhatsApp: {
@@ -832,8 +1091,26 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
+    /*
+     * The rule was deleted after the page read it - its owner removed "SMS
+     * after 5 minutes" while they were being paged. There is nothing to
+     * send for it, and its claim stays taken, so no later tick tries it
+     * again; the next tick's read of the person's rules no longer finds it.
+     * It used to throw a BadDataException, which ends the person's whole
+     * log in Error (UserOnCallLog:ExecutePendingExecutions): every rule of
+     * theirs still due - the call after 10 minutes - was never run (issue
+     * #8168). Skipping it lets the others run.
+     */
     if (!notificationRuleItem) {
-      throw new BadDataException("Notification rule item not found.");
+      logger.info(
+        `Notification rule ${userNotificationRuleId.toString()} was deleted before it was sent for on-call log ${options.userNotificationLogId.toString()}; skipped, and the person's other rules still run.`,
+        {
+          projectId: options.projectId?.toString(),
+          userNotificationRuleId: userNotificationRuleId.toString(),
+        } as LogAttributes,
+      );
+
+      return;
     }
 
     /*
@@ -1079,6 +1356,28 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The kind of record a page names for its event type - "incident" for an
+   * IncidentCreated page that names an incident, and so on - or null when it
+   * names none of that kind. deliverNotificationForRule reads only that one.
+   */
+  private getRecordKindNamedForEventType(
+    options: ExecuteNotificationRuleOptions,
+  ): string | null {
+    switch (options.userNotificationEventType) {
+      case UserNotificationEventType.IncidentCreated:
+        return options.triggeredByIncidentId ? "incident" : null;
+      case UserNotificationEventType.AlertCreated:
+        return options.triggeredByAlertId ? "alert" : null;
+      case UserNotificationEventType.AlertEpisodeCreated:
+        return options.triggeredByAlertEpisodeId ? "alert episode" : null;
+      case UserNotificationEventType.IncidentEpisodeCreated:
+        return options.triggeredByIncidentEpisodeId ? "incident episode" : null;
+      default:
+        return null;
+    }
+  }
+
+  /*
    * The delivery half of executeNotificationRuleItem: given a rule that is
    * already loaded with its method relations, decide what to send on which
    * channel and hand it to the senders.
@@ -1101,13 +1400,43 @@ export class Service extends ProjectReferencesService<Model> {
     options: ExecuteNotificationRuleOptions,
   ): Promise<boolean> {
     /*
-     * If the project has a default Twilio config set, use it for all
-     * team-member SMS and Calls in this rule. Otherwise the global config
-     * is used by the notification service.
+     * A test page (OnCallTestPage) is about no record: every method of the
+     * rule gets the test's own message - TEST first, in the person's
+     * language - through the same senders, each a row of the person's
+     * timeline as for any page (OnCallTestPageDelivery).
      */
-    const projectTwilioConfig: TwilioConfig | undefined =
+    if (
+      options.userNotificationEventType === UserNotificationEventType.TestPage
+    ) {
+      return await OnCallTestPageDelivery.deliver({
+        rule: notificationRuleItem,
+        options: options,
+        translator: getServerTranslator(
+          await UserLanguage.getLanguage(notificationRuleItem.userId),
+        ),
+        newTimelineRow: (): UserOnCallLogTimeline => {
+          return this.buildLogTimelineItem(notificationRuleItem, options);
+        },
+      });
+    }
+
+    /*
+     * The project's default Twilio config for SMS, and its default for
+     * calls - one config, when it is the default for both - for the
+     * team-member SMS and calls of this rule (Types/CallAndSMS/
+     * TwilioConfigDefaults). Without one, the notification service sends
+     * through the global config.
+     */
+    const projectTwilioConfigForSms: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
         options.projectId,
+        TwilioMessageKind.SMS,
+      );
+
+    const projectTwilioConfigForCalls: TwilioConfig | undefined =
+      await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+        options.projectId,
+        TwilioMessageKind.Call,
       );
 
     const logTimelineItem: UserOnCallLogTimeline = this.buildLogTimelineItem(
@@ -1121,8 +1450,32 @@ export class Service extends ProjectReferencesService<Model> {
      * claimed the event, the page vanishes without a trace — the guard at the
      * end of this method turns that into a visible Error row.
      */
-    const contactableChannels: Array<string> =
-      this.getContactableChannelNames(notificationRuleItem);
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
+    const isSmsUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: notificationRuleItem.userSms?.isVerified,
+      isAddedByAdmin: notificationRuleItem.userSms?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+    const isCallUsable: boolean = isPhoneNotificationMethodUsableForDelivery({
+      isVerified: notificationRuleItem.userCall?.isVerified,
+      isAddedByAdmin: notificationRuleItem.userCall?.isAddedByAdmin,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+
+    const contactableChannels: Array<string> = this.getContactableChannelNames(
+      notificationRuleItem,
+      allowUnverifiedAdminPhoneNotifications,
+    );
     let deliveryAttempted: boolean = false;
 
     // add status and status message and save.
@@ -1286,9 +1639,21 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (!incident && !alert && !alertEpisode && !incidentEpisode) {
-      throw new BadDataException(
-        "Incident, Alert, Alert Episode, or Incident Episode not found.",
-      );
+      /*
+       * The record the page names was deleted after the page read where it
+       * stands: the person's log ends saying so (OnCallPageRecordGone), as a
+       * log whose record the worker finds gone does, rather than in Error
+       * (issue #8168). A page that names no record of its event type is bad
+       * data, as it always was.
+       */
+      const namedRecordKind: string | null =
+        this.getRecordKindNamedForEventType(options);
+
+      if (namedRecordKind) {
+        throw new OnCallPageRecordGoneException(namedRecordKind);
+      }
+
+      throw new BadDataException(ON_CALL_PAGE_RECORD_NOT_FOUND_MESSAGE);
     }
 
     /*
@@ -1303,11 +1668,33 @@ export class Service extends ProjectReferencesService<Model> {
      * A page a person asked for from Slack or Microsoft Teams
      * (OnCallPersonPage) is often about a record created long before: its
      * messages say who paged, why this person - a team, a schedule - and
-     * what they wrote, not that the record was just created.
+     * what they wrote, not that the record was just created. So does an
+     * on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * who started which policy, and the level that pages this person.
      */
     const personPage: OnCallPersonPageNotice | undefined = pageAgain
       ? undefined
       : await this.readPersonPageNotice(options);
+
+    /*
+     * The language of the person it pages (Types/UserLanguage): their email,
+     * text, push, Telegram and chat messages are written in it, and so is
+     * their call, beside its English, for a voice of that language to speak
+     * (#11066, buildOnCallPageCallRequest). English for a person who picked
+     * none - and for every WhatsApp message, whose words Meta approved.
+     */
+    const translator: Translator = getServerTranslator(
+      await UserLanguage.getLanguage(notificationRuleItem.userId),
+    );
+
+    /*
+     * An observer's page (OnCallObserverPage) says so in every message: the
+     * person is kept informed while others respond, and answering only says
+     * they have seen it - nothing to escalate. A page again never is one.
+     */
+    const isObserverPage: boolean = pageAgain
+      ? false
+      : await this.readIsObserverPage(options);
 
     if (
       notificationRuleItem.userEmail?.email &&
@@ -1341,6 +1728,8 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           );
 
         // send email.
@@ -1356,18 +1745,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending email.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Email,
+              ),
+            }),
+          );
       }
 
       // send email for incident
@@ -1397,6 +1788,8 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           );
 
         // send email.
@@ -1412,18 +1805,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending email.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Email,
+              ),
+            }),
+          );
       }
 
       // send email for alert episode
@@ -1451,6 +1846,9 @@ export class Service extends ProjectReferencesService<Model> {
             alertEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           );
 
         MailService.sendMail(emailMessage, {
@@ -1464,18 +1862,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending email.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Email,
+              ),
+            }),
+          );
       }
 
       // send email for incident episode
@@ -1503,6 +1903,9 @@ export class Service extends ProjectReferencesService<Model> {
             incidentEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           );
 
         /*
@@ -1520,18 +1923,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending email.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Email,
+              ),
+            }),
+          );
       }
     }
 
@@ -1540,9 +1945,13 @@ export class Service extends ProjectReferencesService<Model> {
       notificationRuleItem.userEmail?.email &&
       !notificationRuleItem.userEmail?.isVerified
     ) {
-      // create an error log.
+      // create an error log, naming the method so its row shows which.
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Email notification not sent because email ${notificationRuleItem.userEmail?.email.toString()} is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.Email,
+        address: notificationRuleItem.userEmail.email.toString(),
+      });
+      logTimelineItem.userEmailId = notificationRuleItem.userEmail.id!;
 
       await UserOnCallLogTimelineService.create({
         data: logTimelineItem,
@@ -1553,10 +1962,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // send sms.
-    if (
-      notificationRuleItem.userSms?.phone &&
-      notificationRuleItem.userSms?.isVerified
-    ) {
+    if (notificationRuleItem.userSms?.phone && isSmsUsable) {
       //send sms for alert
       if (
         options.userNotificationEventType ===
@@ -1583,13 +1989,15 @@ export class Service extends ProjectReferencesService<Model> {
           updatedLog.id!,
           pageAgain,
           personPage,
+          isObserverPage,
+          translator,
         );
 
         // send sms.
 
         SmsService.sendSms(smsMessage, {
           projectId: alert.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForSms,
           userOnCallLogTimelineId: updatedLog.id!,
           alertId: alert.id!,
           userId: notificationRuleItem.userId!,
@@ -1599,18 +2007,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending SMS.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.SMS,
+              ),
+            }),
+          );
       }
 
       // send sms for incident
@@ -1640,13 +2050,15 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           );
 
         // send sms.
 
         SmsService.sendSms(smsMessage, {
           projectId: incident.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForSms,
           userOnCallLogTimelineId: updatedLog.id!,
           incidentId: incident.id!,
           userId: notificationRuleItem.userId!,
@@ -1656,18 +2068,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending SMS.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.SMS,
+              ),
+            }),
+          );
       }
 
       // send sms for alert episode
@@ -1695,11 +2109,14 @@ export class Service extends ProjectReferencesService<Model> {
             alertEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           );
 
         SmsService.sendSms(smsMessage, {
           projectId: alertEpisode.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForSms,
           userOnCallLogTimelineId: updatedLog.id!,
           alertEpisodeId: alertEpisode.id!,
           userId: notificationRuleItem.userId!,
@@ -1709,18 +2126,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending SMS.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.SMS,
+              ),
+            }),
+          );
       }
 
       // send sms for incident episode
@@ -1748,6 +2167,9 @@ export class Service extends ProjectReferencesService<Model> {
             incidentEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           );
 
         /*
@@ -1756,7 +2178,7 @@ export class Service extends ProjectReferencesService<Model> {
          */
         SmsService.sendSms(smsMessage, {
           projectId: incidentEpisode.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForSms,
           userOnCallLogTimelineId: updatedLog.id!,
           userId: notificationRuleItem.userId!,
           onCallPolicyId: options.onCallPolicyId,
@@ -1765,28 +2187,31 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending SMS.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.SMS,
+              ),
+            }),
+          );
       }
     }
 
-    if (
-      notificationRuleItem.userSms?.phone &&
-      !notificationRuleItem.userSms?.isVerified
-    ) {
-      // create a log.
+    if (notificationRuleItem.userSms?.phone && !isSmsUsable) {
+      // create a log, naming the method so its row shows which.
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `SMS not sent because phone ${notificationRuleItem.userSms?.phone.toString()} is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.SMS,
+        address: notificationRuleItem.userSms.phone.toString(),
+      });
+      logTimelineItem.userSmsId = notificationRuleItem.userSms.id!;
 
       await UserOnCallLogTimelineService.create({
         data: logTimelineItem,
@@ -1836,18 +2261,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending WhatsApp message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.WhatsApp,
+              ),
+            }),
+          );
       }
 
       if (
@@ -1886,18 +2313,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending WhatsApp message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.WhatsApp,
+              ),
+            }),
+          );
       }
 
       // send WhatsApp for alert episode
@@ -1937,18 +2366,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending WhatsApp message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.WhatsApp,
+              ),
+            }),
+          );
       }
 
       // send WhatsApp for incident episode
@@ -1991,18 +2422,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending WhatsApp message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.WhatsApp,
+              ),
+            }),
+          );
       }
     }
 
@@ -2011,7 +2444,10 @@ export class Service extends ProjectReferencesService<Model> {
       !notificationRuleItem.userWhatsApp?.isVerified
     ) {
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `WhatsApp message not sent because phone ${notificationRuleItem.userWhatsApp?.phone.toString()} is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.WhatsApp,
+        address: notificationRuleItem.userWhatsApp.phone.toString(),
+      });
       logTimelineItem.userWhatsAppId = notificationRuleItem.userWhatsApp.id!;
 
       await UserOnCallLogTimelineService.create({
@@ -2052,6 +2488,8 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           ),
           parseMode: "HTML",
           disableWebPagePreview: true,
@@ -2068,18 +2506,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending Telegram message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Telegram,
+              ),
+            }),
+          );
       }
 
       if (
@@ -2107,6 +2547,8 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           ),
           parseMode: "HTML",
           disableWebPagePreview: true,
@@ -2123,18 +2565,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending Telegram message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Telegram,
+              ),
+            }),
+          );
       }
 
       if (
@@ -2161,6 +2605,9 @@ export class Service extends ProjectReferencesService<Model> {
             alertEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           ),
           parseMode: "HTML",
           disableWebPagePreview: true,
@@ -2177,18 +2624,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending Telegram message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Telegram,
+              ),
+            }),
+          );
       }
 
       if (
@@ -2215,6 +2664,9 @@ export class Service extends ProjectReferencesService<Model> {
             incidentEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            translator,
+            personPage,
           ),
           parseMode: "HTML",
           disableWebPagePreview: true,
@@ -2234,18 +2686,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending Telegram message.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Telegram,
+              ),
+            }),
+          );
       }
     }
 
@@ -2254,7 +2708,9 @@ export class Service extends ProjectReferencesService<Model> {
       !notificationRuleItem.userTelegram?.isVerified
     ) {
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Telegram message not sent because the Telegram account is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.Telegram,
+      });
       logTimelineItem.userTelegramId = notificationRuleItem.userTelegram.id!;
 
       await UserOnCallLogTimelineService.create({
@@ -2284,6 +2740,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentEpisode: incidentEpisode,
           pageAgain: pageAgain,
           personPage: personPage,
+          isObserverPage: isObserverPage,
+          translator: translator,
         });
 
       deliveryAttempted = deliveryAttempted || attempted;
@@ -2294,7 +2752,9 @@ export class Service extends ProjectReferencesService<Model> {
       !notificationRuleItem.userSlack?.isVerified
     ) {
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Slack message not sent because the Slack account is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.Slack,
+      });
       logTimelineItem.userSlackId = notificationRuleItem.userSlack.id!;
 
       await UserOnCallLogTimelineService.create({
@@ -2325,6 +2785,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentEpisode: incidentEpisode,
           pageAgain: pageAgain,
           personPage: personPage,
+          isObserverPage: isObserverPage,
+          translator: translator,
         });
 
       deliveryAttempted = deliveryAttempted || attempted;
@@ -2335,7 +2797,9 @@ export class Service extends ProjectReferencesService<Model> {
       !notificationRuleItem.userMicrosoftTeams?.isVerified
     ) {
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Microsoft Teams message not sent because the Microsoft Teams account is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.MicrosoftTeams,
+      });
       logTimelineItem.userMicrosoftTeamsId =
         notificationRuleItem.userMicrosoftTeams.id!;
 
@@ -2366,6 +2830,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentEpisode: incidentEpisode,
           pageAgain: pageAgain,
           personPage: personPage,
+          isObserverPage: isObserverPage,
+          translator: translator,
         });
 
       deliveryAttempted = deliveryAttempted || attempted;
@@ -2376,7 +2842,9 @@ export class Service extends ProjectReferencesService<Model> {
       !notificationRuleItem.userMattermost?.isVerified
     ) {
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Mattermost message not sent because the Mattermost account is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.Mattermost,
+      });
       logTimelineItem.userMattermostId =
         notificationRuleItem.userMattermost.id!;
 
@@ -2408,7 +2876,9 @@ export class Service extends ProjectReferencesService<Model> {
       }): Promise<void> => {
         deliveryAttempted = true;
         logTimelineItem.status = UserNotificationStatus.Sending;
-        logTimelineItem.statusMessage = `Sending webhook to ${webhookUrl}.`;
+        logTimelineItem.statusMessage = getSendingWebhookMessage(
+          notificationRuleItem.userWebhook?.name,
+        );
         logTimelineItem.userWebhookId = userWebhookId;
 
         const updatedLog: UserOnCallLogTimeline =
@@ -2449,18 +2919,20 @@ export class Service extends ProjectReferencesService<Model> {
             ...callbacksByKind.alert,
             ...callbacksByKind.incident,
           },
-        ).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending webhook.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        )
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Webhook,
+              ),
+            }),
+          );
       };
 
       if (
@@ -2586,10 +3058,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // send call.
-    if (
-      notificationRuleItem.userCall?.phone &&
-      notificationRuleItem.userCall?.isVerified
-    ) {
+    if (notificationRuleItem.userCall?.phone && isCallUsable) {
       // send call for alert
       if (
         options.userNotificationEventType ===
@@ -2617,13 +3086,15 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           );
 
         // send call.
 
         CallService.makeCall(callRequest, {
           projectId: alert.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForCalls,
           userOnCallLogTimelineId: updatedLog.id!,
           alertId: alert.id!,
           userId: notificationRuleItem.userId!,
@@ -2633,18 +3104,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error making call.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Call,
+              ),
+            }),
+          );
       }
 
       if (
@@ -2673,13 +3146,15 @@ export class Service extends ProjectReferencesService<Model> {
             updatedLog.id!,
             pageAgain,
             personPage,
+            isObserverPage,
+            translator,
           );
 
         // send call.
 
         CallService.makeCall(callRequest, {
           projectId: incident.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForCalls,
           userOnCallLogTimelineId: updatedLog.id!,
           incidentId: incident.id!,
           userId: notificationRuleItem.userId!,
@@ -2689,18 +3164,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error making call.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Call,
+              ),
+            }),
+          );
       }
 
       // send call for alert episode
@@ -2728,11 +3205,14 @@ export class Service extends ProjectReferencesService<Model> {
             alertEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            personPage,
+            translator,
           );
 
         CallService.makeCall(callRequest, {
           projectId: alertEpisode.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForCalls,
           userOnCallLogTimelineId: updatedLog.id!,
           alertEpisodeId: alertEpisode.id!,
           userId: notificationRuleItem.userId!,
@@ -2742,18 +3222,20 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error making call.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Call,
+              ),
+            }),
+          );
       }
 
       // send call for incident episode
@@ -2781,6 +3263,9 @@ export class Service extends ProjectReferencesService<Model> {
             incidentEpisode,
             updatedLog.id!,
             pageAgain,
+            isObserverPage,
+            personPage,
+            translator,
           );
 
         /*
@@ -2789,7 +3274,7 @@ export class Service extends ProjectReferencesService<Model> {
          */
         CallService.makeCall(callRequest, {
           projectId: incidentEpisode.projectId,
-          customTwilioConfig: projectTwilioConfig,
+          customTwilioConfig: projectTwilioConfigForCalls,
           userOnCallLogTimelineId: updatedLog.id!,
           userId: notificationRuleItem.userId!,
           onCallPolicyId: options.onCallPolicyId,
@@ -2798,28 +3283,31 @@ export class Service extends ProjectReferencesService<Model> {
           onCallDutyPolicyExecutionLogTimelineId:
             options.onCallDutyPolicyExecutionLogTimelineId,
           onCallScheduleId: options.onCallScheduleId,
-        }).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error making call.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        })
+          .then(
+            whenNotificationRequestAnswers({
+              userOnCallLogTimelineId: updatedLog.id!,
+            }),
+          )
+          .catch(
+            whenNotificationRequestFails({
+              userOnCallLogTimelineId: updatedLog.id!,
+              fallbackStatusMessage: getOnCallSendFailedMessage(
+                OnCallPageChannel.Call,
+              ),
+            }),
+          );
       }
     }
 
-    if (
-      notificationRuleItem.userCall?.phone &&
-      !notificationRuleItem.userCall?.isVerified
-    ) {
-      // create a log.
+    if (notificationRuleItem.userCall?.phone && !isCallUsable) {
+      // create a log, naming the method so its row shows which.
       logTimelineItem.status = UserNotificationStatus.Error;
-      logTimelineItem.statusMessage = `Call not sent because phone ${notificationRuleItem.userCall?.phone.toString()} is not verified.`;
+      logTimelineItem.statusMessage = getOnCallTestPageNotVerifiedMessage({
+        channel: OnCallPageChannel.Call,
+        address: notificationRuleItem.userCall.phone.toString(),
+      });
+      logTimelineItem.userCallId = notificationRuleItem.userCall.id!;
 
       await UserOnCallLogTimelineService.create({
         data: logTimelineItem,
@@ -2839,6 +3327,8 @@ export class Service extends ProjectReferencesService<Model> {
         alertEpisode: alertEpisode,
         incidentEpisode: incidentEpisode,
         pageAgain: pageAgain,
+        personPage: personPage,
+        isObserverPage: isObserverPage,
       });
 
       deliveryAttempted = deliveryAttempted || attempted;
@@ -2934,6 +3424,10 @@ export class Service extends ProjectReferencesService<Model> {
             pageAgain: pageAgain,
             // A person's page says who paged, and why you.
             personPage: personPage,
+            // An observer's page says they are kept informed.
+            isObserverPage: isObserverPage,
+            // In the language of the person it pages.
+            translator: translator,
           });
 
         pushMessage.isCriticalAlert = isCriticalAlert;
@@ -2941,8 +3435,15 @@ export class Service extends ProjectReferencesService<Model> {
           notificationRuleItem.userPush.criticalAlertSound;
         pushMessage.criticalAlertVolume =
           notificationRuleItem.userPush.criticalAlertVolume;
-        // Acknowledge and Escalate under the page (PushNotificationCategory).
-        pushMessage.categoryId = ON_CALL_PAGE_PUSH_CATEGORY;
+        /*
+         * Acknowledge and Escalate under a responder's page, and "I've seen
+         * it" under an observer's (PushNotificationCategory): the app's
+         * Acknowledge acknowledges the record itself, which is not an
+         * observer's to.
+         */
+        pushMessage.categoryId = getOnCallPagePushCategory({
+          isObserverPage: isObserverPage,
+        });
 
         // send push notification.
         PushNotificationService.sendPushNotification(
@@ -2971,18 +3472,14 @@ export class Service extends ProjectReferencesService<Model> {
               options.onCallDutyPolicyExecutionLogTimelineId,
             onCallScheduleId: options.onCallScheduleId,
           },
-        ).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending push notification.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        ).catch(
+          whenSendFails({
+            userOnCallLogTimelineId: updatedLog.id!,
+            fallbackStatusMessage: getOnCallSendFailedMessage(
+              OnCallPageChannel.Push,
+            ),
+          }),
+        );
       }
 
       // send push notification for incident
@@ -3030,6 +3527,10 @@ export class Service extends ProjectReferencesService<Model> {
             pageAgain: pageAgain,
             // A person's page says who paged, and why you.
             personPage: personPage,
+            // An observer's page says they are kept informed.
+            isObserverPage: isObserverPage,
+            // In the language of the person it pages.
+            translator: translator,
           });
 
         pushMessage.isCriticalAlert = isCriticalAlert;
@@ -3037,8 +3538,15 @@ export class Service extends ProjectReferencesService<Model> {
           notificationRuleItem.userPush.criticalAlertSound;
         pushMessage.criticalAlertVolume =
           notificationRuleItem.userPush.criticalAlertVolume;
-        // Acknowledge and Escalate under the page (PushNotificationCategory).
-        pushMessage.categoryId = ON_CALL_PAGE_PUSH_CATEGORY;
+        /*
+         * Acknowledge and Escalate under a responder's page, and "I've seen
+         * it" under an observer's (PushNotificationCategory): the app's
+         * Acknowledge acknowledges the record itself, which is not an
+         * observer's to.
+         */
+        pushMessage.categoryId = getOnCallPagePushCategory({
+          isObserverPage: isObserverPage,
+        });
 
         // send push notification.
         PushNotificationService.sendPushNotification(
@@ -3067,18 +3575,14 @@ export class Service extends ProjectReferencesService<Model> {
               options.onCallDutyPolicyExecutionLogTimelineId,
             onCallScheduleId: options.onCallScheduleId,
           },
-        ).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending push notification.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        ).catch(
+          whenSendFails({
+            userOnCallLogTimelineId: updatedLog.id!,
+            fallbackStatusMessage: getOnCallSendFailedMessage(
+              OnCallPageChannel.Push,
+            ),
+          }),
+        );
       }
 
       // send push notification for alert episode
@@ -3124,6 +3628,12 @@ export class Service extends ProjectReferencesService<Model> {
             projectId: alertEpisode.projectId!.toString(),
             // A page again says it is still not resolved.
             pageAgain: pageAgain,
+            // A policy started by hand says who started it, and why you.
+            personPage: personPage,
+            // An observer's page says they are kept informed.
+            isObserverPage: isObserverPage,
+            // In the language of the person it pages.
+            translator: translator,
           });
 
         pushMessage.isCriticalAlert = isCriticalAlert;
@@ -3131,8 +3641,15 @@ export class Service extends ProjectReferencesService<Model> {
           notificationRuleItem.userPush.criticalAlertSound;
         pushMessage.criticalAlertVolume =
           notificationRuleItem.userPush.criticalAlertVolume;
-        // Acknowledge and Escalate under the page (PushNotificationCategory).
-        pushMessage.categoryId = ON_CALL_PAGE_PUSH_CATEGORY;
+        /*
+         * Acknowledge and Escalate under a responder's page, and "I've seen
+         * it" under an observer's (PushNotificationCategory): the app's
+         * Acknowledge acknowledges the record itself, which is not an
+         * observer's to.
+         */
+        pushMessage.categoryId = getOnCallPagePushCategory({
+          isObserverPage: isObserverPage,
+        });
 
         PushNotificationService.sendPushNotification(
           {
@@ -3160,18 +3677,14 @@ export class Service extends ProjectReferencesService<Model> {
               options.onCallDutyPolicyExecutionLogTimelineId,
             onCallScheduleId: options.onCallScheduleId,
           },
-        ).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending push notification.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        ).catch(
+          whenSendFails({
+            userOnCallLogTimelineId: updatedLog.id!,
+            fallbackStatusMessage: getOnCallSendFailedMessage(
+              OnCallPageChannel.Push,
+            ),
+          }),
+        );
       }
 
       // send push notification for incident episode
@@ -3217,6 +3730,12 @@ export class Service extends ProjectReferencesService<Model> {
             projectId: incidentEpisode.projectId!.toString(),
             // A page again says it is still not resolved.
             pageAgain: pageAgain,
+            // A policy started by hand says who started it, and why you.
+            personPage: personPage,
+            // An observer's page says they are kept informed.
+            isObserverPage: isObserverPage,
+            // In the language of the person it pages.
+            translator: translator,
           });
 
         pushMessage.isCriticalAlert = isCriticalAlert;
@@ -3224,8 +3743,15 @@ export class Service extends ProjectReferencesService<Model> {
           notificationRuleItem.userPush.criticalAlertSound;
         pushMessage.criticalAlertVolume =
           notificationRuleItem.userPush.criticalAlertVolume;
-        // Acknowledge and Escalate under the page (PushNotificationCategory).
-        pushMessage.categoryId = ON_CALL_PAGE_PUSH_CATEGORY;
+        /*
+         * Acknowledge and Escalate under a responder's page, and "I've seen
+         * it" under an observer's (PushNotificationCategory): the app's
+         * Acknowledge acknowledges the record itself, which is not an
+         * observer's to.
+         */
+        pushMessage.categoryId = getOnCallPagePushCategory({
+          isObserverPage: isObserverPage,
+        });
 
         PushNotificationService.sendPushNotification(
           {
@@ -3252,18 +3778,14 @@ export class Service extends ProjectReferencesService<Model> {
               options.onCallDutyPolicyExecutionLogTimelineId,
             onCallScheduleId: options.onCallScheduleId,
           },
-        ).catch(async (err: Error) => {
-          await UserOnCallLogTimelineService.updateOneById({
-            id: updatedLog.id!,
-            data: {
-              status: UserNotificationStatus.Error,
-              statusMessage: err.message || "Error sending push notification.",
-            },
-            props: {
-              isRoot: true,
-            },
-          });
-        });
+        ).catch(
+          whenSendFails({
+            userOnCallLogTimelineId: updatedLog.id!,
+            fallbackStatusMessage: getOnCallSendFailedMessage(
+              OnCallPageChannel.Push,
+            ),
+          }),
+        );
       }
     }
 
@@ -3356,6 +3878,10 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined;
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined;
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined;
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator;
   }): Promise<boolean> {
     const channelDisplayName: string = getWorkspaceTypeDisplayName(
       data.workspaceType,
@@ -3388,9 +3914,11 @@ export class Service extends ProjectReferencesService<Model> {
       incidentId = incident.id!;
       messageSummary = data.pageAgain
         ? `On-call notification: incident still not resolved.`
-        : data.personPage
-          ? `${getOnCallPersonPageLead(data.personPage)} about an incident.`
-          : `On-call notification: incident created.`;
+        : data.isObserverPage
+          ? `${getOnCallObserverPageLead(data.personPage)} about an incident.`
+          : data.personPage
+            ? `${getOnCallPersonPageCallSentence({ recordNoun: "incident", notice: data.personPage })}.`
+            : `On-call notification: incident created.`;
       generateBlocks = (
         timelineId: ObjectID,
       ): Promise<Array<WorkspaceMessageBlock>> => {
@@ -3399,6 +3927,8 @@ export class Service extends ProjectReferencesService<Model> {
           timelineId,
           data.pageAgain,
           data.personPage,
+          data.isObserverPage,
+          data.translator,
         );
       };
     }
@@ -3413,9 +3943,11 @@ export class Service extends ProjectReferencesService<Model> {
       alertId = alert.id!;
       messageSummary = data.pageAgain
         ? `On-call notification: alert still not resolved.`
-        : data.personPage
-          ? `${getOnCallPersonPageLead(data.personPage)} about an alert.`
-          : `On-call notification: alert created.`;
+        : data.isObserverPage
+          ? `${getOnCallObserverPageLead(data.personPage)} about an alert.`
+          : data.personPage
+            ? `${getOnCallPersonPageCallSentence({ recordNoun: "alert", notice: data.personPage })}.`
+            : `On-call notification: alert created.`;
       generateBlocks = (
         timelineId: ObjectID,
       ): Promise<Array<WorkspaceMessageBlock>> => {
@@ -3424,6 +3956,8 @@ export class Service extends ProjectReferencesService<Model> {
           timelineId,
           data.pageAgain,
           data.personPage,
+          data.isObserverPage,
+          data.translator,
         );
       };
     }
@@ -3438,7 +3972,11 @@ export class Service extends ProjectReferencesService<Model> {
       alertEpisodeId = alertEpisode.id!;
       messageSummary = data.pageAgain
         ? `On-call notification: alert episode still not resolved.`
-        : `On-call notification: alert episode created.`;
+        : data.isObserverPage
+          ? `${getOnCallObserverPageLead()} about an alert episode.`
+          : data.personPage
+            ? `${getOnCallPersonPageCallSentence({ recordNoun: "alert episode", notice: data.personPage })}.`
+            : `On-call notification: alert episode created.`;
       generateBlocks = (
         timelineId: ObjectID,
       ): Promise<Array<WorkspaceMessageBlock>> => {
@@ -3446,6 +3984,9 @@ export class Service extends ProjectReferencesService<Model> {
           alertEpisode,
           timelineId,
           data.pageAgain,
+          data.isObserverPage,
+          data.translator,
+          data.personPage,
         );
       };
     }
@@ -3460,7 +4001,11 @@ export class Service extends ProjectReferencesService<Model> {
       incidentEpisodeId = incidentEpisode.id!;
       messageSummary = data.pageAgain
         ? `On-call notification: incident episode still not resolved.`
-        : `On-call notification: incident episode created.`;
+        : data.isObserverPage
+          ? `${getOnCallObserverPageLead()} about an incident episode.`
+          : data.personPage
+            ? `${getOnCallPersonPageCallSentence({ recordNoun: "incident episode", notice: data.personPage })}.`
+            : `On-call notification: incident episode created.`;
       generateBlocks = (
         timelineId: ObjectID,
       ): Promise<Array<WorkspaceMessageBlock>> => {
@@ -3468,6 +4013,9 @@ export class Service extends ProjectReferencesService<Model> {
           incidentEpisode,
           timelineId,
           data.pageAgain,
+          data.isObserverPage,
+          data.translator,
+          data.personPage,
         );
       };
     }
@@ -3535,19 +4083,13 @@ export class Service extends ProjectReferencesService<Model> {
       onCallPolicyEscalationRuleId: options.onCallPolicyEscalationRuleId,
       teamId: options.userBelongsToTeamId,
       onCallScheduleId: options.onCallScheduleId,
-    }).catch(async (err: Error) => {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: updatedLog.id!,
-        data: {
-          status: UserNotificationStatus.Error,
-          statusMessage:
-            err.message || `Error sending ${channelDisplayName} message.`,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    });
+    }).catch(
+      whenSendFails({
+        userOnCallLogTimelineId: updatedLog.id!,
+        fallbackStatusMessage:
+          getOnCallWorkspaceSendFailedMessage(channelDisplayName),
+      }),
+    );
 
     return true;
   }
@@ -3574,6 +4116,14 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisode: AlertEpisode | null;
     incidentEpisode: IncidentEpisode | null;
     pageAgain: OnCallPageAgainNotice | undefined;
+    /*
+     * A page a person asked for (OnCallPersonPage), or a policy a person
+     * started by hand (OnCallPolicyStartedByHand): its title and message say
+     * who paged, as the push it stands in for does.
+     */
+    personPage?: OnCallPersonPageNotice | undefined;
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined;
   }): Promise<boolean> {
     const { notificationRuleItem, options } = data;
 
@@ -3638,6 +4188,7 @@ export class Service extends ProjectReferencesService<Model> {
       onCallPolicy: references.onCallPolicy,
       escalationRule: references.escalationRule,
       isPageAgain: Boolean(data.pageAgain),
+      isObserverPage: Boolean(data.isObserverPage),
       actions: await CustomChannelActionToken.getActionLinks(updatedLog.id!),
     });
 
@@ -3647,18 +4198,13 @@ export class Service extends ProjectReferencesService<Model> {
       payload: payload,
       projectId: options.projectId,
       userOnCallLogTimelineId: updatedLog.id!,
-    }).catch(async (err: Error) => {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: updatedLog.id!,
-        data: {
-          status: UserNotificationStatus.Error,
-          statusMessage: err.message || `Error sending to ${channelName}.`,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    });
+    }).catch(
+      whenNotificationRequestFails({
+        userOnCallLogTimelineId: updatedLog.id!,
+        fallbackStatusMessage:
+          getOnCallCustomChannelSendFailedMessage(channelName),
+      }),
+    );
 
     return true;
   }
@@ -3671,6 +4217,10 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisode: AlertEpisode | null;
     incidentEpisode: IncidentEpisode | null;
     pageAgain: OnCallPageAgainNotice | undefined;
+    // A person's page, or a policy started by hand: who paged, and why.
+    personPage?: OnCallPersonPageNotice | undefined;
+    // An observer's page (OnCallObserverPage): worded for their information.
+    isObserverPage?: boolean | undefined;
   }): Promise<CustomChannelPagedRecord | null> {
     const eventType: UserNotificationEventType =
       data.options.userNotificationEventType;
@@ -3702,6 +4252,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentId: incident.id!.toString(),
           projectId: incident.projectId!.toString(),
           pageAgain: data.pageAgain,
+          personPage: data.personPage,
+          isObserverPage: data.isObserverPage,
         });
 
       return {
@@ -3743,6 +4295,8 @@ export class Service extends ProjectReferencesService<Model> {
           alertId: alert.id!.toString(),
           projectId: alert.projectId!.toString(),
           pageAgain: data.pageAgain,
+          personPage: data.personPage,
+          isObserverPage: data.isObserverPage,
         });
 
       return {
@@ -3790,6 +4344,8 @@ export class Service extends ProjectReferencesService<Model> {
           alertEpisodeId: alertEpisode.id!.toString(),
           projectId: alertEpisode.projectId!.toString(),
           pageAgain: data.pageAgain,
+          personPage: data.personPage,
+          isObserverPage: data.isObserverPage,
         });
 
       return {
@@ -3839,6 +4395,8 @@ export class Service extends ProjectReferencesService<Model> {
           incidentEpisodeId: incidentEpisode.id!.toString(),
           projectId: incidentEpisode.projectId!.toString(),
           pageAgain: data.pageAgain,
+          personPage: data.personPage,
+          isObserverPage: data.isObserverPage,
         });
 
       return {
@@ -3971,6 +4529,7 @@ export class Service extends ProjectReferencesService<Model> {
    */
   private getContactableChannelNames(
     notificationRuleItem: Model,
+    allowUnverifiedAdminPhoneNotifications: boolean = false,
   ): Array<string> {
     const channels: Array<string> = [];
 
@@ -3983,7 +4542,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (
       notificationRuleItem.userSms?.phone &&
-      notificationRuleItem.userSms?.isVerified
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: notificationRuleItem.userSms?.isVerified,
+        isAddedByAdmin: notificationRuleItem.userSms?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      })
     ) {
       channels.push("SMS");
     }
@@ -4034,7 +4598,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (
       notificationRuleItem.userCall?.phone &&
-      notificationRuleItem.userCall?.isVerified
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: notificationRuleItem.userCall?.isVerified,
+        isAddedByAdmin: notificationRuleItem.userCall?.isAddedByAdmin,
+        allowUnverifiedAdminPhoneNotifications:
+          allowUnverifiedAdminPhoneNotifications,
+      })
     ) {
       channels.push("Call");
     }
@@ -4075,14 +4644,34 @@ export class Service extends ProjectReferencesService<Model> {
      * Claim the log under the reserved fallback key before doing anything, so
      * two overlapping cron ticks cannot both fall back and double-page the same
      * responder for one escalation.
+     *
+     * As a rule's claim is (executeNotificationRuleItem, issue #8469): kept in
+     * flight while the fallback is on its way (OnCallRuleClaimsInFlight), and
+     * given back when it fails, for a reason a retry can outlast, before
+     * anything of it reached a sender (OnCallSendAttempt) - reading whether
+     * the person is a member, or their methods - so the fallback is tried
+     * again rather than lost. It has no rule of its own to look for rows of:
+     * any notification of the log since the claim is its own.
      */
+    const claim: OnCallRuleClaimInFlight = {
+      claimKey: FALLBACK_NOTIFICATION_CLAIM_KEY,
+      ruleId: "",
+      claimedAt: OneUptimeDate.getCurrentDate(),
+      owed: false,
+    };
+
+    await OnCallRuleClaimsInFlight.keep(options.userOnCallLogId, claim);
+
     const claimed: boolean =
       await UserOnCallLogService.claimNotificationExecution({
         userOnCallLogId: options.userOnCallLogId,
         claimKey: FALLBACK_NOTIFICATION_CLAIM_KEY,
+        claimedAt: claim.claimedAt,
       });
 
     if (!claimed) {
+      await OnCallRuleClaimsInFlight.forget(options.userOnCallLogId);
+
       /*
        * A concurrent run already fell back for this log; it owns everything
        * that happens next, including the log's final status. Reported as the
@@ -4094,9 +4683,55 @@ export class Service extends ProjectReferencesService<Model> {
         outcome: FallbackNotificationOutcome.DeliveryFailed,
         notified: false,
         channelsUsed: [],
+        isHeldByAnotherRun: true,
       };
     }
 
+    const attempt: OnCallSendAttempt = OnCallSendAttempt.begin();
+    let result: FallbackNotificationResult;
+
+    try {
+      result = await attempt.run((): Promise<FallbackNotificationResult> => {
+        return this.sendClaimedFallbackNotification(options);
+      });
+    } catch (err) {
+      const isTriedAgain: boolean =
+        !(err instanceof OnCallPageRecordGoneException) &&
+        OnCallRunFailure.classify(err) !== OnCallRunFailureKind.Permanent;
+
+      if (attempt.handedToASender || !isTriedAgain) {
+        await OnCallRuleClaimsInFlight.forget(options.userOnCallLogId);
+        throw err;
+      }
+
+      await this.giveBackNotificationRuleClaim({
+        claim: claim,
+        logId: options.userOnCallLogId,
+      });
+
+      return {
+        outcome: FallbackNotificationOutcome.DeliveryFailed,
+        notified: false,
+        channelsUsed: [],
+        toTryAgainAfter: err,
+      };
+    }
+
+    await OnCallRuleClaimsInFlight.forget(options.userOnCallLogId);
+
+    return result;
+  }
+
+  /*
+   * The fallback, once claimed (executeFallbackNotification): the person
+   * still a member, their verified methods, and one delivery on each. A
+   * delivery that failed is logged and the next one tried; when none went
+   * out and one failed for a reason a retry can outlast, that failure is
+   * thrown, so the fallback is tried again rather than ended (issue #8469).
+   */
+  private async sendClaimedFallbackNotification(
+    options: ExecuteFallbackNotificationOptions,
+  ): Promise<FallbackNotificationResult> {
     /*
      * Nothing is delivered on a project's behalf to somebody who is not a
      * member of it (ProjectMembership), however the fallback was reached: a
@@ -4117,7 +4752,7 @@ export class Service extends ProjectReferencesService<Model> {
       };
     }
 
-    const fallbackRules: Array<{ channelName: string; rule: Model }> =
+    const fallbackRules: Array<FallbackRule> =
       await this.chooseFallbackChannels(options);
 
     if (fallbackRules.length === 0) {
@@ -4134,6 +4769,8 @@ export class Service extends ProjectReferencesService<Model> {
 
     const channelsUsed: Array<string> = [];
     let anAttemptFailed: boolean = false;
+    // The last delivery that threw, if one did.
+    let lastDeliveryError: unknown = null;
 
     /*
      * One delivery call per channel, never a loop inside one call: the timeline
@@ -4168,6 +4805,7 @@ export class Service extends ProjectReferencesService<Model> {
         }
       } catch (err) {
         anAttemptFailed = true;
+        lastDeliveryError = err;
 
         logger.error(
           `On-call fallback failed to deliver on ${fallbackRule.channelName} for user ${options.userId.toString()}.`,
@@ -4182,6 +4820,21 @@ export class Service extends ProjectReferencesService<Model> {
         notified: true,
         channelsUsed: channelsUsed,
       };
+    }
+
+    /*
+     * Not one channel carried a page, and one failed for a reason a retry
+     * can outlast - the database lost as it wrote the notification: the
+     * fallback is tried again (executeFallbackNotification gives its claim
+     * back when nothing reached a sender), rather than ended as failed.
+     */
+    if (
+      lastDeliveryError &&
+      !(lastDeliveryError instanceof OnCallPageRecordGoneException) &&
+      OnCallRunFailure.classify(lastDeliveryError) !==
+        OnCallRunFailureKind.Permanent
+    ) {
+      throw lastDeliveryError;
     }
 
     /*
@@ -4206,6 +4859,23 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * WHAT THE FALLBACK WOULD PAGE A PERSON BY, without paging them: what
+   * chooseFallbackChannels picks, read and not sent, with no claim on any
+   * log. A test page's preview (OnCallTestPageService.getPersonPreview)
+   * lists and prices these for a person with no rule for its severity, so
+   * what the dialog says a test sends - and what it costs - is what the
+   * fallback then sends (#7262). Like chooseFallbackChannels, it asks
+   * nothing of the person's membership or of the project's fallback switch:
+   * its caller does, as executeFallbackNotification's caller does.
+   */
+  @CaptureSpan()
+  public async getFallbackRules(
+    recipient: FallbackRecipient,
+  ): Promise<Array<FallbackRule>> {
+    return await this.chooseFallbackChannels(recipient);
+  }
+
+  /*
    * Pick what to page the user on, and build an unsaved rule for each choice.
    *
    * Zero-cost channels win: push, email, Slack, Microsoft Teams and Mattermost
@@ -4220,9 +4890,9 @@ export class Service extends ProjectReferencesService<Model> {
    * switched WhatsApp off would still be billed by a fallback that did not look.
    */
   private async chooseFallbackChannels(
-    options: ExecuteFallbackNotificationOptions,
-  ): Promise<Array<{ channelName: string; rule: Model }>> {
-    const chosen: Array<{ channelName: string; rule: Model }> = [];
+    options: FallbackRecipient,
+  ): Promise<Array<FallbackRule>> {
+    const chosen: Array<FallbackRule> = [];
 
     /*
      * No push while the server has push turned off (PushNotificationsTurnedOff):
@@ -4252,6 +4922,8 @@ export class Service extends ProjectReferencesService<Model> {
             deviceToken: true,
             deviceType: true,
             isVerified: true,
+            // What a test page's preview calls it, for the person themselves.
+            deviceName: true,
           },
           props: {
             isRoot: true,
@@ -4403,8 +5075,17 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+    }
+
     if (project?.enableSmsNotifications) {
-      const userSms: UserSMS | null = await UserSmsService.findOneBy({
+      let userSms: UserSMS | null = await UserSmsService.findOneBy({
         query: {
           projectId: options.projectId,
           userId: options.userId,
@@ -4414,11 +5095,31 @@ export class Service extends ProjectReferencesService<Model> {
           _id: true,
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
         },
         props: {
           isRoot: true,
         },
       });
+
+      if (!userSms && allowUnverifiedAdminPhoneNotifications) {
+        userSms = await UserSmsService.findOneBy({
+          query: {
+            projectId: options.projectId,
+            userId: options.userId,
+            isAddedByAdmin: true,
+          },
+          select: {
+            _id: true,
+            phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      }
 
       if (userSms) {
         const rule: Model = this.buildUnsavedFallbackRule(options);
@@ -4430,7 +5131,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (project?.enableCallNotifications) {
-      const userCall: UserCall | null = await UserCallService.findOneBy({
+      let userCall: UserCall | null = await UserCallService.findOneBy({
         query: {
           projectId: options.projectId,
           userId: options.userId,
@@ -4440,11 +5141,31 @@ export class Service extends ProjectReferencesService<Model> {
           _id: true,
           phone: true,
           isVerified: true,
+          isAddedByAdmin: true,
         },
         props: {
           isRoot: true,
         },
       });
+
+      if (!userCall && allowUnverifiedAdminPhoneNotifications) {
+        userCall = await UserCallService.findOneBy({
+          query: {
+            projectId: options.projectId,
+            userId: options.userId,
+            isAddedByAdmin: true,
+          },
+          select: {
+            _id: true,
+            phone: true,
+            isVerified: true,
+            isAddedByAdmin: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      }
 
       if (userCall) {
         const rule: Model = this.buildUnsavedFallbackRule(options);
@@ -4551,9 +5272,7 @@ export class Service extends ProjectReferencesService<Model> {
    * deliverNotificationForRule reads the relation (userEmail.email,
    * userEmail.isVerified) and never dereferences the id.
    */
-  private buildUnsavedFallbackRule(
-    options: ExecuteFallbackNotificationOptions,
-  ): Model {
+  private buildUnsavedFallbackRule(options: FallbackRecipient): Model {
     const rule: Model = new Model();
     rule.projectId = options.projectId;
     rule.userId = options.userId;
@@ -4563,6 +5282,10 @@ export class Service extends ProjectReferencesService<Model> {
     return rule;
   }
 
+  /*
+   * The call of a page about an alert: who calls, what happened, how bad and
+   * which one, the prompt, then the title (Utils/Call/OnCallPageCall).
+   */
   @CaptureSpan()
   public async generateCallTemplateForAlertCreated(
     to: Phone,
@@ -4572,60 +5295,36 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (#11066); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<CallRequest> {
-    const alertIdentifier: string =
-      alert.alertNumber !== undefined
-        ? `Alert number ${alert.alertNumber}, ${alert.title || "Alert"}`
-        : alert.title || "Alert";
-
-    const callRequest: CallRequest = {
-      to: to,
-      data: [
-        {
-          sayMessage: "This is a call from One Uptime",
-        },
-        {
-          sayMessage: pageAgain
-            ? getOnCallPageAgainCallSentence({
-                recordNoun: "alert",
-                notice: pageAgain,
-              })
-            : personPage
-              ? getOnCallPersonPageCallSentence({
-                  recordNoun: "alert",
-                  notice: personPage,
-                })
-              : "A new alert has been created",
-        },
-        {
-          sayMessage: alertIdentifier,
-        },
-        // What the person who paged wrote, after what it is about.
-        ...this.getPersonPageCallMessage(personPage),
-        {
-          introMessage: `To acknowledge this alert, press 1. ${getOnCallPageCallPassOnPrompt()}`,
-          numDigits: 1,
-          timeoutInSeconds: 10,
-          noInputMessage: "You have not entered any input. Good bye",
-          onInputCallRequest: {
-            "1": {
-              sayMessage: "You have acknowledged this alert. Good bye",
-            },
-            default: {
-              sayMessage: "Invalid input. Good bye",
-            },
-          },
-          // Carries the page's token: pressing 2 escalates the page only through it.
-          responseUrl: await OnCallPageLinks.getCallResponseUrl(
-            userOnCallLogTimelineId,
+    return this.buildOnCallPageCallRequest(
+      to,
+      {
+        record: {
+          noun: "alert",
+          number: this.getRecordNumberText(
+            alert.alertNumberWithPrefix,
+            alert.alertNumber,
           ),
+          severityName: alert.alertSeverity?.name,
+          title: alert.title,
         },
-      ],
-    };
-
-    return callRequest;
+        projectName: alert.project?.name,
+        pageAgain: pageAgain,
+        personPage: personPage,
+        isObserverPage: isObserverPage,
+        responseUrl: await OnCallPageLinks.getCallResponseUrl(
+          userOnCallLogTimelineId,
+        ),
+      },
+      translator,
+    );
   }
 
+  // The call of a page about an incident, as an alert's (generateCallTemplateForAlertCreated).
   @CaptureSpan()
   public async generateCallTemplateForIncidentCreated(
     to: Phone,
@@ -4635,60 +5334,36 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (#11066); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<CallRequest> {
-    const incidentIdentifier: string =
-      incident.incidentNumber !== undefined
-        ? `Incident number ${incident.incidentNumberWithPrefix || incident.incidentNumber}, ${incident.title || "Incident"}`
-        : incident.title || "Incident";
-
-    const callRequest: CallRequest = {
-      to: to,
-      data: [
-        {
-          sayMessage: "This is a call from One Uptime",
-        },
-        {
-          sayMessage: pageAgain
-            ? getOnCallPageAgainCallSentence({
-                recordNoun: "incident",
-                notice: pageAgain,
-              })
-            : personPage
-              ? getOnCallPersonPageCallSentence({
-                  recordNoun: "incident",
-                  notice: personPage,
-                })
-              : "A new incident has been created",
-        },
-        {
-          sayMessage: incidentIdentifier,
-        },
-        // What the person who paged wrote, after what it is about.
-        ...this.getPersonPageCallMessage(personPage),
-        {
-          introMessage: `To acknowledge this incident, press 1. ${getOnCallPageCallPassOnPrompt()}`,
-          numDigits: 1,
-          timeoutInSeconds: 10,
-          noInputMessage: "You have not entered any input. Good bye",
-          onInputCallRequest: {
-            "1": {
-              sayMessage: "You have acknowledged this incident. Good bye",
-            },
-            default: {
-              sayMessage: "Invalid input. Good bye",
-            },
-          },
-          // Carries the page's token: pressing 2 escalates the page only through it.
-          responseUrl: await OnCallPageLinks.getCallResponseUrl(
-            userOnCallLogTimelineId,
+    return this.buildOnCallPageCallRequest(
+      to,
+      {
+        record: {
+          noun: "incident",
+          number: this.getRecordNumberText(
+            incident.incidentNumberWithPrefix,
+            incident.incidentNumber,
           ),
+          severityName: incident.incidentSeverity?.name,
+          title: incident.title,
         },
-      ],
-    };
-
-    return callRequest;
+        projectName: incident.project?.name,
+        pageAgain: pageAgain,
+        personPage: personPage,
+        isObserverPage: isObserverPage,
+        responseUrl: await OnCallPageLinks.getCallResponseUrl(
+          userOnCallLogTimelineId,
+        ),
+      },
+      translator,
+    );
   }
 
+  // The call of a page about an alert episode, as an alert's (generateCallTemplateForAlertCreated).
   @CaptureSpan()
   public async generateCallTemplateForAlertEpisodeCreated(
     to: Phone,
@@ -4696,54 +5371,41 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
+    // The language of the person it pages (#11066); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<CallRequest> {
-    const episodeIdentifier: string = alertEpisode.episodeNumberWithPrefix
-      ? `Alert episode ${alertEpisode.episodeNumberWithPrefix}, ${alertEpisode.title || "Alert Episode"}`
-      : alertEpisode.episodeNumber !== undefined
-        ? `Alert episode number ${alertEpisode.episodeNumber}, ${alertEpisode.title || "Alert Episode"}`
-        : alertEpisode.title || "Alert Episode";
-
-    const callRequest: CallRequest = {
-      to: to,
-      data: [
-        {
-          sayMessage: "This is a call from One Uptime",
-        },
-        {
-          sayMessage: pageAgain
-            ? getOnCallPageAgainCallSentence({
-                recordNoun: "alert episode",
-                notice: pageAgain,
-              })
-            : "A new alert episode has been created",
-        },
-        {
-          sayMessage: episodeIdentifier,
-        },
-        {
-          introMessage: `To acknowledge this alert episode, press 1. ${getOnCallPageCallPassOnPrompt()}`,
-          numDigits: 1,
-          timeoutInSeconds: 10,
-          noInputMessage: "You have not entered any input. Good bye",
-          onInputCallRequest: {
-            "1": {
-              sayMessage: "You have acknowledged this alert episode. Good bye",
-            },
-            default: {
-              sayMessage: "Invalid input. Good bye",
-            },
-          },
-          // Carries the page's token: pressing 2 escalates the page only through it.
-          responseUrl: await OnCallPageLinks.getCallResponseUrl(
-            userOnCallLogTimelineId,
+    return this.buildOnCallPageCallRequest(
+      to,
+      {
+        record: {
+          noun: "alert episode",
+          number: this.getRecordNumberText(
+            alertEpisode.episodeNumberWithPrefix,
+            alertEpisode.episodeNumber,
           ),
+          severityName: alertEpisode.alertSeverity?.name,
+          title: alertEpisode.title,
         },
-      ],
-    };
-
-    return callRequest;
+        projectName: alertEpisode.project?.name,
+        pageAgain: pageAgain,
+        personPage: personPage,
+        isObserverPage: isObserverPage,
+        responseUrl: await OnCallPageLinks.getCallResponseUrl(
+          userOnCallLogTimelineId,
+        ),
+      },
+      translator,
+    );
   }
 
+  // The call of a page about an incident episode, as an alert's (generateCallTemplateForAlertCreated).
   @CaptureSpan()
   public async generateCallTemplateForIncidentEpisodeCreated(
     to: Phone,
@@ -4751,51 +5413,71 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
+    // The language of the person it pages (#11066); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<CallRequest> {
-    const episodeIdentifier: string = incidentEpisode.episodeNumberWithPrefix
-      ? `Incident episode ${incidentEpisode.episodeNumberWithPrefix}, ${incidentEpisode.title || "Incident Episode"}`
-      : incidentEpisode.episodeNumber !== undefined
-        ? `Incident episode number ${incidentEpisode.episodeNumber}, ${incidentEpisode.title || "Incident Episode"}`
-        : incidentEpisode.title || "Incident Episode";
+    return this.buildOnCallPageCallRequest(
+      to,
+      {
+        record: {
+          noun: "incident episode",
+          number: this.getRecordNumberText(
+            incidentEpisode.episodeNumberWithPrefix,
+            incidentEpisode.episodeNumber,
+          ),
+          severityName: incidentEpisode.incidentSeverity?.name,
+          title: incidentEpisode.title,
+        },
+        projectName: incidentEpisode.project?.name,
+        pageAgain: pageAgain,
+        personPage: personPage,
+        isObserverPage: isObserverPage,
+        responseUrl: await OnCallPageLinks.getCallResponseUrl(
+          userOnCallLogTimelineId,
+        ),
+      },
+      translator,
+    );
+  }
 
+  /*
+   * A page's call (Utils/Call/OnCallPageCall): in English, as every call
+   * has - and, for a person who reads another language, in theirs too
+   * (#11066, CallRequest's inLanguage; Utils/Call/CallInLanguage). Through
+   * Twilio the Notification service speaks that one by a voice of the
+   * language when the account the call goes out on chose a voice, English
+   * otherwise, so one language's words are never read by another
+   * language's voice; Persian, which no Twilio voice speaks, is said in
+   * English there. A call and SMS gateway is handed both, Persian too, and
+   * picks its own voice (#11459).
+   */
+  private buildOnCallPageCallRequest(
+    to: Phone,
+    input: OnCallPageCallInput,
+    translator: Translator,
+  ): CallRequest {
     const callRequest: CallRequest = {
       to: to,
-      data: [
-        {
-          sayMessage: "This is a call from One Uptime",
-        },
-        {
-          sayMessage: pageAgain
-            ? getOnCallPageAgainCallSentence({
-                recordNoun: "incident episode",
-                notice: pageAgain,
-              })
-            : "A new incident episode has been created",
-        },
-        {
-          sayMessage: episodeIdentifier,
-        },
-        {
-          introMessage: `To acknowledge this incident episode, press 1. ${getOnCallPageCallPassOnPrompt()}`,
-          numDigits: 1,
-          timeoutInSeconds: 10,
-          noInputMessage: "You have not entered any input. Good bye",
-          onInputCallRequest: {
-            "1": {
-              sayMessage:
-                "You have acknowledged this incident episode. Good bye",
-            },
-            default: {
-              sayMessage: "Invalid input. Good bye",
-            },
-          },
-          // Carries the page's token: pressing 2 escalates the page only through it.
-          responseUrl: await OnCallPageLinks.getCallResponseUrl(
-            userOnCallLogTimelineId,
-          ),
-        },
-      ],
+      data: buildOnCallPageCallData(input),
     };
+
+    const inLanguage: CallInLanguage | undefined = getCallInLanguage(
+      translator.language,
+      (callTranslator: Translator): CallRequest["data"] => {
+        return buildOnCallPageCallData(input, callTranslator);
+      },
+    );
+
+    if (inLanguage) {
+      callRequest.inLanguage = inLanguage;
+    }
 
     return callRequest;
   }
@@ -4809,14 +5491,29 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<SMS> {
     return {
       to,
       message: this.buildOnCallPageSmsText({
         isPageAgain: Boolean(pageAgain),
-        lead: personPage ? getOnCallPersonPageLead(personPage) : undefined,
+        isObserverPage: Boolean(isObserverPage),
+        lead: personPage
+          ? isObserverPage
+            ? getOnCallObserverPageLead(personPage, translator)
+            : getOnCallPersonPageLead(personPage, translator)
+          : undefined,
+        isPolicyLead:
+          !isObserverPage && isOnCallPolicyStartedByHandNotice(personPage),
         kind: OnCallPageSmsKind.Alert,
-        severityName: alert.alertSeverity?.name,
+        severityName: getOnCallPageStateName(
+          translator,
+          StateListType.AlertSeverity,
+          alert.alertSeverity?.name,
+        ),
         number: this.getRecordNumberText(
           alert.alertNumberWithPrefix,
           alert.alertNumber,
@@ -4826,6 +5523,7 @@ export class Service extends ProjectReferencesService<Model> {
         link: await this.buildOnCallAcknowledgeShortUrl(
           userOnCallLogTimelineId,
         ),
+        translator: translator,
       }),
     };
   }
@@ -4839,14 +5537,29 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<SMS> {
     return {
       to,
       message: this.buildOnCallPageSmsText({
         isPageAgain: Boolean(pageAgain),
-        lead: personPage ? getOnCallPersonPageLead(personPage) : undefined,
+        isObserverPage: Boolean(isObserverPage),
+        lead: personPage
+          ? isObserverPage
+            ? getOnCallObserverPageLead(personPage, translator)
+            : getOnCallPersonPageLead(personPage, translator)
+          : undefined,
+        isPolicyLead:
+          !isObserverPage && isOnCallPolicyStartedByHandNotice(personPage),
         kind: OnCallPageSmsKind.Incident,
-        severityName: incident.incidentSeverity?.name,
+        severityName: getOnCallPageStateName(
+          translator,
+          StateListType.IncidentSeverity,
+          incident.incidentSeverity?.name,
+        ),
         number: this.getRecordNumberText(
           incident.incidentNumberWithPrefix,
           incident.incidentNumber,
@@ -4856,6 +5569,7 @@ export class Service extends ProjectReferencesService<Model> {
         link: await this.buildOnCallAcknowledgeShortUrl(
           userOnCallLogTimelineId,
         ),
+        translator: translator,
       }),
     };
   }
@@ -4866,13 +5580,34 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisode: AlertEpisode,
     userOnCallLogTimelineId: ObjectID,
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<SMS> {
     return {
       to,
       message: this.buildOnCallPageSmsText({
         isPageAgain: Boolean(pageAgain),
+        isObserverPage: Boolean(isObserverPage),
+        lead: personPage
+          ? isObserverPage
+            ? getOnCallObserverPageLead(personPage, translator)
+            : getOnCallPersonPageLead(personPage, translator)
+          : undefined,
+        isPolicyLead:
+          !isObserverPage && isOnCallPolicyStartedByHandNotice(personPage),
         kind: OnCallPageSmsKind.AlertEpisode,
-        severityName: alertEpisode.alertSeverity?.name,
+        severityName: getOnCallPageStateName(
+          translator,
+          StateListType.AlertSeverity,
+          alertEpisode.alertSeverity?.name,
+        ),
         number: this.getRecordNumberText(
           alertEpisode.episodeNumberWithPrefix,
           alertEpisode.episodeNumber,
@@ -4882,6 +5617,7 @@ export class Service extends ProjectReferencesService<Model> {
         link: await this.buildOnCallAcknowledgeShortUrl(
           userOnCallLogTimelineId,
         ),
+        translator: translator,
       }),
     };
   }
@@ -4892,13 +5628,34 @@ export class Service extends ProjectReferencesService<Model> {
     incidentEpisode: IncidentEpisode,
     userOnCallLogTimelineId: ObjectID,
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<SMS> {
     return {
       to,
       message: this.buildOnCallPageSmsText({
         isPageAgain: Boolean(pageAgain),
+        isObserverPage: Boolean(isObserverPage),
+        lead: personPage
+          ? isObserverPage
+            ? getOnCallObserverPageLead(personPage, translator)
+            : getOnCallPersonPageLead(personPage, translator)
+          : undefined,
+        isPolicyLead:
+          !isObserverPage && isOnCallPolicyStartedByHandNotice(personPage),
         kind: OnCallPageSmsKind.IncidentEpisode,
-        severityName: incidentEpisode.incidentSeverity?.name,
+        severityName: getOnCallPageStateName(
+          translator,
+          StateListType.IncidentSeverity,
+          incidentEpisode.incidentSeverity?.name,
+        ),
         number: this.getRecordNumberText(
           incidentEpisode.episodeNumberWithPrefix,
           incidentEpisode.episodeNumber,
@@ -4908,6 +5665,7 @@ export class Service extends ProjectReferencesService<Model> {
         link: await this.buildOnCallAcknowledgeShortUrl(
           userOnCallLogTimelineId,
         ),
+        translator: translator,
       }),
     };
   }
@@ -4935,11 +5693,22 @@ export class Service extends ProjectReferencesService<Model> {
     isPageAgain: boolean;
     // A person's page: who paged whom, after the product.
     lead?: string | undefined;
+    /*
+     * The lead says a person started an on-call policy
+     * (OnCallPolicyStartedByHand): "... started Database escalation for".
+     */
+    isPolicyLead?: boolean | undefined;
+    // An observer's page (OnCallObserverPage): for their information.
+    isObserverPage?: boolean | undefined;
+    // The language of the person it pages; English without one.
+    translator?: Translator | undefined;
   }): string {
     return buildOnCallPageSms({
       kind: data.kind,
       isPageAgain: data.isPageAgain,
       lead: data.lead,
+      isPolicyLead: data.isPolicyLead === true,
+      isObserverPage: data.isObserverPage === true,
       productName: ONEUPTIME_PRODUCT_NAME,
       severityName: data.severityName,
       number: data.number,
@@ -4949,7 +5718,41 @@ export class Service extends ProjectReferencesService<Model> {
       sentAs: (text: string): string => {
         return ProductBrandingText.brandText(text);
       },
+      language: this.getOnCallPageSmsLanguage(data.translator),
     }).text;
+  }
+
+  /*
+   * The words of a page's text message in its person's language
+   * (OnCallPageWords), or none for English: the text then reads exactly as
+   * it always has.
+   */
+  private getOnCallPageSmsLanguage(
+    translator: Translator | undefined,
+  ): OnCallPageSmsLanguage | undefined {
+    if (!translator || translator.language === DEFAULT_READER_LANGUAGE) {
+      return undefined;
+    }
+
+    const words: OnCallPageSmsWords = getOnCallPageSmsWords(translator);
+
+    return {
+      describeRecord: (record: {
+        kind: OnCallPageSmsKind;
+        number: string;
+        severityName: string;
+      }): string => {
+        return words.record({
+          kind: ON_CALL_PAGE_KIND_OF_SMS_KIND[record.kind],
+          number: record.number,
+          severityName: record.severityName,
+        });
+      },
+      head: words.head,
+      action: words.action,
+      observerLead: getOnCallObserverPageSmsLead(translator),
+      observerAction: getOnCallObserverPageSmsAction(translator),
+    };
   }
 
   // INC-42 with the project's prefix, #42 without one, none without a number.
@@ -4966,9 +5769,10 @@ export class Service extends ProjectReferencesService<Model> {
 
   /*
    * The short link of a page's acknowledge page. It carries the page's
-   * token (OnCallPageLinks), so the page offers "Can't take it? Escalate"
-   * beside Acknowledge: a text, a WhatsApp message and a Telegram or chat
-   * message lead there.
+   * token (OnCallPageLinks), which the page's Acknowledge sends on
+   * (OnCallAcknowledgeLink), and with which it offers "Can't take it?
+   * Escalate" beside Acknowledge: a text, a WhatsApp message and a
+   * Telegram or chat message lead there.
    */
   private async buildOnCallAcknowledgeShortUrl(
     userOnCallLogTimelineId: ObjectID,
@@ -5044,18 +5848,26 @@ export class Service extends ProjectReferencesService<Model> {
    * to you", or a page again's "Incident still not resolved".
    */
   private getPageHeadline(
-    recordNoun: string,
+    kind: OnCallPageKind,
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A person's page: who paged whom (OnCallPersonPage).
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): the kind of record it is about.
+    observerKind?: OnCallObserverPageRecordKind | undefined,
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator = getEnglishPageTranslator(),
   ): string {
     if (pageAgain) {
-      return getOnCallPageAgainHeadline(recordNoun);
+      return getOnCallPageAgainHeadline(kind, translator);
+    }
+
+    if (observerKind) {
+      return getOnCallObserverPageLead(personPage, translator);
     }
 
     return personPage
-      ? getOnCallPersonPageLead(personPage)
-      : `New ${recordNoun} assigned to you`;
+      ? getOnCallPersonPageLead(personPage, translator)
+      : getOnCallPageChatHeadline(translator, kind);
   }
 
   // Why the person gets a page's chat or Telegram message.
@@ -5063,51 +5875,139 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A person's page: why this person - a team, a schedule, by name.
     personPage?: OnCallPersonPageNotice | undefined,
+    /*
+     * An observer's page (OnCallObserverPage): the kind of record it is
+     * about. It says they are kept informed, and what answering does.
+     */
+    observerKind?: OnCallObserverPageRecordKind | undefined,
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator = getEnglishPageTranslator(),
   ): string {
     if (pageAgain) {
-      return getOnCallPageAgainWhyLine(pageAgain);
+      return getOnCallPageAgainWhyLine(pageAgain, translator);
+    }
+
+    if (observerKind) {
+      const notice: string = getOnCallObserverPageNotice(
+        observerKind,
+        translator,
+      );
+
+      // Two sentences, as the language puts one after another.
+      return personPage
+        ? translator.translateTemplate("{{first}} {{second}}", {
+            first: getOnCallPersonPageWhyLine(personPage, translator),
+            second: notice,
+          })
+        : notice;
     }
 
     return personPage
-      ? getOnCallPersonPageWhyLine(personPage)
-      : "You're getting this because you're on call.";
+      ? getOnCallPersonPageWhyLine(personPage, translator)
+      : getOnCallPageOnCallWhyLine(translator);
   }
 
   /*
-   * What a call says after the record when a person's page has a message:
-   * "Alice Kim says: Can you check the database?". Nothing otherwise.
+   * A Telegram message's links to answer the page: acknowledge it, or
+   * escalate it - or, for an observer's page (OnCallObserverPage), only say
+   * they have seen it: there is nothing to escalate.
    */
-  private getPersonPageCallMessage(
-    personPage: OnCallPersonPageNotice | undefined,
-  ): Array<{ sayMessage: string }> {
-    const said: string = personPage
-      ? getOnCallPersonPageCallMessage(personPage)
-      : "";
+  private getTelegramAnswerLines(data: {
+    ackUrl: URL;
+    passOnUrl: URL;
+    isObserverPage: boolean;
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator;
+  }): Array<string> {
+    if (data.isObserverPage) {
+      return [
+        "",
+        `✅ <a href="${this.escapeTelegramHtml(data.ackUrl.toString())}">${this.escapeTelegramHtml(getOnCallObserverPageAcknowledgeLabel(data.translator))}</a>`,
+      ];
+    }
 
-    return said ? [{ sayMessage: said }] : [];
+    return [
+      "",
+      `✅ <a href="${this.escapeTelegramHtml(data.ackUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageTapToAcknowledge(data.translator))}</a>`,
+      "",
+      `⬆️ <a href="${this.escapeTelegramHtml(data.passOnUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageCantTakeItEscalate(data.translator))}</a>`,
+    ];
+  }
+
+  /*
+   * Whether a delivery is part of an observer's page (OnCallObserverPage).
+   * Best effort: a run that cannot be read is worded as a responder's page,
+   * and the page still goes out.
+   */
+  private async readIsObserverPage(
+    options: ExecuteNotificationRuleOptions,
+  ): Promise<boolean> {
+    return await this.isObserverRun(options.onCallPolicyExecutionLogId);
+  }
+
+  // Whether a run pages its people as observers (OnCallObserverPage).
+  private async isObserverRun(
+    executionLogId: ObjectID | null | undefined,
+  ): Promise<boolean> {
+    if (!executionLogId) {
+      return false;
+    }
+
+    try {
+      const run: OnCallDutyPolicyExecutionLog | null =
+        await OnCallDutyPolicyExecutionLogService.findOneById({
+          id: executionLogId,
+          select: {
+            isObserverPage: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      return isOnCallObserverPage(run);
+    } catch (err) {
+      logger.debug(
+        `Could not read whether on-call execution log ${executionLogId.toString()} pages observers; worded as a responder's page.`,
+      );
+      logger.debug(err as Error);
+      return false;
+    }
   }
 
   /*
    * A person's page message in a Telegram message, under the record:
-   * "💬 “Can you check the database?”", or nothing.
+   * "💬 “Can you check the database?”", quoted as the person's language
+   * quotes, or nothing.
    */
   private getTelegramPersonPageMessage(
     personPage: OnCallPersonPageNotice | undefined,
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator = getEnglishPageTranslator(),
   ): Array<string> {
-    const message: string = personPage
-      ? getOnCallPersonPageMessage(personPage)
+    const quoted: string = personPage
+      ? getOnCallPersonPageQuotedMessage(personPage, translator)
       : "";
 
-    return message ? ["", `💬 “${this.escapeTelegramHtml(message)}”`] : [];
+    return quoted ? ["", `💬 ${this.escapeTelegramHtml(quoted)}`] : [];
   }
 
   /*
    * WHAT A PAGE A PERSON ASKED FOR SAYS (OnCallPersonPage): who paged - the
    * person who started the page from Slack or Microsoft Teams - the team or
    * schedule this person was paged through, and the message they wrote,
-   * read for one delivery. Undefined for every other page, and when the
-   * run cannot be read: the page still goes out, worded as a page
-   * OneUptime starts.
+   * read for one delivery.
+   *
+   * And what an on-call policy a person started by hand says
+   * (OnCallPolicyStartedByHand): who started it - in the Dashboard, Slack,
+   * Microsoft Teams or Mattermost, or by a page that names the policy - the
+   * policy, the level that pages this person, the team or schedule it pages
+   * them through, and the page's message.
+   *
+   * Undefined for every other page - OneUptime's own runs, a workflow's or
+   * an API key's, a page again, an observer's page, a test - and when the
+   * run cannot be read: the page still goes out, worded as a page OneUptime
+   * starts.
    */
   private async readPersonPageNotice(
     options: ExecuteNotificationRuleOptions,
@@ -5122,6 +6022,9 @@ export class Service extends ProjectReferencesService<Model> {
           id: options.onCallPolicyExecutionLogId,
           select: {
             onCallDutyPolicyId: true,
+            onCallDutyPolicy: {
+              name: true,
+            },
             triggeredByUserId: true,
             triggeredByWorkflowId: true,
             triggeredByUser: {
@@ -5129,20 +6032,53 @@ export class Service extends ProjectReferencesService<Model> {
               email: true,
             },
             pageMessage: true,
+            // What tells a policy started by hand apart (OnCallPolicyStartedByHand).
+            pageAgainNumber: true,
+            isObserverPage: true,
+            userNotificationEventType: true,
           },
           props: {
             isRoot: true,
           },
         });
 
-      if (!run || !isOnCallPersonPage(run)) {
+      if (!run) {
         return undefined;
       }
 
+      const isPersonPage: boolean = isOnCallPersonPage(run);
+
+      if (!isPersonPage && !isOnCallPolicyStartedByHand(run)) {
+        return undefined;
+      }
+
+      /*
+       * A policy started by hand is named: a run whose policy has no name
+       * left to read is worded as a page OneUptime starts, rather than as
+       * somebody paging this person by name.
+       */
+      const policyName: string = isPersonPage
+        ? ""
+        : run.onCallDutyPolicy?.name?.toString().trim() || "";
+
+      if (!isPersonPage && !policyName) {
+        return undefined;
+      }
+
+      const policyLevel: number | null = policyName
+        ? await this.readEscalationRuleLevel(
+            options.onCallPolicyEscalationRuleId,
+          )
+        : null;
+
+      /*
+       * Empty for a pager with neither: each message then says "Someone"
+       * in its own language (OnCallPersonPage).
+       */
       const pagedByName: string =
         run.triggeredByUser?.name?.toString().trim() ||
         run.triggeredByUser?.email?.toString().trim() ||
-        "Someone";
+        "";
 
       const teamName: string = options.userBelongsToTeamId
         ? (
@@ -5178,6 +6114,8 @@ export class Service extends ProjectReferencesService<Model> {
         ...(teamName ? { teamName: teamName } : {}),
         ...(scheduleName ? { scheduleName: scheduleName } : {}),
         ...(run.pageMessage?.trim() ? { message: run.pageMessage.trim() } : {}),
+        ...(policyName ? { policyName: policyName } : {}),
+        ...(policyLevel !== null ? { policyLevel: policyLevel } : {}),
       };
     } catch (err) {
       logger.debug(
@@ -5185,6 +6123,42 @@ export class Service extends ProjectReferencesService<Model> {
       );
       logger.debug(err as Error);
       return undefined;
+    }
+  }
+
+  /*
+   * The level an escalation rule is of its policy: 1 for its first. Null
+   * for none, and when it cannot be read: a policy started by hand's words
+   * then name the policy without its level.
+   */
+  private async readEscalationRuleLevel(
+    escalationRuleId: ObjectID | null | undefined,
+  ): Promise<number | null> {
+    if (!escalationRuleId) {
+      return null;
+    }
+
+    try {
+      const rule: OnCallDutyPolicyEscalationRule | null =
+        await OnCallDutyPolicyEscalationRuleService.findOneById({
+          id: escalationRuleId,
+          select: {
+            order: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      const level: number = Number(rule?.order);
+
+      return Number.isInteger(level) && level >= 1 ? level : null;
+    } catch (err) {
+      logger.debug(
+        `Could not read the level of escalation rule ${escalationRuleId.toString()}; the page names its policy only.`,
+      );
+      logger.debug(err as Error);
+      return null;
     }
   }
 
@@ -5209,7 +6183,13 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<string> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "alert" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5218,18 +6198,23 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.Alert,
+    );
+
     const alertIdentifier: string =
       alert.alertNumber !== undefined
-        ? `${alert.alertNumberWithPrefix || "#" + alert.alertNumber} — ${alert.title || "Alert"}`
-        : alert.title || "Alert";
+        ? `${alert.alertNumberWithPrefix || "#" + alert.alertNumber} — ${alert.title || kindLabel}`
+        : alert.title || kindLabel;
 
     const lines: Array<string> = [
-      `🚨 <b>${this.escapeTelegramHtml(this.getPageHeadline("alert", pageAgain, personPage))}</b>`,
+      `🚨 <b>${this.escapeTelegramHtml(this.getPageHeadline(OnCallPageKind.Alert, pageAgain, personPage, observerKind, translator))}</b>`,
       "",
       `📋 <b>${this.escapeTelegramHtml(alertIdentifier)}</b>`,
-      ...this.getTelegramPersonPageMessage(personPage),
+      ...this.getTelegramPersonPageMessage(personPage, translator),
       "",
-      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage))}`,
+      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage, observerKind, translator))}`,
     ];
 
     if (alert.projectId && alert.id) {
@@ -5239,15 +6224,17 @@ export class Service extends ProjectReferencesService<Model> {
       );
       lines.push(
         "",
-        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">View alert in OneUptime</a>`,
+        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageViewInOneUptime(translator, OnCallPageKind.Alert))}</a>`,
       );
     }
 
     lines.push(
-      "",
-      `✅ <a href="${this.escapeTelegramHtml(ackUrl.toString())}">Tap to acknowledge</a>`,
-      "",
-      `⬆️ <a href="${this.escapeTelegramHtml(passOnUrl.toString())}">${CANT_TAKE_IT_ESCALATE}</a>`,
+      ...this.getTelegramAnswerLines({
+        ackUrl: ackUrl,
+        passOnUrl: passOnUrl,
+        isObserverPage: Boolean(isObserverPage),
+        translator: translator,
+      }),
     );
 
     return lines.join("\n");
@@ -5261,7 +6248,13 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<string> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "incident" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5270,18 +6263,23 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.Incident,
+    );
+
     const incidentIdentifier: string =
       incident.incidentNumber !== undefined
-        ? `${incident.incidentNumberWithPrefix || "#" + incident.incidentNumber} — ${incident.title || "Incident"}`
-        : incident.title || "Incident";
+        ? `${incident.incidentNumberWithPrefix || "#" + incident.incidentNumber} — ${incident.title || kindLabel}`
+        : incident.title || kindLabel;
 
     const lines: Array<string> = [
-      `🔥 <b>${this.escapeTelegramHtml(this.getPageHeadline("incident", pageAgain, personPage))}</b>`,
+      `🔥 <b>${this.escapeTelegramHtml(this.getPageHeadline(OnCallPageKind.Incident, pageAgain, personPage, observerKind, translator))}</b>`,
       "",
       `📋 <b>${this.escapeTelegramHtml(incidentIdentifier)}</b>`,
-      ...this.getTelegramPersonPageMessage(personPage),
+      ...this.getTelegramPersonPageMessage(personPage, translator),
       "",
-      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage))}`,
+      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage, observerKind, translator))}`,
     ];
 
     if (incident.projectId && incident.id) {
@@ -5292,15 +6290,17 @@ export class Service extends ProjectReferencesService<Model> {
         );
       lines.push(
         "",
-        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">View incident in OneUptime</a>`,
+        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageViewInOneUptime(translator, OnCallPageKind.Incident))}</a>`,
       );
     }
 
     lines.push(
-      "",
-      `✅ <a href="${this.escapeTelegramHtml(ackUrl.toString())}">Tap to acknowledge</a>`,
-      "",
-      `⬆️ <a href="${this.escapeTelegramHtml(passOnUrl.toString())}">${CANT_TAKE_IT_ESCALATE}</a>`,
+      ...this.getTelegramAnswerLines({
+        ackUrl: ackUrl,
+        passOnUrl: passOnUrl,
+        isObserverPage: Boolean(isObserverPage),
+        translator: translator,
+      }),
     );
 
     return lines.join("\n");
@@ -5312,7 +6312,18 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<string> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "alert episode" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5321,18 +6332,24 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.AlertEpisode,
+    );
+
     const episodeIdentifier: string = alertEpisode.episodeNumberWithPrefix
-      ? `${alertEpisode.episodeNumberWithPrefix} — ${alertEpisode.title || "Alert Episode"}`
+      ? `${alertEpisode.episodeNumberWithPrefix} — ${alertEpisode.title || kindLabel}`
       : alertEpisode.episodeNumber !== undefined
-        ? `#${alertEpisode.episodeNumber} — ${alertEpisode.title || "Alert Episode"}`
-        : alertEpisode.title || "Alert Episode";
+        ? `#${alertEpisode.episodeNumber} — ${alertEpisode.title || kindLabel}`
+        : alertEpisode.title || kindLabel;
 
     const lines: Array<string> = [
-      `🔔 <b>${this.getPageHeadline("alert episode", pageAgain)}</b>`,
+      `🔔 <b>${this.escapeTelegramHtml(this.getPageHeadline(OnCallPageKind.AlertEpisode, pageAgain, personPage, observerKind, translator))}</b>`,
       "",
       `📋 <b>${this.escapeTelegramHtml(episodeIdentifier)}</b>`,
+      ...this.getTelegramPersonPageMessage(personPage, translator),
       "",
-      `👤 ${this.getPageWhyLine(pageAgain)}`,
+      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage, observerKind, translator))}`,
     ];
 
     if (alertEpisode.projectId && alertEpisode.id) {
@@ -5343,15 +6360,17 @@ export class Service extends ProjectReferencesService<Model> {
         );
       lines.push(
         "",
-        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">View alert episode in OneUptime</a>`,
+        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageViewInOneUptime(translator, OnCallPageKind.AlertEpisode))}</a>`,
       );
     }
 
     lines.push(
-      "",
-      `✅ <a href="${this.escapeTelegramHtml(ackUrl.toString())}">Tap to acknowledge</a>`,
-      "",
-      `⬆️ <a href="${this.escapeTelegramHtml(passOnUrl.toString())}">${CANT_TAKE_IT_ESCALATE}</a>`,
+      ...this.getTelegramAnswerLines({
+        ackUrl: ackUrl,
+        passOnUrl: passOnUrl,
+        isObserverPage: Boolean(isObserverPage),
+        translator: translator,
+      }),
     );
 
     return lines.join("\n");
@@ -5363,7 +6382,18 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<string> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "incident episode" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5372,18 +6402,24 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.IncidentEpisode,
+    );
+
     const episodeIdentifier: string = incidentEpisode.episodeNumberWithPrefix
-      ? `${incidentEpisode.episodeNumberWithPrefix} — ${incidentEpisode.title || "Incident Episode"}`
+      ? `${incidentEpisode.episodeNumberWithPrefix} — ${incidentEpisode.title || kindLabel}`
       : incidentEpisode.episodeNumber !== undefined
-        ? `#${incidentEpisode.episodeNumber} — ${incidentEpisode.title || "Incident Episode"}`
-        : incidentEpisode.title || "Incident Episode";
+        ? `#${incidentEpisode.episodeNumber} — ${incidentEpisode.title || kindLabel}`
+        : incidentEpisode.title || kindLabel;
 
     const lines: Array<string> = [
-      `🔥 <b>${this.getPageHeadline("incident episode", pageAgain)}</b>`,
+      `🔥 <b>${this.escapeTelegramHtml(this.getPageHeadline(OnCallPageKind.IncidentEpisode, pageAgain, personPage, observerKind, translator))}</b>`,
       "",
       `📋 <b>${this.escapeTelegramHtml(episodeIdentifier)}</b>`,
+      ...this.getTelegramPersonPageMessage(personPage, translator),
       "",
-      `👤 ${this.getPageWhyLine(pageAgain)}`,
+      `👤 ${this.escapeTelegramHtml(this.getPageWhyLine(pageAgain, personPage, observerKind, translator))}`,
     ];
 
     if (incidentEpisode.projectId && incidentEpisode.id) {
@@ -5394,15 +6430,17 @@ export class Service extends ProjectReferencesService<Model> {
         );
       lines.push(
         "",
-        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">View incident episode in OneUptime</a>`,
+        `🔎 <a href="${this.escapeTelegramHtml(dashboardUrl.toString())}">${this.escapeTelegramHtml(getOnCallPageViewInOneUptime(translator, OnCallPageKind.IncidentEpisode))}</a>`,
       );
     }
 
     lines.push(
-      "",
-      `✅ <a href="${this.escapeTelegramHtml(ackUrl.toString())}">Tap to acknowledge</a>`,
-      "",
-      `⬆️ <a href="${this.escapeTelegramHtml(passOnUrl.toString())}">${CANT_TAKE_IT_ESCALATE}</a>`,
+      ...this.getTelegramAnswerLines({
+        ackUrl: ackUrl,
+        passOnUrl: passOnUrl,
+        isObserverPage: Boolean(isObserverPage),
+        translator: translator,
+      }),
     );
 
     return lines.join("\n");
@@ -5433,10 +6471,19 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined;
     // A page a person asked for (OnCallPersonPage): who paged, and why you.
     personPage?: OnCallPersonPageNotice | undefined;
+    /*
+     * An observer's page (OnCallObserverPage): the kind of record it is
+     * about. It says they are kept informed, and its only link says they
+     * have seen it.
+     */
+    observerKind?: OnCallObserverPageRecordKind | undefined;
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator;
   }): Array<WorkspaceMessageBlock> {
     const pageAgain: OnCallPageAgainNotice | undefined = data.pageAgain;
+    // Quoted as the person's language quotes: „…“, «…», 「…」.
     const personPageMessage: string = data.personPage
-      ? getOnCallPersonPageMessage(data.personPage)
+      ? getOnCallPersonPageQuotedMessage(data.personPage, data.translator)
       : "";
     const lines: Array<string> = [
       mdText`🚨 **${data.headline}**`.toString(),
@@ -5450,10 +6497,15 @@ export class Service extends ProjectReferencesService<Model> {
       mdText`📋 **${data.identifier}**`.toString(),
       // What the person who paged wrote: text, as typed.
       ...(personPageMessage
-        ? ["", mdText`💬 “${personPageMessage}”`.toString()]
+        ? ["", mdText`💬 ${personPageMessage}`.toString()]
         : []),
       "",
-      mdText`👤 ${this.getPageWhyLine(pageAgain, data.personPage)}`.toString(),
+      mdText`👤 ${this.getPageWhyLine(
+        pageAgain,
+        data.personPage,
+        data.observerKind,
+        data.translator,
+      )}`.toString(),
     ];
 
     if (data.dashboardUrl) {
@@ -5463,12 +6515,20 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    lines.push(
-      "",
-      mdText`✅ [Acknowledge](${data.ackUrl.toString()})`.toString(),
-      "",
-      mdText`⬆️ [${CANT_TAKE_IT_ESCALATE}](${data.passOnUrl.toString()})`.toString(),
-    );
+    if (data.observerKind) {
+      // Nothing to escalate: only that they have seen it.
+      lines.push(
+        "",
+        mdText`✅ [${getOnCallObserverPageAcknowledgeLabel(data.translator)}](${data.ackUrl.toString()})`.toString(),
+      );
+    } else {
+      lines.push(
+        "",
+        mdText`✅ [${getOnCallPageAcknowledge(data.translator)}](${data.ackUrl.toString()})`.toString(),
+        "",
+        mdText`⬆️ [${getOnCallPageCantTakeItEscalate(data.translator)}](${data.passOnUrl.toString()})`.toString(),
+      );
+    }
 
     const markdownBlock: WorkspacePayloadMarkdown = {
       _type: "WorkspacePayloadMarkdown",
@@ -5486,7 +6546,13 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<Array<WorkspaceMessageBlock>> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "alert" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5495,10 +6561,15 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.Alert,
+    );
+
     const alertIdentifier: string =
       alert.alertNumber !== undefined
-        ? `${alert.alertNumberWithPrefix || "#" + alert.alertNumber} — ${alert.title || "Alert"}`
-        : alert.title || "Alert";
+        ? `${alert.alertNumberWithPrefix || "#" + alert.alertNumber} — ${alert.title || kindLabel}`
+        : alert.title || kindLabel;
 
     let dashboardUrl: URL | null = null;
 
@@ -5510,14 +6581,25 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return this.buildWorkspaceMessageBlocks({
-      headline: this.getPageHeadline("alert", pageAgain, personPage),
+      headline: this.getPageHeadline(
+        OnCallPageKind.Alert,
+        pageAgain,
+        personPage,
+        observerKind,
+        translator,
+      ),
+      observerKind: observerKind,
       pageAgain: pageAgain,
       personPage: personPage,
       identifier: alertIdentifier,
       dashboardUrl: dashboardUrl,
-      dashboardLinkText: "View alert in OneUptime",
+      dashboardLinkText: getOnCallPageViewInOneUptime(
+        translator,
+        OnCallPageKind.Alert,
+      ),
       ackUrl: ackUrl,
       passOnUrl: passOnUrl,
+      translator: translator,
     });
   }
 
@@ -5529,7 +6611,13 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<Array<WorkspaceMessageBlock>> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "incident" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5538,10 +6626,15 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.Incident,
+    );
+
     const incidentIdentifier: string =
       incident.incidentNumber !== undefined
-        ? `${incident.incidentNumberWithPrefix || "#" + incident.incidentNumber} — ${incident.title || "Incident"}`
-        : incident.title || "Incident";
+        ? `${incident.incidentNumberWithPrefix || "#" + incident.incidentNumber} — ${incident.title || kindLabel}`
+        : incident.title || kindLabel;
 
     let dashboardUrl: URL | null = null;
 
@@ -5553,14 +6646,25 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return this.buildWorkspaceMessageBlocks({
-      headline: this.getPageHeadline("incident", pageAgain, personPage),
+      headline: this.getPageHeadline(
+        OnCallPageKind.Incident,
+        pageAgain,
+        personPage,
+        observerKind,
+        translator,
+      ),
+      observerKind: observerKind,
       pageAgain: pageAgain,
       personPage: personPage,
       identifier: incidentIdentifier,
       dashboardUrl: dashboardUrl,
-      dashboardLinkText: "View incident in OneUptime",
+      dashboardLinkText: getOnCallPageViewInOneUptime(
+        translator,
+        OnCallPageKind.Incident,
+      ),
       ackUrl: ackUrl,
       passOnUrl: passOnUrl,
+      translator: translator,
     });
   }
 
@@ -5570,7 +6674,18 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<Array<WorkspaceMessageBlock>> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "alert episode" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5579,11 +6694,16 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.AlertEpisode,
+    );
+
     const episodeIdentifier: string = alertEpisode.episodeNumberWithPrefix
-      ? `${alertEpisode.episodeNumberWithPrefix} — ${alertEpisode.title || "Alert Episode"}`
+      ? `${alertEpisode.episodeNumberWithPrefix} — ${alertEpisode.title || kindLabel}`
       : alertEpisode.episodeNumber !== undefined
-        ? `#${alertEpisode.episodeNumber} — ${alertEpisode.title || "Alert Episode"}`
-        : alertEpisode.title || "Alert Episode";
+        ? `#${alertEpisode.episodeNumber} — ${alertEpisode.title || kindLabel}`
+        : alertEpisode.title || kindLabel;
 
     let dashboardUrl: URL | null = null;
 
@@ -5595,13 +6715,25 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return this.buildWorkspaceMessageBlocks({
-      headline: this.getPageHeadline("alert episode", pageAgain),
+      headline: this.getPageHeadline(
+        OnCallPageKind.AlertEpisode,
+        pageAgain,
+        personPage,
+        observerKind,
+        translator,
+      ),
+      observerKind: observerKind,
       pageAgain: pageAgain,
+      personPage: personPage,
       identifier: episodeIdentifier,
       dashboardUrl: dashboardUrl,
-      dashboardLinkText: "View alert episode in OneUptime",
+      dashboardLinkText: getOnCallPageViewInOneUptime(
+        translator,
+        OnCallPageKind.AlertEpisode,
+      ),
       ackUrl: ackUrl,
       passOnUrl: passOnUrl,
+      translator: translator,
     });
   }
 
@@ -5611,7 +6743,18 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<Array<WorkspaceMessageBlock>> {
+    const observerKind: OnCallObserverPageRecordKind | undefined =
+      isObserverPage ? "incident episode" : undefined;
     const ackUrl: URL = await this.buildOnCallAcknowledgeShortUrl(
       userOnCallLogTimelineId,
     );
@@ -5620,11 +6763,16 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLogTimelineId,
     );
 
+    const kindLabel: string = getOnCallPageKindLabel(
+      translator,
+      OnCallPageKind.IncidentEpisode,
+    );
+
     const episodeIdentifier: string = incidentEpisode.episodeNumberWithPrefix
-      ? `${incidentEpisode.episodeNumberWithPrefix} — ${incidentEpisode.title || "Incident Episode"}`
+      ? `${incidentEpisode.episodeNumberWithPrefix} — ${incidentEpisode.title || kindLabel}`
       : incidentEpisode.episodeNumber !== undefined
-        ? `#${incidentEpisode.episodeNumber} — ${incidentEpisode.title || "Incident Episode"}`
-        : incidentEpisode.title || "Incident Episode";
+        ? `#${incidentEpisode.episodeNumber} — ${incidentEpisode.title || kindLabel}`
+        : incidentEpisode.title || kindLabel;
 
     let dashboardUrl: URL | null = null;
 
@@ -5636,13 +6784,25 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return this.buildWorkspaceMessageBlocks({
-      headline: this.getPageHeadline("incident episode", pageAgain),
+      headline: this.getPageHeadline(
+        OnCallPageKind.IncidentEpisode,
+        pageAgain,
+        personPage,
+        observerKind,
+        translator,
+      ),
+      observerKind: observerKind,
       pageAgain: pageAgain,
+      personPage: personPage,
       identifier: episodeIdentifier,
       dashboardUrl: dashboardUrl,
-      dashboardLinkText: "View incident episode in OneUptime",
+      dashboardLinkText: getOnCallPageViewInOneUptime(
+        translator,
+        OnCallPageKind.IncidentEpisode,
+      ),
       ackUrl: ackUrl,
       passOnUrl: passOnUrl,
+      translator: translator,
     });
   }
 
@@ -5842,15 +7002,22 @@ export class Service extends ProjectReferencesService<Model> {
     recordNoun: string;
     projectName: string;
     notice: OnCallPersonPageNotice;
+    // "Incident INC-42": a policy started by hand names the record so.
+    recordLabel: string;
+    // The language of the person it pages (OnCallPageWords).
+    translator: Translator;
   }): void {
     data.vars["personPageInfo"] = getOnCallPersonPageEmailLine({
       recordNoun: data.recordNoun,
       projectName: data.projectName,
       notice: data.notice,
+      recordLabel: data.recordLabel,
+      translator: data.translator,
     });
 
     const messageLine: string = getOnCallPersonPageEmailMessageLine(
       data.notice,
+      data.translator,
     );
 
     if (messageLine) {
@@ -5867,6 +7034,10 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<EmailMessage> {
     const alertNumber: string =
       alert.alertNumberWithPrefix ||
@@ -5876,7 +7047,11 @@ export class Service extends ProjectReferencesService<Model> {
       alertTitle: alert.title!,
       alertNumber: alertNumber,
       projectName: alert.project!.name!,
-      currentState: alert.currentAlertState!.name!,
+      currentState: getOnCallPageStateName(
+        translator,
+        StateListType.AlertState,
+        alert.currentAlertState!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "currentState",
         alert.currentAlertState?.color,
@@ -5885,7 +7060,11 @@ export class Service extends ProjectReferencesService<Model> {
         alert.description! || "",
         MarkdownContentType.Email,
       ),
-      alertSeverity: alert.alertSeverity!.name!,
+      alertSeverity: getOnCallPageStateName(
+        translator,
+        StateListType.AlertSeverity,
+        alert.alertSeverity!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "alertSeverity",
         alert.alertSeverity?.color,
@@ -5904,23 +7083,25 @@ export class Service extends ProjectReferencesService<Model> {
         seriesSummary: SeriesLabelDisplay.buildInlineSummary(
           alert.seriesLabels,
         ),
-        fallback: "No resources identified",
+        fallback: getOnCallPageNoResources(translator),
       }),
       rootCause: await Markdown.convertToHTML(
-        alert.rootCause || "No root cause identified for this alert",
+        alert.rootCause ||
+          getOnCallPageNoRootCause(translator, OnCallPageKind.Alert),
         MarkdownContentType.Email,
       ),
       alertViewLink: (
         await AlertService.getAlertLinkInDashboard(alert.projectId!, alert.id!)
       ).toString(),
       /*
-       * No token: the email has its own Escalate button, and the link
-       * it prints to copy stays one line.
+       * The acknowledge page with the page's token, which its Acknowledge
+       * sends on (OnCallAcknowledgeLink): without it, the link cannot
+       * acknowledge the page. The address itself, not a short link - it
+       * needs nothing written to send, and works as long as the token
+       * does, a week.
        */
       acknowledgeAlertLink: (
-        await OnCallPageLinks.getEmailAcknowledgePageUrl(
-          userOnCallLogTimelineId,
-        )
+        await OnCallPageLinks.getAcknowledgePageUrl(userOnCallLogTimelineId)
       ).toString(),
       // "Can't take it? Escalate" (OnCallPagePassOn).
       passOnLink: (
@@ -5931,9 +7112,10 @@ export class Service extends ProjectReferencesService<Model> {
     // A page again opens with why it pages again, not "A new alert has been created".
     if (pageAgain) {
       vars["pageAgainInfo"] = getOnCallPageAgainEmailLine({
-        recordNoun: "alert",
+        recordNoun: OnCallPageKind.Alert,
         projectName: alert.project?.name || "",
         notice: pageAgain,
+        translator: translator,
       });
     }
 
@@ -5941,26 +7123,68 @@ export class Service extends ProjectReferencesService<Model> {
     if (personPage && !pageAgain) {
       this.addPersonPageEmailVars({
         vars: vars,
-        recordNoun: "alert",
+        recordNoun: OnCallPageKind.Alert,
         projectName: alert.project?.name || "",
         notice: personPage,
+        recordLabel: getOnCallPageRecordLabel(
+          translator,
+          OnCallPageKind.Alert,
+          alertNumber,
+        ),
+        translator: translator,
       });
+    }
+
+    /*
+     * An observer's page (OnCallObserverPage) says they are kept informed,
+     * asks only whether they have seen it, and offers no escalation.
+     */
+    if (isObserverPage) {
+      vars["observerPageInfo"] = getOnCallObserverPageNotice(
+        "alert",
+        translator,
+      );
+      vars["observerPageWhy"] = getOnCallObserverPageEmailWhy(
+        "alert",
+        translator,
+      );
+      delete vars["passOnLink"];
     }
 
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeAlert,
       vars: vars,
-      subject: pageAgain
-        ? `ACTION REQUIRED: Alert ${alertNumber} still not resolved - ${alert.title!}`
-        : personPage
+      subject: isObserverPage
+        ? getOnCallObserverPageEmailSubject({
+            recordLabel: getOnCallPageRecordLabel(
+              translator,
+              OnCallPageKind.Alert,
+              alertNumber,
+            ),
+            recordTitle: alert.title || "",
+            personPage: personPage,
+            translator: translator,
+          })
+        : personPage && !pageAgain
           ? getOnCallPersonPageEmailSubject({
-              recordLabel: `Alert ${alertNumber}`,
+              recordLabel: getOnCallPageRecordLabel(
+                translator,
+                OnCallPageKind.Alert,
+                alertNumber,
+              ),
               recordTitle: alert.title || "",
               notice: personPage,
+              translator: translator,
             })
-          : `ACTION REQUIRED: Alert ${alertNumber} created - ${alert.title!}`,
+          : getOnCallPageEmailSubject(translator, {
+              kind: OnCallPageKind.Alert,
+              number: alertNumber,
+              title: alert.title!,
+              isPageAgain: Boolean(pageAgain),
+            }),
       isSubjectLiteral: true,
+      ...this.getEmailLanguage(translator),
     };
 
     return emailMessage;
@@ -5975,6 +7199,10 @@ export class Service extends ProjectReferencesService<Model> {
     pageAgain?: OnCallPageAgainNotice | undefined,
     // A page a person asked for (OnCallPersonPage): says who paged, and why.
     personPage?: OnCallPersonPageNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
   ): Promise<EmailMessage> {
     const incidentNumber: string =
       incident.incidentNumberWithPrefix ||
@@ -5984,7 +7212,11 @@ export class Service extends ProjectReferencesService<Model> {
       incidentTitle: incident.title!,
       incidentNumber: incidentNumber,
       projectName: incident.project!.name!,
-      currentState: incident.currentIncidentState!.name!,
+      currentState: getOnCallPageStateName(
+        translator,
+        StateListType.IncidentState,
+        incident.currentIncidentState!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "currentState",
         incident.currentIncidentState?.color,
@@ -5993,7 +7225,11 @@ export class Service extends ProjectReferencesService<Model> {
         incident.description! || "",
         MarkdownContentType.Email,
       ),
-      incidentSeverity: incident.incidentSeverity!.name!,
+      incidentSeverity: getOnCallPageStateName(
+        translator,
+        StateListType.IncidentSeverity,
+        incident.incidentSeverity!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "incidentSeverity",
         incident.incidentSeverity?.color,
@@ -6005,10 +7241,11 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: incident.projectId!,
           incidentId: incident.id!,
         }),
-        fallback: "No resources identified",
+        fallback: getOnCallPageNoResources(translator),
       }),
       rootCause: await Markdown.convertToHTML(
-        incident.rootCause || "No root cause identified for this incident",
+        incident.rootCause ||
+          getOnCallPageNoRootCause(translator, OnCallPageKind.Incident),
         MarkdownContentType.Email,
       ),
       incidentViewLink: (
@@ -6018,13 +7255,14 @@ export class Service extends ProjectReferencesService<Model> {
         )
       ).toString(),
       /*
-       * No token: the email has its own Escalate button, and the link
-       * it prints to copy stays one line.
+       * The acknowledge page with the page's token, which its Acknowledge
+       * sends on (OnCallAcknowledgeLink): without it, the link cannot
+       * acknowledge the page. The address itself, not a short link - it
+       * needs nothing written to send, and works as long as the token
+       * does, a week.
        */
       acknowledgeIncidentLink: (
-        await OnCallPageLinks.getEmailAcknowledgePageUrl(
-          userOnCallLogTimelineId,
-        )
+        await OnCallPageLinks.getAcknowledgePageUrl(userOnCallLogTimelineId)
       ).toString(),
       // "Can't take it? Escalate" (OnCallPagePassOn).
       passOnLink: (
@@ -6035,9 +7273,10 @@ export class Service extends ProjectReferencesService<Model> {
     // A page again opens with why it pages again, not "A new incident has been created".
     if (pageAgain) {
       vars["pageAgainInfo"] = getOnCallPageAgainEmailLine({
-        recordNoun: "incident",
+        recordNoun: OnCallPageKind.Incident,
         projectName: incident.project?.name || "",
         notice: pageAgain,
+        translator: translator,
       });
     }
 
@@ -6045,29 +7284,84 @@ export class Service extends ProjectReferencesService<Model> {
     if (personPage && !pageAgain) {
       this.addPersonPageEmailVars({
         vars: vars,
-        recordNoun: "incident",
+        recordNoun: OnCallPageKind.Incident,
         projectName: incident.project?.name || "",
         notice: personPage,
+        recordLabel: getOnCallPageRecordLabel(
+          translator,
+          OnCallPageKind.Incident,
+          incidentNumber,
+        ),
+        translator: translator,
       });
+    }
+
+    /*
+     * An observer's page (OnCallObserverPage) says they are kept informed,
+     * asks only whether they have seen it, and offers no escalation.
+     */
+    if (isObserverPage) {
+      vars["observerPageInfo"] = getOnCallObserverPageNotice(
+        "incident",
+        translator,
+      );
+      vars["observerPageWhy"] = getOnCallObserverPageEmailWhy(
+        "incident",
+        translator,
+      );
+      delete vars["passOnLink"];
     }
 
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeIncident,
       vars: vars,
-      subject: pageAgain
-        ? `ACTION REQUIRED: Incident ${incidentNumber} still not resolved - ${incident.title!}`
-        : personPage
+      subject: isObserverPage
+        ? getOnCallObserverPageEmailSubject({
+            recordLabel: getOnCallPageRecordLabel(
+              translator,
+              OnCallPageKind.Incident,
+              incidentNumber,
+            ),
+            recordTitle: incident.title || "",
+            personPage: personPage,
+            translator: translator,
+          })
+        : personPage && !pageAgain
           ? getOnCallPersonPageEmailSubject({
-              recordLabel: `Incident ${incidentNumber}`,
+              recordLabel: getOnCallPageRecordLabel(
+                translator,
+                OnCallPageKind.Incident,
+                incidentNumber,
+              ),
               recordTitle: incident.title || "",
               notice: personPage,
+              translator: translator,
             })
-          : `ACTION REQUIRED: Incident ${incidentNumber} created - ${incident.title!}`,
+          : getOnCallPageEmailSubject(translator, {
+              kind: OnCallPageKind.Incident,
+              number: incidentNumber,
+              title: incident.title!,
+              isPageAgain: Boolean(pageAgain),
+            }),
       isSubjectLiteral: true,
+      ...this.getEmailLanguage(translator),
     };
 
     return emailMessage;
+  }
+
+  /*
+   * The language a page's email is written in, on its envelope: the
+   * template's own words follow it (Notification/Utils/EmailLanguage).
+   * Nothing for English, so an English email's envelope is as it was.
+   */
+  private getEmailLanguage(
+    translator: Translator,
+  ): { language: string } | Record<string, never> {
+    return translator.language === DEFAULT_READER_LANGUAGE
+      ? {}
+      : { language: translator.language };
   }
 
   @CaptureSpan()
@@ -6077,6 +7371,15 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<EmailMessage> {
     // Fetch alerts that are members of this episode
     const episodeMembers: Array<AlertEpisodeMember> =
@@ -6135,7 +7438,7 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: alertEpisode.projectId!,
         alertIds: alertIds,
       }),
-      fallback: "No resources identified",
+      fallback: getOnCallPageNoResources(translator),
     });
 
     /*
@@ -6150,7 +7453,9 @@ export class Service extends ProjectReferencesService<Model> {
         number:
           alert.alertNumberWithPrefix ||
           (alert.alertNumber ? `#${alert.alertNumber}` : ""),
-        title: alert.title || "Untitled Alert",
+        title:
+          alert.title ||
+          getOnCallPageUntitledMember(translator, OnCallPageKind.Alert),
         link: (
           await AlertService.getAlertLinkInDashboard(
             alertEpisode.projectId!,
@@ -6164,6 +7469,7 @@ export class Service extends ProjectReferencesService<Model> {
     const alertsListHtml: string = EpisodeMemberEmailList.toHtml(
       alertItems,
       ALERT_NUMBER_BADGE,
+      translator,
     );
 
     const episodeNumber: string =
@@ -6174,7 +7480,11 @@ export class Service extends ProjectReferencesService<Model> {
       alertEpisodeTitle: alertEpisode.title!,
       episodeNumber: episodeNumber,
       projectName: alertEpisode.project!.name!,
-      currentState: alertEpisode.currentAlertState!.name!,
+      currentState: getOnCallPageStateName(
+        translator,
+        StateListType.AlertState,
+        alertEpisode.currentAlertState!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "currentState",
         alertEpisode.currentAlertState?.color,
@@ -6183,7 +7493,11 @@ export class Service extends ProjectReferencesService<Model> {
         alertEpisode.description! || "",
         MarkdownContentType.Email,
       ),
-      alertEpisodeSeverity: alertEpisode.alertSeverity!.name!,
+      alertEpisodeSeverity: getOnCallPageStateName(
+        translator,
+        StateListType.AlertSeverity,
+        alertEpisode.alertSeverity!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "alertEpisodeSeverity",
         alertEpisode.alertSeverity?.color,
@@ -6191,7 +7505,7 @@ export class Service extends ProjectReferencesService<Model> {
       resourcesAffected: resourcesAffected,
       rootCause: await Markdown.convertToHTML(
         alertEpisode.rootCause ||
-          "No root cause identified for this alert episode",
+          getOnCallPageNoRootCause(translator, OnCallPageKind.AlertEpisode),
         MarkdownContentType.Email,
       ),
       alertsList: alertsListHtml,
@@ -6203,13 +7517,14 @@ export class Service extends ProjectReferencesService<Model> {
         )
       ).toString(),
       /*
-       * No token: the email has its own Escalate button, and the link
-       * it prints to copy stays one line.
+       * The acknowledge page with the page's token, which its Acknowledge
+       * sends on (OnCallAcknowledgeLink): without it, the link cannot
+       * acknowledge the page. The address itself, not a short link - it
+       * needs nothing written to send, and works as long as the token
+       * does, a week.
        */
       acknowledgeAlertEpisodeLink: (
-        await OnCallPageLinks.getEmailAcknowledgePageUrl(
-          userOnCallLogTimelineId,
-        )
+        await OnCallPageLinks.getAcknowledgePageUrl(userOnCallLogTimelineId)
       ).toString(),
       // "Can't take it? Escalate" (OnCallPagePassOn).
       passOnLink: (
@@ -6220,20 +7535,82 @@ export class Service extends ProjectReferencesService<Model> {
     // A page again opens with why it pages again, not "A new alert episode has been created".
     if (pageAgain) {
       vars["pageAgainInfo"] = getOnCallPageAgainEmailLine({
-        recordNoun: "alert episode",
+        recordNoun: OnCallPageKind.AlertEpisode,
         projectName: alertEpisode.project?.name || "",
         notice: pageAgain,
+        translator: translator,
       });
+    }
+
+    /*
+     * A policy a person started by hand opens with who started which
+     * policy, why this person, and what they wrote.
+     */
+    if (personPage && !pageAgain) {
+      this.addPersonPageEmailVars({
+        vars: vars,
+        recordNoun: OnCallPageKind.AlertEpisode,
+        projectName: alertEpisode.project?.name || "",
+        notice: personPage,
+        recordLabel: getOnCallPageRecordLabel(
+          translator,
+          OnCallPageKind.AlertEpisode,
+          episodeNumber,
+        ),
+        translator: translator,
+      });
+    }
+
+    /*
+     * An observer's page (OnCallObserverPage) says they are kept informed,
+     * asks only whether they have seen it, and offers no escalation.
+     */
+    if (isObserverPage) {
+      vars["observerPageInfo"] = getOnCallObserverPageNotice(
+        "alert episode",
+        translator,
+      );
+      vars["observerPageWhy"] = getOnCallObserverPageEmailWhy(
+        "alert episode",
+        translator,
+      );
+      delete vars["passOnLink"];
     }
 
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeAlertEpisode,
       vars: vars,
-      subject: pageAgain
-        ? `ACTION REQUIRED: Alert Episode ${episodeNumber} still not resolved - ${alertEpisode.title!}`
-        : `ACTION REQUIRED: Alert Episode ${episodeNumber} created - ${alertEpisode.title!}`,
+      subject: isObserverPage
+        ? getOnCallObserverPageEmailSubject({
+            recordLabel: getOnCallPageRecordLabel(
+              translator,
+              OnCallPageKind.AlertEpisode,
+              episodeNumber,
+            ),
+            recordTitle: alertEpisode.title || "",
+            personPage: personPage,
+            translator: translator,
+          })
+        : personPage && !pageAgain
+          ? getOnCallPersonPageEmailSubject({
+              recordLabel: getOnCallPageRecordLabel(
+                translator,
+                OnCallPageKind.AlertEpisode,
+                episodeNumber,
+              ),
+              recordTitle: alertEpisode.title || "",
+              notice: personPage,
+              translator: translator,
+            })
+          : getOnCallPageEmailSubject(translator, {
+              kind: OnCallPageKind.AlertEpisode,
+              number: episodeNumber,
+              title: alertEpisode.title!,
+              isPageAgain: Boolean(pageAgain),
+            }),
       isSubjectLiteral: true,
+      ...this.getEmailLanguage(translator),
     };
 
     return emailMessage;
@@ -6246,6 +7623,15 @@ export class Service extends ProjectReferencesService<Model> {
     userOnCallLogTimelineId: ObjectID,
     // A page again (OnCallAcknowledgementTimeout): says it is still not resolved.
     pageAgain?: OnCallPageAgainNotice | undefined,
+    // An observer's page (OnCallObserverPage): kept informed, nothing to escalate.
+    isObserverPage?: boolean | undefined,
+    // The language of the person it pages (OnCallPageWords); English without one.
+    translator: Translator = getEnglishPageTranslator(),
+    /*
+     * An on-call policy a person started by hand (OnCallPolicyStartedByHand):
+     * says who started which policy, and why you.
+     */
+    personPage?: OnCallPersonPageNotice | undefined,
   ): Promise<EmailMessage> {
     // Fetch incidents that are members of this episode
     const episodeMembers: Array<IncidentEpisodeMember> =
@@ -6304,7 +7690,7 @@ export class Service extends ProjectReferencesService<Model> {
         projectId: incidentEpisode.projectId!,
         incidentIds: incidentIds,
       }),
-      fallback: "No resources identified",
+      fallback: getOnCallPageNoResources(translator),
     });
 
     /*
@@ -6319,7 +7705,9 @@ export class Service extends ProjectReferencesService<Model> {
         number:
           incident.incidentNumberWithPrefix ||
           (incident.incidentNumber ? `#${incident.incidentNumber}` : ""),
-        title: incident.title || "Untitled Incident",
+        title:
+          incident.title ||
+          getOnCallPageUntitledMember(translator, OnCallPageKind.Incident),
         link: (
           await IncidentService.getIncidentLinkInDashboard(
             incidentEpisode.projectId!,
@@ -6340,6 +7728,7 @@ export class Service extends ProjectReferencesService<Model> {
     const incidentsListHtml: string = EpisodeMemberEmailList.toHtml(
       incidentItems,
       INCIDENT_NUMBER_BADGE,
+      translator,
     );
 
     const episodeNumber: string =
@@ -6352,7 +7741,11 @@ export class Service extends ProjectReferencesService<Model> {
       incidentEpisodeTitle: incidentEpisode.title!,
       episodeNumber: episodeNumber,
       projectName: incidentEpisode.project!.name!,
-      currentState: incidentEpisode.currentIncidentState!.name!,
+      currentState: getOnCallPageStateName(
+        translator,
+        StateListType.IncidentState,
+        incidentEpisode.currentIncidentState!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "currentState",
         incidentEpisode.currentIncidentState?.color,
@@ -6361,7 +7754,11 @@ export class Service extends ProjectReferencesService<Model> {
         incidentEpisode.description! || "",
         MarkdownContentType.Email,
       ),
-      incidentEpisodeSeverity: incidentEpisode.incidentSeverity!.name!,
+      incidentEpisodeSeverity: getOnCallPageStateName(
+        translator,
+        StateListType.IncidentSeverity,
+        incidentEpisode.incidentSeverity!.name!,
+      ),
       ...EmailColorUtil.getTemplateVariables(
         "incidentEpisodeSeverity",
         incidentEpisode.incidentSeverity?.color,
@@ -6369,7 +7766,7 @@ export class Service extends ProjectReferencesService<Model> {
       resourcesAffected: resourcesAffected,
       rootCause: await Markdown.convertToHTML(
         incidentEpisode.rootCause ||
-          "No root cause identified for this incident episode",
+          getOnCallPageNoRootCause(translator, OnCallPageKind.IncidentEpisode),
         MarkdownContentType.Email,
       ),
       incidentsList: incidentsListHtml,
@@ -6381,13 +7778,14 @@ export class Service extends ProjectReferencesService<Model> {
         )
       ).toString(),
       /*
-       * No token: the email has its own Escalate button, and the link
-       * it prints to copy stays one line.
+       * The acknowledge page with the page's token, which its Acknowledge
+       * sends on (OnCallAcknowledgeLink): without it, the link cannot
+       * acknowledge the page. The address itself, not a short link - it
+       * needs nothing written to send, and works as long as the token
+       * does, a week.
        */
       acknowledgeIncidentEpisodeLink: (
-        await OnCallPageLinks.getEmailAcknowledgePageUrl(
-          userOnCallLogTimelineId,
-        )
+        await OnCallPageLinks.getAcknowledgePageUrl(userOnCallLogTimelineId)
       ).toString(),
       // "Can't take it? Escalate" (OnCallPagePassOn).
       passOnLink: (
@@ -6398,20 +7796,82 @@ export class Service extends ProjectReferencesService<Model> {
     // A page again opens with why it pages again, not "A new incident episode has been created".
     if (pageAgain) {
       vars["pageAgainInfo"] = getOnCallPageAgainEmailLine({
-        recordNoun: "incident episode",
+        recordNoun: OnCallPageKind.IncidentEpisode,
         projectName: incidentEpisode.project?.name || "",
         notice: pageAgain,
+        translator: translator,
       });
+    }
+
+    /*
+     * A policy a person started by hand opens with who started which
+     * policy, why this person, and what they wrote.
+     */
+    if (personPage && !pageAgain) {
+      this.addPersonPageEmailVars({
+        vars: vars,
+        recordNoun: OnCallPageKind.IncidentEpisode,
+        projectName: incidentEpisode.project?.name || "",
+        notice: personPage,
+        recordLabel: getOnCallPageRecordLabel(
+          translator,
+          OnCallPageKind.IncidentEpisode,
+          episodeNumber,
+        ),
+        translator: translator,
+      });
+    }
+
+    /*
+     * An observer's page (OnCallObserverPage) says they are kept informed,
+     * asks only whether they have seen it, and offers no escalation.
+     */
+    if (isObserverPage) {
+      vars["observerPageInfo"] = getOnCallObserverPageNotice(
+        "incident episode",
+        translator,
+      );
+      vars["observerPageWhy"] = getOnCallObserverPageEmailWhy(
+        "incident episode",
+        translator,
+      );
+      delete vars["passOnLink"];
     }
 
     const emailMessage: EmailMessage = {
       toEmail: to!,
       templateType: EmailTemplateType.AcknowledgeIncidentEpisode,
       vars: vars,
-      subject: pageAgain
-        ? `ACTION REQUIRED: Incident Episode ${episodeNumber} still not resolved - ${incidentEpisode.title!}`
-        : `ACTION REQUIRED: Incident Episode ${episodeNumber} created - ${incidentEpisode.title!}`,
+      subject: isObserverPage
+        ? getOnCallObserverPageEmailSubject({
+            recordLabel: getOnCallPageRecordLabel(
+              translator,
+              OnCallPageKind.IncidentEpisode,
+              episodeNumber,
+            ),
+            recordTitle: incidentEpisode.title || "",
+            personPage: personPage,
+            translator: translator,
+          })
+        : personPage && !pageAgain
+          ? getOnCallPersonPageEmailSubject({
+              recordLabel: getOnCallPageRecordLabel(
+                translator,
+                OnCallPageKind.IncidentEpisode,
+                episodeNumber,
+              ),
+              recordTitle: incidentEpisode.title || "",
+              notice: personPage,
+              translator: translator,
+            })
+          : getOnCallPageEmailSubject(translator, {
+              kind: OnCallPageKind.IncidentEpisode,
+              number: episodeNumber,
+              title: incidentEpisode.title!,
+              isPageAgain: Boolean(pageAgain),
+            }),
       isSubjectLiteral: true,
+      ...this.getEmailLanguage(translator),
     };
 
     return emailMessage;
@@ -6420,23 +7880,171 @@ export class Service extends ProjectReferencesService<Model> {
   @CaptureSpan()
   public async startUserNotificationRulesExecution(
     userId: ObjectID,
-    options: {
-      projectId: ObjectID;
-      triggeredByIncidentId?: ObjectID | undefined;
-      triggeredByAlertId?: ObjectID | undefined;
-      triggeredByAlertEpisodeId?: ObjectID | undefined;
-      triggeredByIncidentEpisodeId?: ObjectID | undefined;
-      userNotificationEventType: UserNotificationEventType;
-      onCallPolicyExecutionLogId?: ObjectID | undefined;
-      onCallPolicyId: ObjectID | undefined;
-      onCallPolicyEscalationRuleId?: ObjectID | undefined;
-      userBelongsToTeamId?: ObjectID | undefined;
-      onCallDutyPolicyExecutionLogTimelineId?: ObjectID | undefined;
-      onCallScheduleId?: ObjectID | undefined;
-      overridedByUserId?: ObjectID | undefined;
-    },
+    options: UserOnCallLogPageOptions,
   ): Promise<void> {
     // add user notification log.
+    const userOnCallLog: UserOnCallLog = this.getNewUserOnCallLog(
+      userId,
+      options,
+    );
+
+    userOnCallLog.status = UserNotificationExecutionStatus.Scheduled;
+    userOnCallLog.statusMessage = "Scheduled";
+
+    await UserOnCallLogService.create({
+      data: userOnCallLog,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    /*
+     * The person paged joins the channels of the record paged for whose
+     * rules add on-call responders: an incident's, an alert's, or an
+     * episode's. A page with no record (a direct page from chat) has none.
+     */
+    if (
+      !options.triggeredByIncidentId &&
+      !options.triggeredByAlertId &&
+      !options.triggeredByIncidentEpisodeId &&
+      !options.triggeredByAlertEpisodeId
+    ) {
+      return;
+    }
+
+    /*
+     * Somebody paged as an observer (OnCallObserverPage) is kept informed,
+     * not pulled into the response: a rule that adds on-call responders to
+     * the record's channel does not add them. A rule that names their team
+     * or them still does, as it always has.
+     */
+    if (await this.isObserverRun(options.onCallPolicyExecutionLogId)) {
+      return;
+    }
+
+    this.runWorkspaceRulesForOnCallNotification({
+      projectId: options.projectId,
+      alertId: options.triggeredByAlertId,
+      incidentId: options.triggeredByIncidentId,
+      incidentEpisodeId: options.triggeredByIncidentEpisodeId,
+      alertEpisodeId: options.triggeredByAlertEpisodeId,
+      userId: userId,
+    }).catch((error: Error) => {
+      logger.error(error, {
+        projectId: options.projectId?.toString(),
+        userId: userId?.toString(),
+      } as LogAttributes);
+    });
+
+    // A responder's page, as asked above.
+    this.giveIncidentRoleOfPolicy(userId, options, {
+      isKnownResponderPage: true,
+    });
+  }
+
+  /*
+   * THE ROLE THE PAGING POLICY GIVES THE PEOPLE IT PAGES, on the incident or
+   * the incident episode it paged them about (OnCallPolicyIncidentRole):
+   * "Payments Primary" lists the person it paged as the incident's Service
+   * Owner. Asked once the person's log of the page is written, and never
+   * waited for: the page is what matters, and a role that could not be
+   * given is logged. Never for somebody paged as an observer, who is kept
+   * informed rather than pulled into the response - as the record's
+   * channels do not add them either.
+   */
+  private giveIncidentRoleOfPolicy(
+    userId: ObjectID,
+    options: UserOnCallLogPageOptions,
+    data: {
+      // The caller has asked already whether the page is an observer's.
+      isKnownResponderPage: boolean;
+    },
+  ): void {
+    const onCallDutyPolicyId: ObjectID | undefined = options.onCallPolicyId;
+
+    if (
+      !onCallDutyPolicyId ||
+      (!options.triggeredByIncidentId && !options.triggeredByIncidentEpisodeId)
+    ) {
+      return;
+    }
+
+    const give: () => Promise<void> = async (): Promise<void> => {
+      if (
+        !data.isKnownResponderPage &&
+        (await this.isObserverRun(options.onCallPolicyExecutionLogId))
+      ) {
+        return;
+      }
+
+      await OnCallPolicyIncidentRole.giveRoleToPagedPerson({
+        projectId: options.projectId,
+        onCallDutyPolicyId: onCallDutyPolicyId,
+        userId: userId,
+        incidentId: options.triggeredByIncidentId,
+        incidentEpisodeId: options.triggeredByIncidentEpisodeId,
+      });
+    };
+
+    give().catch((error: unknown) => {
+      logger.error(error, {
+        projectId: options.projectId?.toString(),
+        userId: userId?.toString(),
+        onCallDutyPolicyId: onCallDutyPolicyId.toString(),
+      } as LogAttributes);
+    });
+  }
+
+  /*
+   * A PAGE MERGED INTO THE PERSON'S OPEN PAGE FROM ANOTHER POLICY'S RUN
+   * (Types/OnCallDutyPolicy/OnCallPageMerge): their log of it, as a page's
+   * is written, in status Already Paged, naming the page it stands on. No
+   * notification rule runs for it - the page it stands on reaches them for
+   * both - and nobody is invited to the record's channels again: that
+   * page's start did it. It takes the page over, and pages them itself,
+   * only if that page ends without their answer
+   * (UserOnCallLog:ExecutePendingExecutions).
+   */
+  @CaptureSpan()
+  public async recordMergedPage(
+    userId: ObjectID,
+    options: UserOnCallLogPageOptions & {
+      // Their open page from another policy's run, this one is merged into.
+      mergedIntoUserOnCallLogId: ObjectID;
+      // What the page says: who is paging them already.
+      statusMessage: string;
+    },
+  ): Promise<void> {
+    const userOnCallLog: UserOnCallLog = this.getNewUserOnCallLog(
+      userId,
+      options,
+    );
+
+    userOnCallLog.status = UserNotificationExecutionStatus.AlreadyPaged;
+    userOnCallLog.statusMessage = options.statusMessage;
+    userOnCallLog.mergedIntoUserOnCallLogId = options.mergedIntoUserOnCallLogId;
+
+    await UserOnCallLogService.create({
+      data: userOnCallLog,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    /*
+     * The policy reached them too, through the page it stands on: they are
+     * given its role, as anybody it pages is - unless it pages observers.
+     */
+    this.giveIncidentRoleOfPolicy(userId, options, {
+      isKnownResponderPage: false,
+    });
+  }
+
+  // A person's log of a page, with everything it is about filled in.
+  private getNewUserOnCallLog(
+    userId: ObjectID,
+    options: UserOnCallLogPageOptions,
+  ): UserOnCallLog {
     const userOnCallLog: UserOnCallLog = new UserOnCallLog();
 
     userOnCallLog.userId = userId;
@@ -6489,47 +8097,11 @@ export class Service extends ProjectReferencesService<Model> {
       userOnCallLog.onCallDutyScheduleId = options.onCallScheduleId;
     }
 
-    userOnCallLog.status = UserNotificationExecutionStatus.Scheduled;
-    userOnCallLog.statusMessage = "Scheduled";
-
     if (options.overridedByUserId) {
       userOnCallLog.overridedByUserId = options.overridedByUserId;
     }
 
-    await UserOnCallLogService.create({
-      data: userOnCallLog,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    /*
-     * The person paged joins the channels of the record paged for whose
-     * rules add on-call responders: an incident's, an alert's, or an
-     * episode's. A page with no record (a direct page from chat) has none.
-     */
-    if (
-      !options.triggeredByIncidentId &&
-      !options.triggeredByAlertId &&
-      !options.triggeredByIncidentEpisodeId &&
-      !options.triggeredByAlertEpisodeId
-    ) {
-      return;
-    }
-
-    this.runWorkspaceRulesForOnCallNotification({
-      projectId: options.projectId,
-      alertId: options.triggeredByAlertId,
-      incidentId: options.triggeredByIncidentId,
-      incidentEpisodeId: options.triggeredByIncidentEpisodeId,
-      alertEpisodeId: options.triggeredByAlertEpisodeId,
-      userId: userId,
-    }).catch((error: Error) => {
-      logger.error(error, {
-        projectId: options.projectId?.toString(),
-        userId: userId?.toString(),
-      } as LogAttributes);
-    });
+    return userOnCallLog;
   }
 
   /*
@@ -7435,59 +9007,85 @@ export class Service extends ProjectReferencesService<Model> {
     const { projectId, userId, notificationMethod } = data;
 
     /*
-     * Read each severity list once and reuse it for both rule types it drives.
-     * Incident severities scope both ON_CALL_EXECUTED_INCIDENT and
-     * ON_CALL_EXECUTED_INCIDENT_EPISODE; alert severities do the same for their
-     * two.
+     * THE PROJECT'S DEFAULT LADDER (#7449, Project.defaultPagingLadder):
+     * when the project has one, this method's channel decides its on-call
+     * rules. A channel the default names gets a rule at each of its waits in
+     * every card ("a call after 5 minutes"); a channel it leaves out gets
+     * none, and the project's fallback still reaches somebody who has no
+     * rule at all. Without a default - and always for a custom channel,
+     * which pages everyone it is set to page - every card pages at once, as
+     * it always has. Either way nothing is rewritten: a card that already
+     * has a rule for this method keeps it (createSeverityScopedRules).
      */
-    const incidentSeverityIds: Array<ObjectID> =
-      await this.getIncidentSeverityIds(projectId);
-    const alertSeverityIds: Array<ObjectID> =
-      await this.getAlertSeverityIds(projectId);
+    const steps: Array<PagingLadderDefaultStep> | null =
+      await this.getProjectDefaultLadderStepsForMethod({
+        projectId: projectId,
+        notificationMethod: notificationMethod,
+      });
 
-    await this.createSeverityScopedRules({
-      projectId,
-      userId,
-      notificationMethod,
-      ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
-      severityIds: incidentSeverityIds,
-      severityColumn: "incidentSeverityId",
-    });
+    const ruleSteps: Array<DefaultRuleStep> =
+      steps === null ? [{ notifyAfterMinutes: 0 }] : steps;
 
-    await this.createSeverityScopedRules({
-      projectId,
-      userId,
-      notificationMethod,
-      ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT,
-      severityIds: alertSeverityIds,
-      severityColumn: "alertSeverityId",
-    });
+    if (ruleSteps.length > 0) {
+      /*
+       * Read each severity list once and reuse it for both rule types it
+       * drives. Incident severities scope both ON_CALL_EXECUTED_INCIDENT and
+       * ON_CALL_EXECUTED_INCIDENT_EPISODE; alert severities do the same for
+       * their two.
+       */
+      const incidentSeverityIds: Array<ObjectID> =
+        await this.getIncidentSeverityIds(projectId);
+      const alertSeverityIds: Array<ObjectID> =
+        await this.getAlertSeverityIds(projectId);
 
-    /*
-     * The two episode rule types are severity-scoped as well, and used not to
-     * be. UserOnCallLogService counts episode rules filtered by a concrete
-     * severity id, and the episode rule pages in User Settings scope their
-     * tables the same way — so a NULL-severity episode rule matched no page and
-     * appeared in no table. Users got "defaults" that were unreachable and
-     * invisible at the same time.
-     */
-    await this.createSeverityScopedRules({
-      projectId,
-      userId,
-      notificationMethod,
-      ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE,
-      severityIds: alertSeverityIds,
-      severityColumn: "alertSeverityId",
-    });
+      await this.createSeverityScopedRules({
+        projectId,
+        userId,
+        notificationMethod,
+        ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+        severityIds: incidentSeverityIds,
+        severityColumn: "incidentSeverityId",
+        steps: ruleSteps,
+      });
 
-    await this.createSeverityScopedRules({
-      projectId,
-      userId,
-      notificationMethod,
-      ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE,
-      severityIds: incidentSeverityIds,
-      severityColumn: "incidentSeverityId",
-    });
+      await this.createSeverityScopedRules({
+        projectId,
+        userId,
+        notificationMethod,
+        ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT,
+        severityIds: alertSeverityIds,
+        severityColumn: "alertSeverityId",
+        steps: ruleSteps,
+      });
+
+      /*
+       * The two episode rule types are severity-scoped as well, and used not
+       * to be. UserOnCallLogService counts episode rules filtered by a
+       * concrete severity id, and the episode rule pages in User Settings
+       * scope their tables the same way — so a NULL-severity episode rule
+       * matched no page and appeared in no table. Users got "defaults" that
+       * were unreachable and invisible at the same time.
+       */
+      await this.createSeverityScopedRules({
+        projectId,
+        userId,
+        notificationMethod,
+        ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE,
+        severityIds: alertSeverityIds,
+        severityColumn: "alertSeverityId",
+        steps: ruleSteps,
+      });
+
+      await this.createSeverityScopedRules({
+        projectId,
+        userId,
+        notificationMethod,
+        ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE,
+        severityIds: incidentSeverityIds,
+        severityColumn: "incidentSeverityId",
+        steps: ruleSteps,
+      });
+    }
 
     /*
      * These two are about the user's shift, not about anything that fired, so
@@ -7505,6 +9103,58 @@ export class Service extends ProjectReferencesService<Model> {
       notificationMethod,
       NotificationRuleType.WHEN_USER_GOES_OFF_CALL,
     );
+  }
+
+  /*
+   * The steps of the project's default ladder for this method's channel
+   * (#7449): what its on-call rules are made at. Null when they are made as
+   * they always were, at once - the project has no default (or it could not
+   * be read: a verification never fails for it), or the method is a custom
+   * channel, which a default never filters. Empty when the default leaves
+   * the channel out.
+   */
+  @CaptureSpan()
+  public async getProjectDefaultLadderStepsForMethod(data: {
+    projectId: ObjectID;
+    notificationMethod: NotificationMethodDescriptor;
+  }): Promise<Array<PagingLadderDefaultStep> | null> {
+    const column: PagingMethodColumn | undefined = PAGING_METHOD_COLUMNS.find(
+      (candidate: PagingMethodColumn): boolean => {
+        return Boolean(
+          data.notificationMethod[
+            candidate as keyof NotificationMethodDescriptor
+          ],
+        );
+      },
+    );
+
+    if (!column || column === "customNotificationChannelId") {
+      return null;
+    }
+
+    let defaultSteps: Array<PagingLadderDefaultStep> = [];
+
+    try {
+      const project: Project | null = await ProjectService.findOneById({
+        id: data.projectId,
+        select: { defaultPagingLadder: true },
+        props: { isRoot: true },
+      });
+
+      defaultSteps = readPagingLadderDefault(project?.defaultPagingLadder);
+    } catch (err) {
+      logger.error(err);
+      return null;
+    }
+
+    if (defaultSteps.length === 0) {
+      return null;
+    }
+
+    return getPagingLadderDefaultStepsForChannel({
+      defaultSteps: defaultSteps,
+      channel: getChannelForPagingMethodColumn(column),
+    });
   }
 
   private applyNotificationMethod(
@@ -7636,10 +9286,13 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * Seed one rule per severity for a severity-scoped rule type, skipping any
-   * (method, severity, ruleType) triple the user already has. The duplicate
-   * check is keyed on the same columns the write sets, so re-verifying a method
-   * never doubles a user's rules — and therefore never doubles their pages.
+   * Seed a severity-scoped rule type's rules for one method: in every
+   * severity, a rule at each step's wait (one, at once, unless the project's
+   * default ladder says otherwise), skipping any severity where the user
+   * already has a rule of this method and type. The duplicate check is keyed
+   * on the same columns the write sets, so re-verifying a method never
+   * doubles a user's rules — and therefore never doubles their pages — and
+   * a rule somebody has is never rewritten.
    */
   private async createSeverityScopedRules(data: {
     projectId: ObjectID;
@@ -7648,6 +9301,7 @@ export class Service extends ProjectReferencesService<Model> {
     ruleType: NotificationRuleType;
     severityIds: Array<ObjectID>;
     severityColumn: "incidentSeverityId" | "alertSeverityId";
+    steps: ReadonlyArray<DefaultRuleStep>;
   }): Promise<void> {
     for (const severityId of data.severityIds) {
       const existingRule: Model | null = await this.findOneBy({
@@ -7667,20 +9321,33 @@ export class Service extends ProjectReferencesService<Model> {
         continue;
       }
 
-      const rule: Model = new Model();
-      rule.projectId = data.projectId;
-      rule.userId = data.userId;
-      this.applyNotificationMethod(rule, data.notificationMethod);
-      rule[data.severityColumn] = severityId;
-      rule.notifyAfterMinutes = 0;
-      rule.ruleType = data.ruleType;
+      for (const step of data.steps) {
+        const rule: Model = new Model();
+        rule.projectId = data.projectId;
+        rule.userId = data.userId;
+        this.applyNotificationMethod(rule, data.notificationMethod);
+        rule[data.severityColumn] = severityId;
+        rule.notifyAfterMinutes = step.notifyAfterMinutes;
+        rule.ruleType = data.ruleType;
 
-      await this.create({
-        data: rule,
-        props: {
-          isRoot: true,
-        },
-      });
+        // A push step's sound and repeat, from the default (#7449).
+        if (data.notificationMethod.userPushId) {
+          if (step.pushNotificationLevel) {
+            rule.pushNotificationLevel = step.pushNotificationLevel;
+          }
+
+          if (step.repeatEveryMinutes !== undefined) {
+            rule.repeatEveryMinutes = step.repeatEveryMinutes;
+          }
+        }
+
+        await this.create({
+          data: rule,
+          props: {
+            isRoot: true,
+          },
+        });
+      }
     }
   }
 
@@ -8802,7 +10469,7 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       warnings.push(
-        `Every verified method left on this account is on a channel the project can switch off (${channels.join(", ")}) - check On-Call Duty > Readiness to confirm this user can still be paged.`,
+        `Every verified method left on this account is on a channel the project can switch off (${channels.join(", ")}) - check On-Call > Readiness to confirm this user can still be paged.`,
       );
     }
 

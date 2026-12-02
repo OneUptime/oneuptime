@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 
 /*
  * A Ceph cluster's Overview, its OSDs and Pools lists and an OSD's and a
@@ -46,6 +47,8 @@ let mockInventoryReads: number = 0;
 let mockIncidents: Array<Record<string, unknown>> = [];
 let mockAlerts: Array<Record<string, unknown>> = [];
 let mockMetrics: Record<string, Array<Record<string, unknown>>> = {};
+// Metrics whose read fails, as a server that did not answer.
+let mockFailingMetrics: Set<string> = new Set<string>();
 
 function minutesAgo(minutes: number): Date {
   return new Date(Date.now() - minutes * 60 * 1000);
@@ -107,6 +110,9 @@ jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
     __esModule: true,
     default: {
       getList: (request: { query: { name: string } }): Promise<unknown> => {
+        if (mockFailingMetrics.has(request.query.name)) {
+          return Promise.reject(new Error("The server did not answer."));
+        }
         const data: Array<Record<string, unknown>> =
           mockMetrics[request.query.name] || [];
         return Promise.resolve({ data, count: data.length });
@@ -439,10 +445,18 @@ beforeEach(() => {
   mockInventoryReads = 0;
   mockIncidents = [];
   mockAlerts = [];
+  mockFailingMetrics = new Set<string>();
   troubledCluster();
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
+  /*
+   * A part's alerts card asks the server which of its recommended alerts a
+   * monitor covers (#11074): none does yet.
+   */
+  serveCoverageFrom(() => {
+    return [];
+  });
   window.localStorage.clear();
 });
 
@@ -577,6 +591,300 @@ describe("a Ceph cluster's Overview", () => {
     );
   });
 
+  /*
+   * "Degraded PGs (12)" said something was wrong and nothing of where
+   * (#9727): pressed, it opens the pools that hold them, how many each,
+   * and what Ceph is doing about it - read when it opens.
+   */
+  test("the Placement Group States bar's Degraded opens the pools that hold them, and Ceph's reason", async () => {
+    mockMetrics["ceph_pg_recovering"] = perPool({ "1": 4 });
+    mockMetrics["ceph_pg_backfill_wait"] = perPool({ "1": 8 });
+    await openOverview();
+
+    const legend: HTMLElement = screen
+      .getAllByTestId("stacked-progress-bar-legend-button")
+      .find((button: HTMLElement): boolean => {
+        return (button.textContent || "").includes("Degraded PGs");
+      })!;
+    expect(legend.tagName).toBe("BUTTON");
+    expect(legend).toHaveTextContent("Degraded PGs (12)");
+    expect(legend).toHaveAttribute("aria-haspopup", "dialog");
+    expect(legend).toHaveAttribute("title", "Show which pools and why");
+    // Undersized counts none here: it has no legend entry to press.
+    expect(
+      screen.queryAllByTestId("stacked-progress-bar-legend-button"),
+    ).toHaveLength(1);
+
+    fireEvent.click(legend);
+    await settle();
+
+    const dialog: HTMLElement = screen.getByTestId("ceph-pg-degraded-dialog");
+    expect(
+      screen.getByText("12 degraded placement groups"),
+    ).toBeInTheDocument();
+    const rows: Array<HTMLElement> = within(dialog).getAllByTestId(
+      "ceph-pg-degraded-dialog-item",
+    );
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-key");
+      }),
+    ).toEqual(["Pool:1"]);
+    const rbd: HTMLElement = rows[0]!;
+    expect(rbd).toHaveTextContent("rbd");
+    expect(
+      within(rbd).getAllByTestId("ceph-pg-degraded-dialog-reason")[0],
+    ).toHaveTextContent("12 placement groups degraded");
+    // How many it has, and what Ceph is doing: in our words and in Ceph's.
+    expect(
+      within(rbd).getByTestId("ceph-pg-degraded-dialog-fact"),
+    ).toHaveTextContent("Placement Groups:128");
+    expect(
+      within(rbd).getByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toHaveTextContent("Ceph is copying the missing data back.");
+    expect(
+      within(rbd).getByTestId("ceph-pg-degraded-dialog-message"),
+    ).toHaveTextContent("4 recovering, 8 backfill_wait");
+    // A step from the pool's page.
+    expect(
+      within(rbd).getByTestId("ceph-pg-degraded-dialog-view"),
+    ).toHaveAttribute("href", `${BASE}/pools/1`);
+  });
+
+  test("Ceph's reason that was not read never hides the pools: they still say which", async () => {
+    // The pools' counts read, but none of the states that say why.
+    await openOverview();
+
+    fireEvent.click(
+      screen.getAllByTestId("stacked-progress-bar-legend-button")[0]!,
+    );
+    await settle();
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "ceph-pg-degraded-dialog-item",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("rbd");
+    expect(rows[0]).toHaveTextContent("12 placement groups degraded");
+    expect(
+      within(rows[0]!).queryByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toBeNull();
+  });
+
+  test("read, and nothing under way: Ceph says nothing is copying the data back", async () => {
+    mockMetrics["ceph_pg_recovering"] = perPool({ "1": 0 });
+    mockMetrics["ceph_pg_backfilling"] = perPool({ "1": 0 });
+    await openOverview();
+
+    fireEvent.click(
+      screen.getAllByTestId("stacked-progress-bar-legend-button")[0]!,
+    );
+    await settle();
+
+    const row: HTMLElement = screen.getByTestId("ceph-pg-degraded-dialog-item");
+    expect(
+      within(row).getByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toHaveTextContent(
+      "Ceph reports nothing under way to copy the missing data back.",
+    );
+    // No state of Ceph's own to name: nothing is in one.
+    expect(
+      within(row).queryByTestId("ceph-pg-degraded-dialog-message"),
+    ).toBeNull();
+  });
+
+  /*
+   * A Luminous mgr, as it exports placement groups (#10016): every state
+   * once, for the whole cluster, with no pool_id, 0 for a state no group
+   * is in; and no ceph_health_detail. The scrape's target rides along as
+   * resource attributes, as OneUptime stores them.
+   */
+  function luminousCluster(counts: Record<string, number>): void {
+    mockMetrics = {};
+    for (const state of [
+      "total",
+      "active",
+      "clean",
+      "degraded",
+      "undersized",
+      "recovering",
+      "recovery_wait",
+      "recovery_toofull",
+      "recovery_unfound",
+      "backfilling",
+      "backfill_wait",
+      "backfill_toofull",
+      "backfill_unfound",
+      "remapped",
+      "stale",
+    ]) {
+      mockMetrics[`ceph_pg_${state}`] = [
+        {
+          time: minutesAgo(1),
+          value: counts[state] ?? 0,
+          attributes: {
+            "resource.ceph.cluster.name": "ceph-prod",
+            "resource.server.address": "ceph-mon-1",
+            "resource.server.port": "9283",
+          },
+        },
+      ];
+    }
+    mockCluster = { ...CLUSTER, cephVersion: "12.2.13" };
+  }
+
+  test("a Ceph that counts placement groups for the whole cluster only still says why: the cluster's reason, then its OSDs that are down", async () => {
+    luminousCluster({
+      total: 224,
+      active: 224,
+      clean: 212,
+      degraded: 12,
+      recovering: 4,
+      backfill_wait: 8,
+    });
+    await openOverview();
+
+    const legend: HTMLElement = screen.getByRole("button", {
+      name: /Degraded PGs/,
+    });
+    // Undersized has none to open: it stays words.
+    expect(
+      screen.queryAllByTestId("stacked-progress-bar-legend-button"),
+    ).toHaveLength(1);
+
+    fireEvent.click(legend);
+    await settle();
+
+    const dialog: HTMLElement = screen.getByTestId("ceph-pg-degraded-dialog");
+    expect(
+      screen.getByText("12 degraded placement groups"),
+    ).toBeInTheDocument();
+    // What it cannot say, said plainly.
+    expect(
+      screen.getByText(
+        "A degraded placement group is missing a copy of some of its objects. This Ceph counts them for the whole cluster only, so which pools hold them is not known.",
+      ),
+    ).toBeInTheDocument();
+
+    const rows: Array<HTMLElement> = within(dialog).getAllByTestId(
+      "ceph-pg-degraded-dialog-item",
+    );
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-key");
+      }),
+    ).toEqual(["Cluster", "Osd:osd.3"]);
+
+    const clusterRow: HTMLElement = rows[0]!;
+    expect(clusterRow).toHaveTextContent("ceph-prod");
+    expect(
+      within(clusterRow).getAllByTestId("ceph-pg-degraded-dialog-reason")[0],
+    ).toHaveTextContent("12 placement groups degraded");
+    expect(
+      within(clusterRow).getByTestId("ceph-pg-degraded-dialog-fact"),
+    ).toHaveTextContent("Placement Groups:224");
+    expect(
+      within(clusterRow).getByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toHaveTextContent("Ceph is copying the missing data back.");
+    expect(
+      within(clusterRow).getByTestId("ceph-pg-degraded-dialog-message"),
+    ).toHaveTextContent("4 recovering, 8 backfill_wait");
+
+    // The OSD that is down: why it is listed, and a step from its page.
+    const osdRow: HTMLElement = rows[1]!;
+    expect(osdRow).toHaveTextContent("osd.3");
+    expect(
+      within(osdRow).getByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toHaveTextContent(
+      "Its placement groups are missing the copies it holds until it is back, or until Ceph copies them to other OSDs.",
+    );
+    expect(
+      within(osdRow).getByTestId("ceph-pg-degraded-dialog-view"),
+    ).toHaveAttribute("href", `${BASE}/osds/osd.3`);
+  });
+
+  test("on such a Ceph, Undersized opens the same way, its own count first", async () => {
+    luminousCluster({
+      total: 224,
+      active: 224,
+      clean: 208,
+      degraded: 12,
+      undersized: 4,
+      backfill_toofull: 2,
+    });
+    await openOverview();
+
+    fireEvent.click(screen.getByRole("button", { name: /Undersized PGs/ }));
+    await settle();
+
+    const dialog: HTMLElement = screen.getByTestId("ceph-pg-undersized-dialog");
+    expect(
+      screen.getByText(
+        "An undersized placement group has fewer copies than its pool keeps. This Ceph counts them for the whole cluster only, so which pools hold them is not known.",
+      ),
+    ).toBeInTheDocument();
+    const clusterRow: HTMLElement = within(dialog).getAllByTestId(
+      "ceph-pg-undersized-dialog-item",
+    )[0]!;
+    const reasons: Array<string> = within(clusterRow)
+      .getAllByTestId("ceph-pg-undersized-dialog-reason")
+      .map((reason: HTMLElement): string => {
+        return reason.textContent || "";
+      });
+    expect(reasons.slice(0, 2)).toEqual([
+      "4 placement groups undersized",
+      "12 placement groups degraded",
+    ]);
+    expect(
+      within(clusterRow).getByTestId("ceph-pg-undersized-dialog-explanation"),
+    ).toHaveTextContent(
+      "Ceph can't copy them back: an OSD it would copy to is too full.",
+    );
+  });
+
+  test("on such a Ceph, a reason that could not be read says so, and the OSDs that are down still show", async () => {
+    luminousCluster({ total: 224, active: 224, clean: 212, degraded: 12 });
+    mockFailingMetrics = new Set<string>(["ceph_pg_recovering"]);
+    await openOverview();
+
+    fireEvent.click(screen.getByRole("button", { name: /Degraded PGs/ }));
+    await settle();
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "ceph-pg-degraded-dialog-item",
+    );
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-key");
+      }),
+    ).toEqual(["Cluster", "Osd:osd.3"]);
+    expect(
+      within(rows[0]!).getByTestId("ceph-pg-degraded-dialog-explanation"),
+    ).toHaveTextContent("Couldn't read what Ceph is doing about them.");
+    expect(
+      within(rows[0]!).queryByTestId("ceph-pg-degraded-dialog-message"),
+    ).toBeNull();
+  });
+
+  test("on such a Ceph, a disconnected cluster's placement groups still open nothing", async () => {
+    luminousCluster({ total: 224, active: 224, clean: 212, degraded: 12 });
+    mockCluster = { ...mockCluster, otelCollectorStatus: "disconnected" };
+    await openOverview();
+
+    expect(
+      screen.queryAllByTestId("stacked-progress-bar-legend-button"),
+    ).toHaveLength(0);
+  });
+
+  test("a disconnected cluster's placement groups open nothing: its last picture is not the truth", async () => {
+    mockCluster = { ...CLUSTER, otelCollectorStatus: "disconnected" };
+    await openOverview();
+
+    expect(
+      screen.queryAllByTestId("stacked-progress-bar-legend-button"),
+    ).toHaveLength(0);
+  });
+
   test("the count chips open their lists", async () => {
     await openOverview();
 
@@ -649,21 +957,29 @@ describe("the OSDs list", () => {
     ).toHaveTextContent("Apply latency 150 ms");
   });
 
-  test("Used and latency are coloured at their alerts' lines", async () => {
+  test("Used is the shared storage bar, coloured at Ceph's ratios, and latency at its alert's line", async () => {
     await openList();
 
-    expect(within(rowOf("osd.5")).getByText(/\(96\.0%\)$/)).toHaveAttribute(
-      "data-tone",
-      "danger",
-    );
-    expect(within(rowOf("osd.0")).getByText(/\(40\.0%\)$/)).not.toHaveAttribute(
-      "data-tone",
-    );
-    expect(within(rowOf("osd.4")).getByText("150 / 160 ms")).toHaveAttribute(
+    // 96% is past the full ratio (95%): red; 40% is calm (#9646).
+    expect(
+      within(rowOf("osd.5")).getByTestId("storage-usage-fill"),
+    ).toHaveAttribute("data-level", "critical");
+    expect(
+      within(rowOf("osd.5")).getByTestId("storage-usage"),
+    ).toHaveTextContent("96%");
+    expect(
+      within(rowOf("osd.0")).getByTestId("storage-usage-fill"),
+    ).toHaveAttribute("data-level", "normal");
+    expect(
+      within(rowOf("osd.0")).getByTestId("storage-usage"),
+    ).toHaveTextContent("40%");
+    // No English-digit "used / total (x%)" text is left.
+    expect(within(rowOf("osd.5")).queryByText(/\(96\.0%\)$/)).toBeNull();
+    expect(within(rowOf("osd.4")).getByText("150 ms / 160 ms")).toHaveAttribute(
       "data-tone",
       "warning",
     );
-    expect(within(rowOf("osd.0")).getByText("4 / 5 ms")).not.toHaveAttribute(
+    expect(within(rowOf("osd.0")).getByText("4 ms / 5 ms")).not.toHaveAttribute(
       "data-tone",
     );
   });
@@ -688,10 +1004,12 @@ describe("the Pools list", () => {
     expect(
       within(cold).getByTestId("resource-status-reason"),
     ).toHaveTextContent("97% of its writable space used");
-    expect(within(cold).getByText("97.0%")).toHaveAttribute(
-      "data-tone",
-      "danger",
+    // STORED of STORED + MAX AVAIL, as the shared bar: red past 95%.
+    expect(within(cold).getByTestId("storage-usage-fill")).toHaveAttribute(
+      "data-level",
+      "critical",
     );
+    expect(within(cold).getByTestId("storage-usage")).toHaveTextContent("97%");
 
     const rbd: HTMLElement = rowOf("rbd");
     expect(within(rbd).getByText("Available")).toHaveAttribute(
@@ -702,7 +1020,11 @@ describe("the Pools list", () => {
       "12 placement groups degraded",
     );
     expect(within(rbd).getByText("116 of 128 clean")).toBeInTheDocument();
-    expect(within(rbd).getByText("30.0%")).not.toHaveAttribute("data-tone");
+    expect(within(rbd).getByTestId("storage-usage-fill")).toHaveAttribute(
+      "data-level",
+      "normal",
+    );
+    expect(within(rbd).getByTestId("storage-usage")).toHaveTextContent("30%");
 
     expect(within(rowOf("cephfs_data")).getByText("Available")).toHaveAttribute(
       "data-tone",
@@ -774,6 +1096,40 @@ describe("an OSD's page", () => {
       "This OSD",
     );
     expect(screen.queryByTestId("ceph-osd-tiles")).toBeNull();
+  });
+
+  /*
+   * "Down" in red beside the OSD's name said nothing of why it matters -
+   * still in the cluster, its data unreachable: that was Needs attention,
+   * under the tabs (#9594). Pressed, the status opens the same list.
+   */
+  test("its Down opens why: This OSD, still in the cluster, with no View", async () => {
+    await openOsd("osd.3");
+
+    const status: HTMLElement = screen.getByTestId("ceph-osd-hero-status");
+    expect(status.tagName).toBe("BUTTON");
+    expect(status).toHaveAttribute("aria-haspopup", "dialog");
+    fireEvent.click(status);
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "ceph-osd-hero-status-dialog-item",
+    );
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-key");
+      }),
+    ).toEqual(["Osd:osd.3"]);
+    expect(rows[0]!).toHaveAttribute("data-current", "true");
+    expect(
+      within(rows[0]!).getByTestId("ceph-osd-hero-status-dialog-name"),
+    ).toHaveTextContent("This OSD");
+    expect(rows[0]!).toHaveTextContent("Down, still in the cluster");
+    expect(
+      within(rows[0]!).queryByTestId("ceph-osd-hero-status-dialog-view"),
+    ).toBeNull();
+    expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      "What about this OSD is broken or needs a look.",
+    );
   });
 
   test("one past the full ratio: Up in red, its tiles at their lines, its chips and its details", async () => {
@@ -956,6 +1312,23 @@ describe("a pool's page", () => {
     expect(tiles).toHaveTextContent("300 GiB of 1000 GiB");
     expect(tiles).toHaveTextContent("128");
     expect(tiles).toHaveTextContent("12 not active + clean");
+  });
+
+  test("its amber Available opens why: This pool's degraded placement groups", async () => {
+    await openPool("1");
+
+    const status: HTMLElement = screen.getByTestId("ceph-pool-hero-status");
+    expect(status.tagName).toBe("BUTTON");
+    fireEvent.click(status);
+
+    const row: HTMLElement = screen.getByTestId(
+      "ceph-pool-hero-status-dialog-item",
+    );
+    expect(row).toHaveAttribute("data-key", "Pool:1");
+    expect(
+      within(row).getByTestId("ceph-pool-hero-status-dialog-name"),
+    ).toHaveTextContent("This pool");
+    expect(row).toHaveTextContent("12 placement groups degraded");
   });
 
   test("one past 95% of its writable space: Available in red", async () => {

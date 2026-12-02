@@ -7,48 +7,48 @@ export function getLlmBreadcrumbs(path: string): Array<Link> | undefined {
   const breadcrumpLinksMap: Dictionary<Link[]> = {
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Conversations",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_CONVERSATIONS, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Conversations",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_CONVERSATION_VIEW, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Conversations",
       "Conversation",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_ALERTS, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Alerts",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_USAGE, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Usage",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_CALLS, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Calls",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_BUDGETS, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Budgets",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_PRICING, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Pricing",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.LLM_CONNECT, [
       "Project",
-      "AI / LLM",
+      "LLM Observability",
       "Connect",
     ]),
   };

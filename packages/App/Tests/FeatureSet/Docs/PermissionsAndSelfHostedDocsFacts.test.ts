@@ -1,13 +1,17 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
+import { expectPushRepeatPastAcknowledgement } from "./PushRepeatPastAcknowledgement";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import Label from "Common/Models/DatabaseModels/Label";
 import Team from "Common/Models/DatabaseModels/Team";
+import TeamOwnerTeam from "Common/Models/DatabaseModels/TeamOwnerTeam";
+import TeamOwnerUser from "Common/Models/DatabaseModels/TeamOwnerUser";
 import TeamPermission from "Common/Models/DatabaseModels/TeamPermission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
 import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
+import { BUILT_IN_TEAM_OWNERS_MESSAGE } from "Common/Types/Team/BuiltInTeam";
 import AndroidNotificationChannel from "Common/Types/PushNotification/AndroidNotificationChannel";
 import PushNotificationLevel, {
   DEFAULT_PUSH_NOTIFICATION_LEVEL,
@@ -85,6 +89,9 @@ const SOURCES: Record<string, string> = {
   ingressConfig: "packages/Nginx/default.conf.template",
   environmentConfig: `${COMMON_SERVER}/EnvironmentConfig.ts`,
   projectService: `${COMMON_SERVER}/Services/ProjectService.ts`,
+  customRoleService: `${COMMON_SERVER}/Services/CustomRoleService.ts`,
+  teamsList: `${DASHBOARD}/Pages/Teams/Index.tsx`,
+  builtInTeamOwners: `${DASHBOARD}/Components/Team/BuiltInTeamOwners.ts`,
   pushService: `${COMMON_SERVER}/Services/PushNotificationService.ts`,
   pushRelay: "packages/App/FeatureSet/Notification/API/PushRelay.ts",
   receiptQueue: `${COMMON_SERVER}/Infrastructure/ExpoPushReceiptQueue.ts`,
@@ -138,6 +145,7 @@ const SOURCES: Record<string, string> = {
   statusPageEmailLogo: `${COMMON_SERVER}/Utils/StatusPage/StatusPageEmailLogo.ts`,
   statusPageCarriedLogo: `${COMMON_SERVER}/Utils/StatusPage/StatusPageCarriedLogo.ts`,
   emailCarriedLogos: `${COMMON_SERVER}/Utils/Mail/EmailCarriedLogos.ts`,
+  emailLogoImage: `${COMMON_SERVER}/Utils/Mail/EmailLogoImage.ts`,
   notificationMailService:
     "packages/App/FeatureSet/Notification/Services/MailService.ts",
   notificationIndex: "packages/App/FeatureSet/Notification/Index.ts",
@@ -202,7 +210,7 @@ const CONFIG_LINE: RegExp = /^([A-Z][A-Z0-9_]*)=(.*)$/;
  * the key it names, or else vapid.privateKey as it always was.
  */
 const VAPID_PRIVATE_KEY_FROM_SECRET_OR_VALUE: RegExp =
-  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *value: \{\{ \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n*$/;
+  /^ *\{\{- if \$vapidPrivateKeySecret \}\}\n *valueFrom:\n *secretKeyRef:\n *name: \{\{ \$vapidPrivateKeySecret \| quote \}\}\n *key: \{\{ include "oneuptime\.vapid\.privateKeyKey" \$ \| quote \}\}\n *\{\{- else \}\}\n *value: \{\{ include "oneuptime\.envValue" \$\.Values\.vapid\.privateKey \}\}\n *\{\{- end \}\}\n*$/;
 
 // "  services:" and each "  name:" under it, in a compose file.
 const COMPOSE_SERVICE: RegExp = /^ {2}([a-z0-9-]+):$/;
@@ -804,7 +812,7 @@ describe("Users, Teams & Permissions, against the dashboard and the server", () 
       new Set([
         "Basic > Labels",
         "Advanced > API Keys",
-        "Notifications > Notification Settings",
+        "Notifications > Notification Channels",
         "AI > AI Credits",
       ]),
     );
@@ -892,7 +900,7 @@ describe("Users, Teams & Permissions, against the dashboard and the server", () 
     );
     expect(
       PermissionScopeNarrowing.isNarrowedByAnyScope(
-        Permission.CreateProjectTeam,
+        Permission.CreateProjectLabel,
       ),
     ).toBe(false);
     expect(PermissionHelper.getTitle(Permission.CreateWorkflow)).toBe(
@@ -901,8 +909,8 @@ describe("Users, Teams & Permissions, against the dashboard and the server", () 
     expect(PermissionHelper.getTitle(Permission.EditWorkflow)).toBe(
       "Edit Workflow",
     );
-    expect(PermissionHelper.getTitle(Permission.CreateProjectTeam)).toBe(
-      "Create Team",
+    expect(PermissionHelper.getTitle(Permission.CreateProjectLabel)).toBe(
+      "Create Label",
     );
 
     expect(readSource("teamPermissionTable")).toContain(
@@ -913,13 +921,106 @@ describe("Users, Teams & Permissions, against the dashboard and the server", () 
     );
 
     expect(page).toContain(
-      "A single permission, added with **Add Permission**, is offered a scope wherever one narrows it, with only the answers that do: **Create Workflow** can be limited to the workflows a team owns, or to some labels, just as **Edit Workflow** can, while a permission on something everyone shares, such as **Create Team**, offers no scope, because none would narrow it.",
+      "A single permission, added with **Add Permission**, is offered a scope wherever one narrows it, with only the answers that do: **Create Workflow** can be limited to the workflows a team owns, or to some labels, just as **Edit Workflow** can, while a permission on something everyone shares, such as **Create Label**, offers no scope, because none would narrow it.",
     );
     expect(page).toContain(
       "A block is never limited to owned resources: it takes a permission away everywhere, or, with labels, from the resources carrying them.",
     );
     expect(page).toContain(
       "A global user override applies to every on-call policy, so adding or deleting one takes the override permission scoped to all resources in the project the same way;",
+    );
+  });
+
+  /*
+   * Issue #6561: a team has owners (TeamOwnerUser, TeamOwnerTeam), and six
+   * team permissions scoped to Owned reach the teams their holder, or the
+   * team holding them, owns (PermissionScopeNarrowing). The Team owners
+   * section is held to the lists, the owner tables and the server's words.
+   */
+  it("says a team has owners, and which team permissions Owned narrows to the teams you own", () => {
+    const narrowed: Array<[Permission, string]> = [
+      [Permission.CreateProjectTeam, "Create Team"],
+      [Permission.EditProjectTeam, "Edit Team"],
+      [Permission.DeleteProjectTeam, "Delete Team"],
+      [Permission.InviteProjectTeamMembers, "Invite New Members"],
+      [Permission.RemoveProjectTeamMembers, "Remove Team Members"],
+      [Permission.EditProjectTeamPermissions, "Edit Team Permissions"],
+    ];
+
+    for (const [permission, title] of narrowed) {
+      expect({
+        permission,
+        scopes: PermissionScopeNarrowing.getScopes(permission),
+      }).toEqual({
+        permission,
+        scopes: [PermissionScope.All, PermissionScope.Owned],
+      });
+      expect(PermissionHelper.getTitle(permission)).toBe(title);
+    }
+
+    const titles: Array<string> = narrowed.map(
+      ([, title]: [Permission, string]): string => {
+        return `**${title}**`;
+      },
+    );
+
+    expect(page).toContain(
+      `Six team permissions can be scoped to Owned: ${titles.slice(0, -1).join(", ")} and ${titles[titles.length - 1]}.`,
+    );
+
+    // Reading teams is never narrowed: a team is picked everywhere.
+    expect(
+      PermissionScopeNarrowing.isNarrowedByAnyScope(Permission.ReadProjectTeam),
+    ).toBe(false);
+    expect(page).toContain(
+      "Reading teams is never narrowed: a team is picked as an owner, an on-call responder and a recipient everywhere, so everyone who may read teams sees every team, who is in it and what it may do.",
+    );
+
+    // Owners are added and removed with Edit Team, and read with the team.
+    const writers: Array<Permission> = [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectTeam,
+    ];
+
+    for (const owners of [new TeamOwnerUser(), new TeamOwnerTeam()]) {
+      expect(owners.createRecordPermissions).toEqual(writers);
+      expect(owners.deleteRecordPermissions).toEqual(writers);
+      expect(owners.readRecordPermissions).toEqual(
+        new Team().readRecordPermissions,
+      );
+    }
+    expect(page).toContain(
+      "They are shown on the team's page and in the team list, and are added and removed with **Edit Team**. The **Owners** and **Admin** teams, which come with every project, have none.",
+    );
+    expect(BUILT_IN_TEAM_OWNERS_MESSAGE).toBe(
+      "This team comes with every project and can't have owners.",
+    );
+
+    /*
+     * Many teams at once (#6592): the team list's Bulk Actions, over the same
+     * two owner tables, skipping the teams that take no owners.
+     */
+    const teamsList: string = readSource("teamsList");
+    expect(teamsList).toContain("useBulkOwnerActions<Team>({");
+    expect(teamsList).toContain("ownerUserModelType: TeamOwnerUser,");
+    expect(teamsList).toContain("ownerTeamModelType: TeamOwnerTeam,");
+    expect(teamsList).toContain(
+      "getOwnersDisabledReason: getTeamOwnersDisabledReason,",
+    );
+    expect(readSource("builtInTeamOwners")).toContain(
+      "return team.isTeamEditable === false",
+    );
+    expect(page).toContain(
+      "To add or remove owners of several teams at once, select them in the team list and choose **Add Owner** or **Remove Owner** under **Bulk Actions**; **Owners** and **Admin** are skipped.",
+    );
+
+    // A custom role is given to any team, so it changes only over the whole project.
+    expect(readSource("customRoleService")).toContain(
+      "changing one needs Edit Team Permissions for the whole project, not only for the teams you own.",
+    );
+    expect(page).toContain(
+      "It never changes a custom role itself: a custom role can be given to any team, so changing one takes **Edit Team Permissions** for the whole project.",
     );
   });
 
@@ -1226,8 +1327,9 @@ describe("Push Notifications, against the server, the chart and the mobile app",
   it("sends through the relay without EXPO_ACCESS_TOKEN, and to Expo with it", () => {
     const service: string = readSource("pushService");
 
+    // The client's other option is the route of each request (#10720).
     expect(service).toContain(
-      "ExpoAccessToken ? { accessToken: ExpoAccessToken } : undefined",
+      "...(ExpoAccessToken ? { accessToken: ExpoAccessToken } : {}),",
     );
     expect(service).toContain("return Boolean(ExpoAccessToken);");
     expect(service).toContain(
@@ -1489,12 +1591,12 @@ describe("Push Notifications: critical on-call alerts, against the server and th
     );
   });
 
-  it("names the On-Call Rules page where the user settings menu shows it, and the levels as a rule's row draws them", () => {
+  it("names the How to Reach Me page where the user settings menu shows it, and the levels as a rule's row draws them", () => {
     expect(
       objectMenu(readSource("userSettingsSideMenu")).get(
         "Alerts & Notifications",
       ),
-    ).toContain("On-Call Rules");
+    ).toContain("How to Reach Me");
 
     const control: string = readSource("pushLevelControl");
 
@@ -1507,10 +1609,10 @@ describe("Push Notifications: critical on-call alerts, against the server and th
     );
 
     expect(page).toContain(
-      "Under **User Settings > On-Call Rules**, every rule that notifies a phone is set to Critical alert, the default, or Standard, which follows the phone's sound settings",
+      "Under **User Settings > How to Reach Me**, every rule that notifies a phone is set to Critical alert, the default, or Standard, which follows the phone's sound settings",
     );
     expect(page).toContain(
-      "- Check the on-call rule for that severity under **User Settings > On-Call Rules**: a push rule set to Standard follows the phone's sound settings",
+      "- Check the on-call rule for that severity under **User Settings > How to Reach Me**: a push rule set to Standard follows the phone's sound settings",
     );
   });
 
@@ -1908,6 +2010,19 @@ describe("Push Notifications: the alarm sound and repeating a page, against the 
     );
   });
 
+  /*
+   * A page that goes on after an acknowledgement - a page again, a page to
+   * observers, a person's page, a policy started by hand - repeats its push
+   * on too, until somebody it paged answers it or its record is resolved
+   * (#7840): the page says so, by the worker's rule.
+   */
+  it("says a page that goes on after an acknowledgement repeats until somebody it paged answers it, as the worker sends it", () => {
+    expectPushRepeatPastAcknowledgement({
+      page: page,
+      stopsLine: `The page is sent again at that interval, up to ${MAX_NOTIFICATION_REPEATS} more times, and stops as soon as the incident, alert or episode is acknowledged.`,
+    });
+  });
+
   it("names the field as the On-Call Rules form titles it on a new push rule, changed later from the rule's row", () => {
     const table: string = codeOf(readSource("onCallRulesTable"));
     const title: number = table.indexOf('title: "Repeat until acknowledged",');
@@ -1931,7 +2046,7 @@ describe("Push Notifications: the alarm sound and repeating a page, against the 
     );
 
     expect(page).toContain(
-      "Under **User Settings > On-Call Rules**, set **Repeat until acknowledged** when adding a push rule, or change it later on the rule's row",
+      "Under **User Settings > How to Reach Me**, set **Repeat until acknowledged** when adding a push rule, or change it later on the rule's row",
     );
   });
 });
@@ -2409,7 +2524,7 @@ describe("Architecture, against the compose file and the chart", () => {
     expect(
       textBetween(
         register,
-        "if (!IsBillingEnabled && !DisableInstanceCheckIn) {",
+        "if (!BILLING_ENABLED && !DISABLE_INSTANCE_CHECK_IN) {",
         'overrideFieldKey: "notifySelfHosted"',
       ),
     ).toContain("notifySelfHosted: true");
@@ -2422,11 +2537,21 @@ describe("Architecture, against the compose file and the chart", () => {
     ).toContain("defaultValue: true");
     expect(items[2]).toContain(`“${label}” ticked, as it is at first`);
 
-    // With the daily check-in off, the form offers no box and nothing is sent.
+    /*
+     * With the daily check-in off, the form offers no box and nothing is
+     * sent. Sign-up makes the call in one place for every account it makes
+     * or claims (registerSelfHostedDeploymentIfAsked, #9816).
+     */
+    const registration: string = textBetween(
+      readSource("signUpApi"),
+      "const registerSelfHostedDeploymentIfAsked",
+      "POST /forgot-password",
+    );
+
     expect(
       textBetween(
-        readSource("signUpApi"),
-        "if (\n          !IsBillingEnabled &&",
+        registration,
+        "if (\n      !IsBillingEnabled &&",
         'miscDataProps["notifySelfHosted"] === true',
       ),
     ).toContain("!DisableInstanceCheckIn &&");
@@ -2435,8 +2560,8 @@ describe("Architecture, against the compose file and the chart", () => {
     );
 
     const call: string = textBetween(
-      readSource("signUpApi"),
-      'miscDataProps["notifySelfHosted"] === true\n        ) {',
+      registration,
+      'miscDataProps["notifySelfHosted"] === true\n    ) {',
       "});",
     );
 
@@ -2510,12 +2635,18 @@ describe("Architecture, against the compose file and the chart", () => {
     ).toBe(true);
   });
 
-  it("says a logo you upload travels inside the email too, when it is a PNG, JPEG or GIF of up to 512 KB", () => {
+  /*
+   * #5459 carried a PNG, JPEG or GIF of up to 512 KB, and a status page's
+   * SVG, WebP or larger logo kept its address. Now a status page's logo of
+   * any of five types is made into an image for the email's header
+   * (EmailLogoImage), and the page says so.
+   */
+  it("says a logo you upload travels inside the email too: your own as a PNG, JPEG or GIF, a status page's as any of five types, made for the header", () => {
     expect(page).toContain(
-      "A logo you upload yourself, such as your own or a status page's, travels inside the email too when it is a PNG, JPEG or GIF of up to 512 KB.",
+      "A logo you upload yourself travels inside the email too: your own logo when it is a PNG, JPEG or GIF, and a status page's logo when it is a PNG, JPEG, GIF, WebP or SVG, which OneUptime makes into an image sized for the email's header.",
     );
 
-    // The types and the size the page names are the ones an email carries.
+    // An email carries the types every mail client draws, and no larger file than this.
     const carriedLogos: string = readSource("emailCarriedLogos");
 
     expect(carriedLogos).toContain(
@@ -2525,7 +2656,21 @@ describe("Architecture, against the compose file and the chart", () => {
       'CARRIED_LOGO_TYPES:ReadonlyArray<InlineImageMimeType>=["image/png","image/jpeg","image/gif",];',
     );
 
-    // Both logos are carried as every email goes out: the installation's own, and a status page's.
+    // The installation's own logo goes only when it is one of those types.
+    expect(readSource("emailBranding")).toContain(
+      "if (branding?.logoUrl && branding.isLogoEmailSafe === true) {",
+    );
+
+    // A status page's logo is made from exactly the five types the page names.
+    const logoImage: string = readSource("emailLogoImage")
+      .split(WHITESPACE)
+      .join("");
+
+    expect(logoImage).toContain(
+      'exportenumEmailLogoSourceType{Png="png",Jpeg="jpeg",Gif="gif",Webp="webp",Svg="svg",}',
+    );
+
+    // Both logos are carried as every email goes out, each made for the header that draws it.
     expect(readSource("notificationMailService")).toContain(
       "await EmailCarriedLogos.carry(",
     );
@@ -2535,14 +2680,27 @@ describe("Architecture, against the compose file and the chart", () => {
     expect(readSource("notificationIndex")).toContain(
       "return StatusPageCarriedLogo.readAddress(address);",
     );
-    expect(readSource("statusPageCarriedLogo")).toContain(
-      "return toCarriedLogo(logo?.file, STATUS_PAGE_LOGO_ATTACHMENT_NAME);",
+
+    const statusPageReader: string = readSource("statusPageCarriedLogo")
+      .split(WHITESPACE)
+      .join("");
+
+    expect(statusPageReader).toContain(
+      "awaitEmailLogoImage.carriedLogoOf({bytes:logo?.file,name:STATUS_PAGE_LOGO_ATTACHMENT_NAME,box:STATUS_PAGE_EMAIL_LOGO_BOX,",
+    );
+    expect(readSource("emailBranding").split(WHITESPACE).join("")).toContain(
+      "box:PRODUCT_EMAIL_LOGO_BOX,",
     );
   });
 
-  it("says any other image you upload is shown from your OneUptime URL, as the emails build it", () => {
+  it("says any other image you upload is shown from your OneUptime URL, as the emails build it, and so is an SVG logo whose words are text", () => {
     expect(page).toContain(
-      "Any other image you upload is shown from your OneUptime URL, which the people who read those emails need to be able to reach.",
+      "Any other image you upload is shown from your OneUptime URL, which the people who read those emails need to be able to reach, and so is a status page's SVG logo whose words are text rather than shapes.",
+    );
+
+    // An SVG that draws words is refused before anything is drawn: it keeps its address.
+    expect(readSource("emailLogoImage").split(WHITESPACE).join("")).toContain(
+      "if(sourceType===EmailLogoSourceType.Svg&&svgDrawsText(bytes)){returnEmailLogoImage.refused(label,EmailLogoOutcome.SvgWithText);}",
     );
 
     // The installation's own logo, on HOST; a status page's, on the host given.

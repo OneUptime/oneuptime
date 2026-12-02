@@ -1,8 +1,11 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import DashboardVMwareVirtualMachineListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardVMwareVirtualMachineListComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -23,6 +26,7 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 /*
  * The vcenter receiver's vcenter.vm.name IS the display name, so a
@@ -123,7 +127,7 @@ function toFiniteNumber(value: unknown): number | undefined {
 function formatPercent(value: unknown): string {
   const numeric: number | undefined = toFiniteNumber(value);
   if (numeric === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${numeric.toFixed(1)}%`;
 }
@@ -156,7 +160,7 @@ function getVirtualMachineRoute(r: VMwareResource): Route | undefined {
 }
 
 function getVirtualMachineDisplayName(r: VMwareResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
 function isTemplateRow(r: VMwareResource): boolean {
@@ -228,8 +232,8 @@ function renderPowerBadge(r: VMwareResource): ReactElement {
 function renderVirtualMachineRow(r: VMwareResource): ReactElement {
   const id: string = (r._id as string) || "";
   const name: string = getVirtualMachineDisplayName(r);
-  const hostName: string = (r.hostName as string) || "—";
-  const vcenterName: string = (r.vmwareVCenter?.name as string) || "—";
+  const hostName: string | undefined = r.hostName as string;
+  const vcenterName: string | undefined = r.vmwareVCenter?.name as string;
   const route: Route | undefined = getVirtualMachineRoute(r);
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -259,23 +263,32 @@ function renderVirtualMachineRow(r: VMwareResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
       <td className="px-3 py-2">{renderPowerBadge(r)}</td>
       <td className="px-3 py-2 text-xs text-gray-500">
-        {formatPercent(r.latestCpuPercent)}
+        {getValueOrQuietDash(formatPercent(r.latestCpuPercent), {
+          isSmall: true,
+        })}
       </td>
       <td className="px-3 py-2 text-xs text-gray-500">
-        {formatPercent(r.latestMemoryPercent)}
+        {getValueOrQuietDash(formatPercent(r.latestMemoryPercent), {
+          isSmall: true,
+        })}
       </td>
-      <td
+      <ResourceListNameCell
+        name={hostName}
         className="px-3 py-2 text-xs text-gray-500 truncate"
         title={placementTitle || undefined}
-      >
-        {hostName}
-      </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {vcenterName}
-      </td>
+      />
+      <ResourceListNameCell
+        name={vcenterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -294,9 +307,9 @@ function buildVirtualMachineTile(r: VMwareResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "Host", value: (r.hostName as string) || "—" },
-        { label: "Cluster", value: (r.clusterName as string) || "—" },
-        { label: "vCenter", value: (r.vmwareVCenter?.name as string) || "—" },
+        { label: "Host", value: r.hostName as string },
+        { label: "Cluster", value: r.clusterName as string },
+        { label: "vCenter", value: r.vmwareVCenter?.name as string },
         { label: "CPU", value: formatPercent(r.latestCpuPercent) },
         { label: "Memory", value: formatPercent(r.latestMemoryPercent) },
         { label: "Disk", value: formatPercent(r.latestDiskPercent) },
@@ -349,7 +362,10 @@ const DashboardVMwareVirtualMachineListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="vmware-resource"
       title={args.title}
-      pluralLabel="virtual machines"
+      countLabel={{
+        one: "{{count}} virtual machine",
+        other: "{{count}} virtual machines",
+      }}
       emptyMessage="No virtual machines found"
       emptyIcon={IconProp.Cube}
       columns={COLUMNS}

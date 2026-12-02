@@ -11,6 +11,7 @@ import React, {
   useState,
 } from "react";
 import Tooltip from "../Tooltip/Tooltip";
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import Icon from "../Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue, { TranslatableValue } from "../../Utils/Translation";
@@ -42,7 +43,16 @@ export interface ComponentProps {
   description?: string | ReactElement | undefined;
   error?: string | undefined;
   dataTestId?: string | undefined;
+  // In English, looked up here - unless isTooltipTranslated says.
   tooltip?: string | undefined;
+  /*
+   * The tooltip is in the reader's words already: why the switch is locked,
+   * as a permission check words it, or a sentence the page built around a
+   * value. Drawn as given, never looked up again (#8423): looked up again, a
+   * translation that is itself an English key reads as another word, as
+   * the Spanish "Red" (Network) read "Rojo".
+   */
+  isTooltipTranslated?: boolean | undefined;
   ariaLabelledby?: string | undefined;
   /*
    * The name of a switch with no title beside it - in a table row, or as the
@@ -50,6 +60,12 @@ export interface ComponentProps {
    * Ignored when there is a title or `ariaLabelledby`.
    */
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   /*
    * The switch's id, for a <label htmlFor> the page draws itself. One is
    * generated otherwise.
@@ -274,8 +290,12 @@ const Toggle: FunctionComponent<ComponentProps> = (
    */
   const title: TranslatableValue = translateValue(props.title);
   const description: TranslatableValue = translateValue(props.description);
-  const tooltip: string | undefined = translateString(props.tooltip);
-  const ariaLabel: string | undefined = translateString(props.ariaLabel);
+  const tooltip: string | undefined = props.isTooltipTranslated
+    ? props.tooltip
+    : translateString(props.tooltip);
+  const ariaLabel: string | undefined = props.isAriaLabelTranslated
+    ? props.ariaLabel
+    : translateString(props.ariaLabel);
 
   const hasTitle: boolean = Boolean(title);
   const hasDescription: boolean = Boolean(description);
@@ -310,10 +330,16 @@ const Toggle: FunctionComponent<ComponentProps> = (
     typeof props.title === "string" && props.title.trim()
       ? props.title
       : props.ariaLabel?.trim() || undefined;
+  // An aria label in the reader's words already goes in as it is.
+  const isHelpSubjectTranslated: boolean = Boolean(
+    props.isAriaLabelTranslated && helpSubject !== props.title,
+  );
 
   const helpButtonName: string = helpSubject
     ? translator.translateTemplate(TOGGLE_HELP_BUTTON_NAME_TEMPLATE, {
-        label: translatableTerm(helpSubject),
+        label: isHelpSubjectTranslated
+          ? helpSubject
+          : translatableTerm(helpSubject),
       })
     : translator.translateText(TOGGLE_HELP_BUTTON_FALLBACK_NAME) ||
       TOGGLE_HELP_BUTTON_FALLBACK_NAME;
@@ -423,6 +449,7 @@ const Toggle: FunctionComponent<ComponentProps> = (
                    */
                   <Tooltip
                     text={tooltip}
+                    isTextTranslated={true}
                     isShownOnPress={true}
                     isTriggerAlreadyDescribed={true}
                   >
@@ -467,7 +494,7 @@ const Toggle: FunctionComponent<ComponentProps> = (
                   hasTitle ? "" : "leading-6"
                 }`}
               >
-                {description}
+                {readAsWritten(description, translator.language)}
               </div>
             ) : (
               <></>
@@ -488,7 +515,7 @@ const Toggle: FunctionComponent<ComponentProps> = (
         <FieldError
           id={errorId}
           message={props.error}
-          className={`mt-1 text-sm text-red-400 ${
+          className={`mt-1 text-sm ${
             hasTitle || hasDescription ? "pl-14" : ""
           }`}
         />

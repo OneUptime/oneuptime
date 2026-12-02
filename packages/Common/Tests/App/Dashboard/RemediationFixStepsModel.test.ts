@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import {
+  getCommandTargetLabel,
   getRemediationFixFailedCount,
   getRemediationFixSentence,
   getRemediationFixStepKey,
@@ -62,6 +63,28 @@ function command(sequence: number, extra?: JSONObject): JSONObject {
     rollbackCommand: `kubectl rollout undo deployment/web-${sequence} -n web`,
     policyVerdict: AiRemediationCommandPolicyVerdict.RequiresApproval,
     ...(extra || {}),
+  };
+}
+
+// A command a resource AI agent runs: on a host, a Docker host, a database server.
+function resourceCommand(
+  sequence: number,
+  resourceType: string,
+  resourceName: string,
+): JSONObject {
+  return {
+    sequence,
+    stepType: RunbookStepType.ResourceCommand,
+    runnerId: "0193c0de-1111-4aaa-8bbb-000000000001",
+    runnerNameSnapshot: "Host AI agent",
+    resourceType,
+    resourceId: "0193c0de-3333-4aaa-8bbb-000000000003",
+    resourceNameSnapshot: resourceName,
+    command: "systemctl restart nginx",
+    timeoutInMs: 60000,
+    rationale: "nginx stopped answering after a config change.",
+    expectedEffect: "nginx answers again.",
+    policyVerdict: AiRemediationCommandPolicyVerdict.RequiresApproval,
   };
 }
 
@@ -170,11 +193,15 @@ describe("a fix still being worked out, or one that found nothing", () => {
         suggestionType: AutoRemediationSuggestionType.Runbook,
       }),
     );
+    /*
+     * With no reasoning it still opens: to say that no runbook ran and
+     * nobody was asked to approve one (issue #6436).
+     */
     expect(noRunbook[0]).toMatchObject({
       tone: "idle",
       title: "Found no runbook that applies",
       summary: null,
-      hasDetails: false,
+      hasDetails: true,
     });
   });
 
@@ -186,6 +213,9 @@ describe("a fix still being worked out, or one that found nothing", () => {
     expect(REMEDIATION_FIX_STEP_COPY.noSafeFix).not.toBe("No safe fix found");
     expect(REMEDIATION_FIX_STEP_COPY.noRunbook).not.toBe("No runbook applies");
     expect(REMEDIATION_FIX_STEP_COPY.waitingForApproval).not.toBe(
+      "Waiting for approval",
+    );
+    expect(REMEDIATION_FIX_STEP_COPY.waitingForSomeonesApproval).not.toBe(
       "Waiting for approval",
     );
     expect(REMEDIATION_FIX_STEP_COPY.cannotBeApproved).not.toBe(
@@ -225,6 +255,57 @@ describe("a fix that waits for the reader", () => {
       at: null,
       hasDetails: false,
     });
+  });
+
+  test("to a reader who may not approve it, it needs approval - never theirs - with the same mark", () => {
+    const suggestion: RemediationFixStepSuggestion = fix({
+      status: AutoRemediationSuggestionStatus.Suggested,
+      commandPlan: { commands: [command(1)] },
+    });
+
+    expect(
+      stepOf(
+        getRemediationFixSteps({ suggestion, mayApprove: false }),
+        "approval",
+      ),
+    ).toMatchObject({
+      tone: "attention",
+      title: "Needs approval",
+      summary: null,
+      hasDetails: false,
+    });
+    // Left out, or true: the reader's own, as before.
+    expect(
+      stepOf(
+        getRemediationFixSteps({ suggestion, mayApprove: true }),
+        "approval",
+      ).title,
+    ).toBe("Needs your approval");
+    expect(stepOf(stepsOf(suggestion), "approval").title).toBe(
+      "Needs your approval",
+    );
+  });
+
+  test("a plan nobody can approve says its approval is blocked, whoever reads it", () => {
+    const suggestion: RemediationFixStepSuggestion = fix({
+      status: AutoRemediationSuggestionStatus.Suggested,
+      commandPlan: {
+        commands: [
+          command(1, {
+            stepType: RunbookStepType.SSH,
+            runnerNameSnapshot: "ops-runner",
+            command: "systemctl restart web",
+          }),
+        ],
+      },
+    });
+
+    for (const mayApprove of [true, false]) {
+      expect(
+        stepOf(getRemediationFixSteps({ suggestion, mayApprove }), "approval")
+          .title,
+      ).toBe(REMEDIATION_FIX_STEP_COPY.cannotBeApproved);
+    }
   });
 
   test("a plan with nothing to say why still opens to its commands", () => {
@@ -656,7 +737,8 @@ describe("whether it recovered", () => {
     ).toMatchObject({
       tone: "live",
       title: "Watching for recovery…",
-      summary: "OneUptime checks for up to 10 minutes whether it recovers.",
+      summary:
+        "OneUptime checks for up to 10\u00A0minutes whether it recovers.",
       isSummaryWritten: false,
       at: null,
     });
@@ -664,7 +746,7 @@ describe("whether it recovered", () => {
       verified(AutoRemediationVerificationStatus.Pending, {
         verificationWindowMinutes: 1,
       }).summary,
-    ).toBe("OneUptime checks for up to 1 minute whether it recovers.");
+    ).toBe("OneUptime checks for up to 1\u00A0minute whether it recovers.");
     expect(verified(AutoRemediationVerificationStatus.Pending).summary).toBe(
       null,
     );
@@ -908,6 +990,42 @@ describe("the plan's sentence and the fix's failures", () => {
     ).toBe("Planned 3 commands on cluster prod-east and cluster prod-west");
   });
 
+  /*
+   * A resource command names its kind as the middle of a sentence says it,
+   * as a kubectl command's "cluster prod-east" does (#7862): never a
+   * label's "Host web-1", nor "Database server web-1".
+   */
+  test("names a resource command's place as a sentence says it", () => {
+    expect(
+      getRemediationFixSentence({
+        plan: plan([
+          resourceCommand(1, "Host", "web-1"),
+          resourceCommand(2, "Host", "web-1"),
+        ]) as never,
+        mcpPlan: null,
+      }),
+    ).toBe("Planned 2 commands on host web-1");
+    expect(
+      getRemediationFixSentence({
+        plan: plan([
+          resourceCommand(1, "Host", "web-1"),
+          resourceCommand(2, "DatabaseServer", "orders-db"),
+          resourceCommand(3, "DockerHost", "build-1"),
+        ]) as never,
+        mcpPlan: null,
+      }),
+    ).toBe(
+      "Planned 3 commands on host web-1, database server orders-db and Docker host build-1",
+    );
+    // A kind this build does not know is a resource.
+    expect(
+      getRemediationFixSentence({
+        plan: plan([resourceCommand(1, "Spaceship", "enterprise")]) as never,
+        mcpPlan: null,
+      }),
+    ).toBe("Planned 1 command on resource enterprise");
+  });
+
   test("nothing to say for a runbook, or a plan or list of changes with nothing in it", () => {
     expect(getRemediationFixSentence({ plan: null, mcpPlan: null })).toBe(null);
     expect(
@@ -1051,6 +1169,76 @@ describe("in the reader's language", () => {
     for (const title of titles) {
       expect(title).not.toMatch(/Planned|Approved|Ran|recover|Rolled/);
     }
+  });
+
+  /*
+   * A resource command's kind in the reader's words, as the middle of a
+   * sentence says it (#7862): "sur hôte web-1", never "sur Hôte web-1", and
+   * a database server never "Database server" in English. German keeps its
+   * nouns' capital.
+   */
+  test.each([
+    [
+      "fr",
+      "2 commandes prévues sur hôte web-1 et serveur de base de données orders-db",
+    ],
+    ["da", "Planlagde 2 kommandoer på vært web-1 og databaseserver orders-db"],
+    ["de", "2 Befehle auf Host web-1 und Datenbankserver orders-db geplant"],
+    [
+      "ru",
+      "Запланировано команд: 2 (хост web-1 и сервер баз данных orders-db)",
+    ],
+  ])(
+    "in %s, a resource command's place reads %s",
+    (language: string, expected: string) => {
+      const { translator } = translatorFor(language);
+
+      expect(
+        withoutIsolateMarks(
+          getRemediationFixSentence({
+            plan: {
+              commands: [
+                resourceCommand(1, "Host", "web-1"),
+                resourceCommand(2, "DatabaseServer", "orders-db"),
+              ],
+            } as never,
+            mcpPlan: null,
+            translator,
+          })!,
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  /*
+   * The kind goes in as a term for the middle of a sentence: worded with a
+   * label's capital, it still reads in lower case in the plan's sentence
+   * and on the command's row.
+   */
+  test("a kind worded with a label's capital reads lower case in the sentence and on the row", () => {
+    const { words } = translatorFor("fr");
+    const asLabel: Translator = createTranslator(
+      (text: string): string | undefined => {
+        return text === "host" ? "Hôte" : words[text];
+      },
+      "fr",
+    );
+
+    expect(
+      withoutIsolateMarks(
+        getRemediationFixSentence({
+          plan: { commands: [resourceCommand(1, "Host", "web-1")] } as never,
+          mcpPlan: null,
+          translator: asLabel,
+        })!,
+      ),
+    ).toBe("1 commande prévue sur hôte web-1");
+    expect(
+      getCommandTargetLabel(
+        resourceCommand(1, "Host", "web-1") as never,
+        asLabel,
+      ),
+    ).toBe("hôte web-1");
   });
 
   test("in Persian, each server is set apart, so the plan's list reads in its order right to left", () => {

@@ -6,13 +6,16 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import Query from "../../Types/Database/Query";
 import ObjectID from "../../../Types/ObjectID";
 import TelemetryExceptionService from "../../Services/TelemetryExceptionService";
+import AuditLogService from "../../Services/AuditLogService";
 import TelemetryExceptionActivityService, {
   TelemetryExceptionActivityEntry,
 } from "../../Services/TelemetryExceptionActivityService";
 import { TelemetryExceptionActivityType } from "../../../Models/DatabaseModels/TelemetryExceptionActivity";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import ModelPermission from "../../Types/Database/Permissions/Index";
-import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../Services/ExceptionInstanceService";
 import {
   DbJSONResponse,
   Results,
@@ -22,6 +25,14 @@ import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../../Types/JSON";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import logger from "../Logger";
+import {
+  ExceptionTakeIn,
+  ExceptionTakeInStatement,
+  NOTHING_TAKEN_IN,
+  getTakeBackStatement,
+  getTakeInStatement,
+  takeIn,
+} from "./ExceptionTakeIn";
 import { EntityManager } from "typeorm";
 
 /*
@@ -52,12 +63,36 @@ import { EntityManager } from "typeorm";
  * (getSurvivorSeenAfterUnmerge): its own occurrences keep its fingerprint in
  * ClickHouse, and each merged one keeps its own seen times.
  *
+ * What the survivor takes in is added up by ExceptionTakeIn, which the
+ * merge of two copies of one exception shares: when the two copies of a
+ * resource a race made twice merge, an exception both had becomes one the
+ * same way (ExceptionTwinMerge, in DuplicateRowMerge).
+ *
  * Only exceptions of one service merge, so the survivor's page, which reads
  * its occurrences by service, shows them all. Both need permission to edit
  * exceptions, checked on each row as an edit of it would be. Merging again
  * what is already merged into the survivor, or unmerging what is not merged,
  * changes nothing.
+ *
+ * Once a merge or an unmerge commits, the project's audit log gets one
+ * Update entry for each exception it moved, by the person who asked: what
+ * it was merged into before and after (recordInAuditLog). The statements
+ * here are raw SQL, so DatabaseService's audit hook never sees them.
  */
+
+// What the audit log's entries for one merge or unmerge write at once.
+const AUDIT_LOG_ENTRIES_AT_ONCE: number = 10;
+
+/*
+ * One exception a merge or an unmerge moved: the exception it was merged
+ * into before and after, null for none.
+ */
+export interface ExceptionMergedIntoChange {
+  projectId: string;
+  telemetryExceptionId: string;
+  from: string | null;
+  to: string | null;
+}
 
 // The most exceptions one request merges.
 export const MAX_EXCEPTIONS_MERGED_AT_ONCE: number = 20;
@@ -203,6 +238,11 @@ interface LockedRow {
   primaryEntityId: string;
   fingerprint: string;
   mergedIntoId: string | null;
+  /*
+   * Set on a row that only keeps an exception's former fingerprint
+   * (TelemetryExceptionRekey, #10619): that exception's id.
+   */
+  formerFingerprintOfId: string | null;
   occuranceCount: number;
   firstSeenAt: Date | null;
   lastSeenAt: Date | null;
@@ -214,6 +254,7 @@ interface LockedRow {
 const ROW_COLUMNS: string = `"_id"::text AS "id", "projectId"::text AS "projectId",
   "primaryEntityId"::text AS "primaryEntityId", "fingerprint",
   "mergedIntoTelemetryExceptionId"::text AS "mergedIntoId",
+  "formerFingerprintOfTelemetryExceptionId"::text AS "formerFingerprintOfId",
   COALESCE("occuranceCount", 0)::int AS "occuranceCount",
   "firstSeenAt", "lastSeenAt", "firstSeenInRelease", "lastSeenInRelease",
   COALESCE("unhandled", false) AS "unhandled"`;
@@ -223,26 +264,6 @@ function sameId(
   b: string | null | undefined,
 ): boolean {
   return Boolean(a) && Boolean(b) && a!.toLowerCase() === b!.toLowerCase();
-}
-
-function earliest(a: Date | null, b: Date | null): Date | null {
-  if (!a) {
-    return b;
-  }
-  if (!b) {
-    return a;
-  }
-  return new Date(a).getTime() <= new Date(b).getTime() ? a : b;
-}
-
-function latest(a: Date | null, b: Date | null): Date | null {
-  if (!a) {
-    return b;
-  }
-  if (!b) {
-    return a;
-  }
-  return new Date(a).getTime() >= new Date(b).getTime() ? a : b;
 }
 
 export default class TelemetryExceptionMerge {
@@ -288,11 +309,37 @@ export default class TelemetryExceptionMerge {
         primaryEntityId: true,
         fingerprint: true,
         mergedIntoTelemetryExceptionId: true,
+        formerFingerprintOfTelemetryExceptionId: true,
+        // Which exception a scrub rule split it from, and the older of the two.
+        splitFromTelemetryExceptionId: true,
+        firstSeenAt: true,
       },
       limit: data.ids.length,
       skip: 0,
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * A row that only keeps an exception's former fingerprint (#10619) is part
+   * of that exception: never merged, unmerged or merged into on its own.
+   */
+  public static refuseFormerFingerprints(
+    rows: Array<{
+      formerFingerprintOfId?: string | null | undefined;
+      formerFingerprintOfTelemetryExceptionId?: ObjectID | null | undefined;
+    }>,
+  ): void {
+    for (const row of rows) {
+      if (
+        row.formerFingerprintOfId ||
+        row.formerFingerprintOfTelemetryExceptionId
+      ) {
+        throw new BadDataException(
+          "That is the former fingerprint of another exception, not an exception of its own.",
+        );
+      }
+    }
   }
 
   public static readIds(raw: unknown): Array<ObjectID> {
@@ -348,6 +395,9 @@ export default class TelemetryExceptionMerge {
         value: data.fingerprint,
       }} AND retentionDate >= now()`;
 
+      // One crash, counted once (ExceptionInstanceService, #9923).
+      statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
+
       const result: Results =
         await ExceptionInstanceService.executeQuery(statement);
       const response: DbJSONResponse = await result.json<{
@@ -387,6 +437,135 @@ export default class TelemetryExceptionMerge {
     );
 
     return rows || [];
+  }
+
+  /*
+   * MERGING A PAIR A SCRUB RULE SPLIT (#10618).
+   *
+   * Before #10434 a scrub rule that hid part of an exception found in logs
+   * split it: the rule's occurrences made an exception of their own. Ingest
+   * records the pair on the split one (splitFromTelemetryExceptionId), and
+   * its page offers to merge the two without OneUptime AI: this. The older
+   * of the two survives, its first seen being the real one - the one it was
+   * split from, nearly always - and the other is merged into it, by merge
+   * above, so both need permission to edit exceptions and the counts, seen
+   * times and Unmerge work as for any merge. Merged into another exception
+   * since, the one it was split from stands for that one. Only a person
+   * merges: nothing calls this but the request they make.
+   */
+  public static async mergeSplit(data: {
+    telemetryExceptionId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<ExceptionMergeResult> {
+    const splitId: string = data.telemetryExceptionId.toString();
+
+    const split: TelemetryException | undefined = (
+      await TelemetryExceptionMerge.readEditable({
+        ids: [data.telemetryExceptionId],
+        props: data.props,
+      })
+    ).find((exception: TelemetryException): boolean => {
+      return sameId(exception.id?.toString(), splitId);
+    });
+
+    if (!split) {
+      throw new NotAuthorizedException(
+        "You do not have permission to edit this exception, or it does not exist.",
+      );
+    }
+
+    if (!split.splitFromTelemetryExceptionId) {
+      throw new BadDataException(
+        "No scrub rule split this exception from another one.",
+      );
+    }
+
+    const splitFromId: string = split.splitFromTelemetryExceptionId.toString();
+    let other: TelemetryException | undefined = (
+      await TelemetryExceptionMerge.readEditable({
+        ids: [split.splitFromTelemetryExceptionId],
+        props: data.props,
+      })
+    )[0];
+
+    // Merged into this one already: nothing left to do.
+    if (
+      other &&
+      sameId(other.mergedIntoTelemetryExceptionId?.toString(), splitId)
+    ) {
+      return {
+        telemetryExceptionId: splitId,
+        merged: [
+          {
+            telemetryExceptionId: splitFromId,
+            outcome: ExceptionMergeOutcome.AlreadyMerged,
+          },
+        ],
+      };
+    }
+
+    // Merged into another one since: that one stands for it now.
+    if (other?.mergedIntoTelemetryExceptionId) {
+      other = (
+        await TelemetryExceptionMerge.readEditable({
+          ids: [other.mergedIntoTelemetryExceptionId],
+          props: data.props,
+        })
+      )[0];
+    }
+
+    if (!other || !other.id) {
+      throw new NotAuthorizedException(
+        "You do not have permission to edit the exception this one was split from, or it no longer exists.",
+      );
+    }
+
+    // Merged already, one way or the other: nothing left to do.
+    if (
+      sameId(
+        split.mergedIntoTelemetryExceptionId?.toString(),
+        other.id.toString(),
+      )
+    ) {
+      return {
+        telemetryExceptionId: other.id.toString(),
+        merged: [
+          {
+            telemetryExceptionId: splitId,
+            outcome: ExceptionMergeOutcome.AlreadyMerged,
+          },
+        ],
+      };
+    }
+
+    const survivor: TelemetryException = TelemetryExceptionMerge.olderOf(
+      other,
+      split,
+    );
+    const merged: TelemetryException = survivor === other ? split : other;
+
+    return TelemetryExceptionMerge.merge({
+      telemetryExceptionId: survivor.id!,
+      mergedTelemetryExceptionIds: [merged.id!],
+      props: data.props,
+    });
+  }
+
+  /*
+   * The older of an exception and the one a rule split from it, by first
+   * seen: the one it was split from when they were first seen at once, or
+   * either has no first seen.
+   */
+  public static olderOf<T extends Pick<TelemetryException, "firstSeenAt">>(
+    splitFrom: T,
+    split: T,
+  ): T {
+    const splitFromAt: number | null = time(splitFrom.firstSeenAt || null);
+    const splitAt: number | null = time(split.firstSeenAt || null);
+
+    return splitFromAt !== null && splitAt !== null && splitAt < splitFromAt
+      ? split
+      : splitFrom;
   }
 
   public static async merge(data: {
@@ -444,9 +623,14 @@ export default class TelemetryExceptionMerge {
       }
     }
 
+    // A row that only keeps another exception's former fingerprint is no exception to merge.
+    TelemetryExceptionMerge.refuseFormerFingerprints(editable);
+
     const userId: string | null = data.props.userId?.toString() || null;
     // What the merge did, for each exception's activity, once it commits.
     const activity: Array<TelemetryExceptionActivityEntry> = [];
+    // And for the audit log: every exception it moved, from where to where.
+    const mergedInto: Array<ExceptionMergedIntoChange> = [];
 
     const mergeResult: ExceptionMergeResult =
       await TelemetryExceptionService.executeTransaction(
@@ -467,6 +651,18 @@ export default class TelemetryExceptionMerge {
             throw new BadDataException("Exception not found");
           }
 
+          // Moved to a former fingerprint since it was read: refused the same way.
+          TelemetryExceptionMerge.refuseFormerFingerprints(
+            rows.filter((row: LockedRow): boolean => {
+              return (
+                sameId(row.id, survivorId) ||
+                mergedIds.some((id: string): boolean => {
+                  return sameId(row.id, id);
+                })
+              );
+            }),
+          );
+
           if (survivor.mergedIntoId) {
             throw new BadDataException(
               "This exception was merged into another one. Merge into that one instead.",
@@ -478,12 +674,8 @@ export default class TelemetryExceptionMerge {
             merged: [],
           };
 
-          let addedCount: number = 0;
-          let firstSeenAt: Date | null = null;
-          let lastSeenAt: Date | null = null;
-          let firstSeenInRelease: string = "";
-          let lastSeenInRelease: string = "";
-          let unhandled: boolean = false;
+          // What the survivor takes in, from every one merged now.
+          let takenIn: ExceptionTakeIn = NOTHING_TAKEN_IN;
 
           for (const mergedId of mergedIds) {
             const merged: LockedRow | undefined = rows.find(
@@ -534,26 +726,8 @@ export default class TelemetryExceptionMerge {
               0,
             );
 
-            addedCount += merged.occuranceCount;
-            firstSeenAt = earliest(firstSeenAt, merged.firstSeenAt);
-
-            if (
-              merged.firstSeenInRelease &&
-              sameDate(firstSeenAt, merged.firstSeenAt)
-            ) {
-              firstSeenInRelease = merged.firstSeenInRelease;
-            }
-
-            lastSeenAt = latest(lastSeenAt, merged.lastSeenAt);
-
-            if (
-              merged.lastSeenInRelease &&
-              sameDate(lastSeenAt, merged.lastSeenAt)
-            ) {
-              lastSeenInRelease = merged.lastSeenInRelease;
-            }
-
-            unhandled = unhandled || merged.unhandled;
+            // Its whole count: its own, and its members' that come along.
+            takenIn = takeIn(takenIn, merged);
 
             await manager.query(
               `UPDATE "TelemetryException" SET "mergedIntoTelemetryExceptionId" = $1, "mergedAt" = now(), "mergedByUserId" = $2, "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $3), "updatedAt" = now() WHERE "_id" = $4`,
@@ -583,12 +757,29 @@ export default class TelemetryExceptionMerge {
               relatedTelemetryExceptionId: merged.id,
             });
 
-            for (const moved of [merged, ...members]) {
+            /*
+             * A member that only keeps an exception's former fingerprint
+             * moves with it, unseen: it is part of that exception, not one
+             * anybody merged.
+             */
+            for (const moved of [
+              merged,
+              ...members.filter((member: LockedRow): boolean => {
+                return !member.formerFingerprintOfId;
+              }),
+            ]) {
               activity.push({
                 projectId: new ObjectID(moved.projectId),
                 telemetryExceptionId: new ObjectID(moved.id),
                 activityType: TelemetryExceptionActivityType.MergedInto,
                 relatedTelemetryExceptionId: survivor.id,
+              });
+
+              mergedInto.push({
+                projectId: moved.projectId,
+                telemetryExceptionId: moved.id,
+                from: moved.mergedIntoId,
+                to: survivor.id,
               });
             }
           }
@@ -600,29 +791,15 @@ export default class TelemetryExceptionMerge {
               },
             )
           ) {
+            const takeInStatement: ExceptionTakeInStatement =
+              getTakeInStatement({
+                exceptionId: survivor.id,
+                takenIn: takenIn,
+              });
+
             await manager.query(
-              `UPDATE "TelemetryException" SET
-              "occuranceCount" = COALESCE("occuranceCount", 0) + $1,
-              "firstSeenInRelease" = CASE
-                WHEN $2::text <> '' AND ("firstSeenAt" IS NULL OR $3::timestamptz < "firstSeenAt") THEN $2::text
-                ELSE "firstSeenInRelease" END,
-              "lastSeenInRelease" = CASE
-                WHEN $4::text <> '' AND ("lastSeenAt" IS NULL OR $5::timestamptz > "lastSeenAt") THEN $4::text
-                ELSE "lastSeenInRelease" END,
-              "firstSeenAt" = LEAST("firstSeenAt", $3::timestamptz),
-              "lastSeenAt" = GREATEST("lastSeenAt", $5::timestamptz),
-              "unhandled" = COALESCE("unhandled", false) OR $6::boolean,
-              "updatedAt" = now()
-            WHERE "_id" = $7`,
-              [
-                addedCount,
-                firstSeenInRelease,
-                firstSeenAt,
-                lastSeenInRelease,
-                lastSeenAt,
-                unhandled,
-                survivor.id,
-              ],
+              takeInStatement.query,
+              takeInStatement.parameters,
             );
           }
 
@@ -652,6 +829,11 @@ export default class TelemetryExceptionMerge {
       actor: TelemetryExceptionActivityService.getActor(data.props),
     });
 
+    await TelemetryExceptionMerge.recordInAuditLog({
+      changes: mergedInto,
+      props: data.props,
+    });
+
     return mergeResult;
   }
 
@@ -676,6 +858,9 @@ export default class TelemetryExceptionMerge {
         "You do not have permission to edit this exception, or it does not exist.",
       );
     }
+
+    // A former fingerprint is part of its exception: it comes back with it, never alone.
+    TelemetryExceptionMerge.refuseFormerFingerprints([merged]);
 
     const survivorId: ObjectID | undefined =
       merged.mergedIntoTelemetryExceptionId || undefined;
@@ -705,6 +890,8 @@ export default class TelemetryExceptionMerge {
 
     // The project of the exception unmerged, as its locked row holds it.
     let unmergedProjectId: string | null = null as string | null;
+    // What it was merged into, as its locked row held it.
+    let unmergedFrom: string | null = null as string | null;
 
     /*
      * When the survivor's own occurrences were seen, read before the rows
@@ -722,11 +909,19 @@ export default class TelemetryExceptionMerge {
     const unmergeResult: ExceptionUnmergeResult =
       await TelemetryExceptionService.executeTransaction(
         async (manager: EntityManager): Promise<ExceptionUnmergeResult> => {
-          // The two, and the survivor's other merged ones.
+          /*
+           * The two, the survivor's other merged ones, and the rows that
+           * keep the unmerged one's former fingerprints (#10619), wherever
+           * they are merged now.
+           */
           const rows: Array<LockedRow> = await TelemetryExceptionMerge.lockRows(
             manager,
-            `("_id" = ANY($1::uuid[]) OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[]))`,
-            [[mergedId, survivorId.toString()], [survivorId.toString()]],
+            `("_id" = ANY($1::uuid[]) OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[]) OR "formerFingerprintOfTelemetryExceptionId" = ANY($3::uuid[]))`,
+            [
+              [mergedId, survivorId.toString()],
+              [survivorId.toString()],
+              [mergedId],
+            ],
           );
 
           const lockedMerged: LockedRow | undefined = rows.find(
@@ -744,6 +939,34 @@ export default class TelemetryExceptionMerge {
             };
           }
 
+          /*
+           * Its former fingerprints, merged where it is: part of it, so they
+           * leave with it - their counts and seen times too.
+           */
+          const formerFingerprints: Array<LockedRow> = rows.filter(
+            (row: LockedRow): boolean => {
+              return (
+                sameId(row.formerFingerprintOfId, lockedMerged.id) &&
+                sameId(row.mergedIntoId, lockedMerged.mergedIntoId)
+              );
+            },
+          );
+          const leaving: Array<LockedRow> = [
+            lockedMerged,
+            ...formerFingerprints,
+          ];
+          const leavingCount: number = leaving.reduce(
+            (total: number, row: LockedRow): number => {
+              return total + row.occuranceCount;
+            },
+            0,
+          );
+          let leavingTogether: ExceptionTakeIn = NOTHING_TAKEN_IN;
+
+          for (const row of leaving) {
+            leavingTogether = takeIn(leavingTogether, row);
+          }
+
           const lockedSurvivor: LockedRow | undefined = sameId(
             lockedMerged.mergedIntoId,
             survivorId.toString(),
@@ -756,11 +979,18 @@ export default class TelemetryExceptionMerge {
           if (lockedSurvivor) {
             const seen: ExceptionSeen = getSurvivorSeenAfterUnmerge({
               survivor: lockedSurvivor,
-              merged: lockedMerged,
+              merged: {
+                firstSeenAt: leavingTogether.firstSeenAt,
+                lastSeenAt: leavingTogether.lastSeenAt,
+                firstSeenInRelease: leavingTogether.firstSeenInRelease || null,
+                lastSeenInRelease: leavingTogether.lastSeenInRelease || null,
+              },
               members: rows.filter((row: LockedRow): boolean => {
                 return (
                   sameId(row.mergedIntoId, lockedSurvivor.id) &&
-                  !sameId(row.id, lockedMerged.id)
+                  !leaving.some((leavingRow: LockedRow): boolean => {
+                    return sameId(leavingRow.id, row.id);
+                  })
                 );
               }),
               own: ownSeen,
@@ -769,7 +999,7 @@ export default class TelemetryExceptionMerge {
             await manager.query(
               `UPDATE "TelemetryException" SET "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $1), "firstSeenAt" = $3::timestamptz, "lastSeenAt" = $4::timestamptz, "firstSeenInRelease" = $5::text, "lastSeenInRelease" = $6::text, "updatedAt" = now() WHERE "_id" = $2`,
               [
-                lockedMerged.occuranceCount,
+                leavingCount,
                 lockedSurvivor.id,
                 seen.firstSeenAt,
                 seen.lastSeenAt,
@@ -779,9 +1009,15 @@ export default class TelemetryExceptionMerge {
             );
           } else {
             // Merged into another one meanwhile: its count is taken back off.
+            const takeBackStatement: ExceptionTakeInStatement =
+              getTakeBackStatement({
+                exceptionId: lockedMerged.mergedIntoId,
+                occuranceCount: leavingCount,
+              });
+
             await manager.query(
-              `UPDATE "TelemetryException" SET "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $1), "updatedAt" = now() WHERE "_id" = $2`,
-              [lockedMerged.occuranceCount, lockedMerged.mergedIntoId],
+              takeBackStatement.query,
+              takeBackStatement.parameters,
             );
           }
 
@@ -790,7 +1026,41 @@ export default class TelemetryExceptionMerge {
             [lockedMerged.id],
           );
 
+          /*
+           * Its former fingerprints are merged into it again, and what they
+           * counted while they were away is its own once more.
+           */
+          if (formerFingerprints.length > 0) {
+            await manager.query(
+              `UPDATE "TelemetryException" SET "mergedIntoTelemetryExceptionId" = $1, "updatedAt" = now() WHERE "_id" = ANY($2::uuid[])`,
+              [
+                lockedMerged.id,
+                formerFingerprints.map((row: LockedRow): string => {
+                  return row.id;
+                }),
+              ],
+            );
+
+            let cameBack: ExceptionTakeIn = NOTHING_TAKEN_IN;
+
+            for (const row of formerFingerprints) {
+              cameBack = takeIn(cameBack, row);
+            }
+
+            const takeInStatement: ExceptionTakeInStatement =
+              getTakeInStatement({
+                exceptionId: lockedMerged.id,
+                takenIn: cameBack,
+              });
+
+            await manager.query(
+              takeInStatement.query,
+              takeInStatement.parameters,
+            );
+          }
+
           unmergedProjectId = lockedMerged.projectId;
+          unmergedFrom = lockedMerged.mergedIntoId;
 
           return {
             telemetryExceptionId: lockedMerged.id,
@@ -837,14 +1107,86 @@ export default class TelemetryExceptionMerge {
       });
     }
 
+    if (
+      unmergeResult.outcome === ExceptionUnmergeOutcome.Unmerged &&
+      unmergedProjectId &&
+      unmergedFrom
+    ) {
+      await TelemetryExceptionMerge.recordInAuditLog({
+        changes: [
+          {
+            projectId: unmergedProjectId,
+            telemetryExceptionId: unmergeResult.telemetryExceptionId,
+            from: unmergedFrom,
+            to: null,
+          },
+        ],
+        props: data.props,
+      });
+    }
+
     return unmergeResult;
   }
-}
 
-function sameDate(a: Date | null, b: Date | null): boolean {
-  return (
-    Boolean(a) &&
-    Boolean(b) &&
-    new Date(a!).getTime() === new Date(b!).getTime()
-  );
+  /*
+   * The project's audit log, once a merge or an unmerge has committed: an
+   * Update entry for each exception it moved, by the person who asked (the
+   * request's props), with the exception it was merged into before and
+   * after - its id, or none. A merge enters each exception merged, and each
+   * one that came along with it; an unmerge, the one taken out.
+   *
+   * The statements above are raw SQL, so DatabaseService's audit hook never
+   * runs, and only OneUptime writes the column, so the audit defaults leave
+   * it out of every entry (AuditLogCoverage): includeColumns lets it into
+   * these, and only these. When it was merged and by whom are not recorded
+   * - the entry's own time and actor say both - and nor is anything the
+   * merge moved in the counts (occurrences, first and last seen), which stay
+   * OneUptime's own. The exception merged into gets no entry: nothing about
+   * it changed that a person sets, and its page lists what was merged into
+   * it, with who merged each.
+   *
+   * Like every audit write, it never fails the merge it records
+   * (AuditLogService).
+   */
+  public static async recordInAuditLog(data: {
+    changes: Array<ExceptionMergedIntoChange>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    for (
+      let start: number = 0;
+      start < data.changes.length;
+      start += AUDIT_LOG_ENTRIES_AT_ONCE
+    ) {
+      await Promise.all(
+        data.changes
+          .slice(start, start + AUDIT_LOG_ENTRIES_AT_ONCE)
+          .map(async (change: ExceptionMergedIntoChange): Promise<void> => {
+            const exceptionId: ObjectID = new ObjectID(
+              change.telemetryExceptionId,
+            );
+            const before: TelemetryException = new TelemetryException(
+              exceptionId,
+            );
+            before.projectId = new ObjectID(change.projectId);
+
+            if (change.from) {
+              before.mergedIntoTelemetryExceptionId = new ObjectID(change.from);
+            }
+
+            await AuditLogService.recordUpdate({
+              model: new TelemetryException(),
+              before,
+              updatedFields: {
+                mergedIntoTelemetryExceptionId: change.to
+                  ? new ObjectID(change.to)
+                  : null,
+              } as unknown as JSONObject,
+              itemId: exceptionId,
+              props: data.props,
+              includeColumns: ["mergedIntoTelemetryExceptionId"],
+            });
+          }),
+      );
+    }
+  }
 }

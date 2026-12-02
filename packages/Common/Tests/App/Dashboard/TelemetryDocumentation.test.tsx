@@ -352,6 +352,167 @@ describe("TelemetryDocumentation", () => {
     });
   });
 
+  /*
+   * SEND A TEST LOG (#7760): one command under the endpoint and the key in
+   * the logs guide's first step, to see them work before any app is set up.
+   * Folded to one line - the guide's own steps are the way most people go -
+   * and only where the step shows the OTLP endpoint and a Server key.
+   */
+  describe("a test log, in the logs guide's first step", () => {
+    // The guide step an element is in.
+    const firstStepOf: (element: HTMLElement) => HTMLElement = (
+      element: HTMLElement,
+    ): HTMLElement => {
+      return element.closest("div.relative") as HTMLElement;
+    };
+
+    const keyShown: () => Promise<void> = async (): Promise<void> => {
+      await waitFor(() => {
+        expect(document.body.textContent).toContain("secret-production");
+      });
+    };
+
+    /*
+     * The fold, once the guide holds the key: the picker draws the key it
+     * picked first and hands it to the guide after, in an effect, so the
+     * fold under it comes a moment after the key is on screen.
+     */
+    const testLogShown: () => Promise<HTMLElement> =
+      async (): Promise<HTMLElement> => {
+        return screen.findByTestId("telemetry-test-log");
+      };
+
+    test("is folded under the endpoint and the key, to one line that says what it is for", async () => {
+      renderGuide("logs");
+      await keyShown();
+
+      const fold: HTMLElement = await testLogShown();
+      const toggle: HTMLElement = screen.getByTestId(
+        "telemetry-test-log-toggle",
+      );
+
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(fold).toHaveTextContent("Send a test log");
+      expect(fold).toHaveTextContent(
+        "Check the endpoint and the key before you set up your app.",
+      );
+      expect(screen.queryByTestId("telemetry-test-log-body")).toBeNull();
+      // It sits in the first step, with the key it uses.
+      const firstStep: HTMLElement = screen
+        .getByText("Get Your Ingestion Credentials")
+        .closest("div.relative") as HTMLElement;
+      expect(within(firstStep).getByTestId("telemetry-test-log")).toBe(fold);
+    });
+
+    test("opened: the command, with the endpoint's logs address and the key the step shows, from oneuptime-test", async () => {
+      renderGuide("logs");
+      await keyShown();
+
+      fireEvent.click(
+        within(await testLogShown()).getByTestId("telemetry-test-log-toggle"),
+      );
+
+      const body: HTMLElement = screen.getByTestId("telemetry-test-log-body");
+
+      expect(screen.getByTestId("telemetry-test-log-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(screen.getByTestId("telemetry-test-log-toggle")).toHaveAttribute(
+        "aria-controls",
+        body.id,
+      );
+      expect(body).toHaveTextContent(
+        "Run this in a terminal. It sends one log from the service oneuptime-test, which you can delete afterwards.",
+      );
+      expect(within(body).getByText("oneuptime-test").tagName).toBe("CODE");
+
+      /*
+       * The OTLP endpoint the step's card shows - here a placeholder, with
+       * no server address known in a test - and its /v1/logs.
+       */
+      const command: string = body.textContent || "";
+      const endpoint: string =
+        within(firstStepOf(body)).getByText("OTLP Endpoint").nextElementSibling
+          ?.textContent || "";
+      expect(endpoint.length).toBeGreaterThan(0);
+      expect(command).toContain("curl -sS ");
+      expect(command).toContain(`"${endpoint}/v1/logs"`);
+      expect(command).toContain('-H "Content-Type: application/json"');
+      expect(command).toContain('-H "x-oneuptime-token: secret-production"');
+      expect(command).toContain('"stringValue":"oneuptime-test"');
+
+      // Folded again with one more press.
+      fireEvent.click(screen.getByTestId("telemetry-test-log-toggle"));
+      expect(screen.queryByTestId("telemetry-test-log-body")).toBeNull();
+    });
+
+    test.each(["FluentBit", "Fluentd"])(
+      "%s offers it too: its step shows the same endpoint and key",
+      async (method: string) => {
+        renderGuide("logs");
+        await keyShown();
+        pickMethod(method);
+
+        // The step's key picker reads the project's keys again.
+        expect(
+          await screen.findByTestId("telemetry-test-log"),
+        ).toBeInTheDocument();
+      },
+    );
+
+    test.each([
+      "metrics",
+      "traces",
+      "exceptions",
+      "profiles",
+    ] as Array<TelemetryType>)(
+      "the %s guide has none: the test sends a log",
+      async (type: TelemetryType) => {
+        renderGuide(type);
+        await keyShown();
+
+        expect(screen.queryByTestId("telemetry-test-log")).toBeNull();
+      },
+    );
+
+    test("another tool's endpoint has none: its step shows that tool's address, not OTLP", async () => {
+      renderGuide("logs");
+      await keyShown();
+
+      fireEvent.click(screen.getByTestId("compatible-ingest-loki"));
+
+      expect(screen.queryByTestId("telemetry-test-log")).toBeNull();
+    });
+
+    test("a browser guide has none: its key is taken only from a page of its origins", async () => {
+      renderGuide("logs");
+      await keyShown();
+
+      fireEvent.click(screen.getByRole("button", { name: "React" }));
+
+      expect(screen.queryByTestId("telemetry-test-log")).toBeNull();
+    });
+
+    test("a guide for a whole service has none: its wait is for that service", async () => {
+      render(
+        <MemoryRouter>
+          <TelemetryDocumentation telemetryType="logs" everySignal={true} />
+        </MemoryRouter>,
+      );
+      await keyShown();
+
+      expect(screen.queryByTestId("telemetry-test-log")).toBeNull();
+    });
+
+    test("with no key picked yet, there is nothing to send with", () => {
+      renderGuide("logs");
+
+      // Before the project's keys are read.
+      expect(screen.queryByTestId("telemetry-test-log")).toBeNull();
+    });
+  });
+
   describe("the log shippers", () => {
     test("FluentBit: one run step, on the host or in Docker Compose", () => {
       const container: HTMLElement = renderGuide("logs");
@@ -369,18 +530,39 @@ describe("TelemetryDocumentation", () => {
           return tab.textContent || "";
         }),
       ).toEqual(["On the host", "Docker Compose"]);
-      expect(container.textContent).toContain("fluent-bit -c fluent-bit.conf");
+      // The package's service, which runs as root and keeps its state (#8580).
+      expect(container.textContent).toContain(
+        "sudo cp fluent-bit.conf /etc/fluent-bit/fluent-bit.conf",
+      );
+      expect(container.textContent).toContain(
+        "sudo systemctl restart fluent-bit",
+      );
+      expect(container.textContent).not.toContain(
+        "fluent-bit -c fluent-bit.conf",
+      );
       expect(container.textContent).not.toContain("image: fluent/fluent-bit");
+      // The one file, with its place and its chunks kept, and its retries.
+      expect(container.textContent).toContain(
+        "DB           /var/lib/fluent-bit/tail.db",
+      );
+      expect(container.textContent).toContain("Retry_Limit  8640");
 
       fireEvent.click(tabs[1]!);
 
       expect(container.textContent).toContain("image: fluent/fluent-bit");
-      expect(container.textContent).not.toContain(
-        "fluent-bit -c fluent-bit.conf",
+      expect(container.textContent).toContain("restart: unless-stopped");
+      expect(container.textContent).toContain(
+        "fluent-bit-state:/var/lib/fluent-bit",
       );
+      expect(container.textContent).not.toContain("systemctl");
     });
 
-    test("Fluentd: one run step, on the host or in Docker Compose", () => {
+    /*
+     * The file differs between the host and Docker Compose - where the tail
+     * keeps its place (#8007) - so the file's step and the run step each
+     * offer both, and a pick in either switches both.
+     */
+    test("Fluentd: the file and the run step, on the host or in Docker Compose, switched together", () => {
       const container: HTMLElement = renderGuide("logs");
       pickMethod("Fluentd");
 
@@ -389,10 +571,90 @@ describe("TelemetryDocumentation", () => {
         "Create Fluentd Configuration",
         "Run Fluentd",
       ]);
-      expect(container.textContent).toContain("fluentd -c fluentd.conf");
+      expect(
+        screen.getAllByRole("tab").map((tab: HTMLElement): string => {
+          return tab.textContent || "";
+        }),
+      ).toEqual([
+        "On the host",
+        "Docker Compose",
+        "On the host",
+        "Docker Compose",
+      ]);
 
-      fireEvent.click(screen.getByRole("tab", { name: "Docker Compose" }));
+      const onTheHost: () => void = (): void => {
+        expect(container.textContent).toContain(
+          "pos_file /var/log/fluent/fluentd.pos",
+        );
+        expect(container.textContent).toContain(
+          "sudo cp fluentd.conf /etc/fluent/fluentd.conf",
+        );
+        expect(container.textContent).toContain(
+          "sudo systemctl restart fluentd",
+        );
+        // This host alone sends to it, and its batches stay on disk (#8243, #8242).
+        expect(container.textContent).toContain("bind 127.0.0.1");
+        expect(container.textContent).toContain(
+          "path /var/log/fluent/buffer/oneuptime",
+        );
+        expect(container.textContent).not.toContain("/fluentd/log/fluentd.pos");
+        expect(container.textContent).not.toContain("image: fluent/fluentd");
+      };
+      const inDockerCompose: () => void = (): void => {
+        expect(container.textContent).toContain(
+          "pos_file /fluentd/log/fluentd.pos",
+        );
+        expect(container.textContent).toContain("image: fluent/fluentd");
+        expect(container.textContent).toContain("user: root");
+        // Published to this host alone, root with one capability, and the batches in the volume.
+        expect(container.textContent).toContain('"127.0.0.1:24224:24224"');
+        expect(container.textContent).toContain("- DAC_OVERRIDE");
+        expect(container.textContent).toContain(
+          "path /fluentd/log/buffer/oneuptime",
+        );
+        expect(container.textContent).toContain("fluentd-state:/fluentd/log");
+        expect(container.textContent).toContain("restart: unless-stopped");
+        expect(container.textContent).not.toContain("bind 127.0.0.1");
+        expect(container.textContent).not.toContain(
+          "/var/log/fluent/fluentd.pos",
+        );
+        expect(container.textContent).not.toContain("systemctl");
+      };
+
+      // The host first, in both steps; the old foreground run is gone.
+      onTheHost();
       expect(container.textContent).not.toContain("fluentd -c fluentd.conf");
+
+      // Docker Compose in the run step switches the file too,
+      fireEvent.click(screen.getAllByRole("tab")[3]!);
+      inDockerCompose();
+      expect(
+        screen.getAllByRole("tab").map((tab: HTMLElement): string | null => {
+          return tab.getAttribute("aria-selected");
+        }),
+      ).toEqual(["false", "true", "false", "true"]);
+
+      // and the host in the file's step switches the run step back.
+      fireEvent.click(screen.getAllByRole("tab")[0]!);
+      onTheHost();
+      expect(
+        screen.getAllByRole("tab").map((tab: HTMLElement): string | null => {
+          return tab.getAttribute("aria-selected");
+        }),
+      ).toEqual(["true", "false", "true", "false"]);
+    });
+
+    test("Fluent Bit's run step is not switched by Fluentd's tabs", () => {
+      renderGuide("logs");
+      pickMethod("Fluentd");
+      fireEvent.click(screen.getAllByRole("tab")[1]!);
+      pickMethod("FluentBit");
+
+      expect(
+        screen.getAllByRole("tab").map((tab: HTMLElement): string | null => {
+          return tab.getAttribute("aria-selected");
+        }),
+      ).toEqual(["true", "false"]);
     });
 
     test("the log shippers have no Advanced section", () => {
@@ -431,7 +693,7 @@ describe("TelemetryDocumentation", () => {
 
       // Two real steps: installing the agent is not a numbered step of its own.
       expect(stepTitles()).toEqual([
-        "Turn On the Agent's Profiler",
+        "Turn On Profiling in the Agent",
         "Verify It Is Working",
       ]);
       expect(container.textContent).toContain("--set profiling.enabled=true");
@@ -467,7 +729,7 @@ describe("TelemetryDocumentation", () => {
       expect(stepTitles()).toEqual([
         "Get Your Ingestion Credentials",
         "Install Dependencies",
-        "Configure the Profiler",
+        "Configure the SDK",
         "Verify It Is Working",
       ]);
       expect(
@@ -700,5 +962,70 @@ describe("TelemetryDocumentation", () => {
         screen.queryByTestId("telemetry-framework-guides"),
       ).not.toBeInTheDocument();
     });
+  });
+
+  /*
+   * A step's title beside its number (the UI review of #6658 part 3): the
+   * title was one 36px line (leading-9), the number circle's height, so a
+   * title that wraps - "Ihre Ingestion-Zugangsdaten abrufen" in a phone's
+   * column - put its second line 36px under the first, a gap that read as
+   * two headings. One line is still as tall as the number; further lines
+   * come at the text's own line height. SetupGuideSteps does the same.
+   */
+  describe("a step's title beside its number", () => {
+    const SPACING_STEP: RegExp = /^\d+$/;
+
+    // Tailwind's spacing scale: 1 unit is 4px; "h-9" -> 36.
+    const pixelsOf: (classes: Array<string>, prefix: string) => number = (
+      classes: Array<string>,
+      prefix: string,
+    ): number => {
+      const found: string | undefined = classes.find(
+        (name: string): boolean => {
+          return (
+            name.startsWith(prefix) &&
+            SPACING_STEP.test(name.slice(prefix.length))
+          );
+        },
+      );
+
+      expect({ prefix, found: Boolean(found) }).toEqual({
+        prefix,
+        found: true,
+      });
+
+      return Number(found!.substring(prefix.length)) * 4;
+    };
+
+    test.each(["logs", "traces", "profiles"] as Array<TelemetryType>)(
+      "%s: one line is as tall as the number; a wrapped line is not 36px down",
+      (telemetryType: TelemetryType) => {
+        renderGuide(telemetryType);
+
+        const titles: Array<HTMLElement> = screen.getAllByRole("heading", {
+          level: 4,
+        });
+
+        expect(titles.length).toBeGreaterThan(1);
+
+        for (const title of titles) {
+          const classes: Array<string> = (title.getAttribute("class") || "")
+            .split(" ")
+            .filter(Boolean);
+          // The step's circle, in the column beside the title's.
+          const number: HTMLElement = title.parentElement!
+            .previousElementSibling!.firstElementChild as HTMLElement;
+          const numberClasses: Array<string> = (
+            number.getAttribute("class") || ""
+          ).split(" ");
+
+          expect(number.textContent).toMatch(/^\d+$/);
+          expect(
+            pixelsOf(classes, "py-") * 2 + pixelsOf(classes, "leading-"),
+          ).toBe(pixelsOf(numberClasses, "h-"));
+          expect(classes).not.toContain("leading-9");
+        }
+      },
+    );
   });
 });

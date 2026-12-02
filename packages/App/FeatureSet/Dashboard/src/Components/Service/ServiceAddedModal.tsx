@@ -46,6 +46,7 @@ const ServiceAddedModal: FunctionComponent<ComponentProps> = (
       title={translator.translateTemplate(SERVICE_ADDED_TITLE, {
         name: props.name,
       })}
+      isTitleTranslated={true}
       description={
         canCarryServiceName(props.name)
           ? SERVICE_ADDED_DESCRIPTION
@@ -62,6 +63,7 @@ const ServiceAddedModal: FunctionComponent<ComponentProps> = (
         return (
           <TelemetryDocumentation
             telemetryType="traces"
+            everySignal={true}
             serviceName={props.name}
             isBare={true}
           />

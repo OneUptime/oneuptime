@@ -49,7 +49,7 @@ JavaScript、Bash、SSH 和 kubectl 步驟 **絕不在 OneUptime Worker 上執�
 3. 正是這個 Runner（而且只有它）以不可分割的方式認領工作，在本機執行——Bash 和 kubectl 透過 `bash -c <script>`，JavaScript 在 `isolated-vm` 沙箱中，SSH 透過到機器的連線，每種都填入其引用的變數——並傳回結果。 任何全域 Runner 都可以認領帶有 `runsOnGlobalRunner` 的工作。
 4. Worker 以該結果繼續執行 Runbook。
 
-不再有 `RUNBOOK_BASH_ENABLED` 環境旗標。這些步驟在某個部署中能否運作，完全取決於專案中是否有已連線且開啟了 **執行操作手冊** 的 Runner。 JavaScript 步驟也可以在全域 Runner 上執行。
+不再有 `RUNBOOK_BASH_ENABLED` 環境旗標。這些步驟在某個部署中能否運作，完全取決於專案中是否有已連線且開啟了 **執行運行手冊** 的 Runner。 JavaScript 步驟也可以在全域 Runner 上執行。
 
 ## 輸出上限與逾時
 
@@ -58,6 +58,7 @@ JavaScript、Bash、SSH 和 kubectl 步驟 **絕不在 OneUptime Worker 上執�
 | 每個步驟的輸出 | **50 KB** 。更長的輸出會被截斷並加上標記。 | 每個自動步驟 |
 | 執行逾時 | 預設 **30 秒** | JavaScript、Bash、SSH 和 kubectl 步驟 |
 | 請求逾時 | 預設 **30 秒** | HTTP request 步驟 |
+| 每個請求的回應 | **10 MB** 。更大的回應不會被讀取，步驟會失敗。 | HTTP request 步驟 |
 | 認領逾時 | 預設 **2 分鐘** ：Worker 等待所選 Runner 認領工作、超過即判定失敗的時間 | JavaScript、Bash、SSH 和 kubectl 步驟 |
 | 逾時範圍 | **1 秒到 1 小時** | 每種逾時 |
 | 等待人員 | 無限制 | Manual 步驟和核准 |
@@ -86,7 +87,7 @@ Runbook 變數不在 `RunbookAdmin` 的範圍內，該角色只讀取變數，�
 
 ## 佇列與 Worker
 
-Runbook 執行在 `Runbook` BullMQ 佇列上進行。每個 Worker 處理程序最多同時執行 25 個執行；這個數字固定在程式碼中，不透過環境變數設定。
+運行手冊執行在 `Runbook` BullMQ 佇列上執行。每個 Worker 處理程序預設同時執行最多 25 個執行；設定 `RUNBOOK_CONCURRENCY` 可調高或調低該數量。
 
 透過 API 勾選手動步驟後，執行會重新加入佇列，從下一個步驟繼續。它會以 `Scheduled` 狀態等待，直到 Worker 再次認領，而佇列中的執行永遠不會因為等待而失敗。
 

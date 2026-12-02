@@ -1,4 +1,5 @@
 import useTranslateValue from "../../Utils/Translation";
+import { PRODUCT_TEXT_CLASS_NAME } from "../../Utils/ProductText";
 import Badge, { BadgeType } from "../Badge/Badge";
 import Icon from "../Icon/Icon";
 import UILink, { LinkAriaCurrent } from "../Link/Link";
@@ -17,16 +18,36 @@ import {
 } from "./SideMenuEntryState";
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
 import SideMenuRowListContext, { isRowListLink } from "./SideMenuRowPage";
+import { getCrumbTitle, getCrumbTitleEnglish } from "../Page/RecordNameInTrail";
 
 export interface ComponentProps {
   link: Link;
   activeRoute?: Link["to"] | undefined;
+  activeRoutes?: Array<Link["to"]> | undefined;
   showAlert?: undefined | boolean;
   showWarning?: undefined | boolean;
   badge?: undefined | number;
   badgeType?: BadgeType | undefined;
+  /*
+   * What the badge's count means, for a screen reader, in the reader's
+   * language already ("23 need attention"): the count itself is drawn for
+   * the eye only (Badge is aria-hidden), so without it the entry is read as
+   * its title alone.
+   */
+  badgeLabel?: undefined | string;
   icon?: undefined | IconProp;
   className?: undefined | string;
+  /*
+   * Optional uppercase sub-group heading drawn above this row inside a large
+   * section (e.g., grouping the Project Settings > AI pages so inbound vs
+   * outbound MCP and models vs activity read apart at a glance).
+   */
+  groupLabel?: undefined | string;
+  /*
+   * Optional short helper line under the title (never part of the row's
+   * title test id, so menu assertions still read the title alone).
+   */
+  subtitle?: undefined | string;
   subItemLink?: undefined | Link;
   subItemIcon?: undefined | IconProp;
 }
@@ -78,6 +99,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
     getSideMenuEntryCurrent({
       link: props.link,
       activeRoute: props.activeRoute,
+      activeRoutes: props.activeRoutes,
     }) || (isRowListLink(props.link, rowList) ? "true" : undefined);
   const isActive: boolean = mainCurrent !== undefined;
   const subItemCurrent: LinkAriaCurrent | undefined = props.subItemLink
@@ -85,24 +107,48 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
       (isRowListLink(props.subItemLink, rowList) ? "true" : undefined)
     : undefined;
   const isSubItemActive: boolean = subItemCurrent !== undefined;
-  const translatedTitle: string =
-    translateString(props.link.title) || props.link.title;
+  /*
+   * Looked up once, as a crumb's title is (getCrumbTitle): English is
+   * looked up here; a record's name (Link.isRecordName) and a title the
+   * page put in the reader's words already (Link.isTitleTranslated: the
+   * Admin Dashboard's t("sideMenu.…")) are drawn as given. Looked up again,
+   * a translation that is itself an English key read as another word
+   * (#8225).
+   */
+  const translatedTitle: string = getCrumbTitle(props.link, translateString);
   const translatedSubItemTitle: string | undefined = props.subItemLink
-    ? translateString(props.subItemLink.title) || props.subItemLink.title
+    ? getCrumbTitle(props.subItemLink, translateString)
     : undefined;
   const titleLanguage: string | undefined = getDrawnLanguage({
-    english: props.link.title,
+    english: getCrumbTitleEnglish(props.link),
     drawn: translatedTitle,
     language: language,
   });
   const subItemTitleLanguage: string | undefined = getDrawnLanguage({
-    english: props.subItemLink?.title,
+    english: props.subItemLink
+      ? getCrumbTitleEnglish(props.subItemLink)
+      : undefined,
     drawn: translatedSubItemTitle,
     language: language,
   });
 
+  const translatedGroupLabel: string | undefined = props.groupLabel
+    ? translateString(props.groupLabel) || props.groupLabel
+    : undefined;
+  const translatedSubtitle: string | undefined = props.subtitle
+    ? translateString(props.subtitle) || props.subtitle
+    : undefined;
+
   return (
     <>
+      {translatedGroupLabel && (
+        <div
+          className="px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-gray-500 first:pt-1"
+          data-testid="side-menu-group-label"
+        >
+          {translatedGroupLabel}
+        </div>
+      )}
       {/* Main Menu Item */}
       <UILink
         className={`
@@ -118,6 +164,7 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
           }
         `}
         to={props.link.to}
+        openInNewTab={props.link.openInNewTab}
         ariaCurrent={mainCurrent}
         onClick={() => {
           window.scrollTo({ top: 0, behavior: "smooth" });
@@ -169,20 +216,30 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
            * same anchor: tests and the side-menu harness read a row's title
            * from this test id.
            */}
-          <span
-            className={`min-w-0 ${getMenuWordsBreakClassName({
-              text: translatedTitle,
-              lang: titleLanguage,
-            })} transition-colors duration-150`}
-            data-testid={SIDE_MENU_ITEM_TITLE_TEST_ID}
-            lang={titleLanguage}
-          >
-            <HyphenatedWords
-              text={translatedTitle}
+          <div className="min-w-0 flex-1">
+            <span
+              className={`block min-w-0 ${getMenuWordsBreakClassName({
+                text: translatedTitle,
+                lang: titleLanguage,
+              })} transition-colors duration-150 ${PRODUCT_TEXT_CLASS_NAME}`}
+              data-testid={SIDE_MENU_ITEM_TITLE_TEST_ID}
               lang={titleLanguage}
-              rule={SIDE_MENU_LONG_WORDS}
-            />
-          </span>
+            >
+              <HyphenatedWords
+                text={translatedTitle}
+                lang={titleLanguage}
+                rule={SIDE_MENU_LONG_WORDS}
+              />
+            </span>
+            {translatedSubtitle && (
+              <span
+                className="mt-0.5 block text-xs font-normal leading-snug text-gray-500"
+                data-testid="side-menu-item-subtitle"
+              >
+                {translatedSubtitle}
+              </span>
+            )}
+          </div>
         </div>
 
         {/*
@@ -200,6 +257,11 @@ const SideMenuItem: FunctionComponent<ComponentProps> = (
           >
             {props.badge !== undefined && (
               <Badge badgeCount={props.badge} badgeType={props.badgeType} />
+            )}
+            {props.badge && props.badgeLabel ? (
+              <span className="sr-only">{props.badgeLabel}</span>
+            ) : (
+              <></>
             )}
             {props.showAlert && (
               <Icon icon={IconProp.Error} className="text-red-500 h-4 w-4" />

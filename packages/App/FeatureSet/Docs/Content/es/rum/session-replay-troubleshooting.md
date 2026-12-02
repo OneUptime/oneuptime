@@ -252,6 +252,9 @@ Cada línea lleva un `code` estable. Busca el tuyo aquí.
 | `session-ended-idle` | No pasó nada en la página durante 30 minutos, así que la sesión terminó — con la fecha de la última actividad, no del momento en que el grabador lo notó (`idleForMs` dice cuánto hace de eso). No se sube nada más, y las solicitudes a tu propio origen no llevan id de sesión, hasta que el usuario vuelve; una pestaña abierta sin nadie delante no inicia una sesión nueva cada media hora. |
 | `recording-paused-idle` | Nadie pulsó una tecla, hizo clic, movió el ratón, desplazó con la rueda ni tocó la página durante 5 minutos, así que la grabación se pausó (`idleForMs` dice cuánto tiempo había pasado). No se captura ni se sube nada, y las solicitudes a tu propio origen no llevan id de sesión, hasta que la siguiente entrada reanuda la misma sesión — consulta [Tiempo de inactividad](/docs/telemetry/session-replay#tiempo-de-inactividad). Normal en cualquier pestaña que se deja sola. |
 | `recording-resumed` | El usuario volvió mientras la grabación estaba en pausa, así que se reanudó en la misma sesión sobre una instantánea nueva (`pausedForMs` dice cuánto tiempo estuvo en pausa). El reproductor se salta el tramo intermedio. |
+| `recording-paused-page` | La página pausó la grabación con `OneUptimeReplay.pause()`. No se captura nada hasta que la página llame a `OneUptimeReplay.resume()`; la actividad del visitante mantiene abierta la sesión, pero no reanuda la grabación. Si esta página debe grabarse, busca dónde llama a `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | La página reanudó la grabación con `OneUptimeReplay.resume()`. La grabación continúa en la misma sesión con una instantánea nueva, o en una sesión nueva si la anterior terminó mientras estaba en pausa. |
+| `recording-paused-page-rule` | La política de reproducción de esta aplicación no graba esta página (**Grabar solo estas páginas** o **No grabar nunca estas páginas** en su página **Política de reproducción**), así que la grabación está en pausa y no se graba nada de la página ni de su dirección. La grabación continúa en la misma sesión en la siguiente página que la política graba. Si esta página debe grabarse, revisa esas dos listas. |
 | `session-rotated` | Empezó una sesión nueva (el usuario volvió tras 30 minutos de inactividad, la sesión llegó a 4 horas, `identify()` nombró a un usuario distinto del que tenía la sesión — `rotationReason: "identity-change"` — u otra pestaña del mismo visitante inició una antes — `rotationReason: "adopted"`). La grabación continúa con un id nuevo, se avisa a los oyentes de `onSessionChange`, y desde entonces las solicitudes a tu propio origen llevan el id nuevo. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` no es un array, así que se ignoraron todos los comandos en cola. Debe ser un array de entradas `[command, ...arguments]`. |
 | `command-queue-unknown-command` | No se reconoció el nombre de un comando en cola — comprueba la ortografía con la [API de JavaScript](/docs/telemetry/session-replay#api-de-javascript). |
@@ -284,6 +287,18 @@ Estos registran lo que tu propio código pidió al grabador. Sirven para confirm
 | `api-revoke-consent` | Se llamó a `revokeConsent()`. Se descartó todo lo que había en el búfer y se detuvo la subida; el grabador sigue funcionando solo en memoria, así que un `grantConsent()` posterior continúa con una sesión nueva. |
 | `api-stop` | Se llamó a `stop()`. Se subió el último fragmento y se selló la sesión; no se graba nada durante el resto de la vida de la página. |
 | `api-no-recorder` | Una de las llamadas anteriores se ejecutó sin ningún grabador activo — normalmente porque se ejecutó antes de que se cargara el artefacto del grabador. Mete en su lugar entradas `[command, ...arguments]` en `window.OneUptimeReplayQueue`, y se aplican en cuanto llega. |
+
+### Eventos de analítica de producto
+
+Estos vienen de los eventos que el grabador envía para la [Analítica de producto](/docs/rum/product-analytics#enviar-eventos-y-métricas), junto a la grabación.
+
+| code | qué significa |
+| --- | --- |
+| `analytics-started` | La aplicación tiene activados los eventos de analítica de producto, así que el grabador envía el inicio de cada sesión, sus vistas de página y tus llamadas a `track()` y `metric()`. `userPropertyKeys` dice cuántas propiedades de usuario conserva. |
+| `analytics-stopped` | El servidor no acepta los eventos de esta página, así que ya no se envía ninguno desde ella. `status` 204 significa que la aplicación los tiene desactivados, o tiene desactivada la Reproducción de sesiones, 403 que el origen de la página no está permitido, y 400 que este grabador envió un lote que el servidor no puede leer; `reason` dice cuál. |
+| `metric-analytics-off` | Se llamó a `metric()` mientras la aplicación tiene desactivados los eventos de analítica de producto. No se envió nada: actívalos en **Ajustes de analítica**. |
+| `metric-name-refused` | `metric()` recibió un nombre que no puede enviar. Un nombre empieza por una letra, solo tiene letras, dígitos, `_`, `.`, `-` y `/`, tiene 100 caracteres como máximo y no empieza por `oneuptime.`. |
+| `metric-value-refused` | `metric()` recibió un valor que no es un número finito. No se envió nada. |
 
 ## Ninguna solicitud en la pestaña Red
 
@@ -402,11 +417,11 @@ Abre las herramientas de desarrollo de tu navegador en la pestaña del panel (F1
 
 Las grabaciones de un portal hechas antes de que OneUptime cargara estos archivos durante la reproducción, las que mostraban la barra sin conexión en cada reproducción, ahora también se reproducen con ella oculta, siempre que la hoja de estilos que nombran se siga sirviendo: no hay que cambiar nada en una grabación.
 
-## La aplicación RUM dice «Desconectado»
+## La aplicación RUM dice «Sin tráfico reciente»
 
-La etiqueta de estado y **Visto por última vez** en la página de la aplicación informan de cuándo llegó por última vez telemetría para esa aplicación. La reproducción de sesiones cuenta: tanto un grabador que obtiene su política como un fragmento aceptado los actualizan, así que una aplicación instrumentada solo con el fragmento de código de reproducción se mantiene Conectado. En versiones anteriores solo lo hacía la telemetría RUM de OpenTelemetry, así que una aplicación solo con reproducción mostraba «Desconectado» con un Visto por última vez de hacía días mientras sus grabadores funcionaban perfectamente.
+La etiqueta de estado y **Visto por última vez** en la página de la aplicación informan de cuándo llegó por última vez telemetría para esa aplicación. La reproducción de sesiones cuenta: tanto un grabador que obtiene su política como un fragmento aceptado los actualizan, así que una aplicación instrumentada solo con el fragmento de código de reproducción muestra **Recibiendo datos** mientras la gente usa el sitio. En versiones anteriores solo lo hacía la telemetría RUM de OpenTelemetry, así que una aplicación solo con reproducción parecía inactiva, con un Visto por última vez de hacía días, mientras sus grabadores funcionaban perfectamente.
 
-Por tanto, «Conectado» significa que *algo* está informando — no que todo lo esté. Las páginas vistas, la tasa de errores, la duración p95 y los clientes vienen del SDK de OpenTelemetry para navegador, que se instala aparte; cuando marcan cero mientras llegan grabaciones, la página Vista general de la aplicación lo dice directamente.
+Por tanto, **Recibiendo datos** significa que *algo* está informando — no que todo lo esté. Las páginas vistas, la tasa de errores, la duración p95 y los clientes vienen del SDK de OpenTelemetry para navegador, que se instala aparte; cuando marcan cero mientras llegan grabaciones, la página Vista general de la aplicación lo dice directamente.
 
 ## La telemetría RUM va aparte
 

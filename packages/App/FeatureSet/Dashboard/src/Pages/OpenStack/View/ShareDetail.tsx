@@ -12,7 +12,11 @@ import React, { FunctionComponent, ReactElement } from "react";
 import GoldenMetricTile from "../../../Components/Infrastructure/GoldenMetricTile";
 import { formatOpenStackBytes } from "../../../Components/OpenStack/OpenStackResourceList";
 import OpenStackPartPage from "../../../Components/OpenStack/Part/OpenStackPartPage";
-import OpenStackServicePartOverview from "../../../Components/OpenStack/Part/OpenStackServicePartOverview";
+import OpenStackServicePartOverview, {
+  OpenStackServicePartWords,
+  getOpenStackServicePartAttention,
+} from "../../../Components/OpenStack/Part/OpenStackServicePartOverview";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import useOpenStackPart, {
   OpenStackPart,
 } from "../../../Components/OpenStack/Part/UseOpenStackPart";
@@ -33,14 +37,36 @@ const WHY_NOT_KNOWN: string = translationKey(
   "Nothing OneUptime reads says why a share failed. Run openstack share message list for this share, and check manila-share's log on the backend it was asked of.",
 );
 
+const WORDS: OpenStackServicePartWords = {
+  thisOne: translationKey("This share"),
+  attentionDescription: translationKey(
+    "What about this share is broken or needs a look.",
+  ),
+  openTitle: translationKey("Open on this share"),
+  openDescription: translationKey(
+    "Unresolved incidents and alerts about this share, incidents first.",
+  ),
+  alertsTitle: translationKey("Share alerts"),
+  alertsDescription: translationKey(
+    "The cloud's alerts that watch every share, this one included: each is one monitor on the cloud.",
+  ),
+  detailsDescription: translationKey("What Manila reports about this share."),
+};
+
 const OpenStackCloudShareDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const part: OpenStackPart = useOpenStackPart(OpenStackResourceKind.Share);
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getOpenStackServicePartAttention({
+    part: part,
+    words: WORDS,
+  });
 
   return (
     <OpenStackPartPage
       part={part}
+      hero={{ attention }}
       overview={(row: OpenStackResource): ReactElement => {
         const detailRows: Array<ResourcePartDetailRow> = [
           {
@@ -78,7 +104,9 @@ const OpenStackCloudShareDetail: FunctionComponent<
         detailRows.push({
           key: "zone",
           label: "Availability Zone",
-          value: row.availabilityZone ? <bdi>{row.availabilityZone}</bdi> : "—",
+          value: row.availabilityZone ? (
+            <bdi>{row.availabilityZone}</bdi>
+          ) : undefined,
           description:
             "The zone of the backend that holds it. A share with none never reached a backend.",
         });
@@ -123,7 +151,7 @@ const OpenStackCloudShareDetail: FunctionComponent<
                   </Link>
                 ),
               }
-            : { key: "project", label: "Project", value: "—" },
+            : { key: "project", label: "Project", value: undefined },
         );
         if (row.regionName) {
           detailRows.push({
@@ -142,23 +170,8 @@ const OpenStackCloudShareDetail: FunctionComponent<
             alertTemplateIds={OPENSTACK_SHARE_ALERT_TEMPLATE_IDS}
             detailRows={detailRows}
             whyNotKnown={WHY_NOT_KNOWN}
-            words={{
-              thisOne: translationKey("This share"),
-              attentionDescription: translationKey(
-                "What about this share is broken or needs a look.",
-              ),
-              openTitle: translationKey("Open on this share"),
-              openDescription: translationKey(
-                "Unresolved incidents and alerts about this share, incidents first.",
-              ),
-              alertsTitle: translationKey("Share alerts"),
-              alertsDescription: translationKey(
-                "The cloud's alerts that watch every share, this one included: each is one monitor on the cloud.",
-              ),
-              detailsDescription: translationKey(
-                "What Manila reports about this share.",
-              ),
-            }}
+            words={WORDS}
+            attention={attention}
             tiles={
               <>
                 <GoldenMetricTile
@@ -168,7 +181,7 @@ const OpenStackCloudShareDetail: FunctionComponent<
                   value={
                     row.diskCapacityBytes === null ||
                     row.diskCapacityBytes === undefined
-                      ? "—"
+                      ? undefined
                       : formatOpenStackBytes(row.diskCapacityBytes)
                   }
                   description="What this share holds room for, as Manila reports it. How much of that is used only its backend knows."
@@ -177,12 +190,10 @@ const OpenStackCloudShareDetail: FunctionComponent<
                   title="In state for"
                   icon={IconProp.Clock}
                   iconColor="slate"
-                  value={
-                    getOpenStackTimeInState(
-                      row,
-                      OneUptimeDate.getCurrentDate(),
-                    ) || "—"
-                  }
+                  value={getOpenStackTimeInState(
+                    row,
+                    OneUptimeDate.getCurrentDate(),
+                  )}
                   description="How long since OneUptime saw this share's status change. One already in this state when OneUptime first saw it counts from then."
                 />
               </>

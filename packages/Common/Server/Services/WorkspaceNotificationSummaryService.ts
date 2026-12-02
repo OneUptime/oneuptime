@@ -38,13 +38,39 @@ import WorkspaceMessagePayload, {
   WorkspacePayloadMarkdown,
 } from "../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceUtil from "../Utils/Workspace/Workspace";
+import MicrosoftTeamsUtil from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
+import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
+import WorkspaceProjectAuthToken, {
+  MicrosoftTeamsMiscData,
+  MicrosoftTeamsTeam,
+} from "../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import WorkspaceBase, {
+  WorkspaceChannel,
+  WorkspaceSendMessageResponse,
+  WorkspaceThread,
+} from "../Utils/Workspace/WorkspaceBase";
+import WorkspaceType, {
+  getWorkspaceTypeDisplayName,
+} from "../../Types/Workspace/WorkspaceType";
+import ColumnLength from "../../Types/Database/ColumnLength";
+import WorkspaceChannelNotFound from "../Utils/Workspace/WorkspaceChannelNotFound";
+import { WorkspaceSummaryTestChannel } from "../../Types/Workspace/NotificationSummary/WorkspaceSummaryTestChannel";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import URL from "../../Types/API/URL";
 import DatabaseConfig from "../DatabaseConfig";
 import NotificationRuleCondition, {
   NotificationRuleConditionCheckOn,
+  NotificationRuleConditionUtil,
+  NotificationRuleConditionValues,
 } from "../../Types/Workspace/NotificationRules/NotificationRuleCondition";
+import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import MonitorService from "./MonitorService";
+import WorkspaceRecordOwners, {
+  OwnedRecordKey,
+} from "../Utils/Workspace/WorkspaceRecordOwners";
+import NotificationRuleConditionIds from "../Utils/Workspace/NotificationRuleConditionIds";
 import FilterCondition from "../../Types/Filter/FilterCondition";
 import { WorkspaceNotificationRuleUtil } from "../../Types/Workspace/NotificationRules/NotificationRuleUtil";
 import IncidentNotificationRule from "../../Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
@@ -56,6 +82,11 @@ import WorkspaceSummaryScheduleUtil, {
   WorkspaceSummaryScheduleColumns,
   WorkspaceSummaryScheduleWrite,
 } from "../../Utils/Workspace/WorkspaceSummarySchedule";
+import WorkspaceSummarySetup, {
+  DEFAULT_LOOKBACK_DAYS,
+  LOOKBACK_DAYS_COLUMN,
+  WorkspaceSummaryNotSendableException,
+} from "../../Utils/Workspace/WorkspaceSummarySetup";
 import Timezone from "../../Types/Timezone";
 import User from "../../Models/DatabaseModels/User";
 import UserService from "./UserService";
@@ -161,6 +192,73 @@ export interface WorkspaceSummaryTimezoneBackfillResult {
 // How many summaries one pass of the backfill reads.
 const TIMEZONE_BACKFILL_BATCH_SIZE: number = 100;
 
+// How many monitors a summary reads the labels of in one query.
+const SUMMARY_READ_BATCH_SIZE: number = 500;
+
+/*
+ * What became of a summary in one of the channels it names (sendSummary):
+ * posted, with the message the workspace gave back, or not, with why in the
+ * workspace's own words.
+ */
+export interface WorkspaceSummaryChannelResult {
+  // The channel as the summary names it.
+  channelName: string;
+  isPosted: boolean;
+  // The channel's id in the workspace, once the workspace found it.
+  channelId?: string | undefined;
+  // The message posted in it.
+  threadId?: string | undefined;
+  // Why nothing was posted in it.
+  reason?: string | undefined;
+}
+
+// A failure the workspace gave no words for.
+const SEND_FAILED_REASON: string = "Failed to send message";
+
+// The end of a sentence, for reasons said one after another.
+const SENTENCE_END: RegExp = /[.!?]$/;
+
+// The # a Slack channel's name may be written with (SlackUtil.sendMessage).
+const SLACK_CHANNEL_PREFIX: RegExp = /^#/;
+
+// The # or ~ a Mattermost channel's name may be written with (findChannelByName).
+const MATTERMOST_CHANNEL_PREFIX: RegExp = /^[#~]/;
+
+// A Microsoft Teams team's id, as Microsoft Graph writes it: a GUID.
+const MICROSOFT_TEAMS_TEAM_ID: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/*
+ * Send Test Now's refusal when a channel did not get the test summary
+ * (testSummary). A BadDataException, so its message - each channel not
+ * posted in and why, in English - is what the API answers as before; the
+ * test route also answers `channels`, what became of the test in each
+ * channel, which the Dashboard lists in the reader's language
+ * (WorkspaceNotificationSummaryAPI).
+ */
+export class WorkspaceSummaryTestNotPostedException extends BadDataException {
+  public readonly channels: Array<WorkspaceSummaryTestChannel>;
+
+  public constructor(data: {
+    message: string;
+    channels: Array<WorkspaceSummaryTestChannel>;
+  }) {
+    super(data.message);
+    this.channels = data.channels;
+  }
+}
+
+/*
+ * The Microsoft Teams team a summary's channels are in, as Microsoft Graph
+ * knows it - or why there is none to post in.
+ */
+export interface MicrosoftTeamsTeamOfSummary {
+  // The team's id: what Microsoft Teams finds the channels by.
+  teamId?: string | undefined;
+  // Why no channel is posted in: no team named, or none of the name.
+  notPostedReason?: string | undefined;
+}
+
 export class Service extends DatabaseService<WorkspaceNotificationSummary> {
   public constructor() {
     super(WorkspaceNotificationSummary);
@@ -185,6 +283,46 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       string,
       unknown
     >;
+
+    /*
+     * A summary with no channel to post in, or nothing to include, could
+     * never be sent: refused, as the report worker would only skip it
+     * (WorkspaceSummarySetup). Channel names typed as one text are saved
+     * as the list they name. A Lookback Period that is not 1 to 365 whole
+     * days is refused in the field's words; text spelling one is saved as
+     * the number.
+     */
+    const setupProblem: string | null =
+      WorkspaceSummarySetup.normalizeWrite(data);
+
+    if (setupProblem) {
+      throw new BadDataException(setupProblem);
+    }
+
+    /*
+     * The people and teams its owners condition names are the project's
+     * own, as a notification rule's are (NotificationRuleConditionIds).
+     */
+    const projectId: ObjectID | undefined =
+      createBy.data.projectId || createBy.props.tenantId;
+
+    if (!createBy.props.isRoot && projectId) {
+      await NotificationRuleConditionIds.checkFilters({
+        projectId: projectId,
+        filters: data["filters"],
+      });
+    }
+
+    /*
+     * A summary created without a Lookback Period - through the API; the
+     * dashboard's form starts on 7 - covers the last 7 days, as the column
+     * defaults to and as a weekly summary does. It was refused as
+     * "numberOfDaysOfData is required".
+     */
+    if (data[LOOKBACK_DAYS_COLUMN] === undefined) {
+      data[LOOKBACK_DAYS_COLUMN] = DEFAULT_LOOKBACK_DAYS;
+    }
+
     const write: WorkspaceSummaryScheduleColumns = getScheduleColumns(data);
 
     const problem: string | null =
@@ -258,6 +396,46 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       string,
       unknown
     >;
+
+    /*
+     * As on create: channels and items it writes are never left empty, and
+     * a Lookback Period it writes is 1 to 365 whole days.
+     */
+    const setupProblem: string | null =
+      WorkspaceSummarySetup.normalizeWrite(data);
+
+    if (setupProblem) {
+      throw new BadDataException(setupProblem);
+    }
+
+    /*
+     * Conditions written again: the people and teams they name now are the
+     * project's own, but for those each summary named already
+     * (NotificationRuleConditionIds).
+     */
+    if (
+      !updateBy.props.isRoot &&
+      NotificationRuleConditionIds.namesCheckedIds(data["filters"])
+    ) {
+      const summariesWritten: Array<WorkspaceNotificationSummary> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          projectId: true,
+          filters: true,
+        });
+
+      for (const summary of summariesWritten) {
+        if (!summary.projectId) {
+          continue;
+        }
+
+        await NotificationRuleConditionIds.checkFilters({
+          projectId: summary.projectId,
+          filters: data["filters"],
+          keptIds: NotificationRuleConditionIds.getIdsNamed(summary.filters),
+        });
+      }
+    }
+
     const write: WorkspaceSummaryScheduleColumns = getScheduleColumns(data);
 
     if (!WorkspaceSummaryScheduleUtil.isRescheduleWrite(write)) {
@@ -515,6 +693,12 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     return timezones;
   }
 
+  /*
+   * Send Test Now: the summary, posted in its channels right away. It
+   * fails when a channel did not get it, saying which and why
+   * (getTestNotPostedMessage), so the dialog never says a summary was sent
+   * that a channel never got. Its Notification Logs name who sent it.
+   */
   @CaptureSpan()
   public async testSummary(data: {
     summaryId: ObjectID;
@@ -522,13 +706,36 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     testByUserId: ObjectID;
     props: DatabaseCommonInteractionProps;
   }): Promise<void> {
-    await this.sendSummary({ summaryId: data.summaryId, isTest: true });
+    await this.sendSummary({
+      summaryId: data.summaryId,
+      isTest: true,
+      testByUserId: data.testByUserId,
+    });
   }
 
+  /*
+   * Posts a summary in each channel it names, and writes one Notification
+   * Log per channel by what happened to it there: Success, or Error with
+   * the workspace's own words - a channel not found, a private one the bot
+   * is not in, a team the bot left, a project not connected.
+   *
+   * Each channel is posted in on its own (postSummaryInChannel), so what
+   * the workspace answers is that channel's: a channel is not matched to
+   * an answer by its name, which each workspace writes its own way (Slack
+   * without its #, Mattermost by its handle, Microsoft Teams as its team
+   * shows it), and a failure of a whole message - which names only its
+   * first channel (WorkspaceUtil.describePayloadDestination) - is the one
+   * channel's it was.
+   *
+   * A test (Send Test Now) fails when any channel did not get it. A
+   * scheduled send does not: see the end.
+   */
   @CaptureSpan()
   public async sendSummary(data: {
     summaryId: ObjectID;
     isTest?: boolean;
+    // Who sent a test, for its Notification Logs.
+    testByUserId?: ObjectID | undefined;
   }): Promise<void> {
     const summary: WorkspaceNotificationSummary | null = await this.findOneById(
       {
@@ -557,89 +764,700 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       throw new BadDataException("Summary not found");
     }
 
-    if (!summary.projectId) {
-      throw new BadDataException("Summary project ID not found");
-    }
+    /*
+     * Its channels as a list, however they were stored: the text the
+     * dashboard's edit form once saved them as was posted in letter by
+     * letter.
+     */
+    const channelNames: Array<string> = Service.getChannelNamesToPostIn({
+      workspaceType: summary.workspaceType,
+      channelNames: WorkspaceSummarySetup.readChannelNames(
+        summary.channelNames,
+      ),
+    });
 
-    if (!summary.channelNames || summary.channelNames.length === 0) {
-      throw new BadDataException("No channel names configured for summary");
-    }
+    /*
+     * A summary that cannot be sent as it is set up - no project, no
+     * channel, nothing to include - is not sent, and is said to be so: a
+     * scheduled send leaves an Error row in its Notification Logs, and
+     * the report worker, seeing this exception, leaves its next send moved
+     * on rather than trying it again every minute (#7116).
+     */
+    const setupProblem: string | null = WorkspaceSummarySetup.getSendProblem({
+      hasProject: Boolean(summary.projectId),
+      channelNames: channelNames,
+      summaryItems: WorkspaceSummarySetup.readSummaryItems(
+        summary.summaryItems,
+      ),
+    });
 
-    if (!summary.summaryItems || summary.summaryItems.length === 0) {
-      throw new BadDataException("No summary items selected");
+    if (setupProblem) {
+      if (!data.isTest) {
+        await this.logSummaryNotSendable({
+          summaryId: data.summaryId,
+          summary: summary,
+          reason: setupProblem,
+        });
+      }
+
+      throw new WorkspaceSummaryNotSendableException(setupProblem);
     }
 
     const messageBlocks: Array<WorkspaceMessageBlock> =
       await this.buildSummaryMessageBlocks({ summary });
 
-    const messagePayload: WorkspaceMessagePayload = {
-      _type: "WorkspaceMessagePayload",
-      channelNames: summary.channelNames,
-      channelIds: [],
-      messageBlocks: messageBlocks,
-      workspaceType: summary.workspaceType!,
+    const results: Array<WorkspaceSummaryChannelResult> = [];
+
+    /*
+     * What was thrown while a channel was posted in: not the workspace,
+     * whose failures it answers, but what is read before it is asked (the
+     * project's connection, whether the project is blocked) - the
+     * database. That channel's failure, said in its Notification Log; the
+     * channels after it are still posted in.
+     */
+    const thrownErrors: Array<unknown> = [];
+
+    /*
+     * The team its channels are in: a Mattermost team's id, as the form
+     * saves it, or the id of the Microsoft Teams team its Team Name names
+     * (getMicrosoftTeamsTeamOfSummary) - looked up once for all of its
+     * channels. A lookup that threw (the database) is each channel's
+     * failure, as a channel's send that threw is.
+     */
+    let teamOfChannels: MicrosoftTeamsTeamOfSummary = {
       teamId: summary.teamName || undefined,
     };
 
-    try {
-      await WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot({
-        projectId: summary.projectId,
-        messagePayloadsByWorkspace: [messagePayload],
-      });
-
-      // Log successful send
-      for (const channelName of summary.channelNames) {
-        await WorkspaceNotificationLogService.createWorkspaceLog(
-          {
-            projectId: summary.projectId!,
-            workspaceType: summary.workspaceType!,
-            channelName: channelName,
-            actionType: WorkspaceNotificationActionType.SendMessage,
-            status: WorkspaceNotificationStatus.Success,
-            statusMessage: data.isTest
-              ? "Test summary sent successfully"
-              : "Summary sent successfully",
-            message: `${summary.summaryType || ""} summary "${summary.name || "Untitled"}" sent to channel "${channelName}"`,
-          },
-          { isRoot: true },
+    if (summary.workspaceType === WorkspaceType.MicrosoftTeams) {
+      try {
+        teamOfChannels = await this.getMicrosoftTeamsTeamOfSummary(summary);
+      } catch (err) {
+        logger.error(
+          `Could not find the Microsoft Teams team of the workspace summary ${data.summaryId.toString()}.`,
         );
+        logger.error(err);
+
+        thrownErrors.push(err);
+
+        teamOfChannels = {
+          notPostedReason: WorkspaceBase.getSendErrorMessage(err),
+        };
       }
-    } catch (err) {
-      // Log failed send
-      for (const channelName of summary.channelNames) {
-        await WorkspaceNotificationLogService.createWorkspaceLog(
-          {
-            projectId: summary.projectId!,
-            workspaceType: summary.workspaceType!,
+    }
+
+    for (const channelName of channelNames) {
+      if (teamOfChannels.notPostedReason) {
+        results.push({
+          channelName: channelName,
+          isPosted: false,
+          reason: teamOfChannels.notPostedReason,
+        });
+
+        continue;
+      }
+
+      try {
+        results.push(
+          await this.postSummaryInChannel({
+            summary: summary,
             channelName: channelName,
-            actionType: WorkspaceNotificationActionType.SendMessage,
-            status: WorkspaceNotificationStatus.Error,
-            statusMessage: err instanceof Error ? err.message : "Unknown error",
-            message: `Failed to send ${summary.summaryType || ""} summary "${summary.name || "Untitled"}" to channel "${channelName}"`,
-          },
-          { isRoot: true },
-        ).catch((logErr: unknown) => {
-          logger.error(
-            "Failed to create workspace notification log for summary send failure",
-          );
-          logger.error(logErr);
+            messageBlocks: messageBlocks,
+            teamId: teamOfChannels.teamId,
+          }),
+        );
+      } catch (err) {
+        logger.error(
+          `Could not post a workspace summary in the channel ${channelName}.`,
+        );
+        logger.error(err);
+
+        thrownErrors.push(err);
+
+        results.push({
+          channelName: channelName,
+          isPosted: false,
+          reason: WorkspaceBase.getSendErrorMessage(err),
+        });
+      }
+    }
+
+    for (const result of results) {
+      await this.logSummaryInChannel({
+        summary: summary,
+        result: result,
+        isTest: Boolean(data.isTest),
+        testByUserId: data.testByUserId,
+      });
+    }
+
+    const isPostedSomewhere: boolean = results.some(
+      (result: WorkspaceSummaryChannelResult): boolean => {
+        return result.isPosted;
+      },
+    );
+
+    if (data.isTest) {
+      if (
+        results.some((result: WorkspaceSummaryChannelResult): boolean => {
+          return !result.isPosted;
+        })
+      ) {
+        throw new WorkspaceSummaryTestNotPostedException({
+          message: Service.getTestNotPostedMessage(results),
+          channels: Service.getTestChannels(results),
         });
       }
 
-      throw err; // Re-throw so caller knows it failed
+      return;
     }
 
-    if (!data.isTest) {
-      await this.updateOneById({
-        id: data.summaryId,
-        data: {
-          lastSentAt: OneUptimeDate.getCurrentDate(),
-        },
-        props: {
-          isRoot: true,
-        },
+    /*
+     * A scheduled send that a channel did not get does not fail: the
+     * report worker moved its next send on before it sent it, and a send
+     * that throws is put back to be sent again a minute later - which
+     * would post the summary again in every channel that did get it, each
+     * minute, until the broken one is fixed. The channel's Notification
+     * Log says what went wrong, and the summary is posted again at its
+     * next time.
+     *
+     * lastSentAt ("Last Sent") is when the summary last reached a channel:
+     * it moves when at least one channel got it, and stays as it was when
+     * none did, so the summaries list never says a summary went out that
+     * no one got.
+     *
+     * A send that reached no channel because something threw - the
+     * database, for a moment - throws, as every send that threw did: the
+     * worker sends it again a minute later, and no channel gets it twice.
+     */
+    if (!isPostedSomewhere) {
+      if (thrownErrors.length > 0) {
+        throw thrownErrors[0];
+      }
+
+      return;
+    }
+
+    await this.updateOneById({
+      id: data.summaryId,
+      data: {
+        lastSentAt: OneUptimeDate.getCurrentDate(),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * Posts the summary in one of its channels, as the project's bot, and
+   * says what became of it there. Throws what is thrown before the
+   * workspace is asked (sendSummary says it as that channel's failure).
+   */
+  private async postSummaryInChannel(data: {
+    summary: WorkspaceNotificationSummary;
+    channelName: string;
+    messageBlocks: Array<WorkspaceMessageBlock>;
+    /*
+     * The team its channels are in: a Microsoft Teams team's id, or a
+     * Mattermost team's id. Mattermost looks for the channels only in
+     * the team named, and for none in the default team first, then in
+     * the bot's other teams; a team that is not a Mattermost id names
+     * none (MattermostUtil.findChannelByName).
+     */
+    teamId: string | undefined;
+  }): Promise<WorkspaceSummaryChannelResult> {
+    const messagePayload: WorkspaceMessagePayload = {
+      _type: "WorkspaceMessagePayload",
+      channelNames: [data.channelName],
+      channelIds: [],
+      messageBlocks: data.messageBlocks,
+      workspaceType: data.summary.workspaceType!,
+      teamId: data.teamId,
+    };
+
+    const responses: Array<WorkspaceSendMessageResponse> =
+      await WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot({
+        projectId: data.summary.projectId!,
+        messagePayloadsByWorkspace: [messagePayload],
+      });
+
+    return Service.getChannelResult({
+      channelName: data.channelName,
+      workspaceType: data.summary.workspaceType!,
+      responses: responses,
+    });
+  }
+
+  /*
+   * The Microsoft Teams team a summary's channels are in. Its Team Name is
+   * typed as the form asks for it - the team's name, "Engineering Team" -
+   * while Microsoft Graph finds a team's channels by the team's id: the
+   * name is looked up among the teams of the project's connection
+   * (availableTeams, getMicrosoftTeamsTeamsNamed), whatever its case, and,
+   * when none is named so, among the teams read again from Graph - a team
+   * made since they were read. An id is taken as it is. Left empty, the
+   * team is the one the connection was saved with, if any, or its only
+   * team.
+   *
+   * Not looked up for a project that is blocked, not connected, or whose
+   * connection cannot post: each channel then says so, as WorkspaceUtil
+   * says it, and Graph is not asked.
+   */
+  public async getMicrosoftTeamsTeamOfSummary(
+    summary: WorkspaceNotificationSummary,
+  ): Promise<MicrosoftTeamsTeamOfSummary> {
+    const teamName: string = (summary.teamName || "").trim();
+    const projectId: ObjectID = summary.projectId!;
+
+    if (await BlockedProjectNotifications.isBlocked(projectId)) {
+      return { teamId: teamName || undefined };
+    }
+
+    const projectAuth: WorkspaceProjectAuthToken | null =
+      await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: projectId,
+        workspaceType: WorkspaceType.MicrosoftTeams,
+      });
+
+    if (!projectAuth || !projectAuth.authToken) {
+      return { teamId: teamName || undefined };
+    }
+
+    const miscData: MicrosoftTeamsMiscData = (projectAuth.miscData ||
+      {}) as MicrosoftTeamsMiscData;
+
+    let teams: Array<MicrosoftTeamsTeam> = Object.values(
+      miscData.availableTeams || {},
+    );
+
+    if (!teamName) {
+      const connectionTeamId: string =
+        typeof miscData.teamId === "string" ? miscData.teamId.trim() : "";
+
+      if (connectionTeamId) {
+        return { teamId: connectionTeamId };
+      }
+
+      const onlyTeam: MicrosoftTeamsTeam | undefined =
+        teams.length === 1 ? teams[0] : undefined;
+
+      if (onlyTeam?.id) {
+        return { teamId: onlyTeam.id };
+      }
+
+      return {
+        notPostedReason:
+          "This summary does not say which Microsoft Teams team its channels are in. Edit the summary and pick its team.",
+      };
+    }
+
+    let named: Array<MicrosoftTeamsTeam> = Service.getMicrosoftTeamsTeamsNamed({
+      teamName: teamName,
+      teams: teams,
+    });
+
+    if (named.length === 0) {
+      try {
+        teams = Object.values(
+          await MicrosoftTeamsUtil.refreshTeams({ projectId: projectId }),
+        );
+      } catch (err) {
+        logger.error(
+          `Could not read the Microsoft Teams teams of project ${projectId.toString()} to find the team of a workspace summary.`,
+        );
+        logger.error(err);
+
+        if (MICROSOFT_TEAMS_TEAM_ID.test(teamName)) {
+          return { teamId: teamName };
+        }
+
+        return {
+          notPostedReason: `The teams of this project's Microsoft Teams connection could not be read to find the team "${teamName}". ${Service.asSentences([MicrosoftTeamsUtil.describeError(err)])}`,
+        };
+      }
+
+      named = Service.getMicrosoftTeamsTeamsNamed({
+        teamName: teamName,
+        teams: teams,
       });
     }
+
+    if (named.length === 1) {
+      return { teamId: named[0]!.id };
+    }
+
+    if (named.length > 1) {
+      return {
+        notPostedReason: `${named.length} Microsoft Teams teams are named "${teamName}". Edit the summary and pick the one to post in from its list of teams.`,
+      };
+    }
+
+    /*
+     * An id Graph did not list - its list ends at the last page read
+     * (MICROSOFT_TEAMS_MAX_PAGES): Graph answers for it.
+     */
+    if (MICROSOFT_TEAMS_TEAM_ID.test(teamName)) {
+      return { teamId: teamName };
+    }
+
+    return {
+      notPostedReason: `The Microsoft Teams team "${teamName}" was not found. Edit the summary and pick its team from the list.`,
+    };
+  }
+
+  /*
+   * The teams a summary's Team Name names, among a connection's: the team
+   * of that id, or else each of that name - whatever its case, and the
+   * spaces around it. Two or more when Microsoft Teams teams share it.
+   */
+  public static getMicrosoftTeamsTeamsNamed(data: {
+    teamName: string;
+    teams: Array<MicrosoftTeamsTeam>;
+  }): Array<MicrosoftTeamsTeam> {
+    const typed: string = (data.teamName || "").trim().toLowerCase();
+
+    if (!typed) {
+      return [];
+    }
+
+    const teams: Array<MicrosoftTeamsTeam> = (data.teams || []).filter(
+      (team: MicrosoftTeamsTeam): boolean => {
+        return Boolean(team && typeof team.id === "string" && team.id);
+      },
+    );
+
+    const ofId: MicrosoftTeamsTeam | undefined = teams.find(
+      (team: MicrosoftTeamsTeam): boolean => {
+        return team.id.toLowerCase() === typed;
+      },
+    );
+
+    if (ofId) {
+      return [ofId];
+    }
+
+    return teams.filter((team: MicrosoftTeamsTeam): boolean => {
+      return (
+        typeof team.name === "string" &&
+        team.name.trim().toLowerCase() === typed
+      );
+    });
+  }
+
+  /*
+   * The Notification Log of the summary in one of its channels. Written
+   * best-effort: a log that cannot be written never turns a summary that
+   * was posted into one that failed.
+   */
+  private async logSummaryInChannel(data: {
+    summary: WorkspaceNotificationSummary;
+    result: WorkspaceSummaryChannelResult;
+    isTest: boolean;
+    testByUserId?: ObjectID | undefined;
+  }): Promise<void> {
+    const summaryLabel: string = `${data.summary.summaryType || ""} summary "${data.summary.name || "Untitled"}"`;
+    const channelName: string = data.result.channelName;
+
+    try {
+      await WorkspaceNotificationLogService.createWorkspaceLog(
+        {
+          projectId: data.summary.projectId!,
+          workspaceType: data.summary.workspaceType!,
+          /*
+           * As the workspace gave them: the log keeps the ids whole or
+           * leaves them out, and cuts the name to its column
+           * (WorkspaceNotificationLogService.fitChannelColumns).
+           */
+          channelName: channelName,
+          channelId: data.result.channelId,
+          threadId: data.result.threadId,
+          actionType: WorkspaceNotificationActionType.SendMessage,
+          status: data.result.isPosted
+            ? WorkspaceNotificationStatus.Success
+            : WorkspaceNotificationStatus.Error,
+          statusMessage: data.result.isPosted
+            ? data.isTest
+              ? "Test summary sent successfully"
+              : "Summary sent successfully"
+            : (data.result.reason || SEND_FAILED_REASON).substring(
+                0,
+                ColumnLength.LongText,
+              ),
+          message: data.result.isPosted
+            ? `${summaryLabel} sent to channel "${channelName}"`
+            : `Failed to send ${summaryLabel} to channel "${channelName}"`,
+          userId: data.isTest ? data.testByUserId : undefined,
+        },
+        { isRoot: true },
+      );
+    } catch (err) {
+      logger.error(
+        `Could not write the Notification Log of a workspace summary in the channel ${channelName}.`,
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * The Notification Log of a scheduled send of a summary that cannot be
+   * sent as it is set up: one Error row, in no channel, saying why. The
+   * project sees why its summary never arrives; the send itself still
+   * fails (sendSummary). A summary with no project has nowhere to log.
+   *
+   * Its message is the one a channel's failure has, without the channel
+   * (logSummaryInChannel): "Failed to send Incident summary "Weekly"", and
+   * why is its status message, as a channel's reason is.
+   */
+  private async logSummaryNotSendable(data: {
+    summaryId: ObjectID;
+    summary: WorkspaceNotificationSummary;
+    reason: string;
+  }): Promise<void> {
+    if (!data.summary.projectId) {
+      return;
+    }
+
+    const summaryLabel: string = `${data.summary.summaryType || ""} summary "${data.summary.name || "Untitled"}"`;
+
+    try {
+      await WorkspaceNotificationLogService.createWorkspaceLog(
+        {
+          projectId: data.summary.projectId,
+          workspaceType: data.summary.workspaceType!,
+          actionType: WorkspaceNotificationActionType.SendMessage,
+          status: WorkspaceNotificationStatus.Error,
+          statusMessage: data.reason.substring(0, ColumnLength.LongText),
+          message: `Failed to send ${summaryLabel}`,
+        },
+        { isRoot: true },
+      );
+    } catch (err) {
+      logger.error(
+        `Could not write the Notification Log of the workspace summary ${data.summaryId.toString()}, which cannot be sent as it is set up.`,
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * The channels a summary is posted in: each it names, once, in its
+   * order, and none left empty. Two names the workspace reads as one
+   * channel - "#ops" and "ops" in Slack, "~ops" and "ops" in Mattermost,
+   * "Ops" and "ops" in any of them, as each looks a channel up whatever
+   * its case - are one channel, posted in once, as the first is written.
+   */
+  public static getChannelNamesToPostIn(data: {
+    workspaceType: WorkspaceType | undefined;
+    channelNames: Array<string>;
+  }): Array<string> {
+    const keys: Set<string> = new Set<string>();
+    const channelNames: Array<string> = [];
+
+    for (const channelName of data.channelNames) {
+      const name: string =
+        typeof channelName === "string" ? channelName.trim() : "";
+
+      if (!name) {
+        continue;
+      }
+
+      let key: string = name;
+
+      if (data.workspaceType === WorkspaceType.Slack) {
+        key = key.replace(SLACK_CHANNEL_PREFIX, "");
+      }
+
+      if (data.workspaceType === WorkspaceType.Mattermost) {
+        key = key.replace(MATTERMOST_CHANNEL_PREFIX, "");
+      }
+
+      key = key.toLowerCase();
+
+      if (keys.has(key)) {
+        continue;
+      }
+
+      keys.add(key);
+      channelNames.push(name);
+    }
+
+    return channelNames;
+  }
+
+  /*
+   * What became of the summary in a channel, from what the workspace
+   * answered for that channel alone: its errors, when it gave any - in its
+   * own words; the message it posted, when it gave one back; else why
+   * nothing was sent (notSentReason: a project not connected, or blocked),
+   * or, when it said nothing at all, the channel not found.
+   */
+  public static getChannelResult(data: {
+    channelName: string;
+    workspaceType: WorkspaceType;
+    responses: Array<WorkspaceSendMessageResponse>;
+  }): WorkspaceSummaryChannelResult {
+    const errors: Array<{ channel: WorkspaceChannel; error: string }> = [];
+    const threads: Array<WorkspaceThread> = [];
+    let notSentReason: string | undefined = undefined;
+
+    for (const response of data.responses) {
+      errors.push(...(response.errors || []));
+      threads.push(...(response.threads || []));
+      notSentReason = notSentReason || response.notSentReason || undefined;
+    }
+
+    if (errors.length > 0) {
+      const channelId: string | undefined = errors
+        .map((error: { channel: WorkspaceChannel; error: string }) => {
+          return error.channel?.id || "";
+        })
+        .find((id: string): boolean => {
+          return Boolean(id);
+        });
+
+      const reasons: Array<string> = errors.map(
+        (error: { channel: WorkspaceChannel; error: string }): string => {
+          return (error.error || "").trim() || SEND_FAILED_REASON;
+        },
+      );
+
+      return {
+        channelName: data.channelName,
+        isPosted: false,
+        channelId: channelId,
+        // One reason as the workspace wrote it; several, a sentence each.
+        reason:
+          reasons.length === 1 ? reasons[0]! : Service.asSentences(reasons),
+      };
+    }
+
+    const thread: WorkspaceThread | undefined = threads[0];
+
+    if (thread) {
+      return {
+        channelName: data.channelName,
+        isPosted: true,
+        channelId: thread.channel?.id || undefined,
+        threadId: thread.threadId || undefined,
+      };
+    }
+
+    return {
+      channelName: data.channelName,
+      isPosted: false,
+      reason:
+        notSentReason ||
+        Service.getChannelNotPostedReason({
+          workspaceType: data.workspaceType,
+          channelName: data.channelName,
+        }),
+    };
+  }
+
+  /*
+   * Why the summary was not posted in a channel its workspace said nothing
+   * of. Each workspace now says when it cannot find a channel - Slack too,
+   * in the words this gives back (WorkspaceChannelNotFound, #7115), which
+   * the summary then reports once, as the channel's own reason - so a Slack
+   * channel that drew no answer at all is still taken for one Slack could
+   * not find.
+   */
+  public static getChannelNotPostedReason(data: {
+    workspaceType: WorkspaceType;
+    channelName: string;
+  }): string {
+    if (data.workspaceType === WorkspaceType.Slack) {
+      return WorkspaceChannelNotFound.getReason({
+        workspaceType: WorkspaceType.Slack,
+        channelName: data.channelName,
+      });
+    }
+
+    const workspace: string = getWorkspaceTypeDisplayName(data.workspaceType);
+
+    return `Nothing was posted in the ${workspace} channel ${data.channelName}, and ${workspace} did not say why.`;
+  }
+
+  /*
+   * What Send Test Now answers when a channel did not get the test
+   * summary: how many did not, and each with why - or, when every channel
+   * failed for one reason (a project not connected), that reason once.
+   */
+  public static getTestNotPostedMessage(
+    results: Array<WorkspaceSummaryChannelResult>,
+  ): string {
+    const notPosted: Array<WorkspaceSummaryChannelResult> = results.filter(
+      (result: WorkspaceSummaryChannelResult): boolean => {
+        return !result.isPosted;
+      },
+    );
+
+    const reasonOf: (result: WorkspaceSummaryChannelResult) => string = (
+      result: WorkspaceSummaryChannelResult,
+    ): string => {
+      return Service.asSentences([result.reason || SEND_FAILED_REASON]);
+    };
+
+    if (results.length === 1 && notPosted.length === 1) {
+      return `The test summary was not posted in ${notPosted[0]!.channelName}. ${reasonOf(notPosted[0]!)}`;
+    }
+
+    const lead: string =
+      notPosted.length === results.length
+        ? `The test summary was not posted in any of its ${results.length} channels.`
+        : `The test summary was not posted in ${notPosted.length} of its ${results.length} channels.`;
+
+    const reasons: Array<string> = notPosted.map(reasonOf);
+
+    const isOneReason: boolean =
+      notPosted.length === results.length &&
+      reasons.every((reason: string): boolean => {
+        return reason === reasons[0];
+      });
+
+    if (isOneReason) {
+      return `${lead} ${reasons[0]}`;
+    }
+
+    return `${lead} ${notPosted
+      .map((result: WorkspaceSummaryChannelResult, index: number): string => {
+        return `${result.channelName}: ${reasons[index]}`;
+      })
+      .join(" ")}`;
+  }
+
+  /*
+   * What became of a test in each of its channels, in the summary's order,
+   * as the test route answers it: posted, or not with why - never the
+   * channel's or the message's id, which say nothing to the person testing.
+   */
+  public static getTestChannels(
+    results: Array<WorkspaceSummaryChannelResult>,
+  ): Array<WorkspaceSummaryTestChannel> {
+    return results.map(
+      (result: WorkspaceSummaryChannelResult): WorkspaceSummaryTestChannel => {
+        if (result.isPosted) {
+          return { channelName: result.channelName, isPosted: true };
+        }
+
+        return {
+          channelName: result.channelName,
+          isPosted: false,
+          reason: (result.reason || "").trim() || SEND_FAILED_REASON,
+        };
+      },
+    );
+  }
+
+  // Texts as sentences, one after another: each ends as a sentence does.
+  private static asSentences(texts: Array<string>): string {
+    return texts
+      .map((text: string): string => {
+        const trimmed: string = (text || "").trim() || SEND_FAILED_REASON;
+
+        return SENTENCE_END.test(trimmed) ? trimmed : `${trimmed}.`;
+      })
+      .join(" ");
   }
 
   // ───────────────────────── helpers ─────────────────────────
@@ -706,7 +1524,7 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
   ): string {
     return OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
       date: date,
-      format: "MMM DD, YYYY",
+      format: "MMM D, YYYY",
       timezone: timezone || WorkspaceSummaryScheduleUtil.DEFAULT_TIMEZONE,
     });
   }
@@ -813,14 +1631,17 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     });
   }
 
-  // Build values map for an incident
-  private static buildIncidentValues(incident: Incident): {
-    [key in NotificationRuleConditionCheckOn]:
-      | string
-      | Array<string>
-      | undefined;
-  } {
-    return {
+  /*
+   * The values an item's conditions are matched against: the item's own
+   * fields, then `read` - what a summary's conditions check that was read
+   * of the item elsewhere (filterItems). Every other field is undefined, so
+   * a condition on another kind of item never matches it.
+   */
+  private static buildIncidentValues(
+    incident: Incident,
+    read?: Partial<NotificationRuleConditionValues>,
+  ): NotificationRuleConditionValues {
+    return NotificationRuleConditionUtil.getValues({
       [NotificationRuleConditionCheckOn.IncidentTitle]: incident.title || "",
       [NotificationRuleConditionCheckOn.IncidentDescription]:
         incident.description || "",
@@ -836,52 +1657,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         incident.monitors?.map((m: Monitor) => {
           return m._id?.toString() || "";
         }) || [],
-      // unused for incidents
-      [NotificationRuleConditionCheckOn.SecurityCaseTitle]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseDescription]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCasePriority]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseStatus]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseSource]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseLabels]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityHuntName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorType]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorStatus]: undefined,
-      [NotificationRuleConditionCheckOn.AlertTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertLabels]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceTitle]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceDescription]:
-        undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceState]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceLabels]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorLabels]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyName]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeLabels]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeLabels]: undefined,
-    };
+      ...read,
+    });
   }
 
-  // Build values map for an alert
-  private static buildAlertValues(alert: Alert): {
-    [key in NotificationRuleConditionCheckOn]:
-      | string
-      | Array<string>
-      | undefined;
-  } {
-    return {
+  private static buildAlertValues(
+    alert: Alert,
+    read?: Partial<NotificationRuleConditionValues>,
+  ): NotificationRuleConditionValues {
+    return NotificationRuleConditionUtil.getValues({
       [NotificationRuleConditionCheckOn.AlertTitle]: alert.title || "",
       [NotificationRuleConditionCheckOn.AlertDescription]:
         alert.description || "",
@@ -896,52 +1680,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       [NotificationRuleConditionCheckOn.Monitors]: alert.monitor?._id
         ? [alert.monitor._id.toString()]
         : [],
-      // unused for alerts
-      [NotificationRuleConditionCheckOn.SecurityCaseTitle]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseDescription]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCasePriority]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseStatus]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseSource]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseLabels]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityHuntName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorType]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorStatus]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentLabels]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceTitle]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceDescription]:
-        undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceState]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceLabels]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorLabels]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyName]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeLabels]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeLabels]: undefined,
-    };
+      ...read,
+    });
   }
 
-  // Build values map for an incident episode
-  private static buildIncidentEpisodeValues(episode: IncidentEpisode): {
-    [key in NotificationRuleConditionCheckOn]:
-      | string
-      | Array<string>
-      | undefined;
-  } {
-    return {
+  private static buildIncidentEpisodeValues(
+    episode: IncidentEpisode,
+    read?: Partial<NotificationRuleConditionValues>,
+  ): NotificationRuleConditionValues {
+    return NotificationRuleConditionUtil.getValues({
       [NotificationRuleConditionCheckOn.IncidentEpisodeTitle]:
         episode.title || "",
       [NotificationRuleConditionCheckOn.IncidentEpisodeDescription]:
@@ -954,53 +1701,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         episode.labels?.map((l: Label) => {
           return l._id?.toString() || "";
         }) || [],
-      // unused for incident episodes
-      [NotificationRuleConditionCheckOn.IncidentTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentLabels]: undefined,
-      [NotificationRuleConditionCheckOn.AlertTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertLabels]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertEpisodeLabels]: undefined,
-      [NotificationRuleConditionCheckOn.Monitors]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseTitle]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseDescription]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCasePriority]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseStatus]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseSource]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseLabels]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityHuntName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorType]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorStatus]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorLabels]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceTitle]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceDescription]:
-        undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceState]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceLabels]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyName]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels]: undefined,
-    };
+      ...read,
+    });
   }
 
-  // Build values map for an alert episode
-  private static buildAlertEpisodeValues(episode: AlertEpisode): {
-    [key in NotificationRuleConditionCheckOn]:
-      | string
-      | Array<string>
-      | undefined;
-  } {
-    return {
+  private static buildAlertEpisodeValues(
+    episode: AlertEpisode,
+    read?: Partial<NotificationRuleConditionValues>,
+  ): NotificationRuleConditionValues {
+    return NotificationRuleConditionUtil.getValues({
       [NotificationRuleConditionCheckOn.AlertEpisodeTitle]: episode.title || "",
       [NotificationRuleConditionCheckOn.AlertEpisodeDescription]:
         episode.description || "",
@@ -1012,43 +1721,153 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         episode.labels?.map((l: Label) => {
           return l._id?.toString() || "";
         }) || [],
-      // unused for alert episodes
-      [NotificationRuleConditionCheckOn.IncidentTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentLabels]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeTitle]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeDescription]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeState]: undefined,
-      [NotificationRuleConditionCheckOn.IncidentEpisodeLabels]: undefined,
-      [NotificationRuleConditionCheckOn.AlertTitle]: undefined,
-      [NotificationRuleConditionCheckOn.AlertDescription]: undefined,
-      [NotificationRuleConditionCheckOn.AlertSeverity]: undefined,
-      [NotificationRuleConditionCheckOn.AlertState]: undefined,
-      [NotificationRuleConditionCheckOn.AlertLabels]: undefined,
-      [NotificationRuleConditionCheckOn.Monitors]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseTitle]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseDescription]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCasePriority]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseStatus]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseSource]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityCaseLabels]: undefined,
-      [NotificationRuleConditionCheckOn.SecurityHuntName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorName]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorType]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorStatus]: undefined,
-      [NotificationRuleConditionCheckOn.MonitorLabels]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceTitle]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceDescription]:
-        undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceState]: undefined,
-      [NotificationRuleConditionCheckOn.ScheduledMaintenanceLabels]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyName]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription]: undefined,
-      [NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels]: undefined,
-    };
+      ...read,
+    });
+  }
+
+  /*
+   * The items a summary's conditions keep. What a condition checks beyond
+   * an item's own fields is read only when one checks it, for all the items
+   * at once, a few hundred a query:
+   *
+   * - the labels of the monitors an incident or alert is about (Monitor
+   *   Labels). A summary offered the condition but never read them, so a
+   *   summary with it listed nothing, or everything;
+   * - who owns each item - its owner users and owner teams, as recorded
+   *   (an owners condition, WorkspaceRecordOwners).
+   */
+  private static async filterItems<TItem extends BaseModel>(data: {
+    items: Array<TItem>;
+    filters: Array<NotificationRuleCondition> | undefined;
+    filterCondition: FilterCondition | undefined;
+    projectId: ObjectID;
+    recordKey: OwnedRecordKey;
+    ownerCheckOn: NotificationRuleConditionCheckOn;
+    getMonitorIds?: ((item: TItem) => Array<string>) | undefined;
+    buildValues: (
+      item: TItem,
+      read: Partial<NotificationRuleConditionValues>,
+    ) => NotificationRuleConditionValues;
+  }): Promise<Array<TItem>> {
+    if (!data.filters || data.filters.length === 0) {
+      return data.items;
+    }
+
+    const used: Set<NotificationRuleConditionCheckOn> =
+      NotificationRuleConditionUtil.getCheckOnsUsed(data.filters);
+
+    const owners: Map<string, Array<string>> | null = used.has(
+      data.ownerCheckOn,
+    )
+      ? await WorkspaceRecordOwners.getOwnerIdsByRecord({
+          recordKey: data.recordKey,
+          recordIds: data.items
+            .filter((item: TItem): boolean => {
+              return Boolean(item._id);
+            })
+            .map((item: TItem): ObjectID => {
+              return new ObjectID(item._id!.toString());
+            }),
+        })
+      : null;
+
+    const getMonitorIds: ((item: TItem) => Array<string>) | undefined =
+      data.getMonitorIds;
+
+    const monitorLabelIds: Map<string, Array<string>> | null =
+      getMonitorIds && used.has(NotificationRuleConditionCheckOn.MonitorLabels)
+        ? await Service.getLabelIdsOfMonitors({
+            projectId: data.projectId,
+            monitorIds: data.items.flatMap(getMonitorIds),
+          })
+        : null;
+
+    return data.items.filter((item: TItem): boolean => {
+      const read: Partial<NotificationRuleConditionValues> = {};
+
+      if (owners) {
+        read[data.ownerCheckOn] =
+          owners.get(item._id?.toString().toLowerCase() || "") || [];
+      }
+
+      if (monitorLabelIds && getMonitorIds) {
+        const labelIds: Set<string> = new Set();
+
+        for (const monitorId of getMonitorIds(item)) {
+          for (const labelId of monitorLabelIds.get(monitorId.toLowerCase()) ||
+            []) {
+            labelIds.add(labelId);
+          }
+        }
+
+        read[NotificationRuleConditionCheckOn.MonitorLabels] =
+          Array.from(labelIds);
+      }
+
+      return Service.matchesFilters({
+        filters: data.filters,
+        filterCondition: data.filterCondition,
+        values: data.buildValues(item, read),
+      });
+    });
+  }
+
+  // The ids of each monitor's labels, by the monitor's id (lower case).
+  private static async getLabelIdsOfMonitors(data: {
+    projectId: ObjectID;
+    monitorIds: Array<string>;
+  }): Promise<Map<string, Array<string>>> {
+    const labelIds: Map<string, Array<string>> = new Map();
+    const monitorIds: Array<string> = Array.from(
+      new Set(
+        data.monitorIds
+          .filter((monitorId: string): boolean => {
+            return Boolean(monitorId);
+          })
+          .map((monitorId: string): string => {
+            return monitorId.toLowerCase();
+          }),
+      ),
+    );
+
+    for (
+      let start: number = 0;
+      start < monitorIds.length;
+      start += SUMMARY_READ_BATCH_SIZE
+    ) {
+      const monitors: Array<Monitor> = await MonitorService.findAllBy({
+        query: {
+          projectId: data.projectId,
+          _id: QueryHelper.any(
+            monitorIds.slice(start, start + SUMMARY_READ_BATCH_SIZE),
+          ),
+        },
+        select: {
+          _id: true,
+          labels: { _id: true },
+        },
+        props: { isRoot: true },
+      });
+
+      for (const monitor of monitors) {
+        if (!monitor._id) {
+          continue;
+        }
+
+        labelIds.set(
+          monitor._id.toString().toLowerCase(),
+          (monitor.labels || [])
+            .map((label: Label): string => {
+              return label._id?.toString() || "";
+            })
+            .filter((labelId: string): boolean => {
+              return Boolean(labelId);
+            }),
+        );
+      }
+    }
+
+    return labelIds;
   }
 
   // ───────────────────────── main builder ─────────────────────────
@@ -1061,10 +1880,16 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     const blocks: Array<WorkspaceMessageBlock> = [];
     const items: Array<WorkspaceNotificationSummaryItem> =
       summary.summaryItems!;
-    const days: number = summary.numberOfDaysOfData || 7;
+    /*
+     * The days it covers: a summary stored with less than a day - before
+     * writes were checked - covers 7, never a window in the future.
+     */
+    const days: number = WorkspaceSummarySetup.getLookbackDays(
+      summary.numberOfDaysOfData,
+    );
     const type: WorkspaceNotificationSummaryType = summary.summaryType!;
 
-    const fromDate: Date = OneUptimeDate.addRemoveDays(
+    const fromDate: Date = OneUptimeDate.addRemoveDurationInDays(
       OneUptimeDate.getCurrentDate(),
       -days,
     );
@@ -1176,15 +2001,20 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     });
 
     // Apply filters
-    if (data.filters && data.filters.length > 0) {
-      incidents = incidents.filter((inc: Incident) => {
-        return Service.matchesFilters({
-          filters: data.filters,
-          filterCondition: data.filterCondition,
-          values: Service.buildIncidentValues(inc),
+    incidents = await Service.filterItems({
+      items: incidents,
+      filters: data.filters,
+      filterCondition: data.filterCondition,
+      projectId: projectId,
+      recordKey: "incidentId",
+      ownerCheckOn: NotificationRuleConditionCheckOn.IncidentOwners,
+      getMonitorIds: (incident: Incident): Array<string> => {
+        return (incident.monitors || []).map((monitor: Monitor): string => {
+          return monitor._id?.toString() || "";
         });
-      });
-    }
+      },
+      buildValues: Service.buildIncidentValues,
+    });
 
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
@@ -1502,15 +2332,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       });
 
     // Apply filters
-    if (data.filters && data.filters.length > 0) {
-      episodes = episodes.filter((ep: IncidentEpisode) => {
-        return Service.matchesFilters({
-          filters: data.filters,
-          filterCondition: data.filterCondition,
-          values: Service.buildIncidentEpisodeValues(ep),
-        });
-      });
-    }
+    episodes = await Service.filterItems({
+      items: episodes,
+      filters: data.filters,
+      filterCondition: data.filterCondition,
+      projectId: projectId,
+      recordKey: "incidentEpisodeId",
+      ownerCheckOn: NotificationRuleConditionCheckOn.IncidentEpisodeOwners,
+      buildValues: Service.buildIncidentEpisodeValues,
+    });
 
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
@@ -1682,15 +2512,18 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     });
 
     // Apply filters
-    if (data.filters && data.filters.length > 0) {
-      alerts = alerts.filter((alert: Alert) => {
-        return Service.matchesFilters({
-          filters: data.filters,
-          filterCondition: data.filterCondition,
-          values: Service.buildAlertValues(alert),
-        });
-      });
-    }
+    alerts = await Service.filterItems({
+      items: alerts,
+      filters: data.filters,
+      filterCondition: data.filterCondition,
+      projectId: projectId,
+      recordKey: "alertId",
+      ownerCheckOn: NotificationRuleConditionCheckOn.AlertOwners,
+      getMonitorIds: (alert: Alert): Array<string> => {
+        return alert.monitor?._id ? [alert.monitor._id.toString()] : [];
+      },
+      buildValues: Service.buildAlertValues,
+    });
 
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
@@ -1973,15 +2806,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     });
 
     // Apply filters
-    if (data.filters && data.filters.length > 0) {
-      episodes = episodes.filter((ep: AlertEpisode) => {
-        return Service.matchesFilters({
-          filters: data.filters,
-          filterCondition: data.filterCondition,
-          values: Service.buildAlertEpisodeValues(ep),
-        });
-      });
-    }
+    episodes = await Service.filterItems({
+      items: episodes,
+      filters: data.filters,
+      filterCondition: data.filterCondition,
+      projectId: projectId,
+      recordKey: "alertEpisodeId",
+      ownerCheckOn: NotificationRuleConditionCheckOn.AlertEpisodeOwners,
+      buildValues: Service.buildAlertEpisodeValues,
+    });
 
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 

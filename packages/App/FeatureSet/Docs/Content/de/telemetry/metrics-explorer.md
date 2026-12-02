@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Ein Dashboard-Widget"]
 ```
 
-Der Explorer hat fünf Tabs:
+Der Explorer hat sechs Tabs:
 
 | Tab | Wofür er da ist |
 | --- | --- |
 | **Betrachter** | Die Liste der Metriken, jede mit einem kleinen Diagramm und ihrem letzten Wert. Er öffnet mit der letzten Stunde. |
 | **Einblicke** | Welche Dienste Metriken melden, und wie viele. |
 | **KI** | Die Probleme, die OneUptime in Ihren Metriken findet (zu viele Werte, Histogramm-Buckets, die nicht passen, fehlende Metriken), und was OneUptime AI dagegen getan hat. Siehe [Metriken mit KI verbessern und fehlende ergänzen](#metriken-mit-ki-verbessern-und-fehlende-ergänzen). |
-| **Einrichtungsanleitung** | Wie Sie Metriken mit OpenTelemetry senden, mit einem Ihrer Aufnahmeschlüssel. |
+| **PromQL** | Fragen Sie Ihre Metriken mit PromQL ab, der Abfragesprache von Prometheus, und verbinden Sie Grafana mit ihnen. Siehe [Metriken mit PromQL abfragen](/docs/telemetry/promql). |
+| **Einrichtungsanleitung** | Wie Sie Metriken mit OpenTelemetry senden, mit einem Ihrer Ingestion-Schlüssel. |
 | **Einstellungen** | **Pipeline-Regeln** und **Aufzeichnungsregeln**: was mit Metriken beim Eintreffen geschieht. |
 
 ## Bevor Sie beginnen
 
-- **Eintreffende Metriken.** Senden Sie sie mit [OpenTelemetry](/docs/telemetry/open-telemetry) oder von einem Agenten wie dem [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector) oder dem [Kubernetes-Agenten](/docs/telemetry/kubernetes-agent).
-- **Eine Rolle, die Telemetrie lesen darf.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member oder Telemetry Viewer, oder eine eigene Rolle mit der Berechtigung Read Telemetry Service Metrics. Siehe [Telemetrie](/docs/permissions/index#telemetrie) dazu, welche Metriken sie liest.
+- **Eintreffende Metriken.** Senden Sie sie mit [OpenTelemetry](/docs/telemetry/open-telemetry) oder von einem Agenten wie dem [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector) oder dem [Kubernetes-Agenten](/docs/telemetry/kubernetes-agent). Bis die ersten Daten eintreffen, bietet diese Seite **Geführte Einrichtung** an, das Sie von Ihren ersten Protokollen, Metriken und Traces bis zu Warnungen dazu führt, neben **Ihre ersten Metriken senden**, der Einrichtungsanleitung allein.
+- **Eine Rolle, die Telemetrie lesen darf.** Projektinhaber, Projektadministrator, Projektmitglied, Betrachter, Telemetrie-Administrator, Telemetrie-Mitglied oder Telemetrie-Betrachter, oder eine eigene Rolle mit der Berechtigung Read Metrics. Siehe [Telemetrie](/docs/permissions/index#telemetrie) dazu, welche Metriken sie liest.
 
 ## Eine Metrik finden
 
@@ -71,6 +72,8 @@ Wählen Sie unter **Aggregieren nach**, wie die Werte jedes Punktes im Diagramm 
 
 Jede Abfrage zeichnet ihr eigenes Diagramm. Um eine Abfrage in dasselbe Diagramm wie die vorherige zu zeichnen, schalten Sie in ihren **Anzeigeeinstellungen** **Mit vorheriger Abfrage überlagern** ein.
 
+Ein überlagertes Diagramm liest seine linke Werteachse in der Einheit seiner ersten Abfrage und rechnet eine Abfrage in einer anderen Einheit derselben Art darin um, etwa Megabyte in einem Diagramm in Gigabyte. Eine Abfrage in einer Einheit anderer Art, etwa Bytes in einem Diagramm in Prozent, wird an einer zweiten Werteachse auf der rechten Seite des Diagramms gezeichnet, in ihrer eigenen Einheit, und die Legende unter dem Diagramm sagt, an welcher Achse jede Reihe gezeichnet wird. Nur eine dritte Art von Einheit passt auf keine der beiden Achsen: Sie wird auf einer eigenen Skala ohne Achse gezeichnet, und Diagramm und Schalter sagen das beide. Lesen Sie ihre Werte in der Legende und im Tooltip ab.
+
 ## Abfragen mit einer Formel kombinieren
 
 :::steps
@@ -84,6 +87,10 @@ Klicken Sie auf **Formel hinzufügen** und schreiben Sie die **Formel** mit den 
 :::
 
 Eine Variable lässt sich mit oder ohne ihr `$` schreiben, in beliebiger Groß- und Kleinschreibung. Eine Formel, die eine nicht definierte Abfrage nennt, meldet das, statt etwas zu zeichnen.
+
+Eine Abfrage, die zählt, was geschah, die Summe oder die Anzahl eines Zählers oder eines Histogramms, hat in einem Schritt, in dem nichts geschah, keinen Datenpunkt, also liest eine Formel sie dort als 0: `$b / $a * 100` zeichnet in einem Schritt ohne Fehlschlag 0. Ein Messwert, ein Durchschnitt oder ein Perzentil ohne Datenpunkt ist unbekannt, und die Formel lässt diesen Schritt aus. Sie lässt auch einen Schritt aus, in dem keine ihrer Abfragen einen Datenpunkt hat, und einen, der vor weniger als einer Minute endete und dessen letzte Datenpunkte noch unterwegs sein können.
+
+Eine Reihe, die ein Collector als veraltet markiert hat, weil der Scrape fehlschlug oder die Reihe verschwunden ist, hat von diesem Moment an bis zu ihrem nächsten Wert keinen Datenpunkt. Ein Diagramm zeigt dort eine Lücke, nie eine 0, und ein Durchschnitt, ein Minimum oder eine Anzahl des Schritts liest nur die echten Werte.
 
 ## Rund um ein Diagramm erkunden
 
@@ -108,7 +115,7 @@ Ziehen Sie über ein Diagramm, um in einen Moment hineinzuzoomen, und doppelklic
 
 ## Metrik-Einblicke
 
-Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Berichtsdienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden.
+Der Tab **Einblicke** zählt die Metriken eines Zeitraums: **Aktive Metriken**, **Meldende Dienste** und den Durchschnitt pro Dienst. Er ordnet die Metriken Kategorien zu und listet die Dienste, die sie melden.
 
 ## Metriken mit KI verbessern und fehlende ergänzen
 
@@ -146,7 +153,7 @@ Unter **Weitere Felder** wählt eine Regel die Code-Repositories, die MCP-Server
 ### Sehen, was es getan hat
 
 - **Metriken → KI → Einblicke** listet, was OneUptime gefunden hat, jeden Befund mit seinen Belegen und **In Metriken öffnen**, das seine Metrik für seinen Dienst aus der Stunde öffnet, in der er gefunden wurde. Ein Dienst ohne Metriken, oder ohne Metriken für seine Anfragen, bietet stattdessen **In Traces öffnen** an: die Spans, die seine Metriken messen würden.
-- **Metriken → KI → Protokolle** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat.
+- **Metriken → KI → Aktivität** listet jede Untersuchung und jeden Pull Request, das Neueste zuerst, jeweils mit ihrem Stand und dem, was jede Untersuchung gefunden hat. Ein Pull Request sagt, wie seine Aufgabe in Code jetzt steht: Eine Korrektur, die nach einem Fehlschlag mit Erneut versuchen noch einmal angefragt wurde, gilt nicht mehr als fehlgeschlagen und nennt den Pull Request, den sie geöffnet hat.
 - In Code sagt die Aufgabe, dass OneUptime sie gestartet hat, mit einem Link zu ihrem Befund, und der Pull Request sagt, warum er geöffnet wurde.
 
 ### Anfragemetriken ohne Codeänderung aufzeichnen
@@ -188,6 +195,8 @@ Starten Sie den Collector neu. Jeder Dienst, dessen Traces durch ihn laufen, sen
 | Attribut entfernen | Entfernt ein Attribut, etwa eines mit zu vielen Werten, um nützlich zu sein. |
 | Attribut schwärzen | Ersetzt den Wert eines Attributs durch einen Platzhalter. |
 | Stichprobe | Behält einen Prozentsatz der passenden Datenpunkte. |
+
+Eine Regel wirkt auf jeden Datenpunkt oder nur auf die, auf die ihre Filter passen. Ein Filter vergleicht den Namen der Metrik oder ein Attribut mit einem Wert oder einem regulären Ausdruck, oder er fragt mit **Entspricht Mustertyp**, ob er eine E-Mail-Adresse, eine Kreditkartennummer, eine Sozialversicherungsnummer, eine Telefonnummer, eine IP-Adresse, eine Postleitzahl oder eine Koordinate enthält, so gefunden, wie eine Bereinigungsregel für Logs oder Traces mit diesem **Mustertyp** sie findet, unter dem Schlüssel des Attributs: Eine nationale Telefonnummer allein unter `user.phone` ist eine solche, und ebenso ein US-ZIP-Code allein unter `address.zip`. Ein Attribut, das eine Liste oder eine Map enthält, wird als der JSON-Text gelesen, als der es gespeichert ist, von **Entspricht Mustertyp** und von einem regulären Ausdruck, sodass eine als Zahl gesendete Telefonnummer in `[{"system": "phone", "value": 2012345678}]` eine solche ist. Die Regel **Attribut schwärzen**, die [Datensicherheit](/docs/data-security/telemetry) für eine IP-Adresse, eine E-Mail-Adresse, eine Kartennummer, eine Telefonnummer, eine Sozialversicherungsnummer, eine Postleitzahl oder einen genauen Standort in einem Attribut erstellt, verwendet ihn. Eine Regel vom Typ Verwerfen, Attribut entfernen oder Attribut schwärzen, die Daten verbirgt, gleicht ihren regulären Ausdruck außerdem mit einem Wert ab, der so gelesen wird, wie Datensicherheit ihn liest: mit dekodierten Prozent-Escapes, so, wie ein Formular den Query-String einer URL schreibt, mit einem Pluszeichen für jedes Leerzeichen, mit den als ASCII-Ziffern gelesenen Ziffern jeder Schrift, mit den als ASCII-Zeichen gelesenen Vorzeichen und Trennzeichen voller Breite einer Nummer und den anderen Strichen zwischen ihren Ziffern und mit den als ASCII-Zeichen gelesenen Buchstaben voller Breite. Die anderen Regeln gleichen den Wert so ab, wie er geschrieben ist.
 
 **Metriken → Einstellungen → Aufzeichnungsregeln** berechnet jede Minute neue Metriken aus anderen Metriken. Siehe [Aufzeichnungsregeln für Protokolle](/docs/telemetry/log-recording-rules) dazu, wie Aufzeichnungsregeln funktionieren.
 

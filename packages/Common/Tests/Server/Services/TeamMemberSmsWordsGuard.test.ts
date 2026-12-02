@@ -49,6 +49,12 @@ const SMS_WRITTEN_ELSEWHERE: Record<string, string> = {
     "packages/Common/Server/Utils/IncomingCall/MissedCallNotification.ts",
   "packages/App/FeatureSet/Workers/Jobs/IncidentSla/CheckSlaBreaches.ts":
     "packages/Common/Server/Utils/Incident/IncidentSlaBreachNotice.ts",
+  // A probe a major release behind (#10885): its notice's words are built in Common.
+  "packages/App/FeatureSet/Workers/Jobs/Probe/NotifyMajorReleaseBehind.ts":
+    "packages/Common/Server/Utils/Probe/ProbeMajorReleaseNotification.ts",
+  // An XCP-ng API token about to expire (#11316): its notice's words, likewise.
+  "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiry.ts":
+    "packages/Common/Server/Utils/XcpNg/XcpNgApiTokenExpiryNotice.ts",
 };
 
 // The service that sends them, which defines sendUserNotification.
@@ -337,18 +343,39 @@ describe("the notifications", () => {
     expect(slaJob).not.toContain("View incident in OneUptime Dashboard.");
     expect(slaNotice).not.toContain("View incident in OneUptime Dashboard.");
     expect(sloJob).toContain("message: buildNotificationSms(news),");
-    // WhatsApp still says the news alone.
-    expect(sloJob).toContain("body: news,");
+    /*
+     * And WhatsApp is handed nothing: it delivers only Meta-approved
+     * templates and none is approved for an SLO's status, so the plain body
+     * it was handed was refused and reached nobody (#9715).
+     */
+    expect(sloJob).not.toContain("body: news,");
+    expect(sloJob).not.toContain("whatsAppMessage:");
   });
 
   test("UserNotificationSettingService sends the SMS copy fitted, and the other copies as written", () => {
     const source: string = read(
       "packages/Common/Server/Services/UserNotificationSettingService.ts",
     );
-    const smsBranch: string = source.slice(
-      source.indexOf("if (notificationSettings.alertBySMS) {"),
-      source.indexOf("if (notificationSettings.alertByCall) {"),
-    );
+    /*
+     * Where the branch that sends by a setting starts, whatever else its
+     * condition asks (a member's chat-only notifications skip it).
+     */
+    const branchStart: (setting: string) => number = (
+      setting: string,
+    ): number => {
+      const match: RegExpExecArray | null = new RegExp(
+        `if \\([^{}]*\\bnotificationSettings\\.${setting}\\) \\{`,
+      ).exec(source);
+
+      return match ? match.index : -1;
+    };
+    const smsStart: number = branchStart("alertBySMS");
+    const callStart: number = branchStart("alertByCall");
+
+    expect(smsStart).toBeGreaterThan(-1);
+    expect(callStart).toBeGreaterThan(smsStart);
+
+    const smsBranch: string = source.slice(smsStart, callStart);
 
     expect(smsBranch).toContain("message: fitNotificationSmsForSending(");
     expect(smsBranch).toContain("...smsMessage,");

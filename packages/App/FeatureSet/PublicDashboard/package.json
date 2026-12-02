@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/public-dashboard",
-  "version": "14.0.104",
+  "version": "18.2.0",
   "license": "Apache-2.0",
   "private": false,
   "repository": {
@@ -37,6 +37,7 @@
     "ejs": "^3.1.10",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-i18next": "^18.0.3",
     "react-router-dom": "^7.18.3",
     "use-async-effect": "^2.2.6"
   },

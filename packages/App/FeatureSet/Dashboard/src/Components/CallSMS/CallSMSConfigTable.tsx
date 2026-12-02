@@ -6,20 +6,23 @@ import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
+import ActionButtonSchema, {
+  ActionButtonPlacement,
+  RowActionConfirmation,
+} from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import Toast from "Common/UI/Utils/Toast";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, {
   PermissionGateResult,
@@ -28,10 +31,14 @@ import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSCon
 import TwilioConfigDefaultCopy, {
   TwilioConfigDefaultState,
   getDefaultSwitchDescription,
+  getProjectDefaultPillText,
+  getSetDefaultTitle,
+  getStopDefaultConfirmDescription,
   getTwilioConfigCardDescription,
   getTwilioConfigDefaultState,
   isDefaultSwitchOnWhenCreating,
 } from "./TwilioConfigDefaultCopy";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import TwilioConfigNumbersCopy, {
   getTwilioConfigNumbersForExport,
 } from "./TwilioConfigNumbersCopy";
@@ -47,6 +54,15 @@ import TwilioConfigUses, {
 import { getPhoneNumberListError } from "Common/UI/Utils/PhoneNumberListError";
 import { PHONE_NUMBER_LIST_EXAMPLE } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
 import TwilioConfigPhoneNumbers from "./TwilioConfigPhoneNumbers";
+import TwilioConfigVoiceCopy from "./TwilioConfigVoiceCopy";
+import {
+  CALL_VOICE_DEFAULT_LABEL,
+  getCallVoiceOptions,
+  getCallVoiceSummary,
+} from "Common/UI/Components/CallVoice/CallVoiceOptions";
+import CallVoiceSample from "Common/UI/Components/CallVoice/CallVoiceSample";
+import ProjectUtil from "Common/UI/Utils/Project";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import TwilioTestSendCopy, {
   getTestSendFromPhoneNumber,
   getTestSentMessage,
@@ -69,6 +85,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * What the create form starts with for the project's first config: the
@@ -80,12 +97,13 @@ const FIRST_CONFIG_INITIAL_VALUES: FormValues<ProjectCallSMSConfig> = {
 };
 
 /*
- * The numbers few configs need, folded under More fields at the end of the
- * Twilio step: numbers to send SMS from, for numbers that can only make
- * calls (in some countries, national numbers are voice-only), and the
- * numbers for recipients in other countries (TwilioConfigNumbersCopy).
+ * What few configs need, folded under More fields at the end of the Twilio
+ * step: numbers to send SMS from, for numbers that can only make calls (in
+ * some countries, national numbers are voice-only), the numbers for
+ * recipients in other countries (TwilioConfigNumbersCopy), and the voice
+ * calls speak with (TwilioConfigVoiceCopy, #10948).
  */
-const moreNumbersSection: FormFieldCollapsibleSection<ProjectCallSMSConfig> =
+const moreFieldsSection: FormFieldCollapsibleSection<ProjectCallSMSConfig> =
   getAdvancedFormSection<ProjectCallSMSConfig>();
 
 /*
@@ -141,9 +159,12 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   /*
-   * Whether the project has a Twilio config, and whether one of them is the
-   * default: what the card says, and what the create form starts with.
-   * Counted apart from the table's own list, which filters can narrow.
+   * Whether the project has a Twilio config, and whether the SMS and the
+   * calls its configs send each have a project default among them: what
+   * the card says, and what the create form starts with. Read apart from
+   * the table's own list, which filters and pages can narrow - a project
+   * has a handful of configs, and only what each sends and is the default
+   * for is read.
    */
   const [defaultState, setDefaultState] = useState<TwilioConfigDefaultState>(
     TwilioConfigDefaultState.Unknown,
@@ -160,20 +181,23 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
     let nextState: TwilioConfigDefaultState = TwilioConfigDefaultState.Unknown;
 
     try {
-      const [configCount, defaultCount]: [number, number] = await Promise.all([
-        ModelAPI.count<ProjectCallSMSConfig>({
+      const configs: ListResult<ProjectCallSMSConfig> =
+        await ModelAPI.getList<ProjectCallSMSConfig>({
           modelType: ProjectCallSMSConfig,
           query: {},
-        }),
-        ModelAPI.count<ProjectCallSMSConfig>({
-          modelType: ProjectCallSMSConfig,
-          query: {
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            usedFor: true,
             isProjectDefault: true,
+            isProjectDefaultForSms: true,
+            isProjectDefaultForCalls: true,
           },
-        }),
-      ]);
+          sort: {},
+        });
 
-      nextState = getTwilioConfigDefaultState({ configCount, defaultCount });
+      nextState = getTwilioConfigDefaultState(configs.data);
     } catch {
       // Claims nothing: the form starts the switch off, the card says the rule.
       nextState = TwilioConfigDefaultState.Unknown;
@@ -192,31 +216,44 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
     }, [defaultState]);
 
   /*
-   * Making a config the default writes one column, which a role may be
-   * allowed to edit or not: the row action is locked, with the reason, for
-   * someone who may not, and hidden while the permissions are still loading.
+   * Making a config the default, or stopping, writes one column, which a
+   * role may be allowed to edit or not: the row actions are locked, with
+   * the reason, for someone who may not, and hidden while the permissions
+   * are still loading.
    */
   const setDefaultGate: PermissionGateResult = PermissionGate.checkColumnUpdate(
     new ProjectCallSMSConfig(),
     "isProjectDefault",
   );
 
-  const makeProjectDefault: (
+  const isDefaultActionShown: boolean =
+    setDefaultGate.isAllowed || Boolean(setDefaultGate.disabledReason);
+
+  /*
+   * The one write behind every default action of a row: true makes the
+   * config the default for everything it is used for, taking that - and
+   * only that - from the configs that had it; false gives it all up, and
+   * a default config that sends what it gave up takes it
+   * (Common/Types/CallAndSMS/TwilioConfigDefaults). The server writes what
+   * each config is the default for, so the rows are read again.
+   */
+  const saveProjectDefault: (
     item: ProjectCallSMSConfig,
+    isProjectDefault: boolean,
     onCompleteAction: VoidFunction,
     onError: ErrorFunction,
   ) => Promise<void> = async (
     item: ProjectCallSMSConfig,
+    isProjectDefault: boolean,
     onCompleteAction: VoidFunction,
     onError: ErrorFunction,
   ): Promise<void> => {
     try {
-      // The server takes the default from the config that had it.
       await ModelAPI.updateById<ProjectCallSMSConfig>({
         modelType: ProjectCallSMSConfig,
         id: new ObjectID(item["_id"]?.toString() || ""),
         data: {
-          isProjectDefault: true,
+          isProjectDefault: isProjectDefault,
         },
       });
 
@@ -231,13 +268,47 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
     }
   };
 
+  const makeProjectDefault: (
+    item: ProjectCallSMSConfig,
+    onCompleteAction: VoidFunction,
+    onError: ErrorFunction,
+  ) => Promise<void> = async (
+    item: ProjectCallSMSConfig,
+    onCompleteAction: VoidFunction,
+    onError: ErrorFunction,
+  ): Promise<void> => {
+    await saveProjectDefault(item, true, onCompleteAction, onError);
+  };
+
+  /*
+   * "Set as Project Default" in the row's menu, named for what the config
+   * would take (getSetDefaultTitle): one action for each name, each on
+   * the rows it names - on every config but one that is the default for
+   * everything it sends. So a config for calls only says it takes the
+   * calls, and the default for SMS keeps them.
+   */
+  const getSetDefaultAction: (
+    title: string,
+  ) => ActionButtonSchema<ProjectCallSMSConfig> = (
+    title: string,
+  ): ActionButtonSchema<ProjectCallSMSConfig> => {
+    return {
+      title: title,
+      buttonStyleType: ButtonStyleType.OUTLINE,
+      icon: IconProp.Check,
+      placement: ActionButtonPlacement.MoreMenu,
+      disabled: !setDefaultGate.isAllowed,
+      tooltip: setDefaultGate.disabledReason,
+      isVisible: (item: ProjectCallSMSConfig): boolean => {
+        return isDefaultActionShown && getSetDefaultTitle(item) === title;
+      },
+      onClick: makeProjectDefault,
+    };
+  };
+
   const [showCallTestModal, setShowCallTestModal] = useState<boolean>(false);
-  const [showCallSuccessModal, setCallShowSuccessModal] =
-    useState<boolean>(false);
 
   const [showSMSTestModal, setShowSMSTestModal] = useState<boolean>(false);
-  const [showSMSSuccessModal, setSMSShowSuccessModal] =
-    useState<boolean>(false);
 
   const [error, setError] = useState<string>("");
 
@@ -252,27 +323,38 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
   const [isCallSMSTestLoading, setIsCallSMSTestLoading] =
     useState<boolean>(false);
 
-  /*
-   * The number the last test went out from, as the Notification service
-   * answered it: the dialog that says it went out names it.
-   */
-  const [testSentFromPhoneNumber, setTestSentFromPhoneNumber] =
-    useState<string>("");
-
   const translator: Translator = useTranslator();
 
-  // What the dialog after a test says went out, and from which number.
-  const getTestSentDescription: (kind: TwilioTestSendKind) => string = (
+  /*
+   * A test that went out says so in the corner, with what went out and from
+   * which number, as the Notification service answered it - a number that
+   * reads +447700900123 in a Persian or Arabic sentence too
+   * (phoneNumberInLine). It was a dialog to click away (#9120).
+   */
+  const sayTestSent: (
     kind: TwilioTestSendKind,
-  ): string => {
+    fromPhoneNumber: string,
+  ) => void = (kind: TwilioTestSendKind, fromPhoneNumber: string): void => {
     const message: TwilioTestSentMessage = getTestSentMessage({
       kind: kind,
-      fromPhoneNumber: testSentFromPhoneNumber,
+      fromPhoneNumber: fromPhoneNumber,
     });
 
-    return translator.translateTemplate(message.template, {
-      phoneNumber: message.phoneNumber,
-    });
+    Toast.success(
+      translator.translateText(
+        kind === TwilioTestSendKind.SMS
+          ? TwilioTestSendCopy.smsSentTitle
+          : TwilioTestSendCopy.callPlacedTitle,
+      ) || "",
+      {
+        description: translator.translateTemplate(message.template, {
+          phoneNumber: phoneNumberInLine(
+            message.phoneNumber,
+            translator.language,
+          ),
+        }),
+      },
+    );
   };
 
   useEffect(() => {
@@ -362,26 +444,50 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
               }
             },
           },
+          /*
+           * One click to send the project's SMS, its calls or both through
+           * this config instead, in the ⋯ menu, so the test buttons stay
+           * the row's own: "Set as Project Default", or "... for SMS" /
+           * "... for Calls" where the config would take only those.
+           */
+          getSetDefaultAction(TwilioConfigDefaultCopy.setDefaultTitle),
+          getSetDefaultAction(TwilioConfigDefaultCopy.setSmsDefaultTitle),
+          getSetDefaultAction(TwilioConfigDefaultCopy.setCallsDefaultTitle),
           {
             /*
-             * One click to send the project's SMS and calls through this
-             * config instead: on every row but the default's, in the ⋯
-             * menu, so the test buttons stay the row's own.
+             * The default's way back, asked first: what it is the default
+             * for stops going through it. The Edit form has no default
+             * switch (see the switch below).
              */
-            title: TwilioConfigDefaultCopy.setDefaultTitle,
+            title: TwilioConfigDefaultCopy.stopDefaultTitle,
             buttonStyleType: ButtonStyleType.OUTLINE,
-            icon: IconProp.Check,
+            icon: IconProp.Close,
             placement: ActionButtonPlacement.MoreMenu,
             disabled: !setDefaultGate.isAllowed,
             tooltip: setDefaultGate.disabledReason,
             isVisible: (item: ProjectCallSMSConfig): boolean => {
-              return (
-                !item.isProjectDefault &&
-                (setDefaultGate.isAllowed ||
-                  Boolean(setDefaultGate.disabledReason))
-              );
+              return isDefaultActionShown && item.isProjectDefault === true;
             },
-            onClick: makeProjectDefault,
+            getConfirmation: (
+              item: ProjectCallSMSConfig,
+            ): RowActionConfirmation => {
+              return {
+                title: translator.translateTemplate(
+                  TwilioConfigDefaultCopy.stopDefaultConfirmTitle,
+                  { config: item.name || "" },
+                ),
+                description: getStopDefaultConfirmDescription(item),
+                submitButtonText:
+                  TwilioConfigDefaultCopy.stopDefaultConfirmButton,
+              };
+            },
+            onClick: async (
+              item: ProjectCallSMSConfig,
+              onCompleteAction: VoidFunction,
+              onError: ErrorFunction,
+            ): Promise<void> => {
+              await saveProjectDefault(item, false, onCompleteAction, onError);
+            },
           },
         ]}
         isDeleteable={true}
@@ -409,17 +515,21 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
           },
         ]}
         name="Settings > Custom CallSMS Config"
-        noItemsMessage={"No Twilio config found."}
+        noItemsMessage={"No Twilio configs yet."}
         selectMoreFields={{
           /*
            * The numbers the Phone Numbers column shows and counts beside
            * the primary one: the first SMS number, and how many more of
            * each kind there are - and what the config is used for, which
            * says which of them it sends from and which tests it offers.
+           * And what it is the project default for, which the Project
+           * Default column says and the row's ⋯ menu offers to change.
            */
           usedFor: true,
           twilioSmsPhoneNumbers: true,
           twilioSecondaryPhoneNumbers: true,
+          isProjectDefaultForSms: true,
+          isProjectDefaultForCalls: true,
         }}
         formFields={[
           {
@@ -561,6 +671,12 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             description: TwilioConfigUseCopy.smsOnlyPhoneNumbersDescription,
             // The list the error under the field gives: no one country's.
             placeholder: PHONE_NUMBER_LIST_EXAMPLE,
+            /*
+             * A list of numbers reads left to right in every language, its
+             * example with it: on a Persian or Arabic page the example's
+             * "+" went after its digits (#7180).
+             */
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<ProjectCallSMSConfig>,
             ): string | null => {
@@ -572,8 +688,15 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
           /*
            * On for the project's first config (createInitialValues), with
            * help that says why; off, where its column starts, for any other.
-           * Its help names what goes through the default: the SMS and calls
+           * Its help names what goes through the config: the SMS and calls
            * of the project's people, or only the ones the config sends.
+           *
+           * On the create form only. Saved on, it makes the config the
+           * default for everything it sends; an Edit form would send it
+           * back on as it read it, and a config that is the default for
+           * calls alone - beside a default for SMS only - would take the
+           * SMS on every save of a new name. A config already made becomes
+           * the default, or stops being one, from its row's ⋯ menu.
            */
           {
             field: {
@@ -583,6 +706,7 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             stepId: "twilio-info",
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
+            doNotShowWhenEditing: true,
             description: getDefaultSwitchDescription(
               defaultState,
               TwilioConfigUse.CallsAndSms,
@@ -597,6 +721,7 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             stepId: "twilio-info",
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
+            doNotShowWhenEditing: true,
             description: getDefaultSwitchDescription(
               defaultState,
               TwilioConfigUse.SmsOnly,
@@ -611,6 +736,7 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             stepId: "twilio-info",
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
+            doNotShowWhenEditing: true,
             description: getDefaultSwitchDescription(
               defaultState,
               TwilioConfigUse.CallsOnly,
@@ -632,10 +758,16 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             // One line: most lists hold one number or two.
             fieldType: FormFieldSchemaType.Text,
             required: false,
-            collapsibleSection: moreNumbersSection,
+            collapsibleSection: moreFieldsSection,
             description: TwilioConfigNumbersCopy.smsPhoneNumbersDescription,
             // The list the error under the field gives: no one country's.
             placeholder: PHONE_NUMBER_LIST_EXAMPLE,
+            /*
+             * A list of numbers reads left to right in every language, its
+             * example with it: on a Persian or Arabic page the example's
+             * "+" went after its digits (#7180).
+             */
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<ProjectCallSMSConfig>,
             ): string | null => {
@@ -652,15 +784,48 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             stepId: "twilio-info",
             fieldType: FormFieldSchemaType.Text,
             required: false,
-            collapsibleSection: moreNumbersSection,
+            collapsibleSection: moreFieldsSection,
             description:
               TwilioConfigNumbersCopy.secondaryPhoneNumbersDescription,
             placeholder: "+441234567890, +461234567890",
+            // A list of numbers reads left to right, as the ones above.
+            readsLeftToRight: true,
             customValidation: (
               values: FormValues<ProjectCallSMSConfig>,
             ): string | null => {
               return getPhoneNumberListError(
                 values.twilioSecondaryPhoneNumbers,
+              );
+            },
+            showIf: isUsedForCalls,
+          },
+          /*
+           * The voice calls through the config speak with (#10948), for a
+           * config that makes calls: one of OneUptime's short list, or -
+           * empty, the placeholder - the account's default voice. Under it,
+           * the voice chosen and a page's first lines, called from this
+           * project, as they would be said (CallVoiceSample).
+           */
+          {
+            field: {
+              twilioCallVoice: true,
+            },
+            title: TwilioConfigVoiceCopy.fieldTitle,
+            stepId: "twilio-info",
+            fieldType: FormFieldSchemaType.Dropdown,
+            dropdownOptions: getCallVoiceOptions(translator),
+            required: false,
+            collapsibleSection: moreFieldsSection,
+            placeholder: CALL_VOICE_DEFAULT_LABEL,
+            description: TwilioConfigVoiceCopy.fieldDescription,
+            getFooterElement: (
+              values: FormValues<ProjectCallSMSConfig>,
+            ): ReactElement => {
+              return (
+                <CallVoiceSample
+                  value={values.twilioCallVoice}
+                  projectName={ProjectUtil.getCurrentProject()?.name}
+                />
               );
             },
             showIf: isUsedForCalls,
@@ -799,11 +964,48 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             },
             title: "Project Default",
             type: FieldType.Boolean,
+            /*
+             * "Default", or "Default for SMS" / "Default for calls" for the
+             * default for one of the two: a config for SMS only beside one
+             * for calls only, both the default, each says what for.
+             */
             getElement: (item: ProjectCallSMSConfig): ReactElement => {
-              if (item.isProjectDefault) {
-                return <Pill text="Default" color={Green} />;
+              const pillText: string | undefined =
+                getProjectDefaultPillText(item);
+
+              if (pillText) {
+                // The pill draws it in the reader's language.
+                return <Pill text={pillText} color={Green} />;
               }
-              return <span className="text-gray-400">-</span>;
+              return <TableEmptyValue />;
+            },
+            // As the row says it.
+            getExportValue: (item: ProjectCallSMSConfig): string => {
+              return getProjectDefaultPillText(item) || "";
+            },
+          },
+          {
+            /*
+             * The voice its calls speak with (#10948), one switch away in
+             * Customize Columns: most configs keep the account's default.
+             * Before the account, which stays last.
+             */
+            field: {
+              twilioCallVoice: true,
+            },
+            title: TwilioConfigVoiceCopy.fieldTitle,
+            type: FieldType.Text,
+            isHiddenByDefault: true,
+            getElement: (item: ProjectCallSMSConfig): ReactElement => {
+              return (
+                <span data-testid="twilio-config-call-voice">
+                  {getCallVoiceSummary(item.twilioCallVoice, translator)}
+                </span>
+              );
+            },
+            // As the API and Terraform name it: empty for the account's default.
+            getExportValue: (item: ProjectCallSMSConfig): string => {
+              return item.twilioCallVoice || "";
             },
           },
           {
@@ -849,7 +1051,6 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             try {
               setIsCallSMSTestLoading(true);
               setError("");
-              setTestSentFromPhoneNumber("");
 
               // test CallSMS config
               const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -879,32 +1080,17 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
                 throw response;
               }
 
-              // The number it went out from, which the next dialog names.
-              setTestSentFromPhoneNumber(
-                getTestSendFromPhoneNumber(response.data),
-              );
               setIsCallSMSTestLoading(false);
               setShowSMSTestModal(false);
-              setSMSShowSuccessModal(true);
+              // With the number it went out from.
+              sayTestSent(
+                TwilioTestSendKind.SMS,
+                getTestSendFromPhoneNumber(response.data),
+              );
             } catch (err) {
               setError(API.getFriendlyMessage(err));
               setIsCallSMSTestLoading(false);
             }
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {showSMSSuccessModal ? (
-        <ConfirmModal
-          title={TwilioTestSendCopy.smsSentTitle}
-          description={getTestSentDescription(TwilioTestSendKind.SMS)}
-          submitButtonType={ButtonStyleType.NORMAL}
-          submitButtonText={"Close"}
-          onSubmit={async () => {
-            setSMSShowSuccessModal(false);
-            setError("");
           }}
         />
       ) : (
@@ -941,7 +1127,6 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
             try {
               setIsCallSMSTestLoading(true);
               setError("");
-              setTestSentFromPhoneNumber("");
 
               // test CallSMS config
               const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -971,32 +1156,17 @@ const CustomCallSMSTable: FunctionComponent<ComponentProps> = (
                 throw response;
               }
 
-              // The number it is calling from, which the next dialog names.
-              setTestSentFromPhoneNumber(
-                getTestSendFromPhoneNumber(response.data),
-              );
               setIsCallSMSTestLoading(false);
               setShowCallTestModal(false);
-              setCallShowSuccessModal(true);
+              // With the number it is calling from.
+              sayTestSent(
+                TwilioTestSendKind.Call,
+                getTestSendFromPhoneNumber(response.data),
+              );
             } catch (err) {
               setError(API.getFriendlyMessage(err));
               setIsCallSMSTestLoading(false);
             }
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {showCallSuccessModal ? (
-        <ConfirmModal
-          title={TwilioTestSendCopy.callPlacedTitle}
-          description={getTestSentDescription(TwilioTestSendKind.Call)}
-          submitButtonType={ButtonStyleType.NORMAL}
-          submitButtonText={"Close"}
-          onSubmit={async () => {
-            setCallShowSuccessModal(false);
-            setError("");
           }}
         />
       ) : (

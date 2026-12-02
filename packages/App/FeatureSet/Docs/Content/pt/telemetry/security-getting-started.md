@@ -11,7 +11,7 @@ O OneUptime encontra ameaças em dados que você já tem - seus logs, as ferrame
 
 ## Antes de começar
 
-Configurar a segurança exige a função Project Owner, Project Admin ou Security Admin. As funções Security Member e Security Viewer leem o que é encontrado; consulte [Funções](/docs/permissions/reference#funções).
+Configurar a segurança exige a função Proprietário do projeto, Administrador do projeto ou Administrador de segurança. As funções Membro de segurança e Visualizador de segurança leem o que é encontrado; consulte [Funções](/docs/permissions/reference#funções).
 
 ## Configurar
 
@@ -50,6 +50,8 @@ flowchart LR
 
 No topo da **Visão geral**, abaixo do que precisa de alguém, cada parte mostra seus números: as origens e seus eventos das últimas 24 horas, as regras ativas, os casos abertos e os playbooks que respondem. Uma parte que não está configurada diz isso e abre a página onde configurá-la.
 
+Abaixo disso, a **Visão geral** mostra cada regra recomendada que seu projeto ainda não tem, com o que ela detecta e **Ativar**, que a adiciona como a biblioteca de regras faz. Uma regra que passe a ser recomendada depois também aparece ali. Em um projeto que tinha todas as outras regras recomendadas ativadas, a atualização ativou a regra **Sensitive file served**, e a **Visão geral** avisa disso por um mês, com **Desativar**.
+
 ## Encontrar eventos de segurança nos seus logs
 
 O cartão **Seus logs**, no topo de **Conexões**, não precisa de instalação. Com **Encontrar eventos de segurança nos seus logs** ativado, o OneUptime lê a cada minuto os logs novos do projeto e transforma em eventos de segurança as linhas que reconhece:
@@ -62,6 +64,7 @@ O cartão **Seus logs**, no topo de **Conexões**, não precisa de instalação.
 | AWS CloudTrail | Logins no console, mudanças feitas nas suas contas da AWS e chamadas que a AWS recusou |
 | Logs de auditoria do Google Cloud | Mudanças feitas nos seus projetos do Google Cloud, chamadas que o Google recusou e logins do Google Workspace compartilhados com o Google Cloud |
 | Logs de atividade do Azure e do Entra ID | Mudanças feitas nas suas assinaturas do Azure, alertas do Defender for Cloud, e logins e mudanças de diretório do Microsoft Entra ID |
+| Logs do Azure Key Vault, Storage e SQL | Segredos do Key Vault lidos e alterados, requisições de armazenamento recusadas, anônimas ou que alteram dados com uma SAS, e logins, recusas e alterações de permissões do Azure SQL |
 | Trilha de auditoria do OpenStack | Logins que falharam, concessões e mudanças de papéis no Keystone, o que o filtro de auditoria viu de cada API, grupos de segurança abertos para o mundo e imagens tornadas públicas |
 | CEF | Ameaças, conexões bloqueadas e logins de firewalls, IDS, WAFs e outros produtos de segurança que enviam Common Event Format |
 | LEEF | O mesmo dos produtos que enviam Log Event Extended Format, como muitos fazem para o IBM QRadar |
@@ -69,9 +72,11 @@ O cartão **Seus logs**, no topo de **Conexões**, não precisa de instalação.
 | Fortinet FortiGate | Detecções de IPS e antivírus, tráfego negado, logins de VPN e de administradores, e alterações de configuração do próprio syslog do FortiGate |
 | Cisco ASA | Conexões negadas, detecções de ameaças e do IPS, logins de VPN e de administradores, e comandos do Cisco ASA e do Firepower Threat Defense |
 | Logs de auditoria do Kubernetes | Mudanças no cluster, shells abertos em pods, secrets lidos e requisições recusadas |
-| Ataques web | Requisições no log de acesso de um servidor web que tentam injeção de SQL, path traversal ou Log4Shell |
+| Ataques web | Requisições no log de acesso de um servidor web que tentam injeção de SQL, path traversal ou Log4Shell, requisições de arquivos sensíveis, como `/.env` ou `/.git/config`, que seu site recusou ou não tem, e um arquivo com segredos que seu site serviu |
 
 Seus logs continuam como estão. Só as linhas que importam para a segurança viram eventos: nunca cada página que um servidor web serviu, nem cada leitura de uma API.
+
+Um arquivo com segredos que seu site serviu, como `/.env`, é um vazamento, e a regra **Sensitive file served** da biblioteca de regras abre um caso Crítico sobre ele. A própria página de um app de página única para um caminho que ele não tem nunca é um vazamento. Consulte [Um arquivo sensível que seu site serviu](/docs/telemetry/security-events#um-arquivo-sensível-que-seu-site-serviu).
 
 Uma ameaça que um produto de segurança escreve nos seus logs, como uma detecção CEF ou LEEF ou uma detecção de IPS de um FortiGate, abre um caso como o alerta de um produto conectado faz. **Abrir casos a partir de**, em **Seus logs**, diz a partir de qual gravidade: **Alta e acima**, a menos que você escolha outra, ou **Nunca**.
 
@@ -84,7 +89,7 @@ Se a sua equipe já trabalha em um SIEM, o OneUptime também envia para lá o qu
 ## Solução de problemas
 
 :::details Turn on recommended está desativado
-A sua função não pode adicionar regras de detecção, playbooks nem a origem de logs. Peça a um Project Owner, um Project Admin ou um Security Admin, ou peça que lhe deem a função Security Admin.
+A sua função não pode adicionar regras de detecção, playbooks nem a origem de logs. Peça a um Proprietário do projeto, um Administrador do projeto ou um Administrador de segurança, ou peça que lhe deem a função Administrador de segurança.
 :::
 
 :::details Turn on recommended não conseguiu ativar tudo

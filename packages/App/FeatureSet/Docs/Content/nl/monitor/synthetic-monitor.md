@@ -48,7 +48,7 @@ De browsers zijn Chromium en Firefox.
 :::steps
 ### Een nieuwe monitor beginnen
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **Synthetic Monitor** onder **Synthetische bewaking**, of typ `playwright` in het zoekvak. Voer een **Naam** in en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **Synthetische monitor** onder **Synthetische bewaking**, of typ `playwright` in het zoekvak. Voer een **Naam** in en klik op **Volgende**.
 
 ### Het script toevoegen
 
@@ -128,7 +128,7 @@ Gegevens die het script teruggeeft, worden naar JSON geserialiseerd voordat ze w
 
 ### Waarschuwen op de teruggegeven gegevens
 
-Wat het script als `data` teruggeeft, is de **Result Value** van de monitor, die een criterium kan vergelijken. Is `data` een object of een array, vul dan **Veldpad (optioneel)** in op het Result Value-filter om één veld ervan te vergelijken, bijvoorbeeld `status`, `timings.loadTime` of `errors[0].message`. Het filter wordt getoetst aan de gegevens van elke browser en elk schermformaat waarop de monitor draait, en komt overeen als een ervan overeenkomt. Zie [Waarschuwen op de teruggegeven gegevens](/docs/monitor/custom-code-monitor#waarschuwen-op-de-teruggegeven-gegevens) voor hoe paden en voorwaarden werken.
+Wat het script als `data` teruggeeft, is de **Resultaatwaarde** van de monitor, die een criterium kan vergelijken. Is `data` een object of een array, vul dan **Veldpad (optioneel)** in op het Resultaatwaarde-filter om één veld ervan te vergelijken, bijvoorbeeld `status`, `timings.loadTime` of `errors[0].message`. Het filter wordt getoetst aan de gegevens van elke browser en elk schermformaat waarop de monitor draait, en komt overeen als een ervan overeenkomt. Zie [Waarschuwen op de teruggegeven gegevens](/docs/monitor/custom-code-monitor#waarschuwen-op-de-teruggegeven-gegevens) voor hoe paden en voorwaarden werken.
 
 ## Schermafbeeldingen
 
@@ -156,8 +156,15 @@ return {
 
 Een uitvoering bewaart tot 20 schermafbeeldingen, elk tot 10 MB en samen 50 MB. Een schermafbeelding kan ook verschijnen in het incident of de waarschuwing die een mislukte uitvoering opent (op de pagina ervan en in de e-mails erover) door haar in de incident- of waarschuwingsbeschrijving van de monitor te plaatsen. Zie [Een schermafbeelding tonen](/docs/monitor/incident-alert-templating#een-schermafbeelding-tonen).
 
+Als een uitvoering een time-out krijgt, maakt de sonde ook een schermafbeelding van elke pagina die het script nog open heeft, zodat u ziet waar het is gestopt. De schermafbeelding van de eerste pagina heet `timed-out-page`, die van de andere `timed-out-page-2`, `timed-out-page-3` enzovoort, in de volgorde waarin de pagina's zijn geopend. De samenvatting van de monitor toont ze als “Pagina toen het script een time-out kreeg” en “Pagina 2 toen het script een time-out kreeg”, en de beschrijving van een incident of waarschuwing kan ze tonen zoals elke andere schermafbeelding. Ze tellen mee voor de limieten hierboven, na de schermafbeeldingen van het script zelf.
+
+De schermafbeeldingen van een controle worden bewaard in de logboeken van de monitor zelf, niet in de logboeken van een incident of een waarschuwing en niet in de statuswijzigingen van een monitor: die bewaren de rest van de controle, en elke uitvoering waarvan de schermafbeeldingen zijn weggelaten, meldt dat (`areScreenshotsOmitted`). Schermafbeeldingen die daar al eerder zijn opgeslagen, worden na de upgrade beetje bij beetje gewist door een taak die elk uur draait, tot er geen meer over zijn.
+
+> [!NOTE]
+> Bij een zelfgehoste installatie hergebruikt PostgreSQL de ruimte die de gewiste schermafbeeldingen achterlaten, maar geeft die niet terug aan de schijf. Om de database te verkleinen zodra ze gewist zijn, voert u in een onderhoudsvenster `VACUUM FULL` uit op de grootste tabellen, omdat dat elke tabel vergrendelt terwijl het die herschrijft, of gebruikt u `pg_repack`, dat dat niet doet.
+
 :::details Schermafbeeldingen teruggeven (verouderd)
-Voor achterwaartse compatibiliteit kunt u schermafbeeldingen ook als deel van de retourwaarde uit het script teruggeven. Zo teruggegeven schermafbeeldingen worden **alleen** vastgelegd als het script normaal eindigt: ze gaan verloren als het script een fout gooit. Geef de voorkeur aan het zijkanaalpatroon hierboven als u bewijs van mislukkingen wilt.
+Voor achterwaartse compatibiliteit kunt u schermafbeeldingen ook als deel van de retourwaarde uit het script teruggeven. Zo teruggegeven schermafbeeldingen worden **alleen** vastgelegd als het script normaal eindigt: ze gaan verloren als het script een fout gooit of een time-out krijgt. Geef de voorkeur aan het zijkanaalpatroon hierboven als u bewijs van mislukkingen wilt.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Hoe u een geheim aanmaakt en kiest welke monitoren het mogen gebruiken, leest u in [Monitor-geheimen](/docs/monitor/monitor-secrets).
+
+Een geheim voor eenmalige codes bevat de configuratiesleutel voor tweefactorauthenticatie van een site in plaats van een waarde. Zijn `{{monitorSecrets.NAME}}` is de code van het moment waarop het script start, en `await oneuptime.getTotpCode("NAME")` maakt een nieuwe code wanneer het script erom vraagt, wat past bij een aanmelding die pas na een paar pagina's bij de vraag om de code komt. Zie [Aanmelden met een eenmalige code](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code).
 
 ## Aangepaste metrieken
 
@@ -232,10 +241,10 @@ Een uitvoering kan hoogstens 100 metrieken vastleggen, alleen met numerieke waar
 | Filtertype | Wat het controleert |
 | --- | --- |
 | **Fout** | De fout die een uitvoering gooide, als die er is. |
-| **Result Value** | De `data` die een uitvoering teruggaf. |
+| **Resultaatwaarde** | De `data` die een uitvoering teruggaf. |
 | **Uitvoeringstijd (in ms)** | Hoe lang een uitvoering duurde. |
 | **Browsertype** | De browser die een uitvoering gebruikte: **Gelijk aan** of **Niet gelijk aan**. |
-| **Screen Size** | Het schermformaat dat een uitvoering gebruikte: **Gelijk aan** of **Niet gelijk aan**. |
+| **Schermgrootte** | Het schermformaat dat een uitvoering gebruikte: **Gelijk aan** of **Niet gelijk aan**. |
 
 Elk filter wordt aan elke uitvoering getoetst en komt overeen zodra één uitvoering overeenkomt. Filters worden los van elkaar getoetst, niet per uitvoering: **Fout** Is niet leeg samen met **Browsertype** Gelijk aan `Firefox` komt overeen als er een uitvoering mislukte en een van de uitvoeringen Firefox gebruikte, niet alleen als de Firefox-uitvoering mislukte. Wilt u één browser apart volgen, geef die dan een eigen monitor.
 
@@ -253,6 +262,7 @@ In incident- en waarschuwingssjablonen staat elke uitvoering in `{{syntheticResp
 | `crypto` | Een browser-worker-implementatie van SHA-256-hashes, HMAC-SHA-256, `randomBytes`, `randomInt` en `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` en `error`. De berichten worden bij elke uitvoering bewaard. |
 | `oneuptime.captureMetric` | Legt een aangepaste metriek vast. Zie [Aangepaste metrieken](#aangepaste-metrieken). |
+| `oneuptime.getTotpCode` | Maakt de huidige code van een geheim voor eenmalige codes: `await oneuptime.getTotpCode("NAME")`. Zie [Monitorgeheimen gebruiken](#monitorgeheimen-gebruiken). |
 | `http` | Een gebufferde compatibiliteitsfaçade, alleen aan clientzijde, met `request`, `get` en `Agent`. |
 | `https` | De HTTPS-tegenhanger van de façade `http` aan clientzijde. |
 | `Buffer`, `setTimeout`, `setInterval` | En hun `clear`-functies. |
@@ -284,7 +294,7 @@ Event-listeners kunnen de isolatiegrens niet passeren. Gebruik `page.waitForEven
 :::
 
 :::details De uitvoering loopt in een time-out
-Wacht op specifieke elementen met `page.waitForSelector(...)` en een `timeout` die korter is dan de limiet van het script zelf, zodat de uitvoering mislukt op de stap die traag is, met een duidelijke fout.
+**Meer details weergeven** in de samenvatting van de monitor toont “Pagina toen het script een time-out kreeg”: de pagina waarop het script was toen zijn tijd op was. Wacht op specifieke elementen met `page.waitForSelector(...)` en een `timeout` die korter is dan de limiet van het script zelf, zodat de uitvoering mislukt op de stap die traag is, met een duidelijke fout.
 :::
 
 :::details Een zelfgehoste sonde zegt dat het uitvoerbare bestand van de browser niet gevonden is

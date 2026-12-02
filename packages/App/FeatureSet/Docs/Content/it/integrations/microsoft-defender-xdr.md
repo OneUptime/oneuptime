@@ -6,6 +6,7 @@ Importa gli avvisi di ogni carico di lavoro di [Microsoft Defender XDR](https://
 - [Configurare la connessione](#configurare-la-connessione): Una registrazione dell'app, un'autorizzazione e il modulo della connessione.
 - [Cosa viene importato](#cosa-viene-importato): Come ogni avviso di Defender diventa un evento di sicurezza.
 - [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e cosa le fa un tenant molto attivo.
+- [Bloccare con Microsoft Defender](#bloccare-con-microsoft-defender): Applica la tua blocklist su ogni dispositivo, con un'autorizzazione in più.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significa ogni errore e cosa cambiare.
 :::
 
@@ -23,7 +24,7 @@ Ogni minuto, OneUptime interroga ogni connessione abilitata il cui intervallo di
 
 ## Prima di iniziare
 
-- In OneUptime, il ruolo Project Owner, Project Admin o Security Admin. I ruoli Security Member e Security Viewer vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
+- In OneUptime, il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore della sicurezza. I ruoli Membro della sicurezza e Visualizzatore della sicurezza vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
 - Un tenant Microsoft Entra con una licenza Microsoft Defender XDR: qualsiasi carico di lavoro di Defender integrato nel portale Microsoft Defender, come Defender for Endpoint, for Identity, for Office 365 o for Cloud Apps.
 - Un ruolo Entra che può registrare applicazioni, come Amministratore applicazione, e un Amministratore globale o un Amministratore ruolo con privilegi per concedere il consenso dell'amministratore.
 - HTTPS in uscita dall'app e dai worker di OneUptime verso `login.microsoftonline.com` e `graph.microsoft.com`, o verso `login.microsoftonline.us` e `graph.microsoft.us` per Azure Government.
@@ -64,6 +65,7 @@ Fai clic su **Prova queste impostazioni** in **Testa prima di salvare**. Il test
 | **ID directory (tenant)** | La pagina **Overview** dell'app. Il GUID del tenant, o un dominio verificato come `contoso.onmicrosoft.com`. |
 | **ID applicazione (client)** | La pagina **Overview** dell'app. Il GUID dell'app che ha `SecurityAlert.Read.All`. |
 | **Cloud** | **Cloud pubblico di Azure**, che serve anche Microsoft 365 GCC, o **Azure Government (USA)** per GCC High (`login.microsoftonline.us` e `graph.microsoft.us`). Microsoft 365 DoD e il cloud 21Vianet in Cina non sono supportati. |
+| **Blocca domini, indirizzi e file con Defender** | Disattivato su una nuova connessione. Attivato, blocca ciò che contiene la blocklist del tuo progetto su ogni dispositivo, e richiede `Ti.ReadWrite.All` (vedi [Bloccare con Microsoft Defender](#bloccare-con-microsoft-defender)). |
 | **Segreto client** | Il **Value** del segreto. È cifrato, mai restituito dall'API e mai più mostrato. Sostituiscilo con **Aggiorna le credenziali** sulla connessione. |
 
 Il passaggio **Interrogazione** ha anche una **Descrizione** facoltativa, il **Intervallo di interrogazione (minuti)**, un numero intero da `1` a `1440` che parte da `5`, e **Abilitato**, che parte attivo.
@@ -117,7 +119,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 
 1. **Restringere.** L'interrogazione successiva legge una finestra lunga la metà, dallo stesso punto di partenza, e continua a dimezzarla finché una finestra non viene letta per intero, fino a un minuto. L'avviso dell'esecuzione lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` Gli avvisi già importati dalla finestra più lunga vengono saltati come duplicati.
 2. **Tornare a crescere.** Dopo che una finestra è stata letta per intero, il cursore passa alla sua fine, e la finestra successiva è di nuovo lunga il doppio, fino a 24 ore.
-3. **Superare un singolo minuto.** Se anche un solo minuto contiene più di 2.000 avvisi, il polling lo supera, così gli avvisi più recenti continuano ad arrivare. L'esecuzione resta **Parziale**, e **Ultimo errore** riporta `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importa quel minuto con **Import this time range** per recuperare ciò che un'esecuzione può leggere.
+3. **Superare un singolo minuto.** Se anche un solo minuto contiene più di 2.000 avvisi, il polling lo supera, così gli avvisi più recenti continuano ad arrivare. L'esecuzione resta **Parziale**, e **Ultimo errore** riporta `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importa quel minuto con **Importa questo intervallo di tempo** per recuperare ciò che un'esecuzione può leggere.
 
 Un'esecuzione **Parziale** per un altro motivo, come un avviso che non è stato possibile leggere come evento di sicurezza, viene riprovata allo stesso modo, dallo stesso punto di partenza. Cambiare il **Intervallo di interrogazione (minuti)** non cambia nulla di tutto questo: decide quanto spesso parte un'interrogazione, non dove inizia la sua finestra.
 
@@ -126,9 +128,29 @@ Un'esecuzione **Parziale** per un altro motivo, come un avviso che non è stato 
 Fai clic su **Diagnostica** su una connessione per vederne le esecuzioni recenti e lavorarci a mano. Chi può modificare la connessione può avviare queste azioni; chi può vederla può leggerne la cronologia.
 
 - **Esegui ora** avvia subito un'interrogazione, con il cursore abituale, anche quando la connessione non è **Abilitato**.
-- **Preview alerts** legge un intervallo di tempo fino a 7 giorni e non importa nulla.
-- **Import this time range** importa un intervallo fino a 7 giorni, dopo la tua conferma, senza spostare il cursore. Gli avvisi già importati vengono saltati.
-- **Copy diagnostics** su un'esecuzione copia il suo rapporto per il supporto. Non contiene mai credenziali.
+- **Anteprima dei avvisi** legge un intervallo di tempo fino a 7 giorni e non importa nulla.
+- **Importa questo intervallo di tempo** importa un intervallo fino a 7 giorni, dopo la tua conferma, senza spostare il cursore. Gli avvisi già importati vengono saltati.
+- **Copia diagnostica** su un'esecuzione copia il suo rapporto per il supporto. Non contiene mai credenziali.
+
+## Bloccare con Microsoft Defender
+
+Attiva **Blocca domini, indirizzi e file con Defender** su una connessione, e la [blocklist](/docs/telemetry/security-cases#blocklist) del tuo progetto viene applicata su ogni dispositivo protetto da Microsoft Defender for Endpoint. Ogni blocco diventa un [indicatore](https://learn.microsoft.com/en-us/defender-endpoint/indicators-overview) di Defender, archiviato sotto l'applicazione `OneUptime`, che scade quando scade il blocco:
+
+| Nella blocklist | Indicatore di Defender | Cosa fa Defender |
+| --- | --- | --- |
+| Un dominio | `DomainName`, `Block` | Blocca il dominio e ogni nome sotto di esso |
+| Un URL | `Url`, `Block` | Blocca l'URL in Microsoft Edge, e il suo dominio negli altri browser |
+| Un indirizzo bloccato su ogni macchina | `IpAddress`, `Block` | Blocca le connessioni verso l'indirizzo. Un intervallo non viene mai inviato: Defender prende un indirizzo alla volta |
+| Un file | `FileSha256`, `FileSha1` o `FileMd5`, `Block` | Impedisce l'esecuzione del file |
+| Un file bloccato e messo in quarantena | Lo stesso, `BlockAndRemediate` | Impedisce l'esecuzione del file, e mette in quarantena le copie che trova |
+
+L'interruttore è disattivato su una nuova connessione: una connessione creata per importare avvisi si limita a leggere. Per attivarlo:
+
+1. Nella registrazione dell'app, vai su **API permissions → Add a permission → APIs my organization uses**, cerca `WindowsDefenderATP`, scegli **Application permissions**, seleziona `Ti.ReadWrite.All` e concedi il consenso dell'amministratore. È l'unica autorizzazione che serve al blocco.
+2. Nel portale di Microsoft Defender, attiva **Custom network indicators** e **Allow or block file** in **Settings → Endpoints → Advanced features**. Senza di essi, Defender conserva gli indicatori ma non blocca nulla; fuori da Microsoft Edge, un dominio, un URL o un indirizzo viene bloccato solo dove la protezione di rete è in modalità blocco.
+3. Sulla connessione, attiva **Blocca domini, indirizzi e file con Defender** e fai clic su **Testa la connessione**: **Block with Microsoft Defender** verifica l'autorizzazione.
+
+Un tenant contiene 15.000 indicatori, compresi i suoi. Un blocco che Defender non può contenere, o che rifiuta, appare come non applicato nella blocklist, con il motivo. OneUptime legge e rimuove solo gli indicatori che ha aggiunto per questa connessione, mai uno creato da una persona. Quando Defender lo limita, riprova al passaggio successivo.
 
 ## Testare la connessione
 
@@ -140,8 +162,9 @@ Fai clic su **Diagnostica** su una connessione per vederne le esecuzioni recenti
 | **Authenticate with Microsoft Entra** | Microsoft Entra ID rilascia un token per Microsoft Graph, nel cloud che hai scelto. Fallisce con un segreto errato o scaduto, un ID tenant o client errato, o il cloud sbagliato. |
 | **Read alerts from Microsoft Graph** | Si può leggere un avviso creato nelle ultime 24 ore (`$top=1`). Un `403` qui è l'autorizzazione `SecurityAlert.Read.All` mancante, il consenso dell'amministratore mancante o un tenant senza Defender XDR. |
 | **Alerts available to import** | Quanti avvisi sono stati creati nelle ultime 24 ore e negli ultimi 7 giorni, una pagina da 100 ciascuno, quindi `100+` significa di più. Nessuno in 7 giorni è un avviso, non un errore. |
+| **Block with Microsoft Defender** | Solo con **Blocca domini, indirizzi e file con Defender** attivato: la registrazione dell'app ha `Ti.ReadWrite.All`, e gli indicatori si possono leggere. Il controllo dice quanti dei 15.000 indicatori del tenant ha OneUptime, e non ne cambia nessuno. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, il job di polling gira ogni minuto e l'archivio degli eventi di sicurezza risponde. |
-| **Scheduled polling** | Per una connessione salvata: il polling è attivo, nessuna esecuzione è bloccata in attesa di un worker e le interrogazioni girano in orario. |
+| **Interrogazione pianificata** | Per una connessione salvata: il polling è attivo, nessuna esecuzione è bloccata in attesa di un worker e le interrogazioni girano in orario. |
 
 Ogni richiesta di un test ha una scadenza di 20 secondi. Un test non importa mai nulla e non sposta mai il cursore, e ogni controllo fallito dice cosa cambiare.
 
@@ -177,9 +200,9 @@ Il job di polling non è mai stato eseguito. Leggi i controlli **Background work
 :::details Le interrogazioni riescono, ma manca un avviso che conosci
 Confronta il `createdDateTime` dell'avviso nel portale di Defender con la finestra dell'esecuzione in **Diagnostica**: le finestre si basano sull'ora di creazione, non sull'ora di attività.
 
-- Un avviso creato prima che la connessione esistesse è più vecchio del primo sguardo indietro di 24 ore. Importalo con **Import this time range**.
+- Un avviso creato prima che la connessione esistesse è più vecchio del primo sguardo indietro di 24 ore. Importalo con **Importa questo intervallo di tempo**.
 - Un'esecuzione **Parziale** è stata fermata dal limite di 2.000 avvisi. L'interrogazione successiva legge una finestra più corta dallo stesso inizio, quindi l'avviso viene importato non appena una finestra che lo contiene viene letta per intero.
-- Se **Ultimo errore** nomina un minuto che il polling ha superato, importa quel minuto con **Import this time range**.
+- Se **Ultimo errore** nomina un minuto che il polling ha superato, importa quel minuto con **Importa questo intervallo di tempo**.
 :::
 
 :::details Lo stesso avviso compare due volte

@@ -25,9 +25,18 @@ import Includes from "Common/Types/BaseDatabase/Includes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { withSentenceDigits } from "../ResourcePart/SentenceDigits";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import { formatMemoryValue } from "./ResourceMemoryValue";
 import ResourceStatusCell from "./ResourceStatusCell";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
-import { isDashPlaceholder } from "Common/UI/Components/Table/TableEmptyValue";
+import TableEmptyValue, {
+  isDashPlaceholder,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import StorageUsageBar from "Common/UI/Components/StorageUsage/StorageUsageBar";
+import {
+  StorageUsage,
+  formatStorageBytes,
+} from "Common/Utils/Storage/StorageUsage";
 
 /*
  * Product-neutral client-side view-model for infrastructure resource
@@ -80,6 +89,259 @@ export interface InfrastructureResource {
   statusReasons?: Array<ResourceStatusReason> | undefined;
   age: string;
   additionalAttributes: Record<string, string>;
+  /*
+   * How full the row's store is, in a list of storage - a Kubernetes claim,
+   * a Proxmox storage, a VMware datastore, a Ceph OSD: drawn in the Used and
+   * Free columns when the table is handed storageUsageColumns.
+   */
+  storageUsage?: ResourceStorageUsage | undefined;
+  /*
+   * A second store the row has, drawn in a column of its own when the table
+   * is handed storageUsageColumns.secondary: a Kubernetes node's image
+   * filesystem when it is a disk of its own.
+   */
+  secondaryStorageUsage?: ResourceStorageUsage | undefined;
+  /*
+   * The lines this row's CPU and Memory bars change colour at, when the
+   * product's rules for this one part differ from the table's
+   * (metricThresholds): a VMware host whose cluster has rules of its own
+   * (#11469). Unset, the table's lines.
+   */
+  metricThresholds?:
+    | {
+        cpu?: ResourceMetricThresholds | undefined;
+        memory?: ResourceMetricThresholds | undefined;
+      }
+    | undefined;
+}
+
+export interface ResourceStorageUsage {
+  // What the store reported (StorageUsage); null when it reported nothing.
+  usage: StorageUsage | null;
+  /*
+   * English, looked up: what the Used cell says when there is no usage -
+   * "Not reported", "Not mounted" - so a row never reads as a blank. Left
+   * out, the cell draws the quiet dash.
+   */
+  noUsageText?: string | undefined;
+}
+
+/*
+ * The Used and Free columns of a list of storage (StorageUsageBar): how
+ * much of each store is used, as a bar and a percent that turn amber when
+ * it is nearly full and red when it is almost out of space, and how much is
+ * left. Both sort, so the fullest store is a click away.
+ */
+export interface ResourceStorageUsageColumns {
+  // What the Used column means, in an (i) beside its header.
+  usedDescription?: string | undefined;
+  // What the Free column means, in an (i) beside its header.
+  freeDescription?: string | undefined;
+  // How an amount is written: binary bytes ("36.2 GiB") by default.
+  formatAmount?: ((amount: number) => string) | undefined;
+  /*
+   * The Used column's title, in English, when the list is more than one of
+   * storage: a Proxmox node's or container's root disk, or a Kubernetes
+   * node's, reads "Disk", a VM's datastore space "Storage". Left out, "Used".
+   */
+  usedTitle?: string | undefined;
+  // The Free column's title, likewise: a Kubernetes node's "Disk Free". Left out, "Free".
+  freeTitle?: string | undefined;
+  /*
+   * A column of each store's size as it reported it (the reading's
+   * capacity), folded under Used while the table runs out of room. A list
+   * whose capacity is a figure of its own - a claim's requested size - draws
+   * it as one of its own columns instead.
+   */
+  capacity?: { title: string; description?: string | undefined } | undefined;
+  /*
+   * A second store a row may have, drawn as its own bar
+   * (secondaryStorageUsage), in a column only while a row has one: a
+   * Kubernetes node's image filesystem, on the few nodes whose images have a
+   * disk of their own.
+   */
+  secondary?: { title: string; description?: string | undefined } | undefined;
+  /*
+   * After the CPU and Memory columns (and a page's own columns) rather than
+   * right after Status: a list whose rows are not stores but use one - a
+   * node, a guest, a VM - reads its disk as a third resource, beside the
+   * other two.
+   */
+  isAfterResourceMetrics?: boolean | undefined;
+  /*
+   * Free (and Capacity) drawn only while a row reports usage: a cluster of
+   * VMs that cannot see inside their guests says why under Disk once,
+   * rather than a column of dashes beside it. Left out, they are always
+   * drawn.
+   */
+  isFreeOnlyWhenReported?: boolean | undefined;
+}
+
+export const STORAGE_USED_COLUMN_KEY: string = "storageUsage";
+export const STORAGE_FREE_COLUMN_KEY: string = "storageFree";
+export const STORAGE_CAPACITY_COLUMN_KEY: string = "storageCapacity";
+export const STORAGE_SECONDARY_COLUMN_KEY: string = "storageSecondary";
+
+// A row's usage, -1 when it has none, so a store that reported nothing sorts last.
+export function getStorageSortValue(
+  resource: Pick<
+    InfrastructureResource,
+    "storageUsage" | "secondaryStorageUsage"
+  >,
+  column: "used" | "free" | "capacity" | "secondary",
+): number {
+  const usage: StorageUsage | null | undefined =
+    column === "secondary"
+      ? resource.secondaryStorageUsage?.usage
+      : resource.storageUsage?.usage;
+  if (!usage) {
+    return -1;
+  }
+  if (column === "free") {
+    return usage.free;
+  }
+  if (column === "capacity") {
+    return usage.capacity;
+  }
+  return usage.usedPercent;
+}
+
+/*
+ * The Used and Free columns a list is handed storageUsageColumns for, or
+ * none, and its Capacity and second store's columns when it asks for them.
+ * Each sorts (getStorageSortValue), so the fullest store, or the one with
+ * least room left, is a click away. Free, Capacity and the second store
+ * fold under Used when the table runs out of room, their titles kept
+ * ("Free 12 GiB").
+ */
+export function getStorageUsageTableColumns(data: {
+  columns: ResourceStorageUsageColumns | undefined;
+  resources: Array<
+    Pick<InfrastructureResource, "storageUsage" | "secondaryStorageUsage">
+  >;
+  translator: Translator;
+}): Array<Column<InfrastructureResource>> {
+  const storageColumns: ResourceStorageUsageColumns | undefined = data.columns;
+
+  if (!storageColumns) {
+    return [];
+  }
+
+  const formatFree: (amount: number) => string = (amount: number): string => {
+    return storageColumns.formatAmount
+      ? storageColumns.formatAmount(amount)
+      : formatStorageBytes(amount, data.translator.language);
+  };
+
+  const columns: Array<Column<InfrastructureResource>> = [
+    {
+      title: storageColumns.usedTitle || "Used",
+      type: FieldType.Element,
+      // STORAGE_USED_COLUMN_KEY, written out: a page's column folds into it.
+      key: "storageUsage",
+      headerTooltip: storageColumns.usedDescription,
+      getElement: (resource: InfrastructureResource): ReactElement => {
+        return (
+          <StorageUsageBar
+            usage={resource.storageUsage?.usage || null}
+            noUsageText={resource.storageUsage?.noUsageText}
+            formatAmount={storageColumns.formatAmount}
+          />
+        );
+      },
+    },
+  ];
+
+  const isFreeDrawn: boolean =
+    !storageColumns.isFreeOnlyWhenReported ||
+    data.resources.some(
+      (resource: Pick<InfrastructureResource, "storageUsage">): boolean => {
+        return Boolean(resource.storageUsage?.usage);
+      },
+    );
+
+  if (isFreeDrawn) {
+    columns.push({
+      // The room left, never the price (MeaningKeys).
+      title: storageColumns.freeTitle || "Free (storage space)",
+      type: FieldType.Element,
+      // STORAGE_FREE_COLUMN_KEY: no field of the row, as a custom column's key.
+      key: "storageFree" as keyof InfrastructureResource,
+      headerTooltip: storageColumns.freeDescription,
+      hideBelowLargeScreen: true,
+      foldInto: STORAGE_USED_COLUMN_KEY,
+      showTitleWhenFolded: true,
+      getElement: (resource: InfrastructureResource): ReactElement => {
+        const usage: StorageUsage | null | undefined =
+          resource.storageUsage?.usage;
+        if (!usage) {
+          return <TableEmptyValue />;
+        }
+        return (
+          <span className="text-sm tabular-nums text-gray-700" dir="auto">
+            {formatFree(usage.free)}
+          </span>
+        );
+      },
+    });
+  }
+
+  if (storageColumns.capacity && isFreeDrawn) {
+    columns.push({
+      title: storageColumns.capacity.title,
+      type: FieldType.Element,
+      // STORAGE_CAPACITY_COLUMN_KEY: no field of the row.
+      key: "storageCapacity" as keyof InfrastructureResource,
+      headerTooltip: storageColumns.capacity.description,
+      hideBelowLargeScreen: true,
+      foldInto: STORAGE_USED_COLUMN_KEY,
+      showTitleWhenFolded: true,
+      getElement: (resource: InfrastructureResource): ReactElement => {
+        const usage: StorageUsage | null | undefined =
+          resource.storageUsage?.usage;
+        if (!usage) {
+          return <TableEmptyValue />;
+        }
+        return (
+          <span className="text-sm tabular-nums text-gray-700" dir="auto">
+            {formatFree(usage.capacity)}
+          </span>
+        );
+      },
+    });
+  }
+
+  const hasSecondary: boolean = data.resources.some(
+    (
+      resource: Pick<InfrastructureResource, "secondaryStorageUsage">,
+    ): boolean => {
+      return Boolean(resource.secondaryStorageUsage?.usage);
+    },
+  );
+
+  if (storageColumns.secondary && hasSecondary) {
+    columns.push({
+      title: storageColumns.secondary.title,
+      type: FieldType.Element,
+      // STORAGE_SECONDARY_COLUMN_KEY: no field of the row.
+      key: "storageSecondary" as keyof InfrastructureResource,
+      headerTooltip: storageColumns.secondary.description,
+      hideBelowLargeScreen: true,
+      foldInto: STORAGE_USED_COLUMN_KEY,
+      showTitleWhenFolded: true,
+      getElement: (resource: InfrastructureResource): ReactElement => {
+        return (
+          <StorageUsageBar
+            usage={resource.secondaryStorageUsage?.usage || null}
+            noUsageText={resource.secondaryStorageUsage?.noUsageText}
+            formatAmount={storageColumns.formatAmount}
+          />
+        );
+      },
+    });
+  }
+
+  return columns;
 }
 
 export interface ResourceStatusReason {
@@ -161,6 +423,31 @@ export interface ResourceColumn {
    * tells two images apart out of sight.
    */
   isName?: boolean | undefined;
+  /*
+   * A count - "3", or ready out of desired "2/3" - drawn in the reader's
+   * digits ("۲/۳" in Persian), as the Status column's "{{available}} of
+   * {{desired}}" is (issue #7106). Kept as plain digits in the row, so
+   * the filter reads them; anything else (a dash, "N/A") as written.
+   */
+  isCount?: boolean | undefined;
+}
+
+const COUNT_VALUE: RegExp = /^\d{1,15}(?:\/\d{1,15})?$/;
+
+export function writeCountInReaderDigits(
+  value: string,
+  translator: Translator,
+): string {
+  if (!COUNT_VALUE.test(value)) {
+    return value;
+  }
+
+  return value
+    .split("/")
+    .map((part: string): string => {
+      return translator.formatNumber(Number(part));
+    })
+    .join("/");
 }
 
 /*
@@ -184,7 +471,10 @@ export interface ComponentProps {
   showGroupColumn?: boolean | undefined;
   /* Column + filter title for the grouping column. Defaults to "Group". */
   groupColumnTitle?: string | undefined;
-  /* Badge text when `resource.namespace` is empty. Defaults to "-". */
+  /*
+   * Badge text when `resource.namespace` is empty ("(no stack)"). Left out,
+   * a row in no group draws the quiet dash every empty cell is.
+   */
   groupFallbackLabel?: string | undefined;
   /*
    * Where the grouping column's badge goes while the table runs out of room
@@ -230,6 +520,12 @@ export interface ComponentProps {
    * and TiB, as vSphere does.
    */
   formatMemory?: ((bytes: number) => string) | undefined;
+  /*
+   * A list of storage: Used and Free columns right after Status, drawn from
+   * each row's storageUsage (ResourceStorageUsageColumns). The page's own
+   * columns follow, its Capacity first.
+   */
+  storageUsageColumns?: ResourceStorageUsageColumns | undefined;
 }
 
 const PAGE_SIZE: number = 25;
@@ -271,32 +567,16 @@ export function getThresholdBarColor(
   return calmClassName;
 }
 
+// In the reader's digits ("۱۲٫۵٪", "12,5 %"; #7106); English as before.
 export function formatCpuValue(value: number | null): string {
   if (value === null || value === undefined) {
     return "N/A";
   }
-  return `${value.toFixed(1)}%`;
+  return formatReaderFigure(value, { decimals: 1, isPercent: true });
 }
 
-export function formatMemoryValue(bytes: number | null): string {
-  if (bytes === null || bytes === undefined) {
-    return "N/A";
-  }
-
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
+// How an amount of memory is written: a module of its own (ResourceMemoryValue).
+export { formatMemoryValue };
 
 // A row's status in the reader's language.
 export function getResourceStatusLabel(
@@ -393,7 +673,8 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const showGroupColumn: boolean = props.showGroupColumn !== false;
   const groupColumnTitle: string = props.groupColumnTitle || "Group";
-  const groupFallbackLabel: string = props.groupFallbackLabel || "-";
+  const groupFallbackLabel: string | undefined =
+    props.groupFallbackLabel?.trim() || undefined;
   const showStatus: boolean = props.showStatus !== false;
   const showResourceMetrics: boolean = props.showResourceMetrics !== false;
   const formatMemory: (bytes: number | null) => string = (
@@ -436,8 +717,9 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
         title: groupColumnTitle,
         key: "namespace",
         type: FieldType.Dropdown,
+        // A namespace's or a group's name, drawn as written.
         filterDropdownOptions: groups.map((group: string) => {
-          return { label: group, value: group };
+          return { label: group, value: group, isUserContent: true };
         }),
       });
     }
@@ -464,8 +746,12 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
         title: "Status",
         key: "status",
         type: FieldType.Dropdown,
+        /*
+         * As its cells draw it: already in the reader's words, or the
+         * status as the resource reports it - never looked up again.
+         */
         filterDropdownOptions: statuses.map((s: string) => {
-          return { label: labelOf(s), value: s };
+          return { label: labelOf(s), value: s, isUserContent: true };
         }),
       });
     }
@@ -536,6 +822,18 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
           cmp = (a.cpuUtilization ?? -1) - (b.cpuUtilization ?? -1);
         } else if (sortBy === "memoryUsageBytes") {
           cmp = (a.memoryUsageBytes ?? -1) - (b.memoryUsageBytes ?? -1);
+        } else if (sortBy === STORAGE_USED_COLUMN_KEY) {
+          cmp = getStorageSortValue(a, "used") - getStorageSortValue(b, "used");
+        } else if (sortBy === STORAGE_FREE_COLUMN_KEY) {
+          cmp = getStorageSortValue(a, "free") - getStorageSortValue(b, "free");
+        } else if (sortBy === STORAGE_CAPACITY_COLUMN_KEY) {
+          cmp =
+            getStorageSortValue(a, "capacity") -
+            getStorageSortValue(b, "capacity");
+        } else if (sortBy === STORAGE_SECONDARY_COLUMN_KEY) {
+          cmp =
+            getStorageSortValue(a, "secondary") -
+            getStorageSortValue(b, "secondary");
         } else if (sortBy === "age") {
           cmp = a.age.localeCompare(b.age);
         }
@@ -601,9 +899,16 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
         ? { hideBelowLargeScreen: true, foldInto: props.groupColumnFoldInto }
         : {}),
       getElement: (resource: InfrastructureResource): ReactElement => {
+        const group: string | undefined =
+          resource.namespace || groupFallbackLabel;
+
+        if (!group) {
+          return <TableEmptyValue />;
+        }
+
         return (
           <span className="inline-flex px-2 py-0.5 text-xs font-medium rounded bg-blue-50 text-blue-700">
-            {resource.namespace || groupFallbackLabel}
+            {group}
           </span>
         );
       },
@@ -647,6 +952,18 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
     });
   }
 
+  const storageColumns: Array<Column<InfrastructureResource>> =
+    getStorageUsageTableColumns({
+      columns: props.storageUsageColumns,
+      resources: props.resources,
+      translator: translator,
+    });
+
+  // A list of stores reads how full each is first, right after its status.
+  if (!props.storageUsageColumns?.isAfterResourceMetrics) {
+    tableColumns.push(...storageColumns);
+  }
+
   if (props.columns) {
     for (const col of props.columns) {
       tableColumns.push({
@@ -666,9 +983,12 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
           ? { wrapContent: true, wrapMaxWidthClassName: "max-w-[16rem]" }
           : {}),
         getElement: (resource: InfrastructureResource): ReactElement => {
-          const value: string = col.getValue
+          const written: string = col.getValue
             ? col.getValue(resource)
             : resource.additionalAttributes[col.key] || "";
+          const value: string = col.isCount
+            ? writeCountInReaderDigits(written, translator)
+            : written;
           const tone: ResourceColumnTone | undefined = col.getTone
             ? col.getTone(resource)
             : undefined;
@@ -728,14 +1048,14 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
             resource.cpuUtilization === undefined
           ) {
             return (
-              <span className="text-gray-400">
+              <span className="text-gray-500">
                 {translator.translateText("N/A")}
               </span>
             );
           }
           const pct: number = Math.min(resource.cpuUtilization, 100);
           const cpuThresholds: ResourceMetricThresholds | undefined =
-            props.metricThresholds?.cpu;
+            resource.metricThresholds?.cpu || props.metricThresholds?.cpu;
           return (
             <div className="flex items-center gap-2 min-w-[120px]">
               <div className="flex-1 bg-gray-200 rounded-full h-2">
@@ -767,7 +1087,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
             resource.memoryUsageBytes === undefined
           ) {
             return (
-              <span className="text-gray-400">
+              <span className="text-gray-500">
                 {translator.translateText("N/A")}
               </span>
             );
@@ -791,6 +1111,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
              * past its alert's 85%.
              */
             const utilizationThresholds: ResourceMetricThresholds | undefined =
+              resource.metricThresholds?.memory ||
               props.metricThresholds?.memory;
             return (
               <div className="min-w-[140px]">
@@ -811,7 +1132,10 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
                     />
                   </div>
                   <span className="text-xs text-gray-600 whitespace-nowrap">
-                    {resource.memoryUtilization.toFixed(1)}%
+                    {formatReaderFigure(resource.memoryUtilization, {
+                      decimals: 1,
+                      isPercent: true,
+                    })}
                   </span>
                 </div>
                 <div className="text-xs text-gray-500 mt-0.5">
@@ -832,6 +1156,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
               100,
             );
             const memoryThresholds: ResourceMetricThresholds | undefined =
+              resource.metricThresholds?.memory ||
               props.metricThresholds?.memory;
             return (
               <div className="min-w-[140px]">
@@ -852,7 +1177,10 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
                     />
                   </div>
                   <span className="text-xs text-gray-600 whitespace-nowrap">
-                    {Math.round(pct)}%
+                    {formatReaderFigure(Math.round(pct), {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
                   </span>
                 </div>
                 <div className="text-xs text-gray-500 mt-0.5">
@@ -875,6 +1203,11 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
     );
   }
 
+  // A row's disk is read beside its CPU and Memory.
+  if (props.storageUsageColumns?.isAfterResourceMetrics) {
+    tableColumns.push(...storageColumns);
+  }
+
   if (showStatus && props.showAge !== false) {
     tableColumns.push({
       title: "Age",
@@ -883,7 +1216,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
       headerTooltip: props.builtInColumnDescriptions?.age,
       getElement: (resource: InfrastructureResource): ReactElement => {
         if (!resource.age) {
-          return <span className="text-gray-400">-</span>;
+          return <TableEmptyValue />;
         }
         return <span className="text-sm text-gray-600">{resource.age}</span>;
       },
@@ -997,7 +1330,7 @@ const ResourceTable: FunctionComponent<ComponentProps> = (
         noItemsMessage={
           hasActiveFilters
             ? "No resources match the current filters."
-            : props.emptyMessage || "No resources found."
+            : props.emptyMessage || "No resources yet."
         }
       />
     </Card>

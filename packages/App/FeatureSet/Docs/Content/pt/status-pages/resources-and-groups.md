@@ -2,6 +2,9 @@
 
 Um recurso é uma linha da sua página de status: um monitor ou um grupo de monitores, com um nome que seus clientes entendem, seu status atual e, se você quiser, seu tempo de atividade e seu histórico. Os grupos são seções que contêm recursos, de modo que uma página com quarenta monitores se lê como "API", "Aplicativo web" e "Pipeline de dados" em vez de uma lista sem fim. Você monta os dois em uma única tela: abra uma página de status e escolha **Recursos** no menu lateral dela.
 
+> [!TIP]
+> Novo por aqui? Siga primeiro o guia: [Publicar uma página de status](/docs/guides/status-page).
+
 :::cards
 - [Adicionar um monitor](#adicionar-um-monitor): Coloque um monitor na página, com o nome que os visitantes leem.
 - [Grupos](#grupos): Divida a página em seções e aninhe-as.
@@ -30,8 +33,10 @@ flowchart TB
 Um recurso decide mais do que a cor da sua linha:
 
 - **Monitores arquivados não são mostrados.** Um monitor arquivado não é mais verificado, então seu último status fica congelado; a página deixa a linha dele de fora (e o deixa de fora do status de um grupo de monitores) em vez de mostrar esse status congelado como se estivesse atualizado. A linha é mantida, então desarquivar o monitor a traz de volta na hora.
+- **Um monitor com o monitoramento desligado mostra Não monitorado.** Nada o verifica, então o último status que ele teve não diz nada agora: a linha dele mostra **Não monitorado** em cinza e não conta nem para o grupo acima dela nem para o banner do status geral. As barras de histórico dele mantêm o histórico até o monitoramento ser desligado e deixam de fora o tempo depois disso: um dia com o monitoramento desligado mostra **Não monitorado**, e não falta de dados, e um dia em que ele ficou desligado em parte diz por quanto tempo. Um grupo de monitores conta só os seus monitores com o monitoramento ligado, e mostra **Não monitorado** quando ele está desligado para todos; as barras e o tempo de atividade do grupo deixam de fora, de cada monitor, o tempo com o monitoramento desligado, e um dia em que ele ficou desligado para todos também mostra **Não monitorado**. Quando nada na página é monitorado, o banner diz isso. As barras e a disponibilidade deixam de fora, da mesma forma, o tempo em que um incidente declarado manualmente ou um evento de manutenção pausou um monitor sem colocá-lo em um status: o status dele era só o que a última verificação dele viu, e um dia que essa pausa deixou de fora mostra **Pausado por um incidente** ou **Pausado para manutenção programada**, e não **Não monitorado**. Uma pausa por um incidente ou um evento que colocou o monitor em um status conta como esse status. Veja [Monitoramento enquanto um incidente está aberto](/docs/incidents/declaring-incidents#monitoramento-enquanto-um-incidente-está-aberto) e [O que um evento afeta](/docs/scheduled-maintenance/index#o-que-um-evento-afeta).
+- **Um monitor que nada verificou ainda mostra Ainda não monitorado.** Todo monitor começa em um status operacional, então até a primeira verificação dele voltar, a linha dele mostra **Ainda não monitorado** em cinza em vez desse status, e não conta nem para o grupo acima dela nem para o banner do status geral. Um grupo de monitores deixa fora do seu status os monitores que nada verificou ainda, e mostra **Ainda não monitorado** quando nenhum deles foi verificado. As barras de histórico e o tempo de atividade dele também começam na primeira verificação: um dia anterior mostra falta de dados, e não um dia em funcionamento, e um recurso que nada verificou ainda mostra um travessão como tempo de atividade e fica de fora do tempo de atividade do grupo acima dele e da porcentagem de tempo de atividade geral. Um status que um incidente ou uma pessoa definiu antes da primeira verificação é mostrado, e contado no tempo de atividade, como está. Quando nada na página foi verificado ainda, o banner diz isso.
 - **Os recursos decidem quais incidentes a página mostra.** Um incidente aparece aqui, e os assinantes da página são avisados dele, quando um dos monitores do incidente é um recurso da página, diretamente ou por meio de um grupo de monitores. Coloque o mesmo monitor em várias páginas e os incidentes dele chegam a todas, a menos que um incidente esteja limitado a algumas delas. Veja [Uma página de status por público](/docs/status-pages/one-status-page-per-audience).
-- **A linha de um grupo de monitores representa cada monitor dele, também para os assinantes.** Em uma página que deixa os assinantes escolherem recursos, quem assina um grupo de monitores é avisado sobre incidentes, eventos de manutenção programada e comunicados de qualquer monitor do grupo, como se tivesse escolhido esse monitor. Veja [Assinantes e comunicados](/docs/status-pages/subscribers#deixar-o-assinante-escolher-recursos-e-tipos-de-evento).
+- **A linha de um grupo de monitores representa cada monitor dele, também para os assinantes.** Em uma página que deixa os assinantes escolherem recursos, quem assina um grupo de monitores é avisado sobre incidentes, eventos de manutenção e comunicados de qualquer monitor do grupo, como se tivesse escolhido esse monitor. Veja [Assinantes e comunicados](/docs/status-pages/subscribers#deixar-o-assinante-escolher-recursos-e-tipos-de-evento).
 
 ## A tela Recursos
 
@@ -41,12 +46,12 @@ A tela é dividida em duas:
 
 | Parte | O que contém |
 | ---- | ------------- |
-| **Navegador de grupos** (à esquerda) | Todos os grupos da página, em árvore, com uma caixa **Search groups...** acima e uma contagem abaixo, como `3 groups · 12 resources`. Uma lista longa termina com um botão **Show N more of M**. |
+| **Navegador de grupos** (à esquerda) | Todos os grupos da página, em árvore, com uma caixa **Buscar grupos...** acima e uma contagem abaixo, como `3 groups · 12 resources`. Uma lista longa termina com um botão **Show N more of M**. |
 | **Topo da página** | A primeira linha do navegador: os recursos sem grupo, que os visitantes veem primeiro, acima de todos os grupos. Em uma página sem grupos, o painel da direita se chama **Todos os recursos**. |
-| **Painel de recursos** (à direita) | Os recursos do grupo selecionado. Seu cabeçalho contém **Edit Group**, o botão principal **Adicionar monitor** e um menu **Mais ações**. |
-| Cabeçalho do cartão | **New Group** e um menu de três pontos com **Import groups from CSV** e **Atualizar**. |
+| **Painel de recursos** (à direita) | Os recursos do grupo selecionado. Seu cabeçalho contém **Editar grupo**, o botão principal **Adicionar monitor** e um menu **Mais ações**. |
+| Cabeçalho do cartão | **Novo grupo** e um menu de três pontos com **Importar grupos de CSV** e **Atualizar**. |
 
-**Os estados vazios dizem o que fazer.** Um grupo vazio mostra **No monitors here yet** com **Adicionar monitor**, **Add Multiple** e, só enquanto a página não tem nenhum grupo, **Create a Group**. Uma pesquisa sem resultados mostra **Nenhum recurso corresponde à sua pesquisa**.
+**Os estados vazios dizem o que fazer.** Um grupo vazio mostra **Ainda não há monitores aqui** com **Adicionar monitor**, **Adicionar vários** e, só enquanto a página não tem nenhum grupo, **Criar um grupo**. Uma pesquisa sem resultados mostra **Nenhum recurso corresponde à sua pesquisa**.
 
 ## Adicionar um monitor
 
@@ -75,21 +80,27 @@ Clique em **Adicionar monitor**. A linha aparece no grupo e na página de status
 Em um grupo em grade, a caixa de diálogo também pede a linha e a coluna em que o monitor fica, acima de **Mais campos**; veja [Layout em lista ou em grade](#layout-em-lista-ou-em-grade).
 
 > [!TIP]
-> Para mostrar várias verificações como uma única linha, adicione um [grupo de monitores](/docs/monitor/monitor-groups). Com a chave **Grupos de monitores** ativada (**Configurações do projeto** > **Avançado** > **Sinalizadores de recursos**, que salva assim que você a aciona), um link abaixo da lista suspensa diz **Add a Monitor Group instead.** Clique nele e **Monitor** vira **Monitor Grupo** (**Selecionar Grupo de Monitores**); **Add a Monitor instead.** volta atrás.
+> Para mostrar várias verificações como uma única linha, adicione um [grupo de monitores](/docs/monitor/monitor-groups). Com a chave **Grupos de monitores** ativada (**Configurações do projeto** > **Básico** > **Produtos**, que salva assim que você a aciona), um link abaixo da lista suspensa diz **Adicione um grupo de monitores em vez disso.** Clique nele e **Monitor** vira **Grupo de monitores** (**Selecionar Grupo de Monitores**); **Adicione um monitor em vez disso.** volta atrás.
+
+**Editar recurso**, o lápis de uma linha, abre no que a linha mostra: a linha de um grupo de monitores em **Grupo de monitores**, com o grupo escolhido, e a de um monitor em **Monitor**. Com a chave **Grupos de monitores** ativada, o link abaixo da lista suspensa diz **Mostre um monitor em vez disso.** na linha de um grupo e **Mostre um grupo de monitores em vez disso.** na de um monitor. Ele troca a lista suspensa só nessa caixa de diálogo, e salvar faz a linha mostrar o que você escolheu no lugar. **Nome de exibição** acompanha a nova escolha enquanto ainda for o nome do que a linha mostrava, e fica como está quando você renomeou a linha. Na lista, a linha de um grupo cujo nome de exibição é o do próprio grupo diz **Igual ao nome do grupo de monitores**.
 
 ### Adicionar vários de uma vez
 
-**Add Multiple** (também **Add multiple monitors** no menu **Mais ações**) abre **Add Multiple Monitors**. Ela também tem uma só página: uma seleção múltipla **Monitores**, depois o mesmo **Mais campos** recolhido, cujas opções de exibição valem para cada monitor que você escolher. Cada recurso recebe o nome de exibição e a descrição do seu monitor, e **Adicionar monitores** adiciona todos. É a forma mais rápida de preencher uma página nova.
+**Adicionar vários** (também **Adicionar vários monitores** no menu **Mais ações**) abre **Adicionar vários monitores**. Ela também tem uma só página: uma seleção múltipla **Monitores**, depois o mesmo **Mais campos** recolhido, cujas opções de exibição valem para cada monitor que você escolher. Cada recurso recebe o nome de exibição e a descrição do seu monitor, e **Adicionar monitores** adiciona todos. É a forma mais rápida de preencher uma página nova.
 
 A seleção múltipla tem uma aba **Rótulos**: clique em um rótulo e cada monitor que o tem é selecionado de uma vez.
+
+Os grupos de monitores são adicionados do mesmo jeito. Com o interruptor **Grupos de monitores** ligado, **Mais ações** também tem **Adicionar vários grupos de monitores**, que abre **Adicionar vários grupos de monitores**: uma seleção múltipla **Grupos de monitores**, depois o mesmo **Mais campos** recolhido. Cada recurso recebe o nome de exibição e a descrição do seu grupo de monitores, e **Adicionar grupos de monitores** adiciona todos; um grupo de monitores que já está na página fica como está e aparece em **Já adicionados**. O link abaixo da seleção múltipla, **Adicione grupos de monitores em vez disso.** ou **Adicione monitores em vez disso.**, alterna entre as duas caixas de diálogo e mantém as opções de exibição que você definiu. Num grupo vazio, **Adicionar vários** abre com grupos de monitores quando **Adicionar monitor** foi trocado para eles.
 
 ### Adicionar duas vezes pelo rótulo é seguro
 
 Uma página de status lista cada monitor uma só vez. A adição é idempotente, então escolher de novo o mesmo rótulo depois de rotular alguns monitores novos adiciona só os novos: os monitores que já estão na página ficam exatamente como estão, com o nome de exibição e as opções que você deu a eles.
 
-O resumo ao final da adição em lote diz isso: os monitores adicionados aparecem em **Adicionado**, e os que já estavam lá em **Already Added**. Nada é informado como falha, e nada é gravado para eles.
+O resumo ao final da adição em lote diz isso: os monitores adicionados aparecem em **Adicionado**, e os que já estavam lá em **Já adicionados**. Nada é informado como falha, e nada é gravado para eles.
 
 A mesma regra vale em todo lugar onde um recurso é criado. Adicionar pelo formulário de adição individual um monitor que já está na página, ou apontar para ele um recurso existente pelo formulário de edição, é recusado com *"This monitor is already added to this status page"*, inclusive quando o recurso existente está em outro grupo, porque um visitante ainda veria o monitor duas vezes. Para mostrar um monitor em outro grupo, exclua o recurso que ele já tem e adicione-o onde você quiser.
+
+Um recurso mostra um monitor ou um grupo de monitores, nunca os dois e nunca nenhum. Apontar um recurso para um esvazia o outro, então mudar uma linha de um monitor para um grupo de monitores é uma única alteração. Pela API, um recurso que nomeia os dois é recusado com *"A status page resource shows a monitor or a monitor group, not both. Send one of them."*, e um que não nomeia nenhum, ou uma alteração que o deixaria sem nenhum, com *"A status page resource needs a monitor or a monitor group to show"*.
 
 ## Opções de exibição de um recurso
 
@@ -107,15 +118,17 @@ A seção **Mais campos** é a mesma no formulário de adição individual e na 
 
 ## Porcentagens de tempo de atividade e gráficos de histórico
 
-**Mostrar % de tempo de atividade** e **Mostrar gráfico de histórico de status** leem uma mesma configuração da página inteira: quantos dias eles cobrem. É **Histórico de tempo de atividade** no cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações avançadas**. Aceita de 1 a 90 dias, e o padrão é 90. Então ative as chaves recurso por recurso e defina a janela uma única vez para a página toda.
+**Mostrar % de tempo de atividade** e **Mostrar gráfico de histórico de status** leem uma mesma configuração da página inteira: quantos dias eles cobrem. É **Histórico de tempo de atividade** no cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações**. Aceita de 1 a 90 dias, e o padrão é 90. Então ative as chaves recurso por recurso e defina a janela uma única vez para a página toda.
 
 **A precisão é uma questão de bom senso.** **Selecionar Precisão de Disponibilidade** oferece `99% (No Decimal)`, `99.9% (One Decimal)`, `99.99% (Two Decimal)` e `99.999% (Three Decimal)`. Mais casas decimais parecem precisas e convidam a discussões sobre a terceira; se você publica um SLA de três noves, acompanhe-o e não vá além.
 
 Os grupos têm suas próprias cópias dessas chaves (veja abaixo), então um grupo pode mostrar uma porcentagem consolidada enquanto os monitores dentro dele ficam discretos, ou o contrário.
 
-As cores das barras do gráfico de histórico são definidas em **Mais configurações** na página **Marca**, e quais status de monitor contam como "fora do ar" em **Conta como indisponibilidade**, no cartão **O que sua página de status mostra** das **Configurações avançadas**; as duas coisas estão em [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
+As cores das barras do gráfico de histórico são definidas em **Mais configurações** na página **Marca**, e quais status de monitor contam como "fora do ar" em **Conta como indisponibilidade**, no cartão **O que sua página de status mostra** das **Configurações**; as duas coisas estão em [Marca e domínios da página de status](/docs/status-pages/branding-and-domains).
 
-Cada barra é um dia. Aponte para uma barra ou clique nela (toque nela no telefone, ou pressione Enter no teclado) para ler o dia: seu tempo de atividade, quanto durou cada status, os incidentes declarados naquele dia e a manutenção programada que ocorreu nele, cada um com um link para a própria página. Um dia com manutenção programada tem uma faixa azul no topo da barra e, enquanto um evento está em andamento, cada recurso dos seus monitores mostra "Em manutenção" ao lado do nome. A manutenção não muda nem a cor de uma barra nem o tempo de atividade, que vêm dos status do monitor: para deixar o trabalho planejado fora do tempo de atividade, escolha para o evento em **Alterar status do monitor para** um status que não esteja entre os de **Conta como indisponibilidade** da página. Veja [O que um evento afeta](/docs/scheduled-maintenance/index#o-que-um-evento-afeta).
+Cada barra é um dia. Aponte para uma barra ou clique nela (toque nela no telefone, ou pressione Enter no teclado) para ler o dia: seu tempo de atividade, quanto durou cada status, os incidentes declarados naquele dia e a manutenção programada que ocorreu nele, cada um com um link para a própria página. Em uma página que mostra episódios, mas não incidentes, o dia lista em vez deles o episódio ao qual pertence cada um dos seus incidentes, cada episódio uma única vez, com um link para a página do episódio. Um dia com manutenção programada tem uma faixa azul no topo da barra e, enquanto um evento está em andamento, cada recurso dos seus monitores mostra "Em manutenção" ao lado do nome. A manutenção não muda nem a cor de uma barra nem o tempo de atividade, que vêm dos status do monitor. Um evento com um **Alterar status do monitor para** conta o seu tempo como esse status: para contar o trabalho planejado como disponível, dê a ele um status que não esteja entre os de **Conta como indisponibilidade** da página. Um evento sem nenhum deixa o seu tempo de fora das barras e do tempo de atividade, como o tempo com o monitoramento desligado fica de fora: nada verificou o monitor, então o status em que ele ficou não diz nada sobre o trabalho. Um dia que esse tempo preenche mostra **Pausado para manutenção programada**, e não **Não monitorado**. Veja [O que um evento afeta](/docs/scheduled-maintenance/index#o-que-um-evento-afeta).
+
+Cada barra é um dia no fuso horário do próprio leitor, o mesmo em que a página mostra todos os outros horários, então a última barra é o hoje dele. A barra de um grupo de monitores mostra quanto tempo o próprio grupo passou em cada status naquele dia: a cada momento o grupo tem o pior status entre seus monitores, então os status de um dia somam o tempo em que pelo menos um dos seus monitores estava sendo verificado, e nunca mais do que o dia.
 
 ## Grupos
 
@@ -124,7 +137,7 @@ A maioria dos grupos só precisa de um nome.
 :::steps
 ### Clicar em New Group
 
-**Create New Status Page Group** se abre: dois campos e, depois, duas seções recolhidas.
+**Criar novo grupo da página de status** se abre: dois campos e, depois, duas seções recolhidas.
 
 ### Dar um nome ao grupo
 
@@ -132,38 +145,39 @@ Digite o **Nome do Grupo**: o cabeçalho de seção que os visitantes veem.
 
 ### Aninhá-lo, se ele pertence a outro grupo
 
-Escolha um **Parent Group**, ou deixe em **No parent group (top level)**. **Add a sub group** nos menus de um grupo preenche isso para você.
+Escolha um **Grupo pai**, ou deixe em **Sem grupo pai (nível superior)**. **Adicionar um subgrupo** nos menus de um grupo preenche isso para você.
 
 ### Criar o grupo
 
-Clique em **Create Status Page Group**. O grupo aparece no navegador, pronto para receber monitores.
+Clique em **Criar grupo da página de status**. O grupo aparece no navegador, pronto para receber monitores.
 :::
 
-Os dois campos são **Nome do Grupo** (`name`) e **Parent Group** (`parentStatusPageGroupId`). As duas seções recolhidas guardam todo o resto:
+Os dois campos são **Nome do Grupo** (`name`) e **Grupo pai** (`parentStatusPageGroupId`). As duas seções recolhidas guardam todo o resto:
 
 - **Layout**: seu cabeçalho recolhido diz **Lista** ou **Grade**. Ela contém **Modo de visualização** e os eixos de uma grade (veja [Layout em lista ou em grade](#layout-em-lista-ou-em-grade)), e se abre sozinha em um grupo em grade.
 - **Mais campos**: as cópias, no nível do grupo, das opções dos recursos:
   - **Descrição do Grupo** (`description`): markdown opcional, mostrado abaixo do cabeçalho. Uma imagem nele é mostrada a todos os visitantes.
   - **Expandir na Página de status por padrão** (`isExpandedByDefault`): ativado por padrão; define se a seção começa aberta ou recolhida para os visitantes.
   - **Mostrar status atual do grupo** (`showCurrentStatus`): ativado por padrão. Mostra um status ao lado do cabeçalho do grupo.
+  - **Agregação de status** (`statusAggregation`): **Pior status** por padrão; define como o grupo resume o status de seus recursos (**Pior status**, **Interrupção parcial**, **Limite de offline** ou **Melhor status**), com **Offline Threshold (%)** (`offlineThresholdPercent`) quando **Limite de offline** é selecionado.
   - **Mostrar % de tempo de atividade** (`showUptimePercent`): desativado por padrão, com **Selecionar Precisão de Disponibilidade** quando está ativado.
 
-Para alterar um grupo, use **Edit Group** no cabeçalho do painel, ou **Edit group** no menu da linha do navegador: **Edit Status Page Group** se abre, com um botão **Salvar alterações**. O cabeçalho do painel mostra etiquetas para as configurações ativadas (**Grade**, **Collapsed by default**, **Uptime %**), para você ver como um grupo está configurado sem abrir o formulário.
+Para alterar um grupo, use **Editar grupo** no cabeçalho do painel, ou **Edit group** no menu da linha do navegador: **Editar grupo da página de status** se abre, com um botão **Salvar alterações**. O cabeçalho do painel mostra etiquetas para as configurações ativadas (**Grade**, **Recolhido por padrão**, **Disponibilidade %**), para você ver como um grupo está configurado sem abrir o formulário.
 
 ### Gerenciar um grupo
 
 | Onde | Ações |
 | ----- | ------- |
 | O menu da linha do navegador | **Edit group**, **Mover para cima**, **Mover para baixo**, **Mostrar ID**, **Delete group** |
-| O menu **Mais ações** do painel | **Edit this group**, **Add a sub group**, **Move group up**, **Move group down**, **Show group ID**, **Atualizar**, **Delete this group** |
+| O menu **Mais ações** do painel | **Editar este grupo**, **Adicionar um subgrupo**, **Mover grupo para cima**, **Mover grupo para baixo**, **Mostrar ID do grupo**, **Atualizar**, **Excluir este grupo** |
 
-Um grupo salvo sem nome aparece como **Untitled group**, um bom sinal de que você queria digitar alguma coisa.
+Um grupo salvo sem nome aparece como **Grupo sem título**, um bom sinal de que você queria digitar alguma coisa.
 
 ## Aninhar grupos
 
-Os grupos se aninham: defina **Parent Group** no grupo filho, ou use **Add a sub group inside this group** no navegador. O texto de ajuda do formulário descreve a forma para a qual ele foi pensado (algo como Unidades corporativas › Região › Mercado), e cada nível mostra o status e o tempo de atividade consolidados de tudo o que está abaixo dele.
+Os grupos se aninham: defina **Grupo pai** no grupo filho, ou use **Add a sub group inside this group** no navegador. O texto de ajuda do formulário descreve a forma para a qual ele foi pensado (algo como Unidades corporativas › Região › Mercado), e cada nível mostra o status e o tempo de atividade consolidados de tudo o que está abaixo dele.
 
-Quando um grupo tem filhos, o painel de recursos mostra uma fileira de etiquetas **Sub groups** que leva direto a cada filho, para você percorrer a hierarquia sem voltar ao navegador.
+Quando um grupo tem filhos, o painel de recursos mostra uma fileira de etiquetas **Subgrupos** que leva direto a cada filho, para você percorrer a hierarquia sem voltar ao navegador.
 
 O aninhamento compensa em páginas grandes: um provedor de hospedagem com regiões dentro dos produtos, ou um varejista com mercados dentro das unidades de negócio. Em uma página com doze monitores, um único nível plano é mais amigável.
 
@@ -188,7 +202,7 @@ Escolha **Grade** e aparecem mais quatro campos:
 Cada monitor de um grupo em grade ocupa uma célula, então **Adicionar monitor** e a caixa de diálogo de adição em lote pedem a linha e a coluna junto com o monitor, usando os seus próprios rótulos de eixo.
 
 > [!IMPORTANT]
-> Configure os eixos antes de adicionar monitores. Um grupo em grade sem linhas nem colunas mostra um aviso de que ainda não há onde colocar um monitor, com um botão **Set up the grid** que abre o formulário do grupo na seção **Layout**, e o botão **Adicionar monitor** dele some até você fazer isso.
+> Configure os eixos antes de adicionar monitores. Um grupo em grade sem linhas nem colunas mostra um aviso de que ainda não há onde colocar um monitor, com um botão **Configurar a grade** que abre o formulário do grupo na seção **Layout**, e o botão **Adicionar monitor** dele some até você fazer isso.
 
 ## Ordenar o que os visitantes veem
 
@@ -196,8 +210,8 @@ A ordem é você quem define, não o alfabeto:
 
 | O quê | Como reordenar |
 | ---- | ----------------- |
-| Recursos dentro de um grupo | Arraste uma linha. O painel avisa: **Drag a row to change the order visitors see**. |
-| Grupos entre si | **Mover para cima** / **Mover para baixo** no menu da linha do navegador, ou **Move group up** / **Move group down** em **Mais ações**. |
+| Recursos dentro de um grupo | Arraste uma linha. O painel avisa: **Arraste uma linha para mudar a ordem que os visitantes veem**. |
+| Grupos entre si | **Mover para cima** / **Mover para baixo** no menu da linha do navegador, ou **Mover grupo para cima** / **Mover grupo para baixo** em **Mais ações**. |
 | Recursos sem grupo | Ficam em **Topo da página** e sempre aparecem acima de todos os grupos, então coloque ali a coisa que todo mundo verifica primeiro. |
 
 **Dois casos em que arrastar fica desativado.** Pesquisar na caixa **Search in {group}...** desativa a reordenação (o painel diz `N of M shown · drag to reorder is off while filtering`), então limpe a pesquisa primeiro. E os grupos em grade nunca se reordenam arrastando, porque o lugar de um monitor vem da sua linha e da sua coluna.
@@ -230,12 +244,12 @@ Depois disso, uma regra é executada de novo para um monitor sempre que um é cr
 
 ## Importar grupos de um CSV
 
-Montar uma hierarquia profunda à mão é cansativo. **Import groups from CSV**, no menu de três pontos do cabeçalho do cartão, abre a caixa de diálogo **Import Groups from CSV**.
+Montar uma hierarquia profunda à mão é cansativo. **Importar grupos de CSV**, no menu de três pontos do cabeçalho do cartão, abre a caixa de diálogo **Importar grupos de CSV**.
 
 :::steps
 ### Baixar o modelo
 
-Clique em **Download CSV Template** para obter `status-page-groups-template.csv`.
+Clique em **Baixar modelo CSV** para obter `status-page-groups-template.csv`.
 
 ### Preenchê-lo
 
@@ -243,11 +257,11 @@ Uma linha por grupo. Só `name` é obrigatório; as colunas estão listadas abai
 
 ### Enviar e pré-visualizar
 
-Clique em **Choose CSV File**, escolha o seu arquivo e depois **Preview Import** para conferir o que será criado antes que qualquer coisa seja gravada.
+Clique em **Escolher arquivo CSV**, escolha o seu arquivo e depois **Pré-visualizar importação** para conferir o que será criado antes que qualquer coisa seja gravada.
 
 ### Importar
 
-Execute a importação. Uma tabela **Import results** lista cada linha como **Criado**, **Falhou** ou **Ignorado**, com o motivo, para que uma linha com problema nunca desapareça em silêncio.
+Execute a importação. Uma tabela **Resultados da importação** lista cada linha como **Criado**, **Falhou** ou **Ignorado**, com o motivo, para que uma linha com problema nunca desapareça em silêncio.
 :::
 
 | Coluna | O que define |
@@ -264,8 +278,10 @@ Execute a importação. Uma tabela **Import results** lista cada linha como **Cr
 | `rowAxisValues` | Os valores das linhas, para um grupo em grade. |
 | `columnAxisLabel` | O nome da dimensão das colunas, para um grupo em grade. |
 | `columnAxisValues` | Os valores das colunas, para um grupo em grade. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` ou `Best Status`. |
+| `offlineThresholdPercent` | Porcentagem offline (1 a 100), quando `statusAggregation` é `Threshold`. |
 
-A importação cria grupos, não recursos: depois, adicione os monitores com **Adicionar monitor**, **Add Multiple** ou uma regra de monitores.
+A importação cria grupos, não recursos: depois, adicione os monitores com **Adicionar monitor**, **Adicionar vários** ou uma regra de monitores.
 
 ## Solução de problemas
 
@@ -273,12 +289,16 @@ A importação cria grupos, não recursos: depois, adicione os monitores com **A
 Uma página lista cada monitor uma só vez, mesmo entre grupos diferentes. O monitor já tem um recurso, talvez em outro grupo ou adicionado por uma regra de monitores. Procure-o no navegador, exclua esse recurso e adicione o monitor onde você quiser.
 :::
 
+:::details "A status page resource needs a monitor or a monitor group to show"
+A API, o Terraform ou um script enviou um recurso sem monitor e sem grupo de monitores, ou uma alteração que esvazia o que ele mostra. Envie `monitorId` ou `monitorGroupId`, um dos dois. Para apontar um recurso para o outro tipo, envie o novo na mesma alteração: o antigo é esvaziado. Recursos que não mostravam nenhum dos dois antes desta regra nunca foram mostrados aos visitantes, e uma atualização os exclui.
+:::
+
 :::details Um monitor que adicionei não aparece na página de status
 Verifique se o monitor está arquivado: a linha de um monitor arquivado fica de fora até você desarquivá-lo. Verifique também o grupo: um grupo configurado para começar recolhido (**Expandir na Página de status por padrão** desativado) esconde suas linhas até um visitante abri-lo.
 :::
 
 :::details Não há botão Adicionar monitor em um grupo em grade
-A grade ainda não tem linhas nem colunas. Clique em **Set up the grid**, adicione os valores dos eixos na seção **Layout**, e **Adicionar monitor** volta.
+A grade ainda não tem linhas nem colunas. Clique em **Configurar a grade**, adicione os valores dos eixos na seção **Layout**, e **Adicionar monitor** volta.
 :::
 
 :::details Não consigo arrastar as linhas

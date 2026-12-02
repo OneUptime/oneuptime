@@ -1,14 +1,32 @@
 import Icon from "../Icon/Icon";
-import FieldError from "../Forms/Fields/FieldError";
+import FieldError, { getFieldErrorClassName } from "../Forms/Fields/FieldError";
+import ErrorSentence from "../ErrorMessage/ErrorSentence";
 import KeyboardKey, { KeyboardKeyUtil } from "../KeyboardShortcut/KeyboardKey";
 import IconProp from "../../../Types/Icon/IconProp";
 import TinyFormDocumentation from "../TinyFormDocumentation/TinyFormDocumentation";
 import { FILE_URL } from "../../Config";
 import API from "../../Utils/API/API";
 import useTranslateValue from "../../Utils/Translation";
+import useTranslator from "../../Utils/UseTranslator";
 import joinAriaIds from "../../Utils/AriaIds";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
-import { translationKey } from "../../Utils/TranslateTemplate";
+import { translationKey, Translator } from "../../Utils/TranslateTemplate";
+import {
+  FailedImageUpload,
+  getImagesRefusedMessage,
+  getOffsetAfterRemoval,
+  getUploadPlaceholder,
+  IMAGE_NOT_UPLOADED_SENTENCE,
+  ImagesChoice,
+  MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID,
+  MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID,
+  MarkdownImagesLeftOut,
+  nothingLeftOut,
+  removeUploadPlaceholder,
+  replaceUploadPlaceholder,
+  sortImagesGiven,
+  TextWithoutPlaceholder,
+} from "./MarkdownImageUploads";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
 import CommonURL from "../../../Types/API/URL";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -16,7 +34,32 @@ import MimeType from "../../../Types/File/MimeType";
 import FileModel from "../../../Models/DatabaseModels/File";
 import DOMPurify from "dompurify";
 import { htmlToMarkdown, markdownToHtml } from "./MarkdownConverters";
-import { findAddressAtEnd } from "./MarkdownLinkSpans";
+import {
+  ActiveMarkdownFormats,
+  EMPTY_ACTIVE_MARKDOWN_FORMATS,
+  applyLiveMarkdownShortcut,
+  enableTaskCheckboxesInHtml,
+  getActiveMarkdownFormats,
+  getAnchorAtSelection,
+  getInlineCodeAtSelection,
+  handleEditableBackspaceKey,
+  handleEditableEnterKey,
+  isSameActiveMarkdownFormats,
+  removeImageInEditable,
+  toggleOffActiveBlockInEditable,
+  toggleTaskCheckboxElement,
+  unwrapElementInEditable,
+} from "./MarkdownEditorEnhancements";
+import MarkdownImageResizer from "./MarkdownImageResizer";
+import {
+  getSingleSelectedImage,
+  isUploadingImagePlaceholder,
+} from "./MarkdownImageResizeMath";
+import {
+  MarkdownActiveLinkBar,
+  MarkdownLinkPopover,
+} from "./MarkdownLinkPopover";
+import { MARKDOWN_IMAGE_WIDTH_ATTR } from "../../../Utils/Markdown/MarkdownImageSize";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 import {
   indentMarkdownLines,
@@ -86,7 +129,10 @@ import React, {
 
 export interface ComponentProps {
   initialValue?: undefined | string;
+  // In English: the editor looks it up in the reader's language.
   placeholder?: undefined | string;
+  // In the reader's words already: drawn as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   className?: undefined | string;
   onChange?: undefined | ((value: string) => void);
   onFocus?: (() => void) | undefined;
@@ -148,8 +194,6 @@ const isEmptyRect: (rect: DOMRect | null | undefined) => boolean = (
   return !rect || (rect.width === 0 && rect.height === 0);
 };
 
-const MAX_IMAGE_SIZE_BYTES: number = 10 * 1024 * 1024; // 10MB
-
 const IMAGE_MIME_BY_EXTENSION: { [key: string]: MimeType } = {
   png: MimeType.png,
   jpg: MimeType.jpg,
@@ -187,6 +231,18 @@ const sanitizeHtml: (html: string) => string = (html: string): string => {
     ALLOWED_URI_REGEXP:
       /^(?:(?:https?|mailto|tel|ftp|data|placeholder|oneuptime-uploading):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
+};
+
+const prepareEditableHtml: (md: string) => string = (md: string): string => {
+  return enableTaskCheckboxesInHtml(sanitizeHtml(markdownToHtml(md)));
+};
+
+const escapeHtmlText: (value: string) => string = (value: string): string => {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 };
 
 const RE_SINGLE_PARAGRAPH: RegExp = /^<p>([\s\S]*)<\/p>$/;
@@ -395,6 +451,8 @@ interface ToolbarAction {
   // Written in place of an icon: the H1 of Heading 1, a quote mark.
   glyph?: string | undefined;
   isGlyphMonospace?: boolean | undefined;
+  isToggleable?: boolean | undefined;
+  isActive?: boolean | undefined;
   onClick: () => void;
 }
 
@@ -405,6 +463,9 @@ interface ToolbarAction {
  */
 const TOOLBAR_BUTTON_CLASS: string =
   "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-600 transition-colors duration-200 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2";
+
+const TOOLBAR_BUTTON_ACTIVE_CLASS: string =
+  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-indigo-100 text-indigo-700 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2";
 
 /*
  * The switch's width while it is in the More formatting menu and has never
@@ -439,7 +500,10 @@ const ToolbarButton: FunctionComponent<ToolbarButtonProps> = ({
       onMouseDown={keepEditorFocus}
       onClick={action.onClick}
       title={title}
-      className={TOOLBAR_BUTTON_CLASS}
+      aria-pressed={action.isToggleable ? Boolean(action.isActive) : undefined}
+      className={
+        action.isActive ? TOOLBAR_BUTTON_ACTIVE_CLASS : TOOLBAR_BUTTON_CLASS
+      }
     >
       {action.icon ? (
         <Icon icon={action.icon} className="h-4 w-4" />
@@ -480,14 +544,30 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * incident form, translated all round, they were the only English left.
    * The English text is the key, and an app whose locale has no entry for
    * it shows the English.
+   *
+   * A placeholder it is given is English too, and looked up here, once, as
+   * Input and TextArea look theirs up: a form hands its field's placeholder
+   * over as written (#7663), and a monitor's "Describe the incident..."
+   * stayed English on every page.
    */
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
+  /*
+   * What the last paste, drop or pick of images left out of the text, and
+   * why: said in a line under the editor, never written into the text
+   * (MarkdownImageUploads, #10974).
+   */
+  const [imagesLeftOut, setImagesLeftOut] =
+    useState<MarkdownImagesLeftOut>(nothingLeftOut);
+  const givenPlaceholder: string | undefined = props.isPlaceholderTranslated
+    ? props.placeholder
+    : translateString(props.placeholder);
   const visualPlaceholder: string =
-    props.placeholder ||
+    givenPlaceholder ||
     (translateString("Type your content here...") ??
       "Type your content here...");
   const sourcePlaceholder: string =
-    props.placeholder ||
+    givenPlaceholder ||
     (translateString("Type your markdown here...") ??
       "Type your markdown here...");
   const helpTitle: string =
@@ -499,8 +579,41 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     useRef<HTMLTextAreaElement>(null);
   const editableRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
+  const editorAreaRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
   const fileInputRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
+  const [selectedImage, setSelectedImage] = useState<HTMLImageElement | null>(
+    null,
+  );
+  const imageResizerToolbarRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const toolbarContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const [activeFormats, setActiveFormats] = useState<ActiveMarkdownFormats>(
+    EMPTY_ACTIVE_MARKDOWN_FORMATS,
+  );
+  const [activeLink, setActiveLink] = useState<HTMLAnchorElement | null>(null);
+  const activeLinkBarRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const [linkPopoverState, setLinkPopoverState] = useState<{
+    initialUrl: string;
+    initialText: string;
+    existingLink: HTMLAnchorElement | null;
+    savedRange: Range | null;
+  } | null>(null);
+  const linkPopoverAnchorRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  /*
+   * Mirrors the latest markdown pulled out of the visual editor DOM so the
+   * markdown -> contenteditable sync effect skips rewriting innerHTML (and
+   * dropping the selected image or undo history) for changes that came from
+   * the visual editor itself (including image resizing when focus sits on a
+   * handle or size preset button).
+   */
+  const lastEditableMarkdownRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
   /*
    * textRef mirrors `text` synchronously so async upload completion
    * handlers (paste / drop) can swap their placeholders against the
@@ -569,6 +682,10 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       props.initialValue !== undefined &&
       props.initialValue !== textRef.current
     ) {
+      lastEditableMarkdownRef.current = null;
+      setSelectedImage(null);
+      setActiveLink(null);
+      setLinkPopoverState(null);
       setText(props.initialValue);
       textRef.current = props.initialValue;
     }
@@ -577,6 +694,11 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   // A new editable in each mode: records about the old one's nodes are no use.
   useEffect(() => {
     history.clear();
+    lastEditableMarkdownRef.current = null;
+    setSelectedImage(null);
+    setActiveLink(null);
+    setLinkPopoverState(null);
+    setActiveFormats(EMPTY_ACTIVE_MARKDOWN_FORMATS);
     // Nor is a list opened for the other view's cursor, or its cursor.
     setEditableTrigger(null);
     setEditableActiveOptionId(undefined);
@@ -587,8 +709,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
   /*
    * Sync markdown -> contenteditable when entering WYSIWYG, when text
    * changes from outside, or after async image-upload swaps. Skip when
-   * the editor is focused so we don't disrupt the user's cursor while
-   * they're typing.
+   * the editor is focused or when this value already came from the editable
+   * DOM so we don't disrupt the user's cursor, selected image, or undo stack.
    */
   useEffect(() => {
     if (mode !== "wysiwyg") {
@@ -598,17 +720,23 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     if (!editable) {
       return;
     }
+    if (lastEditableMarkdownRef.current === text) {
+      return;
+    }
     if (
       typeof document !== "undefined" &&
       document.activeElement === editable
     ) {
       return;
     }
-    const html: string = sanitizeHtml(markdownToHtml(text));
+    const html: string = prepareEditableHtml(text);
     if (editable.innerHTML !== html) {
       editable.innerHTML = html;
       history.clear();
+      setSelectedImage(null);
+      setActiveLink(null);
     }
+    lastEditableMarkdownRef.current = text;
   }, [mode, text]);
 
   const handleChange: (value: string) => void = (value: string): void => {
@@ -626,6 +754,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     const md: string = htmlToMarkdown(editable.innerHTML);
+    lastEditableMarkdownRef.current = md;
     if (md !== textRef.current) {
       handleChange(md);
     }
@@ -648,6 +777,28 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     });
   };
 
+  // Refresh toolbar active states and active-link floating bar from the visual caret.
+  const refreshSelectionState: () => void = (): void => {
+    if (mode !== "wysiwyg") {
+      return;
+    }
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
+      return;
+    }
+    const nextFormats: ActiveMarkdownFormats =
+      getActiveMarkdownFormats(editable);
+    setActiveFormats((current: ActiveMarkdownFormats) => {
+      return isSameActiveMarkdownFormats(current, nextFormats)
+        ? current
+        : nextFormats;
+    });
+    const nextLink: HTMLAnchorElement | null = getAnchorAtSelection(editable);
+    setActiveLink((current: HTMLAnchorElement | null) => {
+      return current === nextLink ? current : nextLink;
+    });
+  };
+
   /*
    * Undo or redo of the editor's own edits; false (and nothing done) when
    * the last thing to undo is the browser's -- typing, say -- so the
@@ -663,7 +814,18 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     const stepped: boolean =
       step === "undo" ? history.undo(editable) : history.redo(editable);
     if (stepped) {
+      /*
+       * Keep task checkbox DOM properties aligned with their restored `checked`
+       * HTML attribute (a clicked input's dirty-checkedness flag would otherwise
+       * ignore the attribute change).
+       */
+      editable
+        .querySelectorAll<HTMLInputElement>("input[type='checkbox']")
+        .forEach((checkbox: HTMLInputElement): void => {
+          checkbox.checked = checkbox.hasAttribute("checked");
+        });
       syncFromEditable();
+      refreshSelectionState();
     }
     return stepped;
   };
@@ -684,9 +846,122 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     if (inputType !== "historyUndo" && inputType !== "historyRedo") {
       history.clearRedo();
     }
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (
+      selectedImage &&
+      (!editable ||
+        !selectedImage.isConnected ||
+        !editable.contains(selectedImage))
+    ) {
+      setSelectedImage(null);
+    }
     syncFromEditable();
     updateEditableTrigger(true);
     rememberEditableSelection();
+    refreshSelectionState();
+  };
+
+  /*
+   * Applies a resized image width inside the contentEditable DOM as one
+   * recorded history edit so Ctrl+Z undoes the whole drag or preset click in
+   * a single step, then syncs the `#width=<px>` fragment back to Markdown.
+   */
+  const handleCommitImageWidth: (
+    image: HTMLImageElement,
+    previousWidth: number | null,
+    nextWidth: number | null,
+  ) => void = (
+    image: HTMLImageElement,
+    previousWidth: number | null,
+    nextWidth: number | null,
+  ): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable || !editable.contains(image) || previousWidth === nextWidth) {
+      return;
+    }
+    const changed: boolean = editEditableByHand((): boolean => {
+      if (nextWidth === null) {
+        image.removeAttribute(MARKDOWN_IMAGE_WIDTH_ATTR);
+        image.style.removeProperty("width");
+        if (!image.getAttribute("style")?.trim()) {
+          image.removeAttribute("style");
+        }
+      } else {
+        image.setAttribute(MARKDOWN_IMAGE_WIDTH_ATTR, String(nextWidth));
+        image.style.width = `${nextWidth}px`;
+      }
+      return true;
+    });
+    if (changed) {
+      syncFromEditable();
+    }
+  };
+
+  // Removes a selected image in one recorded history edit so Ctrl+Z restores it.
+  const handleRemoveImage: (image: HTMLImageElement) => void = (
+    image: HTMLImageElement,
+  ): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable || !editable.contains(image)) {
+      return;
+    }
+    setSelectedImage(null);
+    const changed: boolean = editEditableByHand((): boolean => {
+      return removeImageInEditable(editable, image);
+    });
+    if (changed) {
+      syncFromEditable();
+      editable.focus();
+      refreshSelectionState();
+    }
+  };
+
+  // Selects an image or toggles a task list checkbox clicked in the visual editor.
+  const handleEditableClick: (
+    event: React.MouseEvent<HTMLDivElement>,
+  ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    const target: EventTarget | null = event.target;
+    if (
+      editable &&
+      target instanceof HTMLInputElement &&
+      target.type === "checkbox" &&
+      editable.contains(target)
+    ) {
+      const nextChecked: boolean = !target.hasAttribute("checked");
+      const changed: boolean = editEditableByHand((): boolean => {
+        return toggleTaskCheckboxElement(target, nextChecked);
+      });
+      if (changed) {
+        syncFromEditable();
+      }
+      return;
+    }
+    if (
+      editable &&
+      target instanceof HTMLImageElement &&
+      editable.contains(target) &&
+      !isUploadingImagePlaceholder(target)
+    ) {
+      setSelectedImage(target);
+      setActiveLink(null);
+      const selection: Selection | null = window.getSelection();
+      if (selection) {
+        try {
+          const range: Range = document.createRange();
+          range.selectNode(target);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        } catch {
+          // Leave selection untouched if the node cannot be selected.
+        }
+      }
+      return;
+    }
+    if (selectedImage !== null) {
+      setSelectedImage(null);
+    }
+    refreshSelectionState();
   };
 
   /*
@@ -844,53 +1119,125 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       insertTextAtCursor(md);
       return;
     }
-    const html: string = sanitizeHtml(markdownToHtml(md));
+    const html: string = prepareEditableHtml(md);
     insertHtmlAtCursorInEditable(html);
   };
 
-  const replacePlaceholderInText: (
-    needle: string,
-    replacement: string,
-  ) => void = (needle: string, replacement: string): void => {
-    const current: string = textRef.current;
-    if (current.includes(needle)) {
-      handleChange(current.split(needle).join(replacement));
+  /*
+   * The visual editor's images that stand in for an upload, by the address
+   * no other image has: none while the markdown source is open.
+   */
+  const getPlaceholderImages: (
+    placeholderUrl: string,
+  ) => Array<HTMLImageElement> = (
+    placeholderUrl: string,
+  ): Array<HTMLImageElement> => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
+      return [];
     }
-    /*
-     * Also fix any matching <img>/anchor in the contenteditable so the
-     * visible WYSIWYG view stays in sync without losing cursor.
-     */
-    if (mode === "wysiwyg") {
+    return Array.from(
+      editable.querySelectorAll<HTMLImageElement>(
+        `img[src="${placeholderUrl}"]`,
+      ),
+    );
+  };
+
+  /*
+   * An uploaded image in its placeholder's place. Found by its address in
+   * whichever view is open now - the person may have switched views while
+   * it uploaded - and in the visual editor changed in place, so the cursor
+   * stays where it is.
+   */
+  const replacePlaceholderInText: (
+    placeholderUrl: string,
+    replacement: string,
+  ) => void = (placeholderUrl: string, replacement: string): void => {
+    const current: string = textRef.current;
+    const replaced: string = replaceUploadPlaceholder({
+      text: current,
+      placeholderUrl: placeholderUrl,
+      replacement: replacement,
+    });
+    if (replaced !== current) {
+      handleChange(replaced);
+    }
+    const images: Array<HTMLImageElement> =
+      getPlaceholderImages(placeholderUrl);
+    const finalMatch: RegExpMatchArray | null = replacement.match(
+      /^!\[([^\]]*)\]\(([^)]+)\)/,
+    );
+    if (images.length > 0 && finalMatch) {
+      images.forEach((img: HTMLImageElement) => {
+        img.setAttribute("alt", finalMatch[1] || "");
+        img.setAttribute("src", finalMatch[2] || "");
+      });
+      syncFromEditable();
+    }
+  };
+
+  /*
+   * An upload that failed leaves nothing in the text (#10974): its
+   * placeholder is taken out again - its own characters, nothing around
+   * them - and the cursor stays against the words it was beside. It used to
+   * be replaced by an English sentence, which was saved with the note.
+   */
+  const removePlaceholderFromText: (placeholderUrl: string) => void = (
+    placeholderUrl: string,
+  ): void => {
+    const images: Array<HTMLImageElement> =
+      getPlaceholderImages(placeholderUrl);
+    if (images.length > 0) {
       const editable: HTMLDivElement | null = editableRef.current;
-      if (editable) {
-        const url: string | null = findAddressAtEnd(needle);
-        if (url) {
-          const imgs: NodeListOf<HTMLImageElement> = editable.querySelectorAll(
-            `img[src="${url}"]`,
-          );
-          if (imgs.length > 0) {
-            const finalMatch: RegExpMatchArray | null = replacement.match(
-              /^!\[([^\]]*)\]\(([^)]+)\)/,
-            );
-            if (finalMatch) {
-              imgs.forEach((img: HTMLImageElement) => {
-                img.setAttribute("alt", finalMatch[1] || "");
-                img.setAttribute("src", finalMatch[2] || "");
-              });
-            } else {
-              /*
-               * Replacement isn't an image (e.g. error text). Replace each img
-               * with a text node containing the replacement.
-               */
-              imgs.forEach((img: HTMLImageElement) => {
-                const textNode: Text = document.createTextNode(replacement);
-                img.parentNode?.replaceChild(textNode, img);
-              });
-            }
-            syncFromEditable();
-          }
+      images.forEach((img: HTMLImageElement) => {
+        const holder: HTMLElement | null = img.parentElement;
+        img.remove();
+        /*
+         * A placeholder pasted on a line of its own went in as a paragraph
+         * of its own: an empty one left behind is taken out too, so the
+         * editor is as it was. One the person had, holding its <br>, stays.
+         */
+        if (
+          holder &&
+          holder !== editable &&
+          (holder.tagName === "P" || holder.tagName === "DIV") &&
+          holder.childNodes.length === 0
+        ) {
+          holder.remove();
         }
-      }
+      });
+      syncFromEditable();
+      return;
+    }
+    const textarea: HTMLTextAreaElement | null = textareaRef.current;
+    const removal: TextWithoutPlaceholder = removeUploadPlaceholder(
+      textRef.current,
+      placeholderUrl,
+    );
+    if (removal.removedAt === -1) {
+      return;
+    }
+    const hadFocus: boolean = Boolean(
+      textarea && document.activeElement === textarea,
+    );
+    const selectionStart: number = textarea?.selectionStart ?? 0;
+    const selectionEnd: number = textarea?.selectionEnd ?? 0;
+    handleChange(removal.text);
+    if (textarea && hadFocus) {
+      const start: number = getOffsetAfterRemoval({
+        offset: selectionStart,
+        removedAt: removal.removedAt,
+        length: removal.removedLength,
+      });
+      const end: number = getOffsetAfterRemoval({
+        offset: selectionEnd,
+        removedAt: removal.removedAt,
+        length: removal.removedLength,
+      });
+      // Once React has written the shorter value, which moves the cursor.
+      setTimeout(() => {
+        textarea.setSelectionRange(start, end);
+      }, 0);
     }
   };
 
@@ -902,12 +1249,12 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       .toString(16)
       .slice(2)}`;
     const placeholderUrl: string = `oneuptime-uploading-${token}`;
-    const placeholderMarkdown: string = `![Uploading ${filename}…](${placeholderUrl})`;
-
-    if (file.size > MAX_IMAGE_SIZE_BYTES) {
-      insertMarkdownAtCursor(`[Image "${filename}" exceeds the 10MB limit]`);
-      return;
-    }
+    // Its words in the reader's language, while it uploads.
+    const placeholderMarkdown: string = getUploadPlaceholder({
+      translator: translator,
+      fileName: filename,
+      placeholderUrl: placeholderUrl,
+    });
 
     insertMarkdownAtCursor(placeholderMarkdown);
 
@@ -945,28 +1292,38 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       const imageUrl: string = CommonURL.fromURL(FILE_URL)
         .addRoute("/image/access-token/" + accessToken)
         .toString();
-      replacePlaceholderInText(
-        placeholderMarkdown,
-        `![${filename}](${imageUrl})`,
-      );
+      replacePlaceholderInText(placeholderUrl, `![${filename}](${imageUrl})`);
     } catch (err) {
-      const errorMessage: string = API.getFriendlyMessage(err);
-      replacePlaceholderInText(
-        placeholderMarkdown,
-        `[Upload failed for "${filename}": ${errorMessage}]`,
+      removePlaceholderFromText(placeholderUrl);
+      // Said under the editor, with why, beside what else was left out.
+      const failure: FailedImageUpload = {
+        fileName: filename,
+        error: API.getFriendlyMessage(err),
+      };
+      setImagesLeftOut(
+        (leftOut: MarkdownImagesLeftOut): MarkdownImagesLeftOut => {
+          return { ...leftOut, failed: [...leftOut.failed, failure] };
+        },
       );
     }
   };
 
+  /*
+   * A paste, a drop or a pick of files: the images go in, each where the
+   * cursor is, and what is left out is said under the editor - a file that
+   * is not an image, an image over the limit - in place of what the last
+   * one left out. Nothing of it is written into the text (#10974).
+   */
   const handleImageFiles: (files: Array<File>) => Promise<void> = async (
     files: Array<File>,
   ): Promise<void> => {
-    const images: Array<File> = files.filter(isImageFile);
-    if (images.length === 0) {
-      return;
-    }
+    const choice: ImagesChoice<File> = sortImagesGiven({
+      files: files,
+      isImage: isImageFile,
+    });
+    setImagesLeftOut({ ...nothingLeftOut(), refused: choice.refused });
     await Promise.all(
-      images.map((file: File) => {
+      choice.toUpload.map((file: File) => {
         return uploadAndInsertImage(file);
       }),
     );
@@ -1336,6 +1693,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * Remember the visual editor's cursor wherever it moves, by keys or
    * clicks: a variable picked from a list, or a button picked from the More
    * formatting menu, goes where it was - both take the focus first.
+   * Also mirrors single-image DOM selections (e.g. Shift+Arrow over an image)
+   * onto the image resizer so keyboard users can select and resize images.
    */
   useEffect(() => {
     if (mode !== "wysiwyg") {
@@ -1343,12 +1702,77 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
     const listener: () => void = (): void => {
       rememberEditableSelection();
+      const editable: HTMLDivElement | null = editableRef.current;
+      const selection: Selection | null =
+        typeof window !== "undefined" ? window.getSelection() : null;
+      if (!editable || !selection || selection.rangeCount === 0) {
+        return;
+      }
+      const range: Range = selection.getRangeAt(0);
+      if (
+        !editable.contains(range.startContainer) ||
+        !editable.contains(range.endContainer)
+      ) {
+        return;
+      }
+      const img: HTMLImageElement | null = getSingleSelectedImage(
+        editable,
+        selection,
+      );
+      if (img) {
+        setSelectedImage(img);
+        setActiveLink(null);
+      } else {
+        setSelectedImage((current: HTMLImageElement | null) => {
+          return current !== null ? null : current;
+        });
+        const nextLink: HTMLAnchorElement | null =
+          getAnchorAtSelection(editable);
+        setActiveLink((current: HTMLAnchorElement | null) => {
+          return current === nextLink ? current : nextLink;
+        });
+      }
+      const nextFormats: ActiveMarkdownFormats =
+        getActiveMarkdownFormats(editable);
+      setActiveFormats((current: ActiveMarkdownFormats) => {
+        return isSameActiveMarkdownFormats(current, nextFormats)
+          ? current
+          : nextFormats;
+      });
     };
     document.addEventListener("selectionchange", listener);
     return () => {
       document.removeEventListener("selectionchange", listener);
     };
   }, [mode]);
+
+  // Clear image selection and active link bar when pressing outside the editor and its popups.
+  useEffect(() => {
+    if (!selectedImage && !activeLink) {
+      return undefined;
+    }
+    const handleOutsidePointerDown: (event: PointerEvent) => void = (
+      event: PointerEvent,
+    ): void => {
+      const target: Node | null = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (
+        editorAreaRef.current?.contains(target) ||
+        imageResizerToolbarRef.current?.contains(target) ||
+        activeLinkBarRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setSelectedImage(null);
+      setActiveLink(null);
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+    };
+  }, [selectedImage, activeLink]);
 
   /*
    * Visual mode. The browser's own paste would bring the source's markup in
@@ -1726,6 +2150,30 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       afterCommand(editable);
     }
     syncFromEditable();
+    refreshSelectionState();
+  };
+
+  /*
+   * Applies a heading (h1/h2/h3) or blockquote in the visual editor, or
+   * toggles it cleanly back to a normal paragraph when already inside one.
+   */
+  const toggleWysiwygBlock: (
+    targetTag: "h1" | "h2" | "h3" | "blockquote",
+  ) => void = (targetTag: "h1" | "h2" | "h3" | "blockquote"): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
+      return;
+    }
+    editable.focus();
+    const toggledOff: boolean = editEditableByHand((): boolean => {
+      return toggleOffActiveBlockInEditable(editable, targetTag);
+    });
+    if (toggledOff) {
+      syncFromEditable();
+      refreshSelectionState();
+      return;
+    }
+    execEditable("formatBlock", targetTag);
   };
 
   /*
@@ -1751,9 +2199,24 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return;
     }
     editable.focus();
+    if (tagName === "code") {
+      const existingCode: HTMLElement | null =
+        getInlineCodeAtSelection(editable);
+      if (existingCode) {
+        const unwrapped: boolean = editEditableByHand((): boolean => {
+          return unwrapElementInEditable(editable, existingCode);
+        });
+        if (unwrapped) {
+          syncFromEditable();
+          refreshSelectionState();
+          return;
+        }
+      }
+    }
     const selection: Selection | null = window.getSelection();
     if (!selection || selection.rangeCount === 0) {
       insertHtmlAtCursorInEditable(`<${tagName}>${fallbackText}</${tagName}>`);
+      refreshSelectionState();
       return;
     }
     const range: Range = selection.getRangeAt(0);
@@ -1770,6 +2233,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       return true;
     });
     syncFromEditable();
+    refreshSelectionState();
   };
 
   const insertWysiwygTaskList: () => void = (): void => {
@@ -1779,23 +2243,146 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     }
     editable.focus();
     const html: string =
-      '<ul class="task-list"><li class="task-list-item"><input type="checkbox" disabled> Task</li></ul>';
+      '<ul class="task-list"><li class="task-list-item"><input type="checkbox" aria-label="Task"> Task</li></ul>';
     insertHtmlAtCursorInEditable(html);
+    refreshSelectionState();
   };
 
-  const insertWysiwygLink: () => void = (): void => {
-    if (typeof window === "undefined") {
+  // Opens the inline Link popover in visual mode (replacing browser window.prompt).
+  const openWysiwygLinkPopover: (
+    explicitLink?: HTMLAnchorElement | null,
+  ) => void = (explicitLink?: HTMLAnchorElement | null): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
       return;
     }
-    const url: string | null = window.prompt("Enter URL", "https://");
-    if (!url) {
+    const existingLink: HTMLAnchorElement | null =
+      explicitLink && editable.contains(explicitLink)
+        ? explicitLink
+        : getAnchorAtSelection(editable) ||
+          (activeLink && editable.contains(activeLink) ? activeLink : null);
+
+    let currentRange: Range | null = null;
+    const selection: Selection | null =
+      typeof window !== "undefined" ? window.getSelection() : null;
+    if (selection && selection.rangeCount > 0) {
+      const candidate: Range = selection.getRangeAt(0);
+      if (
+        editable.contains(candidate.startContainer) &&
+        editable.contains(candidate.endContainer)
+      ) {
+        currentRange = candidate.cloneRange();
+      }
+    }
+    if (!currentRange) {
+      currentRange = savedEditableRange()?.cloneRange() || null;
+    }
+
+    const initialUrl: string = existingLink?.getAttribute("href") || "";
+    const initialText: string =
+      existingLink?.textContent || currentRange?.toString() || "";
+
+    linkPopoverAnchorRef.current =
+      existingLink || toolbarContainerRef.current || editorAreaRef.current;
+    setSelectedImage(null);
+    setLinkPopoverState({
+      initialUrl: initialUrl,
+      initialText: initialText,
+      existingLink: existingLink,
+      savedRange: currentRange,
+    });
+  };
+
+  const handleCloseLinkPopover: () => void = (): void => {
+    const restoredRange: Range | null = linkPopoverState?.savedRange || null;
+    setLinkPopoverState(null);
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
       return;
     }
+    editable.focus();
     const selection: Selection | null = window.getSelection();
-    const hasSelection: boolean = Boolean(
-      selection && !selection.isCollapsed && selection.toString().length > 0,
-    );
-    if (hasSelection) {
+    if (
+      selection &&
+      restoredRange &&
+      editable.contains(restoredRange.startContainer) &&
+      editable.contains(restoredRange.endContainer)
+    ) {
+      try {
+        selection.removeAllRanges();
+        selection.addRange(restoredRange);
+      } catch {
+        // Leave selection as-is if range restoration fails.
+      }
+    }
+    refreshSelectionState();
+  };
+
+  const handleApplyLink: (url: string, labelText: string) => void = (
+    url: string,
+    labelText: string,
+  ): void => {
+    const state: {
+      initialUrl: string;
+      initialText: string;
+      existingLink: HTMLAnchorElement | null;
+      savedRange: Range | null;
+    } | null = linkPopoverState;
+    setLinkPopoverState(null);
+    const editable: HTMLDivElement | null = editableRef.current;
+    if (!editable) {
+      return;
+    }
+    editable.focus();
+
+    const displayText: string = labelText || url;
+
+    if (state?.existingLink && editable.contains(state.existingLink)) {
+      const link: HTMLAnchorElement = state.existingLink;
+      const changed: boolean = editEditableByHand((): boolean => {
+        link.setAttribute("href", url);
+        if (link.textContent !== displayText) {
+          link.textContent = displayText;
+        }
+        return true;
+      });
+      if (changed) {
+        syncFromEditable();
+      }
+      const selection: Selection | null = window.getSelection();
+      if (selection) {
+        try {
+          const after: Range = document.createRange();
+          after.setStartAfter(link);
+          after.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(after);
+        } catch {
+          // Leave selection untouched if positioning after link fails.
+        }
+      }
+      refreshSelectionState();
+      return;
+    }
+
+    const selection: Selection | null = window.getSelection();
+    if (
+      selection &&
+      state?.savedRange &&
+      editable.contains(state.savedRange.startContainer) &&
+      editable.contains(state.savedRange.endContainer)
+    ) {
+      selection.removeAllRanges();
+      selection.addRange(state.savedRange);
+    }
+
+    const activeSelection: Selection | null = window.getSelection();
+    const selectedText: string =
+      activeSelection && !activeSelection.isCollapsed
+        ? activeSelection.toString()
+        : "";
+
+    if (selectedText && displayText === selectedText) {
       execEditable("createLink", url);
     } else {
       /*
@@ -1806,9 +2393,31 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
        * empty editor the paragraph goes in whole.
        */
       insertHtmlAtCursorInEditable(
-        `<p><a href="${url.replace(/"/g, "&quot;")}">${url.replace(/</g, "&lt;")}</a></p>`,
+        `<p><a href="${escapeHtmlText(url)}">${escapeHtmlText(displayText)}</a></p>`,
       );
+      refreshSelectionState();
     }
+  };
+
+  const handleRemoveLink: (explicitLink?: HTMLAnchorElement | null) => void = (
+    explicitLink?: HTMLAnchorElement | null,
+  ): void => {
+    const editable: HTMLDivElement | null = editableRef.current;
+    const target: HTMLAnchorElement | null =
+      explicitLink || linkPopoverState?.existingLink || activeLink;
+    setLinkPopoverState(null);
+    setActiveLink(null);
+    if (!editable || !target || !editable.contains(target)) {
+      return;
+    }
+    editable.focus();
+    const changed: boolean = editEditableByHand((): boolean => {
+      return unwrapElementInEditable(editable, target);
+    });
+    if (changed) {
+      syncFromEditable();
+    }
+    refreshSelectionState();
   };
 
   /*
@@ -1903,19 +2512,19 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     },
     heading1: () => {
       if (mode === "wysiwyg") {
-        return execEditable("formatBlock", "h1");
+        return toggleWysiwygBlock("h1");
       }
       return insertAtLineStart("# ");
     },
     heading2: () => {
       if (mode === "wysiwyg") {
-        return execEditable("formatBlock", "h2");
+        return toggleWysiwygBlock("h2");
       }
       return insertAtLineStart("## ");
     },
     heading3: () => {
       if (mode === "wysiwyg") {
-        return execEditable("formatBlock", "h3");
+        return toggleWysiwygBlock("h3");
       }
       return insertAtLineStart("### ");
     },
@@ -1955,7 +2564,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     },
     link: () => {
       if (mode === "wysiwyg") {
-        return insertWysiwygLink();
+        return openWysiwygLinkPopover();
       }
       return insertText("[", "](url)", "link text");
     },
@@ -1976,7 +2585,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     },
     quote: () => {
       if (mode === "wysiwyg") {
-        return execEditable("formatBlock", "blockquote");
+        return toggleWysiwygBlock("blockquote");
       }
       return insertAtLineStart("> ");
     },
@@ -2003,12 +2612,15 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * toolbar's one line are items of its More formatting menu instead (see
    * MarkdownToolbarLayout): same order, same words.
    */
+  const isVisualMode: boolean = mode === "wysiwyg";
   const toolbarActions: Array<ToolbarAction> = [
     {
       label: "Bold",
       shortcut: KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "B"]),
       group: "text",
       icon: IconProp.Bold,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.bold,
       onClick: formatActions.bold,
     },
     {
@@ -2016,54 +2628,72 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       shortcut: KeyboardKeyUtil.getDisplayLabel([KeyboardKey.Mod, "I"]),
       group: "text",
       icon: IconProp.Italic,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.italic,
       onClick: formatActions.italic,
     },
     {
       label: "Underline",
       group: "text",
       icon: IconProp.Underline,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.underline,
       onClick: formatActions.underline,
     },
     {
       label: "Strikethrough",
       group: "text",
       icon: IconProp.Strikethrough,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.strikethrough,
       onClick: formatActions.strikethrough,
     },
     {
       label: "Heading 1",
       group: "headings",
       glyph: "H1",
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.heading1,
       onClick: formatActions.heading1,
     },
     {
       label: "Heading 2",
       group: "headings",
       glyph: "H2",
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.heading2,
       onClick: formatActions.heading2,
     },
     {
       label: "Heading 3",
       group: "headings",
       glyph: "H3",
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.heading3,
       onClick: formatActions.heading3,
     },
     {
       label: "Bullet List",
       group: "lists",
       icon: IconProp.ListBullet,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.unorderedList,
       onClick: formatActions.unorderedList,
     },
     {
       label: "Numbered List",
       group: "lists",
       icon: IconProp.List,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.orderedList,
       onClick: formatActions.orderedList,
     },
     {
       label: "Task List",
       group: "lists",
       icon: IconProp.Check,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.taskList,
       onClick: formatActions.taskList,
     },
     {
@@ -2087,6 +2717,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       label: "Link",
       group: "insert",
       icon: IconProp.Link,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.link,
       onClick: formatActions.link,
     },
     ...(allowImageUpload
@@ -2103,6 +2735,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       label: "Code",
       group: "insert",
       icon: IconProp.Code,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.code,
       onClick: formatActions.code,
     },
     {
@@ -2121,6 +2755,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       label: "Quote",
       group: "blocks",
       glyph: '"',
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.quote,
       onClick: formatActions.quote,
     },
     {
@@ -2128,6 +2764,8 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       group: "blocks",
       glyph: "{}",
       isGlyphMonospace: true,
+      isToggleable: isVisualMode,
+      isActive: isVisualMode && activeFormats.codeBlock,
       onClick: formatActions.codeBlock,
     },
   ];
@@ -2160,6 +2798,14 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       ? translationKey("Switch to markdown source")
       : translationKey("Switch to visual editor");
   const modeToggleTitle: string = tx(modeToggleAction);
+  /*
+   * The files the last paste, drop or pick refused, in the reader's words:
+   * worded as the editor is drawn, so it follows a change of language.
+   */
+  const imagesRefusedMessage: string = getImagesRefusedMessage(
+    translator,
+    imagesLeftOut.refused,
+  );
 
   /*
    * How much of the toolbar is on its line (MarkdownToolbarLayout). Starts
@@ -2366,7 +3012,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         }
         rightElement={
           action.shortcut ? (
-            <span className="ml-3 text-xs font-normal text-gray-400">
+            <span className="ml-3 text-xs font-normal text-gray-500">
               {action.shortcut}
             </span>
           ) : undefined
@@ -2406,9 +3052,9 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
    * ran under the icon, at the left of a Persian page.
    */
   if (!props.className) {
-    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${
+    className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 font-mono ${
       props.error ? "pr-10" : "pr-3"
-    } text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y`;
+    } text-sm leading-relaxed placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-y`;
   } else {
     className = props.error ? `${props.className} pr-10` : props.className;
   }
@@ -2428,7 +3074,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
 
   const wysiwygClassName: string = `oneuptime-wysiwyg block w-full min-h-32 rounded-md rounded-t-none border border-gray-300 bg-white py-2 pl-3 ${
     props.error ? "pr-10" : "pr-3"
-  } text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+  } text-sm leading-relaxed focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
     props.error
       ? "border-red-300 text-red-900 focus:border-red-500 focus:outline-none focus:ring-red-500"
       : ""
@@ -2458,6 +3104,41 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
         return;
       }
     }
+    if (linkPopoverState && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleCloseLinkPopover();
+      return;
+    }
+    if (activeLink && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveLink(null);
+      return;
+    }
+    /*
+     * Escape while an image is selected clears the selection and leaves the
+     * caret right after the image without closing a surrounding dialog.
+     */
+    if (selectedImage && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      const image: HTMLImageElement = selectedImage;
+      setSelectedImage(null);
+      const selection: Selection | null = window.getSelection();
+      if (selection && image.isConnected) {
+        try {
+          const after: Range = document.createRange();
+          after.setStartAfter(image);
+          after.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(after);
+        } catch {
+          // Keep current selection if positioning after the image fails.
+        }
+      }
+      return;
+    }
     /*
      * Ctrl+Z right after an edit the editor made itself -- a list move, an
      * insert made by hand -- takes that edit back, and Ctrl+Shift+Z makes
@@ -2468,18 +3149,37 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       e.preventDefault();
       return;
     }
-    if (e.ctrlKey || e.metaKey) {
-      switch (e.key) {
-        case "b":
-          e.preventDefault();
-          formatActions.bold();
-          break;
-        case "i":
-          e.preventDefault();
-          formatActions.italic();
-          break;
-        default:
-          break;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.nativeEvent.isComposing) {
+      const modKey: string = e.key.toLowerCase();
+      if (modKey === "b" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.bold();
+        return;
+      }
+      if (modKey === "i" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.italic();
+        return;
+      }
+      if (modKey === "u" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.underline();
+        return;
+      }
+      if (modKey === "x" && e.shiftKey) {
+        e.preventDefault();
+        formatActions.strikethrough();
+        return;
+      }
+      if (modKey === "e" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.code();
+        return;
+      }
+      if (modKey === "k" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.link();
+        return;
       }
     }
     /*
@@ -2492,6 +3192,59 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
      */
     if (isListIndentKey(e) && shiftListItemsInEditable(e.shiftKey)) {
       e.preventDefault();
+      return;
+    }
+    /*
+     * Live Markdown shortcuts and natural block exits (no modifiers, no IME
+     * composition): Space after "#", "##", "-", "1.", "[]", ">", "---" or
+     * "```" formats on the fly; Enter continues/exits task lists and exits
+     * empty blockquotes; Backspace at offset 0 turns a heading or empty
+     * quote/task back into a normal paragraph. All single-step undoable.
+     */
+    if (
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.nativeEvent.isComposing
+    ) {
+      if (e.key === " ") {
+        const applied: boolean = editEditableByHand(
+          (editable: HTMLDivElement): boolean => {
+            return applyLiveMarkdownShortcut(editable, " ");
+          },
+        );
+        if (applied) {
+          e.preventDefault();
+          syncFromEditable();
+          refreshSelectionState();
+          return;
+        }
+      } else if (e.key === "Enter") {
+        const handled: boolean = editEditableByHand(
+          (editable: HTMLDivElement): boolean => {
+            return handleEditableEnterKey(editable);
+          },
+        );
+        if (handled) {
+          e.preventDefault();
+          syncFromEditable();
+          refreshSelectionState();
+          return;
+        }
+      } else if (e.key === "Backspace") {
+        const handled: boolean = editEditableByHand(
+          (editable: HTMLDivElement): boolean => {
+            return handleEditableBackspaceKey(editable);
+          },
+        );
+        if (handled) {
+          e.preventDefault();
+          syncFromEditable();
+          refreshSelectionState();
+          return;
+        }
+      }
     }
   };
 
@@ -2503,16 +3256,37 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
       e.stopPropagation();
       return;
     }
-    if (e.ctrlKey || e.metaKey) {
-      switch (e.key) {
-        case "b":
-          e.preventDefault();
-          formatActions.bold();
-          break;
-        case "i":
-          e.preventDefault();
-          formatActions.italic();
-          break;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.nativeEvent.isComposing) {
+      const modKey: string = e.key.toLowerCase();
+      if (modKey === "b" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.bold();
+        return;
+      }
+      if (modKey === "i" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.italic();
+        return;
+      }
+      if (modKey === "u" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.underline();
+        return;
+      }
+      if (modKey === "x" && e.shiftKey) {
+        e.preventDefault();
+        formatActions.strikethrough();
+        return;
+      }
+      if (modKey === "e" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.code();
+        return;
+      }
+      if (modKey === "k" && !e.shiftKey) {
+        e.preventDefault();
+        formatActions.link();
+        return;
       }
     }
     // The same Tab rule as the visual editor's, on the markdown lines.
@@ -2528,28 +3302,37 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
     <div className="relative" data-testid={props.dataTestId}>
       {/* Inline styles to keep WYSIWYG view visually formatted. */}
       <style>{`
-        .oneuptime-wysiwyg h1 { font-size: 1.5rem; font-weight: 700; margin: 0.5rem 0; }
-        .oneuptime-wysiwyg h2 { font-size: 1.25rem; font-weight: 700; margin: 0.5rem 0; }
-        .oneuptime-wysiwyg h3 { font-size: 1.125rem; font-weight: 600; margin: 0.5rem 0; }
+        .oneuptime-wysiwyg { line-height: 1.65; }
+        .oneuptime-wysiwyg > :first-child { margin-top: 0; }
+        .oneuptime-wysiwyg > :last-child { margin-bottom: 0; }
+        .oneuptime-wysiwyg h1 { font-size: 1.5rem; font-weight: 700; line-height: 1.3; letter-spacing: -0.015em; margin: 0.75rem 0 0.4rem; }
+        .oneuptime-wysiwyg h2 { font-size: 1.25rem; font-weight: 700; line-height: 1.35; letter-spacing: -0.01em; margin: 0.75rem 0 0.35rem; }
+        .oneuptime-wysiwyg h3 { font-size: 1.125rem; font-weight: 600; line-height: 1.4; margin: 0.6rem 0 0.3rem; }
         .oneuptime-wysiwyg p { margin: 0.5rem 0; }
         .oneuptime-wysiwyg ul, .oneuptime-wysiwyg ol { margin-block: 0.5rem; margin-inline: 1.5rem 0; }
+        .oneuptime-wysiwyg li { margin: 0.2rem 0; }
         .oneuptime-wysiwyg ul { list-style-type: disc; }
         /* Nested bullets step through circle and square, as MarkdownViewer draws them. */
         .oneuptime-wysiwyg ul ul, .oneuptime-wysiwyg ol ul { list-style-type: circle; }
         .oneuptime-wysiwyg ul ul ul, .oneuptime-wysiwyg ul ol ul, .oneuptime-wysiwyg ol ul ul, .oneuptime-wysiwyg ol ol ul { list-style-type: square; }
+        /* Persian counts in its own digits: Theme.css's html:lang(fa) rule (issue #7258). */
         .oneuptime-wysiwyg ol { list-style-type: decimal; }
         .oneuptime-wysiwyg ul.task-list, .oneuptime-wysiwyg ul.task-list li { list-style: none; margin-inline-start: 0; }
         .oneuptime-wysiwyg ul.task-list li { padding-inline-start: 0; }
-        .oneuptime-wysiwyg blockquote { border-inline-start: 3px solid var(--ou-border-strong, #d1d5db); padding-inline-start: 0.75rem; color: var(--ou-text-secondary, #4b5563); margin: 0.5rem 0; }
-        .oneuptime-wysiwyg pre { background: var(--ou-surface-tertiary, #f3f4f6); border-radius: 0.375rem; padding: 0.75rem; overflow-x: auto; margin: 0.5rem 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85rem; direction: ltr; text-align: left; }
-        .oneuptime-wysiwyg code { background: var(--ou-surface-tertiary, #f3f4f6); padding: 0 0.25rem; border-radius: 0.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85em; }
-        .oneuptime-wysiwyg pre code { background: transparent; padding: 0; }
-        .oneuptime-wysiwyg a { color: var(--ou-link, #4f46e5); text-decoration: underline; }
-        .oneuptime-wysiwyg hr { margin: 1rem 0; border: 0; border-top: 1px solid var(--ou-border-default, #e5e7eb); }
-        .oneuptime-wysiwyg table { border-collapse: collapse; margin: 0.5rem 0; }
-        .oneuptime-wysiwyg th, .oneuptime-wysiwyg td { border: 1px solid var(--ou-border-default, #e5e7eb); padding: 0.25rem 0.5rem; }
+        .oneuptime-wysiwyg ul.task-list input[type="checkbox"] { accent-color: var(--ou-link, #4f46e5); cursor: pointer; margin-inline-end: 0.35rem; vertical-align: middle; width: 0.95rem; height: 0.95rem; }
+        .oneuptime-wysiwyg ul.task-list li.task-list-item:has(> input[type="checkbox"]:checked) { color: var(--ou-text-muted, #6b7280); text-decoration: line-through; }
+        .oneuptime-wysiwyg blockquote { border-inline-start: 3px solid var(--ou-border-strong, #d1d5db); padding-inline-start: 0.875rem; color: var(--ou-text-secondary, #4b5563); margin: 0.625rem 0; }
+        .oneuptime-wysiwyg pre { background: var(--ou-surface-tertiary, #f3f4f6); border: 1px solid var(--ou-border-default, #e5e7eb); border-radius: 0.5rem; padding: 0.75rem 1rem; overflow-x: auto; margin: 0.625rem 0; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85rem; line-height: 1.55; direction: ltr; text-align: left; }
+        .oneuptime-wysiwyg code { background: var(--ou-surface-tertiary, #f3f4f6); border: 1px solid var(--ou-border-default, #e5e7eb); padding: 0.05rem 0.3rem; border-radius: 0.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85em; }
+        .oneuptime-wysiwyg pre code { background: transparent; border: 0; padding: 0; }
+        .oneuptime-wysiwyg a { color: var(--ou-link, #4f46e5); text-decoration: underline; text-underline-offset: 2px; }
+        .oneuptime-wysiwyg hr { margin: 1.125rem 0; border: 0; border-top: 1px solid var(--ou-border-default, #e5e7eb); }
+        .oneuptime-wysiwyg table { border-collapse: collapse; margin: 0.625rem 0; width: 100%; }
+        .oneuptime-wysiwyg th, .oneuptime-wysiwyg td { border: 1px solid var(--ou-border-default, #e5e7eb); padding: 0.45rem 0.75rem; text-align: start; }
         .oneuptime-wysiwyg th { background: var(--ou-surface-secondary, #f9fafb); font-weight: 600; }
-        .oneuptime-wysiwyg img { max-width: 100%; height: auto; }
+        .oneuptime-wysiwyg img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+        .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]) { cursor: pointer; transition: outline-color 150ms ease; }
+        .oneuptime-wysiwyg img:not([src^="oneuptime-uploading-"]):hover { outline: 2px solid rgba(99, 102, 241, 0.4); outline-offset: 2px; }
         .oneuptime-wysiwyg:empty::before { content: attr(data-placeholder); color: var(--ou-text-subtle, #9ca3af); pointer-events: none; }
         ${MARKDOWN_EDITOR_BLOCKS_READ_THEIR_OWN_WAY_CSS}
       `}</style>
@@ -2562,6 +3345,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
        * much of it shows follows the width it is given.
        */}
       <div
+        ref={toolbarContainerRef}
         data-testid="markdown-editor-toolbar"
         className="overflow-hidden p-2 bg-gray-50 border border-gray-300 rounded-t-md border-b-0"
         style={{ contain: "inline-size" }}
@@ -2592,6 +3376,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
             <MoreMenu
               isMenuPortaled={true}
               ariaLabel={moreFormattingLabel}
+              isAriaLabelTranslated={true}
               elementToBeShownInsteadOfButton={
                 <button
                   type="button"
@@ -2671,7 +3456,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
        * Editor Area. Its direction is the text's own, so the text, its
        * padding and the error icon at the end of its line all agree.
        */}
-      <div className="relative" dir={textDirection}>
+      <div ref={editorAreaRef} className="relative" dir={textDirection}>
         {allowImageUpload && (
           <input
             ref={fileInputRef}
@@ -2705,6 +3490,7 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               data-placeholder={visualPlaceholder}
               tabIndex={props.tabIndex}
               className={wysiwygClassName}
+              onClick={handleEditableClick}
               onInput={handleEditableInput}
               onPaste={handleEditablePaste}
               onDragOver={handleDragOver}
@@ -2717,14 +3503,17 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
                   updateEditableTrigger(false);
                   rememberEditableSelection();
                 }
+                refreshSelectionState();
               }}
               onMouseUp={() => {
                 if (canPickVariables) {
                   updateEditableTrigger(false);
                   rememberEditableSelection();
                 }
+                refreshSelectionState();
               }}
               onFocus={() => {
+                refreshSelectionState();
                 if (props.onFocus) {
                   props.onFocus();
                 }
@@ -2736,10 +3525,68 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
                 }
               }}
             />
+            {selectedImage ? (
+              <MarkdownImageResizer
+                image={selectedImage}
+                editableRef={editableRef}
+                containerRef={editorAreaRef}
+                toolbarRef={imageResizerToolbarRef}
+                onCommitWidth={handleCommitImageWidth}
+                onRemove={handleRemoveImage}
+                onUndo={() => {
+                  return stepEditableHistory("undo");
+                }}
+                onRedo={() => {
+                  return stepEditableHistory("redo");
+                }}
+                onDeselect={() => {
+                  setSelectedImage(null);
+                }}
+              />
+            ) : null}
+            {linkPopoverState ? (
+              <MarkdownLinkPopover
+                anchorRef={linkPopoverAnchorRef}
+                ownerRef={editorAreaRef}
+                initialUrl={linkPopoverState.initialUrl}
+                initialText={linkPopoverState.initialText}
+                isEditingExisting={Boolean(linkPopoverState.existingLink)}
+                onApply={handleApplyLink}
+                onRemove={
+                  linkPopoverState.existingLink
+                    ? () => {
+                        handleRemoveLink(linkPopoverState.existingLink);
+                      }
+                    : undefined
+                }
+                onClose={handleCloseLinkPopover}
+              />
+            ) : null}
+            {activeLink &&
+            !linkPopoverState &&
+            !selectedImage &&
+            activeLink.isConnected ? (
+              <MarkdownActiveLinkBar
+                linkElement={activeLink}
+                ownerRef={editorAreaRef}
+                toolbarRef={activeLinkBarRef}
+                onEdit={() => {
+                  openWysiwygLinkPopover(activeLink);
+                }}
+                onRemove={() => {
+                  handleRemoveLink(activeLink);
+                }}
+                onDismiss={() => {
+                  setActiveLink(null);
+                  editableRef.current?.focus();
+                }}
+              />
+            ) : null}
             {isDraggingOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md bg-indigo-50/70">
-                <span className="rounded-full bg-white px-3 py-1 text-sm font-medium text-indigo-700 shadow-sm">
-                  {tx("Drop image to upload")}
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md border-2 border-dashed border-indigo-400 bg-indigo-50/70">
+                <span className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-indigo-700 shadow-sm">
+                  <Icon icon={IconProp.CloudArrowUp} className="h-4 w-4" />
+                  <span>{tx("Drop image to upload")}</span>
                 </span>
               </div>
             )}
@@ -2805,9 +3652,10 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               rows={10}
             />
             {isDraggingOver && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md bg-indigo-50/70">
-                <span className="rounded-full bg-white px-3 py-1 text-sm font-medium text-indigo-700 shadow-sm">
-                  {tx("Drop image to upload")}
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-b-md border-2 border-dashed border-indigo-400 bg-indigo-50/70">
+                <span className="inline-flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-sm font-medium text-indigo-700 shadow-sm">
+                  <Icon icon={IconProp.CloudArrowUp} className="h-4 w-4" />
+                  <span>{tx("Drop image to upload")}</span>
                 </span>
               </div>
             )}
@@ -2822,6 +3670,38 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
           </>
         )}
       </div>
+
+      {/*
+       * What the last paste, drop or pick of images left out, and why, under
+       * the editor as the file picker says it under its zone (#10974): the
+       * files refused in the picker's own sentences, then each upload that
+       * failed. Said at once to a screen reader, in the reader's language,
+       * and never written into the text.
+       */}
+      {imagesRefusedMessage ? (
+        <FieldError
+          message={imagesRefusedMessage}
+          dataTestId={MARKDOWN_EDITOR_IMAGES_REFUSED_TEST_ID}
+        />
+      ) : null}
+      {imagesLeftOut.failed.map(
+        (failure: FailedImageUpload, index: number): ReactElement => {
+          return (
+            <p
+              key={`${index}-${failure.fileName}`}
+              role="alert"
+              data-testid={MARKDOWN_EDITOR_IMAGE_NOT_UPLOADED_TEST_ID}
+              className={getFieldErrorClassName()}
+            >
+              <ErrorSentence
+                template={IMAGE_NOT_UPLOADED_SENTENCE}
+                values={{ fileName: failure.fileName }}
+                error={failure.error}
+              />
+            </p>
+          );
+        },
+      )}
 
       {/* Error Message */}
       {props.error && <FieldError id={errorId} message={props.error} />}
@@ -2933,6 +3813,12 @@ const MarkdownEditor: FunctionComponent<ComponentProps> = (
               )}
             </div>
           )}
+          <div>
+            {tx(
+              "Start a line with #, -, 1., [], or > followed by Space to format as you type.",
+            )}
+          </div>
+          <div>{tx("Click any image in the visual editor to resize it.")}</div>
         </>
       </TinyFormDocumentation>
     </div>

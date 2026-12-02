@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 
 /*
  * A Docker or Podman host's Overview and a container's page
@@ -306,6 +307,7 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 interface RuntimeCase {
   slug: "docker" | "podman";
@@ -402,6 +404,13 @@ beforeEach(() => {
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
+  /*
+   * A container's alerts card asks the server which of its recommended
+   * alerts a monitor covers (#11074): none does yet.
+   */
+  serveCoverageFrom(() => {
+    return [];
+  });
   window.localStorage.clear();
 });
 
@@ -448,7 +457,7 @@ describe.each(RUNTIMES)(
         }),
       ).toEqual(["container:worker", "container:billing"]);
       expect(rows[0]!.severity).toBe("critical");
-      expect(rows[0]!.text).toContain("6 restarts in 15 minutes");
+      expect(rows[0]!.text).toContain("6 restarts in 15\u00A0minutes");
       expect(rows[1]!.severity).toBe("warning");
       expect(rows[1]!.text).toContain("Stopped reporting");
       expect(rows[1]!.text).toContain("acme/billing:4");
@@ -527,7 +536,7 @@ describe.each(RUNTIMES)(
           (row: { text: string }): boolean => {
             return (
               row.text.includes("Memory 91% used") ||
-              row.text.includes("1 restart in 15 minutes")
+              row.text.includes("1 restart in 15\u00A0minutes")
             );
           },
         ),
@@ -625,7 +634,7 @@ describe.each(RUNTIMES)(
         {
           key: "container:worker",
           severity: "critical",
-          text: expect.stringContaining("6 restarts in 15 minutes"),
+          text: expect.stringContaining("6 restarts in 15\u00A0minutes"),
         },
       ]);
       expect(
@@ -651,6 +660,42 @@ describe.each(RUNTIMES)(
        */
       expect(screen.getByRole("tablist")).toHaveClass("flex-wrap");
       expect(screen.getByRole("tabpanel")).not.toHaveClass("ml-1");
+    });
+
+    /*
+     * "Restart loop" beside the name said nothing of how often: that was
+     * Needs attention, under the tabs (#9594). Pressed, it opens it.
+     */
+    test("its Restart loop opens why: This container's restarts, and no View", async () => {
+      mockContainers = TROUBLED_HOST;
+      await openContainer("worker");
+
+      const status: HTMLElement = screen.getByTestId(
+        "container-host-container-hero-status",
+      );
+      expect(status.tagName).toBe("BUTTON");
+      expect(status).toHaveAttribute("data-tone", "danger");
+      fireEvent.click(status);
+
+      const row: HTMLElement = screen.getByTestId(
+        "container-host-container-hero-status-dialog-item",
+      );
+      expect(row).toHaveAttribute("data-key", "container:worker");
+      expect(row).toHaveAttribute("data-current", "true");
+      expect(
+        within(row).getByTestId(
+          "container-host-container-hero-status-dialog-name",
+        ),
+      ).toHaveTextContent("This container");
+      expect(row).toHaveTextContent(/6 restarts in 15\sminutes/);
+      expect(
+        within(row).queryByTestId(
+          "container-host-container-hero-status-dialog-view",
+        ),
+      ).toBeNull();
+      expect(screen.getByTestId("modal-description")).toHaveTextContent(
+        "What about this container is broken or needs a look.",
+      );
     });
 
     test("a running container's details: image, id, Compose project and service, and its host", async () => {
@@ -781,7 +826,7 @@ describe.each(RUNTIMES)(
         .closest("div.rounded-xl") as HTMLElement;
       expect(
         (restarts.querySelector("div.text-2xl")?.textContent || "").trim(),
-      ).toBe("—");
+      ).toBe(QUIET_DASH_TEXT);
       // A count nobody sent has no window to name.
       expect(restarts).not.toHaveTextContent("in the last 15 minutes");
     });

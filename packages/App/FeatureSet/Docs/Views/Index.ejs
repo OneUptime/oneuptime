@@ -22,7 +22,8 @@
             t: t,
             lang: lang,
             supportedLanguages: supportedLanguages,
-            currentPath: typeof currentPath !== 'undefined' ? currentPath : ''
+            currentPath: typeof currentPath !== 'undefined' ? currentPath : '',
+            helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null
         }) %>
 
         <!-- Mobile top bar with menu button -->
@@ -67,13 +68,20 @@
                         markdownUrl: typeof markdownUrl !== 'undefined' ? markdownUrl : null
                     }) %>
 
+                    <% if (typeof feedback !== 'undefined' && feedback) { %>
+                    <%- include('./Partials/PageFeedback.ejs', { feedback: feedback, t: t, lang: lang }) %>
+                    <% } %>
+
                     <%- include('./Partials/Pagination.ejs', {
                         prevLink: typeof prevLink !== 'undefined' ? prevLink : null,
                         nextLink: typeof nextLink !== 'undefined' ? nextLink : null,
                         t: t
                     }) %>
 
+                    <%# "Edit on GitHub", unless this server's admins hid OneUptime's GitHub (#10940). %>
+                    <% if (typeof helpLinks === 'undefined' || !helpLinks || helpLinks.isGitHubShown !== false) { %>
                     <%- include('./Partials/OpenSourceCommitment.ejs', { githubPath: githubPath, t: t, lang: lang }) %>
+                    <% } %>
                 </div>
             </div>
 
@@ -93,7 +101,7 @@
         </div>
     </div>
 
-    <%- include('./Partials/SearchModal.ejs', { t: t }) %>
+    <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>
     <%- include('./Partials/Scripts.ejs', { nav: nav, t: t, lang: lang }) %>
 </body>
 

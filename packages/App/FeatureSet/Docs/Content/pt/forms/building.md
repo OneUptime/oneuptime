@@ -39,7 +39,7 @@ Arraste um cartão pela alça para movê-lo, ou use **Mover para cima** e **Move
 
 ### Salvar o formulário
 
-**Salvar alterações** salva todas as alterações de uma vez. Até você salvar, o editor diz **Alterações não guardadas** e oferece **Descartar alterações**, e o navegador pergunta antes de você sair da página.
+**Salvar alterações** salva todas as alterações de uma vez. Até você salvar, o editor diz **Alterações não guardadas** e oferece **Descartar alterações**. Sair do editor antes de salvar pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva as perguntas e depois segue para a página que você estava abrindo, **Continuar Editando** fica no editor com suas alterações, e **Descartar alterações** segue sem salvar. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador.
 :::
 
 - **O cabeçalho do formulário** mostra o nome e a descrição dele como a página pública mostrará. **Editar nome e descrição** os altera.
@@ -57,7 +57,7 @@ Recolhida, a seção lista **Logotipo** e **Favicon** — marcados como definido
 | Campo | O que é |
 | --- | --- |
 | **Logotipo** | Mostrado no topo da página do formulário, acima do nome dele, no lugar do logotipo do OneUptime. Uma imagem PNG, JPEG, GIF, WebP ou SVG de até 512 KB. Remova-o para voltar ao logotipo do OneUptime. |
-| **Logo Alt Text** | O que o logotipo diz, lido pelos leitores de tela: normalmente o nome da sua organização. Pedido assim que há um logotipo. Deixe-o vazio e os leitores de tela pulam o logotipo — o nome do formulário vem logo depois de qualquer forma. Remover o logotipo também o apaga. |
+| **Texto alternativo do logotipo** | O que o logotipo diz, lido pelos leitores de tela: normalmente o nome da sua organização. Pedido assim que há um logotipo. Deixe-o vazio e os leitores de tela pulam o logotipo — o nome do formulário vem logo depois de qualquer forma. Remover o logotipo também o apaga. |
 | **Favicon** | O ícone na aba do navegador enquanto o formulário estiver aberto, no lugar do favicon do OneUptime. Uma imagem PNG, JPEG, GIF, WebP, SVG ou ICO de até 128 KB; um PNG, SVG ou ICO quadrado funciona melhor. Remova-o para voltar ao favicon do OneUptime. |
 
 O logotipo mantém a altura do logotipo do OneUptime que ele substitui, e um largo é ajustado à largura da página. Cada imagem é verificada quando é salva — pelo painel, pela API, pelo Terraform ou por um fluxo de trabalho: ela precisa ter sido enviada no próprio projeto do formulário, ser de um dos tipos acima e não passar do seu limite. Um logotipo que não é uma dessas imagens é recusado com "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", um grande demais com "The logo must be 512 KB or smaller.", e um cujo envio não existe mais — ou que foi enviado em outro projeto — com "The logo's file could not be found. Upload the logo again." Um favicon é recusado do mesmo jeito, com "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." e "The favicon's file could not be found. Upload the favicon again."
@@ -66,7 +66,7 @@ O logotipo mantém a altura do logotipo do OneUptime que ele substitui, e um lar
 
 ## O que você pode adicionar
 
-**Adicionar uma pergunta** lista quatro grupos: **Perguntas** próprias do formulário, **Campos do incidente** ou **Campos da manutenção programada** do que o formulário cria, **Campos personalizados** e **Remetente**.
+**Adicionar uma pergunta** lista quatro grupos: **Perguntas** próprias do formulário, **Campos do incidente**, **Campos do alerta** ou **Campos da manutenção programada** do que o formulário cria, **Campos personalizados** e **Remetente**.
 
 ### Perguntas próprias do formulário
 
@@ -92,7 +92,7 @@ Uma pergunta **Arquivo** ou **Vários arquivos** recebe arquivos do computador d
 
 ### Campos do que o formulário cria
 
-Os campos de um incidente, ou de um evento de manutenção programada, que um remetente pode responder. A resposta se torna o valor do campo.
+Os campos de um incidente, de um alerta ou de um evento de manutenção que um remetente pode responder. A resposta se torna o valor do campo.
 
 | Campo do incidente | Respondido com |
 | --- | --- |
@@ -100,6 +100,15 @@ Os campos de um incidente, ou de um evento de manutenção programada, que um re
 | **Descrição** | Texto formatado, de até 20.000 caracteres. |
 | **Gravidade** | Uma das suas gravidades de incidente. |
 | **Monitores** | Qualquer um dos monitores que você oferecer — os monitores afetados do incidente. |
+| **Rótulos** | Qualquer um dos rótulos que você oferecer. |
+| **Início do impacto** | Uma data e um horário: quando o problema começou, segundo a lembrança do remetente. |
+
+| Campo do alerta | Respondido com |
+| --- | --- |
+| **Título** | Uma linha, de até 500 caracteres. |
+| **Descrição** | Texto formatado, de até 20.000 caracteres. |
+| **Gravidade** | Uma das suas gravidades de alerta. |
+| **Monitor** | Um dos monitores que você oferecer — o monitor do alerta. Um alerta é sobre um único monitor. |
 | **Rótulos** | Qualquer um dos rótulos que você oferecer. |
 | **Início do impacto** | Uma data e um horário: quando o problema começou, segundo a lembrança do remetente. |
 
@@ -115,11 +124,11 @@ Os campos de um incidente, ou de um evento de manutenção programada, que um re
 
 Cada campo só pode ser perguntado uma vez; a lista marca os que já estão no formulário com **Adicionado**. Um campo que o formulário não pergunta — ou que fica vazio — é preenchido pelas [configurações Ao enviar](/docs/forms/on-submit) do formulário.
 
-**Opções oferecidas.** Uma página pública não deve listar todo o seu projeto para desconhecidos, então um campo respondido escolhendo registros oferece apenas os que você escolher. **Monitores**, **Rótulos** e **Páginas de status** listam exatamente as opções que você oferece, e não são perguntados até você oferecer pelo menos uma. **Gravidade** oferece todas as gravidades de incidente, a menos que você a restrinja, já que as gravidades não são secretas. Respostas fora das opções oferecidas são recusadas.
+**Opções oferecidas.** Uma página pública não deve listar todo o seu projeto para desconhecidos, então um campo respondido escolhendo registros oferece apenas os que você escolher. **Monitores**, **Monitor**, **Rótulos** e **Páginas de status** listam exatamente as opções que você oferece, e não são perguntados até você oferecer pelo menos uma. **Gravidade** oferece todas as gravidades de incidente, ou todas as gravidades de alerta em um formulário de alertas, a menos que você a restrinja, já que as gravidades não são secretas. Respostas fora das opções oferecidas são recusadas.
 
 ### Campos personalizados
 
-Os seus campos personalizados de incidente — ou de manutenção programada, em um formulário de manutenção — cada um uma pergunta cuja resposta se torna o valor do campo. A pergunta recebe o tipo e as opções do campo personalizado, e começa com o nome dele como pergunta e a descrição como texto de ajuda, que você pode alterar. Um campo personalizado **Arquivo** ou **Vários arquivos** é perguntado como uma pergunta de arquivos, e os arquivos vão para o campo.
+Os seus campos personalizados de incidente — ou de alerta, em um formulário de alertas, e de manutenção programada, em um formulário de manutenção — cada um uma pergunta cuja resposta se torna o valor do campo. A pergunta recebe o tipo e as opções do campo personalizado, e começa com o nome dele como pergunta e a descrição como texto de ajuda, que você pode alterar. Um campo personalizado **Arquivo** ou **Vários arquivos** é perguntado como uma pergunta de arquivos, e os arquivos vão para o campo.
 
 Um formulário só pergunta os campos personalizados que você adicionar a ele, seja o que for que **Mostrar na criação** diga: cada campo que um formulário pergunta mostra o nome, a descrição e as opções dele para qualquer pessoa com o link. Quando um campo personalizado é excluído, a pergunta dele continua no formulário mas deixa de ser feita, e o cartão diz isso — exclua a pergunta. Um campo criado de novo com o mesmo nome é um campo novo: adicione-o de novo.
 
@@ -231,6 +240,7 @@ Depois de enviar, a página diz "Obrigado — sua resposta foi enviada." e dá o
 | Resposta | Limite |
 | --- | --- |
 | O **Título** de um incidente | 500 caracteres, sem contar os espaços nas duas pontas. |
+| O **Título** de um alerta | 500 caracteres, sem contar os espaços nas duas pontas. |
 | O **Título** de um evento de manutenção | 100 caracteres. |
 | **Descrição** | 20.000 caracteres. |
 | Qualquer outra resposta de texto | 10.000 caracteres. |
@@ -246,6 +256,7 @@ Um envio que passa de um limite, deixa de fora uma resposta obrigatória ou dá 
 
 :::cards
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações Ao enviar se tornam um incidente ou um evento de manutenção.
+- [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
 - [Partilha e segurança](/docs/forms/sharing-and-security): Partilhar o link, um link para cada modelo, e o que os protege.
 - [Configurações e automação de incidentes](/docs/incidents/settings): Campos personalizados e modelos de incidente.
 :::

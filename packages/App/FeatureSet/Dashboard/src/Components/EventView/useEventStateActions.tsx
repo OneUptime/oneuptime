@@ -37,10 +37,12 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
+  TemplateValue,
   translatableTerm,
   TranslatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { ReactElement, useRef, useState } from "react";
 import {
@@ -224,14 +226,21 @@ function useEventStateActions<T extends BaseModel>(
     return given || getRecordDisplayName(item, { model: model });
   };
 
+  /*
+   * A state's name in a sentence ("Mark as {{state}}"), read by its list
+   * (Common/Utils/DefaultRecordNames): OneUptime's own names in the reader's
+   * words, a state the project named "Open" as written, never "Abrir".
+   */
   const stateTerm: (
     state: EventStateLike | null,
     inSentence: boolean,
-  ) => TranslatableTerm = (
+  ) => TemplateValue = (
     state: EventStateLike | null,
     inSentence: boolean,
-  ): TranslatableTerm => {
-    return translatableTerm(state?.name || "", { inSentence: inSentence });
+  ): TemplateValue => {
+    return recordNameInSentence(definition.stateList, state?.name || "", {
+      inSentence: inSentence,
+    });
   };
 
   // The menu item of a named move: "Acknowledge", "Mark as Ongoing".
@@ -382,7 +391,10 @@ function useEventStateActions<T extends BaseModel>(
     if (refusal) {
       return bulkItemUnchanged(
         translator.translateTemplate(refusal, {
-          state: translatableTerm(data.targetStateName),
+          state: recordNameInSentence(
+            definition.stateList,
+            data.targetStateName,
+          ),
         }),
       );
     }
@@ -436,12 +448,26 @@ function useEventStateActions<T extends BaseModel>(
     return BULK_ITEM_CHANGED;
   };
 
-  const afterMoves: (context?: RowActionContext | undefined) => void = (
-    context?: RowActionContext | undefined,
-  ): void => {
-    context?.refresh();
-    // The side menu's counts (Unresolved, Active) follow.
-    GlobalEvents.dispatchEvent(REFRESH_SIDEBAR_COUNT_EVENT);
+  /*
+   * The list reads its rows again, and the side menu's counts (Active
+   * Alerts, Unresolved) follow. A list asks them itself - ModelTable's
+   * refresh does, and so does the end of every bulk run
+   * (useBulkActionProgress) - so they are asked once, not twice. Only a row
+   * moved where no list handed its refresh over asks them here.
+   */
+  const afterMoves: (data: {
+    scope: StateDialog<T>["scope"];
+    context?: RowActionContext | undefined;
+  }) => void = (data: {
+    scope: StateDialog<T>["scope"];
+    context?: RowActionContext | undefined;
+  }): void => {
+    if (data.context) {
+      data.context.refresh();
+    } else if (data.scope === "row") {
+      GlobalEvents.dispatchEvent(REFRESH_SIDEBAR_COUNT_EVENT);
+    }
+
     config.onChanged?.();
   };
 
@@ -503,7 +529,7 @@ function useEventStateActions<T extends BaseModel>(
 
       const context: RowActionContext | undefined = dialog.context;
       close();
-      afterMoves(context);
+      afterMoves({ scope: "row", context: context });
       return;
     }
 
@@ -546,7 +572,7 @@ function useEventStateActions<T extends BaseModel>(
       },
     });
 
-    afterMoves();
+    afterMoves({ scope: "bulk" });
   };
 
   const rowActions: Array<ActionButtonSchema<T>> = [];
@@ -795,6 +821,7 @@ function useEventStateActions<T extends BaseModel>(
     modals = (
       <BulkChangeStateModal
         title={title}
+        isTitleTranslated={true}
         description={description}
         submitButtonText={submitButtonText}
         stateFieldKey={definition.stateIdField}

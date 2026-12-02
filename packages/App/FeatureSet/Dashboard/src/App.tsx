@@ -1,8 +1,24 @@
 import AskAiPanel from "./Components/AIChat/AskAiPanel";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import ServerProductGate from "./Components/ServerProducts/ServerProductGate";
+import {
+  useIsProductOffOnServer,
+  useProjectProductsKeptUpToDate,
+} from "./Utils/ProjectProducts/UseProjectProducts";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { parseProjectProductSettings } from "Common/Types/Product/ProjectProducts";
 import DashboardCommandPalette from "./Components/CommandPalette/DashboardCommandPalette";
 import DashboardKeyboardShortcuts from "./Components/KeyboardShortcuts/DashboardKeyboardShortcuts";
+import HowOneUptimeWorksDialog from "./Components/Home/HowOneUptimeWorksDialog";
+import GiveFeedbackDialog from "./Components/Feedback/GiveFeedbackDialog";
+import ReauthenticationPrompt from "Common/UI/Components/Reauthentication/ReauthenticationPrompt";
+import ProductFeedbackInit from "./Components/Feedback/ProductFeedbackInit";
+import HelpAndSupportInit from "./Components/HelpAndSupport/HelpAndSupportInit";
+import DashboardRecording from "./Components/DashboardRecording/DashboardRecording";
 import MasterPage from "./Components/MasterPage/MasterPage";
 import UseTimezoneInitElement from "./Components/UserTimezone/UserTimezoneInit";
+import UserLanguageInit from "./Components/UserLanguage/UserLanguageInit";
+import UserClockInit from "./Components/UserClock/UserClockInit";
 import EventName from "./Utils/EventName";
 import { resumePendingMcpAuthorization } from "./Utils/McpAuthorizationResume";
 import { resumePendingMarketplacePurchase } from "./Utils/MarketplacePurchaseResume";
@@ -19,9 +35,13 @@ import PageMap from "./Utils/PageMap";
 import {
   ProjectSelectionNavigationDecision,
   getProjectSelectionNavigationDecision,
+  getProjectToSyncFromUrl,
 } from "./Utils/ProjectNavigation";
 import RouteMap from "./Utils/RouteMap";
 import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";
+import ProjectPaymentMethods, {
+  useProjectPaymentMethodCount,
+} from "./Utils/ProjectPaymentMethods";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import ProjectBlockedException from "Common/Types/Exception/ProjectBlockedException";
@@ -47,19 +67,24 @@ import {
 } from "react-router-dom";
 import useAsyncEffect from "use-async-effect";
 import PageComponentProps from "./Pages/PageComponentProps";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorBoundary from "Common/UI/Components/ErrorBoundary";
+import { CrossProjectPageProps } from "./Types/CrossProjectPageProps";
 import { RoutesProps } from "./Types/RoutesProps";
 
 // Keep the landing and recovery pages available in the initial bundle.
 import Welcome from "./Pages/Onboarding/Welcome";
 import Home from "./Pages/Home/Home";
+import HomeLayout from "./Pages/Home/Layout";
+/*
+ * Where Home's old lists were: a few lines, and everything they import is in
+ * this bundle already, so an old bookmark forwards without a download.
+ */
+import MovedHomeRoutes from "./Routes/MovedHomeRoutes";
 
 /*
  * Keep menu-owning shells outside the lazy leaf boundaries so a page download
  * can replace the right pane without unmounting its side menu.
  */
-import HomeLayout from "./Pages/Home/Layout";
 import InventoryLayout from "./Pages/Inventory/Layout";
 import MonitorLayout from "./Pages/Monitor/Layout";
 import NetworkLayout from "./Pages/Network/Layout";
@@ -82,30 +107,26 @@ type LazyRoutes = React.LazyExoticComponent<
   React.FunctionComponent<PageComponentProps>
 >;
 
+// A page across every project the person belongs to: handed their projects.
+type CrossProjectLazyRoutes = React.LazyExoticComponent<
+  React.FunctionComponent<CrossProjectPageProps>
+>;
+
 // Secondary pages download only when their route is opened.
 const AICopilot: LazyRoutes = lazy(() => {
   return import("./Pages/AICopilot/AICopilot");
 });
+const SetupHealth: LazyRoutes = lazy(() => {
+  return import("./Pages/Home/SetupHealth");
+});
+const ConnectHub: LazyRoutes = lazy(() => {
+  return import("./Pages/Home/Connect");
+});
+const InfrastructureGuidedSetup: LazyRoutes = lazy(() => {
+  return import("./Pages/Infrastructure/GuidedSetup");
+});
 const Sso: LazyRoutes = lazy(() => {
   return import("./Pages/Onboarding/SSO");
-});
-const HomeActiveIncidents: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/ActiveIncidents");
-});
-const NotOperationalMonitors: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/NotOperationalMonitors");
-});
-const HomeActiveAlerts: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/ActiveAlerts");
-});
-const OngoingScheduledEvents: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/OngoingScheduledMaintenance");
-});
-const HomeActiveEpisodes: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/ActiveEpisodes");
-});
-const HomeActiveIncidentEpisodes: LazyRoutes = lazy(() => {
-  return import("./Pages/Home/ActiveIncidentEpisodes");
 });
 const UserProfilePicture: LazyRoutes = lazy(() => {
   return import("./Pages/Global/UserProfile/Picture");
@@ -128,16 +149,16 @@ const UserProfileDelete: LazyRoutes = lazy(() => {
 const ProjectInvitations: LazyRoutes = lazy(() => {
   return import("./Pages/Global/ProjectInvitations");
 });
-const ActiveIncidents: LazyRoutes = lazy(() => {
+const ActiveIncidents: CrossProjectLazyRoutes = lazy(() => {
   return import("./Pages/Global/ActiveIncidents");
 });
-const ActiveAlerts: LazyRoutes = lazy(() => {
+const ActiveAlerts: CrossProjectLazyRoutes = lazy(() => {
   return import("./Pages/Global/ActiveAlerts");
 });
-const ActiveAlertEpisodes: LazyRoutes = lazy(() => {
+const ActiveAlertEpisodes: CrossProjectLazyRoutes = lazy(() => {
   return import("./Pages/Global/ActiveAlertEpisodes");
 });
-const ActiveIncidentEpisodes: LazyRoutes = lazy(() => {
+const ActiveIncidentEpisodes: CrossProjectLazyRoutes = lazy(() => {
   return import("./Pages/Global/ActiveIncidentEpisodes");
 });
 const MyOnCallPolicies: LazyRoutes = lazy(() => {
@@ -154,6 +175,12 @@ const ConnectReturn: React.LazyExoticComponent<
   React.FunctionComponent<RoutesProps>
 > = lazy(() => {
   return import("./Pages/ConnectReturn/ConnectReturn");
+});
+
+const OpenStatusPageResources: React.LazyExoticComponent<
+  React.FunctionComponent<PageComponentProps>
+> = lazy(() => {
+  return import("./Pages/StatusPages/OpenStatusPageResources");
 });
 
 const LogsRoutes: LazyRoutes = lazy(() => {
@@ -253,6 +280,9 @@ const OpenStackRoutes: LazyRoutes = lazy(() => {
 const VMwareRoutes: LazyRoutes = lazy(() => {
   return import("./Routes/VMwareRoutes");
 });
+const XcpNgRoutes: LazyRoutes = lazy(() => {
+  return import("./Routes/XcpNgRoutes");
+});
 const IoTRoutes: LazyRoutes = lazy(() => {
   return import("./Routes/IoTRoutes");
 });
@@ -317,6 +347,17 @@ const TeamsRoutes: LazyRoutes = lazy(() => {
 const App: () => JSX.Element = () => {
   const location: ReturnType<typeof useLocation> = useLocation();
 
+  // Ask AI (the products menu's Chat) switched off on the server (#6815).
+  const isAskAiOffOnServer: boolean = useIsProductOffOnServer(
+    ProductKey.AIChat,
+  );
+
+  /*
+   * The products menu's "Not set up" marks follow what the project uses as
+   * the person moves between pages and comes back to the tab (#7465).
+   */
+  useProjectProductsKeptUpToDate(location.pathname);
+
   Navigation.setNavigateHook(useNavigate());
   Navigation.setLocation(location);
   Navigation.setParams(useParams());
@@ -332,12 +373,48 @@ const App: () => JSX.Element = () => {
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
 
   /*
+   * Navigating client-side from a global inbox (Active Incidents, Active
+   * Alerts, Active Episodes, My On-Call Policies) or a cross-project link
+   * updates the URL's :projectId without going through ProjectPicker. Keep
+   * selectedProject synchronized with the URL's project on the same render so
+   * the header, billing banners, localStorage keys, and page props never stay
+   * stuck on the previous project.
+   */
+  const urlProjectId: string | null =
+    ProjectUtil.getProjectIdFromUrl()?.toString() || null;
+
+  const urlMatchedProject: Project | null = getProjectToSyncFromUrl({
+    urlProjectId: urlProjectId,
+    selectedProjectId: selectedProject?._id?.toString() || null,
+    projects: projects,
+  });
+
+  const effectiveSelectedProject: Project | null =
+    urlMatchedProject || selectedProject;
+
+  const urlMatchedProjectId: string | null =
+    urlMatchedProject?._id?.toString() || null;
+
+  useEffect(() => {
+    if (urlMatchedProject && urlMatchedProject._id) {
+      ProjectUtil.setCurrentProject(urlMatchedProject);
+      setSelectedProject(urlMatchedProject);
+    }
+  }, [urlMatchedProjectId]);
+
+  /*
    * Projects a request was refused for this visit because a master admin
    * blocked them (BlockedProject.REFUSED_EVENT, raised by API.handleError), on top
    * of those the project list says are blocked. The request was for the
    * project open at the time.
    */
   const [blockedProjectIds, setBlockedProjectIds] = useState<Array<string>>([]);
+
+  /*
+   * Counts the times the person's own 12- or 24-hour clock changed under
+   * the open page (UserClockInit): drawing again writes every time on it.
+   */
+  const [, setClockChanges] = useState<number>(0);
 
   useEffect(() => {
     const onProjectBlocked: () => void = (): void => {
@@ -366,11 +443,20 @@ const App: () => JSX.Element = () => {
     };
   }, []);
 
-  const [paymentMethodsCount, setPaymentMethodsCount] = useState<
-    number | undefined
-  >(undefined);
+  /*
+   * How many payment methods the open project has, once counted, kept where
+   * every page reads it (Utils/ProjectPaymentMethods): Add to Balance says a
+   * payment method is needed before it asks for an amount (#11053), and the
+   * Billing page counts again when one is added or removed, which the
+   * header's Add Card Details follows.
+   */
+  const paymentMethodsCount: number | undefined = useProjectPaymentMethodCount(
+    effectiveSelectedProject?._id || null,
+  );
 
-  const [hasPaymentMethod, setHasPaymentMethod] = useState<boolean>(false);
+  const hasPaymentMethod: boolean =
+    !BILLING_ENABLED ||
+    (paymentMethodsCount !== undefined && paymentMethodsCount > 0);
 
   /*
    * Deliberately a BACKGROUND fetch: this count must never feed MasterPage's
@@ -379,30 +465,30 @@ const App: () => JSX.Element = () => {
    * selection, and the remount re-fired every mount-time request. Consumers
    * already tolerate the count arriving late — Header renders its add-card
    * nag only once paymentMethodsCount !== undefined.
+   *
+   * A count of rows in OneUptime's database, not a request to the payment
+   * provider (ProjectPaymentMethods says why that is enough).
    */
   useAsyncEffect(async () => {
     try {
-      if (selectedProject && selectedProject._id) {
-        ProjectUtil.setCurrentProject(selectedProject);
+      if (effectiveSelectedProject && effectiveSelectedProject._id) {
+        ProjectUtil.setCurrentProject(effectiveSelectedProject);
       }
 
-      if (selectedProject && selectedProject._id && BILLING_ENABLED) {
-        const paymentMethodsCount: number = await ModelAPI.count({
+      if (
+        effectiveSelectedProject &&
+        effectiveSelectedProject._id &&
+        BILLING_ENABLED
+      ) {
+        const count: number = await ModelAPI.count({
           modelType: BillingPaymentMethod,
-          query: { projectId: selectedProject._id },
+          query: { projectId: effectiveSelectedProject._id },
         });
 
-        setPaymentMethodsCount(paymentMethodsCount);
-
-        if (paymentMethodsCount && paymentMethodsCount > 0) {
-          setHasPaymentMethod(true);
-        } else {
-          setHasPaymentMethod(false);
-        }
-      }
-
-      if (!BILLING_ENABLED) {
-        setHasPaymentMethod(true);
+        ProjectPaymentMethods.setCount({
+          projectId: effectiveSelectedProject._id,
+          count: count,
+        });
       }
     } catch (e) {
       const message: string = API.getFriendlyMessage(e);
@@ -418,7 +504,7 @@ const App: () => JSX.Element = () => {
 
       setError(message);
     }
-  }, [selectedProject?._id]);
+  }, [effectiveSelectedProject?._id]);
 
   const onProjectSelected: (project: Project) => void = (
     project: Project,
@@ -429,7 +515,7 @@ const App: () => JSX.Element = () => {
      * between two projects inside this document.
      */
     const previousProjectId: string | null =
-      selectedProject?._id?.toString() || null;
+      effectiveSelectedProject?._id?.toString() || null;
 
     setSelectedProject(project);
 
@@ -443,11 +529,15 @@ const App: () => JSX.Element = () => {
 
     const currentRoute: Route = Navigation.getCurrentRoute();
 
+    const hiddenProducts: Array<ProductKey> =
+      parseProjectProductSettings(project.productSettings)?.hidden || [];
+
     const decision: ProjectSelectionNavigationDecision =
       getProjectSelectionNavigationDecision({
         currentRoute: currentRoute.toString(),
         selectedProjectId: project._id?.toString(),
         previousProjectId: previousProjectId,
+        disabledProducts: hiddenProducts,
       });
 
     if (decision.shouldNavigate) {
@@ -467,14 +557,14 @@ const App: () => JSX.Element = () => {
   };
 
   /*
-   * Monitor Groups (Settings -> Feature Flags) saves the moment its switch
-   * is flipped, and the menus read it off the selected project: take the
+   * Monitor Groups (Settings -> Products, under Monitors) saves the moment
+   * its switch is flipped, and the menus read it off the selected project: take the
    * new value into the selected project, the project list and ProjectUtil's
    * copy (which a status page's menu reads), so the menus follow at once
    * instead of after a reload. See Utils/SelectedProjectSwitches.
    */
   useSelectedProjectSwitches({
-    selectedProject: selectedProject,
+    selectedProject: effectiveSelectedProject,
     onProjectUpdated: (updated: Project): void => {
       setSelectedProject(updated);
       setProjects((current: Array<Project>): Array<Project> => {
@@ -600,7 +690,7 @@ const App: () => JSX.Element = () => {
   }, []);
 
   const commonPageProps: PageComponentProps = {
-    currentProject: selectedProject,
+    currentProject: effectiveSelectedProject,
     hasPaymentMethod: hasPaymentMethod,
     pageRoute: Navigation.getCurrentRoute(), // this will be overwritten by different pages
   };
@@ -616,9 +706,9 @@ const App: () => JSX.Element = () => {
       onProjectModalClose={() => {
         setShowProjectModal(false);
       }}
-      selectedProject={selectedProject}
+      selectedProject={effectiveSelectedProject}
       isSelectedProjectBlocked={BlockedProject.isSelectedProjectBlocked({
-        selectedProject: selectedProject,
+        selectedProject: effectiveSelectedProject,
         projects: projects,
         blockedProjectIds: blockedProjectIds,
       })}
@@ -641,9 +731,39 @@ const App: () => JSX.Element = () => {
       }}
     >
       <UseTimezoneInitElement />
-      <AskAiPanel />
-      <DashboardCommandPalette />
+      <UserLanguageInit />
+      <UserClockInit
+        onClockChanged={() => {
+          setClockChanges((changes: number): number => {
+            return changes + 1;
+          });
+        }}
+      />
+      <ProductFeedbackInit />
+      {/* Where the server sends its people for help (#10864-#10866). */}
+      <HelpAndSupportInit />
+      {/*
+       * On OneUptime Cloud only, and only with the person's consent: a
+       * recording of the first-run pages, to see where people get stuck
+       * (#6834). A self-hosted server loads and sends nothing.
+       */}
+      <DashboardRecording
+        projectId={effectiveSelectedProject?._id?.toString() || null}
+      />
+      {isAskAiOffOnServer ? <></> : <AskAiPanel />}
+      <DashboardCommandPalette
+        projects={projects}
+        onProjectSelected={onProjectSelected}
+      />
       <DashboardKeyboardShortcuts />
+      <HowOneUptimeWorksDialog />
+      <GiveFeedbackDialog />
+      {/*
+       * Confirm It's You (#10155): a change to how the person signs in that
+       * the server refused until they confirm is asked here, from any page,
+       * and sent again once they have.
+       */}
+      <ReauthenticationPrompt />
       {/*
        * Contain page-level render errors here. Without a boundary a single
        * throwing component (or a lazy chunk that 404s after a deploy) unmounts
@@ -652,664 +772,695 @@ const App: () => JSX.Element = () => {
        * one broken page never traps the session.
        */}
       <ErrorBoundary resetKey={location.pathname}>
-        <Suspense fallback={<PageLoader isVisible={true} />}>
-          <Routes>
-            <PageRoute
-              path="/*"
-              element={
-                <InitRoutes
-                  {...commonPageProps}
-                  projects={projects}
-                  isLoading={isLoading}
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.WELCOME]?.toString() || ""}
-              element={
-                <Welcome
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.WELCOME] as Route}
-                  onClickShowProjectModal={() => {
-                    setShowProjectModal(true);
-                  }}
-                />
-              }
-            />
-
-            {/* Home */}
-
-            <PageRoute
-              element={
-                <HomeLayout
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.HOME] as Route}
-                />
-              }
-            >
+        <Suspense fallback={<PageSkeleton />}>
+          {/*
+           * A page of a product switched off on the server says so, and who
+           * can switch it on, instead of drawing (#6815).
+           */}
+          <ServerProductGate>
+            <Routes>
               <PageRoute
-                path={RouteMap[PageMap.HOME]?.toString() || ""}
+                path="/*"
                 element={
-                  <Home
+                  <InitRoutes
+                    {...commonPageProps}
+                    projects={projects}
+                    isLoading={isLoading}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={RouteMap[PageMap.WELCOME]?.toString() || ""}
+                element={
+                  <Welcome
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.WELCOME] as Route}
+                    onClickShowProjectModal={() => {
+                      setShowProjectModal(true);
+                    }}
+                    onProjectCreated={(project: Project) => {
+                      onProjectSelected(project);
+                    }}
+                  />
+                }
+              />
+
+              {/* Home */}
+
+              <PageRoute
+                element={
+                  <HomeLayout
                     {...commonPageProps}
                     pageRoute={RouteMap[PageMap.HOME] as Route}
-                    projects={projects}
-                    isLoadingProjects={isLoading}
                   />
                 }
-              />
+              >
+                <PageRoute
+                  path={RouteMap[PageMap.HOME]?.toString() || ""}
+                  element={
+                    <Home
+                      {...commonPageProps}
+                      pageRoute={RouteMap[PageMap.HOME] as Route}
+                      projects={projects}
+                      isLoadingProjects={isLoading}
+                    />
+                  }
+                />
+              </PageRoute>
+
+              {/*
+               * Setup health (#6812), under Home: its address outranks the
+               * forwarding of Home's old lists below.
+               */}
               <PageRoute
-                path={RouteMap[PageMap.HOME_ACTIVE_INCIDENTS]?.toString() || ""}
+                path={RouteMap[PageMap.HOME_SETUP_HEALTH]?.toString() || ""}
                 element={
-                  <HomeActiveIncidents
+                  <SetupHealth
                     {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.HOME_ACTIVE_INCIDENTS] as Route}
+                    pageRoute={RouteMap[PageMap.HOME_SETUP_HEALTH] as Route}
                   />
                 }
               />
+
+              {/* Unified Connect / Data Sources hub & Infrastructure guided setup (#11670) */}
+              <PageRoute
+                path={RouteMap[PageMap.HOME_CONNECT]?.toString() || ""}
+                element={
+                  <ConnectHub
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.HOME_CONNECT] as Route}
+                  />
+                }
+              />
+
               <PageRoute
                 path={
-                  RouteMap[PageMap.HOME_NOT_OPERATIONAL_MONITORS]?.toString() ||
+                  RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP]?.toString() ||
                   ""
                 }
                 element={
-                  <NotOperationalMonitors
+                  <InfrastructureGuidedSetup
                     {...commonPageProps}
                     pageRoute={
-                      RouteMap[PageMap.HOME_NOT_OPERATIONAL_MONITORS] as Route
+                      RouteMap[PageMap.INFRASTRUCTURE_GUIDED_SETUP] as Route
                     }
                   />
                 }
               />
 
+              {/* Home's old lists, forwarded to the products' own lists */}
               <PageRoute
-                path={RouteMap[PageMap.HOME_ACTIVE_ALERTS]?.toString() || ""}
+                path={RouteMap[PageMap.MOVED_HOME_LISTS_ROOT]?.toString() || ""}
+                element={<MovedHomeRoutes />}
+              />
+
+              <PageRoute
+                path={RouteMap[PageMap.PROJECT_SSO]?.toString() || ""}
                 element={
-                  <HomeActiveAlerts
+                  <Sso
                     {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.HOME_ACTIVE_ALERTS] as Route}
+                    pageRoute={RouteMap[PageMap.PROJECT_SSO] as Route}
                   />
                 }
               />
+
+              {/* AI Copilot */}
+
+              <PageRoute
+                path={RouteMap[PageMap.AI_COPILOT]?.toString() || ""}
+                element={
+                  <AICopilot
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.AI_COPILOT] as Route}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={
+                  RouteMap[PageMap.AI_COPILOT_CONVERSATION]?.toString() || ""
+                }
+                element={
+                  <AICopilot
+                    {...commonPageProps}
+                    pageRoute={
+                      RouteMap[PageMap.AI_COPILOT_CONVERSATION] as Route
+                    }
+                  />
+                }
+              />
+
+              {/* Logs */}
+              <PageRoute
+                path={RouteMap[PageMap.LOGS_ROOT]?.toString() || ""}
+                element={<LogsRoutes {...commonPageProps} />}
+              />
+
+              {/* Security Events */}
+              <PageRoute
+                path={RouteMap[PageMap.SECURITY_EVENTS_ROOT]?.toString() || ""}
+                element={<SecurityEventsRoutes {...commonPageProps} />}
+              />
+
+              {/* Data Security */}
+              <PageRoute
+                path={RouteMap[PageMap.DATA_SECURITY_ROOT]?.toString() || ""}
+                element={<DataSecurityRoutes {...commonPageProps} />}
+              />
+
+              {/* Data Observability */}
+              <PageRoute
+                path={
+                  RouteMap[PageMap.DATA_OBSERVABILITY_ROOT]?.toString() || ""
+                }
+                element={<DataObservabilityRoutes {...commonPageProps} />}
+              />
+
+              {/* Metrics */}
+              <PageRoute
+                path={RouteMap[PageMap.METRICS_ROOT]?.toString() || ""}
+                element={<MetricsRoutes {...commonPageProps} />}
+              />
+
+              {/* Traces */}
+              <PageRoute
+                path={RouteMap[PageMap.TRACES_ROOT]?.toString() || ""}
+                element={<TracesRoutes {...commonPageProps} />}
+              />
+
+              {/* Profiles */}
+              <PageRoute
+                path={RouteMap[PageMap.PROFILES_ROOT]?.toString() || ""}
+                element={<ProfilesRoutes {...commonPageProps} />}
+              />
+
+              {/* Monitors and Monitor Groups share one persistent side menu. */}
+              <PageRoute element={<MonitorLayout {...commonPageProps} />}>
+                <PageRoute
+                  path={RouteMap[PageMap.MONITORS_ROOT]?.toString() || ""}
+                  element={<MonitorsRoutes {...commonPageProps} />}
+                />
+                <PageRoute
+                  path={RouteMap[PageMap.MONITOR_GROUPS_ROOT]?.toString() || ""}
+                  element={<MonitorGroupRoutes {...commonPageProps} />}
+                />
+              </PageRoute>
+
+              {/* Workflows  */}
+              <PageRoute
+                path={RouteMap[PageMap.WORKFLOWS_ROOT]?.toString() || ""}
+                element={<WorkflowRoutes {...commonPageProps} />}
+              />
+
+              {/* Runbooks */}
+              <PageRoute
+                path={RouteMap[PageMap.RUNBOOKS_ROOT]?.toString() || ""}
+                element={<RunbookRoutes {...commonPageProps} />}
+              />
+
+              {/* Forms */}
+              <PageRoute
+                path={RouteMap[PageMap.FORMS_ROOT]?.toString() || ""}
+                element={<FormsRoutes {...commonPageProps} />}
+              />
+
+              {/* Status Pages */}
+              <PageRoute
+                path={RouteMap[PageMap.STATUS_PAGES_ROOT]?.toString() || ""}
+                element={<StatusPagesRoutes {...commonPageProps} />}
+              />
+
+              {/* Dashboards */}
+              <PageRoute
+                path={RouteMap[PageMap.DASHBOARDS_ROOT]?.toString() || ""}
+                element={<DashboardRoutes {...commonPageProps} />}
+              />
+
+              {/* Service */}
+              <PageRoute
+                path={RouteMap[PageMap.SERVICE_ROOT]?.toString() || ""}
+                element={<ServiceRoutes {...commonPageProps} />}
+              />
+
+              {/* Kubernetes */}
+              <PageRoute
+                path={RouteMap[PageMap.KUBERNETES_ROOT]?.toString() || ""}
+                element={<KubernetesRoutes {...commonPageProps} />}
+              />
+
+              {/* Docker */}
+              <PageRoute
+                path={RouteMap[PageMap.DOCKER_ROOT]?.toString() || ""}
+                element={<DockerRoutes {...commonPageProps} />}
+              />
+
+              {/* Network Devices and Sites share one persistent side menu. */}
+              <PageRoute element={<NetworkLayout />}>
+                <PageRoute
+                  path={RouteMap[PageMap.NETWORK_DEVICE_ROOT]?.toString() || ""}
+                  element={<NetworkDeviceRoutes {...commonPageProps} />}
+                />
+                <PageRoute
+                  path={RouteMap[PageMap.NETWORK_SITE_ROOT]?.toString() || ""}
+                  element={<NetworkSiteRoutes {...commonPageProps} />}
+                />
+              </PageRoute>
+
+              {/* SLOs */}
+              <PageRoute
+                path={RouteMap[PageMap.SLOS_ROOT]?.toString() || ""}
+                element={<SloRoutes {...commonPageProps} />}
+              />
+
+              {/* Podman */}
+              <PageRoute
+                path={RouteMap[PageMap.PODMAN_ROOT]?.toString() || ""}
+                element={<PodmanRoutes {...commonPageProps} />}
+              />
+
+              {/* Proxmox */}
+              <PageRoute
+                path={RouteMap[PageMap.PROXMOX_ROOT]?.toString() || ""}
+                element={<ProxmoxRoutes {...commonPageProps} />}
+              />
+
+              {/* OpenStack */}
+              <PageRoute
+                path={RouteMap[PageMap.OPENSTACK_ROOT]?.toString() || ""}
+                element={<OpenStackRoutes {...commonPageProps} />}
+              />
+
+              {/* VMware */}
+              <PageRoute
+                path={RouteMap[PageMap.VMWARE_ROOT]?.toString() || ""}
+                element={<VMwareRoutes {...commonPageProps} />}
+              />
+
+              {/* XCP-ng */}
+              <PageRoute
+                path={RouteMap[PageMap.XCP_NG_ROOT]?.toString() || ""}
+                element={<XcpNgRoutes {...commonPageProps} />}
+              />
+
+              {/* IoT */}
+              <PageRoute
+                path={RouteMap[PageMap.IOT_ROOT]?.toString() || ""}
+                element={<IoTRoutes {...commonPageProps} />}
+              />
+
+              {/* Docker Swarm */}
+              <PageRoute
+                path={RouteMap[PageMap.DOCKER_SWARM_ROOT]?.toString() || ""}
+                element={<DockerSwarmRoutes {...commonPageProps} />}
+              />
+
+              {/* Ceph */}
+              <PageRoute
+                path={RouteMap[PageMap.CEPH_ROOT]?.toString() || ""}
+                element={<CephRoutes {...commonPageProps} />}
+              />
+
+              {/* Storage Arrays */}
+              <PageRoute
+                path={RouteMap[PageMap.STORAGE_ARRAYS_ROOT]?.toString() || ""}
+                element={<StorageArrayRoutes {...commonPageProps} />}
+              />
+
+              {/* Hosts */}
+              <PageRoute
+                path={RouteMap[PageMap.HOST_ROOT]?.toString() || ""}
+                element={<HostRoutes {...commonPageProps} />}
+              />
+
+              {/* Serverless Functions */}
+              <PageRoute
+                path={RouteMap[PageMap.SERVERLESS_ROOT]?.toString() || ""}
+                element={<ServerlessRoutes {...commonPageProps} />}
+              />
+
+              {/* App Platforms: the apps on ECS, Cloud Run, App Service and the like */}
+              <PageRoute
+                path={RouteMap[PageMap.APP_PLATFORMS_ROOT]?.toString() || ""}
+                element={<AppPlatformsRoutes {...commonPageProps} />}
+              />
+
+              {/* Cloud: accounts and every resource in them */}
+              <PageRoute
+                path={RouteMap[PageMap.CLOUD_ROOT]?.toString() || ""}
+                element={<CloudResourceRoutes {...commonPageProps} />}
+              />
+
+              {/* Databases */}
+              <PageRoute
+                path={RouteMap[PageMap.DATABASE_ROOT]?.toString() || ""}
+                element={<DatabaseRoutes {...commonPageProps} />}
+              />
+
+              {/* Queues */}
+              <PageRoute
+                path={RouteMap[PageMap.MESSAGE_QUEUE_ROOT]?.toString() || ""}
+                element={<MessageQueueRoutes {...commonPageProps} />}
+              />
+
+              {/* Real User Monitoring */}
+              <PageRoute
+                path={RouteMap[PageMap.RUM_ROOT]?.toString() || ""}
+                element={<RumApplicationRoutes {...commonPageProps} />}
+              />
+
+              {/* Code: repositories, their tasks, and asking AI */}
+              <PageRoute
+                path={RouteMap[PageMap.CODE_ROOT]?.toString() || ""}
+                element={<CodeRoutes {...commonPageProps} />}
+              />
+
+              {/* Code Repositories' old addresses, forwarded to Code */}
+              <PageRoute
+                path={
+                  RouteMap[PageMap.MOVED_CODE_REPOSITORY_ROOT]?.toString() || ""
+                }
+                element={<MovedRepositoryRoutes {...commonPageProps} />}
+              />
+
+              {/* Incidents */}
+              <PageRoute
+                path={RouteMap[PageMap.INCIDENTS_ROOT]?.toString() || ""}
+                element={<IncidentsRoutes {...commonPageProps} />}
+              />
+
+              {/* Incidents */}
+              <PageRoute
+                path={RouteMap[PageMap.ALERTS_ROOT]?.toString() || ""}
+                element={<AlertsRoutes {...commonPageProps} />}
+              />
+
+              {/* Scheduled Events */}
 
               <PageRoute
                 path={
                   RouteMap[
-                    PageMap.HOME_ONGOING_SCHEDULED_MAINTENANCE_EVENTS
+                    PageMap.SCHEDULED_MAINTENANCE_EVENTS_ROOT
                   ]?.toString() || ""
                 }
                 element={
-                  <OngoingScheduledEvents
+                  <ScheduledMaintenanceEventsRoutes {...commonPageProps} />
+                }
+              />
+
+              {/* Users Routes (top-level) */}
+              <PageRoute
+                path={RouteMap[PageMap.USERS_ROOT]?.toString() || ""}
+                element={<UsersRoutes {...commonPageProps} />}
+              />
+
+              {/* Teams Routes (top-level) */}
+              <PageRoute
+                path={RouteMap[PageMap.TEAMS_ROOT]?.toString() || ""}
+                element={<TeamsRoutes {...commonPageProps} />}
+              />
+
+              {/* Settings Routes */}
+
+              <PageRoute
+                path={RouteMap[PageMap.SETTINGS_ROOT]?.toString() || ""}
+                element={
+                  <SettingsRoutes
+                    onProjectDeleted={async () => {
+                      setSelectedProject(null);
+                      setProjects([]);
+                      await fetchProjects();
+                      Navigation.navigate(RouteMap[PageMap.INIT]!);
+                    }}
                     {...commonPageProps}
-                    pageRoute={
-                      RouteMap[
-                        PageMap.HOME_ONGOING_SCHEDULED_MAINTENANCE_EVENTS
-                      ] as Route
-                    }
+                  />
+                }
+              />
+
+              {/* On-Call Duty */}
+
+              <PageRoute
+                path={RouteMap[PageMap.ON_CALL_DUTY_ROOT]?.toString() || ""}
+                element={<OnCallDutyRoutes {...commonPageProps} />}
+              />
+
+              {/* Misc Routes */}
+              <PageRoute
+                path={RouteMap[PageMap.LOGOUT]?.toString() || ""}
+                element={
+                  <Logout
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.LOGOUT] as Route}
+                  />
+                }
+              />
+
+              {/* Global Routes */}
+              <PageRoute element={<UserProfileLayout />}>
+                <PageRoute
+                  path={
+                    RouteMap[PageMap.USER_PROFILE_PICTURE]?.toString() || ""
+                  }
+                  element={
+                    <UserProfilePicture
+                      {...commonPageProps}
+                      pageRoute={
+                        RouteMap[PageMap.USER_PROFILE_PICTURE] as Route
+                      }
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={
+                    RouteMap[PageMap.USER_PROFILE_OVERVIEW]?.toString() || ""
+                  }
+                  element={
+                    <UserProfileOverview
+                      {...commonPageProps}
+                      pageRoute={
+                        RouteMap[PageMap.USER_PROFILE_OVERVIEW] as Route
+                      }
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={
+                    RouteMap[PageMap.USER_PROFILE_PASSWORD]?.toString() || ""
+                  }
+                  element={
+                    <UserProfilePassword
+                      {...commonPageProps}
+                      pageRoute={
+                        RouteMap[PageMap.USER_PROFILE_PASSWORD] as Route
+                      }
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={RouteMap[PageMap.USER_PASSKEYS]?.toString() || ""}
+                  element={
+                    <UserPasskeys
+                      {...commonPageProps}
+                      pageRoute={RouteMap[PageMap.USER_PASSKEYS] as Route}
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={
+                    RouteMap[PageMap.USER_TWO_FACTOR_AUTH]?.toString() || ""
+                  }
+                  element={
+                    <UserTwoFactorAuth
+                      {...commonPageProps}
+                      pageRoute={
+                        RouteMap[PageMap.USER_TWO_FACTOR_AUTH] as Route
+                      }
+                    />
+                  }
+                />
+
+                <PageRoute
+                  path={RouteMap[PageMap.USER_PROFILE_DELETE]?.toString() || ""}
+                  element={
+                    <UserProfileDelete
+                      {...commonPageProps}
+                      pageRoute={RouteMap[PageMap.USER_PROFILE_DELETE] as Route}
+                    />
+                  }
+                />
+              </PageRoute>
+
+              <PageRoute
+                path={RouteMap[PageMap.PROJECT_INVITATIONS]?.toString() || ""}
+                element={
+                  <ProjectInvitations
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.PROJECT_INVITATIONS] as Route}
                   />
                 }
               />
 
               <PageRoute
-                path={RouteMap[PageMap.HOME_ACTIVE_EPISODES]?.toString() || ""}
+                path={RouteMap[PageMap.ACTIVE_INCIDENTS]?.toString() || ""}
                 element={
-                  <HomeActiveEpisodes
+                  <ActiveIncidents
                     {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.HOME_ACTIVE_EPISODES] as Route}
+                    pageRoute={RouteMap[PageMap.ACTIVE_INCIDENTS] as Route}
+                    projects={projects}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={RouteMap[PageMap.ACTIVE_ALERTS]?.toString() || ""}
+                element={
+                  <ActiveAlerts
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.ACTIVE_ALERTS] as Route}
+                    projects={projects}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={RouteMap[PageMap.ACTIVE_ALERT_EPISODES]?.toString() || ""}
+                element={
+                  <ActiveAlertEpisodes
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.ACTIVE_ALERT_EPISODES] as Route}
+                    projects={projects}
                   />
                 }
               />
 
               <PageRoute
                 path={
-                  RouteMap[PageMap.HOME_ACTIVE_INCIDENT_EPISODES]?.toString() ||
+                  RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES]?.toString() || ""
+                }
+                element={
+                  <ActiveIncidentEpisodes
+                    {...commonPageProps}
+                    pageRoute={
+                      RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES] as Route
+                    }
+                    projects={projects}
+                  />
+                }
+              />
+
+              <PageRoute
+                path={RouteMap[PageMap.MY_ON_CALL_POLICIES]?.toString() || ""}
+                element={
+                  <MyOnCallPolicies
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.MY_ON_CALL_POLICIES] as Route}
+                  />
+                }
+              />
+
+              {/*
+               * A Slack, Microsoft Teams or GitHub connection that came back
+               * without a project the server could trust: passed on to the
+               * provider's page in the project that is open.
+               */}
+              <PageRoute
+                path={RouteMap[PageMap.CONNECT_RETURN]?.toString() || ""}
+                element={
+                  <ConnectReturn
+                    {...commonPageProps}
+                    pageRoute={RouteMap[PageMap.CONNECT_RETURN] as Route}
+                    projects={projects}
+                    isLoading={isLoading}
+                  />
+                }
+              />
+
+              {/*
+               * A status page's Resources by the page's id alone, from its
+               * preview's note for a page with nothing on it: opened in the
+               * project the page is in (#9180).
+               */}
+              <PageRoute
+                path={
+                  RouteMap[PageMap.STATUS_PAGE_RESOURCES_BY_ID]?.toString() ||
                   ""
                 }
                 element={
-                  <HomeActiveIncidentEpisodes
+                  <OpenStatusPageResources
                     {...commonPageProps}
                     pageRoute={
-                      RouteMap[PageMap.HOME_ACTIVE_INCIDENT_EPISODES] as Route
+                      RouteMap[PageMap.STATUS_PAGE_RESOURCES_BY_ID] as Route
                     }
                   />
                 }
               />
-            </PageRoute>
 
-            <PageRoute
-              path={RouteMap[PageMap.PROJECT_SSO]?.toString() || ""}
-              element={
-                <Sso
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.PROJECT_SSO] as Route}
-                />
-              }
-            />
+              {/* User Settings */}
 
-            {/* AI Copilot */}
-
-            <PageRoute
-              path={RouteMap[PageMap.AI_COPILOT]?.toString() || ""}
-              element={
-                <AICopilot
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.AI_COPILOT] as Route}
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.AI_COPILOT_CONVERSATION]?.toString() || ""}
-              element={
-                <AICopilot
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.AI_COPILOT_CONVERSATION] as Route}
-                />
-              }
-            />
-
-            {/* Logs */}
-            <PageRoute
-              path={RouteMap[PageMap.LOGS_ROOT]?.toString() || ""}
-              element={<LogsRoutes {...commonPageProps} />}
-            />
-
-            {/* Security Events */}
-            <PageRoute
-              path={RouteMap[PageMap.SECURITY_EVENTS_ROOT]?.toString() || ""}
-              element={<SecurityEventsRoutes {...commonPageProps} />}
-            />
-
-            {/* Data Security */}
-            <PageRoute
-              path={RouteMap[PageMap.DATA_SECURITY_ROOT]?.toString() || ""}
-              element={<DataSecurityRoutes {...commonPageProps} />}
-            />
-
-            {/* Data Observability */}
-            <PageRoute
-              path={RouteMap[PageMap.DATA_OBSERVABILITY_ROOT]?.toString() || ""}
-              element={<DataObservabilityRoutes {...commonPageProps} />}
-            />
-
-            {/* Metrics */}
-            <PageRoute
-              path={RouteMap[PageMap.METRICS_ROOT]?.toString() || ""}
-              element={<MetricsRoutes {...commonPageProps} />}
-            />
-
-            {/* Traces */}
-            <PageRoute
-              path={RouteMap[PageMap.TRACES_ROOT]?.toString() || ""}
-              element={<TracesRoutes {...commonPageProps} />}
-            />
-
-            {/* Profiles */}
-            <PageRoute
-              path={RouteMap[PageMap.PROFILES_ROOT]?.toString() || ""}
-              element={<ProfilesRoutes {...commonPageProps} />}
-            />
-
-            {/* Monitors and Monitor Groups share one persistent side menu. */}
-            <PageRoute element={<MonitorLayout {...commonPageProps} />}>
               <PageRoute
-                path={RouteMap[PageMap.MONITORS_ROOT]?.toString() || ""}
-                element={<MonitorsRoutes {...commonPageProps} />}
+                path={RouteMap[PageMap.USER_SETTINGS_ROOT]?.toString() || ""}
+                element={<UserSettingsRoutes {...commonPageProps} />}
               />
+
+              {/** Tasks' old addresses, forwarded to Code */}
+
               <PageRoute
-                path={RouteMap[PageMap.MONITOR_GROUPS_ROOT]?.toString() || ""}
-                element={<MonitorGroupRoutes {...commonPageProps} />}
+                path={
+                  RouteMap[PageMap.MOVED_AI_AGENT_TASKS_ROOT]?.toString() || ""
+                }
+                element={<MovedTaskRoutes {...commonPageProps} />}
               />
-            </PageRoute>
 
-            {/* Workflows  */}
-            <PageRoute
-              path={RouteMap[PageMap.WORKFLOWS_ROOT]?.toString() || ""}
-              element={<WorkflowRoutes {...commonPageProps} />}
-            />
+              {/** AI Insights */}
 
-            {/* Runbooks */}
-            <PageRoute
-              path={RouteMap[PageMap.RUNBOOKS_ROOT]?.toString() || ""}
-              element={<RunbookRoutes {...commonPageProps} />}
-            />
-
-            {/* Forms */}
-            <PageRoute
-              path={RouteMap[PageMap.FORMS_ROOT]?.toString() || ""}
-              element={<FormsRoutes {...commonPageProps} />}
-            />
-
-            {/* Status Pages */}
-            <PageRoute
-              path={RouteMap[PageMap.STATUS_PAGES_ROOT]?.toString() || ""}
-              element={<StatusPagesRoutes {...commonPageProps} />}
-            />
-
-            {/* Dashboards */}
-            <PageRoute
-              path={RouteMap[PageMap.DASHBOARDS_ROOT]?.toString() || ""}
-              element={<DashboardRoutes {...commonPageProps} />}
-            />
-
-            {/* Service */}
-            <PageRoute
-              path={RouteMap[PageMap.SERVICE_ROOT]?.toString() || ""}
-              element={<ServiceRoutes {...commonPageProps} />}
-            />
-
-            {/* Kubernetes */}
-            <PageRoute
-              path={RouteMap[PageMap.KUBERNETES_ROOT]?.toString() || ""}
-              element={<KubernetesRoutes {...commonPageProps} />}
-            />
-
-            {/* Docker */}
-            <PageRoute
-              path={RouteMap[PageMap.DOCKER_ROOT]?.toString() || ""}
-              element={<DockerRoutes {...commonPageProps} />}
-            />
-
-            {/* Network Devices and Sites share one persistent side menu. */}
-            <PageRoute element={<NetworkLayout />}>
               <PageRoute
-                path={RouteMap[PageMap.NETWORK_DEVICE_ROOT]?.toString() || ""}
-                element={<NetworkDeviceRoutes {...commonPageProps} />}
+                path={RouteMap[PageMap.AI_INSIGHTS_ROOT]?.toString() || ""}
+                element={<AIInsightsRoutes {...commonPageProps} />}
               />
+
+              {/** Exceptions */}
+
               <PageRoute
-                path={RouteMap[PageMap.NETWORK_SITE_ROOT]?.toString() || ""}
-                element={<NetworkSiteRoutes {...commonPageProps} />}
+                path={RouteMap[PageMap.EXCEPTIONS_ROOT]?.toString() || ""}
+                element={<ExceptionsRoutes {...commonPageProps} />}
               />
-            </PageRoute>
 
-            {/* SLOs */}
-            <PageRoute
-              path={RouteMap[PageMap.SLOS_ROOT]?.toString() || ""}
-              element={<SloRoutes {...commonPageProps} />}
-            />
+              {/** AI / LLM Observability */}
 
-            {/* Podman */}
-            <PageRoute
-              path={RouteMap[PageMap.PODMAN_ROOT]?.toString() || ""}
-              element={<PodmanRoutes {...commonPageProps} />}
-            />
+              <PageRoute
+                path={RouteMap[PageMap.LLM_ROOT]?.toString() || ""}
+                element={<LlmRoutes {...commonPageProps} />}
+              />
 
-            {/* Proxmox */}
-            <PageRoute
-              path={RouteMap[PageMap.PROXMOX_ROOT]?.toString() || ""}
-              element={<ProxmoxRoutes {...commonPageProps} />}
-            />
+              {/** Inventory and Topology share one persistent side menu. */}
 
-            {/* OpenStack */}
-            <PageRoute
-              path={RouteMap[PageMap.OPENSTACK_ROOT]?.toString() || ""}
-              element={<OpenStackRoutes {...commonPageProps} />}
-            />
-
-            {/* VMware */}
-            <PageRoute
-              path={RouteMap[PageMap.VMWARE_ROOT]?.toString() || ""}
-              element={<VMwareRoutes {...commonPageProps} />}
-            />
-
-            {/* IoT */}
-            <PageRoute
-              path={RouteMap[PageMap.IOT_ROOT]?.toString() || ""}
-              element={<IoTRoutes {...commonPageProps} />}
-            />
-
-            {/* Docker Swarm */}
-            <PageRoute
-              path={RouteMap[PageMap.DOCKER_SWARM_ROOT]?.toString() || ""}
-              element={<DockerSwarmRoutes {...commonPageProps} />}
-            />
-
-            {/* Ceph */}
-            <PageRoute
-              path={RouteMap[PageMap.CEPH_ROOT]?.toString() || ""}
-              element={<CephRoutes {...commonPageProps} />}
-            />
-
-            {/* Storage Arrays */}
-            <PageRoute
-              path={RouteMap[PageMap.STORAGE_ARRAYS_ROOT]?.toString() || ""}
-              element={<StorageArrayRoutes {...commonPageProps} />}
-            />
-
-            {/* Hosts */}
-            <PageRoute
-              path={RouteMap[PageMap.HOST_ROOT]?.toString() || ""}
-              element={<HostRoutes {...commonPageProps} />}
-            />
-
-            {/* Serverless Functions */}
-            <PageRoute
-              path={RouteMap[PageMap.SERVERLESS_ROOT]?.toString() || ""}
-              element={<ServerlessRoutes {...commonPageProps} />}
-            />
-
-            {/* App Platforms: the apps on ECS, Cloud Run, App Service and the like */}
-            <PageRoute
-              path={RouteMap[PageMap.APP_PLATFORMS_ROOT]?.toString() || ""}
-              element={<AppPlatformsRoutes {...commonPageProps} />}
-            />
-
-            {/* Cloud: accounts and every resource in them */}
-            <PageRoute
-              path={RouteMap[PageMap.CLOUD_ROOT]?.toString() || ""}
-              element={<CloudResourceRoutes {...commonPageProps} />}
-            />
-
-            {/* Databases */}
-            <PageRoute
-              path={RouteMap[PageMap.DATABASE_ROOT]?.toString() || ""}
-              element={<DatabaseRoutes {...commonPageProps} />}
-            />
-
-            {/* Queues */}
-            <PageRoute
-              path={RouteMap[PageMap.MESSAGE_QUEUE_ROOT]?.toString() || ""}
-              element={<MessageQueueRoutes {...commonPageProps} />}
-            />
-
-            {/* Real User Monitoring */}
-            <PageRoute
-              path={RouteMap[PageMap.RUM_ROOT]?.toString() || ""}
-              element={<RumApplicationRoutes {...commonPageProps} />}
-            />
-
-            {/* Code: repositories, their tasks, and asking AI */}
-            <PageRoute
-              path={RouteMap[PageMap.CODE_ROOT]?.toString() || ""}
-              element={<CodeRoutes {...commonPageProps} />}
-            />
-
-            {/* Code Repositories' old addresses, forwarded to Code */}
-            <PageRoute
-              path={
-                RouteMap[PageMap.MOVED_CODE_REPOSITORY_ROOT]?.toString() || ""
-              }
-              element={<MovedRepositoryRoutes {...commonPageProps} />}
-            />
-
-            {/* Incidents */}
-            <PageRoute
-              path={RouteMap[PageMap.INCIDENTS_ROOT]?.toString() || ""}
-              element={<IncidentsRoutes {...commonPageProps} />}
-            />
-
-            {/* Incidents */}
-            <PageRoute
-              path={RouteMap[PageMap.ALERTS_ROOT]?.toString() || ""}
-              element={<AlertsRoutes {...commonPageProps} />}
-            />
-
-            {/* Scheduled Events */}
-
-            <PageRoute
-              path={
-                RouteMap[
-                  PageMap.SCHEDULED_MAINTENANCE_EVENTS_ROOT
-                ]?.toString() || ""
-              }
-              element={
-                <ScheduledMaintenanceEventsRoutes {...commonPageProps} />
-              }
-            />
-
-            {/* Users Routes (top-level) */}
-            <PageRoute
-              path={RouteMap[PageMap.USERS_ROOT]?.toString() || ""}
-              element={<UsersRoutes {...commonPageProps} />}
-            />
-
-            {/* Teams Routes (top-level) */}
-            <PageRoute
-              path={RouteMap[PageMap.TEAMS_ROOT]?.toString() || ""}
-              element={<TeamsRoutes {...commonPageProps} />}
-            />
-
-            {/* Settings Routes */}
-
-            <PageRoute
-              path={RouteMap[PageMap.SETTINGS_ROOT]?.toString() || ""}
-              element={
-                <SettingsRoutes
-                  onProjectDeleted={async () => {
-                    setSelectedProject(null);
-                    setProjects([]);
-                    await fetchProjects();
-                    Navigation.navigate(RouteMap[PageMap.INIT]!);
-                  }}
-                  {...commonPageProps}
+              <PageRoute element={<InventoryLayout {...commonPageProps} />}>
+                <PageRoute
+                  path={RouteMap[PageMap.INVENTORY_ROOT]?.toString() || ""}
+                  element={<InventoryRoutes {...commonPageProps} />}
                 />
-              }
-            />
-
-            {/* On-Call Duty */}
-
-            <PageRoute
-              path={RouteMap[PageMap.ON_CALL_DUTY_ROOT]?.toString() || ""}
-              element={<OnCallDutyRoutes {...commonPageProps} />}
-            />
-
-            {/* Misc Routes */}
-            <PageRoute
-              path={RouteMap[PageMap.LOGOUT]?.toString() || ""}
-              element={
-                <Logout
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.LOGOUT] as Route}
+                <PageRoute
+                  path={RouteMap[PageMap.TOPOLOGY_ROOT]?.toString() || ""}
+                  element={<TopologyRoutes {...commonPageProps} />}
                 />
-              }
-            />
+              </PageRoute>
 
-            {/* Global Routes */}
-            <PageRoute element={<UserProfileLayout />}>
+              {/* 👇️ only match this when no other routes match */}
               <PageRoute
-                path={RouteMap[PageMap.USER_PROFILE_PICTURE]?.toString() || ""}
+                path="*"
                 element={
-                  <UserProfilePicture
+                  <PageNotFound
                     {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_PROFILE_PICTURE] as Route}
+                    pageRoute={RouteMap[PageMap.LOGOUT] as Route}
                   />
                 }
               />
-
-              <PageRoute
-                path={RouteMap[PageMap.USER_PROFILE_OVERVIEW]?.toString() || ""}
-                element={
-                  <UserProfileOverview
-                    {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_PROFILE_OVERVIEW] as Route}
-                  />
-                }
-              />
-
-              <PageRoute
-                path={RouteMap[PageMap.USER_PROFILE_PASSWORD]?.toString() || ""}
-                element={
-                  <UserProfilePassword
-                    {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_PROFILE_PASSWORD] as Route}
-                  />
-                }
-              />
-
-              <PageRoute
-                path={RouteMap[PageMap.USER_PASSKEYS]?.toString() || ""}
-                element={
-                  <UserPasskeys
-                    {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_PASSKEYS] as Route}
-                  />
-                }
-              />
-
-              <PageRoute
-                path={RouteMap[PageMap.USER_TWO_FACTOR_AUTH]?.toString() || ""}
-                element={
-                  <UserTwoFactorAuth
-                    {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_TWO_FACTOR_AUTH] as Route}
-                  />
-                }
-              />
-
-              <PageRoute
-                path={RouteMap[PageMap.USER_PROFILE_DELETE]?.toString() || ""}
-                element={
-                  <UserProfileDelete
-                    {...commonPageProps}
-                    pageRoute={RouteMap[PageMap.USER_PROFILE_DELETE] as Route}
-                  />
-                }
-              />
-            </PageRoute>
-
-            <PageRoute
-              path={RouteMap[PageMap.PROJECT_INVITATIONS]?.toString() || ""}
-              element={
-                <ProjectInvitations
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.PROJECT_INVITATIONS] as Route}
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.ACTIVE_INCIDENTS]?.toString() || ""}
-              element={
-                <ActiveIncidents
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.ACTIVE_INCIDENTS] as Route}
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.ACTIVE_ALERTS]?.toString() || ""}
-              element={
-                <ActiveAlerts
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.ACTIVE_ALERTS] as Route}
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.ACTIVE_ALERT_EPISODES]?.toString() || ""}
-              element={
-                <ActiveAlertEpisodes
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.ACTIVE_ALERT_EPISODES] as Route}
-                />
-              }
-            />
-
-            <PageRoute
-              path={
-                RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES]?.toString() || ""
-              }
-              element={
-                <ActiveIncidentEpisodes
-                  {...commonPageProps}
-                  pageRoute={
-                    RouteMap[PageMap.ACTIVE_INCIDENT_EPISODES] as Route
-                  }
-                />
-              }
-            />
-
-            <PageRoute
-              path={RouteMap[PageMap.MY_ON_CALL_POLICIES]?.toString() || ""}
-              element={
-                <MyOnCallPolicies
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.MY_ON_CALL_POLICIES] as Route}
-                />
-              }
-            />
-
-            {/*
-             * A Slack, Microsoft Teams or GitHub connection that came back
-             * without a project the server could trust: passed on to the
-             * provider's page in the project that is open.
-             */}
-            <PageRoute
-              path={RouteMap[PageMap.CONNECT_RETURN]?.toString() || ""}
-              element={
-                <ConnectReturn
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.CONNECT_RETURN] as Route}
-                  projects={projects}
-                  isLoading={isLoading}
-                />
-              }
-            />
-
-            {/* User Settings */}
-
-            <PageRoute
-              path={RouteMap[PageMap.USER_SETTINGS_ROOT]?.toString() || ""}
-              element={<UserSettingsRoutes {...commonPageProps} />}
-            />
-
-            {/** Tasks' old addresses, forwarded to Code */}
-
-            <PageRoute
-              path={
-                RouteMap[PageMap.MOVED_AI_AGENT_TASKS_ROOT]?.toString() || ""
-              }
-              element={<MovedTaskRoutes {...commonPageProps} />}
-            />
-
-            {/** AI Insights */}
-
-            <PageRoute
-              path={RouteMap[PageMap.AI_INSIGHTS_ROOT]?.toString() || ""}
-              element={<AIInsightsRoutes {...commonPageProps} />}
-            />
-
-            {/** Exceptions */}
-
-            <PageRoute
-              path={RouteMap[PageMap.EXCEPTIONS_ROOT]?.toString() || ""}
-              element={<ExceptionsRoutes {...commonPageProps} />}
-            />
-
-            {/** AI / LLM Observability */}
-
-            <PageRoute
-              path={RouteMap[PageMap.LLM_ROOT]?.toString() || ""}
-              element={<LlmRoutes {...commonPageProps} />}
-            />
-
-            {/** Inventory and Topology share one persistent side menu. */}
-
-            <PageRoute element={<InventoryLayout {...commonPageProps} />}>
-              <PageRoute
-                path={RouteMap[PageMap.INVENTORY_ROOT]?.toString() || ""}
-                element={<InventoryRoutes {...commonPageProps} />}
-              />
-              <PageRoute
-                path={RouteMap[PageMap.TOPOLOGY_ROOT]?.toString() || ""}
-                element={<TopologyRoutes {...commonPageProps} />}
-              />
-            </PageRoute>
-
-            {/* 👇️ only match this when no other routes match */}
-            <PageRoute
-              path="*"
-              element={
-                <PageNotFound
-                  {...commonPageProps}
-                  pageRoute={RouteMap[PageMap.LOGOUT] as Route}
-                />
-              }
-            />
-          </Routes>
+            </Routes>
+          </ServerProductGate>
         </Suspense>
       </ErrorBoundary>
     </MasterPage>

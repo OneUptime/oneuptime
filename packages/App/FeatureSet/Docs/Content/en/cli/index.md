@@ -97,15 +97,20 @@ The list shows every kind of record you can work with, and its command, such as 
 
 | Command | What it does | Read more |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Saves an API key and an address as a context | [Authentication](/docs/cli/authentication#log-in) |
+| `oneuptime login [api-key] [instance-url]` | Verifies and saves an API key and an address as a context | [Authentication](/docs/cli/authentication#log-in) |
 | `oneuptime context list`, `use`, `current`, `delete` | Lists, switches, shows and deletes saved contexts | [Authentication](/docs/cli/authentication#contexts) |
 | `oneuptime whoami` | Shows the URL and API key the next command will use, and with `--check` whether OneUptime takes the key | [Authentication](/docs/cli/authentication#check-what-the-cli-will-use) |
+| `oneuptime doctor` | Checks credentials, server reachability, CLI version match and admin health | [Command Reference](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Queries or tails application logs filtered by service, severity or time | [Command Reference](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Prints a shell completion script for `bash`, `zsh` or `fish` | [Command Reference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Records a deploy, or another change, for charts and OneUptime AI | [Deploys and Changes](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Makes the project's data checks match a file in your repository | [Command Reference](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sends a dbt project's artifacts after a build to Data Observability | [Command Reference](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | Sends an iOS app's dSYMs after a build, so its crashes and hangs read by function | [Mobile Setup](/docs/rum/mobile-setup#upload-your-dsyms) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Works with one kind of record | [Resource Operations](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lists a resource's fields, and the flags that set them | [Resource Operations](/docs/cli/resource-operations#see-a-resources-fields) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Does what the dashboard's buttons do on incidents, alerts and scheduled maintenance | [Resource Operations](/docs/cli/resource-operations#acknowledge-resolve-and-add-notes) |
+| `oneuptime <resource> breakdown`, `export` | Breaks a period's cloud spend down, or exports it as a FOCUS 1.2 file, for `cloud-cost` | [Reports and exports](/docs/telemetry/cloud-costs#reports-and-exports) |
 | `oneuptime resources` | Lists the kinds of record, with their commands | [Command Reference](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | Prints the CLI's version | [Command Reference](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | Shows the help of a command | [Get help](#get-help) |

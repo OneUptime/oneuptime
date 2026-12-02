@@ -1,15 +1,17 @@
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ProbeUtil from "../../../Utils/Probe";
 import PageComponentProps from "../../PageComponentProps";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -34,7 +36,9 @@ import SummaryInfo from "../../../Components/Monitor/SummaryView/SummaryInfo";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import MonitorEvaluationSummary, {
   MonitorEvaluationCriteriaResult,
+  MonitorEvaluationEvent,
 } from "Common/Types/Monitor/MonitorEvaluationSummary";
+import { wordEvaluationText } from "../../../Utils/EvaluationText";
 import SyntheticMonitorResponse from "Common/Types/Monitor/SyntheticMonitors/SyntheticMonitorResponse";
 import MonitorLogSummaryUtil, {
   INCOMING_EMAIL_NO_SUBJECT_LABEL,
@@ -43,11 +47,39 @@ import MonitorLogSummaryUtil, {
   IncomingEmailLogEntryKind,
 } from "Common/Utils/Monitor/MonitorLogSummaryUtil";
 import { MonitorSummaryInfoProps } from "Common/Utils/Monitor/MonitorSummarySnapshotUtil";
+import TelemetryObservation, {
+  TelemetryObservationKind,
+} from "Common/Types/Monitor/TelemetryObservation";
+import { getTelemetryObservationText } from "../../../Components/Monitor/SummaryView/TelemetryObservationText";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { getMonitorLogsEmptyState } from "./MonitorLogsEmptyState";
+import {
+  getEvaluationSummaryOfLogBody,
+  getMonitorLogCheckDuration,
+  getMonitorLogCheckDurationText,
+  MonitorLogCheckDuration,
+} from "./MonitorLogCheckDuration";
+
+function getEvaluationSummary(
+  log: MonitorLog,
+): MonitorEvaluationSummary | undefined {
+  return getEvaluationSummaryOfLogBody(log.logBody);
+}
+
+/*
+ * What a check's Evaluation Outcome says: the criteria it met, that it met
+ * none, or that it does not say. `isQuiet` is for the words that are not an
+ * outcome, drawn in a lighter grey.
+ */
+interface EvaluationOutcome {
+  text: string;
+  isQuiet: boolean;
+}
 
 const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -70,6 +102,8 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
         id: modelId,
         select: {
           monitorType: true,
+          monitoringInterval: true,
+          disableActiveMonitoring: true,
         },
       });
 
@@ -80,6 +114,8 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
       }
 
       setMonitorType(item.monitorType);
+      setMonitoringInterval(item.monitoringInterval);
+      setIsDisabled(Boolean(item.disableActiveMonitoring));
 
       // Fetch probes if this is a probeable monitor
       if (
@@ -98,6 +134,11 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [monitorType, setMonitorType] = useState<MonitorType | undefined>(
     undefined,
   );
+  // When the first check runs, for the list's empty state.
+  const [monitoringInterval, setMonitoringInterval] = useState<
+    string | undefined
+  >(undefined);
+  const [isDisabled, setIsDisabled] = useState<boolean>(false);
 
   useAsyncEffect(async () => {
     // fetch the model
@@ -128,6 +169,64 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const isIncomingEmailMonitor: boolean =
     monitorType === MonitorType.IncomingEmail;
 
+  const isTelemetryMonitor: boolean = monitorType
+    ? MonitorTypeHelper.isTelemetryMonitor(monitorType)
+    : false;
+
+  type GetObservationTextFunction = (log: MonitorLog) => string | null;
+
+  // What a telemetry check saw, in words: "12 logs", "3 series", "No data".
+  const getObservationText: GetObservationTextFunction = (
+    log: MonitorLog,
+  ): string | null => {
+    const observation: TelemetryObservation | null =
+      MonitorLogSummaryUtil.getTelemetryObservation({
+        monitorType: monitorType!,
+        logBody: log.logBody,
+      });
+
+    if (!observation) {
+      return null;
+    }
+
+    return getTelemetryObservationText(translator, observation);
+  };
+
+  type GetObservationCellFunction = (log: MonitorLog) => ReactElement;
+
+  const getObservationCell: GetObservationCellFunction = (
+    log: MonitorLog,
+  ): ReactElement => {
+    const observation: TelemetryObservation | null =
+      MonitorLogSummaryUtil.getTelemetryObservation({
+        monitorType: monitorType!,
+        logBody: log.logBody,
+      });
+
+    if (!observation) {
+      return <TableEmptyValue />;
+    }
+
+    const text: string = getTelemetryObservationText(translator, observation);
+
+    /*
+     * A metric check that read nothing is why its criteria did not match
+     * more often than anything else, so it stands out from the counts.
+     */
+    if (observation.kind === TelemetryObservationKind.NoMetricData) {
+      return (
+        <Pill
+          text={text}
+          isUserContent={true}
+          tone={PillTone.Neutral}
+          dataTestId="monitor-log-no-data"
+        />
+      );
+    }
+
+    return <span className="text-sm text-gray-700">{text}</span>;
+  };
+
   type GetIncomingEmailCellFunction = (log: MonitorLog) => ReactElement;
 
   const getIncomingEmailCell: GetIncomingEmailCellFunction = (
@@ -137,7 +236,7 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
       MonitorLogSummaryUtil.getIncomingEmailLogEntry(log.logBody);
 
     if (!entry) {
-      return <span className="text-sm text-gray-400">—</span>;
+      return <TableEmptyValue />;
     }
 
     if (entry.kind === IncomingEmailLogEntryKind.ScheduledCheck) {
@@ -202,6 +301,130 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
     );
   };
 
+  type GetAttemptsTextFunction = (log: MonitorLog) => string;
+
+  // "1 attempt", "3 attempts", or nothing for a row logged before attempts were.
+  const getAttemptsText: GetAttemptsTextFunction = (
+    log: MonitorLog,
+  ): string => {
+    const maxAttempts: number = getMaxAttempts(log.logBody);
+
+    if (maxAttempts === 0) {
+      return "";
+    }
+
+    return translator.translatePlural(
+      {
+        one: "{{count}} attempt",
+        other: "{{count}} attempts",
+      },
+      maxAttempts,
+    );
+  };
+
+  type GetEvaluationOutcomeFunction = (log: MonitorLog) => EvaluationOutcome;
+
+  const getEvaluationOutcome: GetEvaluationOutcomeFunction = (
+    log: MonitorLog,
+  ): EvaluationOutcome => {
+    const evaluationSummary: MonitorEvaluationSummary | undefined =
+      getEvaluationSummary(log);
+
+    if (!evaluationSummary) {
+      return {
+        text: translator.translateText("Not recorded") || "Not recorded",
+        isQuiet: true,
+      };
+    }
+
+    /*
+     * Received while the monitor was not being checked, and listed rather
+     * than dropped (#11141): not evaluated, and why - "Not evaluated:
+     * monitoring is paused by an incident".
+     */
+    const notEvaluated: MonitorEvaluationEvent | undefined = (
+      evaluationSummary.events || []
+    ).find((event: MonitorEvaluationEvent): boolean => {
+      return event.type === "not-evaluated";
+    });
+
+    if (notEvaluated) {
+      return {
+        text: wordEvaluationText(
+          translator,
+          notEvaluated.title,
+          notEvaluated.titleSentence,
+        ),
+        isQuiet: true,
+      };
+    }
+
+    const metCriteria: MonitorEvaluationCriteriaResult | undefined = (
+      evaluationSummary.criteriaResults || []
+    ).find((criteria: MonitorEvaluationCriteriaResult) => {
+      return criteria.met;
+    });
+
+    if (metCriteria) {
+      return {
+        text: translator.translateTemplate("Criteria met: {{criteria}}", {
+          criteria:
+            metCriteria.criteriaName || translatableTerm("Unnamed criteria"),
+        }),
+        isQuiet: false,
+      };
+    }
+
+    if ((evaluationSummary.criteriaResults || []).length > 0) {
+      return {
+        text: translator.translateText("No criteria met") || "No criteria met",
+        isQuiet: false,
+      };
+    }
+
+    return {
+      text:
+        translator.translateText("Evaluations not available") ||
+        "Evaluations not available",
+      isQuiet: true,
+    };
+  };
+
+  type GetCheckDurationCellFunction = (log: MonitorLog) => ReactElement;
+
+  /*
+   * How long the check took, and a slow one marked as its summary warns of
+   * it: the summary's clock, amber, and why when a person points at it.
+   */
+  const getCheckDurationCell: GetCheckDurationCellFunction = (
+    log: MonitorLog,
+  ): ReactElement => {
+    const check: MonitorLogCheckDuration | null = getMonitorLogCheckDuration(
+      translator,
+      log.logBody,
+    );
+
+    if (!check) {
+      return <TableEmptyValue />;
+    }
+
+    if (check.isSlow) {
+      return (
+        <Pill
+          text={getMonitorLogCheckDurationText(translator, check)}
+          isUserContent={true}
+          tone={PillTone.Warning}
+          icon={IconProp.Clock}
+          tooltip={check.slowReason}
+          isTooltipUserContent={true}
+          dataTestId="monitor-log-slow-check"
+        />
+      );
+    }
+
+    return <span className="text-sm text-gray-700">{check.duration}</span>;
+  };
+
   type GetSummaryInfoPropsFunction = (
     log: MonitorLog,
   ) => MonitorSummaryInfoProps;
@@ -221,14 +444,14 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   const getPageContent: GetReactElementFunction = (): ReactElement => {
     if (!monitorType || isLoading) {
-      return <ComponentLoader />;
+      return <PageSkeleton shape="table" />;
     }
 
     if (error) {
       return <ErrorMessage message={error} />;
     }
 
-    if (monitorType === MonitorType.Manual) {
+    if (!MonitorTypeHelper.hasMonitoringLogs(monitorType)) {
       return (
         <EmptyState
           id="monitoring-probes-empty-state"
@@ -253,8 +476,8 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
           projectId: ProjectUtil.getCurrentProjectId()!,
           monitorId: modelId.toString(),
         }}
-        id="probes-table"
-        name="Monitor > Monitor Probes"
+        id="monitor-logs-table"
+        name="Monitor > Logs"
         isDeleteable={false}
         isEditable={false}
         isCreateable={false}
@@ -264,13 +487,17 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
         sortBy="time"
         sortOrder={SortOrder.Descending}
         cardProps={{
-          title: "Monitor Logs",
+          title: "Monitoring Logs",
           description:
             "The result of every check of this monitor, newest first. View a summary to see what was checked and how the criteria judged it.",
         }}
-        noItemsMessage={
-          "No logs found for this resource. Please check back later."
-        }
+        emptyState={getMonitorLogsEmptyState({
+          monitorId: modelId,
+          monitorType: monitorType,
+          monitoringInterval: monitoringInterval,
+          isDisabled: isDisabled,
+          translator: translator,
+        })}
         actionButtons={[
           {
             title: "View Summary",
@@ -336,6 +563,31 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 },
               ]
             : []),
+          /*
+           * What each check of a telemetry monitor saw: the logs, spans or
+           * exceptions its criteria counted, or the data a metric check
+           * read - so a check that saw nothing is found without opening
+           * every row.
+           */
+          ...(isTelemetryMonitor
+            ? [
+                {
+                  field: {
+                    logBody: true,
+                  },
+                  title: "Observed",
+                  type: FieldType.Text,
+                  // Backed by the whole logBody: there is nothing to sort on.
+                  disableSort: true,
+                  getElement: (item: MonitorLog): ReactElement => {
+                    return getObservationCell(item);
+                  },
+                  getExportValue: (item: MonitorLog): string => {
+                    return getObservationText(item) || "";
+                  },
+                },
+              ]
+            : []),
           // Conditionally add Probe column for probeable monitors
           ...(isProbableMonitor
             ? [
@@ -352,6 +604,15 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
                     return (
                       <span className="text-sm text-gray-700">{probeName}</span>
+                    );
+                  },
+                  /*
+                   * The probe's name, as the cell says it: backed by the
+                   * whole logBody, the CSV wrote the check result's JSON.
+                   */
+                  getExportValue: (item: MonitorLog): string => {
+                    return getProbeNameById(
+                      MonitorLogSummaryUtil.getProbeId(item.logBody),
                     );
                   },
                 },
@@ -374,38 +635,58 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     const maxAttempts: number = getMaxAttempts(item.logBody);
 
                     if (maxAttempts === 0) {
-                      return <span className="text-sm text-gray-400">—</span>;
+                      return <TableEmptyValue />;
                     }
 
                     if (maxAttempts === 1) {
                       return (
                         <span className="text-sm text-gray-700">
-                          {translator.translatePlural(
-                            {
-                              one: "{{count}} attempt",
-                              other: "{{count}} attempts",
-                            },
-                            1,
-                          )}
+                          {getAttemptsText(item)}
                         </span>
                       );
                     }
 
                     return (
-                      <span className="inline-flex items-center rounded-md bg-yellow-50 px-2 py-1 text-xs font-medium text-yellow-800 ring-1 ring-inset ring-yellow-200">
-                        {translator.translatePlural(
-                          {
-                            one: "{{count}} attempt",
-                            other: "{{count}} attempts",
-                          },
-                          maxAttempts,
-                        )}
-                      </span>
+                      <Pill
+                        text={getAttemptsText(item)}
+                        isUserContent={true}
+                        tone={PillTone.Warning}
+                        isDotHidden={true}
+                      />
                     );
+                  },
+                  // The count, as the cell says it, not the logBody's JSON.
+                  getExportValue: (item: MonitorLog): string => {
+                    return getAttemptsText(item);
                   },
                 },
               ]
             : []),
+          {
+            id: "check-duration",
+            field: {
+              logBody: true,
+            },
+            title: "Check Duration",
+            type: FieldType.Text,
+            // The JSON log body does not provide a sortable duration.
+            disableSort: true,
+            hideBelowLargeScreen: true,
+            foldInto: "time",
+            showTitleWhenFolded: true,
+            getElement: (item: MonitorLog): ReactElement => {
+              return getCheckDurationCell(item);
+            },
+            // "25 s (slow)", as the cell says it; nothing when it does not say.
+            getExportValue: (item: MonitorLog): string => {
+              const check: MonitorLogCheckDuration | null =
+                getMonitorLogCheckDuration(translator, item.logBody);
+
+              return check
+                ? getMonitorLogCheckDurationText(translator, check)
+                : "";
+            },
+          },
           {
             field: {
               logBody: true,
@@ -419,55 +700,19 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
              */
             wrapContent: true,
             getElement: (item: MonitorLog): ReactElement => {
-              const evaluationSummary: MonitorEvaluationSummary | undefined = (
-                item.logBody as unknown as {
-                  evaluationSummary?: MonitorEvaluationSummary | undefined;
-                }
-              )?.evaluationSummary;
-
-              if (!evaluationSummary) {
-                return (
-                  <span className="text-sm text-gray-500">
-                    {translator.translateText("Not recorded")}
-                  </span>
-                );
-              }
-
-              const metCriteria: MonitorEvaluationCriteriaResult | undefined =
-                evaluationSummary.criteriaResults.find(
-                  (criteria: MonitorEvaluationCriteriaResult) => {
-                    return criteria.met;
-                  },
-                );
-
-              if (metCriteria) {
-                return (
-                  <span className="text-sm text-gray-700">
-                    {translator.translateTemplate(
-                      "Criteria met: {{criteria}}",
-                      {
-                        criteria:
-                          metCriteria.criteriaName ||
-                          translatableTerm("Unnamed criteria"),
-                      },
-                    )}
-                  </span>
-                );
-              }
-
-              if (evaluationSummary.criteriaResults.length > 0) {
-                return (
-                  <span className="text-sm text-gray-700">
-                    {translator.translateText("No criteria met")}
-                  </span>
-                );
-              }
+              const outcome: EvaluationOutcome = getEvaluationOutcome(item);
 
               return (
-                <span className="text-sm text-gray-500">
-                  {translator.translateText("Evaluations not available")}
+                <span
+                  className={`text-sm ${outcome.isQuiet ? "text-gray-500" : "text-gray-700"}`}
+                >
+                  {outcome.text}
                 </span>
               );
+            },
+            // The outcome, as the cell says it, not the logBody's JSON.
+            getExportValue: (item: MonitorLog): string => {
+              return getEvaluationOutcome(item).text;
             },
           },
         ]}
@@ -490,7 +735,10 @@ const MonitorLogs: FunctionComponent<PageComponentProps> = (): ReactElement => {
           submitButtonText={"Close"}
           submitButtonStyleType={ButtonStyleType.NORMAL}
         >
-          <SummaryInfo {...getSummaryInfoProps(selectedLog)} />
+          <SummaryInfo
+            {...getSummaryInfoProps(selectedLog)}
+            monitorId={modelId}
+          />
         </Modal>
       )}
     </Fragment>

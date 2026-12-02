@@ -8,7 +8,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { RecordingHealthStatus } from "../../../Types/Rum/SessionReplayHealth";
-import { diagnoseRecordingHealth } from "../../../Utils/Rum/SessionReplayHealth";
+import { diagnoseRecordingHealth } from "../../../Utils/SessionReplay/SessionReplayHealth";
 
 /*
  * The Replay Policy page's recording-health summary card, the shared paste
@@ -465,7 +465,7 @@ describe("buildInstallationCheckRows", () => {
 
     expect(chunk.state).toBe("waiting");
     expect(chunk.detail).toContain(
-      "a chunk should land within about 15 seconds",
+      "a chunk should land within about 15\u00A0seconds",
     );
     expect(chunk.detail).toContain("the install is broken");
     expect(chunk.detail).not.toContain("usually working correctly");

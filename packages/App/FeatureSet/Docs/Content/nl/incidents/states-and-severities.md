@@ -37,7 +37,7 @@ flowchart TB
 
 Het model `IncidentState` heeft `name`, `description`, `color` en `order`, plus drie booleans: `isCreatedState`, `isAcknowledgedState` en `isResolvedState`. Alles wat het product met statussen doet, gaat uit van die booleans en van `order` — nooit van de naam van de status. Daarom kun je **Opgelost** hernoemen naar "Closed" zonder dat er iets breekt: de vlag reist mee met de rij.
 
-Het model `IncidentSeverity` heeft `name`, `description`, `color` en `order`, en verder niets. Er zijn geen vlaggen. Niets in OneUptime behandelt **Critical Incident** uit zichzelf anders dan **Minor Incident** — ernst doet er alleen toe waar je er iets op richt, zoals het criterium **Incident Ernsten** van een bereikbaarheidsregel.
+Het model `IncidentSeverity` heeft `name`, `description`, `color` en `order`, en verder niets. Er zijn geen vlaggen. Niets in OneUptime behandelt **Kritiek incident** uit zichzelf anders dan **Klein incident** — ernst doet er alleen toe waar je er iets op richt, zoals het criterium **Ernstniveaus van incidenten** van een bereikbaarheidsregel.
 
 Een paar korte regels:
 
@@ -65,7 +65,7 @@ Er worden met het project drie statussen aangemaakt, in deze volgorde. Het aanma
 
 | Vlag                  | Doel                                                                                                                                                                                                 |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `isCreatedState`      | De status die een incident krijgt als niemand er een koos. Draagt geen enkele status in het project deze vlag, dan mislukt het aanmaken van een incident met een fout die je vraagt vanuit de instellingen een aanmaakstatus voor incidenten toe te voegen. |
+| `isCreatedState`      | De status die een incident krijgt als niemand er een koos — tenzij het project met de hand gemelde incidenten al bevestigd laat beginnen en zo'n incident geen bereikbaarheidsbeleid oproept: zie [Met de hand gemelde incidenten](#met-de-hand-gemelde-incidenten). Draagt geen enkele status in het project deze vlag, dan mislukt het aanmaken van een incident met een fout die je vraagt vanuit de instellingen een aanmaakstatus voor incidenten toe te voegen. |
 | `isAcknowledgedState` | Markeert de bevestigde status van het project: de status waarnaar **Bevestigen** een incident verplaatst en waarnaar de statistiektegel voor bevestiging is genoemd. Een incident in die status, in een latere status, of opgelost, is bevestigd — **Bevestigen** wordt er niet meer voor aangeboden, de bereikbaarheidsdienst stopt met oproepen ervoor, en zijn SLA wordt als beantwoord gemarkeerd. |
 | `isResolvedState`     | Markeert de opgeloste status van het project: de status waarnaar **Oplossen** een incident verplaatst en die de statistiektegel voor oplossing toont. Een incident in die status, of in een latere status, is opgelost — het verdwijnt uit **Actieve incidenten** en uit het actieve deel van een statuspagina, en zijn SLA wordt als opgelost gemarkeerd. |
 
@@ -76,6 +76,28 @@ Per project hoort maar één status elke vlag te dragen — de opzoekingen pakke
 
 Omdat de interface statusnamen dynamisch leest, verandert het hernoemen van een status wat je overal ziet — de statistiektegels (**Bevestigd na** en **Opgelost na** met de vooraf aangemaakte namen), de bevestiging **Incident markeren als …** van een eigen status en het label in de incidentenlijst volgen allemaal de naam die je de rij gaf.
 
+## Met de hand gemelde incidenten
+
+Elk nieuw incident begint in je aanmaakstatus en wacht daar tot het wordt bevestigd. Meld je er zelf een, dan ben jij meestal degene die reageert: je wordt de Incident Commander ervan zodra je het meldt, en bevestigen kost je dan nog maar één klik. Een project kan die incidenten in plaats daarvan al bevestigd laten beginnen.
+
+:::steps
+1. Open **Incidenten → Instellingen → Status incident** (`/dashboard/{projectId}/incidents/settings/state`).
+2. Zet onder de lijst met statussen **Handmatig gemelde incidenten als bevestigd starten** aan. Hij wordt opgeslagen zodra je hem omzet.
+:::
+
+Hij staat in elk project uit tot je hem aanzet, dus een upgrade verandert nooit wie er wordt opgeroepen. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft.
+
+Zolang hij aanstaat, begint een met de hand gemeld incident — met **Incident melden**, waar je het ook opent, of met het incidentformulier in Slack of Microsoft Teams — in je bevestigde status als aan allebei deze voorwaarden is voldaan:
+
+- **Er is geen status voor gekozen**, niet door jou en niet door het sjabloon waaruit het wordt gemeld. Een gekozen status wint, zoals altijd.
+- **Het roept geen bereikbaarheidsbeleid op**, niet een dat jij kiest en niet een van zijn sjabloon. Kies je een beleid, dan begint het incident in je aanmaakstatus, zoals voorheen, zodat het beleid zijn mensen oproept.
+
+Omdat het bevestigd begint, roept het niemand op: zoals bij elk incident dat [al bevestigd wordt gemeld](/docs/incidents/declaring-incidents#al-bevestigd-of-opgelost-gemeld), wordt er geen bereikbaarheidsbeleid uitgevoerd, zelfs geen beleid dat een bereikbaarheidsregel toevoegt. Zijn SLA begint al als beantwoord, en zijn tijd tot bevestiging is nul, wat meetelt in je MTTA.
+
+**Incident melden** zegt dat al voordat je meldt: onder **Initiële status**, onder **Bereikbaarheidsbeleid** zolang er geen is gekozen, en in de samenvatting, die dan altijd **Initiële status** noemt. Het vult **Initiële status** nooit voor je in: een status die daar is gekozen, wint, dus het bereikbaarheidsbeleid dat je in de laatste stap kiest, zou dan niemand oproepen. Slack en Microsoft Teams zeggen het onder hun bereikbaarheidsbeleid en in het bericht dat het incident bevestigt.
+
+Incidenten die niemand met de hand meldt — geopend door monitoren of incidentregels van waarschuwingen, via de API, Terraform, workflows of formulieren, vanuit een beveiligingszaak of door OneUptime AI — beginnen in je aanmaakstatus, zoals voorheen. Via de API is de schakelaar het veld `startIncidentsDeclaredByHandAcknowledged` van het project.
+
 ## Eigen statussen toevoegen
 
 Een status die je toevoegt, is een stap in je respons die de drie vooraf aangemaakte statussen niet noemen: "Investigating", "Mitigated", "Monitoring", "Closed".
@@ -83,7 +105,7 @@ Een status die je toevoegt, is een stap in je respons die de drie vooraf aangema
 :::steps
 ### Open de statuslijst
 
-Ga naar **Incidenten → Instellingen → Status incident**. De kaart **Incident Statussen** toont je statussen in hun volgorde, één rij per status: een greep om hem aan te slepen, zijn kleur en naam, waarvoor een incident erin **Telt als**, en zijn beschrijving. De zin onder de titel zegt het duidelijk: incidenten gaan in deze lijst alleen omlaag.
+Ga naar **Incidenten → Instellingen → Status incident**. De kaart **Incidentstatussen** toont je statussen in hun volgorde, één rij per status: een greep om hem aan te slepen, zijn kleur en naam, waarvoor een incident erin **Telt als**, en zijn beschrijving. De zin onder de titel zegt het duidelijk: incidenten gaan in deze lijst alleen omlaag.
 
 ### Maak de status aan
 
@@ -115,16 +137,22 @@ De drie vlaggen kun je niet met dit formulier instellen — die horen bij de voo
 
 ## De volgorde is een echte beperking, geen weergavevoorkeur
 
-De volgorde wordt afgedwongen wanneer een statuswijziging wordt geschreven, niet alleen wanneer de lijst wordt getekend:
+De volgorde wordt afgedwongen wanneer een statuswijziging wordt geschreven, niet alleen wanneer de lijst wordt getekend. Eén regel geldt voor elke statuswijziging van een incident, een waarschuwing, een incident- of waarschuwingsepisode en een onderhoudsgebeurtenis, wie of wat de wijziging ook doorvoert — het dashboard, Slack, Microsoft Teams, de API, Terraform, een workflow of OneUptime zelf — en of die nu wordt verstuurd als rij op de statustijdlijn van het record of als update van zijn huidige status:
 
-- **Overgangen terug worden geweigerd.** Een incident naar een status verplaatsen die eerder in de volgorde staat dan zijn huidige status, mislukt met een fout die beide statussen noemt.
+- **Overgangen terug worden geweigerd.** Een incident naar een status verplaatsen die eerder in de volgorde staat dan zijn huidige status, mislukt met een fout die beide statussen noemt: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." Voor een episode geldt dezelfde regel als voor de incidenten die ze groepeert, met een eigen foutmelding ("Episode cannot transition to …"), dus een opgeloste episode wordt niet teruggezet naar een eerdere status — en via haar ook haar incidenten niet. Een update die een record zou terugzetten, wordt geweigerd voordat er iets wordt opgeslagen.
 - **De huidige status opnieuw kiezen wordt geweigerd.** Een incident in de status zetten waarin het al staat, mislukt met "Incident state cannot be same as previous state."
 - **Een rij met een eerdere datum kan haar buur niet dupliceren.** Een tijdlijnrij invoegen waarvan de status gelijk is aan die van de rij erna, wordt ook geweigerd.
-- **De knoppen in de kop volgen de positie van de statussen met een vlag in de volgorde.** **Bevestigen** en **Oplossen** worden aangeboden op basis van waar de huidige status in de gesorteerde lijst staat. Een eigen status die *na* de opgeloste status staat, toont nooit een knop **Oplossen**, omdat een incident erin al als opgelost telt.
+- **De knoppen in de kop volgen de positie van de statussen met een vlag in de volgorde.** **Bevestigen** en **Oplossen** worden aangeboden op basis van waar de huidige status in de gesorteerde lijst staat. Een eigen status die *na* de opgeloste status staat, toont nooit een knop **Oplossen**, omdat een incident erin al als opgelost telt. Het statusmenu in de kop en het formulier voor een statuswijziging in Slack en Microsoft Teams bieden alleen de statussen na de huidige aan; voor een record in de laatste status van de lijst zeggen Slack en Teams "There is no later state to move this incident to." in plaats van een leeg formulier te openen.
 
 Zet een status die je toevoegt dus waar een incident er echt doorheen zou gaan. Hem verkeerd ordenen ziet er niet alleen vreemd uit — het maakt overgangen onmogelijk. Een status later in de volgorde zetten verandert waarvoor de incidenten die er al in staan tellen, op het moment dat je hem loslaat.
 
-Via de API en Terraform is de volgorde de kolom `order`: lagere getallen komen eerst. Een status die zonder volgorde wordt aangemaakt, komt net boven de opgeloste status; een status die met een getal wordt aangemaakt of bijgewerkt, neemt die plek in, en de statussen die in de weg staan, schuiven een plek op. Getallen die geen andere status heeft, blijven zoals ze zijn geschreven, dus een status die door Terraform wordt beheerd, leest het getal terug dat hij kreeg.
+Een episode verplaatst haar incidenten alleen naar waar ze heen kunnen. Wanneer een episode van status verandert, gaat elk van haar incidenten alleen mee als de eigen volgorde van het incident die stap toelaat: een incident dat al in die status staat, of er voorbij is — op zichzelf opgelost, of in een eigen status na de opgeloste status — blijft waar het is.
+
+Eén stap gaat de lijst weer op: het heropenen door een groeperingsregel. Een regel die is ingesteld om recent opgeloste episodes te heropenen, heropent een opgeloste episode wanneer er binnen zijn venster een overeenkomend incident binnenkomt, en zet de episode terug naar je aanmaakstatus. Dat is een stap van OneUptime zelf — niets wat je verstuurt kan erom vragen — en het heropent de incidenten van de episode niet.
+
+Om een per vergissing ingestelde status te herstellen, verwijder je de rij ervan op de statustijdlijnpagina van het record (zie [De statustijdlijn](#de-statustijdlijn)). Het record gaat terug naar de status van zijn laatste resterende rij; een episode waarvan je de rij verwijdert die haar oploste, is weer open, en haar oplostijd wordt gewist.
+
+Via de API en Terraform is de volgorde de kolom `order`: lagere getallen komen eerst. Een status die zonder volgorde wordt aangemaakt, komt net boven de opgeloste status. Een getal dat je schrijft, blijft zoals het geschreven is en verplaatst geen andere status, dus een status die door Terraform wordt beheerd, leest het getal terug dat hij kreeg; van twee statussen met hetzelfde getal wordt de oudste eerst getoond. De ingebouwde statussen houden toch hun volgorde: een schrijfactie die er twee op hetzelfde getal of uit hun volgorde zou zetten, wordt geweigerd.
 
 ## De vooraf aangemaakte ernstniveaus
 
@@ -132,9 +160,9 @@ Er worden met het project drie ernstniveaus aangemaakt, in deze volgorde, het er
 
 | Ernst                 | `order` | Kleur     | Vooraf ingevulde beschrijving                                                                                                                                                             |
 | --------------------- | ------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Critical Incident** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
-| **Major Incident**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
-| **Minor Incident**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
+| **Kritiek incident** | `1`     | `#b70400` | Issues causing very high impact to customers. Immediate response is required. Examples include a full outage, or a data breach.                                                          |
+| **Belangrijk incident**    | `2`     | `#fd625e` | Issues causing significant impact. Immediate response is usually required. We might have some workarounds that mitigate the impact on customers. Examples include an important sub-system failing. |
+| **Klein incident**    | `3`     | `#ffbf53` | Issues with low impact, which can usually be handled within working hours. Most customers are unlikely to notice any problems. Examples include a slight drop in application performance. |
 
 Ernst is verplicht als je een incident meldt, en is verplicht in elke incidentspecificatie in de criteria van een monitor, dus elk incident — met de hand of automatisch — komt er met een binnen. Zie [Een incident melden](/docs/incidents/declaring-incidents) voor het meldproces en [Incident- en waarschuwingstemplates](/docs/monitor/incident-alert-templating) voor de route via monitoren.
 
@@ -149,7 +177,7 @@ Twee verschillen met statussen:
 - **Er is geen beveiliging tegen verwijderen.** Elke ernst kan worden verwijderd, ook de drie vooraf aangemaakte.
 - **Er zijn geen vlaggen om over te nemen, en er is geen "Telt als".** Een nieuwe ernst gedraagt zich precies als de vooraf aangemaakte — het is een label met een kleur en een rang.
 
-Waar ernst meer doet dan beschrijven: onder **Incidenten → Regels → Bereikbaarheidsregels** is het veld **Incident Ernsten** van een regel een criterium. **Critical Incident** daar opnemen is hoe "roep het databaseteam op voor alles wat kritiek is" wordt uitgedrukt — het bereikbaarheidsbeleid zit op de regel, niet op de ernst.
+Waar ernst meer doet dan beschrijven: onder **Incidenten → Regels → Bereikbaarheidsregels** is het veld **Ernstniveaus van incidenten** van een regel een criterium. **Kritiek incident** daar opnemen is hoe "roep het databaseteam op voor alles wat kritiek is" wordt uitgedrukt — het bereikbaarheidsbeleid zit op de regel, niet op de ernst.
 
 **De ernst van een incident wijzigen** — onder **Bewerken** op de kaart **Incidentdetails** van het incident, via de API of Terraform (`incidentSeverityId`), met een workflow of met de AI-tools — doet dezelfde vier dingen, hoe het ook wordt verstuurd: de incidentfeed krijgt een item **Incident updated** dat de nieuwe ernst noemt, de SLA-deadlines van het incident worden opnieuw berekend, zijn herinneringsregel wordt opnieuw gezocht, en de incidentstatistieken tellen één ernstwijziging. De ernst opslaan die het incident al heeft, doet geen van deze dingen, dus alleen de titel van een incident bewerken laat zijn SLA-deadlines, herinneringen en aantal ernstwijzigingen zoals ze waren. De ernst van een waarschuwing werkt op dezelfde manier voor haar feeditem en haar herinneringen.
 
@@ -158,10 +186,10 @@ Waar ernst meer doet dan beschrijven: onder **Incidenten → Regels → Bereikba
 Archiveer een status of ernst die uw team niet meer moet gebruiken, in plaats van die te verwijderen. Archiveren wijzigt geen enkel incident. Een status verwijderen haalt zijn rijen uit de geschiedenis van elk incident, en een ernst kan niet worden verwijderd zolang incidenten die hebben.
 
 - **Archiveren** staat in het menu **⋯** van de rij. Het vraagt eerst om bevestiging en toont de regels, sjablonen, metingen, monitorcriteria en workflows die zijn ingesteld om de waarde te gebruiken: die blijven hem gebruiken tot u ze wijzigt.
-- **De eigen bereikbaarheidsregels van mensen blijven.** Bij een ernst zegt het dialoogvenster ook hoeveel personen er bereikbaarheidsregels voor hebben. Die regels blijven zoals ze zijn, dus incidenten met deze ernst roepen die personen nog steeds op. Op de pagina **Bereikbaarheidsregels** van elke persoon staat de gearchiveerde ernst als laatste, gemarkeerd met **Gearchiveerd**: de regels ervan kunnen worden gewijzigd of verwijderd, maar er kunnen geen nieuwe bij.
+- **De eigen bereikbaarheidsregels van mensen blijven.** Bij een ernst zegt het dialoogvenster ook hoeveel personen er bereikbaarheidsregels voor hebben. Die regels blijven zoals ze zijn, dus incidenten met deze ernst roepen die personen nog steeds op. Op de pagina **Hoe ik bereikbaar ben** van elke persoon staat de gearchiveerde ernst als laatste, gemarkeerd met **Gearchiveerd**: de regels ervan kunnen worden gewijzigd of verwijderd, maar er kunnen geen nieuwe bij.
 - **Niemand kan hem nog kiezen.** Het meldformulier, **Status wijzigen**, de kop van het incident, Slack, Microsoft Teams, regels, sjablonen en monitorcriteria laten hem weg. De API, Terraform en MCP weigeren hem, met de naam van de waarde en waar u hem uit het archief haalt.
 - **Incidenten behouden hem.** Een incident dat hem heeft, behoudt hem bij elke latere bewerking, de statustijdlijn toont hem nog, en u kunt er nog steeds op filteren.
-- **Gearchiveerde waarden staan apart**, in de ingeklapte sectie **Gearchiveerde statussen van incidenten** of **Gearchiveerde ernstniveaus van incidenten** onder de tabel, met wie elke waarde heeft gearchiveerd en wanneer. **Uit archief halen** zet er een terug zoals hij was.
+- **Gearchiveerde waarden staan apart**, in de ingeklapte sectie **Gearchiveerde statussen van incidenten** of **Gearchiveerde ernstniveaus van incidenten** onder de tabel, met wie elke waarde heeft gearchiveerd en wanneer. **Uit het archief halen** zet er een terug zoals hij was.
 - **Sommige kunnen niet worden gearchiveerd.** De aangemaakte, bevestigde en opgeloste status, en de laatste niet-gearchiveerde ernst van het project. Hun **Archiveren** is vergrendeld, met de reden.
 
 **Verwijderen** zegt eerst wat het zou doen. Zolang incidenten of episodes de waarde hebben, wordt het verwijderen geweigerd en toont het dialoogvenster ze. Anders toont het wat het verwijderen zou wijzigen en biedt het **In plaats daarvan archiveren** aan. Om er meerdere tegelijk te verwijderen, selecteert u ze en kiest u **Verwijderen** onder **Bulkacties**: het dialoogvenster zegt eerst hetzelfde voor allemaal, de waarden die niet kunnen worden verwijderd, blijven zoals ze zijn, en de rest wordt verwijderd.
@@ -172,9 +200,9 @@ Er zijn vijf manieren waarop een incident van status verandert:
 
 | Manier              | Waar                                                                                        | Wat het vraagt                                                                                                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knoppen in de kop** | De kop van het incident: **Bevestigen** en **Oplossen**, en **Status wijzigen naar** in het menu **⋯** | Een korte bevestiging — **Incident bevestigen** of **Incident oplossen** — met **Statuspagina-abonnees op de hoogte stellen** en, ingeklapt onder **Openbare notitie toevoegen**, de optionele **Openbare notitie** met de kiezer **Selecteer notitiesjabloon** (als het project notitiesjablonen heeft). |
+| **Knoppen in de kop** | De kop van het incident: **Bevestigen** en **Oplossen**, en **Status wijzigen naar** in het menu **⋯** | Een korte bevestiging — **Incident bevestigen** of **Incident oplossen** — met **Statuspagina-abonnees op de hoogte stellen** en, ingeklapt onder **Openbare notitie toevoegen**, de optionele **Openbare notitie** met de kiezer **Selecteer notitiesjabloon** (als het project notitiesjablonen heeft). Bij oplossen is ook een optionele hoofdoorzaak ingeklapt onder **Hoofdoorzaak toevoegen**. |
 | **Statustijdlijn**  | **Statustijdlijn** in het zijmenu van het incident                                          | Een rij die met de hand wordt toegevoegd, met **Incidentstatus**, **Begint op** en **Statuspagina-abonnees op de hoogte stellen**.                                                                          |
-| **Rij in de lijst** | Het menu **⋯** op de rij van een incident in de incidentenlijst: **Bevestigen**, **Oplossen** en **Status wijzigen** | De bevestiging uit de kop, met de naam van het incident. Een incident dat een andere wijziging intussen verder heeft gezet, blijft zoals het is, en het venster zegt waarom. |
+| **Rij in de lijst** | Het menu **⋯** op de rij van een incident in de incidentenlijst: **Bevestigen**, **Oplossen** en **Status wijzigen** | De bevestiging uit de kop, met de naam van het incident. Een incident dat een andere wijziging intussen verder heeft gezet, blijft zoals het is, en het venster zegt waarom. Die vraagt niet om de hoofdoorzaak. |
 | **Bulkwijziging**   | **Bevestigen**, **Oplossen** of **Status wijzigen** op een selectie in de incidentenlijst                                   | Eén pagina met de status, **Statuspagina-abonnees op de hoogte stellen** en dezelfde ingeklapte **Openbare notitie toevoegen**.                                                                             |
 | **Automatisch**     | Een monitorcriterium, of je eigen code                                                      | Een criterium met **Incident automatisch oplossen** aan lost zijn incident op als niet meer aan het criterium wordt voldaan. De API wijzigt de status door een rij aan te maken op `/api/incident-state-timeline`. |
 
@@ -198,10 +226,16 @@ Waarschuwingen en episodes volgen dezelfde regel, met je waarschuwingsstatussen.
 
 Een incident is opgelost wanneer het van een status boven je opgeloste status in de opgeloste status komt, of in een latere status — via welke van de vijf manieren hierboven ook. Elke keer oplossen:
 
-- **Geeft de monitoren vrij die het incident vasthoudt.** Een incident dat open wordt gemeld, houdt zijn monitoren vast: het zette ze in zijn status van **Monitorstatus wijzigen naar**, als het er een noemt, en pauzeerde, als het met de hand werd gemeld, hun bewaking. Een bewerking terwijl het open is — monitoren toevoegen, of die status wijzigen — laat het ze ook vasthouden. Oplossen hervat hun bewaking en zet ze terug op operationeel, tenzij er nog een ander open incident op ze staat, en vanaf dan houdt het incident niets meer vast. Een incident dat al opgelost wordt gemeld, geeft dus niets vrij, en een tweede keer oplossen na een heropening ook niet: een status die zijn monitoren in de tussentijd kregen — van hun probes, van onderhoud of met de hand ingesteld — blijft.
+- **Geeft de monitoren vrij die het incident vasthoudt.** Een incident dat open wordt gemeld, houdt zijn monitoren vast: het zette ze in zijn status van **Monitorstatus wijzigen naar**, als het er een noemt, en pauzeerde, als het met de hand werd gemeld met **Bewaking pauzeren** aangevinkt, hun bewaking, behalve op monitoren die tijdens incidenten bewaakt blijven. Een bewerking terwijl het open is — monitoren toevoegen, of die status wijzigen — laat het ze ook vasthouden. Oplossen hervat hun bewaking en zet ze terug op operationeel, tenzij er nog een ander open incident op ze staat, en vanaf dan houdt het incident niets meer vast. Een monitor die een ander open, met de hand gemeld incident nog pauzeert, blijft gepauzeerd; een incident dat sinds het oplossen is heropend, houdt niets vast, dus houdt het niets gepauzeerd. Een incident dat al opgelost wordt gemeld, geeft dus niets vrij, en een tweede keer oplossen na een heropening ook niet: een status die zijn monitoren in de tussentijd kregen — van hun sondes, van onderhoud of met de hand ingesteld — blijft. Zie [Bewaking terwijl een incident open is](/docs/incidents/declaring-incidents#bewaking-terwijl-een-incident-open-is).
 - **Markeert de SLA als opgelost** en schrijft, als de postmortem-concepten van OneUptime AI aanstaan, een concept van een postmortem.
 
 Van **Opgelost** verder gaan naar een latere status — **Closed** bijvoorbeeld — is geen tweede keer oplossen: niets hiervan wordt opnieuw uitgevoerd, en er start geen nieuwe SLA. Een incident dat werd gemeld voordat OneUptime dit begon vast te leggen, geeft zijn monitoren bij de volgende keer oplossen vrij, zoals voorheen.
+
+## De hoofdoorzaak invullen bij het oplossen
+
+Wanneer de kop van het incident het oplost, met **Oplossen** of met **Status wijzigen naar** een opgeloste status, klapt de bevestiging een optionele **Hoofdoorzaak** in onder **Hoofdoorzaak toevoegen**: waarom het gebeurde. Wat je daar schrijft, wordt de hoofdoorzaak van het incident, alsof je het op de pagina **Hoofdoorzaak** had ingevuld, en het onderzoek van OneUptime AI naar het incident wordt eraan getoetst (zie [Hoe goed OneUptime AI het doet](/docs/ai/ai-sre#hoe-goed-oneuptime-ai-het-doet)). Laat je het leeg, dan wordt het incident opgelost zoals voorheen en houdt het de hoofdoorzaak die het heeft.
+
+Om hem in te vullen heb je toestemming nodig om het incident te bewerken, naast die om de status te wijzigen: wie die niet heeft, krijgt **Hoofdoorzaak toevoegen** niet aangeboden, en een statuswijziging die zo iemand met een hoofdoorzaak verstuurt, wordt helemaal geweigerd, zodat het incident zijn status houdt. Via de API stuur je hem mee met de rij die je aanmaakt op `/api/incident-state-timeline`, als `writtenRootCause` in `miscDataProps`.
 
 ## De statustijdlijn
 
@@ -216,7 +250,7 @@ Elke wijziging heeft twee acties:
 - **Oorzaak bekijken** — opent een dialoogvenster **Hoofdoorzaak** dat de Markdown toont die met die statuswijziging is vastgelegd.
 - **Logboeken bekijken** — opent een dialoogvenster dat uitlegt waarom de status veranderde, met een weergave **Incidentstatuslogboek**.
 
-**Tijdlijn** en **Tabel**, in de kop van de kaart, wisselen tussen de tijdlijn en de tabel die de pagina vroeger was: een rij per wijziging met **Begint op**, **Eindigt op** en **Duur**, filters, opgeslagen weergaven en bulkacties. Je keuze wordt in je browser bewaard, voor elke statustijdlijn. Waarschuwingen, episodes en geplande onderhoudsgebeurtenissen tekenen hun statustijdlijn op dezelfde manier. De **Statustijdlijn** van een monitor en van een netwerklocatie opent in plaats daarvan op de afgelopen maand, gekozen zoals elk ander tijdsbereik, met de periode ervoor en erna één klik verder.
+**Tijdlijn** en **Tabel**, in de kop van de kaart, wisselen tussen de tijdlijn en de tabel die de pagina vroeger was: een rij per wijziging met **Begint op**, **Eindigt op** en **Duur**, filters, opgeslagen weergaven en bulkacties. Je keuze wordt in je browser bewaard, voor elke statustijdlijn. Waarschuwingen, episodes en onderhoudsgebeurtenissen tekenen hun statustijdlijn op dezelfde manier. De **Statustijdlijn** van een monitor en van een netwerklocatie opent in plaats daarvan op de afgelopen maand, gekozen zoals elk ander tijdsbereik, met de periode ervoor en erna één klik verder.
 
 In het dashboard kunnen tijdlijnrijen worden toegevoegd en verwijderd, maar niet bewerkt; een incident houdt altijd minstens één rij. Via de API kan de `startsAt` van een rij worden verbeterd, en elke meting die uit de tijdlijn wordt berekend, volgt mee.
 
@@ -278,7 +312,7 @@ Vier afzonderlijke dingen bepalen of een incident überhaupt op een openbare pag
 - **De pagina valt binnen het bereik van het incident.** De pagina toont een van de monitoren van het incident en is, als het incident tot enkele statuspagina's is beperkt, een van die pagina's. Een pagina met **Alleen incidenten tonen die tot deze pagina zijn beperkt** aan toont alleen de incidenten die tot haar beperkt zijn. Zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience).
 - **De huidige status staat boven de opgeloste status.** Dit is wat een incident uit het actieve deel haalt: de query van de statuspagina haalt incidenten op waarvan de huidige status boven je opgeloste status staat, dus de opgeloste status en elke latere status halen het incident eraf. Je archiveert of sluit niets — je lost het op, en het gaat over naar de geschiedenis.
 
-**Privé-incidenten verschijnen nooit.** **Privé-incident** aanzetten verbergt het incident voor elke statuspagina, ongeacht de schakelaars hierboven, en beperkt het tot zijn eigenaren plus projectbeheerders en projecteigenaren. Er bereikt ook niets ervan een abonnee van een statuspagina: niet het aanmaken, niet de statuswijzigingen, niet de openbare notities en niet het postmortem. De afbeeldingen in de beschrijving, het postmortem, de aangepaste velden en de openbare notities zijn niet voor iedereen te zien zolang het privé is. Het krijgt ook geen openbare notities: zie [Privé-incidenten krijgen alleen privénotities](/docs/incidents/notes-owners-and-feed#privé-incidenten-krijgen-alleen-privénotities).
+**Privé-incidenten verschijnen nooit.** **Privé-incident** aanzetten verbergt het incident voor elke statuspagina, ongeacht de schakelaars hierboven, en beperkt het tot zijn eigenaren plus Projectbeheerders en Projecteigenaren. Er bereikt ook niets ervan een abonnee van een statuspagina: niet het aanmaken, niet de statuswijzigingen, niet de openbare notities en niet het postmortem. De afbeeldingen in de beschrijving, het postmortem, de aangepaste velden en de openbare notities zijn niet voor iedereen te zien zolang het privé is. Het krijgt ook geen openbare notities: zie [Privé-incidenten krijgen alleen privénotities](/docs/incidents/notes-owners-and-feed#privé-incidenten-krijgen-alleen-privénotities).
 
 De twee schakelaars worden gelijk gehouden, zodat de pagina **Instellingen** van het incident altijd toont wat statuspagina's doen:
 
@@ -290,7 +324,7 @@ Dit geldt hoe het incident ook wordt geschreven: het dashboard, de API, Terrafor
 **Episodes volgen dezelfde regel.** Een privé-incidentepisode is verborgen voor elke statuspagina, wat de schakelaar **Zichtbaar op statuspagina** ervan ook zegt, en de abonnees horen er niets van. Op de pagina **Instellingen** van de episode zegt de schakelaar dat, en blijft hij uit zolang de episode privé is. Een privé-incident brengt zijn episode nooit op een statuspagina: een episode komt alleen op een pagina via incidenten die niet privé zijn.
 
 :::details Upgraden vanaf een versie zonder deze regels
-Bij incidenten en episodes die van vóór deze regels privé zijn opgeslagen met **Zichtbaar op statuspagina** nog aan, wordt die schakelaar bij het upgraden uitgezet. Er wordt niemand iets gestuurd. De afbeeldingen die zo'n incident of episode voor iedereen zichtbaar had gemaakt, worden weer privé, tenzij iets wat je statuspagina's tonen ze nog bevat. Dat geldt ook voor de afbeeldingen in openbare notities van incidenten, episodes en gepland-onderhoudsevenementen die je statuspagina's niet tonen, die voorheen voor iedereen zichtbaar bleven.
+Bij incidenten en episodes die van vóór deze regels privé zijn opgeslagen met **Zichtbaar op statuspagina** nog aan, wordt die schakelaar bij het upgraden uitgezet. Er wordt niemand iets gestuurd. De afbeeldingen die zo'n incident of episode voor iedereen zichtbaar had gemaakt, worden weer privé, tenzij iets wat je statuspagina's tonen ze nog bevat. Dat geldt ook voor de afbeeldingen in openbare notities van incidenten, episodes en onderhoudsgebeurtenissen die je statuspagina's niet tonen, die voorheen voor iedereen zichtbaar bleven.
 :::
 
 Hoeveel opgeloste geschiedenis de pagina bewaart, is een instelling van de statuspagina, niet van het incident. Zie [Statuspagina – bronnen en groepen](/docs/status-pages/resources-and-groups) voor hoe monitoren op de pagina bepalen welke incidenten er überhaupt verschijnen.

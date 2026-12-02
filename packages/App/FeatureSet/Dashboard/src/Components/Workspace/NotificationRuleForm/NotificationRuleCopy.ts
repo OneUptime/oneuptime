@@ -5,6 +5,10 @@ import NotificationRuleInvites, {
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import {
+  MattermostConnectionTeam,
+  SlackOrganizationWorkspace,
+} from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
+import {
   composedValue,
   Translator,
   translationKey,
@@ -35,9 +39,10 @@ import {
  *     - Archives the channel when the incident is resolved.
  *     - Posts updates in #ops.
  *
- * A security case rule only posts to channels and chats people have
- * (NotificationRuleOwnChannel), so the words about a channel of the
- * record's own exist only for the kinds of record that can have one.
+ * A security case rule, a hunt rule and an SLO rule only post to channels
+ * and chats people have (NotificationRuleOwnChannel), so the words about a
+ * channel of the record's own exist only for the kinds of record that can
+ * have one.
  *
  * React-free, so the copy can be read where React is not (App's tests).
  * Every sentence is whole in the locale files - one per kind of record
@@ -61,7 +66,7 @@ export const NOTIFICATION_RULE_CONDITIONS_TITLES: ByEventType = {
     "Which alert episodes",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Which scheduled maintenance events",
+    "Which maintenance events",
   ),
   [NotificationRuleEventType.Monitor]: translationKey("Which monitors"),
   [NotificationRuleEventType.OnCallDutyPolicy]: translationKey(
@@ -71,6 +76,8 @@ export const NOTIFICATION_RULE_CONDITIONS_TITLES: ByEventType = {
     "Which security cases",
   ),
   [NotificationRuleEventType.SecurityHunt]: translationKey("Which hunts"),
+  [NotificationRuleEventType.ServiceLevelObjective]:
+    translationKey("Which SLOs"),
 };
 
 /*
@@ -103,11 +110,18 @@ export const NOTIFICATION_RULE_CONDITIONS_DESCRIPTIONS: ByEventType = {
     "Conditions are checked when an on-call policy is created and again each time it changes.",
   ),
   [NotificationRuleEventType.SecurityCase]: translationKey(
-    "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, or has a playbook step waiting for approval.",
+    "Conditions are checked each time there is something to post about a security case: when it opens or rises to a higher priority, is assigned, has a playbook step waiting for approval, or is about to miss a response target.",
   ),
   // What there is to post about a hunt: SecurityHuntNotifications.
   [NotificationRuleEventType.SecurityHunt]: translationKey(
     "Conditions are checked each time a scheduled run of a hunt finds security events.",
+  ),
+  /*
+   * What there is to post about an SLO: SloWorkspaceNotifications. Status
+   * changes only for a rule that picks them (SloRuleChanges, #6596).
+   */
+  [NotificationRuleEventType.ServiceLevelObjective]: translationKey(
+    "Conditions are checked each time an SLO's error budget policy changes, and, for a rule with an SLO Status Change condition, each time its status changes.",
   ),
 };
 
@@ -133,6 +147,8 @@ const RULE_SUBJECTS: Readonly<
   [NotificationRuleEventType.Monitor]: RuleCriteriaSubject.Monitors,
   [NotificationRuleEventType.OnCallDutyPolicy]:
     RuleCriteriaSubject.OnCallPolicies,
+  [NotificationRuleEventType.ServiceLevelObjective]:
+    RuleCriteriaSubject.ServiceLevelObjectives,
 };
 
 /*
@@ -217,6 +233,9 @@ export const RULE_SINGULAR_NAMES: ByEventType = {
   [NotificationRuleEventType.SecurityHunt]: translationKey(
     "Hunt Notification Rule",
   ),
+  [NotificationRuleEventType.ServiceLevelObjective]: translationKey(
+    "SLO Notification Rule",
+  ),
 };
 
 export const RULE_PLURAL_NAMES: ByEventType = {
@@ -245,16 +264,24 @@ export const RULE_PLURAL_NAMES: ByEventType = {
   [NotificationRuleEventType.SecurityHunt]: translationKey(
     "Hunt Notification Rules",
   ),
+  [NotificationRuleEventType.ServiceLevelObjective]: translationKey(
+    "SLO Notification Rules",
+  ),
 };
 
 /*
  * What a rule's conditions check, and how: the Conditions step's dropdowns
- * and the rule's card show a condition by its own values
- * (NotificationRuleConditionCheckOn, ConditionType - "Incident State",
- * "Contains Any"), and these are their words, listed so each is translated:
- * a German reader read "Vorfallsstatus Contains Any". A test holds the lists
- * to the enums. They are not imported here, which keeps this module free of
- * the condition module and the UI it reaches.
+ * and the rule's card show a condition's field by its own value
+ * (NotificationRuleConditionCheckOn - "Incident State"), and these are its
+ * words, listed so each is translated: a German reader read "Vorfallsstatus
+ * Contains Any". How a condition compares is said in the words of a
+ * sentence ("is any of": NotificationRuleConditionWords); an operator with
+ * none of its own is said by its stored value (ConditionType), whose words
+ * are listed below it. A test holds the lists to the enums. They are not
+ * imported here, which keeps this module free of the condition module and
+ * the UI it reaches. A field whose stored value has words of its own
+ * (CHECK_ON_LABELS: "On Call Duty Policy Name" is shown as "On-Call Policy
+ * Name") is listed by those words.
  */
 export const CONDITION_FIELD_WORDS: ReadonlyArray<string> = [
   translationKey("Monitor Name"),
@@ -286,9 +313,10 @@ export const CONDITION_FIELD_WORDS: ReadonlyArray<string> = [
   translationKey("Monitor Labels"),
   translationKey("Scheduled Maintenance Labels"),
   translationKey("Monitors"),
-  translationKey("On Call Duty Policy Name"),
-  translationKey("On Call Duty Policy Description"),
-  translationKey("On Call Duty Policy Labels"),
+  translationKey("On-Call Policy Name"),
+  translationKey("On-Call Policy Description"),
+  translationKey("On-Call Policy Labels"),
+  translationKey("On-Call Policy"),
   translationKey("Security Case Title"),
   translationKey("Security Case Description"),
   translationKey("Security Case Priority"),
@@ -296,6 +324,43 @@ export const CONDITION_FIELD_WORDS: ReadonlyArray<string> = [
   translationKey("Security Case Source"),
   translationKey("Security Case Labels"),
   translationKey("Security Hunt Name"),
+  translationKey("SLO Name"),
+  translationKey("SLOs"),
+  translationKey("SLO Labels"),
+  translationKey("Error Budget Policy Change"),
+  translationKey("SLO Status Change"),
+  translationKey("Incident Owner"),
+  translationKey("Alert Owner"),
+  translationKey("Incident Episode Owner"),
+  translationKey("Alert Episode Owner"),
+  translationKey("Scheduled Maintenance Owner"),
+  translationKey("Monitor Owner"),
+  translationKey("On-Call Policy Owner"),
+  translationKey("SLO Owner"),
+];
+
+/*
+ * What an SLO rule's Error Budget Policy Change condition offers, and the
+ * card shows (SloErrorBudgetPolicyChange): what moved in the SLO's error
+ * budget policy, listed here so each is translated. A test holds the list
+ * to the enum.
+ */
+export const ERROR_BUDGET_POLICY_CHANGE_WORDS: ReadonlyArray<string> = [
+  translationKey("Entered a more severe tier"),
+  translationKey("Recovered to a less severe tier"),
+  translationKey("Left every tier"),
+  translationKey("Deployments frozen"),
+  translationKey("Deployments allowed again"),
+];
+
+/*
+ * And what its SLO Status Change condition offers (SloStatusChange, #6596):
+ * how the SLO's status changed. A test holds the list to the enum.
+ */
+export const SLO_STATUS_CHANGE_WORDS: ReadonlyArray<string> = [
+  translationKey("Became At Risk"),
+  translationKey("Budget exhausted"),
+  translationKey("Healthy again"),
 ];
 
 export const CONDITION_OPERATOR_WORDS: ReadonlyArray<string> = [
@@ -359,7 +424,7 @@ export const NOTIFICATION_RULES_CARD_DESCRIPTIONS: ByEventType = {
     "Each rule picks the alert episodes it is for, then posts their updates to channels you have, or creates a channel for each episode with the people working on it.",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Each rule picks the scheduled maintenance events it is for, then posts their updates to channels you have, or creates a channel for each event.",
+    "Each rule picks the maintenance events it is for, then posts their updates to channels you have, or creates a channel for each event.",
   ),
   [NotificationRuleEventType.Monitor]: translationKey(
     "Each rule picks the monitors it is for, then posts their updates to channels you have, or creates a channel for each monitor.",
@@ -369,11 +434,15 @@ export const NOTIFICATION_RULES_CARD_DESCRIPTIONS: ByEventType = {
   ),
   // What there is to post about a case: SecurityCaseNotifications.
   [NotificationRuleEventType.SecurityCase]: translationKey(
-    "Each rule picks the security cases it is for, then posts to channels you have when a case opens, is assigned or has a playbook step waiting for approval.",
+    "Each rule picks the security cases it is for and the notices it posts to channels you have: new and raised cases, assignments, approvals needed and response targets.",
   ),
   // What there is to post about a hunt: SecurityHuntNotifications.
   [NotificationRuleEventType.SecurityHunt]: translationKey(
     "Each rule picks the hunts it is for, then posts to channels you have each time a scheduled run finds security events.",
+  ),
+  // What there is to post about an SLO: SloWorkspaceNotifications.
+  [NotificationRuleEventType.ServiceLevelObjective]: translationKey(
+    "Each rule picks the SLOs it is for, then posts to channels you have when an SLO's error budget policy changes, and, if the rule picks them, when its status changes.",
   ),
 };
 
@@ -428,7 +497,7 @@ export const CREATE_CHANNEL_TITLES: ByChannelEventType = {
     "Create a channel for each alert episode",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Create a channel for each scheduled maintenance event",
+    "Create a channel for each maintenance event",
   ),
   [NotificationRuleEventType.Monitor]: translationKey(
     "Create a channel for each monitor",
@@ -452,7 +521,7 @@ export const CREATE_CHANNEL_DESCRIPTIONS: ByChannelEventType = {
     "The first time an alert episode matches this rule, OneUptime creates its channel and posts the episode's updates there.",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "The first time a scheduled maintenance event matches this rule, OneUptime creates its channel and posts the event's updates there.",
+    "The first time a maintenance event matches this rule, OneUptime creates its channel and posts the event's updates there.",
   ),
   [NotificationRuleEventType.Monitor]: translationKey(
     "The first time a monitor matches this rule, OneUptime creates its channel and posts the monitor's updates there.",
@@ -475,8 +544,13 @@ export const ON_CALL_RESPONDERS_TITLE: string = translationKey(
   "On-call responders, as they are paged",
 );
 
+/*
+ * People paged as observers (OnCallObserverPage) are kept informed, not
+ * pulled into the response: this does not add them. Naming their team on
+ * the rule does.
+ */
 export const ON_CALL_RESPONDERS_DESCRIPTION: string = translationKey(
-  "Everyone paged by an on-call policy.",
+  "Everyone paged by an on-call policy to respond. People paged as observers are not added.",
 );
 
 export const INCIDENT_ROLES_TITLE: string = translationKey(
@@ -601,6 +675,317 @@ export const NEW_CHANNEL_TEAM_DESCRIPTION: string = translationKey(
   "The team the channel is created in.",
 );
 
+/*
+ * Slack installed for a whole Enterprise organization, added to two or
+ * more of its workspaces: which workspace a rule's channels are in. Left
+ * empty, OneUptime uses the organization's default workspace
+ * (SlackOrganization).
+ */
+export const SLACK_WORKSPACE_TITLE: string = translationKey("Slack workspace");
+
+export const SLACK_WORKSPACE_PLACEHOLDER: string =
+  translationKey("Default workspace");
+
+export const EXISTING_CHANNELS_SLACK_WORKSPACE_DESCRIPTION: string =
+  translationKey(
+    "The workspace these channels are in. Leave it empty to look in the default workspace first, then in the others.",
+  );
+
+export const NEW_CHANNEL_SLACK_WORKSPACE_DESCRIPTION: string = translationKey(
+  "The workspace the channel is created in. Leave it empty to use the default workspace.",
+);
+
+export const CREATED_IN_SLACK_WORKSPACE_SENTENCE: string = translationKey(
+  "The channel is created in the {{workspace}} workspace.",
+);
+
+export const POSTS_IN_SLACK_WORKSPACE_SENTENCE: string = translationKey(
+  "Those channels are in the {{workspace}} workspace.",
+);
+
+/*
+ * Mattermost, whose bot is a member of two or more teams of the server:
+ * which team a rule's channels are in. Left empty, OneUptime uses the
+ * project's default team (MattermostTeams).
+ */
+export const MATTERMOST_TEAM_TITLE: string = translationKey("Mattermost team");
+
+export const MATTERMOST_TEAM_PLACEHOLDER: string =
+  translationKey("Default team");
+
+export const EXISTING_CHANNELS_MATTERMOST_TEAM_DESCRIPTION: string =
+  translationKey(
+    "The team these channels are in. Leave it empty to look in the default team first, then in the others.",
+  );
+
+export const NEW_CHANNEL_MATTERMOST_TEAM_DESCRIPTION: string = translationKey(
+  "The team the channel is created in. Leave it empty to use the default team.",
+);
+
+export const CREATED_IN_MATTERMOST_TEAM_SENTENCE: string = translationKey(
+  "The channel is created in the {{team}} team.",
+);
+
+export const POSTS_IN_MATTERMOST_TEAM_SENTENCE: string = translationKey(
+  "Those channels are in the {{team}} team.",
+);
+
+/*
+ * A rule that picks a Slack workspace OneUptime is no longer added to: on
+ * its card, as its Notification Logs and its test say it
+ * (SlackOrganization.getNotAddedMessage). It posts nowhere else instead.
+ */
+export const SLACK_WORKSPACE_NOT_ADDED_NOTE: string = translationKey(
+  "OneUptime is no longer added to the {{workspace}} workspace of {{organization}}. Add it again in Slack's organization settings, or pick another workspace on the rule.",
+);
+
+// Such a workspace, as the rule form's Slack workspace picker still shows it.
+export const SLACK_WORKSPACE_NOT_ADDED_OPTION: string = translationKey(
+  "{{workspace}} (OneUptime no longer added)",
+);
+
+/*
+ * Slack installed for a whole Enterprise organization (GET
+ * /slack/workspaces): the workspaces OneUptime is added to, those it was
+ * removed from - by the names they had - and the organization's name.
+ */
+export interface SlackRuleWorkspaces {
+  workspaces: Array<SlackOrganizationWorkspace>;
+  removedWorkspaces: Array<SlackOrganizationWorkspace>;
+  organizationName: string;
+}
+
+/*
+ * The Slack workspaces a rule picks that OneUptime is no longer added to -
+ * for the channels it posts in, and for the channel it creates - each once,
+ * by name (the id when its name was never known). None before Slack has
+ * listed the organization's workspaces: what it is added to is not known.
+ */
+export function getRuleWorkspacesNotAdded(data: {
+  rule: IncidentNotificationRule | undefined;
+  workspaceType: WorkspaceType;
+  organization: SlackRuleWorkspaces | undefined;
+}): Array<SlackOrganizationWorkspace> {
+  const organization: SlackRuleWorkspaces | undefined = data.organization;
+
+  if (
+    data.workspaceType !== WorkspaceType.Slack ||
+    !data.rule ||
+    !organization ||
+    (organization.workspaces.length === 0 &&
+      organization.removedWorkspaces.length === 0)
+  ) {
+    return [];
+  }
+
+  const picked: Array<string | undefined> = [
+    data.rule.shouldPostToExistingChannel ? data.rule.existingTeam : undefined,
+    data.rule.shouldCreateNewChannel
+      ? data.rule.teamToCreateChannelIn
+      : undefined,
+  ];
+
+  const notAdded: Array<SlackOrganizationWorkspace> = [];
+
+  for (const id of picked) {
+    if (
+      !id ||
+      organization.workspaces.some(
+        (workspace: SlackOrganizationWorkspace): boolean => {
+          return workspace.id === id;
+        },
+      ) ||
+      notAdded.some((workspace: SlackOrganizationWorkspace): boolean => {
+        return workspace.id === id;
+      })
+    ) {
+      continue;
+    }
+
+    notAdded.push(
+      organization.removedWorkspaces.find(
+        (workspace: SlackOrganizationWorkspace): boolean => {
+          return workspace.id === id;
+        },
+      ) || { id: id, name: id },
+    );
+  }
+
+  return notAdded;
+}
+
+/*
+ * A rule that names a Mattermost team the project's bot is no longer a
+ * member of: on its card. Its channel is not created there, nor are its
+ * channels found - as its Notification Logs and Test Rule say
+ * (MattermostUtil) - and it posts in no other team instead.
+ */
+export const MATTERMOST_TEAM_NOT_JOINED_NOTE: string = translationKey(
+  "OneUptime's bot is no longer a member of the {{team}} team. Add the bot back to the team in Mattermost, or pick another team on the rule.",
+);
+
+// Such a team, as the rule form's Mattermost team picker still shows it.
+export const MATTERMOST_TEAM_NOT_JOINED_OPTION: string = translationKey(
+  "{{team}} (bot no longer a member)",
+);
+
+/*
+ * A project's Mattermost connection (GET /mattermost/connected-teams): the
+ * teams its bot is a member of, the default first - listed even when the
+ * bot was taken out of it (isBotInDefaultTeam) - the teams it was taken out
+ * of, by the names they had, and whether the server has listed the bot's
+ * teams at all (MattermostTeams).
+ */
+export interface MattermostRuleTeams {
+  teams: Array<MattermostConnectionTeam>;
+  removedTeams: Array<MattermostConnectionTeam>;
+  defaultTeamId: string;
+  isBotInDefaultTeam: boolean;
+  areTeamsListed: boolean;
+}
+
+// An id Mattermost made: what OneUptime places in a call (MattermostConnection).
+const MATTERMOST_ID_PATTERN: RegExp = /^[a-z0-9]{26}$/;
+
+/*
+ * Whether the project's bot is no longer a member of a team, as the server
+ * listed its teams last: a team it does not list, or the default team it
+ * was taken out of. Not known before the server has listed them; what is
+ * not a Mattermost id names no team - the default is used.
+ */
+export function isMattermostTeamNotJoined(data: {
+  connection: MattermostRuleTeams | undefined;
+  teamId: string | undefined;
+}): boolean {
+  const connection: MattermostRuleTeams | undefined = data.connection;
+  const teamId: string = data.teamId || "";
+
+  if (
+    !connection ||
+    !connection.areTeamsListed ||
+    !MATTERMOST_ID_PATTERN.test(teamId)
+  ) {
+    return false;
+  }
+
+  if (teamId === connection.defaultTeamId) {
+    return !connection.isBotInDefaultTeam;
+  }
+
+  return !connection.teams.some((team: MattermostConnectionTeam): boolean => {
+    return team.id === teamId;
+  });
+}
+
+/*
+ * The Mattermost teams of `teamIds` the project's bot is no longer a member
+ * of - the picks of a rule, or of a summary - each once, by name (the id
+ * when its name was never known).
+ */
+export function getMattermostTeamsNotJoined(data: {
+  connection: MattermostRuleTeams | undefined;
+  teamIds: Array<string | undefined>;
+}): Array<MattermostConnectionTeam> {
+  const connection: MattermostRuleTeams | undefined = data.connection;
+
+  if (!connection) {
+    return [];
+  }
+
+  const notJoined: Array<MattermostConnectionTeam> = [];
+
+  for (const id of data.teamIds) {
+    if (
+      !id ||
+      !isMattermostTeamNotJoined({ connection: connection, teamId: id }) ||
+      notJoined.some((team: MattermostConnectionTeam): boolean => {
+        return team.id === id;
+      })
+    ) {
+      continue;
+    }
+
+    const isTeam: (team: MattermostConnectionTeam) => boolean = (
+      team: MattermostConnectionTeam,
+    ): boolean => {
+      return team.id === id;
+    };
+
+    notJoined.push(
+      connection.teams.find(isTeam) ||
+        connection.removedTeams.find(isTeam) || {
+          id: id,
+          name: id,
+          displayName: id,
+        },
+    );
+  }
+
+  return notJoined;
+}
+
+/*
+ * The Mattermost teams a rule names that the project's bot is no longer a
+ * member of - for the channels it posts in, and for the channel it creates
+ * - each once, by name (the id when its name was never known).
+ */
+export function getRuleTeamsNotJoined(data: {
+  rule: IncidentNotificationRule | undefined;
+  workspaceType: WorkspaceType;
+  connection: MattermostRuleTeams | undefined;
+}): Array<MattermostConnectionTeam> {
+  if (data.workspaceType !== WorkspaceType.Mattermost || !data.rule) {
+    return [];
+  }
+
+  return getMattermostTeamsNotJoined({
+    connection: data.connection,
+    teamIds: [
+      data.rule.shouldPostToExistingChannel
+        ? data.rule.existingTeam
+        : undefined,
+      data.rule.shouldCreateNewChannel
+        ? data.rule.teamToCreateChannelIn
+        : undefined,
+    ],
+  });
+}
+
+/*
+ * A Mattermost team picker's options - a rule's, a summary's: the teams the
+ * project's bot is a member of, then the picks `notJoined` of teams it was
+ * taken out of, each such team said to be so, the default one included.
+ */
+export function getMattermostTeamOptions(data: {
+  connection: MattermostRuleTeams | undefined;
+  teams: Array<MattermostConnectionTeam>;
+  notJoined: Array<MattermostConnectionTeam>;
+  translator: Translator;
+}): Array<{ label: string; value: string }> {
+  return [
+    ...data.teams,
+    ...data.notJoined.filter((team: MattermostConnectionTeam): boolean => {
+      return !data.teams.some((listed: MattermostConnectionTeam): boolean => {
+        return listed.id === team.id;
+      });
+    }),
+  ].map((team: MattermostConnectionTeam): { label: string; value: string } => {
+    const name: string = team.displayName || team.name || team.id;
+
+    return {
+      label: isMattermostTeamNotJoined({
+        connection: data.connection,
+        teamId: team.id,
+      })
+        ? data.translator.translateTemplate(MATTERMOST_TEAM_NOT_JOINED_OPTION, {
+            team: name,
+          })
+        : name,
+      value: team.id,
+    };
+  });
+}
+
 export const POST_TO_CHATS_TITLE: string = translationKey("Post to chats");
 
 export const POST_TO_CHATS_DESCRIPTION: string = translationKey(
@@ -658,7 +1043,7 @@ export const NO_CONDITIONS_SENTENCES: ByEventType = {
     "Every alert episode.",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Every scheduled maintenance event.",
+    "Every maintenance event.",
   ),
   [NotificationRuleEventType.Monitor]: translationKey("Every monitor."),
   [NotificationRuleEventType.OnCallDutyPolicy]: translationKey(
@@ -668,6 +1053,8 @@ export const NO_CONDITIONS_SENTENCES: ByEventType = {
     "Every security case.",
   ),
   [NotificationRuleEventType.SecurityHunt]: translationKey("Every hunt."),
+  [NotificationRuleEventType.ServiceLevelObjective]:
+    translationKey("Every SLO."),
 };
 
 /*
@@ -689,7 +1076,7 @@ export const CREATES_CHANNEL_SENTENCES: ByChannelEventType = {
     "Creates a channel like {{channel}} for each alert episode.",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Creates a channel like {{channel}} for each scheduled maintenance event.",
+    "Creates a channel like {{channel}} for each maintenance event.",
   ),
   [NotificationRuleEventType.Monitor]: translationKey(
     "Creates a channel like {{channel}} for each monitor.",
@@ -714,7 +1101,7 @@ export const CREATES_CHANNEL_WITHOUT_NAME_SENTENCES: ByChannelEventType = {
     "Creates a channel for each alert episode.",
   ),
   [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
-    "Creates a channel for each scheduled maintenance event.",
+    "Creates a channel for each maintenance event.",
   ),
   [NotificationRuleEventType.Monitor]: translationKey(
     "Creates a channel for each monitor.",
@@ -868,6 +1255,20 @@ export interface NotificationRuleSummaryInput {
   scheduleNames?: Array<string> | undefined;
   // The Microsoft Teams team the channel is created in, by its name.
   channelTeamName?: string | undefined;
+  /*
+   * Slack installed for a whole Enterprise organization: the workspace the
+   * channel is created in, and the one the channels it posts in are in, by
+   * name - when the rule names them.
+   */
+  channelWorkspaceName?: string | undefined;
+  existingChannelsWorkspaceName?: string | undefined;
+  /*
+   * Mattermost, whose bot is in several teams: the team the channel is
+   * created in, and the one the channels it posts in are in, by name -
+   * when the rule names them.
+   */
+  channelMattermostTeamName?: string | undefined;
+  existingChannelsMattermostTeamName?: string | undefined;
   chatNames: Array<string>;
 }
 
@@ -942,6 +1343,28 @@ export function getNotificationRuleSummary(
         );
       }
     } else {
+      if (
+        input.workspaceType === WorkspaceType.Slack &&
+        input.channelWorkspaceName
+      ) {
+        sentences.push(
+          translator.translateTemplate(CREATED_IN_SLACK_WORKSPACE_SENTENCE, {
+            workspace: input.channelWorkspaceName,
+          }),
+        );
+      }
+
+      if (
+        input.workspaceType === WorkspaceType.Mattermost &&
+        input.channelMattermostTeamName
+      ) {
+        sentences.push(
+          translator.translateTemplate(CREATED_IN_MATTERMOST_TEAM_SENTENCE, {
+            team: input.channelMattermostTeamName,
+          }),
+        );
+      }
+
       sentences.push(...getInvitesSentences(input));
 
       // Slack only: OneUptime cannot archive a Microsoft Teams channel.
@@ -966,6 +1389,28 @@ export function getNotificationRuleSummary(
           }),
         }),
       );
+
+      if (
+        input.workspaceType === WorkspaceType.Slack &&
+        input.existingChannelsWorkspaceName
+      ) {
+        sentences.push(
+          translator.translateTemplate(POSTS_IN_SLACK_WORKSPACE_SENTENCE, {
+            workspace: input.existingChannelsWorkspaceName,
+          }),
+        );
+      }
+
+      if (
+        input.workspaceType === WorkspaceType.Mattermost &&
+        input.existingChannelsMattermostTeamName
+      ) {
+        sentences.push(
+          translator.translateTemplate(POSTS_IN_MATTERMOST_TEAM_SENTENCE, {
+            team: input.existingChannelsMattermostTeamName,
+          }),
+        );
+      }
     }
   }
 

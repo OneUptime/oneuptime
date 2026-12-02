@@ -86,9 +86,37 @@ const BOUNDED_DEFAULT_LISTS: Record<string, boolean> = {
   NetworkTrafficUsageV1: true,
   ProfileItemV3: true,
   ProfileSampleItemV3: true,
+  /*
+   * Product analytics' events (issue #6444, part two): no _id, and only
+   * ever read by its own statements, never listed.
+   */
+  RumProductAnalyticsEventV1: false,
+  // Product analytics' aggregate targets (issue #6444): no _id either.
+  RumProductAnalyticsSessionV1: false,
+  RumProductAnalyticsUserV1: false,
   RumSessionChunkV1: true,
   RumSessionV1: true,
+  /*
+   * How many values each scrub rule changed, an hour a row (#10366): an
+   * aggregate target with no _id, read by the scrub rule lists' own route
+   * (ScrubRuleValueCountsAPI) alone - nobody may read it through the
+   * generic API - and never listed.
+   */
+  ScrubRuleValueCountV1: false,
+  /*
+   * Security Events' address vault (#10395): an aggregate target with no
+   * _id, read by Security Events' scans alone - its service refuses every
+   * generic read - and never listed.
+   */
+  SecurityAddressVaultV1: false,
+  // Its twin for users (#10632): the same, on the same terms.
+  SecurityUserVaultV1: false,
   SecurityEventItemV1: true,
+  /*
+   * Events that arrived too late for the rules (#10491): an aggregate
+   * target with no _id, read by its own statement and never listed.
+   */
+  SecurityEventLateArrivalV1: false,
   SloHistory: true,
   SpanCountBaseline: false,
   SpanItemV3: true,

@@ -2,7 +2,9 @@ import AlertEpisodeInternalNote from "../../../../Models/DatabaseModels/AlertEpi
 import AlertEpisodeStateTimeline from "../../../../Models/DatabaseModels/AlertEpisodeStateTimeline";
 import AlertInternalNote from "../../../../Models/DatabaseModels/AlertInternalNote";
 import AlertStateTimeline from "../../../../Models/DatabaseModels/AlertStateTimeline";
-import { DatabaseBaseModelType } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseBaseModel, {
+  DatabaseBaseModelType,
+} from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentEpisodeInternalNote from "../../../../Models/DatabaseModels/IncidentEpisodeInternalNote";
 import IncidentEpisodePublicNote from "../../../../Models/DatabaseModels/IncidentEpisodePublicNote";
 import IncidentEpisodeStateTimeline from "../../../../Models/DatabaseModels/IncidentEpisodeStateTimeline";
@@ -27,6 +29,7 @@ import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedExc
 import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import { OnCallPageRecordType } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import { PrivateRecordKind } from "../../../../Types/StatusPage/PrivateRecordPublicNotes";
 import {
   WorkspaceDropdownBlock,
@@ -56,7 +59,9 @@ import WorkspaceNotificationLogService from "../../../Services/WorkspaceNotifica
 import WorkspaceProjectAuthTokenService from "../../../Services/WorkspaceProjectAuthTokenService";
 import WorkspaceUserAuthTokenService from "../../../Services/WorkspaceUserAuthTokenService";
 import logger from "../../Logger";
-import OnCallPersonPageAnswer from "../../OnCall/OnCallPersonPageAnswer";
+import OnCallPersonPageAnswer, {
+  OnCallPersonPageRecordKind,
+} from "../../OnCall/OnCallPersonPageAnswer";
 import ProductBrandingText from "../../ProductBrandingText";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceActionAnswers, {
@@ -64,6 +69,10 @@ import WorkspaceActionAnswers, {
   WorkspaceLatePress,
 } from "../WorkspaceActionAnswers";
 import WorkspaceActionAuthorization from "../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../Types/Database/SharedNameMarks";
 import WorkspaceConnectRequest, {
   WorkspaceConnectButton,
   WorkspaceConnectRequestAgainKind,
@@ -76,6 +85,7 @@ import WorkspaceIncidentActions, {
   WorkspaceIncidentFormCheck,
 } from "../WorkspaceIncidentActions";
 import WorkspaceMemberActions, {
+  WorkspaceEvent,
   WorkspaceEventRecord,
   WorkspaceEventStanding,
   WorkspaceEventStateOption,
@@ -83,10 +93,14 @@ import WorkspaceMemberActions, {
   WorkspaceEventType,
 } from "../WorkspaceMemberActions";
 import WorkspaceNoteForm, {
+  SCHEDULED_MAINTENANCE_NOTE_NOUN,
   WORKSPACE_NOTE_FORM_TEXT,
   WorkspaceNoteFormType,
   WorkspaceSubmittedNote,
 } from "../WorkspaceNoteForm";
+import WorkspaceHeldPublicNote from "../WorkspaceHeldPublicNote";
+import WorkspacePublicNoteApproval from "../WorkspacePublicNoteApproval";
+import { getExecuteOnCallPolicyFormDescription } from "../WorkspaceExecuteOnCallPolicyForm";
 import MattermostUtil from "./Mattermost";
 import MattermostActionContext, {
   MattermostPressedAction,
@@ -99,8 +113,15 @@ import {
   MattermostRecordType,
   MattermostSubmit,
   MattermostSubmitSpec,
+  getProductsOfMattermostAction,
 } from "./MattermostActionTypes";
+import WorkspaceProductRefusal from "../WorkspaceProductRefusal";
+import ProductKey from "../../../../Types/Product/ProductKey";
 import MattermostConnection from "./MattermostConnection";
+import MattermostPublicNoteApprovalActions from "./MattermostPublicNoteApprovalActions";
+import MattermostTeams, {
+  MattermostTeamsOfConnection,
+} from "./MattermostTeams";
 
 /*
  * ACTING ON A PRESS IN MATTERMOST.
@@ -141,9 +162,11 @@ export interface MattermostDialogAnswer {
 }
 
 // Who pressed, as a OneUptime member, and where.
-interface MattermostRequester {
+export interface MattermostRequester {
   projectId: ObjectID;
   userId: ObjectID;
+  // Their Mattermost account, which an answer only they see is posted to.
+  mattermostUserId: string;
   props: DatabaseCommonInteractionProps;
   // The project's connection: what OneUptime calls Mattermost with.
   authToken: string;
@@ -172,6 +195,12 @@ interface RecordTypeDetails {
     | "scheduledMaintenanceId";
   // How workspace logs name the button's record: "acknowledge_incident".
   loggedName: string;
+  /*
+   * The record as an on-call policy pages about it: what its Execute
+   * On-Call Policy form says (WorkspaceExecuteOnCallPolicyForm). None for
+   * a record no policy is started for.
+   */
+  onCallPageRecordType?: OnCallPageRecordType | undefined;
 }
 
 const RECORD_TYPES: Record<MattermostRecordType, RecordTypeDetails> = {
@@ -180,24 +209,28 @@ const RECORD_TYPES: Record<MattermostRecordType, RecordTypeDetails> = {
     stateTimelineModel: IncidentStateTimeline,
     logColumn: "incidentId",
     loggedName: "incident",
+    onCallPageRecordType: OnCallPageRecordType.Incident,
   },
   [MattermostRecordType.Alert]: {
     eventType: WorkspaceEventType.Alert,
     stateTimelineModel: AlertStateTimeline,
     logColumn: "alertId",
     loggedName: "alert",
+    onCallPageRecordType: OnCallPageRecordType.Alert,
   },
   [MattermostRecordType.IncidentEpisode]: {
     eventType: WorkspaceEventType.IncidentEpisode,
     stateTimelineModel: IncidentEpisodeStateTimeline,
     logColumn: "incidentEpisodeId",
     loggedName: "incident_episode",
+    onCallPageRecordType: OnCallPageRecordType.IncidentEpisode,
   },
   [MattermostRecordType.AlertEpisode]: {
     eventType: WorkspaceEventType.AlertEpisode,
     stateTimelineModel: AlertEpisodeStateTimeline,
     logColumn: "alertEpisodeId",
     loggedName: "alert_episode",
+    onCallPageRecordType: OnCallPageRecordType.AlertEpisode,
   },
   [MattermostRecordType.ScheduledMaintenance]: {
     eventType: WorkspaceEventType.ScheduledMaintenance,
@@ -250,7 +283,26 @@ export default class MattermostActions {
     "This button cannot be used in Mattermost. Open the record in OneUptime instead.";
 
   public static readonly NO_ON_CALL_POLICIES_MESSAGE: string =
-    "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call Duty > Policies, or ask a project admin for access to one.";
+    "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call > On-Call Policies, or ask a Project Admin for access to one.";
+
+  /*
+   * What a press of these products is answered with while one of them is
+   * switched off on the server (#7479), or null while every one is on.
+   */
+  public static async getProductRefusal(
+    products: ReadonlyArray<ProductKey>,
+  ): Promise<string | null> {
+    for (const product of products) {
+      const refusal: string | null =
+        await WorkspaceProductRefusal.getRefusal(product);
+
+      if (refusal) {
+        return refusal;
+      }
+    }
+
+    return null;
+  }
 
   // A press of a button or a menu item: what its presser is told.
   @CaptureSpan()
@@ -261,10 +313,22 @@ export default class MattermostActions {
       MattermostActionContext.readPress({
         context: body["context"],
         teamId: body["team_id"],
+        channelId: body["channel_id"],
       });
 
     if (!press) {
       return { ephemeral_text: MattermostActions.UNVERIFIED_PRESS_MESSAGE };
+    }
+
+    /*
+     * Approve or Reject on a public note that waits for approval, in the
+     * direct message its approvers get (MattermostPublicNoteApprovalActions).
+     */
+    if (WorkspacePublicNoteApproval.isApprovalAction(press.actionId)) {
+      return await MattermostPublicNoteApprovalActions.handlePress({
+        body: body,
+        press: press,
+      });
     }
 
     const spec: MattermostPressSpec | undefined =
@@ -277,6 +341,19 @@ export default class MattermostActions {
 
     if (!spec) {
       return { ephemeral_text: MattermostActions.UNSUPPORTED_PRESS_MESSAGE };
+    }
+
+    /*
+     * A button of a product the server switched off (#7479): answered to
+     * its presser, and nothing is opened, read out or changed.
+     */
+    const productRefusal: string | null =
+      await MattermostActions.getProductRefusal(
+        getProductsOfMattermostAction(spec),
+      );
+
+    if (productRefusal) {
+      return { ephemeral_text: mdText`${productRefusal}`.toString() };
     }
 
     const pendingKind: WorkspacePendingActionKind | undefined =
@@ -325,6 +402,9 @@ export default class MattermostActions {
             ? (body["trigger_id"] as string)
             : "",
         modalBlock: modalBlock,
+        directMessageChannelId: press.channelId,
+        // Its submission comes from the team the press did.
+        teamId: press.teamId,
       });
 
       return {};
@@ -349,7 +429,24 @@ export default class MattermostActions {
       MattermostActionContext.readDialogState({
         state: body["state"],
         teamId: body["team_id"],
+        channelId: body["channel_id"],
       });
+
+    const submission: JSONObject =
+      body["submission"] &&
+      typeof body["submission"] === "object" &&
+      !Array.isArray(body["submission"])
+        ? (body["submission"] as JSONObject)
+        : {};
+
+    // Reject's form, on a public note that waits for approval.
+    if (form && WorkspacePublicNoteApproval.isApprovalAction(form.actionId)) {
+      return await MattermostPublicNoteApprovalActions.handleDialogSubmission({
+        body: body,
+        form: form,
+        submission: submission,
+      });
+    }
 
     const spec: MattermostSubmitSpec | undefined =
       form &&
@@ -364,12 +461,15 @@ export default class MattermostActions {
       return { error: MattermostActions.UNVERIFIED_PRESS_MESSAGE };
     }
 
-    const submission: JSONObject =
-      body["submission"] &&
-      typeof body["submission"] === "object" &&
-      !Array.isArray(body["submission"])
-        ? (body["submission"] as JSONObject)
-        : {};
+    // A form of a product the server switched off since it opened (#7479).
+    const productRefusal: string | null =
+      await MattermostActions.getProductRefusal(
+        getProductsOfMattermostAction(spec),
+      );
+
+    if (productRefusal) {
+      return { error: productRefusal };
+    }
 
     try {
       const requester: MattermostRequester =
@@ -458,24 +558,67 @@ export default class MattermostActions {
       throw new MattermostRefusal(noRecordMessage);
     }
 
-    // The record's project must be connected to the team the press came from.
+    return await MattermostActions.getRequesterInProject({
+      body: data.body,
+      teamId: data.teamId,
+      projectId: projectId,
+      purpose: data.purpose,
+      isForm: data.isForm,
+    });
+  }
+
+  /*
+   * Who pressed, as the OneUptime member their Mattermost account is
+   * connected to in `projectId` - the project of the record a press is
+   * about, or the one a public note's approval message was signed for -
+   * refused (MattermostRefusal) with what they are told when there is no
+   * such member. The Mattermost team the press's context was signed for
+   * must be one the project's connection works in (MattermostTeams): the
+   * team it was connected to, its default team, or another team its bot is
+   * a member of (isTeamOfProject).
+   */
+  public static async getRequesterInProject(data: {
+    body: JSONObject;
+    teamId: string;
+    projectId: ObjectID;
+    // Completes "Connect your Mattermost account to ...".
+    purpose: string;
+    // A form opens only on a fresh press: the prompt asks to press it again.
+    isForm: boolean;
+  }): Promise<MattermostRequester> {
+    const projectId: ObjectID = data.projectId;
+    const mattermostUserId: JSONValue | undefined = data.body["user_id"];
+
+    if (!MattermostConnection.isMattermostId(mattermostUserId)) {
+      throw new MattermostRefusal(MattermostActions.UNVERIFIED_PRESS_MESSAGE);
+    }
+
+    // The record's project must work in the team the press came from.
     const projectAuth: WorkspaceProjectAuthToken | null =
       await WorkspaceProjectAuthTokenService.findOneBy({
         query: {
           projectId: projectId,
           workspaceType: WorkspaceType.Mattermost,
-          workspaceProjectId: data.teamId,
         },
         select: {
           _id: true,
           authToken: true,
+          workspaceProjectId: true,
+          miscData: true,
         },
         props: {
           isRoot: true,
         },
       });
 
-    if (!projectAuth?.authToken) {
+    if (
+      !projectAuth?.authToken ||
+      !(await MattermostActions.isTeamOfProject({
+        projectId: projectId,
+        projectAuth: projectAuth,
+        teamId: data.teamId,
+      }))
+    ) {
       throw new MattermostRefusal(
         "This Mattermost team is no longer connected to the OneUptime project this message is from.",
       );
@@ -501,6 +644,7 @@ export default class MattermostActions {
         await MattermostActions.getConnectPromptMarkdown({
           projectId: projectId,
           teamId: data.teamId,
+          connectedTeamId: projectAuth.workspaceProjectId,
           purpose: data.purpose,
           isForm: data.isForm,
         }),
@@ -521,12 +665,62 @@ export default class MattermostActions {
     return {
       projectId: projectId,
       userId: userAuth.userId,
+      mattermostUserId: mattermostUserId,
       props: props,
       authToken: projectAuth.authToken,
       channelId: MattermostConnection.isMattermostId(data.body["channel_id"])
         ? (data.body["channel_id"] as string)
         : undefined,
     };
+  }
+
+  /*
+   * Whether a team is one a project's Mattermost connection works in. The
+   * team it was connected to, and its default team, always are, as the one
+   * team was before teams were told apart. Another team is one its bot is
+   * a member of: as listed in the last few minutes
+   * (MattermostTeams.isFresh), else as the server lists the bot's teams
+   * now - a team the bot was added to since, or taken out of, so the
+   * buttons in a team it left stop working. Asked of the server only for a
+   * team a press OneUptime signed came from.
+   */
+  private static async isTeamOfProject(data: {
+    projectId: ObjectID;
+    projectAuth: WorkspaceProjectAuthToken;
+    teamId: string;
+  }): Promise<boolean> {
+    const stored: MattermostTeamsOfConnection | null =
+      MattermostTeams.readConnection(data.projectAuth);
+
+    if (!stored) {
+      return false;
+    }
+
+    if (
+      data.teamId === stored.connectedTeamId ||
+      data.teamId === stored.defaultTeam.id
+    ) {
+      return true;
+    }
+
+    if (
+      MattermostTeams.isFresh(stored) &&
+      MattermostTeams.isTeamOfConnection({
+        connection: stored,
+        teamId: data.teamId,
+      })
+    ) {
+      return true;
+    }
+
+    return MattermostTeams.isTeamOfConnection({
+      connection: await MattermostTeams.getOfConnection({
+        projectId: data.projectId,
+        projectAuth: data.projectAuth,
+        refresh: true,
+      }),
+      teamId: data.teamId,
+    });
   }
 
   /*
@@ -577,13 +771,16 @@ export default class MattermostActions {
   /*
    * What somebody whose Mattermost account is not connected is told: to
    * connect it, with a link to where they do - their User Settings in the
-   * project - and, in a team connected to more than one project, which
-   * project. The press itself is not kept: they press it again once they
-   * are connected.
+   * project - and, in a team connected to more than one project, or one the
+   * project works in beside the team it was connected to (another project
+   * may be connected to it), which project. The press itself is not kept:
+   * they press it again once they are connected.
    */
   public static async getConnectPromptMarkdown(data: {
     projectId: ObjectID;
     teamId: string;
+    // The team the project was connected to (MattermostTeams).
+    connectedTeamId?: string | undefined;
     purpose: string;
     isForm: boolean;
   }): Promise<string> {
@@ -603,7 +800,10 @@ export default class MattermostActions {
       })
     ).toNumber();
 
-    if (connectionCount > 1) {
+    if (
+      connectionCount > 1 ||
+      (data.connectedTeamId && data.connectedTeamId !== data.teamId)
+    ) {
       const project: Project | null = await ProjectService.findOneById({
         id: data.projectId,
         select: { name: true },
@@ -664,7 +864,8 @@ export default class MattermostActions {
     if (
       err instanceof NotAuthorizedException ||
       err instanceof BadDataException ||
-      err instanceof PaymentRequiredException
+      err instanceof PaymentRequiredException ||
+      WorkspaceProductRefusal.isRefusal(err)
     ) {
       return err.message;
     }
@@ -699,23 +900,21 @@ export default class MattermostActions {
       await WorkspaceMemberActions.getStanding(event);
 
     if (MattermostActions.isDoneAlready(data.spec.press, standing)) {
+      /*
+       * Acknowledge on an incident, an alert or an episode somebody else is
+       * on answers the presser's own pages about it, as it does in Slack
+       * and Microsoft Teams (OnCallPersonPageAnswer).
+       */
+      const pageRecordKind: OnCallPersonPageRecordKind | null =
+        WorkspaceMemberActions.getPageRecordKind(event.type);
+
       return await WorkspaceActionAnswers.getAlreadyAnswer({
         event: event,
         press: LATE_PRESSES[data.spec.press] || WorkspaceLatePress.Acknowledge,
-        /*
-         * Acknowledge on an incident or an alert somebody else is on
-         * answers the presser's own pages about it, as it does in Slack
-         * and Microsoft Teams (OnCallPersonPageAnswer).
-         */
         answeredPageCount:
-          data.spec.press === MattermostPress.Acknowledge &&
-          (event.type === WorkspaceEventType.Incident ||
-            event.type === WorkspaceEventType.Alert)
+          data.spec.press === MattermostPress.Acknowledge && pageRecordKind
             ? await OnCallPersonPageAnswer.onAcknowledgePressed({
-                kind:
-                  event.type === WorkspaceEventType.Incident
-                    ? "incident"
-                    : "alert",
+                kind: pageRecordKind,
                 recordId: event.id,
                 projectId: event.projectId,
                 pressedByUserId: data.requester.userId,
@@ -930,7 +1129,7 @@ export default class MattermostActions {
           throw new MattermostRefusal(
             stateOptions.hasNoLaterState
               ? WorkspaceMemberActions.getNoLaterStateMessage(event.type)
-              : mdText`No ${noun} states are available to you in this project. Ask a project admin for access to them.`.toString(),
+              : mdText`No ${noun} states are available to you in this project. Ask a Project Admin for access to them.`.toString(),
           );
         }
 
@@ -974,23 +1173,34 @@ export default class MattermostActions {
             },
             select: {
               name: true,
+              // What tells two policies of one name apart (#10314).
+              ...getSharedNameSelect(OnCallDutyPolicy),
             },
             limit: LIMIT_PER_PROJECT,
           });
 
-        const options: Array<{ label: string; value: string }> = policies
-          .filter((policy: OnCallDutyPolicy): boolean => {
-            return Boolean(policy._id && policy.name);
+        // Two policies of one name told apart in their labels (#10314).
+        const options: Array<{ label: string; value: string }> = (
+          await WorkspaceSharedNames.getOptions({
+            records: policies.filter((policy: OnCallDutyPolicy): boolean => {
+              return Boolean(policy._id && policy.name);
+            }),
+            readerUserId: data.requester.props.userId,
+            maxLength: MattermostUtil.BUTTON_TITLE_MAX_LENGTH,
           })
-          .map((policy: OnCallDutyPolicy) => {
-            return { label: policy.name!, value: policy._id!.toString() };
-          });
+        ).map((option: WorkspaceNamedOption) => {
+          return { label: option.label, value: option.value };
+        });
 
         if (options.length === 0) {
           throw new MattermostRefusal(
             mdText`${MattermostActions.NO_ON_CALL_POLICIES_MESSAGE}`.toString(),
           );
         }
+
+        // How long the policy pages, as the Dashboard's form says (#9006).
+        const onCallPageRecordType: OnCallPageRecordType | undefined =
+          RECORD_TYPES[data.spec.recordType].onCallPageRecordType;
 
         return {
           _type: "WorkspaceModalBlock",
@@ -1005,6 +1215,14 @@ export default class MattermostActions {
               label: "On-Call Policy",
               blockId: MATTERMOST_ON_CALL_POLICY_FIELD,
               placeholder: "Select an on-call policy",
+              ...(onCallPageRecordType
+                ? {
+                    description:
+                      getExecuteOnCallPolicyFormDescription(
+                        onCallPageRecordType,
+                      ),
+                  }
+                : {}),
               options: options,
             } as WorkspaceDropdownBlock,
           ],
@@ -1100,6 +1318,11 @@ export default class MattermostActions {
           recordId: data.recordId,
           projectId: data.projectId,
         }),
+        isPublicNoteApprovalRequired:
+          await WorkspaceHeldPublicNote.isApprovalRequired({
+            type: RECORD_TYPES[data.recordType].eventType,
+            projectId: data.projectId,
+          }),
       });
     }
 
@@ -1114,11 +1337,18 @@ export default class MattermostActions {
             placeholder: WORKSPACE_NOTE_FORM_TEXT.noteTypePlaceholder,
             options: [
               {
-                label: WORKSPACE_NOTE_FORM_TEXT.publicOption,
+                label: WorkspaceNoteForm.getPublicOption(
+                  await WorkspaceHeldPublicNote.isApprovalRequired({
+                    type: WorkspaceEventType.ScheduledMaintenance,
+                    projectId: data.projectId,
+                  }),
+                ),
                 value: WorkspaceNoteFormType.Public,
               },
               {
-                label: WORKSPACE_NOTE_FORM_TEXT.privateOption,
+                label: WorkspaceNoteForm.getPrivateOption(
+                  SCHEDULED_MAINTENANCE_NOTE_NOUN,
+                ),
                 value: WorkspaceNoteFormType.Private,
               },
             ],
@@ -1185,6 +1415,13 @@ export default class MattermostActions {
     const props: DatabaseCommonInteractionProps = data.requester.props;
     const projectId: ObjectID = data.requester.projectId;
 
+    // The public note written, if one was: held for approval, it is answered below.
+    let publicNote:
+      | IncidentPublicNote
+      | IncidentEpisodePublicNote
+      | ScheduledMaintenancePublicNote
+      | null = null;
+
     switch (data.spec.recordType) {
       case MattermostRecordType.Incident:
         await WorkspaceActionAuthorization.assertCanCreate({
@@ -1195,7 +1432,7 @@ export default class MattermostActions {
         });
 
         if (isPublic) {
-          await IncidentPublicNoteService.addNote({
+          publicNote = await IncidentPublicNoteService.addNote({
             incidentId: data.recordId,
             projectId: projectId,
             note: note,
@@ -1221,7 +1458,7 @@ export default class MattermostActions {
         });
 
         if (isPublic) {
-          await IncidentEpisodePublicNoteService.addNote({
+          publicNote = await IncidentEpisodePublicNoteService.addNote({
             incidentEpisodeId: data.recordId,
             projectId: projectId,
             note: note,
@@ -1249,7 +1486,7 @@ export default class MattermostActions {
         });
 
         if (isPublic) {
-          await ScheduledMaintenancePublicNoteService.addNote({
+          publicNote = await ScheduledMaintenancePublicNoteService.addNote({
             scheduledMaintenanceId: data.recordId,
             projectId: projectId,
             note: note,
@@ -1303,7 +1540,54 @@ export default class MattermostActions {
       buttonAction: `add_${RECORD_TYPES[data.spec.recordType].loggedName}_note`,
     });
 
+    await MattermostActions.answerHeldNote({
+      requester: data.requester,
+      event: {
+        type: RECORD_TYPES[data.spec.recordType].eventType,
+        id: data.recordId,
+      },
+      note: publicNote,
+    });
+
     return {};
+  }
+
+  /*
+   * A public note held for approval is posted to no channel until it is
+   * approved, so the person who sent it is told - in the channel they sent
+   * it from, in a post only they see - that it waits, and for whom
+   * (WorkspaceHeldPublicNote). The note is written by now: an answer that
+   * cannot be posted is logged, and the form still closes as done.
+   */
+  private static async answerHeldNote(data: {
+    requester: MattermostRequester;
+    event: WorkspaceEvent;
+    note: DatabaseBaseModel | null;
+  }): Promise<void> {
+    try {
+      const answer: WorkspaceAnswer | null =
+        await WorkspaceHeldPublicNote.getAnswerForAddedNote({
+          event: data.event,
+          note: data.note,
+          props: data.requester.props,
+        });
+
+      if (!answer || !data.requester.channelId) {
+        return;
+      }
+
+      await MattermostUtil.postEphemeral({
+        authToken: data.requester.authToken,
+        userId: data.requester.mattermostUserId,
+        channelId: data.requester.channelId,
+        markdown: answer.markdown,
+      });
+    } catch (err) {
+      logger.error(
+        "Could not tell a Mattermost member their public note waits for approval.",
+      );
+      logger.error(err);
+    }
   }
 
   /*

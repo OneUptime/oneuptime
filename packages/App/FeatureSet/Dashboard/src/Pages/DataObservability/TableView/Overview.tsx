@@ -5,18 +5,26 @@ import {
   formatSize,
   formatUpdateInterval,
 } from "../../../Components/DataObservability/DataObservabilityFormat";
+import { getDataAssetKindText } from "../../../Components/DataObservability/DataAssetKindWords";
 import FreshnessPill from "../../../Components/DataObservability/FreshnessPill";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import { useTableViewContext } from "./TableViewContext";
+import DataAsset from "Common/Models/DatabaseModels/DataAsset";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Card from "Common/UI/Components/Card/Card";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import AppLink from "../../../Components/AppLink/AppLink";
 import ReportDataProblem from "../../../Components/DataObservability/ReportDataProblem";
-import React, { FunctionComponent, ReactElement } from "react";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import React, { FunctionComponent, ReactElement, ReactNode } from "react";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * A table at a glance: how many rows it holds, how big it is, when it last
@@ -37,9 +45,9 @@ const TableOverviewPage: FunctionComponent<
     );
   }
 
-  const fact: (label: string, value: string) => ReactElement = (
+  const fact: (label: string, value: ReactNode) => ReactElement = (
     label: string,
-    value: string,
+    value: ReactNode,
   ): ReactElement => {
     return (
       <div key={label}>
@@ -47,7 +55,7 @@ const TableOverviewPage: FunctionComponent<
           {translator.translateText(label)}
         </dt>
         <dd className="mt-1 break-words text-sm text-gray-900">
-          {value || "-"}
+          {value ? value : <EmptyValue />}
         </dd>
       </div>
     );
@@ -58,18 +66,25 @@ const TableOverviewPage: FunctionComponent<
       <div className="flex justify-end">
         <ReportDataProblem dataAssetId={dataAsset.id!} />
       </div>
-      <EventStatBar columns={4} ariaLabel="Table health">
+      <EventStatBar
+        columns={4}
+        ariaLabel="Table health"
+        isLaidOutByOwnWidth={true}
+      >
         <EventStatTile
+          variant="segment"
           label="Rows"
           value={formatRowCount(translator, dataAsset.rowCount)}
           icon={IconProp.TableCells}
         />
         <EventStatTile
+          variant="segment"
           label="Size"
           value={formatSize(dataAsset.sizeInBytes)}
           icon={IconProp.Database}
         />
         <EventStatTile
+          variant="segment"
           label="Last Changed"
           value={
             dataAsset.lastChangedAt
@@ -88,6 +103,7 @@ const TableOverviewPage: FunctionComponent<
           icon={IconProp.Clock}
         />
         <EventStatTile
+          variant="segment"
           label="Usually Changes"
           value={formatUpdateInterval(
             translator,
@@ -101,15 +117,30 @@ const TableOverviewPage: FunctionComponent<
         title="Details"
         description="Where this table lives and when OneUptime last read it."
       >
-        <dl className="grid grid-cols-1 gap-4 px-6 pb-6 sm:grid-cols-2 lg:grid-cols-3">
-          {fact("Database", dataAsset.dataStoreName || "")}
+        <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {fact(
+            "Database",
+            dataAsset.dataStoreName && dataAsset.dataStoreId ? (
+              <AppLink
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.DATA_OBSERVABILITY_STORE_VIEW] as Route,
+                  { modelId: dataAsset.dataStoreId },
+                )}
+                className="text-indigo-600 hover:text-indigo-800 hover:underline"
+              >
+                {dataAsset.dataStoreName}
+              </AppLink>
+            ) : (
+              dataAsset.dataStoreName || ""
+            ),
+          )}
           {fact("Engine", dataAsset.dataStoreKind || "")}
           {fact("Schema", dataAsset.schemaName || "")}
           {fact(
             "Kind",
-            translator.translateText(dataAsset.assetKind || "") ||
-              dataAsset.assetKind ||
-              "",
+            dataAsset.assetKind
+              ? getDataAssetKindText(translator, dataAsset.assetKind)
+              : "",
           )}
           {fact(
             "Columns",
@@ -143,6 +174,19 @@ const TableOverviewPage: FunctionComponent<
               : "",
           )}
         </dl>
+        {/*
+         * The table's line, under its facts as a details card ends with
+         * it: its ID, who created it and who last modified it (#10461).
+         */}
+        {dataAsset.id ? (
+          <RecordActivityLine
+            modelType={DataAsset}
+            recordId={dataAsset.id}
+            className="mt-4 border-t border-gray-100 pt-3"
+          />
+        ) : (
+          <></>
+        )}
       </Card>
 
       {dataAsset.dbtNode ? (
@@ -150,7 +194,7 @@ const TableOverviewPage: FunctionComponent<
           title="dbt"
           description="What your dbt project says of this table, from the last artifacts it uploaded."
         >
-          <dl className="grid grid-cols-1 gap-4 px-6 pb-6 sm:grid-cols-2 lg:grid-cols-3">
+          <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {fact("dbt Node", dataAsset.dbtNode.uniqueId)}
             {fact("Project", dataAsset.dbtNode.projectName)}
             {fact("Materialized", dataAsset.dbtNode.materialized || "")}
@@ -182,7 +226,7 @@ const TableOverviewPage: FunctionComponent<
         title="Description"
         description="What this table holds and who relies on it. Edit it on Settings."
       >
-        <div className="px-6 pb-6 text-sm text-gray-700">
+        <div className="text-sm text-gray-700">
           {dataAsset.description ? (
             <MarkdownViewer text={dataAsset.description} />
           ) : (

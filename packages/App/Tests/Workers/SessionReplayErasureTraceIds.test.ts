@@ -13,6 +13,8 @@ import SpanService from "Common/Server/Services/SpanService";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
+import RumProductAnalyticsSessionService from "Common/Server/Services/RumProductAnalyticsSessionService";
+import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAnalyticsEventService";
 import {
   ClickhouseExecuteOptions,
   MigrationExecuteOptions,
@@ -150,7 +152,14 @@ const traceThree: string = "5b8aa5a2d2c872e8321cf37308d69df2";
 const HTTP_MAX_FIELD_VALUE_SIZE: number = 128 * 1024;
 const HTTP_MAX_URI_SIZE: number = 1024 * 1024;
 
-type DeleteLabel = "chunks" | "headers" | "logs" | "spans" | "exceptions";
+type DeleteLabel =
+  | "chunks"
+  | "headers"
+  | "logs"
+  | "spans"
+  | "exceptions"
+  | "analytics"
+  | "analyticsEvents";
 type DeleteColumn = "sessionId" | "traceId";
 
 interface HarnessEvent {
@@ -313,12 +322,32 @@ function installHarness(data: {
     return Promise.resolve(resultSetOf(data.traceIdRows || []));
   }) as never);
 
+  /*
+   * Product analytics counts what each of its deletes is about to remove
+   * (issue #6628); nothing here reads the number.
+   */
+  for (const service of [
+    RumProductAnalyticsSessionService,
+    RumProductAnalyticsEventService,
+  ]) {
+    jest
+      .spyOn(
+        service as unknown as { executeQuery: () => Promise<unknown> },
+        "executeQuery",
+      )
+      .mockResolvedValue(resultSetOf([{ paRows: 0 }]) as never);
+  }
+
   const services: Array<{ label: DeleteLabel; service: unknown }> = [
     { label: "chunks", service: RumSessionChunkService },
     { label: "headers", service: RumSessionService },
     { label: "logs", service: LogService },
     { label: "spans", service: SpanService },
     { label: "exceptions", service: ExceptionInstanceService },
+    /* Product analytics' session summaries (issue #6444). */
+    { label: "analytics", service: RumProductAnalyticsSessionService },
+    /* And the events those sessions sent (product analytics, part two). */
+    { label: "analyticsEvents", service: RumProductAnalyticsEventService },
   ];
 
   for (const entry of services) {
@@ -772,7 +801,15 @@ describe("eraseSessionBatch erases the telemetry joined by trace id", () => {
       bySession.map((event: HarnessEvent): DeleteLabel | undefined => {
         return event.label;
       }),
-    ).toEqual(["chunks", "logs", "spans", "exceptions", "headers"]);
+    ).toEqual([
+      "chunks",
+      "logs",
+      "spans",
+      "exceptions",
+      "analytics",
+      "analyticsEvents",
+      "headers",
+    ]);
 
     for (const event of bySession) {
       expect(event.ids).toEqual([sessionA]);
@@ -793,8 +830,9 @@ describe("eraseSessionBatch erases the telemetry joined by trace id", () => {
     /*
      * Reads first; the recording's payload first of the deletes; the trace
      * deletes before the session-id delete on Span (whose rows are where
-     * the list comes from); the header, which is how a lookup retry finds
-     * the session at all, last of the ClickHouse deletes; pins last.
+     * the list comes from); product analytics' summaries of the sessions,
+     * then the events they sent; the header, which is how a lookup retry
+     * finds the session at all, last of the ClickHouse deletes; pins last.
      */
     expect(sequenceOf(harness.events)).toEqual([
       "read-chunks",
@@ -806,6 +844,8 @@ describe("eraseSessionBatch erases the telemetry joined by trace id", () => {
       "logs:sessionId",
       "spans:sessionId",
       "exceptions:sessionId",
+      "analytics:sessionId",
+      "analyticsEvents:sessionId",
       "headers:sessionId",
       "pins",
     ]);
@@ -898,6 +938,8 @@ describe("eraseSessionBatch erases the telemetry joined by trace id", () => {
       "logs:sessionId",
       "spans:sessionId",
       "exceptions:sessionId",
+      "analytics:sessionId",
+      "analyticsEvents:sessionId",
       "headers:sessionId",
       "pins",
     ]);
@@ -948,7 +990,11 @@ describe("eraseSessionBatch erases the telemetry joined by trace id", () => {
     });
 
     expect(deletes(harness.events, "traceId")).toEqual([]);
-    expect(deletes(harness.events, "sessionId").length).toBe(5);
+    /*
+     * Chunks, logs, spans, exceptions, product analytics' summaries and
+     * events, header.
+     */
+    expect(deletes(harness.events, "sessionId").length).toBe(7);
   });
 
   test("the lookup and every trace-id delete are scoped to the batch's project", async () => {
@@ -1173,7 +1219,11 @@ describe("eraseSessionBatch erases by trace id only the traces the batch owns al
     });
 
     expect(deletes(harness.events, "traceId")).toEqual([]);
-    expect(deletes(harness.events, "sessionId").length).toBe(5);
+    /*
+     * Chunks, logs, spans, exceptions, product analytics' summaries and
+     * events, header.
+     */
+    expect(deletes(harness.events, "sessionId").length).toBe(7);
   });
 
   test("only a real true flag counts as owned; anything else is skipped", async () => {

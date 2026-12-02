@@ -1,4 +1,6 @@
-import Metric from "Common/Models/AnalyticsModels/Metric";
+import Metric, {
+  AggregationTemporality,
+} from "Common/Models/AnalyticsModels/Metric";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
@@ -15,23 +17,31 @@ import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregateBy from "Common/Types/BaseDatabase/AggregateBy";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import MetricViewData from "Common/Types/Metrics/MetricViewData";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import OneUptimeDate from "Common/Types/Date";
 import ProjectUtil from "Common/UI/Utils/Project";
 import ObjectID from "Common/Types/ObjectID";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
+// The reads alone, which import no React: the pickers' hooks are elsewhere.
+import MetricTypeSearch from "./MetricTypeReads";
 import ExemplarPoint from "Common/UI/Components/Charts/Types/ExemplarPoint";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
+import MetricZeroFill, {
+  MetricZeroFillOptions,
+} from "Common/Utils/Metrics/MetricZeroFill";
 import MetricResultUnitConverter from "Common/Utils/Metrics/MetricResultUnitConverter";
 import Dictionary from "Common/Types/Dictionary";
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import { getLookupWindowBody } from "Common/UI/Utils/Telemetry/AttributeValueSuggestions";
+import { DashboardResourceScope } from "Common/Types/Dashboard/DashboardResourceScope";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import MetricQueryServices from "Common/Utils/Metrics/MetricQueryServices";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import {
   DictionaryEntryValue,
@@ -111,6 +121,33 @@ interface AggregateCacheEntry {
 const inFlightAggregates: Map<string, Promise<AggregatedResult>> = new Map();
 const aggregateResultCache: Map<string, AggregateCacheEntry> = new Map();
 
+const EXEMPLAR_POSITIVE_CACHE_TTL_MS: number = 60_000;
+const EXEMPLAR_NEGATIVE_CACHE_TTL_MS: number = 5 * 60_000;
+const EXEMPLAR_WINDOW_SNAP_MS: number = 60_000;
+const HAS_EXEMPLARS_WINDOW_SNAP_MS: number = 5 * 60_000;
+const SPARKLINE_MAX_BATCH_SIZE: number = 50;
+
+interface ExemplarCacheEntry {
+  exemplars: Array<ExemplarPoint>;
+  expiresAt: number;
+}
+
+interface HasExemplarsCacheEntry {
+  hasExemplars: boolean;
+  expiresAt: number;
+}
+
+const inFlightExemplarFetches: Map<
+  string,
+  Promise<Array<ExemplarPoint>>
+> = new Map();
+const exemplarResultCache: Map<string, ExemplarCacheEntry> = new Map();
+const hasExemplarsCache: Map<string, HasExemplarsCacheEntry> = new Map();
+const inFlightHasExemplars: Map<
+  string,
+  Promise<Record<string, boolean> | null>
+> = new Map();
+
 /*
  * Authenticated and public reads hit different endpoints, so drop any
  * cached/in-flight aggregates whenever the public-dashboard context changes.
@@ -118,6 +155,10 @@ const aggregateResultCache: Map<string, AggregateCacheEntry> = new Map();
 onPublicDashboardContextChange(() => {
   inFlightAggregates.clear();
   aggregateResultCache.clear();
+  inFlightExemplarFetches.clear();
+  exemplarResultCache.clear();
+  hasExemplarsCache.clear();
+  inFlightHasExemplars.clear();
 });
 
 function buildAggregateCacheKey(aggregateBy: AggregateBy<Metric>): string {
@@ -202,11 +243,18 @@ async function fetchPublicAggregate(
   aggregateBy: AggregateBy<Metric>,
   context: PublicDashboardContext,
 ): Promise<AggregatedResult> {
+  /*
+   * In the viewer's zone, as AnalyticsModelAPI.aggregate sends every other
+   * aggregate: a public dashboard's day chart files each day's total under
+   * its own day too (issue #7277).
+   */
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
     await context.postJSON(
       `/metrics-aggregate/${context.dashboardId.toString()}`,
       {
-        aggregateBy: JSONFunctions.serialize(aggregateBy as any) as JSONObject,
+        aggregateBy: JSONFunctions.serialize(
+          AggregationIntervalUtil.withReaderTimezone(aggregateBy) as any,
+        ) as JSONObject,
       },
     );
 
@@ -237,6 +285,28 @@ async function fetchPublicMetricTypes(
     const metricType: MetricType = new MetricType();
     metricType.name = (rawMetricType["name"] as string) || "";
     metricType.unit = (rawMetricType["unit"] as string) || "";
+
+    /*
+     * Counter semantics, so a public dashboard's formulas read a count with
+     * no point in a step as 0 where the dashboard's own page does
+     * (MetricZeroFill). Absent from an older server: nothing is filled.
+     */
+    if (typeof rawMetricType["isMonotonic"] === "boolean") {
+      metricType.isMonotonic = rawMetricType["isMonotonic"] as boolean;
+    }
+
+    const aggregationTemporality: unknown =
+      rawMetricType["aggregationTemporality"];
+
+    if (
+      Object.values(AggregationTemporality).includes(
+        aggregationTemporality as AggregationTemporality,
+      )
+    ) {
+      metricType.aggregationTemporality =
+        aggregationTemporality as AggregationTemporality;
+    }
+
     return metricType;
   });
 }
@@ -323,6 +393,58 @@ export const sanitizeAttributeFilters: SanitizeAttributeFiltersFunction = (
 };
 
 export default class MetricUtil {
+  /*
+   * How a chart's formulas read a query with no point in a step
+   * (MetricZeroFill): from the metric types' counter semantics, over the
+   * steps the aggregate API cuts `startAndEndDate` into - or the pinned
+   * `aggregationInterval`'s - in the zone it cuts days in for this reader,
+   * as read now. Undefined with no window: nothing is filled.
+   */
+  public static getFormulaZeroFill(data: {
+    metricTypes: Array<MetricType>;
+    startAndEndDate: InBetween<Date> | null | undefined;
+    aggregationInterval?: AggregationInterval | undefined;
+    readAt?: Date | undefined;
+  }): MetricZeroFillOptions | undefined {
+    const startDate: Date | undefined = data.startAndEndDate?.startValue as
+      | Date
+      | undefined;
+    const endDate: Date | undefined = data.startAndEndDate?.endValue as
+      | Date
+      | undefined;
+
+    if (!startDate || !endDate) {
+      return undefined;
+    }
+
+    let timezone: ReturnType<typeof AggregationIntervalUtil.getReaderTimezone> =
+      undefined;
+
+    try {
+      timezone = AggregationIntervalUtil.getReaderTimezone({
+        startDate: startDate,
+        endDate: endDate,
+        aggregationInterval: data.aggregationInterval,
+      });
+    } catch {
+      // A window with no interval to read: its days, if any, are UTC's.
+    }
+
+    return MetricZeroFill.getOptions({
+      metricTypes: data.metricTypes.map((metricType: MetricType) => {
+        return {
+          name: metricType.name,
+          isMonotonic: metricType.isMonotonic,
+          aggregationTemporality: metricType.aggregationTemporality,
+        };
+      }),
+      window: { startDate: startDate, endDate: endDate },
+      aggregationInterval: data.aggregationInterval,
+      timezone: timezone,
+      readAt: data.readAt || OneUptimeDate.getCurrentDate(),
+    });
+  }
+
   public static async fetchResults(data: {
     metricViewData: MetricViewData;
     metricTypes?: Array<MetricType> | undefined;
@@ -453,6 +575,12 @@ export default class MetricUtil {
                     | Dictionary<DictionaryEntryValue>
                     | undefined,
                 ) as any,
+                /*
+                 * For the services the query names only (issue #6266),
+                 * as a Metrics monitor limited to them reads it. A query
+                 * that names none reads every service, as before.
+                 */
+                ...MetricQueryServices.getServiceQuery(queryConfig),
               },
               aggregationType:
                 (queryConfig.metricQueryData.filterData
@@ -503,8 +631,15 @@ export default class MetricUtil {
      */
     const metricTypes: Array<MetricType> =
       data.metricTypes ??
-      (await MetricUtil.loadAllMetricsTypes({ includeAttributes: false }))
-        .metricTypes;
+      (
+        await MetricUtil.loadAllMetricsTypes({
+          includeAttributes: false,
+          // The queries' own metrics, however they sort (#10691).
+          metricNames: MetricTypeSearch.getMetricNamesIn(
+            metricViewData.queryConfigs,
+          ),
+        })
+      ).metricTypes;
 
     const nativeUnitsByMetricName: Map<string, string> = new Map<
       string,
@@ -552,6 +687,23 @@ export default class MetricUtil {
     const formulaConfigs: Array<MetricFormulaConfigData> =
       metricViewData.formulaConfigs || [];
 
+    /*
+     * A query counting what happened (the Sum or Count of a counter or a
+     * histogram, as the metric types say) is 0 in a formula where it has
+     * no point, in a step that is over: a failure share draws 0% where
+     * nothing failed, as the monitor made from this chart reads it
+     * (MetricZeroFill). Its steps are the ones the aggregate API cut, in
+     * the zone it cut its days in.
+     */
+    const zeroFill: MetricZeroFillOptions | undefined =
+      formulaConfigs.length > 0
+        ? MetricUtil.getFormulaZeroFill({
+            metricTypes: metricTypes,
+            startAndEndDate: metricViewData.startAndEndDate,
+            aggregationInterval: data.aggregationInterval,
+          })
+        : undefined;
+
     for (let index: number = 0; index < formulaConfigs.length; index++) {
       const formulaConfig: MetricFormulaConfigData = formulaConfigs[index]!;
       const formula: string =
@@ -569,6 +721,7 @@ export default class MetricUtil {
             queryConfigs: metricViewData.queryConfigs,
             formulaConfigs: formulaConfigs.slice(0, index),
             results,
+            zeroFill,
           });
         results.push(formulaResult);
       } catch (err: unknown) {
@@ -608,11 +761,17 @@ export default class MetricUtil {
    * no group-by) MetricService routes the read to the per-host MV.
    * dedupedAggregate also makes the cache hot when the user clicks
    * a row and the explorer immediately re-issues the same query.
+   *
+   * Each name is read with Avg unless `getAggregationType` names another
+   * for it (a row whose series add up to its number, MetricRowScope).
    */
   public static async fetchSparklineAggregates(data: {
     metricNames: Array<string>;
     attributes?: Dictionary<DictionaryEntryValue> | undefined;
     startAndEndDate: InBetween<Date>;
+    getAggregationType?:
+      | ((metricName: string) => MetricsAggregationType)
+      | undefined;
   }): Promise<Map<string, AggregatedResult>> {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
     if (!projectId || data.metricNames.length === 0) {
@@ -625,36 +784,142 @@ export default class MetricUtil {
     const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
       sanitizeAttributeFilters(data.attributes);
 
-    const results: Array<[string, AggregatedResult]> = await Promise.all(
-      data.metricNames.map(
-        async (name: string): Promise<[string, AggregatedResult]> => {
-          try {
-            const result: AggregatedResult = await dedupedAggregate({
-              query: {
-                projectId,
-                time: data.startAndEndDate,
-                name,
-                ...(sanitizedAttributes
-                  ? { attributes: sanitizedAttributes as any }
-                  : {}),
-              },
-              aggregationType: MetricsAggregationType.Avg,
-              aggregateColumnName: "value",
-              aggregationTimestampColumnName: "time",
-              startTimestamp,
-              endTimestamp,
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-            } as AggregateBy<Metric>);
-            return [name, result];
-          } catch {
-            return [name, { data: [] }];
-          }
-        },
+    /*
+     * Group unique metric names by their aggregation type so a page of 25-100
+     * sparklines fires 1 (or at most a couple) grouped ClickHouse queries
+     * (`name IN (...) GROUP BY time, name` on MetricItemAggMV1m / entity MV)
+     * instead of 25-100 parallel HTTP requests.
+     */
+    const uniqueNames: Array<string> = Array.from(new Set(data.metricNames));
+    const namesByAggregation: Map<
+      MetricsAggregationType,
+      Array<string>
+    > = new Map();
+
+    for (const name of uniqueNames) {
+      const aggType: MetricsAggregationType = data.getAggregationType
+        ? data.getAggregationType(name)
+        : MetricsAggregationType.Avg;
+      const bucket: Array<string> = namesByAggregation.get(aggType) || [];
+      bucket.push(name);
+      namesByAggregation.set(aggType, bucket);
+    }
+
+    /*
+     * Size each batch so `chunk.length * bucketsPerMetric <= LIMIT_PER_PROJECT`
+     * (never saturating the 10,000-row result cap on wide windows).
+     */
+    const interval: AggregationInterval =
+      AggregationIntervalUtil.getAggregationIntervalForWindow({
+        startDate: startTimestamp,
+        endDate: endTimestamp,
+      });
+    const intervalMs: number =
+      AggregationIntervalUtil.getAggregationIntervalMs(interval) || 60_000;
+    const windowMs: number = Math.max(
+      0,
+      endTimestamp.getTime() - startTimestamp.getTime(),
+    );
+    const estimatedBucketsPerMetric: number = Math.max(
+      1,
+      Math.ceil(windowMs / intervalMs) + 2,
+    );
+    const batchSize: number = Math.max(
+      1,
+      Math.min(
+        SPARKLINE_MAX_BATCH_SIZE,
+        Math.floor(LIMIT_PER_PROJECT / estimatedBucketsPerMetric),
       ),
     );
 
-    return new Map(results);
+    const resultMap: Map<string, AggregatedResult> = new Map();
+    const batchTasks: Array<Promise<void>> = [];
+
+    for (const [aggregationType, names] of namesByAggregation.entries()) {
+      for (let i: number = 0; i < names.length; i += batchSize) {
+        const chunk: Array<string> = names.slice(i, i + batchSize);
+
+        batchTasks.push(
+          (async (): Promise<void> => {
+            if (chunk.length === 1) {
+              const singleName: string = chunk[0]!;
+              try {
+                const result: AggregatedResult = await dedupedAggregate({
+                  query: {
+                    projectId,
+                    time: data.startAndEndDate,
+                    name: singleName,
+                    ...(sanitizedAttributes
+                      ? { attributes: sanitizedAttributes as any }
+                      : {}),
+                  },
+                  aggregationType,
+                  aggregateColumnName: "value",
+                  aggregationTimestampColumnName: "time",
+                  startTimestamp,
+                  endTimestamp,
+                  limit: LIMIT_PER_PROJECT,
+                  skip: 0,
+                } as AggregateBy<Metric>);
+                resultMap.set(singleName, result);
+              } catch {
+                resultMap.set(singleName, { data: [] });
+              }
+              return;
+            }
+
+            try {
+              const batchedResult: AggregatedResult = await dedupedAggregate({
+                query: {
+                  projectId,
+                  time: data.startAndEndDate,
+                  name: new Includes(chunk),
+                  ...(sanitizedAttributes
+                    ? { attributes: sanitizedAttributes as any }
+                    : {}),
+                },
+                groupBy: {
+                  name: true,
+                } as any,
+                aggregationType,
+                aggregateColumnName: "value",
+                aggregationTimestampColumnName: "time",
+                startTimestamp,
+                endTimestamp,
+                limit: LIMIT_PER_PROJECT,
+                skip: 0,
+              } as AggregateBy<Metric>);
+
+              const rowsByName: Map<string, Array<AggregatedModel>> = new Map();
+              for (const name of chunk) {
+                rowsByName.set(name, []);
+              }
+              for (const row of batchedResult.data || []) {
+                const rowName: string =
+                  typeof row["name"] === "string"
+                    ? (row["name"] as string)
+                    : "";
+                const targetRows: Array<AggregatedModel> | undefined =
+                  rowsByName.get(rowName);
+                if (targetRows) {
+                  targetRows.push(row);
+                }
+              }
+              for (const name of chunk) {
+                resultMap.set(name, { data: rowsByName.get(name) || [] });
+              }
+            } catch {
+              for (const name of chunk) {
+                resultMap.set(name, { data: [] });
+              }
+            }
+          })(),
+        );
+      }
+    }
+
+    await Promise.all(batchTasks);
+    return resultMap;
   }
 
   /**
@@ -739,6 +1004,150 @@ export default class MetricUtil {
     );
   }
 
+  public static clearExemplarCache(): void {
+    inFlightExemplarFetches.clear();
+    exemplarResultCache.clear();
+    hasExemplarsCache.clear();
+    inFlightHasExemplars.clear();
+  }
+
+  /**
+   * Cheap, batched check reporting which of `metricNames` have at least one
+   * exemplar in the window. Cached for 5 minutes per (project, metric,
+   * serviceIds, snapped 5m window) so metrics without exemplars never trigger
+   * raw `MetricItemV3` exemplar scans on chart mount or auto-refresh.
+   * Returns `null` when the check fails so callers degrade gracefully.
+   */
+  public static async checkMetricsHaveExemplars(data: {
+    metricNames: Array<string>;
+    startAndEndDate: InBetween<Date>;
+    serviceIds?: Array<string> | undefined;
+  }): Promise<Record<string, boolean> | null> {
+    if (getPublicDashboardContext()) {
+      return {};
+    }
+
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    if (!projectId || data.metricNames.length === 0) {
+      return {};
+    }
+
+    const uniqueNames: Array<string> = Array.from(
+      new Set(
+        data.metricNames.filter((name: string): boolean => {
+          return Boolean(name);
+        }),
+      ),
+    );
+    if (uniqueNames.length === 0) {
+      return {};
+    }
+
+    const startDate: Date = data.startAndEndDate.startValue as Date;
+    const endDate: Date = data.startAndEndDate.endValue as Date;
+    const snappedStart: number =
+      Math.floor(startDate.getTime() / HAS_EXEMPLARS_WINDOW_SNAP_MS) *
+      HAS_EXEMPLARS_WINDOW_SNAP_MS;
+    const snappedEnd: number =
+      Math.floor(endDate.getTime() / HAS_EXEMPLARS_WINDOW_SNAP_MS) *
+      HAS_EXEMPLARS_WINDOW_SNAP_MS;
+    const sortedServices: string =
+      data.serviceIds && data.serviceIds.length > 0
+        ? data.serviceIds.slice().sort().join(",")
+        : "";
+    const scopePrefix: string = `${projectId.toString()}|${sortedServices}|${snappedStart}|${snappedEnd}`;
+
+    const now: number = Date.now();
+    const result: Record<string, boolean> = {};
+    const missing: Array<string> = [];
+
+    for (const name of uniqueNames) {
+      const cached: HasExemplarsCacheEntry | undefined = hasExemplarsCache.get(
+        `${scopePrefix}|${name}`,
+      );
+      if (cached && cached.expiresAt > now) {
+        result[name] = cached.hasExemplars;
+      } else {
+        missing.push(name);
+      }
+    }
+
+    if (missing.length === 0) {
+      return result;
+    }
+
+    const flightKey: string = `${scopePrefix}|${missing.slice().sort().join("\n")}`;
+    const existing: Promise<Record<string, boolean> | null> | undefined =
+      inFlightHasExemplars.get(flightKey);
+
+    const fetchedPromise: Promise<Record<string, boolean> | null> =
+      existing ||
+      (async (): Promise<Record<string, boolean> | null> => {
+        try {
+          const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.post<JSONObject>({
+              url: URL.fromString(APP_API_URL.toString()).addRoute(
+                "/telemetry/metrics/has-exemplars",
+              ),
+              data: {
+                metricNames: missing,
+                startTime: startDate.toISOString(),
+                endTime: endDate.toISOString(),
+                ...(data.serviceIds && data.serviceIds.length > 0
+                  ? { serviceIds: data.serviceIds }
+                  : {}),
+              },
+              headers: ModelAPI.getCommonHeaders(),
+            });
+
+          if (response instanceof HTTPErrorResponse) {
+            return null;
+          }
+
+          const rawMap: unknown = (response.data as JSONObject)?.[
+            "hasExemplars"
+          ];
+          if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) {
+            return null;
+          }
+          const map: Record<string, boolean> = rawMap as Record<
+            string,
+            boolean
+          >;
+
+          const expiresAt: number = Date.now() + EXEMPLAR_NEGATIVE_CACHE_TTL_MS;
+          for (const name of missing) {
+            const hasAny: boolean = map[name] === true;
+            hasExemplarsCache.set(`${scopePrefix}|${name}`, {
+              hasExemplars: hasAny,
+              expiresAt,
+            });
+          }
+
+          return map;
+        } catch {
+          return null;
+        } finally {
+          inFlightHasExemplars.delete(flightKey);
+        }
+      })();
+
+    if (!existing) {
+      inFlightHasExemplars.set(flightKey, fetchedPromise);
+    }
+
+    const fetched: Record<string, boolean> | null = await fetchedPromise;
+    if (!fetched) {
+      return null;
+    }
+
+    for (const name of missing) {
+      result[name] = fetched[name] === true;
+    }
+
+    return result;
+  }
+
   /**
    * Fetch exemplar data points for a metric - these are raw metric rows
    * that have an associated traceId from OTLP exemplars. Scoped to the
@@ -750,6 +1159,8 @@ export default class MetricUtil {
     metricName: string;
     startAndEndDate: InBetween<Date>;
     attributes?: Dictionary<DictionaryEntryValue> | undefined;
+    // The services the calling query reads for; none: every service.
+    serviceIds?: Array<string> | undefined;
   }): Promise<Array<ExemplarPoint>> {
     if (getPublicDashboardContext()) {
       /*
@@ -760,74 +1171,137 @@ export default class MetricUtil {
       return [];
     }
 
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    if (!projectId) {
+      return [];
+    }
+
     const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
       sanitizeAttributeFilters(data.attributes);
 
-    try {
-      const result: ListResult<Metric> = await AnalyticsModelAPI.getList({
-        modelType: Metric,
-        query: {
-          projectId: ProjectUtil.getCurrentProjectId()!,
-          name: data.metricName,
-          time: data.startAndEndDate,
-          /*
-           * Only rows that actually carry an exemplar. NotEqual('')
-           * excludes both NULL and '' under ClickHouse comparison
-           * semantics and survives the client→server JSON revival —
-           * unlike NotNull, which the analytics statement generator has
-           * no scalar branch for.
-           */
-          traceId: new NotEqual<string>(""),
-          ...(sanitizedAttributes
-            ? { attributes: sanitizedAttributes as any }
-            : {}),
-        } as any,
-        select: {
-          time: true,
-          value: true,
-          traceId: true,
-          spanId: true,
-        } as any,
-        sort: {
-          time: SortOrder.Descending,
-        } as any,
-        limit: 50, // Limit exemplar dots to keep charts readable
-        skip: 0,
-      });
+    const startDate: Date = data.startAndEndDate.startValue as Date;
+    const endDate: Date = data.startAndEndDate.endValue as Date;
+    const snappedStart: number =
+      Math.floor(startDate.getTime() / EXEMPLAR_WINDOW_SNAP_MS) *
+      EXEMPLAR_WINDOW_SNAP_MS;
+    const snappedEnd: number =
+      Math.floor(endDate.getTime() / EXEMPLAR_WINDOW_SNAP_MS) *
+      EXEMPLAR_WINDOW_SNAP_MS;
+    const sortedServices: string =
+      data.serviceIds && data.serviceIds.length > 0
+        ? data.serviceIds.slice().sort().join(",")
+        : "";
+    const attrKey: string =
+      MetricUtil.serializeAttributeFiltersForKey(sanitizedAttributes);
+    const cacheKey: string = `${projectId.toString()}|${data.metricName}|${attrKey}|${sortedServices}|${snappedStart}|${snappedEnd}`;
 
-      const exemplars: Array<ExemplarPoint> = [];
-
-      for (const metric of result.data) {
-        const traceId: string | undefined = metric.traceId;
-
-        if (!traceId) {
-          continue;
-        }
-
-        const time: Date | undefined = metric.time;
-        const value: number | undefined = metric.value;
-
-        if (!time || value === undefined || value === null) {
-          continue;
-        }
-
-        exemplars.push({
-          x: time,
-          y: value,
-          traceId: traceId,
-          spanId: metric.spanId || undefined,
-        });
-      }
-
-      return exemplars;
-    } catch {
-      // Exemplar fetching is best-effort, don't break the main chart
-      return [];
+    const cached: ExemplarCacheEntry | undefined =
+      exemplarResultCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.exemplars;
     }
+
+    const inFlight: Promise<Array<ExemplarPoint>> | undefined =
+      inFlightExemplarFetches.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const requestPromise: Promise<Array<ExemplarPoint>> = (async (): Promise<
+      Array<ExemplarPoint>
+    > => {
+      try {
+        const result: ListResult<Metric> = await AnalyticsModelAPI.getList({
+          modelType: Metric,
+          query: {
+            projectId,
+            name: data.metricName,
+            time: data.startAndEndDate,
+            /*
+             * Only rows that actually carry an exemplar. NotEqual('')
+             * excludes both NULL and '' under ClickHouse comparison
+             * semantics and survives the client→server JSON revival —
+             * unlike NotNull, which the analytics statement generator has
+             * no scalar branch for.
+             */
+            traceId: new NotEqual<string>(""),
+            ...(sanitizedAttributes
+              ? { attributes: sanitizedAttributes as any }
+              : {}),
+            ...(data.serviceIds && data.serviceIds.length > 0
+              ? { primaryEntityId: new Includes(data.serviceIds) }
+              : {}),
+          } as any,
+          select: {
+            time: true,
+            value: true,
+            traceId: true,
+            spanId: true,
+          } as any,
+          sort: {
+            time: SortOrder.Descending,
+          } as any,
+          limit: 50, // Limit exemplar dots to keep charts readable
+          skip: 0,
+        });
+
+        const exemplars: Array<ExemplarPoint> = [];
+
+        for (const metric of result.data) {
+          const traceId: string | undefined = metric.traceId;
+
+          if (!traceId) {
+            continue;
+          }
+
+          const time: Date | undefined = metric.time;
+          const value: number | undefined = metric.value;
+
+          if (!time || value === undefined || value === null) {
+            continue;
+          }
+
+          exemplars.push({
+            x: time,
+            y: value,
+            traceId: traceId,
+            spanId: metric.spanId || undefined,
+          });
+        }
+
+        exemplarResultCache.set(cacheKey, {
+          exemplars,
+          expiresAt:
+            Date.now() +
+            (exemplars.length === 0
+              ? EXEMPLAR_NEGATIVE_CACHE_TTL_MS
+              : EXEMPLAR_POSITIVE_CACHE_TTL_MS),
+        });
+
+        return exemplars;
+      } catch {
+        // Exemplar fetching is best-effort, don't break the main chart
+        return [];
+      } finally {
+        inFlightExemplarFetches.delete(cacheKey);
+      }
+    })();
+
+    inFlightExemplarFetches.set(cacheKey, requestPromise);
+    return requestPromise;
   }
 
   public static async loadAllMetricsTypes(options?: {
     includeAttributes?: boolean;
+    /*
+     * The metrics the page's queries chart: read by their names, wherever
+     * they sort, and added to the list (#10691). The list is the project's
+     * first 10,000 by name, and a charted metric past them had no unit and
+     * no kind of counter. A page still reading what it charts (a
+     * dashboard's widgets) hands the names as they will come: the list is
+     * read meanwhile.
+     */
+    metricNames?: Array<string> | Promise<Array<string>> | undefined;
   }): Promise<{
     metricTypes: Array<MetricType>;
     telemetryAttributes: Array<string>;
@@ -851,30 +1325,59 @@ export default class MetricUtil {
       };
     }
 
-    const metrics: ListResult<MetricType> = await ModelAPI.getList({
-      modelType: MetricType,
-      select: {
-        name: true,
-        unit: true,
-        /*
-         * Counter semantics (denormalized at ingest) — lets the query
-         * editor suggest the per-second rate transform for cumulative
-         * monotonic counters.
-         */
-        isMonotonic: true,
-        aggregationTemporality: true,
-      },
-      query: {
-        projectId: ProjectUtil.getCurrentProjectId()!,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      sort: {
-        name: SortOrder.Ascending,
-      },
-    });
+    const [metrics, metricNames]: [ListResult<MetricType>, Array<string>] =
+      await Promise.all([
+        ModelAPI.getList({
+          modelType: MetricType,
+          select: {
+            name: true,
+            unit: true,
+            /*
+             * Counter semantics (denormalized at ingest) — lets the query
+             * editor suggest the per-second rate transform for cumulative
+             * monotonic counters.
+             */
+            isMonotonic: true,
+            aggregationTemporality: true,
+          },
+          query: {
+            projectId: ProjectUtil.getCurrentProjectId()!,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          sort: {
+            name: SortOrder.Ascending,
+          },
+        }),
+        Promise.resolve(options?.metricNames || []).catch((): Array<string> => {
+          // What the page charts could not be read: it charts nothing.
+          return [];
+        }),
+      ]);
 
-    const metricTypes: Array<MetricType> = metrics.data;
+    let metricTypes: Array<MetricType> = metrics.data;
+
+    const listed: Set<string> = new Set<string>(
+      metricTypes.map((metricType: MetricType): string => {
+        return metricType.name || "";
+      }),
+    );
+    const unlisted: Array<string> = metricNames.filter(
+      (name: string): boolean => {
+        return Boolean(name) && !listed.has(name);
+      },
+    );
+
+    if (unlisted.length > 0) {
+      try {
+        metricTypes = MetricTypeSearch.merge(
+          metricTypes,
+          await MetricTypeSearch.readByNames(unlisted),
+        );
+      } catch {
+        // Unknown still: the queries chart them without a unit.
+      }
+    }
 
     let telemetryAttributes: Array<string> = [];
     let telemetryAttributesError: string | undefined;
@@ -923,6 +1426,12 @@ export default class MetricUtil {
     metricName?: string | undefined;
     searchText?: string | undefined;
     /*
+     * Only the values on one kind of resource's telemetry: a template's Host
+     * variable offers hosts, never a Docker host's or a pod's name
+     * (DashboardResourceScope, issue #11258).
+     */
+    resourceScope?: DashboardResourceScope | undefined;
+    /*
      * The time range on screen: the values offered are those of the data
      * points in it (issue #4708). Without it, the last day.
      */
@@ -939,6 +1448,7 @@ export default class MetricUtil {
           ...(data.searchText && data.searchText.trim().length > 0
             ? { searchText: data.searchText.trim() }
             : {}),
+          ...(data.resourceScope ? { resourceScope: data.resourceScope } : {}),
           ...getLookupWindowBody(data.timeRange),
         },
         headers: {

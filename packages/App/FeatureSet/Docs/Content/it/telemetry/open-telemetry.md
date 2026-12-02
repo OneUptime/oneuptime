@@ -1,6 +1,6 @@
 # OpenTelemetry
 
-OneUptime acquisisce log, metriche e tracce tramite l'OpenTelemetry Protocol (OTLP). Punta qualsiasi SDK OpenTelemetry, o un OpenTelemetry Collector, verso OneUptime con una chiave di acquisizione, e i tuoi dati compaiono in **Registri**, **Tracce**, **Metriche** ed **Eccezioni**. Questa pagina fa inviare dati a un servizio in pochi minuti, poi descrive gli endpoint, i limiti e gli errori che ti servono in produzione.
+OneUptime acquisisce log, metriche e tracce tramite l'OpenTelemetry Protocol (OTLP). Punta qualsiasi SDK OpenTelemetry, o un OpenTelemetry Collector, verso OneUptime con una chiave di acquisizione, e i tuoi dati compaiono in **Log**, **Tracce**, **Metriche** ed **Eccezioni**. Questa pagina fa inviare dati a un servizio in pochi minuti, poi descrive gli endpoint, i limiti e gli errori che ti servono in produzione.
 
 :::cards
 - [Avvio rapido](#avvio-rapido): Crea una chiave, imposta quattro variabili d'ambiente e aggiungi l'SDK.
@@ -23,7 +23,7 @@ flowchart TB
     sdk -->|"OTLP"| collector
     sdk -->|"OTLP + chiave di acquisizione"| ingest["Acquisizione OneUptime"]
     collector -->|"OTLP + chiave di acquisizione"| ingest
-    ingest --> logs["Registri"]
+    ingest --> logs["Log"]
     ingest --> traces["Tracce"]
     ingest --> metrics["Metriche"]
     logs --> exceptions["Eccezioni"]
@@ -36,7 +36,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- Un progetto OneUptime in cui puoi creare chiavi di acquisizione: possono farlo i proprietari e gli amministratori del progetto, e chiunque abbia il permesso **Create Telemetry Ingestion Key**.
+- Un progetto OneUptime in cui puoi creare chiavi di acquisizione: possono farlo i Proprietari del progetto e gli Amministratori del progetto, e chiunque abbia il permesso Create Ingestion Key.
 - Un'applicazione a cui puoi aggiungere un SDK OpenTelemetry, oppure un OpenTelemetry Collector.
 - HTTPS in uscita (porta 443) dalla tua applicazione o dal collector verso `oneuptime.com`, o verso il tuo host OneUptime.
 
@@ -50,9 +50,9 @@ flowchart TB
 
 1. Vai a **Prodotti → Impostazioni del progetto**.
 2. Nel menu laterale apri **Telemetria e APM** e seleziona **Chiavi di acquisizione**.
-3. Fai clic su **Crea chiave di ingestione**. La finestra compila un nome e sceglie il tipo di chiave **Server**, quello con cui invia un'applicazione o un collector. Rinominala se vuoi, poi fai clic su **Crea chiave di ingestione**.
+3. Fai clic su **Crea chiave di acquisizione**. La finestra compila un nome e sceglie il tipo di chiave **Server**, quello con cui invia un'applicazione o un collector. Rinominala se vuoi, poi fai clic su **Crea chiave di acquisizione**.
 
-![La pagina delle chiavi di acquisizione della telemetria nelle impostazioni del progetto](/docs/static/images/TelemetryIngestionKeys.png)
+![L'elenco «Chiavi di acquisizione», con «Crea chiave di acquisizione» evidenziato](screen:ingestion-keys)
 
 La nuova chiave si apre nella sua pagina. Copia la sua **Chiave segreta**: è il token che invii come `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Usi un framework? Le [guide di integrazione](https://oneuptime.com/integrations)
 Installa l'SDK, le strumentazioni automatiche e gli exporter OTLP/HTTP:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Crea l'SDK in un file a parte:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -244,7 +246,7 @@ curl -i -H "x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY" \
 
 Una chiave valida restituisce `200` con `"valid": true`. Qualsiasi altra cosa restituisce `401` con un messaggio che dice cosa non va: sconosciuta, disattivata o scaduta.
 
-Poi avvia la tua app e usala per un minuto. Apri **Prodotti → Servizi**: il tuo servizio è elencato con il nome impostato in `OTEL_SERVICE_NAME`, con i suoi log, tracce, metriche ed eccezioni. **Prodotti → Registri**, **Prodotti → Tracce** e **Prodotti → Metriche** mostrano gli stessi dati per tutti i servizi.
+Poi avvia la tua app e usala per un minuto. Apri **Prodotti → Servizi**: il tuo servizio è elencato con il nome impostato in `OTEL_SERVICE_NAME`, con i suoi log, tracce, metriche ed eccezioni. **Prodotti → Log**, **Prodotti → Tracce** e **Prodotti → Metriche** mostrano gli stessi dati per tutti i servizi.
 :::
 
 :::details Inviare un log di prova senza SDK
@@ -271,7 +273,7 @@ curl -i https://oneuptime.com/otlp/v1/logs \
   }'
 ```
 
-Un `200` significa che il log è stato accettato. Compare in **Prodotti → Registri** entro pochi secondi, nel servizio `my-service`.
+Un `200` significa che il log è stato accettato. Compare in **Prodotti → Log** entro pochi secondi, nel servizio `my-service`.
 :::
 
 ## Inviare tramite un OpenTelemetry Collector
@@ -365,7 +367,7 @@ Su HTTP, ogni segnale ha il proprio percorso sotto l'endpoint. Gli SDK e il coll
 | Log | `https://oneuptime.com/otlp/v1/logs` |
 | Profili | `https://oneuptime.com/otlp/v1/profiles` |
 
-Per la profilazione continua, la maggior parte dei profiler invia invece all'endpoint compatibile con Pyroscope: vedi [Profilazione continua](/docs/telemetry/profiles). Un collector che esporta profili OTLP deve impostare il `profiles_endpoint` dell'exporter su `https://oneuptime.com/otlp/v1/profiles`, perché per impostazione predefinita invia i profili a un percorso di sviluppo che OneUptime non serve.
+Per la profilazione continua, la maggior parte dei profiler invia invece all'endpoint compatibile con Pyroscope: vedi [Profili](/docs/telemetry/profiles). Un collector che esporta profili OTLP deve impostare il `profiles_endpoint` dell'exporter su `https://oneuptime.com/otlp/v1/profiles`, perché per impostazione predefinita invia i profili a un percorso di sviluppo che OneUptime non serve.
 
 ### OTLP su gRPC
 
@@ -373,7 +375,7 @@ OneUptime serve OTLP/gRPC sullo stesso host dell'app web, sulla porta 443 tramit
 
 In un'installazione self-hosted, gRPC raggiunge OneUptime solo tramite HTTPS: una connessione HTTP in chiaro (h2c) viene rifiutata. Se la tua istanza è servita in HTTP semplice, usa OTLP/HTTP.
 
-Due impostazioni di una chiave valgono solo per OTLP/HTTP: il suo **Requests Per Minute Limit** e il suo **Nome del servizio fissato**. I dati inviati tramite gRPC mantengono il `service.name` con cui sono stati inviati e non vengono contati nel limite.
+Due impostazioni di una chiave valgono solo per OTLP/HTTP: il suo **Limite di richieste al minuto** e il suo **Nome del servizio fissato**. I dati inviati tramite gRPC mantengono il `service.name` con cui sono stati inviati e non vengono contati nel limite.
 
 ### Risposte
 
@@ -387,7 +389,7 @@ OneUptime risponde a un'esportazione non appena i dati sono in coda, e i dati co
 | `413` | — | La richiesta supera il limite di dimensione. | Invia batch più piccoli. |
 | `415` | — | `Content-Encoding` non supportato. | Usa `gzip`, `deflate` o `zstd`, oppure nessuna compressione. |
 | `422` | `PERMISSION_DENIED` | La chiave è disattivata, oppure è una chiave Browser usata fuori dalle sue origini consentite. | Riattiva la chiave, oppure invia con una chiave Server. |
-| `429` | — | È stato raggiunto il **Requests Per Minute Limit** della chiave. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Alza il limite se succede spesso. |
+| `429` | `RESOURCE_EXHAUSTED` | È stato raggiunto il **Limite di richieste al minuto** della chiave. | All'inizio niente: gli exporter riprovano dopo il tempo indicato da `Retry-After`. Alza il limite se succede spesso. |
 | `503` | `UNAVAILABLE` | OneUptime si sta avviando, oppure la coda di acquisizione non è disponibile. | Niente: gli exporter OTLP ripetono da soli dopo un `503`. |
 
 `401`, `402`, `413`, `415` e `422` sono errori permanenti per gli exporter OTLP: l'exporter scarta il batch e registra l'errore invece di riprovare.
@@ -407,8 +409,8 @@ La pagina di ogni chiave, in **Impostazioni del progetto → Telemetria e APM �
 | **Nome del servizio fissato** | Se impostato, sostituisce `service.name` su tutto ciò che viene inviato con questa chiave tramite OTLP/HTTP. |
 | **Abilitato** | Disattivalo per smettere subito di accettare i dati inviati con la chiave, senza eliminarla. |
 | **Scade il** | Dopo questa data la chiave viene rifiutata. Vuoto significa che non scade mai. |
-| **Requests Per Minute Limit** | Il numero massimo di richieste OTLP/HTTP al minuto accettate con la chiave, considerando tutti i client che la usano. Vuoto significa nessun limite su una chiave Server e 6.000 su una chiave Browser. |
-| **Last Used At** | Quando sono stati accettati per l'ultima volta dei dati con la chiave. Usalo per trovare le chiavi che puoi ruotare o eliminare senza rischi. |
+| **Limite di richieste al minuto** | Il numero massimo di richieste OTLP/HTTP al minuto accettate con la chiave, considerando tutti i client che la usano. Vuoto significa nessun limite su una chiave Server e 6.000 su una chiave Browser. |
+| **Ultimo utilizzo il** | Quando sono stati accettati per l'ultima volta dei dati con la chiave. Usalo per trovare le chiavi che puoi ruotare o eliminare senza rischi. |
 
 **Reimposta la chiave segreta** nella pagina della chiave sostituisce il segreto. Ogni applicazione e ogni collector che invia con quello vecchio viene rifiutato finché non lo aggiorni. Per le chiavi del browser, come ruotare una chiave in sicurezza e cosa significa ogni rifiuto, vedi [Chiavi di acquisizione](/docs/telemetry/ingestion-keys).
 
@@ -422,13 +424,13 @@ Tutto ciò che è in questa pagina funziona allo stesso modo con la tua installa
 
 ## Eccezioni dai log
 
-OneUptime trova le eccezioni nei tuoi **registri** e le riunisce nella stessa vista **Eccezioni** alimentata dagli errori delle tracce. Ogni log appartiene già a un servizio o a un host, quindi l'eccezione viene attribuita a esso. Le eccezioni dei log e delle tracce condividono il raggruppamento per impronta, così un errore segnalato sia da una traccia sia da un log diventa un unico problema.
+OneUptime trova le eccezioni nei tuoi **log** e le riunisce nella stessa vista **Eccezioni** alimentata dagli errori delle tracce. Ogni log appartiene già a un servizio o a un host, quindi l'eccezione viene attribuita a esso. Le eccezioni dei log e delle tracce condividono il raggruppamento per impronta, così un errore segnalato sia da una traccia sia da un log diventa un unico problema.
 
 Un log diventa un'eccezione in due modi:
 
 | Rilevamento | Log a cui si applica | Come funziona |
 | --- | --- | --- |
-| **Attributi di eccezione** (consigliato) | Qualsiasi log | Un record di log con l'attributo OpenTelemetry `exception.type`, `exception.message` o `exception.stacktrace` diventa direttamente un'eccezione. La maggior parte delle integrazioni di logging li imposta quando registri un'eccezione: gli appender di Logback e Log4j, Serilog, la strumentazione del logging di Python. È preciso e funziona in ogni linguaggio. |
+| **Attributi di eccezione** (consigliato) | Qualsiasi log | Un record di log con l'attributo OpenTelemetry `exception.type`, `exception.message` o `exception.stacktrace` diventa direttamente un'eccezione. La maggior parte delle integrazioni di logging li imposta quando log un'eccezione: gli appender di Logback e Log4j, Serilog, la strumentazione del logging di Python. È preciso e funziona in ogni linguaggio. |
 | **Stack trace nel corpo** | Log di errore e fatali che non hanno un ID di traccia e un ID di span | OneUptime analizza i primi 16 KB del corpo cercando uno stack trace JavaScript, Python, Java, Go, Ruby, C#/.NET o PHP, e ne ricava tipo, messaggio e frame. Un log scritto all'interno di uno span viene saltato, perché è lo span stesso a segnalare l'eccezione. |
 
 L'analisi del corpo è adatta ai log in testo semplice come stdout grezzo, journald o syslog letti da un collector. Uno stack trace su più righe deve arrivare come un unico record di log, quindi attiva la ricomposizione multiriga nel collector: vedi la guida [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).

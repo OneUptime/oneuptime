@@ -7,7 +7,7 @@ import React, {
   ReactNode,
 } from "react";
 import { getTokens } from "../storage/keychain";
-import { hasServerUrl } from "../storage/serverUrl";
+import { getServerUrl } from "../storage/serverUrl";
 import {
   login as apiLogin,
   logout as apiLogout,
@@ -18,7 +18,9 @@ import {
   TwoFactorMethod,
 } from "../api/auth";
 import { setOnAuthFailure } from "../api/client";
-import { queryClient } from "../api/queryClient";
+import type { SessionEndReason } from "../auth/sessionEnded";
+import { clearPersistedQueryCache } from "../api/queryClient";
+import { clearOfflineMutationQueue } from "../api/offlineMutationQueue";
 import { unregisterPushToken } from "./pushTokenUtils";
 import {
   clearAllSsoTokens,
@@ -41,6 +43,13 @@ import {
   discardPasskeySession,
   PasskeySignInOptions,
 } from "../passkeys/signIn";
+import {
+  enrolPasskey as runPasskeyEnrolment,
+  PasskeyEnrolmentOptions,
+  PasskeyEnrolmentOutcome,
+} from "../passkeys/enrol";
+import { isPasskeyEnrolmentAvailable } from "../passkeys/enrolment";
+import { Platform } from "react-native";
 
 /**
  * A password step that succeeded and is waiting on a second factor.
@@ -71,6 +80,13 @@ export interface PendingTwoFactor {
   enrolment?: {
     twoFactorAuthId: string;
     twoFactorOtpUrl: string;
+    /*
+     * Whether a passkey is offered beside the authenticator app (#9817):
+     * the server offers one, it is reached over HTTPS, and this phone's
+     * browser makes passkeys (passkeys/enrolment). Decided once, at the
+     * password step, where the server's address is at hand.
+     */
+    canEnrolPasskey: boolean;
   };
 }
 
@@ -80,12 +96,26 @@ interface AuthContextValue {
   needsServerUrl: boolean;
   user: LoginResponse["user"] | null;
   login: (email: string, password: string) => Promise<LoginResponse>;
+  /*
+   * Sign in with a passkey, in the phone's browser. `keepsPendingSignIn`:
+   * started from a password's second step (#9817), whose challenge stays
+   * until the passkey has signed the person in - so a canceled passkey
+   * leaves them on the challenge they were on.
+   */
   loginWithPasskey: (
-    options: PasskeySignInOptions,
+    options: PasskeySignInOptions & { keepsPendingSignIn?: boolean },
   ) => Promise<LoginResponse | null>;
   logout: () => Promise<void>;
   setNeedsServerUrl: (value: boolean) => void;
   setIsAuthenticated: (value: boolean) => void;
+
+  /*
+   * Why the server ended the last session, when it said why: its length or
+   * its idle timeout (auth/sessionEnded, issue #8381). The sign-in screen
+   * says it above the form. Null after any other end - a sign-out, a
+   * session signed out elsewhere - and from the next sign-in on.
+   */
+  sessionEndReason: SessionEndReason | null;
 
   /* The challenge in flight, or null when there is not one. */
   pendingTwoFactor: PendingTwoFactor | null;
@@ -121,6 +151,17 @@ interface AuthContextValue {
   verifyTotpEnrolment: (data: { code: string }) => Promise<LoginResponse>;
 
   /*
+   * Finish that setup with a passkey instead (#9817, passkeys/enrol): in the
+   * phone's browser, then saved with the password the challenge holds. On
+   * "enrolled" the session is stored and the second step settled as the
+   * authenticator app's is; "unsupported" means this browser cannot make
+   * one, and the authenticator app is the way.
+   */
+  enrolPasskey: (
+    options: PasskeyEnrolmentOptions,
+  ) => Promise<PasskeyEnrolmentOutcome>;
+
+  /*
    * Finish a login that was held back for one more screen -- the codes the
    * enrolment minted, or the offer to mint some. Kept separate from the verify
    * calls because the SESSION already exists by then: the tokens are stored
@@ -134,6 +175,31 @@ interface AuthContextValue {
 const AuthContext: React.Context<AuthContextValue | undefined> = createContext<
   AuthContextValue | undefined
 >(undefined);
+
+/*
+ * Whether a required setup may offer a passkey beside the authenticator app
+ * (#9817): the server offers one, it is reached over HTTPS, and this phone's
+ * browser makes passkeys. A nicety, never a reason a sign-in fails: anything
+ * that cannot be read is no offer, and the authenticator app is there.
+ */
+async function readCanEnrolPasskey(response: LoginResponse): Promise<boolean> {
+  if (
+    !response.twoFactorEnrolmentRequired ||
+    response.passkeyEnrolmentOffered !== true
+  ) {
+    return false;
+  }
+
+  try {
+    return isPasskeyEnrolmentAvailable({
+      isOfferedByServer: true,
+      serverUrl: await getServerUrl(),
+      platform: { os: Platform.OS, version: Platform.Version },
+    });
+  } catch {
+    return false;
+  }
+}
 
 interface AuthProviderProps {
   children: ReactNode;
@@ -166,6 +232,20 @@ export function AuthProvider({
   const [pendingBackupCodes, setPendingBackupCodes] =
     useState<Array<string> | null>(null);
 
+  const [sessionEndReason, setSessionEndReason] =
+    useState<SessionEndReason | null>(null);
+
+  /*
+   * Said until the person is signed in again, however they sign in: a
+   * password, a second factor, a passkey or single sign-on all end at the
+   * authenticated navigator.
+   */
+  useEffect((): void => {
+    if (isAuthenticated) {
+      setSessionEndReason(null);
+    }
+  }, [isAuthenticated]);
+
   useEffect((): (() => void) => {
     /*
      * Start capturing `oneuptime://sso-callback` before anything else can
@@ -178,17 +258,17 @@ export function AuthProvider({
 
     const checkAuth: () => Promise<void> = async (): Promise<void> => {
       try {
-        const hasUrl: boolean = await hasServerUrl();
-        if (!hasUrl) {
-          setNeedsServerUrl(true);
-          setIsLoading(false);
-          return;
-        }
-
         /*
-         * A callback waiting at launch means an SSO login completed while the
-         * app was dead. Finish it here so the user lands signed in instead of
-         * back on the login screen with no explanation.
+         * Fresh installs default directly to OneUptime Cloud
+         * (`https://oneuptime.com` via `getServerUrl()`) so Cloud users land
+         * straight on Sign In without an upfront server-URL blocker. Self-hosted
+         * users can switch servers via the "Using self-hosted? Change server"
+         * link on LoginScreen or a `oneuptime://connect?server=...` pairing URI.
+         */
+        /*
+         * A callback waiting at launch means an SSO or OAuth sign-in completed
+         * while the app was dead. Finish it here so the user lands signed in
+         * instead of back on the sign-in screen with no explanation.
          */
         const launchCallbackUrl: string | null =
           await consumeInitialSsoCallbackUrl();
@@ -229,9 +309,19 @@ export function AuthProvider({
 
   // Register auth failure handler for 401 interceptor
   useEffect((): void => {
-    setOnAuthFailure((): void => {
+    setOnAuthFailure((reason: SessionEndReason | null): void => {
       setIsAuthenticated(false);
       setUser(null);
+
+      /*
+       * Why, when the server said why. An end that says nothing never
+       * replaces one that did: the requests a screen had in flight when
+       * the server ended the session come back refused one by one, with
+       * nothing left to renew, after the refusal that said why.
+       */
+      if (reason) {
+        setSessionEndReason(reason);
+      }
 
       /*
        * The cache goes here too, for the same reason it goes on sign-out.
@@ -250,7 +340,8 @@ export function AuthProvider({
        * back in, that user loses cached rows they can fetch again. The cost of
        * the other direction is showing one account another account's data.
        */
-      queryClient.clear();
+      clearPersistedQueryCache();
+      clearOfflineMutationQueue();
 
       // And what the departing person may do, for the same reason.
       clearAllProjectPermissions();
@@ -278,6 +369,8 @@ export function AuthProvider({
         const response: LoginResponse = await apiLogin(email, password);
 
         if (response.twoFactorRequired) {
+          const canEnrolPasskey: boolean = await readCanEnrolPasskey(response);
+
           /*
            * The credentials are carried forward because every verify route
            * re-submits them. They live here and nowhere else -- see
@@ -297,6 +390,7 @@ export function AuthProvider({
                   enrolment: {
                     twoFactorAuthId: response.twoFactorAuthId || "",
                     twoFactorOtpUrl: response.twoFactorOtpUrl || "",
+                    canEnrolPasskey: canEnrolPasskey,
                   },
                 }
               : {}),
@@ -316,18 +410,28 @@ export function AuthProvider({
     );
 
   const loginWithPasskey: (
-    options: PasskeySignInOptions,
+    options: PasskeySignInOptions & { keepsPendingSignIn?: boolean },
   ) => Promise<LoginResponse | null> = useCallback(
-    async (options: PasskeySignInOptions): Promise<LoginResponse | null> => {
-      setPendingTwoFactor(null);
-      setHeldUser(null);
-      setPendingBackupCodes(null);
+    async (
+      options: PasskeySignInOptions & { keepsPendingSignIn?: boolean },
+    ): Promise<LoginResponse | null> => {
+      const forgetPendingSignIn: () => void = (): void => {
+        setPendingTwoFactor(null);
+        setHeldUser(null);
+        setPendingBackupCodes(null);
+      };
+
+      if (!options.keepsPendingSignIn) {
+        forgetPendingSignIn();
+      }
       const response: LoginResponse | null = await signInWithPasskey(options);
       if (response && options.signal.aborted) {
         await discardPasskeySession(response.accessToken);
         return null;
       }
       if (response) {
+        // The passkey signed them in: the password's challenge is done with.
+        forgetPendingSignIn();
         setUser(response.user);
         setIsAuthenticated(true);
       }
@@ -471,6 +575,36 @@ export function AuthProvider({
     [pendingTwoFactor, settleSecondStep],
   );
 
+  const enrolPasskey: (
+    options: PasskeyEnrolmentOptions,
+  ) => Promise<PasskeyEnrolmentOutcome> = useCallback(
+    async (
+      options: PasskeyEnrolmentOptions,
+    ): Promise<PasskeyEnrolmentOutcome> => {
+      if (!pendingTwoFactor?.enrolment) {
+        throw new Error("There is no two factor setup waiting to finish.");
+      }
+
+      const outcome: PasskeyEnrolmentOutcome = await runPasskeyEnrolment({
+        ...options,
+        email: pendingTwoFactor.email,
+        password: pendingTwoFactor.password,
+      });
+
+      /*
+       * Settled exactly as the authenticator app's is: the session is
+       * stored already, and the codes the setup minted are held for the
+       * one screen that shows them.
+       */
+      if (outcome.status === "enrolled") {
+        settleSecondStep(outcome.response);
+      }
+
+      return outcome;
+    },
+    [pendingTwoFactor, settleSecondStep],
+  );
+
   const logout: () => Promise<void> = useCallback(async (): Promise<void> => {
     await unregisterPushToken();
     await apiLogout();
@@ -515,13 +649,21 @@ export function AuthProvider({
      * isAuthenticated, because the login screen is one render away - a clear
      * that lands late would empty the NEXT user's first page instead.
      */
-    queryClient.clear();
+    clearPersistedQueryCache();
+    clearOfflineMutationQueue();
 
     setIsAuthenticated(false);
     setUser(null);
     setPendingTwoFactor(null);
     setHeldUser(null);
     setPendingBackupCodes(null);
+
+    /*
+     * The person chose to sign out: the sign-in screen says nothing of a
+     * reason, even when the server ended the session while the sign-out
+     * waited for its renewal.
+     */
+    setSessionEndReason(null);
   }, []);
 
   return (
@@ -536,6 +678,7 @@ export function AuthProvider({
         logout,
         setNeedsServerUrl,
         setIsAuthenticated,
+        sessionEndReason,
         pendingTwoFactor,
         pendingBackupCodes,
         showBackupCodes,
@@ -544,6 +687,7 @@ export function AuthProvider({
         verifyTotpAuth,
         verifyBackupCode,
         verifyTotpEnrolment,
+        enrolPasskey,
         completePendingLogin,
       }}
     >

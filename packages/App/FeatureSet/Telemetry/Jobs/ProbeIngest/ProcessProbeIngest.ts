@@ -1,19 +1,31 @@
-import {
+import TelemetryQueueService, {
   ProbeIngestJobData,
   IncomingEmailJobData,
 } from "../../Services/Queue/TelemetryQueueService";
-import logger from "Common/Server/Utils/Logger";
+import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import {
+  isNonActionableIngestError,
+  logMonitorEvaluationError,
+} from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import OneUptimeDate from "Common/Types/Date";
 import MonitorTestService, {
   MONITOR_TEST_NOT_HANDED_TO_PROBE_MESSAGE,
 } from "Common/Server/Services/MonitorTestService";
-import ProbeReportIdentity from "Common/Server/Utils/Probe/ProbeReportIdentity";
+import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
+import MonitorRecordEvidence from "Common/Server/Utils/Monitor/MonitorRecordEvidence";
+import MonitorCheckSecretValues from "Common/Server/Utils/Monitor/MonitorCheckSecretValues";
+import MonitorTestEvaluation from "Common/Server/Utils/Monitor/MonitorTestEvaluation";
+import MonitorEvaluationSummary from "Common/Types/Monitor/MonitorEvaluationSummary";
+import ProbeReportIdentity, {
+  NamedProbe,
+} from "Common/Server/Utils/Probe/ProbeReportIdentity";
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
+import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
 import { ProbeCapabilityUtil } from "Common/Types/Probe/ProbeCapability";
 import IncomingEmailMonitorRequest from "Common/Types/Monitor/IncomingEmailMonitor/IncomingEmailMonitorRequest";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -22,9 +34,19 @@ import SnmpTrap from "Common/Types/Monitor/SnmpMonitor/SnmpTrap";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorPauseState, {
   MONITOR_PAUSE_FLAGS_SELECT,
+  MonitorPauseReason,
 } from "Common/Utils/Monitor/MonitorPauseState";
+import { MONITOR_NOT_EVALUATED_SELECT } from "Common/Server/Utils/Monitor/MonitorNotEvaluated";
 import { MonitorStepProbeResponse } from "Common/Models/DatabaseModels/MonitorProbe";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import SnmpTrapInterfaceName from "Common/Server/Utils/Monitor/SnmpTrapInterfaceName";
+import SnmpTrapContextRouting from "Common/Server/Utils/Monitor/SnmpTrapContextRouting";
+import SnmpTrapDeviceSelection, {
+  SnmpTrapSourceTiers,
+} from "Common/Server/Utils/Monitor/SnmpTrapDeviceSelection";
+import SnmpTrapUnmatchedHome, {
+  SnmpTrapUnmatchedHomeResult,
+} from "Common/Server/Utils/Monitor/SnmpTrapUnmatchedHome";
 import NetworkDeviceHydrationUtil, {
   NetworkDevicePollMode,
 } from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
@@ -32,8 +54,6 @@ import NetworkDeviceWalkUtil, {
   NetworkDevicePingResult,
 } from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
 import SnmpMonitorResponse from "Common/Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
-import Probe from "Common/Models/DatabaseModels/Probe";
-import ProbeService from "Common/Server/Services/ProbeService";
 import SnmpTrapLogWriter from "../../Services/SnmpTrapLogWriter";
 import { JSONObject } from "Common/Types/JSON";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
@@ -46,6 +66,132 @@ import { toStorableJson } from "Common/Server/Utils/Database/PostgresStorableVal
 import InboundEmailProviderFactory from "Common/Server/Services/InboundEmail/InboundEmailProviderFactory";
 import Select from "Common/Server/Types/Database/Select";
 import IncomingEmailWorkflowDelivery from "../../Services/IncomingEmailWorkflowDelivery";
+import OnCallPageTiming from "Common/Server/Utils/OnCall/OnCallPageTiming";
+
+/*
+ * A RESULT HELD TO ITS SENDER, OR REFUSED ONCE (issue #8424).
+ *
+ * A queued result that names another probe than the one that sent it
+ * (PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE), or a job that does not say
+ * which probe sent it (REPORTING_PROBE_NOT_KNOWN_MESSAGE), is refused the
+ * same way on every attempt: the job's data does not change between them.
+ * So the telemetry worker completes the job (isNonActionableIngestError)
+ * rather than failing it three times with an error and a stack each, and
+ * the refusal is logged once, here, at warn: a probe that reports another
+ * probe's results is misbehaving or tampered with, and this line is where
+ * someone sees it. The line names the probe that sent the result and the
+ * probe the result named - ids only, never the probe's key, which a job
+ * queued before the routes wrote the sender down still carries.
+ */
+
+// An id a queued job holds, as a log line may print it: a uuid, or nothing.
+function printableId(value: unknown): string | undefined {
+  const named: NamedProbe = ProbeReportIdentity.readNamedProbe(value);
+
+  return named.kind === "probe" && ObjectID.isValidUUID(named.probeId)
+    ? named.probeId
+    : undefined;
+}
+
+// The fields of a queued result, as the probe put it on the wire.
+function queuedResultFields(jobData: ProbeIngestJobData): JSONObject {
+  const result: unknown =
+    jobData.probeMonitorResponse?.["probeMonitorResponse"];
+
+  return result && typeof result === "object" && !Array.isArray(result)
+    ? (result as JSONObject)
+    : {};
+}
+
+// What a refused result was, for the log line and its attributes.
+function describeQueuedResult(jobData: ProbeIngestJobData): {
+  what: string;
+  attributes: LogAttributes;
+} {
+  const resultFields: JSONObject = queuedResultFields(jobData);
+
+  if (jobData.jobType === "monitor-test") {
+    const testId: string | undefined = printableId(jobData.testId);
+
+    return {
+      what: `a result for monitor test ${testId || "(no test named)"}`,
+      attributes: { monitorTestId: testId },
+    };
+  }
+
+  const monitorId: string | undefined = printableId(resultFields["monitorId"]);
+
+  return {
+    what: `a check result for monitor ${monitorId || "(no monitor named)"}`,
+    attributes: { monitorId: monitorId },
+  };
+}
+
+/*
+ * The probe that sent a queued result, as the route wrote it down. A job
+ * that does not say is refused, never guessed from the result - logged
+ * once, naming what the result itself names.
+ */
+function readSenderOfResult(jobData: ProbeIngestJobData): ObjectID {
+  const queuedResult: JSONObject | undefined = jobData.probeMonitorResponse;
+
+  try {
+    return ProbeReportIdentity.readSender(queuedResult?.["probeId"]);
+  } catch (err) {
+    const { what, attributes } = describeQueuedResult(jobData);
+    const named: string | undefined = printableId(
+      queuedResultFields(jobData)["probeId"],
+    );
+
+    logger.warn(
+      `${what.charAt(0).toUpperCase()}${what.slice(1)} was queued without the probe that sent it${
+        named ? ` (the result names probe ${named})` : ""
+      }. No probe can be held to it, so the result was refused.`,
+      { ...attributes, resultProbeId: named } as LogAttributes,
+    );
+
+    throw err;
+  }
+}
+
+/*
+ * Holds a queued result to the probe that sent it
+ * (ProbeReportIdentity.bindResultToSender). A result that names another
+ * probe, or a probe id that cannot be read, is refused - logged once,
+ * naming the probe that sent it and the probe it named.
+ */
+function bindResultToSender(data: {
+  jobData: ProbeIngestJobData;
+  probeResponse: ProbeMonitorResponse;
+  reportingProbeId: ObjectID;
+}): void {
+  try {
+    ProbeReportIdentity.bindResultToSender(
+      data.probeResponse,
+      data.reportingProbeId,
+    );
+  } catch (err) {
+    const { what, attributes } = describeQueuedResult(data.jobData);
+    // A refused result keeps the probe it named: the sender is never written in.
+    const namedId: string | undefined = printableId(data.probeResponse.probeId);
+    const sender: string = ProbeReportIdentity.normalize(
+      data.reportingProbeId,
+    ).toString();
+
+    logger.warn(
+      `Probe ${sender} sent ${what} that names ${
+        namedId ? `probe ${namedId}` : "a probe id that cannot be read"
+      }. A probe can only report its own results, so the result was refused.`,
+      {
+        ...attributes,
+        probeId: sender,
+        resultProbeId: namedId,
+      } as LogAttributes,
+    );
+
+    throw err;
+  }
+}
 
 /*
  * One probe's check result, or one step of a monitor test it ran.
@@ -64,24 +210,48 @@ export async function processProbeFromQueue(
 ): Promise<void> {
   const queuedResult: JSONObject | undefined = jobData.probeMonitorResponse;
 
-  const reportingProbeId: ObjectID = ProbeReportIdentity.readSender(
-    queuedResult?.["probeId"],
-  );
+  const reportingProbeId: ObjectID = readSenderOfResult(jobData);
 
-  const probeResponse: ProbeMonitorResponse = JSONFunctions.deserialize(
-    queuedResult?.["probeMonitorResponse"] as JSONObject,
-  ) as unknown as ProbeMonitorResponse;
+  /*
+   * Every URL in what the probe says of the check - its failure cause, each
+   * attempt's, why its request failed - by its scheme, host and port alone
+   * (MonitorUrlInText, #10785): the server filled the monitor's secrets
+   * into the URL it handed the probe, and a custom probe from before this
+   * wrote that URL whole into its errors. Everything below reads the check
+   * as written here: the monitor's logs and summary, an incident's root
+   * cause and its notifications' templates, a Test Monitor run's result.
+   */
+  const probeResponse: ProbeMonitorResponse =
+    MonitorUrlInText.writeProbeResponse(
+      JSONFunctions.deserialize(
+        queuedResult?.["probeMonitorResponse"] as JSONObject,
+      ) as unknown as ProbeMonitorResponse,
+    );
 
   if (!probeResponse) {
     throw new BadDataException("ProbeMonitorResponse not found");
   }
 
-  ProbeReportIdentity.bindResultToSender(probeResponse, reportingProbeId);
+  bindResultToSender({
+    jobData: jobData,
+    probeResponse: probeResponse,
+    reportingProbeId: reportingProbeId,
+  });
 
   // this is when the resource was ingested.
   probeResponse.ingestedAt = OneUptimeDate.getCurrentDate();
 
   if (jobData.jobType === "probe-response") {
+    /*
+     * When the ingest API received the report, before the queue it waited
+     * in: a page its evaluation starts is timed from then
+     * (OnCallPageTiming) - not from monitoredAt, the probe's own clock.
+     */
+    OnCallPageTiming.stampMonitorDataReceivedAt(
+      probeResponse,
+      jobData.ingestionTimestamp,
+    );
+
     // Handle regular probe response
     await MonitorResourceUtil.monitorResource(probeResponse, {
       reportingProbeId: reportingProbeId,
@@ -97,14 +267,69 @@ export async function processProbeFromQueue(
     probeResponse.ingestedAt = OneUptimeDate.getCurrentDate();
 
     /*
-     * save the probe response to the monitor test. A storable copy: one NUL
-     * in the response body would make Postgres refuse the jsonb merge.
+     * save the probe response to the monitor test, as everyone who can read
+     * the project's monitors may read it: masked as the monitor's logs are,
+     * its destination the one the test was written with rather than the
+     * monitor secrets the probe ran it with (MonitorRecordEvidence). A
+     * storable copy: one NUL in the response body would make Postgres refuse
+     * the jsonb merge.
      */
+    const monitorTest: MonitorTest | null =
+      await MonitorTestService.findOneById({
+        id: testId,
+        select: {
+          monitorSteps: true,
+          monitorType: true,
+          projectId: true,
+          monitorId: true,
+          probeId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    /*
+     * The values of the monitor secrets the test ran with, hidden wherever
+     * the check says them back - a script's error and log lines, a response
+     * that echoes the request - before it is judged or kept
+     * (MonitorCheckSecretValues, #10825). A monitor's check is read so as
+     * MonitorResource reads its monitor.
+     */
+    const testedCheck: ProbeMonitorResponse = monitorTest
+      ? await MonitorCheckSecretValues.hideInMonitorTestCheck({
+          check: probeResponse,
+          monitorTest: monitorTest,
+        })
+      : probeResponse;
+
+    /*
+     * Which criteria the answer matches, judged as the monitor's checks are
+     * and kept with it, so the result can say what would follow (#7074).
+     * Only a test handed to this probe is judged - any other is refused
+     * below - and read only, never in the result's way: a step that cannot
+     * be judged is kept without an evaluation.
+     */
+    const evaluationSummary: MonitorEvaluationSummary | undefined =
+      monitorTest?.probeId?.toString() === reportingProbeId.toString()
+        ? await MonitorTestEvaluation.evaluate({
+            monitorTest: monitorTest,
+            probeResponse: testedCheck,
+          })
+        : undefined;
+
+    if (evaluationSummary) {
+      testedCheck.evaluationSummary = evaluationSummary;
+    }
+
     const stepResponse: MonitorStepProbeResponse = {
-      [probeResponse.monitorStepId.toString()]: {
-        ...toStorableJson(probeResponse),
+      [testedCheck.monitorStepId.toString()]: {
+        ...MonitorRecordEvidence.toStoredTestResult({
+          probeResponse: testedCheck,
+          monitorSteps: monitorTest?.monitorSteps,
+        }),
         monitoredAt: OneUptimeDate.getCurrentDate(),
-      } as ProbeMonitorResponse,
+      } as unknown as ProbeMonitorResponse,
     };
 
     const isRecorded: boolean = await MonitorTestService.mergeStepProbeResponse(
@@ -116,14 +341,139 @@ export async function processProbeFromQueue(
     );
 
     if (!isRecorded) {
+      /*
+       * Logged once, at warn, naming the probe and the test: the telemetry
+       * worker completes the job rather than retrying it (issue #8539,
+       * isNonActionableIngestError). No attempt changes the outcome - the
+       * test was re-claimed by another probe after its claim went stale, or
+       * it was deleted - so a retry only repeated this line and a stack.
+       */
       logger.warn(
         `Probe ${reportingProbeId.toString()} sent a result for monitor test ${testId.toString()}, which was not handed to it or no longer exists. Nothing was recorded.`,
+        {
+          probeId: reportingProbeId.toString(),
+          monitorTestId: testId.toString(),
+        } as LogAttributes,
       );
 
       throw new BadDataException(MONITOR_TEST_NOT_HANDED_TO_PROBE_MESSAGE);
     }
   } else {
     throw new BadDataException(`Invalid job type: ${jobData.jobType}`);
+  }
+}
+
+const PROBE_BATCH_ITEM_CONCURRENCY: number = 5;
+
+/*
+ * Processes a batched probe check payload queued by POST
+ * /probe/response/ingest-batch (#11744). Runs items with bounded concurrency
+ * so a batch of 50-200 checks finishes quickly without overwhelming the DB
+ * pool. Non-actionable errors on individual monitors (archived/disabled/
+ * unassigned) never poison the rest of the batch; partial transient failures
+ * re-enqueue only the failed items so succeeded checks are not duplicated.
+ */
+export async function processProbeBatchFromQueue(
+  jobData: ProbeIngestJobData,
+): Promise<void> {
+  const batch:
+    | {
+        probeId: string;
+        probeMonitorResponses: Array<JSONObject>;
+      }
+    | undefined = jobData.probeMonitorResponses;
+
+  if (!batch || !Array.isArray(batch.probeMonitorResponses)) {
+    throw new BadDataException(
+      "The probe monitor response batch is missing from the queued job. Retry the request with a valid batch.",
+    );
+  }
+
+  let reportingProbeId: ObjectID;
+
+  try {
+    reportingProbeId = ProbeReportIdentity.readSender(batch.probeId);
+  } catch (err) {
+    logger.warn(
+      "A probe response batch was queued without the probe that sent it. No probe can be held to it, so the batch was refused.",
+    );
+    throw err;
+  }
+
+  const items: Array<JSONObject> = batch.probeMonitorResponses;
+
+  if (items.length === 0) {
+    return;
+  }
+
+  const failedItems: Array<{ item: JSONObject; error: unknown }> = [];
+  let cursor: number = 0;
+
+  const runWorker: () => Promise<void> = async (): Promise<void> => {
+    while (cursor < items.length) {
+      const index: number = cursor;
+      cursor++;
+
+      const item: JSONObject = items[index]!;
+
+      try {
+        await processProbeFromQueue({
+          jobType: "probe-response",
+          ingestionTimestamp: jobData.ingestionTimestamp,
+          probeMonitorResponse: {
+            probeId: reportingProbeId.toString(),
+            probeMonitorResponse: item,
+          },
+        });
+      } catch (err) {
+        if (isNonActionableIngestError(err)) {
+          continue;
+        }
+
+        failedItems.push({ item, error: err });
+      }
+    }
+  };
+
+  const workerCount: number = Math.min(
+    PROBE_BATCH_ITEM_CONCURRENCY,
+    items.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, () => {
+      return runWorker();
+    }),
+  );
+
+  if (failedItems.length === 0) {
+    return;
+  }
+
+  if (failedItems.length === items.length) {
+    throw failedItems[0]!.error;
+  }
+
+  // Partial failure: re-enqueue only the failed items to avoid duplicating succeeded checks.
+  const receivedAt: Date | undefined = jobData.ingestionTimestamp
+    ? new Date(jobData.ingestionTimestamp)
+    : undefined;
+
+  for (const failed of failedItems) {
+    try {
+      await TelemetryQueueService.addProbeIngestJob({
+        probeId: reportingProbeId,
+        probeMonitorResponse: failed.item,
+        jobType: "probe-response",
+        receivedAt:
+          receivedAt && !isNaN(receivedAt.getTime()) ? receivedAt : undefined,
+      });
+    } catch (requeueErr) {
+      logger.error(
+        `Failed to re-enqueue failed item from probe batch (${reportingProbeId.toString()}); failing batch for retry.`,
+      );
+      logger.error(requeueErr);
+      throw failed.error;
+    }
   }
 }
 
@@ -150,41 +500,90 @@ export async function processSnmpTrapFromQueue(
     throw new BadDataException("SNMP trap data not found");
   }
 
-  const snmpTrap: SnmpTrap = JSONFunctions.deserialize(
+  const receivedTrap: SnmpTrap = JSONFunctions.deserialize(
     requestBody["snmpTrap"] as JSONObject,
   ) as unknown as SnmpTrap;
 
-  if (!snmpTrap || !snmpTrap.sourceIpAddress || !snmpTrap.trapOid) {
+  if (!receivedTrap || !receivedTrap.sourceIpAddress || !receivedTrap.trapOid) {
     throw new BadDataException("SNMP trap is missing source or trap OID");
   }
 
-  if (!requestBody["probeId"]) {
-    throw new BadDataException("Probe ID not found on SNMP trap request");
-  }
+  /*
+   * The trap as it is kept - in trap history, monitor logs and criteria -
+   * without the records that hold its credential, which only matching reads
+   * (receivedTrap).
+   */
+  const snmpTrap: SnmpTrap =
+    SnmpTrapDeviceSelection.withoutSigners(receivedTrap);
 
   /*
    * The probe that received the trap, as it authenticated: the route writes
    * it beside the trap (a job queued earlier carries the whole request body,
-   * whose top-level probeId is that same probe). Only its devices match.
+   * whose top-level probeId is that same probe). Only its devices match. A
+   * job that does not say is refused the same way on every attempt, so it
+   * is logged once here and the job completed (issue #8424,
+   * isNonActionableIngestError).
    */
-  const probeId: ObjectID = ProbeReportIdentity.readSender(
-    requestBody["probeId"],
-  );
+  let probeId: ObjectID;
+
+  try {
+    probeId = ProbeReportIdentity.readSender(requestBody["probeId"]);
+  } catch (err) {
+    logger.warn(
+      `An SNMP trap from ${snmpTrap.sourceIpAddress} was queued without the probe that received it. No probe's devices can be matched to it, so the trap was refused.`,
+    );
+
+    throw err;
+  }
 
   /*
    * Traps are matched through the NetworkDevice inventory: devices polled
-   * by this probe whose hostname matches the trap source IP. Monitors then
-   * match by referencing one of those devices. Resolved before the monitor
-   * lookup so trap persistence happens even when the probe has no monitors.
+   * by this probe that have the trap's source address. Monitors then match
+   * by referencing one of those devices. Resolved before the monitor lookup
+   * so trap persistence happens even when the probe has no monitors.
+   *
+   * An SNMPv3 trap the probe authenticated says more than its address
+   * (#11172): which projects' credential signed it, which devices carry
+   * that credential, and the engine it was sent as. It is matched by all of
+   * it among every device that has the address, so devices that share one -
+   * behind a NAT, blades behind their chassis - are told apart, and it is
+   * kept in no project whose credential did not sign it
+   * (SnmpTrapDeviceSelection). Any other trap goes by its address, and by
+   * the SNMPv3 context it names: the logical switches of one Brocade
+   * chassis share its address.
    */
-  const matchingDevices: Array<NetworkDevice> =
-    await NetworkDeviceHydrationUtil.findDevicesByProbeAndSource({
-      probeId: probeId,
-      sourceIpAddress: snmpTrap.sourceIpAddress,
-      select: {
-        name: true,
-      },
+  let devicesAtSourceCount: number;
+  let matchingDevices: Array<NetworkDevice>;
+
+  if (SnmpTrapDeviceSelection.isAuthenticatedSnmpV3(receivedTrap)) {
+    const tiers: SnmpTrapSourceTiers =
+      await NetworkDeviceHydrationUtil.findDeviceTiersByProbeAndSource({
+        probeId: probeId,
+        sourceIpAddress: receivedTrap.sourceIpAddress,
+      });
+
+    devicesAtSourceCount = SnmpTrapDeviceSelection.countDevices(tiers);
+    matchingDevices = SnmpTrapDeviceSelection.select({
+      tiers: tiers,
+      trap: receivedTrap,
     });
+  } else {
+    const devicesAtSource: Array<NetworkDevice> =
+      await NetworkDeviceHydrationUtil.findDevicesByProbeAndSource({
+        probeId: probeId,
+        sourceIpAddress: snmpTrap.sourceIpAddress,
+        select: {
+          name: true,
+          snmpV3ContextName: true,
+        },
+      });
+
+    devicesAtSourceCount = devicesAtSource.length;
+    matchingDevices = SnmpTrapContextRouting.devicesForTrap({
+      devices: devicesAtSource,
+      contextName: snmpTrap.contextName,
+    });
+  }
 
   // Persist trap history first — it must not depend on monitor matching.
   if (matchingDevices.length > 0) {
@@ -194,21 +593,25 @@ export async function processSnmpTrapFromQueue(
       devices: matchingDevices,
     });
   } else {
-    const probe: Probe | null = await ProbeService.findOneById({
-      id: probeId,
-      select: {
-        projectId: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
+    /*
+     * From an address no device of it has: kept as from an unknown source,
+     * so its event offers Add as device, where it can be told whose it is
+     * - a project probe's own project, or the one project whose credential
+     * signed it on a global probe, with the site whose default signed it
+     * (#11174, SnmpTrapUnmatchedHome).
+     */
+    const home: SnmpTrapUnmatchedHomeResult | null =
+      await SnmpTrapUnmatchedHome.find({
+        probeId: probeId,
+        trap: receivedTrap,
+      });
 
-    if (probe?.projectId) {
+    if (home) {
       await SnmpTrapLogWriter.writeUnmatchedTrapLogRow({
         snmpTrap: snmpTrap,
         probeId: probeId,
-        projectId: probe.projectId,
+        projectId: home.projectId,
+        siteId: home.siteId,
       });
     }
   }
@@ -223,7 +626,9 @@ export async function processSnmpTrapFromQueue(
 
   if (matchingDeviceIds.size === 0) {
     logger.debug(
-      `SNMP trap from ${snmpTrap.sourceIpAddress}: no NetworkDevice on probe ${probeId.toString()} matches this source. Trap logged as unmatched where possible.`,
+      devicesAtSourceCount > 0
+        ? `SNMP trap from ${snmpTrap.sourceIpAddress}: none of the ${devicesAtSourceCount} NetworkDevice(s) at this address on probe ${probeId.toString()} is polled in its SNMPv3 context "${snmpTrap.contextName || ""}" or belongs to a project whose SNMPv3 credentials signed it. Trap logged as unmatched where possible.`
+        : `SNMP trap from ${snmpTrap.sourceIpAddress}: no NetworkDevice on probe ${probeId.toString()} matches this source. Trap logged as unmatched where possible.`,
     );
     return;
   }
@@ -262,6 +667,38 @@ export async function processSnmpTrapFromQueue(
 
   let matchedSteps: number = 0;
 
+  /*
+   * The interface the trap names by its index alone (a link trap, an MDS
+   * port-monitor's RMON alarm), by its name on each matched device: what
+   * the alerts say. Looked up once per device, and only for such a trap.
+   */
+  const interfaceNameByDevice: Map<string, string | undefined> = new Map();
+
+  const trapForDevice: (deviceId: string) => Promise<SnmpTrap> = async (
+    deviceId: string,
+  ): Promise<SnmpTrap> => {
+    if (SnmpTrapInterfaceName.getInterfaceIndex(snmpTrap) === null) {
+      return snmpTrap;
+    }
+
+    if (!interfaceNameByDevice.has(deviceId)) {
+      interfaceNameByDevice.set(
+        deviceId,
+        await SnmpTrapInterfaceName.findForDevice({
+          trap: snmpTrap,
+          networkDeviceId: new ObjectID(deviceId),
+        }),
+      );
+    }
+
+    const interfaceName: string | undefined =
+      interfaceNameByDevice.get(deviceId);
+
+    return interfaceName
+      ? { ...snmpTrap, interfaceName: interfaceName }
+      : snmpTrap;
+  };
+
   for (const monitor of monitors) {
     if (MonitorPauseState.isPaused(monitor)) {
       continue;
@@ -289,19 +726,34 @@ export async function processSnmpTrapFromQueue(
         monitorId: monitor.id,
         monitorStepId: monitorStep.id,
         probeId: probeId,
-        snmpTrapResponse: snmpTrap,
+        snmpTrapResponse: await trapForDevice(referencedDeviceId),
         failureCause: "",
         monitoredAt: OneUptimeDate.getCurrentDate(),
         ingestedAt: OneUptimeDate.getCurrentDate(),
       };
 
+      // When the ingest API received the trap (OnCallPageTiming).
+      OnCallPageTiming.stampMonitorDataReceivedAt(
+        trapResponse,
+        jobData.ingestionTimestamp,
+      );
+
+      /*
+       * A monitor paused, archived or disabled since it was read above is
+       * refused, as expected: logged at debug, and the trap goes on to the
+       * next monitor (logMonitorEvaluationError, issue #8069).
+       */
       try {
         await MonitorResourceUtil.monitorResource(trapResponse);
       } catch (err) {
-        logger.error(
-          `Error processing SNMP trap for monitor ${monitor.id.toString()}:`,
-        );
-        logger.error(err);
+        logMonitorEvaluationError({
+          error: err,
+          message: `Error processing SNMP trap for monitor ${monitor.id.toString()}`,
+          attributes: {
+            projectId: monitor.projectId.toString(),
+            probeId: probeId.toString(),
+          },
+        });
       }
     }
   }
@@ -418,10 +870,16 @@ export async function processNetworkDeviceWalkFromQueue(
     monitoredAt: isNaN(monitoredAt.getTime())
       ? OneUptimeDate.getCurrentDate()
       : monitoredAt,
+    // When the ingest API received the poll (OnCallPageTiming).
+    dataReceivedAt: OnCallPageTiming.toMonitorDataReceivedAt(
+      jobData.ingestionTimestamp,
+    ),
   });
 }
 
 const INCOMING_EMAIL_MONITOR_SELECT: Select<Monitor> = {
+  // What an email it is not checked for is listed with (MonitorNotEvaluated).
+  ...MONITOR_NOT_EVALUATED_SELECT,
   _id: true,
   projectId: true,
   incomingEmailSecretKey: true,
@@ -455,9 +913,11 @@ async function findIncomingEmailMonitor(
     throw new BadDataException("Invalid Secret Key");
   }
 
-  const monitor: Monitor | null = await MonitorService.findOneBy({
+  // Found by the key's lookup hash: the key is kept encrypted (#9012).
+  const monitor: Monitor | null = await MonitorService.findOneByPresentedKey({
+    column: "incomingEmailSecretKey",
+    presentedKey: emailData.secretKey,
     query: {
-      incomingEmailSecretKey: new ObjectID(emailData.secretKey),
       monitorType: MonitorType.IncomingEmail,
     },
     select: INCOMING_EMAIL_MONITOR_SELECT,
@@ -571,6 +1031,17 @@ export async function processIncomingEmailFromQueue(
   };
 
   /*
+   * When the inbound email webhook received the email, before the queue it
+   * waited in: a page its evaluation starts is timed from then
+   * (OnCallPageTiming). emailReceivedAt stays the moment it is evaluated -
+   * what the heartbeat check counts from.
+   */
+  OnCallPageTiming.stampMonitorDataReceivedAt(
+    incomingEmailRequest,
+    jobData.ingestionTimestamp,
+  );
+
+  /*
    * Update monitor with last email received time. Heartbeat write:
    * single-statement UPDATE, no hooks and no `version` bump. These columns
    * trigger no onUpdateSuccess work, and this deliberately drops the
@@ -599,16 +1070,31 @@ export async function processIncomingEmailFromQueue(
    * Skip disabled monitors before invoking monitorResource(). Incoming Email
    * monitors keep receiving mail from an external sender regardless of being
    * disabled in OneUptime, and monitorResource() would only re-fetch the
-   * monitor, take a per-monitor Redis lock, and throw MonitorDisabled — pure
+   * monitor, take a per-monitor Redis lock, and refuse the result (archived,
+   * disabled, or paused by a manual incident or a maintenance event) — pure
    * waste. The last-email-received update above is intentionally left in place
    * so heartbeat tracking stays accurate across maintenance/incident windows:
    * the CheckOnlineStatus cron skips disabled monitors and resumes afterwards,
    * relying on that timestamp.
+   *
+   * The email is listed in the monitor's Logs as not evaluated, and why
+   * (MonitorNotEvaluated, #11141): it used to be dropped without a trace
+   * but for the latest one kept above.
    */
-  if (MonitorPauseState.isPaused(monitor)) {
+  const pauseReason: MonitorPauseReason | null =
+    MonitorPauseState.getPauseReason(monitor);
+
+  if (pauseReason) {
     logger.debug(
-      `Incoming email received for archived or disabled monitor ${monitor._id.toString()}. Skipping evaluation.`,
+      `Incoming email received for monitor ${monitor._id.toString()}, which is not being checked (${pauseReason}): listed as not evaluated.`,
     );
+
+    await MonitorResourceUtil.listNotEvaluated({
+      monitor: monitor,
+      dataToProcess: incomingEmailRequest,
+      reason: pauseReason,
+    });
+
     return;
   }
 

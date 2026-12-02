@@ -2,12 +2,14 @@ import { describe, expect, test } from "@jest/globals";
 import { seededRandom, SeededRandom } from "Common/Tests/Helpers/SeededRandom";
 import {
   formatRelativeTime,
+  formatRelativeTimeParts,
   getRelativeTimeParts,
   isJustNow,
   JUST_NOW_THRESHOLD_IN_SECONDS,
   RelativeTimeParts,
   toDate,
 } from "../../FeatureSet/Dashboard/src/Components/Home/HomeRelativeTime";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * The times Home puts beside an incident, a maintenance window and the last
@@ -82,11 +84,11 @@ describe("the unit a time is said in", () => {
 describe("the words", () => {
   test("English, past and future", () => {
     expect(english(0)).toBe("now");
-    expect(english(-12 * MINUTE)).toBe("12 minutes ago");
-    expect(english(-MINUTE)).toBe("1 minute ago");
-    expect(english(-3 * HOUR)).toBe("3 hours ago");
-    expect(english(40 * MINUTE)).toBe("in 40 minutes");
-    expect(english(2 * DAY)).toBe("in 2 days");
+    expect(english(-12 * MINUTE)).toBe("12\u00A0minutes ago");
+    expect(english(-MINUTE)).toBe("1\u00A0minute ago");
+    expect(english(-3 * HOUR)).toBe("3\u00A0hours ago");
+    expect(english(40 * MINUTE)).toBe("in 40\u00A0minutes");
+    expect(english(2 * DAY)).toBe("in 2\u00A0days");
     // numeric: "auto" says the day by its name.
     expect(english(-DAY)).toBe("yesterday");
     expect(english(DAY)).toBe("tomorrow");
@@ -95,13 +97,13 @@ describe("the words", () => {
   test("the reader's language, with its own words and plurals", () => {
     expect(
       formatRelativeTime({ date: at(-2 * HOUR), now: NOW, language: "de" }),
-    ).toBe("vor 2 Stunden");
+    ).toBe("vor 2\u00A0Stunden");
     expect(
       formatRelativeTime({ date: at(3 * DAY), now: NOW, language: "fr" }),
-    ).toBe("dans 3 jours");
+    ).toBe("dans 3\u00A0jours");
     expect(
       formatRelativeTime({ date: at(-5 * MINUTE), now: NOW, language: "es" }),
-    ).toBe("hace 5 minutos");
+    ).toBe("hace 5\u00A0minutos");
   });
 
   test("a language tag Intl rejects falls back to English instead of failing the card", () => {
@@ -111,12 +113,12 @@ describe("the words", () => {
         now: NOW,
         language: "not a language!",
       }),
-    ).toBe("2 hours ago");
+    ).toBe("2\u00A0hours ago");
   });
 
   test("no language is English", () => {
     expect(formatRelativeTime({ date: at(-2 * HOUR), now: NOW })).toBe(
-      "2 hours ago",
+      "2\u00A0hours ago",
     );
   });
 
@@ -124,30 +126,43 @@ describe("the words", () => {
     expect(isJustNow({ date: at(-5 * SECOND), now: NOW })).toBe(true);
     expect(isJustNow({ date: at(-2 * MINUTE), now: NOW })).toBe(false);
   });
+
+  /*
+   * A caller that counts a time its own way - a note's age, in whole
+   * minutes and hours (EventNotesUtil) - has it said in the same words.
+   */
+  test("a time its caller already put in a unit, in the reader's words and digits", () => {
+    const twentyMinutesAgo: RelativeTimeParts = { value: -20, unit: "minute" };
+    const threeHoursAgo: RelativeTimeParts = { value: -3, unit: "hour" };
+
+    expect(
+      formatRelativeTimeParts({ parts: twentyMinutesAgo, language: "de" }),
+    ).toBe("vor 20\u00A0Minuten");
+    expect(
+      formatRelativeTimeParts({ parts: twentyMinutesAgo, language: "fa" }),
+    ).toBe("۲۰\u00A0دقیقه پیش");
+    expect(
+      formatRelativeTimeParts({ parts: twentyMinutesAgo, language: "ar" }),
+    ).toBe("قبل 20\u00A0دقيقة");
+    expect(
+      formatRelativeTimeParts({ parts: threeHoursAgo, language: "en" }),
+    ).toBe("3\u00A0hours ago");
+    expect(formatRelativeTimeParts({ parts: threeHoursAgo })).toBe(
+      "3\u00A0hours ago",
+    );
+    expect(
+      formatRelativeTimeParts({
+        parts: threeHoursAgo,
+        language: "not a language!",
+      }),
+    ).toBe("3\u00A0hours ago");
+  });
 });
 
 describe("any time, any language", () => {
   test("never throws, never says NaN, and says the past as the past", () => {
     const random: SeededRandom = seededRandom(1013);
-    const languages: Array<string> = [
-      "en",
-      "de",
-      "fr",
-      "es",
-      "it",
-      "pt",
-      "nl",
-      "da",
-      "no",
-      "sv",
-      "ru",
-      "ja",
-      "ko",
-      "zh-CN",
-      "zh-TW",
-      "hi",
-      "fa",
-    ];
+    const languages: Array<string> = ["en", ...DASHBOARD_LANGUAGES];
 
     for (let draw: number = 0; draw < 3000; draw++) {
       // Up to two years either side of now.

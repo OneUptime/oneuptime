@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -99,6 +101,18 @@ export const AUDIT_LOG_EXPORT_BOOKKEEPING_COLUMNS: Array<string> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/audit-log-export"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_AUDITLOGEXPORT_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "AuditLogExport",
 })
@@ -170,6 +184,7 @@ export default class AuditLogExport extends BaseModel {
     read: adminPermissions,
     update: adminPermissions,
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -282,6 +297,37 @@ export default class AuditLogExport extends BaseModel {
     nullable: true,
   })
   public startsAt?: Date = undefined;
+
+  /*
+   * WHICH VERSION OF THE RECORD THE EXPORT SENDS (AuditLogExportRecord):
+   * 2 also says what changed in a workflow's steps and in JSON
+   * (changes[].summary); 1 is the record as it was first sent. An export
+   * saved before version 2 existed keeps 1 - the column's default, which
+   * the migration gave every such row - so nothing that reads it has to
+   * change. A new export sends the newest version unless it asks for an
+   * older one (AuditLogExportService). A change applies to the entries sent
+   * from then on, each of which says its version.
+   */
+  @ColumnAccessControl({
+    create: adminPermissions,
+    read: adminPermissions,
+    update: adminPermissions,
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Record Version",
+    description:
+      "Which version of the record each entry is sent as: 2 also says what changed in a workflow's steps and in JSON, 1 is the record as it was first sent. A new export sends 2 unless it asks for 1; an export saved before version 2 keeps 1.",
+    example: 2,
+  })
+  @Column({
+    nullable: false,
+    type: ColumnType.Number,
+    default: 1,
+  })
+  public schemaVersion?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: adminPermissions, update: [] })
   @TableColumn({
@@ -431,47 +477,4 @@ export default class AuditLogExport extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: adminPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this export.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: adminPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this export.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -9,6 +9,8 @@ import React, {
 } from "react";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
+import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
+import Timezone from "Common/Types/Timezone";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Query from "Common/Types/BaseDatabase/Query";
@@ -21,6 +23,7 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import TelemetryLoadErrorUtil, {
   TelemetryLoadError,
 } from "Common/UI/Utils/Telemetry/TelemetryLoadError";
@@ -34,11 +37,13 @@ import {
   SearchHelpRow,
 } from "Common/UI/Components/TelemetryViewer/types";
 import Service from "Common/Models/DatabaseModels/Service";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import ModelAPI, {
-  ListResult as ModelListResult,
-} from "Common/UI/Utils/ModelAPI/ModelAPI";
+import RecordsById from "Common/UI/Utils/RecordsById";
+import { ENTITY_DROPDOWN_NOT_FOUND_LABEL } from "Common/UI/Components/EntityDropdown/EntityDropdownNotFound";
+import {
+  SECURITY_EVENT_SOURCE_FACET_KEY,
+  getSecurityEventBaseFacetKey,
+} from "Common/Utils/SecurityEvent/SecurityEventSearch";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useAttributeValueSuggestions, {
@@ -104,12 +109,30 @@ import {
   SecurityHuntFilters,
   securityHuntFiltersToMap,
 } from "Common/Types/SecurityEvent/SecurityHunt";
+import {
+  SECURITY_EVENT_SCOPE_QUERY_KEY,
+  SecurityEventScope,
+} from "Common/Types/SecurityEvent/SecurityEventScope";
+import {
+  SecurityEventArrivalRange,
+  readSecurityEventArrivalRangeFromSearch,
+} from "Common/Types/SecurityEvent/SecurityEventArrival";
+import {
+  applySecurityEventsArrival,
+  getSecurityEventsArrivalChip,
+  getSecurityEventsArrivalParams,
+  isSecurityEventsArrivalChip,
+} from "./SecurityEventsArrivalFilter";
 import { HuntSearchState } from "./Hunts/HuntsModel";
 import { EVENT_PLURAL, EVENT_SINGULAR } from "./Hunts/HuntsCopy";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import HuntsMenu from "./Hunts/HuntsMenu";
 import useAddEventsToCase, {
   AddEventsToCaseActions,
 } from "./Hunts/useAddEventsToCase";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 export const SECURITY_EVENTS_VIEWER_TEST_ID: string = "security-events-viewer";
 
@@ -179,6 +202,8 @@ interface InitialUrlState {
   search: string;
   page: number;
   pageSize: number;
+  // The events that arrived in a range: a hunt's run, opened on what it counted.
+  arrival: SecurityEventArrivalRange | null;
 }
 
 /*
@@ -210,8 +235,45 @@ export interface SecurityEventsViewerHunt {
   timeRange: RangeStartAndEndDateTime;
 }
 
+/*
+ * A record's own page (a network device's Security Events, issue #5769):
+ * what every read on the page is narrowed to, the locked chip that says so,
+ * and what an empty page says when nothing in the scope has ever had an
+ * event - in place of the project's setup guide.
+ */
+export interface SecurityEventsViewerScope {
+  query: SecurityEventScope;
+  chip: ActiveFilter;
+  emptyContent: ReactElement;
+}
+
+/*
+ * A query with the page's scope on it, under its own key: nothing the
+ * search bar or a chip writes can take it off, so a record's page never
+ * widens to every event (Types/SecurityEvent/SecurityEventScope).
+ */
+export function applySecurityEventsViewerScope(
+  query: Query<SecurityEvent>,
+  scope: SecurityEventsViewerScope | undefined,
+): Query<SecurityEvent> {
+  if (!scope) {
+    return query;
+  }
+
+  return {
+    ...query,
+    [SECURITY_EVENT_SCOPE_QUERY_KEY]: scope.query,
+  } as Query<SecurityEvent>;
+}
+
 export interface ComponentProps {
   hunt?: SecurityEventsViewerHunt | undefined;
+  /*
+   * A record's own page: every read narrowed to the record, shown as a
+   * locked chip. Hunts are kept from the Events page itself - a hunt keeps
+   * a search and its chips, and would lose the record.
+   */
+  scope?: SecurityEventsViewerScope | undefined;
   /*
    * Told what the page searches - its submitted search, its chips and its
    * window - each time one changes: a hunt's page compares it with what the
@@ -276,6 +338,7 @@ function readInitialUrlState(
       startsFromHunt && hunt ? hunt.searchQuery : params.get("search") || "",
     page: parsePositiveInt(params.get("page"), 1),
     pageSize: parsePositiveInt(params.get("pageSize"), DEFAULT_PAGE_SIZE),
+    arrival: readSecurityEventArrivalRangeFromSearch(search),
   };
 }
 
@@ -312,6 +375,7 @@ function toFilterTuples(
 const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const projectId: ObjectID = ProjectUtil.getCurrentProjectId()!;
 
   const [initialUrlState] = useState<InitialUrlState>((): InitialUrlState => {
@@ -356,6 +420,18 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
   const [facetFilters, setFacetFilters] = useState<Map<string, Set<string>>>(
     initialUrlState.facetFilters,
   );
+
+  /*
+   * The events that arrived in a range (#10488): what a hunt's run counted,
+   * as its notification, its last find and its Run History open it. A chip
+   * over the list, which its x takes off.
+   */
+  const [arrival, setArrival] = useState<SecurityEventArrivalRange | null>(
+    initialUrlState.arrival,
+  );
+  const arrivalKey: string = arrival
+    ? `${arrival.arrivedAfter.toISOString()}|${arrival.arrivedUntil.toISOString()}`
+    : "";
 
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
@@ -415,12 +491,23 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
   );
 
   /*
-   * Source id -> Service name. The aggregate route can only hand back the
-   * ObjectID a row is attributed to, so the Source facet and its chips are
-   * named from Postgres here — exactly as the other explorers name their
-   * Service facet.
+   * Source id (lower-cased) -> Service name. The aggregate route can only
+   * hand back the ObjectID a row is attributed to, so the Source facet and
+   * its chips are named from Postgres here, by the ids the page shows
+   * (below) - never from the project's first 10,000 services by name, past
+   * which a source read as its bare id (#10921).
    */
-  const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
+  const [sourceNamesById, setSourceNamesById] = useState<Map<string, string>>(
+    new Map(),
+  );
+  // The source ids no service answers to any more (lower-cased).
+  const [missingSourceIds, setMissingSourceIds] = useState<Set<string>>(
+    new Set(),
+  );
+  // The source ids asked for already (lower-cased): each is read once.
+  const requestedSourceIdsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set());
 
   /*
    * Results for a query the page has since left must not land on the new
@@ -436,6 +523,12 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
     return parseSecurityEventSearch(submittedSearch);
   }, [submittedSearch]);
 
+  /*
+   * The scope by its content, so a page that hands over an equal scope on
+   * each render does not refetch.
+   */
+  const scopeKey: string = props.scope ? JSON.stringify(props.scope.query) : "";
+
   const listQuery: Query<SecurityEvent> = useMemo(() => {
     const base: Query<SecurityEvent> = {
       projectId: projectId,
@@ -445,16 +538,30 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
     /*
      * Search first, chips second: a chip is an explicit click on a value the
      * user can see and remove, so when both name the same column the chip is
-     * the one they are steering with.
+     * the one they are steering with. The page's scope and a run's arrivals
+     * go on last, each under a key of its own neither writes.
      */
-    return applySecurityEventFacetFiltersToQuery({
-      query: applySecurityEventSearchToQuery({
-        query: base,
-        filters: searchFilters,
-      }),
-      filters: facetFilters,
-    });
-  }, [projectId?.toString(), timeWindow, searchFilters, facetFilters]);
+    return applySecurityEventsArrival(
+      applySecurityEventsViewerScope(
+        applySecurityEventFacetFiltersToQuery({
+          query: applySecurityEventSearchToQuery({
+            query: base,
+            filters: searchFilters,
+          }),
+          filters: facetFilters,
+        }),
+        props.scope,
+      ),
+      arrival,
+    );
+  }, [
+    projectId?.toString(),
+    timeWindow,
+    searchFilters,
+    facetFilters,
+    scopeKey,
+    arrivalKey,
+  ]);
 
   // --- What the page searches, for a hunt's page ---
 
@@ -481,12 +588,13 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       ...(getSecurityEventsTimeRangeParams(timeRange) as Dictionary<
         string | null
       >),
+      ...getSecurityEventsArrivalParams(arrival),
       filters: serializeTelemetryFilterTuplesAsPairs(tuples),
       search: submittedSearch ? submittedSearch : null,
       page: page > 1 ? page.toString() : null,
       pageSize: pageSize !== DEFAULT_PAGE_SIZE ? pageSize.toString() : null,
     });
-  }, [timeRange, facetFilters, submittedSearch, page, pageSize]);
+  }, [timeRange, facetFilters, submittedSearch, page, pageSize, arrivalKey]);
 
   // --- List ---
 
@@ -553,6 +661,13 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
       setIsVolumeLoading(true);
 
+      // The reader's days, for a window of days (#7923).
+      const timezone: Timezone | undefined =
+        AggregationIntervalUtil.getReaderTimezone({
+          startDate: startDate,
+          endDate: endDate,
+        });
+
       try {
         const result: AggregatedResult =
           await AnalyticsModelAPI.aggregate<SecurityEvent>({
@@ -561,6 +676,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
               query: listQuery,
               startDate: startDate,
               endDate: endDate,
+              timezone: timezone,
             }),
           });
 
@@ -573,6 +689,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
             result: result,
             startDate: startDate,
             endDate: endDate,
+            timezone: timezone,
           }),
         );
         setVolumeError(undefined);
@@ -705,9 +822,16 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
     let isCancelled: boolean = false;
 
+    /*
+     * On a record's page, the record's newest event: "the newest was 3 days
+     * ago", or that it has never had one.
+     */
     AnalyticsModelAPI.getList<SecurityEvent>({
       modelType: SecurityEvent,
-      query: { projectId: projectId } as Query<SecurityEvent>,
+      query: applySecurityEventsViewerScope(
+        { projectId: projectId } as Query<SecurityEvent>,
+        props.scope,
+      ),
       limit: 1,
       skip: 0,
       select: { time: true },
@@ -730,47 +854,150 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
     return () => {
       isCancelled = true;
     };
-  }, [isWindowEmpty, projectId?.toString()]);
+  }, [isWindowEmpty, projectId?.toString(), scopeKey]);
 
   // --- Source names ---
 
-  useEffect(() => {
-    let isCancelled: boolean = false;
+  /*
+   * The sources the page names: the Source facet's values, the chips' and
+   * the page's own scope's - each read by its id once, as they appear
+   * (RecordsById, in pages). A source deleted since is named so on its chip.
+   */
+  const sourceIdsOnPage: Array<string> = useMemo(() => {
+    const ids: Set<string> = new Set<string>();
 
-    ModelAPI.getList<Service>({
-      modelType: Service,
-      query: { projectId: projectId },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      select: { name: true },
-      sort: { name: SortOrder.Ascending },
+    for (const value of facetData[SECURITY_EVENT_SOURCE_FACET_KEY] || []) {
+      ids.add(value.value);
+    }
+
+    for (const [facetKey, values] of facetFilters.entries()) {
+      if (
+        getSecurityEventBaseFacetKey(facetKey) ===
+        SECURITY_EVENT_SOURCE_FACET_KEY
+      ) {
+        for (const value of values) {
+          ids.add(value);
+        }
+      }
+    }
+
+    const scopeChip: ActiveFilter | undefined = props.scope?.chip;
+
+    if (
+      scopeChip &&
+      getSecurityEventBaseFacetKey(scopeChip.facetKey) ===
+        SECURITY_EVENT_SOURCE_FACET_KEY
+    ) {
+      ids.add(scopeChip.value);
+    }
+
+    return Array.from(ids);
+  }, [facetData, facetFilters, props.scope?.chip]);
+
+  const sourceIdsOnPageKey: string = sourceIdsOnPage
+    .map((id: string): string => {
+      return id.trim().toLowerCase();
     })
-      .then((result: ModelListResult<Service>) => {
-        if (isCancelled) {
-          return;
-        }
+    .sort()
+    .join("|");
 
-        const names: Record<string, string> = {};
+  useEffect(() => {
+    const toRead: Array<string> = RecordsById.getValuesToRead({
+      ids: sourceIdsOnPage,
+    }).filter((id: string): boolean => {
+      return !requestedSourceIdsRef.current.has(id);
+    });
 
-        for (const service of result.data) {
-          if (service.id && service.name) {
-            names[service.id.toString()] = service.name;
+    if (toRead.length === 0) {
+      return;
+    }
+
+    for (const id of toRead) {
+      requestedSourceIdsRef.current.add(id);
+    }
+
+    RecordsById.read<Service>({
+      modelType: Service,
+      ids: toRead,
+      select: { name: true },
+    })
+      .then((services: Array<Service>) => {
+        const byId: Map<string, Service> = RecordsById.byValue<Service>({
+          records: services,
+        });
+
+        // A source's name is the same whatever the page shows: always kept.
+        setSourceNamesById(
+          (current: Map<string, string>): Map<string, string> => {
+            const next: Map<string, string> = new Map(current);
+
+            for (const [id, service] of byId) {
+              if (service.name) {
+                next.set(id, service.name.toString());
+              }
+            }
+
+            return next;
+          },
+        );
+        setMissingSourceIds((current: Set<string>): Set<string> => {
+          const next: Set<string> = new Set(current);
+
+          for (const id of toRead) {
+            if (!byId.has(id)) {
+              next.add(id);
+            }
           }
-        }
 
-        setSourceNames(names);
+          return next;
+        });
       })
       .catch(() => {
         /*
          * Non-critical: the Source facet then lists raw ids, which still
-         * filter correctly — better than hiding the dimension outright.
+         * filter correctly — better than hiding the dimension outright. They
+         * are asked for again with the next sources the page shows.
          */
+        for (const id of toRead) {
+          requestedSourceIdsRef.current.delete(id);
+        }
       });
+  }, [sourceIdsOnPageKey]);
 
-    return () => {
-      isCancelled = true;
-    };
-  }, [projectId?.toString()]);
+  // The Source facet's names, by each value as the page holds it.
+  const sourceNames: Record<string, string> = useMemo(() => {
+    const names: Record<string, string> = {};
+
+    for (const id of sourceIdsOnPage) {
+      const name: string | undefined = sourceNamesById.get(
+        id.trim().toLowerCase(),
+      );
+
+      if (name) {
+        names[id] = name;
+      }
+    }
+
+    return names;
+  }, [sourceIdsOnPage, sourceNamesById]);
+
+  /*
+   * A chip's sources: by name, and one no service answers to any more as
+   * "No longer available", in the reader's words, to take off.
+   */
+  const chipSourceNames: Record<string, string> = useMemo(() => {
+    const names: Record<string, string> = { ...sourceNames };
+
+    for (const id of sourceIdsOnPage) {
+      if (missingSourceIds.has(id.trim().toLowerCase())) {
+        names[id] =
+          translator.translateText(ENTITY_DROPDOWN_NOT_FOUND_LABEL) ||
+          ENTITY_DROPDOWN_NOT_FOUND_LABEL;
+      }
+    }
+
+    return names;
+  }, [sourceNames, sourceIdsOnPage, missingSourceIds, translator.language]);
 
   // --- Search bar completions ---
 
@@ -829,12 +1056,8 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   // --- Live ---
 
-  useEffect(() => {
-    if (!isLive) {
-      return undefined;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
+  useVisibilityAwareInterval(
+    (): void => {
       /*
        * A relative window has to be re-read from now, or "live" would keep
        * refetching a window that stopped moving when it was picked.
@@ -849,12 +1072,9 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       setWindowVersion((version: number): number => {
         return version + 1;
       });
-    }, LIVE_POLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [isLive, timeRange.range]);
+    },
+    isLive ? LIVE_POLL_INTERVAL_MS : null,
+  );
 
   // --- Attribute columns ---
 
@@ -974,6 +1194,13 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   const handleRemoveFilter: (facetKey: string, value: string) => void =
     useCallback((facetKey: string, value: string): void => {
+      // A run's arrivals: everything in the time range shows again.
+      if (isSecurityEventsArrivalChip(facetKey)) {
+        setArrival(null);
+        setPage(1);
+        return;
+      }
+
       setFacetFilters(
         (previous: Map<string, Set<string>>): Map<string, Set<string>> => {
           const current: Set<string> | undefined = previous.get(facetKey);
@@ -1001,6 +1228,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   const handleClearAllFilters: () => void = useCallback((): void => {
     setFacetFilters(new Map());
+    setArrival(null);
     setSearchValue("");
     setSubmittedSearch("");
     setPage(1);
@@ -1026,7 +1254,15 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
   );
 
   const activeFilters: Array<ActiveFilter> = useMemo(() => {
-    const filters: Array<ActiveFilter> = [];
+    // The page's own scope first, locked: it cannot be taken off here.
+    const filters: Array<ActiveFilter> = props.scope
+      ? [{ ...props.scope.chip, readOnly: true }]
+      : [];
+
+    // A run's arrivals next: what it counted, before anything the reader added.
+    if (arrival) {
+      filters.push(getSecurityEventsArrivalChip(arrival));
+    }
 
     for (const [facetKey, values] of facetFilters.entries()) {
       for (const value of values) {
@@ -1037,14 +1273,14 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
           displayValue: getSecurityEventFacetChipDisplayValue(
             facetKey,
             value,
-            sourceNames,
+            chipSourceNames,
           ),
         });
       }
     }
 
     return filters;
-  }, [facetFilters, sourceNames]);
+  }, [facetFilters, chipSourceNames, props.scope?.chip, arrivalKey]);
 
   const facetConfigs: Array<FacetConfig> = useMemo(() => {
     return buildSecurityEventFacetConfigs({ sourceNames: sourceNames });
@@ -1097,16 +1333,24 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   // --- Empty state ---
 
+  // What the reader narrowed it to themselves: the page's locked scope is not theirs.
   const hasNarrowedTheList: boolean =
-    activeFilters.length > 0 || submittedSearch.trim().length > 0;
+    Array.from(facetFilters.values()).some((values: Set<string>): boolean => {
+      return values.size > 0;
+    }) || submittedSearch.trim().length > 0;
 
   const emptyContent: ReactElement =
     latestEventTime === null && !hasNarrowedTheList ? (
-      <SecurityEventsEmptyState />
+      props.scope ? (
+        props.scope.emptyContent
+      ) : (
+        <SecurityEventsEmptyState />
+      )
     ) : (
       <SecurityEventsNoResults
         latestEventTime={latestEventTime || undefined}
         windowStartDate={new Date(timeWindow.startValue)}
+        windowEndDate={new Date(timeWindow.endValue)}
         onShowTimeRange={applyTimeRange}
       />
     );
@@ -1135,7 +1379,8 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
               item.message ||
               item.className ||
               item.eventUid?.toString() ||
-              "Security event"
+              translator.translateText("Security event") ||
+              ""
             );
           },
         }}
@@ -1196,14 +1441,16 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
           onToggle: setIsLive,
         }}
         toolbarLeadingActions={
-          <HuntsMenu
-            state={{
-              search: submittedSearch,
-              filters: facetFilters,
-              timeRange: timeRange,
-            }}
-            currentHuntId={props.hunt?.id.toString()}
-          />
+          props.scope ? undefined : (
+            <HuntsMenu
+              state={{
+                search: submittedSearch,
+                filters: facetFilters,
+                timeRange: timeRange,
+              }}
+              currentHuntId={props.hunt?.id.toString()}
+            />
+          )
         }
         toolbarTrailingActions={
           <SecurityEventAttributeColumnPicker
@@ -1240,6 +1487,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
           void fetchVolume();
         }}
         histogramBucketIntervalMs={volume?.intervalMs}
+        histogramBucketTimezone={volume?.bucketTimezone}
         onHistogramTimeRangeSelect={handleHistogramTimeRangeSelect}
         /*
          * The histogram renders nothing at all when it has no buckets AND no
@@ -1254,18 +1502,26 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         histogramHeaderActions={
           volumeError && !isVolumeLoading ? undefined : (
             <span
-              className="whitespace-nowrap text-[11px] text-gray-500"
+              className="whitespace-nowrap text-xs text-gray-500"
               data-testid={SECURITY_EVENTS_VOLUME_TOTAL_TEST_ID}
             >
               {isVolumeLoading || !volume ? (
-                "Counting events..."
+                translator.translateText("Counting events...")
               ) : (
-                <>
-                  <span className="font-semibold tabular-nums text-gray-900">
-                    {volume.total.toLocaleString()}
-                  </span>{" "}
-                  {volume.total === 1 ? "event" : "events"}
-                </>
+                <TranslatedSentence
+                  template={{
+                    one: "{{count}} event",
+                    other: "{{count}} events",
+                  }}
+                  count={volume.total}
+                  slots={{
+                    count: (
+                      <span className="font-semibold tabular-nums text-gray-900">
+                        {volume.total.toLocaleString(getReaderNumberLocale())}
+                      </span>
+                    ),
+                  }}
+                />
               )}
             </span>
           )

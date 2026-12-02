@@ -24,7 +24,7 @@ flowchart TB
 - Overrides worden gevolgd. Wanneer iemand je vervangt, gaat de afspraak naar die persoon (`(covering for <Name>)` wordt toegevoegd) en blijft het dezelfde afspraak in je agenda-app, dus wordt hij bijgewerkt in plaats van verdubbeld. Een gedeeltelijke override splitst de dienst in aansluitende afspraken.
 - Standaard twee dagen geschiedenis en 90 dagen vooruit. Je kunt dit verruimen tot 60 dagen terug en 180 dagen vooruit; een feed die meer dan 5.000 afspraken zou bevatten, wordt ingekort en meldt dat in de beschrijving van de agenda.
 - Afspraken zijn gemarkeerd als vrij (`TRANSP:TRANSPARENT`), dus een geabonneerde feed blokkeert nooit je beschikbaarheid, en niets is gemarkeerd als privé, dus een gedeelde teamagenda toont de titels aan iedereen die hem kan zien.
-- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Profiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van schema** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, net als bij het oproepen, en de afspraak meldt dat.
+- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Gebruikersprofiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van schema** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, net als bij het oproepen, en de afspraak meldt dat.
 
 Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van een escalatiebeleid staat — hebben geen begin of einde en verschijnen in geen enkele feed. Op OneUptime Cloud volgen feeds hetzelfde abonnement als bereikbaarheidsschema's (Growth); een project onder dat abonnement krijgt een lege agenda in plaats van een fout.
 
@@ -32,9 +32,9 @@ Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van e
 
 | Link | Wie maakt hem | Wat hij bevat | Waar |
 | --- | --- | --- | --- |
-| **Persoonlijke feed** | Elke gebruiker, één per project | Jouw diensten in elk rooster van dat project, plus de diensten waarin je iemand vervangt (optioneel) | **Gebruikersinstellingen** > **Agenda** > **Agendafeed** |
+| **Persoonlijke feed** | Elke gebruiker, één per project | Jouw diensten in elk rooster van dat project, plus de diensten waarin je iemand vervangt (optioneel) | **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed** |
 | **Roosterfeed** | Iedereen die het rooster mag bewerken; iedereen die het mag lezen, mag de link kopiëren | De diensten van iedereen in één rooster, met optionele afspraken voor dekkingsgaten | De pagina van het rooster, kaart **Abonneren op dit rooster** |
-| **Projectfeed** | Iedereen die bereikbaarheidsschema's mag bewerken; iedereen die ze mag lezen, mag de link kopiëren | De diensten van iedereen in elk rooster van het project, met optionele afspraken voor dekkingsgaten | **Bereikbaarheidsdienst** > **Agendafeeds** |
+| **Projectfeed** | Iedereen die bereikbaarheidsschema's mag bewerken; iedereen die ze mag lezen, mag de link kopiëren | De diensten van iedereen in elk rooster van het project, met optionele afspraken voor dekkingsgaten | **Bereikbaarheid** > **Agendafeeds** |
 
 De links zien er zo uit:
 
@@ -54,7 +54,7 @@ Persoonlijke feeds zijn per project: een tweede project krijgt een tweede link e
 :::steps
 ### Open je agendafeed
 
-Open **Gebruikersinstellingen** > **Agenda** > **Agendafeed** in het project waarvan je de diensten wilt. **Agenda** is een sectie van het zijmenu die ingeklapt begint.
+Open **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed** in het project waarvan je de diensten wilt. **Profiel en agenda** is een sectie van het zijmenu die ingeklapt begint.
 
 ### Genereer de link
 
@@ -184,7 +184,7 @@ Feed-URL's sturen nooit door. Ze antwoorden `200` op welk schema OneUptime ook b
 Agenda-apps bezorgen geen alarmen uit geabonneerde feeds — Google laat ze vallen, Apple verwijdert ze standaard, Outlook vlakt ze af — dus OneUptime stuurt zijn eigen.
 
 :::steps
-1. Open **Gebruikersinstellingen** > **Agenda** > **Agendafeed**.
+1. Open **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed**.
 2. Kies op de kaart **Herinner mij vóór diensten** hoe lang van tevoren: **1 week**, **1 dag**, **1 uur**, **15 min** of, met **Aangepast**, een eigen waarde tussen 15 minuten en 14 dagen. Je kunt er meerdere tegelijk kiezen.
 3. Kies hoe herinneringen je bereiken onder **Voordat mijn oproepdienst begint** op **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid). E-mail en push staan standaard aan.
 :::
@@ -206,7 +206,7 @@ Op de pagina van een rooster heeft de kaart **Abonneren op dit rooster** twee he
 
 ### Projectfeed
 
-**Bereikbaarheidsdienst** > **Agendafeeds** bevat de kaart **Diensten van iedereen in dit project (gedeelde link)** — één gedeelde link voor elk rooster in het project — met dezelfde acties voor publiceren, opnieuw genereren en uitschakelen, en een link naar de pagina van je persoonlijke feed.
+**Bereikbaarheid** > **Agendafeeds** bevat de kaart **Diensten van iedereen in dit project (gedeelde link)** — één gedeelde link voor elk rooster in het project — met dezelfde acties voor publiceren, opnieuw genereren en uitschakelen, en een link naar de pagina van je persoonlijke feed.
 
 ### Instellingen van gedeelde links
 
@@ -233,7 +233,7 @@ Wanneer iemand zijn laatste team in een project verlaat, verwijdert OneUptime di
 
 ## Planning, geen audit
 
-De feed toont de rotatie **zoals die nu is ingesteld**, ook voor dagen in het verleden: een override die achteraf wordt ingevoerd, herschrijft de geschiedenis in de agenda. Voor de uren die echt in bereikbaarheid zijn doorgebracht, eerlijkheidsbeoordelingen en vergoedingen gebruik je **Bereikbaarheidsdienst** > **Rapporten** > **Bereikbaarheidstijd gebruiker**, dat wordt opgebouwd uit wat de pager echt heeft gedaan. Zie [Bereikbaarheidstijd gebruiker](/docs/on-call/readiness#bereikbaarheidstijd-gebruiker).
+De feed toont de rotatie **zoals die nu is ingesteld**, ook voor dagen in het verleden: een override die achteraf wordt ingevoerd, herschrijft de geschiedenis in de agenda. Voor de uren die echt in bereikbaarheid zijn doorgebracht, eerlijkheidsbeoordelingen en vergoedingen gebruik je **Bereikbaarheid** > **Rapporten** > **Bereikbaarheidstijd gebruiker**, dat wordt opgebouwd uit wat de pager echt heeft gedaan. Zie [Bereikbaarheidstijd gebruiker](/docs/on-call/readiness#bereikbaarheidstijd-gebruiker).
 
 ## Beveiliging
 
@@ -246,7 +246,7 @@ De feed toont de rotatie **zoals die nu is ingesteld**, ook voor dagen in het ve
 De eigen Nginx van OneUptime houdt feedverzoeken uit zijn logboeken:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Zo komt een token nooit in een logbestand naast een clientadres terecht; de appl
 
 ## Configuratie bij zelf hosten
 
-Er hoeft niets te worden aangezet: feeds werken op elke installatie. Vier omgevingsvariabelen bepalen ze, in te stellen in `config.env` voor Docker Compose of onder `onCallCalendarFeed` in de Helm-values (zie de [configuratiereferentie](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) van de chart):
+Er hoeft niets te worden aangezet: feeds werken op elke installatie. Vier omgevingsvariabelen bepalen ze, in te stellen in `config.env` voor Docker Compose of onder `onCallCalendarFeed` in de Helm-values (zie de [configuratiereferentie](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) van de chart):
 
 | Variabele | Helm-value | Standaard | Effect |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Er hoeft niets te worden aangezet: feeds werken op elke installatie. Vier omgevi
 Ook van belang:
 
 - **`HOST` en `HTTP_PROTOCOL`** bouwen de links. Is `HOST` leeg of `localhost`, of is `HTTP_PROTOCOL` `http`, dan toont de feedpagina een waarschuwing en werken de links niet van buitenaf. Is `HOST` een privéadres — `10.x`, `172.16–31.x`, `192.168.x`, een naam zonder punt zoals een containernaam, of een naam onder `.internal`, `.local`, `.lan` en dergelijke — dan zegt de pagina dat Google Agenda en Outlook op het web de link niet kunnen bereiken; apps op een computer in hetzelfde netwerk kunnen dat nog wel.
-- **`TRUSTED_PROXY_HOPS`** bepaalt welk adres de limiet per adres telt. De standaard `1` klopt voor de standaardopzet van Docker Compose en Helm; tel er één bij op voor elke eigen proxy — een CDN, WAF of load balancer — die iets aan `X-Forwarded-For` toevoegt, anders lijkt elke agendaclient hetzelfde adres en delen ze één budget. Zie [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in de documentatie van de chart.
+- **`TRUSTED_PROXY_HOPS`** bepaalt welk adres de limiet per adres telt. De standaard `1` klopt voor de standaardopzet van Docker Compose en Helm; tel er één bij op voor elke eigen proxy — een CDN, WAF of load balancer — die iets aan `X-Forwarded-For` toevoegt, anders lijkt elke agendaclient hetzelfde adres en delen ze één budget. Zie [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in de documentatie van de chart.
 - **Redis** ondersteunt de caches en de snelheidsbegrenzer. Beide vallen netjes terug: zonder Redis worden feeds nog steeds opgebouwd, alleen langzamer, en de begrenzer laat verzoeken door.
 - In de gesplitste modus van de Helm-chart (`worker.enabled: true`) worden feeds op de API-laag opgebouwd, dus dimensioneer die laag voor een piek van agendaclients die aan het begin van het uur ophalen.
 - De uitzondering voor het Nginx-toegangslogboek hierboven maakt deel uit van de meegeleverde `packages/Nginx/default.conf.template`; behoud die als je de template aanpast.
@@ -327,7 +327,7 @@ Deze apps controleren TLS op het apparaat. Importeer je interne CA in de vertrou
 :::
 
 :::details Tijden kloppen niet
-Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van schema** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Profiel**). Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, en de afspraak meldt dat.
+Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van schema** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Gebruikersprofiel**). Een rooster zonder tijdzone wordt uitgerekend in de zone van de server, en de afspraak meldt dat.
 :::
 
 :::details De feed meldt dat hij is ingekort

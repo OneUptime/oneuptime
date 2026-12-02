@@ -1,3 +1,5 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import CreateBy from "../Types/Database/CreateBy";
 import AlertMeasurementValueService from "./AlertMeasurementValueService";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -31,6 +33,7 @@ import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import logger, { LogAttributes } from "../Utils/Logger";
 import AlertFeedService from "./AlertFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
+import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
@@ -39,6 +42,9 @@ import StateChangeLock from "../Utils/StateChangeLock";
 import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
 import Exception from "../../Types/Exception/Exception";
 import StateChangeNote from "../Utils/StateChangeNote";
+import StateChangeRootCause from "../Utils/StateChangeRootCause";
+import InvestigationGrader from "../Utils/AI/SRE/InvestigationGrader";
+import Alert from "../../Models/DatabaseModels/Alert";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
 import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
@@ -47,6 +53,7 @@ import OnCallAcknowledgementTimeout from "../Utils/OnCall/OnCallAcknowledgementT
 import FindBy from "../Types/Database/FindBy";
 import CountBy from "../Types/Database/CountBy";
 import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
+import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
 
 export class Service extends ProjectReferencesService<AlertStateTimeline> {
   public constructor() {
@@ -129,6 +136,17 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
   ): Promise<OnCreate<AlertStateTimeline>> {
     await super.onBeforeCreate(createBy);
 
+    /*
+     * The check that caused the change, without a Synthetic monitor's
+     * screenshots: the log is read as JSON text, and they are megabytes a
+     * row. See StateChangeLogScreenshots.
+     */
+    if (createBy.data.stateChangeLog) {
+      createBy.data.stateChangeLog = StateChangeLogScreenshots.leaveOut(
+        createBy.data.stateChangeLog,
+      );
+    }
+
     if (!createBy.data.alertId) {
       throw new BadDataException("alertId is null");
     }
@@ -163,6 +181,28 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
             StateChangeNote.privateNoteKey,
           ],
         });
+
+      /*
+       * The root cause that comes with the change, if any - the Resolve
+       * dialog's "Add the root cause", under writtenRootCause (#7765). It
+       * becomes the alert's root cause once the change is saved, written as
+       * the person changing the state, and whether they may write it is
+       * asked now, with the alert's own update check: a change whose root
+       * cause they may not write is refused whole (StateChangeRootCause).
+       */
+      const writtenRootCause: string | undefined =
+        StateChangeRootCause.getRootCause(
+          createBy.miscDataProps as JSONObject | undefined,
+        );
+
+      if (writtenRootCause) {
+        await StateChangeRootCause.assertCallerMayWrite({
+          modelType: Alert,
+          recordId: createBy.data.alertId,
+          rootCause: writtenRootCause,
+          props: createBy.props,
+        });
+      }
 
       // The alert's lock: given back in onCreateSuccess or onCreateError.
       mutex = await StateChangeLock.take({
@@ -316,6 +356,7 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
           statusTimelineBeforeThisStatus: stateBeforeThis || null,
           statusTimelineAfterThisStatus: stateAfterThis || null,
           privateNotesToPost: privateNotesToPost,
+          writtenRootCause: writtenRootCause,
           mutex: mutex,
         },
       };
@@ -470,6 +511,21 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
       });
 
     /*
+     * The project's first incident or alert a person answered (issue
+     * #6830): acknowledged by the rule above, on a row a person made. Not a
+     * monitor, a workflow or a linked incident carrying its state over.
+     */
+    if (
+      isAcknowledged &&
+      (createdItem.createdByUserId || onCreate.createBy.props.userId)
+    ) {
+      ProjectMilestoneService.reachInBackground({
+        projectId: createdItem.projectId,
+        milestone: ActivationMilestone.FirstIncidentOrAlertAcknowledged,
+      });
+    }
+
+    /*
      * The state's name is plain text, placed into the feed item's Markdown
      * (posted to Slack and Teams too) as text (mdText), so it reads as typed.
      */
@@ -486,6 +542,16 @@ export class Service extends ProjectReferencesService<AlertStateTimeline> {
     } = await AlertService.getAlertNumber({
       alertId: createdItem.alertId,
     });
+
+    // Whether the alert was resolved in the state before this one.
+    const previousAlertStateId: ObjectID | undefined =
+      onCreate.carryForward.statusTimelineBeforeThisStatus?.alertStateId;
+    const wasResolved: boolean = previousAlertStateId
+      ? await AlertStateService.isResolvedAlertState({
+          projectId: createdItem.projectId!,
+          alertStateId: previousAlertStateId,
+        })
+      : false;
 
     const projectId: ObjectID = createdItem.projectId!;
     const alertId: ObjectID = createdItem.alertId!;
@@ -520,6 +586,16 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
           },
         ),
         leadWithAuthor: true,
+        /*
+         * Resolving it, or reopening it, is an update of its own for the
+         * rules that choose their updates: a quiet channel hears of it.
+         */
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: isResolvedState,
+            wasResolved: wasResolved,
+          }),
+        ],
       },
     });
 
@@ -534,6 +610,56 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
       savedStateChange: createdItem,
       props: onCreate.createBy.props,
     });
+
+    /*
+     * The root cause that came with the change (#7765): the alert's own now,
+     * written as the person who changed the state, so the alert's feed says
+     * who changed its root cause, as for any edit of it. Never fails the
+     * change, which is saved (StateChangeRootCause.save).
+     */
+    const writtenRootCause: string | undefined =
+      onCreate.carryForward.writtenRootCause;
+    const isRootCauseWritten: boolean = writtenRootCause
+      ? await StateChangeRootCause.save({
+          write: (): Promise<unknown> => {
+            return AlertService.updateOneById({
+              id: alertId,
+              data: {
+                rootCause: writtenRootCause,
+              },
+              props: onCreate.createBy.props,
+            });
+          },
+          logAttributes: {
+            projectId: projectId.toString(),
+            alertId: alertId.toString(),
+          } as LogAttributes,
+        })
+      : false;
+
+    /*
+     * This change resolves the alert: it moves the alert's current state -
+     * not a row dated before it - from a state that is not resolved into
+     * one that is. OneUptime AI's investigation of it is graded against the
+     * root cause people wrote (InvestigationGrader), as an incident's is:
+     * fire-and-forget, never blocking or failing the resolve.
+     */
+    if (!createdItem.endsAt && isResolvedState && !wasResolved) {
+      InvestigationGrader.gradeInvestigationOnResolve({
+        alertId: alertId,
+        projectId: projectId,
+        writtenRootCause: isRootCauseWritten ? writtenRootCause : undefined,
+      }).catch((error: Error) => {
+        logger.error(`AI investigation grading failed on resolve:`, {
+          projectId: projectId.toString(),
+          alertId: alertId.toString(),
+        } as LogAttributes);
+        logger.error(error, {
+          projectId: projectId.toString(),
+          alertId: alertId.toString(),
+        } as LogAttributes);
+      });
+    }
 
     /*
      * An on-call policy that pages again when an acknowledged alert is not

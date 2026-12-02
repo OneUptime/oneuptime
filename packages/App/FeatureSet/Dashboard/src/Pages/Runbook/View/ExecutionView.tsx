@@ -15,7 +15,9 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import { RUNBOOK_URL } from "Common/UI/Config";
@@ -52,6 +54,10 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { JSONObject } from "Common/Types/JSON";
 import { useAsyncEffect } from "use-async-effect";
+import {
+  getDialogWhatFailed,
+  getLoadWhatFailed,
+} from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   Fragment,
   FunctionComponent,
@@ -71,6 +77,8 @@ import {
 } from "../../../Components/Runbook/Triggers/RunbookExecutionTrigger";
 import RunbookRunInputs from "../../../Components/Runbook/Triggers/RunbookRunInputs";
 import RunbookRunElapsed from "../../../Components/Runbook/RunbookRunElapsed";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * How often the page polls the server for the latest execution state while
@@ -293,7 +301,7 @@ function renderTrigger(
               <span>{sm.title || translateText("View")}</span>
             </AppLink>
           ) : (
-            <span>{sm.title || "—"}</span>
+            <span>{sm.title || <TableEmptyValue />}</span>
           )}
         </span>
       </div>
@@ -325,6 +333,11 @@ const ExecutionView: FunctionComponent<
   const [execution, setExecution] = useState<RunbookExecution | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in the reader's words, said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [actionInFlight, setActionInFlight] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -429,6 +442,7 @@ const ExecutionView: FunctionComponent<
         }
         return exec;
       } catch (err) {
+        setErrorWhatFailed(getLoadWhatFailed(translator, "Runbook Execution"));
         setError(API.getFriendlyMessage(err));
         return null;
       } finally {
@@ -464,8 +478,24 @@ const ExecutionView: FunctionComponent<
     };
   }, [execution?.status]);
 
-  const completeStep: (stepId: string) => Promise<void> = async (
+  // What failed, as the button the person pressed names it (#7680).
+  const failedAs: (actionTitle: string) => string = (
+    actionTitle: string,
+  ): string => {
+    return (
+      getDialogWhatFailed(
+        translator,
+        translator.translateText(actionTitle) || actionTitle,
+      ) || ""
+    );
+  };
+
+  const completeStep: (
     stepId: string,
+    actionTitle: string,
+  ) => Promise<void> = async (
+    stepId: string,
+    actionTitle: string,
   ): Promise<void> => {
     setActionInFlight(true);
     try {
@@ -482,6 +512,7 @@ const ExecutionView: FunctionComponent<
       }
       await load();
     } catch (err) {
+      setErrorWhatFailed(failedAs(actionTitle));
       setError(API.getFriendlyMessage(err));
     } finally {
       setActionInFlight(false);
@@ -506,6 +537,7 @@ const ExecutionView: FunctionComponent<
       }
       await load();
     } catch (err) {
+      setErrorWhatFailed(failedAs("Skip"));
       setError(API.getFriendlyMessage(err));
     } finally {
       setActionInFlight(false);
@@ -528,6 +560,7 @@ const ExecutionView: FunctionComponent<
       }
       await load();
     } catch (err) {
+      setErrorWhatFailed(failedAs("Cancel Execution"));
       setError(API.getFriendlyMessage(err));
     } finally {
       setActionInFlight(false);
@@ -568,6 +601,7 @@ const ExecutionView: FunctionComponent<
         await load();
       }
     } catch (err) {
+      setErrorWhatFailed(failedAs("Run Again"));
       setError(API.getFriendlyMessage(err));
     } finally {
       setActionInFlight(false);
@@ -579,7 +613,7 @@ const ExecutionView: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (!execution) {
@@ -641,7 +675,7 @@ const ExecutionView: FunctionComponent<
       : execStatus === RunbookExecutionStatus.WaitingForManualStep
         ? "Waiting on a manual step. Tick it off below to continue."
         : execStatus === RunbookExecutionStatus.Running
-          ? `Steps are running. This page refreshes every ${pollSeconds} seconds — or hit Refresh now.`
+          ? `Steps are running. This page refreshes every ${pollSeconds}${NO_BREAK_SPACE}seconds — or hit Refresh now.`
           : execStatus === RunbookExecutionStatus.Completed
             ? "All steps completed successfully."
             : execStatus === RunbookExecutionStatus.Failed
@@ -748,11 +782,13 @@ const ExecutionView: FunctionComponent<
                 {translator.translateText("Started")}
               </div>
               <div className="text-sm text-gray-900">
-                {execution.startedAt
-                  ? OneUptimeDate.getDateAsLocalFormattedString(
-                      execution.startedAt,
-                    )
-                  : "—"}
+                {execution.startedAt ? (
+                  OneUptimeDate.getDateAsLocalFormattedString(
+                    execution.startedAt,
+                  )
+                ) : (
+                  <TableEmptyValue />
+                )}
               </div>
             </div>
             <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
@@ -935,7 +971,7 @@ const ExecutionView: FunctionComponent<
                                 className="text-white"
                               />
                             ) : (
-                              <span className="text-[10px] font-semibold">
+                              <span className="text-xs font-semibold">
                                 {idx + 1}
                               </span>
                             )}
@@ -966,20 +1002,17 @@ const ExecutionView: FunctionComponent<
                               data-testid={`runbook-execution-step-${idx}-words`}
                             >
                               <div className="flex flex-wrap items-center gap-2 mb-1">
-                                <span className="text-xs text-gray-400 font-medium">
+                                <span className="text-xs text-gray-500 font-medium">
                                   {translator.translateTemplate(
                                     "Step {{number}}",
                                     { number: idx + 1 },
                                   )}
                                 </span>
-                                <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-[11px] font-medium text-gray-700">
-                                  <Icon
-                                    icon={STEP_TYPE_ICON[stepExec.step.type]}
-                                    size={SizeProp.Smaller}
-                                    className="text-gray-500"
-                                  />
-                                  {STEP_TYPE_LABEL[stepExec.step.type]}
-                                </span>
+                                <Pill
+                                  text={STEP_TYPE_LABEL[stepExec.step.type]}
+                                  tone={PillTone.Neutral}
+                                  icon={STEP_TYPE_ICON[stepExec.step.type]}
+                                />
                                 <StatusBadge visual={stepVisual} />
                               </div>
                               <h3 className="text-sm font-semibold text-gray-900">
@@ -1045,7 +1078,7 @@ const ExecutionView: FunctionComponent<
                                           }
                                         />
                                       ) : (
-                                        <span className="font-mono text-gray-400">
+                                        <span className="font-mono text-gray-500">
                                           {stepExec.approvedByUserId.slice(
                                             0,
                                             8,
@@ -1105,7 +1138,7 @@ const ExecutionView: FunctionComponent<
                                             }
                                           />
                                         ) : (
-                                          <span className="font-mono text-gray-400">
+                                          <span className="font-mono text-gray-500">
                                             {stepExec.completedByUserId.slice(
                                               0,
                                               8,
@@ -1124,7 +1157,11 @@ const ExecutionView: FunctionComponent<
                              * Skip sits centred under it - so however long
                              * their words are in the reader's language, they
                              * stay inside the card. A later step's lone Skip
-                             * keeps to the card's right edge.
+                             * keeps to the card's right edge. This row
+                             * stretches them, as a dialog's footer does
+                             * (ModalFooter): a Button has no width of its
+                             * own (BOXED_BUTTON_CLASS_NAME, #9128), and its
+                             * words are the card's own size at every width.
                              */}
                             <div
                               className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden max-sm:w-full"
@@ -1136,16 +1173,13 @@ const ExecutionView: FunctionComponent<
                                   buttonStyle={ButtonStyleType.PRIMARY}
                                   buttonSize={ButtonSize.Small}
                                   icon={IconProp.Check}
-                                  /*
-                                   * Full width on a phone (Button's own),
-                                   * its own width beside the step - in the
-                                   * card's own text size, not a dialog
-                                   * footer's larger one, so a long label
-                                   * stays on one line.
-                                   */
-                                  className="sm:w-auto max-sm:text-sm"
+                                  // Full width on a phone, its own beside the step.
+                                  className="max-sm:w-full"
                                   onClick={() => {
-                                    void completeStep(stepExec.step.id);
+                                    void completeStep(
+                                      stepExec.step.id,
+                                      waitingStepButtonTitle,
+                                    );
                                   }}
                                   disabled={actionInFlight}
                                 />
@@ -1157,9 +1191,7 @@ const ExecutionView: FunctionComponent<
                                   buttonSize={ButtonSize.Small}
                                   icon={IconProp.ChevronRight}
                                   className={
-                                    canComplete
-                                      ? "max-sm:ml-0 max-sm:w-full max-sm:justify-center max-sm:text-sm"
-                                      : "max-sm:text-sm"
+                                    canComplete ? "max-sm:w-full" : undefined
                                   }
                                   onClick={() => {
                                     void skipStep(stepExec.step.id);
@@ -1261,6 +1293,7 @@ const ExecutionView: FunctionComponent<
         <ConfirmModal
           title="Error"
           description={error}
+          errorWhatFailed={errorWhatFailed || undefined}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {

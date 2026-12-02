@@ -6,6 +6,13 @@ import ProductBrandingText from "../../ProductBrandingText";
 import WorkspaceMessageTime from "../WorkspaceMessageTime";
 import { getOnCallPageAgainChatReason } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { getOnCallPassOnLevelLabel } from "../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getOnCallDeletedLevelLabel } from "../../../../Types/OnCallDutyPolicy/OnCallRunLevel";
+import {
+  ON_CALL_PAGE_MERGE_UNKNOWN_PAGE,
+  ON_CALL_PAGE_MERGE_UNNAMED_POLICY,
+  OnCallPageCoverKind,
+  OnCallPageCoverName,
+} from "../../../../Types/OnCallDutyPolicy/OnCallPageMerge";
 
 /*
  * WHAT ONE ON-CALL POLICY RUN LOOKS LIKE IN SLACK AND MICROSOFT TEAMS.
@@ -248,6 +255,11 @@ export enum OnCallPolicyRunOutcome {
 export interface OnCallPolicyRunRule {
   order: number;
   name?: string | undefined;
+  /*
+   * The level the run is on was deleted while it paged (issue #9036): its
+   * number and name are the ones it recorded, and it is said to be deleted.
+   */
+  isDeleted?: boolean | undefined;
 }
 
 // A person the run paged, once per run however often.
@@ -260,6 +272,13 @@ export interface OnCallPolicyRunPagedPerson {
   acknowledged: boolean;
   // They could not take it, and escalated it (OnCallPagePassOn).
   passedOn?: boolean | undefined;
+  /*
+   * The policies whose page of them stands for this run's, by name: their
+   * page here was merged into it, and sent nothing (OnCallPageMerge). Empty
+   * when this run paged them itself. Null for a page whose line could not
+   * be read: a policy's, or one sent directly (#8859).
+   */
+  alreadyPagedBy?: Array<OnCallPageCoverName | null> | undefined;
   // How their pages reached them: "email", "SMS", "call", ...
   methods: Array<string>;
   // The people an override routed their pages from.
@@ -370,6 +389,11 @@ export interface OnCallPolicyRun {
    * resolved. Unset for every other run.
    */
   pageAgainNumber?: number | undefined;
+  /*
+   * An observer's page (OnCallObserverPage): its people are kept informed,
+   * and answering it only says they have seen it.
+   */
+  isObserverPage?: boolean | undefined;
   acknowledgedByName?: string | undefined;
   ruleCount: number;
   // The escalation rule the run is on (or ended on).
@@ -598,6 +622,7 @@ export default class OnCallPolicyRunMessageView {
       ...run.paged.map((person: OnCallPolicyRunPagedPerson): MarkdownText => {
         return this.getPagedPersonLine(person, {
           isTeamSaid: isTeamSaidOnce,
+          isObserverPage: run.isObserverPage,
         });
       }),
       ...run.notPaged.map((entry: OnCallPolicyRunNotPaged): MarkdownText => {
@@ -677,6 +702,19 @@ export default class OnCallPolicyRunMessageView {
     // A direct page of one team: whom it pages (see the header).
     const team: string | null = this.getPagedTeamName(run);
 
+    // An observer's page says so, and its answer is having seen it.
+    if (run.isObserverPage) {
+      const observerLine: string | null = this.getObserverPlainTextLine(run, {
+        pagerName: pagerName,
+        pagerNameInSentence: pagerNameInSentence,
+        team: team,
+      });
+
+      if (observerLine) {
+        return observerLine;
+      }
+    }
+
     switch (run.outcome) {
       case OnCallPolicyRunOutcome.Waiting:
         return `${pagerName} is waiting to page for ${run.recordLabel}`;
@@ -745,6 +783,15 @@ export default class OnCallPolicyRunMessageView {
    */
   public static getAlarms(run: OnCallPolicyRun): Array<OnCallPolicyRunAlarm> {
     const alarms: Array<OnCallPolicyRunAlarm> = [];
+
+    /*
+     * An observer's page (OnCallObserverPage) is not the record's response:
+     * however it ends, nobody needs to take the record because of it. Its
+     * message says how it went.
+     */
+    if (run.isObserverPage) {
+      return alarms;
+    }
 
     const record: MarkdownText = mdText`**[${run.recordLabel}](${run.recordUrl})**`;
     // The policy, or who started a direct page.
@@ -927,6 +974,24 @@ export default class OnCallPolicyRunMessageView {
      */
     const team: MarkdownText | null = this.getPagedTeam(run);
 
+    // An observer's page says so, and its answer is having seen it.
+    if (run.isObserverPage) {
+      const observerHeadline: MarkdownText | null = this.getObserverHeadline(
+        run,
+        {
+          record: record,
+          policy: policy,
+          policyInSentence: policyInSentence,
+          soPagingStopped: soPagingStopped,
+          team: team,
+        },
+      );
+
+      if (observerHeadline) {
+        return observerHeadline;
+      }
+    }
+
     switch (run.outcome) {
       case OnCallPolicyRunOutcome.Waiting:
         return mdText`⏳ ${policy} is waiting to page for ${record}`;
@@ -1101,7 +1166,11 @@ export default class OnCallPolicyRunMessageView {
    */
   private static getPagedPersonLine(
     person: OnCallPolicyRunPagedPerson,
-    options: { isTeamSaid: boolean },
+    options: {
+      isTeamSaid: boolean;
+      // An observer's page (OnCallObserverPage): answering is having seen it.
+      isObserverPage?: boolean | undefined;
+    },
   ): MarkdownText {
     const why: Array<MarkdownText> = [];
 
@@ -1127,7 +1196,9 @@ export default class OnCallPolicyRunMessageView {
     const facts: Array<MarkdownText> = [];
 
     if (person.acknowledged) {
-      facts.push(mdText`acknowledged`);
+      facts.push(
+        options.isObserverPage ? mdText`has seen it` : mdText`acknowledged`,
+      );
     } else if (person.passedOn) {
       facts.push(mdText`escalated`);
     }
@@ -1140,6 +1211,25 @@ export default class OnCallPolicyRunMessageView {
       facts.push(mdText`being paged now`);
     }
 
+    /*
+     * Another run's page of them stands for this run's (OnCallPageMerge):
+     * it sent nothing of its own, and says whose page reaches them - a
+     * policy's, or a page sent from a chat or by a workflow (#8859).
+     */
+    const alreadyPagedBy: Array<OnCallPageCoverName | null> =
+      person.alreadyPagedBy || [];
+
+    if (alreadyPagedBy.length > 0 && !person.acknowledged && !person.passedOn) {
+      facts.push(
+        mdText`already paged by ${FeedMarkdown.join(
+          alreadyPagedBy.map((by: OnCallPageCoverName | null): MarkdownText => {
+            return this.getAlreadyPagedBy(by);
+          }),
+          ", ",
+        )}`,
+      );
+    }
+
     if (person.methods.length > 0) {
       facts.push(mdText`by ${this.joinNames(person.methods)}`);
     }
@@ -1149,6 +1239,32 @@ export default class OnCallPolicyRunMessageView {
     }
 
     return mdText`${who}: ${FeedMarkdown.join(facts, " · ")}`;
+  }
+
+  /*
+   * Whose page reaches somebody for this run's (OnCallPageMerge): "**Payments**",
+   * a policy - or, a page merged into a direct page (#8859), "**Jane Doe**",
+   * who paged them from a chat, or "workflow **Nightly Checks**". A policy
+   * the line names none of is "another on-call policy", unbolded: it is no
+   * name. A line that could not be read is "another page": it may have been
+   * a policy's or one sent directly.
+   */
+  private static getAlreadyPagedBy(
+    by: OnCallPageCoverName | null,
+  ): MarkdownText {
+    if (!by) {
+      return mdText`${ON_CALL_PAGE_MERGE_UNKNOWN_PAGE}`;
+    }
+
+    if (!by.name) {
+      return mdText`${ON_CALL_PAGE_MERGE_UNNAMED_POLICY}`;
+    }
+
+    if (by.kind === OnCallPageCoverKind.WorkflowPage) {
+      return mdText`workflow **${by.name}**`;
+    }
+
+    return mdText`**${by.name}**`;
   }
 
   // "**NB User 2**: not paged · not a member of this project".
@@ -1244,6 +1360,92 @@ export default class OnCallPolicyRunMessageView {
    * policy, a workflow or the product: its ending is then told as the
    * paging ending ("so paging stopped"), never as the person stopping it.
    */
+  /*
+   * The headline of an observer's page (OnCallObserverPage) where it reads
+   * differently from a responder's: it pages AS OBSERVERS, and is answered by
+   * somebody having seen it - the record is not acknowledged by that. Null
+   * where it reads the same: its record handled, the policy archived, a
+   * failure.
+   */
+  private static getObserverHeadline(
+    run: OnCallPolicyRun,
+    words: {
+      record: MarkdownText;
+      policy: MarkdownText;
+      policyInSentence: MarkdownText;
+      soPagingStopped: MarkdownText;
+      team: MarkdownText | null;
+    },
+  ): MarkdownText | null {
+    switch (run.outcome) {
+      case OnCallPolicyRunOutcome.Waiting:
+        return mdText`⏳ ${words.policy} is waiting to page as observers for ${words.record}`;
+      case OnCallPolicyRunOutcome.Paging:
+        return words.team
+          ? mdText`👀 ${words.policy} is paging ${words.team} as observers for ${words.record}`
+          : mdText`👀 ${words.policy} is paging as observers for ${words.record}`;
+      case OnCallPolicyRunOutcome.Acknowledged:
+        return mdText`👀 **${run.acknowledgedByName || "Someone"}** has seen the page for ${words.record}, ${words.soPagingStopped}. Paged as an observer: the ${OnCallPolicyRunMessageView.getRecordNoun(run)} is not acknowledged by this.`;
+      case OnCallPolicyRunOutcome.NobodyAcknowledged:
+      case OnCallPolicyRunOutcome.NobodyAnswered:
+        return words.team
+          ? mdText`ℹ️ Nobody in ${words.team} answered the observer page from ${words.policyInSentence} for ${words.record}`
+          : mdText`ℹ️ Nobody answered the observer page from ${words.policyInSentence} for ${words.record}`;
+      default:
+        return null;
+    }
+  }
+
+  // The same, as the message's one line of plain text (getPlainTextLine).
+  private static getObserverPlainTextLine(
+    run: OnCallPolicyRun,
+    words: {
+      pagerName: string;
+      pagerNameInSentence: string;
+      team: string | null;
+    },
+  ): string | null {
+    switch (run.outcome) {
+      case OnCallPolicyRunOutcome.Waiting:
+        return `${words.pagerName} is waiting to page as observers for ${run.recordLabel}`;
+      case OnCallPolicyRunOutcome.Paging:
+        return words.team
+          ? `${words.pagerName} is paging ${words.team} as observers for ${run.recordLabel}`
+          : `${words.pagerName} is paging as observers for ${run.recordLabel}`;
+      case OnCallPolicyRunOutcome.Acknowledged:
+        return `${run.acknowledgedByName || "Someone"} has seen the page for ${run.recordLabel}`;
+      case OnCallPolicyRunOutcome.NobodyAcknowledged:
+      case OnCallPolicyRunOutcome.NobodyAnswered:
+        return words.team
+          ? `Nobody in ${words.team} answered the observer page from ${words.pagerNameInSentence} for ${run.recordLabel}`
+          : `Nobody answered the observer page from ${words.pagerNameInSentence} for ${run.recordLabel}`;
+      default:
+        return null;
+    }
+  }
+
+  /*
+   * The record's kind, as a sentence names it: "incident", "alert",
+   * "incident episode", "alert episode" - read off its label ("Incident
+   * INC-42").
+   */
+  private static getRecordNoun(run: OnCallPolicyRun): string {
+    const label: string = run.recordLabel.toLowerCase();
+
+    for (const noun of [
+      "incident episode",
+      "alert episode",
+      "incident",
+      "alert",
+    ]) {
+      if (label.startsWith(noun)) {
+        return noun;
+      }
+    }
+
+    return "record";
+  }
+
   private static isStartedByPerson(run: OnCallPolicyRun): boolean {
     if (!run.directPage) {
       return false;
@@ -1343,6 +1545,11 @@ export default class OnCallPolicyRunMessageView {
     rule: OnCallPolicyRunRule,
     ruleCount: number,
   ): string {
+    // "Level 2: Database (deleted)": no "of 3", the policy has others now.
+    if (rule.isDeleted) {
+      return getOnCallDeletedLevelLabel({ order: rule.order, name: rule.name });
+    }
+
     return getOnCallPassOnLevelLabel(
       { order: rule.order, name: rule.name },
       ruleCount,

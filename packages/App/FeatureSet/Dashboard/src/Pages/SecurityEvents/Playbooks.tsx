@@ -1,3 +1,5 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import PageComponentProps from "../PageComponentProps";
 import SecurityPlaybookTemplatePicker, {
   getPlaybookViewRoute,
@@ -14,7 +16,6 @@ import useSecurityCaseValues from "../../Components/SecurityCase/useSecurityCase
 import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
 import OneUptimeDate from "Common/Types/Date";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Green, Red } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import SecurityDetectionSource from "Common/Types/SecurityCase/SecurityDetectionSource";
@@ -28,7 +29,6 @@ import {
   SwitchActionsResult,
   useSwitchActions,
 } from "Common/UI/Components/BulkUpdate/BulkSwitchActions";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -36,12 +36,16 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import {
   SECURITY_PLAYBOOK_TRIGGER_FIELD_DESCRIPTION,
   getSecurityPlaybookTriggerOptions,
 } from "../../Components/SecurityPlaybook/SecurityPlaybookTriggerOptions";
 import useAiOffered from "../../Utils/UseAiOffered";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 
 // The list's own names: "Create Playbook", "4 playbooks" - not the model's "Security Playbook".
 export const PLAYBOOK_SINGULAR_NAME: string = translationKey("Playbook");
@@ -134,6 +138,7 @@ const SecurityPlaybooksPage: FunctionComponent<
         pluralName={PLAYBOOK_PLURAL_NAME}
         cardProps={{
           title: "Playbooks",
+          titleGlossaryTerm: GlossaryTerm.Playbook,
           description:
             "Responses that run on a case, such as notifying, paging on-call or containing a host. They run when a case opens or grows, or by hand.",
           buttons: templatesButton ? [templatesButton] : [],
@@ -250,6 +255,8 @@ const SecurityPlaybooksPage: FunctionComponent<
             type: FieldType.Element,
             wrapContent: true,
             wrapMaxWidthClassName: "max-w-xl",
+            // The page's words beside the name: only the name reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: SecurityPlaybook): ReactElement => {
               const stepCount: number = Array.isArray(item.steps)
                 ? item.steps.length
@@ -258,7 +265,7 @@ const SecurityPlaybooksPage: FunctionComponent<
               return (
                 <div className="min-w-[14rem]">
                   <div className="break-words font-medium text-gray-900">
-                    {item.name || ""}
+                    <IsolatedText text={item.name || ""} />
                   </div>
                   <div className="mt-0.5 line-clamp-2 text-xs text-gray-500">
                     {translator.translatePlural(
@@ -276,12 +283,8 @@ const SecurityPlaybooksPage: FunctionComponent<
             title: "Status",
             type: FieldType.Element,
             getElement: (item: SecurityPlaybook): ReactElement => {
-              // As every list of the Dashboard draws a switch: Enabled green, Disabled red.
-              return item.isEnabled ? (
-                <Pill color={Green} text="Enabled" />
-              ) : (
-                <Pill color={Red} text="Disabled" />
-              );
+              // As every list of the Dashboard draws a switch: Enabled green, Disabled grey (EnabledPill).
+              return <EnabledPill isEnabled={item.isEnabled} />;
             },
           },
           {
@@ -298,10 +301,10 @@ const SecurityPlaybooksPage: FunctionComponent<
                   {item.minimumSecurityCasePriority?.name ? (
                     <div className="text-xs text-gray-500">
                       {translator.translateTemplate("{{priority}} and up", {
-                        priority:
-                          translator.translateText(
-                            item.minimumSecurityCasePriority.name,
-                          ) || item.minimumSecurityCasePriority.name,
+                        priority: recordNameInSentence(
+                          StateListType.SecurityCasePriority,
+                          item.minimumSecurityCasePriority.name,
+                        ),
                       })}
                     </div>
                   ) : (
@@ -325,7 +328,7 @@ const SecurityPlaybooksPage: FunctionComponent<
             getElement: (item: SecurityPlaybook): ReactElement => {
               if (!item.lastRunAt) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("Never")}
                   </span>
                 );

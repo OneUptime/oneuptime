@@ -14,14 +14,18 @@
 | 訊息或現象 | 該怎麼做 |
 | --- | --- |
 | `Missing API Key` | 為提供者提供金鑰：請參閱 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
-| `Invalid API Key` | 重新複製金鑰，或建立一個新金鑰：請參閱 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
+| `Invalid API Key` | 檢查金鑰，或重設它以取得一個新金鑰：請參閱 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
 | `ProjectId required` | 使用專案的 API 金鑰，而不是主金鑰：請參閱 [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | 為金鑰授予訊息中提到的權限：請參閱[金鑰缺少權限](#金鑰缺少權限) |
+| `You do not have permission to create monitors` | 為金鑰授予訊息中提到的權限：請參閱[金鑰缺少權限](#金鑰缺少權限) |
 | `API keys need the Growth plan` | 把專案改回 Growth 方案：請參閱[需要付款](#需要付款) |
 | 針對單一資源或單項設定的 `402` | 升級方案，或把該設定保留為預設值：請參閱[需要付款](#需要付款) |
 | `This project has been blocked` | 請主管理員解除專案的封鎖：請參閱[被封鎖的專案](#被封鎖的專案) |
 | `references records that are not in this project` | 使用你自己專案中記錄的 ID：請參閱[來自其他專案的 ID](#來自其他專案的-id) |
 | 資料來源傳回的 `Not Found` 或 `Ambiguous Match` | 修正查詢的引數：請參閱[找不到或找到多筆結果的查詢](#找不到或找到多筆結果的查詢) |
+| `and the project requires unique names` | 改用同類其他記錄都沒有的名稱，先重新命名另一筆記錄，或匯入占用該名稱的記錄：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
+| `There is already a team called`（標籤、待命策略、待命排程） | 改用同類其他記錄都沒有的名稱，或先為另一個重新命名：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
+| `with the same name already exists` | 改用同類其他記錄都沒有的名稱，或匯入占用該名稱的記錄：請參閱[其他記錄已在使用的名稱](#其他記錄已在使用的名稱) |
+| 網域或主機名稱的 `already exists` | 改用其他記錄都沒有的值，或匯入占用該值的記錄：請參閱[其他記錄已在使用的網域和識別碼](#其他記錄已在使用的網域和識別碼) |
 | `Cannot import non-existent remote object` | 檢查 ID 和金鑰的權限：請參閱[匯入資源](/docs/terraform/importing-resources#疑難排解) |
 | `Provider produced inconsistent result after apply` | 升級提供者：請參閱[apply 之後結果不一致](#apply-之後結果不一致) |
 | 計畫建立了一個你沒有新增的資源 | 金鑰已無法讀取它，OneUptime 回應了 `404`：先恢復金鑰的讀取權限，再用 `terraform import` 匯入該資源：請參閱[資源離開 state，下一次 apply 又建立了它](#資源離開-state下一次-apply-又建立了它) |
@@ -33,6 +37,7 @@
 | `Not an ID` | 引用記錄，而不是寫它的名稱：請參閱[該寫 ID 的地方寫了名稱](#該寫-id-的地方寫了名稱) |
 | `.tf` 檔案中有來自儀表板的 JSON | 把它寫成 HCL：請參閱[來自儀表板的 JSON](#來自儀表板的-json) |
 | `no available releases match the given constraints` | 使用版本範圍，而不是單一確切版本：請參閱[從未發佈過的版本](#從未發佈過的版本) |
+| `checksum list has unexpected SHA-256 hash` | 使用該提供者的其他版本：請參閱[總和檢查碼不符的版本](#總和檢查碼不符的版本) |
 | `x509: certificate signed by unknown authority` | 信任你的憑證授權單位：請參閱[憑證](#憑證) |
 | `invalid character '<' looking for beginning of value` | 讓 `oneuptime_url` 指向 OneUptime 本身：請參閱[傳回網頁而不是 API](#傳回網頁而不是-api) |
 | `connection refused` 或 `Client.Timeout exceeded` | 檢查位址、網路和 Proxy：請參閱[連線失敗](#連線失敗) |
@@ -60,7 +65,7 @@ flowchart TB
 
 `Missing API Key` 會讓提供者在送出任何請求之前就停止：提供者區塊中的 `api_key` 和環境變數 `ONEUPTIME_API_KEY` 都沒有設定。請在你執行 Terraform 的 shell 中匯出該變數，或透過標記為 `sensitive` 的變數傳入金鑰。
 
-`Invalid API Key` 是 OneUptime 對它不認得的金鑰的回應：金鑰輸入有誤、已過期或已刪除，或者屬於另一個 OneUptime，而不是 `oneuptime_url` 指向的那個。請從 **專案設定 → 進階 → API 金鑰** 下的金鑰頁面重新複製金鑰，或建立一個新金鑰。
+`Invalid API Key` 是 OneUptime 對它不認得的金鑰的回應：金鑰輸入有誤、已過期或已刪除，或者屬於另一個 OneUptime，而不是 `oneuptime_url` 指向的那個。請將它與 **專案設定 → 進階 → API 金鑰** 下金鑰頁面上顯示的結尾字元核對，或在那裡重設它以取得一個新金鑰。
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ flowchart TB
 
 ### 金鑰缺少權限
 
-`You do not have permissions to create Monitor` 及類似訊息會隨狀態 `422` 傳回：金鑰不能對該類記錄執行這項操作。訊息會列出允許這項操作的權限。請在 **專案設定 → 進階 → API 金鑰** 下開啟金鑰的頁面，為它授予其中一項權限，或授予 **專案管理員**。匯入只需要讀取權限。
+`You do not have permission to create monitors` 及類似訊息會隨狀態 `422` 傳回：金鑰不能對該類記錄執行這項操作。訊息會列出允許這項操作的權限。請在 **專案設定 → 進階 → API 金鑰** 下開啟金鑰的頁面，為它授予其中一項權限，或授予 **專案管理員**。匯入只需要讀取權限。
 
 ### 需要付款
 
@@ -103,6 +108,26 @@ This network device references records that are not in this project: Network Sit
 
 資料來源要嘛剛好找到一筆記錄，要嘛讓計畫停止。`Not Found` 表示沒有記錄具有該 `id`，或者沒有記錄與你設定的引數相符；`Ambiguous Match` 表示有多筆記錄相符。請修正引數，設定更多引數把查詢範圍縮小到一筆，或依 `id` 查詢記錄。[讀取已有的內容](/docs/terraform/complete-guide#讀取已有的內容)中列出了規則。
 
+### 其他記錄已在使用的名稱
+
+團隊、標籤、待命策略和待命排程在專案中各自擁有獨一無二的名稱，不分大小寫和空格，許多其他類型也是如此，例如事件嚴重程度、監測器狀態和狀態頁。建立或重新命名時使用同類其他記錄已有的名稱，會得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 先前就同名的記錄會保留名稱，儀表板中團隊、標籤、待命策略和待命排程的清單會標示它們。
+
+要求名稱唯一的專案（新專案預設如此，見**專案設定 → 基礎 → 專案 → 名稱唯一**）會對監測器、範本、API 金鑰以及你命名的大多數其他類型執行同樣的規則：`Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` 在專案提出這項要求之前就已同名的記錄會保留名稱，直到被重新命名：那張卡片會列出它們，它們自己的清單也會標示它們。
+
+Terraform 會平行執行同一次 apply 中的變更，因此如果建立或重新命名時使用的名稱正被另一個資源在同一次 apply 中透過重新命名或刪除讓出，在那個資源仍占用該名稱時可能會被拒絕。此時提供者會在最多 30 秒內再次請求，因此重新命名鏈（例如 A 改為 B，同時 B 改為 C）可以在一次 apply 中完成，接手被該 apply 刪除之資源名稱的資源也是如此。互換（A 改為 B、B 改為 A），或任何最終回到起點的重新命名鏈，則永遠無法完成，設定之外的記錄占用的名稱也是如此，例如 OneUptime 隨專案建立的嚴重程度：30 秒後 apply 會失敗，並顯示 `The name was still taken after asking again for 30 seconds.` 請為資源取一個沒有人使用的名稱，或用 `terraform import` 匯入占用該名稱的記錄。如果你的 API 金鑰可以讀取該記錄，錯誤會指出該記錄並提供要執行的命令，例如 `terraform import oneuptime_monitor.<name> <id>`：匯入 apply 正在建立的資源；如果 apply 是在重新命名資源，則匯入一個獨立的資源。如果是互換，請先把其中一個重新命名為沒有人使用的名稱，套用，然後再完成其餘變更。
+
+已封存的記錄會保留其名稱，apply 對正在使用的記錄所做的任何操作都不會讓出該名稱。建立或重新命名為該名稱會立即失敗，並說明在哪裡取消封存該記錄：請取消封存，或另選一個名稱。
+
+如果使用較舊的提供者或較舊的 OneUptime，第一次拒絕就會讓 apply 失敗：請再次套用，或在接收名稱的資源上新增一個指向讓出名稱之資源的 `depends_on`。
+
+### 其他記錄已在使用的網域和識別碼
+
+狀態頁面、儀表板或表單的網域、專案網域以及主機或 Kubernetes 叢集的識別碼也各自只屬於一筆記錄，不區分大小寫。建立或變更為其他記錄已有的值時會傳回 `400`，例如 `Status Page Domain with the same fullDomain already exists.`
+
+這裡提供者同樣會在最多 30 秒內再次請求，因此在同一次 apply 中把一個網域從一個資源移到另一個資源（刪除一個並同時建立另一個）可以在一次 apply 中完成。兩個值的互換永遠無法完成，設定之外的記錄占用的值也是如此：30 秒後 apply 會失敗，並顯示 `The value was still taken after asking again for 30 seconds.` 請為資源取一個沒有人使用的值，或用 `terraform import` 匯入占用該值的記錄。如果是互換，請先為其中一個設定暫時值，套用，然後再完成其餘變更。
+
+只有已封存的記錄占用的值，例如已封存主機的主機名稱，會立即失敗，並說明該怎麼做：請取消封存這筆記錄，或另選一個值。
+
 ## 無法穩定的計畫
 
 ### apply 之後結果不一致
@@ -131,9 +156,13 @@ This network device references records that are not in this project: Network Sit
 
 ### 會移動的優先順序或順序
 
-監測器狀態、事件和警示的狀態與嚴重程度，以及你在儀表板中排序的其他清單，每個編號只保存一次。其他項目都沒有的編號會依所寫保留。已被其他項目占用的編號會被接管，擋在中間的項目會像在儀表板中拖曳時那樣依序後移一位。因此，設定了相同編號的兩個項目會在每次 apply 時互換位置。
+你在儀表板中排序的每個清單都會保留每個資源被賦予的編號：監測器狀態（`priority`）、事件和警示的狀態與嚴重程度、自訂欄位、日誌管線和捨棄篩選器（`sort_order`）、狀態頁的群組和資源、升級規則、排班的層級等等。設定一個編號只會放置該資源，不會移動其他任何資源，因此為整個清單編號的設定，例如在 `local.severities` 的 `for_each` 上使用 `order = index(local.severities, each.key) + 1`，無論 provider 的寫入以什麼順序到達，都會完全依所寫的樣子套用，下一次 plan 為空。
 
-請為每一項指派各自的編號，並在編號之間留出間隔，例如 `101`、`102` 和 `103`；Terraform 管理的項目請在 Terraform 中調整順序，而不是在儀表板中拖曳。
+- 請為每個資源指派各自的編號：編號相同的兩個資源都會保留該編號並排在一起，但它們的先後不由你決定。
+- 建立時沒有編號的資源會排到其清單最後。不過，新的事件或警示狀態會放在解決狀態的正上方，新的監測器狀態會放在離線狀態的正上方。
+- 刪除資源會在編號中留下空缺，但這不會改變任何事：清單依據的是編號，而不是計數。
+- 在 OneUptime 儀表板中拖曳資源，會從頂端重新為其整個清單編號，下一次 plan 會把這顯示為變更。Terraform 管理的資源請在 Terraform 中排序。
+- 內建狀態會保持各自的順序：會讓其中兩個處於同一編號或打亂它們順序的變更會被拒絕，並說明原因。當某次 apply 讓內建狀態越過彼此的舊編號時，它的某個寫入可能先到達並遇到這個拒絕；再執行一次 apply 即可完成。
 
 ### 唯讀屬性
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 在自架的 OneUptime 上，請把範圍的上限設為你的 OneUptime 版本，如[自架設定](/docs/terraform/self-hosted#選擇提供者版本)所示。[登錄檔使用](/docs/terraform/registry#版本如何編號)說明了版本的編號方式。
+
+### 總和檢查碼不符的版本
+
+`checksum list has unexpected SHA-256 hash` 表示該發行版本為這個版本提供的檔案，並不是版本發佈時登錄檔讀取的那些檔案。登錄檔會保留它當時讀取的總和檢查碼，`init` 會用這些總和檢查碼核對每一次下載。14.3.0、16.0.0、17.0.0、17.1.0 和 17.2.0 的檔案，以及 11.x 到 14.0.x 中一些較舊版本的檔案，在登錄檔讀取之後又被建置並上傳了一次，所以 `init` 在每個平台上都會拒絕這些版本，Terraform 和 OpenTofu 都一樣。鎖定檔也繞不過去：`init` 會在讀取鎖定檔之前，先把登錄檔的總和檢查碼與該發行版本的總和檢查碼進行比較。
+
+請使用其他版本：17.3.0 或更新的版本，或是 15.0.0。允許較新版本的範圍會透過 `terraform init -upgrade` 選取它。這樣的版本重新發佈時，會作為下一個修補版本發佈，例如 17.2.0 對應 17.2.1，裡面是同一個提供者，允許該修補的範圍會選取它。
+
+要在使用某個版本之前檢查它，請參閱[驗證某個版本的總和檢查碼](/docs/terraform/registry#驗證某個版本的總和檢查碼)。
 
 ## 連線到自架的 OneUptime
 

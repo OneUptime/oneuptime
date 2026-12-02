@@ -9,6 +9,7 @@ import TableBillingAccessControl from "../../Types/Database/AccessControl/TableB
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
+import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -20,6 +21,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import { PHONE_NUMBER_LIST_EXAMPLE } from "../../Types/CallAndSMS/TwilioPhoneNumbers";
+import { CALL_VOICE_VALUES } from "../../Types/Call/CallVoice";
 import {
   DEFAULT_TWILIO_CONFIG_USE,
   TwilioConfigUse,
@@ -33,6 +35,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: PlanType.Growth,
   delete: PlanType.Growth,
 })
+@EnableDocumentation()
 @TenantColumn("projectId")
 @TableAccessControl({
   create: [
@@ -68,7 +71,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   singularName: "Call and SMS Config",
   pluralName: "Call and SMS Configs",
   icon: IconProp.Email,
-  tableDescription: "Manage Custom SMTP Servers for your project",
+  tableDescription:
+    "A project's own Twilio account. The project's default accounts send the SMS and make the calls to its team members instead of OneUptime's own. A status page can name one for the SMS to its subscribers, and an incoming call policy one for its calls.",
 })
 @Entity({
   name: "ProjectCallSMSConfig",
@@ -323,72 +327,6 @@ export default class ProjectCallSMSConfig extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectCallSMSConfig,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProjectCallSMSConfig,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
   /*
    * What the config is used for: calls and SMS, SMS only or calls only
    * (Types/CallAndSMS/TwilioConfigUse). A config used for SMS only needs no
@@ -544,10 +482,16 @@ export default class ProjectCallSMSConfig extends BaseModel {
    * NOT unique, for the same reason as twilioAccountSID above — and a unique
    * constraint would be meaningless now the value is stored encrypted: the
    * same token encrypts to different ciphertext each time it is written.
+   *
+   * A text column (#9267), as every encrypted column is: what is stored is
+   * the token's ciphertext, about 40% longer than the token. The token as
+   * written is still held to its type's 500 characters, by DatabaseService
+   * before it encrypts it (assertFitsBeforeEncrypted), with a message that
+   * names the field; a varchar(500) refused the ciphertext of a token of
+   * 352 to 500 characters in an error that named none.
    */
   @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
+    type: ColumnType.VeryLongText,
     nullable: true,
     unique: false,
   })
@@ -679,6 +623,55 @@ export default class ProjectCallSMSConfig extends BaseModel {
   })
   public twilioSmsPhoneNumbers?: string = undefined; // phone numbers separated by comma
 
+  /*
+   * THE VOICE THIS CONFIG'S CALLS SPEAK WITH (#10948): one of OneUptime's
+   * short list of neural Amazon Polly and Google voices
+   * (Types/Call/CallVoice), which Twilio bills to this account. Empty - as
+   * on every config made before it - calls speak with the account's default
+   * voice in the Twilio Console: Twilio's Basic voice, unless its owner
+   * picked another. ProjectCallSMSConfigService refuses a voice the list
+   * does not hold. Every call through the config speaks with it: pages,
+   * the keys' answers, a message left on voicemail, Send Test Call and an
+   * incoming call policy's greetings.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Twilio Call Voice",
+    description:
+      "The voice calls through this config speak with: a neural Amazon Polly or Google voice, which Twilio charges for. Leave it empty for the voice the Twilio account uses by default (Twilio's free Basic voice unless you changed it in the Twilio Console).",
+    allowedValues: CALL_VOICE_VALUES,
+    example: "Polly.Joanna-Neural",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public twilioCallVoice?: string = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -707,7 +700,7 @@ export default class ProjectCallSMSConfig extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Project Default",
     description:
-      "When set, all SMS and Calls sent to project team members (on-call notifications, alerts, verification codes, etc.) will use this Twilio config instead of the global config. Only one Twilio config per project can be the project default. A project's first Twilio config becomes the project default when this is not set on create; an explicit false is kept. This does not affect status pages — they use the config explicitly assigned to each status page.",
+      "Whether the SMS and calls sent to project team members (on-call notifications, alerts, verification codes, etc.) go through this Twilio config instead of the global config - the ones it is used for. A project has one default for SMS and one for calls, so a config used for SMS only and one used for calls only can both be the default. Setting this to true makes the config the project default for everything it is used for, taking that from the project's other configs; false makes it the default for nothing. It reads true while the config is the default for SMS, calls or both: isProjectDefaultForSms and isProjectDefaultForCalls say which. A project's first Twilio config becomes the project default when this is not set on create; an explicit false is kept. This does not affect status pages — they use the config explicitly assigned to each status page.",
     /*
      * False for every config but a project's first: ProjectCallSMSConfigService
      * makes the first one the default when the create leaves this out, and
@@ -722,4 +715,81 @@ export default class ProjectCallSMSConfig extends BaseModel {
     default: false,
   })
   public isProjectDefault?: boolean = undefined;
+
+  /*
+   * WHAT THE CONFIG IS THE PROJECT DEFAULT FOR: its SMS, its calls, or both
+   * (Types/CallAndSMS/TwilioConfigDefaults). A project has one default for
+   * each, so a config used for SMS only and one used for calls only are the
+   * project default together - with one default per project, making the
+   * calls config the default took it from the SMS config (issue #6574).
+   *
+   * Written by the server alone, once a write has been saved
+   * (ProjectCallSMSConfigService), from isProjectDefault and what each
+   * config is used for: nobody may write them, and the API, Terraform and
+   * MCP read them. The senders read the default for the kind of message
+   * they send.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    computed: true,
+    type: TableColumnType.Boolean,
+    title: "Is Project Default for SMS",
+    description:
+      "Whether the SMS sent to project team members go through this Twilio config: it is the project default for SMS. Set by OneUptime from isProjectDefault and what the config is used for; at most one config of a project is the default for SMS.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  public isProjectDefaultForSms?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    computed: true,
+    type: TableColumnType.Boolean,
+    title: "Is Project Default for Calls",
+    description:
+      "Whether the calls made to project team members go through this Twilio config: it is the project default for calls. Set by OneUptime from isProjectDefault and what the config is used for; at most one config of a project is the default for calls.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  public isProjectDefaultForCalls?: boolean = undefined;
 }

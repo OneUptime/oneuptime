@@ -1,5 +1,9 @@
 import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -18,7 +22,6 @@ import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEnd
 import DashboardViewConfig, {
   AutoRefreshInterval,
   getAutoRefreshIntervalInMs,
-  getAutoRefreshIntervalLabel,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -26,21 +29,28 @@ import Loader from "Common/UI/Components/Loader/Loader";
 import DashboardVariableSelector from "./DashboardVariableSelector";
 import DashboardVariablesModal from "./DashboardVariablesModal";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import AddWidgetModal from "./AddWidgetModal";
 import DashboardDefaultsBar from "./DashboardDefaultsBar";
 import useToolbarChoiceMenuKeys from "./UseToolbarChoiceMenuKeys";
+import useMenuKeptOnScreen from "./UseMenuKeptOnScreen";
 import {
   AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
-  getAutoRefreshChoiceLabel,
+  getAutoRefreshDefaultChoiceValue,
 } from "./DashboardDefaultsCopy";
 import DashboardStackingLayers from "Common/UI/Utils/DashboardStackingLayers";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, composedValue } from "Common/UI/Utils/TranslateTemplate";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { DASHBOARD_TIME_RANGE_FALLBACK } from "Common/Types/Dashboard/DashboardTimeRange";
-import { DASHBOARD_AUTO_REFRESH_FALLBACK } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import {
+  DASHBOARD_AUTO_REFRESH_FALLBACK,
+  formatAutoRefreshInterval,
+} from "Common/Types/Dashboard/DashboardAutoRefresh";
 import { getDefaultChoiceLabel } from "Common/UI/Utils/DefaultChoiceLabel";
+import { getDashboardHistoryShortcutLabels } from "../Utils/DashboardHistoryShortcuts";
 
 /*
  * The dashboard's name and its description, each on one line: as wide as
@@ -60,12 +70,86 @@ export const DASHBOARD_TOOLBAR_END_TEST_ID: string = "dashboard-toolbar-end";
 export const DASHBOARD_TOOLBAR_CONTROLS_TEST_ID: string =
   "dashboard-toolbar-controls";
 
+// Beside the name while editing: Editing, or Unsaved changes once the board differs.
+export const DASHBOARD_TOOLBAR_EDIT_STATE_TEST_ID: string =
+  "dashboard-toolbar-edit-state";
+
+/*
+ * The row's last box (issue #10409): Full Screen - or, full screen, Fill the
+ * Screen and Exit Full Screen - then the ⋯ menu.
+ */
+export const DASHBOARD_TOOLBAR_SCREEN_TEST_ID: string =
+  "dashboard-toolbar-screen";
+export const DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID: string =
+  "dashboard-full-screen";
+export const DASHBOARD_EDIT_BUTTON_TEST_ID: string = "dashboard-edit-button";
+export const DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID: string =
+  "dashboard-exit-full-screen";
+export const DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID: string =
+  "dashboard-fill-screen";
+
+/*
+ * The square buttons at the row's end - Full Screen, Fill the Screen and
+ * the ⋯ menu's - one look: an icon in a quiet box, its name in its tooltip
+ * and read out.
+ */
+export const DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME: string =
+  "flex items-center justify-center rounded-lg w-8 h-8 bg-gray-50 border border-gray-200/60 hover:bg-gray-100 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
+
+/*
+ * The block that holds the icon and the name: a container, so the line in
+ * it lays itself out by the block's width, not the window's.
+ */
+export const DASHBOARD_TOOLBAR_NAME_BLOCK_CLASS_NAME: string =
+  "flex min-w-0 flex-1 basis-0 items-center gap-3 sm:basis-60 [container-type:inline-size]";
+
+/*
+ * The name and the editing chip. Where the block is narrower than 26rem - a
+ * phone, or the controls beside it - the chip goes under the name, in both
+ * of its states: beside it, the long state ("Nicht gespeicherte
+ * Änderungen") left a German phone's name at "O.", and a chip that moved
+ * under the name only once the board differed would push the board down
+ * at the first change. From 26rem it sits beside the name.
+ */
+export const DASHBOARD_TOOLBAR_NAME_LINE_CLASS_NAME: string =
+  "flex items-center gap-2 [@container(max-width:26rem)]:flex-col [@container(max-width:26rem)]:items-start [@container(max-width:26rem)]:gap-1";
+
+// The heading that holds the name: all of the line's width when the chip is under it.
+export const DASHBOARD_TOOLBAR_NAME_HEADING_CLASS_NAME: string =
+  "min-w-0 text-sm font-semibold text-gray-800 [@container(max-width:26rem)]:max-w-full";
+
 export interface ComponentProps {
   onEditClick: () => void;
   onSaveClick: () => void;
   onCancelEditClick: () => void;
+  /*
+   * Full Screen (issue #10409): the dashboard alone, over the whole window,
+   * its toolbar and board still working. A square button at the row's end,
+   * in view and edit mode alike, and an item of the ⋯ menu.
+   */
   onFullScreenClick: () => void;
+  /*
+   * Whether the dashboard is shown full screen. The row's end then holds
+   * Exit Full Screen (Escape does the same), and Fill the Screen where the
+   * browser could fill the screen and does not yet (canFillScreen).
+   */
+  isFullScreen?: boolean | undefined;
+  onExitFullScreenClick?: (() => void) | undefined;
+  canFillScreen?: boolean | undefined;
+  onFillScreenClick?: (() => void) | undefined;
+  /*
+   * ⋯ -> Open in New Tab: this dashboard, full screen, in a tab of its own.
+   * Left out, the menu has no Open in New Tab.
+   */
+  onOpenInNewTabClick?: (() => void) | undefined;
   dashboardMode: DashboardMode;
+  /*
+   * Whether the board being edited differs from the one editing started
+   * from. Cancel asks before it throws changes away ("Discard unsaved
+   * changes?"); with none, it goes back to view mode at once - "You have
+   * unsaved changes" would not be true. Left out, Cancel always asks.
+   */
+  hasUnsavedChanges?: boolean | undefined;
   onAddComponentClick: (type: DashboardComponentType) => void;
   isSaving: boolean;
   dashboardName: string;
@@ -152,6 +236,12 @@ export interface ComponentProps {
         refreshInterval?: AutoRefreshInterval | undefined;
       }) => void)
     | undefined;
+  canUndo?: boolean | undefined;
+  canRedo?: boolean | undefined;
+  onUndoClick?: (() => void) | undefined;
+  onRedoClick?: (() => void) | undefined;
+  onVersionHistoryClick?: (() => void) | undefined;
+  versionCount?: number | undefined;
 }
 
 interface CountdownCircleProps {
@@ -165,6 +255,7 @@ interface CountdownCircleProps {
 const CountdownCircle: FunctionComponent<CountdownCircleProps> = (
   props: CountdownCircleProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [progress, setProgress] = useState<number>(0);
   const startTimeRef: React.MutableRefObject<number> = useRef<number>(
     Date.now(),
@@ -248,13 +339,18 @@ const CountdownCircle: FunctionComponent<CountdownCircleProps> = (
             className="transition-none"
           />
         </svg>
-        <div className="absolute inset-0 flex items-center justify-center text-[8px] font-semibold text-indigo-600">
-          {remainingSec}
+        <div
+          className="absolute inset-0 flex items-center justify-center text-xs font-semibold text-indigo-600"
+          data-testid="dashboard-auto-refresh-countdown"
+        >
+          {/*
+           * The seconds left in the reader's digits, as the interval beside
+           * it is written: "۲۷" beside "۳۰ ثانیه" on a Persian page.
+           */}
+          {translator.formatNumber(remainingSec)}
         </div>
       </div>
-      <span className="text-[11px] text-gray-500 font-medium">
-        {props.label}
-      </span>
+      <span className="text-xs text-gray-500 font-medium">{props.label}</span>
     </div>
   );
 };
@@ -293,6 +389,9 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
 
   // Arrows, Home, End, Escape and Tab, as the product's other menus take them.
   useToolbarChoiceMenuKeys({ isOpen, menuRef, buttonRef, close });
+
+  // On the screen, wherever a phone's toolbar wraps the button to.
+  useMenuKeptOnScreen({ isOpen, menuRef });
 
   // A choice made: the menu closes, and the focus goes back to its button.
   const choose: (pick: () => void) => void = (pick: () => void): void => {
@@ -342,9 +441,15 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
         {props.isAutoRefreshActive && props.autoRefreshMs ? (
           <CountdownCircle
             durationMs={props.autoRefreshMs}
-            size={20}
+            // Room for the seconds left at 12px inside the ring.
+            size={24}
             strokeWidth={2}
-            label={getAutoRefreshIntervalLabel(props.autoRefreshInterval)}
+            label={
+              formatAutoRefreshInterval(
+                props.autoRefreshInterval,
+                translator.language,
+              ) || ""
+            }
             isRefreshing={props.isRefreshing}
           />
         ) : (
@@ -364,7 +469,8 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
        * Dropdown: as wide as its longest choice, so none wraps in a long
        * language, and hung from the button's end - its right, its left in
        * a right-to-left language - so it opens over the board, not past
-       * the toolbar's edge.
+       * the toolbar's edge; moved back onto the screen when a phone's
+       * toolbar wraps the button to the other side (useMenuKeptOnScreen).
        */}
       {isOpen && (
         <div
@@ -405,7 +511,9 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
                 </span>
                 {getDefaultChoiceLabel({
                   translator,
-                  value: getAutoRefreshChoiceLabel(props.defaultInterval),
+                  value: getAutoRefreshDefaultChoiceValue(
+                    props.defaultInterval,
+                  ),
                 })}
               </button>
             </div>
@@ -445,7 +553,16 @@ const AutoRefreshDropdown: FunctionComponent<AutoRefreshDropdownProps> = (
                     : translator.translateTemplate(
                         "Refresh every {{interval}}",
                         {
-                          interval: getAutoRefreshIntervalLabel(interval),
+                          interval: composedValue(
+                            (sentence: Translator): string => {
+                              return (
+                                formatAutoRefreshInterval(
+                                  interval,
+                                  sentence.language,
+                                ) || ""
+                              );
+                            },
+                          ),
                         },
                       )}
                 </button>
@@ -502,6 +619,19 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
   const autoRefreshMs: number | null = getAutoRefreshIntervalInMs(
     props.autoRefreshInterval,
   );
+  const historyShortcuts: { undo: string; redo: string } =
+    getDashboardHistoryShortcutLabels();
+
+  const undoTitle: string = props.canUndo
+    ? translator.translateTemplate("Undo ({{shortcut}})", {
+        shortcut: historyShortcuts.undo,
+      })
+    : translator.translateText("Nothing to undo") || "Nothing to undo";
+  const redoTitle: string = props.canRedo
+    ? translator.translateTemplate("Redo ({{shortcut}})", {
+        shortcut: historyShortcuts.redo,
+      })
+    : translator.translateText("Nothing to redo") || "Nothing to redo";
 
   /*
    * What the controls hold: the time range, the auto-refresh and the
@@ -545,7 +675,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
           data-testid={DASHBOARD_TOOLBAR_ROW_TEST_ID}
         >
           {/* Left: Icon + Title + Description */}
-          <div className="flex min-w-0 flex-1 basis-0 items-center gap-3 sm:basis-60">
+          <div className={DASHBOARD_TOOLBAR_NAME_BLOCK_CLASS_NAME}>
             <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-indigo-50 flex items-center justify-center">
               <Icon
                 icon={IconProp.Layout}
@@ -562,23 +692,51 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
              * is its first.
              */}
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="min-w-0 text-sm font-semibold text-gray-800">
+              <div className={DASHBOARD_TOOLBAR_NAME_LINE_CLASS_NAME}>
+                <h2 className={DASHBOARD_TOOLBAR_NAME_HEADING_CLASS_NAME}>
                   <IsolatedText
                     text={props.dashboardName}
                     title={props.dashboardName}
                     className={DASHBOARD_TOOLBAR_TEXT_CLASS_NAME}
                   />
                 </h2>
+                {/*
+                 * While editing, what the board holds, quietly, where an
+                 * editor's title says it (issue #7403): Editing while the
+                 * board is as editing found it, Unsaved changes - amber,
+                 * steady - once it differs (hasUnsavedChanges), and Editing
+                 * again should the change be undone. It used to say Editing
+                 * from Edit Dashboard to Save Changes, changed or not, so an
+                 * editor learnt there was something to save only by trying
+                 * to leave. One chip whose words change, kept whole (the
+                 * name gives way first, or the chip goes under it where the
+                 * name's block is narrow), so no button moves. A screen
+                 * reader hears it once as the board first differs (a
+                 * status: polite), not at every change after.
+                 */}
                 {isEditMode && (
-                  <span className="inline-flex items-center px-1.5 py-px rounded-full text-[10px] font-medium bg-blue-50 text-blue-600 border border-blue-100 animate-pulse">
-                    <span className="w-1 h-1 bg-blue-500 rounded-full mr-1"></span>
-                    {translator.translateText("Editing")}
+                  <span
+                    role="status"
+                    className="flex shrink-0"
+                    data-testid={DASHBOARD_TOOLBAR_EDIT_STATE_TEST_ID}
+                    data-has-unsaved-changes={
+                      props.hasUnsavedChanges ? "true" : "false"
+                    }
+                  >
+                    {props.hasUnsavedChanges ? (
+                      <Pill text="Unsaved changes" tone={PillTone.Warning} />
+                    ) : (
+                      <Pill
+                        text="Editing"
+                        tone={PillTone.Info}
+                        isPulsing={true}
+                      />
+                    )}
                   </span>
                 )}
               </div>
               {props.dashboardDescription && !isEditMode && (
-                <p className="text-xs text-gray-400 mt-0.5 max-w-md">
+                <p className="text-xs text-gray-500 mt-0.5 max-w-md">
                   <IsolatedText
                     text={props.dashboardDescription}
                     title={props.dashboardDescription}
@@ -600,8 +758,8 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                 className="flex flex-wrap items-center gap-1.5 max-sm:order-last max-sm:w-full sm:justify-end"
                 data-testid={DASHBOARD_TOOLBAR_CONTROLS_TEST_ID}
               >
-                {/* Time range + variables (view mode only) */}
-                {hasComponents && !isEditMode && (
+                {/* Time range + variables (live in both view and edit modes) */}
+                {hasComponents && !isSaving && (
                   <>
                     {/* Template variables */}
                     {props.variables &&
@@ -651,25 +809,101 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                       </button>
                     )}
 
-                    {/* Auto-refresh section */}
-                    <AutoRefreshDropdown
-                      autoRefreshInterval={props.autoRefreshInterval}
-                      autoRefreshMs={autoRefreshMs}
-                      isAutoRefreshActive={isAutoRefreshActive}
-                      isRefreshing={props.isRefreshing || false}
-                      onAutoRefreshIntervalChange={
-                        props.onAutoRefreshIntervalChange
-                      }
-                      defaultInterval={props.defaultAutoRefreshInterval}
-                      isOnDefault={props.isOnDefaultAutoRefresh}
-                      onDefaultSelect={props.onDefaultAutoRefreshSelect}
-                    />
+                    {/* Auto-refresh and direct Edit action (view mode only) */}
+                    {!isEditMode && (
+                      <>
+                        {/* Auto-refresh section */}
+                        <AutoRefreshDropdown
+                          autoRefreshInterval={props.autoRefreshInterval}
+                          autoRefreshMs={autoRefreshMs}
+                          isAutoRefreshActive={isAutoRefreshActive}
+                          isRefreshing={props.isRefreshing || false}
+                          onAutoRefreshIntervalChange={
+                            props.onAutoRefreshIntervalChange
+                          }
+                          defaultInterval={props.defaultAutoRefreshInterval}
+                          isOnDefault={props.isOnDefaultAutoRefresh}
+                          onDefaultSelect={props.onDefaultAutoRefreshSelect}
+                        />
+
+                        {/* Direct Edit action in view mode for editors (Edit Dashboard also stays in ⋯) */}
+                        {props.canEditDashboard && (
+                          <Button
+                            title="Edit"
+                            icon={IconProp.Pencil}
+                            buttonStyle={ButtonStyleType.OUTLINE}
+                            buttonSize={ButtonSize.Small}
+                            onClick={props.onEditClick}
+                            dataTestId={DASHBOARD_EDIT_BUTTON_TEST_ID}
+                          />
+                        )}
+                      </>
+                    )}
                   </>
                 )}
 
                 {/* Edit mode actions */}
                 {!isSaving && isEditMode && props.canEditDashboard && (
                   <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                    {/* Undo / Redo group */}
+                    {props.onUndoClick && props.onRedoClick && (
+                      <div
+                        role="group"
+                        aria-label={translator.translateText("Undo and redo")}
+                        className="flex items-center gap-0.5 rounded-lg bg-gray-50 border border-gray-200/60 p-0.5"
+                        data-testid="dashboard-undo-redo"
+                      >
+                        <button
+                          type="button"
+                          disabled={!props.canUndo}
+                          aria-label={undoTitle}
+                          title={undoTitle}
+                          data-testid="dashboard-undo-button"
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
+                            {
+                              isLocked: !props.canUndo,
+                              hoverClassName:
+                                "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm",
+                            },
+                          )}`}
+                          onClick={() => {
+                            if (props.canUndo) {
+                              props.onUndoClick?.();
+                            }
+                          }}
+                        >
+                          <Icon
+                            icon={IconProp.ArrowUturnLeft}
+                            className="w-3.5 h-3.5"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!props.canRedo}
+                          aria-label={redoTitle}
+                          title={redoTitle}
+                          data-testid="dashboard-redo-button"
+                          className={`inline-flex items-center justify-center w-7 h-7 rounded-md transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${getHandDrawnButtonStateClassName(
+                            {
+                              isLocked: !props.canRedo,
+                              hoverClassName:
+                                "text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm",
+                            },
+                          )}`}
+                          onClick={() => {
+                            if (props.canRedo) {
+                              props.onRedoClick?.();
+                            }
+                          }}
+                        >
+                          <Icon
+                            icon={IconProp.ArrowUturnRight}
+                            className="w-3.5 h-3.5"
+                          />
+                        </button>
+                      </div>
+                    )}
+
                     {/* Construction tools — segmented pill */}
                     <div className="flex items-center gap-0.5 rounded-lg bg-gray-50 border border-gray-200/60 p-0.5">
                       <button
@@ -699,35 +933,56 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           />
                           <span>{translator.translateText("Variables")}</span>
                           {props.variables && props.variables.length > 0 && (
-                            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-semibold">
+                            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-indigo-100 text-indigo-700 text-xs font-semibold">
                               {props.variables.length}
                             </span>
+                          )}
+                        </button>
+                      )}
+
+                      {props.onVersionHistoryClick && (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium text-gray-700 hover:bg-white hover:text-gray-900 hover:shadow-sm transition-all cursor-pointer"
+                          onClick={props.onVersionHistoryClick}
+                          title={translator.translateText("Version History")}
+                          data-testid="dashboard-version-history-button"
+                        >
+                          <Icon icon={IconProp.Clock} className="w-3.5 h-3.5" />
+                          <span>{translator.translateText("History")}</span>
+                          {props.versionCount && props.versionCount > 0 ? (
+                            <span className="text-xs font-medium text-gray-500 tabular-nums">
+                              ({translator.formatNumber(props.versionCount)})
+                            </span>
+                          ) : (
+                            <></>
                           )}
                         </button>
                       )}
                     </div>
 
                     {/* Commit actions */}
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        className="inline-flex items-center h-8 px-3 rounded-lg text-xs font-medium text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors cursor-pointer"
+                    <div className="flex items-center gap-2">
+                      <Button
+                        title="Cancel"
+                        buttonStyle={ButtonStyleType.OUTLINE}
+                        buttonSize={ButtonSize.Small}
                         onClick={() => {
+                          if (props.hasUnsavedChanges === false) {
+                            props.onCancelEditClick();
+                            return;
+                          }
+
                           setShowCancelModal(true);
                         }}
-                        title={translator.translateText("Cancel")}
-                      >
-                        {translator.translateText("Cancel")}
-                      </button>
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-colors cursor-pointer"
+                      />
+                      <Button
+                        title="Save Changes"
+                        icon={IconProp.Check}
+                        buttonStyle={ButtonStyleType.PRIMARY}
+                        buttonSize={ButtonSize.Small}
                         onClick={props.onSaveClick}
-                        title={translator.translateText("Save Changes")}
-                      >
-                        <Icon icon={IconProp.Check} className="w-3.5 h-3.5" />
-                        <span>{translator.translateText("Save Changes")}</span>
-                      </button>
+                      />
                     </div>
                   </div>
                 )}
@@ -746,17 +1001,75 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
             )}
 
             {/*
-             * More menu: Edit, Share and Full Screen (always visible in view
-             * mode). Last of the row; on a phone, beside the name.
+             * The screen's controls, then the ⋯ menu: last of the row, in
+             * view and edit mode alike, and on a phone beside the name.
+             * Full Screen is a square like the ⋯ menu's, and its words are
+             * in the menu too. Full screen, the way back says its words -
+             * Exit Full Screen, with the Escape that does the same - and
+             * Fill the Screen asks for the browser's own full screen where
+             * the browser could and has not yet.
              */}
-            {!isEditMode && (
-              <div className="shrink-0">
+            <div
+              className="flex shrink-0 items-center gap-1.5"
+              data-testid={DASHBOARD_TOOLBAR_SCREEN_TEST_ID}
+            >
+              {props.isFullScreen ? (
+                <>
+                  {props.canFillScreen && props.onFillScreenClick ? (
+                    <button
+                      type="button"
+                      className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
+                      title={translator.translateText("Fill the Screen")}
+                      aria-label={translator.translateText("Fill the Screen")}
+                      onClick={props.onFillScreenClick}
+                      data-testid={DASHBOARD_FILL_SCREEN_BUTTON_TEST_ID}
+                    >
+                      <Icon
+                        icon={IconProp.Expand}
+                        className="w-4 h-4 text-gray-500"
+                      />
+                    </button>
+                  ) : (
+                    <></>
+                  )}
+                  <Button
+                    title="Exit Full Screen"
+                    icon={IconProp.Collapse}
+                    buttonStyle={ButtonStyleType.NORMAL}
+                    buttonSize={ButtonSize.Small}
+                    shortcutHint="Esc"
+                    isTitleHiddenOnPhone={true}
+                    onClick={props.onExitFullScreenClick}
+                    dataTestId={DASHBOARD_EXIT_FULL_SCREEN_BUTTON_TEST_ID}
+                  />
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
+                  title={translator.translateText("Full Screen")}
+                  aria-label={translator.translateText("Full Screen")}
+                  onClick={props.onFullScreenClick}
+                  data-testid={DASHBOARD_FULL_SCREEN_BUTTON_TEST_ID}
+                >
+                  <Icon
+                    icon={IconProp.Expand}
+                    className="w-4 h-4 text-gray-500"
+                  />
+                </button>
+              )}
+
+              {/*
+               * More menu: Edit, Share, Full Screen and Open in New Tab, in
+               * view mode.
+               */}
+              {!isEditMode && (
                 <MoreMenu
                   menuIcon={IconProp.EllipsisHorizontal}
                   elementToBeShownInsteadOfButton={
                     <button
                       type="button"
-                      className="flex items-center justify-center rounded-lg w-8 h-8 bg-gray-50 border border-gray-200/60 hover:bg-gray-100 transition-colors cursor-pointer"
+                      className={DASHBOARD_TOOLBAR_SQUARE_BUTTON_CLASS_NAME}
                       title={translator.translateText("More dashboard options")}
                       aria-label={translator.translateText(
                         "More dashboard options",
@@ -781,6 +1094,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                           ? undefined
                           : props.editDashboardDisabledReason
                       }
+                      isTooltipTranslated={true}
                       onClick={props.onEditClick}
                     />
                   ) : (
@@ -796,15 +1110,46 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                   ) : (
                     <></>
                   )}
-                  <MoreMenuItem
-                    text={"Full Screen"}
-                    icon={IconProp.Expand}
-                    key={"fullscreen"}
-                    onClick={props.onFullScreenClick}
-                  />
+                  {props.onVersionHistoryClick ? (
+                    <MoreMenuItem
+                      text={"Version History"}
+                      icon={IconProp.Clock}
+                      key={"version-history"}
+                      onClick={props.onVersionHistoryClick}
+                    />
+                  ) : (
+                    <></>
+                  )}
+                  {props.isFullScreen ? (
+                    <MoreMenuItem
+                      text={"Exit Full Screen"}
+                      icon={IconProp.Collapse}
+                      key={"exit-full-screen"}
+                      onClick={() => {
+                        props.onExitFullScreenClick?.();
+                      }}
+                    />
+                  ) : (
+                    <MoreMenuItem
+                      text={"Full Screen"}
+                      icon={IconProp.Expand}
+                      key={"fullscreen"}
+                      onClick={props.onFullScreenClick}
+                    />
+                  )}
+                  {props.onOpenInNewTabClick ? (
+                    <MoreMenuItem
+                      text={"Open in New Tab"}
+                      icon={IconProp.ExternalLink}
+                      key={"open-in-new-tab"}
+                      onClick={props.onOpenInNewTabClick}
+                    />
+                  ) : (
+                    <></>
+                  )}
                 </MoreMenu>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
 
@@ -834,11 +1179,18 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
         )}
       </div>
 
+      {/*
+       * Cancel with unsaved changes. The question says what Discard Changes
+       * does, and opens with the sentence leaving the board opens with
+       * ("Leave without saving?", DashboardView). It was "Are you sure?" -
+       * "Are you sure you want to cancel?": asked twice, and "cancel" could
+       * mean the edit or the question.
+       */}
       {showCancelModal ? (
         <ConfirmModal
-          title={`Are you sure?`}
+          title={"Discard unsaved changes?"}
           description={
-            "You have unsaved changes. Are you sure you want to cancel?"
+            "You have unsaved changes to this dashboard. If you discard them, the dashboard goes back to how it was last saved."
           }
           submitButtonType={ButtonStyleType.DANGER}
           submitButtonText={"Discard Changes"}

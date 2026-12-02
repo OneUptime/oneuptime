@@ -17,6 +17,11 @@ import {
 } from "../../../Components/SetupGuide/AgentInstallCommands";
 import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
 import {
+  AgentContainerNames,
+  getAgentContainerNameRows,
+  getSeveralAgentsTopic,
+} from "../../../Components/SetupGuide/AgentContainerNames";
+import {
   OPENSTACK_DATABASE_PATH_HYPERVISOR_LIMIT,
   OPENSTACK_DATABASE_PATH_INSTANCE_LIMIT,
   OPENSTACK_SUMMARY_MODE_INSTANCE_LIMIT,
@@ -88,6 +93,57 @@ export const OPENSTACK_AGENT_INSTALL_DIR: string =
 export const OPENSTACK_AGENT_CONTAINER: string = "oneuptime-openstack-agent";
 export const OPENSTACK_EXPORTER_CONTAINER: string =
   "oneuptime-openstack-exporter";
+export const OPENSTACK_QUOTA_EXPORTER_CONTAINER: string =
+  "oneuptime-openstack-quota-exporter";
+export const OPENSTACK_DATABASE_EXPORTER_CONTAINER: string =
+  "oneuptime-openstack-database-exporter";
+export const OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER: string =
+  "oneuptime-openstack-worker-state-exporter";
+export const OPENSTACK_AI_AGENT_CONTAINER: string =
+  "oneuptime-openstack-ai-agent";
+
+/*
+ * Each container's name, from .env (#11434): a second cloud's agent on the
+ * same machine needs names of its own. In install.sh's order: the collector,
+ * then COMPANION_CONTAINERS.
+ */
+export const OPENSTACK_AGENT_CONTAINER_NAMES: AgentContainerNames = {
+  names: [
+    {
+      variable: "OPENSTACK_AGENT_CONTAINER_NAME",
+      container: OPENSTACK_AGENT_CONTAINER,
+      role: "collector",
+    },
+    {
+      variable: "OPENSTACK_EXPORTER_CONTAINER_NAME",
+      container: OPENSTACK_EXPORTER_CONTAINER,
+      role: "bundled exporter",
+    },
+    {
+      variable: "OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME",
+      container: OPENSTACK_QUOTA_EXPORTER_CONTAINER,
+      role: "quota exporter",
+    },
+    {
+      variable: "OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME",
+      container: OPENSTACK_DATABASE_EXPORTER_CONTAINER,
+      role: "database exporter",
+    },
+    {
+      variable: "OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME",
+      container: OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER,
+      role: "worker state exporter",
+    },
+    {
+      variable: "OPENSTACK_AI_AGENT_CONTAINER_NAME",
+      container: OPENSTACK_AI_AGENT_CONTAINER,
+      role: "AI agent",
+    },
+  ],
+  noun: "cloud",
+  installDir: OPENSTACK_AGENT_INSTALL_DIR,
+  suffix: "cloud2",
+};
 
 // The name the guide suggests when it is not installing for a known cloud.
 export const OPENSTACK_EXAMPLE_CLOUD_NAME: string = "my-openstack-cloud";
@@ -175,7 +231,7 @@ export const OPENSTACK_AGENT_IDENTITY_CONFIG: string = `processors:
         value: \${env:OPENSTACK_CLOUD_NAME}
         action: upsert
       - key: oneuptime.agent.version
-        value: "0.161.4"
+        value: "0.165.1"
         action: upsert
       - key: service.name
         action: delete
@@ -266,9 +322,7 @@ export function getOpenStackInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   if (data.cloudName) {
@@ -590,7 +644,7 @@ Create a \`.env\` file next to them too:
 ${codeBlock(
   "bash",
   `ONEUPTIME_URL=${context.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${context.apiKey}
+ONEUPTIME_INGESTION_KEY=${context.apiKey}
 OPENSTACK_CLOUD_NAME=${shellQuote(context.cloudName)}
 OPENSTACK_EXPORTER_CLOUDS=[${OPENSTACK_EXAMPLE_REGION}]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent`,
@@ -673,7 +727,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key: the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key: the one picked in step 1 |
 | \`OPENSTACK_CLOUD_NAME\` | Yes | The cloud's name in OneUptime, stamped on every metric as the \`openstack.cloud.name\` resource attribute. Keep it stable: changing it registers a new cloud |
 | \`OPENSTACK_EXPORTER_CLOUDS\` | Yes | The \`clouds.yaml\` entries to read, one per region and named for the region, in square brackets: \`[RegionOne,RegionTwo]\` |${authUrl}
 | \`OPENSTACK_EXPORTER_ADDRESS\` | No | \`host:port\` of your own exporter, with no scheme. Leave it out for the bundled one |
@@ -692,6 +746,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | \`OPENSTACK_CONTROL_PLANE_REGION\` | No | The region of a target above that does not say its own. A target can: \`RegionTwo@10.1.0.11:15692\` |
 | \`OPENSTACK_LIBVIRT_EXPORTER_TARGETS\` | No | The same exporter, for what each instance is really doing. Per-instance series multiply fast |
 | \`OPENSTACK_CEILOMETER_EXPORTER_TARGETS\` | No | Ceilometer's exporter on each compute node, usually on \`9101\`, for the same |
+${getAgentContainerNameRows(OPENSTACK_AGENT_CONTAINER_NAMES, context.method === "install-script")}
 
 \`clouds.yaml\` alone holds the credential.
 
@@ -921,6 +976,18 @@ Then delete ${agentFolder(context.method)}, which holds the credential, and the 
   };
 }
 
+function getSeveralCloudsTopic(context: GuideContext): SetupGuideTopic {
+  return getSeveralAgentsTopic(
+    OPENSTACK_AGENT_CONTAINER_NAMES,
+    context.method === "install-script",
+    {
+      title: "Monitoring several clouds",
+      summary:
+        "One agent per cloud, each in a folder of its own with container names of its own.",
+    },
+  );
+}
+
 function getAdvancedTopics(context: GuideContext): Array<SetupGuideTopic> {
   return [
     getAccessLevelsTopic(),
@@ -933,6 +1000,7 @@ function getAdvancedTopics(context: GuideContext): Array<SetupGuideTopic> {
     getWithoutDockerTopic(context),
     getCollectorConfigTopic(context),
     getLabelsTopic(context),
+    getSeveralCloudsTopic(context),
     getUpgradeTopic(context),
   ];
 }

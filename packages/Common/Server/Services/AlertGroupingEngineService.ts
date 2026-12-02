@@ -2,6 +2,10 @@ import ObjectID from "../../Types/ObjectID";
 import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import Alert from "../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
+import CreateBy from "../Types/Database/CreateBy";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
 import AlertEpisodeMember, {
   AlertEpisodeMemberAddedBy,
 } from "../../Models/DatabaseModels/AlertEpisodeMember";
@@ -29,10 +33,13 @@ import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
 import { Green500 } from "../../Types/BrandColors";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
+import Select from "../Types/Database/Select";
+import Sort from "../Types/Database/Sort";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
+import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
@@ -43,13 +50,38 @@ import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import { RecordInAnotherEpisodeException } from "../Utils/Episode/EpisodeSingleMembershipCheck";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
+import AlertStateService from "./AlertStateService";
+import {
+  MAX_RECORDS_TO_OPEN_EPISODE,
+  getRecordsToOpenEpisode,
+} from "../../Utils/Episode/EpisodeOpeningThreshold";
+import {
+  getGroupingWaitKey,
+  getRecordsArrivedTogether,
+} from "../Utils/Rules/GroupingRuleEpisodeWait";
+import ConnectedServices, {
+  MAX_EPISODES_COMPARED,
+  RecordServices,
+} from "../Utils/Topology/ConnectedServices";
+import { EPISODE_REOPENED_BY_NEW_ALERT } from "../../Utils/Monitor/StatusChangeNotes";
 
 export interface GroupingResult {
   grouped: boolean;
   episodeId?: ObjectID;
   isNewEpisode?: boolean;
   wasReopened?: boolean;
+  /*
+   * Not grouped yet: the rule waits for more matching alerts before it opens
+   * an episode, and this one waits with them (GroupingRuleEpisodeWait).
+   */
+  isWaitingForMore?: boolean;
 }
+
+/*
+ * The minutes the engine groups with when a rule's time window is switched
+ * on with none saved.
+ */
+const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
 
 /*
  * What an episode's {{alertTitle}} and {{alertDescription}} read when the
@@ -71,6 +103,72 @@ interface EpisodeTemplateValues {
   monitorName: string | undefined;
   alertSeverity: string | undefined;
 }
+
+// What grouping an alert needs of each of the project's grouping rules.
+const GROUPING_RULE_SELECT: Select<AlertGroupingRule> = {
+  _id: true,
+  name: true,
+  priority: true,
+  criteria: true,
+  // Match criteria fields
+  monitors: {
+    _id: true,
+  },
+  alertSeverities: {
+    _id: true,
+  },
+  alertLabels: {
+    _id: true,
+  },
+  monitorLabels: {
+    _id: true,
+  },
+  alertTitlePattern: true,
+  alertDescriptionPattern: true,
+  monitorNamePattern: true,
+  monitorDescriptionPattern: true,
+  // Group by fields
+  groupByMonitor: true,
+  groupBySeverity: true,
+  groupByAlertTitle: true,
+  groupByAlertLabels: true,
+  groupByMonitorLabels: true,
+  groupByConnectedServices: true,
+  // Time settings
+  enableTimeWindow: true,
+  timeWindowMinutes: true,
+  // How many matching alerts it waits for
+  enableMinimumAlertCount: true,
+  minimumAlertCount: true,
+  episodeTitleTemplate: true,
+  episodeDescriptionTemplate: true,
+  enableResolveDelay: true,
+  resolveDelayMinutes: true,
+  enableReopenWindow: true,
+  reopenWindowMinutes: true,
+  enableInactivityTimeout: true,
+  inactivityTimeoutMinutes: true,
+  defaultAssignToUserId: true,
+  defaultAssignToTeamId: true,
+  onCallDutyPolicies: {
+    _id: true,
+  },
+  // Episode configuration fields
+  episodeLabels: {
+    _id: true,
+  },
+  episodeOwnerUsers: {
+    _id: true,
+  },
+  episodeOwnerTeams: {
+    _id: true,
+  },
+};
+
+// The first rule an alert matches wins: by priority.
+const GROUPING_RULE_SORT: Sort<AlertGroupingRule> = {
+  priority: SortOrder.Ascending,
+};
 
 class AlertGroupingEngineServiceClass {
   @CaptureSpan()
@@ -96,76 +194,16 @@ class AlertGroupingEngineServiceClass {
         return { grouped: true, episodeId: alert.alertEpisodeId };
       }
 
-      // Get enabled rules sorted by priority
+      /*
+       * Enabled rules sorted by priority: kept until any of the project's
+       * rules changes (RuleSetCache).
+       */
       const rules: Array<AlertGroupingRule> =
-        await AlertGroupingRuleService.findBy({
-          query: {
-            projectId: alert.projectId,
-            isEnabled: true,
-          },
-          sort: {
-            priority: SortOrder.Ascending,
-          },
-          props: {
-            isRoot: true,
-          },
-          select: {
-            _id: true,
-            name: true,
-            priority: true,
-            criteria: true,
-            // Match criteria fields
-            monitors: {
-              _id: true,
-            },
-            alertSeverities: {
-              _id: true,
-            },
-            alertLabels: {
-              _id: true,
-            },
-            monitorLabels: {
-              _id: true,
-            },
-            alertTitlePattern: true,
-            alertDescriptionPattern: true,
-            monitorNamePattern: true,
-            monitorDescriptionPattern: true,
-            // Group by fields
-            groupByMonitor: true,
-            groupBySeverity: true,
-            groupByAlertTitle: true,
-            groupByAlertLabels: true,
-            groupByMonitorLabels: true,
-            // Time settings
-            enableTimeWindow: true,
-            timeWindowMinutes: true,
-            episodeTitleTemplate: true,
-            episodeDescriptionTemplate: true,
-            enableResolveDelay: true,
-            resolveDelayMinutes: true,
-            enableReopenWindow: true,
-            reopenWindowMinutes: true,
-            enableInactivityTimeout: true,
-            inactivityTimeoutMinutes: true,
-            defaultAssignToUserId: true,
-            defaultAssignToTeamId: true,
-            onCallDutyPolicies: {
-              _id: true,
-            },
-            // Episode configuration fields
-            episodeLabels: {
-              _id: true,
-            },
-            episodeOwnerUsers: {
-              _id: true,
-            },
-            episodeOwnerTeams: {
-              _id: true,
-            },
-          },
-          limit: MAX_RULES_EVALUATED_PER_PROJECT,
-          skip: 0,
+        await RuleSetCache.findEnabledRules<AlertGroupingRule>({
+          service: AlertGroupingRuleService,
+          projectId: alert.projectId,
+          select: GROUPING_RULE_SELECT,
+          sort: GROUPING_RULE_SORT,
         });
 
       logIfRuleReadWasTruncated({
@@ -220,9 +258,48 @@ class AlertGroupingEngineServiceClass {
   }
 
   @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertGroupingRule>> {
+    return await RuleSetCache.findEnabledRules<AlertGroupingRule>({
+      service: AlertGroupingRuleService,
+      projectId: projectId,
+      select: GROUPING_RULE_SELECT,
+      sort: GROUPING_RULE_SORT,
+    });
+  }
+
+  /*
+   * First enabled grouping rule that matches an alert (read-only preview for
+   * WhoIsToldService; creates no episodes).
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async findMatchingRule(data: {
+    alert: Alert;
+    rules: ReadonlyArray<AlertGroupingRule>;
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+  }): Promise<AlertGroupingRule | null> {
+    for (const rule of data.rules) {
+      const matches: boolean = await this.doesAlertMatchRule(
+        data.alert,
+        rule,
+        data.monitorCache,
+      );
+
+      if (matches) {
+        return rule;
+      }
+    }
+
+    return null;
+  }
+
+  @CaptureSpan()
   private async doesAlertMatchRule(
     alert: Alert,
     rule: AlertGroupingRule,
+    monitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
@@ -240,7 +317,11 @@ class AlertGroupingEngineServiceClass {
       matchesLegacyRule: async (
         legacyRule: AlertGroupingRule,
       ): Promise<boolean> => {
-        return await this.doesAlertMatchLegacyRule(alert, legacyRule);
+        return await this.doesAlertMatchLegacyRule(
+          alert,
+          legacyRule,
+          monitorCache,
+        );
       },
     });
   }
@@ -248,6 +329,7 @@ class AlertGroupingEngineServiceClass {
   private async doesAlertMatchLegacyRule(
     alert: Alert,
     rule: AlertGroupingRule,
+    monitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     logger.debug(
       `Checking if alert ${alert.id} matches rule ${rule.name || rule.id}`,
@@ -315,20 +397,22 @@ class AlertGroupingEngineServiceClass {
         return false;
       }
 
-      // Load monitor with all needed fields
-      const monitor: Monitor | null = await MonitorService.findOneById({
-        id: alert.monitorId,
-        select: {
-          name: true,
-          description: true,
-          labels: {
-            _id: true,
-          },
-        },
-        props: {
-          isRoot: true,
-        },
-      });
+      // Load monitor with all needed fields (from pre-seeded cache when previewing)
+      const monitor: Monitor | null = monitorCache
+        ? await monitorCache.getMonitor(alert.monitorId)
+        : await MonitorService.findOneById({
+            id: alert.monitorId,
+            select: {
+              name: true,
+              description: true,
+              labels: {
+                _id: true,
+              },
+            },
+            props: {
+              isRoot: true,
+            },
+          });
 
       if (!monitor) {
         return false;
@@ -464,8 +548,31 @@ class AlertGroupingEngineServiceClass {
     rule: AlertGroupingRule,
     options: GroupingOptions = {},
   ): Promise<GroupingResult> {
+    /*
+     * A rule that groups by connected services: the services the alert is
+     * on and those connected to them on the Service Map, read before the
+     * lock is taken. Null for any other rule.
+     */
+    const services: RecordServices | null = await this.readConnectedServices(
+      alert,
+      rule,
+    );
+
+    /*
+     * The alert is on a service: which of the rule's open episodes it joins
+     * is decided by the services of the alerts in them (ConnectedServices).
+     */
+    const connectedServiceIds: Set<string> | undefined =
+      services && services.serviceIds.size > 0
+        ? services.connectedServiceIds
+        : undefined;
+
     // Build the grouping key based on groupBy fields
-    const groupingKey: string = await this.buildGroupingKey(alert, rule);
+    const groupingKey: string = await this.buildGroupingKey(
+      alert,
+      rule,
+      services,
+    );
 
     /*
      * The keys an episode of the alert's group can be stored with: as built,
@@ -533,11 +640,13 @@ class AlertGroupingEngineServiceClass {
       }
 
       // Calculate time window cutoff (only if time window is enabled)
-      let timeWindowCutoff: Date | null = null;
-      if (rule.enableTimeWindow) {
-        const timeWindowMinutes: number = rule.timeWindowMinutes || 60;
-        timeWindowCutoff = OneUptimeDate.getSomeMinutesAgo(timeWindowMinutes);
-      }
+      const timeWindowMinutes: number | null = rule.enableTimeWindow
+        ? rule.timeWindowMinutes || FALLBACK_TIME_WINDOW_MINUTES
+        : null;
+      const timeWindowCutoff: Date | null =
+        timeWindowMinutes === null
+          ? null
+          : OneUptimeDate.getSomeMinutesAgo(timeWindowMinutes);
 
       // Find existing active episode that matches
       const existingEpisode: AlertEpisode | null =
@@ -546,6 +655,7 @@ class AlertGroupingEngineServiceClass {
           rule.id!,
           groupingKeysToMatch,
           timeWindowCutoff,
+          connectedServiceIds,
         );
 
       if (existingEpisode && existingEpisode.id) {
@@ -574,11 +684,34 @@ class AlertGroupingEngineServiceClass {
       }
 
       /*
+       * How many matching alerts of the group must be ongoing before the
+       * rule opens an episode for them (EpisodeOpeningThreshold): 1 - this
+       * one - unless the rule waits for more. The group they wait in is the
+       * rule and the key as built, whether the alert is private or not.
+       */
+      const alertsToOpenEpisode: number = getRecordsToOpenEpisode({
+        enabled: rule.enableMinimumAlertCount,
+        count: rule.minimumAlertCount,
+      });
+
+      const groupingWaitKey: string = getGroupingWaitKey({
+        ruleId: rule.id!,
+        groupingKey: groupingKey,
+      });
+
+      /*
        * No open episode to join, and the alert may not open or reopen one
        * (GroupingOptions): a new episode would page its own on-call policies
-       * for an alert that pages nobody. It stays on its own.
+       * for an alert that pages nobody. It stays on its own. A rule that
+       * waits for more alerts counts it all the same: it waits with the
+       * others, and joins the episode a live alert of the group opens.
        */
       if (options.mayOpenEpisode === false) {
+        if (alertsToOpenEpisode > 1) {
+          await this.waitForEpisode(alert, groupingWaitKey);
+          return { grouped: false, isWaitingForMore: true };
+        }
+
         return { grouped: false };
       }
 
@@ -594,11 +727,16 @@ class AlertGroupingEngineServiceClass {
               rule.id!,
               groupingKeysToMatch,
               reopenCutoff,
+              connectedServiceIds,
             );
 
           if (recentlyResolvedEpisode && recentlyResolvedEpisode.id) {
             // Reopen the episode
-            await AlertEpisodeService.reopenEpisode(recentlyResolvedEpisode.id);
+            await AlertEpisodeService.reopenEpisode(
+              recentlyResolvedEpisode.id,
+              undefined,
+              EPISODE_REOPENED_BY_NEW_ALERT,
+            );
 
             // Add alert to reopened episode
             await this.addAlertToEpisode(
@@ -627,23 +765,73 @@ class AlertGroupingEngineServiceClass {
         }
       }
 
+      /*
+       * A rule that waits for more alerts opens the episode only once enough
+       * of the group's are ongoing, this one among them
+       * (GroupingRuleEpisodeWait). Until then this one waits too, on its
+       * own, paging only its own on-call policies.
+       */
+      let alertsWaiting: Array<Alert> = [];
+
+      if (alertsToOpenEpisode > 1) {
+        alertsWaiting = await this.findAlertsWaitingForEpisode({
+          alert: alert,
+          groupingWaitKey: groupingWaitKey,
+          timeWindowMinutes: timeWindowMinutes,
+          connectedServiceIds: connectedServiceIds,
+        });
+
+        if (alertsWaiting.length + 1 < alertsToOpenEpisode) {
+          await this.waitForEpisode(alert, groupingWaitKey);
+          return { grouped: false, isWaitingForMore: true };
+        }
+      }
+
+      /*
+       * An episode opens with its group's first alert: the oldest one that
+       * waited - its title, monitor and severity are the episode's - or this
+       * one, when none did.
+       */
+      const openingAlert: Alert =
+        alertsWaiting[alertsWaiting.length - 1] || alert;
+
       // Create new episode
       const newEpisode: AlertEpisode | null = await this.createNewEpisode(
-        alert,
+        openingAlert,
         rule,
         groupingKey,
       );
 
       if (newEpisode && newEpisode.id) {
-        // Add alert to new episode
-        await this.addAlertToEpisode(
-          alert,
-          newEpisode.id,
-          AlertEpisodeMemberAddedBy.Rule,
-          rule.id!,
-        );
+        if (alertsWaiting.length > 0) {
+          // Every alert that waited, then this one.
+          await this.addWaitingAlertsToNewEpisode({
+            alert: alert,
+            alertsWaiting: alertsWaiting,
+            episodeId: newEpisode.id,
+            rule: rule,
+          });
+        } else {
+          // Add alert to new episode
+          await this.addAlertToEpisode(
+            alert,
+            newEpisode.id,
+            AlertEpisodeMemberAddedBy.Rule,
+            rule.id!,
+          );
+        }
 
         return { grouped: true, episodeId: newEpisode.id, isNewEpisode: true };
+      }
+
+      /*
+       * The episode could not be opened. For a rule that waits, this alert
+       * waits with the others, so the next one of the group counts it and
+       * opens the episode with it.
+       */
+      if (alertsToOpenEpisode > 1) {
+        await this.waitForEpisode(alert, groupingWaitKey);
+        return { grouped: false, isWaitingForMore: true };
       }
 
       return { grouped: false };
@@ -674,6 +862,7 @@ class AlertGroupingEngineServiceClass {
   private async buildGroupingKey(
     alert: Alert,
     rule: AlertGroupingRule,
+    services: RecordServices | null = null,
   ): Promise<string> {
     const parts: Array<string> = [];
 
@@ -722,8 +911,100 @@ class AlertGroupingEngineServiceClass {
       parts.push(`monitorLabels:${sortedLabelIds.join(",")}`);
     }
 
+    /*
+     * Group by connected services - only if explicitly enabled. An alert on
+     * a service shares its part with every other; one on no service is
+     * grouped by its monitor (ConnectedServices.getGroupingKeyPart).
+     */
+    if (rule.groupByConnectedServices) {
+      parts.push(
+        ConnectedServices.getGroupingKeyPart({
+          services: services,
+          monitorId: alert.monitorId,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
     // If no group by options are enabled, all matching alerts go into a single episode
     return parts.join("|") || "default";
+  }
+
+  /*
+   * The services the alert is on and those connected to them on the Service
+   * Map, for a rule that groups by connected services; null for any other
+   * rule. A read that fails is logged and leaves the alert on no service:
+   * it is grouped by its monitor rather than not at all.
+   */
+  @CaptureSpan()
+  private async readConnectedServices(
+    alert: Alert,
+    rule: AlertGroupingRule,
+  ): Promise<RecordServices | null> {
+    if (!rule.groupByConnectedServices || !alert.id || !alert.projectId) {
+      return null;
+    }
+
+    try {
+      return await ConnectedServices.readForAlert({
+        projectId: alert.projectId,
+        alertId: alert.id,
+      });
+    } catch (error) {
+      logger.error(
+        `Error reading the connected services of alert ${alert.id.toString()}; grouping it by its monitor: ${error}`,
+        { projectId: alert.projectId.toString() } as LogAttributes,
+      );
+
+      return {
+        serviceIds: new Set<string>(),
+        connectedServiceIds: new Set<string>(),
+      };
+    }
+  }
+
+  /*
+   * Of the rule's episodes found for the alert's group, the most recently
+   * active first, the first that holds an alert on a service connected to
+   * the alert's (ConnectedServices). Null when none does.
+   */
+  @CaptureSpan()
+  private async findConnectedEpisode(
+    projectId: ObjectID,
+    episodes: Array<AlertEpisode>,
+    connectedServiceIds: Set<string>,
+  ): Promise<AlertEpisode | null> {
+    const episodeIds: Array<ObjectID> = episodes
+      .map((episode: AlertEpisode): ObjectID | undefined => {
+        return episode.id || undefined;
+      })
+      .filter((id: ObjectID | undefined): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    if (episodeIds.length === 0) {
+      return null;
+    }
+
+    const connectedEpisodeId: ObjectID | null =
+      ConnectedServices.pickConnectedEpisodeId({
+        episodeIds: episodeIds,
+        servicesByEpisode: await ConnectedServices.readServicesOfAlertEpisodes({
+          projectId: projectId,
+          episodeIds: episodeIds,
+        }),
+        connectedServiceIds: connectedServiceIds,
+      });
+
+    if (!connectedEpisodeId) {
+      return null;
+    }
+
+    return (
+      episodes.find((episode: AlertEpisode): boolean => {
+        return episode.id?.toString() === connectedEpisodeId.toString();
+      }) || null
+    );
   }
 
   @CaptureSpan()
@@ -776,6 +1057,7 @@ class AlertGroupingEngineServiceClass {
     ruleId: ObjectID,
     groupingKeys: Array<string>,
     timeWindowCutoff: Date | null,
+    connectedServiceIds?: Set<string> | undefined,
   ): Promise<AlertEpisode | null> {
     /*
      * Find active episode with matching rule and any of the grouping keys
@@ -804,6 +1086,35 @@ class AlertGroupingEngineServiceClass {
       query.lastAlertAddedAt = QueryHelper.greaterThanEqualTo(timeWindowCutoff);
     }
 
+    /*
+     * Grouping by connected services: every alert of the rule on a service
+     * shares the key, so the open episodes found are compared by the
+     * services of their alerts.
+     */
+    if (connectedServiceIds) {
+      const episodes: Array<AlertEpisode> = await AlertEpisodeService.findBy({
+        query: query as any,
+        sort: {
+          lastAlertAddedAt: SortOrder.Descending,
+        },
+        select: {
+          _id: true,
+          lastAlertAddedAt: true,
+        },
+        limit: MAX_EPISODES_COMPARED,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return await this.findConnectedEpisode(
+        projectId,
+        episodes,
+        connectedServiceIds,
+      );
+    }
+
     const episode: AlertEpisode | null = await AlertEpisodeService.findOneBy({
       query: query as any,
       sort: {
@@ -827,7 +1138,42 @@ class AlertGroupingEngineServiceClass {
     ruleId: ObjectID,
     groupingKeys: Array<string>,
     reopenCutoff: Date,
+    connectedServiceIds?: Set<string> | undefined,
   ): Promise<AlertEpisode | null> {
+    /*
+     * Grouping by connected services: the recently resolved episodes found
+     * are compared by the services of their alerts, the most recently
+     * resolved first.
+     */
+    if (connectedServiceIds) {
+      const episodes: Array<AlertEpisode> = await AlertEpisodeService.findBy({
+        query: {
+          projectId: projectId,
+          alertGroupingRuleId: ruleId,
+          groupingKey: QueryHelper.any(groupingKeys),
+          resolvedAt: QueryHelper.greaterThanEqualTo(reopenCutoff),
+        },
+        sort: {
+          resolvedAt: SortOrder.Descending,
+        },
+        select: {
+          _id: true,
+          resolvedAt: true,
+        },
+        limit: MAX_EPISODES_COMPARED,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return await this.findConnectedEpisode(
+        projectId,
+        episodes,
+        connectedServiceIds,
+      );
+    }
+
     /*
      * Find recently resolved episode with matching rule and any of the
      * grouping keys the group's episodes are stored with
@@ -853,6 +1199,177 @@ class AlertGroupingEngineServiceClass {
     });
 
     return episode;
+  }
+
+  /*
+   * The alerts waiting in the alert's group for the rule to open its
+   * episode (GroupingRuleEpisodeWait), newest first: marked with the group,
+   * in no episode, still ongoing - in a state that does not count as
+   * resolved (Common/Utils/ResolvedState) - and, with the rule's time window
+   * on, the run of them that arrived close together. At most as many as an
+   * episode can open with, besides the alert itself. Read as root, with what
+   * the episode is opened with when the oldest of them opens it.
+   */
+  @CaptureSpan()
+  private async findAlertsWaitingForEpisode(data: {
+    alert: Alert;
+    groupingWaitKey: string;
+    timeWindowMinutes: number | null;
+    /*
+     * Grouping by connected services: only the alerts waiting on a service
+     * connected to the alert's wait with it.
+     */
+    connectedServiceIds?: Set<string> | undefined;
+  }): Promise<Array<Alert>> {
+    const projectId: ObjectID = data.alert.projectId!;
+
+    const unresolvedStateIds: Array<ObjectID> =
+      await AlertStateService.getUnresolvedAlertStateIds(projectId);
+
+    if (unresolvedStateIds.length === 0) {
+      return [];
+    }
+
+    const alertsWaiting: Array<Alert> = await AlertService.findBy({
+      query: {
+        projectId: projectId,
+        groupingWaitKey: data.groupingWaitKey,
+        alertEpisodeId: QueryHelper.isNull(),
+        currentAlertStateId: QueryHelper.any(unresolvedStateIds),
+        _id: QueryHelper.notEquals(data.alert.id!),
+      },
+      sort: {
+        createdAt: SortOrder.Descending,
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        createdAt: true,
+        title: true,
+        description: true,
+        isPrivate: true,
+        alertSeverityId: true,
+        alertSeverity: {
+          name: true,
+        },
+        monitorId: true,
+        monitor: {
+          _id: true,
+          name: true,
+        },
+      },
+      limit: MAX_RECORDS_TO_OPEN_EPISODE - 1,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let connectedAlertsWaiting: Array<Alert> = alertsWaiting;
+
+    if (data.connectedServiceIds && alertsWaiting.length > 0) {
+      const servicesByAlert: Map<
+        string,
+        Set<string>
+      > = await ConnectedServices.readServicesOfAlerts({
+        projectId: projectId,
+        alertIds: alertsWaiting
+          .map((waiting: Alert): ObjectID | undefined => {
+            return waiting.id || undefined;
+          })
+          .filter((id: ObjectID | undefined): id is ObjectID => {
+            return Boolean(id);
+          }),
+      });
+
+      connectedAlertsWaiting = alertsWaiting.filter(
+        (waiting: Alert): boolean => {
+          return ConnectedServices.intersects(
+            servicesByAlert.get(ConnectedServices.key(waiting.id)),
+            data.connectedServiceIds,
+          );
+        },
+      );
+    }
+
+    return getRecordsArrivedTogether({
+      waiting: connectedAlertsWaiting,
+      timeWindowMinutes: data.timeWindowMinutes,
+      now: OneUptimeDate.getCurrentDate(),
+    });
+  }
+
+  /*
+   * The alert waits in its group for more (GroupingRuleEpisodeWait), or
+   * stops waiting (null): the mark the next alert of the group finds it by.
+   * Bookkeeping, not an edit of the alert: no hooks, no updatedAt.
+   */
+  @CaptureSpan()
+  private async waitForEpisode(
+    alert: Alert,
+    groupingWaitKey: string | null,
+  ): Promise<void> {
+    await AlertService.updateColumnsByIdWithoutHooks({
+      id: alert.id!,
+      data: {
+        groupingWaitKey: groupingWaitKey,
+      },
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * The episode a rule opened once enough alerts of the group were ongoing:
+   * every one that waited, oldest first, then the alert that arrived last -
+   * added together, so the episode is counted, raised to its most severe
+   * alert and told what joined it once
+   * (AlertEpisodeMemberService.addAlertsGroupedByRule). The ones added wait
+   * no more.
+   */
+  @CaptureSpan()
+  private async addWaitingAlertsToNewEpisode(data: {
+    alert: Alert;
+    alertsWaiting: Array<Alert>;
+    episodeId: ObjectID;
+    rule: AlertGroupingRule;
+  }): Promise<void> {
+    const alertsWaitingOldestFirst: Array<Alert> = [
+      ...data.alertsWaiting,
+    ].reverse();
+
+    const addedAlertIds: Array<ObjectID> =
+      await AlertEpisodeMemberService.addAlertsGroupedByRule({
+        projectId: data.alert.projectId!,
+        alertEpisodeId: data.episodeId,
+        alertIds: [
+          ...alertsWaitingOldestFirst.map((waiting: Alert): ObjectID => {
+            return waiting.id!;
+          }),
+          data.alert.id!,
+        ],
+        matchedRuleId: data.rule.id!,
+      });
+
+    const added: Set<string> = new Set<string>(
+      addedAlertIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    for (const waiting of alertsWaitingOldestFirst) {
+      if (!waiting.id || !added.has(waiting.id.toString())) {
+        continue;
+      }
+
+      try {
+        await this.waitForEpisode(waiting, null);
+      } catch (error) {
+        logger.error(
+          `Error clearing the grouping wait of alert ${waiting.id.toString()}, now in episode ${data.episodeId.toString()}: ${error}`,
+          { projectId: data.alert.projectId?.toString() } as LogAttributes,
+        );
+      }
+    }
   }
 
   @CaptureSpan()
@@ -975,38 +1492,58 @@ class AlertGroupingEngineServiceClass {
       newEpisode.labels = episodeLabels;
     }
 
-    try {
-      const createdEpisode: AlertEpisode = await AlertEpisodeService.create({
-        data: newEpisode,
-        props: {
-          isRoot: true,
-        },
-      });
+    const createBy: CreateBy<AlertEpisode> = {
+      data: newEpisode,
+      props: {
+        isRoot: true,
+      },
+    };
 
-      /*
-       * The rule's Episode Owners become owners of the episode - only the
-       * project's own teams and members, as when owners are added by hand
-       * (see GroupingRuleEpisodeOwners). Each one added is notified like any
-       * owner.
-       */
-      if (createdEpisode.id) {
-        try {
-          await GroupingRuleEpisodeOwners.addOwnersToEpisode({
-            projectId: alert.projectId!,
-            episodeId: createdEpisode.id,
-            episodeIdColumn: "alertEpisodeId",
-            ownerUserService: AlertEpisodeOwnerUserService,
-            ownerTeamService: AlertEpisodeOwnerTeamService,
-            users: rule.episodeOwnerUsers,
-            teams: rule.episodeOwnerTeams,
-            ruleName: rule.name || rule.id?.toString(),
-          });
-        } catch (ownerError) {
-          logger.error(
-            `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
-            { projectId: alert.projectId?.toString() } as LogAttributes,
-          );
+    /*
+     * The rule's Episode Owners are added once the episode exists, right
+     * after its create returns: its notification rules wait a moment for
+     * them before they are matched, so a rule that asks who owns an alert
+     * episode posts its "Episode Created" (WorkspaceRuleOwnersOnCreate,
+     * #11188). Told once they are in - also when the create fails.
+     */
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
+
+    try {
+      let createdEpisode: AlertEpisode;
+
+      try {
+        createdEpisode = await AlertEpisodeService.create(createBy);
+
+        /*
+         * The rule's Episode Owners become owners of the episode - only the
+         * project's own teams and members, as when owners are added by hand
+         * (see GroupingRuleEpisodeOwners). Each one added is notified like
+         * any owner.
+         */
+        if (createdEpisode.id) {
+          try {
+            await GroupingRuleEpisodeOwners.addOwnersToEpisode({
+              projectId: alert.projectId!,
+              episodeId: createdEpisode.id,
+              episodeIdColumn: "alertEpisodeId",
+              ownerUserService: AlertEpisodeOwnerUserService,
+              ownerTeamService: AlertEpisodeOwnerTeamService,
+              users: rule.episodeOwnerUsers,
+              teams: rule.episodeOwnerTeams,
+              ruleName: rule.name || rule.id?.toString(),
+            });
+          } catch (ownerError) {
+            logger.error(
+              `Error adding the grouping rule's owners to episode ${createdEpisode.id.toString()}: ${ownerError}`,
+              { projectId: alert.projectId?.toString() } as LogAttributes,
+            );
+          }
         }
+      } finally {
+        await CreatedNotificationHold.ownersAreIn(
+          createBy,
+          OwnersAddedBy.Caller,
+        );
       }
 
       // Add episode feed entry for episode creation
@@ -1027,6 +1564,9 @@ class AlertGroupingEngineServiceClass {
         }
         if (rule.groupByMonitorLabels) {
           groupByParts.push("Monitor Labels");
+        }
+        if (rule.groupByConnectedServices) {
+          groupByParts.push("Connected Services");
         }
 
         const groupByDescription: string =
@@ -1049,6 +1589,15 @@ class AlertGroupingEngineServiceClass {
 
         if (rule.enableTimeWindow && rule.timeWindowMinutes) {
           moreInfo += mdText`\n\n**Time Window:** ${rule.timeWindowMinutes} minutes`;
+        }
+
+        const alertsToOpenEpisode: number = getRecordsToOpenEpisode({
+          enabled: rule.enableMinimumAlertCount,
+          count: rule.minimumAlertCount,
+        });
+
+        if (alertsToOpenEpisode > 1) {
+          moreInfo += mdText`\n\n**Opened once:** ${alertsToOpenEpisode} matching alerts were ongoing`;
         }
 
         try {

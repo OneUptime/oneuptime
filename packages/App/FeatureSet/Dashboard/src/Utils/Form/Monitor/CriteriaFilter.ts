@@ -1,13 +1,15 @@
-import FilterCondition from "Common/Types/Filter/FilterCondition";
 import {
   AnomalyDetectionSensitivity,
   CheckOn,
   CriteriaFilter,
   CriteriaFilterUtil as CommonCriteriaFilterUtil,
+  DEFAULT_FORM_PREVIOUS_CHECK_CHANGE,
+  EVALUATE_OVER_TIME_PERCENTILE_OPTIONS,
   EvaluateOverTimeMinutes,
   EvaluateOverTimeOptions,
   EvaluateOverTimeType,
   FilterType,
+  PreviousCheckChangeType,
 } from "Common/Types/Monitor/CriteriaFilter";
 import {
   DatabaseMetricDefinition,
@@ -28,9 +30,23 @@ import { ExternalStatusPageComponentStatusValue } from "Common/Utils/Monitor/Ext
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  fillTemplate,
+  PluralTemplate,
+  TemplateValues,
+  translatableTerm,
   translatePlural,
   translationKey,
+  Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatDurationUnit,
+  formatReaderFigure,
+  isEnglishDateLanguage,
+} from "Common/Types/DateLanguage";
+import { formatMilliseconds } from "../../Milliseconds";
 
 /*
  * The labels of the numbers an AI / LLM monitor's criteria compare: the
@@ -57,6 +73,32 @@ export const PROFILE_CHECK_ON_LABELS: ReadonlyArray<string> = [
  * criteria are these two: offline while its agent sends nothing, online
  * while it sends.
  */
+/*
+ * What a Network Device monitor's reachability checks read (issue #11071),
+ * under each in the check picker: one reads the device's ping, one the
+ * ping or the SNMP walk, one the walk alone - and a credential problem
+ * fails only the last.
+ */
+export const NETWORK_DEVICE_CHECK_DESCRIPTIONS: Partial<
+  Record<CheckOn, string>
+> = {
+  [CheckOn.SnmpIsOnline]: translationKey(
+    "True when the device answers its probe's ping or its SNMP walk.",
+  ),
+  [CheckOn.IcmpIsReachable]: translationKey(
+    "True when the device answers its probe's ping, whatever SNMP does.",
+  ),
+  [CheckOn.IcmpResponseTime]: translationKey(
+    "The average round trip of the device's ping. Not checked when no echo came back.",
+  ),
+  [CheckOn.IcmpPacketLossPercent]: translationKey(
+    "The share of the ping's echoes the device did not answer.",
+  ),
+  [CheckOn.SnmpWalkIsSucceeding]: translationKey(
+    "False when the SNMP walk was tried and failed: credentials, the agent or an ACL.",
+  ),
+};
+
 export const METRIC_HAS_NO_DATA_LABEL: string = translationKey("Has No Data");
 export const METRIC_HAS_DATA_LABEL: string = translationKey("Has Data");
 
@@ -72,6 +114,592 @@ export const METRIC_FORECAST_BELOW_LABEL: string = translationKey(
   "Forecast To Fall Below",
 );
 
+/*
+ * A CRITERIA FILTER, SUMMED UP AS ONE SENTENCE IN THE READER'S LANGUAGE
+ * (#8350).
+ *
+ * The criteria list wrote each filter as an English sentence built by hand
+ * - `Check if "Response Time (in ms)" is greater than 500ms and,` - so it
+ * read English under a German or a Persian form, its threshold glued to an
+ * English "ms" in Latin digits. Each part of it is a whole sentence now,
+ * with the part it wraps as a {{placeholder}}, worded in every Dashboard
+ * language: what is checked (a check's name, then where - a disk, a path,
+ * an interface, a table - then how its window is read), the comparison
+ * with the threshold, the window of checks it is judged on, and whether
+ * the next filter must match too. Each part goes into the one around it as
+ * a composedValue, so the whole summary is in one language: the reader's,
+ * or English while their language has not worded one of its sentences.
+ *
+ * The threshold is a figure in the reader's digits (formatReaderFigure), a
+ * percentage with the language's percent sign, a duration in milliseconds
+ * with formatMilliseconds ("500 ms", "۵۰۰ میلی‌ثانیه"); a unit the person
+ * typed, a text and an expression are put in as typed.
+ */
+
+// What is checked: a check's name, in quotes; a name the catalog gives.
+const CRITERIA_CHECK_SENTENCE: string = '"{{check}}"';
+
+// Where it is checked.
+export const CRITERIA_ON_DISK_SENTENCE: string = translationKey(
+  "{{measure}} on {{diskPath}}",
+);
+export const CRITERIA_AT_PATH_SENTENCE: string = translationKey(
+  "{{measure}} at {{path}}",
+);
+const CRITERIA_READING_SENTENCE: string = "{{measure}} ({{reading}})";
+export const CRITERIA_ON_INTERFACE_SENTENCE: string = translationKey(
+  "{{measure}} on interface {{interface}}",
+);
+export const CRITERIA_IN_TABLE_SENTENCE: string = translationKey(
+  "{{measure}} in SNMP table {{table}}",
+);
+export const CRITERIA_IN_TABLE_EACH_ROW_SENTENCE: string = translationKey(
+  "{{measure}} in SNMP table {{table}} for each row",
+);
+export const CRITERIA_IN_TABLE_ROW_SENTENCE: string = translationKey(
+  "{{measure}} in SNMP table {{table}} on row {{row}}",
+);
+
+// How a window's values are read, around what is checked.
+export const CRITERIA_EVALUATE_OVER_TIME_SENTENCES: Readonly<
+  Partial<Record<EvaluateOverTimeType, string>>
+> = {
+  [EvaluateOverTimeType.AllValues]: translationKey("all values of {{measure}}"),
+  [EvaluateOverTimeType.AnyValue]: translationKey("any value of {{measure}}"),
+  [EvaluateOverTimeType.Average]: translationKey(
+    "average value of {{measure}}",
+  ),
+  [EvaluateOverTimeType.MaximumValue]: translationKey(
+    "maximum value of {{measure}}",
+  ),
+  [EvaluateOverTimeType.MunimumValue]: translationKey(
+    "minimum value of {{measure}}",
+  ),
+  [EvaluateOverTimeType.Sum]: translationKey(
+    "sum of all values of {{measure}}",
+  ),
+  // "p95 of "Response Time (in ms)"", as monitoring tools write it.
+  [EvaluateOverTimeType.Percentile]: translationKey(
+    "p{{percentile}} of {{measure}}",
+  ),
+};
+
+/*
+ * A window that counts its checks (#10355), around the condition each check
+ * is judged by: "Is Online" is false on more than 30 checks in the past 8
+ * hours; on more than 10% of the checks; changed more than 5 times.
+ */
+export const CRITERIA_ON_CHECKS_SENTENCE: string = translationKey(
+  "{{condition}} on {{checks}} in the past {{window}}",
+);
+export const CRITERIA_ON_SHARE_OF_CHECKS_SENTENCE: string = translationKey(
+  "{{condition}} on {{share}} of the checks in the past {{window}}",
+);
+// A yes or no check changes on its own: "Is Online" changed 6 times.
+export const CRITERIA_CHECK_CHANGED_SENTENCE: string = translationKey(
+  "{{check}} changed {{times}} in the past {{window}}",
+);
+/*
+ * Any other condition: how often the checks went between matching it and
+ * not, the condition last, so it reads whole after "Check if".
+ */
+export const CRITERIA_CONDITION_CHANGED_SENTENCE: string = translationKey(
+  "the checks changed {{times}} between matching and not in the past {{window}}: {{condition}}",
+);
+
+// How many checks a count takes, by how it is compared.
+export const CRITERIA_CHECKS_COMPARISONS: Readonly<
+  Partial<Record<FilterType, PluralTemplate>>
+> = {
+  [FilterType.GreaterThan]: {
+    one: "more than {{count}} check",
+    other: "more than {{count}} checks",
+  },
+  [FilterType.GreaterThanOrEqualTo]: {
+    one: "at least {{count}} check",
+    other: "at least {{count}} checks",
+  },
+  [FilterType.LessThan]: {
+    one: "fewer than {{count}} check",
+    other: "fewer than {{count}} checks",
+  },
+  [FilterType.LessThanOrEqualTo]: {
+    one: "at most {{count}} check",
+    other: "at most {{count}} checks",
+  },
+  [FilterType.EqualTo]: {
+    one: "exactly {{count}} check",
+    other: "exactly {{count}} checks",
+  },
+  [FilterType.NotEqualTo]: {
+    one: "other than {{count}} check",
+    other: "other than {{count}} checks",
+  },
+};
+
+// How many times a number of changes takes.
+export const CRITERIA_TIMES_COMPARISONS: Readonly<
+  Partial<Record<FilterType, PluralTemplate>>
+> = {
+  [FilterType.GreaterThan]: {
+    one: "more than {{count}} time",
+    other: "more than {{count}} times",
+  },
+  [FilterType.GreaterThanOrEqualTo]: {
+    one: "at least {{count}} time",
+    other: "at least {{count}} times",
+  },
+  [FilterType.LessThan]: {
+    one: "fewer than {{count}} time",
+    other: "fewer than {{count}} times",
+  },
+  [FilterType.LessThanOrEqualTo]: {
+    one: "at most {{count}} time",
+    other: "at most {{count}} times",
+  },
+  [FilterType.EqualTo]: {
+    one: "exactly {{count}} time",
+    other: "exactly {{count}} times",
+  },
+  [FilterType.NotEqualTo]: {
+    one: "other than {{count}} time",
+    other: "other than {{count}} times",
+  },
+};
+
+// What share of the checks a percentage takes: "more than 10%".
+export const CRITERIA_SHARE_COMPARISONS: Readonly<
+  Partial<Record<FilterType, string>>
+> = {
+  [FilterType.GreaterThan]: translationKey("more than {{share}}"),
+  [FilterType.GreaterThanOrEqualTo]: translationKey("at least {{share}}"),
+  [FilterType.LessThan]: translationKey("less than {{share}}"),
+  [FilterType.LessThanOrEqualTo]: translationKey("at most {{share}}"),
+  [FilterType.EqualTo]: translationKey("exactly {{share}}"),
+  [FilterType.NotEqualTo]: translationKey("other than {{share}}"),
+};
+
+// The window a count is read over, in hours when it is whole hours.
+export const CRITERIA_WINDOW_MINUTES: PluralTemplate = {
+  one: "{{count}} minute",
+  other: "{{count}} minutes",
+};
+export const CRITERIA_WINDOW_HOURS: PluralTemplate = {
+  one: "{{count}} hour",
+  other: "{{count}} hours",
+};
+
+/*
+ * What the window types that came with #10355 do, under their names in the
+ * Evaluate dropdown. The older six are said by the description above it.
+ */
+export const EVALUATE_OVER_TIME_TYPE_DESCRIPTIONS: Readonly<
+  Partial<Record<EvaluateOverTimeType, string>>
+> = {
+  [EvaluateOverTimeType.Percentile]: translationKey(
+    "A percentile of the window's values, such as p95.",
+  ),
+  [EvaluateOverTimeType.Count]: translationKey(
+    "How many checks in the window match.",
+  ),
+  [EvaluateOverTimeType.Percentage]: translationKey(
+    "What share of the window's checks match, in %.",
+  ),
+  [EvaluateOverTimeType.StatusChanges]: translationKey(
+    "How often the checks changed between matching and not: a device going up and down.",
+  ),
+  [EvaluateOverTimeType.PreviousCheck]: translationKey(
+    "This check compared with the one before it.",
+  ),
+};
+
+/*
+ * A comparison with the previous check (#10821): how far from it a
+ * measured value must be, under the Evaluate dropdown, and what the window
+ * and If No Data mean for it.
+ */
+export const PREVIOUS_CHECK_CHANGE_FIELD: {
+  title: string;
+  description: string;
+} = {
+  title: translationKey("Change From the Previous Check"),
+  description: translationKey(
+    "How far above the previous check (Greater Than) or below it (Less Than) this check must be.",
+  ),
+};
+export const PREVIOUS_CHECK_CHANGE_TYPE_LABELS: Readonly<
+  Record<PreviousCheckChangeType, string>
+> = {
+  [PreviousCheckChangeType.Amount]: translationKey(
+    "Amount in the check's own unit",
+  ),
+  [PreviousCheckChangeType.Percentage]: translationKey(
+    "Percent of the previous check",
+  ),
+};
+export const PREVIOUS_CHECK_WINDOW_DESCRIPTION: string = translationKey(
+  "How long ago the previous check may be. Make it longer than the monitoring interval.",
+);
+export const PREVIOUS_CHECK_NO_DATA_DESCRIPTION: string = translationKey(
+  "What happens when there is no previous check in the window, such as on the first check.",
+);
+
+// What "For the last" and "If No Data" mean for every other window.
+export const WINDOW_DESCRIPTION: string = translationKey(
+  "Make it longer than the monitoring interval, so the window holds several checks.",
+);
+export const NO_DATA_DESCRIPTION: string = translationKey(
+  "What happens while the window does not have enough data yet, such as just after the monitor starts.",
+);
+
+/*
+ * A measured value against the previous check, by its condition: "...
+ * is more than 50% above the previous check". With no change, the bare
+ * direction: "... is above the previous check".
+ */
+export const CRITERIA_PREVIOUS_CHECK_SENTENCES: Readonly<
+  Partial<Record<FilterType, string>>
+> = {
+  [FilterType.GreaterThan]: translationKey(
+    "{{subject}} is more than {{change}} above the previous check",
+  ),
+  [FilterType.GreaterThanOrEqualTo]: translationKey(
+    "{{subject}} is at least {{change}} above the previous check",
+  ),
+  [FilterType.LessThan]: translationKey(
+    "{{subject}} is more than {{change}} below the previous check",
+  ),
+  [FilterType.LessThanOrEqualTo]: translationKey(
+    "{{subject}} is at least {{change}} below the previous check",
+  ),
+  [FilterType.EqualTo]: translationKey(
+    "{{subject}} is the same as on the previous check",
+  ),
+  [FilterType.NotEqualTo]: translationKey(
+    "{{subject}} is different from the previous check",
+  ),
+};
+export const CRITERIA_PREVIOUS_CHECK_NO_CHANGE_SENTENCES: Readonly<
+  Partial<Record<FilterType, string>>
+> = {
+  [FilterType.GreaterThan]: translationKey(
+    "{{subject}} is above the previous check",
+  ),
+  [FilterType.GreaterThanOrEqualTo]: translationKey(
+    "{{subject}} is at or above the previous check",
+  ),
+  [FilterType.LessThan]: translationKey(
+    "{{subject}} is below the previous check",
+  ),
+  [FilterType.LessThanOrEqualTo]: translationKey(
+    "{{subject}} is at or below the previous check",
+  ),
+};
+/*
+ * A yes or no check matches on the check that started to meet its
+ * condition: "Check if "Is Online" is false now, but not on the previous
+ * check".
+ */
+export const CRITERIA_STARTED_MATCHING_SENTENCE: string = translationKey(
+  "{{condition}} now, but not on the previous check",
+);
+/*
+ * A change in a check that is itself a percentage (CPU, disk) is in
+ * percentage points: "10 percentage points above", never "10% above",
+ * which reads as a share of the previous value.
+ */
+export const CRITERIA_PERCENTAGE_POINTS: PluralTemplate = {
+  one: "{{count}} percentage point",
+  other: "{{count}} percentage points",
+};
+
+/*
+ * The number a counted window is compared with, under the Evaluate dropdown:
+ * its label, what it means, and the word after it.
+ */
+export const COUNTED_WINDOW_FIELDS: Readonly<
+  Partial<
+    Record<
+      EvaluateOverTimeType,
+      { title: string; description: string; unit: string }
+    >
+  >
+> = {
+  [EvaluateOverTimeType.Count]: {
+    title: translationKey("Checks That Match"),
+    description: translationKey(
+      "How many checks in the window must match the condition above.",
+    ),
+    unit: translationKey("checks"),
+  },
+  [EvaluateOverTimeType.Percentage]: {
+    title: translationKey("Share of Checks That Match"),
+    description: translationKey(
+      "What share of the window's checks must match the condition above.",
+    ),
+    unit: "%",
+  },
+  [EvaluateOverTimeType.StatusChanges]: {
+    title: translationKey("Times It Changed"),
+    description: translationKey(
+      "How often the checks must change between matching the condition above and not.",
+    ),
+    unit: translationKey("times"),
+  },
+};
+
+export const PERCENTILE_FIELD_TITLE: string = translationKey("Percentile");
+export const PERCENTILE_FIELD_DESCRIPTION: string = translationKey(
+  "The threshold above is compared with it: p95 is the value 95% of the window's values are at or below.",
+);
+
+// A metric's aggregation ("Average of ..."), read before the window.
+export const CRITERIA_AGGREGATION_SENTENCE: string = translationKey(
+  "{{aggregation}} of {{measure}}",
+);
+
+// The window a measured value is read over.
+export const CRITERIA_IN_THE_PAST_SENTENCE: PluralTemplate = {
+  one: "{{measure}} in the past {{count}} minute",
+  other: "{{measure}} in the past {{count}} minutes",
+};
+
+/*
+ * What is checked, compared with its threshold: one sentence for each
+ * condition, as RuleCriteriaSummary words a rule's. A text is quoted; a
+ * yes or no, an emptiness and a state take no value.
+ */
+export const CRITERIA_COMPARISON_SENTENCES: Readonly<
+  Partial<Record<FilterType, string>>
+> = {
+  [FilterType.EqualTo]: translationKey("{{subject}} is equal to {{value}}"),
+  [FilterType.NotEqualTo]: translationKey(
+    "{{subject}} is not equal to {{value}}",
+  ),
+  [FilterType.GreaterThan]: translationKey(
+    "{{subject}} is greater than {{value}}",
+  ),
+  [FilterType.LessThan]: translationKey("{{subject}} is less than {{value}}"),
+  [FilterType.GreaterThanOrEqualTo]: translationKey(
+    "{{subject}} is greater than or equal to {{value}}",
+  ),
+  [FilterType.LessThanOrEqualTo]: translationKey(
+    "{{subject}} is less than or equal to {{value}}",
+  ),
+  [FilterType.Contains]: translationKey('{{subject}} contains "{{value}}"'),
+  [FilterType.NotContains]: translationKey(
+    '{{subject}} does not contain "{{value}}"',
+  ),
+  [FilterType.StartsWith]: translationKey(
+    '{{subject}} starts with "{{value}}"',
+  ),
+  [FilterType.EndsWith]: translationKey('{{subject}} ends with "{{value}}"'),
+  [FilterType.IsEmpty]: translationKey("{{subject}} is empty"),
+  [FilterType.IsNotEmpty]: translationKey("{{subject}} is not empty"),
+  [FilterType.True]: translationKey("{{subject}} is true"),
+  [FilterType.False]: translationKey("{{subject}} is false"),
+  [FilterType.EvaluatesToTrue]: translationKey("{{subject}} evaluates to true"),
+  [FilterType.IsExecuting]: translationKey("{{subject}} is executing"),
+  [FilterType.IsNotExecuting]: translationKey("{{subject}} is not executing"),
+};
+
+// A condition whose threshold is a number of minutes.
+export const CRITERIA_MINUTES_COMPARISON_SENTENCES: Readonly<
+  Partial<Record<FilterType, PluralTemplate>>
+> = {
+  [FilterType.RecievedInMinutes]: {
+    one: "{{subject}} is received within {{count}} minute",
+    other: "{{subject}} is received within {{count}} minutes",
+  },
+  [FilterType.NotRecievedInMinutes]: {
+    one: "{{subject}} is not received within {{count}} minute",
+    other: "{{subject}} is not received within {{count}} minutes",
+  },
+};
+
+// A condition this list has no sentence of: its name, mid-sentence.
+export const CRITERIA_OTHER_COMPARISON_SENTENCE: string = translationKey(
+  "{{subject}} is {{comparison}} {{value}}",
+);
+
+// An anomaly against the metric's own baseline, and how far back it reaches.
+export const CRITERIA_ANOMALY_SENTENCES: Readonly<
+  Partial<Record<FilterType, PluralTemplate>>
+> = {
+  [FilterType.AnomalouslyHigh]: {
+    one: "{{subject}} is anomalously high (sensitivity: {{sensitivity}}, baseline window: {{count}} day)",
+    other:
+      "{{subject}} is anomalously high (sensitivity: {{sensitivity}}, baseline window: {{count}} days)",
+  },
+  [FilterType.AnomalouslyLow]: {
+    one: "{{subject}} is anomalously low (sensitivity: {{sensitivity}}, baseline window: {{count}} day)",
+    other:
+      "{{subject}} is anomalously low (sensitivity: {{sensitivity}}, baseline window: {{count}} days)",
+  },
+  [FilterType.Anomalous]: {
+    one: "{{subject}} is anomalous in either direction (sensitivity: {{sensitivity}}, baseline window: {{count}} day)",
+    other:
+      "{{subject}} is anomalous in either direction (sensitivity: {{sensitivity}}, baseline window: {{count}} days)",
+  },
+};
+
+// Where a metric is headed, and by when.
+export const CRITERIA_FORECAST_ABOVE_SENTENCE: string = translationKey(
+  "{{subject}} is forecast to rise above {{value}} within {{horizon}}",
+);
+export const CRITERIA_FORECAST_BELOW_SENTENCE: string = translationKey(
+  "{{subject}} is forecast to fall below {{value}} within {{horizon}}",
+);
+export const CRITERIA_FORECAST_DAYS: PluralTemplate = {
+  one: "{{count}} day",
+  other: "{{count}} days",
+};
+export const CRITERIA_FORECAST_HOURS: PluralTemplate = {
+  one: "{{count}} hour",
+  other: "{{count}} hours",
+};
+
+// A JavaScript expression, as typed, judged true.
+export const CRITERIA_EXPRESSION_SENTENCE: string = translationKey(
+  "JavaScript expression {{expression}} - evaluates to true",
+);
+
+/*
+ * A condition judged from the match history of a window: on every check
+ * of it, or on any one.
+ */
+export const CRITERIA_ON_EVERY_CHECK_SENTENCE: PluralTemplate = {
+  one: "{{condition}} on every check in the past {{count}} minute",
+  other: "{{condition}} on every check in the past {{count}} minutes",
+};
+export const CRITERIA_ON_ANY_CHECK_SENTENCE: PluralTemplate = {
+  one: "{{condition}} on any check in the past {{count}} minute",
+  other: "{{condition}} on any check in the past {{count}} minutes",
+};
+
+/*
+ * The whole filter. Whether all of a criteria's filters must match or any
+ * one is said once, above them (MonitorCriteriaInstance's heading), never
+ * as an "and," or "or," left at the end of each line (#8533).
+ */
+export const CRITERIA_FILTER_SENTENCE: string = translationKey(
+  "Check if {{condition}}",
+);
+export const CRITERIA_EXPRESSION_FILTER_SENTENCE: string = translationKey(
+  "Check if {{condition}}.",
+);
+
+export interface CheckByCheckWindow {
+  minutes: number;
+  // Any one check of the window is enough (Any Value); otherwise every check.
+  isAnyCheck: boolean;
+}
+
+// The criteria list in English: a test, and a caller with no translator.
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE, {
+  drawsOnPage: true,
+});
+
+// A threshold typed as a plain number: "90", "-14", "99.5".
+const NUMERIC_THRESHOLD: RegExp = /^-?\d+(\.\d+)?$/;
+
+/*
+ * A percentile as "p95" writes it: its number, at most one decimal (99.9).
+ * Notation, in Latin digits in every language, as monitoring tools write it.
+ */
+export function describePercentile(percentile: number): string {
+  return Number.isInteger(percentile)
+    ? String(percentile)
+    : String(Math.round(percentile * 10) / 10);
+}
+
+/*
+ * A part of the summary: a sentence of `translator`'s language wrapped
+ * around the part inside it, which is written in the same language.
+ */
+type CriteriaPart = (translator: Translator) => string;
+
+// A sentence around `inner`, filled in the language it is read in.
+function wrapPart(
+  template: string,
+  placeholder: string,
+  inner: CriteriaPart,
+  values?: TemplateValues,
+): CriteriaPart {
+  return (translator: Translator): string => {
+    return translator.translateTemplate(template, {
+      ...values,
+      [placeholder]: composedValue(inner),
+    });
+  };
+}
+
+// A count-dependent sentence around `inner`.
+function wrapPluralPart(
+  template: PluralTemplate,
+  count: number,
+  placeholder: string,
+  inner: CriteriaPart,
+  values?: TemplateValues,
+): CriteriaPart {
+  return (translator: Translator): string => {
+    return translator.translatePlural(template, count, {
+      ...values,
+      [placeholder]: composedValue(inner),
+    });
+  };
+}
+
+/*
+ * A threshold as `translator`'s language writes it: a plain number in its
+ * digits ("3000", "3.000", "۳۰۰۰" - toFixed's figure in English), a
+ * percentage with its percent sign ("90%", "90 %", "۹۰٪"), milliseconds
+ * through formatMilliseconds ("3,000 ms", "۳٬۰۰۰ میلی‌ثانیه"), a unit
+ * after it as written ("10 GB", "-14 dBm"). Anything that is not a plain
+ * number is put in as it was typed.
+ */
+function writeThreshold(data: {
+  value: string;
+  translator: Translator;
+  isPercentage: boolean;
+  isMilliseconds: boolean;
+  units: Array<string>;
+}): string {
+  const isNumber: boolean = NUMERIC_THRESHOLD.test(data.value.trim());
+  const figure: number = Number(data.value);
+  const decimals: number = isNumber
+    ? (data.value.trim().split(".")[1] || "").length
+    : 0;
+  const units: Array<string> = data.units.filter((unit: string): boolean => {
+    return unit.length > 0;
+  });
+  const isUnitMilliseconds: boolean = units.length === 1 && units[0] === "ms";
+
+  if (!isNumber) {
+    return data.isPercentage
+      ? `${data.value}%`
+      : [data.value, ...units].join(" ");
+  }
+
+  if (data.isMilliseconds || isUnitMilliseconds) {
+    return formatMilliseconds(data.translator, figure);
+  }
+
+  const written: string = formatReaderFigure(figure, {
+    decimals: decimals,
+    isPercent: data.isPercentage,
+    language: data.translator.language,
+  });
+
+  // The figure held to its unit by a no-break space (#8720).
+  return units.length > 0
+    ? fillTemplate("{{value}}\u00A0{{unit}}", {
+        value: written,
+        unit: units.join(" "),
+      })
+    : written;
+}
+
 export default class CriteriaFilterUtil {
   /*
    * The window a filter is given when "Evaluate this criteria over a period
@@ -85,17 +713,188 @@ export default class CriteriaFilterUtil {
       evaluateOverTimeType: EvaluateOverTimeType.AllValues,
     };
 
+  /*
+   * The windows the form offers: minutes up to an hour, then whole hours up
+   * to a day (#10355), each named in its own unit - "8 Hours", not "480
+   * Minutes".
+   */
   public static getEvaluateOverTimeMinutesOptions(): Array<DropdownOption> {
-    const keys: Array<string> = Object.keys(EvaluateOverTimeMinutes);
-    return keys.map((key: string) => {
+    return Object.values(EvaluateOverTimeMinutes).map(
+      (value: string): DropdownOption => {
+        const minutes: number = Number(value);
+        const isInHours: boolean = minutes >= 120 && minutes % 60 === 0;
+
+        return {
+          label: isInHours
+            ? translatePlural(
+                { one: "{{count}} Hour", other: "{{count}} Hours" },
+                minutes / 60,
+              )
+            : translatePlural(
+                { one: "{{count}} Minute", other: "{{count}} Minutes" },
+                minutes,
+              ),
+          value: value,
+        };
+      },
+    );
+  }
+
+  /*
+   * The Evaluate dropdown's choices for a filter: each window type it is
+   * offered, under its name, with what it does for the ones that came with
+   * #10355.
+   */
+  public static getEvaluateOverTimeTypeOptions(
+    criteriaFilter: CriteriaFilter | undefined,
+    monitorType?: MonitorType | undefined,
+  ): Array<DropdownOption> {
+    return CommonCriteriaFilterUtil.getEvaluateOverTimeTypeByCriteriaFilter(
+      criteriaFilter,
+      monitorType,
+    ).map((type: EvaluateOverTimeType): DropdownOption => {
+      const description: string | undefined =
+        EVALUATE_OVER_TIME_TYPE_DESCRIPTIONS[type];
+
       return {
-        label: translatePlural(
-          { one: "{{count}} Minute", other: "{{count}} Minutes" },
-          Number((EvaluateOverTimeMinutes as any)[key]),
-        ),
-        value: (EvaluateOverTimeMinutes as any)[key]!.toString(),
+        value: type,
+        label: type,
+        ...(description ? { description: description } : {}),
       };
     });
+  }
+
+  /*
+   * How a counted window's number is compared: the comparisons a filter's
+   * own condition offers for a number, by the same names.
+   */
+  public static getCountComparisonOptions(): Array<DropdownOption> {
+    return CommonCriteriaFilterUtil.COUNT_COMPARISONS.map(
+      (filterType: FilterType): DropdownOption => {
+        return { value: filterType, label: filterType };
+      },
+    );
+  }
+
+  // The percentiles offered, the default first: p95, p50, p90, p99.
+  public static getPercentileOptions(): Array<DropdownOption> {
+    return EVALUATE_OVER_TIME_PERCENTILE_OPTIONS.map(
+      (percentile: number): DropdownOption => {
+        /*
+         * Notation, drawn the same in every language: the Dropdown looks
+         * each label up, and every locale words "p95" as "p95" (p50, p90
+         * and p99 have no key, so they are drawn as written).
+         */
+        return {
+          value: percentile,
+          label: `p${percentile}`,
+        };
+      },
+    );
+  }
+
+  /*
+   * The filter once its window type is picked. A count starts as "more
+   * than" 0 checks or changes, unless it already holds a number; a share
+   * keeps a number of at most 100; a percentile starts at p95; a measured
+   * value compared with the previous check starts at more than 50% above it
+   * (or below it), unless it already holds a change.
+   */
+  public static setEvaluateOverTimeType(data: {
+    criteriaFilter: CriteriaFilter;
+    evaluateOverTimeType: EvaluateOverTimeType;
+    // Whether the check is a yes or no one, which takes no change, depends on it.
+    monitorType?: MonitorType | undefined;
+  }): CriteriaFilter {
+    // A DNS answer's one window: the previous check (#10905).
+    if (
+      CommonCriteriaFilterUtil.isComparedOnlyWithPreviousCheck(
+        data.criteriaFilter.checkOn,
+      )
+    ) {
+      return CriteriaFilterUtil.toPreviousCheckOnly(data.criteriaFilter);
+    }
+
+    const options: EvaluateOverTimeOptions = {
+      ...(data.criteriaFilter.evaluateOverTimeOptions ||
+        CriteriaFilterUtil.DEFAULT_EVALUATE_OVER_TIME_OPTIONS),
+      evaluateOverTimeType: data.evaluateOverTimeType,
+    };
+
+    if (
+      CommonCriteriaFilterUtil.isCountedWindowType(data.evaluateOverTimeType)
+    ) {
+      options.countFilterType = CommonCriteriaFilterUtil.isCountComparison(
+        options.countFilterType,
+      )
+        ? options.countFilterType
+        : FilterType.GreaterThan;
+
+      const countValue: number = Number(options.countValue);
+
+      options.countValue =
+        Number.isFinite(countValue) && countValue >= 0
+          ? data.evaluateOverTimeType === EvaluateOverTimeType.Percentage
+            ? Math.min(countValue, 100)
+            : countValue
+          : 0;
+    } else {
+      delete options.countFilterType;
+      delete options.countValue;
+    }
+
+    if (data.evaluateOverTimeType === EvaluateOverTimeType.Percentile) {
+      options.percentile = CommonCriteriaFilterUtil.getPercentile(
+        data.criteriaFilter,
+      );
+    } else {
+      delete options.percentile;
+    }
+
+    const withType: CriteriaFilter = {
+      ...data.criteriaFilter,
+      evaluateOverTime: true,
+      evaluateOverTimeOptions: options,
+    };
+
+    if (
+      data.evaluateOverTimeType === EvaluateOverTimeType.PreviousCheck &&
+      CommonCriteriaFilterUtil.comparesValueWithPreviousCheck(
+        withType,
+        data.monitorType,
+      )
+    ) {
+      const hasChange: boolean = Number.isFinite(Number(options.changeValue));
+
+      options.changeType = hasChange
+        ? CommonCriteriaFilterUtil.getPreviousCheckChange(withType).type
+        : DEFAULT_FORM_PREVIOUS_CHECK_CHANGE.changeType;
+      options.changeValue = hasChange
+        ? CommonCriteriaFilterUtil.getPreviousCheckChange(withType).value
+        : DEFAULT_FORM_PREVIOUS_CHECK_CHANGE.changeValue;
+    } else {
+      delete options.changeType;
+      delete options.changeValue;
+    }
+
+    return withType;
+  }
+
+  /*
+   * The two ways a change from the previous check is said: an amount, in the
+   * check's own unit, or a percentage of the previous value. Named for what
+   * they are beside the number, not by their API names: "Amount" alone is a
+   * sum of money in most locales.
+   */
+  public static getPreviousCheckChangeTypeOptions(): Array<DropdownOption> {
+    return Object.values(PreviousCheckChangeType).map(
+      (changeType: PreviousCheckChangeType): DropdownOption => {
+        return {
+          value: changeType,
+          label: PREVIOUS_CHECK_CHANGE_TYPE_LABELS[changeType],
+        };
+      },
+    );
   }
 
   /*
@@ -146,6 +945,15 @@ export default class CriteriaFilterUtil {
       };
     }
 
+    // A DNS answer's one window: the previous check (#10905).
+    if (
+      CommonCriteriaFilterUtil.isComparedOnlyWithPreviousCheck(
+        data.criteriaFilter.checkOn,
+      )
+    ) {
+      return CriteriaFilterUtil.toPreviousCheckOnly(data.criteriaFilter);
+    }
+
     return {
       ...data.criteriaFilter,
       evaluateOverTime: true,
@@ -186,6 +994,17 @@ export default class CriteriaFilterUtil {
     criteriaFilter: CriteriaFilter | undefined,
     monitorType?: MonitorType | undefined,
   ): string {
+    // A DNS answer's one window: the previous check's answer (#10905).
+    if (
+      CommonCriteriaFilterUtil.isComparedOnlyWithPreviousCheck(
+        criteriaFilter?.checkOn,
+      )
+    ) {
+      return translationKey(
+        "The DNS answer is compared as a whole with the previous check's. Not Equal To matches when its records changed, Equal To when they did not. The same records in another order are no change.",
+      );
+    }
+
     if (
       CommonCriteriaFilterUtil.isJudgedCheckByCheck(
         criteriaFilter?.checkOn,
@@ -203,30 +1022,19 @@ export default class CriteriaFilterUtil {
   }
 
   /*
-   * The filter as a sentence, for the criteria list. Pass the monitor type
-   * when it is known: whether a window is judged check by check depends on
-   * it (CommonCriteriaFilterUtil.isJudgedCheckByCheck).
+   * The filter as a sentence, for the criteria list, in the translator's
+   * language (#8350): "Check if "Response Time (in ms)" is greater than
+   * 3,000 ms", "Prüfen: "Antwortzeit (in ms)" ist größer als 3.000 ms". Pass
+   * the monitor type when it is known: whether a window is judged check by
+   * check depends on it (CommonCriteriaFilterUtil.isJudgedCheckByCheck).
+   * Without a translator it is English. How the filters combine is the
+   * list's to say, once (#8533).
    */
   public static translateFilterToText(
     criteriaFilter: CriteriaFilter,
-    filterCondition?: FilterCondition | undefined,
     monitorType?: MonitorType | undefined,
+    translator: Translator = ENGLISH,
   ): string {
-    let text: string = "Check if ";
-
-    /*
-     * add metic aggregation type to the text - not for a forecast, which
-     * reads every value of the window into its trend
-     */
-    if (
-      criteriaFilter?.metricMonitorOptions?.metricAggregationType &&
-      !CommonCriteriaFilterUtil.isForecastFilterType(criteriaFilter.filterType)
-    ) {
-      text += `${criteriaFilter.metricMonitorOptions.metricAggregationType.toString()} of `;
-    }
-
-    // template: the maximum percentage of disk usage on /dev/sda in the past three minutes exceeds 21%.
-
     const isPercentage: boolean =
       criteriaFilter?.checkOn === CheckOn.CPUUsagePercent ||
       criteriaFilter?.checkOn === CheckOn.DiskUsagePercent ||
@@ -234,11 +1042,15 @@ export default class CriteriaFilterUtil {
       criteriaFilter?.checkOn === CheckOn.SwapUsagePercent ||
       criteriaFilter?.checkOn === CheckOn.CPUIoWaitPercent ||
       criteriaFilter?.checkOn === CheckOn.PacketLossPercent ||
+      criteriaFilter?.checkOn === CheckOn.IcmpPacketLossPercent ||
       criteriaFilter?.checkOn === CheckOn.SnmpInterfaceUtilizationPercent ||
-      criteriaFilter?.checkOn === CheckOn.LlmBadAnswerPercent;
+      criteriaFilter?.checkOn === CheckOn.LlmBadAnswerPercent ||
+      criteriaFilter?.checkOn === CheckOn.SessionsWithExceptionsPercent ||
+      criteriaFilter?.checkOn === CheckOn.InstallsWithExceptionsPercent;
 
     const isMilliseconds: boolean =
       criteriaFilter?.checkOn === CheckOn.ResponseTime ||
+      criteriaFilter?.checkOn === CheckOn.IcmpResponseTime ||
       criteriaFilter?.checkOn === CheckOn.Jitter ||
       criteriaFilter?.checkOn === CheckOn.PortDnsLookupTime ||
       criteriaFilter?.checkOn === CheckOn.PortTcpConnectTime ||
@@ -276,11 +1088,11 @@ export default class CriteriaFilterUtil {
      * A body, a header or an expression judged from its match history has
      * no values to speak of - "all values of Response Body" reads as
      * nonsense - so it says which checks it must have matched on, after
-     * what it checks: ... not contains "App Title" on every check in the
-     * past 5 minutes.
+     * what it checks: ... does not contain "App Title" on every check in
+     * the past 5 minutes.
      */
-    const checkByCheckWindow: string =
-      CriteriaFilterUtil.getCheckByCheckWindowText(criteriaFilter, monitorType);
+    const checkByCheckWindow: CheckByCheckWindow | null =
+      CriteriaFilterUtil.getCheckByCheckWindow(criteriaFilter, monitorType);
 
     /*
      * A body, header or expression filter with the box ticked but no minutes
@@ -289,231 +1101,553 @@ export default class CriteriaFilterUtil {
     const isEvaluatedOverTime: boolean =
       CommonCriteriaFilterUtil.isEvaluatedOverTime(criteriaFilter, monitorType);
 
-    // check evaluation over time values.
-    if (isEvaluatedOverTime && evaluateOverTimeType && !checkByCheckWindow) {
-      if (evaluateOverTimeType === EvaluateOverTimeType.AllValues) {
-        text += `all values of `;
-      } else if (evaluateOverTimeType === EvaluateOverTimeType.AnyValue) {
-        text += `any value of `;
-      } else if (evaluateOverTimeType === EvaluateOverTimeType.Average) {
-        text += `average ${isPercentage ? "percentage " : ""}value`;
-      } else if (evaluateOverTimeType === EvaluateOverTimeType.MaximumValue) {
-        text += `maximum ${isPercentage ? "percentage " : ""}value `;
-      } else if (evaluateOverTimeType === EvaluateOverTimeType.MunimumValue) {
-        text += `minimum ${isPercentage ? "percentage " : ""}value `;
-      } else if (evaluateOverTimeType === EvaluateOverTimeType.Sum) {
-        text += `sum of all ${isPercentage ? "percentage " : ""}values `;
-      }
-    }
+    const isForecast: boolean = CommonCriteriaFilterUtil.isForecastFilterType(
+      criteriaFilter?.filterType,
+    );
 
     /*
-     * Anomaly criteria don't use the static threshold value field.
-     * Render them as plain English so the rule list reads cleanly.
+     * A window that counts its checks (#10355) is said around the condition
+     * each check is judged by, below: its measure reads as on one check.
      */
-    if (
-      CommonCriteriaFilterUtil.isAnomalyFilterType(criteriaFilter?.filterType)
-    ) {
-      const sensitivity: AnomalyDetectionSensitivity =
-        (criteriaFilter?.metricMonitorOptions?.anomalyDetection?.sensitivity as
-          | AnomalyDetectionSensitivity
-          | undefined) || AnomalyDetectionSensitivity.Medium;
-      const windowDays: number =
-        criteriaFilter?.metricMonitorOptions?.anomalyDetection?.windowDays ||
-        14;
-      const direction: string =
-        criteriaFilter?.filterType === FilterType.AnomalouslyHigh
-          ? "anomalously high"
-          : criteriaFilter?.filterType === FilterType.AnomalouslyLow
-            ? "anomalously low"
-            : "anomalous (either direction)";
-      text += `"${criteriaFilter?.checkOn.toString()}" is ${direction} (sensitivity: ${sensitivity}, baseline window: ${windowDays} days)`;
-      if (filterCondition === FilterCondition.All) {
-        text += " and,";
-      }
-      if (filterCondition === FilterCondition.Any) {
-        text += " or,";
-      }
-      return text;
-    }
+    const isCounted: boolean =
+      isEvaluatedOverTime &&
+      CommonCriteriaFilterUtil.isCountedWindowType(evaluateOverTimeType);
 
-    // A forecast says where the metric is headed, and by when.
-    if (
-      CommonCriteriaFilterUtil.isForecastFilterType(criteriaFilter?.filterType)
-    ) {
-      const horizonInHours: number =
-        CommonCriteriaFilterUtil.getForecastHorizonInHours(criteriaFilter);
-      const horizon: string =
-        horizonInHours >= 24 && horizonInHours % 24 === 0
-          ? `${horizonInHours / 24} ${horizonInHours === 24 ? "day" : "days"}`
-          : `${horizonInHours} ${horizonInHours === 1 ? "hour" : "hours"}`;
-      const direction: string =
-        criteriaFilter?.filterType === FilterType.ForecastAbove
-          ? "rise above"
-          : "fall below";
-      const unit: string = criteriaFilter?.metricMonitorOptions?.thresholdUnit
-        ? ` ${criteriaFilter.metricMonitorOptions.thresholdUnit}`
-        : "";
-      text += `"${criteriaFilter?.checkOn.toString()}" is forecast to ${direction} ${criteriaFilter?.value ?? "..."}${unit} within ${horizon}`;
-      if (filterCondition === FilterCondition.All) {
-        text += " and,";
-      }
-      if (filterCondition === FilterCondition.Any) {
-        text += " or,";
-      }
-      return text;
-    }
+    /*
+     * A comparison with the previous check (#10821) is said of one check:
+     * no window's values, no minutes. A measured value says how far from the
+     * previous check it must be; a yes or no check, that it meets its
+     * condition now but did not then.
+     */
+    const isPreviousCheck: boolean =
+      isEvaluatedOverTime &&
+      evaluateOverTimeType === EvaluateOverTimeType.PreviousCheck;
+    const comparesValueWithPreviousCheck: boolean =
+      isPreviousCheck &&
+      CommonCriteriaFilterUtil.comparesValueWithPreviousCheck(
+        criteriaFilter,
+        monitorType,
+      );
 
-    if (criteriaFilter?.checkOn === CheckOn.JavaScriptExpression) {
-      text +=
-        "JavaScript expression " +
-        criteriaFilter?.value +
-        " - evaluates to true" +
-        (checkByCheckWindow ? ` ${checkByCheckWindow.trim()}` : "") +
-        ".";
-    } else {
+    // How a window's values are read, and a metric's aggregation, around it.
+    const readOverTime: (measure: CriteriaPart) => CriteriaPart = (
+      measure: CriteriaPart,
+    ): CriteriaPart => {
+      let part: CriteriaPart = measure;
+
+      const overTimeSentence: string | undefined = evaluateOverTimeType
+        ? CRITERIA_EVALUATE_OVER_TIME_SENTENCES[evaluateOverTimeType]
+        : undefined;
+
+      if (
+        isEvaluatedOverTime &&
+        overTimeSentence &&
+        !checkByCheckWindow &&
+        !isCounted &&
+        !isPreviousCheck
+      ) {
+        part = wrapPart(overTimeSentence, "measure", part, {
+          percentile: describePercentile(
+            CommonCriteriaFilterUtil.getPercentile(criteriaFilter),
+          ),
+        });
+      }
+
+      // Not for a forecast, which reads every value of the window into its trend.
+      const aggregation: string | undefined =
+        criteriaFilter?.metricMonitorOptions?.metricAggregationType?.toString();
+
+      if (aggregation && !isForecast) {
+        part = wrapPart(CRITERIA_AGGREGATION_SENTENCE, "measure", part, {
+          aggregation: translatableTerm(aggregation),
+        });
+      }
+
+      return part;
+    };
+
+    const checkName: (label: string) => CriteriaPart = (
+      label: string,
+    ): CriteriaPart => {
+      return (sentence: Translator): string => {
+        return sentence.translateTemplate(CRITERIA_CHECK_SENTENCE, {
+          check: translatableTerm(label),
+        });
+      };
+    };
+
+    const condition: CriteriaPart = ((): CriteriaPart => {
+      const filterType: FilterType | undefined = criteriaFilter?.filterType;
+      const anomaly: PluralTemplate | undefined = filterType
+        ? CRITERIA_ANOMALY_SENTENCES[filterType]
+        : undefined;
+
+      /*
+       * Anomaly criteria don't use the static threshold value field: they
+       * say how sensitive they are and how far back their baseline reaches.
+       */
+      if (anomaly) {
+        const sensitivity: AnomalyDetectionSensitivity =
+          (criteriaFilter?.metricMonitorOptions?.anomalyDetection
+            ?.sensitivity as AnomalyDetectionSensitivity | undefined) ||
+          AnomalyDetectionSensitivity.Medium;
+        const windowDays: number =
+          criteriaFilter?.metricMonitorOptions?.anomalyDetection?.windowDays ||
+          14;
+
+        return wrapPluralPart(
+          anomaly,
+          windowDays,
+          "subject",
+          readOverTime(checkName(`${criteriaFilter?.checkOn ?? ""}`)),
+          { sensitivity: translatableTerm(sensitivity) },
+        );
+      }
+
+      // A forecast says where the metric is headed, and by when.
+      if (isForecast) {
+        const horizonInHours: number =
+          CommonCriteriaFilterUtil.getForecastHorizonInHours(criteriaFilter);
+        const isInDays: boolean =
+          horizonInHours >= 24 && horizonInHours % 24 === 0;
+        const unit: string =
+          criteriaFilter?.metricMonitorOptions?.thresholdUnit || "";
+
+        return wrapPart(
+          filterType === FilterType.ForecastAbove
+            ? CRITERIA_FORECAST_ABOVE_SENTENCE
+            : CRITERIA_FORECAST_BELOW_SENTENCE,
+          "subject",
+          readOverTime(checkName(`${criteriaFilter?.checkOn ?? ""}`)),
+          {
+            value: composedValue((sentence: Translator): string => {
+              return criteriaFilter?.value === undefined ||
+                criteriaFilter?.value === null
+                ? "..."
+                : writeThreshold({
+                    value: criteriaFilter.value.toString(),
+                    translator: sentence,
+                    isPercentage: false,
+                    isMilliseconds: false,
+                    units: [unit],
+                  });
+            }),
+            /*
+             * "3 days" as the sentence's language writes a length in full
+             * (Intl: "3 Tage", "3 أيام", "۳ روز"), its plural forms all
+             * its own; English, and an engine Intl cannot write it in, as
+             * the plural keys word it.
+             */
+            horizon: composedValue((sentence: Translator): string => {
+              const count: number = isInDays
+                ? horizonInHours / 24
+                : horizonInHours;
+              const written: string | null = isEnglishDateLanguage(
+                sentence.language,
+              )
+                ? null
+                : formatDurationUnit({
+                    part: { count: count, unit: isInDays ? "day" : "hour" },
+                    locale: sentence.language,
+                    unitDisplay: "long",
+                  });
+
+              return (
+                written ||
+                sentence.translatePlural(
+                  isInDays ? CRITERIA_FORECAST_DAYS : CRITERIA_FORECAST_HOURS,
+                  count,
+                )
+              );
+            }),
+          },
+        );
+      }
+
+      /*
+       * The expression as typed. On a monitor type that keeps no match
+       * history, a window is read over its values like a measured one's.
+       */
+      if (criteriaFilter?.checkOn === CheckOn.JavaScriptExpression) {
+        return readOverTime((sentence: Translator): string => {
+          return sentence.translateTemplate(CRITERIA_EXPRESSION_SENTENCE, {
+            expression: `${criteriaFilter?.value}`,
+          });
+        });
+      }
+
       /*
        * Name the metric rather than the check: "Database Metric is greater
        * than 90" says nothing about what is being measured, and every
        * database filter would read identically in the criteria list.
        */
-      const checkOnLabel: string =
-        databaseMetric?.friendlyName || criteriaFilter?.checkOn.toString();
+      let measure: CriteriaPart = checkName(
+        databaseMetric?.friendlyName || `${criteriaFilter?.checkOn ?? ""}`,
+      );
 
-      text += `"${checkOnLabel}" `;
+      const diskPath: string | undefined =
+        criteriaFilter?.serverMonitorOptions?.diskPath;
 
-      if (criteriaFilter?.serverMonitorOptions?.diskPath) {
-        text += "on " + criteriaFilter?.serverMonitorOptions?.diskPath + " ";
+      if (diskPath) {
+        measure = wrapPart(CRITERIA_ON_DISK_SENTENCE, "measure", measure, {
+          diskPath: diskPath,
+        });
       }
 
       const resultValuePath: string | undefined =
         criteriaFilter?.customCodeMonitorOptions?.resultValuePath?.trim();
 
       if (resultValuePath && criteriaFilter?.checkOn === CheckOn.ResultValue) {
-        text += "at " + resultValuePath + " ";
+        measure = wrapPart(CRITERIA_AT_PATH_SENTENCE, "measure", measure, {
+          path: resultValuePath,
+        });
       }
 
       const transceiverReading: string | undefined =
         criteriaFilter?.snmpMonitorOptions?.transceiverReading;
+      const transceiverTitle: string | undefined = transceiverReading
+        ? TRANSCEIVER_READING_TITLES[
+            transceiverReading as TransceiverReadingKind
+          ]
+        : undefined;
 
       if (
         criteriaFilter?.checkOn === CheckOn.SnmpTransceiverReading &&
-        transceiverReading &&
-        TRANSCEIVER_READING_TITLES[transceiverReading as TransceiverReadingKind]
+        transceiverTitle
       ) {
-        text +=
-          "(" +
-          TRANSCEIVER_READING_TITLES[
-            transceiverReading as TransceiverReadingKind
-          ] +
-          ") ";
+        measure = wrapPart(CRITERIA_READING_SENTENCE, "measure", measure, {
+          reading: translatableTerm(transceiverTitle),
+        });
       }
 
-      if (criteriaFilter?.snmpMonitorOptions?.interfaceName) {
-        text +=
-          "on interface " +
-          criteriaFilter?.snmpMonitorOptions?.interfaceName +
-          " ";
+      const interfaceName: string | undefined =
+        criteriaFilter?.snmpMonitorOptions?.interfaceName;
+
+      if (interfaceName) {
+        measure = wrapPart(CRITERIA_ON_INTERFACE_SENTENCE, "measure", measure, {
+          interface: interfaceName,
+        });
       }
 
-      if (criteriaFilter?.snmpMonitorOptions?.tableKey) {
-        text +=
-          "in SNMP table " + criteriaFilter.snmpMonitorOptions.tableKey + " ";
+      const tableKey: string | undefined =
+        criteriaFilter?.snmpMonitorOptions?.tableKey;
 
-        if (criteriaFilter.snmpMonitorOptions.tableRow) {
-          text +=
-            criteriaFilter.snmpMonitorOptions.tableRow.trim() === "*"
-              ? "for each row "
-              : "on row " + criteriaFilter.snmpMonitorOptions.tableRow + " ";
-        }
+      if (tableKey) {
+        const tableRow: string | undefined =
+          criteriaFilter.snmpMonitorOptions?.tableRow;
+
+        measure = wrapPart(
+          !tableRow
+            ? CRITERIA_IN_TABLE_SENTENCE
+            : tableRow.trim() === "*"
+              ? CRITERIA_IN_TABLE_EACH_ROW_SENTENCE
+              : CRITERIA_IN_TABLE_ROW_SENTENCE,
+          "measure",
+          measure,
+          { table: tableKey, row: tableRow || "" },
+        );
       }
 
-      // add minutes if evaluate over time is true
-      if (
-        isEvaluatedOverTime &&
-        criteriaFilter.evaluateOverTimeOptions?.timeValueInMinutes &&
-        !checkByCheckWindow
-      ) {
-        text +=
-          "in the past " +
-          criteriaFilter.evaluateOverTimeOptions?.timeValueInMinutes +
-          " minutes ";
-      }
-
-      // ADD FILTER TYPE - like greater than, less than, etc
-
-      /*
-       * A text comparison reads as a verb of its own - contains, starts
-       * with - where the others read "is greater than", "is true".
-       */
-      const isTextComparison: boolean = CriteriaFilterUtil.isTextComparison(
-        criteriaFilter?.filterType,
+      // The minutes a measured value is read over.
+      const minutes: number = Number(
+        criteriaFilter?.evaluateOverTimeOptions?.timeValueInMinutes,
       );
 
-      if (criteriaFilter?.filterType) {
-        if (isTextComparison) {
-          text += criteriaFilter?.filterType.toString().toLowerCase() + " ";
-        } else {
-          text +=
-            "is " + criteriaFilter?.filterType.toString().toLowerCase() + " ";
+      let subject: CriteriaPart = readOverTime(measure);
+
+      if (
+        isEvaluatedOverTime &&
+        minutes > 0 &&
+        !checkByCheckWindow &&
+        !isCounted &&
+        !isPreviousCheck
+      ) {
+        subject = wrapPluralPart(
+          CRITERIA_IN_THE_PAST_SENTENCE,
+          minutes,
+          "measure",
+          subject,
+        );
+      }
+
+      // A text comparison quotes what it looks for, as typed.
+      const isTextComparison: boolean =
+        CriteriaFilterUtil.isTextComparison(filterType);
+      // A transceiver reading is in its own unit: dBm, °C, V or mA.
+      const transceiverUnit: string | undefined =
+        criteriaFilter?.checkOn === CheckOn.SnmpTransceiverReading &&
+        transceiverReading
+          ? TRANSCEIVER_READING_UNITS[
+              transceiverReading as TransceiverReadingKind
+            ]
+          : undefined;
+      const hasValue: boolean =
+        criteriaFilter?.value !== undefined && criteriaFilter?.value !== null;
+      const value: TemplateValues["value"] = composedValue(
+        (sentence: Translator): string => {
+          if (!hasValue) {
+            return "...";
+          }
+
+          const typed: string = criteriaFilter.value!.toString();
+
+          return isTextComparison
+            ? typed
+            : writeThreshold({
+                value: typed,
+                translator: sentence,
+                isPercentage: isPercentage,
+                isMilliseconds: isMilliseconds,
+                units: [
+                  criteriaFilter?.checkOn === CheckOn.MetricValue
+                    ? criteriaFilter?.metricMonitorOptions?.thresholdUnit || ""
+                    : "",
+                  databaseMetric?.unit || "",
+                  transceiverUnit || "",
+                ],
+              });
+        },
+      );
+
+      const comparison: string | undefined = filterType
+        ? CRITERIA_COMPARISON_SENTENCES[filterType]
+        : undefined;
+      const minutesComparison: PluralTemplate | undefined = filterType
+        ? CRITERIA_MINUTES_COMPARISON_SENTENCES[filterType]
+        : undefined;
+      const thresholdMinutes: number =
+        hasValue && NUMERIC_THRESHOLD.test(criteriaFilter.value!.toString())
+          ? Number(criteriaFilter.value)
+          : NaN;
+
+      /*
+       * A measured value against the previous check, by how far from it:
+       * "... is more than 50% above the previous check", in the check's own
+       * unit for an amount ("200 ms"), and in percentage points for a check
+       * that is itself a percentage.
+       */
+      if (comparesValueWithPreviousCheck && filterType) {
+        const change: { type: PreviousCheckChangeType; value: number } =
+          CommonCriteriaFilterUtil.getPreviousCheckChange(criteriaFilter);
+        const previousCheckSentence: string | undefined =
+          change.value > 0 ||
+          !CommonCriteriaFilterUtil.isPreviousCheckChangeComparison(filterType)
+            ? CRITERIA_PREVIOUS_CHECK_SENTENCES[filterType]
+            : CRITERIA_PREVIOUS_CHECK_NO_CHANGE_SENTENCES[filterType];
+
+        if (previousCheckSentence) {
+          const changeText: TemplateValues["change"] = composedValue(
+            (sentence: Translator): string => {
+              if (change.type === PreviousCheckChangeType.Percentage) {
+                return writeThreshold({
+                  value: String(change.value),
+                  translator: sentence,
+                  isPercentage: true,
+                  isMilliseconds: false,
+                  units: [],
+                });
+              }
+
+              if (isPercentage) {
+                return sentence.translatePlural(
+                  CRITERIA_PERCENTAGE_POINTS,
+                  change.value,
+                );
+              }
+
+              return writeThreshold({
+                value: String(change.value),
+                translator: sentence,
+                isPercentage: false,
+                isMilliseconds: isMilliseconds,
+                units: [databaseMetric?.unit || "", transceiverUnit || ""],
+              });
+            },
+          );
+
+          return (sentence: Translator): string => {
+            return sentence.translateTemplate(previousCheckSentence, {
+              subject: composedValue(subject),
+              change: changeText,
+            });
+          };
         }
       }
 
-      /// FINALLY ADD THE VALUE
+      return (sentence: Translator): string => {
+        if (minutesComparison && Number.isFinite(thresholdMinutes)) {
+          return sentence.translatePlural(minutesComparison, thresholdMinutes, {
+            subject: composedValue(subject),
+          });
+        }
 
-      if (
-        criteriaFilter?.value !== undefined &&
-        criteriaFilter?.value !== null &&
-        isTextComparison
-      ) {
-        /*
-         * The text a comparison looks for is quoted, as the evaluation log
-         * and an incident's root cause quote it (Response Body Not Contains
-         * "App Title"): a window can follow it - ... not contains "App
-         * Title" on every check in the past 5 minutes - and the reader has
-         * to see where the text ends.
-         */
-        text += `"${criteriaFilter.value.toString()}" `;
-      } else if (criteriaFilter?.value !== undefined) {
-        const thresholdUnitSuffix: string =
-          criteriaFilter?.checkOn === CheckOn.MetricValue &&
-          criteriaFilter?.metricMonitorOptions?.thresholdUnit
-            ? ` ${criteriaFilter.metricMonitorOptions.thresholdUnit}`
-            : "";
+        if (comparison) {
+          return sentence.translateTemplate(comparison, {
+            subject: composedValue(subject),
+            value: value,
+          });
+        }
 
-        const databaseUnitSuffix: string = databaseMetric?.unit
-          ? ` ${databaseMetric.unit}`
-          : "";
+        // No condition picked yet: what is checked, on its own.
+        if (!filterType) {
+          return subject(sentence);
+        }
 
-        // A transceiver reading is in its own unit: dBm, °C, V or mA.
-        const transceiverUnit: string | undefined =
-          criteriaFilter?.checkOn === CheckOn.SnmpTransceiverReading &&
-          criteriaFilter?.snmpMonitorOptions?.transceiverReading
-            ? TRANSCEIVER_READING_UNITS[
-                criteriaFilter.snmpMonitorOptions
-                  .transceiverReading as TransceiverReadingKind
-              ]
-            : undefined;
-        const transceiverUnitSuffix: string = transceiverUnit
-          ? ` ${transceiverUnit}`
-          : "";
+        return sentence.translateTemplate(CRITERIA_OTHER_COMPARISON_SENTENCE, {
+          subject: composedValue(subject),
+          comparison: translatableTerm(filterType, { inSentence: true }),
+          value: value,
+        });
+      };
+    })();
 
-        text += `${criteriaFilter?.value.toString()}${
-          isPercentage ? "%" : ""
-        }${isMilliseconds ? "ms" : ""}${thresholdUnitSuffix}${databaseUnitSuffix}${transceiverUnitSuffix} `;
-      }
+    /*
+     * On every check of the window, or on any one; or, for a yes or no
+     * check compared with the previous one, on this check but not on that.
+     */
+    const isStartedMatching: boolean =
+      isPreviousCheck && !comparesValueWithPreviousCheck;
 
-      text += checkByCheckWindow;
+    const judged: CriteriaPart = isStartedMatching
+      ? wrapPart(CRITERIA_STARTED_MATCHING_SENTENCE, "condition", condition)
+      : isCounted
+        ? CriteriaFilterUtil.wrapCountedWindow({
+            criteriaFilter: criteriaFilter,
+            type: evaluateOverTimeType!,
+            condition: condition,
+            check: (sentence: Translator): string => {
+              return sentence.translateTemplate(CRITERIA_CHECK_SENTENCE, {
+                check: translatableTerm(
+                  databaseMetric?.friendlyName ||
+                    `${criteriaFilter?.checkOn ?? ""}`,
+                ),
+              });
+            },
+          })
+        : checkByCheckWindow
+          ? wrapPluralPart(
+              checkByCheckWindow.isAnyCheck
+                ? CRITERIA_ON_ANY_CHECK_SENTENCE
+                : CRITERIA_ON_EVERY_CHECK_SENTENCE,
+              checkByCheckWindow.minutes,
+              "condition",
+              condition,
+            )
+          : condition;
+
+    const isExpression: boolean =
+      criteriaFilter?.checkOn === CheckOn.JavaScriptExpression &&
+      !CommonCriteriaFilterUtil.isAnomalyFilterType(
+        criteriaFilter?.filterType,
+      ) &&
+      !isForecast;
+
+    const whole: string = isExpression
+      ? CRITERIA_EXPRESSION_FILTER_SENTENCE
+      : CRITERIA_FILTER_SENTENCE;
+
+    return translator.translateTemplate(whole, {
+      condition: composedValue(judged),
+    });
+  }
+
+  /*
+   * A counted window around the condition each check is judged by (#10355):
+   * ... on more than 30 checks in the past 8 hours; on more than 10% of the
+   * checks; and for Status Changes, "Is Online" changed more than 5 times -
+   * the check itself, for a yes or no check, or whether the condition held.
+   */
+  public static wrapCountedWindow(data: {
+    criteriaFilter: CriteriaFilter;
+    type: EvaluateOverTimeType;
+    condition: CriteriaPart;
+    check: CriteriaPart;
+  }): CriteriaPart {
+    const minutes: number = CommonCriteriaFilterUtil.getEvaluateOverTimeMinutes(
+      data.criteriaFilter,
+    );
+    const comparison: { filterType: FilterType; value: number } =
+      CommonCriteriaFilterUtil.getCountComparison(data.criteriaFilter);
+
+    const isInHours: boolean = minutes >= 60 && minutes % 60 === 0;
+
+    const window: TemplateValues["window"] = composedValue(
+      (sentence: Translator): string => {
+        return sentence.translatePlural(
+          isInHours ? CRITERIA_WINDOW_HOURS : CRITERIA_WINDOW_MINUTES,
+          isInHours ? minutes / 60 : minutes,
+        );
+      },
+    );
+
+    if (data.type === EvaluateOverTimeType.Percentage) {
+      return (sentence: Translator): string => {
+        return sentence.translateTemplate(
+          CRITERIA_ON_SHARE_OF_CHECKS_SENTENCE,
+          {
+            condition: composedValue(data.condition),
+            share: composedValue((inner: Translator): string => {
+              return inner.translateTemplate(
+                CRITERIA_SHARE_COMPARISONS[comparison.filterType] ||
+                  CRITERIA_SHARE_COMPARISONS[FilterType.GreaterThan]!,
+                {
+                  share: formatReaderFigure(comparison.value, {
+                    decimals: Number.isInteger(comparison.value) ? 0 : 1,
+                    isPercent: true,
+                    language: inner.language,
+                  }),
+                },
+              );
+            }),
+            window: window,
+          },
+        );
+      };
     }
 
-    if (filterCondition === FilterCondition.All) {
-      text += "and,";
+    const isChanges: boolean = data.type === EvaluateOverTimeType.StatusChanges;
+
+    const howMany: TemplateValues["checks"] = composedValue(
+      (inner: Translator): string => {
+        const template: PluralTemplate =
+          (isChanges
+            ? CRITERIA_TIMES_COMPARISONS[comparison.filterType]
+            : CRITERIA_CHECKS_COMPARISONS[comparison.filterType]) ||
+          (isChanges
+            ? CRITERIA_TIMES_COMPARISONS[FilterType.GreaterThan]!
+            : CRITERIA_CHECKS_COMPARISONS[FilterType.GreaterThan]!);
+
+        return inner.translatePlural(template, comparison.value);
+      },
+    );
+
+    if (!isChanges) {
+      return (sentence: Translator): string => {
+        return sentence.translateTemplate(CRITERIA_ON_CHECKS_SENTENCE, {
+          condition: composedValue(data.condition),
+          checks: howMany,
+          window: window,
+        });
+      };
     }
 
-    if (filterCondition === FilterCondition.Any) {
-      text += "or,";
+    if (CommonCriteriaFilterUtil.isBooleanSeries(data.criteriaFilter.checkOn)) {
+      return (sentence: Translator): string => {
+        return sentence.translateTemplate(CRITERIA_CHECK_CHANGED_SENTENCE, {
+          check: composedValue(data.check),
+          times: howMany,
+          window: window,
+        });
+      };
     }
 
-    return text;
+    return (sentence: Translator): string => {
+      return sentence.translateTemplate(CRITERIA_CONDITION_CHANGED_SENTENCE, {
+        condition: composedValue(data.condition),
+        times: howMany,
+        window: window,
+      });
+    };
   }
 
   /*
@@ -530,46 +1664,59 @@ export default class CriteriaFilterUtil {
   }
 
   /*
-   * "on every check in the past 5 minutes " for a body, header or
-   * expression filter judged from its match history, "on any check ..." for
-   * Any Value; empty for every other filter, for one whose window is not
-   * set (the server judges that one on the latest check alone), and for one
-   * on a monitor type that keeps no match history for it.
+   * The window a body, header or expression filter is judged on from its
+   * match history: its minutes, and whether any one check of it is enough
+   * (Any Value) or every check must have matched. Null for every other
+   * filter, for one whose window is not set (the server judges that one on
+   * the latest check alone), and for one on a monitor type that keeps no
+   * match history for it.
    *
    * Is Request Timeout keeps a match history too, but it is a true/false
    * check like Is Online and reads like one: "all values of ... is true".
    */
-  public static getCheckByCheckWindowText(
+  public static getCheckByCheckWindow(
     criteriaFilter: CriteriaFilter | undefined,
     monitorType?: MonitorType | undefined,
-  ): string {
-    const minutes: number | string | undefined =
-      criteriaFilter?.evaluateOverTimeOptions?.timeValueInMinutes;
+  ): CheckByCheckWindow | null {
+    const minutes: number = Number(
+      criteriaFilter?.evaluateOverTimeOptions?.timeValueInMinutes,
+    );
 
     if (
       !CommonCriteriaFilterUtil.isEvaluatedOverTime(
         criteriaFilter,
         monitorType,
       ) ||
-      !minutes ||
+      !(minutes > 0) ||
       !CommonCriteriaFilterUtil.keepsMatchHistory(
         criteriaFilter?.checkOn,
         monitorType,
       ) ||
-      CommonCriteriaFilterUtil.isBooleanSeries(criteriaFilter?.checkOn)
-    ) {
-      return "";
-    }
-
-    const whichChecks: string =
+      CommonCriteriaFilterUtil.isBooleanSeries(criteriaFilter?.checkOn) ||
+      // A count of its checks says how many, not every or any (#10355).
+      CommonCriteriaFilterUtil.isCountedWindowType(
+        CommonCriteriaFilterUtil.getEffectiveEvaluateOverTimeType(
+          criteriaFilter,
+          monitorType,
+        ),
+      ) ||
+      // A comparison with the previous check is of one check (#10821).
       CommonCriteriaFilterUtil.getEffectiveEvaluateOverTimeType(
         criteriaFilter,
         monitorType,
-      ) === EvaluateOverTimeType.AnyValue
-        ? "any check"
-        : "every check";
+      ) === EvaluateOverTimeType.PreviousCheck
+    ) {
+      return null;
+    }
 
-    return `on ${whichChecks} in the past ${minutes} minutes `;
+    return {
+      minutes: minutes,
+      isAnyCheck:
+        CommonCriteriaFilterUtil.getEffectiveEvaluateOverTimeType(
+          criteriaFilter,
+          monitorType,
+        ) === EvaluateOverTimeType.AnyValue,
+    };
   }
 
   public static getCheckOnOptionsByMonitorType(
@@ -674,6 +1821,7 @@ export default class CriteriaFilterUtil {
           i.value === CheckOn.IsSelfSignedCertificate ||
           i.value === CheckOn.IsExpiredCertificate ||
           i.value === CheckOn.IsNotAValidCertificate ||
+          i.value === CheckOn.IsRevokedCertificate ||
           i.value === CheckOn.ExpiresInDays ||
           i.value === CheckOn.ExpiresInHours
         );
@@ -793,6 +1941,14 @@ export default class CriteriaFilterUtil {
         return (
           i.value === CheckOn.SnmpIsOnline ||
           /*
+           * The device's ping on its own (issue #11071), beside the walk:
+           * "answers ping, SNMP failing" is not "down", and a fleet that
+           * always answers ping can say Offline from the ping alone.
+           */
+          i.value === CheckOn.IcmpIsReachable ||
+          i.value === CheckOn.IcmpResponseTime ||
+          i.value === CheckOn.IcmpPacketLossPercent ||
+          /*
            * Offered beside "Is Online" because the two now mean different
            * things: a device is online when it answers ping OR its walk
            * succeeds, so a switch whose SNMP agent has stopped answering is
@@ -816,12 +1972,26 @@ export default class CriteriaFilterUtil {
           i.value === CheckOn.SnmpTransceiverPastWarningThreshold ||
           i.value === CheckOn.SnmpTransceiverRxPowerDrop ||
           i.value === CheckOn.SnmpTransceiverReading ||
+          // A SAN switch's Fibre Channel counters, port by port.
+          i.value === CheckOn.SnmpFibreChannelCounterPerSecond ||
           i.value === CheckOn.SnmpTableValue ||
           i.value === CheckOn.SnmpTableRowIsUnhealthy ||
           i.value === CheckOn.SnmpTableRowCount ||
           i.value === CheckOn.SnmpTrapReceived ||
           i.value === CheckOn.SnmpTrapVarbindValue
         );
+      });
+
+      /*
+       * Which path each reachability check reads (issue #11071), said where
+       * they are picked: "SNMP Device Is Online" kept its name from before
+       * ping-first polling, and reads as SNMP alone without this.
+       */
+      options = options.map((i: DropdownOption): DropdownOption => {
+        const description: string | undefined =
+          NETWORK_DEVICE_CHECK_DESCRIPTIONS[i.value as CheckOn];
+
+        return description ? { ...i, description: description } : i;
       });
     }
 
@@ -929,10 +2099,15 @@ export default class CriteriaFilterUtil {
      * A Probe Status monitor counts the probes it watches. Disconnected
      * Probes leads - "a probe is down" is the rule nearly everyone writes,
      * and a new filter starts on it - then Connected Probes, for "fewer
-     * than two are left" on a monitor that watches several.
+     * than two are left" on a monitor that watches several, then Probes
+     * Behind, for "a probe does not keep up" (#9501).
      */
     if (monitorType === MonitorType.ProbeStatus) {
-      options = [CheckOn.DisconnectedProbes, CheckOn.ConnectedProbes]
+      options = [
+        CheckOn.DisconnectedProbes,
+        CheckOn.ConnectedProbes,
+        CheckOn.ProbesBehind,
+      ]
         .map((checkOn: CheckOn): DropdownOption | undefined => {
           return options.find((i: DropdownOption) => {
             return i.value === checkOn;
@@ -946,6 +2121,92 @@ export default class CriteriaFilterUtil {
     }
 
     return options;
+  }
+
+  /*
+   * The conditions the Filter Condition dropdown offers for a filter: its
+   * check's own, and - for a DNS Record Value compared with the previous
+   * check (#10905) - Not Equal To and Equal To alone: the whole answer is
+   * different from the previous one, or the same.
+   */
+  public static getFilterTypeOptions(data: {
+    criteriaFilter: CriteriaFilter | undefined;
+    monitorType?: MonitorType | undefined;
+  }): Array<DropdownOption> {
+    const checkOn: CheckOn | undefined = data.criteriaFilter?.checkOn;
+
+    if (!checkOn) {
+      return [];
+    }
+
+    const options: Array<DropdownOption> =
+      CriteriaFilterUtil.getFilterTypeOptionsByCheckOn(checkOn);
+    const previousCheckFilterTypes: Array<FilterType> | null =
+      CommonCriteriaFilterUtil.getPreviousCheckFilterTypes(checkOn);
+
+    if (
+      !previousCheckFilterTypes ||
+      !CommonCriteriaFilterUtil.isComparedWithPreviousCheck(
+        data.criteriaFilter,
+        data.monitorType,
+      )
+    ) {
+      return options;
+    }
+
+    return previousCheckFilterTypes
+      .map((filterType: FilterType): DropdownOption | undefined => {
+        return options.find((option: DropdownOption): boolean => {
+          return option.value === filterType;
+        });
+      })
+      .filter(
+        (option: DropdownOption | undefined): option is DropdownOption => {
+          return Boolean(option);
+        },
+      );
+  }
+
+  /*
+   * A DNS Record Value whose window is ticked (#10905): compared with the
+   * previous check, the only window a DNS answer has, by one of the two
+   * conditions it takes there - Not Equal To unless it holds Equal To - and
+   * no change from it, count or percentile. Any other filter as it is.
+   */
+  public static toPreviousCheckOnly(
+    criteriaFilter: CriteriaFilter,
+  ): CriteriaFilter {
+    const filterTypes: Array<FilterType> | null =
+      CommonCriteriaFilterUtil.getPreviousCheckFilterTypes(
+        criteriaFilter.checkOn,
+      );
+
+    if (!filterTypes) {
+      return criteriaFilter;
+    }
+
+    const options: EvaluateOverTimeOptions = {
+      ...(criteriaFilter.evaluateOverTimeOptions ||
+        CriteriaFilterUtil.DEFAULT_EVALUATE_OVER_TIME_OPTIONS),
+      evaluateOverTimeType: EvaluateOverTimeType.PreviousCheck,
+    };
+
+    delete options.countFilterType;
+    delete options.countValue;
+    delete options.percentile;
+    delete options.changeType;
+    delete options.changeValue;
+
+    return {
+      ...criteriaFilter,
+      filterType:
+        criteriaFilter.filterType &&
+        filterTypes.includes(criteriaFilter.filterType)
+          ? criteriaFilter.filterType
+          : filterTypes[0],
+      evaluateOverTime: true,
+      evaluateOverTimeOptions: options,
+    };
   }
 
   public static getFilterTypeOptionsByCheckOn(
@@ -1000,7 +2261,17 @@ export default class CriteriaFilterUtil {
           i.value === FilterType.LessThan ||
           i.value === FilterType.LessThanOrEqualTo ||
           i.value === FilterType.GreaterThanOrEqualTo ||
-          i.value === FilterType.EqualTo;
+          i.value === FilterType.EqualTo ||
+          /*
+           * Right after Equal To, in FilterType's order. Many metrics are a
+           * state written as a number - a Windows service's status (4 is
+           * Running), a unit's state, an enum gauge - and what is asked of
+           * one is "anything but the healthy state" (#10449). Without it,
+           * "not Running" took two comparisons (Less Than 4, or Greater
+           * Than 4), and Less Than 4 alone missed Paused (7).
+           */
+          (checkOn === CheckOn.MetricValue &&
+            i.value === FilterType.NotEqualTo);
         const baseAnomaly: boolean =
           allowAnomaly &&
           (i.value === FilterType.AnomalouslyHigh ||
@@ -1279,7 +2550,8 @@ export default class CriteriaFilterUtil {
       checkOn === CheckOn.IsValidCertificate ||
       checkOn === CheckOn.IsSelfSignedCertificate ||
       checkOn === CheckOn.IsExpiredCertificate ||
-      checkOn === CheckOn.IsNotAValidCertificate
+      checkOn === CheckOn.IsNotAValidCertificate ||
+      checkOn === CheckOn.IsRevokedCertificate
     ) {
       options = options.filter((i: DropdownOption) => {
         return i.value === FilterType.True || i.value === FilterType.False;
@@ -1302,6 +2574,7 @@ export default class CriteriaFilterUtil {
 
     if (
       checkOn === CheckOn.SnmpIsOnline ||
+      checkOn === CheckOn.IcmpIsReachable ||
       /*
        * "Is False" on the walk means the walk was ATTEMPTED and failed. A
        * poll that ran no walk at all — a device with no credentials, which
@@ -1328,7 +2601,9 @@ export default class CriteriaFilterUtil {
      */
     if (
       checkOn === CheckOn.SnmpTransceiverReading ||
-      checkOn === CheckOn.SnmpTransceiverRxPowerDrop
+      checkOn === CheckOn.SnmpTransceiverRxPowerDrop ||
+      // A Fibre Channel counter's rate: so many a second.
+      checkOn === CheckOn.SnmpFibreChannelCounterPerSecond
     ) {
       options = options.filter((i: DropdownOption) => {
         return (
@@ -1459,7 +2734,10 @@ export default class CriteriaFilterUtil {
     if (
       checkOn === CheckOn.SnmpResponseTime ||
       // A rate is a number: above or below a threshold.
-      checkOn === CheckOn.SnmpOidRatePerSecond
+      checkOn === CheckOn.SnmpOidRatePerSecond ||
+      // The device's ping on its own (issue #11071): milliseconds, percent.
+      checkOn === CheckOn.IcmpResponseTime ||
+      checkOn === CheckOn.IcmpPacketLossPercent
     ) {
       options = options.filter((i: DropdownOption) => {
         return (
@@ -1740,7 +3018,8 @@ export default class CriteriaFilterUtil {
      */
     if (
       checkOn === CheckOn.ConnectedProbes ||
-      checkOn === CheckOn.DisconnectedProbes
+      checkOn === CheckOn.DisconnectedProbes ||
+      checkOn === CheckOn.ProbesBehind
     ) {
       options = [
         FilterType.GreaterThan,
@@ -1881,15 +3160,11 @@ export default class CriteriaFilterUtil {
    * thresholds. Their criteria form hides the "Filter Type" dropdown
    * entirely and pins every filter to CheckOn.MetricValue.
    *
-   * Every metric-backed type (MonitorTypeHelper's one list) but IoT Device,
-   * which is left out on purpose: its criteria form keeps the full filter
-   * UI, so its criteria stay filters, not alert rules.
+   * Matches MonitorTypeHelper.isMetricBackedMonitor across every metric
+   * and infrastructure metric monitor type, including IoT Device.
    */
   public static isMetricOnlyMonitorType(monitorType: MonitorType): boolean {
-    return (
-      MonitorTypeHelper.isMetricBackedMonitor(monitorType) &&
-      monitorType !== MonitorType.IoTDevice
-    );
+    return MonitorTypeHelper.isMetricBackedMonitor(monitorType);
   }
 
   /*
@@ -2117,7 +3392,36 @@ export default class CriteriaFilterUtil {
       return "30";
     }
 
-    if (checkOn === CheckOn.DisconnectedProbes) {
+    /*
+     * A mobile app's crash rate: Android vitals calls more than 1.09% of
+     * its users crashing bad behaviour. Its sessions, the fewest a rate is
+     * judged on.
+     */
+    if (checkOn === CheckOn.SessionsWithExceptionsPercent) {
+      return "1";
+    }
+
+    if (checkOn === CheckOn.SessionCount) {
+      return "250";
+    }
+
+    /*
+     * The same rate per install over a day is the one Android vitals
+     * judges (#9924): more than 1.09% of the day's users crashing. Its
+     * installs, the fewest a rate is judged on.
+     */
+    if (checkOn === CheckOn.InstallsWithExceptionsPercent) {
+      return "1.09";
+    }
+
+    if (checkOn === CheckOn.InstallCount) {
+      return "100";
+    }
+
+    if (
+      checkOn === CheckOn.DisconnectedProbes ||
+      checkOn === CheckOn.ProbesBehind
+    ) {
       return "0";
     }
 
@@ -2246,6 +3550,14 @@ export default class CriteriaFilterUtil {
       return "5000";
     }
 
+    if (checkOn === CheckOn.IcmpResponseTime) {
+      return "200";
+    }
+
+    if (checkOn === CheckOn.IcmpPacketLossPercent) {
+      return "20";
+    }
+
     if (checkOn === CheckOn.SnmpOidValue) {
       return "1";
     }
@@ -2286,6 +3598,11 @@ export default class CriteriaFilterUtil {
 
     if (checkOn === CheckOn.SnmpTransceiverRxPowerDrop) {
       return "2";
+    }
+
+    // Credit loss above none at all; CRC errors above one in ten seconds.
+    if (checkOn === CheckOn.SnmpFibreChannelCounterPerSecond) {
+      return "0.1";
     }
 
     if (checkOn === CheckOn.DnsResponseTime) {

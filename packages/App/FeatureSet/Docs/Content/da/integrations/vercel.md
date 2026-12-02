@@ -40,7 +40,7 @@ Integrationen er til OneUptime Cloud (`oneuptime.com`). Et selvhostet OneUptime 
 
 ### Vælg en plan
 
-Vælg **Gratis**, **Growth** eller **Scale**. Planerne er OneUptimes egne, til priserne på [oneuptime.com/pricing](https://oneuptime.com/pricing).
+Vælg **Free**, **Growth** eller **Scale**. Planerne er OneUptimes egne, til priserne på [oneuptime.com/pricing](https://oneuptime.com/pricing).
 
 ### Navngiv ressourcen, og vælg dens indstillinger
 
@@ -142,13 +142,13 @@ Hver monitor er en aktiv monitor, der faktureres som enhver anden og virker som 
 
 Klik på **Open in OneUptime** på ressourcen, eller på et af dens links i Vercel, så er du logget ind i OneUptime med din Vercel-kontos e-mailadresse. Første gang kommer du med i ressourcens projekt: som administrator, hvis du er ejer eller medlem af Vercel-teamet, og som medlem, hvis du har en af teamets skrivebeskyttede roller.
 
-Findes der allerede en OneUptime-konto med den e-mailadresse, er det den, du logger ind på. En konto, der har totrinsgodkendelse slået til, eller som tilhører en OneUptime-administrator, logger i stedet ind med sin adgangskode. Du er med i projektet alligevel.
+Findes der allerede en OneUptime-konto med den e-mailadresse, er det den, du logger ind på. En konto, der har tofaktorgodkendelse slået til, eller som tilhører en OneUptime-administrator, logger i stedet ind med sin adgangskode. Du er med i projektet alligevel.
 
 ## Planer og fakturering
 
 | | Sådan fungerer det |
 | --- | --- |
-| Planer | **Gratis**, **Growth** og **Scale**, til priserne på oneuptime.com: planens pris pr. bruger, aktive monitorer til $1 pr. monitor pr. måned og telemetri pr. GB. |
+| Planer | **Free**, **Growth** og **Scale**, til priserne på oneuptime.com: planens pris pr. bruger, aktive monitorer til $1 pr. monitor pr. måned og telemetri pr. GB. |
 | Hvor du betaler | På din Vercel-faktura, én gang om måneden, for hver ressource. Vercel viser månedens forbrug indtil nu på ressourcen, opdateret hver time. |
 | Prøveperioder | Ingen betaling, så længe planens prøveperiode varer: hverken for brugerne, monitorerne eller telemetrien. |
 | Skift af plan | I Vercel, på ressourcen, eller i OneUptime under **Projektindstillinger → Fakturering og fakturaer → Fakturering**. En ændring det ene sted gælder begge steder. |
@@ -188,7 +188,7 @@ Det samme brugerdefinerede drain virker på OneUptime Cloud, med `oneuptime.com`
 Vercel viser OneUptimes svar på drainets leveringer:
 
 - `403` med `x-vercel-signature` i beskeden: Vercel signerede ikke leveringen med den nøgle, Vercel sender. For et brugerdefineret drain skal du kontrollere dets `x-oneuptime-token`-header og sætte dets signeringshemmelighed til den samme nøgle.
-- `401`: OneUptime kender intet projekt med den nøgle, drainet sender: den er slettet eller tastet forkert begge steder. Brug en nøgle fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**.
+- `401`: OneUptime kender intet projekt med den nøgle, drainet sender: den er slettet eller tastet forkert. Brug en nøgle fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**.
 - `422`: nøglen er slået fra. Slå den til igen på samme side, eller brug en anden.
 :::
 

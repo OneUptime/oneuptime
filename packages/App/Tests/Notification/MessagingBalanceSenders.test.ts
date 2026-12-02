@@ -1,4 +1,6 @@
-import CallService from "../../FeatureSet/Notification/Services/CallService";
+import CallService, {
+  SpokenCallTwiml,
+} from "../../FeatureSet/Notification/Services/CallService";
 import SmsService from "../../FeatureSet/Notification/Services/SmsService";
 import TelegramService from "../../FeatureSet/Notification/Services/TelegramService";
 import WhatsAppService from "../../FeatureSet/Notification/Services/WhatsAppService";
@@ -6,7 +8,6 @@ import CallLog from "Common/Models/DatabaseModels/CallLog";
 import Project from "Common/Models/DatabaseModels/Project";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import TelegramLog from "Common/Models/DatabaseModels/TelegramLog";
-import WhatsAppLog from "Common/Models/DatabaseModels/WhatsAppLog";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import Redis from "Common/Server/Infrastructure/Redis";
 import Semaphore, {
@@ -236,10 +237,24 @@ beforeEach(() => {
       calls: { create: createCall },
     };
   });
-  // The call's script is Twilio's business (and twilio is a mock here).
+  /*
+   * The call's script is Twilio's business (and twilio is a mock here):
+   * the call is placed with the TwiML of the words it speaks, in English.
+   */
   jest
-    .spyOn(CallService, "generateTwimlForCall")
-    .mockReturnValue("<Response><Say>Incident</Say></Response>");
+    .spyOn(CallService, "generateSpokenTwimlForCall")
+    .mockImplementation(
+      (callRequest: { data: CallRequest["data"] }): SpokenCallTwiml => {
+        return {
+          twiml: "<Response><Say>Incident</Say></Response>",
+          spoken: {
+            data: callRequest.data,
+            voice: undefined,
+            language: "en",
+          },
+        };
+      },
+    );
 
   (getTwilioConfig as unknown as jest.Mock).mockResolvedValue(
     TWILIO_CONFIG as never,
@@ -380,6 +395,14 @@ beforeEach(() => {
   }
   jest
     .spyOn(SmsLogService, "updateColumnsByIdWithoutHooks")
+    .mockResolvedValue(undefined as never);
+  // The send's result is written only while the log still says Sending.
+  jest
+    .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+    .mockResolvedValue(true as never);
+  // A WhatsApp message's log, written before the send, gets its result after.
+  jest
+    .spyOn(WhatsAppLogService, "updateColumnsByIdWithoutHooks")
     .mockResolvedValue(undefined as never);
   jest
     .spyOn(UserOnCallLogTimelineService, "updateOneById")
@@ -591,7 +614,7 @@ describe("the log of each message records what it cost, in whole cents", () => {
     });
 
     const update: { data: { smsCostInUSDCents: number; status: string } } = (
-      SmsLogService.updateColumnsByIdWithoutHooks as unknown as jest.Mock
+      SmsLogService.compareAndSetColumnsByIdWithoutHooks as unknown as jest.Mock
     ).mock.calls[0]![0] as {
       data: { smsCostInUSDCents: number; status: string };
     };
@@ -607,16 +630,24 @@ describe("the log of each message records what it cost, in whole cents", () => {
     const log: CallLog = logged<CallLog>(CallLogService)[0]!;
 
     expect(log.callCostInUSDCents).toBe(57);
-    expect(log.status).toBe(CallStatus.Success);
+    // Placed, and still ringing until Twilio says how it ended (#11138).
+    expect(log.status).toBe(CallStatus.Calling);
   });
 
   test("WhatsApp: 29 cents, where the old arithmetic took and logged 28", async () => {
     await WhatsAppService.sendWhatsApp(whatsApp(), { projectId: PROJECT_ID });
 
-    const log: WhatsAppLog = logged<WhatsAppLog>(WhatsAppLogService).pop()!;
+    // Its log is written before the send, and gets the send's result after.
+    const update: {
+      data: { whatsAppCostInUSDCents: number; status: string };
+    } = (
+      WhatsAppLogService.updateColumnsByIdWithoutHooks as unknown as jest.Mock
+    ).mock.calls[0]![0] as {
+      data: { whatsAppCostInUSDCents: number; status: string };
+    };
 
-    expect(log.whatsAppCostInUSDCents).toBe(29);
-    expect(log.status).toBe(WhatsAppStatus.Sent);
+    expect(update.data.whatsAppCostInUSDCents).toBe(29);
+    expect(update.data.status).toBe(WhatsAppStatus.Sent);
   });
 
   test("Telegram: 29 cents, where the old arithmetic took and logged 28", async () => {
@@ -638,6 +669,34 @@ describe("the log of each message records what it cost, in whole cents", () => {
       ProjectService.deductSmsOrCallBalanceInUSDCents,
     ).toHaveBeenCalledWith({ projectId: PROJECT_ID, amountInUSDCents: 14 });
   });
+
+  /*
+   * As Twilio counts and bills the parts (SmsSegments): an SMS of another
+   * script goes out in UCS-2, 70 characters in one part and 67 in each of
+   * several, and a long GSM-7 one in parts of 153. Counted at 160 a part,
+   * both were paid for one part short.
+   */
+  test.each([
+    // 100 Cyrillic letters: two parts of UCS-2, where 160 a part made one.
+    ["a Russian SMS of 100 characters", "я".repeat(100), 14],
+    // 70 of them still fit in one.
+    ["a Russian SMS of 70 characters", "я".repeat(70), 7],
+    // 310 GSM-7 characters: three parts of 153, where 160 a part made two.
+    ["an English SMS of 310 characters", "x".repeat(310), 21],
+    ["an English SMS of 160 characters", "x".repeat(160), 7],
+  ])(
+    "%s pays for the parts Twilio bills",
+    async (_name: string, message: string, cents: number) => {
+      await SmsService.sendSms(TO, message, { projectId: PROJECT_ID });
+
+      expect(
+        ProjectService.deductSmsOrCallBalanceInUSDCents,
+      ).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        amountInUSDCents: cents,
+      });
+    },
+  );
 });
 
 describe("a paging storm that finds the balance low", () => {

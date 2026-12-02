@@ -1,6 +1,6 @@
 # JavaScript-Ausdrücke
 
-Ein Kriterienfilter **JavaScript Expression** entscheidet mit einer Zeile JavaScript statt mit einem festen Vergleich, ob das Kriterium eines Monitors erfüllt ist. Verwenden Sie ihn, wenn die eingebauten Filter die Bedingung nicht ausdrücken können — ein Feld tief in einer JSON-Antwort, zwei Werte, die miteinander verglichen werden, oder mehrere Prüfungen, die mit `&&` und `||` verknüpft sind.
+Ein Kriterienfilter **JavaScript-Ausdruck** entscheidet mit einer Zeile JavaScript statt mit einem festen Vergleich, ob das Kriterium eines Monitors erfüllt ist. Verwenden Sie ihn, wenn die eingebauten Filter die Bedingung nicht ausdrücken können — ein Feld tief in einer JSON-Antwort, zwei Werte, die miteinander verglichen werden, oder mehrere Prüfungen, die mit `&&` und `||` verknüpft sind.
 
 :::cards
 - [So funktioniert es](#so-funktioniert-es): Platzhalter werden ausgefüllt, dann läuft der Ausdruck.
@@ -24,16 +24,16 @@ flowchart TB
 
 Weil Platzhalter als Text ersetzt werden, wird `{{responseBody.item}}` zum rohen Wert. Eine Zeichenkette muss in Anführungszeichen stehen, um eine JavaScript-Zeichenkette zu sein; eine Zahl oder ein boolescher Wert nicht — siehe [Regeln für Anführungszeichen](#regeln-für-anführungszeichen). Ausdrücke laufen auf dem OneUptime-Server, in einer isolierten Sandbox.
 
-## Einen Filter JavaScript Expression hinzufügen
+## Einen Filter JavaScript-Ausdruck hinzufügen
 
 :::steps
 ### Die Kriterien öffnen
 
-Öffnen Sie beim Monitor **Konfiguration → Kriterien** und klicken Sie auf **Überwachungskriterien bearbeiten**, oder verwenden Sie den Schritt **Kriterien** von **Monitor erstellen**. Arbeiten Sie in dem Kriterium, das Sie ändern möchten, oder klicken Sie für ein neues auf **Kriterien hinzufügen**.
+Öffnen Sie beim Monitor **Konfiguration → Kriterien** und klicken Sie auf **Kriterien bearbeiten**, oder verwenden Sie den Schritt **Kriterien** von **Monitor erstellen**. Arbeiten Sie in dem Kriterium, das Sie ändern möchten, oder klicken Sie für ein neues auf **Kriterien hinzufügen**.
 
 ### Einen Filter hinzufügen
 
-Klicken Sie unter **Filter** auf **Filter hinzufügen** und setzen Sie seinen **Filtertyp** auf **JavaScript Expression**. Die **Filterbedingung** ist **Evaluates To True**.
+Klicken Sie unter **Filter** auf **Filter hinzufügen** und setzen Sie seinen **Filtertyp** auf **JavaScript-Ausdruck**. Die **Filterbedingung** ist **Ergibt wahr**.
 
 ### Den Ausdruck schreiben
 
@@ -46,7 +46,7 @@ Speichern Sie den Monitor. Der Filter wird bei der nächsten Prüfung des Monito
 
 ## Variablen nach Monitortyp
 
-JavaScript-Ausdrücke werden für Monitore der Typen Website, API, Eingehende Anfrage, Incoming Email, SQL-Abfrage und Datenbank-Integrität angeboten.
+JavaScript-Ausdrücke werden für Monitore der Typen Website, API, Eingehende Anfrage, Eingehende E-Mail, SQL-Abfrage und Datenbank-Integrität angeboten.
 
 ### Website- und API-Monitore
 

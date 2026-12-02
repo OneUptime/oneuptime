@@ -140,7 +140,7 @@ jest.mock(
       default: () => {
         return null;
       },
-      formatDurationMs: (ms: number) => {
+      formatDurationMsInLanguage: (ms: number) => {
         return `${ms} ms`;
       },
     };
@@ -149,6 +149,7 @@ jest.mock(
 
 import TracesViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TracesViewer";
 import ObjectID from "../../../Types/ObjectID";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 import { RESOURCE_FACET_CATALOG_KEYS } from "../../../Types/Telemetry/ResourceFacetCatalog";
 import {
   TRACE_SPAN_TYPE_OPTIONS,
@@ -162,6 +163,8 @@ import {
   FacetData,
 } from "../../../UI/Components/TelemetryViewer/types";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
+import { translatableTerm } from "../../../UI/Utils/TranslateTemplate";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const SERVICE_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -273,8 +276,26 @@ const configTitled: (title: string) => FacetConfig = (
 
 /*
  * The section headers the sidebar draws, in order: the buttons that fold a
- * section, with its title in small capitals.
+ * section, with its title in small capitals - in the button, or right after
+ * it where the title is a defined term (Span Type, #9133), a button of its
+ * own.
  */
+const titleOfFoldButton: (element: HTMLElement) => Element | null = (
+  element: HTMLElement,
+): Element | null => {
+  const inside: Element | null = element.querySelector("span.uppercase");
+
+  if (inside) {
+    return inside;
+  }
+
+  const next: Element | null = element.nextElementSibling;
+
+  return next?.matches("[data-testid='facet-section-defined-title']")
+    ? next
+    : null;
+};
+
 const sectionTitles: () => Array<string> = (): Array<string> => {
   return screen
     .queryAllByRole("button")
@@ -282,11 +303,11 @@ const sectionTitles: () => Array<string> = (): Array<string> => {
       return (
         element.hasAttribute("aria-expanded") &&
         !element.closest("[data-testid='facet-sidebar-hidden-footer']") &&
-        element.querySelector("span.uppercase") !== null
+        titleOfFoldButton(element) !== null
       );
     })
     .map((element: HTMLElement): string => {
-      return element.querySelector("span.uppercase")?.textContent || "";
+      return titleOfFoldButton(element)?.textContent || "";
     });
 };
 
@@ -313,18 +334,39 @@ const renderInLanguage: (language: string) => void = (
 };
 
 // The keys the chips draw, without their colons: "スパンタイプ".
-const chipKeys: () => Array<string> = (): Array<string> => {
+/*
+ * A label with the language's own colon, as LABEL_WITH_COLON words it:
+ * "Type de span :" in French, "Span 类型：" in Chinese (#8571).
+ */
+const withColon: (language: string, label: string) => string = (
+  language: string,
+  label: string,
+): string => {
+  // French's colon after a no-break space, as the translator sets it.
+  return withNoBreakSpaces(
+    drawn(language, "{{label}}:"),
+    "{{label}}:",
+    language,
+  ).replace("{{label}}", label);
+};
+
+// The filter chips' field names, each without the colon the language writes after it.
+const chipKeys: (language: string) => Array<string> = (
+  language: string,
+): Array<string> => {
+  const colon: string = withColon(language, "");
+
   return screen
     .queryAllByText((_content: string, element: Element | null): boolean => {
       return (
         element !== null &&
         element.tagName === "SPAN" &&
         element.classList.contains("font-medium") &&
-        (element.textContent || "").endsWith(":")
+        (element.textContent || "").endsWith(colon)
       );
     })
     .map((element: HTMLElement): string => {
-      return (element.textContent || "").slice(0, -1);
+      return (element.textContent || "").slice(0, -colon.length);
     });
 };
 
@@ -401,8 +443,8 @@ afterEach(() => {
 });
 
 describe("what the traces explorer hands its sidebar", () => {
-  test("every Dashboard language is read: English and the 16 others", () => {
-    expect(LANGUAGES).toHaveLength(17);
+  test("every Dashboard language is read: English and the 17 others", () => {
+    expect(LANGUAGES).toHaveLength(18);
     expect(LANGUAGES).toEqual(expect.arrayContaining(["en", "ja", "es"]));
   });
 
@@ -466,7 +508,7 @@ describe.each(LANGUAGES)("the traces sidebar in %s", (language: string) => {
   test("the Root spans and Server chips name their filters as the sections do", () => {
     renderInLanguage(language);
 
-    const keys: Array<string> = chipKeys();
+    const keys: Array<string> = chipKeys(language);
 
     expect(keys).toEqual(
       expect.arrayContaining([
@@ -493,7 +535,7 @@ describe("the two filters in Japanese and Spanish", () => {
     );
     expect(titles).not.toContain(SPAN_TYPE);
     expect(titles).not.toContain(SPAN_KIND);
-    expect(chipKeys()).toEqual(
+    expect(chipKeys("ja")).toEqual(
       expect.arrayContaining(["スパンタイプ", "スパンの種類"]),
     );
     // Each name once: the two filters no longer share スパンの種類.
@@ -517,7 +559,7 @@ describe("the two filters in Japanese and Spanish", () => {
         return title === "Tipo de span";
       }),
     ).toHaveLength(1);
-    expect(chipKeys()).toEqual(
+    expect(chipKeys("es")).toEqual(
       expect.arrayContaining(["Categoría de span", "Tipo de span"]),
     );
   });
@@ -528,7 +570,9 @@ describe("the two filters in Japanese and Spanish", () => {
     expect(sectionTitles()).toEqual(
       expect.arrayContaining([SPAN_TYPE, SPAN_KIND]),
     );
-    expect(chipKeys()).toEqual(expect.arrayContaining([SPAN_TYPE, SPAN_KIND]));
+    expect(chipKeys("en")).toEqual(
+      expect.arrayContaining([SPAN_TYPE, SPAN_KIND]),
+    );
   });
 });
 
@@ -560,14 +604,18 @@ const renderSpanTypeInLanguage: (language: string) => void = (
   );
 };
 
-// "About Span Type" as the language words it, the facet's name in it.
+/*
+ * "About Span Type" as the facet's (i) fills it (FacetHelpButton): through
+ * the Dashboard's Translator, the facet's name a term, so a Japanese
+ * sentence keeps no space where the name and its words meet in their own
+ * script, "スパンタイプについて" (#7864).
+ */
 const aboutSpanType: (language: string) => string = (
   language: string,
 ): string => {
-  return drawn(language, "About {{label}}").replace(
-    "{{label}}",
-    drawn(language, SPAN_TYPE),
-  );
+  return dashboardTranslator(language).translateTemplate("About {{label}}", {
+    label: translatableTerm(SPAN_TYPE),
+  });
 };
 
 // Each choice's name as written, and its sentence as the language words it.
@@ -652,7 +700,7 @@ describe.each(LANGUAGES)("the Span Type in %s", (language: string) => {
     expect(button).toHaveAccessibleDescription(
       choicesIn(language)
         .map((choice: [string, string]): string => {
-          return `${choice[0]}: ${choice[1]}`;
+          return `${withColon(language, choice[0])} ${choice[1]}`;
         })
         .join(" "),
     );

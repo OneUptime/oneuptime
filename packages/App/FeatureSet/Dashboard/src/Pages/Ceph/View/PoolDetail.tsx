@@ -19,7 +19,7 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import Dictionary from "Common/Types/Dictionary";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
@@ -45,7 +45,9 @@ import {
   assessCephPool,
 } from "../Utils/CephHealth";
 import { CephPgStateReadings, loadCephPgStates } from "../Utils/CephReadings";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import { getCephPartAttention } from "../Utils/CephPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { CEPH_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/CephMetricDescriptions";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -209,7 +211,7 @@ const CephClusterPoolDetail: FunctionComponent<
   }, [clusterName]);
 
   if (part.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (part.error) {
@@ -229,6 +231,16 @@ const CephClusterPoolDetail: FunctionComponent<
         pgStates: pgStates,
       })
     : null;
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getCephPartAttention({
+    kind: "Pool",
+    externalId: poolId,
+    row: part.row,
+    newestSeenAt: part.newestSeenAt,
+    pgStates: pgStates,
+    routeFor: routes.getPartRoute,
+    now: part.readAt,
+  });
 
   const buildPoolQuery: (args: {
     variable: string;
@@ -312,7 +324,7 @@ const CephClusterPoolDetail: FunctionComponent<
     {
       name: "Overview",
       children: part.isLoadingRows ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : part.rowError ? (
         <ResourcePartReadError
           testId="ceph-pool-read-error"
@@ -326,7 +338,7 @@ const CephClusterPoolDetail: FunctionComponent<
           clusterName={clusterName}
           externalId={poolId}
           row={part.row}
-          newestSeenAt={part.newestSeenAt}
+          attention={attention}
           pgStates={pgStates}
           growth={growth}
           routes={routes}
@@ -356,10 +368,14 @@ const CephClusterPoolDetail: FunctionComponent<
                 <div className="mt-4 space-y-6">
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-                      {translator.translateText("Client IOPS")}
-                      <InfoTooltip
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
+                        text={
+                          translator.translateText("Client IOPS") ||
+                          "Client IOPS"
+                        }
                         label="Client IOPS"
-                        text={CEPH_METRIC_DESCRIPTIONS.poolClientIops}
+                        description={CEPH_METRIC_DESCRIPTIONS.poolClientIops}
                       />
                       <TimeRangeZoomHint
                         revealOnHover={true}
@@ -382,10 +398,16 @@ const CephClusterPoolDetail: FunctionComponent<
                   </div>
                   <div className="group/zoomhint">
                     <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-                      {translator.translateText("Client Throughput")}
-                      <InfoTooltip
+                      <WordsWithInfoTooltip
+                        className="min-w-0"
+                        text={
+                          translator.translateText("Client Throughput") ||
+                          "Client Throughput"
+                        }
                         label="Client Throughput"
-                        text={CEPH_METRIC_DESCRIPTIONS.poolClientThroughput}
+                        description={
+                          CEPH_METRIC_DESCRIPTIONS.poolClientThroughput
+                        }
                       />
                       <TimeRangeZoomHint
                         revealOnHover={true}
@@ -426,8 +448,9 @@ const CephClusterPoolDetail: FunctionComponent<
         clusterName={clusterName}
         clusterRoute={routes.clusterRoute}
         now={part.readAt}
+        attention={attention}
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs label="Pool" tabs={tabs} wrap={true} onTabChange={() => {}} />
     </div>
   );
 };

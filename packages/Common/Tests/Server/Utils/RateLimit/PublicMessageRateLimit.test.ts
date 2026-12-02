@@ -221,6 +221,14 @@ describe("the limits in force", () => {
         perClientLimit: 30,
         perContactLimit: 10,
       },
+      /*
+       * A private dashboard's or form's user's password reset (#10250):
+       * counted apart from a status page's, with the same numbers.
+       */
+      [PublicMessageKind.PrivateUserPasswordReset]: {
+        perClientLimit: 30,
+        perContactLimit: 5,
+      },
       [PublicMessageKind.PasswordReset]: {
         perClientLimit: 30,
         perContactLimit: 5,
@@ -230,9 +238,26 @@ describe("the limits in force", () => {
         perClientLimit: 30,
         perContactLimit: 10,
       },
+      /*
+       * An account's organizations' SSO sign-in links (#9987): they do not
+       * change, so one email is what a person needs.
+       */
+      [PublicMessageKind.SsoSignInLinks]: {
+        perClientLimit: 30,
+        perContactLimit: 5,
+      },
       [PublicMessageKind.SignUpEmail]: {
         perClientLimit: 60,
         perContactLimit: 5,
+      },
+      /*
+       * Somebody added to a form's request (Types/Form/FormFollowUp): a
+       * team of support staff behind one address adds people often, and an
+       * address is added to a handful of requests at most.
+       */
+      [PublicMessageKind.FormFollowUpInvite]: {
+        perClientLimit: 60,
+        perContactLimit: 10,
       },
     });
   });
@@ -316,6 +341,16 @@ describe("the limits in force", () => {
       ): number => {
         return config.kinds[PublicMessageKind.MagicLink].perContactLimit;
       },
+      SSO_SIGN_IN_LINKS_PER_IP: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.SsoSignInLinks].perClientLimit;
+      },
+      SSO_SIGN_IN_LINKS_PER_CONTACT: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.SsoSignInLinks].perContactLimit;
+      },
       SIGN_UP_EMAILS_PER_IP: (config: PublicMessageRateLimitConfig): number => {
         return config.kinds[PublicMessageKind.SignUpEmail].perClientLimit;
       },
@@ -323,6 +358,18 @@ describe("the limits in force", () => {
         config: PublicMessageRateLimitConfig,
       ): number => {
         return config.kinds[PublicMessageKind.SignUpEmail].perContactLimit;
+      },
+      FORM_FOLLOW_UP_INVITES_PER_IP: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.FormFollowUpInvite]
+          .perClientLimit;
+      },
+      FORM_FOLLOW_UP_INVITES_PER_CONTACT: (
+        config: PublicMessageRateLimitConfig,
+      ): number => {
+        return config.kinds[PublicMessageKind.FormFollowUpInvite]
+          .perContactLimit;
       },
     };
 

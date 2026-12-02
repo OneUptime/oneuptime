@@ -3,6 +3,7 @@ import UserNotificationMethodAdminAPI from "../../../Server/API/UserNotification
 import CommonAPI from "../../../Server/API/CommonAPI";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import UserNotificationMethodAdminService, {
   AdminNotificationMethodView,
 } from "../../../Server/Services/UserNotificationMethodAdminService";
@@ -78,6 +79,8 @@ const RESEND_ROUTE: string =
   "/user-notification-method-admin/user/:userId/:methodType/:methodId/resend-verification-code";
 const DELETE_ROUTE: string =
   "/user-notification-method-admin/user/:userId/:methodType/:methodId";
+const REPLACE_ROUTE: string =
+  "/user-notification-method-admin/user/:userId/:methodType/:methodId";
 
 /*
  * The one sentence every authorisation refusal on this router carries.
@@ -109,9 +112,11 @@ let propsSpy: jest.SpyInstance;
 let teamMemberFindBy: jest.SpyInstance;
 let listSpy: jest.SpyInstance;
 let addSpy: jest.SpyInstance;
+let replaceSpy: jest.SpyInstance;
 let deleteSpy: jest.SpyInstance;
 let resendSpy: jest.SpyInstance;
 let previewSpy: jest.SpyInstance;
+let allowUnverifiedAdminPhoneSpy: jest.SpyInstance;
 
 let projectId: ObjectID;
 let otherProjectId: ObjectID;
@@ -270,13 +275,15 @@ function buildView(): AdminNotificationMethodView {
     methodType: ReadinessMethodType.SMS,
     maskedIdentifier: "+1 ••• ••• 4821",
     isVerified: false,
+    isAddedByAdmin: true,
+    isUsableUnverified: false,
     isAdminAddable: true,
     createdAt: new Date("2024-01-02T03:04:05.000Z"),
   };
 }
 
 function everyWriteSpy(): Array<jest.SpyInstance> {
-  return [addSpy, deleteSpy, resendSpy, previewSpy];
+  return [addSpy, replaceSpy, deleteSpy, resendSpy, previewSpy];
 }
 
 beforeEach(() => {
@@ -314,6 +321,14 @@ beforeEach(() => {
     .spyOn(UserNotificationMethodAdminService, "addMethodForUser")
     .mockResolvedValue(buildView() as never);
 
+  replaceSpy = jest
+    .spyOn(UserNotificationMethodAdminService, "replaceMethodForUser")
+    .mockResolvedValue(buildView() as never);
+
+  allowUnverifiedAdminPhoneSpy = jest
+    .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+    .mockResolvedValue(false);
+
   deleteSpy = jest
     .spyOn(UserNotificationMethodAdminService, "deleteMethodForUser")
     .mockResolvedValue(undefined as never);
@@ -341,6 +356,7 @@ describe("the routes it registers", () => {
       { method: "POST", uri: ADD_ROUTE },
       { method: "GET", uri: IMPACT_ROUTE },
       { method: "POST", uri: RESEND_ROUTE },
+      { method: "PUT", uri: REPLACE_ROUTE },
       { method: "DELETE", uri: DELETE_ROUTE },
     ];
 
@@ -404,7 +420,9 @@ describe("reading the masked list", () => {
     expect(Object.keys(methods[0]!).sort()).toEqual(
       [
         "createdAt",
+        "isAddedByAdmin",
         "isAdminAddable",
+        "isUsableUnverified",
         "isVerified",
         "maskedIdentifier",
         "methodId",
@@ -605,7 +623,7 @@ describe("who may write", () => {
       expect(writeCase.spy()).not.toHaveBeenCalled();
     });
 
-    test(`${writeCase.label} is allowed for a project owner`, async () => {
+    test(`${writeCase.label} is allowed for a Project Owner`, async () => {
       /*
        * And with NO granular permission. Existing project teams are seeded with
        * roles, never with individual granular permissions, so a gate naming
@@ -959,5 +977,87 @@ describe("the project scope", () => {
     }
 
     expect(listSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("replacing a notification method and reading policy flags", () => {
+  test("GET returns allowUnverifiedAdminPhoneNotifications and method provenance flags", async () => {
+    allowUnverifiedAdminPhoneSpy.mockResolvedValue(true);
+
+    const result: RouteCallResult = await callRoute({
+      method: "GET",
+      uri: LIST_ROUTE,
+      params: { userId: targetUserId.toString() },
+    });
+
+    expect(result.nextCallCount).toBe(0);
+    const payload: Record<string, unknown> = jsonPayload();
+    expect(payload["allowUnverifiedAdminPhoneNotifications"]).toBe(true);
+    const methods: Array<Record<string, unknown>> = payload["methods"] as Array<
+      Record<string, unknown>
+    >;
+    expect(methods[0]!["isAddedByAdmin"]).toBe(true);
+    expect(methods[0]!["isUsableUnverified"]).toBe(false);
+  });
+
+  test("PUT delegates to replaceMethodForUser with validated ids and returns masked view", async () => {
+    const result: RouteCallResult = await callRoute({
+      method: "PUT",
+      uri: REPLACE_ROUTE,
+      params: {
+        userId: targetUserId.toString(),
+        methodType: "SMS",
+        methodId: methodId.toString(),
+      },
+      body: {
+        value: "+14155557777",
+      },
+    });
+
+    expect(result.nextCallCount).toBe(0);
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    const payload: Record<string, unknown> = jsonPayload();
+    expect(payload["maskedIdentifier"]).toBe("+1 ••• ••• 4821");
+    expect(payload["isAddedByAdmin"]).toBe(true);
+    expect(payload["isUsableUnverified"]).toBe(false);
+  });
+
+  test("PUT refuses callers without MANAGE_PERMISSIONS with the standard refusal", async () => {
+    stubCaller([Permission.ReadProjectUserNotificationRule]);
+
+    const result: RouteCallResult = await callRoute({
+      method: "PUT",
+      uri: REPLACE_ROUTE,
+      params: {
+        userId: targetUserId.toString(),
+        methodType: "SMS",
+        methodId: methodId.toString(),
+      },
+      body: {
+        value: "+14155557777",
+      },
+    });
+
+    expect(result.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+    expect((result.thrownToNext as Error).message).toBe(REFUSAL);
+    expect(replaceSpy).not.toHaveBeenCalled();
+  });
+
+  test("PUT refuses missing replacement value with BadDataException", async () => {
+    const result: RouteCallResult = await callRoute({
+      method: "PUT",
+      uri: REPLACE_ROUTE,
+      params: {
+        userId: targetUserId.toString(),
+        methodType: "SMS",
+        methodId: methodId.toString(),
+      },
+      body: {
+        value: "   ",
+      },
+    });
+
+    expect(result.thrownToNext).toBeInstanceOf(BadDataException);
+    expect(replaceSpy).not.toHaveBeenCalled();
   });
 });

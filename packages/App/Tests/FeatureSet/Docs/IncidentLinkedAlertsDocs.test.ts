@@ -24,8 +24,13 @@ import {
   INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY,
   INCIDENT_ALERT_ALREADY_LINKED_MESSAGE,
   INCIDENT_ALERT_IDS_TO_LINK_KEY,
+  INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
   MAX_ALERTS_PER_INCIDENT_LINK_ACTION,
 } from "Common/Types/Incident/IncidentAlertLink";
+import {
+  ALERT_OWNERS_ADDED_ONE_ALERT,
+  ALERT_OWNERS_IN_FIELD_ONE_ALERT,
+} from "../../../FeatureSet/Dashboard/src/Components/Incident/AlertOwnersOnDeclare";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -35,7 +40,22 @@ import {
   FEED_OPTIONS_TEXT,
   getFeedEventTypeLabel,
 } from "Common/UI/Components/Feed/FeedOptions";
-import { INCIDENT_PREFILL_RESOURCE_KEYS } from "Common/Utils/Incident/IncidentFromAlerts";
+import { Translator } from "Common/Types/Translator";
+import {
+  AlertsToAcknowledge,
+  INCIDENT_PREFILL_RESOURCE_KEYS,
+} from "Common/Utils/Incident/IncidentFromAlerts";
+import {
+  ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE,
+  getAcknowledgeAlertsTitle,
+  getAlertsKeepEscalatingNote,
+} from "../../../FeatureSet/Dashboard/src/Components/Incident/AcknowledgeAlertsOnDeclareWords";
+import {
+  dashboardTranslator,
+  drawnDashboardLabel,
+} from "./DocsDashboardLabels";
+import { pathWithArrows } from "./DocsPageShape";
+import { writtenPermissionTitle } from "./DocsRoleNames";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -54,7 +74,7 @@ import path from "path";
  * truth - the nav and its translations, the side menus and link pages, the
  * shared constants, the model's access lists, the Project columns, the feed
  * enums and entry wording - and checks the shipped pages still tell the same
- * story.
+ * story, naming the Dashboard as each language's Dashboard draws it (#7100).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
@@ -99,7 +119,11 @@ const DECLARE_FROM_ALERT_FILE: string = path.join(
   "App/FeatureSet/Dashboard/src/Components/Alert/DeclareIncidentFromAlert.ts",
 );
 
-// The create page's "acknowledge the alerts" box and the words around it.
+/*
+ * The create page's "acknowledge the alerts" box: who may tick it, and its
+ * words (AcknowledgeAlertsOnDeclareWords), drawn here through each
+ * language's translator.
+ */
 const CREATE_INCIDENT_PAGE_FILE: string = path.join(
   REPO_ROOT,
   "App/FeatureSet/Dashboard/src/Pages/Incidents/Create.tsx",
@@ -135,6 +159,19 @@ const LINKED_ALERT_SWITCHES_HEADING: string =
 // The alert and incident used in the page's examples.
 const EXAMPLE_INCIDENT_NUMBER: string = "INC-42";
 const EXAMPLE_ALERT_COUNT: number = 3;
+
+// The box for alerts of which none is acknowledged yet: every one of them.
+function everyAlert(count: number): AlertsToAcknowledge {
+  return {
+    alertIds: Array.from(
+      { length: count },
+      (_value: unknown, index: number): string => {
+        return `alert-${index + 1}`;
+      },
+    ),
+    alreadyAcknowledgedCount: 0,
+  };
+}
 
 // How each language says the acknowledge box starts ticked.
 const TICKED_BY_DEFAULT: Record<string, string> = {
@@ -277,9 +314,26 @@ const INCIDENT_LINKED_ALERTS_SETTINGS_FILE: string = path.join(
   "App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentLinkedAlertsSettings.tsx",
 );
 
-// Where both pages tell readers to find the switches: a Settings page of their own.
-const LINKED_ALERTS_SETTINGS_PATH: string =
-  "**Incidents → Settings → Linked Alerts**";
+// A Dashboard label in bold, as this language's Dashboard draws it.
+function bold(language: string, english: string): string {
+  return `**${drawnDashboardLabel(language, english)}**`;
+}
+
+/*
+ * Where both pages tell readers to find the switches: a Settings page of
+ * their own, with the arrows the language's pages draw between its steps
+ * ("←" beside a Persian step, #7611).
+ */
+function linkedAlertsSettingsPath(language: string): string {
+  return `**${pathWithArrows(
+    ["Incidents", "Settings", "Linked Alerts"].map(
+      (segment: string): string => {
+        return drawnDashboardLabel(language, segment);
+      },
+    ),
+    language,
+  )}**`;
+}
 const LINKED_ALERTS_SETTINGS_URL: string =
   "/dashboard/{projectId}/incidents/settings/linked-alerts";
 
@@ -777,30 +831,45 @@ const readAccessToAdd: ReadAccessToAddFunction = (
 type PermissionTitlesInFunction = (
   line: string,
   titles: Array<string>,
+  language?: string,
 ) => Array<string>;
 
+// A name in Latin letters, which a line sets apart with other letters.
+const LATIN_NAME: RegExp = /^[ -~]+$/;
+
 /*
- * Which of `titles` a line names, as whole words. Longer titles are matched
- * first and blanked out, so "Viewer" is not also found inside "Alert Viewer".
+ * Which of `titles` a line names, each as a page in this language writes it:
+ * a built-in role as its Dashboard draws it (#7514), a permission's own
+ * title in English (writtenPermissionTitle). A name in Latin letters counts
+ * as a whole word. Longer names are matched first and blanked out, so
+ * "Viewer" is not also found inside "Alert Viewer", nor بیننده inside
+ * بیننده هشدارها. The English titles found are returned.
  */
 const permissionTitlesIn: PermissionTitlesInFunction = (
   line: string,
   titles: Array<string>,
+  language: string = "en",
 ): Array<string> => {
   let rest: string = line;
   const found: Array<string> = [];
 
-  const longestFirst: Array<string> = [...titles].sort(
-    (a: string, b: string): number => {
-      return b.length - a.length;
-    },
-  );
-
-  for (const title of longestFirst) {
-    const pattern: RegExp = new RegExp(
-      `(^|[^A-Za-z])${escapeRegExp(title)}(?![A-Za-z])`,
-      "g",
+  const longestFirst: Array<{ title: string; name: string }> = titles
+    .map((title: string): { title: string; name: string } => {
+      return { title: title, name: writtenPermissionTitle(language, title) };
+    })
+    .sort(
+      (
+        a: { title: string; name: string },
+        b: { title: string; name: string },
+      ): number => {
+        return b.name.length - a.name.length;
+      },
     );
+
+  for (const { title, name } of longestFirst) {
+    const pattern: RegExp = LATIN_NAME.test(name)
+      ? new RegExp(`(^|[^A-Za-z])${escapeRegExp(name)}(?![A-Za-z])`, "g")
+      : new RegExp(`()${escapeRegExp(name)}`, "g");
 
     if (pattern.test(rest)) {
       found.push(title);
@@ -1311,8 +1380,8 @@ describe("Incident Linked Alerts docs", () => {
           expect({
             language: language,
             page: page.title,
-            named: markdown.includes(`**${page.title}**`),
-            sectionNamed: markdown.includes(`**${page.section}**`),
+            named: markdown.includes(bold(language, page.title)),
+            sectionNamed: markdown.includes(bold(language, page.section)),
           }).toEqual({
             language: language,
             page: page.title,
@@ -1329,8 +1398,10 @@ describe("Incident Linked Alerts docs", () => {
 
         expect({
           language: language,
-          incidentPage: markdown.includes(`- **${incidentPage.title}** — `),
-          alertPage: markdown.includes(`**${alertPage.title}**`),
+          incidentPage: markdown.includes(
+            `- ${bold(language, incidentPage.title)} — `,
+          ),
+          alertPage: markdown.includes(bold(language, alertPage.title)),
         }).toEqual({ language: language, incidentPage: true, alertPage: true });
       }
     });
@@ -1491,7 +1562,7 @@ describe("Incident Linked Alerts docs", () => {
         const translated: string = readPage(LINKED_ALERTS_PAGE, language);
 
         for (const eventType of LINK_FEED_EVENT_TYPES) {
-          const entry: string = `**${getFeedEventTypeLabel(eventType)}** (\`${eventType}\`)`;
+          const entry: string = `${bold(language, getFeedEventTypeLabel(eventType))} (\`${eventType}\`)`;
 
           expect({
             language: language,
@@ -1505,7 +1576,7 @@ describe("Incident Linked Alerts docs", () => {
         }
 
         // The filter that lists them: the feed ⋯ menu's item, named as it is there.
-        expect(translated).toContain(`**${FEED_OPTIONS_TEXT.filter}**`);
+        expect(translated).toContain(bold(language, FEED_OPTIONS_TEXT.filter));
       }
     });
 
@@ -1600,7 +1671,7 @@ describe("Incident Linked Alerts docs", () => {
             language: language,
             name: name,
             named: readPage(LINKED_ALERTS_PAGE, language).includes(
-              `**${name}**`,
+              bold(language, name),
             ),
           }).toEqual({ language: language, name: name, named: true });
         }
@@ -1624,12 +1695,14 @@ describe("Incident Linked Alerts docs", () => {
         const markdown: string = readPage(LINKED_ALERTS_PAGE, language);
         const phrase: string = (
           BULK_ACTION_PHRASE[language] as (verb: string) => string
-        )(verb);
+        )(drawnDashboardLabel(language, verb));
 
         expect({
           language: language,
           bulkActionNamed: markdown.includes(phrase),
-          deleteNamed: markdown.includes("**Delete**"),
+          deleteNamed:
+            markdown.includes("**Delete**") ||
+            markdown.includes(bold(language, "Delete")),
         }).toEqual({
           language: language,
           bulkActionNamed: true,
@@ -1728,7 +1801,7 @@ describe("Incident Linked Alerts docs", () => {
             return line.startsWith("- ");
           })
           .map((line: string): Array<string> => {
-            return permissionTitlesIn(line, candidates);
+            return permissionTitlesIn(line, candidates, language);
           })
           .filter((titles: Array<string>): boolean => {
             return titles.length > 0;
@@ -1784,7 +1857,7 @@ describe("Incident Linked Alerts docs", () => {
         const row: string =
           tableRowStartingWith(
             readPage(LINKED_ALERTS_PAGE, language),
-            "**Resources Affected**",
+            bold(language, "Resources Affected"),
           ) || "";
 
         for (const productName of productNames) {
@@ -1801,23 +1874,52 @@ describe("Incident Linked Alerts docs", () => {
       }
     });
 
-    it("says a private declared incident takes the alerts' owners, in every language", () => {
+    /*
+     * #10867: a declared incident starts with the alerts' owners - in the
+     * Owners field the declarer can change, or added by OneUptime when they
+     * may not add owners - private or not, and they are told once.
+     */
+    it("says a declared incident starts with the alerts' owners, in every language", () => {
       for (const language of ALL_LANGUAGES) {
+        const markdown: string = readPage(LINKED_ALERTS_PAGE, language);
         const row: string =
-          tableRowStartingWith(
-            readPage(LINKED_ALERTS_PAGE, language),
-            "**Private Incident**",
-          ) || "";
+          tableRowStartingWith(markdown, bold(language, "Owners")) || "";
+        const translator: Translator = dashboardTranslator(language);
 
         expect({
           language: language,
-          ownersMentioned: row.includes(OWNERS_WORD[language] as string),
-        }).toEqual({ language: language, ownersMentioned: true });
+          prefilledRow: row.length > 0,
+          // The banner's two sentences, as that language's Dashboard words them.
+          quotesInField: markdown.includes(
+            `"${translator.translateText(ALERT_OWNERS_IN_FIELD_ONE_ALERT)}"`,
+          ),
+          quotesAdded: markdown.includes(
+            `"${translator.translateText(ALERT_OWNERS_ADDED_ONE_ALERT)}"`,
+          ),
+          // The API's switch, by its name.
+          namesTheKey: markdown.includes(
+            `\`${INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY}\``,
+          ),
+        }).toEqual({
+          language: language,
+          prefilledRow: true,
+          quotesInField: true,
+          quotesAdded: true,
+          namesTheKey: true,
+        });
       }
 
-      expect(readPage(LINKED_ALERTS_PAGE)).toContain(
-        "are added as owners of the incident, without being notified",
+      const english: string = readPage(LINKED_ALERTS_PAGE);
+
+      // Told once, by Incident Created - never "without being notified".
+      expect(english).not.toContain("without being notified");
+      expect(english).toContain(
+        'and get no "added as an owner" notice on top of it',
       );
+      // A private incident no longer copies them on its own.
+      expect(
+        tableRowStartingWith(english, "**Private Incident**") || "",
+      ).not.toContain(OWNERS_WORD["en"] as string);
     });
 
     it("quotes the private-title and declared-from-alerts wording the feed entries use, in every language", () => {
@@ -1845,8 +1947,11 @@ describe("Incident Linked Alerts docs", () => {
           "(private alert)",
           "(private incident)",
           "Declared from 3 alerts:",
-          `**${incidentCreated}**`,
-          `**${getFeedEventTypeLabel(IncidentFeedEventType.AlertLinked)}**`,
+          bold(language, incidentCreated),
+          bold(
+            language,
+            getFeedEventTypeLabel(IncidentFeedEventType.AlertLinked),
+          ),
         ]) {
           expect({
             language: language,
@@ -1915,7 +2020,7 @@ describe("Incident Linked Alerts docs", () => {
               language: language,
               page: page,
               column: column,
-              named: translated.includes(`- **${title}** — `),
+              named: translated.includes(`- ${bold(language, title)} — `),
             }).toEqual({
               language: language,
               page: page,
@@ -1958,14 +2063,23 @@ describe("Incident Linked Alerts docs", () => {
 
       expect(cardTitle).toBe(LINKED_ALERTS_TITLE);
 
-      // The page holding the card is the one the Incidents side menu calls Linked Alerts.
-      expect(fs.readFileSync(INCIDENTS_SIDE_MENU_FILE, "utf8")).toMatch(
-        /title:\s*"Linked Alerts",\s*to:\s*RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.INCIDENTS_SETTINGS_LINKED_ALERTS\]/,
+      // The page holding the card lives under Fields & Workflow in the Incidents side menu.
+      expect(fs.readFileSync(INCIDENTS_SIDE_MENU_FILE, "utf8")).toContain(
+        "PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS",
       );
+      expect(
+        fs.readFileSync(
+          path.join(
+            REPO_ROOT,
+            "App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings.tsx",
+          ),
+          "utf8",
+        ),
+      ).toContain('name: "Linked Alerts"');
 
       const cardReference: Record<string, string> = {
         en: `**${cardTitle}** card`,
-        fa: `کارت **${cardTitle}**`,
+        fa: `کارت ${bold("fa", cardTitle || "")}`,
       };
 
       for (const language of ALL_LANGUAGES) {
@@ -1975,7 +2089,7 @@ describe("Incident Linked Alerts docs", () => {
           expect({
             language: language,
             page: page,
-            path: translated.includes(LINKED_ALERTS_SETTINGS_PATH),
+            path: translated.includes(linkedAlertsSettingsPath(language)),
             card: translated.includes(cardReference[language] as string),
           }).toEqual({
             language: language,
@@ -2038,7 +2152,7 @@ describe("Incident Linked Alerts docs", () => {
 
         // The settings table has a row for the new page.
         expect(
-          tableRowStartingWith(settings, `**${LINKED_ALERTS_TITLE}**`),
+          tableRowStartingWith(settings, bold(language, "Fields & Workflow")),
         ).toBeDefined();
       }
     });
@@ -2251,7 +2365,7 @@ describe("Incident Linked Alerts docs", () => {
         const headerWays: Array<string> = waysIn.filter(
           (line: string): boolean => {
             return stateButtons.every((label: string): boolean => {
-              return line.includes(`**${label}**`);
+              return line.includes(bold(language, label));
             });
           },
         );
@@ -2264,11 +2378,11 @@ describe("Incident Linked Alerts docs", () => {
           stale: markdown.includes(TWO_WAYS_IN[language] as string),
           waysIn: waysIn.length,
           allDeclare: waysIn.every((line: string): boolean => {
-            return line.includes("**Declare Incident**");
+            return line.includes(bold(language, "Declare Incident"));
           }),
           headerWays: headerWays.length,
           linkedIncidentsWays: waysIn.filter((line: string): boolean => {
-            return line.includes("**Linked Incidents**");
+            return line.includes(bold(language, "Linked Incidents"));
           }).length,
         }).toEqual({
           language: language,
@@ -2380,7 +2494,10 @@ describe("Incident Linked Alerts docs", () => {
           withoutAlertIds:
             cases[1]?.includes(`\`${INCIDENT_ALERT_IDS_TO_LINK_KEY}\``) ===
             true,
-          noAcknowledgedState: cases[2]?.includes("Acknowledged") === true,
+          noAcknowledgedState:
+            cases[2]?.includes(
+              drawnDashboardLabel(language, "Acknowledged"),
+            ) === true,
           noPermission: permissionNames.every((name: string): boolean => {
             return cases[3]?.includes(name) === true;
           }),
@@ -2403,26 +2520,24 @@ describe("Incident Linked Alerts docs", () => {
       }
     });
 
-    it("quotes the acknowledge box's label as the create page builds it, and says it starts ticked, in every language", () => {
-      const labels: Array<string> = stringLiterals(
-        sourceBetween(
-          readSource(ACKNOWLEDGE_ON_DECLARE_FILE),
-          "export const getAcknowledgeAlertsTitle:",
-          "export const getAcknowledgeAlertsDescription:",
+    /*
+     * The box's words are keys, drawn with the reader's translator (#7513),
+     * so each language's page quotes them as its own Dashboard draws them:
+     * the label for one alert, and for three with the count written that
+     * language's way. They used to be English on every screen, and every
+     * page quoted them in English.
+     */
+    it("quotes the acknowledge box's label as each language's create page draws it, and says it starts ticked", () => {
+      expect(
+        getAcknowledgeAlertsTitle(everyAlert(1), 1, dashboardTranslator("en")),
+      ).toBe("Acknowledge this alert to stop its escalation");
+      expect(
+        getAcknowledgeAlertsTitle(
+          everyAlert(EXAMPLE_ALERT_COUNT),
+          EXAMPLE_ALERT_COUNT,
+          dashboardTranslator("en"),
         ),
-      );
-
-      // One alert / several, each "every alert" or "only those not acknowledged yet".
-      expect(labels).toHaveLength(4);
-
-      const oneAlert: string = labels[0] as string;
-      const severalAlerts: string = (labels[2] as string).replace(
-        "${count}",
-        EXAMPLE_ALERT_COUNT.toString(),
-      );
-
-      expect(oneAlert).toBe("Acknowledge this alert to stop its escalation");
-      expect(severalAlerts).toBe(
+      ).toBe(
         `Acknowledge these ${EXAMPLE_ALERT_COUNT} alerts to stop their escalation`,
       );
 
@@ -2433,62 +2548,74 @@ describe("Incident Linked Alerts docs", () => {
         /\[shouldAcknowledgeAlerts, setShouldAcknowledgeAlerts\]\s*=\s*useState<boolean>\(true\);/,
       );
       expect(createPage).toMatch(
-        /dataTestId="incident-create-acknowledge-alerts-checkbox"\s*title=\{getAcknowledgeAlertsTitle\(/,
+        /dataTestId="incident-create-acknowledge-alerts-checkbox"\s*title=\{getAcknowledgeAlertsTitle\(\s*alertsToAcknowledge,\s*alertsToLink\.length,\s*translator,\s*\)\}/,
       );
 
-      for (const language of ALL_LANGUAGES) {
+      for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const translator: Translator = dashboardTranslator(language);
+        const oneAlert: string = getAcknowledgeAlertsTitle(
+          everyAlert(1),
+          1,
+          translator,
+        );
+        const severalAlerts: string = getAcknowledgeAlertsTitle(
+          everyAlert(EXAMPLE_ALERT_COUNT),
+          EXAMPLE_ALERT_COUNT,
+          translator,
+        );
         const markdown: string = readPage(LINKED_ALERTS_PAGE, language);
         const section: string = sectionLines(
           markdown,
           englishHeadingIndex(3, ACKNOWLEDGING_HEADING),
         ).join("\n");
+        const tickedByDefault: string | undefined = TICKED_BY_DEFAULT[language];
 
         expect({
           language: language,
           oneAlert: section.includes(`**${oneAlert}**`),
           severalAlerts: section.includes(`**${severalAlerts}**`),
-          tickedByDefault: section.includes(
-            TICKED_BY_DEFAULT[language] as string,
-          ),
+          tickedByDefault: tickedByDefault
+            ? section.includes(tickedByDefault)
+            : true,
         }).toEqual({
           language: language,
           oneAlert: true,
           severalAlerts: true,
           tickedByDefault: true,
         });
+
+        // A translated page no longer quotes the English the screen dropped.
+        if (language !== "en") {
+          expect({
+            language,
+            english: section.includes(
+              "Acknowledge this alert to stop its escalation",
+            ),
+          }).toEqual({ language, english: false });
+        }
       }
     });
 
-    it("quotes the notes the create page shows about alerts that keep or stop paging, in every language", () => {
-      const source: string = readSource(ACKNOWLEDGE_ON_DECLARE_FILE);
-      const keepEscalating: string = stringLiterals(
-        sourceBetween(
-          source,
-          "export const getAlertsKeepEscalatingNote:",
-          "export const ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE:",
-        ),
-      )[0] as string;
-      const noOnCall: string = stringLiterals(
-        source.slice(
-          source.indexOf("export const ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE:"),
-        ),
-      )[0] as string;
+    it("quotes the notes the create page shows about alerts that keep or stop paging, as each language's create page draws them", () => {
+      const english: Translator = dashboardTranslator("en");
 
-      expect(keepEscalating).toBe(
+      expect(getAlertsKeepEscalatingNote(everyAlert(1), 1, english)).toBe(
         "Declaring the incident does not acknowledge the alert: it keeps escalating until it is acknowledged.",
       );
       /*
        * Claims only what acknowledging does: the alerts' own escalation
        * stops, an alert episode keeps paging, an incident on-call rule may.
        */
-      expect(noOnCall).toBe(
+      expect(english.translateText(ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE)).toBe(
         "The alerts it is declared from are acknowledged too, so their own escalation stops. An alert episode they belong to keeps escalating until the episode is acknowledged, and an incident on-call rule, if any, may still page.",
       );
 
       // Both are on the create page: the note under the box, the other on the On-Call step.
       const createPage: string = readSource(CREATE_INCIDENT_PAGE_FILE);
 
-      expect(createPage).toContain("getAlertsKeepEscalatingNote(");
+      expect(createPage).toMatch(
+        /getAlertsKeepEscalatingNote\(\s*alertsToAcknowledge,\s*alertsToLink\.length,\s*translator,\s*\)/,
+      );
       expect(createPage).toMatch(
         /translator\.translateText\(\s*ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE,?\s*\)/,
       );
@@ -2498,7 +2625,16 @@ describe("Incident Linked Alerts docs", () => {
         ACKNOWLEDGING_HEADING,
       );
 
-      for (const language of ALL_LANGUAGES) {
+      for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+        const translator: Translator = dashboardTranslator(language);
+        const keepEscalating: string = getAlertsKeepEscalatingNote(
+          everyAlert(1),
+          1,
+          translator,
+        );
+        const noOnCall: string = translator.translateText(
+          ACKNOWLEDGED_ALERTS_NO_ON_CALL_NOTE,
+        ) as string;
         const markdown: string = readPage(LINKED_ALERTS_PAGE, language);
         const section: string = sectionLines(markdown, acknowledging).join(
           "\n",
@@ -2613,7 +2749,7 @@ describe("Incident Linked Alerts docs", () => {
             return (
               permissionNames.every((name: string): boolean => {
                 return line.includes(name);
-              }) && permissionTitlesIn(line, candidates).length > 0
+              }) && permissionTitlesIn(line, candidates, language).length > 0
             );
           },
         );
@@ -2621,7 +2757,7 @@ describe("Incident Linked Alerts docs", () => {
         expect({
           language: language,
           roleLines: roleLines.length,
-          roles: permissionTitlesIn(roleLines[0] || "", candidates),
+          roles: permissionTitlesIn(roleLines[0] || "", candidates, language),
           inAcknowledgingSection: sectionLines(
             markdown,
             englishHeadingIndex(3, ACKNOWLEDGING_HEADING),
@@ -2689,12 +2825,12 @@ describe("Incident Linked Alerts docs", () => {
         expect({
           language: language,
           reminders:
-            section.includes(`**${stopWhen}**`) &&
-            section.includes(`**${ReminderStopState.Acknowledged}**`),
+            section.includes(bold(language, stopWhen)) &&
+            section.includes(bold(language, ReminderStopState.Acknowledged)),
           notRecalled: section.includes(NOT_RECALLED[language] as string),
           episode: section.includes(EPISODE_WORD[language] as string),
           // The declare form's step with the on-call policies.
-          onCallStep: section.includes("**On-Call & Roles**"),
+          onCallStep: section.includes(bold(language, "On-Call & Roles")),
         }).toEqual({
           language: language,
           reminders: true,
@@ -3059,7 +3195,7 @@ describe("Incident Linked Alerts docs", () => {
             readPage(page, language),
           ).prose.filter((line: string): boolean => {
             return (
-              line.includes("**Declare Incident**") &&
+              line.includes(bold(language, "Declare Incident")) &&
               docsLinks(line).has(LINKED_ALERTS_URL)
             );
           });

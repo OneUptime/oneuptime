@@ -1,6 +1,6 @@
 # मॉनिटर चरण
 
-`monitor_steps`, `oneuptime_monitor` का वह एट्रिब्यूट है जो बताता है कि मॉनिटर क्या जाँचता है और हर नतीजे को कैसे परखा जाता है: जाँचने का पता, भेजने का अनुरोध, और वे मानदंड जो किसी नतीजे को मॉनिटर स्थिति, घटना या अलर्ट में बदलते हैं। यह पेज इसके हर हिस्से को समझाता है।
+`monitor_steps`, `oneuptime_monitor` का वह एट्रिब्यूट है जो बताता है कि मॉनिटर क्या जाँचता है और हर नतीजे को कैसे परखा जाता है: जाँचने का पता, भेजने का अनुरोध, और वे मानदंड जो किसी नतीजे को मॉनिटर स्थिति, घटना या अलर्ट में बदलते हैं। यह पेज इसके हर हिस्से को समझाता है। डैशबोर्ड किसी चरण के मानदंड मॉनिटर के **मानदंड** पेज पर दिखाता है, जैसा [मानदंड और स्थितियाँ](/docs/monitor/criteria-and-statuses) बताता है।
 
 :::cards
 - [जाँच को कैसे परखा जाता है](#जाँच-को-कैसे-परखा-जाता-है): क्रम से मानदंड, और पहला जो मेल खाता है।
@@ -11,7 +11,7 @@
 
 ## जाँच को कैसे परखा जाता है
 
-हर जाँच एक नतीजा देती है: किसी प्रोब का जवाब, किसी स्क्रिप्ट का लौटाया मान, या वह टेलीमेट्री जिसे जाँच पढ़ती है। फिर चरण के मानदंड उसे अपने क्रम में परखते हैं। जिस पहले मानदंड के फ़िल्टर मेल खाते हैं, वही तय करता है कि क्या होगा: वह मॉनिटर की स्थिति बदल सकता है, घटनाएँ खोल सकता है और अलर्ट खोल सकता है। उस जाँच के लिए उसके बाद के मानदंड नहीं देखे जाते।
+हर जाँच एक नतीजा देती है: किसी प्रोब का जवाब, किसी स्क्रिप्ट का लौटाया मान, या वह टेलीमेट्री जिसे जाँच पढ़ती है। फिर चरण के मानदंड उसे अपने क्रम में परखते हैं। जिस पहले मानदंड के फ़िल्टर मेल खाते हैं, वही तय करता है कि क्या होगा: वह मॉनिटर की स्थिति बदल सकता है, घटनाएँ खोल सकता है और अलर्ट खोल सकता है। उस जाँच के लिए उसके बाद के मानदंड नहीं देखे जाते, जब तक कि वह कोई स्थिति न बदले (`change_monitor_status` बंद): तब उसके बाद के स्थिति बदलने वाले मानदंड सिर्फ़ स्थिति के लिए परखे जाते हैं, और उनमें से जो पहला मेल खाता है, वह उसे तय करता है। जब कोई ऐसा नहीं करता, तो मॉनिटर अपनी डिफ़ॉल्ट स्थिति में चला जाता है।
 
 ```mermaid title="हर जाँच को कैसे परखा जाता है"
 flowchart TB
@@ -165,6 +165,7 @@ resource "oneuptime_monitor" "website" {
 | `request_type` | string | वेबसाइट, API | HTTP मेथड: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` या `PATCH`। सेट न होने पर सर्वर `GET` इस्तेमाल करता है। |
 | `request_headers` | map(string) | वेबसाइट, API | भेजने के हेडर: `{ "Accept" = "application/json" }`। |
 | `request_body` | string | API | अनुरोध का बॉडी, टेक्स्ट के रूप में। |
+| `request_body_format` | string | API | `request_body` कैसे भेजा जाता है: `json`, डिफ़ॉल्ट, किसी भी JSON मान के लिए; `text` ऐसी बॉडी के लिए जो ठीक वैसे ही भेजी जाती है जैसी लिखी गई है, जैसे XML या फ़ॉर्म फ़ील्ड। |
 | `do_not_follow_redirects` | bool | वेबसाइट, API | रीडायरेक्ट का पालन करने के बजाय पहले जवाब पर रुकें। |
 | `allow_self_signed_certificates` | bool | वेबसाइट, API | स्व-हस्ताक्षरित TLS प्रमाणपत्र स्वीकार करें। |
 | `tls_client_certificate` | string | वेबसाइट, API | म्यूचुअल TLS के लिए क्लाइंट प्रमाणपत्र: PEM, या `{{monitorSecrets.name}}` संदर्भ। |
@@ -172,15 +173,16 @@ resource "oneuptime_monitor" "website" {
 | `tls_client_key_passphrase` | string (संवेदनशील) | वेबसाइट, API | निजी कुंजी का पासफ़्रेज़। |
 | `request_timeout_in_ms` | number | प्रोब द्वारा की जाने वाली जाँचें | एक प्रयास कितनी देर ले सकता है, मिलीसेकंड में। प्रोब 60000 से ऊपर के किसी भी मान को घटाकर 60000 कर देता है। |
 | `retry_count` | number | प्रोब द्वारा की जाने वाली जाँचें | पहला प्रयास विफल होने के बाद के पुनःप्रयास: `0` एक बार जाँचता है, `3` अधिकतम चार बार। प्रोब 3 से ऊपर के किसी भी मान को घटाकर 3 कर देता है। |
-| `custom_code` | string | Custom JavaScript Code, Synthetic | वह स्क्रिप्ट जिसे चरण चलाता है। |
+| `custom_code` | string | कस्टम JavaScript कोड, Synthetic | वह स्क्रिप्ट जिसे चरण चलाता है। |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` और `Desktop`। |
 | `browser_types` | list(string) | Synthetic | `Chromium` और `Firefox`। |
 | `retry_count_on_error` | number | Synthetic | स्क्रिप्ट विफल होने पर पुनःप्रयास: `0` इसे एक बार चलाता है। |
+| `do_not_sync_fields` | list(string) | मॉनिटर टेम्पलेट | वे फ़ील्ड जिन्हें टेम्पलेट से बना हर मॉनिटर अपने रूप में रखता है, जब टेम्पलेट अपने चरण उस पर सिंक करता है, जैसे `monitorDestination` या `dnsMonitor.queryName`: वे जो उसका **टेम्पलेट सिंक सेटिंग्स** कार्ड सूचीबद्ध करता है। |
 | `criteria` | list (आवश्यक) | सभी | हर नतीजे को कैसे परखा जाता है: [मानदंड के एट्रिब्यूट](#मानदंड-के-एट्रिब्यूट) देखें। |
 
 ### हर मॉनिटर प्रकार की सेटिंग्स
 
-जिन मॉनिटर प्रकारों में पते से ज़्यादा सेट करना होता है, वे अपनी सेटिंग्स (लॉग क्वेरी, डेटाबेस कनेक्शन, निगरानी करने का क्लस्टर) अपने ख़ुद के एट्रिब्यूट में रखते हैं, `jsonencode()` से लिखे कच्चे JSON के रूप में: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` और `probe_status_monitor`।
+जिन मॉनिटर प्रकारों में पते से ज़्यादा सेट करना होता है, वे अपनी सेटिंग्स (लॉग क्वेरी, डेटाबेस कनेक्शन, निगरानी करने का क्लस्टर) अपने ख़ुद के एट्रिब्यूट में रखते हैं, `jsonencode()` से लिखे कच्चे JSON के रूप में: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` और `probe_status_monitor`।
 
 इनका JSON डैशबोर्ड वाला ही होता है, कुंजियाँ camelCase में। इसके भीतर ID वैसे ही लिखा जाता है जैसे API लिखता है: `{ _type = "ObjectID", value = "..." }`। एक Logs मॉनिटर जो किसी एक सेवा की त्रुटियाँ गिनता है:
 
@@ -237,6 +239,10 @@ resource "oneuptime_monitor" "checkout_errors" {
 | `description` | string | वह विवरण जो डैशबोर्ड दिखाता है। |
 | `filter_condition` | string (आवश्यक) | `All`: हर फ़िल्टर को मेल खाना चाहिए। `Any`: एक काफ़ी है। |
 | `filters` | list (आवश्यक) | शर्तें, कम से कम एक: [फ़िल्टर संदर्भ](#फ़िल्टर-संदर्भ) देखें। |
+| `recovery_filters` | list | `filters` जैसे फ़िल्टर, जिन्हें मानदंड के काम बंद करने से पहले मेल खाना होता है, बजाय इसके कि उसके `filters` के मेल न खाते ही वह बंद हो जाए। |
+| `recovery_filter_condition` | string | `recovery_filters` कैसे जुड़ते हैं: `All` (डिफ़ॉल्ट) या `Any`। |
+| `active_hours` | object | मानदंड को केवल इन `days` (सोमवार `0` है, रविवार `6`) पर `from` से `to` (`"08:00"`) तक आँकें; इनके बाहर उसे बंद किए गए मानदंड की तरह छोड़ दिया जाता है। |
+| `active_hours_timezone` | string | वह समय क्षेत्र जिसमें `active_hours` पढ़े जाते हैं, जैसे `Europe/Oslo`। इसे `active_hours` के साथ सेट करें। |
 | `change_monitor_status` | bool | क्या मेल होने पर मॉनिटर की स्थिति बदलती है। |
 | `monitor_status_id` | string | उस `oneuptime_monitor_status` का ID जिसमें बदलना है। इसे तब सेट करें जब `change_monitor_status` `true` हो। |
 | `create_incidents` | bool | क्या मेल होने पर घटनाएँ खुलती हैं। |
@@ -249,7 +255,7 @@ resource "oneuptime_monitor" "checkout_errors" {
 
 ### घटनाएँ और अलर्ट
 
-`incidents` की कोई प्रविष्टि `title` और `description` (दोनों आवश्यक), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` और `is_private` लेती है। `alerts` की कोई प्रविष्टि यही लेती है, `alert_severity_id` और `auto_resolve_alert` के साथ, और `show_incident_on_status_page` के बिना।
+`incidents` की कोई प्रविष्टि `title` और `description` (दोनों आवश्यक), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` और `is_private` लेती है। `alerts` की कोई प्रविष्टि यही लेती है, `alert_severity_id` और `auto_resolve_alert` के साथ, और `show_incident_on_status_page` व `incident_member_roles` के बिना। `incident_member_roles` मानदंड द्वारा खोली गई हर घटना पर लोगों को कोई भूमिका देता है, जैसे घटना कमांडर: हर व्यक्ति और भूमिका के लिए एक `{ role_id, user_id }`।
 
 यह मानदंड मॉनिटर को offline चिह्नित करता है, ऑन-कॉल नीति को पेज करने वाली एक घटना खोलता है, और साइट वापस आने पर उसे हल कर देता है:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### यह कब रिकवर होता है और कब आँका जाता है
+
+यह मानदंड साइट को केवल ओस्लो के कामकाजी घंटों में, सोमवार से शुक्रवार, आँकता है, और उसे तब तक offline रखता है जब तक वह 10 मिनट तक हर जाँच का जवाब न दे दे:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## फ़िल्टर संदर्भ
 
 किसी फ़िल्टर में `check_on` (क्या देखना है), `filter_type` (कैसे तुलना करनी है) और `value` (किससे तुलना करनी है, स्ट्रिंग के रूप में; `True` और `False` जैसी सही-या-गलत जाँचों के लिए इसे छोड़ दें) होते हैं।
 
-कोई फ़िल्टर आख़िरी जाँच के बजाय समय की एक अवधि को भी परख सकता है: `evaluate_over_time = true` सेट करें, अवधि की लंबाई `evaluate_over_time_minutes` में, और `evaluate_over_time_type` में यह कि अवधि को कैसे पढ़ा जाए: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` या `Any Value`।
+कोई फ़िल्टर आख़िरी जाँच के बजाय समय की एक अवधि को भी परख सकता है: `evaluate_over_time = true` सेट करें, अवधि की लंबाई `evaluate_over_time_minutes` में, और `evaluate_over_time_type` में यह कि अवधि को कैसे पढ़ा जाए: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` या `Previous Check`। `Percentile`, `evaluate_over_time_percentile` के पर्सेंटाइल की तुलना फ़िल्टर के मान से करता है (सेट न होने पर 95)। `Count`, `Percentage` और `Status Changes` हर प्रोब के लिए विंडो की उन जाँचों को गिनते हैं जिन्होंने शर्त पूरी की, उनका प्रतिशत हिस्सा, या वे शर्त पूरी करने और न करने के बीच कितनी बार बदलीं, और उस संख्या की तुलना `evaluate_over_time_count_filter_type` के अनुसार `evaluate_over_time_count_value` से करते हैं (सेट न होने पर `Greater Than` 0)।
 
 `All Values` का मतलब है कि अवधि की हर जाँच ने नियम तोड़ा, इसलिए यह तभी मेल खाता है जब अवधि डेटा से भर चुकी हो: अभी बना मॉनिटर अपनी पहली जाँच पर मेल खाने के बजाय अपनी अवधि भरने का इंतज़ार करता है। इसे मॉनिटर के `monitoring_interval` से कम से कम दोगुनी अवधि दें; नहीं तो अवधि में एक ही जाँच होती है, और "सभी मान" का मतलब वही हो जाता है जो "कोई भी मान" का। `Any Value` जानबूझकर नियम तोड़ने वाली एक जाँच पर मेल खाता है।
 
 `evaluate_over_time_no_data_policy` बताता है कि जब तक अवधि में पर्याप्त डेटा न हो, तब तक फ़िल्टर क्या करता है: `Ignore` (डिफ़ॉल्ट) मेल नहीं खाता, `Trigger` गायब डेटा को विफलता मानता है, जैसे heartbeat करता है, और `Treat As Zero` अवधि की तुलना एक अकेले शून्य के रूप में करता है।
+
+`Previous Check` हर जाँच की तुलना उसी प्रोब की पिछली जाँच से करता है, जो उससे अधिकतम `evaluate_over_time_minutes` पहले हुई हो। मापा गया मान कोई `value` नहीं लेता: `filter_type` उसकी तुलना `evaluate_over_time_change_value` जितना खिसकाए गए पिछले मान से करता है, `Greater Than` के लिए ऊपर और `Less Than` के लिए नीचे, जाँच की अपनी इकाई में `Amount` के रूप में या पिछले मान के `Percentage` के रूप में, जैसा `evaluate_over_time_change_type` कहता है (सेट न होने पर `Amount` 0: कोई भी बढ़त या गिरावट)। सही या गलत होने वाला फ़िल्टर उस जाँच पर मेल खाता है जिसने शर्त पूरी करना शुरू किया। पिछली जाँच न हो तो `evaluate_over_time_no_data_policy` तय करता है।
+
+यह मानदंड तब एक अलर्ट खोलता है जब किसी जाँच में पिछली जाँच से दोगुने से अधिक समय लगता है:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### फ़िल्टर क्या जाँच सकता है
 
@@ -302,7 +380,7 @@ criteria = [
 | वेबसाइट / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | पोर्ट | `Is Online`, `Response Time (in ms)` (डैशबोर्ड का कुल कनेक्शन समय), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL प्रमाणपत्र | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL प्रमाणपत्र | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | आने वाला अनुरोध | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | आने वाला ईमेल | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | सर्वर | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (`disk_path` के साथ), `Server Process Name` |
@@ -402,6 +480,14 @@ monitor_steps = [{
 ## बिना चरणों वाला मॉनिटर
 
 `monitor_steps` वैकल्पिक है, पर इसके बिना बने मॉनिटर के पास नतीजा परखने के लिए कोई मानदंड नहीं होता: प्रोब बिना चरणों वाले मॉनिटर को छोड़ देते हैं, और वह उसी स्थिति में रहता है जिसमें उसने शुरुआत की थी। आपकी state एट्रिब्यूट को खाली रखती है, और प्लान साफ़ रहता है। मैन्युअल मॉनिटर को कभी चरणों की ज़रूरत नहीं होती: उसकी स्थिति आप ख़ुद सेट करते हैं। हर दूसरे प्रकार को कुछ भी जाँचने के लिए कम से कम एक चरण चाहिए।
+
+## apply क्या रखता है
+
+`monitor_steps` बदलने वाला apply पूरे चरण भेजता है, और OneUptime अपने पास रखे चरणों को उनसे बदल देता है। जो सेटिंग आपका कॉन्फ़िगरेशन लिख सकता है और छोड़ देता है, वह हटा दी जाती है, जैसा plan दिखाता है। दो तरह की सेटिंग इसके बजाय वैसे ही रखी जाती हैं जैसे OneUptime उन्हें रखता है, क्योंकि कोई plan उन्हें नहीं दिखा सकता। apply पहले वे चरण पढ़ता है जो OneUptime के पास हैं, और न पढ़ पाए तो कुछ लिखे बिना विफल हो जाता है।
+
+ऐसी सेटिंग जिसके लिए प्रदाता के पास कोई एट्रिब्यूट नहीं है, जैसे `snmpMonitor` जो सेवानिवृत्त SNMP मॉनिटर प्रकार के चरणों में अब भी है, या ऐसी सेटिंग जो किसी नए OneUptime में है और जिसे आपके प्रदाता का संस्करण अभी नहीं जानता, अपने चरण, मानदंड, घटना या अलर्ट पर बनी रहती है। हर एक का मिलान वैसे होता है जैसे OneUptime उनकी ID बनाए रखने के लिए करता है: चरण अपनी स्थिति से, मानदंड अपने नाम से और घटना या अलर्ट अपने शीर्षक से, नहीं तो स्थिति से। जब आपका कॉन्फ़िगरेशन वह चरण, मानदंड, घटना या अलर्ट हटा देता है, तो सेटिंग भी उसके साथ चली जाती है।
+
+जो सेटिंग आप `jsonencode()` से लिखते हैं, जैसे `dns_monitor`, `incident_grouping` या किसी फ़िल्टर के `metric_monitor_options`, उसकी तुलना उसी से होती है जो वह लिखती है। OneUptime उसमें और भी रख सकता है, अपना कोई डिफ़ॉल्ट या डैशबोर्ड में सेट की गई कोई कुंजी: यह बदलाव नहीं है, और apply उसे रखता है। जो कुंजी आप `jsonencode()` से निकाल देते हैं, वह हटा दी जाती है। किसी सूची में, OneUptime के पास जो अधिक है वह आइटम-दर-आइटम रखा जाता है, जब तक सूची में उतने ही आइटम हों जितने OneUptime की सूची में।
 
 ## वायर फ़ॉर्मैट
 

@@ -259,6 +259,22 @@ import FlameGraph, {
   FLAME_GRAPH_INSTRUCTIONS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/FlameGraph";
 import LlmSpanPanel from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/LlmSpanPanel";
+import {
+  LLM_LOG_EVENTS_FAILED,
+  LLM_LOG_EVENTS_LOADING,
+  LLM_LOG_EVENTS_NOT_ALLOWED,
+  LLM_LOG_EVENTS_SOURCE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/LlmConversations/LlmConversationCopy";
+import Log from "../../../Models/AnalyticsModels/Log";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import { LlmLogEventRecord } from "../../../Utils/Telemetry/LlmLogEvents";
+import {
+  GenAiLogEventFixture,
+  StoredGenAiSpan,
+  loadGenAiLogEventFixture,
+  toStoredLogRecords,
+  toStoredSpans,
+} from "../../Helpers/GenAiLogEventFixtures";
 import TraceExplorer from "../../../../App/FeatureSet/Dashboard/src/Components/Traces/TraceExplorer";
 import TraceTimelineMinimap, {
   TRACE_MINIMAP_LABEL,
@@ -301,7 +317,9 @@ import {
   Translator,
   composedValue,
   createTranslator,
+  translatableTerm,
 } from "../../../UI/Utils/TranslateTemplate";
+import { withPlainSpaces } from "../../../Types/NoBreakSpaces";
 
 jest.setTimeout(180000);
 
@@ -586,7 +604,45 @@ const LLM_WORDS: Array<string> = [
   "Completion",
   "message",
   "(no text content)",
+  // A call whose prompt and answer came as GenAI log events.
+  LLM_LOG_EVENTS_LOADING,
+  LLM_LOG_EVENTS_SOURCE,
+  LLM_LOG_EVENTS_NOT_ALLOWED,
+  LLM_LOG_EVENTS_FAILED,
+  "Try again",
 ];
+
+/*
+ * A call of an app instrumented with the OpenTelemetry Java agent: its span
+ * holds no prompt or answer, its log records do (Tests/Fixtures).
+ */
+const LOG_EVENT_SPAN: StoredGenAiSpan = toStoredSpans(
+  loadGenAiLogEventFixture(GenAiLogEventFixture.JavaContent),
+)[0]!;
+
+const LOG_EVENT_LOGS: Array<Log> = toStoredLogRecords(
+  loadGenAiLogEventFixture(GenAiLogEventFixture.JavaContent),
+  { arrivedAtNano: "1794199999000000000" },
+)
+  .filter((record: LlmLogEventRecord): boolean => {
+    return record.spanId === LOG_EVENT_SPAN.spanId;
+  })
+  .map((record: LlmLogEventRecord): Log => {
+    const log: Log = new Log();
+    log.traceId = record.traceId || "";
+    log.spanId = record.spanId || "";
+    log.timeUnixNano = record.timeUnixNano as unknown as number;
+    log.observedTimeUnixNano = record.observedTimeUnixNano as unknown as number;
+    log.attributes = record.attributes as JSONObject;
+    log.body = record.body as string;
+    return log;
+  });
+
+const LOG_EVENT_SPAN_ATTRIBUTES: JSONObject = {
+  "gen_ai.system": "openai",
+  "gen_ai.operation.name": "chat",
+  "gen_ai.request.model": "gpt-4o-mini",
+};
 
 const TRACE_VIEW_WORDS: Array<string> = Array.from(
   new Set<string>([
@@ -799,6 +855,28 @@ const textOf: (element: Element | null) => string = (
   element: Element | null,
 ): string => {
   return (element?.textContent || "").replace(/\s+/g, " ").trim();
+};
+
+/*
+ * What a hover tip (Tooltip) says, word for word: it is drawn only while the
+ * pointer is over its trigger, so this points at the trigger, reads the tip
+ * and moves away again.
+ */
+const hoverTipOf: (trigger: HTMLElement) => Promise<string> = async (
+  trigger: HTMLElement,
+): Promise<string> => {
+  await act(async () => {
+    fireEvent.mouseEnter(trigger);
+  });
+
+  const tip: HTMLElement = await screen.findByRole("tooltip");
+  const text: string = tip.textContent || "";
+
+  await act(async () => {
+    fireEvent.mouseLeave(trigger);
+  });
+
+  return text;
 };
 
 /*
@@ -1367,8 +1445,8 @@ afterEach(() => {
  */
 
 describe("the trace view's words, in the Dashboard's locales", () => {
-  test("every Dashboard language is read: English and the 16 others", () => {
-    expect(LANGUAGES).toHaveLength(17);
+  test("every Dashboard language is read: English and the 17 others", () => {
+    expect(LANGUAGES).toHaveLength(18);
     expect(OTHER_LANGUAGES).toEqual(
       expect.arrayContaining(["de", "ja", "fa", "zh-TW"]),
     );
@@ -1545,7 +1623,10 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
     // Pointing at a block opens its card, each value under its label.
     fireEvent.mouseEnter(block);
     for (const label of ["Service:", "Duration:", "Self Time:"]) {
-      expect(screen.getByText(word(language, label))).toBeInTheDocument();
+      // As a text query reads it: a no-break space is a space there.
+      expect(
+        screen.getByText(word(language, label).replace(/\s+/g, " ")),
+      ).toBeInTheDocument();
     }
 
     // A double-click zooms into the block's subtree, and offers the way back.
@@ -1735,11 +1816,13 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
       expect(textOf(started).startsWith("Started ")).toBe(false);
     }
 
-    // The span whose parent never arrived is counted, and the badge says why.
+    /*
+     * The span whose parent never arrived is counted, and the badge's hover
+     * tip says why.
+     */
     const orphans: HTMLElement = screen.getByTestId("trace-orphans");
     expect(textOf(orphans)).toBe(counted(language, ORPHAN_SPANS, 1));
-    expect(orphans).toHaveAttribute(
-      "title",
+    expect(await hoverTipOf(orphans)).toBe(
       word(
         language,
         "This span names a parent span that was not received, so it is shown at the top level. The sender may have dropped the parent (for example, when its export queue was full), or the parent is still arriving: refresh in a few seconds for a recent trace.",
@@ -1838,7 +1921,10 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
       }),
     );
     expect(summary).toHaveTextContent(
-      sentence(language, "Search: “{{search}}”", { search: "SELECT" }),
+      sentence(language, "Search: “{{search}}”", { search: "SELECT" }).replace(
+        /\s+/g,
+        " ",
+      ),
     );
     expect(
       within(summary).getByRole("button", {
@@ -1887,10 +1973,15 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
     const pathSummary: HTMLElement = screen.getByTestId(
       "trace-critical-path-summary",
     );
-    expect(pathSummary).toHaveTextContent(word(language, "Critical path:"));
+    // As the page's text reads it: a no-break space is a space there.
+    const pathLabel: string = word(language, "Critical path:").replace(
+      /\s+/g,
+      " ",
+    );
+    expect(pathSummary).toHaveTextContent(pathLabel);
     const pathLength: number = Number(
       (textOf(pathSummary)
-        .replace(word(language, "Critical path:"), "")
+        .replace(pathLabel, "")
         .match(/[\d٠-٩۰-۹]+/) || ["0"])[0]
         .replace(/[٠-٩]/g, (digit: string): string => {
           return String(digit.charCodeAt(0) - 0x0660);
@@ -1901,11 +1992,9 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
     );
     expect(pathLength).toBeGreaterThan(0);
     expect(textOf(pathSummary)).toBe(
-      `${word(language, "Critical path:")} ${counted(
-        language,
-        CRITICAL_PATH_SUMMARY,
-        pathLength,
-      )}`,
+      `${pathLabel} ${counted(language, CRITICAL_PATH_SUMMARY, pathLength)}`
+        .replace(/\s+/g, " ")
+        .trim(),
     );
   });
 
@@ -1954,10 +2043,13 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
 
     // When it starts, the offset where the language puts it.
     const starts: Element = Array.from(timing.querySelectorAll("dd"))[2]!;
+    // textOf reads every space as a plain one, the held "150 ms" too.
     expect(textOf(starts)).toBe(
-      sentence(language, "{{offset}} into the trace", {
-        offset: `+${formatDurationNano(150 * MS)}`,
-      }),
+      withPlainSpaces(
+        sentence(language, "{{offset}} into the trace", {
+          offset: `+${formatDurationNano(150 * MS)}`,
+        }),
+      ),
     );
     expect(
       within(timing).getByTitle(
@@ -2034,16 +2126,19 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
     expect(events[0]).toHaveTextContent(counted(language, ATTRIBUTE_COUNT, 1));
     expect(events[0]).toHaveTextContent(word(language, "Event attributes"));
     expect(
+      // getByTitle reads a title's spaces as plain ones.
       within(events[0]!).getByTitle(
-        sentence(language, "{{offset}} from the start of the trace", {
-          offset: `+${formatDurationNano(170 * MS)}`,
-        }),
+        withPlainSpaces(
+          sentence(language, "{{offset}} from the start of the trace", {
+            offset: `+${formatDurationNano(170 * MS)}`,
+          }),
+        ),
       ),
-    ).toHaveTextContent(`+${formatDurationNano(20 * MS)}`);
+    ).toHaveTextContent(withPlainSpaces(`+${formatDurationNano(20 * MS)}`));
     expect(events[1]).toHaveTextContent(
       sentence(language, "Exception: {{name}}", {
         name: "could not serialize access",
-      }),
+      }).replace(/\s+/g, " "),
     );
 
     // Logs: none were written in this span, and it ran in no pod.
@@ -2431,7 +2526,7 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
       word(
         language,
         "Large traces load in batches; totals above cover the loaded spans.",
-      ),
+      ).replace(/\s+/g, " "),
     );
     expect(textOf(screen.getByTestId("trace-load-next"))).toBe(
       counted(language, LOAD_MORE, 500),
@@ -2502,7 +2597,18 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
       "Top P",
       "Finish reason",
     ]) {
-      expect(screen.getByText(`${word(language, label)}:`)).toBeInTheDocument();
+      /*
+       * The label and its colon as one key, the language's colon (#8290):
+       * French sets it apart with a no-break space, which getByText reads
+       * as a space.
+       */
+      expect(
+        screen.getByText(
+          sentence(language, "{{label}}:", {
+            label: translatableTerm(label),
+          }).replace(/\s+/g, " "),
+        ),
+      ).toBeInTheDocument();
     }
     expect(
       screen.getByText(word(language, "not reported by SDK")),
@@ -2515,6 +2621,70 @@ describe.each(LANGUAGES)("the trace view in %s", (language: string) => {
     ).toBeInTheDocument();
     // The role the call recorded, as written.
     expect(screen.getByText("assistant")).toBeInTheDocument();
+  });
+
+  test("the LLM call panel says where a prompt and answer sent as log events came from, or why they are not shown", async () => {
+    const renderLogEventPanel: () => void = (): void => {
+      render(
+        inLanguage(
+          language,
+          <LlmSpanPanel
+            attributes={LOG_EVENT_SPAN_ATTRIBUTES}
+            traceId={LOG_EVENT_SPAN.traceId}
+            spanId={LOG_EVENT_SPAN.spanId}
+            startTimeUnixNano={LOG_EVENT_SPAN.startTimeUnixNano}
+            endTimeUnixNano={LOG_EVENT_SPAN.endTimeUnixNano}
+          />,
+        ),
+      );
+    };
+
+    // Read: the messages, and where they came from.
+    getListMock.mockImplementation(async (args: ListArgs) => {
+      expect(args.modelType).toBe(Log);
+      return {
+        data: LOG_EVENT_LOGS,
+        count: LOG_EVENT_LOGS.length,
+        skip: 0,
+        limit: LOG_EVENT_LOGS.length,
+      };
+    });
+    renderLogEventPanel();
+
+    expect(screen.getByTestId("llm-span-log-events-loading")).toHaveTextContent(
+      word(language, LLM_LOG_EVENTS_LOADING),
+    );
+    expect(
+      await screen.findByTestId("llm-span-log-events-source"),
+    ).toHaveTextContent(word(language, LLM_LOG_EVENTS_SOURCE));
+    expect(screen.getByText("Say this is a test.")).toBeInTheDocument();
+    cleanup();
+
+    // Refused: why they are not shown.
+    getListMock.mockImplementation(async () => {
+      throw new HTTPErrorResponse(403, {}, {});
+    });
+    renderLogEventPanel();
+
+    expect(
+      await screen.findByTestId("llm-span-log-events-note"),
+    ).toHaveTextContent(
+      word(language, LLM_LOG_EVENTS_NOT_ALLOWED).replace(/\s+/g, " "),
+    );
+    cleanup();
+
+    // Failed: says so, with a way to try again.
+    getListMock.mockImplementation(async () => {
+      throw new Error("Network Error");
+    });
+    renderLogEventPanel();
+
+    expect(
+      await screen.findByTestId("llm-span-log-events-note"),
+    ).toHaveTextContent(word(language, LLM_LOG_EVENTS_FAILED));
+    expect(screen.getByTestId("llm-span-log-events-retry")).toHaveTextContent(
+      word(language, "Try again"),
+    );
   });
 });
 

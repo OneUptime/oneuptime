@@ -1,3 +1,5 @@
+import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "../../../Types/Accounts/MoreWaysToSignIn";
+import { REMEMBERED_SSO_PROVIDER_KEY } from "../../../Types/Accounts/RememberedSsoProvider";
 import { COOKIE_CONSENT_STORAGE_KEY } from "../../../Types/Analytics/CookieConsent";
 import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "../../../Types/Dashboard/DashboardLanguage";
 import { DASHBOARD_VISITOR_THEME_STORAGE_KEY } from "../../../Types/Dashboard/DashboardTheme";
@@ -80,18 +82,25 @@ describe("every key on the list is the key its page reads", () => {
   });
 
   test("the docs' own theme switch", () => {
-    expect(featureSet("Docs", "Views", "Partials", "Head.ejs")).toContain(
-      `window.localStorage.getItem('${DOCS_THEME_STORAGE_KEY}')`,
-    );
+    const head: string = featureSet("Docs", "Views", "Partials", "Head.ejs");
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(`var LEGACY_KEY = '${DOCS_THEME_STORAGE_KEY}';`);
     expect(featureSet("Docs", "Views", "Partials", "Scripts.ejs")).toContain(
-      `window.localStorage.setItem('${DOCS_THEME_STORAGE_KEY}'`,
+      "window.localStorage.setItem(storageKey, nextTheme);",
     );
   });
 
   test("the API reference's own theme switch", () => {
-    expect(
-      featureSet("APIReference", "views", "partials", "head.ejs"),
-    ).toContain(`var STORAGE_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`);
+    const head: string = featureSet(
+      "APIReference",
+      "views",
+      "partials",
+      "head.ejs",
+    );
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(
+      `var LEGACY_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`,
+    );
   });
 
   test("the answer on the cookie banner, where it is given and where it is read", () => {
@@ -100,6 +109,44 @@ describe("every key on the list is the key its page reads", () => {
     ).toContain(`var STORAGE_KEY = '${COOKIE_CONSENT_STORAGE_KEY}';`);
     expect(read("Home", "Views", "cookie-banner.ejs")).toContain(
       `localStorage.setItem('${COOKIE_CONSENT_STORAGE_KEY}'`,
+    );
+  });
+
+  test("the sign-in page's More ways to sign in: the fold reads and writes the key on the list", () => {
+    const fold: string = featureSet(
+      "Accounts",
+      "src",
+      "Components",
+      "MoreWaysToSignIn",
+      "MoreWaysToSignIn.tsx",
+    );
+
+    expect(fold).toContain(
+      'import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "Common/Types/Accounts/MoreWaysToSignIn";',
+    );
+    expect(fold).toContain("LocalStorage.getItem(");
+    expect(fold).toContain(
+      "LocalStorage.setItem(MORE_WAYS_TO_SIGN_IN_OPEN_KEY",
+    );
+  });
+
+  test("the SSO provider this browser last signed in with: the Accounts app reads, writes and forgets the key on the list", () => {
+    const remembered: string = featureSet(
+      "Accounts",
+      "src",
+      "Utils",
+      "RememberedSsoProvider.ts",
+    );
+
+    expect(remembered).toContain("REMEMBERED_SSO_PROVIDER_KEY");
+    expect(remembered).toContain(
+      "localStorage.getItem(REMEMBERED_SSO_PROVIDER_KEY)",
+    );
+    expect(remembered).toContain(
+      "localStorage.setItem(REMEMBERED_SSO_PROVIDER_KEY",
+    );
+    expect(remembered).toContain(
+      "localStorage.removeItem(REMEMBERED_SSO_PROVIDER_KEY)",
     );
   });
 });
@@ -117,6 +164,8 @@ describe("what the list may hold", () => {
         DOCS_THEME_STORAGE_KEY,
         API_REFERENCE_THEME_STORAGE_KEY,
         COOKIE_CONSENT_STORAGE_KEY,
+        MORE_WAYS_TO_SIGN_IN_OPEN_KEY,
+        REMEMBERED_SSO_PROVIDER_KEY,
       ].sort(),
     );
   });

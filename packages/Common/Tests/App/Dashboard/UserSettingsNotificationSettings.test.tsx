@@ -12,6 +12,7 @@ import NotificationSettings, {
   getShownChannelKeys,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
 import Route from "../../../Types/API/Route";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -33,6 +34,10 @@ import {
 } from "../../Helpers/SecurityCaseValues";
 import { stubDashboardSecurityCaseValues } from "./SecurityCaseValuesStub";
 import { stubDashboardCustomNotificationChannels } from "./CustomNotificationChannelsStub";
+import {
+  resetNotificationChannelReadiness,
+  stubNotificationChannelReadiness,
+} from "./NotificationChannelReadinessStub";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 
 /*
@@ -47,6 +52,11 @@ import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
  * that the move did not strand anybody: the matrix reads and writes the
  * signed-in member's own rows, and the page says out loud where the volume
  * controls went.
+ *
+ * Every channel can reach the person here (NotificationChannelReadinessStub
+ * left alone), so every column is offered as before;
+ * NotificationSettingsEasierToUse.test.tsx has the channels that cannot, the
+ * "All events" switches, the tabs' summaries and "Saved".
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -66,6 +76,7 @@ describe("user settings > notification settings", () => {
      * ModelAPI.getList, whose calls these tests read as the matrix's own.
      */
     window.localStorage.clear();
+    window.history.replaceState({}, "", "/");
     ConnectedWorkspaces.reset();
     ConnectedWorkspaces.setFetcher(async (): Promise<Array<WorkspaceType>> => {
       return [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams];
@@ -95,6 +106,8 @@ describe("user settings > notification settings", () => {
      * column (NotificationSettingsCustomChannels.test.tsx has the column).
      */
     stubDashboardCustomNotificationChannels();
+    // Every channel has a verified method: every column is offered.
+    stubNotificationChannelReadiness();
     jest
       .spyOn(ModelAPI, "getCommonHeaders")
       .mockReturnValue({ tenantid: PROJECT_ID.toString() });
@@ -109,6 +122,13 @@ describe("user settings > notification settings", () => {
       .spyOn(ModelAPI, "getList")
       .mockImplementation(
         async (data: Parameters<typeof ModelAPI.getList>[0]): Promise<any> => {
+          if (data.modelType === UserOnCallShiftReminder) {
+            return {
+              data: [],
+              count: 0,
+            };
+          }
+
           const query: Query<UserNotificationSetting> = data.query;
           const eventTypes: Array<string> = (query.eventType as Includes)
             .values as Array<string>;
@@ -135,6 +155,7 @@ describe("user settings > notification settings", () => {
     jest.restoreAllMocks();
     ConnectedWorkspaces.setFetcher(null);
     ConnectedWorkspaces.reset();
+    resetNotificationChannelReadiness();
   });
 
   function renderPage(): void {
@@ -159,20 +180,26 @@ describe("user settings > notification settings", () => {
    * two controls that actually reduce the VOLUME are no longer on it. Without
    * this line the matrix reads as the whole story, and the only remedy on
    * offer is switching twenty-one events off by hand.
+   *
+   * It is the page's first line now (#8887): what the page is for, then the
+   * two pages it is mistaken for - How to Reach Me for on-call pages, Email
+   * Preferences for how much email - each a link.
    */
   describe("the pointer to Email Preferences", () => {
-    test("names what this page does not do, and links to the page that does", async () => {
+    test("says what this page does, and links to the page that sets how much email", async () => {
       renderPage();
       await findEventRow("Incident created");
 
-      expect(
-        screen.getByText(
-          "These switches decide which notifications reach you, not how much email they add up to.",
-        ),
-      ).toBeVisible();
+      const intro: HTMLElement = screen.getByTestId(
+        "notification-settings-intro",
+      );
 
-      const link: HTMLElement = screen.getByRole("link", {
-        name: "Reduce routine emails or change email rollup in Email Preferences",
+      expect(intro).toHaveTextContent(
+        "Choose which updates reach you, and on which channels. On-call pages follow How to Reach Me, and Email Preferences sets how much email you get.",
+      );
+
+      const link: HTMLElement = within(intro).getByRole("link", {
+        name: "Email Preferences",
       });
 
       expect(link).toHaveAttribute(
@@ -181,18 +208,58 @@ describe("user settings > notification settings", () => {
       );
     });
 
-    test("the link carries the real project id, not the :projectId template", async () => {
+    test("and to How to Reach Me, where on-call pages are set, and to its docs", async () => {
       renderPage();
       await findEventRow("Incident created");
 
-      const href: string = screen
-        .getByRole("link", {
-          name: "Reduce routine emails or change email rollup in Email Preferences",
-        })
-        .getAttribute("href")!;
+      const intro: HTMLElement = screen.getByTestId(
+        "notification-settings-intro",
+      );
 
-      expect(href).not.toContain(":projectId");
-      expect(href).toContain(PROJECT_ID.toString());
+      expect(
+        within(intro).getByRole("link", { name: "How to Reach Me" }),
+      ).toHaveAttribute(
+        "href",
+        `/dashboard/${PROJECT_ID.toString()}/user-settings/on-call-rules`,
+      );
+      expect(
+        within(intro).getByTestId("notification-settings-intro-learn-more"),
+      ).toHaveAttribute(
+        "href",
+        expect.stringContaining("/notifications/notification-settings"),
+      );
+    });
+
+    test("the links carry the real project id, not the :projectId template", async () => {
+      renderPage();
+      await findEventRow("Incident created");
+
+      for (const name of ["Email Preferences", "How to Reach Me"]) {
+        const href: string = within(
+          screen.getByTestId("notification-settings-intro"),
+        )
+          .getByRole("link", { name })
+          .getAttribute("href")!;
+
+        expect(href).not.toContain(":projectId");
+        expect(href).toContain(PROJECT_ID.toString());
+      }
+    });
+
+    test("the grey box that said what the switches do not do is gone", async () => {
+      renderPage();
+      await findEventRow("Incident created");
+
+      expect(
+        screen.queryByText(
+          "These switches decide which notifications reach you, not how much email they add up to.",
+        ),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          "Click any channel to switch it on or off. Changes save automatically.",
+        ),
+      ).not.toBeInTheDocument();
     });
 
     /*
@@ -238,11 +305,14 @@ describe("user settings > notification settings", () => {
           await screen.findByText("Added as AI agent owner");
         }
       }
-      const eventReads: Array<any> = getList.mock.calls.map(
+      const allReads: Array<any> = getList.mock.calls.map(
         (call: Array<any>): any => {
           return call[0];
         },
       );
+      const eventReads: Array<any> = allReads.filter((call: any): boolean => {
+        return call.modelType === UserNotificationSetting;
+      });
       const queriedTypes: Array<string> = eventReads.flatMap(
         (call: any): Array<string> => {
           return call.query.eventType.values;
@@ -251,7 +321,7 @@ describe("user settings > notification settings", () => {
       expect(queriedTypes.sort()).toEqual(
         Object.values(NotificationSettingEventType).sort(),
       );
-      for (const call of eventReads) {
+      for (const call of allReads) {
         expect(call.query.projectId).toEqual(PROJECT_ID);
         expect(call.query.userId).toEqual(USER_ID);
       }
@@ -273,9 +343,7 @@ describe("user settings > notification settings", () => {
 
       expect(await screen.findByText("Incoming Call Policies")).toBeVisible();
       expect(
-        screen.getByText(
-          "Notify me about calls to incoming call policies I own.",
-        ),
+        screen.getByText("Notify me about incoming call policies I own."),
       ).toBeVisible();
 
       const row: HTMLElement = await findEventRow("Missed call");
@@ -286,7 +354,7 @@ describe("user settings > notification settings", () => {
       ).toBeVisible();
 
       const emailSwitch: HTMLElement = within(row).getByRole("switch", {
-        name: /^Email:/,
+        name: /^Email for /,
       });
       expect(emailSwitch).toHaveAttribute("aria-checked", "true");
 
@@ -306,6 +374,195 @@ describe("user settings > notification settings", () => {
       expect(updateById.mock.calls[0][0].id).toEqual(missedCallRow!.id);
       expect(updateById.mock.calls[0][0].data).toEqual({ alertByEmail: false });
     });
+
+    /*
+     * #9700: being made an owner of a service or a piece of infrastructure
+     * is one row of its own card on the Monitoring tab, and of a dashboard,
+     * a workflow or a runbook one row each on another, each toggling its own
+     * setting alone. #9758: a Runner's beside the runbook's, and a monitor
+     * group's on the Monitors card.
+     */
+    test.each([
+      {
+        card: "Services and Infrastructure",
+        cardDescription:
+          "Notify me about the services and infrastructure I own.",
+        label: "Added as service or infrastructure owner",
+        description:
+          "You are added as an owner of a service, a RUM application, a host, a cluster, a database, a queue, a cloud resource or other infrastructure.",
+        eventType:
+          NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Added as dashboard owner",
+        description: "You are added as an owner of a dashboard.",
+        eventType:
+          NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Added as workflow owner",
+        description: "You are added as an owner of a workflow.",
+        eventType:
+          NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Added as runbook owner",
+        description: "You are added as an owner of a runbook.",
+        eventType:
+          NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Dashboards & Automation",
+        cardDescription:
+          "Notify me about dashboards, workflows, runbooks and Runners I own.",
+        label: "Added as Runner owner",
+        description:
+          "You are added as an owner of a Runner, which runs runbook steps and AI code fixes.",
+        eventType:
+          NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Monitors",
+        cardDescription: "Notify me about monitors I own.",
+        label: "Added as monitor group owner",
+        description: "You are added as an owner of a monitor group.",
+        eventType:
+          NotificationSettingEventType.SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION,
+      },
+      // #9977: told once for each major release of OneUptime a probe falls behind.
+      {
+        card: "Probes",
+        cardDescription: "Notify me about custom probes I own.",
+        label: "Probe a major release behind",
+        description:
+          "A custom probe you own runs a release a major release or more older than OneUptime. Sent once for each major release, with what the probe misses until it is updated.",
+        eventType:
+          NotificationSettingEventType.SEND_PROBE_MAJOR_RELEASE_BEHIND_OWNER_NOTIFICATION,
+      },
+    ])(
+      "the Monitoring tab has $label on the $card card, which toggles alone",
+      async (owned: {
+        card: string;
+        cardDescription: string;
+        label: string;
+        description: string;
+        eventType: NotificationSettingEventType;
+      }) => {
+        const updateById: jest.SpyInstance = jest
+          .spyOn(ModelAPI, "updateById")
+          .mockResolvedValue({} as any);
+
+        renderPage();
+        await findEventRow("Assigned to an incident");
+        fireEvent.click(screen.getByRole("tab", { name: "Monitoring" }));
+
+        expect(await screen.findByText(owned.card)).toBeVisible();
+        expect(screen.getByText(owned.cardDescription)).toBeVisible();
+
+        const row: HTMLElement = await findEventRow(owned.label);
+        expect(within(row).getByText(owned.description)).toBeVisible();
+
+        fireEvent.click(
+          within(row).getByRole("switch", { name: /^Email for / }),
+        );
+
+        await waitFor(() => {
+          expect(updateById).toHaveBeenCalledTimes(1);
+        });
+        const ownedRow: UserNotificationSetting | undefined = rows.find(
+          (setting: UserNotificationSetting): boolean => {
+            return setting.eventType === owned.eventType;
+          },
+        );
+        expect(updateById.mock.calls[0][0].id).toEqual(ownedRow!.id);
+        expect(updateById.mock.calls[0][0].data).toEqual({
+          alertByEmail: false,
+        });
+      },
+    );
+
+    /*
+     * #9700: being made an owner of an on-call policy or schedule is a card
+     * of its own on the On-Call tab, apart from the person's own shifts, and
+     * of an incoming call policy a row beside Missed call.
+     */
+    test.each([
+      {
+        card: "On-Call Policies and Schedules",
+        cardDescription:
+          "Notify me about on-call policies and schedules I own.",
+        label: "Added as on-call policy owner",
+        description: "You are added as an owner of an on-call policy.",
+        eventType:
+          NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "On-Call Policies and Schedules",
+        cardDescription:
+          "Notify me about on-call policies and schedules I own.",
+        label: "Added as on-call schedule owner",
+        description: "You are added as an owner of an on-call schedule.",
+        eventType:
+          NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION,
+      },
+      {
+        card: "Incoming Call Policies",
+        cardDescription: "Notify me about incoming call policies I own.",
+        label: "Added as incoming call policy owner",
+        description: "You are added as an owner of an incoming call policy.",
+        eventType:
+          NotificationSettingEventType.SEND_INCOMING_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+      },
+    ])(
+      "the On-Call tab has $label on the $card card, which toggles alone",
+      async (owned: {
+        card: string;
+        cardDescription: string;
+        label: string;
+        description: string;
+        eventType: NotificationSettingEventType;
+      }) => {
+        const updateById: jest.SpyInstance = jest
+          .spyOn(ModelAPI, "updateById")
+          .mockResolvedValue({} as any);
+
+        renderPage();
+        await findEventRow("Assigned to an incident");
+        fireEvent.click(screen.getByRole("tab", { name: "On-Call" }));
+
+        expect(await screen.findByText(owned.card)).toBeVisible();
+        expect(screen.getByText(owned.cardDescription)).toBeVisible();
+
+        const row: HTMLElement = await findEventRow(owned.label);
+        expect(within(row).getByText(owned.description)).toBeVisible();
+
+        fireEvent.click(
+          within(row).getByRole("switch", { name: /^Email for / }),
+        );
+
+        await waitFor(() => {
+          expect(updateById).toHaveBeenCalledTimes(1);
+        });
+        const ownedRow: UserNotificationSetting | undefined = rows.find(
+          (setting: UserNotificationSetting): boolean => {
+            return setting.eventType === owned.eventType;
+          },
+        );
+        expect(updateById.mock.calls[0][0].id).toEqual(ownedRow!.id);
+        expect(updateById.mock.calls[0][0].data).toEqual({
+          alertByEmail: false,
+        });
+      },
+    );
 
     /*
      * An exception assigned to the member, or to a team they are on, is told
@@ -335,7 +592,7 @@ describe("user settings > notification settings", () => {
         ),
       ).toBeVisible();
 
-      fireEvent.click(within(row).getByRole("switch", { name: /^Email:/ }));
+      fireEvent.click(within(row).getByRole("switch", { name: /^Email for / }));
 
       await waitFor(() => {
         expect(updateById).toHaveBeenCalledTimes(1);
@@ -392,7 +649,7 @@ describe("user settings > notification settings", () => {
 
       fireEvent.click(
         within(row).getByRole("switch", {
-          name: /^SMS:/,
+          name: /^SMS for /,
         }),
       );
 
@@ -434,7 +691,7 @@ describe("user settings > notification settings", () => {
       renderPage();
       const row: HTMLElement = await findEventRow("Incident note posted");
       const emailSwitch: HTMLElement = within(row).getByRole("switch", {
-        name: /^Email:/,
+        name: /^Email for /,
       });
 
       expect(emailSwitch).toHaveAttribute("aria-checked", "true");
@@ -451,14 +708,14 @@ describe("user settings > notification settings", () => {
         expect(
           within(
             screen.getByText("Incident note posted").closest("tr")!,
-          ).getByRole("switch", { name: /^Email:/ }),
+          ).getByRole("switch", { name: /^Email for / }),
         ).toHaveAttribute("aria-checked", "false");
       });
       /* The other channel on the same row is untouched. */
       expect(
         within(
           screen.getByText("Incident note posted").closest("tr")!,
-        ).getByRole("switch", { name: /^SMS:/ }),
+        ).getByRole("switch", { name: /^SMS for / }),
       ).toHaveAttribute("aria-checked", "true");
     });
 
@@ -469,7 +726,7 @@ describe("user settings > notification settings", () => {
 
       renderPage();
       const row: HTMLElement = await findEventRow("Incident note posted");
-      fireEvent.click(within(row).getByRole("switch", { name: /^Email:/ }));
+      fireEvent.click(within(row).getByRole("switch", { name: /^Email for / }));
 
       expect(
         await screen.findByText("Preference could not be saved"),
@@ -478,7 +735,7 @@ describe("user settings > notification settings", () => {
         expect(
           within(
             screen.getByText("Incident note posted").closest("tr")!,
-          ).getByRole("switch", { name: /^Email:/ }),
+          ).getByRole("switch", { name: /^Email for / }),
         ).toHaveAttribute("aria-checked", "true");
       });
     });
@@ -500,7 +757,7 @@ describe("user settings > notification settings", () => {
       ]) {
         expect(
           within(row).getByRole("switch", {
-            name: new RegExp(`^${channel}:`),
+            name: new RegExp(`^${channel} for `),
           }),
         ).toBeInTheDocument();
       }
@@ -537,6 +794,12 @@ describe("user settings > notification settings", () => {
       expect(headers).not.toContain("Teams");
     });
 
+    /*
+     * A switch's name is its channel and its event; whether it is on is
+     * the switch's own state (aria-checked), which a screen reader says
+     * after the name, so the name no longer repeats it ("On. Click to
+     * disable." read as "On. Click to disable, switch, on").
+     */
     test("its switches say Microsoft Teams, on and off, so a screen reader names the product", async () => {
       const created: UserNotificationSetting | undefined = rows.find(
         (row: UserNotificationSetting): boolean => {
@@ -552,12 +815,12 @@ describe("user settings > notification settings", () => {
 
       expect(
         within(await findEventRow("Incident created")).getByRole("switch", {
-          name: "Microsoft Teams: On. Click to disable.",
+          name: "Microsoft Teams for Incident created",
         }),
       ).toHaveAttribute("aria-checked", "true");
       expect(
         within(await findEventRow("Incident note posted")).getByRole("switch", {
-          name: "Microsoft Teams: Off. Click to enable.",
+          name: "Microsoft Teams for Incident note posted",
         }),
       ).toHaveAttribute("aria-checked", "false");
     });
@@ -570,7 +833,7 @@ describe("user settings > notification settings", () => {
       renderPage();
       const row: HTMLElement = await findEventRow("Incident note posted");
       fireEvent.click(
-        within(row).getByRole("switch", { name: /^Microsoft Teams:/ }),
+        within(row).getByRole("switch", { name: /^Microsoft Teams for / }),
       );
 
       await waitFor(() => {
@@ -622,11 +885,13 @@ describe("user settings > notification settings", () => {
         const row: HTMLElement = await findEventRow("Incident created");
 
         expect(
-          within(row).getByRole("switch", { name: new RegExp(`^${shown}:`) }),
+          within(row).getByRole("switch", {
+            name: new RegExp(`^${shown} for `),
+          }),
         ).toBeInTheDocument();
         expect(
           within(row).queryByRole("switch", {
-            name: new RegExp(`^${hidden}:`),
+            name: new RegExp(`^${hidden} for `),
           }),
         ).not.toBeInTheDocument();
         expect(
@@ -649,10 +914,10 @@ describe("user settings > notification settings", () => {
 
       expect(within(row).getAllByRole("switch")).toHaveLength(7);
       expect(
-        within(row).queryByRole("switch", { name: /^Slack:/ }),
+        within(row).queryByRole("switch", { name: /^Slack for / }),
       ).not.toBeInTheDocument();
       expect(
-        within(row).queryByRole("switch", { name: /^Microsoft Teams:/ }),
+        within(row).queryByRole("switch", { name: /^Microsoft Teams for / }),
       ).not.toBeInTheDocument();
     });
 
@@ -668,7 +933,7 @@ describe("user settings > notification settings", () => {
 
       expect(within(row).getAllByRole("switch")).toHaveLength(10);
       expect(
-        within(row).getByRole("switch", { name: /^Mattermost:/ }),
+        within(row).getByRole("switch", { name: /^Mattermost for / }),
       ).toBeInTheDocument();
     });
 
@@ -682,7 +947,7 @@ describe("user settings > notification settings", () => {
       await waitFor(() => {
         expect(getList).toHaveBeenCalled();
       });
-      expect(screen.getAllByTestId("component-loader").length).toBeGreaterThan(
+      expect(screen.getAllByTestId("detail-skeleton").length).toBeGreaterThan(
         0,
       );
       expect(screen.queryAllByRole("switch")).toHaveLength(0);
@@ -703,7 +968,7 @@ describe("user settings > notification settings", () => {
 
       renderPage();
       const row: HTMLElement = await findEventRow("Incident note posted");
-      fireEvent.click(within(row).getByRole("switch", { name: /^Email:/ }));
+      fireEvent.click(within(row).getByRole("switch", { name: /^Email for / }));
 
       await waitFor(() => {
         expect(updateById).toHaveBeenCalledTimes(1);
@@ -779,7 +1044,7 @@ describe("user settings > notification settings", () => {
       const row: HTMLElement = await findEventRow("Incident created");
       /* No rows exist for the other project, so every cell reads as off. */
       expect(
-        within(row).getByRole("switch", { name: /^Email:/ }),
+        within(row).getByRole("switch", { name: /^Email for / }),
       ).toHaveAttribute("aria-checked", "false");
       expect(getList.mock.calls.length).toBeGreaterThan(0);
       for (const call of getList.mock.calls) {
@@ -811,6 +1076,10 @@ describe("user settings > notification settings", () => {
       })!;
     }
 
+    /*
+     * Every channel but WhatsApp, which has no approved template for a
+     * security case and offers no switch for one (#9715).
+     */
     test("lists the three security case events, each with its switches", async () => {
       await openSecurityTab();
 
@@ -820,25 +1089,57 @@ describe("user settings > notification settings", () => {
         "Playbook step waiting for my approval",
       ]) {
         const row: HTMLElement = await findEventRow(label);
-        expect(within(row).getAllByRole("switch")).toHaveLength(9);
+        expect(within(row).getAllByRole("switch")).toHaveLength(8);
+        expect(
+          within(row).queryByRole("switch", { name: /^WhatsApp for / }),
+        ).not.toBeInTheDocument();
       }
     });
+
+    /*
+     * The picker is the shared Dropdown (#9194): its combobox is react-select's
+     * input, the choice it shows is its single value, and its choices are
+     * the options of the menu it opens, drawn over the page.
+     */
+    function pickerIn(row: HTMLElement): HTMLElement {
+      return within(row).getByRole("combobox");
+    }
+
+    function shownPriority(row: HTMLElement): string | null {
+      return row.querySelector(".ou-select__single-value")?.textContent || null;
+    }
+
+    function openPicker(row: HTMLElement): void {
+      fireEvent.keyDown(pickerIn(row), { key: "ArrowDown", code: "ArrowDown" });
+    }
+
+    async function listedPriorities(row: HTMLElement): Promise<Array<string>> {
+      openPicker(row);
+      const options: Array<HTMLElement> = await screen.findAllByRole("option");
+      const names: Array<string> = options.map(
+        (option: HTMLElement): string => {
+          return option.textContent || "";
+        },
+      );
+      fireEvent.keyDown(pickerIn(row), { key: "Escape", code: "Escape" });
+      return names;
+    }
+
+    async function choosePriority(
+      row: HTMLElement,
+      name: string,
+    ): Promise<void> {
+      openPicker(row);
+      fireEvent.click(await screen.findByRole("option", { name }));
+    }
 
     test("only New security case asks for a priority, and it reads High and above until chosen", async () => {
       await openSecurityTab();
 
-      const select: HTMLSelectElement = within(
-        await findEventRow("New security case"),
-      ).getByRole("combobox") as HTMLSelectElement;
+      const row: HTMLElement = await findEventRow("New security case");
 
-      expect(select.value).toBe(
-        TEST_PRIORITY_IDS[SecurityCasePriorityLevel.High],
-      );
-      expect(
-        Array.from(select.options).map((option: HTMLOptionElement) => {
-          return option.textContent;
-        }),
-      ).toEqual([
+      expect(shownPriority(row)).toBe("High and above");
+      expect(await listedPriorities(row)).toEqual([
         "Critical only",
         "High and above",
         "Medium and above",
@@ -852,6 +1153,19 @@ describe("user settings > notification settings", () => {
       ).not.toBeInTheDocument();
     });
 
+    test("the picker is the shared Dropdown, named by the words beside it", async () => {
+      await openSecurityTab();
+
+      const row: HTMLElement = await findEventRow("New security case");
+
+      // No hand-drawn select of its own: the shared Dropdown's control.
+      expect(row.querySelector("select")).toBeNull();
+      expect(row.querySelector(".ou-select__control")).not.toBeNull();
+      expect(pickerIn(row)).toHaveAccessibleName("Notify me about");
+      // A priority always notifies: nothing to clear it to.
+      expect(row.querySelector(".ou-select__clear-indicator")).toBeNull();
+    });
+
     test("shows the priority the member chose", async () => {
       openedRow().minimumSecurityCasePriorityId = testPriorityId(
         SecurityCasePriorityLevel.Critical,
@@ -859,13 +1173,9 @@ describe("user settings > notification settings", () => {
 
       await openSecurityTab();
 
-      expect(
-        (
-          within(await findEventRow("New security case")).getByRole(
-            "combobox",
-          ) as HTMLSelectElement
-        ).value,
-      ).toBe(TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Critical]);
+      expect(shownPriority(await findEventRow("New security case"))).toBe(
+        "Critical only",
+      );
     });
 
     test("offers the project's own priorities by their names, an archived one only to whoever chose it", async () => {
@@ -883,15 +1193,10 @@ describe("user settings > notification settings", () => {
 
       await openSecurityTab();
 
-      const select: HTMLSelectElement = (await within(
-        await findEventRow("New security case"),
-      ).findByRole("combobox")) as HTMLSelectElement;
+      const row: HTMLElement = await findEventRow("New security case");
+      await within(row).findByRole("combobox");
 
-      expect(
-        Array.from(select.options).map((option: HTMLOptionElement) => {
-          return option.textContent;
-        }),
-      ).toEqual([
+      expect(await listedPriorities(row)).toEqual([
         "Emergency only",
         "Sev 1 and above",
         "High and above",
@@ -899,6 +1204,7 @@ describe("user settings > notification settings", () => {
         "Every case",
       ]);
       cleanup();
+      window.history.replaceState({}, "", "/");
 
       // A member who chose Low before it was archived keeps it, and sees it.
       openedRow().minimumSecurityCasePriorityId = testPriorityId(
@@ -906,18 +1212,11 @@ describe("user settings > notification settings", () => {
       );
       await openSecurityTab();
 
-      const chosen: HTMLSelectElement = (await within(
-        await findEventRow("New security case"),
-      ).findByRole("combobox")) as HTMLSelectElement;
+      const chosenRow: HTMLElement = await findEventRow("New security case");
+      await within(chosenRow).findByRole("combobox");
 
-      expect(chosen.value).toBe(
-        TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Low],
-      );
-      expect(
-        Array.from(chosen.options).map((option: HTMLOptionElement) => {
-          return option.textContent;
-        }),
-      ).toContain("Low and above");
+      expect(shownPriority(chosenRow)).toBe("Low and above");
+      expect(await listedPriorities(chosenRow)).toContain("Low and above");
     });
 
     test("a choice the project no longer has reads as the default", async () => {
@@ -927,13 +1226,9 @@ describe("user settings > notification settings", () => {
 
       await openSecurityTab();
 
-      expect(
-        (
-          within(await findEventRow("New security case")).getByRole(
-            "combobox",
-          ) as HTMLSelectElement
-        ).value,
-      ).toBe(TEST_PRIORITY_IDS[SecurityCasePriorityLevel.High]);
+      expect(shownPriority(await findEventRow("New security case"))).toBe(
+        "High and above",
+      );
     });
 
     test("choosing a priority saves it on that row alone", async () => {
@@ -942,13 +1237,9 @@ describe("user settings > notification settings", () => {
         .mockResolvedValue({} as any);
 
       await openSecurityTab();
-      fireEvent.change(
-        within(await findEventRow("New security case")).getByRole("combobox"),
-        {
-          target: {
-            value: TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Medium],
-          },
-        },
+      await choosePriority(
+        await findEventRow("New security case"),
+        "Medium and above",
       );
 
       await waitFor(() => {
@@ -961,13 +1252,23 @@ describe("user settings > notification settings", () => {
       });
       await waitFor(() => {
         expect(
-          (
-            within(
-              screen.getByText("New security case").closest("tr")!,
-            ).getByRole("combobox") as HTMLSelectElement
-          ).value,
-        ).toBe(TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Medium]);
+          shownPriority(screen.getByText("New security case").closest("tr")!),
+        ).toBe("Medium and above");
       });
+    });
+
+    test("choosing the priority already chosen saves nothing", async () => {
+      const updateById: jest.SpyInstance = jest
+        .spyOn(ModelAPI, "updateById")
+        .mockResolvedValue({} as any);
+
+      await openSecurityTab();
+      await choosePriority(
+        await findEventRow("New security case"),
+        "High and above",
+      );
+
+      expect(updateById).not.toHaveBeenCalled();
     });
 
     test("a failed save puts the choice back and says why", async () => {
@@ -976,11 +1277,9 @@ describe("user settings > notification settings", () => {
         .mockRejectedValue(new Error("Priority could not be saved"));
 
       await openSecurityTab();
-      fireEvent.change(
-        within(await findEventRow("New security case")).getByRole("combobox"),
-        {
-          target: { value: TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Low] },
-        },
+      await choosePriority(
+        await findEventRow("New security case"),
+        "Low and above",
       );
 
       expect(
@@ -988,12 +1287,8 @@ describe("user settings > notification settings", () => {
       ).toBeVisible();
       await waitFor(() => {
         expect(
-          (
-            within(
-              screen.getByText("New security case").closest("tr")!,
-            ).getByRole("combobox") as HTMLSelectElement
-          ).value,
-        ).toBe(TEST_PRIORITY_IDS[SecurityCasePriorityLevel.High]);
+          shownPriority(screen.getByText("New security case").closest("tr")!),
+        ).toBe("High and above");
       });
     });
 
@@ -1009,13 +1304,9 @@ describe("user settings > notification settings", () => {
         .mockResolvedValue({} as any);
 
       await openSecurityTab();
-      fireEvent.change(
-        within(await findEventRow("New security case")).getByRole("combobox"),
-        {
-          target: {
-            value: TEST_PRIORITY_IDS[SecurityCasePriorityLevel.Critical],
-          },
-        },
+      await choosePriority(
+        await findEventRow("New security case"),
+        "Critical only",
       );
 
       await waitFor(() => {

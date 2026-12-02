@@ -4,6 +4,7 @@ import ProbesAndIntervalCopy, {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * A monitor's probes, its interval and how many of its probes must agree
@@ -41,24 +42,7 @@ const MONITOR_VIEW_DIR: string = path.join(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Without its comments, collapsed to one line.
 function readSource(file: string): string {
@@ -115,8 +99,18 @@ const ALL_SOURCES: Array<string> = listSources(DASHBOARD_SRC);
 const IMPORTS_THE_LIST: RegExp =
   /import MonitoringInterval[\s,][^;]*MonitorIntervalDropdownOptions/;
 
-// The old page's path segment, as a route would spell it.
-const NAMES_THE_INTERVAL_PATH: RegExp = /["'`/]interval["'`]/;
+/*
+ * The old page's path, wherever a route can name it (#11298): a route's own
+ * path (path="interval", path={"interval"}), a constant named for a path
+ * or a route that is set to it, or a URL that ends with the segment
+ * ("/interval", `${base}/interval`). Never a request body's key, a select
+ * field or a query parameter that is called interval too (body["interval"],
+ * { interval: ... }): the check used to read any quoted "interval" as the
+ * old page, and its author had to work round the check rather than fix
+ * anything (#11094's cost allocation body).
+ */
+const NAMES_THE_INTERVAL_PATH: RegExp =
+  /\bpath\s*=\s*\{?\s*["'`]interval["'`]|\b\w*(?:PATH|Path|ROUTE|Route)\w*\s*(?::\s*\w+\s*)?=\s*["'`]interval["'`]|\/interval["'`]/;
 
 describe("the Probes & Interval page", () => {
   const page: string = readDashboard("Pages/Monitor/View/Probes.tsx");
@@ -137,8 +131,12 @@ describe("the Probes & Interval page", () => {
   });
 
   test("reads what its cards start from with the monitor's type, in one read", () => {
+    /*
+     * And the monitor's steps: whether they need one-time codes its old
+     * probes cannot make (#9759).
+     */
     expect(page).toContain(
-      "select: { monitorType: true, monitoringInterval: true, minimumProbeAgreement: true, },",
+      "select: { monitorType: true, monitoringInterval: true, minimumProbeAgreement: true, monitorSteps: true, },",
     );
     expect(page).toContain("initialInterval={monitor.monitoringInterval}");
     expect(page).toContain("initialValue={monitor.minimumProbeAgreement}");
@@ -162,7 +160,7 @@ describe("the Probes & Interval page", () => {
   test("shows why a monitor could not be read instead of loading for good", () => {
     expect(page.indexOf("if (error) {")).toBeGreaterThan(-1);
     expect(page.indexOf("if (error) {")).toBeLessThan(
-      page.indexOf("<ComponentLoader />"),
+      page.indexOf('<PageSkeleton shape="table" />'),
     );
   });
 
@@ -376,6 +374,37 @@ describe("the old Interval page", () => {
     ).map(relative);
 
     expect(naming).toEqual(["Routes/MonitorsRoutes.tsx"]);
+  });
+
+  test("the check finds every way a route names the old page, and nothing else called interval", () => {
+    for (const named of [
+      '<PageRoute path="interval" element={<OldPage />} />',
+      "<PageRoute path={'interval'} element={<OldPage />} />",
+      'export const MOVED_MONITOR_INTERVAL_PATH: string = "interval";',
+      "const intervalRoute = 'interval';",
+      "const url: string = `/dashboard/${projectId}/monitors/${id}/interval`;",
+      "Navigation.navigate(new Route('/monitors/1/interval'));",
+    ]) {
+      expect({ named, found: NAMES_THE_INTERVAL_PATH.test(named) }).toEqual({
+        named,
+        found: true,
+      });
+    }
+
+    for (const unnamed of [
+      'body["interval"] = ask.interval;',
+      "const body: JSONObject = { interval: ask.interval };",
+      'select: { "interval": true }',
+      'query.set("interval", "1d");',
+      'const field: string = "interval";',
+      'path="/monitors/intervals"',
+      "monitor.monitoringInterval",
+    ]) {
+      expect({
+        unnamed,
+        found: NAMES_THE_INTERVAL_PATH.test(unnamed),
+      }).toEqual({ unnamed, found: false });
+    }
   });
 
   test("the menu has one entry for the page, only for a monitor that probes check", () => {

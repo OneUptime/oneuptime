@@ -1,9 +1,20 @@
+import {
+  ReaderDateTimeFormat,
+  getDateLocale,
+  getDateTimeFormat,
+  getHourOption,
+  writeStandAloneDayName,
+} from "../../../Types/DateLanguage";
 import { Blue500 } from "../../../Types/BrandColors";
 import CalendarEvent from "../../../Types/Calendar/CalendarEvent";
 import Color from "../../../Types/Color";
 import OneUptimeDate from "../../../Types/Date";
 import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
-import { ReadingDirection } from "../../../Types/ReadingDirection";
+import {
+  getReadingDirection,
+  ReadingDirection,
+  RIGHT_TO_LEFT,
+} from "../../../Types/ReadingDirection";
 import { getLineDirection } from "../../Utils/LineDirection";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
@@ -19,8 +30,17 @@ import {
   CalendarToolbarStatusContext,
   ConnectedCalendarToolbar,
 } from "./CalendarToolbar";
+import LayeredPopover from "../Tooltip/LayeredPopover";
 import moment from "moment-timezone";
-import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Calendar,
   Components,
@@ -33,6 +53,7 @@ import {
   EventPropGetter,
   EventWrapperProps,
   Formats,
+  HeaderProps,
   Messages,
   momentLocalizer,
   View,
@@ -191,32 +212,116 @@ const formatTimeRangeStart: (
   return `${formatTime(range.start)} – `;
 };
 
+/*
+ * A time on the calendar, written by whatever writes the calendar's other
+ * dates: the moment localizer in English, Intl in another language.
+ */
+type CalendarTimeWriter = (
+  date: Date,
+  culture?: Culture,
+  local?: DateLocalizer,
+) => string;
+
+/*
+ * English's time on the reader's clock (#7651), as the moment localizer
+ * writes the calendar's other English dates: "7:26 PM" on a 12-hour clock,
+ * "19:26" on a 24-hour one. It was react-big-calendar's own "LT", always
+ * "7:26 PM", beside a table's "19:26" for a reader on a 24-hour clock.
+ */
+const getEnglishCalendarTimeWriter: (
+  use12HourFormat: boolean,
+) => CalendarTimeWriter = (use12HourFormat: boolean): CalendarTimeWriter => {
+  const pattern: string = use12HourFormat ? "h:mm A" : "HH:mm";
+
+  return (date: Date, culture?: Culture, local?: DateLocalizer): string => {
+    return local
+      ? local.format(date, pattern, culture)
+      : moment(date).format(pattern);
+  };
+};
+
 export const formatEventTimeRangeStart: (
   range: DateRange,
   culture?: Culture,
   local?: DateLocalizer,
+  use12HourFormat?: boolean | undefined,
 ) => string = (
   range: DateRange,
   culture?: Culture,
   local?: DateLocalizer,
+  use12HourFormat?: boolean | undefined,
 ): string => {
+  const time: CalendarTimeWriter = getEnglishCalendarTimeWriter(
+    use12HourFormat ?? OneUptimeDate.getUserPrefers12HourFormat(),
+  );
+
   return formatTimeRangeStart(range, (date: Date): string => {
-    return local
-      ? local.format(date, "LT", culture)
-      : moment(date).format("LT");
+    return time(date, culture, local);
   });
+};
+
+/*
+ * The formats that write a time: the hours down the side, an event's and
+ * the agenda's times, and a range being selected - all from one writer.
+ */
+const getCalendarTimeFormats: (time: CalendarTimeWriter) => Formats = (
+  time: CalendarTimeWriter,
+): Formats => {
+  const between: (
+    range: DateRange,
+    culture?: Culture,
+    local?: DateLocalizer,
+  ) => string = (
+    range: DateRange,
+    culture?: Culture,
+    local?: DateLocalizer,
+  ): string => {
+    return `${time(range.start, culture, local)} – ${time(range.end, culture, local)}`;
+  };
+
+  return {
+    timeGutterFormat: time,
+    agendaTimeFormat: time,
+    agendaTimeRangeFormat: between,
+    eventTimeRangeFormat: between,
+    selectRangeFormat: between,
+    eventTimeRangeStartFormat: (
+      range: DateRange,
+      culture?: Culture,
+      local?: DateLocalizer,
+    ): string => {
+      return formatTimeRangeStart(range, (date: Date): string => {
+        return time(date, culture, local);
+      });
+    },
+    eventTimeRangeEndFormat: (
+      range: DateRange,
+      culture?: Culture,
+      local?: DateLocalizer,
+    ): string => {
+      return ` – ${time(range.end, culture, local)}`;
+    },
+  };
 };
 
 /*
  * A day's number as a calendar writes it, in every language: "1", "۱" -
  * never react-big-calendar's own "01", whose leading zero no wall or phone
  * calendar writes ("۰۱" on a Persian page). In the month's grid, and beside
- * the day's name above a week's columns.
+ * the day's name above a week's columns. One set per clock, so a calendar
+ * keeps the same formats from one draw to the next.
  */
-const CALENDAR_FORMATS: Formats = {
-  dateFormat: "D",
-  dayFormat: "D ddd",
-  eventTimeRangeStartFormat: formatEventTimeRangeStart,
+const ENGLISH_CALENDAR_FORMATS: Readonly<Record<"12" | "24", Formats>> = {
+  "12": {
+    dateFormat: "D",
+    dayFormat: "D ddd",
+    ...getCalendarTimeFormats(getEnglishCalendarTimeWriter(true)),
+  },
+  "24": {
+    dateFormat: "D",
+    dayFormat: "D ddd",
+    ...getCalendarTimeFormats(getEnglishCalendarTimeWriter(false)),
+  },
 };
 
 const ENGLISH_LANGUAGE: string = "en";
@@ -224,45 +329,74 @@ const ENGLISH_LANGUAGE: string = "en";
 /*
  * The dates and times the views write - the month's and the week's titles,
  * the day names, the day numbers in the grid, the hours down the side, an
- * event's times - in the reader's language. English keeps react-big-
- * calendar's own wording (the moment localizer's). Another language gets
- * the browser's (Intl), always on the Gregorian calendar the grid is laid
- * out in (Persian would otherwise name the month of its own calendar above
- * a Gregorian grid), and in the language's own figures, as every other date
- * on the page is (Common/Types/DateLanguage): "اکتبر ۲۰۲۶" over "۱", "۲".
+ * event's times - in the reader's language and on the reader's clock
+ * (OneUptimeDate.getUserPrefers12HourFormat), as the tables beside the
+ * calendar write them (#7651). English keeps react-big-calendar's own
+ * wording (the moment localizer's), but for its times. Another language
+ * gets Intl's words (DateLanguage's getDateTimeFormat), always on the
+ * Gregorian calendar the grid is laid out in (Persian would otherwise name
+ * the month of its own calendar above a Gregorian grid), and in the
+ * language's own figures, as every other date on the page is: "اکتبر ۲۰۲۶"
+ * over "۱", "۲". The calendar lays its dates out on the browser's own wall
+ * clock (the pages shift them there), so they are written on that clock.
+ *
+ * A day's name above a column, and a header that starts with one, is
+ * written as the language writes a day's name standing alone
+ * (writeStandAloneDayName, #7660): "Lun 16" in Spanish, "man. 16" in
+ * Danish.
  */
-export const getCalendarFormats: (language: string | undefined) => Formats = (
+export const getCalendarFormats: (
   language: string | undefined,
+  use12HourFormat?: boolean | undefined,
+) => Formats = (
+  language: string | undefined,
+  use12HourFormat?: boolean | undefined,
 ): Formats => {
   const code: string = (language || ENGLISH_LANGUAGE).trim();
+  const twelveHour: boolean =
+    use12HourFormat ?? OneUptimeDate.getUserPrefers12HourFormat();
 
   if (
     !code ||
     code === ENGLISH_LANGUAGE ||
     code.startsWith(`${ENGLISH_LANGUAGE}-`)
   ) {
-    return CALENDAR_FORMATS;
+    return ENGLISH_CALENDAR_FORMATS[twelveHour ? "12" : "24"];
   }
+
+  const locale: string = getDateLocale(code);
 
   const formatter: (
     options: Intl.DateTimeFormatOptions,
   ) => (date: Date) => string = (
     options: Intl.DateTimeFormatOptions,
   ): ((date: Date) => string) => {
-    let format: Intl.DateTimeFormat;
-
-    try {
-      format = new Intl.DateTimeFormat(code, {
-        calendar: "gregory",
-        ...options,
-      } as Intl.DateTimeFormatOptions);
-    } catch {
-      // A language Intl does not know: English, as the grid would be.
-      format = new Intl.DateTimeFormat(ENGLISH_LANGUAGE, options);
-    }
+    const format: ReaderDateTimeFormat | null =
+      getDateTimeFormat({ locale: locale, timezones: [], options: options }) ||
+      // A shape Intl refuses in this language: English, as the grid would be.
+      getDateTimeFormat({
+        locale: ENGLISH_LANGUAGE,
+        timezones: [],
+        options: options,
+      });
 
     return (date: Date): string => {
-      return format.format(date);
+      return format ? format.format(date) : date.toISOString();
+    };
+  };
+
+  // A header that starts with a day's name: as the day stands alone.
+  const standingAlone: (
+    write: (date: Date) => string,
+  ) => (date: Date) => string = (
+    write: (date: Date) => string,
+  ): ((date: Date) => string) => {
+    return (date: Date): string => {
+      return writeStandAloneDayName({
+        name: write(date),
+        language: code,
+        context: "standAlone",
+      });
     };
   };
 
@@ -276,43 +410,195 @@ export const getCalendarFormats: (language: string | undefined) => Formats = (
     };
   };
 
-  // Two-digit hours: a German or Japanese grid says 00:00 and 08:00.
+  /*
+   * The hours on the reader's clock: a 24-hour grid says 00:00 and 08:00,
+   * a 12-hour one 8:00 AM, 오전 8:00 and 8:00 ص - a 12-hour time has no
+   * leading zero (issue #7279).
+   */
   const time: (date: Date) => string = formatter({
-    hour: "2-digit",
+    hour: getHourOption(twelveHour),
     minute: "2-digit",
+    hour12: twelveHour,
   });
 
   return {
     // The day numbers in the month's grid, as English's: "1", "۱".
     dateFormat: formatter({ day: "numeric" }),
-    weekdayFormat: formatter({ weekday: "short" }),
-    dayFormat: formatter({ weekday: "short", day: "numeric" }),
-    dayHeaderFormat: formatter({
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-    }),
+    weekdayFormat: standingAlone(formatter({ weekday: "short" })),
+    dayFormat: standingAlone(formatter({ weekday: "short", day: "numeric" })),
+    dayHeaderFormat: standingAlone(
+      formatter({
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+      }),
+    ),
     monthHeaderFormat: formatter({ month: "long", year: "numeric" }),
     dayRangeHeaderFormat: between(formatter({ month: "long", day: "numeric" })),
     agendaHeaderFormat: between(
       formatter({ year: "numeric", month: "numeric", day: "numeric" }),
     ),
-    agendaDateFormat: formatter({
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    }),
-    agendaTimeFormat: time,
-    agendaTimeRangeFormat: between(time),
-    timeGutterFormat: time,
-    eventTimeRangeFormat: between(time),
-    eventTimeRangeStartFormat: (range: DateRange): string => {
-      return formatTimeRangeStart(range, time);
-    },
-    eventTimeRangeEndFormat: (range: DateRange): string => {
-      return ` – ${time(range.end)}`;
-    },
+    agendaDateFormat: standingAlone(
+      formatter({
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+      }),
+    ),
+    ...getCalendarTimeFormats(time),
   };
+};
+
+/*
+ * A DAY'S NAME IN A NARROW COLUMN.
+ *
+ * A calendar names the days above its columns in their short form: "Mon",
+ * "Mo", "月". Persian has no short form - Intl's short names are its full
+ * ones ("چهارشنبه") - so a narrow month (a phone's, a calendar beside the
+ * side menu) cut them to "چها…", where Persian's one-letter names ("چ"),
+ * as its printed calendars write them, fit. In a language whose short
+ * names are its full names, each name above a column carries both: the
+ * full name, and the one-letter name a column too narrow for the full one
+ * shows instead (Calendar.css, a container query on the column). A screen
+ * reader reads the full name either way. Every other language names its
+ * days as before.
+ */
+const shortWeekdayNamesCache: Map<string, boolean> = new Map<string, boolean>();
+
+// Sunday 4 January 1970, then the six days after it: a week of names.
+const A_WEEK: Array<Date> = [0, 1, 2, 3, 4, 5, 6].map((day: number): Date => {
+  return new Date(Date.UTC(1970, 0, 4 + day));
+});
+
+// Whether `language` writes a day of the week shorter than its full name.
+export const hasShortWeekdayNames: (language: string | undefined) => boolean = (
+  language: string | undefined,
+): boolean => {
+  const code: string = (language || ENGLISH_LANGUAGE).trim();
+
+  // English names its days with moment's "Mon".
+  if (
+    !code ||
+    code === ENGLISH_LANGUAGE ||
+    code.startsWith(`${ENGLISH_LANGUAGE}-`)
+  ) {
+    return true;
+  }
+
+  const cached: boolean | undefined = shortWeekdayNamesCache.get(code);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const short: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getDateLocale(code),
+    timezones: ["UTC"],
+    options: { weekday: "short" },
+  });
+  const long: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getDateLocale(code),
+    timezones: ["UTC"],
+    options: { weekday: "long" },
+  });
+
+  // A language Intl does not know: English's names, as the grid's are.
+  const hasShortNames: boolean =
+    !short ||
+    !long ||
+    A_WEEK.some((day: Date): boolean => {
+      return short.format(day) !== long.format(day);
+    });
+
+  shortWeekdayNamesCache.set(code, hasShortNames);
+
+  return hasShortNames;
+};
+
+export interface NarrowDayNameFormats {
+  // A month's column: "ش".
+  weekday: (date: Date) => string;
+  // A week's column, with its day of the month: "د ۲۶".
+  weekdayAndDay: (date: Date) => string;
+}
+
+// The one-letter names a narrow column shows, in `language`.
+export const getNarrowDayNameFormats: (
+  language: string | undefined,
+) => NarrowDayNameFormats = (
+  language: string | undefined,
+): NarrowDayNameFormats => {
+  /*
+   * On the browser's own wall clock, as the calendar lays its days out. A
+   * narrow name takes no capital it lacks: CLDR's capitals are for every
+   * width but the narrow one ("day-format-except-narrow").
+   */
+  const formatter: (
+    options: Intl.DateTimeFormatOptions,
+  ) => (date: Date) => string = (
+    options: Intl.DateTimeFormatOptions,
+  ): ((date: Date) => string) => {
+    const format: ReaderDateTimeFormat | null =
+      getDateTimeFormat({
+        locale: getDateLocale(language || ENGLISH_LANGUAGE),
+        timezones: [],
+        options: options,
+      }) ||
+      getDateTimeFormat({
+        locale: ENGLISH_LANGUAGE,
+        timezones: [],
+        options: options,
+      });
+
+    return (date: Date): string => {
+      return format ? format.format(date) : "";
+    };
+  };
+
+  return {
+    weekday: formatter({ weekday: "narrow" }),
+    weekdayAndDay: formatter({ weekday: "narrow", day: "numeric" }),
+  };
+};
+
+/*
+ * The class on a calendar whose language has no short names for its days:
+ * its columns measure themselves, so a narrow one shows a day's one-letter
+ * name (Calendar.css).
+ */
+export const LONG_DAY_NAMES_CLASS_NAME: string =
+  "oneuptime-calendar--long-day-names";
+
+export interface CalendarDayNameProps {
+  // The day's name as the calendar writes it: "چهارشنبه", "چهارشنبه ۲۸".
+  label: string;
+  // Its name in a column too narrow for it: "چ", "چ ۲۸".
+  narrowLabel: string;
+}
+
+/*
+ * The name above a day's column, in a language whose short names are its
+ * full names: the full name, and the one-letter name a narrow column shows
+ * in its place (Calendar.css). Read out whole.
+ */
+export const CalendarDayName: FunctionComponent<CalendarDayNameProps> = (
+  props: CalendarDayNameProps,
+): ReactElement => {
+  return (
+    <span
+      role="columnheader"
+      aria-sort="none"
+      className="oneuptime-calendar-day-name"
+    >
+      <span className="oneuptime-calendar-day-name__full" aria-hidden="true">
+        {props.label}
+      </span>
+      <span className="oneuptime-calendar-day-name__narrow" aria-hidden="true">
+        {props.narrowLabel}
+      </span>
+      <span className="sr-only">{props.label}</span>
+    </span>
+  );
 };
 
 const dayLayoutAlgorithm: DayLayoutFunction<CalendarEvent> = (
@@ -393,6 +679,30 @@ export enum DefaultCalendarView {
 }
 
 const CALENDAR_VIEWS: View[] = ["month", "week", "day", "agenda"];
+
+// The "+N more" a full month cell draws (react-big-calendar's EventEndingRow).
+export const SHOW_MORE_SELECTOR: string = ".rbc-show-more";
+
+// The day's cell a "+N more" sits in, whose width the list starts from.
+const ROW_SEGMENT_SELECTOR: string = ".rbc-row-segment";
+
+/*
+ * The list a "+N more" opens: its day's events. The 5px between it and
+ * its "+N more" is react-big-calendar's own (popupOffset).
+ */
+export const BUSY_DAY_LIST_GAP_PX: number = 5;
+
+// The list, for tests that read it.
+export const BUSY_DAY_LIST_TEST_ID: string = "calendar-busy-day-list";
+
+interface BusyDayList {
+  date: Date;
+  events: Array<CalendarEvent>;
+  // The "+N more" it opened from.
+  anchor: HTMLElement;
+  // As react-big-calendar sized it: half again as wide as the day's cell.
+  minWidth: number;
+}
 
 /*
  * The toolbar's words and the "+2 more" of a full month cell, in the
@@ -515,6 +825,22 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     return getCalendarFormats(translator.language);
   }, [translator.language]);
 
+  // Persian: no short names for its days (CalendarDayName).
+  const hasShortDayNames: boolean = useMemo(() => {
+    return hasShortWeekdayNames(translator.language);
+  }, [translator.language]);
+
+  /*
+   * A page read right to left lays a day's blocks out from its right edge:
+   * where two blocks overlap, the first sits on the day's start side, as
+   * it does on the left of a page read left to right. react-big-calendar
+   * places each block by its own left edge unless it is told the page reads
+   * the other way (rtl), so the first block sat on the far side of a
+   * Persian day and the next one on its start side.
+   */
+  const isRightToLeft: boolean =
+    getReadingDirection(translator.language) === RIGHT_TO_LEFT;
+
   /*
    * The pieces a caller replaces: an event's content, and the header of a
    * month view's day. Rebuilt only when the caller's renderers change, so
@@ -546,8 +872,42 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     const renderDayAction: ((date: Date) => ReactElement | null) | undefined =
       props.renderDayAction;
 
+    /*
+     * A language with no short names for its days names each column with
+     * its full name and its one-letter one, which a narrow column shows
+     * (CalendarDayName): a month's columns by the day of the week, a week's
+     * with its day of the month.
+     */
+    if (!hasShortDayNames) {
+      const narrow: NarrowDayNameFormats = getNarrowDayNameFormats(
+        translator.language,
+      );
+
+      replaced.month = {
+        header: (headerProps: HeaderProps) => {
+          return (
+            <CalendarDayName
+              label={headerProps.label}
+              narrowLabel={narrow.weekday(headerProps.date)}
+            />
+          );
+        },
+      };
+      replaced.week = {
+        header: (headerProps: HeaderProps) => {
+          return (
+            <CalendarDayName
+              label={headerProps.label}
+              narrowLabel={narrow.weekdayAndDay(headerProps.date)}
+            />
+          );
+        },
+      };
+    }
+
     if (renderDayAction) {
       replaced.month = {
+        ...(replaced.month || {}),
         dateHeader: (headerProps: DateHeaderProps) => {
           const action: ReactElement | null = headerProps.isOffRange
             ? null
@@ -579,7 +939,12 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     }
 
     return replaced;
-  }, [props.renderEventContent, props.renderDayAction]);
+  }, [
+    props.renderEventContent,
+    props.renderDayAction,
+    hasShortDayNames,
+    translator.language,
+  ]);
 
   const views: Array<View> = useMemo(() => {
     return props.views && props.views.length > 0
@@ -665,7 +1030,11 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
 
     if (appearance === CalendarEventAppearance.Soft) {
       const softStyle: React.CSSProperties = {
-        ...getSoftEventStyle(backgroundColor),
+        // Its stripe on the leading edge of a block on this page.
+        ...getSoftEventStyle(
+          backgroundColor,
+          getReadingDirection(translator.language),
+        ),
         borderRadius: "0.375rem",
         border: "0px",
         display: "block",
@@ -718,12 +1087,203 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     return event.desc?.toString() || event.title;
   };
 
+  /*
+   * A BUSY DAY'S "+N MORE" LIST, ON THE TOOLTIP LAYER (#9911).
+   *
+   * react-big-calendar drew the list itself (its `popup`), on the page's
+   * body, and placed it against the month view: under the "+N more" unless
+   * that ran past the view's foot, and then above it. In a short window,
+   * where the page had scrolled the busy day near the window's top, the
+   * list opened above it and started above the window's top edge, though
+   * the window had room under it. The calendar draws the list now, on the
+   * tooltip layer (LayeredPopover), placed against the window as every
+   * menu is: under its "+N more" while the window has the room, above it
+   * while it has the room there instead, and otherwise on the roomier side,
+   * cut down to it and scrolling inside; slid along to stay inside the
+   * window's sides. The layer also takes the keyboard through it: Tab goes
+   * from the "+N more" to the events' links, and Escape and a press outside
+   * close it.
+   *
+   * It draws the day as the library's did - its name, then its events as
+   * the grid draws them - in the same classes, so Calendar.css and the dark
+   * theme style it as before.
+   */
+  const [busyDayList, setBusyDayList] = useState<BusyDayList | null>(null);
+  const showMoreAnchorRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  // The "+N more" pressed: react-big-calendar hands onShowMore no element.
+  const pressedShowMoreRef: React.MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+
+  const closeBusyDayList: () => void = useCallback((): void => {
+    setBusyDayList(null);
+  }, []);
+
+  const onShowMore: (events: Array<CalendarEvent>, date: Date) => void =
+    useCallback((events: Array<CalendarEvent>, date: Date): void => {
+      const anchor: HTMLElement | null = pressedShowMoreRef.current;
+      pressedShowMoreRef.current = null;
+
+      if (!anchor) {
+        return;
+      }
+
+      setBusyDayList((open: BusyDayList | null): BusyDayList | null => {
+        // A second press on the same "+N more" puts its list away.
+        if (open && open.anchor === anchor) {
+          return null;
+        }
+
+        const cell: Element | null = anchor.closest(ROW_SEGMENT_SELECTOR);
+        const cellWidth: number = cell ? cell.getBoundingClientRect().width : 0;
+
+        showMoreAnchorRef.current = anchor;
+
+        return {
+          date: date,
+          events: events,
+          anchor: anchor,
+          minWidth: cellWidth + cellWidth / 2,
+        };
+      });
+    }, []);
+
+  // Its "+N more" gone - the grid drawn again without it - the list goes too.
+  useLayoutEffect(() => {
+    if (busyDayList && !busyDayList.anchor.isConnected) {
+      setBusyDayList(null);
+    }
+  });
+
+  const renderBusyDayList: () => ReactElement | null =
+    (): ReactElement | null => {
+      if (!busyDayList) {
+        return null;
+      }
+
+      const dayHeaderFormat: Formats["dayHeaderFormat"] =
+        formats.dayHeaderFormat || localizer.formats.dayHeaderFormat;
+      const slotEnd: Date = localizer.add(busyDayList.date, 1, "day");
+
+      return (
+        <LayeredPopover
+          key={busyDayList.date.toISOString()}
+          anchorRef={showMoreAnchorRef}
+          onClose={closeBusyDayList}
+          gap={BUSY_DAY_LIST_GAP_PX}
+        >
+          <div
+            className="rbc-overlay"
+            data-testid={BUSY_DAY_LIST_TEST_ID}
+            /*
+             * Static: react-big-calendar's stylesheet places .rbc-overlay
+             * `absolute`, which would take it out of the layer that places
+             * it. Its height, its scrolling and its look are Calendar.css's.
+             */
+            style={{ position: "static", minWidth: busyDayList.minWidth }}
+          >
+            <div className="rbc-overlay-header">
+              {localizer.format(busyDayList.date, dayHeaderFormat as string)}
+            </div>
+            {busyDayList.events.map(
+              (event: CalendarEvent, index: number): ReactElement => {
+                // As react-big-calendar asks the grid's blocks for theirs.
+                const block: {
+                  className?: string | undefined;
+                  style?: React.CSSProperties;
+                } = eventStyleGetter(event, event.start, event.end, false);
+                const isShownAsAllDay: boolean =
+                  Boolean(event.allDay) ||
+                  localizer.diff(
+                    event.start,
+                    localizer.ceil(event.end, "day"),
+                    "day",
+                  ) > 1;
+                const className: string = [
+                  "rbc-event",
+                  block.className,
+                  isShownAsAllDay ? "rbc-event-allday" : undefined,
+                  event.start < busyDayList.date
+                    ? "rbc-event-continues-prior"
+                    : undefined,
+                  event.end > slotEnd ? "rbc-event-continues-after" : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                const tooltip: string = eventTooltipGetter(event);
+
+                /*
+                 * A press on a block opens its event, as the grid's blocks
+                 * do. A block a page draws with a link of its own
+                 * (renderEventContent) is opened from the keyboard by that
+                 * link; one with nothing of its own to press is a button.
+                 */
+                const isOwnControl: boolean =
+                  Boolean(props.onEventClick) && !props.renderEventContent;
+
+                return (
+                  <div
+                    key={index}
+                    className={className}
+                    style={block.style}
+                    role={isOwnControl ? "button" : undefined}
+                    tabIndex={isOwnControl ? 0 : undefined}
+                    onClick={
+                      props.onEventClick
+                        ? (): void => {
+                            props.onEventClick?.(event);
+                          }
+                        : undefined
+                    }
+                    onKeyDown={
+                      isOwnControl
+                        ? (keyEvent: React.KeyboardEvent): void => {
+                            if (
+                              keyEvent.key === "Enter" ||
+                              keyEvent.key === " "
+                            ) {
+                              keyEvent.preventDefault();
+                              props.onEventClick?.(event);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <div
+                      className="rbc-event-content"
+                      title={tooltip || undefined}
+                    >
+                      {props.renderEventContent
+                        ? props.renderEventContent(event)
+                        : event.title}
+                    </div>
+                  </div>
+                );
+              },
+            )}
+          </div>
+        </LayeredPopover>
+      );
+    };
+
   return (
     <div
       id={props.id}
       className={`oneuptime-calendar mt-5 h-[46rem] rounded-xl bg-white${
         hasAllDayEvents ? "" : " oneuptime-calendar--no-all-day"
-      }`}
+      }${hasShortDayNames ? "" : ` ${LONG_DAY_NAMES_CLASS_NAME}`}`}
+      onClickCapture={(clickEvent: React.MouseEvent<HTMLDivElement>) => {
+        // Which "+N more" was pressed, for the list it opens (onShowMore).
+        const target: EventTarget | null = clickEvent.target;
+        const showMore: HTMLElement | null =
+          target instanceof Element
+            ? target.closest<HTMLElement>(SHOW_MORE_SELECTOR)
+            : null;
+
+        if (showMore) {
+          pressedShowMoreRef.current = showMore;
+        }
+      }}
     >
       <CalendarToolbarStatusContext.Provider value={props.toolbarStatus}>
         <Calendar
@@ -732,6 +1292,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
           backgroundEvents={props.backgroundEvents || []}
           localizer={localizer}
           formats={formats}
+          rtl={isRightToLeft}
           dayLayoutAlgorithm={dayLayoutAlgorithm}
           {...(props.getNow ? { getNow: props.getNow } : {})}
           {...(props.onEventClick
@@ -748,8 +1309,18 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
           defaultView={props.defaultCalendarView || "week"}
           eventPropGetter={eventStyleGetter}
           tooltipAccessor={eventTooltipGetter}
-          popup
+          /*
+           * The "+N more" list is the calendar's own, on the tooltip layer
+           * (renderBusyDayList): react-big-calendar neither draws its own
+           * nor opens the day instead.
+           */
+          popup={false}
+          doShowMoreDrillDown={false}
+          onShowMore={onShowMore}
           onRangeChange={(range: Date[] | { start: Date; end: Date }) => {
+            // Another period, or another view: the day's list goes.
+            setBusyDayList(null);
+
             if (Array.isArray(range)) {
               return props.onRangeChange({
                 startTime: range[0] as Date,
@@ -766,6 +1337,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
           }}
         />
       </CalendarToolbarStatusContext.Provider>
+      {renderBusyDayList()}
     </div>
   );
 };

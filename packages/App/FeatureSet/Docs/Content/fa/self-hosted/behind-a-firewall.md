@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GET | `/l/*` | پیوندهای کوتاه در پیامک‌ها و پیام‌های WhatsApp و Telegram |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | صفحه‌ای که نشان می‌دهد فراخوانی دربارهٔ چیست، با دکمهٔ **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | دکمهٔ **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | دکمهٔ **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | اختیاری: صفحه‌ای که فراخوانی را به نفر بعدی واگذار می‌کند |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | اختیاری: دکمهٔ آن |
 | GET | `/oneuptime-assets/*` | فونت‌ها، استایل‌ها و لوگوی آن صفحه‌ها |
@@ -73,7 +73,7 @@
 
 ### Twilio
 
-وقتی پاسخ‌دهنده برای تأیید در یک تماس ۱ را فشار می‌دهد، Twilio کلید را به `POST /api/user-notification-log-timeline/call/gather-input/*` می‌فرستد. نشانی‌های وب‌هوک Twilio تغییر می‌کنند، مگر اینکه نسخهٔ Twilio شما [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) را دربر داشته باشد. به‌روزرسانی‌های تحویل پیامک و تماس‌های ورودی در [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration) شرح داده شده‌اند.
+وقتی پاسخ‌دهنده برای تأیید در یک تماس ۱ را فشار می‌دهد، Twilio کلید را به `POST /api/user-notification-log-timeline/call/gather-input/*` می‌فرستد. نشانی‌های وب‌هوک Twilio تغییر می‌کنند، مگر اینکه نسخهٔ Twilio شما [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) را دربر داشته باشد. به‌روزرسانی‌های تحویل پیامک، نتیجهٔ تماس‌ها و تماس‌های ورودی در [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration) شرح داده شده‌اند.
 
 ### WhatsApp
 

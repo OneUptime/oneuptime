@@ -25,6 +25,7 @@ import DashboardNavbar from "../../../../App/FeatureSet/Dashboard/src/Components
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import frenchLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/fr.json";
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
+import ProjectProducts from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProjectProductsStore";
 import ObjectID from "../../../Types/ObjectID";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import {
@@ -67,14 +68,14 @@ const PRODUCTS_MENU_FRENCH: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "Événements de sécurité"],
   [
     "navbar.items.securityEventsDescription",
-    "Signaux SIEM corrélés avec vos données d'observabilité.",
+    "Détectez les menaces dans vos événements de sécurité, traitez-les sous forme de dossiers et automatisez votre réponse.",
   ],
   ["navbar.items.networkTitle", "Réseau"],
   [
     "navbar.items.networkDescription",
     "Surveillez les équipements réseau via SNMP et regroupez-les par sites.",
   ],
-  ["navbar.items.llmObservabilityTitle", "IA / LLM"],
+  ["navbar.items.llmObservabilityTitle", "Observabilité LLM"],
 ];
 
 const SHORTCUTS_FRENCH: Array<[string, string]> = [
@@ -122,7 +123,7 @@ const MODEL_NAMES_FRENCH: Array<[string, string]> = [
     "Couleur des barres du graphique d'historique de la page de statut",
   ],
   ["Log Drop Filter", "Filtre de suppression de journaux"],
-  ["Telemetry Ingestion Key", "Clé d'ingestion de télémétrie"],
+  ["Ingestion Key", "Clé d'ingestion"],
   [
     "Workspace User Auth Token",
     "Jeton d'authentification utilisateur de l'espace de travail",
@@ -211,11 +212,21 @@ beforeEach(() => {
   window.localStorage.clear();
   setViewportWidth(DESKTOP_WIDTH);
   goTo(`/dashboard/${PROJECT_ID}/home`);
+  /*
+   * The products menu reads the project's products when it opens. Answered
+   * here with no answer, the way an unanswered read is taken: every product
+   * as the menu lists it by default, never a request to the network.
+   */
+  ProjectProducts.setFetcher(async (): Promise<null> => {
+    return null;
+  });
 });
 
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  ProjectProducts.setFetcher(null);
+  ProjectProducts.reset();
 });
 
 afterAll(() => {
@@ -254,7 +265,7 @@ describe("the products menu in French", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
     expect(

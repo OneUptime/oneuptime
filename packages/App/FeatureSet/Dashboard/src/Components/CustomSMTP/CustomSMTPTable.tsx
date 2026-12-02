@@ -9,19 +9,29 @@ import ObjectID from "Common/Types/ObjectID";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
+import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
+import { readOtherSystemDetails } from "Common/Types/Exception/OtherSystemFailure";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
-import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import Toast from "Common/UI/Utils/Toast";
+import {
+  translateText,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import {
+  EMAIL_PROVIDER_CHOICES,
   PROJECT_SMTP_CONFIG_CREATE_INITIAL_VALUES,
   PROJECT_SMTP_CONFIG_FORM_COLUMNS,
   getProjectSmtpConfigFormFields,
-  getSmtpConfigFormSteps,
-  showsSmtpServerFields,
-  withoutValuesGraphIgnores,
+  getProjectSmtpConfigFormSteps,
+  withoutValuesTransportIgnores,
 } from "Common/UI/Components/SmtpConfig/SmtpConfigFormFields";
+import EmailProviderSummary from "./EmailProviderSummary";
+import AmazonSesRoleSetupPanel from "./AmazonSesRoleSetupPanel";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -42,16 +52,50 @@ import React, {
 } from "react";
 
 /*
- * Server (name, hostname, port, username, password, and a folded Advanced
- * section with the transport, TLS, sign-in type, OAuth and description),
- * then Sender. Built with the Admin Dashboard's instance mail server form
- * from one builder (SmtpConfigFormFields), once.
+ * Provider (name, the provider, and the description folded), then the step
+ * of the provider picked - an SMTP server's Server (and OAuth, when it signs
+ * in with OAuth), Microsoft Graph's OAuth, or Amazon SES's, SendGrid's,
+ * Mailgun's, Postmark's or Resend's own - then Sender. Built from the
+ * builder the Admin Dashboard's mail server forms share
+ * (SmtpConfigFormFields), once.
  */
 const SMTP_CONFIG_FORM_STEPS: Array<FormStep<ProjectSmtpConfig>> =
-  getSmtpConfigFormSteps<ProjectSmtpConfig>();
+  getProjectSmtpConfigFormSteps();
 
+/*
+ * Under an Amazon SES config's Role ARN, what to make the role with: this
+ * project's external id and a trust policy to copy, asked of the server
+ * (AmazonSesRoleSetupPanel, #7378).
+ */
 const SMTP_CONFIG_FORM_FIELDS: Array<ModelField<ProjectSmtpConfig>> =
-  getProjectSmtpConfigFormFields();
+  getProjectSmtpConfigFormFields({
+    getAmazonSesRoleSetup: (): ReactElement => {
+      return <AmazonSesRoleSetupPanel />;
+    },
+  });
+
+/*
+ * The providers, as the table's filter offers them: by the name people
+ * know, read as their cards and the Sends Through cells read them - a
+ * product's name as written (isTitleProductName), so "Resend" is never the
+ * verb "Reenviar" in a Spanish menu or chip (#7690); "SMTP Server" in the
+ * reader's words.
+ */
+export const EMAIL_PROVIDER_FILTER_OPTIONS: Array<DropdownOption> =
+  EMAIL_PROVIDER_CHOICES.map((choice: CardSelectOption): DropdownOption => {
+    return {
+      label: choice.title,
+      value: choice.value,
+      isUserContent: choice.isTitleProductName,
+    };
+  });
+
+// What a test email that went out says, in the corner (#9120).
+export const TEST_EMAIL_SENT: string = translationKey("Email Sent");
+
+export const TEST_EMAIL_ARRIVES: string = translationKey(
+  "Email sent successfully. It should take couple of minutes to arrive, please don't forget to check spam.",
+);
 
 export interface ComponentProps {
   /*
@@ -66,11 +110,14 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const [showSMTPTestModal, setShowSMTPTestModal] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
+  /*
+   * The mail server's own answer to a test it did not take, folded under
+   * Details beneath what happened (#7268).
+   */
+  const [errorDetails, setErrorDetails] = useState<string | null>(null);
   const [currentSMTPTestConfig, setCurrentSMTPTestConfig] =
     useState<ProjectSmtpConfig | null>(null);
   const [isSMTPTestLoading, setIsSMTPTestLoading] = useState<boolean>(false);
-
-  const [showSuccessModal, setShowSuccessModal] = useState<boolean>(false);
 
   // Locked, saying why, for someone who may not send a test (TestSendLock).
   const testEmailLock: TestSendLock = getTestSendLock(
@@ -79,6 +126,7 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
 
   useEffect(() => {
     setError("");
+    setErrorDetails(null);
   }, [showSMTPTestModal]);
 
   return (
@@ -122,7 +170,7 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
         cardProps={{
           title: "Custom SMTP Configs",
           description:
-            "Send this project's email through your own mail server. A status page picks one under Subscriber Settings.",
+            "Send this project's email through your own mail server, or through Amazon SES, SendGrid, Mailgun, Postmark, Resend or Microsoft Graph. A status page picks one under Subscriber Settings.",
         }}
         formSteps={SMTP_CONFIG_FORM_STEPS}
         name="Settings > Custom SMTP Config"
@@ -130,13 +178,14 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
         // Port 587 to start from: the column has no default.
         createInitialValues={PROJECT_SMTP_CONFIG_CREATE_INITIAL_VALUES}
         /*
-         * A Microsoft Graph config is created without the hostname, port,
-         * username and password the form hid once Graph was picked.
+         * A config is created without what the form hid once its provider
+         * was picked: no hostname, port or password for an API provider or
+         * Microsoft Graph, and no key of another provider.
          */
         onBeforeCreate={async (
           item: ProjectSmtpConfig,
         ): Promise<ProjectSmtpConfig> => {
-          return withoutValuesGraphIgnores<ProjectSmtpConfig>(
+          return withoutValuesTransportIgnores<ProjectSmtpConfig>(
             item,
             PROJECT_SMTP_CONFIG_FORM_COLUMNS,
           );
@@ -171,15 +220,26 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
               hostname: true,
             },
           },
+          {
+            title: "Provider",
+            type: FieldType.Dropdown,
+            field: {
+              transportType: true,
+            },
+            filterDropdownOptions: EMAIL_PROVIDER_FILTER_OPTIONS,
+          },
         ]}
         /*
-         * What tells the configs apart at a glance: the name, the server
-         * mail goes through (Microsoft Graph has none) and who it comes
-         * from. The transport, the sign-in and the description are in the
-         * config's Edit dialog.
+         * What tells the configs apart at a glance: the name, what mail goes
+         * through - an SMTP server's host, or the provider and where it
+         * sends from (EmailProviderSummary) - and who it comes from. The
+         * sign-in and the description are in the config's Edit dialog.
          */
         selectMoreFields={{
           transportType: true,
+          amazonSesRegion: true,
+          mailgunDomain: true,
+          mailgunRegion: true,
         }}
         columns={[
           {
@@ -193,17 +253,10 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
             field: {
               hostname: true,
             },
-            title: "Server Host",
+            title: "Sends Through",
             type: FieldType.Text,
-            // Microsoft Graph sends with no server of the config's own.
             getElement: (item: ProjectSmtpConfig): ReactElement => {
-              if (
-                !showsSmtpServerFields(item, PROJECT_SMTP_CONFIG_FORM_COLUMNS)
-              ) {
-                return <span>Microsoft Graph</span>;
-              }
-
-              return <span>{item.hostname?.toString() || "-"}</span>;
+              return <EmailProviderSummary config={item} />;
             },
           },
           {
@@ -219,9 +272,22 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
       {showSMTPTestModal && currentSMTPTestConfig ? (
         <BasicFormModal
           title={`Send Test Email`}
-          description={`Send a test email to verify your SMTP config.`}
+          description={`Send a test email through this config, to check it works.`}
+          /*
+           * What happened, at the top of the dialog, and the mail server's
+           * own answer folded under it, above the address to try again.
+           */
+          error={error || undefined}
+          beforeFormElement={
+            error && errorDetails ? (
+              <OtherSystemDetails
+                details={errorDetails}
+                className=""
+                dataTestId="smtp-test-details"
+              />
+            ) : undefined
+          }
           formProps={{
-            error: error,
             fields: [
               {
                 field: {
@@ -241,12 +307,14 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
           onClose={() => {
             setShowSMTPTestModal(false);
             setError("");
+            setErrorDetails(null);
           }}
           isLoading={isSMTPTestLoading}
           onSubmit={async (values: JSONObject) => {
             try {
               setIsSMTPTestLoading(true);
               setError("");
+              setErrorDetails(null);
 
               // test SMTP config
               const response:
@@ -278,7 +346,13 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
               if (response.isSuccess()) {
                 setIsSMTPTestLoading(false);
                 setShowSMTPTestModal(false);
-                setShowSuccessModal(true);
+                // Said in the corner: it was a dialog to click away (#9120).
+                Toast.success(
+                  translateText(TEST_EMAIL_SENT) || TEST_EMAIL_SENT,
+                  {
+                    description: translateText(TEST_EMAIL_ARRIVES),
+                  },
+                );
               }
 
               if (response instanceof HTTPErrorResponse) {
@@ -286,29 +360,9 @@ const CustomSMTPTable: FunctionComponent<ComponentProps> = (
               }
             } catch (err) {
               setError(API.getFriendlyMessage(err));
+              setErrorDetails(readOtherSystemDetails(err));
               setIsSMTPTestLoading(false);
             }
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {showSuccessModal ? (
-        <ConfirmModal
-          title={`Email Sent`}
-          error={
-            error ===
-            "Error connecting to server. Please try again in few minutes."
-              ? "Request timed out. Please check your SMTP credentials and make sure they are correct."
-              : error
-          }
-          description={`Email sent successfully. It should take couple of minutes to arrive, please don't forget to check spam.`}
-          submitButtonType={ButtonStyleType.NORMAL}
-          submitButtonText={"Close"}
-          onSubmit={async () => {
-            setShowSuccessModal(false);
-            setError("");
           }}
         />
       ) : (

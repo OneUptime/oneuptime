@@ -1,4 +1,5 @@
 import { getHandDrawnLookClassName } from "Common/UI/Components/Button/ButtonStates";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
@@ -18,8 +19,8 @@ import {
 } from "Common/Types/Workspace/WorkspaceChannelMembers";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import Link from "Common/UI/Components/Link/Link";
 import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeopleSearchNotice } from "Common/UI/Components/PeoplePicker/PeopleSearchNotice";
@@ -78,6 +79,9 @@ import useRecordChannelMembers, {
   RecordChannelMembersState,
   addPeopleToRecordChannel,
 } from "./useRecordChannelMembers";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * THE RECORD'S OWN CHANNELS, AND WHO IS IN THEM.
@@ -181,12 +185,17 @@ const PersonRow: FunctionComponent<{
         }}
         size="xs"
       />
-      <span
-        data-testid="record-channel-person-name"
+      {/*
+       * Cut short at its own end (IsolatedLine): an English name on an
+       * Arabic page lost its start.
+       */}
+      <IsolatedLine
+        as="span"
+        text={props.person.name}
         className="min-w-0 truncate text-sm text-gray-900"
-      >
-        {props.person.name}
-      </span>
+        title={props.person.name}
+        dataTestId="record-channel-person-name"
+      />
       {props.person.isViewer && (
         <span
           data-testid="record-channel-person-you"
@@ -675,7 +684,7 @@ const ChannelSection: FunctionComponent<ChannelSectionProps> = (
           data-testid="record-channel-join-error"
           className="mt-3 text-sm text-red-600"
         >
-          {joinError}
+          <ErrorInSentence message={joinError} showWhereToLook={true} />
         </p>
       )}
 
@@ -755,8 +764,6 @@ const ChannelSection: FunctionComponent<ChannelSectionProps> = (
 const RecordChannelMembersCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
-  const translator: Translator = useTranslator();
-
   // A new channel - created a moment after the record - is read again.
   const readKey: string = props.links
     .map((link: WorkspaceChannelLink) => {
@@ -786,7 +793,7 @@ const RecordChannelMembersCard: FunctionComponent<ComponentProps> = (
   let body: ReactElement;
 
   if (members.isLoading) {
-    body = <ComponentLoader />;
+    body = <TableSkeleton rows={3} columns={2} hasHeader={false} />;
   } else if (members.error || !members.answer) {
     // Said the way the card says what a channel cannot do: quietly, in a box.
     body = (
@@ -795,9 +802,10 @@ const RecordChannelMembersCard: FunctionComponent<ComponentProps> = (
         className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5"
       >
         <p role="alert" className="text-sm text-gray-700">
-          {translator.translateTemplate(RECORD_CHANNEL_TEXT.couldNotRead, {
-            error: members.error,
-          })}
+          <ErrorSentence
+            template={RECORD_CHANNEL_TEXT.couldNotRead}
+            error={members.error}
+          />
         </p>
         <TryAgainButton
           testId="record-channel-read-try-again"

@@ -26,9 +26,16 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import ExternalStatusPageMonitorUtil, {
   EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_NOT_MONITORED,
   EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
   EXTERNAL_STATUS_PAGE_ONEUPTIME_STATUS_NOT_SHOWN,
+  ExternalStatusPageRefusedException,
 } from "../../../../Utils/Monitors/MonitorTypes/ExternalStatusPageMonitor";
+import ExternalStatusPageReading, {
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE as COMMON_IP_NOT_ALLOWED_MESSAGE,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE as COMMON_PRIVATE_MESSAGE,
+} from "Common/Utils/Monitor/ExternalStatusPageReading";
+import BadDataException from "Common/Types/Exception/BadDataException";
 import { HttpMonitorExecutionContext } from "../../../../Utils/Monitors/HttpMonitorRequest";
 import ProxyConfig from "../../../../Utils/ProxyConfig";
 import ExternalStatusPageMonitorResponse, {
@@ -197,7 +204,7 @@ class FakeOneUptimeHost {
     if (hosted.access === "private") {
       return this.json(401, {
         message:
-          "You do not have access to this status page. Please login to view the status page.",
+          "You do not have access to this status page. Please sign in to view it.",
       });
     }
 
@@ -699,6 +706,113 @@ describe("scoping a OneUptime status page", () => {
   });
 });
 
+describe("a OneUptime status page with monitoring off for a resource", () => {
+  /*
+   * The page keeps a resource whose monitor has its monitoring off, draws
+   * it as Not monitored with no status, and leaves it out of its banner. A
+   * monitor of the page reads it the same way: unknown, saying why, and
+   * deciding no overall status - its frozen status reaches nothing.
+   */
+  test("the resource reads unknown and says why; the page's status is the rest's", async () => {
+    host.serve({
+      domain: DOMAIN,
+      page: departmentPage({
+        resources: [
+          {
+            id: R_API,
+            name: "Checkout API",
+            groupId: PG_CORE,
+            monitorId: M_API,
+            statusId: FAKE_STATUSES.operational.id,
+          },
+          {
+            id: R_WEB,
+            name: "Storefront",
+            monitorId: M_WEB,
+            statusId: FAKE_STATUSES.offline.id,
+            isMonitoringOff: true,
+          },
+        ],
+        monitorGroups: [],
+      }),
+    });
+
+    const response: ExternalStatusPageMonitorResponse = await check();
+
+    expect(component(response, "Storefront")).toEqual({
+      name: "Storefront",
+      status: "unknown",
+      description: EXTERNAL_STATUS_PAGE_ONEUPTIME_NOT_MONITORED,
+      groupName: undefined,
+    });
+    expect(component(response, "Checkout API").status).toBe("operational");
+
+    // Never the Offline it was left at, and no degradation for an unknown.
+    expect(response.overallStatus).toBe("operational");
+    expect(JSON.stringify(response.componentStatuses)).not.toContain(
+      FAKE_STATUSES.offline.name,
+    );
+  });
+
+  test("a monitor group whose monitors all have monitoring off reads the same", async () => {
+    host.serve({
+      domain: DOMAIN,
+      page: departmentPage({
+        monitorGroups: [
+          {
+            id: G_DATABASES,
+            monitorIds: [M_DB_PRIMARY, M_DB_REPLICA],
+            offMonitorIds: [M_DB_PRIMARY, M_DB_REPLICA],
+            statusId: FAKE_STATUSES.offline.id,
+          },
+        ],
+      }),
+    });
+
+    const response: ExternalStatusPageMonitorResponse = await check();
+
+    expect(component(response, "Databases")).toEqual(
+      expect.objectContaining({
+        status: "unknown",
+        description: EXTERNAL_STATUS_PAGE_ONEUPTIME_NOT_MONITORED,
+      }),
+    );
+    // The Storefront is Degraded: the worst of what is still checked.
+    expect(response.overallStatus).toBe("degraded_performance");
+  });
+
+  test("watching only a resource that is not monitored: unknown", async () => {
+    host.serve({
+      domain: DOMAIN,
+      page: departmentPage({
+        resources: [
+          {
+            id: R_WEB,
+            name: "Storefront",
+            monitorId: M_WEB,
+            statusId: FAKE_STATUSES.operational.id,
+            isMonitoringOff: true,
+          },
+          {
+            id: R_API,
+            name: "Checkout API",
+            monitorId: M_API,
+            statusId: FAKE_STATUSES.operational.id,
+          },
+        ],
+        monitorGroups: [],
+      }),
+    });
+
+    const response: ExternalStatusPageMonitorResponse = await check({
+      componentName: "Storefront",
+    });
+
+    expect(statuses(response)).toEqual([["Storefront", "unknown"]]);
+    expect(response.overallStatus).toBe("unknown");
+  });
+});
+
 describe("a OneUptime status page that does not let the probe in", () => {
   test.each([
     ["private", "private", EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE],
@@ -725,6 +839,16 @@ describe("a OneUptime status page that does not let the probe in", () => {
 
       expect(response.isOnline).toBe(false);
       expect(response.failureCause).toBe(message);
+      /*
+       * The provider that read the page, so the summary names it and draws
+       * the Error in the reader's language (#7222).
+       */
+      expect(response.provider).toBe(ExternalStatusPageProviderType.OneUptime);
+      expect(
+        ExternalStatusPageReading.readOneUptimeFailureCause(
+          response.failureCause,
+        ),
+      ).toBe(message);
       expect(response.componentStatuses).toEqual([]);
       // A definite answer: not retried, and no reachability check after it.
       expect(response.totalAttempts).toBe(1);
@@ -767,6 +891,46 @@ describe("a OneUptime status page that does not let the probe in", () => {
 
     expect(response.provider).toBeUndefined();
     expect(response.overallStatus).toBe("reachable");
+  });
+});
+
+/*
+ * The probe stores the English it always stored (#7222): monitor criteria
+ * and logs compare a failure cause's words, so the words never change. They
+ * are Common's translation keys now, which the summary draws in the
+ * reader's language.
+ */
+describe("why a OneUptime page turned the probe away, as the probe stores it", () => {
+  test("the English, word for word", () => {
+    expect(EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE).toBe(
+      "This status page is private: only people who sign in to it, or who know its password, can read it. Only a public status page can be watched.",
+    );
+    expect(EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE).toBe(
+      "This status page lets in only the IP addresses on its allowlist, and this probe's address is not one of them. Add the probe's address to the allowlist, or watch the page from a probe inside that network.",
+    );
+  });
+
+  test("the probe's words are Common's, so the summary can read them back", () => {
+    expect(EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE).toBe(
+      COMMON_PRIVATE_MESSAGE,
+    );
+    expect(EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE).toBe(
+      COMMON_IP_NOT_ALLOWED_MESSAGE,
+    );
+  });
+
+  test("the refusal fails closed, as a BadDataException does, and names its provider", () => {
+    const refused: ExternalStatusPageRefusedException =
+      new ExternalStatusPageRefusedException(
+        ExternalStatusPageProviderType.OneUptime,
+        EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
+      );
+
+    expect(refused).toBeInstanceOf(BadDataException);
+    expect(refused.message).toBe(
+      EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
+    );
+    expect(refused.provider).toBe(ExternalStatusPageProviderType.OneUptime);
   });
 });
 

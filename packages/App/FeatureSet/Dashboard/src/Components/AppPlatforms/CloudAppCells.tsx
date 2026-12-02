@@ -2,6 +2,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import OneUptimeDate from "Common/Types/Date";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
+  composedValue,
   PluralTemplate,
   Translator,
   translationKey,
@@ -17,9 +18,18 @@ import {
 } from "../../Pages/AppPlatforms/Utils/CloudApps";
 import {
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatPercent,
 } from "../TelemetryResource/telemetryFormat";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import Icon from "Common/UI/Components/Icon/Icon";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
+import IconProp from "Common/Types/Icon/IconProp";
+import { CloudAppPlatformSignals } from "../../Pages/AppPlatforms/Utils/CloudAppPlatformSignals";
+import { AZURE_MONITOR_SECTION_TITLE } from "./CloudAppAzureMonitorCard";
 
 /*
  * The cells an App Platforms app shows in a list - All Apps, an
@@ -41,6 +51,15 @@ export const APP_DEPLOYED: string = translationKey("Deployed {{time}}");
 export const APP_ROLLED_BACK: string = translationKey("Rolled back {{time}}");
 export const APP_SIGNALS_UNKNOWN: string = translationKey(
   "Could not load requests",
+);
+/*
+ * An app that has sent no trace since its arrivals are kept (issue #6770):
+ * its requests, errors and latency come from traces, so its "0 requests"
+ * was never measured.
+ */
+export const APP_NO_TRACES: string = translationKey("No traces");
+export const APP_NO_TRACES_HINT: string = translationKey(
+  "No traces received from this app, so its requests, errors and latency are unknown.",
 );
 
 // The dot before an app's state, by state.
@@ -134,7 +153,7 @@ export const CloudAppRevisionCell: FunctionComponent<
   });
 
   if (!revision) {
-    return <span className="text-sm text-gray-400">—</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -177,6 +196,11 @@ export interface CloudAppSignalCellProps {
   // Undefined while the signals load; null when they could not be read.
   signals: CloudAppSignals | null | undefined;
   isLoading?: boolean | undefined;
+  /*
+   * False for an app that has sent no trace: a count of none it served is
+   * a dash, saying why on hover, not a 0. Unset: not known, as before.
+   */
+  hasTraces?: boolean | undefined;
 }
 
 // One of an app's numbers over the last hour, or a dash.
@@ -185,6 +209,18 @@ export const CloudAppSignalCell: FunctionComponent<CloudAppSignalCellProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
+  if (
+    props.hasTraces === false &&
+    props.signals &&
+    props.signals.requests <= 0
+  ) {
+    return (
+      <span data-testid="cloud-app-signal-no-traces">
+        <TableEmptyValue title={translator.translateText(APP_NO_TRACES_HINT)} />
+      </span>
+    );
+  }
+
   if (props.signals === undefined) {
     return props.isLoading ? (
       <span
@@ -192,18 +228,13 @@ export const CloudAppSignalCell: FunctionComponent<CloudAppSignalCellProps> = (
         aria-hidden="true"
       />
     ) : (
-      <span className="text-sm text-gray-400">—</span>
+      <TableEmptyValue />
     );
   }
 
   if (props.signals === null) {
     return (
-      <span
-        className="text-sm text-gray-400"
-        title={translator.translateText(APP_SIGNALS_UNKNOWN)}
-      >
-        —
-      </span>
+      <TableEmptyValue title={translator.translateText(APP_SIGNALS_UNKNOWN)} />
     );
   }
 
@@ -215,7 +246,7 @@ export const CloudAppSignalCell: FunctionComponent<CloudAppSignalCellProps> = (
         className="text-sm tabular-nums text-gray-700"
         data-testid="cloud-app-requests"
       >
-        {formatCompact(signals.requests)}
+        {getValueOrQuietDash(formatCompact(signals.requests, translator))}
       </span>
     );
   }
@@ -226,7 +257,9 @@ export const CloudAppSignalCell: FunctionComponent<CloudAppSignalCellProps> = (
         className="text-sm tabular-nums text-gray-700"
         data-testid="cloud-app-p95"
       >
-        {formatDurationMs(signals.p95Ms)}
+        {getValueOrQuietDash(
+          formatDurationMsInLanguage(signals.p95Ms, translator),
+        )}
       </span>
     );
   }
@@ -241,7 +274,7 @@ export const CloudAppSignalCell: FunctionComponent<CloudAppSignalCellProps> = (
       data-testid="cloud-app-error-rate"
       data-tone={tone}
     >
-      {formatPercent(signals.errorRatePercent)}
+      {getValueOrQuietDash(formatPercent(signals.errorRatePercent, translator))}
     </span>
   );
 };
@@ -253,16 +286,193 @@ export const APP_REQUESTS_SUMMARY: string = translationKey(
 export const APP_P95_SUMMARY: string = translationKey("p95 {{latency}}");
 export const APP_NO_REQUESTS: string = translationKey("No requests");
 
+/*
+ * An app that sends no traces, in a list (#10406, #6794): the numbers its
+ * provider's monitoring measures for the resource it runs as - 5xx answers,
+ * not every error a trace calls one, and a mean response time or a 95th
+ * percentile, each said as what it is - and the service named under them
+ * (Azure Monitor, Google Cloud Monitoring, Amazon CloudWatch), so no one
+ * reads them as traced requests.
+ */
+export const APP_PLATFORM_SERVER_ERRORS_SUMMARY: string = translationKey(
+  "{{rate}} server errors",
+);
+export const APP_PLATFORM_RESPONSE_TIME_SUMMARY: string = translationKey(
+  "{{latency}} on average",
+);
+export const APP_PLATFORM_SIGNALS_SOURCE: string = AZURE_MONITOR_SECTION_TITLE;
+// An App Service app's: its site's (or its slot's) numbers.
+export const APP_PLATFORM_SIGNALS_HINT: string = translationKey(
+  "No traces received from this app. These are its site's numbers from Azure Monitor: every request the site answered, the share answered with a 5xx status, and the average response time.",
+);
+// Any other platform's, by the service that measured them.
+export const APP_PLATFORM_SIGNALS_SERVICE_HINT: string = translationKey(
+  "No traces received from this app. These are its numbers from {{service}}, which counts its requests whatever the app sends.",
+);
+
+export interface CloudAppPlatformSignalsSummaryProps {
+  signals: CloudAppPlatformSignals;
+}
+
+interface PlatformSignalDetail {
+  key: string;
+  text: string;
+}
+
+/*
+ * The last hour of the resource an app runs as, as its provider's
+ * monitoring counted it: its 5xx share first - toned as a traced error rate
+ * is - then its requests and its mean response time (or its p95), and the
+ * service under them. A resource that answered nothing says so; a number
+ * the service did not report is left out, never written as 0.
+ */
+export const CloudAppPlatformSignalsSummary: FunctionComponent<
+  CloudAppPlatformSignalsSummaryProps
+> = (props: CloudAppPlatformSignalsSummaryProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const signals: CloudAppPlatformSignals = props.signals;
+  const requests: number = signals.requests || 0;
+  const tone: CloudAppErrorRateTone = getCloudAppErrorRateTone(
+    signals.serverErrorRatePercent,
+  );
+  const requestsText: string = translator.translateTemplate(
+    APP_REQUESTS_SUMMARY,
+    { requests: formatCompact(requests, translator) },
+  );
+  const responseTimeMs: number | null = signals.responseTimeMs;
+  const responseText: string | null =
+    responseTimeMs === null
+      ? null
+      : translator.translateTemplate(
+          signals.latency === "p95"
+            ? APP_P95_SUMMARY
+            : APP_PLATFORM_RESPONSE_TIME_SUMMARY,
+          {
+            latency: composedValue((sentence: Translator): string => {
+              return formatDurationMsInLanguage(responseTimeMs, sentence);
+            }),
+          },
+        );
+  const service: string = signals.service || APP_PLATFORM_SIGNALS_SOURCE;
+  // An App Service site's, or slot's, says what a site's numbers are.
+  const hint: string = signals.isAppService
+    ? translator.translateText(APP_PLATFORM_SIGNALS_HINT) ||
+      APP_PLATFORM_SIGNALS_HINT
+    : translator.translateTemplate(APP_PLATFORM_SIGNALS_SERVICE_HINT, {
+        service: translator.translateText(service) || service,
+      });
+  const hasRate: boolean = signals.serverErrorRatePercent !== null;
+
+  // What the first line does not say, in the line under it.
+  const details: Array<PlatformSignalDetail> = [];
+
+  if (requests > 0 && hasRate) {
+    details.push({ key: "requests", text: requestsText });
+  }
+
+  if (requests > 0 && responseText) {
+    details.push({ key: "response-time", text: responseText });
+  }
+
+  let firstLine: ReactElement;
+
+  if (requests <= 0) {
+    firstLine = (
+      <div
+        className="text-sm text-gray-500"
+        data-testid="cloud-app-platform-no-requests"
+      >
+        {translator.translateText(APP_NO_REQUESTS)}
+      </div>
+    );
+  } else if (hasRate) {
+    firstLine = (
+      <div
+        className={"text-sm tabular-nums " + ERROR_RATE_CLASS_NAMES[tone]}
+        data-testid="cloud-app-platform-server-errors"
+        data-tone={tone}
+      >
+        {translator.translateTemplate(APP_PLATFORM_SERVER_ERRORS_SUMMARY, {
+          rate: formatPercent(signals.serverErrorRatePercent, translator),
+        })}
+      </div>
+    );
+  } else {
+    firstLine = (
+      <div
+        className="text-sm tabular-nums text-gray-700"
+        data-testid="cloud-app-platform-requests"
+      >
+        {requestsText}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="min-w-0"
+      title={hint}
+      data-testid="cloud-app-platform-signals"
+    >
+      {firstLine}
+      {details.length > 0 ? (
+        <div className="mt-0.5 whitespace-nowrap text-xs tabular-nums text-gray-500">
+          {details.map(
+            (detail: PlatformSignalDetail, index: number): ReactElement => {
+              return (
+                <React.Fragment key={detail.key}>
+                  {index > 0 ? <InlineSeparator /> : <></>}
+                  <span data-testid={`cloud-app-platform-${detail.key}`}>
+                    {detail.text}
+                  </span>
+                </React.Fragment>
+              );
+            },
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+      <div
+        className="mt-0.5 flex items-center gap-1 text-xs text-gray-500"
+        data-testid="cloud-app-platform-source"
+      >
+        <Icon
+          icon={IconProp.Cloud}
+          className="h-3 w-3 flex-shrink-0 text-gray-400"
+        />
+        <span>{translator.translateText(service) || service}</span>
+      </div>
+    </div>
+  );
+};
+
 export interface CloudAppSignalsSummaryCellProps {
   // Undefined while the signals load; null when they could not be read.
   signals: CloudAppSignals | null | undefined;
   isLoading?: boolean | undefined;
+  /*
+   * False for an app that has sent no trace since its arrivals are kept
+   * (CloudApp.tracesLastReceivedAt): it reads "No traces", not "No
+   * requests". Unset: not known, as before.
+   */
+  hasTraces?: boolean | undefined;
+  /*
+   * For such an app on App Service, its site's numbers from Azure Monitor
+   * (#10406), shown where "No traces" would be. Unset: none to show.
+   */
+  platformSignals?: CloudAppPlatformSignals | undefined;
+  // Its site's numbers are still being read: a skeleton, not "No traces" first.
+  isLoadingPlatformSignals?: boolean | undefined;
 }
 
 /*
  * An app's last hour in one cell, the way a list has room for it: its error
  * rate first - in amber from 1% and red from 5% - and its requests and p95
- * under it. An app that served no request says so.
+ * under it. An app that served no request says so - and one that sends no
+ * traces says that instead, its requests never having been counted, unless
+ * Azure Monitor counted its App Service site's (#10406): those are shown,
+ * marked as Azure Monitor's.
  */
 export const CloudAppSignalsSummaryCell: FunctionComponent<
   CloudAppSignalsSummaryCellProps
@@ -281,10 +491,35 @@ export const CloudAppSignalsSummaryCell: FunctionComponent<
 
   const signals: CloudAppSignals = props.signals;
 
+  if (signals.requests <= 0 && props.hasTraces === false) {
+    // A refresh keeps what the cell shows until the new numbers are in.
+    if (props.isLoadingPlatformSignals && !props.platformSignals) {
+      return (
+        <span data-testid="cloud-app-platform-signals-loading">
+          <InlineValueSkeleton widthClassName="w-24" />
+        </span>
+      );
+    }
+
+    if (props.platformSignals && props.platformSignals.requests !== null) {
+      return <CloudAppPlatformSignalsSummary signals={props.platformSignals} />;
+    }
+
+    return (
+      <span
+        className="text-sm text-gray-500"
+        title={translator.translateText(APP_NO_TRACES_HINT)}
+        data-testid="cloud-app-no-traces"
+      >
+        {translator.translateText(APP_NO_TRACES)}
+      </span>
+    );
+  }
+
   if (signals.requests <= 0) {
     return (
       <span
-        className="text-sm text-gray-400"
+        className="text-sm text-gray-500"
         data-testid="cloud-app-no-requests"
       >
         {translator.translateText(APP_NO_REQUESTS)}
@@ -304,19 +539,21 @@ export const CloudAppSignalsSummaryCell: FunctionComponent<
         data-tone={tone}
       >
         {translator.translateTemplate(APP_ERRORS_SUMMARY, {
-          rate: formatPercent(signals.errorRatePercent),
+          rate: formatPercent(signals.errorRatePercent, translator),
         })}
       </div>
       <div className="mt-0.5 whitespace-nowrap text-xs tabular-nums text-gray-500">
         <span data-testid="cloud-app-requests">
           {translator.translateTemplate(APP_REQUESTS_SUMMARY, {
-            requests: formatCompact(signals.requests),
+            requests: formatCompact(signals.requests, translator),
           })}
         </span>
-        {" · "}
+        <InlineSeparator />
         <span data-testid="cloud-app-p95">
           {translator.translateTemplate(APP_P95_SUMMARY, {
-            latency: formatDurationMs(signals.p95Ms),
+            latency: composedValue((sentence: Translator): string => {
+              return formatDurationMsInLanguage(signals.p95Ms, sentence);
+            }),
           })}
         </span>
       </div>

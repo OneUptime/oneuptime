@@ -29,33 +29,36 @@ postgresql:
   enabled: true
   image:
     repository: postgres
-    tag: "latest"
+    tag: "15"
     pullPolicy: IfNotPresent
   auth:
-    username: oneuptime
     database: oneuptimedb
     # Auto-generated if not provided
-    password:
-  architecture: standalone
+    postgresPassword:
+    # Or read the password from an existing Secret (recommended for GitOps)
+    existingSecret:
+      name:
+      passwordKey:
   primary:
     service:
       type: ClusterIP
       ports:
         postgresql: "5432"
-    terminationGracePeriodSeconds: 0
+    terminationGracePeriodSeconds: 60
     persistence:
       enabled: true
       size: 25Gi
       storageClass: ""
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-  resources: {}
-  # Optional PostgreSQL configuration
-  # configuration: |-
-  #   max_connections = 500
-  #   shared_buffers = 128MB
-  #   effective_cache_size = 4GB
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    resources: {}
+    # Optional PostgreSQL configuration (shared_buffers = 25% RAM and
+    # effective_cache_size = 60% RAM are auto-derived once resources.limits.memory is set)
+    # configuration: |-
+    #   max_connections = 500
+    #   shared_buffers = 256MB
+    #   effective_cache_size = 3GB
 ```
 
 ### External
@@ -136,8 +139,10 @@ standby is briefly unavailable.
 
 **Read scaling.** The operator also creates `<release>-postgresql-cnpg-ro`
 (load-balanced across replicas) and `<release>-postgresql-cnpg-r` (any instance).
-Point read-heavy/reporting workloads at `-ro`; the OneUptime app itself uses the
-`-rw` (primary) endpoint.
+When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
+`DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
+runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
+or configure `externalPostgres.readReplica` for external PostgreSQL).
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:
@@ -217,10 +222,17 @@ valkey:
     nodeSelector: {}
     tolerations: []
     affinity: {}
-    resources: {}
-  commonConfiguration: |-
-   appendonly no
-   save ""
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        memory: 4Gi # no CPU limit: it throttles Valkey's one thread
+  # Empty: 75% of resources.limits.memory (60% with persistence on).
+  maxmemory: ""
+  maxmemoryPercentOfMemoryLimit:
+  # Extra valkey.conf lines, written after the chart's own, so they win.
+  commonConfiguration: ""
   # Also publish the Service under its pre-13.0.0 name,
   # <release>-redis-master. Keeps pods that have not yet rolled onto the new
   # spec resolving during the upgrade. Set to false once everything has rolled.
@@ -228,9 +240,37 @@ valkey:
 ```
 
 The generated password lives in the `<release>-valkey` Secret under the key
-`valkey-password`. Note that persistence is off and nothing is written to disk
-(`appendonly no`, `save ""`), so the cache is rebuilt from scratch whenever the
-pod restarts — it is not a source of truth.
+`valkey-password`.
+
+**Memory.** Valkey holds OneUptime's caches and every background queue,
+including each batch of telemetry waiting to be written to ClickHouse. It runs
+with a memory cap, `maxmemory`, of 75% of its container's memory limit (3 GiB
+of the 4Gi default) and `maxmemory-policy noeviction`: at the cap it refuses
+writes with an OOM error, which OneUptime answers with a retryable error, and
+keeps serving reads and the workers that drain the queues. The remaining
+quarter of the limit is headroom for what `maxmemory` does not count, so the
+kernel never kills the server first. Raise `resources.limits.memory` to give it
+more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
+`"6Gi"`). Setting `resources.limits.memory: null` with no `maxmemory` leaves
+Valkey without a cap, growing until its node runs out of memory.
+
+**Persistence.** Off by default: nothing is written to disk (`appendonly no`,
+`save ""`), so a restarted Valkey starts empty and the jobs it was holding are
+lost. Every queued telemetry batch passes through Valkey, so an append-only file
+is written as fast as telemetry arrives, and on a slow disk the fsync stalls
+Valkey's single thread. Turn `persistence.enabled` on, on a fast disk, for queued
+work that must survive a restart: Valkey then writes an append-only file
+(`appendfsync everysec`, at most a second of writes lost) to a
+PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
+leave room for the fork that rewrites that file. Switching persistence on or off
+on an installed release changes the StatefulSet's volume claims, which
+Kubernetes does not allow: run
+`kubectl delete statefulset <release>-valkey --cascade=orphan` first.
+
+**Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
+server that is busy (draining a deep queue, loading its append-only file) is
+never restarted; only one that stopped listening is. Readiness runs
+`valkey-cli ping`.
 
 ### External
 
@@ -250,8 +290,18 @@ externalValkey:
     name:
     passwordKey:   # key in the secret holding the password
   database:
+  # Optional Redis/Valkey Sentinel HA configuration:
+  sentinel:
+    enabled: false
+    nodes: []         # e.g. ["sentinel-0:26379", "sentinel-1:26379", "sentinel-2:26379"]
+    masterName: ""    # e.g. "mymaster"
+    password: ""
+    existingSecret:
+      name: ""
+      passwordKey: sentinel-password
   tls:
     enabled: false
+    sentinelMode: false
     ca:       # required when tls.enabled is true
     cert:     # optional
     key:      # optional
@@ -275,10 +325,11 @@ clickhouse:
   image:
     repository: clickhouse/clickhouse-server
     # Keep this aligned with docker-compose.base.yml and the operator image.
-    tag: "26.7"
+    # A patch, not the 26.7 line: the server carries its own time zone data.
+    tag: "26.7.38.18"
     pullPolicy: IfNotPresent
   service:
-    type: LoadBalancer
+    type: ClusterIP
     ports:
       http: "8123"
       tcp: "9000"
@@ -294,6 +345,34 @@ clickhouse:
   affinity: {}
   resources: {}
 ```
+
+### S3 / GCS / Azure Cold Tiering
+
+Both the built-in ClickHouse (`clickhouse.tieredStorage`) and the Altinity
+operator (`clickhouseOperator.altinity.storage`) support hot/cold tiered storage
+to S3 (or S3-compatible stores like MinIO/R2), Google Cloud Storage, or Azure
+Blob Storage. Recent data stays on fast local SSDs (`hot`), while older parts
+move automatically to object storage (`cold`) once free local disk falls below
+`moveFactor` (default `0.2`), backed by an optional local read cache:
+
+```yaml
+clickhouse: # or clickhouseOperator.altinity (using key `storage:`)
+  tieredStorage:
+    enabled: true
+    type: s3 # s3 | gcs | azure
+    policyName: hot_to_cold
+    moveFactor: "0.2"
+    setAsDefaultPolicy: true
+    cache:
+      enabled: true
+      maxSize: 10Gi
+    s3:
+      endpoint: "https://my-bucket.s3.us-east-1.amazonaws.com/clickhouse/"
+      useEnvironmentCredentials: true # IAM role / IRSA, or set false + existingSecret.name
+```
+
+Credentials are injected via environment variables (`from_env`), never stored in
+plaintext ConfigMaps or ClickHouseInstallation specs.
 
 ### Operator-managed (high availability)
 
@@ -313,7 +392,7 @@ clickhouseOperator:
   altinity:
     enabled: true
     image:
-      tag: "26.7"        # keep aligned with the built-in ClickHouse image
+      tag: "26.7.38.18"  # keep aligned with the built-in ClickHouse image
     cluster:
       shardsCount: 1
       replicasCount: 2   # 2 = HA (uses the bundled Keeper, enabled by default)
@@ -359,6 +438,10 @@ externalClickhouse:
     name:
     passwordKey:   # key in the secret holding the password
   database:
+  # Optional dedicated read-replica endpoint (CLICKHOUSE_READ_HOST / CLICKHOUSE_READ_PORT)
+  readReplica:
+    host: ""
+    port: ""
   tls:
     enabled: false
     ca:       # required when tls.enabled is true

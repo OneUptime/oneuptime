@@ -1,6 +1,7 @@
 import { JSONObject } from "../JSON";
 import UserNotificationEventType from "../UserNotification/UserNotificationEventType";
 import { fitTextsToBudget } from "../../Utils/MessageFit";
+import BadDataException from "../Exception/BadDataException";
 
 /*
  * WHAT A CUSTOM CHANNEL'S SERVICE RECEIVES.
@@ -146,6 +147,12 @@ export interface CustomChannelPageInput {
   escalationRule?: CustomChannelReference | undefined;
   // A page again: the record was acknowledged a while ago, and is still not resolved.
   isPageAgain: boolean;
+  /*
+   * An observer's page (OnCallObserverPage): the person is kept informed
+   * while others respond. Acknowledging it only says they have seen it -
+   * the record is not acknowledged - and there is nothing to escalate.
+   */
+  isObserverPage?: boolean | undefined;
   actions: CustomChannelActionLinks;
 }
 
@@ -199,8 +206,21 @@ export const getCustomChannelEventFor: (
         event: CustomChannelEvent.AlertEpisodeCreated,
         recordType: CustomChannelRecordType.AlertEpisode,
       };
+    /*
+     * A test page (Types/OnCallDutyPolicy/OnCallTestPage) is about no
+     * record: it sends a channel the Send test payload instead
+     * (buildCustomChannelTestPayload), which every service already takes.
+     */
+    case UserNotificationEventType.TestPage:
+      throw new BadDataException(
+        CUSTOM_CHANNEL_TEST_PAGE_HAS_NO_RECORD_MESSAGE,
+      );
   }
 };
+
+// Why a test page has no page event of its own (getCustomChannelEventFor).
+export const CUSTOM_CHANNEL_TEST_PAGE_HAS_NO_RECORD_MESSAGE: string =
+  "A test page is about no record: a custom channel gets the Send test payload for it.";
 
 const toReferenceJson: (
   reference: CustomChannelReference | undefined,
@@ -254,6 +274,7 @@ export const buildCustomChannelPagePayload: (
     onCallPolicy: toReferenceJson(input.onCallPolicy),
     escalationRule: toReferenceJson(input.escalationRule),
     isPageAgain: input.isPageAgain,
+    isObserverPage: input.isObserverPage === true,
     actions: {
       [CustomChannelAction.Acknowledge]:
         input.actions[CustomChannelAction.Acknowledge],
@@ -291,6 +312,7 @@ export const buildCustomChannelTestPayload: (
     onCallPolicy: null,
     escalationRule: null,
     isPageAgain: false,
+    isObserverPage: false,
     actions: null,
   };
 };
@@ -328,6 +350,7 @@ export const buildCustomChannelNotificationPayload: (
     onCallPolicy: null,
     escalationRule: null,
     isPageAgain: false,
+    isObserverPage: false,
     actions: null,
     notificationType: input.notificationType,
     url: input.url || null,

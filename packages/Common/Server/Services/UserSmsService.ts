@@ -3,6 +3,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import { OnCreate, OnDelete } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
+import GlobalConfigService from "./GlobalConfigService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import SmsService from "./SmsService";
@@ -16,6 +17,7 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
 import ChannelVerification, {
+  ChannelVerificationMessages,
   ChannelVerificationStatus,
 } from "../Utils/ChannelVerification";
 import TwilioAccountAvailability from "../Utils/TwilioAccountAvailability";
@@ -32,6 +34,9 @@ import {
   TwilioMessageKind,
 } from "../../Utils/Project/TwilioAccount";
 import TwilioPhoneNumbers from "../../Types/CallAndSMS/TwilioPhoneNumbers";
+import { getVerificationCodeSms } from "../../Utils/Sms/VerificationCodeSms";
+import UserLanguage from "../Utils/Notification/UserLanguage";
+import { getCodeTextTranslator } from "../Utils/ServerTranslation";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -100,7 +105,9 @@ export class Service extends DatabaseService<Model> {
     // check if this project has SMS and Call mEnabled.
 
     if (!createBy.props.isRoot && createBy.data.isVerified) {
-      throw new BadDataException("isVerified cannot be set to true");
+      throw new BadDataException(
+        "A notification method is verified with the code sent to it, so it cannot be created as verified. Leave isVerified out.",
+      );
     }
 
     const project: Project | null = await ProjectService.findOneById({
@@ -115,7 +122,9 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        "The project this phone number was added to no longer exists. Add the number again in a project you are a member of.",
+      );
     }
 
     if (!project.enableSmsNotifications) {
@@ -125,10 +134,11 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * If the project has its own default Twilio config that sends SMS,
-     * OneUptime does not charge the project's SMS balance, so the
-     * low-balance check does not apply. A default used for calls only sends
-     * no SMS: they are paid from the balance, as without a config.
+     * If the project has its own default Twilio config for SMS, OneUptime
+     * does not charge the project's SMS balance, so the low-balance check
+     * does not apply. A project whose only default is used for calls only
+     * sends its SMS through OneUptime: they are paid from the balance, as
+     * without a config.
      */
     const projectTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
@@ -137,7 +147,7 @@ export class Service extends DatabaseService<Model> {
       );
 
     if (
-      !projectTwilioConfig &&
+      !TwilioPhoneNumbers.canSend(projectTwilioConfig, TwilioMessageKind.SMS) &&
       (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
       IsBillingEnabled
     ) {
@@ -155,18 +165,24 @@ export class Service extends DatabaseService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     if (!createdItem.isVerified) {
-      /*
-       * The first code, or no number: one whose code could not be sent is
-       * taken out again and the add is refused with the reason.
-       */
-      await ChannelVerification.sendFirstCodeOrRemoveItem({
-        service: this,
-        itemId: createdItem.id!,
-        item: createdItem,
-        issueAndSend: async (): Promise<void> => {
-          await this.issueAndSendVerificationCode(createdItem);
-        },
-      });
+      const skipMandatoryVerificationCode: boolean =
+        Boolean(createdItem.isAddedByAdmin) &&
+        (await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications());
+
+      if (!skipMandatoryVerificationCode) {
+        /*
+         * The first code, or no number: one whose code could not be sent is
+         * taken out again and the add is refused with the reason.
+         */
+        await ChannelVerification.sendFirstCodeOrRemoveItem({
+          service: this,
+          itemId: createdItem.id!,
+          item: createdItem,
+          issueAndSend: async (): Promise<void> => {
+            await this.issueAndSendVerificationCode(createdItem);
+          },
+        });
+      }
     }
 
     return createdItem;
@@ -204,14 +220,16 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * If the project has its own default Twilio config that sends SMS,
-     * OneUptime does not charge the project's SMS balance, so the
-     * low-balance check does not apply. A default used for calls only sends
-     * no SMS: they are paid from the balance, as without a config.
+     * If the project has its own default Twilio config for SMS, OneUptime
+     * does not charge the project's SMS balance, so the low-balance check
+     * does not apply. A project whose only default is used for calls only
+     * sends its SMS through OneUptime: they are paid from the balance, as
+     * without a config.
      */
     const projectDefaultTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
         projectId,
+        TwilioMessageKind.SMS,
       );
 
     if (
@@ -275,9 +293,7 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (!item) {
-      throw new BadDataException(
-        "Item with ID " + itemId.toString() + " not found",
-      );
+      throw new BadDataException(ChannelVerificationMessages.notFound);
     }
 
     /*
@@ -291,7 +307,9 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (item.isVerified) {
-      throw new BadDataException("Phone Number already verified");
+      throw new BadDataException(
+        "This phone number is already verified. You can close this dialog.",
+      );
     }
 
     /*
@@ -365,24 +383,37 @@ export class Service extends DatabaseService<Model> {
    * refused - was still announced as sent. failIfNotSent makes an SMS the
    * project deliberately does not send (SMS off, too little balance) an
    * answer of its own too, rather than a quiet success.
+   *
+   * In the language the person reads OneUptime in (#11548), as the call
+   * that verifies a number is (UserCallService): English for one who reads
+   * English, and for a read of their language that fails - the text still
+   * goes out (UserLanguage). Utils/Sms/VerificationCodeSms says how its
+   * code stays unmistakable, in one part of an SMS in every language.
    */
   public async sendVerificationCode(item: Model, code: string): Promise<void> {
     /*
-     * The project's default, whatever it is used for: one used for calls
-     * only sends no SMS, and the Notification service then sends the code
-     * as it would without a config - or says why it cannot.
+     * The project's default for SMS - or, when it has none, its default for
+     * calls, which sends no SMS: the Notification service then sends the
+     * code as it would without a config, or says why it cannot.
      */
     const projectTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
         item.projectId,
+        TwilioMessageKind.SMS,
       );
+
+    const message: string = getVerificationCodeSms({
+      code: code,
+      translator: getCodeTextTranslator(
+        await UserLanguage.getLanguage(item.userId),
+      ),
+    });
 
     ChannelVerification.throwIfNotSent(
       await SmsService.sendSms(
         {
           to: item.phone!,
-          message:
-            "This message is from OneUptime. Your verification code is " + code,
+          message: message,
         },
         {
           projectId: item.projectId,

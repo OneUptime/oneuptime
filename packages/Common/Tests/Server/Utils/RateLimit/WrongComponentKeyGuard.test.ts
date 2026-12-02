@@ -60,6 +60,9 @@ const WRONG_COMPONENT_KEY_LIMIT: string =
   "packages/Common/Server/Utils/RateLimit/WrongComponentKeyLimit.ts";
 const WRONG_CLUSTER_KEY_LIMIT: string =
   "packages/Common/Server/Utils/RateLimit/WrongClusterKeyLimit.ts";
+// Wrong incoming request secrets, counted under a prefix of their own.
+const WRONG_INCOMING_REQUEST_SECRET_LIMIT: string =
+  "packages/Common/Server/Utils/RateLimit/WrongIncomingRequestSecretLimit.ts";
 
 /*
  * Each check, and what it must do, in order: the snippets of its code
@@ -76,10 +79,15 @@ interface KeyCheck {
 }
 
 const KEY_CHECKS: Array<KeyCheck> = [
+  /*
+   * The one check every way a probe presents its key goes through - its
+   * body, its headers, its report's opening (#10222) - which each of
+   * ProbeAuthorization's middlewares hands its key to (below).
+   */
   {
     file: PROBE_AUTHORIZATION,
-    from: "public static async isAuthorizedServiceMiddleware(",
-    to: "return next(err);",
+    from: "private static async authorize(",
+    to: "req.probe = probe; return next();",
     compared: "await ProbeService.verifyProbeKey({",
     inOrder: [
       "const refusedBeforeLookup: WrongKeyRefusal | null = await WrongComponentKeyLimit.checkBeforeLookup({ req: req, kind: ComponentKeyKind.Probe, componentId: probeId.toString(), });",
@@ -88,7 +96,7 @@ const KEY_CHECKS: Array<KeyCheck> = [
       "await WrongComponentKeyLimit.checkComponentKey({ req: req, kind: ComponentKeyKind.Probe, componentId: probeId.toString(), presentedKey: probeKey, isKeyRight: isValidProbe,",
       "return await ProbeService.hasProbeWithId(probeId);",
       "if (refusal) { return WrongComponentKeyLimit.answerRefusal(req, res, ComponentKeyKind.Probe, refusal); }",
-      'if (!isValidProbe) { return Response.sendErrorResponse(req, res, new BadDataException("Invalid Probe ID or Probe Key")); }',
+      "if (!isValidProbe) { return Response.sendErrorResponse(req, res, new BadDataException(ProbeConnectionRefusals.wrongIdOrKey)); }",
       "return next();",
     ],
   },
@@ -111,12 +119,13 @@ const KEY_CHECKS: Array<KeyCheck> = [
     file: AI_AGENT_API,
     from: "/alive`",
     to: "next(err);",
+    // Its key kept encrypted (#9012): read by id, compared in constant time.
     compared:
-      "await AIAgentService.findOneBy({ query: { _id: aiAgentId.toString(), key: aiAgentKey,",
+      'await AIAgentService.findOneByPresentedKey({ column: "key", presentedKey: aiAgentKey, query: { _id: aiAgentId.toString(), },',
     inOrder: [
       "const refusedBeforeLookup: WrongKeyRefusal | null = await WrongComponentKeyLimit.checkBeforeLookup({ req: req, kind: ComponentKeyKind.Agent, componentId: aiAgentId.toString(), });",
       "if (refusedBeforeLookup) { return WrongComponentKeyLimit.answerRefusal(req, res, ComponentKeyKind.Agent, refusedBeforeLookup); }",
-      "const aiAgent: AIAgent | null = await AIAgentService.findOneBy({ query: { _id: aiAgentId.toString(), key: aiAgentKey, },",
+      'const aiAgent: AIAgent | null = await AIAgentService.findOneByPresentedKey({ column: "key", presentedKey: aiAgentKey, query: { _id: aiAgentId.toString(), },',
       "await WrongComponentKeyLimit.checkComponentKey({ req: req, kind: ComponentKeyKind.Agent, componentId: aiAgentId.toString(), presentedKey: aiAgentKey, isKeyRight: Boolean(aiAgent),",
       "return await AIAgentService.hasAIAgentWithId(aiAgentId);",
       "if (refusal) { return WrongComponentKeyLimit.answerRefusal(req, res, ComponentKeyKind.Agent, refusal); }",
@@ -213,7 +222,8 @@ const LOOKS_UP_THE_KEY: Array<string> = [
 // Every code-fix route, by file: each authenticates through authenticate.
 const CODE_FIX_ROUTE_FILES: Record<string, number> = {
   "packages/Common/Server/API/AIAgentTaskAPI.ts": 3,
-  "packages/Common/Server/API/AIAgentDataAPI.ts": 6,
+  // Includes opening a fix's pull request (/ai-agent-data/open-pull-request).
+  "packages/Common/Server/API/AIAgentDataAPI.ts": 7,
   "packages/Common/Server/API/AIAgentTaskLogAPI.ts": 1,
   "packages/Common/Server/API/AIAgentGitHubAPI.ts": 1,
   // A request from Code: the words, the context and the branch it works on.
@@ -389,6 +399,82 @@ describe("every check of a component's key asks the limit, in the order the rule
   });
 });
 
+/*
+ * A probe presents its key in its body, in a collection's headers, or at the
+ * start of a collection's report (#10222). Each of ProbeAuthorization's
+ * middlewares reads it from one of those and hands it to the one check
+ * above: none looks a key up, or makes a request a probe's, on its own.
+ */
+describe("every way a probe presents its key goes through the one check", () => {
+  const code: string = collapsed(codeOf(PROBE_AUTHORIZATION));
+
+  const middlewares: Array<string> = [
+    "isAuthorizedServiceMiddleware",
+    "isAuthorizedFromHeadersMiddleware",
+    "isAuthorizedFromReportOpening",
+  ];
+
+  // A method's code: from its signature to the next method's, or the end.
+  const methodOf: (signature: string) => string = (
+    signature: string,
+  ): string => {
+    const start: number = code.indexOf(signature);
+    const ends: Array<number> = ["public static", "private static"]
+      .map((next: string): number => {
+        return code.indexOf(next, start + signature.length);
+      })
+      .filter((end: number): boolean => {
+        return end >= 0;
+      });
+
+    return start < 0
+      ? ""
+      : code.slice(start, ends.length ? Math.min(...ends) : undefined);
+  };
+
+  test.each(middlewares)(
+    "%s hands the key it reads to the check, and checks none itself",
+    (name: string) => {
+      const method: string = methodOf(`public static async ${name}(`);
+
+      expect({ name, found: method.length > 0 }).toEqual({
+        name,
+        found: true,
+      });
+      expect({
+        name,
+        handsItOn: method.includes(
+          "return await ProbeAuthorization.authorize({",
+        ),
+        looksUp: method.includes("ProbeService.verifyProbeKey("),
+        counts: method.includes("WrongComponentKeyLimit."),
+        makesItTheProbes: method.includes("req.probe ="),
+      }).toEqual({
+        name,
+        handsItOn: true,
+        looksUp: false,
+        counts: false,
+        makesItTheProbes: false,
+      });
+    },
+  );
+
+  test("only the check looks a key up and makes a request a probe's", () => {
+    const check: string = methodOf("private static async authorize(");
+
+    for (const call of ["ProbeService.verifyProbeKey(", "req.probe = "]) {
+      expect({ call, inTheFile: code.split(call).length - 1 }).toEqual({
+        call,
+        inTheFile: 1,
+      });
+      expect({ call, inTheCheck: check.includes(call) }).toEqual({
+        call,
+        inTheCheck: true,
+      });
+    }
+  });
+});
+
 describe("a client over the limit is refused before its key is looked up", () => {
   test("each check that looks a key up asks once whether its client is refused, before the lookup, and answers a refused client there", () => {
     for (const check of KEY_CHECKS) {
@@ -482,7 +568,11 @@ describe("nothing else checks a component's key, or asks the limit", () => {
 
   test("only the limits' own modules build a WrongKeyLimit, each under a prefix of its own", () => {
     expect(productFilesWhoseCodeMatches(/\bnew WrongKeyLimit\(/)).toEqual(
-      [WRONG_CLUSTER_KEY_LIMIT, WRONG_COMPONENT_KEY_LIMIT].sort(),
+      [
+        WRONG_CLUSTER_KEY_LIMIT,
+        WRONG_COMPONENT_KEY_LIMIT,
+        WRONG_INCOMING_REQUEST_SECRET_LIMIT,
+      ].sort(),
     );
 
     const prefixes: Array<string> = [];
@@ -491,6 +581,7 @@ describe("nothing else checks a component's key, or asks the limit", () => {
     for (const relativePath of [
       WRONG_CLUSTER_KEY_LIMIT,
       WRONG_COMPONENT_KEY_LIMIT,
+      WRONG_INCOMING_REQUEST_SECRET_LIMIT,
     ]) {
       for (const match of codeOf(relativePath).matchAll(KEY_PREFIX)) {
         prefixes.push(match[1]!);
@@ -501,6 +592,7 @@ describe("nothing else checks a component's key, or asks the limit", () => {
       [
         "agent-key:wrong-keys:",
         "cluster-key:wrong-keys:",
+        "incoming-request-secret:wrong-secrets:",
         "probe-key:wrong-keys:",
         "probe-registration-key:wrong-keys:",
       ].sort(),

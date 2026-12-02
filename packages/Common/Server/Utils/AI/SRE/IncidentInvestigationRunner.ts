@@ -31,6 +31,9 @@ import AIInvestigationEngine from "./AIInvestigationEngine";
 import AIInvestigationQueue from "./InvestigationQueue";
 import AIConfidenceSignal, { ConfidenceSignal } from "./ConfidenceSignal";
 import AIMemory from "./AIMemory";
+import ReadAudienceReader from "../../ReadAudience/ReadAudienceReader";
+import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
+import InvestigationAccessForAudience from "./InvestigationAccessForAudience";
 import FixFromIncidentTaskTrigger from "./FixFromIncidentTaskTrigger";
 import InstrumentationTaskTrigger from "./InstrumentationTaskTrigger";
 import RemediationHandoff from "./RemediationHandoff";
@@ -561,7 +564,20 @@ export default class AIIncidentInvestigationRunner {
     let reportLead: MarkdownText | undefined = undefined;
     // When the incident started: where a check for its logs begins.
     let subjectStartedAt: Date | undefined = undefined;
+    /*
+     * Who reads the report: everyone who may see the incident. The starting
+     * context and every tool read only what all of them may read (#9576).
+     * Worked out first: a run that cannot tell who its readers are does not
+     * read for them as OneUptime - it is retried, as a context that cannot
+     * be read is.
+     */
+    let readAudience: ReadAudience;
     try {
+      readAudience = await ReadAudienceReader.forSubject({
+        projectId,
+        incidentId,
+      });
+
       const contextData: IncidentContextData =
         await IncidentAIContextBuilder.buildIncidentContext({
           incidentId,
@@ -572,8 +588,10 @@ export default class AIIncidentInvestigationRunner {
 
       /*
        * Recurrence memory: pull in past resolved incidents that share this
-       * incident's monitors/labels so AI can recognise "I've seen this
-       * before" and reference the prior fix.
+       * incident's monitors, services or labels, or whose words say the
+       * same thing happened, so AI can recognise "I've seen this before"
+       * and reference the prior fix - and what it has learned about the
+       * incident's services (AIMemory, ServiceKnowledge).
        */
       const priorCasesContext: string =
         await AIMemory.getPriorSimilarIncidentsContext({
@@ -589,6 +607,9 @@ export default class AIIncidentInvestigationRunner {
               return l.name || "";
             })
             .filter(Boolean),
+          title: contextData.incident.title,
+          description: contextData.incident.description,
+          readAudience,
         });
 
       contextSummary =
@@ -607,6 +628,7 @@ export default class AIIncidentInvestigationRunner {
         linked = await LinkedInfrastructureContext.readForIncident({
           projectId,
           incidentId,
+          readAudience,
         });
         const linkedNote: AIRunEventResultSummary | null =
           LinkedInfrastructureContext.buildActivityNote(linked);
@@ -633,6 +655,7 @@ export default class AIIncidentInvestigationRunner {
           await InvestigationImpactContext.readForIncident({
             projectId,
             incidentId,
+            readAudience,
           }),
         );
       } catch (error) {
@@ -654,6 +677,7 @@ export default class AIIncidentInvestigationRunner {
             subjectKind: "incident",
             subjectId: incidentId,
             linked,
+            readAudience,
           });
         const changesNote: AIRunEventResultSummary | null =
           RecentChangesContext.buildActivityNote(recentChanges);
@@ -680,6 +704,7 @@ export default class AIIncidentInvestigationRunner {
           await SecurityCaseIncidentContext.buildContextSectionFor({
             projectId,
             incidentId,
+            readAudience,
           });
       } catch (error) {
         logger.error(
@@ -700,6 +725,7 @@ export default class AIIncidentInvestigationRunner {
               projectId,
               incidentId,
               alertId: data.followUpForAlertId,
+              readAudience,
             });
 
           if (followUp) {
@@ -718,11 +744,14 @@ export default class AIIncidentInvestigationRunner {
 
       // Direct cluster access — enrichment only, never a prerequisite.
       try {
-        clusterStatuses =
-          await KubernetesClusterAiAccessService.getStatusesForSubject({
-            projectId,
-            incidentId,
-          });
+        clusterStatuses = await InvestigationAccessForAudience.keepClusters({
+          statuses:
+            await KubernetesClusterAiAccessService.getStatusesForSubject({
+              projectId,
+              incidentId,
+            }),
+          readAudience,
+        });
       } catch (error) {
         logger.error(
           `AI: could not resolve cluster access for incident ${incidentId.toString()}; investigating with OneUptime data only: ${error}`,
@@ -740,9 +769,12 @@ export default class AIIncidentInvestigationRunner {
        */
       try {
         const statuses: Array<ResourceAiAccessStatus> =
-          await ResourceAiAccessService.getStatusesForSubject({
-            projectId,
-            incidentId,
+          await InvestigationAccessForAudience.keepResources({
+            statuses: await ResourceAiAccessService.getStatusesForSubject({
+              projectId,
+              incidentId,
+            }),
+            readAudience,
           });
         const section: string =
           ResourceAccessContext.buildContextSection(statuses);
@@ -776,6 +808,7 @@ export default class AIIncidentInvestigationRunner {
             ),
           focusText: `${contextData.incident.title || ""}\n${contextData.incident.rootCause || ""}`,
           seriesLabels: contextData.incident.seriesLabels,
+          readAudience,
         });
       } catch (error) {
         logger.error(
@@ -793,6 +826,7 @@ export default class AIIncidentInvestigationRunner {
       const outcome: "requeued" | "finalized" | "noop" =
         await AIInvestigationQueue.failOrRequeue({
           aiRunId,
+          projectId,
           attemptCount,
           errorMessage: `Failed to build incident context: ${
             error instanceof Error ? error.message : String(error)
@@ -814,16 +848,19 @@ export default class AIIncidentInvestigationRunner {
     }
 
     /*
-     * How far the run may go, stated once: no time limit unless the project
-     * configured one. When it did, the engine enforces it between tool
-     * calls and the command toolkits plan every command's wait to end
-     * before it, so a command issued late in the run cannot outlive it (the
-     * loop cannot interrupt a tool once it is running).
+     * How far the run may go, stated once: the project's limits per run,
+     * and the lane's time limit (else the project's, else the default). The
+     * engine enforces the time limit between tool calls, and the command
+     * toolkits plan every command's wait to end before it, so a command
+     * issued late in the run cannot outlive it (the loop cannot interrupt a
+     * tool once it is running).
      */
     const runLimits: AIAgentRunLimits =
       await AIInvestigationEngine.getRunLimitsForProject(projectId, "Incident");
-    const runDeadlineAtMs: number | undefined =
-      AIAgentRunLimitsHelper.getDeadlineAtMs(runLimits, Date.now());
+    const runDeadlineAtMs: number = AIAgentRunLimitsHelper.getDeadlineAtMs(
+      runLimits,
+      Date.now(),
+    );
 
     // One pager for the run, so read_tool_output reads every toolkit's output.
     const outputPager: ToolOutputPager = new ToolOutputPager();
@@ -947,6 +984,7 @@ export default class AIIncidentInvestigationRunner {
         extraTools,
         codeRepositoryAllowance,
         aiContextRules,
+        readAudience,
       });
     } finally {
       // Every session the run opened ends with it.
@@ -975,6 +1013,8 @@ export default class AIIncidentInvestigationRunner {
     codeRepositoryAllowance: CodeRepositoryAllowance;
     // The matching AI rules' AI context, read after the project's.
     aiContextRules: Array<AiContextRule>;
+    // Everyone who may see the incident: the tools read what all of them may.
+    readAudience: ReadAudience;
   }): Promise<void> {
     const {
       aiRunId,
@@ -992,6 +1032,7 @@ export default class AIIncidentInvestigationRunner {
       extraTools,
       codeRepositoryAllowance,
       aiContextRules,
+      readAudience,
     } = data;
 
     await AIInvestigationEngine.executeRun({
@@ -1006,9 +1047,7 @@ export default class AIIncidentInvestigationRunner {
         promptOmissions,
         ...(contextNotes.length > 0 ? { contextNotes } : {}),
         ...(reportLead ? { reportLead } : {}),
-        maxLlmCalls: runLimits.maxLlmCalls,
-        maxToolCalls: runLimits.maxToolCalls,
-        maxWallClockMs: runLimits.maxWallClockMs,
+        runLimits,
         ...(additionalInstructions.length > 0
           ? { additionalInstructions: additionalInstructions.join("\n\n") }
           : {}),
@@ -1017,6 +1056,12 @@ export default class AIIncidentInvestigationRunner {
         ...(aiContextRules.length > 0 ? { aiContextRules } : {}),
         persistCodeFixRecommendation: true,
         persistAnalysisTldr: true,
+        // Who and what it hurts, in numbers, for the folded step.
+        recordImpactNumbers: true,
+        // What it saw, kept for a replay after a prompt or model change.
+        recordForReplay: true,
+        // Everyone who may see the incident reads the report (#9576).
+        readAudience,
         // Says when the logs stood in the way, with a way forward.
         logStallSubject: {
           subjectType: "incident",
@@ -1048,7 +1093,7 @@ export default class AIIncidentInvestigationRunner {
               /*
                * The incident's second analysis: its notification says why
                * it was written - "🧠 AI — Automated Root Cause Analysis:
-               * Checked again after alert #12 opened on Host web-1, ..." -
+               * Checked again after alert #12 opened on host web-1, ..." -
                * where the heading alone would read like the first one again.
                */
               ...(reportLead

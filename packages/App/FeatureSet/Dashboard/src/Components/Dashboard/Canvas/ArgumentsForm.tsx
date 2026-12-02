@@ -27,6 +27,7 @@ import MetricQueryConfig from "../../Metrics/MetricQueryConfig";
 import MetricFormulaConfig from "../../Metrics/MetricFormulaConfig";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
+import MetricQueryOverlay from "Common/Utils/Metrics/MetricQueryOverlay";
 import TableColumnsEditor from "./TableColumnsEditor";
 import TableThresholdStylePicker from "./TableThresholdStylePicker";
 import {
@@ -72,6 +73,16 @@ import {
   SORT_SETTING_SECTION_NAME,
   getWidgetSortSettingColumns,
 } from "./WidgetSortOptions";
+import {
+  WidgetQueryMode,
+  getWidgetQueryMode,
+  supportsWidgetQueryModeSwitch,
+  switchWidgetQueryMode,
+} from "../Utils/WidgetQueryMode";
+
+// Each added metric query's header: "Query 2", and its Remove.
+export const METRIC_QUERY_ROW_HEADER_TEST_ID: string =
+  "metric-query-row-header";
 
 export interface ComponentProps {
   // eslint-disable-next-line react/no-unused-prop-types
@@ -125,6 +136,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
       "metricFormulaConfigs"
     ] as unknown as Array<MetricFormulaConfigData>) || [],
   );
+  // Preserve query settings across in-place Visual <-> PromQL mode toggles.
+  const stashedModeArgsRef: React.MutableRefObject<
+    Record<string, Record<string, unknown>>
+  > = useRef<Record<string, Record<string, unknown>>>({});
 
   /*
    * Per-metric attribute caches. The dashboard widget editor needs the same
@@ -316,6 +331,33 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
    * instead of any metric/telemetry query UI.
    */
   const isDataSourceWidget: boolean = isDataSourceComponentType(componentType);
+  const queryMode: WidgetQueryMode | null = getWidgetQueryMode(componentType);
+  const canSwitchQueryMode: boolean =
+    supportsWidgetQueryModeSwitch(componentType);
+
+  const handleQueryModeSwitch: (targetMode: WidgetQueryMode) => void = (
+    targetMode: WidgetQueryMode,
+  ): void => {
+    if (!queryMode || queryMode === targetMode) {
+      return;
+    }
+
+    const componentIdStr: string = component.componentId.toString();
+    const stashKeyToRestore: string = `${componentIdStr}:${targetMode}`;
+    const stashKeyToSave: string = `${componentIdStr}:${queryMode}`;
+
+    const switched: {
+      component: DashboardBaseComponent;
+      previousArguments: Record<string, unknown>;
+    } = switchWidgetQueryMode({
+      component,
+      targetMode,
+      stashedArguments: stashedModeArgsRef.current[stashKeyToRestore],
+    });
+
+    stashedModeArgsRef.current[stashKeyToSave] = switched.previousArguments;
+    commitComponent(switched.component);
+  };
   const componentArguments: Array<ComponentArgument<DashboardBaseComponent>> =
     DashboardComponentsUtil.getComponentSettingsArguments(componentType);
 
@@ -575,6 +617,19 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
          * never appear in the inputs.
          */
         key={`${component.componentId.toString()}-${sectionKey}`}
+        /*
+         * A form puts the focus in its first field as it draws, and the
+         * browser scrolls the dialog to that field - past the Live Preview,
+         * which sits above the settings. Every section's form took it, so a
+         * later section's field - the Title of a folded Display Options, or
+         * of a second open section - opened the dialog 200 to 900 pixels
+         * down; folded, the field then turned invisible and the focus fell
+         * out of the dialog. Then only the first field took it, which a
+         * browser showed doing the same: a Monitor List's Title, below its
+         * preview, opened the dialog 391 pixels down (#7174). No field
+         * takes it: the dialog starts on itself (ComponentSettingsModal).
+         */
+        disableAutofocus={true}
         hideSubmitButton={true}
         /*
          * A widget's settings apply as they are typed, and no press checks
@@ -720,6 +775,16 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
         return null;
       }
 
+      /*
+       * Every query the chart draws, in its order: Query 1, then the added
+       * ones. An added query's switch reads which chart it would join.
+       */
+      const chartQueryConfigs: Array<MetricQueryConfigData> = [
+        ...(primaryQueryConfig ? [primaryQueryConfig] : []),
+        ...multiQueryConfigs,
+      ];
+      const primaryOffset: number = primaryQueryConfig ? 1 : 0;
+
       return (
         <div className="mt-4">
           {multiQueryConfigs.map(
@@ -733,8 +798,17 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                   key={index}
                   className="mb-4 p-3 border border-gray-200 rounded-lg bg-gray-50"
                 >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                  {/*
+                   * The query's label, and its Remove at the other end, a
+                   * gap apart and its own size at every width: on a phone
+                   * the shared Button took the row's whole width from the
+                   * label on (issue #7331).
+                   */}
+                  <div
+                    className="flex items-center justify-between gap-3 mb-2"
+                    data-testid={METRIC_QUERY_ROW_HEADER_TEST_ID}
+                  >
+                    <span className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wide">
                       {translator.translateTemplate("Query {{number}}", {
                         number: index + 2,
                       })}
@@ -791,6 +865,19 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                       retryLoadTelemetryAttributes(metricName);
                     }}
                     hideCard={true}
+                    /*
+                     * Every added query comes after Query 1, so each can be
+                     * drawn on the chart before it instead of its own
+                     * (issue #9961). Without the switch, each added query
+                     * was always its own chart, stacked in the widget. A
+                     * widget written with no Query 1 draws its first added
+                     * query first, with no chart before it to join.
+                     */
+                    canOverlayWithPreviousQuery={index + primaryOffset > 0}
+                    overlayChartQueries={MetricQueryOverlay.getChartQueriesBefore(
+                      chartQueryConfigs,
+                      index + primaryOffset,
+                    )}
                     onChange={(data: MetricQueryConfigData) => {
                       const updated: Array<MetricQueryConfigData> = [
                         ...multiQueryConfigs,
@@ -817,10 +904,14 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
             buttonStyle={ButtonStyleType.OUTLINE}
             icon={IconProp.Add}
             onClick={() => {
-              const variableIndex: number = multiQueryConfigs.length + 1; // +1 because primary query is "a"
-              const variableLetter: string = String.fromCharCode(
-                97 + variableIndex,
-              ); // b, c, d, ...
+              /*
+               * The first letter no query or formula has. Counting the
+               * added queries gave a letter already taken once a query had
+               * been removed (a, c, then c again) or a formula added first
+               * (formula b, then query b), and a formula reads a letter
+               * two of them share as only the last of the two.
+               */
+              const variableLetter: string = getNextUnusedVariableLetter();
               const newQuery: MetricQueryConfigData = {
                 metricAliasData: {
                   metricVariable: variableLetter,
@@ -1390,6 +1481,62 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="mb-3 mt-1">
+      {canSwitchQueryMode && queryMode && (
+        <div
+          className="mb-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3"
+          data-testid="widget-query-mode-switcher"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-gray-800">
+                {translator.translateText("Query Mode")}
+              </p>
+              <p className="text-xs text-gray-500">
+                {translator.translateText(
+                  "Switch between the visual metric builder and PromQL or an external data source in place.",
+                )}
+              </p>
+            </div>
+            <div
+              role="group"
+              aria-label={translator.translateText("Query Mode")}
+              className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={queryMode === WidgetQueryMode.Visual}
+                data-testid="widget-query-mode-visual"
+                onClick={() => {
+                  handleQueryModeSwitch(WidgetQueryMode.Visual);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  queryMode === WidgetQueryMode.Visual
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                }`}
+              >
+                {translator.translateText("Visual Builder")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={queryMode === WidgetQueryMode.PromQLExternal}
+                data-testid="widget-query-mode-promql"
+                onClick={() => {
+                  handleQueryModeSwitch(WidgetQueryMode.PromQLExternal);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  queryMode === WidgetQueryMode.PromQLExternal
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                }`}
+              >
+                {translator.translateText("PromQL / External")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {componentArguments && componentArguments.length === 0 && (
         <ErrorMessage message={"This component does not take any arguments."} />
       )}
@@ -1405,6 +1552,9 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
         <DataSourceQueryEditor
           component={component}
           onChange={commitComponent}
+          variables={variables}
+          metricTypes={props.metrics.metricTypes}
+          telemetryAttributes={props.metrics.telemetryAttributes}
         />
       )}
 

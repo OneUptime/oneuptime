@@ -30,7 +30,7 @@ Waarden voor het hele project die je één keer opslaat en in elke workflow herg
 :::steps
 ### Globale variabelen openen
 
-Ga naar **Workflows → Globale variabelen** en klik op **Workflow Variabele aanmaken**.
+Ga naar **Workflows → Globale variabelen** en klik op **Workflowvariabele aanmaken**.
 
 ### De variabele een naam geven
 
@@ -48,7 +48,7 @@ Vul bij de stap **Waarde** in:
 - **Inhoud** — de waarde zelf. Het is een veld voor lange tekst, dus waarden over meerdere regels werken.
 - **Geheim** — als dit aan staat, wordt de waarde weggepoetst uit de logboeken van uitvoeringen en de stappensporen.
 
-Klik op **Workflow Variabele aanmaken**. Wil je daarvoor de naam of de beschrijving wijzigen, klik dan op **Variabele** in de lijst met stappen naast het formulier (zichtbaar op brede schermen); wat je in een van beide stappen typte, blijft bewaard.
+Klik op **Workflowvariabele aanmaken**. Wil je daarvoor de naam of de beschrijving wijzigen, klik dan op **Variabele** in de lijst met stappen naast het formulier (zichtbaar op brede schermen); wat je in een van beide stappen typte, blijft bewaard.
 :::
 
 Gebruik een globale variabele in elke workflow met:
@@ -64,17 +64,17 @@ De lijst toont de naam en de beschrijving van elke variabele. Klik op **Bekijken
 | Knop                                       | Wat hij doet                                                                                                                                     |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Variabele bewerken**                     | Wijzigt de naam, de beschrijving en — bij een statische variabele die nog niet geheim is — de geheim-markering. Is een variabele eenmaal geheim, dan blijft ze geheim. |
-| **Update Content**                         | Vervangt een statische waarde. De opgeslagen inhoud kan niet worden teruggelezen, dus je typt de nieuwe waarde helemaal.                         |
-| **Use in Workflows**                       | Toont de exacte verwijzing om in je blokken te plakken, met een kopieerknop.                                                                     |
-| **Workflow Variabele verwijderen**         | Verwijdert haar, nadat je hebt bevestigd. De bevestiging noemt de variabele, zodat je kunt controleren dat het de juiste is.                      |
+| **Inhoud bijwerken**                         | Vervangt een statische waarde. De opgeslagen inhoud kan niet worden teruggelezen, dus je typt de nieuwe waarde helemaal.                         |
+| **Gebruiken in workflows**                       | Toont de exacte verwijzing om in je blokken te plakken, met een kopieerknop.                                                                     |
+| **Workflowvariabele verwijderen**         | Verwijdert haar, nadat je hebt bevestigd. De bevestiging noemt de variabele, zodat je kunt controleren dat het de juiste is.                      |
 
-Om in plaats daarvan een variabele voor een **OAuth 2.0-toegangstoken** te maken, open je het menu **Meer** (**⋯**) naast **Workflow Variabele aanmaken** en kies je **Create OAuth 2.0 Variable**. OAuth 2.0-variabelen hebben [een eigen sectie](#oauth-20-variabelen-tokens-die-zichzelf-vernieuwen) hieronder. Het type van een variabele kan na het opslaan niet meer worden gewijzigd.
+Om in plaats daarvan een variabele voor een **OAuth 2.0-toegangstoken** te maken, open je het menu **Meer** (**⋯**) naast **Workflowvariabele aanmaken** en kies je **OAuth 2.0-variabele maken**. OAuth 2.0-variabelen hebben [een eigen sectie](#oauth-20-variabelen-tokens-die-zichzelf-vernieuwen) hieronder. Het type van een variabele kan na het opslaan niet meer worden gewijzigd.
 
 Je kunt een variabele ook bijwerken via de API; dat wordt [aan het eind van deze pagina](#een-variabele-bijwerken-vanuit-een-workflow) uitgelegd. Globale variabelen en workflow-variabelen zijn een functie van het abonnement Growth.
 
 ## Lokale workflowvariabelen
 
-Variabelen die bij één workflow horen, beheerd onder **Workflow-variabelen** in het menu van die workflow. Ze werken hetzelfde als globale variabelen: **Workflow Variabele aanmaken** maakt een statische variabele, het menu **Meer** (**⋯**) maakt een OAuth 2.0-variabele en **Bekijken** opent de pagina van een variabele. Verwijs ernaar met:
+Variabelen die bij één workflow horen, beheerd onder **Workflow-variabelen** in het menu van die workflow. Ze werken hetzelfde als globale variabelen: **Workflowvariabele aanmaken** maakt een statische variabele, het menu **Meer** (**⋯**) maakt een OAuth 2.0-variabele en **Bekijken** opent de pagina van een variabele. Verwijs ernaar met:
 
 ```text
 {{local.variables.NAME}}
@@ -123,7 +123,7 @@ sequenceDiagram
 
 ### Er een maken
 
-**Create OAuth 2.0 Variable** vraagt één ding per stap:
+**OAuth 2.0-variabele maken** vraagt één ding per stap:
 
 1. **Variabele**: de naam waarmee workflows ernaar verwijzen, en een beschrijving.
 2. **Provider**: kies je **Identiteitsprovider** en OneUptime vult de **Token-URL** ervan in:
@@ -142,11 +142,11 @@ sequenceDiagram
    - **Extra parameters**: extra formuliervelden voor het tokenverzoek, zoals `audience` voor Auth0 (nodig voor Client Credentials) of `resource` voor Azure AD v1. Iedereen die de variabele kan lezen, kan deze lezen, dus zet hier geen geheimen in.
    - **Clientauthenticatie**: of de client-ID en het secret in een HTTP Basic-header gaan (de standaard) of in de body van het verzoek. Antwoordt je provider `invalid_client`, probeer dan de andere optie.
 
-Onder sommige velden voegt het formulier een regel hulp toe voor de provider die je koos, bijvoorbeeld waar Microsoft Entra ID je tenant-ID toont, en dat het client-secret daar de **Value** van het geheim is, niet de **Secret ID**.
+Onder sommige velden voegt het formulier een regel hulp toe voor de provider die je koos, bijvoorbeeld waar Microsoft Entra ID je tenant-ID toont, en dat het client-secret daar de **Waarde** van het geheim is, niet de **Secret ID**.
 
 Als je een nieuwe OAuth 2.0-variabele opslaat, haalt OneUptime meteen het eerste token op en vertelt je wat de provider antwoordde. Een typfout in het secret of de URL komt dan aan het licht, niet uren later in een mislukte uitvoering. Een token ophalen schrijft naar de variabele, dus daarvoor heb je toestemming nodig om workflow-variabelen te bewerken; kun je variabelen wel maken maar niet bewerken, dan haalt de eerste workflow-uitvoering die de variabele gebruikt het token op.
 
-De pagina van de variabele (klik op **Bekijken** in de rij) heeft een kaart **OAuth 2.0 Settings**. **Instellingen bewerken** loopt door dezelfde stappen **Provider** (token-URL), **Inloggegevens** (client-ID) en **Geavanceerd** (scope, extra parameters, clientauthenticatie). **Volgende** gaat verder en **Wijzigingen opslaan** staat op de laatste stap. Elke stap is al ingevuld, dus de stappenlijst naast het formulier opent elke stap: wijzig een instelling op haar stap, open dan de laatste stap en sla op. Het granttype ligt vast zodra het is opgeslagen.
+De pagina van de variabele (klik op **Bekijken** in de rij) heeft een kaart **OAuth 2.0-instellingen**. **Instellingen bewerken** loopt door dezelfde stappen **Provider** (token-URL), **Inloggegevens** (client-ID) en **Geavanceerd** (scope, extra parameters, clientauthenticatie). **Volgende** gaat verder en **Wijzigingen opslaan** staat op de laatste stap. Elke stap is al ingevuld, dus de stappenlijst naast het formulier opent elke stap: wijzig een instelling op haar stap, open dan de laatste stap en sla op. Het granttype ligt vast zodra het is opgeslagen.
 
 ### De kaart Toegangstoken
 
@@ -154,13 +154,13 @@ De kaart **Toegangstoken** op de pagina van een OAuth 2.0-variabele toont een va
 
 | Status                     | Wat het betekent                                                                                                                     |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Valid**                  | Het token in de cache is nog niet verlopen.                                                                                          |
+| **Geldig**                 | Het token in de cache is nog niet verlopen.                                                                                          |
 | **Verlopen**               | Normaal voor een variabele die geen workflow onlangs heeft gebruikt. De volgende uitvoering die haar gebruikt, haalt een nieuw token op. |
 | **Nog niet opgehaald**     | Er is geen token opgehaald sinds de variabele werd gemaakt of de instellingen werden gewijzigd.                                      |
-| **No expiry reported**     | De provider zei niet wanneer het token verloopt, dus elke uitvoering haalt een nieuw token op.                                       |
-| **Refresh failed**         | De laatste poging om een token op te halen mislukte. De reden van de provider staat er volledig, met het moment waarop het gebeurde. De volgende geslaagde vernieuwing wist het. |
+| **Geen verloopdatum opgegeven** | De provider zei niet wanneer het token verloopt, dus elke uitvoering haalt een nieuw token op.                                       |
+| **Vernieuwen mislukt**     | De laatste poging om een token op te halen mislukte. De reden van de provider staat er volledig, met het moment waarop het gebeurde. De volgende geslaagde vernieuwing wist het. |
 
-**Nu vernieuwen**, onder de status, haalt meteen een nieuw token op. Gebruik het om nieuwe instellingen te controleren zonder een workflow uit te voeren. **Inloggegevens bijwerken**, op de kaart **OAuth 2.0 Settings**, vervangt het client-secret of het refresh token en haalt daarmee daarna een token op. Een instelling wijzigen (token-URL, client-ID, scope enzovoort) gooit het token in de cache weg, zodat de volgende uitvoering er een ophaalt met de nieuwe instellingen.
+**Nu vernieuwen**, onder de status, haalt meteen een nieuw token op. Gebruik het om nieuwe instellingen te controleren zonder een workflow uit te voeren. **Inloggegevens bijwerken**, op de kaart **OAuth 2.0-instellingen**, vervangt het client-secret of het refresh token en haalt daarmee daarna een token op. Een instelling wijzigen (token-URL, client-ID, scope enzovoort) gooit het token in de cache weg, zodat de volgende uitvoering er een ophaalt met de nieuwe instellingen.
 
 ### Als de provider nee zegt
 
@@ -195,8 +195,8 @@ Verwijs zo naar de uitvoer van een eerder blok:
 | Na een blok zoals…                                        | Lees                                                                                   |
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | Een **API**-blok met de ID `lookup-user`                  | De statuscode: `{{local.components.lookup-user.returnValues.response-status}}`. De body: `{{local.components.lookup-user.returnValues.response-body}}`. |
-| Een **Run Custom JavaScript**-blok met de ID `transform`  | Wat het teruggaf: `{{local.components.transform.returnValues.returnValue}}`.           |
-| Een **On Create Incident**-trigger met de ID `incident-on-create-1` | De titel van het incident: `{{local.components.incident-on-create-1.returnValues.model.title}}`. Recordtriggers geven het record terug als `model`, en daarin ga je dieper. |
+| Een **Eigen JavaScript uitvoeren**-blok met de ID `transform`  | Wat het teruggaf: `{{local.components.transform.returnValues.returnValue}}`.           |
+| Een **Bij aanmaken: Incident**-trigger met de ID `incident-on-create-1` | De titel van het incident: `{{local.components.incident-on-create-1.returnValues.model.title}}`. Recordtriggers geven het record terug als `model`, en daarin ga je dieper. |
 
 Blokwaarden bestaan alleen tijdens de huidige uitvoering. Elke nieuwe uitvoering begint opnieuw.
 
@@ -208,22 +208,22 @@ Bijna elk tekstveld accepteert variabelen:
 - De berichttekst bij Slack, Teams, Discord, Telegram, IRC, Mattermost, Email.
 - Het onderwerp en de body van een e-mail.
 - Headers en velden in de body (binnen stringwaarden).
-- Beide kanten van een **If / Else**-blok.
+- Beide kanten van een **Als / Anders**-blok.
 
-In JSON-velden — **Data (JSON Object)** en **Query** bij de recordcomponenten, de **Request Body** van een API-blok, de **Arguments** van **Run Custom JavaScript** — wordt een verwijzing ingevuld naargelang waar ze staat:
+In JSON-velden — **Gegevens (JSON-object)** en **Query** bij de recordcomponenten, de **Verzoeklichaam** van een API-blok, de **Argumenten** van **Eigen JavaScript uitvoeren** — wordt een verwijzing ingevuld naargelang waar ze staat:
 
 - **Tussen aanhalingstekens is het tekst.** `{"title": "Down: {{local.components.ci-webhook.returnValues.request-body.service}}"}` zet de waarde in de string. Aanhalingstekens, backslashes en regeleinden in de waarde worden ge-escaped, zodat de JSON geldig blijft en de waarde één string blijft.
 - **Op zichzelf is het de waarde zelf.** `{"customFields": {{local.components.transform.returnValues.returnValue}}}` voegt het hele object in, een lijst blijft een lijst en een getal blijft een getal. Tekst die zelf JSON is — `5`, `true` of een object dat een blok als JSON-tekst teruggaf — gaat erin als die waarde. Alle andere tekst gaat erin als string.
 
-Een verwijzing tussen de aanhalingstekens van een sleutel is ook tekst. Moet je een structuur dynamisch opbouwen, bouw haar dan in een **Run Custom JavaScript**-blok en geef de uitvoer ervan door aan het volgende blok.
+Een verwijzing tussen de aanhalingstekens van een sleutel is ook tekst. Moet je een structuur dynamisch opbouwen, bouw haar dan in een **Eigen JavaScript uitvoeren**-blok en geef de uitvoer ervan door aan het volgende blok.
 
-Het **Run Custom JavaScript**-blok krijgt variabelen niet automatisch — er wordt niets in de sandbox geïnjecteerd. Zet `{{global.variables.NAME}}` (of een andere componentverwijzing) in het JSON-veld **Arguments** van het blok; die waarden worden ingevuld voordat het script draait en komen binnen als `args`.
+Het **Eigen JavaScript uitvoeren**-blok krijgt variabelen niet automatisch — er wordt niets in de sandbox geïnjecteerd. Zet `{{global.variables.NAME}}` (of een andere componentverwijzing) in het JSON-veld **Argumenten** van het blok; die waarden worden ingevuld voordat het script draait en komen binnen als `args`.
 
 ## Over arrays itereren
 
 In een tekstveld kun je een stuk tekst herhalen voor elk item van een lijst met `{{#each path}}…{{/each}}`. Binnen het blok leest `{{property}}` uit het huidige item, is `{{@index}}` de positie vanaf 0 en is `{{this}}` het item zelf bij lijsten met eenvoudige waarden. Namen binnen een `{{#each}}`-blok worden ontdaan van spaties, dus losse spaties kunnen daar geen kwaad — in tegenstelling tot overal elders.
 
-Deze **Message Text** somt bijvoorbeeld elke waarschuwing op die een webhook stuurde:
+Deze **Berichttekst** somt bijvoorbeeld elke waarschuwing op die een webhook stuurde:
 
 ```text title="Message Text"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
@@ -238,8 +238,8 @@ Deze **Message Text** somt bijvoorbeeld elke waarschuwing op die een webhook stu
 Er komt een webhook binnen met een body zoals `{ "service": "checkout", "status": "failed" }`. Om daar een OneUptime-incident van te maken:
 
 1. Een **Webhook**-trigger met de ID `ci-webhook`.
-2. Een **If / Else**-blok: **Te controleren waarde** is het veld `status` van de Request Body van de webhook (`{{local.components.ci-webhook.returnValues.request-body.status}}`), **Vergelijking** is **is gelijk aan** en **Vergelijken met** is `failed`.
-3. Vanuit de tak **Yes** een **Create One Incident**-blok met:
+2. Een **Als / Anders**-blok: **Te controleren waarde** is het veld `status` van de Request Body van de webhook (`{{local.components.ci-webhook.returnValues.request-body.status}}`), **Vergelijking** is **is gelijk aan** en **Vergelijken met** is `failed`.
+3. Vanuit de tak **Ja** een **Incident aanmaken (één record)**-blok met:
    - Titel: `CI build failed: {{local.components.ci-webhook.returnValues.request-body.service}}`
    - Beschrijving: `See {{local.components.ci-webhook.returnValues.request-body.url}} for the logs.`
 
@@ -259,7 +259,7 @@ De eerste aanroep levert een ID op die de tweede nodig heeft:
 1. **API**-component `lookup-order`: gebruik in de **URL** ervan, na `/orders?email=`, **{ }** om de JSON van de handmatige trigger met het pad `email` in te voegen.
 2. **API**-component `cancel-order`: `POST /orders/{{local.components.lookup-order.returnValues.response-body.id}}/cancel`.
 
-Mislukt `lookup-order`, dan gaat de uitgang **Error** ervan af in plaats van **Success**. Sluit die aan op een Email- of Slack-blok, zodat fouten niet onopgemerkt blijven.
+Mislukt `lookup-order`, dan gaat de uitgang **Fout** ervan af in plaats van **Succes**. Sluit die aan op een Email- of Slack-blok, zodat fouten niet onopgemerkt blijven.
 
 ## Een variabele bijwerken vanuit een workflow
 
@@ -290,8 +290,8 @@ Twee dingen om op te letten:
 
 - **Gebruik { } (of typ `{{`).** Dat voegt de exacte ID's van componenten, retourwaarden en variabelen in die de uitvoerder verwacht, en biedt alleen waarden aan die bestaan als het blok draait.
 - **Variabelenamen zijn hoofdlettergevoelig.** `{{global.variables.MyKey}}` en `{{global.variables.mykey}}` zijn verschillend.
-- **Een verwijzing die niet wordt opgelost, blijft staan zoals ze is en wordt niet leeggemaakt.** Verwijzen naar iets wat niet bestaat is geen fout, en het levert ook geen lege string op: de accolades gaan gewoon door, dus `{{local.components.api-get-1.returnValues.body}}` met een verkeerd getypte stap-ID belandt letterlijk in je Slack-bericht, je URL of de body van je verzoek, en de uitvoering meldt nog steeds **Uitgevoerd**. Het tabblad **Stappen** van de uitvoering toont bij de stap een waarschuwing die elke doorgeglipte verwijzing noemt, en markeert de instelling waarin die stond als **Did not resolve**; het logboek van de uitvoering bevat dezelfde waarschuwingsregel. De uitzondering is een ID die een datacomponent leest of schrijft, zoals `_id` in zijn **Query**: daar stopt de stap voordat die iets leest of schrijft, gaat de uitgang **Error** af en zegt de stap welke verwijzing niet werd opgelost en wat je moet controleren.
-- **Een veld zonder inhoud komt leeg aan.** Niet elk record heeft elk veld. Een waarschuwing die geen monitor heeft gegeven, bijvoorbeeld uit een SLO of met de hand gemaakt, heeft geen monitor, dus `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` heeft niets te geven: in een bericht staat er niets, en op zichzelf in JSON is het `null`. Hetzelfde geldt voor een beschrijving die niemand schreef, een aangepast veld dat het record niet heeft, een **Find One** die geen record vond, een lijst zonder dat item en een veld dat het blok niet doorgeeft, wat ook een waarschuwing op de stap zet die zegt wat je aan **Fields to pass on** moet toevoegen. Een URL en een blok dat records leest of schrijft zijn de uitzonderingen, omdat iets leegs zou veranderen waarop het blok werkt: daar blijft de verwijzing staan, en een ID stopt het blok. Om een ander pad te nemen, controleer je de waarde met **is leeg** in een **If / Else**. Om de SLO achter een waarschuwing te noemen, geef je de naam ervan door en gebruik je `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
+- **Een verwijzing die niet wordt opgelost, blijft staan zoals ze is en wordt niet leeggemaakt.** Verwijzen naar iets wat niet bestaat is geen fout, en het levert ook geen lege string op: de accolades gaan gewoon door, dus `{{local.components.api-get-1.returnValues.body}}` met een verkeerd getypte stap-ID belandt letterlijk in je Slack-bericht, je URL of de body van je verzoek, en de uitvoering meldt nog steeds **Uitgevoerd**. Het tabblad **Stappen** van de uitvoering toont bij de stap een waarschuwing die elke doorgeglipte verwijzing noemt, en markeert de instelling waarin die stond als **Did not resolve**; het logboek van de uitvoering bevat dezelfde waarschuwingsregel. De uitzondering is een ID die een datacomponent leest of schrijft, zoals `_id` in zijn **Query**: daar stopt de stap voordat die iets leest of schrijft, gaat de uitgang **Fout** af en zegt de stap welke verwijzing niet werd opgelost en wat je moet controleren.
+- **Een veld zonder inhoud komt leeg aan.** Niet elk record heeft elk veld. Een waarschuwing die geen monitor heeft gegeven, bijvoorbeeld uit een SLO of met de hand gemaakt, heeft geen monitor, dus `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` heeft niets te geven: in een bericht staat er niets, en op zichzelf in JSON is het `null`. Hetzelfde geldt voor een beschrijving die niemand schreef, een aangepast veld dat het record niet heeft, een **Find One** die geen record vond, een lijst zonder dat item en een veld dat het blok niet doorgeeft, wat ook een waarschuwing op de stap zet die zegt wat je aan **Velden om door te geven** moet toevoegen. Een URL en een blok dat records leest of schrijft zijn de uitzonderingen, omdat iets leegs zou veranderen waarop het blok werkt: daar blijft de verwijzing staan, en een ID stopt het blok. Om een ander pad te nemen, controleer je de waarde met **is leeg** in een **Als / Anders**. Om de SLO achter een waarschuwing te noemen, geef je de naam ervan door en gebruik je `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Het problemenpaneel kan geen variabelenamen controleren.** Het markeert componentverwijzingen die het niet kan koppelen — een onbekende stap-ID, een onbekende retourwaarde, een ongeldige root — voordat je opslaat. Het kan niet zien of een variabele bestaat. De instellingen van een blok kunnen dat wel: een verwijzing naar een ontbrekende variabele verschijnt daar als oranje chip. Verder valt een hernoemde variabele alleen op in het logboek van de uitvoering.
 - **Spaties binnen de accolades worden niet weggehaald.** `{{ local.variables.NAME }}` is een andere opzoeking dan `{{local.variables.NAME}}` en wordt nooit opgelost. De enige uitzondering is binnen een `{{#each}}`-blok, waar namen van spaties worden ontdaan.
 

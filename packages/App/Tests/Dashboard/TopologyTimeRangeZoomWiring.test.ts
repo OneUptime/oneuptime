@@ -84,7 +84,7 @@ describe("the service-call drawer keeps a zoom of its own", () => {
      */
     const history: number = indexOfOrFail(
       code,
-      ') : ( <div data-testid="edge-history" aria-busy={isLoading}> <div className="flex h-7 items-center justify-between gap-2" data-testid="edge-history-header" > <h3 className="text-sm font-semibold text-gray-900"> {translateString("History") || "History"} </h3> <div className="flex items-center gap-2">',
+      ') : ( <div data-testid="edge-history" aria-busy={isLoading}> <div className="flex h-7 items-center justify-between gap-2" data-testid="edge-history-header" > <h3 className="text-sm font-semibold text-gray-900"> {translateString("History")} </h3> <div className="flex items-center gap-2">',
     );
     const reset: number = indexOfOrFail(code, "<ResetTimeRangeZoomButton />");
     const body: number = indexOfOrFail(
@@ -108,7 +108,7 @@ describe("the service-call drawer keeps a zoom of its own", () => {
       "window: window, precision: precision, }); } catch (err) {",
     );
     expect(code).toContain(
-      "{!loaded ? ( isLoading ? ( <ComponentLoader /> ) : error ? ( <ErrorMessage message={error} /> ) : ( <></> ) ) : (",
+      "{!loaded ? ( isLoading ? ( <DetailListSkeleton fields={3} columns={1} /> ) : error ? ( <ErrorMessage message={error} /> ) : ( <></> ) ) : (",
     );
     expect(code).toContain(
       'className={isLoading ? "opacity-75 transition-opacity" : ""} data-testid="edge-history-body"',

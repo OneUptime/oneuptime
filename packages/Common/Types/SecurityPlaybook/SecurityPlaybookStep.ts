@@ -1,4 +1,9 @@
 import ColumnLength from "../Database/ColumnLength";
+import {
+  CaCertificatePemProblem,
+  CaCertificateProblem,
+  getCaCertificatePemShapeProblem,
+} from "../Runbook/HttpStepCertificates";
 import BadDataException from "../Exception/BadDataException";
 import { JSONObject, JSONValue } from "../JSON";
 import ObjectID from "../ObjectID";
@@ -7,15 +12,25 @@ import SecurityCaseVerdict, {
   isSecurityCaseVerdict,
 } from "../SecurityCase/SecurityCaseVerdict";
 import {
+  SECURITY_BLOCK_DEFAULT_DURATION,
+  SecurityBlockAction,
+  SecurityBlockDuration,
+  isSecurityBlockDuration,
+} from "../SecurityBlocklist/SecurityBlock";
+import {
   SecurityPlaybookActionDefinition,
   SecurityPlaybookActionType,
   getSecurityPlaybookAction,
   isSecurityPlaybookActionType,
 } from "./SecurityPlaybookAction";
 import {
+  SecurityPlaybookConditionMatch,
   SecurityPlaybookStepCondition,
   SecurityPlaybookStepOutcome,
+  SecurityPlaybookStepRunIf,
+  getSecurityPlaybookConditionMatch,
   getSecurityPlaybookFinds,
+  getSecurityPlaybookStepConditions,
   getSecurityPlaybookStepOutcomes,
   readSecurityPlaybookStepCondition,
 } from "./SecurityPlaybookStepCondition";
@@ -31,9 +46,9 @@ import {
  *  - continueOnFailure: a failed step does not stop the steps after it.
  *  - runIf: the step runs only after an earlier step's result - it
  *    succeeded or failed, or, for a step that looks something up, it found
- *    something or found nothing - and is skipped otherwise
- *    (SecurityPlaybookStepCondition). Two steps waiting on opposite
- *    results of one step are an if and an else.
+ *    something or found nothing - or after several, all of them or any one,
+ *    and is skipped otherwise (SecurityPlaybookStepCondition). Two steps
+ *    waiting on opposite results of one step are an if and an else.
  *  - onlyIfThreatIntelMatched: the step runs only when any earlier Check
  *    Threat Intel step of the same run found a known-bad entity. What
  *    playbooks saved before runIf branch with; still honoured, and still
@@ -56,8 +71,8 @@ export interface SecurityPlaybookStep {
   requiresApproval: boolean;
   continueOnFailure: boolean;
   onlyIfThreatIntelMatched: boolean;
-  // Runs only after this result of an earlier step; always when absent.
-  runIf?: SecurityPlaybookStepCondition | undefined;
+  // Runs only after this result of an earlier step, or these; always when absent.
+  runIf?: SecurityPlaybookStepRunIf | undefined;
   approvalTurnedOff?: SecurityPlaybookApprovalTurnedOff | undefined;
 }
 
@@ -163,8 +178,46 @@ export interface IsolateDefenderDeviceConfig extends ConnectionActionConfig {
   isolationType: DefenderIsolationType;
 }
 
+/*
+ * Block the address (#10342): block it or challenge it, for how long - 24
+ * hours unless the step says. A playbook's block always ends by itself
+ * (SecurityPlaybookService); only a person's one-step block from a case
+ * keeps one until someone lifts it, and only a Security Admin's.
+ */
+export interface BlockAddressConfig {
+  blockAction: SecurityBlockAction;
+  duration: SecurityBlockDuration;
+}
+
+// What a Block the address step does, its settings read as stored: 24 hours of Block unless they say.
+export function readBlockAddressConfig(config: JSONObject): BlockAddressConfig {
+  const blockAction: JSONValue | undefined = config["blockAction"];
+  const duration: JSONValue | undefined = config["duration"];
+
+  return {
+    blockAction:
+      blockAction === SecurityBlockAction.Challenge
+        ? SecurityBlockAction.Challenge
+        : SecurityBlockAction.Block,
+    duration: isSecurityBlockDuration(duration)
+      ? duration
+      : SECURITY_BLOCK_DEFAULT_DURATION,
+  };
+}
+
+/*
+ * Where the case is posted, and how the receiver's certificate is checked:
+ * as every request does, by a CA certificate of the step's own, or not at
+ * all - the two settings of a Runbook HTTP step and a workflow's API steps
+ * (#10440, Types/Runbook/HttpStepCertificates), under the step's More
+ * fields, read as there. Each is kept only while it is set.
+ */
 export interface SendWebhookConfig {
   url: string;
+  // On only when exactly true.
+  allowSelfSignedCertificates?: boolean | undefined;
+  // PEM; not used while allowSelfSignedCertificates is on.
+  caCertificate?: string | undefined;
 }
 
 export interface RunWorkflowConfig {
@@ -173,6 +226,14 @@ export interface RunWorkflowConfig {
 
 export interface RunRunbookConfig {
   runbookId: string;
+}
+
+/*
+ * Stop the run: why, in a sentence of the playbook's own, said on the case
+ * when the run stops there ("Nothing known-bad: nothing to contain").
+ */
+export interface StopRunConfig {
+  reason?: string | undefined;
 }
 
 /*
@@ -202,6 +263,8 @@ export const ENTITY_ACTIVITY_LOOKBACK_MAX_HOURS: number = 720;
 export const ENTITY_ACTIVITY_LOOKBACK_DEFAULT_HOURS: number = 24;
 // A status page announcement's title is a short text column.
 export const ANNOUNCEMENT_TITLE_MAX_LENGTH: number = 100;
+// What a Stop step says on the case when the run stops there: a sentence.
+export const SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH: number = 500;
 
 // An http(s) URL with a host: what a webhook step can post to.
 const WEBHOOK_URL: RegExp = /^https?:\/\/[^\s/?#]+[^\s]*$/i;
@@ -219,6 +282,87 @@ function readObject(value: JSONValue | undefined): JSONObject {
   }
 
   return {};
+}
+
+/*
+ * What a save is told when a Send Webhook step's certificate settings are
+ * not ones it can run with, after the step's label.
+ */
+/*
+ * Each follows the step's name, and its last full stop is written where it
+ * is thrown - `${label}: ${message}.` - so the whole refusal reads as the
+ * sentence it is (ErrorMessagesGuard).
+ */
+export const SEND_WEBHOOK_CA_CERTIFICATE_MESSAGES: Record<
+  CaCertificatePemProblem,
+  string
+> = {
+  [CaCertificateProblem.NotACertificate]:
+    "the CA certificate is not a certificate in PEM. Paste the CA's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----",
+  [CaCertificateProblem.PrivateKey]:
+    "the CA certificate holds a private key, where everyone who may read this playbook could read it. Paste only the certificate, and keep the key on the server",
+  [CaCertificateProblem.TooLong]:
+    "the CA certificate is longer than 64 KB. Paste only the certificate of the CA that signed the server's certificate",
+};
+
+/*
+ * A Send Webhook step's certificate settings, as a save keeps them: the
+ * switch only when exactly true, and anything else but false refused (a
+ * "true" written through the API would read as on and is not); the CA
+ * certificate trimmed, kept while it is a certificate in PEM - a playbook
+ * has no variables, so a reference is text, not a certificate. While the
+ * switch is on the certificate is not used, so only what must never be kept
+ * in a step is refused then: a private key. The server also parses each
+ * certificate (SecurityPlaybookService).
+ */
+function readWebhookCertificateConfig(
+  config: JSONObject,
+  label: string,
+): Pick<SendWebhookConfig, "allowSelfSignedCertificates" | "caCertificate"> {
+  const allowSelfSigned: JSONValue | undefined =
+    config["allowSelfSignedCertificates"];
+
+  if (
+    allowSelfSigned !== undefined &&
+    allowSelfSigned !== null &&
+    typeof allowSelfSigned !== "boolean"
+  ) {
+    throw new BadDataException(
+      `${label}: set allowSelfSignedCertificates to true to skip the server's certificate checks, or to false to keep them.`,
+    );
+  }
+
+  const rawCaCertificate: JSONValue | undefined = config["caCertificate"];
+
+  if (
+    rawCaCertificate !== undefined &&
+    rawCaCertificate !== null &&
+    typeof rawCaCertificate !== "string"
+  ) {
+    throw new BadDataException(
+      `${label}: set caCertificate to the CA's certificate in PEM, or leave it out.`,
+    );
+  }
+
+  const caCertificate: string =
+    typeof rawCaCertificate === "string" ? rawCaCertificate.trim() : "";
+  const problem: CaCertificatePemProblem | null = caCertificate
+    ? getCaCertificatePemShapeProblem(caCertificate)
+    : null;
+
+  if (
+    problem === CaCertificateProblem.PrivateKey ||
+    (problem && allowSelfSigned !== true)
+  ) {
+    throw new BadDataException(
+      `${label}: ${SEND_WEBHOOK_CA_CERTIFICATE_MESSAGES[problem]}.`,
+    );
+  }
+
+  return {
+    ...(allowSelfSigned === true ? { allowSelfSignedCertificates: true } : {}),
+    ...(caCertificate && !problem ? { caCertificate } : {}),
+  };
 }
 
 function readText(config: JSONObject, key: string): string {
@@ -506,6 +650,7 @@ export function normalizeSecurityPlaybookStepConfig(
     case SecurityPlaybookActionType.SuspendOktaUser:
     case SecurityPlaybookActionType.EndOktaSessions:
     case SecurityPlaybookActionType.ContainCrowdStrikeHost:
+    case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.DisableEntraIdUser:
     case SecurityPlaybookActionType.SignOutEntraIdUser:
     case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -513,6 +658,7 @@ export function normalizeSecurityPlaybookStepConfig(
     case SecurityPlaybookActionType.UnsuspendOktaUser:
     case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
     case SecurityPlaybookActionType.ReleaseDefenderDevice:
+    case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.EnableEntraIdUser:
     case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser:
       return {
@@ -550,7 +696,7 @@ export function normalizeSecurityPlaybookStepConfig(
         );
       }
 
-      return { url };
+      return { url, ...readWebhookCertificateConfig(rawConfig, label) };
     }
 
     case SecurityPlaybookActionType.RunWorkflow:
@@ -623,11 +769,53 @@ export function normalizeSecurityPlaybookStepConfig(
       };
     }
 
+    case SecurityPlaybookActionType.StopRun: {
+      const reason: string = readText(rawConfig, "reason");
+
+      if (reason.length > SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH) {
+        throw new BadDataException(
+          `${label}: say why it stops in at most ${SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH} characters.`,
+        );
+      }
+
+      return reason ? { reason } : {};
+    }
+
+    case SecurityPlaybookActionType.BlockAddress: {
+      const blockAction: string = readText(rawConfig, "blockAction");
+      const duration: string = readText(rawConfig, "duration");
+
+      if (
+        blockAction &&
+        blockAction !== SecurityBlockAction.Block &&
+        blockAction !== SecurityBlockAction.Challenge
+      ) {
+        throw new BadDataException(`${label}: choose Block or Challenge.`);
+      }
+
+      if (duration && !isSecurityBlockDuration(duration)) {
+        throw new BadDataException(
+          `${label}: choose how long the block lasts: 1 hour, 24 hours, 7 days or 30 days.`,
+        );
+      }
+
+      const config: BlockAddressConfig = readBlockAddressConfig({
+        blockAction,
+        duration,
+      });
+
+      return {
+        blockAction: config.blockAction,
+        duration: config.duration,
+      };
+    }
+
     // Nothing to set: each reads what it acts on from the case.
     case SecurityPlaybookActionType.PreserveEvidence:
     case SecurityPlaybookActionType.FixWithAi:
     case SecurityPlaybookActionType.BlockDataStorePublicAccess:
     case SecurityPlaybookActionType.RevokeDataStoreSharing:
+    case SecurityPlaybookActionType.LiftAddressBlock:
       return {};
   }
 }
@@ -756,14 +944,18 @@ export function parseSecurityPlaybookSteps(
     const isDisruptive: boolean = Boolean(
       getSecurityPlaybookAction(action)?.isDisruptive,
     );
-    const requiresApproval: boolean = isDisruptive
-      ? step["requiresApproval"] !== false
-      : step["requiresApproval"] === true;
+    // A step that stops the run does nothing to approve, and cannot fail.
+    const stopsTheRun: boolean = action === SecurityPlaybookActionType.StopRun;
+    const requiresApproval: boolean = stopsTheRun
+      ? false
+      : isDisruptive
+        ? step["requiresApproval"] !== false
+        : step["requiresApproval"] === true;
     const approvalTurnedOff: SecurityPlaybookApprovalTurnedOff | undefined =
       isDisruptive && !requiresApproval
         ? readApprovalTurnedOff(step["approvalTurnedOff"])
         : undefined;
-    const runIf: SecurityPlaybookStepCondition | undefined =
+    const runIf: SecurityPlaybookStepRunIf | undefined =
       readSecurityPlaybookStepCondition(step["runIf"], label);
 
     return {
@@ -775,7 +967,7 @@ export function parseSecurityPlaybookSteps(
         label,
       ),
       requiresApproval,
-      continueOnFailure: step["continueOnFailure"] === true,
+      continueOnFailure: !stopsTheRun && step["continueOnFailure"] === true,
       onlyIfThreatIntelMatched: step["onlyIfThreatIntelMatched"] === true,
       ...(runIf ? { runIf } : {}),
       ...(approvalTurnedOff ? { approvalTurnedOff } : {}),
@@ -783,10 +975,22 @@ export function parseSecurityPlaybookSteps(
   });
 }
 
+// Whether a step waits on this step's result, among any it waits on.
+export function doesStepWaitOn(
+  step: Pick<SecurityPlaybookStep, "runIf">,
+  stepId: string,
+): boolean {
+  return getSecurityPlaybookStepConditions(step.runIf).some(
+    (condition: SecurityPlaybookStepCondition): boolean => {
+      return condition.stepId === stepId;
+    },
+  );
+}
+
 /*
- * The steps a step's own result is waited on by: every later step whose
- * condition names it. What keeps it from being deleted, or moved below one
- * of them.
+ * The steps a step's own result is waited on by: every later step with a
+ * condition that names it. What keeps it from being deleted, or moved
+ * below one of them.
  */
 export function getStepsWaitingOn(
   steps: ReadonlyArray<SecurityPlaybookStep>,
@@ -795,7 +999,7 @@ export function getStepsWaitingOn(
   const waiting: Array<{ index: number; step: SecurityPlaybookStep }> = [];
 
   steps.forEach((step: SecurityPlaybookStep, index: number): void => {
-    if (step.runIf?.stepId === stepId) {
+    if (doesStepWaitOn(step, stepId)) {
       waiting.push({ index, step });
     }
   });
@@ -805,10 +1009,13 @@ export function getStepsWaitingOn(
 
 /*
  * THE BRANCHING RULE, checked across the whole list when a playbook is
- * saved: a step waits only on a step before it, on a result that step can
- * have - found or found nothing for one that looks something up, succeeded
- * otherwise - and on its failure only when that step carries on past one.
- * Throws a message that names the step and says what to change. Runs
+ * saved, for every result a step waits on: a step waits only on a step
+ * before it, on a result that step can have - found or found nothing for
+ * one that looks something up, succeeded otherwise - on its failure only
+ * when that step carries on past one, and never on a step that stops the
+ * run, after which nothing runs. A step waiting on all of its results never
+ * waits on two results of one step, and a Stop step that always runs is the
+ * last. Throws a message that names the step and says what to change. Runs
  * already under way keep the steps they started with, which the engine
  * reads as they are (evaluateSecurityPlaybookStepCondition).
  */
@@ -816,52 +1023,115 @@ export function assertSecurityPlaybookStepConditions(
   steps: ReadonlyArray<SecurityPlaybookStep>,
 ): void {
   steps.forEach((step: SecurityPlaybookStep, index: number): void => {
-    const condition: SecurityPlaybookStepCondition | undefined = step.runIf;
+    const conditions: Array<SecurityPlaybookStepCondition> =
+      getSecurityPlaybookStepConditions(step.runIf);
 
-    if (!condition) {
-      return;
+    for (const condition of conditions) {
+      assertStepCondition({ steps, step, index, condition });
     }
 
-    const label: string = stepLabel(index, step.action);
-    const waitedOn: number = steps.findIndex(
-      (candidate: SecurityPlaybookStep): boolean => {
-        return candidate.id === condition.stepId;
-      },
-    );
-
-    if (waitedOn < 0) {
-      throw new BadDataException(
-        `${label}: the step it runs after is no longer in the playbook. Choose again when it runs.`,
-      );
-    }
-
-    if (waitedOn >= index) {
-      throw new BadDataException(
-        waitedOn === index
-          ? `${label}: a step cannot run after its own result. Choose an earlier step.`
-          : `${label}: it runs after step ${waitedOn + 1}, which comes after it. Move it below step ${waitedOn + 1}, or choose again when it runs.`,
-      );
-    }
-
-    const earlier: SecurityPlaybookStep = steps[waitedOn]!;
-    const earlierTitle: string =
-      getSecurityPlaybookAction(earlier.action)?.title || earlier.action;
-
+    /*
+     * A Stop step that always runs ends every run where it is: a step after
+     * it would never run.
+     */
     if (
-      condition.outcome === SecurityPlaybookStepOutcome.Failed &&
-      !earlier.continueOnFailure
+      step.action === SecurityPlaybookActionType.StopRun &&
+      conditions.length === 0 &&
+      !step.onlyIfThreatIntelMatched &&
+      index < steps.length - 1
     ) {
       throw new BadDataException(
-        `${label}: it runs only if step ${waitedOn + 1} (${earlierTitle}) fails, but a failed step ${waitedOn + 1} stops the run. Turn on Carry On If It Fails for step ${waitedOn + 1}, or choose again when this step runs.`,
+        `${stepLabel(index, step.action)}: it always stops the run, so the steps after it would never run. Make it run only after an earlier step's result, or move it to the end.`,
       );
     }
 
-    if (!getSecurityPlaybookStepOutcomes(earlier).includes(condition.outcome)) {
-      throw new BadDataException(
-        getSecurityPlaybookFinds(earlier.action)
-          ? `${label}: step ${waitedOn + 1} (${earlierTitle}) looks something up, so it finds something or finds nothing. Choose one of those.`
-          : `${label}: step ${waitedOn + 1} (${earlierTitle}) does not look anything up, so it can only succeed or fail. Choose one of those.`,
-      );
+    /*
+     * Waiting on all of two results of one step - it found something and
+     * found nothing - is waiting on what never happens.
+     */
+    if (
+      getSecurityPlaybookConditionMatch(step.runIf) ===
+      SecurityPlaybookConditionMatch.All
+    ) {
+      const firstClash: SecurityPlaybookStepCondition | undefined =
+        conditions.find((condition: SecurityPlaybookStepCondition): boolean => {
+          return conditions.some(
+            (other: SecurityPlaybookStepCondition): boolean => {
+              return (
+                other.stepId === condition.stepId &&
+                other.outcome !== condition.outcome
+              );
+            },
+          );
+        });
+
+      if (firstClash) {
+        const waitedOn: number = steps.findIndex(
+          (candidate: SecurityPlaybookStep): boolean => {
+            return candidate.id === firstClash.stepId;
+          },
+        );
+
+        throw new BadDataException(
+          `${stepLabel(index, step.action)}: it waits on two results of step ${waitedOn + 1}, which one run never has together. Choose one of them, or run it when any of its results happened.`,
+        );
+      }
     }
   });
+}
+
+function assertStepCondition(data: {
+  steps: ReadonlyArray<SecurityPlaybookStep>;
+  step: SecurityPlaybookStep;
+  index: number;
+  condition: SecurityPlaybookStepCondition;
+}): void {
+  const { steps, step, index, condition } = data;
+  const label: string = stepLabel(index, step.action);
+  const waitedOn: number = steps.findIndex(
+    (candidate: SecurityPlaybookStep): boolean => {
+      return candidate.id === condition.stepId;
+    },
+  );
+
+  if (waitedOn < 0) {
+    throw new BadDataException(
+      `${label}: the step it runs after is no longer in the playbook. Choose again when it runs.`,
+    );
+  }
+
+  if (waitedOn >= index) {
+    throw new BadDataException(
+      waitedOn === index
+        ? `${label}: a step cannot run after its own result. Choose an earlier step.`
+        : `${label}: it runs after step ${waitedOn + 1}, which comes after it. Move it below step ${waitedOn + 1}, or choose again when it runs.`,
+    );
+  }
+
+  const earlier: SecurityPlaybookStep = steps[waitedOn]!;
+  const earlierTitle: string =
+    getSecurityPlaybookAction(earlier.action)?.title || earlier.action;
+
+  if (earlier.action === SecurityPlaybookActionType.StopRun) {
+    throw new BadDataException(
+      `${label}: step ${waitedOn + 1} (${earlierTitle}) ends the run when it runs, so no step after it can wait on it. Choose another step.`,
+    );
+  }
+
+  if (
+    condition.outcome === SecurityPlaybookStepOutcome.Failed &&
+    !earlier.continueOnFailure
+  ) {
+    throw new BadDataException(
+      `${label}: it runs only if step ${waitedOn + 1} (${earlierTitle}) fails, but a failed step ${waitedOn + 1} stops the run. Turn on Carry On If It Fails for step ${waitedOn + 1}, or choose again when this step runs.`,
+    );
+  }
+
+  if (!getSecurityPlaybookStepOutcomes(earlier).includes(condition.outcome)) {
+    throw new BadDataException(
+      getSecurityPlaybookFinds(earlier.action)
+        ? `${label}: step ${waitedOn + 1} (${earlierTitle}) looks something up, so it finds something or finds nothing. Choose one of those.`
+        : `${label}: step ${waitedOn + 1} (${earlierTitle}) does not look anything up, so it can only succeed or fail. Choose one of those.`,
+    );
+  }
 }

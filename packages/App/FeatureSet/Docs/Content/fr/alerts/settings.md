@@ -6,7 +6,7 @@ La configuration des alertes se trouve dans **Alertes**, pas dans les **Paramèt
 - [Les règles que traverse une nouvelle alerte](#les-règles-que-traverse-une-nouvelle-alerte): Dans l'ordre, et ce que fait chacune.
 - [Règles d'astreinte](#règles-dastreinte): Alerter les bonnes personnes sans choisir une politique à chaque fois.
 - [Règles de rappel](#règles-de-rappel): Rappeler les propriétaires tant qu'une alerte reste ouverte.
-- [Paramètres](#paramètres): Modèles de notes, champs personnalisés, mesures, appartenance aux épisodes et numérotation.
+- [Paramètres](#paramètres): Modèles de notes, champs personnalisés, mesures, appartenance aux épisodes, numérotation et rétention des données.
 :::
 
 ## Où se trouvent les paramètres des alertes
@@ -24,7 +24,7 @@ Ouvrez **Alertes** depuis le menu **Produits** de la barre supérieure. Les sect
 | **Règles d'étiquettes**         | Ajoute des étiquettes aux alertes et aux épisodes qui correspondent.                           |
 | **Règles de rappel**              | Rappelle aux propriétaires, à intervalle régulier, qu'une alerte est ouverte.                  |
 
-La section **Paramètres** contient **État de l'alerte** et **Gravité de l'alerte**, traités dans [États et sévérités des alertes](/docs/alerts/states-and-severities), puis **Modèles de notes**, **Champs personnalisés**, **Mesures**, **Appartenance aux épisodes** et **Numérotation**, traités ci-dessous.
+La section **Paramètres** contient **État de l'alerte** et **Gravité de l'alerte**, traités dans [États et sévérités des alertes](/docs/alerts/states-and-severities), puis **Modèles de notes**, **Champs personnalisés**, **Mesures**, **Appartenance aux épisodes**, **Numérotation** et **Rétention des données**, traités ci-dessous.
 
 Deux autres sections agissent sur les alertes. **Alertes → IA → Paramètres** décide de ce que OneUptime AI fait de lui-même : **Investiguer les nouvelles alertes**, activé pour les nouveaux projets, et **Corriger automatiquement les nouvelles alertes**, désactivé jusqu'à ce que vous l'activiez. Voir [AI SRE](/docs/ai/ai-sre). **Alertes → Espace de travail** contient les règles Slack et Microsoft Teams qui publient les alertes et les épisodes dans des canaux, ainsi que son onglet **Résumé**. Voir [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ Les règles diffèrent dans la façon dont plusieurs correspondances se résolve
 - **Règles de regroupement**, **Règles d'incident** et **Règles de rappel** sont vérifiées de haut en bas de leur liste, et la première correspondance l'emporte. Faites glisser une règle pour changer sa place ; une nouvelle règle va à la fin.
 - **Règles d'astreinte**, **Règles de propriétaire**, **Règles d'étiquettes**, **Règles de confidentialité** et **Règles de runbook** agissent toutes quand elles correspondent. Les politiques d'astreinte, propriétaires et étiquettes qu'ajoutent plusieurs règles ne sont ajoutés qu'une fois.
 
-**Règles d'astreinte**, **Règles de propriétaire**, **Règles d'étiquettes** et **Règles de confidentialité** ont deux onglets : **Règles d'alerte**, pour les alertes, et **Règles d'épisode**, qui agissent de la même façon sur chaque nouvel épisode d'alerte. Une nouvelle règle commence activée ; désactivez **Activé** dans son formulaire de modification pour la mettre en pause, et la liste affiche un **Activé** vert ou un **Désactivé** rouge pour chaque règle.
+**Règles d'astreinte**, **Règles de propriétaire**, **Règles d'étiquettes** et **Règles de confidentialité** ont deux onglets : **Règles d'alerte**, pour les alertes, et **Règles d'épisode**, qui agissent de la même façon sur chaque nouvel épisode d'alerte. Une nouvelle règle commence activée ; désactivez **Activé** dans son formulaire de modification pour la mettre en pause, et la liste affiche un **Activé** vert ou un **Désactivé** gris pour chaque règle.
 
 La plupart des règles agissent sur les alertes et les épisodes créés après leur enregistrement. Pour appliquer une règle de propriétaire, d'étiquettes ou de confidentialité à ceux que vous avez déjà, utilisez **Exécuter maintenant** : voir [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now). Les règles de rappel font exception : en enregistrer une fait correspondre à nouveau chaque alerte ouverte.
 
@@ -87,13 +87,21 @@ Cliquez sur **Créer : Règle d'astreinte des alertes**. Dans **Correspondance**
 Dans **Politiques d'astreinte**, choisissez les **Politiques d'astreinte** que la règle déclenche. Son **Nom** les suit, comme « Alerter Platform on-call », jusqu'à ce que vous saisissiez le vôtre, et une **Description** attend sous **Plus de champs**. Créez ensuite la règle.
 :::
 
-Une gravité n'alerte personne à elle seule : une règle d'astreinte qui porte sur les **Gravités d'alerte** est la façon de mettre en place « alerter l'équipe base de données pour chaque alerte Élevé ». Pour voir ce qui s'est exécuté pour une alerte, ouvrez sa page **Exécutions d'astreinte**. Chaque personne est ensuite jointe comme elle l'a configuré dans **Paramètres utilisateur → Règles d'astreinte**, dans l'onglet **Alertes** ; voir [Règles d'escalade](/docs/on-call/escalation-rules).
+Une gravité n'alerte personne à elle seule : une règle d'astreinte qui porte sur les **Gravités d'alerte** est la façon de mettre en place « alerter l'équipe base de données pour chaque alerte Élevé ». Pour voir ce qui s'est exécuté pour une alerte, ouvrez sa page **Exécutions d'astreinte**. Chaque personne est ensuite jointe comme elle l'a configuré dans **Paramètres utilisateur → Comment me joindre**, dans l'onglet **Alertes** ; voir [Règles d'escalade](/docs/on-call/escalation-rules).
+
+Une règle d'astreinte peut aussi porter sur le propriétaire de l'alerte. **Propriétaire de l'alerte** avec **Est l'un de** est vrai quand l'une des personnes et équipes que vous choisissez fait partie des propriétaires de l'alerte, et avec **N'est aucun de** quand aucune n'en fait partie. Seules comptent les personnes et équipes ajoutées comme propriétaires : être membre d'une équipe propriétaire ne compte pas. Les propriétaires sont souvent ajoutés après la création d'une alerte, à la main, par un flux de travail ou depuis Slack. Quand un propriétaire est ajouté à une alerte non résolue ou en est retiré, les règles avec une condition **Propriétaire de l'alerte** sont vérifiées à nouveau : une règle à laquelle l'alerte correspond désormais appelle ses politiques, une fois, et le fil de l'alerte dit pourquoi. **Quand il tombe en panne** évalue ces règles sur les propriétaires qu'aura une alerte ouverte par un moniteur : les personnes et équipes que ses critères désignent, les propriétaires de l'équipement réseau qu'il surveille et ceux qu'ajoutent les règles de propriétaire.
 
 Une règle alerte dès qu'une alerte lui correspond. Pour qu'elle attende plutôt les heures ouvrées, répondez **Uniquement pendant les heures ouvrées** à **Quand cette règle doit-elle alerter ?** sous **Plus de champs**. Les **Heures ouvrées** commencent du lundi au vendredi, de 09:00 à 17:00, dans votre propre fuseau horaire : choisissez d'autres jours, une autre **Heure de début** ou **Heure de fin**, ou un autre **Fuseau horaire**, et une phrase sous le choix indique ce qui se passera. Dans la liste, la règle affiche ses heures sous son nom. Une alerte qui correspond en dehors de ces heures reçoit une exécution qui attend et n'alerte personne ; quand les heures commencent, la politique déclenche sa première règle d'escalade et escalade comme d'habitude. Si l'alerte est prise en compte ou résolue avant, personne n'est alerté. Si l'alerte change pendant qu'elle attend et correspond désormais à une règle qui alerte immédiatement, par exemple parce que sa gravité a été relevée, l'exécution commence aussitôt à alerter, et le fil d'activité de l'alerte indique pourquoi. Deux règles qui déclenchent la même politique la déclenchent dès que l'une d'elles le permet : une règle pour vos gravités les plus hautes qui alerte immédiatement, à côté d'une règle pour le reste qui attend les heures ouvrées, garde les nuits calmes.
 
+Les heures ouvrées écrites avec l'API, Terraform ou le serveur MCP tombent les jours qu'elles nomment : les `startTime` et `endTime` de chaque plage hebdomadaire doivent tomber sur ses `startDay` et `endDay` dans le `workingHoursTimezone` de la règle, sinon l'écriture est refusée avec un `400` qui nomme la plage et donne une heure du jour nommé à envoyer. Un jour omis est déduit de son heure, et un nouveau `workingHoursTimezone` écrit sans les heures les garde sur son horloge, comme le fait le formulaire. La mise à niveau de OneUptime a déplacé chaque plage enregistrée dont les heures tombaient sur un autre jour que celui qu'elle nommait, et ne tombaient sur ce jour dans aucun fuseau horaire, vers le jour qu'elle nomme, à la même heure de la journée, et l'a indiqué dans le fil d'activité de chaque politique d'astreinte que la règle déclenche. Une plage qu'un fuseau horaire pouvait expliquer a été laissée telle quelle, alertant comme avant : la règle affiche **Heures ouvrées à vérifier** sous son nom, et son formulaire indique comment la plage a été enregistrée. Choisissez les jours voulus, puis enregistrez la règle.
+
+Une règle alerte les personnes de ses politiques pour qu'elles interviennent : prendre en compte leur notification prend en compte l'alerte. Pour tenir une équipe informée pendant qu'une autre intervient, répondez **Observateurs** à **Alerter les personnes de ces politiques en tant que** sous **Plus de champs**. Leur notification précise qu'elles sont alertées comme observateurs, et la prendre en compte indique seulement qu'elles l'ont vue : l'alerte n'est pas prise en compte, et la notification de personne d'autre ne s'arrête. Leur notification continue jusqu'à ce que l'une d'elles réponde ou que l'alerte soit résolue, et dans la liste, la règle indique sous son nom qu'elle alerte comme observateurs. Une politique qu'une règle correspondante alerte pour intervenir et une autre comme observateurs alerte pour intervenir.
+
+Une règle peut appartenir à des équipes. **Équipes responsables**, sous **Plus de champs**, la réserve aux équipes que vous choisissez : seuls leurs membres et les Administrateurs du projet peuvent la modifier ou la supprimer, et tous les autres qui voient les règles la voient en lecture seule. Une règle qui n'appartient à aucune équipe peut être modifiée par tous ceux qui peuvent modifier les règles d'astreinte, et les règles d'épisode peuvent aussi appartenir à des équipes. Voir [Règles appartenant à des équipes](/docs/permissions/index#règles-appartenant-à-des-équipes).
+
 ## Règles d'incident
 
-**Alertes → Règles → Règles d'incident** transforme d'elles-mêmes des alertes en incidents. La première règle qui correspond à une nouvelle alerte, du haut de la liste vers le bas, en déclare un incident, comme le ferait **Déclarer un incident** sur la page de l'alerte, et y lie l'alerte.
+**Alertes → Règles → Règles d'incident** transforme d'elles-mêmes des alertes en incidents. La première règle qui correspond à une nouvelle alerte, du haut de la liste vers le bas, en déclare un incident, comme le ferait **Déclarer un incident** sur la page de l'alerte, et y lie l'alerte. L'incident démarre avec les propriétaires de l'alerte comme propriétaires, qui en sont informés une seule fois, par sa notification **Incident créé**.
 
 :::steps
 ### Choisir les alertes concernées
@@ -119,7 +127,7 @@ Les **Règles de propriétaire** ajoutent des utilisateurs et des équipes propr
 
 ## Règles de confidentialité et de runbook
 
-Les **Règles de confidentialité** rendent privées les nouvelles alertes qui correspondent, avant que quoi que ce soit d'autre ne s'exécute : seuls leurs propriétaires et les administrateurs et propriétaires du projet peuvent les voir. Une règle a deux étapes : **Correspondance**, les alertes qu'elle rend privées, puis **Nom**, déjà rempli avec « Rendre les alertes privées ». Voir [Alertes privées](/docs/alerts/index#alertes-privées).
+Les **Règles de confidentialité** rendent privées les nouvelles alertes qui correspondent, avant que quoi que ce soit d'autre ne s'exécute : seuls leurs propriétaires et les Administrateurs du projet et Propriétaires du projet peuvent les voir. Une règle a deux étapes : **Correspondance**, les alertes qu'elle rend privées, puis **Nom**, déjà rempli avec « Rendre les alertes privées ». Voir [Alertes privées](/docs/alerts/index#alertes-privées).
 
 Les **Règles de runbook** lancent un runbook quand une nouvelle alerte correspond, sauf si l'alerte a été créée résolue. Voir [Règles de runbook](/docs/runbooks/rules).
 
@@ -157,7 +165,7 @@ La mesure **Délai de prise en compte après l'alerte** compte à partir de **Qu
 
 ### Appartenance aux épisodes
 
-**Alertes → Paramètres → Appartenance aux épisodes** décide si une alerte peut faire partie de plusieurs épisodes. Activez **Une alerte ne peut faire partie que d'un seul épisode**, et une alerte qui fait partie d'un épisode n'est ajoutée à aucun autre, ni depuis le tableau de bord, ni par l'API, un workflow ou une règle de regroupement, si elle n'est pas d'abord retirée de cet épisode. L'interrupteur est désactivé tant que vous ne l'activez pas, et seuls les Project Owners et les Project Admins peuvent le changer. L'activer ne retire aucune alerte d'un épisode. Voir [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident), qui fonctionne de la même façon pour les alertes.
+**Alertes → Paramètres → Appartenance aux épisodes** décide si une alerte peut faire partie de plusieurs épisodes. Activez **Une alerte ne peut faire partie que d'un seul épisode**, et une alerte qui fait partie d'un épisode n'est ajoutée à aucun autre, ni depuis le tableau de bord, ni par l'API, un flux de travail ou une règle de regroupement, si elle n'est pas d'abord retirée de cet épisode. L'interrupteur est désactivé tant que vous ne l'activez pas, et seuls les Propriétaires du projet et les Administrateurs du projet peuvent le changer. L'activer ne retire aucune alerte d'un épisode. Voir [Un seul épisode par incident](/docs/incidents/episodes#un-seul-épisode-par-incident), qui fonctionne de la même façon pour les alertes.
 
 ### Numérotation
 
@@ -165,16 +173,20 @@ La mesure **Délai de prise en compte après l'alerte** compte à partir de **Qu
 
 La carte **Prochain numéro** en dessous fixe le numéro que recevront la prochaine alerte et le prochain épisode, pour poursuivre les numéros d'un autre outil : **Mettre à jour** ouvre **Prochain numéro d'alerte** et **Prochain numéro d'épisode d'alerte**, chacun supérieur au plus élevé utilisé à ce jour. Voir [Prochains numéros](/docs/incidents/settings#prochains-numéros).
 
+### Rétention des données
+
+**Alertes → Paramètres → Rétention des données** supprime les alertes une fois qu'elles sont résolues depuis assez longtemps, comme le fait [Rétention des données](/docs/incidents/settings#rétention-des-données) pour les incidents. Sa carte **Alertes résolues** demande **Supprimer après**, **Jamais** tant que vous ne choisissez pas de durée, et demande confirmation avant de supprimer davantage, avec **Supprimer les anciennes alertes**, en indiquant combien d'alertes cela supprime maintenant. Une alerte part avec sa chronologie, ses notes et les fichiers qui y sont joints, sauf si autre chose utilise encore un fichier. Une alerte reste tant qu'elle n'est pas résolue, tant qu'elle fait partie d'un épisode encore ouvert ou résolu plus récemment, et aussi longtemps que reste un incident auquel elle est liée. Seuls les Propriétaires du projet et les Administrateurs du projet peuvent le modifier ; dans l'API, c'est le champ `alertRetentionInDays` du projet. Sur un serveur auto-hébergé, un administrateur principal peut soumettre tous les projets à une limite et choisir le point de départ des nouveaux projets : voir [Une limite pour tout le serveur](/docs/incidents/settings#une-limite-pour-tout-le-serveur).
+
 > [!NOTE]
 > Sur OneUptime Cloud, les modèles de notes et les champs personnalisés nécessitent l'offre **Growth** ou supérieure.
 
-## Workflows
+## Flux de travail
 
-Chaque modèle d'alerte a des déclencheurs et des actions de workflow, nommés d'après lui : **On Create Alert**, **On Update Alert**, **On Create or Update Alert** et **On Delete Alert**, de même pour **Épisode d'alerte**, **Chronologie des états de l'alerte** et les autres, et des actions comme **Create One Alert** et **Update One Alert**. Les définitions de champs personnalisés d'alerte sont la seule exception : elles n'ont pas de déclencheurs de workflow. Voir [Présentation des workflows](/docs/workflows/index).
+Chaque modèle d'alerte a des déclencheurs et des actions de flux de travail, nommés d'après lui : **À la création : Alerte**, **À la mise à jour : Alerte**, **À la création ou à la mise à jour : Alerte** et **À la suppression : Alerte**, de même pour **Épisode d'alerte**, **Chronologie des états de l'alerte** et les autres, et des actions comme **Créer : Alerte (un seul)** et **Mettre à jour : Alerte (un seul)**. Les définitions de champs personnalisés d'alerte sont la seule exception : elles n'ont pas de déclencheurs de flux de travail. Voir [Présentation des flux de travail](/docs/workflows/index).
 
 ## Qui peut les modifier
 
-Les règles, les champs personnalisés et les mesures exigent un Project Owner ou un Project Admin, ou un rôle personnalisé disposant de l'autorisation propre à cette règle. **Membre des alertes** travaille avec les alertes et les épisodes, leurs notes, propriétaires et chronologies d'état, ainsi qu'avec les modèles de notes, et **Administrateur des alertes** gère en plus les états et les gravités d'alerte. Voir [Utilisateurs, équipes et autorisations](/docs/permissions/index).
+Les règles, les champs personnalisés et les mesures exigent un Propriétaire du projet ou un Administrateur du projet, ou un rôle personnalisé disposant de l'autorisation propre à cette règle. **Membre des alertes** travaille avec les alertes et les épisodes, leurs notes, propriétaires et chronologies d'état, ainsi qu'avec les modèles de notes, et **Administrateur des alertes** gère en plus les états et les gravités d'alerte. Voir [Utilisateurs, équipes et autorisations](/docs/permissions/index).
 
 ## Étapes suivantes
 

@@ -5,8 +5,11 @@ Data Security knows 143 kinds of sensitive data: card numbers, bank accounts, na
 :::cards
 - [How a value is found](#how-a-value-is-found): Shape, validator, context, test values, confidence.
 - [Fields and columns](#fields-and-columns): How a whole column or attribute is judged.
+- [Names and street addresses in free text](#names-and-street-addresses-in-free-text): The small model inside the scanner, and its scores.
 - [Every data type](#built-in-data-types): All 143, by category.
-- [Your own data types](#your-own-data-types): Employee IDs, policy numbers, and the Test It box.
+- [Your own data types](#your-own-data-types): Employee IDs, policy numbers, Describe It and the Test It box.
+- [Data types OneUptime AI finds](#data-types-oneuptime-ai-finds): Your own data types, found in the fields no detector could place.
+- [OneUptime AI's verdicts](#oneuptime-ais-verdicts): A verdict on every finding that waits for you, with your team's decisions as precedent.
 :::
 
 ## How a value is found
@@ -25,7 +28,7 @@ Every scan - a log line, a CSV cell, a database row, the first bytes of an objec
 
 1. **Shape.** Each data type has patterns that find candidates: sixteen digits, `AKIA` and sixteen letters, a word, an `@` and a domain. A pattern never matches inside a longer token, so a card number is not found inside a longer run of digits.
 2. **Validator.** A candidate must pass its type's own rules: a checksum (Luhn for cards, mod 97 for IBANs, Verhoeff for Aadhaar numbers, the check digit of most national IDs), a real date, a known prefix, enough randomness for a secret. A candidate that fails is no finding at all. Placeholders such as `000000000` and `123456789` fail every numeric type.
-3. **Context.** Words near a candidate - by default up to 64 characters before it and 32 after it - that say what it is raise its confidence one level, and so does a field whose name points at the type. Words that say it is something else, such as an order or tracking number, lower it one level. A number with no checksum and a common shape, such as a passport number or a bank account, counts only next to words that name it.
+3. **Context.** Words near a candidate - by default up to 64 characters before it and 32 after it - that say what it is raise its confidence one level, and so does a field whose name points at the type. Words that say it is something else, such as an order or tracking number, lower it one level. A number with no checksum and a common shape, such as a passport number or a bank account, counts only next to words that name it. A national phone number does too, in one run or in the groups its country writes, such as `tel 03-1234-5678` or `phone 020 3123 4567`. Call, cell and contact name one only in a phrase such as call me on, cell number or contact number, or before a number with its trunk prefix, so a Unix time after call, such as `call 1732752000`, is not one.
 4. **Known test values.** Published test card numbers (such as Stripe's `4242 4242 4242 4242`), example IBANs, addresses at `example.com` and other reserved domains, documentation IP addresses, the sample IDs government documentation prints, test-mode keys such as `sk_test_` and placeholder keys are counted apart. They never make a finding, so a store full of them reads as a test environment, not a breach.
 5. **Confidence.** What is left is a finding, as sure as its evidence allows.
 
@@ -38,6 +41,8 @@ Every scan - a log line, a CSV cell, a database row, the first bytes of an objec
 Only High and Medium findings count: they make a store sensitive and can open an issue. Low findings are listed on the store, folded away, for a person to judge: **Confirm** on one that is right makes it High, and it stays High in later scans.
 
 When two data types claim the same characters, the surer finding wins: the higher confidence, then the detector whose own rules prove more, then the longer match.
+
+A value is also read as people write it. A URL's percent-escapes are read, a character's UTF-8 bytes too, so an IP address, an email address such as `jane%40example.com` or `jos%C3%A9%40example.com`, or a token or a key in a query string is found. A URL's query string is also read as a form writes it, with a plus sign for each space, so a number written in groups is found with an escaped space or a plus sign between them, such as `4111+1111+1111+1111` or `DE44%205001%200517%205407%203249%2031`, and so are a postcode, a street address and a date of birth, such as `SW1A+2AA`, `10+Downing+Street` or `dob=12%2F03%2F1985`. A query string written inside another's, such as a `next` or `redirect` parameter, is read as its form wrote it too, each escaped plus sign the space it stands for, so `next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111` holds a card number. A number's digits are read in any script, such as fullwidth digits (`４１１１ １１１１ １１１１ １１１１`) or Arabic-Indic digits, each script on its own first and then together: a card number, a card's security code or expiry date, a phone number, a US Social Security number, an IBAN, a routing number, a bank account number, a sort code, a BSB, a BIC, an IFSC, a national ID number, a health ID number such as an NHS number, a postcode or a date of birth. Such a number typed wholly in fullwidth, as Japanese and Chinese text writes one, is read with its plus sign, hyphens, parentheses, full stops, slashes and ideographic spaces as ASCII ones too, such as `＋８１ ３－１２３４－５６７８` or `５３６－２２－８７３１`, and so is a number whose groups are set apart by another dash, read as a hyphen between two digits only: the prolonged sound mark Japanese text types for one, such as `＋８１ ３ー１２３４ー５６７８`, or a typeset hyphen, figure dash, en dash or minus sign, such as `536–22–8731`. A value typed in fullwidth letters is read with its letters, digits and signs as ASCII ones, such as an email address `ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ`, an IBAN `ＤＥ８９　３７０４　００４４　０５３２　０１３０　００` or a UK postcode `ＳＷ１Ａ　２ＡＡ`, and so are the words that name a number, such as `ＴＥＬ`. Text with no value typed in fullwidth letters, such as Japanese or Chinese prose, is read as it is. Every data type Data Security finds by its value is read each of these ways, such as a MAC address in a URL, `00%3A1A%3A2B%3A3C%3A4D%3A5E`, or typed in fullwidth, `００：１Ａ：２Ｂ：３Ｃ：４Ｄ：５Ｅ`, and a pair of coordinates in a URL, `51.50722%2C%20-0.12750`. An email address is found in any script, such as `张伟@example.com` or `почта@пример.рф`, and an IPv6 address right after a key's colon, such as `ip:2001:db8::1`. Each finding is the value as it is written, so a scrub rule hides it there.
 
 A long value is read in windows of 64 KB that overlap by 4 KB, so a value is found whole wherever it sits, and at most 4 MB of one value is read.
 
@@ -55,7 +60,7 @@ A field whose values average more than 80 characters is free text - notes, messa
 
 A field's name is split into words - `customerEmail`, `customer_email` and `customer-email` are all "customer email" - and a type's name hint matches when its words appear in that order, next to each other: "date of birth" matches `customer_date_of_birth`, not `birth_city`. Only the last part of a dotted path is the field's own name, with the part before it when the last is a generic word such as `number`, `id` or `value`: `customer.address.city` is not a street address, and `card.number` is still a card number.
 
-Some data types cannot be told by their values: no pattern tells a person's name from a street, or a religion from any other word. These are found from the field's name alone, when the field has values: Person name, Username, Gender, Nationality, Health information, Racial or ethnic origin, Religious belief, Sexual orientation, Political opinion, Trade union membership, Biometric data, Genetic data and Criminal record. A name, a username, a gender or a nationality is then High when 60% or more of the values look like one, and Medium otherwise.
+Some data types cannot be told by their values: no pattern tells a person's name from a street, or a religion from any other word. These are found from the field's name alone, when the field has values: Person name, Username, Gender, Nationality, Health information, Racial or ethnic origin, Religious belief, Sexual orientation, Political opinion, Trade union membership, Biometric data, Genetic data and Criminal record. A name, a username, a gender or a nationality is then High when 60% or more of the values look like one, and Medium otherwise. In free text, people's names and street addresses are also found by a small model: see [Names and street addresses in free text](#names-and-street-addresses-in-free-text). A person's name is also found in a URL's query string, under a parameter named as such a field would be, such as `full_name` in `/contacts?full_name=Jos%C3%A9%20Garc%C3%ADa`: its value read as a URL writes it, it is High when it looks like a name, and it is found where it is written, escapes and all. A parameter named only `name` is left to the model.
 
 A field whose name says it holds a password - `password`, `passwordHash`, `pwd`, not `password_changed_at` - should hold a hash: bcrypt, argon2, scrypt, PBKDF2 or another scheme a store is likely to use. Empty values, placeholders such as `********` and encrypted values are set aside. When more of the rest are not hashes than are, the field holds the passwords themselves, which no pattern can see, and the store fails [Passwords are stored in plain text](/docs/data-security/checks-and-issues#data-hygiene).
 
@@ -63,7 +68,102 @@ A field whose name says it holds a password - `password`, `passwordHash`, `pwd`,
 
 A column or a field whose name points at no data type, and whose values match no detector, is not known to be safe: it can be your own customer number, or a column named in another language. With the project's **Enable AI** on, a content scan keeps such fields, at most 200 a scan, and OneUptime AI is asked which of the project's data types each holds, at most 40 fields of a store at a time. It is told the field's name, the names of the fields beside it, and the shapes of its values - every letter written as `a` or `A` and every digit as `9`, so `AB-1234` is `AA-9999` - never a value. Free text, fields with fewer than 5 values, small whole numbers and fields named as an id, a time or a status are not asked about.
 
-Each type OneUptime AI names is a Low finding, marked **Suggested by OneUptime AI** with its reason. Like any Low finding it counts toward nothing until a person chooses **Confirm** on the store's **What's Inside** page; **Mark as Not Sensitive** turns it down. A field that was answered is not asked about again for 30 days, and a field a person judged is not asked about again.
+A telemetry scan keeps the attributes no detector placed in the same way, from a service's logs, spans, metrics and the rest of its telemetry, at most 50 a service each scan. It never keeps OneUptime's own attributes, the ones OpenTelemetry's conventions write on every record to say where it came from, such as the service, the host or the pod, or free text, such as a log's body.
+
+Each type OneUptime AI names is a Low finding, marked **Suggested by OneUptime AI** with its reason, written in your project's language and shown across the finding's row. Like any Low finding it counts toward nothing until a person chooses **Confirm** on the store's **What's Inside** page; **Mark as Not Sensitive** turns it down. A field that was answered is not asked about again for 30 days, and a field a person judged is not asked about again.
+
+## Names and street addresses in free text
+
+No pattern tells a person's name from any other word. So free text - a support note, a log line, an exception message, a prompt - is also read by a small language model that finds people's names and street addresses. The model runs inside the scanner, on OneUptime's workers and on your probes: the text never leaves the scanner, nothing is downloaded while it runs, and no prompt is written. It is not OneUptime AI, and OneUptime AI's switches do not turn it on or off: **Find Names And Street Addresses** does.
+
+- **What it reads.** A field whose values average more than 80 characters; a field whose name says a person wrote free text in it, however short its values, such as `delivery_note`, `comentario`, `Lieferhinweis` or `opmerking` (see [Short values](#short-values)); and in telemetry every log body, exception message, stack trace and AI conversation, however short. It reads up to 100 different values of a field, 32 KB of text in all, and up to 16 KB of one value. A URL in what it reads is read as a URL: its percent-escapes read, and a `+` between two letters as a space, so the name in `/profile?name=Jos%C3%A9%20Garc%C3%ADa` is found, and hidden as it is written.
+- **What it finds.** A **Person name** (`person-name`), and a **Street address** (`postal-address`): a place the model reads beside a house number, such as `14 Calle Mayor`, with the postal code and the city that follow it. A city or a country on its own is not a street address.
+- **How sure it is.** A name or an address the model finds is Medium on its own. It is High when the field's name says the field holds names or addresses, or when words near it do, such as "customer", "Kunde" or "dirección". It is Low when the model is unsure of it, with a score under 0.6. Each keeps the confidence it earned on its own, so one name among a thousand log lines is still Medium.
+- **Test values.** Placeholders such as `Jane Doe`, `John Smith`, `Max Mustermann` and `123 Main Street` are counted apart, as every type's test values are.
+- **What it keeps.** Its samples are masked as a name found from a field's name is: the first character and four stars, `M****`. They are never fingerprinted. On the store's **What's Inside** page, such a finding says **Found in free text by the scanner's model**.
+- **Its records, and its rules.** A finding it made lists the records it was found in, with each line cut around the name or the address and every name and address in it masked, and Scrub It proves a rule on those records, as for any finding: they are read again with the model, up to 20 seconds of its time each time. A record it had no time for is not listed, and the list says how many values it had no time for. Where the model cannot run, the list says so, and no rule for the finding is proven.
+
+| Model | Licence | Size | Revision | Languages measured |
+| --- | --- | --- | --- | --- |
+| [openmasq/ner-multilingual](https://huggingface.co/openmasq/ner-multilingual): six layers of multilingual BERT, int8 ONNX | Apache 2.0 | 98 MB | `8cf7273` | English, Spanish, German, French, Italian, Portuguese, Dutch |
+
+### How well it finds them
+
+It was measured through the scanner's own code on a test set written for it: 392 made-up sentences in seven languages - log lines, support notes, emails, prompts - of which 168 hold neither a name nor an address. A finding is right when it overlaps a name or an address of its type. The bar was written before any model was measured: a precision of at least 0.90 for each type over all languages and 0.85 in each language, a recall of at least 0.70, and at most 20 false findings per 1,000 values that hold neither. Of the four models measured, two cleared it, and the smaller one was chosen. A test holds these scores: a change to the model or to the scanner that lowers one fails.
+
+| Language | Names: precision | Names: recall | Addresses: precision | Addresses: recall |
+| --- | --- | --- | --- | --- |
+| English | 0.96 | 0.96 | 1.00 | 1.00 |
+| Spanish | 0.96 | 0.96 | 1.00 | 1.00 |
+| German | 1.00 | 0.93 | 1.00 | 1.00 |
+| French | 0.96 | 0.96 | 1.00 | 1.00 |
+| Italian | 0.96 | 0.96 | 1.00 | 1.00 |
+| Portuguese | 0.93 | 0.89 | 1.00 | 1.00 |
+| Dutch | 0.96 | 0.89 | 1.00 | 1.00 |
+| All seven | 0.96 | 0.94 | 1.00 | 1.00 |
+
+Over the test set's 168 sentences that hold neither, it makes 18 false findings per 1,000. On a slice of a public benchmark, [gretelai/synthetic_pii_finance_multilingual](https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual) (Apache 2.0): 15 financial documents in each of seven languages, its labels made by machine and not complete, so read it next to the table above rather than alone:
+
+| Language | Names: precision | Names: recall | Addresses: precision | Addresses: recall |
+| --- | --- | --- | --- | --- |
+| English | 0.91 | 0.90 | 0.83 | 1.00 |
+| Spanish | 0.89 | 0.37 | 0.58 | 0.70 |
+| German | 0.93 | 0.58 | 0.75 | 0.70 |
+| French | 0.84 | 0.50 | 0.42 | 0.83 |
+| Italian | 0.73 | 0.61 | 0.79 | 0.69 |
+| Dutch | 0.91 | 0.49 | 1.00 | 0.89 |
+| Swedish | 1.00 | 0.61 | 1.00 | 0.93 |
+| All seven | 0.89 | 0.54 | 0.77 | 0.82 |
+
+The four models measured, on the written test set, one after another on the same machine, each timed on one core with onnxruntime's native code. OneUptime runs the chosen one with onnxruntime's WebAssembly, which runs in every image, about five to eight times slower:
+
+| Model | Licence | Size | Names: precision / recall | Addresses: precision / recall | False findings per 1,000 | Time per 1,000 values of 75 / 1,181 characters |
+| --- | --- | --- | --- | --- | --- | --- |
+| openmasq/ner-multilingual (chosen) | Apache 2.0 | 98 MB | 0.963 / 0.939 | 1.000 / 1.000 | 18 | 5.9 s / 82 s |
+| Wismut/nym-pii-multilingual-small | MIT | 121 MB | 0.995 / 0.974 | 0.985 / 1.000 | 12 | 7.4 s / 103 s |
+| jkomyno/minilmv2-l6-h384-ner-en-it-q8 | MIT | 34 MB | 0.704 / 0.929 | 0.839 / 1.000 | 369 | 3.7 s / 68 s |
+| balticml/mmbert-small-pii-redaction | Apache 2.0 | 38 MB | 0.712 / 0.995 | 0.762 / 0.992 | 589 | 7.8 s / 159 s |
+
+### Short values
+
+A short field is read only when its name says a person wrote free text in it. The rule was measured before it was chosen, on 49 columns of a database in the seven languages, 588 values in all: product names, titles, labels, job titles and store names, where a brand's, a character's or a street's name is no finding, and short delivery notes, support comments and customer remarks holding 91 names and 28 street addresses. Reading every field of four or more words, the first rule considered, read 108 of the catalog's values and made 53 false names of them, such as `Ralph Lauren` in a polo shirt's name and `Tom Sawyer` in a book's title:
+
+| Rule | Catalog values read | Names: precision | Names: recall | Addresses: precision | False findings per 1,000 |
+| --- | --- | --- | --- | --- | --- |
+| Fields of four or more words (not chosen) | 108 | 0.62 | 0.99 | 1.00 | 222 |
+| Fields named for free text (chosen) | 0 | 0.98 | 0.99 | 1.00 | 14 |
+
+The rule chosen, by language. A test holds these scores, and the bar the model was chosen by:
+
+| Language | Names: precision | Names: recall | Addresses: precision | Addresses: recall |
+| --- | --- | --- | --- | --- |
+| English | 1.00 | 1.00 | 1.00 | 1.00 |
+| Spanish | 1.00 | 1.00 | 1.00 | 1.00 |
+| German | 1.00 | 1.00 | 1.00 | 1.00 |
+| French | 1.00 | 1.00 | 1.00 | 1.00 |
+| Italian | 1.00 | 1.00 | 1.00 | 1.00 |
+| Portuguese | 0.86 | 0.92 | 1.00 | 1.00 |
+| Dutch | 1.00 | 1.00 | 1.00 | 1.00 |
+| All seven | 0.98 | 0.99 | 1.00 | 1.00 |
+
+A field's own name counts: `orders.delivery_note` is read, `notes.author` is not, and neither is a name that ends with an id, a count, a type, a status or a time, such as `message_id`. A description is not read for its name: a product's is a catalog's text.
+
+### Where it runs, and what it costs
+
+- **In every image.** The App image, which runs the workers, and the Probe image carry the model, its vocabulary and the runtime, air-gapped and Iron Bank images included: about 114 MB on disk. They are fetched when the image is built, from a pinned revision, and checked against their SHA-256. Nothing is downloaded while a scan runs.
+- **Memory.** It is loaded the first time a scan needs it, once per process: about 550 MB, given back after 10 minutes without a scan.
+- **Time.** On one core, between 30 seconds and a minute per 1,000 values the length of a log line, and about 9 minutes per 1,000 values of 1,200 characters. A content scan of a store gives it up to 2 minutes. The hourly telemetry scan gives it up to 1 minute in all and 6 seconds a store, to a different set of stores each hour.
+- **Turns.** Each content scan's model starts where the last one's stopped: at the first table or container whose free text it did not read, and with the objects of a bucket it had no time for, which are read again before any other. One it started on and could not finish is not taken first again, so none holds its time scan after scan, and every table and object takes its turn, however much free text the store holds.
+- **When its time runs out**, the scan finishes with what the model read, and its warnings say how many of the free-text values it read, never what. A worker or a probe that has no model scans as before and says why:
+
+```text
+Names and street addresses were looked for in 120 of 500 free-text values: this store's 6 seconds of model time ran out.
+Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this probe.
+```
+
+A scan's details show these, and every other warning of a content or telemetry scan, in the reader's language.
+
+**Find Names And Street Addresses** is on for every project: content scans of buckets, databases and BigQuery datasets read free text with the model, on workers and on probes. **Find Names And Street Addresses In Telemetry**, under it, is off: reading every log body, exception and conversation of a busy project of 200 services once takes about 48 minutes of one core, and the scan's minute an hour reads about 4% of it. Turn it on to have each hourly scan read some of them. Both are on **Data Security → Settings → Scan Settings**, under **What Data Security Reads**. **Test It** runs in your browser, without the model: what the model would find is not shown there. The model would add about 113 MB to download, 67 MB compressed, and about 440 MB to the tab's memory, so it runs only in the scanner.
 
 ## Sensitivity
 
@@ -100,7 +200,7 @@ A data type that belongs to one country names it, as an ISO 3166-1 code: residen
 | --- | --- | --- | --- | --- |
 | Email address | `email-address` | A person's email address. | Confidential | — |
 | Phone number | `phone-number` | A phone number in international or national format. | Confidential | — |
-| Person name | `person-name` | A person's first, last or full name, found from the field's name. | Confidential | — |
+| Person name | `person-name` | A person's first, last or full name, found from the field's name, or by the scanner's model in free text. | Confidential | — |
 | Street address | `postal-address` | A street address: a number, a street name and a street type. | Confidential | — |
 | Postal code | `postal-code` | A postal code. On its own it narrows where someone lives. | Internal | — |
 | Date of birth | `date-of-birth` | A date next to words that say it is someone's birth date. | Confidential | — |
@@ -296,6 +396,32 @@ A pattern is checked when you save it: it must compile, match no empty text and 
 
 A value of your type is Medium on its own and High with a keyword near it when it passes a checksum, and Low on its own and Medium with a keyword when it has none. In a column, the share of values that match decides, as for every type.
 
+### Describe it
+
+At the top of a new data type's form, **Describe It** fills the form in for you. Write what the data looks like, such as "our employee IDs look like EMP-123456, sometimes without the dash", add a few examples if you like, one per line, and choose **Fill In the Form**. OneUptime AI is sent your sentence and the shapes of your examples, never the examples: they stay in your browser, where **Test It** shows how many of them its pattern finds. Read what it filled in, change what you like, and save: nothing is saved until you do, and the pattern is checked as one you wrote yourself. Describe It needs the project's **Enable AI** on.
+
+## Data types OneUptime AI finds
+
+The fields no detector could place often hold a data type of your company's own, kept in many places under names that say the same thing: an insurer's policy numbers in columns named `policy_no`, `policyNumber` and `police_nr`, across all its databases. With the project's **Enable AI** on, OneUptime AI finds such a data type in the fields your scans kept, and asks you about it only once your own scans have proven it.
+
+:::steps
+### It finds a group of fields
+
+Three or more fields in two or more stores make a group when most of their values have one shape, with or without the separators between its parts, and their names share a word that says what they hold. A shape with no digit, a date, a time or a decimal number never makes a group, and a word such as `id`, `no` or `number` says nothing by itself.
+
+### It drafts a data type
+
+OneUptime AI drafts a data type for each new group, at most 3 at a time, from the fields' names and the shapes of their values, never a value. The draft is held to what a saved type is held to, and must find the shapes it was drafted from. A draft that does not is asked for once more, with the reason.
+
+### Your next scans prove it
+
+The draft runs in the next scan of each store of its group, for up to 48 hours or one scan interval, whichever is longer. It makes no finding: each scan counts how many values it would find, in the group's fields and in every other field of the same stores. It is offered when it finds at least 80% of its fields' values and at most 1% of the other values. A field elsewhere where it finds nearly every value holds the same data under another name: it is named, not counted against it.
+:::
+
+Each draft is also counted narrowed, at the same time: outside its group's fields, a narrowed draft finds a value only beside one of its keywords or under a field name that names it. A draft that finds too much elsewhere is offered narrowed when that is enough. A draft that is not enough either way is dropped, and its group is not drafted again for 30 days.
+
+Each data type it offers waits under **Data Types to Review**, at the top of **Data Security → Settings → Data Types** and on **Data Security → AI**, with what your scans counted, such as "Matches 98% of the values in these 11 fields, and 0.1% of values elsewhere in the same stores." **Add Data Type** opens the data type form filled in with it, to change and test; saving it adds the type, which scans find from their next run on. **Not a Data Type** turns it down: it is never offered again for those fields. Adding one takes a role that can create data types.
+
 ## Not sensitive, and never sensitive
 
 A scan can find something that is not what it looks like: a column of order numbers that pass the Luhn check, your own support address in every log line. Tell OneUptime so, and it stops counting:
@@ -303,6 +429,42 @@ A scan can find something that is not what it looks like: a column of order numb
 - **Mark the finding as not sensitive.** On the store's **What's Inside** page, choose **Mark as Not Sensitive** on the finding and say why. It no longer counts toward the store's sensitivity or its checks, and the store is checked again at once. The finding stays on the store, marked, with your reason, so the next person sees what was decided.
 - **Add the value to Never Sensitive**, in Data Security's settings, for a value that is never a finding anywhere, such as `support@yourcompany.com`. Values are compared after the scanner has normalized them, ignoring case.
 - **Turn a built-in data type off.** Under **Built-in Data Types**, on **Data Security → Settings → Data Types**, every data type has a switch, which saves the moment it is flipped. No scan of the project looks for a type that is off.
+
+## OneUptime AI's verdicts
+
+With the project's **Enable AI** on and **Work on new issues** on under **Data Security → AI**, OneUptime AI gives its verdict on every finding that waits for a person, after each scan of its store. A finding waits when the scan was not sure of it - a Low finding, or one of OneUptime AI's suggestions - or when a Medium or High finding shows a sign of a wrong match:
+
+- most of what matched were known test values;
+- the field's name points at another data type, and not at this one;
+- an id field, such as `order_number`, `invoice_no` or `ref_id`, holds a type checked by the Luhn algorithm, which one in ten of any digits passes, and its name does not point at that type.
+
+The verdict is **Confirm it**, **Not sensitive** or **Cannot tell**, with a reason in your project's language. It is shown across the finding's row on the store's **What's Inside** page and on **In Your Telemetry**, with the decisions of your team it rests on, such as "Your team marked `order_number` not sensitive on 4 stores". **Show the decisions** lists each one: its store, its field and the reason your team gave.
+
+### Your team's decisions as precedent
+
+OneUptime AI is told your team's earlier decisions on findings of the same data type, at most ten. First come those in a field of the same name, on any store: `order_number`, `orderNumber` and `public.orders.order_number` are all "order number". The same place comes first, then the newest decision. Then come fields whose names, or the reasons given for them, say the same thing, such as `order_ref` with the reason "Shopify order numbers". It is told where each finding was, what was decided and the reason given, with any value in a reason left out. It is never told a value, a masked sample or a record.
+
+A finding in free text, such as a log body or a message, has no field name to match by. Its precedent is the same place on another store, such as another service's log body.
+
+### What OneUptime AI decides on its own
+
+- **It never marks a finding as not sensitive**, under any rule. A person does, with their own reason. Where the verdict is **Not sensitive**, **Mark as Not Sensitive** starts from the reason OneUptime AI drafted, which you can change.
+- **It confirms a finding on its own only where an AI rule says so**: a Data Security AI rule whose **Judge** is **Automatically**, for the store and the data type. It also needs your team's own confirmation of a finding like it, or a field named for the type. The confirmation is on the store's **Timeline** and in **Done by AI** on **Data Security → AI**, and **Undo** takes it back.
+
+Otherwise the verdict waits on the finding's row. Where the project has AI rules, a finding gets a verdict only when a rule for its store and data type has **Judge** on; a rule limited to some checks or severities is about issues, and judges no finding. OneUptime AI judges at most 40 of a store's findings after a scan, those it never judged first, and the rest after the next scan. After a later scan, a finding is asked about again only when what its verdict rests on changed, such as a new decision on a finding like it.
+
+## Similar findings
+
+After you confirm a finding or mark it as not sensitive, **Apply to Similar Findings** lists the findings like it that nobody decided yet: the same data type, in a field of the same name, on this store and on every other store you may read. Each one is ticked. Untick any you want to judge on its own, and the rest get the same decision, with your reason, as your own change; a finding you may not change is left as it was. **Not Now** leaves them all as they are. A finding in free text never has similar findings: what one text holds says nothing about another.
+
+## What your decisions say of the scans
+
+When your team marks findings as not sensitive, OneUptime AI proposes changes to the scans under **Waiting for you** on **Data Security → AI**:
+
+- **Turn off a built-in data type** when every one of its findings was marked not sensitive: at least 3 findings, on at least 2 stores. A finding OneUptime AI only suggested does not count.
+- **Leave a location out of a store's scans** when every finding there was marked not sensitive, at least 2 of them. It is proposed for a database column or a telemetry attribute, which a scan can leave out on its own.
+
+Each always waits for a person to approve it: a scan that stops looking misses the real data that comes later. **Never Sensitive** is never proposed, because it holds values, and OneUptime AI never sees one.
 
 ## Next steps
 

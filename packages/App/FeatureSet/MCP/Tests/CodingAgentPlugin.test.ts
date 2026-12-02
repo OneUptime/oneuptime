@@ -13,8 +13,10 @@
  * - .cursor-plugin/plugin.json and .claude-plugin/plugin.json to the fields
  *   each client documents, and the folder to the Claude directory's automated
  *   checks (claude.com/docs/plugins/pre-submission-checklist);
- * - every skill to the Agent Skills format, every tool and JSON example in one
- *   to the server, and what one says about OneUptime to the code it describes.
+ * - every skill to the Agent Skills format, every tool one names to those the
+ *   server lists at the plugin's address (an agent calls only tools it is
+ *   shown), every JSON example in one to the server, and what one says about
+ *   OneUptime to the code it describes.
  */
 
 import { afterAll, describe, expect, jest, test } from "@jest/globals";
@@ -33,6 +35,7 @@ import {
   isPublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
 import { generateAllTools } from "../Tools/ToolGenerator";
+import { resolveRequestTools } from "../Tools/Toolsets";
 import { isWorkflowTool } from "../Tools/WorkflowTools";
 import { McpToolInfo } from "../Types/McpTypes";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
@@ -121,10 +124,12 @@ const NO_CREDENTIAL_NEEDED: string =
 
 /*
  * What a tool is called: a verb the server's tools start with, then the rest
- * of a snake_case name. Nothing else in a skill is lower-case snake_case.
+ * of a snake_case name - Ask AI's setup tools' set_up_, publish_, who_ and
+ * invite_ among them (#7241, #10041). Nothing else in a skill is lower-case
+ * snake_case.
  */
 const TOOL_NAME_PATTERN: RegExp =
-  /\b(?:acknowledge|add|count|create|delete|get|list|oneuptime|resolve|update)_[a-z][a-z_]*\b/g;
+  /\b(?:acknowledge|add|count|create|delete|get|invite|list|oneuptime|publish|resolve|set|update|who)_[a-z][a-z_]*\b/g;
 
 // A JSON example of a call: its info string names the tool after the language.
 const TOOL_EXAMPLE_PATTERN: RegExp = /```json ([a-z_]+)\n([\s\S]*?)\n```/g;
@@ -268,6 +273,24 @@ function skillNamed(name: string): Skill {
 const TOOLS: Map<string, McpToolInfo> = new Map(
   generateAllTools().map((tool: McpToolInfo): [string, McpToolInfo] => {
     return [tool.name, tool];
+  }),
+);
+
+/*
+ * The tools the server shows a client at the plugin's address, read as the
+ * route reads them: with no ?toolsets=, its curated core profile, not every
+ * tool it has. A skill that names any other tool sends the agent to one it
+ * cannot call.
+ */
+const REGISTRY_TOOLSETS: string | null = new URL(REGISTRY_URL).searchParams.get(
+  "toolsets",
+);
+const LISTED_TOOLS: Set<string> = new Set(
+  resolveRequestTools(
+    [...TOOLS.values()],
+    REGISTRY_TOOLSETS === null ? undefined : REGISTRY_TOOLSETS,
+  ).listedTools.map((tool: McpToolInfo): string => {
+    return tool.name;
   }),
 );
 
@@ -682,7 +705,7 @@ describe("the coding agent plugin", () => {
       }
     });
 
-    test("name only tools this server lists", () => {
+    test("name only tools the server lists at the plugin's address", () => {
       const named: Array<string> = SKILLS.flatMap(
         (skill: Skill): Array<string> => {
           return skill.text.match(TOOL_NAME_PATTERN) || [];
@@ -692,7 +715,7 @@ describe("the coding agent plugin", () => {
       expect(named.length).toBeGreaterThan(20);
       expect(
         named.filter((name: string): boolean => {
-          return !TOOLS.has(name);
+          return !LISTED_TOOLS.has(name);
         }),
       ).toEqual([]);
     });
@@ -1023,18 +1046,87 @@ describe("the coding agent plugin", () => {
     });
 
     /*
-     * If this fails, the server has learned to do what the skill sends the
-     * reader to the dashboard for: change step 7 of the skill.
+     * Since #7241 the server puts a monitor on a status page itself (Ask
+     * AI's setup actions as tools, Tools/SetupTools): the skill does it with
+     * them, and sends the person to the dashboard for none of it.
      */
-    test("is right that no tool puts a monitor on a status page", () => {
-      expect(
-        [...TOOLS.keys()].filter((name: string): boolean => {
-          return STATUS_PAGE_RESOURCE_TOOL_PATTERN.test(name);
+    test("puts the monitor on the status page with a tool, and sends nobody to the dashboard for it", () => {
+      for (const tool of [
+        "publish_status_page",
+        "add_monitors_to_status_page",
+      ]) {
+        expect([tool, TOOLS.has(tool)]).toEqual([tool, true]);
+        expect([tool, skill.text.includes(`json ${tool}`)]).toEqual([
+          tool,
+          true,
+        ]);
+      }
+
+      expect(skill.text).not.toContain("tell the person to do it");
+      expect(skill.text).not.toContain("**Add Monitor**");
+      expect(skill.text).not.toContain("no tool that puts a monitor");
+      expect(skill.text).not.toMatch(STATUS_PAGE_RESOURCE_TOOL_PATTERN);
+    });
+
+    test("sets a website or an API up, and who is paged, one call each, in its order", () => {
+      const order: Array<string> = [
+        "oneuptime_whoami",
+        "set_up_website_monitoring",
+        "create_monitor",
+        "set_up_paging",
+        "who_is_told",
+        "publish_status_page",
+      ];
+      // Where each is called: its example, or else where it is first named.
+      const places: Array<number> = order.map((tool: string): number => {
+        return skill.text.indexOf(`json ${tool}`) === -1
+          ? skill.text.indexOf(tool)
+          : skill.text.indexOf(`json ${tool}`);
+      });
+
+      expect(places).not.toContain(-1);
+      expect(places).toEqual(
+        [...places].sort((a: number, b: number): number => {
+          return a - b;
         }),
-      ).toEqual([]);
-      expect(readText(CLI_DIRECTORY, "README.md")).not.toContain(
-        "status-page-resource",
       );
+      // They act as the person signed in: the skill says so.
+      expect(skill.text).toContain("act as the person signed in");
+    });
+
+    /*
+     * Ask AI's other four setup actions became tools too (#10041): the
+     * skill shows each with a call, the three about who is paged after
+     * set_up_paging, where a project that pages people already is sent.
+     */
+    test("shows a service's recommended monitors, the people on call and how pages reach the person, each with a call", () => {
+      for (const tool of [
+        "set_up_service_monitor",
+        "add_to_on_call_policy",
+        "invite_people",
+        "set_how_to_reach_me",
+      ]) {
+        expect([tool, TOOLS.has(tool)]).toEqual([tool, true]);
+        expect([tool, skill.text.includes(`json ${tool}`)]).toEqual([
+          tool,
+          true,
+        ]);
+      }
+
+      const paging: number = skill.text.indexOf("json set_up_paging");
+
+      for (const tool of [
+        "add_to_on_call_policy",
+        "invite_people",
+        "set_how_to_reach_me",
+      ]) {
+        expect([tool, skill.text.indexOf(`json ${tool}`) > paging]).toEqual([
+          tool,
+          true,
+        ]);
+      }
+
+      expect(skill.text).toContain("makes nothing twice");
     });
   });
 

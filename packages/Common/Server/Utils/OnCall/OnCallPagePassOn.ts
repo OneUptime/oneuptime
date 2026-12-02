@@ -30,7 +30,6 @@ import {
   getOnCallPassOnLevelChoices,
 } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
 import UserNotificationExecutionStatus from "../../../Types/UserNotification/UserNotificationExecutionStatus";
-import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import AlertEpisodeService from "../../Services/AlertEpisodeService";
 import AlertService from "../../Services/AlertService";
 import IncidentEpisodeService from "../../Services/IncidentEpisodeService";
@@ -39,7 +38,6 @@ import OnCallDutyPolicyEscalationRuleService from "../../Services/OnCallDutyPoli
 import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyExecutionLogTimelineService from "../../Services/OnCallDutyPolicyExecutionLogTimelineService";
 import UserOnCallLogService from "../../Services/UserOnCallLogService";
-import UserOnCallLogTimelineService from "../../Services/UserOnCallLogTimelineService";
 import UserService from "../../Services/UserService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
@@ -51,9 +49,22 @@ import OnCallEscalationAdvance, {
 } from "./OnCallEscalationAdvance";
 import OnCallAcknowledgementTimeout, {
   OnCallTimeoutRecordKind,
+  OnCallTimeoutRecordStanding,
   OnCallTimeoutRecordState,
 } from "./OnCallAcknowledgementTimeout";
+import { recordPassOn } from "./OnCallNotificationStatus";
 import { isOnCallPageAgainRun } from "../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
+import { isOnCallObserverPage } from "../../../Types/OnCallDutyPolicy/OnCallObserverPage";
+import { isOnCallPersonPage } from "../../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import { isOnCallPolicyStartedByHand } from "../../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import { isOnCallPageAnsweredAsAPage } from "../../../Types/OnCallDutyPolicy/OnCallAcknowledgePage";
+import { isOnCallTestPage } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
+import {
+  getOnCallPolicyFirstLevel,
+  getOnCallRunCurrentLevel,
+  getOnCallRunLaterLevels,
+  isOnCallRunLevelDeleted,
+} from "../../../Types/OnCallDutyPolicy/OnCallRunLevel";
 
 /*
  * PASSING A PAGE ON - THE SERVER SIDE OF "CAN'T TAKE IT? ESCALATE."
@@ -118,6 +129,16 @@ const RUN_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
   // A page again is taken when it is acknowledged, not its record.
   pageAgainNumber: true,
   acknowledgedAt: true,
+  /*
+   * So is a page a person asked for (OnCallPersonPage), told apart by these
+   * two with onCallDutyPolicyId above: all three, as isOnCallPersonPage asks.
+   * And a policy a person started by hand (OnCallPolicyStartedByHand), which
+   * asks for userNotificationEventType above too.
+   */
+  triggeredByUserId: true,
+  triggeredByWorkflowId: true,
+  // An observer's page says so in the open pages (OnCallObserverPage).
+  isObserverPage: true,
   onCallDutyPolicy: {
     _id: true,
     name: true,
@@ -126,11 +147,17 @@ const RUN_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
   },
 };
 
-// The statuses of a person's page that is still going out to them.
+/*
+ * The statuses of a person's page that is still going out to them - itself,
+ * or through their open page from another policy's run that it was merged
+ * into (OnCallPageMerge), which it takes over should that one end without
+ * their answer: escalating from the Dashboard or the app escalates it too.
+ */
 const SENDING_PAGE_STATUSES: Array<UserNotificationExecutionStatus> = [
   UserNotificationExecutionStatus.Scheduled,
   UserNotificationExecutionStatus.Started,
   UserNotificationExecutionStatus.Executing,
+  UserNotificationExecutionStatus.AlreadyPaged,
 ];
 
 // The statuses of a run that is still paging.
@@ -142,13 +169,16 @@ const PAGING_RUN_STATUSES: Array<OnCallDutyPolicyStatus> = [
 
 /*
  * A run's timeline line that says its person was reached and may still take
- * the page: being paged, or paged.
+ * the page: being paged, or paged - by this run, or by their open page from
+ * another policy's run that this run's page of them was merged into
+ * (OnCallPageMerge).
  */
 const STILL_ON_THE_PAGE_LINE_STATUSES: Array<OnCallDutyExecutionLogTimelineStatus> =
   [
     OnCallDutyExecutionLogTimelineStatus.Started,
     OnCallDutyExecutionLogTimelineStatus.Executing,
     OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+    OnCallDutyExecutionLogTimelineStatus.AlreadyPaged,
   ];
 
 // Where a person's page about a record stands, read before passing it on.
@@ -199,7 +229,11 @@ export default class OnCallPagePassOn {
     userId: ObjectID;
     executionLogId: ObjectID;
   }): Promise<OnCallPassOnAnswer> {
-    const read: ReadStateResult = await this.readState(data);
+    const read: ReadStateResult = await this.readState({
+      userId: data.userId,
+      executionLogId: data.executionLogId,
+      nameWhoTookIt: true,
+    });
 
     if (!read.state) {
       return read.answer;
@@ -233,7 +267,11 @@ export default class OnCallPagePassOn {
      */
     toEscalationRuleId?: ObjectID | undefined;
   }): Promise<OnCallPassOnAnswer> {
-    const read: ReadStateResult = await this.readState(data);
+    const read: ReadStateResult = await this.readState({
+      userId: data.userId,
+      executionLogId: data.executionLogId,
+      nameWhoTookIt: true,
+    });
 
     if (!read.state) {
       return read.answer;
@@ -270,7 +308,22 @@ export default class OnCallPagePassOn {
     );
 
     /*
-     * Their pages first: the notifications still due stop now, and the
+     * The notification they escalated it from first: the record's feed
+     * names the channel they escalated it by - "escalated the page ... via
+     * SMS" - and reads it from that notification when their page, below,
+     * says they escalated it. Over what its send or its provider wrote
+     * only (OnCallNotificationStatus.recordPassOn): an acknowledgement
+     * from it stays, and so does an escalation from it written already.
+     */
+    if (data.viaUserOnCallLogTimelineId) {
+      await recordPassOn({
+        userOnCallLogTimelineId: data.viaUserOnCallLogTimelineId,
+        statusMessage: ON_CALL_PAGE_PASSED_ON_DELIVERY_MESSAGE,
+      });
+    }
+
+    /*
+     * Then their pages: the notifications still due stop now, and the
      * run's timeline says they passed it on - which is what the look at who
      * is left, below, reads.
      */
@@ -280,19 +333,6 @@ export default class OnCallPagePassOn {
         data: {
           status: UserNotificationExecutionStatus.PassedOn,
           statusMessage: ON_CALL_PAGE_PASSED_ON_STATUS_MESSAGE,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-    }
-
-    if (data.viaUserOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: data.viaUserOnCallLogTimelineId,
-        data: {
-          status: UserNotificationStatus.PassedOn,
-          statusMessage: ON_CALL_PAGE_PASSED_ON_DELIVERY_MESSAGE,
         },
         props: {
           isRoot: true,
@@ -396,19 +436,34 @@ export default class OnCallPagePassOn {
         continue;
       }
 
+      /*
+       * A page again (OnCallAcknowledgementTimeout): its record was
+       * acknowledged all along, so the page itself is what the person
+       * acknowledges. So is a person's page, or a policy started by hand,
+       * about a record acknowledged already (isAnsweredAsAPage) - asked for
+       * by hand, not a page again, which the app words apart (isAskedFor).
+       */
+      const isAnsweredAsAPage: boolean = await this.isAnsweredAsAPage(
+        read.state.run,
+      );
+
       pages.push({
         executionLogId: executionLogId.toString(),
         preview: await this.predict({
           userId: data.userId,
           run: read.state.run,
         }),
+        ...(isAnsweredAsAPage ? { isPageAgain: true as const } : {}),
+        ...(isAnsweredAsAPage && !isOnCallPageAgainRun(read.state.run)
+          ? { isAskedFor: true as const }
+          : {}),
         /*
-         * A page again (OnCallAcknowledgementTimeout): its record was
-         * acknowledged all along, so the page itself is what the person
-         * acknowledges.
+         * An observer's page (OnCallObserverPage): the person is kept
+         * informed, and answers it by saying they have seen it - the mobile
+         * app offers no Escalate for it.
          */
-        ...(isOnCallPageAgainRun(read.state.run)
-          ? { isPageAgain: true as const }
+        ...(isOnCallObserverPage(read.state.run)
+          ? { isObserverPage: true as const }
           : {}),
       });
     }
@@ -565,10 +620,16 @@ export default class OnCallPagePassOn {
    * The run and the person's pages in it, or why there is nothing to pass
    * on: they are not paged in it, the record was taken, they passed it on
    * already, or it is over.
+   *
+   * `nameWhoTookIt`: a refusal the person reads names who acknowledged the
+   * record even when no page was answered (readRecordAcknowledgerName). The
+   * Dashboard's list of the person's pages, read on every visit of a record,
+   * shows no refusal and leaves it off.
    */
   private static async readState(data: {
     userId: ObjectID;
     executionLogId: ObjectID;
+    nameWhoTookIt?: boolean | undefined;
   }): Promise<ReadStateResult> {
     const run: OnCallDutyPolicyExecutionLog | null =
       await OnCallDutyPolicyExecutionLogService.findOneById({
@@ -582,6 +643,17 @@ export default class OnCallPagePassOn {
     if (!run || !run.id || !run.projectId) {
       return {
         answer: { passedOn: false, refusal: OnCallPassOnRefusal.NotPaged },
+      };
+    }
+
+    /*
+     * A test page (OnCallTestPage) is acknowledged, never escalated: its
+     * messages offer no Escalate, and a test of a policy's first level
+     * pages nobody the person who sent it did not name.
+     */
+    if (isOnCallTestPage(run)) {
+      return {
+        answer: { passedOn: false, refusal: OnCallPassOnRefusal.PageOver },
       };
     }
 
@@ -620,12 +692,24 @@ export default class OnCallPagePassOn {
       }) || (await this.isRecordAcknowledged(run));
 
     if (isTaken) {
+      /*
+       * Who took it: who answered a page of the run, as the run records it;
+       * else, for a refusal the person reads, who acknowledged the record -
+       * in the Dashboard, the app, Slack or Microsoft Teams, answering no
+       * page - by its state timeline.
+       */
+      const acknowledgedByName: string | undefined = run.acknowledgedByUserId
+        ? this.getPersonName(run.acknowledgedByUser)
+        : data.nameWhoTookIt
+          ? await this.readRecordAcknowledgerName(run)
+          : undefined;
+
       return {
         answer: {
           passedOn: false,
           refusal: OnCallPassOnRefusal.RecordAcknowledged,
-          ...(run.acknowledgedByUserId
-            ? { acknowledgedByName: this.getPersonName(run.acknowledgedByUser) }
+          ...(acknowledgedByName
+            ? { acknowledgedByName: acknowledgedByName }
             : {}),
         },
       };
@@ -690,6 +774,132 @@ export default class OnCallPagePassOn {
   }
 
   /*
+   * Whether a run is taken only once one of its people answers it, or its
+   * record is resolved - not by the record being acknowledged: a page again,
+   * a page a person asked for, a policy a person started by hand. Observers'
+   * pages are not (see isRecordAcknowledged).
+   */
+  private static isTakenOnlyByAnAnswer(
+    run: OnCallDutyPolicyExecutionLog,
+  ): boolean {
+    return (
+      isOnCallPageAgainRun(run) ||
+      isOnCallPersonPage(run) ||
+      isOnCallPolicyStartedByHand(run)
+    );
+  }
+
+  /*
+   * Whether the person answers their open page of a run as the page it is -
+   * "Acknowledge again" in the Dashboard and the app, which acknowledges it
+   * as its link, a call's 1 or a text would
+   * (OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord): a page
+   * again, whose record was acknowledged all along; and a page a person asked
+   * for, or a policy a person started by hand, once its record is
+   * acknowledged - the record's own Acknowledge is gone then, and it was the
+   * one other way to answer the page there. Before that, acknowledging the
+   * record answers it (OnCallPersonPageAnswer). Best effort: a record that
+   * cannot be read offers no "Acknowledge again", and Escalate as before.
+   */
+  private static async isAnsweredAsAPage(
+    run: OnCallDutyPolicyExecutionLog,
+  ): Promise<boolean> {
+    if (isOnCallPageAgainRun(run)) {
+      return true;
+    }
+
+    if (!isOnCallPageAnsweredAsAPage(run)) {
+      return false;
+    }
+
+    const record: {
+      kind: OnCallTimeoutRecordKind;
+      recordId: ObjectID;
+    } | null = OnCallAcknowledgementTimeout.getRunRecord(run);
+
+    if (!record) {
+      return false;
+    }
+
+    try {
+      const state: OnCallTimeoutRecordState | null =
+        await OnCallAcknowledgementTimeout.readRecordState(record);
+
+      return Boolean(state && state.isAcknowledged && !state.isResolved);
+    } catch (err) {
+      logger.error(
+        `Could not read whether ${record.kind} ${record.recordId.toString()} is acknowledged; offering no Acknowledge again for its page.`,
+        {
+          projectId: run.projectId?.toString(),
+        } as LogAttributes,
+      );
+      logger.error(err as Error);
+      return false;
+    }
+  }
+
+  /*
+   * Who acknowledged the record a run pages about, by its state timeline
+   * (OnCallAcknowledgementTimeout.readRecordStanding): somebody who
+   * acknowledged it in the Dashboard, the app, Slack or Microsoft Teams
+   * answered no page, so the run does not name them - and the refusal said
+   * only "already acknowledged" (https://github.com/OneUptime/oneuptime/issues/6711).
+   * A page again, a person's page and a policy started by hand are taken by
+   * an answer to the page, which the run names, so none is read for them.
+   * Best effort: undefined when nobody did by name, or it cannot be read.
+   */
+  private static async readRecordAcknowledgerName(
+    run: OnCallDutyPolicyExecutionLog,
+  ): Promise<string | undefined> {
+    if (this.isTakenOnlyByAnAnswer(run)) {
+      return undefined;
+    }
+
+    const record: {
+      kind: OnCallTimeoutRecordKind;
+      recordId: ObjectID;
+    } | null = OnCallAcknowledgementTimeout.getRunRecord(run);
+
+    if (!record) {
+      return undefined;
+    }
+
+    try {
+      const standing: OnCallTimeoutRecordStanding | null =
+        await OnCallAcknowledgementTimeout.readRecordStanding(record);
+
+      const userId: ObjectID | null | undefined =
+        standing?.acknowledgement?.createdByUserId;
+
+      if (!userId) {
+        return undefined;
+      }
+
+      const user: User | null = await UserService.findOneById({
+        id: userId,
+        select: {
+          name: true,
+          email: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return user ? this.getPersonName(user) : undefined;
+    } catch (err) {
+      logger.error(
+        `Could not read who acknowledged ${record.kind} ${record.recordId.toString()}; refusing to escalate without naming them.`,
+        {
+          projectId: run.projectId?.toString(),
+        } as LogAttributes,
+      );
+      logger.error(err as Error);
+      return undefined;
+    }
+  }
+
+  /*
    * Whether the record a run pages about is acknowledged or resolved:
    * somebody has taken it, and the run stops at its next tick.
    *
@@ -697,11 +907,23 @@ export default class OnCallPagePassOn {
    * was acknowledged all along: it is taken once somebody acknowledges the
    * page again itself, or the record is resolved (or gone). Until then its
    * people can escalate it like any page.
+   *
+   * So is a page a person asked for from Slack or Microsoft Teams
+   * (OnCallPersonPage): it is mostly a page into an incident somebody is on
+   * already, and the workers keep paging its people until one of them
+   * answers it or the record is resolved (endsWhenAnsweredOrResolved).
+   * Read as taken because the record was acknowledged, its people were
+   * refused "already acknowledged, so there is nothing to escalate" while
+   * it went on calling them (https://github.com/OneUptime/oneuptime/issues/6710).
+   * And so is a policy a person started by hand (OnCallPolicyStartedByHand),
+   * which goes on until answered for the same reason.
+   * An observer's page is left as it was: observers are told, not asked to
+   * take it, and are offered nothing to escalate.
    */
   private static async isRecordAcknowledged(
     run: OnCallDutyPolicyExecutionLog,
   ): Promise<boolean> {
-    if (isOnCallPageAgainRun(run)) {
+    if (this.isTakenOnlyByAnAnswer(run)) {
       if (run.acknowledgedAt) {
         return true;
       }
@@ -841,21 +1063,29 @@ export default class OnCallPagePassOn {
         : base;
     }
 
-    const currentRule: OnCallDutyPolicyEscalationRule | undefined = rules.find(
-      (rule: OnCallDutyPolicyEscalationRule): boolean => {
-        return (
-          Boolean(run.lastExecutedEscalationRuleId) &&
-          rule.id?.toString() === run.lastExecutedEscalationRuleId?.toString()
-        );
-      },
-    );
+    // The level the run is on, among the policy's levels now (OnCallRunLevel).
+    const currentRule: OnCallDutyPolicyEscalationRule | undefined =
+      getOnCallRunCurrentLevel({ run: run, levels: rules }) || undefined;
 
     const currentRuleId: string =
       run.lastExecutedEscalationRuleId?.toString() || "";
 
+    /*
+     * The level the run is on was deleted while it paged (issue #9036): the
+     * rule was cleared from the run and from its level's lines, and the run
+     * waits out the level's wait before it goes on. Its people are the ones
+     * on lines with no rule, still on the page - and passing it on moves the
+     * run on now, as from any level.
+     */
+    const isLevelDeleted: boolean = isOnCallRunLevelDeleted(run);
+
     const isOnCurrentRule: (ruleId: ObjectID | undefined | null) => boolean = (
       ruleId: ObjectID | undefined | null,
     ): boolean => {
+      if (isLevelDeleted) {
+        return !ruleId;
+      }
+
       return Boolean(ruleId) && ruleId!.toString() === currentRuleId;
     };
 
@@ -887,14 +1117,14 @@ export default class OnCallPagePassOn {
       };
     }
 
-    const nextRule: OnCallDutyPolicyEscalationRule | undefined = rules.find(
-      (rule: OnCallDutyPolicyEscalationRule): boolean => {
-        return (
-          typeof rule.order === "number" &&
-          rule.order === (run.lastExecutedEscalationRuleOrder || 0) + 1
-        );
-      },
-    );
+    /*
+     * The levels after the run's, first to last, as the levels are now: the
+     * one it moves on to, and the ones escalating may pick (OnCallRunLevel).
+     */
+    const laterRules: Array<OnCallDutyPolicyEscalationRule> =
+      getOnCallRunLaterLevels({ run: run, levels: rules });
+
+    const nextRule: OnCallDutyPolicyEscalationRule | undefined = laterRules[0];
 
     const others: Array<string> = stillOnIt(
       (line: OnCallDutyPolicyExecutionLogTimeline): boolean => {
@@ -934,13 +1164,9 @@ export default class OnCallPagePassOn {
          * Every level after the person's, the next one first: the levels
          * escalating may page (OnCallPassOnLevelChoice).
          */
-        levelChoices: rules
+        levelChoices: laterRules
           .filter((rule: OnCallDutyPolicyEscalationRule): boolean => {
-            return (
-              Boolean(rule.id) &&
-              typeof rule.order === "number" &&
-              rule.order > (run.lastExecutedEscalationRuleOrder || 0)
-            );
+            return Boolean(rule.id);
           })
           .map(
             (rule: OnCallDutyPolicyEscalationRule): OnCallPassOnLevelChoice => {
@@ -959,11 +1185,9 @@ export default class OnCallPagePassOn {
       repeatCount > 0 &&
       repeatCount <= getOnCallPolicyRepeatsAllowed(run.onCallDutyPolicy)
     ) {
-      const firstRule: OnCallDutyPolicyEscalationRule | undefined = rules.find(
-        (rule: OnCallDutyPolicyEscalationRule): boolean => {
-          return rule.order === 1;
-        },
-      );
+      // The policy's first level now, whatever its number (OnCallRunLevel).
+      const firstRule: OnCallDutyPolicyEscalationRule | undefined =
+        getOnCallPolicyFirstLevel(rules) || undefined;
 
       return {
         ...base,

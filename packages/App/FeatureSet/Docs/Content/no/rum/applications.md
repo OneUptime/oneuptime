@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name` er applikasjonens identitet og sammenlignes uten forskjell på store og små bokstaver: `Storefront-Web` og `storefront-web` er én applikasjon.
-- Et nytt `service.name` starter en ny applikasjon. Den gamle beholder historikken sin og går over til **Frakoblet**, den nye starter tom, og de to slås aldri sammen.
+- Et nytt `service.name` starter en ny applikasjon. Den gamle beholder historikken sin og viser **Ingen nylig trafikk** når dataene stopper, den nye starter tom, og de to slås aldri sammen.
 - Bruk ett `service.name` per app, ikke ett per miljø. Skill mellom miljøer med en etikett som `oneuptime.label.env=production`, slik at de deler én applikasjon og én historikk.
 
 ### Gi nytt navn til en applikasjon
@@ -32,7 +32,7 @@ flowchart TB
 
 ### Legg til en applikasjon selv
 
-Opprett en applikasjon selv når du vil ha etikettene, eierne eller avspillingsretningslinjen klar før den første besøkende kommer.
+Opprett en applikasjon selv når du vil ha etikettene, eierne eller avspillingspolicyen klar før den første besøkende kommer.
 
 :::steps
 #### Åpne listen over applikasjoner
@@ -52,13 +52,19 @@ Deretter åpnes oppsettveiledningen for applikasjonen av seg selv, med app-navne
 
 Hvis prosjektet allerede har en applikasjon med det `service.name`, oppdaget, lagt til tidligere eller arkivert, sier skjemaet fra i stedet for å opprette en til.
 
-## Tilkoblingsstatus
+## Status
 
-En applikasjon viser **Tilkoblet** mens telemetri kommer inn, og **Frakoblet** etter 15 minutter uten. Både OpenTelemetry-telemetri og trafikk fra øktavspilling teller med.
+En applikasjons **Status** sier om dataene dens kommer inn, og når du holder musepekeren over den, hva den betyr. Både OpenTelemetry-telemetri og trafikk fra øktavspilling teller med.
+
+| Status | Hva det betyr |
+| --- | --- |
+| **Mottar data** | Det har kommet telemetri de siste 15 minuttene. |
+| **Ingen nylig trafikk** | Det har kommet telemetri før, men ingen de siste 15 minuttene. En app sender bare data mens folk bruker den, så dette er normalt når ingen gjør det, for eksempel om natten. |
+| **Venter på data** | Ingenting har kommet ennå: applikasjonen ble lagt til for hånd, og appen har ikke sendt noe. **Oversikt** for den viser hvordan du setter den opp. |
 
 **Sist sett** oppdateres med noen minutters mellomrom i stedet for ved hver batch, så den kan ligge opptil rundt fem minutter etter den faktiske trafikken, og de 15 minuttene gir rom for det. Tid da OneUptime selv var nede eller holdt på å ta igjen inntakskøen sin, teller ikke.
 
-**Frakoblet** er ikke en feil i seg selv: et internt verktøy uten besøkende om natten er virkelig frakoblet. Hvis folk bruker appen, kan du se [RUM-feilsøking](/docs/rum/troubleshooting).
+**Ingen nylig trafikk** er ikke en feil. Hvis folk bruker appen akkurat nå, viser applikasjonens **Oversikt** hva du bør sjekke, og [RUM-feilsøking](/docs/rum/troubleshooting) går gjennom hver sjekk.
 
 ## Etiketter
 
@@ -119,7 +125,7 @@ På et lavere Cloud-abonnement fortsetter en overstyring som er igjen etter en p
 
 ### Oppbevaring av øktavspillinger
 
-Opptak har sin egen oppbevaring, som stilles inn på applikasjonens side **Avspillingspolicy** med **Rediger policy → Grenser**: 7 dager som standard, eller 1, 14, 30 eller 90 dager. Den er kort med vilje, fordi et opptak er langt mer følsomt, og langt større, enn et spenn. Kortet **Oppbevaring av øktavspilling** under **Flere innstillinger** på siden **Innstillinger** viser den (_Session replays are kept for 7 days._), og knappen **Rediger i Replay Policy** åpner retningslinjen.
+Opptak har sin egen oppbevaring, som stilles inn på applikasjonens side **Avspillingspolicy** med **Rediger policy → Grenser**: 7 dager som standard, eller 1, 14, 30 eller 90 dager. Den er kort med vilje, fordi et opptak er langt mer følsomt, og langt større, enn et spenn. Kortet **Oppbevaring av øktavspilling** under **Flere innstillinger** på siden **Innstillinger** viser den (_Session replays are kept for 7 days._), og knappen **Rediger i Replay Policy** åpner policyen.
 
 En lengre oppbevaring av telemetri beholder ikke opptak lenger. En økts tellinger, signaler og enhet utløper sammen med opptaket; bare øktens logger, spenn og unntak følger telemetriens oppbevaring. Se [Oppbevaring og sletting](/docs/telemetry/session-replay#oppbevaring-og-sletting).
 
@@ -131,7 +137,7 @@ En lengre oppbevaring av telemetri beholder ikke opptak lenger. En økts telling
 **Arkiver** skjuler en applikasjon fra **Alle applikasjoner** mens den fortsetter å samle inn telemetri. Arkiver en applikasjon du ikke lenger følger med på, men som du vil beholde historikken til.
 
 - Klikk på **Arkiver** på applikasjonens side **Innstillinger**, eller velg flere applikasjoner i listen og arkiver dem samlet.
-- Arkiverte applikasjoner finnes under **Overvåking av reelle brukere → Avansert → Arkivert**. **Avansert** starter sammenslått i sidemenyen: klikk på den for å vise **Arkivert**. Bruk **Fjern fra arkiv** der på én applikasjon, eller på flere om gangen.
+- Arkiverte applikasjoner finnes under **Overvåking av reelle brukere → Avansert → Arkivert**. **Avansert** starter sammenslått i sidemenyen: klikk på den for å vise **Arkivert**. Bruk **Fjern fra arkivet** der på én applikasjon, eller på flere om gangen.
 
 **Slett applikasjon**, i delen **Avansert** i applikasjonens sidemeny, sletter applikasjonen permanent. Hvis appen fortsatt sender telemetri, gjenoppretter den neste batchen applikasjonen uten noen av innstillingene, så stopp instrumenteringen først.
 
@@ -139,7 +145,7 @@ For å slette én persons data i stedet for en hel applikasjon sender du inn en 
 
 ## Tillatelser
 
-Alle med prosjektets Viewer-rolle kan se RUM-applikasjoner og telemetrien deres. Øktavspilling er holdt utenfor den rollen med vilje: å liste opp opptak, se ett og lese hvem som så det, er separate tillatelser. Prosjekteiere og -administratorer har alle. Tillatelsesvelgerne viser hver tillatelse med tittelen sin, her vist i kursiv.
+Alle med prosjektets Leser-rolle kan se RUM-applikasjoner og telemetrien deres. Øktavspilling er holdt utenfor den rollen med vilje: å liste opp opptak, se ett og lese hvem som så det, er separate tillatelser. Prosjekteiere og Prosjektadministratorer har alle. Tillatelsesvelgerne viser hver tillatelse med tittelen sin, her vist i kursiv.
 
 | Tillatelse | Lar et medlem |
 | --- | --- |
@@ -157,28 +163,30 @@ En nyttig fordeling: gi en supportmedarbeider `ReadRumApplication` og `ReadRumSe
 
 ## Varsler på RUM-data
 
-RUM-telemetri er vanlige logger, målinger og spor, så det finnes ingen egen RUM-overvåking: de vanlige overvåkingene virker med den. Den raskeste starten er applikasjonens side **Anbefalinger**, som tilbyr overvåkinger som allerede er avgrenset til applikasjonen:
+RUM-telemetri er vanlige logger, målinger og spor, så det finnes ingen egen RUM-monitor: de vanlige monitorene virker med den. Den raskeste starten er applikasjonens side **Anbefalinger**, som tilbyr monitorer som allerede er avgrenset til applikasjonen, de som passer en webapp eller en mobilapp:
 
 | Gruppe | Anbefalinger |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint og Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
-| Feil | Failed User Operations og Unhandled Browser Exceptions. |
+| Core Web Vitals | For en webapp: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint og Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
+| Feil | App Crashes og App Not Responding (ANR) for en mobilapp, og ratene deres, App Crash Rate og App ANR Rate, for en app med hundrevis av økter i timen, og Daily Crash Rate og Daily ANR Rate, andelen av en dags installasjoner som krasjet eller frøs; Failed User Operations for begge, og Unhandled Browser Exceptions for en webapp. |
+| Ytelse | For en mobilapp: Slow Cold Start, når en kaldstart tar 5 sekunder eller mer, noe Android vitals regner som overdrevent, og Frozen Frames, når en ramme tar lenger enn 700 ms å tegne. |
+| Tilgjengelighet | For en mobilapp: App Stopped Reporting, når appen ikke sender noen spenn på 30 minutter, og Device Stopped Reporting, når en av enhetene dens ikke sender noen på en time etter å ha sendt noen den siste uken. |
 | Øktavspilling | De fire [varslene for lagringsbudsjettet](/docs/telemetry/session-replay#varsler-for-lagringsbudsjettet), som advarer før prosjektets daglige grense eller applikasjonens månedlige budsjett er brukt opp. De tilbys så snart applikasjonen har tatt opp en avspilling, og det månedlige paret når den også har et månedlig budsjett. |
 
-For å lage din egen overvåking velger du den som leser signalet:
+For å lage din egen monitor velger du den som leser signalet:
 
-- [Metrikk-overvåking](/docs/monitor/metrics-monitor): en Core Web Vital eller en annen måling appen din sender.
-- [Trase-overvåking](/docs/monitor/traces-monitor): feilrate eller ventetid på klientsiden.
-- [Logg-overvåking](/docs/monitor/logs-monitor): et mønster i nettleserlogger.
-- [Unntak-overvåking](/docs/monitor/exceptions-monitor): nye eller raskt økende unntak på klientsiden.
+- [Målingsmonitor](/docs/monitor/metrics-monitor): en Core Web Vital eller en annen måling appen din sender.
+- [Trase-monitor](/docs/monitor/traces-monitor): feilrate eller ventetid på klientsiden, eller appoppstarter som er tregere enn en varighet du angir.
+- [Logg-monitor](/docs/monitor/logs-monitor): et mønster i nettleserlogger, eller en mobilapps hendelser `app.crash`, `device.anr` og `app.jank`.
+- [Unntak-monitor](/docs/monitor/exceptions-monitor): nye eller raskt økende unntak på klientsiden.
 
-Avgrens overvåkingen du lager, til applikasjonen, slik at en backend-tjeneste med en lignende signatur ikke utløser den.
+Avgrens monitoren du lager, til applikasjonen, slik at en backend-tjeneste med en lignende signatur ikke utløser den.
 
 ## Neste steg
 
 :::cards
-- [Øktavspilling](/docs/telemetry/session-replay): Ta opp det brukerne så, med egen retningslinje og oppbevaring.
+- [Øktavspilling](/docs/telemetry/session-replay): Ta opp det brukerne så, med egen policy og oppbevaring.
 - [Etikett- og eierregler](/docs/configuration/label-and-owner-rules): De to regelskjemaene, trinn for trinn.
 - [Kjøre regler på eksisterende ressurser](/docs/configuration/run-rules-now): Bruk en ny regel på applikasjonene du allerede har.
-- [RUM-feilsøking](/docs/rum/troubleshooting): Når en applikasjon mangler, er tom eller viser Frakoblet.
+- [RUM-feilsøking](/docs/rum/troubleshooting): Når en applikasjon mangler eller er tom, eller ikke har nylig trafikk mens folk bruker den.
 :::

@@ -2,10 +2,25 @@ import {
   CloudCostState,
   CloudSavingKind,
 } from "../../../Types/Cloud/CloudCost";
+import { CloudAddedMetric } from "../../../Types/Cloud/CloudAddedMetrics";
+import {
+  CloudCommitmentKind,
+  CloudCommitmentSummary,
+} from "../../../Types/Cloud/CloudCommitments";
+import {
+  CloudCommitmentFigures,
+  CloudCommitmentPaymentOption,
+  CloudCommitmentScope,
+  CloudCommitmentState,
+} from "../../../Types/Cloud/CloudCommitmentInventory";
+import { CloudCommitmentRecommendationDetails } from "../../../Types/Cloud/CloudCommitmentPlans";
+import { CloudCostBasis } from "../../../Types/Cloud/CloudCostBasis";
 import { CloudResourceRelationship } from "../../../Types/Cloud/CloudInventory";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudMonitoredResource } from "../../../Types/Cloud/CloudMonitoredResource";
+import { CloudResourceMetricStatus } from "../../../Types/Cloud/CloudResourceMetricCollection";
 import { CloudConnectionTestResult } from "../../../Types/CloudConnection/CloudConnectionTest";
+import { AwsStreamCoverage } from "../../../Types/CloudConnection/CloudStreamStack";
 import { JSONObject } from "../../../Types/JSON";
 import {
   DataSourceHttpRequest,
@@ -58,6 +73,79 @@ export interface CloudConnectorCallOptions {
   requestTimeoutInMs?: number | undefined;
   // Test seam for waiting before a retry; setTimeout when absent.
   sleep?: ((milliseconds: number) => Promise<void>) | undefined;
+  // Test seam for the jitter of a retry's wait; Math.random when absent.
+  random?: (() => number) | undefined;
+}
+
+/*
+ * GOOGLE CLOUD: WHICH VALUES A SPLIT ADDITION'S RESOURCES ARE READ FOR
+ * (#10076), as the last learning found them (GcpCloudConnector).
+ */
+export interface GcpSplitLearned {
+  // When they were learned: a resource's busiest values are learned again an hour later.
+  at: string;
+  /*
+   * How: PromQL's topk, which returns - and bills - each resource's busiest
+   * values alone; or timeSeries.list, which returns every value, where
+   * PromQL could not rank them.
+   */
+  via: "promql" | "list";
+  /*
+   * The resources that had the cap's values or more: each read for its
+   * busiest values alone, by their labels (the split's resource labels).
+   */
+  capped: Array<{ resource: Record<string, string>; values: Array<string> }>;
+  // The others it saw, with fewer values: read for every value.
+  others: Array<Record<string, string>>;
+  /*
+   * A type's: the resources of the type that the read it was learned in
+   * found by their key metrics, but it did not see - a VM without the Ops
+   * Agent never reports the metric. Found again, they are no new ones.
+   */
+  checked?: Array<Record<string, string>> | undefined;
+  /*
+   * A type's: the resources of the type a read found since, which the next
+   * read learns alone - their busiest values, not every resource's again.
+   */
+  pending?: Array<Record<string, string>> | undefined;
+}
+
+/*
+ * GOOGLE CLOUD: A SPLIT METRIC PROMQL COULD NOT RANK (#10164). Its busiest
+ * values are learned from a timeSeries.list of the hour instead, which
+ * returns - and Google bills - every value of each resource once. Asking
+ * PromQL again each hour would fail again before the list, so the read
+ * remembers it, and asks PromQL again a day after.
+ */
+export interface GcpSplitUnranked {
+  // When PromQL last could not rank it: asked again a day after.
+  at: string;
+  /*
+   * What the hour's list returned of each resource that reported it, on
+   * average, rounded up: the series one learning bills a resource. Absent
+   * until a list has run.
+   */
+  valuesPerResource?: number | undefined;
+  // Its metric, aligner and label, for what More Metrics says of it.
+  metricType: string;
+  aligner: string;
+  label: string;
+  projectId: string;
+}
+
+/*
+ * AWS: AN ADDED METRIC'S UNIT AS ITS DATAPOINTS CARRY IT, AS THE READ LEARNED
+ * IT (#10077, AwsAddedMetricUnits).
+ */
+export interface AwsAddedMetricUnitState {
+  // CloudWatch's name for it ("Bytes"), "None" for none; absent until learned.
+  unit?: string | undefined;
+  // When the datapoints last confirmed it: checked again a day later.
+  checkedAt?: string | undefined;
+  // When the read last asked: an hour between two asks of one addition.
+  probedAt?: string | undefined;
+  // The last check found another unit: every unit is asked at the next read.
+  isChanged?: boolean | undefined;
 }
 
 /*
@@ -68,7 +156,9 @@ export interface CloudConnectionPullState {
   /*
    * Per datapoint period, in seconds: where the last metric window ended
    * (exclusive), as an ISO time. The next read starts there, so no
-   * datapoint is written twice.
+   * datapoint is written twice. A period read less often than every read
+   * has a key of its own, its seconds and how often it is read: "300/900",
+   * Azure's five-minute metrics read every 15 minutes (AzureReadGroup).
    */
   cursors?: Record<string, string> | undefined;
   // When the resources were last listed (Azure) or swept for (AWS).
@@ -80,10 +170,61 @@ export interface CloudConnectionPullState {
   // AWS: Regions the credential cannot use (an opt-in Region not enabled).
   disabledRegions?: Array<string> | undefined;
   /*
-   * Azure: each resource type's metrics as its definitions name them, and
-   * when they were read.
+   * AWS, an account's: the unit of each added metric it reads, by the
+   * addition's key, as its datapoints carry it (#10077).
+   */
+  awsAddedMetricUnits?: Record<string, AwsAddedMetricUnitState> | undefined;
+  /*
+   * Azure: each resource type's metrics as its definitions name them, when
+   * they were read, and for which of its key metrics (`of`, a fingerprint).
    */
   azureMetricDefinitions?: JSONObject | undefined;
+  /*
+   * Azure: the same, by lowercased ARM id, for the resources that publish
+   * fewer metrics than their type's (a vCore database, a Basic load
+   * balancer), read with their own definitions.
+   */
+  azureResourceMetricDefinitions?: JSONObject | undefined;
+  /*
+   * Azure: per resource (its lowercased ARM id), what the reads could not
+   * read of its metrics (AzureMetricMemory): the resource as a whole when
+   * no call for it was answered, and each metric Azure Monitor answered
+   * with an error - one it does not serve is left out of the reads until
+   * its `until`. A resource read in full has none. Its pages say so.
+   */
+  azureMetricStatus?: Record<string, CloudResourceMetricStatus> | undefined;
+  /*
+   * Azure: who Azure Monitor refused to read in batches ("*", a
+   * subscription, or "<subscription>|<region>|<type>"), and until when:
+   * their resources are read a resource at a time until then.
+   */
+  azureMetricBatchesOff?: Record<string, string> | undefined;
+  /*
+   * Google Cloud: per project, the monitored resource types it reported a
+   * key metric of, and when it last did - so a read asks a project only
+   * the metrics of the resource types it has (GcpCloudConnector).
+   */
+  gcpResourceTypesSeen?: Record<string, Record<string, string>> | undefined;
+  /*
+   * Google Cloud: per project, when one of its VMs last reported an Ops
+   * Agent metric - its agent metrics are asked every read for a day after -
+   * and when a read last asked whether one does, which a project none of
+   * whose VMs runs the agent is asked once an hour (getGcpOpsAgentAsk).
+   */
+  gcpOpsAgentSeen?: Record<string, string> | undefined;
+  gcpOpsAgentAskedAt?: Record<string, string> | undefined;
+  /*
+   * Google Cloud: per call a split addition is asked in (by
+   * getGcpSplitLearnKey), the values its resources are read for (#10076).
+   */
+  gcpSplitValues?: Record<string, GcpSplitLearned> | undefined;
+  /*
+   * Google Cloud: per split metric of a project (by getGcpSplitRankKey), when
+   * PromQL last could not rank its values (#10164): its learning goes
+   * straight to the hour's list until a day has passed, and More Metrics
+   * says what that list costs.
+   */
+  gcpSplitUnranked?: Record<string, GcpSplitUnranked> | undefined;
   // The accounts the last read reached.
   accounts?: Array<string> | undefined;
   // When the inventory last listed every resource (CloudInventory).
@@ -141,6 +282,48 @@ export interface CloudConnectionPullState {
   costsReadAt?: string | undefined;
   // When the ways to spend less were last read: due a day later.
   savingsReadAt?: string | undefined;
+  /*
+   * Which reading of the costs the stored ones are (CLOUD_COSTS_READ_VERSION):
+   * a connection whose costs were read by an older one reads them as far
+   * back as a first read does, once, so the days already kept get what the
+   * newer one keeps besides (each cost's tags).
+   */
+  costsVersion?: number | undefined;
+  /*
+   * Per account (its id in lower case), when its costs were last read and
+   * kept - set once they are written. An account with none has had no read
+   * of its own yet, and is read as far back as a first read (Azure, whose
+   * subscriptions are read one by one: one a read could not reach is read
+   * in full when it is).
+   */
+  costAccountsReadAt?: Record<string, string> | undefined;
+  /*
+   * The accounts a read of costs put off - its cloud's rate limit, or the
+   * read's own limit, stopped it before them (Azure Cost Management) - and
+   * from when they may be read: the lane carries on with them at the first
+   * read from then, rather than in twelve hours, and never starts over.
+   */
+  costsPending?: { accounts: Array<string>; at: string } | undefined;
+  /*
+   * Azure: per subscription (lower case), when its reservations and savings
+   * plans were last read: they are read least recently read first, so a
+   * read Cost Management's limits stop part way reaches the rest next.
+   */
+  azureCommitmentsReadAt?: Record<string, string> | undefined;
+  /*
+   * Azure: per subscription (lower case), when its actual cost was last
+   * read. Its amortized cost is read at every read of costs, its actual
+   * cost once a day (isAzureActualCostDue), so the bases do not double the
+   * tenant's Cost Management query units.
+   */
+  azureActualCostsReadAt?: Record<string, string> | undefined;
+  /*
+   * AWS, with Costs per resource on: when Cost Explorer's resource-level
+   * costs were last read in full - due again a day later, when the last
+   * days it still finishes are read again. Absent until the first, which
+   * reads the 14 days Cost Explorer keeps.
+   */
+  resourceCostsReadAt?: string | undefined;
 }
 
 /*
@@ -230,6 +413,29 @@ export interface CloudReadOptions extends CloudConnectorCallOptions {
   maxDurationMs: number;
   // The resources the connection holds, for a read that lists none.
   knownResources?: Array<CloudKnownResource> | undefined;
+  /*
+   * AWS: what the connection's streams deliver lately, and what each
+   * stack carries (CloudStreamStack). A key metric a stream writes is not
+   * read from CloudWatch, but where a resource's health or headline is
+   * judged from it and its account and Region's streamed readings are not
+   * fresh (awsStreamedReadingSources). None for a connection that does not
+   * stream.
+   */
+  awsStreamCoverage?: AwsStreamCoverage | undefined;
+  /*
+   * AWS: the accounts and Regions ("<account>|<region>", lower case) whose
+   * streams noted their resources' readings lately (CloudStreamReadings):
+   * a key metric their stack carries is left to the stream even where a
+   * resource's health or headline is judged from it. None: every such
+   * metric is read.
+   */
+  awsStreamedReadingSources?: ReadonlySet<string> | undefined;
+  /*
+   * The metrics people added to what the connection reads, beyond each
+   * type's key metrics (CloudAddedMetrics): read with them, in the same
+   * calls wherever a call can carry them. None when nobody added any.
+   */
+  addedMetrics?: Array<CloudAddedMetric> | undefined;
 }
 
 // One resource a read saw, with a friendlier name when the cloud has one.
@@ -324,6 +530,33 @@ export interface CloudInventoryResult {
 }
 
 /*
+ * WHO SIGNED AN AWS CALL, AS CLOUDTRAIL RECORDS IT: the fields of a
+ * record's userIdentity that say which session made the call, and where
+ * the session came from. Each is "" when the record leaves it out.
+ */
+export interface AwsCallerSession {
+  // "AssumedRole" for a role's session, "IAMUser", "Root"...
+  type: string;
+  // A session's is arn:aws:sts::<account>:assumed-role/<role>/<session name>.
+  arn: string;
+  accountId: string;
+  // A session's is <role id>:<session name>.
+  principalId: string;
+  // The key the call was signed with: AWS hands every sign-in a new one (ASIA...).
+  accessKeyId: string;
+  // The role the session was made from: arn:aws:iam::<account>:role/<path/><role>.
+  issuerArn: string;
+  // Set only when the sign-in that made the session set one.
+  sourceIdentity: string;
+  // An AWS service that made the call on the session's behalf.
+  invokedBy: string;
+  // A person of IAM Identity Center the call was made for.
+  onBehalfOf: string;
+  // The web identity provider a session made with AssumeRoleWithWebIdentity came from.
+  webIdentityProvider: string;
+}
+
+/*
  * One change a cloud account's activity log recorded - AWS CloudTrail, the
  * Azure Activity Log, Google Cloud's Admin Activity audit log - or one
  * health event its provider published (CloudChangeRecorder).
@@ -358,6 +591,21 @@ export interface CloudChange {
    * never kept.
    */
   actorIdentity?: string | undefined;
+  /*
+   * AWS only: everything CloudTrail recorded of the session that made the
+   * call - the key it signed with, its role and where it came from - read
+   * to tell the changes OneUptime made in its own session
+   * (OneUptimeAwsSessions, #10428); never shown, never kept.
+   */
+  actorSession?: AwsCallerSession | undefined;
+  /*
+   * AWS only, for a change of who may restore a snapshot
+   * (ModifyDBSnapshotAttribute, ModifyDBClusterSnapshotAttribute): whether
+   * it named accounts to add (requestParameters.valuesToAdd) - true - or
+   * only accounts to remove - false. A yes or no, never which accounts;
+   * undefined when the record does not say (#10428).
+   */
+  grantsAccess?: boolean | undefined;
   /*
    * What it changed, as the cloud names it: an ARN, an ARM id, a full
    * resource name, or a plain id with its type ("sg-0abc", AWS::EC2::SecurityGroup).
@@ -423,7 +671,7 @@ export function keepsAuditRecords(options: CloudChangesOptions): boolean {
 
 /*
  * One day's cost of one series of a connection's account, as the cloud's
- * billing reports it - before credits and refunds.
+ * billing reports it, on each basis (CloudCostBasis).
  */
 export interface CloudCostRecord {
   // The account billed for it: an AWS account, a subscription, a project.
@@ -437,7 +685,30 @@ export interface CloudCostRecord {
   // The resource, as getCloudCostResourceKey keeps it; "" when not one resource.
   resourceId: string;
   currency: string;
+  // Billed: before credits and refunds.
   amount: number;
+  /*
+   * Amortized - commitment fees spread over what they cover - and net -
+   * amortized, less credits, refunds and discounts. Absent means the same
+   * as billed: a cost a cloud draws no such line for.
+   */
+  amortizedAmount?: number | undefined;
+  netAmount?: number | undefined;
+  /*
+   * The cost's tags (labels, on Google Cloud): the ones its billing names
+   * - a Google Cloud billing export's labels - else, for a cost billed to
+   * a resource, the tags OneUptime holds for the resource. Kept with the
+   * cost (CloudCost.tags), so Costs breaks the spend down by them.
+   */
+  tags?: Record<string, string> | undefined;
+  /*
+   * The whole of its account, day, service and Region, resources' costs
+   * stored apart included: an AWS figure of a day Cost Explorer's
+   * resource-level costs were not read for, while they are kept for others.
+   * The writer keeps the resources' rows and brings the rest ("" resource)
+   * in line with it (CloudCostWriter).
+   */
+  isServiceTotal?: boolean | undefined;
 }
 
 /*
@@ -449,6 +720,23 @@ export interface CloudCostAccountOutcome {
   accountId: string;
   state: CloudCostState;
   message?: string | undefined;
+  /*
+   * Queued: when it may be read, as an ISO time - its cloud's own word (a
+   * rate limit's wait), or now when it was the read's own limit.
+   */
+  retryAt?: string | undefined;
+  /*
+   * Read over other days than the read was asked for: an account's first
+   * read, which goes back as far as a connection's first read does. The
+   * writer brings these days in line for it.
+   */
+  window?: { start: Date; end: Date } | undefined;
+  /*
+   * The bases this read brought for the account, when not all three: an
+   * Azure subscription read between its daily reads of actual cost brings
+   * amortized and net only. The writer keeps the others as they are.
+   */
+  bases?: Array<CloudCostBasis> | undefined;
 }
 
 export interface CloudCostsOptions extends CloudConnectorCallOptions {
@@ -458,6 +746,17 @@ export interface CloudCostsOptions extends CloudConnectorCallOptions {
   // The first day read, and the day after the last, in UTC.
   start: Date;
   end: Date;
+  /*
+   * The days an account's first read covers (getCloudCostWindow's first
+   * read), for a connector that reads accounts one by one: an account it
+   * has never read in full (costAccountsReadAt) is read over these.
+   */
+  firstReadWindow?: { start: Date; end: Date } | undefined;
+  /*
+   * Only these accounts (lower case): a read that carries on with the
+   * accounts the last one put off (costsPending). Every account when absent.
+   */
+  accounts?: Array<string> | undefined;
   /*
    * The resources the connection holds: the Region of a cost the cloud
    * gives by resource but not by Region (Azure Cost Management).
@@ -470,6 +769,23 @@ export interface CloudCostsResult {
   accounts: Array<CloudCostAccountOutcome>;
   warnings: Array<string>;
   complete: boolean;
+  /*
+   * The days the records cover, when the connector read further back than
+   * it was asked (AWS's first read of costs per resource takes the 14 days
+   * Cost Explorer keeps): the writer brings these in line instead.
+   */
+  window?: { start: Date; end: Date } | undefined;
+  /*
+   * Per account, whether its costs per resource could be read - AWS, with
+   * Costs per resource on - and why not. Kept on its summary.
+   */
+  resourceCosts?: Array<CloudCostAccountOutcome> | undefined;
+  /*
+   * When the costs per resource were read in full by this read: the lane
+   * keeps it (CloudConnectionPullState.resourceCostsReadAt) once what was
+   * read is written, so a read whose writing fails is read again.
+   */
+  resourceCostsReadAt?: string | undefined;
 }
 
 // One way to spend less in a connection's account, as its cloud's recommender says it.
@@ -495,6 +811,12 @@ export interface CloudSavingRecord {
   effort: string;
   // Which recommender said it (CLOUD_SAVINGS_SOURCE_*).
   source: string;
+  /*
+   * For a "commit to use" recommendation, what it would buy - term,
+   * payment option, amount and fees - where the recommender says
+   * (CloudCostRecommendation.commitmentDetails).
+   */
+  commitmentDetails?: CloudCommitmentRecommendationDetails | undefined;
 }
 
 export interface CloudSavingsOptions extends CloudConnectorCallOptions {
@@ -514,6 +836,67 @@ export interface CloudSavingsResult {
   accounts: Array<CloudCostAccountOutcome>;
   warnings: Array<string>;
   complete: boolean;
+  /*
+   * How much of each account's spend its commitments cover, and how much
+   * of them is used (CloudCommitments) - or why that could not be read. An
+   * AWS organization's are one, on its management account. Kept on the
+   * account's savings summary.
+   */
+  commitments?:
+    | Array<{ accountId: string; summary: CloudCommitmentSummary }>
+    | undefined;
+  /*
+   * Every commitment the connection could list (CloudCommitmentInventory),
+   * kept as CloudCommitment rows by CloudCommitmentWriter - or why they
+   * could not be listed. Absent from a connector that lists none.
+   */
+  commitmentInventory?: CloudCommitmentInventoryRead | undefined;
+}
+
+/*
+ * One commitment of a connection's cloud, as its reader lists it: kept as
+ * a CloudCommitment row.
+ */
+export interface CloudCommitmentRecord {
+  // The account it is kept on: the one that bought it, else the one read.
+  accountId: string;
+  // The cloud's own id: kept from one read to the next.
+  commitmentId: string;
+  kind: CloudCommitmentKind;
+  name: string;
+  commitmentType: string;
+  covers: string;
+  region: string;
+  scope: CloudCommitmentScope | null;
+  appliesTo: string;
+  termMonths: number | null;
+  paymentOption: CloudCommitmentPaymentOption | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  state: CloudCommitmentState;
+  isAutoRenew: boolean | null;
+  hourlyCommitment: number | null;
+  quantity: number | null;
+  upfrontCost: number | null;
+  recurringHourlyCost: number | null;
+  currency: string;
+  utilizationPercent: number | null;
+  weekUtilizationPercent: number | null;
+  figures: CloudCommitmentFigures | null;
+  // The AWS service a reservation is for: where it is bought again.
+  service?: string | undefined;
+}
+
+export interface CloudCommitmentInventoryRead {
+  records: Array<CloudCommitmentRecord>;
+  /*
+   * Whether every commitment was listed: only then is one no longer listed
+   * removed (a list cut short at its page limit keeps what it had).
+   */
+  complete: boolean;
+  // Whether they could be listed, and why not - or what was left out.
+  state: CloudCostState;
+  message?: string | undefined;
 }
 
 export interface CloudConnector {
@@ -560,11 +943,15 @@ export interface CloudConnector {
   /*
    * A small real read: is the credential accepted, may it read what the
    * connection needs, and what would a read find. Never throws: failures
-   * are a result with status "fail".
+   * are a result with status "fail". connectionId is the saved connection
+   * tested, when it is one (none for settings never saved): an AWS role's
+   * check is then kept for its reads, on every server (#10424).
    */
   testConnection(
     settings: CloudConnectionSettings,
-    options: CloudConnectorCallOptions,
+    options: CloudConnectorCallOptions & {
+      connectionId?: string | undefined;
+    },
   ): Promise<CloudConnectionTestResult>;
   // One read. Throws LlmProviderError when it cannot read at all.
   read(
@@ -635,6 +1022,14 @@ export class CloudReadBudget {
 
   public isSpent(): boolean {
     return this.spent;
+  }
+
+  /*
+   * How long the read may still take, in milliseconds: 0 once its time is
+   * up. A client that would wait (a rate limit's) waits no longer than this.
+   */
+  public getRemainingMs(): number {
+    return Math.max(0, this.deadlineMs - Date.now());
   }
 
   // Requests made so far: the calls a read cost the customer's cloud.

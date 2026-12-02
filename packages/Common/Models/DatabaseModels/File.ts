@@ -11,7 +11,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity } from "typeorm";
+import { Column, Entity, Index } from "typeorm";
 
 @EnableDocumentation()
 @TableMetadata({
@@ -24,6 +24,7 @@ import { Column, Entity } from "typeorm";
 @Entity({
   name: "File",
 })
+@Index(["projectId"])
 @CrudApiEndpoint(new Route("/file"))
 @TableAccessControl({
   create: [Permission.CurrentUser, Permission.AuthenticatedRequest],
@@ -46,8 +47,10 @@ export default class File extends FileModel {
    * projects use the same file.
    *
    * Nobody may write it, so it is computed, as a password's salt is: the
-   * create's column check, which runs after the stamp, skips it, and a value
-   * a request sends is replaced, never refused.
+   * create's column check, which runs after the stamp, takes the stamp as
+   * the create's own, and a value a request sends is dropped before the
+   * hooks run and replaced by the stamp, never refused
+   * (ComputedColumnsReplacedOnCreate).
    */
   @ColumnAccessControl({
     create: [],

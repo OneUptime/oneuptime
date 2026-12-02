@@ -1,18 +1,38 @@
 /** @timezone UTC */
 import TimeRangePickerDropdown, {
   CUSTOM_RANGE_OPTION_LABEL,
+  TIME_RANGE_LABEL_SEPARATOR,
   TIME_RANGE_PRESET_OPTIONS,
   getTimeRangeButtonLabel,
+  renderTimeRangeDetail,
 } from "../../../UI/Components/Date/TimeRangePickerDropdown";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import OneUptimeDate from "../../../Types/Date";
+import {
+  forgetRememberedDateTexts,
+  setDateDisplayLanguage,
+} from "../../../Types/DateLanguage";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "../../../Types/Time/TimeRange";
 import Timezone from "../../../Types/Timezone";
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 const PREFIX: string = "test-range-picker";
 const DROPDOWN_WIDTH_IN_PX: number = 288;
@@ -74,6 +94,18 @@ afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
   OneUptimeDate.setUserTimezone(null);
+});
+
+/*
+ * The custom windows here are in 2024, and a window that is not all in the
+ * current year names its years on the button (issue #7124, see
+ * TimeRangeButtonYear.test.tsx). These tests are about everything else the
+ * label says, so "now" is pinned into 2024, where the label is the short one.
+ */
+beforeEach(() => {
+  jest
+    .spyOn(OneUptimeDate, "getCurrentDate")
+    .mockReturnValue(new Date("2024-06-15T12:00:00.000Z"));
 });
 
 /*
@@ -155,7 +187,7 @@ describe("getTimeRangeButtonLabel", () => {
             new Date("2024-03-01T17:45:00.000Z"),
           ),
         }),
-      ).toBe("Mar 1, 9:15 AM – Mar 1, 5:45 PM");
+      ).toBe("Mar 1, 9:15 AM – 5:45 PM");
     });
 
     test("writes a midnight-to-noon window as 12 AM to 12 PM", () => {
@@ -169,7 +201,7 @@ describe("getTimeRangeButtonLabel", () => {
             new Date("2024-03-01T12:00:00.000Z"),
           ),
         }),
-      ).toBe("Mar 1, 12:00 AM – Mar 1, 12:00 PM");
+      ).toBe("Mar 1, 12:00 AM – 12:00 PM");
     });
 
     test("keeps the en dash separator on both clocks", () => {
@@ -459,5 +491,297 @@ describe("TimeRangePickerDropdown", () => {
 
       expect(screen.getByTestId("custom-time-range-modal")).toBeInTheDocument();
     });
+  });
+});
+
+/*
+ * Ranges anchored on what the page is about (issue #5954: "Around the
+ * start" of an incident), listed above the presets under a heading of
+ * their own. A page that hands none sees the picker it always saw.
+ */
+describe("ranges anchored on the page", () => {
+  const AROUND_START_WINDOW: InBetween<Date> = new InBetween<Date>(
+    new Date("2026-11-05T05:14:00.000Z"),
+    new Date("2026-11-05T06:14:00.000Z"),
+  );
+
+  interface MomentsHarness extends Harness {
+    selected: Array<string>;
+  }
+
+  function renderWithMoments(input: {
+    value: RangeStartAndEndDateTime;
+    selectedId: string | null;
+    presetOptions?: typeof TIME_RANGE_PRESET_OPTIONS | undefined;
+  }): MomentsHarness {
+    const harness: MomentsHarness = { emitted: [], selected: [] };
+
+    render(
+      <TimeRangePickerDropdown
+        value={input.value}
+        onChange={(next: RangeStartAndEndDateTime) => {
+          harness.emitted.push(next);
+        }}
+        dataTestIdPrefix={PREFIX}
+        dropdownWidthInPx={DROPDOWN_WIDTH_IN_PX}
+        presetOptions={input.presetOptions}
+        moments={{
+          heading: "Around this incident",
+          presetsHeading: "Relative to now",
+          options: [
+            {
+              id: "around-start",
+              label: "Around the start",
+              detail: "Nov 5, 05:14 – 06:14",
+            },
+            { id: "hour-before", label: "The hour before it started" },
+          ],
+          selectedId: input.selectedId,
+          onSelect: (id: string) => {
+            harness.selected.push(id);
+          },
+        }}
+      />,
+    );
+
+    return harness;
+  }
+
+  test("the selected one is named on the button, with the window it covers as the tooltip", () => {
+    renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: "around-start",
+    });
+
+    const button: HTMLElement = screen.getByTestId(`${PREFIX}-button`);
+
+    expect(button).toHaveTextContent("Around the start");
+    expect(button).toHaveAttribute("title", "Nov 5, 05:14 – 06:14");
+  });
+
+  test("they are listed first, each with what it covers, then the presets relative to now", () => {
+    renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: "around-start",
+    });
+    openDropdown();
+
+    const text: string =
+      screen.getByTestId(`${PREFIX}-dropdown`).textContent || "";
+
+    expect(text.indexOf("Around this incident")).toBe(0);
+    expect(text.indexOf("Around the start")).toBeLessThan(
+      text.indexOf("Relative to now"),
+    );
+    expect(text).toContain("Nov 5, 05:14 – 06:14");
+    expect(text.indexOf("Relative to now")).toBeLessThan(
+      text.indexOf("Past 5 Minutes"),
+    );
+  });
+
+  test("the selected one is marked, and no preset or Custom Range with it", () => {
+    renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: "around-start",
+    });
+    openDropdown();
+
+    expect(screen.getByTestId(`${PREFIX}-moment-around-start`)).toHaveClass(
+      "text-indigo-700",
+    );
+    expect(screen.getByTestId(`${PREFIX}-moment-hour-before`)).not.toHaveClass(
+      "text-indigo-700",
+    );
+    expect(screen.getByTestId(`${PREFIX}-custom-option`)).not.toHaveClass(
+      "text-indigo-700",
+    );
+  });
+
+  test("picking one tells the page and closes the list, and changes no range itself", () => {
+    const harness: MomentsHarness = renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: "around-start",
+    });
+    openDropdown();
+
+    fireEvent.click(screen.getByTestId(`${PREFIX}-moment-hour-before`));
+
+    expect(harness.selected).toEqual(["hour-before"]);
+    expect(harness.emitted).toEqual([]);
+    expect(screen.queryByTestId(`${PREFIX}-dropdown`)).toBeNull();
+  });
+
+  test("with none selected, a preset relative to now is marked and named as usual", () => {
+    renderWithMoments({
+      value: { range: TimeRange.PAST_ONE_DAY },
+      selectedId: null,
+    });
+
+    expect(screen.getByTestId(`${PREFIX}-button`)).toHaveTextContent(
+      "Past 1 Day",
+    );
+
+    openDropdown();
+
+    expect(
+      within(screen.getByTestId(`${PREFIX}-dropdown`)).getByText("Past 1 Day"),
+    ).toHaveClass("text-indigo-700");
+    expect(screen.getByTestId(`${PREFIX}-moment-around-start`)).not.toHaveClass(
+      "text-indigo-700",
+    );
+  });
+
+  test("with none selected, a custom window is named by its dates and Custom Range is marked", () => {
+    renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: null,
+    });
+
+    expect(screen.getByTestId(`${PREFIX}-button`)).toHaveTextContent(
+      getTimeRangeButtonLabel({
+        range: TimeRange.CUSTOM,
+        startAndEndDate: AROUND_START_WINDOW,
+      }),
+    );
+
+    openDropdown();
+
+    expect(screen.getByTestId(`${PREFIX}-custom-option`)).toHaveClass(
+      "text-indigo-700",
+    );
+  });
+
+  test("only the presets the page offers are listed", () => {
+    renderWithMoments({
+      value: { range: TimeRange.PAST_ONE_HOUR },
+      selectedId: null,
+      presetOptions: TIME_RANGE_PRESET_OPTIONS.filter(
+        (option: (typeof TIME_RANGE_PRESET_OPTIONS)[number]) => {
+          return option.range === TimeRange.PAST_ONE_HOUR;
+        },
+      ),
+    });
+    openDropdown();
+
+    const dropdown: HTMLElement = screen.getByTestId(`${PREFIX}-dropdown`);
+
+    expect(within(dropdown).getByText("Past 1 Hour")).toBeVisible();
+    expect(within(dropdown).queryByText("Past 5 Minutes")).toBeNull();
+    expect(screen.getByTestId(`${PREFIX}-custom-option`)).toBeVisible();
+  });
+
+  test("an empty list of them is no list: the picker is the plain one", () => {
+    render(
+      <TimeRangePickerDropdown
+        value={{ range: TimeRange.PAST_ONE_HOUR }}
+        onChange={() => {
+          return undefined;
+        }}
+        dataTestIdPrefix={PREFIX}
+        dropdownWidthInPx={DROPDOWN_WIDTH_IN_PX}
+        moments={{
+          heading: "Around this incident",
+          presetsHeading: "Relative to now",
+          options: [],
+          selectedId: null,
+          onSelect: () => {
+            return undefined;
+          },
+        }}
+      />,
+    );
+    openDropdown();
+
+    const dropdown: HTMLElement = screen.getByTestId(`${PREFIX}-dropdown`);
+
+    expect(within(dropdown).queryByText("Around this incident")).toBeNull();
+    expect(within(dropdown).queryByText("Relative to now")).toBeNull();
+    expect(within(dropdown).getByText("Past 1 Hour")).toHaveClass(
+      "text-indigo-700",
+    );
+  });
+
+  /*
+   * The window under a moment's name is longer than the dropdown's line in
+   * Russian, Arabic, Korean or Chinese, whose dates are longer than English
+   * ones. Written as one run of text it broke wherever the line ran out, and
+   * left a time ("05:44"), an "AM" ("ص") or part of one ("午05:44") alone
+   * on the next line. It breaks between its two ends now, and nowhere else.
+   */
+  test("a window breaks between its two ends and nowhere else, and reads the same", () => {
+    renderWithMoments({
+      value: { range: TimeRange.CUSTOM, startAndEndDate: AROUND_START_WINDOW },
+      selectedId: "around-start",
+    });
+    openDropdown();
+
+    const detail: HTMLElement = screen.getByTestId(
+      `${PREFIX}-moment-around-start`,
+    ).lastElementChild as HTMLElement;
+    const ends: Array<Element> = Array.from(detail.children);
+
+    expect(detail.textContent).toBe("Nov 5, 05:14 – 06:14");
+    expect(
+      ends.map((end: Element): string | null => {
+        return end.textContent;
+      }),
+    ).toEqual(["Nov 5, 05:14 –", "06:14"]);
+
+    for (const end of ends) {
+      expect(end).toHaveClass("whitespace-nowrap");
+    }
+  });
+
+  test("a window that is not two ends is written as it comes", () => {
+    for (const detail of ["Since the start", "a – b – c"]) {
+      render(<p data-testid="detail">{renderTimeRangeDetail(detail)}</p>);
+
+      expect(screen.getByTestId("detail").textContent).toBe(detail);
+      expect(screen.getByTestId("detail").children).toHaveLength(0);
+
+      cleanup();
+    }
+  });
+});
+
+/*
+ * A moment's window is a custom range's label (MetricInvestigationTimePicker
+ * writes it with getTimeRangeButtonLabel), so it splits into its two ends in
+ * every language the Dashboard is in: no language's date holds the dash that
+ * stands between them.
+ */
+describe("a custom range's label splits into its two ends in every language", () => {
+  const LAST_YEAR: RangeStartAndEndDateTime = {
+    range: TimeRange.CUSTOM,
+    startAndEndDate: new InBetween<Date>(
+      new Date("2023-11-04T05:44:00.000Z"),
+      new Date("2023-11-05T17:44:00.000Z"),
+    ),
+  };
+
+  afterEach(() => {
+    setDateDisplayLanguage(null);
+    forgetRememberedDateTexts();
+  });
+
+  test.each(["en", ...DASHBOARD_LANGUAGES])("%s", (language: string) => {
+    setDateDisplayLanguage(language);
+
+    for (const use12HourFormat of [true, false]) {
+      jest
+        .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
+        .mockReturnValue(use12HourFormat);
+
+      const label: string = getTimeRangeButtonLabel(LAST_YEAR);
+
+      expect(label.split(TIME_RANGE_LABEL_SEPARATOR)).toHaveLength(2);
+
+      render(<p data-testid="detail">{renderTimeRangeDetail(label)}</p>);
+
+      expect(screen.getByTestId("detail").textContent).toBe(label);
+      expect(screen.getByTestId("detail").children).toHaveLength(2);
+
+      cleanup();
+    }
   });
 });

@@ -18,6 +18,11 @@ import { BILLING_ENABLED, getAllEnvVars } from "../../Config";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../Utils/Project";
 import {
+  SharedNameFacts,
+  getSharedNameFacts,
+  getSharedNameSelect,
+} from "../../Utils/SharedNameOptions";
+import {
   translateTemplate,
   translationKey,
 } from "../../Utils/TranslateTemplate";
@@ -48,6 +53,12 @@ export interface PeoplePickerSearchData {
   projectId: ObjectID;
   searchText: string;
   limit: number;
+  /*
+   * People only: the accepted members of these teams, and no one else
+   * (PeoplePickerFieldConfig.onlyMembersOfTeamIds). Left out, every person
+   * in the project.
+   */
+  onlyMembersOfTeamIds?: Array<string> | undefined;
 }
 
 export interface PeoplePickerLookupData {
@@ -134,6 +145,22 @@ const userToOption: (
   };
 };
 
+/*
+ * What tells a team, a schedule or a policy from another of its name
+ * (SharedNameOptions, #10064), when its read selected it: the search list's
+ * and the lookups' reads do. A row read through a relation holds its id and
+ * name alone, and carries nothing.
+ */
+const readSharedNameFacts: (record: BaseModel) => {
+  sharedName?: SharedNameFacts;
+} = (record: BaseModel): { sharedName?: SharedNameFacts } => {
+  const facts: SharedNameFacts | undefined = getSharedNameFacts(record);
+
+  return facts && (facts.description !== undefined || facts.createdAt)
+    ? { sharedName: facts }
+    : {};
+};
+
 const teamToOption: (
   team: BaseModel | undefined,
 ) => PeoplePickerOption | null = (
@@ -157,6 +184,7 @@ const teamToOption: (
     kind: PeoplePickerKind.Team,
     id: id,
     name: readString(record["name"]) || "Deleted team",
+    ...readSharedNameFacts(team),
   };
 };
 
@@ -216,6 +244,21 @@ const searchUsers: (
   const searchText: string = data.searchText.trim();
 
   /*
+   * Kept to some teams (onlyMembersOfTeamIds): their accepted members, as
+   * the server counts the people a team-scoped permission reaches - an
+   * invitation not accepted yet is no membership. No team, nobody.
+   */
+  const teamIds: Array<string> | undefined = data.onlyMembersOfTeamIds;
+
+  if (teamIds && teamIds.length === 0) {
+    return [];
+  }
+
+  const inTeams: Record<string, unknown> = teamIds
+    ? { teamId: new Includes(teamIds), hasAcceptedInvitation: true }
+    : {};
+
+  /*
    * The term is matched against the name AND the email. A query has no OR
    * across two relation fields, so it is one query for each, joined below.
    */
@@ -223,14 +266,16 @@ const searchUsers: (
     ? [
         {
           projectId: data.projectId,
+          ...inTeams,
           user: { name: new Search(searchText) },
         } as unknown as Query<TeamMember>,
         {
           projectId: data.projectId,
+          ...inTeams,
           user: { email: new Search(searchText) },
         } as unknown as Query<TeamMember>,
       ]
-    : [{ projectId: data.projectId } as Query<TeamMember>];
+    : [{ projectId: data.projectId, ...inTeams } as Query<TeamMember>];
 
   const results: Array<ListResult<TeamMember>> = await Promise.all(
     queries.map((query: Query<TeamMember>) => {
@@ -289,7 +334,7 @@ const searchTeams: (
     query: query as Query<Team>,
     limit: data.limit,
     skip: 0,
-    select: { _id: true, name: true },
+    select: { _id: true, name: true, ...getSharedNameSelect(Team) },
     sort: { name: SortOrder.Ascending },
   });
 
@@ -319,7 +364,7 @@ const getTeamsByIds: (
     } as unknown as Query<Team>,
     limit: LIMIT_PER_PROJECT,
     skip: 0,
-    select: { _id: true, name: true },
+    select: { _id: true, name: true, ...getSharedNameSelect(Team) },
     sort: { name: SortOrder.Ascending },
   });
 
@@ -385,6 +430,7 @@ const scheduleToOption: (
     kind: kind,
     id: id,
     name: readString(record["name"]) || UNKNOWN_ON_CALL_SCHEDULE_NAME,
+    ...readSharedNameFacts(schedule),
   };
 };
 
@@ -461,7 +507,11 @@ const listSchedules: (data: {
       query: data.query as Query<OnCallDutyPolicySchedule>,
       limit: data.limit,
       skip: 0,
-      select: { _id: true, name: true },
+      select: {
+        _id: true,
+        name: true,
+        ...getSharedNameSelect(OnCallDutyPolicySchedule),
+      },
       sort: { name: SortOrder.Ascending },
     });
   } catch (error) {
@@ -588,6 +638,7 @@ const policyToOption: (
             policyName: name,
           })
         : name,
+    ...readSharedNameFacts(policy),
   };
 };
 
@@ -612,7 +663,12 @@ const listPolicies: (data: {
       query: data.query as Query<OnCallDutyPolicy>,
       limit: data.limit,
       skip: 0,
-      select: { _id: true, name: true, isArchived: true },
+      select: {
+        _id: true,
+        name: true,
+        isArchived: true,
+        ...getSharedNameSelect(OnCallDutyPolicy),
+      },
       sort: { name: SortOrder.Ascending },
     });
   } catch (error) {

@@ -4,7 +4,7 @@ Collect engine metrics — connections, throughput, cache hit ratio, locks, repl
 
 The agent is config-only: a stock `otel/opentelemetry-collector-contrib` container running the collector's native receiver for your engine, with a config that stamps every batch with the database's identity and ships it to OneUptime over OTLP. No exporter sidecar and nothing installed on the database server. The compose file also runs the [OneUptime AI agent](#oneuptime-ai-agent), which lets OneUptime AI read the database's diagnostics while it investigates an incident — read-only unless you allow fixes.
 
-**One agent monitors one database server.** The identity (`server.address` / `server.port`) is stamped on everything the agent sends, so a second server added to the same config would merge into the first. Install a second copy in a second directory for a second server.
+**One agent instance monitors one database server by default.** The identity (`server.address` / `server.port`) is stamped on everything a pipeline sends, so a second server added to the same pipeline would merge into the first. To monitor multiple databases from one host, run named side-by-side instances with `bash install.sh --instance <name>` (or configure separate per-target pipelines in a single collector — see [Monitoring Multiple Databases on One Host](#monitoring-multiple-databases-on-one-host)).
 
 The full guide — how databases are detected without any agent, what each source provides, every engine OneUptime knows and where its metrics come from, Kubernetes, endpoints and troubleshooting — is at [oneuptime.com/docs/telemetry/databases](https://oneuptime.com/docs/telemetry/databases).
 
@@ -33,7 +33,7 @@ To add engine metrics to a database OneUptime already shows — one detected in 
 
 - Docker Engine 20.10+ with the Docker Compose v2 plugin, on a machine that can reach the database's port
 - A dedicated monitoring user on the database (see below)
-- A **OneUptime Telemetry Ingestion Key** — create one from _Project Settings → Telemetry & APM → Ingestion Keys_
+- A **OneUptime ingestion key** — create one from _Project Settings → Telemetry & APM → Ingestion Keys_
 
 ## Create a monitoring user
 
@@ -154,7 +154,7 @@ Create a `.env` file next to them (`chmod 600 .env` — it holds a password):
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_TELEMETRY_INGESTION_KEY=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -183,12 +183,121 @@ The database appears automatically under **Databases** in OneUptime after the fi
 
 To run the agent inside Kubernetes (a Deployment next to the database, with `DATABASE_SERVER_ID` pointing at the database the Kubernetes agent detected), see [the Kubernetes section of the docs](https://oneuptime.com/docs/telemetry/databases#kubernetes).
 
+## Monitoring Multiple Databases on One Host
+
+You can monitor multiple databases from a single host in two ways:
+
+### Option 1: Named side-by-side instances (Recommended)
+
+`docker-compose.yml` deliberately omits `container_name`, so Docker Compose isolates each directory automatically. Pass `--instance <name>` (or set `INSTANCE_NAME=<name>` / `INSTALL_DIR=...`) to `install.sh` to create an isolated directory per database using the same `ONEUPTIME_INGESTION_KEY`:
+
+```bash
+# Instance 1: Orders PostgreSQL -> /opt/oneuptime-database-agent-orders-pg
+ONEUPTIME_URL=https://oneuptime.com \
+  ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key \
+  DATABASE_SYSTEM=postgresql \
+  DATABASE_ENDPOINT=orders-db.internal:5432 \
+  DATABASE_SERVER_ADDRESS=orders-db.internal \
+  DATABASE_SERVER_PORT=5432 \
+  DATABASE_USERNAME=oneuptime_monitor \
+  DATABASE_PASSWORD='a-strong-password' \
+  bash install.sh --instance orders-pg
+
+# Instance 2: Billing MySQL -> /opt/oneuptime-database-agent-billing-mysql
+ONEUPTIME_URL=https://oneuptime.com \
+  ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key \
+  DATABASE_SYSTEM=mysql \
+  DATABASE_ENDPOINT=billing-db.internal:3306 \
+  DATABASE_SERVER_ADDRESS=billing-db.internal \
+  DATABASE_SERVER_PORT=3306 \
+  DATABASE_USERNAME=oneuptime_monitor \
+  DATABASE_PASSWORD='another-strong-password' \
+  bash install.sh --instance billing-mysql
+```
+
+Each instance has its own `.env`, `otel-collector-config.yaml`, and optional AI agent, and can be upgraded or diagnosed independently (`bash troubleshoot.sh -d /opt/oneuptime-database-agent-orders-pg`).
+
+### Option 2: Single collector with per-target pipelines (Advanced)
+
+If you prefer running a single OpenTelemetry Collector container against multiple databases, give each target its own receiver, its own `resource` processor (stamping that database's `server.address`, `server.port`, and optional `oneuptime.database.server.id`), and its own pipeline in `otel-collector-config.yaml` so telemetry from different servers never merges:
+
+```yaml
+receivers:
+  postgresql/orders:
+    endpoint: orders-db.internal:5432
+    username: ${env:ORDERS_DB_USERNAME}
+    password: ${env:ORDERS_DB_PASSWORD}
+    collection_interval: 30s
+  postgresql/billing:
+    endpoint: billing-db.internal:5432
+    username: ${env:BILLING_DB_USERNAME}
+    password: ${env:BILLING_DB_PASSWORD}
+    collection_interval: 30s
+
+processors:
+  resource/orders:
+    attributes:
+      - key: db.system.name
+        value: postgresql
+        action: upsert
+      - key: server.address
+        value: orders-db.internal
+        action: upsert
+      - key: server.port
+        value: 5432
+        action: upsert
+      - key: oneuptime.database.agent
+        value: "true"
+        action: upsert
+  resource/billing:
+    attributes:
+      - key: db.system.name
+        value: postgresql
+        action: upsert
+      - key: server.address
+        value: billing-db.internal
+        action: upsert
+      - key: server.port
+        value: 5432
+        action: upsert
+      - key: oneuptime.database.agent
+        value: "true"
+        action: upsert
+  batch: {}
+
+exporters:
+  otlphttp:
+    endpoint: "${env:ONEUPTIME_URL}/otlp"
+    headers:
+      x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"
+
+service:
+  pipelines:
+    metrics/orders:
+      receivers: [postgresql/orders]
+      processors: [resource/orders, batch]
+      exporters: [otlphttp]
+    metrics/billing:
+      receivers: [postgresql/billing]
+      processors: [resource/billing, batch]
+      exporters: [otlphttp]
+```
+
+## Remote Configuration (OpAMP) Roadmap
+
+OneUptime already uses [OpAMP](https://oneuptime.com/docs/telemetry/hosts) (`opampsupervisor`) to push collector configurations remotely to **Hosts** without editing `config.yaml` on every machine. The Database Agent currently uses a local `otel-collector-config.yaml` and `.env` (authenticating with `ONEUPTIME_INGESTION_KEY`, consistent across all OneUptime agents).
+
+Planned phases for Database Agent remote management:
+
+1. **Phase 1 (Current):** Standardized `ONEUPTIME_INGESTION_KEY` authentication across every agent and clean multi-instance / multi-pipeline deployment on a single host (`install.sh --instance <name>`).
+2. **Phase 2 (Planned — OpAMP):** Optional `opampsupervisor`-managed Database Agent mode so collection intervals, target lists, and receiver toggles can be updated centrally from OneUptime while keeping credentials local to the host and maintaining full backwards compatibility with existing Docker Compose setups.
+
 ## Environment Variables
 
 | Variable | Required | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Yes | Your OneUptime instance URL |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Yes | Telemetry ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_) |
+| `ONEUPTIME_INGESTION_KEY` | Yes | Ingestion key (_Project Settings → Telemetry & APM → Ingestion Keys_) (legacy alias `ONEUPTIME_TELEMETRY_INGESTION_KEY` is also accepted) |
 | `DATABASE_SYSTEM` | Yes | The engine, stamped as `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` or `memcached`. install.sh accepts the usual spellings (`postgres`, `mssql`, `oracle`, …) and downloads the matching `configs/<receiver>.yaml` |
 | `DATABASE_ENDPOINT` | Yes | `host:port` the agent connects to. May be `host.docker.internal:<port>` when the agent runs on the database machine. For Elasticsearch / OpenSearch a URL, `http://host:9200` or `https://host:9200` for TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | `DATABASE_ENDPOINT`'s host on its own, for the SQL Server receiver (install.sh writes it) |
@@ -335,6 +444,70 @@ The status shows whether the agent registered with OneUptime and — in its post
 | `TLS certificate is not trusted` / `does not speak TLS` | Set `ONEUPTIME_AI_DATABASE_CA_FILE`, `DATABASE_TLS_INSECURE_SKIP_VERIFY=true`, or `DATABASE_TLS_INSECURE` to match the server. |
 | `lacks a privilege` / `may not kill other users' connections` / `NOPERM` | Grant the login what [The login is the hard limit](#the-login-is-the-hard-limit) lists. |
 | `this agent is read-only (ONEUPTIME_AI_ALLOW_WRITES …)` | Set `ONEUPTIME_AI_ALLOW_WRITES=true` in `.env`, then `docker compose up -d`. |
+
+## Data Observability
+
+The same `oneuptime-database-ai-agent` container can read this server's databases for [Data Observability](https://oneuptime.com/docs/data-observability/connect#through-a-database-agent): their tables and columns, row counts, sizes and when they last changed, schema changes, and the data checks and reconciliations you set up on them. A database this agent already reaches then needs no connection string in OneUptime and no probe: the agent reads it with logins of its own environment, and nothing it reads with leaves it.
+
+It is off until you turn it on. Add to `.env` and run `docker compose up -d`:
+
+```bash
+ONEUPTIME_DATA_OBSERVABILITY=true
+```
+
+Then, in OneUptime, open **Data Observability → Databases → Connect a Database**, choose **My Database Agent connects**, pick this database server and name the database on it to read (on MySQL and MariaDB, the database is the schema). A database you connected another way switches over in its **Settings → Change Connection**.
+
+**What it runs.** OneUptime tells the agent which database to read and which checks are due - each check as its type and the table and columns it reads - never a statement and never a login. The agent builds every statement itself, from the same fixed shapes OneUptime's own collectors use, copied into the agent:
+
+- the catalog, with fixed statements: tables and views, their columns, row estimates, sizes, read and write counters, and which views read which tables;
+- each due check, only when every table and column it names is in the catalog the agent has just read. Names are quoted the way the engine quotes a name, and every value a check compares with (accepted values, a pattern) is a bound parameter;
+- a table's freshness column, judged and built the same way.
+
+Every statement runs in a read-only transaction of its own (`BEGIN READ ONLY` on PostgreSQL; a read-only session and `START TRANSACTION READ ONLY` on MySQL and MariaDB), with a 30-second statement limit and a 5-second lock limit, and is rolled back. A check sends back one number; no row ever leaves the database. **Custom SQL** and **Failing Rows** checks are the one kind a person writes, so the agent runs them only when you allow it with `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true` - and then still one statement that only reads, in a read-only transaction. Without it, those checks say so on their page and every other check runs.
+
+**Logins, one per job.** Give each the least it needs, and the agent uses each only for its job:
+
+| Job | Variables | Without them |
+| --- | --- | --- |
+| Reading the catalog | `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` / `_PASSWORD` | The collector's `DATABASE_USERNAME` / `DATABASE_PASSWORD` (never the AI agent's own login, which may end sessions) |
+| Running checks and freshness columns, which read rows | `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` / `_PASSWORD` | The catalog login |
+
+These two are read as written: no `$$` doubling, like the AI agent's own login.
+
+PostgreSQL - the catalog needs only `CONNECT` on the database and `USAGE` on its schemas; checks need `SELECT` on the tables they read:
+
+```sql
+CREATE USER oneuptime_catalog WITH PASSWORD 'a-strong-password';
+GRANT CONNECT ON DATABASE orders TO oneuptime_catalog;
+GRANT USAGE ON SCHEMA public TO oneuptime_catalog;
+
+CREATE USER oneuptime_checks WITH PASSWORD 'another-strong-password';
+GRANT CONNECT ON DATABASE orders TO oneuptime_checks;
+GRANT USAGE ON SCHEMA public TO oneuptime_checks;
+GRANT SELECT ON orders, customers TO oneuptime_checks;
+```
+
+MySQL and MariaDB - the catalog lists the tables a login has some privilege on, so give it `SHOW VIEW` and `REFERENCES`, which read no row, and `SELECT` on `performance_schema.table_io_waits_summary_by_table` for the write counters. MySQL shows which tables a view reads only to a login that may `SELECT` the view; MariaDB keeps no such record. Checks need `SELECT` on the tables they read:
+
+```sql
+CREATE USER 'oneuptime_catalog'@'%' IDENTIFIED BY 'a-strong-password';
+GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_catalog'@'%';
+GRANT SELECT ON performance_schema.table_io_waits_summary_by_table TO 'oneuptime_catalog'@'%';
+
+CREATE USER 'oneuptime_checks'@'%' IDENTIFIED BY 'another-strong-password';
+GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_checks'@'%';
+GRANT SELECT ON orders.orders TO 'oneuptime_checks'@'%';
+```
+
+| Variable | Description |
+| --- | --- |
+| `ONEUPTIME_DATA_OBSERVABILITY` | `true` turns reading databases for Data Observability on. Anything else leaves it off (default) |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` / `_PASSWORD` | The catalog's login. Default: the collector's |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` / `_PASSWORD` | The checks' login. Default: the catalog's |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `false` runs no check at all: the catalog alone |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `true` runs Custom SQL and Failing Rows checks. Default: off |
+
+It reads PostgreSQL, MySQL and MariaDB databases. The agent asks OneUptime for work every minute and reports each database it read; the database's page in OneUptime shows how the last read went, and says what stands in the way when the agent cannot read it (**Database Agent not ready**). The agent's log says why it is off when you asked for it: `docker compose logs oneuptime-database-ai-agent | grep "Data Observability"`.
 
 ## Alert on the database
 

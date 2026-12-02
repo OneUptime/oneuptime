@@ -1,3 +1,4 @@
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 import {
   SECURITY_EVENT_FACETS,
   SecurityEventFacetDefinition,
@@ -10,6 +11,20 @@ import {
   parseSecurityEventSearch,
 } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventsSearchQuery";
 import { DEFAULT_SECURITY_EVENTS_TIME_RANGE } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventsTimeRange";
+import {
+  CHANGE_RETENTION,
+  HUNT_RANGE_PAST_RETENTION,
+  RETROHUNT_KEPT,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/Retention/SecurityEventRetentionCopy";
+import { SEARCH_OVER_FIELD_TITLE } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/Hunts/HuntsCopy";
+import { getSecurityHuntTimeRangeLengthInMinutes } from "Common/Types/SecurityEvent/SecurityHunt";
+import {
+  SECONDS_IN_A_DAY,
+  getKeptLookbackInSeconds,
+} from "Common/Types/SecurityEvent/SecurityEventRetention";
+import { describeDetectionRetentionNotice } from "Common/Utils/SecurityEvent/DetectionRetentionNotice";
+import { isDetectionRunNotice } from "Common/Utils/SecurityEvent/DetectionOverflow";
+import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import {
   SECURITY_MATCH_RAISES_ANSWERS,
   SECURITY_MATCH_RAISES_COPY,
@@ -38,11 +53,14 @@ import {
   THREAT_INTELLIGENCE,
 } from "./AiObservabilityDocsPages";
 import { DocsHeading, readPage, scanMarkdown } from "./DocsContentSupport";
+import { anchorInLanguage } from "./NetworkDocsLabels";
+import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { tables } from "./DocsPageShape";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
 import ThreatIntelFeed from "Common/Models/DatabaseModels/ThreatIntelFeed";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { readStatementValues } from "Common/Tests/Helpers/StatementEcho";
 import OutboundUserAgent from "Common/Server/Utils/OutboundUserAgent";
 import SigmaClickhouseCompiler, {
   buildSigmaDistinctCountExpression,
@@ -53,6 +71,7 @@ import ThreatIntelFeedPoller, {
   StixIndicatorParseResult,
   StixParseContext,
 } from "Common/Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelFeedPoller";
+import { isDetectionArrivalCandidate } from "Common/Server/Utils/SecurityEvent/DetectionArrivalRead";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
@@ -82,24 +101,44 @@ import {
   DETECTION_FINDING_CLASS_NAME,
   DETECTION_FINDING_CLASS_UID,
   DETECTION_GROUP_VALUE_ATTRIBUTE,
+  DETECTION_LATE_EVENT_WINDOW_IN_MINUTES,
   DETECTION_MATCH_COUNT_ATTRIBUTE,
   DETECTION_MATCH_COUNT_THRESHOLD_MAX,
   DETECTION_MATCH_COUNT_THRESHOLD_MIN,
   DETECTION_MAX_FINDINGS_PER_EVALUATION,
   DETECTION_MAX_GROUPS_PER_EVALUATION,
   DETECTION_MAX_LOOKBACK_IN_MINUTES,
+  DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
   DETECTION_RULE_ID_ATTRIBUTE,
   DETECTION_RULE_NAME_ATTRIBUTE,
   DETECTION_SIGMA_ID_ATTRIBUTE,
 } from "Common/Types/SecurityEvent/DetectionFindingConstants";
 import {
+  getDetectionRetryAt,
+  getNextStretch,
+  getScheduledArrivalRange,
+} from "Common/Server/Utils/SecurityEvent/DetectionRuleEvaluator";
+import SecurityEventLateArrival from "Common/Models/AnalyticsModels/SecurityEventLateArrival";
+import {
+  SECURITY_EVENT_LATE_ARRIVAL_IN_SECONDS,
+  SECURITY_EVENT_LATE_ARRIVAL_NOTICE_DAYS,
+} from "Common/Types/SecurityEvent/SecurityEventLateArrival";
+import {
   DETECTION_REAL_TIME_RULES_MAX,
-  REAL_TIME_CORRELATION_PROBLEM,
-  REAL_TIME_DISTINCT_COUNT_PROBLEM,
   REAL_TIME_REGULAR_EXPRESSION_PROBLEM,
-  REAL_TIME_THRESHOLD_PROBLEM,
+  getRealTimeCountWindow,
 } from "Common/Types/SecurityEvent/RealTimeDetection";
-import { DETECTION_RULE_REAL_TIME } from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityDetectionStatus";
+import {
+  DETECTION_RULE_NEEDS_ATTENTION,
+  DETECTION_RULE_REAL_TIME,
+  DETECTION_RULE_RUN_FAILED_TRIED_AGAIN,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityDetectionStatus";
+import {
+  RESPONSE_STEPS_TITLE,
+  RESPONSE_STEP_MOVE_DOWN,
+  RESPONSE_STEP_MOVE_UP,
+} from "../../../FeatureSet/Dashboard/src/Components/SecurityEvents/ResponseSteps/DetectionRuleResponseStepsCopy";
+import { DETECTION_RULE_RESPONSE_STEPS_MAX } from "Common/Types/SecurityEvent/DetectionRuleResponseSteps";
 import NormalizedSecurityEvent from "Common/Types/SecurityEvent/NormalizedSecurityEvent";
 import OcsfSeverity, {
   normalizeOcsfSeverity,
@@ -131,6 +170,8 @@ import {
   THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_DEFAULT_VALID_DAYS,
   THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES,
+  THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH,
+  THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH,
   THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES,
   THREAT_INTEL_MAX_FINDINGS_PER_EVALUATION,
   THREAT_INTEL_MAX_INDICATORS_PER_EVALUATION,
@@ -149,6 +190,7 @@ import OcsfNormalizer from "Common/Utils/SecurityEvent/OcsfNormalizer";
 import SecurityEventNormalizer from "Common/Utils/SecurityEvent/SecurityEventNormalizer";
 import SigmaRuleParser from "Common/Utils/SecurityEvent/Sigma/SigmaRuleParser";
 import SigmaRuleSetParser, {
+  describeSigmaTimespan,
   sigmaRulesOf,
 } from "Common/Utils/SecurityEvent/Sigma/SigmaRuleSetParser";
 import {
@@ -161,6 +203,9 @@ import { SecurityEntityType } from "Common/Types/SecurityCase/SecurityEntity";
 import ThreatIntelFeedType, {
   RECOMMENDED_THREAT_INTEL_LISTS,
   RecommendedThreatIntelList,
+  THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND,
+  THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+  THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS,
   THREAT_INTEL_FEED_TYPE_DEFINITIONS,
   THREAT_INTEL_GOOGLE_SECOPS_MAX_WINDOW_IN_DAYS,
   THREAT_INTEL_GOOGLE_SECOPS_VALID_DAYS,
@@ -168,11 +213,23 @@ import ThreatIntelFeedType, {
   THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES,
   THREAT_INTEL_LIST_VALID_DAYS,
   ThreatIntelFeedTypeDefinition,
+  getCrowdSecDecisionIndicatorId,
 } from "Common/Types/SecurityEvent/ThreatIntelFeedType";
 import IndicatorListParser from "Common/Utils/SecurityEvent/ThreatIntel/IndicatorListParser";
 import StixPatternParser, {
   ParsedIndicatorValue,
 } from "Common/Utils/SecurityEvent/ThreatIntel/StixPatternParser";
+import {
+  getIndicatorRangeCandidates,
+  isBetterIndicatorMatch,
+  readIndicatorRange,
+} from "Common/Utils/SecurityEvent/ThreatIntel/IndicatorRange";
+import {
+  CROWDSEC_DECISION_STREAM_PATH,
+  getCrowdSecDecisionStreamUrl,
+  isOneUptimeDecision,
+} from "Common/Server/Utils/SecurityEvent/ThreatIntel/CrowdSecDecisionStream";
+import { CROWDSEC_ONEUPTIME_SCENARIO } from "Common/Types/SecurityEvent/CrowdSec/CrowdSecDecisions";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -230,14 +287,24 @@ const SOURCES: Record<string, string> = {
   feedPoller: `${SECURITY}/ThreatIntel/ThreatIntelFeedPoller.ts`,
   enricher: `${SECURITY}/ThreatIntel/ThreatIntelEnricher.ts`,
   matcher: `${SECURITY}/ThreatIntel/ThreatIntelMatcher.ts`,
+  // A CrowdSec feed (#11521): how a poll reads, and when a new key reads all again.
+  crowdSecSource: `${SECURITY}/ThreatIntel/CrowdSecDecisionSource.ts`,
+  feedService: "packages/Common/Server/Services/ThreatIntelFeedService.ts",
   httpFetch: "packages/Common/Server/Utils/DataSource/HttpFetch.ts",
   detectionJob:
     "packages/App/FeatureSet/Workers/Jobs/DetectionRules/EvaluateDetectionRules.ts",
   // A real-time rule: the screen every write runs, its jobs and the rule's service.
   realTimeScreen: `${SECURITY}/RealTime/RealTimeDetections.ts`,
   realTimeJobs: `${SECURITY}/RealTime/RealTimeJobs.ts`,
+  detectionMatches: "packages/Common/Server/Services/SecurityEventService.ts",
   detectionRuleService:
     "packages/Common/Server/Services/DetectionRuleService.ts",
+  // How far back security events go (#10432): the reads, and where it is said.
+  correlationMatcher: `${SECURITY}/Correlation/CorrelationRuleMatcher.ts`,
+  retrohunt: `${SECURITY}/DetectionRuleRetrohunt.ts`,
+  retrohuntPanel: `${DASHBOARD}/Components/SecurityEvents/Retrohunt/DetectionRuleRetrohuntPanel.tsx`,
+  ruleLibraryPanel: `${DASHBOARD}/Components/SecurityEvents/RuleLibraryRulePanel.tsx`,
+  huntFormFields: `${DASHBOARD}/Components/SecurityEvents/Hunts/HuntFormFields.ts`,
   matchJob:
     "packages/App/FeatureSet/Workers/Jobs/ThreatIntel/MatchThreatIntelIndicators.ts",
   pollJob:
@@ -521,7 +588,7 @@ function compiledSqlAsSaved(ruleYaml: string): Statement {
 }
 
 function boundValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 describe("the Security Events page", () => {
@@ -593,9 +660,9 @@ describe("the Security Events page", () => {
       ).map((section: SecurityEventsMenuSection): string => {
         return section.title;
       }),
-    ).toEqual(["Detections", "AI", "Connections", "Settings"]);
+    ).toEqual(["Detections", "Playbooks", "AI", "Connections", "Settings"]);
     expect(page).toContain(
-      "**Detections**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
+      "**Detections**, **Playbooks**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them.",
     );
   });
 
@@ -619,22 +686,22 @@ describe("the Security Events page", () => {
       "Security Viewer",
     ]);
     expect(permissionTitled("Security Admin").description).toContain(
-      "Full control over security operations: security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, response playbooks and their runs, Sigma detection rules, threat intelligence feeds and their indicators, and security event connections",
+      "Full control over security operations: security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, response playbooks and their runs, the blocklist and its protected addresses, Sigma detection rules, threat intelligence feeds and their indicators, and security event connections",
     );
     expect(rowNamed(rows, "Security Admin")[1]).toBe(
       "Everything: events, cases, playbooks, detection rules, threat intel feeds and connections",
     );
     expect(permissionTitled("Security Member").description).toContain(
-      "works security cases (opens, assigns, changes and closes them, fills in their custom fields, writes their notes, works their tasks and adds evidence), runs playbooks and approves their steps, and creates, changes and deletes detection rules and threat intel feeds. Cannot configure playbooks, security event connections or the cases' settings, or delete security data.",
+      "works security cases (opens, assigns, changes and closes them, fills in their custom fields, writes their notes, works their tasks and adds evidence), runs playbooks and approves their steps, blocks addresses on the blocklist and lifts their blocks, and creates, changes and deletes detection rules and threat intel feeds. Cannot configure playbooks, security event connections or the cases' settings, or delete security data.",
     );
     expect(rowNamed(rows, "Security Member")[1]).toBe(
-      "Read events and threat intel, work cases, run playbooks and approve their steps, and create, change and delete detection rules and feeds. It can't set up playbooks or connections, or delete security data.",
+      "Read events and threat intel, work cases, run playbooks and approve their steps, block addresses, and create, change and delete detection rules and feeds. It can't set up playbooks or connections, or delete security data.",
     );
     expect(permissionTitled("Security Viewer").description).toBe(
-      "Read-only access to security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, playbooks and their runs, detection rules, threat intelligence feeds and indicators, and security event connections.",
+      "Read-only access to security events, cases with their detections, notes, tasks and evidence, the cases' custom fields and note templates, playbooks and their runs, the blocklist, detection rules, threat intelligence feeds and indicators, and security event connections.",
     );
     expect(rowNamed(rows, "Security Viewer")[1]).toBe(
-      "Read events, cases, playbooks, rules, feeds, indicators and connections",
+      "Read events, cases, playbooks, the blocklist, rules, feeds, indicators and connections",
     );
   });
 
@@ -1008,11 +1075,42 @@ describe("the Security Events page", () => {
     expect(valueOf("Name")).toEqual(["http"]);
     expect(valueOf("URI")).toEqual(["/security-events/v1/ingest"]);
     expect(valueOf("Format")).toEqual(["json"]);
+    // Compressed, as the route reads a gzip JSON batch (#10815).
+    expect(valueOf("compress")).toEqual(["gzip"]);
     expect(valueOf("Json_date_key")).toEqual([timeFields[0]]);
     expect(valueOf("Header")).toEqual([
       "x-oneuptime-token YOUR_INGESTION_TOKEN",
       "x-oneuptime-service-name my-security-source",
     ]);
+  });
+
+  /*
+   * #10815: since #10795 a gzip JSON batch is read as the same batch
+   * uncompressed (RequestBodyAfterAuthentication.readBody's parseGzipJson),
+   * and a compressed body of any other type is refused 400. The page says
+   * so, with the forwarders' own settings for it, and the Setup Guide's
+   * snippet compresses as the page's does.
+   */
+  it("says a batch may be gzip-compressed, as the route reads one, with each forwarder's setting for it", () => {
+    const route: string = flat(source("ingestRoute"));
+
+    expect(route).toContain(
+      "RequestBodyAfterAuthentication.readBody(LARGE_REQUEST_BODY_LIMIT, { parseGzipJson: true, })",
+    );
+    expect(route).toContain(
+      "TelemetryIngest.forSurface( TelemetryIngestSurface.SecurityEvents, readSecurityEventsBody, )",
+    );
+    expect(flat(page)).toContain(
+      "A batch can be gzip-compressed, sent with `Content-Encoding: gzip`: it is read as the same batch uncompressed.",
+    );
+    expect(flat(page)).toContain(
+      "Fluent Bit's `http` output compresses with `compress gzip`, Vector's `http` sink with `compression = \"gzip\"`, and Logstash's `http` output with `http_compression => true`.",
+    );
+    expect(flat(page)).toContain(
+      "Only JSON is read compressed: a compressed body of any other type is refused with `400`.",
+    );
+    // The Setup Guide's copy of the snippet compresses too.
+    expect(source("setupGuide")).toMatch(/^\s+compress\s+gzip$/m);
   });
 
   it("lists every security product a connection can poll, each with its setup guide", () => {
@@ -1348,7 +1446,23 @@ describe("the Security Events page", () => {
       }),
     ).toBe(SecurityMatchRaises.Alert);
     expect(steps[5]).toContain(
-      "**Write Detection Finding on Match** (on), **Run in Real Time** (off) and how matches are counted",
+      "**Write Detection Finding on Match** (on), **Run in Real Time** (off), how matches are counted, and **Response Steps**",
+    );
+    /*
+     * A rule's own response steps (#9621): a field of the On Match step,
+     * folded under More fields, at most as many as a rule carries.
+     */
+    expect(page_).toContain(
+      'field: { responseSteps: true, }, title: RESPONSE_STEPS_TITLE, stepId: "on-match",',
+    );
+    expect(RESPONSE_STEPS_TITLE).toBe("Response Steps");
+    expect(steps[5]).toContain(`at most ${DETECTION_RULE_RESPONSE_STEPS_MAX}.`);
+    /*
+     * Put in order on the form (#9796): a step's grip, and its Move Up
+     * and Move Down, as the field names them.
+     */
+    expect(steps[5]).toContain(
+      `Drag a step by its grip, or use **${RESPONSE_STEP_MOVE_UP}** and **${RESPONSE_STEP_MOVE_DOWN}**: the case's plan shows each part's steps in the order you give them.`,
     );
     // A new rule runs on its interval.
     expect(page_).toContain("isRealTime: false,");
@@ -1658,7 +1772,7 @@ describe("the Security Events page", () => {
     expect(DETECTION_EVALUATION_INTERVAL_MIN_IN_MINUTES).toBe(1);
     expect(DETECTION_EVALUATION_INTERVAL_MAX_IN_MINUTES).toBe(1440);
     expect(rowNamed(rows, "**Evaluation Interval (Minutes)**")[1]).toBe(
-      "How often the rule runs: whole minutes, 1 to 1440. A new rule's form starts at 5.",
+      "How often the rule runs: whole minutes, 1 to 1440. A new rule's form starts at 5. In real time, the length of the windows a rule that counts reads.",
     );
     expect(DETECTION_MATCH_COUNT_THRESHOLD_MIN).toBe(1);
     expect(DETECTION_MATCH_COUNT_THRESHOLD_MAX).toBe(1000000);
@@ -1680,23 +1794,38 @@ describe("the Security Events page", () => {
     const jobs: string = flat(source("realTimeJobs"));
     const service: string = flat(source("detectionRuleService"));
 
-    // What fits: one event, threshold 1, no distinct count, no `re`, no correlation.
-    for (const problem of [
-      REAL_TIME_THRESHOLD_PROBLEM,
-      REAL_TIME_DISTINCT_COUNT_PROBLEM,
-      REAL_TIME_REGULAR_EXPRESSION_PROBLEM,
-      REAL_TIME_CORRELATION_PROBLEM,
-    ]) {
-      expect(problem.length).toBeGreaterThan(20);
-    }
-
-    expect(REAL_TIME_THRESHOLD_PROBLEM).toContain("Match Count Threshold to 1");
-    expect(REAL_TIME_DISTINCT_COUNT_PROBLEM).toContain("Distinct Count Field");
+    // What fits: every rule but one with `re` - a rule that counts and a correlation included.
     expect(REAL_TIME_REGULAR_EXPRESSION_PROBLEM).toContain(
       "contains, startswith or endswith",
     );
     expect(realTime).toContain(
-      "- It fits a rule with a **Match Count Threshold** of 1, no **Distinct Count Field** and no `re` modifier. A correlation counts events together, so it runs on its interval.",
+      "Any rule but one with a `re` modifier can run in real time instead of on its interval",
+    );
+    expect(realTime).toContain(
+      "- A rule that fires on one event, with a **Match Count Threshold** of 1 and no **Distinct Count Field**, opens its case, alert and finding within seconds of each match, and has no interval.",
+    );
+
+    // A rule that counts, in real time: its schedule's windows, back to back on the clock, once each.
+    expect(realTime).toContain(
+      "- A rule that counts, and a correlation, count in the windows their schedule reads: back to back on the clock, each as long as the **Evaluation Interval (Minutes)**.",
+    );
+    expect(realTime).toContain(
+      "even when the event that makes it arrives late, and at most once a window, so a burst that goes on fires again in the next one.",
+    );
+    expect(
+      getRealTimeCountWindow({
+        time: new Date("2026-11-04T10:07:00.000Z"),
+        evaluationIntervalInMinutes: 5,
+      }),
+    ).toEqual({
+      startTime: new Date("2026-11-04T10:05:00.000Z"),
+      endTime: new Date("2026-11-04T10:10:00.000Z"),
+    });
+    // The write that makes the count fires: what came in before it had not reached it.
+    const matches: string = flat(source("detectionMatches"));
+    expect(matches).toContain("AS matchCountBefore");
+    expect(matches).toContain(
+      "HAVING candidateMatches > 0 AND ${effectiveCountColumn} >= `",
     );
     expect(realTime).toContain(
       "turn on **Run in Real Time**, under **More fields** on the **On Match** step.",
@@ -1708,11 +1837,13 @@ describe("the Security Events page", () => {
       `- A project runs at most ${DETECTION_REAL_TIME_RULES_MAX} rules in real time,`,
     );
 
-    // Its Status, and its interval column, say Real time.
+    // Its Status, and its interval column, say Real time - after the interval for a rule that counts.
     expect(DETECTION_RULE_REAL_TIME.text).toBe("Real time");
     expect(realTime).toContain(
-      `a real-time rule's **Status** says **${DETECTION_RULE_REAL_TIME.text}**, and so does its interval column.`,
+      `a real-time rule's **Status** says **${DETECTION_RULE_REAL_TIME.text}**, and so does its interval column, after the interval of a rule that counts.`,
     );
+    // The interval and Real time, set apart the reader's way (InlineSeparator).
+    expect(rules).toContain("<InlineSeparator />");
     expect(rules).toContain('translator.translateText("Real time")');
 
     // On: a handover from the last run; off: back on the interval two minutes behind.
@@ -1724,6 +1855,14 @@ describe("the Security Events page", () => {
     expect(DETECTION_EVALUATION_DELAY_IN_SECONDS).toBe(120);
     expect(realTime).toContain(
       "- Turned on, the rule first reads what arrived since its last run, so nothing falls between its schedule and real time. Turned off, it goes back to its interval, from two minutes before.",
+    );
+
+    // Disabled and enabled again: it reads the time it was off first, as a scheduled rule does.
+    expect(service).toContain("pausingRealTime");
+    expect(service).toContain("lastEvaluatedAt: row.lastEvaluatedAt,");
+    expect(DETECTION_MAX_LOOKBACK_IN_MINUTES / 60).toBe(24);
+    expect(realTime).toContain(
+      `- Disabled and enabled again, a real-time rule first reads the time it was off, up to the last ${DETECTION_MAX_LOOKBACK_IN_MINUTES / 60} hours, as a scheduled rule does.`,
     );
 
     // Every source's write is screened.
@@ -1771,7 +1910,7 @@ describe("the Security Events page", () => {
     );
   });
 
-  it("runs the rules every minute over back-to-back windows, at most 24 hours back, recording every group and opening cases for the 100 highest", () => {
+  it("runs the rules every minute over what arrived since their last run, at most 24 hours back, recording every group and opening cases for the 100 highest", () => {
     const job: string = source("detectionJob");
     const evaluator: string = flat(source("detectionEvaluator"));
     const service: string = flat(source("securityEventService"));
@@ -1783,9 +1922,60 @@ describe("the Security Events page", () => {
     expect(job).toContain(
       "DetectionRuleEvaluator.evaluateDueRulesForProject(projectId, lease)",
     );
-    expect(evaluator).toContain(
-      "let startTime: Date = rule.lastEvaluatedAt ? rule.lastEvaluatedAt : OneUptimeDate.addRemoveMinutes(endTime, -intervalInMinutes); if (OneUptimeDate.isBefore(startTime, earliestAllowed)) { startTime = earliestAllowed; }",
+    /*
+     * What arrived since the last run (#10337), at most a day back - unless
+     * the rule's runs have been failing, when it reads everything since its
+     * last good one (#10490).
+     */
+    const runNow: Date = new Date("2026-11-04T09:02:00.000Z");
+    const weekAgo: Date = new Date("2026-10-28T09:00:00.000Z");
+
+    expect(
+      getScheduledArrivalRange({
+        now: runNow,
+        lastEvaluatedAt: weekAgo,
+        evaluationIntervalInMinutes: 5,
+      }).arrivedAfter,
+    ).toEqual(new Date("2026-11-03T09:00:00.000Z"));
+    expect(
+      getScheduledArrivalRange({
+        now: runNow,
+        lastEvaluatedAt: weekAgo,
+        evaluationIntervalInMinutes: 5,
+        lastFailedAt: new Date("2026-11-04T08:30:00.000Z"),
+      }).arrivedAfter,
+    ).toEqual(weekAgo);
+    /*
+     * ...whenever it happened, as long as it arrived within a day of that:
+     * the condition a rule's run and a hunt's run both read by
+     * (DetectionArrivalRead), as it is built.
+     */
+    const arrived: { query: string; query_params: Record<string, unknown> } =
+      isDetectionArrivalCandidate({
+        kind: "run",
+        arrivedAfter: new Date("2026-11-04T09:00:00.000Z"),
+        arrivedUntil: new Date("2026-11-04T09:01:00.000Z"),
+        candidateStartTime: new Date("2026-11-03T09:00:00.000Z"),
+        candidateEndTime: new Date("2026-11-04T10:02:00.000Z"),
+      });
+    expect(arrived.query).toBe(
+      "(createdAt > {p0:DateTime} AND createdAt <= {p1:DateTime} AND time >= createdAt - toIntervalSecond({p2:Int32}))",
     );
+    expect(arrived.query_params["p2"]).toBe(
+      DETECTION_LATE_EVENT_WINDOW_IN_MINUTES * 60,
+    );
+    expect(service).toContain("isDetectionArrivalCandidate(arrival)");
+    expect(DETECTION_LATE_EVENT_WINDOW_IN_MINUTES).toBe(24 * 60);
+    // A rule that counts reads the windows of its interval on the clock that hold what arrived.
+    expect(evaluator).toContain(
+      "const window: RealTimeCountWindow = getRealTimeCountWindow({ time: arrivalWindow.windowStart, evaluationIntervalInMinutes: windowInMinutes, });",
+    );
+    expect(
+      getRealTimeCountWindow({
+        time: new Date("2026-11-04T09:58:00.000Z"),
+        evaluationIntervalInMinutes: 10,
+      }).endTime,
+    ).toEqual(new Date("2026-11-04T10:00:00.000Z"));
     expect(evaluator).toContain(
       "maxGroups: DETECTION_MAX_FINDINGS_PER_EVALUATION + 1,",
     );
@@ -1804,17 +1994,60 @@ describe("the Security Events page", () => {
     expect(page).toContain(
       "OneUptime checks every minute for enabled rules whose interval has passed since their last run.",
     );
-    // Each run stops two minutes short of now, for events still on their way.
+    // Each run stops two minutes short of now, for events still being written.
     expect(DETECTION_EVALUATION_DELAY_IN_SECONDS).toBe(2 * 60);
     expect(evaluator).toContain("DETECTION_EVALUATION_DELAY_IN_SECONDS");
     expect(page).toContain(
-      "Each run reads the events whose event time falls between the previous run and two minutes ago, then moves on.",
+      "Each run reads the events that reached OneUptime between the previous run and two minutes ago, whenever they happened, then moves on.",
     );
     expect(page).toContain(
-      "- An event that arrives more than two minutes late, once a run has covered its time, is stored and searchable, but that rule never reads it.",
+      "- A rule that counts, and a correlation, count in windows as long as the interval, back to back on the clock: with a 10-minute interval, failures at 09:58 and 10:01 fall in different windows and are counted apart, so leave headroom when you choose a threshold.",
+    );
+    expect(page).toContain(
+      "- An event that arrives late is still read, once, by the next run, and counted in the window it happened in: a group fires when its window reaches the count, and at most once a window. One that arrives more than a day after it happened is stored and searchable, but the rule's runs don't read it; **Run on Past Events** does.",
+    );
+    /*
+     * What arrives later than that is counted by a view whose filter is the
+     * exact complement of a run's bound, and Detection Rules says so for the
+     * last week, opening Run on Past Events over it (#10491).
+     */
+    expect(SECURITY_EVENT_LATE_ARRIVAL_IN_SECONDS).toBe(
+      DETECTION_LATE_EVENT_WINDOW_IN_MINUTES * 60,
+    );
+    expect(
+      new SecurityEventLateArrival().materializedViews[0]?.query,
+    ).toContain(
+      `WHERE time < createdAt - toIntervalSecond(${SECURITY_EVENT_LATE_ARRIVAL_IN_SECONDS})`,
+    );
+    expect(SECURITY_EVENT_LATE_ARRIVAL_NOTICE_DAYS).toBe(7);
+    expect(page).toContain(
+      "**Run on Past Events** does. That is on purpose, so a backfill of history doesn't open alerts about the past: when any arrived that late in the last 7 days, a notice above the rules says how many, from which sources and when they happened, and opens **Run on Past Events** over that time.",
     );
     expect(page).toContain(
       "the next run covers the whole gap, up to the last 24 hours.",
+    );
+    /*
+     * A run that fails backs off and catches up, never skipping (#10490), and
+     * one stopped after it acted is redone once (#10489).
+     */
+    expect(DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES).toBe(60);
+    expect(
+      getDetectionRetryAt({
+        lastFailedAt: new Date("2026-11-04T09:00:00.000Z"),
+        evaluationIntervalInMinutes: 1440,
+      }),
+    ).toEqual(new Date("2026-11-04T10:00:00.000Z"));
+    expect(
+      getNextStretch(
+        new Date("2026-11-01T09:00:00.000Z"),
+        new Date("2026-11-04T09:00:00.000Z"),
+      ).arrivedUntil,
+    ).toEqual(new Date("2026-11-02T09:00:00.000Z"));
+    expect(evaluator).toContain(
+      "lastFailedAt: OneUptimeDate.getCurrentDate(),",
+    );
+    expect(page).toContain(
+      `- A run that fails, such as one that takes too long, leaves the rule where it was: its **Status** says **${DETECTION_RULE_RUN_FAILED_TRIED_AGAIN.text}**, and it is tried again at its next interval, or within the hour when its interval is longer. The run that works reads everything that arrived since the last one that did, however long ago, a day at a time. A run stopped after it acted on its matches is done again without adding them to their case twice.`,
     );
     expect(page).toContain(
       "- Every group that reaches the threshold becomes a Detection Finding, up to 10,000 a run. Alerts, incidents and cases open for the 100 with the highest counts; the rest share one case about the rule, and the rule's **Last Error** says how many groups matched.",
@@ -1883,8 +2116,9 @@ describe("the Security Events page", () => {
       "? `[Detection] ${rule.name} — ${matchGroup.groupValue}`",
     );
     expect(evaluator).toContain(": `[Detection] ${rule.name}`;");
+    // The group's keyed fingerprint, and the unkeyed one it is found by too (#11130).
     expect(flat(evaluator)).toContain(
-      "fingerprint: this.buildFingerprint(rule.id!, matchGroup.groupValue),",
+      "...this.buildFingerprints(rule, matchGroup.groupValue),",
     );
     expect(evaluator).toContain("return openDedupedAlerts({");
     expect(evaluator).toContain(
@@ -1932,7 +2166,7 @@ describe("the Security Events page", () => {
       "Monitor Security Events for (time)",
       "Event Severity",
       "Event Class",
-      "Filter by Telemetry Service",
+      "Filter by Service",
       "Filter by Attributes",
     ]) {
       expect(form).toContain(`title: "${title}",`);
@@ -1960,7 +2194,7 @@ describe("the Security Events page", () => {
       rowNamed(rowsOf(page, "Security Events monitors"), "Window")[2],
     ).toBe("Rolling: the last 5 seconds to 24 hours");
     expect(page).toContain(
-      "**Filter by Telemetry Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists).",
+      "**Filter by Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists).",
     );
     expect(page).toContain("Its criteria check **Security Event Count**.");
   });
@@ -2015,6 +2249,88 @@ describe("the Security Events page", () => {
       "The **Setup Guide** page, under **Connections**, has these snippets with your own host and key filled in.",
     );
   });
+
+  /*
+   * #10914: since #10633, a custom probe without host networking lists its
+   * host's addresses, given by PROBE_HOST_IP_ADDRESSES, beside its own each
+   * time it checks in, and Security Events knows its work by them. The page
+   * names the setting where it says what a probe is known by, says what
+   * happens until it is set, and links the Custom Probes section that says
+   * what a probe sends when it checks in.
+   */
+  it("says a probe without host networking is known by its host's addresses too, names the setting and links where it is set", () => {
+    const paragraph: string = page.split("\n").find((line: string): boolean => {
+      return line.includes("A probe is known by the address it checks in from");
+    })!;
+
+    expect(paragraph).toContain(
+      "A probe is known by the address it checks in from and the addresses on its own network interfaces, which it lists each time it checks in. A custom probe without host networking, such as a Kubernetes pod or a container on a Docker bridge network, is known by its host's addresses too, which `PROBE_HOST_IP_ADDRESSES` gives it: until it has them, its polling leaves from an address it is not known by and is reported as sweeps. See [What a probe sends when it checks in](/docs/probe/custom-probe#what-a-probe-sends-when-it-checks-in).",
+    );
+
+    // The probe reads the setting, and lists the host's addresses with its own each time it checks in.
+    const probeConfig: string = fs.readFileSync(
+      path.join(REPO_DIR, "packages/Probe/Config.ts"),
+      "utf8",
+    );
+    const alive: string = fs.readFileSync(
+      path.join(REPO_DIR, "packages/Probe/Jobs/Alive.ts"),
+      "utf8",
+    );
+
+    expect(probeConfig).toContain('process.env["PROBE_HOST_IP_ADDRESSES"]');
+    expect(alive).toContain(
+      "hostAddresses: ReadonlyArray<string> = PROBE_HOST_IP_ADDRESSES",
+    );
+
+    // The section it links is there, and says the same of the setting.
+    const customProbe: string = readPage("en", "probe/custom-probe");
+
+    expect(customProbe).toContain("## What a probe sends when it checks in");
+    expect(customProbe).toContain(
+      "| `probeInterfaceAddresses` | Once a minute | Keeps the addresses on the probe's network interfaces, and those `PROBE_HOST_IP_ADDRESSES` gives it.",
+    );
+  });
+});
+
+describe("the Security Events page, in every docs language (#10914)", () => {
+  const LANGUAGES: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
+    (language: string): boolean => {
+      return language !== "en";
+    },
+  );
+
+  // The English page's line that says what a probe is known by.
+  const line: number = englishPage(SECURITY_EVENTS)
+    .split("\n")
+    .findIndex((text: string): boolean => {
+      return text.includes("A probe is known by the address it checks in from");
+    });
+
+  it("is found on the English page", () => {
+    expect(line).toBeGreaterThan(0);
+    expect(LANGUAGES).toHaveLength(16);
+  });
+
+  it.each(LANGUAGES)(
+    "%s names PROBE_HOST_IP_ADDRESSES on the same line, and links the Custom Probes section by its own anchor",
+    (language: string) => {
+      const translated: string = readPage(language, SECURITY_EVENTS).split(
+        "\n",
+      )[line]!;
+      const anchor: string | null = anchorInLanguage(
+        language,
+        "probe/custom-probe",
+        "what-a-probe-sends-when-it-checks-in",
+      );
+
+      expect(anchor).not.toBeNull();
+      expect(anchor).not.toBe("what-a-probe-sends-when-it-checks-in");
+      expect(translated).toContain("`PROBE_HOST_IP_ADDRESSES`");
+      expect(translated).toContain(`(/docs/probe/custom-probe#${anchor!})`);
+      // Still the same paragraph: the probe's own traffic event it ends.
+      expect(translated).toContain("`oneuptime-probe-traffic`");
+    },
+  );
 });
 
 describe("the Threat Intelligence page", () => {
@@ -2082,13 +2398,14 @@ describe("the Threat Intelligence page", () => {
     expect(page_).toContain('title: "List", id: "list",');
     expect(page_).toContain('title: "TAXII Server", id: "taxii-server",');
     expect(page_).toContain('title: "Google SecOps", id: "google-secops",');
+    expect(page_).toContain('title: "CrowdSec", id: "crowdsec",');
     expect(page_).toContain(
       '{ title: TAXII_SIGN_IN_FIELD_TITLE, id: "sign-in",',
     );
     expect(page_).toContain('{ title: "On Match", id: "on-match" }, ]}');
     expect(TAXII_SIGN_IN_FIELD_TITLE).toBe("Sign-in");
     expect(page).toContain(
-      "Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection** or **Google SecOps**. The next step asks for that source alone: a list's **List URL**, a collection's **TAXII Server** and **Sign-in**, or the **Google SecOps Connection**. **On Match** comes last.",
+      "Click **Create Threat Intel Feed** and pick its **Source**: **List of indicators**, **TAXII collection**, **Google SecOps** or **CrowdSec decisions**. The next step asks for that source alone: a list's **List URL** and **Sign-in**, a collection's **TAXII Server** and **Sign-in**, the **Google SecOps Connection**, or CrowdSec's **Local API URL** and **Bouncer API Key**. **On Match** comes last.",
     );
 
     // The sources, in the form's order and words.
@@ -2098,7 +2415,12 @@ describe("the Threat Intelligence page", () => {
           return definition.title;
         },
       ),
-    ).toEqual(["List of indicators", "TAXII collection", "Google SecOps"]);
+    ).toEqual([
+      "List of indicators",
+      "TAXII collection",
+      "Google SecOps",
+      "CrowdSec decisions",
+    ]);
 
     // Every field a row names is one the form draws, by that title.
     for (const row of rows) {
@@ -2121,7 +2443,7 @@ describe("the Threat Intelligence page", () => {
       }),
     ).toEqual(["No sign-in", "Bearer token", "Username and password"]);
     expect(rowNamed(rows, "**Sign-in**")[1]).toBe(
-      "How OneUptime signs in: **No sign-in** for a public collection, **Bearer token** for a token the server's operator gave you, or **Username and password** for HTTP basic auth.",
+      "How OneUptime signs in: **No sign-in** for a public list or collection, **Bearer token** for a token a collection's operator gave you, or **Username and password** for HTTP basic auth.",
     );
   });
 
@@ -2155,8 +2477,13 @@ describe("the Threat Intelligence page", () => {
     expect(form).toContain(
       "pollIntervalInMinutes: THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,",
     );
+    expect(THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES).toBe(5);
+    // Picking CrowdSec moves a new feed's interval to its own default.
+    expect(form).toContain(
+      "const interval: number | null = getPollIntervalAfterSourceChange({",
+    );
     expect(rowNamed(rows, "**Poll Interval (Minutes)**")[1]).toBe(
-      `How often to read the source: 1 to 1440 minutes, 60 by default. A list is read every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES} minutes at most.`,
+      `How often to read the source: 1 to 1440 minutes, 60 by default and ${THREAT_INTEL_CROWDSEC_DEFAULT_POLL_INTERVAL_IN_MINUTES} for CrowdSec. A list is read every ${THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES} minutes at most.`,
     );
     expect(THREAT_INTEL_MINIMUM_CONFIDENCE_MIN).toBe(0);
     expect(THREAT_INTEL_MINIMUM_CONFIDENCE_MAX).toBe(100);
@@ -2198,7 +2525,7 @@ describe("the Threat Intelligence page", () => {
     );
   });
 
-  it("keeps tokens and passwords encrypted and unreadable, and replaces the whole sign-in on Update Credentials", () => {
+  it("keeps tokens, keys and passwords encrypted and unreadable, and replaces the whole sign-in on Update Credentials", () => {
     const feed: ThreatIntelFeed = new ThreatIntelFeed();
     const form: string = flat(source("threatIntel"));
 
@@ -2207,9 +2534,9 @@ describe("the Threat Intelligence page", () => {
       expect(feed.getColumnAccessControlFor(secret)?.read).toEqual([]);
     }
 
-    // The dialog asks the feed's Sign-in again, in the same words.
+    // The dialog asks the feed's Sign-in again, in the same words: a list's without a token (#11158).
     expect(form).toContain(
-      "radioButtonOptions: getTaxiiSignInChoices({ anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION, }),",
+      "radioButtonOptions: isListFeed(currentlyEditingItem) ? getListSignInChoices({ anonymousDescription: LIST_SIGN_IN_CLEAR_DESCRIPTION, }) : getTaxiiSignInChoices({ anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION, }),",
     );
 
     expect(form).toContain('title: "Update Credentials",');
@@ -2223,7 +2550,17 @@ describe("the Threat Intelligence page", () => {
       '} else if (mode === "anonymous") { update = { apiToken: null, basicAuthUsername: null, basicAuthPassword: null, };',
     );
     expect(page).toContain(
-      "A TAXII feed's tokens and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round.",
+      "A feed's tokens, keys and passwords are encrypted and never shown again after you save them. To change them, pick **Update Credentials** in the feed's row and choose **Bearer token**, **Username and password** or **No sign-in**, which clears what is stored: your choice replaces the feed's sign-in, so saving a token clears a stored password, and the other way round. A list offers no token. A CrowdSec feed's **Update Credentials** asks for a new **Bouncer API Key** alone, and its next poll reads every decision again.",
+    );
+
+    // A CrowdSec feed's dialog: its key alone, saved alone (#11521).
+    expect(form).toContain(
+      'if (isCrowdSecFeed(currentlyEditingItem)) { // A bouncer\'s new key: its next poll reads every decision again (ThreatIntelFeedService). update = data["apiToken"] ? { apiToken: data["apiToken"] } : null;',
+    );
+    expect(form).toContain('title: "Bouncer API Key",');
+    // A new key repoints a CrowdSec feed: its next poll is a full read.
+    expect(flat(source("feedService"))).toContain(
+      "readThreatIntelFeedType(feed.feedType) === ThreatIntelFeedType.CrowdSec",
     );
   });
 
@@ -2309,12 +2646,25 @@ describe("the Threat Intelligence page", () => {
     ).toMatchObject({
       values: [
         { type: ThreatIntelIndicatorType.Ipv4Address, value: "203.0.113.7" },
+        {
+          type: ThreatIntelIndicatorType.Ipv4Address,
+          value: "198.51.100.0/24",
+        },
         { type: ThreatIntelIndicatorType.DomainName, value: "evil.example" },
       ],
-      unsupported: 1,
+      ranges: 1,
+      broadRanges: 0,
+      unsupported: 0,
     });
     expect(page).toContain(
-      "Lines starting with `#`, `;` or `//` are comments, a port after an address or a domain is dropped, and an address range such as `198.51.100.0/24` is skipped.",
+      "Lines starting with `#`, `;` or `//` are comments, and a port after an address or a domain is dropped. An address range such as `198.51.100.0/24` is one indicator, which every address inside it matches: see [Address ranges](#address-ranges).",
+    );
+    expect(page).toContain(
+      "**Last Poll Summary** says how many were read and how many of them are address ranges, how many lines were skipped, and how many were left out.",
+    );
+    // What the page said while a list's range was skipped is gone.
+    expect(page).not.toContain(
+      "an address range such as `198.51.100.0/24` is skipped",
     );
     expect(page).toContain(
       `A value stays an active indicator for ${THREAT_INTEL_LIST_VALID_DAYS} days after the poll that last read it, and a value the list drops stops matching at the next poll.`,
@@ -2377,6 +2727,7 @@ describe("the Threat Intelligence page", () => {
       "[ipv4-addr:value != '198.51.100.7']",
       "[url:value LIKE 'http://evil%']",
       "[url:value MATCHES '^http://evil']",
+      "[ipv4-addr:value ISSUPERSET '198.51.100.0/24']",
       "[ipv4-addr:value = '198.51.100.7'] WITHIN 300 SECONDS",
       "[process:name = 'evil.exe']",
     ]) {
@@ -2395,6 +2746,181 @@ describe("the Threat Intelligence page", () => {
     );
   });
 
+  // #11518: a range is one indicator, every address inside it a match.
+  it("reads an address range as one indicator, in either way STIX writes one, kept one way", () => {
+    const ranges: string = section(page, "Address ranges");
+    const examples: Array<string> = codeBlocksOf(ranges)[0]!
+      .split(LINE_BREAK)
+      .filter((line: string): boolean => {
+        return line.trim().length > 0;
+      });
+
+    expect(
+      examples.map((example: string): unknown => {
+        return StixPatternParser.parse(example);
+      }),
+    ).toEqual([
+      [
+        {
+          type: ThreatIntelIndicatorType.Ipv4Address,
+          value: "198.51.100.0/24",
+        },
+      ],
+      [{ type: ThreatIntelIndicatorType.Ipv6Address, value: "2001:db8::/32" }],
+    ]);
+
+    for (const example of examples) {
+      const result: StixIndicatorParseResult = ingest({ pattern: example });
+
+      expect({
+        example,
+        outcome: result.outcome,
+        rows: result.rows.length,
+      }).toEqual({ example, outcome: "ingested", rows: 1 });
+    }
+
+    // Its first address and its length; a range of one address is that address.
+    expect(readIndicatorRange("198.51.100.77/24")?.value).toBe(
+      "198.51.100.0/24",
+    );
+    expect(readIndicatorRange("2001:DB8:0:0::/32")?.value).toBe(
+      "2001:db8::/32",
+    );
+    expect(readIndicatorRange("203.0.113.9/32")).toMatchObject({
+      kind: "address",
+      value: "203.0.113.9",
+    });
+    expect(ranges).toContain(
+      "so `198.51.100.77/24` is `198.51.100.0/24` and `2001:DB8:0:0::/32` is `2001:db8::/32`. A range of one address, such as `/32`, is that address.",
+    );
+
+    // An IPv4 address an event writes as IPv6 is looked up as the IPv4 address.
+    expect(
+      getIndicatorRangeCandidates("::ffff:198.51.100.9", { 4: [24], 6: [] }),
+    ).toEqual(["198.51.100.0/24"]);
+    expect(ranges).toContain(
+      "An IPv4 address an event writes as IPv6, such as `::ffff:198.51.100.9`, is the IPv4 address.",
+    );
+  });
+
+  it("skips a range wider than the floor, counts it, and never matches it", () => {
+    const ranges: string = section(page, "Address ranges");
+
+    expect(THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH).toBe(8);
+    expect(THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH).toBe(16);
+    expect(ranges).toContain(
+      `A range wider than \`/${THREAT_INTEL_IPV4_RANGE_MIN_PREFIX_LENGTH}\` for IPv4, or \`/${THREAT_INTEL_IPV6_RANGE_MIN_PREFIX_LENGTH}\` for IPv6, would match a great part of the internet: it is skipped, counted in **Last Poll Summary**, and never matched.`,
+    );
+
+    expect(
+      IndicatorListParser.parse(
+        "10.0.0.0/7\n10.0.0.0/8\n2000::/15\n2001::/16",
+        {
+          maxValues: 10,
+        },
+      ),
+    ).toMatchObject({ ranges: 2, broadRanges: 2, unsupported: 0 });
+    expect(
+      StixPatternParser.parse("[ipv4-addr:value ISSUBSET '10.0.0.0/7']"),
+    ).toBeNull();
+    // Never matched, even were one stored: no address is looked up in it.
+    expect(
+      getIndicatorRangeCandidates("10.1.2.3", { 4: [7, 8], 6: [] }),
+    ).toEqual(["10.0.0.0/8"]);
+  });
+
+  it("matches an address inside a range with the range's confidence, the narrower winning a tie", () => {
+    const ranges: string = section(page, "Address ranges");
+    const address: {
+      confidence: number;
+      indicatorType: string;
+      indicatorValue: string;
+    } = {
+      confidence: 80,
+      indicatorType: ThreatIntelIndicatorType.Ipv4Address,
+      indicatorValue: "198.51.100.7",
+    };
+    const narrow: typeof address = {
+      ...address,
+      indicatorValue: "198.51.100.0/24",
+    };
+    const wide: typeof address = {
+      ...address,
+      indicatorValue: "198.51.0.0/16",
+    };
+
+    expect(isBetterIndicatorMatch(address, narrow)).toBe(true);
+    expect(isBetterIndicatorMatch(narrow, wide)).toBe(true);
+    expect(isBetterIndicatorMatch(wide, narrow)).toBe(false);
+    // The most confident first, whatever its width.
+    expect(isBetterIndicatorMatch({ ...wide, confidence: 90 }, address)).toBe(
+      true,
+    );
+    expect(ranges).toContain(
+      "the most confident wins, and of two as confident the narrower: the address itself before a range, a `/24` before the `/16` around it.",
+    );
+    expect(ranges).toContain(
+      "Every address inside the range matches it, with the range's own confidence, for exactly as long as the range is active",
+    );
+  });
+
+  // #11521: a CrowdSec feed reads the decision stream, as a bouncer.
+  it("reads CrowdSec's decisions through the decision stream, as one of its bouncers", () => {
+    const crowdSec: string = section(page, "How CrowdSec's decisions are read");
+    const full: URL = new URL(
+      getCrowdSecDecisionStreamUrl({
+        lapiUrl: "http://127.0.0.1:8080",
+        startup: true,
+      }),
+    );
+
+    expect(full.pathname).toBe(CROWDSEC_DECISION_STREAM_PATH);
+    expect(crowdSec).toContain(`\`GET ${CROWDSEC_DECISION_STREAM_PATH}\``);
+    expect(THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS).toBe(24);
+    expect(crowdSec).toContain(
+      `every decision in force on its first poll and once every ${THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS} hours, and what changed since the last poll in between.`,
+    );
+    expect(flat(source("crowdSecSource"))).toContain(
+      "THREAT_INTEL_CROWDSEC_FULL_READ_INTERVAL_IN_HOURS",
+    );
+
+    // OneUptime's own bans are never read back.
+    expect(full.searchParams.get("scenarios_not_containing")).toBe(
+      `${CROWDSEC_ONEUPTIME_SCENARIO.split("/")[0]}/`,
+    );
+    expect(isOneUptimeDecision({ scenario: CROWDSEC_ONEUPTIME_SCENARIO })).toBe(
+      true,
+    );
+    expect(crowdSec).toContain(
+      "but OneUptime's own bans ([Block addresses with CrowdSec](/docs/integrations/crowdsec#block-addresses-with-crowdsec)): a block never comes back as intel.",
+    );
+  });
+
+  it("names a CrowdSec decision's indicator as the feed writes it, and its fields as the form draws them", () => {
+    const rows: Array<Array<string>> = rowsOf(page, "Subscribe a feed");
+
+    expect(getCrowdSecDecisionIndicatorId("<id>")).toBe(
+      "crowdsec-decision:<id>",
+    );
+    expect(
+      rowNamed(
+        rowsOf(page, "Tagged as events arrive"),
+        "`threat.indicator_id`",
+      )[1],
+    ).toBe(
+      "The STIX indicator's id, `list` or `google-secops` for those sources, or `crowdsec-decision:<id>` for a CrowdSec decision",
+    );
+    expect(rowNamed(rows, "**Bouncer API Key**")[1]).toContain(
+      `\`${THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND}\``,
+    );
+    expect(flat(source("threatIntel"))).toContain(
+      'title: "Local API URL", stepId: "crowdsec",',
+    );
+    expect(flat(source("threatIntel"))).toContain(
+      'title: "Bouncer API Key", stepId: "crowdsec",',
+    );
+  });
+
   it("stores values in lowercase", () => {
     expect(
       StixPatternParser.parse("[domain-name:value = 'Evil.EXAMPLE']"),
@@ -2407,7 +2933,7 @@ describe("the Threat Intelligence page", () => {
       ],
     ).toBe("evil.example");
     expect(flat(source("indicatorService"))).toContain(
-      ") AS i ON lowerUTF8(matchedObservable) = i.indicatorValue",
+      ') AS i ON ${canonicalObservableSql("matchedObservable")} = i.indicatorValue',
     );
     expect(page).toContain(
       "- Values are stored in lowercase and matched whatever their case.",
@@ -2439,9 +2965,19 @@ describe("the Threat Intelligence page", () => {
 
   it("shows an indicator's Status as Active, Expired or Revoked, as the table draws it", () => {
     const form: string = source("threatIntel");
+    /*
+     * The pills' texts as English draws them: Expired is the meaning key
+     * "Expired (threat indicator)" (Common/Types/MeaningKeys).
+     */
+    const drawn: Array<string> = Array.from(
+      form.matchAll(/text="([^"]+)"/g),
+      (match: RegExpMatchArray): string => {
+        return withMeaningKeyAsItsWord(match[1] as string);
+      },
+    );
 
     for (const status of ["Revoked", "Expired", "Active"]) {
-      expect(form).toContain(`text="${status}"`);
+      expect(drawn).toContain(status);
     }
 
     expect(page).toContain(
@@ -2470,10 +3006,10 @@ describe("the Threat Intelligence page", () => {
       `Always \`"${ENRICHMENT_MATCHED_VALUE}"\` on a tagged event`,
     );
     expect(source("enricher")).toContain(
-      "if (!best || indicator.confidence > best.confidence) {",
+      "if (!best || isBetterIndicatorMatch(indicator, best)) {",
     );
     expect(page).toContain(
-      "When several indicators match one event, the one with the highest confidence fills in these values.",
+      "When several indicators match one event, the one with the highest confidence fills in these values, and of two as confident the narrower.",
     );
   });
 
@@ -2673,6 +3209,142 @@ describe("the Threat Intelligence page", () => {
 
     expect(page).toContain(
       "Read **Last Poll Summary**. No objects fetched: the collection is empty or publishes no indicators. Unsupported patterns: the provider uses pattern features this page lists as skipped. Below minimum confidence: lower **Minimum Confidence**. Already inactive: the provider sent indicators that were already revoked or expired.",
+    );
+  });
+});
+
+/*
+ * HOW FAR BACK SECURITY EVENTS GO (#10432): what the Security Events page's
+ * Retention and billing section says rules, Run on Past Events and hunts
+ * do when they read further back than the project keeps its events - held
+ * to the code that does it, run on the page's own example: a 30-day First
+ * seen rule, 15 days kept.
+ */
+describe("the Security Events page: how far back security events go", () => {
+  const page: string = englishPage(SECURITY_EVENTS);
+  const DAY: number = SECONDS_IN_A_DAY;
+  const FIRST_SEEN_30_DAYS: string = `title: AWS activity in a new region
+correlation:
+  type: new_value
+  rules: [call]
+  group-by: [targetHost]
+  timespan: 30d
+  condition:
+    field: awsRegion
+---
+title: Call
+name: call
+detection:
+  selection:
+    productName: AWS CloudTrail
+  condition: selection`;
+
+  it("keeps 15 days unless the project changes it", () => {
+    expect(HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS).toBe(15);
+    expect(page).toContain(
+      "OneUptime keeps 15 days unless you change it, because retention sets what your telemetry costs and how long personal data in events, such as addresses and user names, is kept.",
+    );
+  });
+
+  it("a First seen rule tells a value is new by the days kept, and its alerts say how many", () => {
+    // The matcher's sentence, worded by the history kept: 15 of the 30 days.
+    expect(source("correlationMatcher")).toContain(
+      "summary: `First ${fields} in ${span}:",
+    );
+    expect(
+      describeSigmaTimespan(
+        getKeptLookbackInSeconds({
+          lookbackInSeconds: 30 * DAY,
+          retentionInDays: 15,
+        }),
+      ),
+    ).toBe("15 days");
+    expect(page).toContain(
+      "with a 30-day timespan and 15 days kept, its alerts and cases say `First awsRegion in 15 days`, and a value last seen 20 days ago reads as new.",
+    );
+  });
+
+  it("its row reads Needs attention, and View Error says what to change", () => {
+    const notice: string | null = describeDetectionRetentionNotice({
+      definition: SigmaRuleSetParser.parse(FIRST_SEEN_30_DAYS),
+      retentionInDays: 15,
+    });
+
+    expect(isDetectionRunNotice(notice)).toBe(true);
+    expect(notice).toContain("or shorten the rule's timespan to 15 days.");
+    expect(DETECTION_RULE_NEEDS_ATTENTION.text).toBe("Needs attention");
+    expect(
+      fs.readFileSync(
+        path.join(
+          REPO_DIR,
+          DASHBOARD,
+          "Components/SecurityEvents/SecurityDetectionErrorModal.tsx",
+        ),
+        "utf8",
+      ),
+    ).toContain('title: "View Error",');
+    expect(page).toContain(
+      "Its row reads **Needs attention**, and **View Error** says what to change.",
+    );
+  });
+
+  it("the rule form and the Rule Library say so before a rule is saved or added", () => {
+    expect(source("detectionRules")).toContain(
+      "<DetectionRuleRetentionWarning shape={shape} />",
+    );
+    expect(source("ruleLibraryPanel")).toContain(
+      "<DetectionRuleRetentionWarning shape={view.shape} />",
+    );
+    expect(page).toContain(
+      "The rule form and a rule's details in the Rule Library say so before it is saved or added.",
+    );
+  });
+
+  it("Run on Past Events reads the whole period's kept events, and says how far back they go", () => {
+    expect(RETROHUNT_KEPT).toBe(
+      "Security events are kept for {{retention}}, so this looked back {{retention}}.",
+    );
+    // Every read is of kept events, from the period's own start: a late arrival from before is read.
+    expect(flat(source("retrohunt"))).toContain("keptAt: endTime,");
+    expect(flat(source("retrohunt"))).toContain(
+      "const startTime: Date = OneUptimeDate.addRemoveHours( endTime, -request.periodInHours, );",
+    );
+    expect(source("retrohuntPanel")).toContain("getRetrohuntKeptLines(result)");
+    expect(page).toContain(
+      "**Run on Past Events** over a period that starts before the kept events says that security events are kept for 15 days, so it looked back 15 days, and what it did not find is said of those days only. An event that happened earlier but arrived late is still kept, and still read.",
+    );
+  });
+
+  it("a hunt's Time Range longer than events are kept finds nothing older, and its form says so", () => {
+    expect(SEARCH_OVER_FIELD_TITLE).toBe("Time Range");
+    expect(HUNT_RANGE_PAST_RETENTION).toBe(
+      "Security events are kept for {{retention}}: this range finds nothing older.",
+    );
+    expect(source("huntFormFields")).toContain(
+      "getFooterElement: renderHuntRangeRetentionWarning,",
+    );
+    // A month's range is longer than the 15 days kept.
+    expect(
+      getSecurityHuntTimeRangeLengthInMinutes(TimeRange.PAST_ONE_MONTH)! * 60,
+    ).toBeGreaterThan(15 * DAY);
+    expect(page).toContain(
+      "- A hunt whose **Time Range** is longer than events are kept finds nothing older, and its form says so.",
+    );
+  });
+
+  it("Data Retention lists the enabled rules that look back further, with Change Retention under a rule", () => {
+    expect(source("telemetrySettings")).toContain(
+      '<RulesPastRetentionNotice className="mb-5" />',
+    );
+    expect(CHANGE_RETENTION).toBe("Change Retention");
+    expect(page).toContain(
+      "**Project Settings → Telemetry & APM → Data Retention** lists the enabled rules that look back further than its **Default Retention (Days)**. To cover them, keep events longer, with **Change Retention** under a rule, or shorten a rule's timespan to what is kept.",
+    );
+  });
+
+  it("a new retention applies to events that arrive from then on", () => {
+    expect(page).toContain(
+      "A new retention applies to events that arrive from then on, so rules see further back as those events age.",
     );
   });
 });

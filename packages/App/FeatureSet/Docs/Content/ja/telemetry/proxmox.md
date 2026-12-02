@@ -48,7 +48,7 @@ flowchart TB
 
 ### エージェントを実行する場所
 
-エージェントはネットワーク経由で Proxmox VE API にクエリするため、クラスターのノード上に置く必要はなく、置くべきでもありません。ノードの障害を生き延びるマシン (別のハードウェア上の小さな監視用 VM、管理ホスト) で実行するか、`PVE_HOST` を 1 つのノードのアドレスではなく仮想 IP やラウンドロビン DNS の名前に向けてください。エージェントの API の接続先がちょうど停止したノードだと、監視もそれとともに止まります。`PVE_NODES` は違います。各ノードをそれぞれ自身のアドレスで列挙し、仮想 IP は決して使いません ([エージェントが収集するもの](#エージェントが収集するもの) を参照)。唯一の例外は任意の journald のログパイプラインで、これは Proxmox VE ノード上で実行する必要があります ([Proxmox のサービスログを送信する](#任意-proxmox-のサービスログを送信する) を参照)。
+エージェントはネットワーク経由で Proxmox VE API にクエリするため、クラスターのノード上に置く必要はなく、置くべきでもありません。ノードの障害を生き延びるマシン (別のハードウェア上の小さな監視用 VM、管理ホスト、または Proxmox HA が別のノードで再起動する VM) で実行してください。エージェントはクラスターを `PVE_HOST` から読み取り、そのノードが停止したときは `PVE_NODES` の次のノードから読み取るため、仮想 IP は不要です ([ノードが停止したとき](#ノードが停止したとき) を参照)。`PVE_NODES` は各ノードをそれぞれ自身のアドレスで列挙し、仮想 IP は決して使いません ([エージェントが収集するもの](#エージェントが収集するもの) を参照)。唯一の例外は任意の journald のログパイプラインで、これは Proxmox VE ノード上で実行する必要があります ([Proxmox のサービスログを送信する](#任意-proxmox-のサービスログを送信する) を参照)。
 
 ## エージェントをインストールする
 
@@ -105,13 +105,17 @@ curl -fsSLO https://oneuptime.com/install/proxmox-agent/otel-collector-config.ya
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES` は各ノードをそれぞれ自身のアドレスで角かっこ内に列挙し、`COMPOSE_PROFILES=pve-exporter` により、同梱のエクスポーターも起動します。エージェントを起動します:
@@ -134,7 +138,7 @@ docker compose ps
 docker logs -f oneuptime-proxmox-agent
 ```
 
-`docker compose ps` には、Collector (`oneuptime-proxmox-agent`)、同梱のエクスポーター (`oneuptime-pve-exporter`。独自のものを使う場合を除く)、AI エージェント (`oneuptime-proxmox-ai-agent`) が表示されます。Collector が起動すると、そのログに次の行が表示されるはずです:
+`docker compose ps` には、Collector (`oneuptime-proxmox-agent`)、ノードのフェイルオーバー (`oneuptime-pve-api-failover`)、同梱のエクスポーター (`oneuptime-pve-exporter`。独自のものを使う場合を除く)、AI エージェント (`oneuptime-proxmox-ai-agent`) が表示されます。Collector が起動すると、そのログに次の行が表示されるはずです:
 
 ```text
 Everything is ready. Begin running and processing data.
@@ -152,19 +156,23 @@ Everything is ready. Begin running and processing data.
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。インスタンスが HTTP のみの場合は、`http://` とそのポートを使います。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成した取り込みキー。 |
 | `PROXMOX_CLUSTER_NAME` | はい | OneUptime でのクラスターの名前で、すべてのメトリクスに `proxmox.cluster.name` リソース属性として付与されます。変えないでください。あとで変更すると別のクラスターとして登録されます。既定は `proxmox-cluster` です。 |
-| `PVE_HOST` | はい | エクスポーターがクラスターを読み取り、AI エージェントがクエリする Proxmox VE API のホスト。任意のノード、またはノード間で切り替わる仮想 IP です。`192.168.1.10` など。 |
-| `PVE_NODES` | クラスターの場合 | 各ノード自身の API アドレスを、角かっこ内にカンマ区切りで指定します。`[192.168.1.10,192.168.1.11,192.168.1.12]` など。エクスポーターはブート時起動、レプリケーション、サブスクリプションを問い合わせたノードについてしか読み取らないため、各ノードに順番に問い合わせます。既定は `PVE_HOST` のみで、単一ノードならこれで十分です。 |
+| `PVE_HOST` | はい | エクスポーターがクラスターを読み取り、AI エージェントがクエリする Proxmox VE API を持つノード。`192.168.1.10` など。その API が応答しない間は、どちらも `PVE_NODES` 内で応答する次のノードを使います。 |
+| `PVE_NODES` | クラスターの場合 | 各ノード自身の API アドレスを、角かっこ内にカンマ区切りで指定します。`[192.168.1.10,192.168.1.11,192.168.1.12]` など。エクスポーターはブート時起動、レプリケーション、サブスクリプションを問い合わせたノードについてしか読み取らないため、各ノードに順番に問い合わせます。また、`PVE_HOST` が停止したときは、エージェントはこの中の次のノードからクラスターを読み取ります。既定は `PVE_HOST` のみで、単一ノードならこれで十分です。 |
 | `PVE_EXPORTER_URL` | いいえ | prometheus-pve-exporter のアドレス (`host:port` の形式、スキームなし)。既定は同梱のエクスポーター `pve-exporter:9221` です。 |
 | `PVE_API_TOKEN_ID` | 同梱のエクスポーターまたは AI エージェント | Proxmox API トークンの完全な ID。`monitoring@pam!oneuptime` など。AI エージェントは、専用のトークン (`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`) がない限り、これで API を読み取ります。 |
 | `PVE_API_TOKEN_SECRET` | 同梱のエクスポーターまたは AI エージェント | Proxmox API トークンのシークレット。 |
 | `PVE_VERIFY_SSL` | いいえ | Proxmox API の TLS 証明書を検証します (エクスポーターと AI エージェント)。Proxmox は自己署名証明書を同梱しているため、既定は `false` です。 |
 | `COMPOSE_PROFILES` | いいえ | 同梱のエクスポーターのコンテナを起動するには `pve-exporter` に設定します。 |
+| `PROXMOX_AGENT_CONTAINER_NAME` | いいえ | Collector のコンテナ名。既定は `oneuptime-proxmox-agent` です。同じマシン上で別のクラスターのエージェントには専用の名前が必要です ([複数のクラスターを監視する](#複数のクラスターを監視する) を参照)。設定しない場合、インストールスクリプトは新しいエージェントのコンテナにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します。 |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | いいえ | API フェイルオーバーのサイドカーのコンテナ名。既定は `oneuptime-pve-api-failover` で、別のエージェントでは `oneuptime-pve-api-failover-cluster2` のように Collector の名前と並ぶ名前になります。 |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | いいえ | 同梱のエクスポーターのコンテナ名。既定は `oneuptime-pve-exporter` で、別のエージェントでは `oneuptime-pve-exporter-cluster2` のように Collector の名前と並ぶ名前になります。 |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナ名。既定は `oneuptime-proxmox-ai-agent` で、別のエージェントでは `oneuptime-proxmox-ai-agent-cluster2` のように Collector の名前と並ぶ名前になります。 |
 
 ## エージェントが収集するもの
 
-Collector は 30 秒ごとにエクスポーターをスクレイプします。クラスターのコレクターは `PVE_HOST` で 1 回、ノードのコレクターは `PVE_NODES` の各ノードで 1 回ずつです。クラスターのコレクター (既定で有効な `backup-info` を含む) には、どのノードもクラスター全体について応答します。ノードのコレクター (ブート時起動の `config` と `replication`) は、エクスポーターが問い合わせたノードしか読み取りません。そのため、`PVE_NODES` にないノードからは、**Guest Down** が必要とするゲストのブート時起動フラグも、レプリケーションジョブも送られません。すべての系列には、リソースを示す `id` ラベルが付いています: `node/<name>`、`qemu/<vmid>`、`lxc/<vmid>`、`storage/<node>/<storage>`。
+Collector は 30 秒ごとにエクスポーターをスクレイプします。クラスターのコレクターは `PVE_HOST` (または `PVE_HOST` の停止中にクラスターを読み取るノード) で 1 回、ノードのコレクターは `PVE_NODES` の各ノードで 1 回ずつです。クラスターのコレクター (既定で有効な `backup-info` を含む) には、どのノードもクラスター全体について応答します。ノードのコレクター (ブート時起動の `config` と `replication`) は、エクスポーターが問い合わせたノードしか読み取りません。そのため、`PVE_NODES` にないノードからは、**Guest Down** が必要とするゲストのブート時起動フラグも、レプリケーションジョブも送られません。すべての系列には、リソースを示す `id` ラベルが付いています: `node/<name>`、`qemu/<vmid>`、`lxc/<vmid>`、`storage/<node>/<storage>`。
 
 | カテゴリ | メトリクス |
 | --- | --- |
@@ -186,6 +194,12 @@ Collector は 30 秒ごとにエクスポーターをスクレイプします。
 | `pve.id` | `id` の最初の `/` より後ろのすべて (`pve1`、`100`、`pve1/local`) | `100` |
 
 元の `id` ラベルはそのまま残ります。
+
+## ノードが停止したとき
+
+エージェントは 1 つのノードの API を通じてクラスター全体を読み取ります。`PVE_HOST` が応答している間は、その API です。15 秒ごとに `oneuptime-pve-api-failover` コンテナがそのノードを確認し、その API が応答しなくなると、Collector は `PVE_HOST` が再び応答するまで、`PVE_NODES` 内で応答する次のノードからクラスターを読み取ります。`.env` に API トークンがある場合は、応答はしてもクラスターのクォーラムを持つ部分から切り離されたノードも飛ばします。そのノードから見ると、ほかのすべてのノードが停止していると報告されてしまうためです。[AI エージェント](#ai-エージェント) も、呼び出しのたびに同じことを行います。そのため、ノードに障害が起きると、そのノードについて **Node Offline** が発火し、クラスターの残りは報告を続けます。仮想 IP を設定する必要はありません。`docker logs oneuptime-pve-api-failover` で、どのノードからクラスターを読み取っているかと、その理由がわかります。
+
+カバーできないのは、エージェントが動いているマシンです。そのマシンが停止すると、クラスター全体が沈黙し、**Cluster Stopped Reporting** が発火します。エージェントはクラスターの外で実行するか、Proxmox HA が別のノードで再起動する VM (`ha-manager add vm:<vmid>`、共有ストレージ上) で実行してください。また、エージェントはクラスターごとに 1 つだけ実行してください。各エージェントがクラスター全体を読み取るため、2 つ目のエージェントがあると、すべてのリソースが二重に報告されます。
 
 ## Proxmox VE の通知を送信する
 
@@ -248,7 +262,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 標準の `otel/opentelemetry-collector-contrib` イメージは `FROM scratch` でビルドされています。journald レシーバーが実行する `journalctl` が含まれておらず、ジャーナルを読み取れないユーザーとして実行されます。次のラッパーをビルドし、`docker-compose.yml` の `image:` をそれに向けてください:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -330,6 +344,18 @@ OneUptime の取り込みが停止したあとは、新たに沈黙したノー�
 
 バックアップの結果、フェンシングされたノード、失敗したレプリケーションは、それでも OneUptime に届けられます。[Proxmox VE の通知を送信](#proxmox-ve-の通知を送信する) してください。ネイティブプッシュでも動作します。
 
+## 複数のクラスターを監視する
+
+1 つのエージェントが読み取るのは 1 つのクラスターです。同じマシンから複数を監視するには、2 つのコンテナが同じ名前を持つことはできないため、それぞれを専用の `.env` と専用のコンテナ名を持つ専用のフォルダーにインストールします:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+スクリプトは、フォルダーにちなんでエージェントのコンテナに `oneuptime-proxmox-agent-cluster2`、`oneuptime-pve-api-failover-cluster2`、`oneuptime-pve-exporter-cluster2`、`oneuptime-proxmox-ai-agent-cluster2` という名前を付けます。自分で選ぶには、スクリプトの実行時に `PROXMOX_AGENT_CONTAINER_NAME` と、上の表にあるほかの変数を設定します。スクリプトはその名前をそのエージェントの `.env` に保存するため、エージェントをアップグレードするためにスクリプトを再実行しても名前は維持されます。また、`container_name` を以前 `docker-compose.yml` で編集したエージェントも、その名前を維持します。フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、別の場所ですでにエージェントを実行しているフォルダーと同じ名前のフォルダーはスクリプトが拒否します。Docker Compose の場合は、代わりに各エージェントの `.env` で名前を設定します。
+
+systemd ユニットは `/opt/oneuptime-proxmox-agent` を前提としています。別のフォルダーの場合は、`oneuptime-proxmox-agent-cluster2.service` のような別の名前で保存し、その `WorkingDirectory` を変更します。フォルダーは `-d` で診断スクリプトに渡します。
+
 ## systemd サービスとして実行する
 
 マシンの起動時にエージェントを起動し、失敗したときに再起動するには、その systemd ユニットをインストールします。インストールスクリプトが配置する `/opt/oneuptime-proxmox-agent` にエージェントがあることを前提としています:
@@ -344,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 エージェントは、そのファイルが固定している Collector のバージョンを **エージェントバージョン** として報告します。それがこの OneUptime のリリースが固定しているバージョンより古い場合、クラスターの **概要** でその横に警告マークが表示されます。マークを選択すると、これらのコマンドが表示されます。ファイルがバージョンを報告するようになる前にインストールしたエージェントは、この方法でアップグレードするまでバージョンが表示されません。
 
-Collector のイメージは `docker-compose.yml` で固定され、その設定はその横にあるファイルなので、プルするだけではエージェントは新しくなりません。`install.sh` を再実行してください。既存の `.env` のすべての値を再利用し (何も尋ねられません)、`docker-compose.yml` と `otel-collector-config.yaml` を更新し (編集したファイルは `<file>.bak.<timestamp>` として残ります)、イメージをプルしてエージェントを作り直すため、Collector は新しい設定を読み込みます。`PVE_NODES` より前の `.env` は引き続き `PVE_HOST` だけを読み取り、スクリプトが追加すべきノードを示します。
+Collector のイメージは `docker-compose.yml` で固定され、その設定はその横にあるファイルなので、プルするだけではエージェントは新しくなりません。`install.sh` を再実行してください。既存の `.env` のすべての値を再利用し (何も尋ねられません)、`docker-compose.yml` と `otel-collector-config.yaml` を更新し (編集したファイルは `<file>.bak.<timestamp>` として残ります)、イメージをプルしてエージェントを作り直すため、Collector は新しい設定を読み込みます。`PVE_NODES` より前の `.env` は引き続き `PVE_HOST` だけを読み取り、スクリプトが追加すべきノードを示します。`/opt/oneuptime-proxmox-agent` の外にインストールしたエージェントには、`INSTALL_DIR=<folder> bash install.sh` のようにそのフォルダーを指定する必要があり、コンテナ名はそのまま維持されます。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh
@@ -402,6 +428,10 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-p
 
 :::details エクスポーターが 401 または 595 エラーを返す
 API トークンが誤っているか、権限が不足しています。トークン ID の形式 (`user@realm!tokenname`)、シークレット、そしてトークンとそのユーザーの両方について、パス `/` に **PVEAuditor** ロールがあることを確認してください。API の応答はエクスポーター自身のログに表示されます: `docker logs oneuptime-pve-exporter`。
+:::
+
+:::details クラスターに「API を読み取れません」と表示される
+エージェントは実行中ですが、15 分以上 Proxmox VE API からクラスターを読み取っていないため、クラスターには **接続済み** ではなく **API を読み取れません** と表示されます。原因は、読み取り元のノードが停止して `PVE_NODES` のほかのノードも応答しない、API トークンが取り消されたか **PVEAuditor** ロールを失った、またはエージェントのマシンがどのノードのポート `8006` にも到達できない、のいずれかです。各ページには最後に読み取った内容が残ります。上の診断スクリプトはこれらをそれぞれ確認し、`docker logs oneuptime-pve-api-failover` はエージェントがどのノードから読み取っているか、ほかのノードを飛ばした理由を示します。
 :::
 
 :::details ノードのメトリクスだけでゲストのメトリクスがない

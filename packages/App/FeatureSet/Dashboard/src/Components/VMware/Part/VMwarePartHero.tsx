@@ -10,10 +10,12 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import ResourcePartHero from "../../ResourcePart/ResourcePartHero";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import {
+  ResourcePartAttention,
   ResourcePartChip,
   ResourcePartStatus,
 } from "../../ResourcePart/ResourcePartTypes";
 import {
+  VMwareHealthRulesInput,
   findVMwareDatacenter,
   getVMwareClusterStatus,
   getVMwareDatastoreStatus,
@@ -27,10 +29,12 @@ import {
 } from "../../../Pages/VMware/Utils/VMwareHealth";
 import { VMwareHostVirtualMachineSummary } from "../../../Pages/VMware/Utils/VMwareHostData";
 import { isVMwareRootResourcePool } from "../../../Pages/VMware/Utils/VMwarePartFacts";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
 import {
   formatBytes,
   formatMhz,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * The top of a vCenter part's page - an ESXi host, a virtual machine, a
@@ -78,6 +82,11 @@ export interface ComponentProps {
    */
   showLastReport?: boolean | undefined;
   now: Date;
+  /*
+   * What its Needs attention card lists (getVMwarePartAttention), which a
+   * status that says something is wrong opens.
+   */
+  attention?: ResourcePartAttention | undefined;
 }
 
 const NOT_IN_INVENTORY: ResourcePartStatus = {
@@ -132,6 +141,8 @@ export function getVMwarePartHeroStatus(data: {
   datacenters: Array<VMwareResource>;
   hosts: Array<VMwareResource>;
   now: Date;
+  // The project's health rules (VMware > Settings > Health Rules).
+  rules?: VMwareHealthRulesInput | undefined;
 }): ResourcePartStatus | undefined {
   const row: VMwareResource | null = data.row;
   if (data.isRowRead === false) {
@@ -146,6 +157,7 @@ export function getVMwarePartHeroStatus(data: {
         host: row,
         datacenter: findVMwareDatacenter(data.datacenters, row.datacenterName),
         now: data.now,
+        rules: data.rules,
       });
     case VMwareResourceKind.VirtualMachine: {
       const status: ResourcePartStatus = getVMwareVirtualMachineStatus({
@@ -153,6 +165,7 @@ export function getVMwarePartHeroStatus(data: {
         now: data.now,
         hosts: data.hosts,
         datacenters: data.datacenters,
+        rules: data.rules,
       });
       return {
         ...status,
@@ -162,7 +175,11 @@ export function getVMwarePartHeroStatus(data: {
       };
     }
     case VMwareResourceKind.Datastore:
-      return getVMwareDatastoreStatus({ datastore: row, now: data.now });
+      return getVMwareDatastoreStatus({
+        datastore: row,
+        now: data.now,
+        rules: data.rules,
+      });
     default:
       return getVMwareClusterStatus({
         cluster: row,
@@ -177,6 +194,7 @@ const VMwarePartHero: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -466,10 +484,12 @@ const VMwarePartHero: FunctionComponent<ComponentProps> = (
         datacenters: props.datacenters,
         hosts: props.hosts,
         now: props.now,
+        rules,
       })}
       location={location}
       lastReportAt={lastReportAt}
       chips={chips}
+      attention={props.attention}
     />
   );
 };

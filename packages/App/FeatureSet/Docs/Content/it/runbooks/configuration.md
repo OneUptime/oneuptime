@@ -58,6 +58,7 @@ Non esiste più il flag d'ambiente `RUNBOOK_BASH_ENABLED`. Il funzionamento di q
 | Output per passaggio | **50 KB**. L'output più lungo viene troncato con un marcatore. | Ogni passaggio automatico |
 | Execution timeout | **30 secondi** per impostazione predefinita | Passaggi JavaScript, Bash, SSH e kubectl |
 | Request timeout | **30 secondi** per impostazione predefinita | Passaggi di richiesta HTTP |
+| Risposta per richiesta | **10 MB**. Una risposta più grande non viene letta e fa fallire il passaggio. | Passaggi di richiesta HTTP |
 | Claim timeout | **2 minuti** per impostazione predefinita: quanto il Worker attende che il Runner scelto prenda in carico il lavoro prima di farlo fallire | Passaggi JavaScript, Bash, SSH e kubectl |
 | Intervallo dei timeout | **Da 1 secondo a 1 ora** | Ogni timeout |
 | Attesa di una persona | Nessun limite | Passaggi Manual e approvazioni |
@@ -86,7 +87,7 @@ Per come si combinano ruoli e autorizzazioni granulari, vedi [Utenti, team e aut
 
 ## Coda e worker
 
-Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Worker esegue fino a 25 esecuzioni alla volta; il numero è fissato nel codice, non da una variabile d'ambiente.
+Le esecuzioni dei runbook girano sulla coda BullMQ `Runbook`. Ogni processo Worker esegue fino a 25 esecuzioni contemporaneamente per impostazione predefinita; imposta `RUNBOOK_CONCURRENCY` per aumentare o diminuire il limite.
 
 Quando un passaggio manuale viene spuntato tramite l'API, l'esecuzione viene rimessa in coda per proseguire dal passaggio successivo. Attende come `Scheduled` finché un Worker non la riprende, e un'esecuzione in coda non fallisce mai per l'attesa.
 

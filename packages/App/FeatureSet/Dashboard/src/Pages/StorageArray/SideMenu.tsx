@@ -24,6 +24,19 @@ const StorageArraySideMenu: FunctionComponent = (): ReactElement => {
           },
           icon: IconProp.List,
         },
+        /*
+         * The management servers a probe reads arrays from - a Unisphere
+         * for PowerMax adds every array it manages (#11004).
+         */
+        {
+          link: {
+            title: "Connections",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.STORAGE_ARRAYS_CONNECTIONS] as Route,
+            ),
+          },
+          icon: IconProp.Link,
+        },
         {
           link: {
             title: "Documentation",
@@ -56,6 +69,21 @@ const StorageArraySideMenu: FunctionComponent = (): ReactElement => {
             ),
           },
           icon: IconProp.Tag,
+        },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Rule Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.STORAGE_ARRAYS_SETTINGS_RULES_AUDIT_LOGS
+              ] as Route,
+            ),
+          },
+          icon: IconProp.List,
         },
       ],
     },

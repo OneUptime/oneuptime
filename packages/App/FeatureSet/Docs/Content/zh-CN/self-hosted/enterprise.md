@@ -3,7 +3,7 @@
 OneUptime 由同一个仓库构建，以两个版本交付：
 
 - **Community Edition**：完整的监控、事件和可观测性平台，包括 SAML 和 OpenID Connect 单点登录，基于 Apache 2.0 许可证开源，可以免费自托管，规模不限。
-- **Enterprise Edition**：Community Edition 加上仓库 [`ee/`](https://github.com/OneUptime/oneuptime/tree/master/ee) 目录中的企业模块。这些模块增加了 SCIM 预配，以及治理和实例管理功能。它们依据 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE) 授权，在生产环境中使用需要与你的用户数相符的 Enterprise 许可证。
+- **Enterprise Edition**：Community Edition 加上仓库 [`ee/`](https://github.com/OneUptime/oneuptime/tree/main/ee) 目录中的企业模块。这些模块增加了 SCIM 预配，以及治理和实例管理功能。它们依据 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE) 授权，在生产环境中使用需要与你的用户数相符的 Enterprise 许可证。
 
 两个版本是各自独立的容器镜像。Community 镜像不包含来自 `ee/` 的任何代码。OneUptime Cloud 运行的是 Enterprise Edition，在云端由你的套餐决定你能获得其中哪些功能。
 
@@ -19,7 +19,7 @@ flowchart TB
 ```
 
 > [!NOTE]
-> **每个版本都有单点登录。** 项目和状态页的 SAML 与 OIDC 登录、全局 SSO 以及“Require SSO for login”都属于 Community Edition，任何许可证状态都不会将其关闭。
+> **每个版本都有单点登录。** 项目和状态页的 SAML 与 OIDC 登录、全局 SSO 以及“Require SSO to sign in”都属于 Community Edition，任何许可证状态都不会将其关闭。
 
 本页介绍每个版本包含的内容、如何运行 Enterprise Edition、许可的工作方式，以及切换版本时会发生什么。
 
@@ -34,8 +34,8 @@ flowchart TB
 
 | 功能 | Community | Enterprise | OneUptime Cloud |
 | --- | --- | --- | --- |
-| 监控、告警、事件、值班、状态页、日志、指标、追踪、异常、仪表板、工作流、AI 功能、API 和 Terraform | 是 | 是 | 所有套餐 |
-| 密码登录、双因素认证、团队、内置角色和 API 密钥 | 是 | 是 | 所有套餐 |
+| 监控、警报、事件、值班、状态页、日志、指标、追踪、异常、仪表板、工作流、AI 功能、API 和 Terraform | 是 | 是 | 所有套餐 |
+| 密码登录、双因素身份验证、团队、内置角色和 API 密钥 | 是 | 是 | 所有套餐 |
 | 用于项目登录的 [SAML SSO 和 OpenID Connect](/docs/identity/sso) | 是 | 是 | Scale 套餐及以上 |
 | 用于私有状态页登录的 SAML SSO 和 OpenID Connect | 是 | 是 | Scale 套餐及以上 |
 | [全局（整个实例范围的）SSO 和 OIDC](/docs/identity/global-sso) | 是 | 是 | 不适用 |
@@ -49,15 +49,15 @@ flowchart TB
 | 在状态页上隐藏“Powered by OneUptime” | 否 | 是 | Scale 套餐及以上 |
 | 管理端的 **Health** 仪表板：实例概览、后台队列、实例日志、PostgreSQL、Valkey、ClickHouse 集群、诊断日志和遥测接收 | 否 | 是 | 不适用 |
 | 管理端的 **Query Console** | 否 | 是 | 不可用 |
-| PostgreSQL 和 Valkey（Redis）健康告警 | 否 | 是 | 不适用 |
+| PostgreSQL 和 Valkey（Redis）健康警报 | 否 | 是 | 不适用 |
 | 按计划将 PostgreSQL 和 ClickHouse [备份](/docs/installation/backups)到你自己的存储，并可恢复 | 否 | 是 | 不适用 |
 | [自定义通知渠道](/docs/self-hosted/custom-notification-channels)：通过你自己的服务（例如你公司的应用）呼叫人员 | 否 | 是 | 不适用 |
 | [会话时长](/docs/self-hosted/session-length)：用户保持登录的时长，以及不使用 OneUptime 时保持登录的时长 | 否 | 是 | 不适用 |
-| ClickHouse 容量视图、容量告警和磁盘自动清理 | 是 | 是 | 不适用 |
+| ClickHouse 容量视图、容量警报和磁盘自动清理 | 是 | 是 | 不适用 |
 | 管理员仪表板中的迁移状态、支持包和全局探测器 | 是 | 是 | 不适用 |
 | Enterprise 许可证、席位和实例管理 | 否 | 是 | 不适用 |
 
-在两个版本中，单点登录都包括针对项目、私有状态页和整个实例的“Require SSO for login”。
+在两个版本中，单点登录都包括针对项目、私有状态页和整个实例的“Require SSO to sign in”。
 
 每个版本都有项目的默认遥测保留期，位于 **项目设置 > 遥测与 APM > 数据保留**。保留期覆盖是 Enterprise Edition 在此之上增加的功能。
 
@@ -113,7 +113,7 @@ npm run update
 
 ## 许可
 
-仓库根目录中的 [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/master/LICENSE) 文件规定了哪个许可证涵盖哪些内容：`ee/` 目录中的所有内容都适用 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE)，第三方组件保留其所有者提供它们时所用的许可证，其余所有内容都适用 Apache 2.0 许可证。
+仓库根目录中的 [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/main/LICENSE) 文件规定了哪个许可证涵盖哪些内容：`ee/` 目录中的所有内容都适用 [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE)，第三方组件保留其所有者提供它们时所用的许可证，其余所有内容都适用 Apache 2.0 许可证。
 
 新的 Enterprise Edition 安装以 **14 天试用期** 运行，从该安装首次启动 Enterprise Edition 时开始计算。试用期用于评估：在生产环境中使用 Enterprise Edition 需要依据 OneUptime Enterprise License 订阅。请在试用期结束前激活许可证：试用期结束后，SCIM、审计日志记录和保留期覆盖都会停止，企业配置会变为只读（参见[许可证过期或缺失时](#许可证过期或缺失时)）。如需许可证，请联系 [sales@oneuptime.com](mailto:sales@oneuptime.com)。
 
@@ -128,7 +128,7 @@ npm run update
 2. 输入你的许可证密钥并进行验证。
 :::
 
-安装会向 OneUptime 核对密钥，并存储收到的许可证。此后，它通过每日同步让许可证保持最新。要立即获取额外席位或续订之类的变更，请在同一页面使用 **Refresh license**。
+安装会向 OneUptime 核对密钥，并存储收到的许可证。此后，它通过每日同步让许可证保持最新。要立即获取额外席位或续订之类的变更，请在同一页面使用 **刷新许可证**。
 
 在线激活需要从 OneUptime 服务器到 `https://oneuptime.com` 的出站 HTTPS。如果服务器只能通过中继访问互联网，请将 `ENTERPRISE_LICENSE_SERVER_URL` 设置为中继的 `https://` 地址。中继必须把 `/api/enterprise-license/` 转发到 oneuptime.com。
 
@@ -166,7 +166,7 @@ npm run update
 
 ### 许可证过期或缺失时
 
-在 14 天试用期内，以及许可证过期后的 30 天内（宽限期），所有企业功能都能正常工作。在其中任何一个结束之前，版本标签都会发出警告。此后，在激活许可证之前，**SCIM、审计日志记录和保留期覆盖都会停止**，与 Community Edition 相同，企业配置也会变为只读。单点登录不是企业功能：SAML 和 OIDC 登录、全局 SSO 以及“Require SSO for login”在任何许可证状态下都一样工作。
+在 14 天试用期内，以及许可证过期后的 30 天内（宽限期），所有企业功能都能正常工作。在其中任何一个结束之前，版本标签都会发出警告。此后，在激活许可证之前，**SCIM、审计日志记录和保留期覆盖都会停止**，与 Community Edition 相同，企业配置也会变为只读。单点登录不是企业功能：SAML 和 OIDC 登录、全局 SSO 以及“Require SSO to sign in”在任何许可证状态下都一样工作。
 
 ```mermaid title="许可证如何在各状态之间转换"
 stateDiagram-v2
@@ -200,8 +200,8 @@ stateDiagram-v2
 
 **不会** 停止的内容：
 
-- **单点登录。** 项目、私有状态页、整个实例（全局 SSO）和移动应用的 SAML 与 OIDC 登录，以及“Require SSO for login”，都属于每个版本。许可证失效不会改变其中任何一项，单点登录配置也仍可编辑。
-- **核心监控永远不受影响**：监视器、告警、事件、值班、状态页和遥测都会继续工作。
+- **单点登录。** 项目、私有状态页、整个实例（全局 SSO）和移动应用的 SAML 与 OIDC 登录，以及“Require SSO to sign in”，都属于每个版本。许可证失效不会改变其中任何一项，单点登录配置也仍可编辑。
+- **核心监控永远不受影响**：监视器、警报、事件、值班、状态页和遥测都会继续工作。
 - **主管理员始终可以用自己的密码登录。**
 - **自定义角色、IP 允许列表和状态页访问控制继续生效。** 你可以移除它们，但不能创建或更改它们。
 - **会话时长继续生效。** 你可以移除它们，但不能设置或更改它们。
@@ -210,11 +210,11 @@ stateDiagram-v2
 **一旦激活许可证，一切立即恢复**，无需重启：SCIM 预配、审计日志记录和保留期覆盖会带着你现有的配置回来。只有当 OneUptime 确知许可证已失效时，才会关闭它们。在它无法读取许可证状态时，例如服务器启动的片刻，SCIM、审计日志记录和保留期覆盖保持开启。
 
 > [!WARNING]
-> **如果你的身份提供商通过 SCIM 取消预配用户，请在试用期或宽限期结束前激活许可证。** 之后，SCIM 不再为你在身份提供商处移除的人员取消预配：他们的 OneUptime 账户会保留下来，除非“Require SSO for login”适用于他们，否则任何仍能访问此类账户电子邮件收件箱的人都可以设置密码并登录。如果你让许可证失效，请自行在 OneUptime 中移除这些用户。
+> **如果你的身份提供商通过 SCIM 取消预配用户，请在试用期或宽限期结束前激活许可证。** 之后，SCIM 不再为你在身份提供商处移除的人员取消预配：他们的 OneUptime 账户会保留下来，除非“Require SSO to sign in”适用于他们，否则任何仍能访问此类账户电子邮件收件箱的人都可以设置密码并登录。如果你让许可证失效，请自行在 OneUptime 中移除这些用户。
 
 ## 从 Enterprise 切换到 Community
 
-你的配置保留在数据库中。只要安装持有有效许可证，或仍处于试用期或宽限期，切换回 Enterprise 镜像就会把一切恢复原样。单点登录不会改变：SAML 和 OIDC 登录、全局 SSO 以及“Require SSO for login”在两个镜像上的工作方式相同。在 Community 镜像上：
+你的配置保留在数据库中。只要安装持有有效许可证，或仍处于试用期或宽限期，切换回 Enterprise 镜像就会把一切恢复原样。单点登录不会改变：SAML 和 OIDC 登录、全局 SSO 以及“Require SSO to sign in”在两个镜像上的工作方式相同。在 Community 镜像上：
 
 - **SCIM 停止。** 它的预配端点不再存在，因此由 IdP 发起的 SCIM 调用会失败。这包括 SCIM 取消预配。
 - **SCIM 团队锁定被解除**，因此曾由 SCIM 推送组管理的团队可以手动编辑。启动时，服务器会记录哪些项目的 SCIM 团队锁定已被解除。
@@ -224,10 +224,10 @@ stateDiagram-v2
 - **自定义角色、IP 允许列表和状态页访问控制继续生效。** 它们的设置处会显示升级提示，以及仍在生效的设置和移除它的按钮。
 - **会话时长不再生效。** 每次登录的时长与 Community Edition 相同。这些时长保留在数据库中，切换回来后会再次生效。
 - **企业设置页面显示升级提示。** 通过 API，你仍然可以读取和删除企业配置、重置 SCIM 持有者令牌，但不能创建或更改其他任何内容。审计日志记录无法开启。
-- **企业版 Health 仪表板、Query Console 以及 PostgreSQL 和 Valkey 健康告警停止。** ClickHouse 容量监控与清理、迁移状态和支持包会继续工作。
+- **企业版 Health 仪表板、Query Console 以及 PostgreSQL 和 Valkey 健康警报停止。** ClickHouse 容量监控与清理、迁移状态和支持包会继续工作。
 
 > [!CAUTION]
-> **在把一个身份提供商通过 SCIM 取消预配用户的安装切换到 Community 镜像之前，请检查谁拥有访问权限。** 没有 SCIM，你在身份提供商处移除的人员会保留他们的 OneUptime 账户，除非“Require SSO for login”适用于他们，否则任何仍能访问此类账户电子邮件收件箱的人都可以设置密码并登录。请先移除这些用户。
+> **在把一个身份提供商通过 SCIM 取消预配用户的安装切换到 Community 镜像之前，请检查谁拥有访问权限。** 没有 SCIM，你在身份提供商处移除的人员会保留他们的 OneUptime 账户，除非“Require SSO to sign in”适用于他们，否则任何仍能访问此类账户电子邮件收件箱的人都可以设置密码并登录。请先移除这些用户。
 
 ## 故障排除
 

@@ -288,10 +288,16 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` には、すべてのリージョンを角括弧の中に列挙します。`COMPOSE_PROFILES` は、同梱のエクスポーターと [AI エージェント](#ai-エージェント)を起動します。どちらのファイルにも機密情報が含まれます。エクスポーターは uid 65532 で動作し、`clouds.yaml` を読み取れる唯一のアカウントでなければなりません。エージェントを起動します。
@@ -359,7 +365,7 @@ Docker なしの場合は、`systemctl status oneuptime-openstack-agent oneuptim
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | はい | OneUptime の URL。`https://oneuptime.com` やセルフホストのインスタンスなど。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
+| `ONEUPTIME_INGESTION_KEY` | はい | **プロジェクト設定 → テレメトリと APM → 取り込みキー** の取り込みキー。 |
 | `OPENSTACK_CLOUD_NAME` | はい | OneUptime でのクラウドの名前。すべてのメトリクスに `openstack.cloud.name` リソース属性として付与されます。固定してください。変更すると新しいクラウドとして登録されます。既定値は `openstack`。 |
 | `OPENSTACK_AUTH_URL` | 同梱のエクスポーター | インストールスクリプトの質問への回答で、Keystone の認証 URL。`/v3` がなければ追加されます。 |
 | `OPENSTACK_EXPORTER_CLOUDS` | はい | 角括弧の中のリージョン（`[RegionOne,RegionTwo]` など）。それぞれ `clouds.yaml` のエントリ名です。既定値は `[RegionOne]`。 |
@@ -380,6 +386,12 @@ Docker なしの場合は、`systemctl status oneuptime-openstack-agent oneuptim
 | `OPENSTACK_AGENT_SERVICES` | いいえ | このエージェントが読み取るサービス。`compute\|placement` のように指定し、[複数のエージェントでクラウドを分担する](/docs/telemetry/openstack-very-large-clouds#収集元間でクラウドを分担する)場合に使います。既定値はすべて。 |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | いいえ | Collector がメモリに保持できる量。非常に大きなクラウドのスクレイプには、既定の `512` を超える量が必要です。 |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | いいえ | [データベース経路](/docs/telemetry/openstack-very-large-clouds#データベース経由)のための `openstack_database_exporter`: `[openstack-database-exporter:9180]`。既定値はなし。この経路のその他の設定は、そちらに一覧があります。 |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | いいえ | Collector のコンテナー名。既定値は `oneuptime-openstack-agent`。同じマシン上で別のクラウドのエージェントには専用の名前が必要です（[複数のクラウドを監視する](#複数のクラウドを監視する) を参照）。設定しない場合、インストールスクリプトは新しいエージェントのコンテナーにそのフォルダーにちなんだ名前を付け、スクリプトを再実行してもその名前を維持します。 |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | いいえ | 同梱のエクスポーターのコンテナー名。既定値は `oneuptime-openstack-exporter` で、別のエージェントでは `oneuptime-openstack-exporter-cloud2` のように Collector の名前と並ぶ名前になります。 |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | いいえ | クォータのエクスポーターのコンテナー名。既定値は `oneuptime-openstack-quota-exporter` で、別のエージェントでは `oneuptime-openstack-quota-exporter-cloud2` のように Collector の名前と並ぶ名前になります。 |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | いいえ | データベースのエクスポーターのコンテナー名。既定値は `oneuptime-openstack-database-exporter` で、別のエージェントでは `oneuptime-openstack-database-exporter-cloud2` のように Collector の名前と並ぶ名前になります。 |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | いいえ | ワーカーの状態のエクスポーターのコンテナー名。既定値は `oneuptime-openstack-worker-state-exporter` で、別のエージェントでは `oneuptime-openstack-worker-state-exporter-cloud2` のように Collector の名前と並ぶ名前になります。 |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | いいえ | AI エージェントのコンテナー名。既定値は `oneuptime-openstack-ai-agent` で、別のエージェントでは `oneuptime-openstack-ai-agent-cloud2` のように Collector の名前と並ぶ名前になります。 |
 
 インストールスクリプトは、質問を省略するために、認証情報を環境変数からも読み取ります。`OPENSTACK_APPLICATION_CREDENTIAL_ID` と `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`、または `OPENSTACK_USERNAME`、`OPENSTACK_PASSWORD`、`OPENSTACK_PROJECT_NAME`、`OPENSTACK_USER_DOMAIN_NAME`、`OPENSTACK_PROJECT_DOMAIN_NAME` です。これらは、openrc ファイルが設定する `OS_*` ではなく独自の名前になっています。そのため、管理者が読み込んだ openrc が、誰にも尋ねられないままエージェントの認証情報になることはありません。ユーザー名とパスワードよりもアプリケーション認証情報をお勧めします。読み取りだけに制限でき、有効期限も設定できるためです。
 
@@ -499,7 +511,7 @@ Collector は、OpenStack サービスごとに 1 つのスクレイプジョブ
 
 ## ベアメタル
 
-クラウドが Ironic を動かしている場合、**ベアメタル**セクションが追加され、Ironic がその認証情報に見せるすべてのノードが表示されます。内容は、Ironic のステートマシンにおける現在の状態、電源、誰かがメンテナンスにしたかどうかとその理由、リソースクラス、そして Ironic がそのノードの動きを最後に確認した時刻です。Ironic のないクラウドには、このセクションも、これに関するアラートも、どのページにも関連する行もありません。
+クラウドが Ironic を動かしている場合、**コンピューティング** セクションに **ベアメタル** ページが追加され、Ironic がその認証情報に見せるすべてのノードが表示されます。内容は、Ironic のステートマシンにおける現在の状態、電源、誰かがメンテナンスにしたかどうかとその理由、リソースクラス、そして Ironic がそのノードの動きを最後に確認した時刻です。Ironic のないクラウドには、このページも、これに関するアラートも、どのページにも関連する行もありません。
 
 ノードはハイパーバイザーではありません。Nova と Placement はどちらもそれを UUID でハイパーバイザーとして一覧表示しますが、仮想マシンを動かせる場所としては数えられません。リソースクラスごとに、インスタンスを受け入れられるノードの数は、ベアメタルページ（Ironic がこの認証情報に見せるノード）と[容量](#容量)ページ（Placement が保持するすべてのノード）に表示されます。
 
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
+引数がない場合、スクリプトはマシンを調べ、判断できなければ尋ねます。OneUptime の URL、取り込みキー、クラウドの名前（OneUptime でそのクラウドが持つ名前と同じでなければなりません）、そしてこのマシンが担当するリージョンを尋ねます。すべての回答は環境変数でも指定できるため、多数のマシンに対する実行では何も尋ねられません。`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME`、`OPENSTACK_LOGS_PROFILE` です。もう一度実行するとアップグレードになり、すべての回答が保持されます。
 
 | 変数 | 用途 |
 | --- | --- |
@@ -1025,6 +1037,7 @@ sudo bash install-logs.sh
 | `OPENSTACK_LOGS_DIRECTORY` | Kolla-Ansible のログが、通常の Docker ボリューム以外にある場合の場所 |
 | `OPENSTACK_LOGS_TIMEZONE` | oslo.log が時刻を書き込むタイムゾーン。既定値は `UTC` |
 | `OPENSTACK_LOGS_UNITS` | 読み取るジャーナルのユニット。角括弧の中に指定します。既定値はすべての OpenStack サービスのもの |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | Docker で使う Collector のコンテナー名。既定値は `oneuptime-openstack-logs`。スクリプトを再実行しても維持されます |
 
 ファイルプロファイルは OpenStack のサービスを名前で読み取るため、同じフォルダーにある RabbitMQ、MariaDB、HAProxy、libvirt には手を付けません。後で再起動された Collector は、到達していた行から続行します。
 
@@ -1069,7 +1082,7 @@ OneUptime が読み取るすべての行には、サービスの設定にかか�
 | **OpenStack: health checks** | ロードバランサーが各 API に `/` or `/healthcheck` を要求するもの: コントローラーごと、API ごとに数秒おきの行 | 2 秒に一回のチェックでは、コントローラーごと、API ごとに一日 43,200 行。テスト用クラウドでのこれらの行は 220 から 490 バイトだったので、一日 10 から 21 MB。これは行のサイズからの計算です。テスト用クラウドにはロードバランサーがありません | 人が読むものは何もありません。人からの同じ行も同じように見えます |
 | **OpenStack: routine notifications** | `metrics.update`、およびすべての `*.exists` と `*.usage`。[ライフサイクルイベント](#ライフサイクルイベント)を参照 | 測定していません。記録が短すぎて、それほど多くは含まれていません。インスタンス数に比例して増えます | 何かが変化したことを示すものは何もありません。すべての通知を保持するには、これをオフにしてください |
 
-これらのフィルターは、OneUptime がクラウドのログから読み取ったものにだけ一致するため、プロジェクト内の他のものには影響しません。
+これらのフィルターは、OneUptime がクラウドのログから読み取ったものにだけ一致するため、プロジェクト内の他のものには影響しません。OneUptime が作成したままであれば、これらのフィルターは[セキュリティイベント](/docs/telemetry/security-events)が読み取るすべての行を残します。サインイン、リクエスト内の攻撃、監査レコードなどです。変更すると、自分で作ったフィルターと同じように、一致するものを破棄します。
 
 ### ログ内のシークレット
 
@@ -1530,6 +1543,8 @@ openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
 
+クラウドをアーカイブしても、これらは何もオフになりません。アーカイブしたクラウドは一覧に表示されなくなるだけで、引き続き収集され、API チェックとライフサイクルチェックも実行され続けます。チェックを止めるには、そのチェックをオフにしてください。
+
 ## AI エージェント
 
 エージェントの `docker-compose.yml` は、**OpenStack AI エージェント**（`oneuptime-openstack-ai-agent`、イメージ `oneuptime/resource-ai-agent:release`）も動かします。OneUptime AI がこのクラウドのインシデントやアラートを調査する間、これを通じて読み取り専用の `openstack` コマンドを実行します。`openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` などで、実行したものを引用して示します。エージェントには `openstack` バイナリもシェルもありません。各コマンドは、それに答えるサービスへの 1 回の `GET` になり、エージェント自身の認証情報で実行されます。エージェントは、Collector が報告するのと同じ `OPENSTACK_CLOUD_NAME` で登録されるため、このクラウドを担当します。
@@ -1641,7 +1656,21 @@ ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET=...
 
 ### ワークフローからの修正
 
-ワークフローは OpenStack のアラートから開始して修正を提案できます。**Propose an OpenStack fix** ステップは、アラートまたはインシデントと、コマンドを受け取ります。OneUptime AI が提案する修正と同じポリシー、同じ書き込み範囲、変更が触れるものの同じ読み取りを通り、AI モデルは不要で、人がアラート上で承認します。ワークフロー自身が変更を行ったり、提案したものを承認したりすることはできません。クラウドの修正モードがどうであってもです。**Propose taking a failing OpenStack compute service out of scheduling** テンプレートが出発点になります。
+ワークフローは OpenStack のアラートから開始して修正を提案できます。**OpenStack の修正を提案** ステップは、アラートまたはインシデントと、コマンドを受け取ります。OneUptime AI が提案する修正と同じポリシー、同じ書き込み範囲、変更が触れるものの同じ読み取りを通り、AI モデルは不要で、人がアラート上で承認します。ワークフロー自身が変更を行ったり、提案したものを承認したりすることはできません。クラウドの修正モードがどうであってもです。**Propose taking a failing OpenStack compute service out of scheduling** テンプレートが出発点になります。
+
+## 複数のクラウドを監視する
+
+1 つのエージェントが読み取るのは 1 つのクラウドです。同じマシンから複数を監視するには、2 つのコンテナーが同じ名前を持つことはできないため、それぞれを専用の `.env` と専用のコンテナー名を持つ専用のフォルダーにインストールします。
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+スクリプトは、フォルダーにちなんでエージェントのコンテナーに `oneuptime-openstack-agent-cloud2`、`oneuptime-openstack-exporter-cloud2`、`oneuptime-openstack-quota-exporter-cloud2`、`oneuptime-openstack-database-exporter-cloud2`、`oneuptime-openstack-worker-state-exporter-cloud2`、`oneuptime-openstack-ai-agent-cloud2` という名前を付けます。自分で選ぶには、スクリプトの実行時に `OPENSTACK_AGENT_CONTAINER_NAME` と、上の表にあるほかの変数を設定します。スクリプトはその名前をそのエージェントの `.env` に保存するため、エージェントをアップグレードするためにスクリプトを再実行しても名前は維持されます。また、`container_name` を以前 `docker-compose.yml` で編集したエージェントも、その名前を維持します。フォルダーにはそれぞれ専用の名前を付けてください。Docker Compose はプロジェクトにフォルダー名だけにちなんだ名前を付けるため、別の場所ですでにエージェントを実行しているフォルダーと同じ名前のフォルダーはスクリプトが拒否します。Docker Compose の場合は、代わりに各エージェントの `.env` で名前を設定します。
+
+名前は Docker を使う場合に適用され、Docker なしのインストールではコンテナーを実行しません。ログとトレースの Collector も、同じように `.env` から自身の名前を読み取ります。`OPENSTACK_LOGS_CONTAINER_NAME` と `OPENSTACK_TRACES_CONTAINER_NAME` です。
+
+systemd ユニットは `/opt/oneuptime-openstack-agent` を前提としています。別のフォルダーの場合は、`oneuptime-openstack-agent-cloud2.service` のような別の名前で保存し、その `WorkingDirectory` を変更します。フォルダーは `-d` で診断スクリプトに渡します。
 
 ## systemd サービスとして動かす
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 エージェントは、そのファイルのバージョンを**エージェントバージョン**として報告します。これは、固定している Collector のバージョンに、その Collector 上でファイルが変わるたびに末尾の数字を 1 つ上げたものです。それがこの OneUptime のリリースが固定するバージョンより古いと、その横に警告マークが表示されます。それを選択すると、これらのコマンドが表示されます。
 
-Collector のイメージは `docker-compose.yml` で固定され、その設定は隣のファイルにあるため、pull するだけではエージェントは先に進みません。`install.sh` をもう一度実行してください。Docker なしでインストールした場合は `sudo` を付けます。既存の `.env` のすべての値と `clouds.yaml` の認証情報が再利用され（何も改めて尋ねられません）、認証情報が Keystone で確認され、エージェントのファイルが更新され（編集したファイルは `<file>.bak.<timestamp>` として保持されます）、イメージが pull され、Collector が新しい設定を読み取るようにエージェントが再作成されます。
+Collector のイメージは `docker-compose.yml` で固定され、その設定は隣のファイルにあるため、pull するだけではエージェントは先に進みません。`install.sh` をもう一度実行してください。Docker なしでインストールした場合は `sudo` を付けます。既存の `.env` のすべての値と `clouds.yaml` の認証情報が再利用され（何も改めて尋ねられません）、認証情報が Keystone で確認され、エージェントのファイルが更新され（編集したファイルは `<file>.bak.<timestamp>` として保持されます）、イメージが pull され、Collector が新しい設定を読み取るようにエージェントが再作成されます。`/opt/oneuptime-openstack-agent` の外にインストールしたエージェントには、`INSTALL_DIR=<folder> bash install.sh` のようにそのフォルダーを指定する必要があり、コンテナー名はそのまま維持されます。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ sudo userdel oneuptime-openstack
 
 | イメージ | 入手先 | 用途 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Collector。常に必要で、[ログ](#サービスログ)と[トレース](#コントロールプレーンでリクエストをトレースする)のプロファイルも同じものを動かします |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 同梱のエクスポーターと、プロジェクトクォータを読み取るもの。[独自のエクスポーターを動かす](#エージェントをインストールして起動する)場合は不要です |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | [AI エージェント](#ai-エージェント)。`docker-compose.yml` からそのサービスを外す場合は不要です。`release` タグは OneUptime のリリースごとに動くため、アップグレードのときにもう一度コピーしてください |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | [データベース経路](/docs/telemetry/openstack-very-large-clouds#データベース経由)のみ |
@@ -1720,7 +1749,7 @@ sudo userdel oneuptime-openstack
 ダイジェストを指定している 2 つはダイジェストでコピーされるため、ダイジェストを保持するミラーには同じバイト列が入ります。インターネットとレジストリの両方に到達できるマシンでは、`crane copy` がそれを保持します（`skopeo copy --all --preserve-digests` でも同様です）。または、`docker save` でファイルに保存し、それを持ち込んで、エージェントのマシンで `docker load` します。
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```

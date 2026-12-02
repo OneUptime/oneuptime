@@ -31,10 +31,10 @@ Sonden rapporterar bara:
 
 | Värde | Vad det är |
 |---|---|
-| **Row Count** | Antalet rader som frågan returnerade (begränsat av gränsen Max Rows). |
+| **Antal rader** | Antalet rader som frågan returnerade (begränsat av gränsen Max Rows). |
 | **Skalärvärde** | Den första kolumnen i den första raden. Det är det naturliga värdet för en fråga av typen `SELECT COUNT(*)`. |
-| **First Row** | Den första raden som par av kolumn och värde, visad i kontrollens sammanfattning som sammanhang. |
-| **Execution Time** | Hur lång tid kontrollen tog, i millisekunder — anslutningen inräknad, inte bara frågan. |
+| **Första raden** | Den första raden som par av kolumn och värde, visad i kontrollens sammanfattning som sammanhang. |
+| **Körtid** | Hur lång tid kontrollen tog, i millisekunder — anslutningen inräknad, inte bara frågan. |
 | **Frågefel** | Ett rensat felmeddelande om frågan misslyckades. |
 
 Hela resultatmängden skickas aldrig till OneUptime, så kunddata kopieras inte till OneUptimes lagring.
@@ -108,7 +108,7 @@ För snävare behörigheter kan du ge användaren `SELECT` på bara de tabeller 
 :::steps
 ### Starta en ny monitor
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **SQL Query** under **Databasövervakning**, eller skriver `query` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **SQL-fråga** under **Databasövervakning**, eller skriver `query` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
 
 ### Ange anslutningsuppgifterna
 
@@ -116,7 +116,7 @@ Välj **Database Type** — porten byts till den motorns standard — och fyll s
 
 ### Ange frågan
 
-Skriv en enda skrivskyddad sats i **SQL Query** (se [Skriv frågan](#skriv-frågan)).
+Skriv en enda skrivskyddad sats i **SQL-fråga** (se [Skriv frågan](#skriv-frågan)).
 
 ### Testa den
 
@@ -142,7 +142,7 @@ Välj de **Sonder** som når databasen och ett **Övervakningsintervall**, och k
 | **Autentisering** | Bara Microsoft SQL Server: **Användarnamn och lösenord**, standardvalet, eller **Windows Integrated Authentication**, som loggar in med kontot som sonden körs som. Se [Integrerad Windows-autentisering](#integrerad-windows-autentisering). |
 | **Användarnamn** | En skrivskyddad databasanvändare med minsta möjliga behörighet. |
 | **Lösenord** | Databasens lösenord. Vi rekommenderar starkt att du hänvisar till en [övervakningshemlighet](/docs/monitor/monitor-secrets) med `{{monitorSecrets.name}}` i stället för att skriva lösenordet som vanlig text (se [Använd en övervakningshemlighet för lösenordet](#använd-en-övervakningshemlighet-för-lösenordet)). |
-| **SQL Query** | Den skrivskyddade frågan som ska köras (se [Skriv frågan](#skriv-frågan)). |
+| **SQL-fråga** | Den skrivskyddade frågan som ska köras (se [Skriv frågan](#skriv-frågan)). |
 | **Use SSL/TLS** | Aktivera för att ansluta över TLS. När det är aktiverat kan du stänga av **Verify server certificate** om databasen använder ett självsignerat certifikat. |
 
 ### Fler fält
@@ -151,7 +151,7 @@ Välj de **Sonder** som når databasen och ett **Övervakningsintervall**, och k
 |---|---|---|---|
 | **Connection Timeout (ms)** | `10000` | `30000` | Hur länge det väntas på att en anslutning upprättas. |
 | **Statement Timeout (ms)** | `15000` | `60000` | Den hårda gränsen för hur länge frågan får köras. |
-| **Max Rows** | `100` | `1000` | Den övre gränsen för hur många rader som läses tillbaka från databasen. |
+| **Max antal rader** | `100` | `1000` | Den övre gränsen för hur många rader som läses tillbaka från databasen. |
 
 Ett värde över maximum sänks till maximum.
 
@@ -204,19 +204,19 @@ WHERE status = 'CANCELLED'
 :::
 
 > [!TIP]
-> För en fråga av typen `COUNT(*)` finns antalet tillgängligt både som **Row Count** (som är `1`, eftersom en rad returneras) och som **Skalärvärde** (själva antalet, från den första kolumnen). För att larma på "hur många" jämför du med **Skalärvärde**.
+> För en fråga av typen `COUNT(*)` finns antalet tillgängligt både som **Antal rader** (som är `1`, eftersom en rad returneras) och som **Skalärvärde** (själva antalet, från den första kolumnen). För att larma på "hur många" jämför du med **Skalärvärde**.
 
 ## Använd en övervakningshemlighet för lösenordet
 
 För att databasens lösenord aldrig ska lagras som vanlig text på monitorn skapar du en [övervakningshemlighet](/docs/monitor/monitor-secrets) och hänvisar till den från fältet Lösenord:
 
 :::steps
-1. Gå till **Monitorer → Inställningar → Hemligheter** och skapa en övervakningshemlighet.
+1. Gå till **Monitorer → Inställningar → Utgående monitorhemligheter** och skapa en övervakningshemlighet.
 2. Ge den ett namn (till exempel `dbPassword`) och ge den här monitorn åtkomst till den.
 3. Skriv `{{monitorSecrets.dbPassword}}` i monitorns fält **Lösenord**.
 :::
 
-OneUptime löser upp hemligheten på servern innan konfigurationen lämnas över till sonden. OneUptime skapar aldrig de här hemligheterna åt dig — det är ditt val att hänvisa till en. Fälten **Användarnamn**, **Värd**, **Databasnamn** och **SQL Query** tar också emot hänvisningar till hemligheter; **Port** gör det inte.
+OneUptime löser upp hemligheten på servern innan konfigurationen lämnas över till sonden. OneUptime skapar aldrig de här hemligheterna åt dig — det är ditt val att hänvisa till en. Fälten **Användarnamn**, **Värd**, **Databasnamn** och **SQL-fråga** tar också emot hänvisningar till hemligheter; **Port** gör det inte.
 
 ## Ställ in kriterier
 
@@ -224,16 +224,16 @@ Lägg till kriterier för att avgöra när monitorn anses vara online, försämr
 
 | Filtertyp | Vad den kontrollerar |
 |---|---|
-| **SQL Is Online** | Om databasen kunde nås och frågan lyckades. |
-| **SQL Query Row Count** | Antalet returnerade rader. Jämför med operatorer som större än, mindre än eller lika med. |
-| **SQL Query Scalar Value** | Den första kolumnen i den första raden. Jämförs som ett tal när värdet du anger är ett tal, annars som en sträng. Det här är kontrollen att använda för frågor av typen `COUNT(*)`. |
-| **SQL Query Execution Time (in ms)** | Hur lång tid frågan tog. Användbart för att fånga en långsam databas. |
-| **SQL Query Error** | Frågans felmeddelande. Larma när det är (eller inte är) tomt, eller matchar en viss sträng. |
-| **JavaScript Expression** | Utvärdera ett eget JavaScript-uttryck över `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` och `isOnline`. Se [JavaScript-uttryck](/docs/monitor/javascript-expression#monitorer-för-sql-frågor). |
+| **SQL är online** | Om databasen kunde nås och frågan lyckades. |
+| **Antal rader från SQL-fråga** | Antalet returnerade rader. Jämför med operatorer som större än, mindre än eller lika med. |
+| **Skalärvärde från SQL-fråga** | Den första kolumnen i den första raden. Jämförs som ett tal när värdet du anger är ett tal, annars som en sträng. Det här är kontrollen att använda för frågor av typen `COUNT(*)`. |
+| **Körningstid för SQL-fråga (i ms)** | Hur lång tid frågan tog. Användbart för att fånga en långsam databas. |
+| **SQL-frågefel** | Frågans felmeddelande. Larma när det är (eller inte är) tomt, eller matchar en viss sträng. |
+| **JavaScript-uttryck** | Utvärdera ett eget JavaScript-uttryck över `rowCount`, `scalarValue`, `firstRow`, `executionTimeInMs`, `queryError` och `isOnline`. Se [JavaScript-uttryck](/docs/monitor/javascript-expression#monitorer-för-sql-frågor). |
 
-Numeriska tröskelvärden är heltal: skriv `10`, inte `10.5`. SQL Query-filter kan inte utvärderas över en tidsperiod; varje kontroll står för sig själv.
+Numeriska tröskelvärden är heltal: skriv `10`, inte `10.5`. SQL-fråga-filter kan inte utvärderas över en tidsperiod; varje kontroll står för sig själv.
 
-En ny SQL-frågemonitor börjar med två kriterier: **SQL Is Online** är falskt — monitorn blir offline och deklarerar en incident som löser sig själv — och **SQL Is Online** är sant, vilket markerar den som online. **Lägg till kriterier** lägger till ett längst ned; dra det ovanför online-kriteriet, eftersom kriterierna kontrolleras uppifrån och det första som matchar avgör.
+En ny SQL-frågemonitor börjar med två kriterier: **SQL är online** är falskt — monitorn blir offline och deklarerar en incident som löser sig själv — och **SQL är online** är sant, vilket markerar den som online. **Lägg till kriterier** lägger till ett längst ned; dra det ovanför online-kriteriet, eftersom kriterierna kontrolleras uppifrån och det första som matchar avgör.
 
 ### Exempel: larma när avbokningarna rusar
 
@@ -250,7 +250,7 @@ Koppla en jourpolicy till kriteriet så att rätt personer kallas in. En SQL-fr�
 
 - Frågan körs vid varje kontroll, så håll den billig. Använd index och smala tidsfönster, och lita på Statement Timeout som skyddsnät.
 - Bara antalet rader, den första cellen (skalär) och den första raden rapporteras — utforma frågan så att värdet du vill larma på är den första kolumnen.
-- Om resultatet kortas av för att det överskred Max Rows visar kontrollens sammanfattning **Rows Truncated**: "Yes (result capped)". Höj Max Rows bara om du behöver det; större resultatmängder kostar mer minne på sonden.
+- Om resultatet kortas av för att det överskred Max Rows visar kontrollens sammanfattning **Rader avkortade**: "Ja (resultatet är begränsat)". Höj Max Rows bara om du behöver det; större resultatmängder kostar mer minne på sonden.
 - Skrivningar och DDL avvisas alltid. Om du behöver testa en skrivväg är det inte det här monitorn är till för.
 - Föredra en övervakningshemlighet framför ett lösenord i vanlig text, så att inloggningsuppgifterna förblir krypterade när de lagras.
 - En kontroll vars fråga misslyckas försöks igen en sekund senare, upp till tre gånger till, innan den rapporterar felet, så att ett kort anslutningsavbrott inte gör monitorn offline. På en självhostad sond anger `PROBE_MONITOR_RETRY_LIMIT` hur många gånger.
@@ -283,5 +283,5 @@ Sonden behöver en Microsoft ODBC Driver for SQL Server och en identitet som din
 - [Övervakning av databashälsa](/docs/monitor/database-health-monitor): Håll koll på anslutningar, lås och replikering utan att skriva SQL.
 - [Övervakningshemligheter](/docs/monitor/monitor-secrets): Håll databasens lösenord krypterat.
 - [JavaScript-uttryck](/docs/monitor/javascript-expression): Skriv kriterier som kombinerar flera värden.
-- [Anpassade probes](/docs/probe/custom-probe): Kör kontroller inifrån ditt nätverk.
+- [Anpassade sonder](/docs/probe/custom-probe): Kör kontroller inifrån ditt nätverk.
 :::

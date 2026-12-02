@@ -1,6 +1,12 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  RouteAttributes,
+  pageRoutesIn,
+  routeMapPath,
+  routesAt,
+} from "../Helpers/PageRoutes";
 import RULE_CRITERIA_FIELDS_BY_MODEL from "Common/Types/Rules/RuleCriteriaFieldRegistry";
 
 /*
@@ -64,17 +70,21 @@ const MESSAGE_QUEUE_PAGE_KEYS: ReadonlyArray<string> = [
   "MESSAGE_QUEUES",
   "MESSAGE_QUEUES_ARCHIVED",
   "MESSAGE_QUEUES_DOCUMENTATION",
+  "MESSAGE_QUEUES_TOPOLOGY",
   "MESSAGE_QUEUES_SETTINGS_LABEL_RULES",
   "MESSAGE_QUEUES_SETTINGS_LABEL_RULES_VIEW",
   "MESSAGE_QUEUES_SETTINGS_OWNER_RULES",
   "MESSAGE_QUEUES_SETTINGS_OWNER_RULES_VIEW",
   "MESSAGE_QUEUE_VIEW",
+  "MESSAGE_QUEUE_VIEW_TOPOLOGY",
   "MESSAGE_QUEUE_VIEW_TRACES",
   "MESSAGE_QUEUE_VIEW_METRICS",
   "MESSAGE_QUEUE_VIEW_OWNERS",
   "MESSAGE_QUEUE_VIEW_SETTINGS",
+  "MESSAGE_QUEUE_VIEW_AUDIT_LOGS",
   "MESSAGE_QUEUE_VIEW_DELETE",
   "MESSAGE_QUEUE_VIEW_DOCUMENTATION",
+  "MESSAGE_QUEUE_VIEW_RECOMMENDATIONS",
 ];
 
 /** MESSAGE_QUEUE_ROOT is the lazy-route mount (`/queues/*`), not a page. */
@@ -86,11 +96,14 @@ const NAVIGABLE_PAGE_KEYS: ReadonlyArray<string> =
 /** Every View page module and the PageMap key whose PageRoute renders it. */
 const VIEW_PAGES: ReadonlyArray<[string, string]> = [
   ["Overview.tsx", "MESSAGE_QUEUE_VIEW"],
+  ["Topology.tsx", "MESSAGE_QUEUE_VIEW_TOPOLOGY"],
   ["Traces.tsx", "MESSAGE_QUEUE_VIEW_TRACES"],
   ["Metrics.tsx", "MESSAGE_QUEUE_VIEW_METRICS"],
   ["Owners.tsx", "MESSAGE_QUEUE_VIEW_OWNERS"],
   ["Settings.tsx", "MESSAGE_QUEUE_VIEW_SETTINGS"],
   ["Documentation.tsx", "MESSAGE_QUEUE_VIEW_DOCUMENTATION"],
+  ["Recommendations.tsx", "MESSAGE_QUEUE_VIEW_RECOMMENDATIONS"],
+  ["AuditLogs.tsx", "MESSAGE_QUEUE_VIEW_AUDIT_LOGS"],
   ["Delete.tsx", "MESSAGE_QUEUE_VIEW_DELETE"],
 ];
 
@@ -98,6 +111,7 @@ const VIEW_PAGES: ReadonlyArray<[string, string]> = [
 const PRODUCT_PAGES: ReadonlyArray<[Array<string>, string]> = [
   [["MessageQueues.tsx"], "MESSAGE_QUEUES"],
   [["Documentation.tsx"], "MESSAGE_QUEUES_DOCUMENTATION"],
+  [["Topology.tsx"], "MESSAGE_QUEUES_TOPOLOGY"],
   [["Archived.tsx"], "MESSAGE_QUEUES_ARCHIVED"],
   [["Settings", "OwnerRules.tsx"], "MESSAGE_QUEUES_SETTINGS_OWNER_RULES"],
   [["Settings", "LabelRules.tsx"], "MESSAGE_QUEUES_SETTINGS_LABEL_RULES"],
@@ -105,18 +119,22 @@ const PRODUCT_PAGES: ReadonlyArray<[Array<string>, string]> = [
 
 /** The view's tabs and the URL segment each lives at. */
 const VIEW_TAB_SEGMENTS: ReadonlyArray<[string, string]> = [
+  ["MESSAGE_QUEUE_VIEW_TOPOLOGY", "topology"],
   ["MESSAGE_QUEUE_VIEW_TRACES", "traces"],
   ["MESSAGE_QUEUE_VIEW_METRICS", "metrics"],
   ["MESSAGE_QUEUE_VIEW_OWNERS", "owners"],
   ["MESSAGE_QUEUE_VIEW_SETTINGS", "settings"],
+  ["MESSAGE_QUEUE_VIEW_AUDIT_LOGS", "audit-logs"],
   ["MESSAGE_QUEUE_VIEW_DELETE", "delete"],
   ["MESSAGE_QUEUE_VIEW_DOCUMENTATION", "documentation"],
+  ["MESSAGE_QUEUE_VIEW_RECOMMENDATIONS", "recommendations"],
 ];
 
 /** The product's static pages and their paths under /queues. */
 const PRODUCT_PATHS: ReadonlyArray<[string, string]> = [
   ["MESSAGE_QUEUES_ARCHIVED", "archived"],
   ["MESSAGE_QUEUES_DOCUMENTATION", "documentation"],
+  ["MESSAGE_QUEUES_TOPOLOGY", "topology"],
   ["MESSAGE_QUEUES_SETTINGS_LABEL_RULES", "settings/label-rules"],
   [
     "MESSAGE_QUEUES_SETTINGS_LABEL_RULES_VIEW",
@@ -375,22 +393,39 @@ describe("every route is actually mounted", () => {
 
   test("App.tsx lazy-loads the product router and mounts it at the product root, beside Databases", () => {
     const appRaw: string = readSource("App.tsx");
-    const app: string = squash(appRaw);
+    const routes: Array<RouteAttributes> = pageRoutesIn(
+      path.join(DASHBOARD_SRC, "App.tsx"),
+    );
+    const queuesPath: string = routeMapPath("MESSAGE_QUEUE_ROOT");
+    const databasesPath: string = routeMapPath("DATABASE_ROOT");
 
-    expect(app).toContain("RouteMap[PageMap.MESSAGE_QUEUE_ROOT]");
-    expect(app).toContain("<MessageQueueRoutes {...commonPageProps} />");
+    expect(routesAt(routes, queuesPath)).toEqual([
+      {
+        path: queuesPath,
+        element: "<MessageQueueRoutes {...commonPageProps} />",
+      },
+    ]);
     expect(dense(appRaw)).toContain(
       'lazy(()=>{returnimport("./Routes/MessageQueueRoutes");})',
     );
 
-    const databases: number = app.indexOf(
-      "<DatabaseRoutes {...commonPageProps} />",
+    // Each the only route at its path, so where it sits is where it mounts.
+    expect(routesAt(routes, databasesPath)).toEqual([
+      {
+        path: databasesPath,
+        element: "<DatabaseRoutes {...commonPageProps} />",
+      },
+    ]);
+
+    const paths: Array<string | undefined> = routes.map(
+      (route: RouteAttributes): string | undefined => {
+        return route["path"];
+      },
     );
-    const queues: number = app.indexOf(
-      "<MessageQueueRoutes {...commonPageProps} />",
+
+    expect(paths.indexOf(queuesPath)).toBeGreaterThan(
+      paths.indexOf(databasesPath),
     );
-    expect(databases).toBeGreaterThan(-1);
-    expect(queues).toBeGreaterThan(databases);
   });
 });
 
@@ -407,6 +442,7 @@ describe("every navigable page has breadcrumbs", () => {
     ["MESSAGE_QUEUES", ["Project", "Queues"]],
     ["MESSAGE_QUEUES_ARCHIVED", ["Project", "Queues", "Archived"]],
     ["MESSAGE_QUEUES_DOCUMENTATION", ["Project", "Queues", "Documentation"]],
+    ["MESSAGE_QUEUES_TOPOLOGY", ["Project", "Queues", "Topology"]],
     [
       "MESSAGE_QUEUES_SETTINGS_LABEL_RULES",
       ["Project", "Queues", "Label Rules"],
@@ -424,6 +460,10 @@ describe("every navigable page has breadcrumbs", () => {
       ["Project", "Queues", "Owner Rules", "View Rule"],
     ],
     ["MESSAGE_QUEUE_VIEW", ["Project", "Queues", "View Queue"]],
+    [
+      "MESSAGE_QUEUE_VIEW_TOPOLOGY",
+      ["Project", "Queues", "View Queue", "Topology"],
+    ],
     [
       "MESSAGE_QUEUE_VIEW_TRACES",
       ["Project", "Queues", "View Queue", "Traces"],
@@ -443,6 +483,14 @@ describe("every navigable page has breadcrumbs", () => {
     [
       "MESSAGE_QUEUE_VIEW_DOCUMENTATION",
       ["Project", "Queues", "View Queue", "Documentation"],
+    ],
+    [
+      "MESSAGE_QUEUE_VIEW_RECOMMENDATIONS",
+      ["Project", "Queues", "View Queue", "Recommendations"],
+    ],
+    [
+      "MESSAGE_QUEUE_VIEW_AUDIT_LOGS",
+      ["Project", "Queues", "View Queue", "Audit Logs"],
     ],
     [
       "MESSAGE_QUEUE_VIEW_DELETE",
@@ -493,6 +541,7 @@ describe("the side menus reach the whole product", () => {
       "MESSAGE_QUEUES",
       "MESSAGE_QUEUES_ARCHIVED",
       "MESSAGE_QUEUES_DOCUMENTATION",
+      "MESSAGE_QUEUES_TOPOLOGY",
       "MESSAGE_QUEUES_SETTINGS_OWNER_RULES",
       "MESSAGE_QUEUES_SETTINGS_LABEL_RULES",
     ]) {
@@ -642,8 +691,8 @@ describe("the navbar entry is translated everywhere", () => {
     return JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"));
   }
 
-  test("all 17 locale files are present", () => {
-    expect(localeFiles.length).toBe(17);
+  test("all 18 locale files are present", () => {
+    expect(localeFiles.length).toBe(18);
   });
 
   test.each(localeFiles)("%s carries the Queues nav keys", (file: string) => {
@@ -814,8 +863,17 @@ describe("the rule forms match exactly what the rule engines evaluate", () => {
           ? `formSteps={getLabelRuleFormSteps<${model}>()}`
           : `formSteps={getOwnerRuleFormSteps<${model}>()}`,
       );
-      // The help keeps a Match Criteria heading, which the shared help replaces.
-      expect(source).toMatch(/^### Match Criteria$/m);
+      /*
+       * The help is the shared label or owner rule help (Utils/Help/
+       * ResourceRuleHelp), whose Match Criteria topic the shared rule help
+       * replaces, with the queue's own naming tips after it.
+       */
+      expect(dense(source)).toContain(
+        model.endsWith("LabelRule")
+          ? "getLabelRuleHelpMarkdown({"
+          : "getOwnerRuleHelpMarkdown({",
+      );
+      expect(source).toContain('topic: "Matching Discovered Queues"');
     },
   );
 

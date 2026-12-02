@@ -1,4 +1,5 @@
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
+import Encryption from "../../../Server/Utils/Encryption";
 import StatusPageSubscriber from "../../../Models/DatabaseModels/StatusPageSubscriber";
 import User from "../../../Models/DatabaseModels/User";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
@@ -11,6 +12,7 @@ import MailService from "../../../Server/Services/MailService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import StatusPageService from "../../../Server/Services/StatusPageService";
 import StatusPageSubscriberService from "../../../Server/Services/StatusPageSubscriberService";
+import AuditLogService from "../../../Server/Services/AuditLogService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
 import logger from "../../../Server/Utils/Logger";
@@ -41,6 +43,7 @@ import { FindOperator } from "typeorm";
 import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import { columnsTheCreateWrote } from "../TestingUtils/ColumnsSetByServer";
 
 /*
  * The records these tests name are their project's own: the services check
@@ -190,7 +193,13 @@ beforeEach(() => {
   query = getJestMockFunction();
   // An UPDATE ... RETURNING through the postgres driver: [rows, rowCount].
   query.mockResolvedValue([
-    [{ _id: SUBSCRIBER_ID.toString(), projectId: PROJECT_ID.toString() }],
+    [
+      {
+        _id: SUBSCRIBER_ID.toString(),
+        projectId: PROJECT_ID.toString(),
+        statusPageId: STATUS_PAGE_ID.toString(),
+      },
+    ],
     1,
   ] as never);
 
@@ -392,7 +401,9 @@ describe("a subscriber's unsubscribe token, minted on create", () => {
     /*
      * DatabaseService.create runs the hook first and the column check on
      * what it stamped. Without `computed`, the token - which grants nobody
-     * create - would refuse every Add in Bulk from the dashboard.
+     * create - would refuse every Add in Bulk from the dashboard: the check
+     * takes a computed column the create's own steps wrote as theirs
+     * (columnsSetByServer, which DatabaseService hands over).
      */
     expect(() => {
       ColumnPermissions.checkDataColumnPermissions(
@@ -400,6 +411,7 @@ describe("a subscriber's unsubscribe token, minted on create", () => {
         created,
         makeProps([Permission.ProjectAdmin]),
         DatabaseRequestType.Create,
+        columnsTheCreateWrote(created),
       );
     }).not.toThrow();
   });
@@ -611,6 +623,8 @@ describe("who added a subscriber (Is Added By Team), set on create", () => {
           },
         },
         DatabaseRequestType.Create,
+        // The stamp is the hook's: the create's own write.
+        columnsTheCreateWrote(seenByHook[0]!),
       );
     }).not.toThrow();
   });
@@ -817,9 +831,13 @@ describe("StatusPageSubscriberService.getSubscribersByStatusPage", () => {
     expect(writes[0]!.params[0]).toEqual([SUBSCRIBER_ID.toString()]);
     const minted: Array<unknown> = writes[0]!.params[1] as Array<unknown>;
     expect(minted).toHaveLength(1);
-    expect(StatusPageSubscriberUnsubscribe.isWellFormedToken(minted[0])).toBe(
-      true,
-    );
+    // Minted encrypted, as every write of the column stores it (#9012).
+    expect(Encryption.looksEncrypted(minted[0] as string)).toBe(true);
+    expect(
+      StatusPageSubscriberUnsubscribe.isWellFormedToken(
+        await Encryption.decrypt(minted[0] as string),
+      ),
+    ).toBe(true);
 
     // What the database holds - the winner's token - is what the link uses.
     expect(
@@ -1181,6 +1199,8 @@ describe("opening a manage link reads the subscription only with its token", () 
       "subscriberEmail",
       "subscriberPhone",
       "slackWorkspaceName",
+      "microsoftTeamsWorkspaceName",
+      "subscriberWebhook",
       "statusPageResources",
       "isSubscribedToAllResources",
       "statusPageEventTypes",
@@ -1189,10 +1209,9 @@ describe("opening a manage link reads the subscription only with its token", () 
       expect([column, read.select[column]]).toEqual([column, true]);
     }
 
-    // Never a webhook URL: the manage page does not show one.
+    // Never a Slack or Microsoft Teams incoming webhook URL: the manage page does not show those.
     expect(read.select["slackIncomingWebhookUrl"]).toBeUndefined();
     expect(read.select["microsoftTeamsIncomingWebhookUrl"]).toBeUndefined();
-    expect(read.select["subscriberWebhook"]).toBeUndefined();
   });
 
   test("the subscriber id alone, a wrong token, a deleted subscriber and another page's link all read nothing", async () => {
@@ -1362,7 +1381,7 @@ describe("StatusPageSubscriberService.unsubscribe - the one write that cancels",
     const writes: Array<{ sql: string; params: Array<unknown> }> = sqlCalls();
     expect(writes).toHaveLength(1);
     expect(writes[0]!.sql).toBe(
-      'UPDATE "StatusPageSubscriber" SET "isUnsubscribed" = true, "unsubscribedAt" = $1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2 AND "isUnsubscribed" = false AND "deletedAt" IS NULL RETURNING "_id", "projectId"',
+      'UPDATE "StatusPageSubscriber" SET "isUnsubscribed" = true, "unsubscribedAt" = $1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2 AND "isUnsubscribed" = false AND "deletedAt" IS NULL RETURNING "_id", "projectId", "statusPageId"',
     );
     expect(writes[0]!.params[0]).toBeInstanceOf(Date);
     expect(writes[0]!.params[1]).toBe(SUBSCRIBER_ID.toString());
@@ -1395,6 +1414,58 @@ describe("StatusPageSubscriberService.unsubscribe - the one write that cancels",
     expect(StatusPageSubscriberService.onTriggerRealtime).toHaveBeenCalledTimes(
       1,
     );
+  });
+
+  /*
+   * And the audit log entry it bypassed (issue #6276): Is Unsubscribed, off
+   * to on, on the subscriber's status page. The subscriber is nobody of the
+   * project, so it is a system event, as their changes on the manage page
+   * are: recorded when the project stores system events.
+   */
+  test("records the audit log entry it bypassed, as the subscriber's own change", async () => {
+    const recordUpdate: jest.SpyInstance = jest
+      .spyOn(AuditLogService, "recordUpdate")
+      .mockResolvedValue(undefined as never);
+
+    await StatusPageSubscriberService.unsubscribe({
+      subscriberId: SUBSCRIBER_ID,
+      source: StatusPageSubscriberUnsubscribeSource.ManageSubscriptionPage,
+    });
+
+    expect(recordUpdate).toHaveBeenCalledTimes(1);
+
+    const recorded: {
+      before: StatusPageSubscriber;
+      updatedFields: JSONObject;
+      itemId: ObjectID;
+      props: DatabaseCommonInteractionProps;
+      includeColumns?: Array<string>;
+    } = recordUpdate.mock.calls[0]![0];
+
+    expect(recorded.updatedFields).toEqual({ isUnsubscribed: true });
+    expect(recorded.before.isUnsubscribed).toBe(false);
+    expect(recorded.before.projectId?.toString()).toBe(PROJECT_ID.toString());
+    // Its root: the entry is on the status page's Audit Logs too.
+    expect(recorded.before.statusPageId?.toString()).toBe(
+      STATUS_PAGE_ID.toString(),
+    );
+    expect(recorded.itemId.toString()).toBe(SUBSCRIBER_ID.toString());
+    expect(recorded.props).toEqual({ isRoot: true, tenantId: PROJECT_ID });
+    expect(recorded.includeColumns).toBeUndefined();
+  });
+
+  test("a cancel that changed nothing records nothing in the audit log", async () => {
+    const recordUpdate: jest.SpyInstance = jest
+      .spyOn(AuditLogService, "recordUpdate")
+      .mockResolvedValue(undefined as never);
+    query.mockResolvedValue([[], 0] as never);
+
+    await StatusPageSubscriberService.unsubscribe({
+      subscriberId: SUBSCRIBER_ID,
+      source: StatusPageSubscriberUnsubscribeSource.UnsubscribeLink,
+    });
+
+    expect(recordUpdate).not.toHaveBeenCalled();
   });
 
   test("a subscription that was already cancelled (or is gone) is left alone, and nobody is told", async () => {
@@ -1435,6 +1506,56 @@ describe("StatusPageSubscriberService.unsubscribe - the one write that cancels",
         source: StatusPageSubscriberUnsubscribeSource.UnsubscribeLink,
       }),
     ).resolves.toBe(true);
+  });
+
+  /*
+   * Nor does a workflow event that could not be posted (#9209): the cancel
+   * is committed, so it is logged, and the realtime event, the audit log
+   * entry and the email to the team still go.
+   */
+  test("a workflow event that cannot be posted does not fail the unsubscribe, nor keep what follows it", async () => {
+    const errors: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation(() => {});
+    jest
+      .spyOn(StatusPageSubscriberService, "onTriggerWorkflow")
+      .mockRejectedValue(
+        new Error("The workflow service could not be reached") as never,
+      );
+    const recordUpdate: jest.SpyInstance = jest
+      .spyOn(AuditLogService, "recordUpdate")
+      .mockResolvedValue(undefined as never);
+
+    await expect(
+      StatusPageSubscriberService.unsubscribe({
+        subscriberId: SUBSCRIBER_ID,
+        source: StatusPageSubscriberUnsubscribeSource.UnsubscribeLink,
+      }),
+    ).resolves.toBe(true);
+
+    expect(StatusPageSubscriberService.onTriggerWorkflow).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(StatusPageSubscriberService.onTriggerRealtime).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(recordUpdate).toHaveBeenCalledTimes(1);
+    expect(sentMail().length).toBeGreaterThan(0);
+
+    const logged: Array<string> = errors.mock.calls.map(
+      (call: Array<unknown>): string => {
+        return String(call[0]);
+      },
+    );
+
+    expect(
+      logged.some((message: string): boolean => {
+        return (
+          message.includes("The workflow service could not be reached") &&
+          message.includes(SUBSCRIBER_ID.toString())
+        );
+      }),
+    ).toBe(true);
   });
 });
 
@@ -1488,7 +1609,8 @@ describe("telling the team when a subscriber it added unsubscribes", () => {
     expect(vars["subject"]).toBe(mail["subject"]);
     expect(vars["message"]).toContain("site03-all@acme.com");
     expect(vars["message"]).toContain("Dana Admin added this subscriber");
-    expect(vars["message"]).toContain(`${DASHBOARD_URL}/email-subscribers`);
+    // The one Subscribers page, on its first tab, Email (#9125).
+    expect(vars["message"]).toContain(`${DASHBOARD_URL}/subscribers"`);
 
     expect(options["projectId"]?.toString()).toBe(PROJECT_ID.toString());
   });
@@ -1582,7 +1704,8 @@ describe("telling the team when a subscriber it added unsubscribes", () => {
       "message"
     ] as string;
     expect(message).toContain("+15555550123");
-    expect(message).toContain(`${DASHBOARD_URL}/sms-subscribers`);
+    // The SMS tab of the one Subscribers page (#9125).
+    expect(message).toContain(`${DASHBOARD_URL}/subscribers?channel=sms`);
   });
 
   /*

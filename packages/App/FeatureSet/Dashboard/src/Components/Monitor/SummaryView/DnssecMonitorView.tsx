@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import DnssecMonitorResponse, {
@@ -12,6 +13,7 @@ import useResizableColumns, {
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
   SUMMARY_TABLE_TEXT_CLASS_NAME,
@@ -21,6 +23,10 @@ import {
 } from "./SummaryFacts";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -71,7 +77,7 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
     dateStr: string | undefined,
   ): string => {
     if (!dateStr) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
     try {
       const date: Date = new Date(dateStr);
@@ -85,7 +91,7 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
     value: boolean | undefined,
   ): string => {
     if (value === undefined) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
     return translator.translateTemplate(value ? "Yes" : "No");
   };
@@ -99,7 +105,7 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
   return (
     <SummaryView dataTestId="dnssec-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Chain Valid"
           value={yesNo(dnssecResponse?.isChainValid)}
@@ -136,18 +142,26 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
                     ),
                   },
                 )
-              : "-"
+              : undefined
           }
         />
         <SummaryFact
           title="Response Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         {props.probeMonitorResponse.failureCause ? (
           <SummaryFact
             isWide={true}
             title="Error"
-            value={props.probeMonitorResponse.failureCause.toString()}
+            value={
+              <ProbeMessageLine
+                message={props.probeMonitorResponse.failureCause.toString()}
+              />
+            }
           />
         ) : (
           <></>
@@ -224,15 +238,17 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
                             {check.resolver}
                           </td>
                           <td className="px-4 py-2 text-sm text-gray-900">
-                            {yesNo(check.adFlag)}
+                            {getValueOrQuietDash(yesNo(check.adFlag))}
                           </td>
                           <td className="px-4 py-2 text-sm text-gray-900">
-                            {yesNo(check.servfailWhenValidating)}
+                            {getValueOrQuietDash(
+                              yesNo(check.servfailWhenValidating),
+                            )}
                           </td>
                           <td
                             className={`px-4 py-2 text-sm text-gray-900 ${SUMMARY_TABLE_TEXT_CLASS_NAME}`}
                           >
-                            {check.error || "-"}
+                            {check.error || <TableEmptyValue />}
                           </td>
                         </tr>
                       );
@@ -312,15 +328,17 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
                             {check.nameServer}
                           </td>
                           <td className="px-4 py-2 text-sm text-gray-900 font-mono">
-                            {check.soaSerial || "-"}
+                            {check.soaSerial || <TableEmptyValue />}
                           </td>
                           <td className="px-4 py-2 text-sm text-gray-900">
-                            {formatDateText(check.rrsigExpiration)}
+                            {getValueOrQuietDash(
+                              formatDateText(check.rrsigExpiration),
+                            )}
                           </td>
                           <td
                             className={`px-4 py-2 text-sm text-gray-900 ${SUMMARY_TABLE_TEXT_CLASS_NAME}`}
                           >
-                            {check.error || "-"}
+                            {check.error || <TableEmptyValue />}
                           </td>
                         </tr>
                       );

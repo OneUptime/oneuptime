@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#finding-a-page
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import "@testing-library/jest-dom";
 import { cleanup, render, screen, within } from "@testing-library/react";
@@ -22,6 +23,7 @@ import { getDockerBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/U
 import { getDockerSwarmBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/DockerSwarmBreadcrumbs";
 import { getExceptionsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/ExceptionsBreadcrumbs";
 import { getFormsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/FormsBreadcrumbs";
+import { getHomeBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/HomeBreadcrumbs";
 import { getHostBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/HostBreadcrumbs";
 import { getIncidentsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/IncidentBreadcrumbs";
 import { getInventoryBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/InventoryBreadcrumbs";
@@ -55,6 +57,7 @@ import { getTracesBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/U
 import { getUserSettingsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/UserSettingsBreadcrumbs";
 import { getUsersBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/UsersBreadcrumbs";
 import { getVMwareBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/VMwareBreadcrumbs";
+import { getXcpNgBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/XcpNgBreadcrumbs";
 import { getWorkflowsBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Utils/Breadcrumbs/WorkflowsBreadcrumbs";
 import { getNetworkDeviceBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Utils/Breadcrumbs";
 import { getNetworkSiteBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Pages/NetworkSite/Utils/Breadcrumbs";
@@ -103,6 +106,7 @@ const TRAIL_GETTERS: Dictionary<BreadcrumbGetter> = {
   ProxmoxRoutePath: getProxmoxBreadcrumbs,
   OpenStackRoutePath: getOpenStackBreadcrumbs,
   VMwareRoutePath: getVMwareBreadcrumbs,
+  XcpNgRoutePath: getXcpNgBreadcrumbs,
   IoTRoutePath: getIoTBreadcrumbs,
   DockerSwarmRoutePath: getDockerSwarmBreadcrumbs,
   CephRoutePath: getCephBreadcrumbs,
@@ -126,7 +130,7 @@ const TRAIL_GETTERS: Dictionary<BreadcrumbGetter> = {
   TracesRoutePath: getTracesBreadcrumbs,
   ProfilesRoutePath: getProfilesBreadcrumbs,
   InventoryRoutePath: getInventoryBreadcrumbs,
-  // The Topology Map is drawn in the Inventory layout, under its trail.
+  // Topology is drawn in the Inventory layout, under its trail.
   TopologyRoutePath: getInventoryBreadcrumbs,
   ExceptionsRoutePath: getExceptionsBreadcrumbs,
   LlmRoutePath: getLlmBreadcrumbs,
@@ -146,12 +150,14 @@ const TRAIL_GETTERS: Dictionary<BreadcrumbGetter> = {
   },
   MonitorGroupRoutePath: getMonitorGroupBreadcrumbs,
   UserSettingsRoutePath: getUserSettingsBreadcrumbs,
+  // The pages under Home: Setup health (#6812).
+  HomeRoutePath: getHomeBreadcrumbs,
 };
 
 /*
  * Route tables drawn without a trail of their own, and why. None today:
- * the last, Topology's, gained its trail ("Project > Inventory > Topology
- * Map", as the Inventory menu it is drawn beside names it).
+ * the last, Topology's, gained its trail ("Project > Inventory >
+ * Topology", as the Inventory menu it is drawn beside names it).
  */
 const TABLES_WITHOUT_TRAILS: Dictionary<string> = {};
 
@@ -176,6 +182,8 @@ const PAGES_WITHOUT_TRAILS: Dictionary<string> = {
 
 const modelId: string = "7b3b1548-23cd-46ab-8359-280eb34362af";
 const subModelId: string = "9c4a2b1e-7d3f-4e8a-9b6c-1f2e3d4c5b6a";
+// A third level (RouteParams.PartID): one part of a storage array's kind.
+const partId: string = "aggr1";
 
 const realRoutes: Array<{ path: string }> = Object.values(RouteMap)
   .map((route: Route): { path: string } => {
@@ -197,7 +205,8 @@ const visit: (page: string) => string = (page: string): string => {
   const path: string = RouteUtil.getRouteString(page)
     .replace(":projectId", PROJECT_ID)
     .replace(":id", modelId)
-    .replace(":subModelId", subModelId);
+    .replace(":subModelId", subModelId)
+    .replace(":partId", partId);
   goTo(path);
   return path;
 };

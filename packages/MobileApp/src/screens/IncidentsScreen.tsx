@@ -27,7 +27,7 @@ import { spacing, typography } from "../theme/tokens";
 import ListFilters from "../components/ListFilters";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import {
   useListPane,
@@ -37,7 +37,19 @@ import {
   type PaneScrollRestoration,
 } from "../navigation/paneState";
 import ScreenIntro from "../components/ScreenIntro";
-import SearchField from "../components/SearchField";
+import GradientButton from "../components/GradientButton";
+import SearchFilterRow from "../components/filters/SearchFilterRow";
+import ActiveFilterBar from "../components/filters/ActiveFilterBar";
+import FilterSheet from "../components/filters/FilterSheet";
+import {
+  useRecordFilterControls,
+  type RecordFilterControls,
+} from "../hooks/useRecordFilterControls";
+import type {
+  FilterFacet,
+  FilterableList,
+  RecordFilters,
+} from "../filters/recordFilters";
 import ListStatusScroll from "../components/ListStatusScroll";
 import { matchesSearch } from "../utils/search";
 import { getResolvedStateIds } from "../utils/resolvedState";
@@ -49,6 +61,10 @@ import { useAllProjectIncidents } from "../hooks/useAllProjectIncidents";
 import { useAllProjectIncidentEpisodes } from "../hooks/useAllProjectIncidentEpisodes";
 import { useAllProjectIncidentStates } from "../hooks/useAllProjectIncidentStates";
 import { changeIncidentState } from "../api/incidents";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
 import { useHaptics } from "../hooks/useHaptics";
 import IncidentCard from "../components/IncidentCard";
 import EpisodeCard from "../components/EpisodeCard";
@@ -150,6 +166,21 @@ export default function IncidentsScreen({
     PAGE_SIZE,
   );
   /*
+   * Owner, state, severity, labels and monitors, as the Dashboard filters
+   * incidents: asked of the server, so they reach every incident of the project.
+   * One set for the screen, so "Owner: You" stays on from incidents to episodes.
+   */
+  const filterList: FilterableList =
+    segment === "incidents" ? "incidents" : "incidentEpisodes";
+  const recordFilters: RecordFilterControls = useRecordFilterControls(
+    filterList,
+    "incidents.recordFilters",
+    (): void => {
+      setVisibleCount(PAGE_SIZE);
+      setVisibleEpisodeCount(PAGE_SIZE);
+    },
+  );
+  /*
    * The params this list last applied. Drawn afresh after a fold, the list
    * sees the same params again; they were applied already, and applying them
    * twice would wipe the search typed since.
@@ -192,6 +223,8 @@ export default function IncidentsScreen({
     setAppliedParams(route.params);
     if (route.params?.initialSegment || route.params?.initialFilter) {
       setSearch("");
+      // A count on Home opens every record it counted, not a filtered few.
+      recordFilters.clear();
     }
     if (
       route.params?.initialSegment === "incidents" ||
@@ -213,7 +246,7 @@ export default function IncidentsScreen({
     isLoading,
     isError,
     refetch,
-  } = useAllProjectIncidents();
+  } = useAllProjectIncidents(recordFilters.filters);
   const {
     statesMap,
     isLoading: statesLoading,
@@ -224,7 +257,7 @@ export default function IncidentsScreen({
     isLoading: episodesLoading,
     isError: episodesError,
     refetch: refetchEpisodes,
-  } = useAllProjectIncidentEpisodes();
+  } = useAllProjectIncidentEpisodes(recordFilters.filters);
   const { successFeedback, errorFeedback, lightImpact } = useHaptics();
   const queryClient: QueryClient = useQueryClient();
 
@@ -415,14 +448,29 @@ export default function IncidentsScreen({
           return;
         }
         try {
-          await changeIncidentState(
-            wrapped.projectId,
-            wrapped.item._id,
-            acknowledgeState._id,
+          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+            {
+              type: "incident-state-change",
+              projectId: wrapped.projectId,
+              incidentId: wrapped.item._id,
+              incidentStateId: acknowledgeState._id,
+              stateName: acknowledgeState.name,
+            },
+            () => {
+              return changeIncidentState(
+                wrapped.projectId,
+                wrapped.item._id,
+                acknowledgeState._id,
+              );
+            },
           );
           await successFeedback();
-          await refetch();
-          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          if (outcome.status === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+          } else {
+            Alert.alert("Queued", "Queued — will sync when online.");
+          }
         } catch {
           await errorFeedback();
           /*
@@ -462,10 +510,14 @@ export default function IncidentsScreen({
     (statesError && !hasStateMetadata) ||
     (segment === "incidents" ? isError : episodesError);
 
-  const hasFilters: boolean = search.trim().length > 0 || stateFilter !== "all";
+  const hasFilters: boolean =
+    search.trim().length > 0 ||
+    stateFilter !== "all" ||
+    recordFilters.hasActive;
   const resetFilters: () => void = () => {
     setSearch("");
     setStateFilter("all");
+    recordFilters.clear();
     setVisibleCount(PAGE_SIZE);
     setVisibleEpisodeCount(PAGE_SIZE);
   };
@@ -477,6 +529,19 @@ export default function IncidentsScreen({
         <ScreenIntro
           title="Incidents"
           description="One place to understand what needs your response."
+          action={
+            <GradientButton
+              testID="declare-incident-button"
+              label="Declare"
+              accessibilityLabel="Declare incident"
+              icon="add"
+              variant="tonal"
+              size="sm"
+              onPress={(): void => {
+                navigation.navigate("CreateIncident");
+              }}
+            />
+          }
         />
       ) : null}
       <ViewSwitch<Segment>
@@ -499,15 +564,20 @@ export default function IncidentsScreen({
         {viewDescription}
       </Text>
       <View style={{ marginTop: spacing.md }}>
-        <SearchField
-          value={search}
-          onChangeText={(value: string) => {
+        <SearchFilterRow
+          search={search}
+          onSearch={(value: string) => {
             setSearch(value);
             setVisibleCount(PAGE_SIZE);
             setVisibleEpisodeCount(PAGE_SIZE);
           }}
           placeholder="Search title or ID"
-          accessibilityLabel="Search incidents and episodes"
+          searchAccessibilityLabel="Search incidents and episodes"
+          noun={segment === "incidents" ? "incidents" : "episodes"}
+          filterCount={recordFilters.activeCount}
+          onOpenFilters={(): void => {
+            recordFilters.open();
+          }}
         />
         {(segment === "incidents" ? allIncidents.length : allEpisodes.length) >=
         100 ? (
@@ -533,8 +603,9 @@ export default function IncidentsScreen({
                 color: theme.colors.textSecondary,
               }}
             >
-              Search covers the 100 most recent{" "}
-              {segment === "incidents" ? "incidents" : "episodes"}.
+              {recordFilters.hasActive
+                ? `Showing the 100 newest ${segment === "incidents" ? "incidents" : "episodes"} that match your filters.`
+                : `Search covers the 100 most recent ${segment === "incidents" ? "incidents" : "episodes"}.`}
             </Text>
           </View>
         ) : null}
@@ -575,8 +646,41 @@ export default function IncidentsScreen({
               }, 0)
         }
         onReset={hasFilters ? resetFilters : undefined}
-      />
+      >
+        <ActiveFilterBar
+          items={recordFilters.items}
+          onOpen={(facet: FilterFacet): void => {
+            recordFilters.open(facet);
+          }}
+          onRemove={(facet: FilterFacet): void => {
+            recordFilters.remove(facet);
+          }}
+        />
+      </ListFilters>
     </View>
+  );
+
+  const filterSheet: React.JSX.Element = (
+    <FilterSheet
+      visible={recordFilters.sheetVisible}
+      list={filterList}
+      noun={segment === "incidents" ? "incidents" : "episodes"}
+      value={recordFilters.filters}
+      options={recordFilters.options}
+      canFilterByMe
+      focusFacet={recordFilters.focusFacet}
+      onApply={(next: RecordFilters): void => {
+        /*
+         * Picking states in the sheet is the more exact question: the
+         * Active / Resolved chip goes back to All, so the two never
+         * contradict each other into an empty list.
+         */
+        if (recordFilters.apply(next).picksStates) {
+          setStateFilter("all");
+        }
+      }}
+      onClose={recordFilters.close}
+    />
   );
 
   const refreshControl: React.JSX.Element = (
@@ -617,6 +721,7 @@ export default function IncidentsScreen({
             <SkeletonCard />
           </View>
         </ListStatusScroll>
+        {filterSheet}
       </View>
     );
   }
@@ -648,6 +753,7 @@ export default function IncidentsScreen({
             onAction={onRefresh}
           />
         </ListStatusScroll>
+        {filterSheet}
       </View>
     );
   }
@@ -735,6 +841,13 @@ export default function IncidentsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  onQuickAcknowledge={
+                    canAcknowledge
+                      ? () => {
+                          void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
                   onPress={() => {
                     return handlePress(wrapped);
                   }}
@@ -835,6 +948,7 @@ export default function IncidentsScreen({
           onEndReachedThreshold={0.5}
         />
       )}
+      {filterSheet}
     </View>
   );
 }

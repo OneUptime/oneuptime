@@ -1,0 +1,119 @@
+# Low-RAM Docker Compose override for 4-8 GB self-hosted servers running
+# Monitoring, Status Pages, Incidents, and On-Call without heavy telemetry
+# ingestion or the bundled global Runner.
+#
+# Usage:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
+# or:
+#   sh ./Scripts/Install/WithConfig.sh docker compose -f docker-compose.yml -f docker-compose.low-ram.yml up -d
+#
+# What this changes:
+#   - Scopes the server to monitoring-and-status-pages and stops telemetry
+#     ingestion so ClickHouse stays mostly idle (under ~768 MB RAM).
+#   - Tunes PostgreSQL, ClickHouse, and Valkey memory/cache limits so every
+#     datastore fits comfortably inside its container memory ceiling on 4-8 GB
+#     hosts without OOM-killing.
+#   - Disables the bundled global-runner container (saves ~1-2 GB RAM) and
+#     sets GLOBAL_RUNNER_REPLICAS=0 so no project waits on it.
+#   - Turns off MQTT ingest, Session Replay, and the probe's passive Syslog /
+#     NetFlow listeners.
+#   - Applies explicit memory ceilings across every container so a burst
+#     cannot OOM-kill the host.
+
+services:
+  postgres:
+    mem_limit: 768m
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-100}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-384MB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - wal_buffers=8MB
+      - -c
+      - min_wal_size=128MB
+      - -c
+      - max_wal_size=512MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - bgwriter_lru_maxpages=200
+      - -c
+      - bgwriter_lru_multiplier=2.0
+      - -c
+      - jit=off
+      - -c
+      - lock_timeout=3s
+      - -c
+      - idle_in_transaction_session_timeout=60s
+      - -c
+      - autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-2}
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1000
+      - -c
+      - autovacuum_vacuum_cost_delay=2ms
+      - -c
+      - autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-32MB}
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=10MB
+
+  valkey:
+    mem_limit: 384m
+    environment:
+      VALKEY_MAX_MEMORY: "256mb"
+
+  clickhouse:
+    mem_limit: 768m
+    environment:
+      # Tighter memory ratio and metadata caches (64 MiB / 32 MiB instead of
+      # 512 MiB / 256 MiB) so ClickHouse fits inside its 768m container limit.
+      CLICKHOUSE_MAX_CONCURRENT_QUERIES: "${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-200}"
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.7}"
+      CLICKHOUSE_MARK_CACHE_SIZE: "${CLICKHOUSE_MARK_CACHE_SIZE:-67108864}"
+      CLICKHOUSE_INDEX_MARK_CACHE_SIZE: "${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-33554432}"
+
+  app:
+    mem_limit: 2048m
+    environment:
+      SERVER_PRODUCTS: "${SERVER_PRODUCTS:-monitoring-and-status-pages}"
+      DISABLE_TELEMETRY_INGESTION: "true"
+      SESSION_REPLAY_ENABLED_BY_DEFAULT: "false"
+      GLOBAL_RUNNER_REPLICAS: "0"
+      MQTT_INGEST_ENABLED: "false"
+
+  probe-1:
+    mem_limit: 768m
+    environment:
+      PROBE_SYSLOG_RECEIVER_ENABLED: "false"
+      PROBE_NETFLOW_RECEIVER_ENABLED: "false"
+
+  global-runner:
+    profiles:
+      - full-stack
+
+  ingress:
+    mem_limit: 256m

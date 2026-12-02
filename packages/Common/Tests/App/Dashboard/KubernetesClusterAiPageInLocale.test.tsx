@@ -72,9 +72,15 @@ import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
-import { toSentenceTerm } from "../../../UI/Utils/TranslateTemplate";
+import {
+  TemplateValues,
+  toSentenceTerm,
+  translatableTerm,
+} from "../../../UI/Utils/TranslateTemplate";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
 import { escapeRegExp } from "../../../Utils/RegExpEscape";
+import { withNoBreakSpaces } from "../../../Types/NoBreakSpaces";
 
 /*
  * The cluster's AI agent page in the reader's language, read from the
@@ -105,7 +111,88 @@ const TITLE: string = "Turn on automatic investigation?";
 const TURN_ON: string = "Turn on";
 const CANCEL: string = "Cancel";
 const OPEN_SETTINGS: string = "Open settings";
+const INCIDENT_AI_SETTINGS: string = "Incident AI settings";
+const ALERT_AI_SETTINGS: string = "Alert AI settings";
 const UNNAMED_PROJECT: string = "this project";
+
+/*
+ * The incidents' and the alerts' AI settings page, as each language's
+ * confirmations write the path, in its own menu words (#7158).
+ */
+const AI_SETTINGS_PATHS: Record<string, { incidents: string; alerts: string }> =
+  {
+    en: {
+      incidents: "Incidents → AI → Settings",
+      alerts: "Alerts → AI → Settings",
+    },
+    de: {
+      incidents: "Vorfälle → KI → Einstellungen",
+      alerts: "Warnungen → KI → Einstellungen",
+    },
+    fr: {
+      incidents: "Incidents → IA → Paramètres",
+      alerts: "Alertes → IA → Paramètres",
+    },
+    es: {
+      incidents: "Incidentes → IA → Ajustes",
+      alerts: "Alertas → IA → Ajustes",
+    },
+    it: {
+      incidents: "Incidenti → IA → Impostazioni",
+      alerts: "Avvisi → IA → Impostazioni",
+    },
+    pt: {
+      incidents: "Incidentes → IA → Configurações",
+      alerts: "Alertas → IA → Configurações",
+    },
+    nl: {
+      incidents: "Incidenten → AI → Instellingen",
+      alerts: "Waarschuwingen → AI → Instellingen",
+    },
+    da: {
+      incidents: "Hændelser → AI → Indstillinger",
+      alerts: "Advarsler → AI → Indstillinger",
+    },
+    no: {
+      incidents: "Hendelser → KI → Innstillinger",
+      alerts: "Varsler → KI → Innstillinger",
+    },
+    sv: {
+      incidents: "Incidenter → AI → Inställningar",
+      alerts: "Larm → AI → Inställningar",
+    },
+    ru: {
+      incidents: "Инциденты → ИИ → Настройки",
+      alerts: "Оповещения → ИИ → Настройки",
+    },
+    ja: {
+      incidents: "インシデント → AI → 設定",
+      alerts: "アラート → AI → 設定",
+    },
+    ko: { incidents: "인시던트 → AI → 설정", alerts: "경고 → AI → 설정" },
+    "zh-CN": {
+      incidents: "事件 → 人工智能 → 设置",
+      alerts: "警报 → 人工智能 → 设置",
+    },
+    "zh-TW": {
+      incidents: "事件 → 人工智慧 → 設定",
+      alerts: "警示 → 人工智慧 → 設定",
+    },
+    hi: {
+      incidents: "घटनाएं → एआई → सेटिंग्स",
+      alerts: "अलर्ट → एआई → सेटिंग्स",
+    },
+    fa: {
+      incidents: "حوادث ← هوش مصنوعی ← تنظیمات",
+      alerts: "هشدارها ← هوش مصنوعی ← تنظیمات",
+    },
+    ar: {
+      incidents: "الحوادث ← الذكاء الاصطناعي ← الإعدادات",
+      alerts: "التنبيهات ← الذكاء الاصطناعي ← الإعدادات",
+    },
+  };
+
+const ALL_LOCALES: Array<string> = Object.keys(AI_SETTINGS_PATHS);
 
 const LANGUAGES: Array<string> = ["de", "fr", "ja"];
 
@@ -158,6 +245,16 @@ function wordingIn(code: string, key: string): string {
 }
 
 /*
+ * The locale's own wording for `key` as the page draws it: set as the
+ * language sets a line, French's marks kept with their words
+ * (NoBreakSpaces). For a text read whole; a text query reads a no-break
+ * space as a space, and takes wordingIn.
+ */
+function drawnIn(code: string, key: string): string {
+  return withNoBreakSpaces(wordingIn(code, key), key, code);
+}
+
+/*
  * The locale's value for `key`, which may read the same as the English
  * (French says "Investigation", French and Italian say "cluster").
  */
@@ -206,12 +303,28 @@ function filledIn(
 }
 
 /*
+ * The locale's sentence for `template` filled as the page fills it: through
+ * the Dashboard's Translator, a term in the locale's word, without a space
+ * a Chinese or Japanese sentence drops beside it (#7864).
+ */
+function translatedIn(
+  code: string,
+  template: string,
+  values: TemplateValues,
+): string {
+  // The locale words the sentence itself: no English fallback passes.
+  wordingIn(code, template);
+
+  return dashboardTranslator(code).translateTemplate(template, values);
+}
+
+/*
  * The locale's sentence for `template` as a pattern, for a value the test
  * cannot know exactly (a date, "a few seconds ago").
  */
 function patternIn(code: string, template: string): RegExp {
   return new RegExp(
-    wordingIn(code, template)
+    drawnIn(code, template)
       .split(/\{\{\w+\}\}/)
       .map((part: string): string => {
         return escapeRegExp(part);
@@ -450,12 +563,17 @@ describe("the automatic investigation dialog in the reader's language", () => {
           .getByTestId("modal-footer-close-button")
           .textContent?.trim(),
       ).toBe(wordingIn(code, CANCEL));
+      // Turning on both: a link to each kind's AI settings, each named.
       expect(
         within(dialog)
-          .getByText(wordingIn(code, OPEN_SETTINGS))
-          .closest("a")
-          ?.getAttribute("href"),
-      ).toBe(`/dashboard/${PROJECT_ID}/incidents/ai/settings`);
+          .getAllByRole("link")
+          .map((link: HTMLElement): string => {
+            return `${link.textContent} ${link.getAttribute("href")}`;
+          }),
+      ).toEqual([
+        `${wordingIn(code, INCIDENT_AI_SETTINGS)} /dashboard/${PROJECT_ID}/incidents/ai/settings`,
+        `${wordingIn(code, ALERT_AI_SETTINGS)} /dashboard/${PROJECT_ID}/alerts/ai/settings`,
+      ]);
 
       fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
 
@@ -485,28 +603,95 @@ describe("the automatic investigation dialog in the reader's language", () => {
       what: "incidents",
       settings: { incidents: false, alerts: true },
       template: AUTOMATIC_INVESTIGATION_CONFIRMATIONS.incidents,
+      page: "incidents",
     },
     {
       what: "alerts",
       settings: { incidents: true, alerts: false },
       template: AUTOMATIC_INVESTIGATION_CONFIRMATIONS.alerts,
+      page: "alerts",
     },
   ])(
-    "de: turning on $what alone reads its own sentence",
+    "de: turning on $what alone reads its own sentence, and opens its own settings",
     async (data: {
       what: string;
       settings: KubernetesClusterAiAccessStatus["automaticInvestigation"];
       template: string;
+      page: string;
     }) => {
       await setLanguage("de");
       serve(makeStatus({ automaticInvestigation: data.settings }));
       openAgentPage(acme());
 
-      expect(descriptionOf(await openConfirmation("de"))).toBe(
+      const dialog: HTMLElement = await openConfirmation("de");
+
+      expect(descriptionOf(dialog)).toBe(
         sentenceIn("de", data.template, PROJECT_NAME),
       );
+      expect(
+        within(dialog)
+          .getAllByRole("link")
+          .map((link: HTMLElement): string => {
+            return `${link.textContent} ${link.getAttribute("href")}`;
+          }),
+      ).toEqual([
+        `${wordingIn("de", OPEN_SETTINGS)} /dashboard/${PROJECT_ID}/${data.page}/ai/settings`,
+      ]);
     },
   );
+
+  /*
+   * #7158: each language names the page of each kind it turns on, in its
+   * own menu words, and only that page: the alerts' sentence never sends
+   * anyone to the incidents' AI settings.
+   */
+  test.each(ALL_LOCALES)(
+    "%s: the alerts' sentence names the alerts' AI settings, never the incidents'",
+    (code: string) => {
+      const words: Record<string, string> = readLocale(code);
+      const paths: { incidents: string; alerts: string } =
+        AI_SETTINGS_PATHS[code]!;
+      const alerts: string =
+        words[AUTOMATIC_INVESTIGATION_CONFIRMATIONS.alerts]!;
+      const incidents: string =
+        words[AUTOMATIC_INVESTIGATION_CONFIRMATIONS.incidents]!;
+      const both: string =
+        words[AUTOMATIC_INVESTIGATION_CONFIRMATIONS.incidentsAndAlerts]!;
+
+      expect({
+        alerts: {
+          namesAlerts: alerts.includes(paths.alerts),
+          namesIncidents: alerts.includes(paths.incidents),
+        },
+        incidents: {
+          namesAlerts: incidents.includes(paths.alerts),
+          namesIncidents: incidents.includes(paths.incidents),
+        },
+        both: {
+          namesAlerts: both.includes(paths.alerts),
+          namesIncidents: both.includes(paths.incidents),
+        },
+      }).toEqual({
+        alerts: { namesAlerts: true, namesIncidents: false },
+        incidents: { namesAlerts: false, namesIncidents: true },
+        both: { namesAlerts: true, namesIncidents: true },
+      });
+    },
+  );
+
+  test("the paths above cover every Dashboard language", () => {
+    expect(
+      fs
+        .readdirSync(LOCALES_DIR)
+        .filter((file: string): boolean => {
+          return file.endsWith(".json");
+        })
+        .map((file: string): string => {
+          return file.replace(/\.json$/, "");
+        })
+        .sort(),
+    ).toEqual([...ALL_LOCALES].sort());
+  });
 
   // Even without the project's name the sentence stays in one language.
   test("de: a project whose name the page does not know is this project, in German", async () => {
@@ -628,15 +813,18 @@ describe("the AI agent page in the reader's language", () => {
       expect(screen.getByTestId("ai-agent-attention-title")).toHaveTextContent(
         wordingIn(code, "OneUptime AI can't investigate this cluster"),
       );
-      // The name, cased mid-sentence: French "l'agent IA Kubernetes".
+      /*
+       * The name, which the locale words itself, cased mid-sentence: French
+       * "l'agent IA Kubernetes".
+       */
+      wordingIn(code, KUBERNETES_AI_AGENT_DISPLAY_NAME);
       expect(
         screen.getByTestId("ai-agent-gap-ai_agent_not_connected"),
       ).toHaveTextContent(
-        filledIn(code, "Install the {{agent}} with the command above.", {
-          agent: toSentenceTerm(
-            wordingIn(code, KUBERNETES_AI_AGENT_DISPLAY_NAME),
-            code,
-          ),
+        translatedIn(code, "Install the {{agent}} with the command above.", {
+          agent: translatableTerm(KUBERNETES_AI_AGENT_DISPLAY_NAME, {
+            inSentence: true,
+          }),
         }),
       );
     },
@@ -670,7 +858,7 @@ describe("the AI agent page in the reader's language", () => {
         ],
         [
           "llm_provider_missing",
-          "Add an AI provider for this project, or use OneUptime AI credits.",
+          "Add an LLM provider for this project, or use OneUptime AI credits.",
           "Open LLM Providers",
         ],
       ] as Array<[string, string, string]>) {
@@ -698,7 +886,7 @@ describe("the AI agent page in the reader's language", () => {
       ).toHaveTextContent(
         wordingIn(
           code,
-          "A project owner or someone with Manage Billing can add AI credits.",
+          "A Project Owner or someone with Manage Billing can add AI credits.",
         ),
       );
       expect(
@@ -1018,7 +1206,7 @@ describe("What AI may do, in the reader's language", () => {
         }),
       ).toEqual(
         formatAiAccessProtections([
-          wordingIn(
+          drawnIn(
             code,
             "destructive commands (deleting namespaces, volumes, nodes, secrets or CRDs; exec; apply) never run",
           ),

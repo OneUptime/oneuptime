@@ -32,6 +32,15 @@ import {
   routeFor,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests leave that read unanswered: refused at
+ * once, as the network refused it, and the menu lists every product
+ * (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project-products"]);
 
 /*
  * Render the dashboard's actual NavBar, catalog, translations and search modal.
@@ -55,8 +64,8 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["syslog", "Logs", PageMap.LOGS],
   ["prometheus", "Metrics", PageMap.METRICS],
   ["error tracking", "Exceptions", PageMap.EXCEPTIONS],
-  ["genai", "AI / LLM", PageMap.LLM],
-  ["copilot", "Chat", PageMap.AI_COPILOT],
+  ["genai", "LLM Observability", PageMap.LLM],
+  ["ai / llm", "LLM Observability", PageMap.LLM],
   ["ai agents", "Code", PageMap.CODE],
   // Tasks and Code Repositories became Code, so their words lead there.
   ["tasks", "Code", PageMap.CODE],
@@ -84,6 +93,8 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["frontend", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["front end", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["web vitals", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
+  ["product analytics", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
+  ["funnels", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["session replay", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["user experience", "Real User Monitoring", PageMap.RUM_APPLICATIONS],
   ["k8s", "Kubernetes", PageMap.KUBERNETES_CLUSTERS],
@@ -100,7 +111,7 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["siem", "Security Events", PageMap.SECURITY_EVENTS_OVERVIEW],
   ["soar", "Security Events", PageMap.SECURITY_EVENTS_OVERVIEW],
   ["snmp", "Network", PageMap.NETWORK_OVERVIEW],
-  ["flamegraph", "Performance Profiles", PageMap.PROFILES],
+  ["flamegraph", "Profiles", PageMap.PROFILES],
   ["lambda", "Serverless", PageMap.SERVERLESS_FUNCTIONS],
   /*
    * Cloud opens on its Overview of every account connected to it, and what
@@ -126,8 +137,10 @@ const SEARCH_CASES: Array<[string, string, string]> = [
   ["app engine", "App Platforms", PageMap.APP_PLATFORMS_OVERVIEW],
   ["app service", "App Platforms", PageMap.APP_PLATFORMS_OVERVIEW],
   ["container apps", "App Platforms", PageMap.APP_PLATFORMS_OVERVIEW],
-  ["oncall", "On-Call Duty", PageMap.ON_CALL_DUTY],
-  ["escalation", "On-Call Duty", PageMap.ON_CALL_DUTY],
+  ["oncall", "On-Call", PageMap.ON_CALL_DUTY],
+  ["escalation", "On-Call", PageMap.ON_CALL_DUTY],
+  // On-Call Duty became On-Call (#6817): its old name still finds it.
+  ["on-call duty", "On-Call", PageMap.ON_CALL_DUTY],
   ["rca", "Insights", PageMap.AI_INSIGHTS],
   ["postgres", "Databases", PageMap.DATABASE_SERVERS],
   ["mysql", "Databases", PageMap.DATABASE_SERVERS],
@@ -393,7 +406,7 @@ describe("dashboard product search keywords", () => {
       "Monitors",
       "Incidents",
       "Alerts",
-      "On-Call Duty",
+      "On-Call",
       "Status Pages",
       "Scheduled Maintenance",
       "SLOs",

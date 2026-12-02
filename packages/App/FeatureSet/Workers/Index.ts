@@ -2,10 +2,17 @@
 import "./Jobs/Announcement/SendNotificationToSubscribers";
 // Hard Delete
 import "./Jobs/HardDelete/HardDeleteItemsInDatabase";
+// The keys presented to OneUptime that were stored as written: protected in place (#9012).
+import "./Jobs/PresentedKeys/ProtectAtRest";
+// The credentials the upgrade left as written: encrypted in place a day later (#9266).
+import "./Jobs/CredentialsAtRest/EncryptInPlace";
+// The images shown by records a server of the release before saved while the upgrade rolled out: recorded a day later (#11554).
+import "./Jobs/ShownImages/RecordMissedDuringUpgrade";
 // Incidents
 import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
 import "./Jobs/Incident/KeepCurrentStateConsistent";
+import "./Jobs/Incident/DeleteResolvedIncidents";
 
 // Incident Owners
 import "./Jobs/IncidentOwners/SendCreatedResourceNotification";
@@ -27,8 +34,16 @@ import "./Jobs/SloOwners/SendOwnerAddedNotification";
 // Exceptions assigned to a person or a team: told to them.
 import "./Jobs/TelemetryException/SendAssignedNotification";
 
+// An exception's former fingerprint, once no occurrence carries it: deleted.
+import "./Jobs/TelemetryException/RetireFormerFingerprints";
+
+// The duplicates a failed lookup made before #11027: merged back, once.
+import "./Jobs/TelemetryException/MergeBackExceptionsSplitByFailedLookups";
+
 // Monitor Jobs.
 import "./Jobs/Monitor/KeepCurrentStateConsistent";
+import "./Jobs/Monitor/ClearStoredLogScreenshots";
+import "./Jobs/Monitor/TrimOversizedStoredChecks";
 
 // Alert Owners
 import "./Jobs/AlertOwners/SendCreatedResourceNotification";
@@ -37,6 +52,7 @@ import "./Jobs/AlertOwners/SendOwnerAddedNotification";
 import "./Jobs/AlertOwners/SendStateChangeNotification";
 import "./Jobs/AlertOwners/SendUnresolvedReminderNotification";
 import "./Jobs/Alert/KeepCurrentStateConsistent";
+import "./Jobs/Alert/DeleteResolvedAlerts";
 
 // Alert Incident Rules
 import "./Jobs/AlertIncidentRules/DeclareIncidentsWhenWaitIsUp";
@@ -98,6 +114,10 @@ import "./Jobs/NetworkDeviceDiscovery/RequeueRecurringScans";
 import "./Jobs/NetworkDeviceDiscovery/ProcessAutoImportRules";
 import "./Jobs/NetworkDeviceDiscovery/RunDiscoveryImports";
 import "./Jobs/NetworkDeviceDiscovery/SweepDiscoveryImports";
+import "./Jobs/MonitorTemplate/RunTemplateChanges";
+import "./Jobs/MonitorTemplate/SweepTemplateChanges";
+import "./Jobs/NetworkDeviceDiscovery/AgeOutDiscoveredDevices";
+import "./Jobs/NetworkDeviceDiscovery/SyncDiscoveredDeviceInventory";
 
 // Network Sites
 import "./Jobs/NetworkSite/RecomputeStaleRollups";
@@ -198,13 +218,22 @@ import "./Jobs/WorkspaceUserGroup/SyncUserGroups";
 // Video calls: keep the sign-ins of connections made by signing in from expiring
 import "./Jobs/VideoCall/KeepVideoCallSignInsAlive";
 import "./Jobs/VideoCall/GetIncidentCallTranscripts";
+import "./Jobs/VideoCall/DeleteTranscriptsOfRemovedSignIns";
 
 // Owner Email Burst Rollups
 import "./Jobs/EmailRollup/FlushDueRollups";
 
+/*
+ * The emails to people whose sign-in settings were cleared (#9991): each a
+ * job a clear queues and a worker sends. Without this import they wait in
+ * the queue, and nobody is told.
+ */
+import "./Jobs/SignInSettings/SendClearedEmail";
+
 // User Notifications Log
 import "./Jobs/UserOnCallLog/ExecutePendingExecutions";
 import "./Jobs/UserOnCallLog/TimeoutStuckExecutions";
+import "./Jobs/UserOnCallLog/SettleStuckNotifications";
 
 /*
  * Mobile push receipts. Load-bearing like every import here: without it the
@@ -257,6 +286,8 @@ import "./Jobs/ToolImport/SweepStaleToolImports";
 // Probes
 import "./Jobs/Probe/SendOwnerAddedNotification";
 import "./Jobs/Probe/UpdateConnectionStatus";
+import "./Jobs/Probe/UpdateBehind";
+import "./Jobs/Probe/NotifyMajorReleaseBehind";
 
 // Probe Status monitors: one incident when a probe a project watches goes offline.
 import "./Jobs/ProbeStatusMonitor/CheckProbeStatus";
@@ -271,6 +302,7 @@ import "./Jobs/PacketCapture/SweepPacketCaptures";
 import "./Jobs/AIAgent/SendOwnerAddedNotification";
 import "./Jobs/AIAgent/UpdateConnectionStatus";
 import "./Jobs/AIAgent/FailOrphanedQueuedCodeFixRuns";
+import "./Jobs/AIAgent/RevokeMintedRepositoryTokens";
 import "./Jobs/AIAgent/SyncPullRequestStates";
 import "./Jobs/AIAgent/VerifyFixesInProduction";
 import "./Jobs/AIAgent/ReportGitHubRunOutcomes";
@@ -308,6 +340,7 @@ import "./Jobs/SecurityEvents/EntityRisk";
 import "./Jobs/SecurityEvents/RunScheduledHunts";
 import "./Jobs/SecurityEvents/SendSecurityHuntNotification";
 import "./Jobs/SecurityEvents/SecurityWatchlists";
+import "./Jobs/SecurityEvents/EraseSecurityUsers";
 import "./Jobs/ThreatIntel/PollThreatIntelFeeds";
 import "./Jobs/ThreatIntel/MatchThreatIntelIndicators";
 import "./Jobs/SecurityPlaybooks/RunSecurityPlaybook";
@@ -315,6 +348,18 @@ import "./Jobs/SecurityPlaybooks/RecoverSecurityPlaybookRuns";
 import "./Jobs/SecurityCases/SendSecurityCaseNotification";
 import "./Jobs/SecurityCases/CloseSecurityCaseSourceAlerts";
 import "./Jobs/SecurityCases/CheckResponseTargets";
+import "./Jobs/SecurityCases/CheckResponseSteps";
+import "./Jobs/SecurityCases/FollowLinkedPullRequests";
+import "./Jobs/SecurityCases/WorkCasesWithAi";
+import "./Jobs/SecurityCases/ReviewAiHolds";
+import "./Jobs/SecurityCases/SendAiWeeklyDigest";
+import "./Jobs/SecurityBlocklist/ExpireSecurityBlocks";
+import "./Jobs/SecurityBlocklist/ReconcileSecurityBlocklist";
+import "./Jobs/SecurityBlocklist/RunSecurityBlocklistReconcile";
+import "./Jobs/SecurityBlocklist/CheckFeedsAreRead";
+import "./Jobs/SecurityBlocklist/PurgeFeedFetches";
+import "./Jobs/SecurityAutomaticResponse/DecideAutomaticResponse";
+import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
 
 /*
  * Instance capacity management (Community Edition). The Postgres and Redis
@@ -334,6 +379,9 @@ import "./Jobs/Logs/ComputeLogRecordingRules";
 
 // Kubernetes inventory cleanup.
 import "./Jobs/Kubernetes/CleanupStaleResources";
+
+// Kubernetes clusters' compliance summaries, for the fleet's Compliance page.
+import "./Jobs/Kubernetes/RefreshComplianceSummaries";
 
 // Docker inventory cleanup + cached count refresh.
 import "./Jobs/Docker/CleanupStaleResources";
@@ -357,12 +405,22 @@ import "./Jobs/OpenStack/ExpireConnectionTests";
 import "./Jobs/VMware/CleanupStaleResources";
 // vCenter connection tests no probe will answer: failed, password wiped.
 import "./Jobs/VMware/ExpireConnectionTests";
+import "./Jobs/StorageArray/ExpireConnectionTests";
 
 // Ceph cluster disconnection sweeper + inventory cleanup.
 import "./Jobs/Ceph/CleanupStaleResources";
 
 // Storage array disconnection sweeper + inventory cleanup.
 import "./Jobs/StorageArray/CleanupStaleResources";
+
+// XCP-ng pool disconnection sweeper + inventory cleanup.
+import "./Jobs/XcpNg/CleanupStaleResources";
+
+// XCP-ng connections read from a probe: connection tests no probe answers.
+import "./Jobs/XcpNg/ExpireConnectionTests";
+
+// XCP-ng connections read from a probe: API tokens about to expire.
+import "./Jobs/XcpNg/WarnExpiringApiTokens";
 
 // Docker Swarm cluster disconnection sweeper + inventory cleanup.
 import "./Jobs/DockerSwarm/CleanupStaleResources";
@@ -373,13 +431,65 @@ import "./Jobs/IoT/CleanupStaleResources";
 // Cloud environment disconnection sweeper + instance inventory cleanup.
 import "./Jobs/Cloud/CleanupStaleResources";
 import "./Jobs/Cloud/ReadCloudConnections";
+// Azure connections' streams: their event hubs read every minute.
+import "./Jobs/Cloud/ReadCloudStreams";
 import "./Jobs/Cloud/EvaluateCloudBudgets";
+import "./Jobs/Cloud/EvaluateCloudCommitments";
+import "./Jobs/Cloud/MakeCloudCostGroups";
+// Scheduled cloud cost reports, sent when they are due (#11009).
+import "./Jobs/Cloud/SendCloudCostReports";
+// Changes for savings stepped, and off-hours schedules run (#11010).
+import "./Jobs/Cloud/CloudSavingsJobs";
+import "./Jobs/Cloud/WatchCloudTags";
+// What still reads a metric its cloud deprecates, moved again every hour.
+import "./Jobs/Cloud/MoveOffRetiredCloudMetrics";
 import "./Jobs/DataSecurity/DataSecurityJobs";
 import "./Jobs/DataObservability/DataObservabilityJobs";
+/*
+ * The new owners of Data Observability's tables and pipelines, and of the
+ * data stores it shares with Data Security, told (#9681).
+ */
+import "./Jobs/DataAssetOwners/SendOwnerAddedNotification";
+import "./Jobs/DataPipelineOwners/SendOwnerAddedNotification";
+import "./Jobs/DataStoreOwners/SendOwnerAddedNotification";
+/*
+ * The new owners of services, apps and infrastructure, of dashboards,
+ * workflows and runbooks, and of on-call policies, schedules and incoming
+ * call policies, told (#9700; Utils/ResourceOwnersAdded).
+ */
+import "./Jobs/ServiceOwners/SendOwnerAddedNotification";
+import "./Jobs/DatabaseServerOwners/SendOwnerAddedNotification";
+import "./Jobs/MessageQueueOwners/SendOwnerAddedNotification";
+import "./Jobs/RumApplicationOwners/SendOwnerAddedNotification";
+import "./Jobs/HostOwners/SendOwnerAddedNotification";
+import "./Jobs/KubernetesClusterOwners/SendOwnerAddedNotification";
+import "./Jobs/DockerHostOwners/SendOwnerAddedNotification";
+import "./Jobs/DockerSwarmClusterOwners/SendOwnerAddedNotification";
+import "./Jobs/PodmanHostOwners/SendOwnerAddedNotification";
+import "./Jobs/ProxmoxClusterOwners/SendOwnerAddedNotification";
+import "./Jobs/OpenStackCloudOwners/SendOwnerAddedNotification";
+import "./Jobs/VMwareVCenterOwners/SendOwnerAddedNotification";
+import "./Jobs/CephClusterOwners/SendOwnerAddedNotification";
+import "./Jobs/StorageArrayOwners/SendOwnerAddedNotification";
+import "./Jobs/XcpNgPoolOwners/SendOwnerAddedNotification";
+import "./Jobs/IoTFleetOwners/SendOwnerAddedNotification";
+import "./Jobs/CloudResourceOwners/SendOwnerAddedNotification";
+import "./Jobs/ServerlessFunctionOwners/SendOwnerAddedNotification";
+import "./Jobs/DashboardOwners/SendOwnerAddedNotification";
+import "./Jobs/WorkflowOwners/SendOwnerAddedNotification";
+import "./Jobs/RunbookOwners/SendOwnerAddedNotification";
+import "./Jobs/OnCallDutyPolicyOwners/SendOwnerAddedNotification";
+import "./Jobs/OnCallDutyPolicyScheduleOwners/SendOwnerAddedNotification";
+import "./Jobs/IncomingCallPolicyOwners/SendOwnerAddedNotification";
+// And of monitor groups and runners, added on their Owners pages (#9758).
+import "./Jobs/MonitorGroupOwners/SendOwnerAddedNotification";
+import "./Jobs/RunnerOwners/SendOwnerAddedNotification";
 // Network controller connections (Meraki): traffic read on a schedule.
 import "./Jobs/Network/ReadNetworkControllerConnections";
 // ...and their devices added as network devices, when someone asks.
 import "./Jobs/Network/AddNetworkControllerDevices";
+// Device management connections (Esper): the fleet imported on a schedule.
+import "./Jobs/DeviceManagement/ReadDeviceManagementConnections";
 
 // Serverless function disconnection sweeper + instance inventory cleanup.
 import "./Jobs/Serverless/CleanupStaleResources";
@@ -419,10 +529,27 @@ import "./Jobs/Rum/MaterializePinnedSessions";
 // GDPR / CCPA erasure of recordings and their correlated telemetry.
 import "./Jobs/Rum/ProcessSessionErasureRequests";
 /*
+ * Each application's product analytics retention (3, 6, 13 or 25 months):
+ * the tables' TTL keeps the longest, this deletes what is past a shorter one.
+ */
+import "./Jobs/Rum/EnforceProductAnalyticsRetention";
+/*
  * The storage budgets as oneuptime.rum.session.replay.budget.* metrics, so a
  * budget about to run out can alert instead of recordings silently stopping.
  */
 import "./Jobs/Rum/PublishSessionReplayBudgetMetrics";
+
+/*
+ * Telemetry usage on every install: counted where billing is off (billing
+ * counts it where it is on), and deleted past the instance's usage
+ * retention either way.
+ */
+import "./Jobs/TelemetryUsage/MeterTelemetryUsage";
+import "./Jobs/TelemetryUsage/DeleteOldTelemetryUsage";
+// Telemetry usage as metrics, every five minutes, where a project asks (#6355).
+import "./Jobs/TelemetryUsage/PublishTelemetryUsageMetrics";
+// Telemetry ingestion budgets as metrics, and the owners' warning emails.
+import "./Jobs/TelemetryIngestionBudget/PublishTelemetryIngestionBudgetMetrics";
 
 /*
  * NOTE: there is deliberately no in-app V2 -> V3 historical telemetry
@@ -438,6 +565,7 @@ import "./Jobs/Rum/PublishSessionReplayBudgetMetrics";
  */
 
 import "./Jobs/OnCallDutySchedule/RefreshHandoffTime";
+import "./Jobs/OnCallDutySchedule/TellLayerChanges";
 
 /*
  * On-call shift reminders ("your shift starts in 1 hour") and the ledger
@@ -468,6 +596,12 @@ import "./Jobs/OnCallPolicy/DeleteOldTimeLogs";
 // Checks GitHub for a newer OneUptime release so admins can be told to upgrade.
 import "./Jobs/InstanceUpdate/CheckForNewVersion";
 
+/*
+ * Tells master admins, through another channel, when the server's email or
+ * its global probes stop working, and when they work again (#6879).
+ */
+import "./Jobs/ServerAlerts/TellMasterAdmins";
+
 // Tells oneuptime.com once a day which URL and version this install runs.
 import "./Jobs/InstanceCheckIn/CheckIn";
 
@@ -488,7 +622,12 @@ import {
   QueueDashboardSecret,
   RunDatabaseMigrationsOnBoot,
 } from "Common/Server/EnvironmentConfig";
-import { AI_INVESTIGATION_CONCURRENCY, WORKER_CONCURRENCY } from "./Config";
+import {
+  AI_INVESTIGATION_CONCURRENCY,
+  WORKER_CONCURRENCY,
+  WORKER_CRITICAL_CONCURRENCY,
+  WORKER_NOTIFICATIONS_CONCURRENCY,
+} from "./Config";
 import MetricsAPI from "./API/Metrics";
 import EnterpriseLoader from "../../Utils/EnterpriseLoader";
 
@@ -609,7 +748,7 @@ const WorkersFeatureSet: FeatureSet = {
        */
       if (DisableQueueWorkers) {
         logger.info(
-          "DISABLE_QUEUE_WORKERS=true — Worker queue consumer not registered (api role).",
+          "DISABLE_QUEUE_WORKERS=true — Worker queue consumers not registered (api role).",
           { service: "workers" },
         );
       } else {
@@ -620,9 +759,58 @@ const WorkersFeatureSet: FeatureSet = {
 
             logger.debug("Running Job: " + name, { service: "workers" });
 
-            await runWorkerJob(job, token);
+            await runWorkerJob(job, token, QueueName.Worker);
           },
-          { concurrency: WORKER_CONCURRENCY },
+          {
+            concurrency: WORKER_CONCURRENCY,
+            lockDuration: 5 * 60 * 1000,
+          },
+        );
+
+        /*
+         * Isolated worker for life-critical crons (on-call paging, escalations,
+         * heartbeats, SLA checks) so slow batch jobs or fan-out bursts never
+         * head-of-line block alerting (#11749).
+         */
+        QueueWorker.getWorker(
+          QueueName.WorkerCritical,
+          async (job: QueueJob, token?: string) => {
+            const name: string = job.name;
+
+            logger.debug("Running Critical Job: " + name, {
+              service: "workers",
+            });
+
+            await runWorkerJob(job, token, QueueName.WorkerCritical);
+          },
+          {
+            concurrency: WORKER_CRITICAL_CONCURRENCY,
+            lockDuration: 2 * 60 * 1000,
+            drainDelay: 5,
+          },
+        );
+
+        /*
+         * Isolated worker for StatusPage subscriber fan-outs, reports, and
+         * notification rollups so 100k+ fan-out chunks never stall crons or
+         * paging (#11749).
+         */
+        QueueWorker.getWorker(
+          QueueName.WorkerNotifications,
+          async (job: QueueJob, token?: string) => {
+            const name: string = job.name;
+
+            logger.debug("Running Notification Job: " + name, {
+              service: "workers",
+            });
+
+            await runWorkerJob(job, token, QueueName.WorkerNotifications);
+          },
+          {
+            concurrency: WORKER_NOTIFICATIONS_CONCURRENCY,
+            lockDuration: 5 * 60 * 1000,
+            drainDelay: 10,
+          },
         );
 
         /*
@@ -641,7 +829,7 @@ const WorkersFeatureSet: FeatureSet = {
               job.data as unknown as MarketingEvent,
             );
           },
-          { concurrency: 10 },
+          { concurrency: 10, drainDelay: 15 },
         );
 
         /*

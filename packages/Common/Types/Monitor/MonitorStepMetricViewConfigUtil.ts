@@ -1,19 +1,39 @@
 import MetricFormulaConfigData from "../Metrics/MetricFormulaConfigData";
 import MetricQueryConfigData from "../Metrics/MetricQueryConfigData";
 import MetricsViewConfig from "../Metrics/MetricsViewConfig";
+import RollingTime from "../RollingTime/RollingTime";
 import { MonitorStepType } from "./MonitorStep";
+import MonitorType from "./MonitorType";
 
 /**
- * Every monitor-step data key that carries a `metricViewConfig`. These are the
- * "metric-shaped" monitor types — the ones whose alert criteria evaluate a
- * metric query (CheckOn.MetricValue). The order here is not significant; a
- * given monitor step only ever populates one of these keys.
+ * Every monitor-step data key that carries a `metricViewConfig` and
+ * `rollingTime`. These are the "metric-shaped" monitor types — the ones
+ * whose alert criteria evaluate a metric query (CheckOn.MetricValue). The
+ * order here is not significant; a given monitor step only ever populates
+ * one of these keys.
  *
- * Keeping this list in one place is what prevents the class of bug where a new
+ * Keeping this map in one place is what prevents the class of bug where a new
  * metric-shaped monitor type (e.g. Host, Podman, DockerSwarm, IoT) is wired
- * into the step form but forgotten in the criteria UI, leaving the "Which
- * metric query should this alert rule check?" dropdown blank ("No options").
+ * into the step form but forgotten in the criteria UI or simple rule builder.
  */
+const METRIC_SUB_CONFIG_KEY_BY_TYPE: Partial<
+  Record<MonitorType, keyof MonitorStepType>
+> = {
+  [MonitorType.Metrics]: "metricMonitor",
+  [MonitorType.Host]: "hostMonitor",
+  [MonitorType.Kubernetes]: "kubernetesMonitor",
+  [MonitorType.Docker]: "dockerMonitor",
+  [MonitorType.DockerSwarm]: "dockerSwarmMonitor",
+  [MonitorType.Podman]: "podmanMonitor",
+  [MonitorType.Proxmox]: "proxmoxMonitor",
+  [MonitorType.OpenStack]: "openstackMonitor",
+  [MonitorType.VMware]: "vmwareMonitor",
+  [MonitorType.XcpNg]: "xcpNgMonitor",
+  [MonitorType.Ceph]: "cephMonitor",
+  [MonitorType.StorageArray]: "storageArrayMonitor",
+  [MonitorType.IoTDevice]: "iotMonitor",
+};
+
 const METRIC_VIEW_CONFIG_KEYS: Array<keyof MonitorStepType> = [
   "metricMonitor",
   "hostMonitor",
@@ -24,12 +44,67 @@ const METRIC_VIEW_CONFIG_KEYS: Array<keyof MonitorStepType> = [
   "proxmoxMonitor",
   "openstackMonitor",
   "vmwareMonitor",
+  "xcpNgMonitor",
   "cephMonitor",
   "storageArrayMonitor",
   "iotMonitor",
 ];
 
+type MetricSubConfigShape = {
+  metricViewConfig?: MetricsViewConfig | undefined;
+  rollingTime?: RollingTime | undefined;
+};
+
 export default class MonitorStepMetricViewConfigUtil {
+  public static getMetricSubConfigKey(
+    monitorType: MonitorType | undefined,
+  ): keyof MonitorStepType | undefined {
+    if (!monitorType) {
+      return undefined;
+    }
+
+    return METRIC_SUB_CONFIG_KEY_BY_TYPE[monitorType];
+  }
+
+  public static getMetricSubConfig(
+    monitorStepData: MonitorStepType | undefined,
+    monitorType?: MonitorType | undefined,
+  ): MetricSubConfigShape | undefined {
+    if (!monitorStepData) {
+      return undefined;
+    }
+
+    const stepRecord: Record<string, MetricSubConfigShape | undefined> =
+      monitorStepData as unknown as Record<
+        string,
+        MetricSubConfigShape | undefined
+      >;
+
+    const typedKey: keyof MonitorStepType | undefined =
+      this.getMetricSubConfigKey(monitorType);
+
+    if (typedKey && stepRecord[typedKey]) {
+      return stepRecord[typedKey];
+    }
+
+    for (const key of METRIC_VIEW_CONFIG_KEYS) {
+      const subConfig: MetricSubConfigShape | undefined = stepRecord[key];
+
+      if (subConfig?.metricViewConfig || subConfig?.rollingTime) {
+        return subConfig;
+      }
+    }
+
+    return undefined;
+  }
+
+  public static getRollingTime(
+    monitorStepData: MonitorStepType | undefined,
+    monitorType?: MonitorType | undefined,
+  ): RollingTime | undefined {
+    return this.getMetricSubConfig(monitorStepData, monitorType)?.rollingTime;
+  }
+
   /**
    * Resolve the `metricViewConfig` from whichever metric-shaped monitor sub-config
    * is populated on this monitor step. Returns undefined when the step is not
@@ -37,28 +112,27 @@ export default class MonitorStepMetricViewConfigUtil {
    */
   public static getMetricViewConfig(
     monitorStepData: MonitorStepType | undefined,
+    monitorType?: MonitorType | undefined,
   ): MetricsViewConfig | undefined {
     if (!monitorStepData) {
       return undefined;
     }
 
-    /*
-     * Each metric-shaped sub-config is an object with an optional
-     * `metricViewConfig`. Index through a record view so the lookup stays
-     * data-driven (see METRIC_VIEW_CONFIG_KEYS) without fighting the wide
-     * union of MonitorStepType's value types.
-     */
-    const stepRecord: Record<
-      string,
-      { metricViewConfig?: MetricsViewConfig } | undefined
-    > = monitorStepData as unknown as Record<
-      string,
-      { metricViewConfig?: MetricsViewConfig } | undefined
-    >;
+    const stepRecord: Record<string, MetricSubConfigShape | undefined> =
+      monitorStepData as unknown as Record<
+        string,
+        MetricSubConfigShape | undefined
+      >;
+
+    const typedKey: keyof MonitorStepType | undefined =
+      this.getMetricSubConfigKey(monitorType);
+
+    if (typedKey && stepRecord[typedKey]?.metricViewConfig) {
+      return stepRecord[typedKey]?.metricViewConfig;
+    }
 
     for (const key of METRIC_VIEW_CONFIG_KEYS) {
-      const subConfig: { metricViewConfig?: MetricsViewConfig } | undefined =
-        stepRecord[key];
+      const subConfig: MetricSubConfigShape | undefined = stepRecord[key];
 
       if (subConfig?.metricViewConfig) {
         return subConfig.metricViewConfig;

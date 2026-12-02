@@ -24,6 +24,15 @@ import { JSONObject, JSONValue } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import PositiveNumber from "../../Types/PositiveNumber";
 import Probe from "../../Models/DatabaseModels/Probe";
+import SnmpTrapReceiverUtil, {
+  SnmpTrapReceiverReport,
+} from "../../Types/Probe/SnmpTrapReceiver";
+import ProbeWorkRefusalsUtil, {
+  ProbeWorkRefusals,
+  ProbeWorkStatus,
+} from "../../Types/Probe/ProbeWorkRefusals";
+import OneUptimeDate from "../../Types/Date";
+import ProbeSchedulingFleetMetrics from "../Utils/Probe/ProbeSchedulingFleetMetrics";
 
 // What a caller that asks for no fields in particular gets back.
 const DEFAULT_GLOBAL_PROBE_SELECT: Select<Probe> = {
@@ -52,7 +61,31 @@ const GLOBAL_PROBE_FIELDS: Array<string> = [
    * to true whatever the caller sent.
    */
   "isGlobalProbe",
+  /*
+   * Whether the probe is behind, since when and by how much
+   * (Types/Probe/ProbeBehind), for Settings > Probes to say so: times
+   * OneUptime keeps, read as the probe's status is. Not in the default
+   * select: the probe pickers need none of them.
+   */
+  "checksLateSince",
+  "checksLastLateAt",
+  "checksLastLateDueAt",
+  "devicePollsLateSince",
+  "devicePollsLastLateAt",
+  "devicePollsLastLateDueAt",
 ];
+
+/*
+ * Fields a caller may read but never filter or sort on. A global probe's
+ * SNMP trap receiver report says whether its receiver is on, its port and
+ * its SNMPv3 engine ID, which a device sending it informs needs (#11173);
+ * it is handed back as only that (SnmpTrapReceiverUtil.toSharedReport),
+ * whatever the row holds, so no project reads another's refused traps.
+ */
+const GLOBAL_PROBE_SELECT_ONLY_FIELDS: Array<string> = ["snmpTrapReceiver"];
+
+// Where a probe's page asks whether OneUptime hands the probes their work.
+export const PROBE_WORK_STATUS_ROUTE: string = "/work-status";
 
 export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
   public constructor() {
@@ -112,15 +145,19 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             body["sort"] as JSONObject,
           );
 
-          const probes: Array<Probe> = await ProbeService.findBy({
-            query,
-            select,
-            sort,
-            props: {
-              isRoot: true,
-            },
-            skip,
-            limit,
+          const probes: Array<Probe> = (
+            await ProbeService.findBy({
+              query,
+              select,
+              sort,
+              props: {
+                isRoot: true,
+              },
+              skip,
+              limit,
+            })
+          ).map((probe: Probe): Probe => {
+            return ProbeAPI.withSharedSnmpTrapReceiver(probe);
           });
 
           const count: PositiveNumber = await ProbeService.countBy({
@@ -137,6 +174,40 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
             count,
             Probe,
           );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Whether OneUptime hands the probes their work (#11322), for a behind
+     * probe's page to say what is wrong: OneUptime not handing it its work,
+     * or the probe not keeping up. On 27 November 2026 every App replica
+     * answered every probe's request for work busy for twelve hours, and
+     * every probe's page told its owner to update the probe or raise
+     * PROBE_MONITORING_WORKERS. Read from the view every replica writes to
+     * Valkey (ProbeSchedulingFleetMetrics.readWorkRefusals), for anyone
+     * signed in: since when, never which replica, nor any count - a fact
+     * about OneUptime, as a status page's would be.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}${PROBE_WORK_STATUS_ROUTE}`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const refusals: ProbeWorkRefusals | null =
+            await ProbeSchedulingFleetMetrics.readWorkRefusals();
+          const status: ProbeWorkStatus = ProbeWorkRefusalsUtil.getWorkStatus(
+            refusals,
+            OneUptimeDate.getCurrentDate(),
+          );
+
+          return Response.sendJsonObjectResponse(req, res, {
+            isKnown: status.isKnown,
+            refusedSince: status.refusedSince,
+          });
         } catch (err) {
           next(err);
         }
@@ -206,7 +277,11 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
     const requested: Dictionary<boolean> = {};
 
     for (const key in select) {
-      if (!GLOBAL_PROBE_FIELDS.includes(key) || !select[key]) {
+      if (
+        (!GLOBAL_PROBE_FIELDS.includes(key) &&
+          !GLOBAL_PROBE_SELECT_ONLY_FIELDS.includes(key)) ||
+        !select[key]
+      ) {
         continue;
       }
 
@@ -227,6 +302,27 @@ export default class ProbeAPI extends BaseAPI<Probe, ProbeServiceType> {
     }
 
     return requested as Select<Probe>;
+  }
+
+  /*
+   * A global probe's SNMP trap receiver report as any project may read it:
+   * what belongs to no project, and nothing else.
+   */
+  private static withSharedSnmpTrapReceiver(probe: Probe): Probe {
+    if (probe.snmpTrapReceiver === undefined) {
+      return probe;
+    }
+
+    const report: SnmpTrapReceiverReport | null =
+      SnmpTrapReceiverUtil.parseReport(probe.snmpTrapReceiver);
+
+    if (report) {
+      probe.snmpTrapReceiver = SnmpTrapReceiverUtil.toSharedReport(report);
+    } else {
+      delete probe.snmpTrapReceiver;
+    }
+
+    return probe;
   }
 
   private static getSort(sort: JSONObject | undefined): Sort<Probe> {

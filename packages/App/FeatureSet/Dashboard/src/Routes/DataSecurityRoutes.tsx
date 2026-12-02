@@ -21,12 +21,16 @@ import DataSecurityDataFlowsPage from "../Pages/DataSecurity/DataFlows";
 import DataSecurityAccessPage from "../Pages/DataSecurity/Access";
 import DataSecurityIdentityViewPage from "../Pages/DataSecurity/IdentityView";
 import DataSecurityCompliancePage from "../Pages/DataSecurity/Compliance";
+import DataSecurityReviewDraftsPage from "../Pages/DataSecurity/ReviewDrafts";
+import DataSecurityAuditEvidencePage from "../Pages/DataSecurity/AuditEvidence";
+import DataSecurityAiPage from "../Pages/DataSecurity/AI";
 import DataSecurityScansPage from "../Pages/DataSecurity/Scans";
 import DataSecurityDocumentationPage from "../Pages/DataSecurity/Documentation";
 import DataSecurityDataTypesPage from "../Pages/DataSecurity/Settings/DataTypes";
 import DataSecurityChecksPage from "../Pages/DataSecurity/Settings/Checks";
 import DataSecurityResidencyPage from "../Pages/DataSecurity/Settings/Residency";
 import DataSecurityScanningPage from "../Pages/DataSecurity/Settings/Scanning";
+import DataSecurityAiSettingsPage from "../Pages/DataSecurity/Settings/AI";
 import DataSecurityOwnerRulesPage from "../Pages/DataSecurity/Settings/OwnerRules";
 import DataSecurityLabelRulesPage from "../Pages/DataSecurity/Settings/LabelRules";
 import DataStoreOverviewPage from "../Pages/DataSecurity/StoreView/Overview";
@@ -38,10 +42,13 @@ import DataStoreScansPage from "../Pages/DataSecurity/StoreView/Scans";
 import DataStoreTimelinePage from "../Pages/DataSecurity/StoreView/Timeline";
 import DataStoreOwnersPage from "../Pages/DataSecurity/StoreView/Owners";
 import DataStoreSettingsPage from "../Pages/DataSecurity/StoreView/Settings";
+import DataStoreImpactAssessmentPage from "../Pages/DataSecurity/StoreView/ImpactAssessment";
 import DataStoreDeletePage from "../Pages/DataSecurity/StoreView/Delete";
+import DataStoreAuditLogsPage from "../Pages/DataSecurity/StoreView/AuditLogs";
 import DataSecurityIssueOverviewPage from "../Pages/DataSecurity/IssueView/Overview";
 import DataSecurityIssueTimelinePage from "../Pages/DataSecurity/IssueView/Timeline";
 import DataSecurityIssueDeletePage from "../Pages/DataSecurity/IssueView/Delete";
+import DataSecurityIssueAuditLogsPage from "../Pages/DataSecurity/IssueView/AuditLogs";
 
 /*
  * Every page under the product's side menu renders inside its layout, the
@@ -158,6 +165,39 @@ const DataSecurityRoutes: FunctionComponent<ComponentProps> = (
           }
         />
         <PageRoute
+          path={
+            DataSecurityRoutePath[PageMap.DATA_SECURITY_REVIEW_DRAFTS] || ""
+          }
+          element={
+            <DataSecurityReviewDraftsPage
+              {...props}
+              pageRoute={RouteMap[PageMap.DATA_SECURITY_REVIEW_DRAFTS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={
+            DataSecurityRoutePath[PageMap.DATA_SECURITY_AUDIT_EVIDENCE] || ""
+          }
+          element={
+            <DataSecurityAuditEvidencePage
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.DATA_SECURITY_AUDIT_EVIDENCE] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={DataSecurityRoutePath[PageMap.DATA_SECURITY_AI] || ""}
+          element={
+            <DataSecurityAiPage
+              {...props}
+              pageRoute={RouteMap[PageMap.DATA_SECURITY_AI] as Route}
+            />
+          }
+        />
+        <PageRoute
           path={DataSecurityRoutePath[PageMap.DATA_SECURITY_SCANS] || ""}
           element={
             <DataSecurityScansPage
@@ -217,6 +257,15 @@ const DataSecurityRoutes: FunctionComponent<ComponentProps> = (
               pageRoute={
                 RouteMap[PageMap.DATA_SECURITY_SETTINGS_SCANNING] as Route
               }
+            />
+          }
+        />
+        <PageRoute
+          path={DataSecurityRoutePath[PageMap.DATA_SECURITY_SETTINGS_AI] || ""}
+          element={
+            <DataSecurityAiSettingsPage
+              {...props}
+              pageRoute={RouteMap[PageMap.DATA_SECURITY_SETTINGS_AI] as Route}
             />
           }
         />
@@ -428,6 +477,35 @@ const DataSecurityRoutes: FunctionComponent<ComponentProps> = (
         />
         <PageRoute
           path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT,
+          )}
+          element={
+            <DataStoreImpactAssessmentPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT
+                ] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <DataStoreAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
             PageMap.DATA_SECURITY_STORE_VIEW_DELETE,
           )}
           element={
@@ -468,6 +546,20 @@ const DataSecurityRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <DataSecurityIssueAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS] as Route
+              }
+            />
+          }
+        />
+
         <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.DATA_SECURITY_ISSUE_VIEW_DELETE,

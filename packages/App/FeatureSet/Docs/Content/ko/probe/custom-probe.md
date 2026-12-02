@@ -1,6 +1,6 @@
 # 사용자 지정 프로브
 
-사용자 지정 프로브는 자체 네트워크 안에서 실행하는 작은 에이전트입니다. 프로브를 추가한 모니터(내부 웹사이트, API, 방화벽 뒤의 서버 등)를 확인하고 결과를 OneUptime에 보냅니다. HTTPS로 나가는 연결만 열기 때문에 네트워크 안의 어떤 것도 인터넷에서 오는 연결을 받을 필요가 없습니다.
+사용자 지정 프로브는 자체 네트워크 안에서 실행하는 작은 에이전트입니다. 프로브를 추가한 모니터(내부 웹사이트, API, 방화벽 뒤의 서버 등)를 확인하고 결과를 OneUptime에 보냅니다. HTTPS로 나가는 연결만 열기 때문에 네트워크 안의 어떤 것도 인터넷에서 오는 연결을 받을 필요가 없습니다. 프로브, 에이전트, 컬렉터, Runner 중에서 고르려면 [무엇을 써야 할까요?](/docs/introduction/which-one#프로브-에이전트-컬렉터-또는-runner)를 참고하세요.
 
 :::cards
 - [작동 방식](#작동-방식): 프로브가 하는 일과 OneUptime이 프로브가 실행 중임을 아는 방법.
@@ -20,7 +20,7 @@ sequenceDiagram
     O-->>P: 확인할 모니터
     Note over P: 네트워크에서<br/>각각 확인
     P->>O: 결과 전송
-    Note over O: 상태를 갱신하고<br/>인시던트나 알림을 엽니다
+    Note over O: 상태를 갱신하고<br/>인시던트나 경고를 엽니다
 ```
 
 - **프로브는 바깥으로 연결합니다.** 모든 요청은 프로브에서 `ONEUPTIME_URL`(으)로 HTTPS를 통해 갑니다. 네트워크 밖에서 프로브에 닿아야 하는 것은 없습니다.
@@ -30,7 +30,7 @@ sequenceDiagram
 ## 시작하기 전에
 
 - **OneUptime Cloud에서는 Growth 요금제.** 프로브를 만들려면 필요합니다. 자체 호스팅 설치에는 요금제 제한이 없습니다.
-- **프로브를 만들 권한.** 프로젝트 소유자, 관리자, 구성원에게 있으며, 역할이 프로브 생성을 허용하는 사람에게도 있습니다.
+- **프로브를 만들 권한.** 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원에게 있으며, 역할이 프로브 생성을 허용하는 사람에게도 있습니다.
 - **모니터링할 네트워크 안의 머신.** Docker, Docker Compose 또는 Kubernetes, 프로브가 확인할 서비스까지의 경로, 그리고 `ONEUPTIME_URL`(으)로 나가는 HTTPS가 필요합니다.
 
 ## 프로브 설치
@@ -42,13 +42,15 @@ sequenceDiagram
 
 ### ID와 키 복사
 
-프로브는 연결하려면 ID와 키가 필요합니다. 복사하려면 **사용자 지정 프로브** 표에서 프로브의 메뉴를 열고 **ID 및 키 표시** 를 선택합니다. 표를 볼 수 있는 사람은 누구나 프로브의 ID를 복사할 수 있지만, 키는 프로젝트 소유자와 관리자에게만 표시됩니다. 이들에게는 **ID 및 키 표시** 가 보이고, 다른 사람에게는 **ID 표시** 가 보입니다.
+프로브는 연결하려면 ID와 키가 필요합니다. 복사하려면 **사용자 지정 프로브** 표에서 프로브의 메뉴를 열고 **ID 및 키 표시** 를 선택합니다. 표를 볼 수 있는 사람은 누구나 프로브의 ID를 복사할 수 있지만, 키는 프로젝트 소유자와 프로젝트 관리자에게만 표시됩니다. 이들에게는 **ID 및 키 표시** 가 보이고, 다른 사람에게는 **ID 표시** 가 보입니다.
 
-프로젝트 소유자와 관리자는 프로브를 클릭할 수도 있습니다. 해당 페이지의 **Set up your Custom Probe** 카드에 ID와 키가 이미 채워진 Docker 명령이 표시됩니다.
+프로젝트 소유자와 프로젝트 관리자는 프로브를 클릭할 수도 있습니다. 해당 페이지의 **Set up your Custom Probe** 카드에 ID와 키가 이미 채워진 Docker 명령이 표시됩니다.
 
 ### 프로브 실행
 
 선택한 머신에서 프로브의 ID와 키로 실행합니다. OneUptime을 직접 호스팅한다면 `ONEUPTIME_URL`을 `https://oneuptime.com` 대신 설치 URL로 설정하세요.
+
+각 OneUptime은 자기 릴리스의 설치 스크립트를 제공합니다. 아래 명령은 `https://oneuptime.com`에서 내려받으므로, 자체 호스팅 OneUptime에서는 이 주소를 사용자의 URL로 바꾸세요. 설치 스크립트는 먼저 `install.sh`로 저장되므로, 실행하기 전에 읽어 볼 수 있습니다.
 
 :::tabs
 @tab Docker
@@ -99,12 +101,26 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 그런 다음 `kubectl apply -f oneuptime-probe.yaml`(으)로 적용합니다.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 호스트 네트워킹(`--network host`, `network_mode: host`)을 쓰면 프로브가 IPv6를 포함한 호스트 자체의 네트워크를 사용합니다. 호스트 네트워킹 없이 실행하기 전에 [IPv6 대상 모니터링](#ipv6-대상-모니터링)을 읽어 보세요.
+
+위의 Kubernetes Deployment나 브리지 네트워크의 Docker처럼 호스트 네트워크를 쓰지 않으면, 프로브의 검사는 호스트 자체의 주소로 머신을 나가지만 프로브는 컨테이너 안에서 그 주소를 볼 수 없습니다. `PROBE_HOST_IP_ADDRESSES`로 그 주소를 알려 주면 [보안 이벤트](/docs/telemetry/security-events)가 프로브의 폴링, 검색, 모니터 검사를 프로브 자신의 작업으로 알아봅니다. Kubernetes Deployment는 듀얼 스택 노드의 두 주소를 모두 담은 `status.hostIPs`에서 값을 가져옵니다. 1.29보다 오래된 Kubernetes에서는 `status.hostIP`를 사용하세요. Docker 브리지 네트워크에서는 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`처럼 호스트의 주소를 직접 지정하세요.
 
 ### 연결 확인
 
@@ -122,7 +138,50 @@ spec:
 :::
 
 > [!TIP]
-> `http://10.0.0.5/health` 같은 사설 주소를 확인해야 하는 프로브에는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`가 필요합니다. 허용하기 전까지 프로브는 사설 주소를 거부합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.
+> `http://10.0.0.5/health` 같은 사설 주소를 확인해야 하는 프로브에는 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`가 필요합니다. 허용하기 전까지 프로브는 사설 주소를 거부합니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. 호스트 포트에서 수동 Syslog 또는 플로우 수집이 필요 없다면 `PROBE_SYSLOG_RECEIVER_ENABLED=false` 및 `PROBE_NETFLOW_RECEIVER_ENABLED=false`를 설정하세요(또는 이를 기본 비활성화하는 서버의 `/install/probe` 스크립트를 사용하세요).
+
+## 프로브 업데이트
+
+프로브는 시작할 때 사용한 이미지의 버전으로 실행됩니다. 업데이트하려면 같은 프로브 ID와 키로 더 새로운 이미지에서 프로브를 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 버전입니다.
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+그런 다음 [프로브 실행](#프로브-실행)의 명령을 다시 실행하세요.
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+`<version>`을 `17.1.0`처럼 실행할 버전으로 바꾸고, 같은 이미지를 `oneuptime-probe.yaml`에도 적으세요. 그래야 파일을 다시 적용해도 그 이미지가 유지됩니다.
+:::
+
+프로브 페이지의 **프로브 상태** 에 실행 중인 버전이 표시됩니다. 17.1.0보다 오래된 프로브는 [일회용 코드 시크릿](/docs/monitor/monitor-secrets#일회용-코드로-로그인)의 코드를 만들 수 없습니다. 프로브 페이지가 이를 알려 주며, 프로브가 검사하는 모니터의 양식도 마찬가지입니다. JSON 배열, 단일 값 또는 텍스트인 API 모니터의 요청 본문을 보내기에는 너무 오래된 프로브도 마찬가지입니다.
+
+프로브가 OneUptime보다 메이저 릴리스 하나 이상 뒤처지면, 소유자에게 프로브에 없는 기능과 이 섹션 링크가 한 번 알려집니다. 소유자가 없는 프로브는 프로젝트 소유자에게 알립니다. 다시 알림을 받는 것은 더 나중 메이저 릴리스에 뒤처지거나, 업데이트한 뒤 다시 뒤처질 때뿐입니다. 받는 방법은 각자 **사용자 설정 → 알림 설정**의 **프로브가 메이저 릴리스 하나 뒤처짐**에서 고르며, 처음에는 이메일로 받습니다. 마이너 릴리스만 뒤처진 프로브는 해당 페이지에 그렇게 표시될 뿐 아무에게도 알리지 않습니다.
+
+## 체크인할 때 프로브가 보내는 것
+
+프로브의 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 일이 담기며, 1분에 한 번 자신을 나타내는 주소와 함께 체크인합니다. 검사 결과 외에 네트워크에 대해 보내는 것은 없습니다.
+
+| 필드 | 전송 시점 | OneUptime이 하는 일 |
+| --- | --- | --- |
+| `probeVersion` | 모든 요청 | 프로브가 실행 중인 릴리스를 보관합니다. 프로브 페이지와 **사용자 지정 프로브**는 OneUptime보다 오래되었을 때 이를 표시하고, 메이저 릴리스 하나만큼 뒤처지면 소유자에게 한 번 알립니다. |
+| `probeCapabilities` | 모든 요청 | 프로브가 할 수 있는 작업만 맡깁니다. 더 새로운 프로브가 필요한 검사는 프로브를 업데이트하라는 문장과 함께 실패합니다. |
+| `probeInterfaceAddresses` | 1분에 한 번 | 프로브의 네트워크 인터페이스 주소와 `PROBE_HOST_IP_ADDRESSES`로 받은 주소를 보관합니다. [보안 이벤트](/docs/telemetry/security-events)는 이 주소로 네트워크 흐름에서 프로브 자신의 폴링, 검색, 모니터 검사를 알아보며, 차단 목록은 이 주소를 절대 차단하지 않습니다. 루프백, 링크 로컬, 멀티캐스트 주소는 제외됩니다. |
+
+OneUptime은 프로브가 체크인하는 주소도 OneUptime에 보이는 그대로 보관합니다. 네트워크에 NAT가 있으면 NAT의 주소입니다. 프로브 페이지는 프로브를 읽을 수 있는 사람에게 **프로브 상태** 아래에 **체크인 주소**와 **인터페이스 주소**로 두 가지를 모두 보여 주며, 아직 체크인하지 않은 프로브에는 둘 다 보여 주지 않습니다.
+
+프로브가 자신의 주소에 대해 말하는 것은 프로브의 주장일 뿐이며, 키를 가진 사람은 누구나 어떤 주소든 말할 수 있습니다. 그래서 보안 이벤트는 주소만으로 트래픽을 따로 분류하지 않습니다. 도달한 각 호스트와 포트도 프로브가 도달하도록 설정된 것이어야 하며, 그 이상은 프로브 이름과 함께 보고됩니다.
 
 ## 프록시를 통해 연결
 
@@ -195,13 +254,17 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
 프록시를 거치는 것:
 
 - **프로브가 OneUptime에 보내는 자체 요청.**
-- **모니터의 HTTP 확인** : Website, API, External Status Page, Custom Code, SSL 인증서, 합성, 도메인 모니터. SSL 인증서와 합성 모니터는 `HTTPS_PROXY_URL`을 쓰고, 그것만 설정되어 있으면 `HTTP_PROXY_URL`을 씁니다.
+- **모니터의 HTTP 확인** : Website, API, 외부 상태 페이지, Custom Code, SSL 인증서, 합성, 도메인 모니터. SSL 인증서와 합성 모니터는 `HTTPS_PROXY_URL`을 쓰고, 그것만 설정되어 있으면 `HTTP_PROXY_URL`을 씁니다.
 - **그 밖의 확인은 거치지 않습니다.** Ping, Port, DNS, SNMP 등 HTTP가 아닌 확인은 직접 연결합니다.
 
 `NO_PROXY` 항목은 호스트 이름(`api.internal`), 그 아래 모든 이름을 뜻하도록 앞에 점이나 `*.`를 붙인 도메인(`.internal.example.com`), 둘 중 하나에 `:port`를 붙인 것, 또는 모든 것을 뜻하는 `*`입니다. IP 범위는 읽지 않으므로 주소를 하나씩 나열하세요. 소문자 이름 `http_proxy`, `https_proxy`, `no_proxy`와 `HTTP_PROXY`, `HTTPS_PROXY`도 작동합니다.
@@ -280,14 +343,15 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 
 | 변수 | 기본값 | 하는 일 |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | 한 묶음에 들어가는 모니터의 수. |
+| `PROBE_MONITORING_WORKERS` | `10` | 프로브가 동시에 확인하는 모니터 묶음의 수. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | 한 묶음에 들어가는 모니터의 수. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 실패한 모니터 확인의 첫 시도 뒤 재시도 횟수로, 단계가 자체 횟수를 정하지 않을 때 쓰이며 최대 4번 시도합니다. `0`이면 재시도를 끕니다. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 모니터 하나를 확인하는 기한으로, 지나면 확인을 포기하고 다음 주기에 다시 시도합니다. 합성 스크립트 제한 시간을 늘리면 기본값도 늘어나므로 스크립트가 중간에 끊기지 않습니다. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 합성 모니터 스크립트의 제한 시간(밀리초). |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `true`로 설정하면 합성 모니터의 Chromium을 자체 샌드박스 안에서 실행합니다. 프로브의 컨테이너가 Playwright의 프로필처럼 샌드박스를 허용하는 seccomp 프로필로 실행될 때만 켜세요. 그런 프로필이 없으면 Chromium이 시작되지 않습니다. 꺼져 있는 동안에는 프로브가 시작할 때 경고를 로그에 남깁니다. |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code 모니터 스크립트의 제한 시간(밀리초). |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true`로 설정하면 이 프로브의 Website, API, External Status Page, Custom Code 모니터가 사설 주소에 닿을 수 있습니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true`로 설정하면 이 프로브의 Website, API, 외부 상태 페이지, Custom Code 모니터가 사설 주소에 닿을 수 있습니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요. |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | 이 프로브의 SSL 인증서, Website, API 모니터는 브라우저처럼 인증서 발급 기관에 인증서를 취소했는지 묻습니다. `false`로 설정하면 묻지 않습니다. 인터넷에 접근할 수 없는 프로브 등에 쓰세요. 프로브가 닿을 수 없는 발급 기관은 절대 취소로 간주되지 않습니다. 프로브는 닿을 수 없는 응답자마다 몇 초씩 기다리며, 이는 대략 5분에 한 번입니다. [SSL 인증서 모니터](/docs/monitor/ssl-certificate-monitor)를 참조하세요. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 프로브가 한 번에 폴링하는 네트워크 장치의 수. 많은 장치를 폴링하는 프로브라면 값을 높이세요. |
 
 합성 모니터가 실행되는 한도(동시에 실행되는 수, 메모리, 디스크)는 [합성 모니터](/docs/monitor/synthetic-monitor) 페이지에 있습니다.
@@ -299,6 +363,13 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY` | 없음 | 프록시 설정. [프록시를 통해 연결](#프록시를-통해-연결)을 참조하세요. |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | 프로브가 OneUptime에 보내는 각 요청의 기한. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | OneUptime에 보낸 요청이 이보다 느리면 경고를 기록합니다. |
+| `PROBE_HOST_IP_ADDRESSES` | 없음 | 호스트 네트워크를 쓰지 않는 프로브를 위한 호스트의 IP 주소로, 쉼표로 구분합니다. 체크인할 때마다 프로브 자신의 주소와 함께 나열됩니다. [프로브 실행](#프로브-실행)을 참조하세요. |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 점검 결과 수, 1에서 200까지. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 프로브가 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 점검 결과의 최대 수, 1에서 50000까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 네트워크 장치 폴링 결과 수, 1에서 100까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 프로브가 네트워크 장치 폴링 결과의 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. |
 
 ### 네트워크 검색
 
@@ -383,10 +454,28 @@ OneUptime에 보낸 요청이 실패할 때마다 `stalledAt`과 `whatThisMeans`
 
 OneUptime 서버 쪽에서도 느리게 응답한 프로브 요청이나, 응답을 보내기 전에 프로브가 포기한 요청이 프로브의 id와 함께 기록됩니다. 이 두 로그를 함께 보면 연결의 어느 쪽에 문제가 있는지 알 수 있습니다.
 
+### 프로브가 지연됨
+
+프로브의 모니터가 확인 시각을 1분 넘게 기다려 설정보다 덜 자주 확인되면 프로브는 **지연됨** 상태입니다. 이때 **사용자 지정 프로브** 테이블의 프로브 **상태**에 얼마나 지연되었는지가 15분처럼 표시됩니다. 가장 오래 기다린 모니터가 확인 시각이 지나고 기다린 시간입니다. 프로브 페이지의 **모니터 확인**에도 같은 내용과 언제부터인지 표시됩니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에도 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 프로브가 폴링하는 네트워크 디바이스도 마찬가지입니다. 디바이스가 폴링 시각을 1분 넘게 기다리면 프로브 **상태**도 **지연됨**으로 표시되고, 프로브 페이지에 **네트워크 디바이스 폴링**이 얼마나 지연되었는지, 언제부터인지와 함께 표시됩니다. 글로벌 프로브가 지연되면 마스터 관리자에게 알리며, [프로브 상태 모니터](/docs/monitor/probe-status-monitor)는 사용자의 프로브가 지연되면 경고를 만들 수 있습니다.
+
+OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수도 있습니다. OneUptime의 App 레플리카가 프로브의 작업 요청 대부분에 사용 중이라고 응답하면 모든 프로브가 한꺼번에 지연됩니다. 이때 프로브 페이지에는 프로브에서 바꿀 것 대신 그 사실과 언제부터인지가 표시됩니다. 프로브에서 바꿀 것은 없으며, OneUptime이 다시 작업을 나눠 주면 곧 따라잡습니다. 자체 호스팅 OneUptime에서는 관리자 대시보드의 OneUptime 상태가 그 App 레플리카들의 이름을 보여 주고, 먼저 다시 시작하는 것부터 무엇을 해야 하는지 알려 줍니다. 마스터 관리자는 [중단 알림](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)으로 알림을 받으며, 그 레플리카들은 각각 로그에 `Probe alarm:` 줄을 남깁니다.
+
+프로브는 한 번에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개(기본값으로 10개)의 모니터를 확인하고, 자리가 나는 대로 더 요청합니다. 프로브는 매분 같은 시점에 모니터를 요청하며, 차례가 된 것을 처리하는 데 다음 1분까지 걸리면 그때부터 1분 중 더 이른 시점에 요청하므로 모니터는 계속 매분 확인됩니다. 확인할 수 있는 것보다 많은 모니터의 확인 시각이 되면, 예를 들어 많은 확인이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
+
+- 프로브를 업데이트하세요. 이전 버전의 프로브는 1분에 한 번만 모니터를 요청하므로 1분에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개만 확인합니다.
+- 한 번에 더 많은 모니터를 확인하게 하세요. `PROBE_MONITORING_WORKERS` 값을 높인 다음 프로브를 다시 시작하세요. 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_MONITORING_WORKERS`, Helm 차트에서는 값의 프로브 `monitoringWorkers`입니다.
+- CPU와 메모리를 더 주거나, 같은 `PROBE_ID`와 `PROBE_KEY`로 프로브를 하나 더 실행하세요. 복사본끼리 모니터를 나눠 맡습니다.
+
+프로브는 한 번에 최대 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`개(기본값으로 25개)의 네트워크 디바이스를 폴링하고, 자리가 나는 대로 더 요청합니다. 폴링할 수 있는 것보다 많은 디바이스의 폴링 시각이 되면, 예를 들어 많은 디바이스가 응답하지 않아 폴링이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
+
+- 프로브를 업데이트하세요. 이전 프로브는 1분에 한 번만 디바이스를 요청하므로 1분에 최대 `NETWORK_DEVICE_POLL_FETCH_LIMIT`개(기본값 250개)만 폴링합니다.
+- 한 번에 더 많은 디바이스를 폴링하게 하세요. `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 높인 다음 프로브를 다시 시작합니다. 자체 호스팅 OneUptime이 실행하는 프로브의 경우 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`, Helm 차트에서는 프로브의 `networkDevicePollConcurrency` 값입니다.
+- 디바이스 일부를 다른 프로브로 옮기세요.
+
 ### 그 밖의 문제
 
 :::details 프로브가 시작하자마자 멈춥니다
-로그에 무엇이 빠졌는지 나옵니다: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set` 또는 `PROBE_ID or REGISTER_PROBE_KEY should be set`. 세 가지가 모두 설정되어 있는데 ID와 키가 어떤 프로브와도 맞지 않으면, 프로브는 30초 간격으로 10번 시도한 뒤 `Unable to register probe after 10 attempts`와 함께 멈춥니다. **ID 및 키 표시** 로 ID와 키를 다시 복사하세요.
+로그에 무엇이 빠졌는지 나옵니다: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 또는 `PROBE_ID is not set`. 세 가지가 모두 설정되어 있는데 ID와 키가 어떤 프로브와도 맞지 않으면, 프로브는 30초 간격으로 10번 시도한 뒤 `Unable to register probe after 10 attempts`와 함께 멈춥니다. **ID 및 키 표시** 로 ID와 키를 다시 복사하세요.
 :::
 
 :::details 누군가 키를 재설정하기 전까지는 프로브가 작동했습니다

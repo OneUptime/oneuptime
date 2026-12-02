@@ -13,6 +13,7 @@ import {
   getDetectionRuleExceptionProblems,
 } from "../../../Types/SecurityEvent/DetectionRuleException";
 import { PluralTemplate } from "../../../UI/Utils/TranslateTemplate";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * EVERY WORD OF RULE EXCEPTIONS AND RUN ON PAST EVENTS IS EVERY LANGUAGE'S
@@ -31,24 +32,7 @@ const LOCALES_DIR: string = path.resolve(
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Japanese, Korean and Chinese read no "one" form: theirs may say the same.
 const WITHOUT_ONE_FORM: Array<string> = ["ja", "ko", "zh-CN", "zh-TW"];
@@ -162,10 +146,16 @@ const PROBLEMS: Array<string> = Array.from(
 const MODEL: DetectionRuleException = new DetectionRuleException();
 
 /*
- * A row's status pill: the status itself, looked up as a key (Upcoming was
+ * A row's status pill: the status's label, looked up as a key (Upcoming was
  * still English in thirteen languages, a time window's pill said so).
+ * Expired and Upcoming are the exception's own keys (MeaningKeys), worded to
+ * agree with its Active and Ended (#8659).
  */
-const STATUSES: Array<string> = Object.values(DetectionRuleExceptionStatus);
+const STATUSES: Array<string> = Object.values(DetectionRuleExceptionStatus).map(
+  (status: DetectionRuleExceptionStatus): string => {
+    return RuleExceptionsCopy.RULE_EXCEPTION_STATUS_LABELS[status];
+  },
+);
 
 const SENTENCES: Array<string> = Array.from(
   new Set([
@@ -228,8 +218,19 @@ describe("the words there are", () => {
     );
   });
 
-  test("a row's status is one of four", () => {
-    expect(STATUSES).toEqual(["Active", "Expired", "Upcoming", "Ended"]);
+  test("a row's status is one of four, each with its label", () => {
+    expect(Object.values(DetectionRuleExceptionStatus)).toEqual([
+      "Active",
+      "Expired",
+      "Upcoming",
+      "Ended",
+    ]);
+    expect(STATUSES).toEqual([
+      "Active",
+      "Expired (rule exception)",
+      "Upcoming (rule exception)",
+      "Ended",
+    ]);
   });
 
   test("the list's, the form's and the run's words, and their plurals", () => {

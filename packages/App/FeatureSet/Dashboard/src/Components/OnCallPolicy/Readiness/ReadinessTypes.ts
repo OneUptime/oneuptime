@@ -4,11 +4,15 @@ import NotificationRuleType from "Common/Types/NotificationRule/NotificationRule
 import { getOnCallRuleKindQueryForRuleType } from "Common/Types/NotificationRule/OnCallRuleKind";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import {
+  ComposedValue,
+  composedValue,
+  toSentenceTerm,
   translatePlural,
   translateTemplate,
-  translateTerm,
   translationKey,
+  Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
 import type {
   ReadinessCoverageCell,
   ReadinessMethod,
@@ -18,12 +22,13 @@ import type {
   ReadinessTeam,
   ResponderSource,
   UserReadiness,
-} from "Common/Server/Services/OnCallReadinessService";
+} from "Common/Types/OnCallDutyPolicy/OnCallReadiness";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * The browser-side view of the readiness contract.
  *
- * These are type-only imports from the server service on purpose. The previous
+ * These are the very types the server answers in, on purpose. The previous
  * surface of this kind (the team compliance status table, now
  * ee/Dashboard/TeamCompliance/TeamComplianceStatusTable.tsx)
  * hand-copied its response interface and typed the fetch `any` end to end, so
@@ -32,13 +37,19 @@ import type {
  * wire types from the real ones means a field added, removed or retyped on
  * OnCallReadinessService breaks this build instead of quietly rendering blanks.
  *
- * `import type` (never a value import) matters just as much: the enums live in a
- * server module that transitively pulls in TypeORM, the database models and the
- * whole service layer. A value import would drag all of that into the dashboard
- * bundle. Type-only imports are erased at compile time, so the three literal
- * unions below are reconstructed from the enums with template-literal types and
- * the runtime constants are declared against those unions — renaming an enum
- * member server-side still fails this file to compile.
+ * They come from Common/Types/OnCallDutyPolicy/OnCallReadiness, which the
+ * service answers in, never from the service itself: TypeScript puts in a
+ * program the file a type comes from, even through `import type`, and the
+ * service's file pulls in TypeORM, the database models and the whole service
+ * layer. Read from it, they held this Dashboard's type check, and ee's
+ * Dashboard and UI tests', to most of Common/Server, and ran ee's UI tests out
+ * of Node's default heap on the 17.3.0 release.
+ *
+ * `import type` (never a value import) still keeps the enums out of the
+ * dashboard bundle: type-only imports are erased at compile time, so the three
+ * literal unions below are reconstructed from the enums with template-literal
+ * types and the runtime constants are declared against those unions —
+ * renaming an enum member server-side still fails this file to compile.
  */
 
 export type ReadinessStatusValue = `${ReadinessStatus}`;
@@ -87,8 +98,10 @@ export type ReadinessCoverageCellWire = Omit<
  * team filter's options and an option nobody can read is an option nobody can
  * choose on purpose.
  */
-export type ReadinessTeamWire = Omit<ReadinessTeam, "_id"> & {
+export type ReadinessTeamWire = Omit<ReadinessTeam, "_id" | "createdAt"> & {
   _id: string;
+  // When the team was made (ISO): tells two of one name apart (#10314).
+  createdAt?: string | undefined;
 };
 
 /*
@@ -369,7 +382,13 @@ const parseTeams: (value: JSONValue | undefined) => Array<ReadinessTeamWire> = (
       continue;
     }
 
-    teams.push({ _id: id, name: name });
+    const createdAt: string = readString(json["createdAt"]);
+
+    teams.push({
+      _id: id,
+      name: name,
+      ...(createdAt ? { createdAt: createdAt } : {}),
+    });
   }
 
   return teams;
@@ -380,7 +399,7 @@ const parseUserReadiness: (json: JSONObject) => UserReadinessWire = (
 ): UserReadinessWire => {
   const profilePictureId: string = readIdString(json["userProfilePictureId"]);
 
-  return {
+  const readiness: UserReadinessWire = {
     userId: readIdString(json["userId"]),
     userName: readString(json["userName"]),
     userEmail: readString(json["userEmail"]),
@@ -408,6 +427,16 @@ const parseUserReadiness: (json: JSONObject) => UserReadinessWire = (
     reachedVia: readArray(json["reachedVia"]).filter(isResponderSourceValue),
     teams: parseTeams(json["teams"]),
   };
+
+  /*
+   * The project asks people on call for a phone method and they have none
+   * (#7449): said only when it is so, as the server says it.
+   */
+  if (json["isMissingPhoneMethod"] === true) {
+    readiness.isMissingPhoneMethod = true;
+  }
+
+  return readiness;
 };
 
 export const countByStatus: (
@@ -797,15 +826,26 @@ const canFallbackDeliver: (
   return getVerifiedMethods(user).length > 0;
 };
 
-const getMethodNames: (user: UserReadinessWire) => string = (
+/*
+ * The verified methods, named for the sentence they are put in: "can only
+ * be reached on phone call and SMS". Each is the channel's name as a
+ * notification method - "Phone call", never the shared "Call" (#7178) - in
+ * the sentence's own language (the reader's where it is translated,
+ * English where it is not yet) and cased as the middle of a sentence is.
+ */
+const getMethodNames: (user: UserReadinessWire) => ComposedValue = (
   user: UserReadinessWire,
-): string => {
-  return getVerifiedMethods(user)
-    .map((method: ReadinessMethodWire): string => {
-      // The channel's name, in the reader's language where it has one.
-      return translateTerm(method.methodType);
-    })
-    .join(", ");
+): ComposedValue => {
+  return composedValue((translator: Translator): string => {
+    return joinList(
+      getVerifiedMethods(user).map((method: ReadinessMethodWire): string => {
+        return toSentenceTerm(
+          NotificationMethodUtil.getMethodName(translator, method.methodType),
+          translator.language,
+        );
+      }),
+    );
+  });
 };
 
 /*

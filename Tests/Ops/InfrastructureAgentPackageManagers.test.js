@@ -26,6 +26,7 @@ const yaml = require("js-yaml");
 const {
   needsOf,
   ancestorsOf,
+  afterEveryNeedSucceeded,
   stepCommand,
 } = require("./Utils/ReleaseWorkflow");
 
@@ -131,7 +132,7 @@ function run(command, args, options = {}) {
  * path passed to a program is ever read as part of one.
  */
 function runStepScript(script, options = {}) {
-  const result = spawnSync("bash", ["-e", "-c", script], {
+  const result = spawnSync("bash", ["--norc", "-e", "-c", script], {
     encoding: "utf8",
     timeout: 120000,
     ...options,
@@ -313,8 +314,8 @@ describe.each(PUBLISH_JOB_NAMES)(`${RELEASE}: %s`, (name) => {
     for (const e2e of E2E_JOBS) {
       expect({ e2e, waited: waitsFor.has(e2e) }).toEqual({ e2e, waited: true });
     }
-    // No status function: Actions requires every job it needs to succeed.
-    expect(job.if).toBe("github.ref == 'refs/heads/release'");
+    // Every job it needs succeeded, whatever became of the jobs before them.
+    expect(job.if).toBe(afterEveryNeedSucceeded(job));
   });
 
   test(`reads its secrets in the ${ENVIRONMENT} environment, may read the repository and nothing else, and has a timeout`, () => {
@@ -679,6 +680,8 @@ describe(`${SCRIPTS}/PublishWingetManifests.sh`, () => {
   const PACKAGE_DIR = "manifests/o/OneUptime/InfrastructureAgent";
   const BRANCH = `OneUptime.InfrastructureAgent-${VERSION}`;
   const UPSTREAM_SHA = "1111111111111111111111111111111111111111";
+  // The fork's master before a run syncs it: weeks behind winget-pkgs'.
+  const FORK_SHA = "2222222222222222222222222222222222222222";
   const MANIFESTS = [
     "OneUptime.InfrastructureAgent.yaml",
     "OneUptime.InfrastructureAgent.installer.yaml",
@@ -901,6 +904,13 @@ if (method === "GET" && endpoint === "user") {
     notFound();
   }
   answer(jq ? parent : "{}");
+} else if (method === "POST" && endpoint.match(/^repos\\/[^/]+\\/winget-pkgs\\/merge-upstream$/)) {
+  // GitHub's "Sync fork": the fork's master fast-forwarded to winget-pkgs'
+  // newest commit as it is then (syncedSha, when winget-pkgs moves on after).
+  state.forkSha = state.syncedSha || state.upstreamSha;
+  answerJson({ message: "Successfully fetched and fast-forwarded from upstream microsoft:master.", merge_type: "fast-forward", base_branch: "microsoft:master" });
+} else if (method === "GET" && endpoint.match(/^repos\\/[^/]+\\/winget-pkgs\\/git\\/ref\\/heads\\/master$/)) {
+  answer(state.forkSha);
 } else if (method === "GET" && (match = endpoint.match(/^repos\\/[^/]+\\/winget-pkgs\\/git\\/ref\\/heads\\/(.*)$/))) {
   (state.forkBranches || []).includes(match[1]) ? answer("{}") : notFound();
 } else if (method !== "GET") {
@@ -950,6 +960,7 @@ printf '{"command":"sleep","seconds":"%s"}\\n' "$1" >>"$FAKE_GH_LOG"
       JSON.stringify({
         login: "oneuptime-bot",
         upstreamSha: UPSTREAM_SHA,
+        forkSha: FORK_SHA,
         upstreamPaths: [PACKAGE_DIR],
         forks: { "oneuptime-bot/winget-pkgs": "microsoft/winget-pkgs" },
         // The CLA bot has asked on the pull request a run opens by the time
@@ -1080,14 +1091,21 @@ printf '{"command":"sleep","seconds":"%s"}\\n' "$1" >>"$FAKE_GH_LOG"
     fs.rmSync(work, { recursive: true, force: true });
   });
 
-  test("opens the pull request for a new version: a branch at winget-pkgs' newest commit, the three manifests as written, from the fork", () => {
+  test("opens the pull request for a new version: the fork synced with winget-pkgs, a branch at its newest commit, the three manifests as written, from the fork", () => {
     const manifests = writeManifests(VERSION);
     const result = publish({ manifests });
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(`Opened ${urlOf(OPENED)}`);
 
-    const [branch, ...rest] = result.writes;
+    const [sync, branch, ...rest] = result.writes;
+    expect(sync).toEqual(
+      expect.objectContaining({
+        method: "POST",
+        endpoint: "repos/oneuptime-bot/winget-pkgs/merge-upstream",
+        fields: { branch: "master" },
+      }),
+    );
     expect(branch).toEqual(
       expect.objectContaining({
         method: "POST",
@@ -1192,12 +1210,102 @@ printf '{"command":"sleep","seconds":"%s"}\\n' "$1" >>"$FAKE_GH_LOG"
       }),
     ).toHaveLength(4);
     expect(result.stderr).toContain(
-      `PublishWingetManifests: could not point oneuptime-bot/winget-pkgs's ${BRANCH} at microsoft/winget-pkgs's ${UPSTREAM_SHA}: gh: Reference update failed (HTTP 422)`,
+      `PublishWingetManifests: could not point oneuptime-bot/winget-pkgs's ${BRANCH} at ${UPSTREAM_SHA}, its master synced with microsoft/winget-pkgs: gh: Reference update failed (HTTP 422)`,
     );
     expect(
       result.writes.filter((call) => {
         return call.endpoint === "repos/microsoft/winget-pkgs/pulls";
       }),
+    ).toEqual([]);
+  });
+
+  /*
+   * Made at winget-pkgs' newest commit straight - a commit only the parent
+   * had - the branch was refused with "Not Found (HTTP 404)" on every release
+   * from 14.0.105 (2026-11-09) on, whatever the token, while one at the
+   * fork's own newest commit was made at once (#6417). The fork's master is
+   * synced first, and the branch is made at it.
+   */
+  test("REGRESSION (#6417): makes the branch at the fork's synced master, a commit the fork has, never at a newer one only winget-pkgs has", () => {
+    const SYNCED_SHA = "3333333333333333333333333333333333333333";
+    // winget-pkgs moves on after the sync: its newest commit is not the fork's.
+    const result = publish({ state: { syncedSha: SYNCED_SHA } });
+
+    expect(result.status).toBe(0);
+    const order = result.calls.map((call) => `${call.method} ${call.endpoint}`);
+    const synced = order.indexOf(
+      "POST repos/oneuptime-bot/winget-pkgs/merge-upstream",
+    );
+    const read = order.indexOf(
+      "GET repos/oneuptime-bot/winget-pkgs/git/ref/heads/master",
+    );
+    const made = order.indexOf("POST repos/oneuptime-bot/winget-pkgs/git/refs");
+    expect(synced).toBeGreaterThanOrEqual(0);
+    expect(synced).toBeLessThan(read);
+    expect(read).toBeLessThan(made);
+    expect(result.calls[made].fields).toEqual({
+      ref: `refs/heads/${BRANCH}`,
+      sha: SYNCED_SHA,
+    });
+    // winget-pkgs' own newest commit is never asked for, so never used.
+    expect(order).not.toContain(
+      "GET repos/microsoft/winget-pkgs/git/ref/heads/master",
+    );
+  });
+
+  test("syncs the fork again when GitHub refuses for a moment, and still opens the pull request", () => {
+    const sync = "repos/oneuptime-bot/winget-pkgs/merge-upstream";
+    const result = publish({ state: { failures: { [sync]: 1 } } });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`Opened ${urlOf(OPENED)}`);
+    expect(result.calls.filter((call) => call.endpoint === sync)).toHaveLength(
+      2,
+    );
+    expect(result.stderr).toContain(
+      "Syncing oneuptime-bot/winget-pkgs's master with microsoft/winget-pkgs failed (attempt 1 of 4); asking again. GitHub said: gh: Bad Gateway (HTTP 502)",
+    );
+  });
+
+  test("stops at once, saying how to sync the fork by hand, when GitHub cannot fast-forward it, and makes no branch", () => {
+    const sync = "repos/oneuptime-bot/winget-pkgs/merge-upstream";
+    const result = publish({
+      state: {
+        failures: { [sync]: 100 },
+        failureText: "gh: Conflict (HTTP 409)",
+      },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.calls.filter((call) => call.endpoint === sync)).toHaveLength(
+      1,
+    );
+    expect(result.stderr).toContain(
+      "PublishWingetManifests: could not sync oneuptime-bot/winget-pkgs's master with microsoft/winget-pkgs: gh: Conflict (HTTP 409). Sync it by hand (gh repo sync oneuptime-bot/winget-pkgs --source microsoft/winget-pkgs --branch master), then re-run this job.",
+    );
+    expect(
+      result.writes.filter((call) => call.endpoint.includes("/git/refs")),
+    ).toEqual([]);
+    expect(
+      result.writes.filter(
+        (call) => call.endpoint === "repos/microsoft/winget-pkgs/pulls",
+      ),
+    ).toEqual([]);
+  });
+
+  test("stops after four refused syncs, making no branch", () => {
+    const sync = "repos/oneuptime-bot/winget-pkgs/merge-upstream";
+    const result = publish({ state: { failures: { [sync]: 100 } } });
+
+    expect(result.status).not.toBe(0);
+    expect(result.calls.filter((call) => call.endpoint === sync)).toHaveLength(
+      4,
+    );
+    expect(result.stderr).toContain(
+      "could not sync oneuptime-bot/winget-pkgs's master with microsoft/winget-pkgs: gh: Bad Gateway (HTTP 502)",
+    );
+    expect(
+      result.writes.filter((call) => call.endpoint.includes("/git/refs")),
     ).toEqual([]);
   });
 
@@ -1843,13 +1951,17 @@ printf '{"command":"sleep","seconds":"%s"}\\n' "$1" >>"$FAKE_GH_LOG"
     const result = publish({ state: { forkBranches: [BRANCH] } });
 
     expect(result.status).toBe(0);
-    expect(result.writes[0]).toEqual(
+    expect(result.writes.slice(0, 2)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        endpoint: "repos/oneuptime-bot/winget-pkgs/merge-upstream",
+      }),
       expect.objectContaining({
         method: "PATCH",
         endpoint: `repos/oneuptime-bot/winget-pkgs/git/refs/heads/${BRANCH}`,
         fields: { sha: UPSTREAM_SHA, force: "true" },
       }),
-    );
+    ]);
   });
 
   test("uses the fork WINGET_FORK_OWNER names", () => {

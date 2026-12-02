@@ -36,7 +36,7 @@ For et SLO i tilstanden **Gennemsnit af monitorsekunder** tæller `oneuptime.slo
 ### Når der ikke skrives noget punkt
 
 - Et deaktiveret eller arkiveret SLO evalueres ikke, så det sender intet.
-- Et SLO, der er **Sat på pause** eller **Forkert konfigureret**, måler intet, så det sender kun `oneuptime.slo.target.percent`, som er konfiguration og ikke en måling. Dets diagrammer for SLI, budget, forbrugsrate og status viser et hul.
+- Et SLO med status **Venter**, **Sat på pause** eller **Forkert konfigureret** måler intet, så det sender kun `oneuptime.slo.target.percent`, som er konfiguration og ikke en måling. Dets diagrammer for SLI, budget, forbrugsrate og status viser et hul.
 - En værdi, der ikke er et rigtigt tal, som en forbrugsrate over et vindue uden data, springes over og skrives aldrig som 0.
 
 ### Attributter
@@ -58,7 +58,7 @@ Hændelses- og advarselsmetrikker har to tilsvarende attributter, `serviceLevelO
 
 `oneuptime.slo.*`-metrikker gemmes lige så længe som monitormetrikker: **30 dage** som standard. På en selvhostet installation kan en masteradministrator ændre det med **Monitor Metric Retention (Days)** i indstillingerne for **Dataopbevaring** i Admin Dashboard.
 
-Det begrænser ikke fanen **Error Budget History** på SLO'ets side **Metrikker**. Den historik gemmes for sig og opbevares i 400 dage.
+Det begrænser ikke fanen **Fejlbudgettets historik** på SLO'ets side **Metrikker**. Den historik gemmes for sig og opbevares i 400 dage.
 
 ## Siden Metrikker
 
@@ -66,12 +66,12 @@ Et SLO's side **Metrikker** har fire faner:
 
 | Fane | Hvad den viser |
 | --- | --- |
-| **SLO Metrics** | `oneuptime.slo.*`-serierne i tre kort, der deler ét tidsinterval, som standard det seneste døgn: **Mål** (SLI'en med målet over, og det resterende budget), **Forbrug** (forbrugsrate og resterende budgettid) og **Status**. |
-| **Error Budget History** | SLI'en, det resterende budget og forbrugsraten over den langsigtede historik, med linjer ved målet, ved grænserne for risiko og opbrugt budget og ved tærsklen for hver aktiveret forbrugsrateregel. |
+| **SLO-metrikker** | `oneuptime.slo.*`-serierne i tre kort, der deler ét tidsinterval, som standard det seneste døgn: **Mål** (SLI'en med målet over, og det resterende budget), **Forbrug** (forbrugsrate og resterende budgettid) og **Status**. |
+| **Fejlbudgettets historik** | SLI'en, det resterende budget og forbrugsraten over den langsigtede historik, med linjer ved målet, ved grænserne for risiko og opbrugt budget og ved tærsklen for hver aktiveret forbrugsrateregel. |
 | **Hændelsesmetrikker** | Antallet, tiden til kvittering, tiden til løsning og varigheden af de hændelser, der påvirker dette SLO, som standard den seneste uge. Hændelser, som dets forbrugsrateregler har erklæret, er med. |
 | **Advarselsmetrikker** | Det samme for advarsler. Advarsler, som dets forbrugsrateregler har udløst, er med. |
 
-Fanerne **SLO Metrics**, **Hændelsesmetrikker** og **Advarselsmetrikker** læser metriklageret, hvilket kræver tilladelse til at læse telemetri. En tilpasset rolle, der må læse SLO'er, men ikke telemetri, ser de faner tomme, mens **Error Budget History** stadig virker.
+Fanerne **SLO-metrikker**, **Hændelsesmetrikker** og **Advarselsmetrikker** læser metriklageret, hvilket kræver tilladelse til at læse telemetri. En tilpasset rolle, der må læse SLO'er, men ikke telemetri, ser de faner tomme, mens **Fejlbudgettets historik** stadig virker.
 
 ## SLO'er på dashboards
 
@@ -97,8 +97,8 @@ Brug aggregeringen fra tabellen ovenfor: Avg for procenterne og varighederne, Ma
 
 | Indstilling | Hvordan den opfører sig |
 | --- | --- |
-| **Service Level Objective** | Fastgør widgetten til ét SLO. Vælgeren viser SLO'er, der ikke er arkiveret. |
-| **Follow SLO Variable** | Viser det SLO, der er valgt i en dashboardvariabel: en variabel af typen **Telemetriattribut** på nøglen `sloName`. Ignoreres, så længe et SLO er fastgjort. |
+| **Serviceniveaumål** | Fastgør widgetten til ét SLO. Vælgeren viser SLO'er, der ikke er arkiveret. |
+| **Følg SLO-variabel** | Viser det SLO, der er valgt i en dashboardvariabel: en variabel af typen **Telemetriattribut** på nøglen `sloName`. Ignoreres, så længe et SLO er fastgjort. |
 
 På et [offentligt dashboard](/docs/dashboards/sharing) lader en widget, der følger en variabel, seerne vælge et hvilket som helst ikke-arkiveret SLO i projektet efter navn. En fastgjort widget viser kun sit eget SLO og bliver ved med at vise de seneste tal for et SLO, der senere arkiveres.
 
@@ -115,7 +115,7 @@ Når du opretter et dashboard, vælger du skabelonen **SLO Dashboard** for at f�
 ## Fejlfinding
 
 :::details Et SLO mangler i værktøjslinjens SLO-vælger
-Vælgeren viser de SLO-navne, der er sendt inden for det seneste døgn. Et nyt SLO dukker op efter sin første evaluering; et SLO, der er **Sat på pause** eller **Forkert konfigureret**, kan stadig vælges, fordi det stadig sender sit mål; et deaktiveret eller arkiveret SLO forsvinder cirka et døgn efter sit seneste punkt.
+Vælgeren viser de SLO-navne, der er sendt inden for det seneste døgn. Et nyt SLO dukker op efter sin første evaluering; et SLO med status **Venter**, **Sat på pause** eller **Forkert konfigureret** kan stadig vælges, fordi det stadig sender sit mål; et deaktiveret eller arkiveret SLO forsvinder cirka et døgn efter sit seneste punkt.
 :::
 
 :::details At vælge et navn viser to SLO'er
@@ -123,7 +123,7 @@ To SLO'er har det navn. Listen og diagrammerne viser begge, og widgetterne under
 :::
 
 :::details Fanen SLO Metrics er tom
-Din rolle må ikke læse telemetri, eller SLO'et er ikke evalueret endnu. **Error Budget History** læser selve SLO'et og virker stadig.
+Din rolle må ikke læse telemetri, eller SLO'et er ikke evalueret endnu. **Fejlbudgettets historik** læser selve SLO'et og virker stadig.
 :::
 
 ## Næste trin

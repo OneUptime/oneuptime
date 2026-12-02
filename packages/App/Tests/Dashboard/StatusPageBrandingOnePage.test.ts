@@ -13,6 +13,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * A status page's branding is one Branding page.
@@ -51,24 +52,7 @@ const VIEW_DIR: string = path.join(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...STATUS_PAGE_LANGUAGES];
 
 // The screens the Branding page replaced: their URL, and their file.
 const OLD_SCREENS: Array<[string, string]> = [
@@ -159,18 +143,14 @@ describe("the side menu's Branding section", () => {
     "</SideMenuSection>",
   );
 
-  test("is three entries: Branding, Custom Domains, then HTML, CSS & JavaScript", () => {
+  test("is two entries: Appearance (Visual Branding + Custom Code) and Custom Domains", () => {
     const titles: Array<string> = Array.from(
       section.matchAll(/title: "([^"]+)"/g),
     ).map((match: RegExpMatchArray): string => {
       return match[1]!;
     });
 
-    expect(titles).toEqual([
-      "Branding",
-      "Custom Domains",
-      "HTML, CSS & JavaScript",
-    ]);
+    expect(titles).toEqual(["Appearance", "Custom Domains"]);
   });
 
   test("each entry opens its own page", () => {
@@ -183,9 +163,8 @@ describe("the side menu's Branding section", () => {
     expect(pages).toEqual([
       "STATUS_PAGE_VIEW_BRANDING",
       "STATUS_PAGE_VIEW_DOMAINS",
-      "STATUS_PAGE_VIEW_CUSTOM_HTML_CSS",
     ]);
-    expect(section.match(/<SideMenuItem\b/g) || []).toHaveLength(3);
+    expect(section.match(/<SideMenuItem\b/g) || []).toHaveLength(2);
   });
 
   test("folds by its title, like every rarely used section, with no flag of its own", () => {
@@ -250,7 +229,7 @@ describe("the screens the Branding page replaced", () => {
     }
   });
 
-  test("the Branding page's breadcrumb is Branding", () => {
+  test("the Appearance page's breadcrumb is Appearance", () => {
     const breadcrumbs: string = readSource(
       path.join(
         DASHBOARD_SRC,
@@ -261,7 +240,7 @@ describe("the screens the Branding page replaced", () => {
     );
 
     expect(breadcrumbs).toContain(
-      'BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_BRANDING, [ "Project", "Status Pages", "View Status Page", "Branding", ])',
+      'BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_BRANDING, [ "Project", "Status Pages", "View Status Page", "Appearance", ])',
     );
     expect(breadcrumbs).not.toContain("Essential Branding");
   });
@@ -310,8 +289,6 @@ describe("the Branding page", () => {
   test("is every card the five screens held about how the page looks, with the analytics names they had", () => {
     expect(namesIn(main)).toEqual([
       "Status Page > Branding > Header Style",
-      "Status Page > Branding > Title and Description",
-      "Status Page > Branding > Favicon",
       "Status Page > Header Links",
       "Status Page > Branding > Overview Page",
       "Status Page > Branding > Copyright",
@@ -319,16 +296,14 @@ describe("the Branding page", () => {
     ]);
   });
 
-  test("draws the theme right under the logo and cover image, before the title and description", () => {
+  test("draws the theme right under the logo and cover image, before the header's links", () => {
     const logo: number = main.indexOf(
       'name="Status Page > Branding > Header Style"',
     );
     const theme: number = main.indexOf(
-      "<StatusPageThemeCard statusPageId={modelId} />",
+      "<StatusPageThemeCard statusPageId={modelId}",
     );
-    const title: number = main.indexOf(
-      'name="Status Page > Branding > Title and Description"',
-    );
+    const title: number = main.indexOf('name="Status Page > Header Links"');
 
     expect(logo).toBeGreaterThan(-1);
     expect(theme).toBeGreaterThan(logo);
@@ -336,11 +311,27 @@ describe("the Branding page", () => {
     // Once: it is not folded away, nor drawn twice.
     expect(branding.split("<StatusPageThemeCard").length - 1).toBe(1);
     expect(advanced).not.toContain("<StatusPageThemeCard");
+
+    const visualTheme: number = main.indexOf(
+      "<StatusPageVisualThemeCard statusPageId={modelId}",
+    );
+
+    expect(visualTheme).toBeGreaterThan(theme);
+    expect(title).toBeGreaterThan(visualTheme);
+    expect(branding.split("<StatusPageVisualThemeCard").length - 1).toBe(1);
+    expect(advanced).not.toContain("<StatusPageVisualThemeCard");
   });
 
-  test("folds the history chart's colors, the languages and search engine indexing under Advanced, last", () => {
+  /*
+   * The browser tab's title, the search engine description and the
+   * favicon are set once, if ever, and none of them is what visitors read
+   * on the page (the intro text is): they fold first (#9130).
+   */
+  test("folds the browser tab and search engine cards, the history chart's colors, the languages and search engine indexing under More settings, last", () => {
     expect(advancedStart).toBeGreaterThan(-1);
     expect(namesIn(advanced)).toEqual([
+      "Status Page > Branding > Title and Description",
+      "Status Page > Branding > Favicon",
       "Status Page > Branding > Default Bar Color",
       "Status Page > Branding > History Chart Bar Color Rules",
       "Status Page > Languages",
@@ -352,7 +343,7 @@ describe("the Branding page", () => {
     expect(advanced).toContain(
       "description={StatusPageBrandingCopy.advancedDescription}",
     );
-    // Folded, its header names the four cards, the changed ones as chips.
+    // Folded, its header names the six cards, the changed ones as chips.
     expect(advanced).toContain(
       "items={getBrandingAdvancedItems(advancedValues)}",
     );
@@ -494,6 +485,11 @@ describe("one place for each branding setting", () => {
       "Components/StatusPage/StatusPageThemeCopy.ts",
       "Components/StatusPage/StatusPageThemePreview.tsx",
     ],
+    visualTheme: [
+      "Components/StatusPage/StatusPageVisualThemeCard.tsx",
+      "Components/StatusPage/StatusPageVisualThemeCopy.ts",
+      "Components/StatusPage/StatusPageVisualThemePreview.tsx",
+    ],
   };
 
   /*
@@ -505,8 +501,34 @@ describe("one place for each branding setting", () => {
   const SAID_IN_WORDS: Record<string, Array<string>> = {
     theme: [
       "Components/StatusPage/StatusPageCustomCodeCopy.ts",
+      "Components/StatusPage/StatusPageVisualThemeCopy.ts",
       "Pages/StatusPages/View/Branding.tsx",
     ],
+  };
+
+  /*
+   * Files that read a branding column to say what it is, never to set it:
+   * the subscriber list (one for every channel since #9125) names the
+   * page's default language, which every subscriber without a language of
+   * their own is written in ("Page default (Deutsch)",
+   * SubscriberLanguageColumn). Each is checked to read the column and to
+   * give it no form field.
+   */
+  const READ_TO_NAME_IT: Record<string, Array<string>> = {
+    defaultLanguage: ["Components/StatusPage/StatusPageSubscriberList.tsx"],
+    logoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    darkThemeLogoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    logoAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    coverImageFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    coverImageAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    pageTitle: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    overviewPageDescription: [
+      "Components/StatusPage/StatusPageLivePreview.tsx",
+    ],
+    copyrightText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    defaultBarColor: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    theme: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    visualTheme: ["Components/StatusPage/StatusPageLivePreview.tsx"],
   };
 
   const statusPageSources: Array<string> = [
@@ -519,6 +541,7 @@ describe("one place for each branding setting", () => {
     (column: string) => {
       const pattern: RegExp = new RegExp(`\\b${column}\\b`);
       const inWords: Array<string> = SAID_IN_WORDS[column] || [];
+      const readers: Array<string> = READ_TO_NAME_IT[column] || [];
 
       const naming: Array<string> = statusPageSources
         .filter((file: string): boolean => {
@@ -526,11 +549,25 @@ describe("one place for each branding setting", () => {
         })
         .map(relative)
         .filter((file: string): boolean => {
-          return !inWords.includes(file);
+          return !inWords.includes(file) && !readers.includes(file);
         })
         .sort();
 
       expect(naming).toEqual(OWNERS[column]);
+
+      for (const file of readers) {
+        const source: string = readSource(path.join(DASHBOARD_SRC, file));
+
+        // Read with the page (scalar `true` or file relation `{`), never a form field.
+        expect([
+          file,
+          new RegExp(`\\b${column}:\\s*(true|\\{)`).test(source),
+        ]).toEqual([file, true]);
+        expect([
+          file,
+          new RegExp(`field:\\s*\\{\\s*${column}\\s*:`).test(source),
+        ]).toEqual([file, false]);
+      }
 
       for (const file of inWords) {
         const source: string = readSource(path.join(DASHBOARD_SRC, file));
@@ -579,6 +616,12 @@ describe("Configured, on the Branding page's folded Advanced section", () => {
     ["a shorter list of languages", { enabledLanguages: ["en", "fr"] }],
     ["one language", { enabledLanguages: ["en"] }],
     ["search engines kept away", { enableSearchEngineIndexing: false }],
+    ["a browser tab title", { browserTabTitle: "Acme Status" }],
+    [
+      "a search engine description",
+      { searchEngineDescription: "Live status." },
+    ],
+    ["a favicon", { hasFavicon: true }],
   ] as Array<[string, BrandingAdvancedValues]>)(
     "%s is configured",
     (_what: string, values: BrandingAdvancedValues) => {
@@ -633,6 +676,13 @@ describe("translations", () => {
     StatusPageBrandingCopy.advancedDescription,
     StatusPageBrandingCopy.overviewDescriptionDescription,
     StatusPageBrandingCopy.overviewDescriptionEditButton,
+    // Each description named by who reads it (#9130).
+    StatusPageBrandingCopy.overviewDescriptionTitle,
+    StatusPageBrandingCopy.introTextFieldDescription,
+    StatusPageBrandingCopy.introTextEmpty,
+    StatusPageBrandingCopy.titleCardTitle,
+    StatusPageBrandingCopy.titleEditTitle,
+    "Search Engine Description",
     StatusPageBrandingCopy.languagesDescription,
     StatusPageBrandingCopy.languagesEditButton,
     StatusPageBrandingCopy.searchEngineIndexingTitle,
@@ -646,7 +696,7 @@ describe("translations", () => {
     StatusPageBrandingCopy.defaultBarColorTitle,
     StatusPageBrandingCopy.barColorRulesTitle,
     StatusPageBrandingCopy.noData,
-    StatusPageBrandingCopy.overviewDescriptionTitle,
+    StatusPageBrandingCopy.faviconTitle,
     StatusPageBrandingCopy.languagesTitle,
     "Branding",
     "Custom Domains",

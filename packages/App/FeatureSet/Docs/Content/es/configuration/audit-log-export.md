@@ -1,6 +1,6 @@
 # Exportación del registro de auditoría
 
-Envíe el registro de auditoría, a medida que se registra, al almacenamiento o al servicio que elija: Amazon S3 o un almacenamiento compatible con S3, Google Cloud Storage, Azure Blob Storage, un webhook o syslog. Conserve allí las entradas tanto tiempo como lo exijan sus revisiones de cumplimiento, y búsquelas en su SIEM. Los propietarios y administradores de un proyecto exportan su registro de auditoría desde los ajustes del proyecto, y los administradores maestros exportan el de todos los proyectos desde el Admin Dashboard. Forma parte del plan Enterprise en OneUptime Cloud, y de la Enterprise Edition cuando lo aloja usted mismo.
+Envíe el registro de auditoría, a medida que se registra, al almacenamiento o al servicio que elija: Amazon S3 o un almacenamiento compatible con S3, Google Cloud Storage, Azure Blob Storage, un webhook o syslog. Conserve allí las entradas tanto tiempo como lo exijan sus revisiones de cumplimiento, y búsquelas en su SIEM. Los Propietarios del proyecto y los Administradores del proyecto exportan el registro de auditoría de un proyecto desde sus ajustes, y los administradores maestros exportan el de todos los proyectos desde el Admin Dashboard. Forma parte del plan Enterprise en OneUptime Cloud, y de la Enterprise Edition cuando lo aloja usted mismo.
 
 :::cards
 - [Configurar una exportación](#configurar-una-exportación): Elegir un destino, probarlo y guardarlo.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Abrir la página de exportación
 
-Para un proyecto, vaya a **Ajustes del proyecto → Registros de auditoría → Exportar**. Para toda la instancia, vaya a **Ajustes → Exportación del registro de auditoría** en el Admin Dashboard.
+Para un proyecto, vaya a **Ajustes del proyecto → Seguridad → Registros de auditoría** y abre la pestaña **Exportar**. Para toda la instancia, vaya a **Ajustes → Exportación del registro de auditoría** en el Admin Dashboard.
 
 ### Elegir un destino
 
@@ -118,13 +118,17 @@ La **Credencial**, como `Bearer <token>`, se envía en el encabezado que elija e
 
 ### Syslog
 
-Cada entrada es un mensaje RFC 5424 al **Host** y al **Puerto**, por TLS en el puerto `6514` salvo que **Protocolo** indique TCP, con facility 13 (log audit) y severity 6 (informational):
+Cada entrada es un mensaje RFC 5424 al **Host** y al **Puerto**, por TLS en el puerto `6514` salvo que **Protocolo** indique TCP o UDP, con facility 13 (log audit) y severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Los mensajes se delimitan por conteo de octetos (RFC 5425), salvo que **Delimitación** indique un mensaje por línea. Un receptor cuyo certificado firmó una CA privada necesita el certificado de esa CA en **Certificado de la CA**. Ambos esperan en **Más campos**.
+Por TLS y TCP, los mensajes se delimitan por conteo de octetos (RFC 5425), salvo que **Delimitación** indique un mensaje por línea. Un receptor cuyo certificado firmó una CA privada necesita el certificado de esa CA en **Certificado de la CA**. Ambos esperan en **Más campos**.
+
+Por UDP, **Puerto** empieza en `514`, y cada mensaje es un datagrama propio (RFC 5426), así que ninguno se delimita. UDP envía el registro de auditoría como texto sin cifrar, y nada confirma que un mensaje haya llegado: cuando el host del receptor responde que su puerto está cerrado, el lote falla y se vuelve a intentar, pero un mensaje perdido por el camino no se vuelve a enviar. Después de una prueba por UDP, compruebe que la entrada de prueba llegó. Cuando cada entrada deba llegar, elija TLS o TCP.
+
+Por UDP, un mensaje ocupa como máximo el **Tamaño máximo de mensaje**, en bytes: `8192`, salvo que lo cambie en **Más campos**, de `1024` a `65507`. Una entrada más larga se acorta para que quepa y sigue siendo un solo objeto JSON: primero se recortan sus valores, como los recorta el registro de auditoría, por ejemplo `[… 1,234 more characters]` o `[12.3 KB of JSON]`, y luego los cambios que aún no caben se cuentan en uno, por ejemplo `[… 12 more changes]`.
 
 ## Qué se envía
 
@@ -132,22 +136,36 @@ Cada entrada es un objeto JSON, con sus claves siempre en este orden:
 
 | Clave | Qué contiene |
 | --- | --- |
-| `schemaVersion` | `1`. Un cambio en el esquema llega con una versión nueva. |
+| `schemaVersion` | `3` para una exportación nueva, `1` para una guardada antes de la versión 2. Una versión solo añade claves. |
 | `id` | El id de la entrada. La misma entrada enviada dos veces tiene el mismo id. |
 | `createdAt` | Cuándo se registró el cambio, en UTC. |
 | `projectId` | El proyecto en el que se hizo el cambio. |
-| `action` | `Create`, `Update`, `Delete` o `Download`. |
+| `action` | `Create`, `Update`, `Delete` o `Download`, o para un inicio de sesión o una sesión `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` o `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Qué se cambió. |
 | `rootResourceType`, `rootResourceId` | El recurso al que pertenece, como un SLO para su regla. |
 | `userId`, `userName`, `userEmail`, `userType` | Quién hizo el cambio. |
 | `apiKeyId`, `apiKeyName` | La clave de API con la que se hizo, si la hubo. |
 | `mcpOAuthGrantId`, `mcpClientName` | El cliente MCP a través del cual se hizo, si lo hubo. |
 | `workflowId`, `workflowName` | El flujo de trabajo que lo hizo, si lo hubo. |
-| `changes` | Cada campo cambiado: `field`, con `oldValue` y `newValue`. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | En la versión 3, cómo se ejecutó el paso del flujo de trabajo: `Default`, `ProjectOwner` o `CustomRole`, y el nombre que tenía entonces el rol. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | En la versión 3, con los permisos de quién se ejecutó: el id de la persona o de la clave de API del proyecto, y el nombre que tenía entonces. Cada una de estas cinco claves es `null` cuando ningún flujo de trabajo hizo el cambio. |
+| `changes` | Cada campo cambiado: `field`, con `oldValue` y `newValue`, y en la versión 2 `summary`. |
 
 Un archivo contiene una entrada por línea, comprimido con gzip, y se archiva por la hora de su primera entrada: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Cada `oldValue` y `newValue` es el valor del campo: texto, un número, `true` o `false`, o JSON para un ajuste formado por varias partes. Un número de teléfono, una dirección de correo electrónico o una URL es su texto, como `+14155550100`, y un puerto es su número.
+
 Las claves, los tokens y las contraseñas nunca salen: se registran como `[REDACTED]`, y los campos que nadie puede leer quedan fuera de todas las entradas.
+
+## Versiones del registro
+
+| Versión | Lo que envía |
+| --- | --- |
+| `3` | Cada entrada dice además cómo se ejecutó el paso del flujo de trabajo que hizo el cambio, y con los permisos de quién, en cinco claves después de `workflowName`. |
+| `2` | Cada cambio lleva además `summary`: lo que cambió, en las líneas que muestra el registro de auditoría, como `Added "Send Email" (send-email-1)` para un paso de un flujo de trabajo o la ruta que cambió en JSON, o `null`. Las líneas nombran ajustes y rutas, nunca valores. |
+| `1` | La entrada tal como se envió al principio, sin `summary`. Los pasos de un flujo de trabajo salen como su tamaño antes y después, como `3 steps and 2 connections`. |
+
+Una exportación nueva envía la versión 3. Una exportación guardada antes de la versión 2 sigue enviando la versión 1, y una guardada antes de la versión 3 sigue enviando la versión 2, así que lo que la lee no necesita ningún cambio: cuando esté listo para lo que añade una versión más nueva, haga clic en **Editar** en la exportación y elija la versión 3 en **Versión del registro**, dentro de **Más campos**. La versión se aplica a las entradas enviadas desde entonces, y cada entrada indica la suya en `schemaVersion`.
 
 ## Cuándo se envían las entradas
 
@@ -158,11 +176,11 @@ Las claves, los tokens y las contraseñas nunca salen: se registran como `[REDAC
 
 ## Cuando un destino falla
 
-Un lote se intenta tres veces, con pocos segundos de diferencia, y luego la exportación espera antes de volver a intentarlo: un minuto, luego dos, cuatro y así sucesivamente, hasta una hora. Su fila dice **Fallando**, y **Ver error** muestra qué respondió el destino y cuándo se intentará de nuevo.
+Un lote se intenta tres veces, con pocos segundos de diferencia, y luego la exportación espera antes de volver a intentarlo: un minuto, luego dos, cuatro y así sucesivamente, hasta una hora. Su fila dice **Fallando**, y **Ver error** muestra qué respondió el destino, cuándo se intentará de nuevo y a partir de cuándo las entradas pendientes de envío empiezan a eliminarse, o, una vez pasado ese momento, desde cuándo se están eliminando.
 
 Nada se omite: las entradas esperan en el registro de auditoría, y la siguiente entrega que funcione se pone al día desde la más antigua. Aun así, cada entrada se elimina en cuanto es más antigua que la retención con la que se registró, se haya enviado o no, así que corrija una exportación que falla dentro de ese plazo. Una retención más larga solo conserva más tiempo las entradas registradas después de cambiarla.
 
-Una exportación que falla envía un correo a quienes pueden corregirla: a los propietarios del proyecto en la exportación de un proyecto, y a todos los administradores maestros en la de la instancia. El primer correo llega tras 30 minutos de fallos, con lo que respondió el destino. Un segundo llega un día antes de que se elimine la entrada más antigua que la exportación no ha enviado, con el momento en que empiezan a perderse entradas. Cada uno se envía una vez mientras duran los fallos, y una entrega que funciona reinicia ambos.
+Una exportación que falla envía un correo a quienes pueden corregirla: a los Propietarios del proyecto en la exportación de un proyecto, y a todos los administradores maestros en la de la instancia. El primer correo llega tras 30 minutos de fallos, con lo que respondió el destino. Un segundo llega un día antes de que se elimine la primera de las entradas que la exportación no ha enviado, con el momento en que empiezan a perderse entradas. Si ese momento ya pasó, como cuando **Exportar desde** se remonta más atrás que la retención, el segundo correo llega en lugar del primero, a los 30 minutos, y dice que ya se están perdiendo entradas. Cada uno se envía una vez mientras duran los fallos, y una entrega que funciona reinicia ambos.
 
 Para pausar una exportación, elija **Desactivar** en el menú de su fila: conserva su posición, y **Activar** envía lo que se registró mientras tanto. En OneUptime Cloud, un proyecto que deja el plan Enterprise deja de exportar, y sus exportaciones esperan bajo la tarjeta de mejora, donde se pueden desactivar o eliminar. Si lo aloja usted mismo, la exportación se detiene mientras la licencia no incluya los registros de auditoría, y continúa desde donde se detuvo en cuanto una los incluya.
 
@@ -177,7 +195,7 @@ La exportación de un proyecto en OneUptime Cloud no puede llegar a una direcci�
 :::
 
 :::details No llega nada
-Compruebe que el registro de auditoría está activado en el proyecto y que alguien cambió algo después de guardar la exportación. Un almacenamiento recibe un archivo solo cuando un lote está lleno o tiene cinco minutos.
+Compruebe que el registro de auditoría está activado en el proyecto y que alguien cambió algo después de guardar la exportación. Un almacenamiento recibe un archivo solo cuando un lote está lleno o tiene cinco minutos. Por UDP, un cortafuegos descarta los mensajes sin avisar: compruebe que UDP puede llegar al puerto del receptor.
 :::
 
 ## Próximos pasos

@@ -5,12 +5,8 @@ import os from "os";
 import path from "path";
 
 const REPOSITORY_ROOT: string = path.resolve(__dirname, "..", "..", "..", "..");
-const COMMON_MODULES: string = path.join(
-  REPOSITORY_ROOT,
-  "packages",
-  "Common",
-  "node_modules",
-);
+const COMMON_ROOT: string = path.join(REPOSITORY_ROOT, "packages", "Common");
+const COMMON_MODULES: string = path.join(COMMON_ROOT, "node_modules");
 const ESBUILD_CONFIG: string = path.join(
   REPOSITORY_ROOT,
   "packages",
@@ -18,9 +14,14 @@ const ESBUILD_CONFIG: string = path.join(
   "UI",
   "esbuild-config.js",
 );
-const APP_LINK: string = path.join(
+/*
+ * AppLink's directory, not AppLink.tsx alone: the link imports its own
+ * siblings - AppLinkAsText, the words-only context a dashboard widget's
+ * live preview gives it (issue #6859) - and they are bundled with it.
+ */
+const APP_LINK_DIRECTORY: string = path.join(
   REPOSITORY_ROOT,
-  "packages/App/FeatureSet/Dashboard/src/Components/AppLink/AppLink.tsx",
+  "packages/App/FeatureSet/Dashboard/src/Components/AppLink",
 );
 const temporaryRoots: Array<string> = [];
 
@@ -56,9 +57,18 @@ function renderSharedLink(nodeEnv: string): RenderResult {
         { recursive: true, dereference: true },
       );
     }
+    /*
+     * Each package has Common installed as the App's is (npm links
+     * packages/App/node_modules/Common to ../../Common): the link asks
+     * before it leaves a board with unsaved changes (LeaveGuard,
+     * Navigation; #7173), so its bundle reads Common's own code.
+     */
+    fs.symlinkSync(COMMON_ROOT, path.join(moduleDirectory, "Common"), "dir");
   }
 
-  fs.copyFileSync(APP_LINK, path.join(root, "shared", "AppLink.tsx"));
+  fs.cpSync(APP_LINK_DIRECTORY, path.join(root, "shared"), {
+    recursive: true,
+  });
   const entry: string = path.join(root, "public", "Entry.tsx");
   /*
    * The entry renders through react-dom/server.browser rather than the bare

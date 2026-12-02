@@ -1,6 +1,6 @@
 # 监控步骤
 
-`monitor_steps` 是 `oneuptime_monitor` 的一个属性，说明监视器检查什么，以及如何判定每个结果：要检查的地址、要发送的请求，以及把结果变成监视器状态、事件或警报的条件。本页解释它的每个部分。
+`monitor_steps` 是 `oneuptime_monitor` 的一个属性，说明监视器检查什么，以及如何判定每个结果：要检查的地址、要发送的请求，以及把结果变成监视器状态、事件或警报的条件。本页解释它的每个部分。仪表板在监视器的 **标准** 页面上显示步骤的条件，详见 [条件与状态](/docs/monitor/criteria-and-statuses)。
 
 :::cards
 - [如何判定一次检查](#如何判定一次检查): 按顺序排列的条件，以及第一个匹配的条件。
@@ -11,7 +11,7 @@
 
 ## 如何判定一次检查
 
-每次检查都会给出一个结果：探针的响应、脚本的返回值，或检查读取的遥测数据。然后，步骤的条件按顺序判定这个结果。第一个筛选器匹配的条件决定会发生什么：它可以更改监视器的状态、创建事件和创建警报。对这次检查而言，它之后的条件不会被查看。
+每次检查都会给出一个结果：探测器的响应、脚本的返回值，或检查读取的遥测数据。然后，步骤的条件按顺序判定这个结果。第一个筛选器匹配的条件决定会发生什么：它可以更改监视器的状态、创建事件和创建警报。对这次检查而言，它之后的条件不会被查看，除非它不更改任何状态（`change_monitor_status` 关闭）：这时，它之后会更改状态的条件只为状态进行判定，其中第一个匹配的条件设定状态。如果都不匹配，监视器进入默认状态。
 
 ```mermaid title="如何判定每次检查"
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
 
 ## 编写步骤
 
-`monitor_steps` 是直接用 HCL 编写的有类型对象列表。没有 `jsonencode()`，没有 `{_type, value}` 包装，没有 camelCase 键，也不需要写 ID：提供程序把你的 HCL 转换为 API 的格式，服务器为每个步骤、条件、事件模板和警报模板分配 ID。服务器会在每次 apply 中保留这些 ID，按名称（否则按位置）把每个条件和模板与它所替换的那个对应起来，因此探针结果会留在各自的步骤上，事件也会一直指向触发它们的条件。
+`monitor_steps` 是直接用 HCL 编写的有类型对象列表。没有 `jsonencode()`，没有 `{_type, value}` 包装，没有 camelCase 键，也不需要写 ID：提供程序把你的 HCL 转换为 API 的格式，服务器为每个步骤、条件、事件模板和警报模板分配 ID。服务器会在每次 apply 中保留这些 ID，按名称（否则按位置）把每个条件和模板与它所替换的那个对应起来，因此探测器结果会留在各自的步骤上，事件也会一直指向触发它们的条件。
 
 ```mermaid title="monitor_steps 的组成部分"
 flowchart TB
@@ -165,22 +165,24 @@ resource "oneuptime_monitor" "website" {
 | `request_type` | string | 网站、API | HTTP 方法：`GET`、`POST`、`PUT`、`DELETE`、`HEAD` 或 `PATCH`。未设置时服务器使用 `GET`。 |
 | `request_headers` | map(string) | 网站、API | 要发送的请求头：`{ "Accept" = "application/json" }`。 |
 | `request_body` | string | API | 文本形式的请求体。 |
+| `request_body_format` | string | API | `request_body` 的发送方式：`json`（默认）用于任意 JSON 值；`text` 用于按原样发送的正文，例如 XML 或表单字段。 |
 | `do_not_follow_redirects` | bool | 网站、API | 在第一个响应处停止，而不是跟随重定向。 |
 | `allow_self_signed_certificates` | bool | 网站、API | 接受自签名的 TLS 证书。 |
 | `tls_client_certificate` | string | 网站、API | 用于双向 TLS 的客户端证书：PEM，或 `{{monitorSecrets.name}}` 引用。 |
 | `tls_client_key` | string（敏感） | 网站、API | 客户端证书的私钥。与证书一起设置。 |
 | `tls_client_key_passphrase` | string（敏感） | 网站、API | 私钥的密码短语。 |
-| `request_timeout_in_ms` | number | 由探针执行的检查 | 单次尝试允许的时长，单位为毫秒。探针会把超过 60000 的值降为 60000。 |
-| `retry_count` | number | 由探针执行的检查 | 首次尝试失败后的重试次数：`0` 只检查一次，`3` 最多检查四次。探针会把超过 3 的值降为 3。 |
-| `custom_code` | string | Custom JavaScript Code、Synthetic | 步骤运行的脚本。 |
+| `request_timeout_in_ms` | number | 由探测器执行的检查 | 单次尝试允许的时长，单位为毫秒。探测器会把超过 60000 的值降为 60000。 |
+| `retry_count` | number | 由探测器执行的检查 | 首次尝试失败后的重试次数：`0` 只检查一次，`3` 最多检查四次。探测器会把超过 3 的值降为 3。 |
+| `custom_code` | string | 自定义 JavaScript 代码、Synthetic | 步骤运行的脚本。 |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`、`Tablet` 和 `Desktop`。 |
 | `browser_types` | list(string) | Synthetic | `Chromium` 和 `Firefox`。 |
 | `retry_count_on_error` | number | Synthetic | 脚本失败时的重试次数：`0` 只运行一次。 |
+| `do_not_sync_fields` | list(string) | 监视器模板 | 模板将其步骤同步到由它创建的监视器时，每个监视器作为自己的值保留的字段，例如 `monitorDestination` 或 `dnsMonitor.queryName`：即模板的 **模板同步设置** 卡片列出的字段。 |
 | `criteria` | list（必填） | 全部 | 如何判定每个结果：参见 [条件属性](#条件属性)。 |
 
 ### 各监视器类型的设置
 
-除地址外还有更多设置的监视器类型，会把设置（日志查询、数据库连接、要监视的集群）放在各自的属性中，以 `jsonencode()` 写成原始 JSON：`log_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor` 和 `probe_status_monitor`。
+除地址外还有更多设置的监视器类型，会把设置（日志查询、数据库连接、要监视的集群）放在各自的属性中，以 `jsonencode()` 写成原始 JSON：`log_monitor`、`security_events_monitor`、`trace_monitor`、`llm_monitor`、`metric_monitor`、`exception_monitor`、`profile_monitor`、`dns_monitor`、`domain_monitor`、`dnssec_monitor`、`sql_monitor`、`database_monitor`、`external_status_page_monitor`、`network_device_monitor`、`kubernetes_monitor`、`docker_monitor`、`docker_swarm_monitor`、`host_monitor`、`podman_monitor`、`proxmox_monitor`、`openstack_monitor`、`vmware_monitor`、`xcp_ng_monitor`、`ceph_monitor`、`storage_array_monitor`、`iot_monitor` 和 `probe_status_monitor`。
 
 它们的 JSON 与仪表板的相同，键使用 camelCase。其中的 ID 按 API 的写法书写：`{ _type = "ObjectID", value = "..." }`。一个统计某个服务错误数的 Logs 监视器：
 
@@ -237,6 +239,10 @@ resource "oneuptime_monitor" "checkout_errors" {
 | `description` | string | 仪表板显示的描述。 |
 | `filter_condition` | string（必填） | `All`：所有筛选器都必须匹配。`Any`：匹配一个即可。 |
 | `filters` | list（必填） | 判定条件，至少一个：参见 [筛选器参考](#筛选器参考)。 |
+| `recovery_filters` | list | 与 `filters` 相同形式的过滤器：条件要等这些过滤器匹配后才停止起作用，而不是在其 `filters` 不再匹配时立即停止。 |
+| `recovery_filter_condition` | string | `recovery_filters` 的组合方式：`All`（默认）或 `Any`。 |
+| `active_hours` | object | 只在这些 `days`（星期一为 `0`，星期日为 `6`）从 `from` 到 `to`（`"08:00"`）判定该条件；其余时间会像已停用的条件一样跳过。 |
+| `active_hours_timezone` | string | 读取 `active_hours` 所用的时区，例如 `Europe/Oslo`。与 `active_hours` 一起设置。 |
 | `change_monitor_status` | bool | 匹配时是否更改监视器的状态。 |
 | `monitor_status_id` | string | 要切换到的 `oneuptime_monitor_status` 的 ID。当 `change_monitor_status` 为 `true` 时设置。 |
 | `create_incidents` | bool | 匹配时是否创建事件。 |
@@ -249,7 +255,7 @@ resource "oneuptime_monitor" "checkout_errors" {
 
 ### 事件和警报
 
-`incidents` 的每一项接受 `title` 和 `description`（两者都必填）、`incident_severity_id`、`auto_resolve_incident`、`remediation_notes`、`on_call_policy_ids`、`label_ids`、`owner_team_ids`、`owner_user_ids`、`show_incident_on_status_page` 和 `is_private`。`alerts` 的每一项接受同样的属性，但使用 `alert_severity_id` 和 `auto_resolve_alert`，并且没有 `show_incident_on_status_page`。
+`incidents` 的每一项接受 `title` 和 `description`（两者都必填）、`incident_severity_id`、`auto_resolve_incident`、`remediation_notes`、`on_call_policy_ids`、`label_ids`、`owner_team_ids`、`owner_user_ids`、`incident_member_roles`、`show_incident_on_status_page` 和 `is_private`。`alerts` 的每一项接受同样的属性，但使用 `alert_severity_id` 和 `auto_resolve_alert`，并且没有 `show_incident_on_status_page` 和 `incident_member_roles`。`incident_member_roles` 为条件打开的每个事件中的人员指定角色，例如事件指挥官：每个人员和角色写一个 `{ role_id, user_id }`。
 
 这个条件会把监视器标记为 offline，创建一个呼叫值班策略的事件，并在网站恢复后解决它：
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### 何时恢复，何时判定
+
+这个条件只在奥斯陆的工作时间（星期一至星期五）判定网站，并让网站保持 offline，直到它在 10 分钟内每次检查都有响应：
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## 筛选器参考
 
 筛选器有 `check_on`（查看什么）、`filter_type`（如何比较）和 `value`（与什么比较，写成字符串；对于 `True`、`False` 这类真假检查则省略）。
 
-筛选器也可以判定一个时间窗口，而不是最近一次检查：设置 `evaluate_over_time = true`，在 `evaluate_over_time_minutes` 中设置窗口长度，并在 `evaluate_over_time_type` 中设置如何读取窗口：`Average`、`Sum`、`Maximum Value`、`Minimum Value`、`All Values` 或 `Any Value`。
+筛选器也可以判定一个时间窗口，而不是最近一次检查：设置 `evaluate_over_time = true`，在 `evaluate_over_time_minutes` 中设置窗口长度，并在 `evaluate_over_time_type` 中设置如何读取窗口：`Average`、`Sum`、`Maximum Value`、`Minimum Value`、`Percentile`、`All Values`、`Any Value`、`Count`、`Percentage`、`Status Changes` 或 `Previous Check`。`Percentile` 将 `evaluate_over_time_percentile` 中的百分位数与过滤器的值比较（未设置时为 95）。`Count`、`Percentage` 和 `Status Changes` 按探测器统计窗口内满足条件的检查数、其所占百分比，或在满足与不满足之间变化的次数，并按 `evaluate_over_time_count_filter_type` 的设置将该数字与 `evaluate_over_time_count_value` 比较（未设置时为 `Greater Than` 0）。
 
 `All Values` 表示窗口中的每次检查都违反了规则，因此只有当窗口被数据覆盖时它才会匹配：刚创建的监视器会等待窗口填满，而不是在第一次检查时就匹配。窗口至少应为监视器 `monitoring_interval` 的两倍；否则窗口中只有一次检查，“所有值”就和“任意值”意思相同。`Any Value` 在一次违反规则的检查时就会匹配，这是有意设计的。
 
 `evaluate_over_time_no_data_policy` 规定窗口中数据不足时筛选器的行为：`Ignore`（默认）不匹配，`Trigger` 像 heartbeat 那样把缺失的数据视为故障，`Treat As Zero` 则把窗口当作单个零值进行比较。
+
+`Previous Check` 将每次检查与同一探测器在 `evaluate_over_time_minutes` 以内做的上一次检查比较。测量值不使用 `value`：`filter_type` 将它与按 `evaluate_over_time_change_value` 移动后的上一次值比较，`Greater Than` 向上移动，`Less Than` 向下移动；按 `evaluate_over_time_change_type` 的设置，这一变化是按检查自身单位的 `Amount`，或上一次值的 `Percentage`（未设置时为 `Amount` 0：任何上升或下降）。真或假的过滤器会在开始满足条件的那次检查上匹配。没有上一次检查时，由 `evaluate_over_time_no_data_policy` 决定。
+
+当一次检查耗时超过上一次的两倍时，这个条件会打开一个警报：
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### 筛选器可以检查什么
 
@@ -302,7 +380,7 @@ criteria = [
 | 网站 / API | `Is Online`、`Response Time (in ms)`、`Response Status Code`、`Response Body`、`Response Header`、`Response Header Value`、`JavaScript Expression`、`Is Request Timeout` |
 | Ping / IP | `Is Online`、`Response Time (in ms)`、`Packet Loss (in %)`、`Jitter (in ms)`、`Is Request Timeout` |
 | 端口 | `Is Online`、`Response Time (in ms)`（仪表板中的总连接时间）、`Port DNS Lookup Time (in ms)`、`Port TCP Connect Time (in ms)`、`Is Request Timeout` |
-| SSL 证书 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Expires In Days`、`Expires In Hours` |
+| SSL 证书 | `Is Valid Certificate`、`Is Not A Valid Certificate`、`Is Self Signed Certificate`、`Is Expired Certificate`、`Is Revoked Certificate`、`Expires In Days`、`Expires In Hours` |
 | 入站请求 | `Incoming Request`、`Request Body`、`Request Header`、`Request Header Value`、`JavaScript Expression` |
 | 入站邮件 | `Email Received`、`Email Subject`、`Email From Address`、`Email To Address`、`Email Body` |
 | 服务器 | `Is Online`、`CPU Usage (in %)`、`Memory Usage (in %)`、`Disk Usage (in %)`（配合 `disk_path`）、`Server Process Name` |
@@ -384,7 +462,7 @@ monitor_steps = [{
 }]
 ```
 
-`Greater Than` 和其他数字条件只匹配数值类型的字段，返回数据中不存在的字段只匹配 `Is Empty`。路径和条件的工作方式参见 [根据返回的数据告警](/docs/monitor/custom-code-monitor#根据返回的数据告警)。
+`Greater Than` 和其他数字条件只匹配数值类型的字段，返回数据中不存在的字段只匹配 `Is Empty`。路径和条件的工作方式参见 [根据返回的数据警报](/docs/monitor/custom-code-monitor#根据返回的数据警报)。
 
 ## 常见错误
 
@@ -401,7 +479,15 @@ monitor_steps = [{
 
 ## 没有步骤的监视器
 
-`monitor_steps` 是可选的，但没有它而创建的监视器没有用来判定结果的条件：探针会跳过没有步骤的监视器，它会一直停留在初始状态。你的 state 会让该属性保持为空，计划也保持干净。手动监视器从不需要步骤：它的状态由你自己设置。其他所有类型都至少需要一个步骤才能检查任何东西。
+`monitor_steps` 是可选的，但没有它而创建的监视器没有用来判定结果的条件：探测器会跳过没有步骤的监视器，它会一直停留在初始状态。你的 state 会让该属性保持为空，计划也保持干净。手动监视器从不需要步骤：它的状态由你自己设置。其他所有类型都至少需要一个步骤才能检查任何东西。
+
+## apply 保留什么
+
+更改 `monitor_steps` 的 apply 会发送完整的步骤，OneUptime 用它们替换自己保存的步骤。你的配置可以编写却省略的设置会被移除，正如 plan 所示。有两类设置则会按 OneUptime 保存的样子保留，因为任何 plan 都无法显示它们。apply 会先读取 OneUptime 保存的步骤，如果读取失败，则不写入任何内容并报错。
+
+提供程序没有对应属性的设置，例如已停用的 SNMP 监视器类型的步骤仍保存的 `snmpMonitor`，或者较新的 OneUptime 拥有而你的提供程序版本尚不认识的设置，会留在它所在的步骤、条件、事件或警报上。每一项都按 OneUptime 为保留 ID 而进行的匹配方式来匹配：步骤按位置，条件按名称，事件或警报按标题，否则按位置。当你的配置移除该步骤、条件、事件或警报时，该设置也随之移除。
+
+你用 `jsonencode()` 编写的设置，例如 `dns_monitor`、`incident_grouping` 或筛选器的 `metric_monitor_options`，按你编写的内容进行比较。OneUptime 可能在其中保存更多内容，例如它自己的默认值或在仪表板中设置的键：这不算变化，apply 也会保留它。你从 `jsonencode()` 中去掉的键会被移除。在列表中，只要列表的项数与 OneUptime 的列表相同，OneUptime 多保存的内容就会逐项保留。
 
 ## 传输格式
 

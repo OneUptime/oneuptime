@@ -98,6 +98,10 @@ export function getNetworkDeviceBreadcrumbs(
       "View Device",
       "Logs",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS,
+      ["Project", "Network", "View Device", "Security Events"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_DEVICE_VIEW_OWNERS, [
       "Project",
       "Network",
@@ -109,6 +113,12 @@ export function getNetworkDeviceBreadcrumbs(
       "Network",
       "View Device",
       "Settings",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_DEVICE_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Network",
+      "View Device",
+      "Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_DEVICE_VIEW_DELETE, [
       "Project",
@@ -135,7 +145,7 @@ export function getNetworkDeviceBreadcrumbs(
       "Project",
       "Network",
       "Topology",
-      "Endpoints",
+      "Discovered Devices",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.NETWORK_DEVICE_TOPOLOGY, [
       "Project",
@@ -168,8 +178,16 @@ export function getNetworkDeviceBreadcrumbs(
       ["Project", "Network", "Rules", "Link Rules"],
     ),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "Network", "Rules", "Audit Logs"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.NETWORK_DEVICE_SETTINGS_AUTO_IMPORT_RULES,
       ["Project", "Network", "Rules", "Auto Import Rules"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.NETWORK_DEVICE_SETTINGS_NAMING_RULES,
+      ["Project", "Network", "Rules", "Naming Rules"],
     ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.NETWORK_DEVICE_SETTINGS_OID_TEMPLATES,

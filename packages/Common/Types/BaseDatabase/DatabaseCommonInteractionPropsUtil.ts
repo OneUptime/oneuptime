@@ -1,4 +1,7 @@
-import Permission, { UserPermission } from "../Permission";
+import Permission, {
+  UserPermission,
+  UserTenantAccessPermission,
+} from "../Permission";
 import HeldPermissionsUtil from "../HeldPermissions";
 import DatabaseCommonInteractionProps from "./DatabaseCommonInteractionProps";
 import NotAuthenticatedException from "../Exception/NotAuthenticatedException";
@@ -12,7 +15,7 @@ export enum PermissionType {
 
 export default class DatabaseCommonInteractionPropsUtil {
   public static readonly AUTHENTICATION_REQUIRED_MESSAGE: string =
-    "Authentication required. Please log in to access this resource.";
+    "Authentication required. Please sign in to access this resource.";
 
   public static readonly READ_ONLY_CREDENTIAL_MESSAGE: string =
     "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
@@ -93,6 +96,29 @@ export default class DatabaseCommonInteractionPropsUtil {
     permissionType: PermissionType,
   ): Array<UserPermission> {
     /*
+     * A project whose SSO requirement the session has not met, in a request
+     * across projects (UserTenantAccessPermission.isSsoSignInAwaited):
+     * weighed with its own set alone - the SSO marker -
+     * and none of the caller's global permissions. Public, User and Logged
+     * in User would otherwise reach what they open in that project (a
+     * person's own rows of it, a table every signed-in user reads), which
+     * the person may not read until they sign in with its SSO (#11653).
+     */
+    const ssoSignInAwaited: UserTenantAccessPermission | undefined =
+      DatabaseCommonInteractionPropsUtil.getSsoSignInAwaitedSet(props);
+
+    if (ssoSignInAwaited) {
+      return ssoSignInAwaited.permissions.filter(
+        (userPermission: UserPermission): boolean => {
+          return (
+            HeldPermissionsUtil.isBlockRow(userPermission) ===
+            (permissionType === PermissionType.Block)
+          );
+        },
+      );
+    }
+
+    /*
      * Check first if the user has Global Permissions.
      * Global permissions includes all the tenantId user has access to.
      * and it includes all the global permissions that applies to all the tenant, like PUBLIC.
@@ -171,6 +197,24 @@ export default class DatabaseCommonInteractionPropsUtil {
     }
 
     return userPermissions;
+  }
+
+  /*
+   * The set of the project the props are for, when it is the one a request
+   * across projects gives a project whose SSO requirement the session has
+   * not met (UserTenantAccessPermission.isSsoSignInAwaited).
+   */
+  public static getSsoSignInAwaitedSet(
+    props: DatabaseCommonInteractionProps,
+  ): UserTenantAccessPermission | undefined {
+    if (!props.tenantId || !props.userTenantAccessPermission) {
+      return undefined;
+    }
+
+    const permission: UserTenantAccessPermission | undefined =
+      props.userTenantAccessPermission[props.tenantId.toString()];
+
+    return permission?.isSsoSignInAwaited === true ? permission : undefined;
   }
 
   /*

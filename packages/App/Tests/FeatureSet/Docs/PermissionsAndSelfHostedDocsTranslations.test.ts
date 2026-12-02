@@ -122,8 +122,6 @@ const PAGE_NAMES: Array<string> = PAGES.map((entry: TranslatedPage): string => {
 const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
   // The Admin Dashboard's switch that turns push off, which has no locale key.
   [PUSH_PAGE]: ["Send push notifications"],
-  // The license page's button, which has no locale key.
-  [ENTERPRISE_PAGE]: ["Refresh license"],
 };
 
 // Permission titles, which the permission picker shows in English.
@@ -141,13 +139,20 @@ const PERMISSIONS: Record<string, Array<string>> = {
     "All Operational Resources",
     "Watch Session Replays",
     "List Session Replays",
-    "Read Telemetry Service Log",
-    "Read Telemetry Service Traces",
-    "Read Telemetry Service Metrics",
+    "Read Logs",
+    "Read Traces",
+    "Read Metrics",
     // What Add Permission offers a scope for, and what it offers none for.
     "Create Workflow",
     "Edit Workflow",
+    "Create Label",
+    // The team permissions Owned narrows to the teams you own (Team owners).
     "Create Team",
+    "Edit Team",
+    "Delete Team",
+    "Invite New Members",
+    "Remove Team Members",
+    "Edit Team Permissions",
   ],
 };
 
@@ -225,9 +230,20 @@ const ADMIN_LABELS: Record<string, Record<string, string>> = {
   [PERMISSIONS_PAGE]: {
     "Add to Project": "pages.userProjects.addToProject",
   },
+  // The Push Notifications settings page's test (#7028), a flat English key.
+  [PUSH_PAGE]: {
+    "Send test push": "Send test push",
+  },
   [PRIVATE_NETWORK_PAGE]: {
     Settings: "breadcrumbs.settings",
     "Global LLM Providers": "breadcrumbs.globalLlmProviders",
+  },
+  /*
+   * The license page's button, a flat English key of the Admin locales: it
+   * was English in every language until the page was translated (#7132).
+   */
+  [ENTERPRISE_PAGE]: {
+    "Refresh license": "Refresh license",
   },
 };
 
@@ -266,7 +282,18 @@ const ADMIN_DASHBOARD: string = "Admin Dashboard";
  */
 const PROSE: Record<string, Array<string>> = {
   [PERMISSIONS_PAGE]: ["project", "teams", "Labels", "All resources", "All"],
-  [PRIVATE_NETWORK_PAGE]: ["monitors", "probe", "Private"],
+  /*
+   * "**Android**:", the platform an item is about: the managed devices
+   * table's Android column is a Dashboard label.
+   */
+  [PUSH_PAGE]: ["Android"],
+  /*
+   * "**Not** covered": the paging ladder's Not (#6820) is a Dashboard label.
+   * "The **API server**'s environment", OneUptime's own: a cluster's
+   * Compliance page names the CIS benchmark's API server section, a
+   * Dashboard label.
+   */
+  [PRIVATE_NETWORK_PAGE]: ["monitors", "probe", "Private", "Not", "API server"],
   [ARCHITECTURE_PAGE]: ["Probes"],
   [ENTERPRISE_PAGE]: ["read-only"],
 };
@@ -286,6 +313,10 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Block always wins.",
     "Owned",
     "Acting on the whole project takes a permission that reaches it.",
+    // A detail of one resource read on another, by the first's reach (#10472).
+    "A detail of one resource shown on another follows the first resource's permissions.",
+    // What the Dashboard locks, and why (#11435, #11436).
+    "The Dashboard locks what your permission does not reach, and says why.",
     "Notification.",
     "Access, when you ask for it.",
     "at least one",
@@ -299,6 +330,11 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "block permission",
     "A CI pipeline that only reports deployments.",
     "Someone who should not change billing or see invoices.",
+    // Product levels (#10289): the notes under the section's steps.
+    "Monitors, Incidents and the other areas with roles of their own",
+    "AI / LLM, Inventory and Forms",
+    "A level is a permission like any other.",
+    "A level reads the product's records, not its telemetry.",
   ],
   [PUSH_PAGE]: [
     "The responder turned it on for that device.",
@@ -310,7 +346,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "alarm",
     "that",
     "iOS",
-    "Android",
   ],
   [INBOUND_EMAIL_PAGE]: [
     "Incoming Email Monitor",
@@ -331,11 +366,9 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Monitor Logs:",
   ],
   [PRIVATE_NETWORK_PAGE]: [
-    "API server",
     "Forbidden",
     "user webhooks",
-    "Not",
-    "status page subscriber webhooks",
+    "webhook subscribers who sign up on a status page",
     "without a DNS check",
     "Never put `169.254.169.254`, or any range containing it, in the allowlist.",
     "allows",
@@ -344,10 +377,18 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "every project on the instance",
     "not",
     "hostname",
+    /*
+     * The monitor type the probe's private network setting has governed
+     * since GHSA-9rx7-vwfj-whp7; the Dashboard's label is "Synthetic
+     * Monitor", so this one bold word is the page's own.
+     */
+    "Synthetic",
     "Prefer the allowlist to the blanket boolean.",
-    "Anyone who can author a workflow or an API, Website, External Status Page or Custom JavaScript Code monitor can reach anything you allowed.",
+    "Anyone who can author a workflow or an API, Website, External Status Page, Custom JavaScript Code or Synthetic monitor, or add a status page subscriber, can reach anything you allowed.",
     "The response body comes back.",
     "Redirects are never followed",
+    "OneUptime connects to the address it checked.",
+    "Through an outbound proxy, the proxy connects.",
     "Scope by probe rather than instance-wide where you can.",
   ],
   [ARCHITECTURE_PAGE]: ["ingress", "app"],
@@ -400,7 +441,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
  */
 const PATHS_HELD_ELSEWHERE: Record<string, Array<string>> = {
   [PERMISSIONS_PAGE]: [
-    "Project Settings > Notifications > Notification Settings",
+    "Project Settings > Notifications > Notification Channels",
     "Project Settings > AI > AI Credits",
   ],
 };
@@ -452,6 +493,12 @@ const NUMBER: RegExp = /\d+(?:\.\d+)?/g;
 // \s takes the no-break spaces French and others group digits with.
 const DIGIT_GROUP: RegExp = /(\d)[\s.,'\u066c](\d{3})(?!\d)/g;
 const DECIMAL_MARK: RegExp = /(\d)[,٫](\d)/g;
+/*
+ * A name a digit is part of, which states no number: Korean names
+ * two-factor authentication "2단계 인증" (two-step authentication), as its
+ * Dashboard does (#8774).
+ */
+const NAME_WITH_A_DIGIT: RegExp = /2단계 인증/g;
 // A line that starts a list item, a table row, a heading, a component, an image or a quote.
 const NOT_PARAGRAPH_TEXT: RegExp = /^\s*(?:[-*>|#:@]|\d+\.|!\[)/;
 // What a word is made of: letters, their marks and digits.
@@ -801,6 +848,7 @@ function tables(markdown: string): Array<Array<Array<string>>> {
 function numbersIn(text: string): Array<string> {
   return Array.from(
     toLatinDigits(text)
+      .replace(NAME_WITH_A_DIGIT, "")
       .replace(DIGIT_GROUP, "$1$2")
       .replace(DECIMAL_MARK, "$1.$2")
       .matchAll(NUMBER),
@@ -1628,6 +1676,9 @@ describe("the helpers, on these pages' shapes", () => {
     expect(numbersIn("TCP 5228–5230 and 443")).toEqual(["443", "5228", "5230"]);
     expect(numbersIn("TCP ۵۲۲۸–۵۲۳۰ و ۴۴۳")).toEqual(["443", "5228", "5230"]);
     expect(numbersIn("version 1,5.0")).toEqual(["1.5", "0"].sort());
+    // Korean's two-factor authentication is a name, not a 2; a step's 2 still is.
+    expect(numbersIn("비밀번호 로그인, 2단계 인증, 팀")).toEqual([]);
+    expect(numbersIn("2단계: 앱 연결")).toEqual(["2"]);
   });
 
   it("find a label as words of their own, and in Chinese, Japanese or Korean beside the words around it", () => {

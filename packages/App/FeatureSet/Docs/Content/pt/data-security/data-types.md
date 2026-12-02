@@ -5,8 +5,11 @@ A Segurança de dados conhece 143 tipos de dados sensíveis: números de cartão
 :::cards
 - [Como um valor é encontrado](#como-um-valor-é-encontrado): Formato, validador, contexto, valores de teste, confiança.
 - [Campos e colunas](#campos-e-colunas): Como uma coluna ou um atributo inteiro é avaliado.
+- [Nomes e endereços em texto livre](#nomes-e-endereços-em-texto-livre): O pequeno modelo dentro do scanner, e as pontuações dele.
 - [Cada tipo de dados](#tipos-de-dados-integrados): Todos os 143, por categoria.
 - [Seus próprios tipos de dados](#seus-próprios-tipos-de-dados): IDs de funcionário, números de apólice e a caixa Testar.
+- [Tipos de dados que o OneUptime AI encontra](#tipos-de-dados-que-o-oneuptime-ai-encontra): Seus próprios tipos de dados, encontrados nos campos que nenhum detector conseguiu classificar.
+- [Os vereditos do OneUptime AI](#os-vereditos-do-oneuptime-ai): Um veredito sobre cada descoberta que aguarda você, com as decisões da sua equipe como precedentes.
 :::
 
 ## Como um valor é encontrado
@@ -25,7 +28,7 @@ Toda varredura - uma linha de log, uma célula de CSV, uma linha de banco de dad
 
 1. **Formato.** Cada tipo de dados tem padrões que encontram candidatos: dezesseis dígitos, `AKIA` e dezesseis letras, uma palavra, um `@` e um domínio. Um padrão nunca corresponde dentro de um token mais longo, então um número de cartão não é encontrado dentro de uma sequência mais longa de dígitos.
 2. **Validador.** Um candidato precisa passar nas regras próprias do seu tipo: uma soma de verificação (Luhn para cartões, mod 97 para IBANs, Verhoeff para números Aadhaar, o dígito verificador da maioria dos documentos nacionais de identidade), uma data real, um prefixo conhecido, aleatoriedade suficiente para um segredo. Um candidato que falha não é descoberta alguma. Valores fictícios como `000000000` e `123456789` falham em todos os tipos numéricos.
-3. **Contexto.** Palavras próximas de um candidato - por padrão, até 64 caracteres antes dele e 32 depois - que dizem o que ele é aumentam a sua confiança em um nível, e o mesmo faz um campo cujo nome aponta para o tipo. Palavras que dizem que ele é outra coisa, como um número de pedido ou de rastreamento, a diminuem em um nível. Um número sem soma de verificação e com um formato comum, como um número de passaporte ou uma conta bancária, só conta ao lado de palavras que o nomeiam.
+3. **Contexto.** Palavras próximas de um candidato - por padrão, até 64 caracteres antes dele e 32 depois - que dizem o que ele é aumentam a sua confiança em um nível, e o mesmo faz um campo cujo nome aponta para o tipo. Palavras que dizem que ele é outra coisa, como um número de pedido ou de rastreamento, a diminuem em um nível. Um número sem soma de verificação e com um formato comum, como um número de passaporte ou uma conta bancária, só conta ao lado de palavras que o nomeiam. Um número de telefone nacional também, escrito todo seguido ou nos grupos em que o seu país o escreve, como `tel 03-1234-5678` ou `phone 020 3123 4567`. Call, cell e contact só nomeiam um número numa expressão como call me on, cell number ou contact number, ou antes de um número com o seu prefixo nacional, então um timestamp Unix depois de call, como `call 1732752000`, não é considerado um.
 4. **Valores de teste conhecidos.** Números de cartão de teste publicados (como o `4242 4242 4242 4242` do Stripe), IBANs de exemplo, endereços em `example.com` e em outros domínios reservados, endereços IP de documentação, os IDs de exemplo que a documentação governamental publica, chaves de modo de teste como `sk_test_` e chaves fictícias são contados à parte. Eles nunca geram uma descoberta, então um repositório cheio deles é lido como um ambiente de teste, não como um vazamento.
 5. **Confiança.** O que resta é uma descoberta, tão certa quanto as suas evidências permitem.
 
@@ -38,6 +41,8 @@ Toda varredura - uma linha de log, uma célula de CSV, uma linha de banco de dad
 Só as descobertas com confiança Alto e Médio contam: elas tornam um repositório sensível e podem abrir um problema. As descobertas com confiança Baixo são listadas no repositório, recolhidas, para que uma pessoa as avalie: **Confirmar** em uma que está certa a torna Alto, e ela continua Alto nas varreduras seguintes.
 
 Quando dois tipos de dados reivindicam os mesmos caracteres, vence a descoberta mais certa: a de maior confiança, depois a do detector cujas próprias regras provam mais, depois a correspondência mais longa.
+
+Um valor também é lido como as pessoas o escrevem. Os escapes percentuais de uma URL são lidos, inclusive os bytes UTF-8 de um caractere, então um endereço IP, um endereço de e-mail como `jane%40example.com` ou `jos%C3%A9%40example.com`, ou um token ou uma chave numa query string é encontrado. A query string de uma URL também é lida como um formulário a escreve, com um sinal de mais para cada espaço, então um número escrito em grupos é encontrado com um espaço em codificação percentual ou um sinal de mais entre eles, como `4111+1111+1111+1111` ou `DE44%205001%200517%205407%203249%2031`, e o mesmo vale para um código postal, um endereço e uma data de nascimento, como `SW1A+2AA`, `10+Downing+Street` ou `dob=12%2F03%2F1985`. Uma query string escrita dentro de outra, como um parâmetro `next` ou `redirect`, também é lida como o seu formulário a escreveu, com cada sinal de mais em codificação percentual lido como o espaço que representa, então `next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111` contém um número de cartão. Os dígitos de um número são lidos em qualquer escrita, como dígitos de largura total (`４１１１ １１１１ １１１１ １１１１`) ou dígitos arábico-índicos, primeiro cada escrita sozinha e depois juntas: um número de cartão, o código de segurança ou a data de validade de um cartão, um número de telefone, um número de Seguro Social dos EUA, um IBAN, um número de roteamento, um número de conta bancária, um sort code, um BSB, um BIC, um IFSC, um número de identidade nacional, um identificador de saúde como um número do NHS, um código postal ou uma data de nascimento. Um número desses digitado inteiramente em largura total, como um texto japonês ou chinês o escreve, também é lido com o seu sinal de mais, hífenes, parênteses, pontos, barras e espaços ideográficos como caracteres ASCII, como `＋８１ ３－１２３４－５６７８` ou `５３６－２２－８７３１`, e o mesmo vale para um número cujos grupos são separados por outro tipo de traço, lido como hífen só entre dois dígitos: a marca de som prolongado que um texto japonês digita no lugar de um hífen, como `＋８１ ３ー１２３４ー５６７８`, ou um hífen tipográfico, um traço de algarismo, uma meia-risca ou um sinal de menos, como `536–22–8731`. Um valor digitado em letras de largura total é lido com as suas letras, dígitos e sinais como caracteres ASCII, como um endereço de e-mail `ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ`, um IBAN `ＤＥ８９　３７０４　００４４　０５３２　０１３０　００` ou um código postal do Reino Unido `ＳＷ１Ａ　２ＡＡ`, e o mesmo vale para as palavras que nomeiam um número, como `ＴＥＬ`. Um texto sem nenhum valor digitado em letras de largura total, como a prosa japonesa ou chinesa, é lido como está. Cada tipo de dados que a Segurança de dados encontra pelo seu valor é lido de cada uma dessas formas, como um endereço MAC numa URL, `00%3A1A%3A2B%3A3C%3A4D%3A5E`, ou digitado em largura total, `００：１Ａ：２Ｂ：３Ｃ：４Ｄ：５Ｅ`, e um par de coordenadas numa URL, `51.50722%2C%20-0.12750`. Um endereço de e-mail é encontrado em qualquer escrita, como `张伟@example.com` ou `почта@пример.рф`, e um endereço IPv6 logo após os dois-pontos de uma chave, como `ip:2001:db8::1`. Cada descoberta é o valor como está escrito, então uma regra de limpeza o oculta ali.
 
 Um valor longo é lido em janelas de 64 KB que se sobrepõem em 4 KB, para que um valor seja encontrado inteiro onde quer que esteja, e no máximo 4 MB de um mesmo valor são lidos.
 
@@ -55,7 +60,7 @@ Um campo cujos valores têm em média mais de 80 caracteres é texto livre - not
 
 O nome de um campo é dividido em palavras - `customerEmail`, `customer_email` e `customer-email` são todos "customer email" - e a dica de nome de um tipo corresponde quando as palavras dela aparecem nessa ordem, lado a lado: "date of birth" corresponde a `customer_date_of_birth`, não a `birth_city`. Só a última parte de um caminho com pontos é o nome próprio do campo, junto com a parte anterior quando a última é uma palavra genérica como `number`, `id` ou `value`: `customer.address.city` não é um endereço, e `card.number` continua sendo um número de cartão.
 
-Alguns tipos de dados não podem ser identificados pelos valores: nenhum padrão distingue o nome de uma pessoa do nome de uma rua, ou uma religião de qualquer outra palavra. Esses tipos são encontrados só pelo nome do campo, quando o campo tem valores: Nome de pessoa, Nome de usuário, Gênero, Nacionalidade, Informações de saúde, Origem racial ou étnica, Crença religiosa, Orientação sexual, Opinião política, Filiação sindical, Dados biométricos, Dados genéticos e Antecedentes criminais. Um nome, um nome de usuário, um gênero ou uma nacionalidade é então Alto quando 60% ou mais dos valores se parecem com um, e Médio caso contrário.
+Alguns tipos de dados não podem ser identificados pelos valores: nenhum padrão distingue o nome de uma pessoa do nome de uma rua, ou uma religião de qualquer outra palavra. Esses tipos são encontrados só pelo nome do campo, quando o campo tem valores: Nome de pessoa, Nome de usuário, Gênero, Nacionalidade, Informações de saúde, Origem racial ou étnica, Crença religiosa, Orientação sexual, Opinião política, Filiação sindical, Dados biométricos, Dados genéticos e Antecedentes criminais. Um nome, um nome de usuário, um gênero ou uma nacionalidade é então Alto quando 60% ou mais dos valores se parecem com um, e Médio caso contrário. Em texto livre, nomes de pessoas e endereços também são encontrados por um pequeno modelo: veja [Nomes e endereços em texto livre](#nomes-e-endereços-em-texto-livre). O nome de uma pessoa também é encontrado na query string de uma URL, sob um parâmetro com o nome que um desses campos teria, como `full_name` em `/contacts?full_name=Jos%C3%A9%20Garc%C3%ADa`: o valor dele é lido como uma URL o escreve, é Alto quando se parece com um nome, e é encontrado onde está escrito, com os escapes. Um parâmetro chamado só `name` fica a cargo do modelo.
 
 Um campo cujo nome diz que contém uma senha - `password`, `passwordHash`, `pwd`, não `password_changed_at` - deveria conter um hash: bcrypt, argon2, scrypt, PBKDF2 ou outro esquema que um repositório provavelmente usa. Valores vazios, valores fictícios como `********` e valores criptografados são deixados de lado. Quando, no resto, há mais valores que não são hashes do que valores que são, o campo contém as próprias senhas, que nenhum padrão consegue ver, e o repositório falha em [Há senhas armazenadas em texto simples](/docs/data-security/checks-and-issues#higiene-de-dados).
 
@@ -63,7 +68,102 @@ Um campo cujo nome diz que contém uma senha - `password`, `passwordHash`, `pwd`
 
 Uma coluna ou um campo cujo nome não aponta para nenhum tipo de dado, e cujos valores não correspondem a nenhum detector, não é conhecido como seguro: pode ser o seu próprio número de cliente, ou uma coluna com nome em outro idioma. Com **Habilitar IA** ativado no projeto, uma varredura de conteúdo guarda esses campos, no máximo 200 por varredura, e o OneUptime AI é perguntado sobre qual dos tipos de dados do projeto cada um contém, no máximo 40 campos de um repositório por vez. Ele recebe o nome do campo, os nomes dos campos ao lado e as formas dos seus valores - cada letra escrita como `a` ou `A` e cada dígito como `9`, então `AB-1234` vira `AA-9999` - nunca um valor. Texto livre, campos com menos de 5 valores, números inteiros pequenos e campos com nome de ID, de horário ou de status não são perguntados.
 
-Cada tipo que o OneUptime AI nomeia é uma descoberta com confiança Baixo, marcada como **Sugerido pela OneUptime AI** com o motivo. Como qualquer descoberta com confiança Baixo, ela não conta para nada até uma pessoa escolher **Confirmar** na página **Conteúdo** do repositório; **Marcar como não sensível** a recusa. Um campo que já teve resposta não é perguntado de novo por 30 dias, e um campo que uma pessoa avaliou nunca mais é perguntado.
+Uma varredura de telemetria guarda da mesma forma os atributos que nenhum detector classificou, dos logs, spans, métricas e do resto da telemetria de um serviço, no máximo 50 por serviço a cada varredura. Ela nunca guarda os atributos próprios do OneUptime, nem os que as convenções do OpenTelemetry escrevem em cada registro para dizer de onde ele veio, como o serviço, o host ou o pod, nem texto livre, como o corpo de um log.
+
+Cada tipo que o OneUptime AI nomeia é uma descoberta com confiança Baixo, marcada como **Sugerido pela OneUptime AI** com o motivo, escrito no idioma do seu projeto e mostrado ao longo de toda a linha da descoberta. Como qualquer descoberta com confiança Baixo, ela não conta para nada até uma pessoa escolher **Confirmar** na página **Conteúdo** do repositório; **Marcar como não sensível** a recusa. Um campo que já teve resposta não é perguntado de novo por 30 dias, e um campo que uma pessoa avaliou nunca mais é perguntado.
+
+## Nomes e endereços em texto livre
+
+Nenhum padrão distingue o nome de uma pessoa de qualquer outra palavra. Por isso o texto livre - uma nota de suporte, uma linha de log, uma mensagem de exceção, um prompt - também é lido por um pequeno modelo de linguagem que encontra nomes de pessoas e endereços. O modelo roda dentro do scanner, nos workers do OneUptime e nas suas sondas: o texto nunca sai do scanner, nada é baixado enquanto ele roda e nenhum prompt é escrito. Ele não é o OneUptime AI, e os interruptores do OneUptime AI não o ligam nem desligam: quem faz isso é **Encontrar nomes e endereços**.
+
+- **O que ele lê.** Um campo cujos valores têm em média mais de 80 caracteres; um campo cujo nome diz que uma pessoa escreve texto livre nele, por mais curtos que sejam seus valores, como `delivery_note`, `comentario`, `Lieferhinweis` ou `opmerking` (veja [Valores curtos](#valores-curtos)); e, na telemetria, todo corpo de log, mensagem de exceção, stack trace e conversa de IA, por mais curtos que sejam. Ele lê até 100 valores diferentes de um campo, 32 KB de texto no total, e até 16 KB de um valor. Uma URL no que ele lê é lida como uma URL: os seus escapes percentuais são lidos, e um `+` entre duas letras, como um espaço, então o nome em `/profile?name=Jos%C3%A9%20Garc%C3%ADa` é encontrado, e ocultado como está escrito.
+- **O que ele encontra.** Um **Nome da pessoa** (`person-name`) e um **Endereço** (`postal-address`): um lugar que o modelo lê junto de um número, como `14 Calle Mayor`, com o código postal e a cidade que vêm depois. Uma cidade ou um país sozinho não é um endereço.
+- **Quão seguro ele está.** Um nome ou um endereço que o modelo encontra é Médio por si só. É Alto quando o nome do campo diz que o campo guarda nomes ou endereços, ou quando palavras próximas dizem isso, como "customer", "Kunde" ou "dirección". É Baixo quando o modelo não tem certeza, com uma pontuação abaixo de 0,6. Cada um mantém a confiança que ganhou sozinho, então um nome entre mil linhas de log continua Médio.
+- **Valores de teste.** Exemplos como `Jane Doe`, `John Smith`, `Max Mustermann` e `123 Main Street` são contados à parte, como os valores de teste de todo tipo.
+- **O que ele guarda.** As amostras são mascaradas como as de um nome encontrado pelo nome do campo: o primeiro caractere e quatro asteriscos, `M****`. Elas nunca recebem impressão digital. Na página **Conteúdo** do repositório, uma descoberta assim diz **Encontrado em texto livre pelo modelo do scanner**.
+- **As entradas dele, e as regras.** Uma descoberta feita por ele lista as entradas em que foi encontrada, com cada linha cortada em volta do nome ou do endereço e todo nome e endereço nela mascarados, e **Limpar** prova uma regra nessas entradas, como para qualquer descoberta: elas são lidas de novo com o modelo, com até 20 segundos do tempo dele a cada vez. Uma entrada para a qual ele não teve tempo não aparece na lista, e a lista diz quantos valores ele não teve tempo de ler. Onde o modelo não pode rodar, a lista diz isso, e nenhuma regra para a descoberta é provada.
+
+| Modelo | Licença | Tamanho | Revisão | Idiomas medidos |
+| --- | --- | --- | --- | --- |
+| [openmasq/ner-multilingual](https://huggingface.co/openmasq/ner-multilingual): seis camadas de BERT multilíngue, ONNX int8 | Apache 2.0 | 98 MB | `8cf7273` | Inglês, espanhol, alemão, francês, italiano, português, holandês |
+
+### Quão bem ele os encontra
+
+Ele foi medido com o próprio código do scanner, em um conjunto de testes escrito para isso: 392 frases inventadas em sete idiomas - linhas de log, notas de suporte, e-mails, prompts -, das quais 168 não têm nem nome nem endereço. Uma descoberta está certa quando se sobrepõe a um nome ou a um endereço do seu tipo. A meta foi escrita antes de medir qualquer modelo: precisão de pelo menos 0,90 para cada tipo em todos os idiomas e de 0,85 em cada idioma, recall de pelo menos 0,70 e no máximo 20 descobertas falsas a cada 1.000 valores que não têm nenhum dos dois. Dos quatro modelos medidos, dois atingiram a meta, e o menor foi escolhido. Um teste mantém essas pontuações: uma mudança no modelo ou no scanner que baixe uma delas falha.
+
+| Idioma | Nomes: precisão | Nomes: recall | Endereços: precisão | Endereços: recall |
+| --- | --- | --- | --- | --- |
+| Inglês | 0,96 | 0,96 | 1,00 | 1,00 |
+| Espanhol | 0,96 | 0,96 | 1,00 | 1,00 |
+| Alemão | 1,00 | 0,93 | 1,00 | 1,00 |
+| Francês | 0,96 | 0,96 | 1,00 | 1,00 |
+| Italiano | 0,96 | 0,96 | 1,00 | 1,00 |
+| Português | 0,93 | 0,89 | 1,00 | 1,00 |
+| Holandês | 0,96 | 0,89 | 1,00 | 1,00 |
+| Os sete | 0,96 | 0,94 | 1,00 | 1,00 |
+
+Nas 168 frases do conjunto de testes que não têm nenhum dos dois, ele faz 18 descobertas falsas a cada 1.000. Em uma parte de um benchmark público, [gretelai/synthetic_pii_finance_multilingual](https://huggingface.co/datasets/gretelai/synthetic_pii_finance_multilingual) (Apache 2.0): 15 documentos financeiros em cada um de sete idiomas, com rótulos feitos por máquina e incompletos, então leia ao lado da tabela acima, não sozinho:
+
+| Idioma | Nomes: precisão | Nomes: recall | Endereços: precisão | Endereços: recall |
+| --- | --- | --- | --- | --- |
+| Inglês | 0,91 | 0,90 | 0,83 | 1,00 |
+| Espanhol | 0,89 | 0,37 | 0,58 | 0,70 |
+| Alemão | 0,93 | 0,58 | 0,75 | 0,70 |
+| Francês | 0,84 | 0,50 | 0,42 | 0,83 |
+| Italiano | 0,73 | 0,61 | 0,79 | 0,69 |
+| Holandês | 0,91 | 0,49 | 1,00 | 0,89 |
+| Sueco | 1,00 | 0,61 | 1,00 | 0,93 |
+| Os sete | 0,89 | 0,54 | 0,77 | 0,82 |
+
+Os quatro modelos medidos, no conjunto de testes escrito, um depois do outro na mesma máquina, cada um cronometrado em um núcleo com o código nativo do onnxruntime. O OneUptime roda o escolhido com o WebAssembly do onnxruntime, que roda em todas as imagens, de cinco a oito vezes mais devagar:
+
+| Modelo | Licença | Tamanho | Nomes: precisão / recall | Endereços: precisão / recall | Descobertas falsas a cada 1.000 | Tempo a cada 1.000 valores de 75 / 1.181 caracteres |
+| --- | --- | --- | --- | --- | --- | --- |
+| openmasq/ner-multilingual (escolhido) | Apache 2.0 | 98 MB | 0,963 / 0,939 | 1,000 / 1,000 | 18 | 5,9 s / 82 s |
+| Wismut/nym-pii-multilingual-small | MIT | 121 MB | 0,995 / 0,974 | 0,985 / 1,000 | 12 | 7,4 s / 103 s |
+| jkomyno/minilmv2-l6-h384-ner-en-it-q8 | MIT | 34 MB | 0,704 / 0,929 | 0,839 / 1,000 | 369 | 3,7 s / 68 s |
+| balticml/mmbert-small-pii-redaction | Apache 2.0 | 38 MB | 0,712 / 0,995 | 0,762 / 0,992 | 589 | 7,8 s / 159 s |
+
+### Valores curtos
+
+Um campo curto só é lido quando o nome dele diz que uma pessoa escreve texto livre nele. A regra foi medida antes de ser escolhida, em 49 colunas de um banco de dados nos sete idiomas, 588 valores no total: nomes de produtos, títulos, rótulos, cargos e nomes de lojas, em que o nome de uma marca, de um personagem ou de uma rua não é uma descoberta, e notas de entrega, comentários de suporte e observações de clientes curtos com 91 nomes e 28 endereços. Ler todo campo de quatro ou mais palavras, a primeira regra considerada, leu 108 dos valores do catálogo e fez deles 53 nomes falsos, como `Ralph Lauren` no nome de uma camisa polo e `Tom Sawyer` no título de um livro:
+
+| Regra | Valores do catálogo lidos | Nomes: precisão | Nomes: recall | Endereços: precisão | Descobertas falsas a cada 1.000 |
+| --- | --- | --- | --- | --- | --- |
+| Campos de quatro ou mais palavras (não escolhida) | 108 | 0,62 | 0,99 | 1,00 | 222 |
+| Campos cujo nome indica texto livre (escolhida) | 0 | 0,98 | 0,99 | 1,00 | 14 |
+
+A regra escolhida, por idioma. Um teste mantém estas pontuações, e a barra pela qual o modelo foi escolhido:
+
+| Idioma | Nomes: precisão | Nomes: recall | Endereços: precisão | Endereços: recall |
+| --- | --- | --- | --- | --- |
+| Inglês | 1,00 | 1,00 | 1,00 | 1,00 |
+| Espanhol | 1,00 | 1,00 | 1,00 | 1,00 |
+| Alemão | 1,00 | 1,00 | 1,00 | 1,00 |
+| Francês | 1,00 | 1,00 | 1,00 | 1,00 |
+| Italiano | 1,00 | 1,00 | 1,00 | 1,00 |
+| Português | 0,86 | 0,92 | 1,00 | 1,00 |
+| Holandês | 1,00 | 1,00 | 1,00 | 1,00 |
+| Os sete | 0,98 | 0,99 | 1,00 | 1,00 |
+
+Conta o nome do próprio campo: `orders.delivery_note` é lido, `notes.author` não, nem um nome que termina com um id, uma contagem, um tipo, um status ou uma data, como `message_id`. Uma descrição não é lida pelo nome: a de um produto é texto de catálogo.
+
+### Onde ele roda, e quanto custa
+
+- **Em todas as imagens.** A imagem App, que roda os workers, e a imagem da sonda levam o modelo, o vocabulário dele e o runtime, incluindo imagens air-gapped e Iron Bank: cerca de 114 MB em disco. Eles são baixados quando a imagem é construída, de uma revisão fixada, e conferidos com o SHA-256 deles. Nada é baixado enquanto uma varredura roda.
+- **Memória.** Ele é carregado na primeira vez que uma varredura precisa dele, uma vez por processo: cerca de 550 MB, devolvidos depois de 10 minutos sem varredura.
+- **Tempo.** Em um núcleo, entre 30 segundos e um minuto a cada 1.000 valores do tamanho de uma linha de log, e cerca de 9 minutos a cada 1.000 valores de 1.200 caracteres. Uma varredura de conteúdo de um repositório lhe dá até 2 minutos. A varredura de telemetria de hora em hora lhe dá até 1 minuto no total e 6 segundos por repositório, a um conjunto diferente de repositórios a cada hora.
+- **A vez de cada um.** O modelo de cada varredura de conteúdo começa onde o da anterior parou: na primeira tabela ou no primeiro contêiner cujo texto livre ele não leu, e com os objetos de um bucket para os quais não teve tempo, que são lidos de novo antes de qualquer outro. O que ele começou e não conseguiu terminar não vai primeiro de novo, então nada prende o tempo dele varredura após varredura, e toda tabela e todo objeto tem a sua vez, por mais texto livre que o repositório de dados tenha.
+- **Quando o tempo dele acaba**, a varredura termina com o que o modelo leu, e os avisos dela dizem quantos dos valores de texto livre ele leu, nunca o quê. Um worker ou uma sonda sem o modelo faz a varredura como antes e diz por quê:
+
+```text
+Names and street addresses were looked for in 120 of 500 free-text values: this store's 6 seconds of model time ran out.
+Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this probe.
+```
+
+Os detalhes de uma varredura mostram estes avisos, e todos os outros avisos de uma varredura de conteúdo ou de telemetria, no idioma de quem lê.
+
+**Encontrar nomes e endereços** vem ativado em todo projeto: as varreduras de conteúdo de buckets, bancos de dados e conjuntos de dados do BigQuery leem texto livre com o modelo, nos workers e nas sondas. **Encontrar nomes e endereços na telemetria**, logo abaixo, vem desativado: ler uma vez todo corpo de log, exceção e conversa de um projeto movimentado de 200 serviços leva cerca de 48 minutos de um núcleo, e o minuto por hora da varredura lê cerca de 4% disso. Ative-o para que cada varredura de hora em hora leia uma parte deles. Os dois ficam em **Segurança de dados → Configurações → Configurações de varredura**, em **O que a Segurança de dados lê**. **Testar** roda no seu navegador, sem o modelo: o que o modelo encontraria não aparece ali. O modelo acrescentaria cerca de 113 MB ao download, 67 MB compactados, e cerca de 440 MB à memória da aba, então ele roda só no scanner.
 
 ## Sensibilidade
 
@@ -100,7 +200,7 @@ Um tipo de dados que pertence a um país o nomeia, como um código ISO 3166-1: a
 | --- | --- | --- | --- | --- |
 | Endereço de e-mail | `email-address` | O endereço de e-mail de uma pessoa. | Confidencial | — |
 | Número de telefone | `phone-number` | Um número de telefone em formato internacional ou nacional. | Confidencial | — |
-| Nome de pessoa | `person-name` | O nome, o sobrenome ou o nome completo de uma pessoa, encontrado pelo nome do campo. | Confidencial | — |
+| Nome de pessoa | `person-name` | O nome, sobrenome ou nome completo de uma pessoa, encontrado pelo nome do campo ou, em texto livre, pelo modelo do scanner. | Confidencial | — |
 | Endereço | `postal-address` | Um endereço: um número, um nome de rua e um tipo de logradouro. | Confidencial | — |
 | Código postal | `postal-code` | Um código postal. Sozinho, ele restringe onde alguém mora. | Interno | — |
 | Data de nascimento | `date-of-birth` | Uma data ao lado de palavras que dizem que ela é a data de nascimento de alguém. | Confidencial | — |
@@ -296,6 +396,32 @@ Um padrão é verificado quando você o salva: ele precisa compilar, não corres
 
 Um valor do seu tipo é Médio sozinho e Alto com uma palavra-chave próxima quando passa em uma soma de verificação, e Baixo sozinho e Médio com uma palavra-chave quando não tem nenhuma. Em uma coluna, quem decide é a parcela de valores que correspondem, como em todo tipo.
 
+### Descrever
+
+No topo do formulário de um novo tipo de dados, **Descrever** preenche o formulário para você. Escreva como são os dados, por exemplo "nossas matrículas de funcionário são como EMP-123456, às vezes sem o hífen", adicione alguns exemplos se quiser, um por linha, e escolha **Preencher o formulário**. O OneUptime AI recebe a sua frase e as formas dos seus exemplos, nunca os exemplos: eles ficam no seu navegador, onde **Testar** mostra quantos deles o padrão encontra. Leia o que ele preencheu, mude o que quiser e salve: nada é salvo até você salvar, e o padrão é verificado como um que você mesmo tivesse escrito. Descrever precisa de **Habilitar IA** ativado no projeto.
+
+## Tipos de dados que o OneUptime AI encontra
+
+Os campos que nenhum detector conseguiu classificar costumam guardar um tipo de dados próprio da sua empresa, mantido em muitos lugares com nomes que dizem a mesma coisa: os números de apólice de uma seguradora em colunas chamadas `policy_no`, `policyNumber` e `police_nr`, em todos os seus bancos de dados. Com **Habilitar IA** ativado no projeto, o OneUptime AI encontra um tipo de dados assim nos campos que suas varreduras guardaram, e só pergunta a você sobre ele depois que suas próprias varreduras o comprovaram.
+
+:::steps
+### Ele encontra um grupo de campos
+
+Três ou mais campos em dois ou mais repositórios formam um grupo quando a maioria dos seus valores tem uma mesma forma, com ou sem os separadores entre as partes, e seus nomes têm em comum uma palavra que diz o que eles guardam. Uma forma sem dígitos, uma data, um horário ou um número decimal nunca forma um grupo, e uma palavra como `id`, `no` ou `number` não diz nada sozinha.
+
+### Ele rascunha um tipo de dados
+
+O OneUptime AI rascunha um tipo de dados para cada grupo novo, no máximo 3 de cada vez, a partir dos nomes dos campos e das formas dos seus valores, nunca de um valor. O rascunho precisa passar pelas mesmas verificações de um tipo salvo e encontrar as formas a partir das quais foi rascunhado. Um rascunho que não passa é pedido mais uma vez, com o motivo.
+
+### Suas próximas varreduras o comprovam
+
+O rascunho roda na próxima varredura de cada repositório do seu grupo, por até 48 horas ou um intervalo de varredura, o que for maior. Ele não cria nenhuma detecção: cada varredura conta quantos valores ele encontraria, nos campos do grupo e em todos os outros campos dos mesmos repositórios. Ele é oferecido quando encontra pelo menos 80% dos valores dos seus campos e no máximo 1% dos outros valores. Um campo em outro lugar onde ele encontra quase todos os valores guarda os mesmos dados com outro nome: ele é citado, e não contado contra o rascunho.
+:::
+
+Cada rascunho também é contado, ao mesmo tempo, de forma restrita: fora dos campos do seu grupo, um rascunho restrito só encontra um valor ao lado de uma de suas palavras-chave ou sob um nome de campo que o nomeia. Um rascunho que encontra demais em outros lugares é oferecido restrito quando isso basta. Um rascunho que não basta de nenhuma das duas formas é descartado, e seu grupo não é rascunhado de novo por 30 dias.
+
+Cada tipo de dados que ele oferece espera em **Tipos de dados para revisar**, no topo de **Segurança de dados → Configurações → Tipos de dados** e em **Segurança de dados → IA**, com o que suas varreduras contaram, por exemplo "Corresponde a 98% dos valores destes 11 campos e a 0,1% dos valores em outros lugares dos mesmos repositórios." **Adicionar tipo de dados** abre o formulário de um tipo de dados preenchido com ele, para mudar e testar; salvá-lo adiciona o tipo, que as varreduras encontram a partir da próxima execução. **Não é um tipo de dados** o recusa: ele nunca mais é oferecido para esses campos. Adicioná-lo exige uma função que possa criar tipos de dados.
+
 ## Não sensível, e nunca sensível
 
 Uma varredura pode encontrar algo que não é o que parece: uma coluna de números de pedido que passam na verificação de Luhn, o seu próprio endereço de suporte em cada linha de log. Diga isso ao OneUptime, e ele para de contar:
@@ -303,6 +429,42 @@ Uma varredura pode encontrar algo que não é o que parece: uma coluna de númer
 - **Marque a descoberta como não sensível.** Na página **Conteúdo** do repositório, escolha **Marcar como não sensível** na descoberta e diga por quê. Ela deixa de contar para a sensibilidade do repositório e para as verificações dele, e o repositório é verificado de novo na hora. A descoberta continua no repositório, marcada, com o seu motivo, para que a próxima pessoa veja o que foi decidido.
 - **Adicione o valor a Nunca sensível**, nas configurações da Segurança de dados, para um valor que nunca é uma descoberta em lugar nenhum, como `support@yourcompany.com`. Os valores são comparados depois que o scanner os normaliza, ignorando maiúsculas e minúsculas.
 - **Desative um tipo de dados integrado.** Em **Tipos de dados integrados**, em **Segurança de dados → Configurações → Tipos de dados**, cada tipo de dados tem um interruptor, que salva no momento em que é acionado. Nenhuma varredura do projeto procura um tipo que está desativado.
+
+## Os vereditos do OneUptime AI
+
+Com **Habilitar IA** ativado no projeto e **Trabalhar em problemas novos** ligado em **Segurança de dados → IA**, o OneUptime AI dá o seu veredito sobre cada descoberta que aguarda uma pessoa, depois de cada varredura do repositório dela. Uma descoberta aguarda quando a varredura não teve certeza dela - uma descoberta com confiança Baixo, ou uma das sugestões do OneUptime AI - ou quando uma descoberta com confiança Médio ou Alto mostra sinais de uma correspondência errada:
+
+- a maior parte do que correspondeu eram valores de teste conhecidos;
+- o nome do campo aponta para outro tipo de dados, e não para este;
+- um campo de ID, como `order_number`, `invoice_no` ou `ref_id`, contém um tipo verificado pelo algoritmo de Luhn, no qual passa uma em cada dez sequências quaisquer de dígitos, e o nome dele não aponta para esse tipo.
+
+O veredito é **Confirmar**, **Não sensível** ou **Não é possível dizer**, com um motivo no idioma do seu projeto. Ele aparece ao longo de toda a linha da descoberta, na página **Conteúdo** do repositório e na página **Na sua telemetria**, com as decisões da sua equipe em que se baseia, como "Sua equipe marcou `order_number` como não sensível em 4 repositórios". **Mostrar as decisões** lista cada uma delas: o repositório, o campo e o motivo que a sua equipe deu.
+
+### As decisões da sua equipe como precedentes
+
+O OneUptime AI recebe as decisões anteriores da sua equipe sobre descobertas do mesmo tipo de dados, no máximo dez. Primeiro vêm as de um campo com o mesmo nome, em qualquer repositório: `order_number`, `orderNumber` e `public.orders.order_number` são todos "order number". Entre elas, o mesmo local vem primeiro, depois a decisão mais recente. Depois vêm os campos cujos nomes, ou os motivos dados para eles, dizem a mesma coisa, como `order_ref` com o motivo "Shopify order numbers". De cada decisão, ele recebe onde a descoberta estava, o que foi decidido e o motivo dado, sem nenhum valor que esteja em um motivo. Ele nunca recebe um valor, uma amostra mascarada ou uma entrada.
+
+Uma descoberta em texto livre, como o corpo de um log ou uma mensagem, não tem nome de campo para comparar. O precedente dela é o mesmo local em outro repositório, como o corpo do log de outro serviço.
+
+### O que o OneUptime AI decide por conta própria
+
+- **Ele nunca marca uma descoberta como não sensível**, diga o que disser uma regra. Quem faz isso é uma pessoa, com o próprio motivo. Quando o veredito é **Não sensível**, **Marcar como não sensível** começa pelo motivo que o OneUptime AI redigiu, e que você pode alterar.
+- **Ele só confirma uma descoberta por conta própria onde uma regra de IA manda**: uma regra de IA da Segurança de dados com **Julgar** definido como **Automaticamente**, para o repositório e o tipo de dados. Também é preciso que a sua equipe já tenha confirmado uma descoberta parecida, ou que o campo tenha o nome do tipo. A confirmação fica na **Linha do tempo** do repositório e em **Feito pela IA**, em **Segurança de dados → IA**, e **Desfazer** a reverte.
+
+Caso contrário, o veredito aguarda na linha da descoberta. Onde o projeto tem regras de IA, uma descoberta só recebe um veredito quando uma regra para o repositório e o tipo de dados dela tem **Julgar** ligado; uma regra limitada a algumas verificações ou gravidades trata de problemas, e não julga nenhuma descoberta. O OneUptime AI julga no máximo 40 descobertas de um repositório depois de uma varredura, primeiro as que nunca julgou, e o resto depois da próxima varredura. Depois de uma varredura posterior, ele só julga uma descoberta de novo quando muda aquilo em que o veredito dela se baseia, como uma nova decisão sobre uma descoberta parecida.
+
+## Descobertas semelhantes
+
+Depois que você confirma uma descoberta ou a marca como não sensível, **Aplicar às descobertas semelhantes** lista as descobertas parecidas sobre as quais ninguém decidiu ainda: o mesmo tipo de dados, em um campo com o mesmo nome, neste repositório e em todos os outros repositórios que você pode ler. Cada uma vem marcada. Desmarque as que quiser avaliar separadamente, e as demais recebem a mesma decisão, com o seu motivo, como uma alteração sua; uma descoberta que você não pode alterar fica como estava. **Agora não** deixa todas como estão. Uma descoberta em texto livre nunca tem descobertas semelhantes: o que um texto contém não diz nada sobre outro.
+
+## O que as suas decisões dizem das varreduras
+
+Quando a sua equipe marca descobertas como não sensíveis, o OneUptime AI propõe mudanças nas varreduras em **Aguardando você**, em **Segurança de dados → IA**:
+
+- **Desativar um tipo de dados integrado** quando todas as descobertas dele foram marcadas como não sensíveis: pelo menos 3 descobertas, em pelo menos 2 repositórios. Uma descoberta que o OneUptime AI apenas sugeriu não conta.
+- **Deixar um local fora das varreduras de um repositório** quando todas as descobertas ali foram marcadas como não sensíveis, pelo menos 2 delas. Isso é proposto para uma coluna de banco de dados ou um atributo de telemetria, que uma varredura consegue deixar de fora individualmente.
+
+Cada proposta sempre aguarda que uma pessoa a aprove: uma varredura que deixa de procurar perde os dados reais que chegam depois. **Nunca sensível** nunca é proposto, porque contém valores, e o OneUptime AI nunca vê nenhum.
 
 ## Próximos passos
 

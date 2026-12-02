@@ -1,6 +1,6 @@
 # Elastic Security
 
-Importer deteksjonsvarslene som reglene dine i [Elastic Security](https://www.elastic.co/security) utløser, til sikkerhetshendelsene i OneUptime. Der søker du i dem ved siden av logger, sporinger og metrikker, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem via deteksjonsmotor-API-et i Kibana med en API-nøkkel du selv oppretter, og endrer ingenting i Elastic.
+Importer deteksjonsvarslene som reglene dine i [Elastic Security](https://www.elastic.co/security) utløser, til sikkerhetshendelsene i OneUptime. Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem via deteksjonsmotor-API-et i Kibana med en API-nøkkel du selv oppretter, og endrer ingenting i Elastic.
 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En API-nøkkel, rettighetene den trenger og skjemaet for tilkoblingen.
@@ -23,7 +23,7 @@ Hvert minutt poller OneUptime hver aktiverte tilkobling der pollintervallet er g
 
 ## Før du begynner
 
-- I OneUptime rollen Project Owner, Project Admin eller Security Admin. Security Member og Security Viewer kan se tilkoblinger og kjøringshistorikken deres, men ikke endre dem.
+- I OneUptime rollen Prosjekteier, Prosjektadministrator eller Sikkerhetsadministrator. Sikkerhetsmedlem og Sikkerhetsleser kan se tilkoblinger og kjøringshistorikken deres, men ikke endre dem.
 - Elastic Security 8.x eller nyere, på Elastic Cloud eller din egen Elastic-stakk, med deteksjonsregler som kjører i et Kibana-space.
 - Kibana-tilgang som kan se deteksjonsvarslene i det spacet: indeksrettighetene `read` og `view_index_metadata` på `.alerts-security.alerts-<space-id>`, og en Kibana-funksjonsrettighet for Security som lar den lese varsler der.
 - En Kibana som OneUptime kan nå over HTTPS. OneUptime Cloud kobler til fra internett, så Kibana trenger en offentlig adresse, slik Elastic Cloud-distribusjoner har: private adresser avvises. En selvdriftet OneUptime kobler til fra app- og workercontainerne sine og kan nå en Kibana på det private nettverket ditt, med mindre `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` er `true`.
@@ -53,8 +53,8 @@ Klikk på **Test disse innstillingene** under **Test før du lagrer**. Testen au
 
 | Innstilling | Hva du skal skrive inn |
 | --- | --- |
-| **Kibana URL** | Adressen Kibana tilbys fra, for eksempel `https://kibana.example.com` eller `https://<deployment>.kb.<region>.cloud.es.io`. Uten bane: ingen `/app/security`, ingen `/api` og ingen `/s/<space>`-del. |
-| **Kibana space** | ID-en til spacet, ikke navnet: bokstaver, sifre, bindestreker og understreker. La det stå tomt for standardspacet. |
+| **Kibana-URL** | Adressen Kibana tilbys fra, for eksempel `https://kibana.example.com` eller `https://<deployment>.kb.<region>.cloud.es.io`. Uten bane: ingen `/app/security`, ingen `/api` og ingen `/s/<space>`-del. |
+| **Kibana-space** | ID-en til spacet, ikke navnet: bokstaver, sifre, bindestreker og understreker. La det stå tomt for standardspacet. |
 | **API-nøkkel** | **Base64**-verdien til nøkkelen, alene: OneUptime legger selv til skjemaet `ApiKey`. Den krypteres, returneres aldri av API-et og vises aldri igjen. Erstatt den med **Oppdater påloggingsinformasjon** på tilkoblingen. |
 
 Trinnet **Henting** har også en valgfri **Beskrivelse**, **Henteintervall (minutter)**, et heltall fra `1` til `1440` som starter på `5`, og **Aktivert**, som starter slått på.
@@ -94,7 +94,7 @@ POST {Kibana URL}/api/detection_engine/signals/search
 - **Opprettelsestidspunktet er markøren.** Varsler vises etter sin egen `@timestamp`, når regelkjøringen opprettet dem, aldri etter tidspunktet for aktiviteten de handler om. En regel som kjører hver time, oppretter varsler om aktivitet som er opptil en time gammel, og en markør på aktivitetstidspunktet ville hoppet over alle sammen.
 - **Den første pollen ser 24 timer tilbake**, slik at en ny tilkobling viser de nylige varslene sine med en gang.
 - **Hver senere poll starter 1 minutt før den lagrede markøren**, slik at et varsel som er opprettet på grensen mellom to vinduer, aldri går tapt.
-- **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer, og **Helse** viser **Catching up**.
+- **En poll leser høyst 24 timer forbi markøren.** En tilkobling der markøren har kommet på etterskudd, tar igjen i en rekke vinduer på 24 timer, og **Helse** viser **Tar igjen etterslep**.
 - **Duplikater fjernes etter varselets `_id`** i prosjektet, slik at overlappingen, et gjentatt vindu og en import aldri lagrer et varsel to ganger.
 
 Varselsøket i Kibana tar en størrelse og en sortering, men ikke noe sidetoken. Derfor paginerer OneUptime ved å flytte starten av tidsrommet til det siste varselet på hver side, og utelater, etter `_id`, varslene den allerede har lest i det øyeblikket. Én regelkjøring stempler ofte mange varsler med samme tidspunkt, og en slik gruppe leses side for side, ingen to ganger og ingen hoppet over.
@@ -115,7 +115,7 @@ Når en kjøring ikke kommer forbi den lagrede markøren i det hele tatt, gjør 
 
 1. **Snevre inn.** Den neste pollen leser et vindu som er halvparten så langt, fra det samme startpunktet, og fortsetter å halvere til et vindu leses helt, ned til ett minutt. Kjøringens advarsel sier det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Vokse igjen.** Når et vindu er lest helt, er det neste igjen dobbelt så langt, opptil 24 timer.
-3. **Gå forbi ett enkelt minutt.** Hvis selv ett minutt inneholder mer enn en poll kan lese, går pollingen forbi det, slik at nyere varsler fortsetter å komme. Kjøringen forblir **Delvis**, og **Siste feil** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importer det minuttet med **Import this time range** for å hente det én kjøring kan lese.
+3. **Gå forbi ett enkelt minutt.** Hvis selv ett minutt inneholder mer enn en poll kan lese, går pollingen forbi det, slik at nyere varsler fortsetter å komme. Kjøringen forblir **Delvis**, og **Siste feil** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importer det minuttet med **Importer dette tidsrommet** for å hente det én kjøring kan lese.
 
 En kjøring som mislykkes helt, med en feil fra Kibana, beholder markøren og vinduslengden, og den neste pollen leser det samme vinduet på nytt. Det eneste unntaket er en forespørsel som fikk tidsavbrudd: markøren blir stående, men det neste vinduet er halvparten så langt, fordi et vindu som er for tungt til å bli besvart i tide, ville fått tidsavbrudd ved hvert forsøk. Å endre **Henteintervall (minutter)** endrer ingenting av dette: det avgjør hvor ofte en poll starter, ikke hvor vinduet begynner.
 
@@ -124,9 +124,9 @@ En kjøring som mislykkes helt, med en feil fra Kibana, beholder markøren og vi
 Klikk på **Diagnostikk** på en tilkobling for å se de siste kjøringene og arbeide med den manuelt. Alle som kan endre tilkoblingen, kan starte disse handlingene; alle som kan se den, kan lese historikken.
 
 - **Kjør nå** starter en poll med en gang, med den vanlige markøren, også når tilkoblingen ikke er **Aktivert**.
-- **Preview alerts** leser et tidsrom på opptil 7 dager og importerer ingenting.
-- **Import this time range** importerer et tidsrom på opptil 7 dager, etter at du har bekreftet, uten å flytte markøren. Varsler som allerede er importert, hoppes over.
-- **Copy diagnostics** på en kjøring kopierer rapporten for brukerstøtte. Den inneholder aldri legitimasjon.
+- **Forhåndsvis varsler** leser et tidsrom på opptil 7 dager og importerer ingenting.
+- **Importer dette tidsrommet** importerer et tidsrom på opptil 7 dager, etter at du har bekreftet, uten å flytte markøren. Varsler som allerede er importert, hoppes over.
+- **Kopier diagnostikk** på en kjøring kopierer rapporten for brukerstøtte. Den inneholder aldri legitimasjon.
 
 ## Test tilkoblingen
 
@@ -139,7 +139,7 @@ Klikk på **Diagnostikk** på en tilkobling for å se de siste kjøringene og ar
 | **Read detection alerts** | Ett varsel som er opprettet de siste 24 timene, kan leses. Det beviser rettighetene og spacet. |
 | **Alerts available to import** | Hvor mange varsler som er opprettet de siste 24 timene og de siste 7 dagene, med `+` der Elasticsearch bare telte en del av dem. Ingen på 7 dager er en advarsel, ikke en feil. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen side: en prosess tar jobbene fra Worker-køen, poll-jobben kjører hvert minutt, og lageret for sikkerhetshendelser svarer. |
-| **Scheduled polling** | For en lagret tilkobling: polling er slått på, ingen kjøring sitter fast og venter på en worker, og poller kjører i tide. |
+| **Planlagt henting** | For en lagret tilkobling: polling er slått på, ingen kjøring sitter fast og venter på en worker, og poller kjører i tide. |
 
 Hver forespørsel i en test har en frist på 20 sekunder. En test importerer aldri noe og flytter aldri markøren, og hver kontroll som mislykkes, sier hva du skal endre.
 
@@ -192,7 +192,7 @@ Nøkkelens rettigheter, for standard datastrøm:
 :::details Last Error starter med `Elastic Security status request`
 - `Elastic Security status request failed (HTTP ...)`: Kibana avviste statusforespørselen.
   - `HTTP 401`: Kibana godtok ikke API-nøkkelen. Det er ikke **Base64**-verdien, eller den er utløpt eller ugyldiggjort. Opprett en ny nøkkel, og lagre den med **Oppdater påloggingsinformasjon**.
-  - `HTTP 404`: **Kibana URL** har en bane, eller er ikke Kibana.
+  - `HTTP 404`: **Kibana-URL** har en bane, eller er ikke Kibana.
   - `HTTP 503`: Kibana melder seg selv utilgjengelig, vanligvis fordi den ikke når Elasticsearch.
   - `HTTP 3xx`: Kibana omdirigerte forespørselen, og omdirigeringer avvises. Bruk adressen Kibana tilbys fra.
 - `Elastic Security status request returned ...`: noe annet enn Kibana svarte, for eksempel en påloggingsside eller en proxy.
@@ -202,7 +202,7 @@ Nøkkelens rettigheter, for standard datastrøm:
 :::details Last Error starter med `Elastic Security alerts search`
 - `Elastic Security alerts search failed (HTTP ...)`: Kibana avviste varselsøket.
   - `HTTP 403`: nøkkelen logger på, men kan ikke lese varslene i spacet. Gi den rettighetene under [Før du begynner](#før-du-begynner).
-  - `HTTP 404`: ingen space har den ID-en i **Kibana space**, eller Elastic Security er ikke aktivert i det.
+  - `HTTP 404`: ingen space har den ID-en i **Kibana-space**, eller Elastic Security er ikke aktivert i det.
   - `HTTP 429` eller `HTTP 5xx`: Kibana eller Elasticsearch begrenser forespørsler eller feiler. Den neste pollen prøver igjen.
 - `Elastic Security alerts search returned ...`: Kibana svarte `200`, men uten en lesbar side med varsler, for eksempel med en egen feil. Meldingen siterer den. Det rapporteres i stedet for å bli tatt som et tomt vindu, slik at markøren aldri flytter seg forbi varsler som ingen har lest.
 :::
@@ -217,11 +217,11 @@ Ingen poll er fullført for denne tilkoblingen. Kjør **Test tilkoblingen**: kon
 
 :::details En kjøring er Partial
 - `Stopped after collecting 10000 alerts; the window holds more`: vinduet inneholdt mer enn de 10 000 varslene én kjøring leser. Ingenting går tapt: den neste pollen starter etter det sist leste varselet. En tilkobling som forblir **Delvis** poll etter poll, er i ferd med å ta igjen et etterslep, og **Sist hentet** og **Siste importerte hendelse** fortsetter å gå fremover. Hvis den aldri tar igjen, oppretter spacet mer enn 10 000 varsler per pollintervall: gjør **Henteintervall (minutter)** kortere.
-- `More records were created in the one minute from ... than one poll can read`: pollingen gikk forbi det minuttet. Importer det med **Import this time range** i **Diagnostikk**. En import leser like mye som en poll.
+- `More records were created in the one minute from ... than one poll can read`: pollingen gikk forbi det minuttet. Importer det med **Importer dette tidsrommet** i **Diagnostikk**. En import leser like mye som en poll.
 :::
 
 :::details Testen lykkes, men ingenting importeres
-Les **Alerts available to import** i rapporten fra testen. `0` de siste 7 dagene betyr at ingen regel har opprettet et varsel i det spacet: kontroller at det er aktiverte regler der, og at **Kibana space** er spacet de kjører i. Hvis det finnes varsler, utvider du tidsrommet i utforskeren for sikkerhetshendelser: varsler vises under tidspunktet for aktiviteten sin, som kan ligge godt før de ble opprettet.
+Les **Alerts available to import** i rapporten fra testen. `0` de siste 7 dagene betyr at ingen regel har opprettet et varsel i det spacet: kontroller at det er aktiverte regler der, og at **Kibana-space** er spacet de kjører i. Hvis det finnes varsler, utvider du tidsrommet i utforskeren for sikkerhetshendelser: varsler vises under tidspunktet for aktiviteten sin, som kan ligge godt før de ble opprettet.
 :::
 
 ## Hva du får

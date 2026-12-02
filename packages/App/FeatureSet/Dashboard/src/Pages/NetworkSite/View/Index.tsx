@@ -3,6 +3,7 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageComponentProps from "../../PageComponentProps";
 import EditInSettingsLink from "../../../Components/TelemetryResource/EditInSettingsLink";
 import SiteStatusHero from "../../../Components/NetworkSite/SiteStatusHero";
+import SiteCoordinates from "../../../Components/NetworkSite/SiteCoordinates";
 import MonitorStatusElement from "../../../Components/MonitorStatus/MonitorStatusElement";
 import Route from "Common/Types/API/Route";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
@@ -103,6 +104,16 @@ const NetworkSiteView: FunctionComponent<
             },
             {
               field: {
+                code: true,
+              },
+              title: "Site Code",
+              fieldType: FieldType.Text,
+              showIf: (item: NetworkSite): boolean => {
+                return Boolean(item.code);
+              },
+            },
+            {
+              field: {
                 networkSiteType: {
                   name: true,
                 },
@@ -112,7 +123,7 @@ const NetworkSiteView: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.networkSiteType?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Not set")}
                     </span>
                   );
@@ -131,7 +142,7 @@ const NetworkSiteView: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.parentSite?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Top level")}
                     </span>
                   );
@@ -151,7 +162,7 @@ const NetworkSiteView: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.currentMonitorStatus) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("No Data")}
                     </span>
                   );
@@ -188,14 +199,18 @@ const NetworkSiteView: FunctionComponent<
                   item.longitude === null
                 ) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Not pinned on the map")}
                     </span>
                   );
                 }
+                // Left to right in every language (SiteCoordinates).
                 return (
                   <span>
-                    {item.latitude}, {item.longitude}
+                    <SiteCoordinates
+                      latitude={item.latitude}
+                      longitude={item.longitude}
+                    />
                   </span>
                 );
               },
@@ -209,6 +224,12 @@ const NetworkSiteView: FunctionComponent<
               showIf: (item: NetworkSite): boolean => {
                 return Boolean(item.lastRollupAt);
               },
+            },
+            {
+              // The site's line: its ID, who created it and who last changed it.
+              field: { _id: true },
+              title: "ID",
+              fieldType: FieldType.ObjectID,
             },
           ],
         }}

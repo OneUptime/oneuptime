@@ -29,6 +29,8 @@ import Permission from "../../Types/Permission";
 import CallerPermission from "../Utils/Permission/CallerPermission";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * "Can this responder actually be paged?" answered over HTTP, for one policy,
@@ -501,6 +503,8 @@ function serializeUserReadiness(readiness: UserReadiness): JSONObject {
       return {
         _id: team._id.toString(),
         name: team.name,
+        // Tells two teams of one name apart in the team filter (#10314).
+        ...(team.createdAt ? { createdAt: team.createdAt.toISOString() } : {}),
       };
     }),
   };
@@ -794,6 +798,7 @@ router.get(
 router.post(
   "/on-call-readiness/send-setup-reminder",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.OnCall),
   async (
     req: ExpressRequest,
     res: ExpressResponse,

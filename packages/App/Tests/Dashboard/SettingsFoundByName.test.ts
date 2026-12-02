@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#finding-a-page
 import {
   buildPageSearchCommandDescriptors,
   BuildPageSearchCommandsInput,
@@ -8,8 +9,14 @@ import {
   PageSearchCommandDescriptor,
   PageSearchIndexEntry,
 } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
-import { PROJECT_AI_DAILY_LIMITS_CARD_KEY } from "../../FeatureSet/Dashboard/src/Components/AISettings/ProjectAiSettingsCopy";
+import {
+  PROJECT_AI_DAILY_LIMITS_CARD_KEY,
+  PROJECT_AI_RUN_LIMITS_CARD_KEY,
+} from "../../FeatureSet/Dashboard/src/Components/AISettings/ProjectAiSettingsCopy";
+import { FIX_APPROVALS_CARD_KEY } from "../../FeatureSet/Dashboard/src/Components/AISettings/FixApprovalsCopy";
+import { HOURLY_LIMIT_CARD_KEY } from "../../FeatureSet/Dashboard/src/Components/SecurityEvents/AutomaticResponse/AutomaticResponseCopy";
 import { RETENTION_BY_TELEMETRY_TYPE_PLACE } from "../../FeatureSet/Dashboard/src/Components/TelemetryResource/TelemetryRetentionFold";
+import { DISCOVERED_DEVICE_RETENTION_PLACE } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DiscoveredDevices/DiscoveredDeviceRetentionCopy";
 import {
   getPageSearchAreas,
   PageSearchArea,
@@ -33,7 +40,7 @@ import ts from "typescript";
  *
  * Search (Cmd/Ctrl+K) found a settings page by its menu entry only: "SSO",
  * "Feature Flags", "Billing". The settings on those pages - the names their
- * cards and switches show - found nothing: "require sso for login",
+ * cards and switches show - found nothing: "require sso to sign in",
  * "monitor groups", "cancel plan", "customer support access", "business
  * details", "notification channels" (that one found the Slack pages), "ai
  * context" (the MCP pages), "timezone" (the on-call Schedule Timeline). A
@@ -74,12 +81,15 @@ const ENTRIES: Array<PageSearchIndexEntry> = getPageSearchIndexEntries(AREAS);
 const ALL_ON: PageSearchAvailability = {
   isBillingEnabled: true,
   isMonitorGroupsEnabled: true,
+  isDashboardRecordingOn: true,
   canDeleteProject: true,
 };
 
 const SELF_HOSTED: PageSearchAvailability = {
   ...ALL_ON,
   isBillingEnabled: false,
+  // A self-hosted server never records its Dashboard (#6834).
+  isDashboardRecordingOn: false,
 };
 
 const TEMPLATE: (key: string) => string = (key: string): string => {
@@ -239,7 +249,10 @@ describe("what people searched for, and found nothing, lands where the setting i
   const commands: Array<PaletteCommand> = toCommands(build());
 
   test.each([
+    ["require sso to sign in", PageMap.SETTINGS_SSO],
+    // Its old names (#9278), which people who learned them still type.
     ["require sso for login", PageMap.SETTINGS_SSO],
+    ["force sso for login", PageMap.SETTINGS_SSO],
     ["require sso", PageMap.SETTINGS_SSO],
     ["test single sign on", PageMap.SETTINGS_SSO],
     ["customer support access", PageMap.SETTINGS],
@@ -272,9 +285,10 @@ describe("what people searched for, and found nothing, lands where the setting i
   });
 
   /*
-   * Monitor Groups are behind a switch. While it is off there is no Monitor
-   * Groups page, and the name finds the switch; once it is on, the page
-   * comes first and the switch still follows.
+   * Monitor Groups are behind a switch, on Products under Monitors (#7324).
+   * While it is off there is no Monitor Groups page, and the name finds the
+   * switch; once it is on, the page comes first and the switch still
+   * follows. Feature Flags, the page the switch was on, finds Products.
    */
   test('"monitor groups" finds the switch while monitor groups are off', () => {
     const off: Array<PaletteCommand> = toCommands(
@@ -284,7 +298,7 @@ describe("what people searched for, and found nothing, lands where the setting i
     );
 
     expect(pageKeyOf(results("monitor groups", off)[0]!)).toBe(
-      PageMap.SETTINGS_FEATURE_FLAGS,
+      PageMap.SETTINGS_PRODUCTS,
     );
   });
 
@@ -294,7 +308,13 @@ describe("what people searched for, and found nothing, lands where the setting i
     );
 
     expect(keys[0]).toBe(PageMap.MONITOR_GROUPS);
-    expect(keys).toContain(PageMap.SETTINGS_FEATURE_FLAGS);
+    expect(keys).toContain(PageMap.SETTINGS_PRODUCTS);
+  });
+
+  test('"feature flags", the old page\'s name, opens Products', () => {
+    expect(pageKeyOf(results("feature flags", commands)[0]!)).toBe(
+      PageMap.SETTINGS_PRODUCTS,
+    );
   });
 
   test('"timezone" no longer opens the on-call Schedule Timeline first', () => {
@@ -309,13 +329,9 @@ describe("what people searched for, and found nothing, lands where the setting i
       "notification channels",
       commands,
     );
-    // The setting itself, on the page it is on.
+    // The page, named for what it holds since #6817.
     expect(found[0]!.title).toBe("Notification Channels");
-    expect(found[0]!.breadcrumb).toEqual([
-      "Project Settings",
-      "Notifications",
-      "Notification Settings",
-    ]);
+    expect(found[0]!.breadcrumb).toEqual(["Project Settings", "Notifications"]);
     expect(pageKeyOf(found[0]!)).toBe(PageMap.SETTINGS_NOTIFICATION_SETTINGS);
   });
 });
@@ -441,9 +457,9 @@ describe("each setting is a result of its own", () => {
     const commands: Array<PaletteCommand> = toCommands(descriptors);
 
     /*
-     * "saml" is a word for the SSO page and its SAML card's name; "single
-     * sign-on" a word for the page and in its test card's name. The page
-     * first, then the card.
+     * "saml" is a word for the SSO page and its SAML card's name; "sso
+     * link" a word for the page and in its SSO Sign-in Link card's name.
+     * The page first, then the card.
      */
     expect(
       results("saml", commands)
@@ -453,12 +469,12 @@ describe("each setting is a result of its own", () => {
         }),
     ).toEqual(["SSO", "SAML"]);
     expect(
-      results("single sign-on", commands)
+      results("sso link", commands)
         .slice(0, 2)
         .map((command: PaletteCommand): string => {
           return command.title;
         }),
-    ).toEqual(["SSO", "Test Single Sign On (SSO)"]);
+    ).toEqual(["SSO", "SSO Sign-in Link"]);
   });
 
   test("a setting never repeats the name of the page it is on", () => {
@@ -502,6 +518,55 @@ describe("a folded setting opens its fold at its card", () => {
       pageKey: PageMap.SETTINGS_AI_FEATURES,
       place: PROJECT_AI_DAILY_LIMITS_CARD_KEY,
     },
+    // How far one AI run may go, beside the daily limits (#6440).
+    {
+      name: "Limits per run",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: PROJECT_AI_RUN_LIMITS_CARD_KEY,
+    },
+    {
+      name: "Model Calls per Run",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: PROJECT_AI_RUN_LIMITS_CARD_KEY,
+    },
+    {
+      name: "Tool Calls per Run",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: PROJECT_AI_RUN_LIMITS_CARD_KEY,
+    },
+    {
+      name: "Tokens per Run",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: PROJECT_AI_RUN_LIMITS_CARD_KEY,
+    },
+    {
+      name: "Time Limit per Run (Minutes)",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: PROJECT_AI_RUN_LIMITS_CARD_KEY,
+    },
+    // Two people approve a riskier fix, beside the daily limits (#6148's follow-up).
+    {
+      name: "Fix approvals",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: FIX_APPROVALS_CARD_KEY,
+    },
+    {
+      name: "Two people approve riskier fixes",
+      pageKey: PageMap.SETTINGS_AI_FEATURES,
+      place: FIX_APPROVALS_CARD_KEY,
+    },
+    // The project's hourly limit of automatic blocks, under Automatic Response's More settings (#10746).
+    {
+      name: "Hourly Limit",
+      pageKey: PageMap.SECURITY_AUTOMATIC_RESPONSE,
+      place: HOURLY_LIMIT_CARD_KEY,
+    },
+    // How long a device nothing sees stays, under Discovered Devices (#6389).
+    {
+      name: "Unseen Devices",
+      pageKey: PageMap.NETWORK_DEVICE_ENDPOINTS,
+      place: DISCOVERED_DEVICE_RETENTION_PLACE,
+    },
   ];
 
   test.each(FOLDED)(
@@ -540,7 +605,16 @@ describe("a folded setting opens its fold at its card", () => {
     expect([
       PROJECT_AI_DAILY_LIMITS_CARD_KEY,
       RETENTION_BY_TELEMETRY_TYPE_PLACE,
-    ]).toEqual(["DailyLimits", "retention-by-telemetry-type"]);
+      FIX_APPROVALS_CARD_KEY,
+      PROJECT_AI_RUN_LIMITS_CARD_KEY,
+      DISCOVERED_DEVICE_RETENTION_PLACE,
+    ]).toEqual([
+      "DailyLimits",
+      "retention-by-telemetry-type",
+      "FixApprovals",
+      "LimitsPerRun",
+      "unseen-devices",
+    ]);
   });
 
   test("a setting in sight opens its page as it is", () => {
@@ -600,20 +674,18 @@ describe("a setting there only on OneUptime Cloud is offered only there", () => 
     ).not.toContain(PageMap.SETTINGS);
   });
 
-  test("Notification Settings' balance is named only where there is one", () => {
+  test("Notification Channels' balance is named only where there is one", () => {
     const notificationSettings: PageSearchPage = ENTRIES.find(
       (entry: PageSearchIndexEntry): boolean => {
         return entry.page.page === PageMap.SETTINGS_NOTIFICATION_SETTINGS;
       },
     )!.page;
+    // The channels card is the page's own name now, so it is no setting of it.
     expect(offeredNames(notificationSettings, ALL_ON)).toEqual([
-      "Notification Channels",
       "Current Balance",
       "Auto Recharge",
     ]);
-    expect(offeredNames(notificationSettings, SELF_HOSTED)).toEqual([
-      "Notification Channels",
-    ]);
+    expect(offeredNames(notificationSettings, SELF_HOSTED)).toEqual([]);
   });
 });
 
@@ -632,7 +704,7 @@ describe("in the reader's language", () => {
   );
 
   test.each([
-    ["Require SSO for Login", PageMap.SETTINGS_SSO],
+    ["Require SSO to Sign In", PageMap.SETTINGS_SSO],
     ["Customer Support Access", PageMap.SETTINGS],
     ["Cancel Plan", PageMap.SETTINGS_BILLING],
     ["Notification Channels", PageMap.SETTINGS_NOTIFICATION_SETTINGS],
@@ -657,12 +729,12 @@ describe("in the reader's language", () => {
 
     const requireSso: PageSearchCommandDescriptor | undefined = germanRows.find(
       (row: PageSearchCommandDescriptor): boolean => {
-        return row.titleAliases.includes("Require SSO for Login");
+        return row.titleAliases.includes("Require SSO to Sign In");
       },
     );
 
     expect(requireSso?.title).toBe("SSO für die Anmeldung erzwingen");
-    expect(requireSso?.titleAliases).toEqual(["Require SSO for Login"]);
+    expect(requireSso?.titleAliases).toEqual(["Require SSO to Sign In"]);
 
     // "SAML" reads the same in German: no second name for it.
     const saml: PageSearchCommandDescriptor | undefined = germanRows.find(

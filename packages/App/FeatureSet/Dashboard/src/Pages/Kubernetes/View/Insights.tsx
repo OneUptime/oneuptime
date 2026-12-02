@@ -16,7 +16,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
@@ -31,10 +31,13 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/KubernetesClusterMetricDescriptions";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 interface MetricSpec {
   variable: string;
@@ -93,8 +96,13 @@ function getSectionTitle(
   return (
     <div className="flex items-center gap-2">
       <Icon icon={icon} className="h-5 w-5 text-gray-500" />
-      <span>{title}</span>
-      <InfoTooltip label={title} text={description} />
+      {/* The (i) after the title's last word (#7348, #8044). */}
+      <WordsWithInfoTooltip
+        className="min-w-0"
+        text={translateText(title) || title}
+        label={title}
+        description={description}
+      />
     </div>
   );
 }
@@ -188,6 +196,7 @@ function getPodQueries(
 const KubernetesClusterInsights: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
 
   const [cluster, setCluster] = useState<KubernetesCluster | null>(null);
@@ -242,7 +251,7 @@ const KubernetesClusterInsights: FunctionComponent<
   );
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="chart" />;
   }
 
   if (error) {
@@ -270,7 +279,10 @@ const KubernetesClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.CPUChip, "Compute & Storage")}
         description="CPU, memory and filesystem usage across all nodes in the cluster."
-        queryConfigs={getNodeQueries(clusterIdentifier, allocatable)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getNodeQueries(clusterIdentifier, allocatable),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -306,7 +318,10 @@ const KubernetesClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.Circle, "Pods")}
         description="CPU and memory usage aggregated across all pods in the cluster."
-        queryConfigs={getPodQueries(clusterIdentifier, allocatable)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getPodQueries(clusterIdentifier, allocatable),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { SeededRandom, seededRandom } from "Common/Tests/Helpers/SeededRandom";
 import {
   NetworkTopologyEdge,
@@ -48,6 +49,7 @@ import {
   computeTopologyLayoutModel,
 } from "../../FeatureSet/Dashboard/src/Components/Topology/NetworkTopologyDrawing";
 import { TopologyLayoutModel } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/TopologyLayout";
+import { labelSecondaryLineForNode } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/TopologyFootprint";
 import { TopologyPoint } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/TopologyGraphUtil";
 import { HEALTH_STATE_COLORS } from "../../FeatureSet/Dashboard/src/Components/Topology/TopologyHealthFilter";
 
@@ -207,7 +209,7 @@ function input(
     healthFilterMode: "all",
     projectName: "Acme Retail",
     scopeNames: ["North America", "East", "Store 1042"],
-    exportedAtText: "Oct 10 2026, 14:32 CEST",
+    exportedAtText: "Oct 10, 2026, 14:32 CEST",
     ...overrides,
   };
 }
@@ -422,10 +424,39 @@ describe("the map page draws the whole map the reader is looking at", () => {
     const frame: ExportRectItem = frameOf(page);
     for (const node of STORE_NODES) {
       expect(items(page, `node-shape:${node.id}`).length).toBeGreaterThan(0);
-      expect(texts(page, `node-label:${node.id}`).join(" ")).toBe(node.name);
+      // Its name, then the address it is at, as the map draws it (#5775).
+      const address: string = labelSecondaryLineForNode(node);
+      expect(texts(page, `node-label:${node.id}`).join(" ")).toBe(
+        address ? `${node.name} ${address}` : node.name,
+      );
     }
     for (const item of diagramItems(page)) {
       expectInside(extentOf(item), extentOf(frame));
+    }
+  });
+
+  test("the address under a device's name is printed a shade lighter than its name", () => {
+    const addressed: Array<NetworkTopologyNode> = STORE_NODES.filter(
+      (node: NetworkTopologyNode): boolean => {
+        return labelSecondaryLineForNode(node).length > 0;
+      },
+    );
+    expect(addressed.length).toBeGreaterThan(0);
+
+    for (const node of addressed) {
+      const labels: Array<ExportTextItem> = items(
+        page,
+        `node-label:${node.id}`,
+      ) as Array<ExportTextItem>;
+      const name: ExportTextItem = labels[0]!;
+      const address: ExportTextItem = labels[labels.length - 1]!;
+      expect(address.text).toBe(labelSecondaryLineForNode(node));
+      expect(address.color).toBe(
+        resolvePrintColor(TOPOLOGY_DRAWING_STYLE.labelSecondaryColor),
+      );
+      expect(name.color).toBe(
+        resolvePrintColor(TOPOLOGY_DRAWING_STYLE.labelColor),
+      );
     }
   });
 
@@ -619,7 +650,7 @@ describe("the header says what this is, whose network, where and when", () => {
     expect(texts(page, "header:eyebrow")).toEqual(["NETWORK TOPOLOGY"]);
     expect(texts(page, "header:title")).toEqual(["Store 1042"]);
     expect(texts(page, "header:meta").join(" ")).toBe(
-      "Acme Retail · North America > East · Exported Oct 10 2026, 14:32 CEST",
+      "Acme Retail · North America > East · Exported Oct 10, 2026, 14:32 CEST",
     );
   });
 
@@ -627,7 +658,7 @@ describe("the header says what this is, whose network, where and when", () => {
     const page: ExportPage = mapPage(build({ scopeNames: [] }));
     expect(texts(page, "header:title")).toEqual(["Acme Retail"]);
     expect(texts(page, "header:meta").join(" ")).toBe(
-      `${ALL_DEVICES_SCOPE} · Exported Oct 10 2026, 14:32 CEST`,
+      `${ALL_DEVICES_SCOPE} · Exported Oct 10, 2026, 14:32 CEST`,
     );
   });
 
@@ -637,7 +668,7 @@ describe("the header says what this is, whose network, where and when", () => {
     );
     expect(texts(page, "header:title")).toEqual(["All devices"]);
     expect(texts(page, "header:meta").join(" ")).toBe(
-      "Exported Oct 10 2026, 14:32 CEST",
+      "Exported Oct 10, 2026, 14:32 CEST",
     );
   });
 
@@ -684,7 +715,7 @@ describe("the header says what this is, whose network, where and when", () => {
     expect(document.title).toBe("Network topology - Store 1042");
     expect(document.fileLabel).toBe("network-topology-Store 1042");
     expect(document.subject).toBe(
-      "Network topology of North America > East > Store 1042, exported Oct 10 2026, 14:32 CEST",
+      "Network topology of North America > East > Store 1042, exported Oct 10, 2026, 14:32 CEST",
     );
   });
 
@@ -1307,7 +1338,7 @@ describe("the tables list every device and every connection", () => {
       "IP phone",
       "Unmanaged peer",
       "Unknown",
-      "-",
+      EMPTY_VALUE_MARK,
       "10.42.3.40",
     ]);
     expect(row("Till 1")[2]).toBe("Endpoint");
@@ -1356,7 +1387,7 @@ describe("the tables list every device and every connection", () => {
       "Perimeter firewall",
       "port1",
       "Down",
-      "-",
+      EMPTY_VALUE_MARK,
       "LLDP",
     ]);
     // The interface's own name wins over the advertised port.
@@ -1375,12 +1406,12 @@ describe("the tables list every device and every connection", () => {
     ]);
     expect(row("Back office switch", "Backup NAS").slice(4)).toEqual([
       "Healthy",
-      "-",
+      EMPTY_VALUE_MARK,
       "Drawn by hand",
     ]);
     expect(row("Back office switch", "Till 1").slice(4)).toEqual([
       "No data",
-      "-",
+      EMPTY_VALUE_MARK,
       "Forwarding table",
     ]);
   });

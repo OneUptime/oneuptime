@@ -1,9 +1,20 @@
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import {
+  CloudAddedMetric,
+  readCloudAddedMetrics,
+} from "../../../Types/Cloud/CloudAddedMetrics";
+import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudConnectionDefinition } from "../../../Types/CloudConnection/CloudConnectionCatalog";
 import {
+  CloudStreamSummary,
   getStreamedMetricKeys,
   readCloudStreamSummary,
 } from "../../../Types/CloudConnection/CloudStream";
+import {
+  AwsStreamCoverage,
+  NO_AWS_STREAM_COVERAGE,
+  getAwsStreamCoverage,
+} from "../../../Types/CloudConnection/CloudStreamStack";
 import {
   CloudConnectionFailureKind,
   CloudConnectionReadStatus,
@@ -12,6 +23,7 @@ import {
 } from "../../../Types/CloudConnection/CloudConnectionTest";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import CloudAppService from "../../Services/CloudAppService";
 import CloudConnectionService, {
   Service as CloudConnectionServiceClass,
 } from "../../Services/CloudConnectionService";
@@ -19,6 +31,15 @@ import DataSourceHttpFetch from "../DataSource/HttpFetch";
 import LlmConnectionPullRunner from "../LlmObservability/LlmConnectionPullRunner";
 import LlmProviderError from "../LlmObservability/LlmProviderError";
 import logger from "../Logger";
+import {
+  COLLECTOR_QUEUE_LOOKBACK_MS,
+  CollectorMessagingQueues,
+  CollectorMessagingQueuesFinder,
+  NO_COLLECTOR_QUEUES,
+  getSplitMessagingMetricNames,
+  withoutCollectorQueues,
+} from "./CloudCollectorQueues";
+import { findCollectorMessagingQueues } from "./CloudCollectorQueuesReader";
 import CloudConnectionResourceSync, {
   CloudConnectionSyncResult,
 } from "./CloudConnectionResourceSync";
@@ -30,7 +51,11 @@ import CloudConnectionLanes, {
 } from "./CloudConnectionLanes";
 import CloudConnectionScheduler from "./CloudConnectionScheduler";
 import CloudConnectorRegistry from "./CloudConnectorRegistry";
-import CloudResourceReadingsWriter from "./CloudResourceReadings";
+import CloudResourceReadingsWriter, {
+  CollectedCloudReadings,
+} from "./CloudResourceReadings";
+import CloudRetiredMetricReads from "./CloudRetiredMetricReads";
+import CloudStreamReadings from "./CloudStreamReadings";
 import { withoutStreamedMetrics } from "./CloudStreamedMetrics";
 import {
   CloudConnectionPullState,
@@ -58,7 +83,9 @@ import {
  *      and hands the metrics to the metrics ingest (the importer the App
  *      gives it), exactly as a collector's cloud receiver would - but for
  *      the namespaces the connection's streams deliver lately
- *      (CloudStreamedMetrics), which the stream writes instead;
+ *      (CloudStreamedMetrics), which the stream writes instead, and the
+ *      queues and topics a collector's azure_monitor receiver delivers
+ *      lately (CloudCollectorQueues), which the collector writes instead;
  *   5. on their own slower beat, lists every resource of the accounts (the
  *      inventory) and keeps the connection's cloud accounts
  *      (CloudConnectionLanes);
@@ -66,7 +93,9 @@ import {
  *      to spend less (the costs and savings lanes), and checks the
  *      project's budgets against the costs;
  *   7. keeps, on each resource, the newest of the metrics that say whether
- *      it is well, and what its rules find in them (CloudResourceReadings);
+ *      it is well, and what its rules find in them (CloudResourceReadings) -
+ *      from the read, and from what an AWS account's streams delivered
+ *      (CloudStreamReadings), which the read then need not read;
  *   8. records the outcome on the connection: when it read, what it found,
  *      the error (secrets removed), where it got to and when it reads next.
  *
@@ -107,7 +136,33 @@ export interface CloudConnectionPullDependencies {
   transport?: CloudConnectorTransport | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((milliseconds: number) => Promise<void>) | undefined;
+  // Which queues a collector delivered lately: the stored metrics, unless a test's.
+  findCollectorQueues?: CollectorMessagingQueuesFinder | undefined;
+  /*
+   * What the read keeps reading of a deprecated metric, for the monitors and
+   * charts still on it: the project's (CloudRetiredMetricReads), unless a test's.
+   */
+  findRetiredMetricReads?: CloudRetiredMetricReadsFinder | undefined;
+  /*
+   * Ties the project's apps to the cloud resources they run as once a read
+   * has kept them (#10407, #6794): CloudAppService's, unless a test's.
+   */
+  linkAppPlatformResources?: AppPlatformResourceLinker | undefined;
 }
+
+export type AppPlatformResourceLinker = (data: {
+  projectId: ObjectID;
+}) => Promise<unknown>;
+
+export type CloudRetiredMetricReadsFinder = (data: {
+  projectId: ObjectID;
+  provider: CloudProvider | string | undefined;
+  now: Date;
+}) => Promise<Array<CloudAddedMetric>>;
+
+// Said when the read could not tell which queues a collector reads.
+export const COLLECTOR_QUEUES_UNKNOWN_WARNING: string =
+  "Could not tell which queues and topics a collector already reads, so this read wrote all of them.";
 
 export interface CloudConnectionPullOutcome {
   status: CloudConnectionReadStatus | "skipped";
@@ -148,6 +203,102 @@ export default class CloudConnectionPullRunner {
     return new Date(data.now.getTime() + interval);
   }
 
+  /*
+   * What a read keeps reading of a deprecated metric for what still reads
+   * it: a lookup that fails reads none this time, and is logged - the read
+   * itself goes on.
+   */
+  public static async findRetiredReads(data: {
+    projectId: ObjectID;
+    provider: CloudProvider | string | undefined;
+    now: Date;
+    find: CloudRetiredMetricReadsFinder;
+  }): Promise<Array<CloudAddedMetric>> {
+    try {
+      return await data.find({
+        projectId: data.projectId,
+        provider: data.provider,
+        now: data.now,
+      });
+    } catch (err) {
+      logger.error(
+        `CloudConnectionPullRunner: could not tell which deprecated metrics project ${data.projectId.toString()} still reads:`,
+      );
+      logger.error(err);
+
+      return [];
+    }
+  }
+
+  /*
+   * The queues and topics a collector delivered lately, of the Service Bus
+   * and Event Hubs metrics a read split per queue: none when it split
+   * none (nothing is looked up). A lookup that fails leaves nothing out,
+   * and says so: a queue counted twice for one read, never one missing.
+   */
+  public static async findCollectorQueues(data: {
+    projectId: ObjectID;
+    payloads: Array<JSONObject>;
+    now: Date;
+    find: CollectorMessagingQueuesFinder;
+  }): Promise<{ queues: CollectorMessagingQueues; warning: string | null }> {
+    const metricNames: Array<string> = getSplitMessagingMetricNames(
+      data.payloads,
+    );
+
+    if (metricNames.length === 0) {
+      return { queues: NO_COLLECTOR_QUEUES, warning: null };
+    }
+
+    try {
+      return {
+        queues: await data.find({
+          projectId: data.projectId,
+          metricNames,
+          since: new Date(data.now.getTime() - COLLECTOR_QUEUE_LOOKBACK_MS),
+          until: data.now,
+        }),
+        warning: null,
+      };
+    } catch (error) {
+      logger.error(
+        `Cloud connection read: the queues a collector reads could not be looked up: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      return {
+        queues: NO_COLLECTOR_QUEUES,
+        warning: COLLECTOR_QUEUES_UNKNOWN_WARNING,
+      };
+    }
+  }
+
+  /*
+   * The project's apps tied to the cloud resources they run as (#10407,
+   * #6794), after a read: a failure is logged, and the hourly sweep links
+   * again.
+   */
+  public static async linkAppPlatformResources(data: {
+    projectId: ObjectID;
+    link?: AppPlatformResourceLinker | undefined;
+  }): Promise<void> {
+    try {
+      await (
+        data.link ||
+        ((linkData: { projectId: ObjectID }): Promise<number> => {
+          return CloudAppService.linkPlatformResourcesSafely(linkData);
+        })
+      )({ projectId: data.projectId });
+    } catch (error) {
+      logger.error(
+        `Cloud connection read: the apps of project ${data.projectId.toString()} could not be tied to the cloud resources they run as: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
   public static async run(
     connectionId: ObjectID,
     dependencies: CloudConnectionPullDependencies,
@@ -182,6 +333,7 @@ export default class CloudConnectionPullRunner {
           lastPullResult: true,
           streamKeyCreatedAt: true,
           streamSummary: true,
+          addedMetrics: true,
         },
         props: { isRoot: true },
       });
@@ -233,6 +385,55 @@ export default class CloudConnectionPullRunner {
         connectionId: connection.id!,
       });
 
+      /*
+       * What the connection's streams deliver lately - only while it has a
+       * stream key: once Stop streaming refuses what its streams deliver,
+       * the read reads and writes everything again at once. An AWS stream
+       * writes each key metric its stack carries (CloudStreamStack): the
+       * read leaves those out of what it writes and out of what it reads -
+       * one a resource's health is judged from only while the stream's
+       * readings of its account and Region are fresh (below).
+       */
+      const streamSummary: CloudStreamSummary | null =
+        connection.streamKeyCreatedAt
+          ? readCloudStreamSummary(connection.streamSummary)
+          : null;
+      const awsCoverage: AwsStreamCoverage = streamSummary
+        ? getAwsStreamCoverage({ summary: streamSummary, now })
+        : NO_AWS_STREAM_COVERAGE;
+      /*
+       * What those streams said of the resources' readings lately
+       * (CloudStreamReadings), for an AWS connection that streams: the
+       * read leaves to the stream the metrics health is judged from where
+       * they are fresh, and the readings are written from both. Nothing to
+       * ask of one that does not stream.
+       */
+      const streamed: {
+        readings: Map<string, CollectedCloudReadings>;
+        freshSources: Set<string>;
+      } | null =
+        connection.provider === CloudProvider.AWS && awsCoverage.size > 0
+          ? await CloudStreamReadings.load({
+              connectionId: connection.id!.toString(),
+              now,
+            })
+          : null;
+
+      /*
+       * A deprecated metric a monitor or a chart of the project still reads
+       * is read of the resources it reads, as an addition of its own, until
+       * it is moved (CloudRetiredMetricReads, #9739's gap).
+       */
+      const retiredReads: Array<CloudAddedMetric> =
+        await CloudConnectionPullRunner.findRetiredReads({
+          projectId: connection.projectId,
+          provider: connection.provider,
+          now,
+          find:
+            dependencies.findRetiredMetricReads ||
+            CloudRetiredMetricReads.find.bind(CloudRetiredMetricReads),
+        });
+
       const read: CloudReadResult = await connector.read(settings, {
         transport,
         now: clock,
@@ -243,6 +444,15 @@ export default class CloudConnectionPullRunner {
         maxRequests: CLOUD_READ_MAX_REQUESTS,
         maxDurationMs: CLOUD_READ_MAX_DURATION_MS,
         knownResources: CloudConnectionResourceSync.toKnownResources(linked),
+        awsStreamCoverage: awsCoverage,
+        ...(streamed
+          ? { awsStreamedReadingSources: streamed.freshSources }
+          : {}),
+        // What people added to the reads, beyond the key metrics.
+        addedMetrics: [
+          ...readCloudAddedMetrics(connection.addedMetrics),
+          ...retiredReads,
+        ],
       });
 
       // The resources first, so their metrics land on rows with the cloud's names.
@@ -256,23 +466,45 @@ export default class CloudConnectionPullRunner {
         });
 
       /*
-       * A namespace a stream delivered lately is the stream's to write: the
-       * read leaves its datapoints out of what it writes, and keeps them
-       * for the resources' readings below. Only while the connection has a
-       * stream key: once Stop streaming refuses what its streams deliver,
-       * the read writes everything again at once.
+       * What a stream delivered lately is the stream's to write: the read
+       * leaves out the datapoints the stream writes in its place
+       * (CloudStreamedMetrics: an AWS key metric the stack carries; never
+       * an Azure metric a diagnostic setting cannot export, nor a Service
+       * Bus or Event Hubs namespace's), and keeps them for the resources'
+       * readings below.
        */
-      const streamedKeys: Set<string> = connection.streamKeyCreatedAt
-        ? getStreamedMetricKeys({
-            summary: readCloudStreamSummary(connection.streamSummary),
-            now,
-          })
+      const streamedKeys: Set<string> = streamSummary
+        ? getStreamedMetricKeys({ summary: streamSummary, now })
         : new Set<string>();
       let pointsLeftToStreams: number = 0;
 
+      /*
+       * A queue or topic a collector delivered lately is the collector's
+       * (CloudCollectorQueues): the read leaves its series out of what it
+       * writes - per queue and per metric - so no queue is counted twice,
+       * and keeps them for the resources' readings below. Where a collector
+       * sent a namespace's own total of a metric, the read's queues' series
+       * of it are written off the namespace, whose totals are then the
+       * collector's alone.
+       */
+      const collector: {
+        queues: CollectorMessagingQueues;
+        warning: string | null;
+      } = await CloudConnectionPullRunner.findCollectorQueues({
+        projectId: connection.projectId,
+        payloads: read.payloads,
+        now,
+        find: dependencies.findCollectorQueues || findCollectorMessagingQueues,
+      });
+      let pointsLeftToCollectors: number = 0;
+
       for (const payload of read.payloads) {
         const toWrite: { payload: JSONObject | null; leftOut: number } =
-          withoutStreamedMetrics({ payload, streamedKeys });
+          withoutStreamedMetrics({
+            payload,
+            streamedKeys,
+            awsCoverage,
+          });
 
         pointsLeftToStreams += toWrite.leftOut;
 
@@ -280,13 +512,29 @@ export default class CloudConnectionPullRunner {
           continue;
         }
 
+        const ownToWrite: { payload: JSONObject | null; leftOut: number } =
+          withoutCollectorQueues({
+            payload: toWrite.payload,
+            collector: collector.queues,
+          });
+
+        pointsLeftToCollectors += ownToWrite.leftOut;
+
+        if (!ownToWrite.payload) {
+          continue;
+        }
+
         await dependencies.importMetrics({
           projectId: connection.projectId,
-          payload: toWrite.payload,
+          payload: ownToWrite.payload,
         });
       }
 
       const warnings: Array<string> = [...read.warnings];
+
+      if (collector.warning) {
+        warnings.push(collector.warning);
+      }
 
       if (synced.hasMore) {
         warnings.push(
@@ -362,6 +610,8 @@ export default class CloudConnectionPullRunner {
         clock,
         deadlineMs: startedAt + CLOUD_READ_DEADLINE_MS,
         sleep: dependencies.sleep,
+        // A queued account is read at the first read from when it may be.
+        readIntervalMs: interval * 60 * 1000,
       });
 
       warnings.push(...costs.warnings);
@@ -393,6 +643,22 @@ export default class CloudConnectionPullRunner {
         connectionId: connection.id!,
         payloads: read.payloads,
         writtenAt: now,
+        ...(streamed && streamed.readings.size > 0
+          ? { streamedReadings: streamed.readings }
+          : {}),
+      });
+
+      /*
+       * The project's apps tied to the cloud resources they run as again
+       * (#10407): an App Service site or slot or a Container App an Azure
+       * read listed, a Cloud Run or App Engine service a Google Cloud one
+       * did, an App Runner or ECS service an AWS one did (#6794), is
+       * matched, and one it archived - gone from its account, or moved,
+       * which gives it a new id - lets its app go. Never fails the read.
+       */
+      await CloudConnectionPullRunner.linkAppPlatformResources({
+        projectId: connection.projectId,
+        link: dependencies.linkAppPlatformResources,
       });
 
       // What the connection holds after the last sync of this read.
@@ -414,7 +680,10 @@ export default class CloudConnectionPullRunner {
           synced.newResources + (inventory.synced?.newResources || 0),
         archivedResources:
           synced.archivedResources + (inventory.synced?.archivedResources || 0),
-        pointsWritten: Math.max(0, read.pointsWritten - pointsLeftToStreams),
+        pointsWritten: Math.max(
+          0,
+          read.pointsWritten - pointsLeftToStreams - pointsLeftToCollectors,
+        ),
         changesRecorded: changes.recorded,
         requestCount: read.requestCount,
         warnings: warnings.slice(0, 10),

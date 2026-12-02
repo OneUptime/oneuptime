@@ -65,7 +65,7 @@ En tilstand du legger til, er et trinn teamet ditt går gjennom som de tre forh�
 :::steps
 ### Åpne listen over tilstander
 
-Gå til **Varsler → Innstillinger → Varselsstatus**. Kortet **Varsel Tilstander** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
+Gå til **Varsler → Innstillinger → Varselsstatus**. Kortet **Varselsstatuser** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
 
 ### Opprett tilstanden
 
@@ -106,21 +106,21 @@ Hendelser starter med tre alvorlighetsgrader og varsler med to. Når malen i en 
 
 ## Rediger alvorlighetsgrader
 
-Gå til **Varsler → Innstillinger → Varselsalvor**. Kortet **Varsel Alvorligheter** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
+Gå til **Varsler → Innstillinger → Varselsalvor**. Kortet **Alvorlighetsgrader for varsler** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
 
 Rangen avgjør hvilken alvorlighetsgrad som vinner der OneUptime sammenligner dem: En episodes alvorlighetsgrad stiger til det mest alvorlige varselet som blir med i den. Alvorlighetsgrader har ingen flagg og ingen slettelås: Enhver alvorlighetsgrad kan slettes, også de to forhåndsopprettede.
 
-En alvorlighetsgrad tilkaller ingen på egen hånd. For å tilkalle etter alvorlighetsgrad legger du til en vaktregel der **Varsel Alvorligheter** samsvarer med den: se [Varselregler og innstillinger](/docs/alerts/settings). Endrer du et varsels alvorlighetsgrad, skrives en oppføring i feeden, og påminnelsesregelen samsvares på nytt.
+En alvorlighetsgrad tilkaller ingen på egen hånd. For å tilkalle etter alvorlighetsgrad legger du til en vaktregel der **Alvorlighetsgrader for varsler** samsvarer med den: se [Varselregler og innstillinger](/docs/alerts/settings). Endrer du et varsels alvorlighetsgrad, skrives en oppføring i feeden, og påminnelsesregelen samsvares på nytt.
 
 ## Arkivere en status eller alvorlighetsgrad
 
 Arkiver en status eller alvorlighetsgrad som teamet ditt ikke lenger skal bruke, i stedet for å slette den. Arkivering endrer ingen varsler. Sletting av en status fjerner radene dens fra hvert varsels historikk, og en alvorlighetsgrad kan ikke slettes så lenge varsler har den.
 
 - **Arkiver** ligger i radens meny **⋯**. Den spør først og viser reglene, målingene, monitorkriteriene og arbeidsflytene som er satt opp til å bruke verdien: De fortsetter å bruke den til du endrer dem.
-- **Personenes egne vaktregler blir værende.** For en alvorlighetsgrad sier dialogen også hvor mange personer som har vaktregler for den. De reglene forblir som de er, så varsler med den gir fortsatt de personene beskjed. På hver persons side **Vaktregler** kommer den arkiverte alvorlighetsgraden sist, merket **Arkivert**: Reglene kan endres eller fjernes, men det kan ikke legges til nye.
+- **Personenes egne vaktregler blir værende.** For en alvorlighetsgrad sier dialogen også hvor mange personer som har vaktregler for den. De reglene forblir som de er, så varsler med den gir fortsatt de personene beskjed. På hver persons side **Slik når man meg** kommer den arkiverte alvorlighetsgraden sist, merket **Arkivert**: Reglene kan endres eller fjernes, men det kan ikke legges til nye.
 - **Ingen kan velge den igjen.** **Endre tilstand**, varselets topptekst, Slack, Microsoft Teams, regler og monitorkriterier utelater den. API-et, Terraform og MCP avviser den og nevner verdien og hvor den kan fjernes fra arkivet.
 - **Varsler beholder den.** Et varsel som har den, beholder den ved hver senere redigering, statustidslinjen viser den fortsatt, og du kan fortsatt filtrere på den.
-- **Arkiverte verdier vises for seg**, i den sammenslåtte delen **Arkiverte varselsstatuser** eller **Arkiverte alvorlighetsgrader for varsler** under tabellen, med hvem som arkiverte hver enkelt og når. **Fjern fra arkiv** setter en tilbake slik den var.
+- **Arkiverte verdier vises for seg**, i den sammenslåtte delen **Arkiverte varselsstatuser** eller **Arkiverte alvorlighetsgrader for varsler** under tabellen, med hvem som arkiverte hver enkelt og når. **Fjern fra arkivet** setter en tilbake slik den var.
 - **Noen kan ikke arkiveres.** Den opprettede, den bekreftede og den løste statusen, og prosjektets siste alvorlighetsgrad som ikke er arkivert. Deres **Arkiver** er låst, med begrunnelsen.
 
 **Slett** forteller først hva den ville gjøre. Så lenge varsler eller episoder har verdien, avvises slettingen, og dialogen viser dem. Ellers viser den hva slettingen ville endre, og tilbyr **Arkiver i stedet**. For å slette flere samtidig velger du dem og velger **Slett** under **Massehandlinger**: Dialogen sier først det samme for alle, de som ikke kan slettes, forblir som de er, og resten slettes.
@@ -129,9 +129,9 @@ Arkiver en status eller alvorlighetsgrad som teamet ditt ikke lenger skal bruke,
 
 | Måte                 | Hvor                                                                                      | Hva det spørres om                                                                                                                   |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i toppen** | Toppen av varselet: **Bekreft**, **Løs** og **Endre tilstand til** i menyen **⋯**            | En kort bekreftelse, **Bekreft varsel**, **Løs varsel** eller **Merk varsel som {{state}}**, med et valgfritt notat under **Legg til et privat notat**. |
-| **State timeline**   | **Tilstandstidslinje** i varselets sidemeny                                               | En rad du legger til manuelt, med **Varselstatus** og **Begynner den**.                                                               |
-| **Rad i listen** | Menyen **⋯** på et varsels rad i varsellisten: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner varselet. Et varsel som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. |
+| **Knapper i toppen** | Toppen av varselet: **Bekreft**, **Løs** og **Endre tilstand til** i menyen **⋯**            | En kort bekreftelse, **Bekreft varsel**, **Løs varsel** eller **Merk varsel som {{state}}**, med et valgfritt notat under **Legg til et privat notat**. En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
+| **Tilstandstidslinje**   | **Tilstandstidslinje** i varselets sidemeny                                               | En rad du legger til manuelt, med **Varselstatus** og **Begynner den**.                                                               |
+| **Rad i listen** | Menyen **⋯** på et varsels rad i varsellisten: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner varselet. Et varsel som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. Den spør ikke om rotårsaken. |
 | **Masseendring**     | **Bekreft**, **Løs** eller **Endre tilstand** på et utvalg i varsellisten                                            | Tilstanden og ett privat notat som legges til hvert varsel. Varsler som allerede er i eller etter tilstanden, hoppes over.            |
 | **Automatisk**       | En monitor, en episode, en tilknyttet hendelse eller din egen kode                        | **Løs varsel automatisk** i kriteriene til en monitor, en episodes tilstandsendring, hendelsesbryterne på [Koblede varsler](/docs/incidents/linked-alerts) eller en rad som opprettes på `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ Et varsel er løst når det flyttes til løst-tilstanden din eller til en tilsta
 - **Monitoren kan utløse et nytt varsel.** Et kriterium holder ett åpent varsel om gangen; når det er løst, åpner neste samsvar et nytt.
 
 Å gå videre fra **Løst** til en tilstand etter den, for eksempel "Lukket", endrer ingenting av dette: Varselet var allerede løst.
+
+## Skriv rotårsaken når du løser
+
+Når toppen av varselet løser det, med **Løs** eller med **Endre tilstand til** en løst tilstand, folder bekreftelsen sammen en valgfri **Rotårsak** under **Legg til rotårsaken**: hvorfor det skjedde. Det du skriver der, blir varselets rotårsak, som om du hadde skrevet det på siden **Rotårsak**, og undersøkelsen til OneUptime AI av varselet måles mot det (se [Hvor godt OneUptime AI gjør det](/docs/ai/ai-sre#hvor-godt-oneuptime-ai-gjør-det)). Lar du det stå tomt, løses varselet som før og beholder rotårsaken det har.
+
+Å skrive den krever tillatelse til å redigere varselet, i tillegg til tillatelsen til å endre tilstanden: den som ikke har den, får ikke tilbud om **Legg til rotårsaken**, og en tilstandsendring vedkommende sender med en rotårsak, avvises helt, så varselet beholder tilstanden. Via API-et sender du den med raden du oppretter på `/api/alert-state-timeline`, som `writtenRootCause` i `miscDataProps`.
 
 ## Tilstandstidslinjen
 

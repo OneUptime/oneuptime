@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import ResourceTable, {
@@ -13,10 +14,11 @@ import {
   routeParamFromExternalId,
 } from "../Utils/VMwareResourceUtils";
 import {
-  VMWARE_USAGE_BAR_THRESHOLDS,
   getVMwareClusterHostsTone,
+  getVMwareUsageBarThresholds,
   toVMwareListResources,
 } from "../../../Components/VMware/VMwareResourceColumns";
+import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -24,17 +26,19 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/VMwareMetricDescriptions";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 const VMwareVCenterClusters: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const [resources, setResources] = useState<Array<InfrastructureResource>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -91,7 +95,7 @@ const VMwareVCenterClusters: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   const readCount: (
@@ -128,10 +132,7 @@ const VMwareVCenterClusters: FunctionComponent<
         cpu: VMWARE_METRIC_DESCRIPTIONS.clusterCpuInUse,
         memory: VMWARE_METRIC_DESCRIPTIONS.clusterMemoryInUse,
       }}
-      metricThresholds={{
-        cpu: VMWARE_USAGE_BAR_THRESHOLDS,
-        memory: VMWARE_USAGE_BAR_THRESHOLDS,
-      }}
+      metricThresholds={getVMwareUsageBarThresholds(rules)}
       tableIdPrefix="vmware"
       emptyMessage="No clusters reported yet. Standalone ESXi hosts have no cluster object; otherwise make sure the VMware agent is sending metrics."
       columns={[
@@ -156,7 +157,7 @@ const VMwareVCenterClusters: FunctionComponent<
               "effectiveHostCount",
             );
             if (total === null) {
-              return "-";
+              return EMPTY_VALUE_MARK;
             }
             return effective === null
               ? String(total)
@@ -172,7 +173,7 @@ const VMwareVCenterClusters: FunctionComponent<
             const total: number | null = readCount(resource, "vmCount");
             const on: number | null = readCount(resource, "poweredOnVmCount");
             if (total === null) {
-              return "-";
+              return EMPTY_VALUE_MARK;
             }
             return on === null ? String(total) : `${on} / ${total}`;
           },

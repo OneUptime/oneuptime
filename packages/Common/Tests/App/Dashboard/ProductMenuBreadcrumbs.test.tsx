@@ -30,7 +30,7 @@ import { ReactElement } from "react";
  *
  * Settings is checked more loosely — only that the trail still says
  * "Settings". Those trails predate this change and word some leaf titles
- * differently from the menu ("Event State" in the menu, "State" in the trail);
+ * differently from the menu ("Maintenance State" in the menu, "State" in the trail);
  * rewording them is not what this change is about.
  */
 /*
@@ -93,10 +93,11 @@ const PRODUCTS: Array<Product> = [
     landingRoute: PageMap.ALERTS,
     aiPages: [
       [PageMap.ALERTS_AI_INSIGHTS, "Insights"],
-      [PageMap.ALERTS_AI_LOGS, "Logs"],
+      [PageMap.ALERTS_AI_LOGS, "Activity"],
       [PageMap.ALERTS_SETTINGS_AI, "Settings"],
     ],
     rulePages: [
+      [PageMap.ALERTS_SETTINGS_ALL_RULES, "All Rules"],
       [PageMap.ALERTS_SETTINGS_GROUPING_RULES, "Grouping Rules"],
       [PageMap.ALERTS_SETTINGS_ON_CALL_RULES, "On-Call Rules"],
       [PageMap.ALERTS_SETTINGS_INCIDENT_RULES, "Incident Rules"],
@@ -105,6 +106,8 @@ const PRODUCTS: Array<Product> = [
       [PageMap.ALERTS_SETTINGS_PRIVACY_RULES, "Privacy Rules"],
       [PageMap.ALERTS_SETTINGS_LABEL_RULES, "Label Rules"],
       [PageMap.ALERTS_SETTINGS_REMINDER_RULES, "Reminder Rules"],
+      // Who changed the rules above, what and when (#10290).
+      [PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS, "Audit Logs"],
     ],
   },
   {
@@ -115,10 +118,11 @@ const PRODUCTS: Array<Product> = [
     landingRoute: PageMap.INCIDENTS,
     aiPages: [
       [PageMap.INCIDENTS_AI_INSIGHTS, "Insights"],
-      [PageMap.INCIDENTS_AI_LOGS, "Logs"],
+      [PageMap.INCIDENTS_AI_LOGS, "Activity"],
       [PageMap.INCIDENTS_SETTINGS_AI, "Settings"],
     ],
     rulePages: [
+      [PageMap.INCIDENTS_SETTINGS_ALL_RULES, "All Rules"],
       [PageMap.INCIDENTS_SETTINGS_GROUPING_RULES, "Grouping Rules"],
       [PageMap.INCIDENTS_SETTINGS_ON_CALL_RULES, "On-Call Rules"],
       [PageMap.INCIDENTS_SETTINGS_OWNER_RULES, "Owner Rules"],
@@ -127,6 +131,8 @@ const PRODUCTS: Array<Product> = [
       [PageMap.INCIDENTS_SETTINGS_LABEL_RULES, "Label Rules"],
       [PageMap.INCIDENTS_SETTINGS_SLA_RULES, "SLA Rules"],
       [PageMap.INCIDENTS_SETTINGS_REMINDER_RULES, "Reminder Rules"],
+      // Who changed the rules above, what and when (#10462).
+      [PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS, "Audit Logs"],
     ],
   },
   {
@@ -152,6 +158,11 @@ const PRODUCTS: Array<Product> = [
       [
         PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_REMINDER_RULES,
         "Reminder Rules",
+      ],
+      // Who changed the rules above, what and when (#10462).
+      [
+        PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS,
+        "Audit Logs",
       ],
     ],
   },

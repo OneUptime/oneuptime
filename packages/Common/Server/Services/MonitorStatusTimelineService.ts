@@ -4,7 +4,11 @@ import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
 import Exception from "../../Types/Exception/Exception";
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../Types/Database/Hooks";
+import {
+  DatabaseTriggerType,
+  OnCreate,
+  OnDelete,
+} from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Utils/Logger";
 import ProjectScopedReferenceValidator from "../Utils/Database/ProjectScopedReferenceValidator";
@@ -18,6 +22,9 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
+import MonitorPausedBy, {
+  MonitorPausedByUtil,
+} from "../../Types/Monitor/MonitorPausedBy";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import MonitorStatusTimeline from "../../Models/DatabaseModels/MonitorStatusTimeline";
@@ -25,8 +32,13 @@ import MonitorFeedService from "./MonitorFeedService";
 import { MonitorFeedEventType } from "../../Models/DatabaseModels/MonitorFeed";
 import MonitorStatus from "../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusService from "./MonitorStatusService";
+import DataMigrationService from "./DataMigrationService";
+import DataMigration from "../../Models/DatabaseModels/DataMigration";
+import MonitorType from "../../Types/Monitor/MonitorType";
 import ServerException from "../../Types/Exception/ServerException";
 import {
+  MonitorGroupUptimeDaily,
+  MonitorGroupUptimeDailyAggregate,
   MonitorUptimeDailyAggregate,
   UptimeDailyAggregate,
   UptimeDayBucket,
@@ -45,11 +57,22 @@ import {
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import MonitorUptimeSummaryUtil from "../../Utils/Monitor/MonitorUptimeSummaryUtil";
 import UptimeDailyAggregateUtil from "../../Utils/StatusPage/UptimeDailyAggregateUtil";
-import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import UptimeDayGrid from "../../Utils/Uptime/UptimeDayGrid";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../Utils/Markdown/FeedMarkdown";
+import MonitoringOff, {
+  MONITORING_OFF_SELECT,
+} from "../../Utils/Monitor/MonitoringOff";
+import Monitor from "../../Models/DatabaseModels/Monitor";
+import { JSONObject } from "../../Types/JSON";
 import StateTimelineRowsKept from "../Utils/Database/StateTimelineRowsKept";
 import MonitorStatusEventDelete, {
   StatusEventDeleteDecision,
 } from "../../Utils/Monitor/MonitorStatusEventDelete";
+import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
+import { FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME } from "../Utils/Monitor/UptimeHistoryMigration";
 
 /*
  * Thrown by onBeforeCreate when the incoming status is the same as the status of
@@ -68,6 +91,61 @@ export const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: string =
  */
 export const MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE: string =
   "Could not acquire the monitor status timeline lock for this monitor.";
+
+/*
+ * The data migration that puts Monitor.firstMeasuredAt right for a monitor's
+ * uptime history (issue #8960; App's
+ * BackfillMonitorFirstMeasuredAtForUptimeHistory). The uptime statements
+ * leave a monitor's time before its first check out only once its
+ * DataMigrations row is there (getMeasuredFromCte). Its name lives in
+ * Utils/Monitor/UptimeHistoryMigration, which an SLO reads it from too, and
+ * is exported here as well, where the migration and its tests import it.
+ */
+export { FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME };
+
+/*
+ * THE STATUS EVENTS THAT ONLY MARK MONITORING TURNED OFF OR BACK ON.
+ *
+ * A monitor's monitoring turned off or on starts a status event of its own,
+ * with the status the monitor holds and isMonitoringOff saying which
+ * (recordMonitoringSwitch, issue #6480): uptime, status pages and SLOs then
+ * leave out the time between. No status changed, so such a create posts no
+ * feed item, stamps no network device and starts no workflow. Its create is
+ * kept here from onBeforeCreate (buildOnCreate) on - DatabaseService hands
+ * every hook the same CreateBy - and its row's id while the create runs, for
+ * onTriggerWorkflow, which is told the id alone.
+ */
+const monitoringSwitchCreates: WeakSet<CreateBy<MonitorStatusTimeline>> =
+  new WeakSet<CreateBy<MonitorStatusTimeline>>();
+
+/*
+ * The status events an incident declared by hand marks, rather than the
+ * monitor's own switch (issue #11141): monitoring paused by an incident
+ * that puts no status on the monitor, which leaves the time out as time
+ * with monitoring off is, and the end of that. Such a row is marked as its
+ * create says, whatever the monitor's switch says - the switch stays as it
+ * is (recordMonitoringSwitch, MonitorIncidentPause).
+ */
+const monitoringOffSetByCreate: WeakMap<
+  CreateBy<MonitorStatusTimeline>,
+  boolean
+> = new WeakMap<CreateBy<MonitorStatusTimeline>, boolean>();
+
+/*
+ * And what paused the monitor, for such a row that leaves the time out
+ * (MonitorStatusTimeline.pausedBy, #11433): an incident declared by hand,
+ * scheduled maintenance, or both. Kept from recordMonitoringSwitch to
+ * onBeforeCreate, which writes it on the row.
+ */
+const pausedBySetByCreate: WeakMap<
+  CreateBy<MonitorStatusTimeline>,
+  MonitorPausedBy | null
+> = new WeakMap<CreateBy<MonitorStatusTimeline>, MonitorPausedBy | null>();
+const monitoringSwitchRowIdByCreate: WeakMap<
+  CreateBy<MonitorStatusTimeline>,
+  string
+> = new WeakMap<CreateBy<MonitorStatusTimeline>, string>();
+const monitoringSwitchRowIds: Set<string> = new Set<string>();
 
 // One window for getRollingUptimeTotals. Every window ends at its endDate.
 export interface RollingUptimeWindowRequest {
@@ -103,6 +181,70 @@ export interface MergedDowntimeRow {
 }
 
 /*
+ * A row of getDailyUptimeAggregate's SQL: one monitor's day bucket and one
+ * of its statuses, with its seconds; or, with no status and isMonitoringOff,
+ * the day's time with monitoring off; or, with no status and no seconds, a
+ * day nothing of the monitor overlapped. Typed loosely because the pg
+ * driver hands some numeric types back as strings. isMonitoringOff is
+ * optional so rows shaped before it existed read as monitored.
+ */
+export interface UptimeDailyAggregateRow {
+  monitorId: string;
+  bucketStart: Date;
+  bucketEnd: Date;
+  daySeconds: string | number;
+  monitorStatusId: string | null;
+  seconds: string | number;
+  isMonitoringOff?: boolean | null | undefined;
+  /*
+   * With isMonitoringOff: what paused the monitor for that time
+   * (MonitorStatusTimeline.pausedBy, #11433), or null for monitoring turned
+   * off. Optional, as rows shaped before it read as monitoring off.
+   */
+  pausedBy?: string | null | undefined;
+}
+
+/*
+ * A row of getMonitorGroupDailyUptimeAggregate's SQL: one group's day
+ * bucket, with the day's union of the group's periods ranked at or above
+ * each level, from level 1 (every status: the coverage) up - or NULL for a
+ * day nothing of the group overlapped. Typed loosely because the pg driver
+ * hands some numeric types back as strings.
+ */
+export interface MonitorGroupDailyUptimeRow {
+  groupKey: string | number;
+  bucketStart: Date | string;
+  bucketEnd: Date | string;
+  daySeconds: string | number;
+  unions: Array<string | number | null> | null;
+  /*
+   * The day's union of every period of the group's monitors, those with
+   * monitoring off included: less unions[0], the time at least one monitor
+   * had monitoring off while none was checked. Optional so rows shaped
+   * before it existed read as monitored.
+   */
+  unionWithMonitoringOff?: string | number | null | undefined;
+  /*
+   * The day's union of the periods of a status and those a pause left out
+   * (#11433): less unions[0], the time at least one monitor was paused by an
+   * incident declared by hand or by maintenance that set it no status,
+   * while none was checked - the part of the time off that says "paused".
+   * And whether an incident, or maintenance, paused any of them that day.
+   * Optional, as rows shaped before them read as monitoring off.
+   */
+  unionWithPaused?: string | number | null | undefined;
+  pausedByIncident?: boolean | null | undefined;
+  pausedForMaintenance?: boolean | null | undefined;
+}
+
+/*
+ * A group's time at one status is a difference of two sums of doubles, so a
+ * status it spent no time in can come out a few ulps above zero. Anything
+ * under a microsecond is no time at all.
+ */
+export const MINIMUM_GROUP_STATUS_SECONDS: number = 0.000001;
+
+/*
  * What onBeforeDelete hands onDeleteSuccess for one status event deleted by
  * its id: the event, its monitor, and the event before it that runs on over
  * its time once it is gone (null when there is none: the oldest event).
@@ -114,6 +256,67 @@ export interface StatusEventDeleteCarryForward {
 }
 
 export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
+  /*
+   * Once BackfillMonitorFirstMeasuredAtForUptimeHistory has executed on this
+   * deployment, it stays executed forever. Latching the boolean in process
+   * memory eliminates the per-query `NOT EXISTS (SELECT 1 FROM "DataMigrations"
+   * ...)` lookup inside every uptime SQL statement (#11746).
+   */
+  private static firstMeasuredAtMigrationComplete: boolean = false;
+  private static firstMeasuredAtMigrationLastCheckedAtMs: number = 0;
+  private static readonly FIRST_MEASURED_AT_MIGRATION_RECHECK_MS: number =
+    30 * 1000;
+
+  public static resetFirstMeasuredAtMigrationCache(): void {
+    Service.firstMeasuredAtMigrationComplete = false;
+    Service.firstMeasuredAtMigrationLastCheckedAtMs = 0;
+  }
+
+  public async isFirstMeasuredAtUptimeHistoryMigrationComplete(): Promise<boolean> {
+    if (Service.firstMeasuredAtMigrationComplete) {
+      return true;
+    }
+
+    const nowMs: number = Date.now();
+    if (
+      Service.firstMeasuredAtMigrationLastCheckedAtMs > 0 &&
+      nowMs - Service.firstMeasuredAtMigrationLastCheckedAtMs <
+        Service.FIRST_MEASURED_AT_MIGRATION_RECHECK_MS
+    ) {
+      return false;
+    }
+
+    Service.firstMeasuredAtMigrationLastCheckedAtMs = nowMs;
+
+    try {
+      const migration: DataMigration | null =
+        await DataMigrationService.findOneBy({
+          query: {
+            name: FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME,
+            executed: true,
+          },
+          select: {
+            _id: true,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      if (migration) {
+        Service.firstMeasuredAtMigrationComplete = true;
+        return true;
+      }
+    } catch (err) {
+      logger.debug(
+        "Could not check BackfillMonitorFirstMeasuredAtForUptimeHistory migration state; falling back to inline SQL check.",
+      );
+      logger.debug(err);
+    }
+
+    return false;
+  }
+
   public constructor() {
     super(MonitorStatusTimeline);
 
@@ -170,18 +373,24 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    *    getRollingUptimeTotals and UptimeUtil.compareTimelinesChronologically
    *    do, so all three agree on the same rows.
    *
-   * 2. Periods are split into days ARITHMETICALLY (`generate_series` over the
-   *    days a period touches) and then hash-aggregated, rather than joined
-   *    against a bucket grid. Both give the same answer; the join does not
-   *    scale. Joining emitted one row per timeline row - 255,486 on the
-   *    reporting page - which then had to be sorted for the GroupAggregate
-   *    and spilled 26 MB to disk, ~4.7s. Splitting first aggregates 255k rows
-   *    into ~450 with no sort: ~1.5s.
+   * 2. Periods are split into days ARITHMETICALLY and then hash-aggregated,
+   *    rather than joined against a bucket grid. Both give the same answer;
+   *    the join does not scale. Joining emitted one row per timeline row -
+   *    255,486 on the reporting page - which then had to be sorted for the
+   *    GroupAggregate and spilled 26 MB to disk, ~4.7s. Splitting first
+   *    aggregates 255k rows into ~450 with no sort: ~1.5s.
    *
-   *    A period that lies inside one day yields exactly one segment, which is
-   *    the overwhelmingly common case - a flapping monitor's rows last well
-   *    under a second. Only a long-running period fans out, one segment per
-   *    day it spans.
+   *    The window's local midnights are worked out once, into one array
+   *    (the day grid, getDayGridCte), and each period finds its first and
+   *    last day in it with width_bucket, a binary search, as the monitor
+   *    group statement does (issue #6887). A period that lies inside one day
+   *    - the overwhelmingly common case, a flapping monitor's rows last well
+   *    under a second - is one segment, with no zone conversion. Only a
+   *    period that crosses midnight fans out, one segment per day it spans.
+   *    Each period used to convert its start and end to the zone and call a
+   *    generate_series of timestamps, which was most of the statement's time
+   *    on a flapping page: on 1.1M rows of three monitors flapping every 20
+   *    seconds it took about 3 s, and takes about 2 s this way.
    *
    * 3. Seconds are summed as `double precision` and NEVER rounded per group.
    *    Rounding each (monitor, day, status) sum to a bigint loses up to half a
@@ -189,6 +398,28 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    *    86,399 of 86,400 seconds - a day that is complete looking one second
    *    short. Coverage is compared with a tolerance by the client rather than
    *    for exact equality.
+   *
+   * 4. Time with the monitor's monitoring turned off (`isMonitoringOff`,
+   *    issue #6480) is no status: nothing checked the monitor, so its row
+   *    holds only what the last check saw. Such a row is kept out of the
+   *    statuses AFTER the LEAD, never before it - filtered first, the open
+   *    row before the switch would run on across the time monitoring was
+   *    off. It leaves that time uncovered, so a day it fills has no status,
+   *    and a day it fills in part is measured over the rest; its seconds come
+   *    back apart, as the day's time with monitoring off (one row per day
+   *    with no status and is_off), so the bars say "monitoring off" for that
+   *    day instead of "no data" (issue #7112).
+   *    getMonitorGroupDailyUptimeAggregate does the same for a group;
+   *    getMergedDowntimeSeconds and getRollingUptimeTotals drop it.
+   *
+   * 5. Time before the monitor's first check is no status either (issue
+   *    #8960): every monitor is created in the operational status, which no
+   *    check stands behind until something has measured it
+   *    (Monitor.firstMeasuredAt). A period of a status a monitor can start
+   *    in, before that, is cut to start at the first check - all of it while
+   *    nothing has checked the monitor - after the LEAD, as the time with
+   *    monitoring off is. See getTimelineSourceCtes; every statement that
+   *    measures a monitor's time reads its rows through it.
    *
    * A trap that is worth recording even though this SQL no longer contains it:
    * PostgreSQL's LEAST/GREATEST IGNORE NULLs, returning the smallest or
@@ -222,26 +453,259 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       return empty;
     }
 
-    /*
-     * The overlap predicate is preserved verbatim from the row fetch this
-     * replaces: a row counts if it started on or before the window ends and
-     * either ended on or after the window started or is still open. The
-     * inclusive `>=` is deliberate - a row ending exactly at startDate still
-     * overlaps - and a strict `>` is NOT interchangeable.
-     */
-    const sql: string = `
+    // The visitor's midnights, with OneUptime's tz data (issue #10039).
+    const dayGrid: Array<string> = UptimeDayGrid.getDatabaseParameter({
+      startDate: data.startDate,
+      endDate: data.endDate,
+      timezone: data.timezone || "UTC",
+    });
+
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
+    const rows: Array<UptimeDailyAggregateRow> =
+      await this.getRepository().manager.query(
+        Service.getDailyUptimeAggregateSql({
+          migrationComplete: migrationComplete,
+        }),
+        [
+          data.monitorIds.map((id: ObjectID) => {
+            return id.toString();
+          }),
+          data.startDate,
+          data.endDate,
+          dayGrid,
+        ],
+      );
+
+    return Service.toUptimeDailyAggregate(rows, data.timezone || "UTC");
+  }
+
+  /*
+   * The statement getDailyUptimeAggregate runs. Public so its shape can be
+   * pinned without a database.
+   *
+   * Parameters: $1 uuid[] the monitors, $2 and $3 the window, $4
+   * timestamptz[] the day grid: the visitor's local midnights over the
+   * window, worked out with OneUptime's own tz data (UptimeDayGrid, issue
+   * #10039). No zone reaches the statement, so Postgres converts nothing by
+   * zone and its own zoneinfo, however old, decides no day.
+   *
+   * The rows, and where each one starts and ends, are getTimelineSourceCtes'
+   * (the overlap predicate is preserved verbatim from the row fetch this
+   * replaced: a row counts if it started on or before the window ends and
+   * either ended on or after the window started or is still open; the
+   * inclusive `>=` is deliberate - a row ending exactly at startDate still
+   * overlaps - and a strict `>` is NOT interchangeable). The days are the
+   * day grid's (getDayGridCte), which the monitor group statement cuts its
+   * days on too. Each period finds its first and last day in the grid with
+   * width_bucket; one inside a day is a single segment, one that crosses
+   * midnight is cut into a segment per day it touches.
+   *
+   * The days a period touches are a set-returning call in the select list
+   * (a ProjectSet, one value per day, no tuplestore per row), so the
+   * periods are read once and never written out. Splitting them in two
+   * branches of a UNION, as the monitor group statement does, made Postgres
+   * write every period to a temporary file first - about 100 MB for 1.1M
+   * rows - and ran slower whenever the disk was busy.
+   *
+   * Every monitor asked for comes back with a row for every day: a day
+   * nothing of it overlapped is one row with no status and no seconds, so a
+   * no-data day is never mistaken for a day spent up.
+   */
+  public static getDailyUptimeAggregateSql(options?: {
+    migrationComplete?: boolean | undefined;
+  }): string {
+    return `
       WITH params AS (
         SELECT $2::timestamptz AS win_start,
-               LEAST($3::timestamptz, now()) AS eff_end,
-               $4::text AS tz
+               LEAST($3::timestamptz, now()) AS eff_end
       ),
+      ${Service.getDayGridCte({ parameter: "$4" })},
       mons AS (
-        SELECT UNNEST($1::uuid[]) AS monitor_id
+        SELECT DISTINCT UNNEST($1::uuid[]) AS monitor_id
       ),
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$1::uuid[]",
+        migrationComplete: options?.migrationComplete,
+      })},
+      periods AS (
+        SELECT src.monitor_id,
+               CASE WHEN src.is_off THEN NULL ELSE src.status_id END
+                 AS status_id,
+               src.is_off,
+               CASE WHEN src.is_off THEN src.paused_by ELSE NULL END
+                 AS paused_by,
+               src.s,
+               src.e,
+               width_bucket(src.s, g.starts) AS first_day,
+               width_bucket(src.e - interval '1 microsecond', g.starts) AS last_day
+        FROM src
+        CROSS JOIN grid g
+        WHERE src.e > src.s
+      ),
+      split AS (
+        SELECT pr.monitor_id,
+               pr.status_id,
+               pr.is_off,
+               pr.paused_by,
+               pr.s,
+               pr.e,
+               generate_series(pr.first_day, pr.last_day) AS day_index
+        FROM periods pr
+      ),
+      agg AS (
+        SELECT sp.monitor_id,
+               sp.day_index,
+               sp.status_id,
+               sp.is_off,
+               sp.paused_by,
+               SUM(EXTRACT(EPOCH FROM (
+                 LEAST(sp.e, g.starts[sp.day_index + 1])
+                   - GREATEST(sp.s, g.starts[sp.day_index])
+               )))::double precision AS seconds
+        FROM split sp
+        CROSS JOIN grid g
+        WHERE LEAST(sp.e, g.starts[sp.day_index + 1])
+                > GREATEST(sp.s, g.starts[sp.day_index])
+        GROUP BY sp.monitor_id, sp.day_index, sp.status_id, sp.is_off,
+                 sp.paused_by
+      ),
+      ${Service.getDayBucketsCte()}
+      SELECT m.monitor_id AS "monitorId",
+             d.bucket_start AS "bucketStart",
+             d.bucket_end AS "bucketEnd",
+             EXTRACT(EPOCH FROM (d.bucket_end - d.bucket_start))::bigint
+               AS "daySeconds",
+             a.status_id AS "monitorStatusId",
+             COALESCE(a.seconds, 0)::double precision AS "seconds",
+             COALESCE(a.is_off, false) AS "isMonitoringOff",
+             a.paused_by AS "pausedBy"
+      FROM mons m
+      CROSS JOIN days d
+      LEFT JOIN agg a ON a.monitor_id = m.monitor_id
+                     AND a.day_index = d.day_index
+      WHERE d.bucket_end > d.bucket_start
+      ORDER BY m.monitor_id, d.bucket_start
+    `;
+  }
+
+  /*
+   * THE DAY GRID: the local midnights of every day of the window, in order,
+   * as one array (`grid.starts`), and a midnight past the last day, so
+   * starts[i] to starts[i + 1] is day i. Bound once per statement, so a
+   * period finds its days with width_bucket instead of converting its own
+   * start and end to the zone. `parameter` is the statement's placeholder
+   * for it (`$4`), a timestamptz[].
+   *
+   * The midnights are worked out before the statement runs, with
+   * OneUptime's own tz data (UptimeDayGrid.getMidnights, moment-timezone),
+   * not by Postgres (issue #10039). `d AT TIME ZONE tz` read the database
+   * server's zoneinfo, which OneUptime does not control: a node that kept an
+   * old postgres image started a Vancouver visitor's day an hour late from
+   * 2026-11-01, while the bars' labels, the window and the status page's
+   * cache keys, all moment's, had it right.
+   *
+   * A local midnight is the first instant of a local calendar day, so a DST
+   * day is genuinely 23 or 25 hours, and a zone whose clocks change at
+   * midnight (America/Santiago) starts that day at the first instant it
+   * has. Every statement that cuts days cuts them on this grid, so a monitor
+   * group's bars line up with every monitor's.
+   */
+  public static getDayGridCte(data: { parameter: string }): string {
+    return `grid AS (
+        SELECT ${data.parameter}::timestamptz[] AS starts
+      )`;
+  }
+
+  /*
+   * The window's day buckets on the day grid: day i runs from its midnight
+   * to the next, the first clipped to the window's start and the last to
+   * its end (never past now()), so a future day is never emitted. Followed
+   * by the statement's final SELECT.
+   */
+  public static getDayBucketsCte(): string {
+    return `days AS (
+        SELECT di AS day_index,
+               GREATEST(g.starts[di], p.win_start) AS bucket_start,
+               LEAST(g.starts[di + 1], p.eff_end) AS bucket_end
+        FROM grid g
+        CROSS JOIN params p,
+        LATERAL generate_series(1, array_length(g.starts, 1) - 1) AS di
+      )`;
+  }
+
+  /*
+   * THE ROWS EVERY STATEMENT THAT MEASURES A MONITOR'S TIME READS, AND WHERE
+   * EACH PERIOD STARTS AND ENDS: the `measured` and `src` CTEs of the day
+   * aggregate, the monitor group's days and the merged downtime, so the
+   * three agree on the same rows (getRollingUptimeTotals fans the same rows
+   * out per window, with the same rules). `monitorIds` is the parameter
+   * holding the monitors, a uuid[]; `params` must hold win_start and
+   * eff_end.
+   *
+   * Every row of the monitors that overlaps the window and is not deleted.
+   * An open row runs to the next row's start, `ORDER BY startsAt, endsAt
+   * NULLS LAST` (see getDailyUptimeAggregate), and every period is clipped
+   * to [win_start, eff_end]. One more cut is made after the LEAD, never
+   * before it (filtered first, an open row would run on across the time cut
+   * away):
+   *
+   * THE TIME BEFORE A MONITOR'S FIRST CHECK (issue #8960). Every monitor is
+   * created in its project's operational status, and nothing stands behind
+   * that status until something has measured the monitor - a probe's
+   * result, a heartbeat, an email, an agent report, an evaluation
+   * (Monitor.firstMeasuredAt). The Monitors list, the status page and the
+   * monitor's page say "Waiting for data" or "Not monitored yet" for it, so
+   * its bars and its uptime leave that time out: a day nothing had checked
+   * the monitor on is a day with no data, not a day it was up, and its
+   * uptime is measured from its first check. So a period that starts before
+   * the first check, in a status a monitor can start in (operational and
+   * not offline, MonitorFirstCheck.isStartingStatus), starts at the first
+   * check instead - and a monitor nothing has checked yet has no such time
+   * at all (its first check is `infinity`).
+   *
+   * A status something else set before the first check - an incident, a
+   * person, a maintenance event, the heartbeat check judging a heartbeat
+   * that never came - was recorded, and the monitor's row shows it as it
+   * is, so it counts as it always did. So does time with monitoring off,
+   * which is told apart as that (issue #7112). A manual monitor is never
+   * waiting for a check: its status is the one a person sets, from the
+   * start. A monitor that is not found reads as measured, as a read without
+   * the column does. A monitor measured before the column existed holds the
+   * time it was created (BackfillMonitorFirstMeasuredAt, and
+   * BackfillMonitorFirstMeasuredAtForUptimeHistory for one a result stamped
+   * during the upgrade, or one OneUptime measures without a trace), so its
+   * history reads as it always did - and until that has run, nothing is
+   * cut at all (getMeasuredFromCte).
+   *
+   * The status's flags are looked up only for a period that starts before
+   * the monitor's first check, which for a monitor that has been checked is
+   * its first period at most, so a flapping monitor's rows cost no lookup.
+   */
+  public static getTimelineSourceCtes(data: {
+    monitorIds: string;
+    migrationComplete?: boolean | undefined;
+  }): string {
+    return `${Service.getMeasuredFromCte({
+      monitorIds: data.monitorIds,
+      migrationComplete: data.migrationComplete,
+    })},
       src AS (
         SELECT t."monitorId" AS monitor_id,
                t."monitorStatusId" AS status_id,
-               GREATEST(t."startsAt", p.win_start) AS s,
+               t."isMonitoringOff" IS TRUE AS is_off,
+               t."pausedBy" AS paused_by,
+               GREATEST(
+                 t."startsAt",
+                 p.win_start,
+                 ${Service.getFirstCheckCutSql({
+                   startsAt: 't."startsAt"',
+                   isMonitoringOff: 't."isMonitoringOff" IS TRUE',
+                   monitorStatusId: 't."monitorStatusId"',
+                   measuredFrom: "mf.measured_from",
+                 })}
+               ) AS s,
                LEAST(
                  COALESCE(
                    t."endsAt",
@@ -255,98 +719,104 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
                ) AS e
         FROM "MonitorStatusTimeline" t
         CROSS JOIN params p
-        WHERE t."monitorId" = ANY($1::uuid[])
+        LEFT JOIN measured mf ON mf.monitor_id = t."monitorId"
+        WHERE t."monitorId" = ANY(${data.monitorIds})
           AND t."deletedAt" IS NULL
           AND t."startsAt" <= p.eff_end
           AND (t."endsAt" >= p.win_start OR t."endsAt" IS NULL)
-      ),
-      split AS (
-        SELECT src.monitor_id,
-               src.status_id,
-               (gs AT TIME ZONE p.tz) AS day_start,
-               GREATEST(src.s, (gs AT TIME ZONE p.tz)) AS seg_start,
-               LEAST(src.e, ((gs + interval '1 day') AT TIME ZONE p.tz))
-                 AS seg_end
-        FROM src
-        CROSS JOIN params p,
-        LATERAL generate_series(
-          date_trunc('day', src.s AT TIME ZONE p.tz),
-          date_trunc('day', (src.e - interval '1 microsecond') AT TIME ZONE p.tz),
-          interval '1 day'
-        ) AS gs
-        WHERE src.e > src.s
-      ),
-      agg AS (
-        SELECT monitor_id,
-               day_start,
-               status_id,
-               SUM(EXTRACT(EPOCH FROM (seg_end - seg_start)))::double precision
-                 AS seconds
-        FROM split
-        WHERE seg_end > seg_start
-        GROUP BY monitor_id, day_start, status_id
-      ),
-      buckets AS (
-        SELECT (d AT TIME ZONE p.tz) AS day_start,
-               GREATEST((d AT TIME ZONE p.tz), p.win_start) AS bucket_start,
-               LEAST(((d + interval '1 day') AT TIME ZONE p.tz), p.eff_end)
-                 AS bucket_end
-        FROM params p,
-             generate_series(
-               date_trunc('day', p.win_start AT TIME ZONE p.tz),
-               date_trunc('day', p.eff_end AT TIME ZONE p.tz),
-               interval '1 day'
-             ) AS d
-      )
-      SELECT m.monitor_id AS "monitorId",
-             b.bucket_start AS "bucketStart",
-             b.bucket_end AS "bucketEnd",
-             EXTRACT(EPOCH FROM (b.bucket_end - b.bucket_start))::bigint
-               AS "daySeconds",
-             a.status_id AS "monitorStatusId",
-             COALESCE(a.seconds, 0)::double precision AS "seconds"
-      FROM mons m
-      CROSS JOIN buckets b
-      LEFT JOIN agg a ON a.monitor_id = m.monitor_id
-                     AND a.day_start = b.day_start
-      WHERE b.bucket_end > b.bucket_start
-      ORDER BY m.monitor_id, b.bucket_start
-    `;
+      )`;
+  }
 
-    const rows: Array<{
-      monitorId: string;
-      bucketStart: Date;
-      bucketEnd: Date;
-      daySeconds: string | number;
-      monitorStatusId: string | null;
-      seconds: string | number;
-    }> = await this.getRepository().manager.query(sql, [
-      data.monitorIds.map((id: ObjectID) => {
-        return id.toString();
-      }),
-      data.startDate,
-      data.endDate,
-      data.timezone || "UTC",
-    ]);
+  /*
+   * When each monitor's time starts to count (see getTimelineSourceCtes):
+   * its first check, `infinity` while nothing has checked it, and
+   * `-infinity` - from the start - for a manual monitor.
+   *
+   * And from the start for every monitor until the upgrade has put the
+   * column right for history: BackfillMonitorFirstMeasuredAtForUptimeHistory
+   * gives a monitor measured before the column existed the time it was
+   * created, where a result that came back during the upgrade had stamped
+   * it with the upgrade's time. Until its DataMigrations row is there, an
+   * install's monitors read as they always did (one lookup, made once per
+   * statement), so no history reads as no data while it is put right.
+   */
+  public static getMeasuredFromCte(data: {
+    monitorIds: string;
+    migrationComplete?: boolean | undefined;
+  }): string {
+    if (data.migrationComplete) {
+      return `measured AS (
+        SELECT m."_id" AS monitor_id,
+               CASE
+                 WHEN m."monitorType" IS NULL
+                   OR m."monitorType" = '${MonitorType.Manual}'
+                   THEN '-infinity'::timestamptz
+                 ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+               END AS measured_from
+        FROM "Monitor" m
+        WHERE m."_id" = ANY(${data.monitorIds})
+      )`;
+    }
 
-    return Service.toUptimeDailyAggregate(rows, data.timezone || "UTC");
+    return `measured AS (
+        SELECT m."_id" AS monitor_id,
+               CASE
+                 WHEN m."monitorType" IS NULL
+                   OR m."monitorType" = '${MonitorType.Manual}'
+                   OR NOT EXISTS (
+                     SELECT 1
+                     FROM "DataMigrations" dm
+                     WHERE dm."name" = '${FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME}'
+                       AND dm."executed" = true
+                       AND dm."deletedAt" IS NULL
+                   )
+                   THEN '-infinity'::timestamptz
+                 ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+               END AS measured_from
+        FROM "Monitor" m
+        WHERE m."_id" = ANY(${data.monitorIds})
+      )`;
+  }
+
+  /*
+   * The instant a period may start at no earlier than, given when its
+   * monitor's time starts to count (see getTimelineSourceCtes):
+   * `-infinity` - no cut - for time with monitoring off, for a period that
+   * starts once the monitor has been checked, and for a status a monitor
+   * cannot start in; the first check otherwise. Passed to GREATEST with the
+   * period's start, never NULL: GREATEST ignores a NULL argument.
+   */
+  public static getFirstCheckCutSql(data: {
+    startsAt: string;
+    isMonitoringOff: string;
+    monitorStatusId: string;
+    measuredFrom: string;
+  }): string {
+    return `CASE
+                   WHEN ${data.isMonitoringOff}
+                     OR ${data.startsAt} >= COALESCE(${data.measuredFrom}, '-infinity'::timestamptz)
+                     THEN '-infinity'::timestamptz
+                   WHEN EXISTS (
+                     SELECT 1
+                     FROM "MonitorStatus" ms
+                     WHERE ms."_id" = ${data.monitorStatusId}
+                       AND ms."isOperationalState" IS TRUE
+                       AND ms."isOfflineState" IS NOT TRUE
+                   ) THEN ${data.measuredFrom}
+                   ELSE '-infinity'::timestamptz
+                 END`;
   }
 
   /*
    * Exported shape-only step, so the bucketing can be tested without a
    * database. One row per (monitor, day, status); a day with no coverage
    * comes back as a single row with a NULL status and zero seconds, which is
-   * what makes a no-data day distinguishable from a day spent up.
+   * what makes a no-data day distinguishable from a day spent up. A day's
+   * time with monitoring off is one more row, with no status and
+   * isMonitoringOff: it is the bucket's monitoringOffSeconds, never coverage.
    */
   public static toUptimeDailyAggregate(
-    rows: Array<{
-      monitorId: string;
-      bucketStart: Date;
-      bucketEnd: Date;
-      daySeconds: string | number;
-      monitorStatusId: string | null;
-      seconds: string | number;
-    }>,
+    rows: Array<UptimeDailyAggregateRow>,
     /*
      * The zone the SQL cut the day buckets in. It travels with the buckets
      * so a client draws its bars on the same day boundaries - see
@@ -383,6 +853,36 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       }
 
       const seconds: number = Number(row.seconds);
+
+      /*
+       * Time with monitoring off is no status and no coverage: it is told
+       * apart, so the day says monitoring was off rather than "no data".
+       * Left off the bucket while there is none, so a day monitoring was on
+       * reads as it always has.
+       */
+      if (row.isMonitoringOff === true) {
+        if (seconds > 0) {
+          bucket.monitoringOffSeconds =
+            (bucket.monitoringOffSeconds || 0) + seconds;
+
+          /*
+           * Of it, the time a pause left out rather than the monitor's
+           * switch (#11433), and what paused it, so the day says "paused"
+           * and why.
+           */
+          const pausedBy: MonitorPausedBy | null =
+            MonitorPausedByUtil.fromValue(row.pausedBy);
+
+          if (pausedBy) {
+            bucket.pausedSeconds = (bucket.pausedSeconds || 0) + seconds;
+            bucket.pausedBy =
+              MonitorPausedByUtil.combine([bucket.pausedBy, pausedBy]) ||
+              undefined;
+          }
+        }
+
+        continue;
+      }
 
       /*
        * A NULL status is the LEFT JOIN's "nothing overlapped this day" row.
@@ -426,6 +926,457 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
   }
 
   /**
+   * Per-day status durations for MONITOR GROUPS, for the status page's
+   * uptime bars: how long each group spent in each status, each day.
+   *
+   * WHY THIS EXISTS
+   *
+   * A monitor group's bars used to be painted in the browser from the
+   * timeline rows the overview ships. Those rows arrive under one LIMIT_MAX
+   * (10,000) across every monitor on the page, newest first, so on a page
+   * with a flapping monitor they hold only the last few days of the window.
+   * And the browser merged them by comparing each row with the last one it
+   * kept, so a finished day of a group added up to sixteen hours on one day
+   * and to nine days on another (issue #6697). getDailyUptimeAggregate has
+   * no cap, but it sums each monitor on its own, and a group is not the sum
+   * of its monitors: two monitors Offline over the same hour are one hour of
+   * the group's, not two.
+   *
+   * WHAT IT COUNTS
+   *
+   * At every instant a group is in the worst status among its monitors
+   * recorded then - the docs' "one monitor going Offline makes the whole
+   * group Offline". Worst is the order `rankedMonitorStatusIds` gives, the
+   * worst last: the page's downtime statuses above every other, each part in
+   * the project's priority order (MonitorGroupUptimeDailyAggregateUtil.
+   * getRankedMonitorStatusIds). So the time a day spends in a downtime status
+   * is exactly the time at least one monitor was down - what
+   * getMergedDowntimeSeconds counts over the window, which the group's
+   * uptime percentage is read from - and a day's durations add up to the time
+   * at least one monitor was recorded, never more than the day. A status not
+   * in the list is left out.
+   *
+   * The rows, and where each one ends, are exactly getDailyUptimeAggregate's
+   * src CTE, and the day grid is its buckets CTE, so a group's bars line up
+   * with every monitor's.
+   *
+   * THE MERGE
+   *
+   * The worst status covers an instant at level k or above exactly when a
+   * period of rank k or above covers it. So for each level k the day's union
+   * of the periods ranked k or above, U(k), is the time spent at k or worse,
+   * and the time spent at exactly k is U(k) - U(k + 1). U(1) is the day's
+   * coverage. Each union is getMergedDowntimeSeconds' running MAX(end): every
+   * period adds only what reaches past the latest end before it, in start
+   * order. One window pass over each group's day computes every level's
+   * union (getMonitorGroupDailyUptimeAggregateSql).
+   *
+   * Groups are numbered by their place in `monitorGroups`, and the window is
+   * partitioned by that integer rather than by the group id's text, which
+   * would sort on a collated key.
+   *
+   * Checked against a reference written apart from it - the rows merged by
+   * WorstStatusTimeline and cut into the strip's days - on drawn timelines
+   * in seven zones, and against getMergedDowntimeSeconds over the window
+   * (MonitorGroupDailyUptimePostgres.test.ts).
+   *
+   * Seconds are double precision and never rounded, as in the aggregate.
+   */
+  @CaptureSpan()
+  public async getMonitorGroupDailyUptimeAggregate(data: {
+    monitorGroups: Array<{
+      monitorGroupId: ObjectID;
+      monitorIds: Array<ObjectID>;
+    }>;
+    rankedMonitorStatusIds: Array<ObjectID | string>;
+    startDate: Date;
+    endDate: Date;
+    timezone?: string | undefined;
+  }): Promise<MonitorGroupUptimeDailyAggregate> {
+    const timezone: string = data.timezone || "UTC";
+
+    if (data.monitorGroups.length === 0) {
+      return { monitorGroups: [], timezone: timezone };
+    }
+
+    const groupKeys: Array<number> = [];
+    const memberMonitorIds: Array<string> = [];
+
+    data.monitorGroups.forEach(
+      (
+        monitorGroup: { monitorGroupId: ObjectID; monitorIds: Array<ObjectID> },
+        index: number,
+      ) => {
+        for (const monitorId of monitorGroup.monitorIds) {
+          groupKeys.push(index + 1);
+          memberMonitorIds.push(monitorId.toString());
+        }
+      },
+    );
+
+    const rankedMonitorStatusIds: Array<string> =
+      data.rankedMonitorStatusIds.map((id: ObjectID | string): string => {
+        return id.toString();
+      });
+
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
+    const sql: string = Service.getMonitorGroupDailyUptimeAggregateSql({
+      levelCount: rankedMonitorStatusIds.length,
+      migrationComplete: migrationComplete,
+    });
+
+    // The visitor's midnights, with OneUptime's tz data (issue #10039).
+    const dayGrid: Array<string> = UptimeDayGrid.getDatabaseParameter({
+      startDate: data.startDate,
+      endDate: data.endDate,
+      timezone: timezone,
+    });
+
+    const rows: Array<MonitorGroupDailyUptimeRow> =
+      await this.getRepository().manager.query(sql, [
+        groupKeys,
+        memberMonitorIds,
+        data.startDate,
+        data.endDate,
+        dayGrid,
+        rankedMonitorStatusIds,
+        data.monitorGroups.length,
+      ]);
+
+    return Service.toMonitorGroupUptimeDailyAggregate({
+      rows: rows,
+      monitorGroupIds: data.monitorGroups.map(
+        (monitorGroup: { monitorGroupId: ObjectID }): ObjectID => {
+          return monitorGroup.monitorGroupId;
+        },
+      ),
+      rankedMonitorStatusIds: rankedMonitorStatusIds,
+      timezone: timezone,
+    });
+  }
+
+  /*
+   * The statement getMonitorGroupDailyUptimeAggregate runs, for a project
+   * with `levelCount` ranked statuses. Public so its shape can be pinned
+   * without a database.
+   *
+   * Parameters: $1 int[] and $2 uuid[], each group's number (its place in
+   * the request, from 1) beside one of its monitors; $3 and $4 the window;
+   * $5 timestamptz[] the day grid, the visitor's local midnights worked out
+   * with OneUptime's tz data (UptimeDayGrid, issue #10039); $6 uuid[] the
+   * ranked statuses, the worst last; $7 how many groups there are.
+   *
+   * Only integers go into its text - one column per level - never an id or
+   * a name: those are all parameters. No zone reaches it at all.
+   *
+   * THE DAY GRID. The local midnights of the window's days are bound as one
+   * array (getDayGridCte, which the aggregate cuts its days on too), and
+   * each period finds its first and last day in it with
+   * width_bucket, a binary search. A period inside one day - nearly every
+   * row of a flapping monitor - is one segment, with no per-row zone
+   * conversion and no generate_series; only a period that crosses midnight
+   * is fanned out, one segment per day. Converting every row's start and end
+   * to the zone and calling generate_series for it, as the aggregate used
+   * to, was most of the statement's time: 1.1M rows of three monitors
+   * flapping every 20 seconds took 4.0 s that way and take 1.9 s this way.
+   *
+   * THE ROWS are getTimelineSourceCtes', as the aggregate's are: a member's
+   * time before its first check is no part of the group's (issue #8960).
+   *
+   * THE MERGE. One window pass over each group's day, in start order, keeps
+   * a running MAX(end) per level - over the periods ranked at or above it,
+   * by a FILTER - and each period adds to a level's union what reaches past
+   * that level's running end. Counting each period once per level, in a
+   * window per level, sorted twice as many rows and took a third longer.
+   *
+   * MONITORING OFF. A period that marks monitoring off (issue #6480) is
+   * ranked 0, below every status, whatever status it holds: no level counts
+   * it, so the statuses and the coverage leave that time out, as before.
+   * One more union, of every period, off included, comes back beside the
+   * levels (unionWithMonitoringOff): less level 1's, it is the time at least
+   * one monitor had monitoring off while none was checked - a day the bars
+   * say was not monitored (issue #7112), not a day with no data.
+   */
+  public static getMonitorGroupDailyUptimeAggregateSql(data: {
+    levelCount: number;
+    migrationComplete?: boolean | undefined;
+  }): string {
+    const levelCount: number = Math.max(1, Math.floor(data.levelCount) || 0);
+
+    const reachedColumns: Array<string> = [];
+    const unionColumns: Array<string> = [];
+
+    /*
+     * Level 1 is every period of a status (rank 1 and up); a period with
+     * monitoring off is ranked 0, so only the union of every period, off
+     * included (reached_all), counts it - the time with monitoring off is
+     * that union less level 1's.
+     */
+    for (let level: number = 1; level <= levelCount; level++) {
+      const filter: string = ` FILTER (WHERE status_rank >= ${level})`;
+
+      reachedColumns.push(
+        `MAX(seg_end)${filter} OVER earlier AS reached_${level}`,
+      );
+      unionColumns.push(
+        `COALESCE(SUM(GREATEST(EXTRACT(EPOCH FROM (seg_end - GREATEST(seg_start, COALESCE(reached_${level}, seg_start)))), 0))${filter}, 0)`,
+      );
+    }
+
+    return `
+      WITH params AS (
+        SELECT $3::timestamptz AS win_start,
+               LEAST($4::timestamptz, now()) AS eff_end
+      ),
+      ${Service.getDayGridCte({ parameter: "$5" })},
+      members AS (
+        SELECT DISTINCT m.group_key, m.monitor_id
+        FROM UNNEST($1::int[], $2::uuid[]) AS m(group_key, monitor_id)
+      ),
+      ranks AS (
+        SELECT r.status_id, r.status_rank::int AS status_rank
+        FROM UNNEST($6::uuid[]) WITH ORDINALITY AS r(status_id, status_rank)
+      ),
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$2::uuid[]",
+        migrationComplete: data.migrationComplete,
+      })},
+      periods AS (
+        SELECT mb.group_key,
+               CASE
+                 WHEN src.is_off AND src.paused_by IS NOT NULL THEN 0
+                 WHEN src.is_off THEN -1
+                 ELSE rk.status_rank
+               END AS status_rank,
+               CASE WHEN src.is_off THEN src.paused_by ELSE NULL END
+                 AS paused_by,
+               src.s,
+               src.e,
+               width_bucket(src.s, g.starts) AS first_day,
+               width_bucket(src.e - interval '1 microsecond', g.starts) AS last_day
+        FROM src
+        JOIN members mb ON mb.monitor_id = src.monitor_id
+        LEFT JOIN ranks rk ON rk.status_id = src.status_id
+        CROSS JOIN grid g
+        WHERE src.e > src.s
+          AND (src.is_off OR rk.status_rank IS NOT NULL)
+      ),
+      split AS (
+        SELECT group_key,
+               status_rank,
+               paused_by,
+               first_day AS day_index,
+               s AS seg_start,
+               e AS seg_end
+        FROM periods
+        WHERE first_day = last_day
+        UNION ALL
+        SELECT pr.group_key,
+               pr.status_rank,
+               pr.paused_by,
+               di AS day_index,
+               GREATEST(pr.s, g.starts[di]) AS seg_start,
+               LEAST(pr.e, g.starts[di + 1]) AS seg_end
+        FROM periods pr
+        CROSS JOIN grid g,
+        LATERAL generate_series(pr.first_day, pr.last_day) AS di
+        WHERE pr.first_day <> pr.last_day
+      ),
+      reach AS (
+        SELECT group_key,
+               day_index,
+               status_rank,
+               paused_by,
+               seg_start,
+               seg_end,
+               MAX(seg_end) OVER earlier AS reached_all,
+               MAX(seg_end) FILTER (WHERE status_rank >= 0) OVER earlier
+                 AS reached_paused,
+               ${reachedColumns.join(",\n               ")}
+        FROM split
+        WHERE seg_end > seg_start
+        WINDOW earlier AS (
+          PARTITION BY group_key, day_index
+          ORDER BY seg_start, seg_end
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        )
+      ),
+      day_unions AS (
+        SELECT group_key,
+               day_index,
+               ARRAY[
+                 ${unionColumns.join(",\n                 ")}
+               ]::double precision[] AS unions,
+               COALESCE(SUM(GREATEST(EXTRACT(EPOCH FROM (seg_end - GREATEST(seg_start, COALESCE(reached_all, seg_start)))), 0)), 0)::double precision
+                 AS union_all,
+               COALESCE(SUM(GREATEST(EXTRACT(EPOCH FROM (seg_end - GREATEST(seg_start, COALESCE(reached_paused, seg_start)))), 0)) FILTER (WHERE status_rank >= 0), 0)::double precision
+                 AS union_paused,
+               COALESCE(BOOL_OR(paused_by IN ('${MonitorPausedBy.Incident}', '${MonitorPausedBy.IncidentAndScheduledMaintenance}')), false)
+                 AS paused_by_incident,
+               COALESCE(BOOL_OR(paused_by IN ('${MonitorPausedBy.ScheduledMaintenance}', '${MonitorPausedBy.IncidentAndScheduledMaintenance}')), false)
+                 AS paused_for_maintenance
+        FROM reach
+        GROUP BY group_key, day_index
+      ),
+      ${Service.getDayBucketsCte()}
+      SELECT gk.group_key AS "groupKey",
+             d.bucket_start AS "bucketStart",
+             d.bucket_end AS "bucketEnd",
+             EXTRACT(EPOCH FROM (d.bucket_end - d.bucket_start))::bigint
+               AS "daySeconds",
+             u.unions AS "unions",
+             u.union_all AS "unionWithMonitoringOff",
+             u.union_paused AS "unionWithPaused",
+             u.paused_by_incident AS "pausedByIncident",
+             u.paused_for_maintenance AS "pausedForMaintenance"
+      FROM generate_series(1, $7::int) AS gk(group_key)
+      CROSS JOIN days d
+      LEFT JOIN day_unions u ON u.group_key = gk.group_key
+                            AND u.day_index = d.day_index
+      WHERE d.bucket_end > d.bucket_start
+      ORDER BY gk.group_key, d.bucket_start
+    `;
+  }
+
+  /*
+   * Shape-only step, public so the arithmetic can be tested without a
+   * database. One row per (group, day): the day's unions U(1), U(2), ... -
+   * U(level) the union of the group's periods ranked `level` or above - or
+   * NULL for a day nothing of the group overlapped.
+   *
+   * The time at exactly level k is U(k) - U(k + 1), and the coverage is
+   * U(1). The unions are separate sums of doubles, so two levels covering
+   * the same time can differ in their last bits: a difference below a
+   * microsecond is no time at all, and one below zero is clamped away. Every
+   * group asked for comes back, in the order asked, with a bucket for every
+   * day. The union of every period, monitoring off included, less U(1) is
+   * the bucket's monitoringOffSeconds, held to the same microsecond.
+   */
+  public static toMonitorGroupUptimeDailyAggregate(data: {
+    rows: Array<MonitorGroupDailyUptimeRow>;
+    monitorGroupIds: Array<ObjectID>;
+    rankedMonitorStatusIds: Array<string>;
+    timezone: string;
+  }): MonitorGroupUptimeDailyAggregate {
+    const bucketsByGroup: Array<Map<number, UptimeDayBucket>> =
+      data.monitorGroupIds.map((): Map<number, UptimeDayBucket> => {
+        return new Map<number, UptimeDayBucket>();
+      });
+
+    for (const row of data.rows) {
+      const buckets: Map<number, UptimeDayBucket> | undefined =
+        bucketsByGroup[Number(row.groupKey) - 1];
+
+      if (!buckets) {
+        continue;
+      }
+
+      const bucketStart: Date = new Date(row.bucketStart);
+      const bucketEnd: Date = new Date(row.bucketEnd);
+
+      if (
+        Number.isNaN(bucketStart.getTime()) ||
+        Number.isNaN(bucketEnd.getTime())
+      ) {
+        continue;
+      }
+
+      const unions: Array<number> = Array.isArray(row.unions)
+        ? row.unions.map((value: string | number | null): number => {
+            const seconds: number = Number(value);
+            return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+          })
+        : [];
+
+      const unionAt: (level: number) => number = (level: number): number => {
+        return unions[level - 1] || 0;
+      };
+
+      const bucket: UptimeDayBucket = {
+        bucketStart: bucketStart,
+        bucketEnd: bucketEnd,
+        daySeconds: Number(row.daySeconds) || 0,
+        coveredSeconds: unionAt(1),
+        statusDurations: [],
+      };
+
+      /*
+       * Every monitor that was there had monitoring off: the group was not
+       * checked, so that time is no status, and the day says so.
+       */
+      const unionWithMonitoringOff: number = Number(row.unionWithMonitoringOff);
+      const monitoringOffSeconds: number = Number.isFinite(
+        unionWithMonitoringOff,
+      )
+        ? unionWithMonitoringOff - unionAt(1)
+        : 0;
+
+      if (monitoringOffSeconds >= MINIMUM_GROUP_STATUS_SECONDS) {
+        bucket.monitoringOffSeconds = monitoringOffSeconds;
+
+        /*
+         * Of it, the time at least one monitor was paused - by an incident
+         * declared by hand or by maintenance that set it no status - while
+         * none was checked (#11433), and what paused them, so the day says
+         * "paused" and why. The rest had monitoring turned off.
+         */
+        const unionWithPaused: number = Number(row.unionWithPaused);
+        const pausedSeconds: number = Number.isFinite(unionWithPaused)
+          ? Math.min(unionWithPaused - unionAt(1), monitoringOffSeconds)
+          : 0;
+
+        if (pausedSeconds >= MINIMUM_GROUP_STATUS_SECONDS) {
+          bucket.pausedSeconds = pausedSeconds;
+          bucket.pausedBy =
+            MonitorPausedByUtil.of({
+              isByIncident: row.pausedByIncident === true,
+              isForMaintenance: row.pausedForMaintenance === true,
+            }) || undefined;
+        }
+      }
+
+      for (
+        let level: number = 1;
+        level <= data.rankedMonitorStatusIds.length;
+        level++
+      ) {
+        const seconds: number = unionAt(level) - unionAt(level + 1);
+
+        if (!(seconds >= MINIMUM_GROUP_STATUS_SECONDS)) {
+          continue;
+        }
+
+        bucket.statusDurations.push({
+          monitorStatusId: new ObjectID(
+            data.rankedMonitorStatusIds[level - 1]!,
+          ),
+          seconds: seconds,
+        });
+      }
+
+      buckets.set(bucketStart.getTime(), bucket);
+    }
+
+    return {
+      monitorGroups: data.monitorGroupIds.map(
+        (monitorGroupId: ObjectID, index: number): MonitorGroupUptimeDaily => {
+          return {
+            monitorGroupId: monitorGroupId,
+            buckets: Array.from(bucketsByGroup[index]!.values()).sort(
+              (a: UptimeDayBucket, b: UptimeDayBucket): number => {
+                return a.bucketStart.getTime() - b.bucketStart.getTime();
+              },
+            ),
+          };
+        },
+      ),
+      timezone: data.timezone,
+    };
+  }
+
+  /**
    * How long a SET of monitors was down over [startDate, endDate]: the time
    * at least one of them was in a downtime status, and the time at least one
    * of them was recorded at all, so the caller can take a percentage.
@@ -445,10 +1396,13 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    *
    * WHAT IT COUNTS
    *
-   * The rows, and where each one ends, are exactly getDailyUptimeAggregate's
-   * src CTE: the same inclusive overlap predicate, deleted rows ignored,
-   * everything clipped to [startDate, LEAST(endDate, now())], and an open row
-   * capped at the next row's start, `ORDER BY startsAt, endsAt NULLS LAST`.
+   * The rows, and where each one starts and ends, are exactly
+   * getDailyUptimeAggregate's (getTimelineSourceCtes): the same inclusive
+   * overlap predicate, deleted rows ignored, everything clipped to
+   * [startDate, LEAST(endDate, now())], an open row capped at the next row's
+   * start, `ORDER BY startsAt, endsAt NULLS LAST`, and a monitor's time before
+   * its first check left out (issue #8960), so a monitor nothing has checked
+   * yet neither lifts nor lowers its group's uptime.
    * For a single monitor the two agree exactly, unless two of its own rows
    * overlap (deleting a row from the middle of a timeline used to leave
    * that, see getRollingUptimeTotals): the aggregate counts the overlap
@@ -456,7 +1410,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    *
    * Downtime statuses are picked out AFTER that LEAD, never before it.
    * Filtered first, an open Offline row would run on to the next Offline
-   * row's start, across the Operational rows in between.
+   * row's start, across the Operational rows in between. So are the rows
+   * that mark a monitor's monitoring off, which cover nothing (see
+   * getDailyUptimeAggregate): the group is recorded at an instant when one
+   * of its monitors was checked then.
    *
    * THE MERGE
    *
@@ -501,38 +1458,25 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       };
     }
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const sql: string = `
       WITH params AS (
         SELECT $2::timestamptz AS win_start,
                LEAST($3::timestamptz, now()) AS eff_end
       ),
-      src AS (
-        SELECT t."monitorStatusId" AS status_id,
-               GREATEST(t."startsAt", p.win_start) AS s,
-               LEAST(
-                 COALESCE(
-                   t."endsAt",
-                   LEAD(t."startsAt") OVER (
-                     PARTITION BY t."monitorId"
-                     ORDER BY t."startsAt", t."endsAt" NULLS LAST
-                   ),
-                   p.eff_end
-                 ),
-                 p.eff_end
-               ) AS e
-        FROM "MonitorStatusTimeline" t
-        CROSS JOIN params p
-        WHERE t."monitorId" = ANY($1::uuid[])
-          AND t."deletedAt" IS NULL
-          AND t."startsAt" <= p.eff_end
-          AND (t."endsAt" >= p.win_start OR t."endsAt" IS NULL)
-      ),
+      ${Service.getTimelineSourceCtes({
+        monitorIds: "$1::uuid[]",
+        migrationComplete: migrationComplete,
+      })},
       periods AS (
         SELECT s,
                e,
                status_id = ANY($4::uuid[]) AS is_downtime
         FROM src
         WHERE e > s
+          AND NOT is_off
       ),
       reach AS (
         SELECT s,
@@ -627,7 +1571,12 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    * would in that window's own aggregate call. Seconds are summed as double
    * precision and never rounded. There is no day split: splitting a period
    * into days and adding the days back up gives the same total, and a
-   * rolling window has no day boundaries to report.
+   * rolling window has no day boundaries to report. A row that marks the
+   * monitor's monitoring off is dropped after the LEAD, as the aggregate
+   * drops it, so a window with monitoring off is measured over the rest. And
+   * a period before the monitor's first check is cut to start at it, after
+   * the LEAD, by the aggregate's rule (getFirstCheckCutSql, issue #8960), so
+   * a window nothing had checked the monitor in reads "No data".
    *
    * On an exact startsAt tie a closed row sorts before an open one. The
    * aggregate leaves ties in whatever order the plan produces; putting the
@@ -678,6 +1627,9 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       return [];
     }
 
+    const migrationComplete: boolean =
+      await this.isFirstMeasuredAtUptimeHistoryMigrationComplete();
+
     const sql: string = `
       WITH params AS (
         SELECT LEAST($2::timestamptz, now()) AS eff_end
@@ -703,8 +1655,13 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
                ) AS starts_from
         FROM widest wd
       ),
+      ${Service.getMeasuredFromCte({
+        monitorIds: "ARRAY[$1::uuid]",
+        migrationComplete: migrationComplete,
+      })},
       src_rows AS (
         SELECT t."monitorStatusId" AS status_id,
+               t."isMonitoringOff" IS TRUE AS is_off,
                t."startsAt" AS starts_at,
                t."endsAt" AS ends_at
         FROM "MonitorStatusTimeline" t
@@ -717,6 +1674,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
           AND (t."endsAt" >= wd.win_start OR t."endsAt" IS NULL)
         UNION ALL
         SELECT t."monitorStatusId" AS status_id,
+               t."isMonitoringOff" IS TRUE AS is_off,
                t."startsAt" AS starts_at,
                t."endsAt" AS ends_at
         FROM "MonitorStatusTimeline" t
@@ -730,7 +1688,17 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       src AS (
         SELECT w.window_no,
                r.status_id,
-               GREATEST(r.starts_at, w.win_start) AS s,
+               r.is_off,
+               GREATEST(
+                 r.starts_at,
+                 w.win_start,
+                 ${Service.getFirstCheckCutSql({
+                   startsAt: "r.starts_at",
+                   isMonitoringOff: "r.is_off",
+                   monitorStatusId: "r.status_id",
+                   measuredFrom: "mf.measured_from",
+                 })}
+               ) AS s,
                LEAST(
                  COALESCE(
                    r.ends_at,
@@ -745,6 +1713,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         FROM src_rows r
         CROSS JOIN windows w
         CROSS JOIN params p
+        LEFT JOIN measured mf ON true
         WHERE r.ends_at >= w.win_start OR r.ends_at IS NULL
       ),
       agg AS (
@@ -753,6 +1722,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
                SUM(EXTRACT(EPOCH FROM (e - s)))::double precision AS seconds
         FROM src
         WHERE e > s
+          AND NOT is_off
         GROUP BY window_no, status_id
       )
       SELECT w.window_key AS "windowKey",
@@ -1009,9 +1979,26 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
   public override async create(
     createBy: CreateBy<MonitorStatusTimeline>,
   ): Promise<MonitorStatusTimeline> {
-    const createdItem: MonitorStatusTimeline = await super.create(createBy);
+    let createdItem: MonitorStatusTimeline;
+
+    try {
+      createdItem = await super.create(createBy);
+    } catch (error) {
+      Service.forgetMonitoringSwitchRow(createBy);
+      throw error;
+    }
+
+    Service.forgetMonitoringSwitchRow(createBy);
 
     if (createBy.props.ignoreHooks) {
+      return createdItem;
+    }
+
+    /*
+     * Only the monitoring switch changed, not the status: no device to
+     * stamp, no status change for the feed (monitoringSwitchCreates).
+     */
+    if (monitoringSwitchCreates.has(createBy)) {
       return createdItem;
     }
 
@@ -1041,11 +2028,219 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     return createdItem;
   }
 
+  /*
+   * Marks on the monitor's status timeline that its monitoring was turned
+   * off, or back on (issue #6480): a status event starts now with the status
+   * the monitor holds, and isMonitoringOff saying which. Uptime, status page
+   * bars, SLOs and monitor group graphs leave out the time from a status
+   * event that marks it off to the next one that does not. Nothing checks
+   * the monitor in between, so its status is only what the last check saw.
+   *
+   * MonitorService calls this once an update has turned the switch, before
+   * anything the switch leads to - the incidents turning it off resolves -
+   * writes a status change of its own. Nothing is written when the latest
+   * status event already says what the switch says, nor for a monitor with
+   * no status yet: its first status event takes the switch as it is
+   * (buildOnCreate). Returns the status event written, or null.
+   *
+   * An incident declared by hand marks time the same way (issue #11141):
+   * one that pauses the monitor and puts no status on it leaves its status
+   * as the last check saw it, so that time is left out as well, until the
+   * pause ends or something puts a status on the monitor
+   * (MonitorIncidentPause). It passes the row's `rootCause`, and the row is
+   * marked as `isMonitoringOff` says, whatever the monitor's own switch -
+   * which is not turned - says.
+   */
+  @CaptureSpan()
+  public async recordMonitoringSwitch(data: {
+    monitorId: ObjectID;
+    isMonitoringOff: boolean;
+    // Who turned the switch, when a person did: named in the root cause.
+    switchedByUserId?: ObjectID | null | undefined;
+    /*
+     * Why the time is left out from here, or counted again, when an
+     * incident declared by hand says so rather than the monitor's switch:
+     * the row is then marked as isMonitoringOff says.
+     */
+    rootCause?: string | undefined;
+    /*
+     * What paused the monitor, for a mark that leaves its time out because
+     * of a pause (MonitorStatusTimeline.pausedBy, #11433). Time left out
+     * already is marked again when this changes - an event joins the
+     * incident pausing the monitor, say - so the day bars say why.
+     */
+    pausedBy?: MonitorPausedBy | null | undefined;
+  }): Promise<MonitorStatusTimeline | null> {
+    const latest: MonitorStatusTimeline | null = await this.findOneBy({
+      query: {
+        monitorId: data.monitorId,
+      },
+      sort: {
+        startsAt: SortOrder.Descending,
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        monitorStatusId: true,
+        isMonitoringOff: true,
+        pausedBy: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!latest || !latest.projectId || !latest.monitorStatusId) {
+      return null;
+    }
+
+    const pausedBy: MonitorPausedBy | null =
+      data.isMonitoringOff && data.rootCause
+        ? MonitorPausedByUtil.fromValue(data.pausedBy)
+        : null;
+
+    if (
+      (latest.isMonitoringOff === true) === data.isMonitoringOff &&
+      (!data.isMonitoringOff ||
+        !data.rootCause ||
+        MonitorPausedByUtil.fromValue(latest.pausedBy) === pausedBy)
+    ) {
+      return null;
+    }
+
+    const switchedBy: MarkdownText = data.switchedByUserId
+      ? await UserService.getUserMarkdownString({
+          userId: data.switchedByUserId,
+          projectId: latest.projectId,
+        })
+      : FeedMarkdown.empty();
+
+    const statusEvent: MonitorStatusTimeline = new MonitorStatusTimeline();
+    statusEvent.projectId = latest.projectId;
+    statusEvent.monitorId = data.monitorId;
+    statusEvent.monitorStatusId = latest.monitorStatusId;
+    statusEvent.startsAt = OneUptimeDate.getCurrentDate();
+    // The status did not change: nobody is told it did.
+    statusEvent.isOwnerNotified = true;
+    statusEvent.rootCause =
+      data.rootCause ||
+      Service.getMonitoringSwitchRootCause({
+        isMonitoringOff: data.isMonitoringOff,
+        switchedBy: switchedBy,
+      });
+
+    if (data.switchedByUserId) {
+      statusEvent.createdByUserId = data.switchedByUserId;
+    }
+
+    const createBy: CreateBy<MonitorStatusTimeline> = {
+      data: statusEvent,
+      props: {
+        isRoot: true,
+      },
+    };
+
+    // Marked as the incident says, not as the monitor's switch does.
+    if (data.rootCause) {
+      monitoringOffSetByCreate.set(createBy, data.isMonitoringOff);
+      pausedBySetByCreate.set(createBy, pausedBy);
+    }
+
+    try {
+      return await this.create(createBy);
+    } catch (error) {
+      /*
+       * Another write marked the switch first, under the monitor's lock:
+       * the latest status event says what this one would.
+       */
+      if (
+        error instanceof BadDataException &&
+        error.message === MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE
+      ) {
+        return null;
+      }
+
+      throw error;
+    }
+  }
+
+  /*
+   * Once a create is over, however it ended, its workflow trigger has run
+   * or will not: the id of the row that marks the switch is forgotten, so a
+   * later On Create for it is not held back (monitoringSwitchCreates).
+   */
+  private static forgetMonitoringSwitchRow(
+    createBy: CreateBy<MonitorStatusTimeline>,
+  ): void {
+    const switchRowId: string | undefined =
+      monitoringSwitchRowIdByCreate.get(createBy);
+
+    if (switchRowId) {
+      monitoringSwitchRowIds.delete(switchRowId);
+    }
+  }
+
+  /*
+   * Why the status event that marks the switch starts, on the monitor's
+   * Status Timeline: Markdown, with the person's name placed as text.
+   */
+  public static getMonitoringSwitchRootCause(data: {
+    isMonitoringOff: boolean;
+    switchedBy: MarkdownText;
+  }): string {
+    if (data.isMonitoringOff) {
+      const turnedOff: MarkdownText = data.switchedBy.isEmpty()
+        ? mdText`Monitoring is off.`
+        : mdText`${data.switchedBy} turned off monitoring.`;
+
+      return mdText`${turnedOff} Nothing checks the monitor until it is turned back on, so its status stays at the last one recorded, and uptime, status pages and SLOs leave this time out.`.toString();
+    }
+
+    const turnedOn: MarkdownText = data.switchedBy.isEmpty()
+      ? mdText`Monitoring was turned back on.`
+      : mdText`${data.switchedBy} turned monitoring back on.`;
+
+    return mdText`${turnedOn} Uptime, status pages and SLOs count the monitor's time again from here.`.toString();
+  }
+
+  /*
+   * A status event that only marks monitoring turned off or on starts no
+   * workflow: no status changed (monitoringSwitchCreates). Every other
+   * status event's On Create, and every update and delete, as before.
+   */
+  @CaptureSpan()
+  public override async onTriggerWorkflow(
+    id: ObjectID,
+    projectId: ObjectID,
+    triggerType: DatabaseTriggerType,
+    miscData?: JSONObject | undefined,
+  ): Promise<void> {
+    if (
+      triggerType === "on-create" &&
+      monitoringSwitchRowIds.has(id.toString())
+    ) {
+      return;
+    }
+
+    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<MonitorStatusTimeline>,
   ): Promise<OnCreate<MonitorStatusTimeline>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * The check that caused the change, without a Synthetic monitor's
+     * screenshots: the log is read as JSON text, and they are megabytes a
+     * row. The monitor's own logs keep them. See StateChangeLogScreenshots.
+     */
+    if (createBy.data.statusChangeLog) {
+      createBy.data.statusChangeLog = StateChangeLogScreenshots.leaveOut(
+        createBy.data.statusChangeLog,
+      );
+    }
 
     /*
      * The monitor under either of its names (the two must agree, whoever
@@ -1232,6 +2427,8 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         monitorStatusId: true,
         startsAt: true,
         endsAt: true,
+        isMonitoringOff: true,
+        pausedBy: true,
       },
     });
 
@@ -1242,33 +2439,6 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     if (!stateBeforeThis) {
       // since this is the first status, do not notify the owner.
       createBy.data.isOwnerNotified = true;
-    }
-
-    /*
-     * check if this new state and the previous state are same.
-     * if yes, then throw bad data exception.
-     */
-
-    if (stateBeforeThis && stateBeforeThis.monitorStatusId && monitorStatusId) {
-      if (
-        stateBeforeThis.monitorStatusId.toString() ===
-        monitorStatusId.toString()
-      ) {
-        /*
-         * Logged above debug on purpose. This is the exact point at which an
-         * orphaned (endsAt = NULL) row would have been created had the mutex
-         * fallen through unlocked, so it is the signal to alert on: a sustained
-         * rate here means two writers are racing for the same monitor.
-         */
-        logger.warn(
-          `MonitorStatusTimeline: rejecting duplicate status ${monitorStatusId.toString()} for monitor ${monitorId.toString()}. The preceding status starting at ${stateBeforeThis.startsAt?.toString()} is already this status.`,
-          logAttributes,
-        );
-
-        throw new BadDataException(
-          MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
-        );
-      }
     }
 
     const stateAfterThis: MonitorStatusTimeline | null = await this.findOneBy({
@@ -1286,8 +2456,92 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         monitorStatusId: true,
         startsAt: true,
         endsAt: true,
+        isMonitoringOff: true,
+        pausedBy: true,
       },
     });
+
+    /*
+     * Whether the monitor's monitoring is off for the time this row covers:
+     * as an incident declared by hand marked it, for the row that marks it
+     * (recordMonitoringSwitch's rootCause), when nothing comes after the row.
+     */
+    const isMonitoringOffSetByCreate: boolean | undefined =
+      monitoringOffSetByCreate.get(createBy);
+
+    const isMonitoringOff: boolean =
+      isMonitoringOffSetByCreate !== undefined && !stateAfterThis
+        ? isMonitoringOffSetByCreate
+        : await this.isMonitoringOffForNewRow({
+            monitorId: monitorId,
+            stateBeforeThis: stateBeforeThis,
+            stateAfterThis: stateAfterThis,
+          });
+
+    createBy.data.isMonitoringOff = isMonitoringOff;
+
+    /*
+     * What paused the monitor for that time, when a pause rather than its
+     * switch leaves the time out (#11433): as the mark says, for the row
+     * that marks it; a row written into the timeline's past takes it with
+     * the switch it takes, from the row before it (or the first row after).
+     * Time with monitoring turned off, and time that counts, has none.
+     */
+    const pausedBy: MonitorPausedBy | null = !isMonitoringOff
+      ? null
+      : isMonitoringOffSetByCreate !== undefined && !stateAfterThis
+        ? pausedBySetByCreate.get(createBy) || null
+        : stateAfterThis
+          ? MonitorPausedByUtil.fromValue(
+              (stateBeforeThis || stateAfterThis).pausedBy,
+            )
+          : null;
+
+    // Null, not left out: a value a caller sent is never kept (OneUptime decides it).
+    createBy.data.pausedBy = pausedBy || (null as unknown as MonitorPausedBy);
+
+    /*
+     * check if this new state and the previous state are same.
+     * if yes, then throw bad data exception.
+     *
+     * The same status is a change of its own when the monitoring switch
+     * differs: the row then marks monitoring turned off or back on
+     * (recordMonitoringSwitch). Nobody is told of it as a status change
+     * (monitoringSwitchCreates).
+     */
+
+    if (stateBeforeThis && stateBeforeThis.monitorStatusId && monitorStatusId) {
+      const isSameStatus: boolean =
+        stateBeforeThis.monitorStatusId.toString() ===
+        monitorStatusId.toString();
+
+      if (
+        isSameStatus &&
+        (stateBeforeThis.isMonitoringOff === true) === isMonitoringOff &&
+        MonitorPausedByUtil.fromValue(stateBeforeThis.pausedBy) === pausedBy
+      ) {
+        /*
+         * Logged above debug on purpose. This is the exact point at which an
+         * orphaned (endsAt = NULL) row would have been created had the mutex
+         * fallen through unlocked, so it is the signal to alert on: a sustained
+         * rate here means two writers are racing for the same monitor.
+         */
+        logger.warn(
+          `MonitorStatusTimeline: rejecting duplicate status ${monitorStatusId.toString()} for monitor ${monitorId.toString()}. The preceding status starting at ${stateBeforeThis.startsAt?.toString()} is already this status.`,
+          logAttributes,
+        );
+
+        throw new BadDataException(
+          MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
+        );
+      }
+
+      // The same status, the switch turned: the row marks only that.
+      if (isSameStatus) {
+        monitoringSwitchCreates.add(createBy);
+        createBy.data.isOwnerNotified = true;
+      }
+    }
 
     // compute ends at. It's the start of the next status.
     if (stateAfterThis && stateAfterThis.startsAt) {
@@ -1301,7 +2555,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
 
     if (stateAfterThis && stateAfterThis.monitorStatusId && monitorStatusId) {
       if (
-        stateAfterThis.monitorStatusId.toString() === monitorStatusId.toString()
+        stateAfterThis.monitorStatusId.toString() ===
+          monitorStatusId.toString() &&
+        (stateAfterThis.isMonitoringOff === true) === isMonitoringOff &&
+        MonitorPausedByUtil.fromValue(stateAfterThis.pausedBy) === pausedBy
       ) {
         throw new BadDataException(
           "Monitor Status cannot be same as next status.",
@@ -1319,6 +2576,42 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         statusTimelineAfterThisStatus: stateAfterThis || null,
       },
     };
+  }
+
+  /*
+   * Whether the monitor's monitoring is off for the time a new row covers
+   * (MonitorStatusTimeline.isMonitoringOff), decided by OneUptime whoever
+   * writes the row:
+   *
+   *   - A row with a row after it is written into the timeline's past, over
+   *     time the row before it covered: it takes that row's switch, since
+   *     turning the switch starts a row of its own (recordMonitoringSwitch).
+   *     Before the monitor's first row, the first row's.
+   *   - A row with none after it starts the monitor's current status: it
+   *     takes the monitor's switch as it is now. A status change while
+   *     monitoring is off - an incident resolved by hand, a manual monitor's
+   *     status set - is not checked either.
+   */
+  private async isMonitoringOffForNewRow(data: {
+    monitorId: ObjectID;
+    stateBeforeThis: MonitorStatusTimeline | null;
+    stateAfterThis: MonitorStatusTimeline | null;
+  }): Promise<boolean> {
+    if (data.stateAfterThis) {
+      return (
+        (data.stateBeforeThis || data.stateAfterThis).isMonitoringOff === true
+      );
+    }
+
+    const monitor: Monitor | null = await MonitorService.findOneById({
+      id: data.monitorId,
+      select: MONITORING_OFF_SELECT,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return MonitoringOff.isOff(monitor);
   }
 
   /*
@@ -1497,6 +2790,19 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
        * and the bridge can be slow. create() runs it via bridgeIfCurrent
        * right after the mutex is released.
        */
+    }
+
+    /*
+     * A row that only marks the monitoring switch: its On Create workflows
+     * are not started (onTriggerWorkflow), which DatabaseService asks for
+     * once this hook returns.
+     */
+    if (monitoringSwitchCreates.has(onCreate.createBy) && createdItem.id) {
+      monitoringSwitchRowIdByCreate.set(
+        onCreate.createBy,
+        createdItem.id.toString(),
+      );
+      monitoringSwitchRowIds.add(createdItem.id.toString());
     }
 
     // The predecessor is closed and the monitor's status written.

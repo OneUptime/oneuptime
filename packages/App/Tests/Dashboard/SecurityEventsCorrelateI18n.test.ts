@@ -76,9 +76,9 @@ const STRINGS: Array<string> = [
   "Search limit reached",
   "In the selected window",
   "Event classes",
-  "critical or high",
+  "{{count}} critical or high",
   "Co-occurring observables",
-  "less frequent not shown",
+  "{{count}} less frequent not shown",
   "All shown",
   "Highest severity",
   "Found in",
@@ -90,8 +90,12 @@ const STRINGS: Array<string> = [
   "Worst severity:",
   "No severity",
   "Numbers are event counts; thicker lines mean more shared events. Hold Ctrl and scroll, or pinch, to zoom.",
-  "less frequent observables not drawn",
-  "less frequent observables not shown",
+  "{{count}} less frequent observables not drawn",
+  // A count and its noun as one sentence (#8290).
+  "{{count}} less frequent observables not shown",
+  "{{count}} matching events",
+  "{{count}} matching events.",
+  "Searched {{start}} to {{end}}",
   "No co-occurring observables in these events.",
   "Select a node or a row to see its details.",
   "Class filters apply only when matching all conditions.",
@@ -109,9 +113,10 @@ const STRINGS: Array<string> = [
   "Seen in",
   "Match all",
   "Match any",
-  "conditions",
-  "event",
-  "events",
+  "{{count}} conditions",
+  "{{count}} events",
+  "{{from}} – {{to}}: {{count}} events",
+  "Remove condition {{number}}",
   "No security events yet",
   "Read the setup guide",
   "Connect a security product",
@@ -179,8 +184,8 @@ describe("Security Events Correlate translations", () => {
     expect(missing).toEqual([]);
   });
 
-  test("all 17 Dashboard locales are covered", () => {
-    expect(localeFiles).toHaveLength(17);
+  test("all 18 Dashboard locales are covered", () => {
+    expect(localeFiles).toHaveLength(18);
     expect(localeFiles).toContain("en.json");
   });
 

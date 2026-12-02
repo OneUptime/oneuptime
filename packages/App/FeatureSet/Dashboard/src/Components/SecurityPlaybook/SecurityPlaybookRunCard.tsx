@@ -46,6 +46,7 @@ import React, {
   useId,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   run: SecurityPlaybookRun;
@@ -234,14 +235,24 @@ const SecurityPlaybookRunCard: FunctionComponent<ComponentProps> = (
                           summary.stoppedAt.title,
                       },
                     )
-                  : translator.translatePlural(
-                      {
-                        one: "{{done}} of {{count}} step done",
-                        other: "{{done}} of {{count}} steps done",
-                      },
-                      summary.total,
-                      { done: translator.formatNumber(summary.done) },
-                    )}
+                  : summary.endedAt
+                    ? translator.translateTemplate(
+                        "Ended at step {{number}} of {{count}}, as the playbook says",
+                        {
+                          number: translator.formatNumber(
+                            summary.endedAt.index + 1,
+                          ),
+                          count: translator.formatNumber(summary.total),
+                        },
+                      )
+                    : translator.translatePlural(
+                        {
+                          one: "{{done}} of {{count}} step done",
+                          other: "{{done}} of {{count}} steps done",
+                        },
+                        summary.total,
+                        { done: translator.formatNumber(summary.done) },
+                      )}
               </span>
               <button
                 type="button"
@@ -284,7 +295,8 @@ const SecurityPlaybookRunCard: FunctionComponent<ComponentProps> = (
             <Button
               title="Approve"
               icon={IconProp.Check}
-              buttonStyle={ButtonStyleType.SUCCESS}
+              // What the waiting run asks for: the card's one main action.
+              buttonStyle={ButtonStyleType.PRIMARY}
               buttonSize={ButtonSize.Small}
               disabled={Boolean(approveDisabledReason) || isWorking}
               tooltip={approveDisabledReason}
@@ -323,6 +335,16 @@ const SecurityPlaybookRunCard: FunctionComponent<ComponentProps> = (
                 "This run is waiting for someone to approve its next step before it does anything.",
               )}
             </p>
+          ) : run.status === SecurityPlaybookRunStatus.WaitingForOneUptimeAi ? (
+            // Its Page On-Call step waits while OneUptime AI responds first (#10353).
+            <p
+              className="mb-3 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-800"
+              data-testid="security-playbook-run-waiting-for-ai"
+            >
+              {translator.translateText(
+                "This run waits to page on-call while OneUptime AI responds first. It pages if people are alerted, and skips the page if nobody has to be.",
+              )}
+            </p>
           ) : (
             <></>
           )}
@@ -352,11 +374,19 @@ const SecurityPlaybookRunCard: FunctionComponent<ComponentProps> = (
           ) : (
             <></>
           )}
-          {error ? <p className="mt-3 text-sm text-red-700">{error}</p> : <></>}
+          {error ? (
+            <p className="mt-3 text-sm text-red-700">
+              <ErrorInSentence message={error} showWhereToLook={true} />
+            </p>
+          ) : (
+            <></>
+          )}
         </div>
       ) : error ? (
         // A decision or a cancel that failed says so, steps shown or not.
-        <p className="px-4 pb-3 text-sm text-red-700">{error}</p>
+        <p className="px-4 pb-3 text-sm text-red-700">
+          <ErrorInSentence message={error} showWhereToLook={true} />
+        </p>
       ) : (
         <></>
       )}

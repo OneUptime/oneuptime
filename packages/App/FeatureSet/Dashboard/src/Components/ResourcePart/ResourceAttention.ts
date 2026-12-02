@@ -39,6 +39,59 @@ export interface ResourceAttentionText {
   plural?: { one: string; count: number } | undefined;
 }
 
+/*
+ * A fact about the part that a list of what failed shows under its name -
+ * its namespace, its owner, the node it ran on - so the reader knows which
+ * one it is without opening it. The value is the resource's own and reads
+ * as written; the fact links to the value's own page where it has one (the
+ * Deployment a pod belongs to).
+ */
+export interface ResourceAttentionFact {
+  key: string;
+  // What the fact is, in English, looked up where it is drawn: "Namespace".
+  label: string;
+  // Its value, as the resource writes it: never translated.
+  value: string;
+  /*
+   * A kind before the value, as the product writes it in every language -
+   * "Deployment" in "Deployment checkout".
+   */
+  valueKind?: string | undefined;
+  // The value is a count, written in the reader's digits ("۱۴").
+  isCount?: boolean | undefined;
+  route?: Route | undefined;
+}
+
+/*
+ * Something the resource itself reported about the part lately - a
+ * Kubernetes warning Event: "BackOff", "Back-off restarting failed
+ * container", 12 times, the last 2 minutes ago - in its own words.
+ */
+export interface ResourceAttentionEvent {
+  key: string;
+  reason: string;
+  message: string;
+  // How many times it happened; 1 or less draws no count.
+  count: number;
+  lastSeenAt?: Date | undefined;
+}
+
+/*
+ * When what is wrong began, and the sentence that says it: an English
+ * template with {{time}} ("Failing since {{time}}", "Failed {{time}}"),
+ * looked up where it is drawn, the time relative ("2 hours ago").
+ */
+export interface ResourceAttentionSince {
+  at: Date;
+  template: string;
+  /*
+   * The resource's own values the template names besides {{time}} - who
+   * stopped a guest, in "Stopped by {{user}} {{time}}" - as it writes them:
+   * never translated, each set apart from the words around it.
+   */
+  values?: Record<string, string> | undefined;
+}
+
 export interface ResourceAttentionItem {
   // Unique within the list, stable across reloads (a test id reads it).
   key: string;
@@ -58,6 +111,13 @@ export interface ResourceAttentionItem {
   severity: ResourceAttentionSeverity;
   reasons: Array<ResourceAttentionText>;
   /*
+   * Why, as whole sentences already in the reader's words - what a
+   * monitor's criteria found ("Response Status Code was 503, at or above
+   * the 500 threshold.") - drawn under its name, before its facts. A
+   * reason too long for a chip; never looked up again.
+   */
+  explanation?: string | undefined;
+  /*
    * What the resource itself says about it, as it wrote it - the
    * scheduler's "0/3 nodes are available: 3 Insufficient memory." - drawn
    * under the reasons, two lines at most. Never translated.
@@ -70,6 +130,25 @@ export interface ResourceAttentionItem {
   lastReportAt?: Date | undefined;
   // The part's own page.
   route?: Route | undefined;
+  /*
+   * What a list of what failed says about each part besides why - which
+   * one it is, since when, what the resource reported lately. The Needs
+   * attention card leaves them out; a dialog that answers "what failed?"
+   * (ResourceAttentionDialog) draws them.
+   */
+  facts?: Array<ResourceAttentionFact> | undefined;
+  since?: ResourceAttentionSince | undefined;
+  events?: Array<ResourceAttentionEvent> | undefined;
+}
+
+/*
+ * The item that is the part whose page this is, and how its row names it
+ * (English, looked up in the reader's language): "This node". Its hero
+ * above already names it, and a step to its page would go nowhere.
+ */
+export interface ResourceAttentionCurrent {
+  key: string;
+  label: string;
 }
 
 export interface ResourceAttentionCounts {
@@ -146,6 +225,24 @@ export function getResourceAttentionHealth(
     return "Degraded";
   }
   return "Healthy";
+}
+
+/*
+ * The tone of a count of these parts, as its pill draws it: red when any
+ * of them is broken, amber when they only need a look. Every count that
+ * opens what failed reads it here, so a hero's chips, a tile's pill and a
+ * card's figure agree.
+ */
+export function getResourceAttentionTone(
+  items: Array<Pick<ResourceAttentionItem, "severity">>,
+): "danger" | "warning" {
+  return items.some(
+    (item: Pick<ResourceAttentionItem, "severity">): boolean => {
+      return item.severity === ResourceAttentionSeverity.Critical;
+    },
+  )
+    ? "danger"
+    : "warning";
 }
 
 /*

@@ -3,6 +3,7 @@ import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import OneUptimeDate from "../../../../Types/Date";
 import { getSeverityColor } from "./severityColors";
+import { getReaderNumberLocale } from "../../../../Types/DateLanguage";
 
 export interface TooltipEntry {
   severity: string;
@@ -85,7 +86,7 @@ const HistogramTooltip: FunctionComponent<HistogramTooltipProps> = (
 
   return (
     <div className="rounded-md border border-gray-200 bg-white px-3 py-2 shadow-md">
-      <p className="mb-1.5 border-b border-gray-100 pb-1.5 font-mono text-[11px] font-medium text-gray-500">
+      <p className="mb-1.5 border-b border-gray-100 pb-1.5 font-mono text-xs font-medium text-gray-500">
         {formatTooltipTime(props.label)}
       </p>
       <div className="space-y-0.5">
@@ -106,7 +107,7 @@ const HistogramTooltip: FunctionComponent<HistogramTooltipProps> = (
                 <span className="text-xs text-gray-600">{colorLabel}</span>
               </div>
               <span className="font-mono text-xs font-semibold tabular-nums text-gray-800">
-                {entry.count.toLocaleString()}
+                {entry.count.toLocaleString(getReaderNumberLocale())}
               </span>
             </div>
           );
@@ -118,7 +119,7 @@ const HistogramTooltip: FunctionComponent<HistogramTooltipProps> = (
             {translator.translateText("Total")}
           </span>
           <span className="font-mono text-xs font-semibold tabular-nums text-gray-800">
-            {total.toLocaleString()}
+            {total.toLocaleString(getReaderNumberLocale())}
           </span>
         </div>
       )}

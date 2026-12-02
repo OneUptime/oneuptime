@@ -1,4 +1,13 @@
 import ObjectID from "../ObjectID";
+import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  translatableTerm,
+  TranslatableTerm,
+  translationKey,
+  Translator,
+} from "../Translator";
 
 /*
  * A PAGE A PERSON ASKED FOR.
@@ -31,10 +40,41 @@ import ObjectID from "../ObjectID";
  * who paged wrote, where the notification has room for it (OnCallPersonPageNotice).
  * WhatsApp's words are a template Meta approved, and stay as they are.
  *
+ * AN ON-CALL POLICY A PERSON STARTED BY HAND (OnCallPolicyStartedByHand) IS
+ * ASKED FOR TOO, AND SAYS SO THE SAME WAY. Execute On-Call Policy in the
+ * Dashboard, Slack, Microsoft Teams or Mattermost, or a page that names a
+ * policy, is mostly started on a record somebody is on already, and its
+ * notifications told the people its levels page that "a new incident has
+ * been created", at every level and every repeat, from nobody
+ * (https://github.com/OneUptime/oneuptime/issues/7838). Its notice names the
+ * policy (policyName) and the level that pages this person (policyLevel),
+ * and every sentence below words it for a policy: "Alice Kim started
+ * Database escalation", "You're getting this because you're on level 2 of
+ * Database escalation." - never "paged you by name", which the policy's
+ * level did, not the person. The message a page that names a policy carries
+ * (pageMessage) is said in every channel, as a person's page's is.
+ *
  * This file holds the rule and its words, for the server (the workers that
  * end runs, the notifications, the runs' chat messages) and for the docs
  * tests. It imports nothing that needs a server or React.
+ *
+ * The words a person's page sends the people it pages are written in each
+ * one's language (Types/UserLanguage): each function that writes one takes
+ * the translator of their language, and writes English - exactly as it
+ * always has - without one. So do a call's, which a voice of that language
+ * speaks where the call has one (Utils/Call/OnCallPageCall, #11066).
  */
+
+// The translator of what nobody asked to read in another language: English.
+let englishTranslator: Translator | null = null;
+
+const getEnglishTranslator: () => Translator = (): Translator => {
+  if (!englishTranslator) {
+    englishTranslator = createTranslator(undefined, DEFAULT_LANGUAGE);
+  }
+
+  return englishTranslator;
+};
 
 // A run, read with what tells a person's page apart.
 export interface OnCallPersonPageRun {
@@ -106,6 +146,17 @@ export interface OnCallPersonPageNotice {
   scheduleName?: string | undefined;
   // What the person who paged wrote. Empty for none.
   message?: string | undefined;
+  /*
+   * For an on-call policy a person started by hand (OnCallPolicyStartedByHand):
+   * the policy's name. Every sentence then says they started the policy,
+   * not that they paged somebody. None for a person's page.
+   */
+  policyName?: string | undefined;
+  /*
+   * The level of that policy that pages this person: 1 for its first. None
+   * when it is not known: the sentences then name the policy only.
+   */
+  policyLevel?: number | undefined;
 }
 
 // The name of who paged, never empty.
@@ -114,35 +165,88 @@ function pager(notice: OnCallPersonPageNotice): string {
 }
 
 /*
- * Who was paged, as the person who paged named them - the team first, then
- * the person reading it is one of its members: "you", "Team Platform",
- * "whoever is on call in Primary".
+ * Whether a notice is of an on-call policy a person started by hand
+ * (OnCallPolicyStartedByHand): it names the policy.
  */
-function paged(notice: OnCallPersonPageNotice): string {
-  const teamName: string = (notice.teamName || "").trim();
+export function isOnCallPolicyStartedByHandNotice(
+  notice: OnCallPersonPageNotice | null | undefined,
+): boolean {
+  return Boolean(notice && (notice.policyName || "").trim());
+}
 
-  if (teamName) {
-    return teamName;
-  }
+// The policy a notice names, as written. Empty for a person's page.
+function startedPolicy(notice: OnCallPersonPageNotice): string {
+  return (notice.policyName || "").trim();
+}
 
-  const scheduleName: string = (notice.scheduleName || "").trim();
+// The level a notice names, as a whole number from 1. Null for none.
+function startedLevel(notice: OnCallPersonPageNotice): number | null {
+  const level: number = Number(notice.policyLevel);
 
-  if (scheduleName) {
-    return `whoever is on call in ${scheduleName}`;
-  }
+  return Number.isInteger(level) && level >= 1 ? level : null;
+}
 
-  return "you";
+/*
+ * The name of who paged as a sentence's value: their name as written, or
+ * "Someone" in the sentence's language. An observer's page words its own
+ * sentences around it (OnCallObserverPage).
+ */
+export function getOnCallPersonPagePager(
+  notice: OnCallPersonPageNotice,
+): string | TranslatableTerm {
+  const name: string = notice.pagedByName.trim();
+
+  return name || translatableTerm(translationKey("Someone"));
 }
 
 /*
  * The page's first words, where a page OneUptime starts says "New incident
  * assigned to you": "Alice Kim paged you", "Alice Kim paged Platform",
- * "Alice Kim paged whoever is on call in Primary".
+ * "Alice Kim paged whoever is on call in Primary" - who was paged as the
+ * person who paged named them: the team first, then the person reading it
+ * is one of its members.
  */
 export function getOnCallPersonPageLead(
   notice: OnCallPersonPageNotice,
+  translator: Translator = getEnglishTranslator(),
 ): string {
-  return `${pager(notice)} paged ${paged(notice)}`;
+  const policyName: string = startedPolicy(notice);
+
+  /*
+   * A policy started by hand: "Alice Kim started Database escalation" -
+   * whom it pages is the policy's, said by the why line.
+   */
+  if (policyName) {
+    return translator.translateTemplate("{{pager}} started {{policy}}", {
+      pager: getOnCallPersonPagePager(notice),
+      policy: policyName,
+    });
+  }
+
+  const teamName: string = (notice.teamName || "").trim();
+
+  if (teamName) {
+    return translator.translateTemplate("{{pager}} paged {{team}}", {
+      pager: getOnCallPersonPagePager(notice),
+      team: teamName,
+    });
+  }
+
+  const scheduleName: string = (notice.scheduleName || "").trim();
+
+  if (scheduleName) {
+    return translator.translateTemplate(
+      "{{pager}} paged whoever is on call in {{schedule}}",
+      {
+        pager: getOnCallPersonPagePager(notice),
+        schedule: scheduleName,
+      },
+    );
+  }
+
+  return translator.translateTemplate("{{pager}} paged you", {
+    pager: getOnCallPersonPagePager(notice),
+  });
 }
 
 /*
@@ -153,20 +257,93 @@ export function getOnCallPersonPageLead(
  */
 export function getOnCallPersonPageWhyLine(
   notice: OnCallPersonPageNotice,
+  translator: Translator = getEnglishTranslator(),
 ): string {
+  if (startedPolicy(notice)) {
+    return getPolicyStartedByHandWhyLine(notice, translator);
+  }
+
   const teamName: string = (notice.teamName || "").trim();
 
   if (teamName) {
-    return `You're getting this because you're a member of ${teamName}.`;
+    return translator.translateTemplate(
+      "You're getting this because you're a member of {{team}}.",
+      { team: teamName },
+    );
   }
 
   const scheduleName: string = (notice.scheduleName || "").trim();
 
   if (scheduleName) {
-    return `You're getting this because you're on call in ${scheduleName}.`;
+    return translator.translateTemplate(
+      "You're getting this because you're on call in {{schedule}}.",
+      { schedule: scheduleName },
+    );
   }
 
-  return `You're getting this because ${pager(notice)} paged you by name.`;
+  return translator.translateTemplate(
+    "You're getting this because {{pager}} paged you by name.",
+    { pager: getOnCallPersonPagePager(notice) },
+  );
+}
+
+/*
+ * Why the person reading it was paged by a policy a person started by hand:
+ * the policy's level - through a team, a schedule, or naming them - where a
+ * person's page says "... because Alice Kim paged you by name.":
+ * "You're getting this because you're a member of Platform, on level 2 of
+ * Database escalation.", "... because you're on call in Primary, on level 1
+ * of Database escalation.", "... because you're on level 1 of Database
+ * escalation." Without a level, the policy, the team or the schedule alone.
+ */
+function getPolicyStartedByHandWhyLine(
+  notice: OnCallPersonPageNotice,
+  translator: Translator,
+): string {
+  const policyName: string = startedPolicy(notice);
+  const level: number | null = startedLevel(notice);
+  const teamName: string = (notice.teamName || "").trim();
+  const scheduleName: string = (notice.scheduleName || "").trim();
+
+  if (level === null) {
+    if (teamName) {
+      return translator.translateTemplate(
+        "You're getting this because you're a member of {{team}}.",
+        { team: teamName },
+      );
+    }
+
+    if (scheduleName) {
+      return translator.translateTemplate(
+        "You're getting this because you're on call in {{schedule}}.",
+        { schedule: scheduleName },
+      );
+    }
+
+    return translator.translateTemplate(
+      "You're getting this because {{policy}} pages you.",
+      { policy: policyName },
+    );
+  }
+
+  if (teamName) {
+    return translator.translateTemplate(
+      "You're getting this because you're a member of {{team}}, on level {{level}} of {{policy}}.",
+      { team: teamName, level: String(level), policy: policyName },
+    );
+  }
+
+  if (scheduleName) {
+    return translator.translateTemplate(
+      "You're getting this because you're on call in {{schedule}}, on level {{level}} of {{policy}}.",
+      { schedule: scheduleName, level: String(level), policy: policyName },
+    );
+  }
+
+  return translator.translateTemplate(
+    "You're getting this because you're on level {{level}} of {{policy}}.",
+    { level: String(level), policy: policyName },
+  );
 }
 
 // The page's message, when it has one: what the person who paged wrote.
@@ -177,6 +354,23 @@ export function getOnCallPersonPageMessage(
 }
 
 /*
+ * The page's message in quotation marks, as a chat or Telegram message
+ * shows it under the record: "“Can you check the database?”" - with the
+ * marks of the person's language („…“, «…», 「…」), the message set
+ * apart in a language read from the right. Empty for none.
+ */
+export function getOnCallPersonPageQuotedMessage(
+  notice: OnCallPersonPageNotice,
+  translator: Translator = getEnglishTranslator(),
+): string {
+  const message: string = getOnCallPersonPageMessage(notice);
+
+  return message
+    ? translator.translateTemplate("“{{message}}”", { message: message })
+    : "";
+}
+
+/*
  * A push notification's title, where a page OneUptime starts says "New
  * Incident INC-42: <title>": "Alice Kim paged you: Incident INC-42".
  * `recordLabel` is the record's kind and number: "Incident INC-42".
@@ -184,8 +378,16 @@ export function getOnCallPersonPageMessage(
 export function getOnCallPersonPagePushTitle(data: {
   recordLabel: string;
   notice: OnCallPersonPageNotice;
+  translator?: Translator | undefined;
 }): string {
-  return `${getOnCallPersonPageLead(data.notice)}: ${data.recordLabel.trim()}`;
+  const translator: Translator = data.translator || getEnglishTranslator();
+
+  return translator.translateTemplate("{{lead}}: {{record}}", {
+    lead: composedValue((sentence: Translator): string => {
+      return getOnCallPersonPageLead(data.notice, sentence);
+    }),
+    record: data.recordLabel.trim(),
+  });
 }
 
 /*
@@ -197,14 +399,26 @@ export function getOnCallPersonPagePushBody(data: {
   recordTitle: string;
   projectName: string;
   notice: OnCallPersonPageNotice;
+  translator?: Translator | undefined;
 }): string {
+  const translator: Translator = data.translator || getEnglishTranslator();
   const title: string = data.recordTitle.trim();
   const project: string = data.projectName.trim();
   const message: string = getOnCallPersonPageMessage(data.notice);
 
-  const what: string = project ? `${title}, in ${project}.` : `${title}.`;
+  const what: string = project
+    ? translator.translateTemplate("{{title}}, in {{project}}.", {
+        title: title,
+        project: project,
+      })
+    : translator.translateTemplate("{{title}}.", { title: title });
 
-  return message ? `${what} “${message}”` : what;
+  return message
+    ? translator.translateTemplate("{{what}} “{{message}}”", {
+        what: what,
+        message: message,
+      })
+    : what;
 }
 
 /*
@@ -216,19 +430,37 @@ export function getOnCallPersonPageCallSentence(data: {
   recordNoun: string;
   notice: OnCallPersonPageNotice;
 }): string {
+  const policyName: string = startedPolicy(data.notice);
+
+  /*
+   * A policy started by hand: "Alice Kim started the on-call policy
+   * Database escalation for an incident" - said, a policy's name alone
+   * would not say what it is.
+   */
+  if (policyName) {
+    return `${pager(data.notice)} started the on-call policy ${policyName} for an ${data.recordNoun}`;
+  }
+
   return `${getOnCallPersonPageLead(data.notice)} about an ${data.recordNoun}`;
 }
 
 /*
  * What a call says after the record, when the page has a message: "Alice
- * Kim says: Can you check the database?". Empty for none.
+ * Kim says: Can you check the database?" - in the call's language (#11066),
+ * the message as its writer wrote it. Empty for none.
  */
 export function getOnCallPersonPageCallMessage(
   notice: OnCallPersonPageNotice,
+  translator: Translator = getEnglishTranslator(),
 ): string {
   const message: string = getOnCallPersonPageMessage(notice);
 
-  return message ? `${pager(notice)} says: ${message}` : "";
+  return message
+    ? translator.translateTemplate("{{pager}} says: {{message}}", {
+        pager: getOnCallPersonPagePager(notice),
+        message: message,
+      })
+    : "";
 }
 
 /*
@@ -237,28 +469,143 @@ export function getOnCallPersonPageCallMessage(
  * incident in the project Acme.", "Alice Kim paged Platform about this
  * incident in the project Acme. You're a member of Platform."
  */
+/*
+ * The first sentence of a person's page's email, for each kind of record
+ * a person can page about, each whole so a language words it for its own
+ * noun.
+ */
+interface PersonPageRecordWords {
+  inProject: string;
+  alone: string;
+}
+
+const PERSON_PAGE_RECORD_WORDS: Readonly<
+  Record<string, PersonPageRecordWords>
+> = {
+  incident: {
+    inProject: translationKey(
+      "{{lead}} about this incident in the project {{project}}.",
+    ),
+    alone: translationKey("{{lead}} about this incident."),
+  },
+  alert: {
+    inProject: translationKey(
+      "{{lead}} about this alert in the project {{project}}.",
+    ),
+    alone: translationKey("{{lead}} about this alert."),
+  },
+};
+
 export function getOnCallPersonPageEmailLine(data: {
   recordNoun: string;
   projectName: string;
   notice: OnCallPersonPageNotice;
+  /*
+   * The record by its kind and number - "Incident INC-42" - which a policy
+   * started by hand names: "Alice Kim started Database escalation for
+   * Incident INC-42 in the project Acme." The record's kind without it.
+   */
+  recordLabel?: string | undefined;
+  translator?: Translator | undefined;
 }): string {
+  if (startedPolicy(data.notice)) {
+    return getPolicyStartedByHandEmailLine({
+      record: (data.recordLabel || "").trim() || data.recordNoun.trim(),
+      projectName: data.projectName,
+      notice: data.notice,
+      translator: data.translator || getEnglishTranslator(),
+    });
+  }
+
   const project: string = data.projectName.trim();
   const teamName: string = (data.notice.teamName || "").trim();
   const scheduleName: string = (data.notice.scheduleName || "").trim();
+  const words: PersonPageRecordWords | undefined =
+    PERSON_PAGE_RECORD_WORDS[data.recordNoun.trim()];
 
-  const first: string = `${getOnCallPersonPageLead(data.notice)} about this ${
-    data.recordNoun
-  }${project ? ` in the project ${project}` : ""}.`;
+  if (!words) {
+    const first: string = `${getOnCallPersonPageLead(data.notice)} about this ${
+      data.recordNoun
+    }${project ? ` in the project ${project}` : ""}.`;
 
-  if (teamName) {
-    return `${first} You're a member of ${teamName}.`;
+    if (teamName) {
+      return `${first} You're a member of ${teamName}.`;
+    }
+
+    if (scheduleName) {
+      return `${first} You're on call in ${scheduleName}.`;
+    }
+
+    return first;
   }
 
-  if (scheduleName) {
-    return `${first} You're on call in ${scheduleName}.`;
+  const translator: Translator = data.translator || getEnglishTranslator();
+
+  const first: string = translator.translateTemplate(
+    project ? words.inProject : words.alone,
+    {
+      lead: composedValue((sentence: Translator): string => {
+        return getOnCallPersonPageLead(data.notice, sentence);
+      }),
+      project: project,
+    },
+  );
+
+  const second: string = teamName
+    ? translator.translateTemplate("You're a member of {{team}}.", {
+        team: teamName,
+      })
+    : scheduleName
+      ? translator.translateTemplate("You're on call in {{schedule}}.", {
+          schedule: scheduleName,
+        })
+      : "";
+
+  if (!second) {
+    return first;
   }
 
-  return first;
+  // Two sentences, as the language puts one after another.
+  return translator.translateTemplate("{{first}} {{second}}", {
+    first: first,
+    second: second,
+  });
+}
+
+/*
+ * What a policy started by hand's email says first: who started which
+ * policy for the record, then why this person - "Alice Kim started
+ * Database escalation for Incident INC-42 in the project Acme. You're
+ * getting this because you're a member of Platform, on level 2 of Database
+ * escalation."
+ */
+function getPolicyStartedByHandEmailLine(data: {
+  record: string;
+  projectName: string;
+  notice: OnCallPersonPageNotice;
+  translator: Translator;
+}): string {
+  const translator: Translator = data.translator;
+  const project: string = data.projectName.trim();
+
+  const first: string = translator.translateTemplate(
+    project
+      ? translationKey("{{lead}} for {{record}} in the project {{project}}.")
+      : translationKey("{{lead}} for {{record}}."),
+    {
+      lead: composedValue((sentence: Translator): string => {
+        return getOnCallPersonPageLead(data.notice, sentence);
+      }),
+      record: data.record,
+      project: project,
+    },
+  );
+
+  // Two sentences, as the language puts one after another.
+  return translator.translateTemplate("{{first}} {{second}}", {
+    first: first,
+    second: getOnCallPersonPageWhyLine(data.notice, translator),
+  });
 }
 
 /*
@@ -267,10 +614,16 @@ export function getOnCallPersonPageEmailLine(data: {
  */
 export function getOnCallPersonPageEmailMessageLine(
   notice: OnCallPersonPageNotice,
+  translator: Translator = getEnglishTranslator(),
 ): string {
   const message: string = getOnCallPersonPageMessage(notice);
 
-  return message ? `${pager(notice)} wrote: “${message}”` : "";
+  return message
+    ? translator.translateTemplate("{{pager}} wrote: “{{message}}”", {
+        pager: getOnCallPersonPagePager(notice),
+        message: message,
+      })
+    : "";
 }
 
 /*
@@ -282,8 +635,26 @@ export function getOnCallPersonPageEmailSubject(data: {
   recordLabel: string;
   recordTitle: string;
   notice: OnCallPersonPageNotice;
+  translator?: Translator | undefined;
 }): string {
-  return `ACTION REQUIRED: ${getOnCallPersonPageLead(
-    data.notice,
-  )} about ${data.recordLabel.trim()} - ${data.recordTitle.trim()}`;
+  const translator: Translator = data.translator || getEnglishTranslator();
+
+  /*
+   * A policy started by hand: "ACTION REQUIRED: Alice Kim started Database
+   * escalation for Incident INC-42 - <title>".
+   */
+  return translator.translateTemplate(
+    startedPolicy(data.notice)
+      ? translationKey("ACTION REQUIRED: {{lead}} for {{record}} - {{title}}")
+      : translationKey(
+          "ACTION REQUIRED: {{lead}} about {{record}} - {{title}}",
+        ),
+    {
+      lead: composedValue((sentence: Translator): string => {
+        return getOnCallPersonPageLead(data.notice, sentence);
+      }),
+      record: data.recordLabel.trim(),
+      title: data.recordTitle.trim(),
+    },
+  );
 }

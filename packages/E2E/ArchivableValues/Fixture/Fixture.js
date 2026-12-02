@@ -14,10 +14,10 @@
  *   - page=severities   Incidents > Settings > Incident Severity (default)
  *   - page=states       Incidents > Settings > Incident State
  *   - page=templates    Incidents > Settings > Incident Templates
- *   - page=on-call-rules  User Settings > On-Call Rules, where an archived
+ *   - page=on-call-rules  User Settings > How to Reach Me, where an archived
  *                       severity the person has rules for comes last - also
- *                       at its own address, which the Archive dialog's "See
- *                       your on-call rules" opens
+ *                       at its own address, which the Archive dialog's "Open
+ *                       How to Reach Me" opens
  *   - theme=dark        the Dashboard's dark mode
  *   - refuse-archive=1  the server refuses every archive, in its own words
  *   - slow-usage=1      what uses a value takes a second and a half to answer,
@@ -55,8 +55,8 @@ import UserModel from "Common/Models/DatabaseModels/User";
 import UserEmail from "Common/Models/DatabaseModels/UserEmail";
 import UserNotificationRule from "Common/Models/DatabaseModels/UserNotificationRule";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
@@ -219,9 +219,9 @@ const labels = [
 ];
 
 /*
- * The signed-in person's own on-call rules (User Settings > On-Call Rules):
- * their verified email, and a rule for every live severity - and two for
- * the archived "[DONOTUSE] Very critical", which still page for the
+ * The signed-in person's own on-call rules (User Settings > How to Reach
+ * Me): their verified email, and a rule for every live severity - and two
+ * for the archived "[DONOTUSE] Very critical", which still page for the
  * incidents that keep it. No alert severities: the Alerts tab draws none.
  */
 const OWN_EMAIL_ID = "23000000-0000-4000-8000-000000000001";
@@ -672,14 +672,30 @@ API.get = async () => ({ data: { data: [], count: 0 } });
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -704,11 +720,11 @@ const PAGES = {
   },
   "on-call-rules": {
     component: OnCallRulesPage,
-    trail: ["User Settings", "On-Call Rules"],
+    trail: ["User Settings", "How to Reach Me"],
   },
 };
 
-// The On-Call Rules page's own address, as the Archive dialog links to it.
+// How to Reach Me's own address, as the Archive dialog links to it.
 const ON_CALL_RULES_PATH = "/user-settings/on-call-rules";
 
 function Fixture() {

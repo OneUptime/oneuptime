@@ -34,15 +34,17 @@ ARG BASE_TAG=12-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/probe:14.0.102 AS release
+FROM oneuptime/probe:16.0.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
 # phishing, and Iron Bank's pipeline fails an image on any ClamAV detection.
-# Removed in a stage of its own, so that no layer of this image carries them.
+# And without Data Security's names-and-addresses model, which comes from the
+# manifest's resources instead (below), so no layer carries it twice. Removed
+# in a stage of its own, so that no layer of this image carries them.
 FROM release AS shipped
 USER root
-RUN rm -rf /usr/src/Common/Tests /usr/src/app/Tests
+RUN rm -rf /usr/src/Common/Tests /usr/src/app/Tests /usr/src/DataSecurityModel
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 
@@ -53,6 +55,17 @@ USER root
 # A resource of hardening_manifest.yaml, which Iron Bank's pipeline downloads
 # and checks against its sha256 before it builds.
 COPY msodbcsql18.deb /tmp/msodbcsql18.deb
+
+# Data Security's names-and-addresses model, which the probe runs inside its
+# scanner: resources of hardening_manifest.yaml too, downloaded from the
+# revision they pin and checked against their sha256 - the same files, from
+# the same URLs, as the release's build fetches and checks
+# (Scripts/Docker/FetchDataSecurityModel.js) - put where the scanner reads
+# them.
+COPY data-security-model_quantized.onnx /usr/src/DataSecurityModel/model_quantized.onnx
+COPY data-security-vocab.txt /usr/src/DataSecurityModel/vocab.txt
+COPY data-security-config.json /usr/src/DataSecurityModel/config.json
+COPY data-security-README.md /usr/src/DataSecurityModel/README.md
 
 COPY --from=release /usr/local/bin/node /usr/local/bin/node
 COPY --from=release /usr/local/lib/node_modules /usr/local/lib/node_modules
@@ -98,20 +111,22 @@ SHELL ["/bin/bash", "-c"]
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/custom-probe"
-LABEL org.opencontainers.image.revision="eabb86bd64e59edcecab13b7f8bc3512babb2483"
+LABEL org.opencontainers.image.revision="dec5b8392bb8cb875251584a5d1b27774c3bf5a4"
 
-ENV APP_VERSION=14.0.102
-ENV GIT_SHA=eabb86bd64e59edcecab13b7f8bc3512babb2483
+ENV APP_VERSION=16.0.0
+ENV GIT_SHA=dec5b8392bb8cb875251584a5d1b27774c3bf5a4
 ENV NODE_OPTIONS="--use-openssl-ca"
 ENV PRODUCTION=true
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright-browsers
 ENV IS_ENTERPRISE_EDITION=false
-# The release type-checked the probe when it was built.
-ENV TS_NODE_TRANSPILE_ONLY=1
 
 WORKDIR /usr/src/app
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
-# The release's start command: sh execs node under tini.
-CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts" ]
+# The release's start command: sh sizes node's heap to the container's memory
+# limit and execs node under tini, and node runs Index.js, the JavaScript the
+# release compiled from its TypeScript (see packages/App/Dockerfile.tpl). So
+# the pinned release must be one that ships it: Scripts/IronBank/PinRelease.js
+# refuses a release whose own start command runs another file.
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]

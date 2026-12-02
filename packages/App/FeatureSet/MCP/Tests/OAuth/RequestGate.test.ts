@@ -555,11 +555,16 @@ describe("RequestGate", () => {
       },
     );
 
-    it("needs read for oneuptime_whoami, the one workflow tool that only reads", () => {
-      expect(RequestGate.getToolAccess("oneuptime_whoami", TOOLS)).toBe(
-        McpToolAccess.Read,
-      );
-    });
+    it.each([
+      "oneuptime_whoami",
+      "get_data_table_freshness",
+      "get_data_table_lineage",
+    ])(
+      "needs read for the workflow tool %s, which only reads",
+      (name: string) => {
+        expect(RequestGate.getToolAccess(name, TOOLS)).toBe(McpToolAccess.Read);
+      },
+    );
 
     it.each([
       "acknowledge_incident",
@@ -681,7 +686,7 @@ describe("RequestGate", () => {
         expect(letThrough).toEqual([]);
       });
 
-      it("requires an identity for everything except the seven public tools", () => {
+      it("requires an identity for everything except the nine public tools", () => {
         const publicTools: Array<string> = registry
           .filter((registered: McpToolInfo): boolean => {
             return (
@@ -703,6 +708,9 @@ describe("RequestGate", () => {
           "oneuptime_describe_resource",
           "oneuptime_help",
           "oneuptime_list_resources",
+          // Public documentation tools served without an authenticated project.
+          "read_docs",
+          "search_docs",
         ]);
       });
 

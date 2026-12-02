@@ -1,6 +1,12 @@
 import { FacetData } from "../../../UI/Components/LogsViewer/types";
 import "@testing-library/jest-dom";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import fs from "fs";
 import path from "path";
 import React from "react";
@@ -26,10 +32,12 @@ import { escapeRegExp } from "../../../Utils/RegExpEscape";
  * right edge, wider than a 375px phone and past the left edge of a 390px one.
  *
  * Below md the sidebar now stacks above the list, folded behind a "Filters"
- * toggle, the toolbar groups wrap onto their own rows, and every popover in
- * the toolbar spans the row instead of hanging off its (now moved) trigger.
- * From md up every change is undone by an md: class, so the desktop layout is
- * the old one. jsdom has no stylesheet, so these tests
+ * toggle, and the toolbar groups wrap onto their own rows. Every popover in
+ * the toolbar is drawn over the page from its trigger (LayeredPopover),
+ * never wider than the screen less its sides, and kept inside them: drawn
+ * inside the row, under a list with no filter bar, the list's card cut it
+ * off (#9859). From md up every change is undone by an md: class, so the
+ * desktop layout is the old one. jsdom has no stylesheet, so these tests
  * read the Tailwind classes, and ResponsiveVisibility resolves `display` per
  * width.
  *
@@ -96,7 +104,13 @@ import {
   LOGS_VIEWER_TOOLBAR_TEST_ID,
 } from "../../../UI/Components/LogsViewer/components/LogsViewerToolbar";
 import { COLUMN_SELECTOR_PANEL_TEST_ID } from "../../../UI/Components/LogsViewer/components/ColumnSelector";
+import { LAYERED_POPOVER_CLASS_NAME } from "../../../UI/Components/Tooltip/LayeredPopover";
 import { KEYBOARD_SHORTCUTS_HELP_TEST_ID } from "../../../UI/Components/LogsViewer/components/KeyboardShortcutsHelp";
+import { FACET_SIDEBAR_RESIZE_HANDLE_TEST_ID } from "../../../UI/Components/TelemetryViewer/components/FacetSidebarResizeHandle";
+import { FACET_SIDEBAR_WIDTH_CLASS_NAME } from "../../../UI/Components/TelemetryViewer/FacetSidebarWidth";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
+import TimeRange from "../../../Types/Time/TimeRange";
+import { getBoxesThatCannotShrink } from "../../Helpers/ShrinkToRow";
 
 const FACET_DATA: FacetData = {
   severityText: [
@@ -165,6 +179,11 @@ function sidebar(): HTMLElement {
   return first;
 }
 
+// The sidebar's edge, which sizes it from md up.
+function resizeHandle(): HTMLElement {
+  return screen.getByTestId(FACET_SIDEBAR_RESIZE_HANDLE_TEST_ID);
+}
+
 function classTokens(element: Element): Array<string> {
   return (element.getAttribute("class") || "").split(/\s+/).filter(Boolean);
 }
@@ -185,9 +204,29 @@ describe("the facets + list area below md", () => {
     // A bare flex-row would put the side-by-side layout back on phones.
     expect(classTokens(mainArea())).not.toContain("flex-row");
 
-    // The sidebar comes first, so it stacks above the list rather than under it.
+    /*
+     * The sidebar comes first, so it stacks above the list rather than under
+     * it, and its edge stands between the two (FacetSidebarPanel).
+     */
     const children: Array<Element> = Array.from(mainArea().children);
-    expect(children).toEqual([sidebar(), listCard()]);
+    expect(children).toEqual([sidebar(), resizeHandle(), listCard()]);
+  });
+
+  test("the sidebar's edge is drawn only where the sidebar stands beside the list", async () => {
+    await renderViewer();
+
+    expect(describeVisibility(resizeHandle(), PHONE_WIDTH_IN_PX)).not.toBe(
+      `visible at ${PHONE_WIDTH_IN_PX}px`,
+    );
+
+    for (const width of [TABLET_WIDTH_IN_PX, LAPTOP_WIDTH_IN_PX]) {
+      expect(describeVisibility(resizeHandle(), width)).toBe(
+        `visible at ${width}px`,
+      );
+    }
+
+    // It sizes the very card the Filters toggle opens.
+    expect(resizeHandle()).toHaveAttribute("aria-controls", sidebar().id);
   });
 
   test("the stacked sidebar spans the width and is capped so it cannot bury the list", async () => {
@@ -197,16 +236,27 @@ describe("the facets + list area below md", () => {
       "w-full",
       "max-h-80",
       "overflow-y-auto",
-      "md:w-56",
       "md:h-full",
       "md:max-h-none",
     );
+
+    /*
+     * From md up it is as wide as the person made it - 14rem until they do -
+     * and never more than half the area, so the list keeps the rest.
+     */
+    expect(FACET_SIDEBAR_WIDTH_CLASS_NAME).toBe(
+      "md:w-[var(--ou-facet-sidebar-width,14rem)] md:max-w-[50%]",
+    );
+    expect(sidebar()).toHaveClass(...FACET_SIDEBAR_WIDTH_CLASS_NAME.split(" "));
 
     /*
      * Unprefixed, these are the regression: a 14rem sidebar at every width,
      * and a full-height one once it is stacked.
      */
     expect(classTokens(sidebar())).not.toContain("w-56");
+    expect(classTokens(sidebar())).not.toContain(
+      "w-[var(--ou-facet-sidebar-width,14rem)]",
+    );
     expect(classTokens(sidebar())).not.toContain("h-full");
 
     expect(listCard()).toHaveClass("min-w-0", "flex-1");
@@ -314,17 +364,22 @@ describe("the facets + list area below md", () => {
 });
 
 describe("the toolbar row below md", () => {
-  test("wraps its two groups onto their own rows below md, and is one row from md up", async () => {
+  test("wraps its two groups onto their own rows below md, and from md up shares one row while both fit", async () => {
     await renderViewer();
 
-    expect(toolbar()).toHaveClass(
-      "flex",
-      "flex-wrap",
-      "justify-between",
-      "md:flex-nowrap",
-    );
-    // A bare flex-nowrap is the regression: both groups on one phone row.
-    expect(classTokens(toolbar())).not.toContain("flex-nowrap");
+    expect(toolbar()).toHaveClass("flex", "flex-wrap", "justify-between");
+    /*
+     * A bare flex-nowrap is the regression: both groups on one phone row.
+     * And md:flex-nowrap, which held them to one row from md up, broke each
+     * group into ragged lines where both did not fit, and kept Create
+     * monitor's words hidden there to make room (#9455): the display
+     * controls take a row of their own instead.
+     */
+    expect(
+      classTokens(toolbar()).filter((token: string): boolean => {
+        return token.endsWith("flex-nowrap");
+      }),
+    ).toEqual([]);
 
     const groups: Array<Element> = Array.from(toolbar().children);
     expect(groups).toHaveLength(2);
@@ -336,9 +391,14 @@ describe("the toolbar row below md", () => {
       "flex-wrap",
       "justify-start",
       "md:justify-end",
+      "md:ms-auto",
     );
-    // From md up the right group hugs the right edge, as it always did.
+    /*
+     * From md up the right group hugs the end of its row, as it always did,
+     * on the left group's row or on its own.
+     */
     expect(classTokens(rightGroup)).not.toContain("justify-end");
+    expect(classTokens(rightGroup)).not.toContain("ms-auto");
   });
 
   test("the toggle is the first control, so on a phone it sits right under the search", async () => {
@@ -346,6 +406,36 @@ describe("the toolbar row below md", () => {
 
     const leftGroup: Element = toolbar().firstElementChild!;
     expect(leftGroup.firstElementChild).toBe(filtersToggle());
+  });
+
+  /*
+   * A custom range that names its years ("Nov 12, 2025, 9:49 AM – Nov 12,
+   * 2026, 9:49 AM", issue #7124) is wider than a phone's row. The time
+   * range button cuts it short, the whole range its tooltip, only when
+   * every box from its label to the toolbar may be narrower than the
+   * label's one line. The picker's group and the toolbar's right group
+   * kept the whole line, and the button ran past the card at 390px.
+   */
+  test("a custom range too long for a phone's row is cut short: every box from the button's label to the toolbar may shrink", async () => {
+    await renderViewer({
+      timeRange: {
+        range: TimeRange.CUSTOM,
+        startAndEndDate: new InBetween<Date>(
+          new Date("2025-11-12T09:49:00.000Z"),
+          new Date("2026-11-12T09:49:00.000Z"),
+        ),
+      },
+      onTimeRangeChange: jest.fn(),
+    });
+
+    const button: HTMLElement = screen.getByTestId(
+      "log-time-range-picker-button",
+    );
+    const label: Element = button.querySelector(".truncate") as Element;
+
+    expect(label).not.toBeNull();
+    expect(button.getAttribute("title")).toBe(label.textContent);
+    expect(getBoxesThatCannotShrink({ label, row: toolbar() })).toEqual([]);
   });
 });
 
@@ -410,8 +500,10 @@ interface ToolbarPopover {
   props?: Partial<React.ComponentProps<typeof LogsViewer>>;
   trigger: () => HTMLElement;
   panel: () => HTMLElement;
-  // The classes that put the panel back where it always was from md up.
-  mdPlacement: Array<string>;
+  // Its width where there is room for it.
+  width: string;
+  // The edge of its trigger it hangs from, as Popper places it (left to right).
+  placement: "bottom-start" | "bottom-end";
 }
 
 /*
@@ -419,7 +511,8 @@ interface ToolbarPopover {
  * triggers, so a panel hung off its trigger at a fixed width could run off
  * either side of a phone: the column picker's 24rem one already did, and the
  * 18rem saved-views and shortcuts panels started to once their triggers moved
- * mid-row.
+ * mid-row. Each is never wider than the screen less 8px a side, and Popper
+ * slides it in to stay 8px inside the window (LayeredPopover).
  */
 const TOOLBAR_POPOVERS: Array<ToolbarPopover> = [
   {
@@ -430,7 +523,8 @@ const TOOLBAR_POPOVERS: Array<ToolbarPopover> = [
     panel: (): HTMLElement => {
       return screen.getByTestId(COLUMN_SELECTOR_PANEL_TEST_ID);
     },
-    mdPlacement: ["right-0", "md:left-auto", "md:w-96"],
+    width: "w-96",
+    placement: "bottom-end",
   },
   {
     name: "saved views",
@@ -446,7 +540,8 @@ const TOOLBAR_POPOVERS: Array<ToolbarPopover> = [
     panel: (): HTMLElement => {
       return screen.getByRole("dialog", { name: "Saved views" });
     },
-    mdPlacement: ["left-0", "md:right-auto", "md:w-72"],
+    width: "w-72",
+    placement: "bottom-start",
   },
   {
     name: "keyboard shortcuts",
@@ -456,7 +551,8 @@ const TOOLBAR_POPOVERS: Array<ToolbarPopover> = [
     panel: (): HTMLElement => {
       return screen.getByTestId(KEYBOARD_SHORTCUTS_HELP_TEST_ID);
     },
-    mdPlacement: ["right-0", "md:left-auto", "md:top-full", "md:w-72"],
+    width: "w-72",
+    placement: "bottom-end",
   },
   {
     name: "export menu",
@@ -467,9 +563,30 @@ const TOOLBAR_POPOVERS: Array<ToolbarPopover> = [
     panel: (): HTMLElement => {
       return screen.getByTestId(LOGS_VIEWER_EXPORT_MENU_TEST_ID);
     },
-    mdPlacement: ["right-0", "md:left-auto", "md:w-40"],
+    width: "w-40",
+    placement: "bottom-end",
   },
 ];
+
+// The layer's element a popover is drawn in: Tippy's root, on the body.
+function layerOf(panel: HTMLElement): HTMLElement {
+  const root: HTMLElement | null = panel.closest<HTMLElement>(
+    `.${LAYERED_POPOVER_CLASS_NAME}`,
+  );
+
+  expect(root).not.toBeNull();
+
+  return root as HTMLElement;
+}
+
+// Lets Popper place what it was handed: its first placement waits a tick.
+async function placed(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+  });
+}
 
 describe.each(TOOLBAR_POPOVERS)(
   "the $name below md",
@@ -480,32 +597,47 @@ describe.each(TOOLBAR_POPOVERS)(
       return popover.panel();
     }
 
-    test("spans the toolbar on a phone, instead of hanging off its trigger", async () => {
+    test("is drawn over the page, outside the toolbar and the list's card, never wider than a phone", async () => {
       const panel: HTMLElement = await openPopover();
+      const layer: HTMLElement = layerOf(panel);
 
-      expect(panel).toHaveClass("absolute", "left-0", "right-0");
-      // A fixed width below md is the regression: 384px on a 390px screen.
-      expect(
-        classTokens(panel).filter((token: string): boolean => {
-          return token.startsWith("w-");
-        }),
-      ).toEqual([]);
+      // On the page's body: no card, list or row around it to cut it off.
+      expect(layer.parentElement).toBe(document.body);
+      expect(toolbar()).not.toContainElement(panel);
+      expect(listCard()).not.toContainElement(panel);
 
-      expect(resolvePosition(panel, PHONE_WIDTH_IN_PX)).toBe("absolute");
-      expect(containingBlockAt(panel, PHONE_WIDTH_IN_PX)).toBe(toolbar());
-    });
-
-    test("from md up it is the old panel, hung off its trigger", async () => {
-      const panel: HTMLElement = await openPopover();
-
-      expect(panel).toHaveClass(...popover.mdPlacement);
-
-      for (const width of [TABLET_WIDTH_IN_PX, LAPTOP_WIDTH_IN_PX]) {
-        expect({ width, block: containingBlockAt(panel, width) }).toEqual({
+      /*
+       * Its own width where it has the room, and never more than the screen
+       * less 8px a side: a 384px panel on a 390px phone was the regression.
+       */
+      expect(panel).toHaveClass(popover.width, "max-w-[calc(100vw-1rem)]");
+      // Placed by the layer, at every width: nothing in-place is left on it.
+      for (const width of [
+        PHONE_WIDTH_IN_PX,
+        TABLET_WIDTH_IN_PX,
+        LAPTOP_WIDTH_IN_PX,
+      ]) {
+        expect({ width, position: resolvePosition(panel, width) }).toEqual({
           width,
-          block: popover.trigger().parentElement,
+          position: "static",
         });
       }
+    });
+
+    test("hangs off its trigger at every width, from the trigger's edge it always had", async () => {
+      const panel: HTMLElement = await openPopover();
+      const layer: HTMLElement = layerOf(panel);
+
+      await placed();
+
+      // Placed against its own trigger (Tippy's instance on the layer).
+      expect(
+        (layer as HTMLElement & { _tippy?: { reference: Element } })._tippy
+          ?.reference,
+      ).toBe(popover.trigger());
+      expect(layer).toHaveAttribute("data-popper-placement", popover.placement);
+      // Not inside a box the trigger is in.
+      expect(containingBlockAt(panel, PHONE_WIDTH_IN_PX)).toBeNull();
     });
   },
 );

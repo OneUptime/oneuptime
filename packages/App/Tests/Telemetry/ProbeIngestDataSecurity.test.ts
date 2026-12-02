@@ -3,11 +3,18 @@ import DataSecurityCustomDataTypeService from "Common/Server/Services/DataSecuri
 import DataSecuritySettingService from "Common/Server/Services/DataSecuritySettingService";
 import DataStoreService from "Common/Server/Services/DataStoreService";
 import DataSecurityFindingWriter from "Common/Server/Utils/DataSecurity/DataSecurityFindingWriter";
+import DataTypeProving from "Common/Server/Utils/DataSecurity/DataTypeProving";
 import {
   CLAIM_DUE_DATA_STORES_STATEMENT,
-  HOLD_CLAIMED_DATA_STORES_STATEMENT,
+  DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT,
+  getContentScannableSql,
 } from "Common/Server/Utils/DataSecurity/DataSecurityProbeClaim";
-import { DATA_SECURITY_PROBE_CLAIM_IN_MINUTES } from "Common/Server/Utils/DataSecurity/DataSecurityProbeScan";
+import {
+  DATA_SECURITY_PROBE_CLAIM_IN_MINUTES,
+  PROBE_SCANNABLE_KINDS,
+} from "Common/Server/Utils/DataSecurity/DataSecurityProbeScan";
+import { SubscriptionStatusUtil } from "Common/Types/Billing/SubscriptionStatus";
+import { DataStoreProvider } from "Common/Types/DataSecurity/DataStoreKind";
 import { getFingerprintKey } from "Common/Server/Utils/DataSecurity/DataSecurityRunner";
 import Response from "Common/Server/Utils/Response";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -66,6 +73,7 @@ jest.mock("Common/Server/Services/DataStoreService", () => {
     __esModule: true,
     default: {
       executeTransaction: jest.fn(),
+      getRepository: jest.fn(),
       findBy: jest.fn(),
       findOneBy: jest.fn(),
       updateColumnsByIdWithoutHooks: jest.fn(),
@@ -99,6 +107,14 @@ jest.mock("Common/Server/Utils/DataSecurity/DataSecurityFindingWriter", () => {
   };
 });
 
+// The data types OneUptime AI is proving on the project's stores (#10371).
+jest.mock("Common/Server/Utils/DataSecurity/DataTypeProving", () => {
+  return {
+    __esModule: true,
+    default: { getShadowDrafts: jest.fn() },
+  };
+});
+
 jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
   return {
     __esModule: true,
@@ -125,16 +141,19 @@ jest.mock("../../FeatureSet/Telemetry/Middleware/ProbeAuthorization", () => {
  */
 import DataSecurityRouter, {
   FAILED_SCAN_RETRY_IN_HOURS,
+  NOT_SCANNABLE_REASON,
   readStartedAt,
 } from "../../FeatureSet/Telemetry/API/ProbeIngest/DataSecurity";
 
 const storeService: {
   executeTransaction: Mock;
+  getRepository: Mock;
   findBy: Mock;
   findOneBy: Mock;
   updateColumnsByIdWithoutHooks: Mock;
 } = DataStoreService as unknown as {
   executeTransaction: Mock;
+  getRepository: Mock;
   findBy: Mock;
   findOneBy: Mock;
   updateColumnsByIdWithoutHooks: Mock;
@@ -148,6 +167,9 @@ const writer: { recordContentScan: Mock; recordFailedScan: Mock } =
     recordContentScan: Mock;
     recordFailedScan: Mock;
   };
+const proving: { getShadowDrafts: Mock } = DataTypeProving as unknown as {
+  getShadowDrafts: Mock;
+};
 const responseUtil: { sendErrorResponse: Mock; sendJsonObjectResponse: Mock } =
   Response as unknown as {
     sendErrorResponse: Mock;
@@ -180,6 +202,12 @@ interface FakeStore {
 
 let stores: Array<FakeStore> = [];
 let lastClaim: Array<string> = [];
+/*
+ * The stores the claim's rule no longer holds for, as Postgres would answer
+ * the result route's question (DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT): a
+ * switch turned off, or the project suspended, while the probe scanned.
+ */
+let refusedStoreIds: Set<string> = new Set();
 const statements: Array<{ sql: string; parameters: Array<unknown> }> = [];
 
 function storeId(index: number): string {
@@ -187,9 +215,9 @@ function storeId(index: number): string {
 }
 
 /*
- * A transaction over the stores above that does what the claim's two
- * statements say: the due stores of the probe, at most the limit, then
- * their next scan moved to the claim's end.
+ * The stores above, answering the claim's one statement as Postgres would:
+ * the due stores of the probe, at most the limit, each with its next scan
+ * moved to the claim's end.
  */
 function fakeManager(): { query: Mock } {
   return {
@@ -211,19 +239,32 @@ function fakeManager(): { query: Mock } {
             })
             .slice(0, values[5] as number);
 
+          lastClaim = due.map((store: FakeStore) => {
+            return store.id;
+          });
+
+          for (const store of due) {
+            store.nextContentScanAt = values[6] as Date;
+          }
+
           return due.map((store: FakeStore) => {
             return { _id: store.id, projectId: PROJECT_ID.toString() };
           });
         }
 
-        if (sql === HOLD_CLAIMED_DATA_STORES_STATEMENT) {
-          lastClaim = values[1] as Array<string>;
-
-          for (const store of stores) {
-            if (lastClaim.includes(store.id)) {
-              store.nextContentScanAt = values[0] as Date;
-            }
-          }
+        // The one store, through the probe it names, while the rule holds.
+        if (sql === DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT) {
+          return stores
+            .filter((store: FakeStore) => {
+              return (
+                store.id === values[0] &&
+                store.scanProbeId === values[1] &&
+                !refusedStoreIds.has(store.id)
+              );
+            })
+            .map((store: FakeStore) => {
+              return { _id: store.id };
+            });
         }
 
         return [];
@@ -313,6 +354,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   statements.length = 0;
   lastClaim = [];
+  refusedStoreIds = new Set();
   stores = [1, 2, 3].map((index: number) => {
     return {
       id: storeId(index),
@@ -323,11 +365,16 @@ beforeEach(() => {
     };
   });
 
-  storeService.executeTransaction.mockImplementation((async (
-    work: (manager: unknown) => Promise<unknown>,
-  ): Promise<unknown> => {
-    return await work(fakeManager());
-  }) as never);
+  storeService.getRepository.mockReturnValue({ manager: fakeManager() });
+  /*
+   * The claim is one self-committing statement (OneUptime issue #7194): a
+   * transaction would hold each claimed store's lock across round trips.
+   */
+  storeService.executeTransaction.mockImplementation(
+    (async (): Promise<never> => {
+      throw new Error("A claim must not open a transaction.");
+    }) as never,
+  );
   storeService.findBy.mockImplementation((async (): Promise<unknown> => {
     return stores
       .filter((store: FakeStore) => {
@@ -356,6 +403,7 @@ beforeEach(() => {
     findingsWritten: 3,
   } as never);
   writer.recordFailedScan.mockResolvedValue(undefined as never);
+  proving.getShadowDrafts.mockResolvedValue([] as never);
 });
 
 describe("wiring", () => {
@@ -422,20 +470,23 @@ describe("POST /probe/data-security/work", () => {
     );
 
     expect(sentBody()).toEqual({ stores: [] });
+    expect(storeService.getRepository).not.toHaveBeenCalled();
     expect(storeService.executeTransaction).not.toHaveBeenCalled();
   });
 
-  test("claims the authenticated probe's due stores in one locking transaction", async () => {
+  test("claims the authenticated probe's due stores in one self-committing statement", async () => {
     await call(WORK_URI, makeRequest({ body: CAPABLE }));
 
-    expect(
-      statements.map((statement: { sql: string }) => {
-        return statement.sql;
-      }),
-    ).toEqual([
-      CLAIM_DUE_DATA_STORES_STATEMENT,
-      HOLD_CLAIMED_DATA_STORES_STATEMENT,
-    ]);
+    /*
+     * The claim, then, in a statement of its own, the set-aside of the due
+     * stores it stepped over because nothing may scan them
+     * (Utils/Probe/ClaimSetAside).
+     */
+    expect(statements).toHaveLength(2);
+    expect(statements[0]!.sql).toBe(CLAIM_DUE_DATA_STORES_STATEMENT);
+    expect(statements[1]!.sql).toContain('"unclaimable" AS (');
+    expect(statements[1]!.parameters[0]).toBe(PROBE_ID.toString());
+    expect(storeService.executeTransaction).not.toHaveBeenCalled();
 
     const select: { sql: string; parameters: Array<unknown> } = statements[0]!;
 
@@ -444,7 +495,9 @@ describe("POST /probe/data-security/work", () => {
     expect(select.parameters[1]).toBe("self-managed");
     expect(select.parameters[2]).toEqual(["PostgreSQL", "MySQL", "SQL Server"]);
     expect(select.parameters[5]).toBe(2);
-    expect(select.sql).toContain("FOR UPDATE OF ds SKIP LOCKED");
+    // The lock the UPDATE takes anyway: a foreign-key check never waits for it.
+    expect(select.sql).toContain("FOR NO KEY UPDATE OF ds SKIP LOCKED");
+    expect(select.sql).not.toMatch(/FOR UPDATE/);
     expect(select.sql).toContain('ds."isContentScanEnabled" = true');
     expect(select.sql).toContain('ds."isArchived" = false');
     expect(select.sql).toContain('ds."deletedAt" IS NULL');
@@ -454,10 +507,12 @@ describe("POST /probe/data-security/work", () => {
       'COALESCE(s."isContentScanEnabled", true) = true',
     );
 
-    const hold: { sql: string; parameters: Array<unknown> } = statements[1]!;
-    const heldUntil: number = (hold.parameters[0] as Date).getTime();
+    // The same statement moves each claimed store's next scan to the claim's end.
+    expect(select.sql).toContain('UPDATE "DataStore" AS ds');
+    expect(select.sql).toContain('SET "nextContentScanAt" = $7::timestamptz');
+    const heldUntil: number = (select.parameters[6] as Date).getTime();
 
-    expect(hold.parameters[1]).toEqual([storeId(1), storeId(2)]);
+    expect(lastClaim).toEqual([storeId(1), storeId(2)]);
     expect(
       Math.abs(
         heldUntil -
@@ -499,6 +554,10 @@ describe("POST /probe/data-security/work", () => {
       disabledDataTypeIds: ["phone-number"],
       allowedValues: ["support@acme-corp.com"],
       fingerprintKey: expect.stringMatching(/^[0-9a-f]{64}$/),
+      // The project's names-and-addresses switch, on unless turned off (#10373).
+      findNamesAndAddresses: true,
+      // No data type is being proven on it.
+      shadowDataTypes: [],
     });
 
     expect(JSON.stringify(body)).not.toContain("never-handed-out");
@@ -518,6 +577,137 @@ describe("POST /probe/data-security/work", () => {
     )["select"] as JSONObject;
 
     expect(select["connectionString"]).toBeUndefined();
+  });
+
+  /*
+   * Elasticsearch and OpenSearch clusters (#11140): only to a probe whose
+   * build samples them, which says so with dataSecuritySearchScan. An older
+   * probe is never handed one it would sample as a database.
+   */
+  describe("a search cluster", () => {
+    const SEARCH_CAPABLE: JSONObject = {
+      probeCapabilities: [
+        ProbeCapability.DataSecurityScan,
+        ProbeCapability.DataSecuritySearchScan,
+      ],
+    };
+
+    test("a probe that declares dataSecuritySearchScan claims Elasticsearch and OpenSearch clusters too, and sets aside the same kinds", async () => {
+      await call(WORK_URI, makeRequest({ body: SEARCH_CAPABLE }));
+
+      const kinds: Array<string> = [
+        "PostgreSQL",
+        "MySQL",
+        "SQL Server",
+        "Elasticsearch",
+        "OpenSearch",
+      ];
+
+      expect(statements[0]!.sql).toBe(CLAIM_DUE_DATA_STORES_STATEMENT);
+      expect(statements[0]!.parameters[2]).toEqual(kinds);
+      // The stores it steps over are the kinds it could have taken, no others.
+      expect(statements[1]!.parameters).toContainEqual(kinds);
+    });
+
+    test("a probe that does not declare it claims databases only: a cluster set to it is stepped over, and waits for the probe to be updated", async () => {
+      await call(WORK_URI, makeRequest({ body: CAPABLE }));
+
+      const databases: Array<string> = ["PostgreSQL", "MySQL", "SQL Server"];
+
+      expect(statements[0]!.parameters[2]).toEqual(databases);
+      // The set-aside reads the same kinds as claimable: a cluster is not, for this probe.
+      expect(statements[1]!.parameters).toContainEqual(databases);
+      expect(JSON.stringify(statements[0]!.parameters)).not.toContain(
+        "Elasticsearch",
+      );
+    });
+
+    test("a cluster's work names the search sampler and the probe's variable, never a connection string", async () => {
+      stores[0]!.kind = "Elasticsearch";
+      stores[1]!.kind = "OpenSearch";
+
+      await call(WORK_URI, makeRequest({ body: SEARCH_CAPABLE }));
+
+      const handedOut: Array<JSONObject> = sentBody()[
+        "stores"
+      ] as Array<JSONObject>;
+
+      expect(
+        handedOut.map((store: JSONObject) => {
+          return [
+            store["kind"],
+            store["engine"],
+            store["probeConnectionVariable"],
+          ];
+        }),
+      ).toEqual([
+        ["Elasticsearch", "search", "CUSTOMERS_DB_1"],
+        ["OpenSearch", "search", "CUSTOMERS_DB_2"],
+      ]);
+      // The same limits a database's scan has.
+      expect(handedOut[0]!["limits"]).toEqual({
+        maxRowsPerTable: 500,
+        maxTables: 50,
+        maxBytesTotal: 1_000_000,
+        timeLimitInSeconds: 600,
+      });
+      expect(JSON.stringify(handedOut)).not.toContain("connectionString");
+      expect(JSON.stringify(handedOut)).not.toContain(SAVED_CONNECTION_STRING);
+    });
+  });
+
+  test("hands each store the project's names-and-addresses switch: a project that turned it off has its probe leave the model out (#10373)", async () => {
+    settingService.getOrCreateForProject.mockResolvedValue({
+      ...settings(),
+      isModelScanEnabled: false,
+    } as never);
+
+    await call(WORK_URI, makeRequest({ body: CAPABLE }));
+
+    const handedOut: Array<JSONObject> = sentBody()[
+      "stores"
+    ] as Array<JSONObject>;
+
+    expect(handedOut).toHaveLength(2);
+    expect(
+      handedOut.map((store: JSONObject): unknown => {
+        return store["findNamesAndAddresses"];
+      }),
+    ).toEqual([false, false]);
+  });
+
+  test("hands a store the data types OneUptime AI is proving on it, to run in shadow (#10371)", async () => {
+    const draft: JSONObject = {
+      key: "66666666-6666-4666-8666-666666666666:AsDrafted",
+      definition: {
+        pattern: "\\b[A-Z]{2}-?\\d{7}\\b",
+        ignoreCase: false,
+        keywords: ["policy"],
+        requiresKeyword: false,
+        nameHints: ["policy no"],
+        validator: "None",
+      },
+    };
+
+    proving.getShadowDrafts.mockImplementation((async (data: {
+      dataStoreId: ObjectID;
+    }): Promise<Array<JSONObject>> => {
+      return data.dataStoreId.toString() === storeId(1) ? [draft] : [];
+    }) as never);
+
+    await call(WORK_URI, makeRequest({ body: CAPABLE }));
+
+    const handedOut: Array<JSONObject> = sentBody()[
+      "stores"
+    ] as Array<JSONObject>;
+
+    expect(handedOut[0]!["shadowDataTypes"]).toEqual([draft]);
+    expect(handedOut[1]!["shadowDataTypes"]).toEqual([]);
+    // Asked of each store's own project, for that store.
+    expect(proving.getShadowDrafts).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      dataStoreId: new ObjectID(storeId(1)),
+    });
   });
 
   test("two polls never get the same store", async () => {
@@ -655,6 +845,84 @@ describe("POST /probe/data-security/result", () => {
       ...overrides,
     };
   }
+
+  /*
+   * What a search cluster answered without credentials (#11140), as the
+   * probe found it from inside the customer's network: read for a store
+   * whose endpoint a scan checks, and only as the network vantage allows -
+   * a probe cannot say the internet reaches a store, nor date its own read.
+   */
+  describe("what a cluster answered without credentials", () => {
+    function storeOfKind(kind: string): void {
+      storeService.findOneBy.mockResolvedValue({
+        id: new ObjectID(storeId(1)),
+        projectId: PROJECT_ID,
+        kind,
+      } as never);
+    }
+
+    const ANSWERED: JSONObject = {
+      readAt: "2001-01-01T00:00:00.000Z",
+      readFrom: "internet",
+      anonymousRead: true,
+      anonymousWrite: false,
+      publicRead: true,
+      publicNetworkAccess: true,
+      encryptionInTransitEnforced: false,
+      unknowableFacts: ["publicNetworkAccess"],
+    };
+
+    async function report(posture: JSONObject): Promise<JSONObject> {
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: {
+            dataStoreId: storeId(1),
+            startedAt: STARTED_AT,
+            result: result({ posture }),
+          },
+        }),
+      );
+
+      expect(sentBody()).toEqual({ accepted: true, findingsWritten: 3 });
+
+      return (writer.recordContentScan.mock.calls[0]![0] as JSONObject)[
+        "result"
+      ] as JSONObject;
+    }
+
+    test.each(["Elasticsearch", "OpenSearch"])(
+      "%s: kept, read from the network now, never from the internet, and never public on the probe's word",
+      async (kind: string) => {
+        storeOfKind(kind);
+
+        const before: number = Date.now();
+        const posture: JSONObject = (await report(ANSWERED))[
+          "posture"
+        ] as JSONObject;
+
+        expect(posture["readFrom"]).toBe("network");
+        expect(
+          new Date(posture["readAt"] as string).getTime(),
+        ).toBeGreaterThanOrEqual(before - 1000);
+        expect(posture["anonymousRead"]).toBe(true);
+        expect(posture["anonymousWrite"]).toBe(false);
+        // Whether everyone on the internet reaches it can't be known from inside.
+        expect(posture["publicRead"]).toBeNull();
+        expect(posture["publicNetworkAccess"]).toBeNull();
+        expect(posture["unknowableFacts"]).toEqual(
+          expect.arrayContaining(["publicNetworkAccess"]),
+        );
+        expect(posture["encryptionInTransitEnforced"]).toBe(false);
+      },
+    );
+
+    test("a database's result keeps no posture, whatever the probe sends", async () => {
+      storeOfKind("PostgreSQL");
+
+      expect((await report(ANSWERED))["posture"]).toBeUndefined();
+    });
+  });
 
   test("finds the store only as the authenticated probe's, never the body's", async () => {
     await call(
@@ -851,6 +1119,59 @@ describe("POST /probe/data-security/result", () => {
     ).toEqual([]);
   });
 
+  test("keeps the shadow counts of the data types being proven on the store, and no other (#10371)", async () => {
+    const provenKey: string = "66666666-6666-4666-8666-666666666666:AsDrafted";
+
+    storeOfThisProbe();
+    proving.getShadowDrafts.mockResolvedValue([
+      { key: provenKey, definition: { pattern: "\\d{7}" } },
+    ] as never);
+
+    await call(
+      RESULT_URI,
+      makeRequest({
+        body: {
+          dataStoreId: storeId(1),
+          startedAt: STARTED_AT,
+          result: result({
+            shadowCounts: {
+              [provenKey]: {
+                fields: 3,
+                values: 120,
+                matched: 40,
+                matchedFields: {
+                  "public.policies.policy_no": { values: 40, matched: 40 },
+                },
+              },
+              // A draft this store was never handed: a probe cannot add one.
+              "77777777-7777-4777-8777-777777777777:AsDrafted": {
+                fields: 1,
+                values: 10,
+                matched: 10,
+                matchedFields: {},
+              },
+            },
+          }),
+        },
+      }),
+    );
+
+    const recorded: JSONObject = (
+      writer.recordContentScan.mock.calls[0]![0] as JSONObject
+    )["result"] as JSONObject;
+
+    expect(recorded["shadowCounts"]).toEqual({
+      [provenKey]: {
+        fields: 3,
+        values: 120,
+        matched: 40,
+        matchedFields: {
+          "public.policies.policy_no": { values: 40, matched: 40 },
+        },
+      },
+    });
+  });
+
   test("a scan that could not run is recorded with its reason, and tried again sooner", async () => {
     storeOfThisProbe();
 
@@ -885,6 +1206,208 @@ describe("POST /probe/data-security/result", () => {
         next.getTime() - (Date.now() + FAILED_SCAN_RETRY_IN_HOURS * 3_600_000),
       ),
     ).toBeLessThan(10_000);
+  });
+
+  /*
+   * OneUptime issue #8391. A probe scans in the customer's network for up
+   * to DATA_SECURITY_PROBE_SCAN_TIME_LIMIT_IN_SECONDS after its claim, and
+   * the route kept what it found for a store whose Scan Content was turned
+   * off in that time, or the project's, or whose project was suspended:
+   * findings and masked samples of content a person had just said not to
+   * read. The workers' scan and the telemetry scan already ask again.
+   */
+  describe("a store that may no longer be scanned when the probe reports (#8391)", () => {
+    function scansAsked(): Array<{ sql: string; parameters: Array<unknown> }> {
+      return statements.filter(
+        (statement: { sql: string; parameters: Array<unknown> }) => {
+          return statement.sql === DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT;
+        },
+      );
+    }
+
+    function expectNothingRecorded(): void {
+      expect(writer.recordContentScan).not.toHaveBeenCalled();
+      expect(writer.recordFailedScan).not.toHaveBeenCalled();
+      // Its due time stays as the claim set it.
+      expect(storeService.updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    }
+
+    test("asks the claim's rule for the one store, through the authenticated probe, before it writes", async () => {
+      storeOfThisProbe();
+
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: {
+            probeId: OTHER_PROBE_ID.toString(),
+            dataStoreId: storeId(1),
+            startedAt: STARTED_AT,
+            result: result(),
+          },
+        }),
+      );
+
+      expect(sentBody()).toEqual({ accepted: true, findingsWritten: 3 });
+      expect(scansAsked()).toEqual([
+        {
+          sql: DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT,
+          parameters: [
+            storeId(1),
+            // The authenticated probe, never the body's.
+            PROBE_ID.toString(),
+            DataStoreProvider.SelfManaged,
+            [...PROBE_SCANNABLE_KINDS],
+            SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+          ],
+        },
+      ]);
+
+      // Asked before anything was written.
+      const asked: number =
+        storeService.getRepository.mock.invocationCallOrder[0]!;
+      expect(asked).toBeLessThan(
+        writer.recordContentScan.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    test("a result for a store the rule no longer holds for is not recorded: no finding, no masked sample, its due time left", async () => {
+      storeOfThisProbe();
+      refusedStoreIds.add(storeId(1));
+
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: {
+            dataStoreId: storeId(1),
+            startedAt: STARTED_AT,
+            result: result(),
+          },
+        }),
+      );
+
+      expect(sentBody()).toEqual({
+        accepted: false,
+        findingsWritten: 0,
+        reason: NOT_SCANNABLE_REASON,
+      });
+      expectNothingRecorded();
+    });
+
+    test("a scan that could not run is not recorded either, nor tried again sooner", async () => {
+      storeOfThisProbe();
+      refusedStoreIds.add(storeId(1));
+
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: {
+            dataStoreId: storeId(1),
+            startedAt: STARTED_AT,
+            error: "connection refused",
+          },
+        }),
+      );
+
+      expect(sentBody()).toMatchObject({ accepted: false, findingsWritten: 0 });
+      expectNothingRecorded();
+    });
+
+    test("nothing of the project is read for a store it refuses: not its settings, not its custom data types", async () => {
+      storeOfThisProbe();
+      refusedStoreIds.add(storeId(1));
+
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: { dataStoreId: storeId(1), result: result() },
+        }),
+      );
+
+      expect(settingService.getOrCreateForProject).not.toHaveBeenCalled();
+      expect(customTypeService.findBy).not.toHaveBeenCalled();
+    });
+
+    test("the probe is told nothing was kept, and why, which it logs and does not retry", async () => {
+      storeOfThisProbe();
+      refusedStoreIds.add(storeId(1));
+
+      await call(
+        RESULT_URI,
+        makeRequest({ body: { dataStoreId: storeId(1), result: result() } }),
+      );
+
+      expect(NOT_SCANNABLE_REASON).toMatch(/nothing of this scan was recorded/);
+      // The probe reads `accepted: false` as not accepted (ScanDatabases.postScanReport).
+      expect(sentBody()["accepted"]).toBe(false);
+    });
+
+    test("another store of the same probe that the rule still holds for is recorded as usual", async () => {
+      storeService.findOneBy.mockResolvedValue({
+        id: new ObjectID(storeId(2)),
+        projectId: PROJECT_ID,
+      } as never);
+      refusedStoreIds.add(storeId(1));
+
+      await call(
+        RESULT_URI,
+        makeRequest({
+          body: {
+            dataStoreId: storeId(2),
+            startedAt: STARTED_AT,
+            result: result(),
+          },
+        }),
+      );
+
+      expect(sentBody()).toEqual({ accepted: true, findingsWritten: 3 });
+      expect(writer.recordContentScan).toHaveBeenCalledTimes(1);
+    });
+
+    test("a store that is not the probe's is refused before the rule is asked", async () => {
+      await call(
+        RESULT_URI,
+        makeRequest({ body: { dataStoreId: storeId(1), result: result() } }),
+      );
+
+      expect(refusal()).toBe("Data store not found.");
+      expect(scansAsked()).toEqual([]);
+    });
+
+    test("the question is the claim's own rule, for one store through the probe it names, whatever its due time", () => {
+      expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).toContain(
+        getContentScannableSql({
+          providerParameter: "$3",
+          kindsParameter: "$4",
+          statusesParameter: "$5",
+        }),
+      );
+      expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).toContain(
+        'ds."_id" = $1',
+      );
+      expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).toContain(
+        'ds."scanProbeId" = $2',
+      );
+      // The claim moved its due time on: a due time is no condition here.
+      expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).not.toContain(
+        "nextContentScanAt",
+      );
+
+      // The claim's joins, so the rule reads the same rows.
+      for (const join of [
+        'INNER JOIN "Project" p ON ds."projectId" = p."_id"',
+        'INNER JOIN "Probe" pr ON ds."scanProbeId" = pr."_id"',
+        'LEFT JOIN "DataSecuritySetting" s',
+        'ON s."projectId" = ds."projectId" AND s."deletedAt" IS NULL',
+      ]) {
+        expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).toContain(join);
+        expect(CLAIM_DUE_DATA_STORES_STATEMENT).toContain(join);
+      }
+
+      // Read-only: it locks and moves nothing.
+      expect(DATA_STORE_SCANNABLE_BY_PROBE_STATEMENT).not.toMatch(
+        /\bUPDATE\b|\bFOR\s+(NO\s+KEY\s+)?UPDATE\b/,
+      );
+    });
   });
 
   test("refuses what is not a scan result, and a store id that is not an id", async () => {

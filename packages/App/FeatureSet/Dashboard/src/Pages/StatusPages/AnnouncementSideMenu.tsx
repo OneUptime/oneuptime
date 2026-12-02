@@ -31,9 +31,10 @@ const AnnouncementSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Info}
         />
-      </SideMenuSection>
-
-      <SideMenuSection title="Notification Logs">
+        {/*
+         * Who was told about the announcement, beside it. Basic held only
+         * Overview while this was folded in Advanced (#9216).
+         */}
         <SideMenuItem
           link={{
             title: "Notification Logs",
@@ -53,6 +54,16 @@ const AnnouncementSideMenu: FunctionComponent<ComponentProps> = (
       })}
 
       <SideMenuSection title="Advanced">
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ANNOUNCEMENT_VIEW_AUDIT_LOGS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.List}
+        />
         <SideMenuItem
           link={{
             title: "Delete Announcement",

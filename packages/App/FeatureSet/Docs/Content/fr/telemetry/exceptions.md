@@ -1,4 +1,4 @@
-# Suivi des exceptions
+# Exceptions
 
 Le suivi des exceptions recueille les erreurs que votre code lève et regroupe chaque occurrence d'une même erreur en une seule exception, avec sa stack trace, sa tendance et les requêtes où elle s'est produite. Traitez-les comme une liste de tâches : corrigez, résolvez ou archivez le bruit, et laissez l'IA ouvrir une pull request pour celles qu'elle sait corriger.
 
@@ -29,7 +29,7 @@ flowchart TB
     seen -->|"Oui"| count["Comptée de nouveau ;<br/>rouverte si résolue"]
 ```
 
-- **Une exception par service et par erreur.** L'empreinte est calculée à partir du service, du type d'exception, du message et de la stack trace. Les valeurs qui changent d'un appel à l'autre en sont d'abord retirées : UUID et autres identifiants, horodatages, adresses IP et e-mail, et nombres de sept chiffres ou plus. Ainsi `Order id=1042 not found` et `Order id=2077 not found` forment une seule exception. Une nouvelle exception est plutôt regroupée par son type et par les fonctions et fichiers de votre propre code dans sa stack trace : les numéros de ligne, les frames des bibliothèques et le message sont ignorés, si bien que les variantes levées par le même code sont une seule exception. Sans stack trace, c'est son message qui la regroupe, comme ci-dessus. Les exceptions enregistrées avant ce regroupement gardent le leur.
+- **Une exception par service et par erreur.** L'empreinte est calculée à partir du service, du type d'exception, du message et de la stack trace. Les valeurs qui changent d'un appel à l'autre en sont d'abord retirées : UUID et autres identifiants, horodatages, adresses IP et e-mail, et nombres de sept chiffres ou plus. Ainsi `Order id=1042 not found` et `Order id=2077 not found` forment une seule exception. Une nouvelle exception est plutôt regroupée par son type et par les fonctions et fichiers de votre propre code dans sa stack trace : les numéros de ligne, les frames des bibliothèques et le message sont ignorés, si bien que les variantes levées par le même code sont une seule exception. Sans stack trace, c'est son message qui la regroupe, comme ci-dessus, dont on retire aussi les numéros de carte écrits par groupes, les numéros de sécurité sociale américains et les numéros de téléphone, internationaux compris : `Invalid SSN 123-45-6789 on file` et `Invalid SSN 987-65-4321 on file` sont donc une seule exception, tout comme `call +44 20 7946 0958 failed` et `call +49 30 123456 failed`. Les exceptions enregistrées avant ce regroupement gardent le leur.
 - **Une nouvelle occurrence rouvre une exception résolue.** Si elle se reproduit après que vous l'avez résolue, le correctif n'a pas tenu, et l'exception est marquée **Régression**. Une occurrence antérieure à la résolution qui n'arrive dans OneUptime que plus tard ne la rouvre pas.
 - **Une exception archivée reste archivée.** Ses nouvelles occurrences sont toujours comptées, mais elles ne déclenchent plus de notification.
 
@@ -39,7 +39,7 @@ flowchart TB
 ## Avant de commencer
 
 - **Des spans ou des journaux qui arrivent.** Instrumentez vos services avec [OpenTelemetry](/docs/telemetry/open-telemetry). L'onglet **Guide de configuration** montre le code pour votre langage.
-- **Un rôle qui peut lire la télémétrie.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou un rôle personnalisé avec la permission Read Telemetry Service Exception. Résoudre et archiver demande Project Owner ou Project Admin, ou la permission Edit Telemetry Service Exception.
+- **Un rôle qui peut lire la télémétrie.** Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, Administrateur de la télémétrie, Membre de la télémétrie ou Lecteur de la télémétrie, ou un rôle personnalisé avec la permission Read Exceptions. Résoudre et archiver demande Propriétaire du projet ou Administrateur du projet, ou la permission Edit Exceptions.
 
 ## Trier la liste
 
@@ -52,7 +52,7 @@ Ouvrez **Produits → Observabilité → Exceptions**. Le badge de l'onglet **Ex
 
 Passez de **Non résolu** à **Résolu**, **Archivé** et **Tous**. Le graphique au-dessus de la liste montre combien d'occurrences étaient **Non géré** et combien **Géré** au fil du temps. Une ligne marquée **Régression** est revenue après avoir été résolue, et une ligne marquée **Nouveau** a été vue pour la première fois au cours des dernières 24 heures.
 
-Chaque ligne indique aussi combien d'utilisateurs l'exception a touchés sur la période choisie, avec un petit graphique de ses occurrences sur cette période. Une occurrence nomme son utilisateur avec l'attribut `user.id`, `enduser.id` ou `enduser.pseudo.id`, sur l'événement d'exception, son span ou son enregistrement de log, ou sa ressource ; les occurrences qui ne nomment aucun utilisateur ne sont pas comptées.
+Chaque ligne indique aussi combien d'utilisateurs l'exception a touchés sur la période choisie, avec un petit graphique de ses occurrences sur cette période. Une occurrence nomme son utilisateur avec l'attribut `user.id`, `enduser.id` ou `enduser.pseudo.id`, sur l'événement d'exception, son span ou son enregistrement de log, ou sa ressource ; les occurrences qui ne nomment aucun utilisateur ne sont pas comptées. Un ID utilisateur qu'une règle de nettoyage a masqué n'est jamais compté comme un utilisateur. Un ID haché compte tout de même une fois, comme utilisateur masqué ; les occurrences dont l'ID a été masqué en tout ou en partie comptent comme des événements avec un utilisateur masqué, car on ne peut pas les distinguer.
 
 ### Choisir ce qui compte comme un problème
 
@@ -71,21 +71,26 @@ Cliquez sur une ligne pour ouvrir la page de l'exception.
 
 ## La page d'une exception
 
+Chaque page d'une exception s'ouvre sous le même en-tête : son type et son message, son statut, si elle a été gérée, sa classe d'erreur et son environnement, et ses informations clés : combien de fois elle s'est produite, quand elle a été vue la première et la dernière fois, son service et la personne à qui elle est attribuée. Sur chaque page sauf **Paramètres**, qui a ses propres boutons, **Résoudre** et **Archiver** figurent à côté, et le menu ⋯ qui les suit contient **Résoudre dans la prochaine version** et **Créer un moniteur**.
+
 Le menu latéral de la page regroupe ce que vous faites d'une exception :
 
 | Page | Ce qu'elle montre |
 | --- | --- |
-| **Vue d'ensemble** | Le message, le service, combien de fois elle s'est produite et quand elle a été vue la première et la dernière fois, sa tendance dans le temps, et sa dernière occurrence : la version, l'environnement, le span, la trace et la session utilisateur. En haut, l'explication de OneUptime AI sur ce qui s'est passé, quand l'IA est activée. |
+| **Vue d'ensemble** | **Où cela s'est produit** : la ligne de votre code d'où elle a été levée. Sa tendance dans le temps, et sa dernière occurrence : la version, l'environnement, l'empreinte, le span, la trace et la session utilisateur. En haut, l'explication de OneUptime AI sur ce qui s'est passé, quand l'IA est activée. |
 | **Stack trace** | Les frames de la pile. Pour le code de navigateur, les fichiers et lignes d'origine, une fois que vous avez envoyé les [Source maps](/docs/telemetry/source-maps) de la version. |
 | **Occurrences** | Chaque occurrence, avec son heure, son message et la trace où elle s'est produite. |
 | **Contexte** | Les attributs de la dernière occurrence, son enregistrement de session s'il y en a un, et les étapes qui y ont mené. |
 | **Journaux** | Les journaux écrits autour de la dernière occurrence. |
-| **Assistance IA** | Des tâches IA qui corrigent l'exception ou la testent. |
+| **Corriger avec l'IA** | Une tâche IA qui corrige l'exception avec une pull request, et les autres, repliées en dessous. |
 | **Paramètres** | Résoudre ou archiver l'exception. Elle se trouve sous **Gérer**, replié au départ. |
+| **Journaux d'audit** | Qui a résolu, archivé, attribué ou fusionné l'exception, et quand. Elle se trouve aussi sous **Gérer**. |
+
+**Où cela s'est produit** montre le premier frame de votre propre code, l'endroit le plus probable où l'erreur a été levée : son fichier et sa ligne d'origine une fois qu'une source map les a résolus, le code qui l'entoure quand la source map le contenait, et jusqu'à trois frames de votre code qui l'ont appelé. Sans frame dans votre propre code, la carte montre le frame le plus interne de la stack trace. **Voir toute la stack trace** ouvre tous les frames sur la page **Stack trace**. Quand la dernière occurrence n'a enregistré aucun frame structuré, la carte montre les premières lignes de la stack trace telles quelles (les dernières lignes d'un traceback Python, là où se trouve l'erreur), et une exception sans stack trace n'a pas de carte.
 
 ## Résoudre, rouvrir et archiver
 
-Les boutons en haut de la page de l'exception, sa page **Paramètres** et le menu ⋯ de sa ligne dans la liste changent son statut :
+Les boutons en haut de la page de l'exception et le menu ⋯ à côté d'eux, sa page **Paramètres** et le menu ⋯ de sa ligne dans la liste changent son statut :
 
 | Action | Quand l'utiliser | Ce qui se passe ensuite |
 | --- | --- | --- |
@@ -95,13 +100,15 @@ Les boutons en haut de la page de l'exception, sa page **Paramètres** et le men
 | **Archiver** | C'est du bruit que vous ne comptez pas corriger. | Elle quitte la liste. Les nouvelles occurrences sont comptées mais ne déclenchent plus de notification. |
 | **Désarchiver** | Vous voulez de nouveau en entendre parler. | Elle revient dans la liste qui lui correspond. |
 
-**Résoudre dans la prochaine version** se trouve dans le menu à côté de **Résoudre**, dans le menu ⋯ de la ligne, sous **Actions groupées** et dans **Paramètres**, tant que les occurrences de l'exception nomment leur version : l'attribut de ressource `service.version`.
+**Résoudre dans la prochaine version** se trouve dans le menu ⋯ en haut de la page de l'exception, dans le menu ⋯ de la ligne, sous **Actions groupées** et dans **Paramètres**, tant que les occurrences de l'exception nomment leur version : l'attribut de ressource `service.version`.
 
 **Paramètres** indique qui a résolu ou archivé l'exception en dernier, et quand. Ses boutons s'intitulent **Marquer comme résolu** ou **Marquer comme non résolu**, et **Archiver** ou **Désarchiver**.
 
 Pour en changer plusieurs à la fois, cochez leurs lignes dans la liste, ou la case au-dessus des lignes pour toutes les exceptions de la page, et utilisez les mêmes actions sous **Actions groupées**. Une fois toutes les exceptions de la page cochées, la barre au-dessus des lignes propose de sélectionner toutes les exceptions qui correspondent à la recherche et aux filtres de la liste, sur toutes les pages, jusqu'à 10 000 à la fois ; une action demande alors confirmation avant de les modifier. Le résultat indique quelles exceptions ont été modifiées, lesquelles sont restées telles quelles, et pourquoi.
 
-**Attribuer** dans l'en-tête de l'exception la confie à une personne ou à une équipe, et retirer ce choix annule l'attribution. Chaque ligne montre à qui elle appartient, son menu ⋯ propose **M'attribuer**, et **Attribuer à…** sous **Actions groupées** en attribue plusieurs à la fois. La personne à qui elle est attribuée, ou chaque membre de l'équipe, reçoit une notification selon la ligne **Exception qui m'est attribuée** de ses [Paramètres de notification](/docs/notifications/notification-settings) ; la personne qui l'a attribuée n'en reçoit pas.
+**Attribuer**, sous **Responsable** dans l'en-tête de l'exception, la confie à une personne ou à une équipe ; cliquez sur son nom pour la confier à quelqu'un d'autre, et sur le × à côté pour annuler l'attribution. Chaque ligne montre à qui elle appartient, son menu ⋯ propose **M'attribuer**, et **Attribuer à…** sous **Actions groupées** en attribue plusieurs à la fois. La personne à qui elle est attribuée, ou chaque membre de l'équipe, reçoit une notification selon la ligne **Exception qui m'est attribuée** de ses [Paramètres de notification](/docs/notifications/notification-settings) ; la personne qui l'a attribuée n'en reçoit pas.
+
+**Créer un moniteur**, dans le menu ⋯ en haut de la page de l'exception, ouvre un nouveau [moniteur d'exceptions](/docs/monitor/exceptions-monitor) pour le type de cette exception dans son service, afin de vous alerter quand elle se reproduit. Il est proposé à ceux qui peuvent créer des moniteurs.
 
 **Activité**, en bas de la **Vue d'ensemble** de l'exception, indique qui l'a modifiée et quand, les plus récentes en premier : qui l'a résolue, rouverte, archivée ou attribuée, a fusionné une autre exception avec elle ou en a défusionné une, et quand elle est revenue après avoir été résolue. Chaque modification y figure, faite sur la page de l'exception, dans la liste, sous **Actions groupées**, par l'API ou par OneUptime lui-même, et une modification faite avec une clé API porte le nom de la clé.
 
@@ -131,23 +138,32 @@ En haut de la **Vue d'ensemble** d'une exception, **Expliquer avec OneUptime AI*
 | **Où regarder** | Les frames de la stack trace à ouvrir en premier. |
 | **Prochaines étapes** | Au plus trois étapes pour la confirmer ou la corriger. |
 
-L'explication est conservée sur l'exception : la personne suivante qui l'ouvre la lit tout de suite, et **Expliquer à nouveau** en demande une nouvelle. **Ouvrir une pull request de correction** ouvre la page **Assistance IA** de l'exception, et **Poser une question complémentaire** ouvre Ask AI sur l'exception.
+L'explication est conservée sur l'exception : la personne suivante qui l'ouvre la lit tout de suite, et **Expliquer à nouveau** en demande une nouvelle. **Corriger avec l'IA** ouvre la page **Corriger avec l'IA** de l'exception, et **Poser une question complémentaire** ouvre Ask AI sur l'exception.
 
 Les identifiants, les adresses e-mail et IP et les jetons sont retirés de tout ce qui est envoyé, et seuls quelques attributs d'un span sont envoyés, comme sa route et son code de statut. L'explication utilise le fournisseur LLM et les crédits IA du projet, et n'est pas proposée tant que **Activer l'IA** est désactivé. Toute personne qui peut lire l'exception peut en demander une.
 
 Sous les cartes, **Exceptions similaires** liste jusqu'à cinq autres exceptions qui ressemblent à celle-ci : le **Même message** une fois les valeurs retirées, le **Même emplacement dans le code** de votre code, ou un **Message similaire** avec la plupart des mêmes mots. Une même cause peut se retrouver dans plusieurs exceptions, donc **Vérifier avec OneUptime AI** dit de chacune si c'est **Probablement le même bug**, **Un bug lié** ou **Un autre bug**, et pourquoi. La vérification utilise les crédits d'IA du projet et n'est pas proposée tant que **Activer l'IA** est désactivé. Sa réponse est conservée jusqu'à la prochaine occurrence.
 
-Fusionnez avec cette exception celle que OneUptime AI juge **Probablement le même bug**, dans le même service, avec **Fusionner** à côté : ses occurrences, passées et à venir, comptent dès lors sur cette exception et apparaissent sur sa page, et elle quitte la liste. **Fusionnées avec cette exception** en dessous liste ce qui a été fusionné, et **Défusionner** à côté de chacune, ou sur la page d'une exception fusionnée, lui rend sa propre place dans la liste, avec ses occurrences depuis. Fusionner et défusionner demandent la permission de modifier les exceptions.
+Fusionnez avec cette exception celle que OneUptime AI juge **Probablement le même bug**, dans le même service, avec **Fusionner** à côté : ses occurrences, passées et à venir, comptent dès lors sur cette exception et apparaissent sur sa page, et elle quitte la liste. **Fusionnées avec cette exception** en dessous liste ce qui a été fusionné, et **Défusionner** à côté de chacune, ou sur la page d'une exception fusionnée, lui rend sa propre place dans la liste, avec ses occurrences depuis. Fusionner et défusionner demandent la permission de modifier les exceptions. Qui a fusionné une exception, et qui l'a défusionnée, figure sur sa page **Journaux d'audit** ; l'exception avec laquelle elle a été fusionnée n'a pas d'entrée, car rien de ce que quelqu'un y avait réglé n'a changé.
 
 ## La corriger avec l'IA
 
-La page **Assistance IA** propose trois tâches. Chacune s'exécute comme une tâche IA qui ouvre une pull request dans votre dépôt de code :
+La page **Corriger avec l'IA** commence par une seule tâche, lancée avec **Corriger avec l'IA**. Elle s'exécute comme une tâche IA qui ouvre une pull request dans votre dépôt de code, et ce que fait la pull request dépend de la [classe d'erreur](#classes-derreur) de l'exception :
+
+| Classe d'erreur | Ce que fait la pull request |
+| --- | --- |
+| `user-error` ou `expected-denial` | Gère mieux l'erreur, sans changer ce que fait le code : vérifie la saisie plus tôt avec un message clair, garde les données utilisateur hors du message et marque l'erreur comme gérée. |
+| Toute autre classe, ou pas encore classée | Trouve la cause racine dans votre code et la corrige. |
+
+Trois étapes en dessous expliquent son fonctionnement : la tâche lit la stack trace et trouve le code qui a levé l'exception, modifie ce code dans votre dépôt sur une branche à elle, et ouvre une pull request que vous relisez. Rien ne change tant que vous ne l'avez pas fusionnée. Une fois qu'elle a tourné, son bouton devient **Corriger à nouveau**, ou **Réessayer** quand la tentative a échoué ou n'a trouvé aucun correctif.
+
+Dans la section **Autres tâches d'IA**, repliée en dessous, **Lancer** ouvre les autres pull requests :
 
 | Tâche | Ce que fait la pull request |
 | --- | --- |
-| **Corriger cette exception avec l'IA** | Corrige la cause. Lancez-la avec **Corriger avec l'IA**. |
-| **Générer un test de régression** | Ajoute un test qui échoue tant que le bug n'est pas corrigé. |
-| **Améliorer la gestion des erreurs** | Pour les erreurs attendues : valide les saisies plus tôt, garde les données utilisateur hors des messages et marque l'erreur comme gérée. |
+| **Corriger le code** | Corrige la cause racine. Proposée quand **Corriger avec l'IA** gère une erreur attendue. |
+| **Mieux gérer l'erreur** | Gère mieux une erreur attendue, comme ci-dessus. Proposée quand **Corriger avec l'IA** corrige le code. |
+| **Écrire un test de régression** | Ajoute un test qui reproduit l'exception et échoue tant que le bug n'est pas corrigé. Elle ne corrige pas le bug. |
 
 L'IA a d'abord besoin de trois choses : un fournisseur LLM, un dépôt connecté (sur GitHub, GitLab, Forgejo ou Gitea, ou tout serveur Git), et un agent IA en ligne pour exécuter la tâche. La page vérifie chacune et renvoie vers ce qui manque. Les tâches sont en pause tant que l'exception est résolue ou archivée. Voir [Code](/docs/ai/ai-agent). Démarrer une tâche demande l'autorisation de modifier le dépôt où elle travaille : qui ne peut que lire l'exception voit ses tâches, mais ne peut pas en démarrer.
 
@@ -161,7 +177,7 @@ Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nou
 | **Pic d'exceptions** | Une exception qui s'est produite 10 fois ou plus au cours de la dernière heure, à 5 fois ou plus son rythme horaire des 24 heures précédentes. | Corrige l'exception, ou la gère mieux. |
 | **Stack trace manquante** | Les exceptions qu'un service a enregistrées le dernier jour n'ont aucune stack trace et se sont produites, ensemble, 20 fois ou plus. | Fait enregistrer au service une stack trace avec chaque exception. |
 
-La pull request d'une exception nouvelle ou en hausse est la tâche IA propre à l'exception, celle que lance sa page **Assistance IA**, et elle attend qu'OneUptime AI ait examiné le constat. S'il trouve le code en cause (`code-fault`), la pull request le corrige, comme le fait **Corriger cette exception avec l'IA**. S'il trouve une erreur attendue (`user-error` ou `expected-denial`), la pull request gère mieux l'erreur, comme le fait **Améliorer la gestion des erreurs**. Tout autre verdict n'ouvre aucune pull request de lui-même. Avec **Archiver les exceptions attendues** activé, un refus attendu est archivé à la place et n'obtient aucune pull request.
+La pull request d'une exception nouvelle ou en hausse est la tâche IA propre à l'exception, celle que lance sa page **Corriger avec l'IA**, et elle attend qu'OneUptime AI ait examiné le constat. S'il trouve le code en cause (`code-fault`), la pull request le corrige, comme le fait **Corriger le code**. S'il trouve une erreur attendue (`user-error` ou `expected-denial`), la pull request gère mieux l'erreur, comme le fait **Mieux gérer l'erreur**. Tout autre verdict n'ouvre aucune pull request de lui-même. Avec **Archiver les exceptions attendues** activé, un refus attendu est archivé à la place et n'obtient aucune pull request.
 
 OneUptime AI n'en ouvre une de lui-même que pour une exception levée dans votre propre code : une exception dont la stack trace contient un frame de votre code, et pas seulement des frames de bibliothèques ou de l'environnement d'exécution. Une pull request que quelqu'un a fermée sans la fusionner met en pause les pull requests automatiques pour cette exception. Chacun peut toujours demander n'importe laquelle d'entre elles avec **Corriger avec l'IA** sur le constat.
 
@@ -186,8 +202,8 @@ Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs M
 ### Voir ce qu'il a fait
 
 - **Exceptions → IA → Analyses** liste ce qu'OneUptime a trouvé, chaque constat avec ses preuves, dont les frames de votre code dans sa stack trace. **View Exception Group** ouvre l'exception, et pour les stack traces manquantes d'un service, **Ouvrir dans Exceptions** ouvre ses exceptions non résolues du dernier jour.
-- **Exceptions → IA → Journaux** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé.
-- La pull request explique pourquoi elle a été ouverte, avec un lien vers son constat. Celle d'une exception nouvelle ou en hausse renvoie aussi vers l'exception et apparaît sur sa page **Assistance IA**. Dans Code, sa tâche nomme l'exception qu'elle corrige, ou le constat d'où elle vient.
+- **Exceptions → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
+- La pull request explique pourquoi elle a été ouverte, avec un lien vers son constat. Celle d'une exception nouvelle ou en hausse renvoie aussi vers l'exception et apparaît sur sa page **Corriger avec l'IA**. Dans Code, sa tâche nomme l'exception qu'elle corrige, ou le constat d'où elle vient.
 
 ## Analyses des exceptions
 
@@ -202,7 +218,15 @@ Vérifiez d'abord la vue : **Problèmes** masque les erreurs d'utilisateur et le
 :::
 
 :::details Une erreur apparaît comme plusieurs exceptions
-L'empreinte inclut le message et la stack trace. Quand ils diffèrent, par exemple quand un message contient un petit nombre ou un nom qui change à chaque appel, chaque variante est sa propre exception. Les nouvelles exceptions sont plutôt regroupées par les fonctions de votre propre code, cela concerne donc surtout les exceptions enregistrées avant ; fusionnez-en deux qui sont le même bug depuis **Exceptions similaires**.
+L'empreinte inclut le message et la stack trace. Quand ils diffèrent, par exemple quand un message contient un petit nombre ou un nom qui change à chaque appel, chaque variante est sa propre exception. Les nouvelles exceptions sont plutôt regroupées par les fonctions de votre propre code, ou par un message sans ses numéros de carte, de sécurité sociale et de téléphone, cela concerne donc surtout les exceptions enregistrées avant ; fusionnez-en deux qui sont le même bug depuis **Exceptions similaires**. Une règle de masquage ne scinde pas une exception : elle est regroupée selon ce qu'elle disait avant les règles. Une exception trouvée dans des journaux qu'une règle a scindée en deux dans une version antérieure de OneUptime reste scindée. Dès qu'une nouvelle occurrence arrive, les deux sont marquées **Séparée** dans la liste des exceptions, et la page de chacune nomme l'autre : **Fusionner les exceptions** les y réunit en une seule, sans OneUptime AI. La plus ancienne des deux est conservée, et **Défusionner** annule l'opération.
+
+Pour ne lister que ces paires, activez **Séparées par une règle de masquage** à côté du bouton **Attribuées à moi** : chaque paire apparaît alors une seule fois, par l'exception que la règle a séparée, et le graphique et les nombres de la barre latérale ne comptent plus que ces exceptions. Le bouton apparaît tant que le projet a une paire à fusionner, avec le nombre de celles que la liste contient dans son statut, sa plage de temps et ses filtres, et les vues enregistrées et les liens le conservent.
+
+Quand OneUptime ne peut pas lire à quelle exception appartient une occurrence, il réessaie et compte l'occurrence dès qu'il le peut : il ne crée jamais une seconde exception pour une erreur qu'il connaît déjà. Une exception qu'une version antérieure de OneUptime a ainsi créée deux fois, la seconde alertant comme une nouvelle exception, est de nouveau fusionnée avec la première à sa prochaine occurrence, ou après une mise à niveau si son erreur ne se reproduit jamais : la plus ancienne est conservée, rien ne déclenche d'alerte, et **Défusionner** annule l'opération. Une paire dont OneUptime ne peut pas prouver qu'elle est une seule erreur, comme une paire dont une règle de masquage a modifié le texte, reste en deux : fusionnez-les depuis **Exceptions similaires**.
+:::
+
+:::details L'empreinte d'une exception a changé
+Quand une règle de masquage cache une partie de ce dont l'empreinte d'une exception a été calculée, comme un numéro de carte dans son message, quiconque lit l'exception pourrait hacher des suppositions sur la valeur masquée et les comparer à l'empreinte. Aussi, à sa prochaine occurrence que la règle modifie, OneUptime passe l'exception à une empreinte calculée avec une clé de votre projet. Elle reste la même exception, avec son statut, son assignation, son historique et ses compteurs. Les occurrences enregistrées avant gardent l'ancienne empreinte jusqu'à la fin de leur conservation, et la page de l'exception les affiche toujours ; ensuite, l'ancienne empreinte est supprimée. Une valeur que OneUptime retire avant de calculer l'empreinte, comme une adresse e-mail, ne change rien.
 :::
 
 :::details Une exception résolue revient sans cesse

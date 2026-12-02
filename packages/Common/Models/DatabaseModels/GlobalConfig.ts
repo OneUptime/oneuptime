@@ -5,20 +5,25 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ColumnType from "../../Types/Database/ColumnType";
+import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import Email from "../../Types/Email";
+import AmazonSesAuthenticationType from "../../Types/Email/AmazonSesAuthenticationType";
+import MailgunRegion from "../../Types/Email/MailgunRegion";
 import MailTransportType from "../../Types/Email/MailTransportType";
 import OAuthProviderType from "../../Types/Email/OAuthProviderType";
 import SMTPAuthenticationType from "../../Types/Email/SMTPAuthenticationType";
 import EnterpriseLicenseInstanceSummary from "../../Types/EnterpriseLicense/EnterpriseLicenseInstanceSummary";
 import IconProp from "../../Types/Icon/IconProp";
+import HashedString from "../../Types/HashedString";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Phone from "../../Types/Phone";
 import Port from "../../Types/Port";
+import { CALL_VOICE_VALUES } from "../../Types/Call/CallVoice";
 import {
   DEFAULT_TWILIO_CONFIG_USE,
   TwilioConfigUse,
@@ -29,9 +34,19 @@ import {
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
 import { Column, Entity } from "typeorm";
 
+/*
+ * How the OneUptime server sends its own email (Admin Dashboard > Settings >
+ * Email): its Custom SMTP settings (an SMTP server, or Microsoft Graph), or
+ * a provider's HTTP API with the settings named for it below. Never set, it
+ * sends through Custom SMTP.
+ */
 export enum EmailServerType {
   Sendgrid = "Sendgrid",
   CustomSMTP = "Custom SMTP",
+  AmazonSES = "Amazon SES",
+  Mailgun = "Mailgun",
+  Postmark = "Postmark",
+  Resend = "Resend",
 }
 
 @TableMetadata({
@@ -98,7 +113,7 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   @TableColumn({
     type: TableColumnType.Boolean,
-    title: "Require SSO for Login",
+    title: "Require SSO to Sign In",
     description:
       "When enabled, all users must sign in with SSO to access any project on this server. Master admins are exempt so they can always recover from a misconfigured SSO. A project's own SSO settings still apply on top of this.",
     defaultValue: false,
@@ -153,6 +168,36 @@ export default class GlobalConfig extends GlobalConfigModel {
     unique: true,
   })
   public disableUserProjectCreation?: boolean = undefined;
+
+  /*
+   * Whether an invitation's email box suggests every account on this
+   * server, marked "Not in this project yet", to anyone who may invite
+   * people to the project (Project Owner, Project Admin, Invite New
+   * Members), not to its master admins alone (#9744,
+   * Server/Utils/Team/InviteSuggestions). False until a master admin turns
+   * it on in Admin Dashboard > Settings > Authentication: on a server that
+   * hosts several organizations, an MSP's customers say, it would show one
+   * organization's people to another. Never applies on OneUptime Cloud,
+   * whatever it says.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Suggest Every Account When Inviting",
+    description:
+      "When enabled, anyone who may invite people to a project is shown every account on this server, by name and email, as they type an address. Never applies on OneUptime Cloud.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public suggestServerAccountsWhenInviting?: boolean = undefined;
 
   /*
    * How long a sign-in lasts (Types/UserSession/SessionLength.ts): the
@@ -324,17 +369,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * Stored encrypted, as every credential column of this row is (#7739):
+   * DatabaseService encrypts it on write and decrypts it on read, so every
+   * reader gets the password as it was written. Not unique, as none of
+   * them is: each write stores a different ciphertext, and the
+   * EncryptGlobalConfigCredentials data migration encrypts a value stored
+   * before. Tests/Models/DatabaseModels/GlobalConfigCredentialColumns
+   * holds the full list, and the columns left as they are with why.
+   */
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "SMTP Password",
     description: "Password for your SMTP Server",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public smtpPassword?: string = undefined;
 
@@ -429,7 +481,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     allowedValues: Object.values(MailTransportType),
     title: "SMTP Transport",
     description:
-      "How OneUptime delivers mail using the global SMTP config. 'SMTP' uses the host/port. 'Microsoft Graph' sends via the Microsoft Graph REST API.",
+      "How OneUptime delivers mail using the global SMTP config. 'SMTP' uses the host/port. 'Microsoft Graph' sends via the Microsoft Graph REST API. Any other value is read as 'SMTP': the providers with an HTTP API of their own are Email Server Types, each with its own settings.",
     defaultValue: MailTransportType.SMTP,
   })
   @Column({
@@ -487,8 +539,8 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "SMTP OAuth Client Secret",
     description:
       "The Client Secret from your OAuth application registration. Required for OAuth authentication. For Google service accounts, this is the private key from the JSON key file.",
@@ -579,16 +631,14 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Twilio Auth Token",
     description: "Auth Token for your Twilio Account",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public twilioAuthToken?: string = undefined;
 
@@ -691,6 +741,70 @@ export default class GlobalConfig extends GlobalConfigModel {
   public twilioUsedFor?: TwilioConfigUse = undefined;
 
   /*
+   * THE VOICE THE SERVER'S CALLS SPEAK WITH (#10948): one of OneUptime's
+   * short list of neural Amazon Polly and Google voices
+   * (Types/Call/CallVoice), for every call through the server's own Twilio
+   * account - a project's own Twilio config has its own. Empty - as on every
+   * installation before it - calls speak with the account's default voice
+   * in the Twilio Console: Twilio's Basic voice, unless its owner picked
+   * another. Not one of the account's columns (SERVER_TWILIO_ACCOUNT_COLUMNS):
+   * it is chosen in the Admin Dashboard even while the GLOBAL_TWILIO_
+   * environment variables set the account - unless GLOBAL_TWILIO_CALL_VOICE
+   * sets the voice too (#11064): this one is then not used, and
+   * GlobalConfigService refuses a write to it. GlobalConfigService refuses a
+   * voice the list does not hold.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Twilio Call Voice",
+    description:
+      "The voice calls through the server's Twilio account speak with: a neural Amazon Polly or Google voice, which Twilio charges for. Leave it empty for the voice the account uses by default (Twilio's free Basic voice unless you changed it in the Twilio Console).",
+    allowedValues: CALL_VOICE_VALUES,
+    example: "Polly.Joanna-Neural",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public twilioCallVoice?: string = undefined;
+
+  /*
+   * WHETHER PROJECTS CHOOSE THE VOICE OF THEIR CALLS THROUGH THE SERVER'S
+   * TWILIO ACCOUNT (#11065, Types/Call/ProjectCallVoice). Off - as on every
+   * server until its master admin turns it on - every project's calls
+   * through it speak with the server's voice. On, a project owner or admin
+   * chooses theirs (Project.callVoice), and Twilio charges the server's
+   * account for it: the owner's consent to that. Never on OneUptime Cloud,
+   * whose account OneUptime pays for: GlobalConfigService refuses it there,
+   * and calls read it as off.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Let Projects Choose Their Call Voice",
+    description:
+      "When on, Project Owners and Project Admins choose the voice their project's calls speak with through this server's Twilio account, which Twilio charges the account for. Not offered on OneUptime Cloud.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public letProjectsChooseCallVoice?: boolean = undefined;
+
+  /*
    * What carries the server's SMS and calls (Types/CallAndSMS/
    * CallAndSmsProvider): its Twilio account above - what every installation
    * sent through, and what the column starts with - or the installation's
@@ -752,17 +866,15 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Gateway Signing Secret",
     description:
       "The secret each request to your gateway is signed with, in the X-OneUptime-Signature header.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: false,
   })
   public callAndSmsGatewaySecret?: string = undefined;
 
@@ -772,8 +884,8 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Meta WhatsApp Access Token",
     description:
       "Access token generated from Meta for sending WhatsApp messages.",
@@ -781,7 +893,6 @@ export default class GlobalConfig extends GlobalConfigModel {
   @Column({
     type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public metaWhatsAppAccessToken?: string = undefined;
 
@@ -846,15 +957,14 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Meta WhatsApp App Secret",
     description: "Facebook App Secret for the WhatsApp Business Platform.",
   })
   @Column({
     type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public metaWhatsAppAppSecret?: string = undefined;
 
@@ -864,17 +974,15 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Meta WhatsApp Webhook Verify Token",
     description:
       "Verify token configured in Meta to validate webhook subscriptions.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public metaWhatsAppWebhookVerifyToken?: string = undefined;
 
@@ -884,8 +992,8 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Telegram Bot Token",
     description:
       "Bot token issued by @BotFather for sending Telegram messages.",
@@ -893,7 +1001,6 @@ export default class GlobalConfig extends GlobalConfigModel {
   @Column({
     type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public telegramBotToken?: string = undefined;
 
@@ -922,17 +1029,15 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Telegram Webhook Secret Token",
     description:
       "Secret token passed to Telegram setWebhook. Telegram sends it back in the X-Telegram-Bot-Api-Secret-Token header.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public telegramWebhookSecretToken?: string = undefined;
 
@@ -964,7 +1069,8 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(EmailServerType),
     title: "Email Server Type",
-    description: "Email Server Type",
+    description:
+      "How the server sends its own email: through its Custom SMTP settings (an SMTP server, or Microsoft Graph), or through SendGrid, Amazon SES, Mailgun, Postmark or Resend with the settings named for it. Custom SMTP when not set.",
   })
   @Column({
     type: ColumnType.ShortText,
@@ -979,15 +1085,14 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Sendgrid API Key",
     description: "Sendgrid API Key",
   })
   @Column({
-    type: ColumnType.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public sendgridApiKey?: string = undefined;
 
@@ -1025,6 +1130,328 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public sendgridFromName?: string = undefined;
 
+  /*
+   * THE PROVIDERS THE SERVER CAN SEND ITS OWN EMAIL THROUGH BY THEIR HTTP
+   * API (Email Server Type: Amazon SES, Mailgun, Postmark or Resend), each
+   * with its own key and its own sender, as SendGrid's above: switching the
+   * Email Server Type keeps each provider's settings as they were. Every
+   * key is encrypted at rest.
+   */
+
+  /*
+   * How the server signs in to Amazon SES: with the access key below, or
+   * as the IAM role AWS gives the server itself (#7000), when no key is
+   * stored at all. Never set, it signs in with the access key, as every
+   * server did before there was a choice. Saving the IAM role clears the
+   * access key (GlobalConfigService).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(AmazonSesAuthenticationType),
+    title: "Amazon SES Authentication Type",
+    description:
+      "How the server signs in to Amazon SES: with an IAM user's access key, or as the IAM role AWS gives the server (IAM roles for service accounts or EKS Pod Identity, an ECS task role, an EC2 instance profile), with no key stored. Access Key when not set.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public amazonSesAuthenticationType?: AmazonSesAuthenticationType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Amazon SES Access Key ID",
+    description:
+      "The access key ID of an IAM user or role allowed to send with Amazon SES (ses:SendEmail).",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public amazonSesAccessKeyId?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Amazon SES Secret Access Key",
+    description:
+      "The secret access key that goes with the Amazon SES access key ID. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public amazonSesSecretAccessKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Amazon SES Region",
+    description:
+      "The AWS Region the sender identity is verified in, such as us-east-1.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public amazonSesRegion?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Email,
+    title: "Amazon SES From Email",
+    description:
+      "The address emails sent through Amazon SES come from: a verified identity, or an address at a verified domain.",
+  })
+  @Column({
+    type: ColumnType.Email,
+    length: ColumnLength.Email,
+    nullable: true,
+    transformer: Email.getDatabaseTransformer(),
+  })
+  public amazonSesFromEmail?: Email = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Amazon SES From Name",
+    description: "The name emails sent through Amazon SES come from.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public amazonSesFromName?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Mailgun API Key",
+    description:
+      "A Mailgun API key, or a sending API key for the domain. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public mailgunApiKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Mailgun Domain",
+    description:
+      "The Mailgun sending domain mail goes out from, such as mg.example.com.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public mailgunDomain?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(MailgunRegion),
+    title: "Mailgun Region",
+    description:
+      "The region the Mailgun domain was created in: US or EU. US when not set.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public mailgunRegion?: MailgunRegion = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Email,
+    title: "Mailgun From Email",
+    description:
+      "The address emails sent through Mailgun come from, at the Mailgun domain.",
+  })
+  @Column({
+    type: ColumnType.Email,
+    length: ColumnLength.Email,
+    nullable: true,
+    transformer: Email.getDatabaseTransformer(),
+  })
+  public mailgunFromEmail?: Email = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Mailgun From Name",
+    description: "The name emails sent through Mailgun come from.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public mailgunFromName?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Postmark Server API Token",
+    description:
+      "The API token of the Postmark server that sends, from its API Tokens tab. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public postmarkServerToken?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Email,
+    title: "Postmark From Email",
+    description:
+      "The address emails sent through Postmark come from: a confirmed sender signature, or an address at a verified domain.",
+  })
+  @Column({
+    type: ColumnType.Email,
+    length: ColumnLength.Email,
+    nullable: true,
+    transformer: Email.getDatabaseTransformer(),
+  })
+  public postmarkFromEmail?: Email = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Postmark From Name",
+    description: "The name emails sent through Postmark come from.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public postmarkFromName?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Resend API Key",
+    description: "A Resend API key with sending access. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public resendApiKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Email,
+    title: "Resend From Email",
+    description:
+      "The address emails sent through Resend come from, at a domain verified in Resend.",
+  })
+  @Column({
+    type: ColumnType.Email,
+    length: ColumnLength.Email,
+    nullable: true,
+    transformer: Email.getDatabaseTransformer(),
+  })
+  public resendFromEmail?: Email = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Resend From Name",
+    description: "The name emails sent through Resend come from.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public resendFromName?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -1049,21 +1476,116 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * The master API key, hashed (#7901): the SHA-256 of the key with the
+   * server's ENCRYPTION_SECRET (Common/Server/Utils/MasterApiKey), as the
+   * server's other minted tokens are kept. Not encrypted as the
+   * credentials above are: a request names the key, and it is matched by
+   * hash (ProjectAuthorization.isMasterApiKey), which no ciphertext could
+   * be. So the key itself is shown once, when it is made
+   * (GlobalConfigService.createMasterApiKey), and never again. Neither it
+   * nor its hash is read or written through the API: the generic API
+   * drops the column (ROOT_ONLY_MASTER_API_KEY_COLUMNS).
+   *
+   * A value stored before it was hashed is a uuid, until the
+   * HashMasterApiKey data migration hashes it; the lookup takes that too.
+   */
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ObjectID,
+    type: TableColumnType.HashedString,
     computed: true,
     title: "Master API Key",
     description:
-      "This API key has root access to all the resources in all the projects on OneUptime.",
+      "SHA-256 of the API key that has root access to every project on this server.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    type: ColumnType.HashedString,
+    length: ColumnLength.HashedString,
+    nullable: true,
+    unique: true,
+    transformer: HashedString.getDatabaseTransformer(),
+  })
+  public masterApiKey?: HashedString = undefined;
+
+  /*
+   * WHICH MASTER API KEY IS SET (#8903). The key is stored as its hash and
+   * shown once, so Admin Dashboard > Settings > API Key says, in its place,
+   * when the key was made, by whom and how it ends: "A key is set, made by
+   * Ada Lovelace on 16 Nov 2026 · ends in 2b34". A master admin matches the
+   * key they hold against it, and sees whether someone reset it since.
+   *
+   * Written with the key's hash by GlobalConfigService.createMasterApiKey.
+   * A key hashed by the HashMasterApiKey data migration has its hint, but
+   * no time or person: nobody recorded them when it was made. Read by
+   * OneUptime alone, as the key is (ROOT_ONLY_MASTER_API_KEY_COLUMNS), and
+   * answered by GET /global-config/master-api-key.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    title: "Master API Key Created At",
+    description: "When the master API key was made.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public masterApiKeyCreatedAt?: Date = undefined;
+
+  /*
+   * The master admin who made the key (Create Key, Reset Key): a user's id,
+   * read by OneUptime alone. No relation: the settings row outlives any one
+   * admin, and a key whose maker was deleted is said to be made, not by
+   * whom.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    computed: true,
+    title: "Master API Key Created By User ID",
+    description: "The master admin who made the master API key.",
+    hideColumnInDocumentation: true,
   })
   @Column({
     type: ColumnType.ObjectID,
     nullable: true,
-    unique: true,
     transformer: ObjectID.getDatabaseTransformer(),
   })
-  public masterApiKey?: ObjectID = undefined;
+  public masterApiKeyCreatedByUserId?: ObjectID = undefined;
+
+  /*
+   * The key's last four characters (Utils/APIKey/HashedApiKey.getHint),
+   * written with its hash. Never enough to use the key.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    computed: true,
+    title: "Master API Key Hint",
+    description:
+      "The master API key's last four characters, to match it against the key you hold. Never enough to use the key.",
+    hideColumnInDocumentation: true,
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public masterApiKeyHint?: string = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1084,6 +1606,76 @@ export default class GlobalConfig extends GlobalConfigModel {
     transformer: Email.getDatabaseTransformer(),
   })
   public adminNotificationEmail?: Email = undefined;
+
+  /*
+   * Where OneUptime texts the master admins when the server's email stops
+   * working or every global probe stops reporting, and when they work again
+   * (#6879, Types/ServerSending/ServerAlerts). Null: no SMS. A master
+   * admin's choice, on Settings > Emails.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Phone,
+    title: "Server Alert Phone Number",
+    description:
+      "Where OneUptime texts master admins when this server's email stops working or its global probes stop reporting, and when they work again.",
+  })
+  @Column({
+    type: ColumnType.Phone,
+    length: ColumnLength.Phone,
+    nullable: true,
+    transformer: Phone.getDatabaseTransformer(),
+  })
+  public serverAlertPhoneNumber?: Phone = undefined;
+
+  /*
+   * Whether those alerts go to the master admins' own devices as push
+   * notifications. Null, as on every server until a master admin chooses:
+   * yes on a self-hosted server, no on OneUptime Cloud
+   * (isServerAlertPushOnByDefault).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Server Alerts by Push",
+    description:
+      "Whether master admins get push notifications on their own devices when this server's email stops working or its global probes stop reporting.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isServerAlertPushOn?: boolean = undefined;
+
+  /*
+   * What the server-alerts job last told the master admins, and when
+   * (Types/ServerSending/ServerAlerts): written by that job only, as
+   * OneUptime (ROOT_ONLY_SERVER_ALERT_COLUMNS), and only when it changes.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Server Alert State",
+    description:
+      "What OneUptime last told master admins about this server's email and global probes, and when.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public serverAlertState?: JSONObject = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1110,16 +1702,14 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Enterprise License Key",
     description: "Enterprise license key stored after successful validation.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public enterpriseLicenseKey?: string = undefined;
 
@@ -1146,15 +1736,14 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
-    secret: true,
     type: TableColumnType.VeryLongText,
+    encrypted: true,
     title: "Enterprise License Token",
     description: "Signed JWT returned from license validation.",
   })
   @Column({
     type: ColumnType.VeryLongText,
     nullable: true,
-    unique: true,
   })
   public enterpriseLicenseToken?: string = undefined;
 
@@ -1639,6 +2228,154 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public monitorMetricRetentionInDays?: number = undefined;
 
+  /*
+   * How long the daily telemetry usage rows (TelemetryUsageBilling) are kept,
+   * with billing on or off. Empty is 120 days; whatever is saved is held to
+   * 30 days and more, up to three years (getTelemetryUsageRetentionInDays in
+   * Common/Types/Telemetry/TelemetryUsage), so a day still inside metering's
+   * one-week catch-up is never deleted and counted again.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Telemetry Usage Retention Days",
+    description:
+      "Number of days to keep the daily telemetry usage of every project (Project Settings > Telemetry & APM > Usage). Usage older than this is deleted. From 30 to 1095; default is 120 days.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public telemetryUsageRetentionInDays?: number = undefined;
+
+  /*
+   * The server's limits on how long projects keep resolved incidents and
+   * alerts (issue #6941, Admin Dashboard > Settings > Data Retention; Types/
+   * Retention/ResolvedRecordRetention): the longest any project keeps one -
+   * a project set to Never, or to longer, is held to it - and where a new
+   * project starts. Each one of the project choices (30, 60, 90, 180, 365,
+   * 730 or 1095 days), or empty: no maximum, and new projects at Never,
+   * where every server starts. Written only by master admins, checked by
+   * GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Maximum Incident Retention Days",
+    description:
+      "The longest any project keeps a resolved incident: 30, 60, 90, 180, 365, 730 or 1095 days. A project set to Never, or to a longer length, deletes resolved incidents after this. Empty (the default) is no maximum.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxIncidentRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Maximum Alert Retention Days",
+    description:
+      "The longest any project keeps a resolved alert: 30, 60, 90, 180, 365, 730 or 1095 days. A project set to Never, or to a longer length, deletes resolved alerts after this. Empty (the default) is no maximum.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxAlertRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Default Incident Retention Days",
+    description:
+      "How long a new project keeps a resolved incident until its owners change it: 30, 60, 90, 180, 365, 730 or 1095 days. Empty (the default) is Never. Projects that exist keep their own setting.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public defaultIncidentRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Default Alert Retention Days",
+    description:
+      "How long a new project keeps a resolved alert until its owners change it: 30, 60, 90, 180, 365, 730 or 1095 days. Empty (the default) is Never. Projects that exist keep their own setting.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public defaultAlertRetentionInDays?: number = undefined;
+
+  /*
+   * The server's limits on how long projects keep telemetry data (issue
+   * #11838, Admin Dashboard > Settings > Data Retention; Types/Telemetry/
+   * TelemetryRetentionLimits): the longest any project may keep logs, traces,
+   * metrics, profiles and security events (capped at ingest even for projects
+   * already set higher, unless the instance admin gave a project its own
+   * Project.maxTelemetryRetentionInDays exception), and where a new project
+   * starts (otherwise 15 days). Empty is no maximum, and 15 days for new
+   * projects. Written only by master admins, checked by GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Maximum Telemetry Retention (Days)",
+    description:
+      "The longest any project may keep telemetry (logs, traces, metrics, profiles and security events), in days, from 1 to 3,650. Projects set higher are held to this on ingest unless given a per-project exception. Empty (the default) is no maximum.",
+    example: 30,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public maxTelemetryRetentionInDays?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Default Telemetry Retention (Days)",
+    description:
+      "How many days new projects start keeping telemetry for, from 1 to 3,650. Cannot exceed the maximum telemetry retention. Empty (the default) is 15 days. Existing projects keep their own setting.",
+    example: 15,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public defaultTelemetryRetentionInDays?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2055,4 +2792,530 @@ export default class GlobalConfig extends GlobalConfigModel {
     default: 10,
   })
   public postgresRetainedWalLimitInGb?: number = undefined;
+
+  /*
+   * Telemetry ingestion budgets: the default every project gets, across all
+   * signals combined (total) and per signal (TelemetryIngestionBudget). A
+   * project's own budget, set by the master admin on the project, wins over
+   * these; project admins can split a daily total by signal on their Usage
+   * page, and ingestion key, team and label budgets subdivide it further.
+   * Empty is no limit, which is how every installation starts. Read by the
+   * ingest path through TelemetryIngestionBudgetSettings' one-minute cache.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Total Daily Budget (GB)",
+    description:
+      "The most telemetry across all signals combined each project may send in a budget day, in GB, counted decompressed as it arrives. A project's own total budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Total Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send telemetry across all signals combined, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public totalIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Logs Daily Budget (GB)",
+    description:
+      "The most logs each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public logsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Traces Daily Budget (GB)",
+    description:
+      "The most traces each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public tracesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Metrics Daily Budget (GB)",
+    description:
+      "The most metrics each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public metricsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Profiles Daily Budget (GB)",
+    description:
+      "The most profiles each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public profilesDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Security Events Daily Budget (GB)",
+    description:
+      "The most security events each project may send in a budget day, in GB, counted decompressed as they arrive. A project's own budget, set on its page, wins over this. Leave empty for no limit.",
+    example: 50,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public securityEventsDailyIngestionBudgetInGB?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Logs Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send logs, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public logsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Traces Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send traces, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public tracesIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Metrics Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send metrics, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public metricsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Profiles Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send profiles, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public profilesIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Default Security Events Rate Limit (MB per second)",
+    description:
+      "The fastest each project may send security events, in MB per second. Faster requests are answered 429 with Retry-After, so senders retry them. A project's own limit wins over this. Leave empty for no limit.",
+    example: 20,
+  })
+  @Column({
+    type: ColumnType.Decimal,
+    nullable: true,
+    transformer: getDecimalDatabaseTransformer(),
+  })
+  public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Ingestion Budget Warning Threshold (%)",
+    description:
+      "Projects are warned when they have used this percent of a daily ingestion budget, from 1 to 99. Leave empty for 80.",
+    example: 80,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public telemetryIngestionBudgetWarningPercent?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Ingestion Budget Reset Time",
+    description:
+      "When each budget day starts again, as HH:MM on the 24-hour clock in the reset time zone. Leave empty for 00:00.",
+    example: "00:00",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public telemetryIngestionBudgetResetTime?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Ingestion Budget Reset Time Zone",
+    description:
+      "The IANA time zone of the reset time, for example UTC, Europe/Berlin or America/New_York. Leave empty for UTC.",
+    example: "UTC",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public telemetryIngestionBudgetResetTimezone?: string = undefined;
+
+  /*
+   * What the server remembers of its own last sends, per channel (email,
+   * SMS, calls, push): when one last went out, when one last failed, since
+   * when they have been failing and why (Types/ServerSending/
+   * ServerSendingStatus). Written by the senders as it changes, and started
+   * again when a channel's settings are saved; read for whether the server
+   * can send (ServerSendingStatus). Written by OneUptime only (isRoot):
+   * GlobalConfigService refuses a master admin's write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Server Sending Health",
+    description:
+      "What this server remembers of its own last emails, SMS, calls and push notifications: when one last went out, when one last failed, since when they have been failing and why.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public serverSendingHealth?: JSONObject = undefined;
+
+  /*
+   * What the server's admins chose on its setup checklist (Types/ServerSetup/
+   * ServerSetupChecklist): a check the server does without ("We will use
+   * email and push only"), one done some way the server cannot see ("This
+   * server is backed up"), with who chose it and when, and each admin's
+   * "Hide" of the card. Everything else on the checklist is worked out from
+   * the server's real state. Written by OneUptime only (isRoot), through the
+   * checklist's own routes: GlobalConfigService refuses a write through the
+   * CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Server Setup Choices",
+    description:
+      "What this server's admins chose on its setup checklist: checks it does without, checks done some way the server cannot see, and who hid the checklist's card.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public serverSetupChoices?: JSONObject = undefined;
+
+  /*
+   * The last run of `npm run backup` (Types/Backup/BackupScriptRun, issue
+   * #7026): { at, succeeded, sizeInBytes }, which the setup checklist's
+   * Backups check reads. Null until the script first tells the server, and
+   * on every server whose script is older. Written by OneUptime only
+   * (isRoot), from POST /api/admin/health/backup-run, which takes the
+   * server's cluster key from the script: GlobalConfigService refuses a
+   * write through the CRUD API, so no session marks a server as backed up.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Backup Script Last Run",
+    description:
+      "When npm run backup last told this server it ran, whether it succeeded, and the size of the dump it wrote.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public backupScriptLastRun?: JSONObject = undefined;
+
+  /*
+   * Whether OneUptime asks people how things went (issue #6832): the
+   * question at the end of a guided setup, Was this clear? and the
+   * first-week check-in, and whether Give feedback is in Help. On unless
+   * a master admin turns it off (Admin Dashboard > Feedback): the answers
+   * stay on this server either way (ProductFeedback). Off, nothing asks,
+   * nothing is offered, and ProductFeedbackAPI takes no answer.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Disable Product Feedback",
+    description:
+      "When enabled, OneUptime asks nobody how things went and offers no Give feedback: no question at the end of a guided setup, no Was this clear?, no first-week check-in.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public disableProductFeedback?: boolean = undefined;
+
+  /*
+   * Whether the docs on this server keep "Was this page helpful?" answers
+   * for its master admins (issue #7209, Admin Dashboard > Feedback). Off by
+   * default: the docs page then posts nothing, and a no offers the GitHub
+   * issue, already written, as it always did. On, each answer - the page,
+   * its language, yes or no and for a no what went wrong - is kept in
+   * ProductFeedback on this server, and never sent anywhere else.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Keep Docs Feedback",
+    description:
+      "When enabled, the docs on this server keep each Was this page helpful? answer for its master admins: the page, yes or no, and what went wrong. Nothing is sent anywhere else.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public keepDocsFeedback?: boolean = undefined;
+
+  /*
+   * The products switched off for every project on this server (issue
+   * #6815, Types/Product/ServerProducts): { off: [product keys], changedAt,
+   * changedByUserId }. Null until a master admin saves Admin Dashboard >
+   * Settings > Products; until then SERVER_PRODUCTS (config.env, Helm
+   * products.onThisServer) gives the starting value, and unset every product
+   * is on. Written by OneUptime only (isRoot), through the page's own route,
+   * which records who changed it: GlobalConfigService refuses a write
+   * through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Server Products",
+    description:
+      "The products switched off for every project on this server, and who switched them off and when. Empty until an admin saves Admin Dashboard > Settings > Products.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public serverProducts?: JSONObject = undefined;
+
+  /*
+   * Where this server sends its people for help (issues #10864, #10865,
+   * #10866, Types/HelpAndSupport/HelpAndSupport): Help's Support Email, Chat
+   * and Request Demo, the footer's Help and Support link, where Give feedback
+   * goes, the single sign-on screen's message for someone who needs an
+   * invitation, the Get the mobile app prompts and OneUptime's GitHub links.
+   * { [item]: { choice, value } }, holding only the items an admin moved off
+   * their default. Null until a master admin saves Admin Dashboard >
+   * Settings > Help and Support; until then every item shows what OneUptime
+   * always has. Written by OneUptime only (isRoot), through the page's own
+   * route, which checks every link and address: GlobalConfigService refuses
+   * a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Help and Support",
+    description:
+      "Where this server sends people for help: its own support address, chat, help page, mobile app page and sign-in message, or OneUptime's. Empty until an admin saves Admin Dashboard > Settings > Help and Support.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public helpAndSupport?: JSONObject = undefined;
+
+  /*
+   * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications
+   * may be delivered to phone numbers added by an administrator before the
+   * recipient completes OTP verification. Never enabled on OneUptime Cloud
+   * (IsBillingEnabled), and off by default everywhere. Unverified numbers are
+   * never marked isVerified = true; they remain visibly labeled as unverified
+   * and admin-provided until confirmed by the user.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Allow Unverified Admin Phone Notifications",
+    description:
+      "On self-hosted instances, allow on-call SMS and call notifications to phone numbers added by an administrator before the user verifies them. Unverified numbers stay labeled as unverified until confirmed.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public allowUnverifiedAdminPhoneNotifications?: boolean = undefined;
 }

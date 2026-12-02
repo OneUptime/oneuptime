@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View,
   ScrollView,
@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
   darkColors,
@@ -32,7 +32,7 @@ import { useCriticalAlertSoundChoice } from "../hooks/useCriticalAlertSoundChoic
 import { useHaptics } from "../hooks/useHaptics";
 import { useOnCallCalendarFeedAvailability } from "../hooks/useOnCallCalendarFeedAvailability";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayout";
+import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import type { FoldSplit } from "../layout/foldSplit";
 import {
@@ -47,7 +47,8 @@ import { ListGroup, ListItem } from "../components/ListGroup";
 import ScreenIntro from "../components/ScreenIntro";
 import type { SettingsStackParamList } from "../navigation/types";
 import { getCriticalAlertSoundOption } from "../notifications/criticalAlertSounds";
-import { CriticalAlertSettingsPlace } from "../notifications/criticalAlerts";
+import { getPhoneSettingsActionLabel } from "../notifications/criticalAlerts";
+import { GET_READY_TEXT } from "../onboarding/getReady";
 import type { CriticalAlertSoundChoice } from "../storage/preferences";
 import { getInitials } from "../utils/text";
 
@@ -354,24 +355,6 @@ function GroupFootnote({
   );
 }
 
-/*
- * The action under "Off in iOS Settings" and the like: where it opens. None
- * for an app the App Store has to update - the words say so.
- */
-function phoneSettingsActionLabel(
-  place: CriticalAlertSettingsPlace,
-): string | undefined {
-  if (place === CriticalAlertSettingsPlace.IosAppSettings) {
-    return "Open iOS Settings";
-  }
-
-  if (place === CriticalAlertSettingsPlace.AndroidDoNotDisturbAccess) {
-    return "Open Do Not Disturb access";
-  }
-
-  return undefined;
-}
-
 export default function SettingsScreen(): React.JSX.Element {
   const { theme } = useTheme();
   const { logout, user } = useAuth();
@@ -394,6 +377,29 @@ export default function SettingsScreen(): React.JSX.Element {
     getServerUrl().then(setServerUrlState);
   }, []);
 
+  /*
+   * Get Ready for On-Call and Alarm sound open over Settings, which stays
+   * mounted under them, and either can change what critical alerts do: the
+   * switch is read again each time Settings is shown again (#9461), so it
+   * says what is in force. Its first showing is read as it mounts
+   * (useCriticalAlerts).
+   */
+  const hasBeenShown: React.MutableRefObject<boolean> = useRef<boolean>(false);
+  const refreshCriticalAlerts: () => Promise<void> = criticalAlerts.refresh;
+
+  useFocusEffect(
+    useCallback((): void => {
+      if (!hasBeenShown.current) {
+        hasBeenShown.current = true;
+        return;
+      }
+
+      refreshCriticalAlerts().catch((): void => {
+        // A read that fails leaves the switch as it was read last.
+      });
+    }, [refreshCriticalAlerts]),
+  );
+
   const handleBiometricToggle: (value: boolean) => Promise<void> = async (
     value: boolean,
   ): Promise<void> => {
@@ -414,12 +420,12 @@ export default function SettingsScreen(): React.JSX.Element {
 
   const confirmLogout: () => void = (): void => {
     Alert.alert(
-      "Log out of OneUptime?",
+      "Sign out of OneUptime?",
       "You will need to sign in again to access your workspace.",
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Log Out",
+          text: "Sign Out",
           style: "destructive",
           onPress: () => {
             void logout();
@@ -566,7 +572,7 @@ export default function SettingsScreen(): React.JSX.Element {
               : "warning"
           }
           title={criticalAlerts.offInPhoneSettings.title}
-          actionLabel={phoneSettingsActionLabel(
+          actionLabel={getPhoneSettingsActionLabel(
             criticalAlerts.offInPhoneSettings.place,
           )}
           onAction={() => {
@@ -590,12 +596,12 @@ export default function SettingsScreen(): React.JSX.Element {
   const security: React.JSX.Element | null = biometric.isAvailable ? (
     <ListGroup title="Security" testID="settings-section-security">
       <ListItem
-        title="Biometrics Login"
+        title="Biometric Unlock"
         subtitle="Require biometrics to unlock the app"
         icon="finger-print-outline"
         trailing={
           <Switch
-            accessibilityLabel="Biometrics Login"
+            accessibilityLabel="Biometric Unlock"
             accessibilityHint="Require your fingerprint, face, or device passcode when opening OneUptime."
             value={biometric.isEnabled}
             onValueChange={handleBiometricToggle}
@@ -606,24 +612,39 @@ export default function SettingsScreen(): React.JSX.Element {
     </ListGroup>
   ) : null;
 
-  const onCall: React.JSX.Element | null = calendarFeed.isAvailable ? (
+  /*
+   * The app's first steps (#7041) open from here whenever the person wants:
+   * the app opens them by itself only once, on a new install's first launch.
+   */
+  const onCall: React.JSX.Element = (
     <ListGroup title="On-Call" testID="settings-section-oncall">
       <ListItem
-        testID="settings-row-calendar-feed"
-        title="Calendar feed"
-        subtitle="Subscribe to your on-call shifts from Google, Outlook or Apple Calendar"
-        icon="calendar-outline"
+        testID="settings-row-get-ready"
+        title={GET_READY_TEXT.settingsRowTitle}
+        subtitle="Notifications, critical alerts and a test page"
+        icon="checkmark-done-outline"
         onPress={() => {
-          navigation.navigate("OnCallCalendarFeed");
+          navigation.navigate("GetReady");
         }}
       />
+      {calendarFeed.isAvailable ? (
+        <ListItem
+          testID="settings-row-calendar-feed"
+          title="Calendar feed"
+          subtitle="Subscribe to your on-call shifts from Google, Outlook or Apple Calendar"
+          icon="calendar-outline"
+          onPress={() => {
+            navigation.navigate("OnCallCalendarFeed");
+          }}
+        />
+      ) : null}
     </ListGroup>
-  ) : null;
+  );
 
   const account: React.JSX.Element = (
     <ListGroup title="Account" testID="settings-section-account">
       <ListItem
-        title="Log Out"
+        title="Sign Out"
         subtitle="Sign out of this device."
         icon="log-out-outline"
         onPress={confirmLogout}

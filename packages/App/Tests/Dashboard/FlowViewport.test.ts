@@ -2709,19 +2709,84 @@ describe("the Service Map these properties describe", () => {
   });
 
   test("follows keyboard focus 24 px inside the canvas, from the focused box to the canvas's on each axis, through React Flow's panBy", () => {
-    const guard: string = readCode("FlowViewportGuard.tsx");
-    expect(guard).toMatch(/FOCUS_REVEAL_PADDING_PX: number = 24;/);
-    expect(guard).toMatch(
+    const focus: string = readCode("FlowKeyboardFocus.tsx");
+    expect(focus).toMatch(/FOCUS_REVEAL_PADDING_PX: number = 24;/);
+    expect(focus).toMatch(
       /panDeltaToReveal\(\s*box\.left,\s*box\.right,\s*view\.left,\s*view\.right,\s*FOCUS_REVEAL_PADDING_PX,?\s*\)/,
     );
-    expect(guard).toMatch(
+    expect(focus).toMatch(
       /panDeltaToReveal\(\s*box\.top,\s*box\.bottom,\s*view\.top,\s*view\.bottom,\s*FOCUS_REVEAL_PADDING_PX,?\s*\)/,
     );
     /*
      * React Flow's panBy runs d3-zoom's constrain on the pan, as a drag
      * does, so what is proved above for the extent holds for these pans.
      */
-    expect(guard).toMatch(/store\.getState\(\)\.panBy\(\{ x, y \}\)/);
+    expect(focus).toMatch(/store\.getState\(\)\.panBy\(\{ x, y \}\)/);
+  });
+
+  /*
+   * One copy of the focus following, which the Service Map's guard and the
+   * lineage drawings both use (#6779): a fix to it reaches both, and neither
+   * grows a copy of its own.
+   */
+  test("the map's guard and the lineage drawing follow keyboard focus with the one shared piece", () => {
+    const guard: string = readCode("FlowViewportGuard.tsx");
+    expect(guard).toMatch(/useFlowKeyboardFocus\(/);
+    expect(guard).toMatch(/props\.autoFrame\.current = false;/);
+    expect(guard).not.toMatch(/addEventListener\(\s*"focusin"/);
+    expect(guard).not.toMatch(/panDeltaToReveal/);
+
+    const lineage: string = fs
+      .readFileSync(
+        path.join(TOPOLOGY_DIR, "..", "DataObservability", "LineageGraph.tsx"),
+        "utf8",
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    expect(lineage).toMatch(
+      /import FlowKeyboardFocus from "\.\.\/Topology\/FlowKeyboardFocus";/,
+    );
+    expect(lineage).toMatch(
+      /<FlowKeyboardFocus onViewMoved=\{onFocusMovedView\} \/>/,
+    );
+    expect(lineage).not.toMatch(/addEventListener\(\s*"focusin"/);
+  });
+
+  /*
+   * A resource's topology map had a copy of its own (#6958): a focusin
+   * listener that panned, with no scroll listener, no window-refocus check
+   * and no page scroll. It follows the focus with the shared piece now,
+   * from a child of <ReactFlow>, and keeps nothing of the copy.
+   */
+  test("a resource's topology map follows keyboard focus with the same piece, and keeps no copy of its own", () => {
+    const canvas: string = fs
+      .readFileSync(
+        path.join(
+          TOPOLOGY_DIR,
+          "..",
+          "ResourceTopology",
+          "ResourceTopologyCanvas.tsx",
+        ),
+        "utf8",
+      )
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+
+    expect(canvas).toMatch(
+      /import \{ useFlowKeyboardFocus \} from "\.\.\/Topology\/FlowKeyboardFocus";/,
+    );
+    expect(canvas).toMatch(/useFlowKeyboardFocus\(keepNoNoteOfTheView\);/);
+    // Called from the child of <ReactFlow> that reads React Flow's store.
+    expect(
+      canvas.indexOf("useFlowKeyboardFocus(keepNoNoteOfTheView);"),
+    ).toBeGreaterThan(canvas.indexOf("const ViewportController"));
+    expect(
+      canvas.indexOf("useFlowKeyboardFocus(keepNoNoteOfTheView);"),
+    ).toBeLessThan(canvas.indexOf("const MapControls"));
+    expect(canvas).not.toMatch(/addEventListener\(\s*"focusin"/);
+    expect(canvas).not.toMatch(/panDeltaToReveal|isKeyboardFocus/);
+    expect(canvas).not.toMatch(/FOCUS_REVEAL_PADDING_PX/);
+    expect(canvas).not.toMatch(/scrollLeft|scrollTop/);
   });
 
   test("keeps the out-of-view notice 16 px inside the canvas, placed from the canvas's box and the window's height", () => {

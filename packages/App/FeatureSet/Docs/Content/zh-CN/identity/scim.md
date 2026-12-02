@@ -41,7 +41,7 @@ SCIM 和 [SSO](/docs/identity/sso) 是相互独立的：SCIM 决定谁在项目�
 
 ### 设置项目 SCIM
 
-只有项目所有者可以添加或更改项目的 SCIM 连接，或者查看或重置其 Bearer 令牌：通过 SCIM，您的身份提供商可以把人员添加到项目中的任何团队。
+只有项目所有者可以添加或更改项目的 SCIM 连接，或者重置其 Bearer 令牌：通过 SCIM，您的身份提供商可以把人员添加到项目中的任何团队。任何人都无法再读取 Bearer 令牌，项目所有者也不例外：OneUptime 只保存它的哈希值。
 :::steps
 1. **导航至项目设置**
 
@@ -52,16 +52,16 @@ SCIM 和 [SSO](/docs/identity/sso) 是相互独立的：SCIM 决定谁在项目�
 
    - 输入 **名称**。**默认团队** 默认是项目的成员团队：新用户会被添加到这些团队
    - 在 **更多字段** 中，**自动预配用户**（在您的 IdP 中分配用户时添加用户）和 **自动取消预配用户**（在您的 IdP 中取消分配用户时移除用户）处于开启状态，**启用推送组** 处于关闭状态。如有需要，请在那里更改
-   - 保存。显示用于 IdP 配置的 **SCIM Base URL** 和 **Bearer Token** 的对话框会立即打开
+   - 保存。OneUptime 只显示一次该连接的 **Bearer 令牌**：请在点击 **完成** 之前复制它，因为 OneUptime 只保存它的哈希值，任何页面都不会再次显示它。随后会打开显示用于 IdP 配置的 **SCIM 基础 URL** 的对话框
 
 3. **配置您的身份提供商**
 
-   - 使用对话框中的 **SCIM Base URL**。在 OneUptime Cloud 上，它是 `https://oneuptime.com/identity/scim/v2/<scim-id>`；自托管部署会显示其自己的主机
-   - 使用对话框中的 **Bearer Token** 配置 Bearer 令牌身份验证。如果您的身份提供商改为要求 OAuth 2.0 客户端凭据，请使用同一对话框中的 [OAuth 2.0 客户端凭据](#oauth-20-客户端凭据)
+   - 使用对话框中的 **SCIM 基础 URL**。在 OneUptime Cloud 上，它是 `https://oneuptime.com/identity/scim/v2/<scim-id>`；自托管部署会显示其自己的主机
+   - 使用您复制的 **Bearer 令牌** 配置 Bearer 令牌身份验证。如果您的身份提供商改为要求 OAuth 2.0 客户端凭据，请使用显示 **SCIM 基础 URL** 的对话框中的 [OAuth 2.0 客户端凭据](#oauth-20-客户端凭据)
    - 映射用户属性（电子邮件为必填项）。[连接您的身份提供商](#连接您的身份提供商) 中提供了 Microsoft Entra ID 和 Okta 的详细信息
 :::
 
-要再次查看这些 URL，请在连接所在行选择 **查看 SCIM URL**。**重置 Bearer 令牌** 会替换令牌；请用新令牌更新您的身份提供商。
+要再次查看这些 URL，请在连接所在行选择 **查看 SCIM URL**。Bearer 令牌不会再次显示：如果您已不再持有它，或者它已泄露，**重置 Bearer 令牌** 会创建一个新令牌，同样只显示一次，旧令牌会立即失效。请用新令牌更新您的身份提供商。
 
 ### 项目用户如何被预配
 
@@ -70,25 +70,25 @@ sequenceDiagram
     participant IdP as 身份提供商
     participant O as OneUptime
     IdP->>O: 您分配用户时，创建该用户
-    Note over O: 添加到默认团队。<br/>在 OneUptime Cloud 上，现有<br/>账号改为收到邀请
+    Note over O: 添加到默认团队。<br/>在 OneUptime Cloud 上，尚未加入<br/>项目的人改为收到邀请
     IdP->>O: 用户资料变化时，更新该用户
     IdP->>O: 您取消分配时，删除或停用
     Note over O: 从默认团队中移除
 ```
 
-已经有 OneUptime 账号的人，在 OneUptime Cloud 上接受邀请后即可加入（请参阅 [常见问题](#常见问题)）。通过连接默认团队之外的团队授予的访问权限不受影响。
+在 OneUptime Cloud 上，尚未加入您项目的人在接受邀请后即可加入，无论其 OneUptime 账号是 SCIM 创建的，还是本来就有（请参阅 [常见问题](#常见问题)）。通过连接默认团队之外的团队授予的访问权限不受影响。
 
 ### OAuth 2.0 客户端凭据
 
-有些身份提供商不保存 Bearer 令牌，而是要求提供 OAuth 2.0 客户端凭据。每个连接，无论属于项目还是状态页面，都在显示其 **SCIM Base URL** 的同一个对话框中、**OAuth 2.0 Client Credentials** 下方提供这些凭据：
+有些身份提供商不保存 Bearer 令牌，而是要求提供 OAuth 2.0 客户端凭据。每个连接，无论属于项目还是状态页面，都在显示其 **SCIM 基础 URL** 的同一个对话框中、**OAuth 2.0 客户端凭据** 下方提供这些凭据：
 
-- **Token Endpoint**：您的身份提供商获取访问令牌的地址。所有连接都相同：在 OneUptime Cloud 上为 `https://oneuptime.com/identity/scim/oauth/token`。
-- **Client ID**：连接的 ID。
-- **Client Secret**：点击 **Make Client Secret**，并立即复制密钥。OneUptime 只保存其哈希值，无法再次显示它。密钥的有效期为一年。
+- **令牌端点**：您的身份提供商获取访问令牌的地址。所有连接都相同：在 OneUptime Cloud 上为 `https://oneuptime.com/identity/scim/oauth/token`。
+- **客户端 ID**：连接的 ID。
+- **客户端密钥**：点击 **创建客户端密钥**，并立即复制密钥。OneUptime 只保存其哈希值，无法再次显示它。密钥的有效期为一年。
 
 您的身份提供商把客户端 ID 和密钥发送到令牌端点，获得一个有效期为一小时的访问令牌。连接的 Bearer 令牌会继续同时有效。
 
-要替换密钥，请点击 **Make New Client Secret**。之前的密钥会一直有效，直到过期或您点击 **Delete Previous Secret** 为止，因此可以在不中断预配的情况下把新密钥交给您的身份提供商：等它开始使用新密钥后，再删除旧密钥。密钥过期或被删除时，用它签发的访问令牌会立即失效。可以更改连接 Bearer 令牌的人，也可以创建和删除其密钥：对于项目，是项目所有者；对于状态页面，是可以编辑其单点登录的人。
+要替换密钥，请点击 **创建新的客户端密钥**。之前的密钥会一直有效，直到过期或您点击 **删除之前的密钥** 为止，因此可以在不中断预配的情况下把新密钥交给您的身份提供商：等它开始使用新密钥后，再删除旧密钥。密钥过期或被删除时，用它签发的访问令牌会立即失效。可以更改连接 Bearer 令牌的人，也可以创建和删除其密钥：对于项目，是项目所有者；对于状态页面，是可以编辑其单点登录的人。
 
 ## 状态页面 SCIM
 
@@ -100,21 +100,21 @@ sequenceDiagram
 1. **导航至状态页面设置**
 
    - 打开 **状态页面** 并选择您的状态页面
-   - 导航至 **安全** > **SCIM**
+   - 前往 **高级** > **访问与安全** 并打开 **SCIM** 标签页
 
 2. **配置 SCIM 设置**
 
    - 输入 **名称**。在 **更多字段** 中，**自动预配用户**（在您的 IdP 中分配时添加私有用户）和 **自动取消预配用户**（在您的 IdP 中取消分配时删除私有用户）处于开启状态。如有需要，请在那里更改
-   - 保存。显示用于 IdP 配置的 **SCIM Base URL** 和 **Bearer Token** 的对话框会立即打开
+   - 保存。OneUptime 只显示一次该连接的 **Bearer 令牌**：请在点击 **完成** 之前复制它，因为 OneUptime 只保存它的哈希值，任何页面都不会再次显示它。随后会打开显示用于 IdP 配置的 **SCIM 基础 URL** 的对话框
 
 3. **配置您的身份提供商**
 
-   - 使用对话框中的 **SCIM Base URL**。在 OneUptime Cloud 上，它是 `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>`
-   - 使用显示的令牌配置 Bearer 令牌身份验证，或者使用同一对话框中的 [OAuth 2.0 客户端凭据](#oauth-20-客户端凭据)
+   - 使用对话框中的 **SCIM 基础 URL**。在 OneUptime Cloud 上，它是 `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>`
+   - 使用您复制的 **Bearer 令牌** 配置 Bearer 令牌身份验证，或者使用显示 **SCIM 基础 URL** 的对话框中的 [OAuth 2.0 客户端凭据](#oauth-20-客户端凭据)
    - 映射用户属性（电子邮件为必填项）
 :::
 
-要再次查看这些 URL，请在连接所在行选择 **显示 SCIM 端点 URL**。
+要再次查看这些 URL，请在连接所在行选择 **显示 SCIM 端点 URL**。如果您已不再持有 Bearer 令牌，**重置 Bearer 令牌** 会创建一个新令牌，只显示一次。
 
 状态页面 SCIM 只支持用户，不支持组或组预配。
 
@@ -159,7 +159,7 @@ Microsoft Entra 应用程序库中的 OneUptime 应用用于单点登录。要�
    - **自动预配用户** 和 **自动取消预配用户**：已开启，位于 **更多字段** 中
    - **启用推送组**：位于 **更多字段** 中；如果您想通过 Entra ID 组管理团队成员，请开启它
 6. 保存配置
-7. 从打开的对话框中复制 **SCIM Base URL** 和 **Bearer Token**——在 Entra ID 中需要它们
+7. 复制 OneUptime 只显示一次的 **Bearer 令牌**，然后从随后打开的对话框中复制 **SCIM 基础 URL**——在 Entra ID 中需要它们
 
 #### 在 Entra ID 中创建企业应用程序
 
@@ -173,7 +173,7 @@ Microsoft Entra 应用程序库中的 OneUptime 应用用于单点登录。要�
 
 1. 在您的 OneUptime 企业应用程序中前往 **Provisioning**，点击 **Get started**
 2. 将 **Provisioning Mode** 设为 **Automatic**
-3. 在 **Admin Credentials** 下，将 **Tenant URL** 设为 OneUptime 的 **SCIM Base URL**（例如 `https://oneuptime.com/identity/scim/v2/<scim-id>`），将 **Secret Token** 设为 **Bearer Token**
+3. 在 **Admin Credentials** 下，将 **Tenant URL** 设为 OneUptime 的 **SCIM 基础 URL**（例如 `https://oneuptime.com/identity/scim/v2/<scim-id>`），将 **Secret Token** 设为 **Bearer 令牌**
 4. 点击 **Test Connection** 验证配置，然后点击 **Save**
 
 #### 在 Entra ID 中映射用户属性
@@ -237,7 +237,7 @@ Okta 提供支持 SCIM 的灵活身份管理。您需要：
    - **自动预配用户** 和 **自动取消预配用户**：已开启，位于 **更多字段** 中
    - **启用推送组**：位于 **更多字段** 中；如果您想通过 Okta 组管理团队成员，请开启它
 6. 保存配置
-7. 从打开的对话框中复制 **SCIM Base URL** 和 **Bearer Token**——在 Okta 中需要它们
+7. 复制 OneUptime 只显示一次的 **Bearer 令牌**，然后从随后打开的对话框中复制 **SCIM 基础 URL**——在 Okta 中需要它们
 
 #### 创建或打开 Okta 应用程序
 
@@ -249,18 +249,18 @@ Okta 提供支持 SCIM 的灵活身份管理。您需要：
 #### 在 Okta 中开启 SCIM 预配
 
 1. 前往您的 OneUptime 应用程序的 **General** 选项卡
-2. 在 **App Settings** 部分点击 **Edit**。对于从 Okta Integration Network 添加的应用程序，将 **OneUptime SCIM Connection ID** 设为 **SCIM Base URL** 的最后一部分，即 `<scim-id>`。对于您自己创建的应用程序，在 **Provisioning** 下选择 **SCIM**。点击 **Save**
+2. 在 **App Settings** 部分点击 **Edit**。对于从 Okta Integration Network 添加的应用程序，将 **OneUptime SCIM Connection ID** 设为 **SCIM 基础 URL** 的最后一部分，即 `<scim-id>`。对于您自己创建的应用程序，在 **Provisioning** 下选择 **SCIM**。点击 **Save**
 3. 应用程序现在有了 **Provisioning** 选项卡
 
 #### 将 Okta 连接到 OneUptime
 
 1. 在 **Provisioning** 选项卡上点击 **Integration**，然后点击 **Configure API Integration**，并勾选 **Enable API integration**
-2. 对于从 Okta Integration Network 添加的应用程序，将 OneUptime 的 **Bearer Token** 作为 **API Token** 输入。对于您自己创建的应用程序，配置以下内容：
-   - **SCIM connector base URL**：OneUptime 的 **SCIM Base URL**（例如 `https://oneuptime.com/identity/scim/v2/<scim-id>`）
+2. 对于从 Okta Integration Network 添加的应用程序，将 OneUptime 的 **Bearer 令牌** 作为 **API Token** 输入。对于您自己创建的应用程序，配置以下内容：
+   - **SCIM connector base URL**：OneUptime 的 **SCIM 基础 URL**（例如 `https://oneuptime.com/identity/scim/v2/<scim-id>`）
    - **Unique identifier field for users**：`userName`
    - **Supported provisioning actions**：Import New Users and Profile Updates、Push New Users、Push Profile Updates，如果使用基于组的预配，还有 Push Groups
    - **Authentication Mode**：**HTTP Header**
-   - **Authorization**：OneUptime 的 **Bearer Token**。OneUptime 需要 `Authorization: Bearer <token>` 请求头；如果 Okta 已在字段前显示 Bearer 一词，只需输入令牌
+   - **Authorization**：OneUptime 的 **Bearer 令牌**。OneUptime 需要 `Authorization: Bearer <token>` 请求头；如果 Okta 已在字段前显示 Bearer 一词，只需输入令牌
 3. 点击 **Test API Credentials** 验证连接，然后点击 **Save**
 
 #### 选择 Okta 预配的内容
@@ -305,14 +305,14 @@ OneUptime 的 SCIM 实现遵循 SCIM v2.0 规范，可与任何兼容的身份�
 
 | 设置 | 值 |
 | --- | --- |
-| SCIM Base URL | OneUptime 的 **SCIM Base URL**：项目为 `https://oneuptime.com/identity/scim/v2/<scim-id>`，状态页面为 `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>` |
+| SCIM Base URL | OneUptime 的 **SCIM 基础 URL**：项目为 `https://oneuptime.com/identity/scim/v2/<scim-id>`，状态页面为 `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>` |
 | 身份验证 | HTTP Bearer 令牌，或 [OAuth 2.0 客户端凭据](#oauth-20-客户端凭据) |
 | 唯一用户标识符 | `userName`，必须是有效的电子邮件地址 |
 | 操作 | 在项目 SCIM 和状态页面 SCIM 中，对 Users 执行 GET、POST、PUT、PATCH 和 DELETE。Groups 仅在项目 SCIM 中受支持。 |
 
 ## SCIM API 参考
 
-路径相对于连接的 **SCIM Base URL**。
+路径相对于连接的 **SCIM 基础 URL**。
 
 | 端点                     | 方法                    | 说明                                      |
 | ------------------------ | ----------------------- | ----------------------------------------- |
@@ -339,7 +339,7 @@ OneUptime 的 SCIM 实现遵循 SCIM v2.0 规范，可与任何兼容的身份�
 | ETag | 否 |
 | 身份验证 | HTTP Bearer 令牌，或 OAuth 2.0 访问令牌 |
 
-您的身份提供商创建的组会成为项目中同名的团队；如果已有同名团队，则使用该团队，而不是新建团队。
+您的身份提供商创建的组会成为项目中同名的团队。名称相同（不区分大小写和空格）的团队会被直接使用，而不是新建团队，并改用组的写法，除非某个身份提供商已将该团队作为它的另一个组：名称仅在大小写或空格上不同的两个组（Microsoft Entra ID 允许这样）会各自获得自己的团队，绝不会合并为一个。无法重命名的 Owners 和 Admin 只按完全相同的名称使用。在您的身份提供商中重命名的组会重命名它自己的团队，即使改成另一个团队已有的名称。
 
 :::details SCIM 用户架构
 ```json
@@ -394,14 +394,14 @@ OneUptime 的 SCIM 实现遵循 SCIM v2.0 规范，可与任何兼容的身份�
 
 不会删除任何内容。升级到 **Scale** 后，连接会照原样再次完全工作，使用相同的 Bearer 令牌，无需在您的身份提供商中重新设置；套餐变更会在一分钟内生效。身份提供商会按自己的计划继续调用：Okta 会在其预配错误中显示这些拒绝，Entra ID 会在其预配日志中显示它们，并可能隔离持续失败的作业，这会使同步（包括移除）减慢到大约每天一次。升级后请在那里重新启动预配，以便预配在此期间添加的人员。
 
-低于 **Scale** 时，**项目设置** > **安全** > **SCIM** 和状态页面的 **SCIM** 页面会在套餐升级提示下方显示这些连接（**仍在配置的 SCIM 连接**），并说明它们只会移除人员。要移除某个连接，请将其删除。添加连接、更改连接或替换其 Bearer 令牌都需要 **Scale**。列表不会显示 Bearer 令牌，并且在任何套餐上，只有项目所有者才能读取令牌。
+低于 **Scale** 时，**项目设置** > **安全** > **SCIM** 和状态页面的 **SCIM** 页面会在套餐升级提示下方显示这些连接（**仍在配置的 SCIM 连接**），并说明它们只会移除人员。要移除某个连接，请将其删除。添加连接、更改连接或替换其 Bearer 令牌都需要 **Scale**。列表不会显示 Bearer 令牌：在任何套餐上，OneUptime 都只保存每个令牌的哈希值。
 
 ## 故障排查
 
 先查看 **项目设置** > **安全** > **SCIM**（或状态页面的 **SCIM** 页面）中的 **日志** 选项卡。它会列出您的身份提供商发送的 SCIM 请求及其状态，**查看详情** 会显示请求以及 OneUptime 的响应。
 
 :::details Entra ID: Test Connection 失败
-请检查 **Tenant URL** 是否与 OneUptime 显示的 **SCIM Base URL** 完全一致，以及 **Secret Token** 是否为当前的 **Bearer Token**。执行 **重置 Bearer 令牌** 后，旧令牌将不再有效。
+请检查 **Tenant URL** 是否与 OneUptime 显示的 **SCIM 基础 URL** 完全一致，以及 **Secret Token** 是否为当前的 **Bearer 令牌**。执行 **重置 Bearer 令牌** 后，旧令牌将不再有效。
 :::
 
 :::details Okta: API 凭据测试失败，或请求收到 401 Unauthorized
@@ -437,20 +437,24 @@ Entra ID 按自己的计划进行预配：首次同步最长可能需要 40 分�
 可以，SCIM 和 SSO 是相互独立的功能。您可以使用 SCIM 预配用户，同时让用户使用其 OneUptime 密码或其他身份验证方式登录。
 :::
 
+:::details 在哪里可以再次查看连接的 Bearer 令牌？
+无处可看：OneUptime 只保存它的哈希值，因此仪表板和 API 都无法再次显示它，无论是对项目所有者还是其他任何人。它只在添加连接或重置其令牌时显示一次。如果您已不再持有它，请选择 **重置 Bearer 令牌**：新令牌只显示一次，旧令牌会立即失效，因此请把新令牌提供给您的身份提供商。通过 API，创建请求的响应会包含一次令牌，写入 `bearerToken` 会替换它，任何读取都不会返回它。
+:::
+
 :::details 如何处理 OneUptime 中已存在的用户？
 当 SCIM 尝试创建一个已存在的用户（按电子邮件匹配）时，OneUptime 不会创建重复用户。接下来会发生什么取决于 OneUptime 的运行位置：
 
 - **自托管**：现有用户会立即被添加到配置的默认团队（使用推送组时，则添加到该组对应的团队）。
-- **OneUptime Cloud**：OneUptime 账号属于用户本人，而不属于任何一个项目，因此 SCIM 不能擅自让某人成为您项目的成员。现有用户会改为被 **邀请** 加入这些团队，并收到常规的邀请邮件。用户在 OneUptime 的 **项目邀请** 中接受邀请，或者通过 OneUptime 在其首次使用 SSO 登录时发送的邮件确认您项目的单点登录（SSO）后，即可加入。在此之前，该用户显示为待处理。当某个组添加一名尚未成为您项目成员的现有用户时，同样如此。
+- **OneUptime Cloud**：OneUptime 账号属于用户本人，而不属于任何一个项目，因此 SCIM 不能擅自让某人成为您项目的成员。现有用户会改为被 **邀请** 加入这些团队，并收到常规的邀请邮件，与 SCIM 创建的用户相同。用户在 OneUptime 的 **项目邀请** 中接受邀请，或者通过 OneUptime 在其首次使用 SSO 登录时发送的邮件确认您项目的单点登录（SSO）后，即可加入。在此之前，该用户以您的身份提供商发送的名称显示为待处理，因此无论此人之前是否已有 OneUptime 账号，您项目的用户列表看起来都一样。当某个组添加一名尚未成为您项目成员的人时，同样如此。
 
-由 SCIM 自己创建的用户以及您项目的成员，在两种环境下都会被立即添加。确认您项目的 SSO 会使某人成为成员，因此此人也会被立即添加；此后已离开您项目的人会被重新邀请。
+您项目的成员在两种环境下都会被立即添加，而在自托管部署中，由 SCIM 自己创建的用户也会被立即添加。确认您项目的 SSO 会使某人成为成员，因此此人也会被立即添加；此后已离开您项目的人会被重新邀请。
 :::
 
 :::details SCIM 能否更改用户的电子邮件地址或姓名？
 OneUptime 账号的电子邮件地址是此人登录其所属的每个项目时使用的地址，也是密码重置链接的发送地址。因此：
 
 - **OneUptime Cloud**：SCIM 从不更改电子邮件地址。会更改电子邮件地址的请求仍会成功：连接会保存您的身份提供商发送的地址，并在响应中返回它，而账号保留其登录所用的地址。连接的 SCIM 日志会注明该更改未被应用。请让用户在自己的 OneUptime 个人资料中自行更改地址。
-- **自托管**：只有当用户已加入此项目、不属于任何其他项目且不是 OneUptime 管理员时，SCIM 才会更改其电子邮件地址。对于其他所有人，与 OneUptime Cloud 上一样，连接保存新地址，账号保留自己的地址。
+- **自托管**：只有当用户已加入此项目、不属于任何其他项目且不是 OneUptime 管理员时，SCIM 才会更改其电子邮件地址。对于其他所有人，与 OneUptime Cloud 上一样，连接保存新地址，账号保留自己的地址。另一个 OneUptime 账号已用于登录的地址也是如此。
 
 姓名在任何地方都遵循相同的规则：只有当用户已加入此项目、不属于任何其他项目且不是 OneUptime 管理员时，SCIM 才会更新其姓名。对于其他所有人，姓名保持不变，请求的其余部分仍会成功。
 :::

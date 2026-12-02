@@ -12,11 +12,13 @@ import {
   composedValue,
   ComposedValue,
   createTranslator,
+  formatInline,
   PluralTemplate,
   translatableTerm,
   translationKey,
   Translator,
 } from "../../Types/Translator";
+import { formatMilliseconds } from "../Milliseconds";
 import MonitorCheckScheduleUtil, {
   MonitorCheckFreshness,
   MonitorCheckFreshnessResult,
@@ -29,13 +31,20 @@ import MonitorOverviewFamilyUtil, {
   MonitorOverviewSideCard,
   MonitorOverviewTelemetryPreview,
 } from "./MonitorOverviewFamily";
-import { MonitorOverviewProbeSummary } from "./MonitorOverviewProbeUtil";
+import {
+  MonitorOverviewProbeRow,
+  MonitorOverviewProbeSummary,
+} from "./MonitorOverviewProbeUtil";
 import MonitorStatusHistoryUtil from "./MonitorStatusHistoryUtil";
+import HeartbeatSweepSchedule, {
+  HEARTBEAT_SWEEP_EVERY_SECONDS,
+} from "./HeartbeatSweepSchedule";
 import ProbeStatusMonitorUtil from "./ProbeStatusMonitorUtil";
 import MonitorOverviewTargetUtil, {
   MonitorOverviewTarget,
 } from "./MonitorOverviewTargetUtil";
 import { MonitorUptimeCaveat } from "./MonitorUptimeSummaryUtil";
+import { getProbeFailureCauseText } from "./ProbeFailureReading";
 
 /*
  * The monitor overview's hero, facts, pulse and section switches, decided in
@@ -55,6 +64,13 @@ import { MonitorUptimeCaveat } from "./MonitorUptimeSummaryUtil";
  * for word as it always has. What a monitor's owner named - a probe, a
  * host - goes in as written; a status's name is drawn as StatusBadge draws
  * it, in the reader's words when it is one of OneUptime's own.
+ *
+ * Its figures are the reader's too: a count goes into its sentence as
+ * translator.formatNumber writes it ("۲ از ۳" in Persian, never "2 از 3"),
+ * a response time through the shared formatMilliseconds ("182 ms", "۱۸۲
+ * میلی‌ثانیه", "182 ملي ث"), and the facts of one line are set apart as the
+ * reader's language sets them (formatInline: " · ", or " • " in Persian,
+ * whose zero is a dot).
  */
 
 export enum MonitorOverviewRunState {
@@ -72,7 +88,13 @@ export type MonitorOverviewTone =
   | "warning"
   | "danger"
   | "info"
-  | "neutral";
+  | "neutral"
+  /*
+   * Someone chose to switch it off: Disabled, Archived, Paused by an
+   * incident or for maintenance. Grey, like neutral, but drawn as a light
+   * that is off (PillTone.Paused), never as a fault (#9255).
+   */
+  | "paused";
 
 export type MonitorOverviewLinkKey =
   | "settings"
@@ -192,6 +214,8 @@ export interface MonitorOverviewSections {
   sideCard: MonitorOverviewSideCard | null;
   responseTimeMetric: MonitorMetricType | null;
   telemetryPreview: MonitorOverviewTelemetryPreview | null;
+  // The metrics the monitor checks, charted first (MonitorOverviewLayout).
+  showMetricCharts: boolean;
   stepCount: number;
 }
 
@@ -221,6 +245,16 @@ export interface MonitorOverviewPresentationInput {
   monitorSteps?: MonitorSteps | undefined;
   monitoringInterval?: string | undefined;
   createdAt?: Date | undefined;
+  /*
+   * Monitor.firstMeasuredAt as read with the monitor (issue #8899): when a
+   * probe result, heartbeat, email, agent report or evaluation first reached
+   * it. NULL says nothing ever has - what the Monitors list, the Monitor
+   * List widget and status pages go by (Utils/Monitor/MonitorFirstCheck) -
+   * so the hero says so too, even while the probes or the evaluation log
+   * cannot be read. Undefined when it was not read: the hero then goes by
+   * what it can read, as it always has.
+   */
+  firstMeasuredAt?: Date | null | undefined;
   currentStatus?: MonitorOverviewStatusRef | undefined;
   statusSince?: Date | undefined;
   pause: {
@@ -233,6 +267,14 @@ export interface MonitorOverviewPresentationInput {
     isDisabled: boolean;
     byManualIncident: boolean;
     byScheduledMaintenance: boolean;
+    /*
+     * Paused by incidents declared by hand or by scheduled maintenance that
+     * put it in no status: its status is only what its last check saw, so
+     * its time is left out of uptime from the pause on, as the newest status
+     * event marks it (MonitorStatusTimeline.isMonitoringOff, issues #11141
+     * and #11301). Unset reads as counted.
+     */
+    isLeftOutOfUptime?: boolean | undefined;
   };
   probeFlags: { isNoProbeEnabled: boolean; isAllProbesDisconnected: boolean };
   // Null when the probes are unknown (forbidden or failed to load).
@@ -325,6 +367,17 @@ export interface MonitorOverviewPresentation {
    * evaluation, since the monitor was created.
    */
   isNeverReported?: boolean | undefined;
+  /*
+   * Someone turned the monitor's monitoring off: its uptime windows leave
+   * that time out (MonitorStatusTimeline.isMonitoringOff, issue #6480).
+   */
+  isMonitoringOff?: boolean | undefined;
+  /*
+   * Paused by an incident declared by hand or by scheduled maintenance that
+   * put it in no status: its uptime windows leave the paused time out too
+   * (issues #11141 and #11301).
+   */
+  isPausedTimeLeftOut?: boolean | undefined;
   facts: Array<MonitorOverviewFact>;
   target: MonitorOverviewTarget | null;
   sections: MonitorOverviewSections;
@@ -427,8 +480,12 @@ const PAUSED_EXPLANATION: Record<
   disabled: translationKey(
     "No checks run while monitoring is off, so the status stays at the last one recorded.",
   ),
+  /*
+   * And how to keep it checked (issue #11141): Keep monitoring during
+   * incidents, on its Settings page, resumes it now and for the next one.
+   */
   incident: translationKey(
-    "Checks resume when the incident that paused this monitor is resolved.",
+    "Checks resume when the incident that paused this monitor is resolved. To keep checking during incidents, turn on Keep monitoring during incidents in Settings.",
   ),
   maintenance: translationKey(
     "Checks resume automatically when the maintenance event ends.",
@@ -436,7 +493,7 @@ const PAUSED_EXPLANATION: Record<
 };
 
 const MANUAL_EXPLANATION: string = translationKey(
-  "Manual monitor: OneUptime runs no checks. The status changes when someone sets it, or when an incident or scheduled maintenance event changes it.",
+  "Manual monitor: OneUptime runs no checks. The status changes when someone sets it, or when an incident or maintenance event changes it.",
 );
 
 /*
@@ -594,6 +651,11 @@ export default class MonitorOverviewPresentationUtil {
       pulse: MonitorOverviewPresentationUtil.getPulse(input, context),
       freshness: context.freshness.freshness,
       isNeverReported: MonitorOverviewPresentationUtil.isNeverReported(context),
+      isMonitoringOff: input.pause.isDisabled === true,
+      isPausedTimeLeftOut:
+        (input.pause.byManualIncident === true ||
+          input.pause.byScheduledMaintenance === true) &&
+        input.pause.isLeftOutOfUptime === true,
       facts: MonitorOverviewPresentationUtil.getFacts(input, context),
       target: MonitorOverviewTargetUtil.getTarget({
         monitorType: input.monitorType,
@@ -637,13 +699,31 @@ export default class MonitorOverviewPresentationUtil {
    * monitoring is paused, while nothing checks, and before the first check
    * completes. A manual monitor has no checks to pause, so it never gets
    * one.
+   *
+   * Monitoring turned off is the exception (issue #6480): that time is not
+   * counted but left out, from the moment it was turned off, whatever the
+   * monitor's kind, so the windows say that instead - measured over less
+   * than their length. So is a pause by incidents declared by hand or by
+   * scheduled maintenance that put the monitor in no status (issues #11141
+   * and #11301): "paused-left-out". Archived, or paused by an incident or a
+   * maintenance event that put it in a status, the status still counts:
+   * "paused".
    */
   public static getUptimeCaveat(
     presentation: Pick<
       MonitorOverviewPresentation,
-      "family" | "runState" | "isNeverReported"
-    >,
+      "family" | "runState" | "isNeverReported" | "isMonitoringOff"
+    > &
+      Partial<Pick<MonitorOverviewPresentation, "isPausedTimeLeftOut">>,
   ): MonitorUptimeCaveat | null {
+    if (presentation.isMonitoringOff) {
+      return "monitoring-off";
+    }
+
+    if (presentation.isPausedTimeLeftOut) {
+      return "paused-left-out";
+    }
+
     if (presentation.family === MonitorOverviewFamily.Manual) {
       return null;
     }
@@ -946,6 +1026,20 @@ export default class MonitorOverviewPresentationUtil {
   }
 
   /*
+   * The families whose measurements leave a trace only in the evaluation
+   * log: telemetry and infrastructure, network devices, Probe Status.
+   */
+  private static isEvaluatedOnTheServer(
+    family: MonitorOverviewFamily,
+  ): boolean {
+    return (
+      MonitorOverviewPresentationUtil.isTelemetryFamily(family) ||
+      family === MonitorOverviewFamily.NetworkDevice ||
+      family === MonitorOverviewFamily.ProbeStatus
+    );
+  }
+
+  /*
    * An empty log means "never evaluated" only while it would still hold
    * every evaluation the monitor could have had. Past that, its rows may
    * simply have expired.
@@ -957,12 +1051,25 @@ export default class MonitorOverviewPresentationUtil {
   }): MonitorOverviewEvaluationLog {
     const input: MonitorOverviewPresentationInput = data.input;
 
-    if (data.evaluationStatus !== "loaded") {
-      return "unread";
+    if (data.evaluationStatus === "loaded" && input.latestEvaluationAt) {
+      return "evaluated";
     }
 
-    if (input.latestEvaluationAt) {
-      return "evaluated";
+    /*
+     * The monitor's row says nothing has ever measured it: no evaluation
+     * has completed, however old the monitor and whether or not the log
+     * could be read - as the lists, which read the row alone, say. A row
+     * in the log wins: the stamp is written once, by the first result.
+     */
+    if (
+      input.firstMeasuredAt === null &&
+      MonitorOverviewPresentationUtil.isEvaluatedOnTheServer(data.family)
+    ) {
+      return "never";
+    }
+
+    if (data.evaluationStatus !== "loaded") {
+      return "unread";
     }
 
     const isYoungerThanLog: boolean =
@@ -1267,12 +1374,25 @@ export default class MonitorOverviewPresentationUtil {
      * The status's name as the hero's badge draws it (StatusBadge): one of
      * OneUptime's own names ("Operational") in the reader's words, a name
      * the project gave a status as written.
+     *
+     * Left out while nothing has been measured and the status is still the
+     * operational one every monitor starts in (MonitorService): beside
+     * "Waiting for the first check", "Last recorded status: Operational"
+     * read as a check that had come back up (#7464). A status something
+     * else set before the first check - an incident, a person - was
+     * recorded, and is still said.
      */
-    const lastKnownStatus: string | undefined = status
-      ? t.translateTemplate("Last recorded status: {{status}}", {
-          status: translatableTerm(status.name),
-        })
-      : undefined;
+    const isStatusNothingRecorded: boolean = Boolean(
+      status &&
+        MonitorOverviewPresentationUtil.isStartingStatus(status) &&
+        MonitorOverviewPresentationUtil.isNothingMeasured(input, context),
+    );
+    const lastKnownStatus: string | undefined =
+      status && !isStatusNothingRecorded
+        ? t.translateTemplate("Last recorded status: {{status}}", {
+            status: translatableTerm(status.name),
+          })
+        : undefined;
 
     /*
      * The badge and headline for the states that lead with the status: the
@@ -1314,7 +1434,7 @@ export default class MonitorOverviewPresentationUtil {
          */
         if (context.isNoProbeEnabled) {
           secondaryBadges.push({
-            text: t.translateTemplate("Probes Not Enabled"),
+            text: t.translateTemplate("No Probe Enabled"),
             tone: "danger",
           });
         } else if (context.isAllProbesDisconnected) {
@@ -1332,7 +1452,7 @@ export default class MonitorOverviewPresentationUtil {
         if (input.pause.isArchived) {
           return {
             tone: "neutral",
-            badge: { text: t.translateTemplate("Archived"), tone: "neutral" },
+            badge: { text: t.translateTemplate("Archived"), tone: "paused" },
             secondaryBadges: secondaryBadges,
             headline: {
               text: t.translateTemplate(
@@ -1355,7 +1475,7 @@ export default class MonitorOverviewPresentationUtil {
         if (input.pause.isDisabled) {
           return {
             tone: "neutral",
-            badge: { text: t.translateTemplate("Disabled"), tone: "neutral" },
+            badge: { text: t.translateTemplate("Disabled"), tone: "paused" },
             secondaryBadges: secondaryBadges,
             headline: { text: t.translateTemplate("Monitoring is turned off") },
             explanation: t.translateTemplate(PAUSED_EXPLANATION.disabled),
@@ -1370,7 +1490,7 @@ export default class MonitorOverviewPresentationUtil {
         if (input.pause.byManualIncident) {
           return {
             tone: "neutral",
-            badge: { text: t.translateTemplate("Paused"), tone: "neutral" },
+            badge: { text: t.translateTemplate("Paused"), tone: "paused" },
             secondaryBadges: secondaryBadges,
             headline: {
               text: t.translateTemplate("Monitoring is paused by an incident"),
@@ -1386,7 +1506,7 @@ export default class MonitorOverviewPresentationUtil {
 
         return {
           tone: "neutral",
-          badge: { text: t.translateTemplate("Paused"), tone: "neutral" },
+          badge: { text: t.translateTemplate("Paused"), tone: "paused" },
           secondaryBadges: secondaryBadges,
           headline: {
             text: t.translateTemplate(
@@ -1576,7 +1696,7 @@ export default class MonitorOverviewPresentationUtil {
     }
 
     const badge: MonitorOverviewBadge = {
-      text: t.translateTemplate("Probes Not Enabled"),
+      text: t.translateTemplate("No Probe Enabled"),
       tone: "danger",
     };
     const manageProbes: MonitorOverviewCallToAction = {
@@ -1773,6 +1893,79 @@ export default class MonitorOverviewPresentationUtil {
       context.freshness.resultAgeSeconds === null &&
       !context.telemetry?.isMissingFromLog
     );
+  }
+
+  /*
+   * The status a monitor starts in: MonitorService creates every monitor in
+   * the project's operational status. Offline first, as getStatusTone reads
+   * a status flagged both ways.
+   */
+  private static isStartingStatus(status: MonitorOverviewStatusRef): boolean {
+    return status.isOperationalState && !status.isOfflineState;
+  }
+
+  /*
+   * Nothing the monitor's checks measure has come back, as far as the page
+   * can tell: it is still waiting for its first result, or overdue with
+   * none since it was created (6b), or - paused or not checked now - no
+   * probe has a result (switched off or not), no heartbeat, email or agent
+   * report has arrived, and the evaluation log, which would still hold
+   * every evaluation it has had, is empty. What could not be read (the
+   * probes, the log) is not "nothing": it says the status as before.
+   */
+  private static isNothingMeasured(
+    input: MonitorOverviewPresentationInput,
+    context: MonitorOverviewContext,
+  ): boolean {
+    /*
+     * The row says something has measured the monitor (issue #8899): its
+     * status was recorded, whatever the probe rows or the log still hold -
+     * a probe taken off since, a log that has dropped the row.
+     */
+    if (input.firstMeasuredAt) {
+      return false;
+    }
+
+    if (
+      context.runState === MonitorOverviewRunState.AwaitingFirstData ||
+      MonitorOverviewPresentationUtil.isNeverReported(context)
+    ) {
+      return true;
+    }
+
+    switch (context.family) {
+      case MonitorOverviewFamily.ProbeCheck:
+        /*
+         * lastResultAt counts the enabled probes only; a probe switched off
+         * since keeps the result it last returned on its row. Probes that
+         * could not be read say nothing, unless the row says nothing has
+         * ever come back.
+         */
+        if (input.probes === null) {
+          return input.firstMeasuredAt === null;
+        }
+
+        return (
+          !input.probes.lastResultAt &&
+          input.probes.rows.every((row: MonitorOverviewProbeRow): boolean => {
+            return !row.latestResult?.monitoredAt;
+          })
+        );
+      case MonitorOverviewFamily.Heartbeat:
+        return input.monitorType === MonitorType.IncomingEmail
+          ? !input.email.lastReceivedAt
+          : !input.heartbeat.lastReceivedAt;
+      case MonitorOverviewFamily.Agent:
+        return !input.agent.lastReportAt;
+      case MonitorOverviewFamily.TelemetrySignal:
+      case MonitorOverviewFamily.Infrastructure:
+      case MonitorOverviewFamily.NetworkDevice:
+      case MonitorOverviewFamily.ProbeStatus:
+        return context.evaluationLog === "never";
+      default:
+        // A manual monitor's status is whatever a person set.
+        return false;
+    }
   }
 
   /*
@@ -2083,6 +2276,38 @@ export default class MonitorOverviewPresentationUtil {
               },
         );
 
+        /*
+         * The sweep visits the monitor every 30 seconds but stamps the
+         * check only every few minutes (HeartbeatSweepSchedule, issue
+         * #8123): while the stamp is as recent as that leaves it, the fact
+         * says the schedule, not a stamp that reads minutes old. Older than
+         * that, the sweeps have stopped reaching it, and when they last
+         * did is the fact. A paused monitor is not swept: its stamp says
+         * when it last was.
+         */
+        if (
+          !context.isPaused &&
+          HeartbeatSweepSchedule.isStampOnSchedule({
+            checkedAt: lastCheckedAt,
+            now: input.now,
+          })
+        ) {
+          facts.push({
+            key: "heartbeat-check",
+            label: isEmail
+              ? t.translateTemplate("Missing-email check")
+              : t.translateTemplate("Missing-request check"),
+            value: t.translatePlural(
+              {
+                one: "Every {{count}} second",
+                other: "Every {{count}} seconds",
+              },
+              HEARTBEAT_SWEEP_EVERY_SECONDS,
+            ),
+          });
+          break;
+        }
+
         facts.push(
           lastCheckedAt
             ? {
@@ -2239,9 +2464,9 @@ export default class MonitorOverviewPresentationUtil {
 
   /*
    * A Probe Status monitor's newest evaluation, in the hero: which of its
-   * probes are disconnected, by name, or that they all are connected. It
-   * reads the same log row as the pulse's "Last evaluated", so the two
-   * never describe different evaluations.
+   * probes are disconnected, by name; else which are behind (#9501); or
+   * that they all are connected. It reads the same log row as the pulse's
+   * "Last evaluated", so the two never describe different evaluations.
    */
   private static getProbeStatusResultFact(
     input: MonitorOverviewPresentationInput,
@@ -2310,8 +2535,8 @@ export default class MonitorOverviewPresentationUtil {
             : t.translateTemplate(
                 "{{disconnected}} of {{total}} disconnected",
                 {
-                  disconnected: disconnected,
-                  total: total,
+                  disconnected: t.formatNumber(disconnected),
+                  total: t.formatNumber(total),
                 },
               ),
         secondary: ProbeStatusMonitorUtil.joinProbeNames(
@@ -2321,14 +2546,36 @@ export default class MonitorOverviewPresentationUtil {
       };
     }
 
+    /*
+     * Connected, but some do not keep up (#9501): which, by name - their
+     * monitors checked, or network devices polled, later than set.
+     */
+    const behind: Array<ProbeStatusMonitorProbe> =
+      ProbeStatusMonitorUtil.getBehindProbes({ probes: probes });
+
+    if (behind.length > 0) {
+      return {
+        ...base,
+        value:
+          total === 1
+            ? t.translateTemplate("Behind")
+            : t.translateTemplate("{{behind}} of {{total}} behind", {
+                behind: t.formatNumber(behind.length),
+                total: t.formatNumber(total),
+              }),
+        secondary: ProbeStatusMonitorUtil.joinProbeNames(behind),
+        tone: "warning",
+      };
+    }
+
     return {
       ...base,
       value:
         total === 1
           ? t.translateTemplate("Connected")
           : t.translateTemplate("{{connected}} of {{total}} connected", {
-              connected: total,
-              total: total,
+              connected: t.formatNumber(total),
+              total: t.formatNumber(total),
             }),
       // One probe is named; several connected need no list.
       secondary:
@@ -2383,38 +2630,46 @@ export default class MonitorOverviewPresentationUtil {
         ...base,
         value: isScripted
           ? t.translateTemplate("Mixed · {{up}} passed, {{down}} failed", {
-              up: upCount,
-              down: downCount,
+              up: t.formatNumber(upCount),
+              down: t.formatNumber(downCount),
             })
           : t.translateTemplate("Mixed · {{up}} up, {{down}} down", {
-              up: upCount,
-              down: downCount,
+              up: t.formatNumber(upCount),
+              down: t.formatNumber(downCount),
             }),
         tone: "warning",
       };
     }
 
     /*
-     * The verdict in the reader's words, then the figures every language
-     * writes alike: "Up · 120 ms · HTTP 200".
+     * The verdict in the reader's words, then the response time in the
+     * reader's digits and unit, then the status code every language writes
+     * alike: "Up · 120 ms · HTTP 200", "Up · 120 ms · HTTP 200" in German,
+     * "فعال • ۱۲۰ میلی‌ثانیه • HTTP 200" in Persian.
      */
-    let value: string = t.translateTemplate("Reported");
+    let verdict: string = t.translateTemplate("Reported");
     let tone: MonitorOverviewTone = "neutral";
 
     if (result.isOnline === true) {
-      value = isScripted
+      verdict = isScripted
         ? t.translateTemplate("Passed")
         : t.translateTemplate("Up");
       tone = "good";
     } else if (result.isOnline === false) {
-      value = isScripted
+      verdict = isScripted
         ? t.translateTemplate("Failed")
         : t.translateTemplate("Down");
       tone = "danger";
     }
 
+    const parts: Array<string> = [verdict];
+
     if (result.responseTimeInMs !== undefined) {
-      value += ` · ${Math.round(result.responseTimeInMs)} ms`;
+      parts.push(
+        formatMilliseconds(t, result.responseTimeInMs, {
+          maximumFractionDigits: 0,
+        }),
+      );
     }
 
     if (
@@ -2422,17 +2677,32 @@ export default class MonitorOverviewPresentationUtil {
       (input.monitorType === MonitorType.API ||
         input.monitorType === MonitorType.Website)
     ) {
-      value += ` · HTTP ${result.responseCode}`;
+      // A protocol's status code, as the server answered it.
+      parts.push(`HTTP ${result.responseCode}`);
     }
 
-    // A failure cause is the probe's own message, as it wrote it.
+    /*
+     * A failure cause as every monitor summary draws it: the probe's own
+     * timeout sentence in the reader's words and digits, and any other
+     * message - the network's, a server's - as the probe wrote it
+     * (getProbeFailureCauseText). The hero draws a message that reads the
+     * other way from the page in its own direction (readAsWritten). A
+     * cause that is only space names the probe instead.
+     */
+    const failureCause: string =
+      result.isOnline === false
+        ? getProbeFailureCauseText({
+            translator: t,
+            failureCause: result.failureCause,
+          })
+        : "";
+
     return {
       ...base,
-      value: value,
+      value: formatInline(parts, t),
       secondary:
-        result.isOnline === false && result.failureCause
-          ? result.failureCause
-          : t.translateTemplate("from {{probe}}", { probe: result.probeName }),
+        failureCause ||
+        t.translateTemplate("from {{probe}}", { probe: result.probeName }),
       tone: tone,
     };
   }
@@ -2462,13 +2732,16 @@ export default class MonitorOverviewPresentationUtil {
 
     const probes: MonitorOverviewProbeSummary = input.probes;
     const downCount: number = probes.downCount || 0;
-    // Each part is a phrase of its own, so the " · " between them is no word.
+    /*
+     * Each part is a phrase of its own, so what stands between them is no
+     * word: " · ", or " • " in a language whose zero is a dot (formatInline).
+     */
     const connectionParts: Array<string> = [];
 
     if (probes.disabledCount > 0) {
       connectionParts.push(
         t.translateTemplate("{{count}} disabled", {
-          count: probes.disabledCount,
+          count: t.formatNumber(probes.disabledCount),
         }),
       );
     }
@@ -2476,7 +2749,7 @@ export default class MonitorOverviewPresentationUtil {
     if (probes.disconnectedCount > 0) {
       connectionParts.push(
         t.translateTemplate("{{count}} disconnected", {
-          count: probes.disconnectedCount,
+          count: t.formatNumber(probes.disconnectedCount),
         }),
       );
     }
@@ -2484,7 +2757,7 @@ export default class MonitorOverviewPresentationUtil {
     const joinParts: (parts: Array<string>) => string | undefined = (
       parts: Array<string>,
     ): string | undefined => {
-      return parts.length > 0 ? parts.join(" · ") : undefined;
+      return parts.length > 0 ? formatInline(parts, t) : undefined;
     };
 
     if (probes.enabledCount === 0) {
@@ -2504,7 +2777,7 @@ export default class MonitorOverviewPresentationUtil {
       return {
         ...base,
         value: t.translateTemplate("{{count}} enabled", {
-          count: probes.enabledCount,
+          count: t.formatNumber(probes.enabledCount),
         }),
         secondary: joinParts([
           t.translateTemplate("Checks paused"),
@@ -2528,14 +2801,18 @@ export default class MonitorOverviewPresentationUtil {
       input.monitorType === MonitorType.CustomJavaScriptCode;
     // A probe that reports Down is reporting, but it is not fine.
     const downPart: string = isScripted
-      ? t.translateTemplate("{{count}} failing", { count: downCount })
-      : t.translateTemplate("{{count}} down", { count: downCount });
+      ? t.translateTemplate("{{count}} failing", {
+          count: t.formatNumber(downCount),
+        })
+      : t.translateTemplate("{{count}} down", {
+          count: t.formatNumber(downCount),
+        });
 
     return {
       ...base,
       value: t.translateTemplate("{{reporting}} of {{enabled}} reporting", {
-        reporting: probes.reportingCount,
-        enabled: probes.enabledCount,
+        reporting: t.formatNumber(probes.reportingCount),
+        enabled: t.formatNumber(probes.enabledCount),
       }),
       secondary: joinParts(
         downCount > 0 ? [downPart, ...connectionParts] : connectionParts,
@@ -2603,6 +2880,11 @@ export default class MonitorOverviewPresentationUtil {
         layout.sideCard === "connection" && isAwaiting ? null : layout.sideCard,
       responseTimeMetric: isAwaiting ? null : layout.responseTimeMetric,
       telemetryPreview: context.stepCount > 0 ? layout.telemetryPreview : null,
+      /*
+       * Whether data has come yet or not: with none, the card says what to
+       * check, which is what a monitor waiting for its first data needs.
+       */
+      showMetricCharts: context.stepCount > 0 && layout.metricCharts,
       stepCount: context.stepCount,
     };
   }

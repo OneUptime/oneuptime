@@ -1,6 +1,5 @@
 import ProjectUtil from "Common/UI/Utils/Project";
-import PageMap from "../../Utils/PageMap";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import PageComponentProps from "../PageComponentProps";
 import CheckoutForm, {
   getSetupIntentPaymentMethodId,
@@ -34,6 +33,9 @@ import {
 import PlanCutoffNote from "../../Components/Billing/PlanCutoffNote";
 import usePlanCutoffCounts from "../../Components/Billing/UsePlanCutoffCounts";
 import ChangePlanBillingNote from "../../Components/Billing/ChangePlanBillingNote";
+import CancelPlanCard, {
+  CancelPlanCopy,
+} from "../../Components/Billing/CancelPlanCard";
 import { getChangePlanError } from "../../Components/Billing/ChangePlanBilling";
 import { Green } from "Common/Types/BrandColors";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
@@ -43,14 +45,16 @@ import Email from "Common/Types/Email";
 import Text from "Common/Types/Text";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ButtonType from "Common/UI/Components/Button/ButtonTypes";
+import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import Card from "Common/UI/Components/Card/Card";
 import MarketplaceUsageCard from "../../Components/Billing/MarketplaceUsageCard";
+import ProjectPaymentMethods from "../../Utils/ProjectPaymentMethods";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
@@ -72,11 +76,13 @@ import {
 } from "Common/Types/Analytics/RevenueEvent";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import BillingPaymentMethod from "Common/Models/DatabaseModels/BillingPaymentMethod";
 import Project from "Common/Models/DatabaseModels/Project";
 import {
   getAddPaymentMethodGate,
   getBillingActionLockedReason,
+  getChangePlanGate,
   getSetDefaultPaymentMethodGate,
 } from "../../Components/Billing/BillingActionGates";
 import Reseller from "Common/Models/DatabaseModels/Reseller";
@@ -97,6 +103,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { Theme, useTheme } from "Common/UI/Utils/Theme";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 export type ComponentProps = PageComponentProps;
 
@@ -131,6 +138,7 @@ const Settings: FunctionComponent<ComponentProps> = (
     useState<CloudMarketplace | null>(null);
 
   const [balance, setBalance] = useState<number>(0);
+  const [hasBusinessDetails, setHasBusinessDetails] = useState<boolean>(false);
 
   const [paymentMethodsCount, setPaymentMethodsCount] = useState<number | null>(
     null,
@@ -143,6 +151,10 @@ const Settings: FunctionComponent<ComponentProps> = (
     useState<boolean>(false);
 
   const [currentPlanId, setCurrentPlanId] = useState<string | null>(null);
+
+  // Flipped to make the Current Plan card read the project again.
+  const [planDetailsRefresher, setPlanDetailsRefresher] =
+    useState<boolean>(false);
 
   /*
    * When the project's trial ends (or ended). The plan picker speaks only of
@@ -181,6 +193,22 @@ const Settings: FunctionComponent<ComponentProps> = (
           .addRoute(`/${currentProjectId.toString()}/change-plan`)
       : undefined;
 
+  /*
+   * Each count here is the project's payment methods as the payment
+   * provider has them, read a moment ago: the rest of the Dashboard learns
+   * it too (ProjectPaymentMethods) - Add to Balance and the header's Add
+   * Card Details - so a payment method added here is known there at once.
+   */
+  const knowPaymentMethodsCount: (count: number) => void = (
+    count: number,
+  ): void => {
+    setPaymentMethodsCount(count);
+    ProjectPaymentMethods.setCount({
+      projectId: ProjectUtil.getCurrentProjectId(),
+      count: count,
+    });
+  };
+
   const fetchPaymentMethodsCount: PromiseVoidFunction =
     async (): Promise<void> => {
       try {
@@ -197,7 +225,7 @@ const Settings: FunctionComponent<ComponentProps> = (
             },
             sort: {},
           });
-        setPaymentMethodsCount(result.count);
+        knowPaymentMethodsCount(result.count);
       } catch {
         setPaymentMethodsCount(null);
       }
@@ -213,7 +241,7 @@ const Settings: FunctionComponent<ComponentProps> = (
             projectId: ProjectUtil.getCurrentProjectId()!,
           },
         });
-        setPaymentMethodsCount(count);
+        knowPaymentMethodsCount(count);
       } catch {
         setPaymentMethodsCount(null);
       }
@@ -304,7 +332,7 @@ const Settings: FunctionComponent<ComponentProps> = (
   ): string => {
     return translator.translateTemplate(
       'Your payment method was saved, but automatic payments could not be switched to it. You can try again with "Set as Default" in the payment methods table. Reason: {{reason}}',
-      { reason: BaseAPI.getFriendlyMessage(err) },
+      { reason: errorInSentence(BaseAPI.getFriendlyMessage(err)) },
     );
   };
 
@@ -696,9 +724,61 @@ const Settings: FunctionComponent<ComponentProps> = (
     return sentences.length > 0 ? joinSentences(sentences) : null;
   };
 
+  // What a move to the Free plan stops, for Cancel Plan's question.
+  const getFreePlanStopNote: () => string | null = (): string | null => {
+    const freePlan: SubscriptionPlan | undefined =
+      SubscriptionPlan.getSubscriptionPlans(getAllEnvVars()).find(
+        (plan: SubscriptionPlan) => {
+          return plan.getName() === PlanType.Free;
+        },
+      );
+
+    return freePlan ? getPlanCutoffNote(freePlan) : null;
+  };
+
+  /*
+   * Cancel Plan's Switch to Free Plan: the same plan change Change Plan
+   * makes, then the Current Plan card reads the project again.
+   */
+  const switchToPlan: (planId: string) => Promise<void> = async (
+    planId: string,
+  ): Promise<void> => {
+    if (!changePlanApiUrl) {
+      return;
+    }
+
+    try {
+      const response: HTTPResponse<JSONObject> = await BaseAPI.put<JSONObject>({
+        url: changePlanApiUrl,
+        data: {
+          data: {
+            paymentProviderPlanId: planId,
+          },
+        },
+        headers: ModelAPI.getCommonHeaders(),
+      });
+
+      if (response.isFailure()) {
+        throw response;
+      }
+    } catch (err) {
+      throw new Error(BaseAPI.getFriendlyMessage(err));
+    }
+
+    setPlanDetailsRefresher((value: boolean) => {
+      return !value;
+    });
+    Toast.success(
+      translator.translateText(CancelPlanCopy.switched) ||
+        CancelPlanCopy.switched,
+    );
+
+    await capturePlanChangeEvents();
+  };
+
   return (
     <Fragment>
-      {isLoading ? <PageLoader isVisible={true} /> : <></>}
+      {isLoading ? <PageSkeleton /> : <></>}
 
       {error ? <ErrorMessage message={error} /> : <></>}
 
@@ -755,6 +835,7 @@ const Settings: FunctionComponent<ComponentProps> = (
           {!reseller && (
             <CardModelDetail<Project>
               name="Plan Details"
+              refresher={planDetailsRefresher}
               cardProps={{
                 title: "Current Plan",
                 description:
@@ -1101,34 +1182,6 @@ const Settings: FunctionComponent<ComponentProps> = (
                   },
                   onClick: makeRowTheDefaultPaymentMethod,
                 },
-                {
-                  /*
-                   * The card that already is the default needs this too, and it
-                   * is the row where it is easiest to leave out.
-                   *
-                   * isDefault says only that the card is the customer's default
-                   * at Stripe. A subscription carrying its own pinned card is
-                   * charged ahead of that default, and that is the incident
-                   * state: the right card is the customer default, every
-                   * renewal still goes to the card it replaced. This route
-                   * clears those pins, and it is idempotent - writing the same
-                   * default again changes nothing. Without a button here the
-                   * only way to reach the repair would be to make some other
-                   * card the default, or to delete one.
-                   */
-                  title: "Re-sync Autopay",
-                  buttonStyleType: ButtonStyleType.NORMAL,
-                  icon: IconProp.Refresh,
-                  disabled: Boolean(setDefaultLockedReason),
-                  tooltip: setDefaultLockedReason,
-                  isVisible: (item: BillingPaymentMethod): boolean => {
-                    return (
-                      Boolean(item.isDefault) &&
-                      Boolean(item.paymentProviderPaymentMethodId)
-                    );
-                  },
-                  onClick: makeRowTheDefaultPaymentMethod,
-                },
               ]}
               cardProps={{
                 buttons: [
@@ -1159,7 +1212,7 @@ const Settings: FunctionComponent<ComponentProps> = (
                 description:
                   "Invoices are charged automatically to the default payment method. A payment method you add becomes the default. Adding a payment method enables paid usage. It does not upgrade your subscription plan.",
               }}
-              noItemsMessage={"No payment methods found."}
+              noItemsMessage={"No payment methods yet."}
               query={{
                 projectId: ProjectUtil.getCurrentProjectId()!,
               }}
@@ -1211,13 +1264,7 @@ const Settings: FunctionComponent<ComponentProps> = (
                           <Pill
                             text="Default"
                             color={Green}
-                            /*
-                             * Deliberately not a promise that autopay charges
-                             * this card: a subscription can still carry a card
-                             * of its own, which the payment provider charges
-                             * first. "Re-sync Autopay" on this row clears that.
-                             */
-                            tooltip="New invoices are charged to this payment method. If a renewal still charges an older card, use Re-sync Autopay."
+                            tooltip="New invoices and subscription renewals are charged automatically to this payment method."
                           />
                         ) : (
                           <></>
@@ -1353,142 +1400,181 @@ const Settings: FunctionComponent<ComponentProps> = (
             <></>
           )}
 
-          <CardModelDetail<Project>
-            name="Business Details"
-            cardProps={{
-              title: "Business Details / Billing Address",
-              description:
-                "Enter your business legal name, address and optional tax info. This will appear on your invoices.",
-            }}
-            isEditable={true}
-            editButtonText={"Update"}
-            formSteps={[
-              { title: "Billing Address", id: "billing-address" },
-              { title: "Invoices", id: "invoices" },
+          <AdvancedPageSection
+            description="Billing address, invoice delivery email, and account balance."
+            items={[
+              foldedSectionItem("Business Details / Billing Address", {
+                isSet: hasBusinessDetails,
+              }),
+              ...(balance < 0 && !billingMarketplace
+                ? [
+                    foldedSectionItem("Customer Balance", {
+                      isSet: true,
+                      value: `$${balance * -1}`,
+                    }),
+                  ]
+                : []),
             ]}
-            formFields={[
-              {
-                field: {
-                  businessDetails: true,
-                },
+            dataTestId="billing-more-settings"
+          >
+            <CardModelDetail<Project>
+              name="Business Details"
+              cardProps={{
                 title: "Business Details / Billing Address",
-                stepId: "billing-address",
                 description:
-                  "This information will appear on invoices. Include company legal name, address, and tax / VAT ID if applicable.",
-                required: false,
-                fieldType: FormFieldSchemaType.LongText,
-                validation: {
-                  maxLength: 10000,
-                },
-              },
-              {
-                field: {
-                  businessDetailsCountry: true,
-                },
-                title: "Country",
-                stepId: "billing-address",
-                description: "Required by Stripe. Select your billing country.",
-                required: false,
-                placeholder: "Select Country",
-                fieldType: FormFieldSchemaType.Dropdown,
-                dropdownOptions: Countries,
-              },
-              {
-                field: {
-                  financeAccountingEmail: true,
-                },
-                title: "Finance / Accounting Email",
-                stepId: "invoices",
-                description:
-                  "Invoices, receipts and billing notifications will be sent here (optional). Separate multiple emails with a comma.",
-                required: false,
-                placeholder:
-                  "finance@yourcompany.com, accounting@yourcompany.com",
-                fieldType: FormFieldSchemaType.Text,
-                validation: {
-                  minLength: 3,
-                  maxLength: 500,
-                },
-                customValidation: (
-                  values: FormValues<Project>,
-                ): string | null => {
-                  const raw: string =
-                    typeof values.financeAccountingEmail === "string"
-                      ? values.financeAccountingEmail
-                      : "";
-                  if (!raw.trim()) {
-                    return null;
-                  }
-                  if (!Email.isValidList(raw)) {
-                    return translator.translateTemplate(
-                      "Enter one or more valid emails separated by a comma.",
-                    );
-                  }
-                  return null;
-                },
-              },
-              {
-                field: {
-                  sendInvoicesByEmail: true,
-                },
-                title: "Send Invoices by Email",
-                stepId: "invoices",
-                description:
-                  "When enabled, invoices will be automatically sent to the finance/accounting email when they are generated.",
-                required: false,
-                fieldType: FormFieldSchemaType.Toggle,
-              },
-            ]}
-            modelDetailProps={{
-              modelType: Project,
-              id: "model-detail-project-business-details",
-              fields: [
+                  "Enter your business legal name, address and optional tax info. This will appear on your invoices.",
+              }}
+              isEditable={true}
+              editButtonText={"Update"}
+              onSaveSuccess={(project: Project) => {
+                setHasBusinessDetails(
+                  Boolean(
+                    project.businessDetails ||
+                      project.businessDetailsCountry ||
+                      project.financeAccountingEmail,
+                  ),
+                );
+              }}
+              formSteps={[
+                { title: "Billing Address", id: "billing-address" },
+                { title: "Invoices", id: "invoices" },
+              ]}
+              formFields={[
                 {
                   field: {
                     businessDetails: true,
                   },
                   title: "Business Details / Billing Address",
-                  placeholder: "No business details added yet.",
-                  fieldType: FieldType.LongText,
+                  stepId: "billing-address",
+                  description:
+                    "This information will appear on invoices. Include company legal name, address, and tax / VAT ID if applicable.",
+                  required: false,
+                  fieldType: FormFieldSchemaType.LongText,
+                  validation: {
+                    maxLength: 10000,
+                  },
                 },
                 {
                   field: {
                     businessDetailsCountry: true,
                   },
                   title: "Country",
-                  placeholder: "No country details added yet.",
-                  fieldType: FieldType.Text,
+                  stepId: "billing-address",
+                  description:
+                    "Required by Stripe. Select your billing country.",
+                  required: false,
+                  placeholder: "Select Country",
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  dropdownOptions: Countries,
                 },
                 {
                   field: {
                     financeAccountingEmail: true,
                   },
                   title: "Finance / Accounting Email",
-                  placeholder: "No finance / accounting email added yet.",
-                  fieldType: FieldType.Text,
+                  stepId: "invoices",
+                  description:
+                    "Invoices, receipts and billing notifications will be sent here (optional). Separate multiple emails with a comma.",
+                  required: false,
+                  placeholder:
+                    "finance@yourcompany.com, accounting@yourcompany.com",
+                  fieldType: FormFieldSchemaType.Text,
+                  validation: {
+                    minLength: 3,
+                    maxLength: 500,
+                  },
+                  customValidation: (
+                    values: FormValues<Project>,
+                  ): string | null => {
+                    const raw: string =
+                      typeof values.financeAccountingEmail === "string"
+                        ? values.financeAccountingEmail
+                        : "";
+                    if (!raw.trim()) {
+                      return null;
+                    }
+                    if (!Email.isValidList(raw)) {
+                      return translator.translateTemplate(
+                        "Enter one or more valid emails separated by a comma.",
+                      );
+                    }
+                    return null;
+                  },
                 },
                 {
                   field: {
                     sendInvoicesByEmail: true,
                   },
                   title: "Send Invoices by Email",
-                  placeholder: "Disabled",
-                  fieldType: FieldType.Boolean,
+                  stepId: "invoices",
+                  description:
+                    "When enabled, invoices will be automatically sent to the finance/accounting email when they are generated.",
+                  required: false,
+                  fieldType: FormFieldSchemaType.Toggle,
                 },
-              ],
-              modelId: ProjectUtil.getCurrentProjectId()!,
-            }}
-          />
-
-          {balance < 0 && !billingMarketplace && (
-            <Card
-              title="Customer Balance"
-              description={translator.translateTemplate(
-                "Your current customer balance is ${{balance}}. This balance will be applied to your next invoice.",
-                { balance: balance * -1 },
-              )}
+              ]}
+              modelDetailProps={{
+                modelType: Project,
+                id: "model-detail-project-business-details",
+                onItemLoaded: (project: Project) => {
+                  setHasBusinessDetails(
+                    Boolean(
+                      project.businessDetails ||
+                        project.businessDetailsCountry ||
+                        project.financeAccountingEmail,
+                    ),
+                  );
+                },
+                fields: [
+                  {
+                    field: {
+                      businessDetails: true,
+                    },
+                    title: "Business Details / Billing Address",
+                    placeholder: "No business details added yet.",
+                    fieldType: FieldType.LongText,
+                  },
+                  {
+                    field: {
+                      businessDetailsCountry: true,
+                    },
+                    title: "Country",
+                    placeholder: "No country details added yet.",
+                    fieldType: FieldType.Text,
+                  },
+                  {
+                    field: {
+                      financeAccountingEmail: true,
+                    },
+                    title: "Finance / Accounting Email",
+                    placeholder: "No finance / accounting email added yet.",
+                    fieldType: FieldType.Text,
+                  },
+                  {
+                    field: {
+                      sendInvoicesByEmail: true,
+                    },
+                    title: "Send Invoices by Email",
+                    placeholder: "Disabled",
+                    fieldType: FieldType.Boolean,
+                  },
+                ],
+                modelId: ProjectUtil.getCurrentProjectId()!,
+              }}
             />
-          )}
+
+            {balance < 0 && !billingMarketplace ? (
+              <Card
+                title="Customer Balance"
+                description={translator.translateTemplate(
+                  "Your current customer balance is ${{balance}}. This balance will be applied to your next invoice.",
+                  { balance: balance * -1 },
+                )}
+              />
+            ) : (
+              <></>
+            )}
+          </AdvancedPageSection>
 
           {billingMarketplace && (
             <Card
@@ -1504,23 +1590,19 @@ const Settings: FunctionComponent<ComponentProps> = (
           )}
 
           {!reseller && !billingMarketplace && (
-            <Card
-              title={`Cancel Plan`}
-              description={`If you would like to cancel the plan, you need to delete the project.`}
-              buttons={[
-                {
-                  title: `Delete Project`,
-                  buttonStyle: ButtonStyleType.DANGER,
-                  onClick: () => {
-                    Navigation.navigate(
-                      RouteUtil.populateRouteParams(
-                        RouteMap[PageMap.SETTINGS_DANGERZONE] as Route,
-                      ),
-                    );
-                  },
-                  icon: IconProp.Close,
-                },
-              ]}
+            <CancelPlanCard
+              plans={SubscriptionPlan.getSubscriptionPlans(getAllEnvVars())}
+              currentPlanId={currentPlanId}
+              freePlanStopNote={getFreePlanStopNote()}
+              lockedReason={getBillingActionLockedReason(getChangePlanGate())}
+              onBeforeSwitch={() => {
+                if (paymentMethodsCount === 0) {
+                  setShowNoPaymentMethodModal(true);
+                  return false;
+                }
+                return true;
+              }}
+              onSwitch={switchToPlan}
             />
           )}
 

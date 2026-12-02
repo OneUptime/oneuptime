@@ -16,6 +16,9 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import Label from "Common/Models/DatabaseModels/Label";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import CriteriaRecordPicker from "../Form/Monitor/CriteriaRecordPicker";
 import MonitorRecommendationSeverityMapper, {
   MonitorRecommendationSeverityOption,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationSeverityMapper";
@@ -41,12 +44,29 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { MonitorRecommendationCreateProgress } from "./MonitorRecommendationCreateRunner";
 import { ActiveMonitorLimitStatus } from "Common/Types/Monitor/ActiveMonitorLimit";
 import { ActiveMonitorLimitAlert } from "../Monitor/ActiveMonitorLimitNotice";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 
 export interface ComponentProps {
   selectedRecommendations: Array<MonitorRecommendation>;
   resourceLabel: string;
-  onCallPolicyDropdownOptions: Array<DropdownOption>;
-  labelDropdownOptions: Array<DropdownOption>;
+  /*
+   * What the panel says the batch is, when it is not monitors on one
+   * resource: a cloud account's are on many of its resources. Already in
+   * the reader's language.
+   */
+  description?: string | undefined;
+  /*
+   * Each monitor's name in the list of monitors to create, in the order of
+   * selectedRecommendations, when the batch spans resources and a
+   * recommendation's name alone would list "High CPU" forty times.
+   */
+  monitorNames?: Array<string> | undefined;
+  /*
+   * Whether the project has an on-call policy at all. Its policies and
+   * labels are searched on the server as they are picked (#10646).
+   */
+  hasOnCallPolicies: boolean;
   incidentSeverityOptions: Array<MonitorRecommendationSeverityOption>;
   alertSeverityOptions: Array<MonitorRecommendationSeverityOption>;
   isCreating: boolean;
@@ -70,51 +90,31 @@ export interface ComponentProps {
   ) => void;
 }
 
-type ToObjectIDArrayFunction = (
-  value: DropdownValue | Array<DropdownValue> | null,
-) => Array<ObjectID>;
-
-const toObjectIDArray: ToObjectIDArrayFunction = (
-  value: DropdownValue | Array<DropdownValue> | null,
-): Array<ObjectID> => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.map((item: DropdownValue) => {
-    return new ObjectID(item.toString());
-  });
-};
-
-type SelectedOptionsFunction = (
-  options: Array<DropdownOption>,
-  selected: Array<ObjectID>,
-) => Array<DropdownOption>;
-
-const selectedOptions: SelectedOptionsFunction = (
-  options: Array<DropdownOption>,
-  selected: Array<ObjectID>,
-): Array<DropdownOption> => {
-  return options.filter((option: DropdownOption) => {
-    return selected.some((id: ObjectID) => {
-      return id.toString() === option.value;
-    });
-  });
-};
+type SeverityList =
+  | StateListType.IncidentSeverity
+  | StateListType.AlertSeverity;
 
 type ToDropdownOptionsFunction = (
   options: Array<MonitorRecommendationSeverityOption>,
+  list: SeverityList,
 ) => Array<DropdownOption>;
 
-// Each severity with its colour, as every other severity picker shows it.
+/*
+ * Each severity with its colour, as every other severity picker shows it,
+ * and its name read by its list (Common/Utils/DefaultRecordNames): one a new
+ * project starts with is OneUptime's word, looked up - "High" reads "Alta" -
+ * and a severity the project named itself is drawn as written.
+ */
 export const toSeverityDropdownOptions: ToDropdownOptionsFunction = (
   options: Array<MonitorRecommendationSeverityOption>,
+  list: SeverityList,
 ): Array<DropdownOption> => {
   return options.map(
     (option: MonitorRecommendationSeverityOption): DropdownOption => {
       const dropdownOption: DropdownOption = {
         value: option.id.toString(),
         label: option.name,
+        isUserContent: isRecordNameAsWritten(list, option.name),
       };
 
       if (option.color) {
@@ -205,6 +205,10 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
   const warningCount: number =
     props.selectedRecommendations.length - criticalCount;
 
+  /*
+   * Looked up here: BasicRadioButtons draws an option's words as it is
+   * handed them, so every language read these three in English.
+   */
   const modeOptions: Array<BasicRadioButtonOption> = [
     {
       title: "Create an alert",
@@ -224,12 +228,22 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
         "One breach opens an alert and an incident. Two records to resolve — pick this only if your workflow needs both.",
       value: MonitorRecommendationNotificationMode.Both,
     },
-  ];
+  ].map((option: BasicRadioButtonOption): BasicRadioButtonOption => {
+    return {
+      ...option,
+      title: translator.translateText(option.title) || option.title,
+      description: option.description
+        ? translator.translateText(option.description) || option.description
+        : undefined,
+    };
+  });
 
   type RenderSeverityRowFunction = (data: {
     severity: MonitorRecommendationSeverity;
     count: number;
     options: Array<MonitorRecommendationSeverityOption>;
+    // The list the options are of: an alert's severities, or an incident's.
+    list: SeverityList;
     severityMap: MonitorRecommendationSeverityMap;
     onChange: (severityId: ObjectID) => void;
   }) => ReactElement;
@@ -244,11 +258,13 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
     severity: MonitorRecommendationSeverity;
     count: number;
     options: Array<MonitorRecommendationSeverityOption>;
+    list: SeverityList;
     severityMap: MonitorRecommendationSeverityMap;
     onChange: (severityId: ObjectID) => void;
   }): ReactElement => {
     const dropdownOptions: Array<DropdownOption> = toSeverityDropdownOptions(
       data.options,
+      data.list,
     );
     const currentId: ObjectID | undefined = data.severityMap[data.severity];
 
@@ -262,7 +278,7 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
           >
             {translator.translateText(data.severity)}
           </span>
-          <span className="ml-1 text-xs text-gray-400">
+          <span className="ml-1 text-xs text-gray-500">
             ({translator.formatNumber(data.count)})
           </span>
         </div>
@@ -320,10 +336,16 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
         { one: "Create {{count}} Monitor", other: "Create {{count}} Monitors" },
         props.selectedRecommendations.length,
       )}
-      description={translator.translateTemplate(
-        "These monitors will be created on this {{resourceName}}. Everything below applies to every monitor in this batch.",
-        { resourceName: resourceName },
-      )}
+      isTitleTranslated={true}
+      description={
+        props.description ||
+        translator.translateTemplate(
+          "These monitors will be created on this {{resourceName}}. Everything below applies to every monitor in this batch.",
+          { resourceName: resourceName },
+        )
+      }
+      // Both are in the reader's words already: the caller's, and this one.
+      isDescriptionTranslated={true}
       size={SideOverSize.Medium}
       submitButtonText={props.isCreating ? "Creating..." : "Create Monitors"}
       submitButtonIsLoading={props.isCreating}
@@ -405,17 +427,14 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
             description="Executed when any of these monitors opens its alert or incident. This is the difference between a record being written and a person being woken up."
             required={true}
           />
-          <Dropdown
-            value={selectedOptions(
-              props.onCallPolicyDropdownOptions,
-              onCallPolicyIds,
-            )}
-            options={props.onCallPolicyDropdownOptions}
-            onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
-              setOnCallPolicyIds(toObjectIDArray(value));
-            }}
-            isMultiSelect={true}
+          <CriteriaRecordPicker
+            modelType={OnCallDutyPolicy}
+            ids={onCallPolicyIds}
             placeholder="Select On-Call Policies"
+            dataTestId="monitor-recommendations-onCallPolicyIds"
+            onChange={(ids: Array<ObjectID>) => {
+              setOnCallPolicyIds(ids);
+            }}
           />
           {onCallPolicyIds.length === 0 ? (
             <div className="mt-2 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
@@ -424,7 +443,7 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
                 className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500"
               />
               <p className="text-xs text-amber-700">
-                {props.onCallPolicyDropdownOptions.length === 0
+                {!props.hasOnCallPolicies
                   ? translator.translateText(
                       "This project has no on-call policies. These monitors will record what happened, but nobody will be paged. You can add a policy later and edit these monitors.",
                     )
@@ -455,13 +474,14 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
           <div className="space-y-3 rounded-md border border-gray-200 p-3">
             {willCreateAlerts ? (
               <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                   {translator.translateText("Alert severity")}
                 </p>
                 {renderSeverityRow({
                   severity: "Critical",
                   count: criticalCount,
                   options: props.alertSeverityOptions,
+                  list: StateListType.AlertSeverity,
                   severityMap: alertSeverityMap,
                   onChange: (severityId: ObjectID) => {
                     setAlertSeverityMap({
@@ -474,6 +494,7 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
                   severity: "Warning",
                   count: warningCount,
                   options: props.alertSeverityOptions,
+                  list: StateListType.AlertSeverity,
                   severityMap: alertSeverityMap,
                   onChange: (severityId: ObjectID) => {
                     setAlertSeverityMap({
@@ -489,13 +510,14 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
 
             {willCreateIncidents ? (
               <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                   {translator.translateText("Incident severity")}
                 </p>
                 {renderSeverityRow({
                   severity: "Critical",
                   count: criticalCount,
                   options: props.incidentSeverityOptions,
+                  list: StateListType.IncidentSeverity,
                   severityMap: incidentSeverityMap,
                   onChange: (severityId: ObjectID) => {
                     setIncidentSeverityMap({
@@ -508,6 +530,7 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
                   severity: "Warning",
                   count: warningCount,
                   options: props.incidentSeverityOptions,
+                  list: StateListType.IncidentSeverity,
                   severityMap: incidentSeverityMap,
                   onChange: (severityId: ObjectID) => {
                     setIncidentSeverityMap({
@@ -554,16 +577,14 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
                 title="Labels"
                 description="Applied to the created monitors and to everything they open."
               />
-              <Dropdown
-                value={selectedOptions(props.labelDropdownOptions, labelIds)}
-                options={props.labelDropdownOptions}
-                onChange={(
-                  value: DropdownValue | Array<DropdownValue> | null,
-                ) => {
-                  setLabelIds(toObjectIDArray(value));
-                }}
-                isMultiSelect={true}
+              <CriteriaRecordPicker
+                modelType={Label}
+                ids={labelIds}
                 placeholder="Select Labels"
+                dataTestId="monitor-recommendations-labelIds"
+                onChange={(ids: Array<ObjectID>) => {
+                  setLabelIds(ids);
+                }}
               />
             </div>
           </div>
@@ -583,15 +604,17 @@ const MonitorRecommendationCreateSideOver: FunctionComponent<ComponentProps> = (
         >
           <ul className="max-h-56 divide-y divide-gray-100 overflow-y-auto">
             {props.selectedRecommendations.map(
-              (recommendation: MonitorRecommendation) => {
+              (recommendation: MonitorRecommendation, index: number) => {
                 return (
                   <li
-                    key={recommendation.recommendationId}
-                    className="flex items-center justify-between px-1 py-2 text-sm text-gray-700"
+                    key={`${recommendation.recommendationId}-${index}`}
+                    className="flex items-center justify-between gap-3 px-1 py-2 text-sm text-gray-700"
                   >
-                    <span>{recommendation.name}</span>
+                    <span className="min-w-0 break-words">
+                      {props.monitorNames?.[index] || recommendation.name}
+                    </span>
                     <span
-                      className={`text-xs ${
+                      className={`flex-none text-xs ${
                         recommendation.severity === "Critical"
                           ? "text-red-600"
                           : "text-amber-600"

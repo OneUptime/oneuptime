@@ -1,6 +1,6 @@
 # Estados da manutenção
 
-Todo evento de manutenção programada está em um único **estado**: em que ponto o trabalho está, de planejado a aprovado. Os estados decidem o que o OneUptime faz com o evento: quando seus monitores deixam de ser verificados, o que suas páginas de status mostram, quando seus lembretes param. Esta página cobre os quatro estados com que todo projeto começa, o que move um evento entre eles e como adicionar etapas próprias.
+Todo evento de manutenção está em um único **estado**: em que ponto o trabalho está, de planejado a aprovado. Os estados decidem o que o OneUptime faz com o evento: quando seus monitores deixam de ser verificados, o que suas páginas de status mostram, quando seus lembretes param. Esta página cobre os quatro estados com que todo projeto começa, o que move um evento entre eles e como adicionar etapas próprias.
 
 :::cards
 - [Os estados iniciais](#os-estados-iniciais): Agendado, Em andamento, Encerrado e Concluído.
@@ -37,7 +37,7 @@ flowchart TB
 O modelo `ScheduledMaintenanceState` tem `name`, `description`, `color` e `order`, além de quatro sinalizadores: `isScheduledState`, `isOngoingState`, `isEndedState` e `isResolvedState`. O OneUptime lê os sinalizadores e a ordem, nunca o nome, então você pode renomear **Concluído** para «Aprovado» sem quebrar nada.
 
 > [!TIP]
-> A lista fica em **Manutenção programada → Configurações → Estado do evento**. **Configurações** começa recolhida no menu lateral: expanda-a primeiro.
+> A lista fica em **Manutenção programada → Configurações → Estado da manutenção**. **Configurações** começa recolhida no menu lateral: expanda-a primeiro.
 
 ## Os estados iniciais
 
@@ -72,9 +72,9 @@ Os botões do cabeçalho levam o nome dos seus estados. Enquanto o evento espera
 
 Um evento começa quando passa de um estado em que espera para **Em andamento**, ou direto para um estado próprio colocado entre **Em andamento** e **Encerrado**. Então:
 
-- **Seus monitores deixam de ser verificados** e mudam para o **Alterar status do monitor para** dele, se houver. Um monitor que você adiciona ao evento enquanto ele acontece também muda.
+- **Seus monitores deixam de ser verificados** e mudam para o **Alterar status do monitor para** dele, se houver, a menos que um incidente declarado manualmente ou outro evento retenha um deles em um status mais grave. Um monitor que você adiciona ao evento enquanto ele acontece também muda. Se não houver, eles mantêm o seu status, e o tempo de atividade, as páginas de status e os SLOs deles deixam esse tempo de fora até o evento terminar.
 - **Suas páginas de status o listam como em andamento**, e os assinantes são avisados: no horário se **Quando o evento começa** estiver ativado, e à mão conforme diz **Notificar assinantes da página de status** na caixa de diálogo.
-- **Seus proprietários são avisados**, se ativaram a notificação de mudança de estado, e o evento aparece em **Eventos em andamento**.
+- **Seus proprietários são avisados**, se ativaram a notificação de mudança de estado, e o evento aparece em **Eventos de manutenção em andamento**.
 
 Um evento termina quando passa de um estado em que está em andamento para **Encerrado**, **Concluído** ou um estado próprio colocado depois de **Encerrado**. Então seus monitores voltam a ser verificados e voltam a «operacional», a menos que outro evento em andamento ainda os retenha, e os assinantes são avisados da mesma forma: no horário se **Quando o evento termina** estiver ativado, e à mão conforme diz a caixa de diálogo.
 
@@ -106,11 +106,11 @@ Um estado que você adiciona é uma etapa pela qual sua equipe passa e que os qu
 :::steps
 ### Abrir a lista de estados
 
-Vá em **Manutenção programada → Configurações → Estado do evento**. O cartão **Agendado Manutenção Estados** lista seus estados na ordem deles. Cada linha mostra a cor e o nome, como conta um evento que está nele (coluna **Conta como**) e a descrição.
+Vá em **Manutenção programada → Configurações → Estado da manutenção**. O cartão **Estados da manutenção programada** lista seus estados na ordem deles. Cada linha mostra a cor e o nome, como conta um evento que está nele (coluna **Conta como**) e a descrição.
 
 ### Criar o estado
 
-Clique em **Criar: Agendado Manutenção Estado** e preencha o **Nome**, a **Descrição** e a **Cor**. O estado novo é adicionado logo acima do estado concluído.
+Clique em **Criar: Estado da manutenção programada** e preencha o **Nome**, a **Descrição** e a **Cor**. O estado novo é adicionado logo acima do estado concluído.
 
 ### Arrastá-lo para o lugar
 

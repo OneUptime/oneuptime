@@ -12,7 +12,6 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
-import OneUptimeDate from "../../../../Types/Date";
 import PublicNoteSubscriberNotificationDefault from "../../../../Types/StatusPage/PublicNoteSubscriberNotificationDefault";
 import PrivateRecordPublicNotes, {
   PrivateRecordKind,
@@ -29,6 +28,7 @@ import RunbookRuleEngineService from "../../../Services/RunbookRuleEngineService
 import RunbookTriggerType from "../../../../Types/Runbook/RunbookTriggerType";
 import { assertCanExecuteRunbooks } from "../../Runbook/RunbookExecutePermission";
 import RunbookRunAccess from "../../Runbook/RunbookRunAccess";
+import RunbookPrivateRecordAccess from "../../Runbook/RunbookPrivateRecordAccess";
 import logger from "../../Logger";
 import WorkspaceMemberActions, {
   WorkspaceEventType,
@@ -60,6 +60,8 @@ import {
 
 import FeedMarkdown from "../../../../Utils/Markdown/FeedMarkdown";
 
+import { AI_TOOL_CITATIONS } from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence } from "./ReadTableWords";
 /*
  * The cards' titles: each record by the name or the number the person
  * knows it by, once the prepare read it, else by the call's ID.
@@ -207,13 +209,13 @@ const resolveExecutionLogCreatePermissions: () => Array<Permission> =
 export const PageOnCallPolicyTool: ObservabilityTool = {
   name: "page_on_call_policy",
   description:
-    "Page (trigger) an on-call duty policy so its responders are notified about an incident. Provide the on-call policy id and the incident id it relates to. Find the policy id with query_on_call_policies and the incident id with query_incidents first. This notifies real people — only do it when clearly asked.",
+    "Page (trigger) an on-call policy so its responders are notified about an incident. Provide the on-call policy id and the incident id it relates to. Find the policy id with query_on_call_policies and the incident id with query_incidents first. This notifies real people — only do it when clearly asked.",
   inputSchema: {
     type: "object",
     properties: {
       onCallDutyPolicyId: {
         type: "string",
-        description: "The on-call duty policy's ID to trigger (required).",
+        description: "The on-call policy's ID to trigger (required).",
       },
       incidentId: {
         type: "string",
@@ -268,7 +270,7 @@ export const PageOnCallPolicyTool: ObservabilityTool = {
       });
     if (!policy) {
       throw new BadDataException(
-        "On-call duty policy not found (or you do not have access to it).",
+        "On-call policy not found (or you do not have access to it).",
       );
     }
     /*
@@ -278,7 +280,7 @@ export const PageOnCallPolicyTool: ObservabilityTool = {
      */
     if (policy.isArchived) {
       throw new BadDataException(
-        `On-call duty policy "${policy.name}" is archived, so it pages no one. Unarchive it first, or page a different policy.`,
+        `On-call policy "${policy.name}" is archived, so it pages no one. Unarchive it first, or page a different policy.`,
       );
     }
 
@@ -289,6 +291,8 @@ export const PageOnCallPolicyTool: ObservabilityTool = {
         incidentNumber: true,
         incidentNumberWithPrefix: true,
         title: true,
+        // Whether its owners are asked who may page about it. See below.
+        isPrivate: true,
       },
       props: ctx.props,
     });
@@ -297,6 +301,19 @@ export const PageOnCallPolicyTool: ObservabilityTool = {
         "Incident not found (or you do not have access to it).",
       );
     }
+
+    /*
+     * A page about a private incident is made only with the permissions of
+     * the teams that own it, of its named owners and of Project Owners and
+     * Admins, as the dashboard's Execute On-Call Policy asks (#8913): the
+     * person is told why here, before anyone is paged. The execution log's
+     * create holds it to the same rule.
+     */
+    await WorkspaceMemberActions.assertMayPageAbout({
+      event: { type: WorkspaceEventType.Incident, id: incidentId },
+      props: ctx.props,
+      readRecord: incident,
+    });
 
     /*
      * Paging is the policy's execution log, triggered by the incident, as
@@ -324,7 +341,11 @@ export const PageOnCallPolicyTool: ObservabilityTool = {
     return {
       dataForLlm: `Paged on-call policy "${policy.name}" for incident #${incident.incidentNumber} ("${incident.title}"). Responders are being notified.\n${serialized.text}`,
       rowCount: 1,
-      citationLabel: `Paged "${policy.name}" for incident #${incident.incidentNumber}`,
+      // In the reader's language (issue #8311).
+      ...citationSentence(AI_TOOL_CITATIONS.pagedPolicyForIncident, {
+        policy: policy.name || "",
+        incident: `#${incident.incidentNumber}`,
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentIdString },
@@ -498,6 +519,8 @@ export const RunRunbookTool: ObservabilityTool = {
           _id: true,
           incidentNumber: true,
           incidentNumberWithPrefix: true,
+          // Whether its owners are asked who may run for it. See below.
+          isPrivate: true,
         },
         props: ctx.props,
       });
@@ -506,6 +529,18 @@ export const RunRunbookTool: ObservabilityTool = {
           "Incident not found (or you do not have access to it).",
         );
       }
+
+      /*
+       * A run for a private incident, only with the permissions of the
+       * teams that own it, of its named owners and of Project Owners and
+       * Admins, as the dashboard's Run Runbook asks (#8913): refused here,
+       * saying why, before anything runs.
+       */
+      await RunbookPrivateRecordAccess.assertMayStartFor({
+        props: ctx.props,
+        incidentId: incidentId,
+        readIncident: linkedIncident,
+      });
     }
 
     const execution: RunbookExecution | null =
@@ -543,7 +578,13 @@ export const RunRunbookTool: ObservabilityTool = {
     const result: ToolExecutionResult = {
       dataForLlm: `Started ${runbookLabel}. Execution is scheduled.\n${serialized.text}`,
       rowCount: 1,
-      citationLabel: `Started ${runbookLabel}`,
+      ...(runbookName
+        ? citationSentence(AI_TOOL_CITATIONS.startedRunbook, {
+            name: runbookName,
+          })
+        : citationSentence(AI_TOOL_CITATIONS.startedRunbookById, {
+            id: runbookId.toString(),
+          })),
       redactionCount: serialized.redactionCount,
       isTruncated: false,
       // The runbook by its name, and the incident its run is for.
@@ -687,15 +728,21 @@ export const PostIncidentStatusUpdateTool: ObservabilityTool = {
      * (FeedMarkdown.aiWritten).
      */
     publicNote.note = FeedMarkdown.aiWritten(note).toString();
-    publicNote.postedAt = OneUptimeDate.getCurrentDate();
+    /*
+     * No time of its own: posted now - or, when the project asks for public
+     * notes to be approved, when it is approved.
+     */
     publicNote.createdByUserId = userId;
     publicNote.shouldStatusPageSubscribersBeNotifiedOnNoteCreated =
       notifySubscribers;
 
-    await IncidentPublicNoteService.create({
+    const created: IncidentPublicNote = await IncidentPublicNoteService.create({
       data: publicNote,
       props: ctx.props,
     });
+
+    // Held for approval: nothing is published, and nobody is told, yet.
+    const isWaitingForApproval: boolean = created.isPublished === false;
 
     const incidentIdString: string = incidentId.toString();
 
@@ -707,11 +754,17 @@ export const PostIncidentStatusUpdateTool: ObservabilityTool = {
     ]);
 
     return {
-      dataForLlm: `Posted a public status update on incident #${incident.incidentNumber}${
-        notifySubscribers ? " and notified subscribers" : ""
-      }.\n${serialized.text}`,
+      dataForLlm: isWaitingForApproval
+        ? `Sent a public status update on incident #${incident.incidentNumber} for approval: this project asks for public notes to be approved, so it is not on status pages${
+            notifySubscribers ? " and subscribers are not told" : ""
+          } until an approver approves it.\n${serialized.text}`
+        : `Posted a public status update on incident #${incident.incidentNumber}${
+            notifySubscribers ? " and notified subscribers" : ""
+          }.\n${serialized.text}`,
       rowCount: 1,
-      citationLabel: `Status update on incident #${incident.incidentNumber}`,
+      ...citationSentence(AI_TOOL_CITATIONS.incidentStatusUpdate, {
+        incident: `#${incident.incidentNumber}`,
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentIdString },
@@ -719,15 +772,19 @@ export const PostIncidentStatusUpdateTool: ObservabilityTool = {
       redactionCount: serialized.redactionCount,
       isTruncated: false,
       widget: WidgetBuilder.actionCard({
-        title: "Status update posted",
+        title: isWaitingForApproval
+          ? "Status update sent for approval"
+          : "Status update posted",
         heading: `${getIncidentNumberText(incident)} · ${incident.title}`,
         words: {
           kind: aiActionTerm(AI_ACTION_CARD_KINDS.incident),
           line: [
             aiActionSentence(
-              notifySubscribers
-                ? AI_ACTION_CARD_LINES.statusUpdatePostedSubscribersNotified
-                : AI_ACTION_CARD_LINES.statusUpdatePostedQuietly,
+              isWaitingForApproval
+                ? AI_ACTION_CARD_LINES.statusUpdateWaitsForApproval
+                : notifySubscribers
+                  ? AI_ACTION_CARD_LINES.statusUpdatePostedSubscribersNotified
+                  : AI_ACTION_CARD_LINES.statusUpdatePostedQuietly,
             ),
           ],
           facts: [
@@ -881,7 +938,11 @@ export const ChangeIncidentSeverityTool: ObservabilityTool = {
     return {
       dataForLlm: `Changed incident #${incident.incidentNumber} severity to ${severity.name}.\n${serialized.text}`,
       rowCount: 1,
-      citationLabel: `Incident #${incident.incidentNumber} → ${severity.name}`,
+      // The severity as the project named it: data.
+      ...citationSentence(AI_TOOL_CITATIONS.incidentSeverityChanged, {
+        incident: `#${incident.incidentNumber}`,
+        severity: severity.name || "",
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentIdString },

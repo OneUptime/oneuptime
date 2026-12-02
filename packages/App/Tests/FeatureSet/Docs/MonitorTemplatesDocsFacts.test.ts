@@ -2,7 +2,18 @@ import {
   SyncResultSummary,
   buildSyncResultSummary,
 } from "../../../FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateSyncResultUtil";
+import { SYNC_TO_LINKED_MONITORS_TITLES } from "../../../FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplateLinkedMonitorsWords";
+import {
+  APPLY_SETTINGS_TITLE,
+  DELETE_CHOICE_TITLES,
+  DeleteChoice,
+  UNLINK_CHOICE_DESCRIPTIONS,
+  UNLINK_CHOICE_TITLES,
+  UnlinkChoice,
+} from "../../../FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/MonitorTemplateChangeModel";
+import { MAX_MONITORS_PER_TEMPLATE_CHANGE } from "Common/Types/Monitor/MonitorTemplateChange";
 import { readPage } from "./DocsContentSupport";
+import { dashboardTranslator } from "./DocsDashboardLabels";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import MonitorTemplateSyncFieldUtil, {
   MonitorTemplateSyncField,
@@ -53,7 +64,7 @@ const MODEL_TABLE_FILE: string =
 const CARD_TITLES: Array<string> = [
   "Template Info",
   "Monitor Defaults",
-  "Monitoring Criteria",
+  "Criteria",
   "Monitoring Interval",
   "Labels",
   "Custom Field Defaults",
@@ -467,7 +478,7 @@ describe("the template's page", () => {
     const sources: Array<string> = [
       'name="Template Info"',
       'name="Monitor Defaults"',
-      'name="Monitoring Criteria"',
+      'name="Criteria"',
       'name="Monitoring Interval"',
       'name="Labels"',
       'title="Custom Field Defaults"',
@@ -511,16 +522,8 @@ describe("the template's page", () => {
 
   it("edits each part on its own card, with the buttons the page names", () => {
     const edits: Array<[string, string, string]> = [
-      [
-        'name="Monitor Defaults"',
-        'name="Monitoring Criteria"',
-        "Edit Monitor Defaults",
-      ],
-      [
-        'name="Monitoring Criteria"',
-        'name="Monitoring Interval"',
-        "Edit Criteria",
-      ],
+      ['name="Monitor Defaults"', 'name="Criteria"', "Edit Monitor Defaults"],
+      ['name="Criteria"', 'name="Monitoring Interval"', "Edit Criteria"],
       ['name="Monitoring Interval"', 'name="Labels"', "Edit Interval"],
     ];
 
@@ -567,13 +570,78 @@ describe("the template's page", () => {
       expect(page).toContain(`**${title}**`);
     }
 
-    // Unlinking leaves the monitor's settings as they are.
-    expect(view).toContain(
-      "keeps its settings but no longer gets updates from this template",
-    );
+    // Unlinking is its own section now, with its two choices (#11266).
     expect(page).toContain(
-      "**Unlink from Template** disconnects a monitor; it keeps its settings.",
+      "To disconnect a monitor, see [Unlink monitors from a template](#unlink-monitors-from-a-template).",
     );
+  });
+
+  /*
+   * #11260, #11266: a template's monitors move to another template, or are
+   * unlinked with a choice of what they keep, and its Delete asks the same
+   * - each named on the page as the Dashboard draws it.
+   */
+  const BULK_ACTIONS_FILE: string =
+    "App/FeatureSet/Dashboard/src/Components/Monitor/TemplateChange/useMonitorTemplateBulkActions.tsx";
+
+  it("moves monitors to another template from Linked Monitors or the Monitors list, as the bulk actions are titled", () => {
+    const bulkActions: string = readRepoFile(BULK_ACTIONS_FILE);
+    const move: string = section(page, "## Move monitors to another template");
+
+    for (const title of [
+      "Move to Another Template",
+      "Link to Template",
+      "Unlink from Template",
+    ]) {
+      expect({ title, inSource: bulkActions.includes(`"${title}"`) }).toEqual({
+        title,
+        inSource: true,
+      });
+    }
+
+    expect(move).toContain("**Move to Another Template**");
+    expect(move).toContain("**Link to Template**");
+    expect(move).toContain(`**${APPLY_SETTINGS_TITLE}**`);
+    expect(move).toContain(
+      `up to ${MAX_MONITORS_PER_TEMPLATE_CHANGE.toLocaleString("en-US")} monitors at a time`,
+    );
+    expect(move).toContain("never makes it again");
+  });
+
+  it("offers the unlink's two choices, as the dialog words them", () => {
+    const unlink: string = section(page, "## Unlink monitors from a template");
+
+    for (const choice of [
+      UnlinkChoice.KeepSettings,
+      UnlinkChoice.ClearCriteria,
+    ]) {
+      expect(unlink).toContain(`**${UNLINK_CHOICE_TITLES[choice].other}**`);
+    }
+
+    // What each choice says it does, the page says too.
+    expect(
+      UNLINK_CHOICE_DESCRIPTIONS[UnlinkChoice.KeepSettings].other,
+    ).toContain("keep checking and alerting with the criteria they have now");
+    expect(unlink).toContain(
+      "keep checking and alerting with the criteria they have now",
+    );
+    expect(
+      UNLINK_CHOICE_DESCRIPTIONS[UnlinkChoice.ClearCriteria].other,
+    ).toContain("raise no incidents or alerts and set no status");
+    expect(unlink).toContain("raise no incidents or alerts and set no status");
+  });
+
+  it("says what a template's delete does to its monitors, with the delete's two choices", () => {
+    const remove: string = section(page, "## Delete a template");
+
+    for (const choice of [
+      DeleteChoice.KeepSettings,
+      DeleteChoice.ClearCriteria,
+    ]) {
+      expect(remove).toContain(`**${DELETE_CHOICE_TITLES[choice]}**`);
+    }
+
+    expect(view).toContain("<MonitorTemplateDeleteChoice");
   });
 });
 
@@ -655,14 +723,15 @@ describe("what each sync copies", () => {
   );
 
   it("names how many monitors a button reaches as the button does", () => {
-    const count: number = 3;
-
-    expect(view).toContain(
-      '`Sync Criteria to ${linkedMonitorCount} Linked Monitor${linkedMonitorCount === 1 ? "" : "s"}`',
-    );
-    expect(page).toContain(
-      `**Sync Criteria to ${count} Linked Monitor${count === 1 ? "" : "s"}**`,
-    );
+    // The button's title is its count put through the words' plural template.
+    expect(view).toContain("SYNC_TO_LINKED_MONITORS_TITLES.criteria,");
+    expect(
+      dashboardTranslator("en").translatePlural(
+        SYNC_TO_LINKED_MONITORS_TITLES.criteria,
+        3,
+      ),
+    ).toBe("Sync Criteria to 3 Linked Monitors");
+    expect(page).toContain("**Sync Criteria to 3 Linked Monitors**");
   });
 
   it("greys every sync button out while nothing is linked", () => {
@@ -704,7 +773,7 @@ describe("what each sync copies", () => {
     const single: string = sourceBetween(
       view,
       "const onSingleSyncSubmit",
-      "useEffect(",
+      "const onLinkSubmit",
     );
     const defaults: Array<string> = serviceFieldList("DEFAULT_SYNCABLE_FIELDS");
     const sentence: string = paragraphStarting(page, "To sync one monitor,");
@@ -740,11 +809,13 @@ describe("what each sync copies", () => {
       subject: "criteria",
       syncedMonitors: 2,
       totalLinkedMonitors: 3,
+      translator: dashboardTranslator("en"),
     });
     const whole: SyncResultSummary = buildSyncResultSummary({
       subject: "criteria",
       syncedMonitors: 3,
       totalLinkedMonitors: 3,
+      translator: dashboardTranslator("en"),
     });
 
     expect(partial.title).toBe("Partially synced");
@@ -761,7 +832,7 @@ describe("what each sync copies", () => {
   it("lists the protected fields on the criteria card and in the two syncs that copy steps", () => {
     const criteriaCard: string = sourceBetween(
       view,
-      'name="Monitoring Criteria"',
+      'name="Criteria"',
       'name="Monitoring Interval"',
     );
 
@@ -788,7 +859,7 @@ describe("what each sync copies", () => {
       sourceBetween(view, 'title="Sync Monitor from Template"', "onClose="),
     ).toContain("protectedFields");
     expect(section(page, "### Save")).toContain(
-      "The **Monitoring Criteria** card, and the confirmation of both syncs below, list the protected fields.",
+      "The **Criteria** card, and the confirmation of both syncs below, list the protected fields.",
     );
     expect(section(page, "### Sync")).toContain(
       "Use **Sync Criteria to Linked Monitors**, or **Sync from Template** on an individual linked monitor.",

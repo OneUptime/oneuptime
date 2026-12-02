@@ -31,7 +31,7 @@ Schlägt eine Prüfung fehl, verfolgt die Sonde außerdem die Route zum Host, sc
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Monitore erstellen darf**: Project Owner, Project Admin, Project Member, Monitor Admin oder Monitor Member oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
+- **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
 - **Eine Sonde, die den Port erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor dem Dienst, erlauben Sie den [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses), sich mit dem Port zu verbinden. Ein Dienst in einem privaten Netzwerk, etwa eine Datenbank, braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk.
 
 ## Einen Port-Monitor erstellen
@@ -41,21 +41,21 @@ Schlägt eine Prüfung fehl, verfolgt die Sonde außerdem die Route zum Host, sc
 
 Gehen Sie zu **Monitore** und klicken Sie auf **Monitor erstellen**. Wählen Sie unter **Monitortyp** den Typ **Port**.
 
-### Ihn benennen
-
-Geben Sie einen **Name** ein, etwa `Orders database`, und klicken Sie dann auf **Weiter**.
-
 ### Den Host und den Port eingeben
 
 Geben Sie unter **Hostname oder IP-Adresse** den Host ein, auf dem der Port liegt, etwa `db.example.com` oder `10.0.0.12`. Geben Sie unter **Port** die Portnummer ein, etwa `5432`.
 
+### Ihn benennen
+
+Der **Name** wird aus Ihrer Eingabe gefüllt, etwa mit `db.example.com:5432`. Behalten Sie ihn oder geben Sie einen eigenen ein, etwa `Orders database`, und klicken Sie dann auf **Weiter**.
+
 ### Ihn testen
 
-Klicken Sie auf **Monitor testen**, wählen Sie unter **Sonde auswählen** eine Sonde und klicken Sie auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, ob sich die Verbindung geöffnet hat und wie lange jeder Teil gedauert hat.
+Klicken Sie auf **Monitor testen**: Der Test beginnt auf einer Sonde, die den Monitor prüft. Wählen Sie bei Bedarf unter **Sonde auswählen** eine andere und klicken Sie dann auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, ob sich die Verbindung geöffnet hat und wie lange jeder Teil gedauert hat. Es sagt auch, welches Kriterium die Antwort erfüllt und was folgen würde: der Status, der Vorfall oder die Warnung und wer benachrichtigt wird.
 
 ### Die Kriterien prüfen
 
-**Monitor-Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn der Port keine Verbindung annimmt, online, wenn er eine annimmt. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
+**Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn der Port keine Verbindung annimmt, online, wenn er eine annimmt. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
 
 ### Sonden wählen und erstellen
 
@@ -108,11 +108,11 @@ Kriterien entscheiden, wann der Port als online, beeinträchtigt oder offline gi
 
 | Filter | Bedingungen | Was er prüft |
 | --- | --- | --- |
-| **Is Online** | **Wahr**, **Falsch** | Ob der Port eine Verbindung angenommen hat. |
+| **Ist online** | **Wahr**, **Falsch** | Ob der Port eine Verbindung angenommen hat. |
 | **Gesamte Verbindungszeit (DNS + TCP) (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Die gesamte Verbindungszeit, einschließlich des DNS-Nachschlagens bei einem Hostnamen. |
-| **Port DNS Lookup Time (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Das DNS-Nachschlagen vor dem ersten TCP-Versuch. Es hat keinen Wert, wenn das Ziel eine IP-Adresse ist. |
-| **Port TCP Connect Time (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Vom ersten TCP-Versuch bis zur Annahme der Verbindung, einschließlich des Wechsels zwischen IPv6 und IPv4. |
-| **Is Request Timeout** | **Wahr**, **Falsch** | Ob das DNS-Nachschlagen oder die TCP-Verbindung bei jedem Versuch das Zeitlimit überschritten hat. |
+| **DNS-Abfragezeit des Ports (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Das DNS-Nachschlagen vor dem ersten TCP-Versuch. Es hat keinen Wert, wenn das Ziel eine IP-Adresse ist. |
+| **TCP-Verbindungszeit des Ports (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Vom ersten TCP-Versuch bis zur Annahme der Verbindung, einschließlich des Wechsels zwischen IPv6 und IPv4. |
+| **Zeitüberschreitung der Anfrage** | **Wahr**, **Falsch** | Ob das DNS-Nachschlagen oder die TCP-Verbindung bei jedem Versuch das Zeitlimit überschritten hat. |
 
 Ein Kriterium zur DNS-Nachschlagezeit hat nichts auszuwerten, wenn das Ziel eine IP-Adresse ist. Für Kriterien, die mit Hostnamen und IP-Adressen gleichermaßen funktionieren müssen, verwenden Sie die Gesamt- oder die TCP-Verbindungszeit.
 
@@ -122,24 +122,26 @@ Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutre
 
 Ein neuer Port-Monitor beginnt mit zwei Kriterien:
 
-- **Offline** — der Port nimmt auch nach allen Wiederholungen keine Verbindung an. Der Monitor wird als **Offline** markiert und ein Vorfall namens „_monitor name_ is offline“ wird erstellt. Der Vorfall löst sich von selbst auf, wenn der Port wieder Verbindungen annimmt.
+- **Offline** — der Port nimmt auch nach allen Wiederholungen keine Verbindung an. Der Monitor wird als **Offline** markiert und ein Vorfall namens „_Monitorname_ ist offline“ wird erstellt. Der Vorfall löst sich von selbst auf, wenn der Port wieder Verbindungen annimmt.
 - **Online** — der Port nimmt eine Verbindung an. Der Monitor wird als **Betriebsbereit** markiert.
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet, was passiert. Trifft keines zu, zeigt der Monitor seinen Standardstatus: **Betriebsbereit**, sofern Sie unter **Weitere Felder** unterhalb der Kriterien keinen anderen wählen.
 
 ### Über einen Zeitraum auswerten
 
-**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter einem Filter, angeboten für **Is Online**, **Gesamte Verbindungszeit (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** und **Is Request Timeout**. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu beurteilen: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten (in Minuten)** ein Fenster von 2 bis 60 Minuten.
+**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter einem Filter, angeboten für **Ist online**, **Gesamte Verbindungszeit (DNS + TCP) (in ms)**, **DNS-Abfragezeit des Ports (in ms)**, **TCP-Verbindungszeit des Ports (in ms)** und **Zeitüberschreitung der Anfrage**. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu beurteilen: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten** ein Fenster von 2 Minuten bis 24 Stunden.
 
 | Aggregation | Trifft zu, wenn |
 | --- | --- |
-| **Durchschnitt**, **Summe**, **Maximum Value**, **Minimum Value** | Dieser Wert über das Fenster die Bedingung erfüllt. Nur für numerische Filter. |
-| **All Values** | Jede Prüfung im Fenster die Bedingung erfüllt. |
-| **Any Value** | Mindestens eine Prüfung im Fenster die Bedingung erfüllt. |
+| **Durchschnitt**, **Summe**, **Maximalwert**, **Minimalwert**, **Perzentil** | Dieser Wert über das Fenster die Bedingung erfüllt, etwa die p95-Antwortzeit. Nur für numerische Filter. |
+| **Alle Werte** | Jede Prüfung im Fenster die Bedingung erfüllt. |
+| **Beliebiger Wert** | Mindestens eine Prüfung im Fenster die Bedingung erfüllt. |
+| **Anzahl**, **Prozentsatz**, **Statuswechsel** | Wie viele Prüfungen die Bedingung erfüllt haben, ihr Anteil oder wie oft sie zwischen Erfüllen und Nichterfüllen gewechselt haben, wird mit der darunter eingestellten Zahl verglichen. |
+| **Vorherige Prüfung** | Diese Prüfung, verglichen mit der vorherigen Prüfung der Sonde, wie unter **Änderung gegenüber der vorherigen Prüfung** eingestellt: etwa eine Antwortzeit, die mehr als 50 % darüber liegt. Ein Filter, der wahr oder falsch ist, trifft bei der Prüfung zu, die die Bedingung zu erfüllen begann. |
 
-**All Values** trifft erst zu, wenn das Fenster wirklich mit Daten gefüllt ist. Ein gerade erstellter Monitor oder einer, dessen Prüfungen nicht mehr aufgezeichnet wurden, hat nicht genug Verlauf, um etwas über die letzten N Minuten zu sagen, daher wartet das Kriterium, statt auf dem einen vorhandenen Messwert anzuschlagen. **Any Value** ist die Einstellung für „sag mir sofort, wenn eine einzige Prüfung den Grenzwert verletzt“ und schlägt weiterhin sofort an.
+Die Option **Alle Werte** trifft erst zu, wenn das Fenster wirklich mit Daten gefüllt ist. Ein gerade erstellter Monitor oder einer, dessen Prüfungen nicht mehr aufgezeichnet wurden, hat nicht genug Verlauf, um etwas über die letzten N Minuten zu sagen, daher wartet das Kriterium, statt auf dem einen vorhandenen Messwert anzuschlagen. **Beliebiger Wert** ist die Einstellung für „sag mir sofort, wenn eine einzige Prüfung den Grenzwert verletzt“ und schlägt weiterhin sofort an.
 
-**Is Request Timeout** ist keine Zahl, die OneUptime aufzeichnet. OneUptime zeichnet deshalb auf, ob der Filter bei jeder Prüfung zutraf, und beurteilt das Fenster anhand dieser Aufzeichnung mit **All Values** oder **Any Value**.
+**Zeitüberschreitung der Anfrage** ist keine Zahl, die OneUptime aufzeichnet. OneUptime zeichnet deshalb auf, ob der Filter bei jeder Prüfung zutraf, und beurteilt das Fenster anhand dieser Aufzeichnung mit **Alle Werte** oder **Beliebiger Wert**. Oder OneUptime zählt sie mit **Anzahl**, **Prozentsatz** oder **Statuswechsel**. Mit **Vorherige Prüfung** trifft der Filter bei der Prüfung zu, bei der er zu passen begann.
 
 Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere Prüfungen enthält: Ein Monitor, der alle 5 Minuten geprüft wird, hat in jedem 5-Minuten-Fenster nur eine einzige Prüfung.
 
@@ -155,11 +157,11 @@ Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere
 
 | Ziel | Filter | Bedingung | Wert |
 | --- | --- | --- | --- |
-| Offline, wenn der Port geschlossen ist | **Is Online** | **Falsch** | — |
+| Offline, wenn der Port geschlossen ist | **Ist online** | **Falsch** | — |
 | Warnen, wenn der Verbindungsaufbau langsam ist | **Gesamte Verbindungszeit (DNS + TCP) (in ms)** | **Größer als** | `500` |
 | Den Dienst als beeinträchtigt markieren, wenn er langsam verbindet | **Gesamte Verbindungszeit (DNS + TCP) (in ms)** | **Größer als** | `200` |
-| Warnen, wenn DNS langsam ist | **Port DNS Lookup Time (in ms)** | **Größer als** | `100` |
-| Warnen, wenn der TCP-Handshake langsam ist | **Port TCP Connect Time (in ms)** | **Größer als** | `250` |
+| Warnen, wenn DNS langsam ist | **DNS-Abfragezeit des Ports (in ms)** | **Größer als** | `100` |
+| Warnen, wenn der TCP-Handshake langsam ist | **TCP-Verbindungszeit des Ports (in ms)** | **Größer als** | `250` |
 
 ## Fehlerbehebung
 
@@ -168,7 +170,7 @@ Die Sonde konnte keine Verbindung öffnen: Eine Firewall verwirft sie, der Diens
 :::
 
 :::details Die DNS-Nachschlagezeit ist immer leer
-Das Ziel ist eine IP-Adresse, also gibt es nichts nachzuschlagen. Verwenden Sie stattdessen **Gesamte Verbindungszeit (DNS + TCP) (in ms)** oder **Port TCP Connect Time (in ms)**.
+Das Ziel ist eine IP-Adresse, also gibt es nichts nachzuschlagen. Verwenden Sie stattdessen **Gesamte Verbindungszeit (DNS + TCP) (in ms)** oder **TCP-Verbindungszeit des Ports (in ms)**.
 :::
 
 :::details Ich muss einen UDP-Dienst prüfen
@@ -181,5 +183,5 @@ Port-Monitore öffnen nur TCP-Verbindungen. Verwenden Sie für einen DNS-Server 
 - [Ping-Überwachung](/docs/monitor/ping-monitor): Prüfen, ob der Host selbst erreichbar ist.
 - [SSL-Zertifikat-Überwachung](/docs/monitor/ssl-certificate-monitor): Das Zertifikat auf einem TLS-Port prüfen.
 - [Datenbank-Integritätsüberwachung](/docs/monitor/database-health-monitor): Über einen offenen Port hinausgehen und die Integrität einer Datenbank beobachten.
-- [Benutzerdefinierte Probes](/docs/probe/custom-probe): Ports in Ihrem eigenen Netzwerk prüfen.
+- [Benutzerdefinierte Sonden](/docs/probe/custom-probe): Ports in Ihrem eigenen Netzwerk prüfen.
 :::

@@ -108,7 +108,7 @@ copy(JSON.stringify(OneUptimeReplay.getDiagnostics(), null, 2));
 copy(JSON.stringify(window.__ONEUPTIME_SESSION_REPLAY_DEBUG__.records, null, 2));
 ```
 
-把其中任一個貼到你的支援票證中 — 或貼到應用程式 **健康狀況** 頁面上的 **Ask the browser** 中，它會說明其中的每個代碼。通常只要這樣就足夠了。
+把其中任一個貼到你的支援票證中 — 或貼到應用程式 **健康狀況** 頁面上的 **詢問瀏覽器** 中，它會說明其中的每個代碼。通常只要這樣就足夠了。
 
 ## 何時靜默是正常的：錯誤觸發的策略
 
@@ -185,7 +185,7 @@ OneUptimeReplay.captureSession("installation test");
 | `disabled-by-default` | 此部署上設定了 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 。請將其設為 `true` — 如果是自行託管，請先設定 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` ，因為重播是你最重的資料表。 |
 | `ingest-disabled` | 此部署上設定了 `SESSION_REPLAY_INGEST_ENABLED=false` 。 |
 | `policy-unavailable` | 伺服器無法決定策略 — 通常是 Redis 或 Postgres 的問題。這是刻意的失敗即關閉。請檢查 OneUptime 應用程式的日誌。 |
-| `not-reported` | 伺服器比這個欄位舊。請改用儀表板中 **重播政策** 頁面上的 **Test your installation** 面板。 |
+| `not-reported` | 伺服器比這個欄位舊。請改用儀表板中 **重播政策** 頁面上的 **測試你的安裝** 面板。 |
 
 ### 成品
 
@@ -252,6 +252,9 @@ OneUptimeReplay.captureSession("installation test");
 | `session-ended-idle` | 頁面上 30 分鐘內沒有發生任何事情，因此工作階段結束 — 結束時間記為最後一次活動的時間，而不是錄製器察覺的時間（ `idleForMs` 說明已過了多久）。在使用者回來之前，不會再上傳任何內容，傳往你自己來源的請求也不會帶有工作階段 ID；沒人看著的開啟中分頁不會每半小時就開始一個新的工作階段。 |
 | `recording-paused-idle` | 5 分鐘內沒有人按鍵、點擊、移動滑鼠、捲動或觸碰頁面，因此錄製已暫停（ `idleForMs` 說明已過了多久）。在下一次輸入恢復同一個工作階段之前，不會擷取或上傳任何內容，傳往你自己來源的請求也不會帶有工作階段 ID — 請參閱 [閒置時間](/docs/telemetry/session-replay#閒置時間) 。對於任何無人操作的分頁，這都是正常的。 |
 | `recording-resumed` | 錄製暫停期間使用者回來了，因此錄製在同一個工作階段中以新的快照恢復（ `pausedForMs` 說明暫停了多久）。播放器會略過中間的那一段。 |
+| `recording-paused-page` | 頁面透過 `OneUptimeReplay.pause()` 暫停了錄製。在頁面呼叫 `OneUptimeReplay.resume()` 之前，不會擷取任何內容；訪客的操作會讓工作階段保持開啟，但不會恢復錄製。如果這個頁面應該被錄製，請找到它呼叫 `OneUptimeReplay.pause()` 的位置。 |
+| `recording-resumed-page` | 頁面透過 `OneUptimeReplay.resume()` 恢復了錄製。錄製在同一工作階段中以新快照繼續；如果該工作階段在暫停期間已結束，則在新的工作階段中繼續。 |
+| `recording-paused-page-rule` | 此應用程式的重播政策不錄製這個頁面（ **重播政策** 頁面上的 **只錄製這些頁面** 或 **永不錄製這些頁面** ），因此已暫停錄製，頁面內容和網址都不會被錄製。錄製會在政策錄製的下一個頁面上於同一個工作階段中繼續。如果這個頁面應該被錄製，請檢查這兩個清單。 |
 | `session-rotated` | 開始了一個新的工作階段（使用者在閒置 30 分鐘後回來、工作階段達到 4 小時、 `identify()` 指定了與工作階段所屬使用者不同的使用者 — `rotationReason: "identity-change"` — 或同一位訪客的另一個分頁先開始了新的工作階段 — `rotationReason: "adopted"` ）。錄製以新的 ID 繼續， `onSessionChange` 監聽器會收到通知，此後傳往你自己來源的請求會帶有新的 ID。 |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` 不是陣列，因此佇列中的所有命令都被忽略。它必須是由 `[command, ...arguments]` 項目組成的陣列。 |
 | `command-queue-unknown-command` | 無法辨識佇列中某個命令的名稱 — 請對照 [JavaScript API](/docs/telemetry/session-replay#javascript-api) 檢查拼字。 |
@@ -284,6 +287,18 @@ OneUptimeReplay.captureSession("installation test");
 | `api-revoke-consent` | 呼叫了 `revokeConsent()` 。緩衝區中的所有內容都被捨棄，上傳已停止；錄製器只在記憶體中繼續執行，因此之後呼叫 `grantConsent()` 會以一個新的工作階段繼續。 |
 | `api-stop` | 呼叫了 `stop()` 。最後一個區塊已上傳，工作階段已封口；在頁面的剩餘生命週期內不會再錄製任何內容。 |
 | `api-no-recorder` | 上面某個呼叫在沒有作用中錄製器的情況下執行了 — 通常是因為它在錄製器成品載入之前就執行了。請改為把 `[command, ...arguments]` 項目放入 `window.OneUptimeReplayQueue` ，它們會在成品抵達後立即套用。 |
+
+### 產品分析事件
+
+這些來自錄製器在錄製之外為 [產品分析](/docs/rum/product-analytics#傳送事件和指標) 傳送的事件。
+
+| 代碼 | 意義 |
+| --- | --- |
+| `analytics-started` | 應用程式開啟了產品分析事件，因此錄製器會傳送每個工作階段的開始、其頁面瀏覽以及你對 `track()` 和 `metric()` 的呼叫。 `userPropertyKeys` 說明它保留多少個使用者屬性。 |
+| `analytics-stopped` | 伺服器不接受此頁面的事件，因此不會再從它傳送任何事件。 `status` 為 204 表示應用程式關閉了事件或工作階段重播，403 表示頁面的來源不被允許，400 表示此錄製器傳送了伺服器無法讀取的批次； `reason` 說明是哪一種。 |
+| `metric-analytics-off` | 在應用程式關閉了產品分析事件時呼叫了 `metric()` 。沒有傳送任何內容：請在 **分析設定** 中開啟它們。 |
+| `metric-name-refused` | `metric()` 收到了一個無法傳送的名稱。名稱以字母開頭，只包含字母、數字、 `_` 、 `.` 、 `-` 和 `/` ，最多 100 個字元，而且不以 `oneuptime.` 開頭。 |
+| `metric-value-refused` | `metric()` 收到了一個不是有限數字的值。沒有傳送任何內容。 |
 
 ## Network 分頁中完全沒有請求
 
@@ -358,7 +373,7 @@ OpenTelemetry 瀏覽器 SDK 的 OTLP/HTTP 匯出工具傳送 `application/json` 
 
 ## 播放器顯示 Buffering，或某個片段載入失敗
 
-播放器會在播放位置接近時，按 15 秒一段取得錄製內容。 _Buffering_ 表示下一段還沒有抵達；八秒後它會提供 **重試** 。最終失敗的片段會顯示一個帶有 **重試** 與 **Copy diagnostic** 的錯誤 — 後者包含工作階段 ID、分頁、片段與世代，這正是支援團隊需要的資訊。錄製內容已到期的工作階段會在舞台的位置顯示一段說明，而 Logs、Traces 與 Errors 分頁仍會根據你的遙測資料運作。
+播放器會在播放位置接近時，按 15 秒一段取得錄製內容。 _Buffering_ 表示下一段還沒有抵達；八秒後它會提供 **重試** 。最終失敗的片段會顯示一個帶有 **重試** 與 **複製診斷資訊** 的錯誤 — 後者包含工作階段 ID、分頁、片段與世代，這正是支援團隊需要的資訊。錄製內容已到期的工作階段會在舞台的位置顯示一段說明，而 Logs、Traces 與 Errors 分頁仍會根據你的遙測資料運作。
 
 ## 重播中缺少圖片、圖示或樣式
 
@@ -373,7 +388,7 @@ OpenTelemetry 瀏覽器 SDK 的 OTLP/HTTP 匯出工具傳送 `application/json` 
 
 ### 先檢查這些
 
-1. **閱讀播放器下方的錄製說明。** 當圖片或樣式表無法在你的瀏覽器中載入時，第一則說明會指出這一點 — 例如 _2 images didn't load in this replay_ — 並列出它們來自哪些網站。它涵蓋自你開啟工作階段以來播放器播放過的每個分頁。 **工作階段詳細資料** （ `I` ）→ **Fidelity** → **Missing assets** 會列出每個位址，最多列出前 200 個。網頁字型、CSS 背景圖片以及你的頁面在瀏覽器中建立的圖片（ `blob:` 位址）不在該清單中；請在 DevTools 中尋找它們（見下文）。
+1. **閱讀播放器下方的錄製說明。** 當圖片或樣式表無法在你的瀏覽器中載入時，第一則說明會指出這一點 — 例如 _2 images didn't load in this replay_ — 並列出它們來自哪些網站。它涵蓋自你開啟工作階段以來播放器播放過的每個分頁。 **工作階段詳細資料** （ `I` ）→ **保真度** → **缺少的資源** 會列出每個位址，最多列出前 200 個。網頁字型、CSS 背景圖片以及你的頁面在瀏覽器中建立的圖片（ `blob:` 位址）不在該清單中；請在 DevTools 中尋找它們（見下文）。
 2. **檢查遮罩模式。** 在 _Mask all text_ 下錄製的工作階段依設計既不載入圖片也不載入網頁字型（頁面以 `data:` URL 形式持有的圖片是錄製的一部分，仍會顯示），其錄製說明會寫著 _Images and web fonts are not loaded_ 。遮罩模式未被回報、或不是儀表板能辨識之模式的工作階段也是如此。兩種情況下樣式表仍會載入。 **工作階段詳細資料** → **隱私** 會顯示工作階段回報的模式，也就是其最近一次頁面載入的模式。
 3. **檢查使用者那裡是否也失敗了。** 在那個時刻開啟事件面板的 **錯誤** 分頁：如果同一個檔案有一行 _Resource failed to load_ ，表示它在使用者的螢幕上也是壞的，重播只是忠實地呈現了這一點。
 
@@ -402,11 +417,11 @@ OpenTelemetry 瀏覽器 SDK 的 OTLP/HTTP 匯出工具傳送 `application/json` 
 
 在 OneUptime 開始於播放期間載入這些檔案之前錄製的入口網站工作階段，也就是每次重播都顯示離線橫條的那些，現在也會以隱藏橫條的方式播放，只要它們引用的樣式表仍在提供：錄製本身不需要任何變更。
 
-## RUM 應用程式顯示「已中斷」
+## RUM 應用程式顯示「近期無流量」
 
-應用程式頁面上的狀態標籤與 **上次出現** 回報的是該應用程式最近一次收到遙測資料的時間。工作階段重播也算在內：取得策略的錄製器與被接受的區塊都會更新它們，因此只用重播程式碼片段檢測的應用程式會保持「已連線」。在較早的版本中，只有來自 OpenTelemetry 的 RUM 遙測會更新它們，所以只有重播的應用程式會顯示「已中斷」，上次出現是好幾天前，而它的錄製器其實運作得很好。
+應用程式頁面上的狀態標籤與 **上次出現** 回報的是該應用程式最近一次收到遙測資料的時間。工作階段重播也算在內：取得策略的錄製器與被接受的區塊都會更新它們，因此只用重播程式碼片段檢測的應用程式在有人使用網站時會顯示 **正在接收資料** 。在較早的版本中，只有來自 OpenTelemetry 的 RUM 遙測會更新它們，所以只有重播的應用程式看起來像是閒置的，上次出現是好幾天前，而它的錄製器其實運作得很好。
 
-因此，「已連線」表示 *某些東西* 正在回報 — 而不是所有東西都在回報。頁面檢視次數、錯誤率、p95 持續時間與用戶端來自 OpenTelemetry 瀏覽器 SDK，它需要另外安裝；當這些數值為零而錄製仍在抵達時，應用程式的概觀頁面會直接說明這一點。
+因此， **正在接收資料** 表示 *某些東西* 正在回報 — 而不是所有東西都在回報。頁面檢視次數、錯誤率、p95 持續時間與用戶端來自 OpenTelemetry 瀏覽器 SDK，它需要另外安裝；當這些數值為零而錄製仍在抵達時，應用程式的概觀頁面會直接說明這一點。
 
 ## RUM 遙測是獨立的
 
@@ -467,8 +482,8 @@ OpenTelemetry 瀏覽器 SDK 的 OTLP/HTTP 匯出工具傳送 `application/json` 
 
 - `OneUptimeReplay.getDiagnostics()` 的輸出。
 - `session-replay/v1/config` 請求的狀態。
-- 應用程式的 **健康狀況** 頁面，以及 **重播政策** 上的 **Test your installation** 面板顯示的內容。它們從伺服器端回答，也就是瀏覽器看不到的那一半。
-- 對於遺失的圖片、圖示或樣式：一個未能載入之檔案的位址（ **Missing assets** 會列出它們），以及瀏覽器主控台為它輸出的那一行。
+- 應用程式的 **健康狀況** 頁面，以及 **重播政策** 上的 **測試你的安裝** 面板顯示的內容。它們從伺服器端回答，也就是瀏覽器看不到的那一半。
+- 對於遺失的圖片、圖示或樣式：一個未能載入之檔案的位址（ **缺少的資源** 會列出它們），以及瀏覽器主控台為它輸出的那一行。
 
 然後聯絡 support@oneuptime.com，或在 [GitHub](https://github.com/OneUptime/oneuptime) 上提出 issue。
 

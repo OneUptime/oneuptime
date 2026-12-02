@@ -1,4 +1,5 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import OnCallPageTiming from "../OnCall/OnCallPageTiming";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertStateTimeline from "../../../Models/DatabaseModels/AlertStateTimeline";
 import Label from "../../../Models/DatabaseModels/Label";
@@ -31,18 +32,27 @@ import NetworkDeviceOwnerUserService, {
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataToProcess from "./DataToProcess";
-import MonitorResourceContextUtil from "./MonitorResourceContext";
+import MonitorResourceContextUtil, {
+  MonitorRecordResources,
+} from "./MonitorResourceContext";
 import MonitorTemplateUtil from "./MonitorTemplateUtil";
-import SeriesContextEnricher from "./SeriesContextEnricher";
+import MonitorRecordEvidence from "./MonitorRecordEvidence";
+import MonitorStoredCheck from "./MonitorStoredCheck";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
+import MonitorEvaluationDetailsCapture, {
+  GetEvaluationDetails,
+} from "./MonitorEvaluationDetailsCapture";
+import MonitorRecordText, {
+  MonitorRecordTextResult,
+} from "./MonitorRecordText";
 import OpenStackAlertContext, {
   OpenStackSeriesDescription,
 } from "../OpenStack/OpenStackAlertContext";
 import OpenStackScopedRules, {
   OpenStackScopedRulesMatch,
 } from "../OpenStack/OpenStackScopedRules";
-import SeriesResourceLinker, {
-  SeriesResolvedResourceIds,
-} from "./SeriesResourceLinker";
+import SeriesResourceLinker from "./SeriesResourceLinker";
+import SeriesResourceLabels from "./SeriesResourceLabels";
 import MonitorDependencySuppression, {
   DependencySuppressionResult,
 } from "./MonitorDependencySuppression";
@@ -53,10 +63,20 @@ import DataAlertCause, {
 } from "../DataObservability/DataAlertCause";
 import { JSONObject } from "../../../Types/JSON";
 import OneUptimeDate from "../../../Types/Date";
+import EvaluationEventText from "./EvaluationEventText";
+import EvaluationEventSeries from "./EvaluationEventSeries";
+import { translatableSentence } from "../../../Types/Monitor/EvaluationSentence";
+import SeriesLabelDisplay from "../../../Types/Monitor/SeriesContext/SeriesLabelDisplay";
 import MonitorEvaluationSummary from "../../../Types/Monitor/MonitorEvaluationSummary";
 import MonitorSummarySnapshot from "../../../Types/Monitor/MonitorSummarySnapshot";
 import MonitorSummarySnapshotUtil from "../../../Utils/Monitor/MonitorSummarySnapshotUtil";
 import { PerSeriesCriteriaMatch } from "../../../Types/Probe/ProbeApiIngestResponse";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Notification/CreatedNotificationHold";
+import CreateBy from "../../Types/Database/CreateBy";
+import MonitorOpenRecords from "./MonitorOpenRecords";
+import { EventLoopBudget } from "../EventLoop";
 
 export default class MonitorAlert {
   @CaptureSpan()
@@ -102,6 +122,20 @@ export default class MonitorAlert {
      * "the criteria that raised it".
      */
     criteriaInstancesById?: Dictionary<MonitorCriteriaInstance> | undefined;
+    /*
+     * Whether the monitor keeps response content on its records
+     * (Monitor.keepResponseContent): the state timeline's copy of a check
+     * that resolves one keeps no body and no headers when it does not.
+     * Kept when absent.
+     */
+    keepResponseContent?: boolean | undefined;
+    // The step the check ran: the state timeline's copy names its destination.
+    monitorStep?: MonitorStep | undefined;
+    /*
+     * Called before each write: throws, and so stops the evaluation, once
+     * its monitor's lock is lost (MonitorEvaluationLock, #10108).
+     */
+    keepEvaluationLock?: (() => Promise<void>) | undefined;
   }): Promise<Array<Alert>> {
     /*
      * check active alerts and if there are open alerts, do not create another
@@ -174,17 +208,27 @@ export default class MonitorAlert {
           : input.rootCause;
 
         // then resolve alert.
+        await input.keepEvaluationLock?.();
+
         await this.resolveOpenAlert({
           openAlert: openAlert,
           rootCause: rootCause,
           dataToProcess: input.dataToProcess,
+          keepResponseContent: input.keepResponseContent,
+          monitorStep: input.monitorStep,
         });
 
         input.evaluationSummary?.events.push({
           type: "alert-resolved",
-          title: `Alert resolved: ${openAlert.title || openAlert.id?.toString()}`,
-          message:
-            "Alert auto-resolved because autoresolve is enabled for this criteria.",
+          ...EvaluationEventSeries.of(openAlert.seriesFingerprint),
+          ...EvaluationEventText.from({
+            title: translatableSentence("Alert resolved: {{title}}", {
+              title: String(openAlert.title || openAlert.id?.toString()),
+            }),
+            message: translatableSentence(
+              "Alert auto-resolved because autoresolve is enabled for this criteria.",
+            ),
+          }),
           relatedAlertId: openAlert.id?.toString(),
           relatedAlertNumber: openAlert.alertNumber,
           relatedAlertNumberWithPrefix: openAlert.alertNumberWithPrefix,
@@ -215,14 +259,22 @@ export default class MonitorAlert {
    * alerts for the given payload-derived fingerprints — and only those —
    * when the criteria that created them has auto-resolve enabled. Mirrors
    * MonitorIncident.resolveSeriesIncidentsByFingerprint; never resolves by
-   * absence (a webhook describes only the keys in its payload), and
+   * absence (a webhook describes only the keys in its payload),
    * `wholeMonitor` resolves a grouped criteria's alert for the whole
-   * monitor in the same pass.
+   * monitor in the same pass, and `fingerprintsByCriteriaId` holds each
+   * criteria to its own recoveries (#10585).
    */
   @CaptureSpan()
   public static async resolveSeriesAlertsByFingerprint(input: {
     monitor: Monitor;
     fingerprints: Array<string>;
+    /*
+     * The values each criteria reads recovered, by its id: an alert
+     * resolves only when the criteria that opened it reads its value
+     * recovered. Without it, a value in `fingerprints` resolves an alert of
+     * any criteria - a Logs monitor's groups, which a log resolves.
+     */
+    fingerprintsByCriteriaId?: Dictionary<Array<string>> | undefined;
     rootCause: string;
     // What the evaluation summary says of each alert resolved here.
     resolvedMessage?: string | undefined;
@@ -235,6 +287,14 @@ export default class MonitorAlert {
     dataToProcess: DataToProcess;
     autoResolveCriteriaInstanceIdAlertIdsDictionary: Dictionary<Array<string>>;
     evaluationSummary?: MonitorEvaluationSummary | undefined;
+    /*
+     * The monitor log names each open alert a recovery was reported for
+     * but left open, because its criteria's alert has Auto Resolve Alert
+     * off (an Incoming Request monitor's recoveries, #10550). The grouping
+     * settings ask for the resolve and the switch withholds it: without
+     * this, the log said only that the request opened nothing new.
+     */
+    noteLeftOpen?: boolean | undefined;
   }): Promise<void> {
     const fingerprintSet: Set<string> = new Set<string>(
       input.fingerprints || [],
@@ -261,6 +321,7 @@ export default class MonitorAlert {
       select: {
         _id: true,
         title: true,
+        createdAt: true,
         createdCriteriaId: true,
         projectId: true,
         alertNumber: true,
@@ -284,7 +345,12 @@ export default class MonitorAlert {
       }
 
       const isRecoveredValue: boolean = Boolean(
-        fingerprint && fingerprintSet.has(fingerprint),
+        fingerprint &&
+          (input.fingerprintsByCriteriaId
+            ? (
+                input.fingerprintsByCriteriaId[createdCriteriaId] || []
+              ).includes(fingerprint)
+            : fingerprintSet.has(fingerprint)),
       );
       const isRecoveredWholeMonitor: boolean =
         !fingerprint && wholeMonitorCriteriaIds.has(createdCriteriaId);
@@ -301,6 +367,27 @@ export default class MonitorAlert {
             input.autoResolveCriteriaInstanceIdAlertIdsDictionary,
         })
       ) {
+        if (input.noteLeftOpen) {
+          input.evaluationSummary?.events.push({
+            type: "alert-skipped",
+            ...EvaluationEventSeries.of(fingerprint),
+            ...EvaluationEventText.from({
+              title: translatableSentence("Alert left open: {{title}}", {
+                title: String(openAlert.title || openAlert.id?.toString()),
+              }),
+              message: translatableSentence(
+                "A request reported this alert recovered, but Auto Resolve Alert is off in its criteria, so the alert stays open. Turn on Auto Resolve Alert, under More fields in the criteria's alert, to resolve it on recovery.",
+              ),
+            }),
+            relatedCriteriaId: createdCriteriaId,
+            relatedAlertId: openAlert.id?.toString(),
+            relatedAlertNumber: openAlert.alertNumber,
+            relatedAlertNumberWithPrefix: openAlert.alertNumberWithPrefix,
+            relatedAlertCreatedAt: openAlert.createdAt,
+            at: OneUptimeDate.getCurrentDate(),
+          });
+        }
+
         continue;
       }
 
@@ -311,16 +398,37 @@ export default class MonitorAlert {
             ? input.rootCause
             : input.wholeMonitor.rootCause,
         dataToProcess: input.dataToProcess,
+        keepResponseContent: MonitorRecordEvidence.keepsResponseContent(
+          input.monitor,
+        ),
+        monitorStep: MonitorRecordEvidence.findCheckStep({
+          monitor: input.monitor,
+          check: input.dataToProcess,
+        }),
       });
 
       input.evaluationSummary?.events.push({
         type: "alert-resolved",
-        title: `Alert resolved: ${openAlert.title || openAlert.id?.toString()}`,
-        message:
-          isRecoveredValue || !input.wholeMonitor
-            ? input.resolvedMessage ||
-              "Alert auto-resolved because the incoming payload reported this key as resolved."
-            : "Alert auto-resolved because a request with no value to group by reported recovered.",
+        ...EvaluationEventSeries.of(fingerprint),
+        ...EvaluationEventText.from({
+          title: translatableSentence("Alert resolved: {{title}}", {
+            title: String(openAlert.title || openAlert.id?.toString()),
+          }),
+          /*
+           * A caller's own message is one of its fixed sentences
+           * (LogGroupCriteriaFanOut): a template without values.
+           */
+          message:
+            isRecoveredValue || !input.wholeMonitor
+              ? input.resolvedMessage
+                ? translatableSentence(input.resolvedMessage)
+                : translatableSentence(
+                    "Alert auto-resolved because the incoming payload reported this key as resolved.",
+                  )
+              : translatableSentence(
+                  "Alert auto-resolved because a request with no value to group by reported recovered.",
+                ),
+        }),
         relatedAlertId: openAlert.id?.toString(),
         relatedAlertNumber: openAlert.alertNumber,
         relatedAlertNumberWithPrefix: openAlert.alertNumberWithPrefix,
@@ -344,6 +452,29 @@ export default class MonitorAlert {
      * monitor page shows, long after the monitor log has aged out.
      */
     monitorSummary?: MonitorSummarySnapshot | null | undefined;
+    /*
+     * The same, built the first time an alert is really created, once for
+     * every record of the evaluation (MonitorResource): used when no
+     * monitorSummary is passed.
+     */
+    getMonitorSummary?:
+      | (() => Promise<MonitorSummarySnapshot | null>)
+      | undefined;
+    /**
+     * The evaluation details of the criteria this call acts on, built
+     * the first time an alert is really created
+     * (MonitorEvaluationDetailsCapture). Stored on every alert the
+     * details describe: not on one series of a grouped metric criteria.
+     */
+    getEvaluationDetails?: GetEvaluationDetails | undefined;
+    /*
+     * What the records of this evaluation are about beyond their series -
+     * the resources the monitor's config names and those it was linked to
+     * by hand - read once for every incident and alert the evaluation opens
+     * (MonitorResource hands the same to both creators, issue #8118). Read
+     * here, once for this call, when not given.
+     */
+    recordResources?: MonitorRecordResources | undefined;
     props: {
       telemetryQuery?: TelemetryQuery | undefined;
     };
@@ -393,6 +524,11 @@ export default class MonitorAlert {
      * resolveSeriesAlertsByFingerprint). Per-key create + dedupe still run.
      */
     disableSeriesAbsenceResolution?: boolean | undefined;
+    /*
+     * Called before each write: throws, and so stops the evaluation, once
+     * its monitor's lock is lost (MonitorEvaluationLock, #10108).
+     */
+    keepEvaluationLock?: (() => Promise<void>) | undefined;
   }): Promise<void> {
     const alertLogAttributes: LogAttributes = {
       projectId: input.monitor.projectId?.toString(),
@@ -426,11 +562,19 @@ export default class MonitorAlert {
             criteriaInstance: input.criteriaInstance,
             dataToProcess: input.dataToProcess,
             evaluationSummary: input.evaluationSummary,
+            keepResponseContent: MonitorRecordEvidence.keepsResponseContent(
+              input.monitor,
+            ),
+            monitorStep: MonitorRecordEvidence.findCheckStep({
+              monitor: input.monitor,
+              check: input.dataToProcess,
+            }),
             breachingSeriesFingerprints,
             breachingSeriesFingerprintsByCriteriaId:
               input.breachingSeriesFingerprintsByCriteriaId,
             disableSeriesAbsenceResolution:
               input.disableSeriesAbsenceResolution,
+            keepEvaluationLock: input.keepEvaluationLock,
           });
 
     if (!input.criteriaInstance.data?.createAlerts) {
@@ -445,9 +589,12 @@ export default class MonitorAlert {
     if (DisableAutomaticAlertCreation) {
       input.evaluationSummary?.events.push({
         type: "alert-skipped",
-        title: "Alert creation skipped",
-        message:
-          "Automatic alert creation is disabled by environment configuration.",
+        ...EvaluationEventText.from({
+          title: translatableSentence("Alert creation skipped"),
+          message: translatableSentence(
+            "Automatic alert creation is disabled by environment configuration.",
+          ),
+        }),
         relatedCriteriaId: input.criteriaInstance.data?.id,
         at: OneUptimeDate.getCurrentDate(),
       });
@@ -479,8 +626,18 @@ export default class MonitorAlert {
 
       input.evaluationSummary?.events.push({
         type: "alert-skipped",
-        title: "Alert suppressed by monitor dependency",
-        message: `Skipped creating alerts because ${suppressionReason}. This monitor's status still updates normally; open alerts still auto-resolve.`,
+        ...EvaluationEventText.from({
+          title: translatableSentence("Alert suppressed by monitor dependency"),
+          message: translatableSentence(
+            "Skipped creating alerts because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.",
+            {
+              reason:
+                MonitorDependencySuppression.buildSuppressionReasonSentence(
+                  input.dependencySuppression!.suppressingParents,
+                ),
+            },
+          ),
+        }),
         relatedCriteriaId: input.criteriaInstance.data?.id,
         at: OneUptimeDate.getCurrentDate(),
       });
@@ -489,37 +646,21 @@ export default class MonitorAlert {
     }
 
     /*
-     * Resolve the resources this monitor's own config names — its host,
-     * cluster, fleet, telemetry services, or the resource its metric
-     * filters scope it to — once per evaluation, so every alert created
-     * below is attached to them. Series labels cannot supply this: they
-     * only exist for grouped criteria, and most monitors (every shipped
-     * Host/Docker/Podman template, all Logs/Traces/Exceptions monitors)
-     * are ungrouped. No-op, and no round-trip, for monitor types whose
-     * config names no resource.
+     * The resources this monitor's own config names — its host, cluster,
+     * fleet, telemetry services, or the resource its metric filters scope
+     * it to — and what someone linked the monitor to by hand (Monitor >
+     * Overview > Linked Resources), so every alert created below is
+     * attached to them. Series labels cannot supply this: they only exist
+     * for grouped criteria, and most monitors (every shipped Host/Docker/
+     * Podman template, all Logs/Traces/Exceptions monitors) are ungrouped.
+     * Each is read only once an alert is really being created - a monitor
+     * that stays down keeps evaluating with its alert already open - and
+     * once for every incident and alert of the evaluation
+     * (MonitorRecordResources).
      */
-    const resourceContext: SeriesResolvedResourceIds =
-      await MonitorResourceContextUtil.resolveResourceContextForMonitor({
-        monitor: input.monitor,
-      });
-
-    /*
-     * What someone linked the monitor to by hand (Monitor > Overview >
-     * Linked Resources). Read only once an alert is really being created,
-     * and at most once per evaluation: a monitor that stays down keeps
-     * evaluating with its alert already open.
-     */
-    let linkedResources: Promise<SeriesResolvedResourceIds> | null = null;
-    const getLinkedResources: () => Promise<SeriesResolvedResourceIds> =
-      (): Promise<SeriesResolvedResourceIds> => {
-        if (!linkedResources) {
-          linkedResources =
-            MonitorResourceContextUtil.resolveLinkedResourcesForMonitor({
-              monitor: input.monitor,
-            });
-        }
-        return linkedResources;
-      };
+    const recordResources: MonitorRecordResources =
+      input.recordResources ||
+      MonitorResourceContextUtil.forEvaluation({ monitor: input.monitor });
 
     /*
      * `undefined` matchesPerSeries → legacy single-alert path. A defined
@@ -543,12 +684,60 @@ export default class MonitorAlert {
      */
     let networkDeviceOwners: NetworkDeviceOwners | null = null;
 
+    /*
+     * This criteria's open alerts by their series (undefined: the whole
+     * monitor's), the first of each in the order they were read - the one a
+     * search of the list for the series met first. Read once: a grouped
+     * monitor's series were each searched for in every open alert (#10108).
+     */
+    const criteriaId: string | undefined =
+      input.criteriaInstance.data?.id?.toString() || undefined;
+    const openAlertsBySeries: Map<string | undefined, Alert> = new Map<
+      string | undefined,
+      Alert
+    >();
+
+    for (const alert of openAlerts) {
+      const seriesKey: string | undefined =
+        alert.seriesFingerprint || undefined;
+
+      if (
+        (alert.createdCriteriaId || undefined) === criteriaId &&
+        !openAlertsBySeries.has(seriesKey)
+      ) {
+        openAlertsBySeries.set(seriesKey, alert);
+      }
+    }
+
+    /*
+     * The resources of every series this pass will open an alert for, read
+     * together before it: one read per resource kind, where each series
+     * used to read its own (#10315). A series the pass skips after all
+     * costs nothing more, and one it opens that this did not foresee reads
+     * its own, as before.
+     */
+    if ((input.criteriaInstance.data?.alerts || []).length > 0) {
+      await recordResources.seriesResources.resolve(
+        await this.getLabelsOfSeriesToOpen({
+          seriesToProcess: seriesToProcess,
+          openAlertsBySeries: openAlertsBySeries,
+          suppressedSeriesFingerprints: input.suppressedSeriesFingerprints,
+          dependencySuppression: input.dependencySuppression,
+        }),
+      );
+    }
+
     for (const criteriaAlert of input.criteriaInstance.data?.alerts || []) {
       for (const seriesMatch of seriesToProcess) {
+        // Outside the catch below: a lost lock stops every series.
+        await input.keepEvaluationLock?.();
+
         try {
           const seriesFingerprint: string | undefined =
             seriesMatch?.fingerprint;
           const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
+          // Which device it is, for the words only (#9925): never its identity.
+          const seriesContext: JSONObject | undefined = seriesMatch?.context;
           const seriesRootCause: string =
             seriesMatch?.rootCause || input.rootCause;
 
@@ -570,9 +759,15 @@ export default class MonitorAlert {
 
             input.evaluationSummary?.events.push({
               type: "alert-skipped",
-              title: "Alert suppressed by scheduled maintenance",
-              message:
-                "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.",
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence(
+                  "Alert suppressed by scheduled maintenance",
+                ),
+                message: translatableSentence(
+                  "Skipped creating an alert because the resource for this series is under an active scheduled maintenance window.",
+                ),
+              }),
               relatedCriteriaId: input.criteriaInstance.data?.id,
               at: OneUptimeDate.getCurrentDate(),
             });
@@ -591,10 +786,21 @@ export default class MonitorAlert {
           ) {
             input.evaluationSummary?.events.push({
               type: "alert-skipped",
-              title: "Alert suppressed by monitor dependency",
-              message: `Skipped creating an alert for this series because ${MonitorDependencySuppression.buildSuppressionReason(
-                input.dependencySuppression!.suppressingParents,
-              )}. This monitor's status still updates normally; open alerts still auto-resolve.`,
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence(
+                  "Alert suppressed by monitor dependency",
+                ),
+                message: translatableSentence(
+                  "Skipped creating an alert for this series because {{reason}}. This monitor's status still updates normally; open alerts still auto-resolve.",
+                  {
+                    reason:
+                      MonitorDependencySuppression.buildSuppressionReasonSentence(
+                        input.dependencySuppression!.suppressingParents,
+                      ),
+                  },
+                ),
+              }),
               relatedCriteriaId: input.criteriaInstance.data?.id,
               at: OneUptimeDate.getCurrentDate(),
             });
@@ -609,15 +815,8 @@ export default class MonitorAlert {
            * cycle) and normalise both sides to `undefined` on missing so dedupe
            * stays correct instead of creating a duplicate alert each cycle.
            */
-          const alreadyOpenAlert: Alert | undefined = openAlerts.find(
-            (alert: Alert) => {
-              return (
-                (alert.createdCriteriaId || undefined) ===
-                  (input.criteriaInstance.data?.id?.toString() || undefined) &&
-                (alert.seriesFingerprint || undefined) === seriesFingerprint
-              );
-            },
-          );
+          const alreadyOpenAlert: Alert | undefined =
+            openAlertsBySeries.get(seriesFingerprint);
 
           const hasAlreadyOpenAlert: boolean = Boolean(alreadyOpenAlert);
 
@@ -635,11 +834,31 @@ export default class MonitorAlert {
             const renderedAlertTitle: string =
               alreadyOpenAlert?.title || criteriaAlert.title;
 
+            /*
+             * The open alert that blocks this one is the one for this
+             * criteria AND this series. Name the series, or "for this
+             * criteria" reads as if one disk's open alert held back the
+             * alerts of every other disk on the host.
+             */
+            const seriesSummary: string =
+              SeriesLabelDisplay.buildInlineSummary(seriesLabels);
+
             input.evaluationSummary?.events.push({
               type: "alert-skipped",
-              title: `Alert already active: ${renderedAlertTitle}`,
-              message:
-                "Skipped creating a new alert because an active alert exists for this criteria.",
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence("Alert already active: {{title}}", {
+                  title: String(renderedAlertTitle),
+                }),
+                message: seriesSummary
+                  ? translatableSentence(
+                      "Skipped creating a new alert because an active alert exists for this criteria and series ({{series}}).",
+                      { series: seriesSummary },
+                    )
+                  : translatableSentence(
+                      "Skipped creating a new alert because an active alert exists for this criteria.",
+                    ),
+              }),
               relatedCriteriaId: input.criteriaInstance.data?.id,
               relatedAlertId: alreadyOpenAlert?.id?.toString(),
               relatedAlertNumber: alreadyOpenAlert?.alertNumber,
@@ -665,18 +884,13 @@ export default class MonitorAlert {
               dataToProcess: input.dataToProcess,
               monitor: input.monitor,
               seriesLabels,
-            });
-
-          // A title is one bounded line; see buildTitleStorageMap.
-          const titleStorageMap: JSONObject =
-            MonitorTemplateUtil.buildTitleStorageMap({
-              monitorType: input.monitor.monitorType!,
-              storageMap,
+              seriesContext,
             });
 
           /*
            * Render the criteria's template, then make it say WHICH
-           * series it is about.
+           * series it is about (MonitorRecordText, as MonitorIncident
+           * renders it).
            *
            * The criteria title is one fixed string shared by every
            * series on the monitor, so without the enricher a cluster
@@ -689,26 +903,49 @@ export default class MonitorAlert {
            * put `{{seriesResourceSuffix}}` or the raw label variables
            * in their own template).
            */
-          alert.title = SeriesContextEnricher.enrichTitle({
-            title: MonitorTemplateUtil.processTemplateString({
-              value: criteriaAlert.title,
-              storageMap: titleStorageMap,
-            }),
+          const text: MonitorRecordTextResult = MonitorRecordText.render({
+            titleTemplate: criteriaAlert.title,
+            descriptionTemplate: criteriaAlert.description,
+            monitorType: input.monitor.monitorType!,
+            storageMap,
             seriesLabels,
+            seriesContext,
+            metricNames: MonitorTemplateUtil.getMetricNamesReadBy(
+              input.dataToProcess,
+            ),
           });
-          /*
-           * The description and remediation notes are Markdown: what the
-           * monitored system sent goes into them as text
-           * (processMarkdownTemplateString).
-           */
-          alert.description = SeriesContextEnricher.enrichDescription({
-            description: MonitorTemplateUtil.processMarkdownTemplateString({
-              value: criteriaAlert.description,
-              storageMap,
-            }),
-            seriesLabels,
-            monitorType: input.monitor.monitorType,
-          });
+
+          if (!text.title.trim()) {
+            /*
+             * AlertService requires a non-blank title. Throwing here would fail
+             * the entire probe/telemetry ingest or stale-poll job — retrying
+             * forever over a misconfiguration the worker cannot fix (such as a
+             * recovery criteria left with Create Alerts enabled and an empty
+             * title). Skip this alert and log instead, matching missing severity.
+             */
+            logger.error(
+              `${input.monitor.id?.toString()} - Cannot create alert: rendered alert title is blank for criteria "${
+                input.criteriaInstance.data?.name
+              }". Skipping alert creation.`,
+            );
+
+            input.evaluationSummary?.events.push({
+              type: "alert-skipped",
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence("Alert creation skipped"),
+                message: translatableSentence(
+                  "Skipped creating an alert because the alert title is blank.",
+                ),
+              }),
+              relatedCriteriaId: input.criteriaInstance.data?.id,
+              at: OneUptimeDate.getCurrentDate(),
+            });
+            continue;
+          }
+
+          alert.title = text.title;
+          alert.description = text.description;
 
           /*
            * A criteria severity belonging to *another* project is rejected by
@@ -774,9 +1011,13 @@ export default class MonitorAlert {
 
               input.evaluationSummary?.events.push({
                 type: "alert-skipped",
-                title: "Alert creation skipped",
-                message:
-                  "Skipped creating an alert because the project has no alert severity configured.",
+                ...EvaluationEventSeries.of(seriesFingerprint),
+                ...EvaluationEventText.from({
+                  title: translatableSentence("Alert creation skipped"),
+                  message: translatableSentence(
+                    "Skipped creating an alert because the project has no alert severity configured.",
+                  ),
+                }),
                 relatedCriteriaId: input.criteriaInstance.data?.id,
                 at: OneUptimeDate.getCurrentDate(),
               });
@@ -798,9 +1039,24 @@ export default class MonitorAlert {
            * never open. Inputs stay as they are - they are still being read
            * for this and the next alert.
            */
-          alert.createdStateLog = toStorableJson(
-            input.dataToProcess,
-          ) as unknown as JSONObject;
+          /*
+           * Redacted as the monitor's own log is, and without its body and
+           * headers when the monitor keeps no response content
+           * (MonitorRecordEvidence). An alert about one series keeps that
+           * series, never the whole evaluation, and no check is kept past
+           * its size limit (MonitorStoredCheck, #9189).
+           */
+          alert.createdStateLog = MonitorStoredCheck.toStoredCheck({
+            dataToProcess: input.dataToProcess,
+            keepResponseContent: MonitorRecordEvidence.keepsResponseContent(
+              input.monitor,
+            ),
+            monitorStep: MonitorRecordEvidence.findCheckStep({
+              monitor: input.monitor,
+              check: input.dataToProcess,
+            }),
+            seriesFingerprint: seriesFingerprint,
+          });
 
           /*
            * Same capture on every alert this evaluation opens - they all
@@ -808,11 +1064,35 @@ export default class MonitorAlert {
            * is what keeps its Dates as Dates when the page reads it back.
            */
           const serializedMonitorSummary: JSONObject | null = toStorableJson(
-            MonitorSummarySnapshotUtil.serialize(input.monitorSummary),
+            MonitorSummarySnapshotUtil.serialize(
+              input.monitorSummary !== undefined
+                ? input.monitorSummary
+                : await input.getMonitorSummary?.(),
+            ),
           );
 
           if (serializedMonitorSummary) {
             alert.monitorSummary = serializedMonitorSummary;
+          }
+
+          /*
+           * Why it opened: the criteria's filters, what the check found
+           * and where, redacted and bounded. Built once, when the first
+           * record of this criteria is created.
+           */
+          if (
+            input.getEvaluationDetails &&
+            MonitorEvaluationDetailsCapture.describesRecord({
+              monitorType: input.monitor.monitorType,
+              seriesFingerprint: seriesFingerprint,
+            })
+          ) {
+            const evaluationDetails: JSONObject | null =
+              await input.getEvaluationDetails();
+
+            if (evaluationDetails) {
+              alert.evaluationDetails = evaluationDetails;
+            }
           }
 
           if (input.criteriaInstance.data?.id) {
@@ -831,13 +1111,13 @@ export default class MonitorAlert {
              * the Proxmox / VMware vCenter / Ceph / Swarm / IoT clusters —
              * resolved from the shared label
              * key map. Same call the incident path makes, so the two can't
-             * drift apart again.
+             * drift apart again. Read with the pass's other series, above.
              */
-            await SeriesResourceLinker.linkSeriesResourcesToModel({
+            await recordResources.seriesResources.linkSeriesResourcesToModel({
               model: alert,
-              seriesLabels,
-              projectId: input.monitor.projectId!,
-              monitorType: input.monitor.monitorType,
+              // A PromQL series by its attributes, not its labels (#10559).
+              seriesLabels:
+                SeriesResourceLabels.identityOf(seriesMatch!) || seriesLabels,
             });
           }
 
@@ -852,13 +1132,13 @@ export default class MonitorAlert {
            */
           SeriesResourceLinker.attachResolvedResources({
             model: alert,
-            resolved: resourceContext,
+            resolved: await recordResources.getResourceContext(),
           });
 
           // And what the monitor was linked to by hand, merged the same way.
           SeriesResourceLinker.attachResolvedResources({
             model: alert,
-            resolved: await getLinkedResources(),
+            resolved: await recordResources.getLinkedResources(),
           });
 
           // What a part of an OpenStack cloud takes with it, and whose that is.
@@ -991,78 +1271,133 @@ export default class MonitorAlert {
             logger.error(error, alertLogAttributes);
           }
 
-          const createdAlert: Alert = await AlertService.create({
+          /*
+           * Its owners are added below, once it exists - the rules on an
+           * OpenStack project's, a data asset's, the criteria's and the
+           * network device's - and its owners' "Alert Created" notification
+           * waits for them (CreatedNotificationHold): until they are in, or
+           * adding them failed.
+           */
+          const createBy: CreateBy<Alert> = {
             data: alert,
             props: {
               isRoot: true,
             },
-          });
+          };
 
-          await OpenStackScopedRules.finishAlert({
-            projectId: input.monitor.projectId!,
-            alertId: createdAlert.id!,
-            match: openStackRules,
-          });
+          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
 
-          if (dataSubject) {
-            try {
-              await DataAlertCause.record({
-                alert: createdAlert,
-                subject: dataSubject,
-                cause: dataCause,
-              });
-            } catch (error) {
-              logger.error(
-                `${input.monitor.id?.toString()} - Could not record what a data alert is about.`,
-                alertLogAttributes,
-              );
-              logger.error(error, alertLogAttributes);
-            }
-          }
+          let createdAlert: Alert;
 
-          /*
-           * Add owner teams and users after alert creation. Owners configured
-           * on the criteria template are merged (deduped) with the owners of
-           * the network device this monitor watches, so device ownership flows
-           * into the alerts its monitor raises.
-           */
-          if (networkDeviceOwners === null) {
-            networkDeviceOwners =
-              await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
-                monitor: input.monitor,
-                monitorStepId: (
-                  input.dataToProcess as ProbeMonitorResponse
-                ).monitorStepId?.toString(),
-              });
-          }
-
-          const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
-            criteriaAlert.ownerUserIds || [],
-            networkDeviceOwners.ownerUserIds,
-          );
-
-          const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
-            criteriaAlert.ownerTeamIds || [],
-            networkDeviceOwners.ownerTeamIds,
-          );
-
-          if (ownerTeamIds.length || ownerUserIds.length) {
-            await AlertService.addOwners(
-              input.monitor.projectId!,
-              createdAlert.id!,
-              ownerUserIds,
-              ownerTeamIds,
-              true, // notify owners
+          try {
+            /*
+             * Its pages start when OneUptime received the data that tripped
+             * the monitor, when it knows it (OnCallPageTiming).
+             */
+            createdAlert = await OnCallPageTiming.runAsMonitorTriggered(
               {
-                isRoot: true,
+                dataReceivedAt: OnCallPageTiming.getMonitorDataReceivedAt(
+                  input.dataToProcess,
+                ),
               },
+              (): Promise<Alert> => {
+                return AlertService.create(createBy);
+              },
+            );
+
+            /*
+             * An open alert this monitor's criteria raised: what was known
+             * of its open alerts no longer counts, so the next result reads
+             * them - and resolves this one when it recovers
+             * (MonitorOpenRecords). AlertService's own update hook says the same
+             * once the alert's state is set; this says it before anything
+             * else can go wrong.
+             */
+            await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
+
+            await OpenStackScopedRules.finishAlert({
+              projectId: input.monitor.projectId!,
+              alertId: createdAlert.id!,
+              match: openStackRules,
+            });
+
+            if (dataSubject) {
+              try {
+                await DataAlertCause.record({
+                  alert: createdAlert,
+                  subject: dataSubject,
+                  cause: dataCause,
+                });
+              } catch (error) {
+                logger.error(
+                  `${input.monitor.id?.toString()} - Could not record what a data alert is about.`,
+                  alertLogAttributes,
+                );
+                logger.error(error, alertLogAttributes);
+              }
+            }
+
+            /*
+             * Add owner teams and users after alert creation. Owners
+             * configured on the criteria template are merged (deduped) with
+             * the owners of the network device this monitor watches, so
+             * device ownership flows into the alerts its monitor raises.
+             */
+            if (networkDeviceOwners === null) {
+              networkDeviceOwners =
+                await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
+                  monitor: input.monitor,
+                  monitorStepId: (
+                    input.dataToProcess as ProbeMonitorResponse
+                  ).monitorStepId?.toString(),
+                });
+            }
+
+            const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
+              criteriaAlert.ownerUserIds || [],
+              networkDeviceOwners.ownerUserIds,
+            );
+
+            const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
+              criteriaAlert.ownerTeamIds || [],
+              networkDeviceOwners.ownerTeamIds,
+            );
+
+            if (ownerTeamIds.length || ownerUserIds.length) {
+              await AlertService.addOwners(
+                input.monitor.projectId!,
+                createdAlert.id!,
+                ownerUserIds,
+                ownerTeamIds,
+                true, // notify owners
+                {
+                  isRoot: true,
+                },
+              );
+            }
+          } finally {
+            await CreatedNotificationHold.ownersAreIn(
+              createBy,
+              OwnersAddedBy.Caller,
             );
           }
 
           input.evaluationSummary?.events.push({
             type: "alert-created",
-            title: `Alert created: ${createdAlert.title || criteriaAlert.title}`,
-            message: `Alert triggered from criteria "${input.criteriaInstance.data?.name || "Unnamed criteria"}".`,
+            ...EvaluationEventSeries.of(seriesFingerprint),
+            ...EvaluationEventText.from({
+              title: translatableSentence("Alert created: {{title}}", {
+                title: String(createdAlert.title || criteriaAlert.title),
+              }),
+              message: translatableSentence(
+                'Alert triggered from criteria "{{criteria}}".',
+                {
+                  criteria: EvaluationEventText.criteriaName(
+                    input.criteriaInstance.data?.name,
+                  ),
+                },
+              ),
+            }),
             relatedCriteriaId: input.criteriaInstance.data?.id,
             relatedAlertId: createdAlert.id?.toString(),
             relatedAlertNumber: createdAlert.alertNumber,
@@ -1087,14 +1422,24 @@ export default class MonitorAlert {
           );
           logger.error(err);
 
+          // The error is said as it was thrown, in English.
+          const error: string =
+            err instanceof Error ? err.message : String(err);
+
           input.evaluationSummary?.events.push({
             type: "alert-skipped",
-            title: "Alert creation failed",
-            message: `Could not create an alert${
-              seriesMatch?.fingerprint
-                ? ` for series ${seriesMatch.fingerprint}`
-                : ""
-            }: ${err instanceof Error ? err.message : String(err)}`,
+            ...EvaluationEventSeries.of(seriesMatch?.fingerprint),
+            ...EvaluationEventText.from({
+              title: translatableSentence("Alert creation failed"),
+              message: seriesMatch?.fingerprint
+                ? translatableSentence(
+                    "Could not create an alert for series {{series}}: {{error}}",
+                    { series: seriesMatch.fingerprint, error: error },
+                  )
+                : translatableSentence("Could not create an alert: {{error}}", {
+                    error: error,
+                  }),
+            }),
             relatedCriteriaId: input.criteriaInstance.data?.id,
             at: OneUptimeDate.getCurrentDate(),
           });
@@ -1103,6 +1448,53 @@ export default class MonitorAlert {
         }
       }
     }
+  }
+
+  /*
+   * The labels of each series the create pass will open an alert for: one
+   * with labels, not under a maintenance window or a parent's suppression,
+   * and with no alert of this criteria open. The pass decides again, series
+   * by series; this only says whose resources to read before it (#10315).
+   * Hands the event loop back between series, as the pass does.
+   */
+  private static async getLabelsOfSeriesToOpen(input: {
+    seriesToProcess: Array<PerSeriesCriteriaMatch | undefined>;
+    openAlertsBySeries: Map<string | undefined, Alert>;
+    suppressedSeriesFingerprints?: Set<string> | undefined;
+    dependencySuppression?: DependencySuppressionResult | undefined;
+  }): Promise<Array<JSONObject>> {
+    const budget: EventLoopBudget = new EventLoopBudget();
+    const labelsToOpen: Array<JSONObject> = [];
+
+    for (const seriesMatch of input.seriesToProcess) {
+      if (budget.isSpent()) {
+        await budget.handBack();
+      }
+
+      const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
+
+      if (
+        !seriesMatch ||
+        !seriesLabels ||
+        Object.keys(seriesLabels).length === 0 ||
+        (seriesMatch.fingerprint &&
+          input.suppressedSeriesFingerprints?.has(seriesMatch.fingerprint)) ||
+        MonitorDependencyRule.isSeriesSuppressed({
+          suppression: input.dependencySuppression,
+          labels: seriesLabels,
+        }) ||
+        input.openAlertsBySeries.has(seriesMatch.fingerprint)
+      ) {
+        continue;
+      }
+
+      // What it is linked by: a PromQL series' attributes (#10559).
+      labelsToOpen.push(
+        SeriesResourceLabels.identityOf(seriesMatch) || seriesLabels,
+      );
+    }
+
+    return labelsToOpen;
   }
 
   /*
@@ -1187,6 +1579,8 @@ export default class MonitorAlert {
       | ProbeMonitorResponse
       | IncomingMonitorRequest
       | DataToProcess;
+    keepResponseContent?: boolean | undefined;
+    monitorStep?: MonitorStep | undefined;
   }): Promise<void> {
     const resolvedStateId: ObjectID =
       await AlertStateTimelineService.getResolvedStateIdForProject(
@@ -1205,10 +1599,16 @@ export default class MonitorAlert {
     }
 
     if (input.dataToProcess) {
-      // Storable copy, for the same reason as createdStateLog above.
-      alertStateTimeline.stateChangeLog = toStorableJson(
-        input.dataToProcess,
-      ) as unknown as JSONObject;
+      /*
+       * Redacted, storable and bounded, as createdStateLog above: the
+       * resolving series only, when the alert is about one.
+       */
+      alertStateTimeline.stateChangeLog = MonitorStoredCheck.toStoredCheck({
+        dataToProcess: input.dataToProcess as DataToProcess,
+        keepResponseContent: input.keepResponseContent !== false,
+        monitorStep: input.monitorStep,
+        seriesFingerprint: input.openAlert.seriesFingerprint,
+      });
     }
 
     try {
@@ -1300,8 +1700,11 @@ export default class MonitorAlert {
    * Alert auto-resolve lists templates by criteria; the presence of any
    * template for a criteria means "this criteria's alerts are configured
    * to auto-resolve".
+   *
+   * Turning monitoring off asks the same (MonitorTurnedOff): it resolves
+   * exactly the alerts this says the monitor would have resolved.
    */
-  private static isAutoResolveConfiguredForAlert(input: {
+  public static isAutoResolveConfiguredForAlert(input: {
     openAlert: Alert;
     autoResolveCriteriaInstanceIdAlertIdsDictionary: Dictionary<Array<string>>;
   }): boolean {

@@ -2,7 +2,11 @@ import {
   getHandDrawnButtonStateClassName,
   getHandDrawnLookClassName,
 } from "Common/UI/Components/Button/ButtonStates";
-import LayerConfigForm from "./LayerConfigForm";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import LayerConfigForm, {
+  LayerConfigValidationErrors,
+} from "./LayerConfigForm";
 import LayerRotationSummary from "./LayerRotationSummary";
 import { getLayerPreviewEvents, LayerPreviewResult } from "./LayerShiftPreview";
 import {
@@ -19,6 +23,7 @@ import {
 } from "./LayerUserColors";
 import {
   formatRelativeStart,
+  hasWeeklyWindowsToCheck,
   summarizeRestriction,
   summarizeRotation,
 } from "./LayerSummary";
@@ -38,6 +43,7 @@ import React, { FunctionComponent, ReactElement, useMemo } from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   layer: OnCallDutyPolicyScheduleLayer;
@@ -47,6 +53,12 @@ export interface ComponentProps {
   index: number;
   total: number;
   isExpanded: boolean;
+  /*
+   * The layer was just added: its form puts the cursor in Layer name, to be
+   * named right away. Any other layer's form, opened by the page or by its
+   * chevron, leaves focus and the scroll where they are (#7812).
+   */
+  focusesNameOnOpen?: boolean | undefined;
   /*
    * The user overrides in force for this schedule, already scoped to the right
    * policy by the parent (see ./ScheduleOverrides). Applied to this layer's
@@ -58,27 +70,49 @@ export interface ComponentProps {
   // Display info for substitute users, who are by definition not on this layer.
   overrideUserInfo: Dictionary<OverrideUserInfo>;
   /*
-   * Disables delete + reorder while any layer mutation is in flight, so
-   * concurrent add / delete / reorder cannot interleave and corrupt ordering.
+   * Locks moving, deleting and changing the people of the layer while the
+   * page saves its changes or adds a layer.
    */
   actionsDisabled: boolean;
-  isDeleteButtonLoading: boolean;
   onToggleExpand: () => void;
+  /*
+   * Moving the layer, deleting it and changing its people are changes the
+   * page holds until Save (Layers, issue #7575).
+   */
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDeleteLayer: () => void;
   onLayerChange: (layer: OnCallDutyPolicyScheduleLayer) => void;
   onUsersChange: (users: Array<OnCallDutyPolicyScheduleLayerUser>) => void;
+  // People saved in the layer whom the page has taken out, until Save.
+  removedUsers?: Array<OnCallDutyPolicyScheduleLayerUser> | undefined;
+  // The rows of people the page has moved in the turn order, by id (LayerUser).
+  movedUserIds?: Set<string> | undefined;
+  // Undo on one of them.
+  onRestoreUser?:
+    | ((layerUser: OnCallDutyPolicyScheduleLayerUser) => void)
+    | undefined;
+  /*
+   * Whether the page holds a change to this layer - its people, or its
+   * place among the layers - that is not saved yet.
+   */
+  hasUnsavedChanges?: boolean | undefined;
+  /*
+   * Whether the people list marks the page's changes - New, Moved, Removed
+   * when you save (LayerUser). Left out, it does.
+   */
+  marksUnsavedChanges?: boolean | undefined;
   /*
    * "Skip until..." on a person in this layer (SkipLayerUserModal, opened by
    * the page). Left out, the people list does not offer it.
    */
   onSkipUser?: ((person: { userId: string; name: string }) => void) | undefined;
   /*
-   * Why "Skip until..." is locked for the reader (LayerUser), or null when
-   * it is not.
+   * Why "Skip until..." is locked beside the person `userId` (LayerUser),
+   * or null when it is not.
    */
-  skipLockedReason?: string | null | undefined;
+  getSkipLockedReason?: ((userId: string) => string | null) | undefined;
+  validationErrors?: LayerConfigValidationErrors | undefined;
 }
 
 interface SummaryChipProps {
@@ -89,13 +123,7 @@ interface SummaryChipProps {
 const SummaryChip: FunctionComponent<SummaryChipProps> = (
   props: SummaryChipProps,
 ): ReactElement => {
-  const translator: Translator = useTranslator();
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200">
-      <Icon icon={props.icon} className="h-3.5 w-3.5 text-gray-400" />
-      <span>{translator.translateText(props.text)}</span>
-    </span>
-  );
+  return <Pill text={props.text} tone={PillTone.Neutral} icon={props.icon} />;
 };
 
 const LayerCard: FunctionComponent<ComponentProps> = (
@@ -108,6 +136,15 @@ const LayerCard: FunctionComponent<ComponentProps> = (
   const rotationSummary: string = summarizeRotation(layer.rotation);
 
   const restrictionSummary: string = summarizeRestriction(
+    layer.restrictionTimes,
+    props.timezone,
+  );
+
+  /*
+   * Whether a weekly window of the layer is on call on other days than it
+   * was saved with (#11455): its form says which, under the window.
+   */
+  const hasWindowsToCheck: boolean = hasWeeklyWindowsToCheck(
     layer.restrictionTimes,
     props.timezone,
   );
@@ -316,7 +353,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
               return (
                 <Tooltip key={rowKey} text={name || email || "Unknown user"}>
                   <span
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold ring-2 ring-white"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ring-2 ring-white"
                     style={getUserAvatarStyle(userId)}
                   >
                     {getUserInitials(name, email)}
@@ -326,7 +363,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             },
           )}
           {remainingUsers > 0 && (
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-200 text-[10px] font-semibold text-gray-600 ring-2 ring-white">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-gray-200 text-xs font-semibold text-gray-600 ring-2 ring-white">
               +{remainingUsers}
             </span>
           )}
@@ -384,14 +421,20 @@ const LayerCard: FunctionComponent<ComponentProps> = (
       {/* Header */}
       <div className="flex items-start gap-3 p-4 md:p-5">
         {/* Priority badge, aligned inline with the layer name */}
+        {/*
+         * Worded here either way, and drawn as given (#8226): "Priority 2"
+         * is a sentence around the layer's number, so the top layer's words
+         * are looked up here too, never twice.
+         */}
         <Tooltip
           text={
             isTopPriority
-              ? "Highest priority layer"
+              ? translator.translateTemplate("Highest priority layer")
               : translator.translateTemplate("Priority {{number}}", {
                   number: props.index + 1,
                 })
           }
+          isTextTranslated={true}
         >
           <span
             className={`mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-sm font-semibold text-white ${
@@ -424,9 +467,25 @@ const LayerCard: FunctionComponent<ComponentProps> = (
                 })}
             </span>
             {isTopPriority && props.total > 1 && (
-              <span className="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200/70">
-                {translator.translateText("Highest priority")}
-              </span>
+              <Pill
+                text="Highest priority"
+                tone={PillTone.Info}
+                isDotHidden={true}
+              />
+            )}
+            {props.hasUnsavedChanges && (
+              <Pill
+                text="Unsaved changes"
+                tone={PillTone.Warning}
+                dataTestId="layer-card-unsaved"
+              />
+            )}
+            {hasWindowsToCheck && (
+              <Pill
+                text="Active hours to check"
+                tone={PillTone.Warning}
+                dataTestId="layer-card-windows-to-check"
+              />
             )}
           </div>
           {layer.description ? (
@@ -510,7 +569,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             {currentAndNext.next && (
               <>
                 <span className="max-sm:hidden text-gray-300 sm:inline">
-                  &middot;
+                  <InlineSeparator markOnly />
                 </span>
                 <span
                   data-testid="layer-card-up-next"
@@ -561,7 +620,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             <button
               type="button"
               aria-label={translator.translateText("Delete layer")}
-              disabled={props.isDeleteButtonLoading || props.actionsDisabled}
+              disabled={props.actionsDisabled}
               onClick={(e: React.MouseEvent) => {
                 e.stopPropagation();
                 props.onDeleteLayer();
@@ -569,19 +628,11 @@ const LayerCard: FunctionComponent<ComponentProps> = (
               className={`flex h-8 w-8 items-center justify-center rounded-md text-gray-400 transition-colors ${getHandDrawnButtonStateClassName(
                 {
                   isLocked: props.actionsDisabled,
-                  isBusy: props.isDeleteButtonLoading,
                   hoverClassName: "hover:bg-red-50 hover:text-red-600",
                 },
               )}`}
             >
-              <Icon
-                icon={
-                  props.isDeleteButtonLoading
-                    ? IconProp.Spinner
-                    : IconProp.Trash
-                }
-                className="h-4 w-4"
-              />
+              <Icon icon={IconProp.Trash} className="h-4 w-4" />
             </button>
           </Tooltip>
           <button
@@ -651,12 +702,18 @@ const LayerCard: FunctionComponent<ComponentProps> = (
             </p>
             <LayerUser
               layer={layer}
-              onUpdateUsers={props.onUsersChange}
+              users={props.users}
+              onChange={props.onUsersChange}
+              removedUsers={props.removedUsers}
+              movedUserIds={props.movedUserIds}
+              marksUnsavedChanges={props.marksUnsavedChanges}
+              onRestore={props.onRestoreUser}
+              isDisabled={props.actionsDisabled}
               overrides={props.overrides}
               coverNameById={coverNameById}
               timezone={props.timezone}
               onSkipUser={props.onSkipUser}
-              skipLockedReason={props.skipLockedReason}
+              getSkipLockedReason={props.getSkipLockedReason}
             />
           </div>
 
@@ -665,6 +722,9 @@ const LayerCard: FunctionComponent<ComponentProps> = (
               layer={layer}
               timezone={props.timezone}
               onLayerChange={props.onLayerChange}
+              focusesNameOnOpen={props.focusesNameOnOpen}
+              disabled={props.actionsDisabled}
+              validationErrors={props.validationErrors}
             />
           </div>
         </div>

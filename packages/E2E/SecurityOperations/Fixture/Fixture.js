@@ -73,7 +73,9 @@
  *            spans out.)
  *   ?casesetup= none or fail: a busy project that has no case fields
  *            and no note templates yet, or whose first read of either
- *            fails (a 500) and the next answers. (CaseSetupFixture.js lays
+ *            fails (a 500) and the next answers; notes-fail-with-reference:
+ *            whose first read of a case's notes fails; note-post-fail: whose
+ *            first note posted on a case fails. (CaseSetupFixture.js lays
  *            the fields, templates and numbering out.)
  *   ?retrohunt= quiet, noisy or fail: what Run on Past Events answers - a
  *            rule that would not have fired, one that would have fired more
@@ -113,8 +115,20 @@ import {
   useParams,
 } from "react-router-dom";
 import i18next from "i18next";
+/*
+ * English, the fallback, as the Dashboard ships it (#8645): what another
+ * language's chunk leaves out because English reads the same.
+ */
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { setCodeApartInSentence } from "Common/Types/CodeInSentence";
+import {
+  CODE_READS_AS_WRITTEN_POST_PROCESSOR,
+  codeReadsAsWrittenPostProcessor,
+  leaveIsolatesOutOfCopiedText,
+  setCodeApartWith,
+} from "Common/UI/Utils/CodeReadsAsWritten";
 import SecurityEventsLayout from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Layout";
 import SecurityOverviewPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Overview";
 import SecurityCasesPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Cases";
@@ -181,24 +195,39 @@ import {
 } from "./CaseSetupFixture";
 import { createWatchlistsFixture } from "./WatchlistsFixture";
 import { HUNT_SCENARIOS, createHuntsFixture } from "./HuntsFixture";
+import {
+  ingestionBudgetStatus,
+  isIngestionBudgetRead,
+} from "./IngestionBudgetFixture";
 import SecurityEventsPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Index";
 import SecurityHuntsPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Hunts";
 import SecurityHuntViewPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/HuntView";
 import SecurityHuntLibraryPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/HuntLibrary";
 import SecurityEventsWorkspaceConnectionSlackPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/WorkspaceConnectionSlack";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import DataSecurityCustomDataType from "Common/Models/DatabaseModels/DataSecurityCustomDataType";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import WorkspaceNotificationRule from "Common/Models/DatabaseModels/WorkspaceNotificationRule";
+import WorkspaceNotificationRuleOwningTeam from "Common/Models/DatabaseModels/WorkspaceNotificationRuleOwningTeam";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
 import {
   ConditionType,
   NotificationRuleConditionCheckOn,
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
+import { lateArrivalsToJSON } from "Common/Types/SecurityEvent/SecurityEventLateArrival";
+import {
+  SECURITY_EVENT_RETENTION_MAX_LISTED_RULES,
+  findRulesPastRetention,
+  getSecurityEventRetentionInDays,
+  securityEventRetentionStatusToJSON,
+} from "Common/Types/SecurityEvent/SecurityEventRetention";
+import SigmaRuleSetParser from "Common/Utils/SecurityEvent/Sigma/SigmaRuleSetParser";
 import SecurityCaseEvidence from "Common/Models/DatabaseModels/SecurityCaseEvidence";
+import SecurityCaseStepCheck from "Common/Models/DatabaseModels/SecurityCaseStepCheck";
 import SecurityCaseTask from "Common/Models/DatabaseModels/SecurityCaseTask";
 import {
   RETROHUNT_SCENARIOS,
@@ -236,6 +265,33 @@ import {
 } from "Common/Types/SecurityEvent/SecurityTelemetrySource";
 import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
 import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
+import SecurityBlock from "Common/Models/DatabaseModels/SecurityBlock";
+import SecurityBlockEnforcement from "Common/Models/DatabaseModels/SecurityBlockEnforcement";
+import {
+  SECURITY_BLOCK_INDICATOR_TYPES,
+  SecurityBlockDuration,
+  SecurityBlockIndicatorType,
+  SecurityBlockReach,
+  SecurityBlockSource,
+  SecurityBlockState,
+  getSecurityBlockValueKey,
+  isSecurityBlockInForce,
+  readSecurityBlockValue,
+} from "Common/Types/SecurityBlocklist/SecurityBlock";
+import {
+  SecurityBlockEnforcementState,
+  isSecurityBlockEnforcementHolding,
+} from "Common/Types/SecurityBlocklist/SecurityBlockEnforcement";
+import { SECURITY_CAMPAIGN_OF_ADDRESS_DAYS } from "Common/Types/SecurityEvent/SecurityCampaignContainment";
+import {
+  DETECTION_RULE_UNCOUNTED_PERIOD_IN_HOURS,
+  detectionRulesUncountedToJSON,
+} from "Common/Types/SecurityEvent/DetectionRuleUncounted";
+import { readSecurityCaseAiLimits } from "Common/Types/SecurityCase/SecurityCaseAi";
+import { SECURITY_CASE_RESPONSE_NOT_STARTED_MESSAGES } from "Common/Types/SecurityCase/SecurityCaseAiWords";
+import SecurityCasePullRequest from "Common/Models/DatabaseModels/SecurityCasePullRequest";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import SecurityProtectedEntity from "Common/Models/DatabaseModels/SecurityProtectedEntity";
 import SecurityCasePriority from "Common/Models/DatabaseModels/SecurityCasePriority";
 import SecurityCaseStatus from "Common/Models/DatabaseModels/SecurityCaseStatus";
@@ -309,6 +365,7 @@ import SecurityPlaybookRunStatus, {
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import SecurityPlaybookTrigger from "Common/Types/SecurityPlaybook/SecurityPlaybookTrigger";
 import {
+  SecurityPlaybookConditionMatch,
   SecurityPlaybookStepOutcome,
   evaluateSecurityPlaybookStepCondition,
 } from "Common/Types/SecurityPlaybook/SecurityPlaybookStepCondition";
@@ -368,6 +425,23 @@ const hasRealTimeRule = !isEmpty && params.get("realtime") === "1";
  * Google Workspace, each with its undo on the run card.
  */
 const hasBranchingRuns = hasHistory && params.get("branching") === "1";
+/*
+ * ?stopping=1: Stop When Nothing Is Known, a playbook whose Stop step waits
+ * on two lookups (all of them) and whose last step waits on either (any
+ * one), and its run on CASE-139 that stopped there: the steps after it
+ * say where the run stopped.
+ */
+const hasStoppingRun = hasHistory && params.get("stopping") === "1";
+/*
+ * ?blocklist=test: a test destination enforces the project's blocklist, and
+ * holds each block as soon as it is made (#10342). Without it nothing
+ * enforces the blocklist, and a case's block step says how to connect
+ * something that would.
+ */
+const BLOCKLIST_DESTINATIONS =
+  params.get("blocklist") === "test"
+    ? [{ key: "Test:destination", name: "Test destination", provider: "Test" }]
+    : [];
 /*
  * ?ai=off: the project's Enable AI is off. Every AI part of Security reads
  * it (useAiOffered) and draws nothing; the AI settings page says AI is off.
@@ -2268,6 +2342,165 @@ if (hasBranchingRuns) {
 
 /*
  * ---------------------------------------------------------------------------
+ * A playbook with a Stop step (?stopping=1): Stop When Nothing Is Known
+ * looks the user up in threat intel and in their activity, stops when
+ * neither found anything, and otherwise leaves tasks, and a note when
+ * either found something. It ran once on CASE-139, and stopped.
+ * ---------------------------------------------------------------------------
+ */
+const STOPPING_STEPS = [
+  {
+    id: "step-stop-intel",
+    action: SecurityPlaybookActionType.CheckThreatIntel,
+    config: {},
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+  },
+  {
+    id: "step-stop-activity",
+    action: SecurityPlaybookActionType.LookUpEntityActivity,
+    config: { lookbackInHours: 24 },
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+  },
+  {
+    id: "step-stop-stop",
+    action: SecurityPlaybookActionType.StopRun,
+    config: { reason: "Nothing known-bad and no activity: nothing to contain" },
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+    runIf: {
+      match: SecurityPlaybookConditionMatch.All,
+      conditions: [
+        {
+          stepId: "step-stop-intel",
+          outcome: SecurityPlaybookStepOutcome.FoundNothing,
+        },
+        {
+          stepId: "step-stop-activity",
+          outcome: SecurityPlaybookStepOutcome.FoundNothing,
+        },
+      ],
+    },
+  },
+  {
+    id: "step-stop-tasks",
+    action: SecurityPlaybookActionType.AddCaseTasks,
+    config: { tasks: ["Confirm the sign-in with the user"] },
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+  },
+  {
+    id: "step-stop-note",
+    action: SecurityPlaybookActionType.AddCaseNote,
+    config: { note: "Threat intel or the user's activity found something." },
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+    runIf: {
+      match: SecurityPlaybookConditionMatch.Any,
+      conditions: [
+        {
+          stepId: "step-stop-intel",
+          outcome: SecurityPlaybookStepOutcome.Found,
+        },
+        {
+          stepId: "step-stop-activity",
+          outcome: SecurityPlaybookStepOutcome.Found,
+        },
+      ],
+    },
+  },
+];
+
+if (hasStoppingRun) {
+  insert(SecurityPlaybook, {
+    _id: ID.playbook(6),
+    name: "Stop When Nothing Is Known",
+    description:
+      "Looks the user up in threat intel and in their activity, and stops when neither found anything; otherwise leaves the analyst a task.",
+    isEnabled: true,
+    trigger: SecurityPlaybookTrigger.CaseOpened,
+    steps: STOPPING_STEPS,
+    runCount: 1,
+    lastRunAt: ago(2 * HOUR),
+    createdAt: ago(6 * DAY),
+  });
+
+  const at = (minutes) => {
+    return ago(2 * HOUR - minutes * MINUTE).toISOString();
+  };
+
+  // Neither lookup found anything: the run stopped at step 3.
+  insert(SecurityPlaybookRun, {
+    _id: ID.run(8),
+    securityCaseId: new ObjectID(ID.case(139)),
+    securityCase: make(SecurityCase, {
+      _id: ID.case(139),
+      caseNumberWithPrefix: formatSecurityCaseNumber(139),
+      title: "Impossible travel for k.morgan@acme-commerce.example",
+    }),
+    securityPlaybookId: new ObjectID(ID.playbook(6)),
+    playbookName: "Stop When Nothing Is Known",
+    trigger: SecurityPlaybookTrigger.CaseOpened,
+    status: SecurityPlaybookRunStatus.Succeeded,
+    steps: STOPPING_STEPS,
+    stepResults: [
+      {
+        stepId: "step-stop-intel",
+        action: SecurityPlaybookActionType.CheckThreatIntel,
+        status: SecurityPlaybookStepStatus.Succeeded,
+        found: false,
+        message: "No entity matched an indicator.",
+        startedAt: at(0),
+        completedAt: at(0.2),
+      },
+      {
+        stepId: "step-stop-activity",
+        action: SecurityPlaybookActionType.LookUpEntityActivity,
+        status: SecurityPlaybookStepStatus.Succeeded,
+        found: false,
+        message: "No security events for the case's entities in 24 hours.",
+        startedAt: at(0.3),
+        completedAt: at(0.5),
+      },
+      {
+        stepId: "step-stop-stop",
+        action: SecurityPlaybookActionType.StopRun,
+        status: SecurityPlaybookStepStatus.Succeeded,
+        message: "Nothing known-bad and no activity: nothing to contain",
+        startedAt: at(0.6),
+        completedAt: at(0.6),
+      },
+      {
+        stepId: "step-stop-tasks",
+        action: SecurityPlaybookActionType.AddCaseTasks,
+        status: SecurityPlaybookStepStatus.Skipped,
+        message: "Skipped: the run stopped at step 3.",
+        completedAt: at(0.6),
+      },
+      {
+        stepId: "step-stop-note",
+        action: SecurityPlaybookActionType.AddCaseNote,
+        status: SecurityPlaybookStepStatus.Skipped,
+        message: "Skipped: the run stopped at step 3.",
+        completedAt: at(0.6),
+      },
+    ],
+    currentStepIndex: STOPPING_STEPS.length,
+    threatIntelMatched: false,
+    startedAt: ago(2 * HOUR),
+    completedAt: ago(2 * HOUR - 1 * MINUTE),
+    createdAt: ago(2 * HOUR),
+  });
+}
+
+/*
+ * ---------------------------------------------------------------------------
  * Detection rules: six from the library, on, and one of the team's own, off
  * ---------------------------------------------------------------------------
  */
@@ -2411,6 +2644,19 @@ detection:
   condition: selection
 `;
 
+/*
+ * ...and one that counts in real time: five failed sign-ins from one address
+ * in a 10-minute window, fired the moment the fifth comes in.
+ */
+const COUNTING_REAL_TIME_RULE_YAML = `title: Failed sign-ins from one address
+level: high
+detection:
+  selection:
+    className: Authentication
+    statusName: Failure
+  condition: selection
+`;
+
 if (hasRealTimeRule) {
   insert(DetectionRule, {
     _id: ID.rule(32),
@@ -2424,6 +2670,21 @@ if (hasRealTimeRule) {
     matchCountThreshold: 1,
     shouldCreateCase: true,
     lastMatchAt: hasHistory ? ago(2 * DAY) : undefined,
+    createdAt: ago(2 * DAY),
+  });
+  insert(DetectionRule, {
+    _id: ID.rule(33),
+    name: "Failed sign-ins from one address",
+    description:
+      "Five failed sign-ins from one address in ten minutes, counted as they arrive.",
+    sigmaRuleYaml: COUNTING_REAL_TIME_RULE_YAML,
+    isEnabled: true,
+    isRealTime: true,
+    evaluationIntervalInMinutes: 10,
+    groupByField: "principalIp",
+    matchCountThreshold: 5,
+    shouldCreateCase: true,
+    lastMatchAt: hasHistory ? ago(3 * HOUR) : undefined,
     createdAt: ago(2 * DAY),
   });
 }
@@ -2667,8 +2928,11 @@ insert(WorkspaceProjectAuthToken, { workspaceType: WorkspaceType.Slack });
  * Security Case Rules, posting new cases to #soc, and one under Hunt Rules,
  * posting what the PowerShell hunts find to #threat-hunting. The rule form's
  * value pickers read the other products' states and schedules: none here.
+ * Neither rule belongs to a team (its Owning Teams), so whoever may edit
+ * rules may edit both.
  */
 table(WorkspaceNotificationRule);
+table(WorkspaceNotificationRuleOwningTeam);
 for (const modelType of [
   AlertState,
   IncidentState,
@@ -2733,6 +2997,13 @@ for (const modelType of [
   DetectionRuleException,
   ThreatIntelFeed,
   SecurityProtectedEntity,
+  // The project's blocklist, and where each block holds: nothing blocked yet.
+  SecurityBlock,
+  SecurityBlockEnforcement,
+  // The pull requests linked to a case's Fix step: none linked yet.
+  SecurityCasePullRequest,
+  // A case's Data at risk card reads the project's custom data types to name any custom ones: none here.
+  DataSecurityCustomDataType,
   Team,
   TeamMember,
   // A member's page asks for the project's member fields: it has none.
@@ -3552,9 +3823,18 @@ ModelAPI.getList = async (options) => {
     skip,
     limit,
   });
-  // ?casesetup=fail: the first read of the case fields or templates fails.
-  if (caseSetup.failsRead(modelName)) {
-    throw new HTTPErrorResponse(500, { message: "Server Error" }, {});
+  /*
+   * ?casesetup=fail: the first read of the case fields or templates fails;
+   * notes-fail-with-reference: the first of a case's notes; notes-more-fail:
+   * the first of a later page of them.
+   */
+  if (caseSetup.failsRead(modelName, skip)) {
+    throw new HTTPErrorResponse(500, caseSetup.failedAnswer(), {});
+  }
+  // ?casesetup=notes-sort-held: the sort's read of a case's notes waits for the spec.
+  const held = caseSetup.heldRead(modelName, options.sort);
+  if (held) {
+    await held;
   }
   const known = knownTable(options.modelType, "getList", {
     query: serialize(options.query),
@@ -3671,6 +3951,13 @@ ModelAPI.createOrUpdate = async (options) => {
 };
 
 ModelAPI.create = async (options) => {
+  /*
+   * ?casesetup=note-post-fail: the first note posted on a case fails, as a
+   * server answers a failure it could not explain; the next is saved.
+   */
+  if (caseSetup.failsNotePost(tableName(options.modelType))) {
+    throw new HTTPErrorResponse(500, caseSetup.failedAnswer(), {});
+  }
   /*
    * The partly scenario: the Rule Library's first Add of Password spraying
    * fails on OneUptime's side, as ModelAPI throws an API failure.
@@ -3841,6 +4128,259 @@ AnalyticsModelAPI.aggregate = async (options) => {
     }),
   };
 };
+
+// How long a block from a case lasts, by what was chosen.
+const BLOCK_DURATIONS = {
+  [SecurityBlockDuration.OneHour]: HOUR,
+  [SecurityBlockDuration.OneDay]: DAY,
+  [SecurityBlockDuration.SevenDays]: 7 * DAY,
+  [SecurityBlockDuration.ThirtyDays]: 30 * DAY,
+};
+
+/*
+ * What the server does with Block for 24 Hours on a case's Response Plan
+ * (#10342), for the project's owner: a one-step run of the playbook engine,
+ * with no playbook, that needs no approval from them and blocks the address
+ * at once - on the blocklist, held by each destination that enforces it.
+ * A viewer may not block.
+ */
+function blockFromCase(body) {
+  if (role === "viewer") {
+    return new HTTPErrorResponse(
+      403,
+      {
+        message:
+          "Blocking an address from a case takes a role that can run playbooks and block addresses.",
+      },
+      {},
+    );
+  }
+
+  const value = String(body?.value || "");
+  const securityCaseId = new ObjectID(String(body?.securityCaseId || ""));
+  const blockAction = body?.blockAction;
+  const duration = body?.duration;
+  const expiresAt = BLOCK_DURATIONS[duration]
+    ? new Date(NOW.getTime() + BLOCK_DURATIONS[duration])
+    : null;
+  // The owner's click is the approval: the step says who turned it off, and when.
+  const step = {
+    id: rowId(),
+    action: SecurityPlaybookActionType.BlockAddress,
+    config: { blockAction, duration },
+    requiresApproval: false,
+    continueOnFailure: false,
+    onlyIfThreatIntelMatched: false,
+    approvalTurnedOff: { byUserId: people.maya._id, at: NOW.toISOString() },
+  };
+  const run = insert(SecurityPlaybookRun, {
+    securityCaseId,
+    playbookName: "Block the address",
+    trigger: SecurityPlaybookTrigger.Manual,
+    triggeredByUserId: new ObjectID(people.maya._id),
+    status: SecurityPlaybookRunStatus.Succeeded,
+    steps: [step],
+    stepResults: [
+      {
+        stepId: step.id,
+        action: SecurityPlaybookActionType.BlockAddress,
+        status: SecurityPlaybookStepStatus.Succeeded,
+        startedAt: NOW.toISOString(),
+        completedAt: NOW.toISOString(),
+        message: `Block the address: done for \`${value}\`.`,
+        targets: [
+          {
+            type: SecurityEntityType.IpAddress,
+            value,
+            reason: "On the Case",
+            state: "Done",
+          },
+        ],
+      },
+    ],
+    currentStepIndex: 1,
+    startedAt: NOW,
+    completedAt: NOW,
+  });
+  const block = insert(SecurityBlock, {
+    value,
+    indicatorType: SecurityBlockIndicatorType.IpAddress,
+    action: blockAction,
+    state: SecurityBlockState.Active,
+    source: SecurityBlockSource.Person,
+    securityCaseId,
+    securityPlaybookRunId: new ObjectID(run._id),
+    createdByUserId: new ObjectID(people.maya._id),
+    createdByUser: people.maya,
+    expiresAt,
+  });
+
+  for (const destination of BLOCKLIST_DESTINATIONS) {
+    insert(SecurityBlockEnforcement, {
+      securityBlockId: new ObjectID(block._id),
+      destinationKey: destination.key,
+      destinationName: destination.name,
+      provider: destination.provider,
+      state: SecurityBlockEnforcementState.Applied,
+      appliedAt: NOW,
+      lastConfirmedAt: NOW,
+    });
+  }
+
+  return new HTTPResponse(200, { runId: run._id, needsApproval: false }, {});
+}
+
+/*
+ * What POST /security-block/for-values answers a case's Response Plan
+ * (#10346), as SecurityBlockAPI works it out: what each destination that
+ * enforces the blocklist can hold - the test destination
+ * (TestSecurityBlockDestination) holds a value of every kind, at the edge,
+ * and quarantines no file - and the blocks in force on the values the case
+ * names, each with the destinations that hold it now.
+ */
+function caseBlocklist(body) {
+  const keys = new Set(
+    (Array.isArray(body?.values) ? body.values : [])
+      .filter((value) => {
+        return typeof value === "string";
+      })
+      .map((value) => {
+        return getSecurityBlockValueKey(value);
+      })
+      .filter(Boolean),
+  );
+  const inForce = table(SecurityBlock).filter((block) => {
+    return (
+      keys.has(getSecurityBlockValueKey(String(block.value || ""))) &&
+      isSecurityBlockInForce(block, NOW)
+    );
+  });
+
+  return new HTTPResponse(
+    200,
+    {
+      holders: BLOCKLIST_DESTINATIONS.map((destination) => {
+        return {
+          name: destination.name,
+          provider: destination.provider,
+          enforcesOnEveryMachine: false,
+          blocks: [...SECURITY_BLOCK_INDICATOR_TYPES],
+          quarantinesFiles: false,
+        };
+      }),
+      blocks: inForce.map((block) => {
+        return {
+          value: block.value || "",
+          reach: block.reach || SecurityBlockReach.Edge,
+          action: block.action || "",
+          enforcedAt: table(SecurityBlockEnforcement)
+            .filter((enforcement) => {
+              return (
+                String(enforcement.securityBlockId) === String(block._id) &&
+                isSecurityBlockEnforcementHolding(enforcement, NOW)
+              );
+            })
+            .map((enforcement) => {
+              return enforcement.destinationName || "";
+            }),
+        };
+      }),
+      cannotTell: false,
+    },
+    {},
+  );
+}
+
+/*
+ * What POST /security-event/attack-campaigns/of-case-address answers
+ * (#10354): the other addresses that sent the case's address's web
+ * requests with its tools over the last week, which Block the Whole
+ * Campaign offers. The fixture's security events hold no web requests
+ * (HTTP Activity), so each address's campaign is the address alone. Asking
+ * takes a role that may block, as Campaigns' actions do.
+ */
+function campaignOfCaseAddress(body) {
+  if (role === "viewer") {
+    return new HTTPErrorResponse(
+      403,
+      {
+        message:
+          "Blocking or challenging a campaign takes a role that can block addresses: Security Member, Security Admin, Project Admin or Project Owner.",
+      },
+      {},
+    );
+  }
+
+  if (!findCase(body?.securityCaseId)) {
+    return new HTTPErrorResponse(
+      404,
+      { message: "Security case not found." },
+      {},
+    );
+  }
+
+  const address = String(body?.address || "");
+
+  return new HTTPResponse(
+    200,
+    {
+      address: readSecurityBlockValue(address)?.value || address,
+      userAgents: [],
+      addresses: [],
+      isTruncated: false,
+      windowInDays: SECURITY_CAMPAIGN_OF_ADDRESS_DAYS,
+    },
+    {},
+  );
+}
+
+/*
+ * What POST /security-case/:id/ai-response answers the case's OneUptime AI
+ * card (#10352), as SecurityCaseResponseStatus reads it. The project has
+ * not let OneUptime AI work its cases - Automatic Response is off until
+ * someone turns it on - so nothing of it is on the case: no run, no step
+ * taken or asked about, no hold. Respond with AI would not start, and says
+ * why.
+ */
+function aiResponseStatus(caseId) {
+  const securityCase = findCase(caseId);
+
+  if (!securityCase) {
+    return new HTTPErrorResponse(
+      404,
+      { message: "Security case not found." },
+      {},
+    );
+  }
+
+  const limits = readSecurityCaseAiLimits(PROJECT_RECORD);
+  const notStarted =
+    PROJECT_RECORD.enableAi === false ? "ai_disabled" : "response_disabled";
+  const iso = (value) => {
+    return value ? new Date(value).toISOString() : null;
+  };
+
+  return new HTTPResponse(
+    200,
+    {
+      isOn: limits.isOn,
+      modes: limits.modes,
+      state: securityCase.aiResponseState || null,
+      handOffReason: securityCase.aiHandOffReason || null,
+      tookCaseAt: iso(securityCase.aiTookCaseAt),
+      nextLookAt: iso(securityCase.aiNextLookAt),
+      closedAt: iso(securityCase.aiClosedAt),
+      run: null,
+      actions: [],
+      notStartedReason: {
+        code: notStarted,
+        message: SECURITY_CASE_RESPONSE_NOT_STARTED_MESSAGES[notStarted],
+      },
+      hold: null,
+    },
+    {},
+  );
+}
 
 /*
  * What the server does when someone decides a held step: approving runs the
@@ -4208,6 +4748,12 @@ const telemetryMentions = createTelemetryMentionsFixture({
  */
 table(SecurityCaseTask);
 table(SecurityCaseEvidence);
+/*
+ * What OneUptime found when it checked a Response Plan step itself (#10340):
+ * the Response Plan card reads a case's checks beside its tasks. The month's
+ * cases have none yet, so each step reads as ticked off or not, as before.
+ */
+table(SecurityCaseStepCheck);
 const caseWork = createCaseWorkFixture({
   insert,
   table,
@@ -4234,6 +4780,9 @@ const caseSetup = createCaseSetupFixture({
   scenario: caseSetupScenario,
 });
 caseSetup.seed();
+fixture.releaseHeldNotesRead = () => {
+  caseSetup.releaseHeldRead();
+};
 fixture.ids.tasks = [ID.task(1), ID.task(2), ID.task(3)];
 fixture.ids.evidence = [ID.evidence(1), ID.evidence(2)];
 
@@ -4249,6 +4798,48 @@ const caseContext = createCaseContextFixture({
   connections,
   findCase,
 });
+
+/*
+ * What POST /detection-rule/retention answers, as SecurityEventRetention's
+ * getStatus works it out: the project's retention for security events, and
+ * its enabled rules that read further back, furthest first. A rule whose
+ * YAML does not parse is one no run reads with, and is left out.
+ */
+function securityEventRetentionStatus() {
+  const retentionInDays = getSecurityEventRetentionInDays(PROJECT_RECORD);
+  const parsed = [];
+
+  for (const rule of table(DetectionRule)) {
+    if (!rule.isEnabled || !rule.sigmaRuleYaml) {
+      continue;
+    }
+
+    try {
+      parsed.push({
+        id: String(rule._id),
+        name: rule.name || "",
+        definition: SigmaRuleSetParser.parse(rule.sigmaRuleYaml),
+      });
+    } catch {
+      continue;
+    }
+  }
+
+  const pastRetention = findRulesPastRetention({
+    rules: parsed,
+    retentionInDays,
+  });
+
+  return {
+    retentionInDays,
+    rulesPastRetention: pastRetention.slice(
+      0,
+      SECURITY_EVENT_RETENTION_MAX_LISTED_RULES,
+    ),
+    hasMoreRulesPastRetention:
+      pastRetention.length > SECURITY_EVENT_RETENTION_MAX_LISTED_RULES,
+  };
+}
 
 async function handleApi(method, options) {
   const url = options.url.toString();
@@ -4314,6 +4905,24 @@ async function handleApi(method, options) {
   ) {
     return new HTTPResponse(200, { numberPrefixes: {} }, {});
   }
+  /*
+   * The workspaces the Slack page's rules may post in (SlackAPI's
+   * describeConnection): the connected Slack is one workspace, not a whole
+   * Enterprise organization, so its rules pick no workspace.
+   */
+  if (method === "GET" && path.endsWith("/slack/workspaces")) {
+    return new HTTPResponse(
+      200,
+      {
+        isOrganization: false,
+        isInOrganization: false,
+        organizationName: "",
+        workspaces: [],
+        defaultWorkspaceId: null,
+      },
+      {},
+    );
+  }
   if (method === "GET" && path.endsWith(`/project/${PROJECT_ID}/numbering`)) {
     return new HTTPResponse(200, caseSetup.numbering(), {});
   }
@@ -4342,7 +4951,9 @@ async function handleApi(method, options) {
   if (method === "POST" && path.endsWith("/security-case/resource-security")) {
     return memberSecurity(options.data);
   }
-  const context = path.match(/\/security-case-context\/(story|impact)$/);
+  const context = path.match(
+    /\/security-case-context\/(story|impact|matches)$/,
+  );
   if (method === "POST" && context) {
     const answer = caseContext[context[1]](options.data);
     return answer.status === 200
@@ -4382,8 +4993,40 @@ async function handleApi(method, options) {
       ? new HTTPResponse(200, answer.body, {})
       : new HTTPErrorResponse(answer.status, answer.body, {});
   }
+  /*
+   * The security events that arrived more than a day after they happened
+   * in the last week (#10491): none of the month's did, so Detection Rules
+   * shows no notice of them.
+   */
+  if (method === "POST" && path.endsWith("/detection-rule/late-arrivals")) {
+    return new HTTPResponse(
+      200,
+      lateArrivalsToJSON({
+        arrivedSince: new Date(NOW.getTime() - 7 * DAY),
+        eventCount: 0,
+        sources: [],
+      }),
+      {},
+    );
+  }
+  /*
+   * How long the project keeps its security events, and the enabled rules
+   * that read further back (#10432), worked out from the rules' own YAML as
+   * the server works it out (Server/Utils/SecurityEvent/SecurityEventRetention).
+   */
+  if (method === "POST" && path.endsWith("/detection-rule/retention")) {
+    return new HTTPResponse(
+      200,
+      securityEventRetentionStatusToJSON(securityEventRetentionStatus()),
+      {},
+    );
+  }
   if (method === "POST" && path.endsWith("/ai-chat/providers")) {
     return new HTTPResponse(200, AI_PROVIDERS, {});
+  }
+  // The layout's ingestion budget banner: the project sets no budget.
+  if (isIngestionBudgetRead(method, path)) {
+    return new HTTPResponse(200, ingestionBudgetStatus(NOW), {});
   }
   const usage = path.match(
     /\/(security-case-priority|security-case-status)\/([^/]+)\/usage$/,
@@ -4399,6 +5042,87 @@ async function handleApi(method, options) {
       ),
       {},
     );
+  }
+  // Where the project's blocklist is enforced (#10342).
+  if (method === "POST" && path.endsWith("/security-block/destinations")) {
+    return new HTTPResponse(
+      200,
+      { destinations: BLOCKLIST_DESTINATIONS, cannotTell: false },
+      {},
+    );
+  }
+  // What a case's Response Plan reads of the blocklist (#10346).
+  if (method === "POST" && path.endsWith("/security-block/for-values")) {
+    return caseBlocklist(options.data);
+  }
+  /*
+   * A case's addresses blocked before it opened (#10354): nothing was
+   * blocked before any of the fixture's cases opened - a block from a case
+   * is that case's own - so none of them is a repeat offender.
+   */
+  if (method === "POST" && path.endsWith("/security-block/repeat-offenders")) {
+    return new HTTPResponse(200, { offenders: [] }, {});
+  }
+  if (
+    method === "POST" &&
+    path.endsWith("/security-event/attack-campaigns/of-case-address")
+  ) {
+    return campaignOfCaseAddress(options.data);
+  }
+  const aiResponse = path.match(/\/security-case\/([^/]+)\/ai-response$/);
+  if (method === "POST" && aiResponse) {
+    return aiResponseStatus(aiResponse[1]);
+  }
+  /*
+   * What the rules Detection Rules lists could not count in the last day
+   * (#10547): every matching event of the fixture's month names an address,
+   * as Run on Past Events says (RuleExceptionsFixture.js), so no rule left
+   * one out.
+   */
+  if (method === "POST" && path.endsWith("/detection-rule/uncounted")) {
+    return new HTTPResponse(
+      200,
+      detectionRulesUncountedToJSON({
+        periodInHours: DETECTION_RULE_UNCOUNTED_PERIOD_IN_HOURS,
+        rules: [],
+      }),
+      {},
+    );
+  }
+  // A form's name field asks whether another record has the name (#10761).
+  if (method === "GET") {
+    const names = answerUniqueNames({ url });
+    if (names) {
+      return new HTTPResponse(200, names, {});
+    }
+
+    /*
+     * Which records of a list share a name (#11021): every list of a kind a
+     * project can require unique names for - hunts, playbooks, threat intel
+     * feeds, note templates and the rest - asks with every read of its rows,
+     * to mark them. Answered from the fixture's own tables, as they hold
+     * the records now.
+     */
+    const twins = answerSharedNames({
+      url,
+      kinds: [...tables.values()].map((entry) => {
+        return {
+          modelType: entry.modelType,
+          records: () => {
+            return entry.records;
+          },
+        };
+      }),
+    });
+    if (twins) {
+      return new HTTPResponse(200, twins, {});
+    }
+  }
+  if (
+    method === "POST" &&
+    path.endsWith("/security-playbook-run/block-address")
+  ) {
+    return blockFromCase(options.data);
   }
   const decision = path.match(
     /\/security-playbook-run\/([^/]+)\/(approve|reject)$/,
@@ -4421,7 +5145,7 @@ API.put = async (options) => handleApi("PUT", options);
 API.delete = async (options) => handleApi("DELETE", options);
 API.fetch = async (options) => handleApi(options.method || "GET", options);
 
-const resources = { en: { translation: {} } };
+const resources = { en: { translation: EN } };
 
 if (language !== "en") {
   resources[language] = {
@@ -4435,12 +5159,26 @@ if (language !== "en") {
  */
 followLanguageForDates(i18next);
 
-await i18next.use(initReactI18next).init({
-  lng: language,
-  fallbackLng: "en",
-  resources,
-  interpolation: { escapeValue: false },
-});
+/*
+ * As every frontend's i18n set-up does: code in a Persian sentence (svc-*)
+ * set apart as it is handed to the page (CodeReadsAsWritten), since the
+ * locale files no longer carry marks beside code, and copied without the
+ * marks that set it apart. The fixture bundles the page's words, so it hands
+ * over the rules with them, as the Admin Dashboard does.
+ */
+setCodeApartWith(setCodeApartInSentence);
+leaveIsolatesOutOfCopiedText();
+
+await i18next
+  .use(initReactI18next)
+  .use(codeReadsAsWrittenPostProcessor)
+  .init({
+    postProcess: [CODE_READS_AS_WRITTEN_POST_PROCESSOR],
+    lng: language,
+    fallbackLng: "en",
+    resources,
+    interpolation: { escapeValue: false },
+  });
 document.documentElement.lang = language;
 document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
 

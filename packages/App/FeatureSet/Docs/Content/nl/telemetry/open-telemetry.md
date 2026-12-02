@@ -36,7 +36,7 @@ flowchart TB
 
 ## Voordat je begint
 
-- Een OneUptime-project waarin je ingestiesleutels mag maken: projecteigenaren en -beheerders mogen dat, en ook iedereen met de machtiging **Create Telemetry Ingestion Key**.
+- Een OneUptime-project waarin je ingestiesleutels mag maken: Projecteigenaren en Projectbeheerders mogen dat, en ook iedereen met de machtiging Create Ingestion Key.
 - Een applicatie waaraan je een OpenTelemetry-SDK kunt toevoegen, of een OpenTelemetry Collector.
 - Uitgaand HTTPS (poort 443) van je applicatie of collector naar `oneuptime.com`, of naar je eigen OneUptime-host.
 
@@ -50,9 +50,9 @@ flowchart TB
 
 1. Ga naar **Producten → Projectinstellingen**.
 2. Open in het zijmenu **Telemetrie & APM** en kies **Ingestiesleutels**.
-3. Klik op **Inname-sleutel aanmaken**. Het dialoogvenster vult een naam in en kiest het sleuteltype **Server**, waarmee een applicatie of een collector stuurt. Geef hem eventueel een andere naam en klik dan op **Inname-sleutel aanmaken**.
+3. Klik op **Ingestiesleutel aanmaken**. Het dialoogvenster vult een naam in en kiest het sleuteltype **Server**, waarmee een applicatie of een collector stuurt. Geef hem eventueel een andere naam en klik dan op **Ingestiesleutel aanmaken**.
 
-![De pagina met telemetrie-ingestiesleutels in de projectinstellingen](/docs/static/images/TelemetryIngestionKeys.png)
+![De lijst "Ingestiesleutels", met "Ingestiesleutel aanmaken" omcirkeld](screen:ingestion-keys)
 
 De nieuwe sleutel opent op een eigen pagina. Kopieer de **Geheime sleutel** — dat is het token dat je als `x-oneuptime-token` stuurt.
 
@@ -89,9 +89,9 @@ Gebruik je een framework? De [integratiehandleidingen](https://oneuptime.com/int
 Installeer de SDK, de automatische instrumentaties en de OTLP/HTTP-exporters:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Maak de SDK in een eigen bestand:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Via HTTP heeft elk signaal een eigen pad onder het endpoint. SDK's en de collect
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Profielen | `https://oneuptime.com/otlp/v1/profiles` |
 
-Voor continue profilering sturen de meeste profilers naar het Pyroscope-compatibele endpoint — zie [Continue profilering](/docs/telemetry/profiles). Een collector die OTLP-profielen exporteert, moet het `profiles_endpoint` van de exporter instellen op `https://oneuptime.com/otlp/v1/profiles`, omdat hij profielen standaard naar een ontwikkelpad stuurt dat OneUptime niet bedient.
+Voor continue profilering sturen de meeste profilers naar het Pyroscope-compatibele endpoint — zie [Profielen](/docs/telemetry/profiles). Een collector die OTLP-profielen exporteert, moet het `profiles_endpoint` van de exporter instellen op `https://oneuptime.com/otlp/v1/profiles`, omdat hij profielen standaard naar een ontwikkelpad stuurt dat OneUptime niet bedient.
 
 ### OTLP via gRPC
 
@@ -373,7 +375,7 @@ OneUptime biedt OTLP/gRPC aan op dezelfde host als de webapp, op poort 443 via T
 
 Bij een zelf gehoste installatie bereikt gRPC OneUptime alleen via HTTPS: een onversleutelde HTTP-verbinding (h2c) wordt geweigerd. Wordt je instantie via gewoon HTTP aangeboden, gebruik dan OTLP/HTTP.
 
-Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Requests Per Minute Limit** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
+Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Limiet voor verzoeken per minuut** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
 
 ### Antwoorden
 
@@ -387,7 +389,7 @@ OneUptime beantwoordt een export zodra de gegevens in de wachtrij staan, en de g
 | `413` | — | Het verzoek is groter dan de groottelimiet. | Stuur kleinere batches. |
 | `415` | — | Niet-ondersteunde `Content-Encoding`. | Gebruik `gzip`, `deflate` of `zstd`, of geen compressie. |
 | `422` | `PERMISSION_DENIED` | De sleutel is uitgeschakeld, of het is een browsersleutel die buiten zijn toegestane origins wordt gebruikt. | Schakel de sleutel weer in, of stuur met een serversleutel. |
-| `429` | — | De **Requests Per Minute Limit** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
+| `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
 | `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf. |
 
 `401`, `402`, `413`, `415` en `422` zijn permanente fouten voor OTLP-exporters: de exporter laat de batch vallen en logt de fout in plaats van het opnieuw te proberen.
@@ -407,8 +409,8 @@ De pagina van elke sleutel, onder **Projectinstellingen → Telemetrie & APM →
 | **Vastgezette servicenaam** | Indien ingesteld, vervangt `service.name` bij alles wat met deze sleutel via OTLP/HTTP wordt gestuurd. |
 | **Ingeschakeld** | Zet dit uit om met de sleutel gestuurde gegevens meteen niet meer te accepteren, zonder hem te verwijderen. |
 | **Verloopt om** | Na deze datum wordt de sleutel geweigerd. Leeg betekent dat hij nooit verloopt. |
-| **Requests Per Minute Limit** | Het maximale aantal OTLP/HTTP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
-| **Last Used At** | Wanneer voor het laatst gegevens met de sleutel zijn geaccepteerd. Gebruik dit om sleutels te vinden die je veilig kunt roteren of verwijderen. |
+| **Limiet voor verzoeken per minuut** | Het maximale aantal OTLP/HTTP-verzoeken per minuut dat met de sleutel wordt geaccepteerd, over alle clients die hem gebruiken. Leeg betekent geen limiet bij een serversleutel, en 6.000 bij een browsersleutel. |
+| **Laatst gebruikt op** | Wanneer voor het laatst gegevens met de sleutel zijn geaccepteerd. Gebruik dit om sleutels te vinden die je veilig kunt roteren of verwijderen. |
 
 **Geheime sleutel opnieuw instellen** op de pagina van de sleutel vervangt het geheim. Elke applicatie en collector die met het oude stuurt, wordt geweigerd tot je hem bijwerkt. Voor browsersleutels, het veilig vervangen van een sleutel en wat elke weigering betekent, zie [Ingestiesleutels](/docs/telemetry/ingestion-keys).
 

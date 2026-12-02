@@ -14,10 +14,12 @@ import {
 } from "Common/Types/SecurityEvent/DetectionRuleLibrary";
 import { RECOMMENDED_THREAT_INTEL_LISTS } from "Common/Types/SecurityEvent/ThreatIntelFeedType";
 import { MITRE_TACTIC_TECHNIQUES } from "Common/Types/SecurityEvent/MitreAttack";
+import { LAST_MODIFIED_BY_ACTOR_TYPE_COLUMN } from "Common/Types/Database/RecordActor";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 
 /*
@@ -69,6 +71,8 @@ const CONTAIN_PLAYBOOK_PATH: string = `${PRODUCT}/playbooks/24000000-0000-4000-8
 const KNOWN_BAD_PLAYBOOK_PATH: string = `${PRODUCT}/playbooks/24000000-0000-4000-8000-000000000002`;
 // Contain Risky Sign-ins (the fixture's ?branching=1): an if and an else on threat intel.
 const BRANCHING_PLAYBOOK_PATH: string = `${PRODUCT}/playbooks/24000000-0000-4000-8000-000000000005`;
+// Stop When Nothing Is Known (the fixture's ?stopping=1): a Stop step on two lookups.
+const STOPPING_PLAYBOOK_PATH: string = `${PRODUCT}/playbooks/24000000-0000-4000-8000-000000000006`;
 // The runs held for an approval keep the runs page's old address.
 const RUNS_PATH: string = `${PRODUCT}/playbook-runs`;
 const ALL_RUNS_PATH: string = `${PRODUCT}/playbook-runs/all`;
@@ -90,11 +94,15 @@ const POWERSHELL_CASE_PATH: string = `${PRODUCT}/cases/20000000-0000-4000-8000-0
 // The spray case's triage run, whose cited checks re-run.
 const SPRAY_TRIAGE_RUN_ID: string = "29000000-0000-4000-8000-000000000142";
 
+// A row of views drawn as toggle buttons.
+const VIEW_TOGGLES: string = "button[aria-pressed]";
+
 // The fixture's two correlation rules, beside its six library rules.
 const SEQUENCE_RULE: string = "Spray, then a success";
 const FIRST_SEEN_RULE: string = "Admin console from a new address";
-// The team's rule that runs in real time (the fixture's ?realtime=1).
+// The team's rules that run in real time (the fixture's ?realtime=1): one fires on each event, one counts.
 const REAL_TIME_RULE: string = "Break-glass account signed in";
+const COUNTING_REAL_TIME_RULE: string = "Failed sign-ins from one address";
 
 // What a single rule counts by, which a correlation says in its YAML instead.
 const COUNTING_FIELDS: ReadonlyArray<RegExp> = [
@@ -109,6 +117,16 @@ detection:
   selection:
     className: Authentication
     statusName: Failure
+  condition: selection
+`;
+
+// A rule with a regular expression: the one kind that cannot run in real time.
+const REGEX_RULE_YAML: string = `title: Numbered admin signed in
+level: high
+detection:
+  selection:
+    className: Authentication
+    principalUser|re: '^adm[0-9]+$'
   condition: selection
 `;
 
@@ -209,6 +227,8 @@ interface OpenOptions {
   realtime?: boolean;
   // A playbook that branches, and its two runs on CASE-139 (the fixture's ?branching=1).
   branching?: boolean;
+  // A playbook with a Stop step, and its run that stopped (the fixture's ?stopping=1).
+  stopping?: boolean;
   // Case numbers, comma separated, whose every change the server refuses.
   refuse?: string;
   // ATT&CK Coverage's address: the view, and the tactic it opens on.
@@ -359,6 +379,9 @@ async function open(
   if (options.branching) {
     params.set("branching", "1");
   }
+  if (options.stopping) {
+    params.set("stopping", "1");
+  }
   const query: string = params.toString();
   await page.goto(query ? `${pathname}?${query}` : pathname);
   // The first load parses a large bundle.
@@ -431,6 +454,19 @@ async function boxOf(locator: Locator): Promise<Box> {
   return box!;
 }
 
+/*
+ * Where visible elements come to rest, for boxes compared with one another:
+ * boxOf's wait, then every box read in one frame (SuiteHelpers/Frames.ts). Two
+ * read one after the other are two round trips, each of its own moment.
+ */
+async function boxesOf(locators: Array<Locator>): Promise<Array<Box>> {
+  for (const locator of locators) {
+    await expect(locator).toBeVisible();
+  }
+  await pageAtRest(locators[0]!.page());
+  return boxesInOneFrame(locators);
+}
+
 async function fixture(page: Page): Promise<FixtureState> {
   return page.evaluate((): FixtureState => {
     return JSON.parse(
@@ -443,6 +479,37 @@ async function fixture(page: Page): Promise<FixtureState> {
       ),
     ) as FixtureState;
   });
+}
+
+/*
+ * #6149's UI review: the last change's version tag is one piece on its line -
+ * never "Version" at a line's end with the version under it - its words in
+ * the page's font and only the version in monospace.
+ */
+async function expectVersionTagWhole(lastChange: Locator): Promise<void> {
+  const shape: { lines: number; wordsFont: string; versionFont: string } =
+    await lastChange
+      .getByTestId("security-case-impact-last-change-version")
+      .evaluate(
+        (
+          tag: Element,
+        ): { lines: number; wordsFont: string; versionFont: string } => {
+          const version: Element | null = tag.querySelector("bdi");
+
+          return {
+            lines: Math.round(
+              tag.getBoundingClientRect().height /
+                parseFloat(getComputedStyle(tag).lineHeight),
+            ),
+            wordsFont: getComputedStyle(tag).fontFamily,
+            versionFont: version ? getComputedStyle(version).fontFamily : "",
+          };
+        },
+      );
+
+  expect(shape.lines).toBe(1);
+  expect(shape.wordsFont).not.toMatch(/mono/i);
+  expect(shape.versionFont).toMatch(/mono/i);
 }
 
 async function screenshot(
@@ -715,9 +782,11 @@ test.describe("the overview", () => {
         return new URL(request.url).pathname.replace(/^.*\/api/, "");
       },
     );
+    // ...and the layout reads today's ingestion budgets, for its banner.
     expect(routes.sort()).toEqual([
       "/security-case/overview",
       "/security-case/setup/status",
+      "/telemetry-ingestion-budget/project",
     ]);
     expect(
       state.listRequests.filter((request: { modelName: string }): boolean => {
@@ -1083,8 +1152,10 @@ test.describe("the overview", () => {
       await expect(problemRows(problems)).toHaveCount(2);
 
       // Inside the card, nothing running off a phone's screen.
-      const card: Box = await boxOf(gettingStarted(page));
-      const box: Box = await boxOf(problems);
+      const [card, box] = (await boxesOf([gettingStarted(page), problems])) as [
+        Box,
+        Box,
+      ];
       expect(box.x).toBeGreaterThanOrEqual(card.x);
       expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width + 0.5);
       await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -1428,17 +1499,19 @@ test.describe("the overview's rows of cards", () => {
 
     const entities: Locator = cardTitled(page, "Riskiest Entities");
     const queue: Locator = cardTitled(page, "Open Cases");
-    const entitiesBox: Box = await boxOf(entities);
-    const queueBox: Box = await boxOf(queue);
+    const [entitiesBox, queueBox] = (await boxesOf([entities, queue])) as [
+      Box,
+      Box,
+    ];
 
     // Two entities beside the whole queue: one height, on one line.
     expect(Math.round(entitiesBox.height)).toBe(Math.round(queueBox.height));
     expect(Math.round(entitiesBox.y)).toBe(Math.round(queueBox.y));
     // Its rows start under its header, as the queue's do: the room is under them.
-    const firstEntity: Box = await boxOf(
+    const [firstEntity, firstPriority] = (await boxesOf([
       entities.getByText("k.morgan@acme-commerce.example"),
-    );
-    const firstPriority: Box = await boxOf(queue.getByText("Critical").first());
+      queue.getByText("Critical").first(),
+    ])) as [Box, Box];
     expect(Math.abs(firstEntity.y - firstPriority.y)).toBeLessThanOrEqual(30);
     await screenshot(page, "overview-rows-short-1280");
 
@@ -1453,9 +1526,11 @@ test.describe("the overview's rows of cards", () => {
       ],
     ]) {
       const card: Locator = cardTitled(page, title!);
-      const cardBox: Box = await boxOf(card);
-      const heading: Box = await boxOf(card.getByTestId("card-header"));
-      const words: Box = await boxOf(card.getByText(sentence!));
+      const [cardBox, heading, words] = (await boxesOf([
+        card,
+        card.getByTestId("card-header"),
+        card.getByText(sentence!),
+      ])) as [Box, Box, Box];
       // The middle of the room under the header, give or take a line.
       const room: number =
         (heading.y + heading.height + cardBox.y + cardBox.height) / 2;
@@ -1699,16 +1774,12 @@ test.describe("the overview's top card", () => {
     for (const width of [1280, 768, 390]) {
       await open(page, OVERVIEW_PATH, { quiet: true, width });
 
-      const heading: Box = await boxOf(
+      const [heading, summary, button, area] = (await boxesOf([
         band(page).getByRole("heading", { name: "All quiet" }),
-      );
-      const summary: Box = await boxOf(
         band(page).getByTestId("security-status-summary"),
-      );
-      const button: Box = await boxOf(
         band(page).getByTestId("security-run-setup-test"),
-      );
-      const area: Box = await boxOf(band(page));
+        band(page),
+      ])) as [Box, Box, Box, Box];
 
       // The band pads as the cells do: 20px from sm up, 16px on a phone.
       const padding: number = width < 640 ? 16 : 20;
@@ -1745,13 +1816,11 @@ test.describe("the overview's top card", () => {
   }) => {
     await open(page, OVERVIEW_PATH, { width: 1280 });
 
-    const disc: Box = await boxOf(
+    const [disc, sourcesName, card] = (await boxesOf([
       band(page).getByTestId("security-status-disc"),
-    );
-    const sourcesName: Box = await boxOf(
       stage(page, "sources").getByText("Sources", { exact: true }),
-    );
-    const card: Box = await boxOf(topCard(page));
+      topCard(page),
+    ])) as [Box, Box, Box];
 
     // Inside the card's 1px border, 20px in: the cells' own padding.
     const contentStart: number = card.x + 1 + 20;
@@ -2010,7 +2079,7 @@ test.describe("the case queue", () => {
     await expect(
       page.locator('[data-testid^="security-case-view-"]'),
     ).toHaveCount(0);
-    await expect(page.locator("button[aria-pressed]")).toHaveCount(0);
+    await expect(page.locator(VIEW_TOGGLES)).toHaveCount(0);
   });
 
   test("each case page lists what its name says, from the side menu", async ({
@@ -2179,15 +2248,11 @@ test.describe("the case queue", () => {
       // The table's own header, as every table in the product has.
       await expect(header).toHaveAttribute("data-header-layout", "toolbar");
 
-      const titleBox: Box = await boxOf(
+      const [titleBox, actionsBox, descriptionBox] = (await boxesOf([
         header.getByTestId("card-header-title-block"),
-      );
-      const actionsBox: Box = await boxOf(
         header.getByTestId("card-header-actions"),
-      );
-      const descriptionBox: Box = await boxOf(
         header.getByTestId("card-description"),
-      );
+      ])) as [Box, Box, Box];
 
       // Beside the title, not on a line of their own under it.
       expect(
@@ -2310,8 +2375,6 @@ test.describe("the case queue", () => {
   }: {
     page: Page;
   }) => {
-    const NBSP: string = String.fromCharCode(0xa0);
-
     await open(page, CASES_PATH, { width: 1344, lang: "de" });
     const apiKey: Locator = page
       .locator("table tbody tr")
@@ -2326,21 +2389,17 @@ test.describe("the case queue", () => {
         .evaluate((element: Element): string => {
           return element.textContent || "";
         }),
-    ).toBe(`1 Erkennung, vor${NBSP}5${NBSP}Stunden`);
+    ).toBe(`1 Erkennung, vor${NO_BREAK_SPACE}${withUnit(5, "Stunden")}`);
 
     for (const caseNumber of ["CASE-142", "CASE-137"]) {
       const row: Locator = page
         .locator("table tbody tr")
         .filter({ hasText: caseNumber });
-      const line: Box = await boxOf(
+      const [line, read, title] = (await boxesOf([
         row.getByTestId("security-case-row-source-line"),
-      );
-      const read: Box = await boxOf(
         row.getByTestId("security-case-row-ai-verdict"),
-      );
-      const title: Box = await boxOf(
         row.getByTestId("security-case-row-number"),
-      );
+      ])) as [Box, Box, Box];
 
       // Under the whole line, starting where the case's title does.
       expect(read.y, caseNumber).toBeGreaterThanOrEqual(
@@ -2413,6 +2472,201 @@ test.describe("the case queue", () => {
 
     await screenshot(page, "cases-long-team-1280-de", { fullPage: false });
   });
+
+  /*
+   * #5485's follow-up: "Russian Security case names still cut at 1280". At
+   * a 1280 laptop the Case column sat near its 14rem floor in Russian (and
+   * German), and its two lines cut the longer titles - "Defender XDR:
+   * suspicious PowerShell on web..." and "Impossible travel for
+   * k.morgan@acme-commerce...": a title has three lines now. At a smaller
+   * laptop the person a case was assigned to was squeezed under the sticky
+   * Просмотр and ⋯ ("Maya C" of "Maya Chen"): where the queue does not fit,
+   * a case's status is drawn under its priority, as an incident's severity
+   * is under its state. At both, every title and whoever has the case are
+   * whole, clear of the row's buttons. The fixture is 64px narrower than
+   * production: 1344 here is a 1280 laptop, 1280 a 1216 one.
+   */
+  for (const laptop of [
+    { name: "a 1280 laptop", width: 1344, isStatusUnderPriority: false },
+    { name: "a 1216 laptop", width: 1280, isStatusUnderPriority: true },
+  ]) {
+    test(`in Russian at ${laptop.name}, every case's title and whoever has it are whole, clear of the row's buttons${
+      laptop.isStatusUnderPriority
+        ? ", the status drawn under the priority"
+        : ""
+    }`, async ({ page }: { page: Page }) => {
+      await open(page, CASES_PATH, { width: laptop.width, lang: "ru" });
+      await expect(page.locator("table tbody tr").first()).toBeVisible({
+        timeout: 30000,
+      });
+      await pageAtRest(page);
+
+      await expect(
+        page.getByRole("columnheader", { name: "Приоритет", exact: true }),
+      ).toHaveCount(1);
+
+      if (laptop.isStatusUnderPriority) {
+        // Folded: no column of its own.
+        await expect(
+          page.getByRole("columnheader", { name: "Статус", exact: true }),
+        ).toHaveCount(0);
+      }
+
+      await expectCaseQueueNamesWhole(page, laptop);
+    });
+  }
+
+  interface CaseQueueLaptop {
+    name: string;
+    isStatusUnderPriority: boolean;
+  }
+
+  async function expectCaseQueueNamesWhole(
+    page: Page,
+    laptop: CaseQueueLaptop,
+  ): Promise<void> {
+    interface CaseRowReading {
+      caseNumber: string;
+      // The case's title, and whether its three lines cut it.
+      title: string;
+      isTitleCut: boolean;
+      priority: string;
+      assignee: string;
+      isAssigneeCut: boolean;
+      assigneeEnd: number;
+      buttonsStart: number;
+    }
+
+    // Every row, read in one frame.
+    const rows: Array<CaseRowReading> = await page.evaluate(
+      (): Array<CaseRowReading> => {
+        const headers: Array<string> = Array.from(
+          document.querySelectorAll("table thead th"),
+        ).map((cell: Element): string => {
+          return (cell.textContent || "").trim();
+        });
+        const priorityIndex: number = headers.indexOf("Приоритет");
+        const assigneeIndex: number = headers.indexOf("Исполнитель");
+
+        return Array.from(document.querySelectorAll("table tbody tr")).map(
+          (row: Element): CaseRowReading => {
+            const cells: Array<HTMLElement> = Array.from(
+              row.children,
+            ) as Array<HTMLElement>;
+            const assigneeCell: HTMLElement = cells[assigneeIndex]!;
+            // The name's own box: the deepest element holding its words.
+            const nameElements: Array<HTMLElement> = Array.from(
+              assigneeCell.querySelectorAll<HTMLElement>("*"),
+            ).filter((element: HTMLElement): boolean => {
+              return (
+                element.children.length === 0 &&
+                (element.textContent || "").trim().length > 2
+              );
+            });
+            const name: HTMLElement =
+              nameElements[nameElements.length - 1] || assigneeCell;
+            const view: HTMLElement | null = Array.from(
+              row.querySelectorAll<HTMLElement>("button"),
+            ).find((button: HTMLElement): boolean => {
+              return (button.textContent || "").trim() === "Просмотр";
+            }) as HTMLElement | null;
+            const title: HTMLElement | null = row.querySelector<HTMLElement>(
+              "[data-testid=security-case-row-title]",
+            );
+
+            return {
+              caseNumber:
+                ((row.textContent || "").match(/CASE-\d+/) || [""])[0] || "",
+              // The title as written (IsolatedText's bdi), after its number.
+              title: (
+                title?.querySelector("bdi")?.textContent ||
+                title?.textContent ||
+                ""
+              ).trim(),
+              isTitleCut: title
+                ? title.scrollHeight > title.clientHeight + 1
+                : true,
+              priority: (cells[priorityIndex]?.innerText || "")
+                .replace(/\s+/g, " ")
+                .trim(),
+              assignee: (name.textContent || "").trim(),
+              isAssigneeCut: name.scrollWidth > name.clientWidth + 1,
+              assigneeEnd: name.getBoundingClientRect().right,
+              buttonsStart: view ? view.getBoundingClientRect().left : 0,
+            };
+          },
+        );
+      },
+    );
+
+    expect(rows.length).toBeGreaterThan(3);
+
+    // Every case's title, whole: none cut short to "...".
+    expect(
+      rows
+        .filter((row: CaseRowReading): boolean => {
+          return row.isTitleCut;
+        })
+        .map((row: CaseRowReading): string => {
+          return row.title;
+        }),
+      laptop.name,
+    ).toEqual([]);
+    expect(
+      rows.find((row: CaseRowReading): boolean => {
+        return row.caseNumber === "CASE-139";
+      })?.title,
+    ).toBe("Impossible travel for k.morgan@acme-commerce.example");
+
+    /*
+     * Folded, each priority carries its case's status beneath it, named
+     * Статус for a screen reader (the folded column's own name).
+     */
+    if (laptop.isStatusUnderPriority) {
+      expect(
+        rows.find((row: CaseRowReading): boolean => {
+          return row.caseNumber === "CASE-142";
+        })?.priority,
+      ).toBe("Критический Статус Расследование");
+      expect(
+        rows.find((row: CaseRowReading): boolean => {
+          return row.caseNumber === "CASE-141";
+        })?.priority,
+      ).toBe("Высокий Статус Новое");
+    }
+
+    // Whoever has the case: whole, and ending before the row's buttons start.
+    for (const person of ["Maya Chen", "Priya Nair", "Diego Alvarez"]) {
+      const row: CaseRowReading | undefined = rows.find(
+        (reading: CaseRowReading): boolean => {
+          return reading.assignee === person;
+        },
+      );
+
+      expect(row, `${laptop.name}: ${person}`).toBeDefined();
+      expect(row!.isAssigneeCut, `${laptop.name}: ${person}`).toBe(false);
+      expect(row!.buttonsStart, `${laptop.name}: ${person}`).toBeGreaterThan(0);
+      expect(row!.assigneeEnd, `${laptop.name}: ${person}`).toBeLessThanOrEqual(
+        row!.buttonsStart + 0.5,
+      );
+    }
+
+    // And the queue fits its card: nothing scrolls sideways.
+    const scroller: Locator = page
+      .locator("table")
+      .locator("xpath=ancestor::div[@data-testid='table-scroll'][1]");
+    expect(await overflowOf(scroller), laptop.name).toBeLessThanOrEqual(1);
+    await expectNoSidewaysScroll(page, {
+      tolerance: 1,
+      message: `ru open, ${laptop.name}`,
+    });
+
+    await screenshot(
+      page,
+      `cases-ru-${laptop.isStatusUnderPriority ? "1216" : "1280"}`,
+      { fullPage: false },
+    );
+  }
 
   test("Closed Cases says in each case's line when it closed", async ({
     page,
@@ -2534,6 +2788,9 @@ test.describe("the case queue", () => {
  */
 
 const SPRAY_CASE_ID: string = "20000000-0000-4000-8000-000000000142";
+
+// The row across the foot of the case's figures: its record line, no figure.
+const CASE_FIGURES_FOOTER: string = "[data-testid='event-stat-bar-footer']";
 
 /*
  * A case's pages, as its side menu lists them: the section, the entry, the
@@ -3553,9 +3810,18 @@ test.describe("a case", () => {
     await expect(page.getByTestId("security-case-ai-card")).toBeVisible();
     await expect(page.getByText("TA0006 Credential Access")).toBeVisible();
 
-    // The case's other parts are pages of their own, not on its Overview.
+    // Why the case was opened, and what to do about it (#9556, #9557).
+    await expect(page.getByTestId("security-case-why-opened")).toBeVisible();
+    await expect(page.getByTestId("security-case-response-plan")).toBeVisible();
+
+    /*
+     * The case's other parts are pages of their own, not on its Overview:
+     * the list of its detections, its timeline and its notes. The detection
+     * that opened it is explained on the Overview; the list stays on
+     * Detections.
+     */
     for (const text of [
-      "31 times",
+      "Showing 1-3 of 3 security detections",
       "took the case.",
       "Approving the suspend.",
     ]) {
@@ -3612,10 +3878,14 @@ test.describe("a case", () => {
     }
 
     /*
-     * Read once, for every page: no page read the case again. The project's
-     * own fields are read by their card, as every record's are - only the
-     * case's customFields, on the two pages that show them: the Overview and
-     * Custom Fields.
+     * Read once, for every page: no page read the case again. Beside that
+     * read, a part of a page reads only the columns it draws, as every
+     * record's parts do: the project's own fields read the case's
+     * customFields, on the two pages that show them - the Overview and
+     * Custom Fields - and, on the Overview alone, the line at the foot of
+     * its figures reads who created and who last modified the case
+     * (#10461), and the notice that OneUptime AI is on a case reads whether
+     * it holds this one (#10353).
      */
     expect(
       (await fixture(page)).listRequests.length,
@@ -3641,8 +3911,30 @@ test.describe("a case", () => {
         return request.select.join(",") === "customFields";
       },
     );
-    expect(caseReads.length - fieldReads.length).toBe(1);
+    const activityReads: Array<{ select: Array<string> }> = caseReads.filter(
+      (request: { select: Array<string> }): boolean => {
+        return request.select.includes(LAST_MODIFIED_BY_ACTOR_TYPE_COLUMN);
+      },
+    );
+    const holdReads: Array<{ select: Array<string> }> = caseReads.filter(
+      (request: { select: Array<string> }): boolean => {
+        return request.select.includes("aiHoldOutcome");
+      },
+    );
+    expect(
+      caseReads.length -
+        fieldReads.length -
+        activityReads.length -
+        holdReads.length,
+    ).toBe(1);
     expect(fieldReads).toHaveLength(2);
+    expect(activityReads).toHaveLength(1);
+    expect(activityReads[0]!.select).not.toContain("title");
+    expect(
+      holdReads.map((request: { select: Array<string> }): Array<string> => {
+        return request.select;
+      }),
+    ).toEqual([["_id", "aiHoldOutcome", "aiHoldUntil"]]);
 
     // The case's crumb opens its Overview.
     await page
@@ -4162,8 +4454,10 @@ test.describe("a case", () => {
     );
 
     await expect(phoneIdentity).toBeVisible({ timeout: 30000 });
-    const keyBox: Box = await boxOf(phoneIdentity.locator("svg").first());
-    const lineBox: Box = await boxOf(phoneIdentity.getByRole("link"));
+    const [keyBox, lineBox] = (await boxesOf([
+      phoneIdentity.locator("svg").first(),
+      phoneIdentity.getByRole("link"),
+    ])) as [Box, Box];
 
     expect(Math.abs(keyBox.y - lineBox.y)).toBeLessThan(8);
     expect(keyBox.x + keyBox.width).toBeLessThanOrEqual(lineBox.x + 1);
@@ -4282,6 +4576,123 @@ test.describe("a case", () => {
       })
       .toBe(`${SPRAY_CASE_PATH}/detections`);
     await expect(page.getByText("31 times")).toBeVisible({ timeout: 30000 });
+  });
+
+  /*
+   * #6149's follow-up: a case's Story and Impact read in the reader's
+   * language - every sentence of both cards, the last change's sentence
+   * among them, which used to put a German change title inside English
+   * words - and in Persian right to left, a Latin name, address or time set
+   * apart in its line.
+   */
+  test("the Story and the Impact read in German, and in Persian right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const impact: Locator = page.getByTestId("security-case-impact");
+    const summary: Locator = impact.getByTestId("security-case-impact-summary");
+    const lastChange: Locator = impact.getByTestId(
+      "security-case-impact-last-change",
+    );
+
+    await open(page, DOMAIN_CASE_PATH, { lang: "de" });
+    await expect(summary).toBeVisible({ timeout: 30000 });
+    await expect(summary.getByRole("listitem")).toHaveText([
+      "Aus dem Internet erreichbar",
+      "Nennt 1 Datensatz",
+      "Ruft 2 andere auf",
+      "Aufgerufen von 1",
+      "1 Monitor",
+      "1 Statusseite",
+    ]);
+    await expect(impact).toContainText(
+      "build-runner-07 hat eine öffentliche Adresse, 198.51.100.23.",
+    );
+    await expect(lastChange).toContainText("Letzte Änderung");
+    await expect(lastChange).toContainText(
+      /Deployed runner image 2026\.10\.2 auf build-runner-07, .+: vor der ersten Erkennung/,
+    );
+    await expect(lastChange).toContainText("Version 2026.10.2");
+    await expectVersionTagWhole(lastChange);
+    // At 1280 the German sentence fills its line: the tag moves under it whole.
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await expectVersionTagWhole(lastChange);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await impact
+      .getByRole("button", {
+        name: "Gefährdete Datensätze anzeigen",
+        exact: true,
+      })
+      .click();
+    await expect(
+      impact.getByTestId("security-case-impact-details"),
+    ).toContainText("Überwacht von");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "case-impact-de");
+
+    // The story in German: its filters, its items' words, its window.
+    await open(page, `${SPRAY_CASE_PATH}/story`, { lang: "de" });
+    const story: Locator = page.getByTestId("security-case-story");
+    const items: Locator = story.getByTestId("security-case-story-item");
+
+    await expect(items.first()).toBeVisible({ timeout: 30000 });
+    await expect(
+      story.getByTestId("security-case-story-filter-Attack"),
+    ).toContainText("Angriff");
+    await expect(
+      story.getByTestId("security-case-story-filter-Response"),
+    ).toContainText("Reaktion");
+    await expect(items.nth(0)).toContainText("413 solche Ereignisse");
+    await expect(items.nth(1)).toContainText("31-mal ausgelöst");
+    await expect(items.nth(2)).toContainText("Fall eröffnet");
+    await expect(items.nth(5)).toContainText("Fall bestätigt");
+    await expect(items.nth(8)).toContainText("Geschrieben von Maya Chen");
+    await expect(story).toContainText("Rund um die Erkennungen des Falls:");
+    await expect(story).not.toContainText("events like this");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "case-story-de");
+
+    /*
+     * In Persian the cards read right to left; the deploy's own title reads
+     * its own way inside the Persian sentence, and the record's name is set
+     * apart in it.
+     */
+    await open(page, DOMAIN_CASE_PATH, { lang: "fa" });
+    await expect(summary).toBeVisible({ timeout: 30000 });
+    await expect(lastChange).toContainText("آخرین تغییر");
+    await expect(lastChange).toContainText("پیش از نخستین تشخیص");
+    await expect(
+      lastChange.getByTestId("security-case-impact-last-change-title"),
+    ).toHaveCSS("direction", "ltr");
+    await expect(impact).toHaveCSS("direction", "rtl");
+    await expectVersionTagWhole(lastChange);
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "case-impact-fa");
+
+    await open(page, `${SPRAY_CASE_PATH}/story`, { lang: "fa" });
+    await expect(items.first()).toBeVisible({ timeout: 30000 });
+    await expect(
+      story.getByTestId("security-case-story-filter-Attack"),
+    ).toContainText("حمله");
+    await expect(items.nth(5)).toContainText("پرونده تأیید شد");
+    await expect(items.nth(8)).toContainText("Maya Chen");
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "case-story-fa");
+
+    // On a phone, in German and in the dark.
+    await open(page, DOMAIN_CASE_PATH, {
+      lang: "de",
+      width: 390,
+      height: 844,
+      theme: "dark",
+    });
+    await expect(lastChange).toContainText("Letzte Änderung", {
+      timeout: 30000,
+    });
+    await expectVersionTagWhole(lastChange);
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "case-impact-de-390-dark");
   });
 
   test("the Private Notes page: what the team wrote, and the composer for more", async ({
@@ -4414,15 +4825,15 @@ test.describe("a case", () => {
       await expect(caseHeader(page)).toBeVisible({ timeout: 30000 });
       await pageAtRest(page);
 
-      const header: Box = await boxOf(caseHeader(page));
-      const actions: Box = await boxOf(
+      const [header, actions] = (await boxesOf([
+        caseHeader(page),
         page.getByTestId("security-case-actions"),
-      );
+      ])) as [Box, Box];
       const titleLocator: Locator = page.getByTestId("security-case-title");
-      const title: Box = await boxOf(titleLocator);
-      const chips: Box = await boxOf(
+      const [title, chips] = (await boxesOf([
+        titleLocator,
         titleLocator.locator("xpath=preceding-sibling::div[1]"),
-      );
+      ])) as [Box, Box];
       const buttons: Array<Box> = [];
 
       for (const button of await page
@@ -4476,14 +4887,16 @@ test.describe("a case", () => {
     await expect(caseHeader(page)).toBeVisible({ timeout: 30000 });
     await pageAtRest(page);
 
-    const header: Box = await boxOf(caseHeader(page));
-    const actions: Box = await boxOf(page.getByTestId("security-case-actions"));
+    const [header, actions] = (await boxesOf([
+      caseHeader(page),
+      page.getByTestId("security-case-actions"),
+    ])) as [Box, Box];
     const titleLocator: Locator = page.getByTestId("security-case-title");
-    const title: Box = await boxOf(titleLocator);
-    const chips: Box = await boxOf(
+    const [title, chips, more] = (await boxesOf([
+      titleLocator,
       titleLocator.locator("xpath=preceding-sibling::div[1]"),
-    );
-    const more: Box = await boxOf(page.getByTestId("security-case-more"));
+      page.getByTestId("security-case-more"),
+    ])) as [Box, Box, Box];
     const buttons: Array<Box> = [];
 
     for (const action of [
@@ -4547,13 +4960,19 @@ test.describe("a case", () => {
       for (const step of await steps.getByRole("listitem").all()) {
         stepBoxes.push(await boxOf(step));
       }
-      for (const figure of await figures.locator(":scope > div").all()) {
+      /*
+       * The figures are the bar's cells: the row across its foot - the
+       * case's record line (#10461) - is no figure, and spans every column.
+       */
+      for (const figure of await figures
+        .locator(`:scope > div:not(${CASE_FIGURES_FOOTER})`)
+        .all()) {
         figureBoxes.push(await boxOf(figure));
       }
 
       // No word of a step's name or a figure's label split across two lines.
       const brokenWords: Array<string> = await page.evaluate(
-        (): Array<string> => {
+        (footer: string): Array<string> => {
           const broken: Array<string> = [];
           const names: Array<Element> = [
             ...Array.from(
@@ -4563,7 +4982,7 @@ test.describe("a case", () => {
             ),
             ...Array.from(
               document.querySelectorAll(
-                "[role='group'][aria-label='Case figures'] > div > div:first-child > span",
+                `[role='group'][aria-label='Case figures'] > div:not(${footer}) > div:first-child > span`,
               ),
             ),
           ];
@@ -4595,6 +5014,7 @@ test.describe("a case", () => {
 
           return broken;
         },
+        CASE_FIGURES_FOOTER,
       );
 
       expect(brokenWords, `words split across lines at ${width}`).toEqual([]);
@@ -4644,9 +5064,11 @@ test.describe("a case", () => {
       await expect(caseHeader(page)).toBeVisible({ timeout: 30000 });
       await pageAtRest(page);
 
-      const header: Box = await boxOf(caseHeader(page));
-      const more: Box = await boxOf(page.getByTestId("security-case-more"));
-      const title: Box = await boxOf(page.getByTestId("security-case-title"));
+      const [header, more, title] = (await boxesOf([
+        caseHeader(page),
+        page.getByTestId("security-case-more"),
+        page.getByTestId("security-case-title"),
+      ])) as [Box, Box, Box];
       const buttons: Array<Box> = [];
 
       for (const action of ["Run Playbook", "Declare Incident", "Close Case"]) {
@@ -4719,7 +5141,7 @@ test.describe("a case", () => {
 
     await toggle.click();
     const menu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
     for (const title of ["Overview", "Timeline", "Entities", "Private Notes"]) {
       await expect(
@@ -4891,10 +5313,10 @@ test.describe("playbooks", () => {
     ).toBeVisible();
     await pageAtRest(page);
     // The tiles fill the dialog, not a column in its middle.
-    const dialogBox: Box = await boxOf(dialog);
-    const pickerBox: Box = await boxOf(
+    const [dialogBox, pickerBox] = (await boxesOf([
+      dialog,
       dialog.getByTestId("security-playbook-templates"),
-    );
+    ])) as [Box, Box];
     expect(pickerBox.x - dialogBox.x).toBeLessThanOrEqual(48);
     expect(
       dialogBox.x + dialogBox.width - (pickerBox.x + pickerBox.width),
@@ -5118,10 +5540,11 @@ test.describe("playbooks", () => {
   /*
    * Run This Step is the one picker a branch is set with: under More fields
    * (most steps always run), each result of each step before it a choice,
-   * worded as the step's card words it. Picking Always lets the step run
-   * whatever came before it, and the card's line goes.
+   * worded as the step's card words it. Several can be picked; with none
+   * picked it reads Always, the step runs whatever came before it, and the
+   * card's line goes.
    */
-  test("Run This Step waits under More fields, offers each result of the steps before it, and Always lets a step run whatever came before", async ({
+  test("Run This Step waits under More fields, offers each result of the steps before it, and with none picked a step runs whatever came before", async ({
     page,
   }: {
     page: Page;
@@ -5145,13 +5568,11 @@ test.describe("playbooks", () => {
       name: /^Run This Step/,
     });
     await expect(runIf).toBeVisible();
-    await expect(
-      dialog
-        .locator(".ou-select__single-value")
-        .filter({ hasText: "Only if step 1" }),
-    ).toHaveText(
+    await expect(dialog.locator(".ou-select__multi-value__label")).toHaveText([
       "Only if step 1 (Check entities against threat intel) found a known-bad entity",
-    );
+    ]);
+    // One result: nothing more to ask.
+    await expect(dialog.getByText("Run When")).toHaveCount(0);
     await expect(
       dialog.getByText("Carry On If It Fails").first(),
     ).toBeVisible();
@@ -5159,18 +5580,23 @@ test.describe("playbooks", () => {
       fullPage: false,
     });
 
-    // Always, then each result of each step before it: two, for a lookup.
+    // Each other result of each step before it: two, for a lookup.
     await runIf.click();
     await expect(page.locator(".ou-select__option")).toHaveText([
-      "Always",
-      "Only if step 1 (Check entities against threat intel) found a known-bad entity",
       "Only if step 1 (Check entities against threat intel) found nothing known-bad",
       "Only if step 2 (Set the priority) succeeded",
     ]);
-    await page
-      .locator(".ou-select__option", { hasText: "Always" })
-      .first()
+    await page.keyboard.press("Escape");
+
+    // Its result removed, it reads Always.
+    await dialog
+      .getByRole("button", {
+        name: "Remove Only if step 1 (Check entities against threat intel) found a known-bad entity",
+      })
       .click();
+    await expect(dialog.locator(".ou-select__placeholder")).toHaveText(
+      "Always",
+    );
     await expect(dialog.getByTestId("modal-footer-submit-button")).toHaveText(
       "Save Step",
     );
@@ -5212,6 +5638,220 @@ test.describe("playbooks", () => {
     }>;
     expect(steps[2]!.runIf).toBeUndefined();
     expect(steps[1]!.runIf).toBeDefined();
+  });
+
+  /*
+   * Run This Step takes several results: with two picked, Run When asks
+   * whether the step waits for all of them or runs on any one. Saved as any
+   * one, the step's card says both results with "or", and the playbook saves
+   * them as a group.
+   */
+  test("two results picked ask Run When, and a step saved to run on any one says both on its card", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, KNOWN_BAD_PLAYBOOK_PATH);
+    await expect(page.getByTestId("security-playbook-step-2")).toBeVisible({
+      timeout: 30000,
+    });
+    await page.getByRole("button", { name: "Step 3 actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit Step" }).click();
+
+    const dialog: Locator = page.getByRole("dialog").first();
+    await dialog.getByRole("button", { name: /More fields/ }).click();
+    await dialog.getByRole("combobox", { name: /^Run This Step/ }).click();
+    await page
+      .locator(".ou-select__option", {
+        hasText: "Only if step 2 (Set the priority) succeeded",
+      })
+      .click();
+
+    const all: Locator = dialog.getByRole("radio", {
+      name: "When all of them happened",
+    });
+    const any: Locator = dialog.getByRole("radio", {
+      name: "When any one of them happened",
+    });
+    await expect(dialog.getByText("Run When")).toBeVisible();
+    await expect(all).toBeChecked();
+    await any.check();
+    await screenshot(page, "playbook-run-when-desktop", { fullPage: false });
+
+    await dialog.getByTestId("modal-footer-submit-button").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(
+      page.getByTestId("security-playbook-step-2-run-if"),
+    ).toHaveText("Only if step 1 found a known-bad entity or step 2 succeeded");
+
+    const saved: Array<{ data: Record<string, unknown> }> = await page.evaluate(
+      (): Array<{ data: Record<string, unknown> }> => {
+        return JSON.parse(
+          JSON.stringify(
+            (
+              window as unknown as {
+                __securityOperationsFixture: {
+                  updates: Array<{
+                    modelName: string;
+                    data: Record<string, unknown>;
+                  }>;
+                };
+              }
+            ).__securityOperationsFixture.updates.filter(
+              (update: { modelName: string }): boolean => {
+                return update.modelName === "SecurityPlaybook";
+              },
+            ),
+          ),
+        );
+      },
+    );
+    expect(saved).toHaveLength(1);
+    const steps: Array<{ id: string; runIf?: Record<string, unknown> }> =
+      saved[0]!.data["steps"] as Array<{
+        id: string;
+        runIf?: Record<string, unknown>;
+      }>;
+    expect(steps[2]!.runIf).toEqual({
+      match: "Any",
+      conditions: [
+        { stepId: steps[0]!.id, outcome: "Found" },
+        { stepId: steps[1]!.id, outcome: "Succeeded" },
+      ],
+    });
+  });
+
+  /*
+   * A Stop step is picked like any other, under Flow control, the picker's
+   * last group. Its dialog asks why it stops - and neither Needs Approval
+   * nor Carry On If It Fails, which it cannot use - and its card says why.
+   */
+  test("Stop the run is picked under Flow control, asks why it stops and nothing it cannot use, and its card says why", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, KNOWN_BAD_PLAYBOOK_PATH);
+    await expect(page.getByTestId("security-playbook-step-2")).toBeVisible({
+      timeout: 30000,
+    });
+    await page.getByRole("button", { name: "Add Step" }).click();
+
+    const dialog: Locator = page.getByRole("dialog").first();
+    await expect(dialog.getByText("Flow control")).toBeVisible();
+    await dialog.getByText("Stop the run", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Next", exact: true }).click();
+
+    const why: Locator = dialog.getByRole("textbox", { name: /Why It Stops/ });
+    await expect(why).toBeVisible();
+    await expect(dialog.getByText("Needs Approval")).toHaveCount(0);
+    const moreFields: Locator = dialog.getByRole("button", {
+      name: /More fields/,
+    });
+    await expect(moreFields).toContainText("Run This Step");
+    await expect(moreFields).not.toContainText("Carry On If It Fails");
+
+    await why.fill("Nothing known-bad: nothing to contain");
+    await moreFields.click();
+    await dialog.getByRole("combobox", { name: /^Run This Step/ }).click();
+    await page
+      .locator(".ou-select__option", {
+        hasText:
+          "Only if step 1 (Check entities against threat intel) found nothing known-bad",
+      })
+      .click();
+    await screenshot(page, "playbook-stop-step-desktop", { fullPage: false });
+    await dialog.getByTestId("modal-footer-submit-button").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    const card: Locator = page.getByTestId("security-playbook-step-3");
+    await expect(card).toContainText("Stop the run");
+    await expect(card).toContainText("Nothing known-bad: nothing to contain");
+    await expect(
+      page.getByTestId("security-playbook-step-3-run-if"),
+    ).toHaveText("Only if step 1 found nothing known-bad");
+    await expect(card).not.toContainText("Needs approval");
+  });
+
+  /*
+   * A playbook with a Stop step (the fixture's ?stopping=1): Stop When
+   * Nothing Is Known stops when neither lookup found anything - all of two
+   * results - and notes when either found something - any one. Each card
+   * says it, and its run that stopped says where: the steps after the Stop
+   * step each say the run stopped there, in the reader's language, and the
+   * run's folded line says it ended there, as the playbook says.
+   */
+  test("a playbook with a Stop step says what each step waits on, and its run says where it stopped", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, STOPPING_PLAYBOOK_PATH, { stopping: true });
+    await expect(page.getByTestId("security-playbook-step-4")).toBeVisible({
+      timeout: 30000,
+    });
+
+    await expect(
+      page.getByTestId("security-playbook-step-2-run-if"),
+    ).toHaveText(
+      "Only if step 1 found nothing known-bad and step 2 found no activity",
+    );
+    await expect(page.getByTestId("security-playbook-step-2")).toContainText(
+      "Nothing known-bad and no activity: nothing to contain",
+    );
+    await expect(
+      page.getByTestId("security-playbook-step-4-run-if"),
+    ).toHaveText(
+      "Only if step 1 found a known-bad entity or step 2 found activity",
+    );
+
+    const run: Locator = page.getByTestId("security-playbook-run-card").first();
+    await expect(run.getByTestId("security-playbook-run-summary")).toHaveText(
+      "Ended at step 3 of 5, as the playbook says",
+    );
+    await run.getByTestId("security-playbook-run-steps-toggle").click();
+    for (const index of [3, 4]) {
+      await expect(
+        run.getByTestId(`security-playbook-run-step-${index}-stopped`),
+      ).toHaveText("The run stopped at step 3");
+      await expect(
+        run.getByTestId(`security-playbook-run-step-${index}-run-if`),
+      ).toHaveCount(0);
+    }
+    await expect(page.getByText(/Skipped: the run stopped/)).toHaveCount(0);
+    await screenshot(page, "playbook-stopped-run-desktop");
+
+    // In German, as the German Dashboard words it.
+    await open(page, STOPPING_PLAYBOOK_PATH, { stopping: true, lang: "de" });
+    await expect(
+      page.getByTestId("security-playbook-step-2-run-if"),
+    ).toHaveText(
+      "Nur wenn Schritt 1 nichts bekannt Bösartiges gefunden hat und Schritt 2 keine Aktivität gefunden hat",
+      { timeout: 30000 },
+    );
+    const germanRun: Locator = page
+      .getByTestId("security-playbook-run-card")
+      .first();
+    await expect(
+      germanRun.getByTestId("security-playbook-run-summary"),
+    ).toHaveText("Bei Schritt 3 von 5 beendet, wie das Playbook es vorsieht");
+    await germanRun.getByTestId("security-playbook-run-steps-toggle").click();
+    await expect(
+      germanRun.getByTestId("security-playbook-run-step-3-stopped"),
+    ).toHaveText("Die Ausführung wurde bei Schritt 3 gestoppt");
+
+    // On a phone, nothing runs off the side.
+    await open(page, STOPPING_PLAYBOOK_PATH, { stopping: true, width: 390 });
+    await expect(page.getByTestId("security-playbook-step-4")).toBeVisible({
+      timeout: 30000,
+    });
+    await page
+      .getByTestId("security-playbook-run-card")
+      .first()
+      .getByTestId("security-playbook-run-steps-toggle")
+      .click();
+    await expectNoSidewaysScroll(page, { tolerance: 1 });
+    await screenshot(page, "playbook-stopped-run-phone");
   });
 
   /*
@@ -5356,7 +5996,7 @@ test.describe("playbooks", () => {
     await expect(
       page.locator('[data-testid^="security-playbook-runs-view-"]'),
     ).toHaveCount(0);
-    await expect(page.locator("button[aria-pressed]")).toHaveCount(0);
+    await expect(page.locator(VIEW_TOGGLES)).toHaveCount(0);
     // With a run listed, the card says what the page holds.
     await expect(
       cardTitled(page, "Approvals").getByTestId("card-description"),
@@ -5425,16 +6065,12 @@ test.describe("playbooks", () => {
         .filter({ hasText: "Waiting for Approval" });
       await expect(held).toHaveCount(1, { timeout: 30000 });
 
-      const card: Box = await boxOf(held);
-      const title: Box = await boxOf(
+      const [card, title, approve, reject] = (await boxesOf([
+        held,
         held.getByText("Contain Compromised Okta Users", { exact: true }),
-      );
-      const approve: Box = await boxOf(
         held.getByRole("button", { name: "Approve" }),
-      );
-      const reject: Box = await boxOf(
         held.getByRole("button", { name: "Reject" }),
-      );
+      ])) as [Box, Box, Box, Box];
 
       // On the title's line - not a row of their own under an empty band.
       expect(approve.y, pathname).toBeLessThan(title.y + title.height);
@@ -5451,30 +6087,25 @@ test.describe("playbooks", () => {
     const running: Locator = page
       .getByTestId("security-playbook-run-card")
       .filter({ hasText: "Running" });
-    const runningTitle: Box = await boxOf(
+    const [runningCard, runningTitle, cancel] = (await boxesOf([
+      running,
       running.getByText("Escalate Known-Bad Indicators", { exact: true }),
-    );
-    const cancel: Box = await boxOf(
       running.getByRole("button", { name: "Cancel Run" }),
-    );
+    ])) as [Box, Box, Box];
     expect(cancel.y).toBeLessThan(runningTitle.y + runningTitle.height);
     expect(
-      (await boxOf(running)).x +
-        (await boxOf(running)).width -
-        (cancel.x + cancel.width),
+      runningCard.x + runningCard.width - (cancel.x + cancel.width),
     ).toBeLessThan(24);
 
     // A phone: the words keep the width, the buttons drop under them, still at the right.
     await open(page, RUNS_PATH, { width: 390, height: 844 });
     const heldOnPhone: Locator = page.getByTestId("security-playbook-run-card");
     await expect(heldOnPhone).toHaveCount(1, { timeout: 30000 });
-    const phoneCard: Box = await boxOf(heldOnPhone);
-    const phoneSummary: Box = await boxOf(
+    const [phoneCard, phoneSummary, phoneApprove] = (await boxesOf([
+      heldOnPhone,
       heldOnPhone.getByTestId("security-playbook-run-summary"),
-    );
-    const phoneApprove: Box = await boxOf(
       heldOnPhone.getByRole("button", { name: "Approve" }),
-    );
+    ])) as [Box, Box, Box];
     expect(phoneApprove.y).toBeGreaterThanOrEqual(
       phoneSummary.y + phoneSummary.height,
     );
@@ -5606,12 +6237,10 @@ test.describe("detections", () => {
     await expect(
       techniques.getByText("Available in the Rule Library", { exact: true }),
     ).toBeVisible();
-    const firstHeading: Box = await boxOf(
+    const [firstHeading, firstTile] = (await boxesOf([
       techniques.getByText("Covered by an enabled rule", { exact: true }),
-    );
-    const firstTile: Box = await boxOf(
       techniques.getByTestId("attack-technique-T1110"),
-    );
+    ])) as [Box, Box];
     expect(firstHeading.y + firstHeading.height).toBeLessThanOrEqual(
       firstTile.y,
     );
@@ -5739,8 +6368,7 @@ test.describe("detections", () => {
       const card: Locator = page
         .getByTestId("card")
         .filter({ has: libraryRows(page).first() });
-      const cardBox: Box = await boxOf(card);
-      const lastBox: Box = await boxOf(last);
+      const [cardBox, lastBox] = (await boxesOf([card, last])) as [Box, Box];
       const gap: number =
         cardBox.y + cardBox.height - (lastBox.y + lastBox.height);
 
@@ -5859,10 +6487,10 @@ test.describe("detections", () => {
       [BRUTE_FORCE_RULE, `rule-library-added-${BRUTE_FORCE_RULE.id}`],
       [CLOUDTRAIL_RULE, `rule-library-add-${CLOUDTRAIL_RULE.id}`],
     ] as Array<[{ id: string }, string]>) {
-      const name: Box = await boxOf(
+      const [name, endBox] = (await boxesOf([
         page.getByTestId(`rule-library-name-${rule.id}`),
-      );
-      const endBox: Box = await boxOf(page.getByTestId(end));
+        page.getByTestId(end),
+      ])) as [Box, Box];
       expect(
         Math.abs(endBox.y + endBox.height / 2 - (name.y + 12)),
       ).toBeLessThanOrEqual(4);
@@ -5945,14 +6573,12 @@ test.describe("detections", () => {
         "data-overflowing",
         "false",
       );
-      const card: Box = await boxOf(
+      const [card, add] = (await boxesOf([
         cardTitled(page, lang === "de" ? "Regelbibliothek" : "Rule Library"),
-      );
-      const add: Box = await boxOf(
         libraryRow(page, CLOUDTRAIL_RULE).getByTestId(
           `rule-library-add-${CLOUDTRAIL_RULE.id}`,
         ),
-      );
+      ])) as [Box, Box];
       expect(add.x + add.width).toBeLessThanOrEqual(card.x + card.width);
       await expectNoSidewaysScroll(page, { tolerance: 1 });
 
@@ -6365,12 +6991,10 @@ test.describe("detections", () => {
       expect(await scrollTopOf(page), `at ${width}`).toBe(0);
 
       // Each rule it lists has the events it reads under its name.
-      const name: Box = await boxOf(
+      const [name, reads] = (await boxesOf([
         page.getByTestId(`rule-library-add-name-${BRUTE_FORCE_RULE.id}`),
-      );
-      const reads: Box = await boxOf(
         page.getByTestId(`rule-library-add-data-${BRUTE_FORCE_RULE.id}`),
-      );
+      ])) as [Box, Box];
       expect(reads.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
       expect(Math.abs(reads.x - name.x)).toBeLessThanOrEqual(1);
 
@@ -6743,7 +7367,7 @@ test.describe("detections", () => {
       ["Security Cases", "true"],
       ["Events", "true"],
       ["Detections", "false"],
-      ["Playbooks", "true"],
+      ["Playbooks", "false"],
       ["AI", "false"],
       ["Workspace", "false"],
       ["Connections", "false"],
@@ -6765,15 +7389,15 @@ test.describe("detections", () => {
       "Events",
       "Entity Risk",
       "Correlate",
-      "Playbooks",
-      "Approvals",
-      "Playbook Runs",
     ]) {
       await expect(menuEntry(page, title)).toBeVisible();
     }
     // Folded: there, one click away, but not one more row on every visit.
     for (const title of [
       "Rule Library",
+      "Playbooks",
+      "Approvals",
+      "Playbook Runs",
       "Settings",
       "Setup Guide",
       "Case Priorities",
@@ -6786,9 +7410,11 @@ test.describe("detections", () => {
     // What waits for someone is counted beside the page that lists it.
     await expect(menuEntry(page, "Open Cases")).toContainText("6");
     await expect(menuEntry(page, "Assigned to Me")).toContainText("2");
-    await expect(menuEntry(page, "Approvals")).toContainText("1");
 
     await screenshot(page, "side-menu-desktop", { fullPage: false });
+
+    await menuSection(page, "Playbooks").click();
+    await expect(menuEntry(page, "Approvals")).toContainText("1");
 
     await menuSection(page, "Detections").click();
     await expect(menuEntry(page, "Rule Library")).toBeVisible();
@@ -6852,11 +7478,11 @@ test.describe("detections", () => {
     ];
 
     // Each counted entry, by the page whose menu draws it, its address and its count.
-    const counted: Array<[string, string, string]> = [
-      [OVERVIEW_PATH, CASES_PATH, "6"],
-      [OVERVIEW_PATH, MY_CASES_PATH, "2"],
-      [OVERVIEW_PATH, RUNS_PATH, "1"],
-      [SPRAY_CASE_PATH, `${SPRAY_CASE_PATH}/playbook-runs`, "1"],
+    const counted: Array<[string, string, number]> = [
+      [OVERVIEW_PATH, CASES_PATH, 6],
+      [OVERVIEW_PATH, MY_CASES_PATH, 2],
+      [OVERVIEW_PATH, RUNS_PATH, 1],
+      [SPRAY_CASE_PATH, `${SPRAY_CASE_PATH}/playbook-runs`, 1],
     ];
     const cutShort: Array<string> = [];
 
@@ -6872,7 +7498,11 @@ test.describe("detections", () => {
           const entry: Locator = sideMenu(page).locator(
             `a[href="${pathname!}"]`,
           );
-          await expect(entry).toContainText(count!, { timeout: 30000 });
+          // In the reader's digits, as the page's other counts: "۶" in Persian.
+          await expect(entry).toContainText(
+            new Intl.NumberFormat(lang || "en").format(count!),
+            { timeout: 30000 },
+          );
 
           const title: Locator = entry
             .getByTestId("side-menu-item-title")
@@ -6936,7 +7566,7 @@ test.describe("detections", () => {
 
     await toggle.click();
     const menu: Locator = page.getByRole("navigation", {
-      name: "Main navigation",
+      name: "Pages in this section",
     });
     await expect(menu.getByRole("link", { name: "Open Cases" })).toBeVisible();
     await screenshot(page, "side-menu-mobile", { fullPage: false });
@@ -6975,17 +7605,17 @@ test.describe("detections", () => {
     await expect(menuEntry(page, "Entities")).toHaveCount(0);
 
     // The riskiest lead the page, the lookup under them.
-    const ranking: Box = await boxOf(cardTitled(page, "Entity Risk"));
-    const lookup: Box = await boxOf(cardTitled(page, "Look Up an Entity"));
+    const [ranking, lookup] = (await boxesOf([
+      cardTitled(page, "Entity Risk"),
+      cardTitled(page, "Look Up an Entity"),
+    ])) as [Box, Box];
     expect(ranking.y).toBeLessThan(lookup.y);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     // Look Up sits beside its box, at the box's own height.
-    const box: Box = await boxOf(
+    const [box, lookUp] = (await boxesOf([
       page.getByRole("textbox", { name: "Look Up an Entity" }),
-    );
-    const lookUp: Box = await boxOf(
       page.getByRole("button", { name: "Look Up", exact: true }),
-    );
+    ])) as [Box, Box];
     expect(Math.abs(box.height - lookUp.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(box.y - lookUp.y)).toBeLessThanOrEqual(1);
 
@@ -7002,13 +7632,11 @@ test.describe("detections", () => {
      * it wrapped under the counts, a dialog footer's margin setting it 12px
      * in from the value it is about.
      */
-    const resultBox: Box = await boxOf(result);
-    const factsBox: Box = await boxOf(
+    const [resultBox, factsBox, correlateBox] = (await boxesOf([
+      result,
       result.getByTestId("security-entity-lookup-facts"),
-    );
-    const correlateBox: Box = await boxOf(
       result.getByRole("button", { name: "Open in Correlate" }),
-    );
+    ])) as [Box, Box, Box];
     expect(
       Math.abs(
         resultBox.x + resultBox.width - (correlateBox.x + correlateBox.width),
@@ -7077,12 +7705,10 @@ test.describe("detections", () => {
     const phoneResult: Locator = page.getByTestId(
       "security-entity-lookup-result",
     );
-    const phoneFacts: Box = await boxOf(
+    const [phoneFacts, phoneCorrelate] = (await boxesOf([
       phoneResult.getByTestId("security-entity-lookup-facts"),
-    );
-    const phoneCorrelate: Box = await boxOf(
       phoneResult.getByRole("button", { name: "Open in Correlate" }),
-    );
+    ])) as [Box, Box];
     expect(phoneCorrelate.y).toBeGreaterThan(phoneFacts.y + phoneFacts.height);
     expect(Math.abs(phoneCorrelate.x - phoneFacts.x)).toBeLessThanOrEqual(1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
@@ -7149,10 +7775,17 @@ test.describe("detection rules and threat intel", () => {
     await expect(page.getByTestId("detection-rule-type")).toHaveCount(
       await page.locator("table tbody tr").count(),
     );
-    // Hovering a kind says what it means.
-    await expect(
-      rowNamed(page, SEQUENCE_RULE).getByTestId("detection-rule-type"),
-    ).toHaveAttribute("title", /match in order/);
+    /*
+     * Hovering a kind says what it means: the kind is the shared Pill
+     * (88536f777a1), whose hover tip is a tooltip, not a title.
+     */
+    await rowNamed(page, SEQUENCE_RULE)
+      .getByTestId("detection-rule-type")
+      .hover();
+    await expect(page.getByRole("tooltip")).toContainText(/match in order/);
+    // It goes with the pointer, and covers nothing after.
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
 
     // A project with rules opens on them: the how-it-works card is its title row.
     await expect(page.getByTestId("how-it-works-toggle")).toHaveAttribute(
@@ -7176,12 +7809,14 @@ test.describe("detection rules and threat intel", () => {
   });
 
   /*
-   * A rule that fires on one event can check each event as it arrives: Run
-   * in Real Time, under More fields on On Match, off on a new rule. A
-   * real-time rule runs on no interval - the form's interval goes, and the
-   * list says Real time where a scheduled rule's Status and Interval read.
+   * Any rule but one with a regular expression can check events as they
+   * arrive: Run in Real Time, under More fields on On Match, off on a new
+   * rule. A real-time rule that fires on each event runs on no interval -
+   * the form's interval goes - while one that counts keeps it as the
+   * window it counts in; the list says Real time where a scheduled rule's
+   * Status reads.
    */
-  test("a rule that runs in real time says Real time in its Status and Interval, and the form offers it under More fields", async ({
+  test("a rule that runs in real time says Real time in its Status, and the form offers it under More fields - a rule that counts too", async ({
     page,
   }: {
     page: Page;
@@ -7194,8 +7829,14 @@ test.describe("detection rules and threat intel", () => {
     await expect(realTime.getByTestId("detection-rule-type")).toHaveText(
       "Single event",
     );
+    // A rule that counts runs in real time too.
+    await expect(rowNamed(page, COUNTING_REAL_TIME_RULE)).toContainText(
+      "Real time",
+    );
     // A scheduled rule's Status says otherwise.
-    await expect(rowNamed(page, SEQUENCE_RULE)).not.toContainText("Real time");
+    await expect(rowNamed(page, FIRST_SEEN_RULE)).not.toContainText(
+      "Real time",
+    );
     await screenshot(page, "detection-rules-real-time-desktop", {
       fullPage: false,
     });
@@ -7224,7 +7865,7 @@ test.describe("detection rules and threat intel", () => {
     ).toBeVisible();
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked", "true");
-    // A real-time rule runs on no interval.
+    // A real-time rule that fires on each event runs on no interval.
     await expect(
       dialog(page).getByText(/^Evaluation Interval \(Minutes\)/),
     ).toHaveCount(0);
@@ -7233,17 +7874,86 @@ test.describe("detection rules and threat intel", () => {
     });
 
     /*
-     * A threshold above 1 waits for a count of matches: the switch says so,
-     * and what to change, before anything is saved.
+     * A threshold above 1 counts in windows of the interval, in real time
+     * as on its schedule: the interval comes back as the window it counts
+     * in, and the switch has nothing to say against it.
      */
     const threshold: Locator = dialog(page).getByRole("spinbutton", {
       name: /^Match Count Threshold/,
     });
-    const why: Locator = dialog(page).getByText(
-      "It waits for a count of matches, so it runs on its interval: set Match Count Threshold to 1 to run it in real time.",
-    );
     await threshold.fill("5");
     await threshold.blur();
+    await expect(
+      dialog(page)
+        .getByText(/^Evaluation Interval \(Minutes\)/)
+        .first(),
+    ).toBeVisible();
+    await expect(
+      dialog(page).getByText(
+        "How often the rule runs, in minutes. In real time, a rule that counts reads windows this long and fires at most once in each.",
+      ),
+    ).toBeVisible();
+    await expect(
+      dialog(page).getByText(/regular expression \(\|re\), which only runs/),
+    ).toHaveCount(0);
+    await screenshot(page, "detection-rule-real-time-counting-desktop", {
+      fullPage: false,
+    });
+
+    await dialog(page).getByTestId("modal-footer-submit-button").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const created: Array<{ data: Record<string, unknown> }> = (
+      await fixture(page)
+    ).creates.filter((create: { modelName: string }): boolean => {
+      return create.modelName === "DetectionRule";
+    });
+    expect(created).toHaveLength(1);
+    expect(created[0]!.data).toMatchObject({
+      name: "Failed sign-in burst",
+      isRealTime: true,
+      matchCountThreshold: 5,
+    });
+  });
+
+  /*
+   * A rule with a regular expression is the one kind that cannot run in
+   * real time: turned on for one, the switch says why, and what to change,
+   * before anything is saved.
+   */
+  test("a rule with a regular expression cannot run in real time: the switch says why before it is saved", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, DETECTION_RULES_PATH, { realtime: true });
+    await expect(rowNamed(page, REAL_TIME_RULE)).toBeVisible({
+      timeout: 30000,
+    });
+
+    await page
+      .getByRole("button", { name: "Create Detection Rule", exact: true })
+      .click();
+    await dialog(page)
+      .getByRole("textbox", { name: /^Sigma Rule \(YAML\)/ })
+      .fill(REGEX_RULE_YAML);
+    await dialog(page)
+      .getByRole("button", { name: "Next", exact: true })
+      .click();
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
+
+    const toggle: Locator = dialog(page).getByRole("switch", {
+      name: /^Run in Real Time/,
+    });
+    const why: Locator = dialog(page).getByText(
+      "It uses a regular expression (|re), which only runs on a schedule: use contains, startswith or endswith to run it in real time.",
+    );
+
+    await expect(why).toHaveCount(0);
+    await toggle.click();
+    // Said once the reader moves on from the switch, as every field's check is.
+    await toggle.blur();
     await expect(why).toBeVisible();
     await dialog(page).getByTestId("modal-footer-submit-button").click();
     await expect(why).toBeVisible();
@@ -7257,22 +7967,19 @@ test.describe("detection rules and threat intel", () => {
     await screenshot(page, "detection-rule-real-time-refused-desktop", {
       fullPage: false,
     });
-    await threshold.fill("1");
-    await threshold.blur();
-    await expect(why).toHaveCount(0);
 
+    // Back on its schedule, it saves.
+    await toggle.click();
+    await expect(why).toHaveCount(0);
     await dialog(page).getByTestId("modal-footer-submit-button").click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    const created: Array<{ data: Record<string, unknown> }> = (
-      await fixture(page)
-    ).creates.filter((create: { modelName: string }): boolean => {
-      return create.modelName === "DetectionRule";
-    });
-    expect(created).toHaveLength(1);
-    expect(created[0]!.data).toMatchObject({
-      name: "Failed sign-in burst",
-      isRealTime: true,
-    });
+    expect(
+      (await fixture(page)).creates.filter(
+        (create: { modelName: string }): boolean => {
+          return create.modelName === "DetectionRule";
+        },
+      )[0]!.data,
+    ).toMatchObject({ name: "Numbered admin signed in", isRealTime: false });
   });
 
   test("Detection Rules fits a laptop's width: no row scrolls sideways, and Last Match says how long ago", async ({
@@ -7608,8 +8315,10 @@ test.describe("detection rules and threat intel", () => {
       .filter({ hasText: "Corporate MISP" });
     const source: Locator = misp.getByTestId("threat-intel-feed-source-cell");
     await expect(source).toHaveText("TAXII collection");
-    const nameBox: Box = await boxOf(misp.getByTestId("security-list-name"));
-    const sourceBox: Box = await boxOf(source);
+    const [nameBox, sourceBox] = (await boxesOf([
+      misp.getByTestId("security-list-name"),
+      source,
+    ])) as [Box, Box];
     expect(sourceBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
     expect(Math.abs(sourceBox.x - nameBox.x)).toBeLessThanOrEqual(1);
     expect(
@@ -7760,6 +8469,12 @@ test.describe("detection rules and threat intel", () => {
         title: "Google SecOps",
         step: "Google SecOps",
         settings: [/^Google SecOps Connection/],
+      },
+      {
+        title: "CrowdSec decisions",
+        step: "CrowdSec",
+        settings: [/^Local API URL/, /^Bouncer API Key/],
+        folded: ["Confidence"],
       },
     ];
 
@@ -7927,11 +8642,11 @@ test.describe("OneUptime AI on the Security pages", () => {
     ).toBeVisible();
 
     // The card leads the case's Overview, under its figures, above ATT&CK.
-    const cardBox: Box = await boxOf(card);
-    const figures: Box = await boxOf(
+    const [cardBox, figures, attack] = (await boxesOf([
+      card,
       page.getByRole("group", { name: "Case figures" }),
-    );
-    const attack: Box = await boxOf(page.getByText("MITRE ATT&CK").first());
+      page.getByText("MITRE ATT&CK").first(),
+    ])) as [Box, Box, Box];
     expect(figures.y).toBeLessThan(cardBox.y);
     expect(cardBox.y).toBeLessThan(attack.y);
 
@@ -8339,10 +9054,10 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
     page: Page,
     button: Locator,
   ): Promise<void> {
-    const content: Box = await boxOf(
+    const [content, drawn] = (await boxesOf([
       aiCard(page).locator("[data-testid='card-header-title-block']").first(),
-    );
-    const drawn: Box = await boxOf(button);
+      button,
+    ])) as [Box, Box];
     expect(Math.abs(drawn.x - content.x)).toBeLessThanOrEqual(1);
   }
 
@@ -8433,9 +9148,10 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
       role: "viewer",
       width: 1280,
     });
+    // The role named as the role picker draws it (#8520).
     await expect(
       card.getByTestId("security-case-ai-reason-who-can"),
-    ).toHaveText("A project administrator can review these settings.", {
+    ).toHaveText("A Project Admin can review these settings.", {
       timeout: 30000,
     });
     await expect(
@@ -8467,7 +9183,7 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
     await expect(
       card.getByTestId("security-case-ai-reason-who-can"),
     ).toHaveText(
-      "A project owner or someone with Manage Billing can add AI credits.",
+      "A Project Owner or someone with Manage Billing can add AI credits.",
       { timeout: 30000 },
     );
   });
@@ -8527,9 +9243,11 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
       card.getByText(/reads like instructions to an AI/),
     ).toHaveCount(1);
     // The notice comes before the report.
-    expect((await boxOf(notice)).y).toBeLessThan(
-      (await boxOf(card.getByText("Summary", { exact: true }))).y,
-    );
+    const [noticeBox, summaryBox] = (await boxesOf([
+      notice,
+      card.getByText("Summary", { exact: true }),
+    ])) as [Box, Box];
+    expect(noticeBox.y).toBeLessThan(summaryBox.y);
     // Nothing the steered answer suggested is offered.
     await expect(
       card.getByTestId("security-case-ai-suggested-priority"),
@@ -8720,10 +9438,10 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
     const openButton: Locator = dialog.getByTestId(
       "detection-rule-ai-draft-open",
     );
-    const label: Box = await boxOf(
+    const [label, mark] = (await boxesOf([
       dialog.getByText("Sigma Rule (YAML)", { exact: true }),
-    );
-    const mark: Box = await boxOf(openButton.locator("svg").first());
+      openButton.locator("svg").first(),
+    ])) as [Box, Box];
     expect(Math.abs(mark.x - label.x)).toBeLessThanOrEqual(2);
 
     await openButton.click();
@@ -8734,11 +9452,11 @@ test.describe("OneUptime AI when a triage cannot run, or was steered", () => {
     await expect(close).toBeVisible();
     const submit: Locator = draft.getByTestId("detection-rule-ai-draft-submit");
     // Draft rule starts on the box's left edge.
-    expect(
-      Math.abs(
-        (await boxOf(submit)).x - (await boxOf(draft.getByRole("textbox"))).x,
-      ),
-    ).toBeLessThanOrEqual(1);
+    const [submitBox, textboxBox] = (await boxesOf([
+      submit,
+      draft.getByRole("textbox"),
+    ])) as [Box, Box];
+    expect(Math.abs(submitBox.x - textboxBox.x)).toBeLessThanOrEqual(1);
 
     await close.click();
     await expect(
@@ -9392,8 +10110,8 @@ test.describe("the Overview's Riskiest Entities", () => {
                 (item.querySelector("a")?.textContent || "").trim(),
                 (item.querySelector(".tabular-nums")?.textContent || "").trim(),
                 (
-                  item.querySelector('[class*="text-[11px]"]')?.textContent ||
-                  ""
+                  item.querySelector('[data-testid="ranked-bar-hint"]')
+                    ?.textContent || ""
                 ).trim(),
                 (
                   item.querySelector('[data-testid="entity-risk-level"]')
@@ -9517,8 +10235,10 @@ test.describe("the Overview's Riskiest Entities", () => {
     expect(new Set(scoreEnds).size).toBe(1);
     // The level's pill before the score, on its line.
     const first: Locator = rows.first();
-    const pill: Box = await boxOf(first.getByTestId("entity-risk-level"));
-    const score: Box = await boxOf(first.locator(".tabular-nums"));
+    const [pill, score] = (await boxesOf([
+      first.getByTestId("entity-risk-level"),
+      first.locator(".tabular-nums"),
+    ])) as [Box, Box];
     expect(pill.x + pill.width).toBeLessThanOrEqual(score.x);
 
     /*
@@ -9531,7 +10251,7 @@ test.describe("the Overview's Riskiest Entities", () => {
       await hostRow.evaluate((row: Element): Array<string> => {
         const link: Element = row.querySelector("a") as Element;
         const parts: Array<Element> = [
-          row.querySelector('[class*="text-[11px]"]') as Element,
+          row.querySelector('[data-testid="ranked-bar-hint"]') as Element,
           row.querySelector(".tabular-nums") as Element,
           row.querySelector('[data-testid="ranked-bar-fill"]') as Element,
         ];
@@ -9594,10 +10314,10 @@ test.describe("the Overview's Riskiest Entities", () => {
       page.getByRole("group", { name: "Security operations figures" }),
     ).toHaveCount(0);
     // Alone in its row, so as wide as it: as wide as the card above.
-    const card: Box = await boxOf(riskiestCard(page));
-    const status: Box = await boxOf(
+    const [card, status] = (await boxesOf([
+      riskiestCard(page),
       page.getByTestId("security-overview-status"),
-    );
+    ])) as [Box, Box];
     expect(Math.abs(card.width - status.width)).toBeLessThanOrEqual(1);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     await screenshot(page, "overview-riskiest-entities-risk-only");

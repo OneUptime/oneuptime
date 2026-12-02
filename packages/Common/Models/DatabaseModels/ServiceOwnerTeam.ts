@@ -405,6 +405,12 @@ export default class ServiceOwnerTeam extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
+  /*
+   * Whether the members of the team this row made an owner were told
+   * (#9700): written not told by an owner rule whose Notify Owners is on and
+   * by a person on the service's Owners page, told by the Workers'
+   * ServiceOwners job, as every other record's owner rows are.
+   */
   @ColumnAccessControl({
     create: [],
     read: [
@@ -419,55 +425,21 @@ export default class ServiceOwnerTeam extends BaseModel {
     ],
     update: [],
   })
+  @Index()
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "d4e5f6a7-b8c9-0123-de45-fa67bc890123",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadServiceOwnerTeam,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "d4e5f6a7-b8c9-0123-de45-fa67bc890123",
+    type: TableColumnType.Boolean,
+    computed: true,
+    hideColumnInDocumentation: true,
+    required: true,
+    isDefaultValueColumn: true,
+    title: "Are Owners Notified",
+    description: "Are owners notified of this resource ownership?",
+    defaultValue: false,
   })
   @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
   })
-  public deletedByUserId?: ObjectID = undefined;
+  public isOwnerNotified?: boolean = undefined;
 }

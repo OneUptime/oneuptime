@@ -24,6 +24,11 @@
  */
 
 import { LlmProviderActivity } from "../AI/LlmProviderChoice";
+import {
+  ProductionReviewSensitiveDataJSON,
+  ProductionReviewSensitiveDataUtil,
+  SensitiveDataPosting,
+} from "./ProductionReviewSensitiveData";
 
 /*
  * What a pull request's comment shows, a repository's choice
@@ -105,6 +110,11 @@ export enum ProductionReviewSection {
   Deploys = "Deploys",
   // The watched tables a migration or a dbt model changes (Data Observability).
   Data = "Data",
+  /*
+   * What the change writes of sensitive data to telemetry, does to a store
+   * of it, or adds a column for (#10376): read from the diff itself.
+   */
+  SensitiveData = "SensitiveData",
 }
 
 /*
@@ -310,6 +320,14 @@ export interface ProductionReviewDataImpactJSON {
 
 export interface ProductionReviewPointJSON {
   text: string;
+  /*
+   * The incidents the point rests on, by id: the facts it names that are
+   * incidents (I1, I2). A point is read only by those who may read every
+   * one of them (ProductionReviewUtil.keepReadableIncidents, #9241). Empty
+   * for a point resting on none; unset on a point written before they were
+   * recorded, which is read by whether its text names a hidden incident.
+   */
+  incidentIds?: Array<string> | undefined;
 }
 
 export interface ProductionReviewPullRequestJSON {
@@ -357,6 +375,12 @@ export interface ProductionReviewReport {
    * review made before Data Observability read pull requests.
    */
   dataImpact?: Array<ProductionReviewDataImpactJSON> | undefined;
+  /*
+   * The sensitive data its changes write to telemetry, expose in a store or
+   * add a column for (#10376). Unset on a review made before the section
+   * existed.
+   */
+  sensitiveData?: ProductionReviewSensitiveDataJSON | undefined;
   // What OneUptime AI says to watch; empty without an AI read.
   points: Array<ProductionReviewPointJSON>;
   aiNote?: ProductionReviewAiNote | undefined;
@@ -395,6 +419,9 @@ export interface ProductionReviewSummaryJSON {
   incidentCount: number;
   suspectDeployCount: number;
   dataImpactCount?: number | undefined;
+  // The Sensitive data section's points, and whether the check failed on one.
+  sensitiveDataCount?: number | undefined;
+  failsCheck?: boolean | undefined;
   headSha: string;
   reviewedAt: string;
   posting: ProductionReviewPosting;
@@ -489,6 +516,9 @@ export const PULL_REQUEST_NUMBER_MARKS: ReadonlyArray<string> = [
 export const PRODUCTION_REVIEW_COMMENT_MARKER: string =
   "<!-- oneuptime-production-review -->";
 
+// One character of a word or a number, in any script: a letter, a digit, "_".
+const WORD_CHARACTER: RegExp = new RegExp("[\\p{L}\\p{N}_]", "u");
+
 export class ProductionReviewUtil {
   // A stored choice, read: unset or unknown is the default.
   public static readContent(
@@ -532,14 +562,66 @@ export class ProductionReviewUtil {
   }
 
   /*
-   * Whether production says something about this change: what it throws,
-   * runs or spends in the changed code, an incident that names it or is
-   * open on its services, a recent deploy of them OneUptime suspects, or
-   * a watched table its migrations or dbt models change. How busy a
-   * service is, on its own, is not: every change to a service would be
+   * What the pull request shows of a review's Sensitive data section
+   * (#10376). Its points are about the diff, which everyone who reads the
+   * pull request already sees, so they are posted even where the rest of
+   * the review is only a link - but on a public repository, or one whose
+   * visibility is not known, only what the diff shows: never a store, a
+   * production location or what production holds, whatever the repository
+   * chose for the rest. A repository that posts only a link posts none of
+   * them.
+   */
+  public static getSensitiveDataPosting(data: {
+    content: ProductionReviewPullRequestContent | string | null | undefined;
+    isPublic: boolean | null | undefined;
+  }): SensitiveDataPosting {
+    if (
+      ProductionReviewUtil.readContent(data.content) ===
+      ProductionReviewPullRequestContent.Link
+    ) {
+      return SensitiveDataPosting.None;
+    }
+
+    return data.isPublic === false
+      ? SensitiveDataPosting.Full
+      : SensitiveDataPosting.DiffOnly;
+  }
+
+  /*
+   * Whether the review says something about this change: what production
+   * says of it (hasProductionSignal), or sensitive data the change itself
+   * writes to telemetry, exposes in a store or adds a column for. How busy
+   * a service is, on its own, is not: every change to a service would be
    * commented on.
    */
   public static hasSignal(
+    report: Pick<
+      ProductionReviewReport,
+      | "exceptions"
+      | "operations"
+      | "hotFunctions"
+      | "incidents"
+      | "suspectDeploys"
+      | "dataImpact"
+      | "sensitiveData"
+    >,
+  ): boolean {
+    return (
+      ProductionReviewUtil.hasProductionSignal(report) ||
+      ProductionReviewSensitiveDataUtil.getPoints(report.sensitiveData).length >
+        0
+    );
+  }
+
+  /*
+   * Whether production says something about this change: what it throws,
+   * runs or spends in the changed code, an incident that names it or is
+   * open on its services, a recent deploy of them OneUptime suspects, or
+   * a watched table its migrations or dbt models change - what OneUptime
+   * AI's read of what to watch is about. The Sensitive data section is
+   * read from the diff, not from production.
+   */
+  public static hasProductionSignal(
     report: Pick<
       ProductionReviewReport,
       | "exceptions"
@@ -576,6 +658,186 @@ export class ProductionReviewUtil {
     );
   }
 
+  /*
+   * A REVIEW AS ITS READER MAY READ IT (#9241).
+   *
+   * A review is worked out once, and kept on its task's outcome: an
+   * incident on it was no private one then (ProductionReviewFindings reads
+   * none), but it can be made private - or deleted - afterwards, and the
+   * review is read from what was kept. So whoever reads a review reads only
+   * the incidents they may read now (`isReadable`, by id; the server asks
+   * the incidents themselves as the reader, ProductionReviewReadFilter):
+   *
+   *   - every other incident leaves the list, with its label, severity,
+   *     state, the changed code its root cause names and its link;
+   *   - the counts drop by the ones that left: in all, and open;
+   *   - a point of OneUptime AI's read that rests on one of them goes too:
+   *     it names the incident, and what its root cause says. A point kept
+   *     before the incidents it rests on were recorded goes when its text
+   *     names a hidden incident's label.
+   *
+   * The comment on the pull request is left as it was posted: it was the
+   * code host's, written while the incident was not private. The same
+   * report when nothing is hidden; a copy otherwise.
+   */
+  public static keepReadableIncidents(
+    report: ProductionReviewReport,
+    isReadable: (incidentId: string) => boolean,
+  ): ProductionReviewReport {
+    const items: Array<ProductionReviewIncidentJSON> = Array.isArray(
+      report.incidents?.items,
+    )
+      ? report.incidents.items
+      : [];
+
+    const hidden: Array<ProductionReviewIncidentJSON> = items.filter(
+      (incident: ProductionReviewIncidentJSON): boolean => {
+        return !isReadable(
+          (incident.incidentId || "").toString().toLowerCase(),
+        );
+      },
+    );
+
+    if (hidden.length === 0) {
+      return report;
+    }
+
+    const hiddenIds: Set<string> = new Set<string>(
+      hidden.map((incident: ProductionReviewIncidentJSON): string => {
+        return (incident.incidentId || "").toString().toLowerCase();
+      }),
+    );
+
+    const hiddenOpen: number = hidden.filter(
+      (incident: ProductionReviewIncidentJSON): boolean => {
+        return incident.isOpen;
+      },
+    ).length;
+
+    const points: Array<ProductionReviewPointJSON> = (
+      report.points || []
+    ).filter((point: ProductionReviewPointJSON): boolean => {
+      return !ProductionReviewUtil.restsOnAny(point, hidden, hiddenIds);
+    });
+
+    return {
+      ...report,
+      incidents: {
+        total: Math.max(0, (report.incidents.total || 0) - hidden.length),
+        open: Math.max(0, (report.incidents.open || 0) - hiddenOpen),
+        items: items.filter((incident: ProductionReviewIncidentJSON) => {
+          return !hiddenIds.has(
+            (incident.incidentId || "").toString().toLowerCase(),
+          );
+        }),
+      },
+      points,
+    };
+  }
+
+  /*
+   * A REVIEW'S SENSITIVE DATA AS ITS READER MAY READ IT (#10376).
+   *
+   * A point of the Sensitive data section says what the diff shows - a
+   * type of data, a file and a line - which everyone who reads the
+   * repository's reviews may read. What production knows of it - where
+   * production's telemetry held the data, the scrub rule that masks it,
+   * the store a resource is and what it holds - is Data Security's, read
+   * only by those who may read Data Security's findings: for anyone else
+   * it leaves every point (`canReadDataSecurity` false). The same report
+   * when nothing is hidden; a copy otherwise.
+   */
+  public static keepReadableSensitiveData(
+    report: ProductionReviewReport,
+    canReadDataSecurity: boolean,
+  ): ProductionReviewReport {
+    if (canReadDataSecurity || !report.sensitiveData) {
+      return report;
+    }
+
+    const kept: ProductionReviewSensitiveDataJSON =
+      ProductionReviewSensitiveDataUtil.withoutProduction(report.sensitiveData);
+
+    return kept === report.sensitiveData
+      ? report
+      : { ...report, sensitiveData: kept };
+  }
+
+  // The ids of the incidents a review lists, lower-cased, each once.
+  public static getIncidentIds(
+    report: ProductionReviewReport | null | undefined,
+  ): Array<string> {
+    const ids: Array<string> = [];
+
+    for (const incident of Array.isArray(report?.incidents?.items)
+      ? report!.incidents.items
+      : []) {
+      const id: string = (incident?.incidentId || "").toString().toLowerCase();
+
+      if (id && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+
+    return ids;
+  }
+
+  /*
+   * Whether a point rests on one of `hidden`: by the incidents it records,
+   * or - a point kept before they were recorded - by its text naming one's
+   * label as a whole word ("INC-45", "#45", never "#450"). A label without
+   * a digit ("Incident") names no one incident.
+   */
+  private static restsOnAny(
+    point: ProductionReviewPointJSON,
+    hidden: Array<ProductionReviewIncidentJSON>,
+    hiddenIds: Set<string>,
+  ): boolean {
+    if (Array.isArray(point.incidentIds)) {
+      return point.incidentIds.some((id: string): boolean => {
+        return hiddenIds.has((id || "").toString().toLowerCase());
+      });
+    }
+
+    const text: string = (point.text || "").toLowerCase();
+
+    return hidden.some((incident: ProductionReviewIncidentJSON): boolean => {
+      const label: string = (incident.label || "").trim().toLowerCase();
+
+      if (
+        !label ||
+        !Array.from(label).some((character: string): boolean => {
+          return character >= "0" && character <= "9";
+        })
+      ) {
+        return false;
+      }
+
+      let from: number = text.indexOf(label);
+
+      while (from !== -1) {
+        const before: string = from > 0 ? text.charAt(from - 1) : "";
+        const after: string = text.charAt(from + label.length);
+
+        if (
+          !ProductionReviewUtil.isWordCharacter(before) &&
+          !ProductionReviewUtil.isWordCharacter(after)
+        ) {
+          return true;
+        }
+
+        from = text.indexOf(label, from + 1);
+      }
+
+      return false;
+    });
+  }
+
+  // A letter or a digit of any script, or "_": part of a word, or a number.
+  private static isWordCharacter(character: string): boolean {
+    return character !== "" && WORD_CHARACTER.test(character);
+  }
+
   public static summarize(
     report: ProductionReviewReport,
   ): ProductionReviewSummaryJSON {
@@ -588,6 +850,12 @@ export class ProductionReviewUtil {
         .length,
       suspectDeployCount: report.suspectDeploys.length,
       dataImpactCount: (report.dataImpact || []).length,
+      sensitiveDataCount: ProductionReviewSensitiveDataUtil.getPoints(
+        report.sensitiveData,
+      ).length,
+      failsCheck: ProductionReviewSensitiveDataUtil.failsCheck(
+        report.sensitiveData,
+      ),
       headSha: report.pullRequest.headSha,
       reviewedAt: report.reviewedAt,
       posting: report.posting,

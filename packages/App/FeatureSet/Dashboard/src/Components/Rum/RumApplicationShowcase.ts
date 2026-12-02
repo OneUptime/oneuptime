@@ -8,14 +8,16 @@ import {
 // What Real User Monitoring > All Applications shows while it has none.
 const RUM_APPLICATION_SHOWCASE: ResourceShowcase = {
   icon: IconProp.Globe,
-  eyebrow: translationKey("Real user monitoring"),
+  eyebrow: translationKey(
+    "Real User Monitoring, Product Analytics & Session Replay",
+  ),
   title: translationKey("See your app the way your users do"),
   description: translationKey(
-    "Add the OpenTelemetry SDK to your web or mobile app. Every page load, Core Web Vital, error and session shows up, linked to the backend traces behind each click.",
+    "Real User Monitoring, Product Analytics and Session Replay in one SDK. Track page loads, Core Web Vitals, funnels, retention, user flows and session replays linked to backend traces.",
   ),
   highlights: [
     translationKey("Web, iOS, Android, React Native"),
-    translationKey("Data within a minute"),
+    translationKey("Product Analytics & funnels"),
     translationKey("Session Replay included"),
   ],
   features: [
@@ -66,10 +68,13 @@ const RUM_APPLICATION_SHOWCASE: ResourceShowcase = {
     name: "storefront-web",
     subtitle: translationKey("Browser · OpenTelemetry Web SDK"),
     stats: [
-      { label: translationKey("Page loads"), value: "1.2M" },
-      { label: translationKey("p95 load time"), value: "2.4 s" },
-      { label: translationKey("Error rate"), value: "0.6%" },
-      { label: translationKey("Exceptions"), value: "312" },
+      {
+        label: translationKey("Page loads"),
+        value: { abbreviated: 1_200_000 },
+      },
+      { label: translationKey("p95 load time"), value: { seconds: 2.4 } },
+      { label: translationKey("Error rate"), value: { percent: 0.6 } },
+      { label: translationKey("Exceptions"), value: 312 },
     ],
     chart: {
       label: translationKey("Page load time (p95)"),

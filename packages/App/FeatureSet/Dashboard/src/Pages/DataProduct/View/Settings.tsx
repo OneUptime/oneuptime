@@ -10,6 +10,7 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -17,6 +18,7 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * What a data product is made of: its name, its consumers and owner, its
@@ -60,7 +62,7 @@ const DataProductSettingsPage: FunctionComponent<
               setSyncError(
                 translator.translateTemplate(
                   "The data product is saved, but its monitor and SLO could not be brought in step: {{reason}}",
-                  { reason: err.message },
+                  { reason: errorInSentence(err.message) },
                 ),
               );
             },
@@ -82,7 +84,7 @@ const DataProductSettingsPage: FunctionComponent<
               title: "Owner Team",
               fieldType: FieldType.Element,
               getElement: (product: DataProduct): ReactElement => {
-                return <span>{product.ownerTeam?.name || "-"}</span>;
+                return <span>{product.ownerTeam?.name || <EmptyValue />}</span>;
               },
             },
             {

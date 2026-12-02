@@ -20,18 +20,27 @@
  * in.
  */
 import OIDCUtil, {
+  ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS,
   OidcCallbackResult,
 } from "../../../FeatureSet/Identity/Utils/OIDC";
+import { ProviderEmailVerification } from "../../../FeatureSet/Identity/Utils/OidcEmailVerification";
 import {
+  IdpEdDsaCurve,
   IdpKeyPair,
   IdpOptions,
+  IdpSigningAlgorithm,
+  TEST_ACCESS_TOKEN,
   TestIdp,
   TokenRequest,
+  base64Url,
   computeAtHash,
   generateIdpKeyPair,
+  signIdToken,
+  signSymmetricIdToken,
   startTestIdp,
 } from "./OidcTestIdp";
 import URL from "Common/Types/API/URL";
+import BadRequestException from "Common/Types/Exception/BadRequestException";
 import { JSONObject } from "Common/Types/JSON";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import { Client, Issuer, custom } from "openid-client";
@@ -288,6 +297,48 @@ describe("OIDCUtil - discovery and the authorization request", () => {
   });
 });
 
+/*
+ * What a sign-out at the provider needs (#9535): the ID token the provider
+ * issued, as it came - the logout request's id_token_hint - and where the
+ * provider ends its sessions, from the discovery document the client was
+ * made from.
+ */
+describe("OIDCUtil - what a sign-out at the provider needs", () => {
+  test("the exchange hands back the ID token the provider issued, as it came", async () => {
+    const idp: TestIdp = await startIdp({
+      idTokenClaims: { nonce: NONCE, email: "alice@example.com" },
+    });
+
+    const result: OidcCallbackResult = await runCallback(idp);
+
+    expect(result.idToken).toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+
+    const payload: JSONObject = JSON.parse(
+      Buffer.from(result.idToken!.split(".")[1]!, "base64url").toString("utf8"),
+    ) as JSONObject;
+
+    expect(payload["nonce"]).toBe(NONCE);
+    expect(payload["aud"]).toBe(CLIENT_ID);
+  });
+
+  test("reads the end_session_endpoint the provider's discovery names", async () => {
+    const idp: TestIdp = await startIdp({ advertiseEndSessionEndpoint: true });
+
+    expect(OIDCUtil.getEndSessionEndpoint(await createClientFor(idp))).toBe(
+      `${idp.issuerUrl}/logout`,
+    );
+  });
+
+  // Google's discovery names none.
+  test("is null for a provider whose discovery names none", async () => {
+    const idp: TestIdp = await startIdp();
+
+    expect(
+      OIDCUtil.getEndSessionEndpoint(await createClientFor(idp)),
+    ).toBeNull();
+  });
+});
+
 describe("OIDCUtil - the token exchange", () => {
   test("exchanges the code for tokens and returns the identity", async () => {
     const idp: TestIdp = await startIdp({
@@ -384,6 +435,11 @@ describe("OIDCUtil - real provider payloads", () => {
     nameClaimName?: string | undefined;
     expectedEmail: string;
     expectedName: string | null;
+    /*
+     * What the provider says of the address (GHSA-8gwc-w386-fh6w): the
+     * callbacks that find an account by it refuse one it has not verified.
+     */
+    expectedEmailVerification: ProviderEmailVerification;
   }
 
   const providers: Array<ProviderCase> = [
@@ -405,6 +461,7 @@ describe("OIDCUtil - real provider payloads", () => {
       },
       expectedEmail: "isaac.brock@example.com",
       expectedName: "Isaac Brock",
+      expectedEmailVerification: ProviderEmailVerification.Verified,
     },
     {
       vendor: "Microsoft Entra ID (v2.0)",
@@ -424,6 +481,8 @@ describe("OIDCUtil - real provider payloads", () => {
       },
       expectedEmail: "abe.lincoln@contoso.com",
       expectedName: "Abe Lincoln",
+      // Entra ID sends no email_verified: it leaves an unverified address out instead.
+      expectedEmailVerification: ProviderEmailVerification.NotStated,
     },
     {
       /*
@@ -446,6 +505,7 @@ describe("OIDCUtil - real provider payloads", () => {
       emailClaimName: "preferred_username",
       expectedEmail: "abe.lincoln@contoso.onmicrosoft.com",
       expectedName: "Abe Lincoln",
+      expectedEmailVerification: ProviderEmailVerification.NotStated,
     },
     {
       /*
@@ -470,6 +530,7 @@ describe("OIDCUtil - real provider payloads", () => {
       },
       expectedEmail: "jane.smith@example.com",
       expectedName: "Jane Smith",
+      expectedEmailVerification: ProviderEmailVerification.Verified,
     },
     {
       vendor: "Auth0",
@@ -486,6 +547,8 @@ describe("OIDCUtil - real provider payloads", () => {
       },
       expectedEmail: "jane@example.com",
       expectedName: "Jane Smith",
+      // A database user who has not clicked Auth0's verification link yet.
+      expectedEmailVerification: ProviderEmailVerification.Unverified,
     },
     {
       vendor: "Keycloak",
@@ -507,6 +570,7 @@ describe("OIDCUtil - real provider payloads", () => {
       },
       expectedEmail: "jdoe@example.com",
       expectedName: "John Doe",
+      expectedEmailVerification: ProviderEmailVerification.Verified,
     },
     {
       /*
@@ -528,11 +592,12 @@ describe("OIDCUtil - real provider payloads", () => {
       emailClaimName: "upn",
       expectedEmail: "sam.carter@example.com",
       expectedName: null,
+      expectedEmailVerification: ProviderEmailVerification.NotStated,
     },
   ];
 
   test.each(providers)(
-    "signs a user in from a $vendor ID token",
+    "reads the identity in a $vendor ID token",
     async (providerCase: ProviderCase) => {
       const idp: TestIdp = await startIdp({
         issuerOverride: providerCase.issuer,
@@ -549,6 +614,9 @@ describe("OIDCUtil - real provider payloads", () => {
 
       expect(result.email.toString()).toBe(providerCase.expectedEmail);
       expect(result.issuer).toBe(providerCase.issuer);
+      expect(result.emailVerification).toBe(
+        providerCase.expectedEmailVerification,
+      );
 
       if (providerCase.expectedName === null) {
         expect(result.name).toBeNull();
@@ -582,6 +650,150 @@ describe("OIDCUtil - real provider payloads", () => {
     expect(result.rawClaims["hd"]).toBe("example.com");
     expect(result.rawClaims["given_name"]).toBe("Jane");
     expect(result.rawClaims["family_name"]).toBe("Smith");
+  });
+});
+
+/*
+ * What the provider says of the address it sent (email_verified, OpenID
+ * Connect Core 5.1), read by the exchange from the claims the address came
+ * from (GHSA-8gwc-w386-fh6w). The callbacks that find an account by the
+ * address refuse one the provider has not verified
+ * (Utils/OidcEmailVerification, OidcUnverifiedEmailSignIn.test.ts).
+ */
+describe("OIDCUtil - what the provider says of the address", () => {
+  test.each([
+    ["true", ProviderEmailVerification.Verified, true],
+    ['"true"', ProviderEmailVerification.Verified, "true"],
+    ["false", ProviderEmailVerification.Unverified, false],
+    ['"false"', ProviderEmailVerification.Unverified, "false"],
+    ['"yes"', ProviderEmailVerification.Unreadable, "yes"],
+    ["left out", ProviderEmailVerification.NotStated, undefined],
+  ] as Array<[string, ProviderEmailVerification, unknown]>)(
+    "an ID token with email_verified %s reads as %s",
+    async (
+      _label: string,
+      expected: ProviderEmailVerification,
+      emailVerified: unknown,
+    ) => {
+      const idp: TestIdp = await startIdp({
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "alice@example.com",
+          name: "Alice Anderson",
+          email_verified: emailVerified as never,
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const result: OidcCallbackResult = await runCallback(idp);
+
+      expect(result.emailVerification).toBe(expected);
+    },
+  );
+
+  /*
+   * An address from userinfo is judged by what userinfo says of it, not by
+   * an ID token that did not carry the address.
+   */
+  test("an address from userinfo is read with userinfo's email_verified", async () => {
+    const idp: TestIdp = await startIdp({
+      idTokenClaims: {
+        nonce: NONCE,
+        name: "Alice Anderson",
+        email_verified: true,
+      },
+      userInfo: {
+        sub: "00u1a2b3c4D5E6F7g8h9",
+        email: "alice@example.com",
+        email_verified: false,
+      },
+    });
+
+    const result: OidcCallbackResult = await runCallback(idp);
+
+    expect(result.email.toString()).toBe("alice@example.com");
+    expect(result.emailVerification).toBe(ProviderEmailVerification.Unverified);
+  });
+
+  test("an address from userinfo that says nothing of it reads as not stated", async () => {
+    const idp: TestIdp = await startIdp({
+      idTokenClaims: { nonce: NONCE, name: "Alice Anderson" },
+      userInfo: {
+        sub: "00u1a2b3c4D5E6F7g8h9",
+        email: "alice@example.com",
+      },
+    });
+
+    const result: OidcCallbackResult = await runCallback(idp);
+
+    expect(result.emailVerification).toBe(ProviderEmailVerification.NotStated);
+  });
+
+  /*
+   * An address from the ID token keeps the ID token's word, even when
+   * userinfo, asked only for the name, says otherwise.
+   */
+  test("an address from the ID token is read with the ID token's email_verified", async () => {
+    const idp: TestIdp = await startIdp({
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+        email_verified: false,
+      },
+      userInfo: {
+        sub: "00u1a2b3c4D5E6F7g8h9",
+        name: "Alice From Userinfo",
+        email: "alice@example.com",
+        email_verified: true,
+      },
+    });
+
+    const result: OidcCallbackResult = await runCallback(idp);
+
+    expect(result.name?.toString()).toBe("Alice From Userinfo");
+    expect(result.emailVerification).toBe(ProviderEmailVerification.Unverified);
+  });
+
+  // email_verified speaks of `email`: an address from another claim says nothing.
+  test.each(["upn", "preferred_username"])(
+    "an address from %s reads as not stated, whatever email_verified says",
+    async (emailClaimName: string) => {
+      const idp: TestIdp = await startIdp({
+        idTokenClaims: {
+          nonce: NONCE,
+          [emailClaimName]: "sam.carter@example.com",
+          email: "someone.else@example.com",
+          email_verified: false,
+          name: "Sam Carter",
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const result: OidcCallbackResult = await runCallback(idp, {
+        emailClaimName,
+      });
+
+      expect(result.email.toString()).toBe("sam.carter@example.com");
+      expect(result.emailVerification).toBe(
+        ProviderEmailVerification.NotStated,
+      );
+    },
+  );
+
+  // The claim set itself is handed on untouched.
+  test("leaves email_verified in rawClaims as the provider sent it", async () => {
+    const idp: TestIdp = await startIdp({
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+        email_verified: "false",
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const result: OidcCallbackResult = await runCallback(idp);
+
+    expect(result.rawClaims["email_verified"]).toBe("false");
   });
 });
 
@@ -943,5 +1155,731 @@ describe("OIDCUtil - userinfo fallback", () => {
 
     expect(result.email.toString()).toBe("from-id-token@example.com");
     expect(result.name?.toString()).toBe("From ID Token");
+  });
+});
+
+describe("OIDCUtil - ID token signing algorithm resolution", () => {
+  function issuerWithAlgs(advertised: unknown): Issuer {
+    const metadata: Record<string, unknown> = {
+      issuer: "https://idp.example.com",
+    };
+
+    if (advertised !== undefined) {
+      metadata["id_token_signing_alg_values_supported"] = advertised;
+    }
+
+    return new Issuer(
+      metadata as unknown as ConstructorParameters<typeof Issuer>[0],
+    );
+  }
+
+  test("defaults to RS256 when discovery omits id_token_signing_alg_values_supported", () => {
+    expect(
+      OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(
+        issuerWithAlgs(undefined),
+      ),
+    ).toEqual(["RS256"]);
+
+    expect(
+      OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(issuerWithAlgs(null)),
+    ).toEqual(["RS256"]);
+  });
+
+  test("preserves every supported asymmetric algorithm advertised by discovery in order", () => {
+    expect(
+      OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(
+        issuerWithAlgs([...ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS]),
+      ),
+    ).toEqual([...ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS]);
+  });
+
+  test("strips symmetric HMAC algorithms, none, unknown entries, non-strings and duplicates", () => {
+    expect(
+      OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(
+        issuerWithAlgs([
+          "none",
+          "HS256",
+          "ES384",
+          "HS384",
+          "RS256",
+          "HS512",
+          "ES384",
+          "UNKNOWN_ALG",
+          123,
+          null,
+          "EdDSA",
+        ]),
+      ),
+    ).toEqual(["ES384", "RS256", "EdDSA"]);
+  });
+
+  test.each([
+    ["empty array", []],
+    ["only none", ["none"]],
+    ["only symmetric HS*", ["HS256", "HS384", "HS512"]],
+    ["only unknown algorithms", ["FOO256"]],
+    ["non-array string", "ES384"],
+    ["non-array number", 256],
+  ])(
+    "returns an empty list when discovery advertises no supported asymmetric algorithm (%s)",
+    (_label: string, advertised: unknown) => {
+      expect(
+        OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(
+          issuerWithAlgs(advertised),
+        ),
+      ).toEqual([]);
+    },
+  );
+});
+
+describe("OIDCUtil - non-RS256 and multi-algorithm ID token signing", () => {
+  /*
+   * Regression test for #11869: Logto defaults to ES384 and advertises
+   * `id_token_signing_alg_values_supported: ["ES384"]`. Before this fix,
+   * openid-client v5 defaulted `id_token_signed_response_alg` to RS256 and
+   * rejected Logto's valid ES384 ID token with:
+   *   RPError: unexpected JWT alg received, expected RS256, got: ES384
+   */
+  test("authenticates against Logto signing ID tokens with ES384", async () => {
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["ES384"],
+      tokenEndpointAuthMethodsSupported: [
+        "client_secret_basic",
+        "client_secret_jwt",
+        "client_secret_post",
+        "private_key_jwt",
+        "none",
+      ],
+      idTokenClaims: {
+        nonce: NONCE,
+        sub: "9x8y7z6w5v4u",
+        name: "Simon O.",
+        email: "simon@example.com",
+        email_verified: true,
+        at_hash: computeAtHash(TEST_ACCESS_TOKEN, "ES384"),
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const client: Client = await createClientFor(idp);
+    expect(client.metadata.id_token_signed_response_alg).toBe("ES384");
+
+    const state: string = OIDCUtil.generateState();
+    const result: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate({
+      client,
+      redirectUri: URL.fromString(REDIRECT_URI),
+      expectedIssuer: idp.issuerUrl,
+      expectedNonce: NONCE,
+      expectedState: state,
+      codeVerifier: OIDCUtil.generateCodeVerifier(),
+      callbackParams: { code: "logto-auth-code", state },
+      emailClaimName: "email",
+      nameClaimName: "name",
+    });
+
+    expect(result.email.toString()).toBe("simon@example.com");
+    expect(result.name?.toString()).toBe("Simon O.");
+    expect(result.emailVerification).toBe(ProviderEmailVerification.Verified);
+    expect(result.idToken).toBeTruthy();
+  });
+
+  test("completes a full authorization-code + PKCE round-trip against an ES384 (Logto) provider", async () => {
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["ES384"],
+      registeredRedirectUris: [REDIRECT_URI],
+      clientSecret: CLIENT_SECRET,
+      idTokenClaims: {
+        email: "simon@example.com",
+        email_verified: true,
+        name: "Simon O.",
+        at_hash: computeAtHash(TEST_ACCESS_TOKEN, "ES384"),
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const client: Client = await createClientFor(idp);
+    const state: string = OIDCUtil.generateState();
+    const nonce: string = OIDCUtil.generateNonce();
+    const codeVerifier: string = OIDCUtil.generateCodeVerifier();
+    const codeChallenge: string = OIDCUtil.generateCodeChallenge(codeVerifier);
+
+    const authUrl: URL = OIDCUtil.generateAuthorizationUrl({
+      client,
+      scopes: DEFAULT_SCOPES,
+      state,
+      nonce,
+      codeChallenge,
+    });
+
+    // Follow /authorize on the live test IdP without auto-following the callback redirect.
+    const authResponse: Response = await fetch(authUrl.toString(), {
+      redirect: "manual",
+    });
+    expect(authResponse.status).toBe(302);
+
+    const callbackLocation: string = authResponse.headers.get("location") || "";
+    const callbackUrl: globalThis.URL = new globalThis.URL(callbackLocation);
+    const code: string = callbackUrl.searchParams.get("code") || "";
+    const returnedState: string = callbackUrl.searchParams.get("state") || "";
+    expect(code).toBeTruthy();
+    expect(returnedState).toBe(state);
+
+    const result: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate({
+      client,
+      redirectUri: URL.fromString(REDIRECT_URI),
+      expectedIssuer: idp.issuerUrl,
+      expectedNonce: nonce,
+      expectedState: state,
+      codeVerifier,
+      callbackParams: { code, state: returnedState },
+      emailClaimName: "email",
+      nameClaimName: "name",
+    });
+
+    expect(result.email.toString()).toBe("simon@example.com");
+    expect(result.name?.toString()).toBe("Simon O.");
+    expect(result.emailVerification).toBe(ProviderEmailVerification.Verified);
+  });
+
+  test.each<[string, IdpSigningAlgorithm, IdpEdDsaCurve | undefined]>([
+    ["RS256", "RS256", undefined],
+    ["RS384", "RS384", undefined],
+    ["RS512", "RS512", undefined],
+    ["PS256", "PS256", undefined],
+    ["PS384", "PS384", undefined],
+    ["PS512", "PS512", undefined],
+    ["ES256 (P-256)", "ES256", undefined],
+    ["ES384 (P-384)", "ES384", undefined],
+    ["ES512 (P-521)", "ES512", undefined],
+    ["EdDSA (Ed25519)", "EdDSA", "Ed25519"],
+    ["EdDSA (Ed448)", "EdDSA", "Ed448"],
+  ])(
+    "validates a genuine ID token and at_hash signed with %s",
+    async (
+      _label: string,
+      algorithm: IdpSigningAlgorithm,
+      curve: IdpEdDsaCurve | undefined,
+    ) => {
+      const idp: TestIdp = await startIdp({
+        signingAlgorithm: algorithm,
+        edDsaCurve: curve,
+        supportedIdTokenSigningAlgorithms: [algorithm],
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "alice@example.com",
+          name: "Alice Example",
+          at_hash: computeAtHash(TEST_ACCESS_TOKEN, algorithm, curve),
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const client: Client = await createClientFor(idp);
+      expect(client.metadata.id_token_signed_response_alg).toBe(algorithm);
+
+      const state: string = OIDCUtil.generateState();
+      const result: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate(
+        {
+          client,
+          redirectUri: URL.fromString(REDIRECT_URI),
+          expectedIssuer: idp.issuerUrl,
+          expectedNonce: NONCE,
+          expectedState: state,
+          codeVerifier: OIDCUtil.generateCodeVerifier(),
+          callbackParams: { code: `code-${algorithm}`, state },
+          emailClaimName: "email",
+          nameClaimName: "name",
+        },
+      );
+
+      expect(result.email.toString()).toBe("alice@example.com");
+      expect(result.name?.toString()).toBe("Alice Example");
+    },
+  );
+
+  /*
+   * Keycloak advertises every signing algorithm its crypto engine supports —
+   * RS256 and HS* included — even when a realm or client signs ID tokens with
+   * ES384, ES256, PS256 or EdDSA. A client that naively pinned RS256 whenever
+   * RS256 appeared in discovery would still fail here.
+   */
+  const KEYCLOAK_DISCOVERY_ALGS: Array<string> = [
+    "PS384",
+    "RS384",
+    "EdDSA",
+    "ES384",
+    "HS256",
+    "HS512",
+    "ES256",
+    "RS256",
+    "HS384",
+    "ES512",
+    "PS256",
+    "PS512",
+    "RS512",
+  ];
+
+  const keycloakTestAlgorithms: Array<IdpSigningAlgorithm> = [
+    "RS256",
+    "ES384",
+    "ES256",
+    "PS256",
+    "EdDSA",
+  ];
+
+  test.each(keycloakTestAlgorithms)(
+    "accepts %s from a multi-algorithm Keycloak discovery document that also lists RS256 and HS*",
+    async (algorithm: IdpSigningAlgorithm) => {
+      const idp: TestIdp = await startIdp({
+        signingAlgorithm: algorithm,
+        supportedIdTokenSigningAlgorithms: KEYCLOAK_DISCOVERY_ALGS,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "carol@example.com",
+          name: "Carol Keycloak",
+          at_hash: computeAtHash(TEST_ACCESS_TOKEN, algorithm),
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const client: Client = await createClientFor(idp);
+      // Preserves RS256 as the primary default when RS256 is supported.
+      expect(client.metadata.id_token_signed_response_alg).toBe("RS256");
+
+      const state: string = OIDCUtil.generateState();
+      const result: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate(
+        {
+          client,
+          redirectUri: URL.fromString(REDIRECT_URI),
+          expectedIssuer: idp.issuerUrl,
+          expectedNonce: NONCE,
+          expectedState: state,
+          codeVerifier: OIDCUtil.generateCodeVerifier(),
+          callbackParams: { code: `keycloak-${algorithm}`, state },
+          emailClaimName: "email",
+          nameClaimName: "name",
+        },
+      );
+
+      expect(result.email.toString()).toBe("carol@example.com");
+      expect(result.name?.toString()).toBe("Carol Keycloak");
+    },
+  );
+
+  /*
+   * During key rotation from RS256 to ES384, a provider publishes both keys in
+   * JWKS and advertises both algorithms. The same client verifies tokens signed
+   * under either key without reconfiguring OneUptime.
+   */
+  test("verifies both RS256 and ES384 tokens seamlessly during algorithm rotation", async () => {
+    const rsaKey: IdpKeyPair = generateIdpKeyPair("rotation-rsa", "RS256");
+    const ecKey: IdpKeyPair = generateIdpKeyPair("rotation-ec", "ES384");
+    let useEcKey: boolean = false;
+
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "RS256",
+      additionalJwksKeys: [rsaKey, ecKey],
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "dave@example.com",
+        name: "Dave Rotation",
+      },
+      buildRawIdToken: (claims: JSONObject): string => {
+        const key: IdpKeyPair = useEcKey ? ecKey : rsaKey;
+        return signIdToken({
+          claims: {
+            ...claims,
+            at_hash: computeAtHash(TEST_ACCESS_TOKEN, key.algorithm),
+          },
+          key,
+          algorithm: key.algorithm,
+        });
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const client: Client = await createClientFor(idp);
+
+    // First callback signed with RS256.
+    const state1: string = OIDCUtil.generateState();
+    const rsaResult: OidcCallbackResult =
+      await OIDCUtil.exchangeCodeAndValidate({
+        client,
+        redirectUri: URL.fromString(REDIRECT_URI),
+        expectedIssuer: idp.issuerUrl,
+        expectedNonce: NONCE,
+        expectedState: state1,
+        codeVerifier: OIDCUtil.generateCodeVerifier(),
+        callbackParams: { code: "code-1", state: state1 },
+        emailClaimName: "email",
+        nameClaimName: "name",
+      });
+    expect(rsaResult.email.toString()).toBe("dave@example.com");
+
+    // Second callback on the same client signed with ES384.
+    useEcKey = true;
+    const state2: string = OIDCUtil.generateState();
+    const ecResult: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate(
+      {
+        client,
+        redirectUri: URL.fromString(REDIRECT_URI),
+        expectedIssuer: idp.issuerUrl,
+        expectedNonce: NONCE,
+        expectedState: state2,
+        codeVerifier: OIDCUtil.generateCodeVerifier(),
+        callbackParams: { code: "code-2", state: state2 },
+        emailClaimName: "email",
+        nameClaimName: "name",
+      },
+    );
+    expect(ecResult.email.toString()).toBe("dave@example.com");
+  });
+
+  const omitAlgTestAlgorithms: Array<IdpSigningAlgorithm> = [
+    "ES384",
+    "ES256",
+    "PS256",
+  ];
+
+  test.each(omitAlgTestAlgorithms)(
+    "validates %s tokens when JWKS omits the optional alg field on keys",
+    async (algorithm: IdpSigningAlgorithm) => {
+      const idp: TestIdp = await startIdp({
+        signingAlgorithm: algorithm,
+        supportedIdTokenSigningAlgorithms: [algorithm],
+        omitJwkAlg: true,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "erin@example.com",
+          name: "Erin NoAlg",
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const result: OidcCallbackResult = await runCallback(idp);
+      expect(result.email.toString()).toBe("erin@example.com");
+    },
+  );
+
+  test("defaults to RS256 when discovery omits id_token_signing_alg_values_supported", async () => {
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "RS256",
+      supportedIdTokenSigningAlgorithms: null,
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "frank@example.com",
+        name: "Frank Default",
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const client: Client = await createClientFor(idp);
+    expect(client.metadata.id_token_signed_response_alg).toBe("RS256");
+
+    const state: string = OIDCUtil.generateState();
+    const result: OidcCallbackResult = await OIDCUtil.exchangeCodeAndValidate({
+      client,
+      redirectUri: URL.fromString(REDIRECT_URI),
+      expectedIssuer: idp.issuerUrl,
+      expectedNonce: NONCE,
+      expectedState: state,
+      codeVerifier: OIDCUtil.generateCodeVerifier(),
+      callbackParams: { code: "code-default", state },
+      emailClaimName: "email",
+      nameClaimName: "name",
+    });
+
+    expect(result.email.toString()).toBe("frank@example.com");
+  });
+
+  test("strips HS256 (Auth0 shape) and none (Authelia shape) and still validates RS256", async () => {
+    for (const advertised of [
+      ["HS256", "RS256"],
+      ["RS256", "none"],
+    ]) {
+      const idp: TestIdp = await startIdp({
+        signingAlgorithm: "RS256",
+        supportedIdTokenSigningAlgorithms: advertised,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "grace@example.com",
+          name: "Grace Clean",
+        },
+        omitUserInfoEndpoint: true,
+      });
+
+      const result: OidcCallbackResult = await runCallback(idp);
+      expect(result.email.toString()).toBe("grace@example.com");
+    }
+  });
+});
+
+describe("OIDCUtil - ID token signing algorithm security enforcement", () => {
+  test.each([
+    ["only none", ["none"]],
+    ["only HS256", ["HS256"]],
+    ["only symmetric HS*", ["HS256", "HS384", "HS512"]],
+    ["empty array", []],
+    ["only unknown algorithms", ["CUSTOM256"]],
+    ["non-array string", "ES384"],
+  ])(
+    "createClient refuses a provider advertising %s",
+    async (_label: string, advertised: unknown) => {
+      const idp: TestIdp = await startIdp({
+        supportedIdTokenSigningAlgorithms: advertised,
+      });
+
+      await expect(createClientFor(idp)).rejects.toThrow(BadRequestException);
+      await expect(createClientFor(idp)).rejects.toThrow(
+        "does not advertise any supported asymmetric ID token signing algorithm",
+      );
+    },
+  );
+
+  test.each<["HS256" | "HS384" | "HS512", Array<string>]>([
+    ["HS256", ["HS256", "RS256"]],
+    ["HS256", ["RS256", "ES384", "HS256", "HS384", "HS512"]],
+    ["HS384", ["RS256", "ES384", "HS256", "HS384", "HS512"]],
+    ["HS512", ["RS256", "ES384", "HS256", "HS384", "HS512"]],
+  ])(
+    "rejects a %s token even when signed with the real client_secret and advertised in discovery (%j)",
+    async (hmacAlg: "HS256" | "HS384" | "HS512", advertised: Array<string>) => {
+      const idp: TestIdp = await startIdp({
+        supportedIdTokenSigningAlgorithms: advertised,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "attacker@example.com",
+        },
+        buildRawIdToken: (claims: JSONObject): string => {
+          return signSymmetricIdToken({
+            claims,
+            secret: CLIENT_SECRET,
+            algorithm: hmacAlg,
+          });
+        },
+      });
+
+      await expect(runCallback(idp)).rejects.toThrow(
+        /unexpected JWT alg received/,
+      );
+    },
+  );
+
+  test.each<[Array<string>]>([
+    [["RS256", "none"]],
+    [["RS256", "ES384", "none"]],
+  ])(
+    "rejects an unsigned (alg=none) ID token even when discovery lists none (%j)",
+    async (advertised: Array<string>) => {
+      const idp: TestIdp = await startIdp({
+        supportedIdTokenSigningAlgorithms: advertised,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "attacker@example.com",
+        },
+        buildRawIdToken: (claims: JSONObject): string => {
+          const header: string = base64Url(
+            JSON.stringify({ alg: "none", typ: "JWT" }),
+          );
+          const payload: string = base64Url(JSON.stringify(claims));
+          return `${header}.${payload}.`;
+        },
+      });
+
+      await expect(runCallback(idp)).rejects.toThrow(
+        /unexpected JWT alg received/,
+      );
+    },
+  );
+
+  test("rejects an RS256 token when discovery advertises only ES384 even if an RSA key is in JWKS", async () => {
+    const rsaKey: IdpKeyPair = generateIdpKeyPair("unadvertised-rsa", "RS256");
+
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      additionalJwksKeys: [rsaKey],
+      signingKeyOverride: rsaKey,
+      supportedIdTokenSigningAlgorithms: ["ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+      },
+    });
+
+    await expect(runCallback(idp)).rejects.toThrow(
+      /unexpected JWT alg received, expected ES384, got: RS256/,
+    );
+  });
+
+  test("rejects an unadvertised ES384 token on a multi-algorithm client advertising only RS256 and ES256", async () => {
+    const ec384Key: IdpKeyPair = generateIdpKeyPair(
+      "unadvertised-es384",
+      "ES384",
+    );
+
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "RS256",
+      additionalJwksKeys: [ec384Key],
+      signingKeyOverride: ec384Key,
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES256"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+      },
+    });
+
+    await expect(runCallback(idp)).rejects.toThrow(
+      /unexpected JWT alg received, expected RS256, got: ES384/,
+    );
+  });
+
+  test("rejects a forged ES384 token signed by a key absent from JWKS on both single-alg and multi-alg providers", async () => {
+    const attackerEcKey: IdpKeyPair = generateIdpKeyPair(
+      "test-signing-key-es384",
+      "ES384",
+    );
+
+    for (const advertised of [["ES384"], ["RS256", "ES384"]]) {
+      const idp: TestIdp = await startIdp({
+        signingAlgorithm: "ES384",
+        signingKeyOverride: attackerEcKey,
+        supportedIdTokenSigningAlgorithms: advertised,
+        idTokenClaims: {
+          nonce: NONCE,
+          email: "attacker@example.com",
+        },
+      });
+
+      await expect(runCallback(idp)).rejects.toThrow();
+    }
+  });
+
+  test("enforces expiration and respects clock_tolerance overrides on multi-algorithm non-default tokens", async () => {
+    const nowSeconds: number = Math.floor(Date.now() / 1000);
+
+    // 5 seconds past exp: accepted under default 60s tolerance, rejected when tolerance is 0.
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+        iat: nowSeconds - 300,
+        exp: nowSeconds - 5,
+      },
+      omitUserInfoEndpoint: true,
+    });
+
+    const defaultResult: OidcCallbackResult = await runCallback(idp);
+    expect(defaultResult.email.toString()).toBe("alice@example.com");
+
+    const strictClient: Client = await createClientFor(idp);
+    strictClient[custom.clock_tolerance] = 0;
+    const state: string = OIDCUtil.generateState();
+
+    await expect(
+      OIDCUtil.exchangeCodeAndValidate({
+        client: strictClient,
+        redirectUri: URL.fromString(REDIRECT_URI),
+        expectedIssuer: idp.issuerUrl,
+        expectedNonce: NONCE,
+        expectedState: state,
+        codeVerifier: OIDCUtil.generateCodeVerifier(),
+        callbackParams: { code: "code-strict-exp", state },
+        emailClaimName: "email",
+        nameClaimName: "name",
+      }),
+    ).rejects.toThrow(/JWT expired/);
+  });
+
+  test("enforces nonce, audience, at_hash and JWT structure on multi-algorithm non-default tokens", async () => {
+    // Wrong nonce
+    const wrongNonceIdp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: "wrong-nonce",
+        email: "alice@example.com",
+      },
+    });
+    await expect(runCallback(wrongNonceIdp)).rejects.toThrow(/nonce mismatch/);
+
+    // Wrong audience
+    const wrongAudIdp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        aud: "other-client",
+        email: "alice@example.com",
+      },
+    });
+    await expect(runCallback(wrongAudIdp)).rejects.toThrow(/aud mismatch/);
+
+    // Wrong at_hash (SHA-256 hash instead of SHA-384 for ES384)
+    const wrongAtHashIdp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+        at_hash: computeAtHash(TEST_ACCESS_TOKEN, "RS256"),
+      },
+    });
+    await expect(runCallback(wrongAtHashIdp)).rejects.toThrow(
+      /at_hash mismatch/,
+    );
+
+    // Malformed JWT on multi-algorithm client
+    const malformedIdp: TestIdp = await startIdp({
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      rawIdToken: "not.a.jwt",
+    });
+    await expect(runCallback(malformedIdp)).rejects.toThrow();
+  });
+
+  test("keeps the SSRF egress guard active on JWKS fetches during multi-algorithm verification", async () => {
+    const idp: TestIdp = await startIdp({
+      signingAlgorithm: "ES384",
+      supportedIdTokenSigningAlgorithms: ["RS256", "ES384"],
+      idTokenClaims: {
+        nonce: NONCE,
+        email: "alice@example.com",
+      },
+    });
+
+    const client: Client = await OIDCUtil.createClient({
+      discoveryURL: URL.fromString(idp.issuerUrl),
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      redirectUri: URL.fromString(REDIRECT_URI),
+      scopes: DEFAULT_SCOPES,
+    });
+
+    /*
+     * Remove the guard only on `client` so /token succeeds on 127.0.0.1, while
+     * leaving the guard intact on `client.issuer` where JWKS fetches go.
+     * The multi-alg verifier must share `client.issuer` and still refuse
+     * fetching JWKS from 127.0.0.1.
+     */
+    removeEgressGuardHook(client);
+
+    const state: string = OIDCUtil.generateState();
+
+    await expect(
+      OIDCUtil.exchangeCodeAndValidate({
+        client,
+        redirectUri: URL.fromString(REDIRECT_URI),
+        expectedIssuer: idp.issuerUrl,
+        expectedNonce: NONCE,
+        expectedState: state,
+        codeVerifier: OIDCUtil.generateCodeVerifier(),
+        callbackParams: { code: "code-egress", state },
+        emailClaimName: "email",
+        nameClaimName: "name",
+      }),
+    ).rejects.toThrow(/127\.0\.0\.1|loopback|not allowed/);
   });
 });

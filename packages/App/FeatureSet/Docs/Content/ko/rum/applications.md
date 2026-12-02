@@ -1,6 +1,6 @@
 # 애플리케이션 관리
 
-OneUptime은 앱의 텔레메트리가 처음 도착할 때 RUM 애플리케이션을 만듭니다. 이 페이지는 그 이후에 관리하는 내용을 다룹니다. 애플리케이션의 이름, 레이블과 소유자, 데이터 보존 기간, 보관, 볼 수 있는 사람, 알림입니다.
+OneUptime은 앱의 텔레메트리가 처음 도착할 때 RUM 애플리케이션을 만듭니다. 이 페이지는 그 이후에 관리하는 내용을 다룹니다. 애플리케이션의 이름, 레이블과 소유자, 데이터 보존 기간, 보관, 볼 수 있는 사람, 경고입니다.
 
 :::cards
 - [애플리케이션이 만들어지는 방식](#애플리케이션이-만들어지는-방식): `service.name`으로 일치시키며, 첫 배치와 함께 만들어집니다.
@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name`은 애플리케이션의 식별자이며 대소문자를 구분하지 않고 비교합니다. `Storefront-Web`과 `storefront-web`은 하나의 애플리케이션입니다.
-- 새 `service.name`은 새 애플리케이션을 시작합니다. 이전 애플리케이션은 기록을 유지한 채 **연결 끊김** 상태가 되고, 새 애플리케이션은 비어 있는 상태로 시작하며, 둘이 병합되는 일은 없습니다.
+- 새 `service.name`은 새 애플리케이션을 시작합니다. 이전 애플리케이션은 기록을 유지한 채 데이터가 끊기면 **최근 트래픽 없음**으로 표시되고, 새 애플리케이션은 비어 있는 상태로 시작하며, 둘이 병합되는 일은 없습니다.
 - `service.name`은 환경마다가 아니라 앱마다 하나를 사용하세요. 환경은 `oneuptime.label.env=production` 같은 레이블로 구분하면 하나의 애플리케이션과 하나의 기록을 공유합니다.
 
 ### 애플리케이션 이름 바꾸기
@@ -52,13 +52,19 @@ flowchart TB
 
 프로젝트에 그 `service.name`을 가진 애플리케이션이 이미 있으면, 감지된 것이든 이전에 추가한 것이든 보관된 것이든, 양식은 두 번째 애플리케이션을 만들지 않고 그 사실을 알려 줍니다.
 
-## 연결 상태
+## 상태
 
-애플리케이션은 텔레메트리가 도착하는 동안 **연결됨**을, 15분 동안 아무것도 오지 않으면 **연결 끊김**을 표시합니다. OpenTelemetry 텔레메트리와 세션 리플레이 트래픽 모두 해당됩니다.
+애플리케이션의 **상태**는 데이터가 도착하고 있는지 알려 주며, 마우스를 올리면 그 의미가 표시됩니다. OpenTelemetry 텔레메트리와 세션 리플레이 트래픽 모두 해당됩니다.
+
+| 상태 | 의미 |
+| --- | --- |
+| **데이터 수신 중** | 지난 15분 동안 텔레메트리가 도착했습니다. |
+| **최근 트래픽 없음** | 이전에는 텔레메트리가 도착했지만 지난 15분 동안은 없었습니다. 앱은 사람들이 사용하는 동안에만 데이터를 보내므로, 밤처럼 아무도 사용하지 않을 때는 정상입니다. |
+| **데이터 대기 중** | 아직 아무것도 도착하지 않았습니다. 애플리케이션이 직접 추가되었고 앱이 아직 아무것도 보내지 않은 상태입니다. 설정 방법은 애플리케이션의 **개요**에 나와 있습니다. |
 
 **마지막 확인**은 배치마다가 아니라 몇 분 간격으로 갱신되므로 실제 트래픽보다 최대 5분 정도 늦을 수 있으며, 15분이라는 시간은 그 여유를 감안한 것입니다. OneUptime 자체가 중단되었거나 수집 대기열을 따라잡던 시간은 계산하지 않습니다.
 
-**연결 끊김** 자체는 오류가 아닙니다. 밤에 방문자가 없는 내부 도구는 실제로 연결이 끊긴 상태입니다. 사람들이 앱을 사용 중이라면 [RUM 문제 해결](/docs/rum/troubleshooting)을 참고하세요.
+**최근 트래픽 없음**은 오류가 아닙니다. 지금 사람들이 앱을 사용 중이라면 애플리케이션의 **개요**에 확인할 사항이 나와 있고, [RUM 문제 해결](/docs/rum/troubleshooting)에서 각 확인을 차례로 설명합니다.
 
 ## 레이블
 
@@ -139,7 +145,7 @@ const resource = defaultResource().merge(
 
 ## 권한
 
-프로젝트의 Viewer 역할이 있는 사람은 누구나 RUM 애플리케이션과 그 텔레메트리를 볼 수 있습니다. 세션 리플레이는 일부러 이 역할에 포함하지 않았습니다. 녹화 목록 보기, 녹화 시청, 누가 시청했는지 읽기는 각각 별도의 권한입니다. 프로젝트 소유자와 관리자는 모든 권한을 가집니다. 권한 선택기는 각 권한을 제목으로 표시하며, 여기서는 기울임꼴로 나타냈습니다.
+프로젝트의 뷰어 역할이 있는 사람은 누구나 RUM 애플리케이션과 그 텔레메트리를 볼 수 있습니다. 세션 리플레이는 일부러 이 역할에 포함하지 않았습니다. 녹화 목록 보기, 녹화 시청, 누가 시청했는지 읽기는 각각 별도의 권한입니다. 프로젝트 소유자와 프로젝트 관리자는 모든 권한을 가집니다. 권한 선택기는 각 권한을 제목으로 표시하며, 여기서는 기울임꼴로 나타냈습니다.
 
 | 권한 | 멤버가 할 수 있는 일 |
 | --- | --- |
@@ -155,21 +161,23 @@ const resource = defaultResource().merge(
 
 유용한 분리 방법: 지원 엔지니어에게 `ReadRumApplication`과 `ReadRumSessionReplay`를 부여하세요. 누구의 화면도 보지 않고 사용자가 누구였는지도 모른 채, 어떤 세션에 오류가 있었는지 확인할 수 있습니다. `ReadRumSessionReplayPayload`는 필요한 사람에게만 부여하세요. 그러면 `ReadRumSessionReplayAudit`이 있는 멤버가 애플리케이션의 **리플레이 접근 로그** 페이지에서 모든 시청 기록을 볼 수 있습니다. [녹화를 시청할 수 있는 사람](/docs/telemetry/session-replay#녹화를-시청할-수-있는-사람)에서 각 권한이 세션 목록과 플레이어에서 무엇을 여는지 설명합니다.
 
-## RUM 데이터 알림
+## RUM 데이터 경고
 
-RUM 텔레메트리는 일반적인 로그, 메트릭, 트레이스이므로 별도의 RUM 모니터는 없습니다. 일반 모니터가 그대로 작동합니다. 가장 빠르게 시작하는 방법은 애플리케이션의 **권장 사항** 페이지로, 이미 애플리케이션 범위로 지정된 모니터를 제안합니다.
+RUM 텔레메트리는 일반적인 로그, 메트릭, 트레이스이므로 별도의 RUM 모니터는 없습니다. 일반 모니터가 그대로 작동합니다. 가장 빠르게 시작하는 방법은 애플리케이션의 **권장 사항** 페이지로, 이미 애플리케이션 범위로 지정된 모니터 중 웹 앱이나 모바일 앱에 맞는 모니터를 제안합니다.
 
 | 그룹 | 권장 사항 |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint, Slow Time to First Byte. [Core Web Vitals](/docs/rum/web-vitals)를 참고하세요. |
-| 오류 | Failed User Operations와 Unhandled Browser Exceptions. |
-| 세션 리플레이 | 네 가지 [스토리지 예산 알림](/docs/telemetry/session-replay#스토리지-예산-알림)으로, 프로젝트의 일일 한도나 애플리케이션의 월간 예산이 소진되기 전에 경고합니다. 애플리케이션이 리플레이를 녹화하면 제안되고, 월간 쌍은 월간 예산도 있을 때 제안됩니다. |
+| Core Web Vitals | 웹 앱용: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint, Slow Time to First Byte. [Core Web Vitals](/docs/rum/web-vitals)를 참고하세요. |
+| 오류 | 모바일 앱에는 App Crashes와 App Not Responding (ANR), 시간당 세션이 수백 개인 앱에는 그 비율인 App Crash Rate와 App ANR Rate, 하루 동안의 설치 중 크래시가 발생했거나 앱이 멈춘 설치의 비율인 Daily Crash Rate와 Daily ANR Rate, 두 앱 모두에는 Failed User Operations, 웹 앱에는 Unhandled Browser Exceptions. |
+| 성능 | 모바일 앱용: 콜드 스타트가 5초 이상 걸릴 때(Android vitals가 과도하다고 보는 기준) 알리는 Slow Cold Start, 프레임을 그리는 데 700 ms보다 오래 걸릴 때 알리는 Frozen Frames. |
+| 가용성 | 모바일 앱용: 앱이 30분 동안 스팬을 보내지 않을 때 알리는 App Stopped Reporting, 지난 일주일 동안 스팬을 보낸 기기 중 하나가 한 시간 동안 스팬을 보내지 않을 때 알리는 Device Stopped Reporting. |
+| 세션 리플레이 | 네 가지 [스토리지 예산 경고](/docs/telemetry/session-replay#스토리지-예산-경고)으로, 프로젝트의 일일 한도나 애플리케이션의 월간 예산이 소진되기 전에 경고합니다. 애플리케이션이 리플레이를 녹화하면 제안되고, 월간 쌍은 월간 예산도 있을 때 제안됩니다. |
 
 직접 모니터를 만들려면 해당 신호를 읽는 모니터를 고르세요.
 
 - [메트릭 모니터](/docs/monitor/metrics-monitor): Core Web Vitals 지표나 앱이 보내는 모든 메트릭.
-- [트레이스 모니터](/docs/monitor/traces-monitor): 클라이언트 측 오류율이나 지연 시간.
-- [로그 모니터](/docs/monitor/logs-monitor): 브라우저 로그의 패턴.
+- [트레이스 모니터](/docs/monitor/traces-monitor): 클라이언트 측 오류율이나 지연 시간, 또는 설정한 시간보다 느린 앱 시작.
+- [로그 모니터](/docs/monitor/logs-monitor): 브라우저 로그의 패턴, 또는 모바일 앱의 `app.crash`, `device.anr`, `app.jank` 이벤트.
 - [예외 모니터](/docs/monitor/exceptions-monitor): 새롭거나 급증하는 클라이언트 측 예외.
 
 비슷한 시그니처를 가진 백엔드 서비스가 모니터를 트리거하지 않도록, 만든 모니터의 범위를 애플리케이션으로 지정하세요.
@@ -180,5 +188,5 @@ RUM 텔레메트리는 일반적인 로그, 메트릭, 트레이스이므로 별
 - [세션 리플레이](/docs/telemetry/session-replay): 사용자가 본 것을 자체 정책과 보존 기간으로 녹화합니다.
 - [레이블 및 소유자 규칙](/docs/configuration/label-and-owner-rules): 두 가지 규칙 양식을 단계별로 설명합니다.
 - [기존 리소스에 규칙 실행](/docs/configuration/run-rules-now): 새 규칙을 이미 있는 애플리케이션에 적용합니다.
-- [RUM 문제 해결](/docs/rum/troubleshooting): 애플리케이션이 없거나, 비어 있거나, 연결 끊김 상태일 때.
+- [RUM 문제 해결](/docs/rum/troubleshooting): 애플리케이션이 없거나 비어 있을 때, 또는 사람들이 사용하는데도 최근 트래픽이 없을 때.
 :::

@@ -4,11 +4,13 @@ import PermissionGate, {
   PermissionGateResult,
   PermissionGateOptions,
 } from "../../Utils/PermissionGate";
-import { usePrivateRecordGateOptions } from "../../Utils/PrivateRecordScope";
+import { useRecordGateOptions } from "../../Utils/PrivateRecordScope";
 import Navigation from "../../Utils/Navigation";
+import { openDocumentationLink } from "../../Utils/DocsLinkEvents";
 import { ButtonStyleType } from "../Button/Button";
 import Card, {
   CardButtonSchema,
+  CardVariant,
   ComponentProps as CardProps,
 } from "../Card/Card";
 import CardMoreMenu from "../Card/CardMoreMenu";
@@ -17,14 +19,23 @@ import {
   useIsCardSection,
 } from "../Card/CardSurface";
 import MoreMenuItem from "../MoreMenu/MoreMenuItem";
+import DetailField from "../Detail/Field";
 import { FormType, ModelFormOnBeforeUpdate } from "../Forms/ModelForm";
+import FormField from "../Forms/Types/Field";
 import Fields from "../Forms/Types/Fields";
 import { FormStep } from "../Forms/Types/FormStep";
 import { ModalWidth } from "../Modal/Modal";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
+import { announceModelHeaderChanged } from "../Page/ModelHeaderEvents";
+import InlineEditableField, {
+  isFieldEligibleForInlineEdit,
+} from "./InlineEditableField";
 import ModelDetail, { ComponentProps as ModeDetailProps } from "./ModelDetail";
+import User from "../../Utils/User";
+import { HeldPermissions } from "../../../Types/HeldPermissions";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IconProp from "../../../Types/Icon/IconProp";
+import ObjectID from "../../../Types/ObjectID";
 import RuleCriteriaSubject from "../../../Types/Rules/RuleCriteriaSubject";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
@@ -33,6 +44,7 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import Toast, { CHANGES_SAVED } from "../../Utils/Toast";
 import React, {
   ReactElement,
   useEffect,
@@ -46,6 +58,11 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   modelDetailProps: ModeDetailProps<TBaseModel>;
   isEditable?: undefined | boolean;
   onSaveSuccess?: undefined | ((item: TBaseModel) => void);
+  /*
+   * A save says "Changes saved" in the corner (Toast, #9120). Leave it out
+   * where the page says so itself, in its own words.
+   */
+  hideSaveToast?: undefined | boolean;
   editButtonText?: undefined | string;
   /*
    * The edit button's icon: a pencil by default. A card whose button adds
@@ -69,6 +86,30 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * out a monitor status when no monitor is left to put in it.
    */
   onBeforeUpdate?: ModelFormOnBeforeUpdate<TBaseModel> | undefined;
+  /*
+   * The record the Edit form fetched, before the form opens on it - for a
+   * form with a field that is no column of the record (ModelForm's
+   * onItemFetched): a rule's owning teams.
+   */
+  onEditFormItemFetched?:
+    | ((item: TBaseModel) => Promise<TBaseModel>)
+    | undefined;
+  /*
+   * What locks this record's Edit beyond the permissions of its kind, once
+   * those allow it: a rule teams own, changed only with the permissions of
+   * the teams that own it (RuleView, PermissionGate.checkTeamOwnedRule).
+   * Refused with a reason, Edit stays, locked, with the reason as its
+   * tooltip; refused with none - still reading who owns it - Edit is held
+   * back, as it is while the permission snapshot loads.
+   */
+  editLock?: PermissionGateResult | undefined;
+  /*
+   * Opens the Edit dialog once, as the card is first drawn, as if Edit had
+   * been pressed - and only when it could be. For a link that came to set
+   * this card's record up: Server Setup's "Set up email" lands in the mail
+   * server's form, not on a page of four cards to choose from (#7460).
+   */
+  startsEditing?: boolean | undefined;
   className?: string | undefined;
   name: string;
   modelAPI?: typeof ModelAPI | undefined;
@@ -89,6 +130,20 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
    * page that names them itself (ModelForm ruleCriteriaSubject).
    */
   ruleCriteriaSubject?: RuleCriteriaSubject | undefined;
+  /*
+   * Card framing: "card" (default bordered card box) or "section" (lightweight
+   * hairline divider without a heavy outer card box, for grouping multiple
+   * detail sections cleanly on settings pages).
+   */
+  variant?: CardVariant | undefined;
+  /*
+   * Opt-in inline click-to-edit on eligible scalar/text/dropdown fields in the
+   * detail view (with inline Save / Cancel and Toast feedback), keeping the
+   * full Edit modal available in the header as a fallback.
+   */
+  enableInlineEdit?: boolean | undefined;
+  // Optional extra content drawn inside the card under the detail fields.
+  children?: ReactElement | undefined;
 }
 
 /*
@@ -110,6 +165,12 @@ export const CARD_MODEL_DETAIL_BODY_CLASS_NAME: string = `${CARD_RULED_BODY_CLAS
  */
 export const CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME: string = "pt-2";
 
+// The two refreshers a page can hand the card, as the card last saw them.
+interface PageRefreshers {
+  card: boolean | undefined;
+  detail: boolean | number | undefined;
+}
+
 const CardModelDetail: <TBaseModel extends BaseModel>(
   props: ComponentProps<TBaseModel>,
 ) => ReactElement = <TBaseModel extends BaseModel>(
@@ -117,9 +178,14 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const isCardSection: boolean = useIsCardSection();
+  const cardVariant: CardVariant | undefined =
+    props.variant ?? props.cardProps.variant;
+  const isSectionLayout: boolean = isCardSection || cardVariant === "section";
   const [showModel, setShowModal] = useState<boolean>(false);
+  const [inlineEditingFieldKey, setInlineEditingFieldKey] = useState<
+    string | null
+  >(null);
   const [item, setItem] = useState<TBaseModel | null>(null);
-  const [refresher, setRefresher] = useState<boolean>(false);
   const model: TBaseModel = new props.modelDetailProps.modelType();
 
   /*
@@ -128,7 +194,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
    * it may change it (PrivateRecordScope).
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
-    usePrivateRecordGateOptions(model);
+    useRecordGateOptions(model, props.modelDetailProps.modelId);
   const singularName: string =
     props.singularName?.trim() || model.singularName || "";
   const editTitle: string = translateNamedAction(translator, {
@@ -143,23 +209,78 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
   }, [props.onBeforeEdit]);
 
   /*
-   * Only a real change to props.refresher toggles the internal one. Toggling
-   * on mount as well handed ModelDetail a second refresher value right after
-   * its first render, so every card sent two getItem requests on page load.
-   * Comparing against the last seen value, rather than skipping the first
-   * run, also holds when StrictMode re-runs effects on mount.
+   * The card reads its record again for three reasons: the page's refresher
+   * prop changed, a refresher the page put in modelDetailProps instead
+   * changed, or the card's own Edit dialog saved. Each adds one to this
+   * count, and the count is ModelDetail's refresher - handed over after the
+   * page's modelDetailProps, so nothing the page passes can stand in for it.
+   *
+   * modelDetailProps used to be spread over the card's refresher. A page
+   * that refreshed its cards through modelDetailProps - the Admin
+   * Dashboard's project Subscription page did - therefore swapped the
+   * card's refresher for its own, and a save flipped a refresher ModelDetail
+   * never saw: the dialog closed and the card kept the old value until the
+   * page was reloaded (issue #6766, the Active Monitors card's limit).
+   *
+   * A count rather than a flipped boolean: two reasons that land in one
+   * render - a save, and the page's refresher changing as it does - would
+   * flip it back where it was, and ModelDetail would read nothing. Counted
+   * from the value React holds, never one a callback captured earlier, so a
+   * save that finishes after the page refreshed still makes a change.
    */
-  const lastPropsRefresherRef: React.MutableRefObject<boolean | undefined> =
-    useRef<boolean | undefined>(props.refresher);
+  const [readAgainCount, setReadAgainCount] = useState<number>(0);
+
+  /*
+   * The record the Edit dialog updates. Prefer the id the caller already
+   * handed us. Deriving it purely from the loaded item meant that opening the
+   * modal before (or without) a successful detail fetch produced an Update
+   * form with no id: ModelForm silently skipped its fetch, rendered defaults,
+   * and BasicForm coerced every untouched Toggle to false - so saving quietly
+   * wrote blank values over the real record.
+   */
+  const editedModelId: ObjectID | undefined =
+    props.modelDetailProps.modelId || item?.id || undefined;
+
+  type ReadAgainFunction = () => void;
+
+  const readAgain: ReadAgainFunction = (): void => {
+    setReadAgainCount((count: number) => {
+      return count + 1;
+    });
+  };
+
+  /*
+   * Only a real change to either page refresher reads again. Reading on
+   * mount as well handed ModelDetail a second refresher value right after
+   * its first render, so every card sent two getItem requests on page load.
+   * Comparing against the last seen values, rather than skipping the first
+   * run, also holds when StrictMode re-runs effects on mount; and a page
+   * that changes both at once - the same state passed to each, as the
+   * Subscription page did - is one change, so one read.
+   */
+  const lastPageRefreshersRef: React.MutableRefObject<PageRefreshers> =
+    useRef<PageRefreshers>({
+      card: props.refresher,
+      detail: props.modelDetailProps.refresher,
+    });
 
   useEffect(() => {
-    if (lastPropsRefresherRef.current === props.refresher) {
+    const lastSeen: PageRefreshers = lastPageRefreshersRef.current;
+
+    if (
+      lastSeen.card === props.refresher &&
+      lastSeen.detail === props.modelDetailProps.refresher
+    ) {
       return;
     }
 
-    lastPropsRefresherRef.current = props.refresher;
-    setRefresher(!refresher);
-  }, [props.refresher]);
+    lastPageRefreshersRef.current = {
+      card: props.refresher,
+      detail: props.modelDetailProps.refresher,
+    };
+
+    readAgain();
+  }, [props.refresher, props.modelDetailProps.refresher]);
 
   /*
    * The header's actions: Edit, then the page's buttons, then a ⋯ holding
@@ -175,27 +296,61 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
    * refresher, a button the page added after the first paint stayed missing
    * until something else changed.
    */
+  /*
+   * Whether Edit may be pressed, and why not.
+   *
+   * This used to look at project permissions only, so a permission granted
+   * globally did not count, and it read the raw updateRecordPermissions
+   * field rather than going through the model's own accessor.
+   *
+   * It then looked at the record's update list alone. The form leaves out
+   * every field its viewer may not change, and many columns are narrower
+   * than their record - a project's name is not a Project Admin's to
+   * change, its notification channels are a Billing Admin's - so somebody
+   * the record let in but none of the card's fields did was handed an
+   * Edit button that opened an empty form. The button now locks for them
+   * too, naming what would open it (PermissionGate.checkFormUpdate).
+   */
+  const getUpdateGate: () => PermissionGateResult =
+    (): PermissionGateResult => {
+      const kindGate: PermissionGateResult = props.formFields
+        ? PermissionGate.checkFormUpdate(
+            model,
+            props.formFields,
+            privateRecordOptions,
+          )
+        : PermissionGate.check(model, ModelAction.Update, privateRecordOptions);
+
+      // The kind's refusal names what is missing, so it is said first.
+      return kindGate.isAllowed && props.editLock && !props.editLock.isAllowed
+        ? props.editLock
+        : kindGate;
+    };
+
+  // Edit, pressed once for the page that says so (startsEditing).
+  const hasStartedEditingRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
+
+  useEffect(() => {
+    if (
+      !props.startsEditing ||
+      !props.isEditable ||
+      hasStartedEditingRef.current ||
+      !getUpdateGate().isAllowed
+    ) {
+      return;
+    }
+
+    if (onBeforeEditRef.current && onBeforeEditRef.current() === false) {
+      return;
+    }
+
+    hasStartedEditingRef.current = true;
+    setShowModal(true);
+  }, [props.startsEditing, props.isEditable, privateRecordOptions]);
+
   const cardButtons: Array<CardButtonSchema | ReactElement> = useMemo(() => {
-    /*
-     * This used to look at project permissions only, so a permission granted
-     * globally did not count, and it read the raw updateRecordPermissions
-     * field rather than going through the model's own accessor.
-     *
-     * It then looked at the record's update list alone. The form leaves out
-     * every field its viewer may not change, and many columns are narrower
-     * than their record - a project's name is not a project admin's to
-     * change, its notification channels are a Billing Admin's - so somebody
-     * the record let in but none of the card's fields did was handed an
-     * Edit button that opened an empty form. The button now locks for them
-     * too, naming what would open it (PermissionGate.checkFormUpdate).
-     */
-    const updateGate: PermissionGateResult = props.formFields
-      ? PermissionGate.checkFormUpdate(
-          model,
-          props.formFields,
-          privateRecordOptions,
-        )
-      : PermissionGate.check(model, ModelAction.Update, privateRecordOptions);
+    const updateGate: PermissionGateResult = getUpdateGate();
 
     let cardButtons: Array<CardButtonSchema | ReactElement> = [];
 
@@ -242,9 +397,7 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
           text="View Documentation"
           icon={IconProp.Book}
           onClick={() => {
-            Navigation.navigate(props.documentationLink!, {
-              openInNewTab: true,
-            });
+            openDocumentationLink(props.documentationLink!);
           }}
         />,
       );
@@ -286,6 +439,8 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
      */
   }, [
     privateRecordOptions,
+    props.editLock?.isAllowed,
+    props.editLock?.disabledReason,
     props.refresher,
     props.isEditable,
     props.editButtonText,
@@ -297,28 +452,196 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
     translator.language,
   ]);
 
+  const notifySaved: (savedItem: TBaseModel) => void = (
+    savedItem: TBaseModel,
+  ): void => {
+    // Read the record again, so the card shows what was just saved.
+    readAgain();
+
+    /*
+     * The change saved and the card read again: without a word, the person
+     * could not tell a save from a Cancel (#9120).
+     */
+    if (!props.hideSaveToast) {
+      Toast.success(translator.translateText(CHANGES_SAVED) || CHANGES_SAVED);
+    }
+
+    /*
+     * And so does the record's page header. A save can rename the record,
+     * change its labels or the field its page is headed with (a user's email),
+     * and the layout's ModelPage - "Team - Platform", "Project - Acme" - reads
+     * its header once and kept the old name until a reload. Keyed on this
+     * record, so no other header reads again.
+     */
+    if (editedModelId) {
+      announceModelHeaderChanged({
+        modelType: props.modelDetailProps.modelType,
+        modelId: editedModelId,
+      });
+    }
+
+    if (props.onSaveSuccess) {
+      props.onSaveSuccess(savedItem);
+    }
+  };
+
+  const inlineEditableFormFieldsByKey: Map<
+    string,
+    FormField<TBaseModel>
+  > = useMemo(() => {
+    const map: Map<string, FormField<TBaseModel>> = new Map();
+
+    if (
+      !props.enableInlineEdit ||
+      !props.isEditable ||
+      !props.formFields ||
+      !editedModelId
+    ) {
+      return map;
+    }
+
+    if (!getUpdateGate().isAllowed) {
+      return map;
+    }
+
+    const heldPermissions: HeldPermissions =
+      PermissionGate.getHeldPermissions();
+    const hasSnapshot: boolean = PermissionGate.hasPermissionSnapshot({
+      held: heldPermissions,
+    });
+
+    for (const formField of props.formFields) {
+      const key: string | undefined = formField.field
+        ? Object.keys(formField.field)[0]
+        : undefined;
+
+      if (!key || map.has(key) || !isFieldEligibleForInlineEdit(formField)) {
+        continue;
+      }
+
+      const canUpdateField: boolean =
+        Boolean(formField.showEvenIfPermissionDoesNotExist) ||
+        User.isMasterAdmin() ||
+        PermissionGate.holdsColumnPermission(model, key, "update", {
+          held: heldPermissions,
+        });
+
+      if (!canUpdateField) {
+        continue;
+      }
+
+      // Write-only columns cannot be prefilled safely inline.
+      if (
+        hasSnapshot &&
+        model.hasColumn(key) &&
+        !PermissionGate.canReadColumn(model, key, { held: heldPermissions })
+      ) {
+        continue;
+      }
+
+      map.set(key, formField);
+    }
+
+    return map;
+  }, [
+    props.enableInlineEdit,
+    props.isEditable,
+    props.formFields,
+    editedModelId?.toString(),
+    privateRecordOptions,
+    props.editLock?.isAllowed,
+    props.refresher,
+  ]);
+
+  const renderInlineEditableFieldValue:
+    | ((
+        detailField: DetailField<TBaseModel>,
+        renderedValue: ReactElement,
+      ) => ReactElement)
+    | undefined =
+    props.enableInlineEdit &&
+    item &&
+    editedModelId &&
+    inlineEditableFormFieldsByKey.size > 0
+      ? (
+          detailField: DetailField<TBaseModel>,
+          renderedValue: ReactElement,
+        ): ReactElement => {
+          if (!detailField.key || detailField.inlineEdit === false) {
+            return renderedValue;
+          }
+
+          if (detailField.getElement && detailField.inlineEdit !== true) {
+            return renderedValue;
+          }
+
+          const fieldKey: string = String(detailField.key);
+          const matchingFormField: FormField<TBaseModel> | undefined =
+            inlineEditableFormFieldsByKey.get(fieldKey);
+
+          if (!matchingFormField) {
+            return renderedValue;
+          }
+
+          return (
+            <InlineEditableField<TBaseModel>
+              fieldKey={fieldKey}
+              fieldTitle={
+                detailField.title || matchingFormField.title || fieldKey
+              }
+              formField={matchingFormField}
+              item={item}
+              modelType={props.modelDetailProps.modelType}
+              modelId={editedModelId}
+              modelAPI={props.modelAPI}
+              createOrUpdateApiUrl={props.createOrUpdateApiUrl}
+              renderedValue={renderedValue}
+              isEditing={inlineEditingFieldKey === fieldKey}
+              onStartEdit={() => {
+                if (
+                  onBeforeEditRef.current &&
+                  onBeforeEditRef.current() === false
+                ) {
+                  return;
+                }
+                setInlineEditingFieldKey(fieldKey);
+              }}
+              onCancelEdit={() => {
+                setInlineEditingFieldKey(null);
+              }}
+              onSaved={(updatedModel: TBaseModel) => {
+                setInlineEditingFieldKey(null);
+                notifySaved(updatedModel);
+              }}
+            />
+          );
+        }
+      : undefined;
+
   return (
     <>
-      <Card {...props.cardProps} buttons={cardButtons}>
+      <Card {...props.cardProps} variant={cardVariant} buttons={cardButtons}>
         {/*
          * On a page the fields sit under a rule across the card, apart from
-         * its header. In a section of a card (CardSections) a rule across
-         * the card is the divider between two sections, so one here would
-         * read as the start of a section with no title: the fields follow
+         * its header. In a section of a card (CardSections or variant="section")
+         * a rule across it is the divider between two sections, so one here
+         * would read as the start of a section with no title: the fields follow
          * the header as they do in a card without one.
          */}
         <div
           className={
-            isCardSection
+            isSectionLayout
               ? CARD_MODEL_DETAIL_SECTION_BODY_CLASS_NAME
               : CARD_MODEL_DETAIL_BODY_CLASS_NAME
           }
           data-testid="card-model-detail-body"
         >
           <ModelDetail
-            refresher={refresher}
             {...props.modelDetailProps}
+            // After the spread: a page's refresher adds to it, never replaces it.
+            refresher={readAgainCount}
             modelAPI={props.modelAPI}
+            renderFieldValue={renderInlineEditableFieldValue}
             onItemLoaded={(item: TBaseModel) => {
               setItem(item);
               if (props.modelDetailProps.onItemLoaded) {
@@ -326,12 +649,19 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
               }
             }}
           />
+          {props.children}
         </div>
       </Card>
 
       {showModel ? (
         <ModelFormModal<TBaseModel>
-          title={props.editModalTitle || editTitle}
+          title={
+            props.editModalTitle
+              ? translator.translateText(props.editModalTitle) ||
+                props.editModalTitle
+              : editTitle
+          }
+          isTitleTranslated={true}
           description={props.editModalDescription}
           modalWidth={props.createEditModalWidth}
           modelAPI={props.modelAPI}
@@ -340,12 +670,9 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
           }}
           submitButtonText={`Save Changes`}
           onBeforeUpdate={props.onBeforeUpdate}
-          onSuccess={(item: TBaseModel) => {
+          onSuccess={(savedItem: TBaseModel) => {
             setShowModal(false);
-            setRefresher(!refresher);
-            if (props.onSaveSuccess) {
-              props.onSaveSuccess(item);
-            }
+            notifySaved(savedItem);
           }}
           name={props.name}
           modelType={props.modelDetailProps.modelType}
@@ -360,18 +687,9 @@ const CardModelDetail: <TBaseModel extends BaseModel>(
             ...(props.ruleCriteriaSubject
               ? { ruleCriteriaSubject: props.ruleCriteriaSubject }
               : {}),
+            onItemFetched: props.onEditFormItemFetched,
           }}
-          /*
-           * Prefer the id the caller already handed us. Deriving it purely
-           * from the loaded item meant that opening the modal before (or
-           * without) a successful detail fetch produced an Update form with
-           * no id: ModelForm silently skipped its fetch, rendered defaults,
-           * and BasicForm coerced every untouched Toggle to false - so
-           * saving quietly wrote blank values over the real record.
-           */
-          modelIdToEdit={
-            props.modelDetailProps.modelId || item?.id || undefined
-          }
+          modelIdToEdit={editedModelId}
         />
       ) : (
         <></>

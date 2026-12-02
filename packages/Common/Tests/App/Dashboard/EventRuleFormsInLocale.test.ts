@@ -51,6 +51,7 @@ import {
   REMINDERS_SWITCH_SCOPE_COPY,
   RemindersSwitchScopeCopy,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Reminders/RemindersSwitchCopy";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * The on-call, privacy, SLA, reminder and runbook rule forms of Incidents,
@@ -73,24 +74,7 @@ const DASHBOARD_SRC: string = path.resolve(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // A language with German's words but not the reminder rule's name sentence.
 const PARTLY_WORDED: string = "zz";
@@ -121,7 +105,7 @@ for (const language of LANGUAGES) {
  */
 const PAGE_SENTENCES: Record<string, Array<string>> = {
   "Pages/Incidents/Settings/IncidentOnCallRules.tsx": [
-    "Page on-call policies automatically for new incidents that match.",
+    "Page on-call policies automatically for incidents that match - as responders, or as observers kept informed.",
     "Which new incidents page which on-call policies.",
     "Page on-call policies automatically for new incident episodes that match.",
     "Which new episodes page which on-call policies.",
@@ -146,7 +130,7 @@ const PAGE_SENTENCES: Record<string, Array<string>> = {
   ],
   "Pages/Incidents/Settings/IncidentSlaRules.tsx": [
     "Track how fast incidents are acknowledged and resolved. The first rule that matches an incident applies - drag a rule to change its place.",
-    "What an SLA rule tracks, which incidents it applies to, and the notes it can post.",
+    "Set how long your team has to acknowledge and resolve an incident.",
     "How long the team has to acknowledge the incident. Leave empty to not track it.",
     "How long the team has to resolve the incident. Leave empty to not track it.",
     "The SLA is at risk once this much of a deadline has passed. Default is 80%.",

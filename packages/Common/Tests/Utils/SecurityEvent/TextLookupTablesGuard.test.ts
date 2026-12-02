@@ -1,13 +1,23 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { listSourceFiles, toRelativePath } from "../../ForeignHiddenRuleGuard";
+import { toRelativePath } from "../../ForeignHiddenRuleGuard";
 import {
   findPlainTableReads,
   PlainTableRead,
 } from "../../Helpers/TextLookupTableScan";
-import lookupTable, { readOwnValue } from "../../../Utils/LookupTable";
-import { INHERITED_PROPERTY_NAME_SPELLINGS } from "../../Helpers/InheritedNames";
+import {
+  OUTSIDE_TEXT_CODE,
+  listOutsideTextFiles,
+} from "../../Helpers/OutsideTextCode";
+import lookupTable, {
+  readOwnValue,
+  writeOwnValue,
+} from "../../../Utils/LookupTable";
+import {
+  INHERITED_PROPERTY_NAMES,
+  INHERITED_PROPERTY_NAME_SPELLINGS,
+} from "../../Helpers/InheritedNames";
 
 /*
  * TABLES READ BY TEXT FROM OUTSIDE ONEUPTIME ANSWER ONLY FOR THEIR OWN KEYS.
@@ -29,22 +39,23 @@ import { INHERITED_PROPERTY_NAME_SPELLINGS } from "../../Helpers/InheritedNames"
  * own keys first. A table read only by keys OneUptime knows - its own ids,
  * or a value checked against a list first - is listed below with what keys
  * it.
+ *
+ * PromQL reads the words of a query the same way (issue #7815): the
+ * keyword operators by the word after an expression, the POSIX classes of
+ * a pattern by the name between `[:` and `:]`, the functions by the name a
+ * query calls. Read from plain objects, `up constructor up` was an
+ * operation whose operator was a function, and `[[:constructor:]]` read the
+ * function's source text into the pattern. Grok reads its patterns by the
+ * name a reference writes, and the key=value parser the keys a log line
+ * holds, so both are scanned too.
  */
 
 // packages/Common/Tests/Utils/SecurityEvent -> packages/Common.
 const COMMON_ROOT: string = path.resolve(__dirname, "..", "..", "..");
 const PACKAGES_ROOT: string = path.resolve(COMMON_ROOT, "..");
 
-// The code that reads text from outside OneUptime, by directory or file.
-const SCANNED: ReadonlyArray<string> = [
-  "Common/Utils/SecurityEvent",
-  "Common/Server/Utils/SecurityEvent",
-  "Common/Types/SecurityEvent",
-  "Common/Types/Telemetry/TelemetrySearchQuery.ts",
-  "Common/UI/Components/LogsViewer/components/LogSearchBar.tsx",
-  "Common/UI/Components/TelemetryViewer/components/TelemetrySearchBar.tsx",
-  "App/FeatureSet/Dashboard/src/Utils/ExceptionsSearchQuery.ts",
-];
+// The code that reads text from outside OneUptime (Helpers/OutsideTextCode).
+const SCANNED: ReadonlyArray<string> = OUTSIDE_TEXT_CODE;
 
 interface ReadByKnownKeys {
   // packages-relative, with "/".
@@ -67,23 +78,34 @@ export const TABLES_READ_BY_KNOWN_KEYS: ReadonlyArray<ReadByKnownKeys> = [
     keyedBy:
       "a kind canSecurityWatchlistFollowFeed has first found among SECURITY_WATCHLIST_FEED_ENTITY_TYPES (getSecurityWatchlistFeedIndicatorTypes returns before the read otherwise)",
   },
+  {
+    file: "Common/Utils/PromQL/PromQLDuration.ts",
+    table: "UNIT_MILLISECONDS",
+    keyedBy:
+      "a unit DURATION_PART_REGEX has matched (ms, y, w, d, h, m or s), or one of UNIT_ORDER, the same units",
+  },
+  {
+    file: "Common/Utils/PromQL/PromQLLexer.ts",
+    table: "TWO_CHARACTER_OPERATORS",
+    keyedBy:
+      "the next two characters of the query: no name an object inherits is that short",
+  },
+  {
+    file: "Common/Utils/PromQL/PromQLLexer.ts",
+    table: "ONE_CHARACTER_TOKENS",
+    keyedBy:
+      "the next character of the query: no name an object inherits is that short",
+  },
+  {
+    file: "Common/Utils/PromQL/PromQLLexer.ts",
+    table: "SIMPLE_ESCAPES",
+    keyedBy:
+      "the one character after a backslash in a string: no name an object inherits is that short",
+  },
 ];
 
 function scannedFiles(): Array<string> {
-  const files: Array<string> = [];
-
-  for (const entry of SCANNED) {
-    const full: string = path.join(PACKAGES_ROOT, entry);
-
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      files.push(full);
-      continue;
-    }
-
-    files.push(...listSourceFiles(full));
-  }
-
-  return files;
+  return listOutsideTextFiles(PACKAGES_ROOT);
 }
 
 interface FoundRead extends PlainTableRead {
@@ -154,6 +176,51 @@ export const cast = (text: string): number => BY_KIND[text as Kind];`),
     ).toEqual(["4: BY_KIND[text as Kind]"]);
   });
 
+  test("a class's static table, read through this or through its class, is found, and so is `in` on it", () => {
+    expect(
+      reads(`class Ingest {
+  private static readonly LEVELS: Dictionary<number> = { info: 9 };
+  public static level(word: string): number | undefined {
+    return this.LEVELS[word] ?? Ingest.LEVELS[word.toLowerCase()];
+  }
+  public static isLevel(word: string): boolean {
+    return word in this.LEVELS;
+  }
+}`),
+    ).toEqual([
+      "4: this.LEVELS[word]",
+      "4: Ingest.LEVELS[word.toLowerCase()]",
+      "7: word in this.LEVELS",
+    ]);
+  });
+
+  test("a module's constant as the key, a delete, a static Map and a static read checked first are not found", () => {
+    expect(
+      reads(`const SERVER_PORT_ATTRIBUTE: string = "server.port";
+const ATTRIBUTES: Record<string, string> = { "server.port": "443" };
+class Ingest {
+  private static readonly LEVELS: ReadonlyMap<string, number> = new Map([["info", 9]]);
+  private static readonly NAMES: Dictionary<string> = { a: "A" };
+  public static read(key: string): Array<unknown> {
+    delete ATTRIBUTES[key];
+    return [
+      ATTRIBUTES[SERVER_PORT_ATTRIBUTE],
+      this.LEVELS.get(key),
+      Object.hasOwn(this.NAMES, key) ? this.NAMES[key] : undefined,
+      this.NAMES["a"],
+    ];
+  }
+}`),
+    ).toEqual([]);
+  });
+
+  test("a lower-case or single-word identifier is still a key the code does not write", () => {
+    expect(
+      reads(`const NAMES: Record<string, string> = { a: "A" };
+export const read = (KEY: string, someKey: string): Array<string | undefined> => [NAMES[KEY], NAMES[someKey]];`),
+    ).toEqual(["2: NAMES[KEY]", "2: NAMES[someKey]"]);
+  });
+
   test("keys the code writes, writes, Maps, and reads that check the table's own keys first are not found", () => {
     expect(
       reads(`enum Kind { A = "a" }
@@ -172,7 +239,7 @@ export function ok(key: string): Array<string | undefined> {
   });
 });
 
-describe("Security Events' ingest and the search boxes read outside text through tables that answer only for their own keys", () => {
+describe("Security Events' ingest, the search boxes, PromQL, Grok and the key=value parser read outside text through tables that answer only for their own keys", () => {
   test("the scanned code is where it was: each directory and file still exists and holds code", () => {
     for (const entry of SCANNED) {
       expect({
@@ -276,5 +343,51 @@ describe("Common/Utils/LookupTable", () => {
     expect(map.get("toString")).toBe("listed");
     expect(map.get("__proto__")).toBe("also listed");
     expect(map.get("valueOf")).toBeUndefined();
+  });
+
+  test("writeOwnValue sets every name an object inherits as the record's own key, __proto__ included", () => {
+    const record: Record<string, string> = {};
+
+    for (const name of INHERITED_PROPERTY_NAMES) {
+      writeOwnValue(record, name, `the value of ${name}`);
+    }
+
+    expect(Object.keys(record)).toEqual([...INHERITED_PROPERTY_NAMES]);
+
+    for (const name of INHERITED_PROPERTY_NAMES) {
+      expect({ name, value: readOwnValue(record, name) }).toEqual({
+        name,
+        value: `the value of ${name}`,
+      });
+    }
+
+    // Still a plain object, which serialises __proto__ as any other key.
+    expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+    expect(JSON.stringify(record)).toContain(
+      '"__proto__":"the value of __proto__"',
+    );
+  });
+
+  test("writeOwnValue never takes an object written under __proto__ as the record's prototype", () => {
+    const record: Record<string, unknown> = {};
+
+    writeOwnValue(record, "__proto__", ["a", "b"]);
+    writeOwnValue(record, "word", "x");
+
+    expect(Object.getPrototypeOf(record)).toBe(Object.prototype);
+    expect(readOwnValue(record, "__proto__")).toEqual(["a", "b"]);
+    expect(Object.keys(record)).toEqual(["__proto__", "word"]);
+  });
+
+  test("writeOwnValue replaces a key's earlier value, as an assignment does", () => {
+    const record: Record<string, string> = { word: "old" };
+
+    writeOwnValue(record, "word", "new");
+    writeOwnValue(record, "__proto__", "first");
+    writeOwnValue(record, "__proto__", "second");
+
+    expect(Object.keys(record)).toEqual(["word", "__proto__"]);
+    expect(readOwnValue(record, "word")).toBe("new");
+    expect(readOwnValue(record, "__proto__")).toBe("second");
   });
 });

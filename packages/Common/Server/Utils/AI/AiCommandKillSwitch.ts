@@ -29,9 +29,28 @@ import ProjectService from "../../Services/ProjectService";
  *     resource AI agent ingresses): a job enqueued before the switch went
  *     off is failed with the reason, never handed to the agent.
  *
+ * And a third time on every heartbeat of a job an agent holds - a Runner,
+ * a Kubernetes AI agent or a resource AI agent, a cloud account's Cloud AI
+ * agent among them (getStopReason, read for each by RunnerJobService
+ * .getStopReasonOfHeldJob): the switch turned off after the claim tells
+ * the agent to stop. Its heartbeat just before the command starts stops it
+ * from starting; a cloud change stops before its call, or stops waiting
+ * for one already sent. A command that already started is left to finish.
+ * The job is not failed for it: the agent reports what it did, and that is
+ * what the job records.
+ *
  * The one exception is an access test - Test connection on a resource's
  * AI agent page, Test access on a cluster's. A person runs it to check an
  * agent before turning AI on, it is a read, and no AI composed it.
+ *
+ * The project's external MCP servers are reached the same way, from
+ * OneUptime itself rather than through an agent: before every connection
+ * and every tool call OneUptime AI makes - in an investigation, a fix, Ask
+ * AI or an incident's or alert's conversation - the switch is read again
+ * (McpRunToolkit), so a call a person approved before the switch went off,
+ * or the next call of a run, is never sent. Test connection on a server's
+ * page is exempt, as an access test is: a person runs it, and it calls no
+ * tool (issue #10879).
  *
  * Read with === false, as everywhere: the column is NOT NULL DEFAULT true,
  * so a value that was not read is never taken for "off". A project that is
@@ -43,6 +62,25 @@ export const AI_COMMANDS_OFF_ENQUEUE_MESSAGE: string =
 
 export const AI_COMMANDS_OFF_CLAIM_MESSAGE: string =
   "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+
+export const AI_COMMANDS_OFF_STOP_MESSAGE: string =
+  "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
+/*
+ * Why an agent holding an AI command is told to stop when Enable AI could
+ * not be read: the switch fails closed on a job heartbeat as it does
+ * everywhere else (RunnerJobService.getStopReasonOfHeldJob).
+ */
+export const AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE: string =
+  "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI) while its agent held this command, so it told the agent to stop.";
+
+// Why nothing was sent to an external MCP server (McpRunToolkit).
+export const AI_MCP_CALLS_OFF_MESSAGE: string =
+  "OneUptime AI is turned off for this project (Enable AI, under Project Settings → AI → AI Features), so nothing was sent to the MCP server. Turn Enable AI on to let OneUptime AI use its MCP servers again.";
+
+// The same, when Enable AI could not be read: the switch fails closed.
+export const AI_MCP_CALLS_UNCONFIRMED_MESSAGE: string =
+  "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI), so nothing was sent to the MCP server.";
 
 export default class AiCommandKillSwitch {
   /*
@@ -100,6 +138,29 @@ export default class AiCommandKillSwitch {
 
     return (await AiCommandKillSwitch.isAiOff(data.projectId))
       ? AI_COMMANDS_OFF_CLAIM_MESSAGE
+      : null;
+  }
+
+  /*
+   * Why an agent that holds this job - it claimed it, and may be running it
+   * - must stop: an AI command (not an access test) of a project whose
+   * Enable AI is off now. Null while it may go on. Read on each of the
+   * job's heartbeats, by every agent's ingress (RunnerJobService
+   * .getStopReasonOfHeldJob).
+   */
+  public static async getStopReason(data: {
+    job: Pick<RunnerJob, "origin" | "aiRunId" | "autoRemediationSuggestionId">;
+    projectId: ObjectID;
+  }): Promise<string | null> {
+    if (
+      !AiCommandKillSwitch.isAiCommandJob(data.job) ||
+      AiCommandKillSwitch.isAccessTestJob(data.job)
+    ) {
+      return null;
+    }
+
+    return (await AiCommandKillSwitch.isAiOff(data.projectId))
+      ? AI_COMMANDS_OFF_STOP_MESSAGE
       : null;
   }
 }

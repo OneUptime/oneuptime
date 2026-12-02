@@ -91,9 +91,10 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { getUsedByRelations } from "Common/Types/UsedBy/UsedBy";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -170,6 +171,8 @@ function makeUser() {
       : "test@oneuptime.com",
   );
   user.timezone = isEmpty ? undefined : "Europe/London";
+  // The language they picked (User.language): none on the empty profile.
+  user.language = isEmpty ? undefined : "de";
   return user;
 }
 
@@ -371,8 +374,13 @@ const RECORDS = {
    * before its OneUptime address: this page has none.
    */
   StatusPageDomain: () => [],
+  StatusPageResource: () => [],
+  StatusPageSubscriber: () => [],
   // A team page's Custom Fields card: none defined, so it hides itself.
   TeamCustomField: () => [],
+  // A team page's Owners card lists the team's owners: this team has none.
+  TeamOwnerUser: () => [],
+  TeamOwnerTeam: () => [],
   Label: () => LABELS,
 };
 
@@ -480,8 +488,54 @@ ModelAPI.updateById = async (options) => {
   return { data: options.data || {} };
 };
 
+/*
+ * What refers to the record a page is about ("Used by", #6813): GET
+ * /used-by/:recordKind/:recordId, answered as UsedByService answers for a
+ * record nothing refers to - every relation of the kind, each empty - so
+ * the page's Used by card says what to do next.
+ */
+function usedByNothing(url) {
+  const parts = String(url).split("/used-by/")[1].split("?")[0].split("/");
+
+  return {
+    recordKind: parts[0],
+    recordId: parts[1],
+    groups: getUsedByRelations(parts[0]).map((description) => {
+      return {
+        relation: description.relation,
+        rowKind: description.rowKind,
+        count: 0,
+        hiddenCount: 0,
+        rows: [],
+      };
+    }),
+  };
+}
+
 API.get = async (options) => {
-  window.__fixture.unmodelled.push(`API.get ${String(options && options.url)}`);
+  const url = String(options && options.url);
+  if (url.includes("/used-by/")) {
+    return { data: usedByNothing(url) };
+  }
+  /*
+   * The status page's own setup health, the line at the top of its page
+   * (SetupHealthRecordFindings, #7297): GET /setup-health/record, answered
+   * as the server answers for a page with nothing to fix - no findings.
+   */
+  if (url.includes("/setup-health/record")) {
+    return {
+      data: { findings: [], checkedAt: new Date().toISOString() },
+    };
+  }
+  /*
+   * Project Settings' Unique Names card (#10761): the names the project
+   * holds more than once - none - and that it does not require unique names.
+   */
+  const names = answerUniqueNames({ url });
+  if (names) {
+    return { data: names };
+  }
+  window.__fixture.unmodelled.push(`API.get ${url}`);
   return { data: { data: [], count: 0 } };
 };
 API.post = async (options) => {
@@ -496,15 +550,33 @@ API.post = async (options) => {
  * i18next reads in a key (the "." and ":" of a sentence) are turned off, as
  * the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German, Japanese and Persian are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    ja: { translation: JA },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -619,7 +691,7 @@ function Gallery() {
         testId: "two",
         title: "Basic Info",
         description:
-          "Your name and email as your team sees them, and the time zone OneUptime shows times in.",
+          "Your name and email as your team sees them, and the time zone and language OneUptime uses with you.",
         modelId: GALLERY.two,
         columns: 2,
         editButtonText: "Edit User",

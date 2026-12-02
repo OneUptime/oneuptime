@@ -1,9 +1,9 @@
 # OpenStack-Agent
 
-Der OneUptime-OpenStack-Agent überwacht eine OpenStack-Cloud: ihre Dienste und Agents, Hypervisoren, Instanzen, Netzwerke, Router, Volumes, Speicherpools, Images und Projekte, in jeder Region. Er liest die APIs der Cloud mit einer von Ihnen gewählten Credential und sendet das Gefundene an OneUptime, wo die Cloud mit ihren Regionen, Hypervisoren und Projekten erscheint. [OpenStack-Monitore](/docs/monitor/openstack-monitor) alarmieren anhand dessen, was ankommt, und eine [Probe](/docs/telemetry/openstack-agentless) kann eine Cloud erfassen, ohne dass etwas installiert werden muss.
+Der OneUptime-OpenStack-Agent überwacht eine OpenStack-Cloud: ihre Dienste und Agents, Hypervisoren, Instanzen, Netzwerke, Router, Volumes, Speicherpools, Images und Projekte, in jeder Region. Er liest die APIs der Cloud mit einer von Ihnen gewählten Credential und sendet das Gefundene an OneUptime, wo die Cloud mit ihren Regionen, Hypervisoren und Projekten erscheint. [OpenStack-Monitore](/docs/monitor/openstack-monitor) alarmieren anhand dessen, was ankommt, und eine [Sonde](/docs/telemetry/openstack-agentless) kann eine Cloud erfassen, ohne dass etwas installiert werden muss.
 
 :::cards
-- [Probe oder Agent?](/docs/telemetry/openstack-agentless#sonde-oder-agent): Was Sie wählen sollten, wenn eine Cloud beides zuließe.
+- [Sonde oder Agent?](/docs/telemetry/openstack-agentless#sonde-oder-agent): Was Sie wählen sollten, wenn eine Cloud beides zuließe.
 - [Sichtbarkeit wählen](#sichtbarkeit-des-agents-wählen): OpenStack hat keine globale Nur-Lese-Rolle, daher gibt es drei Ebenen.
 - [Agent installieren](#den-agent-installieren): Eine Credential, dann das Installationsskript, Docker Compose oder gar kein Docker.
 - [Was es Ihre Cloud kostet](#was-es-ihre-cloud-kostet): Was jede Einstellung liest und wie Sie sie ändern.
@@ -11,10 +11,10 @@ Der OneUptime-OpenStack-Agent überwacht eine OpenStack-Cloud: ihre Dienste und 
 - [Ausgaben](#ausgaben): Wer was nutzt, was das zu Ihren Preisen oder nach CloudKitty-Bewertung ergibt und was sich zurückholen ließe.
 - [Statusseiten und Projekte informieren](#statusseiten-und-projekte-informieren): Eine Seite pro Region in einem Schritt, und nur die Projekte informieren, die ein Ausfall trifft.
 - [Dienstprotokolle](#dienstprotokolle): Geparst, mit einer Anfrage, die über Dienste hinweg verfolgt wird.
-- [Lebenszyklusereignisse](#lebenszyklusereignisse): Instanzaktionen im Feed und in Diagrammen, aus Benachrichtigungen oder von einer Probe.
+- [Lebenszyklusereignisse](#lebenszyklusereignisse): Instanzaktionen im Feed und in Diagrammen, aus Benachrichtigungen oder von einer Sonde.
 - [Wer was getan hat](#wer-was-getan-hat): Audit-Trails in die Sicherheitsereignisse.
 - [Eine Anfrage nachverfolgen](#anfragen-durch-die-steuerungsebene-nachverfolgen): Eine signierte Anfrage, verfolgt quer durch die Steuerungsebene.
-- [Von außen prüfen](#die-cloud-von-außen-prüfen): Ob tatsächlich jemand eine Instanz starten kann, von einer Probe außerhalb der Cloud.
+- [Von außen prüfen](#die-cloud-von-außen-prüfen): Ob tatsächlich jemand eine Instanz starten kann, von einer Sonde außerhalb der Cloud.
 - [Ohne Internet](#ohne-internet): Die vier Images des Agents und wie Sie sie in eine eigene Registry kopieren.
 - [Nach Deployment-Tool](/docs/telemetry/openstack-deployment-tools): Kolla-Ansible, OpenStack-Ansible, OpenStack-Helm, Atmosphere, Sunbeam, Red Hat und Mirantis.
 - [Fehlerbehebung](#fehlerbehebung): Ein Diagnoseskript und die üblichen Probleme.
@@ -244,7 +244,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 
 Der Agent sieht die Zeilen dieses Projekts aus Cinder und Neutron und keine Infrastruktur. Drei Dinge, die Sie wissen sollten, bevor Sie dies wählen:
 
-- **Über den Agent zeigt es gar keine Instanzen.** Der Exporter fragt Nova nach den Servern aller Projekte, Nova lehnt einen einfachen Reader ab, und dieser Lesezugriff schlägt als Ganzes fehl. Nur eine OneUptime-Probe, die ohne diesen Agent erfasst, kann die Instanzen eines einzelnen Projekts auflisten.
+- **Über den Agent zeigt es gar keine Instanzen.** Der Exporter fragt Nova nach den Servern aller Projekte, Nova lehnt einen einfachen Reader ab, und dieser Lesezugriff schlägt als Ganzes fehl. Nur eine OneUptime-Sonde, die ohne diesen Agent erfasst, kann die Instanzen eines einzelnen Projekts auflisten.
 - **Es kann möglicherweise schreiben.** Auf einer Cloud, auf der Cinder `enforce_new_defaults` ausgeschaltet hat, kann ein einfacher `reader` auch in seinem Projekt Volumes erstellen. Auf Epoxy, Flamingo und Gazpacho tat er das (`202`), und auf Hibiscus wurde es abgelehnt (`403`), weil DevStack `enforce_new_defaults` nur dort einschaltet. Cinders eigener Standard ist ausgeschaltet.
 - **Placement erscheint als nicht antwortend.** Jeder Aufruf wird abgelehnt, und der Exporter meldet das so, wie er ein angehaltenes Placement meldet: `openstack_placement_up 0`, auf allen fünf Clouds, die wir aufzeichnen. Die Seiten können es daran erkennen, was für diese Credential sonst noch gesperrt ist, und sagen es. Die Vorlage [Placement API Down](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen) kann das nicht, lassen Sie sie auf dieser Ebene also weg.
 :::
@@ -288,10 +288,16 @@ Dann eine `.env`-Datei:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` listet jede Region in eckigen Klammern auf, und `COMPOSE_PROFILES` startet den mitgelieferten Exporter und den [KI-Agent](#ki-agent). Beide Dateien enthalten Secrets. Der Exporter läuft als uid 65532 und muss das einzige Konto sein, das `clouds.yaml` lesen kann. Starten Sie den Agent:
@@ -359,7 +365,7 @@ Das Installationsskript schreibt diese nach `/opt/oneuptime-openstack-agent/.env
 | Variable | Erforderlich | Beschreibung |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Ihre OneUptime-URL, etwa `https://oneuptime.com` oder Ihre selbst gehostete Instanz. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Der Ingestion-Schlüssel aus **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | Der Name der Cloud in OneUptime, als Resource-Attribut `openstack.cloud.name` auf jede Metrik geschrieben. Halten Sie ihn stabil: Eine Änderung registriert eine neue Cloud. Standard ist `openstack`. |
 | `OPENSTACK_AUTH_URL` | Mitgelieferter Exporter | Eine Antwort auf das Installationsskript: die Keystone-Auth-URL. `/v3` wird ergänzt, falls es fehlt. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | Die Regionen in eckigen Klammern, etwa `[RegionOne,RegionTwo]`, jede der Name eines `clouds.yaml`-Eintrags. Standard ist `[RegionOne]`. |
@@ -380,6 +386,12 @@ Das Installationsskript schreibt diese nach `/opt/oneuptime-openstack-agent/.env
 | `OPENSTACK_AGENT_SERVICES` | Nein | Welche Dienste dieser Agent liest, um [eine Cloud zwischen Agents zu teilen](/docs/telemetry/openstack-very-large-clouds#eine-cloud-auf-mehrere-collectors-aufteilen), etwa `compute\|placement`. Standard sind alle. |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | Nein | Was der Collector im Speicher halten darf. Der Scrape einer sehr großen Cloud braucht mehr als den Standard von `512`. |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | Nein | `openstack_database_exporter`, für [den Datenbankpfad](/docs/telemetry/openstack-very-large-clouds#der-datenbankpfad): `[openstack-database-exporter:9180]`. Standard ist keine. Die übrigen Einstellungen dieses Pfads sind dort aufgeführt. |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | Nein | Der Containername des Collectors. Standard ist `oneuptime-openstack-agent`. Der Agent einer zweiten Cloud auf derselben Maschine braucht eigene Namen, siehe [Mehrere Clouds überwachen](#mehrere-clouds-überwachen). Das Installationsskript benennt die Container eines neuen Agents nach seinem Ordner, sofern Sie sie nicht setzen, und behält sie bei, wenn Sie das Skript erneut ausführen. |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | Nein | Der Containername des mitgelieferten Exporters. Standard ist `oneuptime-openstack-exporter`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-openstack-exporter-cloud2`. |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | Nein | Der Containername des Quota-Exporters. Standard ist `oneuptime-openstack-quota-exporter`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-openstack-quota-exporter-cloud2`. |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | Nein | Der Containername des Datenbank-Exporters. Standard ist `oneuptime-openstack-database-exporter`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-openstack-database-exporter-cloud2`. |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | Nein | Der Containername des Worker-Status-Exporters. Standard ist `oneuptime-openstack-worker-state-exporter`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-openstack-worker-state-exporter-cloud2`. |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | Nein | Der Containername des KI-Agents. Standard ist `oneuptime-openstack-ai-agent`, bei einem zweiten Agent ein Name neben dem seines Collectors, etwa `oneuptime-openstack-ai-agent-cloud2`. |
 
 Das Installationsskript liest die Credential auch aus der Umgebung, um seine Fragen zu überspringen: `OPENSTACK_APPLICATION_CREDENTIAL_ID` und `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`, oder `OPENSTACK_USERNAME`, `OPENSTACK_PASSWORD`, `OPENSTACK_PROJECT_NAME`, `OPENSTACK_USER_DOMAIN_NAME` und `OPENSTACK_PROJECT_DOMAIN_NAME`. Sie haben eigene Namen statt der `OS_*`-Namen, die eine openrc-Datei setzt, sodass die eingelesene openrc eines Admins nie zur Credential des Agents wird, ohne dass jemand gefragt wird. Eine Application Credential ist besser als Benutzername und Passwort: Sie kann auf Lesen beschränkt werden und ablaufen.
 
@@ -412,7 +424,7 @@ Was jeder liest und was der Agent von ihm braucht:
 | `OPENSTACK_NETWORK_EXPORTER_TARGETS` | openstack-network-exporter auf jeder Maschine mit Open vSwitch oder OVN-Datenbanken | Seine Standard-Collectors. Eine Maschine meldet, was sie betreibt |
 | `OPENSTACK_LIBVIRT_HEALTH_TARGETS` | prometheus-libvirt-exporter auf jedem Compute-Knoten, und nur, ob libvirt antwortet | Nichts über den Exporter hinaus |
 
-Dann hat die Karte **Steuerungsebene** der Cloud eine Zeile für jeden und eine Seite pro Abhängigkeit mit einer Zeile pro Maschine. **Nicht überwacht** auf dieser Karte heißt, dass Sie ihn nicht genannt haben: Er erscheint nie als gesund. Probleme dort landen unter **Erfordert Aufmerksamkeit** der Cloud. Die Seite **Empfehlungen** der Cloud bietet [die Alarmvorlagen](/docs/monitor/openstack-monitor#worauf-die-cloud-aufbaut) an, und `troubleshoot.sh` prüft, dass jedes Ziel antwortet und das ist, was Sie gesagt haben.
+Dann hat die Karte **Steuerungsebene** der Cloud eine Zeile für jeden und eine Seite pro Abhängigkeit mit einer Zeile pro Maschine. **Nicht überwacht** auf dieser Karte heißt, dass Sie ihn nicht genannt haben: Er erscheint nie als gesund. Probleme dort landen unter **Erfordert Aufmerksamkeit** der Cloud. Die Seite **Empfehlungen** der Cloud bietet [die Warnungsvorlagen](/docs/monitor/openstack-monitor#worauf-die-cloud-aufbaut) an, und `troubleshoot.sh` prüft, dass jedes Ziel antwortet und das ist, was Sie gesagt haben.
 
 Für mehr über ein RabbitMQ oder eine Datenbank, als die Gesundheit einer Cloud braucht, lesen die Produkte [Queues](/docs/telemetry/queues) und [Datenbanken](/docs/telemetry/databases) sie über ihre eigenen Agents, was mehr Daten sind als hier und zu eigenen Bedingungen. Die Seiten der Steuerungsebene verlinken darauf. Deren Installation ist getrennt, weil jene Produkte die Serien jener Agents lesen und nicht diese.
 
@@ -462,7 +474,7 @@ Die Überwachung darf nie das sein, was eine Cloud lahmlegt, daher sind die Stan
 
 | Einstellung | Standard | Einschalten oder Ändern liefert | Was es kostet |
 | --- | --- | --- | --- |
-| Projekt-Quotas | Aus | Wie viel jeder Quota ein Projekt verbraucht hat, auf seiner Seite und unter **Erfordert Aufmerksamkeit**, sowie den Alarm Project Quota Nearly Reached | Vier API-Aufrufe pro Projekt und Region, einmal pro Stunde (Nova einen, Cinder zwei, Neutron einen), von einem eigenen Exporter |
+| Projekt-Quotas | Aus | Wie viel jeder Quota ein Projekt verbraucht hat, auf seiner Seite und unter **Erfordert Aufmerksamkeit**, sowie die Warnung Project Quota Nearly Reached | Vier API-Aufrufe pro Projekt und Region, einmal pro Stunde (Nova einen, Cinder zwei, Neutron einen), von einem eigenen Exporter |
 | Langsame Metriken | Aus | Novas eigene Quota-Listen und die Nutzung pro Server | Ein Aufruf pro Projekt und Scrape, wächst also mit der Zahl der Projekte |
 | Serien pro Port | Aus | `openstack_neutron_port`, `openstack_neutron_ports`, `openstack_neutron_ports_no_ips`, `openstack_neutron_ports_lb_not_active` | Eine Liste jedes Ports ohne Scope. Auf einer großen Cloud [kann das Neutron überlasten und Kaskadenausfälle verursachen](https://github.com/openstack-exporter/openstack-exporter/issues/540), lassen Sie es also aus, außer Sie wissen, dass Ihre Portzahl klein ist |
 | Dienste, die eine Cloud möglicherweise nicht betreibt | An | Load Balancer, Bare Metal, Stacks, Cluster, Shares, DNS, Objektspeicher, Datenbanken und Gnocchi, wo die Cloud sie hat | Eine Cloud ohne einen davon zahlt eine Anmeldung je 5 Minuten. Designate kostet einen Aufruf pro Zone und Scrape, wächst also mit der Zahl der Zonen |
@@ -499,26 +511,26 @@ Drei offene Upstream-Issues prägen all das, und das Projekt hat außerdem [um M
 
 ## Bare Metal
 
-Betreibt Ihre Cloud Ironic, erhält sie einen Abschnitt **Bare Metal** mit jedem Knoten, den Ironic der Credential zeigt: wo er sich in Ironics Zustandsautomat befindet, seine Stromversorgung, ob jemand ihn in Wartung versetzt hat und warum, seine Ressourcenklasse und wann Ironic ihn zuletzt bewegt gesehen hat. Eine Cloud ohne Ironic hat keinen solchen Abschnitt, keinen Alarm dazu und keine Zeile auf irgendeiner Seite.
+Betreibt Ihre Cloud Ironic, erhält ihr Abschnitt **Rechenleistung** eine Seite **Bare Metal** mit jedem Knoten, den Ironic der Credential zeigt: wo er sich in Ironics Zustandsautomat befindet, seine Stromversorgung, ob jemand ihn in Wartung versetzt hat und warum, seine Ressourcenklasse und wann Ironic ihn zuletzt bewegt gesehen hat. Eine Cloud ohne Ironic hat keine solche Seite, keine Warnung dazu und keine Zeile auf irgendeiner Seite.
 
 Ein Knoten ist kein Hypervisor, auch wenn Nova und Placement ihn beide unter seiner UUID als einen auflisten, er wird also nicht als Ort gezählt, an dem eine virtuelle Maschine laufen kann. Wie viele Knoten jeder Ressourcenklasse eine Instanz aufnehmen könnten, steht auf der Seite Bare Metal, für die Knoten, die Ironic dieser Credential zeigt, und auf der Seite [Kapazität](#kapazität), für jeden Knoten, den Placement hält.
 
-Was jemanden braucht, in denselben Zeilen wie die [Alarmvorlagen](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen):
+Was jemanden braucht, in denselben Zeilen wie die [Warnungsvorlagen](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen):
 
 | Zeigt | Bedeutet |
 | --- | --- |
 | Ein Fehlerzustand wie `clean failed` oder `deploy failed`, oder `error` | Er bleibt fehlgeschlagen, bis jemand handelt: Ironic wiederholt keinen davon und setzt den Knoten nicht immer in Wartung |
-| Derselbe Übergangszustand, etwa `wait call-back`, seit 2 Stunden | Ironic gibt das Warten standardmäßig nach 30 Minuten auf, also hält etwas anderes ihn fest. Ein langes Löschen der Platte kann ehrlich so lange dauern: Die Seite liest Ironics eigene Zeit, die die Heartbeats eines Löschvorgangs weiterbewegen, und ein Alarm liest nur das Wort |
+| Derselbe Übergangszustand, etwa `wait call-back`, seit 2 Stunden | Ironic gibt das Warten standardmäßig nach 30 Minuten auf, also hält etwas anderes ihn fest. Ein langes Löschen der Platte kann ehrlich so lange dauern: Die Seite liest Ironics eigene Zeit, die die Heartbeats eines Löschvorgangs weiterbewegen, und eine Warnung liest nur das Wort |
 | 7 Tage in Wartung | Bis dahin geplant, wie ein Dienst, den jemand deaktiviert hat, daher sagt vorher nichts, dass er Aufmerksamkeit braucht |
-| `active` bei ausgeschalteter Stromversorgung | Was darauf lief, ist gestoppt. Hat sein Eigentümer die Instanz darauf gestoppt, sagt die Seite des Knotens, dass das geplant ist. Ein Alarm liest eine Serie und kann das nicht unterscheiden |
+| `active` bei ausgeschalteter Stromversorgung | Was darauf lief, ist gestoppt. Hat sein Eigentümer die Instanz darauf gestoppt, sagt die Seite des Knotens, dass das geplant ist. Eine Warnung liest eine Serie und kann das nicht unterscheiden |
 
 ### Was es nicht sehen kann
 
 Jedes davon wurde auf einem echten DevStack aufgezeichnet, und jede Seite sagt es dort, wo es zählt:
 
 - **Ironic zeigt einem Projekt nur die Knoten, die es besitzt.** Placement antwortet jedem, wo es also einen Knoten hält, den Ironic nicht aufgelistet hat, sagt die Seite, dass die Liste nicht die der ganzen Cloud ist. Nach Ironics Standard-Policy liest nur eine Credential mit System-Scope jeden Knoten, oder eine, deren Rolle `baremetal:node:list_all` hat.
-- **Der Exporter liefert nicht, warum ein Knoten fehlgeschlagen ist.** Er hat einen Wartungsgrund und kein `last_error`, und Ironic kann `last_error` ohnehin innerhalb etwa einer Minute leeren, während der Knoten weiter fehlgeschlagen ist: Bei einem fehlgeschlagenen Clean tat es das, bei einem fehlgeschlagenen Deploy ließ es ihn stehen. Schauen Sie also sofort nach mit `openstack baremetal node show <node> -c last_error` oder im Log des Conductors. Eine [Probe](/docs/telemetry/openstack-agentless) liest `last_error` und behält den letzten, den sie sah.
-- **Der Exporter kennt keine Conductors.** Nur eine Probe liest sie, und Ironic verweigert der Credential eines Projekts die Liste, sofern seine Policy nichts anderes sagt (`baremetal:conductor:get`).
+- **Der Exporter liefert nicht, warum ein Knoten fehlgeschlagen ist.** Er hat einen Wartungsgrund und kein `last_error`, und Ironic kann `last_error` ohnehin innerhalb etwa einer Minute leeren, während der Knoten weiter fehlgeschlagen ist: Bei einem fehlgeschlagenen Clean tat es das, bei einem fehlgeschlagenen Deploy ließ es ihn stehen. Schauen Sie also sofort nach mit `openstack baremetal node show <node> -c last_error` oder im Log des Conductors. Eine [Sonde](/docs/telemetry/openstack-agentless) liest `last_error` und behält den letzten, den sie sah.
+- **Der Exporter kennt keine Conductors.** Nur eine Sonde liest sie, und Ironic verweigert der Credential eines Projekts die Liste, sofern seine Policy nichts anderes sagt (`baremetal:conductor:get`).
 - **Ein gestopptes Ironic sieht aus wie gar kein Ironic.** Nach einem gestoppten gefragt, antwortet der Exporter mit einem leeren 200, wie bei einer Cloud, die es nie hatte. Eine Seite sagt also nur, dass sie nichts von Ironic gehört hat und die Knoten so sind, wie sie zuletzt gelesen wurden. Sie sagt nie ausgefallen. Zwei Wochen nachdem der Rest der Cloud zuletzt ohne es berichtet hat, verschwinden diese Zeilen, und sie kommen zurück, wenn es wiederkommt.
 
 ## Kapazität
@@ -529,19 +541,19 @@ Alles darauf ist Zuteilung: was zugesagt wurde, nicht was ausgelastet ist. Eine 
 
 **Was Kapazität ist.** Für jeden Resource Provider und jede Ressourcenklasse ist die Kapazität `(total - reserved) x allocation_ratio`, und zugeteilt ist, was Placement zugesagt hat. Das summiert sich nach Zone, Aggregat, Region und Cloud. Ein Host, dessen `nova-compute` ausgefallen ist, meldet weiter seine letzten Zahlen, und ein deaktivierter nimmt nichts mehr auf, daher zählt keiner als Platz. Was sie halten, ist weiterhin da, und eine Prognose zählt es mit.
 
-**Bare Metal.** Ein Knoten nimmt eine Instanz ganz auf, daher erhält eine Cloud mit Ironic eine eigene Tabelle nach Ressourcenklasse: wie viele Knoten, wie viele eine Instanz aufnehmen könnten, wie viele in Benutzung sind und wie viele zurückgehalten werden, weil Novas Ironic-Treiber sie gerade nicht nutzen kann. Das sind Placements eigene Zahlen, sie gelten also für die ganze Cloud, auch wo Ironic einem Projekt nur zeigt, was es besitzt, und sie stecken nicht in den vCPUs und dem Arbeitsspeicher oben. Eine Probe liest, welche Klasse ein Flavor verlangt, und zählt ihn gegen diese. Der Exporter des Agents sagt das nicht, daher zählt auf dem Agent ein Bare-Metal-Flavor als seine vCPUs, sein Arbeitsspeicher und sein Datenträger, auf Hosts.
+**Bare Metal.** Ein Knoten nimmt eine Instanz ganz auf, daher erhält eine Cloud mit Ironic eine eigene Tabelle nach Ressourcenklasse: wie viele Knoten, wie viele eine Instanz aufnehmen könnten, wie viele in Benutzung sind und wie viele zurückgehalten werden, weil Novas Ironic-Treiber sie gerade nicht nutzen kann. Das sind Placements eigene Zahlen, sie gelten also für die ganze Cloud, auch wo Ironic einem Projekt nur zeigt, was es besitzt, und sie stecken nicht in den vCPUs und dem Arbeitsspeicher oben. Eine Sonde liest, welche Klasse ein Flavor verlangt, und zählt ihn gegen diese. Der Exporter des Agents sagt das nicht, daher zählt auf dem Agent ein Bare-Metal-Flavor als seine vCPUs, sein Arbeitsspeicher und sein Datenträger, auf Hosts.
 
 **Wie viele weitere passen.** Jeder Flavor wird Host für Host gezählt, denn eine Instanz braucht alles, was sie verlangt, auf einem Host. Neben der Zahl steht, was sie wäre, wenn alles Freie auf einem Host läge, woran man eine volle Cloud von einer fragmentierten unterscheidet. Ein Flavor, den kein Host auch leer aufnehmen könnte, sagt **Für jeden Host zu groß**, und nie alarmiert etwas darauf. Die Zahlen gelten für eine von einem Image gestartete Instanz: Eine von einem Volume gestartete verlangt keinen Root-Datenträger.
 
 Die Seite sagt, woher jede Zahl kam:
 
-| | Über eine Probe | Über den Agent |
+| | Über eine Sonde | Über den Agent |
 | --- | --- | --- |
 | **Gezählt ab** | `GET /allocation_candidates`, was Novas Scheduler fragt, wie [os-capacity von StackHPC](https://github.com/stackhpc/os-capacity). Die Inventare füllen sich, bis ein Flavor an der Reihe ist | Die Placement-Serien, die der Exporter ohnehin sendet: `openstack_placement_resource_{total,reserved,allocation_ratio,usage}` |
 | **Sieht Traits und verschachtelte Provider** | Ja. Auch die Extra Specs eines Flavors werden abgefragt, daher zählen `trait:` und `resources:` | Nein: Die Flavor-Serie des Exporters hat keine Extra Specs, ein Flavor, der einen Trait braucht, zählt also jeden Host, und die Seite sagt das |
 | **Das `max_unit` eines Hosts** | Das von Placement selbst | Als die Gesamtmenge des Hosts angenommen, was Nova setzt |
 
-Eine Probe fragt behutsam, denn dies ist der eine Lesezugriff, der Placement arbeiten lässt. Sie fragt jeweils nach einer Form von Flavor, sodass Flavors, die dasselbe verlangen, eine einzige Frage sind, und höchstens 4 pro Erfassung, reihum, egal wie viele Flavors es gibt. Eine Cloud mit 40 Flavors, alle 2 Minuten erfasst, kostet also 2 Aufrufe pro Minute und ist in 20 Minuten einmal durch. Jede Antwort ist auf 1.000 Hosts begrenzt, was Novas eigenes `max_placement_results` ist: die Arbeit eines einzigen Starts. Eine Zahl aus einer so langen Antwort ist eine Untergrenze, und die Seite sagt **Mindestens**. Sie fragt bei ihrer ersten Erfassung nichts, nichts, wenn Placement bei dieser Erfassung langsam war, und eine Stunde lang nichts, sobald eine Credential abgelehnt wurde, denn die Zahl aus den Inventaren ist ohnehin da. Eine Application Credential oder die Rolle `oneuptime_monitoring` braucht dafür, dass `/allocation_candidates` erlaubt ist: Es steht in `access/application-credential-access-rules.json` und `access/policy/placement.yaml`.
+Eine Sonde fragt behutsam, denn dies ist der eine Lesezugriff, der Placement arbeiten lässt. Sie fragt jeweils nach einer Form von Flavor, sodass Flavors, die dasselbe verlangen, eine einzige Frage sind, und höchstens 4 pro Erfassung, reihum, egal wie viele Flavors es gibt. Eine Cloud mit 40 Flavors, alle 2 Minuten erfasst, kostet also 2 Aufrufe pro Minute und ist in 20 Minuten einmal durch. Jede Antwort ist auf 1.000 Hosts begrenzt, was Novas eigenes `max_placement_results` ist: die Arbeit eines einzigen Starts. Eine Zahl aus einer so langen Antwort ist eine Untergrenze, und die Seite sagt **Mindestens**. Sie fragt bei ihrer ersten Erfassung nichts, nichts, wenn Placement bei dieser Erfassung langsam war, und eine Stunde lang nichts, sobald eine Credential abgelehnt wurde, denn die Zahl aus den Inventaren ist ohnehin da. Eine Application Credential oder die Rolle `oneuptime_monitoring` braucht dafür, dass `/allocation_candidates` erlaubt ist: Es steht in `access/application-credential-access-rules.json` und `access/policy/placement.yaml`.
 
 **Neben dem, was Hosts wirklich nutzen.** Wo die [echte Nutzung](#echte-nutzung) OneUptime erreicht, stellt die Seite das von Ihnen gesetzte Verhältnis neben das, was die Hosts auf ihrem Tageshöchststand wirklich nutzen, und neben das Verhältnis, bei dem sie die 90-%-Linie erreichen würden, die **Hypervisor CPU Saturated** und **Hypervisor Memory Pressure** ziehen. Es ist eine gerade Linie aus einem Tag einer Last, sie sagt also, wie weit ein Verhältnis sich bewegen könnte, nicht dass Sie es bewegen sollten. Sie sagt nichts, bis über die Hälfte der Hosts einer Zone berichtet.
 
@@ -556,9 +568,9 @@ nova-manage placement audit --verbose
 nova-manage placement audit --verbose --delete
 ```
 
-**Alarme.** **Flavor Can No Longer Be Placed**, **Capacity Forecast Under 14 Days** und **Reserved Headroom Gone** lesen Serien, die OneUptime aus derselben Zusammenfassung schreibt. Sie stehen in den [Vorlagen des Monitors](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen) und auf der Seite **Empfehlungen** der Cloud.
+**Warnungen.** **Flavor Can No Longer Be Placed**, **Capacity Forecast Under 14 Days** und **Reserved Headroom Gone** lesen Serien, die OneUptime aus derselben Zusammenfassung schreibt. Sie stehen in den [Vorlagen des Monitors](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen) und auf der Seite **Empfehlungen** der Cloud.
 
-**Was es kostet.** Auf dem Agent nichts. Eine Probe fügt die obigen Aufrufe hinzu. OneUptime schreibt etwa 2 Serien für die Ressourcenklasse jeder Zone, jedes externe Netzwerk und jeden Speicherpool und eine für jeden Flavor, den man anfragen kann, alle zwei Minuten, abgerechnet wie jede andere Metrik.
+**Was es kostet.** Auf dem Agent nichts. Eine Sonde fügt die obigen Aufrufe hinzu. OneUptime schreibt etwa 2 Serien für die Ressourcenklasse jeder Zone, jedes externe Netzwerk und jeden Speicherpool und eine für jeden Flavor, den man anfragen kann, alle zwei Minuten, abgerechnet wie jede andere Metrik.
 
 ## Ausgaben
 
@@ -587,9 +599,9 @@ Ein Preis von null heißt kein Preis, nicht eine kostenlose Cloud. Was keinen Pr
 
 ### CloudKitty
 
-Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetzt das, was es bewertet hat, die Berechnung, Projekt für Projekt, und die Seite sagt, welches sie verwendet hat. Eine Probe fragt einmal pro Stunde, für diesen und den letzten Monat, und zwar bei `GET /v2/summary`, oder `GET /v1/report/summary` bei einem CloudKitty, das dafür zu alt ist. Das sind höchstens zwei Anfragen pro 1.000 Projekte und Stunde, plus eine Anfrage nach seiner Version bei jedem Lesen.
+Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetzt das, was es bewertet hat, die Berechnung, Projekt für Projekt, und die Seite sagt, welches sie verwendet hat. Eine Sonde fragt einmal pro Stunde, für diesen und den letzten Monat, und zwar bei `GET /v2/summary`, oder `GET /v1/report/summary` bei einem CloudKitty, das dafür zu alt ist. Das sind höchstens zwei Anfragen pro 1.000 Projekte und Stunde, plus eine Anfrage nach seiner Version bei jedem Lesen.
 
-- **Nur eine [Probe](/docs/telemetry/openstack-agentless) kann es lesen.** Der Exporter des Agents hat keine Serie für CloudKitty, daher berechnet eine über einen Agent verbundene Cloud selbst und sagt das.
+- **Nur eine [Sonde](/docs/telemetry/openstack-agentless) kann es lesen.** Der Exporter des Agents hat keine Serie für CloudKitty, daher berechnet eine über einen Agent verbundene Cloud selbst und sagt das.
 - **Es sieht, was die Credential sehen darf.** CloudKittys eigene Policy zeigt der Credential eines Admins jedes Projekt, mit Zugriffsregeln oder ohne, und allem Geringeren nur das eigene. Die Projekte, die es nicht bewertet, werden weiter aus Ihren Preisen berechnet.
 - **Ein CloudKitty pro Region summiert sich.** Jedes wird in seiner eigenen Zeit gelesen, und die Zahl eines Projekts ist das, was sie zusammen bewertet haben. Ein CloudKitty, das der Katalog für mehrere Regionen auflistet, wird einmal gefragt.
 - **Seine Zahlen sind der einzige Teil hiervon, der Telemetrie ist.** Sie erreichen OneUptime als `openstack_cloudkitty_rated`, ein Datenpunkt pro Projekt und Monat, einmal pro Stunde: 20.000 pro Stunde bei 10.000 Projekten, was neben dem Rest einer Cloud dieser Größe kaum etwas ist.
@@ -599,7 +611,7 @@ Betreibt die Cloud [CloudKitty](https://github.com/openstack/cloudkitty), ersetz
 
 ### Budgets
 
-Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es einen Alarm aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Alarme des letzten Monats werden aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
+Ein Budget sagt, was ein Projekt oder eine ganze Cloud in einem Monat kosten darf, in der Währung Ihrer Preise. Wie bei [den Budgets einer verbundenen Cloud](/docs/telemetry/cloud-costs) löst es eine Warnung aus, wenn die Schätzung in einem Monat zum ersten Mal jeden Anteil davon überschreitet (80 % und 100 %, sofern Sie nichts anderes sagen), und einen, wenn das Halten des jetzt Gehaltenen es vor Monatsende überschreiten würde. Ein neuer Monat beginnt bei null, und die Warnungen des letzten Monats werden aufgelöst. Ein Budget alarmiert nur: Es stoppt nichts. Ohne Preise oder CloudKitty gibt es nichts zu vergleichen, es bleibt also still und seine Zeile sagt, dass es nicht geprüft wurde.
 
 ### Was sich zurückholen ließe
 
@@ -610,11 +622,11 @@ Die Seite **Empfehlungen** der Cloud listet einmal pro Stunde auf, was ungenutzt
 | Hypervisoren, die sich leeren ließen | 20 % oder weniger seiner vCPUs und seines Arbeitsspeichers sind zugeteilt, alles darauf passt auf die anderen Hosts in seiner Zone und seinen Aggregaten, und die Zone könnte danach noch einen Host verlieren | Den ganzen Host | `openstack hypervisor list --long` |
 | Lange abgeschaltete Instanzen | 30 Tage abgeschaltet | Ihre vCPUs, ihren Arbeitsspeicher und lokalen Datenträger | `openstack server list --all-projects --status SHUTOFF --long` |
 | Volumes, die an nichts angehängt sind | 30 Tage verfügbar, an nichts angehängt und kein `image-<id>`-Volume von Cinder selbst, die der Befehl ebenfalls auflistet | Ihren Speicher | `openstack volume list --all-projects --status available --long` |
-| Alte Volume-Snapshots | Vor 90 Tagen erstellt. Nur Probe | Ihren Speicher | `openstack volume snapshot list --all-projects --long` |
-| Images, von denen nichts gestartet wurde | Privat oder geteilt, 30 Tage alt, nicht geschützt, und keine Instanz oder kein Volume stammt davon. Nur Probe | Ihren Speicher | `openstack image list --long` |
+| Alte Volume-Snapshots | Vor 90 Tagen erstellt. Nur Sonde | Ihren Speicher | `openstack volume snapshot list --all-projects --long` |
+| Images, von denen nichts gestartet wurde | Privat oder geteilt, 30 Tage alt, nicht geschützt, und keine Instanz oder kein Volume stammt davon. Nur Sonde | Ihren Speicher | `openstack image list --long` |
 | Floating-IPs, die nichts nutzt | 7 Tage nicht zugeordnet | Eine Adresse | `openstack floating ip list --status DOWN --long` |
 
-Nichts in Benutzung wird je genannt. Wie lange etwas schon so ist, kommt von der eigenen Uhr der Cloud, wo eine Probe eine meldet. Über einen Agent ist es, wie lange OneUptime es so gesehen hat, daher ist am Tag, an dem Sie eine Cloud verbinden, noch nichts alt. Eine Regel, die nicht sicher sein kann, sagt das, statt zu raten: Der Agent kann nicht sagen, von welchem Image eine Instanz gestartet wurde, ein verwendetes Image sähe also ungenutzt aus, und er kann Snapshots nicht auflisten, sodass diese beiden Regeln auf eine Probe warten. Ein Host wird danach benannt, was zugeteilt ist, nicht wie ausgelastet er ist, er wird nie in einer Zone mit einem verlorenen oder deaktivierten Host genannt, und Hosts werden vom leersten an genommen, sodass sich alles Genannte tun lässt. Er kann keine Traits sehen und nichts anderes, was eine Instanz von einem Host braucht.
+Nichts in Benutzung wird je genannt. Wie lange etwas schon so ist, kommt von der eigenen Uhr der Cloud, wo eine Sonde eine meldet. Über einen Agent ist es, wie lange OneUptime es so gesehen hat, daher ist am Tag, an dem Sie eine Cloud verbinden, noch nichts alt. Eine Regel, die nicht sicher sein kann, sagt das, statt zu raten: Der Agent kann nicht sagen, von welchem Image eine Instanz gestartet wurde, ein verwendetes Image sähe also ungenutzt aus, und er kann Snapshots nicht auflisten, sodass diese beiden Regeln auf eine Sonde warten. Ein Host wird danach benannt, was zugeteilt ist, nicht wie ausgelastet er ist, er wird nie in einer Zone mit einem verlorenen oder deaktivierten Host genannt, und Hosts werden vom leersten an genommen, sodass sich alles Genannte tun lässt. Er kann keine Traits sehen und nichts anderes, was eine Instanz von einem Host braucht.
 
 ### Bei jeder Größe
 
@@ -649,7 +661,7 @@ Ceilometer sagt nur, was seine `polling.yaml` verlangt, und die mitgelieferte Da
 | `memory.resident` | Nichts sagt, was Instanzen auf ihrem Hypervisor halten, daher kein **Hypervisor Memory Pressure** |
 | `disk.device.read.latency`, `disk.device.write.latency` | Keine Datenträger-Latenz, daher kein **Instance Disk Latency High** |
 
-OneUptime macht beim Eintreffen aus beiden einen Satz Serien, neben den Originalen: `openstack.instance.*` für jede Instanz, nach ihrer UUID, und `openstack.hypervisor.instances.*` für das, was die Instanzen eines Hypervisors zusammen ergeben. Der [OpenStack-Monitor](/docs/monitor/openstack-monitor#erfasste-metriken) listet sie auf. So bedeuten Seiten und Alarme dasselbe, welche Quelle eine Cloud auch hat:
+OneUptime macht beim Eintreffen aus beiden einen Satz Serien, neben den Originalen: `openstack.instance.*` für jede Instanz, nach ihrer UUID, und `openstack.hypervisor.instances.*` für das, was die Instanzen eines Hypervisors zusammen ergeben. Der [OpenStack-Monitor](/docs/monitor/openstack-monitor#erfasste-metriken) listet sie auf. So bedeuten Seiten und Warnungen dasselbe, welche Quelle eine Cloud auch hat:
 
 | Was es liest | libvirt | Ceilometer |
 | --- | --- | --- |
@@ -667,7 +679,7 @@ Die Seite einer Instanz zeigt CPU, Arbeitsspeicher, Datenträger und Netzwerk ne
 
 Das Fehlerbehebungsskript des Agents liest jeden Exporter, den Sie genannt haben, sagt, wie viele Instanzen er kennt und welche Meter Ceilometer nicht pollt, und was jeder Sie kostet.
 
-Vier [Alarmvorlagen](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen) lesen diese: **Hypervisor CPU Saturated**, **Hypervisor Memory Pressure**, **Instance CPU Saturated** und **Instance Disk Latency High**. Ohne Quelle bleiben sie still.
+Vier [Warnungsvorlagen](/docs/monitor/openstack-monitor#vorgefertigte-warnungsvorlagen) lesen diese: **Hypervisor CPU Saturated**, **Hypervisor Memory Pressure**, **Instance CPU Saturated** und **Instance Disk Latency High**. Ohne Quelle bleiben sie still.
 
 ### Was es kostet
 
@@ -695,19 +707,19 @@ Jeder weitere Datenträger fügt bei beiden 12 Serien hinzu, jedes weitere Inter
 
 Eine Cloud beherbergt viele Tenants, daher hält OneUptime fest, wem alles gehört.
 
-- **Projekte** listet jedes Projekt mit seiner Domäne auf, was darin läuft, was darin Aufmerksamkeit braucht und die Incidents und Alarme, die auf seinen Teilen offen sind. Die Seite eines Projekts sagt dasselbe ausführlich und nennt jeden Host darunter, der ausgefallen ist.
+- **Projekte** listet jedes Projekt mit seiner Domäne auf, was darin läuft, was darin Aufmerksamkeit braucht und die Incidents und Warnungen, die auf seinen Teilen offen sind. Die Seite eines Projekts sagt dasselbe ausführlich und nennt jeden Host darunter, der ausgefallen ist.
 - **Domänen** sagt, wie viele Projekte jede Domäne enthält.
 - **Jede Liste dessen, was einem Projekt gehört,** lässt sich auf ein Projekt eingrenzen, und auf einer Cloud mit mehr als einer auch auf eine Domäne. Beide gehen nach ID, das Umbenennen eines Projekts oder einer Domäne bricht also nichts.
 
-### Die Alarme eines Projekts an sein Team senden
+### Die Warnungen eines Projekts an sein Team senden
 
-Fügen Sie auf der Seite eines Projekts eine Regel unter **Wer darüber informiert wird** oder **Labels auf dem, was dazu geöffnet wird** hinzu. **Domänen** hat dieselben beiden für eine ganze Domäne. Ab dann bekommt jeder Alarm und Incident, der dieses Projekt oder diese Domäne erreicht, diese Eigentümer oder Labels.
+Fügen Sie auf der Seite eines Projekts eine Regel unter **Wer darüber informiert wird** oder **Labels auf dem, was dazu geöffnet wird** hinzu. **Domänen** hat dieselben beiden für eine ganze Domäne. Ab dann bekommt jede Warnung und Incident, der dieses Projekt oder diese Domäne erreicht, diese Eigentümer oder Labels.
 
 Eine Regel hier ist eine **Eigentümerregel für OpenStack-Clouds** oder **Label-Regel für OpenStack-Clouds** mit der ID des Projekts oder der Domäne darauf, sie erscheint also auch unter den Einstellungen **Eigentümerregeln** oder **Beschriftungsregeln** der Cloud, wo Sie unter **Ein Projekt oder eine Domäne** eine von Hand schreiben können. Eine Regel mit einer der beiden IDs fügt der Cloud selbst nichts hinzu. Bedingungen auf der Cloud gelten weiter, und eine aus **Domänen** erstellte Regel nennt ihre Cloud, denn jede Cloud hat eine Domäne namens `default`. Benennen Sie diese Cloud um, aktualisieren Sie die Namensbedingung der Regel.
 
-Ein Alarm oder Incident auf einem Teil der Cloud erreicht jedes Projekt, das etwas auf diesem Teil hat, egal wie viele es sind. Nur ein Monitor kann sagen, was er erreicht, eine solche Regel erreicht also keinen Incident, den jemand von Hand meldet. Labels werden gesetzt, wenn der Alarm sich öffnet, Eigentümer gleich danach.
+Eine Warnung oder Incident auf einem Teil der Cloud erreicht jedes Projekt, das etwas auf diesem Teil hat, egal wie viele es sind. Nur ein Monitor kann sagen, was er erreicht, eine solche Regel erreicht also keinen Incident, den jemand von Hand meldet. Labels werden gesetzt, wenn die Warnung sich öffnet, Eigentümer gleich danach.
 
-Früher geschriebene Regeln als Paar aus Alarm- und Incident-Regel, die in der Beschreibung ``OpenStack project `<id>` `` or ``OpenStack domain `<id>` `` abgleichen, funktionieren weiter und werden hier ebenfalls aufgelistet. Eine Beschreibung nennt höchstens 50 der Projekte, die sie erreicht, ein solches Paar hört also dort auf. Entfernen Sie es und fügen Sie die Regel erneut hinzu, um diese Grenze aufzuheben.
+Früher geschriebene Regeln als Paar aus Warnung- und Incident-Regel, die in der Beschreibung ``OpenStack project `<id>` `` or ``OpenStack domain `<id>` `` abgleichen, funktionieren weiter und werden hier ebenfalls aufgelistet. Eine Beschreibung nennt höchstens 50 der Projekte, die sie erreicht, ein solches Paar hört also dort auf. Entfernen Sie es und fügen Sie die Regel erneut hinzu, um diese Grenze aufzuheben.
 
 ### Quotas
 
@@ -725,9 +737,9 @@ Die Seite **Topologie** einer Cloud zeichnet sie Region für Region: Verfügbark
 
 Ab 5.000 Teilen liest die Karte, was ausgefallen ist und was das mitreißt, statt alles, öffnet sich auf den ausgefallenen Hosts und sagt, was sie ausgelassen hat. **Erfordert Aufmerksamkeit** engt sie auf alles Übrige ein. [Infrastruktur](/docs/telemetry/topology) zeichnet die Cloud neben Ihren Hosts und Clustern.
 
-Ist `nova-compute` auf einem Host gestoppt, wird der Host rot mit seinen Instanzen darunter, und die Seite zählt den offenen Incident und Alarm:
+Ist `nova-compute` auf einem Host gestoppt, wird der Host rot mit seinen Instanzen darunter, und die Seite zählt den offenen Incident und die Warnung:
 
-![Die Seite Topologie bei gestopptem nova-compute: Der Host ist rot und zeigt Down, seine Instanzen darunter brauchen Aufmerksamkeit, und ein Incident und ein Alarm sind offen](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Die Seite Topologie bei gestopptem nova-compute: Der Host ist rot und zeigt Down, seine Instanzen darunter brauchen Aufmerksamkeit, und ein Incident und eine Warnung sind offen](/docs/static/images/OpenStackTopologyComputeDown.png)
 
 Der Auswirkungsradius eines Teils ist, was er mitreißt, nach Anzahl und nach Projekt:
 
@@ -738,9 +750,9 @@ Der Auswirkungsradius eines Teils ist, was er mitreißt, nach Anzahl und nach Pr
 | Ein L3-Agent | Die Router, die kein anderer Agent übernehmen kann, und ihre Floating-IPs |
 | Die API einer Region | Alles, was diese API in der Region bedient, in jedem Projekt |
 
-Die Seite eines Teils zeigt ihn. Ein Alarm oder Incident auf dem Teil sagt ihn in seiner Beschreibung, etwa „3 instances in 2 projects“, mit ihren Namen.
+Die Seite eines Teils zeigt ihn. Eine Warnung oder Incident auf dem Teil sagt ihn in seiner Beschreibung, etwa „3 instances in 2 projects“, mit ihren Namen.
 
-Der Exporter sagt nicht, in welchem Netzwerk eine Instanz ist oder welcher Pool ein Volume hält, daher wird keines von beiden für eine Cloud gezeichnet, die der Agent erfasst. Die Karte sagt das, und der Auswirkungsradius eines Speicherpools sagt, dass er es nicht erkennen kann, statt keine zu antworten. Eine [Probe](/docs/telemetry/openstack-agentless) sagt beides. Die Karte verbindet dann ein Volume mit seinem Pool, wenn Cinder seine Credential als Admin behandelt, und der Auswirkungsradius eines Pools zählt seine Volumes und die Instanzen, an die sie angehängt sind. Sie verbindet auch eine Instanz mit jedem Netzwerk, in dem sie eine Adresse hat. Nova nennt diese Netzwerke nur beim Namen, und Neutron erlaubt zwei mit einem Namen, daher sucht die Karte eines im Projekt der Instanz, dann eines, das mit ihm geteilt ist, dann irgendeines mit diesem Namen, und zeichnet keine Verbindung, wenn zwei gleich wahrscheinlich sind. Was noch unbekannt ist, bleibt im Hinweis der Karte.
+Der Exporter sagt nicht, in welchem Netzwerk eine Instanz ist oder welcher Pool ein Volume hält, daher wird keines von beiden für eine Cloud gezeichnet, die der Agent erfasst. Die Karte sagt das, und der Auswirkungsradius eines Speicherpools sagt, dass er es nicht erkennen kann, statt keine zu antworten. Eine [Sonde](/docs/telemetry/openstack-agentless) sagt beides. Die Karte verbindet dann ein Volume mit seinem Pool, wenn Cinder seine Credential als Admin behandelt, und der Auswirkungsradius eines Pools zählt seine Volumes und die Instanzen, an die sie angehängt sind. Sie verbindet auch eine Instanz mit jedem Netzwerk, in dem sie eine Adresse hat. Nova nennt diese Netzwerke nur beim Namen, und Neutron erlaubt zwei mit einem Namen, daher sucht die Karte eines im Projekt der Instanz, dann eines, das mit ihm geteilt ist, dann irgendeines mit diesem Namen, und zeichnet keine Verbindung, wenn zwei gleich wahrscheinlich sind. Was noch unbekannt ist, bleibt im Hinweis der Karte.
 
 ## Statusseiten und Projekte informieren
 
@@ -758,7 +770,7 @@ Die Seite ist privat, bis Sie etwas anderes sagen. Sie ist eine gewöhnliche Sta
 
 ### Wen ein Incident nennt
 
-Ein Incident auf einem Teil der Cloud übernimmt seinen [Auswirkungsradius](#topologie-und-auswirkungsradius) und fügt über [Eigentümerregeln eines Projekts](#die-alarme-eines-projekts-an-sein-team-senden) die Teams hinzu, denen die betroffenen Projekte gehören. Ein ausgefallener Hypervisor sagt „42 instances in 7 projects“ und nennt sie.
+Ein Incident auf einem Teil der Cloud übernimmt seinen [Auswirkungsradius](#topologie-und-auswirkungsradius) und fügt über [Eigentümerregeln eines Projekts](#die-warnungen-eines-projekts-an-sein-team-senden) die Teams hinzu, denen die betroffenen Projekte gehören. Ein ausgefallener Hypervisor sagt „42 instances in 7 projects“ und nennt sie.
 
 All das steht unter der Zeile **In this cloud** in der Beschreibung des Incidents und ist immer nur für Ihr Team. Eine Statusseite und ihre Abonnenten lesen die Beschreibung bis zu dieser Zeile, sodass der Name eines Kunden nie die Seite eines anderen erreicht.
 
@@ -815,7 +827,7 @@ Jede Seite verlinkt auf die nächste: Ein Host, ein Kubernetes-Knoten und ein Di
 
 Die Seiten zu RabbitMQ und MariaDB unter **Worauf sie steht** führen zu [Queues](/docs/telemetry/queues) und [Datenbanken](/docs/telemetry/databases), die tiefer gehen, sobald ihr eigener Agent sie liest.
 
-Fällt ein Hypervisor aus, reicht sein Auswirkungsradius über die Cloud hinaus, und die Beschreibung eines Alarms und OneUptime AI lesen dieselbe Antwort: seine Instanzen, die Maschine selbst, die Hosts und Kubernetes-Knoten, die seine Instanzen sind, die Cluster, in denen diese sind, und die Dienste auf diesen Hosts und Knoten. Eine Untersuchung, die bei einem langsamen Dienst beginnt, kann bis zu seinem Hypervisor hinuntergehen.
+Fällt ein Hypervisor aus, reicht sein Auswirkungsradius über die Cloud hinaus, und die Beschreibung einer Warnung und OneUptime AI lesen dieselbe Antwort: seine Instanzen, die Maschine selbst, die Hosts und Kubernetes-Knoten, die seine Instanzen sind, die Cluster, in denen diese sind, und die Dienste auf diesen Hosts und Knoten. Eine Untersuchung, die bei einem langsamen Dienst beginnt, kann bis zu seinem Hypervisor hinuntergehen.
 
 ### Ein Speicherpool und Ceph
 
@@ -823,14 +835,14 @@ Was jede Quelle über einen Pool sagt, entscheidet, wie er verknüpft wird:
 
 | Quelle | Was sie sagt | Was passiert |
 | --- | --- | --- |
-| Eine [Probe](/docs/telemetry/openstack-agentless) auf der Ebene Vollansicht | Cinders RBD-Treiber nennt die fsid und den Pool des Ceph-Clusters in `location_info` | Er verknüpft sich von selbst, wenn ein [Ceph-Cluster](/docs/telemetry/ceph) hier diese fsid meldet. Ein Ceph-Cluster meldet sie nur, wenn `ceph.cluster.fsid` in der Konfiguration seines Agents gesetzt ist |
+| Eine [Sonde](/docs/telemetry/openstack-agentless) auf der Ebene Vollansicht | Cinders RBD-Treiber nennt die fsid und den Pool des Ceph-Clusters in `location_info` | Er verknüpft sich von selbst, wenn ein [Ceph-Cluster](/docs/telemetry/ceph) hier diese fsid meldet. Ein Ceph-Cluster meldet sie nur, wenn `ceph.cluster.fsid` in der Konfiguration seines Agents gesetzt ist |
 | Der Exporter des Agents | Der Name des Pools, der Name seines Backends und sein Hersteller, der für LVM und RBD gleichermaßen `Open Source` lautet | Nichts sagt, dass er auf Ceph liegt. Ein Ceph-Pool gleichen Namens in genau einem Cluster wird vorgeschlagen, damit jemand ihn einmal auf der Seite des Pools bestätigt, sofern nicht auch ein anderer Cinder-Pool diesen Namen hat. Ohne solchen Treffer können sie einen Cluster wählen oder sagen, dass er nicht auf Ceph liegt |
 
 Einmal verknüpft, sagt die Seite des Pools, wie sein Cluster liest, und `HEALTH_WARN` oder `HEALTH_ERR` erscheint unter **Erfordert Aufmerksamkeit** der Cloud. Ein Vorschlag, den niemand bestätigt hat, löst nichts aus. Eine Antwort, die jemand gegeben hat, lässt sich auf der Seite des Pools ändern. Nur die Credential der Vollansicht kann Pools überhaupt sehen: siehe [Sichtbarkeit des Agents wählen](#sichtbarkeit-des-agents-wählen).
 
 ## Heat und Magnum
 
-Betreibt Ihre Cloud Heat oder Magnum, erscheinen sie von selbst: Es gibt nichts einzuschalten. Eine Cloud, die keines von beiden betreibt, zeigt keine Spur davon, mit keinem Menüeintrag, keiner Karte unter **Dienste** und keinem Alarm zur Auswahl. Was das bestimmt, ist die Antwort der Cloud selbst, nie eine Einstellung: Der Agent fragt bei jeder Erfassung nach jedem, und ein Dienst, den der Katalog von Keystone nicht nennt, antwortet mit nichts.
+Betreibt Ihre Cloud Heat oder Magnum, erscheinen sie von selbst: Es gibt nichts einzuschalten. Eine Cloud, die keines von beiden betreibt, zeigt keine Spur davon, mit keinem Menüeintrag, keiner Karte unter **Dienste** und keiner Warnung zur Auswahl. Was das bestimmt, ist die Antwort der Cloud selbst, nie eine Einstellung: Der Agent fragt bei jeder Erfassung nach jedem, und ein Dienst, den der Katalog von Keystone nicht nennt, antwortet mit nichts.
 
 Eine Cloud mit Heat erhält **Stacks** unter **Orchestrierung**, und eine mit Magnum erhält **Kubernetes-Cluster**. Jede listet jeden Stack oder Cluster mit seinem Status im Wort des Dienstes auf, und jeder hat eine Seite. Ein Stack oder Cluster in einem fehlgeschlagenen Zustand erreicht **Erfordert Aufmerksamkeit** mit Namen, ebenso einer, der nach zwei Stunden noch in Arbeit ist, was das Doppelte dessen ist, was einer der beiden Dienste von sich aus einem gibt. Magnum baut einen Cluster mit einem Heat-Stack, daher lesen sich ein fehlgeschlagener Cluster und sein fehlgeschlagener Stack als eine Zeile, unter dem Namen des Clusters, und jede Seite verlinkt auf die andere.
 
@@ -838,7 +850,7 @@ Eine Cloud mit Heat erhält **Stacks** unter **Orchestrierung**, und eine mit Ma
 
 Der Exporter sagt über diese Dienste weniger als ein Lesen ihrer APIs, und keiner der beiden Dienste zeigt jemand anderem als einem Admin die ganze Cloud. Daher sagt jede Seite, was der Collector Ihrer Cloud nicht sehen kann.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Alles Geringere |
 | --- | --- | --- | --- |
 | Die Stacks jedes Projekts und ihr Status | Ja | Ja | Höchstens die des eigenen Projekts, ohne Projekt darauf, und kein Fehler sagt es |
 | Wem ein Stack gehört | Ja | Ja | Nein |
@@ -852,9 +864,9 @@ Der Exporter sagt über diese Dienste weniger als ein Lesen ihrer APIs, und kein
 Zwei Ausfälle lesen sich anders, und beide sind das, was eine echte Cloud tut:
 
 - **Ein gestopptes `heat-engine`** liest sich als **Orchestration API Down**, bei beiden Collectors. Heats API fragt eine Engine nach ihren Listen, daher kann sie sie ohne eine nicht beantworten, nach einer Minute Wartezeit auf ein RPC-Timeout. Ein Stack, den eine Engine in Arbeit zurückließ, kann in Arbeit bleiben, nachdem die Engine zurückkommt, und liest sich als **Stack Stuck In Progress**, sobald zwei Stunden vergangen sind.
-- **Ein gestopptes `magnum-conductor`** wird auf einer vom Agent erfassten Cloud nirgends angezeigt, weil Magnums API auch ohne einen weiter antwortet und der Exporter keine Conductors liest. Seine Cluster bewegen sich einfach nicht mehr. Eine Probe mit einer Credential der Vollansicht liest sie, was der einzige Weg ist, das zu sehen, oder führen Sie `openstack coe service list` aus.
+- **Ein gestopptes `magnum-conductor`** wird auf einer vom Agent erfassten Cloud nirgends angezeigt, weil Magnums API auch ohne einen weiter antwortet und der Exporter keine Conductors liest. Seine Cluster bewegen sich einfach nicht mehr. Eine Sonde mit einer Credential der Vollansicht liest sie, was der einzige Weg ist, das zu sehen, oder führen Sie `openstack coe service list` aus.
 
-Welche Instanzen und Volumes ein Stack besitzt, steht in einem weiteren Lesezugriff auf diesen Stack, den der Exporter des Agents nicht macht. Auf einer Cloud, die eine Probe erfasst, listet die Seite eines Stacks sie auf, und die Seite und die Alarme einer Instanz oder eines Volumes nennen den Stack. Einer Credential der Vollansicht wird zu den Stacks jedes Projekts geantwortet. Allem Geringeren wird das eines anderen Projekts verweigert, und die Seite eines Stacks sagt, wenn ihn nichts gelesen hat. Führen Sie auf einer vom Agent erfassten Cloud `openstack stack resource list` aus.
+Welche Instanzen und Volumes ein Stack besitzt, steht in einem weiteren Lesezugriff auf diesen Stack, den der Exporter des Agents nicht macht. Auf einer Cloud, die eine Sonde erfasst, listet die Seite eines Stacks sie auf, und die Seite und die Warnungen einer Instanz oder eines Volumes nennen den Stack. Einer Credential der Vollansicht wird zu den Stacks jedes Projekts geantwortet. Allem Geringeren wird das eines anderen Projekts verweigert, und die Seite eines Stacks sagt, wenn ihn nichts gelesen hat. Führen Sie auf einer vom Agent erfassten Cloud `openstack stack resource list` aus.
 
 ### Ein Cluster mit dem Kubernetes-Agent darauf
 
@@ -868,7 +880,7 @@ Zur Verknüpfung wird es, weil die `spec.providerID` der Knoten Instanzen nennt 
 
 Eine Verknüpfung wird nie geraten. Ein zweimal unter zwei Namen installierter Agent oder ein Cluster, der Server zweier Magnum-Cluster hält, verknüpft mit keinem. Eine Maschine, die Sie von Hand dem Cluster hinzugefügt haben, oder eine Node Group mit eigenem Stack, sagt in keine Richtung etwas.
 
-Ein Server eines Magnum-Clusters nennt seinen Cluster auf seiner eigenen Seite und in jedem Alarm dazu, und **Was es mitreißt** bei einem Hypervisor nennt jeden Magnum-Cluster mit einem Server darauf.
+Ein Server eines Magnum-Clusters nennt seinen Cluster auf seiner eigenen Seite und in jeder Warnung dazu, und **Was es mitreißt** bei einem Hypervisor nennt jeden Magnum-Cluster mit einem Server darauf.
 
 Verlässt ein Dienst den Katalog von Keystone, verschwinden seine Zeilen etwa 15 Minuten, nachdem der Exporter beginnt, nichts mehr darüber zu antworten, sofern der Rest der Cloud noch antwortet. Eine fehlgeschlagene Erfassung oder ein Keystone, an dem sich niemand anmelden kann, nimmt nichts weg. Ein Incident, den ein Monitor darauf offen hatte, bleibt offen, bis ihn jemand auflöst, weil Stille nie einen Incident schließt.
 
@@ -876,7 +888,7 @@ Verlässt ein Dienst den Katalog von Keystone, verschwinden seine Zeilen etwa 15
 
 Betreibt Ihre Cloud Manila, erhält eine Cloud von selbst **Shares** unter **Speicher**, und eine, die es nicht betreibt, zeigt keine Spur davon. Jeder Share hat seinen Status im Wort von Manila, wofür er Platz hält, sein Protokoll und wem er gehört, und eine eigene Seite. Ein Share in einem Fehlerzustand erreicht **Erfordert Aufmerksamkeit** mit Namen, ebenso einer, der nach einer Stunde noch unterwegs ist: Manila hat kein eigenes Timeout für ein langsames Backend, daher liest sich eines, das hängt, bis dahin wie eines, das langsam ist. Ein Share, der migriert oder gesichert wird, bleibt unberührt, denn das dauert so lange, wie das Kopieren seiner Daten braucht.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Alles Geringere |
 | --- | --- | --- | --- |
 | Die Shares jedes Projekts und ihr Status | Ja | Ja | Höchstens die des eigenen Projekts, und die Monitoring-Rolle keine, und kein Fehler sagt es |
 | Welches Backend einen Share hält und ob seine Zugriffsregeln in Kraft sind | Nein. Führen Sie `openstack share show` aus | Ja | Nein |
@@ -884,7 +896,7 @@ Betreibt Ihre Cloud Manila, erhält eine Cloud von selbst **Shares** unter **Spe
 | Wie viel eines Shares belegt ist | Nein: nur sein Backend weiß es | Nein | Nein |
 | `manila-share`, `manila-scheduler` und `manila-data` unter **Dienste** | Nein. Führen Sie `openstack share service list` aus | Ja | Nein |
 
-Manilas API antwortet auch ohne seine anderen Dienste weiter, daher wird auf einer vom Agent erfassten Cloud ein gestopptes `manila-share` nirgends angezeigt: Seine Shares ändern sich einfach nicht mehr, und **Share Stuck** ist es, was das schließlich sagt. Eine Probe mit einer Credential der Vollansicht liest sie, und **Manila Service Down** sagt es dann. Manila sagt `stopped` für einen Dienst, der sauber heruntergefahren wurde, und `down` nur für einen, der starb, sobald sein Heartbeat alt geworden ist.
+Manilas API antwortet auch ohne seine anderen Dienste weiter, daher wird auf einer vom Agent erfassten Cloud ein gestopptes `manila-share` nirgends angezeigt: Seine Shares ändern sich einfach nicht mehr, und **Share Stuck** ist es, was das schließlich sagt. Eine Sonde mit einer Credential der Vollansicht liest sie, und **Manila Service Down** sagt es dann. Manila sagt `stopped` für einen Dienst, der sauber heruntergefahren wurde, und `down` nur für einen, der starb, sobald sein Heartbeat alt geworden ist.
 
 Eine Cloud ohne Manila kostet dafür nichts: Der Exporter antwortet mit nichts, und das erzeugt keine Zeile. Verlässt Manila den Katalog von Keystone, verschwinden seine Zeilen etwa 15 Minuten danach, wie [die von Heat und Magnum](#heat-und-magnum).
 
@@ -898,8 +910,8 @@ Ein Load Balancer in `ERROR`, einer, der eine Stunde in `PENDING_UPDATE` oder `P
 | --- | --- | --- |
 | Die Load Balancer und Pools jedes Projekts, mit beiden Status | Ja | Höchstens die des eigenen Projekts, und die Monitoring-Rolle keine |
 | Amphorae, ihre Rolle, ihre Instanz und ihr Zertifikat | Ja | Nein: Octavia lässt nur einen Admin sie auflisten |
-| Listener und Mitglieder | Nein: Der Exporter hat keine Serie dafür. Eine [Probe](/docs/telemetry/openstack-agentless) liest sie | Eine Probe: die des eigenen Projekts |
-| Traffic: Verbindungen, Bytes, Anfragefehler | Nein: Der Exporter hat keine `stats_*`-Serie, und Octavias API ist der einzige Ort, der es sagt. Eine Probe liest es und zeichnet die Rate zwischen zwei Messungen | Eine Probe: die des eigenen Projekts |
+| Listener und Mitglieder | Nein: Der Exporter hat keine Serie dafür. Eine [Sonde](/docs/telemetry/openstack-agentless) liest sie | Eine Sonde: die des eigenen Projekts |
+| Traffic: Verbindungen, Bytes, Anfragefehler | Nein: Der Exporter hat keine `stats_*`-Serie, und Octavias API ist der einzige Ort, der es sagt. Eine Sonde liest es und zeichnet die Rate zwischen zwei Messungen | Eine Sonde: die des eigenen Projekts |
 | Octavias eigene Worker unter **Dienste** | Nein: Nichts, was der Agent liest, listet sie auf | Nein |
 
 Ein Pool, dessen Mitglieder alle ihren Health Check nicht bestehen, ist im Betriebsstatus `ERROR`, während er und sein Load Balancer im Provisioning `ACTIVE` bleiben, aufgezeichnet, eine Seite, die allein das Provisioning las, würde also nichts Falsches zeigen. Ein Load Balancer im Provisioning `ERROR` liest sich im Betrieb als `OFFLINE`. Der OVN-Provider meldet für jeden Traffic-Zähler 0, was kein Fehler ist.
@@ -912,7 +924,7 @@ Eine Cloud, die Designate betreibt, erhält von selbst **DNS-Zonen** unter **Net
 
 Eine Zone in `ERROR` erreicht **Erfordert Aufmerksamkeit** mit Namen, ebenso eine, die nach einer halben Stunde `PENDING` ist. Designates Worker gibt von selbst lange vorher auf, daher arbeitet an dem, was `PENDING` bleibt, nichts. Das eigene `SOA` und `NS` einer Zone liest sich mit ihr als `ERROR`, das wird also einmal gesagt, von der Zone.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Alles Geringere |
 | --- | --- | --- | --- |
 | Die Zonen jedes Projekts und ihr Status | Ja | Ja | Nichts: siehe unten |
 | Recordsets, die nicht `ACTIVE` sind | Ja | Ja, von bis zu 50 Zonen pro Erfassung | Nein |
@@ -922,8 +934,8 @@ Eine Zone in `ERROR` erreicht **Erfordert Aufmerksamkeit** mit Namen, ebenso ein
 
 Zwei Dinge lesen sich anders als bei jedem anderen Dienst hier, beide aufgezeichnet:
 
-- **Eine gestoppte Designate-API sagt gar nichts.** Der Exporter liest zuerst ihre Versionen, bekommt keine Antwort und antwortet mit einem leeren `200`, genau wie bei einer Cloud ohne Designate. Nichts vom Exporter kann die beiden also unterscheiden, und OneUptime behauptet das nicht. Eine Cloud, die Designate hatte, liest sich nach 20 Minuten als verstummt, unter **Dienste** und in **Erfordert Aufmerksamkeit**. Ihre Zeilen verschwinden nach zwei Wochen davon und kommen zurück, wenn es zurückkommt. Kein Alarm kann das auf einer vom Agent erfassten Cloud sagen. Eine Probe liest den Katalog von Keystone selbst, daher kann es **DNS API Down**.
-- **`openstack_designate_up` mit Wert 0 bedeutet eine Ablehnung.** Der Exporter fragt nach den Zonen jedes Projekts, was nur ein Admin darf. Einer Credential, die sie nie gelesen hat, wird daher das gesagt, statt dass Designate ausgefallen ist, und ihr werden Designates Alarme nicht angeboten.
+- **Eine gestoppte Designate-API sagt gar nichts.** Der Exporter liest zuerst ihre Versionen, bekommt keine Antwort und antwortet mit einem leeren `200`, genau wie bei einer Cloud ohne Designate. Nichts vom Exporter kann die beiden also unterscheiden, und OneUptime behauptet das nicht. Eine Cloud, die Designate hatte, liest sich nach 20 Minuten als verstummt, unter **Dienste** und in **Erfordert Aufmerksamkeit**. Ihre Zeilen verschwinden nach zwei Wochen davon und kommen zurück, wenn es zurückkommt. Keine Warnung kann das auf einer vom Agent erfassten Cloud sagen. Eine Sonde liest den Katalog von Keystone selbst, daher kann es **DNS API Down**.
+- **`openstack_designate_up` mit Wert 0 bedeutet eine Ablehnung.** Der Exporter fragt nach den Zonen jedes Projekts, was nur ein Admin darf. Einer Credential, die sie nie gelesen hat, wird daher das gesagt, statt dass Designate ausgefallen ist, und ihr werden Designates Warnungen nicht angeboten.
 
 Ein gestopptes `designate-worker` lässt Designates API weiter antworten und seine eigene Liste eine Weile `UP` lesen, weil sie nach einem Heartbeat geht. Änderungen werden angenommen und nicht ausgeführt, und **DNS Zone Stuck Pending** ist es, was das sagt.
 
@@ -931,14 +943,14 @@ Ein gestopptes `designate-worker` lässt Designates API weiter antworten und sei
 
 Eine Cloud, die Trove betreibt, erhält von selbst **Datenbanken**, und eine, die es nicht betreibt, zeigt keine Spur davon. Jede Datenbank hat ihren Status im Wort von Trove, was sie betreibt, ihr Volume und wem sie gehört, und eine eigene Seite. Eine in einem Fehlerzustand erreicht **Erfordert Aufmerksamkeit** mit Namen, ebenso eine, die nach einer Stunde noch unterwegs ist, oder eine über 85 % ihres Volumes.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Alles Geringere |
 | --- | --- | --- | --- |
 | Die Datenbanken jedes Projekts und ihr Status | Ja | Ja | Gar nichts: siehe unten |
 | Wie voll das Volume einer laufenden Datenbank ist | Ja | Ja | Nein |
 | Warum eine Datenbank fehlgeschlagen ist und was sie gerade tat | Nein. Führen Sie `openstack database instance show` aus | Ja | Nein |
 | `trove-taskmanager` und `trove-conductor` | Nein: Trove hat keine Liste davon | Nein | Nein |
 
-Der Exporter liest Troves Mgmt-API, die nur ein Admin darf. Trove lehnt alles Geringere ab, und der Exporter liest eine Ablehnung genauso wie ein gestopptes Trove: `openstack_trove_up` steht auf 0 und nichts sonst wird gesagt. Einer Credential, die Trove noch nie gelesen hat, wird daher das gesagt, statt dass Trove ausgefallen ist, und ihr werden Troves Alarme nicht angeboten. Eine Probe liest dieselbe Liste und unterscheidet die beiden: Trove hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde. Hat sie Trove einmal gelesen, liest sich eine 0 als ausgefallen, was auch für eine Credential gilt, die ihren Zugriff inzwischen verloren hat.
+Der Exporter liest Troves Mgmt-API, die nur ein Admin darf. Trove lehnt alles Geringere ab, und der Exporter liest eine Ablehnung genauso wie ein gestopptes Trove: `openstack_trove_up` steht auf 0 und nichts sonst wird gesagt. Einer Credential, die Trove noch nie gelesen hat, wird daher das gesagt, statt dass Trove ausgefallen ist, und ihr werden Troves Warnungen nicht angeboten. Eine Sonde liest dieselbe Liste und unterscheidet die beiden: Trove hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde. Hat sie Trove einmal gelesen, liest sich eine 0 als ausgefallen, was auch für eine Credential gilt, die ihren Zugriff inzwischen verloren hat.
 
 Ein gestopptes `trove-taskmanager` wird nirgends angezeigt, weil Troves Listen ohne es antworten und es keine Liste von Workern hat: Woran es arbeitete, bewegt sich einfach nicht mehr, und **Database Instance Stuck** ist es, was das sagt. Trove gibt einen Guest von selbst lange vor dieser Stunde auf.
 
@@ -950,12 +962,12 @@ Eine Cloud, die Gnocchi betreibt, erhält von selbst seine API unter **Dienste**
 
 Keine Prozessoren erreichen **Erfordert Aufmerksamkeit**, ebenso ein Rückstau über 10.000 Measures. Gnocchis API antwortet und nimmt Measures weiter an, wenn `gnocchi-metricd` gestoppt ist, aufgezeichnet, daher sind seine Prozessoren der einzige Ort, der es zeigt. Solange das dauert, geht nichts verloren, aber nichts Neueres lässt sich lesen.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Alles Geringere |
 | --- | --- | --- | --- |
 | Ob seine API antwortet | Ja | Ja | Nichts: siehe unten |
 | Wie viele Measures und Metriken warten und wie viele Prozessoren es hat | Ja | Ja | Nein |
 
-Der Exporter liest Gnocchis Status, was nur ein Admin darf. Gnocchi lehnt alles Geringere ab, und der Exporter liest eine Ablehnung genauso wie ein gestopptes Gnocchi: `openstack_gnocchi_up` steht auf 0. Einer Credential, die Gnocchi noch nie gelesen hat, wird daher das gesagt, statt dass Gnocchi ausgefallen ist, und ihr werden seine Alarme nicht angeboten. Eine Probe unterscheidet die beiden: Gnocchi hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde.
+Der Exporter liest Gnocchis Status, was nur ein Admin darf. Gnocchi lehnt alles Geringere ab, und der Exporter liest eine Ablehnung genauso wie ein gestopptes Gnocchi: `openstack_gnocchi_up` steht auf 0. Einer Credential, die Gnocchi noch nie gelesen hat, wird daher das gesagt, statt dass Gnocchi ausgefallen ist, und ihr werden seine Warnungen nicht angeboten. Eine Sonde unterscheidet die beiden: Gnocchi hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde.
 
 **Gnocchi Backlog Growing** liest eine Linie durch die letzten zwei Stunden. Der Rückstau einer ausgelasteten Cloud liest nie 0, ein großer, der fällt, ist also in Ordnung, und einer, der nicht fällt, ist das, was der Alarm sagt. Unsere Testclouds kamen nie über einen Rückstau von 10 Measures hinaus, daher wurde seine Linie nur an erfundenen Zahlen geprüft.
 
@@ -963,28 +975,28 @@ Der Exporter liest Gnocchis Status, was nur ein Admin darf. Gnocchi lehnt alles 
 
 Eine Cloud, die Swift betreibt, erhält von selbst **Object Storage** unter **Speicher**, und eine, die es nicht betreibt, zeigt keine Spur davon. Er listet die Container des eigenen Projekts der Credential auf, wie viel jeder hält und wie viele Objekte, und jeder hat eine eigene Seite.
 
-| Was | Agent, Vollansicht | Probe, Vollansicht | Probe, mit `ResellerAdmin` | Alles Geringere |
+| Was | Agent, Vollansicht | Sonde, Vollansicht | Sonde, mit `ResellerAdmin` | Alles Geringere |
 | --- | --- | --- | --- | --- |
 | Die Container des eigenen Projekts dieser Credential und wie viel jeder hält | Ja, ohne Projekt | Ja | Ja | Nichts: siehe unten |
 | Ob sein Proxy antwortet | Ja | Ja | Ja | Nein |
 | Die Container eines anderen Projekts | Nein | Nein | Ja, bis zu 200 Projekte pro Erfassung | Nein |
 | Ein gestoppter Objekt-, Container- oder Account-Server | Nein | Nein | Nein | Nein |
 
-Swift hält den Account jedes Projekts vor den Credentials jedes anderen Projekts fern, aufgezeichnet, daher ist diese Liste ohne `ResellerAdmin` nie die der ganzen Cloud. Der Exporter fragt in beiden Fällen nur nach seinem eigenen Account. Eine Probe, deren Credential diese Rolle hat, liest den jedes Projekts der Reihe nach, ein Lesezugriff pro Account, und sagt, wem jeder Container gehört.
+Swift hält den Account jedes Projekts vor den Credentials jedes anderen Projekts fern, aufgezeichnet, daher ist diese Liste ohne `ResellerAdmin` nie die der ganzen Cloud. Der Exporter fragt in beiden Fällen nur nach seinem eigenen Account. Eine Sonde, deren Credential diese Rolle hat, liest den jedes Projekts der Reihe nach, ein Lesezugriff pro Account, und sagt, wem jeder Container gehört.
 
-Eine Credential, die Swift ablehnt, liest `openstack_object_store_up` 0, genau wie ein gestoppter Proxy. Einer Credential, die Swift noch nie gelesen hat, wird daher das gesagt, statt dass Swift ausgefallen ist, und ihr werden seine Alarme nicht angeboten. Eine Probe unterscheidet die beiden: Swift hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde. Eine Application Credential mit Zugriffsregeln braucht außerdem `include_service_catalog = True` in `proxy-server.conf`.
+Eine Credential, die Swift ablehnt, liest `openstack_object_store_up` 0, genau wie ein gestoppter Proxy. Einer Credential, die Swift noch nie gelesen hat, wird daher das gesagt, statt dass Swift ausgefallen ist, und ihr werden seine Warnungen nicht angeboten. Eine Sonde unterscheidet die beiden: Swift hat geantwortet, seine API liest sich also als verfügbar, und der Verbindungstest sagt, dass abgelehnt wurde. Eine Application Credential mit Zugriffsregeln braucht außerdem `include_service_catalog = True` in `proxy-server.conf`.
 
 Ein gestoppter Objekt-Server ändert nichts von dem, was der Exporter sagt, aufgezeichnet: Swifts Listen kommen von seinen Account- und Container-Servern, und sein Proxy antwortet weiter. Nur was jeder Storage-Server über sein eigenes `/recon` sagt, zeigt es, und das steht nicht im Katalog von Keystone.
 
-Eine Probe liest es also dort, wo Sie sie nennen: Listen Sie unter **Was über die Standardwerte hinaus gelesen wird** auf der Karte **Datenerfassung** den `/recon`-Port jedes Storage-Servers als `host:port` auf. Das kostet 5 Aufrufe pro Server bei jeder Erfassung, und keine Credential geht an sie. Sie erhalten dann **Swift Storage Server Not Answering**, **Swift Rings Differ** und **Swift Replication Stale**, und was sie zusammen ergeben, auf Swifts eigener Seite. Eine Aufzeichnung hatte nur einen Server zu lesen, daher wurden abweichende Ringe nur an erfundenen Zahlen geprüft. Ebenso veraltete Replikation, die auf einer Testcloud alle paar Minuten abschließt.
+Eine Sonde liest es also dort, wo Sie sie nennen: Listen Sie unter **Was über die Standardwerte hinaus gelesen wird** auf der Karte **Datenerfassung** den `/recon`-Port jedes Storage-Servers als `host:port` auf. Das kostet 5 Aufrufe pro Server bei jeder Erfassung, und keine Credential geht an sie. Sie erhalten dann **Swift Storage Server Not Answering**, **Swift Rings Differ** und **Swift Replication Stale**, und was sie zusammen ergeben, auf Swifts eigener Seite. Eine Aufzeichnung hatte nur einen Server zu lesen, daher wurden abweichende Ringe nur an erfundenen Zahlen geprüft. Ebenso veraltete Replikation, die auf einer Testcloud alle paar Minuten abschließt.
 
 **Object Container Growth Forecast** liest eine Linie durch die letzte Woche jedes Containers und blickt eine Woche voraus. Swift sagt hier nichts darüber, wie viel Platz eine Cloud hat, daher ist seine Linie von 1 TiB eine, bei der man Bescheid bekommen will, nicht eine, an der etwas bricht. Ändern Sie sie passend zu Ihrer Cloud. Keine Testcloud hält eine Woche Wachstum, daher wurde sie nur an erfundenen Zahlen geprüft.
 
 ## Barbican
 
-Der Exporter hat keinen Reader für Barbican: Ihn nach `key-manager` zu fragen ist ein `400`, aufgezeichnet. Eine Cloud, die der Agent erfasst, zeigt daher keine Spur davon, ob sie es betreibt oder nicht, und nur eine [Probe](/docs/telemetry/openstack-agentless) sagt etwas.
+Der Exporter hat keinen Reader für Barbican: Ihn nach `key-manager` zu fragen ist ein `400`, aufgezeichnet. Eine Cloud, die der Agent erfasst, zeigt daher keine Spur davon, ob sie es betreibt oder nicht, und nur eine [Sonde](/docs/telemetry/openstack-agentless) sagt etwas.
 
-Eine Probe liest Barbican dort, wo der Katalog von Keystone es nennt, und setzt es unter **Dienste**: ob seine API antwortet und wie viele Secrets, Orders und Container das eigene Projekt dieser Credential hält. Barbican antwortet immer über ein Projekt, auch einem Admin, daher sind das nie die der Cloud. OneUptime liest kein Secret: Eine Liste sagt nur, dass eines existiert, und es fragt nach der einen Zeile, die es für die Gesamtzahl braucht.
+Eine Sonde liest Barbican dort, wo der Katalog von Keystone es nennt, und setzt es unter **Dienste**: ob seine API antwortet und wie viele Secrets, Orders und Container das eigene Projekt dieser Credential hält. Barbican antwortet immer über ein Projekt, auch einem Admin, daher sind das nie die der Cloud. OneUptime liest kein Secret: Eine Liste sagt nur, dass eines existiert, und es fragt nach der einen Zeile, die es für die Gesamtzahl braucht.
 
 Barbican lehnt einen einfachen Reader ab, und das liest sich als das, was es ist: Seine API hat geantwortet, daher liest sie sich als verfügbar, und die Zahlen sagen nichts.
 
@@ -995,7 +1007,7 @@ Der obige Agent liest die APIs einer Cloud von außen. Warum eine Instanz nicht 
 :::cards
 - [Das Logs-Profil installieren](#das-logs-profil-installieren): Ein Befehl pro Maschine oder ein Chart-Wert.
 - [Eine Anfrage verfolgen](#eine-anfrage-verfolgen): Von der Seite einer Instanz zu ihrer Scheduler-Zeile in zwei Klicks.
-- [Log-Alarme](#log-alarme): Die Ausfälle, die jeder Betreiber an ihren Worten kennt.
+- [Log-Warnungen](#log-warnungen): Die Ausfälle, die jeder Betreiber an ihren Worten kennt.
 - [Was es behält und kostet](#was-es-behält-und-kostet): Die Filter, mit denen es beginnt, und was sie sparen.
 - [Secrets](#secrets-in-logs): Was nie gespeichert wird und wie das geschieht.
 :::
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Ohne Argument sieht sich das Skript die Maschine an und fragt, wenn es das nicht erkennen kann. Es fragt nach Ihrer OneUptime-URL, dem Ingestion-Schlüssel, dem Namen der Cloud, der der Name sein muss, den die Cloud in OneUptime hat, und der Region, die diese Maschine bedient. Jede Antwort funktioniert auch als Umgebungsvariable, ein Lauf über eine ganze Flotte fragt also nichts: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` und `OPENSTACK_LOGS_PROFILE`. Ein erneuter Lauf ist das Upgrade und behält jede Antwort.
+Ohne Argument sieht sich das Skript die Maschine an und fragt, wenn es das nicht erkennen kann. Es fragt nach Ihrer OneUptime-URL, dem Ingestion-Schlüssel, dem Namen der Cloud, der der Name sein muss, den die Cloud in OneUptime hat, und der Region, die diese Maschine bedient. Jede Antwort funktioniert auch als Umgebungsvariable, ein Lauf über eine ganze Flotte fragt also nichts: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` und `OPENSTACK_LOGS_PROFILE`. Ein erneuter Lauf ist das Upgrade und behält jede Antwort.
 
 | Variable | Wofür sie ist |
 | --- | --- |
@@ -1025,6 +1037,7 @@ Ohne Argument sieht sich das Skript die Maschine an und fragt, wenn es das nicht
 | `OPENSTACK_LOGS_DIRECTORY` | Wo die Logs von Kolla-Ansible liegen, falls nicht in seinem üblichen Docker-Volume |
 | `OPENSTACK_LOGS_TIMEZONE` | Die Zone, in der oslo.log seine Zeiten schreibt. Standard ist `UTC` |
 | `OPENSTACK_LOGS_UNITS` | Die Units des Journals, die gelesen werden, in eckigen Klammern. Standard sind die jedes OpenStack-Dienstes |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | Der Containername des Collectors, mit Docker. Standard ist `oneuptime-openstack-logs`. Ein erneuter Aufruf des Skripts behält ihn bei |
 
 Das Dateien-Profil liest die Dienste von OpenStack nach Namen, RabbitMQ, MariaDB, HAProxy und libvirt im selben Ordner bleiben also unberührt. Ein später neu gestarteter Collector macht bei der Zeile weiter, die er erreicht hatte.
 
@@ -1047,11 +1060,11 @@ Jede Zeile, die OneUptime liest, hat Level, Dienst, Maschine, Anfrage, Benutzer,
 
 Die Dienste werden verbunden, wenn der aufrufende eine globale Anfrage-ID sendet. Nova sendet eine an Neutron, Cinder und Glance, und etwas, das Sie geschrieben haben, vielleicht nicht. Die Seite sagt also, welche Dienste verbunden wurden, und nennt die, die in denselben Momenten Zeilen anderer Anfragen schrieben, bei denen OneUptime nicht erkennen kann, ob sie beteiligt waren.
 
-### Log-Alarme
+### Log-Warnungen
 
-Die Seite **Empfehlungen** der Cloud bietet diese neben den anderen [Alarmvorlagen](/docs/monitor/openstack-monitor#was-die-dienste-sagen) an:
+Die Seite **Empfehlungen** der Cloud bietet diese neben den anderen [Warnungsvorlagen](/docs/monitor/openstack-monitor#was-die-dienste-sagen) an:
 
-| Alarm | Löst aus bei |
+| Warnung | Löst aus bei |
 | --- | --- |
 | **No Valid Host** | `No valid host was found` |
 | **RabbitMQ Connection Lost** | `AMQP server on <host> is unreachable`, oder `MessagingTimeout` |
@@ -1069,7 +1082,7 @@ Eine Cloud schreibt sehr viel, was niemand liest. Wenn die OpenStack-Logs eines 
 | **OpenStack: health checks** | Ein Load Balancer, der jede API nach `/` oder `/healthcheck` fragt: alle paar Sekunden eine Zeile, pro API, pro Controller | Bei einer Prüfung alle 2 Sekunden 43.200 Zeilen am Tag für jede API auf jedem Controller. Bei den 220 bis 490 Bytes, die diese Zeilen auf unseren Test-Clouds hatten, sind das 10 bis 21 MB am Tag. Das ist Arithmetik aus der Größe einer Zeile: Unsere Test-Clouds haben keinen Load Balancer | Nichts, was eine Person liest. Dieselbe Zeile von einer Person sieht gleich aus |
 | **OpenStack: routine notifications** | `metrics.update` und jedes `*.exists` und `*.usage`. Siehe [Lebenszyklusereignisse](#lebenszyklusereignisse) | Nicht gemessen: Unsere Aufzeichnungen sind zu kurz, um viele zu enthalten. Es wächst mit der Zahl der Instanzen | Nichts, was sagt, dass sich etwas geändert hat. Schalten Sie diesen aus, um jede Benachrichtigung zu behalten |
 
-Diese Filter treffen nur, was OneUptime aus den Logs einer Cloud gelesen hat, daher wird nichts anderes in einem Projekt angefasst.
+Diese Filter treffen nur, was OneUptime aus den Logs einer Cloud gelesen hat, daher wird nichts anderes in einem Projekt angefasst. So wie OneUptime sie angelegt hat, behalten sie jede Zeile, die [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: eine Anmeldung, einen Angriff in einer Anfrage, einen Audit-Eintrag. Ändern Sie einen, verwirft er, was er trifft, wie ein eigener Filter.
 
 ### Secrets in Logs
 
@@ -1086,7 +1099,7 @@ Jede wird zu:
 - Einer Zeile im **Feed** des Teils und in dem der Cloud.
 - Einer Markierung in den Diagrammen des Teils und einem Verdächtigen, wenn OneUptime AI einen Incident darauf untersucht.
 - Der echten Zeit, zu der sich der Zustand eines Teils änderte, statt wann die nächste Erfassung es bemerkte.
-- Für das, was fehlgeschlagen ist, den Alarmen **Instance Action Failed** und **Scheduling Failed**, jeweils mit dem Grund, den sie nennt.
+- Für das, was fehlgeschlagen ist, den Warnungen **Instance Action Failed** und **Scheduling Failed**, jeweils mit dem Grund, den sie nennt.
 
 ### Benachrichtigungen einschalten
 
@@ -1116,9 +1129,9 @@ Lassen Sie `notify_on_state_change`, wie es ist. Es fügt nur `instance.update`-
 
 ### Ohne Benachrichtigungen
 
-Eine Cloud, deren Konfiguration nicht Ihnen gehört, kann trotzdem fehlgeschlagene Aktionen haben. Eine [Probe](/docs/telemetry/openstack-agentless) liest `os-instance-actions` für die Instanzen, die sich seit ihrem letzten Blick geändert haben, und gibt jedes als die Benachrichtigung wieder, die Nova gesendet hätte, mit dem Grund, den Nova nennt. Das kostet einen Aufruf pro geänderter Instanz, höchstens einige pro Erfassung, und bei einer ruhigen Cloud keinen. Sie bleibt still, sobald die eigenen Benachrichtigungen einer Cloud eintreffen, damit nichts doppelt gesagt wird.
+Eine Cloud, deren Konfiguration nicht Ihnen gehört, kann trotzdem fehlgeschlagene Aktionen haben. Eine [Sonde](/docs/telemetry/openstack-agentless) liest `os-instance-actions` für die Instanzen, die sich seit ihrem letzten Blick geändert haben, und gibt jedes als die Benachrichtigung wieder, die Nova gesendet hätte, mit dem Grund, den Nova nennt. Das kostet einen Aufruf pro geänderter Instanz, höchstens einige pro Erfassung, und bei einer ruhigen Cloud keinen. Sie bleibt still, sobald die eigenen Benachrichtigungen einer Cloud eintreffen, damit nichts doppelt gesagt wird.
 
-Nova hält diese nur pro Instanz, und ohne Datensatz, der sich geändert hat, ruft nichts einen auf. Ein fehlgeschlagenes Anhängen eines Volumes kann seine Instanz lassen, wie sie war, eine Probe kann es also nicht sehen. Benachrichtigungen können es.
+Nova hält diese nur pro Instanz, und ohne Datensatz, der sich geändert hat, ruft nichts einen auf. Ein fehlgeschlagenes Anhängen eines Volumes kann seine Instanz lassen, wie sie war, eine Sonde kann es also nicht sehen. Benachrichtigungen können es.
 
 Nova kann auch einen Build abschreiben, ohne dass an seiner Aktion etwas steht: Auf unseren Test-Clouds ließ ein auf seinem Compute-Host fehlgeschlagener Build die Aktion in Ordnung aussehen und den Grund im Fault der Instanz. Daher zählt die neueste Aktion einer Instanz in `ERROR` als fehlgeschlagen, mit diesem Fault als Grund.
 
@@ -1428,7 +1441,7 @@ Das wurde auf DevStack auf 2026.2 ausgeführt, von einem echten Start bis zu ein
 
 ## Die Cloud von außen prüfen
 
-Jeder Dienst kann gesund melden, während niemand eine Instanz starten kann, daher ist der wahrste Test, zu tun, was Benutzer tun, von dort, wo sie sind. Eine Probe tut das von außerhalb der Cloud, denn eine Prüfung innerhalb einer ausgefallenen Cloud sagt nichts. Führen Sie diese auf [einer eigenen Probe](/docs/probe/custom-probe) aus, irgendwo, wo sie die öffentlichen Endpunkte der Cloud so erreicht wie Ihre Benutzer. In OneUptime Cloud erhalten geteilte Proben nie OpenStack-Credentials.
+Jeder Dienst kann gesund melden, während niemand eine Instanz starten kann, daher ist der wahrste Test, zu tun, was Benutzer tun, von dort, wo sie sind. Eine Sonde tut das von außerhalb der Cloud, denn eine Prüfung innerhalb einer ausgefallenen Cloud sagt nichts. Führen Sie diese auf [einer eigenen Sonde](/docs/probe/custom-probe) aus, irgendwo, wo sie die öffentlichen Endpunkte der Cloud so erreicht wie Ihre Benutzer. In OneUptime Cloud erhalten geteilte Sonden nie OpenStack-Credentials.
 
 Beide stehen auf der Seite **Prüfungen** der Cloud. [Die Vorlagen des OpenStack-Monitors](/docs/monitor/openstack-monitor#prüfungen-von-außen) machen aus dem Gefundenen Incidents.
 
@@ -1436,7 +1449,7 @@ Beide stehen auf der Seite **Prüfungen** der Cloud. [Die Vorlagen des OpenStack
 
 Standardmäßig jede Minute und nur lesend. Keystone stellt ein Token aus, jeder Dienst im Katalog beantwortet einen authentifizierten Lesezugriff auf eine Zeile, und das Zertifikat jedes Endpunkts wird darauf gelesen, wann es abläuft. Was der Katalog nennt, wird gefragt, es gibt also keine Liste zu pflegen.
 
-Eine Cloud, die eine Probe bereits erfasst, braucht einen Klick: **API-Prüfungen einschalten** verwendet dieselbe Probe, Adresse und Credential. Eine Cloud, die der Agent erfasst, hat nichts davon auf einer Probe und fragt daher danach. Jede Credential, die sich anmelden kann, genügt, weil ein Dienst, der sie ablehnt, trotzdem geantwortet hat.
+Eine Cloud, die eine Sonde bereits erfasst, braucht einen Klick: **API-Prüfungen einschalten** verwendet dieselbe Sonde, Adresse und Credential. Eine Cloud, die der Agent erfasst, hat nichts davon auf einer Sonde und fragt daher danach. Jede Credential, die sich anmelden kann, genügt, weil ein Dienst, der sie ablehnt, trotzdem geantwortet hat.
 
 Es kostet pro Dienst und Region jede Minute eine Anmeldung und einen kleinen Lesezugriff, ohne Wiederholungen. Eine Credential, die Keystone ablehnt, wird später erneut gefragt statt jede Minute, weil Wiederholen das ist, was ein Konto sperrt.
 
@@ -1519,22 +1532,24 @@ Eine Application Credential ist hier besser als ein Passwort, weil sie nicht auf
 
 #### Einen langsamen Start nachverfolgen
 
-Speichern Sie Ihren [OSProfiler](#anfragen-durch-die-steuerungsebene-nachverfolgen)-Schlüssel auf der Seite **Prüfungen**, und die Schreibzugriffe jedes Schritts werden signiert, jeder Schritt mit eigenem Trace, sodass ein langsamer Start einen Trace hat, der den Start und sonst nichts enthält. Die Wartezeiten werden nicht signiert, weil eine signierte Anfrage in jedem Dienst, den sie durchquert, mehr Arbeit macht. Der Schlüssel ist verschlüsselt und nur schreibbar, wie die Credential: Er geht an diese Probe und in jede Signatur und kommt von nirgends zurück.
+Speichern Sie Ihren [OSProfiler](#anfragen-durch-die-steuerungsebene-nachverfolgen)-Schlüssel auf der Seite **Prüfungen**, und die Schreibzugriffe jedes Schritts werden signiert, jeder Schritt mit eigenem Trace, sodass ein langsamer Start einen Trace hat, der den Start und sonst nichts enthält. Die Wartezeiten werden nicht signiert, weil eine signierte Anfrage in jedem Dienst, den sie durchquert, mehr Arbeit macht. Der Schlüssel ist verschlüsselt und nur schreibbar, wie die Credential: Er geht an diese Sonde und in jede Signatur und kommt von nirgends zurück.
 
 #### Ausschalten
 
-Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Probe den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen. Das Löschen der Cloud in OneUptime vergisst sie sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
+Schalten Sie die Prüfung aus, und es beginnen keine Läufe mehr. Bis nichts, was nach ihr benannt ist, übrig ist, führt die Sonde den Janitor allein weiter aus, weshalb die Credential so lange behalten wird. Dann vergisst OneUptime die Credential und den Schlüssel, und Sie können das Projekt löschen. Das Löschen der Cloud in OneUptime vergisst sie sofort und räumt nichts auf, schalten Sie die Prüfung also zuerst aus und warten Sie, bis die Seite nicht mehr sagt, dass sie aufräumt. Ist die Credential zuerst weg, finden Sie, was übrig ist, am Namen:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
 
+Das Archivieren der Cloud schaltet nichts davon aus. Eine archivierte Cloud ist nur in den Listen ausgeblendet: Sie wird weiter erfasst, und ihre API-Prüfungen und die Lebenszyklusprüfung laufen weiter. Schalten Sie eine Prüfung aus, um sie anzuhalten.
+
 ## KI-Agent
 
-Die `docker-compose.yml` des Agents startet auch den **OpenStack-KI-Agent**, `oneuptime-openstack-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Incident oder Alarm auf dieser Cloud untersucht, führt es darüber schreibgeschützte `openstack`-Befehle aus — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — und führt an, was es ausgeführt hat. Im Agent gibt es keine `openstack`-Binärdatei und keine Shell: Jeder Befehl wird zu einem `GET` an den Dienst, der ihn beantwortet, mit der eigenen Credential des Agents. Der Agent registriert sich mit demselben `OPENSTACK_CLOUD_NAME`, den der Collector meldet, und bedient so diese Cloud.
+Die `docker-compose.yml` des Agents startet auch den **OpenStack-KI-Agent**, `oneuptime-openstack-ai-agent` (Image `oneuptime/resource-ai-agent:release`). Während OneUptime AI einen Incident oder eine Warnung auf dieser Cloud untersucht, führt es darüber schreibgeschützte `openstack`-Befehle aus — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — und führt an, was es ausgeführt hat. Im Agent gibt es keine `openstack`-Binärdatei und keine Shell: Jeder Befehl wird zu einem `GET` an den Dienst, der ihn beantwortet, mit der eigenen Credential des Agents. Der Agent registriert sich mit demselben `OPENSTACK_CLOUD_NAME`, den der Collector meldet, und bedient so diese Cloud.
 
-- **KI-Untersuchungen sind standardmäßig an.** Sobald sich der Agent verbindet, untersucht OneUptime AI Incidents und Alarme auf dieser Cloud damit, und die **Übersicht** der Cloud zeigt den Status des Agents. Um das zu beenden, setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft. **KI → KI-Agent** enthält den Status des Agents, **Verbindung testen**, **Agent zurücksetzen** und die Installationsanleitung, **KI → Einblicke** was er getan hat und **KI → Protokolle** die Befehle, die er ausgeführt hat.
+- **KI-Untersuchungen sind standardmäßig an.** Sobald sich der Agent verbindet, untersucht OneUptime AI Incidents und Warnungen auf dieser Cloud damit, und die **Übersicht** der Cloud zeigt den Status des Agents. Um das zu beenden, setzen Sie `ONEUPTIME_AI_INVESTIGATION=false` dort, wo der Agent läuft. **KI → KI-Agent** enthält den Status des Agents, **Verbindung testen**, **Agent zurücksetzen** und die Installationsanleitung, **KI → Einblicke** was er getan hat und **KI → Protokolle** die Befehle, die er ausgeführt hat.
 - **Er liest, bis Sie etwas anderes sagen.** Fixes sind aus, bis Sie sich zweimal dafür entscheiden, und verwenden eine eigene Credential: siehe [Fixes](#fixes). Keystones Benutzer, Credentials und Rollenzuweisungen, Konsolen, was ein Gast ausgegeben hat, und Barbicans Secrets sind für ihn tabu, zum Lesen wie zum Ändern.
 - **Die Credential ist die harte Grenze.** Er verwendet die Credential in `clouds.yaml`, die der Exporter liest, und sieht daher, was die Ebene, die Sie in [Sichtbarkeit des Agents wählen](#sichtbarkeit-des-agents-wählen) gewählt haben, ihn sehen lässt. Haben Sie diese Credential mit Zugriffsregeln erstellt, erstellen Sie eine neue aus den aktuellen [Regeln](https://oneuptime.com/install/openstack-agent/access/application-credential-access-rules.json): Sie haben für den Agent ein paar `GET`-Pfade hinzugewonnen (die Aktionen einer Instanz, ein Netzwerk, Subnetz, Router, eine Floating-IP, ein Port oder Image), und die alten funktionieren für alles andere weiter. Um eine eigene Credential zu verwenden, setzen Sie `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID`, `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_SECRET` und `OPENSTACK_AUTH_URL`, und `OPENSTACK_AI_CLOUDS_FILE=/dev/null`, wenn neben dem Agent keine `clouds.yaml` liegt, wie bei Ihrem eigenen Exporter.
 - **Secrets bleiben draußen.** Die `user_data` einer Instanz, ihr Admin-Passwort, die `direct_url` eines Images und die `provider_auth` eines Volumes sowie die allgemeinen Secrets, die jeder KI-Agent maskiert, werden aus der Ausgabe entfernt, bevor sie das Modell oder ein Log erreicht.
@@ -1641,7 +1656,21 @@ Die Seite **KI-Agent** der Cloud bietet für jeden davon ein Runbook an, das Sie
 
 ### Fixes aus einem Workflow
 
-Ein Workflow kann von einem OpenStack-Alarm ausgehen und einen Fix vorschlagen: Der Schritt **Propose an OpenStack fix** nimmt den Alarm oder Incident und den Befehl. Er durchläuft dieselbe Policy, denselben Schreibbereich und dasselbe Lesen dessen, was eine Änderung berührt, wie ein Fix, den OneUptime AI vorschlägt, braucht kein KI-Modell, und eine Person genehmigt ihn am Alarm. Ein Workflow kann die Änderung nicht selbst vornehmen oder genehmigen, was er vorschlägt, was der Fix-Modus der Cloud auch ist. Die Vorlage **Propose taking a failing OpenStack compute service out of scheduling** ist ein Ort zum Beginnen.
+Ein Workflow kann von einem OpenStack-Warnung ausgehen und einen Fix vorschlagen: Der Schritt **OpenStack-Korrektur vorschlagen** nimmt die Warnung oder Incident und den Befehl. Er durchläuft dieselbe Policy, denselben Schreibbereich und dasselbe Lesen dessen, was eine Änderung berührt, wie ein Fix, den OneUptime AI vorschlägt, braucht kein KI-Modell, und eine Person genehmigt ihn an der Warnung. Ein Workflow kann die Änderung nicht selbst vornehmen oder genehmigen, was er vorschlägt, was der Fix-Modus der Cloud auch ist. Die Vorlage **Propose taking a failing OpenStack compute service out of scheduling** ist ein Ort zum Beginnen.
+
+## Mehrere Clouds überwachen
+
+Ein Agent liest eine Cloud. Um mehrere von derselben Maschine aus zu überwachen, installieren Sie jeden in einen eigenen Ordner, mit eigener `.env` und eigenen Containernamen, denn zwei Container können sich keinen Namen teilen:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+Das Skript benennt die Container des Agents nach dem Ordner: `oneuptime-openstack-agent-cloud2`, `oneuptime-openstack-exporter-cloud2`, `oneuptime-openstack-quota-exporter-cloud2`, `oneuptime-openstack-database-exporter-cloud2`, `oneuptime-openstack-worker-state-exporter-cloud2` und `oneuptime-openstack-ai-agent-cloud2`. Um sie selbst zu wählen, setzen Sie `OPENSTACK_AGENT_CONTAINER_NAME` und die übrigen aus der Tabelle oben, wenn Sie es ausführen. Es hinterlegt die Namen in der `.env` dieses Agents, sodass sie ein erneuter Aufruf des Skripts zum Aktualisieren des Agents beibehält, und ein Agent, dessen `container_name` Sie einmal in `docker-compose.yml` bearbeitet haben, behält diesen Namen. Geben Sie jedem Ordner einen eigenen Namen: Docker Compose benennt ein Projekt allein nach seinem Ordner, daher lehnt das Skript einen Ordner ab, der so heißt wie einer, in dem bereits anderswo ein Agent läuft. Setzen Sie bei Docker Compose stattdessen die Namen in der `.env` jedes Agents.
+
+Die Namen gelten mit Docker: Eine Installation ohne Docker führt keinen Container aus. Die Collectors der Logs und Traces lesen ihre eigenen Namen auf dieselbe Weise aus `.env`: `OPENSTACK_LOGS_CONTAINER_NAME` und `OPENSTACK_TRACES_CONTAINER_NAME`.
+
+Die systemd-Unit geht von `/opt/oneuptime-openstack-agent` aus: Speichern Sie sie für einen anderen Ordner unter einem anderen Namen, etwa `oneuptime-openstack-agent-cloud2.service`, und ändern Sie ihr `WorkingDirectory`. Übergeben Sie den Ordner mit `-d` an das Diagnoseskript.
 
 ## Als systemd-Dienst ausführen
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 Der Agent meldet die Version seiner Dateien als seine **Agent-Version**: die Collector-Version, die sie festlegen, wobei die letzte Zahl jedes Mal erhöht wird, wenn sich die Dateien auf diesem Collector ändern. Ist diese älter als die Version, die dieses OneUptime-Release festlegt, erscheint daneben ein Warnzeichen. Wählen Sie es aus, um diese Befehle zu sehen.
 
-Das Collector-Image ist in `docker-compose.yml` festgelegt und seine Konfiguration ist eine Datei daneben, ein bloßes Pull bringt den Agent also nicht voran. Führen Sie `install.sh` erneut aus, mit `sudo`, wenn Sie ohne Docker installiert haben: Es verwendet jeden Wert in Ihrer bestehenden `.env` und die Credential in `clouds.yaml` weiter (nichts wird erneut gefragt), prüft die Credential bei Keystone, erneuert die Dateien des Agents (eine von Ihnen bearbeitete Datei wird als `<file>.bak.<timestamp>` behalten), zieht die Images und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest.
+Das Collector-Image ist in `docker-compose.yml` festgelegt und seine Konfiguration ist eine Datei daneben, ein bloßes Pull bringt den Agent also nicht voran. Führen Sie `install.sh` erneut aus, mit `sudo`, wenn Sie ohne Docker installiert haben: Es verwendet jeden Wert in Ihrer bestehenden `.env` und die Credential in `clouds.yaml` weiter (nichts wird erneut gefragt), prüft die Credential bei Keystone, erneuert die Dateien des Agents (eine von Ihnen bearbeitete Datei wird als `<file>.bak.<timestamp>` behalten), zieht die Images und erstellt den Agent neu, damit der Collector seine neue Konfiguration liest. Ein Agent, der außerhalb von `/opt/oneuptime-openstack-agent` installiert ist, braucht seinen Ordner, `INSTALL_DIR=<folder> bash install.sh`, und behält seine Containernamen.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ Die Images sind in `docker-compose.yml` festgelegt, Sie spiegeln also genau das,
 
 | Image | Woher es kommt | Wofür |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | Der Collector. Immer, und die Profile [Logs](#dienstprotokolle) und [Traces](#anfragen-durch-die-steuerungsebene-nachverfolgen) führen denselben aus |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | Der mitgelieferte Exporter und der, der Projekt-Quotas liest. Nicht nötig, wenn Sie [Ihren eigenen Exporter betreiben](#den-agent-installieren-und-starten) |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | Der [KI-Agent](#ki-agent). Nicht nötig, wenn Sie seinen Dienst aus `docker-compose.yml` herausnehmen. Der Tag `release` wandert mit jedem OneUptime-Release, kopieren Sie ihn also beim Upgrade erneut |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Nur der [Datenbankpfad](/docs/telemetry/openstack-very-large-clouds#der-datenbankpfad) |
@@ -1720,7 +1749,7 @@ Die Images sind in `docker-compose.yml` festgelegt, Sie spiegeln also genau das,
 Die beiden, die einen Digest nennen, werden per Digest kopiert, ein Mirror, der den Digest behält, enthält also dieselben Bytes. Auf einer Maschine, die das Internet und Ihre Registry erreicht, behält `crane copy` ihn (`skopeo copy --all --preserve-digests` ebenfalls). Oder speichern Sie sie mit `docker save` in einer Datei, tragen Sie sie hinüber und laden Sie sie auf der Maschine des Agents mit `docker load`.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```
@@ -1741,7 +1770,7 @@ curl -fsSL https://oneuptime.com/install/openstack-agent/troubleshoot.sh -o trou
 sudo bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-openstack-agent
 ```
 
-Es liest jeden Pfad, den der Agent braucht, mit der echten Credential, jeweils eine kleine Seite, und meldet jeden als **reads everything**, **may be own project only**, **refused** oder **not deployed**, mit den Seiten und Alarmen, die ohne ihn auskommen müssen, und was zu tun ist. Dann sagt es, auf welche Ebene sich die Antworten summieren, warnt, wenn das eigene Projekt der Credential etwas enthält, und endet mit einem Urteil, das die wahrscheinlichste Ursache nennt.
+Es liest jeden Pfad, den der Agent braucht, mit der echten Credential, jeweils eine kleine Seite, und meldet jeden als **reads everything**, **may be own project only**, **refused** oder **not deployed**, mit den Seiten und Warnungen, die ohne ihn auskommen müssen, und was zu tun ist. Dann sagt es, auf welche Ebene sich die Antworten summieren, warnt, wenn das eigene Projekt der Credential etwas enthält, und endet mit einem Urteil, das die wahrscheinlichste Ursache nennt.
 :::
 
 :::details Keine Cloud erscheint in OneUptime
@@ -1779,7 +1808,7 @@ Neutron und Cinder beantworten alles außer einem Admin mit einem `200` und nur 
 :::
 
 :::details Keine Instanzen auf Ebene 3
-Der Exporter fragt Nova nach den Servern aller Projekte, Nova lehnt einen einfachen Reader ab, und dieser Lesezugriff schlägt als Ganzes fehl. Verwenden Sie Ebene 1 oder 2 oder eine [Probe](/docs/telemetry/openstack-agentless), die die Instanzen eines Projekts auflisten kann.
+Der Exporter fragt Nova nach den Servern aller Projekte, Nova lehnt einen einfachen Reader ab, und dieser Lesezugriff schlägt als Ganzes fehl. Verwenden Sie Ebene 1 oder 2 oder eine [Sonde](/docs/telemetry/openstack-agentless), die die Instanzen eines Projekts auflisten kann.
 :::
 
 :::details Die Daten eines Dienstes fehlen
@@ -1799,13 +1828,13 @@ OneUptime liest die eigenen Formate von oslo.log. Eine Cloud, die `logging_conte
 :::
 
 :::details Der Feed bleibt leer
-Jeder Dienst braucht `driver = log` und einen Neustart, und Nova zusätzlich `notification_format = versioned`: siehe [Benachrichtigungen einschalten](#benachrichtigungen-einschalten). Um einen Dienst zu prüfen, suchen Sie in seinem Log mit grep nach `oslo.messaging.notification`. Ist dort nichts, sehen Sie sich `default_log_levels` an: Ein Level über `INFO` für `oslo.messaging` unterdrückt die meisten. Eine Cloud, deren Konfiguration nicht Ihnen gehört, kann eine [Probe](#ohne-benachrichtigungen) verwenden.
+Jeder Dienst braucht `driver = log` und einen Neustart, und Nova zusätzlich `notification_format = versioned`: siehe [Benachrichtigungen einschalten](#benachrichtigungen-einschalten). Um einen Dienst zu prüfen, suchen Sie in seinem Log mit grep nach `oslo.messaging.notification`. Ist dort nichts, sehen Sie sich `default_log_levels` an: Ein Level über `INFO` für `oslo.messaging` unterdrückt die meisten. Eine Cloud, deren Konfiguration nicht Ihnen gehört, kann eine [Sonde](#ohne-benachrichtigungen) verwenden.
 :::
 
 ## Nächste Schritte
 
 :::cards
 - [OpenStack-Monitor](/docs/monitor/openstack-monitor): Alarmieren Sie bei Diensten, Hypervisoren, Instanzen, Netzwerken und Speicherpools.
-- [OpenStack ohne Agent](/docs/telemetry/openstack-agentless): Erfassen Sie eine Cloud von einer Probe, ohne etwas zu installieren.
+- [OpenStack ohne Agent](/docs/telemetry/openstack-agentless): Erfassen Sie eine Cloud von einer Sonde, ohne etwas zu installieren.
 - [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector): Die Sicht auf Betriebssystemebene für jeden Controller und Hypervisor.
 :::

@@ -5,6 +5,7 @@ import FilterOperator from "./Types/FilterOperator";
 import OperatorSelector from "./OperatorSelector";
 import EqualTo from "../../../Types/BaseDatabase/EqualTo";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
+import NotEqualOrNull from "../../../Types/BaseDatabase/NotEqualOrNull";
 import GreaterThan from "../../../Types/BaseDatabase/GreaterThan";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
@@ -15,6 +16,7 @@ import NotNull from "../../../Types/BaseDatabase/NotNull";
 import GenericObject from "../../../Types/GenericObject";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import { RANGE_END, RANGE_START } from "./RangeEnds";
 import { getFilterPlaceholder } from "./FilterPlaceholder";
 import React, { ReactElement, useEffect, useState } from "react";
 
@@ -63,7 +65,8 @@ const detectState: DetectStateFunction = (rawValue: unknown): NumberState => {
       endValue: "",
     };
   }
-  if (rawValue instanceof NotEqual) {
+  // NotEqual is how a link or a saved view made before #10581 wrote it.
+  if (rawValue instanceof NotEqualOrNull || rawValue instanceof NotEqual) {
     return {
       operator: FilterOperator.NotEqualTo,
       value: rawValue.toString(),
@@ -127,7 +130,8 @@ const buildValue: BuildValueFunction = (state: NumberState): unknown => {
     case FilterOperator.EqualTo:
       return hasStart ? new EqualTo(startNum as any) : undefined;
     case FilterOperator.NotEqualTo:
-      return hasStart ? new NotEqual(startNum as any) : undefined;
+      // Anything but the number, a record with none included (#10581).
+      return hasStart ? new NotEqualOrNull(startNum as any) : undefined;
     case FilterOperator.GreaterThan:
       return hasStart ? new GreaterThan(startNum) : undefined;
     case FilterOperator.LessThan:
@@ -218,7 +222,7 @@ const NumberFilterControls: NumberFilterFunction = <T extends GenericObject>(
               }}
               placeholder={
                 isBetween
-                  ? translator.translateText("From")
+                  ? translator.translateText(RANGE_START)
                   : getFilterPlaceholder(translator, filter.title)
               }
               className="block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 pr-3 text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm"
@@ -233,7 +237,7 @@ const NumberFilterControls: NumberFilterFunction = <T extends GenericObject>(
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                   apply({ ...state, endValue: e.target.value });
                 }}
-                placeholder={translator.translateText("To")}
+                placeholder={translator.translateText(RANGE_END)}
                 className="block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 pr-3 text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm"
               />
             </div>

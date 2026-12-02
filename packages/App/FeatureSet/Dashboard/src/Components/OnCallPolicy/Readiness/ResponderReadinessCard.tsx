@@ -1,4 +1,6 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "../OnCallLabelClasses";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -9,8 +11,11 @@ import Button, {
 } from "Common/UI/Components/Button/Button";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import { DASHBOARD_URL } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
+import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
 import UserUtil from "Common/UI/Utils/User";
 import React, { FunctionComponent, ReactElement } from "react";
 import PageMap from "../../../Utils/PageMap";
@@ -44,6 +49,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 /*
  * "Can this policy actually page the people on it?", answered on the page an
@@ -262,12 +268,13 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
         {shown.map(
           (cell: ReadinessCoverageCellWire, index: number): ReactElement => {
             return (
-              <span
+              <Pill
                 key={`gap-${index}`}
-                className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200"
-              >
-                {getCoverageCellLabel(cell)}
-              </span>
+                text={getCoverageCellLabel(cell)}
+                isUserContent={true}
+                tone={PillTone.Warning}
+                isDotHidden={true}
+              />
             );
           },
         )}
@@ -303,10 +310,35 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
                 key={`method-${index}`}
                 className="inline-flex items-center gap-1 rounded-md bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
               >
-                {translator.translateTerm(method.methodType)}
-                <span className="font-normal text-gray-500">
-                  {method.maskedIdentifier}
-                </span>
+                {NotificationMethodUtil.getMethodName(
+                  translator,
+                  method.methodType,
+                )}
+                {/*
+                 * A number reads +1 ••• ••• 4821 in every language
+                 * (PhoneNumberText), any other identifier the way it is
+                 * written (IsolatedText): printed as it came, a Persian or
+                 * Arabic chip drew a WhatsApp number "4821 ••• ••• 1+".
+                 */}
+                {NotificationMethodUtil.isPhoneNumberMethod(
+                  method.methodType,
+                ) ? (
+                  <PhoneNumberText
+                    phoneNumber={method.maskedIdentifier}
+                    className="font-normal text-gray-500"
+                    dataTestId="readiness-method-identifier"
+                  />
+                ) : (
+                  <IsolatedText
+                    text={NotificationMethodUtil.getIdentifierText(
+                      translator,
+                      method.methodType,
+                      method.maskedIdentifier,
+                    )}
+                    className="font-normal text-gray-500"
+                    dataTestId="readiness-method-identifier"
+                  />
+                )}
               </span>
             );
           },
@@ -349,21 +381,12 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
               profilePictureId: user.userProfilePictureId,
             }}
           />
-          <span
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
-              isNotReachable
-                ? "bg-red-50 text-red-700 ring-red-200"
-                : "bg-amber-50 text-amber-700 ring-amber-200"
-            }`}
-          >
-            <Icon
-              icon={isNotReachable ? IconProp.BellSlash : IconProp.Alert}
-              className={`h-3 w-3 ${
-                isNotReachable ? "text-red-500" : "text-amber-500"
-              }`}
-            />
-            {getStatusShortLabel(user)}
-          </span>
+          <Pill
+            text={getStatusShortLabel(user)}
+            isUserContent={true}
+            tone={isNotReachable ? PillTone.Danger : PillTone.Warning}
+            icon={isNotReachable ? IconProp.BellSlash : IconProp.Alert}
+          />
         </div>
 
         <p className="mt-2.5 text-sm leading-relaxed text-gray-700">
@@ -398,11 +421,11 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
         {user.reachedVia.length > 0 ? (
           <p className="mt-2 text-xs text-gray-500">
             {translator.translateTemplate("On this policy via {{sources}}.", {
-              sources: user.reachedVia
-                .map((source: ResponderSourceValue): string => {
+              sources: joinList(
+                user.reachedVia.map((source: ResponderSourceValue): string => {
                   return getResponderSourceLabel(source);
-                })
-                .join(", "),
+                }),
+              ),
             })}
           </p>
         ) : (

@@ -79,6 +79,7 @@ Hvert tilkald er en `POST`-anmodning med en JSON-body:
   "onCallPolicy": { "id": "1d4e…", "name": "Primary" },
   "escalationRule": { "id": "7b2f…", "name": "Level 1" },
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": {
     "acknowledge": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…",
     "escalate": "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/escalate?token=…",
@@ -98,6 +99,7 @@ Hvert tilkald er en `POST`-anmodning med en JSON-body:
 | `recordType`, `record` | Hvad tilkaldet handler om: en `incident`, `alert`, `incidentEpisode` eller `alertEpisode` |
 | `onCallPolicy`, `escalationRule` | Den politik og det niveau, der tilkaldte personen |
 | `isPageAgain` | `true`, når posten blev bekræftet for et stykke tid siden og stadig ikke er løst |
+| `isObserverPage` | `true`, når personen tilkaldes som observatør: holdes orienteret, mens andre håndterer den. At kvittere for tilkaldelsen siger kun, at de har set den |
 | `actions` | De links, din tjeneste kalder for at [reagere på tilkaldet](#reager-på-et-tilkald) |
 
 Et tilkald til flere personer er én anmodning pr. person, hver med den persons egne links, så OneUptime ved, hvem der svarede. Titlen, beskeden og beskrivelsen er tilsammen begrænset til 16.384 tegn; en længere beskrivelse bliver afkortet og slutter med "… (truncated — see OneUptime for the full text)".
@@ -170,6 +172,7 @@ En notifikation går til hver kanal, der er slået til, som én anmodning pr. ka
   "onCallPolicy": null,
   "escalationRule": null,
   "isPageAgain": false,
+  "isObserverPage": false,
   "actions": null,
   "notificationType": "Send incident state changed notification when I am the owner of the incident",
   "url": "https://oneuptime.example.com/dashboard/8d1f…/incidents/9a3c…"
@@ -180,7 +183,7 @@ En notifikation går til hver kanal, der er slået til, som én anmodning pr. ka
 
 ## Levering og nye forsøg
 
-En anmodning tæller som leveret, når din tjeneste svarer med en 2xx-status inden for 10 sekunder. En anmodning, den ikke svarede på eller svarede med 408, 429 eller en 5xx-status, sendes igen efter 1 sekund og efter yderligere 4 sekunder: tre forsøg i alt. Ved enhver anden 4xx-status sendes den ikke igen.
+En anmodning tæller som leveret, når din tjeneste svarer med en 2xx-status inden for 10 sekunder. En anmodning, den ikke svarede på eller svarede med 408, 429 eller en 5xx-status, sendes igen efter 1 sekund og efter yderligere 4 sekunder: tre forsøg i alt. Ved enhver anden 4xx-status sendes den ikke igen. Hvordan hver besked gik, tælles i [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics) efter kanalens ID og navn.
 
 Resultatet af hvert forsøg står i personens vagtlog med kanalens navn og den status, din tjeneste svarede med, aldrig URL'en. Et tilkald, der ikke bliver leveret, stopper ikke vagtpolitikken: Hvis ingen bekræfter, eskalerer den som sædvanlig. Behold en e-mail- eller SMS-regel længere nede i dine regler, hvis din tjeneste er den eneste måde at nå folk på.
 

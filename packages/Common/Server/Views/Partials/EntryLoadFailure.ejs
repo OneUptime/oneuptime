@@ -58,10 +58,19 @@
   their own padding and border.
 -%>
 <style id="oneuptime-entry-load-failure-style" media="not all">
+<%#
+  The page's own margin, which ErrorScreenStyle leaves to the app's
+  Tailwind (its preflight takes it away). The card is also drawn where
+  Tailwind never arrived - the connection dropped as the page loaded - and
+  there the browser's 8 px around a root as tall as the window (the
+  Dashboard's and the Admin Dashboard's #root, min-height 100vh) scrolled
+  the page 16 px down.
+-%>
+body { margin: 0; }
 .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, #ffffff); --oueb-surface-muted: var(--ou-surface-secondary, #f9fafb); --oueb-border: var(--ou-border-default, #e5e7eb); --oueb-text: var(--ou-text-primary, #111827); --oueb-text-secondary: var(--ou-text-secondary, #4b5563); --oueb-text-muted: var(--ou-text-muted, #6b7280); --oueb-accent: #4f46e5; --oueb-accent-hover: #4338ca; --oueb-accent-ring: rgb(79 70 229 / 45%); --oueb-danger-surface: #fef2f2; --oueb-danger-border: #fee2e2; --oueb-danger-icon: #dc2626; --oueb-shadow: var(--ou-card-shadow, 0 1px 3px rgb(15 23 42 / 8%)); color: var(--oueb-text); font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
 .oneuptime-error-boundary { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 60vh; padding: 3rem 1.5rem; background-color: transparent; }
 html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, #172033); --oueb-surface-muted: var(--ou-surface-secondary, #1e293b); --oueb-border: var(--ou-border-default, #475569); --oueb-text: var(--ou-text-primary, #f8fafc); --oueb-text-secondary: var(--ou-text-secondary, #e2e8f0); --oueb-text-muted: var(--ou-text-muted, #cbd5e1); --oueb-shadow: var(--ou-card-shadow, 0 10px 28px rgb(0 0 0 / 42%), 0 0 0 1px rgb(148 163 184 / 10%)); --oueb-accent: #6366f1; --oueb-accent-hover: #818cf8; --oueb-accent-ring: rgb(129 140 248 / 55%); --oueb-danger-surface: rgb(153 27 27 / 22%); --oueb-danger-border: rgb(248 113 113 / 24%); --oueb-danger-icon: #fca5a5; }
-.oneuptime-error-boundary *, .oneuptime-error-boundary *::before, .oneuptime-error-boundary *::after { box-sizing: border-box; }
+.oneuptime-error-boundary, .oneuptime-error-boundary *, .oneuptime-error-boundary *::before, .oneuptime-error-boundary *::after { box-sizing: border-box; }
 .oueb-card { width: 100%; max-width: 34rem; padding: 2rem; border: 1px solid var(--oueb-border); border-radius: 1rem; background-color: var(--oueb-surface); box-shadow: var(--oueb-shadow); animation: oueb-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) both; }
 @keyframes oueb-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .oueb-badge { display: flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem; border: 1px solid var(--oueb-danger-border); border-radius: 0.75rem; background-color: var(--oueb-danger-surface); color: var(--oueb-danger-icon); }
@@ -99,7 +108,7 @@ html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, 
     "pt": ["Você está offline", "Esta página precisa de conexão com a internet para carregar. Ela vai carregar assim que você estiver online de novo.", "Não foi possível acessar o servidor", "Ele pode estar reiniciando após uma atualização. Esta página vai carregar assim que o servidor voltar.", "Não foi possível carregar esta página", "Não foi possível baixar do servidor um arquivo necessário. Tente recarregar em instantes.", "Tentar novamente", "Tentar agora", "Recarregar página"],
     "nl": ["U bent offline", "Deze pagina heeft een internetverbinding nodig om te laden. Ze laadt zodra u weer online bent.", "De server is niet bereikbaar", "Misschien start hij opnieuw op na een update. Deze pagina wordt geladen zodra de server weer bereikbaar is.", "Deze pagina kon niet worden geladen", "Een benodigd bestand kon niet van de server worden gedownload. Laad de pagina over een moment opnieuw.", "Opnieuw proberen", "Nu proberen", "Pagina opnieuw laden"],
     "da": ["Du er offline", "Denne side skal bruge en internetforbindelse for at indlæse. Den indlæses, så snart du er online igen.", "Serveren kan ikke nås", "Den genstarter måske efter en opdatering. Denne side indlæses, så snart serveren er tilbage.", "Denne side kunne ikke indlæses", "En fil, siden skal bruge, kunne ikke hentes fra serveren. Prøv at genindlæse om et øjeblik.", "Prøv igen", "Prøv nu", "Genindlæs siden"],
-    "no": ["Du er frakoblet", "Denne siden trenger en internettforbindelse for å lastes inn. Den lastes inn så snart du er på nett igjen.", "Får ikke kontakt med serveren", "Den starter kanskje på nytt etter en oppdatering. Denne siden lastes inn så snart serveren er tilbake.", "Denne siden kunne ikke lastes inn", "En fil siden trenger, kunne ikke lastes ned fra serveren. Prøv å laste inn på nytt om et øyeblikk.", "Prøv igjen", "Prøv nå", "Last inn siden på nytt"],
+    "no": ["Du er offline","Denne siden trenger en internettforbindelse for å lastes inn. Den lastes inn så snart du er på nett igjen.", "Får ikke kontakt med serveren", "Den starter kanskje på nytt etter en oppdatering. Denne siden lastes inn så snart serveren er tilbake.", "Denne siden kunne ikke lastes inn", "En fil siden trenger, kunne ikke lastes ned fra serveren. Prøv å laste inn på nytt om et øyeblikk.", "Prøv igjen", "Prøv nå", "Last inn siden på nytt"],
     "sv": ["Du är offline", "Den här sidan behöver en internetanslutning för att laddas. Den laddas så snart du är online igen.", "Servern går inte att nå", "Den kanske startar om efter en uppdatering. Den här sidan laddas så snart servern är tillbaka.", "Den här sidan kunde inte laddas", "En fil som sidan behöver kunde inte hämtas från servern. Försök att ladda om om en stund.", "Försök igen", "Försök nu", "Ladda om sidan"],
     "ru": ["Вы не в сети", "Для загрузки этой страницы нужно подключение к интернету. Она загрузится, как только вы снова будете в сети.", "Нет связи с сервером", "Возможно, он перезапускается после обновления. Страница загрузится, как только сервер снова станет доступен.", "Не удалось загрузить эту страницу", "Не удалось загрузить с сервера нужный файл. Попробуйте перезагрузить страницу через минуту.", "Повторить попытку", "Попробовать сейчас", "Перезагрузить страницу"],
     "ja": ["オフラインです", "このページの読み込みにはインターネット接続が必要です。オンラインに戻るとすぐに読み込まれます。", "サーバーに接続できません", "アップデート後に再起動している可能性があります。サーバーが復旧するとすぐにこのページが読み込まれます。", "このページを読み込めませんでした", "必要なファイルをサーバーからダウンロードできませんでした。しばらくしてから再読み込みしてください。", "再試行", "今すぐ再試行", "ページを再読み込み"],
@@ -107,7 +116,8 @@ html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, 
     "zh-CN": ["你已离线", "此页面需要网络连接才能加载。恢复联网后会立即加载。", "无法连接到服务器", "服务器可能在更新后正在重启。服务器恢复后，此页面会立即加载。", "无法加载此页面", "无法从服务器下载所需的文件。请稍后重新加载。", "重试", "立即重试", "重新加载页面"],
     "zh-TW": ["你已離線", "此頁面需要網路連線才能載入。恢復連線後會立即載入。", "無法連線到伺服器", "伺服器可能在更新後正在重新啟動。伺服器恢復後，此頁面會立即載入。", "無法載入此頁面", "無法從伺服器下載所需的檔案。請稍後重新載入。", "再試一次", "立即重試", "重新載入頁面"],
     "hi": ["आप ऑफ़लाइन हैं", "इस पेज को लोड होने के लिए इंटरनेट कनेक्शन चाहिए। आपके फिर से ऑनलाइन होते ही यह लोड हो जाएगा।", "सर्वर तक नहीं पहुँचा जा सका", "हो सकता है कि यह किसी अपडेट के बाद फिर से शुरू हो रहा हो। सर्वर के वापस आते ही यह पेज लोड हो जाएगा।", "यह पेज लोड नहीं हो सका", "ज़रूरी फ़ाइल सर्वर से डाउनलोड नहीं हो सकी। थोड़ी देर में पेज फिर से लोड करके देखें।", "फिर से प्रयास करें", "अभी कोशिश करें", "पेज पुनः लोड करें"],
-    "fa": ["شما آفلاین هستید", "این صفحه برای بارگذاری به اتصال اینترنت نیاز دارد. به‌محض اینکه دوباره آنلاین شوید، بارگذاری می‌شود.", "دسترسی به سرور ممکن نیست", "ممکن است پس از یک به‌روزرسانی در حال راه‌اندازی دوباره باشد. به‌محض برگشتن سرور، این صفحه بارگذاری می‌شود.", "بارگذاری این صفحه ممکن نشد", "فایل لازم از سرور دانلود نشد. چند لحظه دیگر صفحه را دوباره بارگذاری کنید.", "تلاش دوباره", "اکنون امتحان کنید", "بارگذاری دوباره صفحه"]
+    "fa": ["شما آفلاین هستید", "این صفحه برای بارگذاری به اتصال اینترنت نیاز دارد. به‌محض اینکه دوباره آنلاین شوید، بارگذاری می‌شود.", "دسترسی به سرور ممکن نیست", "ممکن است پس از یک به‌روزرسانی در حال راه‌اندازی دوباره باشد. به‌محض برگشتن سرور، این صفحه بارگذاری می‌شود.", "بارگذاری این صفحه ممکن نشد", "فایل لازم از سرور دانلود نشد. چند لحظه دیگر صفحه را دوباره بارگذاری کنید.", "تلاش دوباره", "اکنون امتحان کنید", "بارگذاری دوباره صفحه"],
+    "ar": ["أنت غير متصل بالإنترنت", "تحتاج هذه الصفحة إلى اتصال بالإنترنت لتُحمَّل. ستُحمَّل فور عودتك إلى الاتصال.", "تعذّر الوصول إلى الخادم", "ربما يُعاد تشغيله بعد تحديث. ستُحمَّل هذه الصفحة فور عودة الخادم.", "تعذّر تحميل هذه الصفحة", "تعذّر تنزيل ملف تحتاجه من الخادم. حاول إعادة التحميل بعد لحظات.", "حاول مرة أخرى", "حاول الآن", "إعادة تحميل الصفحة"]
   };
   var STEPS = {
     offline: { title: 0, message: 1, action: 6, icon: "offline", tone: "neutral" },
@@ -121,7 +131,7 @@ html.dark .oneuptime-error-boundary { --oueb-surface: var(--ou-surface-primary, 
     reload: "M16.023 9.348h4.992V4.356m0 4.992-3.181-3.183a8.25 8.25 0 0 0-13.803 3.7M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7"
   };
 <%# Languages written from right to left (Common/Types/ReadingDirection). -%>
-  var RIGHT_TO_LEFT = { fa: true };
+  var RIGHT_TO_LEFT = { fa: true, ar: true };
 <%# The frontend's entry bundle, whose failure this is about. -%>
   var ENTRY_PATH_END = "/dist/Index.js";
 <%#

@@ -1,4 +1,4 @@
-# Seguimiento de excepciones
+# Excepciones
 
 El seguimiento de excepciones recoge los errores que lanza su código y agrupa cada ocurrencia del mismo error en una sola excepción, con su stack trace, su tendencia y las solicitudes en las que ocurrió. Revíselas como una lista de tareas: corrija, resuelva o archive el ruido, y deje que la IA abra un pull request para las que sabe corregir.
 
@@ -29,7 +29,7 @@ flowchart TB
     seen -->|"Sí"| count["Contada otra vez;<br/>reabierta si resuelta"]
 ```
 
-- **Una excepción por servicio y error.** La huella se calcula a partir del servicio, el tipo de excepción, el mensaje y el stack trace. Antes se quitan los valores que cambian de una llamada a otra: UUID y otros identificadores, marcas de tiempo, direcciones IP y de correo, y números de siete o más dígitos. Así, `Order id=1042 not found` y `Order id=2077 not found` son una sola excepción. Una excepción nueva se agrupa en cambio por su tipo y por las funciones y archivos de su propio código en su stack trace: se dejan fuera los números de línea, los frames de bibliotecas y el mensaje, así que las variantes lanzadas desde el mismo código son una sola excepción. Sin stack trace, la agrupa su mensaje, como arriba. Las excepciones registradas antes de esta agrupación conservan la suya.
+- **Una excepción por servicio y error.** La huella se calcula a partir del servicio, el tipo de excepción, el mensaje y el stack trace. Antes se quitan los valores que cambian de una llamada a otra: UUID y otros identificadores, marcas de tiempo, direcciones IP y de correo, y números de siete o más dígitos. Así, `Order id=1042 not found` y `Order id=2077 not found` son una sola excepción. Una excepción nueva se agrupa en cambio por su tipo y por las funciones y archivos de su propio código en su stack trace: se dejan fuera los números de línea, los frames de bibliotecas y el mensaje, así que las variantes lanzadas desde el mismo código son una sola excepción. Sin stack trace, la agrupa su mensaje, como arriba, quitando también los números de tarjeta escritos en grupos, los números de la Seguridad Social estadounidense y los números de teléfono, incluidos los internacionales, así que `Invalid SSN 123-45-6789 on file` e `Invalid SSN 987-65-4321 on file` son una sola excepción, igual que `call +44 20 7946 0958 failed` y `call +49 30 123456 failed`. Las excepciones registradas antes de esta agrupación conservan la suya.
 - **Una ocurrencia nueva reabre una excepción resuelta.** Si vuelve a ocurrir después de resolverla, la corrección no funcionó, y la excepción se marca como **Regresión**. Una ocurrencia anterior a la resolución que llega tarde a OneUptime no la reabre.
 - **Una excepción archivada sigue archivada.** Sus nuevas ocurrencias se siguen contando, pero dejan de notificar.
 
@@ -39,7 +39,7 @@ flowchart TB
 ## Antes de empezar
 
 - **Spans o registros que llegan.** Instrumente sus servicios con [OpenTelemetry](/docs/telemetry/open-telemetry). La pestaña **Guía de configuración** muestra el código para su lenguaje.
-- **Un rol que pueda leer telemetría.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member o Telemetry Viewer, o un rol personalizado con el permiso Read Telemetry Service Exception. Resolver y archivar requiere Project Owner o Project Admin, o el permiso Edit Telemetry Service Exception.
+- **Un rol que pueda leer telemetría.** Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor, Administrador de telemetría, Miembro de telemetría o Visor de telemetría, o un rol personalizado con el permiso Read Exceptions. Resolver y archivar requiere Propietario del proyecto o Administrador del proyecto, o el permiso Edit Exceptions.
 
 ## Revisar la lista
 
@@ -52,7 +52,7 @@ Vaya a **Productos → Observabilidad → Excepciones**. La insignia de la pesta
 
 Cambie entre **Sin resolver**, **Resuelto**, **Archivado** y **Todos**. El gráfico de encima de la lista muestra cuántas ocurrencias fueron **No controlado** y cuántas **Gestionado** a lo largo del tiempo. Una fila marcada como **Regresión** volvió después de resolverse, y una marcada como **Nuevo** se vio por primera vez en las últimas 24 horas.
 
-Cada fila muestra también a cuántos usuarios afectó la excepción en el intervalo elegido y un pequeño gráfico de sus ocurrencias en ese intervalo. Una ocurrencia nombra a su usuario con el atributo `user.id`, `enduser.id` o `enduser.pseudo.id`, en el evento de la excepción, en su span o registro de log, o en su recurso; las ocurrencias que no nombran a ningún usuario no se cuentan.
+Cada fila muestra también a cuántos usuarios afectó la excepción en el intervalo elegido y un pequeño gráfico de sus ocurrencias en ese intervalo. Una ocurrencia nombra a su usuario con el atributo `user.id`, `enduser.id` o `enduser.pseudo.id`, en el evento de la excepción, en su span o registro de log, o en su recurso; las ocurrencias que no nombran a ningún usuario no se cuentan. Un ID de usuario que ocultó una regla de depuración nunca se cuenta como usuario. Un ID convertido en hash cuenta igualmente una vez, como usuario oculto; las ocurrencias cuyo ID se ocultó o enmascaró cuentan como eventos con un usuario oculto, porque no se pueden distinguir.
 
 ### Elegir qué cuenta como problema
 
@@ -71,21 +71,26 @@ Haga clic en una fila para abrir la página de la excepción.
 
 ## La página de una excepción
 
+Cada página de una excepción se abre bajo la misma cabecera: su tipo y su mensaje, su estado, si se gestionó, su clase de error y su entorno, y sus datos clave: cuántas veces ocurrió, cuándo se vio por primera y por última vez, su servicio y a quién está asignada. En todas las páginas salvo **Ajustes**, que tiene botones propios, **Resolver** y **Archivar** están a su lado, y el menú ⋯ junto a ellos contiene **Resolver en la próxima versión** y **Crear monitor**.
+
 El menú lateral de la página agrupa lo que hace con una excepción:
 
 | Página | Qué muestra |
 | --- | --- |
-| **Vista general** | El mensaje, el servicio, cuántas veces ocurrió y cuándo se vio por primera y por última vez, su tendencia en el tiempo y su última ocurrencia: la versión, el entorno, el span, la traza y la sesión de usuario. Arriba, la explicación de OneUptime AI de lo que pasó, cuando la IA está activada. |
+| **Vista general** | **Dónde ocurrió**: la línea de su código desde la que se lanzó. Su tendencia en el tiempo y su última ocurrencia: la versión, el entorno, la huella, el span, la traza y la sesión de usuario. Arriba, la explicación de OneUptime AI de lo que pasó, cuando la IA está activada. |
 | **Stack trace** | Los frames de la pila. Para código de navegador, los archivos y líneas originales, una vez que suba los [Source maps](/docs/telemetry/source-maps) de la versión. |
 | **Ocurrencias** | Cada ocurrencia, con su hora, su mensaje y la traza en la que ocurrió. |
 | **Contexto** | Los atributos de la última ocurrencia, su grabación de sesión cuando la hay, y los pasos que llevaron a ella. |
 | **Registros** | Los registros escritos alrededor de la última ocurrencia. |
-| **Asistencia de IA** | Tareas de IA que corrigen la excepción o la prueban. |
+| **Corregir con IA** | Una tarea de IA que corrige la excepción con un pull request, y las demás, plegadas debajo. |
 | **Ajustes** | Resolver o archivar la excepción. Está en **Gestionar**, que empieza contraído. |
+| **Registros de auditoría** | Quién resolvió, archivó, asignó o fusionó la excepción, y cuándo. También está en **Gestionar**. |
+
+**Dónde ocurrió** muestra el primer frame de su propio código, el lugar más probable donde se lanzó el error: su archivo y su línea originales una vez que un source map los resolvió, el código que lo rodea cuando el source map lo incluía, y hasta tres frames de su código que lo llamaron. Sin ningún frame en su propio código, la tarjeta muestra el frame más interno del stack trace. **Ver el stack trace completo** abre todos los frames en la página **Stack trace**. Cuando la última ocurrencia no registró frames estructurados, la tarjeta muestra las primeras líneas del stack trace tal cual (las últimas líneas de un traceback de Python, donde está el error), y una excepción sin stack trace no tiene tarjeta.
 
 ## Resolver, reabrir y archivar
 
-Los botones de la parte superior de la página de la excepción, su página **Ajustes** y el menú ⋯ de su fila en la lista cambian su estado:
+Los botones de la parte superior de la página de la excepción y el menú ⋯ junto a ellos, su página **Ajustes** y el menú ⋯ de su fila en la lista cambian su estado:
 
 | Acción | Cuándo usarla | Qué pasa después |
 | --- | --- | --- |
@@ -95,13 +100,15 @@ Los botones de la parte superior de la página de la excepción, su página **Aj
 | **Archivar** | Es ruido que no piensa corregir. | Sale de la lista. Las ocurrencias nuevas se cuentan pero dejan de notificar. |
 | **Desarchivar** | Quiere volver a saber de ella. | Vuelve a la lista que le corresponde. |
 
-**Resolver en la próxima versión** está en el menú junto a **Resolver**, en el menú ⋯ de la fila, en **Acciones masivas** y en **Ajustes**, mientras las ocurrencias de la excepción indiquen su versión: el atributo de recurso `service.version`.
+**Resolver en la próxima versión** está en el menú ⋯ de la parte superior de la página de la excepción, en el menú ⋯ de la fila, en **Acciones masivas** y en **Ajustes**, mientras las ocurrencias de la excepción indiquen su versión: el atributo de recurso `service.version`.
 
 **Ajustes** muestra quién resolvió o archivó la excepción por última vez, y cuándo. Sus botones dicen **Marcar como resuelto** o **Marcar como no resuelto**, y **Archivar** o **Desarchivar**.
 
 Para cambiar varias a la vez, marque sus filas en la lista, o la casilla sobre las filas para todas las excepciones de la página, y use las mismas acciones en **Acciones masivas**. Cuando todas las excepciones de la página están marcadas, la barra sobre las filas ofrece seleccionar todas las excepciones que coinciden con la búsqueda y los filtros de la lista, en todas las páginas, hasta 10.000 a la vez; una acción pregunta entonces antes de cambiarlas. El resultado indica qué excepciones cambió, cuáles dejó como estaban y por qué.
 
-**Asignar** en la cabecera de la excepción se la da a una persona o a un equipo, y quitar la selección la desasigna. Cada fila muestra a quién pertenece, su menú ⋯ ofrece **Asignarme**, y **Asignar a…** en **Acciones masivas** asigna varias a la vez. La persona a la que se asigna, o cada miembro del equipo, recibe una notificación según indique la fila **Excepción asignada a mí** de sus [Ajustes de notificaciones](/docs/notifications/notification-settings); quien la asignó no la recibe.
+**Asignar**, bajo **Responsable** en la cabecera de la excepción, se la da a una persona o a un equipo; haga clic en su nombre para dársela a otra persona, y en la × de al lado para desasignarla. Cada fila muestra a quién pertenece, su menú ⋯ ofrece **Asignarme**, y **Asignar a…** en **Acciones masivas** asigna varias a la vez. La persona a la que se asigna, o cada miembro del equipo, recibe una notificación según indique la fila **Excepción asignada a mí** de sus [Ajustes de notificaciones](/docs/notifications/notification-settings); quien la asignó no la recibe.
+
+**Crear monitor**, en el menú ⋯ de la parte superior de la página de la excepción, abre un nuevo [monitor de excepciones](/docs/monitor/exceptions-monitor) para el tipo de esta excepción en su servicio, para avisarle cuando vuelva a ocurrir. Se ofrece a quienes pueden crear monitores.
 
 **Actividad**, al final de la **Vista general** de la excepción, dice quién la cambió y cuándo, lo más reciente primero: quién la resolvió, reabrió, archivó o asignó, fusionó otra excepción con ella o separó una, y cuándo volvió a ocurrir después de resolverse. Ahí está cada cambio, hecho en la página de la excepción, en la lista, en **Acciones masivas**, mediante la API o por OneUptime mismo, y un cambio hecho con una clave de API lleva el nombre de la clave.
 
@@ -131,23 +138,32 @@ En la parte superior de la **Vista general** de una excepción, **Explicar con O
 | **Dónde mirar** | Los frames de la stack trace que conviene abrir primero. |
 | **Próximos pasos** | Como mucho tres pasos para confirmarla o corregirla. |
 
-La explicación se guarda en la excepción, así que la siguiente persona que la abre la lee al momento, y **Explicar de nuevo** pide una nueva. **Abrir una pull request con la corrección** abre la página **Asistencia de IA** de la excepción, y **Hacer una pregunta de seguimiento** abre Ask AI sobre la excepción.
+La explicación se guarda en la excepción, así que la siguiente persona que la abre la lee al momento, y **Explicar de nuevo** pide una nueva. **Corregir con IA** abre la página **Corregir con IA** de la excepción, y **Hacer una pregunta de seguimiento** abre Ask AI sobre la excepción.
 
 Los ID, las direcciones de correo e IP y los tokens se quitan de todo lo que se envía, y de los atributos de un span solo se envían unos pocos, como su ruta y su código de estado. La explicación usa el proveedor de LLM y los créditos de IA del proyecto, y no se ofrece mientras **Habilitar IA** esté desactivado. Cualquiera que pueda leer la excepción puede pedir una.
 
 Debajo de las tarjetas, **Excepciones similares** enumera hasta cinco excepciones más que se parecen a esta: el **Mismo mensaje** una vez quitados los valores, la **Misma ubicación en el código** de su código, o un **Mensaje similar** con la mayoría de las mismas palabras. Una misma causa puede acabar en varias excepciones, así que **Comprobar con OneUptime AI** dice de cada una si es **Probablemente el mismo error**, **Un error relacionado** o **Un error distinto**, y por qué. La comprobación usa los créditos de IA del proyecto y no se ofrece mientras **Habilitar IA** está desactivado. Su respuesta se guarda hasta la siguiente ocurrencia.
 
-Fusione con esta excepción una que OneUptime AI llame **Probablemente el mismo error**, del mismo servicio, con **Fusionar** a su lado: sus ocurrencias, las anteriores y cada nueva, cuentan desde entonces en esta excepción y aparecen en su página, y sale de la lista. **Fusionadas con esta excepción**, debajo, enumera lo fusionado, y **Separar** al lado de cada una, o en la página de una excepción fusionada, le devuelve su propio lugar en la lista, con sus ocurrencias desde entonces. Fusionar y separar requieren permiso para editar excepciones.
+Fusione con esta excepción una que OneUptime AI llame **Probablemente el mismo error**, del mismo servicio, con **Fusionar** a su lado: sus ocurrencias, las anteriores y cada nueva, cuentan desde entonces en esta excepción y aparecen en su página, y sale de la lista. **Fusionadas con esta excepción**, debajo, enumera lo fusionado, y **Separar** al lado de cada una, o en la página de una excepción fusionada, le devuelve su propio lugar en la lista, con sus ocurrencias desde entonces. Fusionar y separar requieren permiso para editar excepciones. Quién fusionó una excepción, y quién la separó, aparece en su página **Registros de auditoría**; la excepción con la que se fusionó no recibe ninguna entrada, porque no cambió nada que alguien hubiera configurado en ella.
 
 ## Corregirla con IA
 
-La página **Asistencia de IA** ofrece tres tareas. Cada una se ejecuta como una tarea de IA que abre un pull request en su repositorio de código:
+La página **Corregir con IA** empieza con una sola tarea, que se inicia con **Corregir con IA**. Se ejecuta como una tarea de IA que abre un pull request en su repositorio de código, y lo que hace el pull request depende de la [clase de error](#clases-de-error) de la excepción:
+
+| Clase de error | Qué hace el pull request |
+| --- | --- |
+| `user-error` o `expected-denial` | Gestiona mejor el error, sin cambiar lo que hace el código: comprueba antes la entrada con un mensaje claro, mantiene los datos de usuario fuera del mensaje y marca el error como gestionado. |
+| Cualquier otra, o aún sin clasificar | Encuentra la causa raíz en su código y la corrige. |
+
+Tres pasos debajo explican cómo funciona: la tarea lee el stack trace y encuentra el código que lanzó la excepción, cambia ese código en su repositorio en una rama propia y abre un pull request para que usted lo revise. Nada cambia hasta que lo fusione. Una vez ejecutada, su botón dice **Volver a corregir**, o **Volver a intentar** cuando el intento falló o no encontró ninguna corrección.
+
+En la sección **Otras tareas de IA**, plegada debajo, **Iniciar** abre los demás pull requests:
 
 | Tarea | Qué hace el pull request |
 | --- | --- |
-| **Corregir esta excepción con IA** | Corrige la causa raíz. Iníciela con **Corregir con IA**. |
-| **Generar prueba de regresión** | Añade una prueba que falla hasta que se corrija el error. |
-| **Mejorar el manejo de errores** | Para errores esperados: valida antes la entrada, mantiene los datos de usuario fuera de los mensajes y marca el error como gestionado. |
+| **Corregir el código** | Corrige la causa raíz. Aparece cuando **Corregir con IA** gestiona un error esperado. |
+| **Gestionar mejor el error** | Gestiona mejor un error esperado, como arriba. Aparece cuando **Corregir con IA** corrige el código. |
+| **Escribir una prueba de regresión** | Añade una prueba que reproduce la excepción y falla hasta que se corrija el error. No corrige el error. |
 
 La IA necesita antes tres cosas: un proveedor de LLM, un repositorio conectado (en GitHub, GitLab, Forgejo o Gitea, o en cualquier servidor Git) y un agente de IA en línea que ejecute la tarea. La página comprueba cada una y enlaza a lo que falte. Las tareas se pausan mientras la excepción está resuelta o archivada. Consulte [Código](/docs/ai/ai-agent). Iniciar una tarea requiere permiso para editar el repositorio en el que trabaja: quien solo puede leer la excepción ve sus tareas, pero no puede iniciar ninguna.
 
@@ -161,7 +177,7 @@ Cada 15 minutos OneUptime revisa sus excepciones en busca de las nuevas, de las 
 | **Pico de excepciones** | Una excepción que ocurrió 10 o más veces en la última hora, a 5 o más veces su ritmo por hora de las 24 horas anteriores. | Corrige la excepción, o la gestiona mejor. |
 | **Stack trace faltante** | Las excepciones que un servicio registró en el último día no traen stack trace y, en conjunto, ocurrieron 20 o más veces. | Hace que el servicio registre un stack trace con cada excepción. |
 
-El pull request de una excepción nueva o en aumento es la propia tarea de IA de la excepción, la que inicia su página **Asistencia de IA**, y espera a que OneUptime AI analice el hallazgo. Si encuentra el código culpable (`code-fault`), el pull request lo corrige, como hace **Corregir esta excepción con IA**. Si encuentra un error esperado (`user-error` o `expected-denial`), el pull request gestiona mejor el error, como hace **Mejorar el manejo de errores**. Cualquier otro veredicto no abre ningún pull request por su cuenta. Con **Archivar las excepciones esperadas** activado, una denegación esperada se archiva en su lugar y no recibe ningún pull request.
+El pull request de una excepción nueva o en aumento es la propia tarea de IA de la excepción, la que inicia su página **Corregir con IA**, y espera a que OneUptime AI analice el hallazgo. Si encuentra el código culpable (`code-fault`), el pull request lo corrige, como hace **Corregir el código**. Si encuentra un error esperado (`user-error` o `expected-denial`), el pull request gestiona mejor el error, como hace **Gestionar mejor el error**. Cualquier otro veredicto no abre ningún pull request por su cuenta. Con **Archivar las excepciones esperadas** activado, una denegación esperada se archiva en su lugar y no recibe ningún pull request.
 
 OneUptime AI abre uno por su cuenta solo para una excepción lanzada en su propio código: una cuyo stack trace tiene un frame de su código, no solo frames de bibliotecas o del entorno de ejecución. Un pull request que alguien cerró sin fusionar pausa los automáticos para esa excepción. Cualquiera puede pedir igualmente cualquiera de ellos con **Corregir con IA** en el hallazgo.
 
@@ -185,9 +201,9 @@ En **Más campos** una regla elige los repositorios de código, los servidores M
 
 ### Ver lo que hizo
 
-- **Excepciones → IA → Análisis** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas, incluidos los frames de su código en su stack trace. **Ver grupo de excepciones** abre la excepción, y en los stack traces faltantes de un servicio, **Abrir en Excepciones** abre sus excepciones no resueltas del último día.
-- **Excepciones → IA → Registros** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada uno y lo que encontró cada investigación.
-- El pull request explica por qué se abrió, con un enlace a su hallazgo. El de una excepción nueva o en aumento también enlaza la excepción y aparece en su página **Asistencia de IA**. En Código, su tarea nombra la excepción que corrige, o el hallazgo del que vino.
+- **Excepciones → IA → Hallazgos** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas, incluidos los frames de su código en su stack trace. **Ver grupo de excepciones** abre la excepción, y en los stack traces faltantes de un servicio, **Abrir en Excepciones** abre sus excepciones no resueltas del último día.
+- **Excepciones → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada uno y lo que encontró cada investigación. Un pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra el pull request que abrió.
+- El pull request explica por qué se abrió, con un enlace a su hallazgo. El de una excepción nueva o en aumento también enlaza la excepción y aparece en su página **Corregir con IA**. En Código, su tarea nombra la excepción que corrige, o el hallazgo del que vino.
 
 ## Análisis de excepciones
 
@@ -202,7 +218,15 @@ Compruebe primero la vista: **Problemas** oculta los errores de usuario y las de
 :::
 
 :::details Un error aparece como varias excepciones
-La huella incluye el mensaje y el stack trace. Cuando difieren, por ejemplo cuando un mensaje incluye un número corto o un nombre que cambia en cada llamada, cada variante es su propia excepción. Las excepciones nuevas se agrupan en cambio por las funciones de su propio código, así que esto afecta sobre todo a excepciones registradas antes; fusione dos que sean el mismo error desde **Excepciones similares**.
+La huella incluye el mensaje y el stack trace. Cuando difieren, por ejemplo cuando un mensaje incluye un número corto o un nombre que cambia en cada llamada, cada variante es su propia excepción. Las excepciones nuevas se agrupan en cambio por las funciones de su propio código, o por un mensaje sin sus números de tarjeta, de la Seguridad Social y de teléfono, así que esto afecta sobre todo a excepciones registradas antes; fusione dos que sean el mismo error desde **Excepciones similares**. Una regla de depuración no divide una excepción: se agrupa por lo que decía antes de aplicarse las reglas. Una excepción encontrada en registros que una regla dividió en dos en una versión anterior de OneUptime sigue dividida. En cuanto llega una nueva ocurrencia, ambas aparecen marcadas como **Separada** en la lista de excepciones, y la página de cada una nombra a la otra: **Fusionar excepciones** allí las vuelve a unir en una sola, sin OneUptime AI. Se conserva la más antigua de las dos, y **Separar** lo deshace.
+
+Para listar solo esos pares, active **Separadas por una regla de depuración** junto a **Asignadas a mí**: cada par aparece entonces una sola vez, por la excepción que la regla separó, y el gráfico y los recuentos de la barra lateral solo cuentan esas excepciones. El botón aparece mientras el proyecto tenga un par por fusionar, con cuántos de ellos hay en la lista con su estado, su intervalo de tiempo y sus filtros, y las vistas guardadas y los enlaces lo conservan.
+
+Cuando OneUptime no puede leer a qué excepción pertenece una ocurrencia, lo vuelve a intentar y cuenta la ocurrencia en cuanto puede: nunca crea una segunda excepción para un error que ya tiene. Una excepción que una versión anterior de OneUptime creó dos veces de ese modo, la segunda alertando como una excepción nueva, se vuelve a fusionar con la primera en su siguiente ocurrencia, o tras una actualización si su error no vuelve a ocurrir: se conserva la más antigua, nada genera una alerta, y **Separar** lo deshace. Un par del que OneUptime no puede demostrar que sea un solo error, como uno cuyo texto cambió una regla de depuración, sigue siendo dos: fusiónelas desde **Excepciones similares**.
+:::
+
+:::details La huella de una excepción cambió
+Cuando una regla de depuración oculta parte de aquello con lo que se calculó la huella de una excepción, como un número de tarjeta en su mensaje, cualquiera que lea la excepción podría calcular el hash de suposiciones sobre el valor oculto y compararlas con la huella. Por eso, en su siguiente ocurrencia que la regla modifique, OneUptime pasa la excepción a una huella calculada con una clave de su proyecto. Sigue siendo la misma excepción, con su estado, su asignación, su historial y sus recuentos. Las ocurrencias registradas antes conservan la huella anterior hasta que termina su retención, y la página de la excepción las sigue mostrando; después, la huella anterior se elimina. Un valor que OneUptime quita antes de calcular la huella, como una dirección de correo electrónico, no cambia nada.
 :::
 
 :::details Una excepción resuelta vuelve una y otra vez

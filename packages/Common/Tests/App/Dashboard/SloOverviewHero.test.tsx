@@ -54,6 +54,7 @@ import TeamMember from "../../../Models/DatabaseModels/TeamMember";
 import User from "../../../Models/DatabaseModels/User";
 import Route from "../../../Types/API/Route";
 import { Green } from "../../../Types/BrandColors";
+import { PillTone } from "../../../UI/Components/Pill/PillTone";
 import Email from "../../../Types/Email";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
@@ -62,6 +63,7 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 
 /*
  * The SLO overview hero, RENDERED: the verdict, the facts every number below
@@ -179,6 +181,21 @@ const getFactValues: FactValuesFunction = (): Array<string> => {
     });
 };
 
+/*
+ * The pill the verdict is drawn in, whose data-tone says what it means: a
+ * test reads that tone, never the classes the Pill paints it with, which
+ * broke these tests when status badges became Pills (#9255).
+ */
+function statusPillOf(text: string): HTMLElement {
+  const pill: HTMLElement | null = screen
+    .getByText(text, { exact: true })
+    .closest("[data-testid=pill]");
+
+  expect(pill).not.toBeNull();
+
+  return pill as HTMLElement;
+}
+
 describe("SloOverviewHero", () => {
   test("a healthy SLO leads with its verdict and the facts behind the numbers", () => {
     renderHero({});
@@ -202,7 +219,7 @@ describe("SloOverviewHero", () => {
     // A reader whose permissions are not known yet is offered nothing to add.
     expect(getFactValues()).toEqual([
       "99.9%",
-      "Rolling 30 days",
+      "Rolling 30\u00A0days",
       "3 monitors",
       "No owners",
     ]);
@@ -212,27 +229,28 @@ describe("SloOverviewHero", () => {
     {
       status: SloStatus.Healthy,
       headline: "Within error budget",
-      tone: "text-emerald-800",
+      tone: PillTone.Success,
     },
     {
       status: SloStatus.AtRisk,
       headline: "Error budget running low",
-      tone: "text-amber-800",
+      tone: PillTone.Warning,
     },
     {
       status: SloStatus.BudgetExhausted,
       headline: "Error budget exhausted",
-      tone: "text-red-800",
+      tone: PillTone.Danger,
     },
     {
       status: SloStatus.Misconfigured,
       headline: "Cannot be evaluated",
-      tone: "text-gray-700",
+      tone: PillTone.Neutral,
     },
     {
       status: SloStatus.Paused,
       headline: "Measurement paused",
-      tone: "text-gray-700",
+      // Someone paused it: a choice, grey, never a fault.
+      tone: PillTone.Paused,
     },
   ])(
     "renders $status with a matching headline and soft status badge",
@@ -243,14 +261,14 @@ describe("SloOverviewHero", () => {
     }: {
       status: SloStatus;
       headline: string;
-      tone: string;
+      tone: PillTone;
     }) => {
       renderHero({ slo: buildSlo({ sloStatus: status }) });
 
       expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
         headline,
       );
-      expect(screen.getByText(status)).toHaveClass("bg-gradient-to-r", tone);
+      expect(statusPillOf(status)).toHaveAttribute("data-tone", tone);
       expect(screen.queryByRole("img")).toBeNull();
     },
   );
@@ -366,8 +384,10 @@ describe("SloOverviewHero", () => {
       expect(screen.getByTestId("slo-overview-headline")).toHaveTextContent(
         `${status} — not being measured`,
       );
-      expect(screen.getByText(status, { exact: true })).toHaveClass(
-        "text-gray-700",
+      // Switched off on purpose: grey with a hollow dot, never a fault.
+      expect(statusPillOf(status)).toHaveAttribute(
+        "data-tone",
+        PillTone.Paused,
       );
       expect(screen.queryByText("Healthy", { exact: true })).toBeNull();
       expect(screen.queryByText("Within error budget")).toBeNull();
@@ -386,6 +406,33 @@ describe("SloOverviewHero", () => {
       expect(
         screen.getByTestId("slo-overview-headline").nextElementSibling,
       ).toBeNull();
+    },
+  );
+
+  test.each([
+    ["Customers can pay for their basket.", "ltr"],
+    ["يستطيع العملاء دفع ثمن سلتهم.", "rtl"],
+  ])(
+    "a description is drawn the way it was written (%s reads %s)",
+    (description: string, direction: string) => {
+      renderHero({ slo: buildSlo({ description }) });
+
+      const paragraph: HTMLElement = screen.getByTestId(
+        "slo-overview-description",
+      );
+
+      /*
+       * Someone wrote it, in their language: in an isolate of its own, an
+       * English description on an Arabic page keeps its full stop at its
+       * end, and an Arabic one on an English page at its start.
+       */
+      expect(paragraph.tagName).toBe("P");
+      expect(paragraph.children).toHaveLength(1);
+      const isolate: Element = paragraph.children[0]!;
+      expect(isolate.tagName).toBe("BDI");
+      expect(isolate).toHaveAttribute("dir", direction);
+      expect(isolate.textContent).toBe(description);
+      expect(paragraph.textContent).toBe(description);
     },
   );
 
@@ -614,5 +661,246 @@ describe("SloOverviewHero", () => {
       "Within error budget",
     );
     expect(getFactValues()).toContain("99.9%");
+  });
+});
+
+/*
+ * A request SLO (Request Success, Request Latency) measures the requests
+ * its services serve, not monitors: the hero counts its services and links
+ * them to Settings, where they are chosen; a latency SLO's target says how
+ * fast is fast enough; and its window fill is how far back its requests
+ * are counted, not how old it is.
+ */
+describe("SloOverviewHero - a request SLO", () => {
+  const COUNTING_ENDS_AT: Date = new Date("2026-09-15T11:55:00.000Z");
+  const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
+
+  const buildRequestSlo: BuildSloFunction = (
+    overrides: SloOverrides,
+  ): ServiceLevelObjective => {
+    return buildSlo({
+      sliType: SliType.RequestLatency,
+      latencyThresholdInMilliseconds: 300,
+      // Counted for the whole 30-day window.
+      firstAccumulatedBucketStartAt: new Date(
+        COUNTING_ENDS_AT.getTime() - 30 * DAY_IN_MS,
+      ),
+      lastAccumulatedBucketEndAt: COUNTING_ENDS_AT,
+      // A request SLO has no budget in seconds.
+      errorBudgetTotalSeconds: undefined,
+      ...overrides,
+    });
+  };
+
+  const settingsHref: () => string = (): string => {
+    return RouteUtil.populateRouteParams(
+      RouteMap[PageMap.SLO_VIEW_SETTINGS] as Route,
+      { modelId: SLO_ID },
+    ).toString();
+  };
+
+  test("counts its services in place of monitors, and says how fast is fast enough", () => {
+    renderHero({ slo: buildRequestSlo({}), serviceCount: 2 });
+
+    const facts: HTMLElement = screen.getByLabelText("SLO at a glance");
+
+    expect(
+      within(facts)
+        .getAllByRole("term")
+        .map((term: HTMLElement) => {
+          return term.textContent;
+        }),
+    ).toEqual(["Target", "Compliance window", "Services", "Owners"]);
+    expect(getFactValues()).toEqual([
+      "99.9%",
+      "Within 300\u00A0ms",
+      "Rolling 30\u00A0days",
+      "2 services",
+      "No owners",
+    ]);
+    expect(screen.queryByTestId("slo-overview-chip-monitors")).toBeNull();
+    expect(
+      screen.getByTestId("slo-overview-chip-latency-threshold"),
+    ).toHaveTextContent("Within 300 ms");
+  });
+
+  test.each([
+    { count: 1, label: "1 service" },
+    { count: 3, label: "3 services" },
+  ])(
+    "the $label summary links to Settings, where its services are chosen",
+    ({ count, label }: { count: number; label: string }) => {
+      renderHero({ slo: buildRequestSlo({}), serviceCount: count });
+
+      expect(screen.getByRole("link", { name: label })).toHaveAttribute(
+        "href",
+        settingsHref(),
+      );
+    },
+  );
+
+  test("no services is said in amber, and leads to Settings too", () => {
+    renderHero({ slo: buildRequestSlo({}), serviceCount: 0 });
+
+    const link: HTMLElement = screen.getByRole("link", {
+      name: "No services",
+    });
+
+    expect(link).toHaveAttribute("href", settingsHref());
+    expect(within(link).getByText("No services")).toHaveClass(
+      "text-yellow-700",
+    );
+  });
+
+  test("a Request Success SLO has no threshold line under its target", () => {
+    renderHero({
+      slo: buildRequestSlo({
+        sliType: SliType.RequestSuccess,
+        latencyThresholdInMilliseconds: undefined,
+      }),
+      serviceCount: 1,
+    });
+
+    expect(
+      screen.queryByTestId("slo-overview-chip-latency-threshold"),
+    ).toBeNull();
+    expect(getFactValues()).toEqual([
+      "99.9%",
+      "Rolling 30\u00A0days",
+      "1 service",
+      "No owners",
+    ]);
+  });
+
+  test("while its older requests are still being counted, the window says how much it covers", () => {
+    renderHero({
+      slo: buildRequestSlo({
+        // Counted for 6 of the window's 30 days so far.
+        firstAccumulatedBucketStartAt: new Date(
+          COUNTING_ENDS_AT.getTime() - 6 * DAY_IN_MS,
+        ),
+      }),
+      serviceCount: 2,
+    });
+
+    const chip: HTMLElement = screen.getByTestId(
+      "slo-overview-chip-window-fill",
+    );
+
+    expect(chip).toHaveTextContent("Window 20% full");
+    expect(chip.getAttribute("title")).toContain(
+      "still counting the older requests",
+    );
+    expect(chip.getAttribute("title")).not.toContain("younger than");
+  });
+
+  test("a window its counts fully cover, or one not counted yet, gets no chip", () => {
+    renderHero({ slo: buildRequestSlo({}), serviceCount: 2 });
+    expect(screen.queryByTestId("slo-overview-chip-window-fill")).toBeNull();
+    cleanup();
+
+    renderHero({
+      slo: buildRequestSlo({
+        firstAccumulatedBucketStartAt: undefined,
+        lastAccumulatedBucketEndAt: undefined,
+      }),
+      serviceCount: 2,
+    });
+    expect(screen.queryByTestId("slo-overview-chip-window-fill")).toBeNull();
+  });
+
+  test("a request SLO with services is never told it is waiting for monitors", () => {
+    renderHero({
+      slo: buildRequestSlo({ lastEvaluatedAt: undefined }),
+      monitorCount: 0,
+      serviceCount: 2,
+    });
+
+    expect(screen.getByTestId("slo-overview-headline")).not.toHaveTextContent(
+      /monitor/i,
+    );
+  });
+
+  // Only some of the services' requests count (#8444): the summary says so.
+  test("says under its services which requests count, with the whole filter on hover", () => {
+    renderHero({
+      slo: buildRequestSlo({
+        requestFilter: "  @http.route:/checkout* -@http.route:/health  ",
+      }),
+      serviceCount: 2,
+    });
+
+    const line: HTMLElement = screen.getByTestId(
+      "slo-overview-chip-request-filter",
+    );
+
+    expect(line).toHaveTextContent(
+      "Matching @http.route:/checkout* -@http.route:/health",
+    );
+    expect(line).toHaveAttribute(
+      "title",
+      "@http.route:/checkout* -@http.route:/health",
+    );
+    expect(screen.getByTestId("slo-overview-chip-services")).toContainElement(
+      line,
+    );
+  });
+
+  test("a request SLO with no filter, and a monitor uptime SLO, have no such line", () => {
+    renderHero({
+      slo: buildRequestSlo({ requestFilter: "  " }),
+      serviceCount: 2,
+    });
+    expect(screen.queryByTestId("slo-overview-chip-request-filter")).toBeNull();
+    cleanup();
+
+    renderHero({
+      slo: buildSlo({ requestFilter: "@http.route:/checkout*" }),
+      monitorCount: 2,
+    });
+    expect(screen.queryByTestId("slo-overview-chip-request-filter")).toBeNull();
+  });
+
+  /*
+   * A Metric SLO (#8445) is counted from its services as a request SLO is,
+   * so it shows their chip, and under it the metric it counts - never a
+   * request filter, which reads spans.
+   */
+  test("a Metric SLO shows its services, and under them the metric it counts", () => {
+    renderHero({
+      slo: buildRequestSlo({
+        sliType: SliType.Metric,
+        latencyThresholdInMilliseconds: undefined,
+        requestFilter: "@http.route:/checkout*",
+        metricQueryConfig: {
+          metricName: "http.server.request.duration",
+          kind: "Histogram",
+          goodAtOrUnder: 0.3,
+        },
+      }),
+      serviceCount: 2,
+    });
+
+    const line: HTMLElement = screen.getByTestId("slo-overview-chip-metric");
+
+    expect(line).toHaveTextContent("From http.server.request.duration");
+    expect(line).toHaveAttribute("title", "http.server.request.duration");
+    expect(screen.getByTestId("slo-overview-chip-services")).toContainElement(
+      line,
+    );
+    expect(screen.queryByTestId("slo-overview-chip-request-filter")).toBeNull();
+    expect(screen.queryByTestId("slo-overview-chip-monitors")).toBeNull();
+  });
+
+  test("a Metric SLO with no metric yet, and a request SLO, have no metric line", () => {
+    renderHero({
+      slo: buildRequestSlo({ sliType: SliType.Metric }),
+      serviceCount: 2,
+    });
+    expect(screen.queryByTestId("slo-overview-chip-metric")).toBeNull();
+    cleanup();
+
+    renderHero({ slo: buildRequestSlo({}), serviceCount: 2 });
+    expect(screen.queryByTestId("slo-overview-chip-metric")).toBeNull();
   });
 });

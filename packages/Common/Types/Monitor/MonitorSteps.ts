@@ -2,8 +2,11 @@ import DatabaseProperty from "../Database/DatabaseProperty";
 import BadDataException from "../Exception/BadDataException";
 import { JSONArray, JSONObject, ObjectType } from "../JSON";
 import JSONFunctions from "../JSONFunctions";
+import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
+import { Translator } from "../Translator";
 import MonitorStep from "./MonitorStep";
+import MonitorStepLimit from "./MonitorStepLimit";
 import MonitorType from "./MonitorType";
 import { FindOperator } from "typeorm";
 
@@ -43,6 +46,8 @@ export default class MonitorSteps extends DatabaseProperty {
     defaultAlertSeverityId: ObjectID;
     // See MonitorCriteria.getDefaultMonitorCriteria.
     warningAlertSeverityId?: ObjectID | undefined;
+    // The reader's: see MonitorCriteria.getDefaultMonitorCriteria.
+    translator?: Translator | undefined;
   }): MonitorSteps {
     const monitorSteps: MonitorSteps = new MonitorSteps();
 
@@ -156,6 +161,12 @@ export default class MonitorSteps extends DatabaseProperty {
       return "Monitor Steps is required";
     }
 
+    const tooManySteps: string | null = MonitorStepLimit.getLimitError(value);
+
+    if (tooManySteps) {
+      return tooManySteps;
+    }
+
     if (!value.data.defaultMonitorStatusId) {
       return "Default Monitor Status is required";
     }
@@ -173,12 +184,40 @@ export default class MonitorSteps extends DatabaseProperty {
     value: MonitorSteps | FindOperator<MonitorSteps>,
   ): JSONObject | null {
     if (value && value instanceof MonitorSteps) {
-      return (value as MonitorSteps).toJSON();
+      return MonitorSteps.toDatabaseJSON((value as MonitorSteps).toJSON());
     } else if (value) {
       return JSONFunctions.serialize(value as any);
     }
 
     return null;
+  }
+
+  /*
+   * Steps as they are written to the database: each step without what only
+   * travels to a probe (MonitorStep.toDatabaseJSON) - a monitor's own
+   * record never holds the seed of a one-time code secret.
+   */
+  public static toDatabaseJSON(json: JSONObject): JSONObject {
+    const value: JSONObject | undefined = json["value"] as
+      | JSONObject
+      | undefined;
+    const steps: unknown = value?.["monitorStepsInstanceArray"];
+
+    if (!value || !Array.isArray(steps)) {
+      return json;
+    }
+
+    return {
+      ...json,
+      value: {
+        ...value,
+        monitorStepsInstanceArray: (steps as JSONArray).map(
+          (step: unknown): JSONObject => {
+            return MonitorStep.toDatabaseJSON(step as JSONObject);
+          },
+        ),
+      },
+    };
   }
 
   protected static override fromDatabase(
@@ -208,3 +247,11 @@ export default class MonitorSteps extends DatabaseProperty {
     return JSON.stringify(this.toJSON());
   }
 }
+
+/*
+ * JSON naming a monitor's steps reads back as one wherever this module is loaded: it
+ * joins SerializableObjectDictionary here rather than being imported by it,
+ * so a page that never reads a monitor does not download every monitor type
+ * (JoinedSerializableObjects).
+ */
+joinSerializableObjectDictionary(ObjectType.MonitorSteps, MonitorSteps);

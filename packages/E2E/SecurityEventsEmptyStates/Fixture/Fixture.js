@@ -43,7 +43,14 @@
  *            the Events page and on Connections alike.
  *   ?tools=  rows: three security tools in Your security tools (TOOLS):
  *            one polling well, one whose last poll failed, one turned off -
- *            the table at its widest, for how it fits its card.
+ *            the table at its widest, for how it fits its card. states:
+ *            those three and seven more (TOOLS_IN_OTHER_STATES), a row in
+ *            each state Health can say, for each state's pill.
+ *   ?lang=   de, ru, hi, ar or fa: the Dashboard's German, Russian, Hindi,
+ *            Arabic or Persian locale, loaded and switched to, dates and
+ *            times with it, for the pages whose words run longer than the
+ *            English (#6891) - Arabic and Persian laid out right to left,
+ *            as production's followLanguageForPage sets <html dir>.
  *   ?cloud=  none (default) | connected. How many cloud accounts the
  *            project has connected under Cloud (CloudConnection), which
  *            Your OneUptime data's Cloud audit logs read: none, so its row
@@ -61,11 +68,23 @@
  * The side menu counts the open cases and the playbook runs waiting for
  * approval beside Cases and Playbook Runs; both answer 0.
  *
+ * Connections' More settings (Trusted Proxies, Trusted Automatically, Access
+ * Logs) read the project by its id, and what is trusted without being listed
+ * (POST /security-trusted-proxies/automatic): a new project's settings, and
+ * nothing trusted beyond the private addresses.
+ *
+ * Check a log line has the server read a pasted line (POST
+ * /security-log-lines/check, #11046): answered by the server's own reading
+ * (checkSecurityLogLines) with those trusted proxies. The security tools'
+ * and the SIEMs' tables ask which of their rows share a name (GET
+ * /shared-names/<Table>, #11021), answered from the rows as the server
+ * finds them (SuiteHelpers/SharedNameAnswers.js).
+ *
  * Every read is recorded on window.__securityEventsEmptyStatesFixture:
  * listRequests (analytics lists carry analytics: true), countRequests,
- * aggregateRequests, apiRequests, creates, and unhandled: anything the
- * fixture does not model (a model table, an analytics query or an API URL).
- * The spec asserts `unhandled` is empty.
+ * itemRequests, aggregateRequests, apiRequests, creates, and unhandled:
+ * anything the fixture does not model (a model table, an analytics query or
+ * an API URL). The spec asserts `unhandled` is empty.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -78,7 +97,14 @@ import {
   useParams,
 } from "react-router-dom";
 import i18next from "i18next";
+/*
+ * English, the fallback, as the Dashboard ships it (#8645): what another
+ * language's chunk leaves out because English reads the same.
+ */
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { initReactI18next } from "react-i18next";
+import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import SecurityEventsLayout from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Layout";
 import SecurityEventsPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Index";
 import SecurityEventsConnectionsPage from "../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Connections";
@@ -88,6 +114,7 @@ import RouteMap, {
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import Project from "Common/Models/DatabaseModels/Project";
 import SecurityCase from "Common/Models/DatabaseModels/SecurityCase";
 import SecurityCasePriority from "Common/Models/DatabaseModels/SecurityCasePriority";
@@ -108,6 +135,18 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
+import {
+  AUTOMATIC_TRUSTED_PROXIES_PATH,
+  automaticTrustedProxiesToJSON,
+  NO_AUTOMATIC_TRUSTED_PROXIES,
+} from "Common/Types/SecurityEvent/AutomaticTrustedProxies";
+import {
+  MAX_CHECKED_TEXT_LENGTH,
+  SECURITY_LOG_LINE_CHECK_PATH,
+  securityLogLineCheckResultToJSON,
+} from "Common/Types/SecurityEvent/SecurityLogLineCheck";
+import { checkSecurityLogLines } from "Common/Utils/SecurityEvent/SecurityLogLineCheck";
+import { NO_TRUSTED_PROXY_SOURCES } from "Common/Utils/SecurityEvent/TrustedProxySources";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -115,8 +154,13 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
+import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import { createConnectionsFixture } from "../../SecurityOperations/Fixture/ConnectionsFixture.js";
 import { createTelemetryMentionsFixture } from "../../SecurityOperations/Fixture/TelemetryMentionsFixture.js";
+import {
+  ingestionBudgetStatus,
+  isIngestionBudgetRead,
+} from "../../SecurityOperations/Fixture/IngestionBudgetFixture.js";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -132,8 +176,40 @@ const latest = ["pending", "old"].includes(params.get("latest"))
 const OLD_EVENT_TIME = "2026-09-01T09:30:00.000Z";
 // ?siem=rows: three SIEMs in the Send to your SIEM table.
 const siem = params.get("siem") === "rows" ? "rows" : "none";
-// ?tools=rows: three security tools in the Your security tools table.
-const tools = params.get("tools") === "rows" ? "rows" : "none";
+/*
+ * ?tools=rows: three security tools in the Your security tools table;
+ * ?tools=states: a row in each state Health can say.
+ */
+const tools = ["rows", "states"].includes(params.get("tools"))
+  ? params.get("tools")
+  : "none";
+/*
+ * ?lang=: the Dashboard's German, Russian, Hindi, Arabic or Persian locale,
+ * loaded and switched to. Each loads only when ?lang= names it - a locale is some four
+ * megabytes of JSON, which every page the suite opens would parse if it were
+ * bundled into the entry - and by one static import per language, so the
+ * value only ever chooses among these.
+ */
+function loadLocale(language) {
+  switch (language) {
+    case "de":
+      return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+    case "hi":
+      return import("../../../App/FeatureSet/Dashboard/src/Locales/hi.json");
+    case "ru":
+      return import("../../../App/FeatureSet/Dashboard/src/Locales/ru.json");
+    case "ar":
+      return import("../../../App/FeatureSet/Dashboard/src/Locales/ar.json");
+    case "fa":
+      return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+    default:
+      return null;
+  }
+}
+const LANGUAGES = ["de", "hi", "ru", "ar", "fa"];
+const language = LANGUAGES.includes(params.get("lang"))
+  ? params.get("lang")
+  : "en";
 // ?events=one: one event in the window, and its drawer's Connected tab.
 const events = params.get("events") === "one" ? "one" : "none";
 /*
@@ -351,6 +427,132 @@ const TOOLS = [
   },
 ];
 
+/*
+ * ?tools=states: the three above, and a row in each other state Health can
+ * say (connectorHealth), by the pinned clock: a partial import, polls that
+ * succeed with nothing imported yet, a poll overdue, a backlog being caught
+ * up, the first poll still to come, a poll that found nothing, and a poll
+ * whose details were not kept.
+ */
+const TOOLS_IN_OTHER_STATES = [
+  {
+    _id: "a1000000-0000-4000-8000-000000000004",
+    name: "Falcon - US-2",
+    provider: "crowdstrike-falcon",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-08-21T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T11:58:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T11:58:00.000Z",
+    lastEventIngestedAt: "2026-09-22T11:57:00.000Z",
+    lastPollResult: {
+      ...pollResult({
+        provider: "crowdstrike-falcon",
+        status: "partial",
+        at: "2026-09-22T11:58:00.000Z",
+        fetched: 40,
+      }),
+      complete: false,
+    },
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000005",
+    name: "Sentinel - SOC workspace",
+    provider: "microsoft-sentinel",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-09-21T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T11:58:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T11:58:00.000Z",
+    lastPollResult: pollResult({
+      provider: "microsoft-sentinel",
+      status: "success",
+      at: "2026-09-22T11:58:00.000Z",
+      fetched: 0,
+    }),
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000006",
+    name: "Splunk ES",
+    provider: "splunk",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-08-02T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T10:30:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T10:30:00.000Z",
+    lastEventIngestedAt: "2026-09-22T10:29:00.000Z",
+    lastPollResult: pollResult({
+      provider: "splunk",
+      status: "success",
+      at: "2026-09-22T10:30:00.000Z",
+      fetched: 12,
+    }),
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000007",
+    name: "Elastic Security",
+    provider: "elastic-security",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-09-20T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T11:58:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T11:58:00.000Z",
+    lastEventIngestedAt: "2026-09-21T06:00:00.000Z",
+    lastPollResult: {
+      ...pollResult({
+        provider: "elastic-security",
+        status: "success",
+        at: "2026-09-22T11:58:00.000Z",
+        fetched: 10000,
+      }),
+      windowStart: "2026-09-21T05:00:00.000Z",
+      windowEnd: "2026-09-21T06:00:00.000Z",
+    },
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000008",
+    name: "Entra ID sign-ins",
+    provider: "microsoft-entra-id",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-09-22T11:59:00.000Z",
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000009",
+    name: "Security Hub - us-east-1",
+    provider: "aws-security-hub",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-08-30T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T11:58:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T11:58:00.000Z",
+    lastEventIngestedAt: "2026-09-19T14:10:00.000Z",
+    lastPollResult: pollResult({
+      provider: "aws-security-hub",
+      status: "empty",
+      at: "2026-09-22T11:58:00.000Z",
+      fetched: 0,
+    }),
+  },
+  {
+    _id: "a1000000-0000-4000-8000-000000000010",
+    name: "Workspace audit",
+    provider: "google-workspace",
+    isEnabled: true,
+    pollIntervalInMinutes: 5,
+    createdAt: "2026-08-12T09:00:00.000Z",
+    lastPolledAt: "2026-09-22T11:58:00.000Z",
+    lastSuccessfulPollAt: "2026-09-22T11:58:00.000Z",
+    lastEventIngestedAt: "2026-09-22T11:50:00.000Z",
+  },
+];
+const toolRows =
+  tools === "states"
+    ? [...TOOLS, ...TOOLS_IN_OTHER_STATES]
+    : tools === "rows"
+      ? TOOLS
+      : [];
+
 let releaseLatestEvent = () => {};
 const latestEventReleased = new Promise((resolve) => {
   releaseLatestEvent = resolve;
@@ -367,6 +569,7 @@ const fixture = {
   cloudAudit,
   listRequests: [],
   countRequests: [],
+  itemRequests: [],
   aggregateRequests: [],
   apiRequests: [],
   creates: [],
@@ -387,9 +590,18 @@ function tableName(modelType) {
   return new modelType().tableName;
 }
 
+/*
+ * The project, with the settings Connections' More settings read of it
+ * (#10416, #10546, #10548) as a new project has them: Trusted Proxies lists
+ * none, its own load balancers are trusted (on unless turned off), and its
+ * access logs are not read for X-Forwarded-For (off unless turned on).
+ */
 const project = Object.assign(new Project(), {
   _id: PROJECT_ID,
   name: "Acme Commerce",
+  securityTrustedProxies: null,
+  securityTrustOwnLoadBalancers: true,
+  securityReadAccessLogForwardedFor: false,
 });
 
 /*
@@ -480,11 +692,22 @@ AnalyticsModelAPI.getCommonHeaders = () => {
   return { tenantid: PROJECT_ID };
 };
 
+/*
+ * One record is read by its id: the project, by Connections' More settings
+ * - Trusted Proxies' list and the Trusted Automatically and Access Logs
+ * switches, each card its own read.
+ */
 ModelAPI.getItem = async (options) => {
-  fixture.unhandled.push({
-    kind: "getItem",
-    modelName: tableName(options.modelType),
+  const modelName = tableName(options.modelType);
+  fixture.itemRequests.push({
+    modelName,
+    id: String(options.id),
+    select: serialize(options.select),
   });
+  if (modelName === tableName(Project) && String(options.id) === PROJECT_ID) {
+    return project;
+  }
+  fixture.unhandled.push({ kind: "getItem", modelName });
   return null;
 };
 
@@ -638,12 +861,12 @@ ModelAPI.getList = async (options) => {
       limit,
     };
   }
-  if (modelName === tableName(SecurityEventConnection) && tools === "rows") {
+  if (modelName === tableName(SecurityEventConnection) && tools !== "none") {
     return {
-      data: TOOLS.slice(skip, skip + limit).map((record) => {
+      data: toolRows.slice(skip, skip + limit).map((record) => {
         return Object.assign(new SecurityEventConnection(), record);
       }),
-      count: TOOLS.length,
+      count: toolRows.length,
       skip,
       limit,
     };
@@ -660,8 +883,8 @@ ModelAPI.getCount = async (options) => {
   if (modelName === tableName(SecurityEventDestination) && siem === "rows") {
     return DESTINATIONS.length;
   }
-  if (modelName === tableName(SecurityEventConnection) && tools === "rows") {
-    return TOOLS.length;
+  if (modelName === tableName(SecurityEventConnection) && tools !== "none") {
+    return toolRows.length;
   }
   return 0;
 };
@@ -823,12 +1046,39 @@ async function handleApi(method, options) {
   fixture.apiRequests.push({ method, url, body: serialize(options.data) });
   const parsed = new window.URL(url);
 
+  // The layout's ingestion budget banner: the project sets no budget.
+  if (isIngestionBudgetRead(method, parsed.pathname)) {
+    return new HTTPResponse(200, ingestionBudgetStatus(NOW), {});
+  }
+
   // The search bar's attribute-key completion: nothing has been seen yet.
   if (
     method === "POST" &&
     parsed.pathname.endsWith("/telemetry/security-events/get-attributes")
   ) {
     return new HTTPResponse(200, { attributes: [] }, {});
+  }
+
+  /*
+   * Trusted Automatically's details (#10546): what is trusted without being
+   * listed. A new project has connected no edge and its cloud accounts list
+   * no load balancer of its own; a reader who may not read cloud resources -
+   * a Security Viewer - is told only that they could not be listed, as the
+   * server tells them (Server/API/SecurityTrustedProxiesAPI).
+   */
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith(AUTOMATIC_TRUSTED_PROXIES_PATH)
+  ) {
+    return new HTTPResponse(
+      200,
+      automaticTrustedProxiesToJSON(
+        new CloudResource().hasReadPermissions(rolePermissions)
+          ? NO_AUTOMATIC_TRUSTED_PROXIES
+          : { ...NO_AUTOMATIC_TRUSTED_PROXIES, areLoadBalancersRead: false },
+      ),
+      {},
+    );
   }
 
   // ?events=one's drawer, its Connected tab: what the event names.
@@ -855,6 +1105,63 @@ async function handleApi(method, options) {
       : new HTTPErrorResponse(answer.status, answer.body, {});
   }
 
+  /*
+   * Check a log line (#11046): the pasted lines, read as the scans read the
+   * project's logs (Server/Utils/SecurityEvent/SecurityLogLineCheck), with
+   * the project's trusted proxies. A new project's are only the private
+   * addresses: Trusted Proxies lists none, it connected no edge, its cloud
+   * accounts list no load balancer of its own (the automatic answer above)
+   * and its access logs are not read for X-Forwarded-For.
+   */
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith(SECURITY_LOG_LINE_CHECK_PATH)
+  ) {
+    return new HTTPResponse(
+      200,
+      securityLogLineCheckResultToJSON(
+        checkSecurityLogLines({
+          text: String(options.data?.text ?? "").slice(
+            0,
+            MAX_CHECKED_TEXT_LENGTH,
+          ),
+          sources: NO_TRUSTED_PROXY_SOURCES,
+          now: NOW,
+        }),
+      ),
+      {},
+    );
+  }
+
+  /*
+   * Which security tools, and which SIEMs, share a name (#11021): each table
+   * asks with every read of its rows, to mark them. None here: each has a
+   * name of its own.
+   */
+  const twins =
+    method === "GET"
+      ? answerSharedNames({
+          url,
+          kinds: [
+            {
+              modelType: SecurityEventConnection,
+              records: () => {
+                return toolRows;
+              },
+            },
+            {
+              modelType: SecurityEventDestination,
+              records: () => {
+                return siem === "rows" ? DESTINATIONS : [];
+              },
+            },
+          ],
+        })
+      : null;
+  if (twins) {
+    return new HTTPResponse(200, twins, {});
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return new HTTPResponse(200, { data: [], count: 0 }, {});
 }
@@ -875,10 +1182,29 @@ API.fetch = async (options) => {
   return handleApi(options.method || "GET", options);
 };
 
+const resources = { en: { translation: EN } };
+
+if (language !== "en") {
+  resources[language] = {
+    translation: (await loadLocale(language)).default,
+  };
+}
+
+/*
+ * Times follow the language as the Dashboard's own start-up has them
+ * (Utils/i18n.ts): "2 минуты назад" on a Russian page, not "2 minutes ago".
+ */
+followLanguageForDates(i18next);
+/*
+ * <html lang> and <html dir> follow the language, as production's do: an
+ * Arabic or Persian page reads right to left.
+ */
+followLanguageForPage(i18next);
+
 await i18next.use(initReactI18next).init({
-  lng: "en",
+  lng: language,
   fallbackLng: "en",
-  resources: { en: { translation: {} } },
+  resources,
   interpolation: { escapeValue: false },
 });
 

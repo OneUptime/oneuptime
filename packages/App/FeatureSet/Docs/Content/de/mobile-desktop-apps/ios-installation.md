@@ -58,6 +58,8 @@ Die App registriert das iPhone oder iPad dann in jedem Ihrer Projekte. Jedes Pro
 
 Die App zeigt jeweils ein Projekt: Tippen Sie oben auf einem Bildschirm auf den Namen des Projekts, um zu wechseln. Ein Projekt, das Single Sign-On verlangt, ist unter **Settings → Manage Projects** als **SSO Required** markiert, bis Sie dort auf **Authenticate with SSO** tippen.
 
+Bei einer Neuinstallation öffnet die App danach einmal **Get Ready for On-Call**: drei Schritte, damit eine Alarmierung das Gerät erreicht, auch nachts im Stummmodus. Erlauben Sie Mitteilungen, tippen Sie auf **Turn On Critical Alerts**, dann auf **Send Test Page**, und bestätigen Sie den Testalarm über seine Mitteilung. **Not Now** legt den Bildschirm beiseite, und **Settings → Get Ready for On-Call** öffnet ihn jederzeit wieder. Müssen kritische Hinweise in den iOS-Einstellungen erlaubt werden, schalten sie sich ein, sobald Sie zur App zurückkehren.
+
 ## Prüfen, dass Alarme das Gerät erreichen
 
 :::steps
@@ -68,7 +70,7 @@ Die App zeigt jeweils ein Projekt: Tippen Sie oben auf einem Bildschirm auf den 
 Klicken Sie in der Zeile des Geräts auf **Testbenachrichtigung**. Auf dem Gerät kommt eine Mitteilung an; tippen Sie darauf, um die App zu öffnen.
 :::
 
-Ihre Bereitschaftsregeln entscheiden, welche Alarme an das Gerät gehen und wie schnell: siehe **Benutzereinstellungen → Bereitschaftsregeln**. Ein neues Gerät bekommt dieselben Standardregeln wie jede andere Methode, die Sie hinzufügen.
+Ihre Bereitschaftsregeln entscheiden, welche Alarme an das Gerät gehen und wie schnell: siehe **Benutzereinstellungen → Wie ich erreichbar bin**. Ein neues Gerät bekommt dieselben Standardregeln wie jede andere Methode, die Sie hinzufügen.
 
 ## Den Stummmodus durchbrechen
 
@@ -93,7 +95,7 @@ flowchart TB
 Öffnen Sie in der App **Settings** und schalten Sie unter **Notifications** den Schalter **Critical On-Call Alerts** ein.
 
 ### Kritische Hinweise erlauben
-Wenn iOS fragt, ob OneUptime On-Call kritische Hinweise senden darf, tippen Sie auf **Erlauben**. iOS fügt dann unter **Einstellungen → Mitteilungen → OneUptime On-Call** einen Schalter **Kritische Hinweise** für die App hinzu, mit dem Sie es sich später anders überlegen können. Die Zeile unter dem Schalter der App sagt, ob Alarme durchklingeln.
+Wenn iOS fragt, ob OneUptime On-Call kritische Hinweise senden darf, tippen Sie auf **Erlauben**. iOS fügt dann unter **Einstellungen → Mitteilungen → OneUptime On-Call** einen Schalter **Kritische Hinweise** für die App hinzu, mit dem Sie es sich später anders überlegen können. Die Zeile unter dem Schalter der App sagt, ob Warnungen durchklingeln.
 
 ### Einen Alarmton und seine Lautstärke wählen
 Tippen Sie unter dem Schalter auf **Alarm sound**. Neben dem eigenen Ton des Geräts für kritische Hinweise bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Wählen Sie dann die Lautstärke, mit der ein Alarm spielt: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung.
@@ -106,7 +108,7 @@ Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf
 
 ## Verhindern, dass Alarme zurückgehalten werden
 
-Ohne kritische Warnungen können ein Fokus oder eine Zusammenfassung Alarme zurückhalten:
+Ohne kritische Warnungen können ein Fokus oder eine Zusammenfassung Warnungen zurückhalten:
 
 - **Fokus.** Fügen Sie OneUptime On-Call unter **Einstellungen → Fokus** zu den Apps hinzu, die jeder Fokus erlaubt.
 - **Geplante Zusammenfassung.** Lassen Sie OneUptime On-Call unter **Einstellungen → Mitteilungen → Geplante Zusammenfassung** heraus: Eine Mitteilung in der Zusammenfassung wartet bis zu deren nächstem Zeitpunkt.
@@ -114,12 +116,12 @@ Ohne kritische Warnungen können ein Fokus oder eine Zusammenfassung Alarme zur�
 
 ## Die App sperren
 
-Schalten Sie in der App unter **Settings** den Schalter **Biometrics Login** ein, und die App fragt bei jedem Start nach Face ID, Touch ID oder Ihrem Code. Der Schalter erscheint, sobald auf dem Gerät Face ID oder Touch ID eingerichtet ist. **Appearance** auf demselben Bildschirm wählt das helle oder das dunkle Aussehen, oder folgt dem Gerät.
+Schalten Sie in der App unter **Settings** den Schalter **Biometric Unlock** ein, und die App fragt bei jedem Start nach Face ID, Touch ID oder Ihrem Code. Der Schalter erscheint, sobald auf dem Gerät Face ID oder Touch ID eingerichtet ist. **Appearance** auf demselben Bildschirm wählt das helle oder das dunkle Aussehen, oder folgt dem Gerät.
 
 ## Aktualisieren, abmelden oder die App löschen
 
 - **Aktualisieren.** Der App Store aktualisiert die App; Sie können sie auch über Ihren Account im App Store aktualisieren. Die Version der App steht unten auf ihrem Bildschirm **Settings**.
-- **Abmelden.** **Settings → Log Out** meldet Sie ab und entfernt das Gerät in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Bereitschaftsregeln. Melden Sie sich wieder an, kommt es mit den Standardregeln zurück.
+- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Gerät in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Bereitschaftsregeln. Melden Sie sich wieder an, kommt es mit den Standardregeln zurück.
 - **Löschen.** Halten Sie das Symbol der App gedrückt und tippen Sie auf **App entfernen** und dann auf **App löschen**. Waren Sie noch angemeldet, bleibt das Gerät in Ihrer Liste, bis ein Push an es fehlschlägt: OneUptime markiert es dann mit **Keine Benachrichtigungen**. Installieren Sie die App erneut und melden sich an, kommt dieser Eintrag meist mit seinen Regeln zurück; brauchen Sie das Gerät nicht mehr, löschen Sie den Eintrag mit **Löschen**.
 
 ## Fehlerbehebung
@@ -132,7 +134,7 @@ Die App konnte `https://<your-oneuptime>/api/status` nicht erreichen. Prüfen Si
 - Prüfen Sie, dass **Mitteilungen erlauben** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und kein Fokus Alarme zurückhält.
 - Prüfen Sie, dass das Gerät unter **Push-Benachrichtigungen** in **Benutzereinstellungen → Benachrichtigungsmethoden** steht, und senden Sie ihm eine **Testbenachrichtigung**.
 - Ist das Gerät mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind. Sie registriert das Gerät erneut; siehe [Wenn sich ein Telefon neu registrieren muss](/docs/mobile-desktop-apps/faq-troubleshooting#wenn-sich-ein-telefon-neu-registrieren-muss).
-- Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Bereitschaftsregeln**.
+- Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass Ihr Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).
 :::
 
@@ -144,7 +146,7 @@ Schalten Sie zuerst in der App **Critical On-Call Alerts** ein: iOS fügt seinen
 Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Prüfen Sie, dass **Kritische Hinweise** unter **Einstellungen → Mitteilungen → OneUptime On-Call** eingeschaltet ist und die Lautstärke auf dem Bildschirm **Alarm sound** der App nicht niedrig steht.
 :::
 
-:::details Kein Schalter Biometrics Login
+:::details Kein Schalter Biometric Unlock
 Der Schalter erscheint, sobald Face ID oder Touch ID unter **Einstellungen → Face ID & Code** oder **Einstellungen → Touch ID & Code** eingerichtet ist.
 :::
 

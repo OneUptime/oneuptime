@@ -316,15 +316,19 @@ describe("the page's install command is the product's", () => {
     const inTheDocs: string = installCommandInTheDocs();
 
     expect(inTheDocs).toContain("--set preset=openshift");
-    expect(command).toBe(
-      // The chart turns the AI agent on by default, so the page leaves it out.
-      inTheDocs.replace("--set aiAgent.enabled=true ", ""),
-    );
+    expect(command).toBe(inTheDocs);
   });
 
-  test("the flag it leaves out is one the chart turns on by itself", () => {
-    expect(fs.readFileSync(path.join(CHART, "values.yaml"), "utf8")).toContain(
-      "aiAgent:\n  enabled: true\n",
+  test("it passes aiAgent.enabled=true explicitly because the chart leaves it off by default", () => {
+    const command: string | undefined = commandsOnThePage().find(
+      (candidate: string): boolean => {
+        return candidate.startsWith("helm install");
+      },
+    );
+
+    expect(command).toContain("--set aiAgent.enabled=true");
+    expect(fs.readFileSync(path.join(CHART, "values.yaml"), "utf8")).toMatch(
+      /^aiAgent:\n(?:\s+#.*\n)*\s+enabled: false$/m,
     );
   });
 });

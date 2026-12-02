@@ -1,19 +1,27 @@
 import SignedWebhookPost, {
   MAX_SIGNED_WEBHOOK_BODY_LENGTH,
+  SIGNED_WEBHOOK_TARGET_VALIDATION,
   SignedPostOutcome,
 } from "App/FeatureSet/Notification/Utils/SignedWebhookPost";
 import CustomNotificationChannelService from "Common/Server/Services/CustomNotificationChannelService";
 import { CustomChannelDeliveryResult } from "Common/Server/Services/CustomNotificationChannelDeliveryService";
-import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
+import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import CustomChannelEdition, {
   CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
 } from "Common/Server/Utils/Notification/CustomChannelEdition";
-import SSRFProtection from "Common/Server/Utils/SSRFProtection";
+import SafeWebhookRequest, {
+  WebhookTarget,
+} from "Common/Server/Utils/SafeWebhookRequest";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryOutcome,
+  NotificationDeliveryProvider,
+  NotificationDispatch,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 
 /*
  * SENDING A REQUEST TO A CUSTOM CHANNEL (Enterprise Edition).
@@ -43,37 +51,69 @@ export default class CustomChannelSender {
     isTest?: boolean | undefined;
     userOnCallLogTimelineId?: ObjectID | undefined;
   }): Promise<CustomChannelDeliveryResult> {
-    const result: CustomChannelDeliveryResult = await this.deliver(input);
+    /*
+     * How it went, for the platform's operator (NotificationDeliveryMetrics):
+     * by the channel's id and name, as an installation's custom channels
+     * are told apart. A test - its admin trying it - is not counted, and a
+     * request that throws is left to core, which records it as failed when
+     * it gets no answer (CustomNotificationChannelDeliveryService).
+     */
+    const dispatch: NotificationDispatch =
+      NotificationDeliveryMetrics.startDispatch({
+        channel: NotificationDeliveryChannel.CustomChannel,
+        provider: NotificationDeliveryProvider.CustomChannel,
+        isOnCallPage: Boolean(input.userOnCallLogTimelineId),
+        customChannel: {
+          id: input.customNotificationChannelId.toString(),
+        },
+      });
 
+    const result: CustomChannelDeliveryResult = await this.deliver(
+      input,
+      dispatch,
+    );
+
+    if (!input.isTest) {
+      dispatch.end(
+        result.ok
+          ? NotificationDeliveryOutcome.Success
+          : NotificationDeliveryOutcome.Failure,
+      );
+    }
+
+    /*
+     * Written only while the page's timeline entry still says Sending
+     * (OnCallNotificationStatus): the person may have acknowledged the page,
+     * or escalated it, meanwhile - from another of its messages, or from
+     * this one, as soon as the company's app showed it.
+     */
     if (input.userOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: input.userOnCallLogTimelineId,
-        data: {
-          status: result.ok
-            ? UserNotificationStatus.Sent
-            : UserNotificationStatus.Error,
-          statusMessage: result.message,
-        },
-        props: {
-          isRoot: true,
-        },
+      await recordSendResult({
+        userOnCallLogTimelineId: input.userOnCallLogTimelineId,
+        isSent: result.ok,
+        statusMessage: result.message,
       });
     }
 
     return result;
   }
 
-  private static async deliver(input: {
-    customNotificationChannelId: ObjectID;
-    eventType: string;
-    payload: JSONObject;
-    isTest?: boolean | undefined;
-  }): Promise<CustomChannelDeliveryResult> {
+  private static async deliver(
+    input: {
+      customNotificationChannelId: ObjectID;
+      eventType: string;
+      payload: JSONObject;
+      isTest?: boolean | undefined;
+    },
+    dispatch: NotificationDispatch,
+  ): Promise<CustomChannelDeliveryResult> {
     /*
      * Asked again here, as well as by core before it hands a request over:
      * the license can lapse between the two.
      */
     if (!CustomChannelEdition.isActive()) {
+      dispatch.markNotSent();
+
       return {
         ok: false,
         message: CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
@@ -96,15 +136,25 @@ export default class CustomChannelSender {
       });
 
     if (!channel || !channel.webhookUrl) {
+      // Its admin deleted it: the rules that point at it send nothing.
+      dispatch.markNotSent();
+
       return {
         ok: false,
         message: "Not sent: this custom channel no longer exists.",
       };
     }
 
+    dispatch.setCustomChannel({
+      id: input.customNotificationChannelId.toString(),
+      name: channel.name,
+    });
+
     const name: string = channel.name || "the custom channel";
 
     if (channel.isEnabled === false && !input.isTest) {
+      dispatch.markNotSent();
+
       return {
         ok: false,
         message: `Not sent: ${name} is turned off. Your administrator can turn it on in the Admin Dashboard, under Settings > Notifications > Custom Channels.`,
@@ -120,15 +170,19 @@ export default class CustomChannelSender {
       };
     }
 
+    let target: WebhookTarget;
+
     try {
       /*
        * The admin's own service, often on the installation's private
        * network, so private targets are allowed - as they are when the
-       * channel is saved (CustomNotificationChannelService).
+       * channel is saved (CustomNotificationChannelService). Every attempt
+       * then dials an address this check approved (SignedWebhookPost).
        */
-      await SSRFProtection.validateWebhookTargetIsSafe(channel.webhookUrl, {
-        allowPrivateNetworkTargets: true,
-      });
+      target = await SafeWebhookRequest.resolveTarget(
+        channel.webhookUrl,
+        SIGNED_WEBHOOK_TARGET_VALIDATION,
+      );
     } catch (err) {
       logger.error(
         `Custom channel ${channel.id?.toString()} (${name}): its URL was refused.`,
@@ -143,7 +197,7 @@ export default class CustomChannelSender {
     }
 
     const outcome: SignedPostOutcome = await SignedWebhookPost.post({
-      url: channel.webhookUrl,
+      target: target,
       secret: channel.secret || "",
       eventType: input.eventType,
       payload: input.payload || {},

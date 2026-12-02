@@ -1,6 +1,6 @@
 # 管理应用程序
 
-当你的应用的遥测数据首次到达时，OneUptime 会创建一个 RUM 应用程序。本页介绍此后由你管理的内容：应用程序的名称、标签和所有者、数据保留多久、归档、谁能看到它，以及告警。
+当你的应用的遥测数据首次到达时，OneUptime 会创建一个 RUM 应用程序。本页介绍此后由你管理的内容：应用程序的名称、标签和所有者、数据保留多久、归档、谁能看到它，以及警报。
 
 :::cards
 - [应用程序是如何创建的](#应用程序是如何创建的): 按 `service.name` 匹配，随第一批数据创建。
@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name` 是应用程序的标识，比较时不区分大小写： `Storefront-Web` 和 `storefront-web` 是同一个应用程序。
-- 新的 `service.name` 会开始一个新的应用程序。旧应用程序保留其历史并变为 **已断开** ，新应用程序从空白开始，二者永远不会合并。
+- 新的 `service.name` 会开始一个新的应用程序。旧应用程序保留其历史，数据停止后显示 **近期无流量** ，新应用程序从空白开始，二者永远不会合并。
 - 每个应用使用一个 `service.name` ，而不是每个环境一个。用 `oneuptime.label.env=production` 这样的标签区分环境，让它们共享一个应用程序和一段历史。
 
 ### 重命名应用程序
@@ -52,13 +52,19 @@ flowchart TB
 
 如果项目中已有具有该 `service.name` 的应用程序，无论是自动发现的、之前添加的还是已归档的，表单都会提示你，而不会再创建一个。
 
-## 连接状态
+## 状态
 
-遥测数据到达期间，应用程序显示 **已连接** ；15 分钟内没有任何数据后，显示 **已断开** 。OpenTelemetry 遥测和会话回放流量都计算在内。
+应用程序的 **状态** 表示其数据是否正在到达，将鼠标悬停在上面可查看其含义。OpenTelemetry 遥测和会话回放流量都计算在内。
+
+| 状态 | 含义 |
+| --- | --- |
+| **正在接收数据** | 过去 15 分钟内收到了遥测数据。 |
+| **近期无流量** | 之前收到过遥测数据，但过去 15 分钟内没有。应用只在有人使用时发送数据，因此在没人使用时（例如夜间）这是正常的。 |
+| **正在等待数据** | 尚未收到任何数据：该应用程序是手动添加的，它的应用还没有发送任何内容。它的 **概览** 会说明如何进行设置。 |
 
 **最后一次出现** 每隔几分钟刷新一次，而不是每批数据都刷新，因此它可能比实时流量最多晚约五分钟，15 分钟的窗口为此留出了余量。OneUptime 自身宕机或追赶摄取队列的时间不计算在内。
 
-**已断开** 本身并不是错误：夜间没有访客的内部工具确实处于断开状态。如果有人正在使用该应用，请参见 [RUM 故障排除](/docs/rum/troubleshooting) 。
+**近期无流量** 并不是错误。如果现在有人正在使用该应用，应用程序的 **概览** 会列出需要检查的内容， [RUM 故障排除](/docs/rum/troubleshooting) 会逐项介绍每项检查。
 
 ## 标签
 
@@ -139,7 +145,7 @@ const resource = defaultResource().merge(
 
 ## 权限
 
-拥有项目 Viewer 角色的任何人都可以查看 RUM 应用程序及其遥测数据。会话回放被有意排除在该角色之外：列出录制、观看录制和查看谁观看过录制，都是单独的权限。项目所有者和管理员拥有全部权限。权限选择器按标题列出每项权限，此处以斜体显示。
+拥有项目查看者角色的任何人都可以查看 RUM 应用程序及其遥测数据。会话回放被有意排除在该角色之外：列出录制、观看录制和查看谁观看过录制，都是单独的权限。项目所有者和项目管理员拥有全部权限。权限选择器按标题列出每项权限，此处以斜体显示。
 
 | 权限 | 允许成员 |
 | --- | --- |
@@ -155,24 +161,26 @@ const resource = defaultResource().merge(
 
 一种实用的分工：给支持工程师 `ReadRumApplication` 和 `ReadRumSessionReplay` 。他们可以看到哪些会话出现了错误，而无需观看任何人的屏幕，也不会得知用户是谁。只把 `ReadRumSessionReplayPayload` 授予需要的人；这样，拥有 `ReadRumSessionReplayAudit` 的成员就能在应用程序的 **回放访问日志** 页面上看到每一次观看。 [谁可以观看录制](/docs/telemetry/session-replay#谁可以观看录制) 说明了每项权限在会话列表和播放器中解锁了什么。
 
-## 针对 RUM 数据设置告警
+## 针对 RUM 数据设置警报
 
-RUM 遥测就是普通的日志、指标和追踪，因此没有单独的 RUM 监控器：常规监控器都适用于它。最快的入门方式是应用程序的 **建议** 页面，它会提供已限定到该应用程序的监控器：
+RUM 遥测就是普通的日志、指标和追踪，因此没有单独的 RUM 监视器：常规监视器都适用于它。最快的入门方式是应用程序的 **建议** 页面，它会提供已限定到该应用程序、适合 Web 应用或移动应用的监视器：
 
 | 分组 | 推荐 |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint、Poor Interaction to Next Paint、Poor Cumulative Layout Shift、Slow First Contentful Paint 和 Slow Time to First Byte。参见 [核心 Web 指标](/docs/rum/web-vitals) 。 |
-| 错误 | Failed User Operations 和 Unhandled Browser Exceptions。 |
-| 会话回放 | 四个 [存储预算告警](/docs/telemetry/session-replay#存储预算告警) ，会在项目的每日上限或应用程序的每月预算用尽之前发出警告。应用程序录制过回放后就会提供它们，月度那一对则在应用程序还设置了每月预算后提供。 |
+| Core Web Vitals | 适用于 Web 应用：Poor Largest Contentful Paint、Poor Interaction to Next Paint、Poor Cumulative Layout Shift、Slow First Contentful Paint 和 Slow Time to First Byte。参见 [核心 Web 指标](/docs/rum/web-vitals) 。 |
+| 错误 | 适用于移动应用的 App Crashes 和 App Not Responding (ANR)，以及适用于每小时有数百个会话的应用的对应比率 App Crash Rate 和 App ANR Rate，以及一天内崩溃或卡顿的安装占比 Daily Crash Rate 和 Daily ANR Rate；适用于两者的 Failed User Operations，以及适用于 Web 应用的 Unhandled Browser Exceptions。 |
+| 性能 | 适用于移动应用：Slow Cold Start，在冷启动耗时 5 秒或更长时触发，Android vitals 将这种情况视为过长；以及 Frozen Frames，在某一帧的绘制耗时超过 700 ms 时触发。 |
+| 可用性 | 适用于移动应用：App Stopped Reporting，在应用 30 分钟内没有发送任何 span 时触发；以及 Device Stopped Reporting，在应用的某台设备过去一周内发送过 span、之后一小时没有发送任何 span 时触发。 |
+| 会话回放 | 四个 [存储预算警报](/docs/telemetry/session-replay#存储预算警报) ，会在项目的每日上限或应用程序的每月预算用尽之前发出警告。应用程序录制过回放后就会提供它们，月度那一对则在应用程序还设置了每月预算后提供。 |
 
-要自己构建监控器，请选择读取相应信号的那种：
+要自己构建监视器，请选择读取相应信号的那种：
 
 - [指标监控](/docs/monitor/metrics-monitor) ：某个核心 Web 指标，或你的应用发送的任何指标。
-- [跟踪监控](/docs/monitor/traces-monitor) ：客户端错误率或延迟。
-- [日志监控](/docs/monitor/logs-monitor) ：浏览器日志中的某种模式。
+- [追踪监控](/docs/monitor/traces-monitor) ：客户端错误率或延迟，或慢于你所设时长的应用启动。
+- [日志监控](/docs/monitor/logs-monitor) ：浏览器日志中的某种模式，或移动应用的 `app.crash` 、 `device.anr` 和 `app.jank` 事件。
 - [异常监控](/docs/monitor/exceptions-monitor) ：新出现或激增的客户端异常。
 
-将你构建的监控器限定到该应用程序，这样具有相似特征的后端服务就不会触发它。
+将你构建的监视器限定到该应用程序，这样具有相似特征的后端服务就不会触发它。
 
 ## 后续步骤
 
@@ -180,5 +188,5 @@ RUM 遥测就是普通的日志、指标和追踪，因此没有单独的 RUM �
 - [会话回放](/docs/telemetry/session-replay): 录制用户看到的内容，并拥有自己的策略和保留期。
 - [标签与所有者规则](/docs/configuration/label-and-owner-rules): 两种规则表单，逐步说明。
 - [对现有资源运行规则](/docs/configuration/run-rules-now): 将新规则应用到已有的应用程序。
-- [RUM 故障排除](/docs/rum/troubleshooting): 当应用程序缺失、为空或显示已断开时。
+- [RUM 故障排除](/docs/rum/troubleshooting): 当应用程序缺失或为空，或者有人使用却近期无流量时。
 :::

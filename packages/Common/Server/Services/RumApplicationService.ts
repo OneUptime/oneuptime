@@ -22,6 +22,30 @@ import DiscoveredResourceCreate, {
 } from "../Utils/Telemetry/DiscoveredResourceCreate";
 import RumApplicationLabelRuleEngineService from "./RumApplicationLabelRuleEngineService";
 import RumApplicationOwnerRuleEngineService from "./RumApplicationOwnerRuleEngineService";
+import { RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES } from "../../Types/Rum/RumApplicationStatus";
+import {
+  RUM_TELEMETRY_SIGNAL_COLUMNS,
+  RumTelemetrySignal,
+  RumTelemetrySignalColumn,
+} from "../../Types/Rum/RumTelemetrySignal";
+import UpdateBy from "../Types/Database/UpdateBy";
+import BadDataException from "../../Types/Exception/BadDataException";
+import {
+  SessionReplayFrustrationSettingsCheck,
+  checkSessionReplayFrustrationSettings,
+} from "../../Utils/Rum/SessionReplayFrustrationSettingsValidation";
+import { normalizeProductAnalyticsUserPropertyKeys } from "../../Types/Rum/ProductAnalyticsEvents";
+import {
+  SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE,
+  SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE,
+  SessionReplayListCheck,
+  checkSessionReplayPagePatterns,
+  checkSessionReplayReadablePropertyKeys,
+} from "../../Utils/Rum/SessionReplayPolicyValidation";
+import {
+  DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS,
+  PRODUCT_ANALYTICS_RETENTION_MONTHS_OPTIONS,
+} from "../../Types/Rum/ProductAnalytics";
 
 const LAST_SEEN_CACHE_NAMESPACE: string = "rum-application-last-seen";
 const LAST_SEEN_THROTTLE_SECONDS: number = 60;
@@ -54,6 +78,191 @@ export class Service extends ProjectReferencesService<Model> {
     super(Model);
   }
 
+  /*
+   * What counts as frustration is checked on every write and stored
+   * canonical (SessionReplayFrustrationSettingsValidation): a rule outside
+   * its range, a selector no browser could read or a page pattern that can
+   * never match is refused with words that name it, rather than stored and
+   * quietly ignored by every recorder. Run before the reference checks, by
+   * the base hooks, on API writes as well as the dashboard's.
+   */
+  protected override async checkCreateBeforeReferences(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    this.canonicalizeFrustrationSignals(data);
+    this.canonicalizeProductAnalyticsUserPropertyKeys(data);
+    this.checkProductAnalyticsRetention(data);
+    Service.canonicalizeSessionReplayPrivacyLists(data);
+  }
+
+  protected override async checkUpdateBeforeReferences(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = (updateBy.data || {}) as Record<
+      string,
+      unknown
+    >;
+
+    this.canonicalizeFrustrationSignals(data);
+    this.canonicalizeProductAnalyticsUserPropertyKeys(data);
+    this.checkProductAnalyticsRetention(data);
+    Service.canonicalizeSessionReplayPrivacyLists(data);
+  }
+
+  /*
+   * How long product analytics keeps the application's numbers (issue
+   * #6626) is one of the choices the page offers. Anything else is refused
+   * rather than stored and kept as the default, which would keep data for
+   * longer, or shorter, than the person who set it meant. Cleared, it goes
+   * back to the default.
+   */
+  private checkProductAnalyticsRetention(data: Record<string, unknown>): void {
+    const value: unknown = data["productAnalyticsRetentionInMonths"];
+
+    // A write that leaves the retention alone is not judged on it.
+    if (value === undefined) {
+      return;
+    }
+
+    if (value === null) {
+      data["productAnalyticsRetentionInMonths"] =
+        DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS;
+      return;
+    }
+
+    if (
+      typeof value !== "number" ||
+      !PRODUCT_ANALYTICS_RETENTION_MONTHS_OPTIONS.includes(value)
+    ) {
+      throw new BadDataException(
+        "Product analytics can be kept for 3, 6, 13 or 25 months. Choose one of these.",
+      );
+    }
+  }
+
+  /*
+   * The traits product analytics keeps are stored as the recorders read
+   * them: trimmed, no repeats, at most the trait cap. A value that is not a
+   * list of keys is refused rather than stored and read as none.
+   */
+  private canonicalizeProductAnalyticsUserPropertyKeys(
+    data: Record<string, unknown>,
+  ): void {
+    // A write that leaves the traits alone is not judged on them.
+    if (data["productAnalyticsUserPropertyKeys"] === undefined) {
+      return;
+    }
+
+    const value: unknown = data["productAnalyticsUserPropertyKeys"];
+
+    if (value === null) {
+      data["productAnalyticsUserPropertyKeys"] = [];
+      return;
+    }
+
+    if (!Array.isArray(value)) {
+      throw new BadDataException(
+        "Product analytics user properties must be a list of trait keys.",
+      );
+    }
+
+    data["productAnalyticsUserPropertyKeys"] =
+      normalizeProductAnalyticsUserPropertyKeys(value);
+  }
+
+  /*
+   * The replay policy's page rules (issue #7502) and readable event
+   * properties (issue #7501), checked and stored as the recorders read
+   * them (SessionReplayPolicyValidation). A page path that could never
+   * match is refused with words that name it: stored, it would be a page
+   * someone meant to keep out of every recording, recorded. Cleared (null),
+   * a list is empty again. A write that leaves a list alone is not judged
+   * on it.
+   */
+  public static canonicalizeSessionReplayPrivacyLists(
+    data: Record<string, unknown>,
+  ): void {
+    const lists: Array<{
+      column: string;
+      check: (value: unknown) => SessionReplayListCheck;
+    }> = [
+      {
+        column: "sessionReplayRecordOnlyPages",
+        check: (value: unknown): SessionReplayListCheck => {
+          return checkSessionReplayPagePatterns(
+            value,
+            SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE,
+          );
+        },
+      },
+      {
+        column: "sessionReplayNeverRecordPages",
+        check: (value: unknown): SessionReplayListCheck => {
+          return checkSessionReplayPagePatterns(
+            value,
+            SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE,
+          );
+        },
+      },
+      {
+        column: "sessionReplayReadableEventProperties",
+        check: checkSessionReplayReadablePropertyKeys,
+      },
+    ];
+
+    for (const list of lists) {
+      if (data[list.column] === undefined) {
+        continue;
+      }
+
+      const check: SessionReplayListCheck = list.check(data[list.column]);
+
+      if (check.problem) {
+        throw new BadDataException(check.problem);
+      }
+
+      data[list.column] = check.values;
+    }
+  }
+
+  /*
+   * What an application created from now on starts with, where the create
+   * leaves it unset: product analytics events on. The column defaults stay
+   * off, so existing applications - and anything that writes a row without
+   * this service - keep what they had.
+   */
+  public static applyNewApplicationDefaults(data: Model): void {
+    if (data.isProductAnalyticsEnabled === undefined) {
+      data.isProductAnalyticsEnabled = true;
+    }
+  }
+
+  private canonicalizeFrustrationSignals(data: Record<string, unknown>): void {
+    // A write that leaves the signals alone is not judged on them.
+    if (data["sessionReplayFrustrationSignals"] === undefined) {
+      return;
+    }
+
+    const check: SessionReplayFrustrationSettingsCheck =
+      checkSessionReplayFrustrationSettings(
+        data["sessionReplayFrustrationSignals"],
+        (): string => {
+          return ObjectID.generate().toString();
+        },
+      );
+
+    if (check.problem) {
+      throw new BadDataException(check.problem);
+    }
+
+    data["sessionReplayFrustrationSignals"] = check.settings;
+  }
+
   // Named after its app name when nobody gave it a name.
   @CaptureSpan()
   protected override async onBeforeCreate(
@@ -65,6 +274,8 @@ export class Service extends ProjectReferencesService<Model> {
       createBy,
       naming: RUM_APPLICATION_NAMING,
     });
+
+    Service.applyNewApplicationDefaults(createBy.data);
 
     return { createBy, carryForward: null };
   }
@@ -403,6 +614,41 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
+  /*
+   * A batch of traces, logs or metrics arrived from this application: its
+   * <signal>LastReceivedAt column says so (RumTelemetrySignal, issue #5770).
+   *
+   * The OpenTelemetry ingest path calls this behind its per-signal
+   * maintenance fence (OtelIngestBaseService), so it runs at most once per
+   * signal per application per fence window however many batches arrive -
+   * no throttle of its own here. Hook-free and without an updatedAt
+   * refresh for the reason the replay markers above are: a passive
+   * timestamp must not churn configEpoch, which every live recorder
+   * watches. It throws on failure, so the caller can release its fence and
+   * let the next batch try again.
+   */
+  @CaptureSpan()
+  public async markTelemetrySignalReceived(data: {
+    rumApplicationId: ObjectID;
+    signal: RumTelemetrySignal;
+  }): Promise<void> {
+    const column: RumTelemetrySignalColumn | undefined =
+      RUM_TELEMETRY_SIGNAL_COLUMNS[data.signal];
+
+    if (!column) {
+      return;
+    }
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: data.rumApplicationId,
+      data: {
+        [column]: OneUptimeDate.getCurrentDate(),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+      skipUpdateDateColumn: true,
+    });
+  }
+
   @CaptureSpan()
   public async markSessionReplayBudgetExceeded(
     rumApplicationId: ObjectID,
@@ -536,6 +782,12 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * "disconnected" is the stored value; the Dashboard says "No recent
+   * traffic", in grey (RumApplicationStatus, issue #6191). A RUM
+   * application's data comes from the people using the app, so fifteen
+   * minutes with nothing is usually nobody using it, not a broken link.
+   */
   @CaptureSpan()
   public async markDisconnectedApplications(): Promise<void> {
     /*
@@ -544,7 +796,8 @@ export class Service extends ProjectReferencesService<Model> {
      * OtelIngestBaseService) — lastSeenAt is legitimately up to
      * ~5 minutes stale during continuous telemetry, so a threshold
      * equal to the fence TTL flaps healthy resources. 15 minutes
-     * gives 3x headroom.
+     * gives 3x headroom. The status's words say the same number, so
+     * both read it from RumApplicationStatus.
      */
     /*
      * Measured in time OneUptime was receiving: a stretch when OneUptime
@@ -553,7 +806,7 @@ export class Service extends ProjectReferencesService<Model> {
      * stretch this is exactly 15 minutes ago.
      */
     const silenceCutoff: Date = await ReceivingCoverage.getSilenceCutoff({
-      silenceInMinutes: 15,
+      silenceInMinutes: RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,
     });
 
     const connectedApps: Array<Model> = await this.findBy({

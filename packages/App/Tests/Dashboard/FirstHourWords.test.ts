@@ -38,13 +38,41 @@ function read(...segments: Array<string>): string {
   return fs.readFileSync(path.join(...segments), "utf8");
 }
 
+/*
+ * It said "... and emails the Project Owners." until #7055: wrong in a
+ * project whose on-call rule pages somebody for every new incident, which
+ * the newcomer walks met three times. Who is told depends on the project,
+ * so the step after the first says it for the monitor the form holds (When
+ * this goes down, from the resolver a saved monitor's overview reads). It
+ * named it "the Criteria step"; since the first step was named for what it
+ * holds (#7463), What to Monitor, the card says the next step.
+ */
 const CREATE_MONITOR_DESCRIPTION: string =
-  "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert and emails the project's owners.";
+  "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert, and the next step shows who is told.";
+
+const PREVIOUS_CREATE_MONITOR_DESCRIPTION: string =
+  "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert and emails the Project Owners.";
+
+const CRITERIA_STEP_CREATE_MONITOR_DESCRIPTION: string =
+  "Pick what to monitor and give it a name. Everything else starts with defaults you can change. When something goes wrong, OneUptime opens an incident or alert, and the Criteria step shows who is told.";
 
 const WHITESPACE_RUN: RegExp = /\s+/g;
 
+/*
+ * The Welcome checklist ticks its steps on outcomes since #6803, and each
+ * step says when it is done: the on-call step's sentence gained "Done when
+ * ...", and still says who is told until then. Its guided setup ends in a
+ * test page, and the step ticks once one is acknowledged, so that is what
+ * "Done when" says since #6937.
+ */
 const ON_CALL_STEP_DESCRIPTION: string =
-  "Page the right person when an incident or alert opens. Until then, the project's owners get an email.";
+  "Page the right person when an incident or alert opens. Done when a test page is acknowledged. Until then, the Project Owners get an email.";
+
+const PREVIOUS_ON_CALL_STEP_DESCRIPTION: string =
+  "Page the right person when an incident or alert opens. Until then, the Project Owners get an email.";
+
+const RULE_ON_CALL_STEP_DESCRIPTION: string =
+  "Page the right person when an incident or alert opens. Done when an on-call rule runs a policy that reaches someone. Until then, the Project Owners get an email.";
 
 const EVERY_NEW_EVENT_TITLE: string =
   "Page this policy for every new incident and alert";
@@ -63,6 +91,10 @@ const NEW_SENTENCES: Array<string> = [
 const RETIRED_SENTENCES: Array<string> = [
   "Pick what to monitor and give it a name. Everything else starts with defaults you can change.",
   "Route alerts and incidents to the right person at the right time.",
+  PREVIOUS_ON_CALL_STEP_DESCRIPTION,
+  PREVIOUS_CREATE_MONITOR_DESCRIPTION,
+  CRITERIA_STEP_CREATE_MONITOR_DESCRIPTION,
+  RULE_ON_CALL_STEP_DESCRIPTION,
 ];
 
 /*
@@ -94,10 +126,18 @@ const NON_ENGLISH: Array<string> = Object.keys(locales)
   .sort();
 
 describe("where the newcomer reads it", () => {
-  test("Create Monitor's card says who is told when it goes down", () => {
+  test("Create Monitor's card says where it shows who is told when it goes down", () => {
     const page: string = read(DASHBOARD_SRC, "Pages", "Monitor", "Create.tsx");
 
     expect(page).toContain(`"${CREATE_MONITOR_DESCRIPTION}"`);
+    // And the next step, Criteria, does show it, for the monitor the form holds.
+    expect(page).toContain("<MonitorDraftWhoIsTold");
+    expect(page.indexOf("<MonitorDraftWhoIsTold")).toBeGreaterThan(
+      page.indexOf('stepId: "criteria"'),
+    );
+    expect(page.indexOf("<MonitorDraftWhoIsTold")).toBeLessThan(
+      page.indexOf('stepId: "monitoring-interval"'),
+    );
   });
 
   test("the Home checklist's on-call step says who is told until there is a policy", () => {
@@ -105,13 +145,17 @@ describe("where the newcomer reads it", () => {
       DASHBOARD_SRC,
       "Components",
       "Home",
-      "GettingStarted.tsx",
-    );
+      "WelcomeChecklist",
+      "WelcomeChecklistCatalog.ts",
+    ).replace(WHITESPACE_RUN, " ");
+    const start: number = checklist.indexOf("step: WelcomeStep.OnCall,");
     const step: string = checklist.slice(
-      checklist.indexOf('key: "create-on-call-policy"'),
+      start,
+      checklist.indexOf("step: WelcomeStep.StatusPage,", start),
     );
 
-    expect(step).toContain('title: "Set up an on-call policy"');
+    expect(start).toBeGreaterThan(-1);
+    expect(step).toContain('title: translationKey("Set up an on-call policy")');
     expect(step).toContain(`"${ON_CALL_STEP_DESCRIPTION}"`);
   });
 
@@ -133,6 +177,13 @@ describe("where the newcomer reads it", () => {
     const sources: Array<string> = [
       read(DASHBOARD_SRC, "Pages", "Monitor", "Create.tsx"),
       read(DASHBOARD_SRC, "Components", "Home", "GettingStarted.tsx"),
+      read(
+        DASHBOARD_SRC,
+        "Components",
+        "Home",
+        "WelcomeChecklist",
+        "WelcomeChecklistCatalog.ts",
+      ),
     ];
 
     for (const retired of RETIRED_SENTENCES) {
@@ -257,8 +308,8 @@ describe("in every language", () => {
     }
   });
 
-  test("all 17 locales are here", () => {
-    expect(Object.keys(locales)).toHaveLength(17);
+  test("all 18 locales are here", () => {
+    expect(Object.keys(locales)).toHaveLength(18);
   });
 
   test.each(NON_ENGLISH)("%s translates every sentence", (code: string) => {

@@ -90,9 +90,11 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import useBulkOidTemplateActions from "../../Components/NetworkDevice/useBulkOidTemplateActions";
 import useBulkCreatePingMonitors from "../../Components/NetworkDevice/useBulkCreatePingMonitors";
+import useBulkCreateDeviceMonitors from "../../Components/NetworkDevice/DeviceMonitorCreation/useBulkCreateDeviceMonitors";
 import useBulkSwitchToProbePolling from "../../Components/NetworkDevice/useBulkSwitchToProbePolling";
 import useBulkSnmpCredentialProfileActions from "../../Components/NetworkDevice/useBulkSnmpCredentialProfileActions";
 import useBulkShortenDeviceNames from "../../Components/NetworkDevice/useBulkShortenDeviceNames";
+import useBulkApplyNamingRules from "../../Components/NetworkDevice/Naming/useBulkApplyNamingRules";
 import useBulkSiteActions from "../../Components/NetworkDevice/useBulkSiteActions";
 import useBulkDeviceRoleActions from "../../Components/NetworkDevice/useBulkDeviceRoleActions";
 import useBulkApplyVendorTemplate from "../../Components/NetworkDevice/useBulkApplyVendorTemplate";
@@ -104,7 +106,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AppLink from "../../Components/AppLink/AppLink";
@@ -112,6 +114,8 @@ import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import { Gray500, Green, Red500, Yellow500 } from "Common/Types/BrandColors";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import ProbeElement from "Common/UI/Components/Probe/Probe";
 import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
@@ -123,6 +127,7 @@ import DeviceSummaryCards from "../../Components/NetworkDevice/DeviceSummaryCard
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
+  DEVICE_BOUND_MONITOR_SELECT,
   DEVICE_STATUS_SELECT,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
@@ -134,6 +139,7 @@ import DeviceStatusUtil, {
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
+  getBoundMonitorNotCheckedQualifier,
   getStaleTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
@@ -171,14 +177,16 @@ import {
   FilterOperator,
 } from "../../Components/ResourceOwners/FilterChipDropdownTypes";
 import IconProp from "Common/Types/Icon/IconProp";
-import { getSnmpConfigFormFields } from "./SnmpConfigFormFields";
+import { getNetworkDeviceSnmpFormFields } from "./SnmpConfigFormFields";
 import { getMacAddressFormField } from "./MacAddressFormField";
 import {
   NetworkDeviceAssetFacts,
   getNetworkDeviceAssetFacts,
 } from "Common/Utils/NetworkDevice/NetworkDeviceAssetFacts";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Stable object identity, because ModelTable decides whether to refetch by
@@ -691,6 +699,8 @@ const NetworkDevices: FunctionComponent<
       modelType: NetworkDevice,
       // One at a time: each device's write recomputes its site's health.
       concurrency: 1,
+      // Where Archive says to unarchive: Network's side menu names it so.
+      archivedPageTitle: translationKey("Archived Devices"),
     });
 
   /*
@@ -716,6 +726,17 @@ const NetworkDevices: FunctionComponent<
     bulkActions: createPingMonitorBulkActions,
     modals: createPingMonitorBulkActionModals,
   } = useBulkCreatePingMonitors();
+
+  /*
+   * Monitors from a template for devices already added (issue #10990):
+   * however they came in, on the server, never a second one from the same
+   * template. What turns an estate added months ago into a monitored one
+   * without deleting and rediscovering it.
+   */
+  const {
+    bulkActions: createDeviceMonitorBulkActions,
+    modals: createDeviceMonitorBulkActionModals,
+  } = useBulkCreateDeviceMonitors();
 
   /*
    * The other way out of "No monitor", and the better one for most of the
@@ -753,6 +774,20 @@ const NetworkDevices: FunctionComponent<
    */
   const { bulkActions: shortenDeviceNameBulkActions } =
     useBulkShortenDeviceNames();
+
+  /*
+   * The project's naming convention, for a selection (issue #6619): the
+   * selected devices that do not follow the naming rules, renamed after a
+   * preview of every rename.
+   */
+  const {
+    bulkActions: applyNamingRulesBulkActions,
+    modals: applyNamingRulesModals,
+  } = useBulkApplyNamingRules({
+    onRenamed: (): void => {
+      setRefreshToggle(ObjectID.generate().toString());
+    },
+  });
 
   /*
    * Where a device is, what it is and what it collects, for a whole
@@ -837,6 +872,15 @@ const NetworkDevices: FunctionComponent<
         })
       ) {
         (values as Record<string, unknown>)["probe"] = addDevicePrefill.probeId;
+      }
+
+      /*
+       * The site whose default SNMPv3 credentials signed the traps it sent
+       * before it was a device (#11174): added there, it is polled with
+       * them and its traps are taken as its neighbours' are.
+       */
+      if (addDevicePrefill.siteId) {
+        (values as Record<string, unknown>)["site"] = addDevicePrefill.siteId;
       }
 
       return values;
@@ -995,7 +1039,7 @@ const NetworkDevices: FunctionComponent<
   useRefreshProbesOnFocus(setProbes);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1080,7 +1124,9 @@ const NetworkDevices: FunctionComponent<
             ...snmpWalkBulkActions,
             ...snmpCredentialProfileBulkActions,
             ...switchToProbePollingBulkActions,
+            ...createDeviceMonitorBulkActions,
             ...createPingMonitorBulkActions,
+            ...applyNamingRulesBulkActions,
             ...shortenDeviceNameBulkActions,
             ...archiveBulkActions,
           ],
@@ -1093,6 +1139,12 @@ const NetworkDevices: FunctionComponent<
          * name people know it by.
          */
         searchableFields={["name", "description", "dnsName"]}
+        /*
+         * The Vendor filter read `vendor` before it read the maker the
+         * server keeps (issue #9363): a link or a bookmark made then still
+         * filters by Vendor.
+         */
+        renamedFilterKeys={{ vendor: "manufacturer" }}
         /*
          * Only what the chips cannot express — free text.
          *
@@ -1118,8 +1170,15 @@ const NetworkDevices: FunctionComponent<
             type: FieldType.Text,
           },
           {
+            /*
+             * The maker the Vendor / Model column shows (issue #9363), which
+             * the server keeps on each device: the vendor saved on it or read
+             * by its poll, or else what its SNMP identity, its controller or
+             * the Discovered Devices list names. The `vendor` column alone
+             * missed every device whose maker came from anywhere else.
+             */
             field: {
-              vendor: true,
+              manufacturer: true,
             },
             title: "Vendor",
             type: FieldType.Text,
@@ -1226,7 +1285,7 @@ const NetworkDevices: FunctionComponent<
                 "{{deviceName}} was created and its probe polls it as usual, but its Ping monitor was not created: {{error}} Nothing raises an incident for this device yet — open it and use Create Ping Monitor to try again.",
                 {
                   deviceName: deviceName,
-                  error: API.getFriendlyMessage(err),
+                  error: errorInSentence(API.getFriendlyMessage(err)),
                 },
               ),
             });
@@ -1342,7 +1401,7 @@ const NetworkDevices: FunctionComponent<
            * header says that in one sentence instead of asking nine
            * questions.
            */
-          ...getSnmpConfigFormFields({
+          ...getNetworkDeviceSnmpFormFields({
             collapsibleSection: ADD_DEVICE_SNMP_SECTION,
           }),
           {
@@ -1508,6 +1567,38 @@ const NetworkDevices: FunctionComponent<
                     );
                   }
 
+                  /*
+                   * Bound, but the monitor is not checked - its monitoring
+                   * is off, or it is archived - so it gives the device no
+                   * verdict (issue #6965): Pending, and the qualifier says
+                   * why it will not change until the monitor is checked
+                   * again.
+                   */
+                  const notCheckedQualifier: {
+                    text: string;
+                    tooltip: string;
+                    pendingTooltip: string;
+                  } | null = getBoundMonitorNotCheckedQualifier(item);
+
+                  if (notCheckedQualifier) {
+                    return (
+                      <div className="flex items-center gap-1.5">
+                        <Pill
+                          text="Pending"
+                          color={Gray500}
+                          size={PillSize.Small}
+                          tooltip={notCheckedQualifier.pendingTooltip}
+                        />
+                        <Pill
+                          text={notCheckedQualifier.text}
+                          color={Gray500}
+                          size={PillSize.Small}
+                          tooltip={notCheckedQualifier.tooltip}
+                        />
+                      </div>
+                    );
+                  }
+
                   return (
                     <Pill
                       text="Pending"
@@ -1521,6 +1612,10 @@ const NetworkDevices: FunctionComponent<
                 return (
                   <Pill
                     text={item.currentMonitorStatus.name}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.MonitorStatus,
+                      item.currentMonitorStatus.name,
+                    )}
                     color={item.currentMonitorStatus.color || Gray500}
                     size={PillSize.Small}
                     tooltip="Reported by the monitor bound to this device."
@@ -1629,6 +1724,10 @@ const NetworkDevices: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: NetworkDevice): string | undefined => {
+              return item.name;
+            },
             getElement: (item: NetworkDevice): ReactElement => {
               const route: Route = RouteUtil.populateRouteParams(
                 RouteMap[PageMap.NETWORK_DEVICE_VIEW] as Route,
@@ -1642,7 +1741,7 @@ const NetworkDevices: FunctionComponent<
                     to={route}
                     className="text-sm font-medium text-gray-900 hover:underline"
                   >
-                    {(item.name as string) || "—"}
+                    {(item.name as string) || <TableEmptyValue />}
                   </AppLink>
                   {/*
                    * The SNMP name under the name, when it is a different
@@ -1664,9 +1763,22 @@ const NetworkDevices: FunctionComponent<
             hideOnMobile: true,
           },
           {
+            /*
+             * Sorted by the maker it shows (issue #9363): the server keeps
+             * on each device the maker its asset facts name, which is what
+             * the cell draws below and what the Vendor filter matches. Keyed
+             * by the `vendor` column, the header put every device whose
+             * maker came from discovery, its controller or its sysDescr
+             * where a device with none goes.
+             */
             field: {
-              vendor: true,
+              manufacturer: true,
             },
+            /*
+             * The identity it had while keyed by `vendor`, so whoever hid or
+             * moved it with Customize Columns keeps it hidden or moved.
+             */
+            id: "vendor",
             title: "Vendor / Model",
             type: FieldType.Element,
             hideOnMobile: true,
@@ -1681,13 +1793,13 @@ const NetworkDevices: FunctionComponent<
                 getNetworkDeviceAssetFacts(item);
 
               if (!facts.manufacturer && !facts.model) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
 
               return (
                 <div>
                   <div className="text-sm text-gray-900">
-                    {facts.manufacturer || "—"}
+                    {facts.manufacturer || <TableEmptyValue />}
                   </div>
                   {facts.model && (
                     <div className="text-xs text-gray-500">{facts.model}</div>
@@ -1754,7 +1866,7 @@ const NetworkDevices: FunctionComponent<
                  */
                 return (
                   <span
-                    className="text-sm text-gray-400"
+                    className="text-sm text-gray-500"
                     title={translator.translateText(
                       "No role assigned — worked out from the device's SNMP identity.",
                     )}
@@ -1783,7 +1895,7 @@ const NetworkDevices: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: NetworkDevice): ReactElement => {
               if (!item.site?.name || !item.site?._id) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
 
               const route: Route = RouteUtil.populateRouteParams(
@@ -1835,7 +1947,7 @@ const NetworkDevices: FunctionComponent<
               ) {
                 return (
                   <span
-                    className="text-sm text-gray-400"
+                    className="text-sm text-gray-500"
                     title={translator.translateText(
                       "Monitor-backed devices are not polled by a probe. Their status comes from the monitor bound to them.",
                     )}
@@ -1870,14 +1982,11 @@ const NetworkDevices: FunctionComponent<
                 )
               ) {
                 return (
-                  <span
-                    className="text-sm text-gray-400"
+                  <TableEmptyValue
                     title={translator.translateText(
                       "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
                     )}
-                  >
-                    —
-                  </span>
+                  />
                 );
               }
 
@@ -1891,7 +2000,7 @@ const NetworkDevices: FunctionComponent<
               if (hasNoSnmpInventory(item)) {
                 return (
                   <span
-                    className="text-sm text-gray-400"
+                    className="text-sm text-gray-500"
                     title={NO_SNMP_INTERFACES_LABEL.tooltip}
                   >
                     {NO_SNMP_INTERFACES_LABEL.text}
@@ -1901,14 +2010,11 @@ const NetworkDevices: FunctionComponent<
 
               if (!item.lastPolledAt) {
                 return (
-                  <span
-                    className="text-sm text-gray-400"
+                  <TableEmptyValue
                     title={translator.translateText(
                       "Interfaces are collected by the first successful SNMP walk. This device has not been polled yet.",
                     )}
-                  >
-                    —
-                  </span>
+                  />
                 );
               }
 
@@ -1946,20 +2052,17 @@ const NetworkDevices: FunctionComponent<
                 )
               ) {
                 return (
-                  <span
-                    className="text-sm text-gray-400"
+                  <TableEmptyValue
                     title={translator.translateText(
                       "Last contact is stamped by a probe's poll, which does not run on a monitor-backed device. Its status comes from the monitor bound to it.",
                     )}
-                  >
-                    —
-                  </span>
+                  />
                 );
               }
 
               if (!item.lastSeenAt) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("Never")}
                   </span>
                 );
@@ -2031,8 +2134,16 @@ const NetworkDevices: FunctionComponent<
           ...DEVICE_STATUS_SELECT,
           // For the "No monitor" qualifier beside a monitor-backed Pending.
           monitorId: true,
+          // For the "Monitoring off" and "Monitor archived" qualifiers.
+          ...DEVICE_BOUND_MONITOR_SELECT,
           interfacesDown: true,
           sysName: true,
+          /*
+           * What the Vendor / Model cell reads its maker and model from,
+           * through the asset facts. The column itself is keyed by the maker
+           * the server keeps (manufacturer), which it sorts by.
+           */
+          vendor: true,
           deviceModel: true,
           /*
            * What "Shorten Names to Hostname" plans its confirmation from and
@@ -2085,6 +2196,7 @@ const NetworkDevices: FunctionComponent<
         }}
       />
       {siteBulkActionModals}
+      {applyNamingRulesModals}
       {deviceRoleBulkActionModals}
       {labelBulkActionModals}
       {ownerBulkActionModals}
@@ -2093,6 +2205,7 @@ const NetworkDevices: FunctionComponent<
       {snmpCredentialProfileBulkActionModals}
       {switchToProbePollingBulkActionModals}
       {createPingMonitorBulkActionModals}
+      {createDeviceMonitorBulkActionModals}
     </Fragment>
   );
 };

@@ -110,7 +110,7 @@ const NOT_A_BOOLEAN_MESSAGE: string =
 const NO_ACKNOWLEDGED_STATE_MESSAGE: string =
   "This project has no Acknowledged alert state, so the alerts cannot be acknowledged. Declare the incident without acknowledging them, or add an Acknowledged state in the alert settings.";
 const MAY_NOT_ACKNOWLEDGE_MESSAGE: string =
-  "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a project admin for permission.";
+  "You do not have permission to acknowledge one or more of these alerts. Declare the incident without acknowledging them, or ask a Project Admin for permission.";
 const ACKNOWLEDGE_FAILED_LOG_PREFIX: string =
   "Acknowledging the alerts an incident was declared from failed in IncidentService.onCreateSuccess: ";
 const MAY_NOT_CHANGE_STATE_MESSAGE: string =
@@ -128,6 +128,13 @@ type CarriedForward = {
    * declare here, which a person makes or which names no rule.
    */
   declaredByAlertIncidentRuleName: string | null;
+  /*
+   * Whether the alerts' owners become the incident's (#10867): the default
+   * for a declare from alerts, as these make it, and false without alerts.
+   */
+  carryOverAlertOwners: boolean;
+  // When its feed starts, taken before it is written (#10911): any moment.
+  feedStartsAt: unknown;
 };
 
 /*
@@ -140,6 +147,8 @@ const NOTHING_CARRIED: CarriedForward = {
   acknowledgedAlertStateId: null,
   alertIdsToAcknowledge: [],
   declaredByAlertIncidentRuleName: null,
+  carryOverAlertOwners: false,
+  feedStartsAt: expect.any(Date),
 };
 
 type AuthorizeArgs = {
@@ -771,6 +780,8 @@ function carried(
     acknowledgedAlertStateId: acknowledgedAlertStateId,
     alertIdsToAcknowledge: alertIdsToAcknowledge,
     declaredByAlertIncidentRuleName: null,
+    carryOverAlertOwners: alertIds.length > 0,
+    feedStartsAt: expect.any(Date),
   };
 }
 
@@ -851,7 +862,9 @@ describe("IncidentService.onBeforeCreate with a request to acknowledge the alert
       "acknowledgedAlertStateId",
       "alertIdsToAcknowledge",
       "alertIdsToLink",
+      "carryOverAlertOwners",
       "declaredByAlertIncidentRuleName",
+      "feedStartsAt",
       "startingStage",
     ]);
     // A member's declaration names no alert incident rule.
@@ -929,7 +942,9 @@ describe("IncidentService.onBeforeCreate with a request to acknowledge the alert
       "acknowledgedAlertStateId",
       "alertIdsToAcknowledge",
       "alertIdsToLink",
+      "carryOverAlertOwners",
       "declaredByAlertIncidentRuleName",
+      "feedStartsAt",
       "startingStage",
     ]);
     // A member's declaration names no alert incident rule.
@@ -1215,6 +1230,8 @@ describe("IncidentService.onBeforeCreate with a request to acknowledge the alert
       acknowledgedAlertStateId: null,
       alertIdsToAcknowledge: [],
       declaredByAlertIncidentRuleName: null,
+      carryOverAlertOwners: true,
+      feedStartsAt: expect.any(Date),
     });
   });
 
@@ -1433,6 +1450,8 @@ describe("IncidentService.onBeforeCreate with a request to acknowledge the alert
       acknowledgedAlertStateId: null,
       alertIdsToAcknowledge: [],
       declaredByAlertIncidentRuleName: null,
+      carryOverAlertOwners: true,
+      feedStartsAt: expect.any(Date),
     });
     expect(counter).toHaveBeenCalledTimes(1);
 

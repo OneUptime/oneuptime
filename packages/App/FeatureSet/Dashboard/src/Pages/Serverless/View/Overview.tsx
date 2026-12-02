@@ -3,6 +3,10 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import ResourceConnectionGuideCard from "../../../Components/ResourceConnection/ResourceConnectionGuideCard";
 import { getServerlessFunctionConnectionGuide } from "../../../Components/ResourceConnection/ResourceConnectionGuides";
+import {
+  ServerlessFunctionStatusDescription,
+  describeServerlessFunctionStatus,
+} from "Common/Types/Serverless/ServerlessFunctionStatus";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -18,7 +22,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import OneUptimeDate from "Common/Types/Date";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
@@ -38,12 +42,14 @@ import ResourceOverview, {
 import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
 import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
 import ChartCard from "../../../Components/TelemetryResource/ChartCard";
+import { getFailedSpansRoute } from "../../../Components/TelemetryResource/FailedSpansRoute";
+import { TraceSpanType } from "Common/Types/Telemetry/TraceSpanType";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
   fetchSpanMetrics,
   formatCompact,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatPercent,
   SpanMetrics,
 } from "../../../Components/TelemetryResource/telemetryMetrics";
@@ -240,7 +246,7 @@ const ServerlessFunctionOverview: FunctionComponent<
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -252,6 +258,12 @@ const ServerlessFunctionOverview: FunctionComponent<
   }
 
   const fn: ServerlessFunction = serverlessFunction;
+  // The hero's pill, read as the connection card under it reads the record.
+  const status: ServerlessFunctionStatusDescription =
+    describeServerlessFunctionStatus({
+      otelCollectorStatus: fn.otelCollectorStatus,
+      lastSeenAt: fn.lastSeenAt,
+    });
   const m: SpanMetrics | null = metrics;
   const runtime: string = [fn.runtimeName, fn.runtimeVersion]
     .filter((s: string | undefined): boolean => {
@@ -277,7 +289,7 @@ const ServerlessFunctionOverview: FunctionComponent<
   const tiles: Array<ResourceOverviewTile> = [
     {
       title: "Invocations",
-      value: m ? formatCompact(m.total) : "—",
+      value: m ? formatCompact(m.total, translator) : undefined,
       icon: IconProp.Bolt,
       iconColor: "blue",
       loading: metricsLoading,
@@ -286,22 +298,30 @@ const ServerlessFunctionOverview: FunctionComponent<
     },
     {
       title: "Error rate",
-      value: m ? formatPercent(m.errorRatePercent) : "—",
+      value: m ? formatPercent(m.errorRatePercent, translator) : undefined,
       icon: IconProp.Alert,
       iconColor: "rose",
       loading: metricsLoading,
       sublabel: m
         ? translator.translateTemplate("{{errors}} errored", {
-            errors: formatCompact(m.errors),
+            errors: formatCompact(m.errors, translator),
           })
         : undefined,
       percent: m ? m.errorRatePercent : null,
       thresholds: { warn: 1, danger: 5 },
+      // The invocations it counts that failed: every span of the function.
+      to: getFailedSpansRoute({
+        tracesRoute: populate(PageMap.SERVERLESS_FUNCTION_VIEW_TRACES),
+        timeRange: timeRange,
+        spanType: TraceSpanType.All,
+      }),
       description: SERVERLESS_METRIC_DESCRIPTIONS.errorRate,
     },
     {
       title: "p95 duration",
-      value: m ? formatDurationMs(m.p95DurationMs) : "—",
+      value: m
+        ? formatDurationMsInLanguage(m.p95DurationMs, translator)
+        : undefined,
       icon: IconProp.Clock,
       iconColor: "violet",
       loading: metricsLoading,
@@ -310,7 +330,10 @@ const ServerlessFunctionOverview: FunctionComponent<
     },
     {
       title: "Instances",
-      value: instanceCount === null ? "—" : formatCompact(instanceCount),
+      value:
+        instanceCount === null
+          ? undefined
+          : formatCompact(instanceCount, translator),
       icon: IconProp.Cube,
       iconColor: "amber",
       loading: instanceCount === null,
@@ -353,7 +376,7 @@ const ServerlessFunctionOverview: FunctionComponent<
         syncId={`serverless-${modelId.toString()}`}
         yLegend="ms"
         yFormatter={(n: number): string => {
-          return formatDurationMs(n);
+          return formatDurationMsInLanguage(n, translator);
         }}
         loading={metricsLoading && !m}
         description={SERVERLESS_METRIC_DESCRIPTIONS.p95DurationChart}
@@ -395,6 +418,14 @@ const ServerlessFunctionOverview: FunctionComponent<
         identifier={(fn.functionIdentifier as string) || ""}
         identifierLabel="faas.name"
         status={fn.otelCollectorStatus}
+        /*
+         * Receiving data, No recent invocations or Waiting for data -
+         * never "Disconnected": a function nothing has invoked for a while
+         * is idle, not broken (ServerlessFunctionStatus, issue #6269).
+         */
+        statusLabel={status.label}
+        statusTone={status.tone}
+        statusDescription={status.description}
         lastSeenAt={fn.lastSeenAt}
         connectionGuide={
           <ResourceConnectionGuideCard
@@ -438,6 +469,7 @@ const ServerlessFunctionOverview: FunctionComponent<
         detailRows={detailRows}
         detailsDescription={RESOURCE_OVERVIEW_DETAILS_DESCRIPTION}
         recordId={modelId.toString()}
+        recordModelType={ServerlessFunction}
         settingsRoute={populate(PageMap.SERVERLESS_FUNCTION_VIEW_SETTINGS)}
         labels={fn.labels}
       />

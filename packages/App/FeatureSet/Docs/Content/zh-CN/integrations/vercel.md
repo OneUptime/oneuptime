@@ -40,7 +40,7 @@ flowchart TB
 
 ### 选择套餐
 
-选择 **免费**、**Growth** 或 **Scale**。这些是 OneUptime 自己的套餐，价格以 [oneuptime.com/pricing](https://oneuptime.com/pricing) 上列出的为准。
+选择 **Free**、**Growth** 或 **Scale**。这些是 OneUptime 自己的套餐，价格以 [oneuptime.com/pricing](https://oneuptime.com/pricing) 上列出的为准。
 
 ### 为资源命名并选择设置
 
@@ -148,7 +148,7 @@ Drain 会把 Vercel 记录的关于你的项目的内容发送到 OneUptime：�
 
 | | 工作方式 |
 | --- | --- |
-| 套餐 | **免费**、**Growth** 和 **Scale**，价格与 oneuptime.com 上的相同：套餐的每用户价格、每个监视器每月 $1 的活跃监视器，以及按 GB 计费的遥测。 |
+| 套餐 | **Free**、**Growth** 和 **Scale**，价格与 oneuptime.com 上的相同：套餐的每用户价格、每个监视器每月 $1 的活跃监视器，以及按 GB 计费的遥测。 |
 | 在哪里付款 | 在你的 Vercel 发票上，每月一次，每个资源分别计费。Vercel 会在资源上显示当月到目前为止的用量，每小时更新一次。 |
 | 试用期 | 套餐试用期内不收取任何费用：用户、监视器和遥测都不收费。 |
 | 更改套餐 | 在 Vercel 中的资源上更改，或在 OneUptime 的 **项目设置 → 账单和发票 → 账单** 下更改。在任一处更改都会同时更改两边。 |
@@ -188,7 +188,7 @@ Drain 会把 Vercel 记录的关于你的项目的内容发送到 OneUptime：�
 Vercel 会显示 OneUptime 对 drain 投递的应答：
 
 - 消息中带有 `x-vercel-signature` 的 `403`：Vercel 没有用它发送的密钥为投递签名。对于自定义 drain，请检查它的 `x-oneuptime-token` 请求头，并把它的签名密钥设为同一个密钥。
-- `401`：OneUptime 找不到使用 drain 所发送密钥的项目：该密钥已被删除，或者在两处都输错了。请使用 **项目设置 → 遥测与 APM → 摄取密钥** 中的密钥。
+- `401`：OneUptime 找不到使用 drain 所发送密钥的项目：该密钥已被删除，或者输错了。请使用 **项目设置 → 遥测与 APM → 摄取密钥** 中的密钥。
 - `422`：该密钥已被停用。请在同一页面上重新启用它，或使用另一个密钥。
 :::
 
@@ -205,7 +205,7 @@ OneUptime 需要一个经 Vercel 验证的电子邮件地址，而使用该地�
 ## 后续步骤
 
 :::cards
-- [跟踪浏览器](/docs/telemetry/traces-explorer): 找到一个慢请求及其 span。
+- [追踪浏览器](/docs/telemetry/traces-explorer): 找到一个慢请求及其 span。
 - [日志浏览器](/docs/telemetry/logs-explorer): 搜索你的 Vercel 日志。
 - [状态页面](/docs/status-pages/index): 为资源的状态页面应用你的品牌，并添加订阅者。
 - [摄取密钥](/docs/telemetry/ingestion-keys): 轮换或停用资源的密钥。

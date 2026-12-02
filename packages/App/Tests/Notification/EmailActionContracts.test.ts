@@ -36,6 +36,7 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "preferencesLink",
   "projectHomeLink",
   "dashboardLink",
+  "adminDashboardLink",
   "invoicePdfUrl",
   "incidentViewLink",
   "alertViewLink",
@@ -44,6 +45,7 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "scheduledMaintenanceViewLink",
   "onCallPolicyViewLink",
   "scheduleViewLink",
+  "getCoverLink",
   "statusPageViewLink",
   "viewAIAgentLink",
   "viewAIAgentsLink",
@@ -51,6 +53,10 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "viewProbesLink",
   "viewMonitorsLink",
   "sloViewLink",
+  "tableViewLink",
+  "pipelineViewLink",
+  "dataStoreViewLink",
+  "resourceViewLink",
   "acknowledgeIncidentLink",
   "acknowledgeAlertLink",
   "acknowledgeIncidentEpisodeLink",
@@ -291,6 +297,32 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "Complete Registration",
     "registrationLink",
   ],
+  // Made an owner of a table, a pipeline or a data store (#9681).
+  [
+    "DataAssetOwnerAdded",
+    "tableViewLink",
+    "View on Dashboard",
+    "tableViewLink",
+  ],
+  [
+    "DataPipelineOwnerAdded",
+    "pipelineViewLink",
+    "View on Dashboard",
+    "pipelineViewLink",
+  ],
+  [
+    "DataStoreOwnerAdded",
+    "dataStoreViewLink",
+    "View on Dashboard",
+    "dataStoreViewLink",
+  ],
+  // Made an owner of a service, infrastructure, a dashboard, on-call (#9700).
+  [
+    "ResourceOwnerAdded",
+    "resourceViewLink",
+    "View on Dashboard",
+    "resourceViewLink",
+  ],
   [
     "ConfirmProjectSsoSignIn",
     "confirmationUrl",
@@ -305,6 +337,8 @@ const SINGLE_ACTION_CONTRACTS: Array<
   ],
   ["EmailChanged", "tokenVerifyUrl", "Verify Email", "tokenVerifyUrl"],
   ["ForgotPassword", "tokenVerifyUrl", "Reset Password", "tokenVerifyUrl"],
+  // The first password of an account a master admin created (#9139).
+  ["SetPassword", "tokenVerifyUrl", "Set Your Password", "tokenVerifyUrl"],
   /*
    * "Your password was changed": the way out for somebody who did not
    * change it is a reset, sent to the address on the account.
@@ -481,6 +515,13 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "Verify Email Address",
     "tokenVerifyUrl",
   ],
+  // A self-hosted account is ready at sign-up: it opens the Dashboard (#7988).
+  [
+    "SignupAccountReadyEmail",
+    "dashboardLink",
+    "Open OneUptime",
+    "dashboardLink",
+  ],
   ["SloOwnerStatusChanged", "sloViewLink", "View on Dashboard", "sloViewLink"],
   [
     "StatusPageForgotPassword",
@@ -488,7 +529,7 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "Reset your password",
     "tokenVerifyUrl",
   ],
-  ["StatusPageMagicLink", "tokenVerifyUrl", "Log In", "tokenVerifyUrl"],
+  ["StatusPageMagicLink", "tokenVerifyUrl", "Sign In", "tokenVerifyUrl"],
   [
     "StatusPageOwnerAdded",
     "statusPageViewLink",
@@ -517,7 +558,7 @@ const SINGLE_ACTION_CONTRACTS: Array<
   [
     "TwoFactorBackupCodeUsed",
     "twoFactorAuthUrl",
-    "Manage two factor authentication",
+    "Manage Two-Factor Authentication",
     null,
   ],
   [
@@ -546,12 +587,6 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "onCallPolicyViewLink",
   ],
   [
-    "UserNextOnOnCallRoster",
-    "onCallPolicyViewLink",
-    "View on Dashboard",
-    "onCallPolicyViewLink",
-  ],
-  [
     "UserNoLongerActiveOnOnCallRoster",
     "onCallPolicyViewLink",
     "View on Dashboard",
@@ -559,12 +594,6 @@ const SINGLE_ACTION_CONTRACTS: Array<
   ],
   [
     "UserOnCallShiftReassigned",
-    "scheduleViewLink",
-    "View on Dashboard",
-    "scheduleViewLink",
-  ],
-  [
-    "UserOnCallShiftReminder",
     "scheduleViewLink",
     "View on Dashboard",
     "scheduleViewLink",
@@ -643,6 +672,52 @@ describe.each(PAGE_OUT_CONTRACTS)(
       (passOnLink: unknown) => {
         expectNavigation(
           render(template, { passOnLink }),
+          [action(key, label)],
+          [copyable(key)],
+        );
+      },
+    );
+  },
+);
+
+/*
+ * Upcoming shift emails: view the schedule/policy first, and - when the
+ * shift can be covered - a secondary "Get Cover" button pre-filled with the
+ * shift window (#11840). Without a cover link (e.g. a covering shift), the
+ * primary button stands alone.
+ */
+const UPCOMING_SHIFT_CONTRACTS: Array<[string, DestinationKey, string]> = [
+  ["UserOnCallShiftReminder", "scheduleViewLink", "View Schedule"],
+  ["UserNextOnOnCallRoster", "onCallPolicyViewLink", "View on Dashboard"],
+];
+
+describe.each(UPCOMING_SHIFT_CONTRACTS)(
+  "%s",
+  (template: string, key: DestinationKey, label: string) => {
+    test("opens the schedule/policy first, then offers Get Cover", () => {
+      expectNavigation(
+        render(template),
+        [action(key, label), action("getCoverLink", "Get Cover")],
+        [copyable(key)],
+      );
+    });
+
+    test("Get Cover is the quieter, secondary button", () => {
+      const getCover: Anchor | undefined = anchors(render(template)).find(
+        (anchor: Anchor): boolean => {
+          return anchor.text === "Get Cover";
+        },
+      );
+
+      expect(getCover).toBeDefined();
+      expect(render(template)).toContain("#f1f5f9");
+    });
+
+    test.each([undefined, "", null])(
+      "keeps the primary action alone when the cover link is %s",
+      (getCoverLink: unknown) => {
+        expectNavigation(
+          render(template, { getCoverLink }),
           [action(key, label)],
           [copyable(key)],
         );
@@ -757,6 +832,38 @@ describe("invitation actions respect membership and account state", () => {
         render("InviteMember", { isInvitationAccepted, isNewUser }),
         [action(key, label)],
         [copyable(key)],
+      );
+    },
+  );
+});
+
+/*
+ * The first account on a self-hosted server is its master admin: its
+ * welcome opens the Dashboard, then - the quieter button - the Admin
+ * Dashboard, where the server's settings are (#7988).
+ */
+describe("the welcome of a server's first account", () => {
+  test("opens the Dashboard first, then the Admin Dashboard", () => {
+    expectNavigation(
+      render("SignupAccountReadyEmail", { isMasterAdmin: "true" }),
+      [
+        action("dashboardLink", "Open OneUptime"),
+        action("adminDashboardLink", "Open Admin Dashboard"),
+      ],
+      [copyable("dashboardLink")],
+    );
+  });
+
+  test.each([undefined, "", null])(
+    "keeps the Dashboard alone when the Admin Dashboard's link is %s",
+    (adminDashboardLink: unknown) => {
+      expectNavigation(
+        render("SignupAccountReadyEmail", {
+          isMasterAdmin: "true",
+          adminDashboardLink,
+        }),
+        [action("dashboardLink", "Open OneUptime")],
+        [copyable("dashboardLink")],
       );
     },
   );

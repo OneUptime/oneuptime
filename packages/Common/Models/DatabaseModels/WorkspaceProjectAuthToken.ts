@@ -100,6 +100,11 @@ export interface SlackChannelCacheEntry {
   id: string;
   name: string;
   lastUpdated: string;
+  /*
+   * A project connected to a whole Slack Enterprise organization: the
+   * workspace (T...) the channel is in. A workspace's channels have none.
+   */
+  teamId?: string | undefined;
 }
 
 // Keyed by the lower-cased channel name.
@@ -107,11 +112,53 @@ export interface SlackChannelCache {
   [channelName: string]: SlackChannelCacheEntry;
 }
 
+// A workspace of a Slack Enterprise organization (Enterprise Grid).
+export interface SlackOrganizationWorkspace {
+  // Slack's team id: T...
+  id: string;
+  name: string;
+}
+
+/*
+ * A project's Slack connection. Most are to one workspace: teamId and
+ * teamName are the workspace's, as is the row's workspaceProjectId. A Slack
+ * Enterprise organization can instead install OneUptime for the whole
+ * organization (isEnterpriseInstall): then teamId, teamName and
+ * workspaceProjectId are the organization's (E...), and the workspaces it
+ * was added to are read from Slack (SlackOrganization). Nothing here is a
+ * credential: the bot token is the row's server-only authToken.
+ */
 export interface SlackMiscData extends MiscData {
   teamId: string;
   teamName: string;
   botUserId: string;
   channelCache?: SlackChannelCache;
+  // Installed for the whole Slack Enterprise organization, not one workspace.
+  isEnterpriseInstall?: boolean | undefined;
+  /*
+   * The Enterprise organization the installation is for, or the workspace
+   * it is in is part of - set by installs since organizations were
+   * supported; an older connection to a workspace has none.
+   */
+  enterpriseId?: string | undefined;
+  enterpriseName?: string | undefined;
+  /*
+   * A whole organization's installation: the workspaces OneUptime has been
+   * added to, as Slack last listed them (auth.teams.list), and when.
+   */
+  workspaces?: Array<SlackOrganizationWorkspace> | undefined;
+  workspacesReadAt?: string | undefined;
+  /*
+   * A whole organization's installation: the workspace channels are created
+   * in, and looked for first, when a rule names none.
+   */
+  defaultWorkspaceId?: string | undefined;
+  /*
+   * A whole organization's installation: the workspaces Slack listed once
+   * and lists no more - OneUptime was removed from them - by the names they
+   * had, the latest first, so a rule that still picks one can say which.
+   */
+  removedWorkspaces?: Array<SlackOrganizationWorkspace> | undefined;
 }
 
 /*
@@ -122,6 +169,17 @@ export interface SlackMiscData extends MiscData {
  */
 export interface MicrosoftTeamsMiscData extends MiscData {
   tenantId: string;
+  /*
+   * The organization the tenant is, as Microsoft Graph named it when admin
+   * consent was granted (MicrosoftTeamsOrganization): its display name
+   * ("Contoso") and its default domain ("contoso.onmicrosoft.com"). The
+   * settings page names the organization with them, so people know whose
+   * account to sign in with. A connection made before they were kept, or
+   * whose organization Graph did not name, has neither: the page names it
+   * by its tenant id.
+   */
+  organizationName?: string | undefined;
+  organizationDomain?: string | undefined;
   teamId: string;
   teamName: string;
   botId: string;
@@ -133,12 +191,27 @@ export interface MicrosoftTeamsMiscData extends MiscData {
   installedTeams?: Record<string, MicrosoftTeamsInstalledTeam>; // keyed by MicrosoftTeamsInstalledTeam.id — see that type, the key is not always a Graph team id.
 }
 
+// A team of a Mattermost server, as the server lists it.
+export interface MattermostConnectionTeam {
+  id: string;
+  // Its name in URLs: chat.example.com/<name>.
+  name: string;
+  displayName: string;
+}
+
 /*
- * A project's Mattermost connection: the server it is on, the one team of
- * that server OneUptime posts in, and the bot account it posts as. The
- * bot's access token is NOT part of this - it is the row's server-only
+ * A project's Mattermost connection: the server it is on, the bot account it
+ * posts as, and the teams of that server OneUptime posts in. The bot's
+ * access token is NOT part of this - it is the row's server-only
  * `authToken`. miscData is readable by every project Viewer, so it holds
  * nothing that would let anyone act as the bot.
+ *
+ * teamId, teamName and teamDisplayName are the default team: the team the
+ * project was connected to, until a member makes another one the default. A
+ * notification rule that names no team posts there. `teams` are every team
+ * the bot is a member of, as the server last listed them, and a rule may
+ * name any of them (MattermostTeams). A connection made before teams were
+ * listed has none: its one team is the default.
  */
 export interface MattermostMiscData extends MiscData {
   // The server's address, as OneUptime calls it: https://chat.example.com, with no trailing slash.
@@ -149,6 +222,15 @@ export interface MattermostMiscData extends MiscData {
   teamDisplayName: string;
   botUserId: string;
   botUsername: string;
+  teams?: Array<MattermostConnectionTeam> | undefined;
+  // When the server last listed `teams`.
+  teamsReadAt?: string | undefined;
+  /*
+   * The teams the server listed the bot in once and lists no more - the bot
+   * was taken out of them - by the names they had, the latest first, so a
+   * rule that still names one can say which (MattermostTeams).
+   */
+  removedTeams?: Array<MattermostConnectionTeam> | undefined;
 }
 
 export type WorkspaceMiscData =
@@ -279,13 +361,26 @@ class WorkspaceProjectAuthToken extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * The project's bot credential in the chat: the Slack bot token, the
+   * tenant's Microsoft Graph app token, or the Mattermost bot's access
+   * token with the server and team it works in (MattermostConnection). With
+   * it, anyone posts and reads as OneUptime's bot in the project's
+   * workspace. Server-only: nobody reads it through the API (read: []), and
+   * it is kept encrypted at rest (`encrypted: true`) - DatabaseService
+   * encrypts it on every write and decrypts it on every read, so every
+   * sender gets the token as the connect flow stored it. The
+   * EncryptProjectCredentials data migration encrypts the tokens stored
+   * before. Never read through a relation (EncryptedColumnsStayOffRelations):
+   * no model names this one.
+   */
   @TableColumn({
     secret: true,
+    encrypted: true,
     title: "Auth Token",
     required: true,
     unique: false,
     type: TableColumnType.VeryLongText,
-    canReadOnRelationQuery: true,
   })
   @Column({
     type: ColumnType.VeryLongText,
@@ -488,78 +583,6 @@ class WorkspaceProjectAuthToken extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-    ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-    ],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-    ],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-    ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-    ],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-    ],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }
 
 export default WorkspaceProjectAuthToken;

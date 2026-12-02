@@ -27,7 +27,7 @@ flowchart TB
 
 - Docker Engine 20.10 или новее и доступ root на хосте: агент читает `/var/run/docker.sock`.
 - Docker Compose v2 (команда `docker compose`), если вы устанавливаете через Docker Compose.
-- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приема** и скопируйте значение.
+- Ключ приёма. Создайте его в разделе **Настройки проекта → Телеметрия и APM → Ключи приёма** и скопируйте значение.
 - Исходящий HTTPS с хоста на ваш URL OneUptime.
 - Для логов контейнеров — контейнеры, которые используют драйвер логов Docker `json-file`, используемый Docker по умолчанию. См. [Для логов контейнеров нужен драйвер логов json-file](#для-логов-контейнеров-нужен-драйвер-логов-json-file).
 
@@ -48,7 +48,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/docker-agent:release
 ```
@@ -63,7 +63,7 @@ docker run -d \
   --read-only --tmpfs /tmp \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
   -e DOCKER_HOST_NAME="my-docker-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Да | Ваш URL OneUptime, например `https://oneuptime.com`, или ваш собственный экземпляр. Если экземпляр работает только по HTTP, используйте `http://` и его порт. |
-| `ONEUPTIME_SERVICE_TOKEN` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приема**. |
+| `ONEUPTIME_INGESTION_KEY` | Да | Ключ приёма из раздела **Настройки проекта → Телеметрия и APM → Ключи приёма**. |
 | `DOCKER_HOST_NAME` | Нет | Имя хоста в OneUptime. По умолчанию `docker-host`, поэтому дайте каждому хосту своё. |
 | `DOCKER_API_VERSION` | Нет | Версия API Docker Engine, на которой работает агент. По умолчанию пустая: агент согласует её с демоном, поэтому работает любой Docker Engine начиная с 20.10. Задавайте её, только чтобы закрепить версию (см. [Устранение неполадок](#устранение-неполадок)). |
+| от `ONEUPTIME_LOG_OPERATOR_1` до `ONEUPTIME_LOG_OPERATOR_5` | Нет | Собственные операторы коллектора, каждый в виде JSON, для формата логов, который агент не читает. См. [Чтение собственного формата логов](#чтение-собственного-формата-логов). |
 
 Чтобы изменить значение, удалите агент и снова выполните его команду (Docker CLI) или отредактируйте `docker-compose.yml` и выполните `docker compose up -d` (Docker Compose).
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | Метрики контейнеров | CPU (использование, процент, троттлинг), память (использование, лимит, процент), сетевой и блочный ввод-вывод, время работы, перезапуски и число процессов по каждому контейнеру каждые 30 секунд. |
 | Логи контейнеров | stdout и stderr каждого контейнера из его файла лога `json-file`. |
 
-Метрики и логи каждого контейнера хранятся под сервисом, названным по имени контейнера. Каждая строка лога получает важность по уровню, который в ней указан, например `[ERROR]`, `level=warn` или `{"level":"info"}`; строка без уровня получает важность своего потока: stderr — `ERROR`, stdout — `INFO`. Строки, начинающиеся с пробела или закрывающей скобки, присоединяются к предыдущей строке, поэтому трассировка стека приходит одной записью. Собственные логи агента не отправляются.
+Метрики и логи каждого контейнера хранятся под сервисом, названным по имени контейнера. Каждая строка лога получает важность по уровню, который в ней указан, например `[ERROR]`, `level=warn` или `{"level":"info"}`, а трассировка исключения считается `ERROR`. Строка без уровня получает `INFO` в stdout и не получает важности в stderr, куда программы пишут диагностику всех уровней. Строки, начинающиеся с пробела или закрывающей скобки, присоединяются к предыдущей строке, поэтому трассировка стека приходит одной записью. Собственные логи агента не отправляются.
 
 [Мониторинг Docker](/docs/monitor/docker-monitor#собираемые-метрики) перечисляет все метрики и объясняет их значение.
 
@@ -202,6 +203,33 @@ services:
 
 Затем перезапустите Docker и пересоздайте контейнеры. Контейнер сохраняет драйвер логов, с которым был создан, поэтому перезапуска недостаточно.
 
+## Чтение собственного формата логов
+
+Агент читает уровни в форматах, которые пишет большинство программ. Для формата, который он не читает, например внутреннего, задайте до пяти собственных операторов коллектора, каждый в виде JSON, в переменных от `ONEUPTIME_LOG_OPERATOR_1` до `ONEUPTIME_LOG_OPERATOR_5`. Они выполняются для каждой строки лога контейнера после того, как агент прочитал её контейнер и поток, и до того, как он прочитает уровень строки. Чтобы задать уровень строки, запишите его в `attributes.severity_text` словом, которое агент читает, например `ERROR`, `warn` или `critical`, и передайте строку в `severity-router`, первый шаг агента. Результат оператора, который сам задаёт важность, например `severity_parser`, перезаписывается: агент читает уровень каждой строки после ваших операторов.
+
+Для строк вида `<<E>> payment failed`, где буква — это уровень:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+Коллектор не запускается с оператором, который не может собрать, поэтому проверьте операторы до того, как агент их выполнит:
+
+- `install.sh`, запущенный с заданными переменными, проверяет их командой `validate` самого коллектора, прежде чем трогать ваш текущий агент. Если коллектор их отвергает, скрипт останавливается с сообщением коллектора, а ваш агент продолжает работать.
+- С Docker Compose поместите их в `.env` рядом с `docker-compose.yml`, каждое значение в одинарных кавычках, и выполните `docker compose up -d`. Сервис `oneuptime-docker-agent-config-check` сначала выполняет ту же проверку, и агент запускается, только если она пройдена.
+- С Docker CLI выполните проверку сами, с остальными переменными агента, а затем запустите агент с теми же флагами `-e`:
+
+```bash
+docker run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e DOCKER_HOST_NAME="my-docker-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/docker-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Агент Kubernetes](/docs/telemetry/kubernetes-agent#чтение-собственного-формата-логов) объясняет операторы из примера, которые принимает и агент Kubernetes.
+
 ## Обновление агента
 
 Когда агент старше вашего OneUptime, рядом с **Версия агента** на странице хоста **Обзор** появляется предупреждающий значок. Нажмите на него, чтобы увидеть эти команды.
@@ -243,7 +271,7 @@ docker compose down
 
 ## ИИ-агент
 
-Команды и файл Compose выше, [`install.sh`](https://oneuptime.com/install/docker-agent) агента Docker и его [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) запускают **ИИ-агент Docker**: второй контейнер, `oneuptime-docker-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды `docker` только для чтения, запрашиваемые OneUptime AI при расследовании инцидента или оповещения на этом хосте, — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного контейнера. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` и `DOCKER_HOST_NAME`, что и коллектор, поэтому обслуживает ровно этот хост и появляется на странице хоста **ИИ-агент** в OneUptime.
+Команды и файл Compose выше, [`install.sh`](https://oneuptime.com/install/docker-agent) агента Docker и его [`docker-compose.yml`](https://oneuptime.com/install/docker-agent/docker-compose.yml) запускают **ИИ-агент Docker**: второй контейнер, `oneuptime-docker-ai-agent` (образ `oneuptime/resource-ai-agent:release`), который выполняет команды `docker` только для чтения, запрашиваемые OneUptime AI при расследовании инцидента или оповещения на этом хосте, — `docker ps -a`, `docker logs --tail 200 web`, `docker container inspect web`, `docker stats --no-stream` — и, только если вы это разрешите, применяет исправления, например перезапуск указанного контейнера. Он читает те же `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` и `DOCKER_HOST_NAME`, что и коллектор, поэтому обслуживает ровно этот хост и появляется на странице хоста **ИИ-агент** в OneUptime.
 
 - **ИИ-расследования включены по умолчанию.** Как только агент подключается, OneUptime AI расследует с его помощью инциденты и оповещения на этом хосте, а страница **Обзор** хоста показывает статус агента. Чтобы отключить это, задайте `ONEUPTIME_AI_INVESTIGATION=false` там, где работает агент (как это сделать, показывает **Изменить** в разделе **Что может делать ИИ** на странице ИИ-агента), или не устанавливайте агента.
 - Он работает только для чтения, если вы не запустите его с `ONEUPTIME_AI_ALLOW_WRITES=true`; `ONEUPTIME_AI_WRITE_TARGETS` (например, `web-*,api-*`) ограничивает, какие контейнеры может затрагивать исправление. Запустите его также с `ONEUPTIME_AI_FIXES`, чтобы задать, как выполняются исправления, — `ask-for-approval` (каждое одобряет человек), `automatic` или `bypass-approval`, — а страница ИИ-агента покажет это только для чтения ([Что может делать ИИ, задаётся агентом](/docs/ai/infrastructure-ai-agents#что-может-делать-ии-задаёт-агент)).
@@ -281,7 +309,7 @@ docker version --format '{{ .Server.APIVersion }}'
 :::details Хост отображается как отключённый
 1. Проверьте, что агент работает: `docker ps --filter name=oneuptime-docker-agent`
 2. Поищите ошибки в его логах: `docker logs oneuptime-docker-agent 2>&1 | grep -i error`
-3. Проверьте `ONEUPTIME_URL` и `ONEUPTIME_SERVICE_TOKEN`: ключ должен быть действительным ключом приёма, который не отключён.
+3. Проверьте `ONEUPTIME_URL` и `ONEUPTIME_INGESTION_KEY`: ключ должен быть действительным ключом приёма, который не отключён.
 4. Проверьте, что хост может достучаться до вашего URL OneUptime по сети.
 :::
 

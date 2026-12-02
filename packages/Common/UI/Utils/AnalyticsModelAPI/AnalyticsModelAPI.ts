@@ -10,6 +10,7 @@ import Sort from "../../../Types/BaseDatabase/Sort";
 import Navigation from "../Navigation";
 import ProjectUtil from "../Project";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import AnswerReader from "../../../Types/API/AnswerReader";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPMethod from "../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -23,6 +24,7 @@ import ObjectID from "../../../Types/ObjectID";
 import Project from "../../../Models/DatabaseModels/Project";
 import AggregateBy from "../../../Types/BaseDatabase/AggregateBy";
 import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
+import AggregationIntervalUtil from "../../../Types/BaseDatabase/AggregationIntervalUtil";
 import Query from "../../../Types/BaseDatabase/Query";
 
 export type ListResult<TAnalyticsBaseModel extends AnalyticsBaseModel> =
@@ -204,10 +206,13 @@ export default class ModelAPI {
       const result: HTTPResponse<TAnalyticsBaseModel> =
         apiResult as HTTPResponse<TAnalyticsBaseModel>;
 
-      result.data = AnalyticsBaseModel.fromJSON(
-        result.data,
-        modelType,
-      ) as TAnalyticsBaseModel;
+      // What throws while it is read is an answer the page could not read (#8413).
+      result.data = AnswerReader.read(result, (): TAnalyticsBaseModel => {
+        return AnalyticsBaseModel.fromJSON(
+          result.data,
+          modelType,
+        ) as TAnalyticsBaseModel;
+      });
 
       return result;
     }
@@ -250,12 +255,23 @@ export default class ModelAPI {
 
     const headers: Dictionary<string> = this.getCommonHeaders(requestOptions);
 
+    /*
+     * Day, week, month and year buckets follow the reader's calendar: the
+     * request carries their zone, so each bucket starts at their midnight
+     * and lands on the day the chart names it by (issue #7277). A request
+     * that names its own zone keeps it.
+     */
+    const aggregateByInReaderTimezone: AggregateBy<TAnalyticsBaseModel> =
+      AggregationIntervalUtil.withReaderTimezone(aggregateBy);
+
     const result: HTTPResponse<JSONArray> | HTTPErrorResponse =
       await this.getApiClientForRequest(requestOptions).fetch<JSONArray>({
         method: HTTPMethod.POST,
         url: apiUrl,
         data: {
-          aggregateBy: JSONFunctions.serialize(aggregateBy as any),
+          aggregateBy: JSONFunctions.serialize(
+            aggregateByInReaderTimezone as any,
+          ),
         },
         headers,
       });
@@ -336,9 +352,19 @@ export default class ModelAPI {
       });
 
     if (result.isSuccess()) {
-      const list: Array<TAnalyticsBaseModel> = AnalyticsBaseModel.fromJSONArray(
-        result.data as JSONArray,
-        modelType,
+      /*
+       * The answer's rows, as models: an answer that holds none, or a row
+       * that will not read, is an answer the page could not read
+       * (AnswerReader, #8413), never "json is not iterable".
+       */
+      const list: Array<TAnalyticsBaseModel> = AnswerReader.read(
+        result,
+        (): Array<TAnalyticsBaseModel> => {
+          return AnalyticsBaseModel.fromJSONArray(
+            AnswerReader.getRows(result) as Array<JSONObject>,
+            modelType,
+          );
+        },
       );
 
       return {
@@ -398,9 +424,8 @@ export default class ModelAPI {
       });
 
     if (result.isSuccess()) {
-      const count: number = result.data["count"] as number;
-
-      return count;
+      // A number, or an answer the page could not read (#8413): never undefined.
+      return AnswerReader.getCount(result);
     }
 
     this.checkStatusCode(result);
@@ -503,10 +528,17 @@ export default class ModelAPI {
       });
 
     if (result.isSuccess()) {
-      return AnalyticsBaseModel.fromJSON(
-        result.data,
-        modelType,
-      ) as TAnalyticsBaseModel;
+      /*
+       * The record, as a model: a page of text answering 200 read as a
+       * record with no fields, and a value that will not read threw its own
+       * words; both are an answer the page could not read now (#8413).
+       */
+      return AnswerReader.read(result, (): TAnalyticsBaseModel => {
+        return AnalyticsBaseModel.fromJSON(
+          AnswerReader.getRecord(result),
+          modelType,
+        ) as TAnalyticsBaseModel;
+      });
     }
 
     this.checkStatusCode(result);

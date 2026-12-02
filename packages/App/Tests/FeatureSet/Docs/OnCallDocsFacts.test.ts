@@ -8,6 +8,7 @@ import {
   DEFAULT_INCOMING_CALL_GREETING_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,
   DEFAULT_INCOMING_CALL_NO_ONE_AVAILABLE_MESSAGE,
+  INCOMING_CALL_NEXT_ENGINEER_MESSAGE,
   INCOMING_CALL_POLICY_OFF_MESSAGE,
 } from "Common/Types/IncomingCall/IncomingCallMessages";
 import { getIncomingCallPolicyRepeatsAllowed } from "Common/Types/IncomingCall/IncomingCallPolicyRepeat";
@@ -181,13 +182,13 @@ describe("the Incoming Call Policy page", () => {
     "App/FeatureSet/Notification/API/IncomingCall.ts",
   );
 
-  it("creates a policy from On-Call Duty, as the menu and the table name it", () => {
+  it("creates a policy from On-Call, as the menu and the table name it", () => {
     const menu: string = readDashboardFile("Pages/OnCallDuty/SideMenu.tsx");
 
     expect(menu).toContain('title: "Incoming Call Policies"');
     expect(new IncomingCallPolicy().singularName).toBe("Incoming Call Policy");
     expect(page).toContain(
-      "Go to **On-Call Duty** > **Incoming Call Policies** and click **Create Incoming Call Policy**.",
+      "Go to **On-Call** > **Incoming Call Policies** and click **Create Incoming Call Policy**.",
     );
   });
 
@@ -260,9 +261,20 @@ describe("the Incoming Call Policy page", () => {
       "Pages/OnCallDuty/IncomingCallPolicy/SideMenu.tsx",
     );
 
+    /*
+     * Call Logs sits in Basic, right after Escalation Rules: its one-entry
+     * Logs section went in #9216.
+     */
+    expect(menu).not.toContain('<SideMenuSection title="Logs">');
     expect(menu).toMatch(
-      /<SideMenuSection title="Logs">\s*<SideMenuItem\s+link=\{\{\s*title: "Call Logs"/,
+      /<SideMenuSection title="Basic">[\s\S]*?title: "Overview"[\s\S]*?title: "Escalation Rules"[\s\S]*?title: "Call Logs"[\s\S]*?title: "Owners"[\s\S]*?<\/SideMenuSection>/,
     );
+    expect(
+      menu.slice(
+        menu.indexOf('<SideMenuSection title="Basic">'),
+        menu.indexOf("</SideMenuSection>"),
+      ),
+    ).toContain('title: "Call Logs"');
     expect(menu).toMatch(
       /<SideMenuSection title="Advanced">\s*<SideMenuItem\s+link=\{\{\s*title: "Settings"/,
     );
@@ -273,7 +285,7 @@ describe("the Incoming Call Policy page", () => {
       "choose **Escalation Rules** in its side menu and click **Add Escalation Rule**",
     );
     expect(page).toContain(
-      "Every call is listed on the policy's **Call Logs** page, under **Logs** in its side menu",
+      "Every call is listed on the policy's **Call Logs** page, under **Basic** in its side menu",
     );
     expect(page).toContain(
       "Open the policy and choose **Settings** under **Advanced** in its side menu.",
@@ -299,7 +311,11 @@ describe("the Incoming Call Policy page", () => {
       'title="Reserve"',
       'submitButtonText="Reserve"',
       'submitButtonText="Assign Number"',
-      'title="Release"',
+      /*
+       * The card's button has a key of its own (#7177): the shared
+       * "Release" is a software release in Arabic (الإصدار).
+       */
+      'title="Release Number"',
       'submitButtonText="Release Number"',
       '"Currently has a webhook configured"',
     ]) {
@@ -331,8 +347,11 @@ describe("the Incoming Call Policy page", () => {
     );
     expect(page).toContain('says "Currently has a webhook configured"');
     expect(page).toContain(
-      "click **Release** next to it and confirm with **Release Number**",
+      "click **Release Number** next to it and confirm with **Release Number**",
     );
+    // No page names the card's button by the shared word any more.
+    expect(purchase).not.toContain('title="Release"');
+    expect(page).not.toContain("**Release**");
   });
 
   it("gives the webhook Twilio calls, and the callback it reports each ring to", () => {
@@ -386,11 +405,17 @@ describe("the Incoming Call Policy page", () => {
   });
 
   it("quotes what a caller hears, word for word", () => {
-    // Between two rules: the route's own words.
+    /*
+     * Between two rules: OneUptime's own words, which the route says in the
+     * language the policy's greetings are spoken in (#11549).
+     */
     const nextEngineer: string =
       "Connecting you to the next available engineer.";
 
-    expect(incomingCallRoute).toContain(nextEngineer);
+    expect(INCOMING_CALL_NEXT_ENGINEER_MESSAGE).toBe(nextEngineer);
+    expect(incomingCallRoute).toContain(
+      "defaultMessage: INCOMING_CALL_NEXT_ENGINEER_MESSAGE",
+    );
     expect(page).toContain(`"${nextEngineer}"`);
 
     // While the policy does not answer calls: the shared words it hangs up with.
@@ -425,8 +450,9 @@ describe("the Incoming Call Policy page", () => {
         repeatPolicyIfNoOneAnswersTimes: 2,
       }),
     ).toBe(2);
+    // Its own words, or OneUptime's in their place (getSpokenMessage, #11549).
     expect(incomingCallRoute).toContain(
-      "policy.noAnswerMessage || DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE",
+      "message: policy.noAnswerMessage,\n          defaultMessage: DEFAULT_INCOMING_CALL_NO_ANSWER_MESSAGE,",
     );
 
     expect(page).toContain(
@@ -497,8 +523,12 @@ describe("the Incoming Call Policy page", () => {
       columnDefault(policySource, "greetingMessage"),
     );
     expect(incomingCallRoute).toContain(
-      "policy.greetingMessage || DEFAULT_INCOMING_CALL_GREETING_MESSAGE",
+      "message: policy.greetingMessage,\n        defaultMessage: DEFAULT_INCOMING_CALL_GREETING_MESSAGE,",
     );
+
+    // Its messages' language: English, which a new policy says (#11549).
+    expect(valueOf("Language")).toBe("English");
+    expect(policySource).toContain("public greetingLanguage?: string");
   });
 
   it("says an emptied message is read out in OneUptime's words, which the card shows", () => {
@@ -612,7 +642,7 @@ describe("the Incoming Call Policy page", () => {
       "- **Answer Calls**: **Answer calls to this policy's numbers** saves as soon as you flip it.",
       "Turning it off asks first, with **Stop answering calls**.",
       "- **Repeat Policy**: what happens when nobody answers after the last rule. **Edit** asks **If nobody answers after the last rule**: **End the call**, or **Ring again from the first rule** and **How many more times?**.",
-      "- **Voice Messages**: what callers hear. **Edit Messages** changes them.",
+      "- **Voice Messages**: what callers hear, and the language they are written in. **Edit Messages** changes them.",
     ]) {
       expect({ sentence, onPage: page.includes(sentence) }).toEqual({
         sentence,
@@ -746,7 +776,7 @@ describe("the Incoming Call Policy page", () => {
     );
   });
 
-  it("sends engineers to the Incoming Call Policy section of User Settings, which starts folded, for one number per project", () => {
+  it("sends engineers to the Paging & Calls section of User Settings, which starts folded, for one number per project", () => {
     const userSettingsMenu: string = readDashboardFile(
       "Pages/UserSettings/SideMenu.tsx",
     );
@@ -754,18 +784,25 @@ describe("the Incoming Call Policy page", () => {
       "Components/NotificationMethods/IncomingCallNumber.tsx",
     );
 
-    expect(userSettingsMenu).toMatch(
-      /title: "Incoming Call Policy",\s*defaultCollapsed: true,\s*items: \[\s*\{\s*link: \{\s*title: "Incoming Phone Numbers"/,
+    // The numbers share a section with On-Call Logs since #9218.
+    const pagingSection: string = userSettingsMenu.slice(
+      userSettingsMenu.indexOf('title: "Paging & Calls",'),
+      userSettingsMenu.indexOf('title: "Profile & Calendar",'),
     );
+
+    expect(pagingSection).toMatch(
+      /^title: "Paging & Calls",\s*defaultCollapsed: true,/,
+    );
+    expect(pagingSection).toContain('title: "Incoming Phone Numbers",');
     expect(numbers).toContain(
       'title: "Phone Numbers for Incoming Call Routing"',
     );
     expect(numbers).toContain(
-      "Only one verified phone number is allowed per project.",
+      "Manage phone numbers that receive routed incoming calls for this project. Verified Call notification phone numbers are also reused automatically, or you can save a dedicated number below.",
     );
 
     expect(page).toContain(
-      "Open **User Settings** > **Incoming Call Policy** > **Incoming Phone Numbers**. **Incoming Call Policy** is a section of the side menu that starts folded.",
+      "Open **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**. **Paging & Calls** is a section of the side menu that starts folded.",
     );
     expect(page).toContain(
       "In the **Phone Numbers for Incoming Call Routing** card, click **Add Phone Number for Incoming Call Routing**",

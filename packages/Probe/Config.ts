@@ -3,6 +3,7 @@ import { MAX_NETBIOS_MAX_HOSTS_OVERRIDE } from "./Utils/Discovery/NetbiosNameRes
 import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
 import logger from "Common/Server/Utils/Logger";
+import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
 import Port from "Common/Types/Port";
 import NumberUtil from "Common/Utils/Number";
 import {
@@ -36,9 +37,12 @@ import {
   isPrivateFlowNameLookupAllowed,
   parseFlowNameDnsServers,
 } from "./Utils/NetFlow/FlowAddressNamer";
+import ProbeInterfaceAddressesUtil, {
+  ProbeHostAddressesSetting,
+} from "Common/Types/Probe/ProbeInterfaceAddresses";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
-  logger.error("PROBE_INGEST_URL or ONEUPTIME_URL is not set");
+  logger.error(ProbeStartupMessages.noServerAddress);
   process.exit(1);
 }
 
@@ -72,7 +76,7 @@ export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   : null;
 
 if (!process.env["PROBE_KEY"]) {
-  logger.error("PROBE_KEY is not set");
+  logger.error(ProbeStartupMessages.noProbeKey);
   process.exit(1);
 }
 
@@ -81,15 +85,48 @@ export const PROBE_KEY: string = process.env["PROBE_KEY"];
 export const PROBE_MONITORING_WORKERS: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITORING_WORKERS"],
-    defaultValue: 1,
+    defaultValue: 10,
     min: 1,
   });
 
 export const PROBE_MONITOR_FETCH_LIMIT: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_MONITOR_FETCH_LIMIT"],
-    defaultValue: 10,
+    defaultValue: 50,
     min: 1,
+  });
+
+/*
+ * Client-side batching for periodic monitor results reported to
+ * POST /probe/response/ingest-batch (#11744). Coalesces up to
+ * PROBE_INGEST_BATCH_SIZE completed check results (or flushes after
+ * PROBE_INGEST_FLUSH_INTERVAL_MS, whichever comes first) into one HTTP
+ * request, cutting App ingress overhead and Redis round trips while
+ * automatically falling back to /probe/response/ingest against an older
+ * server during rolling upgrades.
+ */
+export const PROBE_INGEST_BATCH_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_BATCH_SIZE"],
+    defaultValue: 50,
+    min: 1,
+    max: 200,
+  });
+
+export const PROBE_INGEST_FLUSH_INTERVAL_MS: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_FLUSH_INTERVAL_MS"],
+    defaultValue: 300,
+    min: 0,
+    max: 10000,
+  });
+
+export const PROBE_INGEST_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_INGEST_MAX_QUEUE_SIZE"],
+    defaultValue: 2000,
+    min: 1,
+    max: 50000,
   });
 
 /*
@@ -111,6 +148,40 @@ export const PROBE_NETWORK_DEVICE_POLL_CONCURRENCY: number =
     value: process.env["PROBE_NETWORK_DEVICE_POLL_CONCURRENCY"],
     defaultValue: 25,
     min: 1,
+  });
+
+/*
+ * Client-side batching for network device poll results reported to
+ * POST /probe/network-device/response/ingest-batch (#11922). Coalesces up to
+ * PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE completed device polls (or flushes
+ * after PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS or once the estimated
+ * payload reaches the batch byte cap, whichever comes first) into one HTTP
+ * request, cutting App ingress overhead and Redis round trips while
+ * automatically falling back to /probe/network-device/response/ingest against
+ * an older server during rolling upgrades.
+ */
+export const PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE"],
+    defaultValue: 25,
+    min: 1,
+    max: 100,
+  });
+
+export const PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS"],
+    defaultValue: 500,
+    min: 0,
+    max: 10000,
+  });
+
+export const PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE: number =
+  NumberUtil.parseNumberWithDefault({
+    value: process.env["PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE"],
+    defaultValue: 1000,
+    min: 1,
+    max: 20000,
   });
 
 export const HOSTNAME: string = process.env["HOSTNAME"] || "localhost";
@@ -157,7 +228,10 @@ export const PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: number =
 /*
  * Whether HTTP-capable monitors on THIS probe may reach private network
  * addresses. API and Website monitors enforce this policy at their socket
- * boundary; Custom JavaScript Code monitors enforce it in the sandbox bridge.
+ * boundary; Custom JavaScript Code monitors enforce it in the sandbox bridge;
+ * Synthetic monitors enforce it in the egress proxy every request of their
+ * browser and their script's axios goes through (SyntheticEgressProxy, which
+ * the worker builds from this decision: the worker cannot read this file).
  *
  * Probes are monitoring agents deliberately placed inside the networks they
  * watch, so a self-managed probe often needs to check http://10.0.0.5/health.
@@ -198,6 +272,20 @@ export const PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: boolean =
  */
 export const PROBE_PRIVATE_NETWORK_HINT: string =
   PROBE_PRIVATE_NETWORK_MONITOR_POLICY.refusalHint;
+
+/*
+ * Whether SSL Certificate, Website and API monitors ask a certificate's
+ * issuer if it has revoked the certificate (OCSP, then the CRL), the way a
+ * browser does. Node's TLS validation never asks, so without this a revoked
+ * certificate reads as valid while browsers refuse it.
+ *
+ * On by default. An issuer that cannot be reached is never taken as a
+ * revocation, so a probe with no internet access still works - it waits for
+ * each unreachable responder once in a while. Set
+ * PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED=false to stop asking at all.
+ */
+export const PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: boolean =
+  process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false";
 
 /*
  * Whether this process is a GLOBAL probe — one registered with the
@@ -248,6 +336,30 @@ export const PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS: number =
     defaultValue: 10000,
     min: 100,
   });
+
+/*
+ * The host's addresses, for a probe without host networking (#10633): a
+ * Kubernetes pod, or a container on a Docker bridge network, whose polls
+ * leave the host source-NATed to the host's address. Listed beside the
+ * probe's own interfaces' addresses each time it checks in (Jobs/Alive), so
+ * Security Events knows its polls, discovery sweeps and monitor checks in
+ * the project's flows for its own work. Comma- or space-separated; in
+ * Kubernetes, set from the Downward API's status.hostIPs. An entry that is
+ * no address is left out, with a warning (Types/Probe/ProbeInterfaceAddresses).
+ */
+const hostAddressesSetting: ProbeHostAddressesSetting =
+  ProbeInterfaceAddressesUtil.readHostAddressesSetting(
+    process.env["PROBE_HOST_IP_ADDRESSES"],
+  );
+
+if (hostAddressesSetting.invalid.length > 0) {
+  logger.warn(
+    `PROBE_HOST_IP_ADDRESSES: not an address OneUptime keeps, left out: ${hostAddressesSetting.invalid.join(", ")}. Write each as the host's IPv4 or IPv6 address, separated by commas (10.0.0.4, fd00::4). Loopback and link-local addresses are never kept.`,
+  );
+}
+
+export const PROBE_HOST_IP_ADDRESSES: Array<string> =
+  hostAddressesSetting.addresses;
 
 /*
  * Hard ceiling on ONE monitor's full check inside the probing loop — every
@@ -487,12 +599,14 @@ export const PROBE_INGRESS_PORT: Port | null = process.env["PROBE_INGRESS_PORT"]
   : null;
 
 /*
- * SNMP trap receiver. The probe listens for SNMP traps/informs (v1 and
- * v2c) on the configured UDP port and forwards them to the OneUptime
- * instance, where they are matched against SNMP monitors by source IP and
- * evaluated against trap criteria — link-down incidents in seconds instead
- * of waiting for the next poll. Point your devices' trap destination at
- * this probe.
+ * SNMP trap receiver. The probe listens for SNMP traps and informs (v1,
+ * v2c and v3) on the configured UDP port and forwards them to the
+ * OneUptime instance, where they are matched against SNMP monitors by
+ * source IP and evaluated against trap criteria — link-down incidents in
+ * seconds instead of waiting for the next poll. Point your devices' trap
+ * destination at this probe. SNMPv3 traps are accepted from the SNMPv3
+ * users of the devices assigned to this probe, which OneUptime hands it
+ * (Jobs/SnmpTrap/SyncSnmpTrapReceiver).
  *
  * On by default: inside a container the port is unreachable until the
  * operator publishes it, and a failed bind (port in use, or no privilege
@@ -508,6 +622,17 @@ export const PROBE_SNMP_TRAP_RECEIVER_PORT: number =
     defaultValue: 162,
     min: 1,
   });
+
+/*
+ * The probe's SNMPv3 engine ID, which a device sending SNMPv3 informs
+ * authenticates them with (Utils/Snmp/V3/SnmpEngine). Unset, it is derived
+ * from the probe's ID: the same across restarts, upgrades and replicas.
+ * Set it (hex, 5 to 32 octets) to keep the engine ID of a receiver this
+ * probe replaces. A value that is not an engine ID is reported and the
+ * derived one is used.
+ */
+export const PROBE_SNMP_ENGINE_ID: string | null =
+  process.env["PROBE_SNMP_ENGINE_ID"]?.trim() || null;
 
 // Safety valve: max traps forwarded per minute before dropping (per probe).
 export const PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE: number =

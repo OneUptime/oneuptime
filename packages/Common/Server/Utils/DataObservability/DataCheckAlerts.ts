@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "../../../Types/Database/RequiredUniqueNames";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import DataAsset from "../../../Models/DatabaseModels/DataAsset";
 import DataCheck from "../../../Models/DatabaseModels/DataCheck";
@@ -22,6 +23,7 @@ import DataCheckService from "../../Services/DataCheckService";
 import IncidentSeverityService from "../../Services/IncidentSeverityService";
 import MonitorService from "../../Services/MonitorService";
 import MonitorStatusService from "../../Services/MonitorStatusService";
+import DataCheckHealthSync from "./DataCheckHealthSync";
 
 /*
  * A DATA CHECK'S ALERT: ONE METRICS MONITOR, KEPT IN STEP WITH THE CHECK.
@@ -138,6 +140,8 @@ export default class DataCheckAlerts {
       await MonitorService.updateOneById({
         id: liveMonitorId,
         data: { name: monitorName, monitorSteps: steps } as never,
+        // A name OneUptime picked: numbered, not refused, if it is taken.
+        miscDataProps: getNumbersTakenNameData(),
         props: data.props,
       });
 
@@ -153,6 +157,8 @@ export default class DataCheckAlerts {
 
     const created: Monitor = await MonitorService.create({
       data: monitor,
+      // A name OneUptime picked: numbered, not refused, if it is taken.
+      miscDataProps: getNumbersTakenNameData(),
       props: data.props,
     });
 
@@ -187,6 +193,9 @@ export default class DataCheckAlerts {
       id: checkId,
       data: { monitorId } as never,
     });
+
+    // With an alert, a check that ran says Passing; without one, No Alert (#6554).
+    await DataCheckHealthSync.refreshChecks({ checkIds: [checkId] });
   }
 
   private static async readSeed(projectId: ObjectID): Promise<ProjectSeed> {

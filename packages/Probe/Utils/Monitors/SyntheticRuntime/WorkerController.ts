@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { BrowserContext, Frame, Page, Route } from "playwright";
 import PlaywrightCapabilityBroker from "./PlaywrightCapabilityBroker";
+import SyntheticEgressProxy from "./SyntheticEgressProxy";
 import {
   MAX_RPC_RESULT_BYTES,
   MAX_SANDBOX_LOG_BYTES,
@@ -17,8 +18,15 @@ import { getSyntheticMonitorWorkerBootstrapSource } from "./WorkerBootstrap";
 import SyntheticRuntimeFault from "./SyntheticRuntimeFault";
 import { SYNTHETIC_RUNTIME_CONTROLLER_ORIGIN } from "./ControllerOrigin";
 import { SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS } from "./Limits";
+import TotpCodeIssuer, {
+  redactTotpCodes,
+  redactTotpCodesInValue,
+} from "Common/Utils/Monitor/MonitorSecretTotp";
+import { TotpSecrets } from "Common/Utils/Totp/TotpParameters";
 
 const MAX_SCRIPT_BYTES: number = 1_000_000;
+// As SyntheticMonitorWorkerTypes holds a screenshot's name to.
+const MAX_SCREENSHOT_NAME_LENGTH: number = 200;
 const MAX_SCRIPT_ERROR_BYTES: number = 4_000;
 const RUNTIME_STARTUP_TIMEOUT_IN_MS: number = 30_000;
 /*
@@ -67,6 +75,20 @@ const CONTROLLER_BOOTSTRAP_TOTAL_BUDGET_IN_MS: number = Math.floor(
  * swallowed while the worker waits for the supervisor to kill it.
  */
 const CONTROLLER_TEARDOWN_TIMEOUT_IN_MS: number = 5_000;
+/*
+ * How long a run that ran out of time may spend on screenshots of the pages
+ * its script left open, all of them together (captureTimedOutPages). A page
+ * is drawn in well under a second; one that is not drawn by then is left
+ * out.
+ *
+ * The time comes out of the supervisor's startup allowance, as the teardown
+ * after it does: the supervisor gives a run its script timeout plus that
+ * allowance, and only start-up has spent any of the allowance by the time
+ * the script's deadline passes. These five seconds and the ten of teardown
+ * fit in what any start-up shorter than 105 of the allowance's 120 seconds
+ * leaves.
+ */
+const TIMED_OUT_PAGE_SCREENSHOT_TIMEOUT_IN_MS: number = 5_000;
 /*
  * How long a bootstrap attempt waits, once the controller document has
  * loaded, for that document's JavaScript to answer. An idle probe answers in
@@ -161,6 +183,21 @@ export interface WorkerControllerOptions {
   args?: Record<string, unknown> | undefined;
   timeoutInMs: number;
   /*
+   * The one-time code (TOTP) secrets the script references (issue #9703).
+   * They never enter the sandbox: its {{monitorSecrets.NAME}} is filled in
+   * with the code just before the script starts, oneuptime.getTotpCode asks
+   * this side for one, and every code made is taken out of what the run
+   * reports.
+   */
+  totpSecrets?: TotpSecrets | undefined;
+  /*
+   * The check's egress proxy (SyntheticBrowser starts it with the browser):
+   * the script's axios goes through it, held to the probe's egress policy,
+   * as the browser's requests are. Without one, the run starts one of its
+   * own that allows public addresses only.
+   */
+  egress?: SyntheticEgressProxy | undefined;
+  /*
    * Bootstrap budget for the internal controller page, separate from the
    * tenant's script deadline above. Exposed so tests can drive the retry path
    * without spending half a minute per attempt.
@@ -173,6 +210,13 @@ export interface WorkerControllerOptions {
    * tests can prove the bound without waiting out the production value.
    */
   teardownTimeoutInMs?: number | undefined;
+  /*
+   * How long screenshots of the pages a timed-out script left open may take,
+   * all together, before the run reports without the ones still pending.
+   * Exposed so tests can prove the bound without waiting out the production
+   * value.
+   */
+  timedOutPageScreenshotTimeoutInMs?: number | undefined;
 }
 
 interface ControllerPayload {
@@ -209,8 +253,18 @@ export default class WorkerController {
     let controllerPage: Page | null = null;
     let timeout: NodeJS.Timeout | null = null;
     let startupTimeout: NodeJS.Timeout | null = null;
+    const totpCodes: TotpCodeIssuer = new TotpCodeIssuer({
+      secrets: options.totpSecrets || {},
+    });
+    // Ours to close only when the caller gave us none.
+    const ownEgress: SyntheticEgressProxy | null = options.egress
+      ? null
+      : new SyntheticEgressProxy();
+    const egress: SyntheticEgressProxy = options.egress || ownEgress!;
 
     try {
+      await egress.start();
+
       const controllerUrl: string = `${SYNTHETIC_RUNTIME_CONTROLLER_ORIGIN}/${executionId}`;
 
       let resolveRuntimeReady: (() => void) | null = null;
@@ -268,15 +322,26 @@ export default class WorkerController {
         controllerPage,
         internalPages: bootstrapPages,
         signal: abortController.signal,
+        egress,
+        totpCodes,
         onRuntimeReady: (): void => {
           resolveRuntimeReady?.();
         },
       });
 
+      /*
+       * As late as the script can be filled: the browser and the sandbox's
+       * page are up, so the code is made as the script starts - never one
+       * about to expire (TotpCodeIssuer waits for the next one).
+       */
+      const code: string = totpCodes.hasSecrets()
+        ? await totpCodes.fill(options.code)
+        : options.code;
+
       const payload: ControllerPayload = {
         version: SYNTHETIC_RUNTIME_PROTOCOL_VERSION,
         executionId,
-        code: options.code,
+        code,
         browserType: options.browserType,
         screenSizeType: options.screenSizeType,
         args: options.args || {},
@@ -337,13 +402,35 @@ export default class WorkerController {
 
         rawResult = await Promise.race([executionPromise, timeoutPromise]);
         if (rawResult === timeoutMarker) {
-          return {
-            returnValue: undefined,
-            logMessages: broker.getLogMessages(),
-            capturedMetrics: broker.getCapturedMetrics(),
-            screenshots: broker.getScreenshots(),
-            scriptError: `Synthetic monitor script timed out after ${options.timeoutInMs} ms.`,
-          };
+          /*
+           * Before anything is torn down: the pages the script left open
+           * are the only record of where it stopped, and "timed out after
+           * 180000 ms" alone does not say. The sandbox was cut off above,
+           * so the script can no longer change what they show. The
+           * screenshots are extra: a run that cannot take them still
+           * reports its timeout.
+           */
+          try {
+            await broker.captureTimedOutPages({
+              timeoutInMs: this.getTimedOutPageScreenshotTimeoutInMs(options),
+            });
+          } catch {
+            // The run reports what it has.
+          }
+
+          return this.withoutTotpCodes(
+            {
+              returnValue: undefined,
+              logMessages: SyntheticEgressProxy.withRefusalNotes(
+                broker.getLogMessages(),
+                egress.getBrowserRefusals(),
+              ),
+              capturedMetrics: broker.getCapturedMetrics(),
+              screenshots: broker.getScreenshots(),
+              scriptError: `Synthetic monitor script timed out after ${options.timeoutInMs} ms.`,
+            },
+            totpCodes,
+          );
         }
       }
       const workerResult: WorkerCompletionResult =
@@ -352,16 +439,28 @@ export default class WorkerController {
       broker.collectScreenshotsFromReturnValue(workerResult.returnValue);
       broker.collectScreenshotAssignments(workerResult.screenshotAssignments);
 
-      return {
-        returnValue: workerResult.returnValue,
-        logMessages: this.validateLogMessages(workerResult.logMessages),
-        capturedMetrics: this.validateMetrics(workerResult.capturedMetrics),
-        screenshots: broker.getScreenshots(),
-        scriptError:
-          typeof workerResult.scriptError === "string"
-            ? workerResult.scriptError.substring(0, MAX_SCRIPT_ERROR_BYTES)
-            : undefined,
-      };
+      return this.withoutTotpCodes(
+        {
+          returnValue: workerResult.returnValue,
+          /*
+           * Then a line for each request of the browser the egress proxy
+           * refused: a refused https request reaches the script only as a
+           * failed tunnel. Before the one-time codes are taken out, so a
+           * code in a host name is masked like any other.
+           */
+          logMessages: SyntheticEgressProxy.withRefusalNotes(
+            this.validateLogMessages(workerResult.logMessages),
+            egress.getBrowserRefusals(),
+          ),
+          capturedMetrics: this.validateMetrics(workerResult.capturedMetrics),
+          screenshots: broker.getScreenshots(),
+          scriptError:
+            typeof workerResult.scriptError === "string"
+              ? workerResult.scriptError.substring(0, MAX_SCRIPT_ERROR_BYTES)
+              : undefined,
+        },
+        totpCodes,
+      );
     } finally {
       if (timeout) {
         clearTimeout(timeout);
@@ -387,7 +486,73 @@ export default class WorkerController {
           timeoutInMs: this.getTeardownTimeoutInMs(options),
         });
       }
+      await ownEgress?.close();
     }
+  }
+
+  /*
+   * What a run reports, with every one-time code it made taken out (issue
+   * #9703): from its returned data, its log messages, its error, its
+   * metrics' names and attributes, and its screenshots' names - each code
+   * masked to its own length, so nothing grows past the limits it was
+   * checked against. A screenshot's image is the page as it was, and is
+   * kept as it is. With no code made, the run's result is its own.
+   */
+  private static withoutTotpCodes(
+    result: SandboxExecutionResult,
+    totpCodes: TotpCodeIssuer,
+  ): SandboxExecutionResult {
+    const waitedInMs: number = totpCodes.getWaitedInMs();
+    const reported: SandboxExecutionResult =
+      waitedInMs > 0 ? { ...result, totpWaitInMs: waitedInMs } : result;
+    const codes: Array<string> = totpCodes.getIssuedCodes();
+
+    if (codes.length === 0) {
+      return reported;
+    }
+
+    const screenshots: Record<string, Buffer> = {};
+
+    for (const [name, screenshot] of Object.entries(reported.screenshots)) {
+      const masked: string = redactTotpCodes(name, codes);
+      let unique: string = masked;
+
+      // Two names that differed only in their codes stay two screenshots.
+      for (
+        let copy: number = 2;
+        Object.prototype.hasOwnProperty.call(screenshots, unique);
+        copy++
+      ) {
+        const suffix: string = ` (${copy})`;
+        unique = `${masked.slice(0, MAX_SCREENSHOT_NAME_LENGTH - suffix.length)}${suffix}`;
+      }
+
+      screenshots[unique] = screenshot;
+    }
+
+    return {
+      ...reported,
+      returnValue: redactTotpCodesInValue(reported.returnValue, codes),
+      logMessages: reported.logMessages.map((message: string): string => {
+        return redactTotpCodes(message, codes);
+      }),
+      capturedMetrics: reported.capturedMetrics.map(
+        (metric: SandboxMetric): SandboxMetric => {
+          return {
+            ...metric,
+            name: redactTotpCodes(metric.name, codes),
+            attributes: metric.attributes
+              ? redactTotpCodesInValue(metric.attributes, codes)
+              : undefined,
+          };
+        },
+      ),
+      screenshots,
+      scriptError:
+        reported.scriptError === undefined
+          ? undefined
+          : redactTotpCodes(reported.scriptError, codes),
+    };
   }
 
   private static validateOptions(options: WorkerControllerOptions): void {
@@ -435,6 +600,18 @@ export default class WorkerController {
           SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS)
     ) {
       throw new Error("Synthetic runtime teardown timeout is invalid.");
+    }
+    // Bounded as the teardown is, and for the same reasons.
+    if (
+      options.timedOutPageScreenshotTimeoutInMs !== undefined &&
+      (!Number.isSafeInteger(options.timedOutPageScreenshotTimeoutInMs) ||
+        options.timedOutPageScreenshotTimeoutInMs <= 0 ||
+        options.timedOutPageScreenshotTimeoutInMs >
+          SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS)
+    ) {
+      throw new Error(
+        "Synthetic runtime timed-out page screenshot timeout is invalid.",
+      );
     }
   }
 
@@ -734,6 +911,15 @@ export default class WorkerController {
     options: WorkerControllerOptions,
   ): number {
     return options.teardownTimeoutInMs ?? CONTROLLER_TEARDOWN_TIMEOUT_IN_MS;
+  }
+
+  private static getTimedOutPageScreenshotTimeoutInMs(
+    options: WorkerControllerOptions,
+  ): number {
+    return (
+      options.timedOutPageScreenshotTimeoutInMs ??
+      TIMED_OUT_PAGE_SCREENSHOT_TIMEOUT_IN_MS
+    );
   }
 
   private static getBootstrapTotalBudgetInMs(

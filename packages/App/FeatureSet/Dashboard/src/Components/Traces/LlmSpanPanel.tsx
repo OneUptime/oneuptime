@@ -1,21 +1,56 @@
-import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { JSONObject } from "Common/Types/JSON";
 import { SpanEvent } from "Common/Models/AnalyticsModels/Span";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { joinWithArrowsOn } from "Common/Types/DirectionArrow";
 import LlmSpanDisplayUtil, {
   LlmMessage,
   LlmSpanDisplay,
 } from "../../Utils/LlmSpanDisplay";
+import { LlmCallContent } from "Common/Utils/Telemetry/LlmMessageParser";
+import {
+  LLM_LOG_EVENTS_LOADING,
+  LLM_LOG_EVENTS_SOURCE,
+} from "../LlmConversations/LlmConversationCopy";
+import LlmLogEventsNote from "../LlmConversations/LlmLogEventsNote";
+import {
+  LlmSpanLogEventsState,
+  LlmSpanMessages,
+  fetchSpanLogEventContent,
+  isNotAllowedError,
+  mergeSpanMessages,
+  nanosToMs,
+} from "./LlmSpanLogEvents";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   attributes: JSONObject | undefined;
   events?: Array<SpanEvent> | undefined;
   // Optional latency label, rendered alongside token/cost metrics.
   durationLabel?: string | undefined;
+  /*
+   * The span, for the prompt and answer it sent as GenAI log events when
+   * its own attributes and events hold none (LlmSpanLogEvents). Without a
+   * trace id, span id and start time no log is read.
+   */
+  traceId?: string | undefined;
+  spanId?: string | undefined;
+  startTimeUnixNano?: number | string | undefined;
+  endTimeUnixNano?: number | string | undefined;
 }
 
 function getRoleColor(role: string): { bg: string; text: string } {
@@ -59,7 +94,7 @@ const Metric: FunctionComponent<{
 
   return (
     <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
-      <div className="text-[11px] uppercase tracking-wide text-gray-400">
+      <div className="text-[11px] uppercase tracking-wide text-gray-500">
         {translator.translateText(props.label)}
       </div>
       <div className="mt-0.5 font-mono text-sm font-semibold text-gray-800">
@@ -87,7 +122,7 @@ const MessageBlock: FunctionComponent<{
         {props.message.content ? (
           <LazyMarkdownViewer text={props.message.content} />
         ) : (
-          <span className="italic text-gray-400">
+          <span className="italic text-gray-500">
             {translator.translateText("(no text content)")}
           </span>
         )}
@@ -110,7 +145,7 @@ const Messages: FunctionComponent<{
   }
   return (
     <div className="space-y-2">
-      <div className="text-[11px] uppercase tracking-wide text-gray-400">
+      <div className="text-[11px] uppercase tracking-wide text-gray-500">
         {translator.translateText(props.title)}
       </div>
       <div className="space-y-2">
@@ -141,9 +176,73 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
     });
   }, [props.attributes, props.events]);
 
+  const traceId: string = props.traceId || "";
+  const spanId: string = props.spanId || "";
+  const startMs: number | null = nanosToMs(props.startTimeUnixNano);
+  const endMs: number | null = nanosToMs(props.endTimeUnixNano);
+
+  /*
+   * The span holds no prompt, or no answer: the OpenTelemetry
+   * instrumentations for JavaScript and Java (and Python's with `true` or
+   * `event_only`) send them as GenAI log events instead.
+   */
+  const readsLogEvents: boolean =
+    display.isLlmSpan &&
+    Boolean(traceId && spanId) &&
+    startMs !== null &&
+    (display.promptMessages.length === 0 ||
+      display.completionMessages.length === 0);
+
+  const [logEvents, setLogEvents] = useState<LlmSpanLogEventsState>({
+    kind: "idle",
+  });
+  const [retryToken, setRetryToken] = useState<number>(0);
+
+  useEffect(() => {
+    if (!readsLogEvents || startMs === null) {
+      setLogEvents({ kind: "idle" });
+      return;
+    }
+
+    let cancelled: boolean = false;
+    setLogEvents({ kind: "loading" });
+
+    fetchSpanLogEventContent({
+      traceId: traceId,
+      spanId: spanId,
+      startMs: startMs,
+      endMs: endMs ?? startMs,
+    })
+      .then((content: LlmCallContent) => {
+        if (!cancelled) {
+          setLogEvents({ kind: "loaded", content: content });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setLogEvents(
+            isNotAllowedError(error)
+              ? { kind: "notAllowed" }
+              : { kind: "failed" },
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [readsLogEvents, traceId, spanId, startMs, endMs, retryToken]);
+
   if (!display.isLlmSpan) {
     return null;
   }
+
+  // The span's own prompt and answer win; the log events fill in the rest.
+  const messages: LlmSpanMessages = mergeSpanMessages({
+    spanPrompt: display.promptMessages,
+    spanCompletion: display.completionMessages,
+    logContent: logEvents.kind === "loaded" ? logEvents.content : null,
+  });
 
   const chips: Array<{ label: string; value: string }> = [];
   if (display.system) {
@@ -155,7 +254,10 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
   if (display.requestModel) {
     const model: string =
       display.responseModel && display.responseModel !== display.requestModel
-        ? `${display.requestModel} → ${display.responseModel}`
+        ? joinWithArrowsOn(
+            [display.requestModel, display.responseModel],
+            translator.language,
+          )
         : display.requestModel;
     chips.push({ label: "Model", value: model });
   }
@@ -198,15 +300,15 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
   const metrics: Array<{ label: string; value: string }> = [];
   metrics.push({
     label: "Input tokens",
-    value: display.inputTokens.toLocaleString(),
+    value: display.inputTokens.toLocaleString(getReaderNumberLocale()),
   });
   metrics.push({
     label: "Output tokens",
-    value: display.outputTokens.toLocaleString(),
+    value: display.outputTokens.toLocaleString(getReaderNumberLocale()),
   });
   metrics.push({
     label: "Total tokens",
-    value: display.totalTokens.toLocaleString(),
+    value: display.totalTokens.toLocaleString(getReaderNumberLocale()),
   });
   metrics.push({
     label: "Cost",
@@ -251,7 +353,7 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
                     key={chip.label}
                     className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-white px-2.5 py-1 text-xs"
                   >
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText(chip.label)}
                     </span>
                     <span className="font-mono font-medium text-gray-800">
@@ -284,8 +386,10 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
               (param: { label: string; value: string }): ReactElement => {
                 return (
                   <span key={param.label}>
-                    <span className="text-gray-400">
-                      {translator.translateText(param.label)}:
+                    <span className="text-gray-500">
+                      {translator.translateTemplate(LABEL_WITH_COLON, {
+                        label: translatableTerm(param.label),
+                      })}
                     </span>{" "}
                     <span className="font-mono text-gray-800">
                       {param.value}
@@ -297,8 +401,54 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
           </div>
         )}
 
-        <Messages title="Prompt" messages={display.promptMessages} />
-        <Messages title="Completion" messages={display.completionMessages} />
+        {/*
+         * The log events' read draws one line where the prompt will be:
+         * "Reading ..." while it runs, then where the prompt and answer were
+         * read from - the same line, so nothing jumps when it answers.
+         */}
+        {logEvents.kind === "loading" ? (
+          <div
+            className="flex items-center gap-1.5 text-xs text-gray-500"
+            role="status"
+            data-testid="llm-span-log-events-loading"
+          >
+            <Icon
+              icon={IconProp.Logs}
+              className="h-3.5 w-3.5 animate-pulse text-gray-400"
+            />
+            <span>{translator.translateText(LLM_LOG_EVENTS_LOADING)}</span>
+          </div>
+        ) : (
+          <></>
+        )}
+
+        {logEvents.kind === "notAllowed" || logEvents.kind === "failed" ? (
+          <LlmLogEventsNote
+            state={logEvents.kind}
+            testIdPrefix="llm-span"
+            isAnnounced={true}
+            onRetry={() => {
+              setRetryToken(retryToken + 1);
+            }}
+          />
+        ) : (
+          <></>
+        )}
+
+        {messages.fromLogEvents ? (
+          <div
+            className="flex items-center gap-1.5 text-xs text-gray-500"
+            data-testid="llm-span-log-events-source"
+          >
+            <Icon icon={IconProp.Logs} className="h-3.5 w-3.5 text-gray-400" />
+            <span>{translator.translateText(LLM_LOG_EVENTS_SOURCE)}</span>
+          </div>
+        ) : (
+          <></>
+        )}
+
+        <Messages title="Prompt" messages={messages.promptMessages} />
+        <Messages title="Completion" messages={messages.completionMessages} />
       </div>
     </section>
   );

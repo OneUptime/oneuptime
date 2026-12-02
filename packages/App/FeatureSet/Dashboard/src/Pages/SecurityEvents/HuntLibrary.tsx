@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "Common/Types/Database/RequiredUniqueNames";
 import PageComponentProps from "../PageComponentProps";
 import {
   HUNTS_TEST_IDS,
@@ -37,7 +38,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { SecurityEventKindsSeen } from "Common/Types/SecurityEvent/DetectionRuleDataKind";
 import { SecurityHuntLibraryEntry } from "Common/Types/SecurityEvent/SecurityHuntLibrary";
 import Card from "Common/UI/Components/Card/Card";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import Icon from "Common/UI/Components/Icon/Icon";
 import {
   TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME,
@@ -256,7 +257,10 @@ const HuntLibraryPage: FunctionComponent<PageComponentProps> = (
   // Same reseller-telemetry gate as every other Security Events page.
   if (props.currentProject?.reseller?.enableTelemetryFeatures === false) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="Security Events"
+      />
     );
   }
 
@@ -291,6 +295,8 @@ const HuntLibraryPage: FunctionComponent<PageComponentProps> = (
       > = await ModelAPI.create<SecurityHunt>({
         model: buildHuntFromLibrary({ entry, projectId, translator }),
         modelType: SecurityHunt,
+        // The library's title: numbered, not refused, if it is taken.
+        miscDataProps: getNumbersTakenNameData(),
       });
       const created: SecurityHunt | undefined = response.data as
         | SecurityHunt
@@ -357,12 +363,8 @@ const HuntLibraryPage: FunctionComponent<PageComponentProps> = (
           openClassName={HUNT_LIBRARY_OPEN_SEARCH_CLASS_NAME}
           dataTestId={`${HUNTS_TEST_IDS.librarySearch}-slot`}
         >
-          <div
+          <label
             className={`flex w-full items-center gap-2 rounded-md border border-gray-300 bg-white px-3 shadow-sm ${TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME}`}
-            onClick={() => {
-              searchInputRef.current?.focus();
-            }}
-            role="presentation"
           >
             <Icon
               icon={IconProp.Search}
@@ -412,7 +414,7 @@ const HuntLibraryPage: FunctionComponent<PageComponentProps> = (
             ) : (
               <></>
             )}
-          </div>
+          </label>
         </TableHeaderSearchSlot>
       }
     />

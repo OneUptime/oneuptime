@@ -234,9 +234,9 @@ describe("LogsFacetSidebar hides empty resource facets", () => {
 
     render(sidebarElement({ facetData: allEmpty }));
 
-    // One per catalog type (fifteen, Databases and Storage Arrays included).
+    // One per catalog type (sixteen, Databases and XCP-ng Pools included).
     const count: number = RESOURCE_FACET_CATALOG.length;
-    expect(count).toBe(15);
+    expect(count).toBe(16);
 
     expect(sectionTitles()).toEqual(["Severity"]);
     expect(footer()).toHaveTextContent(`${count} empty filters hidden`);
@@ -285,7 +285,7 @@ describe("LogsFacetSidebar hides empty resource facets", () => {
   test("loading with no data shows the loader and no footer", () => {
     render(sidebarElement({ facetData: {}, isLoading: true }));
 
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("table-skeleton")).toBeInTheDocument();
     expect(sectionTitles()).toEqual([]);
     expect(footer()).toBeNull();
   });

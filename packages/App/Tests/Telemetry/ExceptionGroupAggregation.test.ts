@@ -25,7 +25,14 @@ import ExceptionUtil, {
 import TelemetryExceptionService from "Common/Server/Services/TelemetryExceptionService";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const SERVICE_ID: ObjectID = ObjectID.generate();
@@ -62,7 +69,15 @@ function onlyGroup(
   return Array.from(groups.values())[0]!;
 }
 
+beforeEach(() => {
+  jest.useFakeTimers({
+    now: NOW,
+    doNotFake: ["performance"],
+  });
+});
+
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
 });
 

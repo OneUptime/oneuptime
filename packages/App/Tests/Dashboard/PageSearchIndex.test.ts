@@ -33,6 +33,16 @@ import {
   TWILIO_CONFIG_PLACE,
   TWILIO_CONFIG_TITLE,
 } from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/OwnSendersFold";
+import {
+  DEFAULT_LADDER_PLACE,
+  DEFAULT_LADDER_TITLE,
+  PHONE_FOR_ON_CALL_PLACE,
+  PHONE_FOR_ON_CALL_TITLE,
+} from "../../FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/ProjectPagingDefaultsWords";
+import {
+  VOICEMAIL_DETECTION_PLACE,
+  VOICEMAIL_DETECTION_TITLE,
+} from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionWords";
 import IconProp from "Common/Types/Icon/IconProp";
 import Permission from "Common/Types/Permission";
 import HeldPermissionsUtil from "Common/Types/HeldPermissions";
@@ -317,7 +327,7 @@ describe("the page index is sound", () => {
     expect(owner?.page.page).toBe(PageMap.SETTINGS_DANGERZONE);
   });
 
-  test("only billing pages wait for billing, and only Monitor Groups for its flag", () => {
+  test("only billing pages wait for billing, only Monitor Groups for its flag, and only Mobile Apps for the server's mobile app", () => {
     const gated: Array<string> = [];
 
     for (const area of AREAS) {
@@ -337,8 +347,8 @@ describe("the page index is sound", () => {
         `${PageSearchGate.Billing}:${PageMap.SETTINGS_AI_CREDITS}`,
         `${PageSearchGate.Billing}:${PageMap.SETTINGS_BILLING}`,
         `${PageSearchGate.Billing}:${PageMap.SETTINGS_BILLING_INVOICES}`,
-        `${PageSearchGate.Billing}:${PageMap.SETTINGS_USAGE_HISTORY}`,
         `${PageSearchGate.MonitorGroups}:${PageMap.MONITOR_GROUPS}`,
+        `${PageSearchGate.MobileApp}:${PageMap.SETTINGS_MOBILE_APPS}`,
       ].sort(),
     );
   });
@@ -426,10 +436,11 @@ describe("buildPageSearchCommandDescriptors", () => {
   test("a section that repeats the page's or the area's name is left out of the breadcrumb", () => {
     const descriptors: Array<PageSearchCommandDescriptor> = build();
 
-    // "Danger Zone" in the Danger Zone section.
+    // "Audit Logs" sits inside Project Settings > Security.
     expect(
-      findPage(descriptors, PageMap.SETTINGS_DANGERZONE)?.breadcrumb,
-    ).toEqual(["Project Settings"]);
+      findPage(descriptors, PageMap.SETTINGS_AUDIT_LOGS, "Audit Logs")
+        ?.breadcrumb,
+    ).toEqual(["Project Settings", "Security"]);
     // "All Monitors" in the Monitors section of Monitors.
     expect(findPage(descriptors, PageMap.MONITORS)?.breadcrumb).toEqual([
       "Monitors",
@@ -518,7 +529,31 @@ describe("buildPageSearchCommandDescriptors", () => {
       }),
     ).toBe(false);
     // The page is still offered: it says why the button is locked.
-    expect(findPage(descriptors, PageMap.SETTINGS_DANGERZONE)).toBeDefined();
+    expect(findPage(descriptors, PageMap.SETTINGS_DANGERZONE)).toMatchObject({
+      title: "Delete Project",
+      breadcrumb: ["Project Settings", "Danger Zone"],
+    });
+  });
+
+  /*
+   * The page is named for the action done on it since #9134: to someone who
+   * may do it, the action stands in for the page, so Search does not list
+   * two rows of one name that open one place.
+   */
+  test("an action named as its page stands in for the page's row", () => {
+    const descriptors: Array<PageSearchCommandDescriptor> = build();
+
+    expect(findPage(descriptors, PageMap.SETTINGS_DANGERZONE)).toBeUndefined();
+    expect(
+      descriptors.filter((descriptor: PageSearchCommandDescriptor) => {
+        return descriptor.title === "Delete Project";
+      }),
+    ).toHaveLength(1);
+    expect(
+      descriptors.find((descriptor: PageSearchCommandDescriptor) => {
+        return descriptor.id === "page-action-delete-project";
+      })?.keywords,
+    ).toEqual(expect.arrayContaining(["danger zone", "close project"]));
   });
 
   test("billing pages wait for billing; Monitor Groups for its flag", () => {
@@ -532,7 +567,6 @@ describe("buildPageSearchCommandDescriptors", () => {
 
     for (const key of [
       PageMap.SETTINGS_BILLING,
-      PageMap.SETTINGS_USAGE_HISTORY,
       PageMap.SETTINGS_BILLING_INVOICES,
       PageMap.SETTINGS_AI_CREDITS,
       PageMap.MONITOR_GROUPS,
@@ -550,6 +584,8 @@ describe("buildPageSearchCommandDescriptors", () => {
     // Everything else in Project Settings is offered either way.
     expect(findPage(off, PageMap.SETTINGS_APIKEYS)).toBeDefined();
     expect(findPage(off, PageMap.SETTINGS_SSO)).toBeDefined();
+    // Usage too: it is counted where billing is off (issue #5916).
+    expect(findPage(off, PageMap.SETTINGS_USAGE_HISTORY)).toBeDefined();
   });
 
   test("without a project only the pages outside a project are offered", () => {
@@ -586,7 +622,7 @@ describe("buildPageSearchCommandDescriptors", () => {
         // Same place, other name: the page stays ("On-Call Policies").
         {
           routePath: "/dashboard/project-a/on_call_duty_policies",
-          title: "On-Call Duty",
+          title: "On-Call",
         },
       ],
     });
@@ -637,17 +673,18 @@ describe("buildPageSearchCommandDescriptors", () => {
       },
     );
 
+    // Every item that went quiet: discovered ones and managed devices alike.
     expect(goneQuiet?.routePath).toBe(
-      "/dashboard/project-a/inventory_items?source=discovered&stale=true",
+      "/dashboard/project-a/inventory_items?stale=true",
     );
     expect(goneQuiet?.id).toBe(
-      "page-dashboard-projectid-inventory-items-source-discovered-stale-true",
+      "page-dashboard-projectid-inventory-items-stale-true",
     );
   });
 });
 
 describe("canDeleteProject (the Danger Zone's own rule, mirrored)", () => {
-  test("a project owner may", () => {
+  test("a Project Owner may", () => {
     expect(
       canDeleteProject({
         held: HeldPermissionsUtil.fromPermissions([Permission.ProjectOwner]),
@@ -738,14 +775,31 @@ describe("what the maintainer asked for, through the real search", () => {
 });
 
 /*
- * The project's own mail servers and Twilio accounts wait folded under
- * Notification Settings' More settings (OwnSendersFold). Search finds each
+ * How members are paged by default - the project's default ladder and its
+ * ask for a phone (#7449, ProjectPagingDefaultsWords) - and the project's
+ * own mail servers and Twilio accounts (OwnSendersFold) wait folded under
+ * Notification Channels' More settings, in that order. Search finds each
  * by name - a thing on the page, as Delete Project is - and opens the page
- * at its table, where the fold opens by itself: a result never lands on a
+ * at its card, where the fold opens by itself: a result never lands on a
  * page with what it was for hidden.
  */
 describe("results for what is folded under More settings", () => {
   const FOLDED: Array<{ id: string; title: string; place: string }> = [
+    {
+      id: "default-ladder-for-new-members",
+      title: DEFAULT_LADDER_TITLE,
+      place: DEFAULT_LADDER_PLACE,
+    },
+    {
+      id: "phone-for-people-on-call",
+      title: PHONE_FOR_ON_CALL_TITLE,
+      place: PHONE_FOR_ON_CALL_PLACE,
+    },
+    {
+      id: "voicemail-on-on-call-calls",
+      title: VOICEMAIL_DETECTION_TITLE,
+      place: VOICEMAIL_DETECTION_PLACE,
+    },
     {
       id: "custom-smtp-configs",
       title: CUSTOM_SMTP_CONFIGS_TITLE,
@@ -759,7 +813,7 @@ describe("results for what is folded under More settings", () => {
   ];
 
   test.each(FOLDED)(
-    "$title opens Notification Settings at its table",
+    "$title opens Notification Channels at its card",
     (folded: { id: string; title: string; place: string }) => {
       const descriptor: PageSearchCommandDescriptor | undefined = build().find(
         (candidate: PageSearchCommandDescriptor) => {
@@ -772,7 +826,7 @@ describe("results for what is folded under More settings", () => {
         breadcrumb: [
           "Project Settings",
           "Notifications",
-          "Notification Settings",
+          "Notification Channels",
         ],
         routePath: `/dashboard/project-a/settings_notification_settings#${folded.place}`,
         isAction: true,
@@ -801,7 +855,7 @@ describe("results for what is folded under More settings", () => {
       }),
     );
 
-    // Both on Notification Settings.
+    // Every one on Notification Channels.
     for (const entry of ENTRIES) {
       for (const action of entry.page.actions || []) {
         if (action.anchor) {
@@ -837,6 +891,6 @@ describe("results for what is folded under More settings", () => {
       },
     );
 
-    expect(page?.title).toBe("Notification Settings");
+    expect(page?.title).toBe("Notification Channels");
   });
 });

@@ -11,8 +11,10 @@ import {
 import { ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME } from "../Icon/Icon";
 import Pill from "../Pill/Pill";
 import Color from "../../../Types/Color";
-import OneUptimeDate from "../../../Types/Date";
+import MonitorPausedBy from "../../../Types/Monitor/MonitorPausedBy";
 import DayUptimeGraphUtil from "../../../Utils/Uptime/DayUptimeGraphUtil";
+import { isRecordNameAsWritten } from "../../../Utils/DefaultRecordNames";
+import { StateListType } from "../../../Utils/StateOrder";
 import { MAINTENANCE_MARK_COLOR } from "../../../Utils/StatusPage/HistoryChartBarColors";
 import UptimeBarTooltipIncident from "../../../Types/Monitor/UptimeBarTooltipIncident";
 import UptimeBarTooltipMaintenance from "../../../Types/Monitor/UptimeBarTooltipMaintenance";
@@ -42,6 +44,17 @@ export interface ComponentProps {
   uptimePercent?: number | undefined;
   hasEvents?: boolean | undefined;
   statusDurations?: Array<StatusDuration> | undefined;
+  /*
+   * How long monitoring was off that day (issue #7112), so the dialog says
+   * what the tooltip does: a day it was off, or for how long.
+   */
+  monitoringOffSeconds?: number | undefined;
+  /*
+   * Of it, what a pause left out, and what paused the monitor (#11433):
+   * the dialog says "paused" and why, as the tooltip does.
+   */
+  pausedSeconds?: number | undefined;
+  pausedBy?: MonitorPausedBy | null | undefined;
   /* Defaults to English. The status page passes translated strings. */
   labels?: UptimeHistoryLabels | undefined;
   /*
@@ -117,6 +130,9 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
               uptimePercent={props.uptimePercent || 0}
               hasEvents={Boolean(props.hasEvents)}
               statusDurations={props.statusDurations || []}
+              monitoringOffSeconds={props.monitoringOffSeconds}
+              pausedSeconds={props.pausedSeconds}
+              pausedBy={props.pausedBy}
               hasFollowingContent={true}
               labels={props.labels}
             />
@@ -233,6 +249,7 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
               if (incident.incidentSeverity) {
                 pills.push({
                   name: incident.incidentSeverity.name,
+                  list: StateListType.IncidentSeverity,
                   color: incident.incidentSeverity.color,
                 });
               }
@@ -240,6 +257,7 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
               if (incident.currentIncidentState) {
                 pills.push({
                   name: incident.currentIncidentState.name,
+                  list: StateListType.IncidentState,
                   color: incident.currentIncidentState.color,
                 });
               }
@@ -258,10 +276,10 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
                       }}
                     >
                       {labels.declared}{" "}
-                      {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                        incident.declaredAt,
-                        false,
-                      )}
+                      {DayUptimeGraphUtil.formatEventTime({
+                        date: incident.declaredAt,
+                        timezone: props.timezone,
+                      })}
                     </span>
                   }
                   pills={pills}
@@ -301,6 +319,7 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
                       dataTestId="uptime-day-maintenance-window"
                       startsAt={event.startsAt}
                       endsAt={event.endsAt}
+                      timezone={props.timezone}
                       style={{
                         display: "block",
                         fontSize: "12px",
@@ -314,6 +333,7 @@ const UptimeBarDayModal: FunctionComponent<ComponentProps> = (
                       ? [
                           {
                             name: event.currentState.name,
+                            list: StateListType.ScheduledMaintenanceState,
                             color: event.currentState.color,
                             dataTestId: "uptime-day-maintenance-state",
                           },
@@ -397,6 +417,11 @@ export const DAY_EVENT_CARD_FOCUS_CLASS_NAME: string =
 // A severity or a state, drawn as the product's Pill.
 interface DayEventPill {
   name: string;
+  /*
+   * The list it is one of, for how its name reads: OneUptime's default
+   * names looked up, the project's own as written (Utils/DefaultRecordNames).
+   */
+  list: StateListType;
   color: Color;
   dataTestId?: string | undefined;
 }
@@ -511,6 +536,7 @@ const DayEventCard: FunctionComponent<{
               >
                 <Pill
                   text={pill.name}
+                  isUserContent={isRecordNameAsWritten(pill.list, pill.name)}
                   color={pill.color}
                   style={{ fontSize: "12px" }}
                 />

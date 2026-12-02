@@ -39,7 +39,7 @@ Molnresurser är en av flera platser där ditt moln dyker upp:
 | Virtuella maskiner med en OpenTelemetry Collector på | **Värdar** | Värdens egna mätvärden och loggar. Se [OpenTelemetry-collector på värden](/docs/telemetry/host-otel-collector) |
 | Köer och ämnen som dina applikationer använder | **Köer** | Spann, och samma molnmätvärden. Se [Köer](/docs/telemetry/queues) |
 
-En resurs kan visas på mer än ett ställe. En virtuell maskin med collectorn på är en **Värd**, och dess plattformsmätvärden (CPU-krediter, disk och nätverk så som hypervisorn ser dem) gör den också till en **Molnresurs**. En SQS-kö är en **Queue** och en **Molnresurs**. Varje vy visar vad dess källa vet.
+En resurs kan visas på mer än ett ställe. En virtuell maskin med collectorn på är en **Värd**, och dess plattformsmätvärden (CPU-krediter, disk och nätverk så som hypervisorn ser dem) gör den också till en **Molnresurs**. En SQS-kö är en **Kö** och en **Molnresurs**. Varje vy visar vad dess källa vet.
 
 ## Innan du börjar
 
@@ -459,6 +459,7 @@ Varje datapunkt bär sin resurs Azure-resurs-ID (`azuremonitor.resource_id`), s�
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Varje resurs visas med sitt ARN där dess mätvärden namnger det fullt ut; där
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Varje resurs visas med sitt ARN där dess mätvärden namnger det fullt ut; där
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ Installationer i egen drift kan ändra detta med miljövariabler på appen:
 
 ## Larm på en resurs
 
+En resurs i ett [anslutet konto](/docs/telemetry/cloud-accounts) erbjuds på sin flik **Rekommendationer** de monitorer som OneUptime rekommenderar för dess typ, var och en skapad i ett steg. Så här larmar du om något annat mätvärde den rapporterar:
+
 :::steps
 1. Öppna resursen och dess flik **Mätvärden**, som listar varje mätvärde som leverantören rapporterar om den.
 2. Öppna ett mätvärde för att visa det i ett diagram i mätvärdesutforskaren, redan filtrerat på resursen.
 3. Klicka på **Skapa monitor från den här vyn**: monitorn bevakar det mätvärdet för den resursen.
 :::
+
+Ett Service Bus-namnområde rapporterar sina mätvärden en gång per kö och ämne, och ett Event Hubs-namnområde en gång per event hub. Där de går att summera visar en rad på namnområdets flik **Mätvärden** deras summa, med **summa av serier** under. En monitor som skapats från den raden läser också summan, liksom en monitor som skapats via API:et eller Terraform utan aggregering. De andra raderna visar **genomsnitt av serier**, alltså den genomsnittliga kön eller event hubben: en latens och, över ett intervall på mer än 3 timmar, en mängd som namnområdet håller, till exempel väntande meddelanden.
+
+Anslutningen läser en Container Apps begäranden en gång per statuskodkategori för att skilja ut dess 5xx-svar, och raden för dess begäranden summerar dem på samma sätt: den visar deras summa, liksom en monitor som skapats från den raden.
 
 > [!IMPORTANT]
 > Molnövervakning publicerar varje tal några minuter efter den tid det mäter: 10 till 20 minuter för CloudWatch som avfrågas som ovan, några minuter för Azure Monitor och Cloud Monitoring. Det lagras under den tid det mäter. Ge en monitor över de här mätvärdena ett fönster som är längre än så (30 minuter för CloudWatch, 15 för de andra), annars ser den inga data och utlöses aldrig.

@@ -16,6 +16,8 @@ import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners
 import User from "Common/Models/DatabaseModels/User";
 import UserElement from "../../Components/User/User";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ServiceArchivedPage: FunctionComponent<
   PageComponentProps
@@ -109,10 +111,15 @@ const ServiceArchivedPage: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (service: Service): ReactElement => {
               return (
                 <Fragment>
-                  <ServiceElement service={service} />
+                  <ServiceElement
+                    service={service}
+                    serviceNameClassName="min-w-0 truncate"
+                  />
                 </Fragment>
               );
             },
@@ -174,7 +181,7 @@ const ServiceArchivedPage: FunctionComponent<
             hideOnMobile: true,
             getElement: (item: Service): ReactElement => {
               if (!item["archivedByUser"]) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return <UserElement user={item["archivedByUser"] as User} />;
             },

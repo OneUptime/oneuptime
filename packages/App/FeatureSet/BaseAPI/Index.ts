@@ -1,6 +1,7 @@
 import BaseAPI from "Common/Server/API/BaseAPI";
 // The values records pick from: BaseAPI, and what uses one. See the class.
 import ArchivableValueAPI from "Common/Server/API/ArchivableValueAPI";
+import HostLogSessionAPI from "Common/Server/API/HostLogSessionAPI";
 import BaseAnalyticsAPI from "Common/Server/API/BaseAnalyticsAPI";
 import BillingAPI from "Common/Server/API/BillingAPI";
 import BillingInvoiceAPI from "Common/Server/API/BillingInvoiceAPI";
@@ -12,6 +13,8 @@ import MonitorGroupAPI from "Common/Server/API/MonitorGroupAPI";
 import NotificationAPI from "Common/Server/API/NotificationAPI";
 import AIBillingAPI from "Common/Server/API/AIBillingAPI";
 import AIChatAPI from "Common/Server/API/AIChatAPI";
+import SetupActionAPI from "Common/Server/API/SetupActionAPI";
+import DataSecurityActionAPI from "Common/Server/API/DataSecurityActionAPI";
 import AIReadinessAPI from "Common/Server/API/AIReadinessAPI";
 import AIDailyUsageAPI from "Common/Server/API/AIDailyUsageAPI";
 import AIInvestigationAPI from "Common/Server/API/AIInvestigationAPI";
@@ -21,6 +24,11 @@ import AIInvestigationConversationAPI from "Common/Server/API/AIInvestigationCon
 import AIInsightAPI from "Common/Server/API/AIInsightAPI";
 import AutoRemediationAPI from "Common/Server/API/AutoRemediationAPI";
 import AiFirstResponderAPI from "Common/Server/API/AiFirstResponderAPI";
+import ScrubRuleReadersAPI from "Common/Server/API/ScrubRuleReadersAPI";
+import ScrubRuleAddressesAPI from "Common/Server/API/ScrubRuleAddressesAPI";
+import ScrubRuleValueCountsAPI from "Common/Server/API/ScrubRuleValueCountsAPI";
+import DropFilterImpactAPI from "Common/Server/API/DropFilterImpactAPI";
+import DropFilterAPI from "Common/Server/API/DropFilterAPI";
 import AIConversation from "Common/Models/DatabaseModels/AIConversation";
 import AIConversationService, {
   Service as AIConversationServiceType,
@@ -42,6 +50,8 @@ import AIInsightService, {
   Service as AIInsightServiceType,
 } from "Common/Server/Services/AIInsightService";
 import TelemetryAPI from "Common/Server/API/TelemetryAPI";
+import PrometheusAPI from "Common/Server/API/PrometheusAPI";
+import LokiAPI from "Common/Server/API/LokiAPI";
 import SessionReplayReadService from "Common/Server/Utils/SessionReplay/SessionReplayReadService";
 import { getRecorderVersion } from "../BrowserRecorder/Manifest";
 import ProbeAPI from "Common/Server/API/ProbeAPI";
@@ -102,7 +112,10 @@ import AlertVideoCallService, {
 import WorkspaceNotificationSummaryAPI from "Common/Server/API/WorkspaceNotificationSummaryAPI";
 import DashboardAPI from "Common/Server/API/DashboardAPI";
 import DashboardDomainAPI from "Common/Server/API/DashboardDomainAPI";
+import DashboardHeaderCountsAPI from "Common/Server/API/DashboardHeaderCountsAPI";
 import StatusPageDomainAPI from "Common/Server/API/StatusPageDomainAPI";
+import DomainAPI from "Common/Server/API/DomainAPI";
+import ApiKeyAPI from "Common/Server/API/ApiKeyAPI";
 import StatusPageSubscriberAPI from "Common/Server/API/StatusPageSubscriberAPI";
 import UserCallAPI from "Common/Server/API/UserCallAPI";
 import UserTotpAuthAPI from "Common/Server/API/UserTotpAuthAPI";
@@ -110,6 +123,7 @@ import UserTwoFactorBackupCodeAPI from "Common/Server/API/UserTwoFactorBackupCod
 import UserWebAuthnAPI from "Common/Server/API/UserWebAuthnAPI";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import IncidentInternalNoteAPI from "Common/Server/API/IncidentInternalNoteAPI";
+import IncidentPostmortemActionItemAPI from "Common/Server/API/IncidentPostmortemActionItemAPI";
 import IncidentPublicNoteAPI from "Common/Server/API/IncidentPublicNoteAPI";
 import IncidentEpisodePublicNoteAPI from "Common/Server/API/IncidentEpisodePublicNoteAPI";
 import ScheduledMaintenanceInternalNoteAPI from "Common/Server/API/ScheduledMaintenanceInternalNoteAPI";
@@ -145,22 +159,18 @@ import RuleRunAPI from "./API/RuleRun";
 import NetworkSiteHierarchyAPI from "./API/NetworkSiteHierarchy";
 import NetworkSummaryAPI from "./API/NetworkSummary";
 import InventoryOverviewAPI from "./API/InventoryOverview";
+import InventoryPlacementOptionsAPI from "./API/InventoryPlacementOptions";
 import ServiceDependencyTimeseriesAPI from "./API/ServiceDependencyTimeseries";
+import MessageQueueTopologyAPI from "./API/MessageQueueTopology";
 import ReceivingGapsAPI from "./API/ReceivingGaps";
 import ServiceOperationalStatusAPI from "./API/ServiceOperationalStatus";
 import TopologyAPI from "./API/Topology";
 import ApiKeyPermissionService, {
   Service as ApiKeyPermissionServiceType,
 } from "Common/Server/Services/ApiKeyPermissionService";
-import ApiKeyService, {
-  Service as ApiKeyServiceType,
-} from "Common/Server/Services/ApiKeyService";
 import CallLogService, {
   Service as CallLogServiceType,
 } from "Common/Server/Services/CallLogService";
-import DomainService, {
-  Service as DomainServiceType,
-} from "Common/Server/Services/DomainService";
 import EmailLogService, {
   Service as EmailLogServiceType,
 } from "Common/Server/Services/EmailLogService";
@@ -173,9 +183,18 @@ import StatusPageSCIMLogService, {
 import TelemetryIngestionKeyService, {
   Service as TelemetryIngestionKeyServiceType,
 } from "Common/Server/Services/TelemetryIngestionKeyService";
+import TelemetryIngestionKeyRefusalService, {
+  Service as TelemetryIngestionKeyRefusalServiceType,
+} from "Common/Server/Services/TelemetryIngestionKeyRefusalService";
+import TelemetryIngestionTeamLabelBudgetService, {
+  Service as TelemetryIngestionTeamLabelBudgetServiceType,
+} from "Common/Server/Services/TelemetryIngestionTeamLabelBudgetService";
 import TelemetrySourceMapService, {
   Service as TelemetrySourceMapServiceType,
 } from "Common/Server/Services/TelemetrySourceMapService";
+import TelemetryDsymService, {
+  Service as TelemetryDsymServiceType,
+} from "Common/Server/Services/TelemetryDsymService";
 import IoTDeviceCredentialService, {
   Service as IoTDeviceCredentialServiceType,
 } from "Common/Server/Services/IoTDeviceCredentialService";
@@ -206,6 +225,7 @@ import IoTDeviceAPI from "Common/Server/API/IoTDeviceAPI";
 import DockerSwarmResourceAPI from "Common/Server/API/DockerSwarmResourceAPI";
 import CephResourceAPI from "Common/Server/API/CephResourceAPI";
 import StorageArrayResourceAPI from "Common/Server/API/StorageArrayResourceAPI";
+import XcpNgResourceAPI from "Common/Server/API/XcpNgResourceAPI";
 import KubernetesContainer from "Common/Models/DatabaseModels/KubernetesContainer";
 import KubernetesContainerService, {
   Service as KubernetesContainerServiceType,
@@ -247,6 +267,10 @@ import InventoryItemCustomField from "Common/Models/DatabaseModels/InventoryItem
 import InventoryItemCustomFieldServiceInstance, {
   Service as InventoryItemCustomFieldServiceType,
 } from "Common/Server/Services/InventoryItemCustomFieldService";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
+import ServiceCustomFieldServiceInstance, {
+  Service as ServiceCustomFieldServiceType,
+} from "Common/Server/Services/ServiceCustomFieldService";
 import InventoryItemRelationshipServiceInstance, {
   InventoryItemRelationshipService as InventoryItemRelationshipServiceType,
 } from "Common/Server/Services/InventoryItemRelationshipService";
@@ -340,6 +364,24 @@ import AlertEpisodeLabelRuleService, {
 import IncidentOnCallRuleService, {
   Service as IncidentOnCallRuleServiceType,
 } from "Common/Server/Services/IncidentOnCallRuleService";
+import IncidentOnCallRuleOwningTeamService, {
+  Service as IncidentOnCallRuleOwningTeamServiceType,
+} from "Common/Server/Services/IncidentOnCallRuleOwningTeamService";
+import IncidentOwnerRuleOwningTeamService, {
+  Service as IncidentOwnerRuleOwningTeamServiceType,
+} from "Common/Server/Services/IncidentOwnerRuleOwningTeamService";
+import WorkspaceNotificationRuleOwningTeamService, {
+  Service as WorkspaceNotificationRuleOwningTeamServiceType,
+} from "Common/Server/Services/WorkspaceNotificationRuleOwningTeamService";
+import AlertOnCallRuleOwningTeamService, {
+  Service as AlertOnCallRuleOwningTeamServiceType,
+} from "Common/Server/Services/AlertOnCallRuleOwningTeamService";
+import IncidentEpisodeOnCallRuleOwningTeamService, {
+  Service as IncidentEpisodeOnCallRuleOwningTeamServiceType,
+} from "Common/Server/Services/IncidentEpisodeOnCallRuleOwningTeamService";
+import AlertEpisodeOnCallRuleOwningTeamService, {
+  Service as AlertEpisodeOnCallRuleOwningTeamServiceType,
+} from "Common/Server/Services/AlertEpisodeOnCallRuleOwningTeamService";
 
 import IncidentOwnerRuleService, {
   Service as IncidentOwnerRuleServiceType,
@@ -454,6 +496,12 @@ import OpenStackCloudLabelRuleService, {
 import VMwareVCenterLabelRuleService, {
   Service as VMwareVCenterLabelRuleServiceType,
 } from "Common/Server/Services/VMwareVCenterLabelRuleService";
+import VMwareHealthSettingService, {
+  Service as VMwareHealthSettingServiceType,
+} from "Common/Server/Services/VMwareHealthSettingService";
+import VMwareHealthRuleOverrideService, {
+  Service as VMwareHealthRuleOverrideServiceType,
+} from "Common/Server/Services/VMwareHealthRuleOverrideService";
 import IoTFleetLabelRuleService, {
   Service as IoTFleetLabelRuleServiceType,
 } from "Common/Server/Services/IoTFleetLabelRuleService";
@@ -476,6 +524,12 @@ import StorageArrayOwnerRuleService, {
 import StorageArrayLabelRuleService, {
   Service as StorageArrayLabelRuleServiceType,
 } from "Common/Server/Services/StorageArrayLabelRuleService";
+import XcpNgPoolOwnerRuleService, {
+  Service as XcpNgPoolOwnerRuleServiceType,
+} from "Common/Server/Services/XcpNgPoolOwnerRuleService";
+import XcpNgPoolLabelRuleService, {
+  Service as XcpNgPoolLabelRuleServiceType,
+} from "Common/Server/Services/XcpNgPoolLabelRuleService";
 
 import RunbookOwnerRuleService, {
   Service as RunbookOwnerRuleServiceType,
@@ -534,12 +588,7 @@ import ScheduledMaintenanceMeasurementService, {
 import ScheduledMaintenanceMeasurementValueService, {
   Service as ScheduledMaintenanceMeasurementValueServiceType,
 } from "Common/Server/Services/ScheduledMaintenanceMeasurementValueService";
-import ServiceLevelObjectiveService, {
-  Service as ServiceLevelObjectiveServiceType,
-} from "Common/Server/Services/ServiceLevelObjectiveService";
-import ServiceLevelObjectiveBurnRateRuleService, {
-  Service as ServiceLevelObjectiveBurnRateRuleServiceType,
-} from "Common/Server/Services/ServiceLevelObjectiveBurnRateRuleService";
+
 import LlmCostBudgetService, {
   Service as LlmCostBudgetServiceType,
 } from "Common/Server/Services/LlmCostBudgetService";
@@ -571,6 +620,9 @@ import SloHistoryService, {
 import IncidentReminderRuleService, {
   Service as IncidentReminderRuleServiceType,
 } from "Common/Server/Services/IncidentReminderRuleService";
+import PublicNoteApprovalStepService, {
+  Service as PublicNoteApprovalStepServiceType,
+} from "Common/Server/Services/PublicNoteApprovalStepService";
 
 import AlertReminderRuleService, {
   Service as AlertReminderRuleServiceType,
@@ -614,6 +666,10 @@ import LogDropFilterService, {
   Service as LogDropFilterServiceType,
 } from "Common/Server/Services/LogDropFilterService";
 import DetectionRuleAPI from "Common/Server/API/DetectionRuleAPI";
+import DataSecurityCustomDataTypeAPI from "Common/Server/API/DataSecurityCustomDataTypeAPI";
+import ServiceLevelObjectiveAPI from "Common/Server/API/ServiceLevelObjectiveAPI";
+import ServiceLevelObjectiveBurnRateRuleAPI from "Common/Server/API/ServiceLevelObjectiveBurnRateRuleAPI";
+import ServiceLevelObjectiveErrorBudgetPolicyTierAPI from "Common/Server/API/ServiceLevelObjectiveErrorBudgetPolicyTierAPI";
 import SecurityWatchlistAPI from "Common/Server/API/SecurityWatchlistAPI";
 import SecurityWatchlistItem from "Common/Models/DatabaseModels/SecurityWatchlistItem";
 import SecurityWatchlistItemService, {
@@ -635,8 +691,29 @@ import SecurityEventConnectionAPI from "Common/Server/API/SecurityEventConnectio
 import LlmObservabilityConnectionAPI from "Common/Server/API/LlmObservabilityConnectionAPI";
 import CloudAccountAPI from "Common/Server/API/CloudAccountAPI";
 import CloudConnectionAPI from "Common/Server/API/CloudConnectionAPI";
+import CloudBudgetAPI from "Common/Server/API/CloudBudgetAPI";
+import CloudCostGroupAPI from "Common/Server/API/CloudCostGroupAPI";
+import CloudCostViewAPI from "Common/Server/API/CloudCostViewAPI";
+import CloudCostReportAPI from "Common/Server/API/CloudCostReportAPI";
+import CloudCostLineItem from "Common/Models/DatabaseModels/CloudCostLineItem";
+import CloudCostLineItemService, {
+  Service as CloudCostLineItemServiceType,
+} from "Common/Server/Services/CloudCostLineItemService";
 import NetworkControllerConnectionAPI from "Common/Server/API/NetworkControllerConnectionAPI";
+import DeviceManagementConnectionAPI from "Common/Server/API/DeviceManagementConnectionAPI";
+import ManagedDevice from "Common/Models/DatabaseModels/ManagedDevice";
+import ManagedDeviceService, {
+  Service as ManagedDeviceServiceType,
+} from "Common/Server/Services/ManagedDeviceService";
+import ManagedDeviceApp from "Common/Models/DatabaseModels/ManagedDeviceApp";
+import ManagedDeviceAppService, {
+  Service as ManagedDeviceAppServiceType,
+} from "Common/Server/Services/ManagedDeviceAppService";
 import ExternalMcpServerAPI from "Common/Server/API/ExternalMcpServerAPI";
+import ExternalMcpToolReadOnlyMark from "Common/Models/DatabaseModels/ExternalMcpToolReadOnlyMark";
+import ExternalMcpToolReadOnlyMarkService, {
+  Service as ExternalMcpToolReadOnlyMarkServiceType,
+} from "Common/Server/Services/ExternalMcpToolReadOnlyMarkService";
 import SecurityEventDestinationAPI from "Common/Server/API/SecurityEventDestinationAPI";
 import AuditLogExportService, {
   Service as AuditLogExportServiceType,
@@ -672,15 +749,39 @@ import SecurityCaseNoteService, {
 import SecurityCaseTaskService, {
   Service as SecurityCaseTaskServiceType,
 } from "Common/Server/Services/SecurityCaseTaskService";
+import SecurityCaseStepCheckService, {
+  Service as SecurityCaseStepCheckServiceType,
+} from "Common/Server/Services/SecurityCaseStepCheckService";
+import SecurityCaseAiActionService, {
+  Service as SecurityCaseAiActionServiceType,
+} from "Common/Server/Services/SecurityCaseAiActionService";
+import SecurityCasePullRequestService, {
+  Service as SecurityCasePullRequestServiceType,
+} from "Common/Server/Services/SecurityCasePullRequestService";
+import DataSecurityIssuePullRequestService, {
+  Service as DataSecurityIssuePullRequestServiceType,
+} from "Common/Server/Services/DataSecurityIssuePullRequestService";
 import SecurityDetectionService, {
   Service as SecurityDetectionServiceType,
 } from "Common/Server/Services/SecurityDetectionService";
 import SecurityPlaybookService, {
   Service as SecurityPlaybookServiceType,
 } from "Common/Server/Services/SecurityPlaybookService";
-import SecurityProtectedEntityService, {
-  Service as SecurityProtectedEntityServiceType,
-} from "Common/Server/Services/SecurityProtectedEntityService";
+import SecurityProtectedEntityAPI from "Common/Server/API/SecurityProtectedEntityAPI";
+import SecurityUserErasureRequestAPI from "Common/Server/API/SecurityUserErasureRequestAPI";
+import SecurityBlockAPI from "Common/Server/API/SecurityBlockAPI";
+import SecurityAutomaticResponsePolicyAPI from "Common/Server/API/SecurityAutomaticResponsePolicyAPI";
+import SecurityAutomaticResponseActionService, {
+  Service as SecurityAutomaticResponseActionServiceType,
+} from "Common/Server/Services/SecurityAutomaticResponseActionService";
+import SecurityBlockCloudWafAPI from "Common/Server/API/SecurityBlockCloudWafAPI";
+import SecurityBlockEnforcementService, {
+  Service as SecurityBlockEnforcementServiceType,
+} from "Common/Server/Services/SecurityBlockEnforcementService";
+import SecurityBlocklistFeedAPI from "Common/Server/API/SecurityBlocklistFeedAPI";
+import SecurityBlocklistFeedFetchService, {
+  Service as SecurityBlocklistFeedFetchServiceType,
+} from "Common/Server/Services/SecurityBlocklistFeedFetchService";
 import SecurityEntityRiskService, {
   Service as SecurityEntityRiskServiceType,
 } from "Common/Server/Services/SecurityEntityRiskService";
@@ -717,15 +818,21 @@ import DataSecurityIssueService, {
 import DataSecurityIssueFeedService, {
   Service as DataSecurityIssueFeedServiceType,
 } from "Common/Server/Services/DataSecurityIssueFeedService";
+import DataSecurityAiProposalService, {
+  Service as DataSecurityAiProposalServiceType,
+} from "Common/Server/Services/DataSecurityAiProposalService";
+import DataSecurityAiDecisionService, {
+  Service as DataSecurityAiDecisionServiceType,
+} from "Common/Server/Services/DataSecurityAiDecisionService";
 import DataSecurityScanService, {
   Service as DataSecurityScanServiceType,
 } from "Common/Server/Services/DataSecurityScanService";
-import DataSecurityCustomDataTypeService, {
-  Service as DataSecurityCustomDataTypeServiceType,
-} from "Common/Server/Services/DataSecurityCustomDataTypeService";
 import DataSecurityCheckSettingService, {
   Service as DataSecurityCheckSettingServiceType,
 } from "Common/Server/Services/DataSecurityCheckSettingService";
+import DataSecurityComplianceSettingService, {
+  Service as DataSecurityComplianceSettingServiceType,
+} from "Common/Server/Services/DataSecurityComplianceSettingService";
 import DataSecurityResidencyRuleService, {
   Service as DataSecurityResidencyRuleServiceType,
 } from "Common/Server/Services/DataSecurityResidencyRuleService";
@@ -774,6 +881,15 @@ import DataAssetOwnerTeamService, {
 import DataAssetOwnerRuleService, {
   Service as DataAssetOwnerRuleServiceType,
 } from "Common/Server/Services/DataAssetOwnerRuleService";
+import DataPipelineOwnerUserService, {
+  Service as DataPipelineOwnerUserServiceType,
+} from "Common/Server/Services/DataPipelineOwnerUserService";
+import DataPipelineOwnerTeamService, {
+  Service as DataPipelineOwnerTeamServiceType,
+} from "Common/Server/Services/DataPipelineOwnerTeamService";
+import DataPipelineOwnerRuleService, {
+  Service as DataPipelineOwnerRuleServiceType,
+} from "Common/Server/Services/DataPipelineOwnerRuleService";
 import DataAssetLabelRuleService, {
   Service as DataAssetLabelRuleServiceType,
 } from "Common/Server/Services/DataAssetLabelRuleService";
@@ -945,6 +1061,15 @@ import RumSessionErasureRequestService, {
 import RumSessionPinService, {
   Service as RumSessionPinServiceType,
 } from "Common/Server/Services/RumSessionPinService";
+import RumProductAnalyticsSavedViewService, {
+  Service as RumProductAnalyticsSavedViewServiceType,
+} from "Common/Server/Services/RumProductAnalyticsSavedViewService";
+import ProjectUserPreferenceService, {
+  Service as ProjectUserPreferenceServiceType,
+} from "Common/Server/Services/ProjectUserPreferenceService";
+import ProjectMilestoneService, {
+  Service as ProjectMilestoneServiceType,
+} from "Common/Server/Services/ProjectMilestoneService";
 import DockerHostService, {
   Service as DockerHostServiceType,
 } from "Common/Server/Services/DockerHostService";
@@ -1008,6 +1133,21 @@ import CephClusterService, {
 import StorageArrayService, {
   Service as StorageArrayServiceType,
 } from "Common/Server/Services/StorageArrayService";
+import StorageArrayConnectionService, {
+  Service as StorageArrayConnectionServiceType,
+} from "Common/Server/Services/StorageArrayConnectionService";
+import StorageArrayConnectionTestService, {
+  Service as StorageArrayConnectionTestServiceType,
+} from "Common/Server/Services/StorageArrayConnectionTestService";
+import XcpNgPoolService, {
+  Service as XcpNgPoolServiceType,
+} from "Common/Server/Services/XcpNgPoolService";
+import XcpNgConnectionService, {
+  Service as XcpNgConnectionServiceType,
+} from "Common/Server/Services/XcpNgConnectionService";
+import XcpNgConnectionTestService, {
+  Service as XcpNgConnectionTestServiceType,
+} from "Common/Server/Services/XcpNgConnectionTestService";
 import ProxmoxClusterOwnerTeamService, {
   Service as ProxmoxClusterOwnerTeamServiceType,
 } from "Common/Server/Services/ProxmoxClusterOwnerTeamService";
@@ -1050,6 +1190,12 @@ import StorageArrayOwnerTeamService, {
 import StorageArrayOwnerUserService, {
   Service as StorageArrayOwnerUserServiceType,
 } from "Common/Server/Services/StorageArrayOwnerUserService";
+import XcpNgPoolOwnerTeamService, {
+  Service as XcpNgPoolOwnerTeamServiceType,
+} from "Common/Server/Services/XcpNgPoolOwnerTeamService";
+import XcpNgPoolOwnerUserService, {
+  Service as XcpNgPoolOwnerUserServiceType,
+} from "Common/Server/Services/XcpNgPoolOwnerUserService";
 import DatabaseServerService, {
   Service as DatabaseServerServiceType,
 } from "Common/Server/Services/DatabaseServerService";
@@ -1098,9 +1244,7 @@ import HostCollectorConfigVersionService, {
 import LabelService, {
   Service as LabelServiceType,
 } from "Common/Server/Services/LabelService";
-import AuditLogService, {
-  AuditLogService as AuditLogServiceType,
-} from "Common/Server/Services/AuditLogService";
+import AuditLogService from "Common/Server/Services/AuditLogService";
 import LogService, {
   LogService as LogServiceType,
 } from "Common/Server/Services/LogService";
@@ -1122,6 +1266,7 @@ import ChangeEventService, {
 
 import MetricService from "Common/Server/Services/MetricService";
 import MetricAPI from "Common/Server/API/MetricAPI";
+import AuditLogAPI from "Common/Server/API/AuditLogAPI";
 import MonitorCustomFieldService, {
   Service as MonitorCustomFieldServiceType,
 } from "Common/Server/Services/MonitorCustomFieldService";
@@ -1161,6 +1306,9 @@ import MonitorProbeService, {
 import MonitorSecretService, {
   Service as MonitorSecretServiceType,
 } from "Common/Server/Services/MonitorSecretService";
+import IncomingRequestSecretService, {
+  Service as IncomingRequestSecretServiceType,
+} from "Common/Server/Services/IncomingRequestSecretService";
 import MonitorStatusService, {
   Service as MonitorStatusServiceType,
 } from "Common/Server/Services/MonitorStatusService";
@@ -1169,6 +1317,7 @@ import MonitorTimelineStatusService, {
 } from "Common/Server/Services/MonitorStatusTimelineService";
 // user override
 import OnCallDutyPolicyUserOverrideAPI from "Common/Server/API/OnCallDutyPolicyUserOverrideAPI";
+import OnCallDutyPolicyScheduleAPI from "Common/Server/API/OnCallDutyPolicyScheduleAPI";
 import OnCallDutyPolicyCustomFieldService, {
   Service as OnCallDutyPolicyCustomFieldServiceType,
 } from "Common/Server/Services/OnCallDutyPolicyCustomFieldService";
@@ -1213,9 +1362,6 @@ import OnCallDutyPolicyScheduleLayerService, {
 import OnCallDutyPolicyScheduleLayerUserService, {
   Service as OnCallDutyPolicyScheduleLayerUserServiceType,
 } from "Common/Server/Services/OnCallDutyPolicyScheduleLayerUserService";
-import OnCallDutyPolicyScheduleService, {
-  Service as OnCallDutyPolicyScheduleServiceType,
-} from "Common/Server/Services/OnCallDutyPolicyScheduleService";
 import UserOnCallCalendarFeedService, {
   Service as UserOnCallCalendarFeedServiceType,
 } from "Common/Server/Services/UserOnCallCalendarFeedService";
@@ -1372,6 +1518,30 @@ import StatusPageSSOService, {
 import StatusPageOIDCService, {
   Service as StatusPageOIDCServiceType,
 } from "Common/Server/Services/StatusPageOidcService";
+import DashboardPrivateUserService, {
+  Service as DashboardPrivateUserServiceType,
+} from "Common/Server/Services/DashboardPrivateUserService";
+import DashboardSSOService, {
+  Service as DashboardSSOServiceType,
+} from "Common/Server/Services/DashboardSsoService";
+import DashboardOIDCService, {
+  Service as DashboardOIDCServiceType,
+} from "Common/Server/Services/DashboardOidcService";
+import FormPrivateUserService, {
+  Service as FormPrivateUserServiceType,
+} from "Common/Server/Services/FormPrivateUserService";
+import FormSSOService, {
+  Service as FormSSOServiceType,
+} from "Common/Server/Services/FormSsoService";
+import FormOIDCService, {
+  Service as FormOIDCServiceType,
+} from "Common/Server/Services/FormOidcService";
+import FormPrivateUser from "Common/Models/DatabaseModels/FormPrivateUser";
+import FormSSO from "Common/Models/DatabaseModels/FormSso";
+import FormOIDC from "Common/Models/DatabaseModels/FormOidc";
+import DashboardPrivateUser from "Common/Models/DatabaseModels/DashboardPrivateUser";
+import DashboardSSO from "Common/Models/DatabaseModels/DashboardSso";
+import DashboardOIDC from "Common/Models/DatabaseModels/DashboardOidc";
 import TeamMemberAPI from "Common/Server/API/TeamMemberAPI";
 import TeamMemberCustomFieldService, {
   Service as TeamMemberCustomFieldServiceType,
@@ -1410,6 +1580,9 @@ import UserOnCallLogService, {
 import WorkflowLogService, {
   Service as WorkflowLogServiceType,
 } from "Common/Server/Services/WorkflowLogService";
+import WorkflowVersionService, {
+  Service as WorkflowVersionServiceType,
+} from "Common/Server/Services/WorkflowVersionService";
 import WorkflowService, {
   Service as WorkflowServiceType,
 } from "Common/Server/Services/WorkflowService";
@@ -1451,6 +1624,12 @@ import RunnerOwnerTeamService, {
 import RunnerOwnerUserService, {
   Service as RunnerOwnerUserServiceType,
 } from "Common/Server/Services/RunnerOwnerUserService";
+import TeamOwnerTeamService, {
+  Service as TeamOwnerTeamServiceType,
+} from "Common/Server/Services/TeamOwnerTeamService";
+import TeamOwnerUserService, {
+  Service as TeamOwnerUserServiceType,
+} from "Common/Server/Services/TeamOwnerUserService";
 import RunbookVariableService, {
   Service as RunbookVariableServiceType,
 } from "Common/Server/Services/RunbookVariableService";
@@ -1458,6 +1637,9 @@ import RunbookVariableService, {
 import ProbeOwnerTeamService, {
   Service as ProbeOwnerTeamServiceType,
 } from "Common/Server/Services/ProbeOwnerTeamService";
+import GlobalProbeSnmpTrapReportService, {
+  Service as GlobalProbeSnmpTrapReportServiceType,
+} from "Common/Server/Services/GlobalProbeSnmpTrapReportService";
 
 import ProbeOwnerUserService, {
   Service as ProbeOwnerUserServiceType,
@@ -1481,9 +1663,8 @@ import ExceptionInstanceService, {
 import KubernetesCostAllocationService, {
   KubernetesCostAllocationService as KubernetesCostAllocationServiceType,
 } from "Common/Server/Services/KubernetesCostAllocationService";
-import CloudCostService, {
-  CloudCostService as CloudCostServiceType,
-} from "Common/Server/Services/CloudCostService";
+import CloudCostService from "Common/Server/Services/CloudCostService";
+import CloudCostAPI from "Common/Server/API/CloudCostAPI";
 import AcmeChallengeAPI from "Common/Server/API/AcmeChallengeAPI";
 
 import FeatureSet from "Common/Server/Types/FeatureSet";
@@ -1494,7 +1675,6 @@ import Express, {
   ExpressRouter,
   NextFunction,
 } from "Common/Server/Utils/Express";
-import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
 import Log from "Common/Models/AnalyticsModels/Log";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import ThreatIntelIndicator from "Common/Models/AnalyticsModels/ThreatIntelIndicator";
@@ -1503,13 +1683,11 @@ import Span from "Common/Models/AnalyticsModels/Span";
 import Profile from "Common/Models/AnalyticsModels/Profile";
 import ProfileSample from "Common/Models/AnalyticsModels/ProfileSample";
 import NetworkFlow from "Common/Models/AnalyticsModels/NetworkFlow";
-import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import ApiKeyPermission from "Common/Models/DatabaseModels/ApiKeyPermission";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import PushNotificationLog from "Common/Models/DatabaseModels/PushNotificationLog";
 import WebhookLog from "Common/Models/DatabaseModels/WebhookLog";
 import WorkspaceNotificationLog from "Common/Models/DatabaseModels/WorkspaceNotificationLog";
-import Domain from "Common/Models/DatabaseModels/Domain";
 import EmailLog from "Common/Models/DatabaseModels/EmailLog";
 import ProjectSCIMLog from "Common/Models/DatabaseModels/ProjectSCIMLog";
 import StatusPageSCIMLog from "Common/Models/DatabaseModels/StatusPageSCIMLog";
@@ -1543,6 +1721,12 @@ import AlertEpisodePrivacyRule from "Common/Models/DatabaseModels/AlertEpisodePr
 import AlertEpisodeLabelRule from "Common/Models/DatabaseModels/AlertEpisodeLabelRule";
 import IncidentGroupingRule from "Common/Models/DatabaseModels/IncidentGroupingRule";
 import IncidentOnCallRule from "Common/Models/DatabaseModels/IncidentOnCallRule";
+import IncidentOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentOnCallRuleOwningTeam";
+import IncidentOwnerRuleOwningTeam from "Common/Models/DatabaseModels/IncidentOwnerRuleOwningTeam";
+import WorkspaceNotificationRuleOwningTeam from "Common/Models/DatabaseModels/WorkspaceNotificationRuleOwningTeam";
+import AlertOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertOnCallRuleOwningTeam";
+import IncidentEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentEpisodeOnCallRuleOwningTeam";
+import AlertEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertEpisodeOnCallRuleOwningTeam";
 import IncidentOwnerRule from "Common/Models/DatabaseModels/IncidentOwnerRule";
 import IncidentPrivacyRule from "Common/Models/DatabaseModels/IncidentPrivacyRule";
 import IncidentLabelRule from "Common/Models/DatabaseModels/IncidentLabelRule";
@@ -1574,12 +1758,16 @@ import DockerSwarmClusterOwnerRule from "Common/Models/DatabaseModels/DockerSwar
 import ProxmoxClusterLabelRule from "Common/Models/DatabaseModels/ProxmoxClusterLabelRule";
 import OpenStackCloudLabelRule from "Common/Models/DatabaseModels/OpenStackCloudLabelRule";
 import VMwareVCenterLabelRule from "Common/Models/DatabaseModels/VMwareVCenterLabelRule";
+import VMwareHealthSetting from "Common/Models/DatabaseModels/VMwareHealthSetting";
+import VMwareHealthRuleOverride from "Common/Models/DatabaseModels/VMwareHealthRuleOverride";
 import IoTFleetLabelRule from "Common/Models/DatabaseModels/IoTFleetLabelRule";
 import DockerSwarmClusterLabelRule from "Common/Models/DatabaseModels/DockerSwarmClusterLabelRule";
 import CephClusterOwnerRule from "Common/Models/DatabaseModels/CephClusterOwnerRule";
 import CephClusterLabelRule from "Common/Models/DatabaseModels/CephClusterLabelRule";
 import StorageArrayOwnerRule from "Common/Models/DatabaseModels/StorageArrayOwnerRule";
 import StorageArrayLabelRule from "Common/Models/DatabaseModels/StorageArrayLabelRule";
+import XcpNgPoolOwnerRule from "Common/Models/DatabaseModels/XcpNgPoolOwnerRule";
+import XcpNgPoolLabelRule from "Common/Models/DatabaseModels/XcpNgPoolLabelRule";
 import RunbookOwnerRule from "Common/Models/DatabaseModels/RunbookOwnerRule";
 import RunbookLabelRule from "Common/Models/DatabaseModels/RunbookLabelRule";
 import ScheduledMaintenanceOwnerRule from "Common/Models/DatabaseModels/ScheduledMaintenanceOwnerRule";
@@ -1596,8 +1784,6 @@ import AlertMeasurement from "Common/Models/DatabaseModels/AlertMeasurement";
 import AlertMeasurementValue from "Common/Models/DatabaseModels/AlertMeasurementValue";
 import ScheduledMaintenanceMeasurement from "Common/Models/DatabaseModels/ScheduledMaintenanceMeasurement";
 import ScheduledMaintenanceMeasurementValue from "Common/Models/DatabaseModels/ScheduledMaintenanceMeasurementValue";
-import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
-import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
 import LlmCostBudget from "Common/Models/DatabaseModels/LlmCostBudget";
 import LlmModelPrice from "Common/Models/DatabaseModels/LlmModelPrice";
 import ServiceLevelObjectiveOwnerUser from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerUser";
@@ -1608,6 +1794,7 @@ import ServiceLevelObjectiveOwnerRule from "Common/Models/DatabaseModels/Service
 import ServiceLevelObjectiveLabelRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveLabelRule";
 import SloHistory from "Common/Models/AnalyticsModels/SloHistory";
 import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderRule";
+import PublicNoteApprovalStep from "Common/Models/DatabaseModels/PublicNoteApprovalStep";
 import AlertReminderRule from "Common/Models/DatabaseModels/AlertReminderRule";
 import ScheduledMaintenanceReminderRule from "Common/Models/DatabaseModels/ScheduledMaintenanceReminderRule";
 
@@ -1662,6 +1849,9 @@ import RumApplicationClient from "Common/Models/DatabaseModels/RumApplicationCli
 import RumSessionReplayView from "Common/Models/DatabaseModels/RumSessionReplayView";
 import RumSessionErasureRequest from "Common/Models/DatabaseModels/RumSessionErasureRequest";
 import RumSessionPin from "Common/Models/DatabaseModels/RumSessionPin";
+import RumProductAnalyticsSavedView from "Common/Models/DatabaseModels/RumProductAnalyticsSavedView";
+import ProjectMilestone from "Common/Models/DatabaseModels/ProjectMilestone";
+import ProjectUserPreference from "Common/Models/DatabaseModels/ProjectUserPreference";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
 import DockerHostOwnerTeam from "Common/Models/DatabaseModels/DockerHostOwnerTeam";
 import DockerHostOwnerUser from "Common/Models/DatabaseModels/DockerHostOwnerUser";
@@ -1695,8 +1885,15 @@ import CephCluster from "Common/Models/DatabaseModels/CephCluster";
 import CephClusterOwnerTeam from "Common/Models/DatabaseModels/CephClusterOwnerTeam";
 import CephClusterOwnerUser from "Common/Models/DatabaseModels/CephClusterOwnerUser";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import StorageArrayConnection from "Common/Models/DatabaseModels/StorageArrayConnection";
+import StorageArrayConnectionTest from "Common/Models/DatabaseModels/StorageArrayConnectionTest";
 import StorageArrayOwnerTeam from "Common/Models/DatabaseModels/StorageArrayOwnerTeam";
 import StorageArrayOwnerUser from "Common/Models/DatabaseModels/StorageArrayOwnerUser";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
+import XcpNgConnection from "Common/Models/DatabaseModels/XcpNgConnection";
+import XcpNgConnectionTest from "Common/Models/DatabaseModels/XcpNgConnectionTest";
+import XcpNgPoolOwnerTeam from "Common/Models/DatabaseModels/XcpNgPoolOwnerTeam";
+import XcpNgPoolOwnerUser from "Common/Models/DatabaseModels/XcpNgPoolOwnerUser";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import DatabaseServerEndpoint from "Common/Models/DatabaseModels/DatabaseServerEndpoint";
 import DatabaseServerOwnerTeam from "Common/Models/DatabaseModels/DatabaseServerOwnerTeam";
@@ -1726,6 +1923,7 @@ import WorkflowOwnerTeam from "Common/Models/DatabaseModels/WorkflowOwnerTeam";
 import WorkflowOwnerUser from "Common/Models/DatabaseModels/WorkflowOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
+import IncomingRequestSecret from "Common/Models/DatabaseModels/IncomingRequestSecret";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorTimelineStatus from "Common/Models/DatabaseModels/MonitorStatusTimeline";
 import OnCallDutyPolicyCustomField from "Common/Models/DatabaseModels/OnCallDutyPolicyCustomField";
@@ -1742,7 +1940,6 @@ import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnC
 import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicyExecutionLog from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallDutyPolicyExecutionLogTimeline from "Common/Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
-import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import UserOnCallCalendarFeed from "Common/Models/DatabaseModels/UserOnCallCalendarFeed";
 import McpOAuthGrant from "Common/Models/DatabaseModels/McpOAuthGrant";
 import OnCallDutyPolicyScheduleCalendarFeed from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleCalendarFeed";
@@ -1785,7 +1982,10 @@ import StatusPageFooterLink from "Common/Models/DatabaseModels/StatusPageFooterL
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
 import StatusPageHeaderLink from "Common/Models/DatabaseModels/StatusPageHeaderLink";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
+import TelemetryIngestionKeyRefusal from "Common/Models/DatabaseModels/TelemetryIngestionKeyRefusal";
+import TelemetryIngestionTeamLabelBudget from "Common/Models/DatabaseModels/TelemetryIngestionTeamLabelBudget";
 import TelemetrySourceMap from "Common/Models/DatabaseModels/TelemetrySourceMap";
+import TelemetryDsym from "Common/Models/DatabaseModels/TelemetryDsym";
 import IoTDeviceCredential from "Common/Models/DatabaseModels/IoTDeviceCredential";
 import StatusPageHistoryChartBarColorRule from "Common/Models/DatabaseModels/StatusPageHistoryChartBarColorRule";
 import StatusPageOwnerTeam from "Common/Models/DatabaseModels/StatusPageOwnerTeam";
@@ -1807,6 +2007,7 @@ import UserNotificationRule from "Common/Models/DatabaseModels/UserNotificationR
 import UserOnCallLog from "Common/Models/DatabaseModels/UserOnCallLog";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
+import WorkflowVersion from "Common/Models/DatabaseModels/WorkflowVersion";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import RunbookOwnerTeam from "Common/Models/DatabaseModels/RunbookOwnerTeam";
@@ -1819,26 +2020,25 @@ import AIPostmortemRule from "Common/Models/DatabaseModels/AIPostmortemRule";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import RunnerOwnerTeam from "Common/Models/DatabaseModels/RunnerOwnerTeam";
 import RunnerOwnerUser from "Common/Models/DatabaseModels/RunnerOwnerUser";
+import TeamOwnerTeam from "Common/Models/DatabaseModels/TeamOwnerTeam";
+import TeamOwnerUser from "Common/Models/DatabaseModels/TeamOwnerUser";
 import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import ProbeOwnerTeam from "Common/Models/DatabaseModels/ProbeOwnerTeam";
+import GlobalProbeSnmpTrapReport from "Common/Models/DatabaseModels/GlobalProbeSnmpTrapReport";
 import ProbeOwnerUser from "Common/Models/DatabaseModels/ProbeOwnerUser";
 import AIAgentOwnerTeam from "Common/Models/DatabaseModels/AIAgentOwnerTeam";
 import AIAgentOwnerUser from "Common/Models/DatabaseModels/AIAgentOwnerUser";
 import LlmLog from "Common/Models/DatabaseModels/LlmLog";
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
-import CloudCost from "Common/Models/AnalyticsModels/CloudCost";
 import WorkspaceNotificationLogService, {
   Service as WorkspaceNotificationLogServiceType,
 } from "Common/Server/Services/WorkspaceNotificationLogService";
 
 // scheduled maintenance template
-import ScheduledMaintenanceTemplate from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplate";
+import ScheduledMaintenanceTemplateAPI from "Common/Server/API/ScheduledMaintenanceTemplateAPI";
 import ScheduledMaintenanceTemplateOwnerTeam from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplateOwnerTeam";
 import ScheduledMaintenanceTemplateOwnerUser from "Common/Models/DatabaseModels/ScheduledMaintenanceTemplateOwnerUser";
-import ScheduledMaintenanceTemplateService, {
-  Service as ScheduledMaintenanceTemplateServiceType,
-} from "Common/Server/Services/ScheduledMaintenanceTemplateService";
 import ScheduledMaintenanceTemplateOwnerTeamService, {
   Service as ScheduledMaintenanceTemplateOwnerTeamServiceType,
 } from "Common/Server/Services/ScheduledMaintenanceTemplateOwnerTeamService";
@@ -1863,9 +2063,15 @@ import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import SecurityCaseFeed from "Common/Models/DatabaseModels/SecurityCaseFeed";
 import SecurityCaseNote from "Common/Models/DatabaseModels/SecurityCaseNote";
 import SecurityCaseTask from "Common/Models/DatabaseModels/SecurityCaseTask";
+import SecurityCaseStepCheck from "Common/Models/DatabaseModels/SecurityCaseStepCheck";
+import SecurityCaseAiAction from "Common/Models/DatabaseModels/SecurityCaseAiAction";
+import SecurityCasePullRequest from "Common/Models/DatabaseModels/SecurityCasePullRequest";
+import DataSecurityIssuePullRequest from "Common/Models/DatabaseModels/DataSecurityIssuePullRequest";
 import SecurityDetection from "Common/Models/DatabaseModels/SecurityDetection";
 import SecurityPlaybook from "Common/Models/DatabaseModels/SecurityPlaybook";
-import SecurityProtectedEntity from "Common/Models/DatabaseModels/SecurityProtectedEntity";
+import SecurityBlockEnforcement from "Common/Models/DatabaseModels/SecurityBlockEnforcement";
+import SecurityAutomaticResponseAction from "Common/Models/DatabaseModels/SecurityAutomaticResponseAction";
+import SecurityBlocklistFeedFetch from "Common/Models/DatabaseModels/SecurityBlocklistFeedFetch";
 import SecurityEntityRisk from "Common/Models/DatabaseModels/SecurityEntityRisk";
 import DataSecurityAPI from "Common/Server/API/DataSecurityAPI";
 import DataObservabilityAPI from "Common/Server/API/DataObservabilityAPI";
@@ -1880,9 +2086,11 @@ import DataSecurityFlow from "Common/Models/DatabaseModels/DataSecurityFlow";
 import DataSecurityIdentity from "Common/Models/DatabaseModels/DataSecurityIdentity";
 import DataSecurityIssue from "Common/Models/DatabaseModels/DataSecurityIssue";
 import DataSecurityIssueFeed from "Common/Models/DatabaseModels/DataSecurityIssueFeed";
+import DataSecurityAiProposal from "Common/Models/DatabaseModels/DataSecurityAiProposal";
+import DataSecurityAiDecision from "Common/Models/DatabaseModels/DataSecurityAiDecision";
 import DataSecurityScan from "Common/Models/DatabaseModels/DataSecurityScan";
-import DataSecurityCustomDataType from "Common/Models/DatabaseModels/DataSecurityCustomDataType";
 import DataSecurityCheckSetting from "Common/Models/DatabaseModels/DataSecurityCheckSetting";
+import DataSecurityComplianceSetting from "Common/Models/DatabaseModels/DataSecurityComplianceSetting";
 import DataSecurityResidencyRule from "Common/Models/DatabaseModels/DataSecurityResidencyRule";
 import DataSecuritySetting from "Common/Models/DatabaseModels/DataSecuritySetting";
 import DataAssetFeed from "Common/Models/DatabaseModels/DataAssetFeed";
@@ -1899,6 +2107,9 @@ import DataIssueReport from "Common/Models/DatabaseModels/DataIssueReport";
 import DataAssetOwnerUser from "Common/Models/DatabaseModels/DataAssetOwnerUser";
 import DataAssetOwnerTeam from "Common/Models/DatabaseModels/DataAssetOwnerTeam";
 import DataAssetOwnerRule from "Common/Models/DatabaseModels/DataAssetOwnerRule";
+import DataPipelineOwnerUser from "Common/Models/DatabaseModels/DataPipelineOwnerUser";
+import DataPipelineOwnerTeam from "Common/Models/DatabaseModels/DataPipelineOwnerTeam";
+import DataPipelineOwnerRule from "Common/Models/DatabaseModels/DataPipelineOwnerRule";
 import DataAssetLabelRule from "Common/Models/DatabaseModels/DataAssetLabelRule";
 import DataObservabilitySetting from "Common/Models/DatabaseModels/DataObservabilitySetting";
 import DataAssetLineage from "Common/Models/DatabaseModels/DataAssetLineage";
@@ -1980,6 +2191,10 @@ import StorageArrayFeed from "Common/Models/DatabaseModels/StorageArrayFeed";
 import StorageArrayFeedService, {
   Service as StorageArrayFeedServiceType,
 } from "Common/Server/Services/StorageArrayFeedService";
+import XcpNgPoolFeed from "Common/Models/DatabaseModels/XcpNgPoolFeed";
+import XcpNgPoolFeedService, {
+  Service as XcpNgPoolFeedServiceType,
+} from "Common/Server/Services/XcpNgPoolFeedService";
 import DatabaseServerFeed from "Common/Models/DatabaseModels/DatabaseServerFeed";
 import DatabaseServerFeedService, {
   Service as DatabaseServerFeedServiceType,
@@ -2009,14 +2224,36 @@ import CloudAccountFeed from "Common/Models/DatabaseModels/CloudAccountFeed";
 import CloudAccountFeedService, {
   Service as CloudAccountFeedServiceType,
 } from "Common/Server/Services/CloudAccountFeedService";
-import CloudBudget from "Common/Models/DatabaseModels/CloudBudget";
-import CloudBudgetService, {
-  Service as CloudBudgetServiceType,
-} from "Common/Server/Services/CloudBudgetService";
+import CloudRequiredTagAPI from "Common/Server/API/CloudRequiredTagAPI";
+import CloudTagCoverageDay from "Common/Models/DatabaseModels/CloudTagCoverageDay";
+import CloudTagCoverageDayService, {
+  Service as CloudTagCoverageDayServiceType,
+} from "Common/Server/Services/CloudTagCoverageDayService";
+import CloudTagFinding from "Common/Models/DatabaseModels/CloudTagFinding";
+import CloudTagFindingService, {
+  Service as CloudTagFindingServiceType,
+} from "Common/Server/Services/CloudTagFindingService";
+import CloudTagSetting from "Common/Models/DatabaseModels/CloudTagSetting";
+import CloudTagSettingService, {
+  Service as CloudTagSettingServiceType,
+} from "Common/Server/Services/CloudTagSettingService";
+import CloudCommitment from "Common/Models/DatabaseModels/CloudCommitment";
+import CloudCommitmentService, {
+  Service as CloudCommitmentServiceType,
+} from "Common/Server/Services/CloudCommitmentService";
+import CloudCostSetting from "Common/Models/DatabaseModels/CloudCostSetting";
+import CloudCostSettingService, {
+  Service as CloudCostSettingServiceType,
+} from "Common/Server/Services/CloudCostSettingService";
 import CloudCostRecommendation from "Common/Models/DatabaseModels/CloudCostRecommendation";
 import CloudCostRecommendationService, {
   Service as CloudCostRecommendationServiceType,
 } from "Common/Server/Services/CloudCostRecommendationService";
+import CloudOffHoursSchedule from "Common/Models/DatabaseModels/CloudOffHoursSchedule";
+import CloudOffHoursScheduleService, {
+  Service as CloudOffHoursScheduleServiceType,
+} from "Common/Server/Services/CloudOffHoursScheduleService";
+import CloudSavingsAPI from "Common/Server/API/CloudSavingsAPI";
 import CloudResourceFeedService, {
   Service as CloudResourceFeedServiceType,
 } from "Common/Server/Services/CloudResourceFeedService";
@@ -2024,6 +2261,11 @@ import ServiceFeed from "Common/Models/DatabaseModels/ServiceFeed";
 import ServiceFeedService, {
   Service as ServiceFeedServiceType,
 } from "Common/Server/Services/ServiceFeedService";
+import ServiceAINote from "Common/Models/DatabaseModels/ServiceAINote";
+import ServiceAINoteService, {
+  Service as ServiceAINoteServiceType,
+} from "Common/Server/Services/ServiceAINoteService";
+import ServiceKnowledgeAPI from "Common/Server/API/ServiceKnowledgeAPI";
 
 // MetricType.
 import MetricTypeService, {
@@ -2033,15 +2275,40 @@ import MetricType from "Common/Models/DatabaseModels/MetricType";
 
 import OnCallDutyPolicyAPI from "Common/Server/API/OnCallDutyPolicyAPI";
 import OnCallReadinessAPI from "Common/Server/API/OnCallReadinessAPI";
+import SharedNamesAPI from "Common/Server/API/SharedNamesAPI";
+import UniqueNamesAPI from "Common/Server/API/UniqueNamesAPI";
+import OnCallTestPageAPI from "Common/Server/API/OnCallTestPageAPI";
+import PagingLadderAPI from "Common/Server/API/PagingLadderAPI";
+import WhoIsToldAPI from "Common/Server/API/WhoIsToldAPI";
+import WhoWasToldAPI from "Common/Server/API/WhoWasToldAPI";
+import SetupHealthAPI from "Common/Server/API/SetupHealthAPI";
+import ProjectCanSendAPI from "Common/Server/API/ProjectCanSendAPI";
+import SecurityTrustedProxiesAPI from "Common/Server/API/SecurityTrustedProxiesAPI";
+import UsedByAPI from "Common/Server/API/UsedByAPI";
+import WelcomeChecklistAPI from "Common/Server/API/WelcomeChecklistAPI";
+import GuidedSetupRunAPI from "Common/Server/API/GuidedSetupRunAPI";
+import MemberOnboardingAPI from "Common/Server/API/MemberOnboardingAPI";
+import ProjectProductsAPI from "Common/Server/API/ProjectProductsAPI";
+import TelemetryUsageAPI from "Common/Server/API/TelemetryUsageAPI";
+import ProductFeedbackAPI from "Common/Server/API/ProductFeedbackAPI";
+import TelemetryIngestionBudgetAPI from "Common/Server/API/TelemetryIngestionBudgetAPI";
 import ToolImportAPI from "Common/Server/API/ToolImportAPI";
 import NetworkDeviceDiscoveryImportAPI from "Common/Server/API/NetworkDeviceDiscoveryImportAPI";
+import MonitorTemplateChangeAPI from "Common/Server/API/MonitorTemplateChangeAPI";
+import NetworkDeviceDiscoveryScanRunAPI from "Common/Server/API/NetworkDeviceDiscoveryScanRunAPI";
+import NetworkDeviceNamingAPI from "Common/Server/API/NetworkDeviceNamingAPI";
+import NetworkDiscoveredDeviceAPI from "Common/Server/API/NetworkDiscoveredDeviceAPI";
 import NetworkDeviceRefreshAPI from "Common/Server/API/NetworkDeviceRefreshAPI";
+import NetworkEmptySitesAPI from "Common/Server/API/NetworkEmptySitesAPI";
+import NetworkDeviceWatchingMonitorsAPI from "Common/Server/API/NetworkDeviceWatchingMonitorsAPI";
+import NetworkDeviceUntiedMonitorsAPI from "Common/Server/API/NetworkDeviceUntiedMonitorsAPI";
 import OnCallCalendarAPI from "Common/Server/API/OnCallCalendarAPI";
 import ScheduledMaintenanceCalendarAPI from "Common/Server/API/ScheduledMaintenanceCalendarAPI";
 import ScheduledMaintenanceExternalCalendarAPI from "Common/Server/API/ScheduledMaintenanceExternalCalendarAPI";
 import OnCallScheduleTimelineAPI from "Common/Server/API/OnCallScheduleTimelineAPI";
 import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";
 import WorkspaceChannelMembersAPI from "Common/Server/API/WorkspaceChannelMembersAPI";
+import FormFollowUpRecordAPI from "Common/Server/API/FormFollowUpRecordAPI";
 import WorkspaceAskToConnectAPI from "Common/Server/API/WorkspaceAskToConnectAPI";
 import OnCallPagePassOnAPI from "Common/Server/API/OnCallPagePassOnAPI";
 import UserNotificationMethodAdminAPI from "Common/Server/API/UserNotificationMethodAdminAPI";
@@ -2175,6 +2442,16 @@ import NetworkDeviceOwnerTeamService, {
   Service as NetworkDeviceOwnerTeamServiceType,
 } from "Common/Server/Services/NetworkDeviceOwnerTeamService";
 
+// NetworkSiteOwnerUser and NetworkSiteOwnerTeam (#10188)
+import NetworkSiteOwnerUser from "Common/Models/DatabaseModels/NetworkSiteOwnerUser";
+import NetworkSiteOwnerUserService, {
+  Service as NetworkSiteOwnerUserServiceType,
+} from "Common/Server/Services/NetworkSiteOwnerUserService";
+import NetworkSiteOwnerTeam from "Common/Models/DatabaseModels/NetworkSiteOwnerTeam";
+import NetworkSiteOwnerTeamService, {
+  Service as NetworkSiteOwnerTeamServiceType,
+} from "Common/Server/Services/NetworkSiteOwnerTeamService";
+
 // NetworkDeviceOwnerRule
 import NetworkDeviceOwnerRule from "Common/Models/DatabaseModels/NetworkDeviceOwnerRule";
 import NetworkDeviceOwnerRuleService, {
@@ -2289,6 +2566,12 @@ import NetworkSiteAssignmentRuleService, {
   Service as NetworkSiteAssignmentRuleServiceType,
 } from "Common/Server/Services/NetworkSiteAssignmentRuleService";
 
+// NetworkDeviceNamingRule
+import NetworkDeviceNamingRule from "Common/Models/DatabaseModels/NetworkDeviceNamingRule";
+import NetworkDeviceNamingRuleService, {
+  Service as NetworkDeviceNamingRuleServiceType,
+} from "Common/Server/Services/NetworkDeviceNamingRuleService";
+
 // NetworkAddressName
 import NetworkAddressName from "Common/Models/DatabaseModels/NetworkAddressName";
 import NetworkAddressNameService, {
@@ -2400,6 +2683,14 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CustomFieldDefinitionAPI<
+        ServiceCustomField,
+        ServiceCustomFieldServiceType
+      >(ServiceCustomField, ServiceCustomFieldServiceInstance).getRouter(),
+    );
+
     /*
      * The Inventory Overview's counts and "Recently added" rows. Safe beside
      * the InventoryItem CRUD router: the only single-segment routes BaseAPI
@@ -2409,6 +2700,12 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new InventoryOverviewAPI().getRouter(),
+    );
+
+    // What the Inventory list's Cluster, Host and Datacenter chips offer (#11470).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new InventoryPlacementOptionsAPI().getRouter(),
     );
 
     // Project SCIM
@@ -2681,6 +2978,15 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // XCP-ng pool feed
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPoolFeed, XcpNgPoolFeedServiceType>(
+        XcpNgPoolFeed,
+        XcpNgPoolFeedService,
+      ).getRouter(),
+    );
+
     // Database server feed
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
@@ -2751,6 +3057,21 @@ const BaseAPIFeatureSet: FeatureSet = {
         ServiceFeedService,
       ).getRouter(),
     );
+
+    // What a service's team tells OneUptime AI about it (#7672).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<ServiceAINote, ServiceAINoteServiceType>(
+        ServiceAINote,
+        ServiceAINoteService,
+      ).getRouter(),
+    );
+
+    /*
+     * What OneUptime AI learned about a service (ServiceKnowledgeAPI,
+     * #7672): its recurring failures, read with the viewer's permissions.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ServiceKnowledgeAPI);
 
     // MetricType
     app.use(
@@ -3052,6 +3373,76 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<IncidentOnCallRule, IncidentOnCallRuleServiceType>(
         IncidentOnCallRule,
         IncidentOnCallRuleService,
+      ).getRouter(),
+    );
+
+    /*
+     * The teams that own a rule: only they, and the project's owners and
+     * admins, change or delete a rule that has any (TeamOwnedRulePermission).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        IncidentOnCallRuleOwningTeam,
+        IncidentOnCallRuleOwningTeamServiceType
+      >(
+        IncidentOnCallRuleOwningTeam,
+        IncidentOnCallRuleOwningTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        IncidentOwnerRuleOwningTeam,
+        IncidentOwnerRuleOwningTeamServiceType
+      >(
+        IncidentOwnerRuleOwningTeam,
+        IncidentOwnerRuleOwningTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        WorkspaceNotificationRuleOwningTeam,
+        WorkspaceNotificationRuleOwningTeamServiceType
+      >(
+        WorkspaceNotificationRuleOwningTeam,
+        WorkspaceNotificationRuleOwningTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        AlertOnCallRuleOwningTeam,
+        AlertOnCallRuleOwningTeamServiceType
+      >(
+        AlertOnCallRuleOwningTeam,
+        AlertOnCallRuleOwningTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        IncidentEpisodeOnCallRuleOwningTeam,
+        IncidentEpisodeOnCallRuleOwningTeamServiceType
+      >(
+        IncidentEpisodeOnCallRuleOwningTeam,
+        IncidentEpisodeOnCallRuleOwningTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        AlertEpisodeOnCallRuleOwningTeam,
+        AlertEpisodeOnCallRuleOwningTeamServiceType
+      >(
+        AlertEpisodeOnCallRuleOwningTeam,
+        AlertEpisodeOnCallRuleOwningTeamService,
       ).getRouter(),
     );
 
@@ -3382,6 +3773,24 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // Where a project's VMware health rules mark a part as needing attention.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<VMwareHealthSetting, VMwareHealthSettingServiceType>(
+        VMwareHealthSetting,
+        VMwareHealthSettingService,
+      ).getRouter(),
+    );
+
+    // A vCenter's, cluster's, host's or VM's own health rules (#11469).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        VMwareHealthRuleOverride,
+        VMwareHealthRuleOverrideServiceType
+      >(VMwareHealthRuleOverride, VMwareHealthRuleOverrideService).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<IoTFleetLabelRule, IoTFleetLabelRuleServiceType>(
@@ -3430,6 +3839,22 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<StorageArrayLabelRule, StorageArrayLabelRuleServiceType>(
         StorageArrayLabelRule,
         StorageArrayLabelRuleService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPoolOwnerRule, XcpNgPoolOwnerRuleServiceType>(
+        XcpNgPoolOwnerRule,
+        XcpNgPoolOwnerRuleService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPoolLabelRule, XcpNgPoolLabelRuleServiceType>(
+        XcpNgPoolLabelRule,
+        XcpNgPoolLabelRuleService,
       ).getRouter(),
     );
 
@@ -3600,22 +4025,20 @@ const BaseAPIFeatureSet: FeatureSet = {
     // ServiceLevelObjective
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<ServiceLevelObjective, ServiceLevelObjectiveServiceType>(
-        ServiceLevelObjective,
-        ServiceLevelObjectiveService,
-      ).getRouter(),
+      // Its CRUD, and the release check a rollout asks (ServiceLevelObjectiveAPI).
+      new ServiceLevelObjectiveAPI().getRouter(),
     );
 
-    // ServiceLevelObjectiveBurnRateRule
+    // ServiceLevelObjectiveBurnRateRule, and "Add recommended rules"
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<
-        ServiceLevelObjectiveBurnRateRule,
-        ServiceLevelObjectiveBurnRateRuleServiceType
-      >(
-        ServiceLevelObjectiveBurnRateRule,
-        ServiceLevelObjectiveBurnRateRuleService,
-      ).getRouter(),
+      new ServiceLevelObjectiveBurnRateRuleAPI().getRouter(),
+    );
+
+    // ServiceLevelObjectiveErrorBudgetPolicyTier, and "Use the recommended policy"
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new ServiceLevelObjectiveErrorBudgetPolicyTierAPI().getRouter(),
     );
 
     // LlmCostBudget
@@ -3654,12 +4077,94 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
-    // Monthly budgets for what the connected clouds cost, and their alerts.
+    /*
+     * Budgets for what the connected clouds cost, and their alerts: a
+     * budget's page and the forecasts of any scope too (#11008).
+     */
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<CloudBudget, CloudBudgetServiceType>(
-        CloudBudget,
-        CloudBudgetService,
+      new CloudBudgetAPI().getRouter(),
+    );
+
+    // The connected clouds' commitments and what they cover: read only.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudCommitment, CloudCommitmentServiceType>(
+        CloudCommitment,
+        CloudCommitmentService,
+      ).getRouter(),
+    );
+
+    // How Cloud shows a project's costs, and when its commitments alert.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudCostSetting, CloudCostSettingServiceType>(
+        CloudCostSetting,
+        CloudCostSettingService,
+      ).getRouter(),
+    );
+
+    /*
+     * Cost views and their groups: the spend sorted into teams, products
+     * and cost centers, read through /cloud-cost-view/:id/allocation and
+     * /cloud-cost-group/:id/spend; and the custom line items added to it.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CloudCostViewAPI().getRouter(),
+    );
+
+    // Scheduled cloud cost reports, with Preview and Send Me a Copy (#11009).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CloudCostReportAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CloudCostGroupAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudCostLineItem, CloudCostLineItemServiceType>(
+        CloudCostLineItem,
+        CloudCostLineItemService,
+      ).getRouter(),
+    );
+
+    /*
+     * Required tags (#11012): the tags the clouds' resources must carry,
+     * how the project is told about a new resource without one, the new
+     * resources found, and each account's daily count. The last two are
+     * the watcher's: read only.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CloudRequiredTagAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudTagSetting, CloudTagSettingServiceType>(
+        CloudTagSetting,
+        CloudTagSettingService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudTagFinding, CloudTagFindingServiceType>(
+        CloudTagFinding,
+        CloudTagFindingService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudTagCoverageDay, CloudTagCoverageDayServiceType>(
+        CloudTagCoverageDay,
+        CloudTagCoverageDayService,
       ).getRouter(),
     );
 
@@ -3672,16 +4177,73 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    /*
+     * The changes OneUptime proposes and makes for savings (#11010): read
+     * here, and asked for, approved, dismissed and undone through the
+     * savings routes; written only by those and the workers.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CloudSavingsAPI().getRouter(),
+    );
+
+    // Off-hours schedules that stop non-production resources (#11010).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<CloudOffHoursSchedule, CloudOffHoursScheduleServiceType>(
+        CloudOffHoursSchedule,
+        CloudOffHoursScheduleService,
+      ).getRouter(),
+    );
+
     // Network controller connections: Meraki organizations read on a schedule.
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new NetworkControllerConnectionAPI().getRouter(),
     );
 
+    /*
+     * Device management connections: Esper tenants whose Android devices
+     * are imported into Inventory on a schedule, and the devices and apps
+     * they import (read-only: written by the reads).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new DeviceManagementConnectionAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<ManagedDevice, ManagedDeviceServiceType>(
+        ManagedDevice,
+        ManagedDeviceService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<ManagedDeviceApp, ManagedDeviceAppServiceType>(
+        ManagedDeviceApp,
+        ManagedDeviceAppService,
+      ).getRouter(),
+    );
+
     // External MCP servers OneUptime AI may use, and their connection test.
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new ExternalMcpServerAPI().getRouter(),
+    );
+
+    // A Project Admin's word that a server's tool only reads (#11081).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        ExternalMcpToolReadOnlyMark,
+        ExternalMcpToolReadOnlyMarkServiceType
+      >(
+        ExternalMcpToolReadOnlyMark,
+        ExternalMcpToolReadOnlyMarkService,
+      ).getRouter(),
     );
 
     // LlmModelPrice
@@ -3783,6 +4345,15 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // PublicNoteApprovalStep: who approves public notes before they are published.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<PublicNoteApprovalStep, PublicNoteApprovalStepServiceType>(
+        PublicNoteApprovalStep,
+        PublicNoteApprovalStepService,
+      ).getRouter(),
+    );
+
     // AlertReminderRule
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
@@ -3820,12 +4391,13 @@ const BaseAPIFeatureSet: FeatureSet = {
       >(KubernetesCostAllocation, KubernetesCostAllocationService).getRouter(),
     );
 
+    /*
+     * Cloud costs: the analytics reads, and a breakdown and a FOCUS export
+     * of their own (#11009).
+     */
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAnalyticsAPI<CloudCost, CloudCostServiceType>(
-        CloudCost,
-        CloudCostService,
-      ).getRouter(),
+      new CloudCostAPI(CloudCostService).getRouter(),
     );
 
     app.use(
@@ -3886,22 +4458,24 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
+      new XcpNgResourceAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<KubernetesContainer, KubernetesContainerServiceType>(
         KubernetesContainer,
         KubernetesContainerService,
       ).getRouter(),
     );
 
-    // scheduled maintenance template
+    /*
+     * scheduled maintenance template: its CRUD, and whether an event made
+     * from it on the status pages picked notifies anyone (#9920).
+     */
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<
-        ScheduledMaintenanceTemplate,
-        ScheduledMaintenanceTemplateServiceType
-      >(
-        ScheduledMaintenanceTemplate,
-        ScheduledMaintenanceTemplateService,
-      ).getRouter(),
+      new ScheduledMaintenanceTemplateAPI().getRouter(),
     );
 
     app.use(
@@ -3955,12 +4529,10 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // Its reads, and the names of the records an entry's changes name (#10470).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAnalyticsAPI<AuditLog, AuditLogServiceType>(
-        AuditLog,
-        AuditLogService,
-      ).getRouter(),
+      new AuditLogAPI(AuditLogService).getRouter(),
     );
 
     app.use(
@@ -3992,11 +4564,43 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // What each key was refused, read-only: the ingest endpoints write it.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        TelemetryIngestionKeyRefusal,
+        TelemetryIngestionKeyRefusalServiceType
+      >(
+        TelemetryIngestionKeyRefusal,
+        TelemetryIngestionKeyRefusalService,
+      ).getRouter(),
+    );
+
+    // A team's or a label's ingestion budget inside the project (#6386).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        TelemetryIngestionTeamLabelBudget,
+        TelemetryIngestionTeamLabelBudgetServiceType
+      >(
+        TelemetryIngestionTeamLabelBudget,
+        TelemetryIngestionTeamLabelBudgetService,
+      ).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<TelemetrySourceMap, TelemetrySourceMapServiceType>(
         TelemetrySourceMap,
         TelemetrySourceMapService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<TelemetryDsym, TelemetryDsymServiceType>(
+        TelemetryDsym,
+        TelemetryDsymService,
       ).getRouter(),
     );
 
@@ -4091,11 +4695,34 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    /*
+     * A project's share of a global probe's SNMP trap receiver report
+     * (#11173): read on its devices' pages, written only by OneUptime.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        GlobalProbeSnmpTrapReport,
+        GlobalProbeSnmpTrapReportServiceType
+      >(
+        GlobalProbeSnmpTrapReport,
+        GlobalProbeSnmpTrapReportService,
+      ).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<MonitorSecret, MonitorSecretServiceType>(
         MonitorSecret,
         MonitorSecretService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<IncomingRequestSecret, IncomingRequestSecretServiceType>(
+        IncomingRequestSecret,
+        IncomingRequestSecretService,
       ).getRouter(),
     );
 
@@ -4141,14 +4768,13 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // on-call schedules, and saving the changes to their layers at once (save-layers)
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<
-        OnCallDutyPolicySchedule,
-        OnCallDutyPolicyScheduleServiceType
-      >(OnCallDutyPolicySchedule, OnCallDutyPolicyScheduleService).getRouter(),
+      new OnCallDutyPolicyScheduleAPI().getRouter(),
     );
 
+    // A schedule's layers, and moving one to another's place (move).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<
@@ -4160,6 +4786,7 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // A layer's people, and moving one to another's turn (move).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<
@@ -4331,9 +4958,11 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<LogDropFilter, LogDropFilterServiceType>(
+      // A write with an API key says what the filter takes (#10436).
+      new DropFilterAPI<LogDropFilter, LogDropFilterServiceType>(
         LogDropFilter,
         LogDropFilterService,
+        "log",
       ).getRouter(),
     );
 
@@ -4498,6 +5127,65 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    /*
+     * What OneUptime found when it checked a case's Response Plan steps
+     * (#10340): read by the case's own readers, for the Response Plan card.
+     * Its lists let nobody create, change or delete one: only the step
+     * checks write them.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<SecurityCaseStepCheck, SecurityCaseStepCheckServiceType>(
+        SecurityCaseStepCheck,
+        SecurityCaseStepCheckService,
+      ).getRouter(),
+    );
+
+    /*
+     * What OneUptime AI did, asked a person about or left to a person on a
+     * case it works (#10352), and why: read by the case's own readers, as
+     * the API Reference offers it. Its lists let nobody create, change or
+     * delete one: only OneUptime AI writes them, and a person approves,
+     * declines or undoes an action through the case's own routes.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<SecurityCaseAiAction, SecurityCaseAiActionServiceType>(
+        SecurityCaseAiAction,
+        SecurityCaseAiActionService,
+      ).getRouter(),
+    );
+
+    /*
+     * A person's own pull request, linked to a case's Fix step (#10604):
+     * linked and taken off by whoever works the case, read by the case's
+     * readers. What it says of the pull request is OneUptime's to write.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<SecurityCasePullRequest, SecurityCasePullRequestServiceType>(
+        SecurityCasePullRequest,
+        SecurityCasePullRequestService,
+      ).getRouter(),
+    );
+
+    /*
+     * A person's own pull request, linked to a Data Security issue as its
+     * fix (#10831): linked and taken off by who may change the issue, read
+     * by its readers - the issue's Linked pull requests. What it says of
+     * the pull request, and how production proved it, is OneUptime's.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        DataSecurityIssuePullRequest,
+        DataSecurityIssuePullRequestServiceType
+      >(
+        DataSecurityIssuePullRequest,
+        DataSecurityIssuePullRequestService,
+      ).getRouter(),
+    );
+
     // A case's evidence, and the route its files download through.
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
@@ -4525,11 +5213,68 @@ const BaseAPIFeatureSet: FeatureSet = {
       new SecurityPlaybookRunAPI().getRouter(),
     );
 
+    // Protected entities' CRUD, with what OneUptime protects by itself.
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<SecurityProtectedEntity, SecurityProtectedEntityServiceType>(
-        SecurityProtectedEntity,
-        SecurityProtectedEntityService,
+      new SecurityProtectedEntityAPI().getRouter(),
+    );
+
+    // The blocklist's CRUD, with its check and where it is enforced (#10338).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new SecurityBlockAPI().getRouter(),
+    );
+
+    // Automatic response policies, their page's overview, and what each did (#10350).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new SecurityAutomaticResponsePolicyAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        SecurityAutomaticResponseAction,
+        SecurityAutomaticResponseActionServiceType
+      >(
+        SecurityAutomaticResponseAction,
+        SecurityAutomaticResponseActionService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        SecurityBlockEnforcement,
+        SecurityBlockEnforcementServiceType
+      >(SecurityBlockEnforcement, SecurityBlockEnforcementService).getRouter(),
+    );
+
+    // The cloud WAFs that enforce the blocklist, with their set-up and removal (#10344).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new SecurityBlockCloudWafAPI().getRouter(),
+    );
+
+    /*
+     * Blocklist feeds (#10345): their CRUD, the rotation and revocation of
+     * their secrets, and the feeds firewalls read
+     * (/blocklist-feed/:feedId/..., no UserMiddleware - the secret is the
+     * credential), with every fetch of them.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new SecurityBlocklistFeedAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        SecurityBlocklistFeedFetch,
+        SecurityBlocklistFeedFetchServiceType
+      >(
+        SecurityBlocklistFeedFetch,
+        SecurityBlocklistFeedFetchService,
       ).getRouter(),
     );
 
@@ -4632,6 +5377,23 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // What OneUptime AI proposes for a Data Security issue, and why it did or did not act (#10364): read here, acted on through DataSecurityAPI.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DataSecurityAiProposal, DataSecurityAiProposalServiceType>(
+        DataSecurityAiProposal,
+        DataSecurityAiProposalService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DataSecurityAiDecision, DataSecurityAiDecisionServiceType>(
+        DataSecurityAiDecision,
+        DataSecurityAiDecisionService,
+      ).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<DataSecurityScan, DataSecurityScanServiceType>(
@@ -4640,15 +5402,10 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // The project's own data types' CRUD, with Describe It (#10371).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<
-        DataSecurityCustomDataType,
-        DataSecurityCustomDataTypeServiceType
-      >(
-        DataSecurityCustomDataType,
-        DataSecurityCustomDataTypeService,
-      ).getRouter(),
+      new DataSecurityCustomDataTypeAPI().getRouter(),
     );
 
     app.use(
@@ -4657,6 +5414,17 @@ const BaseAPIFeatureSet: FeatureSet = {
         DataSecurityCheckSetting,
         DataSecurityCheckSettingServiceType
       >(DataSecurityCheckSetting, DataSecurityCheckSettingService).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        DataSecurityComplianceSetting,
+        DataSecurityComplianceSettingServiceType
+      >(
+        DataSecurityComplianceSetting,
+        DataSecurityComplianceSettingService,
+      ).getRouter(),
     );
 
     app.use(
@@ -4793,6 +5561,32 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<DataAssetOwnerRule, DataAssetOwnerRuleServiceType>(
         DataAssetOwnerRule,
         DataAssetOwnerRuleService,
+      ).getRouter(),
+    );
+
+    // A data pipeline's owners (#6551), as a table's are kept.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DataPipelineOwnerUser, DataPipelineOwnerUserServiceType>(
+        DataPipelineOwnerUser,
+        DataPipelineOwnerUserService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DataPipelineOwnerTeam, DataPipelineOwnerTeamServiceType>(
+        DataPipelineOwnerTeam,
+        DataPipelineOwnerTeamService,
+      ).getRouter(),
+    );
+
+    // Owner rules that name a pipeline's owners (#9527).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DataPipelineOwnerRule, DataPipelineOwnerRuleServiceType>(
+        DataPipelineOwnerRule,
+        DataPipelineOwnerRuleService,
       ).getRouter(),
     );
 
@@ -4940,9 +5734,11 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<TraceDropFilter, TraceDropFilterServiceType>(
+      // A write with an API key says what the filter takes (#10436).
+      new DropFilterAPI<TraceDropFilter, TraceDropFilterServiceType>(
         TraceDropFilter,
         TraceDropFilterService,
+        "trace",
       ).getRouter(),
     );
 
@@ -4997,6 +5793,7 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // A status page's resources, and moving one to another's place (move).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<StatusPageResource, StatusPageResourceServiceType>(
@@ -5023,6 +5820,15 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<WorkflowLog, WorkflowLogServiceType>(
         WorkflowLog,
         WorkflowLogService,
+      ).getRouter(),
+    );
+
+    // A workflow's versions: read only, written by WorkflowService's saves.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<WorkflowVersion, WorkflowVersionServiceType>(
+        WorkflowVersion,
+        WorkflowVersionService,
       ).getRouter(),
     );
 
@@ -5057,6 +5863,33 @@ const BaseAPIFeatureSet: FeatureSet = {
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AutoRemediationAPI);
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AiFirstResponderAPI);
+
+    /*
+     * What a scrub rule being written or turned on would take away from the
+     * monitors, dashboards, saved views, recording rules, SLOs and Security
+     * Events that read what it hides (#10433).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ScrubRuleReadersAPI);
+
+    /*
+     * The IP Address scrub rules that keep Security Events from naming an
+     * attacker's address, and Hash Instead, which switches one to Hash
+     * (#10396).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ScrubRuleAddressesAPI);
+
+    /*
+     * How many values each scrub rule changed in the last week, by service
+     * and version, for the scrub rule lists (#10366).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ScrubRuleValueCountsAPI);
+
+    /*
+     * What a drop or sample filter being written or turned on would take
+     * from Security Events, monitors, dashboards, saved views, recording
+     * rules and SLOs (#10436).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DropFilterImpactAPI);
 
     /*
      * Cluster AI access — readiness checklist + "test access" for a
@@ -5165,6 +5998,22 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<TeamOwnerTeam, TeamOwnerTeamServiceType>(
+        TeamOwnerTeam,
+        TeamOwnerTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<TeamOwnerUser, TeamOwnerUserServiceType>(
+        TeamOwnerUser,
+        TeamOwnerUserService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<RunbookVariable, RunbookVariableServiceType>(
         RunbookVariable,
         RunbookVariableService,
@@ -5173,9 +6022,11 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<Domain, DomainServiceType>(Domain, DomainService).getRouter(),
+      // The domains, and check-txt, which verifies one (DomainAPI).
+      new DomainAPI().getRouter(),
     );
 
+    // A status page's groups, and moving one to another's place (move).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<StatusPageGroup, StatusPageGroupServiceType>(
@@ -5220,7 +6071,8 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<ApiKey, ApiKeyServiceType>(ApiKey, ApiKeyService).getRouter(),
+      // The keys, and reset-key, which makes a key a new one (ApiKeyAPI).
+      new ApiKeyAPI().getRouter(),
     );
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
@@ -5254,10 +6106,6 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
-    app.use(
-      `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<ApiKey, ApiKeyServiceType>(ApiKey, ApiKeyService).getRouter(),
-    );
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<ApiKeyPermission, ApiKeyPermissionServiceType>(
@@ -5717,11 +6565,58 @@ const BaseAPIFeatureSet: FeatureSet = {
       >(RumSessionErasureRequest, RumSessionErasureRequestService).getRouter(),
     );
 
+    /*
+     * Erasing one person from Security Events' user vault (#10908), and how
+     * far each open request has got (#11232).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new SecurityUserErasureRequestAPI().getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<RumSessionPin, RumSessionPinServiceType>(
         RumSessionPin,
         RumSessionPinService,
+      ).getRouter(),
+    );
+
+    // Saved funnels and retention tables (issue #6630).
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        RumProductAnalyticsSavedView,
+        RumProductAnalyticsSavedViewServiceType
+      >(
+        RumProductAnalyticsSavedView,
+        RumProductAnalyticsSavedViewService,
+      ).getRouter(),
+    );
+
+    /*
+     * A project's activation milestones (issue #6830): read by its members
+     * (the Welcome checklist, Setup health) and the Admin Dashboard; written
+     * only by the server.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<ProjectMilestone, ProjectMilestoneServiceType>(
+        ProjectMilestone,
+        ProjectMilestoneService,
+      ).getRouter(),
+    );
+
+    /*
+     * What a person chose for themselves in a project (issue #6814): the
+     * products they pinned. Root-only: nobody reads or writes a row through
+     * these routes; ProjectProductsAPI reads and writes the caller's own.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<ProjectUserPreference, ProjectUserPreferenceServiceType>(
+        ProjectUserPreference,
+        ProjectUserPreferenceService,
       ).getRouter(),
     );
 
@@ -6011,6 +6906,25 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<StorageArrayConnection, StorageArrayConnectionServiceType>(
+        StorageArrayConnection,
+        StorageArrayConnectionService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        StorageArrayConnectionTest,
+        StorageArrayConnectionTestServiceType
+      >(
+        StorageArrayConnectionTest,
+        StorageArrayConnectionTestService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<StorageArrayOwnerTeam, StorageArrayOwnerTeamServiceType>(
         StorageArrayOwnerTeam,
         StorageArrayOwnerTeamService,
@@ -6022,6 +6936,46 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<StorageArrayOwnerUser, StorageArrayOwnerUserServiceType>(
         StorageArrayOwnerUser,
         StorageArrayOwnerUserService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPool, XcpNgPoolServiceType>(
+        XcpNgPool,
+        XcpNgPoolService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgConnection, XcpNgConnectionServiceType>(
+        XcpNgConnection,
+        XcpNgConnectionService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgConnectionTest, XcpNgConnectionTestServiceType>(
+        XcpNgConnectionTest,
+        XcpNgConnectionTestService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPoolOwnerTeam, XcpNgPoolOwnerTeamServiceType>(
+        XcpNgPoolOwnerTeam,
+        XcpNgPoolOwnerTeamService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<XcpNgPoolOwnerUser, XcpNgPoolOwnerUserServiceType>(
+        XcpNgPoolOwnerUser,
+        XcpNgPoolOwnerUserService,
       ).getRouter(),
     );
 
@@ -6098,6 +7052,17 @@ const BaseAPIFeatureSet: FeatureSet = {
         HostOwnerUser,
         HostOwnerUserService,
       ).getRouter(),
+    );
+
+    /*
+     * Log sessions (#9806): every app's logs from an Android device for a
+     * while, asked for and cancelled here, and their lines downloaded as a
+     * file (#9966); the device moves them on through the Android agent's
+     * own route (Telemetry, AndroidAgentLogSessions).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new HostLogSessionAPI().getRouter(),
     );
 
     /*
@@ -6351,6 +7316,140 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, OnCallReadinessAPI);
 
     /*
+     * Which teams, on-call policies and on-call schedules of a project share
+     * a name (SharedNamesAPI, #9746), for their lists to mark. A bare router
+     * for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, SharedNamesAPI);
+
+    /*
+     * Names that repeat in a project (UniqueNamesAPI, #10761): whether a
+     * name a form takes is another record's, for the form to warn, and the
+     * names a project holds twice, for Project Settings to list beside
+     * Require Unique Names. A bare router for the same reason as
+     * OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, UniqueNamesAPI);
+
+    /*
+     * Test pages (OnCallTestPageAPI): send a test page to yourself, a member
+     * or an on-call policy, see what it will send first and what became of
+     * it after. A bare router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, OnCallTestPageAPI);
+
+    /*
+     * How to reach me (PagingLadderAPI, #6820): save a paging ladder as a
+     * person's on-call rules, in every card of the grid, in one request. A
+     * bare router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, PagingLadderAPI);
+
+    /*
+     * Who is told when a monitor goes down (WhoIsToldAPI): the chain from a
+     * monitor to the people it reaches, and every break in it. A bare
+     * router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, WhoIsToldAPI);
+
+    /*
+     * Who was told about an incident or an alert, as it happened
+     * (WhoWasToldAPI, #7075): its on-call pages and notifications, by
+     * person and channel, as the reader may read them. A bare router for
+     * the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, WhoWasToldAPI);
+
+    /*
+     * Setup health (SetupHealthAPI, #6812): what is misconfigured in the
+     * project, each finding with its fix, and the counts Home says. A bare
+     * router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, SetupHealthAPI);
+
+    /*
+     * Whether a page can reach this project's people by email, SMS and call
+     * (ProjectCanSendAPI, #7151, #6880): three yes-or-noes for any member,
+     * never why. A bare router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectCanSendAPI);
+
+    /*
+     * What Security Events trusts as a proxy without being told
+     * (SecurityTrustedProxiesAPI, #10546): the edges the project connected
+     * and its own application load balancers, for Trusted Proxies to show.
+     * A bare router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, SecurityTrustedProxiesAPI);
+
+    /*
+     * What refers to a record (UsedByAPI, #6813): the status pages that
+     * show a monitor, the policies that page a schedule, the monitors that
+     * watch a service, and the rest, read with the caller's permissions. A
+     * bare router for the same reason as OnCallReadinessAPI.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, UsedByAPI);
+
+    /*
+     * The Welcome checklist on Home (issue #6803): the project's goals and
+     * its checklist, with each step ticked on what works, for the person
+     * asking. A bare router for the same reason as OnCallReadinessAPI: it
+     * is no model's CRUD, and the service reads and writes as root, so its
+     * own checks are the gate.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, WelcomeChecklistAPI);
+
+    /*
+     * A guided setup's run, kept on the server (#7253): one per project,
+     * person and setup, so another device opens the setup where the person
+     * left it. A bare router as WelcomeChecklistAPI is: each route serves
+     * the caller's own run, and the service reads and writes as root.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, GuidedSetupRunAPI);
+
+    /*
+     * Guided member onboarding (issue #11797): project-level step modes and
+     * custom team instructions, plus each member's completion/deferral state.
+     * A bare router as WelcomeChecklistAPI and ProjectProductsAPI are.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, MemberOnboardingAPI);
+
+    /*
+     * Asking people how things went (issue #6832): the question at the end
+     * of a guided setup, Give feedback, Was this clear? and the first-week
+     * check-in, kept on this server for its master admins (Admin Dashboard
+     * > Feedback). A bare router for the same reason as OnCallReadinessAPI:
+     * ProductFeedback has no CRUD API, and the service writes as root, so
+     * the router's own checks are the gate.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProductFeedbackAPI);
+
+    /*
+     * A project's products (issue #6814): the ones it hides, the ones the
+     * person asking pinned, what is in use and the plan each needs, in one
+     * answer; and the routes that show and hide a product and keep a
+     * person's pins. A bare router for the same reason as
+     * WelcomeChecklistAPI: no model's CRUD, and the service reads and
+     * writes as root, so its own checks are the gate.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, ProjectProductsAPI);
+
+    /*
+     * Telemetry usage (Project Settings > Telemetry & APM > Usage, and the
+     * Admin Dashboard's Telemetry Usage): read from the staged usage rows,
+     * with billing on or off. A bare router for the same reason as
+     * OnCallReadinessAPI: TelemetryUsageBilling's CRUD routes are mounted on
+     * their own, with the other models'.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, TelemetryUsageAPI);
+
+    /*
+     * Telemetry ingestion budgets, read: a project's for the Usage page and
+     * the explorers' banner, any project's for the Admin Dashboard.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, TelemetryIngestionBudgetAPI);
+
+    /*
      * Import from another tool (Project Settings > Advanced > Import from
      * another tool). A bare router for the same reason as OnCallReadinessAPI: its
      * runs are internal rows with no CRUD API, so the router's own checks
@@ -6371,10 +7470,68 @@ const BaseAPIFeatureSet: FeatureSet = {
     );
 
     /*
+     * Changing many monitors' template (a template's Linked Monitors, the
+     * Monitors list's Link to Template, a template's Delete that clears its
+     * criteria first: issues #11260, #11266). A bare router for the same
+     * reason as the discovery import's: its changes are internal rows with
+     * no CRUD API, so the router's own checks are the whole gate, and the
+     * change itself acts as the person who asked for it.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, MonitorTemplateChangeAPI);
+
+    /*
+     * Running a discovery scan again, on demand (Network > Discovery > Run
+     * Again, issue #10334). A bare router beside the scan's CRUD API, which
+     * claims no `/:id/run` path: the run is written as root, so its own
+     * check of who may edit scans is the gate.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      NetworkDeviceDiscoveryScanRunAPI,
+    );
+
+    /*
+     * Naming rules (Network > Settings > Naming Rules, issue #6619): what an
+     * import names each host, and the devices that do not follow the rules,
+     * renamed after a preview. A bare router for the same reason as the
+     * import's: a plan reads every device and rule as root, so its own
+     * checks are the gate.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, NetworkDeviceNamingAPI);
+
+    /*
+     * The Discovered Devices list (Network > Discovered Devices): every
+     * device switches and controllers saw, searched and paged in the
+     * database, hidden from the map and shown on it again in bulk. A bare
+     * router: the list reads three tables at once, so there is no one
+     * model's CRUD API to extend, and its own checks are the gate.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, NetworkDiscoveredDeviceAPI);
+
+    /*
      * Refresh: a network device read again now - by its probe, and by the
      * Meraki connection that describes it (NetworkDeviceRefreshAPI).
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, NetworkDeviceRefreshAPI);
+
+    /*
+     * The Network Device monitors watching a device, for its Overview and
+     * Monitors pages (NetworkDeviceWatchingMonitorsAPI, issue #8101): read
+     * by the device through MonitorNetworkDevice, not by listing every
+     * Network Device monitor of the project in the browser.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      NetworkDeviceWatchingMonitorsAPI,
+    );
+
+    /*
+     * The monitors that check a device's address but are tied to no
+     * device, for its Monitors card (NetworkDeviceUntiedMonitorsAPI, issue
+     * #9903): each with what its probes see at the address, so the card
+     * offers a one-click tie or says why not.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, NetworkDeviceUntiedMonitorsAPI);
 
     /*
      * On-call calendar feeds. The custom router carries the public
@@ -6423,6 +7580,14 @@ const BaseAPIFeatureSet: FeatureSet = {
      * needs permission to edit it.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, WorkspaceChannelMembersAPI);
+
+    /*
+     * A form submission's follow-up on the page of the record it created
+     * (/form-follow-up/<record type>/<id>, .../reply, .../people): read with
+     * the caller's own permissions on the record and its private notes;
+     * replying and changing who follows needs permission to edit it.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, FormFollowUpRecordAPI);
 
     /*
      * Asking every member of the project to connect their Slack or
@@ -6652,6 +7817,62 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new DashboardDomainAPI().getRouter(),
+    );
+
+    /*
+     * Who signs in to a dashboard's public link when it asks its visitors
+     * to (#10250): its private users, and its SAML and OIDC single sign-on.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DashboardPrivateUser, DashboardPrivateUserServiceType>(
+        DashboardPrivateUser,
+        DashboardPrivateUserService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DashboardSSO, DashboardSSOServiceType>(
+        DashboardSSO,
+        DashboardSSOService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<DashboardOIDC, DashboardOIDCServiceType>(
+        DashboardOIDC,
+        DashboardOIDCService,
+      ).getRouter(),
+    );
+
+    /*
+     * Who signs in to a form's public link when it asks its visitors to
+     * (#10249): its private users, and its SAML and OIDC single sign-on.
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<FormPrivateUser, FormPrivateUserServiceType>(
+        FormPrivateUser,
+        FormPrivateUserService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<FormSSO, FormSSOServiceType>(
+        FormSSO,
+        FormSSOService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<FormOIDC, FormOIDCServiceType>(
+        FormOIDC,
+        FormOIDCService,
+      ).getRouter(),
     );
 
     app.use(
@@ -6919,6 +8140,11 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
+      new IncidentPostmortemActionItemAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
       new CustomFieldDefinitionAPI<
         ScheduledMaintenanceCustomField,
         ScheduledMaintenanceCustomFieldServiceType
@@ -7064,6 +8290,7 @@ const BaseAPIFeatureSet: FeatureSet = {
       >(IncidentCustomField, IncidentCustomFieldService).getRouter(),
     );
 
+    // An on-call policy's escalation rules, and moving one to another's place (move).
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new BaseAPI<
@@ -7105,6 +8332,19 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     // AI Observability Chat
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AIChatAPI);
+
+    /*
+     * Ask AI's setup actions, one call each, outside the chat: the MCP
+     * server's outcome-level tools (#7241).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, SetupActionAPI);
+
+    /*
+     * Ask AI's Data Security actions, one call each, outside the chat: the
+     * MCP server's scrub, judge, accept, owners, rule and response tools
+     * (#10378).
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DataSecurityActionAPI);
 
     // AI code-fix readiness — the gates a code-fix run passes, project-wide
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AIReadinessAPI);
@@ -7180,6 +8420,12 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, TelemetryAPI);
 
+    // The Prometheus HTTP API over the project's metrics: PromQL (#6796).
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, PrometheusAPI);
+
+    // The Loki HTTP API over the project's logs: LogQL (#7700).
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, LokiAPI);
+
     //attach api's
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, new UserAPI().getRouter());
 
@@ -7216,6 +8462,24 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<NetworkDeviceOwnerTeam, NetworkDeviceOwnerTeamServiceType>(
         NetworkDeviceOwnerTeam,
         NetworkDeviceOwnerTeamService,
+      ).getRouter(),
+    );
+
+    // network site owner user
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<NetworkSiteOwnerUser, NetworkSiteOwnerUserServiceType>(
+        NetworkSiteOwnerUser,
+        NetworkSiteOwnerUserService,
+      ).getRouter(),
+    );
+
+    // network site owner team
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<NetworkSiteOwnerTeam, NetworkSiteOwnerTeamServiceType>(
+        NetworkSiteOwnerTeam,
+        NetworkSiteOwnerTeamService,
       ).getRouter(),
     );
 
@@ -7423,6 +8687,15 @@ const BaseAPIFeatureSet: FeatureSet = {
       ).getRouter(),
     );
 
+    // network device naming rule
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<NetworkDeviceNamingRule, NetworkDeviceNamingRuleServiceType>(
+        NetworkDeviceNamingRule,
+        NetworkDeviceNamingRuleService,
+      ).getRouter(),
+    );
+
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new NetworkDeviceTopologyAPI().getRouter(),
@@ -7440,6 +8713,12 @@ const BaseAPIFeatureSet: FeatureSet = {
       `/${APP_NAME.toLocaleLowerCase()}`,
       new NetworkSummaryAPI().getRouter(),
     );
+    /*
+     * The Sites page's Delete Empty Sites (NetworkEmptySitesAPI, #10188).
+     * Mounted after the site CRUD router, and safe there: BaseAPI claims no
+     * `/empty-sites` or `/delete-empty-sites` path on it.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, NetworkEmptySitesAPI);
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new NetworkTrafficAPI().getRouter(),
@@ -7464,6 +8743,15 @@ const BaseAPIFeatureSet: FeatureSet = {
       new ServiceDependencyTimeseriesAPI().getRouter(),
     );
     /*
+     * The Queues topology: how messages flow between services and queues,
+     * read from spans (POST /telemetry/message-queues/topology, which no
+     * CRUD router claims).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new MessageQueueTopologyAPI().getRouter(),
+    );
+    /*
      * When OneUptime itself was not receiving data, for the availability
      * charts (issue #2825). No model owns /receiving-gaps.
      */
@@ -7482,6 +8770,12 @@ const BaseAPIFeatureSet: FeatureSet = {
      * claims.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, new TopologyAPI().getRouter());
+    /*
+     * Batched notification-bell counts for the Dashboard header (#11751):
+     * POST /api/dashboard/header-counts runs all permitted counts in parallel
+     * in a single HTTP request.
+     */
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, DashboardHeaderCountsAPI);
   },
 };
 

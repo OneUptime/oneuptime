@@ -1,12 +1,22 @@
 import EnableRealtimeEventsOn from "../../../Types/Realtime/EnableRealtimeEventsOn";
 import Route from "../../../Types/API/Route";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
+import ColumnLength from "../../../Types/Database/ColumnLength";
+import RecordActorType, {
+  RECORD_ACTOR_COLUMNS,
+} from "../../../Types/Database/RecordActor";
+import { CREATED_BY_USER_ID_COLUMN } from "../../../Types/Database/UserAttribution";
+import type User from "../User";
+import { getUserModelType } from "./UserModelType";
 import ColumnBillingAccessControl from "../../../Types/BaseDatabase/ColumnBillingAccessControl";
 import EnableAuditLogOn from "../../../Types/BaseDatabase/EnableAuditLogOn";
+import { getCachedDefaultAuditLogOn } from "../../../Types/AuditLog/AuditLogCoverage";
 import EnableWorkflowOn from "../../../Types/BaseDatabase/EnableWorkflowOn";
 import ModelPermission from "../../../Types/BaseDatabase/ModelPermission";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
-import { getColumnAccessControlForAllColumns } from "../../../Types/Database/AccessControl/ColumnAccessControl";
+import ColumnAccessControlDecorator, {
+  getColumnAccessControlForAllColumns,
+} from "../../../Types/Database/AccessControl/ColumnAccessControl";
 import { getColumnBillingAccessControlForAllColumns } from "../../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import { OwnedThroughMetadata } from "../../../Types/Database/AccessControl/OwnedThrough";
 import { UniqueColumnsTogetherMetadata } from "../../../Types/Database/UniqueColumnsTogether";
@@ -18,6 +28,7 @@ import TableColumn, {
   TableColumnNames,
   getTableColumn,
   getTableColumnNames,
+  getTableColumnsReadonly,
 } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import {
@@ -53,8 +64,11 @@ import PositiveNumber from "../../../Types/PositiveNumber";
 import Text from "../../../Types/Text";
 import {
   BaseEntity,
+  Column,
   CreateDateColumn,
   DeleteDateColumn,
+  JoinColumn,
+  ManyToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
   VersionColumn,
@@ -98,6 +112,160 @@ function getVanillaModel(modelType: {
 
   return vanillaModel;
 }
+
+interface CachedMergedColumnAccessControl {
+  read: Array<Permission>;
+  create: Array<Permission>;
+  update: Array<Permission>;
+  dictionary: Dictionary<ColumnAccessControl>;
+}
+
+type ModelConstructor = new (...args: Array<never>) => DatabaseBaseModel;
+
+const mergedColumnAccessControlCache: WeakMap<
+  ModelConstructor,
+  CachedMergedColumnAccessControl
+> = new WeakMap();
+
+const DEFAULT_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = ["_id"];
+
+/*
+ * Timestamp columns mirror the table's access control except the SSO marker
+ * (#11705): a session awaiting its project's SSO sign-in reads only what sends
+ * it to sign in (the project's id, name, slug and sign-in rules), not when the
+ * project was created or last changed. Where the table named the SSO marker
+ * for API keys too, Project API Key stands in its place so every member and
+ * API key keeps the exact same read access.
+ */
+const TIMESTAMP_ACCESS_CONTROL_COLUMNS: ReadonlyArray<string> = [
+  "createdAt",
+  "deletedAt",
+  "updatedAt",
+];
+
+function buildMergedColumnAccessControl(
+  model: DatabaseBaseModel,
+): Dictionary<ColumnAccessControl> {
+  const dictionary: Dictionary<ColumnAccessControl> = {
+    ...getColumnAccessControlForAllColumns(model),
+  };
+
+  const defaultAcl: ColumnAccessControl = {
+    read: model.readRecordPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of DEFAULT_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = defaultAcl;
+  }
+
+  const timestampReadPermissions: Array<Permission> =
+    Array.isArray(model.readRecordPermissions) &&
+    model.readRecordPermissions.includes(Permission.UnAuthorizedSsoUser)
+      ? Array.from(
+          new Set<Permission>(
+            model.readRecordPermissions.map(
+              (permission: Permission): Permission => {
+                return permission === Permission.UnAuthorizedSsoUser
+                  ? Permission.ProjectApiKey
+                  : permission;
+              },
+            ),
+          ),
+        )
+      : model.readRecordPermissions;
+
+  const timestampAcl: ColumnAccessControl = {
+    read: timestampReadPermissions,
+    create: model.createRecordPermissions,
+    update: model.updateRecordPermissions,
+  };
+
+  for (const key of TIMESTAMP_ACCESS_CONTROL_COLUMNS) {
+    dictionary[key] = timestampAcl;
+  }
+
+  /*
+   * What created the record and what last changed it: read by whoever may
+   * read who created it, written by no request (getRecordActorReaders).
+   */
+  const recordActorReaders: Array<Permission> = getRecordActorReaders({
+    createdByUserReaders: dictionary[CREATED_BY_USER_ID_COLUMN]?.read,
+    recordReaders: model.readRecordPermissions,
+  });
+
+  const recordActorAcl: ColumnAccessControl = {
+    read: recordActorReaders,
+    create: [],
+    update: [],
+  };
+
+  for (const key of RECORD_ACTOR_COLUMNS) {
+    dictionary[key] = recordActorAcl;
+  }
+
+  return dictionary;
+}
+
+function getMergedColumnAccessControlReadonly(
+  model: DatabaseBaseModel,
+): Readonly<Dictionary<ColumnAccessControl>> {
+  const ctor: ModelConstructor | undefined = model.constructor as unknown as
+    | ModelConstructor
+    | undefined;
+
+  if (typeof ctor === "function") {
+    const cached: CachedMergedColumnAccessControl | undefined =
+      mergedColumnAccessControlCache.get(ctor);
+
+    if (
+      cached &&
+      cached.read === model.readRecordPermissions &&
+      cached.create === model.createRecordPermissions &&
+      cached.update === model.updateRecordPermissions
+    ) {
+      return cached.dictionary;
+    }
+
+    const dictionary: Dictionary<ColumnAccessControl> =
+      buildMergedColumnAccessControl(model);
+
+    if (!cached) {
+      mergedColumnAccessControlCache.set(ctor, {
+        read: model.readRecordPermissions,
+        create: model.createRecordPermissions,
+        update: model.updateRecordPermissions,
+        dictionary,
+      });
+    }
+
+    return dictionary;
+  }
+
+  return buildMergedColumnAccessControl(model);
+}
+
+/*
+ * Who may read what created a record and what last changed it (#10290):
+ * whoever may read who created it, on a model that says so, and the
+ * record's own readers otherwise - as they read when it was created. Never
+ * a status page's anonymous visitor, whatever the record lets them read: a
+ * name of someone at the company is not a public status page's to show.
+ */
+const getRecordActorReaders: (data: {
+  createdByUserReaders: Array<Permission> | undefined;
+  recordReaders: Array<Permission> | undefined;
+}) => Array<Permission> = (data: {
+  createdByUserReaders: Array<Permission> | undefined;
+  recordReaders: Array<Permission> | undefined;
+}): Array<Permission> => {
+  return (data.createdByUserReaders || data.recordReaders || []).filter(
+    (permission: Permission): boolean => {
+      return permission !== Permission.Public;
+    },
+  );
+};
 
 export default class DatabaseBaseModel extends BaseEntity {
   @TableColumn({
@@ -153,6 +321,150 @@ export default class DatabaseBaseModel extends BaseEntity {
   @VersionColumn()
   public version?: number = undefined;
 
+  /*
+   * WHAT CREATED THIS RECORD AND WHAT LAST CHANGED IT, ON EVERY RECORD
+   * (#10290; Types/Database/RecordActor says what each kind is).
+   *
+   * Nullable, so adding them is a change of each table's catalog entry and
+   * nothing else, and a record written before them reads empty - which says
+   * nothing either way. DatabaseService stamps them; no request writes them
+   * (UserAttribution closes them, as it closes createdByUserId). Read by
+   * whoever may read who created the record (getRecordActorReaders).
+   *
+   * "Last modified" is not updatedAt: OneUptime rewrites many records all day
+   * - a monitor's status at every check, a host's last report - and each of
+   * those moves updatedAt. These move only when a person, an API key, a
+   * workflow, an MCP client or a server admin changes the record.
+   *
+   * Documented on every resource, read only: in the OpenAPI spec, the API
+   * reference, the Terraform and Crossplane providers and the MCP server's
+   * tools, and on the record line of each resource's page (#10527). The
+   * spec describes each once, as a schema of its own that every resource
+   * refers to (ModelSchema.RECORD_ACTOR_SCHEMA_NAMES): written out on each
+   * resource they were 4.4 MB of it, past its budget (#8853).
+   */
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Created By Actor Type",
+    type: TableColumnType.ShortText,
+    computed: true,
+    allowedValues: Object.values(RecordActorType),
+    description:
+      "What created this object: User, ApiKey, Workflow, McpClient (for a person), MasterAdmin or System (OneUptime). Empty if made before it was recorded.",
+    example: "ApiKey",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public createdByActorType?: RecordActorType = undefined;
+
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Created By Actor ID",
+    type: TableColumnType.ObjectID,
+    computed: true,
+    description:
+      "ID of the API key, workflow or MCP client authorization that created this object. Empty when a person or OneUptime itself created it.",
+    example: "a7c3e1d2-4b5f-4a6e-9c8d-1f2e3d4c5b6a",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public createdByActorId?: ObjectID = undefined;
+
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Last Modified At",
+    type: TableColumnType.Date,
+    computed: true,
+    description:
+      "When a person, an API key, a workflow or an MCP client last changed this object. OneUptime's own updates do not count. Empty until it is changed.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lastModifiedAt?: Date = undefined;
+
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Last Modified By Actor Type",
+    type: TableColumnType.ShortText,
+    computed: true,
+    allowedValues: Object.values(RecordActorType),
+    description:
+      "What last changed this object: User, ApiKey, Workflow, McpClient (for a person) or MasterAdmin. Empty until it is changed after it is created.",
+    example: "User",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public lastModifiedByActorType?: RecordActorType = undefined;
+
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Last Modified By Actor ID",
+    type: TableColumnType.ObjectID,
+    computed: true,
+    description:
+      "ID of the API key, workflow or MCP client authorization that last changed this object. Empty when a person last changed it.",
+    example: "b8d4f2e3-5c6a-4b7f-8d9e-2a3b4c5d6e7f",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public lastModifiedByActorId?: ObjectID = undefined;
+
+  /*
+   * No foreign key: one on every table would be added and validated with a
+   * scan of each, and would make every user's deletion set this to null in
+   * every table - each a full scan, as nothing indexes it. A person no longer
+   * in OneUptime reads as no one (the relation finds no user).
+   *
+   * User extends this class, so the relation reads it when first resolved,
+   * never from an import here (UserModelType).
+   */
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    manyToOneRelationColumn: "lastModifiedByUserId",
+    type: TableColumnType.Entity,
+    modelTypeThunk: getUserModelType,
+    title: "Last Modified by User",
+    description:
+      "Relation to the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+  })
+  @ManyToOne(getUserModelType, {
+    eager: false,
+    nullable: true,
+    createForeignKeyConstraints: false,
+  })
+  @JoinColumn({ name: "lastModifiedByUserId" })
+  public lastModifiedByUser?: User = undefined;
+
+  @ColumnAccessControlDecorator({ create: [], read: [], update: [] })
+  @TableColumn({
+    title: "Last Modified by User ID",
+    type: TableColumnType.ObjectID,
+    computed: true,
+    description:
+      "ID of the person who last changed this object, or the member an MCP client changed it for. Empty when an API key or a workflow last changed it.",
+    example: "c9e5a3f4-6d7b-4c8a-9e0f-3b4c5d6e7f8a",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public lastModifiedByUserId?: ObjectID = undefined;
+
   public createRecordPermissions!: Array<Permission>;
   public readRecordPermissions!: Array<Permission>;
   public deleteRecordPermissions!: Array<Permission>;
@@ -186,7 +498,27 @@ export default class DatabaseBaseModel extends BaseEntity {
 
   public enableWorkflowOn!: EnableWorkflowOn;
 
-  public enableAuditLogOn!: EnableAuditLogOn | undefined;
+  /*
+   * What the audit log records of this model's changes. A model that
+   * declares @EnableAuditLog has exactly what it declares: the decorator sets
+   * it on the model's prototype, through the setter below, and that own
+   * value is read before this getter is ever reached. A model that declares
+   * nothing is audited by default when it holds a project's records, unless
+   * it is exempt (Types/AuditLog/AuditLogCoverage, issue #6187).
+   */
+  public get enableAuditLogOn(): EnableAuditLogOn | undefined {
+    return getCachedDefaultAuditLogOn(this);
+  }
+
+  public set enableAuditLogOn(value: EnableAuditLogOn | undefined) {
+    // An own value on whatever it is set on, as a plain assignment made it.
+    Object.defineProperty(this, "enableAuditLogOn", {
+      value: value,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  }
 
   public enableDocumentation!: boolean;
   public isMasterAdminApiDocs!: boolean;
@@ -202,6 +534,13 @@ export default class DatabaseBaseModel extends BaseEntity {
   public displayNameColumn!: string | null;
   // Set by @TableMetadata's formerSingularName: what the model was called before.
   public formerSingularName!: string | null;
+  /*
+   * Set by @TableMetadata's apiSingularName and apiPluralName: the names a
+   * model renamed on screen keeps in the API, Terraform, the CLI, the MCP
+   * server and the audit log. Read them through Common/Utils/ModelApiName.
+   */
+  public apiSingularName!: string | null;
+  public apiPluralName!: string | null;
 
   // realtime events.
   public enableRealtimeEventsOn!: EnableRealtimeEventsOn | null;
@@ -330,31 +669,22 @@ export default class DatabaseBaseModel extends BaseEntity {
   public getColumnAccessControlFor(
     columnName: string,
   ): ColumnAccessControl | null {
-    return this.getColumnAccessControlForAllColumns()[columnName] || null;
+    const dictionary: Readonly<Dictionary<ColumnAccessControl>> =
+      this.getColumnAccessControlForAllColumns ===
+      DatabaseBaseModel.prototype.getColumnAccessControlForAllColumns
+        ? getMergedColumnAccessControlReadonly(this)
+        : this.getColumnAccessControlForAllColumns();
+
+    return Object.prototype.hasOwnProperty.call(dictionary, columnName)
+      ? dictionary[columnName] || null
+      : null;
   }
 
   public getColumnAccessControlForAllColumns(): Dictionary<ColumnAccessControl> {
-    // Copy: the helper's dictionary is cached per class and must stay pristine.
-    const dictionary: Dictionary<ColumnAccessControl> = {
-      ...getColumnAccessControlForAllColumns(this),
+    // Copy: the cached dictionary is shared per class and must stay pristine.
+    return {
+      ...getMergedColumnAccessControlReadonly(this),
     };
-
-    const defaultColumns: Array<string> = [
-      "_id",
-      "createdAt",
-      "deletedAt",
-      "updatedAt",
-    ];
-
-    for (const key of defaultColumns) {
-      dictionary[key] = {
-        read: this.readRecordPermissions,
-        create: this.createRecordPermissions,
-        update: this.updateRecordPermissions,
-      };
-    }
-
-    return dictionary;
   }
 
   public hasValue(columnName: string): boolean {
@@ -683,39 +1013,45 @@ export default class DatabaseBaseModel extends BaseEntity {
     const json: JSONObject = {};
 
     const vanillaModel: DatabaseBaseModel = getVanillaModel(modelType);
+    const columnNames: ReadonlyArray<string> =
+      getTableColumnNames(vanillaModel).all;
+    const columnsDict: Readonly<Dictionary<TableColumnMetadata>> =
+      getTableColumnsReadonly(vanillaModel);
 
-    for (const key of vanillaModel.getTableColumns().columns) {
-      if ((model as any)[key] === undefined) {
+    for (const key of columnNames) {
+      const value: unknown = (model as any)[key];
+
+      if (value === undefined) {
         continue;
       }
 
-      const tableColumnMetadata: TableColumnMetadata =
-        vanillaModel.getTableColumnMetadata(key);
+      const tableColumnMetadata: TableColumnMetadata | undefined =
+        columnsDict[key];
 
       if (tableColumnMetadata) {
         if (
-          (model as any)[key] &&
+          value &&
           tableColumnMetadata.modelType &&
           tableColumnMetadata.type === TableColumnType.Entity &&
-          (model as any)[key] instanceof DatabaseBaseModel
+          value instanceof DatabaseBaseModel
         ) {
           (json as any)[key] = this.toJSONObject(
-            (model as any)[key],
+            value,
             tableColumnMetadata.modelType,
           );
         } else if (
-          (model as any)[key] &&
-          Array.isArray((model as any)[key]) &&
-          (model as any)[key].length > 0 &&
+          value &&
+          Array.isArray(value) &&
+          value.length > 0 &&
           tableColumnMetadata.modelType &&
           tableColumnMetadata.type === TableColumnType.EntityArray
         ) {
           (json as any)[key] = this.toJSONObjectArray(
-            (model as any)[key] as Array<DatabaseBaseModel>,
+            value as Array<DatabaseBaseModel>,
             tableColumnMetadata.modelType,
           );
         } else {
-          (json as any)[key] = (model as any)[key];
+          (json as any)[key] = value;
         }
       }
     }

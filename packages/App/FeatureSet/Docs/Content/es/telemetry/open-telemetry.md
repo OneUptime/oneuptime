@@ -36,7 +36,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- Un proyecto de OneUptime en el que puedas crear claves de ingesta: pueden hacerlo los propietarios y administradores del proyecto, y cualquiera con el permiso **Create Telemetry Ingestion Key**.
+- Un proyecto de OneUptime en el que puedas crear claves de ingesta: pueden hacerlo los Propietarios del proyecto y Administradores del proyecto, y cualquiera con el permiso Create Ingestion Key.
 - Una aplicación a la que puedas añadir un SDK de OpenTelemetry, o un OpenTelemetry Collector.
 - HTTPS saliente (puerto 443) desde tu aplicación o collector hacia `oneuptime.com`, o hacia tu propio host de OneUptime.
 
@@ -52,7 +52,7 @@ flowchart TB
 2. En el menú lateral, abre **Telemetría y APM** y selecciona **Claves de ingesta**.
 3. Haz clic en **Crear clave de ingesta**. El diálogo rellena un nombre y elige el tipo de clave **Servidor**, que es con el que envía una aplicación o un collector. Cámbiale el nombre si quieres y luego haz clic en **Crear clave de ingesta**.
 
-![La página de claves de ingesta de telemetría en los ajustes del proyecto](/docs/static/images/TelemetryIngestionKeys.png)
+![La lista «Claves de ingesta», con «Crear clave de ingesta» resaltado](screen:ingestion-keys)
 
 La nueva clave se abre en su propia página. Copia su **Clave secreta**: es el token que envías como `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Elige tu lenguaje. Cada configuración lee las variables de entorno anteriores, 
 Instala el SDK, las instrumentaciones automáticas y los exportadores OTLP/HTTP:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Crea el SDK en un archivo propio:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Sobre HTTP, cada señal tiene su propia ruta bajo el endpoint. Los SDK y el coll
 | Registros | `https://oneuptime.com/otlp/v1/logs` |
 | Perfiles | `https://oneuptime.com/otlp/v1/profiles` |
 
-Para el perfilado continuo, la mayoría de los perfiladores envían en su lugar al endpoint compatible con Pyroscope; consulta [Perfilado continuo](/docs/telemetry/profiles). Un collector que exporta perfiles OTLP debe definir el `profiles_endpoint` del exportador como `https://oneuptime.com/otlp/v1/profiles`, porque por defecto envía los perfiles a una ruta de desarrollo que OneUptime no sirve.
+Para el perfilado continuo, la mayoría de los perfiladores envían en su lugar al endpoint compatible con Pyroscope; consulta [Perfiles](/docs/telemetry/profiles). Un collector que exporta perfiles OTLP debe definir el `profiles_endpoint` del exportador como `https://oneuptime.com/otlp/v1/profiles`, porque por defecto envía los perfiles a una ruta de desarrollo que OneUptime no sirve.
 
 ### OTLP sobre gRPC
 
@@ -387,7 +389,7 @@ OneUptime responde a una exportación en cuanto los datos están en cola, y los 
 | `413` | — | La solicitud supera el límite de tamaño. | Envía lotes más pequeños. |
 | `415` | — | `Content-Encoding` no admitido. | Usa `gzip`, `deflate` o `zstd`, o ninguna compresión. |
 | `422` | `PERMISSION_DENIED` | La clave está deshabilitada, o es una clave de navegador usada fuera de sus orígenes permitidos. | Vuelve a habilitar la clave, o envía con una clave de servidor. |
-| `429` | — | Se alcanzó el **Límite de solicitudes por minuto** de la clave. | Nada al principio: los exportadores reintentan tras el tiempo de `Retry-After`. Sube el límite si sigue pasando. |
+| `429` | `RESOURCE_EXHAUSTED` | Se alcanzó el **Límite de solicitudes por minuto** de la clave. | Nada al principio: los exportadores reintentan tras el tiempo de `Retry-After`. Sube el límite si sigue pasando. |
 | `503` | `UNAVAILABLE` | OneUptime se está iniciando, o la cola de ingesta no está disponible. | Nada: los exportadores OTLP reintentan un `503` por sí mismos. |
 
 `401`, `402`, `413`, `415` y `422` son errores permanentes para los exportadores OTLP: el exportador descarta el lote y registra el error en lugar de reintentarlo.

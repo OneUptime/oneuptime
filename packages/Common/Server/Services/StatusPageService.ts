@@ -71,6 +71,7 @@ import MonitorStatusTimelineService, {
   MergedDowntimeTotals,
 } from "./MonitorStatusTimelineService";
 import {
+  MonitorGroupUptimeDailyAggregate,
   UptimeDailyAggregate,
   UptimeDayBucket,
 } from "../../Types/StatusPage/UptimeDailyAggregate";
@@ -83,23 +84,35 @@ import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import IP from "../../Types/IP/IP";
 import { STATUS_PAGE_SMS_SUBSCRIPTIONS_SMS_OFF_MESSAGE } from "../../Utils/Project/NotificationChannels";
 import { resolveClientIp } from "../Utils/ClientIp";
-import OwnerRuleAssignment from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleAssignment, {
+  OwnersAdded,
+} from "../Utils/Rules/OwnerRuleAssignment";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
 import ForbiddenException from "../../Types/Exception/ForbiddenException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
-import ArchivedMonitorResources from "../../Utils/StatusPage/ArchivedMonitorResources";
+import FrozenMonitorResources, {
+  NotMonitoredResourceIds,
+} from "../../Utils/StatusPage/FrozenMonitorResources";
 import {
   STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
   STATUS_PAGE_NOT_FOUND_MESSAGE,
 } from "../../Types/StatusPage/StatusPageArchive";
 import { STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE } from "../../Types/StatusPage/StatusPageProjectBlock";
 import BlockedProjectStatusPages from "../Utils/StatusPage/BlockedProjectStatusPages";
+import SubscriberNotificationFanOut from "../Utils/StatusPage/SubscriberNotificationFanOut";
+import JobDeadline from "../Utils/JobDeadline";
+import StatusPageAccessRulesUtil, {
+  STATUS_PAGE_ACCESS_RULES_SELECT,
+  StatusPageAccessRules,
+} from "../Utils/StatusPage/StatusPageAccessRules";
+import StatusPageReadCache from "../Utils/StatusPage/StatusPageReadCache";
 import MasterPasswordRequiredException from "../../Types/Exception/MasterPasswordRequiredException";
 import {
   MASTER_PASSWORD_COOKIE_IDENTIFIER,
   MASTER_PASSWORD_REQUIRED_MESSAGE,
 } from "../../Types/StatusPage/MasterPassword";
 import { isStatusPageMasterPasswordRequired } from "../../Types/StatusPage/StatusPageAccess";
+import { STATUS_PAGE_SIGN_IN_TO_VIEW_MESSAGE } from "../../Types/StatusPage/StatusPageSignInMessages";
 import {
   getPrivateUserSessionLengthProblem,
   PRIVATE_USER_SESSION_LENGTH_COLUMN,
@@ -115,9 +128,15 @@ import {
   NEW_STATUS_PAGE_THEME,
   STATUS_PAGE_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageTheme";
+import {
+  getStatusPageVisualThemeProblem,
+  STATUS_PAGE_VISUAL_THEME_COLUMN,
+  STATUS_PAGE_VISUAL_THEME_FALLBACK,
+} from "../../Types/StatusPage/StatusPageVisualTheme";
 import StatusPageGroup from "../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageGroupService from "./StatusPageGroupService";
 import StatusPageGroupTreeUtil from "../../Utils/StatusPage/GroupTree";
+import StatusPageGroupStatusAggregationUtil from "../../Utils/StatusPage/GroupStatusAggregation";
 import StatusPageReportTreeUtil, {
   StatusPageReportResourceEntry,
   StatusPageReportStructure,
@@ -132,6 +151,16 @@ import {
 import StatusPageReportPeriodUtil, {
   StatusPageReportPeriod,
 } from "../../Utils/StatusPage/ReportPeriod";
+import StatusPageReportText, {
+  StatusPageReportUptimeText,
+} from "../../Utils/StatusPage/ReportText";
+import { EMPTY_VALUE_MARK } from "../../Types/EmptyValueMark";
+import MonitorMeasuredFrom from "../Utils/Monitor/MonitorMeasuredFrom";
+import SubscriberLanguage from "../Utils/StatusPage/SubscriberLanguage";
+import { SubscriberEmailText } from "../Utils/StatusPage/SubscriberMessageText";
+import { writeInLanguage } from "../Utils/ServerTranslation";
+import { DEFAULT_READER_LANGUAGE } from "../../Types/ReaderLanguage";
+import { Translator } from "../../Types/Translator";
 import StatusPageReportScheduleUtil, {
   StatusPageReportScheduleColumns,
   StatusPageReportScheduleWrite,
@@ -248,6 +277,10 @@ const applyReportScheduleWrite: (
  * incidents to count, and whether the page only shows incidents limited to
  * it (IncidentStatusPageScope decides from that which incidents count).
  */
+// A status page asked for that is not there any more (#6836).
+export const STATUS_PAGE_GONE_MESSAGE: string =
+  "This status page no longer exists. It may have been deleted.";
+
 export const INCIDENT_COUNT_STATUS_PAGE_SELECT: Select<StatusPage> = {
   _id: true,
   projectId: true,
@@ -279,6 +312,14 @@ export const assertStatusPageWriteValues: (
 
   if (themeProblem) {
     throw new BadDataException(themeProblem);
+  }
+
+  const visualThemeProblem: string | null = getStatusPageVisualThemeProblem(
+    data[STATUS_PAGE_VISUAL_THEME_COLUMN],
+  );
+
+  if (visualThemeProblem) {
+    throw new BadDataException(visualThemeProblem);
   }
 
   if (data[ALLOWED_SUBSCRIBER_EMAIL_DOMAINS_COLUMN] !== undefined) {
@@ -314,6 +355,10 @@ export const STATUS_PAGE_COUNT_STATEMENT: string =
 
 export const FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE: string =
   "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.";
+
+// What a project whose subscription is unpaid is told when it adds a status page.
+export const UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE: string =
+  "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.";
 
 export class Service extends ProjectReferencesService<StatusPage> {
   /*
@@ -355,6 +400,28 @@ export class Service extends ProjectReferencesService<StatusPage> {
 
   private static readonly PROJECT_ID_OF_STATUS_PAGE_CACHE_TTL_MS: number =
     60 * 60 * 1000;
+
+  /*
+   * Each page's rules of who may read it (StatusPageAccessRules), which every
+   * public request of a page asks (hasReadAccess) - once per request of
+   * every view, until they were kept. Kept for ACCESS_RULES_TTL_MS under
+   * the page's project generation, and only while that generation is read
+   * from Redis: a change to the page (made private, an allow list, a
+   * password, archived) is a write to it that starts a new generation, so
+   * it takes effect at once in the process that made it, within a second
+   * (CacheGenerations.SHARED_READ_TTL_MS) in every other, and - while Redis
+   * cannot be reached - at once everywhere, as every request reads them
+   * again. Who is signed in is never kept (findSignedInSession).
+   */
+  public static readonly ACCESS_RULES_TTL_MS: number = 5_000;
+
+  private static accessRulesCache: StatusPageReadCache<StatusPageAccessRules | null> =
+    new StatusPageReadCache<StatusPageAccessRules | null>({
+      kind: "access",
+      ttlMs: Service.ACCESS_RULES_TTL_MS,
+      maxEntries: 10_000,
+      keepOnlyWhileShared: true,
+    });
 
   public constructor() {
     super(StatusPage);
@@ -438,40 +505,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
     }
 
     if (statusPageIdOrDomain.includes(".")) {
-      const cachedStatusPageId: string | undefined =
-        this.statusPageDomainToIdCache.get(statusPageIdOrDomain);
-
-      if (cachedStatusPageId) {
-        return new ObjectID(cachedStatusPageId);
-      }
-
-      const statusPageDomain: StatusPageDomain | null =
-        await StatusPageDomainService.findOneBy({
-          query: {
-            fullDomain: statusPageIdOrDomain,
-            domain: {
-              isVerified: true,
-            } as any,
-          },
-          select: {
-            statusPageId: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-
-      if (!statusPageDomain || !statusPageDomain.statusPageId) {
-        return null;
-      }
-
-      this.statusPageDomainToIdCache.set(
-        statusPageIdOrDomain,
-        statusPageDomain.statusPageId.toString(),
-        Service.DOMAIN_TO_ID_CACHE_TTL_MS,
-      );
-
-      return statusPageDomain.statusPageId;
+      return await this.resolveCustomDomainOrNull(statusPageIdOrDomain);
     }
 
     try {
@@ -484,6 +518,57 @@ export class Service extends ProjectReferencesService<StatusPage> {
       logger.error(err);
       return null;
     }
+  }
+
+  /*
+   * The status page a verified custom domain serves, or null: through the
+   * cache every public route shares (statusPageDomainToIdCache), so a view
+   * on a custom domain - its HTML, the app asking which page it is (the
+   * /domain route), and every API call after - looks the domain up once per
+   * DOMAIN_TO_ID_CACHE_TTL_MS, not once per request.
+   */
+  @CaptureSpan()
+  public async resolveCustomDomainOrNull(
+    fullDomain: string,
+  ): Promise<ObjectID | null> {
+    if (!fullDomain) {
+      return null;
+    }
+
+    const cachedStatusPageId: string | undefined =
+      this.statusPageDomainToIdCache.get(fullDomain);
+
+    if (cachedStatusPageId) {
+      return new ObjectID(cachedStatusPageId);
+    }
+
+    const statusPageDomain: StatusPageDomain | null =
+      await StatusPageDomainService.findOneBy({
+        query: {
+          fullDomain: fullDomain,
+          domain: {
+            isVerified: true,
+          } as any,
+        },
+        select: {
+          statusPageId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (!statusPageDomain || !statusPageDomain.statusPageId) {
+      return null;
+    }
+
+    this.statusPageDomainToIdCache.set(
+      fullDomain,
+      statusPageDomain.statusPageId.toString(),
+      Service.DOMAIN_TO_ID_CACHE_TTL_MS,
+    );
+
+    return statusPageDomain.statusPageId;
   }
 
   /*
@@ -597,35 +682,16 @@ export class Service extends ProjectReferencesService<StatusPage> {
     });
 
     if (!createBy.data.projectId) {
-      throw new BadDataException("projectId is required");
+      throw new BadDataException("The status page has no project.");
     }
 
-    // if the project is on the free plan, then only allow 1 status page.
-    if (IsBillingEnabled) {
-      const currentPlan: CurrentPlan = await ProjectService.getCurrentPlan(
-        createBy.data.projectId,
-      );
+    // The project's plan: an unpaid subscription adds none, the Free plan one.
+    const planRefusal: string | null = await this.getCreateRefusal({
+      projectId: createBy.data.projectId,
+    });
 
-      if (currentPlan.isSubscriptionUnpaid) {
-        throw new BadDataException(
-          "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.",
-        );
-      }
-
-      if (currentPlan.plan === PlanType.Free) {
-        const statusPageCount: PositiveNumber = await this.countBy({
-          query: {
-            projectId: createBy.data.projectId,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-
-        if (statusPageCount.toNumber() >= AllowedStatusPageCountInFreePlan) {
-          throw new BadDataException(FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE);
-        }
-      }
+    if (planRefusal) {
+      throw new BadDataException(planRefusal);
     }
 
     if (!createBy.data.downtimeMonitorStatuses) {
@@ -666,6 +732,13 @@ export class Service extends ProjectReferencesService<StatusPage> {
      */
     if (createBy.data.theme === undefined || createBy.data.theme === null) {
       createBy.data.theme = NEW_STATUS_PAGE_THEME;
+    }
+
+    if (
+      createBy.data.visualTheme === undefined ||
+      createBy.data.visualTheme === null
+    ) {
+      createBy.data.visualTheme = STATUS_PAGE_VISUAL_THEME_FALLBACK;
     }
 
     /*
@@ -713,6 +786,58 @@ export class Service extends ProjectReferencesService<StatusPage> {
       createBy,
       carryForward: null,
     };
+  }
+
+  /*
+   * WHY THE PROJECT'S PLAN REFUSES `adding` MORE STATUS PAGES NOW, or null
+   * when it does not: an unpaid subscription adds none, and OneUptime
+   * Cloud's Free plan allows AllowedStatusPageCountInFreePlan in all. The
+   * early check of every create (onBeforeCreate), and the answer Ask AI
+   * gives before its card (PublishStatusPageTool.checkBeforeApproval, #7250),
+   * so the two never disagree. Null without billing. Not under the limit's
+   * lock: an answer for now, which the INSERT's own check makes again
+   * (getCreateLimit).
+   */
+  @CaptureSpan()
+  public async getCreateRefusal(data: {
+    projectId: ObjectID;
+    adding?: number | undefined;
+  }): Promise<string | null> {
+    const adding: number = data.adding ?? 1;
+
+    if (!IsBillingEnabled || adding <= 0) {
+      return null;
+    }
+
+    const currentPlan: CurrentPlan = await ProjectService.getCurrentPlan(
+      data.projectId,
+    );
+
+    if (currentPlan.isSubscriptionUnpaid) {
+      return UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE;
+    }
+
+    if (currentPlan.plan !== PlanType.Free) {
+      return null;
+    }
+
+    const statusPageCount: PositiveNumber = await this.countBy({
+      query: {
+        projectId: data.projectId,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (
+      statusPageCount.toNumber() + adding >
+      AllowedStatusPageCountInFreePlan
+    ) {
+      return FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE;
+    }
+
+    return null;
   }
 
   /*
@@ -971,7 +1096,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
   @CaptureSpan()
   public async findOwners(statusPageId: ObjectID): Promise<Array<User>> {
     if (!statusPageId) {
-      throw new BadDataException("statusPageId is required");
+      throw new BadDataException("No status page was named.");
     }
 
     const ownerUsers: Array<StatusPageOwnerUser> =
@@ -1068,9 +1193,12 @@ export class Service extends ProjectReferencesService<StatusPage> {
      * new resource (OwnerRuleAssignment.createOwner).
      */
     onCreatorsBehalf: boolean = false,
-  ): Promise<void> {
-    // Owners already on the status page are skipped, not added a second time.
-    await OwnerRuleAssignment.addOwners({
+  ): Promise<OwnersAdded> {
+    /*
+     * Owners already on the status page are skipped, not added a second time.
+     * Resolves to the owners added, and the ones skipped and why (#9933).
+     */
+    return await OwnerRuleAssignment.addOwners({
       ownerUserService: StatusPageOwnerUserService,
       ownerTeamService: StatusPageOwnerTeamService,
       resourceIdColumn: "statusPageId",
@@ -1091,13 +1219,13 @@ export class Service extends ProjectReferencesService<StatusPage> {
   ): Promise<URL> {
     if (!projectId) {
       throw new BadDataException(
-        "projectId is required to build status page dashboard link",
+        "A link to a status page in the Dashboard needs its project.",
       );
     }
 
     if (!statusPageId) {
       throw new BadDataException(
-        "statusPageId is required to build status page dashboard link",
+        "A link to a status page in the Dashboard needs the status page.",
       );
     }
 
@@ -1118,29 +1246,16 @@ export class Service extends ProjectReferencesService<StatusPage> {
     req: ExpressRequest;
   }): Promise<{
     hasReadAccess: boolean;
+    isOpenToEveryone?: boolean | undefined;
     error?: NotAuthenticatedException | ForbiddenException | NotFoundException;
   }> {
     const statusPageId: ObjectID = data.statusPageId;
     const req: ExpressRequest = data.req;
 
     try {
-      // get status page by id.
-      const statusPage: StatusPage | null = await this.findOneById({
-        id: statusPageId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          isPublicStatusPage: true,
-          ipWhitelist: true,
-          enableMasterPassword: true,
-          masterPassword: true,
-          isArchived: true,
-          requireSsoForLogin: true,
-          privateUserSessionLengthInHours: true,
-        },
-      });
+      // The page's rules, kept for a few seconds (getAccessRules).
+      const statusPage: StatusPageAccessRules | null =
+        await this.getAccessRules(statusPageId);
 
       /*
        * An archived status page is offline: nobody reads it, signed in or
@@ -1202,6 +1317,8 @@ export class Service extends ProjectReferencesService<StatusPage> {
       if (statusPage && statusPage.isPublicStatusPage) {
         return {
           hasReadAccess: true,
+          isOpenToEveryone:
+            StatusPageAccessRulesUtil.isOpenToEveryone(statusPage),
         };
       }
 
@@ -1239,7 +1356,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
           isStatusPageMasterPasswordRequired({
             isPublicStatusPage: Boolean(statusPage.isPublicStatusPage),
             enableMasterPassword: statusPage.enableMasterPassword,
-            hasMasterPassword: Boolean(statusPage.masterPassword),
+            hasMasterPassword: statusPage.hasMasterPassword,
           }),
       );
 
@@ -1271,10 +1388,40 @@ export class Service extends ProjectReferencesService<StatusPage> {
 
     return {
       hasReadAccess: false,
-      error: new NotAuthenticatedException(
-        "You do not have access to this status page. Please login to view the status page.",
-      ),
+      error: new NotAuthenticatedException(STATUS_PAGE_SIGN_IN_TO_VIEW_MESSAGE),
     };
+  }
+
+  /*
+   * A page's rules of who may read it (StatusPageAccessRules): null when
+   * there is no such page. Read with one primary-key lookup, and kept for
+   * ACCESS_RULES_TTL_MS by the page's project generation while Redis
+   * answers (accessRulesCache). They are what the page is; who is asking is
+   * decided from them on every request (hasReadAccess).
+   */
+  @CaptureSpan()
+  public async getAccessRules(
+    statusPageId: ObjectID,
+  ): Promise<StatusPageAccessRules | null> {
+    return await Service.accessRulesCache.getOrRead({
+      statusPageId: statusPageId,
+      readProjectId: (): Promise<ObjectID | null> => {
+        return this.getProjectIdOfStatusPage(statusPageId);
+      },
+      read: async (): Promise<StatusPageAccessRules | null> => {
+        const statusPage: StatusPage | null = await this.findOneById({
+          id: statusPageId,
+          props: {
+            isRoot: true,
+          },
+          select: STATUS_PAGE_ACCESS_RULES_SELECT,
+        });
+
+        return statusPage
+          ? StatusPageAccessRulesUtil.fromStatusPage(statusPage)
+          : null;
+      },
+    });
   }
 
   /*
@@ -1282,7 +1429,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
    * request, or null: the page's sign-in cookie, its claims for this page,
    * and the session behind it read live - not revoked, not expired, its
    * private user not deleted, its sign-in still counting under the page's
-   * Require SSO for Login and Sign Readers Out After
+   * Require SSO to Sign In and Sign Readers Out After
    * (StatusPagePrivateUserSessionService.addSignInRule). One primary-key
    * lookup joined to the private user. Do not cache authorization:
    * revocation and soft deletion must take effect on the next request, even
@@ -1290,10 +1437,11 @@ export class Service extends ProjectReferencesService<StatusPage> {
    * moment between an SSO sign-in and the code exchange - is no sign-in.
    */
   private async findSignedInSession(data: {
-    statusPage: Pick<
-      StatusPage,
-      "requireSsoForLogin" | "privateUserSessionLengthInHours"
-    >;
+    // The page as read, or its rules (StatusPageAccessRules).
+    statusPage: {
+      requireSsoForLogin?: boolean | undefined;
+      privateUserSessionLengthInHours?: number | undefined;
+    };
     statusPageId: ObjectID;
     req: ExpressRequest;
     select: Array<string>;
@@ -1494,6 +1642,76 @@ export class Service extends ProjectReferencesService<StatusPage> {
     });
   }
 
+  /**
+   * Each monitor group's day buckets on a status page: how long the GROUP
+   * spent in each status each day, the worst status among its monitors at
+   * each instant, cut in `timezone` on the same grid as the monitors'
+   * buckets. See MonitorStatusTimelineService.getMonitorGroupDailyUptimeAggregate.
+   */
+  @CaptureSpan()
+  public async getMonitorGroupUptimeDailyAggregateForStatusPage(data: {
+    monitorGroups: Array<{
+      monitorGroupId: ObjectID;
+      monitorIds: Array<ObjectID>;
+    }>;
+    rankedMonitorStatusIds: Array<ObjectID | string>;
+    startDate: Date;
+    endDate: Date;
+    timezone?: string | undefined;
+  }): Promise<MonitorGroupUptimeDailyAggregate> {
+    return await MonitorStatusTimelineService.getMonitorGroupDailyUptimeAggregate(
+      {
+        monitorGroups: data.monitorGroups,
+        rankedMonitorStatusIds: data.rankedMonitorStatusIds,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        timezone: data.timezone,
+      },
+    );
+  }
+
+  /*
+   * The monitor groups a status page's uptime history is cut for: every
+   * group whose resource shows its history chart or its uptime, once
+   * however many resources name it, with its monitors. A resource that
+   * names a monitor as well is that monitor's (StatusPageResourceUptimeUtil
+   * measures it so), and adds no group.
+   */
+  public static getMonitorGroupsForUptimeHistory(data: {
+    statusPageResources: Array<StatusPageResource>;
+    monitorsInGroup: Dictionary<Array<ObjectID>>;
+  }): Array<{ monitorGroupId: ObjectID; monitorIds: Array<ObjectID> }> {
+    const monitorGroups: Array<{
+      monitorGroupId: ObjectID;
+      monitorIds: Array<ObjectID>;
+    }> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const resource of data.statusPageResources) {
+      if (
+        !resource.monitorGroupId ||
+        resource.monitorId ||
+        !(resource.showStatusHistoryChart || resource.showUptimePercent)
+      ) {
+        continue;
+      }
+
+      const monitorGroupId: string = resource.monitorGroupId.toString();
+
+      if (seen.has(monitorGroupId)) {
+        continue;
+      }
+
+      seen.add(monitorGroupId);
+      monitorGroups.push({
+        monitorGroupId: resource.monitorGroupId,
+        monitorIds: data.monitorsInGroup[monitorGroupId] || [],
+      });
+    }
+
+    return monitorGroups;
+  }
+
   /*
    * One key per distinct set of monitors, whatever order they come in and
    * however often one repeats, for caching a figure that depends only on
@@ -1553,6 +1771,17 @@ export class Service extends ProjectReferencesService<StatusPage> {
           createdAt: true,
           endsAt: true,
           startsAt: true,
+          /*
+           * Whether the monitor's monitoring was off for the row: uptime
+           * leaves that time out (UptimeUtil.getMonitorEventsForId, issue
+           * #6480), and needs it to know which time that is.
+           */
+          isMonitoringOff: true,
+          /*
+           * And what paused it, when a pause left the time out rather than
+           * monitoring turned off (#11433): the bars say "paused" and why.
+           */
+          pausedBy: true,
           /*
            * `_id` is selected explicitly because UptimeUtil reads `monitorStatus.id` (a getter
            * over `_id`) to match events against the downtime statuses. It works today only
@@ -1928,6 +2157,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
   public async sendEmailReport(data: {
     statusPageId: ObjectID;
     email?: Email | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const host: Hostname = await DatabaseConfig.getHost();
     const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
@@ -1959,23 +2189,69 @@ export class Service extends ProjectReferencesService<StatusPage> {
         throw new BadDataException(STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE);
       }
 
-      throw new BadDataException("Status page not found");
+      throw new BadDataException(STATUS_PAGE_GONE_MESSAGE);
     }
 
     const statuspage: StatusPage = statusPages[0]!;
 
     if (!statuspage.id) {
-      throw new BadDataException("Status page not found");
+      throw new BadDataException(STATUS_PAGE_GONE_MESSAGE);
     }
 
     const statusPageURL: string = await this.getStatusPageURL(statuspage.id);
     const statusPageName: string =
       statuspage.pageTitle || statuspage.name || "Status Page";
 
+    const reportPeriod: StatusPageReportPeriod =
+      Service.getReportPeriodForStatusPage(statuspage);
+
     const report: StatusPageReport = await this.getReportByStatusPage({
       statusPageId: statuspage.id!,
-      reportPeriod: Service.getReportPeriodForStatusPage(statuspage),
+      reportPeriod: reportPeriod,
     });
+
+    /*
+     * The report in each language it goes out in, each written once: its
+     * period, dates, percentages and durations (StatusPageReportText), in
+     * the same language as the email's own words. English is the report as
+     * it was built.
+     */
+    const reportsByLanguage: Map<string, StatusPageReport> = new Map<
+      string,
+      StatusPageReport
+    >();
+
+    const getReportInLanguage: (language: string) => StatusPageReport = (
+      language: string,
+    ): StatusPageReport => {
+      let written: StatusPageReport | undefined =
+        reportsByLanguage.get(language);
+
+      if (!written) {
+        written = writeInLanguage(
+          language,
+          (translator: Translator): StatusPageReport => {
+            return StatusPageReportText.writeReportInLanguage({
+              report: report,
+              period: reportPeriod,
+              translator: translator,
+            });
+          },
+        );
+
+        reportsByLanguage.set(language, written);
+      }
+
+      return written;
+    };
+
+    /*
+     * The language every subscriber without one of their own reads
+     * (SubscriberLanguage): a test report and a custom template's values
+     * are written in it.
+     */
+    const pageLanguage: string =
+      SubscriberLanguage.getStatusPageLanguage(statuspage);
 
     /*
      * Look up a custom report email template for this status page (if any).
@@ -1999,13 +2275,28 @@ export class Service extends ProjectReferencesService<StatusPage> {
     type SendEmailFunction = (
       email: Email,
       unsubscribeUrl: URL | null,
+      language: string,
     ) => Promise<void>;
 
+    /*
+     * One report email, in `language`: the built-in email's words and the
+     * report's figures (the email's language, EmailLanguage.ts), and
+     * OneUptime's subject.
+     */
     const sendEmail: SendEmailFunction = async (
       email: Email,
       unsubscribeUrl: URL | null,
+      language: string,
     ): Promise<void> => {
-      // send email here.
+      /*
+       * Use the custom template only when a custom SMTP is configured for the
+       * status page, matching the gating used by the other subscriber
+       * notifications (e.g. Incident). Custom-authored HTML is then sent from
+       * the customer's own mail server rather than the shared servers.
+       */
+      const useCustomTemplate: boolean = Boolean(
+        customReportEmailTemplate?.templateBody && statuspage.smtpConfig,
+      );
 
       const vars: Dictionary<string | JSONObject> = {
         statusPageName: statusPageName,
@@ -2014,7 +2305,17 @@ export class Service extends ProjectReferencesService<StatusPage> {
         statusPageUrl: statusPageURL,
         detailsUrl: statusPageURL,
         hasResources: report.totalResources > 0 ? "true" : "false",
-        report: report as any,
+        // Whether anything on the page was measured in the period (#9030).
+        hasUptime: report.hasUptime === false ? "false" : "true",
+        /*
+         * A custom template is the team's own words, written once: the
+         * report it is filled with reads in the page's default language,
+         * as every custom template's values do. The built-in email is the
+         * reader's.
+         */
+        report: getReportInLanguage(
+          useCustomTemplate ? pageLanguage : language,
+        ) as any,
         logoUrl: StatusPageEmailLogo.getLogoUrl({
           statusPage: statuspage,
           host: host,
@@ -2025,14 +2326,15 @@ export class Service extends ProjectReferencesService<StatusPage> {
         unsubscribeUrl: unsubscribeUrl?.toString() || "",
       };
 
-      /*
-       * Use the custom template only when a custom SMTP is configured for the
-       * status page, matching the gating used by the other subscriber
-       * notifications (e.g. Incident). Custom-authored HTML is then sent from
-       * the customer's own mail server rather than the shared servers.
-       */
-      const useCustomTemplate: boolean = Boolean(
-        customReportEmailTemplate?.templateBody && statuspage.smtpConfig,
+      // OneUptime's subject, in the reader's language: "[Report] <page>".
+      const subject: string = writeInLanguage(
+        language,
+        (translator: Translator): string => {
+          return translator.translateTemplate(
+            SubscriberEmailText.reportSubject,
+            { statusPageName: statusPageName },
+          );
+        },
       );
 
       MailService.sendMail(
@@ -2045,15 +2347,19 @@ export class Service extends ProjectReferencesService<StatusPage> {
               // A custom subject is a Handlebars template, like the body.
               subject: customReportEmailTemplate!.emailSubject
                 ? customReportEmailTemplate!.emailSubject
-                : "[Report] " + statusPageName,
+                : subject,
               isSubjectLiteral: !customReportEmailTemplate!.emailSubject,
             }
           : {
               toEmail: email,
               templateType: EmailTemplateType.StatusPageSubscriberReport,
               vars: vars,
-              subject: "[Report] " + statusPageName,
+              subject: subject,
               isSubjectLiteral: true,
+              // The template's own words, in the reader's language.
+              ...(language !== DEFAULT_READER_LANGUAGE
+                ? { language: language }
+                : {}),
             },
         {
           mailServer: ProjectSMTPConfigService.toEmailServer(
@@ -2071,8 +2377,12 @@ export class Service extends ProjectReferencesService<StatusPage> {
     };
 
     if (data.email) {
-      // force send to this email instead of sending to all subscribers.
-      await sendEmail(data.email, null);
+      /*
+       * Send Test Report: to this address alone, as the page's subscribers
+       * without a language of their own get it - in the page's default
+       * language.
+       */
+      await sendEmail(data.email, null, pageLanguage);
       return; // don't notify subscribers when explicitly sending a test email.
     }
 
@@ -2089,50 +2399,54 @@ export class Service extends ProjectReferencesService<StatusPage> {
       return;
     }
 
-    const subscribers: Array<StatusPageSubscriber> =
-      await StatusPageSubscriberService.getSubscribersByStatusPage(
-        statuspage.id!,
-        {
-          isRoot: true,
-          ignoreHooks: true,
-        },
-      );
+    await SubscriberNotificationFanOut.forEachSubscriberPaginated({
+      statusPageId: statuspage.id!,
+      deadline: data.deadline,
+      logAttributes: {
+        projectId: statuspage.projectId?.toString(),
+        statusPageId: statuspage.id?.toString(),
+      } as LogAttributes,
+      handler: async (subscriber: StatusPageSubscriber): Promise<void> => {
+        try {
+          if (!subscriber._id) {
+            return;
+          }
 
-    for (const subscriber of subscribers) {
-      try {
-        if (!subscriber._id) {
-          continue;
+          const shouldNotifySubscriber: boolean = !subscriber.isUnsubscribed;
+
+          if (!shouldNotifySubscriber) {
+            return;
+          }
+
+          if (subscriber.subscriberPhone && !subscriber.subscriberEmail) {
+            return; // Can't send Status Page reports to SMS-only subscribers.
+          }
+
+          const unsubscribeUrl: string =
+            StatusPageSubscriberService.getUnsubscribeLink(
+              URL.fromString(statusPageURL),
+              subscriber,
+            ).toString();
+
+          if (subscriber.subscriberEmail) {
+            // In their language: their own, else the page's (SubscriberLanguage).
+            await sendEmail(
+              subscriber.subscriberEmail,
+              URL.fromString(unsubscribeUrl),
+              SubscriberLanguage.getLanguage({
+                subscriber: subscriber,
+                statusPage: statuspage,
+              }),
+            );
+          }
+        } catch (err) {
+          logger.error(err, {
+            projectId: statuspage.projectId?.toString(),
+            statusPageId: statuspage.id?.toString(),
+          } as LogAttributes);
         }
-
-        const shouldNotifySubscriber: boolean = !subscriber.isUnsubscribed;
-
-        if (!shouldNotifySubscriber) {
-          continue;
-        }
-
-        const unsubscribeUrl: string =
-          StatusPageSubscriberService.getUnsubscribeLink(
-            URL.fromString(statusPageURL),
-            subscriber,
-          ).toString();
-
-        if (subscriber.subscriberEmail) {
-          await sendEmail(
-            subscriber.subscriberEmail,
-            URL.fromString(unsubscribeUrl),
-          );
-        }
-
-        if (subscriber.subscriberPhone) {
-          continue; // Cant send Status Page reports to SMS subscribers.
-        }
-      } catch (err) {
-        logger.error(err, {
-          projectId: statuspage.projectId?.toString(),
-          statusPageId: statuspage.id?.toString(),
-        } as LogAttributes);
-      }
-    }
+      },
+    });
   }
 
   @CaptureSpan()
@@ -2158,7 +2472,7 @@ export class Service extends ProjectReferencesService<StatusPage> {
     });
 
     if (!statusPage) {
-      throw new BadDataException("Status page not found");
+      throw new BadDataException(STATUS_PAGE_GONE_MESSAGE);
     }
 
     const statusPageResources: StatusPageResource[] =
@@ -2205,13 +2519,15 @@ export class Service extends ProjectReferencesService<StatusPage> {
       reportTimezone: data.reportPeriod.timezone,
     };
 
+    // Nothing to measure: no figures, never a 0% uptime (issue #9030).
     if (statusPageResources.length === 0) {
       return {
         ...periodStrings,
         totalResources: 0,
         totalIncidents: 0,
-        averageUptimePercent: "0%",
-        totalDowntimeInHoursAndMinutes: "0",
+        averageUptimePercent: EMPTY_VALUE_MARK,
+        hasUptime: false,
+        totalDowntimeInHoursAndMinutes: EMPTY_VALUE_MARK,
         resources: [],
         groups: [],
         ungroupedResources: [],
@@ -2253,14 +2569,12 @@ export class Service extends ProjectReferencesService<StatusPage> {
      *
      * Days are cut in UTC, never in the report's timezone. The report reads
      * only whole-window totals, and those do not depend on where the cut
-     * falls, because every bucket is clipped to the window. The report
-     * timezone must not reach `AT TIME ZONE` either. Postgres reads the OS
-     * tzdata, and the images OneUptime ships (Debian trixie, no
-     * tzdata-legacy) reject legacy link names that moment still knows, such
-     * as US/Eastern, Asia/Calcutta and GB. The settings no longer offer them
-     * (Types/TimezoneAlias.ts), but rows saved before that and API callers
-     * still hold them. One of those would fail the query, and with it the
-     * whole report.
+     * falls, because every bucket is clipped to the window. The report's
+     * timezone (a legacy name such as US/Eastern or GB that rows saved
+     * before Types/TimezoneAlias.ts, or an API caller, still hold) is never
+     * a reason for the read to fail: the days are worked out with moment's
+     * data (UptimeDayGrid) and handed to Postgres as instants, so no zone
+     * reaches the database (issue #10039).
      */
     const singleMonitorIds: Dictionary<ObjectID> = {};
 
@@ -2368,15 +2682,14 @@ export class Service extends ProjectReferencesService<StatusPage> {
       }
 
       /*
-       * Nothing recorded in the window. This used to fall back to the capped
-       * rows, which hold nothing the uncapped queries do not, so it always
-       * came out as 100% and no downtime - which is still what is printed,
-       * now without fetching them.
+       * Nothing measured in the window (issue #9030): a monitor nothing had
+       * checked yet - the uptime statements leave out the time before a
+       * monitor's first check (#8960) - or one whose monitoring was off the
+       * whole time. The live page shows no uptime for it, a dash, and so
+       * does the report, downtime and all: it used to print 100% and no
+       * downtime, and average that 100% into its group and the page.
        */
-      if (uptimePercent === null) {
-        uptimePercent = 100;
-        downtimeInSeconds = 0;
-      }
+      const isMeasured: boolean = uptimePercent !== null;
 
       entries.push({
         statusPageResource: resource,
@@ -2389,22 +2702,50 @@ export class Service extends ProjectReferencesService<StatusPage> {
             endDate: endDate,
           }),
           uptimePercent: uptimePercent,
-          uptimePercentAsString: `${uptimePercent}%`,
-          downtimeInHoursAndMinutes:
-            this.getDowntimeInHoursAndMinutes(downtimeInSeconds),
+          uptimePercentAsString: isMeasured
+            ? `${uptimePercent}%`
+            : EMPTY_VALUE_MARK,
+          downtimeInHoursAndMinutes: isMeasured
+            ? this.getDowntimeInHoursAndMinutes(downtimeInSeconds)
+            : EMPTY_VALUE_MARK,
+          ...(isMeasured
+            ? {
+                downtimeInMinutes: this.getDowntimeInMinutes(downtimeInSeconds),
+              }
+            : {}),
         },
       });
 
       monitorIdsByResourceIndex.push(monitorIdsForThisResource);
-      downtimeInSecondsByResourceIndex.push(downtimeInSeconds);
+      // Nothing measured is no downtime in the rollups above it.
+      downtimeInSecondsByResourceIndex.push(isMeasured ? downtimeInSeconds : 0);
     }
 
-    const avgUptimePercent: number =
-      entries.reduce((acc: number, entry: StatusPageReportResourceEntry) => {
-        return acc + entry.reportItem.uptimePercent;
-      }, 0) / entries.length;
+    // What the page shows beside such a resource instead of a status.
+    await this.writeNotMonitoredTexts({
+      entries: entries,
+      monitorIdsByResourceIndex: monitorIdsByResourceIndex,
+      projectId: statusPage.projectId!,
+      windowEnd: endDate,
+    });
 
-    const avgUptimePercentString: string = avgUptimePercent.toFixed(2) + "%";
+    // The page's average, of the resources measured: none, no figure.
+    const measuredUptimePercents: Array<number> =
+      this.getMeasuredUptimePercents(
+        entries.map((entry: StatusPageReportResourceEntry) => {
+          return entry.reportItem;
+        }),
+      );
+
+    const hasUptime: boolean = measuredUptimePercents.length > 0;
+
+    const avgUptimePercentString: string = hasUptime
+      ? (
+          measuredUptimePercents.reduce((acc: number, percent: number) => {
+            return acc + percent;
+          }, 0) / measuredUptimePercents.length
+        ).toFixed(2) + "%"
+      : EMPTY_VALUE_MARK;
 
     // the time at least one monitor on the page was down.
     const pageDowntime: MergedDowntimeTotals =
@@ -2456,15 +2797,99 @@ export class Service extends ProjectReferencesService<StatusPage> {
       totalResources: statusPageResources.length,
       totalIncidents: incidentCount,
       averageUptimePercent: avgUptimePercentString,
+      hasUptime: hasUptime,
       resources: structure.resources,
       groups: structure.groups,
       ungroupedResources: structure.resourcesWithoutGroup,
       rows: structure.rows,
       hasGroups: structure.groups.length > 0,
-      totalDowntimeInHoursAndMinutes: this.getDowntimeInHoursAndMinutes(
-        pageDowntimeInSeconds,
-      ),
+      // Nothing on the page measured: no downtime figure either.
+      totalDowntimeInHoursAndMinutes: hasUptime
+        ? this.getDowntimeInHoursAndMinutes(pageDowntimeInSeconds)
+        : EMPTY_VALUE_MARK,
+      ...(hasUptime
+        ? {
+            totalDowntimeInMinutes: this.getDowntimeInMinutes(
+              pageDowntimeInSeconds,
+            ),
+          }
+        : {}),
     };
+  }
+
+  // The uptime of each item something was measured for, in order.
+  private getMeasuredUptimePercents(
+    items: Array<{ uptimePercent: number | null }>,
+  ): Array<number> {
+    const percents: Array<number> = [];
+
+    for (const item of items) {
+      if (item.uptimePercent !== null) {
+        percents.push(item.uptimePercent);
+      }
+    }
+
+    return percents;
+  }
+
+  /*
+   * What the report says beside a resource it measured nothing for (issue
+   * #9030), as the status page says it of the resource's row: "Not
+   * monitored yet" when nothing had checked its monitors by the end of the
+   * window - a monitor group none of whose monitors had been checked -
+   * and "Not monitored" otherwise, its monitoring having been off. A
+   * resource with no monitors says nothing but its dash. The monitors are
+   * read only when the report holds such a resource.
+   */
+  private async writeNotMonitoredTexts(data: {
+    entries: Array<StatusPageReportResourceEntry>;
+    monitorIdsByResourceIndex: Array<Array<ObjectID>>;
+    projectId: ObjectID;
+    windowEnd: Date;
+  }): Promise<void> {
+    const notMeasuredIndexes: Array<number> = [];
+    const monitorIds: Dictionary<ObjectID> = {};
+
+    data.entries.forEach(
+      (entry: StatusPageReportResourceEntry, index: number): void => {
+        if (entry.reportItem.uptimePercent !== null) {
+          return;
+        }
+
+        notMeasuredIndexes.push(index);
+
+        for (const monitorId of data.monitorIdsByResourceIndex[index] || []) {
+          monitorIds[monitorId.toString()] = monitorId;
+        }
+      },
+    );
+
+    if (Object.keys(monitorIds).length === 0) {
+      return;
+    }
+
+    const notCheckedMonitorIds: Set<string> =
+      await MonitorMeasuredFrom.getMonitorIdsNotCheckedBy({
+        projectId: data.projectId,
+        monitorIds: Object.values(monitorIds),
+        at: data.windowEnd,
+      });
+
+    for (const index of notMeasuredIndexes) {
+      const resourceMonitorIds: Array<ObjectID> =
+        data.monitorIdsByResourceIndex[index] || [];
+
+      if (resourceMonitorIds.length === 0) {
+        continue;
+      }
+
+      data.entries[index]!.reportItem.notMonitoredText =
+        resourceMonitorIds.every((monitorId: ObjectID): boolean => {
+          return notCheckedMonitorIds.has(monitorId.toString());
+        })
+          ? StatusPageReportUptimeText.notMonitoredYet
+          : StatusPageReportUptimeText.notMonitored;
+    }
   }
 
   /*
@@ -2527,11 +2952,19 @@ export class Service extends ProjectReferencesService<StatusPage> {
    * hours rather than two hours and a minute.
    */
   private getDowntimeInHoursAndMinutes(downtimeInSeconds: number): string {
+    return OneUptimeDate.convertMinutesToDaysHoursAndMinutes(
+      this.getDowntimeInMinutes(downtimeInSeconds),
+    );
+  }
+
+  /*
+   * The minutes getDowntimeInHoursAndMinutes writes, which a report in a
+   * subscriber's language writes its own duration from.
+   */
+  private getDowntimeInMinutes(downtimeInSeconds: number): number {
     const downtimeInMilliseconds: number = Math.round(downtimeInSeconds * 1000);
 
-    return OneUptimeDate.convertMinutesToDaysHoursAndMinutes(
-      Math.ceil(downtimeInMilliseconds / 60000),
-    );
+    return Math.ceil(downtimeInMilliseconds / 60000);
   }
 
   /*
@@ -2590,7 +3023,11 @@ export class Service extends ProjectReferencesService<StatusPage> {
             return;
           }
 
-          uptimePercentsInSubtree.push(entry.reportItem.uptimePercent);
+          // Only what was measured: the live page's rollup leaves the rest out.
+          if (entry.reportItem.uptimePercent !== null) {
+            uptimePercentsInSubtree.push(entry.reportItem.uptimePercent);
+          }
+
           downtimesInSecondsInSubtree.push(
             data.downtimeInSecondsByResourceIndex?.[index] || 0,
           );
@@ -2624,16 +3061,18 @@ export class Service extends ProjectReferencesService<StatusPage> {
       /*
        * Averaging the resources' percentages (rather than recomputing from the
        * merged downtime) is what the live page does, so a group in the email
-       * shows the number a reader can compare against the page.
+       * shows the number a reader can compare against the page. A group
+       * nothing beneath which was measured - or that holds no resource - has
+       * no figure, as on the page (issue #9030): it used to read 0%.
        */
-      const uptimePercent: number =
+      const uptimePercent: number | null =
         uptimePercentsInSubtree.length > 0
           ? UptimeUtil.calculateAvgUptimePercentage({
               uptimePercentages: uptimePercentsInSubtree,
               precision:
                 group.uptimePercentPrecision || UptimePrecision.TWO_DECIMAL,
             })
-          : 0;
+          : null;
 
       let totalIncidentCount: number | undefined =
         incidentCountByMonitorSet[monitorSetKey];
@@ -2652,17 +3091,31 @@ export class Service extends ProjectReferencesService<StatusPage> {
         incidentCountByMonitorSet[monitorSetKey] = totalIncidentCount;
       }
 
-      groupMetricsByGroupId[groupId] = {
-        uptimePercent: uptimePercent,
-        uptimePercentAsString: `${uptimePercent}%`,
-        downtimeInHoursAndMinutes: this.getDowntimeInHoursAndMinutes(
-          this.getRolledUpDowntimeInSeconds({
-            mergedDowntimeInSeconds: downtime.downtimeSeconds,
-            resourceDowntimesInSeconds: downtimesInSecondsInSubtree,
-          }),
-        ),
-        totalIncidentCount: totalIncidentCount,
-      };
+      const rolledUpDowntimeInSeconds: number =
+        this.getRolledUpDowntimeInSeconds({
+          mergedDowntimeInSeconds: downtime.downtimeSeconds,
+          resourceDowntimesInSeconds: downtimesInSecondsInSubtree,
+        });
+
+      groupMetricsByGroupId[groupId] =
+        uptimePercent === null
+          ? {
+              uptimePercent: null,
+              uptimePercentAsString: EMPTY_VALUE_MARK,
+              downtimeInHoursAndMinutes: EMPTY_VALUE_MARK,
+              totalIncidentCount: totalIncidentCount,
+            }
+          : {
+              uptimePercent: uptimePercent,
+              uptimePercentAsString: `${uptimePercent}%`,
+              downtimeInHoursAndMinutes: this.getDowntimeInHoursAndMinutes(
+                rolledUpDowntimeInSeconds,
+              ),
+              downtimeInMinutes: this.getDowntimeInMinutes(
+                rolledUpDowntimeInSeconds,
+              ),
+              totalIncidentCount: totalIncidentCount,
+            };
     }
 
     return groupMetricsByGroupId;
@@ -2681,6 +3134,8 @@ export class Service extends ProjectReferencesService<StatusPage> {
         order: true,
         parentStatusPageGroupId: true,
         uptimePercentPrecision: true,
+        statusAggregation: true,
+        offlineThresholdPercent: true,
       },
       sort: {
         order: SortOrder.Ascending,
@@ -2882,23 +3337,60 @@ export class Service extends ProjectReferencesService<StatusPage> {
 
     /*
      * An archived monitor is retired and its status frozen, so it is not
-     * shown (see ArchivedMonitorResources). Everything that works out which
+     * shown (see FrozenMonitorResources). Everything that works out which
      * monitors are on the page - incidents, maintenance, reports - reads it
-     * from here and so skips it too.
+     * from here and so skips it too. A monitor whose monitoring is off stays:
+     * the page still shows it, as Not monitored, with its incidents and
+     * maintenance.
      */
-    return ArchivedMonitorResources.withoutArchivedMonitors(
+    return FrozenMonitorResources.withoutArchivedMonitors(
       statusPageResources,
     ).sort((a: StatusPageResource, b: StatusPageResource) => {
       return a.order! - b.order!;
     });
   }
 
+  /*
+   * The status of each monitor group on the page, by its id: what the
+   * embedded badge reads. The status the group has everywhere else
+   * (MonitorGroupService.getCurrentStatusesForMonitorGroups, as the page's
+   * overview reads it): the WORST status among its monitors that are
+   * checked - an archived monitor, or one whose monitoring is off, holds a
+   * frozen status (FrozenMonitorResources) - so a group whose monitors all
+   * have monitoring off has no entry, and colors nothing. This used to keep
+   * the best status instead (the lowest priority number), so a group with
+   * one monitor Offline and one Operational colored the badge Operational.
+   *
+   * monitorGroupResources, when the caller has them, are the groups'
+   * members as MonitorGroupService.getMonitorGroupResourcesByGroupIds reads
+   * them; without them they are read here.
+   */
   @CaptureSpan()
   public async getMonitorGroupCurrentStatuses(data: {
     statusPageResources: Array<StatusPageResource>;
     monitorStatuses: Array<MonitorStatus>;
+    monitorGroupResources?: Dictionary<Array<MonitorGroupResource>> | undefined;
   }): Promise<Dictionary<ObjectID>> {
     const monitorGroupCurrentStatuses: Dictionary<ObjectID> = {};
+
+    const monitorGroupIds: Array<ObjectID> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const resource of data.statusPageResources) {
+      const monitorGroupId: string | undefined =
+        resource.monitorGroupId?.toString();
+
+      if (!monitorGroupId || seen.has(monitorGroupId)) {
+        continue;
+      }
+
+      seen.add(monitorGroupId);
+      monitorGroupIds.push(resource.monitorGroupId!);
+    }
+
+    if (monitorGroupIds.length === 0) {
+      return monitorGroupCurrentStatuses;
+    }
 
     /*
      * Batched: this used to issue one MonitorGroupResource query per status
@@ -2906,109 +3398,70 @@ export class Service extends ProjectReferencesService<StatusPage> {
      * subscriber report. One query now serves all groups.
      */
     const resourcesByGroupId: Dictionary<Array<MonitorGroupResource>> =
-      await MonitorGroupService.getMonitorGroupResourcesByGroupIds(
-        data.statusPageResources
-          .map((resource: StatusPageResource) => {
-            return resource.monitorGroupId!;
-          })
-          .filter((id: ObjectID) => {
-            return Boolean(id); // remove nulls
+      data.monitorGroupResources ||
+      (await MonitorGroupService.getMonitorGroupResourcesByGroupIds(
+        monitorGroupIds,
+      ));
+
+    /*
+     * Without each group whose monitors are all off, or not monitored yet
+     * (issue #8899): the statuses in hand say which a monitor starts in.
+     */
+    const monitorGroupStatuses: Dictionary<MonitorStatus> =
+      FrozenMonitorResources.withoutNotMonitoredMonitorGroups({
+        monitorGroupStatuses:
+          await MonitorGroupService.getCurrentStatusesForMonitorGroups({
+            monitorGroupIds: monitorGroupIds,
+            monitorStatuses: data.monitorStatuses,
+            monitorGroupResources: resourcesByGroupId,
           }),
-      );
+        monitorGroupResources: resourcesByGroupId,
+        startingStatusIds: FrozenMonitorResources.getStartingStatusIds(
+          data.monitorStatuses,
+        ),
+      });
 
-    for (const resource of data.statusPageResources) {
-      if (resource.monitorGroupId) {
-        const monitorGroupResources: Array<MonitorGroupResource> =
-          resourcesByGroupId[resource.monitorGroupId.toString()] || [];
+    for (const monitorGroupId of Object.keys(monitorGroupStatuses)) {
+      const statusId: ObjectID | null =
+        monitorGroupStatuses[monitorGroupId]?.id || null;
 
-        const statuses: Array<ObjectID> = monitorGroupResources
-          .filter((item: MonitorGroupResource) => {
-            return (
-              item.monitor &&
-              item.monitor.currentMonitorStatusId &&
-              item.monitorId
-            );
-          })
-          .map((item: MonitorGroupResource) => {
-            return item.monitor!.currentMonitorStatusId!;
-          });
-
-        let worstStatus: MonitorStatus | null = null;
-
-        for (const statusId of statuses) {
-          const status: MonitorStatus | undefined = data.monitorStatuses.find(
-            (status: MonitorStatus) => {
-              return status._id?.toString() === statusId.toString();
-            },
-          );
-
-          if (
-            status &&
-            (!worstStatus || status.priority! < worstStatus.priority!)
-          ) {
-            worstStatus = status;
-          }
-        }
-
-        if (worstStatus && worstStatus._id) {
-          monitorGroupCurrentStatuses[resource.monitorGroupId.toString()] =
-            new ObjectID(worstStatus._id);
-        }
+      if (statusId) {
+        monitorGroupCurrentStatuses[monitorGroupId] = statusId;
       }
     }
 
     return monitorGroupCurrentStatuses;
   }
 
+  /*
+   * The page's overall status - its banner, its badge, its summary: the
+   * worst status among its top-level groups (each aggregated by its own
+   * statusAggregation rule across any nested sub-groups) and its ungrouped
+   * resources, from the first of monitorStatuses (sorted by priority) up.
+   *
+   * A resource the page draws as Not monitored decides nothing: one in
+   * notMonitoredResourceIds (FrozenMonitorResources.getNotMonitoredResourceIds),
+   * and a monitor whose monitoring is off, listed or not. Neither does an
+   * archived monitor, nor a monitor group missing from
+   * monitorGroupCurrentStatuses. When every resource on the page is Not
+   * monitored there is no status to give: null, which the page draws as
+   * Not monitored.
+   */
   @CaptureSpan()
   public getOverallMonitorStatus(data: {
     statusPageResources: Array<StatusPageResource>;
     monitorStatuses: Array<MonitorStatus>;
     monitorGroupCurrentStatuses: Dictionary<ObjectID>;
+    statusPageGroups?: Array<StatusPageGroup> | undefined;
+    notMonitoredResourceIds?: NotMonitoredResourceIds | undefined;
   }): MonitorStatus | null {
-    let currentStatus: MonitorStatus | null =
-      data.monitorStatuses.length > 0 && data.monitorStatuses[0]
-        ? data.monitorStatuses[0]
-        : null;
-
-    const dict: Dictionary<number> = {};
-
-    for (const resource of data.statusPageResources) {
-      if (resource.monitor?.currentMonitorStatusId) {
-        if (
-          !Object.keys(dict).includes(
-            resource.monitor?.currentMonitorStatusId.toString() || "",
-          )
-        ) {
-          dict[resource.monitor?.currentMonitorStatusId?.toString()] = 1;
-        } else {
-          dict[resource.monitor!.currentMonitorStatusId!.toString()]!++;
-        }
-      }
-    }
-
-    // check status of monitor groups.
-
-    for (const groupId in data.monitorGroupCurrentStatuses) {
-      const statusId: ObjectID | undefined =
-        data.monitorGroupCurrentStatuses[groupId];
-
-      if (statusId) {
-        if (!Object.keys(dict).includes(statusId.toString() || "")) {
-          dict[statusId.toString()] = 1;
-        } else {
-          dict[statusId.toString()]!++;
-        }
-      }
-    }
-
-    for (const monitorStatus of data.monitorStatuses) {
-      if (monitorStatus._id && dict[monitorStatus._id]) {
-        currentStatus = monitorStatus;
-      }
-    }
-
-    return currentStatus;
+    return StatusPageGroupStatusAggregationUtil.computeOverallMonitorStatus({
+      statusPageResources: data.statusPageResources,
+      monitorStatuses: data.monitorStatuses,
+      monitorGroupCurrentStatuses: data.monitorGroupCurrentStatuses,
+      statusPageGroups: data.statusPageGroups,
+      notMonitoredResourceIds: data.notMonitoredResourceIds,
+    });
   }
 }
 export default new Service();

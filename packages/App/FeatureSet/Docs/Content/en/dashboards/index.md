@@ -1,6 +1,6 @@
 # Dashboards Overview
 
-A dashboard is one page of widgets that you arrange yourself: charts of your metrics, logs and traces, lists of incidents, alerts and monitors, your SLOs and your infrastructure, even data from systems outside OneUptime. Build one for the on-call screen, a team's morning check or a page for your customers, and share it with your project or with anyone who has the link.
+A dashboard is one page of widgets that you arrange yourself: charts of your metrics, logs and traces, lists of incidents, alerts and monitors, your SLOs and your infrastructure, even data from systems outside OneUptime. Build one for the on-call screen, a team's morning check or a page for your customers, and share it with your project or with anyone who has the link. To choose between a dashboard, a public dashboard and a status page, see [Which One Do I Use?](/docs/introduction/which-one#dashboard-public-dashboard-or-status-page).
 
 :::cards
 - [How a dashboard works](#how-a-dashboard-works): Where its data comes from, and who sees it.
@@ -59,12 +59,14 @@ Open a dashboard and its own side menu has these pages. Every section but **Basi
 | **Dashboard** | The dashboard itself. Read it, or edit it from its **⋯** menu. |
 | **Overview** | Its name, description and labels. |
 | **Sharing** | Who can view it, its public link, and an IP allowlist under More settings. |
-| **Owners** | The users and teams who own it. |
 | **Branding** | Page title, description, logo, theme and favicon of the public dashboard. |
 | **Custom Domains** | Host the public dashboard on your own domain. |
+| **Private Users** | The people who may sign in to the public link, when only people who sign in can view it. |
+| **Single Sign-On** | The SAML and OpenID Connect providers they sign in with, and **Require SSO to Sign In**. |
 | **Settings** | Duplicate, export, or archive the dashboard. |
+| **Owners** | The users and teams who own it. |
 | **Audit Logs** | Every change made to the dashboard, and who made it. |
-| **Delete** | Delete the dashboard for good. |
+| **Delete Dashboard** | Delete the dashboard for good. |
 
 ## Build your first dashboard
 
@@ -103,4 +105,5 @@ The goal: one page for the checkout service, with its latency, its error rate, i
 - [Dashboard Widgets](/docs/dashboards/widgets): Every widget, and which one to pick.
 - [Dashboard Variables & Filters](/docs/dashboards/variables): One dashboard for every service, host or customer.
 - [Sharing & Public Dashboards](/docs/dashboards/sharing): Public links, passwords, IP allowlists and custom domains.
+- [Import from Grafana and Datadog](/docs/dashboards/import): Bring in a dashboard, or the alert rules, you built in Grafana or Datadog.
 :::

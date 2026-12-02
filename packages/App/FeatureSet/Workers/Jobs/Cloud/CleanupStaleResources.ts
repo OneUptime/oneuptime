@@ -7,9 +7,12 @@ import CloudAppService from "Common/Server/Services/CloudAppService";
 import CloudAppRevisionService from "Common/Server/Services/CloudAppRevisionService";
 import OneUptimeDate from "Common/Types/Date";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 
 /*
  * ------------------------------------------------------------------
@@ -76,6 +79,16 @@ import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
  *      environment's own lastSeenAt, as the instance prune is: an
  *      environment whose telemetry stopped altogether keeps its apps and
  *      their history until it reports again.
+ *   6. Every app of a platform its provider's monitoring measures (an App
+ *      Service site or slot, a Container App, a Cloud Run, App Engine, App
+ *      Runner or ECS service) is tied again to the Cloud Resource it runs
+ *      as (#10407, #6793, #6794, CloudAppService.linkPlatformResources):
+ *      the sweep in step 4 archives a resource that went silent and
+ *      restores one that reports again, a collector discovers resources no
+ *      connection reads, and a person deletes one - each changes which
+ *      resource an app keeps. A connection's read links its project's apps
+ *      as it ends; this catches the rest, and ties the apps that were there
+ *      before the link was kept.
  * ------------------------------------------------------------------
  */
 
@@ -93,42 +106,73 @@ export function isAppPruneTick(now: Date): boolean {
  * Step 5: every environment's apps and revisions that have sent nothing for
  * the retention days before the environment's own last telemetry.
  */
-async function pruneUnseenAppsAndRevisions(): Promise<void> {
-  const environments: Array<CloudResource> = await CloudResourceService.findBy({
-    query: { cloudResourceKind: CloudResourceKind.Environment },
-    select: { _id: true, lastSeenAt: true },
-    skip: 0,
-    limit: LIMIT_MAX,
-    props: { isRoot: true },
-  });
-
+async function pruneUnseenAppsAndRevisions(
+  deadline: JobDeadline = JobDeadline.none(),
+): Promise<void> {
   let apps: number = 0;
   let revisions: number = 0;
+  let afterId: string | null = null;
 
-  for (const environment of environments) {
-    if (!environment._id || !environment.lastSeenAt) {
-      continue;
+  while (!deadline.hasPassed()) {
+    const environments: Array<CloudResource> =
+      await CloudResourceService.findBy({
+        query: {
+          cloudResourceKind: CloudResourceKind.Environment,
+          ...(afterId
+            ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+            : {}),
+        },
+        select: { _id: true, lastSeenAt: true },
+        sort: { _id: SortOrder.Ascending },
+        skip: 0,
+        limit: LIMIT_MAX,
+        props: { isRoot: true },
+      });
+
+    if (environments.length === 0) {
+      break;
     }
 
-    const cloudResourceId: ObjectID = new ObjectID(environment._id.toString());
-    const cutoff: Date = CloudAppService.getUnseenThresholdDate(
-      OneUptimeDate.fromString(environment.lastSeenAt),
-    );
+    for (const environment of environments) {
+      if (deadline.hasPassed()) {
+        break;
+      }
 
-    try {
-      apps += await CloudAppService.deleteUnseenForResource({
-        cloudResourceId,
-        olderThan: cutoff,
-      });
-      revisions += await CloudAppRevisionService.deleteUnseenForResource({
-        cloudResourceId,
-        olderThan: cutoff,
-      });
-    } catch (err) {
-      logger.error(
-        `${JOB_NAME}: app prune failed for cloud environment ${environment._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+      if (!environment._id || !environment.lastSeenAt) {
+        continue;
+      }
+
+      const cloudResourceId: ObjectID = new ObjectID(
+        environment._id.toString(),
       );
+      const cutoff: Date = CloudAppService.getUnseenThresholdDate(
+        OneUptimeDate.fromString(environment.lastSeenAt),
+      );
+
+      try {
+        apps += await CloudAppService.deleteUnseenForResource({
+          cloudResourceId,
+          olderThan: cutoff,
+        });
+        revisions += await CloudAppRevisionService.deleteUnseenForResource({
+          cloudResourceId,
+          olderThan: cutoff,
+        });
+      } catch (err) {
+        logger.error(
+          `${JOB_NAME}: app prune failed for cloud environment ${environment._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
+
+    const lastId: string | undefined =
+      environments[environments.length - 1]?._id?.toString();
+
+    if (environments.length < LIMIT_MAX || !lastId) {
+      break;
+    }
+
+    afterId = lastId;
   }
 
   if (apps > 0 || revisions > 0) {
@@ -138,16 +182,40 @@ async function pruneUnseenAppsAndRevisions(): Promise<void> {
   }
 }
 
+/*
+ * Step 6: every project's apps, tied again to the cloud resources they run
+ * as. One project failing is logged by the link itself, and the others go
+ * on.
+ */
+async function linkAppsToTheirCloudResources(
+  deadline: JobDeadline = JobDeadline.none(),
+): Promise<void> {
+  const projectIds: Array<ObjectID> =
+    await CloudAppService.findProjectIdsWithPlatformResourceApps();
+  let changed: number = 0;
+
+  for (const projectId of projectIds) {
+    if (deadline.hasPassed()) {
+      break;
+    }
+
+    changed += await CloudAppService.linkPlatformResourcesSafely({
+      projectId,
+    });
+  }
+
+  if (changed > 0) {
+    logger.debug(
+      `${JOB_NAME}: tied ${changed} app(s) to another cloud resource, or to none`,
+    );
+  }
+}
+
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     try {
-      /*
-       * Step 1: flip stale environments to disconnected so step 2
-       * skips them. Its own try block — a failure here must not stop
-       * the prune, and vice versa.
-       */
       try {
         await CloudResourceService.markDisconnectedResources();
       } catch (err) {
@@ -156,11 +224,6 @@ RunCron(
         );
       }
 
-      /*
-       * Steps 3 and 4: cloud resources discovered from cloud monitoring.
-       * Each in its own try block, like step 1: one failing must not stop
-       * the others or the instance prune below.
-       */
       try {
         await CloudResourceService.markUnreportedMonitoredResources();
       } catch (err) {
@@ -185,70 +248,101 @@ RunCron(
         );
       }
 
-      // Step 5, once an hour, in its own try block like the others.
+      // Steps 5 and 6, once an hour, each in its own try block like the others.
       if (isAppPruneTick(OneUptimeDate.getCurrentDate())) {
         try {
-          await pruneUnseenAppsAndRevisions();
+          await pruneUnseenAppsAndRevisions(deadline);
         } catch (err) {
           logger.error(
             `${JOB_NAME}: app prune failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
-      }
-
-      /*
-       * Step 2: prune stale instance rows for environments that are
-       * still believed to be connected.
-       */
-      const connectedResources: Array<CloudResource> =
-        await CloudResourceService.findBy({
-          query: {
-            // Only environments have instances.
-            cloudResourceKind: CloudResourceKind.Environment,
-            otelCollectorStatus: "connected",
-          },
-          select: {
-            _id: true,
-            projectId: true,
-            lastSeenAt: true,
-          },
-          skip: 0,
-          limit: LIMIT_MAX,
-          props: { isRoot: true },
-        });
-
-      if (connectedResources.length === 0) {
-        return;
-      }
-
-      let totalDeleted: number = 0;
-      for (const resource of connectedResources) {
-        if (!resource._id) {
-          continue;
-        }
-
-        // Anchor the cutoff to this environment's lastSeenAt (see header).
-        const cutoff: Date = CloudResourceInstanceService.getStaleThresholdDate(
-          resource.lastSeenAt || undefined,
-        );
 
         try {
-          const deleted: number =
-            await CloudResourceInstanceService.deleteStaleForResource({
-              cloudResourceId: new ObjectID(resource._id.toString()),
-              olderThan: cutoff,
-            });
-          totalDeleted += deleted;
+          await linkAppsToTheirCloudResources(deadline);
         } catch (err) {
           logger.error(
-            `${JOB_NAME}: deleteStaleForResource failed for cloud environment ${resource._id.toString()} (project ${resource.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+            `${JOB_NAME}: tying apps to the cloud resources they run as failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
 
+      let totalDeleted: number = 0;
+      let totalResources: number = 0;
+      let afterId: string | null = null;
+
+      while (!deadline.hasPassed()) {
+        const connectedResources: Array<CloudResource> =
+          await CloudResourceService.findBy({
+            query: {
+              // Only environments have instances.
+              cloudResourceKind: CloudResourceKind.Environment,
+              otelCollectorStatus: "connected",
+              ...(afterId
+                ? { _id: QueryHelper.greaterThan(new ObjectID(afterId)) }
+                : {}),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              lastSeenAt: true,
+            },
+            sort: {
+              _id: SortOrder.Ascending,
+            },
+            skip: 0,
+            limit: LIMIT_MAX,
+            props: { isRoot: true },
+          });
+
+        if (connectedResources.length === 0) {
+          break;
+        }
+
+        totalResources += connectedResources.length;
+
+        for (const resource of connectedResources) {
+          if (deadline.hasPassed()) {
+            break;
+          }
+
+          if (!resource._id) {
+            continue;
+          }
+
+          // Anchor the cutoff to this environment's lastSeenAt (see header).
+          const cutoff: Date =
+            CloudResourceInstanceService.getStaleThresholdDate(
+              resource.lastSeenAt || undefined,
+            );
+
+          try {
+            const deleted: number =
+              await CloudResourceInstanceService.deleteStaleForResource({
+                cloudResourceId: new ObjectID(resource._id.toString()),
+                olderThan: cutoff,
+              });
+            totalDeleted += deleted;
+          } catch (err) {
+            logger.error(
+              `${JOB_NAME}: deleteStaleForResource failed for cloud environment ${resource._id.toString()} (project ${resource.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+
+        const lastId: string | undefined =
+          connectedResources[connectedResources.length - 1]?._id?.toString();
+
+        if (connectedResources.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
+      }
+
       if (totalDeleted > 0) {
         logger.debug(
-          `${JOB_NAME}: pruned ${totalDeleted} stale CloudResourceInstance row(s) across ${connectedResources.length} connected cloud environment(s)`,
+          `${JOB_NAME}: pruned ${totalDeleted} stale CloudResourceInstance row(s) across ${totalResources} connected cloud environment(s)`,
         );
       }
     } catch (err) {

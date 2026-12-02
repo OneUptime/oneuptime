@@ -12,17 +12,21 @@ Eine Bereitschaftsrichtlinie entscheidet, wer zu einem Vorfall oder einer Warnun
 ## Eine Richtlinie anlegen
 
 :::steps
-1. Gehen Sie zu **Bereitschaftsdienst → Bereitschaftsrichtlinien** und klicken Sie auf **Bereitschaftsrichtlinie erstellen**.
-2. Geben Sie einen **Name** ein, etwa „Zahlungen primär“.
+1. Gehen Sie zu **Bereitschaft → Bereitschaftsrichtlinien** und klicken Sie auf **Bereitschaftsrichtlinie erstellen**.
+2. Geben Sie einen **Name** ein, etwa „Zahlungen primär“. Ein Name, den schon eine andere Richtlinie des Projekts trägt, auch eine archivierte, wird abgelehnt, unabhängig von Groß- und Kleinschreibung und Leerzeichen, damit sich die Richtlinien in jeder Auswahlliste unterscheiden lassen.
 3. Klicken Sie unter **Wer wird zuerst alarmiert?** auf **Empfänger hinzufügen** und wählen Sie die Bereitschaftspläne, Teams und Personen, die zuerst alarmiert werden.
 4. Klicken Sie auf **Bereitschaftsrichtlinie erstellen**. Die Richtlinie öffnet sich auf ihrer Seite **Eskalationsregeln**, mit **Level 1** an seinem Platz.
 :::
 
 **Wer wird zuerst alarmiert?** ist optional und wird nur gefragt, wer Eskalationsregeln hinzufügen darf: Bleibt die Frage leer, alarmiert die Richtlinie niemanden, bis sie eine Regel hat. **Beschreibung** und **Beschriftungen** liegen unter **Weitere Felder**. Wie Sie die nächsten Stufen hinzufügen, steht unter [Eskalationsregeln](/docs/on-call/escalation-rules).
 
-Für die erste Richtlinie eines Projekts fragt das Formular außerdem **Bei jedem neuen Vorfall und jeder neuen Warnung auslösen**, anfangs eingeschaltet. Es legt eine Regel unter **Vorfälle → Regeln → Bereitschaftsregeln** und eine unter **Warnungen → Regeln → Bereitschaftsregeln** an, die jeweils auf alles zutreffen und diese Richtlinie ausführen. Gefragt wird nur, wer Bereitschaftsregeln hinzufügen darf, solange das Projekt keine Bereitschaftsrichtlinie und keine Bereitschaftsregel hat.
+Das Formular fragt außerdem **Bei jedem neuen Vorfall und jeder neuen Warnung auslösen**, sofern Sie Bereitschaftsregeln hinzufügen dürfen. Es legt eine Regel unter **Vorfälle → Regeln → Bereitschaftsregeln** und eine unter **Warnungen → Regeln → Bereitschaftsregeln** an, die jeweils auf alles zutreffen und diese Richtlinie ausführen. Für die erste Richtlinie eines Projekts, solange es keine Bereitschaftsrichtlinie und keine Bereitschaftsregel hat, ist es anfangs eingeschaltet, für jede weitere ausgeschaltet: Zwei Richtlinien bei jedem neuen Vorfall und jeder neuen Warnung auszulösen, ist eine bewusste Entscheidung. Bleibt es aus, alarmiert die Richtlinie niemanden, bis eine Regel, ein Monitor oder eine Person sie ausführt.
 
-Die Liste **Bereitschaftsrichtlinien** zeigt für jede Richtlinie **Name**, **Beschreibung**, **Beschriftungen** und **Eigentümer**. Wählen Sie Richtlinien aus, um **Beschriftungen hinzufügen**, **Beschriftungen entfernen**, **Eigentümer hinzufügen**, **Eigentümer entfernen**, **Archivieren** oder **JSON exportieren** auszuführen oder sie zu löschen. **JSON importieren** legt Richtlinien aus einem Export an: Ein Export enthält die eigenen Einstellungen einer Richtlinie, nicht ihre Eskalationsregeln oder Eigentümer.
+![Die Erklärung der leeren Liste „Bereitschaftsrichtlinien“, „Geführte Einrichtung“ ist markiert](screen:on-call-policies-guided-setup)
+
+Wenn Sie sich lieber durch die Alarmierung führen lassen, von Ihrem Telefon bis zu einer Testalarmierung, klicken Sie auf **Geführte Einrichtung**: in der leeren Liste **Bereitschaftsrichtlinien** oder unter **So funktioniert es**. Siehe [Per Anruf, SMS oder Push alarmiert werden](/docs/guides/paging).
+
+Die Liste **Bereitschaftsrichtlinien** zeigt für jede Richtlinie **Name**, **Zuerst alarmiert**, **Beschreibung**, **Beschriftungen** und **Eigentümer**. **Zuerst alarmiert** zeigt, wen die erste Eskalationsregel der Richtlinie alarmiert: ihre Bereitschaftspläne, jeweils mit der Person, die darin gerade Bereitschaft hat, ihre Teams und die Personen, die sie nennt, oder, wenn die Richtlinie niemanden alarmiert, **Keine Eskalationsregeln** oder **Keine Bearbeiter**. Wählen Sie Richtlinien aus, um **Beschriftungen hinzufügen**, **Beschriftungen entfernen**, **Eigentümer hinzufügen**, **Eigentümer entfernen**, **Archivieren** oder **JSON exportieren** auszuführen oder sie zu löschen. **JSON importieren** legt Richtlinien aus einem Export an: Ein Export enthält die eigenen Einstellungen einer Richtlinie, nicht ihre Eskalationsregeln oder Eigentümer. Eine Richtlinie, die noch aus der Zeit, bevor Namen verschieden sein mussten, denselben Namen wie eine andere Richtlinie hat, ist mit **Gleicher Name wie eine andere Richtlinie** markiert, und die Liste zeigt, wie viele es sind: Vergleichen Sie ihre Eskalationsregeln, und benennen Sie dann eine davon über **Umbenennen** in ihrer Zeile um.
 
 ## Was eine Richtlinie ausführt
 
@@ -46,16 +50,18 @@ Eine Richtlinie, die mehrere Regeln hinzufügen, läuft einmal. Ein Schweregrad 
 | --- | --- |
 | **Grundlegend** | **Übersicht**, **Eskalationsregeln** und **Eigentümer** |
 | **Protokolle** | **Ausführungsprotokolle** und **Benachrichtigungsprotokolle** |
-| **Entwickler** | **Terraform**, **API**, **CLI** und **KI-Assistenten** |
+| **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten** |
 | **Erweitert** | **Benutzerüberschreibungen**, **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle** und **Richtlinie löschen** |
 
 **Grundlegend** ist geöffnet; die anderen Abschnitte starten eingeklappt, bis Sie sie anklicken.
 
-- **Übersicht** zeigt die **Details der Bereitschaftsrichtlinie**, dann **Richtlinie auf einen Blick**: wie viele Stufen und Bearbeiter die Richtlinie hat, wie lange es bis zu ihrer letzten Stufe dauert und wie oft sie sich wiederholt. **Einsatzbereitschaft der Bearbeiter** sagt, ob jede Person, die sie alarmieren kann, jetzt erreichbar ist, und **Bereitschaftsrichtlinien-Feed** listet, was sich geändert hat: hinzugefügte oder entfernte Personen, Teams und Pläne, Überschreibungen und Übergaben.
-- **Eigentümer** sind die Personen und Teams, die für die Richtlinie verantwortlich sind. Findet ein Alarm der Richtlinie für jemanden keine Regel oder lässt er sich nicht zustellen, bekommen sie eine E-Mail; eine Richtlinie ohne Eigentümer mailt stattdessen den Eigentümern des Projekts.
+- **Übersicht** zeigt die **Details der Bereitschaftsrichtlinie**, dann **Richtlinie auf einen Blick**: wie viele Stufen und Bearbeiter die Richtlinie hat, wie lange es bis zu ihrer letzten Stufe dauert und wie oft sie sich wiederholt. **Einsatzbereitschaft der Bearbeiter** sagt, ob jede Person, die sie alarmieren kann, jetzt erreichbar ist, und **Bereitschaftsrichtlinien-Feed** listet, was sich geändert hat: hinzugefügte oder entfernte Personen, Teams und Pläne, Überschreibungen und Übergaben sowie eine Bereitschaftsregel, die sie zu anderen Zeiten alarmiert, seit ein Upgrade von OneUptime die Arbeitszeiten der Regel auf die Tage verschoben hat, die sie nennen. Ihre Regeln für Slack, Microsoft Teams und Mattermost posten diese in Ihre Kanäle, eine Übergabe in einer Zeile: siehe [Bereitschaftsnachrichten](/docs/workspace-connections/slack#bereitschaftsnachrichten).
+- **Eigentümer** sind die Personen und Teams, die für die Richtlinie verantwortlich sind. Findet ein Alarm der Richtlinie für jemanden keine Regel oder lässt er sich nicht zustellen, bekommen sie eine E-Mail; eine Richtlinie ohne Eigentümer mailt stattdessen den Projektinhabern.
 - **Benachrichtigungsprotokolle** listet jede Nachricht, die die Richtlinie gesendet hat, mit einem Tab pro Kanal.
 - **Benutzerüberschreibungen** vertritt Personen nur in dieser Richtlinie. Siehe [Benutzerüberschreibungen](/docs/on-call/user-overrides).
 - **Einstellungen** enthält **Bereitschaftsrichtlinie exportieren** und die Karte, die die Richtlinie archiviert.
+
+**Wodurch diese Richtlinie ausgelöst wird**, auf der **Übersicht**, listet die Bereitschaftsregeln, die Monitore, deren Kriterien die Richtlinie auslösen, die Vorlagen und anderen Regeln, die sie auslösen, und die Arbeitsabläufe, die das tun, jeweils mit einem Link. Eine ausgeschaltete Regel zeigt **Aus**. Löst nichts die Richtlinie aus, sagt die Karte es: Sie alarmiert niemanden, bis etwas sie auslöst. Wer die Richtlinie löscht oder archiviert, sieht dasselbe zuerst. Was Sie nicht öffnen dürfen, wird gezählt, aber nicht genannt.
 
 ## Eine Richtlinie wiederholen
 
@@ -81,6 +87,48 @@ Die Minuten zählen ab jeder Bestätigung, und eine Richtlinie alarmiert zu eine
 
 Wer erneut alarmiert wird, bestätigt aus der Nachricht oder mit **Erneut bestätigen** auf der Seite des Vorfalls oder der Warnung, und die Minuten beginnen von vorn; **Eskalieren** gibt die Alarmierung an die nächste Stufe weiter. Sie endet, wenn der Vorfall oder die Warnung behoben oder gelöscht, die Richtlinie archiviert oder gelöscht oder **Nicht erneut alarmieren** gewählt wird. Die Zeile **Nach einer Bestätigung** der Karte sagt, was die Richtlinie tut, und **Weitere Einstellungen** zeigt die Minuten, solange es eingeklappt ist. **Richtlinie auf einen Blick** in der **Übersicht** und die **Eskalationsübersicht** sagen dasselbe in Worten.
 
+## Den alarmierten Personen eine Vorfallsrolle geben
+
+Die **Vorfallsrollen** eines Vorfalls zeigen, wer daran arbeitet. Eine Richtlinie kann dort die Personen aufführen, die sie alarmiert: Öffnen Sie ihre Seite **Eskalationsregeln**, öffnen Sie unten **Weitere Einstellungen** und klicken Sie auf der Karte **Vorfallsrolle** auf **Bearbeiten**. **Vorfallsrolle bearbeiten** fragt nach einer **Rolle**: einer der Vorfallsrollen Ihres Projekts oder **Keine Rolle**, womit jede Richtlinie beginnt.
+
+Alle, die die Richtlinie danach zu einem Vorfall oder einer Vorfallsepisode alarmiert, erhalten diese Rolle darin, auf jeder Stufe und bei jeder erneuten Alarmierung, sofern sie Mitglied des Projekts sind. Wen sie als Beobachter alarmiert, der erhält sie nicht. Wer die Rolle schon hat, behält sie unverändert, und eine Rolle für nur eine Person, etwa **Vorfall-Kommandant**, geht an die erste alarmierte Person, solange niemand sie hat. Der Feed des Vorfalls nennt die Richtlinie, die sie hinzugefügt hat, und sie erhalten keine eigene Nachricht über die Rolle: Ihre Alarmierung hat ihnen den Vorfall schon mitgeteilt.
+
+So erscheint die Person in Bereitschaft aus dem Team, dem ein Dienst gehört, in dessen Vorfällen. Legen Sie unter **Vorfälle → Einstellungen → Vorfallsrollen** eine Rolle wie „Service-Verantwortlicher“ an, wählen Sie sie in der Richtlinie, die das Zahlungsteam alarmiert, und lassen Sie die Zahlungsmonitore diese Richtlinie ausführen, über ihre Kriterien oder eine Bereitschaftsregel. Wer für Zahlungen Bereitschaft hat, steht dann als „Service-Verantwortlicher“ im Vorfall, und wer seinen Status zuerst ändert, indem er ihn bestätigt, wird trotzdem sein **Vorfall-Kommandant**, auch wenn ihm eine Richtlinie beim Alarmieren eine andere Rolle gegeben hat.
+
+Die Zeile **Rolle der alarmierten Personen** der Karte zeigt, welche Rolle die Richtlinie vergibt, und **Weitere Einstellungen** nennt sie, solange es eingeklappt ist. Das Archivieren der Rolle hindert die Richtlinie nicht daran, sie zu vergeben, und der Archivierungsdialog der Rolle zählt die Richtlinie zu dem, was sie verwendet: Wählen Sie **Keine Rolle**, um das zu beenden. Das Löschen der Rolle setzt die Richtlinie auf **Keine Rolle** zurück.
+
+## Wenn mehrere Richtlinien alarmieren
+
+Ein Vorfall, eine Warnung oder eine Episode führt jede ihrer Richtlinien für sich aus, gleichzeitig.
+
+- Wer in zwei davon Bereitschaft hat, wird nur einmal alarmiert. Erreicht eine Stufe einer Richtlinie jemanden, den eine andere Richtlinie dazu schon alarmiert, alarmiert sie ihn nicht noch einmal: In ihrem Ausführungsprotokoll erscheint er als **Bereits alarmiert**, und der Feed des Vorfalls sowie die Slack- und Microsoft-Teams-Nachricht der Richtlinie nennen die Richtlinie, die ihn alarmiert. Die Stufe wartet trotzdem ihre Minuten bis zur nächsten Stufe ab, wie bei jedem, den sie alarmiert hat. Die Antwort auf diese eine Alarmierung gilt für beide Richtlinien. Innerhalb einer Richtlinie wird jemand, den eine Stufe zweimal nennt, persönlich und über ein Team oder einen Plan, nur einmal alarmiert.
+- Eine Alarmierung, die direkt an Personen geht, zählt ebenso. Erreicht eine Stufe einer Richtlinie jemanden, den eine Alarmierung aus Slack oder Microsoft Teams oder ein Baustein zum Alarmieren eines Arbeitsablaufs dazu schon alarmiert, alarmiert sie ihn nicht noch einmal: Ihr Ausführungsprotokoll nennt, wer diese Alarmierung geschickt hat, oder den Arbeitsablauf. Ebenso alarmiert ein Baustein zum Alarmieren eines Arbeitsablaufs niemanden noch einmal, den eine Richtlinie oder eine andere Alarmierung schon alarmiert.
+- Eine Bestätigung des Vorfalls oder der Warnung beendet innerhalb einer Minute jede Richtlinie, die dafür läuft, egal wo bestätigt wird: aus einer beliebigen Alarmierung dazu, auf der eigenen Seite, in der mobilen App oder in Slack oder Microsoft Teams. Keine nächste Stufe wird alarmiert, und kein Anruf und keine SMS, die noch ausstehen, werden gesendet. Bereits gesendete Benachrichtigungen bleiben gesendet.
+
+Niemand verpasst eine Alarmierung, weil er nur einmal alarmiert wird. Seine Alarmierung kann enden, ohne dass er geantwortet hat: wenn er sie aus einer ihrer Nachrichten eskaliert, was nur diese Alarmierung eskaliert, wenn sie sich nicht senden lässt oder wenn sie endet. Dann alarmiert ihn die andere Richtlinie oder der Baustein des Arbeitsablaufs innerhalb einer Minute selbst, ohne noch einmal zu senden, was ihn schon erreicht hat. **Eskalieren** auf der Seite des Vorfalls oder in der mobilen App eskaliert beide. Eine erneute Alarmierung, eine von Hand gestartete Richtlinie und eine Alarmierung, die jemand aus Slack oder Microsoft Teams geschickt hat, alarmieren ihre Personen immer selbst, auch jemanden, den eine andere Richtlinie alarmiert. Eine Alarmierung an Beobachter und eine Alarmierung an Bearbeiter werden nie zusammengefasst.
+
+Manche Alarmierungen gehen nach der Bestätigung weiter, bis jemand antwortet, den sie alarmiert haben, oder bis behoben ist: eine erneute Alarmierung, eine Alarmierung an Beobachter, eine Alarmierung, die jemand aus Slack oder Microsoft Teams an Personen geschickt hat, und eine von Hand gestartete Richtlinie.
+
+Eine von Hand gestartete Richtlinie ist eine, die mit **Bereitschaftsdienst-Richtlinie ausführen** gestartet wurde oder durch eine Alarmierung aus Slack oder Microsoft Teams, die sie nennt. Sie alarmiert Stufe für Stufe wie jeder Lauf, mit Anrufen und wiederholten Push-Benachrichtigungen, und dass jemand anderes den Vorfall bestätigt, beendet sie nicht: So alarmieren Sie ein weiteres Team zu einem Vorfall, an dem schon jemand arbeitet. Wen sie alarmiert hat, antwortet aus der Nachricht seiner Alarmierung, per Anruf oder SMS oder indem er den Vorfall selbst bestätigt; sobald der Vorfall bestätigt ist, bietet die Seite des Vorfalls **Erneut bestätigen** an. **Eskalieren** gibt sie an die nächste Stufe weiter. Bei einem Vorfall, einer Warnung oder einer Episode, die behoben ist, wird nichts gestartet, und Sie erfahren, warum: Das Dashboard schaltet **Bereitschaftsdienst-Richtlinie ausführen** aus und nennt den Grund. Ihre Benachrichtigungen sagen, wer welche Richtlinie gestartet hat, und enthalten die Nachricht, die mit einer Alarmierung aus Slack oder Microsoft Teams geschickt wurde.
+
+## Eine Richtlinie testen
+
+**Diese Richtlinie testen**, in den Eskalationsregeln einer Richtlinie, alarmiert ihre erste Stufe als Test, ohne einen Vorfall dahinter: In jeder Nachricht steht TEST, und keine Statusseite, kein Abonnent und kein Kanal wird informiert. Schalten Sie **Jede Eskalationsstufe durchlaufen** ein, um jede Stufe nacheinander zu alarmieren, höchstens 2 Minuten auseinander, bis jemand bestätigt. Bevor etwas gesendet wird, listet der Dialog auf, wen der Test alarmiert und wie, und was er auf OneUptime Cloud kostet.
+
+**Test-Alarmierung senden** bleibt aus, solange der Test niemanden erreichen würde: Jede Person, die er alarmiert, hat den Schweregrad abbestellt, hat keine Regel dafür und nichts, worauf zurückgegriffen werden kann, oder hat nur Methoden, die nicht verifiziert oder im Projekt ausgeschaltet sind. Eine Zeile unter der Liste nennt den Grund. Kann nur eine spätere Stufe erreicht werden, bietet die Zeile **Jede Eskalationsstufe durchlaufen** mit einem Klick an.
+
+Wer alarmiert wird, bestätigt den Test über jede seiner Nachrichten: den Link einer E-Mail, einer SMS oder einer Chatnachricht, die 1 bei einem Anruf oder seine Push-Benachrichtigung in der OneUptime-On-Call-App, in Versionen neuer als 1.6.0. Eine Richtlinie kann alle 5 Minuten einmal getestet werden, und ein Projekt sendet höchstens 20 Tests pro Stunde.
+
+### Eine Notfallübung für einen Monitor durchführen
+
+**Notfallübung durchführen**, auf der Karte **Wenn das ausfällt** eines Monitors, probt einen seiner Ausfälle: einen Vorfall oder eine Warnung, die eines seiner Kriterien öffnet, oder den Vorfall, den eine Vorfallsregel für Warnungen aus einer solchen Warnung eröffnet. Sie testet jede Bereitschaftsrichtlinie, die dieser Ausfall alarmieren würde, jede so, wie **Diese Richtlinie testen** sie testet, und nichts Öffentliches geschieht: Es wird kein Vorfall und keine Warnung erstellt, und keine Statusseite, kein Abonnent und kein Kanal wird informiert. Bevor etwas gesendet wird, nennt der Dialog den Ausfall, jede Richtlinie und wen diese Richtlinie gerade alarmiert. Bei einem eröffneten Vorfall nennt er auch die Regel und wie lange die Warnung zuvor offen bleibt: Die Übung testet die Richtlinien des Vorfalls sofort, ohne diese Wartezeit.
+
+Eine Übung alarmiert die erste Stufe jeder Richtlinie. Schalten Sie unter **Weitere Felder** die Option **Jede Eskalationsstufe durchlaufen** ein, um die Stufen jeder Richtlinie nacheinander zu alarmieren, höchstens 2 Minuten auseinander, bis jemand bestätigt: Der Dialog listet dann jede Stufe auf, die jede Richtlinie erreicht, und was das Durchlaufen höchstens kostet. Kann niemand in den ersten Stufen erreicht werden, eine spätere Stufe aber schon, bietet die Zeile unter der Liste **Jede Eskalationsstufe durchlaufen** mit einem Klick an.
+
+**Notfallübung starten** bleibt aus, solange eine dieser Richtlinien eine ist, die Sie nicht testen können, weil Sie sie nicht bearbeiten können, oder solange niemand, den sie alarmieren, erreicht werden kann. Jede Richtlinie einer Übung zählt als eigener Test: Eine Richtlinie, die in den letzten 5 Minuten getestet wurde, hält die ganze Übung auf, und eine Übung mit drei Richtlinien belegt drei der 20 Tests pro Stunde des Projekts.
+
+Sobald der Dialog geschlossen ist, sagt **Letzte Notfallübung** auf der Karte, welchen Ausfall die letzte Übung des Monitors geprobt hat, wann und von wem sie gestartet wurde und wie viele ihrer Tests bestätigt wurden. **Details anzeigen** listet den Test jeder Richtlinie auf: ob er bestätigt wurde, von wem, auf welchem Weg und wie schnell. Jeder Test bleibt in den Ausführungsprotokollen seiner Richtlinie, als Notfallübung des Monitors gekennzeichnet. Die Ergebnisse einer Übung sieht, wer den Monitor und jedes dieser Ausführungsprotokolle lesen kann.
+
 ## Ausführungsprotokolle
 
 Jedes Mal, wenn eine Richtlinie läuft, schreibt sie ein Ausführungsprotokoll, und das Protokoll durchläuft seine Status, während der Lauf weitergeht:
@@ -100,32 +148,32 @@ flowchart TB
 | Status | Was er bedeutet |
 | --- | --- |
 | **Wartet** | Eine Bereitschaftsregel mit **Nur während der Arbeitszeiten** lässt den Lauf warten, bis diese Zeiten beginnen: Er sagt, wann die Alarmierung beginnt, und alarmiert bis dahin niemanden. Er endet ohne Alarmierung, wenn der Vorfall oder die Warnung vorher bestätigt oder behoben wird. Er beginnt umgehend zu alarmieren, wenn sich der Vorfall oder die Warnung ändert und nun zu einer Bereitschaftsregel passt, die sofort alarmiert. |
-| **Geplant**, **Begonnen** | Der Lauf wird vorbereitet. Einer, der nach 5 Minuten noch hier steht, wird mit **Fehler** beendet. |
-| **Executing** | Der Lauf alarmiert. OneUptime bringt ihn jede Minute einen Schritt weiter. |
-| **Execution Completed** | Jemand hat bestätigt, der Vorfall oder die Warnung wurde behoben, jede Regel und Wiederholung wurde genutzt, oder die Richtlinie wurde archiviert. |
-| **Execution Completed - No One Notified** | Der Lauf ist durch jede Regel gegangen und hat niemanden alarmiert: meist ein Plan, in dem niemand Bereitschaft hat, oder eine Stufe ohne Empfänger. |
-| **Fehler** | Der Lauf ist fehlgeschlagen. **Statusmeldung anzeigen** sagt, warum. |
+| **Geplant**, **Begonnen** | Der Lauf wird vorbereitet. Einer, der nach 5 Minuten noch hier steht, ist nicht fertig gestartet: Er geht zu **Wird ausgeführt** über und alarmiert ab der Stelle, an der sein Start stehen blieb. Eine direkte Alarmierung oder eine Testalarmierung, die noch hier steht, wird mit **Fehler** beendet. |
+| **Wird ausgeführt** | Der Lauf alarmiert. OneUptime bringt ihn jede Minute einen Schritt weiter. Ein Schritt, der kurz fehlschlägt, etwa weil die Datenbank nicht erreichbar war, wird eine Minute später erneut versucht, dann nach 2 und 4 Minuten, danach alle 5 Minuten. |
+| **Ausführung abgeschlossen** | Jemand hat bestätigt, der Vorfall oder die Warnung wurde behoben, jede Regel und Wiederholung wurde genutzt, oder die Richtlinie wurde archiviert. |
+| **Ausführung abgeschlossen - niemand benachrichtigt** | Der Lauf ist durch jede Regel gegangen und hat niemanden alarmiert: meist ein Plan, in dem niemand Bereitschaft hat, oder eine Stufe ohne Empfänger. |
+| **Fehler** | Der Lauf ist fehlgeschlagen: Ein Schritt schlug so fehl, dass ein neuer Versuch es nicht beheben kann, etwa eine gelöschte Eskalationsregel, oder schlug 10 Versuche hintereinander fehl, über etwa 37 Minuten. **Statusmeldung anzeigen** sagt, warum. |
 
 Ausführungsprotokolle finden Sie an drei Stellen:
 
 - in den eigenen **Ausführungsprotokolle** der Richtlinie, unter **Protokolle**;
-- unter **Bereitschaftsdienst → Erweitert → Ausführungsprotokolle**, für jede Richtlinie, wobei direkte Alarmierungen aus Workflows und Chat als **Direkte Alarmierung** erscheinen;
+- unter **Bereitschaft → Erweitert → Ausführungsprotokolle**, für jede Richtlinie, wobei direkte Alarmierungen aus Workflows und Chat als **Direkte Alarmierung** erscheinen;
 - auf der Seite **Bereitschaftsausführungen** eines Vorfalls oder einer Warnung.
 
-Jede Zeile zeigt, was den Lauf ausgelöst hat, wann, seinen **Status** und wer ihn bestätigt hat. **Zeitachse anzeigen** öffnet seine **Zeitachse der Ausführung**: jede Eskalationsregel, wen sie alarmiert hat, über welchen Plan und wie jeder Alarm geendet hat. Ein Plan, in dem niemand Bereitschaft hat, zeigt statt einer Person **Niemand hatte Bereitschaft**. Eine Stufe, die niemanden alarmiert hat, sagt, warum, mit **Ohne Wartezeit fortgesetzt** darunter: Die Richtlinie hat nicht auf sie gewartet. In OneUptime Cloud brauchen Ausführungsprotokolle den Plan **Growth**.
+Jede Zeile zeigt, was den Lauf ausgelöst hat, wann, seinen **Status** und wer ihn bestätigt hat. **Zeitachse anzeigen** öffnet seine **Zeitachse der Ausführung**: jede Eskalationsregel, wen sie alarmiert hat, über welchen Plan und wie jeder Alarm geendet hat. **Benachrichtigt über** zeigt, wie jeder Alarm die Person erreicht hat: Telefonanruf, SMS, E-Mail, Push-Benachrichtigung und so weiter. Ein Plan, in dem niemand Bereitschaft hat, zeigt statt einer Person **Niemand hatte Bereitschaft**. Eine Stufe, die niemanden alarmiert hat, sagt, warum, mit **Ohne Wartezeit fortgesetzt** darunter: Die Richtlinie hat nicht auf sie gewartet. Wer bereits von einer anderen Richtlinie oder durch eine direkte Alarmierung alarmiert wurde, erscheint als **Bereits alarmiert**: siehe [Wenn mehrere Richtlinien alarmieren](#wenn-mehrere-richtlinien-alarmieren). In OneUptime Cloud brauchen Ausführungsprotokolle den Plan **Growth**.
 
 ## Eine Richtlinie archivieren oder löschen
 
 Archivieren stellt eine Richtlinie außer Dienst und behält alles: Öffnen Sie die **Einstellungen** der Richtlinie und klicken Sie auf ihrer Archivkarte auf **Archivieren**, oder wählen Sie Richtlinien in der Liste aus und wählen Sie **Archivieren**.
 
 - Eine archivierte Richtlinie alarmiert niemanden. Vorfälle und Warnungen, die sie verwenden, überspringen sie, und ein Lauf, der noch eskaliert, endet bei seinem nächsten Schritt.
-- Sie verlässt die Liste **Bereitschaftsrichtlinien** und landet unter **Bereitschaftsdienst → Erweitert → Archivierte Richtlinien**, wo **Aus Archiv entfernen** sie wieder in Dienst stellt.
+- Sie verlässt die Liste **Bereitschaftsrichtlinien** und landet unter **Bereitschaft → Erweitert → Archivierte Richtlinien**, wo **Aus dem Archiv holen** sie wieder in Dienst stellt. Sie behält ihren Namen: Wer eine neue Richtlinie mit diesem Namen anlegen will, wird aufgefordert, stattdessen diese aus dem Archiv zu holen.
 
 **Richtlinie löschen**, unter **Erweitert**, löscht die Richtlinie mitsamt ihren Eskalationsregeln und Benutzerüberschreibungen. Das Löschen aus der Liste fragt vorher nach und schlägt vor, stattdessen zu archivieren.
 
 ## Wer eine Richtlinie ändern darf
 
-**Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Bereitschafts-Administrator** und **Bereitschafts-Mitglied** dürfen Richtlinien anlegen, ändern und löschen; **Betrachter** und **Bereitschafts-Betrachter** dürfen sie lesen. In einer eigenen Rolle heißen die Berechtigungen **Create On-Call Duty Policy**, **Edit On-Call Duty Policy**, **Delete On-Call Duty Policy** und **Read On-Call Duty Policy**, und eine Rolle, die auf einige Beschriftungen beschränkt ist, erreicht nur die Richtlinien mit diesen Beschriftungen. Eigentümer und benutzerdefinierte Felder hinzuzufügen braucht in OneUptime Cloud den Plan **Growth**.
+**Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Bereitschafts-Administrator** und **Bereitschafts-Mitglied** dürfen Richtlinien anlegen, ändern und löschen; **Betrachter** und **Bereitschafts-Betrachter** dürfen sie lesen. In einer eigenen Rolle heißen die Berechtigungen **Create On-Call Policy**, **Edit On-Call Policy**, **Delete On-Call Policy** und **Read On-Call Policy**, und eine Rolle, die auf einige Beschriftungen beschränkt ist, erreicht nur die Richtlinien mit diesen Beschriftungen. Eigentümer und benutzerdefinierte Felder hinzuzufügen braucht in OneUptime Cloud den Plan **Growth**.
 
 ## API und Terraform
 
@@ -138,18 +186,21 @@ Bereitschaftsrichtlinien sind die Ressource `/api/on-call-duty-policy` und in Te
 | **Wenn nach der letzten Stufe niemand bestätigt** | `repeatPolicyIfNoOneAcknowledges` |
 | **Wie oft noch?** | `repeatPolicyIfNoOneAcknowledgesNoOfTimes` |
 | **Nach wie vielen Minuten?** | `acknowledgementTimeoutInMinutes` |
+| **Rolle** | `incidentRoleId` |
 | Archiviert | `isArchived` |
 
 `repeatPolicyIfNoOneAcknowledges` ist `false` für **Alarmierung beenden** und `true` für **Erneut bei Level 1 beginnen**. Steht es auf `true`, muss `repeatPolicyIfNoOneAcknowledgesNoOfTimes` eine ganze Zahl ab 1 sein: OneUptime lehnt `0` ab. Eine ältere, mit `0` gespeicherte Richtlinie wiederholt sich nie, und das Dashboard zeigt sie als **Alarmierung beenden**.
 
 `acknowledgementTimeoutInMinutes` ist `null` für **Nicht erneut alarmieren** und eine ganze Zahl von Minuten zwischen 5 und 1440 für **Erneut alarmieren**. Alles andere lehnt OneUptime ab.
 
+`incidentRoleId` ist die ID einer der Vorfallsrollen des Projekts oder `null` für **Keine Rolle**.
+
 Wie Sie eine Richtlinie mit ihrer ersten Stufe in einer einzigen Anfrage anlegen, steht unter [Regeln mit der API oder Terraform anlegen](/docs/on-call/escalation-rules#regeln-mit-der-api-oder-terraform-anlegen).
 
 ## Fehlerbehebung
 
 :::details Eine Richtlinie ist gelaufen, aber niemand wurde alarmiert
-Ihr Lauf zeigt **Execution Completed - No One Notified**. Öffnen Sie **Zeitachse anzeigen**: Eine Zeile mit **Niemand hatte Bereitschaft** verweist auf einen Plan mit einer Lücke, und die Statusmeldung einer Zeile **Übersprungen** sagt, warum, etwa weil jemand abwesend war und niemand ihn vertreten hat. **Bereitschaftsdienst → Einsatzbereitschaft** zeigt, wer nicht erreichbar war.
+Ihr Lauf zeigt **Ausführung abgeschlossen - niemand benachrichtigt**. Öffnen Sie **Zeitachse anzeigen**: Eine Zeile mit **Niemand hatte Bereitschaft** verweist auf einen Plan mit einer Lücke, und die Statusmeldung einer Zeile **Übersprungen** sagt, warum, etwa weil jemand abwesend war und niemand ihn vertreten hat. **Bereitschaft → Einsatzbereitschaft** zeigt, wer nicht erreichbar war.
 :::
 
 :::details Die nächste Stufe wurde eine Minute nach ihrer Wartezeit alarmiert
@@ -161,7 +212,15 @@ Die Stufe davor hatte niemanden zu alarmieren: keine Empfänger, niemand mit Ber
 :::
 
 :::details Ein Vorfall nennt eine Richtlinie, die niemanden alarmiert hat
-Die Richtlinie ist archiviert: Eine archivierte Richtlinie bleibt an den Vorfällen und Warnungen, die sie verwenden, alarmiert niemanden, und ihr Ausführungsprotokoll sagt, dass sie nicht ausgeführt wurde. Holen Sie sie unter **Bereitschaftsdienst → Erweitert → Archivierte Richtlinien** aus dem Archiv.
+Die Richtlinie ist archiviert: Eine archivierte Richtlinie bleibt an den Vorfällen und Warnungen, die sie verwenden, alarmiert niemanden, und ihr Ausführungsprotokoll sagt, dass sie nicht ausgeführt wurde. Holen Sie sie unter **Bereitschaft → Erweitert → Archivierte Richtlinien** aus dem Archiv.
+:::
+
+:::details Jemand wurde zu einem Vorfall zweimal alarmiert
+Wer in zwei der Richtlinien Bereitschaft hat, die der Vorfall ausführt, wird nur einmal alarmiert, und zwar von der Richtlinie, die ihn zuerst erreicht, ebenso wie jemand, den sowohl eine Richtlinie als auch eine Alarmierung aus Slack, Microsoft Teams oder einem Arbeitsablauf erreichen. Die zweite alarmiert ihn ebenfalls, wenn es sich um eine erneute Alarmierung, eine von Hand gestartete Richtlinie, eine aus Slack oder Microsoft Teams geschickte Alarmierung oder eine Alarmierung an Beobachter handelt, die ihre Personen alle selbst alarmieren, oder wenn seine erste Alarmierung schon vorbei war, bevor die zweite ihn erreichte: Er hatte sie eskaliert, oder sie hatte aufgehört. Unter **Zeitachse anzeigen** der zweiten Alarmierung erscheint jemand, den sie nicht noch einmal alarmiert hat, als **Bereits alarmiert**.
+:::
+
+:::details Eine Richtlinie alarmierte weiter, nachdem der Vorfall bestätigt wurde
+Sie wurde von Hand gestartet, oder es ist eine erneute Alarmierung: Sie geht weiter, bis jemand antwortet, den sie alarmiert hat, oder der Vorfall behoben ist. Siehe [Wenn mehrere Richtlinien alarmieren](#wenn-mehrere-richtlinien-alarmieren).
 :::
 
 ## Nächste Schritte

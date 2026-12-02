@@ -38,10 +38,12 @@ En detalle, OneUptime lee estos ajustes en este orden, y decide el primero que e
 - **Los ajustes 1 a 5 son anulaciones de retención.** Forman parte de la [Edición Enterprise](/docs/self-hosted/enterprise), y del plan Scale en OneUptime Cloud. Sin ellas, cada entrada se conserva según el valor predeterminado del proyecto.
 - **Un cambio se aplica a la telemetría nueva.** Una entrada conserva la fecha que se le marcó: una retención más corta no la elimina antes, y una más larga no la conserva más tiempo. Las entradas nuevas siguen un cambio en unos cinco minutos.
 - **Las excepciones siguen a aquello en lo que se encontraron.** Una excepción se conserva tanto tiempo como el span o el registro del que salió. Las Session Replays tienen su propia retención: consulte [Otros datos con su propia retención](#otros-datos-con-su-propia-retención).
+- **Los eventos de seguridad se conservan igual.** Las reglas de detección, Ejecutar sobre eventos pasados y las cacerías solo leen hasta donde se conservan los eventos de seguridad, y lo dicen donde necesitarían más: consulta [Eventos de seguridad](/docs/telemetry/security-events).
+- **Retención máxima en todo el servidor.** En una instalación autoalojada, el administrador de la instancia puede configurar **Retención máxima de telemetría (días)** y **Retención predeterminada de telemetría (días)** en Admin Dashboard (con excepciones opcionales por proyecto). Los nuevos registros nunca superan el máximo efectivo, mientras que la configuración guardada permanece intacta.
 
 ## Antes de empezar
 
-- **Un rol que modifique el proyecto.** Project Owner o Project Admin cambian la retención del proyecto. La retención de un servicio o recurso requiere el rol que cambia sus demás ajustes.
+- **Un rol que modifique el proyecto.** Propietario del proyecto o Administrador del proyecto cambian la retención del proyecto. La retención de un servicio o recurso requiere el rol que cambia sus demás ajustes.
 - **Para las anulaciones, la Edición Enterprise o el plan Scale.** Una instalación autoalojada necesita una licencia Enterprise, y un proyecto de OneUptime Cloud el plan Scale o superior. La retención predeterminada del proyecto existe en todas las ediciones y planes.
 
 ## Cambiar la retención del proyecto
@@ -64,14 +66,14 @@ Las anulaciones conservan más tiempo lo que necesita y menos el resto: los regi
 
 ### Para todo el proyecto
 
-Debajo del valor predeterminado, plegada en **Más ajustes**, la tarjeta **Retención por tipo de telemetría** fija días para cada tipo de telemetría. Haga clic en **Edit Overrides**, rellene los campos que necesite y deje vacíos los demás:
+Debajo del valor predeterminado, plegada en **Más ajustes**, la tarjeta **Retención por tipo de telemetría** fija días para cada tipo de telemetría. Haga clic en **Editar anulaciones**, rellene los campos que necesite y deje vacíos los demás:
 
 | Tipo | Campos |
 | --- | --- |
-| Registros | **Logs default (days)**, y un campo para cada gravedad de registro |
-| Trazas | **Traces default (days)**, y un campo para cada estado de span: Error, Correcto y Sin establecer |
-| Métricas | **Metrics default (days)** |
-| Perfiles | **Profiles default (days)** |
+| Registros | **Predeterminado de logs (días)**, y un campo para cada gravedad de registro |
+| Trazas | **Predeterminado de trazas (días)**, y un campo para cada estado de span: Error, Correcto y Sin establecer |
+| Métricas | **Predeterminado de métricas (días)** |
+| Perfiles | **Predeterminado de perfiles (días)** |
 
 Un campo vacío recurre al siguiente ajuste del orden de arriba, así que una gravedad sin días propios conserva sus registros según el valor predeterminado de los registros.
 
@@ -79,7 +81,7 @@ Un campo vacío recurre al siguiente ajuste del orden de arriba, así que una gr
 
 Abra la página **Ajustes** del servicio o del recurso y luego **Más ajustes**. Su tarjeta **Retención de datos de telemetría** contiene **Conservar datos de telemetría durante (días)**, un solo número para todo lo que envía, y su tarjeta **Retención por tipo de telemetría** tiene los mismos campos que la del proyecto. Deje un campo vacío para usar los ajustes del proyecto.
 
-Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Podman, los clústeres de Docker Swarm, Proxmox y Ceph, las cabinas de almacenamiento, los vCenter, las bases de datos, las funciones serverless, los entornos en la nube, las aplicaciones RUM y las flotas IoT tienen todos estas tarjetas. Consulte el [Catálogo de servicios](/docs/telemetry/services#cambiar-un-servicio) para la página **Ajustes** de un servicio.
+Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Podman, los clústeres de Docker Swarm, Proxmox y Ceph, las cabinas de almacenamiento, los vCenter, las bases de datos, las funciones serverless, los entornos en la nube, las aplicaciones RUM y las flotas IoT tienen todos estas tarjetas. Consulte [Servicios](/docs/telemetry/services#cambiar-un-servicio) para la página **Ajustes** de un servicio.
 
 ### Cuando el plan o la licencia ya no incluye anulaciones
 
@@ -93,10 +95,12 @@ Los servicios, los hosts, los clústeres de Kubernetes, los hosts de Docker y Po
 | Session Replays | 7 días, salvo que lo cambie | La política de grabación de la aplicación RUM: consulte [Gestionar aplicaciones](/docs/rum/applications#retención-de-la-reproducción-de-sesiones). |
 | Registros de monitores, una fila por comprobación | 1 día, salvo que lo cambie | En una instalación autoalojada, **Retención de registros del monitor (días)** en el Admin Dashboard |
 | Métricas de monitores, y las métricas que registran los SLO | 30 días, salvo que lo cambie | En una instalación autoalojada, **Retención de métricas del monitor (días)** en el Admin Dashboard |
+| [Uso de telemetría](/docs/telemetry/usage), un recuento por recurso, señal y día | 120 días, salvo que lo cambie | En una instalación autoalojada, **Retención del uso de telemetría (días)** en el Admin Dashboard |
+| Incidentes y alertas resueltos, con sus cronologías, notas y archivos | Hasta que el proyecto elija una duración | **Incidentes → Ajustes → Retención de datos** y **Alertas → Ajustes → Retención de datos**: consulte [Retención de datos](/docs/incidents/settings#retención-de-datos). En una instalación autoalojada, **Conservar como máximo** en el Admin Dashboard somete todos los proyectos a un límite |
 
 ## Lo que cuesta la retención
 
-- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. **Ajustes del proyecto → Facturación y facturas → Historial de uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
+- **En OneUptime Cloud**, la telemetría se factura por GB ingerido, y el precio por GB incluye 15 días de retención. Una retención más larga cuesta proporcionalmente más: 30 días cuestan el doble por GB que 15. Una retención más corta cuesta proporcionalmente menos, pero una retención de menos de 7 días se factura como 7 días. **Ajustes del proyecto → Telemetría y APM → Uso** muestra, día a día, cuánto envió cada servicio y cuánto tiempo se conserva.
 - **Si usa autoalojamiento**, la telemetría vive en ClickHouse, y la retención multiplica su disco. Consulte [Dimensionamiento](/docs/installation/sizing#la-retención-y-cómo-afecta-al-almacenamiento).
 
 La telemetría que no necesita no cuesta nada si nunca se guarda: los [Filtros de descarte y reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules) la descartan al llegar.
@@ -120,6 +124,6 @@ Las entradas caducadas dejan de aparecer en las búsquedas, los gráficos y las 
 :::cards
 - [Claves de ingesta](/docs/telemetry/ingestion-keys): Envíe telemetría a su proyecto.
 - [Filtros de descarte y reglas de depuración](/docs/telemetry/drop-filters-and-scrub-rules): Conserve solo la telemetría que necesita.
-- [Catálogo de servicios](/docs/telemetry/services): Fije la retención propia de un servicio.
+- [Servicios](/docs/telemetry/services): Fije la retención propia de un servicio.
 - [Edición Enterprise](/docs/self-hosted/enterprise): Lo que aportan las anulaciones de retención.
 :::

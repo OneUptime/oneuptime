@@ -49,6 +49,20 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  AIActionSentence,
+  AIActionTableWords,
+  aiActionMoment,
+  aiActionSentence,
+  aiActionTerm,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_PROFILE_KINDS,
+  AI_READ_TELEMETRY_TABLE_LINES,
+  AI_READ_TELEMETRY_TABLE_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { windowValues, citationSentence, ToolCitation } from "./ReadTableWords";
 
 /*
  * CONTINUOUS PROFILING, FOR THE AI.
@@ -104,6 +118,42 @@ function windowText(window: ProfileWindow): string {
 }
 
 /*
+ * The hotspots table's title and line, in the reader's language and time
+ * (issue #7979): what the profile measures, by the word the profile tools
+ * name it with, and its window. A raw profile type of no kind ("the
+ * "alloc_space" profile") keeps its line as the tool wrote it.
+ */
+export function getHotspotsHeading(
+  kind: ProfileKind,
+  window: ProfileWindow,
+): { words: AIActionTableWords; description?: string | undefined } {
+  const title: AIActionSentence = aiActionSentence(
+    AI_READ_TELEMETRY_TABLE_TITLES.whereTheTimeGoes,
+  );
+  const kindNoun: string = ProfileEvidence.describeKind(kind);
+
+  if (!kind.category || !AI_READ_PROFILE_KINDS.includes(kindNoun)) {
+    return {
+      words: { title },
+      description: `${kindNoun} · ${windowText(window)}`,
+    };
+  }
+
+  return {
+    words: {
+      title,
+      description: aiActionSentence(
+        AI_READ_TELEMETRY_TABLE_LINES.profileKindWindow,
+        {
+          kind: aiActionTerm(kindNoun),
+          ...windowValues(window.startTime, window.endTime),
+        },
+      ),
+    },
+  };
+}
+
+/*
  * The Profiler page the evidence was read from: the service, the kind and
  * the window, so the citation opens the same view.
  */
@@ -131,14 +181,15 @@ function profilesTarget(data: {
 function noProfilesResult(data: {
   serviceId: ObjectID | undefined;
   window: ProfileWindow;
-  label: string;
+  // What the chip names, in the reader's language (issue #8311).
+  label: ToolCitation;
 }): ToolExecutionResult {
   return {
     dataForLlm: `No profiles were received ${
       data.serviceId ? "for this service " : ""
-    }between ${windowText(data.window)}. The service may not be profiled (see the Profiler's setup guide), or this window may be before profiling started or past the data retention.`,
+    }between ${windowText(data.window)}. The service may not be profiled (see the setup guide in Profiles), or this window may be before profiling started or past the data retention.`,
     rowCount: 0,
-    citationLabel: data.label,
+    ...data.label,
     citationTarget: profilesTarget({
       serviceId: data.serviceId,
       kind: null,
@@ -227,7 +278,11 @@ export const GetProfileHotspotsTool: ObservabilityTool = {
 
     const { serviceId, serviceFilter } = await getScopedFilter(args, ctx);
 
-    const label: string = `Profile hotspots, ${windowText(window)}`;
+    // In the reader's language and time (issue #8311).
+    const label: ToolCitation = citationSentence(
+      AI_TOOL_CITATIONS.profileHotspots,
+      windowValues(window.startTime, window.endTime),
+    );
 
     const kind: ProfileKind | null = await ProfileEvidence.resolveKind({
       projectId: ctx.projectId,
@@ -313,15 +368,15 @@ export const GetProfileHotspotsTool: ObservabilityTool = {
     return {
       dataForLlm: `${header}\n${serialized.text}`,
       rowCount: serialized.rowCount,
-      citationLabel: label,
+      ...label,
       citationTarget: profilesTarget({ serviceId, kind, window }),
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: "Where the time goes",
-              description: `${ProfileEvidence.describeKind(kind)} · ${windowText(window)}`,
+              // In the reader's language and time (issue #7979).
+              ...getHotspotsHeading(kind, window),
               columns: [
                 {
                   key: "function",
@@ -516,7 +571,15 @@ export const CompareProfilesTool: ObservabilityTool = {
 
     const { serviceId, serviceFilter } = await getScopedFilter(args, ctx);
 
-    const label: string = `Profile comparison, ${windowText(before)} vs ${windowText(after)}`;
+    const label: ToolCitation = citationSentence(
+      AI_TOOL_CITATIONS.profileComparison,
+      {
+        beforeStart: aiActionMoment(before.startTime),
+        beforeEnd: aiActionMoment(before.endTime),
+        afterStart: aiActionMoment(after.startTime),
+        afterEnd: aiActionMoment(after.endTime),
+      },
+    );
 
     const kind: ProfileKind | null = await ProfileEvidence.resolveKind({
       projectId: ctx.projectId,
@@ -592,7 +655,7 @@ export const CompareProfilesTool: ObservabilityTool = {
     return {
       dataForLlm,
       rowCount: slower.length + faster.length + ownGrowth.length,
-      citationLabel: label,
+      ...label,
       citationTarget: profilesTarget({ serviceId, kind, window: after }),
       redactionCount:
         slowerText.redactionCount +
@@ -603,8 +666,20 @@ export const CompareProfilesTool: ObservabilityTool = {
       widget:
         slower.length > 0
           ? WidgetBuilder.table({
-              title: "What got slower",
-              description: `${windowText(before)} → ${windowText(after)}`,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_TELEMETRY_TABLE_TITLES.whatGotSlower,
+                ),
+                description: aiActionSentence(
+                  AI_READ_TELEMETRY_TABLE_LINES.profileWindows,
+                  {
+                    beforeStart: aiActionMoment(before.startTime),
+                    beforeEnd: aiActionMoment(before.endTime),
+                    afterStart: aiActionMoment(after.startTime),
+                    afterEnd: aiActionMoment(after.endTime),
+                  },
+                ),
+              },
               columns: [
                 {
                   key: "function",
@@ -702,7 +777,13 @@ export const GetProfileFunctionTool: ObservabilityTool = {
 
     const { serviceId, serviceFilter } = await getScopedFilter(args, ctx);
 
-    const label: string = `Profile of ${functionName}, ${windowText(window)}`;
+    const label: ToolCitation = citationSentence(
+      AI_TOOL_CITATIONS.profileOfFunction,
+      {
+        function: functionName,
+        ...windowValues(window.startTime, window.endTime),
+      },
+    );
 
     const kind: ProfileKind | null = await ProfileEvidence.resolveKind({
       projectId: ctx.projectId,
@@ -733,7 +814,7 @@ export const GetProfileFunctionTool: ObservabilityTool = {
           serviceId ? " in this service" : ""
         }. Check its name against get_profile_hotspots, or try a wider window.`,
         rowCount: 0,
-        citationLabel: label,
+        ...label,
         citationTarget: profilesTarget({ serviceId, kind, window }),
         redactionCount: 0,
         isTruncated: false,
@@ -748,7 +829,7 @@ export const GetProfileFunctionTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: 1,
-      citationLabel: label,
+      ...label,
       citationTarget: profilesTarget({ serviceId, kind, window }),
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,

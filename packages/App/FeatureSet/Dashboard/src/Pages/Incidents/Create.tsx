@@ -1,4 +1,6 @@
 import PageMap from "../../Utils/PageMap";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ArchivedValuePicker from "Common/UI/Utils/ArchivedValuePicker";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
@@ -10,6 +12,7 @@ import React, {
   FunctionComponent,
   MutableRefObject,
   ReactElement,
+  RefObject,
   useEffect,
   useMemo,
   useRef,
@@ -19,6 +22,10 @@ import ModelForm, {
   FormType,
   ModelField,
 } from "Common/UI/Components/Forms/ModelForm";
+import {
+  BasicFormHandle,
+  FormProps,
+} from "Common/UI/Components/Forms/BasicForm";
 import Navigation from "Common/UI/Utils/Navigation";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Card from "Common/UI/Components/Card/Card";
@@ -27,6 +34,7 @@ import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
 import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
@@ -62,7 +70,6 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IncidentTemplateOwnerUser from "Common/Models/DatabaseModels/IncidentTemplateOwnerUser";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FetchLabels from "../../Components/Label/FetchLabels";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
@@ -93,11 +100,13 @@ import AlertElement from "../../Components/Alert/Alert";
 import {
   INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY,
   INCIDENT_ALERT_IDS_TO_LINK_KEY,
+  INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY,
   INCIDENT_CREATE_ALERT_IDS_QUERY_PARAM,
   MAX_ALERTS_PER_INCIDENT_LINK_ACTION,
 } from "Common/Types/Incident/IncidentAlertLink";
 import IncidentFromAlerts, {
   AlertForIncidentPrefill,
+  AlertOwnerIds,
   AlertsToAcknowledge,
   AlertStateForAcknowledgement,
   IncidentPrefillFromAlerts,
@@ -113,6 +122,33 @@ import { SubscriberAudienceRequest } from "../../Components/Incident/useSubscrib
 import BooleanValue from "Common/UI/Components/Detail/BooleanValue";
 import SubscriberNotificationPreviewButton from "../../Components/Incident/SubscriberNotificationPreviewButton";
 import { getIncidentCreatedPreviewRequest } from "../../Components/Incident/SubscriberNotificationPreviewRequests";
+import useDeclareIncidentDefaults, {
+  DeclareIncidentDefaults,
+} from "../../Components/Incident/useDeclareIncidentDefaults";
+import useIncidentStatesForOnCallPolicyRequirement, {
+  IncidentStatesForOnCallPolicyRequirement,
+} from "../../Components/Incident/useIncidentStatesForOnCallPolicyRequirement";
+import { getNotifyBoxDescription } from "../../Components/Incident/NewIncidentNotifyDefaultCopy";
+import {
+  getInitialStateDescription,
+  NO_POLICY_STARTS_ACKNOWLEDGED_NOTE,
+  NO_POLICY_STARTS_ACKNOWLEDGED_NOTE_TEST_ID,
+  STARTS_ACKNOWLEDGED_SUMMARY,
+  STARTS_WHERE_POLICIES_PAGE_SUMMARY,
+} from "../../Components/Incident/IncidentDeclaredByHandStartCopy";
+import IncidentDeclaredByHandStart, {
+  INCIDENT_DECLARED_BY_HAND_KEY,
+} from "Common/Types/Incident/IncidentDeclaredByHandStart";
+import IncidentOnCallPolicyRequirement from "Common/Types/Incident/IncidentOnCallPolicyRequirement";
+import { STATE_LISTS, StateListType } from "Common/Utils/StateOrder";
+import StartingStageUtil, { StartingStage } from "Common/Utils/StartingStage";
+import {
+  NO_ON_CALL_POLICY_READ_ACCESS_NOTE,
+  NO_ON_CALL_POLICY_READ_ACCESS_NOTE_TEST_ID,
+  OPTIONAL_FOR_NON_OPEN_STATE_NOTE,
+  OPTIONAL_FOR_NON_OPEN_STATE_NOTE_TEST_ID,
+} from "../../Components/Incident/IncidentOnCallPolicyRequirementCopy";
+import NotifySubscribersChangeToYes from "../../Components/Incident/NotifySubscribersChangeToYes";
 import IncidentStatusPageScopeCopy from "../../Components/Incident/IncidentStatusPageScopeCopy";
 import {
   StatusPagesNotListingMonitorsWarning,
@@ -136,8 +172,26 @@ import {
   getAcknowledgeAlertsTitle,
   getAlertsKeepEscalatingNote,
 } from "../../Components/Incident/AcknowledgeAlertsOnDeclare";
-import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
+import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
+import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
+import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
+import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import { PeopleListFromIds } from "Common/UI/Components/PeoplePicker/PeopleList";
+import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
+import {
+  AlertOwnersOnDeclare,
+  getAlertOwnersOnDeclare,
+  getAlertOwnersOnDeclareSentence,
+  isOwnersFieldTheAlertOwnersSource,
+  NO_ALERT_OWNERS_ON_DECLARE,
+  PRIVATE_INCIDENT_FROM_ALERTS,
+} from "../../Components/Incident/AlertOwnersOnDeclare";
 import Link from "Common/UI/Components/Link/Link";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import {
@@ -177,6 +231,11 @@ import useRecordToCreateFrom, {
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import { getOwnersOnCreateFieldOptions } from "../../Components/OwnersOnCreate/OwnersOnCreateField";
 import { OwnerRulePreviewEvent } from "Common/Types/Rules/OwnerRulePreview";
+import {
+  applyTelemetryIncidentPrefill,
+  readTelemetryIncidentPrefill,
+  TelemetryIncidentPrefill,
+} from "../../Components/Telemetry/TelemetryIncidentPrefill";
 
 /*
  * The fetched models, reduced to the plain shapes the prefill rules work on.
@@ -245,7 +304,10 @@ const toSeverityForMapping: ToSeverityForMappingFunction = (
 
 type IncidentFormPredicate = (values: FormValues<Incident>) => boolean;
 
-// 'Notify Status Page Subscribers', which starts ticked.
+/*
+ * 'Notify Status Page Subscribers', which starts as the project says
+ * (useDeclareIncidentDefaults): ticked unless the project turned that off.
+ */
 const isNotifyTicked: IncidentFormPredicate = (
   values: FormValues<Incident>,
 ): boolean => {
@@ -373,8 +435,9 @@ const getPrivateScopeWarning: GetPrivateScopeWarningFunction = (
  * Resources Affected (the maintainer: "Limit to these status pages and
  * notify subscribers should be in advanced"). Folded, the header lists them
  * by name and shows each one that holds something (a template's labels,
- * owners or status pages, a private alert's privacy, notifying switched off)
- * with its value, and it opens by itself when one fails validation. The
+ * owners or status pages, a private alert's privacy, the notify box moved
+ * away from where the project starts it) with its value, and it opens by
+ * itself when one fails validation. The
  * review step lists a folded option only when it is set - except whether
  * subscribers are notified, which it always lists, with who that reaches and
  * a preview of what they will be sent, and the owners, which it always
@@ -392,10 +455,11 @@ const advancedSection: FormFieldCollapsibleSection<Incident> =
  *
  * Together the two pickers offer what the incident's own Edit offers, split
  * the same way, so an incident declared from a Proxmox cluster's, a
- * vCenter's, a Ceph or Docker Swarm cluster's, a storage array's or an IoT
- * fleet's Incidents tab keeps it picked (Components/CreateFromRecord). Each
- * editor and its review step's read-only picker take the same list, so the
- * summary names every type the editor lets the user pick.
+ * vCenter's, an XCP-ng pool's, a Ceph or Docker Swarm cluster's, a storage
+ * array's or an IoT fleet's Incidents tab keeps it picked
+ * (Components/CreateFromRecord). Each editor and its review step's read-only
+ * picker take the same list, so the summary names every type the editor lets
+ * the user pick.
  */
 const MONITOR_RESOURCE_TYPES: Array<AffectedResourceType> = ["Monitor"];
 
@@ -408,6 +472,7 @@ const OTHER_AFFECTED_RESOURCE_TYPES: Array<AffectedResourceType> = [
   "ProxmoxCluster",
   "OpenStackCloud",
   "VMwareVCenter",
+  "XcpNgPool",
   "CephCluster",
   "StorageArray",
   "DockerSwarmCluster",
@@ -416,6 +481,20 @@ const OTHER_AFFECTED_RESOURCE_TYPES: Array<AffectedResourceType> = [
   "CloudResource",
   "Service",
 ];
+
+// People first, then teams, as the Owners field lists them.
+const ALERT_OWNER_KINDS: Array<PeoplePickerKind> = [
+  PeoplePickerKind.User,
+  PeoplePickerKind.Team,
+];
+
+/*
+ * The alerts' owners as the page read them: the ones of the alerts it
+ * links, worked out once it knows which alerts those are.
+ */
+interface AlertOwnersRead {
+  ownersOf: (linkedAlertIds: Array<string>) => AlertOwnerIds;
+}
 
 type GetAlreadyLinkedNoteFunction = (
   alerts: Array<Alert>,
@@ -542,6 +621,14 @@ const IncidentCreate: FunctionComponent<
   const [isPrivateFromAlerts, setIsPrivateFromAlerts] =
     useState<boolean>(false);
   /*
+   * The alerts' owners own the incident too (#10867): in the Owners field,
+   * where the declarer can change them, or added by OneUptime as it is
+   * declared when the declarer may not add owners (AlertOwnersOnDeclare).
+   * The banner names them either way.
+   */
+  const [alertOwnersOnDeclare, setAlertOwnersOnDeclare] =
+    useState<AlertOwnersOnDeclare>(NO_ALERT_OWNERS_ON_DECLARE);
+  /*
    * Declaring the incident does not, on its own, stop the alerts escalating:
    * only acknowledging an alert does. So the page offers to acknowledge the
    * alerts that are not acknowledged yet as the incident is declared, ticked
@@ -581,6 +668,162 @@ const IncidentCreate: FunctionComponent<
   const recordToCreateFrom: RecordToCreateFromState = useRecordToCreateFrom(
     CreatedRecordKind.Incident,
   );
+
+  /*
+   * What the project says about an incident someone declares, read once as
+   * the page opens (useDeclareIncidentDefaults): whether 'Notify Status Page
+   * Subscribers' starts ticked (Incidents > Settings > Subscriber
+   * Notifications; ticked when it cannot be read), and whether an incident
+   * declared by hand that pages no one starts acknowledged (Incidents >
+   * Settings > Incident State, #11137; off when it cannot be read). The
+   * server decides where the incident starts; the page says what it will
+   * decide - under Initial State, under On-Call Policy and on the review.
+   * The form waits for it, since it latches where its boxes start.
+   */
+  const declareDefaults: DeclareIncidentDefaults = useDeclareIncidentDefaults();
+
+  /*
+   * Whether the template the incident is declared from names a state - even
+   * an archived one, which Initial State is not prefilled with: the server
+   * starts the incident there, so the switch has no say.
+   */
+  const [doesTemplateNameState, setDoesTemplateNameState] =
+    useState<boolean>(false);
+  const [templateInitialStateId, setTemplateInitialStateId] = useState<
+    string | null
+  >(null);
+
+  /*
+   * The project's incident states, read only when the project requires an
+   * on-call policy on declare (#11488), so the form knows whether a picked
+   * (or template's) Initial State starts already acknowledged or resolved
+   * (which never pages on-call and leaves On-Call Policy optional).
+   */
+  const incidentStatesForRequirement: IncidentStatesForOnCallPolicyRequirement =
+    useIncidentStatesForOnCallPolicyRequirement(
+      declareDefaults.isOnCallPolicyRequired,
+    );
+  const incidentStates: Array<IncidentState> =
+    incidentStatesForRequirement.incidentStates;
+
+  const canReadOnCallPolicies: PermissionGateResult = PermissionGate.check(
+    new OnCallDutyPolicy(),
+    ModelAction.Read,
+  );
+
+  // When an on-call policy is required, every open incident declared by hand pages.
+  const isDeclaredByHandAcknowledgedActive: boolean =
+    declareDefaults.isDeclaredByHandAcknowledged &&
+    !declareDefaults.isOnCallPolicyRequired;
+
+  const getEffectiveStartingStage: (
+    values: FormValues<Incident>,
+  ) => StartingStage = (values: FormValues<Incident>): StartingStage => {
+    const rawPickedState: unknown = (values as Record<string, unknown>)[
+      "currentIncidentState"
+    ];
+    const pickedStateId: string =
+      typeof rawPickedState === "string"
+        ? rawPickedState.trim()
+        : rawPickedState instanceof ObjectID
+          ? rawPickedState.toString()
+          : rawPickedState &&
+              typeof rawPickedState === "object" &&
+              "_id" in rawPickedState
+            ? String((rawPickedState as { _id?: unknown })._id || "").trim()
+            : "";
+
+    const effectiveStateId: string =
+      pickedStateId || templateInitialStateId || "";
+
+    if (!effectiveStateId || incidentStates.length === 0) {
+      return StartingStage.Open;
+    }
+
+    return (
+      StartingStageUtil.getStage({
+        definition: STATE_LISTS[StateListType.IncidentState],
+        states: incidentStates,
+        stateId: effectiveStateId,
+      }) || StartingStage.Open
+    );
+  };
+
+  /*
+   * Whether On-Call Policy is required for the incident as the form stands
+   * (#11488): true when the project switch is on and the incident starts open;
+   * false when recording an already acknowledged or resolved incident.
+   */
+  const isOnCallPolicyRequiredForValues: IncidentFormPredicate = (
+    values: FormValues<Incident>,
+  ): boolean => {
+    return IncidentOnCallPolicyRequirement.isRequiredForDeclaration({
+      isSwitchOn: declareDefaults.isOnCallPolicyRequired,
+      startingStage: getEffectiveStartingStage(values),
+    });
+  };
+
+  /*
+   * Whether the incident, declared as the form stands, starts acknowledged:
+   * the switch is on, an on-call policy is not required, no state is picked
+   * (or named by the template), and no on-call policy is picked to page - the
+   * rule the server applies (IncidentDeclaredByHandStart).
+   */
+  const startsAcknowledged: IncidentFormPredicate = (
+    values: FormValues<Incident>,
+  ): boolean => {
+    return IncidentDeclaredByHandStart.startsAcknowledged({
+      isSwitchOn: declareDefaults.isDeclaredByHandAcknowledged,
+      isOnCallPolicyRequired: declareDefaults.isOnCallPolicyRequired,
+      hasStartingState:
+        Boolean((values as Record<string, unknown>)["currentIncidentState"]) ||
+        doesTemplateNameState,
+      onCallPolicyCount: IncidentDeclaredByHandStart.countOnCallPolicies(
+        (values as Record<string, unknown>)["onCallDutyPolicies"],
+      ),
+    });
+  };
+
+  /*
+   * The form, for "Change to Yes" on its summary step to tick the notify
+   * box, and that line of the summary, which takes the focus once the link
+   * pressed is gone - without a ring, as an event header's value takes it
+   * once its Assign is done (EventPeopleFacts): the line itself turning to
+   * "Yes · Preview" shows where the keyboard is, and Tab goes on from it.
+   */
+  const formRef: MutableRefObject<FormProps<FormValues<Incident>>> = useRef<
+    FormProps<FormValues<Incident>>
+  >(null) as MutableRefObject<FormProps<FormValues<Incident>>>;
+  const notifyReviewLineRef: RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+
+  /*
+   * Whether the summary offers "Change to Yes" beside the notify box's
+   * "No": only where the project starts the box unticked (where it starts
+   * ticked, whoever unticked it saw it), and not for a private incident,
+   * which no status page shows.
+   */
+  const canTickNotifyOnReview: IncidentFormPredicate = (
+    values: FormValues<Incident>,
+  ): boolean => {
+    return (
+      !declareDefaults.isNotifyTickedByDefault &&
+      !isNotifyTicked(values) &&
+      (values as Record<string, unknown>)["isPrivate"] !== true
+    );
+  };
+
+  const tickNotifyOnReview: () => void = (): void => {
+    (formRef.current as unknown as BasicFormHandle | null)?.setFieldValue(
+      "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+      true,
+    );
+
+    // The link pressed is gone: the line it was on keeps the focus.
+    window.setTimeout(() => {
+      notifyReviewLineRef.current?.focus();
+    }, 0);
+  };
 
   useEffect(() => {
     loadCustomFieldDefinitions();
@@ -670,18 +913,21 @@ const IncidentCreate: FunctionComponent<
         incidentSeverities,
         alertStates,
         existingLinks,
+        alertOwners,
       ]: [
         Array<Alert>,
         Array<SeverityForMapping>,
         Array<SeverityForMapping>,
         Array<AlertStateForAcknowledgement> | null,
         Map<string, Array<Incident>>,
+        AlertOwnersRead | null,
       ] = await Promise.all([
         fetchAlertsToLink(parsedAlertIds.alertIds),
         fetchAlertSeverities(),
         fetchIncidentSeverities(),
         fetchAlertStates(),
         fetchIncidentsLinkedToAlerts(parsedAlertIds.alertIds),
+        fetchAlertOwners(parsedAlertIds.alertIds),
       ]);
 
       const prefill: IncidentPrefillFromAlerts =
@@ -713,8 +959,41 @@ const IncidentCreate: FunctionComponent<
       setMissingAlertCount(parsedAlertIds.alertIds.length - alerts.length);
       setWereAlertIdsTruncated(parsedAlertIds.wasTruncated);
       setIsPrivateFromAlerts(prefill.isPrivate);
+
+      /*
+       * Only the owners of the alerts that are linked: an alert that could
+       * not be read is not declared from, and its owners do not carry over.
+       */
+      const ownersOnDeclare: AlertOwnersOnDeclare = getAlertOwnersOnDeclare({
+        owners: alertOwners
+          ? alertOwners.ownersOf(
+              alerts.map((alert: Alert): string => {
+                return alert._id?.toString() || "";
+              }),
+            )
+          : null,
+        mayAddOwnerUsers: PermissionGate.check(
+          new IncidentOwnerUser(),
+          ModelAction.Create,
+        ).isAllowed,
+        mayAddOwnerTeams: PermissionGate.check(
+          new IncidentOwnerTeam(),
+          ModelAction.Create,
+        ).isAllowed,
+      });
+
+      setAlertOwnersOnDeclare(ownersOnDeclare);
+
+      const prefilledValues: JSONObject =
+        IncidentFromAlerts.applyPrefillToInitialValues(initialValues, prefill);
+
       setInitialValuesForIncident(
-        IncidentFromAlerts.applyPrefillToInitialValues(initialValues, prefill),
+        isOwnersFieldTheAlertOwnersSource(ownersOnDeclare)
+          ? IncidentFromAlerts.applyOwnersToInitialValues(
+              prefilledValues,
+              ownersOnDeclare.owners,
+            )
+          : prefilledValues,
       );
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -766,6 +1045,122 @@ const IncidentCreate: FunctionComponent<
       .filter((alert: Alert | undefined): boolean => {
         return Boolean(alert);
       }) as Array<Alert>;
+  };
+
+  /*
+   * Who owns the alerts (#10867): their owner rows, as the declarer may read
+   * them, and which of those people are still members of the project - an
+   * owner who left does not carry over. Null when the owners could not be
+   * read (no permission to read them, say): OneUptime then adds them itself
+   * as the incident is declared, and the page does not name them. A failed
+   * read of who is a member leaves the people as read: the server skips one
+   * who left whatever it is sent.
+   */
+  const fetchAlertOwners: (
+    alertIds: Array<string>,
+  ) => Promise<AlertOwnersRead | null> = async (
+    alertIds: Array<string>,
+  ): Promise<AlertOwnersRead | null> => {
+    let ownerUsers: Array<AlertOwnerUser> = [];
+    let ownerTeams: Array<AlertOwnerTeam> = [];
+
+    try {
+      const [usersResult, teamsResult]: [
+        ListResult<AlertOwnerUser>,
+        ListResult<AlertOwnerTeam>,
+      ] = await Promise.all([
+        ModelAPI.getList<AlertOwnerUser>({
+          modelType: AlertOwnerUser,
+          query: { alertId: new Includes(alertIds) },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: { alertId: true, userId: true, createdAt: true },
+          sort: { createdAt: SortOrder.Ascending },
+        }),
+        ModelAPI.getList<AlertOwnerTeam>({
+          modelType: AlertOwnerTeam,
+          query: { alertId: new Includes(alertIds) },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: { alertId: true, teamId: true, createdAt: true },
+          sort: { createdAt: SortOrder.Ascending },
+        }),
+      ]);
+
+      ownerUsers = usersResult.data;
+      ownerTeams = teamsResult.data;
+    } catch {
+      return null;
+    }
+
+    // Each person once, however many of the alerts they own.
+    const userIds: Array<string> = Array.from(
+      new Set<string>(
+        ownerUsers
+          .map((owner: AlertOwnerUser): string => {
+            return owner.userId?.toString().toLowerCase() || "";
+          })
+          .filter((userId: string): boolean => {
+            return Boolean(userId);
+          }),
+      ),
+    );
+
+    let projectMemberUserIds: Array<string> | null = null;
+
+    if (userIds.length > 0) {
+      try {
+        const members: ListResult<TeamMember> =
+          await ModelAPI.getList<TeamMember>({
+            modelType: TeamMember,
+            query: {
+              projectId: ProjectUtil.getCurrentProjectId()!,
+              userId: new Includes(userIds),
+              hasAcceptedInvitation: true,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: { userId: true },
+            sort: {},
+          });
+
+        projectMemberUserIds = members.data.map(
+          (member: TeamMember): string => {
+            return member.userId?.toString() || "";
+          },
+        );
+      } catch {
+        projectMemberUserIds = null;
+      }
+    }
+
+    return {
+      ownersOf: (linkedAlertIds: Array<string>): AlertOwnerIds => {
+        const isLinked: (alertId: ObjectID | undefined) => boolean = (
+          alertId: ObjectID | undefined,
+        ): boolean => {
+          return linkedAlertIds.includes(alertId?.toString() || "");
+        };
+
+        return IncidentFromAlerts.getAlertOwnersToCarryOver({
+          ownerUserIds: ownerUsers
+            .filter((owner: AlertOwnerUser): boolean => {
+              return isLinked(owner.alertId);
+            })
+            .map((owner: AlertOwnerUser): string | undefined => {
+              return owner.userId?.toString();
+            }),
+          ownerTeamIds: ownerTeams
+            .filter((owner: AlertOwnerTeam): boolean => {
+              return isLinked(owner.alertId);
+            })
+            .map((owner: AlertOwnerTeam): string | undefined => {
+              return owner.teamId?.toString();
+            }),
+          projectMemberUserIds: projectMemberUserIds,
+        });
+      },
+    };
   };
 
   /*
@@ -950,6 +1345,11 @@ const IncidentCreate: FunctionComponent<
           customFieldSettings: true,
         },
       });
+
+    setDoesTemplateNameState(Boolean(incidentTemplate?.initialIncidentStateId));
+    setTemplateInitialStateId(
+      incidentTemplate?.initialIncidentStateId?.toString() || null,
+    );
 
     setTemplateCustomFields(
       incidentTemplate?.customFields &&
@@ -1177,17 +1577,24 @@ const IncidentCreate: FunctionComponent<
     }) as JSONObject;
   }, [customFieldDefinitions, templateCustomFields]);
 
+  const telemetryPrefill: TelemetryIncidentPrefill = useMemo(() => {
+    return readTelemetryIncidentPrefill((name: string): string | null => {
+      return Navigation.getQueryStringByName(name);
+    });
+  }, []);
+
   /*
    * One identity per load: the form latches its initial values once, and a
    * new object on every render would only make it look again.
    */
   const formInitialValues: JSONObject = useMemo(() => {
+    const withRecord: JSONObject = pickRecordToCreateFrom({
+      values: initialValuesForIncident,
+      record: recordToCreateFrom.record,
+      created: CreatedRecordKind.Incident,
+    });
     return {
-      ...pickRecordToCreateFrom({
-        values: initialValuesForIncident,
-        record: recordToCreateFrom.record,
-        created: CreatedRecordKind.Incident,
-      }),
+      ...applyTelemetryIncidentPrefill(withRecord, telemetryPrefill),
       ...getCustomFieldFormInitialValues({
         definitions: detailsStepDefinitions,
         customFields: startingCustomFields,
@@ -1196,6 +1603,7 @@ const IncidentCreate: FunctionComponent<
   }, [
     initialValuesForIncident,
     recordToCreateFrom.record,
+    telemetryPrefill,
     detailsStepDefinitions,
     startingCustomFields,
   ]);
@@ -1236,10 +1644,18 @@ const IncidentCreate: FunctionComponent<
         ]
       : [];
 
+  // The banner's sentence about the alerts' owners, if there is one.
+  const alertOwnersSentence: string | null = getAlertOwnersOnDeclareSentence(
+    alertOwnersOnDeclare,
+    alertsToLink.length,
+  );
+
   const isPageLoading: boolean =
     isLoading ||
     isLoadingCustomFieldDefinitions ||
-    recordToCreateFrom.isLoading;
+    recordToCreateFrom.isLoading ||
+    declareDefaults.isLoading ||
+    incidentStatesForRequirement.isLoading;
 
   return (
     <Fragment>
@@ -1251,7 +1667,7 @@ const IncidentCreate: FunctionComponent<
         className="mb-10"
       >
         <div>
-          {isPageLoading && <PageLoader isVisible={true} />}
+          {isPageLoading && <DetailListSkeleton fields={4} columns={1} />}
           {error && <ErrorMessage message={error} />}
           {!isPageLoading && !error && alertsToLink.length > 0 && (
             <AlertBanner
@@ -1348,14 +1764,38 @@ const IncidentCreate: FunctionComponent<
                       )}
                     </p>
                   )}
+                  {alertOwnersSentence && (
+                    <div
+                      className="mt-3"
+                      data-testid="incident-create-alert-owners"
+                      data-mode={alertOwnersOnDeclare.mode}
+                    >
+                      <p>{translator.translateText(alertOwnersSentence)}</p>
+                      {alertOwnersOnDeclare.areOwnersKnown &&
+                        IncidentFromAlerts.countAlertOwners(
+                          alertOwnersOnDeclare.owners,
+                        ) > 0 && (
+                          <div className="mt-2">
+                            <PeopleListFromIds
+                              kinds={ALERT_OWNER_KINDS}
+                              value={{
+                                [PeoplePickerKind.User]:
+                                  alertOwnersOnDeclare.owners.userIds,
+                                [PeoplePickerKind.Team]:
+                                  alertOwnersOnDeclare.owners.teamIds,
+                              }}
+                              dataTestId="incident-create-alert-owners-list"
+                            />
+                          </div>
+                        )}
+                    </div>
+                  )}
                   {isPrivateFromAlerts && (
                     <p
                       className="mt-2"
                       data-testid="incident-create-private-from-alerts"
                     >
-                      {translator.translateText(
-                        "At least one of these alerts is private, so Private Incident starts switched on. While it stays on, only the incident's owners, project owners and project admins can see it, and the owners of these alerts are added as its owners once it is declared.",
-                      )}
+                      {translator.translateText(PRIVATE_INCIDENT_FROM_ALERTS)}
                     </p>
                   )}
                   {wereAlertIdsTruncated && (
@@ -1383,10 +1823,12 @@ const IncidentCreate: FunctionComponent<
                         title={getAcknowledgeAlertsTitle(
                           alertsToAcknowledge,
                           alertsToLink.length,
+                          translator,
                         )}
                         description={getAcknowledgeAlertsDescription(
                           alertsToAcknowledge,
                           acknowledgeGate.disabledReason,
+                          translator,
                         )}
                         value={willAcknowledgeAlerts}
                         disabled={!acknowledgeGate.isAllowed}
@@ -1405,6 +1847,7 @@ const IncidentCreate: FunctionComponent<
                       {getAlertsKeepEscalatingNote(
                         alertsToAcknowledge,
                         alertsToLink.length,
+                        translator,
                       )}
                     </p>
                   )}
@@ -1430,6 +1873,7 @@ const IncidentCreate: FunctionComponent<
               initialValues={formInitialValues}
               name="Create New Incident"
               id="create-incident-form"
+              formRef={formRef}
               onBeforeCreate={async (
                 item: Incident,
                 miscDataProps: JSONObject,
@@ -1468,12 +1912,13 @@ const IncidentCreate: FunctionComponent<
                 });
 
                 /*
-                 * The owners - picked under More fields, a template's to
-                 * start with - travel as the misc data ModelForm builds from
-                 * the Owners field (ownerUsers / ownerTeams): the server
-                 * asks whether the declarer may add them before the incident
-                 * is saved, and adds them once it exists, marked as already
-                 * notified.
+                 * The owners - picked under More fields, a template's and
+                 * the alerts' to start with - travel as the misc data
+                 * ModelForm builds from the Owners field (ownerUsers /
+                 * ownerTeams): the server asks whether the declarer may add
+                 * them before the incident is saved, and adds them once it
+                 * exists, marked as already notified - they hear of it from
+                 * its "Incident Created" notification, once.
                  */
 
                 /*
@@ -1497,7 +1942,26 @@ const IncidentCreate: FunctionComponent<
                     miscDataProps[INCIDENT_ACKNOWLEDGE_ALERTS_TO_LINK_KEY] =
                       true;
                   }
+
+                  /*
+                   * The Owners field started with the alerts' owners, so
+                   * what it holds now is who owns the incident: the server
+                   * adds no alert owner of its own, and one the declarer
+                   * took out stays out (#10867).
+                   */
+                  if (isOwnersFieldTheAlertOwnersSource(alertOwnersOnDeclare)) {
+                    miscDataProps[INCIDENT_CARRY_OVER_ALERT_OWNERS_KEY] = false;
+                  }
                 }
+
+                /*
+                 * Declared by hand: where nothing names its state, the
+                 * server starts it as the project starts incidents declared
+                 * by hand - acknowledged, with the switch on and no on-call
+                 * policy to page (#11137). Sent whatever the switch says:
+                 * the server reads the switch as it is now.
+                 */
+                miscDataProps[INCIDENT_DECLARED_BY_HAND_KEY] = true;
 
                 return item;
               }}
@@ -1524,6 +1988,7 @@ const IncidentCreate: FunctionComponent<
                   title: "Incident Severity",
                   stepId: "incident-details",
                   description: "How serious is it?",
+                  glossaryTerm: GlossaryTerm.Severity,
                   fieldType: FormFieldSchemaType.Dropdown,
                   dropdownModal: {
                     type: IncidentSeverity,
@@ -1586,7 +2051,13 @@ const IncidentCreate: FunctionComponent<
                 /*
                  * Left empty, the incident starts where every new incident
                  * does - the project's starting state, or the template's -
-                 * which is what the server picks when it is not sent.
+                 * which is what the server picks when it is not sent. In a
+                 * project that starts incidents declared by hand
+                 * acknowledged, it starts acknowledged instead, unless an
+                 * on-call policy is picked to page: its help says so, and
+                 * the review always lists where it starts. Never prefilled
+                 * with the acknowledged state - a state picked wins, and the
+                 * policies picked on the last step would page nobody.
                  */
                 {
                   field: {
@@ -1594,8 +2065,11 @@ const IncidentCreate: FunctionComponent<
                   },
                   title: "Initial State",
                   stepId: "incident-details",
-                  description:
-                    "Leave empty for the usual starting state. Pick a later state to record an incident that is already acknowledged or resolved. No one is paged for it.",
+                  description: getInitialStateDescription(
+                    declareDefaults.isDeclaredByHandAcknowledged,
+                    declareDefaults.isOnCallPolicyRequired,
+                  ),
+                  glossaryTerm: GlossaryTerm.State,
                   fieldType: FormFieldSchemaType.Dropdown,
                   dropdownModal: {
                     type: IncidentState,
@@ -1608,8 +2082,39 @@ const IncidentCreate: FunctionComponent<
                   required: false,
                   placeholder: "Select Initial State",
                   collapsibleSection: advancedSection,
+                  /*
+                   * Folded, but always on the review while the project
+                   * starts incidents declared by hand acknowledged: whether
+                   * the incident pages anyone is the one thing to read
+                   * before declaring.
+                   */
+                  alwaysInSummary: isDeclaredByHandAcknowledgedActive,
                   getSummaryElement: (item: FormValues<Incident>) => {
                     if (!item.currentIncidentState) {
+                      if (startsAcknowledged(item)) {
+                        return (
+                          <p data-testid="incident-create-starts-acknowledged">
+                            {translator.translateText(
+                              STARTS_ACKNOWLEDGED_SUMMARY,
+                            )}
+                          </p>
+                        );
+                      }
+
+                      // Started where incidents usually start, to page.
+                      if (
+                        isDeclaredByHandAcknowledgedActive &&
+                        !doesTemplateNameState
+                      ) {
+                        return (
+                          <p>
+                            {translator.translateText(
+                              STARTS_WHERE_POLICIES_PAGE_SUMMARY,
+                            )}
+                          </p>
+                        );
+                      }
+
                       return (
                         <p>
                           {translator.translateText(
@@ -1673,7 +2178,7 @@ const IncidentCreate: FunctionComponent<
                   title: "Private Incident",
                   stepId: "incident-details",
                   description:
-                    "Only the incident's owners, project admins and project owners can see it. It never shows on status pages and takes no public notes.",
+                    "Only the incident's owners, Project Admins and Project Owners can see it. It never shows on status pages and takes no public notes.",
                   fieldType: FormFieldSchemaType.Checkbox,
                   defaultValue: false,
                   required: false,
@@ -1847,6 +2352,36 @@ const IncidentCreate: FunctionComponent<
                   },
                 },
                 /*
+                 * Whether the incident pauses its monitors' checks (#11141):
+                 * under the monitors and the status it puts them in, and only
+                 * once a monitor is picked, so declaring never pauses a
+                 * monitor without the person seeing it. Ticked, as every
+                 * incident declared by hand always paused them; unticked,
+                 * they keep being checked. A monitor set to keep monitoring
+                 * during incidents is never paused.
+                 */
+                {
+                  field: {
+                    pauseMonitoring: true,
+                  },
+                  title: "Pause Monitoring",
+                  stepId: "resources-affected",
+                  description:
+                    "Stops checking these monitors until the incident is resolved. Monitors set to keep monitoring during incidents keep being checked.",
+                  fieldType: FormFieldSchemaType.Checkbox,
+                  defaultValue: true,
+                  required: false,
+                  showIf: hasMonitors,
+                  getSummaryElement: (item: FormValues<Incident>) => {
+                    return (
+                      <BooleanValue
+                        value={item.pauseMonitoring !== false}
+                        dataTestId="incident-create-pause-monitoring-value"
+                      />
+                    );
+                  },
+                },
+                /*
                  * Everything else the incident affects. Anchored on `hosts`;
                  * its payload is split back into each relation by the
                  * onChange below, and the hidden registrations further down
@@ -1886,6 +2421,7 @@ const IncidentCreate: FunctionComponent<
                         vmwareVCenters={
                           values.vmwareVCenters as Array<VMwareVCenter>
                         }
+                        xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
                         cephClusters={values.cephClusters as Array<CephCluster>}
                         storageArrays={
                           values.storageArrays as Array<StorageArray>
@@ -1933,6 +2469,7 @@ const IncidentCreate: FunctionComponent<
                           proxmoxClusters: payload.proxmoxClusters,
                           openStackClouds: payload.openStackClouds,
                           vmwareVCenters: payload.vmwareVCenters,
+                          xcpNgPools: payload.xcpNgPools,
                           cephClusters: payload.cephClusters,
                           storageArrays: payload.storageArrays,
                           dockerSwarmClusters: payload.dockerSwarmClusters,
@@ -1981,6 +2518,7 @@ const IncidentCreate: FunctionComponent<
                       item.proxmoxClusters,
                       item.openStackClouds,
                       item.vmwareVCenters,
+                      item.xcpNgPools,
                       item.cephClusters,
                       item.storageArrays,
                       item.dockerSwarmClusters,
@@ -2021,6 +2559,7 @@ const IncidentCreate: FunctionComponent<
                         vmwareVCenters={
                           item.vmwareVCenters as Array<VMwareVCenter>
                         }
+                        xcpNgPools={item.xcpNgPools as Array<XcpNgPool>}
                         cephClusters={item.cephClusters as Array<CephCluster>}
                         storageArrays={
                           item.storageArrays as Array<StorageArray>
@@ -2120,12 +2659,19 @@ const IncidentCreate: FunctionComponent<
                       true,
                   },
 
+                  /*
+                   * Starts as the project says (Incidents > Settings >
+                   * Subscriber Notifications, #7606): ticked unless the
+                   * project turned that off. Where it starts unticked, its
+                   * question says so, here and on the summary.
+                   */
                   title: "Notify Status Page Subscribers",
                   stepId: "resources-affected",
-                  description:
-                    "Should status page subscribers be notified when this incident is created?",
+                  description: getNotifyBoxDescription(
+                    declareDefaults.isNotifyTickedByDefault,
+                  ),
                   fieldType: FormFieldSchemaType.Checkbox,
-                  defaultValue: true,
+                  defaultValue: declareDefaults.isNotifyTickedByDefault,
                   required: false,
                   collapsibleSection: advancedSection,
                   /*
@@ -2148,13 +2694,21 @@ const IncidentCreate: FunctionComponent<
                    * reaches under them. There is nothing to preview when
                    * nothing will be sent: notifying is off, the incident
                    * will be private, or it is on no monitor.
+                   *
+                   * Where the project starts the box unticked, its "No" has
+                   * "Change to Yes" beside it ("No · Change to Yes"):
+                   * telling subscribers is one click on the last step,
+                   * rather than going back two steps and opening More fields
+                   * on Resources Affected (canTickNotifyOnReview).
                    */
                   getSummaryElement: (item: FormValues<Incident>) => {
                     return (
                       <>
                         <div
-                          className="flex flex-wrap items-center gap-x-3 gap-y-1"
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1 focus:outline-none"
                           data-testid="incident-create-notify-subscribers-line"
+                          ref={notifyReviewLineRef}
+                          tabIndex={-1}
                         >
                           <BooleanValue
                             value={isNotifyTicked(item)}
@@ -2178,6 +2732,13 @@ const IncidentCreate: FunctionComponent<
                           ) : (
                             <></>
                           )}
+                          {canTickNotifyOnReview(item) ? (
+                            <NotifySubscribersChangeToYes
+                              onClick={tickNotifyOnReview}
+                            />
+                          ) : (
+                            <></>
+                          )}
                         </div>
                         {getAudienceSummary(item)}
                       </>
@@ -2187,8 +2748,8 @@ const IncidentCreate: FunctionComponent<
                 /*
                  * Hidden registrations so ModelForm.getSelectFields includes
                  * kubernetesClusters/dockerHosts/podmanHosts/
-                 * proxmoxClusters/vmwareVCenters/cephClusters/storageArrays/
-                 * dockerSwarmClusters/iotFleets/databaseServers/
+                 * proxmoxClusters/vmwareVCenters/xcpNgPools/cephClusters/
+                 * storageArrays/dockerSwarmClusters/iotFleets/databaseServers/
                  * cloudResources/services on load and submit. (hosts is the
                  * Other Affected Resources picker's anchor, so it needs no
                  * registration of its own.)
@@ -2255,6 +2816,16 @@ const IncidentCreate: FunctionComponent<
                 },
                 {
                   field: { vmwareVCenters: true },
+                  stepId: "resources-affected",
+                  title: "",
+                  fieldType: FormFieldSchemaType.Text,
+                  required: false,
+                  showIf: () => {
+                    return false;
+                  },
+                },
+                {
+                  field: { xcpNgPools: true },
                   stepId: "resources-affected",
                   title: "",
                   fieldType: FormFieldSchemaType.Text,
@@ -2342,14 +2913,81 @@ const IncidentCreate: FunctionComponent<
                   stepId: "on-call",
                   description:
                     "The on-call policies to page as soon as the incident is declared.",
+                  glossaryTerm: GlossaryTerm.OnCallPolicy,
                   fieldType: FormFieldSchemaType.MultiSelectDropdown,
                   dropdownModal: {
                     type: OnCallDutyPolicy,
                     labelField: "name",
                     valueField: "_id",
                   },
-                  required: false,
+                  required: isOnCallPolicyRequiredForValues,
                   placeholder: "Select on-call policies",
+                  /*
+                   * Where it is decided: says why it is optional when the
+                   * project requires one but the incident starts acknowledged
+                   * or resolved, warns when required and the declarer cannot
+                   * read policies, or notes that leaving it empty starts
+                   * acknowledged when that switch is active.
+                   */
+                  getFooterElement: (values: FormValues<Incident>) => {
+                    if (
+                      declareDefaults.isOnCallPolicyRequired &&
+                      !isOnCallPolicyRequiredForValues(values)
+                    ) {
+                      return (
+                        <p
+                          role="note"
+                          className="mt-2 text-sm text-gray-500"
+                          data-testid={OPTIONAL_FOR_NON_OPEN_STATE_NOTE_TEST_ID}
+                        >
+                          {translator.translateText(
+                            OPTIONAL_FOR_NON_OPEN_STATE_NOTE,
+                          )}
+                        </p>
+                      );
+                    }
+
+                    if (
+                      isOnCallPolicyRequiredForValues(values) &&
+                      !canReadOnCallPolicies.isAllowed &&
+                      Boolean(canReadOnCallPolicies.disabledReason) &&
+                      IncidentOnCallPolicyRequirement.countOnCallPolicies(
+                        (values as Record<string, unknown>)[
+                          "onCallDutyPolicies"
+                        ],
+                      ) === 0
+                    ) {
+                      return (
+                        <p
+                          role="note"
+                          className="mt-2 text-sm text-amber-700"
+                          data-testid={
+                            NO_ON_CALL_POLICY_READ_ACCESS_NOTE_TEST_ID
+                          }
+                        >
+                          {translator.translateText(
+                            NO_ON_CALL_POLICY_READ_ACCESS_NOTE,
+                          )}
+                        </p>
+                      );
+                    }
+
+                    if (!startsAcknowledged(values)) {
+                      return undefined;
+                    }
+
+                    return (
+                      <p
+                        role="note"
+                        className="mt-2 text-sm text-gray-500"
+                        data-testid={NO_POLICY_STARTS_ACKNOWLEDGED_NOTE_TEST_ID}
+                      >
+                        {translator.translateText(
+                          NO_POLICY_STARTS_ACKNOWLEDGED_NOTE,
+                        )}
+                      </p>
+                    );
+                  },
                   getSummaryElement: (item: FormValues<Incident>) => {
                     if (
                       !item.onCallDutyPolicies ||

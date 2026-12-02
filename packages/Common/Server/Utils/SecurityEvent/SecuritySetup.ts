@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "../../../Types/Database/RequiredUniqueNames";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
 import DetectionRule from "../../../Models/DatabaseModels/DetectionRule";
 import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
@@ -57,6 +58,11 @@ import {
   isPlaybookFromTemplate,
   isRuleFromLibraryEntry,
 } from "../../../Utils/SecurityEvent/SecurityTemplateRecords";
+import {
+  SecurityRuleAddedByOneUptime,
+  getRecommendedRulesNotAdded,
+  getRulesAddedByOneUptime,
+} from "../../../Utils/SecurityEvent/RecommendedDetectionRules";
 import { resolveTelemetryRetentionInDays } from "../../../Types/Telemetry/TelemetryRetentionConfig";
 import {
   SETUP_TEST_ATTRIBUTE,
@@ -86,6 +92,22 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 import { securityCaseGroupingKey } from "../SecurityCase/SecurityCaseIngest";
 import DetectionRuleEvaluator from "./DetectionRuleEvaluator";
 import { buildSecurityEventDbRow } from "./SecurityEventRow";
+import ScrubbedClientAddresses from "./ScrubbedClientAddresses";
+import {
+  AddressScrubRule,
+  ScrubbedAddressSignal,
+  SecurityAddressScrubRule,
+  findScrubRuleHidingAddresses,
+} from "../../../Utils/SecurityEvent/ScrubbedAddress";
+import ProductType from "../../../Types/MeteredPlan/ProductType";
+import {
+  RefusedTelemetry,
+  getRefusedTelemetryBetween,
+  sortRefusedTelemetryForReading,
+} from "../../../Utils/SecurityEvent/RefusedTelemetry";
+import RefusedTelemetryReader, {
+  RefusedTelemetrySource,
+} from "./RefusedTelemetryReader";
 
 /*
  * Security in a few clicks: what the Overview's "Get started" reads and
@@ -93,7 +115,8 @@ import { buildSecurityEventDbRow } from "./SecurityEventRow";
  *
  *   - getStatus: the project's security pipeline at a glance - where events
  *     come from, how many arrived, which rules and playbooks are on, what
- *     is open - read with the caller's own permissions.
+ *     is open, and what of the telemetry it reads an ingestion budget or
+ *     rate refused (#10431) - read with the caller's own permissions.
  *   - turnOnRecommended: the one click. "Your logs" becomes a source, and
  *     so does the rest of your OneUptime data (traces, network flows, the
  *     audit log, session replays), the
@@ -113,6 +136,13 @@ import { buildSecurityEventDbRow } from "./SecurityEventRow";
 
 const SETUP_TEST_DETECTIONS_SERVICE_NAME: string = "OneUptime Detections";
 
+/*
+ * How far back the setup says what a budget or a rate refused: the
+ * Overview's longest window (its cases' 30 days), so each of its figures can
+ * tell a quiet stretch from one it could not see.
+ */
+export const SETUP_REFUSED_TELEMETRY_IN_DAYS: number = 30;
+
 export interface SecuritySetupStatus {
   // Where security events come from.
   connections: number;
@@ -125,6 +155,19 @@ export interface SecuritySetupStatus {
   enabledRules: number;
   recommendedRules: number;
   recommendedRulesOn: number;
+  /*
+   * The recommended rules the project has no rule of yet (#11037), by their
+   * library ids, in the library's order: what the Overview names, each with
+   * what it catches and Turn On. Empty when the project's rules could not
+   * be read: nothing is said missing that may be there.
+   */
+  recommendedRulesNotAdded: Array<string>;
+  /*
+   * The recommended rules OneUptime added itself, on upgrade, in the last
+   * RULES_ADDED_BY_ONEUPTIME_SHOWN_FOR_IN_DAYS, and still on (#11037): the
+   * Overview says so.
+   */
+  rulesAddedByOneUptime: Array<SecurityRuleAddedByOneUptime>;
   threatIntelFeeds: number;
   // What needs someone.
   openCases: number;
@@ -132,6 +175,24 @@ export interface SecuritySetupStatus {
   enabledPlaybooks: number;
   // Where they are sent.
   destinations: number;
+  /*
+   * The scrub rules that keep Security Events from naming the address an
+   * attack came from (#10397): of the logs and the traces it reads, the
+   * first enabled IP Address rule of each that redacts or masks where it
+   * reads an address - none for a kind it does not read, or whose rules
+   * the person may not read.
+   */
+  addressScrubRules: Array<SecurityAddressScrubRule>;
+  /*
+   * What an ingestion budget or rate refused of the telemetry Security
+   * Events reads (#10431): of the logs while "Your logs" is on and of the
+   * traces while the Traces source is, each stretch that goes on now or
+   * ended in the last SETUP_REFUSED_TELEMETRY_IN_DAYS - with the budget
+   * counters as they are now folded in - what goes on first, then the
+   * latest. Empty for a source that is off, or that the person may not
+   * read.
+   */
+  refusedTelemetry: Array<RefusedTelemetry>;
 }
 
 export interface TurnOnRecommendedOptions {
@@ -258,11 +319,14 @@ export default class SecuritySetup {
       telemetrySourcesEnabled,
       eventsLast24Hours,
       lastEventAt,
-      rules,
+      rulesRead,
       threatIntelFeeds,
       openCases,
       enabledPlaybooks,
       destinations,
+      tracesSource,
+      logAddressScrubRules,
+      traceAddressScrubRules,
     ] = await Promise.all([
       this.count(async (): Promise<number> => {
         return (
@@ -275,7 +339,7 @@ export default class SecuritySetup {
       this.read(async (): Promise<SecurityLogSource | null> => {
         return SecurityLogSourceService.findOneBy({
           query: { projectId },
-          select: { _id: true, isEnabled: true },
+          select: { _id: true, isEnabled: true, lastScanResult: true },
           props,
         });
       }, null),
@@ -308,7 +372,8 @@ export default class SecuritySetup {
 
         return time ? new Date(time).toISOString() : null;
       }, null),
-      this.read(async (): Promise<Array<DetectionRule>> => {
+      // null when they cannot be read: nothing is then said to be missing.
+      this.read(async (): Promise<Array<DetectionRule> | null> => {
         return DetectionRuleService.findBy({
           query: { projectId },
           select: {
@@ -316,12 +381,13 @@ export default class SecuritySetup {
             name: true,
             sigmaRuleYaml: true,
             isEnabled: true,
+            addedByOneUptimeAt: true,
           },
           skip: 0,
           limit: LIMIT_PER_PROJECT,
           props,
         });
-      }, []),
+      }, null),
       this.count(async (): Promise<number> => {
         return (
           await ThreatIntelFeedService.countBy({
@@ -359,8 +425,75 @@ export default class SecuritySetup {
           })
         ).toNumber();
       }),
+      // Whether Security Events reads the project's traces.
+      this.read(async (): Promise<SecurityTelemetrySource | null> => {
+        return SecurityTelemetrySourceService.findOneBy({
+          query: {
+            projectId,
+            kind: SecurityTelemetrySourceKind.Traces,
+            isEnabled: true,
+          },
+          select: { _id: true, lastScanResult: true },
+          props,
+        });
+      }, null),
+      this.read(async (): Promise<Array<AddressScrubRule>> => {
+        return ScrubbedClientAddresses.getAddressScrubRules({
+          projectId,
+          signal: "log",
+          props,
+        });
+      }, []),
+      this.read(async (): Promise<Array<AddressScrubRule>> => {
+        return ScrubbedClientAddresses.getAddressScrubRules({
+          projectId,
+          signal: "trace",
+          props,
+        });
+      }, []),
     ]);
 
+    const addressScrubRules: Array<SecurityAddressScrubRule> = [];
+    const readSignals: Array<{
+      signal: ScrubbedAddressSignal;
+      isRead: boolean;
+      rules: Array<AddressScrubRule>;
+    }> = [
+      {
+        signal: "log",
+        isRead: logSource?.isEnabled === true,
+        rules: logAddressScrubRules,
+      },
+      {
+        signal: "trace",
+        isRead: Boolean(tracesSource),
+        rules: traceAddressScrubRules,
+      },
+    ];
+
+    for (const item of readSignals) {
+      const rule: AddressScrubRule | null = item.isRead
+        ? findScrubRuleHidingAddresses(item.rules, item.signal)
+        : null;
+
+      if (rule) {
+        addressScrubRules.push({
+          signal: item.signal,
+          ruleId: rule.id,
+          ruleName: rule.name,
+          scrubAction: rule.scrubAction,
+        });
+      }
+    }
+
+    const refusedTelemetry: Array<RefusedTelemetry> =
+      await this.readRefusedTelemetry({
+        projectId,
+        logSource: logSource?.isEnabled === true ? logSource : null,
+        tracesSource,
+      });
+
+    const rules: Array<DetectionRule> = rulesRead || [];
     const recommended: Array<DetectionRuleLibraryEntry> =
       getRecommendedDetectionRules();
 
@@ -383,11 +516,81 @@ export default class SecuritySetup {
       }).length,
       recommendedRules: recommended.length,
       recommendedRulesOn,
+      recommendedRulesNotAdded: rulesRead
+        ? getRecommendedRulesNotAdded(rulesRead).map(
+            (entry: DetectionRuleLibraryEntry): string => {
+              return entry.id;
+            },
+          )
+        : [],
+      rulesAddedByOneUptime: rulesRead
+        ? getRulesAddedByOneUptime({
+            rules: rulesRead,
+            now: OneUptimeDate.getCurrentDate(),
+          })
+        : [],
       threatIntelFeeds,
       openCases,
       enabledPlaybooks,
       destinations,
+      addressScrubRules,
+      refusedTelemetry,
     };
+  }
+
+  /*
+   * What a budget or a rate refused of the sources that are on: what they
+   * kept, with the counters as they are now folded in, the stretches that
+   * go on or ended in the last SETUP_REFUSED_TELEMETRY_IN_DAYS, what goes
+   * on first. The counters are read as OneUptime - a person who may read
+   * the source is told what it could not see, and nothing else of the
+   * budgets: no budget, no usage.
+   */
+  private static async readRefusedTelemetry(data: {
+    projectId: ObjectID;
+    logSource: SecurityLogSource | null;
+    tracesSource: SecurityTelemetrySource | null;
+  }): Promise<Array<RefusedTelemetry>> {
+    const sources: Array<RefusedTelemetrySource> = [];
+
+    if (data.logSource) {
+      sources.push({
+        signal: ProductType.Logs,
+        lastScanResult: data.logSource.lastScanResult || null,
+      });
+    }
+
+    if (data.tracesSource) {
+      sources.push({
+        signal: ProductType.Traces,
+        lastScanResult: data.tracesSource.lastScanResult || null,
+      });
+    }
+
+    if (sources.length === 0) {
+      return [];
+    }
+
+    return this.read(async (): Promise<Array<RefusedTelemetry>> => {
+      const now: Date = OneUptimeDate.getCurrentDate();
+
+      return sortRefusedTelemetryForReading(
+        getRefusedTelemetryBetween({
+          refusals: await RefusedTelemetryReader.readLive({
+            projectId: data.projectId,
+            sources,
+            now,
+          }),
+          // A length of time, the same in every zone (#8473).
+          from: OneUptimeDate.addRemoveDurationInDays(
+            now,
+            -SETUP_REFUSED_TELEMETRY_IN_DAYS,
+          ),
+          to: now,
+          now,
+        }),
+      );
+    }, []);
   }
 
   // A count the caller may not be allowed to make reads as 0.
@@ -781,6 +984,8 @@ export default class SecuritySetup {
             priorities: values.priorities,
             statuses: values.statuses,
           }),
+          // The template's name: numbered, not refused, if it is taken.
+          miscDataProps: getNumbersTakenNameData(),
           props,
         });
         result.playbookAdded = true;

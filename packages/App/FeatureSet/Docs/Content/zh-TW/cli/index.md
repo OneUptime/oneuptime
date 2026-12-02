@@ -97,15 +97,20 @@ oneuptime resources
 
 | 命令 | 作用 | 瞭解更多 |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | 將 API 金鑰和位址儲存為情境 | [驗證](/docs/cli/authentication#登入) |
+| `oneuptime login [api-key] [instance-url]` | 驗證並將 API 金鑰和位址儲存為情境 | [驗證](/docs/cli/authentication#登入) |
 | `oneuptime context list`, `use`, `current`, `delete` | 列出、切換、顯示和刪除已儲存的情境 | [驗證](/docs/cli/authentication#情境) |
 | `oneuptime whoami` | 顯示下一個命令將使用的 URL 和 API 金鑰，加上 `--check` 時還會顯示 OneUptime 是否接受該金鑰 | [驗證](/docs/cli/authentication#檢查-cli-將使用什麼) |
+| `oneuptime doctor` | 檢查憑證、伺服器可達性、CLI 版本相符性以及管理員健康狀態 | [命令參考](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | 依服務、嚴重等級或時間篩選查詢或即時追蹤應用程式日誌 | [命令參考](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | 輸出適用於 `bash`、`zsh` 或 `fish` 的 Shell 補全指令碼 | [命令參考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 為圖表和 OneUptime AI 記錄一次部署或其他變更 | [部署與變更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 讓專案的資料檢查與你儲存庫中的一個檔案一致 | [命令參考](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 在建置之後把 dbt 專案的產物傳送到資料可觀測性 | [命令參考](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | 在建置之後傳送 iOS 應用程式的 dSYM，讓它的當機和卡頓按函式顯示 | [行動端設定](/docs/rum/mobile-setup#上傳-dsym) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | 處理一種記錄 | [資源操作](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | 列出資源的欄位以及設定它們的旗標 | [資源操作](/docs/cli/resource-operations#檢視資源的欄位) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | 對事件、警示和排定維護執行儀表板按鈕所做的動作 | [資源操作](/docs/cli/resource-operations#確認解決和新增備註) |
+| `oneuptime <resource> breakdown`, `export` | 拆分某個期間的雲端支出，或將其匯出為 FOCUS 1.2 檔案，用於 `cloud-cost` | [報告與匯出](/docs/telemetry/cloud-costs#報告與匯出) |
 | `oneuptime resources` | 列出各種記錄及其命令 | [命令參考](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | 印出 CLI 的版本 | [命令參考](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | 顯示命令的說明 | [取得說明](#取得說明) |

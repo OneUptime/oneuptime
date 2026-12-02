@@ -12,13 +12,8 @@ import {
   DocumentationGenerator,
   ProviderSchemaDump,
 } from "./Core/DocumentationGenerator";
-import { exec } from "child_process";
-import { promisify } from "util";
-
-const execAsync: (
-  command: string,
-  options?: { cwd?: string },
-) => Promise<{ stdout: string; stderr: string }> = promisify(exec);
+import { runGoCommand } from "./Core/GoCommand";
+import { checkShardSizes } from "./Core/ProviderShards";
 
 /*
  * Extract the most useful diagnostic text from a failed `exec` call. Compiler
@@ -163,6 +158,13 @@ async function main(): Promise<void> {
     await dataSourceGen.generateDataSources();
 
     /*
+     * The generated resources and data sources are split into packages of
+     * their own, so no compile holds them all (Core/ProviderShards.ts):
+     * stop here if one has grown too large for that.
+     */
+    checkShardSizes(providerDir);
+
+    /*
      * Step 10: Write VERSION file (no timestamp — regeneration is a no-op
      * when nothing changed, letting the publish pipeline skip empty releases)
      */
@@ -181,8 +183,13 @@ async function main(): Promise<void> {
     // Step 12: Upgrade dependencies to the newest releases, then tidy.
     Logger.info("📦 Step 11: Running go get -u ./... && go mod tidy...");
 
+    /*
+     * Every Go command from here on runs through runGoCommand, with Go's
+     * memory limit: compiling the provider takes more memory than a 16 GB
+     * CI runner has without one (Core/GoCommand.ts).
+     */
     try {
-      await execAsync("go get -u ./...", { cwd: providerDir });
+      await runGoCommand("go get -u ./...", providerDir);
     } catch (error) {
       /*
        * Non-fatal: offline/network-restricted environments still build with
@@ -194,7 +201,7 @@ async function main(): Promise<void> {
     }
 
     try {
-      await execAsync("go mod tidy", { cwd: providerDir });
+      await runGoCommand("go mod tidy", providerDir);
       Logger.info("✅ go mod tidy completed successfully");
     } catch (error) {
       /*
@@ -216,9 +223,10 @@ async function main(): Promise<void> {
       "🔨 Step 12: Verifying provider compiles (current platform)...",
     );
     try {
-      await execAsync("go build -o terraform-provider-oneuptime", {
-        cwd: providerDir,
-      });
+      await runGoCommand(
+        "go build -trimpath -o terraform-provider-oneuptime",
+        providerDir,
+      );
       Logger.info("✅ Provider compiled successfully");
     } catch (error) {
       /*
@@ -243,9 +251,9 @@ async function main(): Promise<void> {
       "provider-schema.json",
     );
     try {
-      await execAsync(
-        `ONEUPTIME_PROVIDER_SCHEMA_OUT="${schemaDumpPath}" go test ./internal/provider -run '^TestWriteProviderSchemaForDocs$' -count=1`,
-        { cwd: providerDir },
+      await runGoCommand(
+        `ONEUPTIME_PROVIDER_SCHEMA_OUT="${schemaDumpPath}" go test -trimpath ./internal/provider -run '^TestWriteProviderSchemaForDocs$' -count=1`,
+        providerDir,
       );
     } catch (error) {
       throw new Error(

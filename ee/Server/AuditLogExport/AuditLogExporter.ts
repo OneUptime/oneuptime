@@ -28,7 +28,10 @@ import {
 } from "Common/Types/AuditLog/Export/AuditLogExportDestinationCatalog";
 import {
   AuditLogExportRecord,
+  AuditLogExportSchemaVersion,
   buildAuditLogExportTestRecord,
+  readAuditLogExportSchemaVersion,
+  readAuditLogExportTypedValues,
   serializeAuditLogExportRecord,
   toAuditLogExportRecord,
 } from "Common/Types/AuditLog/Export/AuditLogExportRecord";
@@ -42,6 +45,7 @@ import {
   AuditLogExportFailureNotice,
   AuditLogExportNotifier,
   auditLogExportEmailNotifier,
+  getAuditLogExportEntriesLostAt,
   getAuditLogExportFailureNotice,
 } from "./AuditLogExportNotifications";
 import { redactAuditLogExportRecord } from "./AuditLogExportRedaction";
@@ -59,7 +63,9 @@ import {
  *
  * WHAT. Every entry recorded from the export's Export From on: its
  * project's entries, or every project's for an instance export. One JSON
- * object per entry (AuditLogExportRecord, schemaVersion 1).
+ * object per entry (AuditLogExportRecord), in the schema version the
+ * export sends (its schemaVersion: 2 for a new export, 1 for one saved
+ * before version 2 existed, unless it was changed).
  *
  * HOW OFTEN. A stream (webhook, syslog) is sent each batch as soon as it is
  * read, so entries arrive about a minute after they are recorded. A file
@@ -95,11 +101,12 @@ import {
  * (nextAttemptAt): one minute, then two, four... up to an hour between
  * tries. Nothing queues up anywhere: the entries wait in the audit log
  * itself, and the next successful delivery catches up, oldest first. An
- * entry older than its project's audit log retention is deleted before it
- * can be sent, which is the only way one is lost - the page says so, and
- * the people who can fix it are emailed (AuditLogExportNotifications): after
- * 30 minutes of failures, and again a day before the first unsent entry
- * would be deleted.
+ * entry is deleted once it is older than the audit log retention it was
+ * recorded with (the retentionDate the recorder stamped on it), sent or
+ * not, which is the only way one is lost - the page says so, and the
+ * people who can fix it are emailed (AuditLogExportNotifications): after 30
+ * minutes of failures, and again a day before the first of the entries it
+ * has not sent is deleted, read from their own stamps.
  *
  * WHEN IT STOPS. Without the Enterprise Edition (self-hosted: a license
  * that includes audit logs) nothing is exported, as nothing is recorded; on
@@ -156,10 +163,14 @@ export function getAuditLogExportBackoffInMinutes(
   );
 }
 
-// Where the audit log is read from: AuditLogService (ClickHouse) by default.
+/*
+ * Where the audit log is read from: AuditLogService (ClickHouse) by default.
+ * The entries to send, and - for a failing export - the soonest date one of
+ * the entries it has not sent is deleted.
+ */
 export type AuditLogExportEntryReader = Pick<
   typeof AuditLogService,
-  "findEntriesForExport"
+  "findEntriesForExport" | "findSoonestRetentionDateForExport"
 >;
 
 // The lock that keeps one export to one worker; Valkey by default.
@@ -244,6 +255,7 @@ const EXPORT_SELECT: Record<string, boolean> = {
   secrets: true,
   isEnabled: true,
   startsAt: true,
+  schemaVersion: true,
   createdAt: true,
   cursorCreatedAt: true,
   cursorEntryId: true,
@@ -493,6 +505,8 @@ export default class AuditLogExporter {
     const startsAt: Date = new Date(
       item.startsAt || item.createdAt || this.now(),
     );
+    const schemaVersion: AuditLogExportSchemaVersion =
+      readAuditLogExportSchemaVersion(item.schemaVersion);
 
     let cursor: { createdAt: Date; id: ObjectID } | null =
       item.cursorCreatedAt && item.cursorEntryId
@@ -532,6 +546,7 @@ export default class AuditLogExporter {
       const records: Array<AuditLogExportRecord> = AuditLogExporter.toBatch({
         rows,
         maxBytes: definition.maxBytesPerBatch,
+        schemaVersion,
       });
 
       const first: AuditLogExportRecord | undefined = records[0];
@@ -637,26 +652,36 @@ export default class AuditLogExporter {
   }
 
   /*
-   * The batch from what was read: every valid entry, in order, its secrets
-   * redacted again on the way out (AuditLogExportRedaction), up to the
+   * The batch from what was read: every valid entry, in order, in the
+   * schema version the export sends (the first when none is named), its
+   * secrets redacted again on the way out (AuditLogExportRedaction) and
+   * then its typed values read as what they hold - a phone number an older
+   * entry recorded as { "_type": "Phone", "value": ... } goes out as the
+   * number, as a new entry does (readAuditLogExportTypedValues) - up to the
    * destination's byte limit - always at least one, so an entry larger
    * than the limit on its own still goes, alone.
    */
   public static toBatch(data: {
     rows: Array<JSONObject>;
     maxBytes: number;
+    schemaVersion?: AuditLogExportSchemaVersion | undefined;
   }): Array<AuditLogExportRecord> {
     const records: Array<AuditLogExportRecord> = [];
     let bytes: number = 0;
 
     for (const row of data.rows) {
-      const read: AuditLogExportRecord | null = toAuditLogExportRecord(row);
+      const read: AuditLogExportRecord | null = toAuditLogExportRecord(
+        row,
+        data.schemaVersion,
+      );
 
       if (!read) {
         continue;
       }
 
-      const record: AuditLogExportRecord = redactAuditLogExportRecord(read);
+      const record: AuditLogExportRecord = readAuditLogExportTypedValues(
+        redactAuditLogExportRecord(read),
+      );
 
       const size: number =
         Buffer.byteLength(serializeAuditLogExportRecord(record), "utf8") + 1;
@@ -745,10 +770,10 @@ export default class AuditLogExporter {
 
   /*
    * The email a run of failures is due now, if any
-   * (AuditLogExportNotifications). The retention (and the oldest unsent
-   * entry, when no batch said it) is read only once the export has failed
-   * for long enough that an email can be due. Never throws: telling people
-   * must not stop the export.
+   * (AuditLogExportNotifications). The retention, the oldest unsent entry
+   * (when no batch said it) and when the first unsent entry is deleted are
+   * read only once the export has failed for long enough that an email can
+   * be due. Never throws: telling people must not stop the export.
    */
   private async notifyFailure(data: {
     item: AuditLogExport;
@@ -775,6 +800,17 @@ export default class AuditLogExporter {
         data.oldestUnsentAt !== undefined
           ? data.oldestUnsentAt
           : await this.findOldestUnsentAt(data);
+      // Nothing waits: no entry to lose, so no stamp to read.
+      const soonestRetentionDate: Date | null = oldestUnsentAt
+        ? await this.findSoonestRetentionDate(data)
+        : null;
+      const entriesLostAt: Date | null = oldestUnsentAt
+        ? getAuditLogExportEntriesLostAt({
+            oldestUnsentAt,
+            retentionInDays,
+            soonestRetentionDate,
+          })
+        : null;
       const notice: AuditLogExportFailureNotice | null =
         getAuditLogExportFailureNotice({
           failingSince: data.failingSince,
@@ -783,19 +819,24 @@ export default class AuditLogExporter {
             ? data.item.lastAttemptAt
             : null,
           now: data.now,
-          oldestUnsentAt,
-          retentionInDays,
+          entriesLostAt,
         });
 
       if (!notice) {
         return;
       }
 
+      /*
+       * With the try's own time, which the email reads entriesLostAt
+       * against: past it, entries are being lost now (#7185).
+       */
       await this.notifier.notifyFailure({
         item: data.item,
         notice,
         failingSince: data.failingSince,
         oldestUnsentAt,
+        entriesLostAt,
+        now: data.now,
         error: data.message,
         retentionInDays,
       });
@@ -804,6 +845,61 @@ export default class AuditLogExporter {
         `AuditLogExport: could not tell anyone that export ${data.item.id?.toString()} is failing.`,
       );
       logger.error(error);
+    }
+  }
+
+  /*
+   * The entries the export has not sent yet, as both of its reads ask for
+   * them: from its Export From to now, after its cursor, its project's only
+   * (every project's for the instance's export). The export's page asks
+   * for the same entries when it says when they start to be deleted
+   * (AuditLogExportEntriesLostAt, #7186).
+   */
+  public static unsentWindow(
+    item: AuditLogExport,
+    now: Date,
+  ): {
+    projectId: ObjectID | null;
+    startsAt: Date;
+    until: Date;
+    after: { createdAt: Date; id: ObjectID } | null;
+  } {
+    return {
+      projectId: item.projectId || null,
+      startsAt: new Date(item.startsAt || item.createdAt || now),
+      until: now,
+      after:
+        item.cursorCreatedAt && item.cursorEntryId
+          ? {
+              createdAt: new Date(item.cursorCreatedAt),
+              id: new ObjectID(item.cursorEntryId.toString()),
+            }
+          : null,
+    };
+  }
+
+  /*
+   * The soonest retentionDate stamped on the entries the export has not
+   * sent: each is deleted on its own stamp, from the retention its project
+   * had when it was recorded, whatever the retention is now (#6563). Null
+   * when the audit log cannot answer, or answers that none waits; the
+   * export then reckons from the oldest unsent entry and the retention as
+   * it is now, as it did before (getAuditLogExportEntriesLostAt).
+   */
+  private async findSoonestRetentionDate(data: {
+    item: AuditLogExport;
+    now: Date;
+  }): Promise<Date | null> {
+    try {
+      return await this.reader.findSoonestRetentionDateForExport(
+        AuditLogExporter.unsentWindow(data.item, data.now),
+      );
+    } catch (error) {
+      logger.warn(
+        `AuditLogExport: could not read when the entries export ${data.item.id?.toString()} has not sent are deleted; reckoning from the retention as it is now.`,
+      );
+      logger.warn(error);
+      return null;
     }
   }
 
@@ -823,16 +919,7 @@ export default class AuditLogExporter {
 
     try {
       const rows: Array<JSONObject> = await this.reader.findEntriesForExport({
-        projectId: item.projectId || null,
-        startsAt: new Date(item.startsAt || item.createdAt || data.now),
-        until: data.now,
-        after:
-          item.cursorCreatedAt && item.cursorEntryId
-            ? {
-                createdAt: new Date(item.cursorCreatedAt),
-                id: new ObjectID(item.cursorEntryId.toString()),
-              }
-            : null,
+        ...AuditLogExporter.unsentWindow(item, data.now),
         limit: 1,
       });
       const oldest: AuditLogExportRecord | null = rows[0]
@@ -875,12 +962,14 @@ export default class AuditLogExporter {
    * a person setting a destination up sees it arrive in its real shape
    * before anything real is sent. A file destination writes it to one fixed
    * name in the folder (overwritten by every test). Tried once: the person
-   * is waiting for the answer.
+   * is waiting for the answer. It arrives in the schema version the export
+   * sends (or will), so a reader is tested against the shape it will get.
    */
   public static async sendTest(data: {
     settings: AuditLogExportSettings;
     isInstanceExport: boolean;
     projectId: ObjectID | null;
+    schemaVersion?: AuditLogExportSchemaVersion | undefined;
     destination?: AuditLogExportDestination | undefined;
     now?: Date | undefined;
   }): Promise<AuditLogExportDeliveryReceipt> {
@@ -894,6 +983,7 @@ export default class AuditLogExporter {
       now,
       id: ObjectID.generate().toString(),
       projectId: data.projectId ? data.projectId.toString() : null,
+      schemaVersion: data.schemaVersion,
     });
 
     return destination.deliver({

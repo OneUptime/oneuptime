@@ -1439,13 +1439,23 @@ describe("this user's other sessions", () => {
   test("the ended card offers this user's next session, opened the same way as the arrows", () => {
     const next: string = slice(
       SOURCE,
-      "const nextUserSession:",
+      "const nextUserSessionFacts:",
       "const openOlderUserSession:",
     );
 
     expect(next).toContain("adjacentUserSessions.newer");
-    expect(next).toContain("describeReplayUserSession(newer, Date.now())");
+    /* In the reader's language and digits, as the menu's rows are (#8298). */
+    expect(next).toContain(
+      "describeReplayUserSession(newer, Date.now(), translator)",
+    );
+    expect(next).toContain("[adjacentUserSessions, translator.language]");
     expect(next).toContain("sessionId: newer.sessionId,");
+    /*
+     * Its facts are set on one line in the reader's language when the card
+     * is drawn, a page it could not name said in their words too.
+     */
+    expect(next).toContain('translator.translateText("Unknown page")');
+    expect(next).toMatch(/formatInline\([\s\S]*?\),\s*translator,\s*\)/);
 
     const overlayProps: string = slice(
       SOURCE,
@@ -1678,7 +1688,11 @@ describe("recorded assets", () => {
     const stage: string = slice(SOURCE, "<ReplayStage\n", "/>");
 
     expect(stage).toContain("onAssetLoadFailures={onAssetLoadFailures}");
-    expect(SOURCE).toMatch(/buildReplayPlaybackAssetNotes\(\{/);
+    expect(SOURCE).toMatch(/buildReplayPlaybackAssetNotes\(\s*\{/);
+    // Written in the reader's language, as the capture notes beside them.
+    expect(SOURCE).toMatch(
+      /buildReplayPlaybackAssetNotes\(\s*\{[\s\S]*?\},\s*inLanguage,\s*\)/,
+    );
     expect(SOURCE).toContain("isTruncated: areAssetFailuresTruncated,");
     expect(SOURCE).toContain("missingAssets={missingAssetUrls}");
     expect(SOURCE).toContain(
@@ -1720,5 +1734,52 @@ describe("recorded assets", () => {
     expect(notes).toContain("Why they go missing, and how to allow them");
     expect(notes).toContain('<span className="sr-only">');
     expect(notes).not.toContain("aria-label=");
+  });
+});
+
+/*
+ * What the player writes itself, in the reader's digits (#7318): the
+ * timeline's marker titles (their times, and a chunk's estimate worded
+ * whole), the header's viewport fact and the screen reader's playhead.
+ * Their siblings are rendered in Common/Tests/UI/Rum/
+ * ReplayPlayerFiguresInReadersDigits.test.tsx; this file owns the wiring.
+ */
+describe("the player's own figures, in the reader's digits", () => {
+  test("the timeline's markers are titled by the player's translator, and rebuilt when its language changes", () => {
+    const markers: string = slice(
+      SOURCE,
+      "const markers: Array<ReplayTimelineMarker> = useMemo(",
+      "]);",
+    );
+
+    expect(markers).toMatch(
+      /buildTimelineMarkers\(\s*\{[\s\S]*\},\s*translator,\s*\)/,
+    );
+    // The memo's dependencies, up to the "]);" that closes them.
+    expect(markers).toMatch(/\}, \[[\s\S]*translator\.language,\s*$/);
+  });
+
+  test("the viewport fact is a size in the reader's digits", () => {
+    const viewport: string = slice(SOURCE, 'label: "Viewport",', "].filter(");
+
+    expect(viewport).toContain("writeReplayFigureInLanguage(");
+    expect(viewport).toContain("translator.language");
+    expect(viewport).not.toMatch(/\?\s*`\$\{details\.viewportWidth\}x/);
+  });
+
+  test("the screen reader's playhead is in the reader's digits", () => {
+    const offsetText: string = slice(
+      SOURCE,
+      'data-testid="replay-offset-text"',
+      "</span>",
+    );
+
+    expect(offsetText).toContain(
+      "formatReplayOffsetInLanguage(currentTimeMs, translator.language)",
+    );
+  });
+
+  test("no bare English offset is drawn by the player any more", () => {
+    expect(SOURCE).not.toMatch(/\bformatReplayOffset\(/);
   });
 });

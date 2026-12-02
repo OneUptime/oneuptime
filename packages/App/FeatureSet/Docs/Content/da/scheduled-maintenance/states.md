@@ -1,6 +1,6 @@
 # Vedligeholdelsestilstande
 
-Hver planlagt vedligeholdelsesbegivenhed er i én **tilstand**: hvor langt arbejdet er nået, fra planlagt til godkendt. Tilstande bestemmer, hvad OneUptime gør med begivenheden: hvornår dens monitorer holder op med at blive kontrolleret, hvad dine statussider viser, hvornår dens påmindelser stopper. Denne side gennemgår de fire tilstande, hvert projekt starter med, hvad der flytter en begivenhed mellem dem, og hvordan du tilføjer dine egne trin.
+Hver vedligeholdelseshændelse er i én **tilstand**: hvor langt arbejdet er nået, fra planlagt til godkendt. Tilstande bestemmer, hvad OneUptime gør med begivenheden: hvornår dens monitorer holder op med at blive kontrolleret, hvad dine statussider viser, hvornår dens påmindelser stopper. Denne side gennemgår de fire tilstande, hvert projekt starter med, hvad der flytter en begivenhed mellem dem, og hvordan du tilføjer dine egne trin.
 
 :::cards
 - [Standardtilstandene](#standardtilstandene): Planlagt, Igangværende, Afsluttet og Fuldført.
@@ -37,7 +37,7 @@ flowchart TB
 Modellen `ScheduledMaintenanceState` har `name`, `description`, `color` og `order` samt fire flag: `isScheduledState`, `isOngoingState`, `isEndedState` og `isResolvedState`. OneUptime læser flagene og rækkefølgen, aldrig navnet, så du kan omdøbe **Fuldført** til "Godkendt", uden at noget går i stykker.
 
 > [!TIP]
-> Listen findes under **Planlagt vedligeholdelse → Indstillinger → Begivenhedsstatus**. **Indstillinger** starter foldet sammen i sidemenuen: fold den ud først.
+> Listen findes under **Planlagt vedligeholdelse → Indstillinger → Vedligeholdelsesstatus**. **Indstillinger** starter foldet sammen i sidemenuen: fold den ud først.
 
 ## Standardtilstandene
 
@@ -72,9 +72,9 @@ Headerens knapper er opkaldt efter dine tilstande. Mens begivenheden venter, til
 
 En begivenhed starter, når den går fra en tilstand, hvor den venter, til **Igangværende**, eller direkte til en af dine egne tilstande mellem **Igangværende** og **Afsluttet**. Så:
 
-- **Dens monitorer holder op med at blive kontrolleret** og skifter til dens **Skift overvågningsstatus til**, hvis den har en. En monitor, du føjer til begivenheden, mens den står på, skifter også.
+- **Dens monitorer holder op med at blive kontrolleret** og skifter til dens **Skift monitorstatus til**, hvis den har en, medmindre en hændelse, der er erklæret i hånden, eller en anden begivenhed holder en af dem i en mere alvorlig status. En monitor, du føjer til begivenheden, mens den står på, skifter også. Uden en beholder de deres status, og deres oppetid, statussider og SLO'er udelader tiden, indtil begivenheden slutter.
 - **Dens statussider viser den som igangværende**, og dens abonnenter får besked: til tiden, hvis **Når begivenheden starter** er slået til, og manuelt, som **Underret statussideabonnenter** i dialogen siger.
-- **Dens ejere får besked**, hvis de har slået notifikationen om tilstandsskift til, og begivenheden vises under **Igangværende hændelser**.
+- **Dens ejere får besked**, hvis de har slået notifikationen om tilstandsskift til, og begivenheden vises under **Igangværende vedligeholdelseshændelser**.
 
 En begivenhed slutter, når den går fra en tilstand, hvor den står på, til **Afsluttet**, **Fuldført** eller en af dine egne tilstande efter **Afsluttet**. Så kontrolleres dens monitorer igen og vender tilbage til "operationel", medmindre en anden igangværende begivenhed stadig holder dem, og dens abonnenter får besked på samme måde: til tiden, hvis **Når begivenheden slutter** er slået til, og manuelt, som dialogen siger.
 
@@ -91,7 +91,7 @@ Beskeden nævner det planlagte tidspunkt og den tilstand, begivenheden endnu ikk
 
 ## Rækkefølgen håndhæves
 
-Hvert tilstandsskift kontrolleres mod listen, uanset hvem der foretager det: dashboardet, Slack, Microsoft Teams, API'et, Terraform, et workflow eller OneUptime selv.
+Hvert tilstandsskift kontrolleres mod listen, uanset hvem der foretager det: dashboardet, Slack, Microsoft Teams, API'et, Terraform, en arbejdsgang eller OneUptime selv.
 
 - **Skridt tilbage afvises**, med en besked, der nævner begge tilstande: "Scheduled Maintenance cannot transition to Scheduled state from Ongoing state because Scheduled is before Ongoing in the order of scheduled maintenance states."
 - **At skifte til den tilstand, den allerede er i, afvises**: "Scheduled Maintenance state cannot be same as previous state."
@@ -106,11 +106,11 @@ En tilstand, du tilføjer, er et trin, dit team gennemgår, og som de fire stand
 :::steps
 ### Åbn tilstandslisten
 
-Gå til **Planlagt vedligeholdelse → Indstillinger → Begivenhedsstatus**. Kortet **Planlagt Vedligeholdelse Tilstande** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en begivenhed i den tæller som (kolonnen **Tæller som**) og sin beskrivelse.
+Gå til **Planlagt vedligeholdelse → Indstillinger → Vedligeholdelsesstatus**. Kortet **Tilstande for planlagt vedligeholdelse** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en begivenhed i den tæller som (kolonnen **Tæller som**) og sin beskrivelse.
 
 ### Opret tilstanden
 
-Klik på **Opret Planlagt Vedligeholdelse Tilstand**, og udfyld dens **Navn**, **Beskrivelse** og **Farve**. Den nye tilstand tilføjes lige over den fuldførte tilstand.
+Klik på **Opret Tilstand for planlagt vedligeholdelse**, og udfyld dens **Navn**, **Beskrivelse** og **Farve**. Den nye tilstand tilføjes lige over den fuldførte tilstand.
 
 ### Træk den på plads
 
@@ -131,13 +131,13 @@ Hold dine tilstande under **Planlagt**: hver ny begivenhed starter der, og en be
 > [!NOTE]
 > På OneUptime Cloud kræver det abonnementet **Growth** eller højere at tilføje eller ændre vedligeholdelsestilstande. Alle abonnementer kan læse dem, bruge dem og slette en tilstand, du har tilføjet.
 
-## Arkivér en status
+## Arkiver en status
 
-Arkivér en status, du selv har oprettet, som dit team ikke længere skal bruge, i stedet for at slette den. Arkivering ændrer ingen begivenhed: En begivenhed i statussen bliver i den og fortsætter som normalt, og dens tidslinje over statusser viser den stadig.
+Arkiver en status, du selv har oprettet, som dit team ikke længere skal bruge, i stedet for at slette den. Arkivering ændrer ingen begivenhed: En begivenhed i statussen bliver i den og fortsætter som normalt, og dens tidslinje over statusser viser den stadig.
 
 - **Arkiver** findes i rækkens menu **⋯**. Den spørger først og viser de målinger og arbejdsgange, der er sat op til at bruge statussen.
 - **Ingen kan vælge den igen.** Begivenhedens overskrift, **Skift tilstand**, Slack og Microsoft Teams udelader den, og API'et, Terraform og MCP afviser den. Du kan stadig filtrere begivenheder efter den.
-- **Arkiverede statusser vises for sig**, i den sammenfoldede sektion **Arkiverede statusser for planlagt vedligeholdelse** under tabellen. **Fjern fra arkiv** sætter en tilbage, som den var.
+- **Arkiverede statusser vises for sig**, i den sammenfoldede sektion **Arkiverede statusser for planlagt vedligeholdelse** under tabellen. **Fjern fra arkivet** sætter en tilbage, som den var.
 - **De fire indbyggede statusser kan ikke arkiveres**: OneUptime flytter begivenheder ind i dem. Deres **Arkiver** er låst, med begrundelsen.
 
 ## Tilstandstidslinjen
@@ -167,7 +167,7 @@ Headerens knapper starter og afslutter begivenheden. At fuldføre den findes i m
 
 :::cards
 - [Planlagt vedligeholdelse – Oversigt](/docs/scheduled-maintenance/index): Hvor alt findes, og hvad en begivenhed påvirker.
-- [Opret vedligeholdelsesbegivenheder](/docs/scheduled-maintenance/creating-events): Formularen, felt for felt.
+- [Opret vedligeholdelseshændelser](/docs/scheduled-maintenance/creating-events): Formularen, felt for felt.
 - [Vedligeholdelsesregler og indstillinger](/docs/scheduled-maintenance/settings): Påmind ejere, indtil en begivenhed er fuldført.
 - [Hændelsestilstande og alvorsgrader](/docs/incidents/states-and-severities): Den samme ordnede liste, for hændelser.
 :::

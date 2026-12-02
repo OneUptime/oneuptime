@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import {
   BiDashboardRead,
-  BiTableRef,
   LookerConnector,
   MetabaseConnector,
   PowerBiConnector,
-  readPowerQueryTables,
-  readQualifiedName,
-  readSqlTables,
   SupersetConnector,
   TableauConnector,
 } from "../../../../Server/Utils/DataObservability/Bi/BiConnectors";
+import {
+  BiTableRef,
+  readQualifiedName,
+  readSqlTables,
+} from "../../../../Server/Utils/DataObservability/Bi/BiTables";
+import {
+  buildBiDashboardUpstream,
+  getNamedBiTableSource,
+} from "../../../../Server/Utils/DataObservability/Bi/BiSources";
+import { readPowerQueryTables } from "../../../../Server/Utils/DataObservability/Bi/PowerQuery";
 import { matchBiTable } from "../../../../Server/Utils/DataObservability/Bi/BiMatching";
 import DataBiSync from "../../../../Server/Utils/DataObservability/Bi/DataBiSync";
 import DataTableDashboards, {
@@ -91,6 +97,8 @@ describe("reading SQL and qualified names", () => {
       table: "orders",
       engine: null,
       host: null,
+      // Named in the query itself: as BigQuery names the project.
+      isDatabaseExact: true,
     });
   });
 
@@ -106,6 +114,7 @@ describe("reading SQL and qualified names", () => {
         table: "Orders",
         engine: "sqlserver",
         host: "orders-db.database.windows.net",
+        isDatabaseExact: true,
       },
     ]);
     expect(
@@ -180,6 +189,18 @@ describe("each tool's reader", () => {
       "orders.public.refunds",
     ]);
     expect(dashboards[0]!.tables[0]!.engine).toBe("postgres");
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: "orders-db",
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
     expect(requests[0]!.headers!["x-api-key"]).toBe("mb_secret");
   });
 
@@ -228,6 +249,47 @@ describe("each tool's reader", () => {
       "orders.public.orders",
       "orders.public.refunds",
     ]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [
+        {
+          id: null,
+          name: "orders",
+          workspace: "public",
+          sources: [
+            {
+              type: "PostgreSQL",
+              engine: "postgresql",
+              server: null,
+              database: "orders",
+              location: null,
+            },
+          ],
+        },
+        {
+          id: null,
+          name: "virtual",
+          workspace: "orders",
+          sources: [
+            {
+              type: "PostgreSQL",
+              engine: "postgresql",
+              server: null,
+              database: "orders",
+              location: null,
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: null,
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Tableau: the Metadata API's upstream tables, page after page", async () => {
@@ -285,6 +347,18 @@ describe("each tool's reader", () => {
     );
     expect(dashboards[0]!.folder).toBe("Sales");
     expect(tables(dashboards[0]!)).toEqual(["orders.public.orders"]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [],
+      sources: [
+        {
+          type: "PostgreSQL",
+          engine: "postgresql",
+          server: null,
+          database: "orders",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Looker: each tile's explore, by its base view's sql_table_name", async () => {
@@ -312,70 +386,163 @@ describe("each tool's reader", () => {
       folder: "Shared",
     });
     expect(tables(dashboards[0]!)).toEqual(["analytics.orders"]);
+    expect(dashboards[0]!.upstream).toEqual({
+      datasets: [
+        {
+          id: "looker:shop/orders",
+          name: "orders",
+          workspace: "shop",
+          sources: [],
+        },
+      ],
+      sources: [],
+    });
+  });
+
+  test("BI upstream helper skips unnamed sources and deduplicates named datasets and sources", () => {
+    expect(
+      getNamedBiTableSource({
+        database: null,
+        schema: "public",
+        table: "orders",
+        engine: null,
+        host: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      buildBiDashboardUpstream({
+        tables: [
+          {
+            database: null,
+            schema: "public",
+            table: "orders",
+            engine: null,
+            host: null,
+          },
+        ],
+      }),
+    ).toBeUndefined();
+
+    expect(
+      buildBiDashboardUpstream({
+        datasets: [
+          {
+            id: "superset:42",
+            name: "revenue",
+            workspace: "finance",
+            sources: [
+              {
+                type: "Snowflake",
+                engine: "snowflake",
+                server: "acme.snowflakecomputing.com",
+                database: "ANALYTICS",
+                location: null,
+              },
+              {
+                type: "Snowflake",
+                engine: "snowflake",
+                server: "acme.snowflakecomputing.com",
+                database: "ANALYTICS",
+                location: null,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      datasets: [
+        {
+          id: "superset:42",
+          name: "revenue",
+          workspace: "finance",
+          sources: [
+            {
+              type: "Snowflake",
+              engine: "snowflake",
+              server: "acme.snowflakecomputing.com",
+              database: "ANALYTICS",
+              location: null,
+            },
+          ],
+        },
+      ],
+      sources: [
+        {
+          type: "Snowflake",
+          engine: "snowflake",
+          server: "acme.snowflakecomputing.com",
+          database: "ANALYTICS",
+          location: null,
+        },
+      ],
+    });
   });
 
   test("Power BI: a report charts its dataset's tables, from a workspace scan", async () => {
     let polls: number = 0;
-    const dashboards: Array<BiDashboardRead> = await PowerBiConnector.read({
-      baseUrl: "",
-      credentials: { tenantId: "t", clientId: "c", clientSecret: "s" },
-      wait: async (): Promise<void> => {},
-      transport: async (
-        request: DataSourceHttpRequest,
-      ): Promise<DataSourceHttpResponse> => {
-        const url: string = request.url;
+    const dashboards: Array<BiDashboardRead> = (
+      await PowerBiConnector.read({
+        baseUrl: "",
+        credentials: { tenantId: "t", clientId: "c", clientSecret: "s" },
+        wait: async (): Promise<void> => {},
+        transport: async (
+          request: DataSourceHttpRequest,
+        ): Promise<DataSourceHttpResponse> => {
+          const url: string = request.url;
 
-        if (url.includes("login.microsoftonline.com")) {
-          return json({ access_token: "aad" });
-        }
+          if (url.startsWith("https://login.microsoftonline.com/")) {
+            return json({ access_token: "aad" });
+          }
 
-        if (url.includes("/admin/workspaces/modified")) {
-          return json([{ id: "w1" }]);
-        }
+          if (url.includes("/admin/workspaces/modified")) {
+            return json([{ id: "w1" }]);
+          }
 
-        if (url.includes("/admin/workspaces/getInfo")) {
-          return json({ id: "scan1" });
-        }
+          if (url.includes("/admin/workspaces/getInfo")) {
+            return json({ id: "scan1" });
+          }
 
-        if (url.includes("/scanStatus/")) {
-          polls++;
-          return json({ status: polls < 2 ? "Running" : "Succeeded" });
-        }
+          if (url.includes("/scanStatus/")) {
+            polls++;
+            return json({ status: polls < 2 ? "Running" : "Succeeded" });
+          }
 
-        return json({
-          workspaces: [
-            {
-              id: "w1",
-              name: "Finance",
-              reports: [
-                {
-                  id: "r1",
-                  name: "Revenue",
-                  datasetId: "ds1",
-                  modifiedBy: "kim@acme.com",
-                },
-              ],
-              datasets: [
-                {
-                  id: "ds1",
-                  tables: [
-                    {
-                      name: "Orders",
-                      source: [
-                        {
-                          expression:
-                            'let Source = Sql.Database("db.acme.com", "orders"), T = Source{[Schema="dbo",Item="Orders"]}[Data] in T',
-                        },
-                      ],
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        });
-      },
-    });
+          return json({
+            workspaces: [
+              {
+                id: "w1",
+                name: "Finance",
+                reports: [
+                  {
+                    id: "r1",
+                    name: "Revenue",
+                    datasetId: "ds1",
+                    modifiedBy: "kim@acme.com",
+                  },
+                ],
+                datasets: [
+                  {
+                    id: "ds1",
+                    tables: [
+                      {
+                        name: "Orders",
+                        source: [
+                          {
+                            expression:
+                              'let Source = Sql.Database("db.acme.com", "orders"), T = Source{[Schema="dbo",Item="Orders"]}[Data] in T',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          });
+        },
+      })
+    ).dashboards;
 
     expect(polls).toBe(2);
     expect(dashboards[0]).toMatchObject({

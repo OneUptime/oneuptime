@@ -8,6 +8,10 @@ import {
 } from "Common/Utils/Metrics/SpanMetricsCollectorStep";
 import { FrameBox, boxesInOneFrame } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  listDropdownOptions,
+  shownDropdownPlaceholderOf,
+} from "../SuiteHelpers/Dropdowns";
 
 /*
  * Metrics' AI tab - Metrics → AI → Insights, a finding's page with Fix with
@@ -169,7 +173,7 @@ function tabsOf(page: Page): Locator {
 async function expectAiSection(
   page: Page,
   testInfo: TestInfo,
-  current: "Insights" | "Logs" | "Settings",
+  current: "Insights" | "Activity" | "Settings",
 ): Promise<void> {
   const tabs: Locator = tabsOf(page);
 
@@ -188,10 +192,10 @@ async function expectAiSection(
   }
 
   const menu: Locator = page.getByRole("navigation", {
-    name: "Main navigation",
+    name: "Pages in this section",
   });
 
-  for (const item of ["Insights", "Logs", "Settings"]) {
+  for (const item of ["Insights", "Activity", "Settings"]) {
     await expect(menu.getByRole("link", { name: item })).toBeVisible();
   }
 
@@ -206,7 +210,7 @@ function openedAddress(page: Page): URL {
 }
 
 test.describe("Metrics → AI tab", () => {
-  test("sits between Insights and Setup Guide, and opens on what OneUptime found", async ({
+  test("sits between Insights and PromQL, and opens on what OneUptime found", async ({
     page,
   }: {
     page: Page;
@@ -216,10 +220,12 @@ test.describe("Metrics → AI tab", () => {
     const tabs: Locator = tabsOf(page);
 
     await expect(tabs).toBeVisible({ timeout: 60000 });
+    // PromQL follows the everyday views since #9133 (MetricsNavTabs).
     await expect(tabs.getByRole("link")).toHaveText([
       "Viewer",
       "Insights",
       "AI",
+      "PromQL",
       "Setup Guide",
       "Settings",
     ]);
@@ -531,12 +537,14 @@ test.describe("Metrics → AI → Insights", () => {
           ).toContainText(row.kind);
         }
 
-        await expect(
-          page
-            .getByRole("combobox", { name: "Filter by insight type" })
-            .locator("option"),
-        ).toHaveText([
+        // "All types" is the picker's placeholder; the kinds are its choices.
+        const typeFilter: Locator = page.getByRole("combobox", {
+          name: "Filter by insight type",
+        });
+        await expect(shownDropdownPlaceholderOf(typeFilter)).toHaveText(
           "All types",
+        );
+        expect(await listDropdownOptions(page, typeFilter)).toEqual([
           "High Cardinality",
           "Wrong Histogram Buckets",
           "Missing Metrics",
@@ -1124,9 +1132,9 @@ test.describe("Metrics → AI → a finding", () => {
 
     // A finding with its pull request on its way offers no second way.
     await page.goto(`${AI}/insights/${BUCKETS_INSIGHT}`);
-    await expect(
-      page.getByText("View the fix task and pull request"),
-    ).toBeVisible({ timeout: 60000 });
+    await expect(page.getByTestId("ai-insight-fix-view-task")).toBeVisible({
+      timeout: 60000,
+    });
     await expect(page.getByTestId("span-metrics-step")).toHaveCount(0);
   });
 
@@ -1273,9 +1281,9 @@ test.describe("Metrics → AI → a finding", () => {
   }, testInfo: TestInfo) => {
     await page.goto(`${AI}/insights/${BUCKETS_INSIGHT}`);
 
-    await expect(
-      page.getByText("View the fix task and pull request"),
-    ).toBeVisible({ timeout: 60000 });
+    await expect(page.getByTestId("ai-insight-fix-view-task")).toBeVisible({
+      timeout: 60000,
+    });
     await expect(page.getByTestId("telemetry-ai-fix")).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
@@ -1430,7 +1438,7 @@ test.describe("Metrics → AI → Logs", () => {
           automatic.getByTestId("telemetry-ai-log-verdict"),
         ).toHaveCount(0);
 
-        await expectAiSection(page, testInfo, "Logs");
+        await expectAiSection(page, testInfo, "Activity");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -1482,7 +1490,7 @@ test.describe("Metrics → AI → Logs", () => {
 
     await page.goto(`${AI}/logs?aiLogs=fail`);
     await expect(
-      page.getByText("Could not load the AI logs", { exact: false }),
+      page.getByText("Could not load the AI activity", { exact: false }),
     ).toBeVisible({ timeout: 60000 });
   });
 });

@@ -61,7 +61,9 @@ import WhatsAppService from "../../../Server/Services/WhatsAppService";
 import CreatePermission from "../../../Server/Types/Database/Permissions/CreatePermission";
 import APIKeyAccessPermission from "../../../Server/Utils/APIKey/AccessPermission";
 import PlanCutoffCredentialAccess from "../../../Server/Utils/Billing/PlanCutoffCredentialAccess";
-import ChannelVerification from "../../../Server/Utils/ChannelVerification";
+import ChannelVerification, {
+  ChannelVerificationMessages,
+} from "../../../Server/Utils/ChannelVerification";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
@@ -99,6 +101,7 @@ import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
 import timers from "timers";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
 
 if (
   typeof (globalThis as unknown as { setImmediate?: unknown }).setImmediate !==
@@ -524,6 +527,7 @@ beforeEach(() => {
     .spyOn(ProjectService, "updateLastActive")
     .mockResolvedValue(undefined as never);
   jest.spyOn(UserService, "isUserBlocked").mockResolvedValue(false as never);
+  treatEverySessionAsLive();
   jest
     .spyOn(UserService, "isUserMasterAdmin")
     .mockResolvedValue(false as never);
@@ -540,6 +544,14 @@ beforeEach(() => {
   jest
     .spyOn(ProjectService, "getRequireSsoWithSsoProviderId")
     .mockResolvedValue(null as never);
+  /*
+   * The stubs above answer whether a project is blocked and its sign-in
+   * rule, so the read that fills those answers for a request across the
+   * caller's projects (loadAccessRules) reads nothing here either.
+   */
+  jest
+    .spyOn(ProjectService, "loadAccessRules")
+    .mockResolvedValue(undefined as never);
   jest
     .spyOn(GlobalConfigService, "getRequireSsoForLogin")
     .mockResolvedValue(false as never);
@@ -548,10 +560,23 @@ beforeEach(() => {
     isSubscriptionUnpaid: false,
   } as never);
 
-  // Every permission set is rebuilt from the memberships below.
+  /*
+   * Every permission set is rebuilt from the memberships below: one
+   * project's at a time, or all of a request across projects together.
+   */
   jest
     .spyOn(UserPermissionUtil, "getUserTenantAccessPermissionFromCache")
     .mockResolvedValue(null as never);
+  jest
+    .spyOn(UserPermissionUtil, "getUserTenantAccessPermissionsFromCache")
+    .mockImplementation((async (
+      _userId: ObjectID,
+      projectIds: Array<ObjectID>,
+    ): Promise<Array<null>> => {
+      return projectIds.map((): null => {
+        return null;
+      });
+    }) as never);
   jest
     .spyOn(UserPermissionUtil, "getUserGlobalAccessPermissionFromCache")
     .mockResolvedValue(null as never);
@@ -1199,7 +1224,9 @@ describe("a code asked for with the project's own API key", () => {
     });
 
     expect(result.status).toBe(400);
-    expect(errorOf(result)).toBe("Invalid user ID");
+    expect(errorOf(result)).toBe(
+      "Sign in again, then verify this notification method.",
+    );
     expect(numbers.repository.find.mock.calls).toHaveLength(0);
     expect(sent).toEqual([]);
     expect(numbers.updates).toEqual([]);
@@ -1228,7 +1255,9 @@ describe("a code asked for with the project's own API key", () => {
     });
 
     expect(result.status).toBe(400);
-    expect(errorOf(result)).toBe("Invalid user ID");
+    expect(errorOf(result)).toBe(
+      "Sign in again, then verify this notification method.",
+    );
     expect(numbers.repository.find.mock.calls).toHaveLength(0);
   });
 
@@ -1289,7 +1318,7 @@ describe("a Telegram account's code asked for by somebody other than its owner",
       });
 
       expect(result.status).toBe(400);
-      expect(errorOf(result)).toBe("Invalid user ID");
+      expect(errorOf(result)).toBe(ChannelVerificationMessages.notSignedIn);
       expect(accounts.repository.find.mock.calls).toHaveLength(0);
       expect(accounts.updates).toEqual([]);
       expect(rotations).not.toHaveBeenCalled();
@@ -1310,7 +1339,8 @@ describe("a Telegram account's code asked for by somebody other than its owner",
       });
 
       expect(result.status).toBe(400);
-      expect(errorOf(result)).toBe("Invalid user ID");
+      // Answered exactly like a row that does not exist (#7272).
+      expect(errorOf(result)).toBe(ChannelVerificationMessages.notFound);
       expect(accounts.updates).toEqual([]);
       expect(rotations).not.toHaveBeenCalled();
     },

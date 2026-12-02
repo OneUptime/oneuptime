@@ -1,6 +1,6 @@
 # Custom Probes
 
-A custom probe is a small agent you run inside your own network. It checks the monitors you add it to, such as internal websites, APIs and servers behind your firewall, and sends the results to OneUptime. It only connects out, over HTTPS, so nothing in your network has to accept connections from the internet.
+A custom probe is a small agent you run inside your own network. It checks the monitors you add it to, such as internal websites, APIs and servers behind your firewall, and sends the results to OneUptime. It only connects out, over HTTPS, so nothing in your network has to accept connections from the internet. To choose between a probe, an agent, a collector and a Runner, see [Which One Do I Use?](/docs/introduction/which-one#probe-agent-collector-or-runner).
 
 :::cards
 - [How it works](#how-it-works): What the probe does, and how OneUptime knows it is running.
@@ -25,12 +25,12 @@ sequenceDiagram
 
 - **The probe connects out.** Every request goes from the probe to `ONEUPTIME_URL` over HTTPS. Nothing has to reach the probe from outside your network.
 - **It checks only its own monitors.** The probe asks OneUptime for the monitors it is added to, checks each one when it is due, and sends back the result. OneUptime decides from the results whether a monitor's status changes.
-- **OneUptime watches that it runs.** Every request from the probe counts as a sign of life, and the probe sends one at least every minute. After about three minutes without one, the probe shows **Disconnected**, and its owners are told. A probe with no owners tells the project's owners. To be paged as for any outage, with one incident until it is back, add a [Probe Status Monitor](/docs/monitor/probe-status-monitor): **Monitor this probe** on the probe's page creates one.
+- **OneUptime watches that it runs.** Every request from the probe counts as a sign of life, and the probe sends one at least every minute. After about three minutes without one, the probe shows **Disconnected**, and its owners are told. A probe with no owners tells the Project Owners. To be paged as for any outage, with one incident until it is back, add a [Probe Status Monitor](/docs/monitor/probe-status-monitor): **Monitor this probe** on the probe's page creates one.
 
 ## Before you begin
 
 - **The Growth plan, on OneUptime Cloud.** Creating a probe needs it. A self-hosted installation has no plan limits.
-- **Permission to create probes.** Project owners, admins and members have it, and so does anyone whose role lets them create probes.
+- **Permission to create probes.** Project Owners, Project Admins and Project Members have it, and so does anyone whose role lets them create probes.
 - **A machine in the network you want to monitor.** It needs Docker, Docker Compose or Kubernetes, a route to the services the probe will check, and outbound HTTPS to `ONEUPTIME_URL`.
 
 ## Install a probe
@@ -42,13 +42,15 @@ Open **Monitors → Settings → Probes** and click **Create Probe**. Give it a 
 
 ### Copy its ID and key
 
-The probe needs its ID and key to connect. To copy them, open the probe's menu in the **Custom Probes** table and pick **Show ID and Key**. Everyone who can see the table can copy a probe's ID; its key is shown only to project owners and admins, who see **Show ID and Key** where the others see **Show ID**.
+The probe needs its ID and key to connect. To copy them, open the probe's menu in the **Custom Probes** table and pick **Show ID and Key**. Everyone who can see the table can copy a probe's ID; its key is shown only to Project Owners and Project Admins, who see **Show ID and Key** where the others see **Show ID**.
 
-Project owners and admins can also click the probe: the **Set up your Custom Probe** card on its page shows the Docker command with its ID and key already filled in.
+Project Owners and Project Admins can also click the probe: the **Set up your Custom Probe** card on its page shows the Docker command with its ID and key already filled in.
 
 ### Run the probe
 
 Run it on the machine you picked, with the probe's ID and key. If you host OneUptime yourself, set `ONEUPTIME_URL` to your installation's URL instead of `https://oneuptime.com`.
+
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
 
 :::tabs
 @tab Docker
@@ -99,12 +101,26 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 Then apply it with `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Host networking (`--network host`, `network_mode: host`) lets the probe use the host's own network, IPv6 included. See [Monitoring IPv6 destinations](#monitoring-ipv6-destinations) before you run it without host networking.
+
+Without host networking, as in the Kubernetes Deployment above or with Docker on a bridge network, the probe's checks leave the machine from the host's own address, which the probe cannot see from inside its container. `PROBE_HOST_IP_ADDRESSES` tells it that address, so that [Security Events](/docs/telemetry/security-events) knows the probe's polling, discovery sweeps and monitor checks for its own work. The Kubernetes Deployment sets it from `status.hostIPs`, which holds both addresses of a dual-stack node; on Kubernetes older than 1.29, use `status.hostIP`. On a Docker bridge network, give the host's address yourself, such as `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
 ### Check that it connects
 
@@ -122,7 +138,50 @@ Monitors that probes do not check (Manual, Incoming Request, Incoming Email, Ser
 :::
 
 > [!TIP]
-> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access).
+> A probe that should check private addresses, such as `http://10.0.0.5/health`, needs `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Probes refuse private addresses until you allow them: see [Private Network Access](/docs/self-hosted/private-network-access). If you do not need passive Syslog or flow collection on host ports, set `PROBE_SYSLOG_RECEIVER_ENABLED=false` and `PROBE_NETFLOW_RECEIVER_ENABLED=false` (or use your server's `/install/probe` script, which disables them by default).
+
+## Update a probe
+
+A probe runs the release of the image it was started from, so to update it, start it again from a newer image with the same probe ID and key. The `oneuptime/probe:release` image is always the newest release.
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+Then run the command from [Run the probe](#run-the-probe) again.
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+Replace `<version>` with the release to run, such as `17.1.0`, and write the same image in `oneuptime-probe.yaml`, so that applying the file again keeps it.
+:::
+
+The probe's page shows the release it runs, under **Probe Status**. A probe older than 17.1.0 cannot make the codes of a [one-time code secret](/docs/monitor/monitor-secrets#signing-in-with-a-one-time-code): its page says so, and so does the form of a monitor it checks. The same goes for a probe too old to send an API monitor's request body that is a JSON array, a single value or text.
+
+When a probe falls a major release or more behind OneUptime, its owners are told once, with what it misses and a link to this section; a probe with no owners tells the Project Owners. They are told again only when it falls behind a later major release, or when it falls behind again after it was updated. Each person chooses how they hear of it with **Probe a major release behind**, under **User Settings → Notification Settings**: it starts on by email. A probe behind only by minor releases says so on its page, and nobody is told.
+
+## What a probe sends when it checks in
+
+Every request the probe sends carries its ID and key, the release it runs and what it can do, and once a minute it checks in with the addresses it knows itself by. Nothing else about your network is sent, beyond the results of its checks.
+
+| Field | Sent | What OneUptime does with it |
+| --- | --- | --- |
+| `probeVersion` | With every request | Keeps the release the probe runs. Its page and **Custom Probes** say when it is older than OneUptime, and its owners are told once when it falls a major release behind. |
+| `probeCapabilities` | With every request | Hands the probe only the work it can do. A check that needs a newer probe fails, with a sentence saying to update it. |
+| `probeInterfaceAddresses` | Once a minute | Keeps the addresses on the probe's network interfaces, and those `PROBE_HOST_IP_ADDRESSES` gives it. [Security Events](/docs/telemetry/security-events) knows the probe's own polling, discovery sweeps and monitor checks in your network flows by them, and the blocklist never blocks them. Loopback, link-local and multicast addresses are left out. |
+
+OneUptime also keeps the address the probe checks in from, as it sees it: your network's NAT, when it has one. The probe's page shows both under **Probe Status**, as **Check-In Address** and **Interface Addresses**, to whoever can read the probe, and neither for a probe that has not checked in yet.
+
+What a probe says of its own addresses is its word, and anyone holding its key could say any address. So Security Events never sets traffic aside for its address alone: each host and port it reached must also be one the probe is set to reach, and anything beyond that is reported, naming the probe.
 
 ## Connecting through a proxy
 
@@ -195,6 +254,10 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
@@ -280,14 +343,15 @@ The probe reads its settings from its environment when it starts: change one, th
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | How many batches of monitors the probe checks at once. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | How many monitors are in a batch. |
+| `PROBE_MONITORING_WORKERS` | `10` | How many batches of monitors the probe checks at once. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | How many monitors are in a batch. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Retries after the first attempt of a failed monitor check, used when a step does not set its own retry count, so up to 4 attempts. `0` turns retries off. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Deadline for checking one monitor, after which the check is abandoned and retried next cycle. The default grows when the synthetic script timeout is raised, so a script is never cut short. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout for synthetic monitor scripts, in milliseconds. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Set to `true` to run Chromium, in synthetic monitors, inside its own sandbox. Turn it on only when the probe's container runs with a seccomp profile that allows the sandbox, such as Playwright's: without one, Chromium cannot start. While it is off, the probe logs a warning at startup. |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout for custom code monitor scripts, in milliseconds. |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Set to `true` to let Website, API, External Status Page and Custom Code monitors on this probe reach private addresses. See [Private Network Access](/docs/self-hosted/private-network-access). |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | SSL Certificate, Website and API monitors on this probe ask a certificate's issuer whether it has revoked the certificate, as browsers do. Set to `false` to stop asking, for example on a probe with no internet access. An issuer the probe cannot reach is never taken as a revocation: the probe waits a few seconds for each responder it cannot reach, about once every 5 minutes. See [SSL Certificate Monitor](/docs/monitor/ssl-certificate-monitor). |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | How many network devices the probe polls at once. Raise it for a probe that polls many devices. |
 
 The limits a synthetic monitor runs within (how many run at once, their memory and their disk) are on the [Synthetic Monitor](/docs/monitor/synthetic-monitor) page.
@@ -299,6 +363,13 @@ The limits a synthetic monitor runs within (how many run at once, their memory a
 | `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY` | none | The proxy settings: see [Connecting through a proxy](#connecting-through-a-proxy). |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Deadline for each request the probe sends to OneUptime. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Log a warning for requests to OneUptime slower than this. |
+| `PROBE_HOST_IP_ADDRESSES` | none | The host's IP addresses, separated by commas, for a probe without host networking: listed beside the probe's own each time it checks in. See [Run the probe](#run-the-probe). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximum monitor check results the probe groups into one batch request to OneUptime, from 1 to 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximum wait, in milliseconds, before the probe sends a partial batch of check results, from 0 to 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximum unsent check results buffered in memory on the probe while OneUptime is busy, from 1 to 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximum network device poll results the probe groups into one batch request to OneUptime, from 1 to 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximum wait, in milliseconds, before the probe sends a partial batch of network device poll results, from 0 to 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximum unsent network device poll results buffered in memory on the probe while OneUptime is busy, from 1 to 20000. |
 
 ### Network discovery
 
@@ -383,10 +454,28 @@ Requests that succeed but take longer than `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_
 
 On the OneUptime server side, a probe request that is answered slowly — or that the probe gave up on before a response was sent — is logged there too, with the probe's id. Those two logs together tell you which side of the connection is at fault.
 
+### A probe is behind
+
+A probe is **Behind** when its monitors wait more than a minute past their check time, so they are checked less often than set. Its **Status** in the **Custom Probes** table then says how far behind it is, such as 15 minutes: how long its longest-waiting monitor has waited past its check time. Its page says the same, and since when, under **Monitor Checks**. For the probes a self-hosted OneUptime runs itself, OneUptime Health in the Admin Dashboard says so too, with how far behind and since when. The same goes for the network devices it polls: when they wait more than a minute past their poll time, its **Status** reads **Behind** too, and its page shows **Network Device Polls** with how far and since when. Master admins are told when a global probe falls behind, and a [Probe Status monitor](/docs/monitor/probe-status-monitor) can raise an alert when one of yours does.
+
+A probe can also fall behind because OneUptime is not handing it its work: OneUptime's App replicas answer most probes' requests for work busy, and every probe falls behind at once. Its page then says so, and since when, in place of what to change on the probe. Nothing on the probe needs to change, and it catches up once OneUptime hands the work out again. On a self-hosted OneUptime, OneUptime Health in the Admin Dashboard names those App replicas and says what to do, starting with restarting them. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#be-told-when-email-or-the-probes-stop), and each of those replicas writes a `Probe alarm:` line to its log.
+
+A probe checks up to `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors at once, 500 with its defaults, and asks for more as soon as it has room. It asks for its monitors at the same moment of every minute, and when getting through what is due runs into the next minute, it asks earlier in the minute from then on, so its monitors are still checked every minute. It falls behind when more monitors are due than it can check, for example when many of their checks run until they time out. To let it catch up:
+
+- Update the probe. An older probe asks for its monitors only once a minute, so it checks at most `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitors a minute.
+- Let it check more monitors at once: raise `PROBE_MONITORING_WORKERS`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` with Docker Compose, or the probe's `monitoringWorkers` in the Helm chart's values.
+- Give it more CPU and memory, or run another copy of it with the same `PROBE_ID` and `PROBE_KEY`: the copies share its monitors.
+
+A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` network devices at once, 25 with its defaults, and asks for more as soon as it has room. It falls behind on them when more devices are due than it can poll, for example when many of them do not answer and their polls run until they time out. To let it catch up:
+
+- Update the probe. An older probe asks for its devices only once a minute, so it polls at most `NETWORK_DEVICE_POLL_FETCH_LIMIT` devices a minute, 250 by default.
+- Let it poll more devices at once: raise `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, then restart the probe. For the probes a self-hosted OneUptime runs, that is `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` with Docker Compose, or the probe's `networkDevicePollConcurrency` in the Helm chart's values.
+- Move some of its devices to another probe.
+
 ### Other problems
 
 :::details The probe stops right after it starts
-Its log names what is missing: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set`, or `PROBE_ID or REGISTER_PROBE_KEY should be set`. When all three are set but the ID and key do not match a probe, the probe tries 10 times, 30 seconds apart, then stops with `Unable to register probe after 10 attempts`. Copy the ID and key again with **Show ID and Key**.
+Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`. When all three are set but the ID and key do not match a probe, the probe tries 10 times, 30 seconds apart, then stops with `Unable to register probe after 10 attempts`. Copy the ID and key again with **Show ID and Key**.
 :::
 
 :::details The probe was working until someone reset its key

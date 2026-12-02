@@ -40,6 +40,7 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import MasterApiKey from "../../../Server/Utils/MasterApiKey";
 import { ensureMasterAdminPageAccess } from "../../../Server/Utils/MasterAdminPageAccess";
 import RealtimeAccessChanges, {
   RealtimeAccessChangeKind,
@@ -66,6 +67,7 @@ import {
   useInMemoryTable,
 } from "../TestingUtils/InMemoryRepository";
 import { clientTimeout } from "../TestingUtils/StatementFailures";
+import { answerMultiTenantReadsProjectByProject } from "../TestingUtils/MultiTenantReads";
 import {
   afterAll,
   afterEach,
@@ -81,6 +83,19 @@ import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
 import timers from "timers";
+import { treatEverySessionAsLive } from "../TestingUtils/LiveSessions";
+import { confirmEverySession } from "../TestingUtils/ReauthenticationConfirmed";
+
+/*
+ * A master admin's change to how someone signs in waits until the session confirms it's its
+ * person's (Confirm It's You, #10216): every session here has confirmed.
+ * The check itself, through the same hooks and routes, is pinned by
+ * Tests/Server/Services/AdminReauthenticationGates.test.ts and
+ * Tests/Server/API/AdminReauthenticationRoutes.test.ts.
+ */
+beforeEach(() => {
+  confirmEverySession();
+});
 
 /*
  * A real Express app: an error that walks the routes registered after the
@@ -145,6 +160,9 @@ const OTHER_PROJECT_ID: ObjectID = new ObjectID(
 // The instance-wide master API key (Admin Dashboard > Settings > API Key).
 const MASTER_API_KEY: string = "6c000000-0000-4000-8000-0000000000b1";
 
+// What the server's settings row holds of it: its hash (#7901).
+const MASTER_API_KEY_HASH: string = MasterApiKey.hash(MASTER_API_KEY);
+
 // The server's own settings: the one GlobalConfig row (Admin Dashboard > Settings).
 const GLOBAL_CONFIG_ID: ObjectID = ObjectID.getZeroObjectID();
 
@@ -171,7 +189,7 @@ let people: People;
 let users: InMemoryTable;
 let globalConfigs: InMemoryTable;
 
-// Whether the server's own Require SSO for Login is on.
+// Whether the server's own Require SSO to Sign In is on.
 let serverRequiresSso: boolean = false;
 
 interface Reached {
@@ -291,6 +309,8 @@ beforeAll(async () => {
   jest
     .spyOn(UserService, "updateLastActive")
     .mockResolvedValue(undefined as never);
+  // The sessions these tokens name are live: what an ended one does is EndedSessionAccessToken.test.ts.
+  treatEverySessionAsLive();
   jest
     .spyOn(ProjectService, "updateLastActive")
     .mockResolvedValue(undefined as never);
@@ -348,6 +368,8 @@ beforeAll(async () => {
     ): Promise<UserTenantAccessPermission | null> => {
       return isMember(userId, projectId) ? memberPermissionIn(projectId) : null;
     }) as never);
+  // A request across projects, answered through the stubbed lookups above.
+  answerMultiTenantReadsProjectByProject();
   jest
     .spyOn(TeamMemberService, "getTeamIdsForUser")
     .mockResolvedValue([] as never);
@@ -369,6 +391,17 @@ beforeAll(async () => {
     .mockImplementation((async (data: { userId: ObjectID }): Promise<Email> => {
       record(`send-password-reset-link ${data.userId.toString()}`, undefined);
       return new Email("someone@example.com");
+    }) as never);
+  jest
+    .spyOn(UserService, "getSetPasswordLink")
+    .mockImplementation((async (data: {
+      userId: ObjectID;
+    }): Promise<{ link: string; email: Email }> => {
+      record(`set-password-link ${data.userId.toString()}`, undefined);
+      return {
+        link: "https://oneuptime.example.com/accounts/set-password/token",
+        email: new Email("someone@example.com"),
+      };
     }) as never);
   jest
     .spyOn(UserService, "setTwoFactorAuthRequired")
@@ -494,14 +527,19 @@ beforeEach(() => {
     userRow(people.member, { name: "Mo Member", isMasterAdmin: false }),
   ]);
 
-  globalConfigs = useInMemoryTable(GlobalConfigService, [
-    {
-      _id: GLOBAL_CONFIG_ID.toString(),
-      isMasterApiKeyEnabled: true,
-      masterApiKey: MASTER_API_KEY,
-      smtpHost: "smtp.example.com",
-    },
-  ]);
+  // Answering only what a read selects, as Postgres does.
+  globalConfigs = useInMemoryTable(
+    GlobalConfigService,
+    [
+      {
+        _id: GLOBAL_CONFIG_ID.toString(),
+        isMasterApiKeyEnabled: true,
+        masterApiKey: MASTER_API_KEY_HASH,
+        smtpHost: "smtp.example.com",
+      },
+    ],
+    { answersOnlySelectedColumns: true },
+  );
 });
 
 afterEach(() => {
@@ -664,6 +702,16 @@ const MASTER_ADMIN_ROUTES: Array<MasterAdminRoute> = [
     },
     reaches: (target: ObjectID): string => {
       return `send-password-reset-link ${target.toString()}`;
+    },
+  },
+  {
+    name: "copy a link to set someone's first password",
+    method: "POST",
+    path: (target: ObjectID): string => {
+      return `/api/user/${target.toString()}/set-password-link`;
+    },
+    reaches: (target: ObjectID): string => {
+      return `set-password-link ${target.toString()}`;
     },
   },
   {
@@ -941,7 +989,7 @@ describe("a master admin whose access was removed, with the session they already
     // Refused by the project's own permission checks, as anyone outside it is.
     expect(result.status).toBe(ExceptionCode.NotAuthorizedException);
     expect(errorMessageOf(result)).toContain(
-      "You do not have permissions to read Label.",
+      "You do not have permission to read labels.",
     );
 
     // Asked only as the person they are now: never as a master admin.
@@ -1101,7 +1149,9 @@ describe("in a request across their projects", () => {
     await listLabelsAcrossProjects(formerSession);
 
     const signedOut: Array<string> = namesOf(
-      UserPermissionUtil.getDefaultUserTenantAccessPermission(THEIR_PROJECT_ID),
+      UserPermissionUtil.getSsoSignInAwaitedTenantAccessPermission(
+        THEIR_PROJECT_ID,
+      ),
     );
 
     expect(signedOut).not.toContain(Permission.ProjectAdmin);
@@ -1217,9 +1267,10 @@ describe("removed on another app server", () => {
 /*
  * The server's own settings (Admin Dashboard > Settings) are read and
  * written through their own CRUD API, which only a master admin passes:
- * mail and SMS credentials, the server's sign-in rules, and the master API
- * key - a credential of its own that outlives any session. They are held
- * to the account like every other master-admin power.
+ * mail and SMS credentials and the server's sign-in rules. They are held
+ * to the account like every other master-admin power. The master API key -
+ * a credential of its own that outlives any session - is not among what
+ * they read: only its hash is kept (#7901), and not even that is read back.
  */
 describe("the server's own settings", () => {
   function readSettings(session: string): Promise<HttpResult> {
@@ -1240,14 +1291,16 @@ describe("the server's own settings", () => {
     });
   }
 
-  test("a master admin reads them, the master API key among them", async () => {
+  test("a master admin reads them, but never the master API key, nor its hash", async () => {
     const result: HttpResult = await readSettings(
       sessionOf(people.former, true),
     );
 
     expect(result.status).toBe(200);
-    expect((result.body as JSONObject)["masterApiKey"]).toBeTruthy();
-    expect(JSON.stringify(result.body)).toContain(MASTER_API_KEY);
+    expect((result.body as JSONObject)["smtpHost"]).toBeTruthy();
+    expect((result.body as JSONObject)["masterApiKey"]).toBeUndefined();
+    expect(result.text).not.toContain(MASTER_API_KEY_HASH);
+    expect(result.text).not.toContain(MASTER_API_KEY);
   });
 
   test("a master admin whose access was removed no longer reads them, nor changes them", async () => {
@@ -1260,7 +1313,7 @@ describe("the server's own settings", () => {
     const read: HttpResult = await readSettings(formerSession);
 
     expect(read.status).toBe(ExceptionCode.NotAuthorizedException);
-    expect(read.text).not.toContain(MASTER_API_KEY);
+    expect(read.text).not.toContain("smtp.example.com");
 
     const write: HttpResult = await changeSettings(formerSession);
 

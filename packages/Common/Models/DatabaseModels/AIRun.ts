@@ -32,6 +32,7 @@ import {
 } from "../../Types/AI/AIChatTypes";
 import CodeFixTaskContext from "../../Types/AI/CodeFixTaskContext";
 import { CodeTaskChanges, CodeTaskOutcome } from "../../Types/AI/CodeTask";
+import LlmType from "../../Types/LLM/LlmType";
 
 /*
  * One AI agent execution (a chat turn today; an investigation later). Runs
@@ -619,10 +620,14 @@ export default class AIRun extends BaseModel {
   public triggeredByAiInsightId?: ObjectID = undefined;
 
   /*
-   * Set when the run triages a security case (SecurityCaseTriageRunner):
-   * the case OneUptime AI read, whose card shows the run and whose timeline
-   * the report is posted to. A triage reads only; it never changes the case
-   * beyond the read it records on it.
+   * The security case the run is about. An Investigation run triages it
+   * (SecurityCaseTriageRunner): the case OneUptime AI read, whose card shows
+   * the run and whose timeline the report is posted to; a triage reads only,
+   * and never changes the case beyond the read it records on it. A CodeFix
+   * run fixes what the case's requests broke (#10347): Fix With AI asked
+   * for it from the case's playbook, and the pull request it opens carries
+   * the case (AIAgentTaskPullRequest.securityCaseId). Every reader of a
+   * case's triage asks for its Investigation runs alone.
    */
   @ColumnAccessControl({
     create: [],
@@ -641,7 +646,7 @@ export default class AIRun extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Triggered By Security Case ID",
     description:
-      "The security case this run triaged (for security case triage runs).",
+      "The security case this run is about: the case a triage run read, or the case a code fix was asked for from.",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -649,6 +654,39 @@ export default class AIRun extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredBySecurityCaseId?: ObjectID = undefined;
+
+  /*
+   * Set when the run is about a Data Security issue (#10364): a code task
+   * Fix with AI started for one issue, and the AI runs OneUptime AI starts
+   * on its own for an issue. Only the issue's id: a run is read by every
+   * Project Member and Viewer, and what the issue says is for the people
+   * who read the issue.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Triggered By Data Security Issue ID",
+    description:
+      "The Data Security issue this run is about: a fix asked for it, or work OneUptime AI started on it.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public triggeredByDataSecurityIssueId?: ObjectID = undefined;
 
   /*
    * Set on RemediationPlan runs: the AutoRemediationSuggestion this planning
@@ -852,6 +890,109 @@ export default class AIRun extends BaseModel {
   })
   public lastHeartbeatAt?: Date = undefined;
 
+  /*
+   * When a queued run is due (issues #6437, #6438): set each time the run
+   * goes back to the queue - after a failed attempt, the wait before the
+   * next one (Server/Utils/AI/AIRunRetryPolicy); after a hand-back or a
+   * stale attempt, at once. The queue starts a run only once it is due, and
+   * its time in the queue counts from here, not from when it was created.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Retry At",
+    description:
+      "When a run that went back to the queue is due to be tried again.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public retryAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    type: TableColumnType.Number,
+    title: "Automatic Retries",
+    description:
+      "How many times this code-fix run was queued again by itself after an attempt failed for a reason trying again can fix (the AI model provider busy or down, a timeout, the network, its Runner going away). Code tasks try at most three attempts in all.",
+    isDefaultValueColumn: true,
+    defaultValue: 0,
+  })
+  @Column({
+    nullable: false,
+    default: 0,
+    type: ColumnType.Number,
+  })
+  public autoRetryCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Next Attempt At",
+    description:
+      "When a code-fix run queued again by itself may be picked up: no worker takes it before then. Empty for a run that waits for nothing.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public nextAttemptAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Retry Reason",
+    description:
+      "What the attempt before failed with, for a code-fix run that was queued again by itself.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public retryReason?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -943,6 +1084,67 @@ export default class AIRun extends BaseModel {
     default: 0,
   })
   public totalCostInUSDCents?: number = undefined;
+
+  /*
+   * The model that wrote the run's answer - the model of its last LLM call,
+   * as its provider named it (the provider's Model Name, or the one the
+   * provider chose for a blank one) - recorded when the run completes, so
+   * AI Results can tell what each model's investigations came to (#7762).
+   * A run whose calls used more than one model, because its provider was
+   * changed or removed while it ran, has the one that wrote the answer
+   * people judged. Empty for a run that completed before OneUptime recorded
+   * it, and for a run that never completed. Each call's own model is on its
+   * LlmLog row. Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Model Name",
+    description:
+      "The model that wrote this run's answer, as its LLM provider named it. Recorded when the run completes; empty for runs that completed before OneUptime recorded it.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public modelName?: string = undefined;
+
+  // The type of the LLM provider whose model wrote the answer (LlmType).
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(LlmType),
+    title: "LLM Provider Type",
+    description:
+      "The type of the LLM provider whose model wrote this run's answer (OpenAI, Anthropic, Ollama...). Recorded when the run completes.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public llmProviderType?: LlmType = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1118,6 +1320,67 @@ export default class AIRun extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeTaskId?: ObjectID = undefined;
+
+  /*
+   * The incidents and alerts a Code task carries without being a fix of one
+   * (#9186): a person added them as context to a request or a reply, or the
+   * task was asked from a postmortem action item and carries its incident.
+   * A task carries what every one of its turns carries, so a reply that adds
+   * one adds it to its task too (AIRunService). A list of ids each, a task
+   * can carry several. Read by AIRunOutputReadFilter: a task carrying a
+   * private incident or alert - every turn of it, and its pull request - is
+   * read only by those who may read every one of them; one carrying a record
+   * that is gone, only by Project Owners and Project Admins. Not
+   * triggeredByIncidentId and triggeredByAlertId, which the fix-task
+   * triggers, the daily fix-task limit and the AI logs read as a fix of the
+   * record. Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Carried Incident IDs",
+    description:
+      "IDs of the incidents this code task carries without being a fix of one: added as context to its request or a reply, or the incident of the postmortem action item it was asked from.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public carriedIncidentIds?: Array<string> = undefined;
+
+  // The alert counterpart of carriedIncidentIds.
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Carried Alert IDs",
+    description:
+      "IDs of the alerts this code task carries without being a fix of one: added as context to its request or a reply.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public carriedAlertIds?: Array<string> = undefined;
 
   /*
    * A request's title: the first line of what the person asked (CodeTask
@@ -1411,45 +1674,6 @@ export default class AIRun extends BaseModel {
     type: ColumnType.Date,
   })
   public autoGradeAt?: Date = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [],

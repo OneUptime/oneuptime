@@ -1,6 +1,6 @@
 import { ButtonStyleType } from "../Button/Button";
+import DetailListSkeleton from "../Skeleton/DetailListSkeleton";
 import ButtonType from "../Button/ButtonTypes";
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import BasicForm, {
   BaseComponentProps as BasicFormComponentProps,
   BasicFormHandle,
@@ -22,6 +22,8 @@ import React, { ReactElement, useEffect, useRef, useState } from "react";
 
 export interface ComponentProps<T extends GenericObject> {
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's own prop).
+  isTitleTranslated?: boolean | undefined;
   /*
    * Identifies this form in the "FORM SUBMIT" analytics event. Falls back to
    * formProps.name and then to the modal title, so every modal reports a
@@ -30,6 +32,8 @@ export interface ComponentProps<T extends GenericObject> {
   name?: string | undefined;
   isLoading?: boolean | undefined;
   error?: string | undefined;
+  // What the dialog was doing, said first for an error nobody explained (Modal).
+  errorWhatFailed?: string | undefined;
   onClose?: undefined | (() => void);
   submitButtonText?: undefined | string;
   onSubmit?: undefined | ((data: T) => void);
@@ -56,6 +60,11 @@ export interface ComponentProps<T extends GenericObject> {
    * it shows: its fields wait for it.
    */
   isSubmitting?: boolean | undefined;
+  /*
+   * Override whether dirty dialogs ask before discarding edits (Modal).
+   * Defaults to true.
+   */
+  confirmCloseWhenDirty?: boolean | undefined;
 }
 
 const BasicFormModal: <T extends GenericObject>(
@@ -64,6 +73,7 @@ const BasicFormModal: <T extends GenericObject>(
   props: ComponentProps<T>,
 ): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(props.isLoading));
+  const [isFormDirty, setIsFormDirty] = useState<boolean>(false);
   const formRef: React.MutableRefObject<BasicFormHandle | null> =
     useRef<BasicFormHandle | null>(null);
 
@@ -118,13 +128,15 @@ const BasicFormModal: <T extends GenericObject>(
       })}
       submitButtonType={ButtonType.Submit}
       isLoading={isLoading || Boolean(props.isSubmitting)}
+      isDirty={isFormDirty}
+      confirmCloseWhenDirty={props.confirmCloseWhenDirty}
       onSubmit={footer.onSubmit}
       secondaryButton={footer.secondaryButton}
     >
       <OpenFormSectionsContext.Provider
         value={openFormSections.reportSectionOpen}
       >
-        {isLoading && <ComponentLoader />}
+        {isLoading && <DetailListSkeleton fields={3} columns={1} />}
 
         {/*
          * props.error is drawn once, by the Modal (it is among the props
@@ -152,6 +164,10 @@ const BasicFormModal: <T extends GenericObject>(
             onIsLastFormStep={(isLastFormStep: boolean) => {
               setIsOnLastFormStep(isLastFormStep);
               props.formProps.onIsLastFormStep?.(isLastFormStep);
+            }}
+            onDirtyChange={(isDirty: boolean) => {
+              setIsFormDirty(isDirty);
+              props.formProps.onDirtyChange?.(isDirty);
             }}
             ref={formRef}
             onLoadingChange={(isFormLoading: boolean) => {

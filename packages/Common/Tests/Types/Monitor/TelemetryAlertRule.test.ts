@@ -1,5 +1,6 @@
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import { JSONObject } from "../../../Types/JSON";
+import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import {
   AnomalyDetectionSensitivity,
   CheckOn,
@@ -278,14 +279,63 @@ describe("Which monitor types have a rule", () => {
     }
   });
 
+  test("all 12 infrastructure metric types, Profiles, SecurityEvents, and Llm also use the simple rule builder", () => {
+    const extendedMetricTypes: Array<MonitorType> = [
+      MonitorType.Host,
+      MonitorType.Kubernetes,
+      MonitorType.Docker,
+      MonitorType.Podman,
+      MonitorType.DockerSwarm,
+      MonitorType.Proxmox,
+      MonitorType.OpenStack,
+      MonitorType.VMware,
+      MonitorType.XcpNg,
+      MonitorType.Ceph,
+      MonitorType.StorageArray,
+      MonitorType.IoTDevice,
+    ];
+
+    for (const monitorType of extendedMetricTypes) {
+      expect(TelemetryAlertRuleUtil.isRuleMonitorType(monitorType)).toBe(true);
+      expect(TelemetryAlertRuleUtil.getMeasureCheckOn(monitorType)).toBe(
+        CheckOn.MetricValue,
+      );
+      expect(TelemetryAlertRuleUtil.isMetricRuleMonitorType(monitorType)).toBe(
+        true,
+      );
+      expect(TelemetryAlertRuleUtil.isCountMonitorType(monitorType)).toBe(
+        false,
+      );
+    }
+
+    expect(TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.Profiles)).toBe(
+      true,
+    );
+    expect(TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.Profiles)).toBe(
+      CheckOn.ProfileCount,
+    );
+    expect(
+      TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.SecurityEvents),
+    ).toBe(true);
+    expect(
+      TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.SecurityEvents),
+    ).toBe(CheckOn.SecurityEventCount);
+    expect(TelemetryAlertRuleUtil.isRuleMonitorType(MonitorType.Llm)).toBe(
+      true,
+    );
+    expect(TelemetryAlertRuleUtil.getMeasureCheckOn(MonitorType.Llm)).toBe(
+      CheckOn.LlmBadAnswerPercent,
+    );
+  });
+
   test("every other monitor type keeps the full criteria editor", () => {
     const others: Array<MonitorType> = (
       Object.values(MonitorType) as Array<MonitorType>
     ).filter((monitorType: MonitorType) => {
-      return !TELEMETRY_TYPES.includes(monitorType);
+      return !TelemetryAlertRuleUtil.RULE_MONITOR_TYPES.includes(monitorType);
     });
 
-    expect(others.length).toBeGreaterThan(20);
+    expect(others.length).toBeGreaterThan(15);
 
     for (const monitorType of others) {
       expect(TelemetryAlertRuleUtil.isRuleMonitorType(monitorType)).toBe(false);
@@ -341,11 +391,12 @@ describe("The comparisons the rule editor offers", () => {
         monitorType: MonitorType.Traces,
       }),
     ).toEqual([...threshold, ...anomaly]);
+    // A metric's value is also asked "anything but", after Exactly (#10449).
     expect(
       TelemetryAlertRuleUtil.getComparisons({
         monitorType: MonitorType.Metrics,
       }),
-    ).toEqual([...threshold, ...anomaly, ...forecast]);
+    ).toEqual([...threshold, FilterType.NotEqualTo, ...anomaly, ...forecast]);
     // The count against its own earlier weeks (ExceptionLearnedBaseline).
     expect(
       TelemetryAlertRuleUtil.getComparisons({
@@ -1868,7 +1919,14 @@ describe("Matching a value, as the server compares one number", () => {
  * exactly as before - with no measure.
  */
 describe("an Exceptions rule's measure", () => {
-  test("Exceptions offer four measures; every other type its one", () => {
+  test("Exceptions offer six measures; every other type its one", () => {
+    /*
+     * The share of sessions with an exception is a rule's (#9716), and so
+     * is the share of installs (#9924), which the rule editor offers as "A
+     * share of installs"; the sessions and installs alone are not: they say
+     * how much the app was used, a floor for those shares in the criteria
+     * editor.
+     */
     expect(
       TelemetryAlertRuleUtil.getMeasureOptions(MonitorType.Exceptions),
     ).toEqual([
@@ -1876,7 +1934,25 @@ describe("an Exceptions rule's measure", () => {
       CheckOn.NewExceptionCount,
       CheckOn.RegressedExceptionCount,
       CheckOn.ExceptionCountIncreasePercent,
+      CheckOn.SessionsWithExceptionsPercent,
+      CheckOn.InstallsWithExceptionsPercent,
     ]);
+
+    for (const volume of [CheckOn.SessionCount, CheckOn.InstallCount]) {
+      expect(
+        TelemetryAlertRuleUtil.getRuleMeasure({
+          monitorType: MonitorType.Exceptions,
+          rule: { measure: volume },
+        }),
+      ).toBe(CheckOn.ExceptionCount);
+    }
+
+    expect(
+      TelemetryAlertRuleUtil.getRuleMeasure({
+        monitorType: MonitorType.Exceptions,
+        rule: { measure: CheckOn.InstallsWithExceptionsPercent },
+      }),
+    ).toBe(CheckOn.InstallsWithExceptionsPercent);
     expect(TelemetryAlertRuleUtil.getMeasureOptions(MonitorType.Logs)).toEqual([
       CheckOn.LogCount,
     ]);
@@ -2107,5 +2183,154 @@ describe("A metric's forecast reads and writes as a rule", () => {
       rule: null,
       problem: TelemetryAlertRuleShapeProblem.UnsupportedCondition,
     });
+  });
+});
+
+/*
+ * Issue #6460: a Service Bus namespace's metrics arrive once per queue, and
+ * its own number is their Sum - a count's in any interval, messages
+ * waiting's only by the minute, which a Metrics monitor reads a window of
+ * up to 3 hours in (MetricQueryCloudAggregation). A rule's new window that
+ * moves the monitor to other intervals takes each query's default
+ * aggregation for them; one picked is kept.
+ */
+describe("A Metrics rule's window, on a namespace's metrics", () => {
+  const SHOP: string =
+    "/subscriptions/3f2b8c1e-5a6d-4e7f-9a0b-1c2d3e4f5a6b/resourceGroups/rg-prod/providers/Microsoft.ServiceBus/namespaces/shop";
+
+  type NamespaceQuery = { metricName: string; aggregationType: string };
+
+  type NamespaceStepFunction = (
+    queries: Array<NamespaceQuery>,
+    rollingTime: RollingTime,
+  ) => MonitorStep;
+
+  // A Metrics step reading the namespace's metrics, with the default criteria.
+  const namespaceStep: NamespaceStepFunction = (
+    queries: Array<NamespaceQuery>,
+    rollingTime: RollingTime,
+  ): MonitorStep => {
+    const step: MonitorStep = defaultStep(MonitorType.Metrics);
+
+    step.setMetricMonitor({
+      metricViewConfig: {
+        queryConfigs: queries.map((query: NamespaceQuery, index: number) => {
+          return {
+            metricAliasData: {
+              metricVariable: String.fromCharCode(97 + index),
+              title: "",
+              description: "",
+              legend: "",
+              legendUnit: "",
+            },
+            metricQueryData: {
+              filterData: {
+                metricName: query.metricName,
+                attributes: { "azuremonitor.resource_id": SHOP },
+                aggegationType: query.aggregationType,
+              },
+            },
+          } as any;
+        }),
+        formulaConfigs: [],
+      },
+      rollingTime,
+    });
+
+    return step;
+  };
+
+  type WindowFunction = (
+    step: MonitorStep,
+    rollingTime: RollingTime,
+  ) => MonitorStep;
+
+  const withWindow: WindowFunction = (
+    step: MonitorStep,
+    rollingTime: RollingTime,
+  ): MonitorStep => {
+    return TelemetryAlertRuleUtil.write({
+      monitorType: MonitorType.Metrics,
+      monitorStep: step,
+      rule: { ...ruleOf(MonitorType.Metrics, step), rollingTime },
+    });
+  };
+
+  type AggregationsFunction = (step: MonitorStep) => Array<unknown>;
+
+  const aggregationsOf: AggregationsFunction = (
+    step: MonitorStep,
+  ): Array<unknown> => {
+    return step.data!.metricMonitor!.metricViewConfig.queryConfigs.map(
+      (config: MetricQueryConfigData): unknown => {
+        return config.metricQueryData.filterData.aggegationType;
+      },
+    );
+  };
+
+  test("past 3 hours messages waiting go back to the average and messages in stay summed; within 3 hours they are summed again", () => {
+    const step: MonitorStep = namespaceStep(
+      [
+        { metricName: "azure_activemessages_average", aggregationType: "Sum" },
+        { metricName: "azure_incomingmessages_total", aggregationType: "Sum" },
+      ],
+      RollingTime.Past15Minutes,
+    );
+
+    const longer: MonitorStep = withWindow(step, RollingTime.Past6Hours);
+
+    expect(longer.data!.metricMonitor!.rollingTime).toBe(
+      RollingTime.Past6Hours,
+    );
+    expect(aggregationsOf(longer)).toEqual(["Avg", "Sum"]);
+    // The step handed in is not changed.
+    expect(aggregationsOf(step)).toEqual(["Sum", "Sum"]);
+
+    const shorter: MonitorStep = withWindow(longer, RollingTime.Past3Hours);
+
+    expect(shorter.data!.metricMonitor!.rollingTime).toBe(
+      RollingTime.Past3Hours,
+    );
+    expect(aggregationsOf(shorter)).toEqual(["Sum", "Sum"]);
+  });
+
+  test("a window read in the same intervals leaves the queries as they are", () => {
+    const step: MonitorStep = namespaceStep(
+      [{ metricName: "azure_activemessages_average", aggregationType: "Avg" }],
+      RollingTime.Past15Minutes,
+    );
+
+    expect(aggregationsOf(withWindow(step, RollingTime.Past3Hours))).toEqual([
+      "Avg",
+    ]);
+  });
+
+  test("an aggregation picked on a query is kept, whatever the window", () => {
+    const step: MonitorStep = namespaceStep(
+      [
+        { metricName: "azure_activemessages_average", aggregationType: "Max" },
+        {
+          metricName: "azure_serversendlatency_average",
+          aggregationType: "Avg",
+        },
+      ],
+      RollingTime.Past15Minutes,
+    );
+
+    expect(aggregationsOf(withWindow(step, RollingTime.Past1Hours))).toEqual([
+      "Max",
+      "Avg",
+    ]);
+  });
+
+  test("a CPU's average reads as it did", () => {
+    const step: MonitorStep = metricStep();
+    step.setMonitorCriteria(
+      defaultStep(MonitorType.Metrics).data!.monitorCriteria,
+    );
+
+    expect(aggregationsOf(withWindow(step, RollingTime.Past6Hours))).toEqual([
+      "Avg",
+    ]);
   });
 });

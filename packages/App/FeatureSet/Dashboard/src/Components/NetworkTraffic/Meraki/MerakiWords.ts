@@ -1,3 +1,4 @@
+import { formatRelativeAmount } from "Common/Types/DateLanguage";
 import NetworkControllerConnection from "Common/Models/DatabaseModels/NetworkControllerConnection";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
@@ -31,6 +32,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatRelativeTime, isJustNow } from "../../Home/HomeRelativeTime";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * What the Traffic pages say about a Meraki connection, in the dashboard's
@@ -133,6 +135,10 @@ export const MERAKI_TONE_PILL: Record<MerakiTone, Color> = {
 export const MERAKI_CONNECTION_NAME: string =
   translationKey("Meraki connection");
 
+// The same, counted: "2 Meraki connections have the same name as..." (TwinMarks).
+export const MERAKI_CONNECTIONS_NAME: string =
+  translationKey("Meraki connections");
+
 export interface MerakiTimeOptions {
   // The reader's language code ("de" reads "vor 2 Minuten"); English if unset.
   language?: string | undefined;
@@ -176,13 +182,16 @@ export function getMerakiReadTime(
     Math.round((now.getTime() - readAt.getTime()) / 1000),
   );
 
-  try {
-    return new Intl.RelativeTimeFormat(options.language || "en", {
-      numeric: "always",
-    }).format(-seconds, "second");
-  } catch {
-    return `${seconds} ${seconds === 1 ? "second" : "seconds"} ago`;
-  }
+  // The number held to its unit: "12\u00A0seconds ago" (#8456).
+  return (
+    formatRelativeAmount({
+      count: seconds,
+      unit: "second",
+      isFuture: false,
+      locale: options.language || "en",
+    }) ||
+    `${seconds}${NO_BREAK_SPACE}${seconds === 1 ? "second" : "seconds"} ago`
+  );
 }
 
 /*

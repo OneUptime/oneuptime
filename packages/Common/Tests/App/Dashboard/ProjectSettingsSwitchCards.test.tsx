@@ -27,8 +27,9 @@ import { getJestSpyOn } from "../../Spy";
  *   - Settings > Project: "Let OneUptime support access this project"
  *     (where OneUptime bills), asking - and saying what it grants - before
  *     it lets support in;
- *   - Settings > Feature Flags: "Monitor Groups", no dialog either way;
- *   - Settings > SSO: "Require SSO for Login", asking with a red button
+ *   - Settings > Products, under Monitors: "Monitor Groups", no dialog
+ *     either way (it was the one switch of Settings > Feature Flags);
+ *   - Settings > SSO: "Require SSO to Sign In", asking with a red button
  *     before it locks out everyone not signed in with SSO.
  *
  * The real cards, switches and dialogs are rendered; only the network, the
@@ -94,12 +95,21 @@ import RequireSsoForLoginSwitchCopy, {
   REQUIRE_SSO_FOR_LOGIN_SWITCH_COLUMN,
   REQUIRE_SSO_FOR_LOGIN_SWITCH_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Project/RequireSsoForLoginSwitchCopy";
+import ManageSignInWithSsoSwitchCopy, {
+  MANAGE_SIGN_IN_WITH_SSO_SWITCH_COLUMN,
+  MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Project/ManageSignInWithSsoSwitchCopy";
 import MonitorGroupsSwitchCopy, {
   MONITOR_GROUPS_SWITCH_COLUMN,
   MONITOR_GROUPS_SWITCH_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupsSwitchCopy";
 import ProjectSettingsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/ProjectSettings";
-import FeatureFlagsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/FeatureFlags";
+import {
+  REQUIRE_UNIQUE_NAMES_COLUMN,
+  REQUIRE_UNIQUE_NAMES_SWITCH_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Project/RequireUniqueNamesCopy";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
+import MonitorGroupsSwitchRow from "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupsSwitchRow";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
@@ -179,6 +189,11 @@ beforeEach(() => {
     },
   );
   getJestSpyOn(ProjectUtil, "getCurrentPlan").mockReturnValue(null);
+  // The names the project holds twice, under Unique Names: none.
+  getJestSpyOn(UniqueNamesApi, "readDuplicates").mockResolvedValue({
+    requireUniqueNames: false,
+    kinds: [],
+  });
 });
 
 afterEach(() => {
@@ -382,35 +397,84 @@ describe("Settings > Project", () => {
     expect(
       screen.queryByTestId(CUSTOMER_SUPPORT_ACCESS_SWITCH_TEST_ID),
     ).toBeNull();
-    expect(getItemMock).not.toHaveBeenCalled();
+    // Nothing reads whether support may come in.
+    expect(
+      getItemMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        return Boolean(
+          (call[0] as ItemCall).select["letCustomerSupportAccessProject"],
+        );
+      }),
+    ).toHaveLength(0);
+  });
+
+  test("Unique Names follows the Project Details card, wherever OneUptime runs (#10761)", async () => {
+    for (const billing of [true, false]) {
+      billingEnabledForTest = billing;
+      getItemMock.mockClear();
+
+      renderPage();
+      await flush();
+
+      const details: HTMLElement = screen.getByTestId(
+        "card-model-detail-Project Details",
+      );
+      const control: HTMLElement = screen.getByTestId(
+        REQUIRE_UNIQUE_NAMES_SWITCH_TEST_ID,
+      );
+
+      expect(
+        details.compareDocumentPosition(control) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        getItemMock.mock.calls.some((call: Array<unknown>): boolean => {
+          const read: ItemCall = call[0] as ItemCall;
+          return (
+            read.id.toString() === PROJECT_ID &&
+            Boolean(read.select[REQUIRE_UNIQUE_NAMES_COLUMN])
+          );
+        }),
+      ).toBe(true);
+
+      cleanup();
+    }
   });
 });
 
-describe("Settings > Feature Flags: Monitor Groups", () => {
-  async function renderPage(): Promise<HTMLElement> {
-    render(
-      <FeatureFlagsPage
-        pageRoute={new Route("/dashboard")}
-        currentProject={null}
-        hasPaymentMethod={true}
-      />,
-    );
+describe("Settings > Products: Monitor Groups, under Monitors", () => {
+  function projectWith(isOn?: boolean): Project {
+    const project: Project = new Project();
+    project._id = PROJECT_ID;
+
+    if (isOn !== undefined) {
+      project.isFeatureFlagMonitorGroupsEnabled = isOn;
+    }
+
+    return project;
+  }
+
+  async function renderRow(isOn?: boolean): Promise<HTMLElement> {
+    render(<MonitorGroupsSwitchRow project={projectWith(isOn)} />);
     await flush();
     return screen.getByTestId(MONITOR_GROUPS_SWITCH_TEST_ID);
   }
 
-  test("is the Feature Flags card's one switch, saying what monitor groups are", async () => {
-    const control: HTMLElement = await renderPage();
+  function lockedReasonOf(control: HTMLElement): string {
+    return (control.getAttribute("aria-describedby") || "")
+      .split(" ")
+      .map((id: string): string => {
+        return document.getElementById(id)?.textContent || "";
+      })
+      .join(" ");
+  }
 
-    expect(
-      screen.getByText(MonitorGroupsSwitchCopy.cardTitle),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(MonitorGroupsSwitchCopy.cardDescription),
-    ).toBeInTheDocument();
+  test("is a switch named Monitor Groups, saying what monitor groups are, read off the selected project", async () => {
+    const control: HTMLElement = await renderRow();
+
     expect(
       screen.getByRole("switch", { name: MonitorGroupsSwitchCopy.switchTitle }),
     ).toBe(control);
+    // A new project has them off.
     expect(control).toHaveAttribute("aria-checked", "false");
 
     const describedBy: string = control.getAttribute("aria-describedby") || "";
@@ -423,13 +487,11 @@ describe("Settings > Feature Flags: Monitor Groups", () => {
     );
     expect(screen.queryByRole("button", { name: /Edit/ })).toBeNull();
 
-    const call: ItemCall = getItemMock.mock.calls[0]![0] as ItemCall;
-
-    expect(call.id.toString()).toBe(PROJECT_ID);
-    expect(call.select).toEqual({ isFeatureFlagMonitorGroupsEnabled: true });
+    // The menus' own copy of the project: nothing is read again.
+    expect(getItemMock).not.toHaveBeenCalled();
   });
 
-  test("turning it on saves at once, with no dialog, and tells the rest of the dashboard", async () => {
+  test("turning it on saves the project's column at once, with no dialog, and tells the rest of the dashboard", async () => {
     const heard: Array<boolean> = [];
 
     const unsubscribe: () => void = subscribeToModelSwitchSaved({
@@ -441,11 +503,14 @@ describe("Settings > Feature Flags: Monitor Groups", () => {
       },
     });
 
-    const control: HTMLElement = await renderPage();
+    const control: HTMLElement = await renderRow(false);
 
     await press(control);
 
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    expect(updateCall().modelType).toBe(Project);
+    expect(updateCall().id.toString()).toBe(PROJECT_ID);
     expect(updateCall().data).toEqual({
       isFeatureFlagMonitorGroupsEnabled: true,
     });
@@ -455,15 +520,16 @@ describe("Settings > Feature Flags: Monitor Groups", () => {
         exact: false,
       }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByTestId(`${MONITOR_GROUPS_SWITCH_TEST_ID}-status`),
+    ).toHaveTextContent("Saved");
     expect(heard).toEqual([true]);
 
     unsubscribe();
   });
 
   test("turning it off saves at once too: it deletes no group", async () => {
-    stored = { isFeatureFlagMonitorGroupsEnabled: true };
-
-    const control: HTMLElement = await renderPage();
+    const control: HTMLElement = await renderRow(true);
 
     expect(control).toHaveAttribute("aria-checked", "true");
 
@@ -477,9 +543,68 @@ describe("Settings > Feature Flags: Monitor Groups", () => {
       "Turning this off deletes no group.",
     );
   });
+
+  test("a refused save moves it back and says why", async () => {
+    updateByIdMock.mockImplementation(async (): Promise<unknown> => {
+      throw new Error("You do not have permission to update this record.");
+    });
+
+    const control: HTMLElement = await renderRow(false);
+
+    await press(control);
+
+    expect(control).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByTestId(`${MONITOR_GROUPS_SWITCH_TEST_ID}-row`),
+    ).toHaveTextContent("You do not have permission to update this record.");
+    expect(
+      screen.getByTestId(`${MONITOR_GROUPS_SWITCH_TEST_ID}-status`),
+    ).not.toHaveTextContent("Saved");
+  });
+
+  /*
+   * The same people as on Feature Flags: whoever the column lets change it -
+   * a Project Owner, or a role with Edit Project or Manage Billing.
+   */
+  test.each([
+    [Permission.ProjectOwner],
+    [Permission.EditProject],
+    [Permission.ManageProjectBilling],
+  ])("%s may flip it", async (permission: Permission) => {
+    permit([permission]);
+
+    const control: HTMLElement = await renderRow(false);
+
+    expect(control).not.toHaveAttribute("aria-disabled");
+
+    await press(control);
+
+    expect(updateByIdMock).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([[Permission.ProjectAdmin], [Permission.ProjectMember]])(
+    "%s alone may not: it is locked, saying which permission is missing",
+    async (permission: Permission) => {
+      permit([permission]);
+
+      const control: HTMLElement = await renderRow(false);
+
+      expect(control).toHaveAttribute("aria-disabled", "true");
+
+      const reason: string = lockedReasonOf(control);
+
+      expect(reason).toContain("You do not have permission to update this");
+      expect(reason).toContain("Edit Project");
+
+      await press(control);
+
+      expect(updateByIdMock).not.toHaveBeenCalled();
+      expect(control).toHaveAttribute("aria-checked", "false");
+    },
+  );
 });
 
-describe("Settings > SSO: Require SSO for Login", () => {
+describe("Settings > SSO: Require SSO to Sign In", () => {
   async function renderCard(): Promise<HTMLElement> {
     render(<RequireSsoForLoginCard projectId={new ObjectID(PROJECT_ID)} />);
     await flush();
@@ -507,7 +632,120 @@ describe("Settings > SSO: Require SSO for Login", () => {
 
     const call: ItemCall = getItemMock.mock.calls[0]![0] as ItemCall;
 
-    expect(call.select).toEqual({ requireSsoForLogin: true });
+    // With the switch that hangs under it while it is on (#9763).
+    expect(call.select).toEqual({
+      requireSsoForLogin: true,
+      manageSignInWithSso: true,
+    });
+
+    // While SSO is not required, the switch under it changes nothing: not drawn.
+    expect(
+      screen.queryByTestId(MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID),
+    ).toBeNull();
+  });
+
+  test("while SSO is required, Manage Sign-In with SSO hangs under it, off until turned on", async () => {
+    stored = { requireSsoForLogin: true };
+
+    await renderCard();
+
+    const manage: HTMLElement = screen.getByRole("switch", {
+      name: ManageSignInWithSsoSwitchCopy.switchTitle,
+    });
+
+    expect(manage).toBe(
+      screen.getByTestId(MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID),
+    );
+    expect(manage).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(ManageSignInWithSsoSwitchCopy.switchOffDescription),
+    ).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByTestId(`${REQUIRE_SSO_FOR_LOGIN_SWITCH_TEST_ID}-details`),
+      ).getByTestId(MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID),
+    ).toBe(manage);
+  });
+
+  test("turning it on saves its own column at once, without asking: it deletes nothing", async () => {
+    stored = { requireSsoForLogin: true };
+
+    await renderCard();
+
+    const manage: HTMLElement = screen.getByTestId(
+      MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID,
+    );
+
+    await press(manage);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(updateCall().data).toEqual({ manageSignInWithSso: true });
+    expect(manage).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByText(ManageSignInWithSsoSwitchCopy.switchOnDescription),
+    ).toBeInTheDocument();
+  });
+
+  test("a project that manages sign-in shows the switch on, and turning it off saves at once", async () => {
+    stored = { requireSsoForLogin: true, manageSignInWithSso: true };
+
+    await renderCard();
+
+    const manage: HTMLElement = screen.getByTestId(
+      MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID,
+    );
+
+    expect(manage).toHaveAttribute("aria-checked", "true");
+
+    await press(manage);
+
+    expect(updateCall().data).toEqual({ manageSignInWithSso: false });
+  });
+
+  test("requiring SSO never turns Manage Sign-In with SSO on with it", async () => {
+    const control: HTMLElement = await renderCard();
+
+    await press(control);
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: RequireSsoForLoginSwitchCopy.requireConfirmButton,
+      }),
+    );
+    await flush();
+
+    expect(updateCall().data).toEqual({ requireSsoForLogin: true });
+    expect(updateByIdMock).toHaveBeenCalledTimes(1);
+
+    const manage: HTMLElement = screen.getByTestId(
+      MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID,
+    );
+
+    expect(manage).toHaveAttribute("aria-checked", "false");
+  });
+
+  test("a member who may not change the project's SSO may not change it either", async () => {
+    stored = { requireSsoForLogin: true };
+    permit([Permission.ProjectMember]);
+
+    await renderCard();
+
+    expect(
+      screen.getByTestId(MANAGE_SIGN_IN_WITH_SSO_SWITCH_TEST_ID),
+    ).toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("its words are one short sentence each, and its column is the model's", () => {
+    for (const sentence of [
+      ManageSignInWithSsoSwitchCopy.switchOnDescription,
+      ManageSignInWithSsoSwitchCopy.switchOffDescription,
+    ]) {
+      expect(sentence.length).toBeLessThanOrEqual(150);
+      expect(sentence).toMatch(/^[A-Z].*\.$/);
+    }
+
+    expect(MANAGE_SIGN_IN_WITH_SSO_SWITCH_COLUMN).toBe("manageSignInWithSso");
+    expect(new Project().isTableColumn("manageSignInWithSso")).toBe(true);
   });
 
   test("requiring SSO asks first with a red button, saying everyone - you included - is locked out until they sign in with SSO", async () => {
@@ -575,7 +813,7 @@ describe("Settings > SSO: Require SSO for Login", () => {
     expect(updateCall().data).toEqual({ requireSsoForLogin: false });
   });
 
-  test("a project admin may require SSO; a member may not", async () => {
+  test("a Project Admin may require SSO; a member may not", async () => {
     permit([Permission.ProjectAdmin]);
 
     const control: HTMLElement = await renderCard();

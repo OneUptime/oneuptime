@@ -14,8 +14,9 @@
  * Scenarios are picked with query parameters, parsed once at load:
  *
  *   ?agent=   old (default: 0.161.0, the files before #5076's CPU fix) |
- *             current (0.161.3, the files this release ships) | none (an
- *             agent that reports no version)
+ *             current (the files this release ships, the version
+ *             AgentKind.ts calls current) | none (an agent that reports
+ *             no version)
  *   ?swarm=   trouble: a worker down, a service short of a replica, one
  *             whose tasks keep failing, a task near its memory limit, and an
  *             alert open on the short service (default: all healthy)
@@ -43,9 +44,9 @@ import {
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import SwarmLayout from "../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/View/Layout";
 import SwarmOverview from "../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/View/Index";
 import SwarmNodes from "../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/View/Nodes";
@@ -57,6 +58,7 @@ import SwarmTaskDetail from "../../../App/FeatureSet/Dashboard/src/Pages/DockerS
 import SwarmMetrics from "../../../App/FeatureSet/Dashboard/src/Pages/DockerSwarm/View/Metrics";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import { DOCKER_SWARM_AGENT_VERSION } from "../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import Metric from "Common/Models/AnalyticsModels/Metric";
 import Project from "Common/Models/DatabaseModels/Project";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -124,7 +126,16 @@ const LOADED_AT = Date.now();
 const CLUSTER_ID = uuid("62000000", 1);
 const CLUSTER_NAME = "swarm-prod";
 
-const AGENT_VERSIONS = { old: "0.161.0", current: "0.161.3", none: "" };
+/*
+ * The files before #5076's CPU fix, and the files this release ships, read
+ * from AgentKind.ts as the Dashboard reads them: new files need no change
+ * here.
+ */
+const AGENT_VERSIONS = {
+  old: "0.161.0",
+  current: DOCKER_SWARM_AGENT_VERSION,
+  none: "",
+};
 
 const project = Object.assign(new Project(), {
   _id: PROJECT_ID,
@@ -568,7 +579,10 @@ const store = {
   Incident: [],
   Alert: openAlerts,
   ScheduledMaintenance: [],
-  // What the Recommendations menu item reads: no monitors, nothing dismissed.
+  /*
+   * What the Recommendations menu item and the part alerts cards weigh: no
+   * monitors (the coverage they ask the server for), nothing dismissed.
+   */
   Monitor: [],
   RecommendationDismissal: [],
   // The services the metrics list names beside a metric: none here.
@@ -841,6 +855,17 @@ async function handleApi(method, options) {
     });
   }
 
+  // Which recommended alerts a monitor covers, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -867,14 +892,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the page's language, as the Dashboard's i18n start-up has them.

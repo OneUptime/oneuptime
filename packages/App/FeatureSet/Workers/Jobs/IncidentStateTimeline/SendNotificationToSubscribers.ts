@@ -74,6 +74,8 @@ import FeedMarkdown, {
 } from "Common/Utils/Markdown/FeedMarkdown";
 import SubscriberLanguage from "Common/Server/Utils/StatusPage/SubscriberLanguage";
 import SubscriberMessageText from "Common/Server/Utils/StatusPage/SubscriberMessageText";
+import { StateListType } from "Common/Utils/StateOrder";
+import SubscriberTemplateValues from "Common/Server/Utils/StatusPage/SubscriberTemplateValues";
 import StateChangeNoteMessage from "Common/Types/StatusPage/StateChangeNoteMessage";
 import { writeInLanguage } from "Common/Server/Utils/ServerTranslation";
 import { DEFAULT_READER_LANGUAGE } from "Common/Types/ReaderLanguage";
@@ -390,8 +392,15 @@ RunCron(
               markdownVariables: {
                 incidentDescription: incident.description,
               },
+              /*
+               * The state's default name in each page's language, for its
+               * custom templates (SubscriberTemplateValues).
+               */
               textVariables: {
-                incidentState: incidentStateTimeline.incidentState.name,
+                incidentState: SubscriberTemplateValues.stateName(
+                  StateListType.IncidentState,
+                  incidentStateTimeline.incidentState.name,
+                ),
               },
             });
 
@@ -845,11 +854,13 @@ RunCron(
                             incidentSeverity: incident.incidentSeverity?.name
                               ? SubscriberMessageText.nameInLanguage(
                                   translator,
+                                  StateListType.IncidentSeverity,
                                   incident.incidentSeverity.name,
                                 )
                               : " - ",
                             incidentState: SubscriberMessageText.nameInLanguage(
                               translator,
+                              StateListType.IncidentState,
                               incidentStateName,
                             ),
                           };
@@ -1065,6 +1076,7 @@ RunCron(
                         return StatusPageSubscriberWebhookUtil.sendWebhookNotification(
                           {
                             webhookUrl: subscriberWebhook,
+                            isAddedByTeam: subscriber.isAddedByTeam,
                             payload: {
                               eventType: "IncidentStateChanged",
                               statusPageId: statuspage.id!.toString(),

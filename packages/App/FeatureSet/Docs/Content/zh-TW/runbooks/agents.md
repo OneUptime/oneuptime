@@ -1,4 +1,4 @@
-# Runbook 代理程式
+# Runner
 
 **Runbook 代理程式** 在儀表板中稱為 **Runner** ，是一個小型的自行託管處理程序，它 **在您自己的基礎架構中** 執行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步驟。OneUptime Worker 絕不會執行您的指令碼：它把指令碼放入佇列，由步驟作者選擇的 Runner 認領每項工作、執行它並傳回結果。本頁面向安裝和維運 Runner 的人員。 未選擇 Runner 的步驟會在您設定的 [專案預設 Runner](#專案預設-runner) 上執行；如果沒有設定，JavaScript 步驟會在 [全域 Runner](#全域-runner) 上執行，也就是 OneUptime 為所有專案執行的 Runner。
 
@@ -53,7 +53,7 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 ## 全域 Runner
 
-全域 Runner 是 OneUptime 為所有專案執行的 Runner。未選擇自己 Runner 的 JavaScript 步驟會在其中一個上執行（除非專案有 [預設 Runner](#專案預設-runner) ），因此您可以在安裝任何東西之前就撰寫它。 **運行手冊 → Runbook 代理程式** 會在 **全域 Runner** 下列出它們，位於您自己的 Runner 上方；JavaScript 步驟的 **Runner** 下拉式清單會最先提供 **全域 Runner** ，或緊接在專案預設 Runner 之後提供。 Bash、SSH 或 kubectl 步驟的下拉式清單會把它以灰色顯示在最後，並顯示 **僅執行 JavaScript 步驟。** 這些步驟在您自己網路內的 Runner 上執行，絕不會在所有專案共用的 Runner 上執行。
+全域 Runner 是 OneUptime 為所有專案執行的 Runner。未選擇自己 Runner 的 JavaScript 步驟會在其中一個上執行（除非專案有 [預設 Runner](#專案預設-runner) ），因此您可以在安裝任何東西之前就撰寫它。 **運行手冊 → Runner** 會在 **全域 Runner** 下列出它們，位於您自己的 Runner 上方；JavaScript 步驟的 **Runner** 下拉式清單會最先提供 **全域 Runner** ，或緊接在專案預設 Runner 之後提供。 Bash、SSH 或 kubectl 步驟的下拉式清單會把它以灰色顯示在最後，並顯示 **僅執行 JavaScript 步驟。** 這些步驟在您自己網路內的 Runner 上執行，絕不會在所有專案共用的 Runner 上執行。
 
 | | 全域 Runner | 您自己的 Runner |
 | --- | --- | --- |
@@ -66,50 +66,52 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 全域 Runner 會執行許多專案的步驟，因此每個步驟都與其他所有步驟彼此隔離：
 
-- 每個步驟都在自己的 `isolated-vm` 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。
+- 每個步驟都在自己的 `isolated-vm` 沙箱中執行，這個沙箱為該步驟建立，並在步驟結束後丟棄：沒有檔案、沒有處理程序、沒有環境變數，也不會從一個步驟保留任何東西到下一個步驟。沙箱本身在只為該步驟啟動的獨立處理程序中執行，並以獨立的使用者身分執行：該處理程序不持有 Runner 的金鑰、設定或檔案，並隨步驟一同結束。 此外，步驟的行程沒有自己的網路——它無法開啟任何通訊端——所以即使程式碼逃出了沙箱，它自己也觸達不到任何東西，既不是你的叢集，也不是你的 Docker Compose 網路、Kubernetes API 或雲端中繼資料端點；由 Runner 經過同樣的檢查代它發出步驟的 HTTP 請求。這在 Docker Compose 和 Kubernetes 上都成立，包括 OpenShift 的受限安全情境，而且無需任何額外的 capability。
 - 它的 HTTP 請求只能到達公用網際網路位址，絕不會到達私人、回送或鏈路本機位址或雲端中繼資料端點，因此全域 Runner 永遠無法存取您的網路。
 - 只有當機密變數的 **全域 Runner 可以使用** 開關開啟時，它才會收到該變數，而且只用於該變數所屬專案的步驟。
 - 一個專案在全域 Runner 上同時最多執行三個步驟，因此沒有專案能獨占它們。
 
-全域 Runner 也負責 OneUptime AI 的程式碼修復，涵蓋每個在 **全域 Runner** 上工作的程式碼儲存庫。它撰寫每個修復並開啟拉取請求，但不執行任何指令，連儲存庫的設定、建置與測試指令也不執行，因此拉取請求會說明其驗證已略過。它只透過 HTTPS 存取網際網路上的 Git 伺服器；但在自行託管的 OneUptime 上，它也可以存取伺服器本身可以存取的私有 Git 伺服器。它只為自己接手的修復工作，並且只在為某個儲存庫處理修復期間取得該儲存庫的權杖。GitHub 儲存庫的權杖只能存取那一個儲存庫，並會在修復結束時被撤銷。
+全域 Runner 也負責 OneUptime AI 的程式碼修復，涵蓋每個在 **全域 Runner** 上工作的程式碼儲存庫。它撰寫每個修復並推送其分支，由 OneUptime 開啟拉取請求，但它不執行任何指令，連儲存庫的設定、建置與測試指令也不執行，因此拉取請求會說明其驗證已略過。它只透過 HTTPS 存取網際網路上的 Git 伺服器；但在自行託管的 OneUptime 上，它也可以存取伺服器本身可以存取的私有 Git 伺服器。它只為自己接手的修復工作，並且只在為某個儲存庫處理修復期間取得該儲存庫的權杖。GitHub 儲存庫的權杖只能存取並推送到那一個儲存庫，不能開啟拉取請求；在 GitLab 允許 OneUptime 建立的情況下，GitLab 儲存庫的權杖是 OneUptime 只為這一個修復建立的專案存取權杖，只能存取那一個專案，只能推送而不能呼叫任何 API，並最遲於 UTC 次日結束時自動過期。兩者都會在修復結束時被撤銷。
 
 早於 14.0.94 的全域 Runner，或以 `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false` 啟動的全域 Runner，不接受程式碼修復，OneUptime 也不會將它計入。此時，在 **全域 Runner** 上工作的儲存庫會提示沒有在線的全域 Runner 接受 AI 程式碼修復，而 Admin Dashboard 的 **全域 Runner** 頁面會在該 Runner 的狀態下方說明原因。
 
-對於需要存取您網路的步驟，或要讓步驟留在您掌控的主機上，請為它選擇您自己的 Runner。若要讓每個步驟都在您自己的 Runner 上執行，請在 **運行手冊 → Runbook 代理程式** 底部關閉 **使用全域 Runner** 。之後，未選擇 Runner 的 JavaScript 步驟會在專案預設 Runner 上執行；如果沒有設定預設 Runner，它會失敗並說明原因，直到它選擇您的某個 Runner；選擇了您的某個 Runner 的步驟無論如何都會保留它。在程式碼的設定中沒有選擇 Runner 的程式碼儲存庫同樣在專案預設 Runner 上工作，沒有設定預設 Runner 時在全域 Runner 上工作，而在關閉該開關時需要您的某個 Runner；請參閱 [程式碼](/docs/ai/ai-agent#選擇儲存庫的-runner)。
+主管理員可以讓某個全域 Runner 完全不參與程式碼修正：Admin Dashboard 的 **全域 Runner** 頁面上 **更多欄位** 中的開關 **執行 AI 程式碼修正** 預設為開啟。關閉後，OneUptime 不再交給該 Runner 任何程式碼修正，也不交給它任何儲存庫的權杖，因此它只執行 JavaScript 步驟。在 OneUptime Cloud 上，全域 Runner 只在 GitHub 和 GitLab 儲存庫中工作，使用為每個修正建立的權杖：Forgejo、Gitea 或 Git 儲存庫要用其連線自己的權杖存取，因此它的程式碼修正會在你自己的 Runner 上執行；當 GitLab 不允許 OneUptime 建立該權杖時，GitLab 儲存庫的程式碼修正也是如此。GitLab 只為具有 Maintainer 角色和 `api` 範圍的使用者的權杖建立這種權杖，並且僅限自行管理的 GitLab 或 GitLab.com Premium 或 Ultimate。 為多個租戶提供服務、且其程式碼必須保持隔離的自我託管安裝，可以用 `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` 啟用同樣的規則；單租戶安裝保持不變。
+
+對於需要存取您網路的步驟，或要讓步驟留在您掌控的主機上，請為它選擇您自己的 Runner。若要讓每個步驟都在您自己的 Runner 上執行，請在 **運行手冊 → Runner** 底部關閉 **使用全域 Runner** 。之後，未選擇 Runner 的 JavaScript 步驟會在專案預設 Runner 上執行；如果沒有設定預設 Runner，它會失敗並說明原因，直到它選擇您的某個 Runner；選擇了您的某個 Runner 的步驟無論如何都會保留它。在程式碼的設定中沒有選擇 Runner 的程式碼儲存庫同樣在專案預設 Runner 上工作，沒有設定預設 Runner 時在全域 Runner 上工作，而在關閉該開關時需要您的某個 Runner；請參閱 [程式碼](/docs/ai/ai-agent#選擇儲存庫的-runner)。
 
 ### 全域 Runner 從哪裡來
 
 在 OneUptime Cloud 上，由 OneUptime 執行它們。自行託管的安裝預設會執行一個自己的全域 Runner，就像它執行自己的全域探測器一樣：Docker Compose 中的 `global-runner` 服務，以及 Helm chart 中的 `globalRunner` 部署。它持有自己的金鑰 `GLOBAL_RUNNER_KEY`，不持有伺服器的任何其他東西。
 
-主管理員可以新增更多全域 Runner，以便從其他主機執行步驟與程式碼修復：在 Admin Dashboard 中依序開啟 **設定** 、 **全域 Runner** ，建立一個，然後在可以存取網際網路的主機上執行其 **顯示 ID 和金鑰** 提供的命令。
+主管理員可以新增更多全域 Runner，以便從其他主機執行步驟與程式碼修復：在 Admin Dashboard 中依序開啟 **設定** 、 **全域 Runner** ，建立一個，然後在可以存取網際網路的主機上執行其 **顯示 ID 和金鑰** 提供的命令。請保留該容器的預設設定：以 `no-new-privileges` 啟動，或移除了 `SETUID` 和 `SETGID` 能力的容器，無法讓每個步驟以獨立的使用者身分執行，因此其步驟會以 Runner 自己的使用者身分執行（每個步驟仍在獨立的處理程序中），其記錄也會說明這一點。
 
-若要關閉內建的全域 Runner，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中將 `globalRunner.enabled` 設為 `false`。完全沒有全域 Runner 時， **運行手冊 → Runbook 代理程式** 只會列出您自己的 Runner，每個 JavaScript 步驟與每個程式碼儲存庫都要選擇其中一個。
+若要關閉內建的全域 Runner，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中將 `globalRunner.enabled` 設為 `false`。完全沒有全域 Runner 時， **運行手冊 → Runner** 只會列出您自己的 Runner，每個 JavaScript 步驟與每個程式碼儲存庫都要選擇其中一個。
 
 ## 開始之前
 
 - 您基礎架構中 **一台安裝了 Docker 的主機** ，能透過 HTTPS 連到您的 OneUptime URL，並能連到步驟要操作的系統。
-- **能建立 Runner 的角色。** Project Owner、Project Admin、Project Member 和 Runbook Admin 可以建立 Runner。只有 Project Owner、Project Admin 或 Runbook Admin 能看到 Runner 的金鑰，而安裝指令中包含這把金鑰。
+- **能建立 Runner 的角色。** 專案擁有者、專案管理員、專案成員和運行手冊管理員可以建立 Runner。只有專案擁有者、專案管理員或運行手冊管理員能看到 Runner 的金鑰，而安裝指令中包含這把金鑰。也只有他們能為 Runner 選擇金鑰：其他人建立的 Runner 會得到 OneUptime 產生的金鑰，建立時也不會向他們顯示這把金鑰。
 
 ## 安裝 Runner
 
 ### 1. 建立代理程式紀錄
 
-前往 **運行手冊 → Runbook 代理程式** ，建立一個新的代理程式。點選 **建立Runner** ，在同一頁上填寫它的欄位：
+前往 **運行手冊 → Runner** ，建立一個新的代理程式。點選 **建立Runner** ，在同一頁上填寫它的欄位：
 
 | 欄位 | 位置 | 說明 |
 | --- | --- | --- |
 | **名稱** | 頁面上 | 易讀的名稱，通常寫明它在哪裡執行、能連到什麼，例如 `prod-eu-west-1`。撰寫步驟時您選擇的就是這個名稱。 |
 | **描述** | 頁面上 | 選用。用一句話說明這台主機能連到什麼。 |
-| **執行操作手冊** | **更多欄位** 下 | 預設開啟。讓此 Runner 認領 Runbook 步驟。 |
+| **執行運行手冊** | **更多欄位** 下 | 預設開啟。讓此 Runner 認領 Runbook 步驟。 |
 | **標籤** | **更多欄位** 下 | 選用。 |
 
 Runner 會在下一次心跳時取得功能的變更，不需要重新啟動。AI 不是一項功能。程式碼儲存庫會在程式碼的設定中選擇 AI 在其中工作所用的 Runner，Runner 的頁面會列出選擇了它的儲存庫。AI 規則選擇 OneUptime AI 執行其指令所用的 Runner：正是在那裡選擇 Runner，才讓 OneUptime AI 的指令可以在其上執行。Runner 的頁面也會列出選擇了它的 AI 規則。
 
 ### 2. 複製安裝指令
 
-在 Runner 所在列點選 **顯示設定說明** 。 **操作手冊代理程式設定** 對話方塊會顯示一個 `docker run` 指令，其中已包含該 Runner 的 ID 和金鑰。同樣的指令也位於 Runner 本身頁面的 **設定說明** 下。
+在 Runner 所在列點選 **顯示設定說明** 。 **Runner 設定** 對話方塊會顯示一個 `docker run` 指令，其中已包含該 Runner 的 ID 和金鑰。同樣的指令也位於 Runner 本身頁面的 **設定說明** 下。
 
-只有 Project Owner、Project Admin 或 Runbook Admin 能讀取金鑰。其他人看到的不是指令，而是「您沒有檢視此操作手冊代理程式金鑰的權限」。
+只有專案擁有者、專案管理員或運行手冊管理員能讀取金鑰。其他人看到的不是指令，而是「您沒有檢視此 Runner 金鑰的權限」。
 
 ### 3. 在您基礎架構中的主機上執行
 
@@ -126,13 +128,23 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:release
 ```
 
+每個 OneUptime 都提供其自身發行版本的安裝指令碼：下面的命令從 `https://oneuptime.com` 下載它，因此在自行架設的 OneUptime 上請把這個位址換成你的 URL。安裝指令碼會先儲存為 `install.sh`，讓你可以在執行前先閱讀它。
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
+```
+
 ### 4. 確認代理程式已連線
 
-回到 **運行手冊 → Runbook 代理程式** 。容器啟動後一分鐘內，Runner 的 **狀態** 應顯示為 **已連線** ，並有新的 **上次出現** 時間。在 Runner 本身的頁面上， **操作手冊代理程式狀態** 卡片會顯示它的 **操作手冊代理程式版本** 和 **主機** 。如果一直顯示 **從未連線** 或 **已中斷** ，請參閱 [疑難排解](#疑難排解)。
+回到 **運行手冊 → Runner** 。容器啟動後一分鐘內，Runner 的 **狀態** 應顯示為 **已連線** ，並有新的 **上次出現** 時間。在 Runner 本身的頁面上， **Runner 狀態** 卡片會顯示它的 **Runner 版本** 和 **主機** 。如果一直顯示 **從未連線** 或 **已中斷** ，請參閱 [疑難排解](#疑難排解)。
 
 ### 5. 讓代理程式保持最新
 
-當代理程式執行的版本比您的 OneUptime 舊時，其頁面上的 **操作手冊代理程式版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的代理程式，則改用該 Chart 升級。
+當代理程式執行的版本比您的 OneUptime 舊時，其頁面上的 **Runner 版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的代理程式，則改用該 Chart 升級。
 
 ```bash
 docker pull oneuptime/runner:release
@@ -163,7 +175,7 @@ Bash 以 `bash -c` 執行。JavaScript 在 Runner 上的 `isolated-vm` 沙箱中
 
 專案可以把自己的某個 Runner 設為預設，就像把某個 Twilio 設定設為預設一樣。之後，所有未選擇 Runner 的運行手冊步驟都會在它上面執行：Bash、SSH 和 kubectl 步驟，以及原本會在全域 Runner 上執行的 JavaScript 步驟。在程式碼的設定中沒有選擇 Runner 的程式碼儲存庫，其中的 AI 也在它上面工作。
 
-若要把某個 Runner 設為預設，請前往 **運行手冊 → Runbook 代理程式** ，開啟該 Runner 所在列的 **⋯** 選單，點選 **設為專案預設** ，然後在對話方塊中確認。也可以開啟該 Runner，在它的 **專案預設值** 卡片上開啟 **用作專案預設** 。清單會在預設 Runner 的名稱旁標出 **專案預設** ，步驟的 **Runner** 下拉式清單也會在第一個選項上這樣標出。一個專案只有一個預設 Runner：把另一個 Runner 設為預設會取代它。同一選單中的 **不再用作專案預設** ，或 Runner 頁面上的開關，可以停止使用它。
+若要把某個 Runner 設為預設，請前往 **運行手冊 → Runner** ，開啟該 Runner 所在列的 **⋯** 選單，點選 **設為專案預設** ，然後在對話方塊中確認。也可以開啟該 Runner，在它的 **專案預設值** 卡片上開啟 **用作專案預設** 。清單會在預設 Runner 的名稱旁標出 **專案預設** ，步驟的 **Runner** 下拉式清單也會在第一個選項上這樣標出。一個專案只有一個預設 Runner：把另一個 Runner 設為預設會取代它。同一選單中的 **不再用作專案預設** ，或 Runner 頁面上的開關，可以停止使用它。
 
 未選擇 Runner 的步驟在哪裡執行：
 
@@ -175,7 +187,7 @@ Bash 以 `bash -c` 執行。JavaScript 在 Runner 上的 `isolated-vm` 沙箱中
 
 選擇了 Runner 的步驟無論預設是什麼都會保留它，JavaScript 步驟仍然可以自己選擇 **全域 Runner** 。設定預設 Runner 不會變更任何已儲存的步驟。
 
-預設 Runner 必須是專案自己的、執行運行手冊步驟的 Runner：不能是全域 Runner，不能是 Kubernetes 代理程式安裝的叢集內 Runner，也不能是關閉了 **執行操作手冊** 的 Runner。只要某個 Runner 是預設 Runner，它的 **執行操作手冊** 就保持開啟。預設 Runner 未連線時，步驟的下拉式清單會提示這一點，在它上面的步驟會像對待任何 Runner 一樣等待它，直到 claim timeout 結束。
+預設 Runner 必須是專案自己的、執行運行手冊步驟的 Runner：不能是全域 Runner，不能是 Kubernetes 代理程式安裝的叢集內 Runner，也不能是關閉了 **執行運行手冊** 的 Runner。只要某個 Runner 是預設 Runner，它的 **執行運行手冊** 就保持開啟。預設 Runner 未連線時，步驟的下拉式清單會提示這一點，在它上面的步驟會像對待任何 Runner 一樣等待它，直到 claim timeout 結束。
 
 未選擇 Runner 的運行手冊步驟和程式碼儲存庫使用預設 Runner，並在另一個 Runner 成為預設時隨之轉移。AI 規則選擇自己的 Runner，新規則從預設 Runner 開始。
 
@@ -230,7 +242,7 @@ Runner 認領工作時會取得一個短租約（預設 30 秒）。步驟執行
 
 ### 沒有在線的代理程式
 
-如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runbook 代理程式** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
+如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
 
 ### 輸出上限
 
@@ -268,7 +280,7 @@ Runner 在啟動時讀取以下變數：
 :::steps
 ### 重設金鑰
 
-從 **運行手冊 → Runbook 代理程式** 開啟 Runner，點選 **重設操作手冊代理程式金鑰** 並確認。在取得新金鑰之前，Runner 將無法連線。
+從 **運行手冊 → Runner** 開啟 Runner，點選 **重設 Runner 金鑰** 並確認。在取得新金鑰之前，Runner 將無法連線。
 
 ### 以新金鑰執行容器
 
@@ -280,7 +292,7 @@ docker rm -f oneuptime-runner
 
 ### 確認它重新連線
 
-在 **運行手冊 → Runbook 代理程式** 下，Runner 的 **狀態** 會在一分鐘內恢復為 **已連線** 。
+在 **運行手冊 → Runner** 下，Runner 的 **狀態** 會在一分鐘內恢復為 **已連線** 。
 :::
 
 ## 權限
@@ -293,7 +305,7 @@ docker rm -f oneuptime-runner
 
 觸發 Runbook（從而把其步驟傳送給 Runner）需要一個執行 Runbook 的角色——`ProjectOwner`、`ProjectAdmin`、`ProjectMember`、`RunbookAdmin` 或 `RunbookMember`——或 `CreateRunbookExecution`；完成、略過或取消執行時也接受 `EditRunbookExecution`。角色只會執行其範圍所及的 Runbook。
 
-只有 Project Owner、Project Admin 和 Runbook Admin 能讀取 Runner 的金鑰。
+只有專案擁有者、專案管理員和運行手冊管理員能讀取 Runner 的金鑰。
 
 ## 供代理程式使用的 API
 
@@ -320,7 +332,7 @@ docker rm -f oneuptime-runner
 :::
 
 :::details 步驟失敗，顯示「No runbook agent picked up this step before the wait window expired.」
-步驟的 Runner 沒有在其 claim timeout 內認領工作。請確認 Runner 為 **已連線** 、已為它開啟 **執行操作手冊** ，以及它沒有被長步驟佔用：除非您調高 `ONEUPTIME_RUNNER_CONCURRENCY`，否則它一次只執行一項工作。短於輪詢間隔的 claim timeout 也會以同樣方式失敗。
+步驟的 Runner 沒有在其 claim timeout 內認領工作。請確認 Runner 為 **已連線** 、已為它開啟 **執行運行手冊** ，以及它沒有被長步驟佔用：除非您調高 `ONEUPTIME_RUNNER_CONCURRENCY`，否則它一次只執行一項工作。短於輪詢間隔的 claim timeout 也會以同樣方式失敗。
 :::
 
 :::details 步驟失敗，顯示「The runbook agent stopped responding while this step was running.」
@@ -328,7 +340,7 @@ Runner 認領了工作，然後停止續約：它當機了、重新啟動了或�
 :::
 
 :::details Runner 記錄顯示「No capability is enabled」
-此 Runner 的所有功能都已關閉。請在 OneUptime 中 Runner 的頁面上開啟 **執行操作手冊** 。它會在下一次心跳時取得此變更。
+此 Runner 的所有功能都已關閉。請在 OneUptime 中 Runner 的頁面上開啟 **執行運行手冊** 。它會在下一次心跳時取得此變更。
 :::
 
 :::details 步驟失敗，因為其 Runner 不能使用某個機密變數

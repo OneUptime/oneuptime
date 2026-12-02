@@ -1,6 +1,6 @@
 # Runbooks – Oversikt
 
-Et runbook er en gjenbrukbar responsprosedyre: en ordnet liste med manuelle og automatiserte trinn som du kjører på en hendelse, et varsel eller en planlagt vedlikeholdshendelse. Det gjør tråden "hva gjør vi nå?" om til en sjekkliste som alle på vakt kan følge klokken 3 om natten, med skript, API-kall og godkjenninger allerede skrevet. Runbooks er for vakthavende ingeniører som håndterer hendelser, og for plattformteam som automatiserer den håndteringen.
+Et runbook er en gjenbrukbar responsprosedyre: en ordnet liste med manuelle og automatiserte trinn som du kjører på en hendelse, et varsel eller en vedlikeholdshendelse. Det gjør tråden "hva gjør vi nå?" om til en sjekkliste som alle på vakt kan følge klokken 3 om natten, med skript, API-kall og godkjenninger allerede skrevet. Runbooks er for vakthavende ingeniører som håndterer hendelser, og for plattformteam som automatiserer den håndteringen. Se [Hvilken skal jeg bruke?](/docs/introduction/which-one#arbeidsflyt-runbook-playbook-eller-ai-regel) for å velge mellom et runbook, en arbeidsflyt, en playbook og en AI-regel.
 
 :::cards
 - [Skrive et runbook](/docs/runbooks/authoring): Opprett et runbook, og skriv trinnene.
@@ -40,11 +40,13 @@ HTTP- og AI-trinn kjører på OneUptime Worker. Bash-, SSH- og kubectl-trinn kj�
 
 ## Sentrale begreper
 
+Se [Ordliste](/docs/introduction/glossary) for ordene som brukes på tvers av OneUptime.
+
 | Begrep | Betydning |
 | --- | --- |
 | **Runbook** | Malen. En navngitt, gjenbrukbar prosedyre med en ordnet liste med trinn og en bryter **Kjør dette runbooket**. |
 | **Trinn** | Ett punkt i et runbook. Det har en type (Manual, JavaScript, HTTP request, Bash, SSH, kubectl eller AI), en tittel, en beskrivelse og typespesifikke innstillinger. |
-| **Runbook-regel** | En regel som automatisk knytter ett eller flere runbooks til hendelser, varsler eller planlagte vedlikeholdshendelser som oppfyller betingelsene: monitorene deres, alvorlighetsgrad, etiketter, monitoretiketter, tittel eller beskrivelse. |
+| **Runbook-regel** | En regel som automatisk knytter ett eller flere runbooks til hendelser, varsler eller vedlikeholdshendelser som oppfyller betingelsene: monitorene deres, alvorlighetsgrad, etiketter, monitoretiketter, tittel eller beskrivelse. |
 | **Kjøring** | Én kjøring av et runbook. Opprettes når en regel utløses, når noen klikker **Kjør runbook** på en begivenhet, eller når noen klikker **Kjør nå** på selve runbooket. Den inneholder et øyeblikksbilde av trinnene og hvert trinns status og output. |
 | **Øyeblikksbilde** | Den frosne kopien av runbookets trinn som ligger på hver kjøring. Du kan redigere runbooket senere uten å skrive om historikken for tidligere kjøringer. |
 | **Runner** | En liten agent som du kjører på en vert i din egen infrastruktur. Den kjører JavaScript-, Bash-, SSH- og kubectl-trinnene som peker på den. Kalles også en runbook-agent. En global Runner, en av dem OneUptime kjører for alle prosjekter, kjører JavaScript-trinnene som ikke nevner noen, med mindre prosjektet har en standard-Runner. |
@@ -72,7 +74,7 @@ Et runbook kan blande alle sammen. Styrken ved runbooks er å flette menneskelig
 | Hvordan | Hvor | Kjøringen knyttes til |
 | --- | --- | --- |
 | En runbook-regel | **Hendelser**, **Varsler** eller **Planlagt vedlikehold** → **Regler** → **Runbook-regler** | Den nye hendelsen, varselet eller begivenheten |
-| **Kjør runbook** | Siden **Runbooks** for en hendelse, et varsel eller en planlagt vedlikeholdshendelse | Den begivenheten |
+| **Kjør runbook** | Siden **Runbooks** for en hendelse, et varsel eller en vedlikeholdshendelse | Den begivenheten |
 | **Kjør nå** | Runbookets side **Oversikt** | Ingenting: en ad hoc-kjøring |
 | En AI-regel | Se [AI SRE](/docs/ai/ai-sre) | Hendelsen eller varselet |
 | Runbookets tidsplan | Runbookets side **Utløsere**, se [Runbook-utløsere](/docs/runbooks/triggers#kjør-etter-en-tidsplan) | Ingenting: en kjøring uten tilsyn |
@@ -96,7 +98,7 @@ Runbooks ligger under **Produkter**, i gruppen **Dashbord og automatisering**.
 | Et runbooks **Innstillinger** | Slå av **Kjør dette runbooket** uten å slette runbooket. |
 | **Runbooks → Kjøringer** | Alle kjøringer av alle runbooks i prosjektet. |
 | **Runbooks → Runbook-agenter** | Installer [Runnerne](/docs/runbooks/agents) som runbook-trinnene dine kjører på. |
-| **Runbooks → Innstillinger** | Administrer under **Globale variabler** variablene som hver runbook kan [bruke](/docs/runbooks/variables), samt **Eierregler** og **Etikettregler** som legger til eiere og etiketter på nye runbooks. |
+| **Runbooks → Innstillinger** | Administrer under **Globale variabler** variablene som hver runbook kan [bruke](/docs/runbooks/variables), samt **Eierregler** og **Etikettregler** som legger til eiere og etiketter på nye runbooks. **Revisjonslogger for regler** viser hvem som opprettet, endret eller slettet disse reglene og runbook-reglene for alle produkter, og når. |
 | **Hendelser / Varsler / Planlagt vedlikehold → Regler → Runbook-regler** | Opprett reglene som starter runbooks automatisk. |
 | En hendelse, et varsel eller en vedlikeholdshendelse → **Runbooks** | Se kjøringene som er knyttet til den, og klikk **Kjør runbook** for å starte en. |
 
@@ -105,11 +107,9 @@ Sidemenyen til et runbook grupperer sidene slik. Bare **Grunnleggende** er åpen
 | Seksjon | Sider |
 | --- | --- |
 | **Grunnleggende** | **Oversikt**, **Trinn** |
-| **Logger** | **Kjøringer** |
-| **Eiere** | **Eiere** |
 | **Innstillinger** | **Utløsere**, **Variabler**, **Innstillinger** |
-| **Utvikler** | **Terraform**, **API**, **CLI**, **AI-assistenter** |
-| **Avansert** | **Revisjonslogger**, **Slett kjørebok** |
+| **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
+| **Avansert** | **Kjøringer**, **Eiere**, **Revisjonslogger**, **Slett kjørebok** |
 
 ## Et gjennomgått eksempel
 
@@ -157,7 +157,7 @@ Kjøringen blir liggende på hendelsens side **Runbooks**. Når du skriver postm
 - **Database-failover**: registrer tilstanden med JavaScript, be den vakthavende DBA-en bekrefte replikaens tilstand (Manual), kall orkestratoren (HTTP request), bekreft DNS (Manual), send avblåsningen (HTTP request).
 - **Tømming av cache**: én HTTP-forespørsel, og deretter et Manual-trinn "bekreft at treffraten i cachen er på vei opp igjen".
 - **Hendelse som rammer kunder**: Manual "publiser en oppdatering på statussiden", en HTTP-forespørsel for å varsle supportteamet, JavaScript for å hente listen over berørte kontoer.
-- **Forhåndssjekk før planlagt vedlikehold**: ta et øyeblikksbilde av metrikker, bekreft endringsvinduet med interessentene (Manual), slå på vedlikeholdsmodus på lastbalansereren (HTTP request).
+- **Forhåndssjekk før planlagt vedlikehold**: ta et øyeblikksbilde av målinger, bekreft endringsvinduet med interessentene (Manual), slå på vedlikeholdsmodus på lastbalansereren (HTTP request).
 - **Diagnostiser, og rett deretter**: et Bash-trinn samler inn diagnostikk, et AI-trinn leser den og anbefaler en løsning, og et kubectl-trinn med **Krev godkjenning** starter arbeidsbelastningen på nytt først når en person har godkjent det.
 - **Hygiene som alltid kjører**: en regel uten betingelser som registrerer systemets tilstand ved hver hendelse til postmortem.
 
@@ -167,6 +167,7 @@ Kjøringen blir liggende på hendelsens side **Runbooks**. Når du skriver postm
 - **[Vaktpolicyer](/docs/on-call/schedules)** avgjør hvem som blir tilkalt. Runbooks avgjør hva den personen gjør når hen er våken.
 - **[Workspace-tilkoblinger](/docs/workspace-connections/slack)** som Slack og Microsoft Teams er naturlige mål for HTTP-forespørselstrinn som sender oppdateringer.
 - **[Statussider](/docs/status-pages/index)** oppdateres ofte som et Manual-trinn i et kunderettet runbook.
+- **[OneUptime AI](/docs/ai/ai-sre#lagre-en-vellykket-retting-som-runbook)** skriver et runbook ut fra en av sine egne rettinger som virket: **Lagre som runbook** på en verifisert retting lagrer trinnene som kjørte, i et runbook som er slått av til du har gått gjennom dem.
 
 ## Neste steg
 

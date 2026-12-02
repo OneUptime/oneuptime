@@ -39,6 +39,7 @@ export const MONITOR_LINKED_RESOURCE_TYPES: Array<AffectedResourceType> = [
   "ProxmoxCluster",
   "OpenStackCloud",
   "VMwareVCenter",
+  "XcpNgPool",
   "CephCluster",
   "StorageArray",
   "DockerSwarmCluster",
@@ -56,6 +57,7 @@ export type MonitorLinkedResourceKey =
   | "proxmoxClusters"
   | "openStackClouds"
   | "vmwareVCenters"
+  | "xcpNgPools"
   | "cephClusters"
   | "storageArrays"
   | "dockerSwarmClusters"
@@ -73,6 +75,7 @@ export const MONITOR_LINKED_RESOURCE_KEYS: Array<MonitorLinkedResourceKey> = [
   "proxmoxClusters",
   "openStackClouds",
   "vmwareVCenters",
+  "xcpNgPools",
   "cephClusters",
   "storageArrays",
   "dockerSwarmClusters",
@@ -101,19 +104,13 @@ export const ALERT_PREFILL_PAYLOAD_KEYS: Array<AffectedResourcesPayloadKey> = [
   "networkDevices",
 ];
 /*
- * Scheduled maintenance holds no cloud resources: a maintenance window does
- * not silence a cloud resource's monitors (they are silenced by their own
- * monitors), so a picked monitor's cloud resources are not added there.
+ * A maintenance event holds every kind of resource a monitor is linked to,
+ * cloud resources too - holding one silences the monitors that read its
+ * metrics while the event is in progress (MonitorMaintenanceSuppression) -
+ * and network sites besides, which no monitor is linked to by hand.
  */
 export const SCHEDULED_MAINTENANCE_PREFILL_PAYLOAD_KEYS: Array<AffectedResourcesPayloadKey> =
-  [
-    ...MONITOR_LINKED_RESOURCE_KEYS.filter(
-      (key: MonitorLinkedResourceKey): boolean => {
-        return key !== "cloudResources";
-      },
-    ),
-    "networkSites",
-  ];
+  [...MONITOR_LINKED_RESOURCE_KEYS, "networkSites"];
 
 // Read for each picked monitor: its linked resources, named.
 export const MONITOR_LINKED_RESOURCES_SELECT: Record<
@@ -128,6 +125,7 @@ export const MONITOR_LINKED_RESOURCES_SELECT: Record<
   proxmoxClusters: { _id: true, name: true },
   openStackClouds: { _id: true, name: true },
   vmwareVCenters: { _id: true, name: true },
+  xcpNgPools: { _id: true, name: true },
   cephClusters: { _id: true, name: true },
   storageArrays: { _id: true, name: true },
   dockerSwarmClusters: { _id: true, name: true },
@@ -267,6 +265,7 @@ export function buildPrefillPayload(data: {
     proxmoxClusters: undefined,
     openStackClouds: undefined,
     vmwareVCenters: undefined,
+    xcpNgPools: undefined,
     cephClusters: undefined,
     storageArrays: undefined,
     dockerSwarmClusters: undefined,

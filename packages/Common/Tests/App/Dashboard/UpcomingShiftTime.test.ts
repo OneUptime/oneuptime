@@ -218,6 +218,7 @@ describe("times", () => {
         ),
       ),
     ).toBe("Fr., 13. Nov., 17:20");
+    // A 24-hour time keeps its zero, as the tables write it (#7649).
     expect(
       plain(
         formatShiftDateTime(
@@ -225,7 +226,7 @@ describe("times", () => {
           clock("Asia/Tokyo", "2026-10-14T15:00:00Z", "ja"),
         ),
       ),
-    ).toBe("11月14日(土) 1:20");
+    ).toBe("11月14日(土) 01:20");
   });
 
   test("two instants are one day by the reader's calendar, not UTC's", () => {
@@ -435,25 +436,25 @@ describe("a length as it is said", () => {
 
   test("in English", () => {
     expect(formatShiftLength({ days: 30, hours: 0, minutes: 0 }, "en")).toBe(
-      "30 days",
+      "30\u00A0days",
     );
     expect(formatShiftLength({ days: 0, hours: 8, minutes: 0 }, "en")).toBe(
-      "8 hours",
+      "8\u00A0hours",
     );
     expect(formatShiftLength({ days: 1, hours: 6, minutes: 0 }, "en")).toBe(
-      "1 day, 6 hours",
+      "1\u00A0day, 6\u00A0hours",
     );
     expect(formatShiftLength({ days: 0, hours: 7, minutes: 30 }, "en")).toBe(
-      "7 hours, 30 minutes",
+      "7\u00A0hours, 30\u00A0minutes",
     );
     expect(formatShiftLength({ days: 0, hours: 0, minutes: 45 }, "en")).toBe(
-      "45 minutes",
+      "45\u00A0minutes",
     );
     expect(formatShiftLength({ days: 0, hours: 1, minutes: 0 }, "en")).toBe(
-      "1 hour",
+      "1\u00A0hour",
     );
     expect(formatShiftLength({ days: 0, hours: 0, minutes: 0 }, "en")).toBe(
-      "1 minute",
+      "1\u00A0minute",
     );
   });
 
@@ -486,7 +487,7 @@ describe("a length as it is said", () => {
   test("a language Intl does not know reads in English", () => {
     expect(
       formatShiftLength({ days: 2, hours: 0, minutes: 0 }, "xx-not-a-language"),
-    ).toBe("2 days");
+    ).toBe("2\u00A0days");
   });
 });
 
@@ -533,10 +534,10 @@ describe("an engine without the unit and list formats", () => {
 
         expect(
           isolated.formatShiftLength({ days: 1, hours: 6, minutes: 0 }, "de"),
-        ).toBe("1 day, 6 hours");
+        ).toBe("1\u00A0day, 6\u00A0hours");
         expect(
           isolated.formatShiftLength({ days: 0, hours: 1, minutes: 0 }, "en"),
-        ).toBe("1 hour");
+        ).toBe("1\u00A0hour");
       } finally {
         Object.defineProperty(Intl, "NumberFormat", {
           value: realNumberFormat,

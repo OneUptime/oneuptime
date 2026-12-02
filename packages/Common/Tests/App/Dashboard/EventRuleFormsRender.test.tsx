@@ -243,6 +243,8 @@ import { listedNames } from "../../UI/Components/FoldedSection/FoldedSectionQuer
 import RuleSettingsPageProps from "../../../../App/FeatureSet/Dashboard/src/Pages/RuleSettingsPageProps";
 import IncidentOnCallRules from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentOnCallRules";
 import AlertOnCallRules from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertOnCallRules";
+import AlertOnCallRule from "../../../Models/DatabaseModels/AlertOnCallRule";
+import OnCallPageAs from "../../../Types/OnCallDutyPolicy/OnCallPageAs";
 import IncidentPrivacyRules from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentPrivacyRules";
 import AlertPrivacyRules from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertPrivacyRules";
 import IncidentSlaRules from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentSlaRules";
@@ -349,7 +351,7 @@ function ids(value: unknown): Array<string> {
 
 async function pickPolicy(user: UserEvent, name: string): Promise<void> {
   await user.click(
-    within(dialog()).getByRole("combobox", { name: /On-Call Duty Policies/ }),
+    within(dialog()).getByRole("combobox", { name: /On-Call Policies/ }),
   );
   await user.click(await screen.findByRole("option", { name: name }));
 }
@@ -459,16 +461,17 @@ describe.each(ON_CALL_CASES)("$name", (page: OnCallCase) => {
     await next();
 
     expect(
-      within(dialog()).getByRole("combobox", { name: /On-Call Duty Policies/ }),
+      within(dialog()).getByRole("combobox", { name: /On-Call Policies/ }),
     ).toBeVisible();
     expect(nameBox()).toBeVisible();
     expect(nameBox()).toHaveValue("");
     /*
-     * The description and when to page wait folded; a new rule starts on.
-     * A rule that pages right away adds nothing to the folded line.
+     * The description, when to page and the teams that alone may change the
+     * rule wait folded; a new rule starts on. A rule that pages right away
+     * adds nothing to the folded line.
      */
     expect(moreFields()).toHaveAttribute("aria-expanded", "false");
-    expect(listedNames(moreFields())).toEqual(["Description"]);
+    expect(listedNames(moreFields())).toEqual(["Description", "Owning Teams"]);
     expect(
       within(dialog()).queryByRole("switch", { name: /Enabled/ }),
     ).toBeNull();
@@ -532,9 +535,74 @@ describe.each(ON_CALL_CASES)("$name", (page: OnCallCase) => {
     await submit();
 
     expect(
-      await within(dialog()).findByText("On-Call Duty Policies is required."),
+      await within(dialog()).findByText("On-Call Policies is required."),
     ).toBeInTheDocument();
     expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * REGRESSION (#9353): an alert on-call rule's Alert Owner condition, which no
+ * column of the rule holds, is offered by the real form and kept on save. A
+ * field with no column was left out of the form for want of the column's
+ * permission, so a rule holding one read "This field is no longer
+ * available".
+ */
+describe("an alert on-call rule that matches who owns the alert", () => {
+  const PLATFORM_TEAM: string = "0000000d-0000-4000-8000-000000000001";
+
+  test("draws its Alert Owner condition, and saves it in the criteria alone", async () => {
+    const ownerCriteria: JSONObject = {
+      schemaVersion: 1,
+      filterCondition: "All",
+      filters: [
+        { field: "alertOwners", operator: "HasAnyOf", value: [PLATFORM_TEAM] },
+      ],
+    };
+
+    getItemMock.mockImplementation((() => {
+      return Promise.resolve(
+        Object.assign(new AlertOnCallRule(), {
+          _id: RULE_ID,
+          name: "Platform's alerts",
+          description: "",
+          isEnabled: true,
+          criteria: ownerCriteria,
+          pageAs: OnCallPageAs.Responders,
+          whenToPage: OnCallRuleWhenToPage.RightAway,
+          onCallDutyPolicies: [{ _id: PLATFORM_ON_CALL }],
+        }),
+      );
+    }) as never);
+
+    await renderPage(AlertOnCallRules as RulePage, "edit");
+    await within(dialog()).findByRole("navigation", { name: "Progress" });
+
+    expect(await within(dialog()).findByText("Alert Owner")).toBeVisible();
+    expect(within(dialog()).getByText("Is any of")).toBeVisible();
+    expect(
+      within(dialog()).getByText(
+        "Matches the people and teams added as owners. Team membership does not count.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(dialog()).queryByText(
+        "This field is no longer available. Choose another one or remove this condition.",
+      ),
+    ).toBeNull();
+
+    await next();
+    await submit();
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    const model: JSONObject = sentModel();
+    expect((model["criteria"] as { filters?: Array<unknown> }).filters).toEqual(
+      [{ field: "alertOwners", operator: "HasAnyOf", value: [PLATFORM_TEAM] }],
+    );
+    expect(model).not.toHaveProperty("alertOwners");
   });
 });
 
@@ -804,7 +872,7 @@ const PRIVACY_CASES: Array<PrivacyCase> = [
     allLabel: "All incidents",
     ruleName: "Make incidents private",
     saysWhatItDoes:
-      "Incidents this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Incidents this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
   },
   {
     name: "Incidents > Rules > Privacy Rules > Episode Rules",
@@ -813,7 +881,7 @@ const PRIVACY_CASES: Array<PrivacyCase> = [
     allLabel: "All incident episodes",
     ruleName: "Make incident episodes private",
     saysWhatItDoes:
-      "Episodes this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Episodes this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
   },
   {
     name: "Alerts > Rules > Privacy Rules",
@@ -822,7 +890,7 @@ const PRIVACY_CASES: Array<PrivacyCase> = [
     allLabel: "All alerts",
     ruleName: "Make alerts private",
     saysWhatItDoes:
-      "Alerts this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Alerts this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
   },
   {
     name: "Alerts > Rules > Privacy Rules > Episode Rules",
@@ -831,7 +899,7 @@ const PRIVACY_CASES: Array<PrivacyCase> = [
     allLabel: "All alert episodes",
     ruleName: "Make alert episodes private",
     saysWhatItDoes:
-      "Episodes this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Episodes this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
   },
 ];
 
@@ -1291,7 +1359,7 @@ describe("Scheduled Maintenance > Rules > Reminder Rules", () => {
       expect.stringContaining("Match"),
       expect.stringContaining("Reminders"),
     ]);
-    expectOpensOnMatch("All scheduled maintenance events");
+    expectOpensOnMatch("All maintenance events");
 
     await next();
 

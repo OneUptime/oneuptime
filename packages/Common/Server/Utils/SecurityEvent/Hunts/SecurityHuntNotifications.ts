@@ -20,8 +20,15 @@ import { SMSMessage } from "../../../../Types/SMS/SMS";
 import {
   SecurityHuntRunWindow,
   countSecurityHuntFilterValues,
+  getSecurityHuntRunArrival,
+  getSecurityHuntRunEventTimeRange,
   isScheduledSecurityHunt,
 } from "../../../../Types/SecurityEvent/SecurityHunt";
+import {
+  SECURITY_EVENTS_ARRIVED_AFTER_PARAM,
+  SECURITY_EVENTS_ARRIVED_UNTIL_PARAM,
+  toSecurityEventArrivalQueryValue,
+} from "../../../../Types/SecurityEvent/SecurityEventArrival";
 import TimeRange from "../../../../Types/Time/TimeRange";
 import Timezone from "../../../../Types/Timezone";
 import { buildNotificationSms } from "../../../../Utils/Sms/NotificationSms";
@@ -73,11 +80,25 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
 export const SECURITY_HUNT_NOTIFICATION_JOB: string =
   "SecurityHunts:SendNotification";
 
-export interface SecurityHuntRecipient {
-  userId: ObjectID;
-  name: string;
-  email: string;
+/*
+ * Whom a time is written for: their own time zone, and the clock they
+ * chose (User.clockFormat, #11595) - 12-hour on Automatic, as a message
+ * always was.
+ */
+export interface SecurityHuntTimeReader {
   timezone?: Timezone | undefined;
+  clockFormat?: string | undefined;
+}
+
+/*
+ * A person told what a hunt found: whom to tell, and the time zone and
+ * clock their email writes the window in. No name or address is kept
+ * (#10681): nothing a hunt posts or sends names who was told, and the name
+ * kept here was the person's address when they had no name - one line away
+ * from a channel.
+ */
+export interface SecurityHuntRecipient extends SecurityHuntTimeReader {
+  userId: ObjectID;
 }
 
 // What every message about a run of a hunt says.
@@ -89,9 +110,10 @@ export interface SecurityHuntFoundFacts {
   // How many chip values the hunt keeps beside its search.
   filterCount: number;
   projectName: string;
-  // The hunt's page on the run's window.
+  // The hunt's page on the events its run counted (getHuntLinkInDashboard).
   url: string;
   eventCount: number;
+  // When those events arrived: after the first, up to the second.
   startTime: Date;
   endTime: Date;
 }
@@ -134,19 +156,32 @@ export function describeHuntSearch(data: {
   return search || filters;
 }
 
-// A moment as the person reads it: in their time zone, else UTC.
-export function formatHuntTime(date: Date, timezone?: Timezone): string {
+// A moment as the person reads it: in their time zone, else UTC, on their clock (#11595).
+export function formatHuntTime(
+  date: Date,
+  reader: SecurityHuntTimeReader = {},
+): string {
   return (
     OneUptimeDate.getDateAsFormattedArrayInMultipleTimezones({
       date,
-      timezones: [timezone || Timezone.UTC],
+      timezones: [reader.timezone || Timezone.UTC],
+      use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),
     })[0] || date.toISOString()
   );
 }
 
 /*
- * Where a hunt opens in the Dashboard: its page, on a run's window when one
- * is given (the Events page's own range params).
+ * Where a hunt opens in the Dashboard: its page, and - for a run's window -
+ * on exactly the events that run counted (#10488). A run counts the events
+ * that ARRIVED in its window, whenever they happened in the day before, so
+ * its window is no time range the Events page can show them in: one that
+ * arrived an hour late happened before it. The link names the run's
+ * arrivals (arrivedAfter, arrivedUntil), which the page reads as a chip, by
+ * the condition the run counted with, and the times those events can have
+ * happened as its time range (getSecurityHuntRunEventTimeRange): the list,
+ * its chart and its facets show every event the run counted, and only
+ * those, wherever in the day before each happened. Taking the chip off
+ * shows everything else in that time range too.
  */
 export async function getHuntLinkInDashboard(data: {
   projectId: ObjectID;
@@ -159,23 +194,39 @@ export async function getHuntLinkInDashboard(data: {
   );
 
   if (data.window) {
+    const shown: SecurityHuntRunWindow = getSecurityHuntRunEventTimeRange(
+      data.window,
+    );
+    const arrival: { arrivedAfter: string; arrivedUntil: string } =
+      toSecurityEventArrivalQueryValue(getSecurityHuntRunArrival(data.window));
+
     url.addQueryParam("range", TimeRange.CUSTOM, true);
-    url.addQueryParam("start", data.window.startTime.toISOString(), true);
-    url.addQueryParam("end", data.window.endTime.toISOString(), true);
+    url.addQueryParam("start", shown.startTime.toISOString(), true);
+    url.addQueryParam("end", shown.endTime.toISOString(), true);
+    url.addQueryParam(
+      SECURITY_EVENTS_ARRIVED_AFTER_PARAM,
+      arrival.arrivedAfter,
+      true,
+    );
+    url.addQueryParam(
+      SECURITY_EVENTS_ARRIVED_UNTIL_PARAM,
+      arrival.arrivedUntil,
+      true,
+    );
   }
 
   return url;
 }
 
-// What a person is told when a scheduled run of a hunt finds events.
+// What a person is told when a scheduled run of a hunt finds events, in their zone, on their clock.
 export function buildHuntFoundMessage(data: {
   facts: SecurityHuntFoundFacts;
-  timezone?: Timezone | undefined;
+  reader?: SecurityHuntTimeReader | undefined;
 }): SecurityHuntMessage {
   const { facts } = data;
   const found: string = describeSecurityEventCount(facts.eventCount);
-  const from: string = formatHuntTime(facts.startTime, data.timezone);
-  const to: string = formatHuntTime(facts.endTime, data.timezone);
+  const from: string = formatHuntTime(facts.startTime, data.reader);
+  const to: string = formatHuntTime(facts.endTime, data.reader);
 
   return {
     eventType:
@@ -233,7 +284,8 @@ export function buildHuntFoundChannelMarkdown(
       mdText`🔎 **Hunt found ${found}**`,
       mdText`**[${facts.huntName}](${facts.url})**`,
       ...(searchLine ? [searchLine] : []),
-      mdText`Events from ${WorkspaceMessageTime.dateAndTime(facts.startTime)} to ${WorkspaceMessageTime.dateAndTime(facts.endTime)}`,
+      // When they arrived: the run counts what arrived, whenever it happened.
+      mdText`Events that arrived from ${WorkspaceMessageTime.dateAndTime(facts.startTime)} to ${WorkspaceMessageTime.dateAndTime(facts.endTime)}`,
     ],
     "\n\n",
   );
@@ -364,11 +416,11 @@ export default class SecurityHuntNotifications {
         searchQuery: true,
         filters: true,
         schedule: true,
+        // Each person's zone and clock, for the window their email writes (#11595).
         notifyUsers: {
           _id: true,
-          name: true,
-          email: true,
           timezone: true,
+          clockFormat: true,
         },
         notifyTeams: {
           _id: true,
@@ -575,9 +627,8 @@ export default class SecurityHuntNotifications {
 
     return {
       userId,
-      name: user?.name?.toString() || user?.email?.toString() || "",
-      email: user?.email?.toString() || "",
       ...(user?.timezone ? { timezone: user.timezone } : {}),
+      ...(user?.clockFormat ? { clockFormat: user.clockFormat } : {}),
     };
   }
 
@@ -594,9 +645,8 @@ export default class SecurityHuntNotifications {
       select: {
         userId: true,
         user: {
-          name: true,
-          email: true,
           timezone: true,
+          clockFormat: true,
         },
       },
       skip: 0,
@@ -628,7 +678,7 @@ export default class SecurityHuntNotifications {
       try {
         const message: SecurityHuntMessage = buildHuntFoundMessage({
           facts: data.facts,
-          timezone: recipient.timezone,
+          reader: recipient,
         });
 
         // A member who joined before this event existed gets it now.

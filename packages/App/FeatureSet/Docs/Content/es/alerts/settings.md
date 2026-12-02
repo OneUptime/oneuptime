@@ -6,7 +6,7 @@ La configuración de las alertas está dentro de **Alertas**, no en **Ajustes de
 - [Las reglas por las que pasa una nueva alerta](#las-reglas-por-las-que-pasa-una-nueva-alerta): En orden, y qué hace cada una.
 - [Reglas de guardia](#reglas-de-guardia): Avisa a las personas adecuadas sin elegir una política cada vez.
 - [Reglas de recordatorio](#reglas-de-recordatorio): Recuerda a los propietarios mientras una alerta sigue abierta.
-- [Ajustes](#ajustes): Plantillas de notas, campos personalizados, mediciones, pertenencia a episodios y numeración.
+- [Ajustes](#ajustes): Plantillas de notas, campos personalizados, mediciones, pertenencia a episodios, numeración y retención de datos.
 :::
 
 ## Dónde están los ajustes de las alertas
@@ -24,7 +24,7 @@ Abre **Alertas** desde el menú **Productos** de la barra superior. Las seccione
 | **Reglas de etiquetas**       | Añade etiquetas a las alertas y los episodios que coinciden.                                   |
 | **Reglas de recordatorio**    | Recuerda a los propietarios a intervalos mientras una alerta está abierta.                     |
 
-La sección **Ajustes** contiene **Estado de la alerta** y **Gravedad de la alerta**, que se tratan en [Estados y severidades de alertas](/docs/alerts/states-and-severities), y después **Plantillas de notas**, **Campos personalizados**, **Mediciones**, **Pertenencia a episodios** y **Numeración**, que se tratan más abajo.
+La sección **Ajustes** contiene **Estado de la alerta** y **Gravedad de la alerta**, que se tratan en [Estados y severidades de alertas](/docs/alerts/states-and-severities), y después **Plantillas de notas**, **Campos personalizados**, **Mediciones**, **Pertenencia a episodios**, **Numeración** y **Retención de datos**, que se tratan más abajo.
 
 Otras dos secciones actúan sobre las alertas. **Alertas → IA → Ajustes** decide lo que OneUptime AI hace por su cuenta: **Investigar las alertas nuevas**, activado en los proyectos nuevos, y **Corregir automáticamente las alertas nuevas**, desactivado hasta que lo actives. Consulta [AI SRE](/docs/ai/ai-sre). **Alertas → Espacio de trabajo** contiene las reglas de Slack y Microsoft Teams que publican alertas y episodios en canales, y su pestaña **Resumen**. Consulta [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ Las reglas se diferencian en cómo se resuelven varias coincidencias:
 - **Reglas de agrupación**, **Reglas de incidentes** y **Reglas de recordatorio** se comprueban de arriba abajo en su lista, y gana la primera que coincide. Arrastra una regla para cambiar su posición; una regla nueva va al final.
 - **Reglas de guardia**, **Reglas del propietario**, **Reglas de etiquetas**, **Reglas de privacidad** y **Reglas de runbook** actúan todas cuando coinciden. Las políticas de guardia, los propietarios y las etiquetas que añaden varias reglas se añaden una sola vez.
 
-**Reglas de guardia**, **Reglas del propietario**, **Reglas de etiquetas** y **Reglas de privacidad** tienen dos pestañas: **Reglas de alerta**, para las alertas, y **Reglas de episodios**, que actúan igual sobre cada episodio de alerta nuevo. Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra un **Habilitado** verde o un **Deshabilitado** rojo para cada regla.
+**Reglas de guardia**, **Reglas del propietario**, **Reglas de etiquetas** y **Reglas de privacidad** tienen dos pestañas: **Reglas de alerta**, para las alertas, y **Reglas de episodios**, que actúan igual sobre cada episodio de alerta nuevo. Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra un **Habilitado** verde o un **Deshabilitado** gris para cada regla.
 
 La mayoría de las reglas actúan sobre las alertas y los episodios creados después de guardarlas. Para aplicar una regla de propietario, de etiquetas o de privacidad a los que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now). Las reglas de recordatorio son la excepción: al guardar una se vuelven a comprobar todas las alertas abiertas.
 
@@ -87,13 +87,21 @@ Haz clic en **Crear Regla de guardia de alertas**. En **Coincidencia**, **Todas 
 En **Políticas de guardia**, elige las **Políticas de guardia** que activa la regla. Su **Nombre** las sigue, como "Avisar a Platform on-call", hasta que escribas uno propio, y una **Descripción** espera en **Más campos**. Después crea la regla.
 :::
 
-Una gravedad no avisa a nadie por sí sola: una regla de guardia que coincide con **Gravedades de alerta** es la forma de configurar "avisar al equipo de base de datos por cada alerta de gravedad Alta". Para ver lo que se ejecutó para una alerta, abre su página **Ejecuciones de guardia**. Después se localiza a cada persona como la haya configurado en **Ajustes de usuario → Reglas de guardia**, en la pestaña **Alertas**; consulta [Reglas de escalado](/docs/on-call/escalation-rules).
+Una gravedad no avisa a nadie por sí sola: una regla de guardia que coincide con **Gravedades de alerta** es la forma de configurar "avisar al equipo de base de datos por cada alerta de gravedad Alta". Para ver lo que se ejecutó para una alerta, abre su página **Ejecuciones de guardia**. Después se localiza a cada persona como la haya configurado en **Ajustes de usuario → Cómo contactarme**, en la pestaña **Alertas**; consulta [Reglas de escalado](/docs/on-call/escalation-rules).
+
+Una regla de guardia también puede comprobar quién es el propietario de la alerta. **Propietario de la alerta** con **Es cualquiera de** se cumple cuando una de las personas y equipos que elija está entre los propietarios de la alerta, y con **No es ninguno de** cuando ninguno lo está. Solo cuentan las personas y equipos añadidos como propietarios: ser miembro de un equipo propietario no cuenta. A menudo los propietarios se añaden después de crear la alerta, a mano, con un flujo de trabajo o desde Slack. Cuando se añade o se quita un propietario de una alerta que no está resuelta, las reglas con una condición **Propietario de la alerta** se comprueban de nuevo: una regla con la que la alerta coincide ahora avisa a sus políticas, una vez, y el historial de la alerta dice por qué. **Cuando falla** compara estas reglas con los propietarios que tendrá una alerta que abre un monitor: las personas y equipos que indican sus criterios, los propietarios del dispositivo de red que vigila y los que añaden las reglas del propietario.
 
 Una regla avisa en cuanto una alerta coincide con ella. Para que espere al horario laboral, responde **¿Cuándo debe avisar esta regla?** en **Más campos** con **Solo en horario laboral**. El **Horario laboral** empieza de lunes a viernes, de 09:00 a 17:00, en tu propia zona horaria: elige otros días, otra **Hora de inicio** u **Hora de finalización**, u otra **Zona horaria**, y una frase bajo la opción dice lo que pasará. En la lista, la regla muestra su horario bajo su nombre. Una alerta que coincide fuera de ese horario recibe una ejecución que espera y no avisa a nadie; cuando empieza el horario, la política activa su primera regla de escalado y escala como siempre. Si la alerta se reconoce o se resuelve antes, no se avisa a nadie. Si la alerta cambia mientras espera y ahora coincide con una regla que avisa de inmediato, por ejemplo porque se sube su gravedad, la ejecución empieza a avisar en ese momento, y el feed de la alerta dice por qué. Dos reglas que activan la misma política la activan en cuanto cualquiera de ellas lo permite: una regla para tus gravedades más altas que avisa de inmediato, junto a una regla para el resto que espera al horario laboral, mantiene tranquilas las noches.
 
+El horario laboral que se escribe con la API, Terraform o el servidor MCP se ciñe a los días que nombra: el `startTime` y el `endTime` de cada franja semanal deben caer en su `startDay` y su `endDay` en la `workingHoursTimezone` de la regla, o la escritura se rechaza con un `400` que nombra la franja y da una hora del día nombrado para enviar. Un día que se omite se completa a partir de su hora, y una nueva `workingHoursTimezone` escrita sin el horario lo mantiene en su reloj, como hace el formulario. Al actualizar OneUptime, cada franja guardada cuyas horas caían en un día distinto del que nombraba, y en ninguna zona horaria en ese día, se movió al día que nombra a la misma hora del día, y así lo indicó el feed de cada política de guardia que activa la regla. Una franja que una zona horaria podía explicar se dejó como estaba, avisando como hasta ahora: la regla muestra **Horario laboral por revisar** bajo su nombre, y su formulario dice cómo se guardó la franja. Elige los días que quieres y luego guarda la regla.
+
+Una regla avisa a las personas de sus políticas para que respondan: reconocer el aviso reconoce la alerta. Para mantener informado a un equipo mientras otro responde, responde **Avisar a las personas de estas políticas como** en **Más campos** con **Observadores**. Su aviso dice que son observadores, y reconocerlo solo dice que lo han visto: la alerta no se reconoce y no se detiene el aviso de nadie más. Su aviso sigue hasta que uno de ellos responde o la alerta se resuelve, y en la lista la regla dice bajo su nombre que avisa como observadores. Una política que una regla coincidente avisa para responder y otra como observadores avisa para responder.
+
+Una regla puede pertenecer a equipos. **Equipos responsables**, en **Más campos**, la reserva a los equipos que elija: solo sus miembros y los Administradores del proyecto pueden editarla o eliminarla, y todos los demás que ven las reglas la ven en modo de solo lectura. Una regla que no pertenece a ningún equipo la puede cambiar cualquiera que pueda editar reglas de guardia, y las reglas de episodios también pueden pertenecer a equipos. Consulte [Reglas que pertenecen a equipos](/docs/permissions/index#reglas-que-pertenecen-a-equipos).
+
 ## Reglas de incidentes
 
-**Alertas → Reglas → Reglas de incidentes** convierte las alertas en incidentes por sí solas. La primera regla que coincide con una alerta nueva, de arriba abajo en la lista, declara un incidente a partir de ella, como haría **Declarar incidente** en la página de la alerta, y vincula la alerta con él.
+**Alertas → Reglas → Reglas de incidentes** convierte las alertas en incidentes por sí solas. La primera regla que coincide con una alerta nueva, de arriba abajo en la lista, declara un incidente a partir de ella, como haría **Declarar incidente** en la página de la alerta, y vincula la alerta con él. El incidente empieza con los propietarios de la alerta como sus propietarios, a quienes se avisa una sola vez, con su notificación **Incidente creado**.
 
 :::steps
 ### Elegir las alertas afectadas
@@ -119,7 +127,7 @@ Las **Reglas del propietario** añaden usuarios y equipos propietarios a las ale
 
 ## Reglas de privacidad y de runbook
 
-Las **Reglas de privacidad** hacen privadas las alertas nuevas que coinciden, antes de que se ejecute nada más: solo sus propietarios y los administradores y propietarios del proyecto pueden verlas. Una regla tiene dos pasos: **Coincidencia**, las alertas que hace privadas, y luego **Nombre**, ya rellenado como "Hacer privadas las alertas". Consulta [Alertas privadas](/docs/alerts/index#alertas-privadas).
+Las **Reglas de privacidad** hacen privadas las alertas nuevas que coinciden, antes de que se ejecute nada más: solo sus propietarios y los Administradores del proyecto y Propietarios del proyecto pueden verlas. Una regla tiene dos pasos: **Coincidencia**, las alertas que hace privadas, y luego **Nombre**, ya rellenado como "Hacer privadas las alertas". Consulta [Alertas privadas](/docs/alerts/index#alertas-privadas).
 
 Las **Reglas de runbook** ponen en marcha un runbook cuando coincide una alerta nueva, salvo que la alerta se haya creado resuelta. Consulta [Reglas de runbook](/docs/runbooks/rules).
 
@@ -157,7 +165,7 @@ La medición **Tiempo hasta el reconocimiento tras el aviso** cuenta desde **Se 
 
 ### Pertenencia a episodios
 
-**Alertas → Ajustes → Pertenencia a episodios** decide si una alerta puede estar en más de un episodio. Activa **Una alerta solo puede estar en un episodio** y una alerta que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y solo los Project Owners y los Project Admins pueden cambiarlo. Activarlo no saca ninguna alerta de un episodio. Consulta [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente), que funciona igual para las alertas.
+**Alertas → Ajustes → Pertenencia a episodios** decide si una alerta puede estar en más de un episodio. Activa **Una alerta solo puede estar en un episodio** y una alerta que está en un episodio no se añade a ningún otro, ni desde el panel ni con la API, un flujo de trabajo o una regla de agrupación, hasta que se quita de ese episodio. Está desactivado hasta que lo actives, y solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo. Activarlo no saca ninguna alerta de un episodio. Consulta [Un solo episodio por incidente](/docs/incidents/episodes#un-solo-episodio-por-incidente), que funciona igual para las alertas.
 
 ### Numeración
 
@@ -165,16 +173,20 @@ La medición **Tiempo hasta el reconocimiento tras el aviso** cuenta desde **Se 
 
 La tarjeta **Próximo número** de debajo fija el número que reciben la próxima alerta y el próximo episodio, para continuar los números de otra herramienta: **Actualizar** abre **Próximo número de alerta** y **Próximo número de episodio de alerta**, cada uno mayor que el más alto usado hasta ahora. Consulta [Próximos números](/docs/incidents/settings#próximos-números).
 
+### Retención de datos
+
+**Alertas → Ajustes → Retención de datos** elimina las alertas cuando llevan resueltas el tiempo suficiente, como hace [Retención de datos](/docs/incidents/settings#retención-de-datos) con los incidentes. Su tarjeta **Alertas resueltas** pregunta **Eliminar después de**, **Nunca** hasta que eliges una duración, y pide confirmación antes de eliminar más, con **Eliminar alertas antiguas**, diciendo cuántas alertas elimina eso ahora. Una alerta se va con su cronología, sus notas y los archivos adjuntos a ellas, salvo que otra cosa siga usando un archivo. Una alerta se queda mientras no esté resuelta, mientras esté en un episodio que sigue abierto o se resolvió más recientemente, y mientras se quede un incidente al que está vinculada. Solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlo; en la API es `alertRetentionInDays` del proyecto. En un servidor autoalojado, un administrador maestro puede someter todos los proyectos a un límite y elegir con qué empiezan los proyectos nuevos: consulta [Un límite para todo el servidor](/docs/incidents/settings#un-límite-para-todo-el-servidor).
+
 > [!NOTE]
 > En OneUptime Cloud, las plantillas de notas y los campos personalizados requieren el plan **Growth** o superior.
 
 ## Flujos de trabajo
 
-Cada modelo de alerta tiene disparadores y acciones de flujo de trabajo con su nombre: **On Create Alert**, **On Update Alert**, **On Create or Update Alert** y **On Delete Alert**, lo mismo para **Episodio de alerta**, **Cronología de estados de la alerta** y los demás, y acciones como **Create One Alert** y **Update One Alert**. Las definiciones de campos personalizados de alerta son la única excepción: no tienen disparadores de flujo de trabajo. Consulta [Visión general de los flujos de trabajo](/docs/workflows/index).
+Cada modelo de alerta tiene disparadores y acciones de flujo de trabajo con su nombre: **Al crear Alerta**, **Al actualizar Alerta**, **Al crear o actualizar Alerta** y **Al eliminar Alerta**, lo mismo para **Episodio de alerta**, **Cronología de estados de la alerta** y los demás, y acciones como **Crear Alerta (individual)** y **Actualizar Alerta (individual)**. Las definiciones de campos personalizados de alerta son la única excepción: no tienen disparadores de flujo de trabajo. Consulta [Visión general de los flujos de trabajo](/docs/workflows/index).
 
 ## Quién puede cambiarlos
 
-Las reglas, los campos personalizados y las mediciones requieren un Project Owner o un Project Admin, o un rol personalizado con el permiso propio de esa regla. **Miembro de alertas** trabaja con alertas y episodios, sus notas, propietarios y cronologías de estados, y con las plantillas de notas, y **Administrador de alertas** además gestiona los estados y las gravedades de alerta. Consulta [Usuarios, equipos y permisos](/docs/permissions/index).
+Las reglas, los campos personalizados y las mediciones requieren un Propietario del proyecto o un Administrador del proyecto, o un rol personalizado con el permiso propio de esa regla. **Miembro de alertas** trabaja con alertas y episodios, sus notas, propietarios y cronologías de estados, y con las plantillas de notas, y **Administrador de alertas** además gestiona los estados y las gravedades de alerta. Consulta [Usuarios, equipos y permisos](/docs/permissions/index).
 
 ## Próximos pasos
 

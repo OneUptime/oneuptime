@@ -8,6 +8,7 @@ import {
   collectTableHealth,
   readGlueKind,
   readGlueTable,
+  readGlueViewSources,
   TableHealthSnapshot,
 } from "../../../../Server/Utils/DataObservability/TableHealthCollector";
 import { readConnectionTarget } from "../../../../Server/Utils/DataObservability/TableHealthTarget";
@@ -16,6 +17,7 @@ import { parseDatasetName } from "../../../../Server/Utils/DataObservability/Ope
 import { getDbtDataset } from "../../../../Server/Utils/DataObservability/DbtArtifacts";
 import { DataCheckType } from "../../../../Types/DataObservability/DataCheckType";
 import DataAssetKind from "../../../../Types/DataObservability/DataAssetKind";
+import DataAssetLineageSource from "../../../../Types/DataObservability/DataAssetLineageSource";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
 import { JSONObject } from "../../../../Types/JSON";
 import DataSourceHttpFetch, {
@@ -310,6 +312,112 @@ describe("collecting a Glue database", () => {
       host: "athena.us-east-1.amazonaws.com",
       port: 443,
     });
+  });
+
+  test("extracts Athena Presto/Trino and Hive view lineage directly from Glue metadata at zero query cost", async () => {
+    const prestoPayload: string = Buffer.from(
+      JSON.stringify({
+        originalSql:
+          "WITH recent AS (SELECT * FROM orders) SELECT r.*, c.tier FROM recent r JOIN raw.customers c ON c.id = r.customer_id",
+        catalog: "awsdatacatalog",
+        schema: "analytics",
+      }),
+      "utf8",
+    ).toString("base64");
+    const targets: Array<string> = [];
+
+    jest
+      .spyOn(DataSourceHttpFetch, "fetch")
+      .mockImplementation(
+        async (
+          request: DataSourceHttpRequest,
+        ): Promise<DataSourceHttpResponse> => {
+          targets.push(targetOf(request));
+
+          if (targetOf(request) === "AWSGlue.GetDatabase") {
+            return json({ Database: { Name: "analytics" } });
+          }
+
+          return json({
+            TableList: [
+              {
+                Name: "orders",
+                DatabaseName: "analytics",
+                TableType: "EXTERNAL_TABLE",
+              },
+              {
+                Name: "orders_enriched",
+                DatabaseName: "analytics",
+                TableType: "VIRTUAL_VIEW",
+                ViewOriginalText: `/* Presto View: ${prestoPayload} */`,
+              },
+              {
+                Name: "orders_hive_v",
+                DatabaseName: "analytics",
+                TableType: "VIRTUAL_VIEW",
+                ViewOriginalText:
+                  "SELECT * FROM orders_enriched JOIN analytics.orders_hive_v self_ref ON false",
+              },
+            ],
+          });
+        },
+      );
+
+    const snapshot: TableHealthSnapshot = await collectTableHealth({
+      engine: "athena",
+      connectionString: CONNECTION,
+    });
+
+    // Zero Athena query executions: still only Glue GetDatabase + GetTables.
+    expect(targets).toEqual(["AWSGlue.GetDatabase", "AWSGlue.GetTables"]);
+    expect(snapshot.isViewLineageComplete).toBe(true);
+    expect(snapshot.lineage).toEqual([
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_enriched",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: "raw",
+        upstreamSchema: "raw",
+        upstreamTable: "customers",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_enriched",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders_enriched",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_hive_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+    ]);
+  });
+
+  test("readGlueViewSources handles malformed Presto base64 safely and falls back to ViewExpandedText", () => {
+    expect(
+      readGlueViewSources(
+        {
+          Name: "broken_v",
+          DatabaseName: "analytics",
+          TableType: "VIRTUAL_VIEW",
+          ViewOriginalText: "/* Presto View: not-valid-json!!! */",
+          ViewExpandedText: "SELECT * FROM raw.events",
+        },
+        "analytics",
+      ),
+    ).toEqual([{ schema: "raw", table: "events" }]);
   });
 });
 

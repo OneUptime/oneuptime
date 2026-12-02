@@ -29,7 +29,7 @@ Sandkassen er ikke Node.js: der er ingen `require`, `process`, `fetch` eller fil
 
 ## Før du begynder
 
-- En **probe**, der kan nå alle de endpoints, scriptet kalder. Brug en [brugerdefineret sonde](/docs/probe/custom-probe) til endpoints inde i dit netværk.
+- En **sonde**, der kan nå alle de endpoints, scriptet kalder. Brug en [brugerdefineret sonde](/docs/probe/custom-probe) til endpoints inde i dit netværk.
 - For at kalde en privat adresse (som `10.0.0.5`) skal sonden tillade det: sæt `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` på den sonde. Loopback-, link-local- og cloudmetadata-adresser afvises altid. Se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 - Alle de adgangskoder, API-nøgler og tokens, scriptet har brug for, gemt som [monitorhemmeligheder](/docs/monitor/monitor-secrets).
 
@@ -38,7 +38,7 @@ Sandkassen er ikke Node.js: der er ingen `require`, `process`, `fetch` eller fil
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Under **Monitortype** skal du klikke på **Flere monitortyper** og vælge **Custom JavaScript Code** under **Syntetisk overvågning** eller skrive `script` i søgefeltet. Angiv et **Navn**, og klik derefter på **Næste**.
+Gå til **Monitorer**, og klik på **Opret monitor**. Under **Monitortype** skal du klikke på **Flere monitortyper** og vælge **Brugerdefineret JavaScript-kode** under **Syntetisk overvågning** eller skrive `script` i søgefeltet. Angiv et **Navn**, og klik derefter på **Næste**.
 
 ### Tilføj scriptet
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 En hemmelig værdi, der indeholder et anførselstegn, ødelægger strengen omkring den. En henvisning, som monitoren ikke må bruge, bliver stående i scriptet, som den er skrevet. Se [Monitorhemmeligheder](/docs/monitor/monitor-secrets) for at oprette en hemmelighed og vælge, hvilke monitorer der må bruge den.
 
+En engangskodehemmelighed indeholder et websteds opsætningsnøgle til tofaktorgodkendelse i stedet for en værdi. Dens `{{monitorSecrets.NAME}}` er den kode, der gælder, når scriptet starter, og `await oneuptime.getTotpCode("NAME")` genererer en ny kode, når scriptet beder om den. Se [Log ind med en engangskode](/docs/monitor/monitor-secrets#log-ind-med-en-engangskode).
+
 ## Brugerdefinerede metrikker
 
 Du kan indsamle brugerdefinerede metrikker fra dit script med funktionen `oneuptime.captureMetric()`. Disse metrikker gemmes i OneUptime og kan vises i grafer på dashboards med Metric Explorer.
@@ -165,9 +167,9 @@ Når de er indsamlet, vises disse metrikker i Metric Explorer under navne som `c
 
 Nogle attributnavne tilhører OneUptime selv, og et script kan ikke skrive dem. Hvis dit script sætter et af dem, droppes attributten — selve metrikken registreres stadig — og en advarsel med nøglens navn skrives i OneUptimes serverlogs. Det drejer sig om:
 
-- Monitorens identitet: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- Monitorens identitet: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Alt i navnerummene `oneuptime.` eller `resource.` — de bærer de identifikatorer, OneUptime påfører ved indtagelse.
-- Attributter for ressourceidentitet: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` og `docker.swarm.cluster.name`.
+- Attributter for ressourceidentitet: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` og `docker.swarm.cluster.name`.
 
 Disse navne er ikke bare etiketter — OneUptime læser dem tilbage som en påstand om, hvilken ressource et datapunkt tilhører. En metrik mærket `service.name: payments-api` ville dukke op på den tjenestes fane Metrikker, og hvis du senere byggede en metrikmonitor grupperet efter `service.name`, ville dens advarsler blive knyttet til den tjeneste, tilkalde tjenestens ejere og tie under et vedligeholdelsesvindue på den. Brug i stedet monitorens egne etiketter for at knytte en monitor til en tjeneste eller en vært.
 
@@ -178,16 +180,16 @@ Kriterierne for en monitor med brugerdefineret kode kan tjekke:
 | Filtertype | Hvad den tjekker | Filterbetingelser |
 | --- | --- | --- |
 | **Fejl** | Den fejl, scriptet kastede, hvis nogen. | Indeholder, Indeholder ikke, Lig med, Ikke lig med, Er tom, Er ikke tom |
-| **Result Value** | De `data`, scriptet returnerede. Sammenlignes som et tal, når det er et. | De samme plus Større end, Mindre end, Større end eller lig med, Mindre end eller lig med, Sand og Falsk |
+| **Resultatværdi** | De `data`, scriptet returnerede. Sammenlignes som et tal, når det er et. | De samme plus Større end, Mindre end, Større end eller lig med, Mindre end eller lig med, Sand og Falsk |
 | **Udførelsestid (i ms)** | Hvor længe scriptet kørte. | Numeriske sammenligninger |
 
 Standardkriterierne markerer monitoren som online, når **Fejl** er tom, og som offline — med en hændelse, der løser sig selv, når scriptet lykkes igen — når den ikke er. I hændelses- og advarselsskabeloner er kørslen tilgængelig som `{{result}}`, `{{scriptError}}`, `{{logMessages}}` og `{{executionTimeInMs}}`: se [Hændelse- og advarselsskabeloner](/docs/monitor/incident-alert-templating).
 
 ### Advarsler på de returnerede data
 
-Det, scriptet returnerer som `data`, er monitorens **Result Value**, og et kriterium kan sammenligne det — for eksempel _Result Value er Lig med `UP`_.
+Det, scriptet returnerer som `data`, er monitorens **Resultatværdi**, og et kriterium kan sammenligne det — for eksempel _Resultatværdi er Lig med `UP`_.
 
-Når `data` er et objekt eller et array, skal du udfylde **Feltsti (valgfri)** på Result Value-filteret for at sammenligne ét felt i stedet for hele værdien. Brug punktummer til indlejrede felter og `[n]` til elementer i et array:
+Når `data` er et objekt eller et array, skal du udfylde **Feltsti (valgfri)** på Resultatværdi-filteret for at sammenligne ét felt i stedet for hele værdien. Brug punktummer til indlejrede felter og `[n]` til elementer i et array:
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Tilføj ét filter pr. felt, du vil tjekke; hvert filter kan have sin egen betin
 | `http`, `https` | Kun deres klasse `Agent`, til at give videre til `axios` — for eksempel `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Der er ingen `request` eller `get`. |
 | `console.log` | Logger data til fejlsøgning. Kun `console.log` findes; `console.error` og de andre gør ikke. |
 | `oneuptime.captureMetric` | Indsamler en brugerdefineret metrik. Se [Brugerdefinerede metrikker](#brugerdefinerede-metrikker). |
+| `oneuptime.getTotpCode` | Genererer den aktuelle kode for en engangskodehemmelighed: `await oneuptime.getTotpCode("NAME")`. Se [Brug af monitorhemmeligheder](#brug-af-monitorhemmeligheder). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Vent inde i scriptet. En forsinkelse løber aldrig ud over scriptets timeout. |
 
 ## Ting at overveje

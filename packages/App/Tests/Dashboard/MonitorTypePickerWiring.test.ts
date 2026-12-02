@@ -172,18 +172,24 @@ describe("monitor type picker wiring", () => {
   describe("Create Monitor asks what to monitor first", () => {
     const source: string = read("Pages", "Monitor", "Create.tsx");
 
-    test("the picker comes before the name, on Monitor Info", () => {
+    test("the picker, then where it is, then the name, on What to Monitor", () => {
       // The form's own field list, not the selects of the prefill reads above it.
       const fields: number = source.indexOf("fields={[");
       const picker: number = source.indexOf(
         "getMonitorTypeFormField<Monitor>({",
         fields,
       );
+      // The address a type's check is of, asked with the type (#7463).
+      const address: number = source.indexOf(
+        '...getMonitorAddressFormFields({ stepId: "monitor-info" }),',
+        fields,
+      );
       const name: number = source.indexOf("name: true,", fields);
 
       expect(fields).toBeGreaterThan(-1);
       expect(picker).toBeGreaterThan(fields);
-      expect(name).toBeGreaterThan(picker);
+      expect(address).toBeGreaterThan(picker);
+      expect(name).toBeGreaterThan(address);
       expect(source.slice(picker, picker + 120)).toContain(
         'stepId: "monitor-info"',
       );
@@ -208,6 +214,50 @@ describe("monitor type picker wiring", () => {
 
     test("the criteria step folds a new monitor's default criteria", () => {
       expect(source).toContain("foldDefaultCriteria={true}");
+    });
+
+    /*
+     * Website or API picked: the guided setup does the whole job - who is
+     * told and a test page too - on one page, and the picker's footer says
+     * so (#7054). Only on a plain Create Monitor: opened with nothing in
+     * its address but the type to start on.
+     */
+    test("offers the guided setup under the type picked, on a plain Create Monitor only (#7054)", () => {
+      const fields: number = source.indexOf("fields={[");
+      const picker: number = source.indexOf(
+        "getMonitorTypeFormField<Monitor>({",
+        fields,
+      );
+      const name: number = source.indexOf("name: true,", fields);
+      const pickerOptions: string = source.slice(picker, name);
+
+      expect(pickerOptions).toContain("getFooterElement: (");
+      expect(pickerOptions).toContain("<WebsiteDownSetupOffer");
+      expect(pickerOptions).toContain("monitorType={monitorType}");
+      expect(pickerOptions).toContain("isOffered={isPlainCreate}");
+      expect(source).toContain(
+        'import WebsiteDownSetupOffer from "../../Components/GuidedSetup/WebsiteDown/WebsiteDownSetupOffer";',
+      );
+
+      const plain: string = source.slice(
+        source.indexOf("const isPlainCreate: boolean"),
+      );
+
+      expect(plain.slice(0, plain.indexOf("}, []);"))).toContain(
+        'return key === "monitorType";',
+      );
+    });
+  });
+
+  describe("the template forms do not offer the guided setup", () => {
+    test.each([
+      ["Pages", "Monitor", "Settings", "MonitorTemplates.tsx"],
+      ["Pages", "Monitor", "Settings", "MonitorTemplatesView.tsx"],
+    ])("%s/%s/%s/%s", (...segments: Array<string>) => {
+      const source: string = read(...segments);
+
+      expect(source).not.toContain("WebsiteDownSetupOffer");
+      expect(source).not.toContain("getFooterElement");
     });
   });
 

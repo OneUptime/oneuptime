@@ -30,12 +30,14 @@ export const BULK_SWITCH_CONSEQUENCES: Readonly<
 > = {
   /*
    * The other way round: Disable Monitoring on is a disabled monitor, so its
-   * "on" is what Disable does.
+   * "on" is what Disable does - and what turning monitoring off does to the
+   * incidents and alerts the monitor would have resolved itself
+   * (Server/Utils/Monitor/MonitorTurnedOff).
    */
   Monitor: {
     disableActiveMonitoring: {
       on: translationKey(
-        "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again.",
+        "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.",
       ),
     },
   },
@@ -102,8 +104,15 @@ export const BULK_SWITCH_CONSEQUENCES: Readonly<
       ),
     },
   },
+  /*
+   * Turning several on at once asks no one what each takes: a filter's own
+   * Enable, its form and its page do (#10436).
+   */
   LogDropFilter: {
     isEnabled: {
+      on: translationKey(
+        "An enabled drop filter drops the logs it matches within a minute, and what reads them gets none. Enable one at a time to see what each would take first.",
+      ),
       off: translationKey(
         "A disabled drop filter keeps the logs it would drop, until it is enabled again.",
       ),
@@ -111,6 +120,9 @@ export const BULK_SWITCH_CONSEQUENCES: Readonly<
   },
   TraceDropFilter: {
     isEnabled: {
+      on: translationKey(
+        "An enabled drop filter drops the spans it matches within a minute, and what reads them gets none. Enable one at a time to see what each would take first.",
+      ),
       off: translationKey(
         "A disabled drop filter keeps the spans it would drop, until it is enabled again.",
       ),

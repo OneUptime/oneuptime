@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los propietarios y administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
+- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los Propietarios del proyecto y los Administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
 - **Una clave de API de Opsgenie con los permisos Read y Configuration access.** Configuration access es lo que permite a una clave leer usuarios, equipos, programaciones y escalados. La importación nunca escribe en Opsgenie.
 - **Tu región de Opsgenie.** Si inicias sesión en `app.eu.opsgenie.com`, tu cuenta está en Europa. Si no, está en Estados Unidos.
 
@@ -55,9 +55,9 @@ El informe cuenta lo que se creó, se invitó y no se trajo, y muestra cada elem
 | En Opsgenie | En OneUptime | Cómo |
 | --- | --- | --- |
 | Usuarios | Miembros del proyecto | Se emparejan por dirección de correo. Quien aún no esté en el proyecto recibe una invitación al equipo que elijas. Los usuarios bloqueados no se traen. |
-| Equipos | Equipos | Se crean con sus miembros. Un equipo cuyo nombre ya tiene el proyecto se usa tal cual, y sus miembros no se tocan. |
-| Programaciones | Programaciones de guardia | Cada rotación se convierte en una capa con las mismas personas, el mismo inicio, la misma duración de turno y la misma restricción horaria, en la zona horaria de la programación, propiedad del equipo de la programación. |
-| Escalados | Políticas de guardia | Cada regla se convierte en una regla de escalado que avisa a la misma programación, usuario o equipo. Las reglas con el mismo retraso avisan juntas, y la espera antes de la siguiente regla de escalado es la diferencia entre los retrasos. Las repeticiones del escalado pasan a ser las repeticiones de la política. |
+| Equipos | Equipos | Se crean con sus miembros. Un equipo cuyo nombre ya tiene el proyecto se usa tal cual, y sus miembros no se tocan. Si dos equipos tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Platform 2`, y el informe indica el nombre con el que se creó. |
+| Programaciones | Programaciones de guardia | Cada rotación se convierte en una capa con las mismas personas, el mismo inicio, la misma duración de turno y la misma restricción horaria, en la zona horaria de la programación, propiedad del equipo de la programación. Si dos programaciones tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Primary 2`, y el informe indica el nombre con el que se creó. |
+| Escalados | Políticas de guardia | Cada regla se convierte en una regla de escalado que avisa a la misma programación, usuario o equipo. Las reglas con el mismo retraso avisan juntas, y la espera antes de la siguiente regla de escalado es la diferencia entre los retrasos. Las repeticiones del escalado pasan a ser las repeticiones de la política. Si dos escalados tienen el mismo nombre, el segundo elemento se trae con un número, por ejemplo `Primary 2`, y el informe indica el nombre con el que se creó. |
 | Servicios | Servicios | Se crean en el catálogo de servicios, propiedad de su equipo. |
 
 Una programación cuyas rotaciones ponen a dos personas de guardia a la vez se convierte en una programación de OneUptime por rotación, porque una programación de OneUptime tiene una sola persona de guardia a la vez. Cada política de guardia que avisaba a la programación las avisa a todas.
@@ -76,7 +76,7 @@ Una importación crea como máximo 2.000 registros: como máximo 500 personas, 2
 
 En OneUptime Cloud, los registros que tu plan no incluye se muestran como no traídos, con el plan que necesitan.
 
-Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los propietarios y administradores del proyecto ven el progreso y el informe de cada importación.
+Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los Propietarios del proyecto y los Administradores del proyecto ven el progreso y el informe de cada importación.
 
 ## Completa el cambio
 
@@ -86,6 +86,9 @@ Abre cada programación en **Guardia** > **Programaciones de guardia** y comprue
 
 ### Asegúrate de que se pueda avisar a todos
 Las personas invitadas aceptan su invitación y luego añaden un número de teléfono, una dirección de correo o la aplicación móvil para recibir los avisos. **Guardia** > **Preparación** muestra a quién todavía no se puede localizar.
+
+### Enviar un aviso de prueba
+En el informe, selecciona **Probar esta política** para avisar una vez a una política que trajiste, sin un incidente: cada mensaje dice PRUEBA. Si hay varias políticas, elige una primero.
 
 ### Continúa la numeración de tus incidentes
 Si tu equipo nombra los incidentes por su número, haz que los de OneUptime empiecen después del último que tuviste en Opsgenie: en **Incidentes** > **Ajustes** > **Numeración**, fija **Próximo número de incidente** en la tarjeta **Próximo número** al número que le sigue. Así un número nunca designa dos incidentes distintos.

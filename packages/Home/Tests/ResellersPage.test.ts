@@ -651,7 +651,8 @@ function listedAddresses(
   return entries.flatMap((entry: CloudMarketplaceEntry): Array<string> => {
     return CloudMarketplaceProducts.map(
       (product: CloudMarketplaceProduct): string | null => {
-        return entry.listingUrls[product];
+        // A product the marketplace does not sell has no address either.
+        return entry.listingUrls[product] ?? null;
       },
     ).filter((url: string | null): url is string => {
       return url !== null;
@@ -669,6 +670,31 @@ function withListings(
       return { ...entry, listingUrls: listingUrls(entry) };
     },
   );
+}
+
+/*
+ * The section with Google Cloud Marketplace's listings taken away, the
+ * others as they are: every marketplace has a public listing now, so a card
+ * with none is drawn from this list.
+ */
+async function sectionWithoutGoogleListings(): Promise<HTMLElement> {
+  const page: Document = documentOf(
+    await renderPage(
+      getResellersPageContent({
+        inquiryInbox: INBOX,
+        cloudMarketplaces: withListings((entry: CloudMarketplaceEntry) => {
+          return entry.marketplace === CloudMarketplace.GoogleCloud
+            ? { cloud: null, enterprise: null }
+            : {
+                cloud: entry.listingUrls.cloud ?? null,
+                enterprise: entry.listingUrls.enterprise ?? null,
+              };
+        }),
+      }),
+    ),
+  );
+
+  return page.getElementById(CLOUD_MARKETPLACES_SECTION_ID)!;
 }
 
 describe("the cloud marketplaces section", () => {
@@ -811,7 +837,11 @@ describe("the cloud marketplaces section", () => {
   });
 
   test("gives a marketplace with a public listing a row for each product, in one order", () => {
-    for (const name of ["AWS Marketplace", "Microsoft Marketplace"]) {
+    for (const name of [
+      "AWS Marketplace",
+      "Microsoft Marketplace",
+      "Google Cloud Marketplace",
+    ]) {
       const card: Element = marketplaceCardNamed(section, name);
 
       expect(
@@ -904,9 +934,9 @@ describe("the cloud marketplaces section", () => {
     ).toBe("Coming soon");
   });
 
-  test("draws a marketplace with no public listing as one line: its name and Coming soon", () => {
+  test("draws a marketplace with no public listing as one line: its name and Coming soon", async () => {
     const card: Element = marketplaceCardNamed(
-      section,
+      await sectionWithoutGoogleListings(),
       "Google Cloud Marketplace",
     );
 
@@ -1009,9 +1039,9 @@ describe("the cloud marketplaces section", () => {
     }
   });
 
-  test("keeps a marketplace's name whole on a one-line card: on a phone too narrow for both, Coming soon goes under it", () => {
+  test("keeps a marketplace's name whole on a one-line card: on a phone too narrow for both, Coming soon goes under it", async () => {
     const card: Element = marketplaceCardNamed(
-      section,
+      await sectionWithoutGoogleListings(),
       "Google Cloud Marketplace",
     );
     const heading: Element | null = card.querySelector("h3");

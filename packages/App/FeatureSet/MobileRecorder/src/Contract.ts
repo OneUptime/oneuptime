@@ -79,6 +79,7 @@ export const SESSION_REPLAY_MAX_SESSION_MS: number = 4 * 60 * 60_000;
 export const SESSION_REPLAY_MAX_DECOMPRESSED_FRAME_BYTES: number =
   8 * 1024 * 1024;
 export const MAX_SESSION_REPLAY_CHUNK_BYTES: number = 2 * 1024 * 1024;
+export const MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST: number = 8;
 export const MAX_SESSION_REPLAY_CHUNKS_PER_SESSION: number = 480;
 /*
  * Offline mode: how long a chunk may wait on the device for a connection.
@@ -145,6 +146,80 @@ export enum SessionReplayFidelityNotice {
   SnapshotTooLarge = "snapshot-too-large",
 }
 
+/*
+ * Frustration signals (issue #6443), copied from Common's
+ * Types/Rum/SessionReplayFrustrationSignals: what the config response
+ * carries about the application's rules and its signals of its own, and
+ * how a chunk counts the signals it saw. ContractParity holds every type
+ * and number here identical to Common's.
+ *
+ * This recorder detects the application's own tap, page, event and error
+ * signals. The built-in rules (rage, dead and error clicks, refresh rage)
+ * and click signals are about a mouse on a web page, and only the browser
+ * recorder detects them.
+ */
+export type SessionReplayCustomSignalTrigger =
+  | "click"
+  | "tap"
+  | "page"
+  | "event"
+  | "error";
+
+export interface SessionReplayRageClickRule {
+  isEnabled: boolean;
+  clickCount: number;
+  windowMs: number;
+  radiusPx: number;
+  ignoreSelectors: Array<string>;
+}
+
+export interface SessionReplayDeadClickRule {
+  isEnabled: boolean;
+  timeoutMs: number;
+  ignoreSelectors: Array<string>;
+}
+
+export interface SessionReplayErrorClickRule {
+  isEnabled: boolean;
+  windowMs: number;
+}
+
+export interface SessionReplayRefreshRageRule {
+  isEnabled: boolean;
+  reloadCount: number;
+  windowSeconds: number;
+}
+
+export interface SessionReplayCustomSignalConfig {
+  name: string;
+  trigger: SessionReplayCustomSignalTrigger;
+  match: string;
+  isFrustration: boolean;
+}
+
+export interface SessionReplayFrustrationSignalsConfig {
+  rageClick: SessionReplayRageClickRule;
+  deadClick: SessionReplayDeadClickRule;
+  errorClick: SessionReplayErrorClickRule;
+  refreshRage: SessionReplayRefreshRageRule;
+  customSignals: Array<SessionReplayCustomSignalConfig>;
+}
+
+export interface SessionReplayCustomSignalCount {
+  name: string;
+  count: number;
+  frustrationCount: number;
+}
+
+export const SESSION_REPLAY_MAX_CUSTOM_SIGNALS: number = 20;
+export const SESSION_REPLAY_MAX_CUSTOM_SIGNAL_NAME_LENGTH: number = 40;
+export const SESSION_REPLAY_MAX_CUSTOM_SIGNAL_MATCH_LENGTH: number = 200;
+export const SESSION_REPLAY_MAX_CUSTOM_SIGNAL_EVENT_NAME_LENGTH: number = 64;
+/* The same signal is not counted twice within a second. */
+export const SESSION_REPLAY_CUSTOM_SIGNAL_COOLDOWN_MS: number = 1000;
+/* How many signal markers one chunk holds. */
+export const SESSION_REPLAY_MAX_CUSTOM_SIGNAL_EVENTS_PER_CHUNK: number = 50;
+
 export type SessionReplayConsentState = "Granted" | "NotRequired" | "Unknown";
 export type SessionReplayDirective = "continue" | "stop" | "throttle";
 export type SessionReplayPayloadEncoding = "gzip" | "identity";
@@ -171,6 +246,21 @@ export interface SessionReplayConfigResponse {
   disabledDetail?: string;
   budgetResetsAt?: string;
   debug?: boolean;
+  frustrationSignals?: SessionReplayFrustrationSignalsConfig;
+  /*
+   * Product analytics events (Common's SessionReplayConfigResponse
+   * .productAnalytics, issue #6629): absent reads as off.
+   */
+  productAnalytics?: {
+    enabled: boolean;
+    userPropertyKeys: Array<string>;
+  };
+  /*
+   * Readable event properties (Common's SessionReplayConfigResponse
+   * .readableEventPropertyKeys, issue #7501): the property keys whose short
+   * token values stay as written. Absent reads as none.
+   */
+  readableEventPropertyKeys?: Array<string>;
 }
 
 export interface SessionReplaySignalCounts {
@@ -182,7 +272,14 @@ export interface SessionReplaySignalCounts {
   routeCount: number;
   clickCount?: number;
   customEventCount?: number;
+  customSignals?: Array<SessionReplayCustomSignalCount>;
 }
+
+/* The counts a chunk adds one to at a time. */
+export type SessionReplayNumericSignalKey = Exclude<
+  keyof SessionReplaySignalCounts,
+  "customSignals"
+>;
 
 export interface SessionReplayChunkMeta {
   entryUrl: string;
@@ -278,6 +375,27 @@ export const SESSION_ROTATED_CUSTOM_EVENT_TAG: string =
   "oneuptime.session-rotated";
 
 /*
+ * A signal of the application's own (Common's
+ * SessionReplayCustomEventTag.CustomSignal and its payload). Carries the
+ * signal's name, never what it matched: not the error's text, not the
+ * route.
+ */
+export const CUSTOM_SIGNAL_CUSTOM_EVENT_TAG: string = "oneuptime.signal";
+
+export interface SessionReplayCustomSignalPayload {
+  name: string;
+  trigger: SessionReplayCustomSignalTrigger;
+  isFrustration: boolean;
+  atUnixMs: number;
+  /*
+   * Present for click signals, and for a tap signal whose touch was
+   * recorded. Viewport coordinates, never content.
+   */
+  x?: number;
+  y?: number;
+}
+
+/*
  * The idle pause's two markers, copied from Common's
  * SessionReplayCustomEvents with their payloads. The player draws the
  * stretch between them as unrecorded rather than as footage of a screen
@@ -292,6 +410,12 @@ export interface SessionReplayIdlePausedPayload {
   idleSinceUnixMs: number;
   /* When capture stopped. */
   pausedAtUnixMs: number;
+  /*
+   * "page" when a web page paused recording itself (the browser recorder's
+   * OneUptimeReplay.pause(), issue #6834). This recorder has no such call
+   * and never sets it: every pause it marks is one nobody used the app for.
+   */
+  reason?: "page";
 }
 
 /*
@@ -302,4 +426,10 @@ export interface SessionReplayIdlePausedPayload {
 export interface SessionReplayIdleResumedPayload {
   pausedAtUnixMs: number;
   resumedAtUnixMs: number;
+  /*
+   * The reason of the pause this ends, as its paused marker gave it
+   * (issue #7498). Never set here, as reason is never set on a paused
+   * marker of this recorder's.
+   */
+  reason?: "page";
 }

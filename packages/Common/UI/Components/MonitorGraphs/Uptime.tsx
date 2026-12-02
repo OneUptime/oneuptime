@@ -1,5 +1,5 @@
-import ComponentLoader from "../ComponentLoader/ComponentLoader";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
+import ChartSkeleton from "../Skeleton/ChartSkeleton";
 import DayUptimeGraph, {
   BarChartRule,
   DayReading,
@@ -13,6 +13,8 @@ import {
   UptimeStatusDuration,
 } from "../../../Types/StatusPage/UptimeDailyAggregate";
 import UptimeUtil from "./UptimeUtil";
+import { MonitoringOffSpan } from "../../../Utils/Uptime/UptimeUtil";
+import { PausedDaySpan } from "../../../Utils/Uptime/DayUptimeGraphUtil";
 import Color from "../../../Types/Color";
 import CommonMonitorEvent from "../../../Utils/Uptime/MonitorEvent";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
@@ -78,8 +80,42 @@ const MonitorUptimeGraph: FunctionComponent<ComponentProps> = (
    * first paint instead of painting empty bars and rebuilding them in effects.
    */
   const events: Array<Event> = useMemo(() => {
-    return UptimeUtil.getNonOverlappingMonitorEvents(props.items);
-  }, [props.items]);
+    /*
+     * One timeline for every monitor in `items` - several, for a monitor
+     * group - in the worst status recorded at each instant, with the
+     * downtime statuses outranking the rest, so a day adds up to at most
+     * the day and its downtime is the time at least one monitor was down.
+     */
+    return UptimeUtil.getNonOverlappingMonitorEvents(props.items, undefined, {
+      downtimeMonitorStatusIds: (props.downtimeMonitorStatuses || [])
+        .map((status: MonitorStatus): string => {
+          return status.id?.toString() || "";
+        })
+        .filter(Boolean),
+    });
+  }, [props.items, props.downtimeMonitorStatuses]);
+
+  /*
+   * Painted from the rows, a day's time with monitoring off is what the rows
+   * that mark it cover (issue #7112): a day nothing was checked on, but
+   * monitoring was off for, says so - or, for a pause, that it was paused,
+   * and why (#11433). With buckets, each day's reading says.
+   */
+  const monitoringOffSpans: Array<PausedDaySpan> | undefined = useMemo(() => {
+    if (props.uptimeBuckets) {
+      return undefined;
+    }
+
+    return UptimeUtil.getMonitoringOffSpans(props.items).map(
+      (span: MonitoringOffSpan): PausedDaySpan => {
+        return {
+          startDate: span.startDate,
+          endDate: span.endDate,
+          pausedBy: span.pausedBy,
+        };
+      },
+    );
+  }, [props.items, props.uptimeBuckets]);
 
   const barColorRules: Array<BarChartRule> = useMemo(() => {
     return (props.barColorRules || []).map(
@@ -121,6 +157,11 @@ const MonitorUptimeGraph: FunctionComponent<ComponentProps> = (
         dayStart: bucket.bucketStart,
         daySeconds: bucket.daySeconds,
         coveredSeconds: bucket.coveredSeconds,
+        // The day's time with monitoring off, which no status holds (#7112).
+        monitoringOffSeconds: bucket.monitoringOffSeconds,
+        // Of it, what a pause left out, and what paused the monitor (#11433).
+        pausedSeconds: bucket.pausedSeconds,
+        pausedBy: bucket.pausedBy,
         statusDurations: bucket.statusDurations.map(
           (duration: UptimeStatusDuration): StatusDuration => {
             const statusId: string = duration.monitorStatusId.toString();
@@ -149,7 +190,7 @@ const MonitorUptimeGraph: FunctionComponent<ComponentProps> = (
   ]);
 
   if (props.isLoading) {
-    return <ComponentLoader />;
+    return <ChartSkeleton heightInPx={96} hasLegend={false} />;
   }
 
   if (props.error) {
@@ -167,6 +208,7 @@ const MonitorUptimeGraph: FunctionComponent<ComponentProps> = (
       endDate={props.endDate}
       events={events}
       dayReadings={dayReadings}
+      monitoringOffSpans={monitoringOffSpans}
       timezone={props.uptimeTimezone}
       defaultBarColor={props.defaultBarColor}
       height={props.height}

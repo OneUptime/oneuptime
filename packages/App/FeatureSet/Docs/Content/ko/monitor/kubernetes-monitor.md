@@ -1,11 +1,11 @@
 # Kubernetes 모니터
 
-Kubernetes 모니터는 OneUptime Kubernetes 에이전트가 클러스터에서 보내는 메트릭(노드, Pod, 컨테이너, 워크로드, 오토스케일러, 컨트롤 플레인)으로 알림을 보냅니다. 미리 만들어진 알림 템플릿에서 시작하거나, 메트릭 하나를 고르거나, 직접 쿼리를 작성한 뒤 알림이나 인시던트를 여는 임계값을 설정합니다.
+Kubernetes 모니터는 OneUptime Kubernetes 에이전트가 클러스터에서 보내는 메트릭(노드, Pod, 컨테이너, 워크로드, 오토스케일러, 컨트롤 플레인)으로 경고를 보냅니다. 미리 만들어진 경고 템플릿에서 시작하거나, 메트릭 하나를 고르거나, 직접 쿼리를 작성한 뒤 경고나 인시던트를 여는 임계값을 설정합니다.
 
 :::cards
 - [에이전트 설치](/docs/monitor/kubernetes-agent): Helm 명령 하나로 클러스터를 OneUptime에 연결합니다.
 - [모니터 만들기](#kubernetes-모니터-만들기): 클러스터를 고른 다음 템플릿, 메트릭, 쿼리 중 하나를 고릅니다.
-- [알림 템플릿](#미리-만들어진-알림-템플릿): 보고를 멈춘 클러스터부터 etcd까지 21개의 미리 만들어진 알림.
+- [경고 템플릿](#미리-만들어진-경고-템플릿): 보고를 멈춘 클러스터부터 etcd까지 26개의 미리 만들어진 경고.
 - [기준](#모니터링-기준): 정적 임계값과 이상 탐지.
 :::
 
@@ -17,13 +17,14 @@ Kubernetes 모니터는 OneUptime Kubernetes 에이전트가 클러스터에서 
 flowchart TB
     agent["Kubernetes 에이전트"] -->|"OTLP 메트릭"| metrics["클러스터 메트릭"]
     metrics --> monitor["Kubernetes 모니터"]
-    monitor -->|"기준 충족"| incident["알림 또는 인시던트"]
+    monitor -->|"기준 충족"| incident["경고 또는 인시던트"]
 ```
 
 ## 시작하기 전에
 
 - 클러스터에서 OneUptime Kubernetes 에이전트가 실행 중이어야 합니다. [Kubernetes 에이전트(Helm 설치)](/docs/monitor/kubernetes-agent)를 참고하세요. 설치 후 몇 분 안에 클러스터가 **Kubernetes** 에 나타납니다.
 - 컨트롤 플레인 템플릿(**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**)에는 에이전트의 컨트롤 플레인 수집 `controlPlane.enabled`가 필요합니다. 이것으로 API 서버는 바로 읽히지만, etcd와 스케줄러는 엔드포인트도 지정해야 합니다([컨트롤 플레인 모니터링 활성화](/docs/telemetry/kubernetes-agent#컨트롤-플레인-모니터링-활성화) 참고). 관리형 클러스터(EKS, GKE, AKS)는 이 엔드포인트를 노출하지 않으므로, 그곳에서는 이 모니터들이 데이터를 받지 못합니다.
+- 비용 템플릿(**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**)에는 에이전트의 비용 모니터링이 필요합니다. 이는 `gke-autopilot`과 `eks-fargate` 프리셋을 제외하면 기본적으로 켜져 있습니다([Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost) 참고).
 
 ## Kubernetes 모니터 만들기
 
@@ -38,17 +39,17 @@ flowchart TB
 
 ### 감시할 대상 선택
 
-새 모니터는 **알림 대상** 아래의 **Cluster Stopped Reporting** 에서 시작하며, **변경** 으로 다른 템플릿을 고릅니다. **Custom Metric** 과 **고급** 은 **추가 필드** 아래에 있습니다.
+새 모니터는 **경고 대상** 아래의 **Cluster Stopped Reporting** 에서 시작하며, **변경** 으로 다른 템플릿을 고릅니다. **Custom Metric** 과 **고급** 은 **추가 필드** 아래에 있습니다.
 
 | 위치 | 선택하는 내용 |
 | --- | --- |
-| **알림 대상** | [미리 만들어진 알림 템플릿](#미리-만들어진-알림-템플릿). 메트릭, 범위, 시간 범위, 기준을 채웁니다. **시간 범위** 는 계속 바꿀 수 있습니다. |
+| **경고 대상** | [미리 만들어진 경고 템플릿](#미리-만들어진-경고-템플릿). 메트릭, 범위, 시간 범위, 기준을 채웁니다. **시간 범위** 는 계속 바꿀 수 있습니다. |
 | **Custom Metric** | [메트릭 카탈로그](#메트릭-카탈로그)의 메트릭 하나와 그 **리소스 범위**, 필터, **집계**(평균, 최대, 최소, 합계, 개수), **시간 범위**. |
 | **고급** | **리소스 범위**, 필터, **시간 범위**, 그리고 **메트릭 선택** 아래의 직접 만든 메트릭 쿼리와 수식. 결과의 실시간 차트가 함께 표시됩니다. |
 
 ### 기준 설정
 
-모니터가 상태를 바꾸는 시점과 알림이나 인시던트를 여는 시점을 설정합니다. [모니터링 기준](#모니터링-기준)을 참고하세요. 템플릿을 썼다면 이미 채워져 있으니 임계값, 심각도, 온콜 정책을 검토합니다.
+모니터가 상태를 바꾸는 시점과 경고나 인시던트를 여는 시점을 설정합니다. [모니터링 기준](#모니터링-기준)을 참고하세요. 템플릿을 썼다면 이미 채워져 있으니 임계값, 심각도, 온콜 정책을 검토합니다.
 
 ### 모니터 저장
 
@@ -73,7 +74,7 @@ flowchart TB
 
 ### 시간 범위
 
-**시간 범위** 는 모니터를 평가할 때마다 메트릭 쿼리가 다루는 기간으로, **Past 1 Minute** 부터 **Past 365 Days** 까지입니다. 짧은 기간(1~15분)은 알림에 알맞고, 긴 기간은 잡음이 많은 메트릭을 부드럽게 합니다.
+**시간 범위** 는 모니터를 평가할 때마다 메트릭 쿼리가 다루는 기간으로, **Past 1 Minute** 부터 **Past 365 Days** 까지입니다. 짧은 기간(1~15분)은 경고에 알맞고, 긴 기간은 잡음이 많은 메트릭을 부드럽게 합니다.
 
 ### 메트릭 쿼리와 수식
 
@@ -85,21 +86,22 @@ flowchart TB
 
 | 범주 | 메트릭 |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| 노드 | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| 컨테이너 | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| 워크로드 | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| 컨트롤 플레인 | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| 파드 | Pod CPU 사용량, Pod 메모리 사용량, Pod 단계(코드), Pod 파일 시스템 사용량, 볼륨 용량, 볼륨 여유 공간, Pod 메모리 제한 사용률, Pod CPU 제한 사용률, Pod 네트워크 I/O(누적, 양방향) |
+| 노드 | 노드 CPU 사용량, 노드 할당 가능 CPU, 노드 메모리 사용량, 노드 메모리 작업 집합, 노드 파일 시스템 사용량, 노드 할당 가능 메모리, 노드 Ready 조건, 노드 MemoryPressure 조건, 노드 DiskPressure 조건, 노드 PIDPressure 조건, 노드 파일 시스템 사용 가능 공간, 노드 파일 시스템 용량 |
+| 컨테이너 | 컨테이너 재시작, 컨테이너 재시작(증가분), 컨테이너 CPU 제한, 컨테이너 CPU 요청, 컨테이너 메모리 제한, 컨테이너 메모리 요청, 컨테이너 준비됨, 컨테이너 파일 시스템 사용 가능 공간, 컨테이너 파일 시스템 용량 |
+| 워크로드 | Deployment 사용 가능 레플리카, Deployment 원하는 레플리카, DaemonSet 원하는 노드, DaemonSet 잘못 예약된 노드, DaemonSet 준비된 노드, StatefulSet 원하는 레플리카, StatefulSet 준비된 레플리카, Job 실패한 Pod, Job 실패한 Pod(증가분), Job 성공한 Pod |
+| HPA | HPA 현재 레플리카, HPA 원하는 레플리카, HPA 최대 레플리카, HPA 최소 레플리카 |
+| 컨트롤 플레인 | etcd 리더 있음, API 서버 진행 중인 요청, 스케줄러 대기 중인 Pod |
+| 비용 | 클러스터 비용, 유휴 비용, 워크로드 비용, 워크로드 비용 효율 |
 
 > [!NOTE]
-> **Pod CPU Usage** 와 **Node CPU Usage** 의 단위는 퍼센트가 아니라 코어입니다. `0.18`은 코어의 0.18입니다. **Pod Phase (Code)** 메트릭은 코드(1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown)이므로 최대 또는 최소로 집계하고, 합계는 쓰지 마세요. 컨트롤 플레인 메트릭은 에이전트의 컨트롤 플레인 수집이 켜져 있을 때만 들어옵니다. **Node Ready Condition**은 Ready일 때 1, NotReady일 때 0, Unknown일 때 -1이며, 다운된 노드는 Unknown을 보고합니다. 1 미만일 때 알림을 받으세요. **Container Restarts**는 컨테이너의 누적 재시작 수이고, **Container Restarts (Increase)** 는 에이전트가 샘플마다 보내는 값으로 그 컨테이너의 이전 샘플 이후 재시작 수입니다. 그래서 창 안의 합계가 그 창의 재시작 수입니다. **Container Restarts**가 가진 것을 그대로 가지며, 컨테이너가 속한 Pod의 워크로드 이름도 포함하지만 재시작할 때마다 바뀌는 컨테이너 ID는 포함하지 않습니다. **Job Failed Pods**는 Job의 누적 실패 Pod 수이고, **Job Failed Pods (Increase)** 는 에이전트가 샘플마다 보내는 값으로 그 Job의 이전 샘플 이후 실패한 Pod 수입니다. 그래서 창 안의 합계가 그 창의 실패 수입니다. **Job Failed Pods**와 마찬가지로 Job의 이름과 네임스페이스를 가집니다.
+> **Pod CPU 사용량**과 **노드 CPU 사용량**의 단위는 퍼센트가 아니라 코어입니다. `0.18`은 코어의 0.18입니다. **Pod 단계(코드)** 메트릭은 코드(1 Pending, 2 Running, 3 Succeeded, 4 Failed, 5 Unknown)이므로 최대 또는 최소로 집계하고, 합계는 쓰지 마세요. 컨트롤 플레인 메트릭은 에이전트의 컨트롤 플레인 수집이 켜져 있을 때만 들어옵니다. **노드 Ready 조건**은 Ready일 때 1, NotReady일 때 0, Unknown일 때 -1이며, 다운된 노드는 Unknown을 보고합니다. 1 미만일 때 경고를 받으세요. **컨테이너 재시작**은 컨테이너의 누적 재시작 수이고, **컨테이너 재시작(증가분)** 는 에이전트가 샘플마다 보내는 값으로 그 컨테이너의 이전 샘플 이후 재시작 수입니다. 그래서 창 안의 합계가 그 창의 재시작 수입니다. **컨테이너 재시작**이 가진 것을 그대로 가지며, 컨테이너가 속한 Pod의 워크로드 이름도 포함하지만 재시작할 때마다 바뀌는 컨테이너 ID는 포함하지 않습니다. **Job 실패한 Pod**는 Job의 누적 실패 Pod 수이고, **Job 실패한 Pod(증가분)** 는 에이전트가 샘플마다 보내는 값으로 그 Job의 이전 샘플 이후 실패한 Pod 수입니다. 그래서 창 안의 합계가 그 창의 실패 수입니다. **Job 실패한 Pod**와 마찬가지로 Job의 이름과 네임스페이스를 가집니다.
 
 ## 모니터링 기준
 
 ### 평가 대상
 
-이 모니터들은 항상 **Metric Value**, 즉 구성한 메트릭 쿼리나 수식의 값을 평가합니다. 기준 양식에는 필터 유형 선택이 없고, **메트릭**, **집계**, **조건**, **임계값** 이 표시됩니다.
+이 모니터들은 항상 **메트릭 값**, 즉 구성한 메트릭 쿼리나 수식의 값을 평가합니다. 기준 양식에는 필터 유형 선택이 없고, **메트릭**, **집계**, **조건**, **임계값** 이 표시됩니다.
 
 ### 집계 유형
 
@@ -107,30 +109,30 @@ flowchart TB
 | --- | --- |
 | 평균 | 기간 동안의 평균값 |
 | 합계 | 모든 값의 합 |
-| Maximum Value | 기간 중 가장 높은 값 |
-| Minimum Value | 기간 중 가장 낮은 값 |
-| All Values | 모든 값이 기준과 일치하고 기간 전체를 채워야 함 |
-| Any Value | 하나 이상의 값이 일치하면 됨 |
+| 최댓값 | 기간 중 가장 높은 값 |
+| 최솟값 | 기간 중 가장 낮은 값 |
+| 모든 값 | 모든 값이 기준과 일치하고 기간 전체를 채워야 함 |
+| 임의의 값 | 하나 이상의 값이 일치하면 됨 |
 
 ### 조건
 
-정적 임계값은 입력한 **임계값** 과 비교됩니다. **보다 큼**, **보다 작음**, **이상**, **이하**, **같음** 이 있습니다. **데이터 없음**은 창 안에서 쿼리가 아무것도 반환하지 않았을 때, **데이터 있음**은 무언가 반환했을 때 일치합니다.
+정적 임계값은 입력한 **임계값** 과 비교됩니다. **보다 큼**, **보다 작음**, **이상**, **이하**, **같음**, **같지 않음** 이 있습니다. **데이터 없음**은 창 안에서 쿼리가 아무것도 반환하지 않았을 때, **데이터 있음**은 무언가 반환했을 때 일치합니다.
 
 기준선 이상 탐지에는 임계값이 필요 없습니다. 다음 조건 중 하나를 고르면 양식에 대신 **민감도** 와 **기준선 기간** 이 표시됩니다.
 
 | 조건 | 값이 다음과 같을 때 일치 |
 | --- | --- |
-| **Anomalously High** | 예상 범위보다 올라감 |
-| **Anomalously Low** | 예상 범위보다 내려감 |
-| **Anomalous** | 어느 방향으로든 예상 범위를 벗어남 |
+| **비정상적으로 높음** | 예상 범위보다 올라감 |
+| **비정상적으로 낮음** | 예상 범위보다 내려감 |
+| **비정상** | 어느 방향으로든 예상 범위를 벗어남 |
 
-각 샘플은 **기준선 기간**(기본 14일, 그 밖에 28, 60, 90일)으로 만든, 같은 요일·같은 시간대의 기준선과 비교됩니다. **민감도** 는 예상 범위의 폭을 정합니다. **낮음 (4σ — 심각한 편차만)**, 기본값인 **중간 (3σ — 권장)**, **높음 (2σ — 노이즈가 많음, 매우 안정적인 서비스)** 중에서 고릅니다. 이상 조건은 같은 요일·같은 시간대에 2주 분량의 기록이 쌓일 때까지 "Learning" 상태로 남으며 알림을 만들지 않습니다. 이 모니터는 쿼리를 속성으로 필터링하므로, 각 쿼리와 그룹화한 쿼리의 각 시리즈는 메트릭이 보관되는 기간까지 자신의 기록과 비교합니다. 그 기간이 2주 미만이면 합계, 개수 또는 히스토그램에 대한 쿼리는 계속 이 상태로 남고, 나머지는 메트릭의 모든 시리즈와 비교합니다. 히스토그램의 백분위수는 항상 이 상태로 남습니다.
+각 샘플은 **기준선 기간**(기본 14일, 그 밖에 28, 60, 90일)으로 만든, 같은 요일·같은 시간대의 기준선과 비교됩니다. **민감도** 는 예상 범위의 폭을 정합니다. **낮음 (4σ — 심각한 편차만)**, 기본값인 **중간 (3σ — 권장)**, **높음 (2σ — 노이즈가 많음, 매우 안정적인 서비스)** 중에서 고릅니다. 이상 조건은 같은 요일·같은 시간대에 2주 분량의 기록이 쌓일 때까지 "Learning" 상태로 남으며 경고를 만들지 않습니다. 이 모니터는 쿼리를 속성으로 필터링하므로, 각 쿼리와 그룹화한 쿼리의 각 시리즈는 메트릭이 보관되는 기간까지 자신의 기록과 비교합니다. 그 기간이 2주 미만이면 합계, 개수 또는 히스토그램에 대한 쿼리는 계속 이 상태로 남고, 나머지는 메트릭의 모든 시리즈와 비교합니다. 히스토그램의 백분위수는 항상 이 상태로 남습니다.
 
 **추가 필드** 아래의 **데이터가 없는 경우** 는 기간 동안 쿼리가 아무것도 반환하지 않을 때의 동작을 정합니다. **Ignore**(기본값)는 일치하지 않고, **트리거** 는 무응답을 문제로 취급하며, **Treat As Zero** 는 0으로 비교합니다. OneUptime 자체가 데이터를 받지 못한 시간은 절대 데이터 없음으로 취급되지 않습니다. 그런 시간이 포함된 기간의 확인은 대신 기다리며, 자세한 내용은 [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)에서 설명합니다.
 
-## 미리 만들어진 알림 템플릿
+## 미리 만들어진 경고 템플릿
 
-**알림 대상** 목록은 다음 템플릿을 범주별로 보여 줍니다. 각 템플릿은 두 개의 기준을 채웁니다. 하나는 조건이 유지되는 동안 모니터를 오프라인으로 표시하고 인시던트와 알림을 열며, 다른 하나는 조건이 해소되면 모니터를 다시 온라인으로 돌립니다.
+**경고 대상** 목록은 다음 템플릿을 범주별로 보여 줍니다. 각 템플릿은 두 개의 기준을 채웁니다. 하나는 조건이 유지되는 동안 모니터를 오프라인으로 표시하고 인시던트와 경고를 열며, 다른 하나는 조건이 해소되면 모니터를 다시 온라인으로 돌립니다.
 
 | 템플릿 | 범주 | 작동 조건 | 심각도 |
 | --- | --- | --- | --- |
@@ -147,7 +149,9 @@ flowchart TB
 | etcd No Leader | 컨트롤 플레인 | etcd에 선출된 리더가 없음 | 심각 |
 | API Server Request Saturation | 컨트롤 플레인 | API 서버가 기간 내내 처리 중인 요청을 200개 이상 보유함 | 심각 |
 | Scheduler Backlog | 예약 중 | 스케줄러의 대기 중인 Pod 큐가 5분 동안 비지 않음 | 경고 |
-| High Node Disk Usage | 스토리지 | 노드의 파일 시스템이 90% 넘게 참 | 경고 |
+| High Node Disk Usage | 스토리지 | 노드의 파일 시스템이 85% 넘게 참 | 경고 |
+| Node Image Disk Almost Full | 스토리지 | 노드가 컨테이너 이미지를 보관하는 디스크가 85% 넘게 참 | 경고 |
+| PVC Almost Full | 스토리지 | 영구 볼륨 클레임이 90% 넘게 참 | 경고 |
 | DaemonSet Pods Not Ready | 워크로드 | DaemonSet의 준비된 Pod가 없는 노드가 15분 동안 있음 | 경고 |
 | DaemonSet Misscheduled Nodes | 워크로드 | DaemonSet이 노드 셀렉터, 어피니티, 톨러레이션에 더 이상 맞지 않는 노드에서 Pod를 실행함 | 경고 |
 | High Node CPU Request Commitment | 노드 | 노드의 컨테이너 CPU 요청 합계가 할당 가능한 CPU의 90%를 넘음 | 경고 |
@@ -155,10 +159,17 @@ flowchart TB
 | HPA Saturated at Max Replicas | 워크로드 | `minReplicas`보다 크게 스케일된 HPA가 `maxReplicas`의 90% 이상으로 실행됨 | 심각 |
 | Pod Memory Saturating Container Limit | 워크로드 | Pod가 컨테이너 메모리 한도의 90% 넘게 사용함 | 심각 |
 | Pod CPU Saturating Container Limit | 워크로드 | Pod가 컨테이너 CPU 한도의 90% 넘게 사용함 | 경고 |
+| Cluster Daily Cost Over Budget | 비용 | 지난 하루 동안 클러스터의 비용이 100을 넘음(예산은 직접 정한 값으로 설정) | 경고 |
+| Namespace Daily Cost Over Budget | 비용 | 지난 하루 동안 네임스페이스의 비용이 20을 넘음(예산은 직접 정한 값으로 설정) | 경고 |
+| High Idle Spend | 비용 | 지난 하루 동안 클러스터 비용의 40% 넘게 유휴 용량에 쓰임 | 경고 |
 
 객체별 메트릭을 쓰는 템플릿은 노드, Pod, Deployment, Job, DaemonSet, HPA를 각각 따로 평가합니다. 그래서 비정상 Pod가 여러 개인 클러스터는 클러스터 전체에 하나가 아니라 Pod마다 인시던트를 받습니다.
 
+비용 템플릿은 OneUptime이 에이전트의 시간당 비용 행에서 기록하는 메트릭을 읽습니다. 한 시간에 포인트가 하나이므로 지난 하루를 합산하며, 예산은 클러스터의 통화 기준이고 기본값은 USD입니다.
+
 **High Node CPU Request Commitment** 와 **High Node Memory Request Commitment** 는 스케줄러처럼 끝나지 않은 Pod 의 요청(request)만 셉니다. 클러스터는 Succeeded 또는 Failed 상태인 Pod(끝난 Job 의 Pod 등)의 요청을 Pod 가 삭제될 때까지 계속 보고하지만, 이는 세지 않습니다.
+
+**Node Image Disk Almost Full** 는 kubelet이 보고하는, 실행 중인 각 컨테이너가 자체 파일을 쓰는 디스크를 읽습니다. 에이전트가 노드의 이미지용 디스크 자체를 보고하지 않기 때문입니다. 일반적인 구성에서는 이것이 이미지용 디스크이지만 모든 노드에서 그렇지는 않습니다. 대부분의 노드처럼 이미지를 루트 파일 시스템에 두는 노드에서는 루트 파일 시스템이므로 템플릿이 **High Node Disk Usage** 와 함께 발생합니다. kubelet의 분할 이미지 파일 시스템(`KubeletSeparateDiskGC`)에서는 이미지의 디스크가 아니라 컨테이너가 쓰는 디스크이고, 실행 중인 컨테이너가 없는 노드는 아무것도 보고하지 않습니다. 클러스터의 권장 사항은 어떤 노드가 이미지를 자체 디스크에 둘 때만 이 템플릿을 제안하며, 그때 노드 목록에 **이미지용 디스크** 열이 표시됩니다. **경고 대상** 목록에는 어떤 클러스터에서도 표시됩니다. kubelet은 기본적으로 이미지를 두는 디스크가 85% 차면 사용하지 않는 이미지를 삭제하고, 여유 공간이 15% 미만이면 Pod 를 축출하므로, 이 템플릿과 **High Node Disk Usage** 는 85%에서 작동하고, 이미지 가비지 컬렉션이 디스크를 낮춰 놓는 80%에서 모니터를 다시 온라인으로 돌립니다. 이미지에 자체 디스크가 있는 노드에서는 kubelet이 루트 파일 시스템을 기준으로 90%부터 Pod 를 축출하므로, 그곳에서는 **High Node Disk Usage** 가 축출이 시작되기 전에 작동합니다.
 
 **Cluster Stopped Reporting** 템플릿은 클러스터의 에이전트에서 10분 동안 아무것도 들어오지 않으면 작동합니다. 에이전트가 제거되었거나 계속 충돌하는 경우, API 키가 취소된 경우, OneUptime으로 가는 경로를 잃은 경우, 또는 클러스터의 API 서버가 에이전트에 더 이상 응답하지 않는 경우입니다. 데이터가 돌아오면 해결됩니다. 데이터가 끊기면 다른 템플릿은 비교할 값이 없어 마지막 상태를 그대로 유지하므로, 이를 알려 주는 것은 이 템플릿입니다.
 
@@ -191,7 +202,7 @@ flowchart TB
 :::
 
 :::details CPU 임계값이 작동하지 않음
-**Pod CPU Usage** 와 **Node CPU Usage** 의 단위는 퍼센트가 아니라 코어이므로, 임계값 `80`은 80코어를 뜻합니다. 임계값을 코어 단위로 정하거나, 퍼센트를 비교하는 **High Node CPU Utilization** 또는 **Pod CPU Saturating Container Limit** 에서 시작하세요.
+**Pod CPU 사용량**과 **노드 CPU 사용량**의 단위는 퍼센트가 아니라 코어이므로, 임계값 `80`은 80코어를 뜻합니다. 임계값을 코어 단위로 정하거나, 퍼센트를 비교하는 **High Node CPU Utilization** 또는 **Pod CPU Saturating Container Limit** 에서 시작하세요.
 :::
 
 :::details 재시작에 CrashLoopBackOff Detection이 발생하지 않음
@@ -207,6 +218,6 @@ flowchart TB
 :::cards
 - [Kubernetes 에이전트(Helm 설치)](/docs/monitor/kubernetes-agent): Helm으로 에이전트를 설치, 업그레이드, 조정합니다.
 - [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent): 네임스페이스 필터, 컨트롤 플레인 메트릭, 로그 심각도 필터, AI 에이전트.
-- [메트릭 모니터](/docs/monitor/metrics-monitor): 에이전트의 사용자 지정 메트릭과 eBPF 메트릭을 포함한 모든 메트릭으로 알림을 보냅니다.
-- [인시던트 및 알림 템플릿](/docs/monitor/incident-alert-templating): 임계값을 넘은 Pod나 노드를 인시던트 제목에 넣습니다.
+- [메트릭 모니터](/docs/monitor/metrics-monitor): 에이전트의 사용자 지정 메트릭과 eBPF 메트릭을 포함한 모든 메트릭으로 경고를 보냅니다.
+- [인시던트 및 경고 템플릿](/docs/monitor/incident-alert-templating): 임계값을 넘은 Pod나 노드를 인시던트 제목에 넣습니다.
 :::

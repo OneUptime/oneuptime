@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Une clé API REST PagerDuty en lecture seule.** Les administrateurs et propriétaires de compte PagerDuty peuvent en créer une. L'import n'écrit jamais dans PagerDuty : la clé n'a besoin que d'un accès en lecture.
 - **Votre région PagerDuty.** Si vous vous connectez sur une adresse qui se termine par `eu.pagerduty.com`, votre compte est en Europe. Sinon, il est aux États-Unis.
 
@@ -55,9 +55,9 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Dans PagerDuty | Dans OneUptime | Comment |
 | --- | --- | --- |
 | Utilisateurs | Membres du projet | Rapprochés par adresse e-mail. Toute personne qui n'est pas encore dans le projet est invitée dans l'équipe que vous choisissez. |
-| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. |
-| Plannings | Plannings d'astreinte | Chaque couche devient une couche avec les mêmes personnes, le même début, la même durée de tour et les mêmes restrictions, dans le fuseau horaire du planning, détenue par l'équipe du planning. Les couches gardent leur ordre : une couche supérieure prend toujours le pas sur celles du dessous. |
-| Politiques d'escalade | Politiques d'astreinte | Chaque règle d'escalade devient une règle d'escalade qui alerte les mêmes plannings et utilisateurs, et escalade après le même délai. Les répétitions de la politique deviennent celles de la politique d'astreinte. |
+| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. Si deux équipes portent le même nom, le second élément est importé avec un numéro, par exemple `Platform 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Plannings | Plannings d'astreinte | Chaque couche devient une couche avec les mêmes personnes, le même début, la même durée de tour et les mêmes restrictions, dans le fuseau horaire du planning, détenue par l'équipe du planning. Les couches gardent leur ordre : une couche supérieure prend toujours le pas sur celles du dessous. Si deux plannings portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Politiques d'escalade | Politiques d'astreinte | Chaque règle d'escalade devient une règle d'escalade qui alerte les mêmes plannings et utilisateurs, et escalade après le même délai. Les répétitions de la politique deviennent celles de la politique d'astreinte. Si deux politiques d'escalade portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
 | Services | Services | Créés dans le catalogue de services, détenus par leur équipe. Un service désactivé dans PagerDuty est décoché au départ. |
 
 Un planning PagerDuty reste un seul planning OneUptime : ses couches prennent le pas les unes sur les autres comme dans PagerDuty. Une couche dont les tours ne durent pas un nombre entier d'heures est importée avec des tours arrondis à l'heure, et l'aperçu le signale.
@@ -77,7 +77,7 @@ Un import crée au plus 2 000 enregistrements : au plus 500 personnes, 200 équi
 
 Sur OneUptime Cloud, les enregistrements que votre offre n'inclut pas sont affichés comme non importés, avec l'offre nécessaire.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -87,6 +87,9 @@ Ouvrez chaque planning sous **Astreinte** > **Plannings d'astreinte** et vérifi
 
 ### S'assurer que chacun peut être alerté
 Les personnes invitées acceptent leur invitation, puis ajoutent un numéro de téléphone, une adresse e-mail ou l'application mobile sur lesquels être alertées. **Astreinte** > **Disponibilité** montre qui ne peut pas encore être joint.
+
+### Envoyer un appel de test
+Dans le rapport, sélectionnez **Tester cette politique** pour alerter une fois une politique importée, sans incident : chaque message indique TEST. S'il y a plusieurs politiques, choisissez-en d'abord une.
 
 ### Poursuivre vos numéros d'incident
 Si votre équipe désigne les incidents par leur numéro, faites commencer ceux de OneUptime après votre dernier dans PagerDuty : sous **Incidents** > **Paramètres** > **Numérotation**, réglez **Prochain numéro d'incident** sur la carte **Prochain numéro** au numéro qui le suit. Un numéro ne désigne alors jamais deux incidents différents.

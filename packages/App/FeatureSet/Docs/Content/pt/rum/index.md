@@ -36,20 +36,20 @@ Abra **Produtos → Recursos → Monitoramento de Usuários Reais**. **Todos os 
 - **Configurações**: **Regras de proprietário**, **Regras de Rótulos** e a chave **Reprodução de sessões** de todo o projeto.
 - **Avançado**: **Arquivado**, as aplicações que você arquivou.
 
-O menu lateral de uma aplicação agrupa as páginas dela assim; **Configurações**, **Desenvolvedores** e **Avançado** começam recolhidas:
+O menu lateral de uma aplicação agrupa as páginas dela assim; **Desenvolvedores** e **Avançado** começam recolhidas:
 
 | Seção | Páginas |
 | --- | --- |
 | **Básico** | **Visão geral**, **Recomendações**, **Documentação** |
 | **Observabilidade** | **Métricas**, **Registros**, **Traços**, **Clientes** |
-| **Reprodução de sessões** | **Reprodução de sessões**, **Fluxos de usuários**, **Usuários das reproduções**, **Integridade**, **Política de reprodução**, **Registro de acesso aos replays**, **Documentação** |
-| **Configurações** | **Configurações** |
-| **Desenvolvedores** | **Terraform**, **API**, **CLI**, **Assistentes de IA** |
-| **Avançado** | **Excluir aplicação** |
+| **Análise de produto** | **Usuários**, **Sessões**, **Eventos**, **Funis**, **Retenção de usuários**, **Fluxos de usuários**, **Configurações de análise** |
+| **Reprodução de sessões** | **Reprodução de sessões**, **Usuários das reproduções**, **Integridade**, **Política de reprodução**, **Sinais de frustração**, **Registro de acesso aos replays**, **Documentação** |
+| **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistentes de IA** |
+| **Avançado** | **Configurações**, **Registros de auditoria**, **Excluir aplicação** |
 
 ## Como o OneUptime reconhece o RUM
 
-A maioria das perguntas do tipo "meu aplicativo não aparece" termina aqui. O OneUptime decide, para cada lote de telemetria que chega, a partir dos **atributos de recurso** dele:
+A maioria das perguntas do tipo "meu aplicativo não aparece" termina aqui. Tudo o que uma chave **Navegador** envia é RUM de navegador, e tudo o que uma chave **Celular** envia é RUM móvel, seja o que for que o recurso diga. Com qualquer outra chave, o OneUptime decide, para cada lote de telemetria que chega, a partir dos **atributos de recurso** dele:
 
 1. Um lote cujo recurso tem `browser.platform`, `browser.language` ou um `browser.brands` não vazio é RUM de **navegador**.
 2. Caso contrário, um lote com `device.id` ou `device.model.identifier` é RUM **móvel**.
@@ -71,29 +71,30 @@ SDKs de backend nunca definem `browser.*`, `device.id` nem `device.model.identif
 O OneUptime encontra a aplicação pelo `service.name`, sem diferenciar maiúsculas de minúsculas, e a cria quando o projeto não tem nenhuma. Um novo `service.name` inicia uma nova aplicação, então mantenha-o estável e diferencie ambientes com um rótulo em vez de um nome novo. [Gerenciar aplicações](/docs/rum/applications) trata de nomes, rótulos, proprietários e retenção.
 
 > [!IMPORTANT]
-> O SDK do OpenTelemetry para navegador não adiciona atributos `browser.*` a menos que você adicione o detector de recursos do navegador ou os defina você mesmo. Só com `service.name`, a telemetria vira um serviço de backend, não uma aplicação RUM. [Configuração para navegadores](/docs/rum/browser-setup) mostra as duas formas.
+> O SDK do OpenTelemetry para navegador não adiciona atributos `browser.*` a menos que você adicione o detector de recursos do navegador ou os defina você mesmo. Enviada com uma chave Navegador, a telemetria continua sendo uma aplicação RUM, mas a página **Clientes** dela não lista nenhuma plataforma; com qualquer outra chave e só com `service.name`, ela vira um serviço de backend, não uma aplicação RUM. [Configuração para navegadores](/docs/rum/browser-setup) mostra as duas formas.
 
 ## O que você ganha
 
 | Onde | O que mostra |
 | --- | --- |
-| **Visão geral** | Blocos de **Carregamentos de página**, **Tempo de carregamento da página (p95)**, **Eventos**, **Taxa de erro**, **Event duration (p95)**, **Exceções**, **Clientes** e **Sessions recorded**, e gráficos de tendência do intervalo de tempo que você escolher. |
-| **Core Web Vitals** | Um cartão na visão geral com LCP, INP, CLS, FCP e TTFB, cada um avaliado pelos limites do Google, e o INP de cada rota de um aplicativo de página única. Veja [Core Web Vitals](/docs/rum/web-vitals) e [Aplicativos de página única](/docs/rum/web-vitals#aplicativos-de-página-única). |
+| **Visão geral** | Para um aplicativo web, blocos de **Carregamentos de página**, **Tempo de carregamento da página (p95)**, **Eventos**, **Taxa de erro**, **Duração dos eventos (p95)**, **Exceções**, **Clientes** e **Sessões gravadas**; para um aplicativo móvel, de **Sessões**, **Sessões sem falhas** com as instalações sem falhas, **Falhas**, **ANRs**, **Inicializações do app**, **Inicialização a frio (p95)**, **Quadros congelados** e **Taxa de erro**; e gráficos de tendência do intervalo de tempo que você escolher. |
+| **Core Web Vitals** | Um cartão na visão geral de um aplicativo web com LCP, INP, CLS, FCP e TTFB, cada um avaliado pelos limites do Google, e o INP de cada rota de um aplicativo de página única. Veja [Core Web Vitals](/docs/rum/web-vitals) e [Aplicativos de página única](/docs/rum/web-vitals#aplicativos-de-página-única). |
 | **Métricas**, **Registros**, **Traços** | Os exploradores de telemetria, limitados a esta aplicação. |
 | **Clientes** | As plataformas de navegador e os modelos de dispositivo em que a aplicação foi usada: uma lista curta por plataforma, nunca uma linha por usuário. |
+| **Análise de produto** | Usuários ativos, novos, recorrentes e inativos e sessões por dispositivo, navegador, país e página, contados a partir das sessões gravadas, e os eventos que o seu app envia, como tendências, funis e retenção: veja [Análise de produto](/docs/rum/product-analytics). |
 | **Reprodução de sessões** | Gravações de sessões reais, ao lado dos erros, traços e registros delas: veja [Reprodução de sessões](/docs/telemetry/session-replay). |
-| **Recomendações** | Monitores prontos para a aplicação: Core Web Vitals ruins, requisições com falha, exceções do navegador e, assim que ela grava, orçamentos do Session Replay. |
+| **Recomendações** | Monitores prontos que servem para a aplicação: Core Web Vitals ruins e exceções do navegador para um aplicativo web; falhas, ANRs, inicializações a frio lentas, quadros congelados e um aplicativo que para de reportar para um aplicativo móvel; requisições com falha para os dois; e, assim que ela grava, orçamentos do Session Replay. |
 
-As contagens vêm dos spans que a sua instrumentação envia. **Carregamentos de página** conta o span `documentLoad` que a instrumentação de carregamento de página registra em cada carregamento completo, então uma mudança de rota dentro de um aplicativo de página única não é um carregamento de página.
+As contagens vêm dos spans que a sua instrumentação envia. **Carregamentos de página** conta o span `documentLoad` que a instrumentação de carregamento de página registra em cada carregamento completo, então uma mudança de rota dentro de um aplicativo de página única não é um carregamento de página. Os blocos de um aplicativo móvel contam o que o [OpenTelemetry Android](/docs/rum/android-setup) envia por conta própria: as sessões, falhas, ANRs, inicializações e quadros lentos e congelados dele.
 
-Uma aplicação mostra **Conectado** enquanto a telemetria chega e **Desconectado** depois de 15 minutos sem ela. O tempo em que o próprio OneUptime estava fora do ar ou colocando em dia sua fila de ingestão não conta para esses 15 minutos.
+Uma aplicação mostra **Recebendo dados** enquanto a telemetria chega e **Sem tráfego recente** depois de 15 minutos sem ela, o que é normal enquanto ninguém usa o aplicativo. Uma aplicação adicionada manualmente mostra **Aguardando dados** até chegarem os primeiros dados. O tempo em que o próprio OneUptime estava fora do ar ou colocando em dia sua fila de ingestão não conta para esses 15 minutos.
 
 ## Primeiros passos
 
 :::steps
 ### Criar uma chave de ingestão
 
-Abra **Configurações do projeto → Telemetria e APM → Chaves de ingestão** e clique em **Criar chave de ingestão**. Um aplicativo web precisa de uma chave **Navegador**, que só funciona a partir das origens que você listar. Um aplicativo móvel precisa de uma chave **Servidor**, porque um SDK móvel não envia o cabeçalho `Origin`.
+Abra **Configurações do projeto → Telemetria e APM → Chaves de ingestão** e clique em **Criar chave de ingestão**. Um aplicativo web precisa de uma chave **Navegador**, que só funciona a partir das origens que você listar. Um aplicativo móvel precisa de uma chave **Celular**, fixada ao `service.name` do aplicativo: ela vai dentro do aplicativo, então só pode enviar os traços, registros, métricas e reproduções de sessões desse aplicativo.
 
 ### Instrumentar seu aplicativo
 

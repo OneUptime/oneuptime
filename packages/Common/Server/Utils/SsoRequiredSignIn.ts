@@ -8,7 +8,7 @@ import {
 /*
  * WHILE THE WHOLE SERVER REQUIRES SSO, SINGLE SIGN-ON IS THE WAY IN.
  *
- * Require SSO for Login for the whole server (GlobalConfig.requireSsoForLogin,
+ * Require SSO to Sign In for the whole server (GlobalConfig.requireSsoForLogin,
  * Admin Dashboard > Settings > Single Sign-On) makes every project require
  * SSO of everyone but master admins
  * (UserMiddleware.getUserTenantAccessPermissionWithTenantId). A sign-in that
@@ -62,7 +62,12 @@ export default class SsoRequiredSignIn {
     }
   }
 
-  // Whether the server requires SSO, for a path no master admin takes.
+  /*
+   * Whether the server requires SSO: for a way in no master admin takes
+   * (Sign in with Google or Microsoft, sign-in from Vercel, a sign-up), and
+   * for a master admin's own question about it (signing out everyone who
+   * signed in without SSO, GlobalConfigAPI).
+   */
   public static async isSsoRequired(): Promise<boolean> {
     return await GlobalConfigService.getRequireSsoForLogin();
   }

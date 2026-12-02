@@ -11,7 +11,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | Parameter          | Description                                                                                     | Default         | Change |
 |--------------------|-------------------------------------------------------------------------------------------------|-----------------|:------:|
 | `global.storageClass` | Storage class used for all persistent volumes.                                               | `nil`           | 🚨 |
-| `host`             | Primary hostname served by OneUptime (used for routing and certificates).                       | `localhost`     | 🚨 |
+| `host`             | Primary hostname served by OneUptime (used for routing and certificates): a domain name or an IP address, with `:port` when people open it on one. An IPv6 address goes in brackets, and in a values file in quotes too: `host: "[2001:db8::1]"`, or `"[2001:db8::1]:8080"`. The chart refuses a host OneUptime cannot be opened at, with the value to set: an IPv6 address without brackets, a web address instead of the address alone, a port that is not a number from 1 to 65535, or a name with a character no domain name has, such as `oneuptime,example.com`. | `localhost`     | 🚨 |
 | `httpProtocol`     | Set to `https` when people reach OneUptime over HTTPS (TLS at the chart's nginx or at a proxy in front of it), otherwise `http`. See [HTTPS](#https). | `http`          | 🚨 |
 | `ssl.provision`    | Auto-provision a Let's Encrypt certificate for the primary host (needs public ports 80 & 443).  | `false`         |    |
 | `oneuptimeSecret`  | Value used for `ONEUPTIME_SECRET`, the cluster key OneUptime's own services present to each other. Leave it empty for a generated one, or set a long random string. A value the repository ships (`secret`, a `please-change-this` placeholder) is refused. The bundled global Runner never holds it. | `nil`           |    |
@@ -90,6 +90,28 @@ externalSecrets:
       passwordKey: register-probe-key
 ```
 
+### Keys read from a file
+
+An inline key is used without the whitespace around it, so a key read from a
+file (`helm --set-file encryptionSecret=key.txt`, Terraform's `file()`) works
+without its final newline. That holds for `oneuptimeSecret`,
+`encryptionSecret`, `registerProbeKey`, each probe's `key`, `globalRunner.key`
+and `vllm.apiKey`, and for the copies the chart keeps in its own Secrets.
+
+Older charts stored such a key in `<release>-secrets` with its newline. The
+first upgrade that still sets the inline key stores it without. If you plan to
+take an inline key out of your values, do it on a later upgrade: otherwise the
+pods switch to the copy stored with the newline, which is a different key (for
+`encryptionSecret`, one that cannot read your encrypted data).
+
+The password of a database you run yourself (`externalPostgres.password`,
+`externalValkey.password` and `externalClickhouse.password`) works from a file
+too: it is stored without the line ending the file ends with (`\n`, or `\r\n`
+from Windows), and otherwise exactly as written, so a password that begins or
+ends with a space keeps it. Older charts stored it with that line ending, which
+the database refused. The passwords of the built-in databases are stored as
+written: their server and the pods read the same Secret.
+
 ### Probe and Runner identity keys
 
 `PROBE_KEY` and the bundled global Runner's key (`GLOBAL_RUNNER_KEY`) are not
@@ -144,6 +166,7 @@ globalRunner:
 | `nginx.service.externalTrafficPolicy` | `Local` keeps each visitor's own address on the way to the gateway. Empty keeps Kubernetes' default, `Cluster`. See [Visitor addresses](#visitor-addresses). | `""` |
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
+| `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true`. `false` turns it off there: OTLP over gRPC to `host` stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
 | `statusPage.cnameRecord`     | CNAME record for the status page. See [Custom domains](custom-domains.md). | `nil`    |
 
 ## Images
@@ -165,8 +188,8 @@ globalRunner:
 |-------------------------------------------------|-----------------------------------------------------------------------------------------------|---------|
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
-| `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling.                                                                            | `false` |
+| `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
@@ -189,9 +212,9 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.existingSecret.name`                | Read this probe's `PROBE_KEY` from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil`   |
 | `probes.<key>.existingSecret.passwordKey`         | Key inside that Secret.                                               | `nil`   |
 | `probes.<key>.monitoringWorkers`                  | Number of parallel processes used to monitor resources.               | `3`     |
-| `probes.<key>.monitorFetchLimit`                  | Number of resources monitored in parallel.                            | `10`    |
+| `probes.<key>.monitorFetchLimit`                  | Monitors each worker asks for at a time: the probe checks up to `monitoringWorkers` × this many at once. For tens of thousands of monitors, 50: see [Running many monitors](production-checklist.md#running-many-monitors). | `10`    |
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
-| `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page and Custom JavaScript Code monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
+| `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
 | `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. | `4` |
 | `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). | `1610612736` |
@@ -279,7 +302,7 @@ every boot.
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
 | `globalRunner.keda.queueSizeThreshold` | Waiting tasks per global Runner before KEDA adds one.                       | `5`     |
-| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | How often KEDA reads the queue, and how long it waits after scaling, in seconds. | `30`, `300` |
+| `globalRunner.keda.pollingInterval`, `globalRunner.keda.cooldownPeriod` | Used only when `globalRunner.keda.minReplicas` is `0`: how often KEDA checks the queue to wake the global Runner from zero, and how long the queue must stay empty before KEDA scales it back to zero, in seconds. Above zero, `keda.behavior` sets how fast it scales. | `30`, `300` |
 | `globalRunner.keda.fallback`           | Replicas KEDA keeps when it cannot read the queue (`replicas: 0` turns it off). | `{failureThreshold: 3, replicas: 1}` |
 
 ## Incidents & alerts
@@ -489,6 +512,35 @@ Confirm what an upgrade would actually change before you run it:
 helm template my-oneuptime oneuptime/oneuptime -f values.yaml | grep -c NODE_EXTRA_CA_CERTS
 ```
 
+### Example: the Node.js heap
+
+Every Node.js service (app, worker, every probe, home, telemetry-writer, the
+nginx pod's sidecar, test-server, the global Runner and the migrate Job) sizes
+its heap to its container's memory limit when it starts: three quarters of
+`<service>.resources.limits.memory`, at least 256 MB and at most 8096 MB, and
+8096 MB when the container has no limit. The quarter left is for the memory
+Node.js uses outside its heap. So to give a service more heap, raise its memory
+limit, and the heap follows.
+
+To choose the heap yourself, set `--max-old-space-size` (in MB) in the
+service's `NODE_OPTIONS`. It comes after the one the service derives from its
+limit, and Node.js takes the last one, so yours wins:
+
+```yaml
+app:
+  resources:
+    limits:
+      memory: 4Gi
+  extraEnv:
+    - name: NODE_OPTIONS
+      value: --max-old-space-size=2048
+```
+
+The probe and Runner images set `NODE_OPTIONS=--use-openssl-ca` themselves (so
+Node.js trusts the system's certificate store), and a `NODE_OPTIONS` you set
+replaces it: keep it in your value for them, as in
+`--use-openssl-ca --max-old-space-size=2048`.
+
 ## Migration Job annotations
 
 The Job that runs the database migrations takes annotations of its own, for the
@@ -520,6 +572,12 @@ migrate:
   podAnnotations:
     sidecar.istio.io/inject: "false" # Linkerd: linkerd.io/inject: disabled
 ```
+
+The app, worker, telemetry-writer and nginx pods wait for PostgreSQL in an
+init container too, before their process connects to it. Theirs gives way to a
+mesh by itself: when neither PostgreSQL nor the Kubernetes API answers, as
+behind a sidecar that is not running yet, it starts the process, which connects
+through the sidecar once it runs.
 
 **Argo CD.** Argo CD renders the chart with `helm template`, so the Job is
 named `<release>-migrate-1` on every sync, and Kubernetes does not let the pod
@@ -566,8 +624,8 @@ Optional fixed-size deployment that owns all telemetry ClickHouse inserts.
 When enabled, app/worker pods ship their batched inserts to it over
 cluster-key-authenticated HTTP instead of inserting directly, so telemetry
 ingest workers can scale out without adding ClickHouse insert concurrency
-(which stays at `replicaCount × telemetryFanInMaxConcurrentInserts`). See the
-sizing guidance in [production-checklist.md](production-checklist.md).
+(which stays at `replicaCount × telemetryFanInMaxConcurrentInserts`). See
+[Sizing ClickHouse inserts](#sizing-clickhouse-inserts) below.
 
 | Parameter                                            | Description                                                                                          | Default |
 |------------------------------------------------------|------------------------------------------------------------------------------------------------------|---------|
@@ -580,6 +638,59 @@ sizing guidance in [production-checklist.md](production-checklist.md).
 | `telemetryWriter.maxInflightRequests`                | Insert requests served concurrently per pod before shedding with 429 (bounds pod memory).            | `100` |
 | `telemetryWriter.telemetryFanIn*`                    | Same batching/retry knobs as `worker.telemetryFanIn*`.                                               | see `values.yaml` |
 | `telemetryWriter.clickhouseMaxOpenConnections` / `telemetryWriter.clickhouseIngestMaxOpenConnections` | Per-pod ClickHouse pool ceilings.                                    | `100` / inherit |
+
+### Sizing ClickHouse inserts
+
+Every pod that ingests telemetry (the `worker` pods, or the `app` pods while
+`worker.enabled` is false) gathers its rows into a few large inserts, so those
+pods can scale out without sending ClickHouse one insert per request. Each pod
+runs at most `telemetryFanInMaxConcurrentInserts` (4) inserts at once, so
+ClickHouse sees *pods × 4*. Keep that under about 60% of ClickHouse's
+`max_concurrent_queries`, so reads and background merges still get query
+slots. The chart's own ClickHouse allows 10000 queries at once; a ClickHouse of
+your own that allows 100 fits about 15 such pods at the defaults. Past that,
+lower `telemetryFanInMaxConcurrentInserts` as you add pods, or turn on the
+telemetry writer tier.
+
+With the writer tier on, the `worker` and `app` pods send their batches to it
+instead of inserting them, and ClickHouse sees
+`telemetryWriter.replicaCount × telemetryWriter.telemetryFanInMaxConcurrentInserts`
+inserts at once (2 × 4 by default) however many workers run, so the workers can
+autoscale without that limit. Size the tier to ClickHouse with the same 60%
+rule, and never scale it on queue depth: when it is full it answers 429, the
+workers back off and retry, and the backlog waits in the queue, where the
+worker's KEDA scaler, not ClickHouse, takes it. The tier has two autoscalers of
+its own, both off by default and both capped by `maxReplicas`, so keep
+`maxReplicas × telemetryFanInMaxConcurrentInserts` inside the same budget:
+
+- `telemetryWriter.autoscaling`, a plain CPU and memory HorizontalPodAutoscaler.
+  It needs `telemetryWriter.resources.requests`.
+- `telemetryWriter.keda`, which scales on how often the whole tier answers 429.
+  Steady 429s while ClickHouse is healthy mean the tier is too small. The rate
+  is served at `/metrics/telemetry-writer-shed-rate`.
+
+Also:
+
+- **Batches:** `worker.telemetryFanInMaxBatchRows` and
+  `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
+  a row waits for one. With very large rows, such as log bodies of several KB,
+  lower `telemetryFanInMaxBatchRows`, so a batch sent to the writer tier stays
+  well under its 50 MB request limit.
+- **Writer memory:** `telemetryWriter.maxInflightRequests` bounds a writer
+  pod's memory. Raise the pod's resources together with it.
+- **ClickHouse pools:** `worker.clickhouseMaxOpenConnections` and
+  `worker.clickhouseIngestMaxOpenConnections` set each pod's ClickHouse
+  connections. The same keys exist under `app:` for installs that ingest on the
+  `app` pods.
+- **Durability:** ClickHouse acknowledges a telemetry insert once it has
+  written the insert's buffer to disk, so an acknowledged batch is stored, and
+  a write ClickHouse refuses is retried rather than lost. Each insert in flight
+  holds a ClickHouse query slot until its buffer is written, about a second.
+  Every other analytics row OneUptime creates (audit log entries, incident and
+  alert metrics, API creates) is acknowledged the same way, waiting up to
+  about 200 ms for its buffer. `telemetryWaitForAsyncInsert: false` acknowledges
+  inserts as soon as they are buffered instead: a write that fails then, or a
+  ClickHouse crash before it, loses that buffer.
 
 ## Private network access
 
@@ -596,7 +707,7 @@ for the full picture.
 
 | Parameter                                 | Description                                                                                                                         | Default |
 |-------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `webhooks.allowPrivateNetwork`            | Let workflows, project webhooks and on-call user webhooks reach private ranges. Status page subscriber webhooks are never covered.   | `false` |
+| `webhooks.allowPrivateNetwork`            | Let workflows, project webhooks, on-call user webhooks and the status page webhook subscribers your team adds reach private ranges. Subscribers who sign up on a status page are never covered.   | `false` |
 | `webhooks.privateNetworkAllowlist`        | Comma-separated hosts, wildcards, IPs and CIDRs webhooks may reach regardless of range. Never list `169.254.169.254`.                | `""`    |
 | `outboundConnections.blockPrivateNetwork` | Refuse private ranges for everything that is not a webhook, too (`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`). Always on when `billing.enabled` is `true`. With it on, a refused host name, webhooks included, is reported without saying what it resolved to. | `false` |
 
@@ -787,6 +898,46 @@ extraEnv:
     value: "0"
 ```
 
+## SMS and calls (Twilio)
+
+The Twilio account the server sends SMS and makes calls with, for projects that
+have no Twilio account of their own, is set up in Admin Dashboard > Settings >
+Call and SMS. These values set it instead, so a new cluster comes up sending:
+once `twilio.accountSid` is set, the account is the one they describe, and the
+Admin Dashboard shows it read-only. The chart refuses the other account values
+without `twilio.accountSid`. `twilio.callVoice` is a setting of its own, read
+with the account's values or without them: it sets the voice the server's calls
+speak with, whoever sets the account, and the chart's schema takes only one of
+OneUptime's voices. A call to someone who reads OneUptime in another language
+speaks it, in a voice of that language of the same kind. So is
+`twilio.letProjectsChooseCallVoice`: `true` or `false`, it is the Admin
+Dashboard's Let projects choose their call voice switch, which the Admin
+Dashboard then shows locked, and the schema takes nothing else. Left empty, the
+switch is flipped in the Admin Dashboard. See
+[Twilio Integration](https://oneuptime.com/docs/self-hosted/twilio-integration).
+
+| Parameter                      | Description                                                                                       | Default |
+|--------------------------------|---------------------------------------------------------------------------------------------------|---------|
+| `twilio.accountSid`            | The Account SID (it starts with `AC`). Setting it makes OneUptime read the account's other values.  | `nil`   |
+| `twilio.authToken`             | The account's auth token. Or leave it empty and name a Secret in `twilio.existingSecret.name`.   | `nil`   |
+| `twilio.existingSecret.name`   | A Secret of your own that holds the auth token, under `twilio.existingSecret.authTokenKey`.      | `nil`   |
+| `twilio.usedFor`               | `calls-and-sms` (what empty means), `sms-only` or `calls-only`.                                  | `nil`   |
+| `twilio.primaryPhoneNumber`    | The number calls go out from, with its country code, quoted: `"+14155550100"`.                     | `nil`   |
+| `twilio.secondaryPhoneNumbers` | More numbers, comma-separated, used for recipients in their countries.                            | `nil`   |
+| `twilio.smsPhoneNumbers`       | The numbers every SMS goes out from, comma-separated. Required for `sms-only`.                    | `nil`   |
+| `twilio.callVoice`             | The voice calls speak with: `Polly.Joanna-Neural`, `Polly.Matthew-Neural`, `Polly.Amy-Neural`, `Polly.Brian-Neural`, `Google.en-US-Neural2-F` or `Google.en-US-Neural2-J`. Twilio charges the account extra for them. Empty leaves the voice to the Admin Dashboard. | `nil`   |
+| `twilio.letProjectsChooseCallVoice` | Whether each project chooses the voice of its own calls through this account: `true` or `false`. Twilio charges the account for each project's voice. Empty leaves the switch to the Admin Dashboard. Ignored on OneUptime Cloud. | `nil`   |
+
+```yaml
+twilio:
+  accountSid: ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+  primaryPhoneNumber: "+14155550100"
+  existingSecret:
+    name: oneuptime-twilio
+  callVoice: Polly.Joanna-Neural
+  letProjectsChooseCallVoice: false
+```
+
 ## Web push notifications
 
 Browsers receive OneUptime's notifications through Web Push, signed with a
@@ -858,6 +1009,55 @@ not the only thing guarding the token.
 | `onCallCalendarFeed.rateLimit.windowSeconds` | Length of the fixed rate-limit window.                                                  | `60`    |
 | `onCallCalendarFeed.rateLimit.perTokenPerWindow` | Requests one token may make from one client address per window.                     | `60`    |
 | `onCallCalendarFeed.rateLimit.perIpPerWindow` | Requests one client address may make across all tokens per window.                    | `3000`  |
+
+## Help and Support
+
+Where the server sends its people for help - the Help menu's support address,
+chat and **Give feedback**, the footer's help page, OneUptime's GitHub links,
+the mobile app prompts and what single sign-on says to someone who needs an
+invitation - is set in Admin Dashboard > Settings > Help and Support. These
+values set it for a new server, so a GitOps install needs no clicks after it
+starts. They are read at start only while nothing is saved on that page: from
+then on the page holds the settings, a change made there is kept, and a restart
+never sets it back. A value changed here later is not applied; the server's log
+says so, and the page is where it changes. Each value is checked as the page
+checks it (a link starts with `https://`, `http://` or `mailto:`): one that would
+be refused is left out, and the page and the log say why. See
+[Help and Support](https://oneuptime.com/docs/self-hosted/help-and-support).
+
+| Parameter                     | Description                                                                                           | Default |
+|-------------------------------|-------------------------------------------------------------------------------------------------------|---------|
+| `helpAndSupport.supportEmail` | Help > Support Email, Contact Support on Page not found, the crash screen and account emails: an email address, or `hidden`. | `""` (OneUptime's) |
+| `helpAndSupport.chat`         | Help > Chat on Slack: a Slack, Microsoft Teams or other chat link, or `hidden`. Shown to signed-in people only. | `""` (OneUptime's) |
+| `helpAndSupport.requestDemo`  | Help > Request Demo: `shown` or `hidden` (`true` or `false` work too).                                  | `""` (shown) |
+| `helpAndSupport.giveFeedback` | Help > Give feedback: an email address, a link to a page of your own, or `hidden`.                      | `""` (this server's admins) |
+| `helpAndSupport.helpLink`     | The footer's Help and Support, Contact on the sign-in pages and Support in the API reference: a link, or `hidden`. | `""` (OneUptime's) |
+| `helpAndSupport.gitHub`       | OneUptime's GitHub links, Report a Bug or Request a Feature among them: `shown` or `hidden` (`true` or `false` work too). | `""` (shown) |
+| `helpAndSupport.mobileApp`    | The Get the mobile app prompts: a link to a page of your own, such as your device manager's company portal, or `hidden`. | `""` (the app stores) |
+| `helpAndSupport.inviteMessage`| What single sign-on says to someone who still needs an invitation: plain text, up to 1000 characters.  | `""` (OneUptime's) |
+
+```yaml
+helpAndSupport:
+  supportEmail: it-help@example.com
+  chat: https://example.slack.com/archives/C024BE91L
+  gitHub: hidden
+```
+
+## OneUptime's own telemetry
+
+OneUptime can send its own traces, metrics and logs to a OneUptime project, or
+to any backend that takes OTLP over HTTP. Every workload that sends them (the
+app, the worker, the probes, the global Runner and the rest) gets these
+settings. See
+[Notification Delivery Metrics](https://oneuptime.com/docs/self-hosted/notification-delivery-metrics).
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `openTelemetryExporter.endpoint` | The OTLP endpoint, such as `https://oneuptime.example.com/otlp`. OneUptime adds `/v1/traces`, `/v1/metrics` and `/v1/logs` itself. | `nil` |
+| `openTelemetryExporter.headers` | The headers it is sent with, each `name=value`, separated by `;`, or by `,` as in `OTEL_EXPORTER_OTLP_HEADERS`, such as `x-oneuptime-token=<a Server ingestion key>`. A signal is sent only with a header: one set here, or one set in `OTEL_EXPORTER_OTLP_HEADERS` or that signal's `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (with `extraEnv`), which the exporters send as well. | `nil` |
+| `openTelemetryExporter.metricsTemporality` | How its counters and histograms are sent: empty, the OpenTelemetry default, for running totals; `delta` for what happened since the last point, which a OneUptime project reads exactly. Sets `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`. Keep it empty for a backend that reads running totals itself, such as Prometheus. | `nil` |
+| `openTelemetryExporter.kubernetesClusterName` | Reported as `k8s.cluster.name`, so its pods group under this cluster in Topology. | `nil` |
+| `openTelemetryExporter.captureAiMessageContent` | Record what OneUptime AI's own calls said, prompts and answers included (`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). | `false` |
 
 ## Other
 

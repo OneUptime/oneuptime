@@ -15,8 +15,9 @@ import SpanService from "Common/Server/Services/SpanService";
 import LogService from "Common/Server/Services/LogService";
 import MetricService from "Common/Server/Services/MetricService";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
-import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
-import { runWithInsertDedup } from "Common/Server/Services/AnalyticsDatabaseService";
+import TelemetryFanInWriter, {
+  readAsyncInsertBufferSettingsFromEnv,
+} from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { JSONObject } from "Common/Types/JSON";
@@ -487,11 +488,10 @@ describe("Telemetry fan-in ingest — traces + logs end to end through the write
  * mocked ClickHouse insertJsonRows on MetricService.
  * ------------------------------------------------------------------
  *
- * The metrics path additionally pins distributed_foreground_insert so that
- * when the async buffer flushes, the Distributed table delivers the block
- * to the shard-local table synchronously — asserted below on every insert
- * call. (The async-insert ack mode itself is decided centrally in
- * insertJsonRows via TELEMETRY_WAIT_FOR_ASYNC_INSERT.)
+ * By default the metrics path does NOT pin distributed_foreground_insert=1 so
+ * ClickHouse's distributed_background_insert_batch=1 coalesces distributed
+ * shard writes (#11741). Operators or strict-read tests can opt in via
+ * TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT=true.
  */
 
 /*
@@ -504,11 +504,15 @@ const METRICS_AUTO_DISCOVERY_METHODS_RETURNING_NULL: Array<string> = [
 ];
 
 /*
- * The exact ClickHouse settings submitMetricsBuffer attaches to every
- * Metric-table submission (see OtelMetricsIngestService).
+ * What a metrics insert reaches ClickHouse with by default: the async-insert
+ * buffer limits the writer puts under every insert it makes (so a table gets
+ * about one part a second however many workers insert), without forcing
+ * distributed_foreground_insert.
  */
-const METRICS_CLICKHOUSE_SETTINGS: JSONObject = {
-  distributed_foreground_insert: 1,
+const METRICS_INSERT_CLICKHOUSE_SETTINGS: Record<string, unknown> = {
+  // Async, said outright: an async insert is sent without its token (#11536).
+  async_insert: 1,
+  ...readAsyncInsertBufferSettingsFromEnv(),
 };
 
 function setupMetricsIngestMocks(): void {
@@ -658,16 +662,50 @@ describe("Telemetry fan-in ingest — metrics end to end through the writer", ()
     expect(rows[0]!["projectId"]).toBe(PROJECT_ID.toString());
     expect(rows[0]!["primaryEntityId"]).toBe(SERVICE_ID.toString());
 
-    // Outside any dedup scope the writer mints per-batch fanin: tokens...
+    // A job's rows carry no token of their own: the writer mints per-batch fanin: tokens...
     expectEveryCallHasFanInDedupToken(metricInsertSpy);
 
     /*
-     * ...and every insert carries the metrics-only settings that make the
-     * ack mean "flushed through the Distributed table", not just accepted.
+     * ...and every insert uses the writer's async-insert buffer limits without
+     * forcing distributed_foreground_insert=1 by default (#11741).
      */
     for (const call of metricInsertSpy.mock.calls) {
       const options: InsertOptions = call[1] as InsertOptions;
-      expect(options?.clickhouseSettings).toEqual(METRICS_CLICKHOUSE_SETTINGS);
+      expect(options?.clickhouseSettings).toEqual(
+        METRICS_INSERT_CLICKHOUSE_SETTINGS,
+      );
+      expect(
+        options?.clickhouseSettings?.["distributed_foreground_insert"],
+      ).toBeUndefined();
+    }
+  });
+
+  test("metrics opt-in: TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT=true re-enables distributed_foreground_insert=1", async () => {
+    const previous: string | undefined =
+      process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"];
+    process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"] = "true";
+
+    try {
+      await expect(
+        OtelMetricsIngestService.processMetricsFromQueue(
+          metricsRequest([makeGaugeMetric("app.cpu.usage", [9])]),
+        ),
+      ).resolves.toBeUndefined();
+
+      expect(metricInsertSpy).toHaveBeenCalledTimes(1);
+      const options: InsertOptions = metricInsertSpy.mock
+        .calls[0]![1] as InsertOptions;
+      expect(options?.clickhouseSettings).toEqual({
+        ...METRICS_INSERT_CLICKHOUSE_SETTINGS,
+        distributed_foreground_insert: 1,
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"];
+      } else {
+        process.env["TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT"] =
+          previous;
+      }
     }
   });
 
@@ -688,33 +726,5 @@ describe("Telemetry fan-in ingest — metrics end to end through the writer", ()
 
     // Non-retryable -> the writer gave up after exactly one attempt.
     expect(metricInsertSpy).toHaveBeenCalledTimes(1);
-  });
-
-  test("dedup scope: a job wrapped in runWithInsertDedup gets deterministic per-job tokens, not fanin:-minted ones", async () => {
-    await expect(
-      runWithInsertDedup("job-x", () => {
-        return OtelMetricsIngestService.processMetricsFromQueue(
-          metricsRequest([makeGaugeMetric("scoped.metric", [1, 2])]),
-        );
-      }),
-    ).resolves.toBeUndefined();
-
-    expect(insertedRows(metricInsertSpy)).toHaveLength(2);
-
-    /*
-     * One submission (the end-of-job force submit) -> one insert under the
-     * deterministic "<jobId>:<table>:<chunkIndex>" token. A BullMQ retry of
-     * the same payload would re-derive the byte-identical token, so
-     * ClickHouse drops blocks a prior attempt already landed.
-     */
-    expect(metricInsertSpy).toHaveBeenCalledTimes(1);
-    const options: InsertOptions = metricInsertSpy.mock
-      .calls[0]![1] as InsertOptions;
-    expect(MetricService.model.tableName).toBe("MetricItemV3");
-    expect(options?.dedupToken).toBe(
-      `job-x:${MetricService.model.tableName}:0`,
-    );
-    expect(options?.dedupToken).not.toMatch(/^fanin:/);
-    expect(options?.clickhouseSettings).toEqual(METRICS_CLICKHOUSE_SETTINGS);
   });
 });

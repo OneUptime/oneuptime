@@ -22,15 +22,23 @@ EKS Fargate, and any other restricted Kubernetes environment.
 - Watches pods across all allowed namespaces via a Kubernetes informer.
 - For each running container (main, init, and ephemeral), opens a follow
   stream to the Kubernetes API log endpoint.
-- Parses RFC3339Nano timestamps and derives log severity from the message
-  body (`ERROR`, `WARN`, `INFO`, etc.) with a fallback to the stderr/stdout
-  marker when no severity keyword is present.
+- Parses RFC3339Nano timestamps and reads log severity off the message body
+  with the same readers as the DaemonSet's collector chain (level words such
+  as `ERROR`, `WARN` and `INFO`, klog's letter, pino's number, an exception's
+  traceback). The pods/log API carries no stdout/stderr marker, so a line
+  with no level is sent as `INFO` and is never dropped by `MIN_SEVERITY`.
+  It runs no collector operators, so the chart's `logs.extraOperators`
+  (operators of your own, for a format no reader knows) does not apply here:
+  the chart refuses the setting when this tailer reads the pod logs.
 - Batches records and exports via OTLP-HTTP JSON to `<oneuptime>/otlp/v1/logs`
   with the `x-oneuptime-token` authentication header.
 - Reconnects streams with exponential backoff when connections drop or the
   Kubernetes API returns a transient error.
 - Skips its own pods (identified by a configurable label selector) to avoid a
   feedback loop.
+- Skips pods annotated `oneuptime.com/pod-logs: "false"`, which send their own
+  logs over OTLP, as the DaemonSet collector does; a pod that gains the
+  annotation while tailed has its streams stopped.
 
 ## Configuration
 
@@ -39,7 +47,7 @@ All configuration is via environment variables:
 | Variable                 | Required | Default                               | Description                                                                                                      |
 | ------------------------ | -------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `ONEUPTIME_URL`          | yes      | —                                     | Base URL of your OneUptime instance (e.g. `https://oneuptime.example.com`).                                      |
-| `ONEUPTIME_API_KEY`      | yes      | —                                     | Project API key.                                                                                                 |
+| `ONEUPTIME_INGESTION_KEY` (legacy fallback: `ONEUPTIME_API_KEY`) | yes | — | Telemetry ingestion key (Project Settings → Telemetry & APM → Ingestion Keys). |
 | `CLUSTER_NAME`           | yes      | —                                     | Stamped as `k8s.cluster.name` on every log record.                                                               |
 | `NAMESPACE_INCLUDE`      | no       | (empty)                               | Comma-separated namespace-pattern allowlist. `*` is a wildcard; if set, only matching namespaces are tailed.     |
 | `NAMESPACE_EXCLUDE`      | no       | `kube-system`                         | Comma-separated namespace-pattern denylist. `*` is a wildcard and exclude always wins.                           |

@@ -19,6 +19,12 @@ import {
 } from "Common/Server/Utils/Express";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
+import { PASSWORD_RULE_MESSAGES } from "Common/Types/Password";
+import { RESET_LINK_MESSAGES } from "Common/Types/Accounts/SignInMessages";
+import {
+  EMAIL_ADDRESS_CHANGED_BY_KEY,
+  EmailAddressChangedBy,
+} from "Common/Types/Accounts/EmailAddressChangedEmail";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 /*
@@ -65,6 +71,21 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
       "./SsoNotRequiredStandIn",
     ) as typeof import("./SsoNotRequiredStandIn")
   ).ssoNotRequired();
+});
+
+/*
+ * Single sign-on manages nobody's sign-in here: setting up a second step at
+ * sign-in, claiming an invited account with a password and a password reset
+ * link each ask SsoManagedSignIn first, which reads the server's rule and,
+ * since #9763, every project the person is in. Driven for real in
+ * SignInMatrixSsoAndTwoFactor.test.ts and ForgotPasswordSsoManaged.test.ts.
+ */
+jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
+  return (
+    jest.requireActual(
+      "./SsoManagedSignInStandIn",
+    ) as typeof import("./SsoManagedSignInStandIn")
+  ).ssoManagesNobody();
 });
 
 /*
@@ -120,6 +141,7 @@ jest.mock("Common/Server/Utils/Express", () => {
 
 const createEmailVerificationToken: jest.Mock = jest.fn();
 const findEmailVerificationToken: jest.Mock = jest.fn();
+const deleteEmailVerificationToken: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Services/EmailVerificationTokenService", () => {
   return {
@@ -131,7 +153,9 @@ jest.mock("Common/Server/Services/EmailVerificationTokenService", () => {
       create: (...args: Array<unknown>): unknown => {
         return createEmailVerificationToken(...args);
       },
-      deleteOneBy: jest.fn(),
+      deleteOneBy: (...args: Array<unknown>): unknown => {
+        return deleteEmailVerificationToken(...args);
+      },
     },
   };
 });
@@ -142,6 +166,7 @@ const userUpdateOneById: jest.Mock = jest.fn();
 const userUpdateOneByIdAndFetch: jest.Mock = jest.fn();
 const userCreateUserOnSignup: jest.Mock = jest.fn();
 const userVerifyHashedColumnValue: jest.Mock = jest.fn();
+const userFindOneById: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Services/UserService", () => {
   return {
@@ -149,6 +174,9 @@ jest.mock("Common/Server/Services/UserService", () => {
     default: {
       findOneBy: (...args: Array<unknown>): unknown => {
         return userFindOneBy(...args);
+      },
+      findOneById: (...args: Array<unknown>): unknown => {
+        return userFindOneById(...args);
       },
       updateOneBy: (...args: Array<unknown>): unknown => {
         return userUpdateOneBy(...args);
@@ -638,6 +666,22 @@ describe("POST /signup on the hosted service (billing enabled)", () => {
     );
   });
 
+  it("asks, in the welcome's subject and template, for the address to be verified", async () => {
+    /*
+     * OneUptime Cloud keeps its welcome as it was (#7988): the account cannot
+     * sign in until it follows the link.
+     */
+    await invoke("/signup", signupBody());
+
+    const mail: Record<string, any> = welcomeMail();
+
+    expect(mail["subject"]).toBe(
+      "Welcome to OneUptime. Please verify your email.",
+    );
+    expect(mail["templateType"]).toBe("SignupWelcomeEmail.hbs");
+    expect(mail["vars"]["dashboardLink"]).toBeUndefined();
+  });
+
   it("never puts the verification token in the response", async () => {
     await invoke("/signup", signupBody());
 
@@ -696,7 +740,7 @@ describe("POST /signup on the hosted service (billing enabled)", () => {
     expect(apiPost).not.toHaveBeenCalled();
   });
 
-  it("still refuses an address that has already registered", async () => {
+  it("answers an address that has already registered as it answers a new one, and makes nothing (#9816)", async () => {
     userFindOneBy.mockResolvedValue({
       _id: NEW_USER_ID,
       id: new ObjectID(NEW_USER_ID),
@@ -705,7 +749,8 @@ describe("POST /signup on the hosted service (billing enabled)", () => {
 
     await invoke("/signup", signupBody());
 
-    expect(sendErrorResponse).toHaveBeenCalledTimes(1);
+    expect(sendErrorResponse).not.toHaveBeenCalled();
+    expect(entityResponse().miscData["emailVerificationRequired"]).toBe(true);
     expect(userCreateUserOnSignup).not.toHaveBeenCalled();
     expect(createEmailVerificationToken).not.toHaveBeenCalled();
     expectNobodySignedIn();
@@ -749,6 +794,86 @@ describe("POST /signup on a self-hosted install (billing disabled)", () => {
     await invoke("/signup", signupBody());
 
     expect(entityResponse().miscData["emailVerificationToken"]).toBeUndefined();
+  });
+
+  /*
+   * The welcome says what is true here (#7988): the account is ready - sign
+   * up has just taken them to the Dashboard - with a button to open it. It
+   * used to say "To get started, please verify your email address", for a
+   * step nothing asks for.
+   */
+  describe("the welcome email", () => {
+    it("says the account is ready, in its subject and its template", async () => {
+      await invoke("/signup", signupBody());
+
+      const mail: Record<string, any> = welcomeMail();
+
+      expect(mail["toEmail"].toString()).toBe(NEW_USER_EMAIL);
+      expect(mail["subject"]).toBe(
+        "Welcome to OneUptime. Your account is ready.",
+      );
+      expect(mail["subject"]).not.toMatch(/verify/i);
+      expect(mail["templateType"]).toBe("SignupAccountReadyEmail.hbs");
+    });
+
+    it("its button opens the Dashboard, not a verification page", async () => {
+      await invoke("/signup", signupBody());
+
+      const vars: Record<string, any> = welcomeMail()["vars"];
+
+      expect(vars["dashboardLink"]).toBe("https://oneuptime.test/dashboard");
+      expect(vars["homeUrl"]).toBe("https://oneuptime.test/");
+      expect(vars["tokenVerifyUrl"]).toBeUndefined();
+      expect(JSON.stringify(vars)).not.toContain("verify-email");
+    });
+
+    it("makes no verification token: there is nothing to verify", async () => {
+      await invoke("/signup", signupBody());
+
+      expect(createEmailVerificationToken).not.toHaveBeenCalled();
+    });
+
+    it("a new account that is not the server's admin is not shown the Admin Dashboard", async () => {
+      await invoke("/signup", signupBody());
+
+      const vars: Record<string, any> = welcomeMail()["vars"];
+
+      expect(vars["isMasterAdmin"]).toBeUndefined();
+      expect(vars["adminDashboardLink"]).toBeUndefined();
+    });
+
+    it("the server's first account - its master admin - is shown the Admin Dashboard", async () => {
+      userCreateUserOnSignup.mockImplementation(
+        async (data: Record<string, any>): Promise<unknown> => {
+          // The service elects the first account on the server.
+          const user: Record<string, any> = data["user"] as Record<string, any>;
+          user["_id"] = NEW_USER_ID;
+          user["isMasterAdmin"] = true;
+          return user;
+        },
+      );
+
+      await invoke("/signup", signupBody());
+
+      const vars: Record<string, any> = welcomeMail()["vars"];
+
+      expect(vars["isMasterAdmin"]).toBe("true");
+      expect(vars["adminDashboardLink"]).toBe("https://oneuptime.test/admin");
+    });
+
+    it("a master admin asked for in the request body is not believed", async () => {
+      await invoke("/signup", signupBody({ isMasterAdmin: true }));
+
+      expect(welcomeMail()["vars"]["isMasterAdmin"]).toBeUndefined();
+    });
+
+    it("an account that was not made gets no welcome", async () => {
+      userCreateUserOnSignup.mockRejectedValue(new Error("not made"));
+
+      await invoke("/signup", signupBody());
+
+      expect(sendMail).not.toHaveBeenCalled();
+    });
   });
 
   describe("the account in the response body", () => {
@@ -910,6 +1035,78 @@ describe("POST /signup claiming an invitation on the hosted service", () => {
 });
 
 /*
+ * An invited person who signs up from the invitation has just followed a link
+ * from their mailbox and lands in the Dashboard. On either kind of server the
+ * sign-up sends them nothing: no welcome asking them to verify, no "account
+ * is ready", and - UserService's part (UserServicePasswordChangedEmail, Common
+ * Tests) - no "Password Changed." for their first password (#7472). The
+ * password goes through a hook-running update of the account as it was, with
+ * no password, which is what UserService reads.
+ */
+describe.each([
+  ["the hosted service", true],
+  ["a self-hosted server", false],
+])(
+  "POST /signup claiming an invitation on %s",
+  (_server: string, billing: boolean) => {
+    const INVITED_USER_ID: string = "55555555-5555-4555-8555-555555555555";
+
+    beforeEach(() => {
+      mockBillingEnabled = billing;
+
+      userFindOneBy.mockResolvedValue({
+        _id: INVITED_USER_ID,
+        id: new ObjectID(INVITED_USER_ID),
+        password: undefined,
+      });
+
+      consumeRegistrationToken.mockResolvedValue(true);
+
+      userUpdateOneByIdAndFetch.mockResolvedValue({
+        _id: INVITED_USER_ID,
+        id: new ObjectID(INVITED_USER_ID),
+        email: {
+          toString: (): string => {
+            return "invited@example.com";
+          },
+        },
+        isMasterAdmin: false,
+      });
+    });
+
+    const claim: () => Promise<InvokeResult> = (): Promise<InvokeResult> => {
+      return invoke(
+        "/signup",
+        signupBody(undefined, {
+          registrationToken: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        }),
+      );
+    };
+
+    it("sends the invited person no email at all", async () => {
+      await claim();
+
+      expectSignedIn();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(createEmailVerificationToken).not.toHaveBeenCalled();
+    });
+
+    it("sets the first password through an update that runs UserService's hooks", async () => {
+      await claim();
+
+      expect(userUpdateOneByIdAndFetch).toHaveBeenCalledTimes(1);
+
+      const update: Record<string, any> = userUpdateOneByIdAndFetch.mock
+        .calls[0]![0] as Record<string, any>;
+
+      expect(update["id"].toString()).toBe(INVITED_USER_ID);
+      expect(update["data"]["password"]).toBeDefined();
+      expect(update["props"]["ignoreHooks"]).toBeUndefined();
+    });
+  },
+);
+
+/*
  * ---------------------------------------------------------------------------
  * /login is where an unverified account is held, and where it asks for a fresh
  * link. The password is checked first.
@@ -976,9 +1173,7 @@ describe("POST /login with an unverified address", () => {
     await invoke("/login", loginBody());
 
     expect(sendVerificationEmail).not.toHaveBeenCalled();
-    expect(refusalMessage()).toBe(
-      "Invalid login: Email or password does not match.",
-    );
+    expect(refusalMessage()).toBe("Email or password does not match.");
     expectNobodySignedIn();
   });
 
@@ -1073,7 +1268,10 @@ describe("POST /verify-email -- the welcome link", () => {
 
     expect(update["query"]["_id"]).toBe(NEW_USER_ID);
     expect(update["data"]["isEmailVerified"]).toBe(true);
-    expect(sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { email: NEW_USER_EMAIL },
+    });
   });
 
   it("does not sign anybody in -- the next step is the sign-in page", async () => {
@@ -1116,6 +1314,223 @@ describe("POST /verify-email -- the welcome link", () => {
 
     expect(refusalMessage()).toContain("Invalid link.");
     expect(userUpdateOneBy).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /verify-email -- a link that confirms a new address (#9821)", () => {
+  /*
+   * A person's own change of address waits for the new address to confirm
+   * it: the account keeps `newUnverifiedTemporaryEmail` until the link the
+   * new address was sent is opened. Opening it moves the account - as
+   * OneUptime, verified, the pending address cleared - and spends the link.
+   * A link whose change was cancelled or replaced moves nothing, and one
+   * whose address another account took meanwhile says so: only the
+   * mailbox's owner holds it.
+   */
+  const TOKEN: string = "66666666-6666-4666-8666-666666666666";
+  const ACCOUNT_ID: string = "77777777-7777-4777-8777-777777777777";
+  const NEW_ADDRESS: string = "river@new-mailbox.example.com";
+
+  const verifyBody: () => unknown = (): unknown => {
+    return {
+      data: {
+        token: { _type: "ObjectID", value: TOKEN },
+      },
+    };
+  };
+
+  const changeLink: () => Record<string, unknown> = (): Record<
+    string,
+    unknown
+  > => {
+    return {
+      _id: "change-token-row",
+      userId: new ObjectID(ACCOUNT_ID),
+      email: NEW_ADDRESS,
+      expires: OneUptimeDate.getOneDayAfter(),
+    };
+  };
+
+  const waitingAccount: (pending: string | null) => Record<string, unknown> = (
+    pending: string | null,
+  ): Record<string, unknown> => {
+    return {
+      _id: ACCOUNT_ID,
+      id: new ObjectID(ACCOUNT_ID),
+      newUnverifiedTemporaryEmail: pending,
+    };
+  };
+
+  it("moves the account to the address it was waiting for, verified, and spends the link", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    // Nobody has the address yet.
+    userFindOneBy.mockResolvedValue(null);
+    userFindOneById.mockResolvedValue(waitingAccount(NEW_ADDRESS));
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(userUpdateOneById).toHaveBeenCalledTimes(1);
+
+    const move: Record<string, any> = userUpdateOneById.mock
+      .calls[0]![0] as Record<string, any>;
+
+    expect(move["id"].toString()).toBe(ACCOUNT_ID);
+    expect(String(move["data"]["email"])).toBe(NEW_ADDRESS);
+    expect(move["data"]["isEmailVerified"]).toBe(true);
+    expect(move["data"]["newUnverifiedTemporaryEmail"]).toBeNull();
+    // OneUptime's own write: the person could never write their address.
+    expect(move["props"]["isRoot"]).toBe(true);
+
+    expect(deleteEmailVerificationToken).toHaveBeenCalledTimes(1);
+    expect(
+      (deleteEmailVerificationToken.mock.calls[0]![0] as Record<string, any>)[
+        "query"
+      ]["_id"],
+    ).toBe("change-token-row");
+
+    // The page is told the address changed, and gets the new address to prefill Sign in.
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { emailChanged: true, email: NEW_ADDRESS },
+    });
+    expect(sendErrorResponse).not.toHaveBeenCalled();
+    expectNobodySignedIn();
+  });
+
+  /*
+   * The address the account leaves is told (#9907,
+   * UserService.tellPreviousAddressesOfChange): the write names the
+   * account's own change - only OneUptime's own write may - and carries
+   * where the link was opened, for that email's rows.
+   */
+  it("names the account's own change, and where its link was opened, for the email to the old address", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    userFindOneBy.mockResolvedValue(null);
+    userFindOneById.mockResolvedValue(waitingAccount(NEW_ADDRESS));
+
+    const handler: RouteHandler = mockRouter.match("post", "/verify-email");
+
+    await handler(
+      buildRequest(verifyBody(), {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",
+        },
+        socketAddress: "203.0.113.7",
+      }),
+      buildResponse(),
+      (() => {}) as unknown as NextFunction,
+    );
+
+    const move: Record<string, any> = userUpdateOneById.mock
+      .calls[0]![0] as Record<string, any>;
+
+    expect(move["miscDataProps"]).toEqual({
+      [EMAIL_ADDRESS_CHANGED_BY_KEY]: EmailAddressChangedBy.AccountOwner,
+    });
+    expect(move["props"]["isRoot"]).toBe(true);
+    expect(move["props"]["requestOrigin"]).toEqual(
+      expect.objectContaining({
+        ipAddress: "203.0.113.7",
+        device: expect.stringContaining("Firefox"),
+      }),
+    );
+  });
+
+  it("matches the waiting address without regard to case", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    userFindOneBy.mockResolvedValue(null);
+    userFindOneById.mockResolvedValue(
+      waitingAccount(NEW_ADDRESS.toUpperCase()),
+    );
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(userUpdateOneById).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves nothing once the change was cancelled", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    userFindOneBy.mockResolvedValue(null);
+    userFindOneById.mockResolvedValue(waitingAccount(null));
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(refusalMessage()).toContain("Invalid link.");
+    expect(userUpdateOneById).not.toHaveBeenCalled();
+    expect(deleteEmailVerificationToken).not.toHaveBeenCalled();
+  });
+
+  it("moves nothing once the change was replaced by another address", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    userFindOneBy.mockResolvedValue(null);
+    userFindOneById.mockResolvedValue(
+      waitingAccount("river@a-third-mailbox.example.com"),
+    );
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(refusalMessage()).toContain("Invalid link.");
+    expect(userUpdateOneById).not.toHaveBeenCalled();
+  });
+
+  it("says the address now belongs to another account, and neither account changes", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    // Another account signed up with the address after the link was sent.
+    userFindOneBy.mockResolvedValue(
+      storedUser({
+        _id: "88888888-8888-4888-8888-888888888888",
+        id: new ObjectID("88888888-8888-4888-8888-888888888888"),
+      }),
+    );
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(refusalMessage()).toContain(
+      "This email address now belongs to another account",
+    );
+    expect(userUpdateOneById).not.toHaveBeenCalled();
+    // The other account is not verified on this link's strength.
+    expect(userUpdateOneBy).not.toHaveBeenCalled();
+  });
+
+  it("says the same when another account takes the address while the link is opened", async () => {
+    findEmailVerificationToken.mockResolvedValue(changeLink());
+    userFindOneBy
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(storedUser({ _id: "the-other-account" }));
+    userFindOneById.mockResolvedValue(waitingAccount(NEW_ADDRESS));
+    // The address's unique index refuses the move.
+    userUpdateOneById.mockRejectedValueOnce(
+      new Error("duplicate key value violates unique constraint"),
+    );
+
+    const result: InvokeResult = await invoke("/verify-email", verifyBody());
+
+    expect(result.nextError).toBeNull();
+    expect(refusalMessage()).toContain(
+      "This email address now belongs to another account",
+    );
+    expect(deleteEmailVerificationToken).not.toHaveBeenCalled();
+  });
+
+  it("still verifies a new account's own address, as before", async () => {
+    findEmailVerificationToken.mockResolvedValue({
+      _id: "token-row",
+      userId: new ObjectID(NEW_USER_ID),
+      email: NEW_USER_EMAIL,
+      expires: OneUptimeDate.getOneDayAfter(),
+    });
+    userFindOneBy.mockResolvedValue(storedUser());
+
+    await invoke("/verify-email", verifyBody());
+
+    expect(userUpdateOneBy).toHaveBeenCalledTimes(1);
+    expect(userFindOneById).not.toHaveBeenCalled();
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse.mock.calls[0]![4]).toEqual({
+      miscData: { email: NEW_USER_EMAIL },
+    });
   });
 });
 
@@ -1173,7 +1588,7 @@ describe("POST /reset-password -- the other emailed proof of the mailbox", () =>
 
     await invoke("/reset-password", resetBody());
 
-    expect(refusalMessage()).toContain("Expired link.");
+    expect(refusalMessage()).toContain("has expired");
     expect(userUpdateOneById).not.toHaveBeenCalled();
   });
 
@@ -1182,7 +1597,78 @@ describe("POST /reset-password -- the other emailed proof of the mailbox", () =>
 
     await invoke("/reset-password", resetBody());
 
-    expect(refusalMessage()).toContain("Invalid link.");
+    expect(refusalMessage()).toContain("has already been used or is not valid");
     expect(userUpdateOneById).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * The one password rule (#9123). The reset route used to store any password
+ * at all, quietly undoing the rule sign-up set: it asked the rule nothing.
+ */
+describe("POST /reset-password keeps the one password rule", () => {
+  const resetWith: (password: string) => unknown = (
+    password: string,
+  ): unknown => {
+    return {
+      data: {
+        resetPasswordToken: "55555555-5555-4555-8555-555555555555",
+        password: { _type: "HashedString", value: password },
+      },
+    };
+  };
+
+  it.each([
+    ["six characters", "abc123", PASSWORD_RULE_MESSAGES.tooShort],
+    ["fourteen characters", "violet river l", PASSWORD_RULE_MESSAGES.tooShort],
+    [
+      "a predictable password",
+      "password123456789",
+      PASSWORD_RULE_MESSAGES.predictable,
+    ],
+  ])(
+    "refuses %s, and changes nothing",
+    async (_case: string, password: string, refusal: string) => {
+      userFindOneBy.mockResolvedValue({
+        ...storedUser(),
+        resetPasswordExpires: OneUptimeDate.getOneDayAfter(),
+      });
+
+      await invoke("/reset-password", resetWith(password));
+
+      expect(refusalMessage()).toBe(refusal);
+      expect(userUpdateOneById).not.toHaveBeenCalled();
+      expect(revokeAllSessionsByUserId).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says an expired link is expired before it judges the password", async () => {
+    userFindOneBy.mockResolvedValue({
+      ...storedUser(),
+      resetPasswordExpires: OneUptimeDate.getSomeDaysAgo(2),
+    });
+
+    await invoke("/reset-password", resetWith("abc123"));
+
+    expect(refusalMessage()).toBe(RESET_LINK_MESSAGES.expired);
+  });
+
+  it("says a link that matches no account is not valid", async () => {
+    userFindOneBy.mockResolvedValue(null);
+
+    await invoke("/reset-password", resetWith("violet river lantern"));
+
+    expect(refusalMessage()).toBe(RESET_LINK_MESSAGES.invalid);
+  });
+
+  it("stores a password that keeps the rule", async () => {
+    userFindOneBy.mockResolvedValue({
+      ...storedUser(),
+      resetPasswordExpires: OneUptimeDate.getOneDayAfter(),
+    });
+
+    await invoke("/reset-password", resetWith("violet river lantern"));
+
+    expect(userUpdateOneById).toHaveBeenCalledTimes(1);
   });
 });

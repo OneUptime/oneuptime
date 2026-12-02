@@ -17,6 +17,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
@@ -257,12 +258,13 @@ export default class DetectionRule extends BaseModel {
   public evaluationIntervalInMinutes?: number = undefined;
 
   /*
-   * A rule that fires on one event can be checked as each event arrives
-   * (Types/SecurityEvent/RealTimeDetection): within seconds instead of on
-   * its interval, which it then no longer runs on. Off by default, and on
-   * every rule saved before the column existed: a scheduled rule stays
-   * scheduled until somebody chooses otherwise. The evaluator gates on
-   * === true, so an unset column reads as off.
+   * A rule can be checked as events arrive (Types/SecurityEvent/
+   * RealTimeDetection): within seconds instead of on its interval, which it
+   * then no longer runs on - a rule that counts, and a correlation, count
+   * in windows of it instead. Off by default, and on every rule saved
+   * before the column existed: a scheduled rule stays scheduled until
+   * somebody chooses otherwise. The evaluator gates on === true, so an
+   * unset column reads as off.
    */
   @ColumnAccessControl({
     create: createPermissions,
@@ -275,7 +277,7 @@ export default class DetectionRule extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Run in Real Time",
     description:
-      "Whether each event is checked against this rule as it arrives, within seconds, instead of every evaluation interval. Only for a rule that fires on one event: not a correlation, a match count threshold of 1, no distinct count field and no regular expression.",
+      "Whether events are checked against this rule as they arrive, within seconds, instead of every evaluation interval. A rule that counts, and a correlation, count in windows as long as the evaluation interval and fire at most once in each. Not for a rule with a regular expression.",
     defaultValue: false,
     isDefaultValueColumn: true,
   })
@@ -495,6 +497,34 @@ export default class DetectionRule extends BaseModel {
   })
   public riskScore?: number = undefined;
 
+  /*
+   * What to do when the rule fires, in its author's words: the steps every
+   * case its detections are on shows in its Response Plan, each under
+   * Confirm, Contain or Fix, ahead of the general ones
+   * (Types/SecurityEvent/DetectionRuleResponseSteps, #9621). Each keeps an
+   * id of its own, so ticking it off on a case stays with it when its words
+   * change. A Rule Library rule comes with steps of its own. Null for a
+   * rule that never had any written: a library rule's then come from the
+   * library.
+   */
+  @ColumnAccessControl({
+    create: createPermissions,
+    read: readPermissions,
+    update: updatePermissions,
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Response Steps",
+    description:
+      "What to do when the rule fires: up to 10 steps, each { id, phase, text }, where phase is Confirm, Contain or Fix. A case's Response Plan shows them ahead of its general steps.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public responseSteps?: JSONArray = undefined;
+
   @ColumnAccessControl({
     create: createPermissions,
     read: readPermissions,
@@ -607,6 +637,60 @@ export default class DetectionRule extends BaseModel {
   })
   public lastEvaluatedAt?: Date = undefined;
 
+  /*
+   * Where a scheduled run that found matches had judged up to, written
+   * before it does what they ask and cleared once it records where it got
+   * to (#10489). A worker that stops in between leaves it set: the next run
+   * judges exactly that stretch again - from lastEvaluatedAt to here - and
+   * whatever the first run had done for each firing (its Detection Finding,
+   * its case detection, its risk) is done once.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: readPermissions,
+    update: [],
+  })
+  @TableColumn({
+    title: "Evaluating Until",
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    description:
+      "While the detection engine records what a run found: the end of the events that run judged. Null when no run is recording.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public evaluatingUntil?: Date = undefined;
+
+  /*
+   * When the rule's last scheduled run failed; cleared by the next run that
+   * records where it got to (#10490). A failing rule is tried again at its
+   * next interval, or within the hour when its interval is longer, not every
+   * minute - and its place stays where its last good run left it, so the run
+   * that works judges everything that arrived since, however long it failed.
+   * lastError says why; this says that it failed, and when.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: readPermissions,
+    update: [],
+  })
+  @TableColumn({
+    title: "Last Failed At",
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    description:
+      "When the rule's last scheduled run failed. Null when its last run worked.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lastFailedAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: readPermissions,
@@ -652,6 +736,32 @@ export default class DetectionRule extends BaseModel {
   })
   public lastError?: string = undefined;
 
+  /*
+   * When OneUptime added this rule itself, rather than a person, an API key
+   * or a workflow (#11037): a recommended rule that came out after the
+   * project had turned on every other recommended rule, added on upgrade
+   * (AddSensitiveFileServedToRecommendedRules). The Overview says so for a
+   * while, with a way to turn it off. Only OneUptime writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: readPermissions,
+    update: [],
+  })
+  @TableColumn({
+    title: "Added By OneUptime At",
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    description:
+      "When OneUptime added this rule on its own: a new recommended rule, added on upgrade to a project that had every other recommended rule on. Empty for a rule a person, an API key or a workflow added.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public addedByOneUptimeAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: readPermissions,
@@ -694,47 +804,4 @@ export default class DetectionRule extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this detection rule.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this detection rule.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

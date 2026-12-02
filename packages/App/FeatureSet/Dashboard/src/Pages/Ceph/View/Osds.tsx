@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import OneUptimeDate from "Common/Types/Date";
@@ -9,7 +10,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Route from "Common/Types/API/Route";
@@ -17,6 +18,7 @@ import ResourceTable, {
   InfrastructureResource,
   ResourceColumnTone,
 } from "../../../Components/Infrastructure/ResourceTable";
+import { formatStorageBytes } from "Common/Utils/Storage/StorageUsage";
 import CephResourceModel from "Common/Models/DatabaseModels/CephResource";
 import CephResourceUtils, {
   getOsdPlacementText,
@@ -29,10 +31,9 @@ import {
 } from "../Utils/CephHealth";
 import {
   CEPH_APPLY_LATENCY_ATTRIBUTE,
-  CEPH_USED_PERCENT_ATTRIBUTE,
   formatCephReadingNumber,
   getCephOsdLatencyTone,
-  getCephOsdUsedTone,
+  getCephOsdStorageUsage,
   readCephRowNumber,
   withCephStatus,
 } from "../Utils/CephPartFacts";
@@ -41,8 +42,30 @@ import {
   getCephPartRoutes,
 } from "../../../Components/Ceph/Part/CephPartRoutes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { CEPH_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/CephMetricDescriptions";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+
+/*
+ * What an OSD's Used cell says when it sent no size in the last 15 minutes:
+ * in words, never an empty bar or a 0% it never measured.
+ */
+const OSD_USAGE_NOT_REPORTED: string = translationKey("Not reported");
+
+/*
+ * An OSD's apply or commit latency, whole, in the reader's words ("12 ms",
+ * "۱۲ میلی‌ثانیه"; issue #7418), or a dash when it did not report one.
+ */
+export const formatOsdLatency: (
+  milliseconds: number | null,
+  translator: Translator,
+) => string = (milliseconds: number | null, translator: Translator): string => {
+  return milliseconds === null
+    ? EMPTY_VALUE_MARK
+    : formatMilliseconds(translator, milliseconds, {
+        maximumFractionDigits: 0,
+      });
+};
 
 /*
  * The OSDs list reads the CephResource Postgres inventory (kind=Osd)
@@ -51,8 +74,11 @@ import { CEPH_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions
  * OSD down while still in the cluster in red, one down and out or up but
  * out in amber, a running one in amber past Ceph's nearfull ratio or the
  * OSD High Latency alert's 100 ms and in red past the full ratio - with
- * why under it, as the Overview's Needs attention says it. The detail route
- * param is the OSD's externalId (its `ceph_daemon` name, osd.3).
+ * why under it, as the Overview's Needs attention says it. How full its
+ * disk is reads in the shared Used and Free columns (#9646), amber and red
+ * at the same two ratios, so the fullest OSD is a click away; its size
+ * folds under them as Capacity. The detail route param is the OSD's
+ * externalId (its `ceph_daemon` name, osd.3).
  */
 const CephClusterOsds: FunctionComponent<
   PageComponentProps
@@ -98,26 +124,31 @@ const CephClusterOsds: FunctionComponent<
               age: CephResourceUtils.formatAge(row.createdAt),
               additionalAttributes: {
                 in: getOsdPlacementText(row.isIn),
-                deviceClass: row.deviceClass || "—",
-                used:
-                  readings.usedPercent !== null
-                    ? `${CephResourceUtils.formatBytes(readings.usedBytes)} / ${CephResourceUtils.formatBytes(readings.totalBytes)} (${readings.usedPercent.toFixed(1)}%)`
-                    : "—",
+                deviceClass: row.deviceClass || EMPTY_VALUE_MARK,
+                capacity:
+                  readings.totalBytes !== null && readings.totalBytes > 0
+                    ? formatStorageBytes(
+                        readings.totalBytes,
+                        translator.language,
+                      )
+                    : EMPTY_VALUE_MARK,
                 pgs:
                   readings.pgCount !== null
                     ? Math.round(readings.pgCount).toString()
-                    : "—",
+                    : EMPTY_VALUE_MARK,
                 latency:
                   readings.applyLatencyMs !== null ||
                   readings.commitLatencyMs !== null
-                    ? `${readings.applyLatencyMs !== null ? readings.applyLatencyMs.toFixed(0) : "—"} / ${readings.commitLatencyMs !== null ? readings.commitLatencyMs.toFixed(0) : "—"} ms`
-                    : "—",
-                [CEPH_USED_PERCENT_ATTRIBUTE]: formatCephReadingNumber(
-                  readings.usedPercent,
-                ),
+                    ? `${formatOsdLatency(readings.applyLatencyMs, translator)} / ${formatOsdLatency(readings.commitLatencyMs, translator)}`
+                    : EMPTY_VALUE_MARK,
                 [CEPH_APPLY_LATENCY_ATTRIBUTE]: formatCephReadingNumber(
                   readings.applyLatencyMs,
                 ),
+              },
+              // Its disk, as the Used and Free columns draw it.
+              storageUsage: {
+                usage: getCephOsdStorageUsage(readings),
+                noUsageText: OSD_USAGE_NOT_REPORTED,
               },
             },
             assessCephOsd(row, { now: now, newestSeenAt: newestSeenAt }),
@@ -140,7 +171,7 @@ const CephClusterOsds: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -168,6 +199,10 @@ const CephClusterOsds: FunctionComponent<
       builtInColumnDescriptions={{
         status: CEPH_METRIC_DESCRIPTIONS.osdStatusColumn,
       }}
+      storageUsageColumns={{
+        usedDescription: CEPH_METRIC_DESCRIPTIONS.osdUsedColumn,
+        freeDescription: CEPH_METRIC_DESCRIPTIONS.osdFreeColumn,
+      }}
       columns={[
         {
           title: "In / Out",
@@ -183,16 +218,11 @@ const CephClusterOsds: FunctionComponent<
         },
         { title: "Class", key: "deviceClass" },
         {
-          title: "Used / Total",
-          key: "used",
-          description: CEPH_METRIC_DESCRIPTIONS.osdUsedColumn,
-          getTone: (
-            resource: InfrastructureResource,
-          ): ResourceColumnTone | undefined => {
-            return getCephOsdUsedTone(
-              readCephRowNumber(resource, CEPH_USED_PERCENT_ATTRIBUTE),
-            );
-          },
+          // The disk's size, under its Used and Free when room is short.
+          title: "Capacity",
+          key: "capacity",
+          foldInto: "storageUsage",
+          showTitleWhenFolded: true,
         },
         {
           title: "PGs",
@@ -212,7 +242,7 @@ const CephClusterOsds: FunctionComponent<
           },
         },
       ]}
-      emptyMessage="No OSDs found in the inventory yet. OSDs appear here a few minutes after the Ceph agent starts sending metrics."
+      emptyMessage="No OSDs in the inventory yet. OSDs appear here a few minutes after the Ceph agent starts sending metrics."
       getViewRoute={(resource: InfrastructureResource): Route => {
         return routes.getPartRoute("Osd", resource.name);
       }}

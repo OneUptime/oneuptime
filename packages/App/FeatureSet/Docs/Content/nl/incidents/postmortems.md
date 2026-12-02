@@ -8,6 +8,7 @@ Een postmortem is het verslag na een incident: wat er gebeurde, waarom, wat het 
 - [Het op uw statuspagina publiceren](#het-op-uw-statuspagina-publiceren): Het aan klanten tonen en abonnees één keer informeren.
 - [Bijhouden hoe ver elk postmortem is](#bijhouden-hoe-ver-elk-postmortem-is): Niet gestart, Concept, Voltooid of een eigen status.
 - [Alle postmortems zien](#alle-postmortems-zien): Filteren op eigenaar, ernst en status om de openstaande te vinden.
+- [Actiepunten bijhouden](#actiepunten-bijhouden): Wat het team gaat doen, wie de eigenaar van elk punt is en wat het is geworden.
 - [Postmortems van episodes](#postmortems-van-episodes): Eén verslag voor een groep incidenten.
 :::
 
@@ -53,7 +54,7 @@ Klik op **Wijzigingen opslaan**. De kaart toont de notitie en de bijlagen. De st
 
 Elke wijziging van de notitie wordt vastgelegd in de feed van het incident, en gepost in het Slack- of Microsoft Teams-kanaal van het incident als het er een heeft. Zolang het postmortem niet is gepubliceerd, hoort geen abonnee van de statuspagina ervan.
 
-Een postmortem schrijven vereist de rol Project Owner, Project Admin, Project Member, Incident Admin of Incident Member, of een aangepaste rol met de machtiging Edit Incident. Wie het incident kan lezen, kan ook het postmortem lezen.
+Een postmortem schrijven vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident. Wie het incident kan lezen, kan ook het postmortem lezen.
 
 ## Beginnen met een sjabloon of een AI-concept
 
@@ -67,11 +68,11 @@ Klik op **Beginnen met sjabloon**, of op **Sjabloon toepassen** in het menu **�
 
 ### Het met AI genereren
 
-Klik op **Generate with AI**. Het dialoogvenster **Generate Postmortem with AI** biedt een opzet aan onder **Selecteer sjabloon**: **Standard Postmortem**, **Detailed Technical Postmortem** of **Brief Postmortem**, daarna uw eigen postmortem-sjablonen. **Template Preview** toont de opzet, en u kunt die wijzigen voordat u genereert.
+Klik op **Generate with AI**. Het dialoogvenster **Postmortem maken met AI** biedt een opzet aan onder **Selecteer sjabloon**: **Standard Postmortem**, **Detailed Technical Postmortem** of **Brief Postmortem**, daarna uw eigen postmortem-sjablonen. **Template Preview** toont de opzet, en u kunt die wijzigen voordat u genereert.
 
 Klik onderaan het dialoogvenster op **Generate with AI**. OneUptime AI leest het incident (de beschrijving, de oorzaak en de oplossing, de statustijdlijn, de openbare en privénotities, de berichten in het Slack- of Microsoft Teams-kanaal, en wat er in [de gesprekken](/docs/workspace-connections/video-calls#transcripties-van-gesprekken) is gezegd) en schrijft het postmortem in uw opzet. Daarna opent de editor met het resultaat.
 
-Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Project Owner of Project Admin, of een aangepaste rol met de machtiging Edit Incident: andere rollen kunnen het postmortem schrijven, maar niet genereren.
+Genereren vereist dat AI voor het project is ingeschakeld, onder **Projectinstellingen → AI → AI-functies**, en een LLM-provider: zie [LLM-providers](/docs/ai/llm-provider). Het vereist ook de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident: andere rollen kunnen het postmortem schrijven, maar niet genereren.
 
 ### OneUptime AI het laten opstellen wanneer een incident is opgelost
 
@@ -91,7 +92,7 @@ Zonder regel krijgt elk opgelost incident een concept, in de standaardopzet van 
 - Zijn **LLM-provider**, onder **Meer velden**, is de provider waarmee OneUptime AI het concept schrijft en het sjabloon ervan kiest. Is er geen gekozen, dan is het de standaardprovider van het project, anders de globale. Het bericht van het concept in de feed noemt de provider die een regel koos, of de provider die in plaats daarvan werd gebruikt, en waarom. Zie [Welke LLM-provider een regel gebruikt](/docs/ai/ai-sre#welke-llm-provider-een-regel-gebruikt).
 - De eerste ingeschakelde regel die bij het incident past, beslist, vanaf de bovenkant van de lijst: sleep een regel om zijn plaats te veranderen. Een incident waar geen regel bij past, krijgt geen concept, en zolang de regels niet kunnen worden gelezen, krijgt geen enkel incident er een.
 - **Een postmortem opstellen wanneer een incident is opgelost** blijft de enige schakelaar die concepten uitzet. Regels beslissen alleen over de concepten die OneUptime AI uit zichzelf opstelt: **Generate with AI** biedt elke opzet aan, wat de regels ook zeggen.
-- Regels aanmaken, bewerken en herschikken vereist de rol Project Owner of Project Admin. In OneUptime Cloud vereisen sjablonen het Growth-abonnement: daaronder beslissen regels nog steeds welke incidenten een concept krijgen, en volgt elk concept de standaardopzet.
+- Regels aanmaken, bewerken en herschikken vereist de rol Projecteigenaar of Projectbeheerder. In OneUptime Cloud vereisen sjablonen het Growth-abonnement: daaronder beslissen regels nog steeds welke incidenten een concept krijgen, en volgt elk concept de standaardopzet.
 
 ## Het op uw statuspagina publiceren
 
@@ -157,7 +158,7 @@ Heeft uw proces een eigen stap, zoals een beoordeling, voeg er dan een status vo
 
 Waar een status staat, bepaalt waarvoor hij telt, getoond onder **Telt als**: boven **Concept** telt hij als **Niet gestart**, vanaf **Concept** omlaag als **Bezig**, vanaf **Voltooid** omlaag als **Klaar**, en dan staat het niet meer open. **Ter beoordeling**, daartussen, staat nog open; **Niet nodig**, onder **Voltooid**, niet.
 
-**Niet gestart**, **Concept** en **Voltooid** zijn ingebouwd, omdat OneUptime postmortems erin plaatst: u kunt ze een andere naam en kleur geven, maar niet verwijderen of archiveren, en ze houden hun volgorde. Archiveer een status die u niet meer gebruikt via het menu **⋯** van de rij: niemand kan er nog een postmortem naartoe verplaatsen, de postmortems erin blijven tot iemand ze verplaatst, en de lijst filtert er nog steeds op. **Gearchiveerde postmortem-statussen**, ingeklapt onder de tabel, toont ze, met **Uit archief halen** om er een terug te halen. Statussen maken, bewerken en verwijderen vereist de rol Project Owner, Project Admin of Incident Admin, of een aangepaste rol met de bijbehorende machtiging voor postmortem-statussen.
+**Niet gestart**, **Concept** en **Voltooid** zijn ingebouwd, omdat OneUptime postmortems erin plaatst: u kunt ze een andere naam en kleur geven, maar niet verwijderen of archiveren, en ze houden hun volgorde. Archiveer een status die u niet meer gebruikt via het menu **⋯** van de rij: niemand kan er nog een postmortem naartoe verplaatsen, de postmortems erin blijven tot iemand ze verplaatst, en de lijst filtert er nog steeds op. **Gearchiveerde postmortem-statussen**, ingeklapt onder de tabel, toont ze, met **Uit het archief halen** om er een terug te halen. Statussen maken, bewerken en verwijderen vereist de rol Projecteigenaar, Projectbeheerder of Incidentbeheerder, of een aangepaste rol met de bijbehorende machtiging voor postmortem-statussen.
 
 ## Alle postmortems zien
 
@@ -169,13 +170,56 @@ Filter de lijst met de chips erboven: **Eigenaar**, een persoon of een team; **E
 
 Om er veel tegelijk te wijzigen, selecteert u ze en opent u **Bulkacties**: **Postmortem-status wijzigen** verplaatst ze allemaal naar één status, zoals **Niet nodig** voor incidenten die er geen nodig hebben, en **Eigenaar toevoegen** en **Eigenaar verwijderen** wijzigen wie de eigenaar is.
 
+## Actiepunten bijhouden
+
+De actiepunten van een postmortem zijn wat uw team gaat doen zodat het incident niet opnieuw gebeurt. Elk actiepunt wordt op het incident vastgelegd, met een eigenaar, een vervaldatum en een status, zodat geen ervan een regel in de notitie blijft die niemand opvolgt. De kaart **Actiepunten** staat onder de kaart **Postmortem** op de pagina **Postmortem** van het incident.
+
+- Om een actiepunt toe te voegen, typt u het in de regel onder de lijst en klikt u op **Actiepunt toevoegen**.
+- Om een actiepunt een eigenaar te geven, kiest u **Aan mij toewijzen** of **Aan iemand anders toewijzen** in het menu **⋯** ervan.
+- Om een actiepunt een vervaldatum te geven, kiest u **Actiepunt bewerken** in het menu **⋯** ervan en stelt u de **Vervaldatum** in. Een open actiepunt waarvan de vervaldatum is verstreken, meldt in rood dat het te laat is.
+- Om een actiepunt te sluiten, vinkt u het aan zodra het klaar is. **Markeren als ‘Wordt niet gedaan’** in het menu **⋯** ervan sluit het wanneer het team besluit het niet te doen, en **Heropenen** opent het weer. Elk actiepunt vermeldt wie het sloot en wanneer.
+
+De kaart toont hoeveel er klaar zijn, zonder de actiepunten die als **Wordt niet gedaan** zijn gemarkeerd. Het toevoegen, sluiten en overdragen van een actiepunt wordt vastgelegd in de feed van het incident.
+
+### De actiepunten uit uw notitie bijhouden
+
+Het concept van OneUptime AI en elk postmortem-sjabloon eindigen met een sectie met actiepunten: een checklist, of een tabel met de kolommen `Owner` en `Due Date`. Heeft de notitie zo'n sectie, dan noemt de kaart de punten die het incident nog niet bijhoudt, met een knop om ze allemaal bij te houden. Elk punt wordt een actiepunt:
+
+- een aangevinkt vakje wordt een actiepunt dat klaar is;
+- een vervaldatum die de notitie als datum schrijft, zoals 2026-11-20, wordt de vervaldatum, in uw tijdzone;
+- een punt met de titel van een actiepunt dat al wordt bijgehouden, wordt overgeslagen, zodat opnieuw bijhouden niets toevoegt.
+
+De kop van de sectie kan `Action Items`, `Follow-ups`, `Next Steps` of `How We Prevent It` zijn, of dezelfde woorden in een andere taal van het dashboard.
+
+### Een actiepunt omzetten in een pull request, een test of een monitor
+
+Elk open actiepunt kan via het menu **⋯** ervan worden wat het vraagt:
+
+| Actie | Wat er gebeurt |
+| --- | --- |
+| **Pull request openen met AI** | OneUptime AI brengt de wijziging aan in een repository die u kiest en opent een pull request ter beoordeling. Het incident en het postmortem ervan gaan mee met het verzoek. |
+| **Test schrijven met AI** | OneUptime AI schrijft een test die het incident had ontdekt, in het eigen testframework van de repository, en opent daarmee een pull request. |
+| **Monitor maken** | **Monitor maken** opent met de naam van het actiepunt. Zodra de monitor is aangemaakt, verwijst het actiepunt ernaar en is het klaar. |
+
+Het actiepunt toont daarna wat het is geworden: de fase van de taak, zoals **Taak bezig** of **Pull request staat open**, met een link naar de taak in [Code](/docs/ai/ai-agent), en de pull request; of de monitor. Wordt de pull request gemerged, dan is het actiepunt vanzelf klaar, en de feed van het incident meldt dat.
+
+De twee AI-acties vereisen dat AI voor het project is ingeschakeld, en een repository waarin OneUptime AI kan werken. Is er geen verbonden, dan biedt het menu in plaats daarvan **Een repository verbinden** aan. Een verzoek vereist hetzelfde als een verzoek in Code, plus de machtiging om het actiepunt te bewerken.
+
+Bij een privé-incident worden de taak en de pull request ervan alleen gelezen door wie het incident mag lezen. Het verzoek noemt het incident alleen bij zijn nummer en vraagt OneUptime AI het buiten de pull request te houden, die iedereen met toegang tot de repository leest.
+
+### Alle actiepunten zien
+
+**Incidenten → Actiepunten** toont de actiepunten van alle postmortems in het hele project, met de eerstvolgende vervaldatum bovenaan, elk met het incident, de eigenaar, de vervaldatum en de status. Filter de lijst op **Status**, **Eigenaar** en **Vervaldatum**, en **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
+
+Actiepunten lezen vereist hetzelfde als het incident lezen. Ze toevoegen, wijzigen en verwijderen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de bijbehorende machtiging voor postmortem-actiepunten. De actiepunten van een privé-incident zijn, net als het incident zelf, alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren.
+
 ## Postmortems van episodes
 
 Een incidentepisode heeft ook een pagina **Postmortem**, onder **Onderzoek**: één verslag voor elk incident in de episode. Klik op **Postmortem bewerken** om het te schrijven. **Sjabloon toepassen** en **Generate with AI** werken zoals bij een incident, en de AI leest de episode en de incidenten die erin zitten.
 
-Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Project Owner of Project Admin, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
+Het postmortem van een episode is alleen de notitie: het heeft geen bijlagen, en geen statuspagina toont het. OneUptime AI stelt er geen uit zichzelf op wanneer een episode wordt opgelost. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident Episode. Het heeft ook geen status, en de lijst met postmortems laat het weg.
 
-Waarschuwingen en geplande onderhoudsgebeurtenissen hebben geen postmortem.
+Waarschuwingen en onderhoudsgebeurtenissen hebben geen postmortem.
 
 ## Via de API
 
@@ -191,6 +235,8 @@ Een postmortem is een set velden van het incident, gelezen en geschreven via `/a
 
 `showPostmortemOnStatusPage` als `true` schrijven over een geschreven `postmortemNote` publiceert het postmortem, zoals het dialoogvenster doet. Dat verplaatst het postmortem ook naar **Voltooid**, tenzij dezelfde schrijfactie `postmortemStatusId` instelt.
 
+De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postmortem-action-item`: elk met `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` en `status` (`Open`, `Done` of `WontDo`). Workflows kunnen starten wanneer er een wordt aangemaakt, gewijzigd of verwijderd.
+
 ## Problemen oplossen
 
 :::details Sjabloon toepassen staat niet op de kaart
@@ -198,7 +244,7 @@ Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maa
 :::
 
 :::details Generate with AI meldt dat AI uit staat, of dat u de machtiging mist
-Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Project Owner of Project Admin, of een aangepaste rol met de machtiging Edit Incident, ook voor iemand die het postmortem kan bewerken.
+Zet AI aan onder **Projectinstellingen → AI → AI-functies**. Genereren vereist de rol Projecteigenaar of Projectbeheerder, of een aangepaste rol met de machtiging Edit Incident, ook voor iemand die het postmortem kan bewerken.
 :::
 
 :::details Het postmortem staat niet op de statuspagina

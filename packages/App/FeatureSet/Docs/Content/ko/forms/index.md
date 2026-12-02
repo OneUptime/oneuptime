@@ -1,6 +1,6 @@
 # 양식 개요
 
-양식은 링크가 있는 사람이라면 누구나 OneUptime 계정 없이 작성할 수 있는 페이지입니다. 제출될 때마다 프로젝트에 무언가가 만들어집니다. 문제 보고라면 **인시던트**, 변경 및 유지 관리 요청이라면 **예정된 유지 관리 이벤트** 입니다. 양식의 질문은 끌어서 놓는 빌더로 만들고, 답변이 레코드가 되는 방식을 정한 다음, 양식을 써야 할 사람들에게 링크를 공유합니다.
+양식은 링크가 있는 사람이라면 누구나 OneUptime 계정 없이 작성할 수 있는 페이지입니다. 제출될 때마다 프로젝트에 무언가가 만들어집니다. 문제 보고라면 **인시던트**, 주의할 일과 확인할 일이라면 **경고**, 변경 및 유지 관리 요청이라면 **유지 관리 이벤트** 입니다. 양식의 질문은 끌어서 놓는 빌더로 만들고, 답변이 레코드가 되는 방식을 정한 다음, 양식을 써야 할 사람들에게 링크를 공유합니다.
 
 문제를 알아차리거나 변경이 필요한 사람이 인시던트와 유지 관리를 운영하는 사람과 다를 때 양식을 사용하세요. 예를 들어 지원 상담원, 다른 부서의 동료, 매장 관리자, 고객사의 운영 팀입니다. 이들은 링크를 열고 질문에 답한 뒤 **제출** 을 누릅니다. 팀은 평범한 인시던트나 이벤트를 받게 되며, 그 필드에는 답변이 들어 있고 누가 보냈는지 기록한 비공개 메모가 붙어 있습니다.
 
@@ -8,21 +8,25 @@
 - [첫 양식 만들기](#첫-양식-만들기): 빈 양식에서 공유할 수 있는 링크까지.
 - [양식 만들기](/docs/forms/building): 질문, 답변 유형, 숨겨진 질문, 템플릿, 브랜딩.
 - [제출로 만들어지는 항목](/docs/forms/on-submit): 답변과 설정이 인시던트나 유지 관리 이벤트가 되는 과정.
+- [제출 후속 조치](/docs/forms/follow-ups): 보낸 사람이 자신의 요청을 팔로우하고, 팀에 메시지를 쓰고, 다른 사람을 추가합니다.
 - [공유 및 보안](/docs/forms/sharing-and-security): 링크, IP 허용 목록, 속도 제한, 문제 해결.
 :::
 
 ## 양식의 작동 방식
 
-```mermaid title="작성된 양식에서 인시던트나 유지 관리 이벤트까지"
+```mermaid title="작성된 양식에서 인시던트, 경고 또는 유지 관리 이벤트까지"
 flowchart TB
     submitter["링크가 있는 사람<br/>(계정 불필요)"] --> page["양식의 페이지"]
     page -->|제출| checks["보호 장치와 답변 확인"]
     checks --> submission["양식과 함께<br/>보관되는 제출"]
     submission --> target{"제출할 때마다 만들어지는 항목"}
     target -->|인시던트| incident["인시던트<br/>(상태 페이지에 숨겨짐)"]
+    target -->|경고| alert["경고<br/>(소유자가 확인)"]
     target -->|예정된 유지 관리| event["유지 관리 이벤트<br/>(설정하지 않으면 숨겨짐)"]
     incident --> response["온콜 정책과<br/>규칙 실행"]
+    alert --> response
     incident --> note["비공개 메모: 보낸 사람과<br/>그 밖의 답변"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ flowchart TB
 | 제출할 때마다 만들어지는 항목 | 용도 | 일어나는 일 |
 | --- | --- | --- |
 | **인시던트** | 문제 보고 | 인시던트가 즉시 선언되므로 온콜 정책과 규칙이 실행되고 온콜 담당자에게 알림이 갑니다. 대응자가 게시할 때까지 상태 페이지에 표시되지 않습니다. |
+| **경고** | 주의할 일과 확인할 일 | 경고가 만들어지므로, 인시던트를 선언하지 않고도 소유자에게 알려지고 온콜 정책과 규칙이 실행됩니다. **인지됨** 같은 이후 상태로 시작하는 경고는 아무도 호출하지 않습니다. |
 | **예정된 유지 관리** | 변경 및 유지 관리 요청 | 제출자가 요청한 시간대에 유지 관리 이벤트가 예약됩니다. 양식에서 따로 정하지 않는 한 상태 페이지에 표시되지 않으며 구독자에게도 알리지 않습니다. |
 
-양식은 이 두 가지로 시작하며, 앞으로 더 많은 종류의 레코드가 추가될 예정입니다.
+양식을 설정하려면 각 제출이 만드는 레코드를 만들 권한도 필요합니다. [권한](#권한) 을 참조하세요.
 
 ## 시작하기 전에
 
 - **양식이 포함된 요금제.** OneUptime Cloud에서 양식을 쓰려면 **Growth** 이상의 요금제가 필요합니다. [요금제](#요금제) 를 참조하세요.
-- **양식을 만들 권한.** **Create Form** 은 프로젝트 소유자와 관리자, 그리고 이 권한을 준 역할에 있습니다. [권한](#권한) 을 참조하세요.
+- **양식을 만들 권한.** **Create Form** 은 프로젝트 소유자와 프로젝트 관리자, 그리고 이 권한을 준 역할에 있습니다. [권한](#권한) 을 참조하세요.
 - **인시던트 양식이라면 심각도.** 모든 인시던트에는 심각도가 필요합니다. 질문, 양식의 설정 또는 인시던트 템플릿에서 정해집니다. 심각도가 없으면 모든 제출이 거부됩니다. [제출로 만들어지는 항목](/docs/forms/on-submit#제출이-인시던트가-되는-과정) 을 참조하세요.
+- **경고 양식이라면 심각도.** 모든 경고에도 심각도가 필요합니다. 질문이나 양식의 설정에서 정해집니다. [제출이 경고가 되는 과정](/docs/forms/on-submit#제출이-경고가-되는-과정) 을 참조하세요.
 
 ## 첫 양식 만들기
 
@@ -93,10 +99,13 @@ flowchart TB
 | **만들기** | 양식의 이름과 설명, 접혀 있는 **브랜딩** (로고와 파비콘), 그리고 빌더: 질문, 질문 팔레트, **미리 보기**. |
 | **템플릿** | 양식을 시작할 때 고를 수 있는 이름 있는 답변 묶음, 각 템플릿이 질문하는 방식, 양식이 처음 열 때 쓰는 템플릿, 템플릿마다의 링크. |
 | **제출 시** | 각 제출이 만드는 항목과 그 모든 필드가 채워지는 방식. **설정 편집** 으로 기본값과 항상 적용되는 내용을 바꿉니다. |
-| **공유** | **제출 받기**, **공유 링크**, 제출 후 표시되는 메시지, **추가 설정**의 **IP 허용 목록**. |
-| **사용자 정의 도메인** | `report.acme.com` 같은 양식 자체 도메인과 그 DNS 레코드, 인증서. [사용자 정의 도메인](/docs/forms/sharing-and-security#사용자-정의-도메인) 을 참고하세요. |
 | **제출 내역** | 양식으로 이루어진 모든 제출. 최신순이며 답변과 만들어진 항목이 함께 표시됩니다. |
+| **공유** | **제출 받기**, **공유 링크**, **이 양식을 열 수 있는 사람**, 제출 후 표시되는 메시지, **추가 설정**의 **IP 허용 목록**. |
+| **사용자 정의 도메인** | `report.acme.com` 같은 양식 자체 도메인과 그 DNS 레코드, 인증서. [사용자 정의 도메인](/docs/forms/sharing-and-security#사용자-정의-도메인) 을 참고하세요. |
+| **비공개 사용자** | 로그인한 사람만 양식을 열 수 있을 때, 양식을 열기 위해 로그인할 수 있는 사람. [로그인한 사람만](/docs/forms/sharing-and-security#로그인한-사람만) 을 참조하세요. |
+| **싱글 사인온** | 양식에 사람들을 로그인시키는 SAML 및 OpenID Connect ID 공급자와 **로그인에 SSO 필수** . |
 | **양식 복제** | **고급** 아래: 이름이 자동으로 붙는 양식의 사본으로, 질문, 템플릿, 제출 시 설정, 브랜딩, 감사 메시지, IP 허용 목록, 그리고 자체 링크를 가집니다. 사본은 꺼진 상태로 시작하며 빌더에서 열립니다. |
+| **감사 로그** | **고급** 아래: 양식, 사용자 정의 도메인, 제출 내역에 대한 모든 변경과 누가 언제 했는지. |
 | **양식 삭제** | **고급** 아래에 있는 양식 삭제. 제출 내역도 함께 삭제되지만, 양식이 만든 인시던트와 이벤트는 삭제되지 않습니다. |
 
 양식 메뉴의 **개발자** 섹션에는 다른 모든 리소스와 마찬가지로 Terraform, API, AI 어시스턴트 페이지가 있습니다.
@@ -126,22 +135,24 @@ flowchart TB
 
 ## 권한
 
-양식을 쓰면 팀 밖의 사람이 프로젝트에 인시던트와 유지 관리 이벤트를 만들 수 있으므로, 양식은 프로젝트 소유자와 관리자, 그리고 **Form** 권한을 준 역할이 관리합니다. 이 권한들은 [권한 레퍼런스](/docs/permissions/reference) 의 **Form** 그룹에 있습니다.
+양식을 쓰면 팀 밖의 사람이 프로젝트에 인시던트와 유지 관리 이벤트를 만들 수 있으므로, 양식은 프로젝트 소유자와 프로젝트 관리자, 그리고 **Form** 권한을 준 역할이 관리합니다. 이 권한들은 [권한 레퍼런스](/docs/permissions/reference) 의 **Form** 그룹에 있습니다.
 
 | 권한 | 허용하는 것 | 기본으로 가진 역할 |
 | --- | --- | --- |
-| **Create Form** | 양식 만들기와 복제. | Project Owner, Project Admin |
-| **Edit Form** | 양식 변경: 질문, 브랜딩, 템플릿, 제출 시 설정, **제출 받기**, 링크, **IP 허용 목록**. | Project Owner, Project Admin |
-| **Delete Form** | 양식 삭제 (제출 내역도 함께 삭제됩니다). | Project Owner, Project Admin |
-| **Read Form** | 양식과 그 질문, 설정, 링크 보기. | 위의 역할과 Project Member, Viewer, 인시던트 및 예정된 유지 관리 역할 |
-| **Read Form Submission** | 제출과 그 답변 보기. | Project Owner, Project Admin |
-| **Delete Form Submission** | 제출 삭제. | Project Owner, Project Admin |
-| **Create Form Domain** | 양식에 [사용자 정의 도메인](/docs/forms/sharing-and-security#사용자-정의-도메인) 추가. | Project Owner, Project Admin, **Edit Form** |
-| **Edit Form Domain** | 양식의 사용자 정의 도메인 확인, 그리고 인증서 주문, 재발급 또는 변경. | Project Owner, Project Admin, **Edit Form** |
-| **Delete Form Domain** | 양식의 사용자 정의 도메인 제거. | Project Owner, Project Admin, **Edit Form** |
+| **Create Form** | 양식 만들기와 복제. | 프로젝트 소유자, 프로젝트 관리자 |
+| **Edit Form** | 양식 변경: 질문, 브랜딩, 템플릿, 제출 시 설정, **제출 받기**, 링크, **IP 허용 목록**. | 프로젝트 소유자, 프로젝트 관리자 |
+| **Delete Form** | 양식 삭제 (제출 내역도 함께 삭제됩니다). | 프로젝트 소유자, 프로젝트 관리자 |
+| **Read Form** | 양식과 그 질문, 설정, 링크 보기. | 위의 역할과 프로젝트 구성원, 뷰어, 인시던트 및 예정된 유지 관리 역할 |
+| **Read Form Submission** | 제출과 그 답변 보기. | 프로젝트 소유자, 프로젝트 관리자 |
+| **Delete Form Submission** | 제출 삭제. | 프로젝트 소유자, 프로젝트 관리자 |
+| **Create Form Domain** | 양식에 [사용자 정의 도메인](/docs/forms/sharing-and-security#사용자-정의-도메인) 추가. | 프로젝트 소유자, 프로젝트 관리자, **Edit Form** |
+| **Edit Form Domain** | 양식의 사용자 정의 도메인 확인, 그리고 인증서 주문, 재발급 또는 변경. | 프로젝트 소유자, 프로젝트 관리자, **Edit Form** |
+| **Delete Form Domain** | 양식의 사용자 정의 도메인 제거. | 프로젝트 소유자, 프로젝트 관리자, **Edit Form** |
 | **Read Form Domain** | 양식의 사용자 정의 도메인, 그 DNS 레코드, 각 도메인이 HTTPS까지 어느 단계에 있는지 보기. | **Read Form** 이 있는 모든 사람 |
 
-제출에는 모르는 사람이 입력한 내용 (이름, 이메일 주소, 레코드에 들어가지 않을 수도 있는 답변) 이 담겨 있으므로, **Read Form Submission** 을 부여하지 않으면 프로젝트 소유자와 관리자만 볼 수 있습니다. 양식을 볼 수 있는 사람은 누구나 그 링크를 보고 공유할 수 있습니다. 양식을 제출하는 데에는 아무 권한도 필요 없습니다. 역할과 세분화된 권한이 어떻게 결합되는지는 [사용자, 팀 및 권한](/docs/permissions/index) 을 참조하세요.
+**양식을 설정하려면 그 양식이 만드는 대상을 만들 권한이 필요합니다.** 링크가 있는 사람은 누구나 프로젝트에 레코드를 만들고 소유자에게 알리며 온콜을 호출할 수 있으므로, 양식 만들기, 생성 대상 변경, 양식의 질문·템플릿·**제출 시** 설정 변경에는 해당 종류의 레코드를 만들 수 있는 권한도 필요합니다. 프로젝트 소유자, 프로젝트 관리자 또는 프로젝트 구성원과 함께 인시던트는 인시던트 관리자, 인시던트 구성원 또는 **Create Incident**, 경고는 경고 관리자, 경고 구성원 또는 **Create Alert**, 유지 관리 이벤트는 예정된 유지 관리 관리자, 예정된 유지 관리 구성원 또는 **Create Scheduled Maintenance** 가 필요합니다. 이름, 링크, **제출 받기**, 브랜딩 및 **IP 허용 목록** 은 **Form** 권한만으로 변경할 수 있습니다. 대상을 만들 권한이 없으면 양식을 만들 때 해당 대상이 제공되지 않으며(어느 대상도 만들 권한이 없으면 **양식 만들기** 가 잠깁니다), 양식의 **제출 시** 페이지에서도 권한 이름을 알려 주는 툴팁과 함께 잠깁니다. 그래도 시도하는 요청은 "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." 또는 "Only people who may create maintenance events can set up a form that creates them." 로 거부됩니다.
+
+제출에는 모르는 사람이 입력한 내용 (이름, 이메일 주소, 레코드에 들어가지 않을 수도 있는 답변) 이 담겨 있으므로, **Read Form Submission** 을 부여하지 않으면 프로젝트 소유자와 프로젝트 관리자만 볼 수 있습니다. 양식을 볼 수 있는 사람은 누구나 그 링크를 보고 공유할 수 있습니다. 양식을 제출하는 데에는 아무 권한도 필요 없습니다. 역할과 세분화된 권한이 어떻게 결합되는지는 [사용자, 팀 및 권한](/docs/permissions/index) 을 참조하세요.
 
 ## 요금제
 
@@ -153,7 +164,7 @@ OneUptime Cloud에서 양식을 쓰려면 **Growth** 이상의 요금제가 필�
 
 ### 질문과 설정
 
-양식의 질문은 `fields` 열 (양식이 묻는 순서대로 된 JSON 목록) 에, 제출 시 설정은 `targetSettings` 에 있습니다.
+양식의 `targetType` 은 각 제출이 만드는 것으로, `Incident`, `Alert` 또는 `ScheduledMaintenance` 입니다. 양식의 질문은 `fields` 열 (양식이 묻는 순서대로 된 JSON 목록) 에, 제출 시 설정은 `targetSettings` 에 있습니다. 경고 양식의 설정은 `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds`, `ownerTeamIds` 입니다.
 
 ```json
 {
@@ -196,8 +207,8 @@ OneUptime Cloud에서 양식을 쓰려면 **Growth** 이상의 요금제가 필�
 | `source` | 묻는 것 |
 | --- | --- |
 | `Question` | 양식 자체의 질문으로, `type` 에 따라 답합니다: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File`, `MultipleFiles`. 드롭다운은 `dropdownOptions` 를 한 줄에 하나씩 나열합니다. |
-| `TargetField` | 양식이 만드는 항목의 필드로, `targetField` 로 지정합니다: 인시던트는 `title`, `description`, `incidentSeverityId`, `monitors`, `labels`, `impactStartedAt`, 유지 관리 이벤트는 `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages`, `labels`. 골라서 답하는 필드는 제공하는 레코드를 `allowedOptionIds` 에 나열합니다. |
-| `TargetCustomField` | 인시던트나 이벤트의 사용자 지정 필드 중 하나로, `customFieldId` 로 지정합니다. |
+| `TargetField` | 양식이 만드는 항목의 필드로, `targetField` 로 지정합니다: 인시던트는 `title`, `description`, `incidentSeverityId`, `monitors`, `labels`, `impactStartedAt`, 경고는 `title`, `description`, `alertSeverityId`, `monitor`, `labels`, `impactStartedAt`, 유지 관리 이벤트는 `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages`, `labels`. 골라서 답하는 필드는 제공하는 레코드를 `allowedOptionIds` 에 나열합니다. |
+| `TargetCustomField` | 인시던트, 경고 또는 이벤트의 사용자 지정 필드 중 하나로, `customFieldId` 로 지정합니다. |
 | `Submitter` | 제출자의 `Name` 또는 `Email` 로, `submitterField` 로 지정합니다. |
 
 `isHidden` 이 `true` 인 질문은 공개 페이지에 표시되지 않고, 필수가 되지 않으며, 제출이 지정한 템플릿으로만 답이 채워집니다. 그 템플릿이 질문을 묻는 경우는 예외입니다. `isRequired` 와 `isHidden` 은 양식의 기본값이며, 각 템플릿은 질문을 자기 방식대로 물을 수 있습니다.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
 
 ### 워크플로
 
-양식에는 자동 생성된 워크플로 구성 요소 (**On Create Form**, **On Update Form** 등) 가 있습니다. 양식이 만든 항목에 작업하려면 **On Create Incident** 또는 **On Create Scheduled Maintenance Event** 를 사용하세요.
+양식에는 자동 생성된 워크플로 구성 요소 (**양식 생성 시**, **양식 업데이트 시** 등) 가 있습니다. 양식이 만든 항목에 작업하려면 **인시던트 생성 시**, **경고 생성 시** 또는 **유지 관리 이벤트 생성 시** 를 사용하세요.
 
 ### 공개 페이지 전용 엔드포인트
 
 공개 페이지는 API 키가 필요 없는 두 경로와 통신합니다. `GET /api/form/public/<shareKey>` 는 양식의 이름, 설명, 질문을 반환하며, 있으면 로고, 로고의 대체 텍스트, 파비콘 (이미지는 base64) 과, 페이지가 묻는 질문에 대한 답변이 담긴 템플릿도 반환합니다. `POST /api/form/public/<shareKey>/submit` 은 양식을 제출하며, 제출자가 시작한 템플릿을 `templateId` 로 지정합니다. 이것들은 페이지 전용 엔드포인트이지, 무언가를 만들 기반이 되는 API가 아닙니다. 모든 호출은 양식의 보호 장치를 거치며 ([공유 및 보안](/docs/forms/sharing-and-security) 참조), 페이지와 함께 바뀝니다. 자신의 코드에서 인시던트를 만들려면 API 키로 `POST /api/incident` 를 사용하세요. [인시던트 선언](/docs/incidents/declaring-incidents) 을 참조하세요. 양식의 [사용자 정의 도메인](/docs/forms/sharing-and-security#사용자-정의-도메인) 에서는 페이지가 대신 그 도메인의 `GET /api/form/custom-domain` 과 `POST /api/form/custom-domain/submit` 을 사용하며, 여기에는 키가 없고 도메인이 양식을 가리킵니다.
+
+로그인한 사람만 열 수 있는 양식에서는, 이 경로들이 그 양식의 비공개 사용자로 로그인하지 않은 모든 사람에게 `401`로 응답합니다. 페이지는 먼저 `GET /api/form/public/<shareKey>/sign-in-state`를, 사용자 정의 도메인에서는 `GET /api/form/custom-domain/sign-in-state`를 읽으며, 이는 양식이 방문자에게 로그인을 요구하는지와, 요구한다면 그 ID와 이름과 누가 로그인했는지만 알려 줍니다.
 
 ## 인시던트 양식이 옮겨 간 곳
 
@@ -278,6 +291,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
 :::cards
 - [양식 만들기](/docs/forms/building): 질문, 답변 유형, 연결된 필드, 사용자 지정 필드, 미리 보기.
 - [제출로 만들어지는 항목](/docs/forms/on-submit): 답변과 제출 시 설정이 인시던트나 유지 관리 이벤트가 되는 과정.
+- [제출 후속 조치](/docs/forms/follow-ups): 보낸 사람이 자신의 요청을 팔로우하고, 팀에 메시지를 쓰고, 다른 사람을 추가합니다.
 - [공유 및 보안](/docs/forms/sharing-and-security): 링크, IP 허용 목록, 속도 제한, 캡차, 문제 해결.
 - [인시던트 선언](/docs/incidents/declaring-incidents): 인시던트를 선언하는 다른 방법.
 :::

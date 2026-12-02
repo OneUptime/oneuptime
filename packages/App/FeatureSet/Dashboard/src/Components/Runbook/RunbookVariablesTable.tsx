@@ -1,4 +1,7 @@
 import RunnersElement from "../Runner/Runners";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import RunnerChoicesLoader, { GlobalRunnerRow } from "../Runner/RunnerChoices";
 import {
   ACCESS_STEP_TITLE,
@@ -34,14 +37,19 @@ import {
   getVariableReferenceText,
 } from "./RunbookVariableCopy";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import Route from "Common/Types/API/Route";
 import IsNull from "Common/Types/BaseDatabase/IsNull";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { ErrorFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -50,7 +58,6 @@ import Field, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
@@ -72,6 +79,9 @@ import React, {
   ReactElement,
   useState,
 } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * THE RUNBOOK VARIABLES LIST - the project's own (Runbooks > Settings >
@@ -157,7 +167,7 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
   }, []);
 
   if (!globalRunnerAccess) {
-    return <ComponentLoader />;
+    return <TableSkeleton rows={3} />;
   }
 
   const hasGlobalRunners: boolean = globalRunnerAccess.hasGlobalRunners;
@@ -280,6 +290,23 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
         ]}
         cardProps={{
           title: isGlobal ? GLOBAL_VARIABLES_TITLE : RUNBOOK_VARIABLES_TITLE,
+          buttons: isGlobal
+            ? [
+                {
+                  title: "Workflow Global Variables",
+                  icon: IconProp.Workflow,
+                  buttonStyle: ButtonStyleType.OUTLINE,
+                  buttonSize: ButtonSize.Small,
+                  onClick: () => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[PageMap.WORKFLOWS_VARIABLES] as Route,
+                      ),
+                    );
+                  },
+                },
+              ]
+            : undefined,
           description: (
             <TranslatedSentence
               template={
@@ -447,6 +474,8 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
             type: FieldType.Text,
             wrapContent: true,
             wrapMaxWidthClassName: "max-w-md",
+            // A description under the name: each reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: RunbookVariable): ReactElement => {
               const reference: string = getVariableReferenceText({
                 name: item.name || "",
@@ -468,7 +497,7 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
                       className="min-w-0 font-medium text-gray-900 [overflow-wrap:anywhere]"
                       data-testid="runbook-variable-name"
                     >
-                      {item.name}
+                      <IsolatedText text={item.name || ""} />
                     </span>
                     <span className="mt-0.5 flex shrink-0">
                       <CopyTextButton
@@ -482,13 +511,13 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
                     </span>
                   </div>
                   {item.description ? (
-                    <p
+                    <IsolatedLine
+                      as="p"
+                      text={item.description}
                       className="line-clamp-2 text-sm font-normal text-gray-500 [overflow-wrap:anywhere]"
                       title={item.description}
-                      data-testid="runbook-variable-description"
-                    >
-                      {item.description}
-                    </p>
+                      dataTestId="runbook-variable-description"
+                    />
                   ) : null}
                 </div>
               );
@@ -503,14 +532,11 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
             getElement: (item: RunbookVariable): ReactElement => {
               if (item.isSecret) {
                 return (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">
-                    <Icon
-                      icon={IconProp.Lock}
-                      size={SizeProp.Smaller}
-                      className="h-3 w-3"
-                    />
-                    {translator.translateText(SECRET_VALUE_HIDDEN_TEXT)}
-                  </span>
+                  <Pill
+                    text={SECRET_VALUE_HIDDEN_TEXT}
+                    tone={PillTone.Neutral}
+                    icon={IconProp.Lock}
+                  />
                 );
               }
 
@@ -580,6 +606,7 @@ const RunbookVariablesTable: FunctionComponent<ComponentProps> = (
           title={translator.translateTemplate(REPLACE_VALUE_OF_TITLE, {
             name: replacing.name || "",
           })}
+          isTitleTranslated={true}
           description={REPLACE_VALUE_DESCRIPTION}
           name="Runbook Variable > Replace Value"
           isLoading={isReplacing}

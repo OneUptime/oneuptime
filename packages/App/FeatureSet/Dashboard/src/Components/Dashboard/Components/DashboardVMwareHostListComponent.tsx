@@ -1,8 +1,11 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import DashboardVMwareHostListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardVMwareHostListComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -23,7 +26,17 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
-import { translateTemplate } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getStandaloneText,
+  getUnnamedText,
+} from "./DashboardWidgetFallbackWords";
 
 /*
  * The vcenter receiver stamps identity on RESOURCE attributes, so a
@@ -75,12 +88,42 @@ const HOST_COLORS: {
   noData: "#9ca3af",
 };
 
-const HOST_LEGEND: Array<HoneycombLegendItem> = [
-  { label: "Under 70%", color: HOST_COLORS.healthy },
-  { label: "70–90%", color: HOST_COLORS.busy },
-  { label: "Over 90%", color: HOST_COLORS.saturated },
-  { label: "No data", color: HOST_COLORS.noData },
-];
+/*
+ * The load bands, as a tile's status and the legend's labels. The
+ * honeycomb draws each through translateText, so a band with words is a
+ * key of the locales, marked where it is written so the extractor sees it
+ * ("Under 70%" is "کمتر از ۷۰٪" in Persian). The busy band has no words to
+ * translate - the extractor keeps no key without a letter - so it read
+ * "70–90%" in Latin digits and an English percent sign on a Persian board
+ * beside the other two (#8270). It is written in the reader's digits and
+ * percent sign instead: "70–90%", "70–90 %", "۷۰–۹۰٪" (getHostLoadBusyBand).
+ */
+const HOST_LOAD_UNDER_70: string = translationKey("Under 70%");
+const HOST_LOAD_OVER_90: string = translationKey("Over 90%");
+const HOST_LOAD_NO_DATA: string = translationKey("No data");
+
+export function getHostLoadBusyBand(language?: string | undefined): string {
+  return `${formatReaderFigure(70, {
+    decimals: 0,
+    language: language,
+  })}–${formatReaderFigure(90, {
+    decimals: 0,
+    isPercent: true,
+    language: language,
+  })}`;
+}
+
+// The legend under the tiles, in the reader's digits (the honeycomb words it).
+export function getHostLegend(
+  language?: string | undefined,
+): Array<HoneycombLegendItem> {
+  return [
+    { label: HOST_LOAD_UNDER_70, color: HOST_COLORS.healthy },
+    { label: getHostLoadBusyBand(language), color: HOST_COLORS.busy },
+    { label: HOST_LOAD_OVER_90, color: HOST_COLORS.saturated },
+    { label: HOST_LOAD_NO_DATA, color: HOST_COLORS.noData },
+  ];
+}
 
 /*
  * Server select (PublicDashboardResourceListPolicy.selectForComponent,
@@ -115,30 +158,57 @@ function toFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(numeric) ? numeric : undefined;
 }
 
-function formatPercent(value: unknown): string {
+/*
+ * A host's figures in the reader's digits, decimal sign and percent sign
+ * (#7520): "42,5 %" and "2,4 GHz" on a German board, "۴۲٫۵٪" on a Persian
+ * one, exactly as toFixed wrote them in English. The unit symbols (GHz,
+ * MHz, GiB) read the same in every language. The rows and tiles are drawn
+ * outside the component, so they read the page's translator, as their
+ * other words do.
+ */
+export function formatVMwareHostPercent(
+  value: unknown,
+  translator: Translator = getGlobalTranslator(),
+): string {
   const numeric: number | undefined = toFiniteNumber(value);
   if (numeric === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
-  return `${numeric.toFixed(1)}%`;
+  return formatReaderFigure(numeric, {
+    decimals: 1,
+    isPercent: true,
+    language: translator.language,
+  });
 }
 
 /* The receiver reports CPU capacity in MHz; GHz reads better for a host. */
-function formatMhz(value: unknown): string {
+export function formatVMwareHostMhz(
+  value: unknown,
+  translator: Translator = getGlobalTranslator(),
+): string {
   const numeric: number | undefined = toFiniteNumber(value);
   if (numeric === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (numeric >= 1000) {
-    return `${(numeric / 1000).toFixed(1)} GHz`;
+    return `${formatReaderFigure(numeric / 1000, {
+      decimals: 1,
+      language: translator.language,
+    })}\u00A0GHz`;
   }
-  return `${Math.round(numeric)} MHz`;
+  return `${formatReaderFigure(Math.round(numeric), {
+    decimals: 0,
+    language: translator.language,
+  })}\u00A0MHz`;
 }
 
-function formatBytes(value: unknown): string {
+export function formatVMwareHostBytes(
+  value: unknown,
+  translator: Translator = getGlobalTranslator(),
+): string {
   const numeric: number | undefined = toFiniteNumber(value);
   if (numeric === undefined) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   const units: Array<string> = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let scaled: number = numeric;
@@ -147,7 +217,10 @@ function formatBytes(value: unknown): string {
     scaled = scaled / 1024;
     unitIndex++;
   }
-  return `${scaled.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
+  return `${formatReaderFigure(scaled, {
+    decimals: unitIndex === 0 ? 0 : 1,
+    language: translator.language,
+  })}\u00A0${units[unitIndex]}`;
 }
 
 /*
@@ -178,10 +251,13 @@ function getHostRoute(r: VMwareResource): Route | undefined {
 }
 
 function getHostDisplayName(r: VMwareResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
-function getHostLoad(r: VMwareResource): {
+export function getHostLoad(
+  r: VMwareResource,
+  language?: string | undefined,
+): {
   text: string;
   color: string;
   textColor: string;
@@ -196,7 +272,7 @@ function getHostLoad(r: VMwareResource): {
 
   if (candidates.length === 0) {
     return {
-      text: "No data",
+      text: HOST_LOAD_NO_DATA,
       color: HOST_COLORS.noData,
       textColor: "var(--ou-text-muted, #6b7280)",
     };
@@ -205,20 +281,20 @@ function getHostLoad(r: VMwareResource): {
   const peak: number = Math.max(...candidates);
   if (peak >= 90) {
     return {
-      text: "Over 90%",
+      text: HOST_LOAD_OVER_90,
       color: HOST_COLORS.saturated,
       textColor: "var(--ou-danger-text, #b91c1c)",
     };
   }
   if (peak >= 70) {
     return {
-      text: "70–90%",
+      text: getHostLoadBusyBand(language),
       color: HOST_COLORS.busy,
       textColor: "var(--ou-warning-text, #b45309)",
     };
   }
   return {
-    text: "Under 70%",
+    text: HOST_LOAD_UNDER_70,
     color: HOST_COLORS.healthy,
     textColor: "var(--ou-success-text, #047857)",
   };
@@ -239,10 +315,11 @@ function getPercentTextColor(value: unknown): string {
 }
 
 function renderHostRow(r: VMwareResource): ReactElement {
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getHostDisplayName(r);
-  const clusterName: string = (r.clusterName as string) || "Standalone";
-  const vcenterName: string = (r.vmwareVCenter?.name as string) || "—";
+  const clusterName: string = (r.clusterName as string) || getStandaloneText();
+  const vcenterName: string | undefined = r.vmwareVCenter?.name as string;
   const route: Route | undefined = getHostRoute(r);
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -262,43 +339,57 @@ function renderHostRow(r: VMwareResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
       <td
         className="px-3 py-2 text-xs"
         style={{ color: getPercentTextColor(r.latestCpuPercent) }}
-        title={translateTemplate("Capacity {{capacity}}", {
-          capacity: formatMhz(r.cpuCapacityMhz),
+        title={translator.translateTemplate("Capacity {{capacity}}", {
+          capacity: formatVMwareHostMhz(r.cpuCapacityMhz, translator),
         })}
       >
-        {formatPercent(r.latestCpuPercent)}
+        {getValueOrQuietDash(
+          formatVMwareHostPercent(r.latestCpuPercent, translator),
+          { isSmall: true },
+        )}
       </td>
       <td
         className="px-3 py-2 text-xs"
         style={{ color: getPercentTextColor(r.latestMemoryPercent) }}
-        title={translateTemplate("Capacity {{capacity}}", {
-          capacity: formatBytes(r.maxMemoryBytes),
+        title={translator.translateTemplate("Capacity {{capacity}}", {
+          capacity: formatVMwareHostBytes(r.maxMemoryBytes, translator),
         })}
       >
-        {formatPercent(r.latestMemoryPercent)}
+        {getValueOrQuietDash(
+          formatVMwareHostPercent(r.latestMemoryPercent, translator),
+          { isSmall: true },
+        )}
       </td>
-      <td
+      <ResourceListNameCell
+        name={clusterName}
         className="px-3 py-2 text-xs text-gray-500 truncate"
         title={(r.datacenterName as string) || undefined}
-      >
-        {clusterName}
-      </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {vcenterName}
-      </td>
+      />
+      <ResourceListNameCell
+        name={vcenterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
 
 function buildHostTile(r: VMwareResource): HoneycombTile {
+  const translator: Translator = getGlobalTranslator();
   const id: string = (r._id as string) || "";
   const name: string = getHostDisplayName(r);
-  const load: { text: string; color: string; textColor: string } =
-    getHostLoad(r);
+  const load: { text: string; color: string; textColor: string } = getHostLoad(
+    r,
+    translator.language,
+  );
 
   return {
     id: id || name,
@@ -308,20 +399,30 @@ function buildHostTile(r: VMwareResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "vCenter", value: (r.vmwareVCenter?.name as string) || "—" },
-        { label: "Datacenter", value: (r.datacenterName as string) || "—" },
-        { label: "Cluster", value: (r.clusterName as string) || "Standalone" },
+        { label: "vCenter", value: r.vmwareVCenter?.name as string },
+        { label: "Datacenter", value: r.datacenterName as string },
+        {
+          label: "Cluster",
+          value: (r.clusterName as string) || getStandaloneText(),
+        },
+        /*
+         * One sentence each, in the reader's language and digits: "42,5 %
+         * von 2,4 GHz" on a German board, where it read "42.5% of 2.4 GHz"
+         * on every one (#7520).
+         */
         {
           label: "CPU",
-          value: `${formatPercent(r.latestCpuPercent)} of ${formatMhz(
-            r.cpuCapacityMhz,
-          )}`,
+          value: translator.translateTemplate("{{used}} of {{capacity}}", {
+            used: formatVMwareHostPercent(r.latestCpuPercent, translator),
+            capacity: formatVMwareHostMhz(r.cpuCapacityMhz, translator),
+          }),
         },
         {
           label: "Memory",
-          value: `${formatPercent(r.latestMemoryPercent)} of ${formatBytes(
-            r.maxMemoryBytes,
-          )}`,
+          value: translator.translateTemplate("{{used}} of {{capacity}}", {
+            used: formatVMwareHostPercent(r.latestMemoryPercent, translator),
+            capacity: formatVMwareHostBytes(r.maxMemoryBytes, translator),
+          }),
         },
       ],
     },
@@ -331,6 +432,7 @@ function buildHostTile(r: VMwareResource): HoneycombTile {
 const DashboardVMwareHostListComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
+  const translator: Translator = useTranslator();
   const args: DashboardVMwareHostListComponent["arguments"] =
     props.component.arguments;
 
@@ -358,7 +460,10 @@ const DashboardVMwareHostListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="vmware-resource"
       title={args.title}
-      pluralLabel="hosts"
+      countLabel={{
+        one: "{{count}} host",
+        other: "{{count}} hosts",
+      }}
       emptyMessage="No ESXi hosts found"
       emptyIcon={IconProp.ServerStack}
       columns={COLUMNS}
@@ -373,7 +478,7 @@ const DashboardVMwareHostListComponentElement: FunctionComponent<
       renderRow={renderHostRow}
       viewMode={viewMode}
       renderHoneycombTile={buildHostTile}
-      honeycombLegend={HOST_LEGEND}
+      honeycombLegend={getHostLegend(translator.language)}
     />
   );
 };

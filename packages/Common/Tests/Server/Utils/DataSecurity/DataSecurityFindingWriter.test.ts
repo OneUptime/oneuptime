@@ -18,7 +18,9 @@ import {
 } from "../../../../Server/Utils/DataSecurity/DataSecurityScanTypes";
 import {
   DATA_SECURITY_EVALUATE_PROJECT_JOB,
+  DATA_SECURITY_JUDGE_FINDINGS_JOB,
   DATA_SECURITY_SUGGEST_FIELD_TYPES_JOB,
+  JUDGE_FINDINGS_DELAY_IN_MS,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import AIService from "../../../../Server/Services/AIService";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
@@ -38,6 +40,14 @@ import ObjectID from "../../../../Types/ObjectID";
 import DataCategory from "../../../../Types/DataSecurity/DataCategory";
 import DataConfidence from "../../../../Types/DataSecurity/DataConfidence";
 import DataSensitivity from "../../../../Types/DataSecurity/DataSensitivity";
+import {
+  DataStorePostureFacts,
+  DataStorePostureReadFrom,
+} from "../../../../Types/DataSecurity/DataStorePosture";
+import {
+  FindingSampleRecord,
+  MAX_FINDING_SAMPLE_RECORDS,
+} from "../../../../Types/DataSecurity/FindingSampleRecord";
 import {
   classifyField,
   FieldClassification,
@@ -364,6 +374,33 @@ describe("recordContentScan: findings", () => {
     expect(
       (createSpy.mock.calls[0]![0] as CreateBy<DataStoreFinding>).props,
     ).toEqual({ isRoot: true });
+    // Patterns found every one of them, not the names-and-addresses model.
+    expect(finding.isFoundByModel).toBe(false);
+  });
+
+  // The scanner's names-and-addresses model, run on free text (#10373).
+  test("a finding the names-and-addresses model made says so", async () => {
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.tickets.body", [
+            classification("person-name", {
+              isFreeText: true,
+              nameHinted: false,
+              foundByModel: true,
+            }),
+          ]),
+        ],
+      }),
+    });
+
+    const finding: DataStoreFinding = findingAt(
+      "person-name",
+      "public.tickets.body",
+    );
+
+    expect(finding.isFoundByModel).toBe(true);
+    expect(finding.isFreeText).toBe(true);
   });
 
   test("a custom data type is named and graded as its project defined it; an unknown one by its id", async () => {
@@ -461,6 +498,10 @@ describe("recordContentScan: findings", () => {
       isFreeText: false,
       isNameHinted: true,
       isFoundByName: false,
+      // A pattern found it, not the names-and-addresses model (#10373).
+      isFoundByModel: false,
+      // By its shape alone, in this scan and the one before (#11502).
+      isFoundByContext: false,
       locationKind: DataStoreLocationKind.Column,
       lastSeenAt: clock,
       // A detector found it: it is not, or no longer, OneUptime AI's suggestion.
@@ -476,6 +517,43 @@ describe("recordContentScan: findings", () => {
     expect(after.firstSeenAt).toEqual(NOW);
     expect(after.lastSeenAt).toEqual(clock);
     expect(after.matchCount).toBe(40);
+  });
+
+  test("a finding the names-and-addresses model made says so, until a scan finds it by a pattern", async () => {
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.orders.notes", [
+            classification("person-name", {
+              isFreeText: true,
+              nameHinted: false,
+              foundByModel: true,
+            }),
+          ]),
+        ],
+      }),
+    });
+
+    expect(findingAt("person-name", "public.orders.notes").isFoundByModel).toBe(
+      true,
+    );
+
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.orders.notes", [
+            classification("person-name", {
+              isFreeText: true,
+              nameHinted: false,
+            }),
+          ]),
+        ],
+      }),
+    });
+
+    expect(findingAt("person-name", "public.orders.notes").isFoundByModel).toBe(
+      false,
+    );
   });
 
   test("every column written is a column of DataStoreFinding", async () => {
@@ -894,6 +972,36 @@ describe("recordContentScan: the store", () => {
     });
   });
 
+  /*
+   * A store you run, asked at its own address with its scan (#11140): what
+   * it answered is its posture, read now, so the evaluation the scan queues
+   * works out its exposure from it.
+   */
+  test("what a store you run answered without credentials is its posture, read now", async () => {
+    const posture: DataStorePostureFacts = {
+      readAt: "2026-11-27T08:00:00.000Z",
+      readFrom: DataStorePostureReadFrom.Network,
+      anonymousRead: false,
+      anonymousWrite: false,
+      publicNetworkAccess: null,
+      unknowableFacts: ["publicNetworkAccess"],
+    };
+
+    await record({ result: resultOf({ posture }) });
+
+    expect(storeWrite()["posture"]).toEqual(posture);
+    expect(storeWrite()["configurationReadAt"]).toEqual(NOW);
+    // Read before the evaluation that works its exposure out.
+    expect(queueSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a scan that asked nothing leaves the store's posture, and when it was read, as they were", async () => {
+    await record();
+
+    expect(Object.keys(storeWrite())).not.toContain("posture");
+    expect(Object.keys(storeWrite())).not.toContain("configurationReadAt");
+  });
+
   test("a store that is gone is not written", async () => {
     store = null;
 
@@ -1179,6 +1287,28 @@ function suggestionsQueued(): Array<Array<unknown>> {
   });
 }
 
+// OneUptime AI's verdicts on the findings that wait for a person (#10372).
+function verdictsQueued(): Array<Array<unknown>> {
+  return queueSpy.mock.calls.filter((call: Array<unknown>) => {
+    return call[2] === DATA_SECURITY_JUDGE_FINDINGS_JOB;
+  });
+}
+
+function storeWritesOfFieldSuggestions(): Array<unknown> {
+  return storeUpdateSpy.mock.calls
+    .map((call: Array<unknown>): unknown => {
+      return (call[0] as { data: JSONObject }).data["fieldSuggestionState"];
+    })
+    .filter((state: unknown): boolean => {
+      return state !== undefined;
+    });
+}
+
+// A scan that placed its one field: an email address, written as a finding.
+function emailFound(): Array<LocationFindings> {
+  return [location("public.users.email", [classification("email-address")])];
+}
+
 describe("recordContentScan: the fields no detector placed", () => {
   test("with Enable AI on, they are kept on the store and OneUptime AI is asked about them, after the evaluation", async () => {
     const aiSpy: jest.SpyInstance = jest
@@ -1254,25 +1384,115 @@ describe("recordContentScan: the fields no detector placed", () => {
     expect(suggestionsQueued()).toEqual([]);
   });
 
-  test("a scan that placed every field asks nothing, and does not read the switch", async () => {
-    const aiSpy: jest.SpyInstance = jest.spyOn(AIService, "isProjectAIEnabled");
+  /*
+   * A scan that wrote findings reads the switch for OneUptime AI's verdicts
+   * on them (#10372) even when it placed every field: the switch is read
+   * once, and nothing is asked about fields.
+   */
+  test("a scan that placed every field asks nothing about fields, and reads the switch once, for its findings' verdicts", async () => {
+    const aiSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "isProjectAIEnabled")
+      .mockResolvedValue(true);
 
-    await record({
-      result: resultOf({
-        locations: [
-          location("public.users.email", [classification("email-address")]),
-        ],
-      }),
-    });
+    await record({ result: resultOf({ locations: emailFound() }) });
+
+    expect(aiSpy).toHaveBeenCalledTimes(1);
+    expect(aiSpy).toHaveBeenCalledWith(PROJECT_ID);
+    expect(suggestionsQueued()).toEqual([]);
+    expect(storeWritesOfFieldSuggestions()).toEqual([]);
+    expect(verdictsQueued()).toHaveLength(1);
+  });
+
+  test("a scan that found nothing and left nothing unplaced asks nothing, and does not read the switch", async () => {
+    const aiSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "isProjectAIEnabled")
+      .mockResolvedValue(true);
+
     await record({ result: { ...resultOf(), unplacedFields: undefined } });
+    await record({ result: resultOf() });
 
     expect(aiSpy).not.toHaveBeenCalled();
     expect(suggestionsQueued()).toEqual([]);
-    for (const call of storeUpdateSpy.mock.calls) {
-      expect(
-        (call[0] as { data: JSONObject }).data["fieldSuggestionState"],
-      ).toBeUndefined();
-    }
+    expect(verdictsQueued()).toEqual([]);
+    expect(storeWritesOfFieldSuggestions()).toEqual([]);
+  });
+});
+
+describe("recordContentScan: OneUptime AI's verdicts on what a scan found (#10372)", () => {
+  test("with Enable AI on, a scan's findings are judged once for the store, a little after the evaluation", async () => {
+    jest.spyOn(AIService, "isProjectAIEnabled").mockResolvedValue(true);
+
+    await record({ result: resultOf({ locations: emailFound() }) });
+
+    const queued: Array<Array<unknown>> = verdictsQueued();
+
+    expect(queued).toHaveLength(1);
+    expect(queued[0]![0]).toBe(QueueName.Worker);
+    expect(queued[0]![3]).toEqual({
+      projectId: PROJECT_ID.toString(),
+      dataStoreId: STORE_ID.toString(),
+    });
+    // Deduplicated by the store, and run a little later: one ask for scans close together.
+    expect(queued[0]![4]).toMatchObject({
+      deduplication: { id: `data-security-judge-${STORE_ID.toString()}` },
+      delayInMs: JUDGE_FINDINGS_DELAY_IN_MS,
+    });
+    expect(queueSpy.mock.calls[0]![2]).toBe(DATA_SECURITY_EVALUATE_PROJECT_JOB);
+  });
+
+  test("with Enable AI off, the findings wait for a person and nothing is asked", async () => {
+    jest.spyOn(AIService, "isProjectAIEnabled").mockResolvedValue(false);
+
+    await record({ result: resultOf({ locations: emailFound() }) });
+
+    expect(findingAt("email-address", "public.users.email")).toBeTruthy();
+    expect(verdictsQueued()).toEqual([]);
+    expect(suggestionsQueued()).toEqual([]);
+  });
+
+  test("a scan that wrote findings and left fields unplaced reads the switch once, and asks about both", async () => {
+    const aiSpy: jest.SpyInstance = jest
+      .spyOn(AIService, "isProjectAIEnabled")
+      .mockResolvedValue(true);
+
+    await record({
+      result: resultOf({
+        locations: emailFound(),
+        unplacedFields: [unplaced("public.customers.kundennr")],
+      }),
+    });
+
+    expect(aiSpy).toHaveBeenCalledTimes(1);
+    expect(suggestionsQueued()).toHaveLength(1);
+    expect(verdictsQueued()).toHaveLength(1);
+    expect(storeWritesOfFieldSuggestions()).toHaveLength(1);
+  });
+
+  test("a scan whose findings could not be queued for verdicts still records the scan, and says why in the log", async () => {
+    jest.spyOn(AIService, "isProjectAIEnabled").mockResolvedValue(true);
+    queueSpy.mockImplementation((async (
+      _queue: unknown,
+      _id: unknown,
+      jobName: unknown,
+    ) => {
+      if (jobName === DATA_SECURITY_JUDGE_FINDINGS_JOB) {
+        throw new Error("Redis is away");
+      }
+    }) as never);
+
+    const output: RecordContentScanOutput = await record({
+      result: resultOf({ locations: emailFound() }),
+    });
+
+    expect(output.findingsWritten).toBe(1);
+    expect(output.scanId).not.toBeNull();
+    expect(
+      errorSpy.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(call[0]).includes(
+          "OneUptime AI's verdicts on the findings",
+        );
+      }),
+    ).toBe(true);
   });
 });
 
@@ -1468,5 +1688,318 @@ describe("recordContentScan: a person's confirmation, and a detector after a sug
     expect(suggested.aiReason).toBeNull();
     expect(suggested.matchCount).toBe(18);
     expect(suggested.confidence).toBe(DataConfidence.High);
+  });
+});
+
+/*
+ * The records a telemetry finding was found in (issue #9549): a telemetry
+ * scan says, by location and data type, which records of its sample held
+ * the data, and the finding keeps them, so its page reads them again.
+ */
+describe("recordContentScan: the records a telemetry finding was found in", () => {
+  const FIRST: FindingSampleRecord = {
+    time: "2026-10-27T11:59:58.123Z",
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    spanId: "00f067aa0ba902b7",
+  };
+  const SECOND: FindingSampleRecord = { time: "2026-10-27T11:41:00.000Z" };
+
+  function telemetryLocation(
+    records: Record<string, Array<FindingSampleRecord>>,
+  ): LocationFindings {
+    return {
+      location: "body",
+      locationKind: DataStoreLocationKind.Body,
+      classifications: [
+        classification("email-address"),
+        classification("ip-address"),
+      ],
+      sampleRecords: records,
+    };
+  }
+
+  test("a new finding keeps the records its data type was found in", async () => {
+    await record({
+      kind: DataSecurityScanKind.Telemetry,
+      result: resultOf({
+        locations: [
+          telemetryLocation({
+            "email-address": [FIRST, SECOND],
+            "ip-address": [SECOND],
+          }),
+        ],
+      }),
+    });
+
+    expect(findingAt("email-address", "body").sampleRecords).toEqual([
+      FIRST,
+      SECOND,
+    ]);
+    expect(findingAt("ip-address", "body").sampleRecords).toEqual([SECOND]);
+  });
+
+  test("a scan that sees it again keeps its own records in place of the last one's", async () => {
+    const seen: DataStoreFinding = existingFinding("email-address", "body", {
+      sampleRecords: [SECOND],
+    });
+
+    await record({
+      kind: DataSecurityScanKind.Telemetry,
+      result: resultOf({
+        locations: [telemetryLocation({ "email-address": [FIRST] })],
+      }),
+    });
+
+    expect(seen.sampleRecords).toEqual([FIRST]);
+    // A type the scan found with no record of it keeps none, rather than old ones.
+    expect(findingAt("ip-address", "body").sampleRecords).toEqual([]);
+  });
+
+  test("any other scan leaves a finding's records as they are", async () => {
+    const seen: DataStoreFinding = existingFinding(
+      "email-address",
+      "public.users.email",
+      { sampleRecords: [FIRST] },
+    );
+
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.users.email", [classification("email-address")]),
+        ],
+      }),
+    });
+
+    expect(seen.sampleRecords).toEqual([FIRST]);
+
+    for (const call of updateSpy.mock.calls) {
+      expect(
+        Object.keys((call[0] as { data: JSONObject }).data).includes(
+          "sampleRecords",
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("what is kept is read as records: no value, the same record once, ten at most", async () => {
+    const many: Array<FindingSampleRecord> = [];
+
+    for (let index: number = 0; index < 14; index++) {
+      many.push({ time: new Date(NOW.getTime() - index * 1000).toISOString() });
+    }
+
+    await record({
+      kind: DataSecurityScanKind.Telemetry,
+      result: resultOf({
+        locations: [
+          telemetryLocation({
+            "email-address": [
+              FIRST,
+              FIRST,
+              {
+                ...SECOND,
+                value: "jane.doe@acme-corp.com",
+              } as unknown as FindingSampleRecord,
+              ...many,
+            ],
+          }),
+        ],
+      }),
+    });
+
+    const kept: Array<FindingSampleRecord> =
+      findingAt("email-address", "body").sampleRecords || [];
+
+    expect(kept.length).toBe(MAX_FINDING_SAMPLE_RECORDS);
+    expect(kept.slice(0, 2)).toEqual([FIRST, SECOND]);
+    expect(JSON.stringify(kept)).not.toContain("jane.doe");
+  });
+});
+
+/*
+ * HOW A FINDING SAYS IT WAS FOUND ONLY WITH WHAT IS AROUND IT (#11502).
+ *
+ * A US ZIP code beside "zip", a lone coordinate under `lat`, a "123" under
+ * `cvv`: values the Custom Regex rule Scrub It makes from a type's shapes
+ * keeps. A finding says whether any of its values was found so
+ * (isFoundByContext), false when none was, and keeps saying it once a scan
+ * has: a later scan's sample may hold none of those values while the place
+ * still sends them. A finding written before it was kept says nothing
+ * (null) until its next scan.
+ */
+describe("recordContentScan: a finding found only with what is around it (#11502)", () => {
+  function recordAt(
+    where: string,
+    overrides: Partial<FieldClassification> = {},
+  ): Promise<RecordContentScanOutput> {
+    return record({
+      result: resultOf({
+        locations: [
+          location(where, [classification("postal-code", overrides)]),
+        ],
+      }),
+    });
+  }
+
+  test("a new finding says whether any of its values was found so, false when none was", async () => {
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.orders.notes", [
+            classification("postal-code", { foundByContext: true }),
+          ]),
+          location("public.users.email", [classification("email-address")]),
+        ],
+      }),
+    });
+
+    expect(
+      findingAt("postal-code", "public.orders.notes").isFoundByContext,
+    ).toBe(true);
+    // Known not to have been: false, never left empty.
+    expect(
+      findingAt("email-address", "public.users.email").isFoundByContext,
+    ).toBe(false);
+  });
+
+  test("once a scan found it so, a later scan that did not leaves it so", async () => {
+    await recordAt("public.orders.notes", { foundByContext: true });
+    await recordAt("public.orders.notes");
+    await recordAt("public.orders.notes", { foundByContext: false });
+
+    expect(
+      findingAt("postal-code", "public.orders.notes").isFoundByContext,
+    ).toBe(true);
+
+    // Each update wrote it again, as found so.
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+
+    for (const call of updateSpy.mock.calls) {
+      expect((call[0] as { data: JSONObject }).data["isFoundByContext"]).toBe(
+        true,
+      );
+    }
+  });
+
+  test("a finding its shapes found until now is found so from the scan that finds it so", async () => {
+    await recordAt("public.orders.notes");
+
+    expect(
+      findingAt("postal-code", "public.orders.notes").isFoundByContext,
+    ).toBe(false);
+
+    await recordAt("public.orders.notes", { foundByContext: true });
+
+    expect(
+      findingAt("postal-code", "public.orders.notes").isFoundByContext,
+    ).toBe(true);
+  });
+
+  test.each([
+    ["found so", true, true],
+    ["by its shapes alone", undefined, false],
+  ])(
+    "a finding written before it was kept is told by its next scan: %s",
+    async (
+      _label: string,
+      foundByContext: boolean | undefined,
+      expected: boolean,
+    ) => {
+      existingFinding("postal-code", "public.orders.zip", {
+        isFoundByContext: null,
+      });
+
+      await recordAt(
+        "public.orders.zip",
+        foundByContext === undefined ? {} : { foundByContext },
+      );
+
+      expect(table).toHaveLength(1);
+      expect(
+        findingAt("postal-code", "public.orders.zip").isFoundByContext,
+      ).toBe(expected);
+    },
+  );
+
+  test("the finding it updates is read with what it said before", async () => {
+    existingFinding("postal-code", "public.orders.zip", {
+      isFoundByContext: true,
+    });
+
+    await recordAt("public.orders.zip");
+
+    const lookups: Array<FindByArgument> = findSpy.mock.calls
+      .map((call: Array<unknown>): FindByArgument => {
+        return call[0] as FindByArgument;
+      })
+      .filter((findBy: FindByArgument): boolean => {
+        return Boolean(findBy.query["findingKey"]);
+      });
+
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]!.select?.["isFoundByContext"]).toBe(true);
+    expect(findingAt("postal-code", "public.orders.zip").isFoundByContext).toBe(
+      true,
+    );
+  });
+
+  test("each type at one place says it of its own values", async () => {
+    await record({
+      result: resultOf({
+        locations: [
+          location("public.orders.notes", [
+            classification("postal-code", { foundByContext: true }),
+            classification("geolocation"),
+          ]),
+        ],
+      }),
+    });
+
+    expect(
+      findingAt("postal-code", "public.orders.notes").isFoundByContext,
+    ).toBe(true);
+    expect(
+      findingAt("geolocation", "public.orders.notes").isFoundByContext,
+    ).toBe(false);
+  });
+
+  test("OneUptime AI's suggestion matched no value: it is never found so", async () => {
+    await DataSecurityFindingWriter.recordFieldSuggestions({
+      projectId: PROJECT_ID,
+      dataStoreId: STORE_ID,
+      locations: [suggestionAt("public.orders.ship_to", "postal-code")],
+      now: NOW,
+    });
+
+    expect(
+      findingAt("postal-code", "public.orders.ship_to").isFoundByContext,
+    ).toBe(false);
+  });
+
+  test("a finding classified from real values says it as classifyField does", async () => {
+    await record({
+      result: resultOf({
+        locations: [
+          location(
+            "public.addresses.zip",
+            classifyField("public.addresses.zip", ["94107", "10001", "60614"]),
+          ),
+          location(
+            "public.addresses.postcode",
+            classifyField("public.addresses.postcode", [
+              "SW1A 2AA",
+              "EC1A 1BB",
+            ]),
+          ),
+        ],
+      }),
+    });
+
+    expect(
+      findingAt("postal-code", "public.addresses.zip").isFoundByContext,
+    ).toBe(true);
+    expect(
+      findingAt("postal-code", "public.addresses.postcode").isFoundByContext,
+    ).toBe(false);
   });
 });

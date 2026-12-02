@@ -44,7 +44,10 @@ import {
 import AlertTemplateConfiguration from "../AlertTemplatePicker/AlertTemplateConfiguration";
 import { OpenStackMetricDefinition } from "Common/Types/Monitor/OpenStackMetricCatalog";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricQueries from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import InfrastructureMonitorSetup from "../InfrastructureMonitorSetup/InfrastructureMonitorSetup";
 import InfrastructureResourceField from "../InfrastructureMonitorSetup/InfrastructureResourceField";
 import useInfrastructureResources, {
@@ -125,6 +128,7 @@ const FILTER_FIELDS: ReadonlyArray<{
 const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [rollingTime, setRollingTime] = React.useState<RollingTime | null>(
     null,
   );
@@ -184,6 +188,9 @@ const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
 
   const resources: InfrastructureResources<OpenStackCloud> =
     useInfrastructureResources<OpenStackCloud>({
+      valueField: "name",
+      searchFields: ["name"],
+      heldValue: monitorStepOpenStackMonitor.cloudIdentifier,
       modelType: OpenStackCloud,
       select: {
         _id: true,
@@ -194,6 +201,8 @@ const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
       toOption: (cloud: OpenStackCloud): DropdownOption => {
         return {
           label: cloud.name || "Unknown",
+          // Its own name as written; "Unknown" in the reader's words.
+          isUserContent: Boolean(cloud.name),
           value: cloud.name || "",
         };
       },
@@ -404,6 +413,7 @@ const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
             props.defaultIncidentSeverityId || ObjectID.generate(),
           defaultAlertSeverityId:
             props.defaultAlertSeverityId || ObjectID.generate(),
+          translator: translator,
         }),
       );
     }
@@ -422,6 +432,7 @@ const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
         onChange={changeResource}
         isLoading={resources.isLoading}
         lastSeenAtByValue={resources.lastSeenAtByValue}
+        onSearchTextChange={resources.onSearchTextChange}
         addResource={{
           title: OPENSTACK_CLOUD_ONBOARDING.addTitle,
           renderModal: (input: {
@@ -658,6 +669,15 @@ const OpenStackMonitorStepForm: FunctionComponent<ComponentProps> = (
               formulaConfigs:
                 monitorStepOpenStackMonitor.metricViewConfig.formulaConfigs,
             }}
+            /*
+             * Charted as the monitor reads them: narrowed to the resource
+             * picked above and its filters, which the worker adds before
+             * each check and the step never saves (issue #6264).
+             */
+            chartQueryConfigs={MonitorStepMetricQueries.getReadQueryConfigs({
+              monitorType: MonitorType.OpenStack,
+              settings: monitorStepOpenStackMonitor,
+            })}
             hideCardInQueryElements={true}
             hideCardInCharts={true}
             chartCssClass="rounded-lg border border-gray-200 shadow-sm"

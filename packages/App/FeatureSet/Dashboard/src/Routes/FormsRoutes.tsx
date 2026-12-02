@@ -14,9 +14,12 @@ import FormTemplates from "../Pages/Forms/View/Templates";
 import FormOnSubmit from "../Pages/Forms/View/OnSubmit";
 import FormShare from "../Pages/Forms/View/Share";
 import FormCustomDomains from "../Pages/Forms/View/CustomDomains";
+import FormPrivateUsers from "../Pages/Forms/View/PrivateUsers";
+import FormSingleSignOn from "../Pages/Forms/View/SingleSignOn";
 import FormViewSubmissions from "../Pages/Forms/View/Submissions";
 import FormDuplicate from "../Pages/Forms/View/Duplicate";
 import FormDelete from "../Pages/Forms/View/Delete";
+import FormAuditLogs from "../Pages/Forms/View/AuditLogs";
 import FormModel from "Common/Models/DatabaseModels/Form";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
 import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPages";
@@ -106,6 +109,24 @@ const FormsRoutes: FunctionComponent<ComponentProps> = (
           }
         />
         <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.FORM_VIEW_PRIVATE_USERS)}
+          element={
+            <FormPrivateUsers
+              {...props}
+              pageRoute={RouteMap[PageMap.FORM_VIEW_PRIVATE_USERS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.FORM_VIEW_SINGLE_SIGN_ON)}
+          element={
+            <FormSingleSignOn
+              {...props}
+              pageRoute={RouteMap[PageMap.FORM_VIEW_SINGLE_SIGN_ON] as Route}
+            />
+          }
+        />
+        <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.FORM_VIEW_SUBMISSIONS)}
           element={
             <FormViewSubmissions
@@ -123,6 +144,16 @@ const FormsRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.FORM_VIEW_AUDIT_LOGS)}
+          element={
+            <FormAuditLogs
+              {...props}
+              pageRoute={RouteMap[PageMap.FORM_VIEW_AUDIT_LOGS] as Route}
+            />
+          }
+        />
+
         <PageRoute
           path={RouteUtil.getLastPathForKey(PageMap.FORM_VIEW_DELETE)}
           element={

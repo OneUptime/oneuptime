@@ -1,3 +1,4 @@
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import PageComponentProps from "../../PageComponentProps";
 import { ALERT_EPISODE_TEMPLATE_VARIABLE_GROUPS } from "Common/Utils/Episode/EpisodeTemplateVariables";
 import EpisodeTemplateVariablesCopy from "../../../Components/IncidentGroupingRule/EpisodeTemplateVariablesCopy";
@@ -12,7 +13,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import AlertGroupingRule from "Common/Models/DatabaseModels/AlertGroupingRule";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green } from "Common/Types/BrandColors";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -39,6 +40,8 @@ import {
   getInactivityTimeoutFormField,
   getLegacyDefaultAssigneeColumnFormFields,
   getLegacyDefaultAssigneeFormField,
+  getMinimumCountColumnFormFields,
+  getMinimumCountFormField,
   getReopenWindowFormField,
   getResolveDelayFormField,
   getTimeWindowFormField,
@@ -48,122 +51,52 @@ import useGroupingRuleTableExtras, {
   GroupingRuleTableExtras,
 } from "../../../Components/GroupingRule/GroupingRuleTableExtras";
 import { translateGroupingRuleText } from "../../../Components/GroupingRule/GroupingRuleTranslate";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 const documentationMarkdown: string = `
-### How Alert Grouping Works
+A grouping rule puts related alerts into one **episode**, so your team works on one problem instead of a flood of alerts. When a database goes down and 20 monitors raise alerts, all 20 can share one episode that is acknowledged and resolved together.
 
-Alert grouping automatically combines related alerts into logical containers called **Episodes**. This reduces alert fatigue by showing one episode with 50 alerts instead of 50 individual notifications.
+## Set Up a Rule
 
-\`\`\`mermaid
-flowchart TD
-    A[🔔 New Alert Created] --> B{Match Against Rules}
-    B -->|Rule Matches| C{Find Existing Episode}
-    B -->|No Match| D[Alert Stays Ungrouped]
-    C -->|Episode Found| E[Add Alert to Episode]
-    C -->|No Episode| F[Create New Episode]
-    E --> G[Update Episode Count]
-    F --> H[Execute On-Call Policy]
-\`\`\`
+1. Start from a template, or create a custom rule.
+2. Under **Group alerts by**, choose what alerts must share to go into one episode: their **Monitor**, **Severity** or **Title**, their **Connected Services**, nothing at all (**Everything Together**), or a **Custom** mix.
+3. Under **Which Alerts**, narrow the rule down to the alerts it should take: its match criteria. Left as it is, the rule takes every new alert.
 
----
+Rules are checked from the top of the list down, and the first one that matches an alert takes it. Drag a rule to change its place.
 
-### Match Criteria vs Group By
+## How Episodes Open and Close
 
-These two concepts work together but serve different purposes:
+- An alert joins the open episode its rule groups it into, or opens a new one, which pages the rule's on-call policies. An alert no rule takes stays on its own.
+- **Only group alerts that arrive close together** keeps an episode to alerts a few minutes apart. Off, matching alerts keep joining the open episode until it is resolved.
+- **Wait for more alerts** opens an episode only once several matching alerts are ongoing, and puts them all in it. Until then, each alert stays on its own and pages only its own on-call policies.
+- **Reopen recently resolved episodes** reopens an episode when a matching alert arrives soon after it was resolved, instead of starting a new one.
+- **Wait before resolving an episode** waits, once every alert in it is resolved, in case one comes back. **Resolve quiet episodes** resolves an episode no new alert has joined for a while.
 
-| Aspect | Match Criteria | Group By |
-|--------|---------------|----------|
-| **Purpose** | Filter which alerts this rule applies to | Partition matching alerts into separate episodes |
-| **Question** | "Does this alert qualify for this rule?" | "Which episode does this alert go into?" |
-| **Example** | Only Critical alerts from production monitors | Separate episode per monitor |
+## Match Criteria
 
-#### Match Criteria (Filtering)
+Add conditions on the alert, such as its monitor, severity, labels or title, and choose whether all of them or any one must match.
 
-Match criteria acts as a **filter** that determines which alerts are eligible for this grouping rule. An alert must pass ALL specified criteria to be processed by the rule.
+## A Custom Mix
 
-- **Monitors**: Only alerts from these specific monitors
-- **Severities**: Only alerts with these severity levels
-- **Labels**: Only alerts with at least one of these labels
-- **Title/Description Patterns**: Regex patterns to match alert content
+With **Custom**, choose each thing alerts must share to go into one episode. Alerts that differ in any of them go into separate episodes:
 
-#### Group By (Partitioning)
+| Option | Alerts share an episode when they have the same |
+|--------|-------------------------------------------------|
+| **Monitor** | Monitor |
+| **Severity** | Severity |
+| **Alert Title** | Title |
+| **Alert Labels** | Set of labels |
+| **Monitor Labels** | Set of monitor labels |
+| **Connected Services** | Services, or services that call each other on the Service Map. An alert on no service is grouped by its monitor. |
 
-Group By determines **how matching alerts are subdivided** into separate episodes. This creates the "grouping key" that identifies which episode an alert belongs to.
+## Examples
 
-\`\`\`mermaid
-flowchart LR
-    subgraph "Match Criteria: Severity = Critical"
-        A1[Alert: CPU High<br/>Monitor A]
-        A2[Alert: Memory Low<br/>Monitor A]
-        A3[Alert: CPU High<br/>Monitor B]
-        A4[Alert: Disk Full<br/>Monitor B]
-    end
-
-    subgraph "Group By: Monitor"
-        E1[Episode 1<br/>Monitor A<br/>2 alerts]
-        E2[Episode 2<br/>Monitor B<br/>2 alerts]
-    end
-
-    A1 --> E1
-    A2 --> E1
-    A3 --> E2
-    A4 --> E2
-\`\`\`
-
----
-
-### Group By Options Explained
-
-| Option | When Enabled | When Disabled |
-|--------|-------------|---------------|
-| **Group By Monitor** | Alerts from different monitors → separate episodes | Alerts from any monitor can be grouped together |
-| **Group By Severity** | Alerts with different severities → separate episodes | Alerts of any severity can be grouped together |
-| **Group By Alert Title** | Alerts with different titles → separate episodes | Alerts with any title can be grouped together |
-| **Group By Alert Labels** | Alerts with different sets of labels → separate episodes (exact set match) | Alert labels are ignored for grouping |
-| **Group By Monitor Labels** | Alerts whose monitors have different sets of labels → separate episodes (exact set match) | Monitor labels are ignored for grouping |
-
-#### Default Behavior
-
-**If NO Group By options are enabled**, all matching alerts go into **ONE single episode**. This is useful when you want to group all related alerts regardless of their source.
-
-\`\`\`mermaid
-flowchart TD
-    subgraph "No Group By Enabled"
-        direction TB
-        A1[Alert 1] --> E[Single Episode<br/>All Matching Alerts]
-        A2[Alert 2] --> E
-        A3[Alert 3] --> E
-        A4[Alert 4] --> E
-    end
-\`\`\`
-
----
-
-### Examples
-
-#### Example 1: Group all Critical alerts by Monitor
-
-**Configuration:**
-- Match Criteria: Severity = Critical
-- Group By: Monitor ✓
-
-**Result:** Each monitor gets its own episode for critical alerts.
-
-#### Example 2: Single episode for all database alerts
-
-**Configuration:**
-- Match Criteria: Monitor Labels = "database"
-- Group By: (none enabled)
-
-**Result:** ALL database alerts go into one episode, regardless of which specific database monitor they come from.
-
-#### Example 3: Fine-grained grouping
-
-**Configuration:**
-- Match Criteria: (none - matches all alerts)
-- Group By: Monitor ✓, Severity ✓, Alert Title ✓
-
-**Result:** Very specific episodes - one per unique combination of monitor + severity + title.
+- **One episode per monitor for critical alerts**: group by **Monitor**, for alerts whose severity is Critical.
+- **One episode for every database alert**: **Everything Together**, for alerts whose monitor is labelled \`database\`.
+- **An episode only for a wider outage**: **Everything Together**, with **Wait for more alerts** set to 3. A lone alert stays on its own; once 3 are ongoing, one episode opens with all of them, and the next ones join it.
+- **One episode for a failure that spreads**: group by **Connected Services**. The orders service slows down and raises an alert; checkout and payments, which call orders, start failing too. All three share one episode instead of paging three times.
 `;
 
 const KIND: GroupingRuleKind = GroupingRuleKind.Alert;
@@ -218,6 +151,7 @@ const AlertGroupingRulesPage: FunctionComponent<
         isDeleteable={true}
         isEditable={true}
         isCreateable={true}
+        showDuplicateButton={true}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{
           title: "Alert Grouping Rules",
@@ -227,7 +161,7 @@ const AlertGroupingRulesPage: FunctionComponent<
         helpContent={{
           title: "How Alert Grouping Rules Work",
           description:
-            "Understanding Match Criteria, Group By, and how alerts are organized into episodes",
+            "Put related alerts into one episode, so one problem pages people once.",
           markdown: documentationMarkdown,
         }}
         noItemsMessage={extras.noItemsMessage}
@@ -271,14 +205,20 @@ const AlertGroupingRulesPage: FunctionComponent<
             title: "Name",
             type: FieldType.Text,
             wrapContent: true,
+            // A description under the name: each reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: AlertGroupingRule): ReactElement => {
               return (
                 <div>
-                  <p className="font-medium text-gray-900">{item.name}</p>
+                  <p className="font-medium text-gray-900">
+                    <IsolatedText text={item.name || ""} />
+                  </p>
                   {item.description ? (
-                    <p className="mt-0.5 line-clamp-2 text-sm text-gray-500">
-                      {item.description}
-                    </p>
+                    <IsolatedLine
+                      as="p"
+                      text={item.description}
+                      className="mt-0.5 line-clamp-2 text-sm text-gray-500"
+                    />
                   ) : (
                     <></>
                   )}
@@ -321,7 +261,7 @@ const AlertGroupingRulesPage: FunctionComponent<
               if (item.isEnabled) {
                 return <Pill color={Green} text="Enabled" />;
               }
-              return <Pill color={Red} text="Disabled" />;
+              return <Pill tone={PillTone.Paused} text="Disabled" />;
             },
           },
         ]}
@@ -388,6 +328,7 @@ const AlertGroupingRulesPage: FunctionComponent<
             description: "Enable or disable this grouping rule.",
           },
           ...getGroupingRuleColumnFormFields<AlertGroupingRule>(),
+          ...getMinimumCountColumnFormFields<AlertGroupingRule>(KIND),
           ...getLegacyDefaultAssigneeColumnFormFields<AlertGroupingRule>(),
           /*
            * More fields, the end of the Grouping step: everything else a
@@ -399,7 +340,7 @@ const AlertGroupingRulesPage: FunctionComponent<
             field: {
               onCallDutyPolicies: true,
             },
-            title: "On-Call Duty Policies",
+            title: "On-Call Policies",
             stepId: "grouping",
             collapsibleSection: MORE_FIELDS,
             sectionTitle: "On-Call & Ownership",
@@ -435,11 +376,18 @@ const AlertGroupingRulesPage: FunctionComponent<
           getLegacyDefaultAssigneeFormField<AlertGroupingRule>({
             collapsibleSection: MORE_FIELDS,
           }),
-          // Episode lifecycle - reopen, wait to resolve, resolve when quiet
-          getReopenWindowFormField<AlertGroupingRule>({
+          /*
+           * Episode lifecycle - wait for more alerts before opening one,
+           * reopen, wait to resolve, resolve when quiet
+           */
+          getMinimumCountFormField<AlertGroupingRule>({
             kind: KIND,
             collapsibleSection: MORE_FIELDS,
             sectionTitle: "Episode Lifecycle",
+          }),
+          getReopenWindowFormField<AlertGroupingRule>({
+            kind: KIND,
+            collapsibleSection: MORE_FIELDS,
           }),
           getResolveDelayFormField<AlertGroupingRule>({
             kind: KIND,
@@ -570,6 +518,17 @@ const AlertGroupingRulesPage: FunctionComponent<
             required: false,
             description:
               "Alerts whose monitors have different sets of labels go into separate episodes.",
+          },
+          {
+            field: {
+              groupByConnectedServices: true,
+            },
+            title: "Group By Connected Services",
+            stepId: "group-by",
+            fieldType: FormFieldSchemaType.Checkbox,
+            required: false,
+            description:
+              "Alerts on services that call each other on the Service Map go into the same episode.",
           },
           // Which alerts - drawn as one conditions builder
           {

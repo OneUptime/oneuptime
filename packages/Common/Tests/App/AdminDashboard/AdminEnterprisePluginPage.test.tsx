@@ -168,7 +168,7 @@ describe("EnterprisePluginPage (Admin Dashboard)", () => {
       <EnterprisePluginPage plugin={makeLazyPlugin(true)} upsell={UPSELL} />,
     );
 
-    expect(await screen.findByTestId("component-loader")).toBeInTheDocument();
+    expect(await screen.findByTestId("page-skeleton")).toBeInTheDocument();
 
     await act(async () => {
       releaseLazyPlugin?.();
@@ -269,7 +269,9 @@ describe("the Community admin plugin door (what this jest config resolves)", () 
         "LicenseDetails",
         "SettingsPages",
         "SettingsSideMenuItems",
+        "SettingsAuthSideMenuItems",
         "SettingsNotificationSideMenuItems",
+        "SettingsServerSideMenuItems",
       ].sort(),
     );
     expect(new Set(ADMIN_DASHBOARD_ENTERPRISE_PLUGIN_KEYS).size).toBe(

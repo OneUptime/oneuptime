@@ -1,3 +1,4 @@
+import { getShortProfileFunctionName } from "Common/Utils/Profiles/ProfileFunctionNames";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -5,14 +6,23 @@ import React, {
   useState,
 } from "react";
 import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import Incident from "Common/Models/DatabaseModels/Incident";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import SideOver from "Common/UI/Components/SideOver/SideOver";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import Navigation from "Common/UI/Utils/Navigation";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getArrowBack } from "Common/Types/DirectionArrow";
+import {
+  getReadingDirection,
+  setApartInSentence,
+} from "Common/Types/ReadingDirection";
 import { ProfileFunctionChange } from "Common/Utils/Profiles/ProfileComparison";
 import {
   ProfileFrameOrigin,
@@ -31,12 +41,15 @@ import {
   formatProfileShare,
   formatProfileValue,
 } from "Common/Utils/Profiles/ProfileTypes";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import ProfileUtil from "../../Utils/ProfileUtil";
 import {
+  PROFILE_KIND_LABELS,
   ProfileKindChoice,
   ProfilesWindowPair,
   buildProfileMonitorRoute,
   getNearestOwnCaller,
+  splitMinorProfileRows,
   suggestFunctionShareThreshold,
 } from "../../Utils/ProfilesView";
 import useAiOffered from "../../Utils/UseAiOffered";
@@ -99,6 +112,7 @@ export interface ComponentProps {
   fileName: string;
   // One service (its fix and its monitor), or null for every service.
   serviceId: string | null;
+  serviceName?: string | null | undefined;
   kind: ProfileKindChoice;
   startTime: Date;
   endTime: Date;
@@ -109,6 +123,8 @@ export interface ComponentProps {
   sourceLinks: Array<ProfileSourceLink>;
   isHighlighted: boolean;
   onHighlight: () => void;
+  tracesPivotRoute?: Route | undefined;
+  logsPivotRoute?: Route | undefined;
   onOpenFunction: (row: { functionName: string; fileName: string }) => void;
   onClose: () => void;
 }
@@ -119,7 +135,11 @@ function toFlamegraphNode(node: ProfileTreeNode): FlamegraphNode {
     fileName: node.fileName,
     lineNumber: 0,
     frameType: node.frameType || "",
-    category: ProfileUtil.getModuleCategory(node.fileName),
+    category: ProfileUtil.getModuleCategory(
+      node.fileName,
+      node.functionName,
+      node.frameType,
+    ),
     selfValue: node.selfValue,
     totalValue: node.totalValue,
     children: node.children.map(toFlamegraphNode),
@@ -132,6 +152,7 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
   const isAiOffered: boolean = useAiOffered();
   const [showGraphs, setShowGraphs] = useState<boolean>(false);
+  const [showMinorCallees, setShowMinorCallees] = useState<boolean>(false);
 
   // Comparing, the function is read in the window after.
   const readWindow: { startTime: Date; endTime: Date } = props.comparison
@@ -235,12 +256,64 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
       : [];
   }, [focus.data]);
 
+  /*
+   * A function the kernel interrupts lists the kernel's interrupt handlers
+   * among what it "calls", each well under a tenth of a percent: they fold
+   * away behind "Show N more", so what it really calls is read first.
+   */
+  const calleesSplit: { shown: Array<ProfileCallee>; folded: number } =
+    useMemo(() => {
+      return splitMinorProfileRows(callees, (callee: ProfileCallee): number => {
+        return getShareOfWindow(callee.value, focus.data?.windowTotal || 0);
+      });
+    }, [callees, focus.data]);
+  const shownCallees: Array<ProfileCallee> = showMinorCallees
+    ? callees
+    : calleesSplit.shown;
+
   const monitorRoute: Route = buildProfileMonitorRoute({
     serviceId: props.serviceId || undefined,
     functionName: props.functionName,
     profileType: props.kind.selection,
     threshold: suggestFunctionShareThreshold(totalShare),
   });
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const handleDeclareIncident: () => void = (): void => {
+    const kindLabel: string =
+      PROFILE_KIND_LABELS[props.kind.category] || props.kind.selection;
+    const summaryLines: Array<string> = [
+      `**Function:** \`${props.functionName}\``,
+      `**Profile type:** ${kindLabel}`,
+      `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`,
+    ];
+
+    if (props.fileName) {
+      summaryLines.push(`**File:** \`${props.fileName}\``);
+    }
+
+    const title: string = props.serviceName
+      ? `${props.serviceName}: ${getShortProfileFunctionName(props.functionName)} (${kindLabel})`
+      : `${getShortProfileFunctionName(props.functionName)} (${kindLabel})`;
+
+    const currentUrl: URL = Navigation.getCurrentURL();
+    Navigation.navigate(
+      buildTelemetryIncidentUrl({
+        currentUrl,
+        context: {
+          signal: "profiles",
+          title,
+          serviceId: props.serviceId,
+          serviceName: props.serviceName,
+          summaryLines,
+          explorerUrl: currentUrl.toString(),
+        },
+      }),
+    );
+  };
 
   const where: string = props.fileName
     ? `${ProfileUtil.formatFileName(props.fileName, 96)}${
@@ -270,7 +343,8 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
           props.onOpenFunction(row);
         }}
       >
-        {row.functionName || translator.translateText("(anonymous)")}
+        {getShortProfileFunctionName(row.functionName) ||
+          translator.translateText("(anonymous)")}
       </button>
     );
   };
@@ -452,7 +526,7 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
                       props.onOpenFunction(nearestOwnCaller);
                     }}
                   >
-                    {nearestOwnCaller.functionName}
+                    {getShortProfileFunctionName(nearestOwnCaller.functionName)}
                   </button>
                 ),
               }}
@@ -511,6 +585,47 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
               })}
             </>
           </Link>
+          {props.tracesPivotRoute ? (
+            <Link
+              to={props.tracesPivotRoute}
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              dataTestId="profiles-panel-view-traces"
+            >
+              <>
+                <Icon icon={IconProp.RectangleStack} className="h-4 w-4" />
+                {translator.translateText("View Traces in this window")}
+              </>
+            </Link>
+          ) : (
+            <></>
+          )}
+          {props.logsPivotRoute ? (
+            <Link
+              to={props.logsPivotRoute}
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              dataTestId="profiles-panel-view-logs"
+            >
+              <>
+                <Icon icon={IconProp.Terminal} className="h-4 w-4" />
+                {translator.translateText("View Logs for this service")}
+              </>
+            </Link>
+          ) : (
+            <></>
+          )}
+          {canDeclareIncident ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-sm font-medium text-red-700 hover:text-red-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+              data-testid="profiles-panel-declare-incident"
+              onClick={handleDeclareIncident}
+            >
+              <Icon icon={IconProp.Alert} className="h-4 w-4" />
+              {translator.translateText("Declare incident")}
+            </button>
+          ) : (
+            <></>
+          )}
         </div>
 
         <section data-testid="profiles-panel-callers">
@@ -539,8 +654,13 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
                         {formatProfileShare(share)}
                       </span>
                     </div>
+                    {/*
+                     * The callers further up, each after an arrow back to
+                     * the one before it: set apart, so the arrow points
+                     * the way the page reads.
+                     */}
                     {chain.frames.length > 1 ? (
-                      <p className="truncate font-mono text-xs text-gray-400">
+                      <p className="truncate font-mono text-xs text-gray-500">
                         {chain.frames
                           .slice(1)
                           .map(
@@ -548,7 +668,10 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
                               functionName: string;
                               fileName: string;
                             }): string => {
-                              return `← ${frame.functionName}`;
+                              return `${getArrowBack(translator.language)} ${setApartInSentence(
+                                getShortProfileFunctionName(frame.functionName),
+                                getReadingDirection(translator.language),
+                              )}`;
                             },
                           )
                           .join(" ")}
@@ -574,7 +697,7 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
             </p>
           ) : (
             <ol className="mt-2 space-y-2">
-              {callees.map((callee: ProfileCallee) => {
+              {shownCallees.map((callee: ProfileCallee) => {
                 const share: number = getShareOfWindow(
                   callee.value,
                   windowTotal,
@@ -606,6 +729,29 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
                 );
               })}
             </ol>
+          )}
+          {calleesSplit.folded > 0 ? (
+            <button
+              type="button"
+              className="mt-2 rounded-sm text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              aria-expanded={showMinorCallees}
+              data-testid="profiles-panel-callees-more"
+              onClick={() => {
+                setShowMinorCallees(!showMinorCallees);
+              }}
+            >
+              {showMinorCallees
+                ? translator.translateText("Show fewer")
+                : translator.translatePlural(
+                    {
+                      one: "Show {{count}} more",
+                      other: "Show {{count}} more",
+                    },
+                    calleesSplit.folded,
+                  )}
+            </button>
+          ) : (
+            <></>
           )}
         </section>
 
@@ -687,8 +833,21 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
             className="break-all font-mono text-base font-semibold text-gray-900"
             data-testid="profiles-panel-name"
           >
-            {props.functionName || translator.translateText("(anonymous)")}
+            {getShortProfileFunctionName(props.functionName) ||
+              translator.translateText("(anonymous)")}
           </h3>
+          {/* The full name, when the heading shows a shorter one. */}
+          {getShortProfileFunctionName(props.functionName) !==
+          props.functionName ? (
+            <p
+              className="mt-0.5 break-all font-mono text-xs text-gray-500"
+              data-testid="profiles-panel-full-name"
+            >
+              {props.functionName}
+            </p>
+          ) : (
+            <></>
+          )}
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             {where ? (
               sourceLink ? (

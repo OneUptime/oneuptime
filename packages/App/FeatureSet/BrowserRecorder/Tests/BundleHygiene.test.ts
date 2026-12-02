@@ -159,11 +159,18 @@ describe("bundle hygiene", (): void => {
      * #3979: 94178 gzip after, 92376 before the feature), 95 KB since INP
      * per single-page-app view (2026-09-26, issue #3975: 95550 gzip after,
      * 94102 before), 97 KB since the idle pause (2026-10-02, issue #4208:
-     * 97650 gzip after, 96723 before); esbuild.config.js carries the
-     * measurements and the itemised reasons. Asserted here as well as there
-     * on purpose - see the loader note below.
+     * 97650 gzip after, 96723 before), 100 KB since frustration signals an
+     * application defines itself (2026-11-09, issue #6443: 101329 gzip
+     * after, 99229 before), 103 KB since product analytics events
+     * (2026-11-10, issue #6444: 104156 gzip after, 101329 before), 105 KB
+     * since Retry-After is read as RFC 9110 writes it (2026-11-16, issue
+     * #8928: 106276 gzip after, 105353 before), and held there through the
+     * replay policy's page rules and readable event properties (2026-11-19,
+     * issues #7502, #7501, #8019: 106688 gzip after, 106391 before);
+     * esbuild.config.js carries the measurements and the itemised reasons.
+     * Asserted here as well as there on purpose - see the loader note below.
      */
-    expect(recorderGzip).toBeLessThanOrEqual(97 * 1024);
+    expect(recorderGzip).toBeLessThanOrEqual(105 * 1024);
     expect(loaderGzip).toBeGreaterThan(0);
 
     /*
@@ -172,7 +179,12 @@ describe("bundle hygiene", (): void => {
      * the two numbers are asserted in both places on purpose, because a
      * budget only enforced by the thing being budgeted is not a budget.
      */
-    expect(loaderGzip).toBeLessThanOrEqual(5 * 1024);
+    /*
+     * Raised to 6.5 KB gzip on 2026-11-29 (issue #11752) for Always-mode
+     * pre-sampling in the loader (skipping the ~105 KB recorder.js download
+     * entirely for unsampled visitors) and content-hashed immutable URLs.
+     */
+    expect(loaderGzip).toBeLessThanOrEqual(6.5 * 1024);
   });
 
   it("stamps the mutable artifact label the loader will request", (): void => {
@@ -224,7 +236,7 @@ describe("bundle hygiene", (): void => {
     /* A distinctive rrweb internal that would appear if it were bundled. */
     expect(loaderBundle).not.toContain("rrweb");
     expect(loaderBundle).not.toContain("takeFullSnapshot");
-    expect(loaderBundle.length).toBeLessThan(13.5 * 1024);
+    expect(loaderBundle.length).toBeLessThan(16.5 * 1024);
   });
 
   it("contains the recorder itself", (): void => {
@@ -234,10 +246,29 @@ describe("bundle hygiene", (): void => {
      * 323 KB since web vitals were timed as the web-vitals library times
      * them (2026-10-22, issue #5181: 329727 bytes after, 325428 before),
      * 325 KB since a prerendered page is recorded only once it is opened
-     * (2026-10-26: 331411 bytes after, 329727 before); esbuild.config.js
-     * carries the measurements and the reasons.
+     * (2026-10-26: 331411 bytes after, 329727 before), 333 KB since
+     * frustration signals an application defines itself (2026-11-09, issue
+     * #6443: 339513 bytes after, 331424 before), 342 KB since product
+     * analytics events (2026-11-10, issue #6444: 348775 bytes after, 339513
+     * before), 344 KB since a page that records only some of its parts
+     * (2026-11-12, issue #6834: 351173 bytes after, 348775 before), 346 KB
+     * since the scrubber keeps a mobile app's address, redacts a JSON Web
+     * Token and a twice-escaped address, and a page pattern reads "/café"
+     * (2026-11-15, issues #8384, #8385, #8195: 352794 bytes after, 352562
+     * before), 348 KB since Retry-After is read as RFC 9110 writes it
+     * (2026-11-16, issue #8928: 354855 bytes after, 352802 before), and
+     * held there through the replay policy's page rules and readable event
+     * properties, which the code the recorder no longer carries paid for
+     * (2026-11-19, issues #7502, #7501, #8019: 356274 bytes after, 355297
+     * before); esbuild.config.js carries the measurements and the reasons.
      */
-    expect(recorderBundle.length).toBeLessThan(325 * 1024);
+    /*
+     * Raised from 348 KB to 352 KB raw on 2026-11-29 (issue #11752; gzip
+     * budget unchanged at 105 KB): multi-frame batching (up to 8 chunks/POST),
+     * 25s AbortController upload timeout, retry/throttle jitter, and pausing
+     * ProductAnalytics route polling while hidden.
+     */
+    expect(recorderBundle.length).toBeLessThan(352 * 1024);
   });
 
   /*
@@ -340,6 +371,9 @@ describe("common allow-list resolver", (): void => {
       `  ["package-from-common", { path: "typeorm", resolveDir: rum, importer: p.join(rum, "ChunkMath.ts") }],`,
       `  ["package-from-src", { path: "rrweb", resolveDir: src, importer: p.join(src, "Recorder.ts") }],`,
       `  ["relative-inside-src", { path: "./Chunker", resolveDir: src, importer: p.join(src, "Recorder.ts") }],`,
+      `  ["relative-allowed-retry-after", { path: "../RetryAfter", resolveDir: rum, importer: p.join(rum, "ChunkMath.ts") }],`,
+      `  ["relative-escape-beside-retry-after", { path: "../API", resolveDir: rum, importer: p.join(rum, "ChunkMath.ts") }],`,
+      `  ["package-from-retry-after", { path: "axios", resolveDir: p.join(config.COMMON_ROOT, "Utils"), importer: p.join(config.COMMON_ROOT, "Utils", "RetryAfter.ts") }],`,
       `];`,
       `const out = {};`,
       `for (const [name, args] of cases) { out[name] = Boolean(config.resolveCommonEscape(args)); }`,
@@ -367,6 +401,10 @@ describe("common allow-list resolver", (): void => {
     { name: "package-from-common", blocked: true },
     { name: "package-from-src", blocked: false },
     { name: "relative-inside-src", blocked: false },
+    // The one file outside Rum that may be inlined, and nothing beside it.
+    { name: "relative-allowed-retry-after", blocked: false },
+    { name: "relative-escape-beside-retry-after", blocked: true },
+    { name: "package-from-retry-after", blocked: true },
   ];
 
   /*

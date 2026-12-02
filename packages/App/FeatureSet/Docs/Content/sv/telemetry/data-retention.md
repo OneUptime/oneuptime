@@ -38,10 +38,12 @@ I sin helhet läser OneUptime de här inställningarna i den här ordningen, och
 - **Inställning 1 till 5 är åsidosättningar av lagringen.** De ingår i [Enterprise Edition](/docs/self-hosted/enterprise), och i Scale-planen på OneUptime Cloud. Utan dem sparas varje post enligt projektets standard.
 - **En ändring gäller för ny telemetri.** En post behåller datumet den stämplades med: en kortare lagring tar inte bort den tidigare, och en längre sparar den inte längre. Nya poster följer en ändring inom ungefär fem minuter.
 - **Undantag följer det de hittades i.** Ett undantag sparas lika länge som det span eller den loggpost det kom från. Session Replays har en egen lagring: se [Andra data med egen lagring](#andra-data-med-egen-lagring).
+- **Säkerhetshändelser lagras på samma sätt.** Detektionsregler, Kör på tidigare händelser och hunts läser bara så långt tillbaka som säkerhetshändelser lagras, och säger det där de skulle behöva mer: se [Säkerhetshändelser](/docs/telemetry/security-events).
+- **Serveromfattande maximal lagringstid.** På en egenhostad installation kan instansadministratören ange **Maximal telemetrilagring (dagar)** och **Standard telemetrilagring (dagar)** i Admin Dashboard (med valfria undantag per projekt). Nya poster överstiger aldrig gällande maxgräns, medan sparade inställningar lämnas orörda.
 
 ## Innan du börjar
 
-- **En roll som ändrar projektet.** Project Owner eller Project Admin ändrar projektets lagring. En tjänsts eller resurs lagring kräver den roll som ändrar dess andra inställningar.
+- **En roll som ändrar projektet.** Projektägare eller Projektadministratör ändrar projektets lagring. En tjänsts eller resurs lagring kräver den roll som ändrar dess andra inställningar.
 - **För åsidosättningar, Enterprise Edition eller Scale-planen.** En installation i egen drift behöver en Enterprise-licens, och ett OneUptime Cloud-projekt Scale-planen eller högre. Projektets standardlagring finns i alla utgåvor och planer.
 
 ## Ändra projektets lagring
@@ -53,7 +55,7 @@ Gå till **Projektinställningar → Telemetri och APM → Datalagring**. **Tele
 
 ### Ange antalet dagar
 
-Klicka på **Edit Retention Settings**, ange antalet dagar, minst 1, och klicka på **Spara ändringar**.
+Klicka på **Redigera lagringsinställningar**, ange antalet dagar, minst 1, och klicka på **Spara ändringar**.
 :::
 
 Det nya talet gäller för varje post som kommer in från och med då och som inte har en egen åsidosättning.
@@ -64,14 +66,14 @@ Det nya talet gäller för varje post som kommer in från och med då och som in
 
 ### För hela projektet
 
-Under standarden, hopfällt under **Fler inställningar**, anger kortet **Lagring efter telemetrityp** dagar för varje typ av telemetri. Klicka på **Edit Overrides**, fyll i de fält du behöver och lämna resten tomma:
+Under standarden, hopfällt under **Fler inställningar**, anger kortet **Lagring efter telemetrityp** dagar för varje typ av telemetri. Klicka på **Redigera åsidosättningar**, fyll i de fält du behöver och lämna resten tomma:
 
 | Typ | Fält |
 | --- | --- |
-| Loggar | **Logs default (days)**, och ett fält för varje loggallvarlighetsgrad |
-| Spår | **Traces default (days)**, och ett fält för varje span-status: Fel, Ok och Ej angiven |
-| Mätvärden | **Metrics default (days)** |
-| Profiler | **Profiles default (days)** |
+| Loggar | **Standard för loggar (dagar)**, och ett fält för varje loggallvarlighetsgrad |
+| Spår | **Standard för traces (dagar)**, och ett fält för varje span-status: Fel, Ok och Ej angiven |
+| Mätvärden | **Standard för mätvärden (dagar)** |
+| Profiler | **Standard för profiler (dagar)** |
 
 Ett fält som lämnas tomt faller tillbaka på nästa inställning i ordningen ovan, så en allvarlighetsgrad utan egna dagar sparar sina loggar enligt standarden för loggar.
 
@@ -79,7 +81,7 @@ Ett fält som lämnas tomt faller tillbaka på nästa inställning i ordningen o
 
 Öppna tjänstens eller resursens sida **Inställningar** och sedan **Fler inställningar**. Dess kort **Datalagring för telemetri** innehåller **Behåll telemetridata i (dagar)**, ett enda tal för allt den skickar, och dess kort **Lagring efter telemetrityp** har samma fält som projektets. Lämna ett fält tomt för att använda projektets inställningar.
 
-Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm-, Proxmox- och Ceph-kluster, lagringssystem, vCenter, databaser, serverlösa funktioner, molnmiljöer, RUM-applikationer och IoT-flottor har alla de här korten. Se [Tjänstekatalogen](/docs/telemetry/services#ändra-en-tjänst) för en tjänsts sida **Inställningar**.
+Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm-, Proxmox- och Ceph-kluster, lagringssystem, vCenter, databaser, serverlösa funktioner, molnmiljöer, RUM-applikationer och IoT-flottor har alla de här korten. Se [Tjänster](/docs/telemetry/services#ändra-en-tjänst) för en tjänsts sida **Inställningar**.
 
 ### När planen eller licensen inte längre omfattar åsidosättningar
 
@@ -92,11 +94,13 @@ Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm
 | --- | --- | --- |
 | Session Replays | 7 dagar om det inte ändras | RUM-applikationens replay-policy: se [Hantera applikationer](/docs/rum/applications#lagring-av-sessionsuppspelningar). |
 | Övervakningsloggar, en rad per kontroll | 1 dag om det inte ändras | På en installation i egen drift, **Lagringstid för övervakningsloggar (dagar)** i Admin Dashboard |
-| Övervakningsmätvärden, och de mätvärden som SLO:er registrerar | 30 dagar om det inte ändras | På en installation i egen drift, **Lagringstid för övervakningsmått (dagar)** i Admin Dashboard |
+| Övervakningsmätvärden, och de mätvärden som SLO:er registrerar | 30 dagar om det inte ändras | På en installation i egen drift, **Lagringstid för övervakningsmätvärden (dagar)** i Admin Dashboard |
+| [Telemetrianvändning](/docs/telemetry/usage), en summa per resurs, signal och dag | 120 dagar om det inte ändras | På en installation i egen drift, **Lagringstid för telemetrianvändning (dagar)** i Admin Dashboard |
+| Lösta incidenter och larm, med sina tidslinjer, anteckningar och filer | Tills projektet väljer en tid | **Incidenter → Inställningar → Datalagring** och **Larm → Inställningar → Datalagring**: se [Datalagring](/docs/incidents/settings#datalagring). På en installation i egen drift håller **Behåll i högst** i Admin Dashboard alla projekt inom en gräns |
 
 ## Vad lagring kostar
 
-- **På OneUptime Cloud** faktureras telemetri per intagen GB, och priset per GB inkluderar 15 dagars lagring. Längre lagring kostar proportionellt mer: 30 dagar kostar dubbelt så mycket per GB som 15. Kortare lagring kostar proportionellt mindre, men lagring kortare än 7 dagar faktureras som 7 dagar. **Projektinställningar → Fakturering och fakturor → Användningshistorik** visar dag för dag hur mycket varje tjänst skickade och hur länge det sparas.
+- **På OneUptime Cloud** faktureras telemetri per intagen GB, och priset per GB inkluderar 15 dagars lagring. Längre lagring kostar proportionellt mer: 30 dagar kostar dubbelt så mycket per GB som 15. Kortare lagring kostar proportionellt mindre, men lagring kortare än 7 dagar faktureras som 7 dagar. **Projektinställningar → Telemetri och APM → Användning** visar dag för dag hur mycket varje tjänst skickade och hur länge det sparas.
 - **När du kör själv** finns telemetrin i ClickHouse, och lagringen multiplicerar dess diskutrymme. Se [Dimensionering](/docs/installation/sizing#lagringstid-och-hur-den-påverkar-lagringen).
 
 Telemetri som du inte behöver kostar ingenting om den aldrig lagras: [Drop-filter och scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules) kasserar den när den kommer in.
@@ -120,6 +124,6 @@ Utgångna poster slutar synas i sökningar, grafer och listor så snart de går 
 :::cards
 - [Intagningsnycklar](/docs/telemetry/ingestion-keys): Skicka telemetri till ditt projekt.
 - [Drop-filter och scrub-regler](/docs/telemetry/drop-filters-and-scrub-rules): Behåll bara den telemetri du behöver.
-- [Tjänstekatalog](/docs/telemetry/services): Ange en tjänsts egen lagring.
+- [Tjänster](/docs/telemetry/services): Ange en tjänsts egen lagring.
 - [Enterprise Edition](/docs/self-hosted/enterprise): Vad åsidosättningar av lagringen följer med.
 :::

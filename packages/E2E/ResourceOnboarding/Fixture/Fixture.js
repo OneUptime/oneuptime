@@ -47,8 +47,10 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
 import KubernetesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Layout";
 import KubernetesClustersPage from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/Clusters";
 import DockerLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Docker/Layout";
@@ -599,6 +601,31 @@ ModelAPI.create = ModelAPI.createOrUpdate;
 async function handleApi(method, options) {
   const url = options.url.toString();
   fixture.apiRequests.push({ method, url });
+
+  /*
+   * Whether another record has the name a form holds (#10761): a RUM
+   * application's name is its project's own, so Create RUM Application's
+   * form asks as the name is typed (SuiteHelpers/UniqueNameAnswers).
+   */
+  const names = method === "GET" ? answerUniqueNames({ url }) : null;
+  if (names) {
+    return new HTTPResponse(200, names, {});
+  }
+
+  /*
+   * Recommended alert coverage for Kubernetes and database lists (#11074):
+   * none covered in this onboarding fixture, which has no monitors.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body: options.data || {},
+    monitors: [],
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -619,13 +646,27 @@ API.fetch = async (options) => {
   return handleApi(options.method || "GET", options);
 };
 
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-  },
+  resources: await localeResources({
+    language: language,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

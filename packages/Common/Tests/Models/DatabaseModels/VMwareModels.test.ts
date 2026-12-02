@@ -18,6 +18,7 @@ import Permission, {
   PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { isProductLevelPermission } from "../../../Types/Product/ProductLevels";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -625,7 +626,6 @@ describe("VMware database models", () => {
         "metricsUpdatedAt",
         "lastSeenAt",
         "createdByUserId",
-        "deletedByUserId",
       ]) {
         expect(columns).toContain(column);
       }
@@ -1012,7 +1012,14 @@ describe("VMware database models", () => {
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
-        expect(props!.isAssignableToTenant).toBe(true);
+        /*
+         * Offered to a custom role, but Edit vCenter Feed: a feed's entries
+         * are never edited, so it is retired (#8275).
+         */
+        expect({ name, offered: props!.isAssignableToTenant }).toEqual({
+          name,
+          offered: name !== "EditVMwareVCenterFeed",
+        });
         expect(props!.isRolePermission).toBe(false);
         expect(props!.group).toBe("Telemetry");
         expect(props!.title.length).toBeGreaterThan(0);
@@ -1024,14 +1031,26 @@ describe("VMware database models", () => {
         expect(props!.description).not.toContain("Proxmox");
       }
 
-      // No stray extra members — the catalogue must not sprout a 24th.
+      /*
+       * No stray extra members — the catalogue must not sprout a 24th. The
+       * product's levels (#10289) are a family of their own, pinned below.
+       */
       const vmwareEnumMembers: Array<string> = Array.from(enumValues).filter(
         (value: string) => {
-          return value.includes("VMware");
+          return value.includes("VMware") && !isProductLevelPermission(value);
         },
       );
 
       expect(vmwareEnumMembers.sort()).toEqual([...VMWARE_PERMISSIONS].sort());
+
+      // VMware's three levels, and no other VMware-named permission.
+      expect(
+        Array.from(enumValues)
+          .filter((value: string) => {
+            return value.includes("VMware") && isProductLevelPermission(value);
+          })
+          .sort(),
+      ).toEqual(["VMwareAdmin", "VMwareMember", "VMwareViewer"]);
     });
 
     test("vCenter Delete/Edit/Read are label-scoped access-control permissions; everything else is not", () => {

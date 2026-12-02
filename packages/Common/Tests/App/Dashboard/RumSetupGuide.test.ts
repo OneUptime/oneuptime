@@ -8,6 +8,7 @@ import {
   RUM_CLIENTS,
   RUM_EXAMPLE_APP_NAMES,
   RUM_MOBILE_SETUP_DOCS_URL,
+  RUM_ANDROID_SETUP_DOCS_URL,
   RUM_TROUBLESHOOTING_DOCS_URL,
   RumClient,
   getRumBrowserInstallCommand,
@@ -151,12 +152,16 @@ describe("the client picker", () => {
     expect(resolveRumClient("mobile")).toBe("mobile");
   });
 
-  test("a browser is handed a Browser key, a mobile app a Server key", () => {
+  /*
+   * A mobile app ships its key to everyone who installs it, so it is never
+   * handed a Server key, which writes everything from anywhere (#6457).
+   */
+  test("a browser is handed a Browser key, a mobile app a Mobile key", () => {
     expect(getRumIngestionKeyType("browser")).toBe(
       TelemetryIngestionKeyType.Browser,
     );
     expect(getRumIngestionKeyType("mobile")).toBe(
-      TelemetryIngestionKeyType.Server,
+      TelemetryIngestionKeyType.Mobile,
     );
   });
 });
@@ -170,7 +175,7 @@ describe.each(CLIENT_KEYS)("the %s guide", (client: RumClient) => {
     expect(guide.keyStep?.endpointLabel).toBe("OTLP Endpoint");
     expect(guide.keyStep?.endpointValue).toBe(`${URL}/otlp`);
     expect(guide.keyStep?.description).toContain(
-      client === "mobile" ? "Server key" : "Browser key",
+      client === "mobile" ? "Mobile key" : "Browser key",
     );
     // Rendered as plain text.
     expect(guide.keyStep?.description).not.toMatch(/[`*[\]]/);
@@ -239,12 +244,19 @@ describe.each(CLIENT_KEYS)("the %s guide", (client: RumClient) => {
   });
 
   test("links to its own setup page and the troubleshooting page, which exist", () => {
-    expect(guide.links).toEqual([
+    expect(guide.links).toEqual(
       client === "mobile"
-        ? { title: "Mobile setup", url: RUM_MOBILE_SETUP_DOCS_URL }
-        : { title: "Browser setup", url: RUM_BROWSER_SETUP_DOCS_URL },
-      { title: "RUM troubleshooting", url: RUM_TROUBLESHOOTING_DOCS_URL },
-    ]);
+        ? [
+            { title: "Mobile setup", url: RUM_MOBILE_SETUP_DOCS_URL },
+            // OpenTelemetry Android, the SDK a native app sends with (#9533).
+            { title: "Android setup", url: RUM_ANDROID_SETUP_DOCS_URL },
+            { title: "RUM troubleshooting", url: RUM_TROUBLESHOOTING_DOCS_URL },
+          ]
+        : [
+            { title: "Browser setup", url: RUM_BROWSER_SETUP_DOCS_URL },
+            { title: "RUM troubleshooting", url: RUM_TROUBLESHOOTING_DOCS_URL },
+          ],
+    );
     for (const link of guide.links || []) {
       expect(docsPageExists(link.url)).toBe(true);
     }
@@ -274,14 +286,14 @@ describe.each(CLIENT_KEYS)("the %s guide", (client: RumClient) => {
       "propagateTraceHeaderCorsUrls",
       "Never ship a Server ingestion key to a browser",
       "web_vital.lcp",
-      "Setting `service.name` alone is not enough",
+      "**Keep `browserDetector`.**",
     ];
     const mobileOnly: Array<string> = [
       "OTEL_RESOURCE_ATTRIBUTES",
       "device.model.identifier",
       "device.manufacturer",
-      "Mobile needs a Server key",
-      "release train",
+      "Anyone who has your app can copy its key",
+      "rotate the key with your releases",
       "opentelemetry-swift",
     ];
     for (const text of browserOnly) {
@@ -367,7 +379,7 @@ describe("the browser guide", () => {
       'import { defaultResource, detectResources, resourceFromAttributes } from "@opentelemetry/resources";',
       'import { browserDetector } from "@opentelemetry/opentelemetry-browser-detector";',
       'import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";',
-      "// browserDetector supplies the browser.* attributes that make this RUM.",
+      "// browserDetector supplies the browser.* attributes the Clients tab lists.",
       "const resource = defaultResource()",
       "  .merge(detectResources({ detectors: [browserDetector] }))",
       "const provider = new WebTracerProvider({",
@@ -391,9 +403,47 @@ describe("the browser guide", () => {
     expect(setup).toContain("the **first** import of your app");
   });
 
-  test("keeps the browser detector warning next to the snippet", () => {
+  /*
+   * A Browser key files everything it sends as this app (#10539), so the
+   * detector no longer decides whether it is RUM: the note next to the
+   * snippet says what it still does.
+   */
+  test("keeps the browser detector note next to the snippet", () => {
     expect(guide.steps[1]!.markdown).toContain(
-      "> **Setting `service.name` alone is not enough.** The OpenTelemetry browser SDKs do not add `browser.*` attributes unless you enable the browser resource detector or set them yourself — without them this becomes a backend Service, not a RUM application.",
+      "> [!NOTE]\n> **Keep `browserDetector`.** Everything a Browser key sends is filed as this application, but the OpenTelemetry browser SDKs add no `browser.*` attributes unless you enable the browser resource detector or set them yourself — and without `browser.platform` the **Clients** tab lists no platforms.",
+    );
+    expect(guide.steps[1]!.markdown).not.toContain("alone is not enough");
+  });
+
+  /*
+   * What a copied Browser key writes is this page's browser RUM, never a
+   * host, a cluster or a backend Service (#10539). The guide says so where
+   * it says how a browser app is recognised, and the topic for an app
+   * filed as a Service names the key that files it here.
+   */
+  test("says a Browser key files everything it sends as this app", () => {
+    const recognised: string = topicNamed(
+      guide.advanced,
+      "How OneUptime recognises a browser app",
+    );
+    expect(recognised).toContain(
+      "Everything a Browser key sends is filed as this browser app, whatever its resource says. The key keeps only what a page says about itself on the resource — such as its `service.*`, `browser.*`, `user_agent.*` and `telemetry.*` attributes and its `oneuptime.label.*` labels — and drops the rest, so a copied key cannot pass its telemetry off as a host, a cluster or a backend service.",
+    );
+    expect(recognised).toContain(
+      "With any other key, OneUptime classifies telemetry as **RUM** when its resource carries client attributes",
+    );
+    expect(
+      topicNamed(
+        guide.troubleshooting,
+        "The app shows up under Services instead of Real User Monitoring",
+      ),
+    ).toContain(
+      "The telemetry was sent with a key other than a Browser key, and its resource carries no browser attribute, so it was filed as a backend Service. Send with a Browser key (step 1), which files everything it sends as this app,",
+    );
+    expect(
+      topicNamed(guide.advanced, "Send logs, metrics and Core Web Vitals"),
+    ).toContain(
+      "Build them with the same `resource` object, so their logs and metrics are filed under this application too.",
     );
   });
 
@@ -447,7 +497,7 @@ describe("the browser guide", () => {
       "The Clients tab is empty on Safari or Firefox",
       'Core Web Vitals say "No web vitals reported yet"',
       "The application's tabs are empty",
-      'Status shows "Disconnected" while the app is live',
+      'Status shows "No recent traffic" while people use the app',
     ]);
     expect(
       topicNamed(guide.troubleshooting, "The request is blocked or refused"),
@@ -479,22 +529,46 @@ describe("the mobile guide", () => {
       ].join("\n"),
     );
     expect(configure).toContain(
-      "Most mobile SDKs set the `device.*` attributes for you — verify it, and set them explicitly as above if the application is filed under Services instead.",
+      "Most mobile SDKs set the `device.*` attributes for you. `device.model.identifier` fills the **Clients** tab, so set it as above if yours does not.",
     );
     expect(configure).toContain(`[Mobile Setup](${RUM_MOBILE_SETUP_DOCS_URL})`);
   });
 
-  test("keeps the warning that a mobile app needs a Server key", () => {
-    expect(guide.keyStep?.description).toContain(
-      "a Browser key is checked against the Origin header, which mobile SDKs do not send",
+  /*
+   * Whatever ships in an app is public (#6457): the guide says so, says
+   * what a copy of its Mobile key can and cannot do, and what it still can.
+   */
+  test("says the app ships a Mobile key, what a copy can do, and what it still can", () => {
+    expect(guide.keyStep?.description).toBe(
+      "Mobile apps send with a Mobile key. It ships inside your app, so anyone who has the app can copy it, but a copy can only send this app's traces, logs, metrics and session replays, all filed under the service name the key is pinned to. Pick a key or create one; the settings below update to use it.",
     );
-    expect(
-      topicNamed(guide.advanced, "Protect the key shipped in your app"),
-    ).toContain(
-      "> **Mobile needs a Server key, and a mobile bundle can be unpacked.** A Browser key is enforced against the `Origin` header, which a mobile SDK does not send, so it cannot be used here.",
+    const protect: string = topicNamed(
+      guide.advanced,
+      "Protect the key shipped in your app",
+    );
+    expect(protect).toContain(
+      "> **Anyone who has your app can copy its key.** That is why it is a Mobile key: a copy can only send this app's traces, logs, metrics and session replays, filed under the service name the key is pinned to, and never from a web page. It can still send made-up data for this app, up to the key's limit, so set an expiry, rotate the key with your releases, and turn it off if it is misused.",
+    );
+    expect(protect).toContain(
+      "Never ship a **Server** key in an app instead: it can write every kind of telemetry into this project, from anywhere, as any service.",
     );
     expect((guide.prerequisites || []).join("\n")).toContain(
+      "the **Mobile** key in step 1 is pinned to it",
+    );
+    expect(getSetupGuideMarkdown(guide)).not.toContain(
       "**Server** ingestion key",
+    );
+  });
+
+  // The refusal a Mobile key's session replays can meet (#10540).
+  test("a 422 says a Mobile key's session replays are its own app's", () => {
+    expect(
+      topicNamed(
+        guide.troubleshooting,
+        "The key check returns 401, or the key is refused",
+      ),
+    ).toContain(
+      "A Mobile key sends only the app's OTLP traces, logs and metrics, over HTTP, and its session replays, and never from a web page: an SDK that exports over gRPC, a request that carries an `Origin` header, or another app's recording, is refused.",
     );
   });
 
@@ -522,10 +596,51 @@ describe("the mobile guide", () => {
     ]);
   });
 
-  test("React Native is told it still needs a Server key", () => {
-    expect(
-      topicNamed(guide.advanced, "SDK notes for Android, iOS and React Native"),
-    ).toContain("It still sends with a **Server** key");
+  /*
+   * A React Native app ships one key (#10540): its session replays go with
+   * the same Mobile key, as the app its pinned service name names.
+   */
+  test("React Native sends with a Mobile key, like any mobile app, and so do its session replays", () => {
+    const notes: string = topicNamed(
+      guide.advanced,
+      "SDK notes for Android, iOS and React Native",
+    );
+    expect(notes).toContain(
+      "It sends with a **Mobile** key, like any mobile app, and so do its [session replays](/docs/telemetry/session-replay#install-in-react-native): give the replay SDK the same key, with the key's pinned service name as `appIdentifier`.",
+    );
+    expect(notes).not.toContain("**Server** key");
+    expect(notes).not.toContain("**Browser** key");
+  });
+
+  /*
+   * Read from OpenTelemetry Android 1.8's AndroidResource (#9533): it sets
+   * device.model.identifier, device.model.name and device.manufacturer, and
+   * an app.installation.id, never a device.id - the guide used to say it
+   * did.
+   */
+  test("says what OpenTelemetry Android really sets, and sends Android readers to its page", () => {
+    const notes: string = topicNamed(
+      guide.advanced,
+      "SDK notes for Android, iOS and React Native",
+    );
+
+    expect(notes).toContain(
+      "sets `device.model.identifier`, `device.model.name` and `device.manufacturer` on its own resource",
+    );
+    expect(notes).toContain("it sends no `device.id`");
+    expect(notes).not.toContain("install-scoped `device.id`");
+    expect(notes).toContain(`[Android Setup](${RUM_ANDROID_SETUP_DOCS_URL})`);
+    expect(notes).not.toContain("pre-1.0");
+  });
+
+  test("names crashes and ANRs among what a mobile app gets, and no page views", () => {
+    const whatYouGet: string = topicNamed(guide.advanced, "What you get");
+
+    expect(whatYouGet).toContain(
+      "the crashes and ANRs your app reports, as unhandled exceptions",
+    );
+    expect(whatYouGet).toContain("an ANR is listed as the type `ANR`");
+    expect(whatYouGet).not.toMatch(/page views/i);
   });
 
   test("the troubleshooting topics", () => {
@@ -534,9 +649,39 @@ describe("the mobile guide", () => {
       "The app shows up under Services instead of Real User Monitoring",
       "The Clients tab is empty",
       "The application's tabs are empty",
-      'Status shows "Disconnected" while the app is live',
+      'Status shows "No recent traffic" while people use the app',
     ]);
   });
+});
+
+/*
+ * Issue #6191: the guide names the status the way the application's pill
+ * says it - Receiving data, and No recent traffic once nobody has used the
+ * app for fifteen minutes, which it says is normal - and never calls an
+ * application Connected or Disconnected.
+ */
+describe("the status the guide names", () => {
+  test.each(CLIENT_KEYS)(
+    "the %s guide says Receiving data and No recent traffic, and that quiet is normal",
+    (client: RumClient) => {
+      const content: SetupGuideContent = guideFor(client);
+      const whatYouGet: string = topicNamed(content.advanced, "What you get");
+      const quiet: string = topicNamed(
+        content.troubleshooting,
+        'Status shows "No recent traffic" while people use the app',
+      );
+
+      expect(whatYouGet).toContain(
+        "The application shows **Receiving data** while telemetry keeps arriving, and **No recent traffic** after 15 minutes without any, which is normal while nobody is using the app.",
+      );
+      expect(quiet).toContain(
+        "Status turns to **No recent traffic** after 15 minutes without telemetry. That is expected while nobody uses the app.",
+      );
+      expect(getSetupGuideMarkdown(content)).not.toMatch(
+        /\*\*(Connected|Disconnected)\*\*|"Disconnected"/,
+      );
+    },
+  );
 });
 
 describe("the application name", () => {
@@ -641,7 +786,25 @@ describe("what the guide says matches the product", () => {
     );
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
-    const classify: string = ingest.slice(start, end);
+
+    /*
+     * The ingest reads a resource with the RUM client classifier it shares
+     * with Inventory since #11257 (getRumClientKindOfResource), handing it
+     * what names a machine.
+     */
+    const kinds: string = read("packages/Common/Types/Rum/RumClientKind.ts");
+    const kindStart: number = kinds.indexOf(
+      "export function getRumClientKindOfResource(",
+    );
+    expect(kindStart).toBeGreaterThan(-1);
+    const kindEnd: number = kinds.indexOf("\n}\n", kindStart);
+    expect(kindEnd).toBeGreaterThan(kindStart);
+
+    const classify: string = `${ingest.slice(start, end)}\n${kinds.slice(
+      kindStart,
+      kindEnd,
+    )}`;
+    expect(classify).toContain("return getRumClientKindOfResource({");
     for (const attribute of [
       "browser.platform",
       "browser.language",
@@ -691,19 +854,20 @@ describe("what the guide says matches the product", () => {
     expect(discovery).toContain('"telemetry.sdk.version"');
   });
 
-  test("a Browser key can write exactly traces, logs, metrics and session replays", () => {
+  test("a Browser key can write exactly traces, logs, metrics, session replays and Sentry reports", () => {
     expect(Array.from(BROWSER_ALLOWED_INGEST_SURFACES).sort()).toEqual(
       [
         TelemetryIngestSurface.OtelTraces,
         TelemetryIngestSurface.OtelLogs,
         TelemetryIngestSurface.OtelMetrics,
         TelemetryIngestSurface.SessionReplay,
+        TelemetryIngestSurface.Sentry,
       ].sort(),
     );
     expect(
       topicNamed(guideFor("browser").advanced, "Browser ingestion keys"),
     ).toContain(
-      "it can only write traces, logs, metrics and session replays — not profiles, source maps, syslog, Fluent, Pyroscope or security events;",
+      "it can only write traces, logs, metrics, session replays and Sentry browser SDK reports — not profiles, source maps, syslog, Fluent, Pyroscope or security events;",
     );
   });
 

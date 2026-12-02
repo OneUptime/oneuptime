@@ -1,4 +1,8 @@
+import OneUptimeDate from "Common/Types/Date";
+import { withDateDisplayLanguage } from "Common/Types/DateLanguage";
+import { writeReaderDay } from "Common/UI/Utils/ReaderMoments";
 import { formatNameList } from "../AiAccess/AiAccessModes";
+import { CREATED_IMPORT_RESULT } from "../../Utils/ImportResultWords";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import {
@@ -31,6 +35,9 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 
 /*
  * EVERY WORD THE IMPORT PAGE SAYS ABOUT A TOOL, AN ITEM OR A RUN.
@@ -155,15 +162,30 @@ export const TOOL_IMPORT_ACTION_LABELS: Record<ToolImportAction, string> = {
   [ToolImportAction.Skip]: translationKey("Not brought over"),
 };
 
-// The badge on an item in the report, and the counts at its top.
+/*
+ * The badge on an item in the report. "Created" is the import outcome's
+ * own key (ImportResultWords), never the date column's "Created"; the
+ * translator reads it "Created" in English (Common/Types/MeaningKeys).
+ * Draw the badge with getToolImportOutcomeLabel.
+ */
 export const TOOL_IMPORT_OUTCOME_LABELS: Record<ToolImportOutcome, string> = {
-  [ToolImportOutcome.Created]: translationKey("Created"),
+  [ToolImportOutcome.Created]: CREATED_IMPORT_RESULT,
   [ToolImportOutcome.Invited]: translationKey("Invited"),
   [ToolImportOutcome.Matched]: translationKey("Already in OneUptime"),
   [ToolImportOutcome.AlreadyImported]: translationKey("Imported before"),
   [ToolImportOutcome.Skipped]: translationKey("Not brought over"),
   [ToolImportOutcome.Failed]: translationKey("Failed"),
 };
+
+// An item's outcome, as its badge in the report says it.
+export function getToolImportOutcomeLabel(
+  translator: Translator,
+  outcome: ToolImportOutcome,
+): string {
+  const label: string = TOOL_IMPORT_OUTCOME_LABELS[outcome];
+
+  return translator.translateText(label) || label;
+}
 
 export const TOOL_IMPORT_STATUS_LABELS: Record<ToolImportRunStatus, string> = {
   [ToolImportRunStatus.Reading]: translationKey("Reading"),
@@ -389,6 +411,9 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
   [ToolImportNoteCode.PartNotAdded]: translationKey(
     "{{name}} could not be added: {{error}}",
   ),
+  [ToolImportNoteCode.NameNumbered]: translationKey(
+    "Its name was already taken in this project, so it was created as {{name}}.",
+  ),
   [ToolImportNoteCode.CouldNotRead]: translationKey(
     "The API key cannot read {{kind}}, so none are shown.",
   ),
@@ -453,7 +478,7 @@ export const TOOL_IMPORT_NOTE_TEMPLATES: Record<ToolImportNoteCode, string> = {
     "It signs in with a password in {{tool}}. Passwords are not copied: add it to the monitor with a monitor secret.",
   ),
   [ToolImportNoteCode.MonitorBodyLeftOut]: translationKey(
-    "Its request body is not a JSON object, the only kind OneUptime sends, so it is left out.",
+    "Its form fields could not be read, so its request body is left out. Add the body to the monitor as text.",
   ),
   [ToolImportNoteCode.MonitorPaused]: translationKey(
     "It is paused in {{tool}}, so it starts unticked, and comes over paused.",
@@ -973,11 +998,17 @@ export const TOOL_IMPORT_SERVER_MESSAGES: ReadonlyArray<string> = [
     "You are no longer a member of this project, so the import was stopped.",
   ),
   translationKey(
-    "You may not create anything an import brings over. Ask a project owner or admin to run the import.",
+    "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import.",
   ),
 ];
 
-// A date the server sent (ISO 8601), written the reader's way.
+/*
+ * A date the server sent (ISO 8601) - when a layer of a tool's schedule
+ * starts or ends, an instant - written the reader's way: its day in the
+ * zone they picked, in `language` ("Dec 31, 2026", "31. Dez. 2026"). The
+ * browser wrote it in its own zone, so a layer that ended at 02:00 UTC on
+ * the 31st read "Dec 30" for a reader who picked UTC (issue #8231).
+ */
 export function formatToolImportDate(value: string, language: string): string {
   const time: number = Date.parse(value);
 
@@ -986,17 +1017,22 @@ export function formatToolImportDate(value: string, language: string): string {
   }
 
   try {
-    return new Date(time).toLocaleDateString(language || "en", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
+    return withDateDisplayLanguage(language || "en", (): string => {
+      return writeReaderDay(new Date(time));
     });
   } catch {
     return new Date(time).toISOString().slice(0, 10);
   }
 }
 
-// A date and time the server sent (ISO 8601), written the reader's way.
+/*
+ * A date and time the server sent (ISO 8601), written the reader's way, as
+ * every other date and time on the Dashboard (OneUptimeDate): in the zone
+ * they picked, on their 12- or 24-hour clock and in `language` - "Nov 5,
+ * 2026, 5:14 AM", "5. Nov. 2026, 05:14". Written with the language's own
+ * clock it read "5:14" in German beside a table's "05:14", and in the
+ * browser's zone rather than the reader's (issue #7649).
+ */
 export function formatToolImportDateTime(
   value: string,
   language: string,
@@ -1008,12 +1044,10 @@ export function formatToolImportDateTime(
   }
 
   try {
-    return new Date(time).toLocaleString(language || "en", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
+    return withDateDisplayLanguage(language || "en", (): string => {
+      return OneUptimeDate.getDateAsLocalShortDateTimeString(new Date(time), {
+        showYear: true,
+      });
     });
   } catch {
     return new Date(time).toISOString().slice(0, 16).replace("T", " ");
@@ -1035,8 +1069,25 @@ function toTemplateValue(
     return formatToolImportDate(value, translator.language);
   }
 
+  /*
+   * The project's incident state an imported state was matched to, read by
+   * its list (Common/Utils/DefaultRecordNames): one a project starts with
+   * ("Resolved") in the reader's words, a state it named itself as written.
+   */
+  if (key === "state" && typeof value === "string") {
+    return recordNameInSentence(StateListType.IncidentState, value);
+  }
+
   if (DURATION_VALUES.includes(key) && typeof value === "number") {
     return durationValue(value);
+  }
+
+  /*
+   * A part that could not be added says why in the server's words
+   * (PartNotAdded): said as any error in a sentence is (#7307).
+   */
+  if (key === "error" && typeof value === "string") {
+    return errorInSentence(value);
   }
 
   if (typeof value === "number") {
@@ -1048,8 +1099,9 @@ function toTemplateValue(
 
 /*
  * A note in the reader's language. Values are put in as they are, except a
- * kind (translated with the sentence), a date and a number (written the
- * reader's way). A note this build has no sentence for says nothing.
+ * kind (translated with the sentence), an incident state's name (read by
+ * its list), a date and a number (written the reader's way), and an error
+ * (errorInSentence). A note this build has no sentence for says nothing.
  */
 export function describeToolImportNote(
   note: ToolImportNote,

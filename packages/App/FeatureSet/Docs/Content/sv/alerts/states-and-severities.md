@@ -65,7 +65,7 @@ Ett tillstånd som du lägger till är ett steg som ditt team går igenom och so
 :::steps
 ### Öppna listan över tillstånd
 
-Gå till **Larm → Inställningar → Larmstatus**. Kortet **Larm Tillstånd** listar dina tillstånd i deras ordning. Varje rad visar färg och namn, vad ett larm i det **Räknas som**, och beskrivningen.
+Gå till **Larm → Inställningar → Larmstatus**. Kortet **Larmstatusar** listar dina tillstånd i deras ordning. Varje rad visar färg och namn, vad ett larm i det **Räknas som**, och beskrivningen.
 
 ### Skapa tillståndet
 
@@ -106,18 +106,18 @@ Incidenter börjar med tre allvarlighetsgrader och larm med två. När mallen i 
 
 ## Redigera allvarlighetsgrader
 
-Gå till **Larm → Inställningar → Larmallvar**. Kortet **Larm Allvarligheter** listar dem med den allvarligaste först; dra en rad för att ändra dess rang. **Skapa Larmallvar** lägger till en sist i listan, som den minst allvarliga, med samma **Namn**, **Beskrivning** och **Färg** som ett tillstånd.
+Gå till **Larm → Inställningar → Larmallvar**. Kortet **Allvarlighetsgrader för larm** listar dem med den allvarligaste först; dra en rad för att ändra dess rang. **Skapa Larmallvar** lägger till en sist i listan, som den minst allvarliga, med samma **Namn**, **Beskrivning** och **Färg** som ett tillstånd.
 
 Rangen avgör vilken allvarlighetsgrad som vinner där OneUptime jämför dem: En episods allvarlighetsgrad stiger till den hos det allvarligaste larmet som ansluter till den. Allvarlighetsgrader har inga flaggor och inget borttagningslås: Vilken allvarlighetsgrad som helst kan tas bort, även de två förifyllda.
 
-En allvarlighetsgrad larmar ingen på egen hand. För att larma efter allvarlighetsgrad lägger du till en jourregel vars **Larm Allvarligheter** matchar den: se [Larmregler och inställningar](/docs/alerts/settings). Att ändra ett larms allvarlighetsgrad skriver en post i dess flöde och matchar dess påminnelseregel på nytt.
+En allvarlighetsgrad larmar ingen på egen hand. För att larma efter allvarlighetsgrad lägger du till en jourregel vars **Allvarlighetsgrader för larm** matchar den: se [Larmregler och inställningar](/docs/alerts/settings). Att ändra ett larms allvarlighetsgrad skriver en post i dess flöde och matchar dess påminnelseregel på nytt.
 
 ## Arkivera en status eller allvarlighetsgrad
 
 Arkivera en status eller allvarlighetsgrad som ditt team inte längre ska använda, i stället för att ta bort den. Arkivering ändrar inget larm. Att ta bort en status tar bort dess rader ur varje larms historik, och en allvarlighetsgrad kan inte tas bort så länge larm har den.
 
 - **Arkivera** finns i radens meny **⋯**. Den frågar först och listar de regler, mätningar, monitorkriterier och arbetsflöden som är inställda på att använda värdet: De fortsätter att använda det tills du ändrar dem.
-- **Personernas egna jourregler finns kvar.** För en allvarlighetsgrad säger dialogen också hur många personer som har jourregler för den. De reglerna förblir som de är, så larm med den larmar fortfarande de personerna. På varje persons sida **Jourregler** kommer den arkiverade allvarlighetsgraden sist, markerad med **Arkiverad**: Dess regler kan ändras eller tas bort, men inga nya kan läggas till.
+- **Personernas egna jourregler finns kvar.** För en allvarlighetsgrad säger dialogen också hur många personer som har jourregler för den. De reglerna förblir som de är, så larm med den larmar fortfarande de personerna. På varje persons sida **Så når man mig** kommer den arkiverade allvarlighetsgraden sist, markerad med **Arkiverad**: Dess regler kan ändras eller tas bort, men inga nya kan läggas till.
 - **Ingen kan välja den igen.** **Ändra tillstånd**, larmets sidhuvud, Slack, Microsoft Teams, regler och monitorkriterier utelämnar den. API:et, Terraform och MCP avvisar den och anger värdet och var den kan avarkiveras.
 - **Larm behåller den.** Ett larm som har den behåller den vid varje senare redigering, dess statustidslinje visar den fortfarande, och du kan fortfarande filtrera på den.
 - **Arkiverade värden listas för sig**, i det hopfällda avsnittet **Arkiverade larmstatusar** eller **Arkiverade allvarlighetsgrader för larm** under tabellen, med vem som arkiverade varje värde och när. **Avarkivera** återställer ett som det var.
@@ -129,9 +129,9 @@ Arkivera en status eller allvarlighetsgrad som ditt team inte längre ska använ
 
 | Sätt                 | Var                                                                                       | Vad det frågar efter                                                                                                                 |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knappar i sidhuvudet** | Larmets sidhuvud: **Bekräfta**, **Lös** och **Ändra tillstånd till** i dess meny **⋯**     | En kort bekräftelse, **Bekräfta larm**, **Lös larm** eller **Markera larm som {{state}}**, med en valfri anteckning under **Lägg till en privat anteckning**. |
-| **State timeline**   | **Tillståndstidslinje** i larmets sidomeny                                                | En rad som du lägger till manuellt, med **Larmstatus** och **Börjar den**.                                                            |
-| **Rad i listan** | Menyn **⋯** på ett larms rad i larmlistan: **Bekräfta**, **Lös** och **Ändra tillstånd** | Bekräftelsen från sidhuvudet, med larmets namn. Ett larm som en annan ändring har flyttat under tiden lämnas som det är, och dialogen säger varför. |
+| **Knappar i sidhuvudet** | Larmets sidhuvud: **Bekräfta**, **Lös** och **Ändra tillstånd till** i dess meny **⋯**     | En kort bekräftelse, **Bekräfta larm**, **Lös larm** eller **Markera larm som {{state}}**, med en valfri anteckning under **Lägg till en privat anteckning**. En lösning fäller även ihop en valfri rotorsak under **Lägg till rotorsaken**. |
+| **Tillståndstidslinje**   | **Tillståndstidslinje** i larmets sidomeny                                                | En rad som du lägger till manuellt, med **Larmstatus** och **Börjar den**.                                                            |
+| **Rad i listan** | Menyn **⋯** på ett larms rad i larmlistan: **Bekräfta**, **Lös** och **Ändra tillstånd** | Bekräftelsen från sidhuvudet, med larmets namn. Ett larm som en annan ändring har flyttat under tiden lämnas som det är, och dialogen säger varför. Den frågar inte efter rotorsaken. |
 | **Massändring**      | **Bekräfta**, **Lös** eller **Ändra tillstånd** på ett urval i larmlistan                                             | Tillståndet, och en privat anteckning som läggs till på varje larm. Larm som redan är i eller efter tillståndet hoppas över.           |
 | **Automatiskt**      | En monitor, en episod, en länkad incident eller din egen kod                              | **Lös larm automatiskt** i en monitors kriterier, en episods tillståndsändring, incidentreglagen på [Länkade larm](/docs/incidents/linked-alerts) eller en rad som skapas på `/api/alert-state-timeline`. |
 
@@ -155,6 +155,12 @@ Ett larm är löst när det flyttas till ditt lösta tillstånd, eller till ett 
 - **Dess monitor kan utlösa ett nytt larm.** Ett kriterium håller ett öppet larm åt gången; när det är löst öppnar nästa matchning ett nytt.
 
 Att gå vidare från **Löst** till ett tillstånd efter det, till exempel "Stängd", ändrar inget av detta: Larmet var redan löst.
+
+## Ange rotorsaken när du löser
+
+När larmets sidhuvud löser det, med **Lös** eller med **Ändra tillstånd till** ett löst tillstånd, fäller bekräftelsen ihop en valfri **Rotorsak** under **Lägg till rotorsaken**: varför det hände. Det du skriver där blir larmets rotorsak, som om du hade skrivit det på dess sida **Rotorsak**, och OneUptime AI:s utredning av larmet jämförs med det (se [Hur bra OneUptime AI klarar sig](/docs/ai/ai-sre#hur-bra-oneuptime-ai-klarar-sig)). Lämnar du det tomt löses larmet som tidigare och behåller den rotorsak det har.
+
+Att ange den kräver behörighet att redigera larmet, utöver behörigheten att ändra dess tillstånd: den som saknar den erbjuds inte **Lägg till rotorsaken**, och en tillståndsändring som den personen skickar med en rotorsak avvisas helt, så larmet behåller sitt tillstånd. Via API:et skickar du den med raden du skapar på `/api/alert-state-timeline`, som `writtenRootCause` i `miscDataProps`.
 
 ## Tillståndstidslinjen
 

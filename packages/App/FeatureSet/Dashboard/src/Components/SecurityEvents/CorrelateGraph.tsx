@@ -30,8 +30,11 @@ import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
+import { RefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
+import { isPeriodRefused } from "./RefusedTelemetry/RefusedTelemetryModel";
+import RefusedTelemetryRangeNote from "./RefusedTelemetry/RefusedTelemetryRangeNote";
+import useProjectRefusedTelemetry from "./RefusedTelemetry/useProjectRefusedTelemetry";
 import IconProp from "Common/Types/Icon/IconProp";
-import { Slate500 } from "Common/Types/BrandColors";
 import Input from "Common/UI/Components/Input/Input";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Button, {
@@ -50,6 +53,13 @@ import Loader, { LoaderType } from "Common/UI/Components/Loader/Loader";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import {
+  PluralTemplate,
+  translatableTerm,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { useTranslation } from "react-i18next";
 import { LayoutPoint } from "../../Utils/LayeredGraphLayout";
 import computeCorrelationLayout from "../../Utils/CorrelationGraphLayout";
@@ -101,12 +111,30 @@ import {
   CorrelateClassEventsPanel,
   CorrelateObservablePivotPanel,
   CorrelateOverview,
+  formatEventCount,
 } from "./CorrelateInspector";
 import {
   CorrelateGraphLegend,
   CorrelateResultStats,
 } from "./CorrelateResultSummary";
 import SecurityEventDetail from "./SecurityEventDetail";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+
+/*
+ * The results header's count and window, each one sentence in the reader's
+ * language: the count in its plural forms ("3 matching events."), and the
+ * window's two ends where the language puts them, as a hunt's run says it.
+ * They read a count beside English's 1-or-more noun, and "Searched" then
+ * two dates around an en dash (#8290).
+ */
+export const MATCHING_EVENTS_FOUND: PluralTemplate = {
+  one: "{{count}} matching event.",
+  other: "{{count}} matching events.",
+};
+
+export const SEARCHED_WINDOW: string = translationKey(
+  "Searched {{start}} to {{end}}",
+);
 
 /*
  * Entity-neighborhood graph over security events: the applied filter in the
@@ -404,6 +432,7 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
   const t: (value: string) => string = (value: string): string => {
     return translateString(value) || value;
   };
+  const translator: Translator = useTranslator();
 
   const [quickValue, setQuickValue] = useState<string>("");
   const [draftConditions, setDraftConditions] = useState<
@@ -432,6 +461,16 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [detailEvent, setDetailEvent] = useState<SecurityEvent | null>(null);
+  /*
+   * What an ingestion budget or rate refused of the logs and traces Security
+   * Events reads (#10431), read the first time a fetch finds nothing (a
+   * result window is set only once a fetch is done): "No events found" over
+   * a time range some of them were refused in says events from it are
+   * missing.
+   */
+  const refusals: Array<RefusedTelemetry> = useProjectRefusedTelemetry(
+    resultWindow !== null && !isLoading && !error && events.length === 0,
+  );
   const isWideCanvas: boolean = useMediaQuery(WIDE_CANVAS_QUERY);
   const isFloatingPanel: boolean = useMediaQuery(FLOATING_PANEL_QUERY);
   const [canvasElement, setCanvasElement] = useState<HTMLDivElement | null>(
@@ -817,16 +856,28 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
           if (single) {
             eyebrow = quickValueForFilter(resultFilter)
               ? t("Your filter")
-              : `${t(getCorrelationFieldDefinition(single.field).label)} ${t(
-                  CorrelationOperatorLabels[single.operator],
-                )}`;
+              : // The field and its operator, in the order the reader's language puts them.
+                translator.translateTemplate("{{field}} {{operator}}", {
+                  field: translatableTerm(
+                    getCorrelationFieldDefinition(single.field).label,
+                  ),
+                  operator: translatableTerm(
+                    CorrelationOperatorLabels[single.operator],
+                  ),
+                });
           }
           data = {
             ...baseData,
             eyebrow,
             title: isSingle
               ? resultFilter.conditions[0]!.value
-              : `${resultFilter.conditions.length} ${t("conditions")}`,
+              : translator.translatePlural(
+                  {
+                    one: "{{count}} condition",
+                    other: "{{count}} conditions",
+                  },
+                  resultFilter.conditions.length,
+                ),
             isMonospace: isSingle,
             tooltip: describeCorrelationFilter(resultFilter),
           };
@@ -902,9 +953,17 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
           type: "straight",
           focusable: false,
           // React Flow's default reads "Edge from class:X to observable:Y".
-          ariaLabel: `${nodeLabels.get(edge.from) || edge.from} – ${
-            nodeLabels.get(edge.to) || edge.to
-          }: ${edge.count} ${t(edge.count === 1 ? "event" : "events")}`,
+          ariaLabel: translator.translatePlural(
+            {
+              one: "{{from}} – {{to}}: {{count}} event",
+              other: "{{from}} – {{to}}: {{count}} events",
+            },
+            edge.count,
+            {
+              from: nodeLabels.get(edge.from) || edge.from,
+              to: nodeLabels.get(edge.to) || edge.to,
+            },
+          ),
           style: {
             stroke,
             strokeWidth: getEdgeWidth(edge.count),
@@ -1292,13 +1351,13 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
             </div>
           )}
 
-          <div className="flex w-full flex-col gap-2 sm:ml-auto sm:w-auto sm:flex-row sm:items-center [&_button]:ml-0">
+          <div className="flex w-full flex-col gap-2 sm:ml-auto sm:w-auto sm:flex-row sm:items-center">
             <div
               className="w-full sm:w-44"
               data-testid="security-events-correlate-time-range"
             >
               <Dropdown
-                ariaLabel={t("Time Range")}
+                ariaLabel="Time Range"
                 isClearable={false}
                 options={timeRangeOptions}
                 value={
@@ -1405,7 +1464,6 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
         <EmptyState
           id="security-events-correlate-empty"
           icon={IconProp.Share}
-          paddingClassName="px-4 py-12"
           title="Correlate security events"
           description="Search for a host, user, or IP address, or switch to Conditions to combine fields with AND or OR."
           footer={
@@ -1503,19 +1561,36 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
       );
     }
 
+    const actionsRow: ReactElement | undefined =
+      actions.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {actions}
+        </div>
+      ) : undefined;
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const isRefused: boolean = isPeriodRefused({
+      refusals,
+      from:
+        resultWindow?.start || OneUptimeDate.getSomeHoursAgo(timeRangeInHours),
+      to: resultWindow?.end || now,
+      now,
+    });
+
     return (
       <EmptyState
         id="security-events-correlate-no-results"
         icon={IconProp.Search}
-        paddingClassName="px-4 py-12"
         title="No events found"
         description="No security events matched this filter in the selected time range."
         footer={
-          actions.length > 0 ? (
-            <div className="flex flex-wrap items-center justify-center gap-2 [&_button]:ml-0">
-              {actions}
+          isRefused ? (
+            <div className="space-y-3">
+              <RefusedTelemetryRangeNote dataTestId="correlate-no-results-refused" />
+              {actionsRow || <></>}
             </div>
-          ) : undefined
+          ) : (
+            actionsRow
+          )
         }
       />
     );
@@ -1632,12 +1707,12 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
     if (isLoading) {
       status = t("Correlating events…");
     } else if (!errorKind) {
-      status = (
-        <>
-          {events.length}
-          {isTruncated ? "+" : ""}{" "}
-          {t(events.length === 1 ? "matching event" : "matching events")}.
-        </>
+      status = translator.translatePlural(
+        MATCHING_EVENTS_FOUND,
+        events.length,
+        {
+          count: formatEventCount(translator, events.length, isTruncated),
+        },
       );
     }
 
@@ -1664,19 +1739,19 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
               data-testid="correlate-result-window"
               className="mt-0.5 text-xs text-gray-500"
             >
-              {t("Searched")}{" "}
-              {OneUptimeDate.getDateAsLocalShortDateTimeString(
-                resultWindow.start,
-              )}{" "}
-              –{" "}
-              {OneUptimeDate.getDateAsLocalShortDateTimeString(
-                resultWindow.end,
-              )}
+              {translator.translateTemplate(SEARCHED_WINDOW, {
+                start: OneUptimeDate.getDateAsLocalShortDateTimeString(
+                  resultWindow.start,
+                ),
+                end: OneUptimeDate.getDateAsLocalShortDateTimeString(
+                  resultWindow.end,
+                ),
+              })}
             </p>
           )}
         </div>
         {hasResults && (
-          <div className="flex items-center gap-2 [&_button]:ml-0">
+          <div className="flex items-center gap-2">
             <Button
               dataTestId="correlate-fit-view"
               title="Fit to screen"
@@ -1865,7 +1940,9 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
               )
             }
           >
-            <p>{error}</p>
+            <p>
+              <ErrorInSentence message={error} showWhereToLook={true} />
+            </p>
           </AlertBanner>
         </div>
       );
@@ -1889,7 +1966,9 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
               />
             }
           >
-            <p>{error}</p>
+            <p>
+              <ErrorInSentence message={error} showWhereToLook={true} />
+            </p>
           </AlertBanner>
         </div>
       );
@@ -1907,7 +1986,7 @@ const CorrelateGraph: FunctionComponent = (): ReactElement => {
            * already announces the load, so this copy stays silent.
            */}
           <div aria-hidden="true">
-            <Loader loaderType={LoaderType.Bar} size={180} color={Slate500} />
+            <Loader loaderType={LoaderType.Bar} size={180} />
           </div>
           <p className="text-sm text-gray-500">{t("Correlating events…")}</p>
         </div>

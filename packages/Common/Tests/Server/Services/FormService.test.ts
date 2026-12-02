@@ -2,6 +2,9 @@ import Form from "../../../Models/DatabaseModels/Form";
 import IncidentCustomField from "../../../Models/DatabaseModels/IncidentCustomField";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import FormService, {
+  FORM_ALERT_PERMISSION_MESSAGE,
+  FORM_INCIDENT_PERMISSION_MESSAGE,
+  FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
   FORM_SHARE_KEY_MESSAGE,
   FORM_TARGET_TYPE_MESSAGE,
 } from "../../../Server/Services/FormService";
@@ -17,6 +20,7 @@ import ProjectScopedReferenceValidator, {
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import {
   FormField,
   FormFieldSource,
@@ -27,6 +31,8 @@ import { validateFormIpAllowlist } from "../../../Types/Form/FormIpAllowlist";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
+import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import {
   afterEach,
   beforeEach,
@@ -71,7 +77,22 @@ const CLIENT_KEY: string = "f0000000-0000-4000-8000-0000000000f1";
 const ADMIN_PROPS: DatabaseCommonInteractionProps = {
   userId: new ObjectID("5d7f3c0a-4c55-4d3e-9a3e-2d4a7d1c9f03"),
   tenantId: PROJECT_ID,
-};
+  ...ON_HIGHEST_PLAN,
+  userTenantAccessPermission: {
+    [PROJECT_ID.toString()]: {
+      projectId: PROJECT_ID,
+      permissions: [
+        {
+          permission: Permission.ProjectAdmin,
+          labelIds: [],
+          isBlockPermission: false,
+          _type: "UserPermission",
+        },
+      ],
+      _type: "UserTenantAccessPermission",
+    },
+  },
+} as DatabaseCommonInteractionProps;
 
 type OnBeforeCreate = (createBy: CreateBy<Form>) => Promise<OnCreate<Form>>;
 type OnBeforeUpdate = (updateBy: UpdateBy<Form>) => Promise<OnUpdate<Form>>;
@@ -256,7 +277,7 @@ describe("FormService.onBeforeCreate: what the form creates and asks", () => {
     ).toBe(FormTargetType.ScheduledMaintenance);
   });
 
-  test.each([["Alert"], ["incident"], [7]])(
+  test.each([["Monitor"], ["alert"], ["incident"], [7]])(
     "refuses a target that is not one (%p)",
     async (targetType: unknown) => {
       const error: Error | undefined = await refusal(
@@ -348,7 +369,7 @@ describe("FormService.onBeforeCreate: what the form creates and asks", () => {
 
     expect(error).toBeInstanceOf(BadDataException);
     expect(error?.message).toContain(
-      '"incidentSeverityId" is not a setting of forms that create a scheduled maintenance event.',
+      '"incidentSeverityId" is not a setting of forms that create a maintenance event.',
     );
   });
 
@@ -514,7 +535,7 @@ describe("FormService.onBeforeUpdate", () => {
   });
 
   test("a target that is not one is refused", async () => {
-    expect((await refusal(update({ targetType: "Alert" })))?.message).toBe(
+    expect((await refusal(update({ targetType: "Monitor" })))?.message).toBe(
       FORM_TARGET_TYPE_MESSAGE,
     );
   });
@@ -537,7 +558,7 @@ describe("FormService.onBeforeUpdate", () => {
     );
 
     expect(error?.message).toBe(
-      "A form that creates a scheduled maintenance event must ask for Starts At. A form that creates a scheduled maintenance event must ask for Ends At.",
+      "A form that creates a maintenance event must ask for Starts At. A form that creates a maintenance event must ask for Ends At.",
     );
   });
 
@@ -573,7 +594,7 @@ describe("FormService.onBeforeUpdate", () => {
     );
 
     expect(error?.message).toContain(
-      "is linked to a field a scheduled maintenance event does not have",
+      "is linked to a field a maintenance event does not have",
     );
   });
 
@@ -604,7 +625,7 @@ describe("FormService.onBeforeUpdate", () => {
     );
 
     expect(error?.message).toContain(
-      '"incidentSeverityId" is not a setting of forms that create a scheduled maintenance event.',
+      '"incidentSeverityId" is not a setting of forms that create a maintenance event.',
     );
   });
 
@@ -664,7 +685,7 @@ describe("FormService.onBeforeUpdate", () => {
             customFieldId: DELETED_FIELD_ID,
             label: "Old region",
           },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(customFieldFindBy).not.toHaveBeenCalled();
@@ -673,7 +694,9 @@ describe("FormService.onBeforeUpdate", () => {
   test("a custom field added by the update is checked", async () => {
     const error: Error | undefined = await refusal(
       update({
-        fields: [{ ...REGION_QUESTION, customFieldId: FOREIGN_FIELD_ID }],
+        fields: [
+          { ...REGION_QUESTION, customFieldId: FOREIGN_FIELD_ID },
+        ] as unknown as JSONArray,
       }),
     );
 
@@ -695,7 +718,7 @@ describe("FormService.onBeforeUpdate", () => {
       update({
         fields: [
           { ...MONITORS_QUESTION, allowedOptionIds: [FOREIGN_MONITOR_ID] },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(monitorFindBy).not.toHaveBeenCalled();
@@ -707,9 +730,472 @@ describe("FormService.onBeforeUpdate", () => {
             ...MONITORS_QUESTION,
             allowedOptionIds: [FOREIGN_MONITOR_ID, MONITOR_ID],
           },
-        ],
+        ] as unknown as JSONArray,
       }),
     ).resolves.toBeDefined();
     expect(monitorFindBy).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * #10646: the On Submit dialog keeps a record the form held and that was
+ * deleted since - it shows it "Deleted", to keep or take out - so a save is
+ * not refused for it: what the form held is checked as a record that may be
+ * gone, never one of another project, and what the write adds must be there.
+ */
+describe("FormService.onBeforeUpdate: records the settings already held", () => {
+  const GONE_MONITOR_ID: string = "c1000000-0000-4000-8000-0000000000f8";
+
+  const checked: () => Array<[string, boolean | undefined]> = (): Array<
+    [string, boolean | undefined]
+  > => {
+    return (validator.mock.calls as Array<[ValidatorCall]>).flatMap(
+      ([call]: [ValidatorCall]): Array<[string, boolean | undefined]> => {
+        return call.references.map(
+          (
+            reference: ProjectScopedReference,
+          ): [string, boolean | undefined] => {
+            return [String(reference.id), reference.mustExist];
+          },
+        );
+      },
+    );
+  };
+
+  test("a monitor the form held may be gone since; one the save adds must be there", async () => {
+    storedForms = [
+      storedForm({ targetSettings: { monitorIds: [GONE_MONITOR_ID] } }),
+    ];
+
+    await update({
+      targetSettings: { monitorIds: [GONE_MONITOR_ID, MONITOR_ID] },
+    });
+
+    expect(checked()).toEqual([
+      [GONE_MONITOR_ID, false],
+      [MONITOR_ID, true],
+    ]);
+  });
+
+  test("a form created holds nothing yet: every record it names must be there", async () => {
+    await create(
+      newForm({ targetSettings: { monitorIds: [GONE_MONITOR_ID] } }),
+    );
+
+    expect(checked()).toEqual([[GONE_MONITOR_ID, true]]);
+  });
+
+  test("a new target holds nothing of the old one's settings", async () => {
+    storedForms = [
+      storedForm({ targetSettings: { monitorIds: [GONE_MONITOR_ID] } }),
+    ];
+
+    await update({
+      targetType: FormTargetType.ScheduledMaintenance,
+      fields: getDefaultFormFields(
+        FormTargetType.ScheduledMaintenance,
+      ) as never,
+      targetSettings: { monitorIds: [GONE_MONITOR_ID] },
+    });
+
+    expect(checked()).toEqual([[GONE_MONITOR_ID, true]]);
+  });
+});
+
+/*
+ * A form lets anyone with its link create the kind of record it creates -
+ * incidents, alerts or maintenance events, and so notify their owners or
+ * page on-call - so setting one up takes permission to create that kind of
+ * record (#10760, #10943): creating it, turning a form into one, and
+ * changing its questions, settings or templates. Its name, link, switch
+ * and look take the Form permissions alone.
+ */
+describe("FormService: setting up a form takes permission to create what it creates", () => {
+  const ALERT_STATE_ID: string = "b1000000-0000-4000-8000-0000000000f1";
+
+  interface TargetPermissionCase {
+    targetType: FormTargetType;
+    message: string;
+    createPermissionTitle: string;
+    createPermission: Permission;
+    allowedPermissions: Array<Permission>;
+    otherTargetTypes: Array<FormTargetType>;
+    sampleSettings: JSONObject;
+  }
+
+  const TARGET_CASES: Array<TargetPermissionCase> = [
+    {
+      targetType: FormTargetType.Incident,
+      message: FORM_INCIDENT_PERMISSION_MESSAGE,
+      createPermissionTitle: "Create Incident",
+      createPermission: Permission.CreateProjectIncident,
+      allowedPermissions: [
+        Permission.ProjectOwner,
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.IncidentAdmin,
+        Permission.IncidentMember,
+        Permission.CreateProjectIncident,
+      ],
+      otherTargetTypes: [
+        FormTargetType.Alert,
+        FormTargetType.ScheduledMaintenance,
+      ],
+      sampleSettings: { incidentSeverityId: SEVERITY_ID },
+    },
+    {
+      targetType: FormTargetType.Alert,
+      message: FORM_ALERT_PERMISSION_MESSAGE,
+      createPermissionTitle: "Create Alert",
+      createPermission: Permission.CreateAlert,
+      allowedPermissions: [
+        Permission.ProjectOwner,
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.AlertAdmin,
+        Permission.AlertMember,
+        Permission.CreateAlert,
+      ],
+      otherTargetTypes: [
+        FormTargetType.Incident,
+        FormTargetType.ScheduledMaintenance,
+      ],
+      sampleSettings: { alertStateId: ALERT_STATE_ID },
+    },
+    {
+      targetType: FormTargetType.ScheduledMaintenance,
+      message: FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE,
+      createPermissionTitle: "Create Scheduled Maintenance",
+      createPermission: Permission.CreateProjectScheduledMaintenance,
+      allowedPermissions: [
+        Permission.ProjectOwner,
+        Permission.ProjectAdmin,
+        Permission.ProjectMember,
+        Permission.ScheduledMaintenanceAdmin,
+        Permission.ScheduledMaintenanceMember,
+        Permission.CreateProjectScheduledMaintenance,
+      ],
+      otherTargetTypes: [FormTargetType.Incident, FormTargetType.Alert],
+      sampleSettings: { showOnStatusPages: true },
+    },
+  ];
+
+  // A teammate with exactly these permissions in the form's project.
+  function teammate(
+    permissions: Array<Permission>,
+    blocked: Array<Permission> = [],
+  ): DatabaseCommonInteractionProps {
+    const rows: Array<{
+      permission: Permission;
+      isBlockPermission: boolean;
+    }> = [
+      ...permissions.map((permission: Permission) => {
+        return { permission, isBlockPermission: false };
+      }),
+      ...blocked.map((permission: Permission) => {
+        return { permission, isBlockPermission: true };
+      }),
+    ];
+
+    return {
+      userId: new ObjectID(MEMBER_ID),
+      tenantId: PROJECT_ID,
+      ...ON_HIGHEST_PLAN,
+      userTenantAccessPermission: {
+        [PROJECT_ID.toString()]: {
+          projectId: PROJECT_ID,
+          permissions: rows.map(
+            (row: { permission: Permission; isBlockPermission: boolean }) => {
+              return {
+                permission: row.permission,
+                labelIds: [],
+                isBlockPermission: row.isBlockPermission,
+                _type: "UserPermission" as const,
+              };
+            },
+          ),
+          _type: "UserTenantAccessPermission",
+        },
+      },
+    } as DatabaseCommonInteractionProps;
+  }
+
+  function formFor(targetType: FormTargetType, data: Partial<Form> = {}): Form {
+    return newForm({ targetType, ...data });
+  }
+
+  function storedFormFor(targetType: FormTargetType): Form {
+    return storedForm({
+      targetType,
+      fields: getDefaultFormFields(targetType) as unknown as JSONArray,
+    });
+  }
+
+  describe.each(
+    TARGET_CASES.map((item: TargetPermissionCase) => {
+      return [item.targetType, item] as [FormTargetType, TargetPermissionCase];
+    }),
+  )("%s form", (_label: FormTargetType, targetCase: TargetPermissionCase) => {
+    test.each([[Permission.CreateForm], [Permission.FormAdmin]])(
+      "refused on create with only %s, before anything of the project is read",
+      async (formPermission: Permission) => {
+        const error: Error | undefined = await refusal(
+          create(formFor(targetCase.targetType), teammate([formPermission])),
+        );
+
+        expect(error).toBeInstanceOf(NotAuthorizedException);
+        expect(error?.message.startsWith(targetCase.message)).toBe(true);
+        // The table's own refusal follows, naming who may.
+        expect(error?.message).toContain(targetCase.createPermissionTitle);
+        // Refused before anything of the project is read.
+        expect(validator).not.toHaveBeenCalled();
+        expect(monitorFindBy).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each(
+      targetCase.allowedPermissions.map((permission: Permission) => {
+        return [permission];
+      }),
+    )("%s may set one up", async (permission: Permission) => {
+      const created: Form = (
+        await create(
+          formFor(targetCase.targetType),
+          teammate([Permission.CreateForm, permission]),
+        )
+      ).createBy.data;
+
+      expect(created.targetType).toBe(targetCase.targetType);
+
+      // It starts with its target's own questions.
+      const asked: (fields: Array<FormField>) => Array<string> = (
+        fields: Array<FormField>,
+      ): Array<string> => {
+        return fields.map((field: FormField): string => {
+          return `${field.source}:${field.targetField || ""}`;
+        });
+      };
+
+      expect(asked(created.fields as unknown as Array<FormField>)).toEqual(
+        asked(getDefaultFormFields(targetCase.targetType)),
+      );
+    });
+
+    test("holding permission for this target alone does not allow creating another target's form", async () => {
+      for (const otherTarget of targetCase.otherTargetTypes) {
+        const otherCase: TargetPermissionCase = TARGET_CASES.find(
+          (item: TargetPermissionCase): boolean => {
+            return item.targetType === otherTarget;
+          },
+        )!;
+        const error: Error | undefined = await refusal(
+          create(
+            formFor(otherTarget),
+            teammate([Permission.CreateForm, targetCase.createPermission]),
+          ),
+        );
+
+        expect(error).toBeInstanceOf(NotAuthorizedException);
+        expect(error?.message.startsWith(otherCase.message)).toBe(true);
+      }
+    });
+
+    test("a team's block on creating the target refuses it, whatever else the team may do", async () => {
+      const error: Error | undefined = await refusal(
+        create(
+          formFor(targetCase.targetType),
+          teammate(
+            [Permission.CreateForm, Permission.ProjectAdmin],
+            [targetCase.createPermission],
+          ),
+        ),
+      );
+
+      expect(error).toBeInstanceOf(NotAuthorizedException);
+      expect(error?.message.startsWith(targetCase.message)).toBe(true);
+      expect(error?.message).toContain("permission block list");
+    });
+
+    test("OneUptime itself and a master admin may", async () => {
+      expect(
+        (
+          await create(formFor(targetCase.targetType), {
+            isRoot: true,
+            tenantId: PROJECT_ID,
+          })
+        ).createBy.data.targetType,
+      ).toBe(targetCase.targetType);
+      expect(
+        (
+          await create(formFor(targetCase.targetType), {
+            isMasterAdmin: true,
+            userId: new ObjectID(MEMBER_ID),
+            tenantId: PROJECT_ID,
+          })
+        ).createBy.data.targetType,
+      ).toBe(targetCase.targetType);
+    });
+
+    test("turning a form into one takes the permission too, refused before any form is read", async () => {
+      const error: Error | undefined = await refusal(
+        update(
+          { targetType: targetCase.targetType },
+          teammate([Permission.EditForm]),
+        ),
+      );
+
+      expect(error).toBeInstanceOf(NotAuthorizedException);
+      expect(error?.message.startsWith(targetCase.message)).toBe(true);
+      expect(formFindBy).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [
+        "its questions",
+        {
+          fields: getDefaultFormFields(
+            targetCase.targetType,
+          ) as unknown as JSONArray,
+        },
+      ],
+      ["its settings", { targetSettings: targetCase.sampleSettings }],
+      ["its templates", { templates: [] }],
+    ] as Array<[string, JSONObject]>)(
+      "changing %s takes the permission too",
+      async (_what: string, data: JSONObject) => {
+        storedForms = [storedFormFor(targetCase.targetType)];
+
+        for (const formPermission of [
+          Permission.EditForm,
+          Permission.FormAdmin,
+        ]) {
+          const error: Error | undefined = await refusal(
+            update(data, teammate([formPermission])),
+          );
+
+          expect(error).toBeInstanceOf(NotAuthorizedException);
+          expect(error?.message.startsWith(targetCase.message)).toBe(true);
+          // Nothing of the project is read for it.
+          expect(validator).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    test.each([
+      ["its name", { name: "Something to check" }],
+      ["its IP allowlist", { ipWhitelist: "" }],
+    ])(
+      "%s takes the Form permissions alone",
+      async (_what: string, data: JSONObject) => {
+        storedForms = [storedFormFor(targetCase.targetType)];
+
+        await expect(
+          update(data, teammate([Permission.EditForm])),
+        ).resolves.toBeDefined();
+        await expect(
+          update(data, teammate([Permission.FormAdmin])),
+        ).resolves.toBeDefined();
+      },
+    );
+  });
+
+  test("creating a form with targetType omitted defaults to Incident and takes incident create permission", async () => {
+    const form: Form = new Form();
+    form.projectId = PROJECT_ID;
+    form.name = "Default target form";
+
+    const error: Error | undefined = await refusal(
+      create(form, teammate([Permission.CreateForm])),
+    );
+
+    expect(error).toBeInstanceOf(NotAuthorizedException);
+    expect(error?.message.startsWith(FORM_INCIDENT_PERMISSION_MESSAGE)).toBe(
+      true,
+    );
+    expect(error?.message).toContain("Create Incident");
+  });
+
+  test("turning an alert form into an incident form takes permission to create incidents (not alerts)", async () => {
+    storedForms = [storedFormFor(FormTargetType.Alert)];
+
+    const switchData: JSONObject = {
+      targetType: FormTargetType.Incident,
+      fields: getDefaultFormFields(
+        FormTargetType.Incident,
+      ) as unknown as JSONArray,
+      targetSettings: {},
+    };
+
+    const error: Error | undefined = await refusal(
+      update(switchData, teammate([Permission.EditForm])),
+    );
+
+    expect(error).toBeInstanceOf(NotAuthorizedException);
+    expect(error?.message.startsWith(FORM_INCIDENT_PERMISSION_MESSAGE)).toBe(
+      true,
+    );
+
+    await expect(
+      update(
+        switchData,
+        teammate([Permission.EditForm, Permission.CreateProjectIncident]),
+      ),
+    ).resolves.toBeDefined();
+  });
+
+  test("with the permission, an alert form's settings are checked as any form's", async () => {
+    storedForms = [storedFormFor(FormTargetType.Alert)];
+
+    await update(
+      { targetSettings: { alertStateId: ALERT_STATE_ID } },
+      teammate([Permission.EditForm, Permission.AlertMember]),
+    );
+
+    const call: ValidatorCall = validator.mock.calls[0]![0] as ValidatorCall;
+
+    expect(call.projectId?.toString()).toBe(PROJECT_ID.toString());
+    // The initial state named is checked as one of the project's alert states.
+    expect(
+      call.references.map((reference: ProjectScopedReference): string => {
+        return `${reference.modelName}:${reference.id?.toString()}`;
+      }),
+    ).toContain(`Initial State:${ALERT_STATE_ID}`);
+  });
+
+  test("an alert form refuses another target's settings, naming its own", async () => {
+    const error: Error | undefined = await refusal(
+      create(
+        formFor(FormTargetType.Alert, {
+          targetSettings: { incidentSeverityId: SEVERITY_ID },
+        }),
+        { isRoot: true, tenantId: PROJECT_ID },
+      ),
+    );
+
+    expect(error).toBeInstanceOf(BadDataException);
+    expect(error?.message).toContain(
+      '"incidentSeverityId" is not a setting of forms that create an alert.',
+    );
+  });
+
+  test("an alert form refuses an incident's questions", async () => {
+    const error: Error | undefined = await refusal(
+      create(
+        formFor(FormTargetType.Alert, {
+          fields: [
+            {
+              id: "severity",
+              source: FormFieldSource.TargetField,
+              targetField: "incidentSeverityId",
+              label: "Severity",
+              isRequired: false,
+            },
+          ] as unknown as JSONArray,
+        }),
+        { isRoot: true, tenantId: PROJECT_ID },
+      ),
+    );
+
+    expect(error).toBeInstanceOf(BadDataException);
   });
 });

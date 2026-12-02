@@ -42,6 +42,7 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   name?: string | undefined;
   steps?: undefined | Array<FormStep<TBaseModel>>;
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onFormStepChange?: undefined | ((stepId: string) => void);
   title?: undefined | string;
   description?: undefined | string;
@@ -53,6 +54,8 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   cancelButtonText?: undefined | string;
   maxPrimaryButtonWidth?: undefined | boolean;
   error: string | null;
+  // What the form was doing, for an error nobody explained (BasicForm).
+  whatFailed?: string | undefined;
   hideSubmitButton?: undefined | boolean;
   formRef?: undefined | MutableRefObject<FormProps<FormValues<TBaseModel>>>;
   initialValues?: FormValues<TBaseModel> | undefined;
@@ -149,7 +152,9 @@ const BasicModelForm: <TBaseModel extends BaseModel>(
       cancelButtonText={props.cancelButtonText}
       maxPrimaryButtonWidth={props.maxPrimaryButtonWidth || false}
       error={props.error}
+      whatFailed={props.whatFailed}
       onIsLastFormStep={props.onIsLastFormStep}
+      onDirtyChange={props.onDirtyChange}
       hideSubmitButton={props.hideSubmitButton}
       ref={props.formRef}
       summary={props.summary}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import { afterAll, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
  * Continuous profiling (Pyroscope).
@@ -274,6 +274,190 @@ describe("Profiling", () => {
 
     test("is undefined when no headers are configured at all", () => {
       process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBeUndefined();
+    });
+
+    /*
+     * The headers used to be split at every '=', so a token ending in '='
+     * reached the profiler cut short at its first '=' and every profile was
+     * refused. It is read as the exporters read it now: up to the first '='
+     * is the name, the rest is the value.
+     */
+    test("keeps a token that ends in '=' whole", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "x-oneuptime-token=c2VjcmV0LXRva2Vu==";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("c2VjcmV0LXRva2Vu==");
+    });
+
+    test("finds the token after a header whose value holds '='", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] =
+        "Authorization=Basic dXNlcjpwYXNzd29yZA==;x-oneuptime-token=secret-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("secret-token");
+    });
+
+    /*
+     * Issue #7162: headers copied as OTEL_EXPORTER_OTLP_HEADERS writes them
+     * are read as the exporters now read them, so the profiler is handed the
+     * token the traces, metrics and logs are sent with.
+     */
+    test("finds the token among headers separated by ','", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] =
+        "x-other=value,x-oneuptime-token=secret-token,x-more=value";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("secret-token");
+    });
+
+    test("decodes a token written percent-encoded the standard way", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] =
+        "Authorization=Basic%20dXNlcjpwYXNzd29yZA==,x-oneuptime-token=c2Vj%2Bcm V0%3D";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("c2Vj+cm V0=");
+    });
+
+    test("trims spaces around the token's name and value, as the exporters do", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] =
+        " x-other=1 ;  x-oneuptime-token = secret-token ";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("secret-token");
+    });
+
+    test("reads the token's name in any case, as a header name is", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "X-OneUptime-Token=secret-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("secret-token");
+    });
+
+    test("does not take a token from a header that merely ends in the token's name", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "not-x-oneuptime-token=secret-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBeUndefined();
+    });
+
+    test("ignores a part it cannot read, and does not warn about it itself", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "broken;x-oneuptime-token=secret-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("secret-token");
+
+      // Telemetry.init reports the setting; the profiler stays quiet about it.
+      for (const call of [
+        ...loggerWarnMock.mock.calls,
+        ...loggerErrorMock.mock.calls,
+      ]) {
+        expect(String(call[0])).not.toContain(OTLP_HEADERS);
+      }
+    });
+  });
+
+  /*
+   * Issue #8884: the OTLP exporters read OTEL_EXPORTER_OTLP_HEADERS
+   * themselves, and send its headers under OneUptime's own. An installation
+   * that sets its token only there sends its traces, metrics and logs with
+   * it, so the profiler takes it from there too, as the exporters read it.
+   */
+  describe("auth token from OTEL_EXPORTER_OTLP_HEADERS", () => {
+    const STANDARD: string = "OTEL_EXPORTER_OTLP_HEADERS";
+
+    beforeEach(() => {
+      delete process.env[STANDARD];
+    });
+
+    afterAll(() => {
+      delete process.env[STANDARD];
+    });
+
+    test("takes the token from the standard variable when OneUptime's own setting is unset", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[STANDARD] = "x-oneuptime-token=standard-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("standard-token");
+    });
+
+    test("takes it from among other headers, decoded as the exporters decode it", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[STANDARD] =
+        "Authorization=Basic%20dXNlcjpwYXNzd29yZA==, X-OneUptime-Token = c2Vj%2Bcm%3D ";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("c2Vj+cm=");
+    });
+
+    test("takes it when OneUptime's own setting holds other headers but no token", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "x-scope=tenant-1";
+      process.env[STANDARD] = "x-oneuptime-token=standard-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("standard-token");
+    });
+
+    test("prefers OneUptime's own token, as the exporters send OneUptime's over the standard's", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[OTLP_HEADERS] = "x-oneuptime-token=own-token";
+      process.env[STANDARD] = "x-oneuptime-token=standard-token";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBe("own-token");
+    });
+
+    test("leaves out what follows a ';' in a header, as the exporters do", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[STANDARD] = "x-other=1;x-oneuptime-token=never-sent";
+
+      Profiling.init({ serviceName: "app" });
+
+      expect(initConfig().authToken).toBeUndefined();
+    });
+
+    test("reads no per-signal variable: profiles are none of the three", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] =
+        "x-oneuptime-token=traces-token";
+
+      try {
+        Profiling.init({ serviceName: "app" });
+
+        expect(initConfig().authToken).toBeUndefined();
+      } finally {
+        delete process.env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"];
+      }
+    });
+
+    test("is undefined when the standard variable holds no token", () => {
+      process.env[OTLP_ENDPOINT] = "https://collector.example.com/otlp";
+      process.env[STANDARD] = "x-oneuptime-token=,x-other=1";
 
       Profiling.init({ serviceName: "app" });
 

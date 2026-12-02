@@ -1,6 +1,6 @@
 # 无服务器函数
 
-OneUptime 一收到无服务器函数发来的 OpenTelemetry 数据就会识别该函数，并把它连同其跟踪、日志和指标列在 **无服务器函数** 下。它适用于 AWS Lambda、Google Cloud Functions、Azure Functions、Cloudflare Workers，以及任何能发送 OpenTelemetry 的其他 FaaS 运行时。无需手动创建任何东西：用函数运行时对应的 OpenTelemetry SDK 对函数进行插桩，并让其 OTLP 导出器指向 OneUptime。
+OneUptime 一收到无服务器函数发来的 OpenTelemetry 数据就会识别该函数，并把它连同其追踪、日志和指标列在 **无服务器函数** 下。它适用于 AWS Lambda、Google Cloud Functions、Azure Functions、Cloudflare Workers，以及任何能发送 OpenTelemetry 的其他 FaaS 运行时。无需手动创建任何东西：用函数运行时对应的 OpenTelemetry SDK 对函数进行插桩，并让其 OTLP 导出器指向 OneUptime。
 
 :::cards
 - [OneUptime 如何识别函数](#oneuptime-如何识别函数): `faas.name`，或 FaaS 类型的 `cloud.platform` 加上 `service.name`。
@@ -89,7 +89,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 
 ## Azure Functions
 
-Azure Functions 主机本身就能发送 OpenTelemetry，因此无论 Function App 用什么语言编写，它都无需更改代码即可报告其调用（跟踪、日志和指标）。Microsoft 的指南是 [Use OpenTelemetry with Azure Functions](https://learn.microsoft.com/en-us/azure/azure-functions/opentelemetry-howto)。
+Azure Functions 主机本身就能发送 OpenTelemetry，因此无论 Function App 用什么语言编写，它都无需更改代码即可报告其调用（追踪、日志和指标）。Microsoft 的指南是 [Use OpenTelemetry with Azure Functions](https://learn.microsoft.com/en-us/azure/azure-functions/opentelemetry-howto)。
 
 ### Function App 如何显示
 
@@ -125,7 +125,7 @@ Azure 的资源检测器（Functions 主机自己的检测器、`Microsoft.Azure
 }
 ```
 
-此后，无论应用使用什么语言，主机都会发送它自己的跟踪（每次调用一个 span，外加触发器函数背后的 Service Bus 和 Event Hubs 处理器 span）、它的日志，以及包括 `faas.invoke_duration` 在内的指标。
+此后，无论应用使用什么语言，主机都会发送它自己的追踪（每次调用一个 span，外加触发器函数背后的 Service Bus 和 Event Hubs 处理器 span）、它的日志，以及包括 `faas.invoke_duration` 在内的指标。
 
 ### 让主机指向 OneUptime
 
@@ -150,7 +150,7 @@ az functionapp config appsettings set \
 
 ### 对函数代码进行插桩（可选）
 
-主机已经跟踪了每次调用。要从你自己的代码中添加与主机相连的 span 和日志，还需在语言工作进程中启用 OpenTelemetry。它使用相同的 `OTEL_EXPORTER_OTLP_*` 设置发送：
+主机已经追踪了每次调用。要从你自己的代码中添加与主机相连的 span 和日志，还需在语言工作进程中启用 OpenTelemetry。它使用相同的 `OTEL_EXPORTER_OTLP_*` 设置发送：
 
 - **C# (isolated worker)**：添加 NuGet 包 `Microsoft.Azure.Functions.Worker.OpenTelemetry`、`OpenTelemetry.Extensions.Hosting` 和 `OpenTelemetry.Exporter.OpenTelemetryProtocol`，然后在 `Program.cs` 中：`builder.Services.AddOpenTelemetry().UseFunctionsWorkerDefaults().UseOtlpExporter();`
 - **JavaScript / TypeScript**：在 OpenTelemetry Node.js SDK 及其 OTLP 导出器之外运行 `npm install @azure/functions-opentelemetry-instrumentation`，并在 `package.json` 的 `main` 字段所包含的文件中注册 `AzureFunctionsInstrumentation`。
@@ -185,9 +185,12 @@ az functionapp config appsettings set \
 
 一旦函数发送了 span、日志或指标，它就会出现在 **无服务器函数** 下。它的 **概览** 显示：
 
-- **调用次数**、**错误率** 和 **p95 时长**，根据你所选时间范围内的跟踪计算，并带有趋势图。
+- **调用次数**、**错误率** 和 **p95 时长**，根据你所选时间范围内的追踪计算，并带有趋势图。
 - **实例**：函数报告的 `faas.instance` 值的实时列表。
 - 限定于该函数的完整 **日志**、**追踪** 和 **指标** 页面。
+- **建议**：针对函数调用失败和错误激增的现成监视器，按其 `faas.name` 读取函数自身的 span。选择需要的监视器，一步即可创建。
+
+函数的遥测数据持续到达时显示 **正在接收数据** ；15 分钟内没有任何遥测数据时显示 **近期无调用** ，这在两次运行之间是正常的：函数只在运行时发送遥测数据。通过 API 添加的函数在收到第一批遥测数据之前显示 **正在等待数据** 。
 
 ## 为函数添加标签并分配所有者
 
@@ -215,14 +218,14 @@ OTEL_RESOURCE_ATTRIBUTES="faas.name=checkout-handler,oneuptime.label.team=paymen
 函数的 **概览**、**日志**、**追踪** 和 **指标** 显示的是 `faas.name` 与函数名称完全相同（包括大小写）的遥测数据。通过 FaaS 类型的 `cloud.platform` 及其 `service.name` 命名的函数不需要自己的 `faas.name`：OneUptime 会在遥测数据到达时，把 `service.name` 作为 `faas.name` 写入其中。在 OneUptime 开始填入 `faas.name` 之前存储的遥测数据不会被更新，也不会出现在页面中：请调用函数以发送新的遥测数据。还要检查页面顶部的时间范围。
 :::
 
-:::details 函数显示为已断开
-当 OneUptime 在 15 分钟内没有从函数收到任何数据时，函数会变为已断开；OneUptime 每 5 分钟检查一次，并且它自身未在接收数据的时间不计入在内。只是偶尔运行的函数在两次运行之间处于已断开状态：收到它的下一批遥测数据后，它会重新变为已连接。
+:::details 函数显示“近期无调用”
+当 OneUptime 在 15 分钟内没有从函数收到任何数据时，函数会显示 **近期无调用** ；OneUptime 每 5 分钟检查一次，并且它自身未在接收数据的时间不计入在内。对于只是偶尔运行的函数，这是正常的：收到它的下一批遥测数据后，它会重新显示 **正在接收数据** 。如果函数正在被调用，请按上文中函数未出现时的检查项逐一检查。
 :::
 
 ## 后续步骤
 
 :::cards
-- [OpenTelemetry](/docs/telemetry/open-telemetry): 从任何应用程序发送跟踪、日志和指标。
+- [OpenTelemetry](/docs/telemetry/open-telemetry): 从任何应用程序发送追踪、日志和指标。
 - [队列](/docs/telemetry/queues): 你的函数发布消息和消费消息的队列与主题。
-- [跟踪监控](/docs/monitor/traces-monitor): 针对函数的失败或缓慢调用发出告警。
+- [追踪监控](/docs/monitor/traces-monitor): 针对函数的失败或缓慢调用发出警报。
 :::

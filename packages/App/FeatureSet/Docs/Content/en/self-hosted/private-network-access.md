@@ -12,7 +12,7 @@ This page explains how to allow it, deliberately and narrowly. Three switches de
 | --- | --- | --- |
 | Workflows, project webhooks, on-call user webhooks | The **API server**'s environment | Private addresses refused |
 | Data sources, LLM providers, SMTP servers, OIDC discovery and other connections | The **API server**'s environment | Private addresses allowed |
-| API, Website, External Status Page and Custom JavaScript Code **monitors** | The **probe**'s own environment | Private addresses refused |
+| API, Website, External Status Page, Custom JavaScript Code and Synthetic **monitors** | The **probe**'s own environment | Private addresses refused |
 
 ```mermaid title="Three switches, each for its own kind of connection"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Data sources,<br/>LLM providers,<br/>SMTP and other<br/>connections"]
     end
     subgraph Probe["Each probe"]
-        Monitors["API, Website,<br/>External Status<br/>Page and Custom<br/>JavaScript<br/>Code monitors"]
+        Monitors["API, Website,<br/>External Status<br/>Page, Custom<br/>JavaScript Code<br/>and Synthetic<br/>monitors"]
     end
     Private["Your private<br/>network"]
     Webhooks -->|"off by default"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"off by default"| Private
 ```
 
-Network-native monitor types such as Ping, Port, SSL Certificate, DNS, DNSSEC, SNMP / Network Device, SQL Query, Database Health, Synthetic and Network Path use their own transports. The setting on this page governs the HTTP transports that return arbitrary response content to a project: API, Website, External Status Page and Custom JavaScript Code monitors.
+Network-native monitor types such as Ping, Port, SSL Certificate, DNS, DNSSEC, SNMP / Network Device, SQL Query, Database Health and Network Path use their own transports. The setting on this page governs the requests that return arbitrary response content to a project: API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors, a Synthetic monitor's browser and its script's HTTP requests alike.
 
 :::cards
 - [Webhooks and workflows](#webhooks-and-workflows): Allow a webhook to post into your network.
@@ -50,7 +50,7 @@ Blocked targets fall into two tiers.
 
 The cloud metadata endpoint `169.254.169.254` sits in the forbidden tier for a reason. On a cloud VM it hands out the instance's IAM credentials to anything that can make an HTTP request from the machine, so no blanket setting will ever open it.
 
-IPv6 spellings that carry an IPv4 target inside them — IPv4-mapped (`::ffff:10.0.0.5`), NAT64, 6to4, Teredo — are classified by the IPv4 address they reach, so they cannot be used to smuggle a forbidden address past a private-tier allowance.
+IPv6 spellings that carry an IPv4 target inside them — IPv4-mapped (`::ffff:10.0.0.5`), IPv4-compatible (`::10.0.0.5`), NAT64, 6to4, Teredo — are classified by the IPv4 address they reach, however they are written, so they cannot be used to smuggle a forbidden address past a private-tier allowance.
 
 ## Webhooks and workflows
 
@@ -61,8 +61,9 @@ These sinks are covered, because the target is a URL an authenticated member of 
 - HTTP requests made by the workflow **Custom JavaScript** component
 - Project webhook notifications (incidents, alerts, monitors, on-call, scheduled maintenance, status page events)
 - On-call **user webhooks**
+- Status page webhook subscribers your team adds, from the dashboard, with an API key or by a workflow
 
-**Not** covered, and never will be: **status page subscriber webhooks**. Any visitor to a public status page can register one, so relaxing that sink would let anyone on the internet make your server POST into your private network. This is not configurable.
+**Not** covered, and never will be: **webhook subscribers who sign up on a status page**. Any visitor to a public status page can sign one up, so relaxing that sink would let anyone on the internet make your server POST into your private network. Their webhooks reach public addresses only, even after someone on your team edits one. This is not configurable.
 
 Outbound connections that are not webhooks — external data sources, LLM providers, SMTP servers (a project's SMTP settings and the workflow **Email** component), SMTP OAuth token endpoints, OIDC discovery and Runbook HTTP steps — are governed separately, by `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, and already permit private ranges on self-hosted installs. See [Other outbound connections](#other-outbound-connections).
 
@@ -141,9 +142,11 @@ On Docker Compose, `config.env` has a `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false
 
 With it on, a refused host name is reported without saying what it resolved to, for example _"LLM provider host ollama.internal could not be reached."_ A name that does not resolve at all gets the same message, so project members cannot use these fields to find out which internal names exist. An address typed as an IP is still named along with the reason, for example _"LLM provider host 10.0.4.12 is not allowed: private network address."_ With `LOG_LEVEL=DEBUG`, the app logs the address each refused name resolved to.
 
+Behind an outbound proxy, the connections made over HTTP go through it, as webhooks do: data sources and security event connections read over HTTP, threat intel feeds, LLM providers, OAuth token URLs, OIDC single sign-on, external calendars, MCP servers, backups, custom domain verification, Runbook HTTP steps and the Grafana OnCall import use the proxy set in `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, whether it is named by address or by host name. A user name or password with a character a URL reserves, such as `@`, `:` or `%`, is written percent-encoded, as in `http://user:p%40ss@proxy.internal:3128` for the password `p@ss`, and OneUptime signs in with it decoded. OneUptime still checks the address first and never follows a redirect, but the proxy looks the name up and makes the connection, so refuse link-local destinations on the proxy itself, `169.254.169.254` above all. The server's own requests to the services it works with take the proxy too: email through Amazon SES, Mailgun, Postmark, Resend, SendGrid and Microsoft Graph, SMS and calls through Twilio, push notifications to the mobile app and to browsers, Continue with Google and Sign in with Microsoft, Zoom, Google Meet and Microsoft Teams meetings, Google SecOps, the cloud marketplaces, and AWS STS for the server's own AWS role. The Microsoft Teams bot goes through the proxy too: when it fetches the keys it checks each message from Teams with, when it gets its tokens from Microsoft, and when it replies. When the proxy refuses a request, the error says so, with what the proxy answered (`407` when it did not take the user name and password), and never names the proxy. A host in `NO_PROXY` is connected to directly, at the address OneUptime checked where it checks one: list your internal hosts there, by name, by a suffix such as `.corp.example` or by an address range such as `10.0.0.0/8`. Twilio's own client read `HTTP_PROXY` alone: when that is the only proxy set, SMS and calls still go through it, and the server logs once that its other HTTPS requests go directly. The EC2 instance metadata service and the ECS and EKS Pod Identity agents, which give the server its own AWS credentials, answer this machine alone, so they are always asked directly. Database and SMTP connections and Git servers always connect directly, without a proxy.
+
 ## Probes and monitors
 
-Four monitor types are affected: **API**, **Website**, **External Status Page** and **Custom JavaScript Code**. On a stock probe they can reach public HTTP(S) targets, but refuse private address space. API, Website and External Status Page monitors validate and pin DNS results for every connection and revalidate each redirect; Custom JavaScript Code applies the same address policy in its sandbox bridge.
+Five monitor types are affected: **API**, **Website**, **External Status Page**, **Custom JavaScript Code** and **Synthetic**. On a stock probe they can reach public HTTP(S) targets, but refuse private address space. API, Website and External Status Page monitors validate and pin DNS results for every connection and revalidate each redirect; Custom JavaScript Code applies the same address policy in its sandbox bridge; a Synthetic monitor's browser and its script's HTTP requests all go out through a proxy on the probe that applies it to every page, request, WebSocket and redirect, connecting only to the address it checked; a navigation it refuses fails with the reason as the script's error, and is named in the run's log.
 
 The switch is read by the **probe process from its own environment**, not from the API server's, and every probe reads it: the ones bundled with Docker Compose, the ones the Helm chart deploys, and any [custom probe](/docs/probe/custom-probe) you run yourself. Whoever deploys a probe controls its environment, and they are the party who knows which network that probe can see — a custom probe is usually a different machine, often run by a different person, and it never reads the API server's configuration.
 
@@ -182,10 +185,11 @@ Turning it on does **not** open loopback, link-local or the cloud metadata endpo
 Run the workflow or monitor again. If it is still refused, the error message names which gate is closed:
 
 - _"...points to a private network address and is not allowed. Self-hosted instances can allow this by setting `ALLOW_PRIVATE_NETWORK_WEBHOOKS`..."_ — the API server setting is missing.
+- _"...is not allowed. This subscriber signed up on the status page, so its webhook must be on the public internet."_, or _"...is not allowed. Use a webhook URL on the public internet."_ on the status page itself — the webhook belongs to a subscriber who signed up on the status page, which no setting covers. Have your team add it as a webhook subscriber instead, from the dashboard, with an API key or by a workflow.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — a private (custom) probe ran the monitor, and its switch is off. Note that this is set on the probe, not on the API server.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — a bundled (global) probe ran the monitor, and its switch is off. Turn it on for that probe as described above if every project on the instance may reach that network; otherwise select a private probe on the monitor.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — a global probe with `BILLING_ENABLED=true` in its environment ran the monitor. Auto-registered global probes stay public-only there, whatever their switch says; deploy a private probe inside the target's network and select it on the monitor.
-- _"Monitor target host ... could not be reached."_ — an API, Website or External Status Page monitor whose target is a **hostname** reports this when the name resolves to a refused address as well as when DNS fails, so a monitor cannot be used to map which internal names exist. The error details shown with it mention `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` either way; they do not say which case applied. If the name points at a private address, check the probe's startup log for its private-network policy; when it is off, the fix is the same as for the messages above. With `LOG_LEVEL=DEBUG`, the probe also logs the exact reason for each refused name.
+- _"Monitor target host ... could not be reached."_ — an API, Website, External Status Page or Synthetic monitor whose target is a **hostname** reports this when the name resolves to a refused address as well as when DNS fails, so a monitor cannot be used to map which internal names exist. The error details shown with it mention `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` either way; they do not say which case applied. If the name points at a private address, check the probe's startup log for its private-network policy; when it is off, the fix is the same as for the messages above. With `LOG_LEVEL=DEBUG`, the probe also logs the exact reason for each refused name.
 - _"Request URL could not be reached."_ — the same rule for a **Custom JavaScript Code** monitor: a script that requests a **hostname** gets this both when the name resolves to a refused address and when DNS fails. With `LOG_LEVEL=DEBUG`, the probe logs the exact reason.
 - _"Webhook URL could not be reached."_ or, from a workflow, _"Request URL could not be reached."_ — the instance runs with `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (or `BILLING_ENABLED=true`), so a refused **hostname** is not explained: it either resolved to a refused address or did not resolve at all. With `LOG_LEVEL=DEBUG`, the app or worker logs which one, and the address.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — the target is in the forbidden tier. For a webhook, name the exact host or CIDR in `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` if you really need it. For a monitor, there is no override.
@@ -196,9 +200,11 @@ Run the workflow or monitor again. If it is still refused, the error message nam
 Opening this up is a real change to what your OneUptime instance can be made to reach, so it is worth being deliberate about:
 
 - **Prefer the allowlist to the blanket boolean.** Naming `mattermost.internal` is a much smaller grant than opening every RFC-1918 address.
-- **Anyone who can author a workflow or an API, Website, External Status Page or Custom JavaScript Code monitor can reach anything you allowed.** Treat membership in those projects accordingly.
+- **Anyone who can author a workflow or an API, Website, External Status Page, Custom JavaScript Code or Synthetic monitor, or add a status page subscriber, can reach anything you allowed.** Treat membership in those projects accordingly.
 - **The response body comes back.** A workflow API component returns the status, headers and body into the workflow log, so an allowed host is readable, not just writable.
 - **Redirects are never followed** on webhook requests, so an allowed public host cannot bounce the server to an internal one on a second hop.
+- **OneUptime connects to the address it checked.** A webhook's host name is looked up once, when its URL is checked, and the request goes to an address that lookup approved, so a name that answers differently a moment later (DNS rebinding) is never connected to. TLS still checks the certificate against the name in the URL.
+- **Through an outbound proxy, the proxy connects.** If the API server sends through a proxy set in `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` (apart from the hosts in `NO_PROXY`), webhooks keep going through it: OneUptime still checks the address first and never follows a redirect, but the proxy looks the name up and makes the connection. Refuse private and link-local destinations on the proxy itself, `169.254.169.254` above all.
 - **Scope by probe rather than instance-wide where you can.** A probe deployed inside one network is a narrower grant than opening the API server's egress.
 
 ## Next steps

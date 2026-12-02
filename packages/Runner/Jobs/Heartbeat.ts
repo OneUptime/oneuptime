@@ -5,9 +5,11 @@ import Register from "../Services/RegisterRunner";
 import RunnerCapabilities, {
   RunnerCapabilitySet,
 } from "../Utils/RunnerCapabilities";
+import RunnerReadiness from "../Utils/RunnerReadiness";
 import KubernetesPosture from "../Utils/KubernetesPosture";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
+import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
 import { JSONObject } from "Common/Types/JSON";
 import { KubernetesRunnerPosture } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import logger from "Common/Server/Utils/Logger";
@@ -77,6 +79,28 @@ export async function getHostInfo(): Promise<JSONObject> {
     : KubernetesPosture.buildWriteLimits();
 
   info["kubernetes"] = posture as unknown as JSONObject;
+
+  /*
+   * A global Runner says how it keeps each project's JavaScript steps apart
+   * (Common/Types/Runner/GlobalRunnerSandbox): whether a step gets a user of
+   * its own and no network, and why not. Decided once - here, as soon as the
+   * server says this is a global Runner, or at its first step - so the Admin
+   * Dashboard's Global Runners page can say when a step gets less, and what
+   * to change. A Runner that is not global runs its steps in its own
+   * process and says nothing of a sandbox.
+   */
+  if (GlobalRunnerMode.isActive()) {
+    try {
+      await JavaScriptSandbox.prepare();
+      Object.assign(info, JavaScriptSandbox.getHostInfo());
+    } catch (err) {
+      logger.debug(
+        `Could not say how JavaScript steps are kept apart: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
 
   return info;
 }
@@ -256,11 +280,17 @@ export class HeartbeatLoop {
       });
 
       if (!result.ok) {
+        RunnerReadiness.markHeartbeatFailure(
+          result.statusCode
+            ? `HTTP ${result.statusCode}`
+            : "Heartbeat rejected",
+        );
         this.onRejected(result);
         return;
       }
 
       this.rejectedInARow = 0;
+      RunnerReadiness.markHeartbeatSuccess();
 
       // Whether this is a global Runner, as the server says now.
       GlobalRunnerMode.setFromServer(result.isGlobalRunner);
@@ -287,9 +317,9 @@ export class HeartbeatLoop {
        * A network error or timeout says nothing about the key, so it is not
        * a rejection and does not count toward re-registration.
        */
-      logger.warn(
-        `Heartbeat failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      const message: string = err instanceof Error ? err.message : String(err);
+      RunnerReadiness.markHeartbeatFailure(message);
+      logger.warn(`Heartbeat failed: ${message}`);
     }
   }
 

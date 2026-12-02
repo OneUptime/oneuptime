@@ -20,6 +20,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * "Send a test event": one event, marked as a test, sent to the SIEM with
@@ -82,10 +83,15 @@ export const SecurityEventDestinationTestResultBox: FunctionComponent<{
         />
       </div>
       <div className="min-w-0 break-words">
-        {props.result.message ||
-          (props.result.isSuccessful
-            ? translator.translateText("The test event was sent.")
-            : translator.translateText("The test event was not sent."))}
+        <ErrorInSentence
+          message={
+            props.result.message ||
+            (props.result.isSuccessful
+              ? translator.translateText("The test event was sent.")
+              : translator.translateText("The test event was not sent."))
+          }
+          showWhereToLook={true}
+        />
       </div>
     </div>
   );
@@ -136,7 +142,7 @@ export const SecurityEventDestinationInlineTest: FunctionComponent<{
       className="space-y-3"
       data-testid="security-event-destination-inline-test"
     >
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Button
           title="Send a test event"
           icon={IconProp.PaperAirplane}
@@ -218,6 +224,7 @@ export const SecurityEventDestinationTestModal: FunctionComponent<{
       title={translator.translateTemplate("Send a test event: {{name}}", {
         name: props.destinationName,
       })}
+      isTitleTranslated={true}
       description="One event marked as a test, sent with the saved settings. It shows in your SIEM within a few minutes."
       modalWidth={ModalWidth.Medium}
       onClose={props.onClose}

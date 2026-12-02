@@ -7,6 +7,7 @@ Un monitor host sorveglia una macchina – CPU, memoria, dischi, carico e proces
 - [Modelli](#modelli-di-avviso-pronti): Dieci avvisi pronti per un host silenzioso o riavviato, CPU, memoria, swap, disco, inode, carico, processi e unità systemd non riuscite.
 - [Metriche](#metriche-raccolte): Le metriche dell'host su cui potete avvisare, e le loro unità.
 - [Host o Server / VM?](#monitor-host-o-monitor-server-vm): Quale dei due monitor per macchine usare.
+- [Più dischi](#host-con-più-dischi): Un monitor per tutti i dischi, un incidente per disco.
 :::
 
 ## Come funziona
@@ -73,7 +74,7 @@ Un nuovo monitor parte da **Host Stopped Reporting**, in **Su cosa avvisare**. P
 
 ### Rivedere i criteri
 
-Aprite ogni criterio in **Criteri del monitor** e verificatene **Metrica**, **Aggregazione**, **Condizione** e **Soglia**. Un modello li compila. Con **Custom Metric** o **Avanzato**, il monitor parte con i [criteri predefiniti](#criteri-predefiniti), che notano solo una metrica che non invia dati, quindi impostate la vostra soglia.
+Aprite ogni criterio in **Criteri** e verificatene **Metrica**, **Aggregazione**, **Condizione** e **Soglia**. Un modello li compila. Con **Custom Metric** o **Avanzato**, il monitor parte con i [criteri predefiniti](#criteri-predefiniti), che notano solo una metrica che non invia dati, quindi impostate la vostra soglia.
 
 ### Creare il monitor
 
@@ -91,7 +92,7 @@ Fate clic su **Crea monitor**. OneUptime apre la pagina del monitor e lo valuta 
 | **Host Metric** | Custom Metric | Una metrica del [catalogo](#metriche-raccolte), raggruppata in CPU, memoria, disco, rete, carico e processi. |
 | **Aggregazione** | Custom Metric | Come vengono combinati i campioni: **Media**, **Massimo**, **Minimo**, **Somma** o **Conteggio**. Parte dall'aggregazione abituale della metrica. |
 | **Intervallo di tempo** | Tutte | La finestra mobile che la query legge, da **Past 1 Minute** a **Past 365 Days**. Un nuovo monitor parte da **Past 1 Minute**; i modelli impostano la propria. |
-| **Seleziona metriche** | Avanzato | Il costruttore di query: **Metrica**, **Aggregate by**, **Filter by attributes**, **Raggruppa per**, più **Aggiungi metrica** e **Aggiungi formula** per combinare le query. |
+| **Seleziona metriche** | Avanzato | Il costruttore di query: **Metrica**, **Aggrega per**, **Filtra per attributi**, **Raggruppa per**, più **Aggiungi metrica** e **Aggiungi formula** per combinare le query. |
 
 ## Modelli di avviso pronti
 
@@ -124,6 +125,22 @@ Un criterio scatta solo quando la condizione vale per ogni minuto della sua fine
 - **Media di carico** è una lunghezza grezza della coda di esecuzione, non divisa per il numero di core: 4 è saturazione su un host a 2 core e routine su uno a 32 core, quindi alzatela sugli host grandi.
 - **Numero di processi** confronta il singolo stato di processo più grande (`running`, `sleeping`, …), non il totale dell'host, quindi non corrisponderà a un elenco dei processi. Lo scraper dei processi riporta su Linux, macOS e BSD, non su Windows.
 - **Systemd Unit Failed** apre un avviso per ogni servizio systemd nello stato `failed`, dal receiver `systemd` del collector, che la configurazione predefinita di OneUptime legge sugli host Linux con systemd. Si risolve quando l'unità torna a funzionare o quando `systemctl reset-failed` la azzera.
+
+## Dispositivi Android
+
+A un host il cui sistema operativo è Android, come un chiosco o un terminale POS su cui gira l'[agent Android](/docs/telemetry/android-agent), vengono proposti modelli propri, che leggono ciò che invia l'agent, insieme a Host Stopped Reporting, Host Restarted e High Memory Utilization. Non gli vengono proposti i modelli su ciò che un dispositivo non invia mai, come swap, inode, carico o unità systemd.
+
+| Modello | Gravità | Sorveglia | Scatta quando | Si ripristina quando |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Avviso | `android.battery.plugged`, Max, ultimi 10 minuti | Il dispositivo funziona a batteria per tutta la finestra | È di nuovo alimentato dalla rete |
+| Low Battery | Avviso | `hw.battery.charge`, Min, come percentuale, ultimi 5 minuti | Sotto il 20% | Al 20% o più |
+| Device Overheating | Avviso | `android.thermal.status`, Max, ultimi 5 minuti | 3 (grave) o peggio | Sotto 3 |
+| Restart Loop | Critico | `android.boot.recent_count`, Max, ultima ora | Un valore è 3 o più | Ogni valore è sotto 3 |
+| Storage Nearly Full | Critico | `system.filesystem.utilization`, Max per `mountpoint`, come percentuale, ultimi 5 minuti | Sopra il 90% | Al 90% o meno |
+| Security Patch Out of Date | Avviso | `android.os.security_patch.age`, i giorni trascorsi dal livello patch di sicurezza del dispositivo, Min, ultima ora | Più di 90 giorni per tutta la finestra | Una lettura di 90 giorni o meno, una volta aggiornato il dispositivo |
+| High CPU Utilization | Avviso | `system.cpu.utilization` per lo stato `idle`, occupato come 1 meno inattivo, come percentuale, ultimi 5 minuti | Sopra l'80% | All'80% o meno |
+
+High CPU Utilization viene proposto quando il dispositivo segnala l'uso della CPU, il che su Android 8 e successivi richiede che l'agent sia il proprietario del dispositivo. L'avviso di un dispositivo Android inizia con comandi adb da eseguire per primi, come `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` o `adb shell getprop ro.build.version.security_patch`, invece che con i comandi shell di un server.
 
 ## Metriche raccolte
 
@@ -182,8 +199,8 @@ Un criterio confronta una delle query o formule del monitor con una soglia. I cr
 | Campo | Cosa fa |
 | --- | --- |
 | **Metrica** | La query o la formula da controllare, tramite il suo nome di variabile. |
-| **Aggregazione** | Come i valori della finestra diventano un'unica risposta: **Media**, **Somma**, **Maximum Value**, **Minimum Value**, **All Values** (ogni valore deve corrispondere, su tutta la finestra) o **Any Value** (ne basta uno). |
-| **Condizione** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a** o **Uguale a**, oppure una condizione di anomalia: **Anomalously High**, **Anomalously Low** o **Anomalous**. **Nessun dato** è vera quando la query non ha restituito nulla nella finestra, **Dati presenti** quando ha restituito qualcosa. **Previsto sopra** e **Previsto sotto** corrispondono quando la tendenza della metrica nella finestra avrà superato la soglia alla fine di **Orizzonte**. |
+| **Aggregazione** | Come i valori della finestra diventano un'unica risposta: **Media**, **Somma**, **Valore massimo**, **Valore minimo**, **Tutti i valori** (ogni valore deve corrispondere, su tutta la finestra) o **Qualsiasi valore** (ne basta uno). |
+| **Condizione** | **Maggiore di**, **Minore di**, **Maggiore o uguale a**, **Minore o uguale a**, **Uguale a** o **Diverso da**, oppure una condizione di anomalia: **Anomalmente alto**, **Anomalmente basso** o **Anomalo**. **Nessun dato** è vera quando la query non ha restituito nulla nella finestra, **Dati presenti** quando ha restituito qualcosa. **Previsto sopra** e **Previsto sotto** corrispondono quando la tendenza della metrica nella finestra avrà superato la soglia alla fine di **Orizzonte**. |
 | **Soglia** | Il valore con cui confrontare. Accanto c'è un elenco di unità quando la metrica ha un'unità. Non viene mostrato per le condizioni di anomalia. |
 | **Sensibilità** | Solo condizioni di anomalia. **Bassa** (4σ), **Media** (3σ, il predefinito) o **Alta** (2σ). |
 | **Finestra di riferimento** | Solo condizioni di anomalia. 14 giorni (il predefinito), 28, 60 o 90 giorni di storico. |
@@ -199,11 +216,32 @@ Un monitor che non create da un modello parte con due criteri:
 
 | Ordine | Criterio | Corrisponde quando | Poi |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | La prima query non ha dati per l'intera finestra | Segna il monitor come **Offline** e dichiara l'incidente «_monitor name_ is offline», che si risolve da solo quando il monitor si riprende. |
-| 2 | Check if _monitor name_ is online | La prima query ha dati | Segna il monitor come **Operativo**. |
+| 1 | Verifica se _nome del monitor_ è offline | La prima query non ha dati per l'intera finestra | Segna il monitor come **Offline** e dichiara l'incidente «_nome del monitor_ è offline», che si risolve da solo quando il monitor si riprende. |
+| 2 | Verifica se _nome del monitor_ è online | La prima query ha dati | Segna il monitor come **Operativo**. |
 
 > [!IMPORTANT]
 > Un valore di `0` è un dato: una metrica che spesso vale zero, come i riavvii o gli errori, non porta il monitor offline. Per ricevere un avviso su un valore, parti da un modello o aggiungi un criterio con una soglia. Quando non arriva alcun dato e nessun criterio corrisponde, il monitor mantiene il suo stato e gli incidenti aperti restano aperti: il silenzio non è un ripristino. Il tempo in cui OneUptime stesso non riceveva dati non conta mai come assenza di dati: un controllo la cui finestra lo contiene attende, come spiega [Quando OneUptime non riceve dati](/docs/monitor/when-oneuptime-is-not-receiving).
+
+## Host con più dischi
+
+Un solo monitor host copre ogni disco che l'host riporta. I modelli High Filesystem Usage e Running Out of Inodes raggruppano la loro query per `mountpoint` e `device`, quindi il monitor controlla ogni disco separatamente e apre un incidente per disco: un secondo disco che si riempie non resta nascosto dietro l'incidente aperto del primo.
+
+| Dove | Cosa mostra per ogni disco |
+| --- | --- |
+| La pagina **Metriche** del monitor | Una linea per disco, con il nome del suo `mountpoint` e del suo `device`. |
+| La pagina **Panoramica** del monitor | **Serie** elenca ogni disco letto dall'ultimo controllo: il suo ultimo valore, i criteri che soddisfa e il suo incidente o avviso aperto. |
+| **Log di monitoraggio** | La colonna **Osservato** conta le serie lette da ogni controllo: una per disco. |
+| **Incidenti** e **Avvisi** | Uno per disco, che indica il mount e il dispositivo del disco. |
+| La scheda **Filesystem** dell'host | Ogni disco che il collector riporta, qualunque cosa sorveglino i vostri monitor. |
+
+Ogni criterio viene controllato per ogni disco:
+
+- Finché l'incidente di un disco è aperto, il criterio che l'ha aperto non ne apre altri per quel disco. Un altro disco che lo soddisfa apre il proprio.
+- Un disco che soddisfa due criteri sulla stessa metrica, come uno sopra il 98% e un altro sopra il 90%, riceve un solo incidente, dal primo dei due nell'elenco. Mettete per primo il più restrittivo. Criteri su metriche diverse aprono ciascuno il proprio incidente per il disco.
+- L'incidente di un disco si risolve quando quel disco smette di soddisfare il criterio che l'ha aperto, qualunque cosa facciano gli altri dischi.
+- Il monitor ha un solo stato. Un criterio che lo porta a un altro stato, come **Offline**, lo imposta non appena un disco lo soddisfa. Il criterio che riporta il monitor al suo **Stato predefinito del monitor** attende i dischi che hanno soddisfatto un criterio del genere, e corrisponde quando ciascuno di essi lo soddisfa, qualunque cosa facciano gli altri dischi. Così un disco che scende dal 96% all'89% tiene il monitor **Offline** finché non è all'81% o sotto, il margine di ripristino del 10%, anche se il suo incidente si risolve non appena non è più sopra il 90%. **Serie** mostra quel disco come **Mantiene lo stato**. Un disco che non viene più riportato smette di mantenere lo stato.
+
+Per sorvegliare solo alcuni dischi, aprite **Avanzato** e, nella query in **Seleziona metriche**, aggiungete con **Filtra per attributi** un filtro su `mountpoint`: **è uno tra** i dischi da sorvegliare, oppure **non è nessuno tra** i dischi da escludere. Mantenete il **Raggruppa per**, e scrivete ogni disco come lo mostra la scheda **Filesystem**, per esempio `C:` o `/var`. Per smettere del tutto di raccogliere un disco, così che esca anche dalle pagine dell'host, impostate `include_mount_points` o `exclude_mount_points` sullo scraper `filesystem` del collector ([Metriche dell'host](/docs/telemetry/host-otel-collector#metriche-dellhost)).
 
 ## Risoluzione dei problemi
 
@@ -221,6 +259,10 @@ Il monitor limita ogni query a `resource.host.name` uguale all'host che avete sc
 
 :::details High Filesystem Usage scatta per un mount sempre pieno
 I pseudo-filesystem in sola lettura, come i mount loop snap `squashfs` sotto `/snap` o `devfs` di macOS, sono pieni al 100% per progettazione e non si riprendono mai. Le configurazioni che OneUptime esegue e distribuisce li lasciano fuori con `exclude_fs_types`; una configurazione vostra, o una Configurazione del collector creata prima che lo facessero, ha bisogno dello stesso: copiatelo da [Metriche dell'host](/docs/telemetry/host-otel-collector#metriche-dellhost). Lasciate fuori un altro mount sempre pieno, come un `.dmg` montato, con `exclude_mount_points`.
+:::
+
+:::details High Filesystem Usage mostra una sola serie su un host con più dischi
+La query non ha un **Raggruppa per**. Ogni controllo legge allora solo il disco più pieno, e un solo incidente vale per tutti i dischi: la pagina **Metriche** del monitor traccia una sola linea con il nome della query, e la colonna **Osservato** in **Log di monitoraggio** conta punti dati invece di serie. Nella pagina **Criteri** del monitor, fate clic su **Modifica criteri**, aprite **Avanzato** in **Altri campi** e, nella query in **Seleziona metriche**, impostate **Raggruppa per** su `mountpoint` e `device`. Anche scegliere di nuovo il modello in **Su cosa avvisare** lo imposta, ma sostituisce i vostri criteri con quelli del modello. Al controllo successivo, ogni disco sopra la soglia apre il proprio incidente, e quello aperto per l'intero monitor si risolve se il suo criterio risolve automaticamente gli incidenti.
 :::
 
 ## Passaggi successivi

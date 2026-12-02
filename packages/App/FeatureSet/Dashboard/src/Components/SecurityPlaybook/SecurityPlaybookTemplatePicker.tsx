@@ -1,3 +1,4 @@
+import { getNumbersTakenNameData } from "Common/Types/Database/RequiredUniqueNames";
 import {
   SECURITY_PLAYBOOK_TEMPLATES,
   SecurityPlaybookTemplate,
@@ -45,7 +46,10 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import { buildSecurityPlaybookFromTemplate } from "Common/Utils/SecurityEvent/SecurityTemplateRecords";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -56,6 +60,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export function getPlaybookViewRoute(id: ObjectID): Route {
   return RouteUtil.populateRouteParams(
@@ -190,6 +195,8 @@ const SecurityPlaybookTemplatePicker: FunctionComponent<ComponentProps> = (
         await ModelAPI.create<SecurityPlaybook>({
           model: playbook,
           modelType: SecurityPlaybook,
+          // The template's name: numbered, not refused, if it is taken.
+          miscDataProps: getNumbersTakenNameData(),
         });
 
       const created: { _id?: string } = response.data as { _id?: string };
@@ -296,7 +303,7 @@ const SecurityPlaybookTemplatePicker: FunctionComponent<ComponentProps> = (
                     <p className="text-xs text-gray-500">
                       {translator.translateText(template.trigger) ||
                         template.trigger}
-                      {" · "}
+                      <InlineSeparator />
                       {translator.translatePlural(
                         { one: "{{count}} step", other: "{{count}} steps" },
                         stepCount,
@@ -320,7 +327,11 @@ const SecurityPlaybookTemplatePicker: FunctionComponent<ComponentProps> = (
                       </div>
                       <Button
                         title="View"
-                        ariaLabel={`${translator.translateText("View") || "View"}: ${name}`}
+                        ariaLabel={translator.translateTemplate(
+                          "View: {{name}}",
+                          { name: translatableTerm(template.name) },
+                        )}
+                        isAriaLabelTranslated={true}
                         icon={IconProp.ArrowRight}
                         buttonStyle={ButtonStyleType.NORMAL}
                         buttonSize={ButtonSize.Small}
@@ -337,7 +348,16 @@ const SecurityPlaybookTemplatePicker: FunctionComponent<ComponentProps> = (
                   ) : (
                     <Button
                       title="Add Playbook"
-                      ariaLabel={`${translator.translateText("Add Playbook") || "Add Playbook"}: ${name}`}
+                      /*
+                       * One sentence with the template's name, in the
+                       * reader's order and punctuation: "Ajouter le playbook :
+                       * {{name}}" in French (#8076).
+                       */
+                      ariaLabel={translator.translateTemplate(
+                        "Add Playbook: {{name}}",
+                        { name: translatableTerm(template.name) },
+                      )}
+                      isAriaLabelTranslated={true}
                       icon={IconProp.Add}
                       buttonStyle={ButtonStyleType.NORMAL}
                       buttonSize={ButtonSize.Small}

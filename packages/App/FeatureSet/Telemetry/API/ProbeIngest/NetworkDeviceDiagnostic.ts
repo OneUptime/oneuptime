@@ -1,4 +1,10 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+  getNotThisProbesJob,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceDiagnostic from "Common/Models/DatabaseModels/NetworkDeviceDiagnostic";
@@ -10,6 +16,7 @@ import NetworkDeviceHydrationUtil, {
   ResolvedSnmpCredentialsForBatch,
 } from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -44,6 +51,7 @@ import {
   SNMP_WALK_MAX_OIDS,
   SNMP_WALK_MAX_REPETITIONS,
   SNMP_WALK_NO_CREDENTIALS_MESSAGE,
+  SNMP_WALK_CONTEXT_PROBE_UPGRADE_MESSAGE,
   SNMP_WALK_PAUSE_BETWEEN_REQUESTS_IN_MS,
   SNMP_WALK_PROBE_UPGRADE_MESSAGE,
   SNMP_WALK_REQUEST_TIMEOUT_IN_MS,
@@ -95,7 +103,7 @@ function isJsonObject(value: unknown): value is JSONObject {
  * renders at the next poll.
  *
  * A failure to record is logged, never thrown: the rest of the batch was
- * claimed in the same transaction and must still reach the probe, or every
+ * claimed by the same statement and must still reach the probe, or every
  * diagnostic in it would sit In Progress until retention removes it.
  */
 async function failClaimedDiagnostic(data: {
@@ -240,6 +248,8 @@ function buildSnmpWalkJob(data: {
   walk: ClaimedDiagnostic;
   device: NetworkDevice | undefined;
   credentials: ResolvedSnmpCredentialsForBatch;
+  // Whether the probe walks in the SNMPv3 context a device names.
+  probeSupportsV3Context: boolean;
 }): NetworkDeviceDiagnosticJob | { reason: string } {
   const deviceId: string = data.walk.networkDeviceId.toString();
 
@@ -264,6 +274,20 @@ function buildSnmpWalkJob(data: {
 
   if (!resolved || resolved.pollMode !== "snmp") {
     return { reason: SNMP_WALK_NO_CREDENTIALS_MESSAGE };
+  }
+
+  const snmpV3ContextName: string | undefined =
+    NetworkDeviceHydrationUtil.getSnmpV3ContextName({
+      snmpVersion: resolved.carrier.snmpVersion,
+      snmpV3ContextName: data.device.snmpV3ContextName,
+    });
+
+  /*
+   * An older probe would walk the agent's default context, not the one the
+   * device is in: another logical switch's objects, shown as this one's.
+   */
+  if (snmpV3ContextName && !data.probeSupportsV3Context) {
+    return { reason: SNMP_WALK_CONTEXT_PROBE_UPGRADE_MESSAGE };
   }
 
   let start: SnmpWalkStart;
@@ -299,6 +323,7 @@ function buildSnmpWalkJob(data: {
       credentials: resolved.carrier,
       oids: [],
       monitorInterfaces: false,
+      snmpV3ContextName: snmpV3ContextName,
     }),
     timeout: SNMP_WALK_REQUEST_TIMEOUT_IN_MS,
   };
@@ -313,7 +338,7 @@ function buildSnmpWalkJob(data: {
  * SNMP walks from the device's SNMP Walk page) as
  * `{ diagnostics: Array<NetworkDeviceDiagnosticJob> }`.
  *
- * Claiming is atomic (FOR UPDATE SKIP LOCKED, see
+ * Claiming is atomic (one statement, FOR NO KEY UPDATE SKIP LOCKED, see
  * NetworkDeviceDiagnosticService.claimPendingForProbe) so replicas of the
  * same probe never run the same diagnostic twice, and marks the rows
  * In Progress. A claimed row the probe could not run — no hostname, or a
@@ -329,6 +354,17 @@ function buildSnmpWalkJob(data: {
 router.post(
   "/probe/network-device-diagnostic/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  /*
+   * Under the probe scheduling limit (issue #8051); a refused request claims
+   * nothing and is answered busy (ProbeSchedulingMiddleware): the
+   * diagnostics stay Pending for the probe's next tick, ten seconds on.
+   */
+  ProbeSchedulingMiddleware.limit(
+    (req: ExpressRequest, res: ExpressResponse): void => {
+      return Response.sendJsonObjectResponse(req, res, { diagnostics: [] });
+    },
+    { retriesWhenBusy: ProbeCapability.RetryAllWorkWhenBusy },
+  ),
   async (
     req: ProbeExpressRequest,
     res: ExpressResponse,
@@ -342,7 +378,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -389,6 +425,11 @@ router.post(
       const probeCanWalk: boolean = ProbeCapabilityUtil.has(
         ProbeCapabilityUtil.parse(req.body["probeCapabilities"]),
         ProbeCapability.SnmpWalk,
+      );
+
+      const probeSupportsV3Context: boolean = ProbeCapabilityUtil.has(
+        ProbeCapabilityUtil.parse(req.body["probeCapabilities"]),
+        ProbeCapability.SnmpV3Context,
       );
 
       const claimed: Array<ClaimedDiagnostic> = [];
@@ -487,6 +528,7 @@ router.post(
                   entry.networkDeviceId.toString(),
                 ),
                 credentials: walkCredentials.credentials,
+                probeSupportsV3Context: probeSupportsV3Context,
               })
             : { reason: SNMP_WALK_CREDENTIALS_UNREADABLE_MESSAGE };
 
@@ -541,7 +583,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -557,7 +599,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("networkDeviceDiagnosticId not found"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "networkDeviceDiagnosticId is missing",
+            }),
+          ),
         );
       }
 
@@ -570,7 +617,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("networkDeviceDiagnosticId is not a valid id"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "networkDeviceDiagnosticId is not an ID",
+            }),
+          ),
         );
       }
 
@@ -585,7 +637,10 @@ router.post(
           req,
           res,
           new BadDataException(
-            `status must be "${NetworkDeviceDiagnosticStatus.Completed}" or "${NetworkDeviceDiagnosticStatus.Failed}"`,
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: `status is neither "${NetworkDeviceDiagnosticStatus.Completed}" nor "${NetworkDeviceDiagnosticStatus.Failed}"`,
+            }),
           ),
         );
       }
@@ -600,7 +655,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("statusMessage must be a string"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "statusMessage is not text",
+            }),
+          ),
         );
       }
 
@@ -619,7 +679,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("pingResult must be an object"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "pingResult is not an object",
+            }),
+          ),
         );
       }
 
@@ -633,7 +698,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("traceRouteResult must be an object"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "traceRouteResult is not an object",
+            }),
+          ),
         );
       }
 
@@ -652,7 +722,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("snmpWalkResult must be an object"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a diagnostic's result",
+              problem: "snmpWalkResult is not an object",
+            }),
+          ),
         );
       }
 
@@ -683,7 +758,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Diagnostic not found for this probe"),
+          new BadDataException(getNotThisProbesJob("diagnostic")),
         );
       }
 

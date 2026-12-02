@@ -84,7 +84,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
   return (
     <div
       id={SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}
-      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-6"
+      className="mx-auto w-full max-w-5xl py-2 text-left sm:px-4 lg:px-2"
     >
       <div className="flex flex-col items-center text-center">
         <div
@@ -101,7 +101,7 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
           className="mt-1.5 max-w-xl text-sm leading-6 text-gray-500"
         >
           {translateString(
-            "Connect a SIEM, EDR / XDR, cloud security or identity product and OneUptime polls it on a schedule, importing each new alert, finding or log event as an OCSF security event.",
+            "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
           )}
         </p>
         <div className="mt-5">
@@ -109,8 +109,6 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
             title="Add connection"
             icon={IconProp.Add}
             buttonStyle={ButtonStyleType.PRIMARY}
-            // The variant's md:ml-3 would pull it off the centre line.
-            className="md:!ml-0"
             disabled={!props.canCreate}
             tooltip={props.canCreate ? undefined : props.createDisabledReason}
             dataTestId={`${SECURITY_EVENT_CONNECTIONS_EMPTY_STATE_ID}-add-connection`}
@@ -158,8 +156,8 @@ const SecurityEventConnectionsEmptyState: FunctionComponent<ComponentProps> = (
          * a tile needs: 17rem for the row a tile is below lg, where the icon
          * and the plus sit beside the name, and 11.5rem for the upright card
          * it is from lg, where the name has the tile's whole width (see
-         * SecurityEventProviderTile). The ten products sit one, two, three
-         * or four to a row, as the card allows.
+         * SecurityEventProviderTile). The products sit one, two, three or
+         * four to a row, as the card allows.
          */}
         <ul
           role="list"

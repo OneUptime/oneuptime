@@ -187,6 +187,15 @@ import { DEFAULT_LIMIT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import PublicNoteSubscriberNotificationDefault from "../../../Types/StatusPage/PublicNoteSubscriberNotificationDefault";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+import { answerPublicNoteReach } from "./PublicNoteReachAnswers";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/incident-public-note/approval/policy"]);
 
 const INCIDENT_ID: string = "66666666-6666-4666-8666-666666666666";
 const NOW: Date = new Date("2026-09-14T18:20:00.000Z");
@@ -213,6 +222,8 @@ async function openPublicNote(
 }
 
 beforeEach(() => {
+  // Whether a status page shows the event: one does, and notifies (#9735).
+  answerPublicNoteReach();
   window.localStorage.clear();
   getListMock.mockResolvedValue({
     data: [],

@@ -719,7 +719,7 @@ describe("through the real permission entry points", () => {
     }) as never);
   });
 
-  test("Community Edition: a project owner's update that sets a status page's IP allow-list is refused", async () => {
+  test("Community Edition: a Project Owner's update that sets a status page's IP allow-list is refused", async () => {
     await expect(
       UpdatePermission.checkUpdatePermissions(
         StatusPage,
@@ -864,7 +864,7 @@ describe("OneUptime Cloud: the Scale plan", () => {
       "Enterprise,price_enterprise_month,price_enterprise_year,-1,-1,4,14",
   };
   const SCALE_REFUSAL: string =
-    "Please upgrade your plan to Scale to access this feature";
+    "This feature needs the Scale plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.";
   const savedPlanEnvironment: Record<string, string | undefined> = {};
 
   beforeAll(() => {

@@ -5,9 +5,16 @@ import {
   SetupGuideTopic,
   codeBlock,
   resolveSetupGuideOption,
+  shellQuote,
 } from "../SetupGuide/SetupGuide";
+import {
+  getInstallScriptDownloadCommand,
+  getInstallScriptRunCommand,
+} from "../SetupGuide/AgentInstallCommands";
+import { InstallScriptName } from "Common/Types/InstallScripts/InstallScripts";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import {
+  HOST_COLLECTOR_OPAMP_PATH,
   HOST_COLLECTOR_PINNED_VERSION,
   HostCollectorOsType,
 } from "Common/Types/HostCollector/HostCollector";
@@ -17,6 +24,7 @@ import {
   getHostCollectorInstallCommandLanguage,
   getHostCollectorServiceCommands,
   getHostCollectorUninstallCommand,
+  trimHostCollectorUrl,
 } from "Common/Utils/HostCollector/HostCollectorInstallCommand";
 
 /*
@@ -128,6 +136,12 @@ export interface HostAddGuideOptions {
    * host's collector is OneUptime's already (installing it again).
    */
   hideManualInstallTopic?: boolean | undefined;
+  /*
+   * Optional (Linux only): also show a step to install the Host AI agent
+   * right after the host collector, using the same OneUptime URL and
+   * ingestion key.
+   */
+  includeAiAgent?: boolean | undefined;
 }
 
 // The one command for this guide's system, filled in.
@@ -139,6 +153,40 @@ export function getHostAddCommand(options: HostAddGuideOptions): string {
     labels: options.labels,
     replaceExisting: options.replaceExisting,
   });
+}
+
+export const HOST_ADD_AI_AGENT_STEP_TITLE: string = translationKey(
+  "Install the Host AI agent",
+);
+
+export const HOST_ADD_AI_AGENT_STEP_DESCRIPTION: string = translationKey(
+  "Optional: lets OneUptime AI run read-only diagnostics on this Linux host during incidents (requires Docker).",
+);
+
+/*
+ * Optional Host AI agent command shown when the user turns on the Host AI
+ * agent toggle in Add Host (Linux only): downloads install.sh from this
+ * OneUptime and passes ONEUPTIME_URL and ONEUPTIME_INGESTION_KEY directly.
+ */
+export function getHostAddAiAgentCommand(data: {
+  oneuptimeUrl: string;
+  apiKey: string;
+}): string {
+  const baseUrl: string = trimHostCollectorUrl(data.oneuptimeUrl);
+  const download: string = getInstallScriptDownloadCommand(
+    baseUrl,
+    InstallScriptName.HostAiAgent,
+  );
+  const run: string = `sudo ${getInstallScriptRunCommand(
+    [
+      `ONEUPTIME_URL=${shellQuote(baseUrl)}`,
+      `ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`,
+      'HOST_NAME=""',
+    ],
+    "bash install.sh",
+  )}`;
+
+  return `${download}\n${run}`;
 }
 
 // English translation keys: the guide card shows them in the reader's language.
@@ -166,7 +214,7 @@ function getRunStepDescription(options: HostAddGuideOptions): string {
  * so the placeholder is written out in it.
  */
 export const HOST_ADD_PLACEHOLDER_NOTE: string = translationKey(
-  "Pick an ingestion key in step 1 to fill in `<YOUR_API_KEY>`.",
+  "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.",
 );
 
 function getLabelFlag(option: HostAddOption): string {
@@ -273,6 +321,12 @@ function getTroubleshootingTopics(
         "HTTP 401: the key is wrong, has expired or was deleted. HTTP 422: it is disabled, a browser key, or pinned to one service. Pick an enabled server key in step 1 and run the command again: it replaces the key on the host.",
     },
     {
+      title: "The command says OneUptime was not found",
+      markdown: `HTTP 404: the address the collector asks for its config, \`${trimHostCollectorUrl(
+        options.oneuptimeUrl,
+      )}${HOST_COLLECTOR_OPAMP_PATH}\`, does not reach OneUptime. Check that the command's URL is the address you open OneUptime at, with nothing after it. If a proxy or load balancer of yours sits in front of OneUptime, have it send \`${HOST_COLLECTOR_OPAMP_PATH}\` to OneUptime, as it sends \`/otlp\`. The collector keeps asking every 30 seconds, so the host connects as soon as the address works.`,
+    },
+    {
       title: "The host does not appear",
       markdown: `Check that the host can reach \`${options.oneuptimeUrl}\` over HTTPS, then read the collector's log:
 
@@ -318,6 +372,25 @@ export function getHostAddGuide(
             ? HOST_ADD_PLACEHOLDER_NOTE
             : undefined,
       },
+      ...(options.includeAiAgent && options.option === "linux"
+        ? [
+            {
+              title: HOST_ADD_AI_AGENT_STEP_TITLE,
+              description: HOST_ADD_AI_AGENT_STEP_DESCRIPTION,
+              markdown: codeBlock(
+                "bash",
+                getHostAddAiAgentCommand({
+                  oneuptimeUrl: options.oneuptimeUrl,
+                  apiKey: options.apiKey,
+                }),
+              ),
+              note:
+                options.apiKey === SETUP_GUIDE_API_KEY_PLACEHOLDER
+                  ? HOST_ADD_PLACEHOLDER_NOTE
+                  : undefined,
+            },
+          ]
+        : []),
     ],
     advanced: getAdvancedTopics(options),
     troubleshooting: getTroubleshootingTopics(options),

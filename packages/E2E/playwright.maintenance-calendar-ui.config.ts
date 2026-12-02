@@ -14,7 +14,7 @@ import { HOST_RESOLVER_RULE } from "./MaintenanceCalendar/StatusPageOrigins";
  *                                it and Calendar Settings, the month and week
  *                                grids, Schedule maintenance on a day, and
  *                                the Subscribe to calendar dialog;
- *   StatusPageCalendar.spec.ts   a status page's Scheduled Events: Subscribe
+ *   StatusPageCalendar.spec.ts   a status page's Scheduled Maintenance: Subscribe
  *                                to calendar, Add to calendar on an event's
  *                                page, and Copy link's copy on a page served
  *                                over plain http.
@@ -31,7 +31,12 @@ const port: string = process.env["MAINTENANCE_CALENDAR_FIXTURE_PORT"] || "4341";
 
 export default defineConfig({
   testDir: "./MaintenanceCalendar",
-  testMatch: ["MaintenanceCalendar.spec.ts", "StatusPageCalendar.spec.ts"],
+  testMatch: [
+    "MaintenanceCalendar.spec.ts",
+    "StatusPageCalendar.spec.ts",
+    // A busy day's +N more list is never cut off by the month view (#9865).
+    "BusyDayListWhole.spec.ts",
+  ],
   timeout: 90000,
   expect: { timeout: 15000 },
   workers: 1,

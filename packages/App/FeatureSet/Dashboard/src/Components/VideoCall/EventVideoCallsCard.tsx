@@ -1,4 +1,5 @@
 import AlertVideoCall from "Common/Models/DatabaseModels/AlertVideoCall";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -9,11 +10,12 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, {
@@ -25,6 +27,7 @@ import { usePrivateRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope"
 import {
   TranslatableTerm,
   Translator,
+  getInlineSeparator,
   translatableTerm,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
@@ -126,6 +129,90 @@ export function getVideoCallHeadline(call: EventVideoCall): string {
   }
 }
 
+/*
+ * WHO STARTED A CALL, AND WHEN, ON ANY WIDTH (#7086, #7234).
+ *
+ * The line under a call holds two facts - who ("Started by Maya Chen",
+ * "Started automatically by a workspace rule") and when ("3 minutes ago")
+ * - drawn the same way whatever the name and the language:
+ *
+ *   - Who is a row of boxes on one line, in the page's direction: the
+ *     sentence's words keep their width, and a person's name gives way
+ *     (min-w-0), cut short at its own end, its whole self in its title.
+ *     A sentence with no name (a workspace rule, the API) is cut short at
+ *     its end on a line too narrow for it.
+ *   - When follows on the same line where both fit ("Started by Ada ·
+ *     3 minutes ago"), and starts the next line where they do not, whole:
+ *     the line wraps between the two facts, never inside the time.
+ *   - The separator between them is drawn in the room before the time,
+ *     and that room is clipped where the time starts a line, so no line
+ *     starts with "·". The facts' row starts that room before the line's
+ *     own start (EVENT_VIDEO_CALL_STARTED_FACTS_CLASS_NAME), each fact
+ *     keeps it in front of itself (ps-3), and the line clips it
+ *     (overflow-hidden). Read aloud, the line is still one sentence.
+ *
+ * It used to be a row only for a name that reads the other way from the
+ * page (#7086); every other line was one line of text cut short where the
+ * card ended. So on a 390px phone an English page read "Started by Maya
+ * Chen-Rodriguez (Pl..." and lost the time, while a Persian page kept it,
+ * and an Arabic page lost it for a long Arabic name and kept it for an
+ * English one: how the line gave way hung on the script of the name, not
+ * on what the reader needs (#7234). And an earlier call's line, beside its
+ * Join link, has 105px in Russian: room for neither fact whole, let alone
+ * both, and a workspace rule's lost its time in German too. The time says
+ * whether the call is still worth joining, and the name names whom to ask.
+ */
+export const EVENT_VIDEO_CALL_STARTED_ROW_CLASS_NAME: string =
+  "mt-0.5 min-w-0 overflow-hidden text-xs text-gray-500";
+
+// The row of the two facts, which wraps between them only.
+export const EVENT_VIDEO_CALL_STARTED_FACTS_CLASS_NAME: string =
+  "-ms-3 flex flex-wrap";
+
+// Who: the sentence's words and the name, on one line.
+export const EVENT_VIDEO_CALL_STARTED_WHO_CLASS_NAME: string =
+  "flex min-w-0 max-w-full whitespace-nowrap ps-3";
+
+// A person's name, or the sentence that says no person started it.
+export const EVENT_VIDEO_CALL_STARTER_NAME_CLASS_NAME: string =
+  "min-w-0 truncate";
+
+/*
+ * A piece of the sentence's words - "Started by " - as a box that keeps
+ * its width and its spaces (a flex row drops the spaces at the ends of
+ * loose text), so the line still has a space between its words, and its
+ * text reads as one sentence to a screen reader.
+ */
+export const EVENT_VIDEO_CALL_STARTED_ROW_TEXT_CLASS_NAME: string =
+  "shrink-0 whitespace-pre";
+
+/*
+ * When: whole, after who or at the start of the next line. Cut short at
+ * its end only on a line too narrow for the time alone.
+ */
+export const EVENT_VIDEO_CALL_STARTED_WHEN_CLASS_NAME: string =
+  "min-w-0 max-w-full truncate ps-3";
+
+/*
+ * The separator before the time, in the room the time keeps in front of
+ * itself: after who on the same line, clipped with that room where the
+ * time starts a line.
+ */
+export const EVENT_VIDEO_CALL_STARTED_SEPARATOR_CLASS_NAME: string =
+  "-ms-3 inline-block w-3 whitespace-pre text-center";
+
+export const EVENT_VIDEO_CALL_STARTED_WHO_TEST_ID: string =
+  "event-video-call-started-who";
+
+export const EVENT_VIDEO_CALL_STARTED_WHEN_TEST_ID: string =
+  "event-video-call-started-when";
+
+function renderStartedRowText(text: string): ReactElement {
+  return (
+    <span className={EVENT_VIDEO_CALL_STARTED_ROW_TEXT_CLASS_NAME}>{text}</span>
+  );
+}
+
 interface CallRowProps {
   call: EventVideoCall;
   isPrimary: boolean;
@@ -153,17 +240,18 @@ const CallRow: FunctionComponent<CallRowProps> = (
   // No Join link for a link that is not an http or https address.
   const openableJoinUrl: string | undefined = getOpenableJoinUrl(joinUrl);
 
-  const startedBy: string = call.workspaceNotificationRuleId
+  // The person who started it: their name, or their email without one.
+  const starterName: string = call.workspaceNotificationRuleId
+    ? ""
+    : call.createdByUser?.name?.toString() ||
+      call.createdByUser?.email?.toString() ||
+      "";
+
+  // Who started it when no person did: a workspace rule, or the API.
+  const startedByNoPerson: string = call.workspaceNotificationRuleId
     ? translator.translateText("Started automatically by a workspace rule") ||
       ""
-    : call.createdByUser?.name || call.createdByUser?.email
-      ? translator.translateTemplate("Started by {{name}}", {
-          name:
-            call.createdByUser?.name?.toString() ||
-            call.createdByUser?.email?.toString() ||
-            "",
-        })
-      : translator.translateText("Started from the API") || "";
+    : translator.translateText("Started from the API") || "";
 
   // "5 minutes ago" in the reader's language, as the transcript's line says it.
   const startedAt: string = call.createdAt
@@ -214,10 +302,72 @@ const CallRow: FunctionComponent<CallRowProps> = (
           {props.isPrimary &&
             call.title &&
             call.provider !== VideoCallProvider.CustomLink && (
-              <p className="truncate text-sm text-gray-600">{call.title}</p>
+              /*
+               * The meeting's own title, cut short at its own end
+               * (IsolatedLine): an English one on an Arabic page lost its
+               * start.
+               */
+              <IsolatedLine
+                as="p"
+                text={call.title}
+                className="truncate text-sm text-gray-600"
+                title={call.title}
+                dataTestId="event-video-call-title"
+              />
             )}
-          <p className="mt-0.5 truncate text-xs text-gray-500">
-            {startedAt ? `${startedBy} · ${startedAt}` : startedBy}
+          {/*
+           * Who started it and when (EVENT_VIDEO_CALL_STARTED_ROW_CLASS_NAME),
+           * set off from each other as the reader's language does
+           * (getInlineSeparator): a bullet beside Persian digits, whose
+           * zero is a dot. A person's name is a box of its own
+           * (IsolatedLine), read its own way where it reads the other way
+           * from the page - an English name on an Arabic page.
+           */}
+          <p
+            className={EVENT_VIDEO_CALL_STARTED_ROW_CLASS_NAME}
+            data-testid="event-video-call-started"
+          >
+            <span className={EVENT_VIDEO_CALL_STARTED_FACTS_CLASS_NAME}>
+              <span
+                className={EVENT_VIDEO_CALL_STARTED_WHO_CLASS_NAME}
+                data-testid={EVENT_VIDEO_CALL_STARTED_WHO_TEST_ID}
+              >
+                {starterName ? (
+                  <TranslatedSentence
+                    template="Started by {{name}}"
+                    slots={{
+                      name: (
+                        <IsolatedLine
+                          as="span"
+                          text={starterName}
+                          className={EVENT_VIDEO_CALL_STARTER_NAME_CLASS_NAME}
+                          title={starterName}
+                          dataTestId="event-video-call-started-by-name"
+                        />
+                      ),
+                    }}
+                    renderText={renderStartedRowText}
+                  />
+                ) : (
+                  <span className={EVENT_VIDEO_CALL_STARTER_NAME_CLASS_NAME}>
+                    {startedByNoPerson}
+                  </span>
+                )}
+              </span>
+              {startedAt ? (
+                <span
+                  className={EVENT_VIDEO_CALL_STARTED_WHEN_CLASS_NAME}
+                  data-testid={EVENT_VIDEO_CALL_STARTED_WHEN_TEST_ID}
+                >
+                  <span
+                    className={EVENT_VIDEO_CALL_STARTED_SEPARATOR_CLASS_NAME}
+                  >
+                    {getInlineSeparator(translator.language)}
+                  </span>
+                  {startedAt}
+                </span>
+              ) : null}
+            </span>
           </p>
           {props.isPrimary ? <></> : transcriptBlock}
         </div>
@@ -270,7 +420,7 @@ const CallRow: FunctionComponent<CallRowProps> = (
                 icon={IconProp.Trash}
                 buttonStyle={ButtonStyleType.ICON}
                 buttonSize={ButtonSize.Small}
-                ariaLabel={translator.translateText("Remove this call")}
+                ariaLabel="Remove this call"
                 tooltip={translator.translateText(
                   "Remove this call from the page. The meeting itself is not deleted.",
                 )}
@@ -354,7 +504,7 @@ const EventVideoCallsCard: FunctionComponent<ComponentProps> = (
   let body: ReactElement;
 
   if (!props.hasLoaded && props.calls.length === 0) {
-    body = <ComponentLoader />;
+    body = <TableSkeleton rows={3} />;
   } else if (props.error) {
     body = (
       <ErrorMessage message={props.error} onRefreshClick={props.onRetry} />

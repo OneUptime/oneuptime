@@ -1,4 +1,5 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
 import URL from "Common/Types/API/URL";
@@ -32,13 +33,17 @@ import React, {
   useState,
 } from "react";
 import ObjectID from "Common/Types/ObjectID";
+import CreateFormAddress from "Common/UI/Utils/CreateFormAddress";
 import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import CreateWorkflowModal from "../../Components/Workflow/CreateWorkflowModal";
+import DuplicateModelModal from "Common/UI/Components/DuplicateModel/DuplicateModelModal";
+import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import WorkflowPlanNotice from "../../Components/Workflow/WorkflowPlanNotice";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Pill from "Common/UI/Components/Pill/Pill";
-import { Green500, Red500 } from "Common/Types/BrandColors";
+import { Green500 } from "Common/Types/BrandColors";
 import WorkflowElement from "../../Components/Workflow/WorkflowElement";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners, {
@@ -49,10 +54,22 @@ import { FilterOperator } from "../../Components/ResourceOwners/FilterChipDropdo
 import IconProp from "Common/Types/Icon/IconProp";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<Workflow>({
+    modelType: Workflow,
+    query: { isArchived: false },
+  });
   const translator: Translator = useTranslator();
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [workflowToDuplicate, setWorkflowToDuplicate] =
+    useState<Workflow | null>(null);
 
   const startDate: Date = OneUptimeDate.getSomeDaysAgo(30);
   const endDate: Date = OneUptimeDate.getCurrentDate();
@@ -156,13 +173,14 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
         <ModelTable<Workflow>
           modelType={Workflow}
+          refreshToggle={firstRun.refreshToken}
           // Each row's ⋯ menu: Enable or Disable (the one that changes the row), then Archive.
           actionButtons={[...switchRowActions, ...archiveRowActions]}
           enableJsonImportExport={true}
           id="workflows-table"
           userPreferencesKey="workflow-table"
-          topContent={filterBar}
-          emptyState={facetEmptyState}
+          topContent={firstRun.getTopContent(filterBar)}
+          emptyState={firstRun.getEmptyState(facetEmptyState)}
           currentFacetState={facetSaveState}
           onFacetStateRestored={restoreFacetState}
           query={mergeFiltersIntoQuery({ isArchived: false })}
@@ -176,6 +194,15 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
           deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
           isEditable={false}
           isCreateable={true}
+          showDuplicateButton={true}
+          onDuplicate={(item: Workflow) => {
+            setWorkflowToDuplicate(item);
+          }}
+          /*
+           * Search's Create Workflow opens this list with ?create=1, and the
+           * table opens the wizard from it (#7035).
+           */
+          opensCreateFormFromAddress={true}
           /*
            * The built-in create form is replaced by the wizard, which starts
            * with a template picker. Going through onCreateClick rather than a
@@ -204,6 +231,7 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Workflows",
             description:
               "No-code automations that run when something happens, such as posting to Slack when an incident is created. Start from a template or build your own.",
+            titleGlossaryTerm: GlossaryTerm.Workflow,
           }}
           videoLink={URL.fromString("https://youtu.be/z-b7_KQcUDY")}
           /*
@@ -263,7 +291,13 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     <Pill text="Enabled" color={Green500} isMinimal={true} />
                   );
                 }
-                return <Pill text="Disabled" color={Red500} isMinimal={true} />;
+                return (
+                  <Pill
+                    text="Disabled"
+                    tone={PillTone.Paused}
+                    isMinimal={true}
+                  />
+                );
               },
             },
             {
@@ -298,13 +332,31 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
           ]}
         />
+        {firstRun.isFirstRun && (
+          <ProductShowcase
+            product={ProductKey.Workflows}
+            // The empty table above says what the list is for.
+            hidesDescription={true}
+            startButton={
+              firstRun.startButton && {
+                ...firstRun.startButton,
+                onClick: () => {
+                  setShowCreateModal(true);
+                },
+              }
+            }
+          />
+        )}
         {showCreateModal ? (
           <CreateWorkflowModal
             onClose={() => {
               setShowCreateModal(false);
+              // Opened by ?create=1: Back to the list never opens it again.
+              CreateFormAddress.clear();
             }}
             onCreated={(workflow: Workflow) => {
               setShowCreateModal(false);
+              CreateFormAddress.clear();
               /*
                * Straight to the builder rather than the overview: the point of
                * starting from a template is to read the graph it made.
@@ -315,6 +367,40 @@ const Workflows: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   { modelId: workflow.id as ObjectID },
                 ),
               );
+            }}
+          />
+        ) : (
+          <></>
+        )}
+
+        {workflowToDuplicate?.id ? (
+          <DuplicateModelModal<Workflow>
+            modelId={workflowToDuplicate.id}
+            modelType={Workflow}
+            fieldsToDuplicate={{
+              description: true,
+              graph: true,
+              labels: true,
+            }}
+            navigateToOnSuccess={RouteUtil.populateRouteParams(
+              new Route(RouteMap[PageMap.WORKFLOWS]?.toString()),
+            )}
+            fieldsToChange={[
+              {
+                field: {
+                  name: true,
+                },
+                title: "New Workflow Name",
+                fieldType: FormFieldSchemaType.Text,
+                required: true,
+                placeholder: "New Workflow Name",
+                validation: {
+                  minLength: 2,
+                },
+              },
+            ]}
+            onClose={() => {
+              setWorkflowToDuplicate(null);
             }}
           />
         ) : (

@@ -10,11 +10,52 @@ import {
 import { buildShipment, Shipment } from "./Shipment";
 import { httpPostJson, HttpResult } from "./HttpClient";
 import Logger from "./Logger";
+import RetryAfter from "./RetryAfter";
 import {
   KubernetesCostAllocationIngestRow,
+  KubernetesCostEngineInfo,
   KubernetesCostIngestPayload,
   ShipperStatus,
 } from "./Types";
+
+const MAX_RETRY_AFTER_MS: number = 300_000;
+
+export function isRetryableCostStatus(statusCode: number): boolean {
+  return statusCode === 408 || statusCode === 429 || statusCode >= 500;
+}
+
+export function parseCostRetryAfterMs(
+  headerValue: string | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  return (
+    RetryAfter.parseMs(headerValue, {
+      nowMs,
+      minMs: 1000,
+      maxMs: MAX_RETRY_AFTER_MS,
+    }) ?? null
+  );
+}
+
+export function computeCostRetryDelayMs(
+  attempt: number,
+  retryAfterMs?: number | null,
+): number {
+  if (retryAfterMs !== undefined && retryAfterMs !== null && retryAfterMs > 0) {
+    const jitter: number = Math.floor(
+      Math.random() * Math.min(Math.round(retryAfterMs * 0.25), 10_000),
+    );
+    return Math.min(MAX_RETRY_AFTER_MS, retryAfterMs + jitter);
+  }
+  const base: number = Math.min(30_000, 500 * Math.pow(2, attempt));
+  const spread: number = Math.max(1, Math.round(base * 0.25));
+  return Math.max(250, base - spread + Math.floor(Math.random() * spread * 2));
+}
+
+interface ShipHttpError extends Error {
+  retryable: boolean;
+  retryAfterMs?: number | null | undefined;
+}
 
 const sleep: (ms: number) => Promise<void> = (ms: number): Promise<void> => {
   return new Promise((resolve: () => void): void => {
@@ -64,6 +105,14 @@ export class Shipper {
    */
   public async ship(
     rows: Array<KubernetesCostAllocationIngestRow>,
+    costEngine?: KubernetesCostEngineInfo | undefined,
+    options?: {
+      /*
+       * A later reading of a window shipped before (#9969): the server
+       * brings what it holds in line with it rather than skip the window.
+       */
+      correction?: boolean | undefined;
+    },
   ): Promise<void> {
     /*
      * Every chunk carries the same shipment id and its own index. The server
@@ -72,7 +121,8 @@ export class Shipper {
      * shipped in the shipment's deterministic order so chunk N of a re-shipped
      * window holds exactly the rows it held the first time.
      */
-    const shipment: Shipment = buildShipment(rows);
+    const correction: boolean = options?.correction === true;
+    const shipment: Shipment = buildShipment(rows, { correction });
 
     for (let i: number = 0; i < shipment.rows.length; i += SHIP_BATCH_SIZE) {
       const chunk: Array<KubernetesCostAllocationIngestRow> =
@@ -82,6 +132,9 @@ export class Shipper {
         currency: COST_CURRENCY,
         shipmentId: shipment.id,
         shipmentChunk: i / SHIP_BATCH_SIZE,
+        // Every chunk says it: the server stamps it on the rows it carries.
+        ...(costEngine ? { costEngine } : {}),
+        ...(correction ? { correction: true } : {}),
         allocations: chunk,
       };
       await this.post(payload, chunk.length);
@@ -94,24 +147,40 @@ export class Shipper {
   ): Promise<void> {
     for (let attempt: number = 0; attempt <= EXPORT_MAX_RETRIES; attempt++) {
       try {
-        const result: HttpResult = await httpPostJson(this.endpoint, payload, {
-          "x-oneuptime-token": ONEUPTIME_API_KEY,
-        });
+        const result: HttpResult = await httpPostJson(
+          this.endpoint,
+          payload,
+          {
+            "x-oneuptime-token": ONEUPTIME_API_KEY,
+          },
+          { gzip: true },
+        );
 
         if (result.statusCode === 401) {
           /*
            * Non-retryable (mirrors the OTLP endpoints): the token is
            * missing/revoked, so retrying cannot help. Surface loudly.
            */
-          throw new Error(
-            "OneUptime rejected the ingestion token (HTTP 401). Create or copy a live key from Project Settings > Telemetry Ingestion Keys and redeploy the agent.",
+          const authErr: ShipHttpError = Object.assign(
+            new Error(
+              "OneUptime rejected the ingestion token (HTTP 401). Create or copy a live key from Project Settings > Telemetry & APM > Ingestion Keys and redeploy the agent.",
+            ),
+            { retryable: false },
           );
+          throw authErr;
         }
 
         if (result.statusCode < 200 || result.statusCode >= 300) {
-          throw new Error(
-            `OneUptime answered HTTP ${result.statusCode}: ${result.body.slice(0, 300)}`,
+          const httpErr: ShipHttpError = Object.assign(
+            new Error(
+              `OneUptime answered HTTP ${result.statusCode}: ${result.body.slice(0, 300)}`,
+            ),
+            {
+              retryable: isRetryableCostStatus(result.statusCode),
+              retryAfterMs: parseCostRetryAfterMs(result.retryAfter),
+            },
           );
+          throw httpErr;
         }
 
         this.lastShipOk = Date.now();
@@ -123,12 +192,23 @@ export class Shipper {
           err instanceof Error ? err.message : String(err);
         this.lastShipErr = message;
 
-        const nonRetryable: boolean = message.includes("HTTP 401");
-        if (nonRetryable || attempt >= EXPORT_MAX_RETRIES) {
+        /*
+         * Retry ONLY transient HTTP statuses (408, 429, 5xx) and network/
+         * timeout errors (where `retryable` is undefined). Permanent 4xx
+         * responses (400, 401, 403, 404, 413, 422) fail immediately without
+         * retry storms.
+         */
+        const shipErr: Partial<ShipHttpError> | undefined =
+          err instanceof Error ? (err as Partial<ShipHttpError>) : undefined;
+        const retryable: boolean = shipErr?.retryable !== false;
+        if (!retryable || attempt >= EXPORT_MAX_RETRIES) {
           throw err instanceof Error ? err : new Error(message);
         }
 
-        const backoff: number = Math.min(30000, 500 * Math.pow(2, attempt));
+        const backoff: number = computeCostRetryDelayMs(
+          attempt,
+          shipErr?.retryAfterMs,
+        );
         Logger.warn("cost allocation ship failed; retrying", {
           rows: rowCount,
           attempt,

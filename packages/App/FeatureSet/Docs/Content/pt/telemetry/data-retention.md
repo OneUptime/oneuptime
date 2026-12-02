@@ -38,10 +38,12 @@ Em detalhe, o OneUptime lê estas configurações nesta ordem, e a primeira defi
 - **As configurações 1 a 5 são substituições de retenção.** Elas fazem parte da [Edição Enterprise](/docs/self-hosted/enterprise), e do plano Scale no OneUptime Cloud. Sem elas, cada entrada é mantida pelo padrão do projeto.
 - **Uma mudança vale para a telemetria nova.** Uma entrada mantém a data que recebeu: uma retenção mais curta não a exclui antes, e uma mais longa não a mantém por mais tempo. As entradas novas seguem uma mudança em cerca de cinco minutos.
 - **As exceções seguem aquilo em que foram encontradas.** Uma exceção é mantida pelo mesmo tempo que o span ou o registro de onde veio. As Session Replays têm uma retenção própria: veja [Outros dados com retenção própria](#outros-dados-com-retenção-própria).
+- **Os eventos de segurança são mantidos da mesma forma.** As regras de detecção, Executar em eventos passados e as caçadas só leem até onde os eventos de segurança são mantidos, e dizem isso onde precisariam de mais: veja [Eventos de segurança](/docs/telemetry/security-events).
+- **Retenção máxima em todo o servidor.** Em uma instalação auto-hospedada, o administrador da instância pode definir **Retenção máxima de telemetria (dias)** e **Retenção padrão de telemetria (dias)** no Admin Dashboard (com exceções opcionais por projeto). Novos registros nunca excedem o máximo efetivo, enquanto as configurações salvas permanecem intactas.
 
 ## Antes de começar
 
-- **Uma função que altere o projeto.** Project Owner ou Project Admin mudam a retenção do projeto. A retenção de um serviço ou recurso exige a função que altera as outras configurações dele.
+- **Uma função que altere o projeto.** Proprietário do projeto ou Administrador do projeto mudam a retenção do projeto. A retenção de um serviço ou recurso exige a função que altera as outras configurações dele.
 - **Para as substituições, a Edição Enterprise ou o plano Scale.** Uma instalação de hospedagem própria precisa de uma licença Enterprise, e um projeto do OneUptime Cloud do plano Scale ou superior. A retenção padrão do projeto existe em todas as edições e planos.
 
 ## Mudar a retenção do projeto
@@ -53,7 +55,7 @@ Acesse **Configurações do projeto → Telemetria e APM → Retenção de dados
 
 ### Definir o número de dias
 
-Clique em **Edit Retention Settings**, digite o número de dias, pelo menos 1, e clique em **Salvar alterações**.
+Clique em **Editar configurações de retenção**, digite o número de dias, pelo menos 1, e clique em **Salvar alterações**.
 :::
 
 O novo número vale para cada entrada que chega a partir de então e não tem uma substituição própria.
@@ -64,14 +66,14 @@ As substituições mantêm por mais tempo o que você precisa e por menos tempo 
 
 ### Para o projeto inteiro
 
-Abaixo do padrão, recolhido em **Mais configurações**, o cartão **Retenção por tipo de telemetria** define dias para cada tipo de telemetria. Clique em **Edit Overrides**, preencha os campos de que precisa e deixe os outros em branco:
+Abaixo do padrão, recolhido em **Mais configurações**, o cartão **Retenção por tipo de telemetria** define dias para cada tipo de telemetria. Clique em **Editar substituições**, preencha os campos de que precisa e deixe os outros em branco:
 
 | Tipo | Campos |
 | --- | --- |
-| Registros | **Logs default (days)**, e um campo para cada gravidade de registro |
-| Traços | **Traces default (days)**, e um campo para cada status de span: Erro, Ok e Não definido |
-| Métricas | **Metrics default (days)** |
-| Perfis | **Profiles default (days)** |
+| Registros | **Padrão dos logs (dias)**, e um campo para cada gravidade de registro |
+| Traços | **Padrão dos traces (dias)**, e um campo para cada status de span: Erro, Ok e Não definido |
+| Métricas | **Padrão das métricas (dias)** |
+| Perfis | **Padrão dos perfis (dias)** |
 
 Um campo deixado em branco recorre à configuração seguinte da ordem acima, então uma gravidade sem dias próprios mantém os seus registros pelo padrão dos registros.
 
@@ -79,7 +81,7 @@ Um campo deixado em branco recorre à configuração seguinte da ordem acima, en
 
 Abra a página **Configurações** do serviço ou do recurso e depois **Mais configurações**. O seu cartão **Retenção de Dados de Telemetria** tem **Reter dados de telemetria por (dias)**, um único número para tudo o que ele envia, e o seu cartão **Retenção por tipo de telemetria** tem os mesmos campos que o do projeto. Deixe um campo em branco para usar as configurações do projeto.
 
-Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Swarm, Proxmox e Ceph, storage arrays, vCenters, bancos de dados, funções serverless, ambientes de nuvem, aplicações RUM e frotas IoT têm todos esses cartões. Veja o [Catálogo de serviços](/docs/telemetry/services#alterar-um-serviço) para a página **Configurações** de um serviço.
+Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Swarm, Proxmox e Ceph, storage arrays, vCenters, bancos de dados, funções serverless, ambientes de nuvem, aplicações RUM e frotas IoT têm todos esses cartões. Veja [Serviços](/docs/telemetry/services#alterar-um-serviço) para a página **Configurações** de um serviço.
 
 ### Quando o plano ou a licença não inclui mais as substituições
 
@@ -93,10 +95,12 @@ Serviços, hosts, clusters Kubernetes, hosts Docker e Podman, clusters Docker Sw
 | Session Replays | 7 dias, salvo alteração | A política de gravação da aplicação RUM: veja [Gerenciar aplicações](/docs/rum/applications#retenção-da-reprodução-de-sessões). |
 | Registros de monitores, uma linha por verificação | 1 dia, salvo alteração | Em uma instalação de hospedagem própria, **Retenção de Registros do Monitor (Dias)** no Admin Dashboard |
 | Métricas de monitores, e as métricas que os SLOs registram | 30 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção de Métricas do Monitor (Dias)** no Admin Dashboard |
+| [Uso de telemetria](/docs/telemetry/usage), uma contagem por recurso, sinal e dia | 120 dias, salvo alteração | Em uma instalação de hospedagem própria, **Retenção do Uso de Telemetria (Dias)** no Admin Dashboard |
+| Incidentes e alertas resolvidos, com suas linhas do tempo, notas e arquivos | Até o projeto escolher um período | **Incidentes → Configurações → Retenção de dados** e **Alertas → Configurações → Retenção de dados**: veja [Retenção de dados](/docs/incidents/settings#retenção-de-dados). Em uma instalação de hospedagem própria, **Manter por no máximo** no Admin Dashboard sujeita todos os projetos a um limite |
 
 ## Quanto custa a retenção
 
-- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. **Configurações do projeto → Cobrança e faturas → Histórico de uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
+- **No OneUptime Cloud**, a telemetria é cobrada por GB ingerido, e o preço por GB inclui 15 dias de retenção. Uma retenção mais longa custa proporcionalmente mais: 30 dias custam o dobro por GB que 15. Uma retenção mais curta custa proporcionalmente menos, mas uma retenção de menos de 7 dias é cobrada como 7 dias. **Configurações do projeto → Telemetria e APM → Uso** mostra, dia a dia, quanto cada serviço enviou e por quanto tempo isso é mantido.
 - **Na hospedagem própria**, a telemetria fica no ClickHouse, e a retenção multiplica o disco dele. Veja [Dimensionamento](/docs/installation/sizing#a-retenção-e-como-ela-afeta-o-armazenamento).
 
 A telemetria de que você não precisa não custa nada se nunca for armazenada: os [Filtros de descarte e regras de mascaramento](/docs/telemetry/drop-filters-and-scrub-rules) a descartam quando ela chega.
@@ -120,6 +124,6 @@ As entradas expiradas deixam de aparecer em pesquisas, gráficos e listas assim 
 :::cards
 - [Chaves de ingestão](/docs/telemetry/ingestion-keys): Envie telemetria para o seu projeto.
 - [Filtros de descarte e regras de mascaramento](/docs/telemetry/drop-filters-and-scrub-rules): Mantenha só a telemetria de que você precisa.
-- [Catálogo de serviços](/docs/telemetry/services): Defina a retenção própria de um serviço.
+- [Serviços](/docs/telemetry/services): Defina a retenção própria de um serviço.
 - [Edição Enterprise](/docs/self-hosted/enterprise): O que as substituições de retenção trazem.
 :::

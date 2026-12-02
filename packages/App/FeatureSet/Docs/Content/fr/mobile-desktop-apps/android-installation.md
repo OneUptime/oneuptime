@@ -68,6 +68,8 @@ L'application enregistre ensuite le téléphone dans chacun de vos projets. Chaq
 
 L'application affiche un projet à la fois : appuyez sur le nom du projet en haut d'un écran pour en changer. Un projet qui exige l'authentification unique est marqué **SSO Required** sous **Settings → Manage Projects** jusqu'à ce que vous y appuyiez sur **Authenticate with SSO**.
 
+Lors d'une nouvelle installation, l'application ouvre ensuite **Get Ready for On-Call** une fois : trois étapes pour qu'une alerte atteigne le téléphone, même la nuit avec Ne pas déranger activé. Autorisez les notifications, appuyez sur **Turn On Critical Alerts**, puis sur **Send Test Page**, et prenez en compte l'alerte de test depuis sa notification. **Not Now** referme l'écran, et **Settings → Get Ready for On-Call** le rouvre à tout moment. Si l'accès à Ne pas déranger doit être autorisé dans les paramètres d'Android, les alertes critiques s'activent dès que vous revenez dans l'application.
+
 ## Vérifier que les alertes atteignent le téléphone
 
 :::steps
@@ -78,7 +80,7 @@ Dans le tableau de bord, ouvrez **Paramètres utilisateur → Méthodes de notif
 Cliquez sur **Notification de test** sur la ligne du téléphone. Une notification arrive sur le téléphone ; appuyez dessus pour ouvrir l'application.
 :::
 
-Vos règles d'astreinte décident quelles alertes vont au téléphone, et en combien de temps : voir **Paramètres utilisateur → Règles d'astreinte**. Un nouveau téléphone reçoit les mêmes règles par défaut que toute autre méthode que vous ajoutez.
+Vos règles d'astreinte décident quelles alertes vont au téléphone, et en combien de temps : voir **Paramètres utilisateur → Comment me joindre**. Un nouveau téléphone reçoit les mêmes règles par défaut que toute autre méthode que vous ajoutez.
 
 ## Sonner malgré le mode silencieux
 
@@ -121,12 +123,12 @@ OneUptime envoie les alertes d'astreinte en priorité haute, qu'Android livre m�
 
 ## Verrouiller l'application
 
-Activez **Biometrics Login** sous **Settings** dans l'application, et elle vous demande votre empreinte, votre visage ou le verrouillage d'écran du téléphone à chaque démarrage. L'interrupteur apparaît une fois qu'un déverrouillage par empreinte ou par visage est configuré sur le téléphone. **Appearance**, sur le même écran, choisit l'apparence claire ou sombre, ou suit le téléphone.
+Activez **Biometric Unlock** sous **Settings** dans l'application, et elle vous demande votre empreinte, votre visage ou le verrouillage d'écran du téléphone à chaque démarrage. L'interrupteur apparaît une fois qu'un déverrouillage par empreinte ou par visage est configuré sur le téléphone. **Appearance**, sur le même écran, choisit l'apparence claire ou sombre, ou suit le téléphone.
 
 ## Mettre à jour, se déconnecter ou désinstaller
 
 - **Mettre à jour.** Google Play met l'application à jour. Pour l'APK, installez le plus récent par-dessus. La version de l'application figure en bas de son écran **Settings**.
-- **Se déconnecter.** **Settings → Log Out** vous déconnecte et retire le téléphone de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
+- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire le téléphone de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
 - **Désinstaller.** Supprimez l'application comme toute autre. Si vous étiez encore connecté, le téléphone reste dans votre liste jusqu'à ce qu'un push vers lui échoue : OneUptime le marque alors **Ne reçoit pas de notifications**. Supprimez cette entrée avec **Supprimer** : si vous réinstallez l'application et vous connectez, le téléphone est ajouté comme nouvelle entrée, avec les règles par défaut.
 
 ## Dépannage
@@ -139,7 +141,7 @@ L'application n'a pas pu joindre `https://<your-oneuptime>/api/status`. Vérifie
 - Vérifiez dans les paramètres d'Android que les notifications sont activées pour l'application, et que Ne pas déranger est désactivé ou les alertes critiques activées.
 - Vérifiez que le téléphone figure sous **Notifications push** dans **Paramètres utilisateur → Méthodes de notification**, et envoyez-lui une **Notification de test**.
 - Si le téléphone est marqué **Ne reçoit pas de notifications**, ouvrez l'application en étant connecté. Elle enregistre à nouveau le téléphone ; voir [Quand un téléphone doit se réenregistrer](/docs/mobile-desktop-apps/faq-troubleshooting#quand-un-téléphone-doit-se-réenregistrer).
-- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Règles d'astreinte**.
+- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Comment me joindre**.
 - Sur un OneUptime auto-hébergé, vérifiez que votre serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).
 :::
 
@@ -151,7 +153,7 @@ Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts
 OneUptime On-Call est déjà sur le téléphone depuis une autre source, comme Google Play, et Android n'installe pas l'une par-dessus l'autre. Désinstallez-la, installez l'APK et reconnectez-vous.
 :::
 
-:::details Pas d'interrupteur Biometrics Login
+:::details Pas d'interrupteur Biometric Unlock
 L'interrupteur apparaît une fois qu'un déverrouillage par empreinte ou par visage est configuré dans les paramètres d'Android.
 :::
 

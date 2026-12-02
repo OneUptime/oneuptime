@@ -3,6 +3,9 @@ import { TelemetryBatch } from "Common/Server/Utils/PatternWorkScope";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import GlobalCache, {
+  CacheStringEntry,
+} from "Common/Server/Infrastructure/GlobalCache";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
@@ -41,8 +44,14 @@ import {
   SessionReplaySealedReason,
 } from "Common/Types/Rum/SessionReplay";
 import { sanitizeSessionReplayStringMap } from "Common/Utils/Rum/SessionReplayStringMap";
+import {
+  SESSION_REPLAY_MAX_CUSTOM_SIGNAL_NAME_LENGTH,
+  SESSION_REPLAY_MAX_CUSTOM_SIGNAL_NAMES_PER_SESSION,
+  SessionReplayCustomSignalCount,
+} from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import SessionIdentity from "Common/Utils/Rum/SessionIdentity";
+import SessionReplayIngestBounds from "Common/Utils/Rum/SessionReplayIngestBounds";
 import SessionSampling from "Common/Utils/Rum/SessionSampling";
 import UrlScrubber from "Common/Utils/Rum/UrlScrubber";
 import zlib from "zlib";
@@ -53,6 +62,10 @@ import {
   SESSION_REPLAY_INLINE_STAGING_MAX_BYTES,
 } from "../Config";
 import SessionReplayChunkStore from "../Utils/SessionReplayChunkStore";
+import SessionReplayFormFields, {
+  SessionReplayFormFieldNames,
+} from "../Utils/SessionReplayFormFields";
+import SessionReplaySignalMetrics from "../Utils/SessionReplaySignalMetrics";
 import SessionReplayEnvelopeParser, {
   ParsedSessionReplayFrame,
   SessionReplayEnvelopeError,
@@ -144,6 +157,15 @@ export class SessionReplayStorageFlushError extends Error {
  *                                       written by the first chunk processed
  *                                       and reused by every later chunk of the
  *                                       session (audit finding ingest-6).
+ *   replay:form-fields:<projectId>:<sessionId>
+ *                                       HASH node id -> JSON list of the names
+ *                                       of a form field that change what a
+ *                                       scrub rule reads: what a later chunk's
+ *                                       input events are read under (#11563,
+ *                                       Utils/SessionReplayFormFields). Field
+ *                                       names only, never what was typed. Same
+ *                                       TTL as the session-start memo; nothing
+ *                                       outside this file reads it.
  */
 const ACTIVE_SESSION_KEY_PREFIX: string = "replay:active:";
 /*
@@ -235,6 +257,15 @@ interface SessionHeaderCarry {
   deadClickCount: number;
   errorClickCount: number;
   refreshRageCount: number;
+  /*
+   * The application's own signals (issue #6443): hits, the hits that were
+   * frustration, and the names hit. Carried like the built-in counters so
+   * a session captured BECAUSE one of its own frustration signals fired
+   * stays in the Frustration tab for the provisional window.
+   */
+  customSignalCount: number;
+  customSignalFrustrationCount: number;
+  customSignalNames: Array<string>;
   pageCount: number;
   chunkEndOffsetMs: number;
   routes: Array<string>;
@@ -282,6 +313,13 @@ interface SessionHeaderCarry {
    * set any must not wipe the ones an earlier page did.
    */
   tags: Record<string, string>;
+}
+
+/* One chunk's signals of the application's own, summed and named. */
+interface ChunkCustomSignals {
+  count: number;
+  frustrationCount: number;
+  names: Array<string>;
 }
 
 /* The person half of the carry, as one chunk's meta yields it. */
@@ -869,24 +907,33 @@ export default class SessionReplayIngestService {
     sessionIds: Array<string>;
     sealedReason: SessionReplaySealedReason;
   }): Promise<void> {
+    if (data.sessionIds.length === 0) {
+      return;
+    }
+
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
       return;
     }
 
+    const projectIdStr: string = data.projectId.toString();
+    const entries: Array<CacheStringEntry> = Array.from(
+      new Set<string>(data.sessionIds),
+    ).map((sessionId: string): CacheStringEntry => {
+      return {
+        key: `${SEAL_HINT_KEY_PREFIX}${projectIdStr}:${sessionId}`,
+        value: data.sealedReason,
+      };
+    });
+
     try {
-      for (const sessionId of data.sessionIds) {
-        await client.set(
-          `${SEAL_HINT_KEY_PREFIX}${data.projectId.toString()}:${sessionId}`,
-          data.sealedReason,
-          "EX",
-          SESSION_SIDECAR_TTL_SECONDS,
-        );
-      }
+      await GlobalCache.setStrings("", entries, {
+        expiresInSeconds: SESSION_SIDECAR_TTL_SECONDS,
+      });
     } catch (err) {
       logger.warn(
-        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${data.projectId.toString()}`,
+        `SessionReplayIngestService: could not record the ${data.sealedReason} seal hint for project ${projectIdStr}`,
       );
       logger.warn(err);
     }
@@ -1006,7 +1053,11 @@ export default class SessionReplayIngestService {
      * briefly unreachable.
      */
     const compiledRules: Array<CompiledScrubRule> =
-      await SessionReplayScrubService.loadRules(projectId);
+      await SessionReplayScrubService.loadRules(
+        projectId,
+        // The application's own rules: one for a service is no replay's (#10433).
+        policy.rumApplicationId,
+      );
 
     const chunkRows: Array<JSONObject> = [];
     const headerRows: Array<JSONObject> = [];
@@ -1017,6 +1068,12 @@ export default class SessionReplayIngestService {
      * a dropped one is left out.
      */
     const writtenEndingEnvelopes: Array<SessionReplayChunkEnvelope> = [];
+
+    /*
+     * The frames that became chunk rows and name signals of the
+     * application's own, counted once the rows are durable (issue #6518).
+     */
+    const writtenSignalEnvelopes: Array<SessionReplayChunkEnvelope> = [];
 
     /*
      * Running job-wide decompression allowance, spent frame by frame. This
@@ -1048,6 +1105,17 @@ export default class SessionReplayIngestService {
     const headerCarryCache: Map<string, SessionHeaderCarry> = new Map<
       string,
       SessionHeaderCarry
+    >();
+
+    /*
+     * Each session's form fields for this job (#11563): read from Valkey for
+     * its first chunk here, and added to by every chunk after it, so an
+     * input event reads its field's names whichever chunk serialized the
+     * field (SessionReplayFormFields).
+     */
+    const formFieldsCache: Map<string, SessionReplayFormFieldNames> = new Map<
+      string,
+      SessionReplayFormFieldNames
     >();
 
     for (const frame of parsed.frames) {
@@ -1199,8 +1267,37 @@ export default class SessionReplayIngestService {
 
       const events: Array<JSONValue> = decoded.events;
 
+      /*
+       * The session's form fields its earlier chunks serialized: what an input
+       * event of a field this chunk never serialized is read under (#11563).
+       * Read only where a rule reads them.
+       */
+      let formFields: SessionReplayFormFieldNames | undefined =
+        formFieldsCache.get(envelope.sessionId);
+
+      if (!formFields && compiledRules.length > 0) {
+        formFields = await SessionReplayFormFields.load({
+          projectId: projectId,
+          sessionId: envelope.sessionId,
+        });
+        formFieldsCache.set(envelope.sessionId, formFields);
+      }
+
       const scrubResult: SessionReplayScrubResult =
-        await SessionReplayScrubService.scrubEvents(events, compiledRules);
+        await SessionReplayScrubService.scrubEvents(
+          events,
+          compiledRules,
+          formFields,
+        );
+
+      // The fields this chunk serialized, for the session's chunks after it.
+      if (formFields) {
+        await SessionReplayFormFields.save({
+          projectId: projectId,
+          sessionId: envelope.sessionId,
+          names: formFields,
+        });
+      }
 
       if (!scrubResult.isComplete) {
         /*
@@ -1228,7 +1325,7 @@ export default class SessionReplayIngestService {
         cache: sessionStartCache,
       });
 
-      const clockSkewMs: number = SessionIdentity.getClockSkewMs(
+      const clockSkewMs: number = SessionReplayIngestBounds.getClockSkewMs(
         envelope.clientSendUnixMs,
         jobData.serverReceiveUnixMs,
       );
@@ -1249,6 +1346,10 @@ export default class SessionReplayIngestService {
 
       if (this.isTabEndingEnvelope(envelope)) {
         writtenEndingEnvelopes.push(envelope);
+      }
+
+      if ((envelope.signals.customSignals ?? []).length > 0) {
+        writtenSignalEnvelopes.push(envelope);
       }
 
       /*
@@ -1283,6 +1384,7 @@ export default class SessionReplayIngestService {
           policy: policy,
           envelope: envelope,
           cache: headerCarryCache,
+          compiledRules: compiledRules,
         });
 
         headerRows.push(
@@ -1346,6 +1448,24 @@ export default class SessionReplayIngestService {
       logger.warn("Could not record replay chunk receipt:");
       logger.warn(err);
     });
+
+    /*
+     * How many sessions hit each of the application's own signals, the
+     * series its "Sessions hit <signal>" alerts read (issue #6518): only
+     * now that the rows are durable, so a job that fails and runs again
+     * counts nothing twice - the session's set of counted signals already
+     * holds them. Never throws.
+     */
+    for (const envelope of writtenSignalEnvelopes) {
+      await SessionReplaySignalMetrics.countChunk({
+        projectId: projectId.toString(),
+        rumApplicationId: policy.rumApplicationId.toString(),
+        sessionId: envelope.sessionId,
+        customSignals: envelope.signals.customSignals,
+        customSignalIds: policy.customSignalIds,
+        receivedAtUnixMs: jobData.serverReceiveUnixMs,
+      });
+    }
 
     /*
      * Register the session with the finalizer only after its rows landed, so
@@ -1496,11 +1616,12 @@ export default class SessionReplayIngestService {
      * Without this every chunk uploaded more than four hours late dragged
      * its whole session to "four hours before it arrived".
      */
-    const queueDelayMs: number = SessionIdentity.getClientQueueDelayMs({
-      sessionStartUnixMs: data.envelope.sessionStartUnixMs,
-      chunkEndOffsetMs: data.envelope.chunkEndOffsetMs,
-      clientSendUnixMs: data.envelope.clientSendUnixMs,
-    });
+    const queueDelayMs: number =
+      SessionReplayIngestBounds.getClientQueueDelayMs({
+        sessionStartUnixMs: data.envelope.sessionStartUnixMs,
+        chunkEndOffsetMs: data.envelope.chunkEndOffsetMs,
+        clientSendUnixMs: data.envelope.clientSendUnixMs,
+      });
 
     const referenceUnixMs: number = Math.max(
       0,
@@ -1509,7 +1630,7 @@ export default class SessionReplayIngestService {
         queueDelayMs,
     );
 
-    const startUnixMs: number = SessionIdentity.clampSessionStart(
+    const startUnixMs: number = SessionReplayIngestBounds.clampSessionStart(
       data.envelope.sessionStartUnixMs,
       referenceUnixMs,
     );
@@ -1521,9 +1642,9 @@ export default class SessionReplayIngestService {
      * so one session's chunks would expire on different days, TTL-drop
      * mid-session, and leave an unplayable fragment.
      */
-    const retentionDate: Date = OneUptimeDate.addRemoveDays(
+    const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
       new Date(startUnixMs),
-      SessionIdentity.clampRetentionDays(
+      SessionReplayIngestBounds.clampRetentionDays(
         data.policy.retentionInDays,
         SESSION_REPLAY_ALLOWED_RETENTION_DAYS,
         data.policy.retentionInDays,
@@ -1590,6 +1711,8 @@ export default class SessionReplayIngestService {
     policy: SessionReplayGatePolicy;
     envelope: SessionReplayChunkEnvelope;
     cache: Map<string, SessionHeaderCarry>;
+    // The project's rules for the application, which a session's tags go through.
+    compiledRules: Array<CompiledScrubRule>;
   }): Promise<SessionHeaderCarry> {
     const envelope: SessionReplayChunkEnvelope = data.envelope;
 
@@ -1601,12 +1724,20 @@ export default class SessionReplayIngestService {
       envelope: envelope,
     });
 
+    const customSignals: ChunkCustomSignals =
+      SessionReplayIngestService.summarizeCustomSignals(
+        envelope.signals.customSignals,
+      );
+
     const fromThisChunk: SessionHeaderCarry = {
       errorCount: envelope.signals.errorCount,
       rageClickCount: envelope.signals.rageClickCount,
       deadClickCount: envelope.signals.deadClickCount,
       errorClickCount: envelope.signals.errorClickCount,
       refreshRageCount: envelope.signals.refreshRageCount,
+      customSignalCount: customSignals.count,
+      customSignalFrustrationCount: customSignals.frustrationCount,
+      customSignalNames: customSignals.names,
       pageCount: envelope.signals.routeCount,
       chunkEndOffsetMs: envelope.chunkEndOffsetMs,
       routes: SessionReplayIngestService.buildChunkRoutes(
@@ -1630,7 +1761,17 @@ export default class SessionReplayIngestService {
       identifiedUserKey: identity.identifiedUserKey,
       identifiedUserLabel: identity.identifiedUserLabel,
       identifiedUserTraits: identity.identifiedUserTraits,
-      tags: this.deriveChunkTags(envelope),
+      /*
+       * Scrubbed before they reach the carry, Redis or a row (#11458): the
+       * project's rules hide what they find in a session's tags as they do
+       * in a log's attributes, so a rule Scrub It made for a tag reaches it.
+       */
+      tags: SessionReplayScrubService.scrubTags({
+        tags: this.deriveChunkTags(envelope),
+        compiledRules: data.compiledRules,
+        rumApplicationId: data.policy.rumApplicationId,
+        appVersion: envelope.meta?.appVersion,
+      }),
     };
 
     const key: string = `${SESSION_CARRY_KEY_PREFIX}${data.projectId.toString()}:${envelope.sessionId}`;
@@ -1696,6 +1837,7 @@ export default class SessionReplayIngestService {
           PROVISIONAL_HEADER_MAX_ROUTES,
         ),
         traceIds: next.traceIds.slice(0, PROVISIONAL_HEADER_MAX_TRACE_IDS),
+        customSignalNames: this.mergeSignalNames([], next.customSignalNames),
       };
     }
 
@@ -1713,6 +1855,18 @@ export default class SessionReplayIngestService {
       refreshRageCount: Math.max(
         previous.refreshRageCount,
         next.refreshRageCount,
+      ),
+      customSignalCount: Math.max(
+        previous.customSignalCount,
+        next.customSignalCount,
+      ),
+      customSignalFrustrationCount: Math.max(
+        previous.customSignalFrustrationCount,
+        next.customSignalFrustrationCount,
+      ),
+      customSignalNames: this.mergeSignalNames(
+        previous.customSignalNames,
+        next.customSignalNames,
       ),
       pageCount: Math.max(previous.pageCount, next.pageCount),
       chunkEndOffsetMs: Math.max(
@@ -1860,6 +2014,52 @@ export default class SessionReplayIngestService {
     });
   }
 
+  /*
+   * One chunk's signals of the application's own, as the chunk row and the
+   * header carry store them: every hit, the hits that were frustration,
+   * and the names, sorted so the same chunk always writes the same bytes.
+   */
+  private static summarizeCustomSignals(
+    counts: Array<SessionReplayCustomSignalCount> | undefined,
+  ): ChunkCustomSignals {
+    const summary: ChunkCustomSignals = {
+      count: 0,
+      frustrationCount: 0,
+      names: [],
+    };
+
+    for (const entry of counts ?? []) {
+      summary.count += entry.count;
+      summary.frustrationCount += entry.frustrationCount;
+      summary.names.push(entry.name);
+    }
+
+    summary.names.sort();
+
+    return summary;
+  }
+
+  /*
+   * The names of the application's own signals a session hit: a set, sorted
+   * and then cut to the session's budget, exactly as the finalizer writes
+   * it. Cutting after sorting is what makes the kept names independent of
+   * the order chunks arrived in, so a re-merge is byte-identical.
+   */
+  private static mergeSignalNames(
+    previous: Array<string>,
+    next: Array<string>,
+  ): Array<string> {
+    return Array.from(
+      new Set<string>(
+        [...previous, ...next].filter((name: string): boolean => {
+          return name.length > 0;
+        }),
+      ),
+    )
+      .sort()
+      .slice(0, SESSION_REPLAY_MAX_CUSTOM_SIGNAL_NAMES_PER_SESSION);
+  }
+
   private static mergeCappedList(
     previous: Array<string>,
     next: Array<string>,
@@ -1906,6 +2106,21 @@ export default class SessionReplayIngestService {
         deadClickCount: this.readCarryCount(view["deadClickCount"]),
         errorClickCount: this.readCarryCount(view["errorClickCount"]),
         refreshRageCount: this.readCarryCount(view["refreshRageCount"]),
+        /* A memo written before custom signals existed reads as none. */
+        customSignalCount: this.readCarryCount(view["customSignalCount"]),
+        customSignalFrustrationCount: this.readCarryCount(
+          view["customSignalFrustrationCount"],
+        ),
+        customSignalNames: this.mergeSignalNames(
+          [],
+          this.readCarryStrings(view["customSignalNames"]).filter(
+            (name: string): boolean => {
+              return (
+                name.length <= SESSION_REPLAY_MAX_CUSTOM_SIGNAL_NAME_LENGTH
+              );
+            },
+          ),
+        ),
         pageCount: this.readCarryCount(view["pageCount"]),
         chunkEndOffsetMs: this.readCarryCount(view["chunkEndOffsetMs"]),
         routes: this.readCarryStrings(view["routes"]),
@@ -2114,6 +2329,11 @@ export default class SessionReplayIngestService {
     const chunkRoutes: Array<string> =
       SessionReplayIngestService.buildChunkRoutes(envelope.routes, chunkUrl);
 
+    const chunkCustomSignals: ChunkCustomSignals =
+      SessionReplayIngestService.summarizeCustomSignals(
+        envelope.signals.customSignals,
+      );
+
     return {
       _id: ObjectID.generateTimeOrdered().toString(),
       createdAt: OneUptimeDate.toClickhouseDateTime(
@@ -2180,6 +2400,13 @@ export default class SessionReplayIngestService {
        */
       clickCount: envelope.signals.clickCount ?? 0,
       customEventCount: envelope.signals.customEventCount ?? 0,
+      /*
+       * The application's own signals (issue #6443), as the envelope parser
+       * bounded them. Absent from an older recorder: none.
+       */
+      customSignalCount: chunkCustomSignals.count,
+      customSignalFrustrationCount: chunkCustomSignals.frustrationCount,
+      customSignalNames: chunkCustomSignals.names,
 
       /*
        * RE-SCRUBBED SERVER SIDE, for the same reason the header's URLs are
@@ -2406,6 +2633,9 @@ export default class SessionReplayIngestService {
       deadClickCount: carry.deadClickCount,
       errorClickCount: carry.errorClickCount,
       refreshRageCount: carry.refreshRageCount,
+      customSignalCount: carry.customSignalCount,
+      customSignalFrustrationCount: carry.customSignalFrustrationCount,
+      customSignalNames: carry.customSignalNames,
       pageCount: carry.pageCount,
       browserName: envelope.meta?.browserName ?? "",
       browserVersion: envelope.meta?.browserVersion ?? "",
@@ -2416,6 +2646,12 @@ export default class SessionReplayIngestService {
       recorderKind: envelope.recorderKind,
       recorderVersion: envelope.recorderVersion,
       rrwebVersion: envelope.rrwebVersion,
+      /*
+       * The page's own app version (issue #6625), as the device fields
+       * beside it: from this chunk's meta, which every chunk that writes a
+       * header carries in the shipped recorder.
+       */
+      appVersion: envelope.meta?.appVersion ?? "",
       hasError: carry.errorCount > 0,
       triggerReason: carry.triggerReason,
       samplePercentageAtCapture: SessionSampling.clampPercentage(

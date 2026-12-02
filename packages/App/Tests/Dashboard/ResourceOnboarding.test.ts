@@ -17,6 +17,7 @@ import {
   RESOURCE_CONNECTION_POLL_INTERVAL_MS,
   RESOURCE_NAME_MAX_LENGTH,
   getSuggestedResourceName,
+  hasKeySentFirstData,
   hasReportedSince,
   isSameResourceName,
   pickConnectedRecord,
@@ -354,6 +355,56 @@ describe("a resource the project had, reporting again", () => {
     ).toBe(false);
     expect(
       hasReportedSince({ lastSeenAtThen: null, lastSeenAtNow: "not a date" }),
+    ).toBe(false);
+  });
+});
+
+/*
+ * A telemetry guide's key, for data that names no service (#7754):
+ * FluentBit's logs register no service, so the step finishes on the key's
+ * first data. Ingest stamps lastUsedAt at most once every five minutes per
+ * process, so a key that was sending already moves on its own.
+ */
+describe("a telemetry guide's key, sending its first data", () => {
+  const then: Date = new Date("2026-11-13T10:00:00.000Z");
+
+  test("has, once a key that had sent nothing has a lastUsedAt", () => {
+    expect(
+      hasKeySentFirstData({ lastUsedAtThen: null, lastUsedAtNow: then }),
+    ).toBe(true);
+    expect(
+      hasKeySentFirstData({
+        lastUsedAtThen: undefined,
+        lastUsedAtNow: "2026-11-13T10:00:05.000Z",
+      }),
+    ).toBe(true);
+  });
+
+  test("has not while it has still sent nothing", () => {
+    expect(
+      hasKeySentFirstData({ lastUsedAtThen: null, lastUsedAtNow: null }),
+    ).toBe(false);
+    expect(
+      hasKeySentFirstData({ lastUsedAtThen: null, lastUsedAtNow: undefined }),
+    ).toBe(false);
+    expect(
+      hasKeySentFirstData({
+        lastUsedAtThen: null,
+        lastUsedAtNow: "not a date",
+      }),
+    ).toBe(false);
+  });
+
+  // Something else sends with it: a later stamp says nothing of the new shipper.
+  test("has not for a key that had sent before the step looked, however its stamp moves", () => {
+    expect(
+      hasKeySentFirstData({ lastUsedAtThen: then, lastUsedAtNow: then }),
+    ).toBe(false);
+    expect(
+      hasKeySentFirstData({
+        lastUsedAtThen: then,
+        lastUsedAtNow: new Date("2026-11-13T10:05:00.000Z"),
+      }),
     ).toBe(false);
   });
 });
@@ -701,7 +752,8 @@ describe("resources added with a form", () => {
     );
     expect(page).toContain("<ServiceAddedModal serviceId={addedService.id}");
     expect(modal).toContain(
-      '<TelemetryDocumentation telemetryType="traces" serviceName={props.name} isBare={true} />',
+      // Every signal: a new service's guide is for all its telemetry (#7927).
+      '<TelemetryDocumentation telemetryType="traces" everySignal={true} serviceName={props.name} isBare={true} />',
     );
     // The guide cannot take a last step of its own: the dialog draws it.
     expect(modal).toContain("drawsLastStep={false}");
@@ -709,7 +761,16 @@ describe("resources added with a form", () => {
     expect(guide.split("code={replacePlaceholders(").length).toBe(1);
     expect(
       guide.split("code={withServiceName( replacePlaceholders(").length,
-    ).toBe(10);
+    ).toBe(6);
+    /*
+     * The log shippers' files, built from the server's address (#7753), and
+     * their host commands (Fluentd's #8007, Fluent Bit's #8580): Fluent
+     * Bit's file, Compose file and host commands, Fluentd's file (one call
+     * for its host and Compose tabs), its Compose file and its host
+     * commands.
+     */
+    expect(guide.split("code={getFluent").length).toBe(1);
+    expect(guide.split("code={withServiceName( getFluent").length).toBe(7);
   });
 
   test("a queue's guide opens once it is saved", () => {
@@ -752,9 +813,13 @@ describe("the shared setup guide card", () => {
     const inputsAt: number = card.indexOf("{props.inputs}");
 
     expect(inputsAt).toBeGreaterThan(card.indexOf("<SetupGuideOptionPicker"));
-    expect(inputsAt).toBeLessThan(
-      card.indexOf("<SetupGuideSteps steps={steps} />"),
+    // The steps, laid out the guide's way (SetupGuideContent.language).
+    const stepsAt: number = card.indexOf(
+      "<SetupGuideSteps steps={steps} direction={direction} />",
     );
+
+    expect(stepsAt).toBeGreaterThan(-1);
+    expect(inputsAt).toBeLessThan(stepsAt);
   });
 
   test("every resource guide card hands the frame on", () => {
@@ -886,7 +951,7 @@ describe("the onboarding copy in every language", () => {
     }
 
     expect(newKeys.length).toBeGreaterThanOrEqual(43);
-    expect(locales).toHaveLength(16);
+    expect(locales).toHaveLength(17);
   });
 
   test("English maps each to itself", () => {

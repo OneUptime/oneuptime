@@ -56,6 +56,7 @@ helm template behaviour "${CHART}" \
   --set clusterName=behaviour-test \
   --set oneuptime.url=https://oneuptime.example.com \
   --set oneuptime.apiKey=behaviour-test \
+  --set ebpf.enabled=true \
   >"${WORK_DIR}/rendered.yaml"
 node -e '
 const fs = require("fs");

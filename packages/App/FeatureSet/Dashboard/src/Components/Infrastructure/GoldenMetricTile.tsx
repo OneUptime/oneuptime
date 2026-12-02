@@ -1,16 +1,17 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
-import HyphenatedWords from "Common/UI/Components/HyphenatedWords/HyphenatedWords";
+import { StorageUsageLevel } from "Common/Utils/Storage/StorageUsage";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { getDrawnLanguage } from "Common/UI/Components/SideMenu/SideMenuEntryState";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import {
-  getTileTitleWordsClassName,
-  TILE_TITLE_LONG_WORDS,
-} from "../TelemetryResource/TileTitleWords";
+import { TILE_TITLE_LONG_WORDS } from "../TelemetryResource/TileTitleWords";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../ResourcePart/ResourceAttentionPill";
 
 /*
  * Product-neutral golden-metric hero tile (extracted from the
@@ -39,7 +40,12 @@ export interface GoldenMetricTileProps {
   title: string;
   icon: IconProp;
   iconColor: GoldenMetricTileColor;
-  value: string;
+  /*
+   * The figure, written for the reader. A reading the tile does not have is
+   * no value at all (undefined, null): the tile draws the figure's quiet
+   * dash, read out as "Not set" (EmptyFigure), never a dash of the page's.
+   */
+  value?: string | null | undefined;
   /*
    * The line under the value: English the tile translates ("total across
    * nodes"), or a line the page worded itself, which reads as given.
@@ -73,9 +79,31 @@ export interface GoldenMetricTileProps {
   tone?: GoldenMetricTileTone | undefined;
   // What the number means, shown in an (i) tooltip beside the title.
   description?: string | undefined;
+  /*
+   * A count of something wrong the tile states - "1 down", "2 lost" -
+   * drawn under its value as a pill that opens exactly those parts and why
+   * (ResourceAttentionPill), where the tile only said how many (#9594). The
+   * tile itself stays a tile: its (i) is a control already, and one
+   * control is never inside another.
+   */
+  attention?: ResourceAttentionPillProps | undefined;
 }
 
 export type GoldenMetricTileTone = "positive" | "warning" | "danger";
+
+/*
+ * A storage tile's bar as the shared storage reading says it (StorageUsage):
+ * amber when nearly full and red when almost out of space, at the product's
+ * own lines, so a tile says what the list's bar beside it says (#9646).
+ */
+export const STORAGE_USAGE_TILE_TONES: Record<
+  StorageUsageLevel,
+  GoldenMetricTileTone
+> = {
+  [StorageUsageLevel.Normal]: "positive",
+  [StorageUsageLevel.Warning]: "warning",
+  [StorageUsageLevel.Critical]: "danger",
+};
 
 const TONE_BAR_CLASS_NAMES: Record<GoldenMetricTileTone, string> = {
   positive: "bg-emerald-500",
@@ -184,23 +212,19 @@ const GoldenMetricTile: FunctionComponent<GoldenMetricTileProps> = (
         {/*
          * A title longer than its box - one German word, "KNOTENVERFÜGBARKEIT"
          * - breaks inside it (hyphenated where the reader's language allows)
-         * instead of running under the icon.
+         * instead of running under the icon, and its (i) follows its last
+         * word on whichever line it ends (issue #7348).
          */}
-        <div className="flex min-w-0 items-center gap-1">
-          <span
-            className={`min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider ${getTileTitleWordsClassName(
-              { text: title, lang: titleLanguage },
-            )}`}
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            dataTestId="golden-metric-tile-title"
+            text={title}
             lang={titleLanguage}
-            data-testid="golden-metric-tile-title"
-          >
-            <HyphenatedWords
-              text={title}
-              lang={titleLanguage}
-              rule={TILE_TITLE_LONG_WORDS}
-            />
-          </span>
-          <InfoTooltip label={props.title} text={props.description} />
+            rule={TILE_TITLE_LONG_WORDS}
+            label={props.title}
+            description={props.description}
+          />
         </div>
         <div
           className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -208,8 +232,17 @@ const GoldenMetricTile: FunctionComponent<GoldenMetricTileProps> = (
           <Icon icon={props.icon} className={`h-3.5 w-3.5 ${colors.text}`} />
         </div>
       </div>
-      <div className="text-2xl font-semibold text-gray-900 leading-none">
-        {props.value}
+      {/*
+       * The figure set apart, so a size reads as the Details cards and the
+       * tables write theirs on a page read from the right: "۲۵ GiB", never
+       * "GiB ۲۵" (#7106). A percent or a count draws as before. No reading
+       * is the figure's quiet dash (EmptyFigure, #8264).
+       */}
+      <div
+        className="text-2xl font-semibold text-gray-900 leading-none"
+        data-testid="golden-metric-tile-value"
+      >
+        <bdi>{getFigure(props.value)}</bdi>
       </div>
       {sublabel ? (
         <div
@@ -226,12 +259,20 @@ const GoldenMetricTile: FunctionComponent<GoldenMetricTileProps> = (
           )}
         </div>
       ) : (
-        <div className="mt-1 text-xs text-gray-400">&nbsp;</div>
+        <div className="mt-1 text-xs text-gray-500">&nbsp;</div>
+      )}
+      {props.attention ? (
+        <div className="mt-2" data-testid="golden-metric-tile-attention">
+          <ResourceAttentionPill {...props.attention} />
+        </div>
+      ) : (
+        <></>
       )}
       {props.percent !== undefined && props.percent !== null && (
         <div className="mt-3 w-full bg-gray-100 rounded-full h-1.5">
           <div
             className={`${barColor} h-1.5 rounded-full transition-all`}
+            data-testid="golden-metric-tile-bar"
             style={{ width: `${safePercent}%` }}
           />
         </div>

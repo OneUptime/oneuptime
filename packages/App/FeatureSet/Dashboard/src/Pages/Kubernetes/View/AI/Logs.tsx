@@ -1,10 +1,19 @@
 import PageComponentProps from "../../../PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import PageMap from "../../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../../Utils/RouteMap";
+import { canReadKubectlJobs } from "../../Utils/KubernetesAiAccessPermissions";
+import { getCommandJobsNoAccessState } from "../../../../Components/ResourceAiAgent/CommandJobsNoAccess";
 import {
-  canReadKubectlJobs,
-  getKubectlJobsPermissionTitles,
-} from "../../Utils/KubernetesAiAccessPermissions";
+  getCommandJobsEmptyMessage,
+  readHiddenCommandCount,
+} from "../../../../Components/ResourceAiAgent/CommandJobsHidden";
+import CommandJobsHiddenNote from "../../../../Components/ResourceAiAgent/CommandJobsHiddenNote";
+import {
+  getResourceCommandStatusLook,
+  getResourceCommandStatusOptions,
+  ResourceAiStatusLook,
+} from "../../../../Components/ResourceAiAgent/ResourceAiLogs";
 import {
   getAutomaticInvestigation,
   parseStatus,
@@ -30,18 +39,16 @@ import { KUBERNETES_CLUSTER_AI_ACCESS_LOGS_PATH } from "Common/Types/Kubernetes/
 import ObjectID from "Common/Types/ObjectID";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import RunnerJobOrigin from "Common/Types/Runbook/RunnerJobOrigin";
-import RunnerJobStatus from "Common/Types/Runbook/RunnerJobStatus";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Card from "Common/UI/Components/Card/Card";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import TableEmptyState from "Common/UI/Components/Table/TableEmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -77,11 +84,14 @@ import {
  * which the server computes (summaries only, never command output) behind
  * the same read gate as the cluster's AI status. The command history is the
  * RunnerJob table the old AI page showed, moved here unchanged, with the
- * same permission fallback. No KPI tiles: on most clusters they would read
- * zero.
+ * same permission fallback. It lists the commands the reader may read -
+ * another person's AI chat's, or one about a private incident or alert they
+ * don't see, is left out - and says how many it leaves out, from the logs
+ * route's count (CommandJobsHidden, #9155). No KPI tiles: on most clusters
+ * they would read zero.
  */
 
-export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Logs");
+export const AI_LOGS_PAGE_TITLE: string = translationKey("AI Activity");
 
 export const AI_LOGS_PAGE_SUBTITLE: string = translationKey(
   "Everything OneUptime AI did on this cluster, newest first: every investigation, fix and kubectl command.",
@@ -174,11 +184,19 @@ export interface KubernetesAiLogsFix {
   incidentId: string | null;
   alertId: string | null;
   approvedAt: string | null;
+  // A fix that waits for its second approval: when the first was given.
+  firstApprovedAt: string | null;
 }
 
 export interface KubernetesAiLogs {
   investigations: Array<KubernetesAiLogsInvestigation>;
   fixes: Array<KubernetesAiLogsFix>;
+  /*
+   * How many of the cluster's kubectl commands the reader may not read,
+   * which the commands card says it leaves out (CommandJobsHidden); 0 when
+   * none.
+   */
+  hiddenCommandCount: number;
 }
 
 function isObject(value: unknown): value is JSONObject {
@@ -269,6 +287,7 @@ function parseFix(value: unknown): KubernetesAiLogsFix | null {
     incidentId: readString(value["incidentId"]),
     alertId: readString(value["alertId"]),
     approvedAt: readString(value["approvedAt"]),
+    firstApprovedAt: readString(value["firstApprovedAt"]),
   };
 }
 
@@ -315,6 +334,7 @@ export function parseKubernetesAiLogs(value: unknown): KubernetesAiLogs | null {
   return {
     investigations: parseList(value["investigations"], parseInvestigation),
     fixes: parseList(value["fixes"], parseFix),
+    hiddenCommandCount: readHiddenCommandCount(value["hiddenCommandCount"]),
   };
 }
 
@@ -374,7 +394,25 @@ export function getInvestigationStatusLook(status: string): StatusLook {
   );
 }
 
-export function getFixStatusLook(status: string): StatusLook {
+/*
+ * A fix that waits for approval, and was approved once already, waits for
+ * the second of the two approvals a riskier fix needs: it says so (#6422),
+ * as the incident's AI card does.
+ */
+const WAITING_FOR_SECOND_APPROVAL_LOOK: StatusLook = {
+  label: "Waiting for a second approval",
+  color: Yellow500,
+};
+
+export function getFixStatusLook(
+  status: string,
+  // When a fix that still waits was approved first (the server says so).
+  firstApprovedAt?: string | null | undefined,
+): StatusLook {
+  if (status === AutoRemediationSuggestionStatus.Suggested && firstApprovedAt) {
+    return WAITING_FOR_SECOND_APPROVAL_LOOK;
+  }
+
   return (
     FIX_STATUS_LOOKS[status as AutoRemediationSuggestionStatus] || {
       label: status,
@@ -600,7 +638,7 @@ function InvestigationRow(props: {
 function FixRow(props: { fix: KubernetesAiLogsFix }): ReactElement {
   const translator: Translator = useTranslator();
   const look: StatusLook | null = props.fix.status
-    ? getFixStatusLook(props.fix.status)
+    ? getFixStatusLook(props.fix.status, props.fix.firstApprovedAt)
     : null;
   const type: string | null = describeFixType(props.fix.suggestionType);
   const target: { route: Route; label: string } | null = props.fix.incidentId
@@ -762,13 +800,15 @@ const KubernetesClusterAILogs: FunctionComponent<
   const isEmpty: boolean = Boolean(
     logs && logs.investigations.length === 0 && logs.fixes.length === 0,
   );
+  // The commands the reader may not read, which the commands card leaves out.
+  const hiddenCommandCount: number = logs?.hiddenCommandCount || 0;
 
   let body: ReactElement;
 
   if (isLoading) {
     body = (
       <div data-testid="ai-logs-loading">
-        <PageLoader isVisible={true} />
+        <TableSkeleton />
       </div>
     );
   } else if (!logs) {
@@ -791,7 +831,6 @@ const KubernetesClusterAILogs: FunctionComponent<
           title={AI_LOGS_EMPTY_TITLE}
           description={AI_LOGS_EMPTY_DESCRIPTION}
           showSolidBackground={true}
-          paddingClassName="py-12"
           footer={
             hint ? (
               <AgentPageLink
@@ -921,7 +960,18 @@ const KubernetesClusterAILogs: FunctionComponent<
             exitCode: true,
             errorMessage: true,
           }}
-          noItemsMessage={KUBECTL_COMMANDS_EMPTY_MESSAGE}
+          noItemsMessage={getCommandJobsEmptyMessage({
+            hiddenCount: hiddenCommandCount,
+            emptyMessage: KUBECTL_COMMANDS_EMPTY_MESSAGE,
+          })}
+          topContent={
+            hiddenCommandCount > 0 ? (
+              <CommandJobsHiddenNote
+                count={hiddenCommandCount}
+                dataTestId="kubectl-jobs-hidden-note"
+              />
+            ) : undefined
+          }
           sortBy="createdAt"
           sortOrder={SortOrder.Descending}
           showRefreshButton={true}
@@ -930,8 +980,12 @@ const KubernetesClusterAILogs: FunctionComponent<
               field: { status: true },
               title: "Result",
               type: FieldType.Dropdown,
-              filterDropdownOptions:
-                DropdownUtil.getDropdownOptionsFromEnum(RunnerJobStatus),
+              /*
+               * In the words each row's Result draws, as on the incidents'
+               * and alerts' AI Logs: "Not picked up in time", never
+               * "TimedOut".
+               */
+              filterDropdownOptions: getResourceCommandStatusOptions(),
             },
             {
               field: { origin: true },
@@ -996,30 +1050,32 @@ const KubernetesClusterAILogs: FunctionComponent<
               type: FieldType.Element,
               getElement: (item: RunnerJob): ReactElement => {
                 const statusText: string = String(item.status || "");
-                const color: Color =
-                  statusText === RunnerJobStatus.Succeeded
-                    ? Green500
-                    : statusText === RunnerJobStatus.Pending ||
-                        statusText === RunnerJobStatus.Claimed ||
-                        statusText === RunnerJobStatus.Running
-                      ? Yellow500
-                      : Red500;
+                // How it ended in words: "Not picked up in time", never "TimedOut".
+                const look: ResourceAiStatusLook | null = statusText
+                  ? getResourceCommandStatusLook(statusText)
+                  : null;
                 return (
                   <div>
-                    <Pill
-                      text={
-                        typeof item.exitCode === "number"
-                          ? translator.translateTemplate(
-                              "{{status}} (exit {{exitCode}})",
-                              {
-                                status: translatableTerm(statusText),
-                                exitCode: item.exitCode,
-                              },
-                            )
-                          : statusText
-                      }
-                      color={color}
-                    />
+                    {look ? (
+                      <Pill
+                        // Worded here either way: drawn as given (#8067).
+                        text={
+                          typeof item.exitCode === "number"
+                            ? translator.translateTemplate(
+                                "{{status}} (exit {{exitCode}})",
+                                {
+                                  status: translatableTerm(look.label),
+                                  exitCode: item.exitCode,
+                                },
+                              )
+                            : translator.translateText(look.label) || look.label
+                        }
+                        isUserContent={true}
+                        color={look.color}
+                      />
+                    ) : (
+                      <></>
+                    )}
                     {item.errorMessage ? (
                       <p className="mt-1 max-w-md break-words text-xs text-rose-600">
                         {item.errorMessage}
@@ -1036,22 +1092,18 @@ const KubernetesClusterAILogs: FunctionComponent<
       ) : (
         /*
          * Settings roles and ReadKubernetesCluster may open this page but
-         * not read RunnerJob rows, so the table could only fail. Explain
-         * instead; RunnerJob's ACL stays as it is.
+         * not read RunnerJob rows, so the table could only fail. The card
+         * says so as every list the reader may not read says it
+         * (CommandJobsNoAccess); RunnerJob's ACL stays as it is.
          */
         <Card
           title={KUBECTL_COMMANDS_CARD_TITLE}
           description={KUBECTL_COMMANDS_CARD_DESCRIPTION}
         >
-          <p
-            className="text-sm text-gray-600"
-            data-testid="kubectl-jobs-permission-note"
-          >
-            {translator.translateTemplate(
-              "Seeing the commands needs permission to read Runner jobs (one of: {{permissions}}). Commands AI ran while investigating or fixing an incident or alert also appear on that incident or alert.",
-              { permissions: getKubectlJobsPermissionTitles().join(", ") },
-            )}
-          </p>
+          <TableEmptyState
+            {...getCommandJobsNoAccessState(translator)}
+            dataTestId="kubectl-jobs-permission-note"
+          />
         </Card>
       )}
     </Fragment>

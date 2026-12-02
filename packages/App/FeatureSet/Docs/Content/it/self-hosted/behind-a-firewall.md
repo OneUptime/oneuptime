@@ -44,7 +44,7 @@ Se i telefoni dei reperibili non possono usare la tua VPN, pubblica le pagine ch
 | --- | --- | --- |
 | GET | `/l/*` | I link brevi negli SMS e nei messaggi WhatsApp e Telegram |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | La pagina con il motivo dell'avviso e il suo pulsante **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | Il pulsante **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | Il pulsante **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Facoltativo: la pagina che passa l'avviso alla persona successiva |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Facoltativo: il suo pulsante |
 | GET | `/oneuptime-assets/*` | I font, gli stili e il logo di quelle pagine |
@@ -73,11 +73,11 @@ L'invio degli avvisi richiede solo HTTPS in uscita verso `api.telegram.org`. Col
 
 ### Twilio
 
-Quando un reperibile preme 1 durante una chiamata per confermare l'avviso, Twilio invia il tasto a `POST /api/user-notification-log-timeline/call/gather-input/*`. Gli indirizzi dei webhook di Twilio cambiano, a meno che la tua edizione di Twilio non includa [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Gli aggiornamenti di consegna degli SMS e le chiamate in arrivo sono descritti in [Integrazione Twilio](/docs/self-hosted/twilio-integration).
+Quando un reperibile preme 1 durante una chiamata per confermare l'avviso, Twilio invia il tasto a `POST /api/user-notification-log-timeline/call/gather-input/*`. Gli indirizzi dei webhook di Twilio cambiano, a meno che la tua edizione di Twilio non includa [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Gli aggiornamenti di consegna degli SMS, l'esito delle chiamate e le chiamate in arrivo sono descritti in [Integrazione Twilio](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 
-Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di consegna e di lettura a `/api/notification/whatsapp/webhook`; senza di esse, il registro WhatsApp di OneUptime non può mostrare se un messaggio è stato consegnato, letto o è fallito dopo che Meta l'ha accettato. Meta firma ogni richiesta e non pubblica indirizzi fissi.
+Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di consegna e di lettura a `/api/notification/whatsapp/webhook`; senza di esse, il log WhatsApp di OneUptime non può mostrare se un messaggio è stato consegnato, letto o è fallito dopo che Meta l'ha accettato. Meta firma ogni richiesta e non pubblica indirizzi fissi.
 
 ### Slack e Microsoft Teams
 

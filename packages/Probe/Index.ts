@@ -21,7 +21,10 @@ import FetchNetworkDeviceList from "./Jobs/NetworkDevice/FetchList";
 import FetchNetworkDeviceDiagnostics from "./Jobs/NetworkDevice/FetchDiagnostics";
 import FetchPacketCaptures from "./Jobs/PacketCapture/FetchPacketCaptures";
 import ReportPacketCaptureCapability from "./Jobs/PacketCapture/ReportCapability";
+import SyncSnmpTrapReceiver from "./Jobs/SnmpTrap/SyncSnmpTrapReceiver";
 import FetchVMwareWork from "./Jobs/VMware/FetchVMwareWork";
+import FetchXcpNgWork from "./Jobs/XcpNg/FetchXcpNgWork";
+import FetchStorageArrayWork from "./Jobs/StorageArray/FetchStorageArrayWork";
 import FetchOpenStackWork from "./Jobs/OpenStack/FetchOpenStackWork";
 import FetchOpenStackChecks from "./Jobs/OpenStack/FetchOpenStackChecks";
 import ScanDataSecurityDatabases from "./Jobs/DataSecurity/ScanDatabases";
@@ -34,11 +37,13 @@ import SyslogReceiver from "./Services/SyslogReceiver";
 import MetricsAPI from "./API/Metrics";
 import { createIngressApp } from "./API/IncomingRequestIngress";
 import ProbeApiDiagnostics from "./Utils/ProbeApiDiagnostics";
+import ProbeReadiness from "./Utils/ProbeReadiness";
 import ProxyConfig from "./Utils/ProxyConfig";
 import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
 import ProcessTreeMemory from "./Utils/Monitors/SyntheticRuntime/ProcessTreeMemory";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import logger from "Common/Server/Utils/Logger";
+import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
 import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
@@ -126,9 +131,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       appName: APP_NAME,
       port: PORT, // some random port to start the server. Since this is the probe, it doesn't need to be exposed.
       isFrontendApp: false,
+      /*
+       * The Probe never holds ENCRYPTION_SECRET (no Probe deployment gives it
+       * one), so the boot warning about it is not this process's to say.
+       */
+      usesEncryptionSecret: false,
       statusOptions: {
         liveCheck: async () => {},
-        readyCheck: async () => {},
+        readyCheck: async (): Promise<void> => {
+          ProbeReadiness.checkReady();
+        },
       },
     });
 
@@ -185,6 +197,16 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        */
       FetchVMwareWork();
 
+      // Storage arrays read from their management server (#11004).
+      FetchStorageArrayWork();
+
+      /*
+       * XCP-ng pools this probe reads with the secrets saved in OneUptime -
+       * through a Xen Orchestra, or a pool's own XAPI - with no agent to
+       * run, and the connection tests people start from the dashboard.
+       */
+      FetchXcpNgWork();
+
       /*
        * OpenStack clouds this probe collects with the credential saved in OneUptime:
        * OpenStack monitoring without an agent, and its connection tests.
@@ -213,6 +235,13 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       SnmpTrapReceiver.start();
 
       /*
+       * Every thirty seconds: the receiver reported to OneUptime - on or
+       * off, its SNMPv3 engine ID and the SNMPv3 traps it refused - and the
+       * SNMPv3 users of this probe's devices handed back to it.
+       */
+      SyncSnmpTrapReceiver();
+
+      /*
        * Syslog receiver: UDP and TCP 5140. On unless
        * PROBE_SYSLOG_RECEIVER_ENABLED=false.
        */
@@ -226,7 +255,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
       await Register.reportIfOffline();
     } catch (err) {
-      logger.error("Register probe failed");
+      logger.error(ProbeStartupMessages.couldNotConnect);
       logger.error(err);
       throw err;
     }

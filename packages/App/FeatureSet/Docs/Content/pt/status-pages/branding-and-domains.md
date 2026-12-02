@@ -1,6 +1,9 @@
 # Marca e domínios da página de status
 
-Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Marca** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione um registro DNS, e o certificado SSL gratuito vem sozinho.
+Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Marca** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione os registros DNS dele, e o certificado SSL gratuito vem sozinho.
+
+> [!TIP]
+> Novo por aqui? Siga primeiro o guia: [Publicar uma página de status](/docs/guides/status-page).
 
 :::cards
 - [A página Marca](#a-página-marca): Logotipo, tema, título, favicon, links, rodapé, cores e idiomas.
@@ -15,30 +18,32 @@ Abra uma página de status: a seção **Marca** do menu lateral dela tem três i
 
 | Página | O que você define ali |
 | ---- | ------------------ |
-| **Marca** | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), título e descrição da página, favicon, links do cabeçalho, a descrição da página de visão geral, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
+| **Marca** | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), links do cabeçalho, o texto de introdução, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: o título da página e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
 | **Domínios personalizados** | Seu próprio domínio, o registro DNS dele e o certificado SSL gratuito dele. |
 | **HTML, CSS e JavaScript** | HTML do cabeçalho, HTML do rodapé, CSS personalizado, JavaScript personalizado. |
 
-Três coisas que parecem marca ficam, em vez disso, em **Páginas de status → sua página → Avançado → Configurações avançadas** (`{id}/settings`), porque decidem o que a página mostra, e não a aparência dela: a porcentagem geral de tempo de atividade, quais status de monitor contam contra o tempo de atividade e a linha "Powered by OneUptime". As duas primeiras são linhas do cartão **O que sua página de status mostra** dessa tela, e a linha tem um cartão próprio, logo abaixo, recolhido em **Mais configurações**.
+Três coisas que parecem marca ficam, em vez disso, em **Páginas de status → sua página → Avançado → Configurações** (`{id}/settings`), porque decidem o que a página mostra, e não a aparência dela: a porcentagem geral de tempo de atividade, quais status de monitor contam contra o tempo de atividade e a linha "Powered by OneUptime". As duas primeiras são linhas do cartão **O que sua página de status mostra** dessa tela, e a linha tem um cartão próprio, logo abaixo, recolhido em **Mais configurações**.
 
 A marca ficava dividida entre telas separadas de **Marca essencial**, **Cabeçalho**, **Rodapé**, **Página de visão geral** e **Idiomas**. Os endereços antigos delas (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) agora abrem a página **Marca**, então favoritos e links antigos continuam funcionando.
 
 ## A página Marca
 
-**Páginas de status → sua página → Marca → Marca** (`{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo, do tema, do título e do favicon, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final.
+**Páginas de status → sua página → Marca → Marca** (`{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo e do tema, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto de introdução no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final: o título e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa.
 
 ### Logotipo e imagem de capa
 
-O primeiro cartão, **Logotipo e Imagem de Capa**, tem um botão **Edit Images** que abre duas etapas:
+O primeiro cartão, **Logotipo e Imagem de Capa**, tem um botão **Editar imagens** que abre duas etapas:
 
 | Etapa | Campos |
 | ---- | ------ |
-| **Logotipo** | O envio do logotipo (texto de exemplo `Upload logo`), **Logotipo do tema escuro** (texto de exemplo `Upload logo for the dark theme`), um logotipo opcional feito para um fundo escuro, e **Logo Alt Text** (texto de exemplo `Logo of My Company`). Deixe o texto alternativo em branco e o título da página de status é usado no lugar dele. |
-| **Imagem de capa** | **Capa**, um envio (texto de exemplo `Upload cover image`) para a faixa larga atrás do cabeçalho, e **Cover Image Alt Text**. Deixe o texto alternativo em branco se a capa for puramente decorativa. |
+| **Logotipo** | O envio do logotipo (texto de exemplo `Upload logo`), **Logotipo do tema escuro** (texto de exemplo `Upload logo for the dark theme`), um logotipo opcional feito para um fundo escuro, e **Texto alternativo do logotipo** (texto de exemplo `Logo of My Company`). Deixe o texto alternativo em branco e o título da página de status é usado no lugar dele. |
+| **Imagem de capa** | **Capa**, um envio (texto de exemplo `Upload cover image`) para a faixa larga atrás do cabeçalho, e **Texto alternativo da imagem de capa**. Deixe o texto alternativo em branco se a capa for puramente decorativa. |
 
 O logotipo, o logotipo do tema escuro, a imagem de capa e o favicon são arquivos enviados no próprio projeto da página de status, e isso é verificado sempre que um deles é salvo, pelo painel, pela API, pelo Terraform ou por um fluxo de trabalho. Um arquivo enviado em outro projeto é recusado com as mesmas palavras que recebe um arquivo que não existe mais: "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again.", "The cover image's file could not be found. Upload the cover image again." ou "The favicon's file could not be found. Upload the favicon again." Enviar a imagem de novo pela página resolve.
 
 Sua página de status só mostra imagens do próprio projeto; uma imagem que ela não pode mostrar fica de fora, como se a página não tivesse nenhuma. O painel, a API e o Terraform leem as imagens da página do mesmo jeito: uma imagem de outro projeto volta como nenhuma imagem. Os e-mails que a página envia (aos assinantes, e aos usuários privados sobre o acesso deles) mostram o logotipo do mesmo jeito: um logotipo que a página não pode mostrar também fica de fora deles, em vez de aparecer como uma imagem quebrada.
+
+Esses e-mails levam o logotipo dentro deles, então ele aparece até onde um cliente de e-mail não carrega imagens da internet ou não consegue acessar o OneUptime: um logotipo PNG, JPEG, GIF, WebP ou SVG vai dentro como uma imagem do tamanho do cabeçalho do e-mail. Um logotipo SVG cujas palavras são texto, e não formas, é mostrado a partir do seu endereço, porque o servidor não tem nenhuma fonte para desenhar as palavras: converta o texto em contornos na sua ferramenta de design, ou envie um PNG.
 
 ### Tema
 
@@ -60,33 +65,45 @@ O tema vai no HTML da página, então a página é desenhada nele desde o iníci
 
 O seu CSS e o seu HTML personalizados valem nos dois temas; [HTML, CSS e JavaScript personalizados](#html-css-e-javascript-personalizados) explica como estilizar o escuro.
 
-### Título, descrição e favicon
-
-- **Título e descrição**: o nome da página na aba do navegador e nos e-mails aos assinantes, e a descrição que os mecanismos de pesquisa mostram. **Editar** abre **Título da página** (texto de exemplo `e.g., Acme Status`) e **Descrição da página**. Mecanismos de pesquisa e prévias de links mostram esses textos, então escreva-os para um cliente, não para a sua equipe.
-- **Favicon**: **Editar favicon** abre o envio **Favicon**: o pequeno ícone na aba do navegador.
-
 ### Links do cabeçalho
 
 A tabela **Links do Cabeçalho** contém os links do cabeçalho da página de status, como o seu site, a sua documentação ou um portal de suporte. Cada link tem um **Título** e um **Link** (uma URL, texto de exemplo `https://link.com`), e você os reordena arrastando. Sem nenhum, a tabela diz para que eles servem, com **Adicionar: Link do Cabeçalho** abaixo.
 
-### Descrição da página de visão geral
+### Texto de introdução
 
-**Descrição da página de visão geral** é a primeira coisa na visão geral da página de status, acima dos comunicados, do status geral e dos seus recursos. **Editar descrição** abre um campo markdown. Use-o para uma frase de contexto: o que esta página cobre e onde buscar suporte. Uma imagem que você colocar nele é mostrada a todos os visitantes da página.
+**Texto de introdução** é a primeira coisa que os visitantes leem na visão geral da página de status, acima dos comunicados, do status geral e dos seus recursos. **Editar texto de introdução** abre um campo markdown. Antes ele se chamava **Descrição da página de visão geral**. Use-o para uma frase de contexto: o que esta página cobre e onde buscar suporte. Uma imagem que você colocar nele é mostrada a todos os visitantes da página.
+
+### Três descrições, três leitores
+
+Uma página de status tem três descrições, cada uma com o nome de quem a lê:
+
+| Campo | Onde é definido | Quem lê |
+| --- | --- | --- |
+| **Descrição interna** | O cartão **Detalhes da página de status** na **Visão geral** da página | Só a sua equipe. Os visitantes nunca a veem. |
+| **Descrição para buscadores** | **Título e descrição para buscadores**, em **Mais configurações** na página **Marca** | Mecanismos de pesquisa e prévias de links. |
+| **Texto de introdução** | **Texto de introdução** na página **Marca** | Os visitantes, no topo da página de status. |
+
+Para mudar o que os visitantes leem na página, edite o **Texto de introdução**.
 
 ### Rodapé
 
-- **Informações de direitos autorais**: **Edit Copyright** abre um campo, **Informações de direitos autorais**, com o texto de exemplo `Acme, Inc.`.
+- **Informações de direitos autorais**: **Editar direitos autorais** abre um campo, **Informações de direitos autorais**, com o texto de exemplo `Acme, Inc.`.
 - **Links do rodapé**: o mesmo par **Título** e **Link** dos links do cabeçalho, ordenados arrastando e adicionados com **Adicionar: Link do rodapé**.
 
 Os links do cabeçalho servem para navegar; os do rodapé, para as letras miúdas, como avisos legais, privacidade e termos.
 
 ### Mais configurações
 
-A última seção da página fica recolhida em **Mais configurações**, porque pouca gente muda o que há nela. Recolhida, o cabeçalho dela nomeia as suas quatro seções (**Cor Padrão da Barra**, **Regras de cor das barras**, **Idiomas** e **Indexação em mecanismos de pesquisa**) e mostra cada uma que difere de como uma página de status nova começa: uma cor padrão da barra diferente do verde com que toda página começa, regras de cor das barras diferentes das recomendadas, um idioma padrão diferente do inglês, uma lista de idiomas mais curta ou a indexação em mecanismos de pesquisa desativada. Clique para abri-la: é um único cartão, com as suas seções uma embaixo da outra, cada uma com seu próprio título, separadas por divisórias.
+A última seção da página fica recolhida em **Mais configurações**, porque pouca gente muda o que há nela. Recolhida, o cabeçalho dela nomeia as suas quatro primeiras seções (**Título e descrição para buscadores**, **Favicon**, **Cor Padrão da Barra** e **Regras de cor das barras**), depois quantas outras há (**Idiomas** e **Indexação em mecanismos de pesquisa**), e mostra cada uma que difere de como uma página de status nova começa: um título da página ou uma descrição para buscadores, um favicon, uma cor padrão da barra diferente do verde com que toda página começa, regras de cor das barras diferentes das recomendadas, um idioma padrão diferente do inglês, uma lista de idiomas mais curta ou a indexação em mecanismos de pesquisa desativada. Clique para abri-la: é um único cartão, com as suas seções uma embaixo da outra, cada uma com seu próprio título, separadas por divisórias.
+
+**Título e descrição para buscadores, e favicon.** São definidos uma vez, se tanto, e nenhum deles é o que os visitantes leem na página, que é o **Texto de introdução**.
+
+- **Título e descrição para buscadores**: o nome da página na aba do navegador e nos e-mails aos assinantes, e a descrição que os mecanismos de pesquisa mostram. **Editar** abre **Título da página** (texto de exemplo `e.g., Acme Status`) e **Descrição para buscadores**. Mecanismos de pesquisa e prévias de links mostram esses textos, então escreva-os para um cliente, não para a sua equipe.
+- **Favicon**: **Editar favicon** abre o envio **Favicon**: o pequeno ícone na aba do navegador.
 
 **Cores do gráfico de histórico.** Além do **Tema**, estes são os únicos controles de cor embutidos de uma página de status. Cada barra do histórico de tempo de atividade é um dia.
 
-- **Cor Padrão da Barra**: **Edit Default Bar Color** abre o seletor **Cor Padrão da Barra**. É a cor de um dia ao qual nenhuma regra de cor das barras corresponde. Toda página de status nova começa com verde.
+- **Cor Padrão da Barra**: **Editar cor padrão da barra** abre o seletor **Cor Padrão da Barra**. É a cor de um dia ao qual nenhuma regra de cor das barras corresponde. Toda página de status nova começa com verde.
 - **Regras de cor das barras**: uma tabela ordenada de regras que você ordena arrastando. Cada regra tem **Quando a % de tempo de atividade for maior ou igual a** e **Então, use esta cor de barra**; as colunas da tabela dizem `When Uptime Percent >=` e `Then, Bar Color is`. As regras são verificadas de cima para baixo, e a primeira que o tempo de atividade de um dia alcança define a sua cor, então mantenha as porcentagens maiores acima das menores: uma regra abaixo de outra com porcentagem igual ou menor nunca colore um dia. A cor de uma regra nova já vem escolhida, uma que as outras regras ainda não usam; escolha a que você quiser no lugar dela.
 - **Prévia das cores das barras**: cada cor que um dia pode ter, como a maioria das pessoas a vê (**Visão de cores completa**) e como as pessoas com daltonismo vermelho-verde a veem (**Deuteranopia (vermelho-verde)**, **Protanopia (vermelho-verde)**). Avisa quando duas cores parecem iguais para elas e quando uma regra nunca colore um dia.
 
@@ -101,7 +118,7 @@ Um dia para o qual a página não tem dados é sempre desenhado em cinza com lis
 
 O tempo de atividade de um dia é medido sobre a parte do dia que tem dados, contando os status escolhidos em **Conta como indisponibilidade**. As cores recomendadas diferem em luminosidade além de tonalidade, então pessoas com daltonismo vermelho-verde, cerca de um homem em cada doze, conseguem diferenciá-las; o verde de Operational e o vermelho de Offline com que os status de monitor começam parecem quase iguais para elas. Uma página criada antes dessas regras, ou pela API ou pelo Terraform, não tem regras até você adicionar alguma: uma tabela **Regras de cor das barras** vazia e **Prévia das cores das barras** oferecem **Usar regras recomendadas**. Pela API, envie `"miscDataProps": {"addRecommendedBarColorRules": true}` com a requisição que cria a página de status.
 
-Quantos dias o gráfico cobre não é definido aqui. Isso é o **Histórico de tempo de atividade** no cartão **O que sua página de status mostra**, em **Avançado → Configurações avançadas**, de 1 a 90 dias. Quais status de monitor contam como fora do ar é **Conta como indisponibilidade**, na mesma linha desse cartão.
+Quantos dias o gráfico cobre não é definido aqui. Isso é o **Histórico de tempo de atividade** no cartão **O que sua página de status mostra**, em **Avançado → Configurações**, de 1 a 90 dias. Quais status de monitor contam como fora do ar é **Conta como indisponibilidade**, na mesma linha desse cartão.
 
 **Idiomas.** A seção **Idiomas** define o seletor de idioma que os visitantes encontram no rodapé da página. **Editar idiomas** abre dois campos:
 
@@ -110,7 +127,7 @@ Quantos dias o gráfico cobre não é definido aqui. Isso é o **Histórico de t
 | **Idioma Padrão** | O idioma que os visitantes veem na primeira visita, escolhido em uma lista que nomeia cada idioma na própria língua e em inglês (`Deutsch (German)`). O padrão é o inglês, e os visitantes sempre podem trocar pelo rodapé. Os assinantes também recebem as mensagens nele, a menos que estivessem lendo a página em outro idioma quando se inscreveram. |
 | **Idiomas habilitados** | Uma seleção múltipla, texto de exemplo `All languages`. Deixe-a vazia e todos os idiomas compatíveis são oferecidos; escolha alguns e o rodapé lista só esses. |
 
-O OneUptime vem com dezessete idiomas: inglês, alemão, francês, espanhol, italiano, português, holandês, dinamarquês, norueguês, sueco, russo, japonês, coreano, chinês (simplificado), chinês (tradicional), hindi e persa. O persa é lido da direita para a esquerda, então uma página exibida em persa é disposta a partir da direita, desde o primeiro momento quando o persa é o seu idioma padrão. As barras de tempo de atividade continuam começando à esquerda pelo dia mais antigo.
+O OneUptime vem com dezoito idiomas: inglês, alemão, francês, espanhol, italiano, português, holandês, dinamarquês, norueguês, sueco, russo, japonês, coreano, chinês (simplificado), chinês (tradicional), hindi, persa e árabe. O persa e o árabe são lidos da direita para a esquerda, então uma página exibida em um deles é disposta a partir da direita, desde o primeiro momento quando esse idioma é o seu idioma padrão. As barras de tempo de atividade continuam começando à esquerda pelo dia mais antigo.
 
 **Indexação em mecanismos de pesquisa.** Uma chave, **Permitir que mecanismos de pesquisa indexem esta página de status**, decide se o Google, o Bing e outros mecanismos de pesquisa podem listar a página. Ela vem ativada por padrão. Não há botão **Editar**: a chave salva no momento em que você a aciona. Desative-a e a página é servida com `noindex, nofollow` (uma meta tag robots e um cabeçalho `X-Robots-Tag`); qualquer pessoa com o link ainda consegue abri-la. Os mecanismos de pesquisa podem levar algumas semanas para tirar uma página que já indexaram. A chave vale apenas para a página nos domínios personalizados dela. A URL de prévia dela é sempre servida com `noindex, nofollow`, então uma página de status só aparece nos resultados de pesquisa depois que tem um domínio personalizado.
 
@@ -119,7 +136,7 @@ O OneUptime vem com dezessete idiomas: inglês, alemão, francês, espanhol, ita
 
 ## Porcentagem de tempo de atividade e status de indisponibilidade
 
-Os dois ficam na linha **Histórico de tempo de atividade** do cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações avançadas** (`{id}/settings`). Não há botão **Editar**: cada um salva no momento em que você o altera.
+Os dois ficam na linha **Histórico de tempo de atividade** do cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações** (`{id}/settings`). Não há botão **Editar**: cada um salva no momento em que você o altera.
 
 - **Mostrar percentual geral de tempo de atividade**: uma chave, desativada por padrão. Enquanto ela está ativada, **Precisão** ao lado escolhe quantas casas decimais a porcentagem mostra: `99%`, `99.9%`, `99.99%` (o padrão) ou `99.999%`. No OneUptime Cloud, ativar a porcentagem exige o plano **Scale**; a precisão dela pode ser alterada em qualquer plano.
 - **Conta como indisponibilidade**: os status de monitor, como etiquetas coloridas, cujo tempo conta contra o tempo de atividade nesta página. É aqui que você decide se, por exemplo, um status degradado conta contra o tempo de atividade. Pelo menos um status continua escolhido.
@@ -153,20 +170,20 @@ No OneUptime Cloud, adicionar ou alterar qualquer um deles exige o plano **Growt
 
 Por padrão, uma página de status pode ser acessada pela URL de prévia mostrada na tela **Visão geral** dela. Para colocá-la no seu próprio nome de host, vá para **Páginas de status → sua página → Marca → Domínios personalizados** (`{id}/domains`).
 
-O cartão **Domínios personalizados** diz o que fazer: aponte o registro CNAME de cada domínio para o registro CNAME de páginas de status da sua instalação, e o OneUptime emite o certificado SSL do domínio e o renova para você. Sem nada configurado, a tabela diz **Nenhum domínio personalizado encontrado**, com **Criar: Página de status Domínio** abaixo. A tabela tem duas colunas, **Domínio** e **Status**, e filtros para **Domínio**, **CNAME válido** e **SSL provisionado**.
+O cartão **Domínios personalizados** diz o que fazer: aponte o registro CNAME de cada domínio para o registro CNAME de páginas de status da sua instalação, e o OneUptime emite o certificado SSL do domínio e o renova para você. Sem nada configurado, a tabela diz **Ainda não há domínios personalizados**, com **Adicionar domínio personalizado** abaixo. A tabela tem duas colunas, **Domínio** e **Status**, e filtros para **Domínio**, **CNAME válido** e **SSL provisionado**.
 
-Colocar a página no seu domínio leva três etapas, e só as duas primeiras são com você:
+Colocar a página no seu domínio leva três etapas, todas nesta página, e só as duas primeiras são com você:
 
-1. **Adicionar o domínio**: um subdomínio e um dos seus domínios verificados.
-2. **Adicionar o registro CNAME dele** no seu provedor de DNS. A caixa de diálogo **Configuração de DNS** mostra o registro assim que você adiciona o domínio.
-3. **O certificado SSL gratuito é emitido automaticamente** assim que o registro é encontrado. Não há botão para apertar.
+1. **Adicionar o domínio**: digite o endereço que as pessoas vão abrir, como `status.yourcompany.com`.
+2. **Adicionar os registros DNS dele** no seu provedor de DNS. A caixa de diálogo **Configuração de DNS** mostra esses registros: um registro CNAME para o endereço e, na primeira vez que o projeto usa um domínio, um registro TXT que mostra que o domínio é do projeto.
+3. **O certificado SSL gratuito é emitido automaticamente** assim que os registros são encontrados. Não há botão para apertar.
 
 ```mermaid title="De um novo domínio personalizado ao HTTPS"
 flowchart TB
-    A["Adicionar o domínio"] --> B["Configuração de DNS mostra o registro CNAME"]
-    B --> C["Adicionar o registro no provedor de DNS"]
-    C --> D{"Registro encontrado?"}
-    D -->|"Ainda não"| E["Verificar agora, ou a verificação a cada 15 minutos"]
+    A["Digitar o endereço"] --> B["Configuração de DNS mostra os registros"]
+    B --> C["Adicioná-los no provedor de DNS"]
+    C --> D{"Registros encontrados?"}
+    D -->|"Ainda não"| E["Verificar agora diz o que encontrou"]
     E --> D
     D -->|"Sim"| F["Domínio verificado"]
     F --> G["Certificado gratuito pedido ao Let's Encrypt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Antes de começar
 
-- **O domínio pai precisa estar verificado.** A lista **Domínio** só mostra os domínios verificados em **Configurações do projeto → Avançado → Domínios**, onde você prova com um registro TXT que um domínio é seu. O link **Adicionar um domínio** ao lado do campo abre essa página em uma nova aba.
-- **Sua instalação precisa de um registro CNAME de páginas de status.** O OneUptime Cloud tem um. Em uma instalação auto-hospedada, defina-o como um nome de host que aponta para o seu servidor OneUptime (um registro A), e garanta que o servidor responda na porta 80, onde o Let's Encrypt faz a verificação. Sem ele, o cartão e a caixa de diálogo **Configuração de DNS** dizem "Custom Domains not enabled for this OneUptime installation" em vez de mostrar um registro.
+- **Sua instalação precisa de um registro CNAME de páginas de status.** O OneUptime Cloud tem um. Em uma instalação auto-hospedada, defina-o como um nome de host que aponta para o seu servidor OneUptime (um registro A), e garanta que o servidor responda nas portas 80 e 443: é por elas que os visitantes e o Let's Encrypt chegam a cada domínio personalizado. Sem ele, o cartão e a caixa de diálogo **Configuração de DNS** dizem "Custom Domains not enabled for this OneUptime installation" em vez de mostrar um registro.
+- **Um servidor auto-hospedado é verificado primeiro.** **Adicionar domínio personalizado** e **Configuração de DNS** dizem do que o servidor ainda precisa antes que qualquer domínio personalizado possa funcionar, sob "This server is not ready for custom domains yet": se a configuração do registro CNAME está definida, se o nome de host dela resolve, se ele chega a este OneUptime pela porta 80 e aceita conexões na porta 443, e se o servidor emite certificados gratuitos. Cada linha diz o que mudar e onde. As verificações rodam a partir do próprio servidor, então pessoas fora da sua rede precisam chegar ao nome de host pelas mesmas portas.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Adicionar o domínio
 
 :::steps
-#### Abrir Criar: Página de status Domínio
+#### Abrir Adicionar domínio personalizado
 
-Em **Domínios personalizados**, clique em **Criar: Página de status Domínio**. A caixa de diálogo tem uma só página.
+Em **Domínios personalizados**, clique em **Adicionar domínio personalizado**. A caixa de diálogo pede uma só coisa.
 
-#### Digitar o subdomínio
+#### Digitar o endereço
 
-Em **Subdomínio** (texto de exemplo `status (leave blank for root)`), digite só o rótulo, como `status`, não o nome de host inteiro. Deixe-o em branco, ou digite `@`, para usar o domínio raiz (apex).
-
-#### Escolher o domínio
-
-Em **Domínio** (texto de exemplo `Select domain`), escolha um dos seus domínios verificados. Um domínio que você não verificou não aparece na lista, porque seria recusado.
+Em **Domínio** (texto de exemplo `status.example.com`), digite o endereço completo que as pessoas vão abrir, como `status.yourcompany.com`. Um link colado também funciona: só o nome de host dele é mantido. Para usar a raiz de um domínio, digite o próprio domínio.
 
 #### Manter o certificado gratuito, ou enviar o seu
 
-**Mais campos** começa recolhido, e o cabeçalho dele diz qual certificado o domínio vai usar: "Emitimos um certificado SSL gratuito para este domínio e o renovamos automaticamente." Abra-o só para usar um certificado seu: ative **Carregar Certificado Personalizado** e cole o **Certificado** e a **Chave privada do certificado** em formato PEM. Os dois passam então a ser obrigatórios.
+**Mais campos** começa recolhido, e o cabeçalho dele diz qual certificado o domínio vai usar: "Emitimos um certificado SSL gratuito para este domínio e o renovamos automaticamente." Abra-o só para usar um certificado seu: ative **Carregar Certificado Personalizado** e cole o **Certificado** e a **Chave privada do certificado** em formato PEM. Os dois passam então a ser obrigatórios. A chave é armazenada criptografada e nunca mais é mostrada. Um certificado e uma chave que não combinam são recusados, com o motivo abaixo do campo errado.
 
-#### Criar o domínio
+#### Continuar
 
-Clique em **Criar: Página de status Domínio**. A caixa de diálogo se fecha e a **Configuração de DNS** do novo domínio se abre, com o registro a adicionar.
+Clique em **Continuar**. Se o projeto já verificou o domínio em que o endereço está, o domínio é adicionado e a **Configuração de DNS** dele se abre, com o registro CNAME a adicionar. Se não, o OneUptime adiciona esse domínio em **Configurações do projeto → Avançado → Domínios**, e a **Configuração de DNS** se abre com os dois registros, para você verificar o domínio ali mesmo, sem sair da página.
 :::
 
-O nome completo de um domínio é fixado quando você o adiciona, então **Editar** muda só o certificado dele. Para usar outro subdomínio, adicione esse domínio e exclua o antigo. Um nome que um painel ou um formulário já usa, em qualquer projeto, é recusado: um domínio mostra uma única página de status, um único painel ou um único formulário.
+O nome completo de um domínio é fixado quando você o adiciona, então **Editar** muda só o certificado dele. Em um domínio que serve o seu próprio certificado, **Chave privada do certificado** fica vazia na caixa de diálogo **Editar**: deixe-a em branco para manter a chave armazenada, que é tudo de que um certificado renovado com a mesma chave precisa, ou cole uma chave nova. Em um domínio com o certificado gratuito, ativar **Carregar Certificado Personalizado** pede a chave. Para usar outro endereço, adicione esse e exclua o antigo. Um nome que um painel ou um formulário já usa, em qualquer projeto, é recusado: um domínio mostra uma única página de status, um único painel ou um único formulário.
+
+Adicionar um domínio ao projeto exige permissão para criar domínios do projeto (**Create Domain**, ou Proprietário do projeto ou Administrador do projeto), e verificá-lo exige **Edit Domain**. Sem elas, a caixa de diálogo diz quem pode fazer isso.
 
 ### Configuração de DNS e verificação
 
-A caixa de diálogo **Configuração de DNS** mostra o registro a adicionar no seu provedor de DNS, um campo por linha, cada um com um botão de copiar:
+A caixa de diálogo **Configuração de DNS** mostra cada registro que ainda falta no seu provedor de DNS, um campo por linha, cada um com um botão de copiar:
 
-| Campo | O que digitar |
-| ----- | ------------- |
-| **Tipo** | `CNAME` |
-| **Nome** | O domínio completo que você adicionou, por exemplo `status.yourcompany.com` |
-| **Valor** | O registro CNAME de páginas de status da sua instalação |
+| Registro | **Tipo** | **Nome** | **Valor** |
+| ------ | -------- | -------- | --------- |
+| Mostra que o domínio é do projeto, até ele ser verificado | `TXT` | O domínio, por exemplo `yourcompany.com` | O texto de verificação dele, `oneuptime-verification-…` |
+| Aponta o endereço para o OneUptime | `CNAME` | O endereço completo, por exemplo `status.yourcompany.com` | O registro CNAME de páginas de status da sua instalação |
+
+Você adiciona o registro TXT uma vez por domínio: cada endereço seguinte nele só precisa do próprio registro CNAME. Para um endereço sob o domínio, os dois ficam em nomes diferentes, porque um nome com um registro CNAME não pode ter nenhum outro registro; para a raiz do domínio, o registro ALIAS ou de achatamento de CNAME fica ao lado do registro TXT.
 
 > [!NOTE]
 > Para um domínio raiz, sem subdomínio, a caixa de diálogo acrescenta uma observação: muitos provedores de DNS não permitem um registro CNAME ali. Use no lugar dele o registro ALIAS, ANAME ou de achatamento de CNAME do seu provedor, com o mesmo valor.
 
-O OneUptime verifica cada domínio não verificado a cada 15 minutos e verifica o seu assim que o registro dele está no ar, quer você volte ou não. Para verificar na hora, clique em **Verificar agora**:
+Clique em **Verificar agora** para consultar os registros na hora. Ele verifica primeiro o registro TXT e, assim que o encontra, adiciona o domínio à página de status e verifica o registro CNAME dele. Cada registro então mostra o próprio status, **Encontrado**, **Valor incorreto**, **Ainda não encontrado** ou **Não foi possível verificar**, e embaixo o que o OneUptime consultou e o que voltou, com o que mudar:
 
-- **O registro ainda não foi encontrado.** A caixa de diálogo continua aberta e diz qual registro ela procurou. Um registro DNS novo pode demorar um pouco para aparecer: clique em **Verificar agora** de novo mais tarde, ou deixe com a verificação a cada 15 minutos.
-- **O registro foi encontrado.** A caixa de diálogo diz "Seu registro CNAME está verificado." e o que acontece em seguida com o certificado. O certificado gratuito é pedido nesse momento.
+- "Consultamos o registro CNAME de status.yourcompany.com e não obtivemos nada." O registro ainda não está lá, ou ainda não está visível: um registro novo pode demorar um pouco para aparecer.
+- "Consultamos o registro CNAME de status.yourcompany.com e obtivemos other.example.net, mas esperávamos oneuptime.yourcompany.com." O registro aponta para outro lugar: mude o valor dele.
+- "Consultamos o registro CNAME de status.yourcompany.com e não obtivemos nada, mas o nome responde com o endereço 203.0.113.10." O nome tem um registro A, ou o provedor de DNS dele o passa por um proxy ou o achata (a nuvem laranja da Cloudflare faz isso), o que esconde o registro CNAME de todo mundo: substitua o registro A, ou coloque o nome em DNS only.
 
-Até que um domínio esteja verificado e o certificado dele esteja pronto, a linha dele tem uma ação **Configuração de DNS** que abre a mesma caixa de diálogo. Em um domínio verificado cujo pedido de certificado continua falhando, ou cujo certificado expirou, **Verificar agora** ali pede de novo e mostra por que o último pedido falhou. Ele faz no máximo um pedido por domínio a cada 15 minutos; nesse meio-tempo, o OneUptime continua tentando sozinho.
+O OneUptime segue toda a cadeia de CNAME, então conta um registro que aponta para um nome seu, que por sua vez aponta para o registro da sua instalação. Também conta um nome cujas requisições chegam ao OneUptime, mesmo quando o provedor de DNS dele esconde o registro CNAME.
+
+Assim que o registro CNAME é encontrado, a caixa de diálogo diz "Seu registro CNAME está verificado." e o que acontece em seguida com o certificado. O certificado gratuito é pedido nesse momento. Se as requisições para o endereço ainda não chegarem ao OneUptime, por exemplo porque um proxy na frente de um servidor auto-hospedado não repassa o endereço, a caixa de diálogo avisa: o certificado não pode ser emitido até que elas cheguem.
+
+O OneUptime verifica o registro CNAME de cada domínio não verificado a cada 15 minutos e verifica o seu assim que ele está no ar, quer você volte ou não. Até que um domínio esteja verificado e o certificado dele esteja pronto, a linha dele tem uma ação **Configuração de DNS** que abre a mesma caixa de diálogo. Em um domínio verificado cujo pedido de certificado continua falhando, ou cujo certificado expirou, **Verificar agora** ali pede de novo e mostra por que o último pedido falhou. Ele faz no máximo um pedido por domínio a cada 15 minutos; nesse meio-tempo, o OneUptime continua tentando sozinho.
 
 ### Certificados SSL
 
@@ -265,7 +286,7 @@ A caixa de diálogo dela, **Reissue SSL Certificate for this Status Page**, pede
 
 A ação não aparece em um domínio que usa um certificado que você enviou: não há certificado do Let's Encrypt para reemitir, então envie um novo editando o domínio. Ela também não aparece antes de o primeiro certificado do domínio ser pedido, o que acontece sozinho assim que o registro CNAME dele é verificado.
 
-O mesmo botão, com o mesmo limite de 24 horas, fica nos domínios personalizados dos painéis, em **Painéis → seu painel → Marca → Domínios personalizados**, que funcionam do mesmo jeito que os domínios personalizados das páginas de status: veja [Compartilhamento e painéis públicos](/docs/dashboards/sharing#domínios-personalizados).
+O mesmo botão, com o mesmo limite de 24 horas, fica nos domínios personalizados dos painéis, em **Painéis → seu painel → Link público → Domínios personalizados**, que funcionam do mesmo jeito que os domínios personalizados das páginas de status: veja [Compartilhamento e painéis públicos](/docs/dashboards/sharing#domínios-personalizados).
 
 ### Ler a coluna Status do domínio
 
@@ -283,7 +304,7 @@ A coluna **Status** diz em que ponto cada domínio está no caminho para o HTTPS
 | Verificado. Usa o HTTPS do seu próprio proxy. | Numa instalação auto-hospedada sem chave de conta do Let's Encrypt, o registro está verificado e o domínio está no ar. O HTTPS dele fica por conta do seu próprio proxy, a menos que você envie um certificado. |
 
 :::details Um domínio continua em "Aguardando o DNS" muito depois de eu adicionar o registro
-Verifique se o nome do registro é o domínio completo, como `status.yourcompany.com`, e se o valor dele corresponde exatamente ao registro CNAME da sua instalação. Em um domínio raiz, use um registro ALIAS, ANAME ou CNAME achatado. Depois clique em **Verificar agora** em **Configuração de DNS**.
+Abra **Configuração de DNS** e clique em **Verificar agora**: embaixo do registro, ele diz o que o OneUptime consultou e o que voltou. Verifique se o nome do registro é o domínio completo, como `status.yourcompany.com`, e se o valor dele corresponde ao registro CNAME da sua instalação. Se ele disser que o nome responde com um endereço, o nome tem um registro A ou passa pelo proxy do provedor de DNS dele: substitua o registro A, ou coloque o nome em DNS only. Em um domínio raiz, use um registro ALIAS, ANAME ou CNAME achatado.
 :::
 
 :::details A coluna Status diz que não foi possível emitir um certificado gratuito
@@ -292,15 +313,15 @@ Procure no seu domínio um registro CAA que deixe `letsencrypt.org` de fora e, e
 
 ### Quem pode verificar e reemitir
 
-**Verificar agora**, pedir o certificado de um domínio e **Reissue SSL** alteram o domínio, então exigem permissão para editá-lo: **Edit Status Page Domain**, ou um papel que a inclua (Project Owner, Project Admin, Project Member, Status Page Admin ou Status Page Member).
+**Verificar agora**, pedir o certificado de um domínio e **Reissue SSL** alteram o domínio, então exigem permissão para editá-lo: **Edit Status Page Domain**, ou um papel que a inclua (Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de páginas de status ou Membro de páginas de status).
 
-Quem só pode ler o domínio, como um Viewer ou um Status Page Viewer, ainda vê a coluna **Status** e o registro a adicionar em **Configuração de DNS**. Para essas pessoas, **Verificar agora** e **Reissue SSL** ficam bloqueados e dizem qual permissão é necessária. O OneUptime continua verificando cada domínio e pedindo o certificado dele sozinho de qualquer forma.
+Quem só pode ler o domínio, como um Visualizador ou um Visualizador de páginas de status, ainda vê a coluna **Status** e o registro a adicionar em **Configuração de DNS**. Para essas pessoas, **Verificar agora** e **Reissue SSL** ficam bloqueados e dizem qual permissão é necessária. O OneUptime continua verificando cada domínio e pedindo o certificado dele sozinho de qualquer forma.
 
-O mesmo vale para as chaves de API. Uma chave que só pode ler os domínios das páginas de status não consegue chamar `verify-cname`, `order-ssl` nem `reissue-ssl` em `/status-page-domain`. Dê a ela **Read Status Page Domain** e **Edit Status Page Domain** se precisar.
+O mesmo vale para as chaves de API. Uma chave que só pode ler os domínios das páginas de status não consegue chamar `verify-cname`, `check-dns`, `order-ssl` nem `reissue-ssl` em `/status-page-domain`. Dê a ela **Read Status Page Domain** e **Edit Status Page Domain** se precisar. Quando o registro não é encontrado, `verify-cname` recusa informando o que consultou e o que voltou, com as mesmas palavras que a **Configuração de DNS** mostra; `check-dns` responde de qualquer forma para cada registro que consultou.
 
 ## Powered by OneUptime
 
-A linha "Powered by OneUptime" não é uma configuração de marca. Ela tem um cartão próprio, **Powered by OneUptime**, recolhido em **Mais configurações** abaixo do cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações avançadas** (`{id}/settings`): **Mostrar a marca Powered By OneUptime**, ativada por padrão. Desative-a para esconder a linha; ela salva na hora. No OneUptime Cloud, escondê-la exige o plano **Scale**. Na hospedagem própria, escondê-la faz parte da Enterprise Edition: na Community Edition, todas as páginas de status mostram a linha.
+A linha "Powered by OneUptime" não é uma configuração de marca. Ela tem um cartão próprio, **Powered by OneUptime**, recolhido em **Mais configurações** abaixo do cartão **O que sua página de status mostra**, em **Páginas de status → sua página → Avançado → Configurações** (`{id}/settings`): **Mostrar a marca Powered By OneUptime**, ativada por padrão. Desative-a para esconder a linha; ela salva na hora. No OneUptime Cloud, escondê-la exige o plano **Scale**. Na hospedagem própria, escondê-la faz parte da Enterprise Edition: na Community Edition, todas as páginas de status mostram a linha.
 
 ## Próximos passos
 

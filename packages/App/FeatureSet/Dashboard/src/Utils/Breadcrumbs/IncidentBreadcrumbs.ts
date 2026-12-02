@@ -19,6 +19,11 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Incidents",
       "Postmortems",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENT_ACTION_ITEMS, [
+      "Project",
+      "Incidents",
+      "Action Items",
+    ]),
 
     ...BuildBreadcrumbLinksByTitles(
       PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
@@ -88,7 +93,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
 
     ...BuildBreadcrumbLinksByTitles(
       PageMap.INCIDENT_VIEW_ON_CALL_POLICY_EXECUTION_LOGS,
-      ["Project", "Incidents", "View Incident", "On Call Executions"],
+      ["Project", "Incidents", "View Incident", "On-Call Executions"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENT_VIEW_INTERNAL_NOTE, [
       "Project",
@@ -137,7 +142,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "View Incident",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENT_VIEW_SLA, [
       "Project",
@@ -285,6 +290,26 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Numbering",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_RETENTION, [
+      "Project",
+      "Incidents",
+      "Settings",
+      "Data Retention",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_LIFECYCLE, [
+      "Project",
+      "Incidents",
+      "Settings",
+      "States & Severities",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES,
+      ["Project", "Incidents", "Settings", "Templates & Notes"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW,
+      ["Project", "Incidents", "Settings", "Fields & Workflow"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_STATE, [
       "Project",
       "Incidents",
@@ -357,9 +382,23 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Linked Alerts",
     ]),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL,
+      ["Project", "Incidents", "Settings", "Public Note Approval"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS,
+      ["Project", "Incidents", "Settings", "Subscriber Notifications"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP,
       ["Project", "Incidents", "Settings", "Episode Membership"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY, [
+      "Project",
+      "Incidents",
+      "Settings",
+      "On-Call Policy",
+    ]),
 
     /*
      * The trail names the side-menu section a page actually lives in —
@@ -377,7 +416,7 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Incidents",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_AI, [
       "Project",
@@ -387,6 +426,12 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
     ]),
 
     // Incident Rules
+    ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_ALL_RULES, [
+      "Project",
+      "Incidents",
+      "Rules",
+      "All Rules",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.INCIDENTS_SETTINGS_GROUPING_RULES, [
       "Project",
       "Incidents",
@@ -459,6 +504,10 @@ export function getIncidentsBreadcrumbs(path: string): Array<Link> | undefined {
       "Rules",
       "Reminder Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "Incidents", "Rules", "Audit Logs"],
+    ),
   };
   return breadcrumpLinksMap[path];
 }

@@ -430,6 +430,33 @@ function cephOsdStateColumn(): DashboardWidgetListSortColumn {
   };
 }
 
+// -- XCP-ng ----------------------------------------------------------------
+
+/*
+ * An XCP-ng host's status, worst rank first: not running (Halted, or
+ * Unknown when the pool master lost it), running but disabled (in
+ * maintenance mode, where XAPI starts no VM on it), then running and
+ * enabled. A host Xen Orchestra has not reported a state for comes last.
+ */
+function xcpNgHostStatusColumn(): DashboardWidgetListSortColumn {
+  return {
+    key: "status",
+    title: "Status",
+    kind: DashboardWidgetSortKind.Status,
+    ranks: {
+      ranks: [
+        { isUp: false },
+        { isUp: true, isEnabled: false },
+        { isUp: true, isEnabled: true },
+      ],
+      unranked: [
+        { isUp: new IsNull() },
+        { isUp: true, isEnabled: new IsNull() },
+      ],
+    },
+  };
+}
+
 // -- Storage arrays ----------------------------------------------------------
 
 /*
@@ -466,15 +493,36 @@ function storageHardwareStatusColumn(): DashboardWidgetListSortColumn {
 const DASHBOARD_WIDGET_SORT_SPECS: Partial<
   Record<DashboardComponentType, DashboardWidgetListSortSpec>
 > = {
+  /*
+   * A monitor whose monitoring is turned off is not checked: its status is
+   * frozen at what its last check saw, and its row says Disabled instead
+   * (Utils/Dashboard/MonitorListWidgetFormat). So by status it never ranks
+   * among the monitors that are checked - an Offline one turned off would
+   * otherwise head a worst-first list, and push a live problem off a capped
+   * one - and comes after every one of them both ways (Postgres sorts false
+   * before true, and the column is NOT NULL), as a disabled SLO does. Among
+   * the checked ones, a higher priority is worse.
+   */
   [DashboardComponentType.MonitorList]: {
     columns: [
       textColumn({ key: "name", title: "Name", path: "name" }),
-      orderedStatusColumn({
+      {
         key: "status",
         title: "Status",
-        path: "currentMonitorStatus.priority",
-        worseIs: "higher",
-      }),
+        kind: DashboardWidgetSortKind.Status,
+        fields: [
+          {
+            path: "disableActiveMonitoring",
+            whenDescending: ASC,
+            bothWays: true,
+          },
+          {
+            path: "currentMonitorStatus.priority",
+            whenDescending: DESC,
+            nullsLast: true,
+          },
+        ],
+      },
       textColumn({ key: "type", title: "Type", path: "monitorType" }),
     ],
     defaultSort: NAME_ASCENDING,
@@ -743,6 +791,49 @@ const DASHBOARD_WIDGET_SORT_SPECS: Partial<
     defaultSort: NAME_ASCENDING,
     thenBy: BY_NAME,
   },
+  [DashboardComponentType.XcpNgHostList]: {
+    columns: [
+      textColumn({ key: "name", title: "Host", path: "name" }),
+      xcpNgHostStatusColumn(),
+      numberColumn({ key: "cpu", title: "CPU", path: "latestCpuPercent" }),
+      numberColumn({
+        key: "memory",
+        title: "Memory",
+        path: "latestMemoryPercent",
+      }),
+      textColumn({
+        key: "pool",
+        title: "XCP-ng Pool",
+        path: "xcpNgPool.name",
+      }),
+    ],
+    defaultSort: NAME_ASCENDING,
+    thenBy: BY_NAME,
+  },
+  /*
+   * A VM's status is Running or not by its up flag: Halted, Paused and
+   * Suspended VMs come first together.
+   */
+  [DashboardComponentType.XcpNgVmList]: {
+    columns: [
+      textColumn({ key: "name", title: "VM", path: "name" }),
+      flagStatusColumn({ key: "status", title: "Status", path: "isUp" }),
+      numberColumn({ key: "cpu", title: "CPU", path: "latestCpuPercent" }),
+      numberColumn({
+        key: "memory",
+        title: "Memory",
+        path: "latestMemoryPercent",
+      }),
+      textColumn({ key: "host", title: "Host", path: "parentHostName" }),
+      textColumn({
+        key: "pool",
+        title: "XCP-ng Pool",
+        path: "xcpNgPool.name",
+      }),
+    ],
+    defaultSort: NAME_ASCENDING,
+    thenBy: BY_NAME,
+  },
   [DashboardComponentType.DockerSwarmNodeList]: {
     columns: [
       textColumn({ key: "name", title: "Node", path: "name" }),
@@ -824,7 +915,12 @@ const DASHBOARD_WIDGET_SORT_SPECS: Partial<
         title: "Used / Provisioned",
         path: "usedBytes",
       }),
-      textColumn({ key: "array", title: "Array", path: "storageArray.name" }),
+      // The storage array's own key, as the header's (#7522, MeaningKeys).
+      textColumn({
+        key: "array",
+        title: "Array (storage array)",
+        path: "storageArray.name",
+      }),
     ],
     defaultSort: NAME_ASCENDING,
     thenBy: BY_NAME,
@@ -842,7 +938,11 @@ const DASHBOARD_WIDGET_SORT_SPECS: Partial<
         path: ["kind", "componentType"],
       }),
       storageHardwareStatusColumn(),
-      textColumn({ key: "array", title: "Array", path: "storageArray.name" }),
+      textColumn({
+        key: "array",
+        title: "Array (storage array)",
+        path: "storageArray.name",
+      }),
     ],
     defaultSort: NAME_ASCENDING,
     thenBy: BY_NAME,
@@ -1061,6 +1161,12 @@ export const DASHBOARD_WIDGET_TYPES_SORTED_BY_OWN_COLUMNS: ReadonlyArray<Dashboa
  * or Terraform user now learns at once. Widgets of a kind that does not
  * sort, or that this version does not know, are not looked at: a config is
  * stored as it is sent.
+ *
+ * Each widget's arguments are read as the board reads them
+ * (StoredDashboardViewConfig.withArgumentsRead): arguments written as JSON
+ * text are the object that text says, so a sort there is checked like the
+ * same sort in object arguments - it was stored without a word (issue
+ * #6315). Text that says no object is no arguments, and so no sort.
  */
 export function getDashboardWidgetSortsProblem(
   dashboardViewConfig: JSONObject,
@@ -1075,7 +1181,8 @@ export function getDashboardWidgetSortsProblem(
       continue;
     }
 
-    const widgetArguments: unknown = entry["arguments"];
+    const widgetArguments: unknown =
+      StoredDashboardViewConfig.withArgumentsRead(entry)["arguments"];
 
     if (
       !widgetArguments ||

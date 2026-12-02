@@ -79,6 +79,16 @@ Elke OneUptime serveert zijn eigen installatieprogramma's, zodat een zelf gehost
 De laatste stap van het dialoogvenster meldt wanneer de host verbinding maakt, met een link ernaartoe. In de lijst staat hij als **Wordt gestart** tot zijn eerste metrics binnenkomen, meestal binnen een minuut, en daarna met zijn gezondheid, **Gezond** als er niets aandacht nodig heeft, en zijn collector **Actief**. De pagina **Topologie** van de host tekent op één kaart wat erop draait, wat hem aanroept en wat hij aanroept: zie [Topologie](/docs/telemetry/topology#de-eigen-kaart-van-een-resource-openen).
 :::
 
+## Wat als host telt
+
+De lijst **Hosts** toont de machines die hun eigen telemetrie versturen vanuit een collector op de machine. Andere telemetrie noemt ook een machine in `host.name`, maar voegt nooit een host toe:
+
+- de telemetrie van een Docker- of Podman-host, die `container.runtime` bevat: die staat onder **Docker** of **Podman**;
+- de telemetrie van een Kubernetes-cluster, -node of -pod, die `k8s.cluster.name`, `k8s.node.name` of `k8s.pod.name` bevat: die staat onder **Kubernetes**;
+- de eigen telemetrie van een container, die `container.id` bevat, en die van een applicatie, die `telemetry.sdk.name` bevat: die staat onder de service van de applicatie.
+
+Eerdere releases voegden sommige van deze machines toe als hosts: Docker- en Podman-hosts, Kubernetes-nodes en -pods, en een host voor elke pod van een app die rechtstreeks naar OneUptime exporteert, met elke uitrol één meer. De upgrade heeft ze gearchiveerd, elk met een vermelding in zijn feed die zegt waarom. Elke host die je zelf hebt toegevoegd, elke host waarvan OneUptime de collector beheert en elke host die de eigen metingen van een host stuurde, bleef behouden. De gearchiveerde staan onder **Geavanceerd → Gearchiveerd** in de lijst **Hosts**, waar **Uit het archief halen** er een terugbrengt.
+
 ## Zien welke hosts aandacht vragen
 
 De lijst **Hosts** begint met **Vraagt aandacht**: elke host die kapot is of aandacht nodig heeft, het dringendste eerst, elk met de reden en één stap naar zijn pagina. Een host die niet meer rapporteert, zegt wanneer hij dat het laatst deed. Vraagt niets aandacht, dan is er geen kaart.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Maak een collectorconfiguratie
 
-Open **Producten → Infrastructuur → Hosts → Collectorconfiguraties** en kies **Collectorconfiguratie aanmaken**. Geef haar een naam, het systeem van de hosts waarvoor ze is en, om er maar een deel van te bereiken, hun labels. Haar configuratie begint als de standaard van OneUptime voor dat systeem.
+Open **Producten → Infrastructuur → Hosts → Configuratie → Collectorconfiguraties** en kies **Collectorconfiguratie aanmaken**. Geef haar een naam, het systeem van de hosts waarvoor ze is en, om er maar een deel van te bereiken, hun labels. Haar configuratie begint als de standaard van OneUptime voor dat systeem.
 
 ### Bewerk haar config.yaml
 
-Kies op de pagina van de configuratie **Configuratie bewerken**, wijzig de YAML en sla op. OneUptime controleert hem eerst en weigert een configuratie die het niet kan versturen, met de reden: zie [Wat een configuratie mag](#wat-een-configuratie-mag).
+Kies op de pagina van de configuratie **Configuratie bewerken**, wijzig de YAML en sla op. OneUptime controleert hem eerst en weigert een configuratie die het niet kan versturen, met de reden: zie [Wat een configuratie mag](#wat-een-configuratie-mag). Houd in een Linux-configuratie de `operators` van de receiver `journald`: ze bergen elke journal-regel op onder zijn systemd-unit, en de pagina van een mislukte unit zegt daaruit waarom die mislukte. Een configuratie zonder ze kan ze overnemen uit **Configuratie bekijken** van de Linux-standaard.
 
 ### Zie haar de hosts bereiken
 
-Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen een minuut. De lijst **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
+Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen een minuut. Het tabblad **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
 :::
 
-Een host voert de eerste configuratie in de lijst uit die voor hem geldt: sleep de rijen in **Collectorconfiguraties** om de volgorde te wijzigen. Zet de nauwste configuraties bovenaan, zoals een voor webservers met `env:production`, en brede, zoals een voor elke Linux-host, daaronder. De kaart **Standaarden van OneUptime** onder de lijst toont wat een host uitvoert als er geen configuratie geldt.
+Een host voert de eerste configuratie in de lijst uit die voor hem geldt: sleep de rijen in **Collectorconfiguraties** om de volgorde te wijzigen. Zet de nauwste configuraties bovenaan, zoals een voor webservers met `env:production`, en brede, zoals een voor elke Linux-host, daaronder. Elke rij toont hoeveel hosts de configuratie uitvoeren, en op hoeveel ze mislukte. De kaart **Standaarden van OneUptime** onder de lijst toont wat een host uitvoert als er geen configuratie geldt, en hoeveel hosts dat doen. Om dat voor een systeem te wijzigen, kiest u bij de standaard ervan **Configuratie bekijken** en daarna **Een configuratie hiervan maken**.
 
 ### Versies en terugzetten
 
-De lijst **Versies** van een configuratie bewaart elke opgeslagen wijziging, de nieuwste eerst, met wie haar opsloeg en wanneer. Kies **Bekijken** om een versie te lezen, en **Terugzetten** om haar opnieuw naar de hosts te sturen: ze wordt opgeslagen als een nieuwe versie die zegt welke ze terugzette, zodat de lijst altijd vertelt wat elke host kreeg.
+Het tabblad **Versies** van een configuratie bewaart elke opgeslagen wijziging, de nieuwste eerst, met wie haar opsloeg en wanneer. Kies **Bekijken** om een versie te lezen, en **Terugzetten** om haar opnieuw naar de hosts te sturen: ze wordt opgeslagen als een nieuwe versie die zegt welke ze terugzette, zodat de lijst altijd vertelt wat elke host kreeg.
 
 ### Kies een configuratie voor één host
 
@@ -205,7 +215,7 @@ Voer de opdracht opnieuw uit om een van deze te wijzigen, of om over te stappen 
 | `--key KEY` | `-Key KEY` | Een telemetrie-ingestiesleutel van je project. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labelt de host. Herhaal het voor meer labels; op Windows som je ze op met komma's. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Geeft de collector een omgevingsvariabele, voor configuraties die `${env:NAME}` lezen. |
-| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.161.0. |
+| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloadt de releases van een mirror met dezelfde mappenstructuur als die van GitHub. |
 | `--proxy URL` | `-Proxy URL` | Stuurt de downloads en al het verkeer van de collector via een HTTP-proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stopt en schakelt een handmatig geïnstalleerde collector uit. |
@@ -234,6 +244,10 @@ De host blijft met zijn geschiedenis in OneUptime: archiveer of verwijder hem in
 
 :::details De opdracht meldt dat OneUptime de sleutel weigerde
 HTTP `401`: de sleutel is fout, verlopen of verwijderd. HTTP `422`: hij is uitgeschakeld, een browsersleutel of vastgezet op één service. Kies in **Host toevoegen** een ingeschakelde serversleutel en voer de opdracht opnieuw uit: ze vervangt de sleutel op de host.
+:::
+
+:::details De opdracht meldt dat OneUptime niet is gevonden
+HTTP `404`: het adres waar de collector om zijn configuratie vraagt, je OneUptime-URL gevolgd door `/telemetry/opamp/v1`, bereikt OneUptime niet. Controleer of `--url` (`-Url` op Windows) het adres is waarop je OneUptime opent, zonder iets erachter. Staat er een eigen proxy of load balancer voor OneUptime, laat die dan `/telemetry/opamp/v1` naar OneUptime sturen, zoals hij `/otlp` stuurt. De collector blijft elke 30 seconden vragen, dus de host maakt verbinding zodra het adres werkt.
 :::
 
 :::details De host verschijnt niet

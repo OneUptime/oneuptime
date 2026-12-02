@@ -4,6 +4,8 @@ Et **Skymiljø** er stedet der containerne dine kjører på en administrert skyp
 
 Miljøer vises i App-plattformer, et eget produkt: **App-plattformer → Oversikt** grupperer dem etter plattform og viser de som har blitt stille først, **App-plattformer → Alle apper** viser hver app som kjører i dem, og **App-plattformer → Alle miljøer** viser alle. Ressursene i skykontoene dine, som virtuelle maskiner, bøtter og administrerte databaser, finnes i Sky: se [Skyressurser](/docs/telemetry/cloud-resources).
 
+For å se miljøene eller appene til én skykonto, filtrer **Alle miljøer** eller **Alle apper** med filterbrikken **Skykonto**: Den viser hver konto miljøene ligger i, under sin sky, og beholder kontoene du velger, eller alle de andre. På **Sky → Oversikt** teller kortet **App-plattformer** miljøene og appene i de tilkoblede skykontoene dine, og hvert tall åpner listen sin med brikken allerede satt til de kontoene. Fjern brikken for å se hele listen.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Oppgaver på Fargate eller EC2, med CPU og minne per oppgave.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): Tjenester og jobber, også oppført som serverløse funksjoner.
@@ -32,6 +34,7 @@ flowchart TB
 - **Miljøet samler alt.** Hver arbeidsbelastning med samme plattform, konto og region havner i ett miljø. Tjenestene beholder sine egne rader under **Tjenester**.
 - **Hver kjørende oppgave er en instans.** Fanen **Instanser** i miljøet viser de kjørende oppgavene, instansene eller replikaene, med CPU og minne i sanntid der plattformen kan levere dem.
 - **Hver tjeneste er en app.** En ECS-tjeneste, en Cloud Run-tjeneste eller en Container App er en app i miljøet sitt, og OneUptime tar vare på revisjonene den kjører: se [Apper og utrullinger](#apper-og-utrullinger).
+- **Strømmede CloudWatch-logger teller også.** En AWS-konto som [strømmer CloudWatch-loggene sine](/docs/telemetry/cloud-streaming), legger loggene fra App Runner-tjenestene, Elastic Beanstalk-miljøene og ECS-oppgavene og -klyngene sine på fanen **Logger** i miljøet deres, og miljøet dukker opp med dem hvis ingen app har rapportert til det ennå. De lager ingen app: en app får navn etter sin egen telemetri.
 
 ## Før du begynner
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | ressursdetektor | `faas.instance` | [Andre skyplattformer](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | ressursdetektor | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | satt for hånd | `host.name` | [Andre skyplattformer](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | ressursdetektor | `host.id` | [Andre skyplattformer](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | ressursdetektor | `azure.app_service.instance.id` | [Andre skyplattformer](/docs/telemetry/cloud-other-platforms) |
 
 - **Ressursdetektor:** en OpenTelemetry-ressursdetektor, i SDK-en eller i Collectorens prosessor `resourcedetection`, setter attributtene `cloud.*` for deg.
 - **Satt for hånd:** det finnes ingen detektor, så du setter attributtene i `OTEL_RESOURCE_ATTRIBUTES`. Plattformens side viser den nøyaktige linjen.
-- **Azure-detektorene vet mindre.** Detektorene for Container Apps kjenner verken regionen eller abonnementet, og detektorene for App Service kjenner ikke abonnementet: sett selv det som mangler.
+- **Azure-detektorene vet mindre.** Detektorene for Container Apps kjenner verken regionen eller abonnementet, og App Service-detektorene for Node.js og .NET kjenner ikke abonnementet (Collectorens gjør det): sett selv det som mangler.
 - **Azure-stavemåter med punktum fungerer.** Azure-detektorene for Node.js og .NET skriver `azure.container_apps` og `azure.app_service`. OneUptime skriver dem om til verdiene med understrek ovenfor når de mottas.
 
 ## Slik identifiserer OneUptime et miljø
@@ -85,10 +88,11 @@ Innenfor et miljø får hver kjørende oppgave, instans eller replika én rad un
 2. `aws.ecs.task.arn` (forkortet til oppgave-ID-en)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 Plattformens egen identitet kommer først med vilje. En sidecar-collector og applikasjonens SDK ser den begge to, og den overlever omstarter. En SDK finner som regel på en ny `service.instance.id` for hver prosess (Node.js-SDK-en gjør det som standard), så hvis den var nøkkelen først, ville én ECS-oppgave bli delt i to rader. `service.instance.id` brukes når plattformen ikke setter noen egen identitet. Kolonnen **Instansidentitet** i [Støttede plattformer](#støttede-plattformer) nevner attributtet et typisk oppsett bruker på hver plattform.
 
@@ -98,7 +102,7 @@ Inntaket oppretter miljøer for deg, så det er ingenting å skrive inn. Åpne *
 
 ## Apper og utrullinger
 
-Hver tjeneste et miljø kjører, er en app i det, navngitt slik plattformens konsoll navngir den. **App-plattformer → Alle apper** viser hver app med revisjonen den kjører og forespørslene, feilraten og p95-latensen dens den siste timen, og fanen **Apper** i et miljø viser miljøets egne.
+Hver tjeneste et miljø kjører, er en app i det, navngitt slik plattformens konsoll navngir den. **App-plattformer → Alle apper** viser hver app med revisjonen den kjører og forespørslene, feilraten og p95-latensen dens den siste timen, og fanen **Apper** i et miljø viser miljøets egne. En App Service-app som ikke sender spor, viser der i stedet nettstedets tall fra Azure Monitor: forespørslene Azure telte, andelen besvart med en 5xx-status og gjennomsnittlig svartid. Det samme gjør en app på Container Apps, Cloud Run, App Engine eller App Runner, med tallene skyen måler; forespørslene til en ECS-app kommer bare fra sporene.
 
 | Plattform | App | Holdt adskilt av | Revisjon |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ Det første attributtet telemetrien bærer, navngir appen, så en app på en pla
 - **Begge er endringer.** Hver er en stiplet linje i diagrammene til appen og miljøet, en linje i miljøets **Feed** og en [endringshendelse](/docs/telemetry/change-events) som OneUptime AI leser når den undersøker en hendelse i miljøet. **Nylige utrullinger** under **App-plattformer → Oversikt** viser de nyeste.
 - **Det registreres høyst 12 nye revisjoner av en app i timen.** En `service.version` som endres med hvert bygg, ville ellers vært en utrulling i minuttet.
 
-Siden til en app har en **Oversikt** med forespørslene, feilene, latensen, instansene og revisjonene som kjører nå, en fane **Revisjoner** med tallene for hver revisjon, og fanene **Instanser**, **Logger** og **Spor**, filtrert til appen. **Sett opp varsler** åpner de anbefalte monitorene for appens tjeneste under **Tjenester**.
+Siden til en app har en **Oversikt** med forespørslene, feilene, latensen, instansene og revisjonene som kjører nå, en fane **Revisjoner** med tallene for hver revisjon, fanene **Instanser**, **Logger** og **Spor**, filtrert til appen, og en fane **Anbefalinger** med monitorene OneUptime anbefaler for den: mislykkede operasjoner, feilutbrudd, trafikk som stopper og trege forespørsler, lest fra appens egne spans og dens `http.server.request.duration`, hver knyttet til appens miljø. **Sett opp varsler** åpner den; for en app med et navn som er for langt til å filtrere telemetrien etter, åpner den i stedet de anbefalte monitorene for appens tjeneste under **Tjenester**.
+
+Et tall appen aldri har sendt, vises ikke som 0. Flisene for forespørsler, feilrate og latens for en app som ikke har sendt spor, viser **Ingen spor mottatt**, og flisen **Instanser** for en app som kjører og der telemetrien ikke nevner noen instans, viser **Ikke rapportert**. Til appen sender spor, logger, en instans og en versjon, åpner dens **Oversikt** med en **Oppsettsjekk**: en rad for hver type telemetri, **Mottatt**, **Ikke mottatt** eller **Må settes opp**, og hva som må legges til.
 
 En app som ikke sender noe på 30 dager, fjernes sammen med revisjonene sine, og det samme gjør en revisjon som ingen instans rapporterer på 30 dager, med mindre appen fortsatt kjører den. På en selvdriftet OneUptime setter `CLOUD_APP_RETENTION_DAYS` de 30.
 
@@ -129,7 +135,7 @@ En app som ikke sender noe på 30 dager, fjernes sammen med revisjonene sine, og
 | EC2, Compute Engine, Azure VM (`aws_ec2`, `gcp_compute_engine`, `azure_vm`) | **Verter** | En virtuell maskin er en vert. Se [OpenTelemetry-collector på verten](/docs/telemetry/host-otel-collector) |
 | EKS, GKE, AKS, selvadministrert Kubernetes | **Kubernetes** | Rutes etter attributtene `k8s.*`. Se [Kubernetes-agent](/docs/telemetry/kubernetes-agent) |
 | Lambda, Cloud Functions, Azure Functions (`aws_lambda`, `gcp_cloud_functions`, `azure_functions`) | **Serverløse funksjoner** | Rutes etter `faas.name`, eller etter `service.name` på en `cloud.platform` for FaaS. Se [Serverløse funksjoner](/docs/telemetry/serverless-functions) |
-| Lastbalanserere, bøtter, administrerte databaser og andre IaaS- eller PaaS-ressurser | **Skyressurser** | Oppdaget fra metrikkene som Azure Monitor, CloudWatch og Cloud Monitoring publiserer. Se [Skyressurser](/docs/telemetry/cloud-resources) |
+| Lastbalanserere, bøtter, administrerte databaser og andre IaaS- eller PaaS-ressurser | **Skyressurser** | Oppdaget fra målingene som Azure Monitor, CloudWatch og Cloud Monitoring publiserer. Se [Skyressurser](/docs/telemetry/cloud-resources) |
 
 > [!NOTE]
 > Cloud Run og App Engine vises med vilje på to steder. Detektoren deres setter både en administrert `cloud.platform` og `faas.name`, så hver tjeneste er også sin egen **Serverløs funksjon**, mens **Skymiljø** samler alle tjenestene i det prosjektet og den regionen. Den samme telemetrien arkiveres under begge.
@@ -199,7 +205,7 @@ curl -i https://oneuptime.com/otlp/v1/validate \
   -H "x-oneuptime-token: YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`200` med `"valid": true` betyr at tokenet er godtatt. `401` betyr at det er ukjent, tilbakekalt, deaktivert eller utløpt, og svarets `message` sier hvilket. Innen ett minutt etter det første spennet, den første loggen eller metrikken vises miljøet under **App-plattformer → Alle miljøer**.
+`200` med `"valid": true` betyr at tokenet er godtatt. `401` betyr at det er ukjent, tilbakekalt, deaktivert eller utløpt, og svarets `message` sier hvilket. Innen ett minutt etter det første spennet, den første loggen eller målingen vises miljøet under **App-plattformer → Alle miljøer**.
 :::
 
 > [!TIP]
@@ -210,12 +216,12 @@ curl -i https://oneuptime.com/otlp/v1/validate \
 **Oversikt** for et miljø viser:
 
 - **Forespørsler**, **Feilrate** og **p95-latens** fra spennene der forespørsler går inn i tjenestene dine, med diagrammer over forespørsler, feil og minne i tidsrommet du velger og en stiplet linje ved hver utrulling.
-- **CPU** og **Minne** på tvers av de levende instansene, og en liste **Toppinstanser etter CPU**. De kommer fra metrikkene `container.cpu.utilization` og `container.memory.usage` som bærer instansidentiteten; på ECS fra `ecs.task.cpu.utilized` og `ecs.task.memory.utilized` fra receiveren `awsecscontainermetrics`.
+- **CPU** og **Minne** på tvers av de levende instansene, og en liste **Toppinstanser etter CPU**. De kommer fra målingene `container.cpu.utilization` og `container.memory.usage` som bærer instansidentiteten; på ECS fra `ecs.task.cpu.utilized` og `ecs.task.memory.utilized` fra receiveren `awsecscontainermetrics`.
 - **Instanser**: hvor mange som har rapportert de siste 15 minuttene. Fanen **Instanser** har én rad for hver.
 - **Apper**: appene miljøet kjører, de som trenger et blikk først, med forespørslene og feilene deres den siste timen.
 - Fanene **Logger**, **Spor** og **Målinger**, filtrert til miljøet.
 
-Et miljø som ennå ikke har sendt noe, viser **Venter**. Et der telemetrien stopper i 15 minutter, viser **Frakoblet**, og det neste spennet, den neste loggen eller metrikken bringer det tilbake til **Tilkoblet**. Tid da OneUptime selv var nede eller holdt på å ta igjen etterslep, teller ikke med i de 15 minuttene.
+Et miljø som ennå ikke har sendt noe, viser **Venter**. Et der telemetrien stopper i 15 minutter, viser **Frakoblet**, og det neste spennet, den neste loggen eller målingen bringer det tilbake til **Tilkoblet**. Tid da OneUptime selv var nede eller holdt på å ta igjen etterslep, teller ikke med i de 15 minuttene.
 
 ### Etiketter og eiere
 

@@ -32,7 +32,7 @@ flowchart TB
 
 OneUptime ダッシュボードで **プロジェクト設定 → 詳細 → API キー** を開き、**API キーを作成** をクリックします。`terraform` のような **名前** を付け、**アクセス** で **プロジェクト管理者** を選びます。Terraform は管理するすべての種類のレコードを作成、読み取り、変更、削除し、**プロジェクト管理者** はそのすべてを行えます。権限を絞ったキーにするには、**権限は後で選択** を選び、キーのページで必要な権限だけを追加します。
 
-キーの有効期限は今日から 1 年後です。別の日付を選ぶには、作成する前に **その他の項目** を開くか、後でキーのページで日付を変更します。キーを作成するとそのページが開くので、**API キーの詳細** カードから **API キー** をコピーします。
+キーの有効期限は今日から 1 年後です。別の日付を選ぶには、作成する前に **その他の項目** を開くか、後でキーのページで日付を変更します。キーを作成すると、OneUptime はキーを一度だけ **API キーをコピー** ダイアログに表示します。**完了** を押す前にコピーしてください。
 
 ### キーを Terraform で使えるようにする
 
@@ -158,7 +158,7 @@ output "monitor_id" {
 }
 ```
 
-モニターの `monitor_steps` は、何をチェックし、各結果が何を意味するかを表します。チェックのたびに、最初に一致した条件がステータスを決めます。各部分は [モニターステップ](/docs/terraform/monitor-steps) で説明しています。
+モニターの `monitor_steps` は、何をチェックし、各結果が何を意味するかを表します。チェックのたびに、一致してステータスを変える最初の条件がステータスを決めます。各部分は [モニターステップ](/docs/terraform/monitor-steps) で説明しています。
 
 ### プランを作成して適用する
 
@@ -218,14 +218,14 @@ terraform destroy
 :::
 
 :::details メッセージ「the OneUptime API returned status 400: Invalid API Key」
-キーの入力を誤っているか、期限切れか、削除されたか、`oneuptime_url` が指すものとは別の OneUptime のキーです。キーのページからもう一度コピーするか、新しいキーを作成してください。
+キーの入力を誤っているか、期限切れか、削除されたか、`oneuptime_url` が指すものとは別の OneUptime のキーです。キーのページに表示される末尾の文字と照らし合わせるか、そこでリセットして新しいキーを取得してください。
 :::
 
 :::details メッセージ「the OneUptime API returned status 402: API keys need the Growth plan」
 OneUptime Cloud では、プロジェクトの API キーは Growth プラン以上でのみ動作します。**プロジェクト設定 → 請求と請求書 → 請求** でプロジェクトをアップグレードすれば、同じキーがまた使えるようになります。
 :::
 
-:::details メッセージ「the OneUptime API returned status 422: You do not have permissions to create Monitor」
+:::details メッセージ「the OneUptime API returned status 422: You do not have permission to create monitors」
 キーにその種類のレコードの権限がありません。キーのページで **プロジェクト管理者** か、メッセージに書かれた権限を付与してください。
 :::
 

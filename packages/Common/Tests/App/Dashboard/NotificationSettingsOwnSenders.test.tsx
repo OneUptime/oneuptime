@@ -39,6 +39,10 @@ import { MemoryRouter } from "react-router-dom";
  *     policy's "create one", a status page's mail server, Search) opens it
  *     there.
  *
+ * Whether on-call calls tell a voicemail from a person answering (#6594) is
+ * a switch folded there too, beside how members are paged by default: on for
+ * every project, so it is named, and set - Off - only once switched off.
+ *
  * The tables and cards are recorded rather than drawn (each has a suite of
  * its own: CustomSmtpConfigForm, TwilioConfigUse and the balance pages'):
  * what matters is where the page puts them, what it hands them, and what
@@ -144,22 +148,65 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
   return { __esModule: true, default: mockRecorder("card-model-detail") };
 });
 
+// How members are paged by default (#7449): ProjectPagingDefaults tests them.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/DefaultPagingLadderCard",
+  () => {
+    return {
+      __esModule: true,
+      default: mockRecorder("default-ladder-card"),
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PhoneForOnCallCard",
+  () => {
+    return {
+      __esModule: true,
+      default: mockRecorder("phone-for-on-call-card"),
+    };
+  },
+);
+
+// Voicemail on on-call calls (#6594): VoicemailDetection tests it.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionCard",
+  () => {
+    return {
+      __esModule: true,
+      default: mockRecorder("voicemail-detection-card"),
+    };
+  },
+);
+
 import NotificationSettings, {
+  NOTIFICATION_SETTINGS_MORE_DESCRIPTION,
   NOTIFICATION_SETTINGS_MORE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/NotificationSettings";
 import {
   CUSTOM_SMTP_CONFIGS_PLACE,
   CUSTOM_SMTP_CONFIGS_TITLE,
   getOwnSendersFoldedItems,
-  OWN_SENDERS_MORE_DESCRIPTION,
   TWILIO_CONFIG_PLACE,
   TWILIO_CONFIG_TITLE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/OwnSendersFold";
+import {
+  DEFAULT_LADDER_PLACE,
+  DEFAULT_LADDER_TITLE,
+  PHONE_FOR_ON_CALL_PLACE,
+  PHONE_FOR_ON_CALL_TITLE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/ProjectPagingDefaultsWords";
+import {
+  VOICEMAIL_DETECTION_PLACE,
+  VOICEMAIL_DETECTION_TITLE,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionWords";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { FoldedSectionItem } from "../../../UI/Components/FoldedSection/FoldedSectionItem";
 import {
   listedNames,
@@ -171,6 +218,8 @@ const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 beforeEach(() => {
   recorded.length = 0;
   billingEnabledForTest = false;
+  // GET /global-config/vars, which says whether projects choose a call voice (#11065).
+  standInForGlobalConfig();
 
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
@@ -241,10 +290,13 @@ describe.each([false, true])(
       billingEnabledForTest = isBillingOn;
     });
 
-    test("the channel switches stay on the page; the two tables wait in More settings, last", async () => {
+    test("the channel switches stay on the page; how members are paged by default, then the two tables, wait in More settings, last", async () => {
       await renderPage();
 
       expect(cardsIn(fold())).toEqual([
+        "default-ladder-card",
+        "phone-for-on-call-card",
+        "voicemail-detection-card",
         "custom-smtp-table",
         "twilio-config-table",
       ]);
@@ -274,11 +326,14 @@ describe.each([false, true])(
       expect(fold()).toContainElement(all[all.length - 1]!);
     });
 
-    test("folded, it names the two tables, and nothing is set before they list anything", async () => {
+    test("folded, it names the default ladder, the phone ask, voicemail and the two tables, and nothing is set before they say so", async () => {
       await renderPage();
 
       expect(header()).toHaveAttribute("aria-expanded", "false");
       expect(listedNames(header())).toEqual([
+        DEFAULT_LADDER_TITLE,
+        PHONE_FOR_ON_CALL_TITLE,
+        VOICEMAIL_DETECTION_TITLE,
         CUSTOM_SMTP_CONFIGS_TITLE,
         TWILIO_CONFIG_TITLE,
       ]);
@@ -287,7 +342,65 @@ describe.each([false, true])(
       fireEvent.click(header());
 
       expect(header()).toHaveAttribute("aria-expanded", "true");
-      expect(fold()).toHaveTextContent(OWN_SENDERS_MORE_DESCRIPTION);
+      expect(fold()).toHaveTextContent(NOTIFICATION_SETTINGS_MORE_DESCRIPTION);
+    });
+
+    test("a default ladder says how many steps it has, and the phone ask On, folded (#7449)", async () => {
+      await renderPage();
+
+      const onStepCountChange: (count: number) => void = latestPropsOf(
+        "default-ladder-card",
+      )["onStepCountChange"] as (count: number) => void;
+      const onChange: (isOn: boolean) => void = latestPropsOf(
+        "phone-for-on-call-card",
+      )["onChange"] as (isOn: boolean) => void;
+
+      await act(async () => {
+        onStepCountChange(3);
+        onChange(true);
+      });
+
+      expect(setChips(fold())).toEqual([
+        `${DEFAULT_LADDER_TITLE}: 3`,
+        `${PHONE_FOR_ON_CALL_TITLE}: On`,
+      ]);
+      // Both cards are this project's.
+      expect(String(latestPropsOf("default-ladder-card")["projectId"])).toBe(
+        PROJECT_ID,
+      );
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+    });
+
+    test("voicemail detection, on for every project, is set - Off - only once switched off (#6594)", async () => {
+      await renderPage();
+
+      const onChange: (isOn: boolean) => void = latestPropsOf(
+        "voicemail-detection-card",
+      )["onChange"] as (isOn: boolean) => void;
+
+      // The project's own switch.
+      expect(
+        String(latestPropsOf("voicemail-detection-card")["projectId"]),
+      ).toBe(PROJECT_ID);
+
+      await act(async () => {
+        onChange(true);
+      });
+
+      expect(setChips(fold())).toEqual([]);
+
+      await act(async () => {
+        onChange(false);
+      });
+
+      expect(setChips(fold())).toEqual([`${VOICEMAIL_DETECTION_TITLE}: Off`]);
+      expect(header()).toHaveAttribute("aria-expanded", "false");
+
+      await act(async () => {
+        onChange(true);
+      });
+
+      expect(setChips(fold())).toEqual([]);
     });
 
     test("each table that lists a config says how many, folded", async () => {
@@ -313,6 +426,9 @@ describe.each([false, true])(
     });
 
     test.each([
+      [DEFAULT_LADDER_PLACE, "default-ladder-for-new-members"],
+      [PHONE_FOR_ON_CALL_PLACE, "phone-for-people-on-call"],
+      [VOICEMAIL_DETECTION_PLACE, "voicemail-on-on-call-calls"],
       [CUSTOM_SMTP_CONFIGS_PLACE, "custom-smtp-configs"],
       [TWILIO_CONFIG_PLACE, "twilio-config"],
     ])("opened at #%s, it opens there", async (place: string, name: string) => {

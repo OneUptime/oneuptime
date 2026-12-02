@@ -33,6 +33,7 @@ import IncidentGroupingEngineService from "../../../Server/Services/IncidentGrou
 import IncidentLabelRuleEngineService from "../../../Server/Services/IncidentLabelRuleEngineService";
 import IncidentOnCallRuleEngineService from "../../../Server/Services/IncidentOnCallRuleEngineService";
 import { OnCallRulePagingHold } from "../../../Server/Utils/OnCall/OnCallRulePagingHold";
+import { OnCallRulesPaging } from "../../../Server/Utils/OnCall/OnCallRulePageAs";
 import IncidentOwnerRuleEngineService from "../../../Server/Services/IncidentOwnerRuleEngineService";
 import IncidentPostmortemStatusService from "../../../Server/Services/IncidentPostmortemStatusService";
 import IncidentPrivacyRuleEngineService from "../../../Server/Services/IncidentPrivacyRuleEngineService";
@@ -42,6 +43,7 @@ import IncidentStateService from "../../../Server/Services/IncidentStateService"
 import IncidentAlertService from "../../../Server/Services/IncidentAlertService";
 import IncidentTemplateService from "../../../Server/Services/IncidentTemplateService";
 import MonitorService from "../../../Server/Services/MonitorService";
+import MonitorIncidentPause from "../../../Server/Utils/Monitor/MonitorIncidentPause";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
@@ -423,6 +425,16 @@ const INCIDENT: Kind = {
       incident.incidentNumber = 42;
       return incident;
     });
+    stub(IncidentService, "updateOneById");
+    // Its owners' "Incident Created" notification, let go once its owners are in (CreatedNotificationHold).
+    stub(
+      IncidentService,
+      "compareAndSetColumnsByIdWithoutHooks",
+      undefined,
+      () => {
+        return true;
+      },
+    );
     stub(
       IncidentPrivacyRuleEngineService,
       "applyRulesToIncident",
@@ -461,6 +473,18 @@ const INCIDENT: Kind = {
     stub(MonitorService, "changeMonitorStatus", (args: Array<unknown>) => {
       probes.monitorStatus.push(args);
     });
+    /*
+     * Which of its monitors take its status: those nothing holds in a more
+     * severe one (#11432). None does here - nothing pauses them.
+     */
+    stub(
+      MonitorIncidentPause,
+      "getMonitorsTakingStatus",
+      undefined,
+      (args: Array<unknown>) => {
+        return (args[0] as { monitorIds: Array<ObjectID> }).monitorIds;
+      },
+    );
     stub(
       IncidentService,
       "disableActiveMonitoringIfManualIncident",
@@ -587,6 +611,16 @@ const ALERT: Kind = {
     stub(ProjectService, "incrementAndGetAlertCounter", undefined, () => {
       return { counter: 42, prefix: undefined };
     });
+    stub(AlertService, "updateOneById");
+    // Its owners' "Alert Created" notification, let go once its owners are in (CreatedNotificationHold).
+    stub(
+      AlertService,
+      "compareAndSetColumnsByIdWithoutHooks",
+      undefined,
+      () => {
+        return true;
+      },
+    );
     stub(
       AlertPrivacyRuleEngineService,
       "applyRulesToAlert",
@@ -2210,11 +2244,16 @@ describe("a policy an on-call rule holds until working hours", () => {
           .spyOn(engine as Record<string, AnyFunction>, method)
           .mockImplementation((async (
             record: unknown,
-          ): Promise<Map<string, OnCallRulePagingHold>> => {
+          ): Promise<OnCallRulesPaging> => {
             probes.onCallRules.push(record);
-            return new Map<string, OnCallRulePagingHold>([
-              [DATABASE_POLICY_ID, HOLD],
-            ]);
+            // What the rules page (OnCallRulePageAs): one held, nothing as observers.
+            return {
+              addedPolicyIds: [],
+              observerPolicyIds: [],
+              holds: new Map<string, OnCallRulePagingHold>([
+                [DATABASE_POLICY_ID, HOLD],
+              ]),
+            };
           }) as never);
       },
     });

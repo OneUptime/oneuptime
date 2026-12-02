@@ -10,6 +10,7 @@ import DashboardDockerVolumeListComponent from "Common/Types/Dashboard/Dashboard
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
@@ -29,6 +30,7 @@ import Query from "Common/Types/BaseDatabase/Query";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDockerVolumeListComponent;
@@ -148,9 +150,9 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
   const honeycombTiles: Array<HoneycombTile> = volumes.map(
     (v: DockerResource): HoneycombTile => {
       const id: string = (v._id as string) || "";
-      const name: string = (v.name as string) || "Unnamed";
-      const driverScope: string = (v.state as string) || "—";
-      const hostName: string = (v.dockerHost?.name as string) || "—";
+      const name: string = (v.name as string) || getUnnamedText();
+      const driverScope: string | undefined = v.state as string;
+      const hostName: string | undefined = v.dockerHost?.name as string;
 
       return {
         id: id || name,
@@ -169,22 +171,27 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
 
   const rows: Array<ReactElement> = volumes.map((v: DockerResource) => {
     const id: string = (v._id as string) || "";
-    const name: string = (v.name as string) || "Unnamed";
-    const driverScope: string = (v.state as string) || "—";
-    const hostName: string = (v.dockerHost?.name as string) || "—";
+    const name: string = (v.name as string) || getUnnamedText();
+    const driverScope: string | undefined = v.state as string;
+    const hostName: string | undefined = v.dockerHost?.name as string;
 
     return (
       <tr
         key={id}
         className="hover:bg-gray-50/50 transition-colors duration-100 group"
       >
-        <td className="px-3 py-2 text-xs text-gray-700 truncate font-mono">
-          {name}
-        </td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate font-mono">
-          {driverScope}
-        </td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate">{hostName}</td>
+        <ResourceListNameCell
+          name={name}
+          className="px-3 py-2 text-xs text-gray-700 truncate font-mono"
+        />
+        <ResourceListNameCell
+          name={driverScope}
+          className="px-3 py-2 text-xs text-gray-500 truncate font-mono"
+        />
+        <ResourceListNameCell
+          name={hostName}
+          className="px-3 py-2 text-xs text-gray-500 truncate"
+        />
       </tr>
     );
   });
@@ -192,7 +199,10 @@ const DashboardDockerVolumeListComponentElement: FunctionComponent<
   return (
     <DashboardResourceListBase
       title={args.title}
-      pluralLabel="volumes"
+      countLabel={{
+        one: "{{count}} volume",
+        other: "{{count}} volumes",
+      }}
       columns={COLUMNS}
       count={volumes.length}
       isLoading={isLoading}

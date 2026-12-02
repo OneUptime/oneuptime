@@ -1,4 +1,10 @@
 import ModelAPI, { RequestOptions } from "../../Utils/ModelAPI/ModelAPI";
+import ArchivedValuePicker from "../../Utils/ArchivedValuePicker";
+import FormValues from "../Forms/Types/FormValues";
+import {
+  buildDuplicateInitialValues,
+  getDuplicateSelect,
+} from "./DuplicateRowValues";
 import ModelImportExportUtil, {
   ImportResult,
 } from "../../Utils/ModelImportExport";
@@ -7,7 +13,36 @@ import PermissionGate, {
   PermissionGateResult,
   PermissionGateOptions,
 } from "../../Utils/PermissionGate";
+import RecordLocks, {
+  LabelLockAction,
+  ModelRecordLock,
+} from "../../Utils/RecordLocks";
 import { usePrivateRecordGateOptions } from "../../Utils/PrivateRecordScope";
+import {
+  getRecordLabelIds,
+  getRecordLabelRefusal,
+  useLabelNames,
+} from "../../Utils/RecordLabelLock";
+import {
+  OtherRecordOfRow,
+  PartRowLock,
+  RecordAccessScope,
+  useRecordAccessScope,
+} from "../../Utils/RecordAccessScope";
+import {
+  getOtherRecordSelect,
+  getOthersOfRow,
+  getReadableOtherRecordRelations,
+  PartRowLabels,
+  usePartRowLabels,
+} from "../../Utils/PartRowLabels";
+import {
+  getRecordOwnershipFacts,
+  isRecordOwnershipWanted,
+  RecordOwnershipState,
+  useRecordOwnership,
+} from "../../Utils/RecordOwnershipRead";
+import LabelAccess from "../../../Types/LabelAccess/LabelAccess";
 import {
   FormType,
   ModelField,
@@ -15,6 +50,7 @@ import {
   ModelFormOnBeforeUpdate,
 } from "../Forms/ModelForm";
 import ModelFormModal from "../ModelFormModal/ModelFormModal";
+import { getTwinRenameField } from "./TwinMarks";
 import BaseModelTable, {
   BaseTableProps,
   BulkActionProps,
@@ -53,7 +89,7 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
-import React, { ReactElement, useState } from "react";
+import React, { ReactElement, useEffect, useState } from "react";
 
 /*
  * The create dialog's title. A table's own verb ("Add", "Invite") gets its
@@ -82,6 +118,60 @@ import {
   RuleCriteriaTableConfiguration,
 } from "../RuleCriteria/RuleCriteriaModelTable";
 import { RuleCriteriaSubject } from "../../../Types/Rules/RuleCriteriaSubject";
+import { shouldUseRuleCriteriaBuilder } from "../RuleCriteria/RuleCriteriaLegacyFields";
+import { loadRuleCriteriaModelForm } from "../RuleCriteria/LazyRuleCriteriaModelForm";
+import {
+  RULE_EMPTIED_LIMITS_COLUMN,
+  withRuleEmptiedLimitsMarker,
+} from "../RuleCriteria/RuleEmptiedLimitsNote";
+import RuleBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/RuleBaseModel";
+
+/**
+ * The columns of the fields an Edit form leaves out (doNotShowWhenEditing):
+ * a choice made once, when the record is added. The fields it shows may
+ * still read them - a secret variable has no plain Value, a Power BI
+ * connection no address - so the Edit form reads what they hold, without
+ * showing or sending it (ModelForm's alsoReadColumns). A column a field the
+ * Edit form does show is read already, and left out here.
+ */
+export const getColumnsLeftOffEditForm: <TBaseModel extends BaseModel>(
+  formFields: Array<ModelField<TBaseModel>> | undefined,
+) => Array<string> = <TBaseModel extends BaseModel>(
+  formFields: Array<ModelField<TBaseModel>> | undefined,
+): Array<string> => {
+  const columnOf: (field: ModelField<TBaseModel>) => string | undefined = (
+    field: ModelField<TBaseModel>,
+  ): string | undefined => {
+    return field.field ? Object.keys(field.field)[0] : undefined;
+  };
+
+  const shownOnEdit: Set<string> = new Set<string>();
+
+  for (const field of formFields || []) {
+    const column: string | undefined = columnOf(field);
+
+    if (column && !field.doNotShowWhenEditing) {
+      shownOnEdit.add(column);
+    }
+  }
+
+  const columns: Array<string> = [];
+
+  for (const field of formFields || []) {
+    const column: string | undefined = columnOf(field);
+
+    if (
+      column &&
+      field.doNotShowWhenEditing &&
+      !shownOnEdit.has(column) &&
+      !columns.includes(column)
+    ) {
+      columns.push(column);
+    }
+  }
+
+  return columns;
+};
 
 export interface ComponentProps<TBaseModel extends BaseModel>
   extends BaseTableProps<TBaseModel> {
@@ -126,8 +216,210 @@ const ModelTable: <TBaseModel extends BaseModel>(
     usePrivateRecordGateOptions(model);
   const translator: Translator = useTranslator();
 
+  /*
+   * WHAT EACH ROW'S LABELS LOCK (#11259). A reader whose permission to
+   * change or delete records of this kind is limited to some labels, or
+   * blocked on some, sees each row's Edit, Delete and switch locked where
+   * the server would refuse it on that row, with why: "You do not have
+   * permission to delete this monitor. Your permission is limited to
+   * monitors labelled Payments." Bulk Delete leaves such a row out and says
+   * why (BaseModelTable's runBulkAction reads the same reason). The rows
+   * are read with their labels' ids for it - nothing more for anyone else -
+   * and a row read without them is left to the server.
+   *
+   * AND WHO OWNS EACH ROW (#11436): for a reader with a grant scoped to
+   * Owned - or beside their labels - on a kind with owner tables, the list
+   * asks the server once for the rows on screen who owns each
+   * (RecordOwnershipRead), and locks the changes of a row neither they nor
+   * those grants' teams own: "Your permission is limited to monitors you or
+   * your teams own." Until it lands, the rows are offered as before, and
+   * the server keeps the last word.
+   */
+  const recordLock: ModelRecordLock | null = RecordLocks.getRecordLock(model);
+  const rowLabelLock: ModelRecordLock | null =
+    recordLock &&
+    (!recordLock.labelsColumn ||
+      PermissionGate.canReadColumn(model, recordLock.labelsColumn))
+      ? recordLock
+      : null;
+  const rowLabelNames: ReadonlyMap<string, string> = useLabelNames(
+    rowLabelLock ? rowLabelLock.labelIds : [],
+  );
+
+  const isRowOwnershipWanted: boolean = Boolean(
+    rowLabelLock?.isDecidedByOwners && isRecordOwnershipWanted(props.modelType),
+  );
+  const [rowIds, setRowIds] = useState<Array<string>>([]);
+  const rowOwnership: RecordOwnershipState = useRecordOwnership({
+    modelType: props.modelType,
+    ids: rowIds,
+    isWanted: isRowOwnershipWanted,
+  });
+
+  const getRowLabelLock: (
+    item: TBaseModel,
+    action: LabelLockAction,
+  ) => string | undefined = (
+    item: TBaseModel,
+    action: LabelLockAction,
+  ): string | undefined => {
+    if (!rowLabelLock) {
+      return undefined;
+    }
+
+    const rowId: string = LabelAccess.readId(
+      (item as BaseModel)._id || (item as BaseModel).id,
+    );
+
+    const reason: string | null = getRecordLabelRefusal({
+      lock: rowLabelLock,
+      action: action,
+      recordLabelIds: rowLabelLock.labelsColumn
+        ? getRecordLabelIds(item, rowLabelLock.labelsColumn)
+        : [],
+      nouns: {
+        singularName: props.singularName || model.singularName || "",
+        pluralName: props.pluralName || model.pluralName || "",
+      },
+      labelNames: rowLabelNames,
+      translator: translator,
+      ownership: getRecordOwnershipFacts(rowOwnership.result, rowId),
+    });
+
+    if (!reason) {
+      return undefined;
+    }
+
+    return PermissionGate.getRefusedOnRecordReason({
+      model: model,
+      action: action,
+      reason: reason,
+      options: {
+        singularName: props.singularName || undefined,
+        verb:
+          action === ModelAction.Delete
+            ? props.bulkActions?.deleteVerb?.trim() || undefined
+            : undefined,
+      },
+    });
+  };
+
+  /*
+   * A PART OF THE RECORD THE PAGE IS OPEN ON WHOSE ROWS NAME ANOTHER
+   * LABELLED RECORD TOO (#11510): a monitor's probes, a status page's
+   * resources. A grant limited to labels reaches such a row through any
+   * record it names, and a block with labels takes it away through any of
+   * them, as the server weighs it. For a reader whose grants of the part are
+   * limited to labels or blocked on some, the list reads the labels of the
+   * other records its rows name and locks each row's Edit and Delete by all
+   * of them, with why. Until they land, or where one cannot be read, a row
+   * is locked by the record's labels and owners alone, and the server keeps
+   * the last word.
+   */
+  const recordAccessScope: RecordAccessScope | null = useRecordAccessScope();
+  const partRowLock: PartRowLock | undefined =
+    recordAccessScope?.getPartRowLock?.(model);
+  const partRowRelations: ReturnType<typeof getReadableOtherRecordRelations> =
+    getReadableOtherRecordRelations(model, partRowLock);
+  const [partRows, setPartRows] = useState<Array<TBaseModel>>([]);
+  const partRowLabels: PartRowLabels = usePartRowLabels({
+    relations: partRowRelations,
+    rows: partRows,
+  });
+
+  const getRowPartLock: (
+    item: TBaseModel,
+    action: ModelAction.Update | ModelAction.Delete,
+  ) => string | undefined = (
+    item: TBaseModel,
+    action: ModelAction.Update | ModelAction.Delete,
+  ): string | undefined => {
+    if (!partRowLock || !partRowRelations) {
+      return undefined;
+    }
+
+    const others: Array<OtherRecordOfRow> | null = getOthersOfRow({
+      row: item,
+      relations: partRowRelations,
+      labels: partRowLabels,
+    });
+
+    if (!others) {
+      return undefined;
+    }
+
+    const reason: string | null = partRowLock.getRefusal(
+      action === ModelAction.Update ? "update" : "delete",
+      others,
+    );
+
+    if (!reason) {
+      return undefined;
+    }
+
+    return PermissionGate.getRefusedOnRecordReason({
+      model: model,
+      action: action,
+      reason: reason,
+      options: {
+        singularName: props.singularName || undefined,
+        verb:
+          action === ModelAction.Delete
+            ? props.bulkActions?.deleteVerb?.trim() || undefined
+            : undefined,
+      },
+    });
+  };
+
+  // The list's own reason first, then the row's labels', then those of the records it names.
+  const getEditDisabledReason:
+    | ((item: TBaseModel) => string | undefined)
+    | undefined =
+    rowLabelLock || partRowRelations || props.getEditDisabledReason
+      ? (item: TBaseModel): string | undefined => {
+          return (
+            props.getEditDisabledReason?.(item) ||
+            getRowLabelLock(item, ModelAction.Update) ||
+            getRowPartLock(item, ModelAction.Update)
+          );
+        }
+      : undefined;
+
+  const getDeleteDisabledReason:
+    | ((item: TBaseModel) => string | undefined)
+    | undefined =
+    rowLabelLock || partRowRelations || props.getDeleteDisabledReason
+      ? (item: TBaseModel): string | undefined => {
+          return (
+            props.getDeleteDisabledReason?.(item) ||
+            getRowLabelLock(item, ModelAction.Delete) ||
+            getRowPartLock(item, ModelAction.Delete)
+          );
+        }
+      : undefined;
+
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
   const [importRefreshCounter, setImportRefreshCounter] = useState<number>(0);
+
+  /*
+   * A table of rules opens a rule's form, which draws the match fields as
+   * one condition builder, a file of its own (LazyRuleCriteriaModelForm).
+   * Asked for as the table draws, it is there when the form opens, which
+   * then draws its fields at once; a file that does not arrive is said by
+   * the form, which asks again.
+   */
+  const isRuleTable: boolean = shouldUseRuleCriteriaBuilder(
+    model,
+    props.formFields || [],
+  );
+
+  useEffect(() => {
+    if (isRuleTable) {
+      loadRuleCriteriaModelForm().catch((): void => {
+        // ModelForm says so, where the builder would be.
+      });
+    }
+  }, [isRuleTable]);
 
   type GetExportBulkActionFunction = () => BulkActionButtonSchema<TBaseModel>;
 
@@ -207,7 +499,31 @@ const ModelTable: <TBaseModel extends BaseModel>(
             getItemName: props.rowSwitch.getItemName || props.getItemName,
           },
           translator,
-        ).rowActions
+        ).rowActions.map(
+          (
+            action: ActionButtonSchema<TBaseModel>,
+          ): ActionButtonSchema<TBaseModel> => {
+            /*
+             * A row the reader may not change (getEditDisabledReason, its
+             * labels' lock among it) keeps its switch locked, with the same
+             * reason as its Edit.
+             */
+            if (!getEditDisabledReason) {
+              return action;
+            }
+
+            const ownReason:
+              | ((item: TBaseModel) => string | undefined)
+              | undefined = action.getDisabledReason;
+
+            return {
+              ...action,
+              getDisabledReason: (item: TBaseModel): string | undefined => {
+                return getEditDisabledReason(item) || ownReason?.(item);
+              },
+            };
+          },
+        )
       : [];
 
   let bulkActions: BulkActionProps<TBaseModel> | undefined = props.bulkActions;
@@ -223,6 +539,122 @@ const ModelTable: <TBaseModel extends BaseModel>(
       helpContent: props.helpContent,
       subject: props.ruleCriteriaSubject,
     });
+
+  /*
+   * A rule OneUptime switched off because every record a list of it was
+   * limited to was deleted (#9066) says so beside its status, and its Edit
+   * form says so above what it applies to (RuleEmptiedLimitsNote). The note
+   * is read with the rules: everyone who may read a rule may read it.
+   */
+  const isRule: boolean = model instanceof RuleBaseModel;
+
+  const columns: typeof ruleCriteriaTable.columns = isRule
+    ? withRuleEmptiedLimitsMarker(model, ruleCriteriaTable.columns)
+    : ruleCriteriaTable.columns;
+
+  const baseSelectMoreFields: Select<TBaseModel> | undefined = isRule
+    ? ({
+        ...((ruleCriteriaTable.selectMoreFields ||
+          props.selectMoreFields ||
+          {}) as Select<TBaseModel>),
+        [RULE_EMPTIED_LIMITS_COLUMN]: true,
+      } as Select<TBaseModel>)
+    : ruleCriteriaTable.selectMoreFields;
+
+  /*
+   * What the rows are read with beyond their columns: the row switch's
+   * column, and - for a reader whose changes the rows' labels may lock - the
+   * ids of each row's labels, beside whatever a Labels column reads of them.
+   */
+  let rowSelectMoreFields: Select<TBaseModel> | undefined =
+    baseSelectMoreFields;
+
+  if (props.rowSwitch) {
+    rowSelectMoreFields = {
+      ...((baseSelectMoreFields ||
+        props.selectMoreFields ||
+        {}) as Select<TBaseModel>),
+      [props.rowSwitch.column]: true,
+    } as Select<TBaseModel>;
+  }
+
+  if (rowLabelLock?.labelsColumn) {
+    const labelsColumn: string = rowLabelLock.labelsColumn;
+    const selected: Dictionary<unknown> =
+      ((rowSelectMoreFields ||
+        props.selectMoreFields ||
+        {}) as Dictionary<unknown>) || {};
+    const labelsSelect: unknown = selected[labelsColumn];
+
+    rowSelectMoreFields = {
+      ...selected,
+      [labelsColumn]: {
+        ...(labelsSelect && typeof labelsSelect === "object"
+          ? (labelsSelect as Dictionary<unknown>)
+          : {}),
+        _id: true,
+      },
+    } as Select<TBaseModel>;
+  }
+
+  // And the id of every other record a part's rows name, for their labels (#11510).
+  if (partRowRelations) {
+    rowSelectMoreFields = getOtherRecordSelect(
+      partRowRelations,
+      (rowSelectMoreFields ||
+        props.selectMoreFields ||
+        {}) as Dictionary<unknown>,
+    ) as Select<TBaseModel>;
+  }
+
+  /*
+   * What the rows' locks are worked out from that lands after the rows: the
+   * names of the labels a reason names, who owns each row, and the labels
+   * of the other records a part's rows name. The list draws its rows'
+   * actions again when it changes (BaseModelTable's rowLocksKey), so a
+   * row's menu says what its lock says now.
+   */
+  const rowLocksKey: string =
+    rowLabelLock || partRowRelations
+      ? JSON.stringify([
+          Array.from(rowLabelNames.entries()),
+          rowOwnership.isRead,
+          rowOwnership.result,
+          partRowLabels.isRead,
+          Array.from(partRowLabels.labelsByRelation.entries()).map(
+            ([relation, known]: [string, Map<string, Array<string>>]) => {
+              return [relation, Array.from(known.entries())];
+            },
+          ),
+        ])
+      : "";
+
+  /*
+   * The rows on screen, for who owns them (#11436): kept only for a reader
+   * whose rows' owners may lock something, so nobody else's list draws
+   * again for it.
+   */
+  const onFetchSuccess: (
+    data: Array<TBaseModel>,
+    totalCount: number,
+  ) => void = (data: Array<TBaseModel>, totalCount: number): void => {
+    if (isRowOwnershipWanted) {
+      setRowIds(
+        data
+          .map((item: TBaseModel): string => {
+            return LabelAccess.readId(item._id || item.id);
+          })
+          .filter(Boolean),
+      );
+    }
+
+    // The rows whose other records' labels the part's row lock reads (#11510).
+    if (partRowRelations) {
+      setPartRows(data);
+    }
+
+    props.onFetchSuccess?.(data, totalCount);
+  };
 
   if (props.enableJsonImportExport) {
     bulkActions = {
@@ -283,25 +715,23 @@ const ModelTable: <TBaseModel extends BaseModel>(
       )}
       <BaseModelTable
         {...props}
-        columns={ruleCriteriaTable.columns}
+        columns={columns}
         filters={ruleCriteriaTable.filters}
-        {...(ruleCriteriaTable.selectMoreFields
-          ? { selectMoreFields: ruleCriteriaTable.selectMoreFields }
+        {...(rowSelectMoreFields
+          ? { selectMoreFields: rowSelectMoreFields }
           : {})}
         {...(props.rowSwitch
           ? {
-              selectMoreFields: {
-                ...((ruleCriteriaTable.selectMoreFields ||
-                  props.selectMoreFields ||
-                  {}) as Select<TBaseModel>),
-                [props.rowSwitch.column]: true,
-              } as Select<TBaseModel>,
               actionButtons: [
                 ...rowSwitchActions,
                 ...(props.actionButtons || []),
               ],
             }
           : {})}
+        getEditDisabledReason={getEditDisabledReason}
+        getDeleteDisabledReason={getDeleteDisabledReason}
+        rowLocksKey={rowLocksKey}
+        onFetchSuccess={onFetchSuccess}
         helpContent={ruleCriteriaTable.helpContent}
         bulkActions={bulkActions}
         cardProps={cardProps}
@@ -321,6 +751,15 @@ const ModelTable: <TBaseModel extends BaseModel>(
             });
           },
 
+          // A drop in a list people drag into order: a move, not a write.
+          moveInList: async (args: { id: ObjectID; placeOfId: ObjectID }) => {
+            await modelAPI.moveInList({
+              modelType: props.modelType,
+              id: args.id,
+              placeOfId: args.placeOfId,
+            });
+          },
+
           toJSONArray: (items: TBaseModel[]): JSONObject[] => {
             return BaseModel.toJSONObjectArray(items, props.modelType);
           },
@@ -334,6 +773,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
             sort: Sort<TBaseModel>;
             select: Select<TBaseModel>;
             requestOptions?: RequestOptions | undefined;
+            countUpTo?: number | undefined;
           }) => {
             return await modelAPI.getList<TBaseModel>({
               modelType: data.modelType as { new (): TBaseModel },
@@ -344,6 +784,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
               sort: data.sort,
               select: data.select,
               requestOptions: data.requestOptions,
+              countUpTo: data.countUpTo,
             });
           },
 
@@ -359,6 +800,43 @@ const ModelTable: <TBaseModel extends BaseModel>(
             return select;
           },
 
+          getDuplicateInitialValues: async (
+            item: TBaseModel,
+          ): Promise<FormValues<TBaseModel>> => {
+            const duplicateSelect: Select<TBaseModel> = getDuplicateSelect({
+              model: model,
+              formFields: props.formFields,
+              explicitSelect: props.duplicateFieldsToSelect,
+            });
+
+            let sourceItem: TBaseModel = item;
+
+            if (item.id && Object.keys(duplicateSelect).length > 0) {
+              const fetched: TBaseModel | null =
+                await modelAPI.getItem<TBaseModel>({
+                  modelType: props.modelType,
+                  id: item.id,
+                  select: ArchivedValuePicker.getCopySelect(
+                    props.modelType,
+                    duplicateSelect,
+                  ),
+                });
+
+              if (fetched) {
+                sourceItem = ArchivedValuePicker.withoutArchivedValues(
+                  fetched,
+                  duplicateSelect,
+                );
+              }
+            }
+
+            return buildDuplicateInitialValues({
+              model: model,
+              item: sourceItem,
+              formFields: props.formFields,
+            });
+          },
+
           showCreateEditModal: (data: {
             modalType: ModalType;
             modelIdToEdit?: ObjectID | undefined;
@@ -368,6 +846,8 @@ const ModelTable: <TBaseModel extends BaseModel>(
             onClose?: (() => void) | undefined;
             existingItems?: Array<TBaseModel> | undefined;
             editFormTitle?: string | undefined;
+            initialValuesOverride?: FormValues<TBaseModel> | undefined;
+            createFormTitleOverride?: string | undefined;
           }): ReactElement => {
             const {
               modalType,
@@ -378,29 +858,46 @@ const ModelTable: <TBaseModel extends BaseModel>(
               onClose,
               existingItems,
               editFormTitle,
+              initialValuesOverride,
+              createFormTitleOverride,
             } = data;
 
             return (
               <ModelFormModal<TBaseModel>
                 modelAPI={props.modelAPI}
                 title={
-                  modalType === ModalType.Create && props.createFormTitle
-                    ? props.createFormTitle
-                    : modalType === ModalType.Edit && editFormTitle
-                      ? editFormTitle
-                      : translateNamedAction(translator, {
-                          template:
-                            modalType === ModalType.Create
-                              ? CREATE_NEW_TEMPLATES[
-                                  props.createVerb || "Create"
-                                ] || CREATE_NEW_TEMPLATE
-                              : "Edit {{itemName}}",
-                          itemName:
-                            props.singularName || model.singularName || "",
-                          values: {
-                            action: translatableTerm(props.createVerb || ""),
-                          },
-                        })
+                  modalType === ModalType.Create && createFormTitleOverride
+                    ? createFormTitleOverride
+                    : modalType === ModalType.Create && props.createFormTitle
+                      ? translator.translateText(props.createFormTitle) ||
+                        props.createFormTitle
+                      : modalType === ModalType.Edit && editFormTitle
+                        ? translator.translateText(editFormTitle) ||
+                          editFormTitle
+                        : translateNamedAction(translator, {
+                            template:
+                              modalType === ModalType.Create
+                                ? CREATE_NEW_TEMPLATES[
+                                    props.createVerb || "Create"
+                                  ] || CREATE_NEW_TEMPLATE
+                                : "Edit {{itemName}}",
+                            itemName:
+                              props.singularName || model.singularName || "",
+                            values: {
+                              action: translatableTerm(props.createVerb || ""),
+                            },
+                          })
+                }
+                isTitleTranslated={true}
+                description={
+                  modalType === ModalType.Create
+                    ? props.createFormDescription
+                    : undefined
+                }
+                submitButtonStyleType={
+                  modalType === ModalType.Create
+                    ? props.createFormSubmitButtonStyle
+                    : undefined
                 }
                 formRef={props.createEditFromRef}
                 modalWidth={props.createEditModalWidth}
@@ -415,7 +912,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
                 }
                 initialValues={
                   modalType === ModalType.Create
-                    ? props.createInitialValues
+                    ? initialValuesOverride || props.createInitialValues
                     : undefined
                 }
                 onClose={onClose}
@@ -469,8 +966,69 @@ const ModelTable: <TBaseModel extends BaseModel>(
                   existingItems:
                     modalType === ModalType.Create ? existingItems : undefined,
                   ruleCriteriaSubject: props.ruleCriteriaSubject,
+                  // The Edit form's fields that are no columns, filled in.
+                  onItemFetched:
+                    modalType === ModalType.Edit
+                      ? props.onEditFormItemFetched
+                      : undefined,
+                  /*
+                   * What the fields the Edit form leaves out hold, read but
+                   * not sent: the fields it shows open on the record's own
+                   * choices - a secret variable as a secret, a Power BI
+                   * connection with no address to ask for - not as if they
+                   * were unset (ModelForm's alsoReadColumns).
+                   */
+                  alsoReadColumns:
+                    modalType === ModalType.Edit
+                      ? [
+                          ...getColumnsLeftOffEditForm(props.formFields),
+                          // Why OneUptime switched the rule off, if it did.
+                          ...(isRule ? [RULE_EMPTIED_LIMITS_COLUMN] : []),
+                        ]
+                      : undefined,
                 }}
                 modelIdToEdit={modelIdToEdit}
+              />
+            );
+          },
+
+          /*
+           * A marked row's Rename (#11398): the kind's name alone, through
+           * the list's own API, a taken name said under the field
+           * (getTwinRenameField). Its one button renames: "Rename Monitor".
+           */
+          showRenameModal: (data: {
+            modelIdToEdit: ObjectID;
+            title: string;
+            description: string;
+            onSuccess: (item: TBaseModel) => void;
+            onClose: () => void;
+          }): ReactElement => {
+            const nameField: ModelField<TBaseModel> | null =
+              getTwinRenameField<TBaseModel>(model);
+
+            return (
+              <ModelFormModal<TBaseModel>
+                modelAPI={props.modelAPI}
+                title={data.title}
+                isTitleTranslated={true}
+                description={data.description}
+                name={`${props.name} > Rename ${
+                  props.singularName || model.singularName
+                }`}
+                submitButtonText={data.title}
+                onClose={data.onClose}
+                onSuccess={data.onSuccess}
+                modelType={props.modelType}
+                formProps={{
+                  name: `rename-${props.modelType.name}-form`,
+                  modelType: props.modelType,
+                  id: `rename-${props.modelType.name}-form`,
+                  fields: nameField ? [nameField] : [],
+                  steps: [],
+                  formType: FormType.Update,
+                }}
+                modelIdToEdit={data.modelIdToEdit}
               />
             );
           },
@@ -479,11 +1037,15 @@ const ModelTable: <TBaseModel extends BaseModel>(
             return BaseModel.fromJSON(item, props.modelType) as TBaseModel;
           },
 
-          deleteItem: async (item: TBaseModel) => {
+          deleteItem: async (
+            item: TBaseModel,
+            miscDataProps?: JSONObject | undefined,
+          ) => {
             await modelAPI.deleteItem({
               modelType: props.modelType,
               id: item.id as ObjectID,
               requestOptions: props.deleteRequestOptions,
+              ...(miscDataProps ? { miscDataProps: miscDataProps } : {}),
             });
           },
         }}

@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name` 是應用程式的識別，比對時不區分大小寫： `Storefront-Web` 和 `storefront-web` 是同一個應用程式。
-- 新的 `service.name` 會開始一個新的應用程式。舊的應用程式保留其歷史並變成 **已中斷** ，新的應用程式從空白開始，兩者永遠不會合併。
+- 新的 `service.name` 會開始一個新的應用程式。舊的應用程式保留其歷史，資料停止後顯示 **近期無流量** ，新的應用程式從空白開始，兩者永遠不會合併。
 - 每個應用程式使用一個 `service.name` ，而不是每個環境一個。用 `oneuptime.label.env=production` 這類標籤區分環境，讓它們共用一個應用程式與一段歷史。
 
 ### 重新命名應用程式
@@ -52,13 +52,19 @@ flowchart TB
 
 如果專案中已有具備該 `service.name` 的應用程式，無論是自動探索到的、先前新增的或已封存的，表單都會告訴你，而不會再建立一個。
 
-## 連線狀態
+## 狀態
 
-遙測資料抵達期間，應用程式顯示 **已連線** ；15 分鐘內沒有任何資料後，顯示 **已中斷** 。OpenTelemetry 遙測與工作階段重播流量都會計算在內。
+應用程式的 **狀態** 表示其資料是否正在抵達，將滑鼠停在上面可查看其含義。OpenTelemetry 遙測與工作階段重播流量都會計算在內。
+
+| 狀態 | 含義 |
+| --- | --- |
+| **正在接收資料** | 過去 15 分鐘內收到了遙測資料。 |
+| **近期無流量** | 之前收到過遙測資料，但過去 15 分鐘內沒有。應用程式只在有人使用時傳送資料，因此在沒人使用時（例如夜間）這是正常的。 |
+| **正在等待資料** | 尚未收到任何資料：該應用程式是手動新增的，它的應用程式還沒有傳送任何內容。它的 **概覽** 會說明如何進行設定。 |
 
 **上次出現** 每隔幾分鐘重新整理一次，而不是每批資料都更新，因此它可能比即時流量晚最多大約五分鐘，15 分鐘的時間為此預留了空間。OneUptime 本身停機或追趕擷取佇列的時間不會計算在內。
 
-**已中斷** 本身並不是錯誤：夜間沒有訪客的內部工具確實處於中斷狀態。如果有人正在使用該應用程式，請參閱 [RUM 疑難排解](/docs/rum/troubleshooting) 。
+**近期無流量** 並不是錯誤。如果現在有人正在使用該應用程式，應用程式的 **概覽** 會列出需要檢查的項目， [RUM 疑難排解](/docs/rum/troubleshooting) 會逐項說明每項檢查。
 
 ## 標籤
 
@@ -139,7 +145,7 @@ const resource = defaultResource().merge(
 
 ## 權限
 
-擁有專案 Viewer 角色的任何人都可以檢視 RUM 應用程式及其遙測資料。工作階段重播刻意排除在該角色之外：列出錄製、觀看錄製，以及查看誰觀看過，都是個別的權限。專案擁有者與管理員擁有全部權限。權限選擇器會依標題列出每項權限，此處以斜體顯示。
+擁有專案檢視者角色的任何人都可以檢視 RUM 應用程式及其遙測資料。工作階段重播刻意排除在該角色之外：列出錄製、觀看錄製，以及查看誰觀看過，都是個別的權限。專案擁有者與專案管理員擁有全部權限。權限選擇器會依標題列出每項權限，此處以斜體顯示。
 
 | 權限 | 允許成員 |
 | --- | --- |
@@ -157,22 +163,24 @@ const resource = defaultResource().merge(
 
 ## 針對 RUM 資料設定警示
 
-RUM 遙測就是一般的日誌、指標與追蹤，因此沒有獨立的 RUM 監控器：一般的監控器都適用於它。最快的入門方式是應用程式的 **建議** 頁面，它會提供已限定到該應用程式的監控器：
+RUM 遙測就是一般的日誌、指標與追蹤，因此沒有獨立的 RUM 監測器：一般的監測器都適用於它。最快的入門方式是應用程式的 **建議** 頁面，它會提供已限定到該應用程式、適合 Web 應用程式或行動應用程式的監測器：
 
 | 群組 | 建議 |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint、Poor Interaction to Next Paint、Poor Cumulative Layout Shift、Slow First Contentful Paint 與 Slow Time to First Byte。請參閱 [Core Web Vitals](/docs/rum/web-vitals) 。 |
-| 錯誤 | Failed User Operations 與 Unhandled Browser Exceptions。 |
+| Core Web Vitals | 適用於 Web 應用程式：Poor Largest Contentful Paint、Poor Interaction to Next Paint、Poor Cumulative Layout Shift、Slow First Contentful Paint 與 Slow Time to First Byte。請參閱 [Core Web Vitals](/docs/rum/web-vitals) 。 |
+| 錯誤 | 適用於行動應用程式的 App Crashes 與 App Not Responding (ANR)，以及適用於每小時有數百個工作階段之應用程式的對應比率 App Crash Rate 與 App ANR Rate，以及一天內當機或卡頓的安裝佔比 Daily Crash Rate 與 Daily ANR Rate；兩者皆適用的 Failed User Operations，以及適用於 Web 應用程式的 Unhandled Browser Exceptions。 |
+| 效能 | 適用於行動應用程式：Slow Cold Start，在冷啟動耗時 5 秒或更久時觸發，Android vitals 將這種情況視為過長；以及 Frozen Frames，在某個影格的繪製時間超過 700 ms 時觸發。 |
+| 可用性 | 適用於行動應用程式：App Stopped Reporting，在應用程式 30 分鐘內沒有傳送任何 span 時觸發；以及 Device Stopped Reporting，在應用程式的某台裝置過去一週內傳送過 span、之後一小時沒有傳送任何 span 時觸發。 |
 | 工作階段重播 | 四個 [儲存預算警示](/docs/telemetry/session-replay#儲存預算警示) ，會在專案的每日上限或應用程式的每月預算用盡之前發出警告。應用程式錄製過重播後就會提供它們，每月那一組則在應用程式也設定了每月預算後提供。 |
 
-若要自行建立監控器，請選擇讀取相應訊號的那一種：
+若要自行建立監測器，請選擇讀取相應訊號的那一種：
 
 - [指標監控](/docs/monitor/metrics-monitor) ：某個 Core Web Vitals 指標，或你的應用程式傳送的任何指標。
-- [追蹤監控](/docs/monitor/traces-monitor) ：用戶端錯誤率或延遲。
-- [日誌監控](/docs/monitor/logs-monitor) ：瀏覽器日誌中的某種模式。
+- [追蹤監控](/docs/monitor/traces-monitor) ：用戶端錯誤率或延遲，或慢於你所設定時長的應用程式啟動。
+- [日誌監控](/docs/monitor/logs-monitor) ：瀏覽器日誌中的某種模式，或行動應用程式的 `app.crash` 、 `device.anr` 和 `app.jank` 事件。
 - [例外狀況監控](/docs/monitor/exceptions-monitor) ：新出現或急遽增加的用戶端例外狀況。
 
-將你建立的監控器限定到該應用程式，這樣具有類似特徵的後端服務就不會觸發它。
+將你建立的監測器限定到該應用程式，這樣具有類似特徵的後端服務就不會觸發它。
 
 ## 後續步驟
 
@@ -180,5 +188,5 @@ RUM 遙測就是一般的日誌、指標與追蹤，因此沒有獨立的 RUM �
 - [工作階段重播](/docs/telemetry/session-replay): 錄製使用者看到的內容，並擁有自己的策略與保留時間。
 - [標籤與擁有者規則](/docs/configuration/label-and-owner-rules): 兩種規則表單，逐步說明。
 - [對現有資源執行規則](/docs/configuration/run-rules-now): 將新規則套用到已有的應用程式。
-- [RUM 疑難排解](/docs/rum/troubleshooting): 當應用程式不見、為空或顯示已中斷時。
+- [RUM 疑難排解](/docs/rum/troubleshooting): 當應用程式不見或為空，或者有人使用卻近期無流量時。
 :::

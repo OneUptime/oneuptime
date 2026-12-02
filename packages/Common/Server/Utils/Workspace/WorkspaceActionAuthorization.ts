@@ -32,6 +32,7 @@ import { applyAlertSelfPrivacyFilter } from "../Alert/AlertPrivacyFilter";
 import { applyIncidentEpisodeSelfPrivacyFilter } from "../IncidentEpisode/IncidentEpisodePrivacyFilter";
 import { applyAlertEpisodeSelfPrivacyFilter } from "../AlertEpisode/AlertEpisodePrivacyFilter";
 import PrivateRecordWriteCheck from "../Permission/PrivateRecordWriteCheck";
+import ServerProducts from "../ServerProducts/ServerProducts";
 
 /*
  * A resource a chat action is performed against: the incident being
@@ -100,7 +101,7 @@ const PRIVACY_FILTERS: Record<string, SelfPrivacyFilter> = {
  */
 export default class WorkspaceActionAuthorization {
   public static readonly NOT_A_PROJECT_MEMBER_MESSAGE: string =
-    "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.";
+    "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.";
 
   /*
    * What a record is answered with, after "You do not have permission to
@@ -111,7 +112,7 @@ export default class WorkspaceActionAuthorization {
    * there is nothing new to them, and nothing else about it is told.
    */
   public static getNotIncludedReason(noun: string): string {
-    return `your access in this project does not include this ${noun}. Ask a project admin for access to it.`;
+    return `your access in this project does not include this ${noun}. Ask a Project Admin for access to it.`;
   }
 
   /*
@@ -120,7 +121,7 @@ export default class WorkspaceActionAuthorization {
    * owners and admins, see it.
    */
   public static getPrivateReason(noun: string): string {
-    return `this ${noun} is private, so only its owners and the project's owners and admins can see it. Ask one of them to add you as an owner.`;
+    return `this ${noun} is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner.`;
   }
 
   /*
@@ -132,7 +133,7 @@ export default class WorkspaceActionAuthorization {
    * of it.
    */
   public static getPrivateWriteReason(noun: string): string {
-    return `this ${noun} is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a project admin to give one of the teams that own it this permission, or to add you as an owner.`;
+    return `this ${noun} is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.`;
   }
 
   /*
@@ -294,6 +295,13 @@ export default class WorkspaceActionAuthorization {
         `You do not have permission to ${action}.`,
       );
     }
+
+    /*
+     * A row of a product the server switched off is written by nobody
+     * (#7479): the chat says so in place (WorkspaceProductRefusal), before
+     * anything about the record is read out.
+     */
+    await ServerProducts.assertRecordTableIsOn(new modelType().tableName);
 
     try {
       /*
@@ -561,6 +569,9 @@ export default class WorkspaceActionAuthorization {
         `You do not have permission to ${action}.`,
       );
     }
+
+    // Nor changed, while its product is off (#7479).
+    await ServerProducts.assertRecordTableIsOn(new modelType().tableName);
 
     try {
       await ModelPermission.checkUpdateQueryPermissions(

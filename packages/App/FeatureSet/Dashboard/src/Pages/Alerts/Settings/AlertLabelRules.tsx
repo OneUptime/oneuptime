@@ -1,3 +1,4 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -12,58 +13,44 @@ import ObjectID from "Common/Types/ObjectID";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import AlertLabelRule from "Common/Models/DatabaseModels/AlertLabelRule";
 import AlertEpisodeLabelRule from "Common/Models/DatabaseModels/AlertEpisodeLabelRule";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
 
 const alertLabelDocumentation: string = `
-### How Alert Label Rules Work
+A label rule labels every new alert it matches: with the labels it names and, if you like, the labels of the monitor, hosts, clusters and services the alert affects.
 
-Alert Label Rules attach labels to an alert automatically when it matches your criteria — including labels copied from the alert's monitor, hosts, Kubernetes clusters, Docker hosts, and Podman hosts.
+## How It Works
 
-### Match Criteria
+- Rules run as each alert is created. To label alerts you already have, open a rule and select **Run Now**.
+- Every rule that matches adds its labels. A label the alert already has is not added twice, and a rule never takes a label away.
+- A disabled rule does not run.
 
-A rule matches an alert only when **all** specified criteria pass. Empty criteria are skipped.
+## Match Criteria
 
-- **Monitors**, **Severities**, **Alert Labels**, **Monitor Labels** — any-of (M2M)
-- **Title / Description Pattern**, **Monitor Name / Description Pattern** — case-insensitive regex
+Add conditions on the alert, such as its monitor, severity, labels or title, and choose whether all of them or any one must match.
 
-### Action
+## Labels a Rule Copies
 
-When a rule matches:
-
-- Every label listed under \`Labels to Add\` is attached to the alert.
-- If \`Inherit Labels From Monitor\` is on, every label of the alert's monitor is also attached.
-- If \`Inherit Labels From Hosts\` is on, every label of the alert's affected hosts is also attached.
-- If \`Inherit Labels From Kubernetes Clusters\` is on, every label of the alert's affected Kubernetes clusters is also attached.
-- If \`Inherit Labels From Docker Hosts\` is on, every label of the alert's affected Docker hosts is also attached.
-- If \`Inherit Labels From Podman Hosts\` is on, every label of the alert's affected Podman hosts is also attached.
-
-Labels already on the alert are not duplicated. Multiple matching rules contribute the union of their labels.
+Under **Inherit Labels**, a rule can also copy every label of the alert's monitor, and of the hosts, Kubernetes clusters, Docker hosts, Podman hosts and services it affects. A rule that copies labels needs no labels of its own.
 `;
 
 const alertEpisodeLabelDocumentation: string = `
-### How Alert Episode Label Rules Work
+An episode label rule labels every new alert episode it matches, so episodes are sorted and found without anyone labelling them by hand.
 
-Alert Episode Label Rules attach labels to an episode automatically when it matches your criteria.
+## How It Works
 
-### Match Criteria
+- Rules run as each episode opens. To label episodes you already have, open a rule and select **Run Now**.
+- Every rule that matches adds its labels. A label the episode already has is not added twice, and a rule never takes a label away.
 
-A rule matches an episode only when **all** specified criteria pass. Empty criteria are skipped.
+## Match Criteria
 
-- **Severities**, **Episode Labels** — any-of (M2M)
-- **Title / Description Pattern** — case-insensitive regex
-
-### Action
-
-When a rule matches, every label listed under \`Labels to Add\` is attached to the episode. Labels already on the episode are not duplicated.
+Add conditions on the episode, such as its severity, labels or title, and choose whether all of them or any one must match.
 `;
 
 interface RulesTableProps {
@@ -96,6 +83,7 @@ const AlertRulesTable: FunctionComponent<RulesTableProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Alert Label Rules",
@@ -131,11 +119,7 @@ const AlertRulesTable: FunctionComponent<RulesTableProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: AlertLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}
@@ -266,6 +250,7 @@ const EpisodeRulesTable: FunctionComponent<RulesTableProps> = (
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
+      showDuplicateButton={true}
       createEditModalWidth={ModalWidth.Large}
       cardProps={{
         title: "Alert Episode Label Rules",
@@ -300,11 +285,7 @@ const EpisodeRulesTable: FunctionComponent<RulesTableProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: AlertEpisodeLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}
@@ -395,6 +376,7 @@ const AlertLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   return (
     <Fragment>
       <Tabs
+        label="Alert Label Rules"
         tabs={[
           {
             name: "Alert Rules",

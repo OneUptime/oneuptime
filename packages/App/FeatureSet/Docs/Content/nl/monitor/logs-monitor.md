@@ -32,7 +32,7 @@ Elke minuut telt OneUptime de logs die aan de filters van de monitor voldoen en 
 :::steps
 ### Een nieuwe monitor beginnen
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Of zoek in de logverkenner de logs waarover u geïnformeerd wilt worden en klik in de werkbalk op **Monitor maken** (de bel): de nieuwe monitor bewaakt vanaf het begin de zoekopdracht, de ernstniveaus, de services en de attributen van de verkenner.
+Ga naar **Monitoren** en klik op **Monitor maken**. Of zoek in de logverkenner de logs waarover u geïnformeerd wilt worden en klik in de werkbalk op **Monitor maken** (de bel): de nieuwe monitor bewaakt vanaf het begin de zoekopdracht, de ernstniveaus, de services en de attributen van de verkenner. Het tabblad **Logboeken** van een service heeft dezelfde knop, en de monitor ervan bewaakt die service.
 
 ### Logs kiezen
 
@@ -72,7 +72,7 @@ Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zij
 | **Tijdvenster** (in **Wanneer waarschuwen**) | Logs van de laatste 5 seconden tot de laatste 24 uur. | **Laatste 5 minuten** |
 | **Groeperen op attributen** | Geen filter: telt elke combinatie van waarden van deze attributen apart. | Leeg: één telling |
 | **Opgelost door attributen** | Geen filter: de log die een groep oplost. Verschijnt zodra **Groeperen op attributen** een attribuut heeft; zie [Opgelost door een log](#opgelost-door-een-log). | Leeg: een groep wordt opgelost wanneer de logs ervan stoppen |
-| **Filteren op telemetrieservice** (onder **Meer velden**) | Logs van een van de gekozen services. | Leeg: elke service |
+| **Filteren op service** (onder **Meer velden**) | Logs van een van de gekozen services. | Leeg: elke service |
 | **Filteren op infrastructuurentiteit** (onder **Meer velden**) | Logs van een van de gekozen hosts, pods, containers en andere entiteiten. | Leeg: elke entiteit |
 | **Filteren op attributen** (onder **Meer velden**) | Logs waarvan de attributen aan elke voorwaarde voldoen. Elke voorwaarde heeft een eigen operator, zoals "is gelijk aan" of "bevat". | Leeg: geen voorwaarde |
 
@@ -86,11 +86,13 @@ Elke log wordt opgeslagen met een van zeven ernstniveaus. Bij logs van OpenTelem
 | --- | --- |
 | **Trace** | 1–4 |
 | **Debug** | 5–8 |
-| **Information** | 9–12 |
+| **Informatie** | 9–12 |
 | **Waarschuwing** | 13–16 |
 | **Fout** | 17–20 |
-| **Fatal** | 21–24 |
+| **Fataal** | 21–24 |
 | **Niet gespecificeerd** | Al het andere |
+
+Een log zonder ernstnummer krijgt zijn ernst uit zijn ernsttekst, in hoofd- of kleine letters: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` en `FATAL`, hun genummerde stappen zoals `WARN2`, en spellingen zoals `warning`, `notice`, `critical` en `emerg`. Elke andere tekst laat de ernst ongespecificeerd.
 
 ## Hoe hij wordt geëvalueerd
 
@@ -104,7 +106,7 @@ Elke statuswijziging wordt, met de reden ervan, vastgelegd op de **Statustijdlij
 
 ## Criteria
 
-De criteria van een logs-monitor hebben één **Filtertype**: **Log Count**, het aantal logs dat in het venster overeenkwam. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en, bij een drempelvoorwaarde, een **Waarde**.
+De criteria van een logs-monitor hebben één **Filtertype**: **Aantal logs**, het aantal logs dat in het venster overeenkwam. **Wanneer waarschuwen** stelt één criterium in, met als **Voorwaarde** **Meer dan**, **Minstens**, **Minder dan**, **Hoogstens**, **Precies**, **Ongewoon hoog**, **Ongewoon laag** of **Ongewoon hoog of laag**. Voor meerdere criteria, of één met meer dan één filter, klikt u op **Bewerken als eigen criteria** onder **Meer velden** in **Wat er gebeurt**: elk criterium daar heeft een **Filtervoorwaarde** en, bij een drempelvoorwaarde, een **Waarde**.
 
 | Filtervoorwaarde | Komt overeen wanneer het aantal logs… |
 | --- | --- |
@@ -113,9 +115,9 @@ De criteria van een logs-monitor hebben één **Filtertype**: **Log Count**, het
 | **Kleiner dan** | onder de waarde ligt |
 | **Kleiner dan of gelijk aan** | gelijk is aan de waarde of lager |
 | **Gelijk aan** | precies de waarde is |
-| **Anomalously High** | boven het verwachte bereik voor dit uur van de week ligt |
-| **Anomalously Low** | onder dat bereik ligt |
-| **Anomalous** | buiten dat bereik ligt, in welke richting ook |
+| **Afwijkend hoog** | boven het verwachte bereik voor dit uur van de week ligt |
+| **Afwijkend laag** | onder dat bereik ligt |
+| **Afwijkend** | buiten dat bereik ligt, in welke richting ook |
 
 De anomaliecondities hebben geen **Waarde**. Kies een **Gevoeligheid** (Laag, Gemiddeld, de standaard, of Hoog) en, in de eigen criteria, een **Baseline-venster** van 14 (de standaard), 28, 60 of 90 dagen. OneUptime zet het aantal om in een tempo per minuut en vergelijkt dat met vensters van dezelfde lengte rond hetzelfde tijdstip in eerdere weken, zo ver als het **Baseline-venster** teruggaat; wat er nu gebeurt, hoort nooit bij die vergelijking. De baseline omvat alleen de services en ernstniveaus van de monitor: de tekst- en attribuutfilters horen er niet bij. Minuten zonder logs tellen ook mee, dus een service die vaak stil is, telt niet als ongewoon laag omdat hij stil is. Een venster telt alleen als ongewoon hoog ten opzichte van de vensters met logs, en alleen met minstens 20, 10 of 5 logs bij de gevoeligheid Laag, Gemiddeld of Hoog, zodat noch de gebruikelijke piek van een taak noch de eerste paar regels van een stille service het laten afgaan. Zolang de services van de monitor geen twee weken geschiedenis hebben, is het criterium nog aan het leren en gaat het niet af.
 
@@ -123,7 +125,7 @@ Een logs-monitor die in Monitor maken is aangemaakt, begint met de regel van wat
 
 | Keuze | Regel | Wat er gebeurt |
 | --- | --- | --- |
-| **Te veel fouten** | **Logernst** **Fout** en **Fatal**, **Meer dan** `10` in **Laatste 5 minuten** | Maakt een waarschuwing, die zichzelf oplost |
+| **Te veel fouten** | **Logernst** **Fout** en **Fataal**, **Meer dan** `10` in **Laatste 5 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 | **Er verschijnt een bericht** | **Meer dan** `0` in **Laatste 5 minuten** | Maakt een waarschuwing, die zichzelf oplost |
 | **Logs blijven weg** | **Precies** `0` in **Laatste 10 minuten** | Meldt een incident, dat zichzelf oplost |
 
@@ -131,8 +133,8 @@ Een logs-monitor die via de API of Terraform zonder criteria is aangemaakt, begi
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … is online | **Log Count** **Groter dan** `0` | Zet de monitor online |
+| Check if … is offline | **Aantal logs** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Check if … is online | **Aantal logs** **Groter dan** `0` | Zet de monitor online |
 
 ## Uitgewerkt voorbeeld: een piek in fouten
 
@@ -140,7 +142,7 @@ U wilt een incident wanneer de checkout-service in vijf minuten meer dan 50 fout
 
 - **Logernst**: **Fout**
 - **Tijdvenster**: **Laatste 5 minuten**
-- **Filteren op telemetrieservice**: `checkout`
+- **Filteren op service**: `checkout`
 - **Wanneer waarschuwen**: **Meer dan** `50`
 - **Wat er gebeurt**: **Een incident melden**
 
@@ -232,19 +234,19 @@ De waarde van elk Group By-attribuut is een [templatevariabele](/docs/monitor/in
 
 ### De evaluatie van criteria verschilt
 
-- **Elk criterium wordt geëvalueerd**, net als bij een gegroepeerde metrics-monitor, dus verschillende groepen kunnen tegelijk aan verschillende criteria voldoen. Een groep die aan twee criteria voldoet, krijgt nog steeds één waarschuwing, van het eerste; zet de criteria dus op volgorde van ernstigst naar minst ernstig.
+- **Elk criterium wordt geëvalueerd**, net als bij een gegroepeerde metrics-monitor, dus verschillende groepen kunnen tegelijk aan verschillende criteria voldoen. Elk criterium leest het aantal logs van de groep, dus twee criteria waaraan één groep voldoet, zijn niveaus van één controle: de groep krijgt nog steeds één waarschuwing, van het eerste; zet de criteria dus op volgorde van ernstigst naar minst ernstig.
 - **Een groep bestaat alleen als hij in het tijdvenster iets heeft gelogd.** Criteria als **Gelijk aan 0** en **Kleiner dan** gaan daarom alleen af voor groepen die minstens één keer hebben gelogd; om gewaarschuwd te worden wanneer logs helemaal niet meer binnenkomen, gebruikt u een monitor zonder Group By.
-- **Anomaliedetectie** (**Anomalously High**, **Anomalously Low**, **Anomalous**) wordt niet per groep geëvalueerd (de baseline omvat de hele monitor), dus die filters komen bij een gegroepeerde monitor nooit overeen.
-- De status van de monitor volgt het eerste criterium waaraan een groep voldoet. Voldoet geen enkele groep aan een criterium, dan gaat de monitor terug naar zijn standaardstatus.
+- **Anomaliedetectie** (**Afwijkend hoog**, **Afwijkend laag**, **Afwijkend**) wordt niet per groep geëvalueerd (de baseline omvat de hele monitor), dus die filters komen bij een gegroepeerde monitor nooit overeen.
+- De status van de monitor volgt het eerste criterium waaraan een groep voldoet onder de criteria die de status wijzigen: een criterium dat alleen waarschuwt, zet er geen. Een criterium dat de monitor alleen terugbrengt naar zijn standaardstatus en geen waarschuwing of incident opent, wacht op de groepen die voldeden aan een criterium dat een andere status zet, tot elk van hen eraan voldoet of in het tijdvenster niets logt. Voldoet geen enkele groep aan een criterium dat de status wijzigt en wordt op geen enkele gewacht, dan gaat de monitor terug naar zijn standaardstatus.
 
 ## Problemen oplossen
 
 :::details De monitor is offline, maar mijn service schrijft wel logs
-Het aantal was 0, dus de filters komen met geen enkele log van de service overeen. Open de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Edit Monitoring Criteria**: **Overeenkomende logs** toont wat de filters nu selecteren, en de grafiek in **Wanneer waarschuwen** telt ze in elk venster. De gebruikelijke oorzaken zijn een ernst gekozen op de tekst die de logger afdrukt in plaats van op het ernstnummer (zie [Ernst van logs](#ernst-van-logs)), een service- of attribuutfilter dat niet overeenkomt, en een tijdvenster dat korter is dan de tussenpoos tussen de logs van de service.
+Het aantal was 0, dus de filters komen met geen enkele log van de service overeen. Open de pagina **Criteria** van de monitor (onder **Configuratie**) en klik op **Criteria bewerken**: **Overeenkomende logs** toont wat de filters nu selecteren, en de grafiek in **Wanneer waarschuwen** telt ze in elk venster. De gebruikelijke oorzaken zijn een ernst gekozen op de tekst die de logger afdrukt in plaats van op het ernstnummer (zie [Ernst van logs](#ernst-van-logs)), een service- of attribuutfilter dat niet overeenkomt, en een tijdvenster dat korter is dan de tussenpoos tussen de logs van de service.
 :::
 
 :::details Er was een piek, maar er kwam geen waarschuwing
-De criteria worden van boven naar beneden gecontroleerd en de eerste overeenkomst beslist. Een breed criterium boven het criterium dat u verwachtte, zoals **Log Count** **Groter dan** `0`, komt eerst overeen en houdt de rest tegen. Zet het ernstigste criterium bovenaan.
+De criteria worden van boven naar beneden gecontroleerd en de eerste overeenkomst beslist. Een breed criterium boven het criterium dat u verwachtte, zoals **Aantal logs** **Groter dan** `0`, komt eerst overeen en houdt de rest tegen. Zet het ernstigste criterium bovenaan.
 :::
 
 :::details Een anomaliecriterium gaat nooit af

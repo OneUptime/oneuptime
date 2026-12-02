@@ -21,7 +21,7 @@
  * WorkflowService.onCreateSuccess).
  */
 
-import { JSONObject } from "../JSON";
+import { JSONObject, JSONValue } from "../JSON";
 import IconProp from "../Icon/IconProp";
 import HuntressSeverity from "../Huntress/HuntressSeverity";
 import ComponentID from "./ComponentID";
@@ -64,6 +64,7 @@ export enum WorkflowTemplateCategory {
   Incidents = "Incidents",
   Alerts = "Alerts",
   Monitors = "Monitors",
+  Slos = "SLOs",
   StatusPage = "Status Page",
   ScheduledMaintenance = "Scheduled Maintenance",
   OnCall = "On-Call",
@@ -83,6 +84,7 @@ export const WorkflowTemplateCategories: Array<WorkflowTemplateCategory> = [
   WorkflowTemplateCategory.Incidents,
   WorkflowTemplateCategory.Alerts,
   WorkflowTemplateCategory.Monitors,
+  WorkflowTemplateCategory.Slos,
   WorkflowTemplateCategory.OnCall,
   WorkflowTemplateCategory.StatusPage,
   WorkflowTemplateCategory.ScheduledMaintenance,
@@ -152,6 +154,13 @@ const WORKFLOW_TEMPLATE_CATEGORY_INFO: Record<
     description:
       "Act when a monitor goes down, comes back up or changes status.",
     icon: IconProp.AltGlobe,
+  },
+  [WorkflowTemplateCategory.Slos]: {
+    category: WorkflowTemplateCategory.Slos,
+    label: "SLOs",
+    description:
+      "Act when an SLO burns its error budget too fast, such as turning a feature flag off.",
+    icon: IconProp.Gauge,
   },
   [WorkflowTemplateCategory.OnCall]: {
     category: WorkflowTemplateCategory.OnCall,
@@ -298,6 +307,17 @@ export interface WorkflowTemplateVariable {
    * template that does not ask for that setting.
    */
   prefilledFrom?: string | undefined;
+  /**
+   * For an optional setting a script reads from its arguments, beside
+   * others: left blank, every reference to it is written as empty text when
+   * the workflow is created. A blank setting gets no workflow variable, so
+   * the reference would otherwise reach the script as its literal braces,
+   * with a warning in every run's log that it did not resolve. Only a
+   * reference that is a whole JSON string, "{{local.variables.<name>}}",
+   * may sit inside a longer argument (Templates.test.ts), so emptying it
+   * leaves the argument valid JSON.
+   */
+  emptyWhenBlank?: boolean | undefined;
 }
 
 /*
@@ -814,6 +834,12 @@ interface TemplateRecordKind {
   hasPublicNotes: boolean;
   /** The other kind, for the warning about running both create-from-Jira templates. */
   otherPlural: string;
+  /**
+   * Where the record names the monitor behind it: an incident lists its
+   * monitors among its affected resources, and an alert has the one
+   * monitor that raised it.
+   */
+  monitorRelation: string;
 }
 
 const INCIDENT_KIND: TemplateRecordKind = {
@@ -854,6 +880,7 @@ const INCIDENT_KIND: TemplateRecordKind = {
     "title, severity, description, root cause or remediation notes",
   hasPublicNotes: true,
   otherPlural: "alerts",
+  monitorRelation: "monitors",
 };
 
 const ALERT_KIND: TemplateRecordKind = {
@@ -891,6 +918,7 @@ const ALERT_KIND: TemplateRecordKind = {
     "title, severity, description, root cause or remediation notes",
   hasPublicNotes: false,
   otherPlural: "incidents",
+  monitorRelation: "monitor",
 };
 
 /*
@@ -2864,6 +2892,12 @@ const DYNAMICS_CLIENT_SECRET: WorkflowTemplateVariable = {
   isOAuth2SettingOnly: true,
 };
 
+/*
+ * A column's logical name: its publisher prefix, an underscore and the rest,
+ * in lower case. The scripts hold the same pattern as COLUMN.
+ */
+const DYNAMICS_COLUMN_LOGICAL_NAME: RegExp = /^[a-z][a-z0-9]*_[a-z0-9_]+$/;
+
 const DYNAMICS_LINK_COLUMN: WorkflowTemplateVariable = {
   name: "dynamicsLinkColumn",
   title: "Case Link Column",
@@ -2873,10 +2907,122 @@ const DYNAMICS_LINK_COLUMN: WorkflowTemplateVariable = {
   required: true,
   isSecret: false,
   format: {
-    pattern: /^[a-z][a-z0-9]*_[a-z0-9_]+$/,
+    pattern: DYNAMICS_COLUMN_LOGICAL_NAME,
     message:
       "Enter the column's logical name, in lower case and with its prefix, such as new_oneuptimelink. Its display name will not work.",
   },
+};
+
+/*
+ * For a Case table that names one configuration item per case (#9358): an
+ * incident or an alert can have several affected resources, and the
+ * create-case script writes one of them into this column, by the rule its
+ * CONFIGURATION_ITEM_PRECEDENCE states. Optional, so it is left blank by
+ * most, and a blank one is written as empty text (emptyWhenBlank): the
+ * script then leaves the column out.
+ */
+const DYNAMICS_CONFIGURATION_ITEM_COLUMN: WorkflowTemplateVariable = {
+  name: "dynamicsConfigurationItemColumn",
+  title: "Configuration Item Column",
+  description:
+    "The logical name of a text column on the Case table that each new case writes its main affected resource into, such as new_configurationitem.",
+  placeholder: "new_configurationitem",
+  required: false,
+  isSecret: false,
+  format: {
+    pattern: DYNAMICS_COLUMN_LOGICAL_NAME,
+    message:
+      "Enter the column's logical name, in lower case and with its prefix, such as new_configurationitem. Its display name will not work.",
+  },
+  emptyWhenBlank: true,
+};
+
+interface DynamicsCaseResourceList {
+  /** The record's list of these resources: a column of Incident and of Alert. */
+  relation: string;
+  /** What a case's description calls one of them. */
+  noun: string;
+}
+
+/*
+ * The affected resources a case names, list by list, in the order the
+ * dashboard's Affected Resources column lists them (AffectedResourceNames),
+ * after the monitor behind the record (dynamicsCaseResourceLists). The
+ * Kubernetes, Docker and Podman resources and containers, which that column
+ * leaves out too, are not named.
+ */
+const DYNAMICS_CASE_RESOURCE_LISTS: ReadonlyArray<DynamicsCaseResourceList> = [
+  { relation: "hosts", noun: "host" },
+  { relation: "networkDevices", noun: "network device" },
+  { relation: "kubernetesClusters", noun: "Kubernetes cluster" },
+  { relation: "dockerHosts", noun: "Docker host" },
+  { relation: "podmanHosts", noun: "Podman host" },
+  { relation: "proxmoxClusters", noun: "Proxmox cluster" },
+  { relation: "openStackClouds", noun: "OpenStack cloud" },
+  { relation: "vmwareVCenters", noun: "VMware vCenter" },
+  { relation: "xcpNgPools", noun: "XCP-ng pool" },
+  { relation: "cephClusters", noun: "Ceph cluster" },
+  { relation: "storageArrays", noun: "storage array" },
+  { relation: "dockerSwarmClusters", noun: "Docker Swarm cluster" },
+  { relation: "iotFleets", noun: "IoT fleet" },
+  { relation: "databaseServers", noun: "database server" },
+  { relation: "cloudResources", noun: "cloud resource" },
+  { relation: "services", noun: "service" },
+  { relation: "serviceLevelObjectives", noun: "SLO" },
+];
+
+type DynamicsCaseResourceListsFunction = (
+  kind: TemplateRecordKind,
+) => Array<DynamicsCaseResourceList>;
+
+/** A record's affected resources as its Affected Resources column lists them: the monitor first. */
+const dynamicsCaseResourceLists: DynamicsCaseResourceListsFunction = (
+  kind: TemplateRecordKind,
+): Array<DynamicsCaseResourceList> => {
+  return [
+    { relation: kind.monitorRelation, noun: "monitor" },
+    ...DYNAMICS_CASE_RESOURCE_LISTS,
+  ];
+};
+
+type DynamicsConfigurationItemPrecedenceFunction = (
+  kind: TemplateRecordKind,
+) => Array<string>;
+
+/*
+ * Which affected resource the configuration item is, as the script ships:
+ * the lists in the dashboard's order, with the monitor moved to the end,
+ * because a monitor is what noticed the problem, and the rest are what has
+ * it. In the example #9358 gives, a Kubernetes cluster and the monitor
+ * watching its warning events, the cluster.
+ */
+const dynamicsConfigurationItemPrecedence: DynamicsConfigurationItemPrecedenceFunction =
+  (kind: TemplateRecordKind): Array<string> => {
+    return [
+      ...DYNAMICS_CASE_RESOURCE_LISTS.map(
+        (list: DynamicsCaseResourceList): string => {
+          return list.relation;
+        },
+      ),
+      kind.monitorRelation,
+    ];
+  };
+
+type DynamicsCaseResourceSelectFunction = (
+  kind: TemplateRecordKind,
+) => JSONObject;
+
+/** What the create-case trigger reads of each list: the names the script writes. */
+const dynamicsCaseResourceSelect: DynamicsCaseResourceSelectFunction = (
+  kind: TemplateRecordKind,
+): JSONObject => {
+  const select: JSONObject = {};
+
+  for (const list of dynamicsCaseResourceLists(kind)) {
+    select[list.relation] = { _id: true, name: true };
+  }
+
+  return select;
 };
 
 const DYNAMICS_CUSTOMER: WorkflowTemplateVariable = {
@@ -3113,6 +3259,16 @@ const dynamicsPrepareCaseScript: DynamicsKindScriptFunction = (
   kind: TemplateRecordKind,
 ): string => {
   const r: string = kind.noun;
+  const precedence: string = dynamicsConfigurationItemPrecedence(kind)
+    .map((relation: string): string => {
+      return `'${relation}'`;
+    })
+    .join(", ");
+  const nouns: string = dynamicsCaseResourceLists(kind)
+    .map((list: DynamicsCaseResourceList): string => {
+      return `  ${list.relation}: '${list.noun}',`;
+    })
+    .join("\n");
 
   return dynamicsScript(
     kind,
@@ -3135,6 +3291,19 @@ const CASE_TYPE = 2;
 // The Case table's own limits on a title and a description. Raise them if yours allows more.
 const MAX_TITLE_LENGTH = 200;
 const MAX_DESCRIPTION_LENGTH = 2000;
+// The affected resource the Configuration Item Column setting's column gets, when it is set: the
+// first kind on this list the ${r} is linked to, and the first of that kind by name. The monitor
+// comes last, because it noticed the problem, and the rest are what has it. Reorder the list, or
+// leave a kind out, to choose another. The trigger reads these kinds and no others.
+const CONFIGURATION_ITEM_PRECEDENCE = [${precedence}];
+// The most of a name that column takes: a new text column holds 100 characters.
+const MAX_CONFIGURATION_ITEM_LENGTH = 100;
+// The description names this many affected resources, and counts the rest.
+const MAX_LISTED_RESOURCES = 10;
+// What the description calls each kind of affected resource, in the order it names them.
+const RESOURCE_NOUNS = {
+${nouns}
+};
 
 const ${r} = readJson(args.${r}) || {};
 const customFields = ${r}.customFields || {};
@@ -3158,6 +3327,15 @@ if (!COLUMN.test(linkColumn)) {
   return skip('The Case Link Column setting, ' + (linkColumn || 'which is empty') + ', is not the logical name of a column, such as new_oneuptimelink, so no case was opened.');
 }
 
+// The column the case's configuration item goes in. Left blank, the case has none.
+const configurationItemColumn = oneLine(args.configurationItemColumn);
+if (configurationItemColumn && !COLUMN.test(configurationItemColumn)) {
+  return skip('The Configuration Item Column setting, ' + configurationItemColumn + ', is not the logical name of a column, such as new_configurationitem, so no case was opened.');
+}
+if (configurationItemColumn === linkColumn) {
+  return skip('The Configuration Item Column and Case Link Column settings are both ' + linkColumn + ', but the link to OneUptime needs a column of its own, so no case was opened.');
+}
+
 // The customer every new case is filed against: an account's id, or contacts(<id>) for a contact.
 const customerText = oneLine(args.customer).replace(/^\//, '');
 const customerMatch = customerText.match(/^(accounts|contacts)\((.*)\)$/i);
@@ -3177,6 +3355,24 @@ const state = ${r}.${kind.stateRelation} ? oneLine(${r}.${kind.stateRelation}.na
 const lines = [number + ' was ${kind.created} in OneUptime.', 'Open it in OneUptime: ' + ${r}Url];
 if (severity) lines.push('Severity: ' + severity);
 if (state) lines.push('State: ' + state);
+// The names of one kind of the ${r}'s affected resources, in order, each once.
+const resourcesOf = (list) => {
+  const value = ${r}[list];
+  const names = (Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [])
+    .map((resource) => (resource && typeof resource === 'object' ? oneLine(valueOf(resource.name)) : ''))
+    .filter((name) => name !== '')
+    .sort();
+  return names.filter((name, index) => names.indexOf(name) === index);
+};
+// Every affected resource, as the ${r}'s Affected Resources column lists them.
+const affected = [];
+Object.keys(RESOURCE_NOUNS).forEach((list) => {
+  resourcesOf(list).forEach((name) => affected.push(RESOURCE_NOUNS[list] + ' ' + name));
+});
+if (affected.length) {
+  const more = affected.length - MAX_LISTED_RESOURCES;
+  lines.push('Affected resources: ' + affected.slice(0, MAX_LISTED_RESOURCES).join(', ') + (more > 0 ? ' and ' + more + ' more' : ''));
+}
 const description = clean(${r}.description).trim();
 if (description) lines.push('', description);
 // A monitor fills these in when it raises the ${r}; often they say more than the description.
@@ -3207,6 +3403,11 @@ const CASE = {
 };
 // Dataverse takes the customer as a link to an account or a contact row, and requires one.
 CASE['customerid_' + (customerTable === 'contacts' ? 'contact' : 'account') + '@odata.bind'] = '/' + customerTable + '(' + customerId + ')';
+// The one affected resource the configuration item column names, by CONFIGURATION_ITEM_PRECEDENCE.
+if (configurationItemColumn) {
+  const item = CONFIGURATION_ITEM_PRECEDENCE.find((list) => resourcesOf(list).length > 0);
+  if (item) CASE[configurationItemColumn] = limit(defuse(resourcesOf(item)[0]), MAX_CONFIGURATION_ITEM_LENGTH);
+}
 // What the other Dynamics 365 templates find the case by.
 CASE[linkColumn] = ${kind.upper}_LINK_PREFIX + ${r}Id;
 
@@ -4018,6 +4219,7 @@ const dynamicsCreateCaseTemplate: DynamicsTemplateFunction = (
       ...DYNAMICS_VARIABLES,
       DYNAMICS_CUSTOMER,
       oneUptimeUrlVariable(kind, "the Dynamics 365 case"),
+      DYNAMICS_CONFIGURATION_ITEM_COLUMN,
     ],
     oauth2Variables: [DYNAMICS_ACCESS_TOKEN],
     graph: columnGraph([
@@ -4038,6 +4240,8 @@ const dynamicsCreateCaseTemplate: DynamicsTemplateFunction = (
             remediationNotes: true,
             [kind.severityRelation]: { _id: true, name: true },
             [kind.stateRelation]: { name: true },
+            // The case's description names them, and its configuration item is one of them.
+            ...dynamicsCaseResourceSelect(kind),
           },
         },
       },
@@ -4064,6 +4268,7 @@ const dynamicsCreateCaseTemplate: DynamicsTemplateFunction = (
             oneuptimeUrl: "{{local.variables.oneuptimeUrl}}",
             linkColumn: "{{local.variables.dynamicsLinkColumn}}",
             customer: "{{local.variables.dynamicsCustomer}}",
+            configurationItemColumn: `{{local.variables.${DYNAMICS_CONFIGURATION_ITEM_COLUMN.name}}}`,
             severities:
               "{{local.components.find-severities-1.returnValues.models}}",
             [r]: `{{local.components.${trigger}.returnValues.model}}`,
@@ -6515,6 +6720,275 @@ const NEW_RELIC_TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
   newRelicIssueTemplate(ALERT_KIND),
 ];
 
+/* -------------------------------- SLOs -------------------------------- */
+
+/*
+ * A FEATURE FLAG TURNED OFF WHEN AN SLO BURNS ITS ERROR BUDGET TOO FAST (#8447).
+ *
+ * A release behind a flag is rolled back by turning the flag off, and the
+ * flag service, not OneUptime, holds the switch. A burn rate rule says when.
+ * The worker stamps the rule's Last Alert Created At when the rule raises
+ * its alert, and its Last Incident Declared At when it declares its
+ * incident, in an update of the rule itself (EvaluateSlos'
+ * saveLifecycleColumns). So the rule's On Update trigger, watching those
+ * two, starts the workflow once each time the rule fires. A resolve stamps
+ * the rule's resolve columns and an edit of the rule its settings, and
+ * neither starts it.
+ *
+ * Every burn rate rule of the project fires the trigger, so the If / Else
+ * goes on only for the rule whose ID was pasted into the wizard: Show ID,
+ * in the rule's menu on the SLO's Burn Rate Rules page. The API step then
+ * turns the flag off for everyone in one environment - LaunchDarkly's
+ * turnFlagOff, Unleash's environment off - whatever the flag's targeting.
+ * Flagsmith's environment default and ConfigCat's default value leave
+ * segment overrides and targeting rules serving the flag, so a gradual
+ * rollout would carry on. Those two have no template, and the docs say how
+ * to point the API step at another service (slo/release-checks.md).
+ */
+
+// The id the Builder gives the first burn rate rule On Update trigger added.
+export const SLO_BURN_RATE_RULE_TRIGGER_ID: string =
+  "service-level-objective-burn-rate-rule-on-update-1";
+
+type SloBurnRateRuleFieldFunction = (path: string) => string;
+
+// A field of the rule that fired, as the trigger passes it on.
+const sloBurnRateRuleField: SloBurnRateRuleFieldFunction = (
+  path: string,
+): string => {
+  return `{{local.components.${SLO_BURN_RATE_RULE_TRIGGER_ID}.returnValues.model.${path}}}`;
+};
+
+/*
+ * An ID as Show ID gives it: a lowercase UUID. The If / Else compares it
+ * with the rule's own as text, so one typed in capitals would never match.
+ */
+export const SLO_BURN_RATE_RULE_ID_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const SLO_BURN_RATE_RULE_ID: WorkflowTemplateVariable = {
+  name: "burnRateRuleId",
+  title: "Burn Rate Rule ID",
+  description:
+    "The rule that turns the flag off when it raises its alert or declares its incident. On the SLO's Burn Rate Rules page, open the rule's menu and pick Show ID.",
+  placeholder: "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
+  required: true,
+  isSecret: false,
+  format: {
+    pattern: SLO_BURN_RATE_RULE_ID_PATTERN,
+    message:
+      "Paste the rule's ID as Show ID gives it, from the rule's menu on the SLO's Burn Rate Rules page.",
+  },
+};
+
+// An address the workflow adds a path to: no trailing slash, query or fragment.
+const SLO_FLAG_SERVICE_URL_PATTERN: RegExp =
+  /^https?:\/\/[^\s/?#]+(?:\/[^\s?#]*[^\s/?#])?$/;
+
+type SloFlagOffTemplateFunction = (data: {
+  id: string;
+  // "LaunchDarkly"
+  service: string;
+  // "a LaunchDarkly flag"
+  aFlag: string;
+  // The flag service's settings, after the rule's ID.
+  variables: Array<WorkflowTemplateVariable>;
+  // The step that turns the flag off, which the If / Else's Yes leads to.
+  turnOff: TemplateColumnStep;
+}) => TemplateDefinition;
+
+const sloFlagOffTemplate: SloFlagOffTemplateFunction = (data: {
+  id: string;
+  service: string;
+  aFlag: string;
+  variables: Array<WorkflowTemplateVariable>;
+  turnOff: TemplateColumnStep;
+}): TemplateDefinition => {
+  return {
+    id: data.id,
+    name: `Turn ${data.aFlag} off when an SLO burns too fast`,
+    description: `Turns ${data.aFlag} off in one environment as soon as one of an SLO's burn rate rules fires.`,
+    teaches:
+      "How a burn rate rule starts a workflow when it fires, and how an If / Else keeps the workflow to that one rule.",
+    category: WorkflowTemplateCategory.Slos,
+    icon: IconProp.Flag,
+    workflowName: `Turn the ${data.service} flag off on a fast burn`,
+    workflowDescription: `Turns a ${data.service} flag off when the burn rate rule in the burnRateRuleId variable raises its alert or declares its incident.`,
+    variables: [SLO_BURN_RATE_RULE_ID, ...data.variables],
+    graph: columnGraph([
+      {
+        componentId: SLO_BURN_RATE_RULE_TRIGGER_ID,
+        metadataId: "service-level-objective-burn-rate-rule-on-update",
+        componentType: ComponentType.Trigger,
+        args: {
+          // Stamped only when the rule fires: never by a resolve or an edit.
+          "listen-on": {
+            lastAlertCreatedAt: true,
+            lastIncidentCreatedAt: true,
+          },
+          select: {
+            _id: true,
+            name: true,
+            serviceLevelObjective: {
+              name: true,
+            },
+            lastAlertCreatedAt: true,
+            lastIncidentCreatedAt: true,
+          },
+        },
+      },
+      {
+        componentId: "if-else-1",
+        metadataId: ComponentID.IfElse,
+        componentType: ComponentType.Component,
+        from: "success",
+        args: {
+          "input-1-type": ConditionValueType.Text,
+          "input-1": sloBurnRateRuleField("_id"),
+          operator: ConditionOperator.EqualTo,
+          "input-2-type": ConditionValueType.Text,
+          "input-2": "{{local.variables.burnRateRuleId}}",
+        },
+      },
+      { ...data.turnOff, from: "yes" },
+    ]),
+  };
+};
+
+const SLO_TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
+  sloFlagOffTemplate({
+    id: "slo-burn-launchdarkly-flag-off",
+    service: "LaunchDarkly",
+    aFlag: "a LaunchDarkly flag",
+    variables: [
+      {
+        name: "launchDarklyAccessToken",
+        title: "LaunchDarkly Access Token",
+        description:
+          "An API access token whose role can update the flag, from the Authorization page of LaunchDarkly's settings.",
+        placeholder: "api-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+        required: true,
+        isSecret: true,
+      },
+      {
+        name: "launchDarklyProjectKey",
+        title: "LaunchDarkly Project Key",
+        description:
+          "The key of the LaunchDarkly project the flag is in, such as default.",
+        placeholder: "default",
+        required: true,
+        isSecret: false,
+      },
+      {
+        name: "launchDarklyFlagKey",
+        title: "LaunchDarkly Flag Key",
+        description:
+          "The flag's key, as LaunchDarkly shows it under the flag's name.",
+        placeholder: "new-checkout",
+        required: true,
+        isSecret: false,
+      },
+      {
+        name: "launchDarklyEnvironmentKey",
+        title: "LaunchDarkly Environment Key",
+        description:
+          "The key of the environment to turn the flag off in, such as production.",
+        placeholder: "production",
+        required: true,
+        isSecret: false,
+      },
+    ],
+    turnOff: {
+      componentId: "api-patch-1",
+      metadataId: ComponentID.ApiPatch,
+      componentType: ComponentType.Component,
+      args: {
+        url: "https://app.launchdarkly.com/api/v2/flags/{{local.variables.launchDarklyProjectKey}}/{{local.variables.launchDarklyFlagKey}}",
+        "request-headers": {
+          Authorization: "{{local.variables.launchDarklyAccessToken}}",
+          // A semantic patch: instructions, not a JSON patch of the flag.
+          "Content-Type":
+            "application/json; domain-model=launchdarkly.semanticpatch",
+        },
+        "request-body": jsonText({
+          environmentKey: "{{local.variables.launchDarklyEnvironmentKey}}",
+          // Kept in the flag's audit log in LaunchDarkly.
+          comment: `Turned off by OneUptime: the burn rate rule ${sloBurnRateRuleField("name")} of the SLO ${sloBurnRateRuleField("serviceLevelObjective.name")} fired.`,
+          instructions: [{ kind: "turnFlagOff" }],
+        }),
+      },
+    },
+  }),
+  sloFlagOffTemplate({
+    id: "slo-burn-unleash-flag-off",
+    service: "Unleash",
+    aFlag: "an Unleash flag",
+    variables: [
+      {
+        name: "unleashUrl",
+        title: "Unleash URL",
+        description:
+          "The address you open Unleash at, such as https://unleash.example.com, with no trailing slash. The workflow calls Unleash's Admin API there.",
+        placeholder: "https://unleash.example.com",
+        required: true,
+        isSecret: false,
+        format: {
+          pattern: SLO_FLAG_SERVICE_URL_PATTERN,
+          message:
+            "Type the address you open Unleash at, starting with https:// and with no trailing slash.",
+        },
+      },
+      {
+        name: "unleashApiToken",
+        title: "Unleash API Token",
+        description:
+          "A service account token or a personal access token that can turn the flag off in the environment.",
+        placeholder: "user:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        required: true,
+        isSecret: true,
+      },
+      {
+        name: "unleashProjectId",
+        title: "Unleash Project ID",
+        description:
+          "The ID of the Unleash project the flag is in, such as default.",
+        placeholder: "default",
+        required: true,
+        isSecret: false,
+      },
+      {
+        name: "unleashFlagName",
+        title: "Unleash Flag Name",
+        description: "The flag's name, as Unleash shows it.",
+        placeholder: "new-checkout",
+        required: true,
+        isSecret: false,
+      },
+      {
+        name: "unleashEnvironment",
+        title: "Unleash Environment",
+        description:
+          "The environment to turn the flag off in, such as production.",
+        placeholder: "production",
+        required: true,
+        isSecret: false,
+      },
+    ],
+    turnOff: {
+      componentId: "api-post-1",
+      metadataId: ComponentID.ApiPost,
+      componentType: ComponentType.Component,
+      args: {
+        url: "{{local.variables.unleashUrl}}/api/admin/projects/{{local.variables.unleashProjectId}}/features/{{local.variables.unleashFlagName}}/environments/{{local.variables.unleashEnvironment}}/off",
+        "request-headers": {
+          // The token as it is: Unleash's Admin API takes no Bearer.
+          Authorization: "{{local.variables.unleashApiToken}}",
+        },
+      },
+    },
+  }),
+];
+
 /*
  * WHAT IS POSTED TO A WEBHOOK, SHOWN IN SLACK.
  *
@@ -7955,6 +8429,9 @@ const TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
     },
   },
 
+  /* -------------------------------- SLOs -------------------------------- */
+  ...SLO_TEMPLATE_DEFINITIONS,
+
   /* ------------------------------ On-Call ------------------------------ */
   {
     id: "oncall-executed-slack",
@@ -7966,7 +8443,7 @@ const TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
     icon: IconProp.Phone,
     workflowName: "Notify Slack on on-call execution status",
     workflowDescription:
-      "Posts to Slack whenever an on-call duty policy execution changes status.",
+      "Posts to Slack whenever an on-call policy execution changes status.",
     variables: [SLACK_WEBHOOK_URL],
     graph: {
       nodes: [
@@ -8361,7 +8838,7 @@ const TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
     icon: IconProp.Calendar,
     workflowName: "Announce maintenance in Slack",
     workflowDescription:
-      "Posts to Slack whenever a scheduled maintenance event is created.",
+      "Posts to Slack whenever a maintenance event is created.",
     variables: [SLACK_WEBHOOK_URL],
     graph: {
       nodes: [
@@ -8416,7 +8893,7 @@ const TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
     icon: IconProp.Calendar,
     workflowName: "Announce maintenance in Mattermost",
     workflowDescription:
-      "Posts to Mattermost whenever a scheduled maintenance event is created.",
+      "Posts to Mattermost whenever a maintenance event is created.",
     variables: [MATTERMOST_WEBHOOK_URL],
     graph: {
       nodes: [
@@ -9065,6 +9542,92 @@ export const buildGraphForTemplate: BuildGraphForTemplateFunction = (
 
   return buildTemplateGraph(spec, generateId);
 };
+
+type WithoutReferencesFunction = (
+  value: JSONValue,
+  references: Array<string>,
+) => JSONValue;
+
+// The value with each of these references taken out of its text, however deep it sits.
+const withoutReferences: WithoutReferencesFunction = (
+  value: JSONValue,
+  references: Array<string>,
+): JSONValue => {
+  if (typeof value === "string") {
+    return references.reduce((text: string, reference: string): string => {
+      return text.split(reference).join("");
+    }, value);
+  }
+
+  if (Array.isArray(value)) {
+    return (value as Array<JSONValue>).map((entry: JSONValue): JSONValue => {
+      return withoutReferences(entry, references);
+    });
+  }
+
+  if (value && typeof value === "object") {
+    const result: JSONObject = {};
+
+    for (const [key, entry] of Object.entries(value as JSONObject)) {
+      result[key] = withoutReferences(entry as JSONValue, references);
+    }
+
+    return result;
+  }
+
+  return value;
+};
+
+export type EmptyBlankSettingReferencesFunction = (props: {
+  graph: JSONObject;
+  template: WorkflowTemplate;
+  /** What was typed into each of the template's fields, by name. */
+  values: Record<string, string | undefined>;
+}) => JSONObject;
+
+/*
+ * A setting marked emptyWhenBlank, left blank, as the create wizard writes
+ * it: no workflow variable is made for it, and each reference to it, in any
+ * argument of any step, becomes empty text. Edits the graph in place and
+ * hands it back. A setting that was filled in keeps its references.
+ */
+export const emptyBlankSettingReferences: EmptyBlankSettingReferencesFunction =
+  (props: {
+    graph: JSONObject;
+    template: WorkflowTemplate;
+    values: Record<string, string | undefined>;
+  }): JSONObject => {
+    const references: Array<string> = props.template.variables
+      .filter((variable: WorkflowTemplateVariable): boolean => {
+        const value: string | undefined = props.values[variable.name];
+
+        return Boolean(variable.emptyWhenBlank) && !value?.trim();
+      })
+      .map((variable: WorkflowTemplateVariable): string => {
+        return `{{local.variables.${variable.name}}}`;
+      });
+
+    if (references.length === 0) {
+      return props.graph;
+    }
+
+    for (const node of (props.graph["nodes"] || []) as Array<JSONObject>) {
+      const data: JSONObject | undefined = node["data"] as
+        | JSONObject
+        | undefined;
+      const args: JSONObject | undefined = data?.["arguments"] as
+        | JSONObject
+        | undefined;
+
+      if (!data || !args) {
+        continue;
+      }
+
+      data["arguments"] = withoutReferences(args, references) as JSONObject;
+    }
+
+    return props.graph;
+  };
 
 /*
  * The handful the picker opens on. Forty-odd templates shown at once, each as

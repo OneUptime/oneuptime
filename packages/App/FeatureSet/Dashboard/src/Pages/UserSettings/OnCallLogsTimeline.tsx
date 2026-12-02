@@ -1,7 +1,6 @@
 import NotificationMethodView from "../../Components/NotificationMethods/NotificationMethod";
 import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
-import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
@@ -9,9 +8,9 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IconProp from "Common/Types/Icon/IconProp";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { PASS_ON_PAGE_TEXT } from "../../Components/OnCallPolicy/PassOn/PassOnPage";
 import { withEscalatedStatusLabel } from "../../Components/OnCallPolicy/PassOn/PassedOnStatus";
+import { withNotAnsweredStatusLabel } from "../../Components/OnCallPolicy/NotAnsweredStatus";
+import OnCallLogNotificationStatus from "../../Components/OnCallPolicy/OnCallLogNotificationStatus";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
@@ -20,6 +19,14 @@ import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
 import User from "Common/UI/Utils/User";
 import SelectEntityField from "Common/UI/Types/SelectEntityField";
 import UserOnCallLogTimeline from "Common/Models/DatabaseModels/UserOnCallLogTimeline";
+import ResultLine from "../../Components/OnCallTestPage/ResultLine";
+import {
+  getOnCallLogNotificationWords,
+  ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
+  ON_CALL_PAGE_CHANNEL_COLUMNS,
+} from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
@@ -30,9 +37,16 @@ import React, {
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
 
+  const translator: Translator = useTranslator();
   const [showViewStatusMessageModal, setShowViewStatusMessageModal] =
     useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>("");
+  /*
+   * The notification whose message the dialog shows: why it was not sent,
+   * in the reader's words, read from its line and the method it went by -
+   * or drawn as written (OnCallLogLineWords, #8330).
+   */
+  const [statusNotification, setStatusNotification] =
+    useState<UserOnCallLogTimeline | null>(null);
 
   const getModelTable: GetReactElementFunction = (): ReactElement => {
     return (
@@ -55,11 +69,17 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
         cardProps={{
           title: "Notification Timeline",
           description:
-            "Each notification sent to you, how it was sent and whether it was delivered. If one failed, its status message says why.",
+            "Each notification sent to you, how it was sent and what became of it. If one failed, its status message says why.",
         }}
         selectMoreFields={{
           statusMessage: true,
           ...NotificationMethodUtil.getSelectForNotificationMethods<UserOnCallLogTimeline>(),
+          /*
+           * The method it went by, even when the method is gone since, and
+           * whether it was a test page's: its line is worded by both (#8330).
+           */
+          ...ON_CALL_PAGE_CHANNEL_COLUMNS,
+          userNotificationEventType: true,
         }}
         noItemsMessage={"No notifications sent out so far."}
         showRefreshButton={true}
@@ -75,7 +95,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
               onError: ErrorFunction,
             ) => {
               try {
-                setStatusMessage(item["statusMessage"] as string);
+                setStatusNotification(item);
                 setShowViewStatusMessageModal(true);
 
                 onCompleteAction();
@@ -102,9 +122,15 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Status",
             type: FieldType.Element,
 
-            // The notification you escalated from: stored "Passed On", offered as Escalated.
-            filterDropdownOptions: withEscalatedStatusLabel(
-              DropdownUtil.getDropdownOptionsFromEnum(UserNotificationStatus),
+            /*
+             * The notification you escalated from: stored "Passed On",
+             * offered as Escalated. A call you did not pick up: stored "Not
+             * Answered", offered as Not answered.
+             */
+            filterDropdownOptions: withNotAnsweredStatusLabel(
+              withEscalatedStatusLabel(
+                DropdownUtil.getDropdownOptionsFromEnum(UserNotificationStatus),
+              ),
             ),
           },
         ]}
@@ -138,43 +164,13 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Status",
             type: FieldType.Element,
 
+            /*
+             * As its own log draws it, where the notification says that for
+             * certain - an email's Success, an answered call - and otherwise
+             * its own status, in the colour of where it stands (#11416).
+             */
             getElement: (item: UserOnCallLogTimeline): ReactElement => {
-              if (item["status"] === UserNotificationStatus.Sent) {
-                return (
-                  <Pill color={Green} text={UserNotificationStatus.Sent} />
-                );
-              } else if (
-                item["status"] === UserNotificationStatus.Acknowledged
-              ) {
-                return (
-                  <Pill
-                    color={Green}
-                    text={UserNotificationStatus.Acknowledged}
-                  />
-                );
-              } else if (item["status"] === UserNotificationStatus.Error) {
-                return (
-                  <Pill color={Yellow} text={UserNotificationStatus.Error} />
-                );
-              } else if (item["status"] === UserNotificationStatus.Sending) {
-                return (
-                  <Pill color={Yellow} text={UserNotificationStatus.Sending} />
-                );
-              } else if (item["status"] === UserNotificationStatus.Skipped) {
-                return (
-                  <Pill color={Yellow} text={UserNotificationStatus.Skipped} />
-                );
-              } else if (item["status"] === UserNotificationStatus.PassedOn) {
-                // The notification you escalated the page from.
-                return (
-                  <Pill
-                    color={Yellow}
-                    text={PASS_ON_PAGE_TEXT.passedOnStatus}
-                  />
-                );
-              }
-
-              return <Pill color={Red} text={UserNotificationStatus.Error} />;
+              return <OnCallLogNotificationStatus notification={item} />;
             },
           },
         ]}
@@ -189,7 +185,21 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       {showViewStatusMessageModal ? (
         <ConfirmModal
           title={"Status Message"}
-          description={statusMessage}
+          description={
+            <ResultLine
+              statusMessage={statusNotification?.statusMessage || ""}
+              words={
+                statusNotification
+                  ? getOnCallLogNotificationWords(
+                      translator,
+                      statusNotification,
+                    )
+                  : null
+              }
+              className={ON_CALL_LOG_DIALOG_LINE_CLASS_NAME}
+              dataTestId="user-on-call-log-timeline-status-message"
+            />
+          }
           submitButtonText={"Close"}
           onSubmit={async () => {
             setShowViewStatusMessageModal(false);

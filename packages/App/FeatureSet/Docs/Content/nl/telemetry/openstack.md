@@ -1,9 +1,9 @@
 # OpenStack-agent
 
-De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitors](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [probe](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
+De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitors](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [sonde](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
 
 :::cards
-- [Probe of agent?](/docs/telemetry/openstack-agentless#sonde-of-agent): Welke u kiest, voor een cloud die met beide kan.
+- [Sonde of agent?](/docs/telemetry/openstack-agentless#sonde-of-agent): Welke u kiest, voor een cloud die met beide kan.
 - [Kies hoeveel hij ziet](#kies-hoeveel-de-agent-ziet): OpenStack kent geen algemene alleen-lezenrol, dus zijn er drie niveaus.
 - [De agent installeren](#de-agent-installeren): Een referentie, daarna het installatiescript, Docker Compose of helemaal geen Docker.
 - [Wat het uw cloud kost](#wat-het-uw-cloud-kost): Wat elke instelling leest en hoe u die wijzigt.
@@ -11,10 +11,10 @@ De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents,
 - [Uitgaven](#uitgaven): Wie wat gebruikt, wat dat kost tegen uw prijzen of zoals CloudKitty het heeft gewaardeerd, en wat er teruggewonnen kan worden.
 - [Statuspagina's en projecten berichten](#statuspaginas-en-projecten-berichten): Een pagina per regio in één stap, en alleen de projecten berichten die een storing raakt.
 - [Servicelogboeken](#servicelogboeken): Geparseerd, met een verzoek gevolgd over services heen.
-- [Levenscyclusgebeurtenissen](#levenscyclusgebeurtenissen): Instantieacties in de feed en op grafieken, uit notificaties of via een probe.
+- [Levenscyclusgebeurtenissen](#levenscyclusgebeurtenissen): Instantieacties in de feed en op grafieken, uit notificaties of via een sonde.
 - [Wie deed wat](#wie-deed-wat): Auditsporen in Security Events.
 - [Een verzoek traceren](#verzoeken-traceren-door-het-controlevlak): Eén ondertekend verzoek, gevolgd over het controlevlak.
-- [Van buitenaf controleren](#de-cloud-van-buitenaf-controleren): Of iemand daadwerkelijk een instantie kan starten, vanaf een probe buiten de cloud.
+- [Van buitenaf controleren](#de-cloud-van-buitenaf-controleren): Of iemand daadwerkelijk een instantie kan starten, vanaf een sonde buiten de cloud.
 - [Zonder internet](#zonder-internet): De vier images van de agent en hoe u ze naar een eigen registry kopieert.
 - [Per implementatietool](/docs/telemetry/openstack-deployment-tools): Kolla-Ansible, OpenStack-Ansible, OpenStack-Helm, Atmosphere, Sunbeam, Red Hat en Mirantis.
 - [Probleemoplossing](#probleemoplossing): Een diagnostisch script en de gebruikelijke problemen.
@@ -244,7 +244,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 
 De agent ziet de rijen van dat project uit Cinder en Neutron en geen infrastructuur. Drie dingen om te weten voordat u dit kiest:
 
-- **Via de agent toont het helemaal geen instanties.** De exporter vraagt Nova om de servers van alle projecten, Nova weigert een gewone reader, en die lezing mislukt als geheel. Alleen een OneUptime-probe, die zonder deze agent verzamelt, kan de instanties van één project opsommen.
+- **Via de agent toont het helemaal geen instanties.** De exporter vraagt Nova om de servers van alle projecten, Nova weigert een gewone reader, en die lezing mislukt als geheel. Alleen een OneUptime-sonde, die zonder deze agent verzamelt, kan de instanties van één project opsommen.
 - **Het kan misschien schrijven.** Op een cloud waar Cinder `enforce_new_defaults` uit heeft, kan gewone `reader` ook volumes in zijn project aanmaken. Op Epoxy, Flamingo en Gazpacho lukte dat (`202`), en op Hibiscus werd het geweigerd (`403`), omdat DevStack `enforce_new_defaults` alleen daar aanzet. Cinders eigen standaard is uit.
 - **Placement lijkt niet te antwoorden.** Elke aanroep die het doet wordt geweigerd, en de exporter meldt dat zoals hij een gestopte Placement meldt: `openstack_placement_up 0`, op alle vijf de clouds die we vastleggen. De pagina's kunnen dat onderscheiden aan de hand van wat er verder voor deze referentie gesloten is, en zeggen het. Het sjabloon [Placement API Down](/docs/monitor/openstack-monitor#kant-en-klare-waarschuwingssjablonen) kan dat niet, dus laat dat sjabloon op dit niveau weg.
 :::
@@ -288,10 +288,16 @@ Maak dan een `.env`-bestand:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` noemt elke regio, tussen vierkante haken, en `COMPOSE_PROFILES` start de meegeleverde exporter en de [AI-agent](#ai-agent). Beide bestanden bevatten geheimen. De exporter draait als uid 65532 en moet het enige account zijn dat `clouds.yaml` kan lezen. Start de agent:
@@ -359,7 +365,7 @@ Het installatiescript schrijft deze naar `/opt/oneuptime-openstack-agent/.env`; 
 | Variabele | Vereist | Beschrijving |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Uw OneUptime-URL, zoals `https://oneuptime.com` of uw zelf gehoste instantie. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | De ingestiesleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. |
 | `OPENSTACK_CLOUD_NAME` | Ja | De naam van de cloud in OneUptime, op elke metriek gezet als resourceattribuut `openstack.cloud.name`. Houd hem stabiel: wijzigen registreert een nieuwe cloud. Standaard `openstack`. |
 | `OPENSTACK_AUTH_URL` | Meegeleverde exporter | Een antwoord op het installatiescript: de Keystone-auth-URL. `/v3` wordt toegevoegd als het ontbreekt. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Ja | De regio's, tussen vierkante haken, zoals `[RegionOne,RegionTwo]`, elk de naam van een vermelding in `clouds.yaml`. Standaard `[RegionOne]`. |
@@ -380,6 +386,12 @@ Het installatiescript schrijft deze naar `/opt/oneuptime-openstack-agent/.env`; 
 | `OPENSTACK_AGENT_SERVICES` | Nee | Welke services deze agent leest, om [een cloud tussen agents te delen](/docs/telemetry/openstack-very-large-clouds#een-cloud-delen-tussen-verzamelaars), zoals `compute\|placement`. Standaard alle. |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | Nee | Wat de collector in het geheugen mag houden. De scrape van een zeer grote cloud heeft meer nodig dan de standaard van `512`. |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | Nee | `openstack_database_exporter`, voor [het databasepad](/docs/telemetry/openstack-very-large-clouds#het-databasepad): `[openstack-database-exporter:9180]`. Standaard geen. De andere instellingen van dat pad staan daar vermeld. |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | Nee | De containernaam van de collector. Standaard `oneuptime-openstack-agent`. De agent van een tweede cloud op dezelfde machine heeft eigen namen nodig: zie [Meerdere clouds bewaken](#meerdere-clouds-bewaken). Het installatiescript noemt de containers van een nieuwe agent naar zijn map, tenzij u ze instelt, en behoudt ze wanneer u het script opnieuw uitvoert. |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | Nee | De containernaam van de meegeleverde exporter. Standaard `oneuptime-openstack-exporter`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-openstack-exporter-cloud2`. |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | Nee | De containernaam van de quota-exporter. Standaard `oneuptime-openstack-quota-exporter`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-openstack-quota-exporter-cloud2`. |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | Nee | De containernaam van de database-exporter. Standaard `oneuptime-openstack-database-exporter`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-openstack-database-exporter-cloud2`. |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | Nee | De containernaam van de workerstatus-exporter. Standaard `oneuptime-openstack-worker-state-exporter`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-openstack-worker-state-exporter-cloud2`. |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | Nee | De containernaam van de AI-agent. Standaard `oneuptime-openstack-ai-agent`, en voor een tweede agent een naam naast die van zijn collector, zoals `oneuptime-openstack-ai-agent-cloud2`. |
 
 Het installatiescript leest de referentie ook uit de omgeving, om zijn vragen over te slaan: `OPENSTACK_APPLICATION_CREDENTIAL_ID` en `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`, of `OPENSTACK_USERNAME`, `OPENSTACK_PASSWORD`, `OPENSTACK_PROJECT_NAME`, `OPENSTACK_USER_DOMAIN_NAME` en `OPENSTACK_PROJECT_DOMAIN_NAME`. Ze hebben eigen namen in plaats van de `OS_*`-namen die een openrc-bestand instelt, zodat de ingeladen openrc van een admin nooit de referentie van de agent wordt zonder dat iemand het gevraagd wordt. Een application credential is beter dan een gebruikersnaam en wachtwoord: het kan tot lezen beperkt worden en kan verlopen.
 
@@ -499,7 +511,7 @@ Drie openstaande upstream-issues bepalen dit alles, en het project heeft ook [om
 
 ## Bare metal
 
-Als uw cloud Ironic draait, krijgt hij een sectie **Bare metal** met elke node die Ironic aan de referentie toont: waar hij zit in de toestandsmachine van Ironic, zijn stroom, of iemand hem in onderhoud heeft gezet en waarom, zijn resourceklasse, en wanneer Ironic hem voor het laatst zag bewegen. Een cloud zonder Ironic heeft zo'n sectie niet, geen waarschuwing erover en geen regel op een pagina.
+Als uw cloud Ironic draait, krijgt zijn sectie **Rekenkracht** een pagina **Bare metal** met elke node die Ironic aan de referentie toont: waar hij zit in de toestandsmachine van Ironic, zijn stroom, of iemand hem in onderhoud heeft gezet en waarom, zijn resourceklasse, en wanneer Ironic hem voor het laatst zag bewegen. Een cloud zonder Ironic heeft zo'n pagina niet, geen waarschuwing erover en geen regel op een pagina.
 
 Een node is geen hypervisor, ook al vermelden Nova en Placement hem allebei als zodanig onder zijn UUID, dus hij telt niet mee als plek om een virtuele machine te draaien. Hoeveel nodes van elke resourceklasse een instantie kunnen nemen staat op de pagina Bare metal, voor de nodes die Ironic aan deze referentie toont, en op de pagina [Capaciteit](#capaciteit), voor elke node die Placement bijhoudt.
 
@@ -517,8 +529,8 @@ Wat iemand nodig heeft, op dezelfde regels als de [waarschuwingssjablonen](/docs
 Elk van deze is vastgelegd op een echte DevStack, en elke pagina zegt het waar het ertoe doet:
 
 - **Ironic toont een project alleen de nodes die het bezit.** Placement antwoordt iedereen, dus waar het een node bevat die Ironic niet vermeldde, zegt de pagina dat de lijst niet die van de hele cloud is. Volgens Ironics standaardbeleid leest alleen een referentie met systeemscope elke node, of een waarvan de rol `baremetal:node:list_all` heeft.
-- **De exporter draagt niet waarom een node mislukte.** Hij heeft een onderhoudsreden en geen `last_error`, en Ironic kan `last_error` binnen ongeveer een minuut toch leegmaken terwijl de node nog mislukt is: dat deed het bij een mislukte clean, en liet dat van een mislukte deploy staan. Kijk dus meteen met `openstack baremetal node show <node> -c last_error`, of in het logboek van de conductor. Een [probe](/docs/telemetry/openstack-agentless) leest `last_error` en bewaart de laatste die hij zag.
-- **De exporter heeft geen conductors.** Alleen een probe leest ze, en Ironic weigert de referentie van een project de lijst tenzij het beleid iets anders zegt (`baremetal:conductor:get`).
+- **De exporter draagt niet waarom een node mislukte.** Hij heeft een onderhoudsreden en geen `last_error`, en Ironic kan `last_error` binnen ongeveer een minuut toch leegmaken terwijl de node nog mislukt is: dat deed het bij een mislukte clean, en liet dat van een mislukte deploy staan. Kijk dus meteen met `openstack baremetal node show <node> -c last_error`, of in het logboek van de conductor. Een [sonde](/docs/telemetry/openstack-agentless) leest `last_error` en bewaart de laatste die hij zag.
+- **De exporter heeft geen conductors.** Alleen een sonde leest ze, en Ironic weigert de referentie van een project de lijst tenzij het beleid iets anders zegt (`baremetal:conductor:get`).
 - **Een gestopte Ironic leest hetzelfde als geen Ironic.** Gevraagd naar een Ironic die gestopt is, antwoordt de exporter met een lege 200, zoals bij een cloud die hem nooit had. Een pagina zegt dus alleen dat hij niets van Ironic heeft gehoord en dat de nodes zijn zoals ze het laatst lazen. Hij zegt nooit down. Twee weken nadat de rest van de cloud het laatst zonder Ironic rapporteerde, verdwijnen die rijen, en ze komen terug als Ironic terugkomt.
 
 ## Capaciteit
@@ -529,19 +541,19 @@ Alles erop is allocatie: wat is beloofd, niet wat druk is. Een inactieve instant
 
 **Wat capaciteit is.** Voor elke resource provider en resourceklasse is capaciteit `(total - reserved) x allocation_ratio`, en allocated is wat Placement heeft beloofd. Dat telt op per zone, aggregate, regio en cloud. Een host waarvan `nova-compute` down is blijft zijn laatste aantallen melden, en een uitgeschakelde neemt niets meer aan, dus geen van beide telt als ruimte. Wat ze bevatten staat er nog wel, en een voorspelling telt het mee.
 
-**Bare metal.** Een node neemt één instantie in zijn geheel, dus een cloud met Ironic krijgt een eigen tabel, per resourceklasse: hoeveel nodes, hoeveel er een instantie kunnen nemen, hoeveel er in gebruik zijn, en hoeveel er worden tegengehouden omdat Nova's Ironic-driver ze nu niet kan gebruiken. Dit zijn Placements eigen aantallen, dus ze zijn die van de hele cloud ook waar Ironic een project alleen toont wat het bezit, en ze zitten niet in de vCPU's en het geheugen hierboven. Een probe leest welke klasse een flavor vraagt en telt hem tegen deze mee. De exporter van de agent zegt dat niet, dus op de agent telt een bare-metalflavor als zijn vCPU's, geheugen en schijf, op hosts.
+**Bare metal.** Een node neemt één instantie in zijn geheel, dus een cloud met Ironic krijgt een eigen tabel, per resourceklasse: hoeveel nodes, hoeveel er een instantie kunnen nemen, hoeveel er in gebruik zijn, en hoeveel er worden tegengehouden omdat Nova's Ironic-driver ze nu niet kan gebruiken. Dit zijn Placements eigen aantallen, dus ze zijn die van de hele cloud ook waar Ironic een project alleen toont wat het bezit, en ze zitten niet in de vCPU's en het geheugen hierboven. Een sonde leest welke klasse een flavor vraagt en telt hem tegen deze mee. De exporter van de agent zegt dat niet, dus op de agent telt een bare-metalflavor als zijn vCPU's, geheugen en schijf, op hosts.
 
 **Hoeveel er nog passen.** Elke flavor wordt host voor host geteld, omdat een instantie alles wat hij vraagt op één host nodig heeft. Naast het aantal staat wat het zou zijn als alles wat vrij is op één host stond, waaraan een volle cloud van een gefragmenteerde wordt onderscheiden. Een flavor die geen enkele host zelfs leeg zou kunnen bevatten zegt **Te groot voor elke host**, en daarover waarschuwt nooit iets. Aantallen gelden voor een instantie die van een image is gestart: een instantie die van een volume is gestart vraagt geen rootschijf.
 
 De pagina zegt waar elk aantal vandaan kwam:
 
-| | Via een probe | Via de agent |
+| | Via een sonde | Via de agent |
 | --- | --- | --- |
 | **Geteld vanaf** | `GET /allocation_candidates`, wat Nova's scheduler vraagt, zoals [StackHPC's os-capacity](https://github.com/stackhpc/os-capacity) doet. Inventarissen vullen zich aan tot de beurt van een flavor weer komt | De Placement-reeksen die de exporter al verstuurt: `openstack_placement_resource_{total,reserved,allocation_ratio,usage}` |
 | **Ziet traits en geneste providers** | Ja. De extra specs van een flavor worden ook gevraagd, dus `trait:` en `resources:` tellen mee | Nee: de flavorreeks van de exporter heeft geen extra specs, dus een flavor die een trait nodig heeft telt elke host, en de pagina zegt dat |
 | **De `max_unit` van een host** | Die van Placement zelf | Genomen als het totaal van de host, wat Nova instelt |
 
-Een probe vraagt zacht, omdat dit de ene lezing is die Placement aan het werk zet. Hij vraagt over één flavorvorm tegelijk, dus flavors die hetzelfde vragen zijn één vraag, en hoogstens 4 per verzameling, bij toerbeurt, hoeveel flavors er ook zijn. Een cloud van 40 flavors die elke 2 minuten wordt verzameld kost dus 2 aanroepen per minuut en is in 20 minuten rond. Elk antwoord is beperkt tot 1.000 hosts, wat Nova's eigen `max_placement_results` is: het werk van één boot. Een aantal uit een zo lang antwoord is een ondergrens, en de pagina zegt **Minstens**. Hij vraagt niets bij zijn eerste verzameling, niets wanneer Placement die verzameling traag was, en een uur niets nadat een referentie is geweigerd, omdat het aantal uit inventarissen er toch is. Een application credential of de rol `oneuptime_monitoring` heeft nodig dat `/allocation_candidates` is toegestaan: het staat in `access/application-credential-access-rules.json` en `access/policy/placement.yaml`.
+Een sonde vraagt zacht, omdat dit de ene lezing is die Placement aan het werk zet. Hij vraagt over één flavorvorm tegelijk, dus flavors die hetzelfde vragen zijn één vraag, en hoogstens 4 per verzameling, bij toerbeurt, hoeveel flavors er ook zijn. Een cloud van 40 flavors die elke 2 minuten wordt verzameld kost dus 2 aanroepen per minuut en is in 20 minuten rond. Elk antwoord is beperkt tot 1.000 hosts, wat Nova's eigen `max_placement_results` is: het werk van één boot. Een aantal uit een zo lang antwoord is een ondergrens, en de pagina zegt **Minstens**. Hij vraagt niets bij zijn eerste verzameling, niets wanneer Placement die verzameling traag was, en een uur niets nadat een referentie is geweigerd, omdat het aantal uit inventarissen er toch is. Een application credential of de rol `oneuptime_monitoring` heeft nodig dat `/allocation_candidates` is toegestaan: het staat in `access/application-credential-access-rules.json` en `access/policy/placement.yaml`.
 
 **Naast wat hosts echt gebruiken.** Waar [echt gebruik](#echt-gebruik) OneUptime bereikt, zet de pagina de verhouding die u instelde naast wat de hosts echt gebruiken op hun piek over een dag, en de verhouding waarbij ze de grens van 90% zouden bereiken die **Hypervisor CPU Saturated** en **Hypervisor Memory Pressure** trekken. Het is een rechte lijn uit één dag van één workload, dus het zegt hoever een verhouding kon verschuiven, niet dat u dat moet doen. Het zegt niets totdat meer dan de helft van de hosts van een zone rapporteert.
 
@@ -558,7 +570,7 @@ nova-manage placement audit --verbose --delete
 
 **Waarschuwingen.** **Flavor Can No Longer Be Placed**, **Capacity Forecast Under 14 Days** en **Reserved Headroom Gone** lezen reeksen die OneUptime uit dezelfde samenvatting schrijft. Ze staan in de [sjablonen van de monitor](/docs/monitor/openstack-monitor#kant-en-klare-waarschuwingssjablonen) en op de pagina **Aanbevelingen** van de cloud.
 
-**Wat het kost.** Niets op de agent. Een probe voegt de bovenstaande aanroepen toe. OneUptime schrijft elke twee minuten ongeveer 2 reeksen voor elke resourceklasse van een zone, extern netwerk en opslagpool, en één voor elke flavor die mensen kunnen vragen, gefactureerd als elke andere metriek.
+**Wat het kost.** Niets op de agent. Een sonde voegt de bovenstaande aanroepen toe. OneUptime schrijft elke twee minuten ongeveer 2 reeksen voor elke resourceklasse van een zone, extern netwerk en opslagpool, en één voor elke flavor die mensen kunnen vragen, gefactureerd als elke andere metriek.
 
 ## Uitgaven
 
@@ -587,9 +599,9 @@ Een prijs van nul betekent geen prijs, niet een gratis cloud. Wat geen prijs hee
 
 ### CloudKitty
 
-Als de cloud [CloudKitty](https://github.com/openstack/cloudkitty) draait, vervangt wat het waardeerde de berekening, project voor project, en de pagina zegt welke hij gebruikte. Een probe vraagt eens per uur, voor deze maand en de vorige, en het wordt gevraagd aan `GET /v2/summary`, of `GET /v1/report/summary` op een CloudKitty die daarvoor te oud is. Dat zijn hoogstens twee verzoeken per 1.000 projecten per uur, plus een verzoek om zijn versie elke keer dat hij wordt gelezen.
+Als de cloud [CloudKitty](https://github.com/openstack/cloudkitty) draait, vervangt wat het waardeerde de berekening, project voor project, en de pagina zegt welke hij gebruikte. Een sonde vraagt eens per uur, voor deze maand en de vorige, en het wordt gevraagd aan `GET /v2/summary`, of `GET /v1/report/summary` op een CloudKitty die daarvoor te oud is. Dat zijn hoogstens twee verzoeken per 1.000 projecten per uur, plus een verzoek om zijn versie elke keer dat hij wordt gelezen.
 
-- **Alleen een [probe](/docs/telemetry/openstack-agentless) kan het lezen.** De exporter van de agent heeft geen reeksen voor CloudKitty, dus een cloud die via een agent is verbonden berekent, en zegt dat.
+- **Alleen een [sonde](/docs/telemetry/openstack-agentless) kan het lezen.** De exporter van de agent heeft geen reeksen voor CloudKitty, dus een cloud die via een agent is verbonden berekent, en zegt dat.
 - **Wat het ziet is wat de referentie mag zien.** CloudKitty's eigen beleid toont de referentie van een admin elk project, met toegangsregels of zonder, en al het andere alleen het eigen project. De projecten die het niet waardeert blijven uit uw prijzen worden berekend.
 - **Een CloudKitty per regio telt op.** Elke wordt in zijn eigen tijd gelezen, en het cijfer van een project is wat ze samen waardeerden. Eén CloudKitty die de catalogus voor meerdere regio's vermeldt wordt eenmaal gevraagd.
 - **Zijn cijfers zijn het enige deel hiervan dat telemetrie is.** Ze bereiken OneUptime als `openstack_cloudkitty_rated`, één datapunt per project en maand, eens per uur: 20.000 per uur bij 10.000 projecten, wat bijna niets is naast de rest van een cloud van die omvang.
@@ -610,11 +622,11 @@ De pagina **Aanbevelingen** van de cloud toont wat ongebruikt is gebleven, wat e
 | Hypervisors die geleegd kunnen worden | 20% of minder van zijn vCPU's en geheugen is toegewezen, alles erop past op de andere hosts in zijn zone en aggregates, en de zone zou daarna nog een host kunnen verliezen | De hele host | `openstack hypervisor list --long` |
 | Instanties die lang uit staan | 30 dagen uitgeschakeld | Hun vCPU's, geheugen en lokale schijf | `openstack server list --all-projects --status SHUTOFF --long` |
 | Volumes die aan niets zijn gekoppeld | 30 dagen beschikbaar, aan niets gekoppeld, en niet een van Cinders eigen `image-<id>`-volumes, die de opdracht ook opsomt | Hun opslag | `openstack volume list --all-projects --status available --long` |
-| Oude volumesnapshots | 90 dagen geleden gemaakt. Alleen probe | Hun opslag | `openstack volume snapshot list --all-projects --long` |
-| Images waarvan niets is gestart | Privé of gedeeld, 30 dagen oud, niet beschermd, en er kwam geen instantie of volume van | Hun opslag | `openstack image list --long` |
+| Oude volumesnapshots | 90 dagen geleden gemaakt. Alleen sonde | Hun opslag | `openstack volume snapshot list --all-projects --long` |
+| Images waarvan niets is gestart | Privé of gedeeld, 30 dagen oud, niet beschermd, en er kwam geen instantie of volume van. Alleen sonde | Hun opslag | `openstack image list --long` |
 | Floating IP's die niets gebruikt | 7 dagen niet gekoppeld | Een adres | `openstack floating ip list --status DOWN --long` |
 
-Niets in gebruik wordt ooit genoemd. Hoe lang iets al zo is komt van de eigen klok van de cloud waar een probe er een meldt. Via een agent is het hoe lang OneUptime het zo heeft gezien, dus op de dag dat u een cloud verbindt is nog niets oud. Een regel die niet zeker kan zijn zegt dat in plaats van te raden: de agent kan niet zeggen van welke image een instantie startte, dus een image in gebruik zou ongebruikt lijken, en hij kan geen snapshots opsommen, dus die twee regels wachten op een probe. Een host wordt genoemd op wat is toegewezen in plaats van hoe druk hij is, wordt nooit genoemd in een zone met een verloren of uitgeschakelde host, en hosts worden leegste eerst genomen zodat alles wat genoemd wordt gedaan kan worden. Hij kan geen traits zien of iets anders wat een instantie van een host nodig heeft.
+Niets in gebruik wordt ooit genoemd. Hoe lang iets al zo is komt van de eigen klok van de cloud waar een sonde er een meldt. Via een agent is het hoe lang OneUptime het zo heeft gezien, dus op de dag dat u een cloud verbindt is nog niets oud. Een regel die niet zeker kan zijn zegt dat in plaats van te raden: de agent kan niet zeggen van welke image een instantie startte, dus een image in gebruik zou ongebruikt lijken, en hij kan geen snapshots opsommen, dus die twee regels wachten op een sonde. Een host wordt genoemd op wat is toegewezen in plaats van hoe druk hij is, wordt nooit genoemd in een zone met een verloren of uitgeschakelde host, en hosts worden leegste eerst genomen zodat alles wat genoemd wordt gedaan kan worden. Hij kan geen traits zien of iets anders wat een instantie van een host nodig heeft.
 
 ### Bij elke omvang
 
@@ -740,7 +752,7 @@ Het impactgebied van een onderdeel is wat het meeneemt, naar aantal en naar proj
 
 De pagina van een onderdeel toont het. Een waarschuwing of incident op het onderdeel zegt het in zijn beschrijving, zoals "3 instanties in 2 projecten", met hun namen.
 
-De exporter zegt niet op welk netwerk een instantie zit, of welke pool een volume bevat, dus geen van beide wordt getekend voor een cloud die de agent verzamelt. De kaart zegt dat, en het impactgebied van een opslagpool zegt dat het het niet kan zeggen in plaats van geen te antwoorden. Een [probe](/docs/telemetry/openstack-agentless) zegt beide. De kaart koppelt dan een volume aan zijn pool, wanneer Cinder zijn referentie als admin behandelt, en het impactgebied van een pool telt zijn volumes en de instanties waaraan ze gekoppeld zijn. Hij koppelt ook een instantie aan elk netwerk waarop hij een adres heeft. Nova noemt die netwerken alleen bij naam, en Neutron staat er twee met dezelfde naam toe, dus de kaart zoekt er een in het project van de instantie, dan een dat ermee gedeeld is, dan elk met die naam, en tekent geen koppeling wanneer er twee even waarschijnlijk zijn. Wat nog onbekend is blijft in de melding van de kaart.
+De exporter zegt niet op welk netwerk een instantie zit, of welke pool een volume bevat, dus geen van beide wordt getekend voor een cloud die de agent verzamelt. De kaart zegt dat, en het impactgebied van een opslagpool zegt dat het het niet kan zeggen in plaats van geen te antwoorden. Een [sonde](/docs/telemetry/openstack-agentless) zegt beide. De kaart koppelt dan een volume aan zijn pool, wanneer Cinder zijn referentie als admin behandelt, en het impactgebied van een pool telt zijn volumes en de instanties waaraan ze gekoppeld zijn. Hij koppelt ook een instantie aan elk netwerk waarop hij een adres heeft. Nova noemt die netwerken alleen bij naam, en Neutron staat er twee met dezelfde naam toe, dus de kaart zoekt er een in het project van de instantie, dan een dat ermee gedeeld is, dan elk met die naam, en tekent geen koppeling wanneer er twee even waarschijnlijk zijn. Wat nog onbekend is blijft in de melding van de kaart.
 
 ## Statuspagina's en projecten berichten
 
@@ -823,7 +835,7 @@ Wat elke bron over een pool zegt bepaalt hoe hij koppelt:
 
 | Bron | Wat hij zegt | Wat er gebeurt |
 | --- | --- | --- |
-| Een [probe](/docs/telemetry/openstack-agentless) op het niveau Volledig zicht | Cinders RBD-driver noemt de fsid en pool van het Ceph-cluster in `location_info` | Hij koppelt vanzelf, wanneer één [Ceph-cluster](/docs/telemetry/ceph) hier die fsid meldt. Een Ceph-cluster meldt hem alleen met `ceph.cluster.fsid` ingesteld in de configuratie van zijn agent |
+| Een [sonde](/docs/telemetry/openstack-agentless) op het niveau Volledig zicht | Cinders RBD-driver noemt de fsid en pool van het Ceph-cluster in `location_info` | Hij koppelt vanzelf, wanneer één [Ceph-cluster](/docs/telemetry/ceph) hier die fsid meldt. Een Ceph-cluster meldt hem alleen met `ceph.cluster.fsid` ingesteld in de configuratie van zijn agent |
 | De exporter van de agent | De naam van de pool, de naam van zijn backend en zijn leverancier, die `Open Source` leest voor LVM en RBD allebei | Niets zegt dat hij op Ceph staat. Een Ceph-pool met dezelfde naam in precies één cluster wordt aangeboden, om eenmaal op de pagina van de pool te bevestigen, tenzij een andere Cinder-pool die naam ook heeft. Zonder zo'n match kunnen ze een cluster kiezen, of zeggen dat hij niet op Ceph staat |
 
 Eenmaal gekoppeld zegt de pagina van de pool hoe zijn cluster leest, en verschijnt `HEALTH_WARN` of `HEALTH_ERR` in **Vraagt aandacht** van de cloud. Een suggestie die niemand bevestigde veroorzaakt niets. Een antwoord dat iemand gaf kan op de pagina van de pool worden gewijzigd. Alleen de referentie met Volledig zicht kan pools helemaal zien: zie [Kies hoeveel de agent ziet](#kies-hoeveel-de-agent-ziet).
@@ -838,7 +850,7 @@ Een cloud met Heat krijgt **Stacks** onder **Orkestratie**, en een met Magnum kr
 
 De exporter zegt minder over deze services dan een lezing van hun API's, en geen van beide services toont iets anders dan een admin de hele cloud. Elke pagina zegt dus wat de collector van uw cloud niet kan zien.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Alles minder |
 | --- | --- | --- | --- |
 | De stacks van elk project en hun status | Ja | Ja | Hoogstens die van het eigen project, zonder project erop, en geen fout zegt dat |
 | Van wie een stack is | Ja | Ja | Nee |
@@ -852,9 +864,9 @@ De exporter zegt minder over deze services dan een lezing van hun API's, en geen
 Twee storingen lezen anders, en beide zijn wat een echte cloud doet:
 
 - **Een gestopte `heat-engine`** leest als **Orchestration API Down**, op beide collectors. Heats API vraagt een engine om zijn lijsten, dus als er geen over is kan hij ze niet beantwoorden, na een minuut wachten op een RPC-time-out. Een stack die een engine in uitvoering achterliet kan in uitvoering blijven nadat de engine terugkomt, en leest **Stack Stuck In Progress** zodra twee uur zijn verstreken.
-- **Een gestopte `magnum-conductor`** wordt nergens getoond op een cloud die de agent verzamelt, omdat Magnums API blijft antwoorden zonder een en de exporter geen conductors leest. Zijn clusters bewegen gewoon niet meer. Een probe met een referentie met Volledig zicht leest ze, wat de enige manier is om dit te zien, of voer `openstack coe service list` uit.
+- **Een gestopte `magnum-conductor`** wordt nergens getoond op een cloud die de agent verzamelt, omdat Magnums API blijft antwoorden zonder een en de exporter geen conductors leest. Zijn clusters bewegen gewoon niet meer. Een sonde met een referentie met Volledig zicht leest ze, wat de enige manier is om dit te zien, of voer `openstack coe service list` uit.
 
-Welke instanties en volumes een stack bezit zit in nog een lezing van die stack, die de exporter van de agent niet doet. Op een cloud die een probe verzamelt, toont de pagina van een stack ze, en noemen de pagina en waarschuwingen van een instantie of volume de stack. Een referentie met Volledig zicht krijgt antwoord over de stacks van elk project. Alles minder krijgt die van een ander project geweigerd, en de pagina van een stack zegt wanneer niets hem heeft gelezen. Voer op een cloud die de agent verzamelt `openstack stack resource list` uit.
+Welke instanties en volumes een stack bezit zit in nog een lezing van die stack, die de exporter van de agent niet doet. Op een cloud die een sonde verzamelt, toont de pagina van een stack ze, en noemen de pagina en waarschuwingen van een instantie of volume de stack. Een referentie met Volledig zicht krijgt antwoord over de stacks van elk project. Alles minder krijgt die van een ander project geweigerd, en de pagina van een stack zegt wanneer niets hem heeft gelezen. Voer op een cloud die de agent verzamelt `openstack stack resource list` uit.
 
 ### Een cluster met de Kubernetes-agent erop
 
@@ -876,7 +888,7 @@ Als een service Keystones catalogus verlaat, verdwijnen zijn rijen ongeveer 15 m
 
 Als uw cloud Manila draait, krijgt een cloud vanzelf **Shares** onder **Opslag**, en een die dat niet doet toont er geen spoor van. Elke share heeft zijn status in Manila's eigen woord, waar hij ruimte voor biedt, zijn protocol en van wie hij is, en een eigen pagina. Een share in een foutstatus bereikt **Vraagt aandacht** bij naam, en een die na een uur nog onderweg is ook: Manila heeft geen eigen time-out voor een trage backend, dus een die is vastgelopen leest tot dan hetzelfde als een die traag is. Een share die migreert of wordt geback-upt wordt met rust gelaten, omdat dat zo lang duurt als het kopiëren van zijn gegevens kost.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Alles minder |
 | --- | --- | --- | --- |
 | De shares van elk project en hun status | Ja | Ja | Hoogstens die van het eigen project, en de bewakingsrol geen, en geen fout zegt dat |
 | Welke backend een share bevat en of zijn toegangsregels gelden | Nee. Voer `openstack share show` uit | Ja | Nee |
@@ -884,7 +896,7 @@ Als uw cloud Manila draait, krijgt een cloud vanzelf **Shares** onder **Opslag**
 | Hoeveel van een share wordt gebruikt | Nee: alleen zijn backend weet het | Nee | Nee |
 | `manila-share`, `manila-scheduler` en `manila-data` op **Services** | Nee. Voer `openstack share service list` uit | Ja | Nee |
 
-Manila's API blijft antwoorden zonder zijn andere services, dus op een cloud die de agent verzamelt wordt een gestopte `manila-share` nergens getoond: zijn shares veranderen gewoon niet meer, en **Share Stuck** is wat dat uiteindelijk zegt. Een probe met een referentie met Volledig zicht leest ze, en **Manila Service Down** zegt het dan. Manila zegt `stopped` voor een service die netjes is afgesloten, en `down` alleen voor een die is gestorven, zodra zijn heartbeat oud is geworden.
+Manila's API blijft antwoorden zonder zijn andere services, dus op een cloud die de agent verzamelt wordt een gestopte `manila-share` nergens getoond: zijn shares veranderen gewoon niet meer, en **Share Stuck** is wat dat uiteindelijk zegt. Een sonde met een referentie met Volledig zicht leest ze, en **Manila Service Down** zegt het dan. Manila zegt `stopped` voor een service die netjes is afgesloten, en `down` alleen voor een die is gestorven, zodra zijn heartbeat oud is geworden.
 
 Een cloud zonder Manila kost er niets voor: de exporter antwoordt met niets, en dat maakt geen rij. Als Manila Keystones catalogus verlaat, verdwijnen zijn rijen ongeveer 15 minuten nadat dat begint, zoals [die van Heat en Magnum](#heat-en-magnum).
 
@@ -898,8 +910,8 @@ Een loadbalancer in `ERROR`, een die een uur op `PENDING_UPDATE` of `PENDING_CRE
 | --- | --- | --- |
 | De loadbalancers en pools van elk project, met beide statussen | Ja | Hoogstens die van het eigen project, en de bewakingsrol geen |
 | Amphorae, hun rol, hun instantie en hun certificaat | Ja | Nee: Octavia laat alleen een admin ze opsommen |
-| Listeners en leden | Nee: de exporter heeft er geen reeksen voor. Een [probe](/docs/telemetry/openstack-agentless) leest ze | Een probe: die van het eigen project |
-| Verkeer: verbindingen, bytes, verzoekfouten | Nee: de exporter heeft geen `stats_*`-reeksen, en alleen Octavia's API zegt het. Een probe leest het en zet de snelheid tussen twee lezingen in een grafiek | Een probe: die van het eigen project |
+| Listeners en leden | Nee: de exporter heeft er geen reeksen voor. Een [sonde](/docs/telemetry/openstack-agentless) leest ze | Een sonde: die van het eigen project |
+| Verkeer: verbindingen, bytes, verzoekfouten | Nee: de exporter heeft geen `stats_*`-reeksen, en alleen Octavia's API zegt het. Een sonde leest het en zet de snelheid tussen twee lezingen in een grafiek | Een sonde: die van het eigen project |
 | Octavia's eigen workers op **Services** | Nee: niets wat de agent leest somt ze op | Nee |
 
 Een pool waarvan de leden allemaal hun gezondheidscontrole niet halen is `ERROR` in operationele status terwijl hij en zijn loadbalancer `ACTIVE` blijven in provisioning, vastgelegd, dus een pagina die alleen provisioning las zou niets verkeerds tonen. Een loadbalancer in provisioning `ERROR` leest operationeel `OFFLINE`. De OVN-provider meldt 0 voor elke verkeersteller, wat geen fout is.
@@ -912,7 +924,7 @@ Een cloud die Designate draait krijgt vanzelf **DNS-zones** onder **Netwerk**, e
 
 Een zone in `ERROR` bereikt **Vraagt aandacht** bij naam, en een die na een half uur `PENDING` is ook. Designate's worker geeft zelf ruim daarvoor op, dus wat `PENDING` blijft heeft niets dat eraan werkt. De eigen `SOA` en `NS` van een zone lezen `ERROR` mee, dus dat wordt eenmaal gezegd, door de zone.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Alles minder |
 | --- | --- | --- | --- |
 | De zones van elk project en hun status | Ja | Ja | Niets: zie hieronder |
 | Recordsets die niet `ACTIVE` zijn | Ja | Ja, van tot 50 zones per verzameling | Nee |
@@ -922,7 +934,7 @@ Een zone in `ERROR` bereikt **Vraagt aandacht** bij naam, en een die na een half
 
 Twee dingen lezen anders dan bij elke andere service hier, beide vastgelegd:
 
-- **Een gestopte Designate-API zegt helemaal niets.** De exporter leest eerst zijn versies, krijgt geen antwoord en antwoordt een lege `200`, precies als bij een cloud zonder Designate. Niets van de exporter kan de twee dus onderscheiden, en OneUptime beweert dat ook niet. Een cloud die Designate had leest na 20 minuten als stil geworden, op **Services** en in **Vraagt aandacht**. Zijn rijen verdwijnen na twee weken daarvan, en komen terug als hij terugkomt. Geen waarschuwing kan dit zeggen op een cloud die de agent verzamelt. Een probe leest Keystones catalogus zelf, dus **DNS API Down** kan het wel.
+- **Een gestopte Designate-API zegt helemaal niets.** De exporter leest eerst zijn versies, krijgt geen antwoord en antwoordt een lege `200`, precies als bij een cloud zonder Designate. Niets van de exporter kan de twee dus onderscheiden, en OneUptime beweert dat ook niet. Een cloud die Designate had leest na 20 minuten als stil geworden, op **Services** en in **Vraagt aandacht**. Zijn rijen verdwijnen na twee weken daarvan, en komen terug als hij terugkomt. Geen waarschuwing kan dit zeggen op een cloud die de agent verzamelt. Een sonde leest Keystones catalogus zelf, dus **DNS API Down** kan het wel.
 - **`openstack_designate_up` die 0 leest betekent een weigering.** De exporter vraagt de zones van elk project, wat alleen een admin mag. Een referentie die ze nooit heeft gelezen krijgt dus dat te horen, in plaats van dat Designate down is, en krijgt Designate's waarschuwingen niet aangeboden.
 
 Een gestopte `designate-worker` laat Designate's API antwoorden en zijn eigen lijst een tijdje `UP` lezen, omdat die op een heartbeat afgaat. Wijzigingen worden geaccepteerd en niet uitgevoerd, en **DNS Zone Stuck Pending** is wat dat zegt.
@@ -931,14 +943,14 @@ Een gestopte `designate-worker` laat Designate's API antwoorden en zijn eigen li
 
 Een cloud die Trove draait krijgt vanzelf **Databases**, en een die dat niet doet toont er geen spoor van. Elke database heeft zijn status in Trove's eigen woord, wat hij draait, zijn volume en van wie hij is, en een eigen pagina. Een in een foutstatus bereikt **Vraagt aandacht** bij naam, en een die na een uur nog onderweg is ook, of een voorbij 85% van zijn volume.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Alles minder |
 | --- | --- | --- | --- |
 | De databases van elk project en hun status | Ja | Ja | Helemaal niets: zie hieronder |
 | Hoe vol het volume van een draaiende database is | Ja | Ja | Nee |
 | Waarom een database mislukte en wat hij deed | Nee. Voer `openstack database instance show` uit | Ja | Nee |
 | `trove-taskmanager` en `trove-conductor` | Nee: Trove heeft er geen lijst van | Nee | Nee |
 
-De exporter leest Trove's mgmt-API, die alleen een admin mag. Trove weigert alles minder, en de exporter leest een weigering precies zoals hij een gestopte Trove leest: `openstack_trove_up` leest 0 en er wordt niets anders gezegd. Een referentie die Trove nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Trove down is, en krijgt Trove's waarschuwingen niet aangeboden. Een probe leest dezelfde lijst en onderscheidt de twee: Trove antwoordde, dus zijn API leest als up, en de verbindingstest zegt dat het werd geweigerd. Zodra hij Trove heeft gelezen, leest een 0 als down, wat ook is hoe een referentie leest die sindsdien haar toegang verloor.
+De exporter leest Trove's mgmt-API, die alleen een admin mag. Trove weigert alles minder, en de exporter leest een weigering precies zoals hij een gestopte Trove leest: `openstack_trove_up` leest 0 en er wordt niets anders gezegd. Een referentie die Trove nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Trove down is, en krijgt Trove's waarschuwingen niet aangeboden. Een sonde leest dezelfde lijst en onderscheidt de twee: Trove antwoordde, dus zijn API leest als up, en de verbindingstest zegt dat het werd geweigerd. Zodra hij Trove heeft gelezen, leest een 0 als down, wat ook is hoe een referentie leest die sindsdien haar toegang verloor.
 
 Een gestopte `trove-taskmanager` wordt nergens getoond, omdat Trove's lijsten zonder hem antwoorden en hij geen lijst van workers heeft: waar hij mee bezig was beweegt gewoon niet meer, en **Database Instance Stuck** is wat dat zegt. Trove geeft zelf ruim voor dat uur op bij een guest.
 
@@ -950,12 +962,12 @@ Een cloud die Gnocchi draait krijgt vanzelf zijn API op **Services**, en een die
 
 Geen processors bereikt **Vraagt aandacht**, en een achterstand voorbij 10.000 metingen ook. Gnocchi's API blijft antwoorden en metingen aannemen met `gnocchi-metricd` gestopt, vastgelegd, dus zijn processors zijn de enige plek die het toont. Er gaat niets verloren zolang dat duurt, maar niets nieuwers kan worden gelezen.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Alles minder |
 | --- | --- | --- | --- |
 | Of zijn API antwoordt | Ja | Ja | Niets: zie hieronder |
 | Hoeveel metingen en metrieken wachten, en hoeveel processors het heeft | Ja | Ja | Nee |
 
-De exporter leest Gnocchi's status, die alleen een admin mag. Gnocchi weigert alles minder, en de exporter leest een weigering precies zoals hij een gestopte Gnocchi leest: `openstack_gnocchi_up` leest 0. Een referentie die Gnocchi nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Gnocchi down is, en krijgt zijn waarschuwingen niet aangeboden. Een probe onderscheidt de twee: Gnocchi antwoordde, dus zijn API leest up, en de verbindingstest zegt dat het werd geweigerd.
+De exporter leest Gnocchi's status, die alleen een admin mag. Gnocchi weigert alles minder, en de exporter leest een weigering precies zoals hij een gestopte Gnocchi leest: `openstack_gnocchi_up` leest 0. Een referentie die Gnocchi nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Gnocchi down is, en krijgt zijn waarschuwingen niet aangeboden. Een sonde onderscheidt de twee: Gnocchi antwoordde, dus zijn API leest up, en de verbindingstest zegt dat het werd geweigerd.
 
 **Gnocchi Backlog Growing** leest een lijn door de laatste twee uur. De achterstand van een drukke cloud leest nooit 0, dus een grote die daalt is prima, en een die niet daalt is wat het zegt. Onze testclouds bereikten nooit een achterstand van meer dan 10 metingen, dus zijn lijn is alleen op verzonnen getallen gecontroleerd.
 
@@ -963,28 +975,28 @@ De exporter leest Gnocchi's status, die alleen een admin mag. Gnocchi weigert al
 
 Een cloud die Swift draait krijgt vanzelf **Objectopslag** onder **Opslag**, en een die dat niet doet toont er geen spoor van. Het somt de containers van het eigen project van de referentie op, hoeveel elk bevat en hoeveel objecten, en elk heeft een eigen pagina.
 
-| Wat | Agent, Volledig zicht | Probe, Volledig zicht | Probe, met `ResellerAdmin` | Alles minder |
+| Wat | Agent, Volledig zicht | Sonde, Volledig zicht | Sonde, met `ResellerAdmin` | Alles minder |
 | --- | --- | --- | --- | --- |
 | De containers van het eigen project van deze referentie, en hoeveel elk bevat | Ja, zonder project | Ja | Ja | Niets: zie hieronder |
 | Of zijn proxy antwoordt | Ja | Ja | Ja | Nee |
 | De containers van een ander project | Nee | Nee | Ja, tot 200 projecten per verzameling | Nee |
 | Een gestopte object-, container- of accountserver | Nee | Nee | Nee | Nee |
 
-Swift houdt het account van elk project buiten bereik van de referenties van elk ander project, vastgelegd, dus zonder `ResellerAdmin` is deze lijst nooit die van de hele cloud. De exporter vraagt hoe dan ook alleen zijn eigen account. Een probe waarvan de referentie die rol heeft leest die van elk project om de beurt, één lezing per account, en zegt van wie elke container is.
+Swift houdt het account van elk project buiten bereik van de referenties van elk ander project, vastgelegd, dus zonder `ResellerAdmin` is deze lijst nooit die van de hele cloud. De exporter vraagt hoe dan ook alleen zijn eigen account. Een sonde waarvan de referentie die rol heeft leest die van elk project om de beurt, één lezing per account, en zegt van wie elke container is.
 
-Een referentie die Swift weigert leest `openstack_object_store_up` 0, net als een gestopte proxy. Een referentie die Swift nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Swift down is, en krijgt zijn waarschuwingen niet aangeboden. Een probe onderscheidt de twee: Swift antwoordde, dus zijn API leest up, en de verbindingstest zegt dat het werd geweigerd. Een application credential met toegangsregels heeft ook `include_service_catalog = True` nodig in `proxy-server.conf`.
+Een referentie die Swift weigert leest `openstack_object_store_up` 0, net als een gestopte proxy. Een referentie die Swift nooit een keer heeft gelezen krijgt dus dat te horen, in plaats van dat Swift down is, en krijgt zijn waarschuwingen niet aangeboden. Een sonde onderscheidt de twee: Swift antwoordde, dus zijn API leest up, en de verbindingstest zegt dat het werd geweigerd. Een application credential met toegangsregels heeft ook `include_service_catalog = True` nodig in `proxy-server.conf`.
 
 Een gestopte objectserver verandert niets van wat de exporter zegt, vastgelegd: Swift's lijsten komen van zijn account- en containerservers, en zijn proxy blijft antwoorden. Alleen wat elke opslagserver via zijn eigen `/recon` zegt toont het, en dat staat niet in Keystones catalogus.
 
-Een probe leest het dus waar u ze noemt: som onder **Wat het leest buiten de standaardinstellingen** in de kaart **Gegevensverzameling** de `/recon`-poort van elke opslagserver op als `host:port`. Het kost 5 aanroepen per server bij elke verzameling, en er gaat geen referentie naartoe. U krijgt dan **Swift Storage Server Not Answering**, **Swift Rings Differ** en **Swift Replication Stale**, en wat ze optellen op Swift's eigen pagina. Een opname had maar één server om te lezen, dus ringen die verschillen zijn alleen op verzonnen getallen gecontroleerd. Dat geldt ook voor verouderde replicatie, die op een testcloud om de paar minuten klaar is.
+Een sonde leest het dus waar u ze noemt: som onder **Wat het leest buiten de standaardinstellingen** in de kaart **Gegevensverzameling** de `/recon`-poort van elke opslagserver op als `host:port`. Het kost 5 aanroepen per server bij elke verzameling, en er gaat geen referentie naartoe. U krijgt dan **Swift Storage Server Not Answering**, **Swift Rings Differ** en **Swift Replication Stale**, en wat ze optellen op Swift's eigen pagina. Een opname had maar één server om te lezen, dus ringen die verschillen zijn alleen op verzonnen getallen gecontroleerd. Dat geldt ook voor verouderde replicatie, die op een testcloud om de paar minuten klaar is.
 
 **Object Container Growth Forecast** leest een lijn door de laatste week van elke container en kijkt een week vooruit. Swift zegt hier niets over hoeveel ruimte een cloud heeft, dus zijn grens van 1 TiB is er een om over te horen en niet een waarbij iets breekt. Pas hem aan voor uw cloud. Geen testcloud bevat een week aan groei, dus hij is alleen op verzonnen getallen gecontroleerd.
 
 ## Barbican
 
-De exporter heeft geen lezer voor Barbican: hem om `key-manager` vragen is een `400`, vastgelegd. Een cloud die de agent verzamelt toont er dus geen spoor van, of hij het nu draait of niet, en alleen een [probe](/docs/telemetry/openstack-agentless) zegt er iets over.
+De exporter heeft geen lezer voor Barbican: hem om `key-manager` vragen is een `400`, vastgelegd. Een cloud die de agent verzamelt toont er dus geen spoor van, of hij het nu draait of niet, en alleen een [sonde](/docs/telemetry/openstack-agentless) zegt er iets over.
 
-Een probe leest Barbican waar Keystones catalogus het noemt en zet het op **Services**: of zijn API antwoordt, en hoeveel secrets, orders en containers het eigen project van deze referentie bevat. Barbican antwoordt over één project tegelijk, ook voor een admin, dus dat zijn nooit die van de cloud. OneUptime leest geen secret: een lijst zegt alleen dat er een bestaat, en het vraagt om de ene rij die nodig is om het totaal te krijgen.
+Een sonde leest Barbican waar Keystones catalogus het noemt en zet het op **Services**: of zijn API antwoordt, en hoeveel secrets, orders en containers het eigen project van deze referentie bevat. Barbican antwoordt over één project tegelijk, ook voor een admin, dus dat zijn nooit die van de cloud. OneUptime leest geen secret: een lijst zegt alleen dat er een bestaat, en het vraagt om de ene rij die nodig is om het totaal te krijgen.
 
 Barbican weigert een gewone reader, en dat leest als wat het is: zijn API antwoordde, dus hij leest als up, en de aantallen zeggen niets.
 
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Zonder argument kijkt het script naar de machine, en vraagt het als hij het niet kan zien. Het vraagt om uw OneUptime-URL, de ingestiesleutel, de naam van de cloud, die de naam moet zijn die de cloud in OneUptime heeft, en de regio die deze machine bedient. Elk antwoord werkt ook als omgevingsvariabele, dus een run over een vloot vraagt niets: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` en `OPENSTACK_LOGS_PROFILE`. Het opnieuw uitvoeren is de upgrade, en behoudt elk antwoord.
+Zonder argument kijkt het script naar de machine, en vraagt het als hij het niet kan zien. Het vraagt om uw OneUptime-URL, de ingestiesleutel, de naam van de cloud, die de naam moet zijn die de cloud in OneUptime heeft, en de regio die deze machine bedient. Elk antwoord werkt ook als omgevingsvariabele, dus een run over een vloot vraagt niets: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` en `OPENSTACK_LOGS_PROFILE`. Het opnieuw uitvoeren is de upgrade, en behoudt elk antwoord.
 
 | Variabele | Waar hij voor dient |
 | --- | --- |
@@ -1025,6 +1037,7 @@ Zonder argument kijkt het script naar de machine, en vraagt het als hij het niet
 | `OPENSTACK_LOGS_DIRECTORY` | Waar de logboeken van Kolla-Ansible staan, als niet in zijn gebruikelijke Docker-volume |
 | `OPENSTACK_LOGS_TIMEZONE` | De zone waarin oslo.log zijn tijden schrijft. Standaard `UTC` |
 | `OPENSTACK_LOGS_UNITS` | De units van de journal om te lezen, tussen vierkante haken. Standaard die van elke OpenStack-service |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | De containernaam van de collector, met Docker. Standaard `oneuptime-openstack-logs`. Het script opnieuw uitvoeren behoudt hem |
 
 Het bestandsprofiel leest de services van OpenStack op naam, dus RabbitMQ, MariaDB, HAProxy en libvirt in dezelfde map worden met rust gelaten. Een later herstarte collector gaat verder vanaf de regel die hij had bereikt.
 
@@ -1069,7 +1082,7 @@ Een cloud schrijft heel veel wat niemand leest. De eerste keer dat de OpenStack-
 | **OpenStack: health checks** | Een loadbalancer die elke API om `/` of `/healthcheck` vraagt: een regel om de paar seconden, per API, per controller | Bij één controle per 2 seconden 43.200 regels per dag voor elke API op elke controller. Bij de 220 tot 490 bytes die deze regels waren op onze testclouds is dat 10 tot 21 MB per dag. Dit is rekenwerk vanuit de grootte van een regel: onze testclouds hebben geen loadbalancer | Niets wat een mens leest. Dezelfde regel van een mens ziet er hetzelfde uit |
 | **OpenStack: routine notifications** | `metrics.update`, en elke `*.exists` en `*.usage`. Zie [Levenscyclusgebeurtenissen](#levenscyclusgebeurtenissen) | Niet gemeten: onze opnamen zijn te kort om er veel te bevatten. Het groeit met het aantal instanties | Niets wat zegt dat iets veranderde. Zet dit uit om elke notificatie te bewaren |
 
-Deze filters matchen alleen wat OneUptime uit de logboeken van een cloud las, dus niets anders in een project wordt aangeraakt.
+Deze filters matchen alleen wat OneUptime uit de logboeken van een cloud las, dus niets anders in een project wordt aangeraakt. Zoals OneUptime ze maakte, houden ze elke logregel die [Security Events](/docs/telemetry/security-events) leest: een aanmelding, een aanval in een verzoek, een auditrecord. Wijzig er een, en het gooit weg wat het selecteert, zoals een filter van uzelf.
 
 ### Geheimen in logboeken
 
@@ -1116,9 +1129,9 @@ Laat `notify_on_state_change` zoals het is. Het voegt alleen `instance.update`-r
 
 ### Zonder notificaties
 
-Een cloud waarvan u de configuratie niet mag wijzigen kan toch mislukte acties hebben. Een [probe](/docs/telemetry/openstack-agentless) leest `os-instance-actions` voor de instanties die veranderden sinds hij voor het laatst keek, en zegt elk ding als de notificatie die Nova zou hebben gestuurd, met de reden die Nova geeft. Het kost één aanroep per instantie die veranderde, hoogstens een paar per verzameling, en een stille cloud helemaal geen. Het blijft stil zodra de eigen notificaties van een cloud binnenkomen, dus niets wordt tweemaal gezegd.
+Een cloud waarvan u de configuratie niet mag wijzigen kan toch mislukte acties hebben. Een [sonde](/docs/telemetry/openstack-agentless) leest `os-instance-actions` voor de instanties die veranderden sinds hij voor het laatst keek, en zegt elk ding als de notificatie die Nova zou hebben gestuurd, met de reden die Nova geeft. Het kost één aanroep per instantie die veranderde, hoogstens een paar per verzameling, en een stille cloud helemaal geen. Het blijft stil zodra de eigen notificaties van een cloud binnenkomen, dus niets wordt tweemaal gezegd.
 
-Nova bewaart deze alleen per instantie, en zonder record dat veranderde brengt niets er een naar boven. Een mislukte volumekoppeling kan zijn instantie laten zoals hij was, dus een probe kan het niet zien. Notificaties kunnen het wel.
+Nova bewaart deze alleen per instantie, en zonder record dat veranderde brengt niets er een naar boven. Een mislukte volumekoppeling kan zijn instantie laten zoals hij was, dus een sonde kan het niet zien. Notificaties kunnen het wel.
 
 Nova kan ook een build afschrijven zonder iets op zijn actie: op onze testclouds liet een build die op zijn compute-host mislukte de actie er goed uitzien en stond de reden in de fault van de instantie. De nieuwste actie van een instantie in `ERROR` telt dus als mislukt, met die fault als reden.
 
@@ -1170,7 +1183,7 @@ In elke pipeline komt `audit` direct na `authtoken` en het contextfilter dat daa
 
 Het filter schrijft twee regels per aanroep, en de meeste aanroepen zijn lezingen. Een lezing zegt niets tenzij hij werd geweigerd, dus OneUptime bewaart wat iets veranderde, en wat werd geweigerd, wat eruitziet als iemand die een cloud aftast. `ignore_req_list = GET, HEAD` in de sectie van het filter laat lezingen ook uit de logboeken weg, en geweigerde lezingen met hen.
 
-### Wat Security Events bereikt
+### Wat Beveiligingsgebeurtenissen bereikt
 
 | Wat | Wie, wat en waarop |
 | --- | --- |
@@ -1185,7 +1198,7 @@ Keystone stuurt niets voor een rol die op het systeem is gegeven, dus niets hier
 
 Een project en een onderdeel worden uit de inventaris van de cloud benoemd waar OneUptime ze kent, dus een geval leest `project payments` en `instance web-1` en niet hun ID's. Het project van een onderdeel is het project dat zijn rij zegt, voor welk project het token dat het aanraakte ook was. Keystones gebruikers staan niet in de inventaris, omdat de toegang die de agent vraagt ze met opzet weglaat. Een gebruiker wordt benoemd zodra een van de gebeurtenissen van de cloud hun naam heeft genoemd, en tot dan op ID. Een rol wordt op ID benoemd, omdat geen gebeurtenis zijn naam noemt.
 
-De pagina van de cloud zegt wat Security Events erover vond, een geval noemt de cloud, en de pagina van elk onderdeel heeft **Wie dit heeft gewijzigd**: wie wat deed rond het moment dat zijn status voor het laatst veranderde. Het leest de audittrail, en de eigen actor van een notificatie zonder die, en het ontbreekt wanneer geen van beide iets zegt.
+De pagina van de cloud zegt wat Beveiligingsgebeurtenissen erover vond, een geval noemt de cloud, en de pagina van elk onderdeel heeft **Wie dit heeft gewijzigd**: wie wat deed rond het moment dat zijn status voor het laatst veranderde. Het leest de audittrail, en de eigen actor van een notificatie zonder die, en het ontbreekt wanneer geen van beide iets zegt.
 
 Deze zes [detecties](/docs/telemetry/security-events) komen uit de regelbibliotheek:
 
@@ -1428,7 +1441,7 @@ Dit is gedraaid op DevStack op 2026.2, van een echte boot tot een draaiend OneUp
 
 ## De cloud van buitenaf controleren
 
-Elke service kan gezond melden terwijl niemand een instantie kan starten, dus de eerlijkste test is doen wat gebruikers doen, vanaf waar zij zijn. Een probe doet dat van buiten de cloud, omdat een controle binnen een uitgevallen cloud niets zegt. Draai deze op [een probe van uzelf](/docs/probe/custom-probe), ergens waar de publieke endpoints van de cloud bereikt worden zoals uw gebruikers dat doen. Op OneUptime Cloud ontvangen gedeelde probes nooit OpenStack-referenties.
+Elke service kan gezond melden terwijl niemand een instantie kan starten, dus de eerlijkste test is doen wat gebruikers doen, vanaf waar zij zijn. Een sonde doet dat van buiten de cloud, omdat een controle binnen een uitgevallen cloud niets zegt. Draai deze op [een sonde van uzelf](/docs/probe/custom-probe), ergens waar de publieke endpoints van de cloud bereikt worden zoals uw gebruikers dat doen. Op OneUptime Cloud ontvangen gedeelde sondes nooit OpenStack-referenties.
 
 Beide staan op de pagina **Controles** van de cloud. [De sjablonen van de OpenStack-monitor](/docs/monitor/openstack-monitor#controles-van-buitenaf) zetten wat ze vinden om in incidenten.
 
@@ -1436,7 +1449,7 @@ Beide staan op de pagina **Controles** van de cloud. [De sjablonen van de OpenSt
 
 Standaard elke minuut, en alleen-lezen. Keystone geeft een token uit, elke service in de catalogus beantwoordt een geauthenticeerde lezing van één rij, en het certificaat van elk endpoint wordt gelezen voor wanneer het verloopt. Wat de catalogus noemt is wat wordt gevraagd, dus er is geen lijst om bij te houden.
 
-Een cloud die een probe al verzamelt heeft één klik nodig: **API-controles aanzetten** gebruikt dezelfde probe, hetzelfde adres en dezelfde referentie. Een cloud die de agent verzamelt heeft niets daarvan op een probe, dus vraagt het ernaar. Elke referentie die kan inloggen volstaat, omdat een service die haar weigert toch heeft geantwoord.
+Een cloud die een sonde al verzamelt heeft één klik nodig: **API-controles aanzetten** gebruikt dezelfde sonde, hetzelfde adres en dezelfde referentie. Een cloud die de agent verzamelt heeft niets daarvan op een sonde, dus vraagt het ernaar. Elke referentie die kan inloggen volstaat, omdat een service die haar weigert toch heeft geantwoord.
 
 Het kost één login en één kleine lezing per service per regio, elke minuut, zonder nieuwe pogingen. Een referentie die Keystone weigert wordt later opnieuw gevraagd in plaats van elke minuut, omdat het herhalen ervan een account op slot zet.
 
@@ -1519,16 +1532,18 @@ Een application credential is hier beter dan een wachtwoord, omdat het niet tot 
 
 #### Een trage boot traceren
 
-Sla uw [OSProfiler](#verzoeken-traceren-door-het-controlevlak)-sleutel op de pagina **Controles** op en de schrijfacties van elke stap worden ondertekend, elke stap een eigen trace, zodat een trage boot een trace heeft met de boot en niets anders. De wachttijden worden niet ondertekend, omdat een ondertekend verzoek meer werk doet in elke service die het doorkruist. De sleutel is versleuteld en alleen schrijfbaar, net als de referentie: hij gaat naar deze probe en in elke handtekening, en komt nergens vandaan terug.
+Sla uw [OSProfiler](#verzoeken-traceren-door-het-controlevlak)-sleutel op de pagina **Controles** op en de schrijfacties van elke stap worden ondertekend, elke stap een eigen trace, zodat een trage boot een trace heeft met de boot en niets anders. De wachttijden worden niet ondertekend, omdat een ondertekend verzoek meer werk doet in elke service die het doorkruist. De sleutel is versleuteld en alleen schrijfbaar, net als de referentie: hij gaat naar deze sonde en in elke handtekening, en komt nergens vandaan terug.
 
 #### Uitzetten
 
-Zet de controle uit en er beginnen geen runs meer. Totdat niets met zijn naam meer over is, blijft de probe de janitor alleen draaien, en daarom wordt de referentie zo lang bewaard. Dan vergeet OneUptime de referentie en de sleutel, en kunt u het project verwijderen. Het verwijderen van de cloud in OneUptime vergeet ze meteen en ruimt niets op, dus zet de controle eerst uit en wacht tot de pagina niet meer zegt dat hij opruimt. Als de referentie eerst weg is, vindt u wat er over is op naam:
+Zet de controle uit en er beginnen geen runs meer. Totdat niets met zijn naam meer over is, blijft de sonde de janitor alleen draaien, en daarom wordt de referentie zo lang bewaard. Dan vergeet OneUptime de referentie en de sleutel, en kunt u het project verwijderen. Het verwijderen van de cloud in OneUptime vergeet ze meteen en ruimt niets op, dus zet de controle eerst uit en wacht tot de pagina niet meer zegt dat hij opruimt. Als de referentie eerst weg is, vindt u wat er over is op naam:
 
 ```bash
 openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
+
+Het archiveren van de cloud zet hier niets van uit. Een gearchiveerde cloud is alleen verborgen in de lijsten: hij wordt nog steeds verzameld, en zijn API-controles en de levenscyclus-controle blijven draaien. Zet een controle uit om die te stoppen.
 
 ## AI-agent
 
@@ -1641,7 +1656,21 @@ De pagina **AI-agent** van de cloud biedt voor elk hiervan een runbook aan, om t
 
 ### Fixes vanuit een workflow
 
-Een workflow kan beginnen bij een OpenStack-waarschuwing en een fix voorstellen: de stap **Propose an OpenStack fix** neemt de waarschuwing of het incident, en de opdracht. Het gaat door hetzelfde beleid, hetzelfde schrijfbereik en dezelfde lezing van wat een wijziging raakt als een fix die OneUptime AI voorstelt, het heeft geen AI-model nodig, en een mens keurt het goed op de waarschuwing. Een workflow kan de wijziging zelf niet doorvoeren of goedkeuren wat hij voorstelt, welke fixmodus de cloud ook heeft. Het sjabloon **Propose taking a failing OpenStack compute service out of scheduling** is een plek om te beginnen.
+Een workflow kan beginnen bij een OpenStack-waarschuwing en een fix voorstellen: de stap **OpenStack-oplossing voorstellen** neemt de waarschuwing of het incident, en de opdracht. Het gaat door hetzelfde beleid, hetzelfde schrijfbereik en dezelfde lezing van wat een wijziging raakt als een fix die OneUptime AI voorstelt, het heeft geen AI-model nodig, en een mens keurt het goed op de waarschuwing. Een workflow kan de wijziging zelf niet doorvoeren of goedkeuren wat hij voorstelt, welke fixmodus de cloud ook heeft. Het sjabloon **Propose taking a failing OpenStack compute service out of scheduling** is een plek om te beginnen.
+
+## Meerdere clouds bewaken
+
+Eén agent leest één cloud. Om er meerdere vanaf dezelfde machine te bewaken, installeert u elk in een eigen map, met een eigen `.env` en eigen containernamen, want twee containers kunnen geen naam delen:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+Het script noemt de containers van de agent naar de map: `oneuptime-openstack-agent-cloud2`, `oneuptime-openstack-exporter-cloud2`, `oneuptime-openstack-quota-exporter-cloud2`, `oneuptime-openstack-database-exporter-cloud2`, `oneuptime-openstack-worker-state-exporter-cloud2` en `oneuptime-openstack-ai-agent-cloud2`. Om ze zelf te kiezen, stelt u `OPENSTACK_AGENT_CONTAINER_NAME` en de andere uit de tabel hierboven in wanneer u het uitvoert. Het bewaart de namen in de `.env` van die agent, dus als u het script opnieuw uitvoert om de agent te upgraden, blijven de namen behouden, en een agent waarvan u de `container_name` ooit in `docker-compose.yml` hebt bewerkt, behoudt die naam. Geef elke map een eigen naam: Docker Compose noemt een project alleen naar zijn map, dus het script weigert een map die net zo heet als een map waarin elders al een agent draait. Stel met Docker Compose in plaats daarvan de namen in de `.env` van elke agent in.
+
+De namen gelden met Docker: een installatie zonder Docker draait geen container. De collectors voor logboeken en traces lezen hun eigen namen op dezelfde manier uit `.env`: `OPENSTACK_LOGS_CONTAINER_NAME` en `OPENSTACK_TRACES_CONTAINER_NAME`.
+
+De systemd-unit gaat uit van `/opt/oneuptime-openstack-agent`: sla hem voor een andere map onder een andere naam op, zoals `oneuptime-openstack-agent-cloud2.service`, en wijzig zijn `WorkingDirectory`. Geef de map met `-d` door aan het diagnosescript.
 
 ## Draaien als systemd-service
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 De agent meldt de versie van zijn bestanden als zijn **Agentversie**: de collectorversie die ze vastpinnen, waarbij het laatste getal telkens wordt verhoogd als de bestanden op die collector veranderen. Wanneer die ouder is dan de versie die deze OneUptime-release vastpint, verschijnt er een waarschuwingsteken naast. Selecteer het om deze opdrachten te zien.
 
-De collectorimage is vastgepind in `docker-compose.yml` en zijn configuratie is een bestand ernaast, dus alleen pullen brengt de agent niet vooruit. Voer `install.sh` opnieuw uit, met `sudo` als u zonder Docker installeerde: het hergebruikt elke waarde in uw bestaande `.env` en de referentie in `clouds.yaml` (er wordt niets opnieuw gevraagd), controleert de referentie bij Keystone, ververst de bestanden van de agent (een bestand dat u bewerkte wordt bewaard als `<file>.bak.<timestamp>`), pullt de images en maakt de agent opnieuw aan zodat de collector zijn nieuwe configuratie leest.
+De collectorimage is vastgepind in `docker-compose.yml` en zijn configuratie is een bestand ernaast, dus alleen pullen brengt de agent niet vooruit. Voer `install.sh` opnieuw uit, met `sudo` als u zonder Docker installeerde: het hergebruikt elke waarde in uw bestaande `.env` en de referentie in `clouds.yaml` (er wordt niets opnieuw gevraagd), controleert de referentie bij Keystone, ververst de bestanden van de agent (een bestand dat u bewerkte wordt bewaard als `<file>.bak.<timestamp>`), pullt de images en maakt de agent opnieuw aan zodat de collector zijn nieuwe configuratie leest. Een agent die buiten `/opt/oneuptime-openstack-agent` is geïnstalleerd, heeft zijn map nodig, `INSTALL_DIR=<folder> bash install.sh`, en behoudt zijn containernamen.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ De images zijn vastgepind in `docker-compose.yml`, dus wat u spiegelt is precies
 
 | Image | Waar hij vandaan komt | Waarvoor |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | De collector. Altijd, en de profielen [logboeken](#servicelogboeken) en [traces](#verzoeken-traceren-door-het-controlevlak) draaien dezelfde |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | De collector. Altijd, en de profielen [logboeken](#servicelogboeken) en [traces](#verzoeken-traceren-door-het-controlevlak) draaien dezelfde |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | De meegeleverde exporter, en die welke projectquota's leest. Niet nodig als u [uw eigen exporter draait](#de-agent-installeren-en-starten) |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | De [AI-agent](#ai-agent). Niet nodig als u zijn service uit `docker-compose.yml` haalt. De tag `release` beweegt mee met elke OneUptime-release, dus kopieer hem opnieuw wanneer u bijwerkt |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Alleen het [databasepad](/docs/telemetry/openstack-very-large-clouds#het-databasepad) |
@@ -1720,7 +1749,7 @@ De images zijn vastgepind in `docker-compose.yml`, dus wat u spiegelt is precies
 De twee die een digest noemen worden op digest gekopieerd, dus een mirror die de digest behoudt bevat dezelfde bytes. Op een machine die het internet en uw registry bereikt behoudt `crane copy` hem (`skopeo copy --all --preserve-digests` ook). Of sla ze met `docker save` op in een bestand, draag het over en laad het met `docker load` op de machine van de agent.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```
@@ -1779,7 +1808,7 @@ Neutron en Cinder beantwoorden alles behalve een admin met een `200` en alleen h
 :::
 
 :::details Geen instanties op niveau 3
-De exporter vraagt Nova om de servers van alle projecten, Nova weigert een gewone reader, en die lezing mislukt als geheel. Gebruik niveau 1 of 2, of een [probe](/docs/telemetry/openstack-agentless), die de instanties van één project kan opsommen.
+De exporter vraagt Nova om de servers van alle projecten, Nova weigert een gewone reader, en die lezing mislukt als geheel. Gebruik niveau 1 of 2, of een [sonde](/docs/telemetry/openstack-agentless), die de instanties van één project kan opsommen.
 :::
 
 :::details De gegevens van één service ontbreken
@@ -1799,13 +1828,13 @@ OneUptime leest de eigen formaten van oslo.log. Een cloud die `logging_context_f
 :::
 
 :::details De Feed blijft leeg
-Elke service heeft `driver = log` en een herstart nodig, en Nova ook `notification_format = versioned`: zie [Notificaties aanzetten](#notificaties-aanzetten). Om een service te controleren, greppt u zijn logboek op `oslo.messaging.notification`. Als er niets is, kijk dan naar `default_log_levels`: een niveau boven `INFO` voor `oslo.messaging` dempt de meeste. Een cloud waarvan u de configuratie niet mag wijzigen kan een [probe](#zonder-notificaties) gebruiken.
+Elke service heeft `driver = log` en een herstart nodig, en Nova ook `notification_format = versioned`: zie [Notificaties aanzetten](#notificaties-aanzetten). Om een service te controleren, greppt u zijn logboek op `oslo.messaging.notification`. Als er niets is, kijk dan naar `default_log_levels`: een niveau boven `INFO` voor `oslo.messaging` dempt de meeste. Een cloud waarvan u de configuratie niet mag wijzigen kan een [sonde](#zonder-notificaties) gebruiken.
 :::
 
 ## Volgende stappen
 
 :::cards
 - [OpenStack-monitor](/docs/monitor/openstack-monitor): Waarschuw over services, hypervisors, instanties, netwerken en opslagpools.
-- [OpenStack zonder agent](/docs/telemetry/openstack-agentless): Verzamel een cloud vanaf een probe, zonder iets te installeren.
+- [OpenStack zonder agent](/docs/telemetry/openstack-agentless): Verzamel een cloud vanaf een sonde, zonder iets te installeren.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Het OS-niveau van elke controller en hypervisor.
 :::

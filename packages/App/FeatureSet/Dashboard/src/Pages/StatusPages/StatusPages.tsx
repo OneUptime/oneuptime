@@ -1,7 +1,19 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import {
+  STATUS_PAGES_IMPORT_OFFER,
+  withToolImportOffer,
+} from "../../Components/ToolImport/ToolImportOffer";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import PageComponentProps from "../PageComponentProps";
 import URL from "Common/Types/API/URL";
 import Route from "Common/Types/API/Route";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ObjectID from "Common/Types/ObjectID";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -29,8 +41,19 @@ import React, { FunctionComponent, ReactElement, useMemo } from "react";
 import StatusPageElement from "../../Components/StatusPage/StatusPageElement";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
+  const translator: Translator = useTranslator();
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<StatusPage>({
+    modelType: StatusPage,
+    query: { isArchived: false },
+  });
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<StatusPage>({ modelType: StatusPage });
 
@@ -41,9 +64,18 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
       resourceIdField: "statusPageId",
     });
 
+  /*
+   * A row's Delete and Archive, and the bulk ones, say what still uses
+   * the records first (#7435).
+   */
+  const usedBy: UsedByListActions<StatusPage> =
+    getUsedByListActions<StatusPage>(UsedByRecordKind.StatusPage);
+
   // Archived status pages leave this list; they are on the Archived page.
   const { archiveBulkActions, archiveRowActions } =
     useBulkArchiveActions<StatusPage>({
+      archiveConfirmDetails: usedBy.archiveConfirmDetails,
+      getArchiveConfirmationDetails: usedBy.getArchiveConfirmationDetails,
       modelType: StatusPage,
       singularName: STATUS_PAGE_ARCHIVE_COPY.singularName,
       pluralName: STATUS_PAGE_ARCHIVE_COPY.pluralName,
@@ -92,8 +124,17 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
     <div>
       <ModelTable<StatusPage>
-        topContent={filterBar}
-        emptyState={facetEmptyState}
+        topContent={firstRun.getTopContent(filterBar)}
+        /*
+         * Beside the empty list's Create, a link to bring the pages over
+         * from Atlassian Statuspage, UptimeRobot or Better Stack
+         * (ToolImportOffer).
+         */
+        emptyState={withToolImportOffer({
+          emptyState: firstRun.getEmptyState(facetEmptyState),
+          offer: STATUS_PAGES_IMPORT_OFFER,
+          translator: translator,
+        })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery({ isArchived: false })}
@@ -101,6 +142,13 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
           onResourcesFetched(data);
         }}
         modelType={StatusPage}
+        refreshToggle={firstRun.refreshToken}
+        showCreateForm={firstRun.showCreateForm}
+        /*
+         * Search's Create Status Page opens this list with ?create=1, and the table
+         * opens its create form from it (#7035).
+         */
+        opensCreateFormFromAddress={true}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
         actionButtons={[...archiveRowActions]}
         /*
@@ -121,6 +169,7 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
           item: StatusPage,
           modalType?: ModalType,
         ): Promise<StatusPage> => {
+          firstRun.onRecordCreated();
           /*
            * A new status page opens on its Overview, which starts with its
            * next step: it shows visitors nothing until monitors are added.
@@ -141,15 +190,18 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
         userPreferencesKey="status-page-table"
         customFieldsModelType={StatusPageCustomField}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         bulkActions={{
           buttons: [
             ...labelBulkActions,
             ...ownerBulkActions,
             ...archiveBulkActions,
           ],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
         name="Status Pages"
         isViewable={true}
@@ -157,6 +209,8 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
           title: "Status Pages",
           description:
             "Status pages show your customers what is working and what is not — live monitor status, incidents and scheduled maintenance, on a page you can make public or private.",
+          // Where a newcomer first meets the word: what a status page is (#6935).
+          titleGlossaryTerm: GlossaryTerm.StatusPage,
         }}
         videoLink={URL.fromString("https://youtu.be/F6BNipy5VCk")}
         showViewIdButton={true}
@@ -243,6 +297,14 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
         ]}
       />
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.StatusPages}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={firstRun.startButton}
+        />
+      )}
       {labelBulkActionModals}
       {ownerBulkActionModals}
     </div>

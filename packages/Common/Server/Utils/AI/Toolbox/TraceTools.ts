@@ -26,6 +26,20 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import {
+  aiActionFigure,
+  aiActionSentence,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_TELEMETRY_TABLE_LINES,
+  AI_READ_TELEMETRY_TABLE_TITLES,
+  AI_READ_WIDGET_LINES,
+  AI_READ_WIDGET_TITLES,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countFigure, windowValues } from "./ReadTableWords";
+import HashedAddressSearch from "../../Telemetry/HashedAddressSearch";
+import { HashedAddressSignal } from "../../../../Types/Telemetry/HashedAddressSearch";
 
 const TRACE_READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
@@ -165,6 +179,11 @@ export const QueryTracesTool: ObservabilityTool = {
       await TelemetryReadAccess.getScope(Span, ctx.props),
     );
 
+    const nameSearchText: string | undefined = ToolArgs.getString(
+      args,
+      "nameSearchText",
+    );
+
     const tableRows: Array<TraceAnalyticsTableRow> =
       await TraceAggregationService.getAnalyticsTable({
         projectId: ctx.projectId,
@@ -175,7 +194,13 @@ export const QueryTracesTool: ObservabilityTool = {
         metric: metric as never,
         groupBy: [groupBy],
         limit: limit,
-        nameSearchText: ToolArgs.getString(args, "nameSearchText"),
+        nameSearchText: nameSearchText,
+        // An address in a span name counts its hashed spans too (#10418).
+        hashedAddresses: await HashedAddressSearch.getTokensForRequest({
+          projectId: ctx.projectId,
+          signal: HashedAddressSignal.Traces,
+          request: { nameSearchText },
+        }),
         ...ToolArgs.scopeServiceIds(scope, serviceId),
         hasException: ToolArgs.getBoolean(args, "hasException"),
         rootOnly: ToolArgs.getBoolean(args, "rootOnly"),
@@ -202,7 +227,12 @@ export const QueryTracesTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Trace analytics by ${groupBy} (${metric}), ${startTime.toISOString()} – ${endTime.toISOString()}`,
+      // In the reader's language and time (issues #7979, #7980).
+      ...citationSentence(AI_READ_CITATIONS.traceAnalytics, {
+        groupBy,
+        metric,
+        ...windowValues(startTime, endTime),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.Traces,
       },
@@ -211,8 +241,16 @@ export const QueryTracesTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Trace analytics by ${groupBy}`,
-              description: `Ranked by ${metric} · ${startTime.toISOString()} – ${endTime.toISOString()}`,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_TELEMETRY_TABLE_TITLES.traceAnalytics,
+                  { groupBy },
+                ),
+                description: aiActionSentence(
+                  AI_READ_TELEMETRY_TABLE_LINES.rankedBy,
+                  { metric, ...windowValues(startTime, endTime) },
+                ),
+              },
               columns: [
                 { key: groupBy, title: groupBy, type: "text" },
                 {
@@ -438,7 +476,12 @@ export const GetTraceTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Trace ${traceId} (${spans.length}${isSpanLimitHit ? "+" : ""} spans)`,
+      ...citationSentence(
+        isSpanLimitHit
+          ? AI_READ_CITATIONS.traceWithMoreSpans
+          : AI_READ_CITATIONS.trace,
+        { traceId, count: countFigure(spans.length) },
+      ),
       citationTarget: {
         type: AIChatCitationTargetType.TraceView,
         params: { traceId: traceId },
@@ -448,8 +491,19 @@ export const GetTraceTool: ObservabilityTool = {
       widget:
         widgetSpans.length > 0
           ? WidgetBuilder.traceWaterfall({
-              title: `Trace waterfall (${spans.length}${isSpanLimitHit ? "+" : ""} spans)`,
-              description: `${totalDurationMs} ms total`,
+              // In the reader's language (issue #8312).
+              words: {
+                title: aiActionSentence(
+                  isSpanLimitHit
+                    ? AI_READ_WIDGET_TITLES.traceWaterfallMore
+                    : AI_READ_WIDGET_TITLES.traceWaterfall,
+                  { count: countFigure(spans.length) },
+                ),
+                description: aiActionSentence(
+                  AI_READ_WIDGET_LINES.traceDuration,
+                  { duration: aiActionFigure(totalDurationMs) },
+                ),
+              },
               spans: widgetSpans,
               totalDurationMs: totalDurationMs,
               link: {

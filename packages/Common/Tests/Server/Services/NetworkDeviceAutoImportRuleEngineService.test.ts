@@ -21,8 +21,9 @@
  *     create that loses a race reads as "already registered", never as a
  *     renamed twin;
  *   - the name-collision retry: same device, fallback name, exactly once;
- *   - the jsonb write-back: only the created rows flip isAlreadyRegistered,
- *     everything else — junk rows included — passes through verbatim;
+ *   - the stored hosts are never written back (issue #9906): which host is
+ *     a device is worked out on every read, so the engine's one write to
+ *     the scan is the marker;
  *   - staleness: results older than MAX_RESULT_AGE_IN_HOURS are retired
  *     without importing (Run Now stays the deliberate path to old results);
  *   - a dry run evaluates everything, writes nothing, and is bounded by the
@@ -91,6 +92,19 @@ jest.mock("../../../Server/Services/MonitorTemplateService", () => {
   };
 });
 
+/*
+ * The monitors whose steps watch a device (issue #10990), which the shared
+ * duplicate check reads beside the ones made for, tied to and bound to it.
+ */
+jest.mock("../../../Server/Services/MonitorNetworkDeviceService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findMonitorIdsWatching: jest.fn(),
+    },
+  };
+});
+
 jest.mock("../../../Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
@@ -134,6 +148,7 @@ import NetworkDeviceDiscoveryScanService from "../../../Server/Services/NetworkD
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import MonitorService from "../../../Server/Services/MonitorService";
 import MonitorTemplateService from "../../../Server/Services/MonitorTemplateService";
+import MonitorNetworkDeviceService from "../../../Server/Services/MonitorNetworkDeviceService";
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
 import logger from "../../../Server/Utils/Logger";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
@@ -159,6 +174,14 @@ import {
   AutoImportRuleRunResult,
   MAX_MATCHED_IP_SAMPLE,
 } from "../../../Types/NetworkAutomation/RuleRunResult";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import WriteSource from "../../../Types/BaseDatabase/WriteSource";
+import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
+import Permission from "../../../Types/Permission";
+import UserType from "../../../Types/UserType";
+import OnBehalfOfProps from "../../../Server/Utils/AuditLog/OnBehalfOfProps";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import { WhenReachUnknown } from "../../../Utils/NetworkDevice/DeviceAddressScope";
 import { afterEach, describe, expect, it, beforeEach } from "@jest/globals";
 
 /*
@@ -214,6 +237,8 @@ const monitorFindByMock: jest.Mock =
   MonitorService.findBy as unknown as jest.Mock;
 const monitorFindOneByMock: jest.Mock =
   MonitorService.findOneBy as unknown as jest.Mock;
+const monitorsWatchingMock: jest.Mock =
+  MonitorNetworkDeviceService.findMonitorIdsWatching as unknown as jest.Mock;
 const monitorTemplateFindByMock: jest.Mock =
   MonitorTemplateService.findBy as unknown as jest.Mock;
 const scanFindOneByMock: jest.Mock =
@@ -403,6 +428,118 @@ function provisionedMonitor(callIndex: number): Monitor {
   return monitorCreateMock.mock.calls[callIndex]![0].data as Monitor;
 }
 
+/*
+ * The monitors a project has, as each read asks for them (issue #10990):
+ * the project's snapshot of its Network Device monitors, the ones made for
+ * a device (autoProvisionedNetworkDeviceId), the ones tied to it
+ * (networkDeviceId), and the ones read by id - the monitors watching it,
+ * whose ids MonitorNetworkDevice lists. Each answers only for the device it
+ * names, as the database would.
+ */
+interface ProjectMonitors {
+  snapshot?: Array<Monitor>;
+  madeFor?: Array<Monitor>;
+  tiedTo?: Array<Monitor>;
+  watching?: Array<Monitor>;
+}
+
+// Whether a monitor's steps name the device, as MonitorNetworkDevice records.
+function watchesDevice(monitor: Monitor, deviceId: string): boolean {
+  return (monitor.monitorSteps?.data?.monitorStepsInstanceArray || []).some(
+    (step: MonitorStep): boolean => {
+      return step.data?.networkDeviceMonitor?.networkDeviceId === deviceId;
+    },
+  );
+}
+
+function answerMonitorReads(monitors: ProjectMonitors): void {
+  /*
+   * The ids the last watching lookup answered with: the read by id that
+   * follows it names exactly those.
+   */
+  let lastWatchingIds: Array<string> = [];
+
+  monitorsWatchingMock.mockImplementation(
+    async (data: { deviceIds: Array<string> }): Promise<Array<string>> => {
+      lastWatchingIds = (monitors.watching || [])
+        .filter((monitor: Monitor): boolean => {
+          return data.deviceIds.some((deviceId: string): boolean => {
+            return watchesDevice(monitor, deviceId);
+          });
+        })
+        .map((monitor: Monitor): string => {
+          return monitor.id!.toString();
+        });
+
+      return lastWatchingIds;
+    },
+  );
+
+  monitorFindByMock.mockImplementation(
+    async (data: {
+      query: Record<string, unknown>;
+    }): Promise<Array<Monitor>> => {
+      const query: Record<string, unknown> = data.query;
+
+      if (query["autoProvisionedNetworkDeviceId"]) {
+        const deviceId: string = String(
+          query["autoProvisionedNetworkDeviceId"],
+        );
+
+        return (monitors.madeFor || []).filter((monitor: Monitor): boolean => {
+          return (
+            monitor.autoProvisionedNetworkDeviceId?.toString() === deviceId
+          );
+        });
+      }
+
+      if (query["networkDeviceId"]) {
+        const deviceId: string = String(query["networkDeviceId"]);
+
+        return (monitors.tiedTo || []).filter((monitor: Monitor): boolean => {
+          return monitor.networkDeviceId?.toString() === deviceId;
+        });
+      }
+
+      if (query["_id"]) {
+        return (monitors.watching || []).filter((monitor: Monitor): boolean => {
+          return lastWatchingIds.includes(monitor.id!.toString());
+        });
+      }
+
+      return monitors.snapshot || [];
+    },
+  );
+}
+
+// A Network Device monitor watching the device, as a person might make one.
+function makeDeviceMonitor(data: {
+  deviceId: ObjectID;
+  monitorTemplateId?: ObjectID | undefined;
+  madeForDeviceId?: ObjectID | undefined;
+  tiedToDeviceId?: ObjectID | undefined;
+}): Monitor {
+  const monitor: Monitor = new Monitor();
+  monitor.id = ObjectID.generate();
+  monitor.name = "core-switch-01 CPU";
+  monitor.monitorType = MonitorType.NetworkDevice;
+  monitor.monitorSteps = makeMonitorSteps(data.deviceId.toString());
+
+  if (data.monitorTemplateId) {
+    monitor.monitorTemplateId = data.monitorTemplateId;
+  }
+
+  if (data.madeForDeviceId) {
+    monitor.autoProvisionedNetworkDeviceId = data.madeForDeviceId;
+  }
+
+  if (data.tiedToDeviceId) {
+    monitor.networkDeviceId = data.tiedToDeviceId;
+  }
+
+  return monitor;
+}
+
 // Enough unique in-target addresses to overrun the attempt budget.
 function makeHostsBeyondTheCap(): Array<DiscoveredNetworkDevice> {
   const hosts: Array<DiscoveredNetworkDevice> = [];
@@ -503,6 +640,7 @@ beforeEach(() => {
   );
   monitorFindByMock.mockResolvedValue([]);
   monitorFindOneByMock.mockResolvedValue(null);
+  monitorsWatchingMock.mockResolvedValue([]);
   monitorTemplateFindByMock.mockResolvedValue([]);
   monitorCreateMock.mockImplementation(
     ({ data }: { data: Monitor }): Promise<Monitor> => {
@@ -586,11 +724,11 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
     });
   });
 
-  it("imports the matching host and flips only its row in the write-back", async () => {
+  it("imports the matching host and writes back nothing but the marker", async () => {
     /*
-     * Kept as references: the write-back contract is about identity, not
-     * just shape — untouched rows (junk included) must pass through
-     * verbatim so the stored jsonb stays exactly what the probe sent.
+     * The stored hosts (junk included) stay exactly what the probe sent:
+     * whether a host is a device is worked out on every read (issue #9906),
+     * so the engine never writes a copy of the answer into the jsonb.
      */
     const junkRow: DiscoveredNetworkDevice =
       null as unknown as DiscoveredNetworkDevice;
@@ -649,18 +787,11 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
 
     expect(scanUpdateMock).toHaveBeenCalledTimes(1);
     const updateCall: any = scanUpdateMock.mock.calls[0]![0];
+    expect(Object.keys(updateCall.data)).toEqual(["autoImportProcessedAt"]);
     expect(updateCall.data.autoImportProcessedAt).toBeInstanceOf(Date);
-
-    const restamped: Array<unknown> = updateCall.data.discoveredDevices;
-    expect(restamped).toHaveLength(3);
-    expect(restamped[0]).toBeNull();
-    // The created row flips its flag so the Review dialog stops offering it.
-    expect(restamped[1]).toEqual({
-      ...matchingRow,
-      isAlreadyRegistered: true,
-    });
-    // The unmatched row is the SAME object, not a rewritten copy.
-    expect(restamped[2]).toBe(unmatchedRow);
+    // Nor is a row the engine read changed in memory.
+    expect(matchingRow.isAlreadyRegistered).toBeUndefined();
+    expect(unmatchedRow.isAlreadyRegistered).toBe(true);
   });
 
   /*
@@ -975,20 +1106,96 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       ).toBe(existingDevice.id?.toString());
     });
 
-    it("does not duplicate a manually configured monitor already watching the device", async () => {
+    /*
+     * ISSUE #10990. A device that already has a Network Device monitor a
+     * person made - for one OID, say - has no monitor from the rule's
+     * template, and gets one. The engine used to count ANY Network Device
+     * monitor watching the device as "already monitored" and skip every
+     * template for it, unlike the rest of the product, where only the same
+     * template is a duplicate (DeviceMonitorDuplicates).
+     */
+    it("gives a device the template's monitor beside a monitor a person made with no template (#10990)", async () => {
       const existingDevice: NetworkDevice = makeExistingDevice();
-      const manualMonitor: Monitor = new Monitor();
-      manualMonitor.id = ObjectID.generate();
-      manualMonitor.monitorType = MonitorType.NetworkDevice;
-      manualMonitor.monitorSteps = makeMonitorSteps(
-        existingDevice.id!.toString(),
-      );
+      const handMade: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+      });
 
       scanFindOneByMock.mockResolvedValue(
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      monitorFindByMock.mockResolvedValue([manualMonitor]);
+      answerMonitorReads({ snapshot: [handMade], watching: [handMade] });
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        hostsSkippedAlreadyRegistered: 1,
+        devicesCreated: 0,
+        monitorsCreated: 1,
+        monitorsSkippedAlreadyExisting: 0,
+      });
+      expect(monitorCreateMock).toHaveBeenCalledTimes(1);
+      expect(
+        provisionedMonitor(0).autoProvisionedNetworkDeviceId?.toString(),
+      ).toBe(existingDevice.id!.toString());
+      expect(provisionedMonitor(0).monitorTemplateId?.toString()).toBe(
+        TEMPLATE_ID.toString(),
+      );
+      // Read by the device, through MonitorNetworkDevice.
+      expect(monitorsWatchingMock).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        deviceIds: [existingDevice.id!.toString()],
+      });
+    });
+
+    it("never duplicates a monitor a person made from the same template that watches the device (#10990)", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+      // Create from template on the Monitors page: linked, never "made for".
+      const fromTheTemplate: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+        monitorTemplateId: TEMPLATE_ID,
+      });
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      answerMonitorReads({
+        snapshot: [fromTheTemplate],
+        watching: [fromTheTemplate],
+      });
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 0,
+        monitorsSkippedAlreadyExisting: 1,
+        monitorsFailed: 0,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("never duplicates a monitor from the same template a person tied to the device (#10990)", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+      const tied: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+        monitorTemplateId: TEMPLATE_ID,
+        tiedToDeviceId: existingDevice.id!,
+      });
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      answerMonitorReads({ tiedTo: [tied] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -1001,7 +1208,105 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         monitorsSkippedAlreadyExisting: 1,
       });
       expect(monitorCreateMock).not.toHaveBeenCalled();
-      expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("never duplicates the template's monitor bound to the device as its status monitor (#10990)", async () => {
+      const boundMonitor: Monitor = makeDeviceMonitor({
+        deviceId: new ObjectID("44444444-4444-4444-8444-444444444444"),
+        monitorTemplateId: TEMPLATE_ID,
+      });
+      const existingDevice: NetworkDevice = makeExistingDevice({
+        monitorId: boundMonitor.id,
+      });
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      answerMonitorReads({});
+      monitorFindOneByMock.mockResolvedValue(boundMonitor);
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 0,
+        monitorsSkippedAlreadyExisting: 1,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("gives a device a Network Device template's monitor beside its Ping monitor (#10990)", async () => {
+      const ping: Monitor = new Monitor();
+      ping.id = ObjectID.generate();
+      ping.name = "core-switch-01";
+      ping.monitorType = MonitorType.Ping;
+      const existingDevice: NetworkDevice = makeExistingDevice();
+      ping.networkDeviceId = existingDevice.id!;
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      answerMonitorReads({ tiedTo: [ping] });
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 1,
+        monitorsSkippedAlreadyExisting: 0,
+      });
+    });
+
+    it("lets a dry run predict the monitor a hand-made one does not stop, and skip the one the template already made (#10990)", async () => {
+      const handMadeDevice: NetworkDevice = makeExistingDevice();
+      const monitoredDevice: NetworkDevice = makeExistingDevice({
+        id: new ObjectID("55555555-5555-4555-8555-555555555555"),
+        name: "core-switch-02",
+        hostname: "10.0.0.6",
+      });
+
+      mockRunNowScans([
+        makeScan({
+          discoveredDevices: [
+            makeHost(),
+            makeHost({ ipAddress: "10.0.0.6", sysName: "core-switch-02" }),
+          ],
+        }),
+      ]);
+      deviceFindByMock.mockResolvedValue([handMadeDevice, monitoredDevice]);
+      answerMonitorReads({
+        watching: [makeDeviceMonitor({ deviceId: handMadeDevice.id! })],
+        madeFor: [
+          makeDeviceMonitor({
+            deviceId: monitoredDevice.id!,
+            monitorTemplateId: TEMPLATE_ID,
+            madeForDeviceId: monitoredDevice.id!,
+          }),
+        ],
+      });
+      ruleFindOneByMock.mockResolvedValue(
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      );
+      ruleFindByMock.mockResolvedValue([]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult = await runRule(true);
+
+      expect(result).toMatchObject({
+        isDryRun: true,
+        hostsSkippedAlreadyRegistered: 2,
+        monitorsWouldCreate: 1,
+        monitorsSkippedAlreadyExisting: 1,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
     });
 
     it("uses provenance to skip an automatic monitor that already exists", async () => {
@@ -1033,6 +1338,154 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       });
       expect(monitorCreateMock).not.toHaveBeenCalled();
       expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * Issues #11260 and #11266: a person moved the rule's monitor to a
+     * better template, or unlinked it, and the rule must never make the old
+     * template's monitor for the device again - nor fight the person's
+     * choice by putting it back. The monitor keeps the template it was
+     * created from (Monitor.createdFromMonitorTemplateId), which the
+     * snapshot and the shared duplicate rule read.
+     */
+    function movedMonitor(data: {
+      deviceId: ObjectID;
+      linkedTo?: ObjectID | undefined;
+      createdFrom: ObjectID;
+    }): Monitor {
+      const monitor: Monitor = new Monitor();
+      monitor.id = ObjectID.generate();
+      monitor.name = "core-switch-01";
+      monitor.monitorType = MonitorType.NetworkDevice;
+      monitor.autoProvisionedNetworkDeviceId = data.deviceId;
+      monitor.createdFromMonitorTemplateId = data.createdFrom;
+      monitor.monitorSteps = makeMonitorSteps(data.deviceId.toString());
+
+      if (data.linkedTo) {
+        monitor.monitorTemplateId = data.linkedTo;
+      }
+
+      return monitor;
+    }
+
+    const BETTER_TEMPLATE_ID: ObjectID = new ObjectID(
+      "abababab-abab-4bab-8bab-abababababab",
+    );
+
+    it("never makes the rule's template's monitor again for a device whose monitor a person moved to a better template (#11260)", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      monitorFindByMock.mockResolvedValue([
+        movedMonitor({
+          deviceId: existingDevice.id!,
+          linkedTo: BETTER_TEMPLATE_ID,
+          createdFrom: TEMPLATE_ID,
+        }),
+      ]);
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 0,
+        monitorsSkippedAlreadyExisting: 1,
+        monitorsFailed: 0,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+      // Settled by the project's snapshot: no read of the device's own.
+      expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("never puts back a monitor a person unlinked from the rule's template (#11266)", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      monitorFindByMock.mockResolvedValue([
+        movedMonitor({
+          deviceId: existingDevice.id!,
+          createdFrom: TEMPLATE_ID,
+        }),
+      ]);
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 0,
+        monitorsSkippedAlreadyExisting: 1,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("finds the moved monitor among the device's own when the snapshot does not settle it, on a dry run too", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+      const moved: Monitor = movedMonitor({
+        deviceId: existingDevice.id!,
+        linkedTo: BETTER_TEMPLATE_ID,
+        createdFrom: TEMPLATE_ID,
+      });
+      // A person moved it to watch another device as well: no snapshot key.
+      moved.monitorSteps = makeMonitorSteps(
+        "99999999-9999-4999-8999-999999999999",
+      );
+
+      mockRunNowScans([makeScan({ discoveredDevices: [makeHost()] })]);
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      answerMonitorReads({ madeFor: [moved] });
+      ruleFindOneByMock.mockResolvedValue(
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      );
+      ruleFindByMock.mockResolvedValue([]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult = await runRule(true);
+
+      expect(result).toMatchObject({
+        isDryRun: true,
+        monitorsWouldCreate: 0,
+        monitorsSkippedAlreadyExisting: 1,
+      });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("still gives the device the rule's template's monitor when the one a person moved was created from another", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      monitorFindByMock.mockResolvedValue([
+        movedMonitor({
+          deviceId: existingDevice.id!,
+          linkedTo: BETTER_TEMPLATE_ID,
+          createdFrom: new ObjectID("cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd"),
+        }),
+      ]);
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 1,
+        monitorsSkippedAlreadyExisting: 0,
+      });
     });
 
     it("deduplicates two matching rules that select the same template", async () => {
@@ -1226,21 +1679,24 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       expect(monitorCreateMock).not.toHaveBeenCalled();
     });
 
-    it("sees a manual monitor created after the initial project snapshot", async () => {
+    /*
+     * The project's snapshot is read once per sweep; a monitor a person made
+     * from the template after it is seen all the same, because the device's
+     * own monitors are read right before anything is made for it.
+     */
+    it("sees a monitor from the template a person made after the project's snapshot", async () => {
       const existingDevice: NetworkDevice = makeExistingDevice();
-      const manualMonitor: Monitor = new Monitor();
-      manualMonitor.monitorType = MonitorType.NetworkDevice;
-      manualMonitor.monitorSteps = makeMonitorSteps(
-        existingDevice.id!.toString(),
-      );
+      const madeLater: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+        monitorTemplateId: TEMPLATE_ID,
+      });
 
       scanFindOneByMock.mockResolvedValue(
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      monitorFindByMock
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([manualMonitor]);
+      // Not in the snapshot: made after it was read.
+      answerMonitorReads({ snapshot: [], watching: [madeLater] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -1253,8 +1709,23 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         monitorsSkippedAlreadyExisting: 1,
       });
       expect(monitorCreateMock).not.toHaveBeenCalled();
-      expect(monitorFindByMock).toHaveBeenCalledTimes(2);
-      expect(monitorFindByMock.mock.calls[1]![0].select.monitorType).toBe(true);
+      // The monitors read by id are read with what tells a duplicate.
+      const readById: { select: Record<string, unknown> } | undefined =
+        monitorFindByMock.mock.calls
+          .map((call: Array<unknown>) => {
+            return call[0] as {
+              query: Record<string, unknown>;
+              select: Record<string, unknown>;
+            };
+          })
+          .find((call: { query: Record<string, unknown> }): boolean => {
+            return Boolean(call.query["_id"]);
+          });
+      expect(readById?.select).toMatchObject({
+        monitorType: true,
+        monitorTemplateId: true,
+        monitorSteps: true,
+      });
     });
 
     it("reports a conflicting drifted provenance row instead of treating it as a successful race winner", async () => {
@@ -1272,7 +1743,11 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      monitorFindByMock.mockResolvedValue([driftedMonitor]);
+      /*
+       * In the project's snapshot, and not yet among the device's own
+       * monitors when they were read: another writer made it in between.
+       */
+      answerMonitorReads({ snapshot: [driftedMonitor] });
       monitorCreateMock.mockRejectedValue(new Error("duplicate key"));
       monitorFindOneByMock.mockResolvedValue(driftedMonitor);
       ruleFindByMock.mockResolvedValue([
@@ -1327,20 +1802,58 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       });
     });
 
-    it("treats an automatic monitor orphaned from its template as an existing operator-managed monitor", async () => {
+    /*
+     * ISSUE #10990. Deleting a template unlinks its monitors (the foreign key
+     * sets monitorTemplateId to NULL), and the engine used to read such a
+     * monitor as one a person configured - so every device an old template
+     * had monitored was skipped by every new template, for good.
+     */
+    it("gives a device whose earlier template was deleted the rule's template's monitor (#10990)", async () => {
       const existingDevice: NetworkDevice = makeExistingDevice();
-      const orphanedMonitor: Monitor = new Monitor();
-      orphanedMonitor.monitorType = MonitorType.NetworkDevice;
-      orphanedMonitor.autoProvisionedNetworkDeviceId = existingDevice.id!;
-      orphanedMonitor.monitorSteps = makeMonitorSteps(
-        existingDevice.id!.toString(),
-      );
+      const orphanedMonitor: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+        madeForDeviceId: existingDevice.id!,
+      });
 
       scanFindOneByMock.mockResolvedValue(
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      monitorFindByMock.mockResolvedValue([orphanedMonitor]);
+      answerMonitorReads({
+        snapshot: [orphanedMonitor],
+        madeFor: [orphanedMonitor],
+        watching: [orphanedMonitor],
+      });
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({
+        monitorsCreated: 1,
+        monitorsSkippedAlreadyExisting: 0,
+      });
+      expect(provisionedMonitor(0).monitorTemplateId?.toString()).toBe(
+        TEMPLATE_ID.toString(),
+      );
+    });
+
+    it("still skips a device that has the template's monitor made for it", async () => {
+      const existingDevice: NetworkDevice = makeExistingDevice();
+      const fromTheTemplate: Monitor = makeDeviceMonitor({
+        deviceId: existingDevice.id!,
+        monitorTemplateId: TEMPLATE_ID,
+        madeForDeviceId: existingDevice.id!,
+      });
+
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      deviceFindByMock.mockResolvedValue([existingDevice]);
+      // A sweep's snapshot of another project, or one read before it was made.
+      answerMonitorReads({ snapshot: [], madeFor: [fromTheTemplate] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -1352,6 +1865,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         monitorsCreated: 0,
         monitorsSkippedAlreadyExisting: 1,
       });
+      expect(monitorCreateMock).not.toHaveBeenCalled();
     });
 
     it("attempts one failed device-template key only once per run even when the host is duplicated", async () => {
@@ -1454,7 +1968,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       });
 
       expect(result.monitorFailureReasons).toEqual([
-        "This rule's Monitor Template could not be loaded. It may have been deleted, moved to another project, or changed to a monitor type other than Network Device. Edit the rule and select a Network Device Monitor Template.",
+        "This rule's Monitor Template could not be loaded. It may have been deleted, moved to another project, or changed to a kind of monitor that cannot check a device. Edit the rule and pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate template.",
       ]);
       expect(monitorCreateMock).not.toHaveBeenCalled();
 
@@ -1466,7 +1980,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
        */
       expect(
         loggerErrorMock.mock.calls.filter((call: Array<unknown>): boolean => {
-          return String(call[0]).includes("is missing, deleted, or not valid");
+          return String(call[0]).includes("is missing, deleted, or not a");
         }),
       ).toHaveLength(1);
       expect(monitorFindByMock.mock.calls.length).toBeLessThanOrEqual(2);
@@ -1885,14 +2399,116 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         new BadDataException("Network Device with this name already exists."),
       );
       // The address re-check finds a device: someone imported it meanwhile.
-      deviceFindOneByMock.mockResolvedValue({
-        id: new ObjectID("44444444-4444-4444-8444-444444444444"),
-      } as unknown as NetworkDevice);
+      devicesByHostnamesMock
+        .mockResolvedValueOnce(new Map<string, NetworkDevice>())
+        .mockResolvedValueOnce(
+          new Map<string, NetworkDevice>([
+            [
+              "10.0.0.5",
+              {
+                id: new ObjectID("44444444-4444-4444-8444-444444444444"),
+                hostname: "10.0.0.5",
+              } as unknown as NetworkDevice,
+            ],
+          ]),
+        );
 
       const result: AutoImportRuleRunResult | null = await processScan();
 
       expect(createMock).toHaveBeenCalledTimes(1);
-      expect(deviceFindOneByMock.mock.calls[0]![0].select.projectId).toBe(true);
+
+      // Asked as the scan's probe sees the address (issue #9677).
+      const recheck: {
+        hostnames: Array<string>;
+        select: Record<string, unknown>;
+        seenFrom: { probeIds: Array<unknown>; whenReachUnknown: string };
+      } = devicesByHostnamesMock.mock.calls[1]![0];
+      expect(recheck.hostnames).toEqual(["10.0.0.5"]);
+      expect(recheck.select["projectId"]).toBe(true);
+      expect(recheck.seenFrom).toEqual({
+        probeIds: [PROBE_ID],
+        whenReachUnknown: WhenReachUnknown.OnlyDeviceAnywhere,
+      });
+      expect(result).toMatchObject({
+        hostsMatched: 1,
+        hostsSkippedAlreadyRegistered: 1,
+        devicesCreated: 0,
+        devicesFailed: 0,
+      });
+    });
+
+    /*
+     * Two branches can each have a router called "core-switch-01" at
+     * 10.0.0.5 (issue #9677). Branch C's create collides with branch A's
+     * name - but branch A's router is not at the address branch C's probe
+     * sees, so the name was the problem: the fallback name settles it, and
+     * branch C's router is not left out as "already registered".
+     */
+    it("retries a name another branch's device at the same address holds, never reading it as a lost race", async () => {
+      const BRANCH_A_PROBE: ObjectID = new ObjectID(
+        "a2000000-0000-4000-8000-000000000001",
+      );
+      const branchARouter: NetworkDevice = {
+        id: new ObjectID("a3000000-0000-4000-8000-000000000001"),
+        hostname: "10.0.0.5",
+        name: "core-switch-01",
+        probeId: BRANCH_A_PROBE,
+      } as unknown as NetworkDevice;
+
+      // The lookup answers the devices the scan's probe polls.
+      devicesByHostnamesMock.mockImplementation(
+        async (data: {
+          hostnames: Array<string>;
+          seenFrom?: { probeIds: Array<{ toString(): string }> };
+        }): Promise<Map<string, NetworkDevice>> => {
+          const probeIds: Array<string> = (data.seenFrom?.probeIds || []).map(
+            (probeId: { toString(): string }): string => {
+              return probeId.toString();
+            },
+          );
+
+          return probeIds.includes(BRANCH_A_PROBE.toString()) &&
+            data.hostnames.includes("10.0.0.5")
+            ? new Map<string, NetworkDevice>([["10.0.0.5", branchARouter]])
+            : new Map<string, NetworkDevice>();
+        },
+      );
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+      createMock
+        .mockRejectedValueOnce(
+          new BadDataException("Network Device with this name already exists."),
+        )
+        .mockResolvedValueOnce({});
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(createMock).toHaveBeenCalledTimes(2);
+      expect(createdDevice(1).name).toBe("core-switch-01 (10.0.0.5)");
+      expect(result).toMatchObject({
+        devicesCreated: 1,
+        hostsSkippedAlreadyRegistered: 0,
+      });
+    });
+
+    it("leaves out a host whose address holds devices its probe cannot tell apart, giving none a monitor", async () => {
+      devicesByHostnamesMock.mockImplementation(
+        async (data: {
+          ambiguousHostnames?: Set<string>;
+        }): Promise<Map<string, NetworkDevice>> => {
+          data.ambiguousHostnames?.add("10.0.0.5");
+          return new Map<string, NetworkDevice>();
+        },
+      );
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: [makeHost()] }),
+      );
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(createMock).not.toHaveBeenCalled();
+      expect(monitorCreateMock).not.toHaveBeenCalled();
       expect(result).toMatchObject({
         hostsMatched: 1,
         hostsSkippedAlreadyRegistered: 1,
@@ -1924,12 +2540,11 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       isTruncated: true,
     });
 
-    // The write-back still retires what WAS created…
-    expect(scanUpdateMock).toHaveBeenCalledTimes(1);
-    const updateCall: any = scanUpdateMock.mock.calls[0]![0];
-    expect(updateCall.data.discoveredDevices).toHaveLength(hosts.length);
-    // …but the marker stays NULL: this scan is not done.
-    expect(Object.keys(updateCall.data)).not.toContain("autoImportProcessedAt");
+    /*
+     * The marker stays NULL - this scan is not done - and with the hosts
+     * never written back (issue #9906) nothing else is written either.
+     */
+    expect(scanUpdateMock).not.toHaveBeenCalled();
   });
 
   it("does not stamp a later scan when an earlier scan exactly exhausted the shared project budget", async () => {
@@ -1971,7 +2586,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
     ).toBe(false);
   });
 
-  it("does not run a per-device monitor JSON search after the inherited monitor budget is exhausted", async () => {
+  it("does not read a device's monitors after the inherited monitor budget is exhausted", async () => {
     const existingDevice: NetworkDevice = makeExistingDevice();
     scanFindOneByMock.mockResolvedValue(
       makeScan({ discoveredDevices: [makeHost()] }),
@@ -2004,8 +2619,9 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       monitorsFailed: 0,
       isTruncated: true,
     });
-    // One project snapshot only; no second JSON-search refresh for the host.
+    // One project snapshot only; the host's own monitors are never read.
     expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+    expect(monitorsWatchingMock).not.toHaveBeenCalled();
     expect(monitorCreateMock).not.toHaveBeenCalled();
     expect(scanUpdateMock).not.toHaveBeenCalled();
   });
@@ -2397,14 +3013,14 @@ describe("NetworkDeviceAutoImportRuleEngineService.applyRuleToCompletedScans", (
       expect(semaphoreReleaseMock).toHaveBeenCalledWith(FAKE_MUTEX);
 
       /*
-       * The write-back retires the imported host for the Review dialog, but
-       * the MARKER is deliberately not stamped: a manual run of one rule
-       * has not done what the full rule set would, so the automatic path
-       * must still get its turn at these results.
+       * Nothing is written to the scan. The MARKER is deliberately not
+       * stamped: a manual run of one rule has not done what the full rule
+       * set would, so the automatic path must still get its turn at these
+       * results. And the imported host is not flipped in the stored hosts
+       * (issue #9906): Review Results reads it as Already added from the
+       * inventory.
        */
-      expect(scanUpdateMock).toHaveBeenCalledTimes(1);
-      const updateCall: any = scanUpdateMock.mock.calls[0]![0];
-      expect(Object.keys(updateCall.data)).toEqual(["discoveredDevices"]);
+      expect(scanUpdateMock).not.toHaveBeenCalled();
     });
 
     /*
@@ -2549,7 +3165,8 @@ describe("re-import after deleting discovered devices or monitors (issue #3560)"
       });
       expect(createMock).toHaveBeenCalledTimes(isDryRun ? 0 : 1);
       expect(monitorCreateMock).toHaveBeenCalledTimes(isDryRun ? 0 : 1);
-      expect(scanUpdateMock).toHaveBeenCalledTimes(isDryRun ? 0 : 1);
+      // A manual run writes nothing to the scan (issue #9906).
+      expect(scanUpdateMock).not.toHaveBeenCalled();
 
       if (!isDryRun) {
         const device: NetworkDevice = createdDevice(0);
@@ -2559,9 +3176,6 @@ describe("re-import after deleting discovered devices or monitors (issue #3560)"
         expect(
           provisionedMonitor(0).autoProvisionedNetworkDeviceId?.toString(),
         ).toBe(device.id?.toString());
-        expect(scanUpdateMock.mock.calls[0]![0].data).toEqual({
-          discoveredDevices: [makeHost({ isAlreadyRegistered: true })],
-        });
       }
     },
   );
@@ -2750,7 +3364,8 @@ describe("re-import after deleting discovered devices or monitors (issue #3560)"
     });
     expect(inventory.size).toBe(hosts.length);
     expect(createMock).toHaveBeenCalledTimes(hosts.length);
-    expect(scanUpdateMock).toHaveBeenCalledTimes(2);
+    // Each run resumed from the inventory alone: nothing was written back.
+    expect(scanUpdateMock).not.toHaveBeenCalled();
   });
 });
 
@@ -2873,10 +3488,12 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
   });
 
   /*
-   * The write-back still retires the hosts this pass consumed, so the Review
-   * dialog stops offering them — on a running scan just as on a finished one.
+   * The hosts a pass imported are never flipped in the stored jsonb (issue
+   * #9906) - on a running scan just as on a finished one. Review Results
+   * reads them as Already added from the inventory, and the next tick skips
+   * them the same way (below).
    */
-  it("flips isAlreadyRegistered on the rows it imported", async () => {
+  it("leaves the stored hosts of a running scan as the probe reported them", async () => {
     scanFindOneByMock.mockResolvedValue(
       makeInProgressScan({
         discoveredDevices: [makeHost(), makeHost({ ipAddress: "10.0.0.99" })],
@@ -2886,11 +3503,11 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
 
     await processScan();
 
-    const written: Array<DiscoveredNetworkDevice> = scanUpdateMock.mock
-      .calls[0]![0].data.discoveredDevices as Array<DiscoveredNetworkDevice>;
-
-    expect(written[0]!.isAlreadyRegistered).toBe(true);
-    expect(written[1]!.isAlreadyRegistered).toBeUndefined();
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(scanUpdateMock).toHaveBeenCalledTimes(1);
+    expect(Object.keys(scanUpdateMock.mock.calls[0]![0].data)).toEqual([
+      "autoImportProcessedAt",
+    ]);
   });
 
   /*
@@ -3090,9 +3707,29 @@ describe("a capped run reports the remainder (issue #3642)", () => {
         return Promise.resolve(data);
       },
     );
-    monitorFindByMock.mockImplementation((): Promise<Array<Monitor>> => {
-      return Promise.resolve(provisioned);
-    });
+    monitorFindByMock.mockImplementation(
+      (data: { query: Record<string, unknown> }): Promise<Array<Monitor>> => {
+        const madeFor: unknown = data.query["autoProvisionedNetworkDeviceId"];
+
+        // A device's own read names the device; the snapshot names none.
+        if (madeFor) {
+          return Promise.resolve(
+            provisioned.filter((monitor: Monitor): boolean => {
+              return (
+                monitor.autoProvisionedNetworkDeviceId?.toString() ===
+                String(madeFor)
+              );
+            }),
+          );
+        }
+
+        if (data.query["networkDeviceId"] || data.query["_id"]) {
+          return Promise.resolve([]);
+        }
+
+        return Promise.resolve(provisioned);
+      },
+    );
 
     ruleFindOneByMock.mockResolvedValue(
       makeRule({ ipMatchTarget: "10.0.0.0/8", monitorTemplateId: TEMPLATE_ID }),
@@ -3219,11 +3856,16 @@ describe("a capped run reports the remainder (issue #3642)", () => {
     await processScan();
 
     /*
-     * One project-wide snapshot plus one race-check per device the run
-     * actually attempted — and none for the 100 it merely counted.
+     * One project-wide snapshot plus one read of each attempted device's own
+     * monitors (DeviceMonitorDuplicateCheck: the ones made for it and the
+     * ones tied to it, two indexed reads, and the ones watching it, one
+     * lookup) — and none for the 100 it merely counted.
      */
     expect(monitorFindByMock).toHaveBeenCalledTimes(
-      1 + MAX_MONITORS_PER_AUTO_IMPORT_RUN,
+      1 + 2 * MAX_MONITORS_PER_AUTO_IMPORT_RUN,
+    );
+    expect(monitorsWatchingMock).toHaveBeenCalledTimes(
+      MAX_MONITORS_PER_AUTO_IMPORT_RUN,
     );
   });
 
@@ -3305,10 +3947,8 @@ describe("a capped run reports the remainder (issue #3642)", () => {
 
     await processScan();
 
-    expect(scanUpdateMock).toHaveBeenCalledTimes(1);
-    const updateCall: { data: JSONObject } = scanUpdateMock.mock
-      .calls[0]![0] as { data: JSONObject };
-    expect(Object.keys(updateCall.data)).not.toContain("autoImportProcessedAt");
+    // No marker, and no hosts written back (issue #9906): no write at all.
+    expect(scanUpdateMock).not.toHaveBeenCalled();
   });
 });
 
@@ -5061,6 +5701,8 @@ describe("renaming devices imported during the run (issue #3677)", () => {
         dnsName: true,
         discoveredName: true,
         discoveredNameSource: true,
+        // A device a naming rule named is left to the rules (issue #6619).
+        ruleAssignedName: true,
         createdAt: true,
       });
       expect(lookups[0].props).toEqual({ isRoot: true });
@@ -5294,5 +5936,378 @@ describe("how often an auto-imported device is polled", () => {
     ).toBe(true);
     expect(createMock).toHaveBeenCalledTimes(1);
     expect(createdDevice(0).pollingIntervalInMinutes).toBe(30);
+  });
+});
+
+/*
+ * WHO THE DEVICES AND MONITORS AN IMPORT CREATES ARE BY (issue #6323).
+ *
+ * Both paths create as root: who may run a rule is asked at its route. Run
+ * Now names who ran it, and every device and monitor it creates is written
+ * on their behalf (RuleRunWriteProps) - root still, with their identity
+ * and none of their permissions - so the audit log records them as theirs,
+ * kept whether or not the project stores system events. What the automatic
+ * sweep imports names nobody, and stays OneUptime's own.
+ */
+describe("who an import's devices and monitors are by (issue #6323)", () => {
+  const RUNNER_ID: ObjectID = new ObjectID(
+    "12121212-1212-4212-8212-121212121212",
+  );
+  const KEY_ID: ObjectID = new ObjectID("34343434-3434-4434-8434-343434343434");
+  const GRANT_ID: ObjectID = new ObjectID(
+    "56565656-5656-4656-8656-565656565656",
+  );
+
+  // A person who ran the rule from the dashboard, as the route has them.
+  const RUNNER: DatabaseCommonInteractionProps = {
+    tenantId: PROJECT_ID,
+    userId: RUNNER_ID,
+    userType: UserType.User,
+    userTenantAccessPermission: {
+      [PROJECT_ID.toString()]: {
+        _type: "UserTenantAccessPermission",
+        projectId: PROJECT_ID,
+        permissions: [{ permission: Permission.ProjectOwner } as never],
+      } as never,
+    },
+    currentPlan: PlanType.Enterprise,
+    isMultiTenantRequest: false,
+  };
+
+  // What each device they import is written with: who they are, as root.
+  const ON_THEIR_BEHALF: DatabaseCommonInteractionProps = {
+    isRoot: true,
+    userId: RUNNER_ID,
+    userType: UserType.User,
+  };
+
+  // And each monitor, which MonitorService creates only in a project.
+  const IN_THE_PROJECT_ON_THEIR_BEHALF: DatabaseCommonInteractionProps = {
+    ...ON_THEIR_BEHALF,
+    tenantId: PROJECT_ID,
+  };
+
+  function runRuleAs(
+    props: DatabaseCommonInteractionProps | undefined,
+    isDryRun: boolean = false,
+  ): Promise<AutoImportRuleRunResult> {
+    return NetworkDeviceAutoImportRuleEngineService.applyRuleToCompletedScans({
+      ruleId: RULE_ID,
+      projectId: PROJECT_ID,
+      isDryRun: isDryRun,
+      props: props,
+    });
+  }
+
+  function deviceCreateProps(): Array<unknown> {
+    return createMock.mock.calls.map((call: Array<any>): unknown => {
+      return call[0].props;
+    });
+  }
+
+  function monitorCreateProps(): Array<unknown> {
+    return monitorCreateMock.mock.calls.map((call: Array<any>): unknown => {
+      return call[0].props;
+    });
+  }
+
+  // A run rule importing two hosts, with a monitor template when asked.
+  function twoHostsToImport(withTemplate: boolean): void {
+    ruleFindOneByMock.mockResolvedValue(
+      makeRule(withTemplate ? { monitorTemplateId: TEMPLATE_ID } : {}),
+    );
+    ruleFindByMock.mockResolvedValue([]);
+    monitorTemplateFindByMock.mockResolvedValue(
+      withTemplate ? [makeTemplate()] : [],
+    );
+    mockRunNowScans([
+      makeScan({
+        discoveredDevices: [
+          makeHost(),
+          makeHost({ ipAddress: "10.0.0.6", sysName: "core-switch-02" }),
+        ],
+      }),
+    ]);
+  }
+
+  describe("Run Now", () => {
+    it("creates each device on the behalf of whoever ran it, carrying nothing they may do", async () => {
+      twoHostsToImport(false);
+
+      const result: AutoImportRuleRunResult = await runRuleAs(RUNNER);
+
+      expect(result.devicesCreated).toBe(2);
+      expect(deviceCreateProps()).toEqual([ON_THEIR_BEHALF, ON_THEIR_BEHALF]);
+
+      for (const props of deviceCreateProps()) {
+        const written: DatabaseCommonInteractionProps =
+          props as DatabaseCommonInteractionProps;
+        // No project on the write: DatabaseService keeps the person it names.
+        expect(written.tenantId).toBeUndefined();
+        expect(written.userTenantAccessPermission).toBeUndefined();
+        expect(written.currentPlan).toBeUndefined();
+      }
+    });
+
+    it("creates each monitor from the rule's template in the rule's project, on their behalf", async () => {
+      twoHostsToImport(true);
+
+      const result: AutoImportRuleRunResult = await runRuleAs(RUNNER);
+
+      expect(result).toMatchObject({ devicesCreated: 2, monitorsCreated: 2 });
+      expect(deviceCreateProps()).toEqual([ON_THEIR_BEHALF, ON_THEIR_BEHALF]);
+      expect(monitorCreateProps()).toEqual([
+        IN_THE_PROJECT_ON_THEIR_BEHALF,
+        IN_THE_PROJECT_ON_THEIR_BEHALF,
+      ]);
+    });
+
+    it("creates a monitor for a device that is already there on their behalf too", async () => {
+      ruleFindOneByMock.mockResolvedValue(
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      );
+      ruleFindByMock.mockResolvedValue([]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+      deviceFindByMock.mockResolvedValue([makeExistingDevice()]);
+      mockRunNowScans([makeScan({ discoveredDevices: [makeHost()] })]);
+
+      const result: AutoImportRuleRunResult = await runRuleAs(RUNNER);
+
+      expect(result).toMatchObject({
+        devicesCreated: 0,
+        hostsSkippedAlreadyRegistered: 1,
+        monitorsCreated: 1,
+      });
+      expect(createMock).not.toHaveBeenCalled();
+      expect(monitorCreateProps()).toEqual([IN_THE_PROJECT_ON_THEIR_BEHALF]);
+    });
+
+    it("retries a name that is taken under the fallback name, on their behalf", async () => {
+      ruleFindOneByMock.mockResolvedValue(makeRule());
+      ruleFindByMock.mockResolvedValue([]);
+      mockRunNowScans([makeScan({ discoveredDevices: [makeHost()] })]);
+      createMock.mockRejectedValueOnce(
+        new BadDataException("A device with this name already exists."),
+      );
+
+      const result: AutoImportRuleRunResult = await runRuleAs(RUNNER);
+
+      expect(result.devicesCreated).toBe(1);
+      expect(createMock).toHaveBeenCalledTimes(2);
+      expect(createdDevice(1).name).not.toBe(createdDevice(0).name);
+      expect(deviceCreateProps()).toEqual([ON_THEIR_BEHALF, ON_THEIR_BEHALF]);
+    });
+
+    it("an API key that runs the rule is credited as the key", async () => {
+      twoHostsToImport(true);
+
+      await runRuleAs({
+        tenantId: PROJECT_ID,
+        userType: UserType.API,
+        apiKeyId: KEY_ID,
+        apiKeyName: "Terraform",
+        userTenantAccessPermission: {},
+      });
+
+      const asTheKey: DatabaseCommonInteractionProps = {
+        isRoot: true,
+        userType: UserType.API,
+        apiKeyId: KEY_ID,
+        apiKeyName: "Terraform",
+      };
+
+      expect(deviceCreateProps()).toEqual([asTheKey, asTheKey]);
+      expect(monitorCreateProps()).toEqual([
+        { ...asTheKey, tenantId: PROJECT_ID },
+        { ...asTheKey, tenantId: PROJECT_ID },
+      ]);
+    });
+
+    it("a dry run by whoever ran it still writes nothing", async () => {
+      twoHostsToImport(true);
+
+      const result: AutoImportRuleRunResult = await runRuleAs(RUNNER, true);
+
+      expect(result).toMatchObject({
+        isDryRun: true,
+        hostsMatched: 2,
+        devicesCreated: 0,
+        monitorsCreated: 0,
+        monitorsWouldCreate: 2,
+      });
+      expect(createMock).not.toHaveBeenCalled();
+      expect(monitorCreateMock).not.toHaveBeenCalled();
+      expect(scanUpdateMock).not.toHaveBeenCalled();
+      expect(semaphoreLockMock).not.toHaveBeenCalled();
+    });
+
+    it("reads as root, as before: who ran it is on the writes only", async () => {
+      twoHostsToImport(true);
+
+      await runRuleAs(RUNNER);
+
+      expect(ruleFindOneByMock.mock.calls[0]![0].props).toEqual({
+        isRoot: true,
+      });
+      expect(scanFindByMock.mock.calls[0]![0].props).toEqual({
+        isRoot: true,
+      });
+      expect(scanFindOneByMock.mock.calls[0]![0].props).toEqual({
+        isRoot: true,
+        ignoreHooks: true,
+      });
+      expect(monitorTemplateFindByMock.mock.calls[0]![0].props).toEqual({
+        isRoot: true,
+      });
+    });
+
+    it("a person's run writes nothing to the scan, so nothing there carries anyone", async () => {
+      twoHostsToImport(false);
+
+      await runRuleAs(RUNNER);
+
+      expect(deviceCreateProps()).toHaveLength(2);
+      expect(scanUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it("a run that names nobody is OneUptime's own", async () => {
+      twoHostsToImport(true);
+
+      await runRule(false);
+
+      expect(deviceCreateProps()).toEqual([{ isRoot: true }, { isRoot: true }]);
+      expect(monitorCreateProps()).toEqual([
+        { isRoot: true, tenantId: PROJECT_ID },
+        { isRoot: true, tenantId: PROJECT_ID },
+      ]);
+    });
+  });
+
+  describe("the automatic sweep", () => {
+    it("imports as OneUptime's own: by nobody, a system event", async () => {
+      ruleFindByMock.mockResolvedValue([
+        makeRule({ monitorTemplateId: TEMPLATE_ID }),
+      ]);
+      monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({
+          discoveredDevices: [
+            makeHost(),
+            makeHost({ ipAddress: "10.0.0.6", sysName: "core-switch-02" }),
+          ],
+        }),
+      );
+
+      const result: AutoImportRuleRunResult | null = await processScan();
+
+      expect(result).toMatchObject({ devicesCreated: 2, monitorsCreated: 2 });
+      expect(deviceCreateProps()).toEqual([{ isRoot: true }, { isRoot: true }]);
+      expect(monitorCreateProps()).toEqual([
+        { isRoot: true, tenantId: PROJECT_ID },
+        { isRoot: true, tenantId: PROJECT_ID },
+      ]);
+    });
+
+    it("stays OneUptime's own after someone has run the rule by hand", async () => {
+      // Someone's Run Now first...
+      twoHostsToImport(false);
+      await runRuleAs(RUNNER);
+      expect(deviceCreateProps()).toEqual([ON_THEIR_BEHALF, ON_THEIR_BEHALF]);
+
+      // ...then the sweep, over a new result: nothing of theirs carries over.
+      createMock.mockClear();
+      ruleFindByMock.mockResolvedValue([makeRule()]);
+      deviceFindByMock.mockResolvedValue([]);
+      scanFindOneByMock.mockReset();
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({
+          discoveredDevices: [
+            makeHost({ ipAddress: "10.0.0.7", sysName: "edge-01" }),
+          ],
+        }),
+      );
+
+      await processScan();
+
+      expect(deviceCreateProps()).toEqual([{ isRoot: true }]);
+    });
+  });
+
+  /*
+   * Whoever runs the rule - a person, an API key, a member through an MCP
+   * client or Ask AI, a master admin - and whatever else their request
+   * carries, every device the run creates carries exactly who that is, as
+   * root, and every monitor the same in the rule's project. Never their
+   * project, permissions, plan or teams.
+   */
+  it("whoever runs it and whatever their request carries, each write carries only who ran it", async () => {
+    const random: SeededRandom = seededRandom(6323);
+
+    const identities: Array<DatabaseCommonInteractionProps> = [
+      { userId: RUNNER_ID, userType: UserType.User },
+      { userType: UserType.API, apiKeyId: KEY_ID, apiKeyName: "Deploy bot" },
+      {
+        userId: RUNNER_ID,
+        userType: UserType.User,
+        mcpOAuthGrantId: GRANT_ID,
+        mcpClientName: "Claude",
+      },
+      {
+        userId: RUNNER_ID,
+        userType: UserType.User,
+        writeSource: WriteSource.AskAi,
+      },
+      { userId: RUNNER_ID, userType: UserType.MasterAdmin },
+    ];
+
+    const extras: Array<DatabaseCommonInteractionProps> = [
+      { tenantId: PROJECT_ID },
+      { tenantId: new ObjectID("78787878-7878-4878-8878-787878787878") },
+      { isRoot: false },
+      { isMasterAdmin: true },
+      { userTeamIds: [RUNNER_ID] },
+      { currentPlan: PlanType.Free },
+      { isSubscriptionUnpaid: true },
+      { isMultiTenantRequest: false },
+      { isReadOnlyCredential: true },
+      { userTenantAccessPermission: RUNNER.userTenantAccessPermission },
+    ];
+
+    for (let draw: number = 0; draw < 60; draw++) {
+      const identity: DatabaseCommonInteractionProps =
+        identities[random(identities.length)]!;
+      let props: DatabaseCommonInteractionProps = { ...identity };
+
+      for (const extra of extras) {
+        if (random(2) === 1) {
+          props = { ...props, ...extra };
+        }
+      }
+
+      createMock.mockClear();
+      monitorCreateMock.mockClear();
+      twoHostsToImport(random(2) === 1);
+
+      await runRuleAs(props);
+
+      const expected: DatabaseCommonInteractionProps = {
+        isRoot: true,
+        ...identity,
+      };
+
+      expect(OnBehalfOfProps.get(props)).toEqual(expected);
+      expect(createMock).toHaveBeenCalledTimes(2);
+
+      for (const written of deviceCreateProps()) {
+        expect([draw, written]).toEqual([draw, expected]);
+      }
+
+      for (const written of monitorCreateProps()) {
+        expect([draw, written]).toEqual([
+          draw,
+          { ...expected, tenantId: PROJECT_ID },
+        ]);
+      }
+    }
   });
 });

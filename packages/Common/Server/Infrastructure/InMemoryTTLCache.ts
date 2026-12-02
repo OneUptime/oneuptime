@@ -1,4 +1,6 @@
 import OldestKeyCursor from "../../Utils/OldestKeyCursor";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 
 interface CacheEntry<T> {
   value: T;
@@ -54,6 +56,12 @@ export default class InMemoryTTLCache<T> {
   );
   private maxEntries: number;
   private lastSweepAt: number = Number.NEGATIVE_INFINITY;
+  /*
+   * Lower bound on the earliest expiresAt currently stored. When `now` has
+   * not passed it, no entry can be expired so the periodic O(N) sweep skips
+   * walking the map in O(1).
+   */
+  private earliestExpiresAt: number = Number.POSITIVE_INFINITY;
 
   public constructor(maxEntries: number = 10_000) {
     this.maxEntries = maxEntries;
@@ -68,13 +76,18 @@ export default class InMemoryTTLCache<T> {
       const oldest: string | undefined = this.oldestKeys.takeOldest();
       if (oldest !== undefined) {
         this.store.delete(oldest);
+        InMemoryTTLCache.recordEviction("capacity", 1);
       }
     } else {
       // A write that evicts nothing: a new key, or one written again.
       this.forgetOldest();
     }
+    const expiresAt: number = now + ttlMs;
     this.store.delete(key);
-    this.store.set(key, { value, expiresAt: now + ttlMs });
+    this.store.set(key, { value, expiresAt });
+    if (expiresAt < this.earliestExpiresAt) {
+      this.earliestExpiresAt = expiresAt;
+    }
   }
 
   public get(key: string): T | undefined {
@@ -84,12 +97,16 @@ export default class InMemoryTTLCache<T> {
 
     const entry: CacheEntry<T> | undefined = this.store.get(key);
     if (!entry) {
+      InMemoryTTLCache.recordRequest("miss");
       return undefined;
     }
     if (now > entry.expiresAt) {
       this.removeEntry(key);
+      InMemoryTTLCache.recordEviction("ttl", 1);
+      InMemoryTTLCache.recordRequest("miss");
       return undefined;
     }
+    InMemoryTTLCache.recordRequest("hit");
     return entry.value;
   }
 
@@ -110,8 +127,23 @@ export default class InMemoryTTLCache<T> {
     }
   }
 
+  /*
+   * Deletes every entry whose value (or key) matches: what a cache keyed by
+   * one thing forgets about another its values name - every session of one
+   * person, in a cache keyed by session (UserSessionService). One pass over
+   * the entries, for a change that is rare; a read never pays for it.
+   */
+  public deleteWhere(predicate: (value: T, key: string) => boolean): void {
+    for (const [key, entry] of Array.from(this.store.entries())) {
+      if (predicate(entry.value, key)) {
+        this.removeEntry(key);
+      }
+    }
+  }
+
   public clear(): void {
     this.store.clear();
+    this.earliestExpiresAt = Number.POSITIVE_INFINITY;
     this.forgetOldest();
   }
 
@@ -126,9 +158,11 @@ export default class InMemoryTTLCache<T> {
    * than waiting for it to catch up.
    */
   private sweepExpiredEntriesWhenDue(now: number): void {
+    const clockMovedBackwards: boolean = now < this.lastSweepAt;
+
     if (
-      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS &&
-      now >= this.lastSweepAt
+      !clockMovedBackwards &&
+      now - this.lastSweepAt < EXPIRED_ENTRY_SWEEP_INTERVAL_MS
     ) {
       return;
     }
@@ -136,14 +170,68 @@ export default class InMemoryTTLCache<T> {
     this.lastSweepAt = now;
 
     if (this.store.size === 0) {
+      this.earliestExpiresAt = Number.POSITIVE_INFINITY;
       return;
     }
+
+    if (!clockMovedBackwards && now <= this.earliestExpiresAt) {
+      return;
+    }
+
+    let nextEarliest: number = Number.POSITIVE_INFINITY;
+    let expiredCount: number = 0;
 
     // Deleting the entry being visited is safe while iterating a Map.
     for (const [key, entry] of this.store) {
       if (now > entry.expiresAt) {
         this.removeEntry(key);
+        expiredCount++;
+      } else if (entry.expiresAt < nextEarliest) {
+        nextEarliest = entry.expiresAt;
       }
+    }
+
+    if (expiredCount > 0) {
+      InMemoryTTLCache.recordEviction("ttl", expiredCount);
+    }
+
+    this.earliestExpiresAt = nextEarliest;
+  }
+
+  private static recordRequest(outcome: "hit" | "miss"): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheRequestCounter === "function"
+      ) {
+        AppMetrics.getCacheRequestCounter().add(1, {
+          "cache.tier": "memory_ttl",
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
+    }
+  }
+
+  private static recordEviction(
+    reason: "capacity" | "ttl",
+    count: number,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheEvictionCounter === "function"
+      ) {
+        AppMetrics.getCacheEvictionCounter().add(count, {
+          "cache.tier": "memory_ttl",
+          reason,
+        });
+      }
+    } catch {
+      // Metrics must never disrupt cache operations.
     }
   }
 

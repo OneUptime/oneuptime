@@ -8,13 +8,17 @@ import {
   test,
 } from "@playwright/test";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
+import { SUPPORTED_DASHBOARD_LANGUAGE_CODES } from "Common/Types/Dashboard/DashboardLanguage";
 import {
   SecurityEventDestinationCatalog,
   SecurityEventDestinationDefinition,
 } from "Common/Types/SecurityEvent/Destinations/SecurityEventDestinationCatalog";
+import { SECURITY_LOG_LINE_CHECK_PATH } from "Common/Types/SecurityEvent/SecurityLogLineCheck";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { drawnTextOf, heardTextOf } from "../SuiteHelpers/QuietDash";
 
 /*
  * Renders the real Security Events and Security Events > Connections pages
@@ -70,6 +74,12 @@ interface Provider {
   title: string;
   category: string;
   docsSlug: string;
+  /*
+   * The step Next opens from Provider: Connection, or Credentials for a
+   * product whose settings are all picked from what its credentials read -
+   * Cloudflare's account and zones, read with its API token (#10339).
+   */
+  settingsStep?: "Credentials";
 }
 
 const PROVIDERS: ReadonlyArray<Provider> = [
@@ -128,6 +138,25 @@ const PROVIDERS: ReadonlyArray<Provider> = [
     docsSlug: "google-workspace",
   },
   {
+    value: "cloudflare",
+    title: "Cloudflare",
+    category: "Cloud security",
+    docsSlug: "cloudflare",
+    settingsStep: "Credentials",
+  },
+  {
+    value: "crowdsec",
+    title: "CrowdSec",
+    category: "Network security",
+    docsSlug: "crowdsec",
+  },
+  {
+    value: "neuvector",
+    title: "NeuVector",
+    category: "EDR / XDR",
+    docsSlug: "neuvector",
+  },
+  {
     value: "google-secops",
     title: "Google SecOps",
     category: "SIEM",
@@ -169,7 +198,7 @@ const DOCS_STUB_HTML: string = `<!doctype html><html><head><meta charset="utf-8"
 
 const CONNECTIONS_HEADING: string = "No security event connections yet";
 const CONNECTIONS_DESCRIPTION: string =
-  "Connect a SIEM, EDR / XDR, cloud security or identity product and OneUptime polls it on a schedule, importing each new alert, finding or log event as an OCSF security event.";
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.";
 // PermissionGate's sentence for a member who holds Security Viewer only.
 const CREATE_DISABLED_REASON: string =
   "You do not have permission to create this Security Event Connection. You need one of these roles: Project Owner, Project Admin, Security Admin.";
@@ -184,7 +213,8 @@ const EVENTS_DESCRIPTION: string =
   "Events show up here as soon as a source starts sending.";
 const INGEST_METHOD: string = "POST";
 const INGEST_PATH: string = "/security-events/v1/ingest";
-const CATEGORIES_LINE: string = "SIEM · EDR / XDR · Cloud security · Identity";
+const CATEGORIES_LINE: string =
+  "SIEM · EDR / XDR · Cloud security · Network security · Identity";
 
 interface WayIn {
   id: string;
@@ -226,7 +256,7 @@ const WAYS_IN: ReadonlyArray<WayIn> = [
 const LOGS_OPEN_ACTION: string = "Open Your logs";
 // What Your logs reads, as its card on Connections lists it.
 const LOG_FORMATS_LINE: string =
-  "SSH sign-ins · sudo · Windows events · AWS CloudTrail · Google Cloud audit logs · Azure activity and Entra ID logs · OpenStack audit trail · CEF · LEEF · Palo Alto Networks · Fortinet FortiGate · Cisco ASA · Kubernetes audit logs · Web attacks";
+  "SSH sign-ins · sudo · Windows events · AWS CloudTrail · Google Cloud audit logs · Azure activity and Entra ID logs · Azure Key Vault, Storage and SQL logs · OpenStack audit trail · CEF · LEEF · Palo Alto Networks · Fortinet FortiGate · Cisco ASA · Kubernetes audit logs · Web attacks";
 
 // Computed colours the assertions compare against.
 const WHITE_RGB: string = "rgb(255, 255, 255)";
@@ -313,8 +343,16 @@ interface OpenOptions {
   latest?: "none" | "pending" | "old" | undefined;
   // Three SIEMs in the Send to your SIEM table.
   siem?: "none" | "rows" | undefined;
-  // Three security tools in the Your security tools table.
-  tools?: "none" | "rows" | undefined;
+  /*
+   * Three security tools in the Your security tools table, or ten: a row in
+   * each state Health can say.
+   */
+  tools?: "none" | "rows" | "states" | undefined;
+  /*
+   * The Dashboard's German, Russian, Hindi, Arabic or Persian words (the
+   * fixture's ?lang=); Arabic and Persian read right to left.
+   */
+  lang?: "en" | "de" | "ru" | "hi" | "ar" | "fa" | undefined;
   // One event in the window, so its drawer can be opened.
   events?: "none" | "one" | undefined;
   /*
@@ -515,6 +553,9 @@ async function open(
   }
   if (options.save === "fail") {
     params.set("save", "fail");
+  }
+  if (options.lang && options.lang !== "en") {
+    params.set("lang", options.lang);
   }
   const query: string = params.toString();
   await page.goto(query ? `${pathname}?${query}` : pathname);
@@ -1097,9 +1138,18 @@ async function tileLayouts(page: Page): Promise<Array<TileLayout>> {
     (elements: Array<Element>): Array<TileLayout> => {
       return elements.map((element: Element): TileLayout => {
         const rect: DOMRect = element.getBoundingClientRect();
+        // The name's box: the button, or the plain name a tile without one draws.
         const name: HTMLElement = (element.querySelector(
           "[data-provider-tile]",
         ) || element.querySelector("p")) as HTMLElement;
+        /*
+         * The words it shows: the button's visible name, never the sentence
+         * only a screen reader reads, which takes no room (#8620, #8794).
+         */
+        const shown: HTMLElement =
+          (name.querySelector(
+            ':scope > [aria-hidden="true"]',
+          ) as HTMLElement | null) || name;
         const lineHeight: number = parseFloat(
           getComputedStyle(name).lineHeight,
         );
@@ -1114,9 +1164,11 @@ async function tileLayouts(page: Page): Promise<Array<TileLayout>> {
             width: rect.width,
             height: rect.height,
           },
-          nameLines: Math.round(
-            name.getBoundingClientRect().height / lineHeight,
-          ),
+          // An inline name has a box on each line it is drawn on.
+          nameLines:
+            shown === name
+              ? Math.round(name.getBoundingClientRect().height / lineHeight)
+              : shown.getClientRects().length,
           nameClipped: name.scrollWidth > name.clientWidth + 1,
         };
       });
@@ -1135,7 +1187,9 @@ interface NameFit {
 /*
  * Each tile's name measured on one line against the column it sits in, in
  * this browser's own text metrics. Only the visible title is measured: the
- * button also holds a screen-reader-only "Connect " that takes no space.
+ * button also holds the sentence a screen reader reads, "Connect {{provider}}"
+ * (sr-only), which takes no space; the name it shows is its aria-hidden part
+ * (#8620, #8794).
  */
 async function nameFits(page: Page): Promise<Array<NameFit>> {
   return tiles(page).evaluateAll((elements: Array<Element>): Array<NameFit> => {
@@ -1143,15 +1197,9 @@ async function nameFits(page: Page): Promise<Array<NameFit>> {
       const name: HTMLElement = (element.querySelector(
         "[data-provider-tile]",
       ) || element.querySelector("p")) as HTMLElement;
-      const title: string = Array.from(name.childNodes)
-        .filter((node: ChildNode): boolean => {
-          return node.nodeType === Node.TEXT_NODE;
-        })
-        .map((node: ChildNode): string => {
-          return node.textContent || "";
-        })
-        .join("")
-        .trim();
+      const shown: Element =
+        name.querySelector(':scope > [aria-hidden="true"]') || name;
+      const title: string = (shown.textContent || "").trim();
       const style: CSSStyleDeclaration = getComputedStyle(name);
       const probe: HTMLSpanElement = document.createElement("span");
       probe.style.font = style.font;
@@ -1179,7 +1227,7 @@ async function nameFits(page: Page): Promise<Array<NameFit>> {
 // Tiles grouped into rows by their top edge, top to bottom.
 /*
  * How many tiles each row holds when `count` tiles fill rows of `columns`:
- * full rows, then what is left. Ten tiles in four columns: 4, 4, 2.
+ * full rows, then what is left. Eleven tiles in four columns: 4, 4, 3.
  */
 function rowLengths(count: number, columns: number): Array<number> {
   const lengths: Array<number> = [];
@@ -1493,7 +1541,17 @@ test.describe("connections empty state", () => {
     );
 
     for (const item of PROVIDERS) {
-      await expect(tileButton(page, item)).toHaveText(`Connect ${item.title}`);
+      /*
+       * A screen reader hears one sentence, the product where the reader's
+       * language puts it; the tile shows the product alone (#8620, #8794).
+       */
+      await expect(tileButton(page, item)).toHaveAccessibleName(
+        `Connect ${item.title}`,
+      );
+      expect(await drawnTextOf(tileButton(page, item))).toBe(item.title);
+      expect(await heardTextOf(tileButton(page, item))).toBe(
+        `Connect ${item.title}`,
+      );
       await expect(tileButton(page, item)).toBeVisible();
       await expect(tileCategory(page, item)).toHaveText(item.category);
       const link: Locator = guideLink(page, item);
@@ -1774,7 +1832,14 @@ test.describe("connections: your logs and your SIEM", () => {
         return file.endsWith(".json");
       },
     );
-    expect(files).toHaveLength(17);
+    // One for each language the Dashboard speaks, so none is left unread.
+    expect(
+      files
+        .map((file: string): string => {
+          return file.replace(".json", "");
+        })
+        .sort(),
+    ).toEqual([...SUPPORTED_DASHBOARD_LANGUAGE_CODES].sort());
     for (const file of files) {
       const words: Record<string, unknown> = JSON.parse(
         await fs.readFile(path.join(DASHBOARD_LOCALES, file), "utf8"),
@@ -2164,12 +2229,17 @@ test.describe("connections: your logs and your SIEM", () => {
     await expect(cloudAuditStatus(page)).toHaveText(
       "Checked 2 minutes ago. Last security event found 2 minutes ago. Found in the last check: 7",
     );
+    // As read, each time held to its unit (#8794), its spaces shown in a failure.
     expect(
-      await cloudAuditStatus(page).evaluate((element: Element): string => {
-        return element.textContent || "";
-      }),
+      withSpacesShown(
+        await cloudAuditStatus(page).evaluate((element: Element): string => {
+          return element.textContent || "";
+        }),
+      ),
     ).toBe(
-      "Checked 2 minutes ago. Last security event found 2 minutes ago. Found in the last check: 7",
+      withSpacesShown(
+        `Checked ${withUnit(2, "minutes")} ago. Last security event found ${withUnit(2, "minutes")} ago. Found in the last check: 7`,
+      ),
     );
     await expect(cloudAuditSwitch(page)).toHaveAttribute(
       "aria-checked",
@@ -2645,6 +2715,269 @@ test.describe("connections: your logs and your SIEM", () => {
   });
 
   /*
+   * "Your security tools: the Health pills are cut off in Russian at
+   * 1280px" (#6891). Russian, German and Hindi words for a poll's state run
+   * longer than the English, and the table found the room it lacked by
+   * cutting them to the 8rem a value gives way to: "Последний о...",
+   * "Частичный и...", "Расписание п...". A Health pill now wraps onto a
+   * next line instead, between its words and never inside one - held at
+   * 8rem, "приостановлено" broke into "приостановле / но" - so each state
+   * reads whole, every one of them (?tools=states), beside the side menu at
+   * 1280 and at 1440, in Arabic and Persian too, read from the right.
+   *
+   * And the table fits its card. In Russian at 1280 the row's
+   * "Проверить подключение" left it some 80px wider, and Last Event
+   * Imported ran under the sticky buttons ("3 мин", "Никог"): there Last
+   * Polled gives way (TableFit), drawn under Last Event Imported with its
+   * name before it and its time whole on one line. Where the rows fit, it
+   * keeps its column.
+   */
+  const HEALTH_STATES: ReadonlyArray<string> = [
+    "Last poll succeeded",
+    "Last poll failed",
+    "Schedule paused",
+    "Partial import",
+    "Polling, no events imported yet",
+    "Poll overdue",
+    "Catching up",
+    "Waiting for first poll",
+    "No records returned",
+    "Details unavailable",
+  ];
+
+  for (const language of ["ru", "de", "hi", "ar", "fa"] as const) {
+    test(`${language}: every Health state reads whole at 1280 and 1440, wrapping between its words`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      const locale: Record<string, string> = JSON.parse(
+        await fs.readFile(
+          path.join(DASHBOARD_LOCALES, `${language}.json`),
+          "utf8",
+        ),
+      ) as Record<string, string>;
+      const expected: Array<string> = HEALTH_STATES.map(
+        (state: string): string => {
+          const worded: string | undefined = locale[state];
+
+          expect(worded, `${language} words "${state}"`).toBeTruthy();
+          expect(worded).not.toBe(state);
+
+          return worded as string;
+        },
+      );
+
+      await open(page, CONNECTIONS_PATH, {
+        tools: "states",
+        lang: language,
+        width: 1280,
+      });
+      // The card's heading is in the page's language: found by its rows.
+      const card: Locator = page.getByTestId("card").filter({
+        has: page.getByTestId("security-event-connection-provider"),
+      });
+      await expect(card.locator("tbody tr")).toHaveCount(HEALTH_STATES.length, {
+        timeout: 30000,
+      });
+
+      interface HealthPill {
+        text: string;
+        give: string | null;
+        isCut: boolean;
+        // Each word drawn on more than one line.
+        brokenWords: Array<string>;
+        lines: number;
+      }
+
+      // Read in one frame, once the table has fitted itself to its card.
+      const read: () => Promise<Array<HealthPill>> = async (): Promise<
+        Array<HealthPill>
+      > => {
+        return await card.evaluate((element: Element): Array<HealthPill> => {
+          return Array.from(element.querySelectorAll("tbody tr")).map(
+            (row: Element): HealthPill => {
+              const pill: Element = row.querySelector(
+                "td [data-testid=pill]",
+              ) as Element;
+              const cell: Element = pill.closest("td") as Element;
+              const words: Element = pill.querySelector(
+                "[data-testid=pill-text]",
+              ) as Element;
+              const value: Element | null = pill.closest("[data-table-value]");
+              const node: Node = words.firstChild as Node;
+              const text: string = node.textContent || "";
+              const brokenWords: Array<string> = [];
+              const tops: Set<number> = new Set();
+              let start: number = 0;
+
+              // Each word's own boxes: one line each, or it was broken.
+              for (const word of text.split(" ")) {
+                const range: Range = document.createRange();
+                range.setStart(node, start);
+                range.setEnd(node, start + word.length);
+                const wordTops: Set<number> = new Set(
+                  Array.from(range.getClientRects())
+                    .filter((rect: DOMRect): boolean => {
+                      return rect.width > 0;
+                    })
+                    .map((rect: DOMRect): number => {
+                      return Math.round(rect.top / 4);
+                    }),
+                );
+                if (wordTops.size > 1) {
+                  brokenWords.push(word);
+                }
+                wordTops.forEach((top: number) => {
+                  tops.add(top);
+                });
+                start += word.length + 1;
+              }
+
+              return {
+                text: text,
+                give: value ? value.getAttribute("data-give") : null,
+                // Anything in the cell narrower than its own words.
+                isCut: Array.from(cell.querySelectorAll("*")).some(
+                  (part: Element): boolean => {
+                    return part.scrollWidth > part.clientWidth + 1;
+                  },
+                ),
+                brokenWords: brokenWords,
+                lines: tops.size,
+              };
+            },
+          );
+        });
+      };
+
+      for (const width of [1280, 1440]) {
+        await page.setViewportSize({ width, height: 1000 });
+
+        await expect
+          .poll(async (): Promise<Array<unknown>> => {
+            return (await read()).map((pill: HealthPill): unknown => {
+              return {
+                text: pill.text,
+                give: pill.give,
+                isCut: pill.isCut,
+                brokenWords: pill.brokenWords,
+              };
+            });
+          })
+          .toEqual(
+            expected.map((text: string): unknown => {
+              return { text, give: null, isCut: false, brokenWords: [] };
+            }),
+          );
+
+        // A state wraps only where it must: some read on one line.
+        const pills: Array<HealthPill> = await read();
+        expect(
+          pills.some((pill: HealthPill): boolean => {
+            return pill.lines === 1;
+          }),
+          `${language} ${width}: some state on one line`,
+        ).toBe(true);
+
+        // The table fits its card: nothing runs under the sticky buttons.
+        const overflow: number = await card
+          .getByTestId("table-scroll")
+          .evaluate((element: Element): number => {
+            return element.scrollWidth - element.clientWidth;
+          });
+        expect(overflow, `${language} ${width}`).toBeLessThanOrEqual(1);
+        await expectNoSidewaysScroll(page, { tolerance: 1 });
+
+        /*
+         * Last Polled keeps its column where the rows fit; in Russian at
+         * 1280 it is under Last Event Imported, named, its time whole.
+         */
+        const isFolded: boolean = language === "ru" && width === 1280;
+        const headers: Array<string> = (
+          await card.locator("thead th").allInnerTexts()
+        ).map((text: string): string => {
+          return text.replace(/\s+/g, " ").trim();
+        });
+        expect(
+          headers.includes(locale["Last Polled"] as string),
+          `${language} ${width}: Last Polled is a column`,
+        ).toBe(!isFolded);
+        expect(headers).toContain(
+          (locale["Last Event Imported"] as string).replace(/\s+/g, " "),
+        );
+
+        interface FoldedTime {
+          title: string;
+          lines: number;
+          isUnderLastEventImported: boolean;
+        }
+
+        const foldedTimes: Array<FoldedTime> = await card.evaluate(
+          (element: Element): Array<FoldedTime> => {
+            return Array.from(
+              element.querySelectorAll(
+                "tbody [data-testid=table-folded-value]",
+              ),
+            ).map((value: Element): FoldedTime => {
+              const time: Element | null = value.querySelector(
+                "[data-testid=relative-time-cell]",
+              );
+              const range: Range = document.createRange();
+              if (time) {
+                range.selectNodeContents(time);
+              }
+
+              return {
+                title:
+                  value.querySelector("[data-testid=table-folded-title]")
+                    ?.textContent || "",
+                lines: new Set(
+                  Array.from(range.getClientRects())
+                    .filter((rect: DOMRect): boolean => {
+                      return rect.width > 0;
+                    })
+                    .map((rect: DOMRect): number => {
+                      return Math.round(rect.top / 4);
+                    }),
+                ).size,
+                // The cell's own value, above it, is Last Event Imported's time.
+                isUnderLastEventImported: Boolean(
+                  value
+                    .closest("td")
+                    ?.querySelector(
+                      "[data-testid=table-folded-values] > div:first-child [data-testid=relative-time-cell]",
+                    ),
+                ),
+              };
+            });
+          },
+        );
+        expect(foldedTimes, `${language} ${width}: folded times`).toEqual(
+          isFolded
+            ? HEALTH_STATES.map((): FoldedTime => {
+                return {
+                  title: locale["Last Polled"] as string,
+                  lines: 1,
+                  isUnderLastEventImported: true,
+                };
+              })
+            : [],
+        );
+
+        await card.scrollIntoViewIfNeeded();
+        await screenshot(
+          page,
+          `connections-tools-health-${language}-${width}`,
+          {
+            clip: card,
+          },
+        );
+      }
+    });
+  }
+
+  /*
    * The two tables of products on this page draw a product the same way: its
    * one-colour mark on a tile of one size, the name as far from the tile,
    * the tile level with the name's first line. Your security tools drew its
@@ -2776,7 +3109,7 @@ test.describe("connections: your logs and your SIEM", () => {
   }
 
   /*
-   * Your logs lists its thirteen kinds by where they come from: each group
+   * Your logs lists its fifteen kinds by where they come from: each group
    * one list, a kind a row, as Your OneUptime data lists its sources under
    * it. Where the card itself is 44rem wide the groups flow down two
    * newspaper columns - Servers and Cloud in the first, Security devices
@@ -2790,7 +3123,7 @@ test.describe("connections: your logs and your SIEM", () => {
    */
   const LOG_KIND_GROUPS: ReadonlyArray<{ id: string; kinds: number }> = [
     { id: "servers", kinds: 3 },
-    { id: "cloud", kinds: 4 },
+    { id: "cloud", kinds: 5 },
     { id: "security-devices", kinds: 5 },
     { id: "applications", kinds: 2 },
   ];
@@ -3115,7 +3448,8 @@ test.describe("connections: your logs and your SIEM", () => {
   /*
    * The heights a menu's items come in, each rounded: one height for a menu
    * whose every name keeps one line (the examples menu is the wide one,
-   * where 14rem broke "Azure activity and Entra ID logs" in two).
+   * where 14rem broke "Azure activity and Entra ID logs" in two, and 20rem
+   * "Azure Key Vault, Storage and SQL logs").
    */
   async function menuItemHeights(menu: Locator): Promise<Array<number>> {
     const heights: Array<number> = await menu
@@ -3136,6 +3470,7 @@ test.describe("connections: your logs and your SIEM", () => {
     "AWS CloudTrail",
     "Google Cloud audit logs",
     "Azure activity and Entra ID logs",
+    "Azure Key Vault, Storage and SQL logs",
     "OpenStack audit trail",
     "CEF",
     "LEEF",
@@ -3160,13 +3495,14 @@ test.describe("connections: your logs and your SIEM", () => {
   }
 
   /*
-   * Check a log line runs the scan's own parsers in the browser. Its
-   * examples are one menu at the end of the box's label row, as a form
-   * field keeps its setup guide link there; a pick fills the box and checks
-   * it at once. Nothing is saved or sent: the page asks the server for
-   * nothing while a line is checked.
+   * Check a log line has the server read a line as the scans read the
+   * project's logs, with its trusted proxies (#11046), so the client it
+   * names is the one a stored event names. Its examples are one menu at the
+   * end of the box's label row, as a form field keeps its setup guide link
+   * there; a pick fills the box and checks it at once. Nothing is saved:
+   * each check asks the server to read its line, and for nothing else.
    */
-  test("Check a log line: Try an example checks a line of each kind in the browser, and sends nothing", async ({
+  test("Check a log line: Try an example checks a line of each kind as the scans read it, and saves nothing", async ({
     page,
   }: {
     page: Page;
@@ -3178,7 +3514,7 @@ test.describe("connections: your logs and your SIEM", () => {
       name: "Log line",
     });
     await expect(input).toHaveAccessibleDescription(
-      "The line is read here, in your browser: nothing is saved or sent.",
+      "OneUptime reads it as its scans read your logs, with your trusted proxies, and saves nothing.",
     );
     await expect(
       lineCheck(page).getByTestId("security-log-line-check-run"),
@@ -3222,11 +3558,15 @@ test.describe("connections: your logs and your SIEM", () => {
       clip: lineCheck(page),
     });
 
+    // Each line a pick checked, in the order they were checked.
+    const checkedLines: Array<string> = [];
+
     await menu.getByRole("menuitem", { name: "CEF", exact: true }).click();
     await expect(menu).toBeHidden();
     await expect(input).toHaveValue(
       "CEF:0|Imperva Inc.|SecureSphere|15.0|Protocol|SQL injection|High|act=block src=203.0.113.7 dst=10.0.0.5 dpt=443 request=/item?id\\=1' or 1\\=1",
     );
+    checkedLines.push(await input.inputValue());
 
     const result: Locator = lineCheck(page).getByTestId(
       "security-log-line-check-result",
@@ -3275,11 +3615,34 @@ test.describe("connections: your logs and your SIEM", () => {
       await expect(
         result.getByTestId("security-log-line-check-format"),
       ).toHaveText(title);
+      checkedLines.push(await input.inputValue());
     }
 
-    // The checks asked the server for nothing.
+    /*
+     * Each check asked the server to read its line - the line as the box
+     * holds it - and for nothing else: no list read, nothing saved.
+     */
     const after: FixtureState = await fixture(page);
-    expect(after.apiRequests).toEqual(before.apiRequests);
+    expect(after.apiRequests.slice(0, before.apiRequests.length)).toEqual(
+      before.apiRequests,
+    );
+    expect(
+      after.apiRequests
+        .slice(before.apiRequests.length)
+        .map((request: RecordedApiRequest): Array<unknown> => {
+          return [
+            request.method,
+            new URL(request.url).pathname.endsWith(
+              SECURITY_LOG_LINE_CHECK_PATH,
+            ),
+            request.body?.["text"],
+          ];
+        }),
+    ).toEqual(
+      checkedLines.map((line: string): Array<unknown> => {
+        return ["POST", true, line];
+      }),
+    );
     expect(after.listRequests).toEqual(before.listRequests);
     expect(after.creates).toEqual([]);
 
@@ -3602,11 +3965,16 @@ test.describe("connections empty state actions", () => {
         }),
       ).toBeVisible();
 
-      // Next skips straight to that product's own settings.
+      /*
+       * Next skips straight to that product's own settings: on Connection,
+       * or with its credentials where they are read from them.
+       */
       await addConnectionDialog(page)
         .getByRole("button", { name: "Next", exact: true })
         .click();
-      await expect(activeStep(page)).toHaveText("Connection");
+      await expect(activeStep(page)).toHaveText(
+        item.settingsStep || "Connection",
+      );
       await expect(
         addConnectionDialog(page).getByText(`${item.title} settings`, {
           exact: true,

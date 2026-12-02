@@ -1,4 +1,3 @@
-import Text from "../../../Types/Text";
 import FeedMarkdown, {
   MarkdownText,
   mdText,
@@ -11,7 +10,10 @@ import {
   translationKey,
   Translator,
 } from "../../../Types/Translator";
-import { translateStateName } from "../../../Types/StatusPage/DefaultStatusNames";
+import { StatusPageNameList } from "../../../Types/StatusPage/DefaultStatusNames";
+import { translateRecordName } from "../../../Utils/DefaultRecordNames";
+import { StateListType } from "../../../Utils/StateOrder";
+import { isolateValueForReader } from "../ServerTranslation";
 
 /*
  * ONEUPTIME'S OWN WORDS IN A STATUS PAGE'S SUBSCRIBER MESSAGES.
@@ -33,7 +35,11 @@ import { translateStateName } from "../../../Types/StatusPage/DefaultStatusNames
  * before - each piece is the English it always was, character for
  * character. Values go in as written: titles, names, notes, links. A
  * state's or a severity's name is OneUptime's default name in the reader's
- * language, or the project's own as written (translateStateName).
+ * language, or the project's own as written - decided by the list it is a
+ * name of (an incident state, an incident severity, a maintenance state:
+ * Utils/DefaultRecordNames), so an incident state a project named
+ * "Degraded" reads as written, though Degraded is a default monitor
+ * status (#8066).
  *
  * A text message's links go out exactly as written (SubscriberSms): every
  * sentence keeps a space before each link, in every language
@@ -139,7 +145,7 @@ export const SubscribedChatText: {
     "You will receive real-time notifications for:",
   ),
   incidents: translationKey("Incidents and outages"),
-  scheduledMaintenance: translationKey("Scheduled maintenance events"),
+  scheduledMaintenance: translationKey("Maintenance events"),
   announcements: translationKey("Service announcements"),
   statusUpdates: translationKey("Status updates"),
   stayInformed: translationKey("Stay informed about service availability!"),
@@ -157,6 +163,7 @@ export const SubscriberEmailText: {
   readonly confirmSubscriptionSubject: string;
   readonly subscribedSubject: string;
   readonly manageSubscriptionSubject: string;
+  readonly reportSubject: string;
 } = {
   incidentSubject: translationKey("[Incident] {{title}}"),
   // The heading of a state change email, with and without its resources.
@@ -175,6 +182,8 @@ export const SubscriberEmailText: {
   manageSubscriptionSubject: translationKey(
     "Manage your Subscription for {{statusPageName}}",
   ),
+  // The uptime report's (StatusPageService.sendEmailReport).
+  reportSubject: translationKey("[Report] {{statusPageName}}"),
 };
 
 export default class SubscriberMessageText {
@@ -233,37 +242,29 @@ export default class SubscriberMessageText {
 
   /*
    * A state's or severity's name in a sentence - the value a sentence takes
-   * for {{state}} or {{severity}}: OneUptime's default name in the
-   * sentence's language, the project's own as written.
+   * for {{state}} or {{severity}}: OneUptime's default name of its `list`
+   * in the sentence's language, the project's own as written.
    */
-  public static stateName(name: string | null | undefined): ComposedValue {
+  public static stateName(
+    list: StatusPageNameList,
+    name: string | null | undefined,
+  ): ComposedValue {
     return composedValue((translator: Translator): string => {
-      return translateStateName(translator, name);
-    });
-  }
-
-  /*
-   * A state as the state change messages write it in a sentence, with a
-   * capital first letter ("Resolved").
-   */
-  public static formattedStateName(name: string): ComposedValue {
-    return composedValue((translator: Translator): string => {
-      return Text.uppercaseFirstLetter(
-        translateStateName(translator, name.trim()),
-      );
+      return this.nameInLanguage(translator, list, name);
     });
   }
 
   /*
    * A state's or severity's name on its own (a detail row, a chat line):
-   * OneUptime's default names in `translator`'s language, the project's own
-   * as written.
+   * OneUptime's default names of its `list` in `translator`'s language, the
+   * project's own as written.
    */
   public static nameInLanguage(
     translator: Translator,
+    list: StatusPageNameList,
     name: string | null | undefined,
   ): string {
-    return translateStateName(translator, name);
+    return translateRecordName(translator, list, name);
   }
 
   // A fixed word or sentence in the reader's language.
@@ -279,14 +280,44 @@ export default class SubscriberMessageText {
   /*
    * "**Severity:** Major Incident": a label and its value. The value is
    * placed after the label's text, as it always was, so it is escaped as a
-   * value in the middle of a line ("-" stays "-").
+   * value in the middle of a line ("-" stays "-"). For a reader whose
+   * language reads from the right it is set apart from the label
+   * (chatValue).
    */
   public static chatLine(
     translator: Translator,
     label: string,
     value: string | MarkdownText,
   ): MarkdownText {
-    return mdText`**${this.text(translator, label)}** ${value}`;
+    return mdText`**${this.text(translator, label)}** ${this.chatValue(translator, value)}`;
+  }
+
+  /*
+   * A chat line's value as its reader's language holds it: in Persian,
+   * isolated - what <bdi> is on a page - so a resource named "API (EU)"
+   * after "**منابع تحت تأثیر:**" keeps its closing bracket at its end, where
+   * Slack and Teams, laying the line out from the right, showed it at its
+   * start, and an English description keeps its full stop at its end. Of
+   * Markdown of several lines, the first line, which follows the label
+   * (ServerTranslation's isolateValueForReader). In every other language
+   * the value is as it was, character for character.
+   */
+  public static chatValue(
+    translator: Translator,
+    value: string | MarkdownText,
+  ): string | MarkdownText {
+    if (typeof value === "string") {
+      return isolateValueForReader(translator.language, value);
+    }
+
+    const markdown: string = value.toString();
+    const isolated: string = isolateValueForReader(
+      translator.language,
+      markdown,
+    );
+
+    // Invisible marks around Markdown that stays the Markdown it was.
+    return isolated === markdown ? value : FeedMarkdown.asMarkdown(isolated);
   }
 
   /*
@@ -329,8 +360,8 @@ ${this.chatLine(translator, SubscriberChatText.resourcesAffected, data.resources
     }
 
     message += mdText`
-${this.chatLine(translator, SubscriberChatText.severity, data.severityName ? this.nameInLanguage(translator, data.severityName) : " - ")}
-${this.chatLine(translator, SubscriberChatText.status, this.nameInLanguage(translator, data.stateName))}${data.customFields || FeedMarkdown.empty()}
+${this.chatLine(translator, SubscriberChatText.severity, data.severityName ? this.nameInLanguage(translator, StateListType.IncidentSeverity, data.severityName) : " - ")}
+${this.chatLine(translator, SubscriberChatText.status, this.nameInLanguage(translator, StateListType.IncidentState, data.stateName))}${data.customFields || FeedMarkdown.empty()}
 
 ${this.chatLinks(translator, { statusPageUrl: data.statusPageUrl, unsubscribeUrl: data.unsubscribeUrl })}`.toString();
 
@@ -360,7 +391,7 @@ ${this.chatLinks(translator, { statusPageUrl: data.statusPageUrl, unsubscribeUrl
     },
   ): string {
     const statusLine: MarkdownText = data.stateChangeName
-      ? mdText`${this.chatLine(translator, SubscriberChatText.status, this.nameInLanguage(translator, data.stateChangeName.trim()))}\n`
+      ? mdText`${this.chatLine(translator, SubscriberChatText.status, this.nameInLanguage(translator, StateListType.IncidentState, data.stateChangeName.trim()))}\n`
       : FeedMarkdown.empty();
 
     return mdText`## ${translator.translateTemplate(SubscriberChatText.incidentHeading, { title: data.title || "" })}
@@ -368,7 +399,7 @@ ${this.chatLinks(translator, { statusPageUrl: data.statusPageUrl, unsubscribeUrl
 **${this.text(translator, data.sentence)}**
 
 ${this.chatLine(translator, SubscriberChatText.resourcesAffected, data.resourcesAffected)}
-${this.chatLine(translator, SubscriberChatText.severity, data.severityName ? this.nameInLanguage(translator, data.severityName) : " - ")}
+${this.chatLine(translator, SubscriberChatText.severity, data.severityName ? this.nameInLanguage(translator, StateListType.IncidentSeverity, data.severityName) : " - ")}
 ${statusLine}${data.customFields || FeedMarkdown.empty()}
 ${this.chatLabel(translator, SubscriberChatText.note)}
 ${FeedMarkdown.asMarkdown(data.note || "")}
@@ -380,7 +411,8 @@ ${this.chatLinks(translator, { statusPageUrl: data.statusPageUrl, unsubscribeUrl
    * The Slack and Microsoft Teams message a channel gets when it is
    * subscribed: what it will hear about, and the links to the page and to
    * unsubscribe. The page's name is plain text its admins typed: escaped in
-   * the heading and inside the link's own words, so it reads as typed.
+   * the heading and inside the link's own words, so it reads as typed, and
+   * in the link set apart as every chat line's value is (chatValue).
    */
   public static subscribedChatMessage(
     translator: Translator,
@@ -398,7 +430,7 @@ ${this.chatLinks(translator, { statusPageUrl: data.statusPageUrl, unsubscribeUrl
 
 **${text(SubscribedChatText.subscribed)}**
 
-🔗 **${text(SubscribedChatText.statusPage)}** [${data.statusPageName}](${data.statusPageUrl})
+🔗 **${text(SubscribedChatText.statusPage)}** [${this.chatValue(translator, data.statusPageName)}](${data.statusPageUrl})
 🔕 **${text(SubscribedChatText.unsubscribe)}** [${text(SubscribedChatText.stopTheseNotifications)}](${data.unsubscribeUrl})
 
 ${text(SubscribedChatText.youWillReceive)}
@@ -422,10 +454,10 @@ ${text(SubscribedChatText.stayInformed)} 🚀`.toString();
     return data.resources
       ? translator.translateTemplate(SubscriberEmailText.incidentOnIsState, {
           resources: data.resources,
-          state: this.stateName(data.state),
+          state: this.stateName(StateListType.IncidentState, data.state),
         })
       : translator.translateTemplate(SubscriberEmailText.incidentIsState, {
-          state: this.stateName(data.state),
+          state: this.stateName(StateListType.IncidentState, data.state),
         });
   }
 

@@ -34,19 +34,19 @@ Sí. Cada teléfono o tableta es un dispositivo push propio, con sus propias reg
 :::details ¿Qué puedo hacer en la aplicación?
 - **Home**: lo que requiere atención en el proyecto: incidentes y alertas activos, casos de seguridad abiertos si su rol le permite verlos, monitores con problemas y eventos agrupados.
 - **Monitors**: todos los monitores, filtrados por estado, con sus detalles.
-- **Inbox**: incidentes y alertas, y los episodios que los agrupan. Abra uno para usar **Acknowledge**, **Resolve** o **Add Note**. Si su rol le permite ver los casos de seguridad del proyecto, **Security** lista los abiertos: abra uno para usar **Approve** o **Reject** en un paso de playbook que espera aprobación, hacerse cargo del caso con **Assign to me** o usar **Close case**.
+- **Inbox**: incidentes y alertas, y los episodios que los agrupan. Abra uno para usar **Acknowledge**, **Resolve** o **Add Note**. Si su rol le permite ver los casos de seguridad del proyecto, **Security** lista los abiertos: abra uno para usar **Approve** o **Reject** en un paso de playbook que espera aprobación, hacerse cargo del caso con **Assign to me** o usar **Close case**. Un paso que espera aprobación muestra qué hará y las pruebas que hay detrás, y **Undo** libera lo que contuvo un playbook.
 - **On-Call**: si está de guardia y hasta cuándo, quién más lo está, los avisos que le enviaron, y **Cover for me**, que pasa sus avisos a un compañero durante un tiempo.
-- **Settings**: sus proyectos y el inicio de sesión único, la apariencia, las alertas críticas y el sonido de alarma, **Biometrics Login**, su feed de calendario de guardias y **Log Out**.
+- **Settings**: sus proyectos y el inicio de sesión único, la apariencia, las alertas críticas y el sonido de alarma, **Biometric Unlock**, su feed de calendario de guardias y **Sign Out**.
 
 Todo lo demás está en el panel.
 :::
 
 :::details ¿Puedo reconocer un aviso desde la notificación?
-No. Toque la notificación: la aplicación abre el incidente, la alerta, el episodio o el caso de seguridad del que se trata, en el proyecto correcto, y lo reconoce allí. Si la aplicación está bloqueada o usted no ha iniciado sesión, abre el aviso en cuanto entra.
+Sí. Mantenga pulsada la notificación en un iPhone, o despliéguela en Android: un aviso de guardia ofrece **Acknowledge** y **Escalate**, un aviso que solo le mantiene informado ofrece **I've seen it**, y un aviso de prueba ofrece **Acknowledge test page**. Cada acción abre la aplicación en el registro en cuanto el teléfono está desbloqueado y hace lo mismo que el botón del propio registro; antes de escalar, pregunta. Si toca la notificación en sí, la aplicación abre el incidente, la alerta, el episodio o el caso de seguridad del que se trata, en el proyecto correcto. Si la aplicación está bloqueada o usted no ha iniciado sesión, abre el aviso en cuanto entra.
 :::
 
 :::details ¿Mi inicio de sesión está seguro en el teléfono?
-La aplicación habla con su OneUptime solo por HTTPS. Su inicio de sesión se guarda en el almacenamiento propio de la aplicación en el teléfono, y **Log Out** lo borra y también cierra la sesión en el servidor. Active **Biometrics Login** para que la aplicación pida su cara, su huella o su código cada vez que se inicie.
+La aplicación habla con su OneUptime solo por HTTPS. Su inicio de sesión se guarda en el almacenamiento propio de la aplicación en el teléfono, y **Sign Out** lo borra y también cierra la sesión en el servidor. Active **Biometric Unlock** para que la aplicación pida su cara, su huella o su código cada vez que se inicie.
 :::
 
 :::details ¿La aplicación funciona sin conexión?
@@ -109,7 +109,7 @@ La aplicación no pudo llegar a `https://<your-oneuptime>/api/status`. Compruebe
 :::
 
 :::details «No SSO configuration found for the email»
-Ninguno de los proyectos de los que es miembro ese correo tiene configurado el inicio de sesión único, o el correo no tiene cuenta en este OneUptime. Compruebe el correo, o inicie sesión con su contraseña. Los proveedores que su administrador configuró para toda la instalación aparecen antes del campo de correo.
+Ningún proyecto de este OneUptime ofrece todavía el inicio de sesión único para el dominio de ese correo: un Propietario del proyecto o Administrador del proyecto añade el dominio al proveedor de SSO del proyecto, sea de quien sea el correo. Compruebe el correo, o inicie sesión con su contraseña. Los proveedores que su administrador configuró para toda la instalación aparecen antes del campo de correo.
 :::
 
 :::details Una llave de seguridad es su único segundo factor
@@ -126,7 +126,7 @@ Las claves de acceso necesitan que la dirección de su OneUptime empiece por `ht
 - Compruebe que el teléfono permite las notificaciones de OneUptime On-Call, y que No molestar o un modo de concentración no las retiene.
 - En **Ajustes de usuario → Métodos de notificación**, pestaña **Notificaciones push**, compruebe que el teléfono aparece, y envíele una **Notificación de prueba**.
 - Si está marcado como **No recibe notificaciones**, abra la aplicación con la sesión iniciada: consulte [Cuando un teléfono tiene que volver a registrarse](#cuando-un-teléfono-tiene-que-volver-a-registrarse).
-- Compruebe sus reglas de guardia en **Ajustes de usuario → Reglas de guardia**: deciden qué avisos llegan a qué método.
+- Compruebe sus reglas de guardia en **Ajustes de usuario → Cómo contactarme**: deciden qué avisos llegan a qué método.
 - En un OneUptime autoalojado, compruebe que el servidor llega a su relé push: consulte [Notificaciones push](/docs/self-hosted/push-notifications#acceso-de-red).
 :::
 
@@ -135,7 +135,7 @@ Ponga el uso de batería de la aplicación en **Sin restricciones** en los ajust
 :::
 
 :::details Las alertas críticas no suenan pese al modo silencio
-Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** dice qué falta en ese teléfono. Después compruebe en **Ajustes de usuario → Reglas de guardia** que la regla de guardia que envió el aviso está en **Alerta crítica**, no en **Estándar**. Cada teléfono tiene su propio interruptor.
+Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** dice qué falta en ese teléfono. Después compruebe en **Ajustes de usuario → Cómo contactarme** que la regla de guardia que envió el aviso está en **Alerta crítica**, no en **Estándar**. Cada teléfono tiene su propio interruptor.
 :::
 
 ### Aplicación de escritorio

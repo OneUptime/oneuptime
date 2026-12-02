@@ -14,6 +14,8 @@
  *   submit=slow   the submission takes about two seconds to send, in steps,
  *                 so its progress can be seen
  *   submit=busy   the form's hourly allowance of files is used up: 429
+ *   evidence=<n>  "Logs and captures" takes at most n files, as a form's
+ *                 question may say fewer than the 10 a question can take
  *
  * Recorded on window.__formFixture: every request (`requests`), every
  * submission's body as sent (`submissions`) and every request the fixture
@@ -33,6 +35,8 @@ const FORM_KEY = "70000000-0000-4000-8000-0000000000c1";
 
 const params = new URLSearchParams(window.location.search);
 const submitMode = params.get("submit") || "";
+const evidenceMaxFiles =
+  Number(params.get("evidence")) || FORM_FILE_QUESTION_MAX_FILES;
 
 const record = {
   requests: [],
@@ -71,7 +75,7 @@ const FORM = {
       label: "Logs and captures",
       type: "MultipleFiles",
       ...FILE_LIMITS,
-      maxFiles: FORM_FILE_QUESTION_MAX_FILES,
+      maxFiles: evidenceMaxFiles,
     },
   ],
 };
@@ -125,6 +129,18 @@ const answer = async (options, apiPath) => {
    */
   if (apiPath === "/api/global-config/license") {
     return ok({ currentVersion: "1.0.0", latestVersion: "1.0.0" });
+  }
+
+  /*
+   * Whether the form asks its visitors to sign in (#10249), the page's
+   * first question (Accounts/src/Utils/FormSignIn): this one does not, so
+   * the page reads the form and shows it to anyone with its link.
+   */
+  if (
+    apiPath === `/api/form/public/${FORM_KEY}/sign-in-state` &&
+    options.method === "GET"
+  ) {
+    return ok({ requireSignIn: false });
   }
 
   if (apiPath === `/api/form/public/${FORM_KEY}`) {

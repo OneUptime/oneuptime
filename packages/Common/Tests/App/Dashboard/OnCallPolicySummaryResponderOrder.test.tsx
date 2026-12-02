@@ -1,0 +1,742 @@
+import "@testing-library/jest-dom";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import React from "react";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import getJestMockFunction, { MockFunction } from "../../MockType";
+import OnCallPolicySummary from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallPolicySummary";
+import {
+  OrderedSummaryResponder,
+  orderSummaryResponders,
+  sortEscalationRulesInOrder,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallPolicySummaryOrder";
+import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
+import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
+import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
+import OnCallDutyPolicyEscalationRuleUser from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
+import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import Team from "../../../Models/DatabaseModels/Team";
+import User from "../../../Models/DatabaseModels/User";
+import Email from "../../../Types/Email";
+import { JSONObject } from "../../../Types/JSON";
+import Name from "../../../Types/Name";
+import ObjectID from "../../../Types/ObjectID";
+
+/*
+ * "WHO GETS PAGED" IN POLICY AT A GLANCE SORTS RESPONDERS BY ESCALATION ORDER
+ * (issue #11839).
+ *
+ * OnCallPolicySummary reads the escalation rule join tables (schedules, teams,
+ * users) with an empty sort, which DatabaseService defaults to
+ * `createdAt: DESC`. Because Level 1 is usually created before Level 2 (and
+ * levels can later be reordered), the chips under "Who gets paged" rendered
+ * backwards (e.g., Level-2 before Level-1).
+ *
+ * Each responder category now deduplicates by responder ID and orders chips by
+ * the earliest escalation level on which that responder is paged, breaking
+ * ties within the same level naturally by display name and then by ID.
+ */
+
+jest.mock("../../../UI/Utils/Translation", () => {
+  return {
+    __esModule: true,
+    default: () => {
+      return {
+        translateString: (value: string | undefined): string | undefined => {
+          return value;
+        },
+        translateValue: (value: unknown): unknown => {
+          return value;
+        },
+      };
+    },
+  };
+});
+
+const getListMock: MockFunction = getJestMockFunction();
+const getItemMock: MockFunction = getJestMockFunction();
+
+jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
+  return {
+    __esModule: true,
+    default: {
+      getList: (...args: Array<any>) => {
+        return getListMock(...args);
+      },
+      getItem: (...args: Array<any>) => {
+        return getItemMock(...args);
+      },
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/Project", () => {
+  return {
+    __esModule: true,
+    default: {
+      getCurrentProjectId: (): { toString: () => string } => {
+        return {
+          toString: (): string => {
+            return "0c200000-0000-4000-8000-000000000001";
+          },
+        };
+      },
+      getCurrentProject: (): null => {
+        return null;
+      },
+      getCurrentPlan: (): null => {
+        return null;
+      },
+    },
+  };
+});
+
+const PROJECT_ID: ObjectID = new ObjectID(
+  "0c200000-0000-4000-8000-000000000001",
+);
+const POLICY_ID: ObjectID = new ObjectID(
+  "0c200000-0000-4000-8000-000000000002",
+);
+const OTHER_POLICY_ID: ObjectID = new ObjectID(
+  "0c200000-0000-4000-8000-000000000009",
+);
+
+function list(data: Array<unknown>): JSONObject {
+  return { data, count: data.length, skip: 0, limit: 50 } as JSONObject;
+}
+
+function makeRule(params: {
+  id: string;
+  order: number;
+  wait?: number;
+}): OnCallDutyPolicyEscalationRule {
+  const rule: OnCallDutyPolicyEscalationRule =
+    new OnCallDutyPolicyEscalationRule();
+  rule._id = params.id;
+  rule.order = params.order;
+  rule.escalateAfterInMinutes = params.wait ?? 5;
+  return rule;
+}
+
+function makeScheduleJoin(params: {
+  ruleId: string;
+  scheduleId: string;
+  name?: string;
+  covered?: boolean;
+}): OnCallDutyPolicyEscalationRuleSchedule {
+  const schedule: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
+  schedule._id = params.scheduleId;
+  if (params.name !== undefined) {
+    schedule.name = params.name;
+  }
+  if (params.covered !== false) {
+    schedule.currentUserIdOnRoster = new ObjectID(
+      "0c200000-0000-4000-8000-0000000000ff",
+    );
+  }
+
+  const join: OnCallDutyPolicyEscalationRuleSchedule =
+    new OnCallDutyPolicyEscalationRuleSchedule();
+  join._id = ObjectID.generate().toString();
+  join.onCallDutyPolicyEscalationRuleId = new ObjectID(params.ruleId);
+  join.onCallDutyPolicySchedule = schedule;
+  return join;
+}
+
+function makeTeamJoin(params: {
+  ruleId: string;
+  teamId: string;
+  name?: string;
+}): OnCallDutyPolicyEscalationRuleTeam {
+  const team: Team = new Team();
+  team._id = params.teamId;
+  if (params.name !== undefined) {
+    team.name = params.name;
+  }
+
+  const join: OnCallDutyPolicyEscalationRuleTeam =
+    new OnCallDutyPolicyEscalationRuleTeam();
+  join._id = ObjectID.generate().toString();
+  join.onCallDutyPolicyEscalationRuleId = new ObjectID(params.ruleId);
+  join.team = team;
+  return join;
+}
+
+function makeUserJoin(params: {
+  ruleId: string;
+  userId: string;
+  name?: string;
+  email?: string;
+}): OnCallDutyPolicyEscalationRuleUser {
+  const user: User = new User();
+  user._id = params.userId;
+  if (params.name !== undefined) {
+    user.name = new Name(params.name);
+  }
+  if (params.email !== undefined) {
+    user.email = new Email(params.email);
+  }
+
+  const join: OnCallDutyPolicyEscalationRuleUser =
+    new OnCallDutyPolicyEscalationRuleUser();
+  join._id = ObjectID.generate().toString();
+  join.onCallDutyPolicyEscalationRuleId = new ObjectID(params.ruleId);
+  join.user = user;
+  return join;
+}
+
+function pillTextsIn(testId: string): Array<string> {
+  const group: HTMLElement = screen.getByTestId(testId);
+  return within(group)
+    .getAllByTestId("pill")
+    .map((pill: HTMLElement): string => {
+      return (pill.textContent || "").trim();
+    });
+}
+
+afterEach(() => {
+  cleanup();
+  getListMock.mockReset();
+  getItemMock.mockReset();
+  jest.restoreAllMocks();
+});
+
+describe("sortEscalationRulesInOrder", () => {
+  test("sorts by ascending integer order without mutating the input", () => {
+    const input: Array<{ id: string; order: number }> = [
+      { id: "r-3", order: 10 },
+      { id: "r-1", order: 2 },
+      { id: "r-2", order: 5 },
+    ];
+
+    const sorted: Array<{ id: string; order: number }> =
+      sortEscalationRulesInOrder(input);
+
+    expect(
+      sorted.map((r: { id: string }): string => {
+        return r.id;
+      }),
+    ).toEqual(["r-1", "r-2", "r-3"]);
+    expect(
+      input.map((r: { id: string }): string => {
+        return r.id;
+      }),
+    ).toEqual(["r-3", "r-1", "r-2"]);
+  });
+
+  test("breaks equal-order ties by lowercased rule ID ascending", () => {
+    const sorted: Array<{ id: string; order: number }> =
+      sortEscalationRulesInOrder([
+        { id: "BBBB", order: 1 },
+        { id: "aaaa", order: 1 },
+        { id: "cccc", order: 2 },
+      ]);
+
+    expect(
+      sorted.map((r: { id: string }): string => {
+        return r.id;
+      }),
+    ).toEqual(["aaaa", "BBBB", "cccc"]);
+  });
+
+  test("keeps rules without an integer order at the end in relative order", () => {
+    const sorted: Array<{ id: string; order?: number | null | undefined }> =
+      sortEscalationRulesInOrder([
+        { id: "no-order-1", order: null },
+        { id: "r-2", order: 2 },
+        { id: "no-order-2", order: undefined },
+        { id: "r-1", order: 1 },
+      ]);
+
+    expect(
+      sorted.map((r: { id: string }): string => {
+        return r.id;
+      }),
+    ).toEqual(["r-1", "r-2", "no-order-1", "no-order-2"]);
+  });
+});
+
+describe("orderSummaryResponders", () => {
+  const orderedRules: Array<{ id: string; order: number }> = [
+    { id: "rule-1", order: 1 },
+    { id: "rule-2", order: 2 },
+    { id: "rule-3", order: 3 },
+  ];
+
+  test("orders responders by escalation level even when entries arrive in reverse order", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules,
+      entries: [
+        { id: "s-3", name: "Alpha", ruleId: "rule-3" },
+        { id: "s-2", name: "Middle", ruleId: "rule-2" },
+        { id: "s-1", name: "Zebra", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(
+      ordered.map((item: OrderedSummaryResponder): string => {
+        return item.name;
+      }),
+    ).toEqual(["Zebra", "Middle", "Alpha"]);
+  });
+
+  test("deduplicates responders across levels and places them at their earliest escalation level", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules,
+      entries: [
+        // Level 3 joins arrive first (createdAt DESC), including Primary again.
+        { id: "s-primary", name: "Primary", ruleId: "rule-3" },
+        { id: "s-exec", name: "Exec", ruleId: "rule-3" },
+        { id: "s-backup", name: "Backup", ruleId: "rule-2" },
+        { id: "s-primary", name: "Primary", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(ordered).toEqual([
+      { id: "s-primary", name: "Primary", earliestRuleRank: 0 },
+      { id: "s-backup", name: "Backup", earliestRuleRank: 1 },
+      { id: "s-exec", name: "Exec", earliestRuleRank: 2 },
+    ]);
+  });
+
+  test("sorts responders on the same level naturally by name, keeping earlier levels strictly first", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules,
+      entries: [
+        { id: "s-l2", name: "Alpha", ruleId: "rule-2" },
+        { id: "s-l1-10", name: "Tier 10", ruleId: "rule-1" },
+        { id: "s-l1-z", name: "Zebra", ruleId: "rule-1" },
+        { id: "s-l1-2", name: "Tier 2", ruleId: "rule-1" },
+        { id: "s-l1-b", name: "beta", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(
+      ordered.map((item: OrderedSummaryResponder): string => {
+        return item.name;
+      }),
+    ).toEqual(["beta", "Tier 2", "Tier 10", "Zebra", "Alpha"]);
+  });
+
+  test("matches rule and responder IDs case-insensitively and keeps distinct responders with identical names", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules: [
+        { id: "RULE-1", order: 1 },
+        { id: "RULE-2", order: 2 },
+      ],
+      entries: [
+        { id: "USER-B", name: "Alex", ruleId: "rule-2" },
+        { id: "USER-A", name: "Alex", ruleId: "rule-1" },
+        { id: "user-a", name: "Alex", ruleId: "rule-2" },
+        { id: "USER-C", name: "Alex", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(ordered).toEqual([
+      { id: "user-a", name: "Alex", earliestRuleRank: 0 },
+      { id: "user-c", name: "Alex", earliestRuleRank: 0 },
+      { id: "user-b", name: "Alex", earliestRuleRank: 1 },
+    ]);
+  });
+
+  test("places responders with unknown or empty rule IDs after known levels and skips blank responder IDs", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules,
+      entries: [
+        { id: "", name: "Ignored", ruleId: "rule-1" },
+        { id: "s-orphan", name: "Orphan", ruleId: "rule-deleted" },
+        { id: "s-empty-rule", name: "Detached", ruleId: "" },
+        { id: "s-1", name: "Level 1", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(
+      ordered.map((item: OrderedSummaryResponder): string => {
+        return item.name;
+      }),
+    ).toEqual(["Level 1", "Detached", "Orphan"]);
+  });
+
+  test("preserves a non-empty display name when another join for the same responder has an empty name", () => {
+    const ordered: Array<OrderedSummaryResponder> = orderSummaryResponders({
+      orderedRules,
+      entries: [
+        { id: "s-1", name: "Primary", ruleId: "rule-2" },
+        { id: "s-1", name: "", ruleId: "rule-1" },
+      ],
+    });
+
+    expect(ordered).toEqual([
+      { id: "s-1", name: "Primary", earliestRuleRank: 0 },
+    ]);
+  });
+});
+
+describe("Policy at a glance - Who gets paged escalation order", () => {
+  test("lists Level-1 before Level-2 when schedule joins come back in newest-first DB order (issue #11839)", async () => {
+    const rule1Id: string = "0c200000-0000-4000-8000-000000000011";
+    const rule2Id: string = "0c200000-0000-4000-8000-000000000012";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: rule1Id, order: 1, wait: 1 }),
+          makeRule({ id: rule2Id, order: 2, wait: 5 }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        // Default DB sort (createdAt DESC): Level-2 was added after Level-1.
+        return list([
+          makeScheduleJoin({
+            ruleId: rule2Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000022",
+            name: "Level-2",
+          }),
+          makeScheduleJoin({
+            ruleId: rule1Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000021",
+            name: "Level-1",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Who gets paged");
+
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Level-1",
+      "Level-2",
+    ]);
+  });
+
+  test("sorts schedules, teams, and users in escalation order across 3 levels", async () => {
+    const rule1Id: string = "0c200000-0000-4000-8000-000000000101";
+    const rule2Id: string = "0c200000-0000-4000-8000-000000000102";
+    const rule3Id: string = "0c200000-0000-4000-8000-000000000103";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: rule1Id, order: 1, wait: 5 }),
+          makeRule({ id: rule2Id, order: 2, wait: 10 }),
+          makeRule({ id: rule3Id, order: 3, wait: 15 }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: rule3Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000203",
+            name: "Alpha Exec",
+          }),
+          makeScheduleJoin({
+            ruleId: rule2Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000202",
+            name: "Middle Backup",
+          }),
+          makeScheduleJoin({
+            ruleId: rule1Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000201",
+            name: "Zebra Primary",
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleTeam) {
+        return list([
+          makeTeamJoin({
+            ruleId: rule3Id,
+            teamId: "0c200000-0000-4000-8000-000000000303",
+            name: "Alpha Leadership",
+          }),
+          makeTeamJoin({
+            ruleId: rule1Id,
+            teamId: "0c200000-0000-4000-8000-000000000301",
+            name: "Zebra On-Call Team",
+          }),
+          makeTeamJoin({
+            ruleId: rule2Id,
+            teamId: "0c200000-0000-4000-8000-000000000302",
+            name: "Core Platform",
+          }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleUser) {
+        return list([
+          makeUserJoin({
+            ruleId: rule3Id,
+            userId: "0c200000-0000-4000-8000-000000000403",
+            email: "alice@example.com",
+          }),
+          makeUserJoin({
+            ruleId: rule2Id,
+            userId: "0c200000-0000-4000-8000-000000000402",
+            name: "Morgan Lee",
+          }),
+          makeUserJoin({
+            ruleId: rule1Id,
+            userId: "0c200000-0000-4000-8000-000000000401",
+            name: "Zoe Patel",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Who gets paged");
+
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Zebra Primary",
+      "Middle Backup",
+      "Alpha Exec",
+    ]);
+    expect(pillTextsIn("policy-summary-responders-teams")).toEqual([
+      "Zebra On-Call Team",
+      "Core Platform",
+      "Alpha Leadership",
+    ]);
+    expect(pillTextsIn("policy-summary-responders-users")).toEqual([
+      "Zoe Patel",
+      "Morgan Lee",
+      "alice@example.com",
+    ]);
+    expect(screen.getByText("9 total")).toBeInTheDocument();
+  });
+
+  test("deduplicates a responder paged on multiple levels at its earliest level", async () => {
+    const rule1Id: string = "0c200000-0000-4000-8000-000000000501";
+    const rule2Id: string = "0c200000-0000-4000-8000-000000000502";
+    const rule3Id: string = "0c200000-0000-4000-8000-000000000503";
+    const primaryScheduleId: string = "0c200000-0000-4000-8000-000000000601";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: rule1Id, order: 1, wait: 5 }),
+          makeRule({ id: rule2Id, order: 2, wait: 5 }),
+          makeRule({ id: rule3Id, order: 3, wait: 5 }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        // Level 3 join for Primary appears before Level 1 join for Primary.
+        return list([
+          makeScheduleJoin({
+            ruleId: rule3Id,
+            scheduleId: primaryScheduleId,
+            name: "Primary",
+          }),
+          makeScheduleJoin({
+            ruleId: rule3Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000603",
+            name: "Escalation",
+          }),
+          makeScheduleJoin({
+            ruleId: rule2Id,
+            scheduleId: "0c200000-0000-4000-8000-000000000602",
+            name: "Secondary",
+          }),
+          makeScheduleJoin({
+            ruleId: rule1Id,
+            scheduleId: primaryScheduleId,
+            name: "Primary",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Who gets paged");
+
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Primary",
+      "Secondary",
+      "Escalation",
+    ]);
+    expect(screen.getByText("3 total")).toBeInTheDocument();
+  });
+
+  test("follows escalation order even when rules arrive unsorted and uses alphabetical order within a level", async () => {
+    const firstRuleId: string = "0c200000-0000-4000-8000-000000000701";
+    const secondRuleId: string = "0c200000-0000-4000-8000-000000000702";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        // Rules out of order with non-contiguous order numbers (2 and 10).
+        return list([
+          makeRule({ id: secondRuleId, order: 10, wait: 30 }),
+          makeRule({ id: firstRuleId, order: 2, wait: 7 }),
+        ]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: secondRuleId,
+            scheduleId: "0c200000-0000-4000-8000-000000000803",
+            name: "Alpha Backup",
+          }),
+          makeScheduleJoin({
+            ruleId: firstRuleId,
+            scheduleId: "0c200000-0000-4000-8000-000000000802",
+            name: "Tier 10",
+          }),
+          makeScheduleJoin({
+            ruleId: firstRuleId,
+            scheduleId: "0c200000-0000-4000-8000-000000000801",
+            name: "Tier 2",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Who gets paged");
+
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Tier 2",
+      "Tier 10",
+      "Alpha Backup",
+    ]);
+    // Time to final level uses the first level's wait (7 min), not the last's (30 min).
+    expect(
+      screen.getByText("To final level").parentElement?.nextElementSibling
+        ?.textContent,
+    ).toBe("7\u00A0min");
+  });
+
+  test("reloads responders in escalation order when onCallDutyPolicyId changes", async () => {
+    const policyARule1: string = "0c200000-0000-4000-8000-000000000901";
+    const policyBRule1: string = "0c200000-0000-4000-8000-000000000911";
+    const policyBRule2: string = "0c200000-0000-4000-8000-000000000912";
+
+    getListMock.mockImplementation(async (params: any): Promise<any> => {
+      const requestedPolicyId: string =
+        params.query?.onCallDutyPolicyId?.toString() || "";
+
+      if (requestedPolicyId === POLICY_ID.toString()) {
+        if (params.modelType === OnCallDutyPolicyEscalationRule) {
+          return list([makeRule({ id: policyARule1, order: 1, wait: 5 })]);
+        }
+        if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+          return list([
+            makeScheduleJoin({
+              ruleId: policyARule1,
+              scheduleId: "0c200000-0000-4000-8000-000000000921",
+              name: "Policy A Primary",
+            }),
+          ]);
+        }
+        return list([]);
+      }
+
+      if (params.modelType === OnCallDutyPolicyEscalationRule) {
+        return list([
+          makeRule({ id: policyBRule1, order: 1, wait: 5 }),
+          makeRule({ id: policyBRule2, order: 2, wait: 5 }),
+        ]);
+      }
+      if (params.modelType === OnCallDutyPolicyEscalationRuleSchedule) {
+        return list([
+          makeScheduleJoin({
+            ruleId: policyBRule2,
+            scheduleId: "0c200000-0000-4000-8000-000000000932",
+            name: "Policy B Level-2",
+          }),
+          makeScheduleJoin({
+            ruleId: policyBRule1,
+            scheduleId: "0c200000-0000-4000-8000-000000000931",
+            name: "Policy B Level-1",
+          }),
+        ]);
+      }
+
+      return list([]);
+    });
+
+    getItemMock.mockResolvedValue({
+      repeatPolicyIfNoOneAcknowledges: false,
+      repeatPolicyIfNoOneAcknowledgesNoOfTimes: 0,
+    } as never);
+
+    const { rerender }: { rerender: (ui: React.ReactElement) => void } = render(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Policy A Primary");
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Policy A Primary",
+    ]);
+
+    rerender(
+      <OnCallPolicySummary
+        onCallDutyPolicyId={OTHER_POLICY_ID}
+        projectId={PROJECT_ID}
+      />,
+    );
+
+    await screen.findByText("Policy B Level-1");
+    expect(pillTextsIn("policy-summary-responders-schedules")).toEqual([
+      "Policy B Level-1",
+      "Policy B Level-2",
+    ]);
+  });
+});

@@ -10,24 +10,31 @@ import {
   DatabaseMetricDefinition,
   DatabaseMetricGroup,
   getDatabaseMetricCategoryDescription,
+  getDatabaseMetricCategoryLabel,
   getDatabaseMetricCategoryOrder,
   getDatabaseMetricsByCategory,
 } from "Common/Types/Monitor/DatabaseMetricCatalog";
 import MonitorMetricType from "Common/Types/Monitor/MonitorMetricType";
+import {
+  DatabaseCollectionIssueText,
+  getDatabaseCollectionIssueText,
+} from "Common/Utils/Monitor/DatabaseCollectionIssueReading";
 import ValueFormatter from "Common/Utils/ValueFormatter";
 import Link from "Common/UI/Components/Link/Link";
 import URL from "Common/Types/API/URL";
 import { DOCS_URL } from "Common/UI/Config";
 import React, { FunctionComponent, ReactElement } from "react";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
   SummaryFact,
   SummaryFacts,
   SummaryView,
 } from "./SummaryFacts";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -40,8 +47,9 @@ export interface ComponentProps {
  * engine does not keep, a grant that was never made. Rendering the row as
  * "Not collected" rather than dropping it is the whole point of this view -
  * an operator chasing a blank chart needs to see which series is blank.
+ * A key, looked up where the row draws it (#8354).
  */
-const NOT_COLLECTED: string = "Not collected";
+const NOT_COLLECTED: string = translationKey("Not collected");
 
 const formatMetricValue: (
   definition: DatabaseMetricDefinition,
@@ -252,14 +260,30 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * One group the check could not read: its name as the form's Metric
+   * Groups switch says it, OneUptime's words about it, and the database's
+   * own error as written, in a line of its own direction (#8609).
+   */
   const renderGroupStatus: (
     status: DatabaseMetricGroupStatus,
   ) => ReactElement = (status: DatabaseMetricGroupStatus): ReactElement => {
+    const issue: DatabaseCollectionIssueText = getDatabaseCollectionIssueText({
+      translator: translator,
+      status: status,
+    });
+
     return (
-      <div key={status.group}>
-        <span className="font-medium">{status.group}</span>
+      <div key={status.group} data-testid="database-collection-issue">
+        <span className="font-medium">{issue.group}</span>
         <span className="mx-2 text-gray-400">—</span>
-        <span>{status.message}</span>
+        <span>{issue.words}</span>
+        {issue.asWritten && (
+          <ProbeMessageLine
+            message={issue.asWritten}
+            dataTestId="database-collection-issue-message"
+          />
+        )}
       </div>
     );
   };
@@ -267,14 +291,18 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
   return (
     <SummaryView dataTestId="database-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(isOnline ? "Online" : "Offline")}
         />
         <SummaryFact
           title="Response Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         <SummaryFact
           title="Monitored At"
@@ -283,15 +311,11 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.probeMonitorResponse.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {/* An engine's version string runs long: the row is its own. */}
-        <SummaryFact
-          isWide={true}
-          title="Engine"
-          value={engineDescription || "-"}
-        />
+        <SummaryFact isWide={true} title="Engine" value={engineDescription} />
         <SummaryFact title="Collection" value={collectionSummary} />
         <SummaryFact
           title="Metric Groups Collected"
@@ -307,9 +331,13 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
             isWide={true}
             title="Error"
             value={
-              dbResponse?.connectionError ||
-              props.probeMonitorResponse.failureCause?.toString() ||
-              "-"
+              <ProbeMessageLine
+                message={
+                  dbResponse?.connectionError ||
+                  props.probeMonitorResponse.failureCause?.toString() ||
+                  ""
+                }
+              />
             }
           />
         ) : (
@@ -395,11 +423,17 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
           return (
             <div key={category} className="space-y-3">
               <div>
+                {/* The group's heading, a key of the catalog's (#8354). */}
                 <h3 className="text-sm font-medium text-gray-700">
-                  {category}
+                  {translator.translateText(
+                    getDatabaseMetricCategoryLabel(category),
+                  )}
                 </h3>
+                {/* What the group holds, a key of the catalog's (#8014). */}
                 <p className="text-xs text-gray-500">
-                  {getDatabaseMetricCategoryDescription(category)}
+                  {translator.translateText(
+                    getDatabaseMetricCategoryDescription(category),
+                  )}
                 </p>
               </div>
               <div className={SUMMARY_TABLE_FRAME_CLASS_NAME}>
@@ -425,16 +459,20 @@ const DatabaseMonitorView: FunctionComponent<ComponentProps> = (
                         return (
                           <tr key={definition.id}>
                             <td className="px-4 py-2 text-sm text-gray-500">
-                              {definition.friendlyName}
+                              {translator.translateText(
+                                definition.friendlyName,
+                              )}
                             </td>
                             <td
                               className={`px-4 py-2 text-sm ${
                                 formatted === NOT_COLLECTED
-                                  ? "text-gray-400 italic"
+                                  ? "text-gray-500 italic"
                                   : "text-gray-900 font-mono"
                               }`}
                             >
-                              {formatted}
+                              {formatted === NOT_COLLECTED
+                                ? translator.translateText(NOT_COLLECTED)
+                                : formatted}
                             </td>
                           </tr>
                         );

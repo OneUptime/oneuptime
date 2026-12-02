@@ -65,6 +65,8 @@ import {
   DATABASE_AGENT_VERSION,
   DOCKER_SWARM_AGENT_VERSION,
   PROXMOX_AGENT_VERSION,
+  STORAGE_ARRAY_AGENT_VERSION,
+  VMWARE_AGENT_VERSION,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
   getKubernetesAgentChartUpgradeCommand,
@@ -104,6 +106,11 @@ import {
   getStorageArrayAgentDownloadCommand,
   getStorageArrayAgentUpgradeCommand,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationMarkdown";
+import {
+  XCP_NG_AGENT_RECREATE_COMMAND,
+  getXcpNgAgentDownloadCommand,
+  getXcpNgAgentUpgradeCommand,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
 import Route from "../../../Types/API/Route";
 
 /*
@@ -191,6 +198,7 @@ describe("an up-to-date or unknown version looks exactly as before", () => {
     [AgentKind.IoTExporter],
     [AgentKind.ServerlessSdk],
     [AgentKind.RumSdk],
+    [AgentKind.EsperAgent],
   ])(
     "%s: an agent OneUptime does not release never shows a sign, however old",
     (kind: AgentKind) => {
@@ -629,14 +637,21 @@ describe("which upgrade commands wrap", () => {
     for (const command of [
       getProxmoxAgentUpgradeCommand(READER_URL),
       getProxmoxAgentDownloadCommand(READER_URL),
-      getStorageArrayAgentDownloadCommand(READER_URL),
       getDatabaseAgentUpgradeCommand(READER_URL),
     ]) {
       expect(isAgentUpgradeCommandWrapped(command)).toBe(true);
     }
-    expect(
-      isAgentUpgradeCommandWrapped(getVMwareNativeUpgradeCommand(READER_URL)),
-    ).toBe(false);
+    /*
+     * The Storage Array agent's Compose download is a line per file the
+     * agent runs, whichever array it reads: a longer script, kept as
+     * written like the VMware agent's install without Docker.
+     */
+    for (const command of [
+      getVMwareNativeUpgradeCommand(READER_URL),
+      getStorageArrayAgentDownloadCommand(READER_URL),
+    ]) {
+      expect(isAgentUpgradeCommandWrapped(command)).toBe(false);
+    }
   });
 });
 
@@ -713,16 +728,19 @@ describe("the hero chip", () => {
 });
 
 /*
- * Hosts, Proxmox, Ceph, VMware and storage arrays: their agents now report
+ * Hosts, Proxmox, Ceph, VMware, storage arrays and XCP-ng pools: their agents now report
  * the release their files pin, so an older one gets the sign, compared with
  * the pin whatever the server's own version is, and the dialog shows that
  * agent's own upgrade, taken from its setup guide. The pin is the collector's
- * release, except Proxmox's: its files changed on the same collector (#5428),
- * so they report a release of their own, as the Docker Swarm agent's do -
- * AgentFilesVersion tells a cluster on the older files to upgrade.
+ * release, except Proxmox's and the Storage Array agent's: their files
+ * changed on the same collector (#5428; NetApp ONTAP, Dell PowerStore and
+ * Dell PowerScale, #11189, #11227, #11233), so they report a release of
+ * their own, as the Docker Swarm agent's do - AgentFilesVersion tells an
+ * agent on the older files to upgrade.
  */
 describe("the agents that report the collector they pin", () => {
-  const COLLECTOR_RELEASE: string = "0.161.0";
+  // The collector every agent runs since #9828.
+  const COLLECTOR_RELEASE: string = "0.165.0";
 
   function outdatedName(pin: string): string {
     return `Agent 0.154.0 is outdated. A newer agent is available: ${pin}. Show how to upgrade.`;
@@ -734,8 +752,9 @@ describe("the agents that report the collector they pin", () => {
     [AgentKind.HostCollector, COLLECTOR_RELEASE],
     [AgentKind.ProxmoxAgent, PROXMOX_AGENT_VERSION],
     [AgentKind.CephAgent, COLLECTOR_RELEASE],
-    [AgentKind.VMwareAgent, COLLECTOR_RELEASE],
-    [AgentKind.StorageArrayAgent, COLLECTOR_RELEASE],
+    [AgentKind.VMwareAgent, VMWARE_AGENT_VERSION],
+    [AgentKind.StorageArrayAgent, STORAGE_ARRAY_AGENT_VERSION],
+    [AgentKind.XcpNgAgent, COLLECTOR_RELEASE],
   ];
 
   test.each(PINS)(
@@ -755,7 +774,7 @@ describe("the agents that report the collector they pin", () => {
   test.each(PINS)(
     "%s: the pinned release, or a newer one, is drawn exactly as before",
     (kind: AgentKind, pin: string) => {
-      for (const version of [pin, "0.162.0"]) {
+      for (const version of [pin, "0.166.0"]) {
         const { container }: RenderResult = render(
           <AgentVersion kind={kind} version={version} />,
         );
@@ -771,6 +790,7 @@ describe("the agents that report the collector they pin", () => {
     [AgentKind.CephAgent],
     [AgentKind.VMwareAgent],
     [AgentKind.StorageArrayAgent],
+    [AgentKind.XcpNgAgent],
   ])(
     "%s: an install from before the pin reports nothing, which reads Not reported, never outdated",
     (kind: AgentKind) => {
@@ -809,6 +829,14 @@ describe("the agents that report the collector they pin", () => {
       getCephAgentUpgradeCommand(READER_URL),
       getCephAgentDownloadCommand(READER_URL),
       CEPH_AGENT_RECREATE_COMMAND,
+    ],
+    [
+      AgentKind.XcpNgAgent,
+      COLLECTOR_RELEASE,
+      "Upgrade the OneUptime XCP-ng Agent",
+      getXcpNgAgentUpgradeCommand(READER_URL),
+      getXcpNgAgentDownloadCommand(READER_URL),
+      XCP_NG_AGENT_RECREATE_COMMAND,
     ],
   ])(
     "%s: the install script again, which keeps the .env, or the files and a recreate",
@@ -883,7 +911,7 @@ describe("the agents that report the collector they pin", () => {
     );
 
     const chip: HTMLElement = screen.getByRole("button", {
-      name: OUTDATED_COLLECTOR,
+      name: outdatedName(VMWARE_AGENT_VERSION),
     });
     expect(chip).toHaveTextContent("Agent 0.154.0");
     expect(chip.className).toContain("bg-amber-50");
@@ -944,7 +972,9 @@ describe("the agents that report the collector they pin", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: OUTDATED_COLLECTOR }));
+    fireEvent.click(
+      screen.getByRole("button", { name: outdatedName(VMWARE_AGENT_VERSION) }),
+    );
     const dialog: HTMLElement = await screen.findByRole("dialog");
     const codeClasses: () => Array<string> = (): Array<string> => {
       return Array.from(dialog.querySelectorAll("pre code")).map(
@@ -997,7 +1027,9 @@ describe("the agents that report the collector they pin", () => {
     render(
       <AgentVersion kind={AgentKind.StorageArrayAgent} version="0.154.0" />,
     );
-    const dialog: HTMLElement = await openDialog(OUTDATED_COLLECTOR);
+    const dialog: HTMLElement = await openDialog(
+      outdatedName(STORAGE_ARRAY_AGENT_VERSION),
+    );
 
     expect(
       within(dialog).getByRole("heading", {
@@ -1006,7 +1038,7 @@ describe("the agents that report the collector they pin", () => {
     ).toBeInTheDocument();
     expect(
       within(dialog).getByText(
-        "This agent runs version 0.154.0. Version 0.161.0 is available.",
+        `This agent runs version 0.154.0. Version ${STORAGE_ARRAY_AGENT_VERSION} is available.`,
       ),
     ).toBeInTheDocument();
     expect(
@@ -1041,7 +1073,7 @@ describe("the agents that report the collector they pin", () => {
     expect(within(dialog).getByText("Download the latest files")).toBeVisible();
     expect(
       within(dialog).getByText(
-        "Run this in the agent's folder. It keeps your .env; re-apply any change you made to docker-compose.yml or otel-collector-config*.yaml.",
+        "Run this in the agent's folder. It keeps your .env; re-apply any change you made to the files it downloads.",
       ),
     ).toBeVisible();
     expect(

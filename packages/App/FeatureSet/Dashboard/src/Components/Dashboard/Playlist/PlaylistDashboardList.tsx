@@ -21,6 +21,7 @@ import {
   getPlaylistListedDashboards,
 } from "./PlaylistDashboards";
 import { readPlaylistDashboards } from "./PlaylistRead";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * A playlist's dashboards on its page (issue #5235), in the order they are
@@ -102,7 +103,7 @@ const PlaylistDashboardList: FunctionComponent<ComponentProps> = (
   if (error) {
     return (
       <p className="text-sm text-red-600" role="alert">
-        {error}
+        <ErrorInSentence message={error} showWhereToLook={true} />
       </p>
     );
   }
@@ -136,7 +137,7 @@ const PlaylistDashboardList: FunctionComponent<ComponentProps> = (
               </span>
               <div className="min-w-0">
                 {isLoading ? (
-                  <span className="text-gray-400">
+                  <span className="text-gray-500">
                     {translator.translateText("Loading...")}
                   </span>
                 ) : isAvailable ? (

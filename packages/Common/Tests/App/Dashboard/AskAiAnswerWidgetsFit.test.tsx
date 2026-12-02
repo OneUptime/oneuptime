@@ -34,18 +34,49 @@ afterEach(() => {
 
 describe("a chart's axis writes each value short enough for one line", () => {
   test("a latency series: milliseconds, then seconds, as the dashboards write them", () => {
-    expect(formatChartValue(0, "ms")).toBe("0 ms");
-    expect(formatChartValue(650, "ms")).toBe("650 ms");
-    expect(formatChartValue(1300, "ms")).toBe("1.3 s");
-    expect(formatChartValue(1950, "ms")).toBe("1.95 s");
-    expect(formatChartValue(2600, "ms")).toBe("2.6 s");
+    expect(formatChartValue(0, "ms")).toBe("0\u00A0ms");
+    expect(formatChartValue(650, "ms")).toBe("650\u00A0ms");
+    expect(formatChartValue(1300, "ms")).toBe("1.3\u00A0s");
+    expect(formatChartValue(1950, "ms")).toBe("1.95\u00A0s");
+    expect(formatChartValue(2600, "ms")).toBe("2.6\u00A0s");
   });
 
   test("bytes and big bare numbers are scaled too; a percent joins its number", () => {
-    expect(formatChartValue(1500000, "bytes")).toBe("1.5 MB");
+    expect(formatChartValue(1500000, "bytes")).toBe("1.5\u00A0MB");
     expect(formatChartValue(1204331)).toBe("1.2M");
     expect(formatChartValue(1204331, "")).toBe("1.2M");
     expect(formatChartValue(42, "%")).toBe("42.00%");
+  });
+
+  test("on the axis, each tick to the figures its round step needs (#10117)", () => {
+    const halfSecond: { step: number; largestTick: number } = {
+      step: 500,
+      largestTick: 2500,
+    };
+    const ticks: Array<string> = [0, 500, 1000, 1500, 2000, 2500].map(
+      (value: number): string => {
+        return formatChartValue(value, "ms", halfSecond);
+      },
+    );
+
+    expect(ticks).toEqual(
+      ["0 ms", "500 ms", "1.0 s", "1.5 s", "2.0 s", "2.5 s"].map(
+        (label: string): string => {
+          return label.replace(/ /g, String.fromCharCode(0xa0));
+        },
+      ),
+    );
+  });
+
+  test("a span of time on the axis in units of time, never in decimal hours (#10118)", () => {
+    expect(formatChartValue(5401, "s", { step: 1, largestTick: 5402 })).toBe(
+      "1:30:01",
+    );
+    expect(formatChartValue(5400, "s", { step: 1800, largestTick: 7200 })).toBe(
+      ["1", "h", "30", "min"].join(String.fromCharCode(0xa0)),
+    );
+    // Its own figures, without a step: as before.
+    expect(formatChartValue(5401, "s")).toBe("1.5\u00A0h");
   });
 
   test.each([
@@ -87,7 +118,7 @@ function tableWidget(): AIChatWidget {
 }
 
 describe("a table keeps every column on screen", () => {
-  test("text wraps - anywhere, an endpoint has no spaces - up to three lines, the whole value on hover", () => {
+  test("text wraps - a word whole, an endpoint (no spaces to wrap at) anywhere - up to three lines, the whole value on hover", () => {
     render(<DataTableWidget widget={tableWidget()} />);
 
     const cells: Array<HTMLElement> =
@@ -98,10 +129,21 @@ describe("a table keeps every column on screen", () => {
       "title",
       "POST /api/v2/checkout/sessions/{sessionId}/confirm",
     );
-    const text: HTMLElement = within(endpoint).getByText(
+    const text: HTMLElement = endpoint.firstElementChild as HTMLElement;
+    expect(text.textContent).toBe(
       "POST /api/v2/checkout/sessions/{sessionId}/confirm",
     );
-    expect(text).toHaveClass("line-clamp-3", "[overflow-wrap:anywhere]");
+    // Up to three lines, a word broken only when it is wider than the column...
+    expect(text).toHaveClass("line-clamp-3", "break-words");
+    expect(text).not.toHaveClass("[overflow-wrap:anywhere]");
+    // ...and the endpoint's path, with no spaces to wrap at, anywhere (#6969).
+    const path: HTMLElement = within(endpoint).getByTestId(
+      "ai-chat-table-cell-long-word",
+    );
+    expect(path.textContent).toBe(
+      "/api/v2/checkout/sessions/{sessionId}/confirm",
+    );
+    expect(path).toHaveClass("[overflow-wrap:anywhere]");
     // A floor, so a wrapped column never shrinks to a letter a line.
     expect(endpoint).toHaveClass("min-w-[5rem]");
   });

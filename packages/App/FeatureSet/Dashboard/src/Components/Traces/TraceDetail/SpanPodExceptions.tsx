@@ -1,11 +1,11 @@
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Route from "Common/Types/API/Route";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
@@ -44,6 +44,7 @@ import {
   groupPodLogLines,
   selectPodRecordsInWindow,
 } from "../../../Utils/TracePodLogs";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   podEntityKey: string;
@@ -224,7 +225,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
           <div className="min-w-0">
             {exception.exceptionType && (
               <div
-                className={`font-mono text-[11px] font-semibold ${
+                className={`font-mono text-xs font-semibold ${
                   isDuringSpan ? "text-red-700" : "text-gray-500"
                 }`}
               >
@@ -240,14 +241,14 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
             </div>
           </div>
           <div className="flex flex-none flex-col items-end gap-1">
-            <span className="font-mono text-[11px] tabular-nums text-gray-400">
+            <span className="font-mono text-xs tabular-nums text-gray-500">
               {line.offsetLabel}
             </span>
             {groupRoute && (
               <Link
                 to={groupRoute}
                 openInNewTab={true}
-                className="text-[11px] font-medium text-red-700 hover:underline"
+                className="text-xs font-medium text-red-700 hover:underline"
               >
                 {translator.translateText("View exception")}
               </Link>
@@ -256,7 +257,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
         </div>
         {exception.stackTrace && (
           <details className="mt-2">
-            <summary className="cursor-pointer text-[11px] font-medium text-red-700">
+            <summary className="cursor-pointer text-xs font-medium text-red-700">
               {translator.translateText("Stack trace")}
             </summary>
             <pre className="mt-1 max-h-60 overflow-auto whitespace-pre rounded bg-white p-2 font-mono text-[11px] text-gray-800">
@@ -272,7 +273,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
     if (isLoading || readKey !== shownReadKey) {
       return (
         <div className="flex h-16 items-center justify-center">
-          <ComponentLoader />
+          <TableSkeleton rows={2} hasHeader={false} />
         </div>
       );
     }
@@ -283,7 +284,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
           className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
           role="alert"
         >
-          {error}
+          <ErrorInSentence message={error} showWhereToLook={true} />
         </div>
       );
     }
@@ -305,7 +306,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
                 key={group.position}
                 data-testid={`span-pod-exceptions-${group.position}`}
               >
-                <h5 className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
                   {getPodLogGroupTitle(translator, group.position)}
                 </h5>
                 <ul className="space-y-2">
@@ -323,7 +324,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
           },
         )}
         {result.isCut && (
-          <p className="text-[11px] text-gray-400">
+          <p className="text-xs text-gray-500">
             {describePodExceptionCut(translator)}
           </p>
         )}
@@ -357,7 +358,7 @@ const SpanPodExceptions: FunctionComponent<ComponentProps> = (
       {isOpen && (
         <div id={bodyId} className="space-y-3">
           <p
-            className="text-[11px] leading-relaxed text-gray-500"
+            className="text-xs leading-relaxed text-gray-500"
             data-testid="span-pod-exceptions-window"
           >
             {describeSpanPodExceptionWindow({

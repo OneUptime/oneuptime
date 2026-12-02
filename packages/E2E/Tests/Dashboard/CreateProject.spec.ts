@@ -45,16 +45,7 @@ test.describe.skip("Project Creation", () => {
     await page.getByTestId("name").fill("E2E Test User");
     await page.getByTestId("name").press("Tab");
 
-    if (IS_BILLING_ENABLED) {
-      await page.getByTestId("companyName").fill("E2E Test Company");
-      await page.getByTestId("companyName").press("Tab");
-      await page.getByTestId("companyPhoneNumber").fill("+1234567890");
-      await page.getByTestId("companyPhoneNumber").press("Tab");
-    }
-
     await page.getByTestId("password").fill(E2E_SIGNUP_PASSWORD);
-    await page.getByTestId("password").press("Tab");
-    await page.getByTestId("confirmPassword").fill(E2E_SIGNUP_PASSWORD);
     await submitSignup({ page, email, password: E2E_SIGNUP_PASSWORD });
 
     await page.waitForURL(
@@ -63,16 +54,15 @@ test.describe.skip("Project Creation", () => {
         .toString(),
     );
 
-    // Click the "Create New Project" button
-    await page.getByTestId("create-new-project-button").click();
-
-    // Wait for the project creation modal to appear
-    await page.getByTestId("modal").waitFor({ state: "visible" });
-    const modalSubmitButton: Locator = page.getByTestId(
-      "modal-footer-submit-button",
+    const welcomeForm: Locator = page.getByTestId(
+      "welcome-create-project-form",
+    );
+    await welcomeForm.waitFor({ state: "visible" });
+    const formSubmitButton: Locator = page.locator(
+      "#create-project-from-submit-button",
     );
 
-    // Fill in the project name
+    // Fill in the project name directly in the inline Welcome form
     const projectName: string =
       "E2E Test Project " + Faker.generateName().toString();
     await page
@@ -85,19 +75,18 @@ test.describe.skip("Project Creation", () => {
        * One page, with no Next: the plan picker is under the name, with Free
        * picked, and the promo code folded under More fields.
        */
-      await expect(page.getByTestId("modal-footer-next-button")).toHaveCount(0);
-      await expect(modalSubmitButton).toBeVisible();
+      await expect(formSubmitButton).toBeVisible();
       await expect(
-        page.getByTestId("modal").getByRole("radio", { name: "Free" }),
+        welcomeForm.getByRole("radio", { name: "Free" }),
       ).toBeChecked();
 
-      await selectProjectPlan({ page, submitButton: modalSubmitButton });
+      await selectProjectPlan({ page, submitButton: formSubmitButton });
 
       // Submit the form to create the project
-      await modalSubmitButton.click();
+      await formSubmitButton.click();
     } else {
       // Submit the form to create the project
-      await modalSubmitButton.click();
+      await formSubmitButton.click();
     }
 
     /*

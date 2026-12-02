@@ -25,7 +25,7 @@ import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerAction
 import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveActions";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -43,6 +43,11 @@ import AppLink from "../../Components/AppLink/AppLink";
 import ObjectID from "Common/Types/ObjectID";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  ProxmoxClusterConnection,
+  getProxmoxClusterConnection,
+} from "./Utils/ProxmoxClusterConnection";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ProxmoxClusters: FunctionComponent<
   PageComponentProps
@@ -109,7 +114,7 @@ const ProxmoxClusters: FunctionComponent<
   });
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -166,6 +171,11 @@ const ProxmoxClusters: FunctionComponent<
         name="Proxmox Clusters"
         isViewable={true}
         searchableFields={["name", "description"]}
+        // The status reads the last read and the agent's own clock too.
+        selectMoreFields={{
+          lastSeenAt: true,
+          agentLastSeenAt: true,
+        }}
         filters={[]}
         cardProps={{
           title: "Proxmox Clusters",
@@ -203,7 +213,7 @@ const ProxmoxClusters: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -214,24 +224,30 @@ const ProxmoxClusters: FunctionComponent<
             },
             title: "Status",
             type: FieldType.Element,
+            /*
+             * The hero's reading, word for word: "Can't read API" while the
+             * agent runs but cannot read the cluster, "Waiting for data"
+             * before its first read (issue #7439).
+             */
             getElement: (item: ProxmoxCluster): ReactElement => {
-              const isConnected: boolean =
-                item.otelCollectorStatus === "connected";
+              const connection: ProxmoxClusterConnection =
+                getProxmoxClusterConnection({
+                  cluster: item,
+                  translator: translator,
+                });
               return (
-                <div className="flex items-center gap-2">
+                <div
+                  className="flex items-center gap-2"
+                  data-testid="proxmox-cluster-status"
+                  data-state={connection.state}
+                >
                   <span
-                    className={`inline-block w-2 h-2 rounded-full ${
-                      isConnected ? "bg-emerald-500" : "bg-red-500"
-                    }`}
+                    className={`inline-block w-2 h-2 rounded-full ${connection.listDotClassName}`}
                   />
                   <span
-                    className={`text-sm font-medium ${
-                      isConnected ? "text-emerald-700" : "text-red-700"
-                    }`}
+                    className={`text-sm font-medium ${connection.listTextClassName}`}
                   >
-                    {isConnected
-                      ? translator.translateText("Connected")
-                      : translator.translateText("Disconnected")}
+                    {connection.label}
                   </span>
                 </div>
               );

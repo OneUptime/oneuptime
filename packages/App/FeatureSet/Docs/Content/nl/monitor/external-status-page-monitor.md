@@ -14,7 +14,7 @@ Hij leest ook statuspagina's die met OneUptime zijn gemaakt, resource voor resou
 
 ## Zo werkt het
 
-Bij elke controle haalt een probe de statuspagina op, stelt vast welk formaat die gebruikt, en leest de algemene status, de componenten en de actieve incidenten. Hebt u componenten of een componentgroep gekozen, dan tellen alleen die mee. Daarna beslissen de criteria of de monitor online of offline is.
+Bij elke controle haalt een sonde de statuspagina op, stelt vast welk formaat die gebruikt, en leest de algemene status, de componenten en de actieve incidenten. Hebt u componenten of een componentgroep gekozen, dan tellen alleen die mee. Daarna beslissen de criteria of de monitor online of offline is.
 
 ```mermaid title="Eén controle van een externe statuspagina"
 flowchart TB
@@ -39,7 +39,7 @@ U kunt hem gebruiken om:
 
 | Provider | Beschrijving |
 | ------------------------ | ---------------------------------------------------------------------- |
-| **Auto** (standaard) | Stelt het formaat van de statuspagina automatisch vast |
+| **Automatisch** (standaard) | Stelt het formaat van de statuspagina automatisch vast |
 | **Atlassian Statuspage** | Statuspagina's die draaien op Atlassian Statuspage (JSON-API) |
 | **incident.io** | Statuspagina's die draaien op incident.io (bijv. `https://status.openai.com`) |
 | **OneUptime Status Page** | Statuspagina's die met OneUptime zijn gemaakt: de status van elke resource, en wat in onderhoud is |
@@ -48,7 +48,7 @@ U kunt hem gebruiken om:
 
 ### Automatische detectie
 
-Staat de provider op **Auto**, dan stelt OneUptime het formaat van de statuspagina automatisch vast, in deze volgorde:
+Staat de provider op **Automatisch**, dan stelt OneUptime het formaat van de statuspagina automatisch vast, in deze volgorde:
 
 1. Eerst probeert het de API voor statuspagina's van incident.io (`/proxy/<host>`).
 2. Daarna probeert het de JSON-API van Atlassian Statuspage (`/api/v2/status.json`, `/api/v2/components.json` en `/api/v2/incidents/unresolved.json`).
@@ -66,11 +66,11 @@ De controle op bereikbaarheid is ook de terugvaloptie als een provider die u uit
 :::steps
 ### Een nieuwe monitor beginnen
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **External Status Page** onder **Basisbewaking**, of typ `statuspage` in het zoekvak. Voer een **Naam** in en klik daarna op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Klik onder **Monitortype** op **Meer monitortypen** en kies **Externe statuspagina** onder **Basisbewaking**, of typ `statuspage` in het zoekvak. Voer een **Naam** in en klik daarna op **Volgende**.
 
 ### De URL van de statuspagina invoeren
 
-Voer de **URL statuspagina** in. Laat de **Provider** op **Auto** staan, tenzij u het formaat kent.
+Voer de **URL statuspagina** in. Laat de **Provider** op **Automatisch** staan, tenzij u het formaat kent.
 
 ### Componenten kiezen, als dat nodig is
 
@@ -84,7 +84,7 @@ Klik op **Monitor testen** om de pagina één keer op te halen, en controleer de
 
 De criteriastap begint met [de standaardcriteria](#standaardcriteria), die de monitor als offline markeren als de provider een actief incident of een storing binnen de afbakening meldt. Wijzig ze als dat nodig is, en klik daarna op **Volgende**.
 
-### Probes kiezen en maken
+### Sondes kiezen en maken
 
 Selecteer de **Sondes** en een **Bewakingsinterval** — dat begint op **Elke 5 minuten** — en klik daarna op **Monitor maken**.
 :::
@@ -94,7 +94,7 @@ Selecteer de **Sondes** en een **Bewakingsinterval** — dat begint op **Elke 5 
 | Optie | Wat u invoert | Standaard |
 | --- | --- | --- |
 | **URL statuspagina** | De URL van de statuspagina. Voor sites die draaien op Atlassian Statuspage en incident.io is dit meestal de hoofd-URL (bijv. `https://status.example.com`). Voer voor RSS-/Atom-feeds direct de URL van de feed in. | — |
-| **Provider** | **Auto** om het formaat vast te stellen, of **Atlassian Statuspage**, **incident.io**, **OneUptime Status Page**, **RSS** of **Atom** als u het kent. | **Auto** |
+| **Provider** | **Automatisch** om het formaat vast te stellen, of **Atlassian Statuspage**, **incident.io**, **OneUptime Status Page**, **RSS** of **Atom** als u het kent. | **Automatisch** |
 | **Componenten** | De componenten die u volgt, gekozen uit de lijst van de pagina of ingetypt. | De hele pagina |
 | **Componentgroepfilter** | De groep waartoe de monitor wordt afgebakend. Onder **Meer velden**. | Alle groepen |
 | **Time-out (ms)** | Hoe lang maximaal op de statuspagina wordt gewacht. Onder **Meer velden**. | `10000` (10 seconden) |
@@ -102,7 +102,7 @@ Selecteer de **Sondes** en een **Bewakingsinterval** — dat begint op **Elke 5 
 
 ### Componenten
 
-Kies de componenten waarvan u afhankelijk bent, en de monitor volgt alleen die: **External Status Page Component Status** vergelijkt alleen hun statussen, de algemene status is de slechtste van hun statussen, en **External Status Page Active Incidents** telt alleen de incidenten die minstens één van hen raken. Het blijft één controle van de pagina, hoeveel u er ook kiest.
+Kies de componenten waarvan u afhankelijk bent, en de monitor volgt alleen die: **Componentstatus van externe statuspagina** vergelijkt alleen hun statussen, de algemene status is de slechtste van hun statussen, en het filter **Actieve incidenten van externe statuspagina** telt alleen de incidenten die minstens één van hen raken. Het blijft één controle van de pagina, hoeveel u er ook kiest.
 
 Als u **Componenten** opent, leest uw browser de lijst van de pagina van een Atlassian Statuspage, een incident.io-pagina of een OneUptime-statuspagina, en toont die in de groepen van de pagina; elk component dat niet operationeel is, zegt hoe het ermee staat. Een gekozen naam volgt het component met precies die naam, zonder op hoofdletters te letten: `Copilot` op de pagina van GitHub is niet `Copilot AI Model Providers`.
 
@@ -129,13 +129,13 @@ U kunt criteria instellen die bepalen wanneer de externe dienst als online of of
 
 | Filtertype | Wat het controleert | Filtervoorwaarden |
 | --- | --- | --- |
-| **External Status Page Is Online** | Of de statuspagina bereikbaar is en statusgegevens teruggeeft | Waar of Onwaar |
-| **External Status Page Overall Status** | De algemene status die de pagina meldt | Gelijk aan, Niet gelijk aan, Bevat, Bevat niet, Begint met, Eindigt op |
-| **External Status Page Component Status** | De status van elk component binnen de afbakening (de gekozen componenten, of die van de groep, als die zijn ingesteld): Operationeel, In onderhoud, Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Gelijk aan, Niet gelijk aan, Bevat, Bevat niet, Begint met, Eindigt op |
-| **External Status Page Active Incidents** | Het aantal momenteel actieve incidenten op de statuspagina (alleen die een component binnen de afbakening raken, als er componenten of een groep zijn gekozen) | Gelijk aan, Niet gelijk aan en de numerieke vergelijkingen |
-| **External Status Page Response Time (in ms)** | Hoe lang het ophalen van de gegevens van de statuspagina duurt | Groter dan, Kleiner dan, Groter dan of gelijk aan, Kleiner dan of gelijk aan |
+| **Externe statuspagina is online** | Of de statuspagina bereikbaar is en statusgegevens teruggeeft | Waar of Onwaar |
+| **Algehele status van externe statuspagina** | De algemene status die de pagina meldt | Gelijk aan, Niet gelijk aan, Bevat, Bevat niet, Begint met, Eindigt op |
+| **Componentstatus van externe statuspagina** | De status van elk component binnen de afbakening (de gekozen componenten, of die van de groep, als die zijn ingesteld): Operationeel, In onderhoud, Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Gelijk aan, Niet gelijk aan, Bevat, Bevat niet, Begint met, Eindigt op |
+| **Actieve incidenten van externe statuspagina** | Het aantal momenteel actieve incidenten op de statuspagina (alleen die een component binnen de afbakening raken, als er componenten of een groep zijn gekozen) | Gelijk aan, Niet gelijk aan en de numerieke vergelijkingen |
+| **Reactietijd van externe statuspagina (in ms)** | Hoe lang het ophalen van de gegevens van de statuspagina duurt | Groter dan, Kleiner dan, Groter dan of gelijk aan, Kleiner dan of gelijk aan |
 
-De algemene status is wat de pagina zegt, dus de waarden verschillen per provider: een Atlassian Statuspage meldt haar eigen omschrijving, zoals `All Systems Operational`; een OneUptime-statuspagina de slechtste status van haar componenten binnen het bereik, zoals `under_maintenance`; een feed meldt `operational` of `degraded_performance`; de controle op bereikbaarheid meldt `reachable` of `unreachable`. Met gekozen componenten of een groep is het de slechtste status onder hen, op elke pagina. Bij deze vergelijkingen tellen hoofdletters mee. De samenvatting van de monitor toont de algemene status in woorden en kleur, net als die van elke component (`under_maintenance` staat er als **In onderhoud**), terwijl de criteria de waarde vergelijken die de pagina meldt. Om bij storingen te waarschuwen, zijn **External Status Page Active Incidents** en **External Status Page Component Status** meestal betrouwbaarder.
+De algemene status is wat de pagina zegt, dus de waarden verschillen per provider: een Atlassian Statuspage meldt haar eigen omschrijving, zoals `All Systems Operational`; een OneUptime-statuspagina de slechtste status van haar componenten binnen het bereik, zoals `under_maintenance`; een feed meldt `operational` of `degraded_performance`; de controle op bereikbaarheid meldt `reachable` of `unreachable`. Met gekozen componenten of een groep is het de slechtste status onder hen, op elke pagina. Bij deze vergelijkingen tellen hoofdletters mee. De samenvatting van de monitor toont de algemene status in woorden en kleur, net als die van elke component (`under_maintenance` staat er als **In onderhoud**), terwijl de criteria de waarde vergelijken die de pagina meldt. Om bij storingen te waarschuwen, zijn **Actieve incidenten van externe statuspagina** en **Componentstatus van externe statuspagina** meestal betrouwbaarder.
 
 Bij een RSS- of Atom-feed tellen de items van de laatste 24 uur als actieve incidenten: een RSS-item op zijn publicatiedatum, een Atom-item op zijn bijwerkdatum. Een item met een datum in de toekomst telt pas vanaf die datum.
 
@@ -152,7 +152,7 @@ Omdat het aantal actieve incidenten en de componentstatussen de gekozen componen
 
 ## OneUptime-statuspagina's
 
-Kies **OneUptime Status Page** als provider, of laat **Auto** staan, om een statuspagina te volgen die met OneUptime is gemaakt: het project van een ander team, of de pagina van een leverancier op OneUptime Cloud of op een zelf gehoste OneUptime. Vul het eigen adres van de pagina in bij **URL statuspagina**: haar domein, zoals `https://status.example.com`, of `https://oneuptime.com/status-page/<status-page-id>` voor een pagina zonder eigen domein.
+Kies **OneUptime Status Page** als provider, of laat **Automatisch** staan, om een statuspagina te volgen die met OneUptime is gemaakt: het project van een ander team, of de pagina van een leverancier op OneUptime Cloud of op een zelf gehoste OneUptime. Vul het eigen adres van de pagina in bij **URL statuspagina**: haar domein, zoals `https://status.example.com`, of `https://oneuptime.com/status-page/<status-page-id>` voor een pagina zonder eigen domein.
 
 De monitor leest de samenvatting van de pagina, `/status-page-api/summary/<page>` (zie [De samenvatting lezen](/docs/status-pages/public-api#de-samenvatting-lezen)): alleen wat de pagina haar bezoekers laat zien, en verder niets van het andere project. Elke resource op de pagina, een monitor of een monitorgroep, is een component, onder de naam die de pagina eraan geeft, in de groep van de pagina; een groep binnen een andere heet `Core / Databases`. Kies resources in **Componenten**, of volg één groep met **Componentgroepfilter**.
 
@@ -168,8 +168,11 @@ De status van een component is de waarde waar zijn status op de pagina voor staa
 | Een status met de naam `Maintenance` | `under_maintenance` |
 | Elke andere status | `degraded_performance` |
 | Een status die de pagina verbergt, met **Show current status** uit | `unknown` |
+| Een resource die de pagina als **Niet bewaakt** toont, met haar bewaking uit | `unknown` |
 
-Zolang een lopende geplande onderhoudsgebeurtenis een resource raakt, omdat ze een van de monitors ervan noemt of een monitor in de monitorgroep ervan, is de component `under_maintenance`, in welke status de monitors ook staan: een monitor wordt niet gecontroleerd zolang een gebeurtenis hem vasthoudt. Een gebeurtenis die nog moet komen, of voorbij is, verandert niets. De actieve incidenten van de pagina tellen voor de resources die ze raken.
+Een resource die de pagina als **Niet bewaakt** toont, wordt door niets gecontroleerd, dus telt ze voor geen enkele algemene status mee, net als op de eigen banner van de pagina. Wordt geen van de componenten die de monitor volgt bewaakt, en heeft geen ervan een open incident, dan is de algemene status `unknown`.
+
+Zolang een lopende onderhoudsgebeurtenis een resource raakt, omdat ze een van de monitors ervan noemt of een monitor in de monitorgroep ervan, is de component `under_maintenance`, in welke status de monitors ook staan: een monitor wordt niet gecontroleerd zolang een gebeurtenis hem vasthoudt. Een gebeurtenis die nog moet komen, of voorbij is, verandert niets. De actieve incidenten van de pagina tellen voor de resources die ze raken.
 
 De [standaardcriteria](#standaardcriteria) zien onderhoud nooit aan voor een storing: de monitor blijft online tijdens het geplande werk van het andere project.
 
@@ -178,7 +181,7 @@ De [standaardcriteria](#standaardcriteria) zien onderhoud nooit aan voor een sto
 :::steps
 ### Het criterium toevoegen
 
-Klik in de criteria van de monitor op **Criteria toevoegen**. Geef het het filter **External Status Page Component Status**, **Gelijk aan**, **In onderhoud**, en kies uw onderhoudsstatus bij **Monitorstatus wijzigen naar**.
+Klik in de criteria van de monitor op **Criteria toevoegen**. Geef het het filter **Componentstatus van externe statuspagina**, **Gelijk aan**, **In onderhoud**, en kies uw onderhoudsstatus bij **Monitorstatus wijzigen naar**.
 
 ### Het bovenaan zetten
 
@@ -191,7 +194,7 @@ Klik op **Monitor testen** terwijl er bij het andere project onderhoud loopt: de
 
 ### Wat een OneUptime-statuspagina de monitor laat lezen
 
-Een pagina die iedereen kan openen, wordt gelezen zoals haar bezoekers haar zien. Een privépagina, die om een aanmelding, SSO of een wachtwoord vraagt, kan niet worden gelezen: met **OneUptime Status Page** gekozen mislukt de controle en zegt ze waarom. Een pagina met een IP-toelatingslijst moet het adres van de probe toelaten: volg haar vanaf een probe binnen dat netwerk.
+Een pagina die iedereen kan openen, wordt gelezen zoals haar bezoekers haar zien. Een privépagina, die om een aanmelding, SSO of een wachtwoord vraagt, kan niet worden gelezen: met **OneUptime Status Page** gekozen mislukt de controle en zegt ze waarom. Een pagina met een IP-toelatingslijst moet het adres van de sonde toelaten: volg haar vanaf een sonde binnen dat netwerk.
 
 ## Sjabloonvariabelen
 
@@ -212,7 +215,7 @@ Als u incidenten of waarschuwingen maakt vanuit monitoren voor externe statuspag
 
 ## Populaire statuspagina-URL's
 
-Hier is een lijst met statuspagina's van populaire diensten. Veel daarvan gebruiken Atlassian Statuspage of incident.io, dus de provider **Auto** herkent ze automatisch. Een pagina die op geen van beide is gebouwd en geen feed is, krijgt alleen de controle op bereikbaarheid — bewaak in dat geval liever de RSS- of Atom-feed van de provider, als die er een publiceert.
+Hier is een lijst met statuspagina's van populaire diensten. Veel daarvan gebruiken Atlassian Statuspage of incident.io, dus de provider **Automatisch** herkent ze automatisch. Een pagina die op geen van beide is gebouwd en geen feed is, krijgt alleen de controle op bereikbaarheid — bewaak in dat geval liever de RSS- of Atom-feed van de provider, als die er een publiceert.
 
 | Dienst | URL statuspagina |
 | ---------------------------- | --------------------------------------------- |
@@ -261,15 +264,15 @@ Zet de **Provider** op de provider waarvan u weet dat de pagina hem gebruikt. Vo
 :::
 
 :::details De lijst bij Componenten laadt niet
-Uw browser leest de lijst rechtstreeks van de statuspagina. Een interne pagina die uw browser niet bereikt, een pagina die haar lijst niet met andere sites deelt, en een RSS- of Atom-feed hebben geen lijst om uit te kiezen: typ de naam van elk component zoals de pagina die toont, en druk op Enter. De probes lezen de pagina zoals voorheen.
+Uw browser leest de lijst rechtstreeks van de statuspagina. Een interne pagina die uw browser niet bereikt, een pagina die haar lijst niet met andere sites deelt, en een RSS- of Atom-feed hebben geen lijst om uit te kiezen: typ de naam van elk component zoals de pagina die toont, en druk op Enter. De sondes lezen de pagina zoals voorheen.
 :::
 
 :::details Een OneUptime-statuspagina toont geen componenten
-Kies **OneUptime Status Page** als **Provider** en klik op **Monitor testen**: het resultaat zegt of de pagina privé is, of dat haar IP-toelatingslijst de probe buitensluit. Een zelf gehoste OneUptime die al een tijd niet is bijgewerkt, levert nog geen samenvatting: tot dan krijgt de pagina de controle op bereikbaarheid, of wordt ze als feed gelezen.
+Kies **OneUptime Status Page** als **Provider** en klik op **Monitor testen**: het resultaat zegt of de pagina privé is, of dat haar IP-toelatingslijst de sonde buitensluit. Een zelf gehoste OneUptime die al een tijd niet is bijgewerkt, levert nog geen samenvatting: tot dan krijgt de pagina de controle op bereikbaarheid, of wordt ze als feed gelezen.
 :::
 
 :::details Een interne statuspagina is niet bereikbaar
-Een probe weigert privénetwerkadressen, tenzij hij ze mag bereiken. Zet `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` op een probe binnen uw netwerk — zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+Een sonde weigert privénetwerkadressen, tenzij hij ze mag bereiken. Zet `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` op een sonde binnen uw netwerk — zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 :::
 
 ## Volgende stappen

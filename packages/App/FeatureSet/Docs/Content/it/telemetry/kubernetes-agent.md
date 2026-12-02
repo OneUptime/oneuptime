@@ -2,10 +2,14 @@
 
 L'agent Kubernetes di OneUptime è un chart Helm che raccoglie le metriche, gli eventi e i log dei pod del tuo cluster e, con eBPF, le tracce, le metriche delle richieste, il grafo dei servizi e i flussi di rete di ogni pod, senza modifiche al codice e senza SDK. Esegue anche l'[agente IA Kubernetes](#agente-ia-kubernetes), che permette a OneUptime AI di eseguire `kubectl` in sola lettura mentre indaga su un incidente o un avviso. Un solo `helm install` lo mette in funzione; i [monitor Kubernetes](/docs/monitor/kubernetes-monitor) generano avvisi in base a ciò che invia.
 
+> [!NOTE]
+> Questa pagina è il riferimento completo principale dell'Helm chart dell'agente Kubernetes di OneUptime. Lo installi per la prima volta? [Agente Kubernetes (installazione Helm)](/docs/monitor/kubernetes-agent) guida passo dopo passo nello stesso chart con un preset per la tua piattaforma.
+
 :::cards
 - [Installa l'agent](#installa-lagent): Quattro passaggi con Helm.
 - [Installalo come componente aggiuntivo di Amazon EKS](#installalo-come-componente-aggiuntivo-di-amazon-eks): Dalla console di EKS, senza Helm.
 - [OpenShift](#openshift): Il preset, le security context constraint che crea e gli avvisi propri di OpenShift.
+- [Hardening del cluster](#hardening-del-cluster): Punteggi dei Pod Security Standards, del CIS Benchmark e della NSA/CISA Hardening Guide, le verifiche di kube-bench sui nodi, e i permessi dell'agent stesso.
 - [Opzioni di configurazione](#opzioni-di-configurazione): Filtri, campionamento, piano di controllo, service mesh, costi ed etichette.
 - [Agente IA Kubernetes](#agente-ia-kubernetes): `kubectl` in sola lettura per OneUptime AI, e correzioni quando le consenti.
 - [Invia meno](#ridurre-il-volume-dei-dati-raccolti): Le leve, in ordine di impatto.
@@ -29,7 +33,7 @@ flowchart TB
 | Strumentazione eBPF (OBI) | DaemonSet | Tracce e metriche delle richieste HTTP, gRPC, SQL e Redis di ogni pod, e la mappa dei servizi. | Per impostazione predefinita, tranne su GKE Autopilot ed EKS Fargate |
 | Agente IA Kubernetes | Deployment | `kubectl` in sola lettura per OneUptime AI mentre indaga su un incidente o un avviso. | Per impostazione predefinita |
 | Lettore di log | Deployment | Log dei pod tramite l'API di Kubernetes, dove il collector di nodo non può leggerli. | Con i preset `gke-autopilot`, `eks-fargate` e `openshift-restricted` |
-| Motore dei costi e poller | Deployments | Spesa per namespace, carico di lavoro e pod. | Con `cost.enabled=true` |
+| Motore dei costi e poller | Deployments | Spesa per namespace, carico di lavoro e pod. | Per impostazione predefinita, tranne su GKE Autopilot ed EKS Fargate |
 
 Ogni immagine dell'agent è solo per Linux, quindi ogni carico di lavoro è vincolato ai nodi Linux.
 
@@ -64,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true
 ```
@@ -74,7 +78,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=gke-autopilot
@@ -85,7 +89,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=eks-fargate
@@ -96,7 +100,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set aiAgent.enabled=true \
   --set preset=openshift
@@ -196,7 +200,9 @@ Impostali nelle **Optional configuration settings** della console di EKS, oppure
 - `oneuptime.labels`: etichette di progetto per tutto ciò che invia questo cluster, come `{"team": "payments"}`.
 - `preset`: `eks-fargate` per un cluster che gira solo su Fargate, altrimenti `standard`, il valore predefinito.
 - `logs.enabled`, `ebpf.enabled` e `aiAgent.enabled`: i log dei pod, le tracce eBPF e l'[agente IA Kubernetes](#agente-ia-kubernetes), ciascuno attivo per impostazione predefinita.
-- `kubeStateMetrics.enabled` e `cost.enabled`: kube-state-metrics e l'[osservabilità dei costi](/docs/telemetry/kubernetes-cost), ciascuno disattivato per impostazione predefinita.
+- `kubeStateMetrics.enabled`: kube-state-metrics, disattivato per impostazione predefinita.
+- `cost.enabled`: l'[osservabilità dei costi](/docs/telemetry/kubernetes-cost), `auto` per impostazione predefinita: attiva, tranne con il preset `eks-fargate`.
+- `kubeletstats.nodesProxy`: se il ClusterRole dell'agent concede `nodes/proxy`, che raggiunge l'intera API del kubelet e non rispetta il CIS 5.1.10. `auto`, il valore predefinito, lo concede su EKS 1.34 e 1.35, i cui nodi possono eseguire kubelet precedenti alla 1.33. Imposta `false` quando ogni nodo esegue la 1.33 o successiva (`kubectl get nodes` mostra la versione di ogni nodo): un nodo con un kubelet precedente non invierebbe allora nessuna delle metriche di nodo, pod, container e volume che il suo kubelet riporta.
 
 ```bash
 aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes-agent \
@@ -263,12 +269,13 @@ Per riaverli, passa a `openshift` con `--set preset=openshift` durante un aggior
 | Eventi Kubernetes | Ogni evento, Warning e Normal, di ogni namespace e tipo di oggetto: vedi [Eventi Kubernetes](#eventi-kubernetes) |
 | Log dei pod | stdout e stderr di ogni container (tramite `hostPath` sui cluster standard, tramite l'API di Kubernetes su Autopilot e Fargate) |
 | Oggetti OpenShift (i preset OpenShift) | ClusterOperators, la ClusterVersion, Routes, DeploymentConfigs e Services: vedi [OpenShift](#openshift) |
+| RBAC, account di servizio e NetworkPolicies | Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies, in sola lettura, ogni `resourceSpecs.interval`, per valutare l'hardening del cluster: vedi [Hardening del cluster](#hardening-del-cluster). Nessun Secret viene mai letto |
 | Tracce applicative (eBPF, attive per impostazione predefinita) | Span HTTP, gRPC, SQL e Redis di ogni pod, senza SDK né modifiche al codice |
 | Metriche RED HTTP (eBPF) | `http.server.request.duration` e le dimensioni del corpo di richiesta e risposta, per servizio |
 | Grafo dei servizi (eBPF) | Archi di frequenza delle richieste, latenza ed errori tra chiamante e chiamato, che disegnano la mappa dei servizi |
 | Metriche dei flussi di rete (eBPF) | Contatori di byte e pacchetti TCP e UDP da pod a pod, con i metadati Kubernetes |
 | Statistiche TCP (eBPF) | Contatori di tempo di andata e ritorno, connessioni fallite e ritrasmissioni per nodo |
-| Costi dei carichi di lavoro (opzionale, `cost.enabled=true`) | Spesa per namespace, carico di lavoro e pod, con capacità inutilizzata ed efficienza, e costi orari di nodi e volumi: vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost) |
+| Costi dei carichi di lavoro (attivi per impostazione predefinita, tranne su GKE Autopilot ed EKS Fargate) | Spesa per namespace, carico di lavoro e pod, con capacità inutilizzata ed efficienza, anche come metriche su cui generare avvisi, e costi orari di nodi e volumi: vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost) |
 
 ## Eventi Kubernetes
 
@@ -306,7 +313,86 @@ Ogni evento è anche un log. Un'avvertenza viene salvata con la gravità **Avvis
 | `k8s.object.name` | `aks-userpool-11935137-vmss00000o` |
 | `k8s.namespace.name` | `default` |
 
-Cercali in **Registri**, oppure scarta quelli che non vuoi con un filtro di scarto. Per ricevere un avviso quando ne accade uno, attiva **Warning Events** nella pagina **Raccomandazioni** del cluster, oppure seleziona **Attiva gli avvisi per le avvertenze** in fondo alla sua pagina **Eventi**: un [monitor dei log](/docs/monitor/logs-monitor) sulle avvertenze del cluster, che genera un avviso per oggetto e motivo e lo risolve dopo 5 minuti senza una nuova avvertenza su di esso. Per ricevere avvisi solo per alcuni motivi, aggiungi `k8s.event.reason` al suo filtro.
+Cercali in **Log**, oppure scarta quelli che non vuoi con un filtro di scarto. Per ricevere un avviso quando ne accade uno, attiva **Warning Events** nella pagina **Raccomandazioni** del cluster, oppure seleziona **Attiva gli avvisi per le avvertenze** in fondo alla sua pagina **Eventi**: un [monitor dei log](/docs/monitor/logs-monitor) sulle avvertenze del cluster, che genera un avviso per oggetto e motivo e lo risolve dopo 5 minuti senza una nuova avvertenza su di esso. Per ricevere avvisi solo per alcuni motivi, aggiungi `k8s.event.reason` al suo filtro.
+
+## Hardening del cluster
+
+La pagina **Conformità** di un cluster, sotto **Sicurezza**, valuta il cluster stesso nella sua sezione **Hardening del cluster**, rispetto a quattro framework. Legge ciò che l'agent invia già: i pod del cluster, i suoi namespace e, per il CIS Benchmark e la guida NSA/CISA, il suo RBAC, i suoi account di servizio e le sue NetworkPolicies. Con kube-bench attivo, valuta anche ciò a cui solo i nodi possono rispondere: vedi [Controlli dei nodi e del piano di controllo](#controlli-dei-nodi-e-del-piano-di-controllo). Il menu del cluster mostra la pagina non appena l'agent segnala i pod del cluster, che il cluster esegua o meno un database.
+
+| Framework | Cosa valuta |
+| --- | --- |
+| **Pod Security Standards: Baseline** | Ogni carico di lavoro in esecuzione sul cluster, rispetto alla policy Baseline della versione di Kubernetes del cluster: container privilegiati, namespace, porte e percorsi dell'host, funzionalità aggiunte e ogni altro campo indicato dalla policy, letti dalla specifica di ogni pod |
+| **Pod Security Standards: Restricted** | Gli stessi carichi di lavoro, rispetto alla policy Restricted: i controlli di Baseline e, in più, solo i tipi di volume che consente, l'esecuzione come utente diverso da root, nessuna escalation dei privilegi, un profilo seccomp e tutte le funzionalità rimosse |
+| **CIS Kubernetes Benchmark v2.0** | I 27 controlli della sezione 5 a cui l'API di Kubernetes può rispondere: associazioni di ruolo che concedono cluster-admin, l'accesso ai Secret, `nodes/proxy` e gli altri diritti indicati dai suoi controlli, ruoli con caratteri jolly, gli account di servizio predefiniti, Pod Security Admission o un motore di policy in ogni namespace, NetworkPolicies, e ciò che esegue ogni pod. Con kube-bench attivo, anche i controlli dei nodi e del piano di controllo che verifica sui nodi |
+| **NSA/CISA Kubernetes Hardening Guide v1.2** | Le raccomandazioni della guida che OneUptime può leggere: container non root, file system immutabili, nessun container privilegiato né namespace dell'host, e limiti di risorse su ogni container, letti dalla specifica di ogni pod; una NetworkPolicy di negazione predefinita, in entrambe le direzioni, in ogni namespace che esegue pod; il privilegio minimo in RBAC; e, con kube-bench attivo, le impostazioni di TLS, autenticazione, autorizzazione e audit del piano di controllo e dei kubelet |
+
+Il riquadro di ogni framework mostra il suo punteggio, e quanti carichi di lavoro ha valutato e quanti non lo rispettano. I suoi controlli elencano prima quelli non soddisfatti: ognuno dice cosa trova di sbagliato e come correggerlo, ed elenca i carichi di lavoro, i ruoli, le associazioni di ruolo, gli account di servizio o i namespace che non lo rispettano, ciascuno con un link alla sua pagina, fino al container o al volume e al campo, come `securityContext.privileged`. Dove Sicurezza dei dati valuta i database in esecuzione sul cluster, questi restano più in basso, sotto **Database su questo cluster**.
+
+I Pod Security Standards vengono valutati per la versione di Kubernetes del cluster stesso: quella del suo kubelet più recente, fino alla versione più recente nota a OneUptime. Un controllo aggiunto da una versione successiva conta solo da quella versione in poi, e la pagina indica rispetto a quale versione ha valutato.
+
+Senza kube-bench, gli altri 104 controlli del benchmark verificano i file e i kubelet dei nodi o le opzioni del piano di controllo, oppure richiedono la revisione di una persona. Nessuna API risponde a questi controlli, quindi sono elencati sotto **Non valutati qui**, raggruppati per motivo, e non contano mai come soddisfatti o non soddisfatti. Su un piano di controllo gestito, come EKS, GKE o AKS, la pagina indica che rientrano nel benchmark del provider.
+
+Le raccomandazioni della guida NSA/CISA a cui nulla di ciò che OneUptime legge può rispondere, come la scansione delle immagini alla ricerca di vulnerabilità o la cifratura dei Secret a riposo, sono elencate allo stesso modo nell'elenco **Non valutati qui** proprio della guida, ciascuna con la sua sezione della guida. Un controllo la cui fonte il cluster non ha inviato, come un'impostazione del kubelet prima che kube-bench venga eseguito, risulta *non valutato* e non conta né come soddisfatto né come non soddisfatto.
+
+### Controlli dei nodi e del piano di controllo
+
+I controlli dei nodi e del piano di controllo del benchmark, le opzioni dell'API server, del controller manager, dello scheduler, di etcd e del kubelet e i permessi dei loro file, si possono leggere solo sui nodi. Con `compliance.nodeBenchmark.enabled`, l'agent esegue lì [kube-bench](https://github.com/aquasecurity/kube-bench) ogni sei ore, e la pagina valuta ogni verifica di kube-bench come un controllo del CIS Benchmark, non soddisfatto per ogni nodo che non lo rispetta, con gli interruttori e il pulsante **Accetta** di ogni controllo. kube-bench è disattivato per impostazione predefinita, a causa di ciò che richiede:
+
+- A ogni esecuzione, il suo pod gira come root nel namespace dei processi del nodo (`hostPID`), cosa che serve a kube-bench per leggere le righe di comando dei componenti. Non è privilegiato: rimuove tutte le funzionalità Linux tranne `DAC_OVERRIDE`, vieta l'escalation dei privilegi e gira su un file system root in sola lettura.
+- Monta in sola lettura le directory Kubernetes del nodo: `/etc/kubernetes`, che su un nodo del piano di controllo contiene la chiave della CA del cluster e `admin.conf`, e `/var/lib/kubelet`, che contiene i volumi di ogni pod di quel nodo, Secret compresi.
+- La sua immagine è di Aqua Security, non di OneUptime. Fissala per digest con `compliance.nodeBenchmark.image.digest`, e puntala al tuo mirror con `compliance.nodeBenchmark.image.repository`.
+- Il suo account di servizio non monta alcun token e non è associato ad alcun ruolo, e una NetworkPolicy tiene i suoi pod fuori dalla rete. Scrive il numero e il risultato di ogni verifica come messaggio di terminazione del suo container, che gli snapshot delle risorse dell'agent inviano già.
+
+```bash
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
+  --namespace oneuptime-agent --reset-then-reuse-values \
+  --set compliance.nodeBenchmark.enabled=true
+```
+
+Per eseguirlo subito, invece che alla prossima ora pianificata:
+
+```bash
+kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench-now -n oneuptime-agent
+```
+
+kube-bench esegue il benchmark della piattaforma del cluster, scelto in base alla sua versione di Kubernetes: il CIS Amazon EKS Benchmark su EKS, il CIS GKE Benchmark su GKE e il benchmark generico altrove. Su AKS, aggiungi `--set compliance.nodeBenchmark.benchmark=aks-1.8`; dove un cluster gestito ha eseguito il benchmark generico, la pagina indica quale impostare. Su un piano di controllo gestito, kube-bench valuta i nodi worker, e i controlli del piano di controllo restano di competenza del provider, perché nessun pod può leggerli. kube-bench è escluso su GKE Autopilot, EKS Fargate e OpenShift. Il README del chart elenca ogni valore, e ciò che il benchmark di ogni piattaforma lascia senza risposta.
+
+**Nodi letti da kube-bench** elenca i nodi su cui kube-bench è stato eseguito l'ultima volta, con il benchmark eseguito, quando, e perché un'esecuzione non è riuscita a terminare. Le verifiche che il suo benchmark contrassegna come manuali sono elencate per numero sotto **Non valutati qui**, per la revisione di una persona.
+
+### Accettare un risultato
+
+**Accetta** su un risultato in errore chiede il motivo, poi conta quell'oggetto come in regola per il controllo, o per tutti i controlli del framework, finché l'accettazione non scade o non la revochi con **Revoca**. Ogni controllo elenca a parte i suoi risultati accettati, e **Risultati accettati** li elenca tutti, con chi ha accettato ciascuno, quando e perché.
+
+Dove un carico di lavoro che non rispetta il controllo è dell'agent stesso, il suo collector di nodo, la strumentazione eBPF, il profiler o kube-bench, il risultato lo indica, insieme al motivo per cui l'agent ha bisogno di ciò che il controllo rifiuta e al valore che lo rimuove. **Accetta con questo motivo** apre la finestra di dialogo con quel motivo già compilato, per tutti i controlli del framework.
+
+### Disattivare un framework, un controllo o un namespace
+
+Disattiva ciò che non riguarda un cluster. Ogni interruttore è proprio del cluster e chiede il motivo, e la pagina conserva chi lo ha disattivato, quando e perché:
+
+- L'interruttore **Si applica qui** di un framework esclude il cluster da quel framework. Il framework viene raccolto sotto **Disattivati**, in una sezione chiusa, con il suo interruttore per riattivarlo.
+- L'interruttore di un controllo esclude quel controllo dal punteggio del cluster.
+- L'interruttore di un namespace, sotto ogni framework, esclude da quel framework tutto ciò che si trova nel namespace, come Pod Security Admission esenta un namespace.
+
+### Esportare un framework
+
+**Esporta CSV** ed **Esporta JSON** scaricano il report di un framework: ogni controllo, se è soddisfatto, cosa non lo rispetta e come correggerlo, cosa non viene valutato e perché, e la versione di Kubernetes rispetto a cui è stato valutato. Il JSON del CIS Benchmark contiene anche i nodi letti da kube-bench.
+
+### Cosa legge l'agent per la valutazione
+
+`resourceSpecs.compliance` (attivo per impostazione predefinita) legge Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies ogni `resourceSpecs.interval`, con `get`, `list` e `watch` su di essi e nient'altro. Nessun Secret viene mai letto: un ServiceAccount nomina soltanto i propri Secret di token, e OneUptime scarta perfino i nomi. Se è disattivato (`--set resourceSpecs.compliance=false`), i controlli del benchmark su RBAC, account di servizio e NetworkPolicies risultano *non valutati*, e i Pod Security Standards vengono comunque valutati a partire dai pod.
+
+### I permessi dell'agent stesso
+
+L'agent legge ogni kubelet tramite le sottorisorse con cui il kubelet autorizza i suoi percorsi: `nodes/stats` per le sue statistiche, `nodes/metrics` per cAdvisor e `nodes/pods` per l'elenco dei pod di un nodo, che un kubelet consente da Kubernetes 1.33. `nodes/proxy` raggiunge l'intera API del kubelet, e un'associazione di ruolo che lo concede non rispetta il CIS 5.1.10, quindi l'agent lo concede solo dove nulla di più ristretto funziona:
+
+| Valore | Quando l'agent concede `nodes/proxy` |
+| --- | --- |
+| `kubeletstats.nodesProxy` | `auto` (il valore predefinito) lo concede finché il cluster esegue una versione di Kubernetes precedente alla 1.36, i cui kubelet possono essere precedenti alla 1.33 e consentire di elencare i pod di un nodo solo con `nodes/proxy`. Imposta `false` quando ogni nodo esegue la 1.33 o successiva, oppure `true` per i kubelet con `KubeletFineGrainedAuthz` disattivato |
+| `cost.prometheus.nodesProxy` | `auto` (il valore predefinito) lo concede solo con il preset `eks-fargate`, dove nessun pod raggiunge il kubelet di un nodo e il Prometheus dei costi legge cAdvisor tramite l'API server. Ovunque altrove, legge il kubelet di ogni nodo sulla porta 10250 |
+
+Dove l'associazione di ruolo dell'agent stesso non rispetta il 5.1.10, la pagina indica che l'associazione è dell'agent, perché concede `nodes/proxy` e il valore che lo rimuove.
+
+Sul componente aggiuntivo di Amazon EKS, che non accetta un `--set` di Helm, la pagina indica invece il valore di configurazione del componente aggiuntivo: `{"kubeletstats": {"nodesProxy": false}}`, quando ogni nodo esegue la 1.33 o successiva. Il componente aggiuntivo non ha `cost.prometheus.nodesProxy`: con il preset `eks-fargate` e i costi attivati, solo `{"cost": {"enabled": false}}` rimuove `nodes/proxy`.
 
 ## Opzioni di configurazione
 
@@ -314,7 +400,7 @@ Ogni opzione qui sotto è un valore Helm. Impostala durante l'installazione, opp
 
 ### Conservare la chiave di acquisizione in un Secret
 
-`--set oneuptime.apiKey` conserva la chiave nei valori della release, che Helm salva a ogni revisione. Per tenerla fuori dai valori, metti la chiave in un Secret nel namespace dell'agent, sotto `api-key`, e indica invece quel Secret:
+`--set oneuptime.ingestionKey` (o il precedente `--set oneuptime.apiKey`) conserva la chiave nei valori della release, che Helm salva a ogni revisione. Per tenerla fuori dai valori, metti la chiave in un Secret nel namespace dell'agent, sotto `api-key`, e indica invece quel Secret:
 
 ```bash
 kubectl create secret generic oneuptime-ingestion-key \
@@ -323,11 +409,11 @@ kubectl create secret generic oneuptime-ingestion-key \
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --reset-then-reuse-values \
-  --set oneuptime.apiKey="" \
+  --set oneuptime.ingestionKey="" \
   --set oneuptime.existingSecretName=oneuptime-ingestion-key
 ```
 
-Ogni carico di lavoro dell'agent legge quindi la chiave da quel Secret, e il chart non crea un proprio Secret. Imposta `oneuptime.apiKey` o `oneuptime.existingSecretName`, non entrambi: il chart rifiuta i due insieme. Il Secret può provenire da qualunque cosa ne scriva uno, come l'External Secrets Operator.
+Ogni carico di lavoro dell'agent legge quindi la chiave da quel Secret, e il chart non crea un proprio Secret. Imposta `oneuptime.ingestionKey` (o il precedente `oneuptime.apiKey`) o `oneuptime.existingSecretName`, non entrambi: il chart rifiuta i due insieme. Il Secret può provenire da qualunque cosa ne scriva uno, come l'External Secrets Operator.
 
 ### Filtro per namespace
 
@@ -349,7 +435,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set-json 'namespaceFilters.rules=[{"action":"include","namespaces":["default","production","staging"],"scopes":["podLogs","ebpfDiscovery"]}]'
 ```
@@ -373,7 +459,23 @@ Aggiungi questi ambiti a una regola per filtrare anche le metriche o gli span co
 > [!NOTE]
 > Le metriche a livello di nodo e di cluster vengono sempre mantenute. Un namespace appartiene a un pod, non a un nodo, quindi serie come la CPU del nodo, la memoria del nodo e l'utilizzo del file system non hanno nulla con cui corrispondere e non vengono mai scartate: una regola limitata a `metrics` riduce le serie per pod senza nascondere un nodo che si sta guastando.
 
-Gli eventi Kubernetes non vengono filtrati per namespace nell'agent: li invia tutti, compresi quelli dei namespace di sistema. Per scartarne alcuni, usa **Registri → Impostazioni → Filtri di scarto** in OneUptime, che possono confrontare il `k8s.namespace.name` di un evento.
+Gli eventi Kubernetes non vengono filtrati per namespace nell'agent: li invia tutti, compresi quelli dei namespace di sistema. Per scartarne alcuni, usa **Log → Impostazioni → Filtri di scarto** in OneUptime, che possono confrontare il `k8s.namespace.name` di un evento.
+
+### Saltare i log di un pod
+
+Un pod che invia da sé i propri log via OTLP li scrive anche su stdout, quindi l'agente invierebbe ogni riga una seconda volta: senza il suo ID di traccia, con una severità dedotta dallo stream e sotto il nome del workload. Annota il template del pod di un workload del genere e l'agente lascerà stare il suo stdout e il suo stderr in entrambe le modalità di log:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Il collector di nodo scarta i record del pod prima che lascino il nodo, e il lettore di log non apre alcuno stream per esso. Conta solo il valore `"false"`. Le tracce eBPF del pod, le sue metriche e gli eventi Kubernetes che lo riguardano non sono interessati.
+
+Il chart Helm di OneUptime annota così i propri pod mentre `openTelemetryExporter` ne invia i log; imposta `openTelemetryExporter.skipAgentPodLogs` su `false` per mantenere la copia dell'agente. L'output che il logger del pod non vede mai, come il messaggio di crash di un runtime, resta allora solo in `kubectl logs`; l'agente segnala comunque il riavvio e il suo motivo.
 
 ### Filtraggio per severità dei log
 
@@ -385,19 +487,66 @@ Gli eventi Kubernetes non vengono filtrati per namespace nell'agent: li invia tu
 
 Accetta `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` e `FATAL`. `WARN` mantiene WARN, ERROR e FATAL e scarta INFO, DEBUG e TRACE; il valore predefinito (`""`) mantiene tutto. Si applica in entrambe le modalità dei log (tramite il collector in modalità `daemonset`, dentro il lettore di log in modalità `api`), quindi un preset non lo disattiva mai a tua insaputa.
 
-I runtime dei container non registrano alcuna severità, quindi l'agent la ricava dal testo stesso del log (`[ERROR]`, `WARN:`, `"level":"info"`, …). Cosa succede a una riga senza un livello riconoscibile dipende dalla modalità dei log, perché le due modalità sanno cose diverse:
+I runtime dei container non registrano alcuna severità, quindi l'agent legge il livello che ogni riga indica: una parola di livello (`[ERROR]`, `WARN:`, `"level":"info"`, …), la prima lettera di una riga di klog (`I`, `W`, `E`, `F`), il `LOG:` di PostgreSQL o il `"level":30` di pino. Il traceback di un'eccezione o un panic conta come ERROR. Cosa succede a una riga che non indica alcun livello dipende dalla modalità dei log, perché le due modalità sanno cose diverse:
 
 | Modalità | Una riga senza livello | Perché |
 | --- | --- | --- |
-| `daemonset` | `stderr` conta come ERROR (mantenuta), `stdout` come INFO (scartata da una soglia WARN) | Il runtime dei container registra da quale flusso proviene ogni riga. |
+| `daemonset` | `stdout` conta come INFO (scartata da una soglia WARN); `stderr` non ha severità, appare come Non specificato e viene mantenuta | Il runtime dei container registra da quale flusso proviene ogni riga. stdout è l'output ordinario di un programma, ma i programmi scrivono su stderr la diagnostica di ogni livello, quindi una riga di stderr non dice nulla del suo livello. |
 | `api` | Sempre mantenuta | L'API `pods/log` di Kubernetes unisce stdout e stderr in un unico flusso senza indicazione per riga, quindi invece di tirare a indovinare l'agent mantiene la riga. |
 
-La modalità `api` scarta quindi, di proposito, strettamente meno della modalità `daemonset`: un traceback di Python o un `npm ERR!` non contengono alcuna parola chiave di severità, e cancellarli in silenzio è proprio l'errore da cui una soglia dovrebbe proteggerti. In modalità ibrida (`logs.windowsPods.enabled`) valgono entrambe le righe, in base al sistema operativo del nodo: i pod Linux seguono `daemonset`, i pod Windows `api`.
+La modalità `api` scarta quindi, di proposito, strettamente meno della modalità `daemonset`: non può distinguere una riga di stderr che non indica alcun livello, come un `npm ERR!`, dall'output ordinario, e cancellarla in silenzio è proprio l'errore da cui una soglia dovrebbe proteggerti. In modalità ibrida (`logs.windowsPods.enabled`) valgono entrambe le righe, in base al sistema operativo del nodo: i pod Linux seguono `daemonset`, i pod Windows `api`.
 
 In entrambe le modalità gli eventi su più righe vengono ricomposti prima del filtraggio, quindi uno stack trace Java viene giudicato in base alla sua prima riga e mantenuto o scartato per intero.
 
 > [!IMPORTANT]
-> Gli eventi Kubernetes e le specifiche delle risorse non vengono mai filtrati da questa impostazione. Arrivano dall'API di Kubernetes senza una severità propria, quindi una soglia cancellerebbe l'intero feed, compresi gli avvisi `FailedScheduling`, `BackOff` e `OOMKilling` che più ti servono. Sono pochi e preziosi, quindi l'agent li invia sempre; per sfoltirli, usa **Registri → Impostazioni → Filtri di scarto** in OneUptime.
+> Gli eventi Kubernetes e le specifiche delle risorse non vengono mai filtrati da questa impostazione. Arrivano dall'API di Kubernetes senza una severità propria, quindi una soglia cancellerebbe l'intero feed, compresi gli avvisi `FailedScheduling`, `BackOff` e `OOMKilling` che più ti servono. Sono pochi e preziosi, quindi l'agent li invia sempre; per sfoltirli, usa **Log → Impostazioni → Filtri di scarto** in OneUptime.
+
+### Leggere un formato di log proprio
+
+L'agent legge i livelli dei formati che scrive la maggior parte dei programmi. Per un formato che non legge, come uno interno, aggiungi i tuoi operators del collector con `logs.extraOperators`. Vengono eseguiti su ogni riga di log dei pod in modalità `daemonset`, dopo che l'agent ha ricomposto la riga e letto il suo pod e il suo flusso, e prima che ne legga il livello.
+
+Per impostare il livello di una riga, scrivilo in `attributes.severity_text` come una parola che l'agent legge, ad esempio `ERROR`, `warn`, `critical` o una lettera di klog. L'agent lo legge prima di qualsiasi suo lettore e lo memorizza come OneUptime memorizza quella parola ovunque altrove. Poi passa la riga a `severity-router`, il primo passaggio dell'agent, oppure lasciala proseguire verso il tuo operator successivo.
+
+Per righe come `<<E>> payment failed` e `SEV1 checkout is down`:
+
+```yaml
+logs:
+  extraOperators:
+    # The letter is the level: D I W E F, which the agent reads.
+    - type: regex_parser
+      id: inhouse-level
+      if: 'body matches "^<<[DIWEF]>> "'
+      regex: '^<<(?P<severity_text>[DIWEF])>> '
+    # SEV1 and SEV2 are words the agent does not read: name the level.
+    - type: router
+      id: sev-route
+      routes:
+        - output: sev-fatal
+          expr: 'body matches "^SEV1 "'
+        - output: sev-error
+          expr: 'body matches "^SEV2 "'
+      default: severity-router
+    - type: add
+      id: sev-fatal
+      field: attributes.severity_text
+      value: FATAL
+      output: severity-router
+    - type: add
+      id: sev-error
+      field: attributes.severity_text
+      value: ERROR
+      output: severity-router
+```
+
+Il chart controlla gli operators quando installi o aggiorni. Un valore che il collector rifiuterebbe fa fallire `helm install` con un messaggio che nomina l'operator, invece di lasciare un DaemonSet che si riavvia di continuo: un tipo che il collector di `image.tag` non ha, un'impostazione di cui il tipo ha bisogno, un campo, un id già in uso, un `output` che non punta a nulla, una regex o una stringa in un'espressione. Nella stringa di un'espressione il backslash di una regex si scrive due volte, come in `"^\\d+ "`, oppure la regex va in una stringa raw, tra apici inversi. Il resto di un'espressione viene compilato dal collector all'avvio.
+
+Il chart rifiuta anche tre tipi di operator che il collector eseguirebbe, e dice perché:
+
+- Uno che imposta da sé la severità della riga, come un `severity_parser`, un `syslog_parser` o il blocco `severity` di un parser. L'agent legge il livello di ogni riga dopo i tuoi operators e la sovrascriverebbe, quindi scrivi invece il livello in `attributes.severity_text`.
+- Un router senza `default`, o una route senza `output`. Le righe che non passa a nessun operator vengono scartate.
+- Il parser `container`. L'agent ha già letto il formato del runtime dei container, quindi i tuoi operators vedono la riga così come l'ha scritta il programma.
+
+`logs.extraOperators` richiede la modalità `daemonset`. Il lettore di log della modalità `api` non esegue operators del collector, quindi lì il chart rifiuta l'impostazione, e i pod Windows di un'installazione ibrida (`logs.windowsPods.enabled`) non la ricevono.
 
 ### Includere o escludere metriche per nome
 
@@ -406,7 +555,7 @@ In entrambe le modalità gli eventi su più righe vengono ricomposti prima del f
 Scarta alcune metriche rumorose (una denylist, di solito ciò che vuoi):
 
 ```bash
-  --set-json 'filters.metrics.exclude=["k8s.volume.available","k8s.volume.capacity"]'
+  --set-json 'filters.metrics.exclude=["k8s.pod.network.errors","k8s.node.network.errors"]'
 ```
 
 Invia solo un insieme fisso (una allowlist: tutto il resto viene scartato):
@@ -479,7 +628,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set logs.enabled=false
 ```
@@ -591,7 +740,7 @@ Alcuni grafici mostrano metriche per cui l'agent non ha una raccolta: **kube-pro
 
 ### Attivare l'osservabilità dei costi
 
-Guarda nella pagina **Costi** del cluster quanto costa ogni namespace, carico di lavoro e pod, con la capacità inutilizzata e la quota di ogni richiesta effettivamente usata:
+L'osservabilità dei costi è attiva per impostazione predefinita: la panoramica del cluster e la sua pagina **Costi** mostrano quanto costa ogni namespace, carico di lavoro e pod, con la capacità inutilizzata e la quota di ogni richiesta effettivamente usata, e le metriche dei costi si possono rappresentare in grafici e usare per gli avvisi. È disattivata per impostazione predefinita con i preset `gke-autopilot` ed `eks-fargate`, le cui piattaforme fatturano ogni pod in base a ciò che richiede, e su un agent installato prima che fosse attiva per impostazione predefinita. In questi casi attivala così:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -600,7 +749,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set cost.enabled=true
 ```
 
-Questo da solo è un'installazione completa: il chart include il motore open source [OpenCost](https://opencost.io) (con il piccolo Prometheus che gli serve) e calcola il prezzo dei tuoi nodi e volumi dai prezzi di listino pubblici del tuo provider cloud, senza credenziali. Aggiunge due piccoli pod, e i primi costi compaiono dopo la prima ora chiusa. Usi già Kubecost o OpenCost? Aggiungi invece `--set cost.engine.url=<its service URL>`, e non viene incluso nulla. I cluster on-premise possono impostare un listino prezzi con `cost.opencost.customPricing`. La guida completa, con i prezzi on-premise e la risoluzione dei problemi, è [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost).
+Questo da solo è un'installazione completa: il chart include il motore open source [OpenCost](https://opencost.io) (con il piccolo Prometheus che gli serve) e calcola il prezzo dei tuoi nodi e volumi dai prezzi di listino pubblici del tuo provider cloud, senza credenziali. Aggiunge tre piccoli pod, e i primi costi compaiono dopo la prima ora chiusa. Per disattivarla, imposta `--set cost.enabled=false` allo stesso modo. Usi già Kubecost o OpenCost? L'agent dei costi lo trova e lo legge al posto di quello incluso; aggiungi `--set cost.engine.url=auto` per non includere più un secondo motore. I cluster on-premise possono impostare un listino prezzi con `cost.opencost.customPricing`. La guida completa, con i prezzi on-premise e la risoluzione dei problemi, è [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost).
 
 ### Etichettatura automatica con le etichette di progetto
 
@@ -611,7 +760,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="prod" \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -677,7 +826,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.apiKey="YOUR_ONEUPTIME_API_KEY" \
+  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
   --set clusterName="my-cluster" \
   --set ebpf.enabled=false
 ```
@@ -703,7 +852,7 @@ Inserire l'header significa riscrivere traffico già in transito: le richieste H
 
 Quando su questo cluster si verifica un incidente o un avviso, OneUptime AI indaga. L'**Agente IA Kubernetes** del chart le fornisce un terminale: esegue `kubectl` in sola lettura come farebbe un ingegnere reperibile (descrive il pod in errore, legge i suoi eventi, segue i log del container che va in crash, controlla la capacità dei nodi) e cita ogni comando nella pagina dell'incidente.
 
-L'agent è **attivo per impostazione predefinita** e **in sola lettura**: un piccolo Deployment (`kubernetes-agent-ai-agent`, etichetta del pod `component=ai-agent`, immagine `oneuptime/kubernetes-ai-agent`) il cui ServiceAccount può solo leggere. Si registra con gli stessi `oneuptime.apiKey` e `clusterName` usati dal collector, quindi non c'è nulla da configurare nel dashboard: la pagina **Agente IA** del cluster (Kubernetes → cluster → IA → Agente) lo mostra come connesso entro un minuto, e **Testa la connessione**, nel menu **⋯** accanto a quello stato, esegue `kubectl version` e `kubectl auth can-i --list` tramite l'agent. Tutto ciò che l'IA ha fatto con esso è nella pagina **Registri IA** del cluster (IA → Registri), e ciò che vale la pena sapere sul cluster — i problemi che continuano a ripresentarsi e perché, il nodo o il carico di lavoro dietro la maggior parte di essi, ciò che l'IA ha corretto — nella pagina **Insight IA** (IA → Insights). L'agent include un kubectl fissato (v1.36.6). Non è un Runner e non compare mai in Runbooks → Runners: OneUptime non gli consegna mai credenziali, non esegue mai runbook su di esso, e non viene mai accettato come Runner dei comandi di una regola IA.
+L'agent è **attivo per impostazione predefinita** e **in sola lettura**: un piccolo Deployment (`kubernetes-agent-ai-agent`, etichetta del pod `component=ai-agent`, immagine `oneuptime/kubernetes-ai-agent`) il cui ServiceAccount può solo leggere. Si registra con gli stessi `oneuptime.ingestionKey` (o il precedente `oneuptime.apiKey`) e `clusterName` usati dal collector, quindi non c'è nulla da configurare nel dashboard: la pagina **Agente IA** del cluster (Kubernetes → cluster → IA → Agente) lo mostra come connesso entro un minuto, e **Testa la connessione**, nel menu **⋯** accanto a quello stato, esegue `kubectl version` e `kubectl auth can-i --list` tramite l'agent. Tutto ciò che l'IA ha fatto con esso è nella pagina **Log IA** del cluster (IA → Log), e ciò che vale la pena sapere sul cluster — i problemi che continuano a ripresentarsi e perché, il nodo o il carico di lavoro dietro la maggior parte di essi, ciò che l'IA ha corretto — nella pagina **Insight IA** (IA → Insights). L'agent include un kubectl fissato (v1.36.7). Non è un Runner e non compare mai in Runbooks → Runners: OneUptime non gli consegna mai credenziali, non esegue mai runbook su di esso, e non viene mai accettato come Runner dei comandi di una regola IA.
 
 Su un agent installato prima che esistesse l'agente IA, aggiorna prima l'indice dei chart, poi esegui l'aggiornamento (su un OneUptime self-hosted, aggiorna prima OneUptime — vedi [Aggiornare l'agent](#aggiornare-lagent)):
 
@@ -770,7 +919,7 @@ Qualunque sia la modalità, una scrittura in kube-system, kube-public o kube-nod
 
 | Valore | Predefinito | Cosa fa |
 | --- | --- | --- |
-| `aiAgent.enabled` | `true` | Esegue l'agente IA Kubernetes con RBAC in sola lettura (su tutto il cluster). `false` lo rimuove. |
+| `aiAgent.enabled` | `false` | Esegue l'agente IA Kubernetes con RBAC in sola lettura (su tutto il cluster). `false` lo rimuove. |
 | `aiAgent.investigation` | non impostato (`true`) | Se OneUptime AI esegue `kubectl` in sola lettura mentre indaga. La pagina dell'agente IA del cluster lo mostra in sola lettura. |
 | `aiAgent.fixes` | non impostato (`off`) | `off`, `ask-for-approval`, `automatic` o `bypass-approval`. Ogni livello tranne `off` concede i verbi di scrittura indicati sotto. La pagina dell'agente IA del cluster lo mostra in sola lettura. |
 | `aiAgent.remediation.enabled` | `false` | Sostituito da `aiAgent.fixes`, e letto solo finché quest'ultimo non è impostato. Concede inoltre i verbi di scrittura usati dalle correzioni di OneUptime AI: patch/update su Deployment, StatefulSet, DaemonSet, ReplicaSet (e la loro sottorisorsa scale), Job, CronJob, Pod e HPA; create su Job e HPA; delete solo su Pod e Job. Non concede mai Secret, `exec`, `attach`, `port-forward`, CRD né scritture RBAC, quindi una modifica a qualsiasi altro tipo — eliminare un Deployment, etichettare un Service o una ConfigMap — fallisce con `Forbidden` anche se approvata. |
@@ -795,7 +944,7 @@ kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100
 - **Un rifiuto che si risolve da solo** — un pod precedente dell'agent che continua a segnalarsi (un pod sostituito senza un arresto pulito), oppure il vecchio Runner nel cluster che si sta ancora arrestando durante un aggiornamento. L'agent riprova dopo l'attesa indicata dal server.
 - **Un rifiuto che richiede il tuo intervento** — un `clusterName` vuoto o troppo lungo, oppure un progetto che ha raggiunto il limite di agenti IA; il log indica cosa cambiare. Se un agent non si connette mai e il suo log riporta `Another Kubernetes AI agent for cluster "<name>" is online`, due installazioni condividono un `clusterName` (lo segnala anche la pagina dell'agente IA): quello già connesso lo mantiene finché è in esecuzione, quindi dai a ogni cluster un `clusterName` proprio oppure rimuovi la release in più. Una chiave di acquisizione con un **Nome del servizio fissato** non può registrare l'agent — fornisci al chart una chiave che non ce l'abbia.
 
-**Reimposta l'agente**, nel menu **⋯** accanto allo stato dell'agent nella pagina dell'agente IA, fa dimenticare al server la chiave dell'agent una volta che confermi (può farlo un Project Owner, un Project Admin o **Edit AI Rule**, su un cluster che può modificare); il pod si riconnette da solo entro pochi minuti. La prontezza dell'agent non dipende da OneUptime, quindi un agente IA configurato male non fa mai fallire `helm upgrade --wait` — lo fa solo un pod che non riesce a scaricare la sua immagine.
+**Reimposta l'agente**, nel menu **⋯** accanto allo stato dell'agent nella pagina dell'agente IA, fa dimenticare al server la chiave dell'agent una volta che confermi (può farlo un Proprietario del progetto, un Amministratore del progetto o **Edit AI Rule**, su un cluster che può modificare); il pod si riconnette da solo entro pochi minuti. La prontezza dell'agent non dipende da OneUptime, quindi un agente IA configurato male non fa mai fallire `helm upgrade --wait` — lo fa solo un pod che non riesce a scaricare la sua immagine.
 
 ## Aggiornare l'agent
 
@@ -821,6 +970,8 @@ Non usare `--reuse-values`: mantiene anche i valori predefiniti del chart da cui
 
 Se l'aggiornamento fallisce con `namespaces "<name>" not found`, `aiAgent.remediation.namespaces` (o il vecchio `aiAccess.remediation.namespaces`) elenca un namespace che non esiste (o non esiste più): il chart mette un RoleBinding in ogni namespace elencato e non ne crea mai uno. Crea il namespace, oppure aggiorna con la lista senza quel namespace (`--set "aiAgent.remediation.namespaces={web}"`), oppure con `--set-json 'aiAgent.remediation.namespaces=[]'` per tornare all'associazione su tutto il cluster. `--set aiAgent.remediation.namespaces=null` non reimposta una lista salvata con `--reuse-values`, quindi fallisce con lo stesso errore.
 
+> **I controlli RBAC del CIS Benchmark richiedono un agent aggiornato.** Un agent precedente a `resourceSpecs.compliance` non invia RBAC, account di servizio né NetworkPolicies, quindi la pagina **Conformità** del cluster indica che i controlli del benchmark su RBAC, account di servizio e NetworkPolicies risultano *non valutati*, e come rimediare. Aggiorna l'agent con `resourceSpecs.compliance` attivo, come lo è per impostazione predefinita: richiede il collector 0.125.0 o successivo. L'aggiornamento smette anche di concedere `nodes/proxy` dove nessun nodo ne ha bisogno: vedi [I permessi dell'agent stesso](#i-permessi-dellagent-stesso).
+
 > **Le metriche degli span eBPF hanno nuovi nomi.** `ebpf.features.spanMetrics` ora invia `traces.span.metrics.calls` e `traces.span.metrics.duration` (in secondi) invece di `traces_spanmetrics_calls_total` e `traces_spanmetrics_latency`: le stesse serie, con i nomi che OBI mantiene (ha deprecato quelli vecchi). Un dashboard, un grafico o un monitor delle metriche su un vecchio nome non riceve nuovi dati dopo l'aggiornamento, senza alcun errore — spostalo sul nuovo nome e aggiorna ogni voce `filters.metrics` che ne nomina uno vecchio.
 
 ### Passare all'agente IA Kubernetes
@@ -837,7 +988,7 @@ Le tue impostazioni `aiAccess` vengono mantenute:
 - `aiAccess.image` e `aiAccess.resources` non vengono mantenuti: l'agente IA è un'immagine diversa, con i propri `aiAgent.image` e `aiAgent.resources`.
 - In OneUptime ogni cluster mantiene le sue impostazioni IA, con due modifiche applicate durante l'aggiornamento del server: un cluster il cui Runner qualcuno aveva scollegato o eliminato (il Runner nel cluster o qualsiasi altro) parte con **Indaga con kubectl** e le correzioni disattivate (riattivale nella sua pagina dell'agente IA), e **Automatico** o **Salta l'approvazione** su un cluster il cui progetto non ha mai attivato **Enable AI Command Execution** diventa **Chiedi l'approvazione** — quell'interruttore prima tratteneva quelle correzioni, e le correzioni tramite l'agente IA non ne hanno più bisogno.
 
-Per tornare indietro, usa `helm rollback kubernetes-agent <revision> --namespace oneuptime-agent` (`helm history` elenca le revisioni), non `helm upgrade --version <older version>`: lo schema di un chart più vecchio rifiuta i valori `aiAgent` salvati nella release. Entro una settimana dall'aggiornamento, il rollback riporta il Runner nel cluster, che si riconnette da solo non appena l'agente IA si è fermato. Dopo, OneUptime potrebbe aver rimosso il vecchio Runner (il **Feed** del cluster indica quando). Il Runner ripristinato allora si connette, ma non viene usato finché non lo associ di nuovo al cluster con l'API o Terraform (l'**AI Access Runner** del cluster; può farlo un Project Owner, un Project Admin o **Edit AI Rule**), oppure finché non aggiorni di nuovo il chart.
+Per tornare indietro, usa `helm rollback kubernetes-agent <revision> --namespace oneuptime-agent` (`helm history` elenca le revisioni), non `helm upgrade --version <older version>`: lo schema di un chart più vecchio rifiuta i valori `aiAgent` salvati nella release. Entro una settimana dall'aggiornamento, il rollback riporta il Runner nel cluster, che si riconnette da solo non appena l'agente IA si è fermato. Dopo, OneUptime potrebbe aver rimosso il vecchio Runner (il **Feed** del cluster indica quando). Il Runner ripristinato allora si connette, ma non viene usato finché non lo associ di nuovo al cluster con l'API o Terraform (l'**AI Access Runner** del cluster; può farlo un Proprietario del progetto, un Amministratore del progetto o **Edit AI Rule**), oppure finché non aggiorni di nuovo il chart.
 
 L'agente IA Kubernetes non ha alcun legame con l'AI Agent ritirato in OneUptime 12.
 
@@ -870,7 +1021,7 @@ Ci sono tre modi per ridurre il volume, e conviene sapere quale stai usando:
 - **Nel processor filter**: i dati vengono raccolti e poi scartati prima dell'invio. `filters.logs.minSeverity`, `filters.metrics.*` e `namespaceFilters.rules` limitato a `metrics` o `traces`. Un po' più di CPU nel collector, ma funziona su tutti i receiver e può esprimere ciò che un receiver non può.
 - **Nel campionatore**: i dati vengono raccolti e poi se ne mantiene una quota rappresentativa. `sampling.traces.percentage`. Gli altri due rimuovono un'intera categoria di telemetria; il campionamento mantiene ogni categoria e la dirada, quindi ciò che resta è ancora completo e rappresentativo.
 
-Tutti e tre sono irreversibili: ciò che scarti non raggiunge mai OneUptime, e tutti e tre possono far tacere un monitor. I primi due fanno tacere un monitor rimuovendo ciò che osserva. Il campionamento è più circoscritto: le metriche RED eBPF vengono calcolate prima del campionatore, quindi i monitor delle metriche restano esatti, ma i monitor che contano gli span (**Tracce** su `Span Count`, **Eccezioni** su `Exception Count`) ne vedono proporzionalmente meno e richiedono soglie ricalibrate. Per decidere più avanti, scarta invece i dati in OneUptime (**Registri → Impostazioni → Filtri di scarto**, **Metriche → Impostazioni → Regole pipeline**): costa comunque traffico in uscita, ma lo modifichi senza un nuovo deploy.
+Tutti e tre sono irreversibili: ciò che scarti non raggiunge mai OneUptime, e tutti e tre possono far tacere un monitor. I primi due fanno tacere un monitor rimuovendo ciò che osserva. Il campionamento è più circoscritto: le metriche RED eBPF vengono calcolate prima del campionatore, quindi i monitor delle metriche restano esatti, ma i monitor che contano gli span (**Tracce** su `Span Count`, **Eccezioni** su `Exception Count`) ne vedono proporzionalmente meno e richiedono soglie ricalibrate. Per decidere più avanti, scarta invece i dati in OneUptime (**Log → Impostazioni → Filtri di scarto**, **Metriche → Impostazioni → Regole pipeline**): costa comunque traffico in uscita, ma lo modifichi senza un nuovo deploy.
 
 ### Riduci prima i log dei pod
 
@@ -956,7 +1107,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 La cardinalità, cioè il numero di serie distinte, conta quanto la frequenza, perché ogni serie viene memorizzata e fatturata per conto proprio.
 
 - cAdvisor usa di proposito una allowlist. Il receiver cAdvisor (attivo per impostazione predefinita) può emettere centinaia di metriche; il chart inoltra solo i contatori di throttling della CPU e di OOM kill di `cadvisor.metricsAllowlist`, per i tuoi grafici e monitor di metriche: nessun modello integrato li legge. Tieni la lista corta: ogni voce viene mantenuta per container, quindi una metrica in più si moltiplica per il numero di container del cluster. kube-state-metrics è disattivato per impostazione predefinita; se lo attivi (`kubeStateMetrics.enabled=true`), la sua `kubeStateMetrics.metricsAllowlist` funziona allo stesso modo, e ogni voce deve corrispondere al nome intero di una metrica.
-- Le metriche dei volumi per PVC (`kubeletstats.volumeMetrics.enabled`, attive per impostazione predefinita) emettono una serie per PVC per pod: va bene per la maggior parte dei cluster, ma è molto sui carichi di lavoro con stato (Kafka, database) con migliaia di PVC. Lì disattivale, se non controlli lo spazio su disco dei PVC, con `--set kubeletstats.volumeMetrics.enabled=false`.
+- Le metriche dei volumi (`kubeletstats.volumeMetrics.enabled`, attive per impostazione predefinita) emettono cinque serie per ogni volume con dati di ogni pod (una richiesta, un emptyDir, un hostPath), e alimentano l'uso, lo spazio libero e la capacità nelle pagine delle richieste di volume persistente, una richiesta quasi piena in Richiede attenzione del cluster e il modello PVC Almost Full. I volumi configMap, secret, downwardAPI e token del service account di un pod, che erano la maggior parte di queste serie, vengono scartati sul nodo. È ancora molto sui carichi di lavoro con stato (Kafka, database) con migliaia di PVC: lì disattivale, se non controlli lo spazio su disco dei PVC, con `--set kubeletstats.volumeMetrics.enabled=false`.
 - Le metriche di saturazione (`kubeletstats.utilizationMetrics.enabled`, attive per impostazione predefinita) aggiungono 8 famiglie derivate "% della request o del limit". Non costano raccolte aggiuntive, ma se non usi i monitor di CPU e memoria rispetto al limit, scartale con `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Scarta le metriche per nome con `filters.metrics.exclude`, che vale per tutti i receiver, per tutto ciò che le allowlist dei receiver non sanno esprimere (vedi [Includere o escludere metriche per nome](#includere-o-escludere-metriche-per-nome)):
 
@@ -987,7 +1138,8 @@ Sono disattivate per impostazione predefinita perché aggiungono carico. Attivan
 | `kubeStateMetrics.enabled` | Metriche su CrashLoop, ImagePull e motivi di pianificazione (aggiunge un Deployment kube-state-metrics e una raccolta) |
 | `ebpf.features.networkInterZoneMetrics` | Raddoppia le serie dei flussi di rete |
 | `serviceMesh.enabled` / `csi.enabled` / `coreDns.enabled` | Altri job di raccolta Prometheus |
-| `cost.enabled` | Costi dei carichi di lavoro (include OpenCost e un piccolo Prometheus; righe di costo orarie e una raccolta di metriche con una allowlist rigorosa; acquisizione modesta, due pod in più) |
+
+Anche l'osservabilità dei costi (`cost.enabled`) è disattiva per impostazione predefinita: attivarla aggiunge tre piccoli pod, una riga di costo oraria per container e una raccolta di una serie di prezzi per nodo, volume e load balancer. Attivala con `--set cost.enabled=auto` (o `--set profile=full`) quando ti serve.
 
 ### Campiona le tracce invece di scartarle
 
@@ -1055,11 +1207,11 @@ helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent \
 Stringi ancora di più se serve: alza `minSeverity` a `ERROR`, aggiungi `metrics` agli ambiti di una regola di namespace, oppure imposta `ebpf.enabled=false` se invii già tracce dagli SDK OpenTelemetry.
 
 > [!CAUTION]
-> Fai attenzione a ciò che tagli. Alcuni monitor dipendono da segnali specifici: disattivare `kubeletstats.utilizationMetrics` silenzia i due modelli che controllano i pod rispetto ai limiti dei loro container, disattivare i log rimuove gli avvisi basati sui log, e disattivare `cadvisor` o `kubeletstats.volumeMetrics` rimuove le serie di throttling, OOM kill e PVC che i tuoi grafici e monitor di metriche possono leggere. `sampling.traces.percentage` non rimuove alcun monitor, ma ridimensiona quelli basati sugli span (**Tracce** su `Span Count`, **Eccezioni** su `Exception Count`), quindi ricalibra le loro soglie. Taglia i segnali su cui non agisci, non quelli che un monitor osserva.
+> Fai attenzione a ciò che tagli. Alcuni monitor dipendono da segnali specifici: disattivare `kubeletstats.utilizationMetrics` silenzia i due modelli che controllano i pod rispetto ai limiti dei loro container, disattivare i log rimuove gli avvisi basati sui log, disattivare `kubeletstats.volumeMetrics` silenzia il modello PVC Almost Full e lascia le pagine delle richieste senza il loro utilizzo, e disattivare `cadvisor` rimuove le serie di throttling e OOM kill che i tuoi grafici e monitor di metriche possono leggere. `sampling.traces.percentage` non rimuove alcun monitor, ma ridimensiona quelli basati sugli span (**Tracce** su `Span Count`, **Eccezioni** su `Exception Count`), quindi ricalibra le loro soglie. Taglia i segnali su cui non agisci, non quelli che un monitor osserva.
 
 ### Misura l'effetto
 
-L'utilizzo della telemetria viene conteggiato per giorno, quindi controlla l'andamento in **Impostazioni del progetto → Fatturazione e fatture → Cronologia utilizzo** per un giorno o due: non cambia nel momento in cui applichi una modifica. Cambia un'impostazione alla volta (log disattivati, poi l'intervallo alzato, poi eBPF snellito) così da capire cosa ha fatto ciascuna, invece di ridurre tutto in una volta e perdere un monitor su cui contavi.
+L'utilizzo della telemetria viene conteggiato per giorno, quindi controlla l'andamento in **Impostazioni del progetto → Telemetria e APM → Utilizzo** per un giorno o due: non cambia nel momento in cui applichi una modifica. Cambia un'impostazione alla volta (log disattivati, poi l'intervallo alzato, poi eBPF snellito) così da capire cosa ha fatto ciascuna, invece di ridurre tutto in una volta e perdere un monitor su cui contavi.
 
 ## Risoluzione dei problemi
 
@@ -1096,7 +1248,7 @@ Il motivo più comune, soprattutto dopo una reinstallazione, è una chiave di ac
 3. Chiedi a OneUptime se la tua chiave viene accettata (`200` è valida, `401` sconosciuta o revocata):
 
 ```bash
-curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/validate
+curl -i -H "x-oneuptime-token: <YOUR_INGESTION_KEY>" https://oneuptime.com/otlp/v1/validate
 ```
 
 4. Se risponde `401`, la chiave nella tua release è errata o è stata revocata. Copia una chiave attiva da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione** e distribuiscila:
@@ -1104,7 +1256,7 @@ curl -i -H "x-oneuptime-token: <YOUR_API_KEY>" https://oneuptime.com/otlp/v1/val
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --reset-then-reuse-values \
-  --set oneuptime.apiKey=<LIVE_KEY>
+  --set oneuptime.ingestionKey=<LIVE_KEY>
 ```
 
 5. Verifica che `oneuptime.url` sia corretto e che il cluster lo raggiunga in rete.
@@ -1128,7 +1280,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 :::details Le avvertenze Kubernetes non compaiono
 1. Verifica che Kubernetes le abbia segnalate: `kubectl get events -A --field-selector type=Warning`. Kubernetes conserva un evento per circa un'ora, e l'agent invia gli eventi che accadono o si ripetono mentre è in esecuzione, non quelli di prima del suo avvio.
 2. Nella pagina **Eventi** del cluster, scegli **Avvertenze** o **Tutti**, e un intervallo di tempo che copra il momento dell'evento.
-3. Controlla **Registri → Impostazioni → Filtri di scarto**: un evento che corrisponde a un filtro di scarto viene scartato prima di essere salvato.
+3. Controlla **Log → Impostazioni → Filtri di scarto**: un evento che corrisponde a un filtro di scarto viene scartato prima di essere salvato.
 4. Leggi i log del collector delle metriche per cercare errori di esportazione: `kubectl logs -n oneuptime-agent -l component=metrics-collector -c otel-collector`
 :::
 

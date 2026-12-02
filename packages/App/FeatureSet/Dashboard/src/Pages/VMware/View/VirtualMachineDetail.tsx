@@ -14,7 +14,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -25,7 +25,7 @@ import {
   externalIdFromRouteParam,
   fetchVMwareInventoryRow,
   fetchVMwareInventoryRows,
-  formatBytes,
+  formatBytesForChart,
   displayNameForResource,
   identityAttributesForResource,
 } from "../Utils/VMwareResourceUtils";
@@ -41,6 +41,10 @@ import {
   VMwarePartRoutes,
   getVMwarePartRoutes,
 } from "../../../Components/VMware/Part/VMwarePartRoutes";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getVMwarePartAttention } from "../Utils/VMwarePartAttention";
+import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 const MIB: number = 1024 * 1024;
 const KIB: number = 1024;
@@ -49,6 +53,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
   // The charts draw their titles and legends as given: hand them the reader's words.
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -169,7 +174,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -269,7 +274,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
     transformValue: (value: number): number => {
       return value * MIB;
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const balloonedQuery: MetricQueryConfigData = {
@@ -296,7 +301,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
     transformValue: (value: number): number => {
       return value * MIB;
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const swappedQuery: MetricQueryConfigData = {
@@ -323,7 +328,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
     transformValue: (value: number): number => {
       return value * MIB;
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const diskUsageQuery: MetricQueryConfigData = {
@@ -347,7 +352,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const diskUtilizationQuery: MetricQueryConfigData = {
@@ -483,12 +488,27 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
   const clusterRoute: Route | undefined = clusterRow?.externalId
     ? routes.getPartRoute(VMwareResourceKind.Cluster, clusterRow.externalId)
     : undefined;
+  /*
+   * Read once: the Overview's card lists it, the hero's status opens it -
+   * on a host vCenter cannot reach, that host too.
+   */
+  const attention: ResourcePartAttention = getVMwarePartAttention({
+    kind: VMwareResourceKind.VirtualMachine,
+    externalId: externalId,
+    row: row,
+    hosts: hostRow ? [hostRow] : [],
+    datacenters: datacenterRows,
+    now: now,
+    routeFor: routes.getPartRoute,
+    listRouteFor: routes.getListRoute,
+    rules,
+  });
 
   const tabs: Array<Tab> = [
     {
       name: "Overview",
       children: isLoadingRow ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : rowError ? (
         <VMwarePartReadError
           kind={VMwareResourceKind.VirtualMachine}
@@ -503,6 +523,7 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
           row={row}
           hostRow={hostRow}
           datacenters={datacenterRows}
+          attention={attention}
           routes={routes}
           hostRoute={hostRoute}
           now={now}
@@ -546,8 +567,14 @@ const VMwareVCenterVirtualMachineDetail: FunctionComponent<
         hostRoute={hostRoute}
         clusterRoute={clusterRoute}
         now={now}
+        attention={attention}
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs
+        label="Virtual Machine"
+        tabs={tabs}
+        wrap={true}
+        onTabChange={() => {}}
+      />
     </div>
   );
 };

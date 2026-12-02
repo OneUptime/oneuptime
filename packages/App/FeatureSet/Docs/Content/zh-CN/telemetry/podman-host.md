@@ -48,7 +48,7 @@ podman run -d \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -v /var/lib/containers/storage:/var/lib/containers/storage:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/podman-agent:release
 ```
@@ -63,7 +63,7 @@ podman run -d \
   --read-only --tmpfs /tmp \
   -v /run/podman/podman.sock:/run/podman/podman.sock:ro \
   -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
-  -e ONEUPTIME_SERVICE_TOKEN="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
   -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
   -e PODMAN_HOST_NAME="my-podman-host" \
   oneuptime/resource-ai-agent:release
@@ -83,7 +83,7 @@ services:
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
     logging:
       driver: json-file
@@ -102,7 +102,7 @@ services:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-      - ONEUPTIME_SERVICE_TOKEN=YOUR_TELEMETRY_INGESTION_TOKEN
+      - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
 ```
@@ -137,9 +137,10 @@ Everything is ready. Begin running and processing data.
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_SERVICE_TOKEN` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `PODMAN_HOST_NAME` | 否 | 主机在 OneUptime 中的名称。默认为 `podman-host`，因此请为每台主机设置自己的名称。 |
 | `DOCKER_API_VERSION` | 否 | 代理与 Podman 套接字通信时使用的 Docker API 版本。默认为空：代理会与套接字协商版本。仅在需要固定某个版本时才设置它（见 [故障排查](#故障排查)）。 |
+| `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` | 否 | 你自己的 Collector operators，每个都以 JSON 形式提供，用于代理读取不了的日志格式。请参阅 [读取自定义日志格式](#读取自定义日志格式)。 |
 
 要更改某个值，请移除代理并重新运行其命令（Podman CLI），或者编辑 `docker-compose.yml` 并运行 `podman compose up -d`（Podman Compose）。
 
@@ -150,7 +151,7 @@ Everything is ready. Begin running and processing data.
 | 容器指标 | 每个容器每 30 秒一次：CPU（用量、百分比、限流）、内存（用量、限制、百分比）、网络和块 I/O、运行时长、重启次数和进程数。 |
 | 容器日志 | 每个容器的 stdout 和 stderr，来自 `k8s-file` 日志驱动写入的 `ctr.log` 文件。 |
 
-每个容器的指标和日志都归入一个以该容器命名的服务下。每条日志行的严重性取自它所写明的级别，例如 `[ERROR]`、`level=warn` 或 `{"level":"info"}`；没有写明级别的行则采用其所在流的严重性：stderr 为 `ERROR`，stdout 为 `INFO`。以空白或右括号开头的行会并入前一行，因此堆栈跟踪会作为一条记录到达。代理自身的日志不会被采集。
+每个容器的指标和日志都归入一个以该容器命名的服务下。每条日志行的严重性取自它所写明的级别，例如 `[ERROR]`、`level=warn` 或 `{"level":"info"}`，异常的 traceback 计为 `ERROR`。没有写明级别的行在 stdout 上为 `INFO`，而在程序写入各个级别诊断信息的 stderr 上没有严重性。以空白或右括号开头的行会并入前一行，因此堆栈追踪会作为一条记录到达。代理自身的日志不会被采集。
 
 [Podman 监控](/docs/monitor/podman-monitor#收集的指标) 列出了每个指标及其含义。
 
@@ -201,6 +202,33 @@ log_size_max = 104857600
 
 然后重新创建容器。容器会一直使用创建时的日志驱动，因此仅重启它是不够的。
 
+## 读取自定义日志格式
+
+代理能读取大多数程序所写格式中的级别。对于它读取不了的格式，例如公司内部的格式，最多可以给它五个你自己的 Collector operators，每个都以 JSON 形式写在 `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` 中。它们会作用于每一条容器日志行，时机是在代理读取其容器和流之后，在读取该行的级别之前。要设置某行的级别，请把它以代理能读取的词写入 `attributes.severity_text`，例如 `ERROR`、`warn` 或 `critical`，并把该行交给代理的第一步 `severity-router`。自行设置严重性的 operator（例如 `severity_parser`）的结果会被覆盖：代理会在你的 operators 之后读取每一行的级别。
+
+对于 `<<E>> payment failed` 这样以字母表示级别的行：
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+```
+
+Collector 遇到无法构建的 operator 时不会启动，因此请在代理运行它们之前先检查：
+
+- 带着这些变量运行 `install.sh` 时，它会先用 Collector 自己的 `validate` 检查它们，然后才改动你现有的代理。如果 Collector 拒绝它们，脚本会停止并给出 Collector 的消息，你的代理继续运行。
+- 使用 Podman Compose 时，把它们写入 `docker-compose.yml` 旁边的 `.env`，每个值都用单引号括起来，然后运行 `podman compose up -d`。`oneuptime-podman-agent-config-check` 服务会先运行同样的检查。当 `podman compose` 运行的是 Docker Compose 时，只有检查通过，代理才会启动；podman-compose 则不论检查结果如何都会启动代理，因此请用 `podman compose logs oneuptime-podman-agent-config-check` 查看检查的输出。
+- 使用 Podman CLI 时，请自己运行检查，带上代理的其他变量，然后用同样的 `-e` 参数启动代理：
+
+```bash
+podman run --rm \
+  -e ONEUPTIME_URL="YOUR_ONEUPTIME_URL" \
+  -e ONEUPTIME_INGESTION_KEY="YOUR_TELEMETRY_INGESTION_TOKEN" \
+  -e PODMAN_HOST_NAME="my-podman-host" \
+  -e ONEUPTIME_LOG_OPERATOR_1 \
+  oneuptime/podman-agent:release validate --config=/etc/otelcol-contrib/config.yaml
+```
+
+[Kubernetes 代理](/docs/telemetry/kubernetes-agent#读取自定义日志格式) 解释了示例中的 operators，Kubernetes 代理也接受这些 operators。
+
 ## 升级代理
 
 当代理比你的 OneUptime 旧时，主机 **概览** 上的 **代理版本** 旁边会出现警告标志。选择该标志即可看到这些命令。
@@ -242,7 +270,7 @@ podman compose down
 
 ## AI 代理
 
-上面的命令和 Compose 文件、Podman 代理的 [`install.sh`](https://oneuptime.com/install/podman-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml)，都会运行 **Podman AI 代理**：第二个容器 `oneuptime-podman-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读命令——通过 Podman 兼容 Docker 的 API，使用 `docker` CLI：`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN` 和 `PODMAN_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
+上面的命令和 Compose 文件、Podman 代理的 [`install.sh`](https://oneuptime.com/install/podman-agent)，以及其 [`docker-compose.yml`](https://oneuptime.com/install/podman-agent/docker-compose.yml)，都会运行 **Podman AI 代理**：第二个容器 `oneuptime-podman-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），它在 OneUptime AI 调查此主机上的事件或警报时，运行 OneUptime AI 要求的只读命令——通过 Podman 兼容 Docker 的 API，使用 `docker` CLI：`docker ps -a`、`docker logs --tail 200 web`、`docker container inspect web`——并且只有在你允许时才会应用修复，例如重启指定的容器。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `PODMAN_HOST_NAME`，因此它服务的正是这台主机，并会出现在 OneUptime 中该主机的 **AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该主机上的事件和警报，主机的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 除非你以 `ONEUPTIME_AI_ALLOW_WRITES=true` 启动它，否则它是只读的；`ONEUPTIME_AI_WRITE_TARGETS`（例如 `web-*,api-*`）限制修复可以触及哪些容器。启动时还要带上 `ONEUPTIME_AI_FIXES`，以指定修复的运行方式——`ask-for-approval`（由人逐一批准）、`automatic` 或 `bypass-approval`——AI 代理页面会以只读方式显示它（[由代理设置的 AI 可以执行的操作](/docs/ai/infrastructure-ai-agents#ai-可以做什么由代理设置)）。
@@ -280,7 +308,7 @@ curl -s -o /dev/null -D - --unix-socket /run/podman/podman.sock http://localhost
 :::details 主机显示为已断开
 1. 检查代理是否在运行：`podman ps --filter name=oneuptime-podman-agent`
 2. 在它的日志中查找错误：`podman logs oneuptime-podman-agent 2>&1 | grep -i error`
-3. 检查 `ONEUPTIME_URL` 和 `ONEUPTIME_SERVICE_TOKEN`：密钥必须是有效且未被禁用的摄取密钥。
+3. 检查 `ONEUPTIME_URL` 和 `ONEUPTIME_INGESTION_KEY`：密钥必须是有效且未被禁用的摄取密钥。
 4. 检查主机能否通过网络访问你的 OneUptime URL。
 :::
 
@@ -295,7 +323,7 @@ curl -s -o /dev/null -D - --unix-socket /run/podman/podman.sock http://localhost
 :::
 
 :::details Container Restart Loop 从不触发，或漏掉重启
-旧版代理不会发送 `container.restarts.increase`，也就是自它上一次对每个容器采样以来的重启次数，模板会把它们相加。[升级代理](#升级代理)：从它对每个容器的第二次采样起，每次重启都会计入。升级之前用该模板创建的监控器读取的则是 `container.restarts` 在每分钟内增长了多少，会漏掉循环中大约一半的重启：请删除它，再用模板重新创建。
+旧版代理不会发送 `container.restarts.increase`，也就是自它上一次对每个容器采样以来的重启次数，模板会把它们相加。[升级代理](#升级代理)：从它对每个容器的第二次采样起，每次重启都会计入。升级之前用该模板创建的监视器读取的则是 `container.restarts` 在每分钟内增长了多少，会漏掉循环中大约一半的重启：请删除它，再用模板重新创建。
 :::
 
 :::details 指标能到达，但没有容器日志

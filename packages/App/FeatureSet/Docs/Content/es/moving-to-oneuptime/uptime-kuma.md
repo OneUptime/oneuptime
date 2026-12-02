@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los propietarios y administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
+- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los Propietarios del proyecto y los Administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
 - **Un archivo de Uptime Kuma.** En Uptime Kuma 1, la copia de seguridad JSON contiene cada monitor con sus ajustes. Uptime Kuma 2 no tiene copia de seguridad, así que guarda su página de métricas: indica el nombre, el tipo y la dirección de cada monitor, pero no cada cuánto se comprueba ni qué busca.
 - **Un método de pago, en OneUptime Cloud.** Los monitores que hacen comprobaciones se cobran según su uso, incluso en el plan Free, así que añade uno en **Ajustes del proyecto** > **Facturación y facturas** > **Facturación** antes de importar. Sin él, esos monitores se muestran como no traídos.
 
@@ -56,7 +56,7 @@ El informe cuenta lo que se creó y no se trajo, y muestra cada elemento con un 
 | --- | --- | --- |
 | Monitors | Monitores | Desde una copia de seguridad, cada monitor se convierte en un monitor del mismo tipo, con la misma dirección, intervalo, tiempo de espera y códigos de estado que cuentan como disponible. Desde la página de métricas, cada uno se trae con una comprobación cada cinco minutos: revisa cada uno después de la importación. |
 
-- **Los monitores HTTP(S) y de palabra clave** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo JSON, con la palabra clave donde debe estar.
+- **Los monitores HTTP(S) y de palabra clave** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo, con la palabra clave donde debe estar.
 - **Los monitores de consulta JSON** se convierten en monitores de API, sin la consulta: añádela como criterio en OneUptime.
 - **Los monitores de ping, de puerto y DNS** se convierten en monitores de ping, de puerto y DNS.
 - **Los monitores push** se convierten en monitores de solicitudes entrantes, que caen cuando no llega ninguna solicitud durante el intervalo y sus reintentos. Cada uno tiene una dirección nueva en OneUptime.
@@ -80,7 +80,7 @@ Una importación crea como máximo 2.000 registros, y como máximo 1.000 monitor
 
 En OneUptime Cloud, los monitores que hacen comprobaciones necesitan un método de pago, y lo que no cabe en tu plan se muestra como no traído, con lo que necesita.
 
-Una vista previa se guarda un día. Solo la persona que leyó el archivo puede marcar elementos e iniciarla. Los propietarios y administradores del proyecto ven el progreso y el informe de cada importación.
+Una vista previa se guarda un día. Solo la persona que leyó el archivo puede marcar elementos e iniciarla. Los Propietarios del proyecto y los Administradores del proyecto ven el progreso y el informe de cada importación.
 
 ## Completa el cambio
 

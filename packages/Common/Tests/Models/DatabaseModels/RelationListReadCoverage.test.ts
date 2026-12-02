@@ -60,6 +60,8 @@ const READ_AS_A_WHOLE_TABLE: Record<string, string> = {
     "Incident roles are project settings every member reads; the reference check holds them to the project.",
   IncidentPostmortemTemplate:
     "Postmortem templates are project settings every member reads; the reference check holds them to the project.",
+  Domain:
+    "Every member reads the project's domains, which an SSO provider lists; the reference check refuses another project's domain like a missing one.",
 };
 
 // Lists of records read one by one the rule leaves out. May only shrink - and is empty.
@@ -304,6 +306,9 @@ const REFERENCED_AS_A_WHOLE_TABLE: Record<string, string> = {
     "A custom role is read by everyone who may read a team's permissions; the reference check refuses another project's role, and giving one - to a team or an API key - is held to the grant ceiling of every permission in it, and to a read of the role for a key.",
   User: "People are held to membership of the project (ProjectScopedReferenceValidator), not to a read of the user table.",
   Team: "Every member reads the project's teams; the reference check refuses another project's team.",
+  // A team or label budget's label (#6386).
+  Label:
+    "Every member reads the project's labels, and a team or label budget names the one whose services it is for: TelemetryIngestionTeamLabelBudgetService refuses another project's label like a missing one, and a budget's label never changes.",
   File: "A record points only at its own project's files (FileOwnership), checked on every create and update.",
   AlertSeverity: PROJECT_SETTING,
   IncidentSeverity: PROJECT_SETTING,
@@ -318,6 +323,8 @@ const REFERENCED_AS_A_WHOLE_TABLE: Record<string, string> = {
   SecurityCaseStatus: PROJECT_SETTING,
   SecurityCasePriority: PROJECT_SETTING,
   AlertGroupingRule: PROJECT_SETTING,
+  // The cost view a cost group belongs to: one of the project's views (#11006).
+  CloudCostView: PROJECT_SETTING,
   IncidentGroupingRule: PROJECT_SETTING,
   IncidentSlaRule: PROJECT_SETTING,
   LogPipeline: PROJECT_SETTING,
@@ -374,7 +381,7 @@ const CREDENTIAL_SETTINGS: Record<string, string> = {
   ApiKey:
     "An API key is itself a credential: a permission row that names one grants that key what it lists.",
   ExternalMcpServer:
-    "An outside MCP server's sign-in (a bearer token, header values or an OAuth client secret): an investigation or auto remediation rule that names one lets OneUptime AI use that server's tools with it.",
+    "An outside MCP server's sign-in (a bearer token, header values or an OAuth client secret): an investigation or auto remediation rule that names one lets OneUptime AI use that server's tools with it, and a read-only mark that names one lets OneUptime AI call one of those tools without asking.",
   SecurityEventConnection:
     "A security tool's key (a Google SecOps service account, an API token): a threat-intel feed that names one reads that tool's indicators with it.",
   ThreatIntelFeed:
@@ -403,15 +410,29 @@ const CREDENTIAL_REFERENCES: Array<[string, string, string]> = [
   ["AIPostmortemRule", "llmProvider", "LlmProvider"],
   // The provider a repository's production reviews read its pull requests with.
   ["CodeRepository", "productionReviewLlmProvider", "LlmProvider"],
+  /*
+   * A Project Admin's word that one of a server's tools only reads (#11081):
+   * only someone who may read the project's servers names one.
+   */
+  ["ExternalMcpToolReadOnlyMark", "externalMcpServer", "ExternalMcpServer"],
 ];
 
 /*
  * Models that hold a secret - an encrypted or a hashed column - that a write
  * may name and that are neither read one by one nor one of the settings
- * above, and why. May only shrink.
+ * above, and why. May only shrink. A person's webhook has been named so all
+ * along, as one of their notification methods (REFERENCED_AS_A_WHOLE_TABLE);
+ * it is here since its signing secret is kept encrypted, which the sweep
+ * reads. So is a custom channel, named so all along as the installation's
+ * channel for everyone, whose address and signing secret are now kept
+ * encrypted (10d8be1b50c).
  */
 const SECRETS_NAMED_WITHOUT_A_READ: Record<string, string> = {
   User: "People are held to membership of the project; their password is never read back by anyone.",
+  UserWebhook:
+    "A person's own webhook: a notification rule names only methods of the person it belongs to (UserNotificationRuleService's method-ownership check), so its signing secret signs only their own notifications, and no caller reads it through the rule.",
+  CustomNotificationChannel:
+    "A custom channel the installation's admin set up for everyone, which belongs to no project: any member's rule may name one that exists and is on (UserNotificationRuleAdminService), its table is read by master admins alone, and its address and signing secret refuse a read through the rule's relation (canReadOnRelationQuery: false), whoever asks.",
 };
 
 interface WritableReference {
@@ -822,9 +843,7 @@ describe("the records a hook names are asked about too", () => {
     const asks: number = hook.indexOf(
       "await this.checkRecordsNamedSoFar(createBy);",
     );
-    const number: number = hook.indexOf(
-      "ProjectService.incrementAndGetIncidentCounter(",
-    );
+    const number: number = hook.indexOf("this.takeNextIncidentNumber(");
 
     expect(asks).toBeGreaterThan(-1);
     expect(number).toBeGreaterThan(asks);

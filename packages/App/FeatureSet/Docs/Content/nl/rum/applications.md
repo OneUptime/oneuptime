@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - De `service.name` is de identiteit van de applicatie en wordt zonder onderscheid tussen hoofdletters en kleine letters vergeleken: `Storefront-Web` en `storefront-web` zijn één applicatie.
-- Een nieuwe `service.name` start een nieuwe applicatie. De oude behoudt haar geschiedenis en gaat naar **Verbinding verbroken**, de nieuwe begint leeg, en de twee worden nooit samengevoegd.
+- Een nieuwe `service.name` start een nieuwe applicatie. De oude behoudt haar geschiedenis en toont **Geen recent verkeer** zodra haar gegevens wegblijven, de nieuwe begint leeg, en de twee worden nooit samengevoegd.
 - Gebruik één `service.name` per app, niet één per omgeving. Onderscheid omgevingen met een label zoals `oneuptime.label.env=production`, zodat ze één applicatie en één geschiedenis delen.
 
 ### Een applicatie hernoemen
@@ -52,13 +52,19 @@ Daarna gaat de installatiegids van de applicatie vanzelf open, met de app-naam a
 
 Als het project al een applicatie met die `service.name` heeft, ontdekt, eerder toegevoegd of gearchiveerd, meldt het formulier dat in plaats van een tweede aan te maken.
 
-## Verbindingsstatus
+## Status
 
-Een applicatie toont **Verbonden** zolang er telemetrie binnenkomt en **Verbinding verbroken** na 15 minuten zonder. Zowel OpenTelemetry-telemetrie als verkeer van sessieherhalingen telt mee.
+De **Status** van een applicatie zegt of haar gegevens binnenkomen, en als je eroverheen beweegt, wat die betekent. Zowel OpenTelemetry-telemetrie als verkeer van sessieherhalingen telt mee.
+
+| Status | Wat het betekent |
+| --- | --- |
+| **Ontvangt gegevens** | Er is in de afgelopen 15 minuten telemetrie binnengekomen. |
+| **Geen recent verkeer** | Er is eerder telemetrie binnengekomen, maar niet in de afgelopen 15 minuten. Een app stuurt alleen gegevens terwijl mensen hem gebruiken, dus dit is normaal als niemand dat doet, bijvoorbeeld 's nachts. |
+| **Wachten op gegevens** | Er is nog niets binnengekomen: de applicatie is met de hand toegevoegd en haar app heeft nog niets gestuurd. Haar **Overzicht** laat zien hoe je haar instelt. |
 
 **Laatst gezien** wordt om de paar minuten bijgewerkt in plaats van bij elke batch, dus het kan tot ongeveer vijf minuten achterlopen op het echte verkeer, en de 15 minuten laten daar ruimte voor. Tijd waarin OneUptime zelf plat lag of zijn ingestiewachtrij aan het inhalen was, telt niet mee.
 
-**Verbinding verbroken** is op zich geen fout: een interne tool zonder bezoekers 's nachts is echt niet verbonden. Als er mensen de app gebruiken, zie [RUM-probleemoplossing](/docs/rum/troubleshooting).
+**Geen recent verkeer** is geen fout. Als mensen de app op dit moment gebruiken, staat op het **Overzicht** van de applicatie wat je kunt controleren, en [RUM-probleemoplossing](/docs/rum/troubleshooting) loopt elke controle door.
 
 ## Labels
 
@@ -131,7 +137,7 @@ Een langere bewaring van telemetrie bewaart opnamen niet langer. De tellingen, s
 **Archiveren** verbergt een applicatie in **Alle applicaties** terwijl ze telemetrie blijft verzamelen. Archiveer een applicatie die je niet meer volgt maar waarvan je de geschiedenis wilt bewaren.
 
 - Klik op **Archiveren** op de pagina **Instellingen** van de applicatie, of selecteer meerdere applicaties in de lijst en archiveer ze samen.
-- Gearchiveerde applicaties staan onder **Real User Monitoring → Geavanceerd → Gearchiveerd**. **Geavanceerd** is in het zijmenu eerst ingeklapt: klik erop om **Gearchiveerd** te tonen. Gebruik daar **Uit archief halen** op één applicatie, of op meerdere tegelijk.
+- Gearchiveerde applicaties staan onder **Real User Monitoring → Geavanceerd → Gearchiveerd**. **Geavanceerd** is in het zijmenu eerst ingeklapt: klik erop om **Gearchiveerd** te tonen. Gebruik daar **Uit het archief halen** op één applicatie, of op meerdere tegelijk.
 
 **Applicatie verwijderen**, in de sectie **Geavanceerd** van het zijmenu van de applicatie, verwijdert de applicatie definitief. Als de app nog telemetrie verstuurt, maakt de volgende batch de applicatie opnieuw aan, zonder haar instellingen, dus stop eerst de instrumentatie.
 
@@ -139,7 +145,7 @@ Om de gegevens van één persoon te verwijderen in plaats van een hele applicati
 
 ## Machtigingen
 
-Iedereen met de Viewer-rol van het project kan RUM-applicaties en hun telemetrie zien. Sessieherhaling valt bewust buiten die rol: opnamen opvragen, er een bekijken en lezen wie er een bekeek zijn aparte machtigingen. Projecteigenaren en -beheerders hebben ze allemaal. Machtigingskiezers tonen elke machtiging met haar titel, hier cursief weergegeven.
+Iedereen met de Kijker-rol van het project kan RUM-applicaties en hun telemetrie zien. Sessieherhaling valt bewust buiten die rol: opnamen opvragen, er een bekijken en lezen wie er een bekeek zijn aparte machtigingen. Projecteigenaren en Projectbeheerders hebben ze allemaal. Machtigingskiezers tonen elke machtiging met haar titel, hier cursief weergegeven.
 
 | Machtiging | Laat een lid |
 | --- | --- |
@@ -157,19 +163,21 @@ Een handige verdeling: geef een supportmedewerker `ReadRumApplication` en `ReadR
 
 ## Waarschuwingen op RUM-gegevens
 
-RUM-telemetrie bestaat uit gewone logs, metrieken en traces, dus er is geen aparte RUM-monitor: de gebruikelijke monitors werken ermee. De snelste start is de pagina **Aanbevelingen** van de applicatie, die monitors aanbiedt die al tot de applicatie beperkt zijn:
+RUM-telemetrie bestaat uit gewone logs, metrieken en traces, dus er is geen aparte RUM-monitor: de gebruikelijke monitors werken ermee. De snelste start is de pagina **Aanbevelingen** van de applicatie, die monitors aanbiedt die al tot de applicatie beperkt zijn, de monitors die bij een web-app of een mobiele app passen:
 
 | Groep | Aanbevelingen |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint en Slow Time to First Byte. Zie [Core Web Vitals](/docs/rum/web-vitals). |
-| Fouten | Failed User Operations en Unhandled Browser Exceptions. |
+| Core Web Vitals | Voor een web-app: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint en Slow Time to First Byte. Zie [Core Web Vitals](/docs/rum/web-vitals). |
+| Fouten | App Crashes en App Not Responding (ANR) voor een mobiele app, en hun percentages, App Crash Rate en App ANR Rate, voor een app met honderden sessies per uur, en Daily Crash Rate en Daily ANR Rate, het aandeel van de installaties van een dag dat crashte of vastliep; Failed User Operations voor beide, en Unhandled Browser Exceptions voor een web-app. |
+| Prestaties | Voor een mobiele app: Slow Cold Start, wanneer een koude start 5 seconden of langer duurt, wat Android vitals als buitensporig lang beschouwt, en Frozen Frames, wanneer het renderen van een frame langer dan 700 ms duurt. |
+| Beschikbaarheid | Voor een mobiele app: App Stopped Reporting, wanneer de app 30 minuten lang geen spans verstuurt, en Device Stopped Reporting, wanneer een van de apparaten een uur lang geen spans verstuurt nadat het er in de afgelopen week wel heeft verstuurd. |
 | Sessieherhaling | De vier [waarschuwingen voor het opslagbudget](/docs/telemetry/session-replay#waarschuwingen-voor-het-opslagbudget), die waarschuwen voordat de daglimiet van het project of het maandbudget van de applicatie op is. Ze worden aangeboden zodra de applicatie een herhaling heeft opgenomen, en het maandpaar wanneer ze ook een maandbudget heeft. |
 
 Om je eigen monitor te maken kies je de monitor die het signaal leest:
 
 - [Metrics-monitor](/docs/monitor/metrics-monitor): een Core Web Vital, of een andere metriek die je app verstuurt.
-- [Traces-monitor](/docs/monitor/traces-monitor): foutpercentage of latentie aan de clientkant.
-- [Logs-monitor](/docs/monitor/logs-monitor): een patroon in browserlogs.
+- [Traces-monitor](/docs/monitor/traces-monitor): foutpercentage of latentie aan de clientkant, of app-starts die trager zijn dan een duur die je instelt.
+- [Logs-monitor](/docs/monitor/logs-monitor): een patroon in browserlogs, of de gebeurtenissen `app.crash`, `device.anr` en `app.jank` van een mobiele app.
 - [Uitzonderingen-monitor](/docs/monitor/exceptions-monitor): nieuwe of sterk stijgende uitzonderingen aan de clientkant.
 
 Beperk elke monitor die je maakt tot de applicatie, zodat een backend-service met een vergelijkbare signatuur hem niet laat afgaan.
@@ -180,5 +188,5 @@ Beperk elke monitor die je maakt tot de applicatie, zodat een backend-service me
 - [Sessieherhaling](/docs/telemetry/session-replay): Neem op wat gebruikers zagen, met een eigen beleid en eigen bewaring.
 - [Label- en eigenaarsregels](/docs/configuration/label-and-owner-rules): De twee regelformulieren, stap voor stap.
 - [Regels uitvoeren op bestaande resources](/docs/configuration/run-rules-now): Pas een nieuwe regel toe op de applicaties die je al hebt.
-- [RUM-probleemoplossing](/docs/rum/troubleshooting): Wanneer een applicatie ontbreekt, leeg is of Verbinding verbroken toont.
+- [RUM-probleemoplossing](/docs/rum/troubleshooting): Wanneer een applicatie ontbreekt of leeg is, of geen recent verkeer heeft terwijl mensen haar gebruiken.
 :::

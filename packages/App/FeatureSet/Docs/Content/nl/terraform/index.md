@@ -85,7 +85,7 @@ De lijstpagina's (bijvoorbeeld **Incidenten** of **Monitoren**) hebben dezelfde 
 
 Geheimen worden nooit op deze pagina's getoond. Als de configuratie er een nodig heeft (bijvoorbeeld de `Authorization`-header van een monitor), leest ze die uit een Terraform-variabele die als `sensitive` is gemarkeerd. Geheimen die ze niet nodig heeft, blijven weg, en Terraform laat ze zoals ze in OneUptime zijn.
 
-Dezelfde sectie heeft een pagina **API**, met `curl`-opdrachten voor de resource, een pagina **CLI**, met dezelfde verzoeken als `oneuptime`-opdrachten, en een pagina **AI-assistenten**, die Claude, GitHub Copilot of Cursor met de [MCP-server](/docs/ai/mcp-server) verbindt.
+Dezelfde sectie heeft een pagina **Crossplane**, met de resource als manifest voor de [Crossplane-provider](/docs/crossplane/index), een pagina **API**, met `curl`-opdrachten voor de resource, een pagina **CLI**, met dezelfde verzoeken als `oneuptime`-opdrachten, en een pagina **AI-assistenten**, die Claude, GitHub Copilot of Cursor met de [MCP-server](/docs/ai/mcp-server) verbindt.
 
 ## Wat je kunt beheren
 
@@ -105,7 +105,7 @@ De provider heeft een resource voor elk soort record dat je via de OneUptime-API
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | Incidenten, hun ernstniveaus en hun statussen |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | Waarschuwingen, hun ernstniveaus en hun statussen |
 | `oneuptime_scheduled_maintenance_event` | Een gepland onderhoudsvenster |
-| `oneuptime_probe` | Een eigen probe, die vanuit je netwerk controleert |
+| `oneuptime_probe` | Een eigen sonde, die vanuit je netwerk controleert |
 
 De [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) toont elke resource met al zijn attributen.
 

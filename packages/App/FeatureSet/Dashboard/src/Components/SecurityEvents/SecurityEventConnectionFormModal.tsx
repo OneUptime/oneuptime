@@ -6,7 +6,8 @@ import React, {
 } from "react";
 import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
 import HashedString from "Common/Types/HashedString";
-import { JSONObject, JSONValue } from "Common/Types/JSON";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { SecurityConnectorTestReport } from "Common/Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import {
   ConnectorAlertingOnlyControl,
@@ -15,6 +16,7 @@ import {
   SecurityEventConnectorCategories,
   SecurityEventConnectorCategory,
   SecurityEventConnectorDefinition,
+  areSecurityEventConnectorAlertsPushed,
   getSecurityEventConnectorDefinition,
 } from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import SecurityEventConnectorProvider, {
@@ -45,12 +47,28 @@ import {
   SECURITY_EVENT_CONNECTION_TEST_ROUTE,
   connectorDocsUrl,
 } from "./SecurityEventConnectionDiagnosticsUtil";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import ConnectorFieldChoicesInput, {
+  connectorFieldChoicesWaitingReason,
+} from "./ConnectorFieldChoicesInput";
+import {
+  Translator,
+  formatList,
+  translatableTerm,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export const PROVIDER_STEP_ID: string = "provider";
 export const CONNECTION_STEP_ID: string = "connection";
 export const CREDENTIALS_STEP_ID: string = "credentials";
 export const POLLING_STEP_ID: string = "polling";
+/*
+ * The last step of a product that sends its alerts (alertsArePushed,
+ * CrowdSec, #11158), in place of Polling: it is never polled, so the step
+ * asks its name, which of its alerts open cases and its own options, with
+ * no poll interval.
+ */
+export const ALERTS_STEP_ID: string = "alerts";
 
 /*
  * The last step's settings most people leave as they are - a description,
@@ -61,6 +79,43 @@ export const POLLING_STEP_ID: string = "polling";
  */
 const pollingAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
   getAdvancedFormSection<JSONObject>();
+
+// The Alerts step's: a description, and whether the connection opens cases.
+const alertsAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
+  getAdvancedFormSection<JSONObject>();
+
+/*
+ * The last step a form walks, and what it holds: Polling for a product
+ * OneUptime polls, Alerts for one that sends its alerts. A create form
+ * holds both, each shown while its kind of product is picked; an edit
+ * form, the one its provider's.
+ */
+export interface LastFormStep {
+  id: string;
+  isForPushedAlerts: boolean;
+}
+
+export const POLLING_LAST_STEP: LastFormStep = {
+  id: POLLING_STEP_ID,
+  isForPushedAlerts: false,
+};
+
+export const ALERTS_LAST_STEP: LastFormStep = {
+  id: ALERTS_STEP_ID,
+  isForPushedAlerts: true,
+};
+
+export function getLastFormSteps(
+  lockedProvider: string | undefined,
+): Array<LastFormStep> {
+  if (!getSecurityEventConnectorDefinition(lockedProvider)) {
+    return [POLLING_LAST_STEP, ALERTS_LAST_STEP];
+  }
+
+  return areSecurityEventConnectorAlertsPushed(lockedProvider)
+    ? [ALERTS_LAST_STEP]
+    : [POLLING_LAST_STEP];
+}
 
 /*
  * The product's settings most people leave as they are
@@ -74,6 +129,16 @@ const connectionAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
   getAdvancedFormSection<JSONObject>();
 
 /*
+ * The credentials most people never give (ConnectorField.isAdvanced on a
+ * secret: CrowdSec's CA certificate, and a machine's client certificate and
+ * key in place of its password, #11517), folded under More fields after
+ * the ones a product cannot be reached without - each with its Remove the
+ * stored toggle beside it.
+ */
+const credentialsAdvancedSection: FormFieldCollapsibleSection<JSONObject> =
+  getAdvancedFormSection<JSONObject>();
+
+/*
  * A provider's settings in the order the Connection step asks them: its own
  * options (isOption) go to the last step, and what is folded under More
  * fields (isAdvanced) comes after everything else.
@@ -83,7 +148,7 @@ export function getConnectionStepFields(
 ): Array<ConnectorField> {
   const settings: Array<ConnectorField> = definition.configFields.filter(
     (field: ConnectorField): boolean => {
-      return !field.isOption;
+      return !field.isOption && !field.choicesFromProvider;
     },
   );
 
@@ -95,6 +160,30 @@ export function getConnectionStepFields(
       return Boolean(field.isAdvanced);
     }),
   ];
+}
+
+/*
+ * A provider's settings picked from what its credentials read
+ * (ConnectorField.choicesFromProvider): asked on the Credentials step,
+ * after the credentials, as pickers of what the product offers.
+ */
+export function getProviderChoiceFields(
+  definition: SecurityEventConnectorDefinition,
+): Array<ConnectorField> {
+  return definition.configFields.filter((field: ConnectorField): boolean => {
+    return Boolean(field.choicesFromProvider) && !field.isOption;
+  });
+}
+
+/*
+ * Whether the Connection step has anything to ask of a provider. Cloudflare's
+ * settings are all picked from what its token reads, after the credentials,
+ * so its form goes from the provider to the credentials.
+ */
+export function hasConnectionStep(
+  definition: SecurityEventConnectorDefinition | undefined,
+): boolean {
+  return !definition || getConnectionStepFields(definition).length > 0;
 }
 
 /*
@@ -324,7 +413,13 @@ export function readSecurityEventConnectionForm(
       ? interval
       : definition.defaultPollIntervalInMinutes,
     alertingOnly: values["alertingOnly"] !== false,
-    caseMinimumSeverity: readCaseSeverityChoice(values["caseMinimumSeverity"]),
+    /*
+     * A provider that imports no alerts opens no case from its records, and
+     * its form does not ask: it stores never.
+     */
+    caseMinimumSeverity: definition.importsNoAlerts
+      ? ""
+      : readCaseSeverityChoice(values["caseMinimumSeverity"]),
   };
 }
 
@@ -428,25 +523,35 @@ export function fieldTypeFor(field: ConnectorField): FormFieldSchemaType {
       return FormFieldSchemaType.Dropdown;
     case "json":
       return FormFieldSchemaType.JSON;
+    case "pem":
+      return FormFieldSchemaType.LongText;
     default:
       return FormFieldSchemaType.Text;
   }
 }
 
 /*
- * A secret is a masked input unless the catalog says it is a JSON document.
- * A service-account key pasted into a single-line password input would lose
- * its JSON syntax check and be an unreadable 2 KB masked blob; the code
- * editor checks the syntax before the step can be left.
+ * A secret is a masked input unless the catalog says it is a JSON document
+ * or a PEM. A service-account key pasted into a single-line password input
+ * would lose its JSON syntax check and be an unreadable 2 KB masked blob;
+ * the code editor checks the syntax before the step can be left. A
+ * certificate or a key in PEM is lines of text: a box of several lines
+ * keeps them (CrowdSec's CA certificate, a machine's client certificate and
+ * key, #11517), and the server checks them before they are saved.
  */
 export function secretFieldTypeFor(field: ConnectorField): FormFieldSchemaType {
-  return field.type === "json"
-    ? FormFieldSchemaType.JSON
+  if (field.type === "json") {
+    return FormFieldSchemaType.JSON;
+  }
+
+  return field.type === "pem"
+    ? FormFieldSchemaType.LongText
     : FormFieldSchemaType.Password;
 }
 
-export const CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE: string =
-  "Choose a provider before testing.";
+export const CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE: string = translationKey(
+  "Choose a provider before testing.",
+);
 
 /*
  * "Paste the Service account JSON to test these settings before saving..."
@@ -455,21 +560,42 @@ export const CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE: string =
  */
 export function connectionTestNeedsSecretsMessage(
   fields: Array<ConnectorField>,
+  translator?: Translator | undefined,
 ): string {
-  const verb: string = fields.every((field: ConnectorField): boolean => {
+  const paste: boolean = fields.every((field: ConnectorField): boolean => {
     return field.type === "json";
-  })
-    ? "Paste"
-    : "Enter";
+  });
   const titles: Array<string> = fields.map((field: ConnectorField): string => {
     return field.title;
   });
+
+  if (translator) {
+    const named: Array<string> = titles.map((title: string): string => {
+      return translator.translateTerm(title);
+    });
+    const names: string =
+      named.length > 1
+        ? translator.translateTemplate("{{items}} and {{last}}", {
+            items: formatList(named.slice(0, -1), translator),
+            last: named[named.length - 1] || "",
+          })
+        : named.join("");
+
+    // The verb is part of each sentence, so a language words each its own way.
+    return translator.translateTemplate(
+      paste
+        ? "Paste the {{fields}} to test these settings before saving. A saved connection can be tested from its row's Test connection action."
+        : "Enter the {{fields}} to test these settings before saving. A saved connection can be tested from its row's Test connection action.",
+      { fields: names },
+    );
+  }
+
   const names: string =
     titles.length > 1
       ? `${titles.slice(0, -1).join(", ")} and ${titles[titles.length - 1]}`
       : titles.join("");
 
-  return `${verb} the ${names} to test these settings before saving. A saved connection can be tested from its row's Test connection action.`;
+  return `${paste ? "Paste" : "Enter"} the ${names} to test these settings before saving. A saved connection can be tested from its row's Test connection action.`;
 }
 
 /*
@@ -480,6 +606,8 @@ export function connectionTestNeedsSecretsMessage(
 export function connectionTestDisabledReason(data: {
   values: JSONObject;
   connection?: SecurityEventConnection | undefined;
+  // With one, the reason is in the reader's language.
+  translator?: Translator | undefined;
 }): string | undefined {
   const provider: string =
     data.connection?.provider || readString(data.values["provider"]);
@@ -487,7 +615,9 @@ export function connectionTestDisabledReason(data: {
     getSecurityEventConnectorDefinition(provider);
 
   if (!definition) {
-    return CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE;
+    return data.translator
+      ? data.translator.translateText(CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE)
+      : CONNECTION_TEST_CHOOSE_PROVIDER_MESSAGE;
   }
 
   if (data.connection?.id) {
@@ -509,7 +639,7 @@ export function connectionTestDisabledReason(data: {
   );
 
   return missing.length > 0
-    ? connectionTestNeedsSecretsMessage(missing)
+    ? connectionTestNeedsSecretsMessage(missing, data.translator)
     : undefined;
 }
 
@@ -601,6 +731,7 @@ interface InlineSettingsTestProps {
 const InlineSettingsTest: FunctionComponent<InlineSettingsTestProps> = (
   props: InlineSettingsTestProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const valuesRef: React.MutableRefObject<JSONObject> = useRef<JSONObject>(
     props.values,
   );
@@ -625,10 +756,15 @@ const InlineSettingsTest: FunctionComponent<InlineSettingsTestProps> = (
 
   return (
     <InlineConnectionTest
-      providerTitle={definition?.title || "the provider"}
+      providerTitle={
+        definition?.title ||
+        translator.translateText("the provider") ||
+        "the provider"
+      }
       disabledReason={connectionTestDisabledReason({
         values: props.values,
         connection: props.connection,
+        translator,
       })}
       settingsKey={settingsKey}
       runTest={(): Promise<SecurityConnectorTestReport> => {
@@ -645,6 +781,94 @@ const InlineSettingsTest: FunctionComponent<InlineSettingsTestProps> = (
   );
 };
 
+interface ProviderChoicesFieldProps {
+  definition: SecurityEventConnectorDefinition;
+  field: ConnectorField;
+  values: JSONObject;
+  connection?: SecurityEventConnection | undefined;
+  fieldProps: CustomElementProps;
+}
+
+/*
+ * One of a provider's settings picked from what its credentials read, wired
+ * to this form: the credentials it reads with are the ones the form holds
+ * (or, on edit, the stored ones, with whatever was typed over them), and a
+ * create form that has no token yet says to enter it first.
+ */
+const ProviderChoicesField: FunctionComponent<ProviderChoicesFieldProps> = (
+  props: ProviderChoicesFieldProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const provider: string = props.definition.provider;
+  const missing: ConnectorField | undefined = props.connection?.id
+    ? undefined
+    : props.definition.secretFields.find((field: ConnectorField): boolean => {
+        return (
+          field.required &&
+          readFieldText(
+            field,
+            props.values[secretFieldName(provider, field.key)] as
+              | JSONValue
+              | undefined,
+          ) === ""
+        );
+      });
+
+  let body: JSONObject | undefined = undefined;
+
+  if (!missing) {
+    try {
+      body = securityEventConnectionTestBody({
+        values: props.values,
+        connection: props.connection,
+        credentialsOnly: true,
+      });
+    } catch {
+      body = undefined;
+    }
+  }
+
+  // The same credentials are read once, whatever else the form holds.
+  const requestKey: string = connectionTestSettingsKey((): JSONObject => {
+    return {
+      provider,
+      connectionId: body?.["connectionId"] || null,
+      secrets: body?.["secrets"] || null,
+    };
+  });
+  const parentKey: string | undefined =
+    props.field.choicesFromProvider?.parentKey;
+
+  return (
+    <ConnectorFieldChoicesInput
+      field={props.field}
+      productTitle={props.definition.title}
+      value={readString(
+        props.values[configFieldName(provider, props.field.key)] as
+          | JSONValue
+          | undefined,
+      )}
+      parentValue={
+        parentKey
+          ? readString(
+              props.values[configFieldName(provider, parentKey)] as
+                | JSONValue
+                | undefined,
+            ) || undefined
+          : undefined
+      }
+      body={body}
+      requestKey={requestKey}
+      waitingReason={
+        missing
+          ? connectorFieldChoicesWaitingReason(missing, translator)
+          : undefined
+      }
+      fieldProps={props.fieldProps}
+    />
+  );
+};
+
 export interface ComponentProps {
   // Set for edit; absent for create.
   connection?: SecurityEventConnection | undefined;
@@ -657,12 +881,18 @@ export interface ComponentProps {
    */
   initialProvider?: SecurityEventConnectorProvider | undefined;
   onClose: () => void;
-  onSaved: () => void;
+  /*
+   * After a save. A create hands over the connection it made, its id set,
+   * so the page can say what comes next: a CrowdSec connection's Send
+   * alerts (#11158).
+   */
+  onSaved: (created?: SecurityEventConnection | undefined) => void;
 }
 
 const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const isEditing: boolean = Boolean(props.connection?.id);
@@ -695,13 +925,54 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
   }
 
   if (!credentialsOnly) {
-    steps.push({ id: CONNECTION_STEP_ID, title: "Connection" });
+    steps.push({
+      id: CONNECTION_STEP_ID,
+      title: "Connection",
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        return hasConnectionStep(
+          getSecurityEventConnectorDefinition(
+            lockedProvider || readString(values["provider"] as JSONValue),
+          ),
+        );
+      },
+    });
   }
 
   steps.push({ id: CREDENTIALS_STEP_ID, title: "Credentials" });
 
+  /*
+   * Whether the product picked sends its alerts, and so which last step
+   * the form walks: Polling, or Alerts in its place.
+   */
+  const isPushedChoice: (values: FormValues<JSONObject>) => boolean = (
+    values: FormValues<JSONObject>,
+  ): boolean => {
+    return areSecurityEventConnectorAlertsPushed(
+      lockedProvider || readString(values["provider"] as JSONValue),
+    );
+  };
+
+  const lastSteps: Array<LastFormStep> = getLastFormSteps(lockedProvider);
+
+  // Whether a field of a last step is on the one the form walks.
+  const isOnLastStep: (
+    lastStep: LastFormStep,
+  ) => (values: FormValues<JSONObject>) => boolean = (
+    lastStep: LastFormStep,
+  ) => {
+    return (values: FormValues<JSONObject>): boolean => {
+      return isPushedChoice(values) === lastStep.isForPushedAlerts;
+    };
+  };
+
   if (!credentialsOnly) {
-    steps.push({ id: POLLING_STEP_ID, title: "Polling" });
+    for (const lastStep of lastSteps) {
+      steps.push({
+        id: lastStep.id,
+        title: lastStep.isForPushedAlerts ? "Alerts" : "Polling",
+        ...(lastSteps.length > 1 ? { showIf: isOnLastStep(lastStep) } : {}),
+      });
+    }
   }
 
   const fields: Array<Field<JSONObject>> = [];
@@ -753,10 +1024,21 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
               : {}),
             ...(index === 0
               ? {
-                  sectionTitle: `${definition.title} settings`,
-                  sectionDescription: `Values from your ${definition.vendorName} console. The setup guide explains where each one lives.`,
+                  sectionTitle: translator.translateTemplate(
+                    "{{product}} settings",
+                    { product: definition.title },
+                  ),
+                  sectionDescription: definition.settingsDescription
+                    ? translator.translateText(definition.settingsDescription)
+                    : translator.translateTemplate(
+                        "Values from your {{vendor}} console. The setup guide explains where each one lives.",
+                        { vendor: definition.vendorName },
+                      ),
                   sideLink: {
-                    text: `${definition.title} setup guide`,
+                    text: translator.translateTemplate(
+                      "{{product}} setup guide",
+                      { product: definition.title },
+                    ),
                     url: connectorDocsUrl(definition),
                     openLinkInNewTab: true,
                   },
@@ -785,25 +1067,39 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
           field: { [secretFieldName(definition.provider, field.key)]: true },
           title: field.title,
           description: isEditing
-            ? `${field.description} Leave blank to keep the stored value.`
+            ? translator.translateTemplate(
+                "{{description}} Leave blank to keep the stored value.",
+                { description: translatableTerm(field.description) },
+              )
             : field.description,
           stepId: CREDENTIALS_STEP_ID,
           fieldType: secretFieldTypeFor(field),
+          ...(field.isAdvanced
+            ? { collapsibleSection: credentialsAdvancedSection }
+            : {}),
+          ...(field.type === "pem" ? { disableSpellCheck: true } : {}),
           // Stored secrets can never be read back, so editing never requires them.
           required: isEditing ? false : field.required,
           ...(isEditing
-            ? { placeholder: "Unchanged" }
+            ? { placeholder: translationKey("Unchanged") }
             : field.placeholder
               ? { placeholder: field.placeholder }
               : {}),
           showIf: isSelected(definition),
           ...(index === 0
             ? {
-                sectionTitle: `${definition.title} credentials`,
-                sectionDescription:
+                sectionTitle: translator.translateTemplate(
+                  "{{product}} credentials",
+                  { product: definition.title },
+                ),
+                sectionDescription: translationKey(
                   "Encrypted at rest and never returned by the API.",
+                ),
                 sideLink: {
-                  text: `${definition.title} setup guide`,
+                  text: translator.translateTemplate(
+                    "{{product}} setup guide",
+                    { product: definition.title },
+                  ),
                   url: connectorDocsUrl(definition),
                   openLinkInNewTab: true,
                 },
@@ -822,16 +1118,72 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
             field: {
               [removeSecretFieldName(definition.provider, field.key)]: true,
             },
-            title: `Remove the stored ${field.title}`,
-            description: `Delete the stored ${field.title} when you save, for example after changing the sign-in method.`,
+            title: translator.translateTemplate("Remove the stored {{field}}", {
+              field: translatableTerm(field.title),
+            }),
+            description: translator.translateTemplate(
+              "Delete the stored {{field}} when you save, for example after changing the sign-in method.",
+              { field: translatableTerm(field.title) },
+            ),
             stepId: CREDENTIALS_STEP_ID,
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
             showIf: isSelected(definition),
+            ...(field.isAdvanced
+              ? { collapsibleSection: credentialsAdvancedSection }
+              : {}),
           });
         }
       },
     );
+
+    /*
+     * The settings picked from what the credentials read, right after them:
+     * a Cloudflare token's account and zones. Not on Update credentials,
+     * which changes the credentials alone.
+     */
+    if (!credentialsOnly) {
+      getProviderChoiceFields(definition).forEach(
+        (field: ConnectorField, index: number): void => {
+          fields.push({
+            field: { [configFieldName(definition.provider, field.key)]: true },
+            title: field.title,
+            description: field.description,
+            stepId: CREDENTIALS_STEP_ID,
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: field.required,
+            ...(field.placeholder ? { placeholder: field.placeholder } : {}),
+            showIf: isSelected(definition),
+            ...(index === 0
+              ? {
+                  sectionTitle: translator.translateTemplate(
+                    "{{product}} settings",
+                    { product: definition.title },
+                  ),
+                  sectionDescription: translator.translateTemplate(
+                    "Read from {{vendor}} with the credentials above.",
+                    { vendor: definition.vendorName },
+                  ),
+                }
+              : {}),
+            getCustomElement: (
+              values: FormValues<JSONObject>,
+              fieldProps: CustomElementProps,
+            ): ReactElement => {
+              return (
+                <ProviderChoicesField
+                  definition={definition}
+                  field={field}
+                  values={values as JSONObject}
+                  connection={props.connection}
+                  fieldProps={fieldProps}
+                />
+              );
+            },
+          });
+        },
+      );
+    }
   }
 
   fields.push({
@@ -858,37 +1210,38 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
   });
 
   if (!credentialsOnly) {
-    fields.push(
-      {
+    for (const lastStep of lastSteps) {
+      fields.push({
         field: { name: true },
         title: "Name",
         description: "How this connection appears in the list and on events.",
-        stepId: POLLING_STEP_ID,
+        stepId: lastStep.id,
         fieldType: FormFieldSchemaType.Text,
         required: true,
         placeholder: "e.g. Production tenant",
         validation: { minLength: 2 },
-      },
-      {
-        field: { alertingOnly: true },
-        title: "Alerts only",
-        description:
-          "On: import only records the provider marks as alerting. Off: import every matching record.",
-        stepId: POLLING_STEP_ID,
-        fieldType: FormFieldSchemaType.Toggle,
-        required: false,
-        showIf: (values: FormValues<JSONObject>): boolean => {
-          const selected: SecurityEventConnectorDefinition | undefined =
-            getSecurityEventConnectorDefinition(
-              lockedProvider || readString(values["provider"] as JSONValue),
-            );
-          return Boolean(
-            selected?.supportsAlertingOnlyToggle &&
-              !selected.alertingOnlyControl,
+        ...(lastSteps.length > 1 ? { showIf: isOnLastStep(lastStep) } : {}),
+      });
+    }
+
+    fields.push({
+      field: { alertingOnly: true },
+      title: "Alerts only",
+      description:
+        "On: import only records the provider marks as alerting. Off: import every matching record.",
+      stepId: POLLING_STEP_ID,
+      fieldType: FormFieldSchemaType.Toggle,
+      required: false,
+      showIf: (values: FormValues<JSONObject>): boolean => {
+        const selected: SecurityEventConnectorDefinition | undefined =
+          getSecurityEventConnectorDefinition(
+            lockedProvider || readString(values["provider"] as JSONValue),
           );
-        },
+        return Boolean(
+          selected?.supportsAlertingOnlyToggle && !selected.alertingOnlyControl,
+        );
       },
-    );
+    });
 
     /*
      * A provider with its own presentation of alertingOnly gets that instead
@@ -931,23 +1284,34 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
       });
     }
 
-    fields.push({
-      field: { caseMinimumSeverity: true },
-      title: "Open Cases From",
-      description:
-        "Alerts at or above this severity open security cases, grouped by user, host or address.",
-      stepId: POLLING_STEP_ID,
-      fieldType: FormFieldSchemaType.Dropdown,
-      dropdownOptions: CASE_SEVERITY_CHOICES.map(
-        (choice: string): DropdownOption => {
-          return {
-            label: CASE_SEVERITY_LABELS[choice] || choice,
-            value: choice,
-          };
+    for (const lastStep of lastSteps) {
+      fields.push({
+        field: { caseMinimumSeverity: true },
+        title: "Open Cases From",
+        description:
+          "Alerts at or above this severity open security cases, grouped by user, host or address.",
+        stepId: lastStep.id,
+        fieldType: FormFieldSchemaType.Dropdown,
+        dropdownOptions: CASE_SEVERITY_CHOICES.map(
+          (choice: string): DropdownOption => {
+            return {
+              label: CASE_SEVERITY_LABELS[choice] || choice,
+              value: choice,
+            };
+          },
+        ),
+        required: true,
+        // Not asked of a provider none of whose records is an alert.
+        showIf: (values: FormValues<JSONObject>): boolean => {
+          return (
+            isOnLastStep(lastStep)(values) &&
+            !getSecurityEventConnectorDefinition(
+              lockedProvider || readString(values["provider"] as JSONValue),
+            )?.importsNoAlerts
+          );
         },
-      ),
-      required: true,
-    });
+      });
+    }
 
     /*
      * Each provider's own options (ConnectorField.isOption), last: what
@@ -964,7 +1328,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
           field: { [configFieldName(definition.provider, field.key)]: true },
           title: field.title,
           description: field.description,
-          stepId: POLLING_STEP_ID,
+          stepId: definition.alertsArePushed ? ALERTS_STEP_ID : POLLING_STEP_ID,
           fieldType: fieldTypeFor(field),
           required: field.required,
           showIf: isSelected(definition),
@@ -973,6 +1337,44 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     }
 
     // More fields closes the step: what most people leave as it is.
+    if (lastSteps.includes(ALERTS_LAST_STEP)) {
+      fields.push(
+        {
+          field: { description: true },
+          title: "Description",
+          stepId: ALERTS_STEP_ID,
+          fieldType: FormFieldSchemaType.LongText,
+          required: false,
+          collapsibleSection: alertsAdvancedSection,
+          ...(lastSteps.length > 1
+            ? { showIf: isOnLastStep(ALERTS_LAST_STEP) }
+            : {}),
+        },
+        {
+          field: { isEnabled: true },
+          title: "Enabled",
+          description:
+            "On, its alerts open cases as Open Cases From says. Off, they are kept as events alone.",
+          stepId: ALERTS_STEP_ID,
+          fieldType: FormFieldSchemaType.Toggle,
+          required: false,
+          // On unless paused: the fold names it only when it is off.
+          defaultValue: true,
+          collapsibleSection: alertsAdvancedSection,
+          ...(lastSteps.length > 1
+            ? { showIf: isOnLastStep(ALERTS_LAST_STEP) }
+            : {}),
+        },
+      );
+    }
+  }
+
+  if (!credentialsOnly && lastSteps.includes(POLLING_LAST_STEP)) {
+    const isOnPollingStep:
+      | ((values: FormValues<JSONObject>) => boolean)
+      | undefined =
+      lastSteps.length > 1 ? isOnLastStep(POLLING_LAST_STEP) : undefined;
+
     fields.push(
       {
         field: { description: true },
@@ -981,6 +1383,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
         fieldType: FormFieldSchemaType.LongText,
         required: false,
         collapsibleSection: pollingAdvancedSection,
+        ...(isOnPollingStep ? { showIf: isOnPollingStep } : {}),
       },
       {
         field: { pollIntervalInMinutes: true },
@@ -999,6 +1402,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
          */
         defaultValue: 5,
         collapsibleSection: pollingAdvancedSection,
+        ...(isOnPollingStep ? { showIf: isOnPollingStep } : {}),
       },
       {
         field: { isEnabled: true },
@@ -1011,6 +1415,7 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
         // On unless paused: the fold names it only when it is off.
         defaultValue: true,
         collapsibleSection: pollingAdvancedSection,
+        ...(isOnPollingStep ? { showIf: isOnPollingStep } : {}),
       },
     );
   }
@@ -1058,17 +1463,22 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     }
   }
 
+  // Keys, so the extractor finds them: the modal draws them translated.
   const finalButtonText: string = credentialsOnly
-    ? "Update credentials"
+    ? translationKey("Update credentials")
     : isEditing
-      ? "Save changes"
-      : "Create connection";
+      ? translationKey("Save changes")
+      : translationKey("Create connection");
 
   const title: string = credentialsOnly
-    ? `Update credentials: ${props.connection?.name || lockedDefinition?.title || ""}`
+    ? translator.translateTemplate("Update credentials: {{name}}", {
+        name: props.connection?.name || lockedDefinition?.title || "",
+      })
     : isEditing
-      ? `Edit connection: ${props.connection?.name || ""}`
-      : "Add connection";
+      ? translator.translateTemplate("Edit connection: {{name}}", {
+          name: props.connection?.name || "",
+        })
+      : (translator.translateText("Add connection") as string);
 
   const hasOptionalSecret: boolean = Boolean(
     lockedDefinition?.secretFields.some((field: ConnectorField): boolean => {
@@ -1076,15 +1486,28 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
     }),
   );
 
+  const providerName: string =
+    lockedDefinition?.title || translator.translateText("Provider") || "";
   const description: string = credentialsOnly
-    ? `Replace the stored ${lockedDefinition?.title || ""} credentials. Blank fields keep their stored value.${hasOptionalSecret ? " Turn on a Remove toggle to delete an optional one." : ""}`
+    ? translator.translateTemplate(
+        hasOptionalSecret
+          ? "Replace the stored {{provider}} credentials. Blank fields keep their stored value. Turn on a Remove toggle to delete an optional one."
+          : "Replace the stored {{provider}} credentials. Blank fields keep their stored value.",
+        { provider: lockedDefinition?.title || "" },
+      )
     : isEditing
-      ? `${lockedDefinition?.title || "Provider"} connection. The provider cannot be changed after creation; add a new connection to import from another product.`
-      : "Import security events from a SIEM, EDR, cloud security or identity product. Test before saving.";
+      ? translator.translateTemplate(
+          "{{provider}} connection. The provider cannot be changed after creation; add a new connection to import from another product.",
+          { provider: providerName },
+        )
+      : translationKey(
+          "Import security events from a SIEM, EDR, cloud security or identity product. Test before saving.",
+        );
 
   return (
     <BasicFormModal<JSONObject>
       title={title}
+      isTitleTranslated={true}
       description={description}
       name={
         credentialsOnly
@@ -1120,7 +1543,9 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
               Object.keys(submission.secrets).length === 0
             ) {
               throw new Error(
-                "Enter at least one credential to update or remove, or close this dialog to keep the stored values.",
+                translator.translateText(
+                  "Enter at least one credential to update or remove, or close this dialog to keep the stored values.",
+                ),
               );
             }
 
@@ -1150,10 +1575,27 @@ const SecurityEventConnectionFormModal: FunctionComponent<ComponentProps> = (
             model.alertingOnly = submission.alertingOnly;
             model.caseMinimumSeverity = submission.caseMinimumSeverity;
 
-            await ModelAPI.create<SecurityEventConnection>({
+            const response: HTTPResponse<
+              | JSONObject
+              | JSONArray
+              | SecurityEventConnection
+              | Array<SecurityEventConnection>
+            > = await ModelAPI.create<SecurityEventConnection>({
               model,
               modelType: SecurityEventConnection,
             });
+            const created: { _id?: unknown } | undefined = response.data as
+              | { _id?: unknown }
+              | undefined;
+
+            if (created?._id) {
+              model._id = String(created._id);
+            }
+
+            setIsLoading(false);
+            props.onSaved(model._id ? model : undefined);
+
+            return;
           }
 
           setIsLoading(false);

@@ -2,6 +2,7 @@ import AlertSeverity from "./AlertSeverity";
 import IncidentSeverity from "./IncidentSeverity";
 import Project from "./Project";
 import Team from "./Team";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
@@ -69,6 +70,11 @@ import {
     Permission.EditProjectTeam,
   ],
 })
+/*
+ * A team's compliance rules are part of the team: with Edit Team scoped to
+ * Owned, changed only on the teams its holder or their teams own.
+ */
+@OwnedThrough("teamId", Team)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/team-compliance-setting"))
 /*
@@ -289,52 +295,6 @@ export default class TeamComplianceSetting extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

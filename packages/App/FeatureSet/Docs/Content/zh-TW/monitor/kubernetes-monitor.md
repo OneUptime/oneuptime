@@ -5,7 +5,7 @@ Kubernetes 監測器依據 OneUptime Kubernetes 代理程式從叢集傳送的�
 :::cards
 - [安裝代理程式](/docs/monitor/kubernetes-agent): 一個 Helm 指令就能把叢集接入 OneUptime。
 - [建立監測器](#建立-kubernetes-監測器): 選擇叢集，然後選擇範本、指標或查詢。
-- [警示範本](#現成的警示範本): 二十一個現成的警示，從停止回報的叢集到 etcd。
+- [警示範本](#現成的警示範本): 二十六個現成的警示，從停止回報的叢集到 etcd。
 - [條件](#監控條件): 靜態閾值和異常偵測。
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - 叢集中正在執行 OneUptime Kubernetes 代理程式。請參閱 [Kubernetes 代理程式(Helm 安裝)](/docs/monitor/kubernetes-agent)；安裝後幾分鐘，叢集就會出現在 **Kubernetes** 下。
 - 控制平面範本（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）需要代理程式的控制平面擷取，也就是 `controlPlane.enabled`，它開箱即可讀取 API 伺服器；etcd 和排程器還需要列出它們的端點（請參閱 [啟用控制平面監控](/docs/telemetry/kubernetes-agent#啟用控制平面監控)）。代管叢集（EKS、GKE、AKS）不公開這些端點，因此在那裡這些監測器永遠收不到資料。
+- 成本範本（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）需要代理程式的成本監控，它預設為開啟，但 `gke-autopilot` 和 `eks-fargate` 預設組合除外（請參閱 [Kubernetes 成本可觀測性](/docs/telemetry/kubernetes-cost)）。
 
 ## 建立 Kubernetes 監測器
 
@@ -85,21 +86,22 @@ flowchart TB
 
 | 類別 | 指標 |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| 節點 | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| 容器 | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| 工作負載 | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| 控制平面 | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Pod | Pod CPU 使用量, Pod 記憶體使用量, Pod 階段（代碼）, Pod 檔案系統使用量, 磁碟區容量, 磁碟區可用空間, Pod 記憶體限制使用率, Pod CPU 限制使用率, Pod 網路 I/O（累計，雙向） |
+| 節點 | 節點 CPU 使用量, 節點可分配 CPU, 節點記憶體使用量, 節點記憶體工作集, 節點檔案系統使用量, 節點可分配記憶體, 節點 Ready 狀況, 節點 MemoryPressure 狀況, 節點 DiskPressure 狀況, 節點 PIDPressure 狀況, 節點檔案系統可用空間, 節點檔案系統容量 |
+| 容器 | 容器重新啟動次數, 容器重新啟動次數（增量）, 容器 CPU 限制, 容器 CPU 請求, 容器記憶體限制, 容器記憶體請求, 容器就緒, 容器檔案系統可用空間, 容器檔案系統容量 |
+| 工作負載 | Deployment 可用副本數, Deployment 期望副本數, DaemonSet 期望節點數, DaemonSet 錯誤排程的節點數, DaemonSet 就緒節點數, StatefulSet 期望副本數, StatefulSet 就緒副本數, Job 失敗的 Pod 數, Job 失敗的 Pod 數（增量）, Job 成功的 Pod 數 |
+| HPA | HPA 目前副本數, HPA 期望副本數, HPA 最大副本數, HPA 最小副本數 |
+| 控制平面 | etcd 有領導者, API 伺服器進行中的請求, 排程器待處理的 Pod |
+| 成本 | 叢集成本, 閒置成本, 工作負載成本, 工作負載成本效率 |
 
 > [!NOTE]
-> **Pod CPU Usage** 和 **Node CPU Usage** 的單位是核心而不是百分比：`0.18` 表示 0.18 個核心。**Pod Phase (Code)** 指標是一個代碼（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown），請以最大值或最小值彙總，切勿使用總和。只有在代理程式的控制平面擷取開啟時，才會收到控制平面指標。**Node Ready Condition** 在 Ready 時為 1，NotReady 時為 0，Unknown 時為 -1，當機的節點回報的正是 Unknown：請在小於 1 時告警。 **Container Restarts** 是容器的累計重新啟動計數；**Container Restarts (Increase)** 是代理程式隨每個樣本傳送的值，也就是自它上一次取樣該容器以來的重新啟動次數，所以它在一個視窗內的總和就是該視窗內的重新啟動次數。它帶有 **Container Restarts** 帶有的屬性，包括容器所在 Pod 的工作負載名稱，但不包括每次重新啟動都會改變的容器 ID。**Job Failed Pods** 是 Job 的累計失敗 Pod 計數；**Job Failed Pods (Increase)** 是代理程式隨每個樣本傳送的值，也就是自它上一次取樣該 Job 以來失敗的 Pod 數，所以它在一個視窗內的總和就是該視窗內的失敗次數。它和 **Job Failed Pods** 一樣，帶有 Job 的名稱和命名空間。
+> **Pod CPU 使用量** 和 **節點 CPU 使用量** 的單位是核心而不是百分比：`0.18` 表示 0.18 個核心。**Pod 階段（代碼）** 指標是一個代碼（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown），請以最大值或最小值彙總，切勿使用總和。只有在代理程式的控制平面擷取開啟時，才會收到控制平面指標。**節點 Ready 狀況** 在 Ready 時為 1，NotReady 時為 0，Unknown 時為 -1，當機的節點回報的正是 Unknown：請在小於 1 時告警。 **容器重新啟動次數** 是容器的累計重新啟動計數；**容器重新啟動次數（增量）** 是代理程式隨每個樣本傳送的值，也就是自它上一次取樣該容器以來的重新啟動次數，所以它在一個視窗內的總和就是該視窗內的重新啟動次數。它帶有 **容器重新啟動次數** 帶有的屬性，包括容器所在 Pod 的工作負載名稱，但不包括每次重新啟動都會改變的容器 ID。**Job 失敗的 Pod 數** 是 Job 的累計失敗 Pod 計數；**Job 失敗的 Pod 數（增量）** 是代理程式隨每個樣本傳送的值，也就是自它上一次取樣該 Job 以來失敗的 Pod 數，所以它在一個視窗內的總和就是該視窗內的失敗次數。它和 **Job 失敗的 Pod 數** 一樣，帶有 Job 的名稱和命名空間。
 
 ## 監控條件
 
 ### 評估的內容
 
-這些監測器一律評估 **Metric Value**，也就是所設定指標查詢或公式的值。條件表單中沒有篩選器類型選擇器；它會顯示 **指標**、**彙總**、**條件** 和 **閾值**。
+這些監測器一律評估 **指標值**，也就是所設定指標查詢或公式的值。條件表單中沒有篩選器類型選擇器；它會顯示 **指標**、**彙總**、**條件** 和 **閾值**。
 
 ### 彙總類型
 
@@ -107,22 +109,22 @@ flowchart TB
 | --- | --- |
 | 平均 | 時間視窗內的平均值 |
 | 總和 | 所有值的總和 |
-| Maximum Value | 時間視窗內的最高值 |
-| Minimum Value | 時間視窗內的最低值 |
-| All Values | 所有值都必須符合條件，並且要涵蓋整個時間視窗 |
-| Any Value | 至少有一個值符合即可 |
+| 最大值 | 時間視窗內的最高值 |
+| 最小值 | 時間視窗內的最低值 |
+| 所有值 | 所有值都必須符合條件，並且要涵蓋整個時間視窗 |
+| 任一值 | 至少有一個值符合即可 |
 
 ### 條件類型
 
-靜態閾值會與你輸入的 **閾值** 比較：**大於**、**小於**、**大於或等於**、**小於或等於** 和 **等於**。**無資料** 在查詢於視窗內沒有傳回任何資料時符合，**有資料** 在傳回了資料時符合。
+靜態閾值會與你輸入的 **閾值** 比較：**大於**、**小於**、**大於或等於**、**小於或等於**、**等於** 和 **不等於**。**無資料** 在查詢於視窗內沒有傳回任何資料時符合，**有資料** 在傳回了資料時符合。
 
 以基準為依據的異常偵測不需要閾值。選擇以下其中一個條件後，表單會改為顯示 **敏感度** 和 **基準視窗**：
 
 | 條件 | 值出現以下情況時符合 |
 | --- | --- |
-| **Anomalously High** | 高於預期範圍 |
-| **Anomalously Low** | 低於預期範圍 |
-| **Anomalous** | 往任一方向偏離預期範圍 |
+| **異常偏高** | 高於預期範圍 |
+| **異常偏低** | 低於預期範圍 |
+| **異常** | 往任一方向偏離預期範圍 |
 
 每個樣本都會與依 **基準視窗**（預設 14 天；也可選 28、60 或 90 天）建立的、一週中同一小時的基準比較。**敏感度** 決定預期範圍的寬度：**低 (4σ — 僅限明顯偏差)**、預設的 **中 (3σ — 建議)**，或 **高 (2σ — 雜訊較多，適用於非常穩定的服務)**。在一週中的這一小時累積兩週的歷史之前，異常條件會停留在「Learning」狀態，不會產生警示。 此監測器依屬性篩選查詢，因此每個查詢以及分組查詢的每個序列都與自身的歷史比較，回溯範圍取決於您的指標的保留時長。如果不足兩週，總和、計數或針對直方圖的查詢會一直保持這個狀態，其餘查詢則與該指標的所有序列比較。直方圖的百分位數始終保持這個狀態。
 
@@ -147,7 +149,9 @@ flowchart TB
 | etcd No Leader | 控制平面 | etcd 沒有選出領導者 | 嚴重 |
 | API Server Request Saturation | 控制平面 | API 伺服器在整個視窗內持有 200 個以上正在處理的請求 | 嚴重 |
 | Scheduler Backlog | 排程中 | 排程器的待處理 Pod 佇列在 5 分鐘內一直不是空的 | 警告 |
-| High Node Disk Usage | 儲存空間 | 節點的檔案系統使用率超過 90% | 警告 |
+| High Node Disk Usage | 儲存空間 | 節點的檔案系統使用率超過 85% | 警告 |
+| Node Image Disk Almost Full | 儲存空間 | 節點存放容器映像的磁碟使用率超過 85% | 警告 |
+| PVC Almost Full | 儲存空間 | 持久卷宣告的使用率超過 90% | 警告 |
 | DaemonSet Pods Not Ready | 工作負載 | DaemonSet 在 15 分鐘內一直有節點上沒有它的就緒 Pod | 警告 |
 | DaemonSet Misscheduled Nodes | 工作負載 | DaemonSet 在不再符合其節點選取器、親和性或容忍度的節點上執行 Pod | 警告 |
 | High Node CPU Request Commitment | 節點 | 節點上容器的 CPU 請求總和超過其可配置 CPU 的 90% | 警告 |
@@ -155,10 +159,17 @@ flowchart TB
 | HPA Saturated at Max Replicas | 工作負載 | 擴展到高於其 `minReplicas` 的 HPA 執行在其 `maxReplicas` 的 90% 以上 | 嚴重 |
 | Pod Memory Saturating Container Limit | 工作負載 | Pod 使用了超過其容器記憶體限制的 90% | 嚴重 |
 | Pod CPU Saturating Container Limit | 工作負載 | Pod 使用了超過其容器 CPU 限制的 90% | 警告 |
+| Cluster Daily Cost Over Budget | 成本 | 叢集過去一天的成本超過 100，這是需要你依自己的情況設定的預算 | 警告 |
+| Namespace Daily Cost Over Budget | 成本 | 某個命名空間過去一天的成本超過 20，這是需要你依自己的情況設定的預算 | 警告 |
+| High Idle Spend | 成本 | 叢集過去一天的成本中有超過 40% 花在閒置容量上 | 警告 |
 
 以個別物件指標為基礎的範本會分別評估每個節點、Pod、Deployment、Job、DaemonSet 或 HPA，因此有多個不健康 Pod 的叢集會為每個 Pod 建立一個事件，而不是整個叢集只建立一個。
 
+成本範本讀取 OneUptime 根據代理程式每小時的成本列寫入的指標，每小時一個資料點，因此它們會把過去一天的資料加總；它們的預算以叢集的貨幣計，預設為 USD。
+
 **High Node CPU Request Commitment** 和 **High Node Memory Request Commitment** 與排程器一樣，只計算尚未結束的 Pod 的請求（request）。處於 Succeeded 或 Failed 的 Pod（例如已完成的 Job 的 Pod）在被刪除之前，叢集仍會回報其請求：這些不計入。
+
+**Node Image Disk Almost Full** 讀取 kubelet 回報的、每個執行中的容器寫入自身檔案的磁碟，因為代理程式本身不回報節點的映像磁碟。在常見配置中這就是映像磁碟，但並非每個節點都如此：如果節點像大多數節點一樣把映像放在根檔案系統上，它就是根檔案系統，因此該範本會與 **High Node Disk Usage** 同時觸發；在 kubelet 的分割映像檔案系統（`KubeletSeparateDiskGC`）下，它是容器寫入的磁碟，而不是映像所在的磁碟；沒有執行中容器的節點則不回報任何內容。只有當某個節點把映像放在自己專用的磁碟上時，叢集的建議才會提供它，此時節點清單會顯示 **映像專用磁碟** 欄；**告警內容** 清單則對任何叢集都列出它。kubelet 預設在存放映像的磁碟使用率達到 85% 時刪除未使用的映像，並在可用空間低於 15% 時逐出 Pod，因此該範本和 **High Node Disk Usage** 會在 85% 時觸發，並在 80% 時讓監測器恢復上線，映像垃圾回收會把磁碟降到這個水準。在映像有專用磁碟的節點上，kubelet 依根檔案系統從 90% 起逐出 Pod，因此在那裡 **High Node Disk Usage** 會在逐出開始之前觸發。
 
 **Cluster Stopped Reporting** 會在叢集的代理程式 10 分鐘內沒有任何資料送達時觸發：代理程式被解除安裝或不斷當機、它的 API 金鑰被撤銷、它失去通往 OneUptime 的路由，或者叢集的 API 伺服器不再回應它。資料恢復後即會解決。資料中斷時，其他範本沒有可比較的資料，會維持最後的狀態，因此要靠這個範本告訴你。
 
@@ -191,7 +202,7 @@ flowchart TB
 :::
 
 :::details CPU 閾值從不觸發
-**Pod CPU Usage** 和 **Node CPU Usage** 的單位是核心而不是百分比，所以閾值 `80` 表示 80 個核心。請以核心為單位設定閾值，或從比較百分比的 **High Node CPU Utilization** 或 **Pod CPU Saturating Container Limit** 開始。
+**Pod CPU 使用量** 和 **節點 CPU 使用量** 的單位是核心而不是百分比，所以閾值 `80` 表示 80 個核心。請以核心為單位設定閾值，或從比較百分比的 **High Node CPU Utilization** 或 **Pod CPU Saturating Container Limit** 開始。
 :::
 
 :::details CrashLoopBackOff Detection 沒有因一次重新啟動而觸發

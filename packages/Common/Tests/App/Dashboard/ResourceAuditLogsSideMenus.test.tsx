@@ -20,6 +20,7 @@ import RouteMap, {
 import Route from "../../../Types/API/Route";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import {
   DESKTOP_WIDTH,
   MOBILE_WIDTH,
@@ -151,18 +152,12 @@ const RESOURCE_CASES: Array<ResourceAuditMenuCase> = [
   {
     name: "SLO",
     menu: (): ReactElement => {
-      return <SloSideMenu modelId={MODEL_ID} />;
+      return <SloSideMenu modelId={MODEL_ID} sliType={SliType.MonitorUptime} />;
     },
     auditPage: PageMap.SLO_VIEW_AUDIT_LOGS,
-    auditSection: "Management",
-    sections: [
-      "Overview",
-      "Activity",
-      "Configuration",
-      "Rules",
-      "Developer",
-      "Management",
-    ],
+    auditSection: "Advanced",
+    // No Configuration section since #9216: Monitors sits in Overview.
+    sections: ["Overview", "Activity", "Rules", "Developer", "Advanced"],
     auditSectionLinks: [
       { title: "Owners", page: PageMap.SLO_VIEW_OWNERS },
       { title: "Settings", page: PageMap.SLO_VIEW_SETTINGS },
@@ -178,26 +173,30 @@ const RESOURCE_CASES: Array<ResourceAuditMenuCase> = [
     auditPage: PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS,
     auditSection: "Advanced",
     sections: [
-      "Basic",
+      "Overview",
       "Resources",
       "Rules",
       "Subscribers",
-      "Notification Logs",
       "Branding",
-      "Security",
-      "AI",
       "Developer",
       "Advanced",
     ],
+    // Consolidated Access & Security and Sharing & Reports lead Advanced.
     auditSectionLinks: [
-      { title: "Embedded Status", page: PageMap.STATUS_PAGE_VIEW_EMBEDDED },
-      { title: "Reports", page: PageMap.STATUS_PAGE_VIEW_REPORTS },
+      {
+        title: "Access & Security",
+        page: PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
+      },
+      {
+        title: "Sharing & Reports",
+        page: PageMap.STATUS_PAGE_VIEW_REPORTS,
+      },
       {
         title: "Custom Fields",
         page: PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS,
       },
       {
-        title: "Advanced Settings",
+        title: "Settings",
         page: PageMap.STATUS_PAGE_VIEW_SETTINGS,
       },
       {
@@ -321,19 +320,24 @@ describe.each(RESOURCE_CASES)(
 );
 
 /*
- * SLO performance and activity precede configuration and the rules. Charts
+ * SLO performance and activity precede the rules: the monitors it measures
+ * right after its Overview (they had a Configuration section of their own,
+ * for that one entry, until #9216), and the Monthly Report beside Metrics,
+ * as both are read rather than set up. Charts
  * remains absent: its history lives in Metrics, and its route only survives
  * for bookmarks.
  */
 const SLO_SECTION_LINKS: Array<ExpectedLink> = [
   { title: "Overview", page: PageMap.SLO_VIEW },
+  { title: "Monitors", page: PageMap.SLO_VIEW_MONITORS },
   { title: "Metrics", page: PageMap.SLO_VIEW_METRICS },
+  { title: "Monthly Report", page: PageMap.SLO_VIEW_MONTHLY_REPORT },
   { title: "Incidents", page: PageMap.SLO_VIEW_INCIDENTS },
   { title: "Alerts", page: PageMap.SLO_VIEW_ALERTS },
   { title: "Feed", page: PageMap.SLO_VIEW_FEED },
-  { title: "Monitors", page: PageMap.SLO_VIEW_MONITORS },
   { title: "Monitor Rules", page: PageMap.SLO_VIEW_MONITOR_RULES },
   { title: "Burn Rate Rules", page: PageMap.SLO_VIEW_BURN_RATE_RULES },
+  { title: "Error Budget Policy", page: PageMap.SLO_VIEW_ERROR_BUDGET_POLICY },
 ];
 
 describe("SLO resource menu", () => {
@@ -351,7 +355,6 @@ describe("SLO resource menu", () => {
     expect([
       ...linksIn("Overview"),
       ...linksIn("Activity"),
-      ...linksIn("Configuration"),
       ...linksIn("Rules"),
     ]).toEqual(
       SLO_SECTION_LINKS.map((link: ExpectedLink): MenuLink => {

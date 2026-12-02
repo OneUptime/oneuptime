@@ -9,18 +9,25 @@
  * the display rules one by one AND the invariant that matters most: a chip's
  * facetKey / value — what the query, the URL and saved views are built
  * from — never change. Only displayKey / displayValue do.
+ *
+ * The helpers take the display half of the entity names
+ * (TelemetryEntityDisplay), which reads nothing: they load in Node as
+ * they are, with nothing stubbed (#11576). The chips named through the
+ * real resolver are TracesEntityChipsThroughResolver.test.ts's.
+ *
+ * And they stay renderer-free (TracesLockedScopeWiring holds them to the
+ * pure describers, never the route map): here a page's settings,
+ * Common/UI/Config - what RouteMap and ProjectUtil read - are a module that
+ * throws as it loads, so a change that drags either in fails this suite at
+ * load. (The config loads in Node since #11575; before, its own "window is
+ * not defined" was the tripwire.)
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
+jest.mock("Common/UI/Config", () => {
+  throw new Error(
+    "TracesEntityDisplay must stay renderer-free, and it loaded Common/UI/Config.",
+  );
 });
 
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import RumApplication from "Common/Models/DatabaseModels/RumApplication";
 import Service from "Common/Models/DatabaseModels/Service";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
@@ -31,10 +38,10 @@ import {
   FacetConfig,
   FacetData,
 } from "Common/UI/Components/TelemetryViewer/types";
-import TelemetryEntityNameResolver, {
+import {
   ResolvedTelemetryEntity,
   TelemetryEntityNameMap,
-} from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+} from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import {
   SpanQueryScope,
   SpanScopeChip,
@@ -81,9 +88,7 @@ import {
   ATTRIBUTE_DISPLAY_NAMES,
   getAttributeDisplayName,
 } from "../../FeatureSet/Dashboard/src/Components/Logs/LogsAttributeFilterChips";
-import { beforeEach, describe, expect, test } from "@jest/globals";
-
-const getListMock: jest.Mock = ModelAPI.getList as unknown as jest.Mock;
+import { describe, expect, test } from "@jest/globals";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const SERVICE_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -1356,87 +1361,6 @@ describe("getTraceEntityOptionLabel", () => {
       }),
     ).toBe("Unknown");
     expect(getTraceEntityOptionLabel({ id: OTHER_ID })).toBe(OTHER_ID);
-  });
-});
-
-describe("end to end with the real resolver", () => {
-  beforeEach(() => {
-    getListMock.mockReset();
-    TelemetryEntityNameResolver.clearCache();
-  });
-
-  test("a hinted RUM scope id is resolved in one request and names the locked chip", async () => {
-    getListMock.mockImplementation(
-      async (args: { modelType: unknown }): Promise<unknown> => {
-        if (args.modelType === RumApplication) {
-          const app: RumApplication = new RumApplication();
-          app.id = new ObjectID(RUM_ID);
-          app.name = "checkout-web";
-          return { data: [app], count: 1 };
-        }
-        return { data: [], count: 0 };
-      },
-    );
-
-    const ids: Array<string> = collectTraceEntityIdsToResolve({
-      chips: [chip("primaryEntityId", RUM_ID)],
-      knownNames: [SERVICE_NAME_MAP],
-    });
-
-    const entityNames: TelemetryEntityNameMap =
-      await TelemetryEntityNameResolver.resolve({
-        ids,
-        projectId: PROJECT_ID,
-        typeHints: buildTraceEntityTypeHints(
-          RUM_ID,
-          ServiceType.RealUserMonitor,
-        ),
-      });
-
-    expect(getListMock).toHaveBeenCalledTimes(1);
-    expect(
-      (getListMock.mock.calls[0]![0] as { modelType: unknown }).modelType,
-    ).toBe(RumApplication);
-
-    expect(
-      resolveTraceChipDisplay(
-        chip("primaryEntityId", RUM_ID, { displayKey: "Service" }),
-        {
-          facetConfigs: FACET_CONFIGS,
-          entityNames,
-          scopeEntityId: RUM_ID,
-          scopeEntityType: ServiceType.RealUserMonitor,
-        },
-      ),
-    ).toMatchObject({
-      displayKey: "RUM Application",
-      displayValue: "checkout-web",
-    });
-  });
-
-  test("a resolver failure leaves the chip on its fallback rather than throwing", async () => {
-    getListMock.mockImplementation(async (): Promise<unknown> => {
-      throw new Error("forbidden");
-    });
-
-    const entityNames: TelemetryEntityNameMap =
-      await TelemetryEntityNameResolver.resolve({
-        ids: [RUM_ID],
-        projectId: PROJECT_ID,
-        typeHints: buildTraceEntityTypeHints(
-          RUM_ID,
-          ServiceType.RealUserMonitor,
-        ),
-      });
-
-    expect(
-      resolveTraceChipDisplay(chip("primaryEntityId", RUM_ID), {
-        facetConfigs: FACET_CONFIGS,
-        entityNames,
-        scopeEntityId: RUM_ID,
-        scopeEntityType: ServiceType.RealUserMonitor,
-      }),
-    ).toMatchObject({ displayKey: "RUM Application", displayValue: RUM_ID });
   });
 });
 

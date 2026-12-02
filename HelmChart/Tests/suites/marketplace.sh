@@ -21,15 +21,23 @@
 #                  every image is a global.azure.images entry; the app gets
 #                  the extension identity, plan and resource Azure fills in;
 #   google-cloud   the schema maps every image and the reporting secret; the
-#                  chart renders an Application and no service account; the
-#                  reporting secret reaches the app; the tester renders.
+#                  chart takes every value the deployer passes (the app's name
+#                  and namespace too) and renders an Application with the
+#                  listing's deploy-info and icon and no service account,
+#                  with every resource one of its components; the
+#                  reporting secret reaches the app; the tester renders laid
+#                  over the chart, as a verification run lays it, in the app's
+#                  image, and asks for OneUptime by the deployment's own host;
+#                  PostgreSQL is built without gosu.
 #
 # The Kubernetes agent's Amazon EKS add-on (aws-eks-addon) is checked the way
 # AWS checks an add-on: AWS's own helm lint and helm template, for every
 # Kubernetes version it names; no hook, no lookup, no CRD, no Release object
 # but .Name and .Namespace; every image from the add-on's registry and named
 # in its version; a Deployment or DaemonSet to follow; the ingestion key only
-# ever read from the buyer's Secret; the configuration's examples rendering.
+# ever read from the buyer's Secret; the configuration's examples rendering;
+# nodes/proxy granted by default on the EKS versions whose nodes may run a
+# kubelet older than 1.33, and dropped by the add-on's kubeletstats.nodesProxy.
 #
 # Everything here is `helm template` and Python: no cluster, no images.
 
@@ -321,19 +329,67 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace google-cloud --version "$
         tail -20 "${WORK_DIR}/google-lint.log" | sed 's/^/        /'
     fi
 
-    # As the deployer runs it: the reporting secret and the domain from the schema.
+    # As the deployer runs it: every property of the schema is a value - the app's name and
+    # namespace, the reporting secret and the domain - which the chart's schema must take.
     render "$GOOGLE_CHART" "${WORK_DIR}/google-cloud.yaml" \
+        --set name=oneuptime --set namespace=oneuptime \
         --set enterpriseMarketplace.googleCloud.reportingSecret=oneuptime-reporting-secret \
         --set host=oneuptime.example.com
     check_common google-cloud "$GOOGLE_CHART" "${WORK_DIR}/google-cloud.yaml" "${GOOGLE_REGISTRY}"
 
     GOOGLE_RENDER="$(cat "${WORK_DIR}/google-cloud.yaml")"
     assert_present "google-cloud: renders the Application resource" "$GOOGLE_RENDER" "kind: Application"
+    # The deployer refuses an Application without the listing's partner and product IDs.
+    assert_present "google-cloud: the Application carries the listing's deploy-info" "$GOOGLE_RENDER" "marketplace.cloud.google.com/deploy-info"
+    # The listing's icon, as a PNG (base64 of the PNG signature), which the console shows with the app.
+    assert_present "google-cloud: the Application carries the listing's icon" "$GOOGLE_RENDER" "data:image/png;base64,iVBORw0KGgo"
     assert_absent "google-cloud: creates no service account" "$GOOGLE_RENDER" "kind: ServiceAccount"
     assert_absent "google-cloud: creates no RBAC" "$GOOGLE_RENDER" "kind: Role"
     assert_present "google-cloud: the app reads the reporting key from the reporting secret" "$GOOGLE_RENDER" "key: reporting-key"
     assert_present "google-cloud: the app reads the consumer from the reporting secret" "$GOOGLE_RENDER" "key: consumer-id"
     assert_present "google-cloud: the app knows the listing's service" "$GOOGLE_RENDER" "$(edition_value google-cloud serviceName)"
+
+    # The console lists an app's components by app.kubernetes.io/name: <app name>, which
+    # Google's deployer adds to every resource without that label (#10989). Rendered as the
+    # deployer renders an app named other than the chart, every resource must leave the label
+    # to the deployer or carry the app's name. A release's chart from before the fix labels
+    # ClickHouse "clickhouse" itself.
+    if [ -n "${MARKETPLACE_RELEASED_CHARTS:-}" ] && ! grep -qF 'define "oneuptime.appNameLabel"' "${GOOGLE_CHART}/templates/_helpers.tpl"; then
+        echo "  SKIP: google-cloud: every resource is one of the app's components: the chart predates #10989"
+    elif helm template myapp "$GOOGLE_CHART" --namespace myns \
+        --set name=myapp --set namespace=myns \
+        --set enterpriseMarketplace.googleCloud.reportingSecret=myapp-reporting-secret \
+        --set host=oneuptime.example.com >"${WORK_DIR}/google-cloud-myapp.yaml" 2>"${WORK_DIR}/google-cloud-myapp.err"; then
+        # Each resource's own labels: the top-level metadata's, not a selector's or a pod's.
+        GOOGLE_OTHER_NAMES="$(python3 - "${WORK_DIR}/google-cloud-myapp.yaml" myapp <<'EOF'
+import re
+import sys
+
+path, app = sys.argv[1], sys.argv[2]
+others = []
+
+for doc in re.split(r"(?m)^---[ \t]*$", open(path, encoding="utf-8").read()):
+    kind = re.search(r"(?m)^kind:[ \t]*(\S+)", doc)
+    metadata = re.search(r"(?m)^metadata:[ \t]*\n((?:[ \t].*\n?|\n)*)", doc)
+
+    if not kind or not metadata:
+        continue
+
+    name = re.search(r"(?m)^  name:[ \t]*(\S+)", metadata.group(1))
+    labels = re.search(r"(?m)^  labels:[ \t]*\n((?:    .*\n?)*)", metadata.group(1))
+    label = re.search(r"(?m)^    app\.kubernetes\.io/name:[ \t]*(.+?)[ \t]*$", labels.group(1)) if labels else None
+
+    if label and label.group(1).strip("\"'") != app:
+        others.append(f"{kind.group(1)} {name.group(1) if name else '?'}: {label.group(1)}")
+
+print("\n".join(others))
+EOF
+)"
+        assert_eq "google-cloud: every resource is one of the app's components" "" "$GOOGLE_OTHER_NAMES"
+    else
+        fail "google-cloud: renders under another app's name"
+        sed 's/^/        /' "${WORK_DIR}/google-cloud-myapp.err" | head -20
+    fi
 
     GOOGLE_IMAGES="$(rendered_images "${WORK_DIR}/google-cloud.yaml")"
     GOOGLE_UNTAGGED="$(grep -v ":${VERSION}$" <<<"$GOOGLE_IMAGES" || true)"
@@ -350,11 +406,30 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace google-cloud --version "$
         --set image.overrides.app=marketplace.gcr.io/oneuptime/oneuptime-enterprise@sha256:aaaa
     assert_present "google-cloud: runs the image the deployer passes" "$(cat "${WORK_DIR}/google-cloud-deployed.yaml")" "marketplace.gcr.io/oneuptime/oneuptime-enterprise@sha256:aaaa"
 
-    render "${GOOGLE_OUT}/apptest/deployer/oneuptime" "${WORK_DIR}/google-cloud-tester.yaml" \
-        --set testerImage="${GOOGLE_REGISTRY}:${VERSION}"
+    # A verification run (mpdev verify, Google's review) lays the tester's files over the
+    # chart's and renders them together, with what the deployer passes.
+    GOOGLE_TESTED="${WORK_DIR}/google-cloud-tested"
+    rm -rf "$GOOGLE_TESTED"
+    cp -R "$GOOGLE_CHART" "$GOOGLE_TESTED"
+    cp -R "${GOOGLE_OUT}/apptest/deployer/oneuptime/." "$GOOGLE_TESTED/"
+    assert_eq "google-cloud: the tester leaves the chart's Chart.yaml as it is" "$(cat "${GOOGLE_CHART}/Chart.yaml")" "$(cat "${GOOGLE_TESTED}/Chart.yaml")"
+    render "$GOOGLE_TESTED" "${WORK_DIR}/google-cloud-tester.yaml" \
+        --set name=oneuptime --set namespace=oneuptime \
+        --set enterpriseMarketplace.googleCloud.reportingSecret=oneuptime-reporting-secret \
+        --set image.overrides.app=marketplace.gcr.io/oneuptime/oneuptime-enterprise@sha256:aaaa \
+        --set host=oneuptime.example.com
     TESTER="$(cat "${WORK_DIR}/google-cloud-tester.yaml")"
     assert_present "google-cloud: the tester is marked for verification" "$TESTER" "marketplace.cloud.google.com/verification: test"
-    assert_present "google-cloud: the tester checks OneUptime through nginx" "$TESTER" "http://oneuptime-nginx.oneuptime.svc"
+    assert_present "google-cloud: the tester checks OneUptime through nginx" "$TESTER" 'value: "oneuptime-nginx.oneuptime.svc"'
+    # By the Service's name, OneUptime takes the request for a status page's custom domain,
+    # and its dashboard is a 404: the tester asks by the deployment's own host.
+    assert_present "google-cloud: the tester asks for OneUptime by its own host" "$TESTER" 'value: "oneuptime.example.com"'
+    assert_present "google-cloud: the tester sends that host as the Host header" "$TESTER" "headers: { host }"
+    # Google's copy of the app's image, which its test cluster pulls; nothing from our registry.
+    assert_present "google-cloud: the tester runs in the app image the deployer passes" "$TESTER" 'image: "marketplace.gcr.io/oneuptime/oneuptime-enterprise@sha256:aaaa"'
+
+    # Google's vulnerability scan refuses gosu, which the official PostgreSQL image carries.
+    assert_present "google-cloud: PostgreSQL is built without gosu" "$(cat "${GOOGLE_OUT}/postgres/Dockerfile")" "apk add --no-cache su-exec"
 
     DOCKERFILE="$(cat "${GOOGLE_OUT}/Dockerfile")"
     assert_present "google-cloud: the deployer builds on Google's helm deployer" "$DOCKERFILE" "gcr.io/cloud-marketplace-tools/k8s/deployer_helm"
@@ -364,6 +439,11 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace google-cloud --version "$
     assert_present "google-cloud: the build stage is the one a dry run builds" "$DOCKERFILE" " AS build"
     assert_present "google-cloud: the deployer ships the chart" "$DOCKERFILE" "ADD chart/oneuptime /tmp/chart"
     assert_present "google-cloud: the deployer ships the tester" "$DOCKERFILE" "COPY --from=build /tmp/test/oneuptime.tar.gz /data-test/chart/"
+    # deployer_helm 13.0.18's kubectl is built with Go 1.26.10, which Google's scan refuses
+    # (CVE-2026-97040): the deployer runs a pinned kubectl, checked against its sha256, instead.
+    assert_present "google-cloud: the deployer replaces deployer_helm's kubectl" "$DOCKERFILE" "COPY --from=build /tmp/kubectl /opt/kubectl/v1.37/kubectl"
+    assert_present "google-cloud: the deployer's kubectl is checked against its sha256" "$DOCKERFILE" 'echo "${KUBECTL_SHA256}  /tmp/kubectl" | sha256sum -c -'
+    assert_present "google-cloud: the build stops if deployer_helm's kubectl moved" "$DOCKERFILE" 'test "$(readlink -f /opt/kubectl/default)" = /opt/kubectl/v1.37'
 else
     fail "google-cloud: builds"
 fi
@@ -486,6 +566,75 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws-eks-addon --version "
     assert_absent "aws-eks-addon: on Fargate, no DaemonSet" "$FARGATE" "kind: DaemonSet"
     assert_present "aws-eks-addon: on Fargate, the log tailer reads pod logs" "$FARGATE" "image: \"${ADDON_REGISTRY}/kubernetes-log-tailer:${VERSION}\""
 
+    # nodes/proxy (#9928). A kubelet older than Kubernetes 1.33 lists its node's pods only for it,
+    # and a kubelet may be three minor versions behind EKS's, so auto grants it on 1.34 and 1.35
+    # and not from 1.36. A buyer whose nodes all run 1.33 or later drops it with the add-on's own
+    # value (kubeletstats.nodesProxy), and CIS 5.1.10 then passes; the pod list is read with
+    # nodes/pods, which the role always grants.
+    agent_role_grants() {
+        # agent_role_grants <rendered.yaml> <resource> -> yes or no, of the agent's own ClusterRole
+        python3 - "$1" "$2" <<'PY'
+import sys
+
+rendered, resource = sys.argv[1], sys.argv[2]
+roles = [
+    doc
+    for doc in open(rendered, encoding="utf-8").read().split("\n---\n")
+    if "\nkind: ClusterRole\n" in "\n" + doc and "\n  name: kubernetes-agent\n" in doc
+]
+if len(roles) != 1:
+    sys.exit(f"{rendered}: {len(roles)} ClusterRoles named kubernetes-agent")
+print("yes" if f"\n      - {resource}\n" in roles[0] else "no")
+PY
+    }
+
+    while read -r kubernetes; do
+        expected="no"
+        if [ "$(printf '%s\n' "$kubernetes" 1.36 | sort -V | head -n 1)" != "1.36" ]; then
+            expected="yes"
+        fi
+        assert_eq "aws-eks-addon: on EKS ${kubernetes}, nodes/proxy by default: ${expected}" \
+            "$expected" "$(agent_role_grants "${WORK_DIR}/aws-eks-addon-${kubernetes}.yaml" nodes/proxy)"
+        if [ "$expected" = "yes" ]; then
+            assert_present "aws-eks-addon: on EKS ${kubernetes}, the role says it grants nodes/proxy for the kubelet's pod list" \
+                "$(cat "${WORK_DIR}/aws-eks-addon-${kubernetes}.yaml")" 'oneuptime.com/nodes-proxy: "kubelet-pods"'
+        fi
+    done < <(addon_field compatibleKubernetesVersions)
+
+    OLDEST="$(addon_field compatibleKubernetesVersions | head -n 1)"
+    # The role says it is the add-on's, so the cluster's Compliance page names the add-on's
+    # configuration value that drops nodes/proxy, not a Helm --set its buyer cannot run.
+    assert_present "aws-eks-addon: the agent's role says it is the add-on, for the Compliance page" \
+        "$(cat "${WORK_DIR}/aws-eks-addon-${OLDEST}.yaml")" 'oneuptime.com/installed-as: "aws-eks-addon"'
+    ADDON_NO_NODES_PROXY_VALUES="${WORK_DIR}/aws-eks-addon-no-nodes-proxy.json"
+    printf '%s\n' '{"kubeletstats": {"nodesProxy": false}}' >"$ADDON_NO_NODES_PROXY_VALUES"
+    if [ -n "$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print("" if {"kubeletstats": {"nodesProxy": False}} in s["examples"] else "missing")' "${ADDON_CHART}/aws_mp_configuration_schema.json")" ]; then
+        fail "aws-eks-addon: the configuration's examples drop nodes/proxy"
+    else
+        pass "aws-eks-addon: the configuration's examples drop nodes/proxy"
+    fi
+    render_addon "${WORK_DIR}/aws-eks-addon-no-nodes-proxy.yaml" "$OLDEST" --set clusterName=prod-eks -f "$ADDON_NO_NODES_PROXY_VALUES"
+    NO_NODES_PROXY="$(cat "${WORK_DIR}/aws-eks-addon-no-nodes-proxy.yaml")"
+    assert_eq "aws-eks-addon: {\"kubeletstats\": {\"nodesProxy\": false}} drops nodes/proxy on EKS ${OLDEST}" \
+        "no" "$(agent_role_grants "${WORK_DIR}/aws-eks-addon-no-nodes-proxy.yaml" nodes/proxy)"
+    assert_eq "aws-eks-addon: and still reads each node's pod list with nodes/pods" \
+        "yes" "$(agent_role_grants "${WORK_DIR}/aws-eks-addon-no-nodes-proxy.yaml" nodes/pods)"
+    assert_absent "aws-eks-addon: and the role names no reason for it" "$NO_NODES_PROXY" "oneuptime.com/nodes-proxy"
+    assert_present "aws-eks-addon: and the node collector still runs" "$NO_NODES_PROXY" "kind: DaemonSet"
+
+    # On Fargate no node collector runs: what keeps nodes/proxy there is the cost Prometheus, which
+    # reads cAdvisor through the API server, and cost.enabled false drops it.
+    render_addon "${WORK_DIR}/aws-eks-addon-fargate-no-nodes-proxy.yaml" "$OLDEST" --set clusterName=prod-eks \
+        --set preset=eks-fargate --set cost.enabled=true -f "$ADDON_NO_NODES_PROXY_VALUES"
+    assert_eq "aws-eks-addon: on Fargate, the value leaves the cost Prometheus its nodes/proxy" \
+        "yes" "$(agent_role_grants "${WORK_DIR}/aws-eks-addon-fargate-no-nodes-proxy.yaml" nodes/proxy)"
+    assert_present "aws-eks-addon: and the role says that is what it is for" \
+        "$(cat "${WORK_DIR}/aws-eks-addon-fargate-no-nodes-proxy.yaml")" 'oneuptime.com/nodes-proxy: "cost-prometheus"'
+    render_addon "${WORK_DIR}/aws-eks-addon-fargate-no-cost.yaml" "$OLDEST" --set clusterName=prod-eks \
+        --set preset=eks-fargate
+    assert_eq "aws-eks-addon: on Fargate with cost off, as it is by default there, no nodes/proxy" \
+        "no" "$(agent_role_grants "${WORK_DIR}/aws-eks-addon-fargate-no-cost.yaml" nodes/proxy)"
+
     # A buyer's configuration values, as the schema's examples give them (JSON is YAML).
     python3 -c 'import json,sys; [open(f"{sys.argv[2]}-{i}.json", "w").write(json.dumps(e)) for i, e in enumerate(json.load(open(sys.argv[1]))["examples"])]' \
         "${ADDON_CHART}/aws_mp_configuration_schema.json" "${WORK_DIR}/aws-eks-addon-example"
@@ -535,9 +684,13 @@ for marketplace in aws azure google-cloud aws-eks-addon; do
     fi
 
     PLANNED="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["images"]))' "$PLAN")"
+    # An image the plan gives a build context (PostgreSQL, on Google Cloud) is built, not copied.
+    PLANNED_BUILDS="$(python3 -c 'import json,sys; print(sum(1 for image in json.load(open(sys.argv[1]))["images"] if image.get("build")))' "$PLAN")"
     MIRROR="$(bash "${MARKETPLACE_DIR}/mirror-images.sh" "$PLAN" --dry-run 2>&1 || true)"
     COPIES="$(grep -cE '^\+ crane (copy|index filter) ' <<<"$MIRROR" || true)"
-    assert_eq "${marketplace}: mirror-images.sh copies every image" "$PLANNED" "$COPIES"
+    BUILDS="$(grep -cE '^\+ docker buildx build ' <<<"$MIRROR" || true)"
+    assert_eq "${marketplace}: mirror-images.sh copies every image it does not build" "$((PLANNED - PLANNED_BUILDS))" "$COPIES"
+    assert_eq "${marketplace}: mirror-images.sh builds every image the plan gives a build context" "$PLANNED_BUILDS" "$BUILDS"
 
     case "$marketplace" in
         aws | aws-eks-addon)

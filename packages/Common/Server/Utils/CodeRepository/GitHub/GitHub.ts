@@ -24,7 +24,10 @@ import {
 } from "../../../EnvironmentConfig";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
+import ArrayUtil from "../../../../Utils/Array";
 import * as crypto from "crypto";
+import { CodeHostFileExpected } from "../CodeHost/CodeHostTypes";
+import CodeHostFilesMovedError from "../CodeHost/CodeHostFilesMovedError";
 
 /**
  * Error thrown when a GitHub App installation is no longer valid (e.g., uninstalled from GitHub)
@@ -75,7 +78,20 @@ export interface GitHubFileContent {
   sizeInBytes: number;
   totalLines: number;
   htmlUrl: string;
+  // The file's git blob SHA, which GitHub answers with its contents.
+  blobSha?: string | undefined;
 }
+
+/*
+ * What is at a path on a branch (getFileBlobShas): the git blob SHA of the
+ * file there, null where there is none - or why it could not be read.
+ */
+export type GitHubFileBlob =
+  | { filePath: string; blobSha: string | null }
+  | { filePath: string; failure: string };
+
+// How many paths getFileBlobShas reads at once.
+const FILE_BLOB_READS_AT_ONCE: number = 4;
 
 // One branch's head, plus whether GitHub considers it protected.
 export interface GitHubBranchInfo {
@@ -90,10 +106,33 @@ export interface GitHubFileChange {
   content: string;
 }
 
+// One entry of a git tree: its mode, its type ("blob", "tree", "commit") and its object's SHA.
+interface GitHubTreeEntry {
+  mode: string;
+  type: string;
+  sha: string;
+}
+
+interface GitHubTreeEntries {
+  entries: Map<string, GitHubTreeEntry>;
+  // GitHub left some entries out: the tree has more than it lists at once.
+  isTruncated: boolean;
+}
+
 export interface GitHubCommitResult {
   commitSha: string;
   branchName: string;
   htmlUrl: string;
+}
+
+// A code fix's pull request OneUptime opened, or found open (openFixPullRequest).
+export interface GitHubOpenedFixPullRequest {
+  id: number;
+  number: number;
+  htmlUrl: string;
+  title: string;
+  // False when GitHub said one was open for the branch already, and this is it.
+  isNew: boolean;
 }
 
 // The commit a pull request merged as: a full or abbreviated SHA.
@@ -712,6 +751,34 @@ export default class GitHubUtil extends HostedCodeRepository {
     }
 
     return GitHubUtil.mapGitHubPullRequestToState(result.data);
+  }
+
+  /*
+   * A pull request's state, and once merged its merge commit and time,
+   * through the GitHub App installation: what OneUptime follows a pull
+   * request a person linked to a security case by (#10604).
+   */
+  @CaptureSpan()
+  public static async getPullRequestMerge(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    pullRequestNumber: number;
+  }): Promise<GitHubPullRequestMerge> {
+    const tokenData: GitHubInstallationToken =
+      await GitHubUtil.getInstallationAccessToken(data.installationId, {
+        permissions: {
+          pull_requests: "read",
+          metadata: "read",
+        },
+      });
+
+    return GitHubUtil.getPullRequestMergeWithToken({
+      token: tokenData.token,
+      organizationName: data.organizationName,
+      repositoryName: data.repositoryName,
+      pullRequestNumber: data.pullRequestNumber,
+    });
   }
 
   // getPullRequestStateWithToken, with the merge commit and time once merged.
@@ -1505,13 +1572,88 @@ export default class GitHubUtil extends HostedCodeRepository {
       return null;
     }
 
+    const blobSha: string = (result.data["sha"] as string) || "";
+
     return {
       content: content,
       filePath: data.filePath,
       sizeInBytes: sizeInBytes,
       totalLines: GitHubUtil.countLines(content),
       htmlUrl: (result.data["html_url"] as string) || "",
+      ...(blobSha ? { blobSha: blobSha } : {}),
     };
+  }
+
+  /*
+   * The git blob SHA of the file at each path on a branch, as a commit made
+   * there now would find it (issue #6313): null where there is no file, or
+   * why it could not be read - a folder there, or GitHub's own answer. One
+   * token for every path, read a few at a time over the Contents API, which
+   * answers a file's SHA at any size it serves.
+   */
+  @CaptureSpan()
+  public static async getFileBlobShas(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    branchName: string;
+    filePaths: Array<string>;
+  }): Promise<Array<GitHubFileBlob>> {
+    if (data.filePaths.length === 0) {
+      return [];
+    }
+
+    const tokenData: GitHubInstallationToken =
+      await GitHubUtil.getInstallationAccessToken(data.installationId, {
+        permissions: { contents: "read", metadata: "read" },
+      });
+
+    return await ArrayUtil.mapWithConcurrency(
+      data.filePaths,
+      FILE_BLOB_READS_AT_ONCE,
+      async (filePath: string): Promise<GitHubFileBlob> => {
+        const encodedPath: string = filePath
+          .split("/")
+          .map((segment: string) => {
+            return encodeURIComponent(segment);
+          })
+          .join("/");
+
+        try {
+          const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
+            await API.get({
+              url: URL.fromString(
+                `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/contents/${encodedPath}?ref=${encodeURIComponent(data.branchName)}`,
+              ),
+              headers: GitHubUtil.buildApiHeaders(tokenData.token),
+            });
+
+          if (result instanceof HTTPErrorResponse) {
+            return result.statusCode === 404
+              ? { filePath, blobSha: null }
+              : {
+                  filePath,
+                  failure: `GitHub answered ${result.statusCode} for it.`,
+                };
+          }
+
+          // A folder is a list of its entries: no file to write over.
+          if (Array.isArray(result.data)) {
+            return { filePath, failure: "It is a folder on GitHub." };
+          }
+
+          const sha: unknown = result.data["sha"];
+
+          return typeof sha === "string" && sha
+            ? { filePath, blobSha: sha }
+            : { filePath, failure: "GitHub did not say which version it is." };
+        } catch (error) {
+          logger.debug(error);
+
+          return { filePath, failure: "GitHub could not be reached." };
+        }
+      },
+    );
   }
 
   /*
@@ -1729,6 +1871,14 @@ export default class GitHubUtil extends HostedCodeRepository {
    * This deliberately does NOT decide what may be written to: enforcing the
    * default/protected-branch refusal is the caller's job, because only the
    * caller knows the trust context of the change.
+   *
+   * Held to the files as they were read (expected, issue #6331): the head's
+   * tree, which step 3 reads anyway, must still have each of them as read -
+   * a push that landed since is refused before anything is written, never
+   * built on and written over (CodeHostFilesMovedError). And the branch only
+   * moves as a fast-forward, so a push while the commit is made refuses it
+   * too; one to other files only is no reason to - the commit is built once
+   * more on the branch's new head, its files held again.
    */
   @CaptureSpan()
   public static async commitFilesToBranch(data: {
@@ -1738,6 +1888,7 @@ export default class GitHubUtil extends HostedCodeRepository {
     branchName: string;
     changes: Array<GitHubFileChange>;
     commitMessage: string;
+    expected?: ReadonlyArray<CodeHostFileExpected> | undefined;
   }): Promise<GitHubCommitResult> {
     if (data.changes.length === 0) {
       throw new BadDataException("No file changes were provided to commit.");
@@ -1750,6 +1901,54 @@ export default class GitHubUtil extends HostedCodeRepository {
 
     const headers: Headers = GitHubUtil.buildApiHeaders(tokenData.token);
     const repoApiUrl: string = `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}`;
+
+    // A blob per changed file, made once, whichever head the commit is built on.
+    const blobShas: Map<string, string> = new Map<string, string>();
+
+    for (let attempt: number = 1; ; attempt++) {
+      const made: GitHubCommitResult | "moved" =
+        await GitHubUtil.commitOnBranchHead({
+          ...data,
+          headers,
+          repoApiUrl,
+          blobShas,
+        });
+
+      if (made !== "moved") {
+        return made;
+      }
+
+      // Moved while it was made: once more on its new head, held again - then refused.
+      if (!data.expected || attempt >= 2) {
+        throw new CodeHostFilesMovedError({
+          filePaths: data.changes.map((change: GitHubFileChange): string => {
+            return change.filePath;
+          }),
+          reason:
+            "GitHub did not move the branch: it changed while the commit was being made.",
+        });
+      }
+    }
+  }
+
+  /*
+   * One commit built on the branch's head as it is now, and the branch moved
+   * to it as a fast-forward (commitFilesToBranch): the commit, or "moved"
+   * when the branch moved meanwhile and GitHub refused to move it.
+   */
+  private static async commitOnBranchHead(data: {
+    branchName: string;
+    changes: Array<GitHubFileChange>;
+    commitMessage: string;
+    expected?: ReadonlyArray<CodeHostFileExpected> | undefined;
+    organizationName: string;
+    repositoryName: string;
+    headers: Headers;
+    repoApiUrl: string;
+    blobShas: Map<string, string>;
+  }): Promise<GitHubCommitResult | "moved"> {
+    const headers: Headers = data.headers;
+    const repoApiUrl: string = data.repoApiUrl;
 
     // 1. Where the branch currently points.
     const refResult: HTTPErrorResponse | HTTPResponse<JSONObject> =
@@ -1793,29 +1992,80 @@ export default class GitHubUtil extends HostedCodeRepository {
      * that reviewers skim past, so it must be right here rather than caught in
      * review.
      */
-    const existingModes: Map<string, string> =
-      await GitHubUtil.getTreeEntryModes({
-        repoApiUrl,
-        headers,
-        treeSha: baseTreeSha,
+    const baseTree: GitHubTreeEntries = await GitHubUtil.getTreeEntries({
+      repoApiUrl,
+      headers,
+      treeSha: baseTreeSha,
+    });
+    const existingModes: Map<string, string> = new Map<string, string>();
+
+    for (const [path, entry] of baseTree.entries.entries()) {
+      existingModes.set(path, entry.mode);
+    }
+
+    /*
+     * Each file it is held to, as this head has it (issue #6331): a file
+     * that is not as it was read changed after the read - refused here,
+     * before anything is written. A path a tree too large for GitHub to
+     * list whole leaves out cannot be held: it is written as GitHub has it,
+     * as it always was, and the fast-forward below still refuses a push
+     * that lands while the commit is made.
+     */
+    const moved: Array<string> = [];
+
+    for (const expected of data.expected || []) {
+      const isWritten: boolean = data.changes.some(
+        (change: GitHubFileChange): boolean => {
+          return change.filePath === expected.filePath;
+        },
+      );
+      const entry: GitHubTreeEntry | undefined = baseTree.entries.get(
+        expected.filePath,
+      );
+
+      if (!isWritten || (!entry && baseTree.isTruncated)) {
+        continue;
+      }
+
+      const blobThere: string | null =
+        entry && entry.type === "blob" ? entry.sha : null;
+
+      if (blobThere !== expected.blobSha) {
+        moved.push(expected.filePath);
+      }
+    }
+
+    if (moved.length > 0) {
+      throw new CodeHostFilesMovedError({
+        filePaths: moved,
+        reason:
+          "GitHub has a file the commit writes otherwise than it was read.",
       });
+    }
 
     // 4. A blob per changed file, carrying the path's existing mode forward.
     const treeEntries: JSONArray = [];
 
     for (const change of data.changes) {
-      const blobResult: HTTPErrorResponse | HTTPResponse<JSONObject> =
-        await API.post({
-          url: URL.fromString(`${repoApiUrl}/git/blobs`),
-          data: {
-            content: Buffer.from(change.content, "utf8").toString("base64"),
-            encoding: "base64",
-          },
-          headers: headers,
-        });
+      let blobSha: string | undefined = data.blobShas.get(change.filePath);
 
-      if (blobResult instanceof HTTPErrorResponse) {
-        throw blobResult;
+      if (!blobSha) {
+        const blobResult: HTTPErrorResponse | HTTPResponse<JSONObject> =
+          await API.post({
+            url: URL.fromString(`${repoApiUrl}/git/blobs`),
+            data: {
+              content: Buffer.from(change.content, "utf8").toString("base64"),
+              encoding: "base64",
+            },
+            headers: headers,
+          });
+
+        if (blobResult instanceof HTTPErrorResponse) {
+          throw blobResult;
+        }
+
+        blobSha = blobResult.data["sha"] as string;
+        data.blobShas.set(change.filePath, blobSha);
       }
 
       const existingMode: string | undefined = existingModes.get(
@@ -1838,7 +2088,7 @@ export default class GitHubUtil extends HostedCodeRepository {
         // New files default to a regular non-executable file.
         mode: existingMode || "100644",
         type: "blob",
-        sha: blobResult.data["sha"] as string,
+        sha: blobSha,
       });
     }
 
@@ -1893,6 +2143,14 @@ export default class GitHubUtil extends HostedCodeRepository {
       });
 
     if (updateResult instanceof HTTPErrorResponse) {
+      // The branch moved while the commit was made: GitHub kept the push.
+      if (
+        updateResult.statusCode === 422 &&
+        updateResult.message.toLowerCase().includes("fast forward")
+      ) {
+        return "moved";
+      }
+
       throw updateResult;
     }
 
@@ -2049,6 +2307,177 @@ export default class GitHubUtil extends HostedCodeRepository {
   }
 
   /*
+   * A code fix's pull request, opened by OneUptime itself rather than by the
+   * Runner that pushed its branch (issue #8916): with a token of the
+   * installation for that one repository that can open pull requests and
+   * nothing else, which never leaves the server. So the token a Runner is
+   * handed for the fix needs only to push.
+   *
+   * Ready for review, as a Runner opened it. When GitHub says one is open
+   * for the branch already (422: a Runner asked again after an answer it did
+   * not get), the open one is found and answered instead, so a fix opens
+   * one pull request however often it is asked.
+   */
+  @CaptureSpan()
+  public static async openFixPullRequest(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    baseBranchName: string;
+    headBranchName: string;
+    title: string;
+    body: string;
+  }): Promise<GitHubOpenedFixPullRequest> {
+    const tokenData: GitHubInstallationToken =
+      await GitHubUtil.getRepositoryAccessToken({
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        permissions: { pull_requests: "write", metadata: "read" },
+      });
+
+    const headers: Headers = GitHubUtil.buildApiHeaders(tokenData.token);
+    const repositoryApiUrl: string = `https://api.github.com/repos/${encodeURIComponent(
+      data.organizationName,
+    )}/${encodeURIComponent(data.repositoryName)}`;
+
+    const result: HTTPErrorResponse | HTTPResponse<JSONObject> = await API.post(
+      {
+        url: URL.fromString(`${repositoryApiUrl}/pulls`),
+        data: {
+          base: data.baseBranchName,
+          head: data.headBranchName,
+          title: data.title,
+          body: data.body,
+          draft: false,
+        },
+        headers: headers,
+        options: { sameServerRedirectsOnly: true },
+      },
+    );
+
+    if (!(result instanceof HTTPErrorResponse)) {
+      return GitHubUtil.readOpenedFixPullRequest({
+        pullRequest: result.data,
+        title: data.title,
+        isNew: true,
+      });
+    }
+
+    if (
+      result.statusCode === 422 &&
+      GitHubUtil.describeGitHubError(result)
+        .toLowerCase()
+        .includes("already exists")
+    ) {
+      const existing: HTTPErrorResponse | HTTPResponse<JSONArray> =
+        await API.get<JSONArray>({
+          url: URL.fromString(`${repositoryApiUrl}/pulls`),
+          headers: headers,
+          params: {
+            head: `${data.organizationName}:${data.headBranchName}`,
+            base: data.baseBranchName,
+            state: "open",
+          },
+          options: { sameServerRedirectsOnly: true },
+        });
+
+      if (
+        !(existing instanceof HTTPErrorResponse) &&
+        Array.isArray(existing.data) &&
+        existing.data.length > 0
+      ) {
+        return GitHubUtil.readOpenedFixPullRequest({
+          pullRequest: existing.data[0] as JSONObject,
+          title: data.title,
+          isNew: false,
+        });
+      }
+    }
+
+    throw new BadDataException(
+      `GitHub did not open the pull request. ${GitHubUtil.describeGitHubError(result)}`,
+    );
+  }
+
+  // A pull request GitHub answered with, as a fix records it.
+  private static readOpenedFixPullRequest(data: {
+    pullRequest: JSONObject;
+    title: string;
+    isNew: boolean;
+  }): GitHubOpenedFixPullRequest {
+    const number: number = Number(data.pullRequest["number"]);
+    const id: number = Number(data.pullRequest["id"]);
+    const htmlUrl: unknown = data.pullRequest["html_url"];
+
+    if (
+      !Number.isSafeInteger(number) ||
+      number <= 0 ||
+      typeof htmlUrl !== "string" ||
+      !htmlUrl
+    ) {
+      throw new BadDataException(
+        "GitHub answered with something that is not a pull request.",
+      );
+    }
+
+    return {
+      id: Number.isSafeInteger(id) && id > 0 ? id : number,
+      number,
+      htmlUrl,
+      title:
+        typeof data.pullRequest["title"] === "string" &&
+        data.pullRequest["title"]
+          ? (data.pullRequest["title"] as string)
+          : data.title,
+      isNew: data.isNew,
+    };
+  }
+
+  /*
+   * GitHub's words for a refused request in one line: its top-level
+   * `message` on a 422 is only ever "Validation Failed", and what a person
+   * can act on ("A pull request already exists for acme:fix", an unknown
+   * head) is in its `errors`.
+   */
+  public static describeGitHubError(response: HTTPErrorResponse): string {
+    const parts: Array<string> = [];
+    const errorData: JSONObject = (response.data as JSONObject) || {};
+    const message: unknown = errorData["message"] || response.message;
+
+    if (typeof message === "string" && message) {
+      parts.push(message);
+    }
+
+    const errors: unknown = errorData["errors"];
+
+    if (Array.isArray(errors)) {
+      const details: string = errors
+        .map((error: unknown): string => {
+          if (typeof error === "string") {
+            return error;
+          }
+
+          const errorObject: JSONObject = (error as JSONObject) || {};
+
+          return typeof errorObject["message"] === "string"
+            ? (errorObject["message"] as string)
+            : [errorObject["field"], errorObject["code"]]
+                .filter(Boolean)
+                .join(" ");
+        })
+        .filter(Boolean)
+        .join("; ");
+
+      if (details) {
+        parts.push(`(${details})`);
+      }
+    }
+
+    return parts.join(" ") || `GitHub answered HTTP ${response.statusCode}`;
+  }
+
+  /*
    * True when a failed create-PR response is GitHub refusing the DRAFT state
    * specifically — an HTTP 422 whose message or errors name drafts, e.g.
    * "Draft pull requests are not supported in this repository."
@@ -2082,12 +2511,20 @@ export default class GitHubUtil extends HostedCodeRepository {
    * a path we cannot see its mode for simply falls back to the 100644 default,
    * which is the same behaviour as treating it as a new file.
    */
-  private static async getTreeEntryModes(data: {
+  /*
+   * Every entry of a tree, by its path: its mode, its type and its object's
+   * SHA - and whether GitHub listed it whole, which it does not for a tree
+   * of more entries than it answers at once.
+   */
+  private static async getTreeEntries(data: {
     repoApiUrl: string;
     headers: Headers;
     treeSha: string;
-  }): Promise<Map<string, string>> {
-    const modes: Map<string, string> = new Map<string, string>();
+  }): Promise<GitHubTreeEntries> {
+    const entries: Map<string, GitHubTreeEntry> = new Map<
+      string,
+      GitHubTreeEntry
+    >();
 
     const result: HTTPErrorResponse | HTTPResponse<JSONObject> = await API.get({
       url: URL.fromString(
@@ -2108,11 +2545,15 @@ export default class GitHubUtil extends HostedCodeRepository {
       const mode: string = entryData["mode"] as string;
 
       if (path && mode) {
-        modes.set(path, mode);
+        entries.set(path, {
+          mode,
+          type: (entryData["type"] as string) || "",
+          sha: (entryData["sha"] as string) || "",
+        });
       }
     }
 
-    return modes;
+    return { entries, isTruncated: result.data["truncated"] === true };
   }
 
   private static buildApiHeaders(token: string): Headers {

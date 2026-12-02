@@ -1,6 +1,6 @@
 # Шаги монитора
 
-`monitor_steps` — это атрибут `oneuptime_monitor`, который говорит, что проверяет монитор и как оценивается каждый результат: адрес для проверки, запрос для отправки и критерии, которые превращают результат в статус монитора, инцидент или оповещение. На этой странице объясняется каждая его часть.
+`monitor_steps` — это атрибут `oneuptime_monitor`, который говорит, что проверяет монитор и как оценивается каждый результат: адрес для проверки, запрос для отправки и критерии, которые превращают результат в статус монитора, инцидент или оповещение. На этой странице объясняется каждая его часть. Панель управления показывает критерии шага на странице монитора **Критерии**, как описано в разделе [Критерии и статусы](/docs/monitor/criteria-and-statuses).
 
 :::cards
 - [Как оценивается проверка](#как-оценивается-проверка): Критерии по порядку и первый совпавший.
@@ -11,7 +11,7 @@
 
 ## Как оценивается проверка
 
-Каждая проверка даёт результат: ответ зонда, значение, которое вернул скрипт, или телеметрию, которую читает проверка. Затем критерии шага оценивают его по порядку. Первый критерий, фильтры которого совпали, решает, что произойдёт: он может изменить статус монитора, открыть инциденты и открыть оповещения. Критерии после него для этой проверки не рассматриваются.
+Каждая проверка даёт результат: ответ зонда, значение, которое вернул скрипт, или телеметрию, которую читает проверка. Затем критерии шага оценивают его по порядку. Первый критерий, фильтры которого совпали, решает, что произойдёт: он может изменить статус монитора, открыть инциденты и открыть оповещения. Критерии после него для этой проверки не рассматриваются, если только он не меняет статус (`change_monitor_status` выключен): тогда критерии после него, которые меняют статус, оцениваются только ради статуса, и статус задаёт первый из них, который совпал. Если не совпал ни один, монитор переходит в свой статус по умолчанию.
 
 ```mermaid title="Как оценивается каждая проверка"
 flowchart TB
@@ -165,6 +165,7 @@ resource "oneuptime_monitor" "website" {
 | `request_type` | string | Веб-сайт, API | HTTP-метод: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` или `PATCH`. Если он не задан, сервер использует `GET`. |
 | `request_headers` | map(string) | Веб-сайт, API | Заголовки для отправки: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Тело запроса в виде текста. |
+| `request_body_format` | string | API | Как отправляется `request_body`: `json`, по умолчанию, для любого значения JSON; `text` для тела запроса, которое отправляется точно так, как написано, например XML или поля формы. |
 | `do_not_follow_redirects` | bool | Веб-сайт, API | Остановиться на первом ответе вместо перехода по перенаправлениям. |
 | `allow_self_signed_certificates` | bool | Веб-сайт, API | Принимать самоподписанный сертификат TLS. |
 | `tls_client_certificate` | string | Веб-сайт, API | Клиентский сертификат для взаимного TLS: PEM или ссылка `{{monitorSecrets.name}}`. |
@@ -172,15 +173,16 @@ resource "oneuptime_monitor" "website" {
 | `tls_client_key_passphrase` | string (чувствительный) | Веб-сайт, API | Парольная фраза закрытого ключа. |
 | `request_timeout_in_ms` | number | Проверки, которые выполняет зонд | Сколько может длиться одна попытка, в миллисекундах. Зонд снижает всё, что выше 60000, до 60000. |
 | `retry_count` | number | Проверки, которые выполняет зонд | Повторные попытки после неудачной первой: `0` проверяет один раз, `3` — до четырёх раз. Зонд снижает всё, что выше 3, до 3. |
-| `custom_code` | string | Custom JavaScript Code, Synthetic | Скрипт, который выполняет шаг. |
+| `custom_code` | string | Пользовательский код JavaScript, Synthetic | Скрипт, который выполняет шаг. |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` и `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` и `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | Повторные попытки, когда скрипт завершается ошибкой: `0` запускает его один раз. |
+| `do_not_sync_fields` | list(string) | Шаблоны мониторов | Поля, которые каждый монитор, созданный из шаблона, оставляет своими, когда шаблон синхронизирует с ним свои шаги, например `monitorDestination` или `dnsMonitor.queryName`: те, что перечисляет его карточка **Настройки синхронизации шаблона**. |
 | `criteria` | list (обязательный) | Все | Как оценивается каждый результат: см. [Атрибуты критерия](#атрибуты-критерия). |
 
 ### Настройки каждого типа монитора
 
-Типы мониторов, у которых есть что настроить помимо адреса, хранят свои настройки (запрос к логам, подключение к базе данных, кластер для наблюдения) в собственном атрибуте, в виде сырого JSON, записанного через `jsonencode()`: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` и `probe_status_monitor`.
+Типы мониторов, у которых есть что настроить помимо адреса, хранят свои настройки (запрос к логам, подключение к базе данных, кластер для наблюдения) в собственном атрибуте, в виде сырого JSON, записанного через `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` и `probe_status_monitor`.
 
 Их JSON такой же, как в панели управления, с ключами в camelCase. ID внутри него записывается так, как его записывает API: `{ _type = "ObjectID", value = "..." }`. Монитор Logs, который считает ошибки одного сервиса:
 
@@ -237,6 +239,10 @@ resource "oneuptime_monitor" "checkout_errors" {
 | `description` | string | Описание, которое показывает панель управления. |
 | `filter_condition` | string (обязательный) | `All`: должен совпасть каждый фильтр. `Any`: достаточно одного. |
 | `filters` | list (обязательный) | Условия, хотя бы одно: см. [Справочник по фильтрам](#справочник-по-фильтрам). |
+| `recovery_filters` | list | Фильтры, как в `filters`, которые должны сработать, прежде чем критерий перестанет действовать, а не сразу, как только его `filters` перестанут срабатывать. |
+| `recovery_filter_condition` | string | Как сочетаются `recovery_filters`: `All` (по умолчанию) или `Any`. |
+| `active_hours` | object | Оценивать критерий только в эти `days` (понедельник — `0`, воскресенье — `6`), с `from` до `to` (`"08:00"`); вне этих часов он пропускается, как отключённый критерий. |
+| `active_hours_timezone` | string | Часовой пояс, в котором читаются `active_hours`, например `Europe/Oslo`. Задавайте его вместе с `active_hours`. |
 | `change_monitor_status` | bool | Меняет ли совпадение статус монитора. |
 | `monitor_status_id` | string | ID `oneuptime_monitor_status`, на который нужно переключиться. Задайте его, когда `change_monitor_status` равно `true`. |
 | `create_incidents` | bool | Открывает ли совпадение инциденты. |
@@ -249,7 +255,7 @@ resource "oneuptime_monitor" "checkout_errors" {
 
 ### Инциденты и оповещения
 
-Элемент `incidents` принимает `title` и `description` (оба обязательны), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` и `is_private`. Элемент `alerts` принимает то же самое, с `alert_severity_id` и `auto_resolve_alert` и без `show_incident_on_status_page`.
+Элемент `incidents` принимает `title` и `description` (оба обязательны), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` и `is_private`. Элемент `alerts` принимает то же самое, с `alert_severity_id` и `auto_resolve_alert` и без `show_incident_on_status_page` и `incident_member_roles`. `incident_member_roles` даёт людям роль в каждом инциденте, который открывает критерий, например руководителя инцидента: один `{ role_id, user_id }` на человека и роль.
 
 Этот критерий переводит монитор в offline, открывает инцидент, который вызывает политику дежурства, и закрывает его, когда сайт возвращается:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### Когда он восстанавливается и когда оценивается
+
+Этот критерий оценивает сайт только в рабочие часы в Осло, с понедельника по пятницу, и держит его в offline, пока сайт 10 минут подряд не ответит на каждую проверку:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## Справочник по фильтрам
 
 У фильтра есть `check_on` (на что смотреть), `filter_type` (как сравнивать) и `value` (с чем сравнивать, в виде строки; не указывайте его для проверок «истина или ложь», таких как `True` и `False`).
 
-Фильтр также может оценивать окно времени вместо последней проверки: задайте `evaluate_over_time = true`, длину окна в `evaluate_over_time_minutes` и в `evaluate_over_time_type` — как читается окно: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` или `Any Value`.
+Фильтр также может оценивать окно времени вместо последней проверки: задайте `evaluate_over_time = true`, длину окна в `evaluate_over_time_minutes` и в `evaluate_over_time_type` — как читается окно: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` или `Previous Check`. `Percentile` сравнивает перцентиль из `evaluate_over_time_percentile` со значением фильтра (95, если не задано). `Count`, `Percentage` и `Status Changes` считают для каждого зонда проверки окна, соответствовавшие условию, их долю в процентах или число переходов между соответствием и несоответствием и сравнивают это число с `evaluate_over_time_count_value` так, как задаёт `evaluate_over_time_count_filter_type` (`Greater Than` 0, если не задано).
 
 `All Values` означает, что каждая проверка в окне нарушила правило, поэтому он совпадает только тогда, когда окно покрыто данными: только что созданный монитор ждёт, пока окно заполнится, вместо того чтобы совпасть на первой проверке. Задайте окно не меньше двух `monitoring_interval` монитора; иначе в окне одна проверка, и «все значения» означает то же, что «любое значение». `Any Value` совпадает на одной нарушающей проверке, так задумано.
 
 `evaluate_over_time_no_data_policy` говорит, что делает фильтр, пока в окне недостаточно данных: `Ignore` (по умолчанию) не совпадает, `Trigger` считает отсутствие данных сбоем, как это делает heartbeat, а `Treat As Zero` сравнивает окно как один ноль.
+
+`Previous Check` сравнивает каждую проверку с предыдущей проверкой того же зонда, сделанной не раньше чем за `evaluate_over_time_minutes` до неё. Измеренное значение не принимает `value`: `filter_type` сравнивает его с предыдущим значением, сдвинутым на `evaluate_over_time_change_value` вверх при `Greater Than` и вниз при `Less Than`, как `Amount` в единицах проверки или как `Percentage` от предыдущего значения — так, как задаёт `evaluate_over_time_change_type` (`Amount` 0, если не задано: любой рост или падение). Фильтр, который бывает истинным или ложным, срабатывает на проверке, которая начала соответствовать условию. Без предыдущей проверки решает `evaluate_over_time_no_data_policy`.
+
+Этот критерий открывает оповещение, когда проверка длится более чем вдвое дольше предыдущей:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### Что может проверять фильтр
 
@@ -302,7 +380,7 @@ criteria = [
 | Веб-сайт / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Порт | `Is Online`, `Response Time (in ms)` (общее время подключения в панели управления), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-сертификат | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-сертификат | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | Входящий запрос | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Входящая почта | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Сервер | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (с `disk_path`), `Server Process Name` |
@@ -318,7 +396,7 @@ criteria = [
 | DNSSEC | `DNSSEC Chain Is Valid`, `DNSSEC DS Record Exists At Parent`, `DNSSEC Signature Expires In Days` |
 | SQL-запрос | `SQL Is Online`, `SQL Query Row Count`, `SQL Query Scalar Value` |
 | Состояние базы данных | `Database Is Online`, `Database Metric` (с JSON в `database_monitor_options`, указывающим ряд, например `jsonencode({ metricType = "oneuptime.monitor.database.connections.used.percent" })`), `Database Collection Error` |
-| Внешняя страница состояния | `External Status Page Is Online`, `External Status Page Active Incidents`, `External Status Page Component Status` |
+| Внешняя страница статуса | `External Status Page Is Online`, `External Status Page Active Incidents`, `External Status Page Component Status` |
 | NTP | `NTP Is Online`, `NTP Is Synchronized`, `NTP Stratum`, `NTP Clock Offset (in ms)`, `NTP Response Time (in ms)`, `NTP Root Dispersion (in ms)` (`NTP Is Online` и `NTP Is Synchronized` не принимают `value`) |
 | Сетевое устройство (SNMP) | `SNMP Device Is Online` (оно отвечает на ping или SNMP), `SNMP Walk Is Succeeding` (false, когда оно отвечает, но обойти его нельзя), `SNMP OID Value` (фильтры SNMP могут принимать JSON в `snmp_monitor_options`) |
 
@@ -402,6 +480,14 @@ monitor_steps = [{
 ## Монитор без шагов
 
 `monitor_steps` необязателен, но у монитора, созданного без него, нет критериев, по которым оценивать результат: зонды пропускают монитор без шагов, и он остаётся в статусе, с которого начал. Ваш state хранит атрибут пустым, и план остаётся чистым. Ручному монитору шаги никогда не нужны: его статус вы задаёте сами. Любому другому типу нужен хотя бы один шаг, чтобы что-то проверять.
+
+## Что сохраняет apply
+
+Apply, который меняет `monitor_steps`, отправляет шаги целиком, и OneUptime заменяет ими шаги, которые хранит. Настройка, которую ваша конфигурация может записать и не записывает, удаляется, как показывает plan. Два вида настроек вместо этого сохраняются так, как их хранит OneUptime, потому что никакой plan не может их показать. Apply сначала читает шаги, которые хранит OneUptime, и завершается ошибкой, ничего не записав, если не может их прочитать.
+
+Настройка, для которой у провайдера нет атрибута, например `snmpMonitor`, который ещё хранят шаги выведенного из употребления типа монитора SNMP, или настройка, которая есть в более новом OneUptime и которую ваша версия провайдера ещё не знает, остаётся на своём шаге, критерии, инциденте или оповещении. Каждая сопоставляется так, как OneUptime сопоставляет их, чтобы сохранить их ID: шаг — по позиции, критерий — по имени, а инцидент или оповещение — по заголовку, иначе по позиции. Когда ваша конфигурация убирает этот шаг, критерий, инцидент или оповещение, настройка уходит вместе с ним.
+
+Настройка, которую вы записываете через `jsonencode()`, например `dns_monitor`, `incident_grouping` или `metric_monitor_options` фильтра, сравнивается по тому, что она записывает. OneUptime может хранить в ней больше — собственное значение по умолчанию или ключ, заданный в панели управления: это не изменение, и apply это сохраняет. Ключ, который вы убираете из `jsonencode()`, удаляется. В списке то, что OneUptime хранит сверх того, сохраняется поэлементно, пока в списке столько же элементов, сколько в списке OneUptime.
 
 ## Формат передачи
 

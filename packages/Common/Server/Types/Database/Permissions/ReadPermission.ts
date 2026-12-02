@@ -6,7 +6,10 @@ import RelationSelect from "../RelationSelect";
 import Select from "../Select";
 import SelectUtil from "../SelectUtil";
 import AccessControlPermission from "./AccessControlPermission";
-import BasePermission, { CheckPermissionBaseInterface } from "./BasePermission";
+import BasePermission, {
+  CheckPermissionBaseInterface,
+  RecordScopeOptions,
+} from "./BasePermission";
 import TablePermission from "./TablePermission";
 import ArrayUtil from "../../../../Utils/Array";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -18,8 +21,9 @@ import ObjectID from "../../../../Types/ObjectID";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import UserAttribution from "../../../../Types/Database/UserAttribution";
 import AllModelTypes from "../../../../Models/DatabaseModels/Index";
-import Permission, { UserPermission } from "../../../../Types/Permission";
+import { UserPermission } from "../../../../Types/Permission";
 import HeldPermissionsUtil from "../../../../Types/HeldPermissions";
+import LabelAccess from "../../../../Types/LabelAccess/LabelAccess";
 import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import { combineWithPrivacyClause } from "../../../Utils/PrivacyFilterUtil";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
@@ -31,6 +35,7 @@ import {
 import { OwnedThroughMetadata } from "../../../../Types/Database/AccessControl/OwnedThrough";
 import Dictionary from "../../../../Types/Dictionary";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
+import PendingInviteeProfiles from "../../../Utils/TeamMember/PendingInviteeProfiles";
 
 // The labelled records a label-less model's rows name, by key column.
 export interface LabelledReferences {
@@ -49,10 +54,16 @@ export interface LabelledReferences {
  * Plain id columns, by "<table>.<column>", that name a record carrying no
  * labels although their names do not say which: a project's single sign-on
  * provider, an ingestion key, the instance, a digest batch, the discovery
- * import a retry tries again, the AI run that opened a code task, the
+ * import a retry tries again, the monitor template change a retry tries
+ * again (changes carry no labels), the AI run that opened a code task, the
  * playbook (playbooks carry no labels) a security case's AI triage
- * suggested, and the audit log entry an audit log export's cursor stands
- * at (entries are kept in ClickHouse and carry no labels).
+ * suggested, the audit log entry an audit log export's cursor stands at
+ * (entries are kept in ClickHouse and carry no labels), the incident or
+ * alert severity an on-call test page runs the On-Call Rules of
+ * (severities carry no labels), the monitor's fire drill an on-call
+ * test page was part of (a drill has no record of its own: it is kept as
+ * its tests alone), and the security case priority OneUptime AI responds
+ * first below (case priorities carry no labels).
  */
 export const PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS: ReadonlySet<string> =
   new Set<string>([
@@ -63,9 +74,45 @@ export const PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS: ReadonlySet<string> =
     "GlobalConfig.instanceId",
     "UserNotificationEmailRollupItem.rollupBatchId",
     "NetworkDeviceDiscoveryImport.retryOfImportId",
+    // The template change a retry tries again (#11266): a MonitorTemplateChange, which carries no labels.
+    "MonitorTemplateChange.retryOfChangeId",
     "AIRun.codeTaskId",
+    // The code task a postmortem's action item became: an AIRun, which carries no labels.
+    "IncidentPostmortemActionItem.codeTaskId",
+    // The code task that opens a Data Security issue group's pull request (#10370): an AIRun too.
+    "DataSecurityIssueGroup.codeTaskId",
+    // The code task whose pull request fixes a Data Security issue in code (#10367): an AIRun too.
+    "DataSecurityIssue.codeFixTaskId",
     "SecurityCase.aiSuggestedPlaybookId",
     "AuditLogExport.cursorEntryId",
+    "OnCallDutyPolicyExecutionLog.testPageSeverityId",
+    /*
+     * The fire drill a test page was part of (#9386): one id, generated as
+     * the drill starts, on every test it started. A drill has no row of its
+     * own, so the id names no labelled record to weigh the test by.
+     */
+    "OnCallDutyPolicyExecutionLog.testPageFireDrillId",
+    // The case priority OneUptime AI responds first below (#10353): a SecurityCasePriority.
+    "Project.securityCaseAiHoldBelowPriorityId",
+  ]);
+
+/*
+ * Plain id columns, by "<table>.<column>", that name a labelled record the
+ * row is not about, so the label rule does not weigh the row by it: a
+ * measurement's backfill cursor, the last incident, alert or maintenance
+ * event its backfill worked out (#8171). A measurement belongs to the
+ * project, whichever record its backfill stands at. Weighed by that record,
+ * a reader limited to labels would lose the measurement whenever its
+ * backfill stopped on a record without them and get it back when the
+ * backfill moved on, and the dashboard would offer a label scope for the
+ * measurement permissions (PermissionScopeNarrowing) that narrows nothing
+ * anybody chose (#8463).
+ */
+export const PLAIN_COLUMNS_NAMING_RECORDS_THE_ROW_IS_NOT_ABOUT: ReadonlySet<string> =
+  new Set<string>([
+    "IncidentMeasurement.backfillCursorId",
+    "AlertMeasurement.backfillCursorId",
+    "ScheduledMaintenanceMeasurement.backfillCursorId",
   ]);
 
 // Worked out once per model class: the columns do not change.
@@ -148,12 +195,18 @@ export type RecordOperation =
   | DatabaseRequestType.Delete;
 
 export default class ReadPermission {
+  /*
+   * `sort`: the order the read asked for, held to the caller's read (#8839).
+   * `options`: how the record rule treats the select (RecordScopeOptions).
+   */
   @CaptureSpan()
   public static async checkReadPermission<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     query: Query<TBaseModel>,
     select: Select<TBaseModel> | null,
     props: DatabaseCommonInteractionProps,
+    sort?: unknown,
+    options?: RecordScopeOptions,
   ): Promise<CheckReadPermissionType<TBaseModel>> {
     // The base permission check adds predicates to the query.
     query = { ...query };
@@ -172,10 +225,25 @@ export default class ReadPermission {
         select,
         props,
         DatabaseRequestType.Read,
+        undefined,
+        sort,
+        options,
       );
 
     // upate query
     query = baseFunctionReturn.query;
+
+    /*
+     * A filter through a relation on a person's name, picture or two-factor
+     * flag matches nobody only invited to the reader's projects, whose
+     * profile the rows withhold (#9823, PendingInviteeProfiles): a search
+     * must not spell it out instead.
+     */
+    query = PendingInviteeProfiles.narrowRelationFilters({
+      modelType: modelType,
+      query: query,
+      props: props,
+    });
 
     let relationSelect: RelationSelect<TBaseModel> = {};
 
@@ -288,26 +356,25 @@ export default class ReadPermission {
       return [];
     }
 
-    const modelPermissions: Array<string> =
+    /*
+     * By the rule the Dashboard locks a record's changes by too
+     * (LabelAccess.getLabelledBlockRows, #11259).
+     */
+    return LabelAccess.getLabelledBlockRows(
+      LabelAccess.readRows(
+        DatabaseCommonInteractionPropsUtil.getUserPermissions(
+          props,
+          PermissionType.Block,
+        ),
+      ),
       HeldPermissionsUtil.getLabelBlockingPermissions(
         TablePermission.getHeldPermissions(props),
         {
           modelPermissions: TablePermission.getTablePermission(modelType, type),
           wildcard: TablePermission.getModelWildcard(modelType, type),
         },
-      ).map((permission: Permission): string => {
-        return permission.toString();
-      });
-
-    return DatabaseCommonInteractionPropsUtil.getUserPermissions(
-      props,
-      PermissionType.Block,
-    ).filter((row: UserPermission): boolean => {
-      return (
-        Boolean(row.labelIds && row.labelIds.length > 0) &&
-        modelPermissions.includes(row.permission.toString())
-      );
-    });
+      ),
+    );
   }
 
   // The labels the caller's blocks take away for the operation on this model.
@@ -495,62 +562,157 @@ export default class ReadPermission {
     query: Query<TBaseModel>,
     labelIds: Array<ObjectID>,
   ): Query<TBaseModel> {
+    const leftIn: {
+      columnName?: string | undefined;
+      condition: FindWhereProperty<any>;
+    } | null = this.getParentBlockedLabelsCondition(modelType, labelIds);
+
+    if (!leftIn) {
+      return query;
+    }
+
+    const column: string = leftIn.columnName || "_id";
+
+    const keyQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
+      [column]: (query as any)[column],
+    } as Query<TBaseModel>);
+
+    (query as any)[column] = combineWithPrivacyClause(
+      this.getSupportedFilter((keyQuery as any)[column]),
+      leftIn.condition,
+    );
+
+    return query;
+  }
+
+  /*
+   * THE RECORDS A BLOCK WITH `labelIds` ON READING THEIR PARENT LEAVES IN
+   * (addParentBlockedLabelsToQuery), as one condition: on the key naming the
+   * parent (`columnName`) - the keys naming a parent carrying none of them,
+   * or by its own block rule for a parent with no labels of its own
+   * (getBlockedLabelsCondition), and the keys naming none - or, for parents
+   * through a join table, on the record's id: the records on no parent
+   * carrying one. Null when the block takes nothing away: no labels, no
+   * parent, or parents whose labels the rule cannot follow. For the read a
+   * related record's column is weighed by (RelatedRecordReach), and the
+   * block on a read of the record itself.
+   */
+  public static getParentBlockedLabelsCondition(
+    modelType: { new (): BaseModel },
+    labelIds: Array<ObjectID>,
+  ): {
+    columnName?: string | undefined;
+    condition: FindWhereProperty<any>;
+  } | null {
     // Nothing to leave out: the declaration is not even looked at.
     if (labelIds.length === 0) {
-      return query;
+      return null;
     }
 
     const parent: { relation: string; column: TableColumnMetadata } | null =
       this.getDeclaredParent(modelType);
 
     if (!parent) {
-      return query;
+      return null;
     }
 
     const parentModelType: { new (): BaseModel } = parent.column
       .modelType as unknown as { new (): BaseModel };
 
-    if (
-      parent.column.type === TableColumnType.Entity &&
-      !new parentModelType().getAccessControlColumn()
-    ) {
-      const parentKept: FindWhereProperty<any> | null =
-        this.getBlockedLabelsCondition(parentModelType, labelIds);
-
-      // The parents name no labelled record: the block takes none away.
-      if (!parentKept) {
-        return query;
-      }
-
+    if (parent.column.type === TableColumnType.Entity) {
       const foreignKey: string = parent.column
         .manyToOneRelationColumn as string;
 
-      const keyQuery: Query<TBaseModel> = QueryUtil.serializeQuery(modelType, {
-        [foreignKey]: (query as any)[foreignKey],
-      } as Query<TBaseModel>);
+      if (!new parentModelType().getAccessControlColumn()) {
+        const parentKept: FindWhereProperty<any> | null =
+          this.getBlockedLabelsCondition(parentModelType, labelIds);
 
-      (query as any)[foreignKey] = combineWithPrivacyClause(
-        this.getSupportedFilter((keyQuery as any)[foreignKey]),
-        QueryHelper.anyOfConditions([
-          { condition: QueryHelper.isNull() },
-          {
-            condition: QueryHelper.inRecordsWhere({
-              tableName: new parentModelType().tableName as string,
-              condition: parentKept,
-            }),
-          },
-        ]),
-      );
+        // The parents name no labelled record: the block takes none away.
+        if (!parentKept) {
+          return null;
+        }
 
-      return query;
+        return {
+          columnName: foreignKey,
+          condition: QueryHelper.anyOfConditions([
+            { condition: QueryHelper.isNull() },
+            {
+              condition: QueryHelper.inRecordsWhere({
+                tableName: new parentModelType().tableName as string,
+                condition: parentKept,
+              }),
+            },
+          ]),
+        };
+      }
+
+      const parentLabelsMeta: ManyToManyMetadata | null =
+        this.getLabelsMetadata(parentModelType);
+
+      if (!parentLabelsMeta) {
+        return null;
+      }
+
+      return {
+        columnName: foreignKey,
+        condition: QueryHelper.parentLinkedToNoneInManyToMany({
+          values: labelIds,
+          ...parentLabelsMeta,
+        }),
+      };
     }
 
-    return this.addRelationLabelBlockToQuery(
+    const links: ParentLabelLinks | null = this.getParentLabelLinks(
       modelType,
-      query,
-      labelIds,
       parent.relation,
       parent.column,
+    );
+
+    if (!links) {
+      return null;
+    }
+
+    return {
+      condition: QueryHelper.noParentLinkedToAnyInManyToMany({
+        values: labelIds,
+        ...links,
+      }),
+    };
+  }
+
+  /*
+   * Whether the label rule has anything of a model's rows to weigh: labels
+   * of its own, or - for a model with none - a labelled record its rows
+   * name by key (getLabelledReferences) or belong to through a join table.
+   * A model whose rows name none is about no label: a grant limited to
+   * labels reaches each of its rows, and a block with labels takes none of
+   * them away (getGrantedLabelsCondition and getBlockedLabelsCondition are
+   * null).
+   */
+  public static namesLabelledRecords(modelType: {
+    new (): BaseModel;
+  }): boolean {
+    if (new modelType().getAccessControlColumn()) {
+      return true;
+    }
+
+    const references: LabelledReferences =
+      ReadPermission.getLabelledReferences(modelType);
+
+    if (references.keys.length > 0 || references.anyKindColumns.length > 0) {
+      return true;
+    }
+
+    const parent: { relation: string; column: TableColumnMetadata } | null =
+      this.getDeclaredParent(modelType);
+
+    return Boolean(
+      parent &&
+        parent.column.type === TableColumnType.EntityArray &&
+        parent.column.modelType &&
+        new (parent.column.modelType as unknown as {
+          new (): BaseModel;
+        })().getAccessControlColumn(),
     );
   }
 
@@ -753,7 +915,7 @@ export default class ReadPermission {
    * a model that names none. A model that names a parent it does not have
    * is misconfigured and refused.
    */
-  private static getDeclaredParent(modelType: { new (): BaseModel }): {
+  public static getDeclaredParent(modelType: { new (): BaseModel }): {
     relation: string;
     column: TableColumnMetadata;
   } | null {
@@ -1039,11 +1201,16 @@ export default class ReadPermission {
    *     boundary, longest name first.
    *
    * Only models that carry labels are kept. Who did something to the row
-   * (`createdByUserId`) names a user, and users carry no labels. A plain id
+   * (`createdByUserId`) names a user, and users carry no labels; nor is the
+   * API key, workflow or MCP client that created or last modified it
+   * (`createdByActorId`, `lastModifiedByActorId`, #10290) a record the row
+   * is about - it is who acted, which every row has. A plain id
    * column whose name says nothing (`resourceId`, which several kinds of
    * resource share) names a record of any kind: it is weighed against every
    * model that carries labels (anyKindColumns), unless it is known to name
-   * a record that carries no labels (PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS).
+   * a record that carries no labels (PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS)
+   * or a record the row is not about, such as a backfill's cursor
+   * (PLAIN_COLUMNS_NAMING_RECORDS_THE_ROW_IS_NOT_ABOUT).
    */
   public static getLabelledReferences(modelType: {
     new (): BaseModel;
@@ -1121,8 +1288,11 @@ export default class ReadPermission {
         column.type !== TableColumnType.ObjectID ||
         !columnName.endsWith("Id") ||
         keyColumns.has(columnName) ||
-        UserAttribution.isColumn(columnName) ||
+        UserAttribution.isDecidedByServer(columnName) ||
         PLAIN_COLUMNS_NAMING_UNLABELLED_RECORDS.has(
+          `${model.tableName}.${columnName}`,
+        ) ||
+        PLAIN_COLUMNS_NAMING_RECORDS_THE_ROW_IS_NOT_ABOUT.has(
           `${model.tableName}.${columnName}`,
         )
       ) {

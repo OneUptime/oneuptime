@@ -211,7 +211,7 @@ Le Database Agent de OneUptime est un OpenTelemetry Collector préconfiguré pou
 
 **Un agent surveille un serveur de base de données.** L'identité est apposée sur tout ce qu'envoie l'agent ; exécutez donc un agent — un répertoire d'installation — par serveur, et un par réplique si vous voulez les répliques sur leurs propres pages.
 
-L'agent se trouve dans le [répertoire DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent) : `docker-compose.yml`, une configuration de collecteur par récepteur (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` et une unité systemd. Un fork ou un remplaçant compatible exécute la configuration de sa famille et indique son propre nom : `DATABASE_SYSTEM=mariadb` exécute `configs/mysql.yaml`, et la base de données s'affiche comme MariaDB.
+L'agent se trouve dans le [répertoire DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent) : `docker-compose.yml`, une configuration de collecteur par récepteur (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` et une unité systemd. Un fork ou un remplaçant compatible exécute la configuration de sa famille et indique son propre nom : `DATABASE_SYSTEM=mariadb` exécute `configs/mysql.yaml`, et la base de données s'affiche comme MariaDB.
 
 ### Avant de commencer
 
@@ -330,7 +330,7 @@ Créez un fichier `.env` à côté (`chmod 600 .env` — il contient un mot de p
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Après la première collecte, la base de données apparaît sous **Bases de donn
 | Variable | Obligatoire | Description |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Oui | L'URL de votre instance OneUptime (par exemple `https://oneuptime.com` ou votre hôte auto-hébergé) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** |
+| `ONEUPTIME_INGESTION_KEY` | Oui | La clé d'ingestion de **Paramètres du projet → Télémétrie & APM → Clés d'ingestion** |
 | `DATABASE_SYSTEM` | Oui | Le moteur, apposé en tant que `db.system.name` : `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` ou `memcached`. `install.sh` accepte les orthographes courantes et télécharge la configuration correspondante |
 | `DATABASE_ENDPOINT` | Oui | `host:port` auquel l'agent se connecte. Utilisez `host.docker.internal:<port>` quand l'agent s'exécute sur la machine de la base de données (voir [Dépannage](#dépannage) si c'est refusé). Pour Elasticsearch / OpenSearch, une URL : `http://host:9200`, ou `https://` pour TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | L'hôte de `DATABASE_ENDPOINT` seul — le récepteur SQL Server prend l'hôte et le port séparément. `install.sh` l'écrit |
@@ -454,8 +454,19 @@ Ses propres variables, dans le même `.env` (le fichier compose ne les transmet 
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Un bundle d'AC au format PEM, monté dans le conteneur (voir les `volumes` en commentaire de `oneuptime-database-ai-agent`), contre lequel vérifier le certificat du serveur quand `DATABASE_TLS_INSECURE=false` |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | l'identité du collecteur | Enregistre l'agent IA comme une autre base de données que celle du collecteur : son identifiant dans OneUptime, ou `<engine>\|<address>:<port>`. Laissez-le vide |
 | `LOG_LEVEL` | `info` | Le niveau de journalisation de l'agent IA : `debug`, `info`, `warn` ou `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` permet à l'agent de lire les bases de données de ce serveur pour Observabilité des données ; toute autre valeur laisse cette lecture désactivée |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | le login de supervision | Le login avec lequel Observabilité des données lit le catalogue. Écrit tel quel : ses `$` ne sont pas doublés |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | Le mot de passe de ce login ; mettez-le entre guillemets simples |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` n'exécute aucun contrôle de données : le catalogue seul |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | le login du catalogue | Le login avec lequel les contrôles de données lisent les lignes |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | Le mot de passe de ce login ; mettez-le entre guillemets simples |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` exécute les contrôles SQL personnalisé et Lignes en échec |
 
 Ce qu'il peut exécuter, comment fonctionnent les corrections et comment le dépanner : [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#serveurs-de-base-de-données).
+
+### Observabilité des données via le même agent
+
+Le même agent peut lire les bases de données PostgreSQL, MySQL et MariaDB de ce serveur pour [Observabilité des données](/docs/data-observability/index) : leurs tables et leurs colonnes, leur fraîcheur et leur volume, les modifications de schéma, et les contrôles que vous configurez. Il lit en lecture seule, avec des logins de son propre environnement et des instructions qu'il construit lui-même, et ne renvoie aucune ligne ni aucun login. Il reste désactivé tant que vous ne définissez pas `ONEUPTIME_DATA_OBSERVABILITY=true` dans le même `.env`. [Connecter une base de données](/docs/data-observability/connect#via-un-database-agent) explique comment choisir l'agent et quels logins lui donner.
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ Placez la configuration de votre moteur dans une ConfigMap et les secrets dans u
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ La documentation d'un récepteur liste ce qu'il peut signaler, pas ce qui arrive
 Un moniteur que vous construisez rattache ses alertes et ses incidents à une base de données quand il nomme la base :
 
 - **Par identifiant.** Un moniteur **Métriques** sur une métrique de moteur, ou un moniteur **Journaux** sur ses événements de requête et son fichier journal, qui filtre sur `oneuptime.database.server.id` — l'identifiant de l'onglet **Documentation** de la base. Pour surveiller de nombreuses bases avec un seul moniteur, regroupez plutôt la requête par `oneuptime.database.server.id` : chaque série se rattache alors à sa propre base et n'est mise en sourdine que par la maintenance planifiée de cette base.
-- **Par point de terminaison.** Les moniteurs **Santé de la base de données** et **SQL Query** se rattachent à la base de données dont les points de terminaison incluent l'hôte et le port auxquels ils se connectent (pour une instance nommée de SQL Server, `host\instance`, son hôte et son instance : le pilote ignore le port pour une instance nommée et demande à SQL Browser celui de l'instance), de même que les moniteurs de métriques et **Traces** qui filtrent `server.address` — avec `server.port`, ou à défaut le port par défaut du moteur que nomme un filtre `db.system.name` ou une métrique de récepteur (`postgresql.backends`). Un moniteur de traces sur les appels en échec vers `orders-db.example.com` appartient à cette base. L'adresse est lue comme celle d'un span ; un filtre `k8s.namespace.name` ou `k8s.cluster.name` à côté d'un nom local au cluster le complète et le qualifie donc ; une sonde ne porte aucun cluster, elle ne correspond donc à un nom qui ne se résout qu'au sein d'un cluster que tant que la base l'a aussi sous forme non qualifiée (un projet avec un seul cluster Kubernetes).
+- **Par point de terminaison.** Les moniteurs **Santé de la base de données** et **Requête SQL** se rattachent à la base de données dont les points de terminaison incluent l'hôte et le port auxquels ils se connectent (pour une instance nommée de SQL Server, `host\instance`, son hôte et son instance : le pilote ignore le port pour une instance nommée et demande à SQL Browser celui de l'instance), de même que les moniteurs de métriques et **Traces** qui filtrent `server.address` — avec `server.port`, ou à défaut le port par défaut du moteur que nomme un filtre `db.system.name` ou une métrique de récepteur (`postgresql.backends`). Un moniteur de traces sur les appels en échec vers `orders-db.example.com` appartient à cette base. L'adresse est lue comme celle d'un span ; un filtre `k8s.namespace.name` ou `k8s.cluster.name` à côté d'un nom local au cluster le complète et le qualifie donc ; une sonde ne porte aucun cluster, elle ne correspond donc à un nom qui ne se résout qu'au sein d'un cluster que tant que la base l'a aussi sous forme non qualifiée (un projet avec un seul cluster Kubernetes).
 
 Le plus rapide est de le construire depuis le graphique lui-même : un graphique ouvert depuis l'onglet **Métriques** de la base de données propose **Créer un moniteur**, qui ouvre un nouveau moniteur de métriques sur cette métrique — avec l'agrégation, les filtres d'attributs et la plage de temps du graphique —, filtré sur le `oneuptime.database.server.id` de la base, de sorte qu'il appartient à la base dès le départ. Une jauge sélectionnée que le graphique additionne sur plusieurs séries — connexions par base de données, un agent par membre du replica set — devient un moniteur qui alerte sur chaque série (un moniteur ne peut pas additionner des séries), et une jauge dont le graphique montre le maximum ou le minimum de ses séries se lit avec Max ou Min ; une ligne sous le bouton l'indique. Le bouton est désactivé, et dit pourquoi, pour un compteur cumulatif (le graphique montre son taux, et un moniteur n'a pas de taux) et pour une métrique qui ne porte pas l'identifiant de la base : les métriques `db.client.*` des applications qui l'appellent, ou le CPU et la mémoire des pods et conteneurs sous lesquels elle s'exécute. Construisez ceux-là depuis l'explorateur de métriques.
 

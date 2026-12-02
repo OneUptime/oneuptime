@@ -33,6 +33,7 @@ import {
 } from "../../../Jobs/NetworkDevice/FetchList";
 import { PROBE_NETWORK_DEVICE_POLL_CONCURRENCY } from "../../../Config";
 import { PROBE_CAPABILITIES } from "../../../Utils/ProbeAPIRequest";
+import NetworkDeviceResponseBatcher from "../../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
 
 /*
  * The probe's half of device-owned polling:
@@ -133,6 +134,8 @@ let querySpy = jest.spyOn(SnmpMonitor, "query");
 let pingSpy = jest.spyOn(PingMonitor, "checkReachability");
 
 beforeEach(() => {
+  NetworkDeviceResponseBatcher.resetForTesting();
+  NetworkDeviceResponseBatcher.configure({ flushIntervalMs: 0, maxRetries: 0 });
   fetchSpy = jest.spyOn(API, "fetch").mockResolvedValue({ data: {} } as never);
   querySpy = jest
     .spyOn(SnmpMonitor, "query")
@@ -143,12 +146,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  NetworkDeviceResponseBatcher.resetForTesting();
   jest.restoreAllMocks();
 });
 
 type FetchCall = {
   url: string;
   body: JSONObject;
+};
+
+type IngestedReport = {
+  url: string;
+  requestBody: JSONObject;
+  report: JSONObject;
 };
 
 function fetchCalls(): Array<FetchCall> {
@@ -161,16 +171,34 @@ function fetchCalls(): Array<FetchCall> {
   });
 }
 
-function ingestCalls(): Array<FetchCall> {
+function ingestBatchCalls(): Array<FetchCall> {
   return fetchCalls().filter((call: FetchCall) => {
-    return call.url.endsWith("/probe/network-device/response/ingest");
+    return call.url.endsWith("/probe/network-device/response/ingest-batch");
   });
 }
 
+function ingestCalls(): Array<IngestedReport> {
+  const reports: Array<IngestedReport> = [];
+
+  for (const call of ingestBatchCalls()) {
+    const batchResponses: Array<JSONObject> =
+      (call.body["responses"] as Array<JSONObject>) || [];
+    for (const report of batchResponses) {
+      reports.push({
+        url: call.url,
+        requestBody: call.body,
+        report: report,
+      });
+    }
+  }
+
+  return reports;
+}
+
 function soleIngestBody(): JSONObject {
-  const ingested: Array<FetchCall> = ingestCalls();
+  const ingested: Array<IngestedReport> = ingestCalls();
   expect(ingested).toHaveLength(1);
-  return ingested[0]!.body;
+  return ingested[0]!.report;
 }
 
 function pingTarget(callIndex: number = 0): Hostname | IPv4 | IPv6 {
@@ -235,7 +263,7 @@ describe("fetchAndPollDevices — fetching this probe's due devices", () => {
     expect(ingestCalls()).toHaveLength(2);
 
     for (const call of ingestCalls()) {
-      expect(call.body["probeCapabilities"]).toContain("snmpTables");
+      expect(call.requestBody["probeCapabilities"]).toContain("snmpTables");
     }
   });
 
@@ -278,16 +306,16 @@ describe("fetchAndPollDevices — fetching this probe's due devices", () => {
     // Only the credentialed device is walked.
     expect(querySpy).toHaveBeenCalledTimes(1);
 
-    // 1 list call + 2 ingest reports.
     const calls: Array<FetchCall> = fetchCalls();
-    expect(calls).toHaveLength(3);
     expect(calls[0]!.url.endsWith("/probe/network-device/list")).toBe(true);
 
-    const ingested: Array<FetchCall> = ingestCalls();
+    const ingested: Array<IngestedReport> = ingestCalls();
     expect(ingested).toHaveLength(2);
-    const reportedIds: Array<unknown> = ingested.map((call: FetchCall) => {
-      return call.body["networkDeviceId"];
-    });
+    const reportedIds: Array<unknown> = ingested.map(
+      (entry: IngestedReport) => {
+        return entry.report["networkDeviceId"];
+      },
+    );
     expect(reportedIds.sort()).toEqual(["device-1", "device-2"]);
   });
 });
@@ -609,19 +637,21 @@ describe("pollDevice — the ping target", () => {
 });
 
 describe("pollDevice — a successful poll's report", () => {
-  test("posts to the ingest endpoint, authenticated as this probe, with a parseable monitoredAt", async () => {
+  test("posts to the batched ingest endpoint, authenticated as this probe, with a parseable monitoredAt", async () => {
     await pollDevice(makeDevice());
 
     const calls: Array<FetchCall> = fetchCalls();
     expect(calls).toHaveLength(1);
     expect(
-      calls[0]!.url.endsWith("/probe/network-device/response/ingest"),
+      calls[0]!.url.endsWith("/probe/network-device/response/ingest-batch"),
     ).toBe(true);
 
-    const body: JSONObject = calls[0]!.body;
+    const outerBody: JSONObject = calls[0]!.body;
+    expect(outerBody["probeId"]).toBe("11111111-2222-3333-4444-555555555555");
+    expect(outerBody["probeKey"]).toBe("test-probe-key");
+
+    const body: JSONObject = soleIngestBody();
     expect(body["networkDeviceId"]).toBe("device-1");
-    expect(body["probeId"]).toBe("11111111-2222-3333-4444-555555555555");
-    expect(body["probeKey"]).toBe("test-probe-key");
 
     // monitoredAt is a parseable ISO-8601 timestamp string.
     const monitoredAt: string = body["monitoredAt"] as string;
@@ -633,12 +663,22 @@ describe("pollDevice — a successful poll's report", () => {
   });
 
   /*
-   * The exact wire shape the server's ingest handler reads. Pinned as a
-   * key set so a renamed or dropped field fails here, not in production
+   * The exact wire shape the server's batched ingest handler reads. Pinned as
+   * key sets so a renamed or dropped field fails here, not in production
    * where it would silently stop a column from being written.
    */
-  test("carries exactly: auth, networkDeviceId, isOnline, pollMode, pingResponse, snmpResponse, monitoredAt", async () => {
+  test("carries exactly: batch auth + capabilities wrapper, and per-report networkDeviceId, isOnline, pollMode, pingResponse, snmpResponse, monitoredAt", async () => {
     await pollDevice(makeDevice());
+
+    const batchCalls: Array<FetchCall> = ingestBatchCalls();
+    expect(batchCalls).toHaveLength(1);
+    expect(Object.keys(batchCalls[0]!.body).sort()).toEqual([
+      "probeCapabilities",
+      "probeId",
+      "probeKey",
+      "probeVersion",
+      "responses",
+    ]);
 
     expect(Object.keys(soleIngestBody()).sort()).toEqual([
       "isOnline",
@@ -646,9 +686,6 @@ describe("pollDevice — a successful poll's report", () => {
       "networkDeviceId",
       "pingResponse",
       "pollMode",
-      "probeCapabilities",
-      "probeId",
-      "probeKey",
       "snmpResponse",
     ]);
   });
@@ -662,9 +699,6 @@ describe("pollDevice — a successful poll's report", () => {
       "networkDeviceId",
       "pingResponse",
       "pollMode",
-      "probeCapabilities",
-      "probeId",
-      "probeKey",
     ]);
   });
 
@@ -769,6 +803,18 @@ describe("pollDevice — a successful poll's report", () => {
     const options: JSONObject = querySpy.mock.calls[0]![1] as JSONObject;
     expect(options["collectTransceivers"]).toBe(true);
     expect(options["transceiverCacheKey"]).toBe("device-1@10.0.0.5");
+  });
+
+  /*
+   * A device's poll is where its SNMP engine ID is kept, whatever version it
+   * is polled with (#11405): every walk of a device asks for it.
+   */
+  test("every device's walk reads its SNMP engine ID, polled over v1 or v2c too", async () => {
+    await pollDevice(makeDevice({}));
+
+    expect((querySpy.mock.calls[0]![1] as JSONObject)["readEngineId"]).toBe(
+      true,
+    );
   });
 
   test("the optics the walk read travel to the server with it, a failed read too", async () => {
@@ -900,11 +946,11 @@ describe("fetchAndPollDevices — batching", () => {
     expect(pingSpy).toHaveBeenCalledTimes(7);
 
     // Every device reports back — failed walks as SNMP failure responses.
-    const ingested: Array<FetchCall> = ingestCalls();
+    const ingested: Array<IngestedReport> = ingestCalls();
     expect(ingested).toHaveLength(7);
     const reportedIds: Array<unknown> = ingested
-      .map((call: FetchCall) => {
-        return call.body["networkDeviceId"];
+      .map((entry: IngestedReport) => {
+        return entry.report["networkDeviceId"];
       })
       .sort();
     expect(reportedIds).toEqual([

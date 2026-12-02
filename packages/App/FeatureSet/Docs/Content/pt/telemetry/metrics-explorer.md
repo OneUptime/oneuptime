@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Um widget de painel"]
 ```
 
-O explorador tem cinco abas:
+O explorador tem seis abas:
 
 | Aba | Para que serve |
 | --- | --- |
 | **Visualizador** | A lista de métricas, cada uma com um pequeno gráfico e o último valor. Abre na última hora. |
 | **Insights** | Quais serviços informam métricas, e quantas. |
 | **IA** | Os problemas que o OneUptime encontra nas suas métricas (valores demais, buckets de histograma que não se ajustam, métricas ausentes), e o que o OneUptime AI fez a respeito. Veja [Melhorar as métricas e adicionar as que faltam com IA](#melhorar-as-métricas-e-adicionar-as-que-faltam-com-ia). |
+| **PromQL** | Consulte suas métricas com PromQL, a linguagem de consulta do Prometheus, e conecte o Grafana a elas. Veja [Consultar métricas com PromQL](/docs/telemetry/promql). |
 | **Guia de configuração** | Como enviar métricas com OpenTelemetry, usando uma das suas chaves de ingestão. |
 | **Configurações** | **Regras de pipeline** e **Regras de gravação**: o que acontece com as métricas quando chegam. |
 
 ## Antes de começar
 
-- **Métricas chegando.** Envie-as com [OpenTelemetry](/docs/telemetry/open-telemetry), ou de um agente como o [coletor OpenTelemetry para hosts](/docs/telemetry/host-otel-collector) ou o [agente Kubernetes](/docs/telemetry/kubernetes-agent).
-- **Uma função que possa ler telemetria.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou uma função personalizada com a permissão Read Telemetry Service Metrics. Veja [Telemetria](/docs/permissions/index#telemetria) para saber quais métricas ela lê.
+- **Métricas chegando.** Envie-as com [OpenTelemetry](/docs/telemetry/open-telemetry), ou de um agente como o [coletor OpenTelemetry para hosts](/docs/telemetry/host-otel-collector) ou o [agente Kubernetes](/docs/telemetry/kubernetes-agent). Até chegarem os primeiros dados, esta página oferece **Configuração guiada**, que leva você dos seus primeiros registros, métricas e traços até os alertas sobre eles, ao lado de **Enviar suas primeiras métricas**, o guia de configuração sozinho.
+- **Uma função que possa ler telemetria.** Proprietário do projeto, Administrador do projeto, Membro do projeto, Visualizador, Administrador de telemetria, Membro de telemetria ou Visualizador de telemetria, ou uma função personalizada com a permissão Read Metrics. Veja [Telemetria](/docs/permissions/index#telemetria) para saber quais métricas ela lê.
 
 ## Encontrar uma métrica
 
@@ -55,21 +56,23 @@ Clique na métrica no **Visualizador**. O explorador abre com uma consulta, `a`,
 
 ### Escolher como agregá-la
 
-Em **Aggregate by**, escolha como os valores de cada ponto do gráfico são combinados: Avg, que é o padrão, Sum, Min, Max, Count, ou um percentil, P50, P75, P90, P95 ou P99. O percentil de uma métrica de histograma, como a duração de uma requisição, é calculado a partir dos buckets dela.
+Em **Agregar por**, escolha como os valores de cada ponto do gráfico são combinados: Avg, que é o padrão, Sum, Min, Max, Count, ou um percentil, P50, P75, P90, P95 ou P99. O percentil de uma métrica de histograma, como a duração de uma requisição, é calculado a partir dos buckets dela.
 
 ### Filtrá-la e agrupá-la
 
-Abra **Filters & grouping**. **Filter by attributes** mantém os pontos de dados cujos atributos correspondem, como uma `http.route` específica, e **Agrupar por** desenha uma linha por valor dos atributos que você escolher, como uma linha por host.
+Abra **Filtros e agrupamento**. **Filtrar por atributos** mantém os pontos de dados cujos atributos correspondem, como uma `http.route` específica, e **Agrupar por** desenha uma linha por valor dos atributos que você escolher, como uma linha por host.
 
 ### Ajustar o gráfico
 
-Abra **Display Settings** para escolher o **Chart type** (linha, área ou barras), desenhar um **Warning Threshold** e um **Critical Threshold** no gráfico, ou ativar **Convert to per-second rate**.
+Abra **Configurações de exibição** para escolher o **Tipo de gráfico** (linha, área ou barras), desenhar um **Limite de aviso** e um **Limite crítico** no gráfico, ou ativar **Converter em taxa por segundo**.
 :::
 
 > [!TIP]
-> Um contador que só cresce, como `system.disk.io`, é mais fácil de ler como taxa. Ative **Convert to per-second rate** para mostrar a rapidez com que ele muda, em vez do total acumulado; o explorador sugere isso quando reconhece um contador assim.
+> Um contador que só cresce, como `system.disk.io`, é mais fácil de ler como taxa. Ative **Converter em taxa por segundo** para mostrar a rapidez com que ele muda, em vez do total acumulado; o explorador sugere isso quando reconhece um contador assim.
 
-Cada consulta desenha o próprio gráfico. Para desenhar uma consulta no mesmo gráfico que a anterior, ative **Overlay with previous query** nas **Display Settings** dela.
+Cada consulta desenha o próprio gráfico. Para desenhar uma consulta no mesmo gráfico que a anterior, ative **Sobrepor à consulta anterior** nas **Configurações de exibição** dela.
+
+Um gráfico sobreposto lê o seu eixo de valores da esquerda na unidade da sua primeira consulta, e converte para ela uma consulta em outra unidade do mesmo tipo, como megabytes em um gráfico em gigabytes. Uma consulta em uma unidade de outro tipo, como bytes em um gráfico em porcentagem, é desenhada em um segundo eixo de valores à direita do gráfico, na sua própria unidade, e a legenda abaixo do gráfico diz em qual eixo cada série é desenhada. Só um terceiro tipo de unidade não se encaixa em nenhum dos eixos: ele é desenhado em uma escala própria, sem eixo, e o gráfico e a chave dizem isso. Leia os valores dele na legenda e na dica.
 
 ## Combinar consultas com uma fórmula
 
@@ -84,6 +87,10 @@ Clique em **Adicionar fórmula** e escreva a **Fórmula** com as variáveis das 
 :::
 
 Uma variável pode ser escrita com ou sem o `$`, em maiúsculas ou minúsculas. Uma fórmula que cita uma consulta que você não definiu avisa isso em vez de desenhar.
+
+Uma consulta que conta o que aconteceu, a soma ou a contagem de um contador ou de um histograma, não tem nenhum ponto de dados em um passo em que nada aconteceu, então uma fórmula a lê como 0 ali: `$b / $a * 100` desenha 0 em um passo sem falha. Um medidor, uma média ou um percentil sem ponto de dados é desconhecido, e a fórmula deixa esse passo de fora. Ela também deixa de fora um passo em que nenhuma das suas consultas tem um ponto de dados, e um que terminou há menos de um minuto, cujos últimos pontos de dados ainda podem estar chegando.
+
+Uma série que um collector marcou como obsoleta, porque a coleta falhou ou a série desapareceu, não tem nenhum ponto de dados a partir desse momento até o próximo valor dela. Um gráfico mostra uma lacuna ali, nunca um 0, e uma média, um mínimo ou uma contagem do passo lê só os valores reais.
 
 ## Explorar em torno de um gráfico
 
@@ -102,13 +109,13 @@ Arraste sobre um gráfico para dar zoom em um momento, e clique duas vezes para 
 ## Usar o que você colocou no gráfico
 
 - **Ações → Criar monitor a partir desta visualização** abre um novo monitor de métricas com estas consultas e fórmulas já preenchidas. Veja [Monitor de métricas](/docs/monitor/metrics-monitor).
-- **Ações → Add to dashboard** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
+- **Ações → Adicionar ao painel** adiciona o gráfico a um painel que você escolher. Você precisa de permissão para editar esse painel.
 - **Copiar link** copia um link exatamente para esta visualização: consultas, fórmulas e intervalo de tempo.
 - **Visualizações salvas** guarda a visualização com um nome, para todos no projeto. O **Visualizador** tem as próprias visualizações salvas, para a pesquisa e os filtros dele. As visualizações salvas funcionam como no [Explorador de registros](/docs/telemetry/logs-explorer#salvar-uma-visualização).
 
 ## Insights de métricas
 
-A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativas**, **Serviços de relatório** e a média por serviço. Ela agrupa as métricas em categorias e lista os serviços que as informam.
+A aba **Insights** conta as métricas de um intervalo de tempo: **Métricas ativas**, **Serviços que enviam dados** e a média por serviço. Ela agrupa as métricas em categorias e lista os serviços que as informam.
 
 ## Melhorar as métricas e adicionar as que faltam com IA
 
@@ -146,7 +153,7 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 ### Ver o que ele fez
 
 - **Métricas → IA → Insights** lista o que o OneUptime encontrou, cada constatação com suas evidências e **Abrir em Métricas**, que abre a métrica dela para o seu serviço, da hora em que foi encontrada. Um serviço sem métricas, ou sem métricas das suas requisições, oferece **Abrir em Traços** no lugar: os spans que suas métricas mediriam.
-- **Métricas → IA → Registros** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou.
+- **Métricas → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ### Registrar métricas de requisições sem alterar o código
@@ -186,15 +193,17 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 | Renomear Atributo | Renomeia a chave de um atributo nos pontos de dados que correspondem. |
 | Adicionar atributo | Adiciona um atributo aos pontos de dados que correspondem. |
 | Remover Atributo | Remove um atributo, como um com valores demais para ser útil. |
-| Redigir Atributo | Substitui o valor de um atributo por um marcador. |
+| Ocultar Atributo | Substitui o valor de um atributo por um marcador. |
 | Amostra | Mantém uma porcentagem dos pontos de dados que correspondem. |
+
+Uma regra age sobre cada ponto de dados, ou só sobre aqueles que correspondem aos seus filtros. Um filtro compara o nome da métrica ou um atributo com um valor ou uma expressão regular, ou pergunta com **Corresponde ao tipo de padrão** se ele contém um endereço de e-mail, um número do cartão de crédito, um número do Seguro Social, um número de telefone, um endereço IP, um código postal ou uma coordenada, encontrado como uma regra de limpeza de logs ou de traces desse **Tipo de padrão** o encontra, sob a chave do atributo: um número de telefone nacional sozinho sob `user.phone` é um deles, assim como um código ZIP dos EUA sozinho sob `address.zip`. Um atributo que contém uma lista ou um mapa é lido como o texto JSON em que está armazenado, por **Corresponde ao tipo de padrão** e por uma expressão regular, então um número de telefone enviado como número em `[{"system": "phone", "value": 2012345678}]` é um deles. A regra **Ocultar Atributo** que a [Segurança de dados](/docs/data-security/telemetry) cria para um endereço IP, um endereço de e-mail, um número de cartão, um número de telefone, um número do Seguro Social, um código postal ou uma localização precisa num atributo o usa. Uma regra Descartar, Remover Atributo ou Ocultar Atributo, que oculta dados, também aplica a sua expressão regular a um valor lido como a Segurança de dados o lê: com os escapes percentuais lidos, como um formulário escreve a query string de uma URL, com um sinal de mais para cada espaço, com os dígitos de todas as escritas lidos como dígitos ASCII, com os sinais e separadores de largura total de um número e os outros tipos de traço entre os seus dígitos lidos como caracteres ASCII, e com as letras de largura total lidas como caracteres ASCII. As outras regras a aplicam ao valor como está escrito.
 
 **Métricas → Configurações → Regras de gravação** calcula a cada minuto novas métricas a partir de outras métricas. Veja [Regras de gravação de registros](/docs/telemetry/log-recording-rules) para saber como as regras de gravação funcionam.
 
 ## Solução de problemas
 
 :::details O gráfico de um contador só sobe
-É um contador cumulativo. Ative **Convert to per-second rate** nas **Display Settings** da consulta.
+É um contador cumulativo. Ative **Converter em taxa por segundo** nas **Configurações de exibição** da consulta.
 :::
 
 :::details A lista diz que nenhuma métrica foi encontrada

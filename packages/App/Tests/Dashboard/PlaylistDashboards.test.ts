@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import { DashboardPlaylistDashboard } from "Common/Types/Dashboard/DashboardPlaylist";
 import {
   Translator,
@@ -15,6 +16,8 @@ import {
   PlaylistReadableDashboard,
   addPlaylistDashboard,
   formatPlaylistInterval,
+  getAddablePlaylistDashboardsQuery,
+  getNothingToAddText,
   getPlaylistDashboardIds,
   getPlaylistEntries,
   getPlaylistIntervalParts,
@@ -150,6 +153,47 @@ describe("the ids to read", () => {
   });
 });
 
+/*
+ * What the field's picker searches the server for (#10580): every live
+ * dashboard of the project not in the list yet, however many it has.
+ */
+describe("the dashboards the picker offers", () => {
+  test("an empty list: every dashboard that is not archived", () => {
+    expect(getAddablePlaylistDashboardsQuery([])).toEqual({
+      isArchived: false,
+    });
+  });
+
+  test("a list: none it holds, each once, archived ones left out", () => {
+    const query: ReturnType<typeof getAddablePlaylistDashboardsQuery> =
+      getAddablePlaylistDashboardsQuery(entries(CLUSTERS, OVERVIEW, CLUSTERS));
+
+    expect(query.isArchived).toBe(false);
+    expect(query._id).toBeInstanceOf(IncludesNone);
+    expect(query._id!.values).toEqual([CLUSTERS, OVERVIEW]);
+  });
+
+  test("an id that is no uuid is left out, so the search is never refused", () => {
+    const query: ReturnType<typeof getAddablePlaylistDashboardsQuery> =
+      getAddablePlaylistDashboardsQuery([
+        { dashboardId: "not-an-id" },
+        { dashboardId: OVERVIEW },
+      ]);
+
+    expect(query._id!.values).toEqual([OVERVIEW]);
+    expect(
+      getAddablePlaylistDashboardsQuery([{ dashboardId: "not-an-id" }]),
+    ).toEqual({ isArchived: false });
+  });
+
+  test("nothing left to add: the project has none yet, or each is in the list", () => {
+    expect(getNothingToAddText([])).toBe("This project has no dashboards yet");
+    expect(getNothingToAddText(entries(OVERVIEW))).toBe(
+      "Every dashboard is in the list",
+    );
+  });
+});
+
 describe("the playlist as its pages list it", () => {
   test("every entry, in order: named when readable, archived ones marked, the rest unnamed", () => {
     const listed: Array<PlaylistListedDashboard> = getPlaylistListedDashboards({
@@ -265,12 +309,12 @@ describe("how long each dashboard is shown, in words", () => {
   });
 
   test("in English, as the form offers them", () => {
-    expect(formatPlaylistInterval(15)).toBe("15 seconds");
-    expect(formatPlaylistInterval(60)).toBe("1 minute");
-    expect(formatPlaylistInterval(120, "en")).toBe("2 minutes");
-    expect(formatPlaylistInterval(3600, "en-GB")).toBe("1 hour");
-    expect(formatPlaylistInterval(90)).toBe("1 minute, 30 seconds");
-    expect(formatPlaylistInterval(1)).toBe("1 second");
+    expect(formatPlaylistInterval(15)).toBe("15\u00A0seconds");
+    expect(formatPlaylistInterval(60)).toBe("1\u00A0minute");
+    expect(formatPlaylistInterval(120, "en")).toBe("2\u00A0minutes");
+    expect(formatPlaylistInterval(3600, "en-GB")).toBe("1\u00A0hour");
+    expect(formatPlaylistInterval(90)).toBe("1\u00A0minute, 30\u00A0seconds");
+    expect(formatPlaylistInterval(1)).toBe("1\u00A0second");
   });
 
   test("in the reader's language, with its own unit names", () => {
@@ -334,21 +378,21 @@ describe("a playlist's row in the list, in one phrase", () => {
         dashboardCount: 3,
         intervalInSeconds: 60,
       }),
-    ).toBe("3 dashboards, 1 minute each");
+    ).toBe("3 dashboards, 1\u00A0minute each");
     expect(
       getPlaylistSummary({
         translator: english,
         dashboardCount: 1,
         intervalInSeconds: 15,
       }),
-    ).toBe("1 dashboard, 15 seconds each");
+    ).toBe("1 dashboard, 15\u00A0seconds each");
     expect(
       getPlaylistSummary({
         translator: english,
         dashboardCount: 12,
         intervalInSeconds: 90,
       }),
-    ).toBe("12 dashboards, 1 minute, 30 seconds each");
+    ).toBe("12 dashboards, 1\u00A0minute, 30\u00A0seconds each");
   });
 
   test("a playlist with none yet says so, without a time nobody sees", () => {
@@ -413,7 +457,7 @@ describe("a playlist's row in the list, in one phrase", () => {
         dashboardCount: 3,
         intervalInSeconds: 120,
       }),
-    ).toBe("3 dashboards, 2 minutes each");
+    ).toBe("3 dashboards, 2\u00A0minutes each");
   });
 
   test("every language words the phrase, keeps both of its slots, and words a playlist with none", () => {
@@ -433,7 +477,7 @@ describe("a playlist's row in the list, in one phrase", () => {
         return file.replace(".json", "");
       });
 
-    expect(languages).toHaveLength(16);
+    expect(languages).toHaveLength(17);
 
     for (const language of languages) {
       const locale: Record<string, string> = readLocale(language);

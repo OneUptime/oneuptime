@@ -38,10 +38,12 @@ En détail, OneUptime lit ces paramètres dans cet ordre, et le premier qui est 
 - **Les paramètres 1 à 5 sont des remplacements de rétention.** Ils font partie de l'[Édition Enterprise](/docs/self-hosted/enterprise), et du plan Scale sur OneUptime Cloud. Sans eux, chaque enregistrement est conservé selon le défaut du projet.
 - **Un changement s'applique à la nouvelle télémétrie.** Un enregistrement garde la date qui lui a été apposée : une rétention plus courte ne le supprime pas plus tôt, et une plus longue ne le conserve pas plus longtemps. Les nouveaux enregistrements suivent un changement en cinq minutes environ.
 - **Les exceptions suivent ce dans quoi elles ont été trouvées.** Une exception est conservée aussi longtemps que le span ou le journal d'où elle vient. Les Session Replays ont leur propre rétention : voir [Autres données avec leur propre rétention](#autres-données-avec-leur-propre-rétention).
+- **Les événements de sécurité sont conservés de la même façon.** Les règles de détection, Exécuter sur les événements passés et les chasses ne remontent qu'aussi loin que les événements de sécurité sont conservés, et le disent là où il leur en faudrait plus : voir [Événements de sécurité](/docs/telemetry/security-events).
+- **Rétention maximale pour tout le serveur.** Sur une installation auto-hébergée, l'administrateur d'instance peut définir **Rétention maximale de télémétrie (jours)** et **Rétention par défaut de télémétrie (jours)** dans l'Admin Dashboard (avec des exceptions facultatives par projet). Les nouveaux enregistrements ne dépassent jamais le maximum effectif, tandis que les réglages enregistrés restent intacts.
 
 ## Avant de commencer
 
-- **Un rôle qui modifie le projet.** Project Owner ou Project Admin changent la rétention du projet. La rétention d'un service ou d'une ressource demande le rôle qui modifie ses autres paramètres.
+- **Un rôle qui modifie le projet.** Propriétaire du projet ou Administrateur du projet changent la rétention du projet. La rétention d'un service ou d'une ressource demande le rôle qui modifie ses autres paramètres.
 - **Pour les remplacements, l'Édition Enterprise ou le plan Scale.** Une installation auto-hébergée a besoin d'une licence Enterprise, et un projet OneUptime Cloud du plan Scale ou supérieur. La rétention par défaut du projet existe dans toutes les éditions et tous les plans.
 
 ## Changer la rétention du projet
@@ -64,14 +66,14 @@ Les remplacements gardent plus longtemps ce dont vous avez besoin et moins longt
 
 ### Pour tout le projet
 
-Sous le défaut, repliée sous **Plus de paramètres**, la carte **Rétention par type de télémétrie** fixe des jours pour chaque type de télémétrie. Cliquez sur **Edit Overrides**, remplissez les champs dont vous avez besoin, et laissez les autres vides :
+Sous le défaut, repliée sous **Plus de paramètres**, la carte **Rétention par type de télémétrie** fixe des jours pour chaque type de télémétrie. Cliquez sur **Modifier les remplacements**, remplissez les champs dont vous avez besoin, et laissez les autres vides :
 
 | Type | Champs |
 | --- | --- |
-| Journaux | **Logs default (days)**, et un champ pour chaque gravité de journal |
-| Traces | **Traces default (days)**, et un champ pour chaque statut de span : Erreur, Ok et Non défini |
-| Métriques | **Metrics default (days)** |
-| Profils | **Profiles default (days)** |
+| Journaux | **Valeur par défaut des journaux (jours)**, et un champ pour chaque gravité de journal |
+| Traces | **Valeur par défaut des traces (jours)**, et un champ pour chaque statut de span : Erreur, Ok et Non défini |
+| Métriques | **Valeur par défaut des métriques (jours)** |
+| Profils | **Valeur par défaut des profils (jours)** |
 
 Un champ laissé vide se rabat sur le paramètre suivant de l'ordre ci-dessus, donc une gravité sans jours à elle conserve ses journaux selon le défaut des journaux.
 
@@ -79,7 +81,7 @@ Un champ laissé vide se rabat sur le paramètre suivant de l'ordre ci-dessus, d
 
 Ouvrez la page **Paramètres** du service ou de la ressource, puis **Plus de paramètres**. Sa carte **Conservation des données de télémétrie** contient **Conserver les données de télémétrie pendant (jours)**, un seul nombre pour tout ce qu'il envoie, et sa carte **Rétention par type de télémétrie** a les mêmes champs que celle du projet. Laissez un champ vide pour utiliser les paramètres du projet.
 
-Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, les clusters Docker Swarm, Proxmox et Ceph, les baies de stockage, les vCenter, les bases de données, les fonctions serverless, les environnements cloud, les applications RUM et les flottes IoT ont tous ces cartes. Voir le [Catalogue de services](/docs/telemetry/services#modifier-un-service) pour la page **Paramètres** d'un service.
+Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, les clusters Docker Swarm, Proxmox et Ceph, les baies de stockage, les vCenter, les bases de données, les fonctions serverless, les environnements cloud, les applications RUM et les flottes IoT ont tous ces cartes. Voir [Services](/docs/telemetry/services#modifier-un-service) pour la page **Paramètres** d'un service.
 
 ### Quand le plan ou la licence n'inclut plus les remplacements
 
@@ -93,10 +95,12 @@ Les services, les hôtes, les clusters Kubernetes, les hôtes Docker et Podman, 
 | Session Replays | 7 jours, sauf changement | La politique de replay de l'application RUM : voir [Gérer les applications](/docs/rum/applications#rétention-de-la-relecture-de-session). |
 | Journaux des moniteurs, une ligne par vérification | 1 jour, sauf changement | Sur une installation auto-hébergée, **Rétention des journaux du moniteur (jours)** dans l'Admin Dashboard |
 | Métriques des moniteurs, et les métriques que les SLO enregistrent | 30 jours, sauf changement | Sur une installation auto-hébergée, **Rétention des métriques du moniteur (jours)** dans l'Admin Dashboard |
+| [Utilisation de la télémétrie](/docs/telemetry/usage), un compte par ressource, signal et jour | 120 jours, sauf changement | Sur une installation auto-hébergée, **Rétention de l'utilisation de la télémétrie (jours)** dans l'Admin Dashboard |
+| Incidents et alertes résolus, avec leurs chronologies, leurs notes et leurs fichiers | Jusqu'à ce que le projet choisisse une durée | **Incidents → Paramètres → Rétention des données** et **Alertes → Paramètres → Rétention des données** : voir [Rétention des données](/docs/incidents/settings#rétention-des-données). Sur une installation auto-hébergée, **Conserver au maximum** dans l'Admin Dashboard soumet tous les projets à une limite |
 
 ## Ce que coûte la rétention
 
-- **Sur OneUptime Cloud**, la télémétrie est facturée par Go ingéré, et le prix par Go inclut 15 jours de rétention. Une rétention plus longue coûte proportionnellement plus : 30 jours coûtent deux fois plus par Go que 15. Une rétention plus courte coûte proportionnellement moins, mais une rétention de moins de 7 jours est facturée comme 7 jours. **Paramètres du projet → Facturation et factures → Historique d'utilisation** montre, jour par jour, combien chaque service a envoyé et combien de temps c'est conservé.
+- **Sur OneUptime Cloud**, la télémétrie est facturée par Go ingéré, et le prix par Go inclut 15 jours de rétention. Une rétention plus longue coûte proportionnellement plus : 30 jours coûtent deux fois plus par Go que 15. Une rétention plus courte coûte proportionnellement moins, mais une rétention de moins de 7 jours est facturée comme 7 jours. **Paramètres du projet → Télémétrie & APM → Utilisation** montre, jour par jour, combien chaque service a envoyé et combien de temps c'est conservé.
 - **En auto-hébergement**, la télémétrie vit dans ClickHouse, et la rétention multiplie son disque. Voir [Dimensionnement](/docs/installation/sizing#la-rétention-et-son-effet-sur-le-stockage).
 
 La télémétrie dont vous n'avez pas besoin ne coûte rien si elle n'est jamais stockée : les [Filtres de suppression et règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules) la jettent à son arrivée.
@@ -120,6 +124,6 @@ Les enregistrements expirés n'apparaissent plus dans les recherches, les graphi
 :::cards
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Envoyer de la télémétrie dans votre projet.
 - [Filtres de suppression et règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules): Ne garder que la télémétrie dont vous avez besoin.
-- [Catalogue de services](/docs/telemetry/services): Fixer la rétention propre d'un service.
+- [Services](/docs/telemetry/services): Fixer la rétention propre d'un service.
 - [Édition Enterprise](/docs/self-hosted/enterprise): Ce qu'apportent les remplacements de rétention.
 :::

@@ -3,6 +3,9 @@ import { formatCost, formatEfficiency } from "./KubernetesCostUtils";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Shared cell renderers for the Kubernetes cost breakdown tables (project
@@ -38,10 +41,12 @@ export function getTotalCostElement(
         <span className="tabular-nums font-medium text-gray-900">
           {formatCost(value)}
         </span>
-        <span className="tabular-nums text-xs text-gray-400">
-          {windowTotal > 0
-            ? `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`
-            : "-"}
+        <span className="tabular-nums text-xs text-gray-500">
+          {windowTotal > 0 ? (
+            `${share < 1 && share > 0 ? "<1" : Math.round(share)}%`
+          ) : (
+            <TableEmptyValue isSmall={true} />
+          )}
         </span>
       </div>
       <div className="mt-1.5 h-1.5 w-full rounded-full bg-gray-100">
@@ -61,7 +66,7 @@ export function getTotalCostElement(
  */
 export function getEfficiencyElement(efficiency: number | null): ReactElement {
   if (efficiency === null || !Number.isFinite(efficiency)) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   const percent: number = efficiency * 100;
@@ -76,7 +81,7 @@ export function getEfficiencyElement(efficiency: number | null): ReactElement {
     <span
       className={`inline-flex rounded px-2 py-0.5 text-xs font-medium tabular-nums ${badgeClassName}`}
     >
-      {formatEfficiency(efficiency)}
+      {getValueOrQuietDash(formatEfficiency(efficiency), { isSmall: true })}
     </span>
   );
 }
@@ -84,7 +89,7 @@ export function getEfficiencyElement(efficiency: number | null): ReactElement {
 /** Namespace pill — same treatment as the Kubernetes Events table. */
 export function getNamespaceElement(namespace: string): ReactElement {
   if (!namespace) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -97,7 +102,7 @@ export function getNamespaceElement(namespace: string): ReactElement {
 /** Controller kind pill (Deployment, StatefulSet, DaemonSet, …). */
 export function getControllerKindElement(kind: string): ReactElement {
   if (!kind) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -116,9 +121,10 @@ function getInlineCodeElement(text: string): ReactElement {
 }
 
 /*
- * Shown in place of an empty table. Cost is opt-in, so "no rows" almost
- * always means the agent was never told to ship it — say how to turn it
- * on rather than leaving an empty grid.
+ * Shown in place of an empty table. Cost is on by default in the agent, so
+ * "no rows" for a range means the range is before the agent sent any, or
+ * the agent is older, has cost turned off, or runs a preset where it is off
+ * by default - say how to turn it on rather than leaving an empty grid.
  */
 const NoCostDataMessage: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
@@ -132,8 +138,10 @@ const NoCostDataMessage: FunctionComponent = (): ReactElement => {
       </div>
       <div>
         <TranslatedSentence
-          template="Cost data is shipped by the OneUptime Kubernetes agent — enable it with {{enableFlag}} in the kubernetes-agent Helm chart. That alone is a complete install; if you already run OpenCost or Kubecost, set {{engineUrl}} to it instead."
+          template="The Kubernetes agent sends cost data by default, except on the {{autopilot}} and {{fargate}} presets. On an older agent, or one with cost turned off, upgrade it with {{enableFlag}}. If you already run OpenCost or Kubecost, set {{engineUrl}} to it instead."
           slots={{
+            autopilot: getInlineCodeElement("gke-autopilot"),
+            fargate: getInlineCodeElement("eks-fargate"),
             enableFlag: getInlineCodeElement("cost.enabled=true"),
             engineUrl: getInlineCodeElement("cost.engine.url"),
           }}

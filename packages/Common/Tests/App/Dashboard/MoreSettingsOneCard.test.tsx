@@ -37,6 +37,9 @@ import TeamViewPermissions, {
   TEAM_PERMISSIONS_ADVANCED_SECTION_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Teams/View/Permissions";
 import HostSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/Settings";
+import WorkflowSettings, {
+  WORKFLOW_SETTINGS_MORE_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Workflow/View/Settings";
 import RumSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Rum/View/Settings";
 import ProjectTelemetrySettings, {
   PROJECT_TELEMETRY_MORE_SETTINGS_TEST_ID,
@@ -49,6 +52,12 @@ import StatusPageSettings, {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/StatusPageSettings";
 import { TELEMETRY_RESOURCE_MORE_SETTINGS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/TelemetryResourceMoreSettings";
 import ProfilesAiSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Profiles/AI/Settings";
+import UsageHistory, {
+  USAGE_MORE_SETTINGS_TEST_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/UsageHistory";
+import { PROJECT_SIGNAL_BUDGETS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryIngestionBudget/ProjectSignalBudgetsCard";
+import { TEAM_LABEL_BUDGETS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryIngestionBudget/TeamLabelBudgetsTable";
+import { TELEMETRY_USAGE_METRICS_CARD_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryUsage/TelemetryUsageMetricsSwitch";
 import EmbeddedStatus, {
   EMBEDDED_STATUS_BADGE_MORE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/EmbeddedStatus";
@@ -84,10 +93,15 @@ import {
   getFoldedSectionItemsShown,
 } from "../../../UI/Components/FoldedSection/FoldedSectionItem";
 import API from "../../../UI/Utils/API/API";
+import GlobalConfigUtil, {
+  GlobalConfigVars,
+} from "../../../UI/Utils/GlobalConfig";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
+import { ProjectCanSendLoader } from "../../../UI/Utils/ServerSending";
+import { PROJECT_CAN_SEND_EVERYTHING } from "../../../Types/ServerSending/ProjectCanSend";
 import User from "../../../UI/Utils/User";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { listedNames } from "../../UI/Components/FoldedSection/FoldedSectionQueries";
@@ -250,6 +264,19 @@ beforeEach(() => {
   jest.spyOn(API, "get").mockImplementation(async (): Promise<never> => {
     return new HTTPResponse<JSONObject>(200, {}, {}) as unknown as never;
   });
+  // The server's public settings: push on (the default ladder's editor asks).
+  jest
+    .spyOn(GlobalConfigUtil, "fetchVars")
+    .mockResolvedValue(GlobalConfigUtil.readVars({}));
+  /*
+   * Whether this server can send SMS and calls (GET /project-can-send,
+   * #6880), which Notification Settings' channel switches ask: it can, as
+   * on OneUptime Cloud. What they say when it cannot is
+   * ServerCannotSendMethodLists' to test.
+   */
+  jest
+    .spyOn(ProjectCanSendLoader, "load")
+    .mockResolvedValue({ ...PROJECT_CAN_SEND_EVERYTHING });
 });
 
 afterEach(() => {
@@ -289,6 +316,12 @@ interface MoreSettingsPage {
     sectionTitles: Array<string>;
     tableCount: number;
   };
+  /*
+   * What the server's public settings say for this page, beside what an
+   * answer that says nothing reads as: a card the server offers only on
+   * some servers (a project's own call voice, #11065).
+   */
+  vars?: Partial<GlobalConfigVars> | undefined;
 }
 
 type NamedSectionTitlesFunction = (page: MoreSettingsPage) => Array<string>;
@@ -353,8 +386,21 @@ const PAGES: Array<MoreSettingsPage> = [
       return <AIFeatures {...PAGE_PROPS} />;
     },
     sectionTestId: PROJECT_AI_ADVANCED_SECTION_TEST_ID,
-    sectionTitles: ["Daily limits"],
+    // The daily limits, the limits per run, then who approves a riskier fix.
+    sectionTitles: ["Daily limits", "Limits per run", "Fix approvals"],
     namesSectionsByTitle: false,
+    tableCount: 0,
+  },
+  {
+    // What a workflow's steps run as (#9695).
+    name: "Workflows -> a workflow -> Settings",
+    path: `/dashboard/${PROJECT_ID}/workflows/${RECORD_ID}/settings`,
+    element: (): ReactElement => {
+      return <WorkflowSettings {...PAGE_PROPS} />;
+    },
+    sectionTestId: WORKFLOW_SETTINGS_MORE_TEST_ID,
+    sectionTitles: ["Run As"],
+    namesSectionsByTitle: true,
     tableCount: 0,
   },
   {
@@ -397,6 +443,8 @@ const PAGES: Array<MoreSettingsPage> = [
     },
     sectionTestId: BRANDING_ADVANCED_SECTION_TEST_ID,
     sectionTitles: [
+      "Title and Search Engine Description",
+      "Favicon",
       "Default Bar Color",
       "Bar Color Rules",
       "Bar Color Preview",
@@ -516,10 +564,42 @@ const PAGES: Array<MoreSettingsPage> = [
       return <NotificationSettings {...PAGE_PROPS} />;
     },
     sectionTestId: NOTIFICATION_SETTINGS_MORE_TEST_ID,
-    sectionTitles: ["Custom SMTP Configs", "Twilio Config"],
+    /*
+     * How members are paged by default (#7449), whether on-call calls tell
+     * voicemail from a person (#6594), then the two tables.
+     */
+    sectionTitles: [
+      "Default Ladder for New Members",
+      "Phone for People on Call",
+      "Voicemail on On-Call Calls",
+      "Custom SMTP Configs",
+      "Twilio Config",
+    ],
     namesSectionsByTitle: true,
-    // Both are tables.
     tableCount: 2,
+  },
+  /*
+   * On a server whose master admin lets projects choose their call voice
+   * (#11065): the project's own Call Voice too, after the voicemail switch.
+   */
+  {
+    name: "Project Settings -> Notifications -> Notification Settings, where projects choose their call voice",
+    path: `/dashboard/${PROJECT_ID}/settings/notification-settings`,
+    element: (): ReactElement => {
+      return <NotificationSettings {...PAGE_PROPS} />;
+    },
+    sectionTestId: NOTIFICATION_SETTINGS_MORE_TEST_ID,
+    sectionTitles: [
+      "Default Ladder for New Members",
+      "Phone for People on Call",
+      "Voicemail on On-Call Calls",
+      "Call Voice",
+      "Custom SMTP Configs",
+      "Twilio Config",
+    ],
+    namesSectionsByTitle: true,
+    tableCount: 2,
+    vars: { canProjectsChooseCallVoice: true },
   },
   /*
    * A telemetry product's AI -> Settings - the Profiler's here; every lane
@@ -533,6 +613,25 @@ const PAGES: Array<MoreSettingsPage> = [
     },
     sectionTestId: TELEMETRY_AI_TEST_IDS.advancedSection,
     sectionTitles: [TELEMETRY_AI_RULES_CARD_TITLE],
+    namesSectionsByTitle: true,
+    tableCount: 1,
+  },
+  /*
+   * The project's Usage page folds the budgets of its teams and labels
+   * (#6386) and the switch that publishes its usage as metrics (#6355).
+   */
+  {
+    name: "Project Settings -> Telemetry & APM -> Usage",
+    path: `/dashboard/${PROJECT_ID}/settings/usage-history`,
+    element: (): ReactElement => {
+      return <UsageHistory {...PAGE_PROPS} />;
+    },
+    sectionTestId: USAGE_MORE_SETTINGS_TEST_ID,
+    sectionTitles: [
+      PROJECT_SIGNAL_BUDGETS_CARD_TITLE,
+      TEAM_LABEL_BUDGETS_CARD_TITLE,
+      TELEMETRY_USAGE_METRICS_CARD_TITLE,
+    ],
     namesSectionsByTitle: true,
     tableCount: 1,
   },
@@ -562,6 +661,13 @@ const FRAME_TOKENS: Array<string> = CARD_FRAME_CLASS_NAME.split(" ").filter(
 
 function openPage(page: MoreSettingsPage): void {
   goTo(page.path);
+
+  if (page.vars) {
+    jest.spyOn(GlobalConfigUtil, "fetchVars").mockResolvedValue({
+      ...GlobalConfigUtil.readVars({}),
+      ...page.vars,
+    });
+  }
 
   render(
     <MemoryRouter initialEntries={[page.path]}>{page.element()}</MemoryRouter>,

@@ -1,4 +1,6 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import OnCallPageAs from "../../../Types/OnCallDutyPolicy/OnCallPageAs";
+import { ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE } from "../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { AiAffectedResourceKind } from "../../../Types/AI/AiAffectedResources";
 import { AlertFeedEventType } from "../../../Models/DatabaseModels/AlertFeed";
 import { IncidentFeedEventType } from "../../../Models/DatabaseModels/IncidentFeed";
@@ -25,7 +27,11 @@ import OnCallPageService, {
   OnCallPageRecordType,
   OnCallPageResult,
   OnCallPageTargets,
+  getPageAboutAction,
 } from "../../../Server/Services/OnCallPageService";
+import OnCallRunPageMessage from "../../../Server/Utils/OnCall/OnCallRunPageMessage";
+import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import TeamService from "../../../Server/Services/TeamService";
 import UserService from "../../../Server/Services/UserService";
 import logger from "../../../Server/Utils/Logger";
@@ -741,13 +747,13 @@ describe("OnCallPageService.page", () => {
   describe("who may page", () => {
     const MAY: Array<[string, () => DatabaseCommonInteractionProps]> = [
       [
-        "a project owner",
+        "a Project Owner",
         (): DatabaseCommonInteractionProps => {
           return member([Permission.ProjectOwner]);
         },
       ],
       [
-        "a project admin",
+        "a Project Admin",
         (): DatabaseCommonInteractionProps => {
           return member([Permission.ProjectAdmin]);
         },
@@ -943,7 +949,7 @@ describe("OnCallPageService.page", () => {
           "Paging people, teams or on-call schedules directly takes access to every on-call policy of the project.",
         );
         expect(error.message).toContain(
-          "your access to On-Call Duty Policies covers only some of them.",
+          "your access to On-Call Policies covers only some of them.",
         );
       });
 
@@ -1420,8 +1426,14 @@ describe("OnCallPageService.page", () => {
       );
       nothingWasStarted();
 
-      // Its owner may page about it.
+      /*
+       * Its owner may page about it: their permission to page reaches it
+       * (#8913, asked of the record they read as private).
+       */
       incidentPrivacy.callerOwnsPrivateRecords = true;
+      const reaches: SpyInstance<typeof PrivateRecordWriteCheck.reaches> = jest
+        .spyOn(PrivateRecordWriteCheck, "reaches")
+        .mockResolvedValue(true);
 
       const result: OnCallPageResult = await page({
         targets: { userIds: [JANE] },
@@ -1429,6 +1441,51 @@ describe("OnCallPageService.page", () => {
       });
 
       expect(result.record.label).toBe("Incident INC-8");
+      expect(reaches).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelType: OnCallDutyPolicyExecutionLog,
+          type: DatabaseRequestType.Create,
+          recordService: IncidentService,
+          recordId: INCIDENT,
+          readRecord: expect.objectContaining({ isPrivate: true }),
+        }),
+      );
+    });
+
+    /*
+     * A PAGE ABOUT A PRIVATE INCIDENT, ONLY THROUGH ITS OWNERS (#8913): a
+     * member who sees it - a team of theirs owns it - but whose teams that
+     * own it may not page is refused, saying why, and nobody is paged: not
+     * the people, teams and schedules a page reaches directly (which
+     * OneUptime starts), nor the policies.
+     */
+    test("a private incident whose owning teams may not page about it is refused, saying why, and nobody is paged", async () => {
+      incidents.get(INCIDENT)!["isPrivate"] = true;
+      incidentPrivacy.callerOwnsPrivateRecords = true;
+      jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(false);
+
+      const error: Error = await refusalOf(
+        page({ targets: { userIds: [JANE] }, about: { incidentId: INCIDENT } }),
+      );
+
+      expect(error).toBeInstanceOf(NotAuthorizedException);
+      expect(error.message).toBe(
+        `You do not have permission to ${getPageAboutAction("incident")}. This incident is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.`,
+      );
+      nothingWasStarted();
+    });
+
+    test("a public incident is paged about without asking its owners", async () => {
+      const reaches: SpyInstance<typeof PrivateRecordWriteCheck.reaches> =
+        jest.spyOn(PrivateRecordWriteCheck, "reaches");
+
+      await page({
+        targets: { userIds: [JANE] },
+        about: { incidentId: INCIDENT },
+      });
+
+      // Asked of the record as read: not private, so nothing more is read.
+      expect(await reaches.mock.results[0]!.value).toBe(true);
     });
   });
 
@@ -1967,7 +2024,7 @@ describe("OnCallPageService.page", () => {
       expect("pageMessage" in directPageAsked()).toBe(false);
     });
 
-    test("a policy the page starts keeps it too, written as OneUptime once the caller's run is made", async () => {
+    test("a policy the page starts keeps it too: a run the message did not reach as it was created gets it written as OneUptime", async () => {
       const policyRunId: ObjectID = ObjectID.generate();
 
       policyStart.mockImplementation(
@@ -1998,6 +2055,90 @@ describe("OnCallPageService.page", () => {
         data: { pageMessage: "Checkout is down again" },
         props: { isRoot: true },
       });
+    });
+
+    /*
+     * Creating the run pages its first level then and there, so a message
+     * written after it came too late for those notifications (#7838): the
+     * run is created with it, OneUptime writing it as the run is created
+     * (OnCallRunPageMessage, taken in onCreatePermitted).
+     */
+    test("a policy the page starts is created with the message, so its first level's notifications carry it", async () => {
+      const taken: Array<string | undefined> = [];
+      const sentWith: Array<string | undefined> = [];
+
+      policyStart.mockImplementation(
+        async (createBy: {
+          data: OnCallDutyPolicyExecutionLog;
+        }): Promise<OnCallDutyPolicyExecutionLog> => {
+          sentWith.push(createBy.data.pageMessage);
+
+          // What the run's onCreatePermitted does, once the caller is checked.
+          const message: string | undefined = OnCallRunPageMessage.take();
+          taken.push(message);
+
+          if (message) {
+            createBy.data.pageMessage = message;
+          }
+
+          createBy.data.id = ObjectID.generate();
+          return createBy.data;
+        },
+      );
+
+      const written: SpyInstance<
+        typeof OnCallDutyPolicyExecutionLogService.updateOneById
+      > = jest
+        .spyOn(OnCallDutyPolicyExecutionLogService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+
+      await page({
+        targets: { onCallDutyPolicyIds: [POLICY_CRITICAL, POLICY_DATABASE] },
+        about: {
+          incidentId: INCIDENT,
+          message: "  Checkout is down\nagain ",
+        },
+      });
+
+      // Each policy's run, as it is created, and only once each.
+      expect(taken).toEqual([
+        "Checkout is down again",
+        "Checkout is down again",
+      ]);
+      // Never sent as the caller's own: no caller may write the column.
+      expect(sentWith).toEqual([undefined, undefined]);
+      // On the run already: nothing is written after it.
+      expect(written).not.toHaveBeenCalled();
+      // Nothing is left for whatever is created next.
+      expect(OnCallRunPageMessage.take()).toBeUndefined();
+    });
+
+    test("a policy a page with no message starts is created with none", async () => {
+      const taken: Array<string | undefined> = [];
+
+      policyStart.mockImplementation(
+        async (createBy: {
+          data: OnCallDutyPolicyExecutionLog;
+        }): Promise<OnCallDutyPolicyExecutionLog> => {
+          taken.push(OnCallRunPageMessage.take());
+          createBy.data.id = ObjectID.generate();
+          return createBy.data;
+        },
+      );
+
+      const written: SpyInstance<
+        typeof OnCallDutyPolicyExecutionLogService.updateOneById
+      > = jest
+        .spyOn(OnCallDutyPolicyExecutionLogService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+
+      await page({
+        targets: { onCallDutyPolicyIds: [POLICY_CRITICAL] },
+        about: { incidentId: INCIDENT, message: " " },
+      });
+
+      expect(taken).toEqual([undefined]);
+      expect(written).not.toHaveBeenCalled();
     });
 
     test("a message that cannot be written never stops the policy", async () => {
@@ -2716,6 +2857,90 @@ describe("OnCallPageService.page", () => {
 
       expect(feedReads()).toBe(0);
       expect(sleep).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * A PAGE AS OBSERVERS (OnCallObserverPage): kept informed about an
+   * incident or an alert somebody else responds to. Every run the page
+   * starts pages its people as observers - a policy's, and the direct page
+   * of the people, teams and schedules it names. Observers need a record to
+   * be told about: a page about something new must page responders.
+   */
+  describe("a page as observers", () => {
+    async function pageAs(data: {
+      targets: OnCallPageTargets;
+      about?: OnCallPageAbout | undefined;
+      pageAs?: OnCallPageAs | undefined;
+    }): Promise<OnCallPageResult> {
+      return await OnCallPageService.page({
+        projectId: PROJECT_ID,
+        targets: data.targets,
+        about: data.about || { incidentId: INCIDENT },
+        props: member([Permission.ProjectMember]),
+        ...(data.pageAs ? { pageAs: data.pageAs } : {}),
+      });
+    }
+
+    test("starts each policy's run paging as observers, and says so", async () => {
+      const result: OnCallPageResult = await pageAs({
+        targets: { onCallDutyPolicyIds: [POLICY_CRITICAL] },
+        pageAs: OnCallPageAs.Observers,
+      });
+
+      const run: OnCallDutyPolicyExecutionLog =
+        policyStart.mock.calls[0]![0].data;
+
+      expect(run.isObserverPage).toBe(true);
+      expect(result.isObserverPage).toBe(true);
+      expect(result.summary).toBe(
+        "Started on-call policy Critical as observers for Incident INC-8.",
+      );
+    });
+
+    test("pages the people, teams and schedules it names as observers too", async () => {
+      const result: OnCallPageResult = await pageAs({
+        targets: { userIds: [JANE] },
+        about: { alertId: ALERT },
+        pageAs: OnCallPageAs.Observers,
+      });
+
+      expect(directPageAsked().isObserverPage).toBe(true);
+      expect(result.isObserverPage).toBe(true);
+    });
+
+    test("a page about something new is refused before anything is started: somebody has to respond to it", async () => {
+      const error: Error = await refusalOf(
+        pageAs({
+          targets: { userIds: [JANE] },
+          about: { newAlert: { title: "Payments are failing" } },
+          pageAs: OnCallPageAs.Observers,
+        }),
+      );
+
+      expect(error).toBeInstanceOf(BadDataException);
+      expect(error.message).toBe(ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE);
+      nothingWasStarted();
+    });
+
+    test("responders, as every page was, when nothing is said - or Responders is", async () => {
+      for (const asked of [undefined, OnCallPageAs.Responders]) {
+        policyStart.mockClear();
+        directPage.mockClear();
+
+        const result: OnCallPageResult = await pageAs({
+          targets: {
+            userIds: [JANE],
+            onCallDutyPolicyIds: [POLICY_CRITICAL],
+          },
+          pageAs: asked,
+        });
+
+        expect(policyStart.mock.calls[0]![0].data.isObserverPage).toBeFalsy();
+        expect(directPageAsked().isObserverPage).toBeUndefined();
+        expect(result.isObserverPage).toBe(false);
+        expect(result.summary).not.toContain("as observers");
+      }
     });
   });
 });

@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,33 +12,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import NetworkDeviceLabelRule from "Common/Models/DatabaseModels/NetworkDeviceLabelRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
-const networkDeviceLabelDocumentation: string = `
-### How Network Device Label Rules Work
-
-Network Device Label Rules attach labels to a network device automatically when it matches your criteria — so you don't have to remember to tag new network devices.
-
-### Match Criteria
-
-A rule matches a network device only when **all** specified criteria pass. Empty criteria are skipped.
-
-- **Network Device Labels** (prerequisite) — any-of
-- **Name / Description Pattern** — case-insensitive regex, or a \`*\` wildcard pattern like \`*0664*\` (the same syntax Network Site assignment rules use). Whichever you write, the pattern has to match for the rule to fire.
-
-### Action
-
-When a rule matches, every label listed in \`Labels to Add\` is attached to the network device. Already-attached labels are not duplicated. Multiple matching rules all fire — the union of their labels ends up attached.
-
-### Applying a Rule to Devices You Already Have
-
-Rules fire when a network device is created, so a rule written after your devices were discovered does not reach them. **Run Now** on a rule evaluates it against every network device in the project and attaches its labels to the ones it matches. Labels are only ever added, so running it more than once is safe. A disabled rule will not run.
-`;
+const networkDeviceLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "network device", plural: "network devices" },
+});
 
 const NetworkDeviceLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
@@ -101,11 +84,7 @@ const NetworkDeviceLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: NetworkDeviceLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

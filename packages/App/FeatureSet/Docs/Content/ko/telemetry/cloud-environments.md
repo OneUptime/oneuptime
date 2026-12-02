@@ -4,6 +4,8 @@
 
 환경은 별도의 제품인 앱 플랫폼에 표시됩니다. **앱 플랫폼 → 개요**는 환경을 플랫폼별로 묶고 응답이 끊긴 환경을 먼저 보여 주며, **앱 플랫폼 → 모든 앱**에는 환경에서 실행되는 모든 앱이, **앱 플랫폼 → 모든 환경**에는 모든 환경이 나열됩니다. 가상 머신, 버킷, 관리형 데이터베이스 같은 클라우드 계정의 리소스는 클라우드에 있습니다. [클라우드 리소스](/docs/telemetry/cloud-resources)를 참고하세요.
 
+특정 클라우드 계정의 환경이나 앱을 보려면 **모든 환경** 또는 **모든 앱**을 **클라우드 계정** 필터 칩으로 거르세요. 이 칩은 환경이 있는 계정을 클라우드별로 나열하고, 선택한 계정 또는 나머지 모든 계정만 남깁니다. **클라우드 → 개요**의 **앱 플랫폼** 카드는 연결된 클라우드 계정에 있는 환경과 앱의 수를 세며, 각 숫자를 누르면 칩이 해당 계정으로 이미 설정된 목록이 열립니다. 칩을 지우면 전체 목록이 보입니다.
+
 :::cards
 - [AWS ECS / Fargate](/docs/telemetry/cloud-aws-ecs): Fargate 또는 EC2의 태스크와 태스크별 CPU 및 메모리.
 - [Google Cloud Run](/docs/telemetry/cloud-gcp-cloud-run): 서버리스 함수로도 표시되는 서비스와 작업.
@@ -32,6 +34,7 @@ flowchart TB
 - **환경은 모든 것을 묶습니다.** 플랫폼, 계정, 리전이 같은 워크로드는 모두 하나의 환경에 들어갑니다. 서비스는 **서비스**에서 각자 자기 행을 유지합니다.
 - **실행 중인 각 태스크가 인스턴스입니다.** 환경의 **인스턴스** 탭에는 실행 중인 태스크, 인스턴스, 복제본이 나열되며, 플랫폼이 제공할 수 있으면 실시간 CPU와 메모리도 표시됩니다.
 - **각 서비스는 앱입니다.** ECS 서비스, Cloud Run 서비스, Container App은 각각 환경의 앱이며, OneUptime은 앱이 실행하는 리비전을 기록합니다. [앱과 배포](#앱과-배포)를 참고하세요.
+- **스트리밍된 CloudWatch Logs도 포함됩니다.** [CloudWatch Logs를 스트리밍하는](/docs/telemetry/cloud-streaming) AWS 계정에서는 App Runner 서비스, Elastic Beanstalk 환경, ECS 작업과 클러스터의 로그가 각 환경의 **로그** 탭에 표시되며, 아직 어떤 앱도 보고하지 않은 환경은 이 로그와 함께 나타납니다. 앱은 만들어지지 않습니다. 앱은 자체 텔레메트리로 이름이 정해집니다.
 
 ## 시작하기 전에
 
@@ -49,11 +52,11 @@ flowchart TB
 | Google App Engine | `gcp_app_engine` | 리소스 감지기 | `faas.instance` | [기타 클라우드 플랫폼](/docs/telemetry/cloud-other-platforms) |
 | Azure Container Apps | `azure_container_apps` | 리소스 감지기 | `azure.container_app.instance.id` | [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) |
 | Azure Container Instances | `azure_container_instances` | 직접 설정 | `host.name` | [기타 클라우드 플랫폼](/docs/telemetry/cloud-other-platforms) |
-| Azure App Service | `azure_app_service` | 리소스 감지기 | `host.id` | [기타 클라우드 플랫폼](/docs/telemetry/cloud-other-platforms) |
+| Azure App Service | `azure_app_service` | 리소스 감지기 | `azure.app_service.instance.id` | [기타 클라우드 플랫폼](/docs/telemetry/cloud-other-platforms) |
 
 - **리소스 감지기:** SDK 또는 Collector의 `resourcedetection` 프로세서에 있는 OpenTelemetry 리소스 감지기가 `cloud.*` 속성을 대신 설정합니다.
 - **직접 설정:** 감지기가 없으므로 `OTEL_RESOURCE_ATTRIBUTES`에 속성을 넣습니다. 정확한 줄은 해당 플랫폼 페이지에 있습니다.
-- **Azure 감지기는 아는 것이 적습니다.** Container Apps 감지기는 리전도 구독도 모르고, App Service 감지기는 구독을 모릅니다. 빠진 값은 직접 설정하세요.
+- **Azure 감지기는 아는 것이 적습니다.** Container Apps 감지기는 리전도 구독도 모르고, Node.js와 .NET의 App Service 감지기는 구독을 모릅니다(Collector의 감지기는 압니다). 빠진 값은 직접 설정하세요.
 - **점으로 구분된 Azure 표기도 동작합니다.** Node.js와 .NET용 Azure 감지기는 `azure.container_apps`와 `azure.app_service`로 씁니다. OneUptime은 이를 받을 때 위의 밑줄 값으로 바꿉니다.
 
 ## OneUptime이 환경을 식별하는 방법
@@ -85,10 +88,11 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 2. `aws.ecs.task.arn`(태스크 ID로 줄임)
 3. `faas.instance`
 4. `azure.container_app.instance.id`
-5. `service.instance.id`
-6. `container.id`
-7. `host.id`
-8. `host.name`
+5. `azure.app_service.instance.id`
+6. `service.instance.id`
+7. `container.id`
+8. `host.id`
+9. `host.name`
 
 플랫폼 자체의 식별자를 의도적으로 먼저 사용합니다. 사이드카 Collector와 애플리케이션의 SDK가 모두 볼 수 있고, 재시작해도 유지되기 때문입니다. SDK는 보통 프로세스마다 새 `service.instance.id`를 만들어 냅니다(Node.js SDK는 기본적으로 그렇게 합니다). 그래서 이것을 먼저 키로 쓰면 ECS 태스크 하나가 두 행으로 나뉩니다. `service.instance.id`는 플랫폼이 자체 식별자를 설정하지 않을 때 사용됩니다. [지원되는 플랫폼](#지원되는-플랫폼)의 **인스턴스 식별자** 열에는 각 플랫폼의 일반적인 구성에서 쓰는 속성이 나와 있습니다.
 
@@ -98,7 +102,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 
 ## 앱과 배포
 
-환경이 실행하는 각 서비스는 그 환경의 앱이며, 플랫폼 콘솔이 부르는 이름으로 표시됩니다. **앱 플랫폼 → 모든 앱**에는 모든 앱이 실행 중인 리비전과 지난 한 시간의 요청, 오류율, p95 지연 시간과 함께 나열되고, 환경의 **앱** 탭에는 그 환경의 앱이 나열됩니다.
+환경이 실행하는 각 서비스는 그 환경의 앱이며, 플랫폼 콘솔이 부르는 이름으로 표시됩니다. **앱 플랫폼 → 모든 앱**에는 모든 앱이 실행 중인 리비전과 지난 한 시간의 요청, 오류율, p95 지연 시간과 함께 나열되고, 환경의 **앱** 탭에는 그 환경의 앱이 나열됩니다. 트레이스를 보내지 않는 App Service 앱은 그곳에 대신 Azure Monitor의 사이트 수치를 보여 줍니다. Azure가 집계한 요청, 5xx 상태로 응답한 비율, 평균 응답 시간입니다. Container Apps, Cloud Run, App Engine, App Runner의 앱도 마찬가지로 해당 클라우드가 측정한 수치를 보여 줍니다. ECS 앱의 요청은 트레이스에서만 나옵니다.
 
 | 플랫폼 | 앱 | 구분 기준 | 리비전 |
 | --- | --- | --- | --- |
@@ -118,7 +122,9 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 - **둘 다 변경입니다.** 각각은 앱과 환경 차트의 점선, 환경 **피드**의 한 줄, 그리고 OneUptime AI가 환경의 인시던트를 조사할 때 읽는 [변경 이벤트](/docs/telemetry/change-events)가 됩니다. **앱 플랫폼 → 개요**의 **최근 배포**에는 가장 최근 것이 나열됩니다.
 - **앱 하나에 대해 한 시간에 기록되는 새 리비전은 최대 12개입니다.** 그렇지 않으면 빌드마다 바뀌는 `service.version`이 매분 배포가 됩니다.
 
-앱 페이지에는 요청, 오류, 지연 시간, 인스턴스와 지금 실행 중인 리비전을 보여 주는 **개요**, 리비전별 수치를 보여 주는 **리비전** 탭, 앱으로 필터링된 **인스턴스**, **로그**, **트레이스** 탭이 있습니다. **경고 설정**은 **서비스**에 있는 앱 서비스의 권장 모니터를 엽니다.
+앱 페이지에는 요청, 오류, 지연 시간, 인스턴스와 지금 실행 중인 리비전을 보여 주는 **개요**, 리비전별 수치를 보여 주는 **리비전** 탭, 앱으로 필터링된 **인스턴스**, **로그**, **트레이스** 탭, 그리고 OneUptime이 앱에 권장하는 모니터를 보여 주는 **권장 사항** 탭이 있습니다. 권장 모니터는 실패한 작업, 오류 급증, 끊긴 트래픽, 느린 요청을 앱 자체의 스팬과 `http.server.request.duration`에서 읽으며, 각각 앱의 환경에 연결됩니다. **경고 설정**은 이 탭을 엽니다. 이름이 너무 길어 텔레메트리를 필터링할 수 없는 앱에서는 대신 **서비스**에 있는 앱 서비스의 권장 모니터를 엽니다.
+
+앱이 한 번도 보내지 않은 숫자는 0으로 표시되지 않습니다. 트레이스를 보내지 않은 앱의 요청, 오류율, 지연 시간 타일에는 **수신된 트레이스 없음**이 표시되고, 텔레메트리가 인스턴스를 밝히지 않는 실행 중인 앱의 **인스턴스** 타일에는 **보고되지 않음**이 표시됩니다. 앱이 트레이스, 로그, 인스턴스, 버전을 보낼 때까지 앱의 **개요** 맨 위에는 **설정 점검**이 표시되어, 텔레메트리 종류마다 한 행씩 **수신**, **수신되지 않음**, **설정 필요** 중 하나와 무엇을 추가해야 하는지 알려 줍니다.
 
 30일 동안 아무것도 보내지 않은 앱은 리비전과 함께 삭제되며, 30일 동안 어떤 인스턴스도 보고하지 않은 리비전도 앱이 아직 실행하고 있지 않다면 삭제됩니다. 자체 호스팅 OneUptime에서는 `CLOUD_APP_RETENTION_DAYS`로 이 30을 설정합니다.
 

@@ -11,7 +11,7 @@ OneUptime hittar hot i data du redan har - dina loggar, säkerhetsverktygen du a
 
 ## Innan du börjar
 
-För att sätta upp säkerhet krävs rollen Project Owner, Project Admin eller Security Admin. Rollerna Security Member och Security Viewer läser det som hittas; se [Roller](/docs/permissions/reference#roller).
+För att sätta upp säkerhet krävs rollen Projektägare, Projektadministratör eller Säkerhetsadministratör. Rollerna Säkerhetsmedlem och Säkerhetstittare läser det som hittas; se [Roller](/docs/permissions/reference#roller).
 
 ## Sätt upp det
 
@@ -50,6 +50,8 @@ flowchart LR
 
 Högst upp på **Översikt**, under det som behöver någon, visar varje del sina siffror: källorna och deras händelser de senaste 24 timmarna, reglerna som är påslagna, de öppna ärendena och playbooks som svarar. En del som inte är konfigurerad säger det och öppnar sidan där du konfigurerar den.
 
+Under dem nämner **Översikt** varje rekommenderad regel som ditt projekt inte har än, med vad den fångar och **Slå på**, som lägger till den så som regelbiblioteket gör. En regel som blir rekommenderad senare visas där också. I ett projekt där alla andra rekommenderade regler var påslagna slog uppgraderingen på **Sensitive file served**, och **Översikt** säger det i en månad, med **Stäng av**.
+
 ## Hitta säkerhetshändelser i dina loggar
 
 Kortet **Dina loggar**, högst upp på **Anslutningar**, behöver ingen installation. Med **Hitta säkerhetshändelser i dina loggar** påslaget läser OneUptime projektets nya loggar varje minut och gör raderna det känner igen till säkerhetshändelser:
@@ -62,6 +64,7 @@ Kortet **Dina loggar**, högst upp på **Anslutningar**, behöver ingen installa
 | AWS CloudTrail | Inloggningar i konsolen, ändringar i dina AWS-konton och anrop som AWS nekade |
 | Google Cloud-granskningsloggar | Ändringar i dina Google Cloud-projekt, anrop som Google nekade och inloggningar i Google Workspace som delas med Google Cloud |
 | Azure-aktivitetsloggar och Entra ID-loggar | Ändringar i dina Azure-prenumerationer, larm från Defender for Cloud, samt inloggningar och katalogändringar i Microsoft Entra ID |
+| Azure Key Vault-, Storage- och SQL-loggar | Lästa och ändrade hemligheter i Key Vault, lagringsförfrågningar som har nekats, är anonyma eller ändrar data med en SAS, samt inloggningar, avslag och behörighetsändringar i Azure SQL |
 | Granskningsspår för OpenStack | Misslyckade inloggningar, rolltilldelningar och ändringar i Keystone, vad granskningsfiltret såg av varje API, säkerhetsgrupper som öppnats mot hela världen och avbildningar som gjorts offentliga |
 | CEF | Hot, blockerade anslutningar och inloggningar från brandväggar, IDS, WAF:ar och andra säkerhetsprodukter som skickar Common Event Format |
 | LEEF | Samma sak från produkter som skickar Log Event Extended Format, som många gör för IBM QRadar |
@@ -69,9 +72,11 @@ Kortet **Dina loggar**, högst upp på **Anslutningar**, behöver ingen installa
 | Fortinet FortiGate | IPS- och antivirusfynd, nekad trafik, VPN- och administratörsinloggningar samt konfigurationsändringar från FortiGates egen syslog |
 | Cisco ASA | Nekade anslutningar, fynd från hotidentifiering och IPS, VPN- och administratörsinloggningar samt kommandon från Cisco ASA och Firepower Threat Defense |
 | Kubernetes granskningsloggar | Ändringar i klustret, skal som öppnas i poddar, lästa hemligheter och nekade förfrågningar |
-| Webbattacker | Förfrågningar i en webbservers åtkomstlogg som försöker med SQL-injektion, path traversal eller Log4Shell |
+| Webbattacker | Förfrågningar i en webbservers åtkomstlogg som försöker med SQL-injektion, path traversal eller Log4Shell, och förfrågningar efter känsliga filer, till exempel `/.env` eller `/.git/config`, som din webbplats nekade eller inte har, och en fil med hemligheter som din webbplats levererade |
 
 Dina loggar förblir som de är. Bara raderna som spelar roll för säkerheten blir händelser: aldrig varje sida som en webbserver har levererat, eller varje läsning av ett API.
+
+En fil med hemligheter som din webbplats levererade, till exempel `/.env`, är en läcka, och regeln **Sensitive file served** i regelbiblioteket öppnar ett kritiskt ärende om den. En ensidesapps egen sida för en sökväg den inte har är det aldrig. Se [En känslig fil som din webbplats levererade](/docs/telemetry/security-events#en-känslig-fil-som-din-webbplats-levererade).
 
 Ett hot som en säkerhetsprodukt skriver i dina loggar, till exempel ett CEF- eller LEEF-fynd eller ett IPS-fynd från en FortiGate, öppnar ett ärende på samma sätt som en ansluten produkts larm. **Öppna ärenden från** på **Dina loggar** anger från vilken allvarlighetsgrad: **Hög och högre** om du inte väljer en annan, eller **Aldrig**.
 
@@ -84,7 +89,7 @@ Arbetar ditt team redan i ett SIEM skickar OneUptime sina fynd dit också. Klick
 ## Felsökning
 
 :::details Turn on recommended är nedtonad
-Din roll får inte lägga till detektionsregler, playbooks eller loggkällan. Fråga en Project Owner, en Project Admin eller en Security Admin, eller be dem ge dig rollen Security Admin.
+Din roll får inte lägga till detektionsregler, playbooks eller loggkällan. Fråga en Projektägare, en Projektadministratör eller en Säkerhetsadministratör, eller be dem ge dig rollen Säkerhetsadministratör.
 :::
 
 :::details Turn on recommended kunde inte slå på allt

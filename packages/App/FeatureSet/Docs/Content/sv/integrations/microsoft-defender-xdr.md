@@ -6,6 +6,7 @@ Importera larmen från varje [Microsoft Defender XDR](https://learn.microsoft.co
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En appregistrering, en behörighet och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Hur varje Defender-larm blir en säkerhetshändelse.
 - [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och vad en upptagen klientorganisation gör med det.
+- [Blockera med Microsoft Defender](#blockera-med-microsoft-defender): Tillämpa din blocklista på varje enhet, med en behörighet till.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -23,7 +24,7 @@ Varje minut avsöker OneUptime varje aktiverad anslutning vars avsökningsinterv
 
 ## Innan du börjar
 
-- I OneUptime rollen Project Owner, Project Admin eller Security Admin. Security Member och Security Viewer kan se anslutningar och deras körningshistorik, men inte ändra dem.
+- I OneUptime rollen Projektägare, Projektadministratör eller Säkerhetsadministratör. Säkerhetsmedlem och Säkerhetstittare kan se anslutningar och deras körningshistorik, men inte ändra dem.
 - En Microsoft Entra-klientorganisation med en licens för Microsoft Defender XDR: vilken Defender-arbetsbelastning som helst som är ansluten till Microsoft Defender-portalen, till exempel Defender for Endpoint, for Identity, for Office 365 eller for Cloud Apps.
 - En Entra-roll som kan registrera program, till exempel Programadministratör, och en Global administratör eller Administratör för privilegierade roller för att ge administratörsmedgivande.
 - Utgående HTTPS från OneUptime-appen och -workerna till `login.microsoftonline.com` och `graph.microsoft.com`, eller till `login.microsoftonline.us` och `graph.microsoft.us` för Azure Government.
@@ -64,6 +65,7 @@ Klicka på **Testa de här inställningarna** under **Testa innan du sparar**. T
 | **Katalog-ID (tenant)** | Appens sida **Overview**. Klientorganisationens GUID, eller en verifierad domän som `contoso.onmicrosoft.com`. |
 | **Program-ID (klient)** | Appens sida **Overview**. GUID:t för den app som har `SecurityAlert.Read.All`. |
 | **Moln** | **Offentligt Azure-moln**, som också betjänar Microsoft 365 GCC, eller **Azure Government (USA)** för GCC High (`login.microsoftonline.us` och `graph.microsoft.us`). Microsoft 365 DoD och 21Vianet-molnet i Kina stöds inte. |
+| **Blockera domäner, adresser och filer med Defender** | Avslaget på en ny anslutning. Påslaget blockerar det det som ditt projekts blocklista innehåller på varje enhet, och kräver `Ti.ReadWrite.All` (se [Blockera med Microsoft Defender](#blockera-med-microsoft-defender)). |
 | **Klienthemlighet** | Hemlighetens **Value**. Den krypteras, returneras aldrig av API:et och visas aldrig igen. Ersätt den med **Uppdatera inloggningsuppgifter** på anslutningen. |
 
 Steget **Hämtning** har också en valfri **Beskrivning**, **Hämtningsintervall (minuter)**, ett heltal från `1` till `1440` som börjar på `5`, och **Aktiverad**, som börjar påslagen.
@@ -117,7 +119,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 
 1. **Smalna av.** Nästa avsökning läser ett fönster som är hälften så långt, från samma startpunkt, och fortsätter att halvera tills ett fönster läses helt, ner till en minut. Körningens varning säger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` Larm som redan har importerats från det längre fönstret hoppas över som dubbletter.
 2. **Växa igen.** När ett fönster har lästs helt flyttas markören till dess slut, och nästa fönster är dubbelt så långt igen, upp till 24 timmar.
-3. **Gå förbi en enda minut.** Om till och med en minut innehåller mer än 2 000 larm går avsökningen förbi den, så att nyare larm fortsätter att komma. Körningen förblir **Delvis**, och **Senaste fel** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importera den minuten med **Import this time range** för att hämta det som en körning kan läsa.
+3. **Gå förbi en enda minut.** Om till och med en minut innehåller mer än 2 000 larm går avsökningen förbi den, så att nyare larm fortsätter att komma. Körningen förblir **Delvis**, och **Senaste fel** lyder `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importera den minuten med **Importera det här tidsintervallet** för att hämta det som en körning kan läsa.
 
 En körning som är **Delvis** av en annan anledning, till exempel ett larm som inte kunde läsas som en säkerhetshändelse, försöks igen på samma sätt, från samma startpunkt. Att ändra **Hämtningsintervall (minuter)** ändrar inget av detta: det avgör hur ofta en avsökning startar, inte var dess fönster börjar.
 
@@ -126,9 +128,29 @@ En körning som är **Delvis** av en annan anledning, till exempel ett larm som 
 Klicka på **Diagnostik** på en anslutning för att se dess senaste körningar och arbeta med den manuellt. Alla som kan ändra anslutningen kan starta de här åtgärderna; alla som kan se den kan läsa historiken.
 
 - **Kör nu** startar en avsökning direkt, med den vanliga markören, även när anslutningen inte är **Aktiverad**.
-- **Preview alerts** läser ett tidsintervall på upp till 7 dagar och importerar ingenting.
-- **Import this time range** importerar ett intervall på upp till 7 dagar, efter att du har bekräftat, utan att flytta markören. Larm som redan har importerats hoppas över.
-- **Copy diagnostics** på en körning kopierar dess rapport till supporten. Den innehåller aldrig autentiseringsuppgifter.
+- **Förhandsgranska larm** läser ett tidsintervall på upp till 7 dagar och importerar ingenting.
+- **Importera det här tidsintervallet** importerar ett intervall på upp till 7 dagar, efter att du har bekräftat, utan att flytta markören. Larm som redan har importerats hoppas över.
+- **Kopiera diagnostik** på en körning kopierar dess rapport till supporten. Den innehåller aldrig autentiseringsuppgifter.
+
+## Blockera med Microsoft Defender
+
+Slå på **Blockera domäner, adresser och filer med Defender** på en anslutning, så tillämpas ditt projekts [blocklista](/docs/telemetry/security-cases#blocklista) på varje enhet som Microsoft Defender for Endpoint skyddar. Varje blockering blir en Defender-[indikator](https://learn.microsoft.com/en-us/defender-endpoint/indicators-overview), arkiverad under programmet `OneUptime`, som upphör när blockeringen upphör:
+
+| På blocklistan | Defender-indikator | Vad Defender gör |
+| --- | --- | --- |
+| En domän | `DomainName`, `Block` | Blockerar domänen och varje namn under den |
+| En URL | `Url`, `Block` | Blockerar URL:en i Microsoft Edge, och dess domän i andra webbläsare |
+| En adress blockerad på varje maskin | `IpAddress`, `Block` | Blockerar anslutningar till adressen. Ett intervall skickas aldrig: Defender tar en adress i taget |
+| En fil | `FileSha256`, `FileSha1` eller `FileMd5`, `Block` | Hindrar filen från att köras |
+| En fil, blockerad och satt i karantän | Samma, `BlockAndRemediate` | Hindrar filen från att köras, och sätter kopiorna den hittar i karantän |
+
+Reglaget är avslaget på en ny anslutning: En anslutning som skapats för att importera larm läser bara. Så här slår du på det:
+
+1. Gå i appregistreringen till **API permissions → Add a permission → APIs my organization uses**, sök efter `WindowsDefenderATP`, välj **Application permissions**, välj `Ti.ReadWrite.All` och ge administratörsmedgivande. Det är den enda behörighet som blockering behöver.
+2. Slå på **Custom network indicators** och **Allow or block file** under **Settings → Endpoints → Advanced features** i Microsoft Defender-portalen. Utan dem behåller Defender indikatorerna men blockerar ingenting; utanför Microsoft Edge blockeras en domän, en URL eller en adress bara där nätverksskydd är i blockeringsläge.
+3. Slå på **Blockera domäner, adresser och filer med Defender** på anslutningen och klicka på **Testa anslutningen**: **Block with Microsoft Defender** kontrollerar behörigheten.
+
+En klientorganisation rymmer 15 000 indikatorer, dess egna inräknade. En blockering som Defender inte kan rymma, eller avvisar, visas som inte tillämpad på blocklistan, med orsaken. OneUptime läser och tar bara bort de indikatorer som den har lagt till för den här anslutningen, aldrig en som en person har skapat. När Defender stryper den försöker den igen vid nästa genomgång.
 
 ## Testa anslutningen
 
@@ -140,8 +162,9 @@ Klicka på **Diagnostik** på en anslutning för att se dess senaste körningar 
 | **Authenticate with Microsoft Entra** | Microsoft Entra ID utfärdar en token för Microsoft Graph, i det moln som du valde. Det misslyckas vid en felaktig eller utgången hemlighet, ett felaktigt klientorganisations- eller klient-ID eller fel moln. |
 | **Read alerts from Microsoft Graph** | Ett larm som har skapats de senaste 24 timmarna kan läsas (`$top=1`). En `403` här är den saknade behörigheten `SecurityAlert.Read.All`, det saknade administratörsmedgivandet eller en klientorganisation utan Defender XDR. |
 | **Alerts available to import** | Hur många larm som har skapats de senaste 24 timmarna och de senaste 7 dagarna, en sida med 100 för var och en, så `100+` betyder fler. Inga på 7 dagar är en varning, inte ett fel. |
+| **Block with Microsoft Defender** | Bara med **Blockera domäner, adresser och filer med Defender** påslaget: Appregistreringen har `Ti.ReadWrite.All`, och indikatorerna går att läsa. Kontrollen säger hur många av klientorganisationens 15 000 indikatorer OneUptime har, och ändrar ingen. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen sida: en process tar jobben från Worker-kön, avsökningsjobbet körs varje minut och lagringen för säkerhetshändelser svarar. |
-| **Scheduled polling** | För en sparad anslutning: avsökningen är påslagen, ingen körning har fastnat i väntan på en worker och avsökningar körs i tid. |
+| **Schemalagd hämtning** | För en sparad anslutning: avsökningen är påslagen, ingen körning har fastnat i väntan på en worker och avsökningar körs i tid. |
 
 Varje begäran i ett test har en tidsgräns på 20 sekunder. Ett test importerar aldrig något och flyttar aldrig markören, och varje kontroll som misslyckas säger vad du ska ändra.
 
@@ -177,9 +200,9 @@ Avsökningsjobbet har aldrig körts. Läs kontrollerna **Background workers** oc
 :::details Avsökningar lyckas, men ett larm som du känner till saknas
 Jämför larmets `createdDateTime` i Defender-portalen med körningens fönster i **Diagnostik**: fönster utgår från skapandetid, inte aktivitetstid.
 
-- Ett larm som skapades innan anslutningen fanns är äldre än den första tillbakablicken på 24 timmar. Importera det med **Import this time range**.
+- Ett larm som skapades innan anslutningen fanns är äldre än den första tillbakablicken på 24 timmar. Importera det med **Importera det här tidsintervallet**.
 - En körning som är **Delvis** stoppades av gränsen på 2 000 larm. Nästa avsökning läser ett kortare fönster från samma start, så larmet importeras så snart ett fönster som innehåller det har lästs helt.
-- Om **Senaste fel** namnger en minut som avsökningen gick förbi importerar du den minuten med **Import this time range**.
+- Om **Senaste fel** namnger en minut som avsökningen gick förbi importerar du den minuten med **Importera det här tidsintervallet**.
 :::
 
 :::details Samma larm visas två gånger

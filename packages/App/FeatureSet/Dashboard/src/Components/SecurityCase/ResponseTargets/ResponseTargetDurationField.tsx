@@ -88,7 +88,7 @@ const ResponseTargetDurationField: FunctionComponent<ComponentProps> = (
           type={InputType.NUMBER}
           className={AMOUNT_INPUT_CLASS_NAME}
           value={entry.amount}
-          placeholder={translator.translateText(RESPONSE_TARGETS_COPY.noTarget)}
+          placeholder={RESPONSE_TARGETS_COPY.noTarget}
           // Named by the field's own label; on its own, as an amount.
           {...(props.ariaLabelledby
             ? { ariaLabelledby: props.ariaLabelledby }
@@ -118,9 +118,7 @@ const ResponseTargetDurationField: FunctionComponent<ComponentProps> = (
           value={unitOptions.find((option: DropdownOption): boolean => {
             return option.value === entry.unit;
           })}
-          ariaLabel={translator.translateText(
-            RESPONSE_TARGET_DURATION_COPY.unitLabel,
-          )}
+          ariaLabel={RESPONSE_TARGET_DURATION_COPY.unitLabel}
           dataTestId={RESPONSE_TARGETS_TEST_IDS.durationUnit}
           onChange={(
             value: DropdownValue | Array<DropdownValue> | null,

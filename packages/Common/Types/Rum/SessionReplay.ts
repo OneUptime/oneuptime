@@ -1,6 +1,11 @@
 import SessionReplayConsentMode from "./SessionReplayConsentMode";
 import SessionReplayMaskingMode from "./SessionReplayMaskingMode";
 import SessionReplayTriggerReason from "./SessionReplayTriggerReason";
+import {
+  SessionReplayCustomSignalCount,
+  SessionReplayFrustrationSignalsConfig,
+} from "./SessionReplayFrustrationSignals";
+import { SessionReplayPageRules } from "./SessionReplayPageRules";
 
 /*
  * Wire contract between the browser (and later mobile) recorder and the
@@ -224,7 +229,7 @@ export const SESSION_REPLAY_MAX_FLUSH_FAILURES: number = 3;
  * clientSendUnixMs minus its end is how long it sat in that queue, measured
  * on the device's own clock, and ingest allows exactly that much extra
  * lateness before it stops trusting the recording's start time (see
- * SessionIdentity.getClientQueueDelayMs). Without it every chunk that
+ * SessionReplayIngestBounds.getClientQueueDelayMs). Without it every chunk that
  * arrived more than four hours after it was recorded was pinned to "four
  * hours before it arrived".
  *
@@ -410,6 +415,44 @@ export const SESSION_REPLAY_MAX_CLICK_TEXT_LENGTH: number = 40;
 
 /* captureSession(reason): the reason becomes a custom event property. */
 export const SESSION_REPLAY_MAX_CAPTURE_REASON_LENGTH: number = 80;
+
+/*
+ * The version of the page's own app (issue #6625): "2.3.1", "2026.11.18",
+ * a build id. The browser recorder takes it as the appVersion init option
+ * and sends it with the session's metadata and every product analytics
+ * event, so Product Analytics can break a web app's sessions and events
+ * down by release, as a mobile app's already are. 64 characters, the
+ * events' cap on every value of what a session runs on
+ * (PRODUCT_ANALYTICS_MAX_CONTEXT_VALUE_LENGTH).
+ */
+export const SESSION_REPLAY_MAX_APP_VERSION_LENGTH: number = 64;
+
+/*
+ * Any control character: a value holding one is no version. no-control-regex
+ * is disabled for it on purpose: matching control characters is exactly
+ * what it is for.
+ */
+// eslint-disable-next-line no-control-regex
+const NOT_PRINTABLE_PATTERN: RegExp = /[\u0000-\u001f\u007f-\u009f]/;
+
+/*
+ * An app version as both sides keep it: trimmed and cut to
+ * SESSION_REPLAY_MAX_APP_VERSION_LENGTH, or "" for anything that is not a
+ * string, is empty, or holds a control character - such a value is
+ * dropped whole rather than stored as part of a version nobody typed.
+ */
+export function toSessionReplayAppVersion(value: unknown): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+
+  const version: string = value
+    .trim()
+    .slice(0, SESSION_REPLAY_MAX_APP_VERSION_LENGTH)
+    .trim();
+
+  return NOT_PRINTABLE_PATTERN.test(version) ? "" : version;
+}
 
 /*
  * ---- Player-side activity model. ----
@@ -616,7 +659,23 @@ export interface SessionReplaySignalCounts {
    */
   clickCount?: number;
   customEventCount?: number;
+
+  /*
+   * The application's own signals that happened in this chunk, one entry
+   * per name (see SessionReplayFrustrationSignals). Optional like the
+   * engagement counters: a recorder that predates them, or a chunk where
+   * none happened, leaves it out. The finalizer adds them up per name into
+   * the session header, and the frustrationCount of each joins the built-in
+   * four in every frustration total.
+   */
+  customSignals?: Array<SessionReplayCustomSignalCount>;
 }
+
+/* The counters of SessionReplaySignalCounts that are plain numbers. */
+export type SessionReplayNumericSignalKey = Exclude<
+  keyof SessionReplaySignalCounts,
+  "customSignals"
+>;
 
 /*
  * Device and entry metadata. Sent only on chunk 0 and on the final chunk
@@ -668,6 +727,14 @@ export interface SessionReplayChunkMeta {
    * reaches the header.
    */
   tags?: Record<string, string>;
+
+  /*
+   * The page's own app version, from the browser recorder's appVersion
+   * init option (toSessionReplayAppVersion). Absent when the page set
+   * none, and from a recorder that predates it; a mobile app reports its
+   * version as browserVersion instead.
+   */
+  appVersion?: string;
 }
 
 /*
@@ -733,7 +800,10 @@ export interface SessionReplayChunkEnvelope {
   payloadEncoding: SessionReplayPayloadEncoding;
   payloadBytes: number;
 
-  /* Already scrubbed client-side: origin + path, no query, no fragment. */
+  /*
+   * Already scrubbed client-side: origin + path, no query, and no fragment
+   * but a hash router's route (UrlScrubber.scrub).
+   */
   url: string;
 
   /*
@@ -929,6 +999,49 @@ export interface SessionReplayConfigResponse {
    */
   isTargeted?: boolean;
 
+  /*
+   * What counts as frustration in this application: the four built-in
+   * rules with their numbers, and the signals of the application's own
+   * that are switched on (RumApplication.sessionReplayFrustrationSignals).
+   * Optional like the fields above: a recorder that finds it missing uses
+   * the built-in defaults, which are the rules it always had, so an older
+   * server changes nothing. The server always sends it.
+   */
+  frustrationSignals?: SessionReplayFrustrationSignalsConfig;
+
+  /*
+   * Product analytics events (issue #6444, part two): whether the recorder
+   * also sends its events and metric() points - from every session, sampled
+   * or not - to PRODUCT_ANALYTICS_EVENTS_PATH, and which identify() traits
+   * they may carry (ProductAnalyticsEvents.ts). Optional like the fields
+   * above: absent reads as off, so an older server never gets a batch.
+   */
+  productAnalytics?: {
+    enabled: boolean;
+    userPropertyKeys: Array<string>;
+  };
+
+  /*
+   * The pages of a website a recording may hold (issue #7502): the
+   * policy's Record only these pages and Never record these pages, as
+   * patterns of paths (SessionReplayPageRules). The browser recorder pauses
+   * on a page they keep out - at load, and the moment the address changes,
+   * before the router draws the page - and names it nowhere: not as a
+   * route, not as the page a chunk was sent from. Optional like the fields
+   * above: absent, every page is recorded, as before; there but unreadable,
+   * none is. The server always sends it.
+   */
+  pageRules?: SessionReplayPageRules;
+
+  /*
+   * Readable event properties (issue #7501): the track() property and
+   * metric() attribute keys whose values stay as written under every
+   * masking mode while they are short tokens
+   * (SessionReplayReadableProperties). Optional: absent, every value is
+   * masked as before. Never a trait: identify() traits stay masked.
+   */
+  readableEventPropertyKeys?: Array<string>;
+
   respectDoNotTrack: boolean;
 
   /*
@@ -1025,6 +1138,15 @@ export interface SessionReplayChunkManifestEntry {
    * before the chunk is decoded.
    */
   clickCount?: number;
+
+  /*
+   * The application's own signals in this chunk (issue #6443): every hit,
+   * and the hits that counted as frustration - which join the frustration
+   * lane's counters before the chunk is decoded. Optional: a server that
+   * predates them omits both.
+   */
+  customSignalCount?: number;
+  customSignalFrustrationCount?: number;
 
   /*
    * Scrubbed URL the chunk was flushed from (the chunk row's url column).

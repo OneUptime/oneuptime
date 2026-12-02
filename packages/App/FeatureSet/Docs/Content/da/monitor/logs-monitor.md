@@ -32,7 +32,7 @@ Hvert minut tæller OneUptime de logs, der matcher monitorens filtre og er ankom
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Eller søg i log-explorer efter de logs, du vil have besked om, og klik på **Opret monitor** (klokken) i dens værktøjslinje: den nye monitor holder fra starten øje med explorerens søgning, alvorligheder, tjenester og attributter.
+Gå til **Monitorer**, og klik på **Opret monitor**. Eller søg i log-explorer efter de logs, du vil have besked om, og klik på **Opret monitor** (klokken) i dens værktøjslinje: den nye monitor holder fra starten øje med explorerens søgning, alvorligheder, tjenester og attributter. En tjenestes fane **Protokoller** har den samme knap, og dens monitor holder øje med den tjeneste.
 
 ### Vælg Logs
 
@@ -40,7 +40,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og vælger **Protoko
 
 ### Vælg, hvad monitoren skal fortælle dig om
 
-Under **Hvad skal denne overvågning fortælle dig om?** vælger du **For mange fejl**, **En besked dukker op** eller **Logs udebliver**. Hvert valg udfylder de logs, der skal holdes øje med, og reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte dem op.
+Under **Hvad skal denne monitor fortælle dig om?** vælger du **For mange fejl**, **En besked dukker op** eller **Logs udebliver**. Hvert valg udfylder de logs, der skal holdes øje med, og reglen, som du kan ændre længere nede. Vælg **Noget andet** for selv at sætte dem op.
 
 ### Vælg de logs, der skal tælles
 
@@ -72,7 +72,7 @@ Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens 
 | **Tidsvindue** (i **Hvornår der advares**) | Logs fra de seneste 5 sekunder op til de seneste 24 timer. | **Seneste 5 minutter** |
 | **Gruppér efter attributter** | Intet filter: tæller hver kombination af disse attributters værdier for sig. | Tom: én optælling |
 | **Løst af attributter** | Intet filter: den log, der løser en gruppe. Vises, så snart **Gruppér efter attributter** har en attribut; se [Løst af en log](#løst-af-en-log). | Tom: en gruppe løses, når dens logs stopper |
-| **Filtrér efter telemetritjeneste** (under **Flere felter**) | Logs fra en af de valgte tjenester. | Tom: alle tjenester |
+| **Filtrer efter tjeneste** (under **Flere felter**) | Logs fra en af de valgte tjenester. | Tom: alle tjenester |
 | **Filtrér efter infrastrukturenhed** (under **Flere felter**) | Logs fra en af de valgte værter, pods, containere og andre entiteter. | Tom: alle entiteter |
 | **Filtrér efter attributter** (under **Flere felter**) | Logs, hvis attributter opfylder alle betingelser. Hver betingelse har sin egen operator, såsom "er lig med" eller "indeholder". | Tom: ingen betingelse |
 
@@ -85,12 +85,14 @@ Hver log gemmes med en af syv alvorligheder. For logs fra OpenTelemetry kommer d
 | Alvorlighed | OpenTelemetrys alvorlighedsnumre |
 | --- | --- |
 | **Spor** | 1–4 |
-| **Debug** | 5–8 |
+| **Fejlfinding** | 5–8 |
 | **Information** | 9–12 |
 | **Advarsel** | 13–16 |
 | **Fejl** | 17–20 |
 | **Fatal** | 21–24 |
 | **Uspecificeret** | Alt andet |
+
+En log uden alvorlighedsnummer får sin alvorlighed fra sin alvorlighedstekst, uanset store og små bogstaver: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` og `FATAL`, deres nummererede trin som `WARN2` og stavemåder som `warning`, `notice`, `critical` og `emerg`. Al anden tekst efterlader alvorligheden uspecificeret.
 
 ## Sådan evalueres den
 
@@ -104,7 +106,7 @@ Hver statusændring registreres med sin årsag på monitorens **Statustidslinje*
 
 ## Kriterier
 
-En log-monitors kriterier har én **Filtertype**: **Log Count**, antallet af logs, der matchede i vinduet. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og, for en tærskelbetingelse, en **Værdi**.
+En log-monitors kriterier har én **Filtertype**: **Antal logs**, antallet af logs, der matchede i vinduet. **Hvornår der advares** opretter ét kriterium, hvis **Betingelse** er **Mere end**, **Mindst**, **Færre end**, **Højst**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav** eller **Usædvanligt høj eller lav**. For flere kriterier, eller ét med mere end ét filter, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Filterbetingelse** og, for en tærskelbetingelse, en **Værdi**.
 
 | Filterbetingelse | Matcher, når antallet af logs er… |
 | --- | --- |
@@ -113,13 +115,13 @@ En log-monitors kriterier har én **Filtertype**: **Log Count**, antallet af log
 | **Mindre end** | under værdien |
 | **Mindre end eller lig med** | lig med værdien eller derunder |
 | **Lig med** | præcis værdien |
-| **Anomalously High** | over det forventede interval for denne time på ugen |
-| **Anomalously Low** | under det interval |
-| **Anomalous** | uden for det interval, i begge retninger |
+| **Unormalt høj** | over det forventede interval for denne time på ugen |
+| **Unormalt lav** | under det interval |
+| **Unormal** | uden for det interval, i begge retninger |
 
 Anomalibetingelserne har ingen **Værdi**. Vælg en **Følsomhed** (Lav, Middel, som er standard, eller Høj) og, i de egne kriterier, et **Baseline-vindue** på 14 (standard), 28, 60 eller 90 dage. OneUptime omregner antallet til en rate pr. minut og sammenligner den med vinduer af samme længde omkring samme tidspunkt i tidligere uger, så langt tilbage som **Baseline-vindue** rækker; det, der sker nu, indgår aldrig i sammenligningen. Baselinen dækker kun monitorens tjenester og alvorligheder: dens tekst- og attributfiltre indgår ikke. Minutter uden logs tæller også med, så en tjeneste, der ofte er stille, ikke regnes for usædvanligt lav, fordi den er stille. Et vindue regnes kun for usædvanligt højt i forhold til de vinduer, der indeholdt logs, og kun med mindst 20, 10 eller 5 logs ved følsomheden Lav, Middel eller Høj, så hverken et jobs sædvanlige udbrud eller en stille tjenestes første få linjer udløser det. Indtil monitorens tjenester har to ugers historik, er kriteriet stadig ved at lære og udløses ikke.
 
-En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne overvågning fortælle dig om?**:
+En log-monitor, der er oprettet i Opret monitor, starter med reglen for det, du valgte under **Hvad skal denne monitor fortælle dig om?**:
 
 | Valg | Regel | Hvad der sker |
 | --- | --- | --- |
@@ -131,8 +133,8 @@ En log-monitor, der er oprettet via API'et eller Terraform uden kriterier, start
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … is online | **Log Count** **Større end** `0` | Sætter monitoren online |
+| Check if … is offline | **Antal logs** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Check if … is online | **Antal logs** **Større end** `0` | Sætter monitoren online |
 
 ## Gennemgået eksempel: en stigning i fejl
 
@@ -140,7 +142,7 @@ Du vil have en hændelse, når checkout-tjenesten logger mere end 50 fejl på fe
 
 - **Logalvorlighed**: **Fejl**
 - **Tidsvindue**: **Seneste 5 minutter**
-- **Filtrér efter telemetritjeneste**: `checkout`
+- **Filtrer efter tjeneste**: `checkout`
 - **Hvornår der advares**: **Mere end** `50`
 - **Hvad der sker**: **Erklær en hændelse**
 
@@ -232,19 +234,19 @@ Værdien af hver Group By-attribut er en [skabelonvariabel](/docs/monitor/incide
 
 ### Evalueringen af kriterier er anderledes
 
-- **Alle kriterier evalueres**, som på en grupperet metrik-monitor, så forskellige grupper kan opfylde forskellige kriterier samtidig. En gruppe, der opfylder to kriterier, får stadig kun én advarsel, fra det første; sorter derfor kriterierne fra mest til mindst alvorlige.
+- **Alle kriterier evalueres**, som på en grupperet metrik-monitor, så forskellige grupper kan opfylde forskellige kriterier samtidig. Alle kriterier læser gruppens antal logs, så to, som én gruppe opfylder, er niveauer af samme tjek: gruppen får stadig kun én advarsel, fra det første; sorter derfor kriterierne fra mest til mindst alvorlige.
 - **En gruppe findes kun, hvis den har logget noget i tidsvinduet.** Kriterier som **Lig med 0** og **Mindre end** udløses derfor kun for grupper, der har logget mindst én gang; for at få en advarsel, når logs helt holder op med at komme, bruger du en monitor uden Group By.
-- **Anomalidetektion** (**Anomalously High**, **Anomalously Low**, **Anomalous**) evalueres ikke pr. gruppe (dens baseline dækker hele monitoren), så de filtre matcher aldrig på en grupperet monitor.
-- Monitorens status følger det første kriterium, som en gruppe opfylder. Når ingen gruppe opfylder et kriterium, går monitoren tilbage til sin standardstatus.
+- **Anomalidetektion** (**Unormalt høj**, **Unormalt lav**, **Unormal**) evalueres ikke pr. gruppe (dens baseline dækker hele monitoren), så de filtre matcher aldrig på en grupperet monitor.
+- Monitorens status følger det første kriterium, som en gruppe opfylder, blandt dem, der ændrer status: et, der kun advarer, sætter ingen. Et kriterium, der kun bringer monitoren tilbage til dens standardstatus og ikke åbner nogen advarsel eller hændelse, venter på de grupper, der opfyldte et kriterium, som satte en anden status, indtil hver af dem opfylder det eller ikke logger noget i tidsvinduet. Når ingen gruppe opfylder et kriterium, der ændrer status, og der ikke ventes på nogen, går monitoren tilbage til sin standardstatus.
 
 ## Fejlfinding
 
 :::details Monitoren er offline, men min tjeneste logger
-Antallet var 0, så filtrene matcher ingen af de logs, tjenesten sender. Åbn monitorens side **Kriterier** (under **Konfiguration**), og klik på **Edit Monitoring Criteria**: **Matchende logs** viser, hvad filtrene udvælger lige nu, og diagrammet i **Hvornår der advares** tæller dem i hvert vindue. De almindeligste årsager er en alvorlighed valgt efter den tekst, loggeren skriver, i stedet for dens alvorlighedsnummer (se [Logalvorlighed](#logalvorlighed)), et tjeneste- eller attributfilter, der ikke matcher, og et tidsvindue, der er kortere end pausen mellem tjenestens logs.
+Antallet var 0, så filtrene matcher ingen af de logs, tjenesten sender. Åbn monitorens side **Kriterier** (under **Konfiguration**), og klik på **Rediger kriterier**: **Matchende logs** viser, hvad filtrene udvælger lige nu, og diagrammet i **Hvornår der advares** tæller dem i hvert vindue. De almindeligste årsager er en alvorlighed valgt efter den tekst, loggeren skriver, i stedet for dens alvorlighedsnummer (se [Logalvorlighed](#logalvorlighed)), et tjeneste- eller attributfilter, der ikke matcher, og et tidsvindue, der er kortere end pausen mellem tjenestens logs.
 :::
 
 :::details Der var en stigning, men ingen advarsel
-Kriterierne tjekkes fra top til bund, og det første match afgør det. Et bredt kriterium over det, du forventede, såsom **Log Count** **Større end** `0`, matcher først og stopper resten. Sæt det alvorligste kriterium øverst.
+Kriterierne tjekkes fra top til bund, og det første match afgør det. Et bredt kriterium over det, du forventede, såsom **Antal logs** **Større end** `0`, matcher først og stopper resten. Sæt det alvorligste kriterium øverst.
 :::
 
 :::details Et anomalikriterium udløses aldrig

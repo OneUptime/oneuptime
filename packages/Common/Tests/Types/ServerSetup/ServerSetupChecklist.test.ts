@@ -1,0 +1,2169 @@
+import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+import {
+  ServerChannelStatus,
+  ServerSendingChannel,
+  ServerSendingState,
+} from "../../../Types/ServerSending/ServerSendingStatus";
+import ServerSetupChecklistUtil, {
+  FINISHED_SERVER_SETUP_STATUSES,
+  getServerSetupBackupGuides,
+  SERVER_SETUP_ADMIN_PATHS,
+  SERVER_SETUP_BACKUP_SCRIPT_WORDS,
+  SERVER_SETUP_BACKUP_STALE_AFTER_DAYS,
+  SERVER_SETUP_CHECKED_WORDS,
+  SERVER_SETUP_CHECKS,
+  SERVER_SETUP_GUIDES,
+  SERVER_SETUP_STATUS_WORDS,
+  ServerInstallKind,
+  ServerSetupBackupMadeBy,
+  ServerSetupCheckDefinition,
+  ServerSetupCheckId,
+  ServerSetupCheckResult,
+  ServerSetupCheckTier,
+  ServerSetupChecklistAnswer,
+  ServerSetupChoiceKind,
+  ServerSetupChoices,
+  ServerSetupFacts,
+  ServerSetupStatus,
+} from "../../../Types/ServerSetup/ServerSetupChecklist";
+import ServerSetUpProblem, {
+  SERVER_EMAIL_SETTING_NAMES,
+  ServerSetUpProblemWords,
+} from "../../../Types/ServerSending/ServerSetUpProblem";
+import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
+
+/*
+ * WHAT A NEW SERVER NEEDS, AS PURE RULES (#6824).
+ *
+ * Every check of the server's setup checklist is decided from facts the
+ * server reads - never from a form being filled in:
+ *
+ *   - Email is done once an email the server sent through its own settings
+ *     was accepted since they were last saved (#6825's "working"); set up
+ *     and untested, or failing, is not done;
+ *   - HTTPS once HTTP_PROTOCOL=https; sign-ups once they are off, or an
+ *     admin chose to keep them open;
+ *   - SMS and calls once every channel that is set up has worked, or an
+ *     admin chose email and push only - a choice that counts only while
+ *     nothing is set up;
+ *   - a probe once a global probe reports; backups once the last backup
+ *     the server made succeeded, or an admin confirmed one; update checks
+ *     while on and not failing;
+ *   - browser push, an LLM provider and single sign-on: optional.
+ *
+ * The card counts required checks only, and "Hide" lasts until a required
+ * check opens that was not open then. What is stored and what a browser
+ * reads back are held to the catalogue: a choice a check does not allow is
+ * neither made nor read.
+ */
+
+const NOW: Date = new Date("2026-11-11T10:00:00.000Z");
+
+// A Markdown heading line of a docs page.
+const HEADING_LINE: RegExp = /^#{1,6} /;
+const EARLIER: string = "2026-11-10T09:30:00.000Z";
+
+function channel(
+  name: ServerSendingChannel,
+  state: ServerSendingState,
+  overrides: Partial<ServerChannelStatus> = {},
+): ServerChannelStatus {
+  return {
+    channel: name,
+    state: state,
+    hasWorked: state === ServerSendingState.Working,
+    lastWorkedAt: state === ServerSendingState.Working ? EARLIER : null,
+    failingSince: state === ServerSendingState.Failing ? EARLIER : null,
+    lastFailure:
+      state === ServerSendingState.Failing ? "535 Authentication failed" : null,
+    setUpProblem:
+      state === ServerSendingState.NotSetUp
+        ? "Nothing is set up under Settings > Emails yet."
+        : null,
+    ...overrides,
+  };
+}
+
+// A server that has just started: nothing set up, nothing chosen.
+function freshFacts(
+  overrides: Partial<ServerSetupFacts> = {},
+): ServerSetupFacts {
+  return {
+    isHttpsSetUp: false,
+    areSignupsClosed: false,
+    email: channel(ServerSendingChannel.Email, ServerSendingState.NotSetUp),
+    sms: channel(ServerSendingChannel.SMS, ServerSendingState.NotSetUp),
+    call: channel(ServerSendingChannel.Call, ServerSendingState.NotSetUp),
+    emailSentThrough: null,
+    smsSentThrough: "Twilio",
+    callSentThrough: "Twilio",
+    globalProbes: { total: 1, reporting: 0 },
+    updateChecks: { isDisabled: false, lastCheckedAt: null, lastFailure: null },
+    lastBackup: null,
+    hasScheduledBackups: false,
+    isBrowserPushSetUp: false,
+    hasAiProvider: false,
+    hasSingleSignOn: false,
+    choices: { choices: {}, hiddenBy: {} },
+    ...overrides,
+  };
+}
+
+// A server with everything done.
+function finishedFacts(): ServerSetupFacts {
+  return freshFacts({
+    isHttpsSetUp: true,
+    areSignupsClosed: true,
+    email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
+    sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+    call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+    emailSentThrough: "smtp.example.com",
+    globalProbes: { total: 1, reporting: 1 },
+    updateChecks: {
+      isDisabled: false,
+      lastCheckedAt: EARLIER,
+      lastFailure: null,
+    },
+    lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+    isBrowserPushSetUp: true,
+    hasAiProvider: true,
+    hasSingleSignOn: true,
+  });
+}
+
+function chose(
+  check: ServerSetupCheckId,
+  kind: ServerSetupChoiceKind,
+): ServerSetupChoices {
+  return {
+    choices: {
+      [check]: { kind: kind, at: EARLIER, byUserId: "user-1" },
+    },
+    hiddenBy: {},
+  };
+}
+
+function check(
+  facts: ServerSetupFacts,
+  id: ServerSetupCheckId,
+): ServerSetupCheckResult {
+  return ServerSetupChecklistUtil.evaluate(facts, NOW).find(
+    (result: ServerSetupCheckResult) => {
+      return result.id === id;
+    },
+  )!;
+}
+
+// A date this many days before NOW, as an ISO date.
+function daysBeforeNow(days: number): string {
+  return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+describe("the catalogue", () => {
+  test("every check, once, in the order it matters: required, recommended, optional", () => {
+    expect(
+      SERVER_SETUP_CHECKS.map((definition: ServerSetupCheckDefinition) => {
+        return definition.id;
+      }),
+    ).toEqual([
+      ServerSetupCheckId.Email,
+      ServerSetupCheckId.Https,
+      ServerSetupCheckId.Signups,
+      ServerSetupCheckId.SmsAndCalls,
+      ServerSetupCheckId.Probes,
+      ServerSetupCheckId.Backups,
+      ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.BrowserPush,
+      ServerSetupCheckId.AiProvider,
+      ServerSetupCheckId.SingleSignOn,
+    ]);
+
+    const tiers: Array<ServerSetupCheckTier> = SERVER_SETUP_CHECKS.map(
+      (definition: ServerSetupCheckDefinition) => {
+        return definition.tier;
+      },
+    );
+
+    expect(tiers).toEqual([
+      ServerSetupCheckTier.Required,
+      ServerSetupCheckTier.Required,
+      ServerSetupCheckTier.Required,
+      ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Optional,
+      ServerSetupCheckTier.Optional,
+      ServerSetupCheckTier.Optional,
+    ]);
+  });
+
+  test("each says where it is fixed: an Admin Dashboard page or a guide", () => {
+    for (const definition of SERVER_SETUP_CHECKS) {
+      expect({
+        id: definition.id,
+        hasFix: Boolean(definition.adminPath || definition.guidePath),
+      }).toEqual({ id: definition.id, hasFix: true });
+    }
+  });
+
+  test("only email, SMS and calls, and push (#7028), have test sends; only checks the server cannot decide alone take a choice", () => {
+    const tested: Record<string, Array<ServerSendingChannel>> = {};
+    const choices: Record<string, ServerSetupChoiceKind | null> = {};
+
+    for (const definition of SERVER_SETUP_CHECKS) {
+      if (definition.tests.length > 0) {
+        tested[definition.id] = [...definition.tests];
+      }
+      choices[definition.id] = definition.choice;
+    }
+
+    expect(tested).toEqual({
+      [ServerSetupCheckId.Email]: [ServerSendingChannel.Email],
+      [ServerSetupCheckId.SmsAndCalls]: [
+        ServerSendingChannel.SMS,
+        ServerSendingChannel.Call,
+      ],
+      [ServerSetupCheckId.BrowserPush]: [ServerSendingChannel.Push],
+    });
+    expect(choices).toEqual({
+      [ServerSetupCheckId.Email]: null,
+      [ServerSetupCheckId.Https]: null,
+      [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
+      [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.BrowserPush]: null,
+      [ServerSetupCheckId.AiProvider]: null,
+      [ServerSetupCheckId.SingleSignOn]: null,
+    });
+  });
+
+  test("every status a check can take has its line, with only the placeholders the page fills", () => {
+    const random: SeededRandom = seededRandom(6824);
+    const seen: Set<string> = new Set();
+
+    // Every status each check takes, over many seeded servers.
+    for (let i: number = 0; i < 3000; i++) {
+      const states: Array<ServerSendingState> =
+        Object.values(ServerSendingState);
+      const pick: () => ServerSendingState = (): ServerSendingState => {
+        return states[random(states.length)]!;
+      };
+      const facts: ServerSetupFacts = freshFacts({
+        isHttpsSetUp: random(2) === 1,
+        areSignupsClosed: random(2) === 1,
+        email: channel(ServerSendingChannel.Email, pick()),
+        sms: channel(ServerSendingChannel.SMS, pick()),
+        call: channel(ServerSendingChannel.Call, pick()),
+        globalProbes:
+          random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        updateChecks: {
+          isDisabled: random(3) === 0,
+          lastCheckedAt: random(2) ? EARLIER : null,
+          lastFailure: random(3) === 0 ? "unreachable" : null,
+        },
+        lastBackup:
+          random(3) === 0
+            ? null
+            : {
+                succeeded: random(2) === 1,
+                finishedAt: EARLIER,
+                error: "boom",
+              },
+        // npm run backup's last run: none, failed, fresh or a week old and more (#7026).
+        lastScriptBackup:
+          random(2) === 0
+            ? null
+            : {
+                at: daysBeforeNow([0.5, 3, 8, 30][random(4)]!),
+                succeeded: random(3) !== 0,
+                sizeInBytes: 1024,
+              },
+        push: channel(ServerSendingChannel.Push, pick()),
+        isBrowserPushSetUp: random(2) === 1,
+        hasAiProvider: random(2) === 1,
+        hasSingleSignOn: random(2) === 1,
+        choices: {
+          choices: Object.fromEntries(
+            SERVER_SETUP_CHECKS.filter(
+              (definition: ServerSetupCheckDefinition) => {
+                return definition.choice && random(2) === 1;
+              },
+            ).map((definition: ServerSetupCheckDefinition) => {
+              return [
+                definition.id,
+                { kind: definition.choice!, at: EARLIER, byUserId: null },
+              ];
+            }),
+          ),
+          hiddenBy: {},
+        },
+      });
+
+      for (const result of ServerSetupChecklistUtil.evaluate(facts, NOW)) {
+        seen.add(`${result.id}:${result.status}`);
+
+        const words: string = ServerSetupChecklistUtil.getStatusWords(result);
+
+        expect({
+          id: result.id,
+          status: result.status,
+          hasWords: Boolean(words),
+        }).toEqual({
+          id: result.id,
+          status: result.status,
+          hasWords: true,
+        });
+
+        for (const placeholder of getTemplatePlaceholders(words)) {
+          expect(["time"]).toContain(placeholder);
+        }
+      }
+    }
+
+    // And no line is written for a status no check takes.
+    for (const [id, lines] of Object.entries(SERVER_SETUP_STATUS_WORDS)) {
+      for (const status of Object.keys(lines)) {
+        expect(seen.has(`${id}:${status}`)).toBe(true);
+      }
+    }
+  });
+
+  test("the checked-against lines fill only what the page hands them", () => {
+    const allowed: Record<string, Array<string>> = {
+      emailAccepted: ["sentThrough", "time"],
+      smsAccepted: ["sentThrough", "time"],
+      callAccepted: ["sentThrough", "time"],
+      providerSaid: ["sentThrough", "reason"],
+      lastBackup: ["time"],
+      lastUpdateCheck: ["time"],
+      chosenBy: ["name", "time"],
+      chosenOn: ["time"],
+    };
+
+    for (const [key, template] of Object.entries(SERVER_SETUP_CHECKED_WORDS)) {
+      expect(getTemplatePlaceholders(template).sort()).toEqual(
+        [...allowed[key]!].sort(),
+      );
+    }
+  });
+
+  test("every Admin Dashboard page a check names is one of its routes", () => {
+    const routeMap: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap.ts",
+      ),
+      "utf8",
+    );
+
+    for (const adminPath of Object.values(SERVER_SETUP_ADMIN_PATHS)) {
+      // Backups are the Enterprise Edition's page (ee/AdminDashboard/Backups).
+      if (adminPath === SERVER_SETUP_ADMIN_PATHS.backups) {
+        continue;
+      }
+
+      expect({
+        adminPath,
+        isRoute: new RegExp(
+          `new Route\\(\\s*\`${adminPath}\`\\s*,?\\s*\\)`,
+        ).test(routeMap),
+      }).toEqual({ adminPath, isRoute: true });
+    }
+  });
+
+  /*
+   * #9438: every guide is a page this server serves itself, so an
+   * air-gapped server's admin can open it, and it describes the version
+   * the server runs. The Kubernetes backup steps were the Helm chart's
+   * production checklist on GitHub's main branch.
+   */
+  test("every guide a check opens is a docs page this server serves, at a heading it has", () => {
+    const docs: string = path.join(
+      __dirname,
+      "../../../../App/FeatureSet/Docs/Content/en",
+    );
+
+    for (const guide of [
+      ...Object.values(SERVER_SETUP_GUIDES),
+      ...SERVER_SETUP_CHECKS.map((check: ServerSetupCheckDefinition) => {
+        return check.guidePath || "";
+      }).filter(Boolean),
+      ...[
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+        ServerInstallKind.Unknown,
+      ].flatMap((installKind: ServerInstallKind) => {
+        return getServerSetupBackupGuides(installKind).map(
+          (backupGuide: { path: string }) => {
+            return backupGuide.path;
+          },
+        );
+      }),
+    ]) {
+      // A docs page this server serves: never an address off the server.
+      expect({
+        guide,
+        isServed: guide.startsWith("/docs/"),
+      }).toEqual({ guide, isServed: true });
+
+      const [page, anchor] = guide.replace("/docs/", "").split("#");
+      const markdown: string = fs.readFileSync(
+        path.join(docs, `${page}.md`),
+        "utf8",
+      );
+
+      if (anchor) {
+        const headings: Array<string> = markdown
+          .split("\n")
+          .filter((line: string) => {
+            return HEADING_LINE.test(line);
+          })
+          .map((line: string) => {
+            return line
+              .replace(/^#+ /, "")
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9 -]/g, "")
+              .replace(/ /g, "-");
+          });
+
+        expect({ guide, found: headings.includes(anchor) }).toEqual({
+          guide,
+          found: true,
+        });
+      }
+    }
+  });
+});
+
+describe("a server that has just started", () => {
+  test("has every required check open, and the card counts them", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: freshFacts(),
+        readerUserId: "user-1",
+      });
+
+    expect(answer.openRequired).toEqual([
+      ServerSetupCheckId.Email,
+      ServerSetupCheckId.Https,
+      ServerSetupCheckId.Signups,
+    ]);
+    expect(answer.isHiddenForReader).toBe(false);
+    expect(
+      answer.checks.map((result: ServerSetupCheckResult) => {
+        return [result.id, result.status];
+      }),
+    ).toEqual([
+      [ServerSetupCheckId.Email, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.Https, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.Signups, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.SmsAndCalls, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.Probes, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.Backups, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.BrowserPush, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.AiProvider, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.NotSetUp],
+    ]);
+  });
+
+  test("a finished server has nothing open, and every check is finished", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: finishedFacts(),
+        readerUserId: null,
+      });
+
+    expect(answer.openRequired).toEqual([]);
+    expect(
+      answer.checks.every((result: ServerSetupCheckResult) => {
+        return result.isFinished;
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("Email: done when an email went out since the settings were saved", () => {
+  test("not set up is open, says what is missing, and offers no test", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(
+          ServerSendingChannel.Email,
+          ServerSendingState.NotSetUp,
+          {
+            setUpProblem: "SMTP: the Port is not set under Settings > Emails.",
+          },
+        ),
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.NotSetUp);
+    expect(result.isFinished).toBe(false);
+    expect(result.reason).toBe(
+      "SMTP: the Port is not set under Settings > Emails.",
+    );
+    expect(result.tests).toEqual([]);
+  });
+
+  test("set up but untested - the form filled in - is not done, and offers the test", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Untested),
+        emailSentThrough: "smtp.example.com",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Untested);
+    expect(result.isFinished).toBe(false);
+    expect(result.tests).toEqual([ServerSendingChannel.Email]);
+    expect(result.sentThrough).toBe("smtp.example.com");
+  });
+
+  test("working is done, with what accepted it and when", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
+        emailSentThrough: "smtp.example.com",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Done);
+    expect(result.isFinished).toBe(true);
+    expect(result.time).toBe(EARLIER);
+    expect(result.sentThrough).toBe("smtp.example.com");
+    expect(result.tests).toEqual([ServerSendingChannel.Email]);
+  });
+
+  test("failing is open, since when, in the mail server's words", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Failing),
+        emailSentThrough: "smtp.example.com",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Failing);
+    expect(result.isFinished).toBe(false);
+    expect(result.time).toBe(EARLIER);
+    expect(result.reason).toBe("535 Authentication failed");
+  });
+
+  test("cannot be skipped: no choice is offered or read", () => {
+    const facts: ServerSetupFacts = freshFacts({
+      choices: {
+        choices: {
+          [ServerSetupCheckId.Email]: {
+            kind: ServerSetupChoiceKind.Skipped,
+            at: EARLIER,
+            byUserId: null,
+          },
+        },
+        hiddenBy: {},
+      },
+    });
+
+    const result: ServerSetupCheckResult = check(
+      facts,
+      ServerSetupCheckId.Email,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.NotSetUp);
+    expect(result.canChoose).toBeNull();
+    expect(result.choice).toBeNull();
+  });
+});
+
+describe("HTTPS and sign-ups", () => {
+  test("HTTPS is done once HTTP_PROTOCOL=https, and cannot be skipped", () => {
+    expect(check(freshFacts(), ServerSetupCheckId.Https).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+    expect(
+      check(freshFacts({ isHttpsSetUp: true }), ServerSetupCheckId.Https)
+        .status,
+    ).toBe(ServerSetupStatus.Done);
+    expect(check(freshFacts(), ServerSetupCheckId.Https).canChoose).toBeNull();
+  });
+
+  test("sign-ups are done once off, or once an admin chose to keep them open", () => {
+    expect(check(freshFacts(), ServerSetupCheckId.Signups).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+    expect(
+      check(freshFacts({ areSignupsClosed: true }), ServerSetupCheckId.Signups)
+        .status,
+    ).toBe(ServerSetupStatus.Done);
+
+    const keptOpen: ServerSetupCheckResult = check(
+      freshFacts({
+        choices: chose(
+          ServerSetupCheckId.Signups,
+          ServerSetupChoiceKind.Skipped,
+        ),
+      }),
+      ServerSetupCheckId.Signups,
+    );
+
+    expect(keptOpen.status).toBe(ServerSetupStatus.Skipped);
+    expect(keptOpen.isFinished).toBe(true);
+    expect(keptOpen.choice?.byUserId).toBe("user-1");
+    // Still undoable.
+    expect(keptOpen.canChoose).toBe(ServerSetupChoiceKind.Skipped);
+  });
+
+  test("once sign-ups are off, the old choice is neither shown nor offered", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        areSignupsClosed: true,
+        choices: chose(
+          ServerSetupCheckId.Signups,
+          ServerSetupChoiceKind.Skipped,
+        ),
+      }),
+      ServerSetupCheckId.Signups,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Done);
+    expect(result.choice).toBeNull();
+    expect(result.canChoose).toBeNull();
+  });
+});
+
+describe("SMS and calls", () => {
+  test("nothing set up is open, with the choice of email and push only", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts(),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.NotSetUp);
+    expect(result.canChoose).toBe(ServerSetupChoiceKind.Skipped);
+    expect(result.tests).toEqual([]);
+  });
+
+  test("email and push only, chosen, is done while nothing is set up", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        choices: chose(
+          ServerSetupCheckId.SmsAndCalls,
+          ServerSetupChoiceKind.Skipped,
+        ),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Skipped);
+    expect(result.isFinished).toBe(true);
+    expect(result.choice?.kind).toBe(ServerSetupChoiceKind.Skipped);
+  });
+
+  test("once Twilio is set up, the real state decides, whatever was chosen", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Untested),
+        call: channel(ServerSendingChannel.Call, ServerSendingState.Untested),
+        choices: chose(
+          ServerSetupCheckId.SmsAndCalls,
+          ServerSetupChoiceKind.Skipped,
+        ),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Untested);
+    expect(result.isFinished).toBe(false);
+    expect(result.choice).toBeNull();
+    // A choice that would change nothing now is not offered.
+    expect(result.canChoose).toBeNull();
+    expect(result.tests).toEqual([
+      ServerSendingChannel.SMS,
+      ServerSendingChannel.Call,
+    ]);
+  });
+
+  test("done only once every channel that is set up has worked", () => {
+    expect(
+      check(
+        freshFacts({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Untested),
+        }),
+        ServerSetupCheckId.SmsAndCalls,
+      ).status,
+    ).toBe(ServerSetupStatus.Untested);
+
+    expect(
+      check(
+        freshFacts({
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+        }),
+        ServerSetupCheckId.SmsAndCalls,
+      ).status,
+    ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("an account used for SMS only needs no calls: its SMS working is done, and only SMS is tested", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        call: channel(ServerSendingChannel.Call, ServerSendingState.NotSetUp),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Done);
+    expect(result.tests).toEqual([ServerSendingChannel.SMS]);
+  });
+
+  test("failing wins, with what refused it and why", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        call: channel(ServerSendingChannel.Call, ServerSendingState.Failing, {
+          lastFailure: "The number is not verified.",
+        }),
+        callSentThrough: "sms-gateway.example.com",
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Failing);
+    expect(result.reason).toBe("The number is not verified.");
+    expect(result.sentThrough).toBe("sms-gateway.example.com");
+    expect(result.time).toBe(EARLIER);
+  });
+
+  test("names what took each channel", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+        smsSentThrough: "Twilio",
+        callSentThrough: "Twilio",
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(
+      result.channels.map(
+        (status: ServerChannelStatus & { sentThrough: string | null }) => {
+          return [status.channel, status.sentThrough, status.lastWorkedAt];
+        },
+      ),
+    ).toEqual([
+      [ServerSendingChannel.SMS, "Twilio", EARLIER],
+      [ServerSendingChannel.Call, "Twilio", EARLIER],
+    ]);
+  });
+
+  /*
+   * GLOBAL_TWILIO_CALL_VOICE naming a voice OneUptime does not offer
+   * (#11064): calls still go out, in the account's default voice, so SMS
+   * and calls stand where they stood, and the problem is said beside them,
+   * whatever that is.
+   */
+  describe("a call voice the environment variable names wrongly", () => {
+    const PROBLEM: string =
+      'GLOBAL_TWILIO_CALL_VOICE: "alice" is not a voice OneUptime offers, so calls speak with your Twilio account\'s default voice.';
+
+    test.each([
+      ["nothing set up", {}, ServerSetupStatus.NotSetUp],
+      [
+        "email and push only, chosen",
+        {
+          choices: chose(
+            ServerSetupCheckId.SmsAndCalls,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        },
+        ServerSetupStatus.Skipped,
+      ],
+      [
+        "untested",
+        {
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Untested),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Untested),
+        },
+        ServerSetupStatus.Untested,
+      ],
+      [
+        "failing",
+        {
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Failing),
+        },
+        ServerSetupStatus.Failing,
+      ],
+      [
+        "working",
+        {
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+        },
+        ServerSetupStatus.Done,
+      ],
+    ] as Array<[string, Partial<ServerSetupFacts>, ServerSetupStatus]>)(
+      "%s: stands as it does, and says the problem",
+      (
+        _label: string,
+        overrides: Partial<ServerSetupFacts>,
+        status: ServerSetupStatus,
+      ) => {
+        const without: ServerSetupCheckResult = check(
+          freshFacts(overrides),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+        const withProblem: ServerSetupCheckResult = check(
+          freshFacts({ ...overrides, callVoiceProblem: PROBLEM }),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+
+        expect(withProblem.status).toBe(status);
+        expect(withProblem.notes).toEqual([PROBLEM]);
+        // Everything else as it was without it.
+        expect({ ...withProblem, notes: undefined }).toEqual({
+          ...without,
+          notes: undefined,
+        });
+        expect(without.notes).toBeUndefined();
+      },
+    );
+
+    test("no problem, or an older server that says nothing of one: no notes at all", () => {
+      for (const callVoiceProblem of [null, undefined, ""]) {
+        const result: ServerSetupCheckResult = check(
+          freshFacts({ callVoiceProblem: callVoiceProblem }),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+
+        expect(Object.keys(result)).not.toContain("notes");
+      }
+    });
+
+    test("said beside SMS and calls only", () => {
+      for (const result of ServerSetupChecklistUtil.evaluate(
+        freshFacts({ callVoiceProblem: PROBLEM }),
+        NOW,
+      )) {
+        if (result.id !== ServerSetupCheckId.SmsAndCalls) {
+          expect(result.notes).toBeUndefined();
+        }
+      }
+    });
+  });
+
+  /*
+   * #11462: a GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE that is neither
+   * true nor false keeps every project on the server's voice: calls still
+   * go out, so SMS and calls stand as they do, and it is said beside them,
+   * after the voice's problem when both are wrong.
+   */
+  describe("a GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE that does not read", () => {
+    const VOICE_PROBLEM: string =
+      'GLOBAL_TWILIO_CALL_VOICE: "Polly.Joanna" is not a voice OneUptime offers.';
+    const SWITCH_PROBLEM: string =
+      'GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: "yes" is neither true nor false, so projects speak with the server\'s voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.';
+
+    test.each([
+      ["not set up", {}, ServerSetupStatus.NotSetUp],
+      [
+        "working",
+        {
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Working),
+        },
+        ServerSetupStatus.Done,
+      ],
+      [
+        "failing",
+        {
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          call: channel(ServerSendingChannel.Call, ServerSendingState.Failing),
+        },
+        ServerSetupStatus.Failing,
+      ],
+    ] as Array<[string, Partial<ServerSetupFacts>, ServerSetupStatus]>)(
+      "%s: stands as it does, and says the problem",
+      (
+        _label: string,
+        overrides: Partial<ServerSetupFacts>,
+        status: ServerSetupStatus,
+      ) => {
+        const without: ServerSetupCheckResult = check(
+          freshFacts(overrides),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+        const withProblem: ServerSetupCheckResult = check(
+          freshFacts({
+            ...overrides,
+            projectCallVoicesProblem: SWITCH_PROBLEM,
+          }),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+
+        expect(withProblem.status).toBe(status);
+        expect(withProblem.notes).toEqual([SWITCH_PROBLEM]);
+        expect({ ...withProblem, notes: undefined }).toEqual({
+          ...without,
+          notes: undefined,
+        });
+      },
+    );
+
+    test("beside the voice's problem: both said, the voice's first", () => {
+      expect(
+        check(
+          freshFacts({
+            callVoiceProblem: VOICE_PROBLEM,
+            projectCallVoicesProblem: SWITCH_PROBLEM,
+          }),
+          ServerSetupCheckId.SmsAndCalls,
+        ).notes,
+      ).toEqual([VOICE_PROBLEM, SWITCH_PROBLEM]);
+    });
+
+    test("no problem, or an older server that says nothing of one: no notes at all", () => {
+      for (const projectCallVoicesProblem of [null, undefined, ""]) {
+        const result: ServerSetupCheckResult = check(
+          freshFacts({ projectCallVoicesProblem: projectCallVoicesProblem }),
+          ServerSetupCheckId.SmsAndCalls,
+        );
+
+        expect(Object.keys(result)).not.toContain("notes");
+      }
+    });
+
+    test("said beside SMS and calls only", () => {
+      for (const result of ServerSetupChecklistUtil.evaluate(
+        freshFacts({ projectCallVoicesProblem: SWITCH_PROBLEM }),
+        NOW,
+      )) {
+        if (result.id !== ServerSetupCheckId.SmsAndCalls) {
+          expect(result.notes).toBeUndefined();
+        }
+      }
+    });
+  });
+});
+
+describe("probes, backups and update checks", () => {
+  test("probes: done once a global probe reports; none reporting, or none at all, is open", () => {
+    expect(
+      check(
+        freshFacts({ globalProbes: { total: 2, reporting: 1 } }),
+        ServerSetupCheckId.Probes,
+      ).status,
+    ).toBe(ServerSetupStatus.Done);
+    expect(
+      check(
+        freshFacts({ globalProbes: { total: 2, reporting: 0 } }),
+        ServerSetupCheckId.Probes,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
+    expect(
+      check(freshFacts({ globalProbes: null }), ServerSetupCheckId.Probes)
+        .status,
+    ).toBe(ServerSetupStatus.NotSetUp);
+    expect(
+      check(
+        freshFacts({
+          globalProbes: null,
+          choices: chose(
+            ServerSetupCheckId.Probes,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        }),
+        ServerSetupCheckId.Probes,
+      ).status,
+    ).toBe(ServerSetupStatus.Skipped);
+  });
+
+  test("backups: a backup the server made says more than a confirmation", () => {
+    const confirmed: ServerSetupChoices = chose(
+      ServerSetupCheckId.Backups,
+      ServerSetupChoiceKind.Confirmed,
+    );
+
+    expect(check(freshFacts(), ServerSetupCheckId.Backups).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+    expect(
+      check(freshFacts({ choices: confirmed }), ServerSetupCheckId.Backups)
+        .status,
+    ).toBe(ServerSetupStatus.Confirmed);
+
+    const made: ServerSetupCheckResult = check(
+      freshFacts({
+        choices: confirmed,
+        lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(made.status).toBe(ServerSetupStatus.Done);
+    expect(made.time).toBe(EARLIER);
+    expect(made.choice).toBeNull();
+
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        choices: confirmed,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "The bucket refused the upload.",
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.reason).toBe("The bucket refused the upload.");
+    expect(failed.isFinished).toBe(false);
+    // A confirmation would not undo a backup that failed: not offered.
+    expect(failed.canChoose).toBeNull();
+  });
+
+  test("backups say whether scheduled backups can be set up here", () => {
+    expect(
+      check(
+        freshFacts({ hasScheduledBackups: true }),
+        ServerSetupCheckId.Backups,
+      ).hasScheduledBackups,
+    ).toBe(true);
+    expect(
+      check(freshFacts(), ServerSetupCheckId.Backups).hasScheduledBackups,
+    ).toBe(false);
+  });
+
+  test("backups can only be confirmed, never skipped", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Skipped,
+              at: EARLIER,
+              byUserId: null,
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    // A skip stored by hand counts for nothing: it reads as confirmed only if confirmed.
+    expect(result.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+  });
+
+  test("update checks: on is done, off or failing is open, and either can be marked not needed", () => {
+    expect(
+      check(
+        freshFacts({
+          updateChecks: {
+            isDisabled: false,
+            lastCheckedAt: EARLIER,
+            lastFailure: null,
+          },
+        }),
+        ServerSetupCheckId.UpdateChecks,
+      ).time,
+    ).toBe(EARLIER);
+
+    expect(
+      check(
+        freshFacts({
+          updateChecks: {
+            isDisabled: true,
+            lastCheckedAt: EARLIER,
+            lastFailure: null,
+          },
+        }),
+        ServerSetupCheckId.UpdateChecks,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
+
+    const failing: ServerSetupCheckResult = check(
+      freshFacts({
+        updateChecks: {
+          isDisabled: false,
+          lastCheckedAt: EARLIER,
+          lastFailure: "unreachable",
+        },
+      }),
+      ServerSetupCheckId.UpdateChecks,
+    );
+
+    expect(failing.status).toBe(ServerSetupStatus.Failing);
+    expect(failing.reason).toBe("unreachable");
+
+    expect(
+      check(
+        freshFacts({
+          updateChecks: {
+            isDisabled: true,
+            lastCheckedAt: null,
+            lastFailure: null,
+          },
+          choices: chose(
+            ServerSetupCheckId.UpdateChecks,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        }),
+        ServerSetupCheckId.UpdateChecks,
+      ).status,
+    ).toBe(ServerSetupStatus.Skipped);
+  });
+});
+
+describe("optional checks", () => {
+  test("browser push, an LLM provider and single sign-on: done from what the server has, never skipped", () => {
+    for (const [id, field] of [
+      [ServerSetupCheckId.BrowserPush, "isBrowserPushSetUp"],
+      [ServerSetupCheckId.AiProvider, "hasAiProvider"],
+      [ServerSetupCheckId.SingleSignOn, "hasSingleSignOn"],
+    ] as Array<[ServerSetupCheckId, keyof ServerSetupFacts]>) {
+      expect(check(freshFacts(), id).status).toBe(ServerSetupStatus.NotSetUp);
+      expect(check(freshFacts({ [field]: true }), id).status).toBe(
+        ServerSetupStatus.Done,
+      );
+      expect(check(freshFacts(), id).canChoose).toBeNull();
+      expect(check(freshFacts(), id).tier).toBe(ServerSetupCheckTier.Optional);
+    }
+  });
+
+  test("never counted by the card", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: {
+          ...finishedFacts(),
+          isBrowserPushSetUp: false,
+          hasAiProvider: false,
+          hasSingleSignOn: false,
+        },
+        readerUserId: null,
+      });
+
+    expect(answer.openRequired).toEqual([]);
+  });
+});
+
+describe("what is finished", () => {
+  test("done, skipped and confirmed; nothing else", () => {
+    expect([...FINISHED_SERVER_SETUP_STATUSES].sort()).toEqual(
+      [
+        ServerSetupStatus.Done,
+        ServerSetupStatus.Skipped,
+        ServerSetupStatus.Confirmed,
+      ].sort(),
+    );
+
+    for (const status of Object.values(ServerSetupStatus)) {
+      expect(ServerSetupChecklistUtil.isFinished(status)).toBe(
+        FINISHED_SERVER_SETUP_STATUSES.includes(status),
+      );
+    }
+  });
+});
+
+describe("choices", () => {
+  test("a choice is kept with who made it and when, and undone with null", () => {
+    const made: ServerSetupChoices = ServerSetupChecklistUtil.withChoice({
+      choices: { choices: {}, hiddenBy: {} },
+      check: ServerSetupCheckId.SmsAndCalls,
+      kind: ServerSetupChoiceKind.Skipped,
+      byUserId: "user-1",
+      now: NOW,
+    });
+
+    expect(made.choices[ServerSetupCheckId.SmsAndCalls]).toEqual({
+      kind: ServerSetupChoiceKind.Skipped,
+      at: NOW.toISOString(),
+      byUserId: "user-1",
+    });
+
+    const undone: ServerSetupChoices = ServerSetupChecklistUtil.withChoice({
+      choices: made,
+      check: ServerSetupCheckId.SmsAndCalls,
+      kind: null,
+      byUserId: "user-1",
+      now: NOW,
+    });
+
+    expect(undone.choices[ServerSetupCheckId.SmsAndCalls]).toBeUndefined();
+    // The one it was made on is left as it was.
+    expect(made.choices[ServerSetupCheckId.SmsAndCalls]).toBeDefined();
+  });
+
+  test("a choice a check does not allow is refused", () => {
+    for (const definition of SERVER_SETUP_CHECKS) {
+      for (const kind of Object.values(ServerSetupChoiceKind)) {
+        const make: () => ServerSetupChoices = () => {
+          return ServerSetupChecklistUtil.withChoice({
+            choices: { choices: {}, hiddenBy: {} },
+            check: definition.id,
+            kind: kind,
+            byUserId: null,
+            now: NOW,
+          });
+        };
+
+        if (definition.choice === kind) {
+          expect(make).not.toThrow();
+        } else {
+          expect(make).toThrow();
+        }
+      }
+    }
+  });
+
+  test("what is read back is held to the catalogue: unknown checks, wrong kinds and bad dates are left out", () => {
+    const read: ServerSetupChoices = ServerSetupChecklistUtil.readChoices({
+      choices: {
+        [ServerSetupCheckId.SmsAndCalls]: {
+          kind: "skipped",
+          at: EARLIER,
+          byUserId: "user-1",
+        },
+        [ServerSetupCheckId.Email]: { kind: "skipped", at: EARLIER },
+        [ServerSetupCheckId.Backups]: { kind: "skipped", at: EARLIER },
+        [ServerSetupCheckId.Probes]: { kind: "skipped", at: "not a date" },
+        "something-else": { kind: "skipped", at: EARLIER },
+        [ServerSetupCheckId.UpdateChecks]: "skipped",
+      },
+      hiddenBy: {
+        "user-1": { at: EARLIER, openRequired: ["email", "nope", 3] },
+        "user-2": { at: "never" },
+        "user-3": "yes",
+      },
+    });
+
+    expect(read).toEqual({
+      choices: {
+        [ServerSetupCheckId.SmsAndCalls]: {
+          kind: ServerSetupChoiceKind.Skipped,
+          at: EARLIER,
+          byUserId: "user-1",
+        },
+      },
+      hiddenBy: {
+        "user-1": { at: EARLIER, openRequired: [ServerSetupCheckId.Email] },
+      },
+    });
+
+    for (const nothing of [null, undefined, "x", 3, [], { choices: [] }]) {
+      expect(ServerSetupChecklistUtil.readChoices(nothing)).toEqual({
+        choices: {},
+        hiddenBy: {},
+      });
+    }
+  });
+});
+
+describe("Hide: per admin, until something new opens", () => {
+  const OPEN: Array<ServerSetupCheckId> = [
+    ServerSetupCheckId.Email,
+    ServerSetupCheckId.Https,
+  ];
+
+  test("hidden for the admin who hid it, and nobody else", () => {
+    const hidden: ServerSetupChoices = ServerSetupChecklistUtil.withHidden({
+      choices: { choices: {}, hiddenBy: {} },
+      userId: "ada",
+      openRequired: OPEN,
+      now: NOW,
+    });
+
+    expect(hidden.hiddenBy["ada"]).toEqual({
+      at: NOW.toISOString(),
+      openRequired: OPEN,
+    });
+    expect(
+      ServerSetupChecklistUtil.isHiddenFor({
+        choices: hidden,
+        userId: "ada",
+        openRequired: OPEN,
+      }),
+    ).toBe(true);
+    expect(
+      ServerSetupChecklistUtil.isHiddenFor({
+        choices: hidden,
+        userId: "grace",
+        openRequired: OPEN,
+      }),
+    ).toBe(false);
+    expect(
+      ServerSetupChecklistUtil.isHiddenFor({
+        choices: hidden,
+        userId: null,
+        openRequired: OPEN,
+      }),
+    ).toBe(false);
+  });
+
+  test("stays hidden as checks get done, and comes back when one opens that was not open", () => {
+    const hidden: ServerSetupChoices = ServerSetupChecklistUtil.withHidden({
+      choices: { choices: {}, hiddenBy: {} },
+      userId: "ada",
+      openRequired: OPEN,
+      now: NOW,
+    });
+
+    expect(
+      ServerSetupChecklistUtil.isHiddenFor({
+        choices: hidden,
+        userId: "ada",
+        openRequired: [ServerSetupCheckId.Https],
+      }),
+    ).toBe(true);
+    expect(
+      ServerSetupChecklistUtil.isHiddenFor({
+        choices: hidden,
+        userId: "ada",
+        openRequired: [ServerSetupCheckId.Https, ServerSetupCheckId.Signups],
+      }),
+    ).toBe(false);
+  });
+
+  test("the answer says it for the reader", () => {
+    const facts: ServerSetupFacts = freshFacts({
+      choices: {
+        choices: {},
+        hiddenBy: {
+          ada: {
+            at: EARLIER,
+            openRequired: [
+              ServerSetupCheckId.Email,
+              ServerSetupCheckId.Https,
+              ServerSetupCheckId.Signups,
+            ],
+          },
+        },
+      },
+    });
+
+    expect(
+      ServerSetupChecklistUtil.getAnswer({ facts, readerUserId: "ada" })
+        .isHiddenForReader,
+    ).toBe(true);
+    expect(
+      ServerSetupChecklistUtil.getAnswer({ facts, readerUserId: "grace" })
+        .isHiddenForReader,
+    ).toBe(false);
+  });
+});
+
+describe("the answer, read in a browser", () => {
+  test("reads back what the server sent, whole", () => {
+    const sent: ServerSetupChecklistAnswer = ServerSetupChecklistUtil.getAnswer(
+      {
+        facts: freshFacts({
+          email: channel(
+            ServerSendingChannel.Email,
+            ServerSendingState.Failing,
+          ),
+          emailSentThrough: "smtp.example.com",
+          sms: channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+          choices: chose(
+            ServerSetupCheckId.Backups,
+            ServerSetupChoiceKind.Confirmed,
+          ),
+          hasScheduledBackups: true,
+        }),
+        readerUserId: null,
+      },
+    );
+
+    const named: ServerSetupChecklistAnswer = JSON.parse(JSON.stringify(sent));
+    named.checks.find((result: ServerSetupCheckResult) => {
+      return result.id === ServerSetupCheckId.Backups;
+    })!.choice!.byName = "Ada Lovelace";
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(named)));
+
+    expect(read).toEqual(named);
+  });
+
+  test("anything that is not an answer reads as none; a row that is not a check is left out", () => {
+    for (const nothing of [null, "x", 3, {}, { checks: "x" }]) {
+      expect(ServerSetupChecklistUtil.parseAnswer(nothing)).toBeNull();
+    }
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [
+          { id: "email", status: "done" },
+          { id: "nope", status: "done" },
+          { id: "https", status: "maybe" },
+          "x",
+        ],
+        isHiddenForReader: "yes",
+      });
+
+    expect(
+      read?.checks.map((result: ServerSetupCheckResult) => {
+        return result.id;
+      }),
+    ).toEqual([ServerSetupCheckId.Email]);
+    expect(read?.isHiddenForReader).toBe(false);
+  });
+
+  test("a forged choice, test or open count is held to the catalogue", () => {
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [
+          {
+            id: "email",
+            status: "not-set-up",
+            canChoose: "skipped",
+            choice: { kind: "skipped", at: EARLIER },
+            tests: ["sms", "email", "push"],
+          },
+          { id: "https", status: "done" },
+        ],
+        openRequired: ["https", "signups"],
+      });
+
+    const email: ServerSetupCheckResult = read!.checks[0]!;
+
+    expect(email.canChoose).toBeNull();
+    expect(email.choice).toBeNull();
+    expect(email.tests).toEqual([ServerSendingChannel.Email]);
+    // What is open is worked out from the rows, not taken on trust.
+    expect(read!.openRequired).toEqual([ServerSetupCheckId.Email]);
+  });
+});
+
+/*
+ * #9217: the addresses refused while email works ride on the email check,
+ * so Settings > Emails lists them beside the test - and the check stays
+ * done, never failing, for them.
+ */
+describe("addresses refused while email works", () => {
+  test("ride on the email check, which stays done, and are read back in a browser", () => {
+    const refusal: {
+      recipient: string;
+      reason: string;
+      at: string;
+    } = {
+      recipient: "new.user@example.com",
+      reason:
+        "554 Message rejected: Email address is not verified. The following identities failed the check in region US-EAST-1: new.user@example.com",
+      at: EARLIER,
+    };
+
+    const sent: ServerSetupChecklistAnswer = ServerSetupChecklistUtil.getAnswer(
+      {
+        facts: freshFacts({
+          email: {
+            ...channel(ServerSendingChannel.Email, ServerSendingState.Working),
+            recipientRefusals: [refusal],
+          },
+          emailSentThrough: "smtp.example.com",
+        }),
+        readerUserId: "ada",
+      },
+    );
+
+    const email: ServerSetupCheckResult | null =
+      ServerSetupChecklistUtil.getCheck(sent, ServerSetupCheckId.Email);
+
+    expect(email?.status).toBe(ServerSetupStatus.Done);
+    expect(email?.channels[0]?.recipientRefusals).toEqual([refusal]);
+    expect(email?.channels[0]?.sentThrough).toBe("smtp.example.com");
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(sent)));
+
+    expect(
+      ServerSetupChecklistUtil.getCheck(read!, ServerSetupCheckId.Email)
+        ?.channels[0]?.recipientRefusals,
+    ).toEqual([refusal]);
+  });
+});
+
+/*
+ * #7073: the HTTPS item opens the Self-Hosting Guide's HTTPS step, which
+ * has the Docker Compose and the Kubernetes steps as tabs - not the Docker
+ * Compose guide's detail page, which has only the first.
+ */
+describe("the HTTPS item's guide", () => {
+  test("is the Self-Hosting Guide's HTTPS step, with both installs' tabs", () => {
+    expect(SERVER_SETUP_GUIDES.https).toBe(
+      "/docs/installation/self-hosting-guide#turn-on-https",
+    );
+    expect(
+      ServerSetupChecklistUtil.getDefinition(ServerSetupCheckId.Https)
+        .guidePath,
+    ).toBe(SERVER_SETUP_GUIDES.https);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/self-hosting-guide.md",
+      ),
+      "utf8",
+    );
+    const step: string = guide
+      .split("\n## Turn on HTTPS\n")[1]!
+      .split("\n## ")[0]!;
+
+    expect(step).toContain("@tab Docker Compose");
+    expect(step).toContain("@tab Kubernetes");
+  });
+});
+
+/*
+ * #9378: How to back up opens steps the install can run. npm run backup is
+ * the Docker Compose server's; a Kubernetes install backs its volumes up
+ * as the Helm chart's production checklist says, on the server's own
+ * Kubernetes and Helm page (#9438). While the server cannot tell which it
+ * is, both - never a guess.
+ */
+describe("how to back up, by how the server was installed", () => {
+  test("Docker Compose: npm run backup's steps; Kubernetes: the server's own Kubernetes page; unknown: both", () => {
+    expect(getServerSetupBackupGuides(ServerInstallKind.DockerCompose)).toEqual(
+      [
+        {
+          installKind: ServerInstallKind.DockerCompose,
+          path: "/docs/installation/docker-compose#back-up-and-restore",
+        },
+      ],
+    );
+    expect(getServerSetupBackupGuides(ServerInstallKind.Kubernetes)).toEqual([
+      {
+        installKind: ServerInstallKind.Kubernetes,
+        path: "/docs/installation/kubernetes#back-up-your-data",
+      },
+    ]);
+
+    for (const unknown of [ServerInstallKind.Unknown, null, undefined]) {
+      expect(
+        getServerSetupBackupGuides(unknown).map(
+          (guide: { installKind: ServerInstallKind }) => {
+            return guide.installKind;
+          },
+        ),
+      ).toEqual([
+        ServerInstallKind.DockerCompose,
+        ServerInstallKind.Kubernetes,
+      ]);
+    }
+  });
+
+  test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {
+    const checklist: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../../HelmChart/Public/oneuptime/docs/production-checklist.md",
+      ),
+      "utf8",
+    );
+    const section: string = checklist
+      .split("\n### Back up your data\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(section).toContain("persistent volumes");
+    expect(section).not.toContain("npm run backup");
+  });
+
+  /*
+   * #9438: the page Server Setup opens on Kubernetes is the server's own,
+   * and its Back up your data says what the chart's production checklist
+   * says: the Enterprise Edition's scheduled backups, the cloud's backups
+   * of the persistent volumes, CloudNativePG's volume snapshots, and the
+   * keys kept with them - with values the chart's values.yaml has.
+   */
+  test("the server's own Kubernetes page backs up as the chart's checklist says, with the chart's own values", () => {
+    const repository: string = path.join(__dirname, "../../../../..");
+    const page: string = fs.readFileSync(
+      path.join(
+        repository,
+        "packages/App/FeatureSet/Docs/Content/en/installation/kubernetes.md",
+      ),
+      "utf8",
+    );
+    const checklist: string = fs.readFileSync(
+      path.join(
+        repository,
+        "HelmChart/Public/oneuptime/docs/production-checklist.md",
+      ),
+      "utf8",
+    );
+    const values: string = fs.readFileSync(
+      path.join(repository, "HelmChart/Public/oneuptime/values.yaml"),
+      "utf8",
+    );
+
+    const section: string = page
+      .split("\n## Back up your data\n")[1]!
+      .split("\n## ")[0]!;
+    const chartSection: string = checklist
+      .split("\n### Back up your data\n")[1]!
+      .split("\n### ")[0]!;
+
+    // What both say.
+    for (const fact of [
+      "persistent volumes",
+      "CloudNativePG",
+      "/installation/backups",
+    ]) {
+      expect({ fact, onPage: section.includes(fact) }).toEqual({
+        fact,
+        onPage: true,
+      });
+      expect({ fact, inChart: chartSection.includes(fact) }).toEqual({
+        fact,
+        inChart: true,
+      });
+    }
+
+    expect(section).not.toContain("npm run backup");
+
+    // The keys a backup cannot be read without, which the chart's checklist keeps with it.
+    expect(chartSection).toContain("encryptionSecret");
+    expect(page).toContain("## Keep your keys");
+    expect(page).toContain("encryptionSecret: <random string>");
+
+    // Every value the page sets is one the chart takes.
+    expect(values).toMatch(/^oneuptimeSecret:/m);
+    expect(values).toMatch(/^encryptionSecret:/m);
+    expect(values).toMatch(
+      /^postgresOperator:\n {2}cnpg:\n(?:.*\n)*? {4}backup:\n {6}enabled: false\n(?:.*\n)*? {6}schedule: "0 0 3 \* \* \*"/m,
+    );
+    expect(section).toContain('schedule: "0 0 3 * * *"');
+  });
+
+  test("the Backups check carries how the server was installed, and a browser reads it back", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      const backups: ServerSetupCheckResult = check(
+        freshFacts({ installKind: installKind }),
+        ServerSetupCheckId.Backups,
+      );
+
+      expect(backups.installKind).toBe(installKind);
+
+      const read: ServerSetupChecklistAnswer | null =
+        ServerSetupChecklistUtil.parseAnswer(
+          JSON.parse(
+            JSON.stringify({ checks: [backups], isHiddenForReader: false }),
+          ),
+        );
+
+      expect(read!.checks[0]!.installKind).toBe(installKind);
+    }
+
+    // A server that does not say (an older one), or says something else: unknown.
+    expect(check(freshFacts(), ServerSetupCheckId.Backups).installKind).toBe(
+      ServerInstallKind.Unknown,
+    );
+
+    for (const sent of [undefined, "helm", 3]) {
+      expect(
+        ServerSetupChecklistUtil.parseAnswer({
+          checks: [{ id: "backups", status: "not-set-up", installKind: sent }],
+        })!.checks[0]!.installKind,
+      ).toBe(ServerInstallKind.Unknown);
+    }
+  });
+});
+
+/*
+ * #7026: npm run backup tells the server it ran, so on the Community
+ * Edition the Backups item is measured, as the Enterprise Edition's
+ * scheduled backups are: done while the last run is less than a week old,
+ * out of date after, failing when pg_dump did not finish.
+ */
+describe("backups npm run backup made", () => {
+  test("a run that succeeded is done, says what made it, and is no choice", () => {
+    const backups: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.status).toBe(ServerSetupStatus.Done);
+    expect(backups.isFinished).toBe(true);
+    expect(backups.time).toBe(daysBeforeNow(1));
+    expect(backups.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(backups.canChoose).toBeNull();
+    expect(ServerSetupChecklistUtil.getStatusWords(backups)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.done).toBe(
+      "Backed up with npm run backup.",
+    );
+  });
+
+  test("more than a week old is out of date: open, not failing, and the admin may still say it is backed up", () => {
+    const justInside: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS - 0.01),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(justInside.status).toBe(ServerSetupStatus.Done);
+
+    const stale: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 0.01),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS).toBe(7);
+    expect(stale.status).toBe(ServerSetupStatus.Stale);
+    expect(stale.isFinished).toBe(false);
+    expect(stale.time).toBe(
+      daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 0.01),
+    );
+    expect(stale.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(stale)).toBe(
+      "Out of date: the last backup finished on {{time}}, more than a week ago.",
+    );
+  });
+
+  test("a run whose dump failed is failing, with what to do, and the admin may still say it is backed up", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+  });
+
+  test("the latest word wins: a confirmation after the run says more than it, and the next run more than the confirmation", () => {
+    const ranThenConfirmed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(30),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: daysBeforeNow(2),
+              byUserId: "ada",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(ranThenConfirmed.status).toBe(ServerSetupStatus.Confirmed);
+    expect(ranThenConfirmed.choice?.byUserId).toBe("ada");
+    // Undone, it falls back to what the run said.
+    expect(ranThenConfirmed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+
+    const confirmedThenRan: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: chose(
+          ServerSetupCheckId.Backups,
+          ServerSetupChoiceKind.Confirmed,
+        ),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(confirmedThenRan.status).toBe(ServerSetupStatus.Failing);
+    expect(confirmedThenRan.choice).toBeNull();
+  });
+
+  test("of a scheduled backup and a script's run, the newer decides", () => {
+    const scriptNewer: ServerSetupCheckResult = check(
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: daysBeforeNow(3),
+          error: "The bucket refused the upload.",
+        },
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 10,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(scriptNewer.status).toBe(ServerSetupStatus.Done);
+    expect(scriptNewer.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+
+    const scheduleNewer: ServerSetupCheckResult = check(
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: daysBeforeNow(1),
+          error: "The bucket refused the upload.",
+        },
+        lastScriptBackup: {
+          at: daysBeforeNow(3),
+          succeeded: true,
+          sizeInBytes: 10,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(scheduleNewer.status).toBe(ServerSetupStatus.Failing);
+    expect(scheduleNewer.reason).toBe("The bucket refused the upload.");
+    expect(scheduleNewer.backupMadeBy).toBe(ServerSetupBackupMadeBy.Schedule);
+    // A scheduled backup that failed is not undone by a confirmation (#6824).
+    expect(scheduleNewer.canChoose).toBeNull();
+    expect(ServerSetupChecklistUtil.getStatusWords(scheduleNewer)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+
+    const scheduled: ServerSetupCheckResult = check(
+      freshFacts({
+        lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(ServerSetupChecklistUtil.getStatusWords(scheduled)).toBe(
+      "Backed up on a schedule.",
+    );
+  });
+
+  test("a server the script never told reads as it did: the admin's word, or not set up", () => {
+    expect(check(freshFacts(), ServerSetupCheckId.Backups).status).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+    expect(
+      check(
+        freshFacts({
+          lastScriptBackup: null,
+          choices: chose(
+            ServerSetupCheckId.Backups,
+            ServerSetupChoiceKind.Confirmed,
+          ),
+        }),
+        ServerSetupCheckId.Backups,
+      ).status,
+    ).toBe(ServerSetupStatus.Confirmed);
+  });
+
+  test("who made it is read back in a browser, and anything else is left out", () => {
+    const done: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 1,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [done] })),
+      );
+
+    expect(read!.checks[0]!.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(read!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [{ id: "backups", status: "done", backupMadeBy: "cron" }],
+      })!.checks[0]!.backupMadeBy,
+    ).toBeUndefined();
+  });
+});
+
+/*
+ * #7028: Send test push, on the push row, whenever push is not turned off
+ * for the server - done or not: browsers set up says nothing of phones.
+ */
+describe("the test push", () => {
+  test("is offered while push is on, set up or not; never while it is off, or on a server that does not say", () => {
+    for (const state of [
+      ServerSendingState.Untested,
+      ServerSendingState.Working,
+      ServerSendingState.Failing,
+    ]) {
+      for (const isBrowserPushSetUp of [true, false]) {
+        expect(
+          check(
+            freshFacts({
+              isBrowserPushSetUp: isBrowserPushSetUp,
+              push: channel(ServerSendingChannel.Push, state),
+            }),
+            ServerSetupCheckId.BrowserPush,
+          ).tests,
+        ).toEqual([ServerSendingChannel.Push]);
+      }
+    }
+
+    expect(
+      check(
+        freshFacts({
+          push: channel(ServerSendingChannel.Push, ServerSendingState.NotSetUp),
+        }),
+        ServerSetupCheckId.BrowserPush,
+      ).tests,
+    ).toEqual([]);
+    expect(check(freshFacts(), ServerSetupCheckId.BrowserPush).tests).toEqual(
+      [],
+    );
+  });
+
+  test("a browser reads it back, and no other row takes it", () => {
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [
+          { id: "browser-push", status: "done", tests: ["push", "email"] },
+          { id: "email", status: "untested", tests: ["email", "push"] },
+        ],
+      });
+
+    expect(read!.checks[0]!.tests).toEqual([ServerSendingChannel.Push]);
+    expect(read!.checks[1]!.tests).toEqual([ServerSendingChannel.Email]);
+  });
+});
+
+/*
+ * #6881: the server now knows how its own pushes go. While they fail - the
+ * push relay out of reach, the server's keys refused - the push row says
+ * so, since when and why, whatever the VAPID keys, and offers the test push
+ * that shows they work again. It stays optional: the Dashboard's card is
+ * for the required checks.
+ */
+describe("the push row, while the server's pushes fail", () => {
+  const RELAY_DOWN: string =
+    "Request failed to https://oneuptime.com/api/notification/push-relay/send. Connection refused";
+
+  const failingPush: () => ServerChannelStatus = (): ServerChannelStatus => {
+    return channel(ServerSendingChannel.Push, ServerSendingState.Failing, {
+      lastFailure: RELAY_DOWN,
+    });
+  };
+
+  test("is failing, since when and why, with or without the VAPID keys", () => {
+    for (const isBrowserPushSetUp of [true, false]) {
+      const push: ServerSetupCheckResult = check(
+        freshFacts({
+          isBrowserPushSetUp: isBrowserPushSetUp,
+          push: failingPush(),
+        }),
+        ServerSetupCheckId.BrowserPush,
+      );
+
+      expect(push.status).toBe(ServerSetupStatus.Failing);
+      expect(push.isFinished).toBe(false);
+      expect(push.time).toBe(EARLIER);
+      expect(push.reason).toBe(RELAY_DOWN);
+      expect(push.tests).toEqual([ServerSendingChannel.Push]);
+      expect(ServerSetupChecklistUtil.getStatusWords(push)).toBe(
+        "Failing: push notifications have not gone out since {{time}}.",
+      );
+    }
+  });
+
+  test("is what the keys say while the pushes go out, or nothing is known yet", () => {
+    for (const state of [
+      ServerSendingState.Working,
+      ServerSendingState.Untested,
+    ]) {
+      expect(
+        check(
+          freshFacts({
+            isBrowserPushSetUp: true,
+            push: channel(ServerSendingChannel.Push, state),
+          }),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+      expect(
+        check(
+          freshFacts({ push: channel(ServerSendingChannel.Push, state) }),
+          ServerSetupCheckId.BrowserPush,
+        ).status,
+      ).toBe(ServerSetupStatus.NotSetUp);
+    }
+
+    // An older server says nothing of push: the keys alone.
+    expect(
+      check(
+        freshFacts({ isBrowserPushSetUp: true }),
+        ServerSetupCheckId.BrowserPush,
+      ).status,
+    ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("stays optional: it never counts among the required checks the card counts", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: freshFacts({ push: failingPush() }),
+        readerUserId: null,
+        now: NOW,
+      });
+
+    expect(answer.openRequired).not.toContain(ServerSetupCheckId.BrowserPush);
+  });
+
+  test("a browser reads it back: failing, when and why", () => {
+    const push: ServerSetupCheckResult = check(
+      freshFacts({ push: failingPush() }),
+      ServerSetupCheckId.BrowserPush,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [push] })),
+      );
+
+    expect(read!.checks[0]!.status).toBe(ServerSetupStatus.Failing);
+    expect(read!.checks[0]!.reason).toBe(RELAY_DOWN);
+    expect(read!.checks[0]!.time).toBe(EARLIER);
+  });
+});
+
+/*
+ * #9437: what Email's settings are missing reaches a page as words too - a
+ * sentence every language the Admin Dashboard speaks has, and what fills
+ * it - beside the English sentence, which a page of an older version and
+ * `npm run doctor` keep reading. A failure's reason is the provider's own,
+ * and has none.
+ */
+describe("what is missing, in words a page says in its reader's language", () => {
+  const missingApiKey: ServerSetUpProblemWords =
+    ServerSetUpProblem.emailSettingNotSet(
+      "SendGrid",
+      SERVER_EMAIL_SETTING_NAMES.apiKey,
+    );
+
+  const notSetUpEmail: () => ServerChannelStatus = (): ServerChannelStatus => {
+    return channel(ServerSendingChannel.Email, ServerSendingState.NotSetUp, {
+      setUpProblem: ServerSetUpProblem.toEnglish(missingApiKey),
+      setUpProblemWords: missingApiKey,
+    });
+  };
+
+  test("Email not set up carries the words of what its settings are missing", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({ email: notSetUpEmail() }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.reason).toBe(
+      "SendGrid: the API Key is not set under Settings > Emails.",
+    );
+    expect(email.reasonWords).toEqual(missingApiKey);
+  });
+
+  test("a failure's reason is the provider's own, with no words; nor has a problem sent without any", () => {
+    expect(
+      check(
+        freshFacts({
+          email: channel(
+            ServerSendingChannel.Email,
+            ServerSendingState.Failing,
+            { setUpProblemWords: missingApiKey },
+          ),
+        }),
+        ServerSetupCheckId.Email,
+      ).reasonWords,
+    ).toBeUndefined();
+
+    // An older server's status, or an environment variable's problem: the sentence alone.
+    expect(
+      check(freshFacts(), ServerSetupCheckId.Email).reasonWords,
+    ).toBeUndefined();
+  });
+
+  test("a browser reads the words back beside their sentence, and only words it knows", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({ email: notSetUpEmail() }),
+      ServerSetupCheckId.Email,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [email] })),
+      );
+
+    expect(read!.checks[0]!.reasonWords).toEqual(missingApiKey);
+    expect(read!.checks[0]!.channels[0]!.setUpProblemWords).toEqual(
+      missingApiKey,
+    );
+
+    for (const reasonWords of [
+      { template: "Something new.", values: {} },
+      { ...missingApiKey, values: { provider: "Postfix", field: "API Key" } },
+      "SendGrid: the API Key is not set under Settings > Emails.",
+    ]) {
+      expect(
+        ServerSetupChecklistUtil.parseAnswer({
+          checks: [
+            {
+              id: "email",
+              status: "not-set-up",
+              reason: "SendGrid: the API Key is not set.",
+              reasonWords: reasonWords,
+            },
+          ],
+        })!.checks[0]!.reasonWords,
+      ).toBeUndefined();
+    }
+
+    // Words with no sentence beside them say nothing.
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [
+          { id: "email", status: "not-set-up", reasonWords: missingApiKey },
+        ],
+      })!.checks[0]!.reasonWords,
+    ).toBeUndefined();
+  });
+});

@@ -33,6 +33,7 @@ import IconProp from "../../../Types/Icon/IconProp";
 import { createTranslator } from "../../../UI/Utils/TranslateTemplate";
 import { getJestSpyOn } from "../../Spy";
 import { ADD_TO_PROJECT_RESULT_LABELS } from "../../../../App/FeatureSet/AdminDashboard/src/Components/User/BulkUserResultLabels";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * THE BULK PROGRESS DIALOG, WHILE A RUN GOES ON AND WHEN IT ENDS (#5299).
@@ -492,24 +493,7 @@ describe("the words in every language", () => {
     ],
   ];
 
-  const OTHER_LANGUAGES: Array<string> = [
-    "de",
-    "fr",
-    "es",
-    "it",
-    "pt",
-    "nl",
-    "da",
-    "no",
-    "sv",
-    "ru",
-    "ja",
-    "ko",
-    "zh-CN",
-    "zh-TW",
-    "hi",
-    "fa",
-  ];
+  const OTHER_LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
   // Each key with the English the dialog shows for it.
   const KEYS: Array<[string, string]> = [
@@ -675,13 +659,13 @@ describe("the words in every language", () => {
       "Noch weniger als eine Minute",
     );
     expect(getBulkTimeLeftText(60 * 1000, translator)).toBe(
-      "Noch etwa 1 Minute",
+      "Noch etwa 1\u00A0Minute",
     );
     expect(getBulkTimeLeftText(12 * 60 * 1000, translator)).toBe(
-      "Noch etwa 12 Minuten",
+      "Noch etwa 12\u00A0Minuten",
     );
     expect(getBulkTimeLeftText(3 * 60 * 60 * 1000, translator)).toBe(
-      "Noch etwa 3 Stunden",
+      "Noch etwa 3\u00A0Stunden",
     );
   });
 });

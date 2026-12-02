@@ -1,9 +1,23 @@
 import PageMap from "../../Utils/PageMap";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { ARCHIVE_INSTEAD_OF_DELETE } from "../../Components/Archive/ResourceArchiveCopy";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
-import { getSloFormFields, SLO_CREATE_INITIAL_VALUES } from "./SloFormFields";
+import {
+  getSloFormFields,
+  SLO_CREATE_FORM_STEPS,
+  SLO_CREATE_INITIAL_VALUES,
+} from "./SloFormFields";
+// The Metric SLO fields' controls, for the create form.
+import "./SloMetricQueryFieldElements";
 import SloStatusPill from "../../Components/Slo/SloStatusPill";
+import SloDeploymentsCell from "../../Components/Slo/SloDeploymentsCell";
 import SloStatusSummaryCards from "../../Components/Slo/SloStatusSummaryCards";
 import {
   applySloStatusSummaryTile,
@@ -15,6 +29,9 @@ import {
   SloStatusSummaryTile,
 } from "../../Components/Slo/SloStatusSummaryTiles";
 import MonitorsElement from "../../Components/Monitor/Monitors";
+import ServicesElement from "../../Components/Service/ServiceElements";
+import Service from "Common/Models/DatabaseModels/Service";
+import { isEventSliType } from "Common/Utils/Slo/SloRequestSli";
 import Route from "Common/Types/API/Route";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveOwnerTeam from "Common/Models/DatabaseModels/ServiceLevelObjectiveOwnerTeam";
@@ -33,7 +50,11 @@ import { Gray500, Slate500 } from "Common/Types/BrandColors";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import { getSloBudgetTier, SloBudgetTier } from "Common/Utils/Slo/SloHealth";
-import { formatSloBurnRate } from "Common/Utils/Slo/SloWidgetFormat";
+import {
+  formatSloBurnRate,
+  formatSloPercent,
+  SLI_DECIMALS,
+} from "Common/Utils/Slo/SloWidgetFormat";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Columns from "Common/UI/Components/ModelTable/Columns";
@@ -52,82 +73,82 @@ import React, {
   useState,
 } from "react";
 import {
+  getGlobalTranslator,
   translatePlural,
   translateText,
 } from "Common/UI/Utils/TranslateTemplate";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 const documentationMarkdown: string = `
-### How SLOs and Error Budgets Work
+An SLO is a reliability target, such as 99.9% uptime over 30 days. OneUptime measures it every 5 minutes, tracks the error budget the target leaves you, and alerts you before that budget runs out.
 
-A **Service Level Objective (SLO)** is a reliability target — for example "99.9% uptime over a rolling 30 days". OneUptime measures the **Service Level Indicator (SLI)** from the status timelines of the monitors the SLO measures, and compares it to your target.
+## Set Up an SLO
 
-- **Error budget** is the amount of downtime your target allows. At 99.9% over 30 days that is about 43 minutes. Every minute of downtime spends budget; when the budget runs out, the SLO is breached.
-- **Burn rate** tells you how fast the budget is being spent. A burn rate of 1 spends the budget exactly over the window; a burn rate of 14 exhausts it in about 2 days on a 30-day window.
+1. Create an SLO and choose what it measures:
+   - **Monitor uptime**: the share of time its monitors are up.
+   - **Request success**: the share of its services' requests that do not fail, from their traces.
+   - **Request latency**: the share of its services' requests served within a threshold you set, such as 300 ms.
+   - **Metric**: the share of good events in a counter or a histogram your services send.
+2. Keep the suggested target of 99.9%, or set your own. It is measured over a rolling 30 days unless you change it.
+3. For a Monitor uptime SLO, attach monitors on its **Monitors** page, or let its **Monitor Rules** attach them by label, type, name or description. Until it has a monitor, it shows **Misconfigured**.
 
-The tiles above the list count your SLOs by status. Click one to filter the list to exactly those SLOs, and click it again to clear the filter.
+Every new SLO starts with three burn rate rules (**Fast burn**, **Slow burn** and **Slow leak**) that alert you when its budget is being spent too fast.
 
----
+## Error Budget and Burn Rate
 
-### Choosing What an SLO Measures
+- The **error budget** is the downtime the target allows. At 99.9% over 30 days, that is about 43 minutes. An SLO that counts requests or events counts its budget in them too: at 99.9%, one bad request in every 1,000.
+- The **burn rate** is how fast the budget is being spent. At 1, it lasts exactly the period; at 14, a 30-day budget is gone in about 2 days.
 
-After you create an SLO, open it to choose its monitors. An SLO with no monitors shows **Misconfigured** until it has at least one.
+## Alerts and Incidents
 
-- **Monitors** — attach monitors by hand from the SLO's **Monitors** page.
-- **Monitor Rules** — attach monitors automatically by label, name or description from the SLO's **Monitor Rules** page. Monitors that match are attached when they are created or changed, and detached when they stop matching. While any rule is enabled, the rules manage the SLO's monitors, so monitors cannot be added by hand.
+An SLO's **Burn Rate Rules** page decides what happens when its budget burns too fast: whether each rule opens an alert, declares an incident or both, and who is paged. The alerts and incidents list the SLO as an affected resource.
 
----
+To give older SLOs the rules a new one starts with, select them in this list and choose **Add recommended rules** in **Bulk Actions**. Before anything is added, it says which SLOs get which rules.
 
-### SLO Settings
+To give SLOs the recommended error budget policy, select them and choose **Use the recommended policy** in **Bulk Actions**. An SLO with no policy gets it, an SLO with part of it gets the rest, and an SLO with a policy of its own is left as it is.
 
-Open an SLO's **Settings** page to change how it is measured:
+## Statuses
 
-- **Objective** — the target percentage and the at-risk threshold.
-- **Period** — a rolling window of days, or the calendar month in a time zone.
-- **Downtime** — which monitor statuses count as downtime (every non-operational status by default), and how downtime on several monitors combines: any monitor down, or the average across monitors.
-- **Enabled** — a disabled SLO is not evaluated, and its open burn-rate alerts and incidents are resolved.
+| Status | What it means |
+|--------|---------------|
+| **Healthy** | On target, with enough error budget left |
+| **At Risk** | Less error budget is left than the SLO's at-risk threshold (20% unless you change it) |
+| **Budget Exhausted** | The error budget is spent: the SLO is breached |
+| **Waiting** | Nothing has checked its monitors yet. It is measured from their first check |
+| **Misconfigured** | It cannot be measured: no monitors, no data, or a target out of range |
+| **Paused** | Every monitor it measures is paused or disabled |
+| **Disabled** | It is turned off in its Settings, and is not evaluated |
+| **Unknown** | It has not been evaluated yet |
 
----
+The tiles above the list count your SLOs by status. Select one to show only those SLOs, and select it again to show them all.
 
-### Alerts, Incidents and History
+The **Deployments** filter shows the SLOs whose error budget policy freezes deployments right now. Show the **Deployments** column from the column picker to see since when.
 
-Every new SLO starts with a **fast burn** and a **slow burn** rule, scaled to its compliance window. On the SLO's **Burn Rate Rules** page, choose whether each rule raises an alert, declares an incident, or both, and who is paged. Alerts and incidents a rule creates list the SLO as an affected resource.
+## Settings, Archiving and History
 
-The SLO's **Metrics** page charts its SLI, error budget and burn rate over time, and its **Feed** records what changed and when.
-
----
-
-### Archiving
-
-Archive an SLO you no longer need but want to keep: from its **Settings** page, or select SLOs in this list and choose **Archive**. Archived SLOs are hidden from this list and are not evaluated, and their open burn-rate alerts and incidents are resolved. Find them on the **Archived** page, under **Advanced** in the side menu, where you can unarchive them to resume measuring.
-
-Archiving and disabling are separate: unarchiving an SLO that was disabled leaves it disabled.
-
----
-
-### SLO Status Values
-
-| Status | Description |
-|--------|-------------|
-| **Healthy** | The SLI is at or above target and enough error budget remains |
-| **At Risk** | Remaining error budget dropped below the at-risk threshold |
-| **Budget Exhausted** | The error budget is fully spent — the SLO is breached |
-| **Misconfigured** | The SLO cannot be measured — no monitors attached, no monitor data yet, or an out-of-range target |
-| **Paused** | Every monitor the SLO measures is paused or disabled |
-| **Disabled** | The SLO is turned off in its Settings and is not evaluated |
-| **Unknown** | The SLO has not been evaluated yet |
-
-SLOs are evaluated automatically every few minutes.
+- An SLO's **Settings** page changes what it measures, its target, its at-risk threshold, its period (a rolling number of days, or a calendar month in a time zone), which monitor statuses count as downtime, and how downtime on several monitors adds up.
+- Turning an SLO off stops it being evaluated, and resolves its open burn rate alerts and incidents.
+- Archive an SLO you no longer need but want to keep, from its **Settings** page or by selecting it here and choosing **Archive**. It leaves this list, is no longer evaluated, and its open burn rate alerts and incidents are resolved. Archived SLOs are on the **Archived** page, under **Advanced** in the side menu, where you can unarchive them. Unarchiving does not turn a disabled SLO back on.
+- An SLO's **Metrics** page charts its SLI, error budget and burn rate over time, and its **Feed** records what changed and when.
 `;
 
 type FormatPercentFunction = (value: number | undefined | null) => string;
 
+// "99,874 %" in German: the table's figures as the reader's language writes them.
 const formatPercent: FormatPercentFunction = (
   value: number | undefined | null,
 ): string => {
-  if (value === undefined || value === null) {
-    return "—";
-  }
-  return `${Math.round(value * 1000) / 1000}%`;
+  return (
+    formatSloPercent(value, SLI_DECIMALS, getGlobalTranslator()) ??
+    EMPTY_VALUE_MARK
+  );
 };
 
 /*
@@ -162,7 +183,7 @@ export const getSloTargetAndWindowColumns: GetSloTableColumnsFunction =
         getElement: (item: ServiceLevelObjective): ReactElement => {
           return (
             <span className="text-sm text-gray-900">
-              {formatPercent(item.targetPercentage)}
+              {getValueOrQuietDash(formatPercent(item.targetPercentage))}
             </span>
           );
         },
@@ -215,7 +236,7 @@ export const getSloLastEvaluatedColumns: GetSloTableColumnsFunction =
         getElement: (item: ServiceLevelObjective): ReactElement => {
           if (!item.lastEvaluatedAt) {
             return (
-              <span className="text-sm text-gray-400">
+              <span className="text-sm text-gray-500">
                 {translateText("Never")}
               </span>
             );
@@ -269,7 +290,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
           const target: number | undefined | null = item.targetPercentage;
 
           if (sli === undefined || sli === null) {
-            return <span className="text-sm text-gray-400">—</span>;
+            return <TableEmptyValue />;
           }
 
           const meetsTarget: boolean =
@@ -283,7 +304,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
                   : "text-sm font-medium text-red-700"
               }
             >
-              {formatPercent(sli)}
+              {getValueOrQuietDash(formatPercent(sli))}
             </span>
           );
         },
@@ -299,7 +320,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
             item.errorBudgetRemainingPercentage;
 
           if (remaining === undefined || remaining === null) {
-            return <span className="text-sm text-gray-400">—</span>;
+            return <TableEmptyValue />;
           }
 
           const tier: SloBudgetTier = getSloBudgetTier({
@@ -311,7 +332,7 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
             <span
               className={`text-sm font-medium ${BUDGET_TIER_TEXT_CLASS[tier]}`}
             >
-              {formatPercent(remaining)}
+              {getValueOrQuietDash(formatPercent(remaining))}
             </span>
           );
         },
@@ -326,10 +347,11 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
         getElement: (item: ServiceLevelObjective): ReactElement => {
           const burnRate: string | null = formatSloBurnRate(
             item.currentBurnRate,
+            getGlobalTranslator(),
           );
 
           if (burnRate === null) {
-            return <span className="text-sm text-gray-400">—</span>;
+            return <TableEmptyValue />;
           }
 
           /*
@@ -388,6 +410,70 @@ export const getSloTableColumns: GetSloTableColumnsFunction =
   };
 
 /**
+ * What the SLO measures: its monitors, or a request SLO's services (#8441).
+ * One column, since an SLO measures one or the other: a request SLO's row
+ * used to show an empty Monitors cell. The services and the SLI type are
+ * read through SLO_TABLE_SELECT_MORE_FIELDS.
+ */
+export const getSloWhatItMeasuresColumns: GetSloTableColumnsFunction =
+  (): Columns<ServiceLevelObjective> => {
+    return [
+      {
+        field: {
+          monitors: {
+            name: true,
+            _id: true,
+          },
+        },
+        title: "What It Measures",
+        type: FieldType.Element,
+        hideOnMobile: true,
+        getElement: (item: ServiceLevelObjective): ReactElement => {
+          if (isEventSliType(item.sliType)) {
+            return (
+              <ServicesElement
+                services={(item.services as Array<Service>) || []}
+              />
+            );
+          }
+
+          return (
+            <MonitorsElement
+              monitors={(item.monitors as Array<Monitor>) || []}
+            />
+          );
+        },
+      },
+    ];
+  };
+
+/**
+ * The deploy gate (#6377): which SLOs are freezing deployments right now,
+ * "Frozen since <time>" in red, and nothing for an SLO that allows them.
+ * Hidden until someone switches it on from the column picker, so the list
+ * stays as it was for a team that gates nothing on its SLOs; the
+ * Deployments chip filters by the same column. The SLO list's alone: it
+ * reads deploymentsFrozenAt too (SLO_LIST_SELECT_MORE_FIELDS).
+ */
+export const getSloDeploymentsColumns: GetSloTableColumnsFunction =
+  (): Columns<ServiceLevelObjective> => {
+    return [
+      {
+        field: {
+          deploymentsAllowed: true,
+        },
+        title: "Deployments",
+        type: FieldType.Element,
+        hideOnMobile: true,
+        isHiddenByDefault: true,
+        getElement: (item: ServiceLevelObjective): ReactElement => {
+          return <SloDeploymentsCell slo={item} />;
+        },
+      },
+    ];
+  };
+
+/**
  * Columns read by the getElement callbacks above but not owned by a
  * column of their own — without these the cells silently render their
  * fallback ("—", or a stale-looking status).
@@ -397,6 +483,18 @@ export const SLO_TABLE_SELECT_MORE_FIELDS: Select<ServiceLevelObjective> = {
   isEnabled: true,
   isArchived: true,
   atRiskThresholdPercentage: true,
+  // What It Measures: a request SLO's services, in place of monitors.
+  sliType: true,
+  services: {
+    name: true,
+    _id: true,
+  },
+};
+
+// The SLO list's own: the Deployments column's freeze time too.
+export const SLO_LIST_SELECT_MORE_FIELDS: Select<ServiceLevelObjective> = {
+  ...SLO_TABLE_SELECT_MORE_FIELDS,
+  deploymentsFrozenAt: true,
 };
 
 export type GetSloViewRouteFunction = (item: ServiceLevelObjective) => Route;
@@ -414,13 +512,27 @@ export const getSloViewRoute: GetSloViewRouteFunction = (
 type OnSummaryTileClickFunction = (tile: SloStatusSummaryTile) => void;
 
 const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<ServiceLevelObjective>({
+    modelType: ServiceLevelObjective,
+    query: getSloListBaseQuery(),
+  });
   const {
     bulkActions,
     archiveBulkActions,
+    recommendedRulesBulkActions,
+    recommendedPolicyBulkActions,
     rowActions,
     archiveRowActions,
     modals,
   }: SloBulkActionsResult = useSloBulkActions();
+
+  /*
+   * A row's Delete and the bulk Delete say what still uses the SLOs first
+   * (#7435); their Archive says it too (useSloBulkActions).
+   */
+  const usedBy: UsedByListActions<ServiceLevelObjective> =
+    getUsedByListActions<ServiceLevelObjective>(UsedByRecordKind.Slo);
 
   /*
    * The owners cell, plus the facet bar: an Owner chip (the table shows the
@@ -472,6 +584,8 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
       />
       <ModelTable<ServiceLevelObjective>
         modelType={ServiceLevelObjective}
+        refreshToggle={firstRun.refreshToken}
+        showCreateForm={firstRun.showCreateForm}
         // Enable or Disable, and Archive, in each row's ⋯ menu.
         actionButtons={[...rowActions, ...archiveRowActions]}
         id={SLOS_TABLE_ID}
@@ -482,8 +596,8 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
          * overrides this pinned query, and would pull archived rows back in.
          */
         query={mergeFiltersIntoQuery(getSloListBaseQuery())}
-        topContent={filterBar}
-        emptyState={facetEmptyState}
+        topContent={firstRun.getTopContent(filterBar)}
+        emptyState={firstRun.getEmptyState(facetEmptyState)}
         onFetchSuccess={(data: Array<ServiceLevelObjective>) => {
           onResourcesFetched(data);
 
@@ -503,9 +617,11 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
           hasFetchedTableRef.current = true;
         }}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={true}
         showRefreshButton={true}
         name="SLOs"
@@ -515,7 +631,8 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         cardProps={{
           title: "Service Level Objectives",
           description:
-            "Reliability targets measured from monitor uptime. Each SLO tracks its error budget and alerts you before the budget runs out.",
+            "Reliability targets measured from monitor uptime or from your services' requests. Each SLO tracks its error budget and alerts you before it runs out.",
+          titleGlossaryTerm: GlossaryTerm.SLO,
         }}
         /*
          * An empty list under an active chip is not an empty project: the
@@ -525,14 +642,24 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         noItemsMessage="No SLOs yet. Create one and attach monitors to turn uptime into a target with an error budget."
         helpContent={{
           title: "How SLOs Work",
-          description:
-            "Understanding SLOs, error budgets, monitors, settings, archiving and statuses",
+          description: "Set a reliability target, and know before you miss it.",
           markdown: documentationMarkdown,
         }}
         documentationLink={new Route("/docs/slo/introduction")}
         showViewIdButton={true}
+        /*
+         * Add recommended rules and Use the recommended policy are offered
+         * here alone: an archived SLO's rules never fire and its policy
+         * never applies, and the Archived page offers Unarchive alone.
+         */
         bulkActions={{
-          buttons: [...bulkActions, ...archiveBulkActions],
+          buttons: [
+            ...bulkActions,
+            ...recommendedRulesBulkActions,
+            ...recommendedPolicyBulkActions,
+            ...archiveBulkActions,
+          ],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
         /*
          * Status and Enabled are chips on the facet bar, not popup filters:
@@ -564,6 +691,24 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
               value: "_id",
             },
           },
+          // The request SLOs that measure a service (#8441).
+          {
+            field: {
+              services: {
+                name: true,
+              },
+            },
+            title: "Services",
+            type: FieldType.EntityArray,
+            filterEntityType: Service,
+            filterQuery: {
+              projectId: ProjectUtil.getCurrentProjectId()!,
+            },
+            filterDropdownField: {
+              label: "name",
+              value: "_id",
+            },
+          },
           {
             field: {
               labels: {
@@ -584,10 +729,12 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
         ]}
         /*
-         * One page of three rows - the name, the target and a folded
-         * Advanced section - with no steps (SloFormFields.ts).
+         * Two steps (SloFormFields.ts): what the SLO measures - monitor
+         * uptime, or a request SLO's services and latency threshold - then
+         * its name, target and a folded Advanced section.
          */
         formFields={getSloFormFields()}
+        formSteps={SLO_CREATE_FORM_STEPS}
         /*
          * Seeds for the create modal only. The window and the at-risk
          * threshold are the DB defaults for NOT NULL columns, so without
@@ -611,6 +758,7 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
           item: ServiceLevelObjective,
           modalType?: ModalType,
         ): Promise<ServiceLevelObjective> => {
+          firstRun.onRecordCreated();
           if (modalType === ModalType.Create && item._id) {
             Navigation.navigate(getSloViewRoute(item));
           }
@@ -619,24 +767,8 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
         }}
         columns={[
           ...getSloTableColumns(),
-          {
-            field: {
-              monitors: {
-                name: true,
-                _id: true,
-              },
-            },
-            title: "Monitors",
-            type: FieldType.Element,
-            hideOnMobile: true,
-            getElement: (item: ServiceLevelObjective): ReactElement => {
-              return (
-                <MonitorsElement
-                  monitors={(item.monitors as Array<Monitor>) || []}
-                />
-              );
-            },
-          },
+          ...getSloDeploymentsColumns(),
+          ...getSloWhatItMeasuresColumns(),
           ...getSloLastEvaluatedColumns(),
           {
             field: {
@@ -669,12 +801,21 @@ const Slos: FunctionComponent<PageComponentProps> = (): ReactElement => {
             },
           },
         ]}
-        selectMoreFields={SLO_TABLE_SELECT_MORE_FIELDS}
+        selectMoreFields={SLO_LIST_SELECT_MORE_FIELDS}
         onViewPage={(item: ServiceLevelObjective): Promise<Route> => {
           return Promise.resolve(getSloViewRoute(item));
         }}
       />
       {modals}
+      {/* Under the table (the modals above are dialogs over the page). */}
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.Slos}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={firstRun.startButton}
+        />
+      )}
     </Fragment>
   );
 };

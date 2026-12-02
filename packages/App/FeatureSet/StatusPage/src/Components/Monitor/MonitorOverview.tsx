@@ -1,5 +1,6 @@
 import { Green } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
@@ -25,8 +26,11 @@ import { MAINTENANCE_MARK_COLOR } from "Common/Utils/StatusPage/HistoryChartBarC
 import StatusPageGroupNestingLayoutUtil from "Common/Utils/StatusPage/GroupNestingLayout";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatUptimePercentFigure } from "../../Utils/UptimeFigure";
 import { translateStatusName } from "../../Utils/StatusTranslation";
+import { StateListType } from "Common/Utils/StateOrder";
 import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
+import { NOT_MONITORED_STATUS_COLOR } from "Common/Utils/StatusPage/FrozenMonitorResources";
 
 export interface ComponentProps {
   monitorName: string;
@@ -83,12 +87,26 @@ export interface ComponentProps {
    * on for anything that renders a resource on its own.
    */
   showTimeAxisLabels?: boolean | undefined;
+  /*
+   * Nothing checks this resource right now: its monitor's monitoring is
+   * off, or every monitor of its monitor group has it off (the overview's
+   * notMonitoredResourceIds). The status it holds is only what the last
+   * check saw, so where the status or the uptime would go, it says Not
+   * monitored, in gray.
+   */
+  isNotMonitored?: boolean | undefined;
+  /*
+   * One of those that nothing has checked yet (the overview's
+   * notMonitoredYetResourceIds, issue #8899): its Operational is only the
+   * status every monitor is created in. It says Not monitored yet.
+   */
+  isNotMonitoredYet?: boolean | undefined;
 }
 
 const MonitorOverview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [selectedDay, setSelectedDay] = useState<Date | null>(null);
   const [selectedDayIncidents, setSelectedDayIncidents] = useState<
     Array<UptimeBarTooltipIncident>
@@ -116,8 +134,51 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
     dayLabelWithIncidents: t("uptimeHistory.dayLabelWithIncidents"),
     dayLabelNoData: t("uptimeHistory.dayLabelNoData"),
     dayLabelNoDataWithIncidents: t("uptimeHistory.dayLabelNoDataWithIncidents"),
+    /*
+     * A day nothing checked the resource because monitoring was off (issue
+     * #7112), in the page's word for it beside a resource: Not monitored.
+     */
+    dayLabelMonitoringOff: t("uptimeHistory.dayLabelMonitoringOff"),
+    dayLabelMonitoringOffWithIncidents: t(
+      "uptimeHistory.dayLabelMonitoringOffWithIncidents",
+    ),
+    /*
+     * A day an incident or scheduled maintenance paused the resource's
+     * checks, with no status set for it (#11433): paused, and why, never
+     * "not monitored".
+     */
+    dayLabelPausedByIncident: t("uptimeHistory.dayLabelPausedByIncident"),
+    dayLabelPausedByIncidentWithIncidents: t(
+      "uptimeHistory.dayLabelPausedByIncidentWithIncidents",
+    ),
+    dayLabelPausedForMaintenance: t(
+      "uptimeHistory.dayLabelPausedForMaintenance",
+    ),
+    dayLabelPausedForMaintenanceWithIncidents: t(
+      "uptimeHistory.dayLabelPausedForMaintenanceWithIncidents",
+    ),
+    dayLabelPausedByIncidentAndMaintenance: t(
+      "uptimeHistory.dayLabelPausedByIncidentAndMaintenance",
+    ),
+    dayLabelPausedByIncidentAndMaintenanceWithIncidents: t(
+      "uptimeHistory.dayLabelPausedByIncidentAndMaintenanceWithIncidents",
+    ),
     uptime: t("uptimeHistory.uptime"),
     noMonitoringData: t("uptimeHistory.noMonitoringData"),
+    monitoringOffOnThisDay: t("uptimeHistory.monitoringOffOnThisDay"),
+    monitoringOffFor: t("uptimeHistory.monitoringOffFor"),
+    pausedByIncidentOnThisDay: t("uptimeHistory.pausedByIncidentOnThisDay"),
+    pausedForMaintenanceOnThisDay: t(
+      "uptimeHistory.pausedForMaintenanceOnThisDay",
+    ),
+    pausedByIncidentAndMaintenanceOnThisDay: t(
+      "uptimeHistory.pausedByIncidentAndMaintenanceOnThisDay",
+    ),
+    pausedByIncidentFor: t("uptimeHistory.pausedByIncidentFor"),
+    pausedForMaintenanceFor: t("uptimeHistory.pausedForMaintenanceFor"),
+    pausedByIncidentAndMaintenanceFor: t(
+      "uptimeHistory.pausedByIncidentAndMaintenanceFor",
+    ),
     incidents: t("uptimeHistory.incidents"),
     noIncidents: t("uptimeHistory.noIncidents"),
     noIncidentsDescription: t("uptimeHistory.noIncidentsDescription"),
@@ -142,6 +203,22 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
       .length > 0;
 
   const getCurrentStatus: GetReactElementFunction = (): ReactElement => {
+    if (
+      props.isNotMonitored &&
+      (props.showCurrentStatus || props.showUptimePercent)
+    ) {
+      return (
+        <div
+          data-testid="resource-not-monitored"
+          {...getStatusTextProps(NOT_MONITORED_STATUS_COLOR.toString())}
+        >
+          {props.isNotMonitoredYet
+            ? t("overview.notMonitoredYet")
+            : t("overview.notMonitored")}
+        </div>
+      );
+    }
+
     // if the current status is operational then show uptime Percent.
 
     let precision: UptimePrecision = UptimePrecision.ONE_DECIMAL;
@@ -167,9 +244,19 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
        * those days - it read 99.876% for a monitor that was up 99.667% of
        * its sixty days. The buckets are measured from every row.
        */
-      let uptimePercent: number | null = props.uptimeBuckets
+      /*
+       * The server's reading - its buckets have a bucket for every day of
+       * the window - is the figure, and one that covers nothing is no
+       * figure: the rows would read the time it leaves out (before the
+       * monitor's first check, issue #8960, or with monitoring off) as 100%.
+       */
+      const hasBuckets: boolean = Boolean(
+        props.uptimeBuckets && props.uptimeBuckets.length > 0,
+      );
+
+      let uptimePercent: number | null = hasBuckets
         ? UptimeDailyAggregateUtil.getUptimePercent({
-            buckets: props.uptimeBuckets,
+            buckets: props.uptimeBuckets!,
             downtimeMonitorStatusIds: props.downtimeMonitorStatuses
               .map((status: MonitorStatus) => {
                 return status.id?.toString() || "";
@@ -185,7 +272,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
        * also merged by priority, which lets a later-starting, longer-running
        * row of one monitor cut another monitor's outage short.
        */
-      if (uptimePercent === null && props.mergedDowntime) {
+      if (!hasBuckets && props.mergedDowntime) {
         uptimePercent = UptimeUtil.calculateUptimePercentOfCoveredSeconds({
           coveredSeconds: props.mergedDowntime.coveredSeconds,
           downtimeSeconds: props.mergedDowntime.downtimeSeconds,
@@ -194,13 +281,14 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
       }
 
       /*
-       * Otherwise (no reading, or one that covers nothing) measure uptime
-       * over the same window the history chart is drawn for. Without this
-       * an open (endsAt = null) row that started before the window
-       * contributes its whole duration, and the denominator becomes "first
-       * event -> now" rather than the window.
+       * Otherwise (no reading from the server at all: one that predates it,
+       * or a monitor added after the page's aggregate was cut) measure
+       * uptime over the same window the history chart is drawn for.
+       * Without this an open (endsAt = null) row that started before the
+       * window contributes its whole duration, and the denominator becomes
+       * "first event -> now" rather than the window.
        */
-      if (uptimePercent === null) {
+      if (!hasBuckets && !props.mergedDowntime) {
         uptimePercent = UptimeUtil.calculateUptimePercentage(
           props.monitorStatusTimeline,
           precision,
@@ -212,29 +300,69 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
         );
       }
 
+      const statusColor: string =
+        props.currentStatus?.color?.toString() || Green.toString();
+
       return (
         <div
-          className="font-medium"
-          {...getStatusTextProps(
-            props.currentStatus?.color?.toString() || Green.toString(),
-          )}
+          className="inline-flex items-center gap-1.5 font-medium tabular-nums"
+          {...getStatusTextProps(statusColor)}
         >
-          {uptimePercent}
-          {t("overview.uptimeSuffix")}
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+            style={{ backgroundColor: statusColor }}
+          />
+          <span>
+            {/* One phrase, the figure where the reader's language puts it (#8076). */}
+            {t("overview.uptimePercent", {
+              /*
+               * In the page's digits and percent sign (#8292); a dash when
+               * nothing was measured, as a group's rollup writes it.
+               */
+              percent:
+                uptimePercent === null
+                  ? EMPTY_VALUE_MARK
+                  : formatUptimePercentFigure(
+                      uptimePercent,
+                      i18n.resolvedLanguage || i18n.language || "en",
+                    ),
+            })}
+          </span>
         </div>
       );
     }
 
     if (props.showCurrentStatus) {
+      const statusLabel: string =
+        translateStatusName(
+          StateListType.MonitorStatus,
+          props.currentStatus?.name,
+        ) || t("overview.operational");
+      const statusColorObj: Color = props.currentStatus?.color || Green;
+
+      if (!props.currentStatus?.isOperationalState) {
+        return (
+          <Pill
+            text={statusLabel}
+            isUserContent={true}
+            color={statusColorObj}
+            style={{ fontSize: "12px" }}
+          />
+        );
+      }
+
       return (
         <div
-          className=""
-          {...getStatusTextProps(
-            props.currentStatus?.color?.toString() || Green.toString(),
-          )}
+          className="inline-flex items-center gap-1.5 font-medium"
+          {...getStatusTextProps(statusColorObj.toString())}
         >
-          {translateStatusName(props.currentStatus?.name) ||
-            t("overview.operational")}
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
+            style={{ backgroundColor: statusColorObj.toString() }}
+          />
+          <span>{statusLabel}</span>
         </div>
       );
     }
@@ -243,13 +371,12 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div className={props.className}>
+    <div className={`status-page-resource-row ${props.className || ""}`}>
       <div>
-        {/* Monitor header: responsive layout for name, tooltip, and status */}
+        {/* Monitor header: keeps resource name and status aligned on one row on phones too */}
         <div
           data-testid="status-page-resource-header"
-          className="flex flex-col sm:flex-row sm:justify-between sm:items-start"
-          style={{ marginBottom: "3px" }}
+          className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
         >
           {/*
            * The name and its help stay together on their line; the gap, not
@@ -258,7 +385,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
            * flush with the name, not indented under it - and never takes the
            * help's "?" with it, away from the name it explains.
            */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2 sm:mb-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <div className="flex min-w-0 items-center">
               {/*
                * Deliberately not larger than a group title: a resource is a leaf
@@ -267,18 +394,23 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
                * checked against the string that actually renders here.
                */}
               <div
-                className={StatusPageGroupNestingLayoutUtil.getResourceTitleClassName()}
+                className={`${StatusPageGroupNestingLayoutUtil.getResourceTitleClassName()} text-gray-900`}
               >
                 {props.monitorName}
               </div>
               {props.tooltip && (
                 <Tooltip
                   key={1}
-                  text={props.tooltip || t("monitorOverview.notAvailable")}
+                  /*
+                   * The status page owner's own words for the resource,
+                   * drawn as they wrote them: never looked up (#8226).
+                   */
+                  text={props.tooltip}
+                  isTextUserContent={true}
                 >
                   <div className="ml-1">
                     <Icon
-                      className="cursor-pointer w-4 h-4 mt-1 text-gray-400"
+                      className="cursor-pointer w-4 h-4 mt-0.5 text-gray-400"
                       icon={IconProp.Help}
                     />
                   </div>
@@ -297,6 +429,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
               >
                 <Pill
                   text={t("monitorOverview.underMaintenance")}
+                  isUserContent={true}
                   color={MAINTENANCE_MARK_COLOR}
                   icon={IconProp.Wrench}
                   style={{ fontSize: "12px" }}
@@ -304,27 +437,27 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
               </span>
             )}
           </div>
-          {/* Status: Stack below name on mobile, inline on larger screens */}
-          <div className="text-sm sm:text-base font-medium">
+          {/* Status / uptime reading */}
+          <div className="shrink-0 text-sm font-medium">
             {getCurrentStatus()}
           </div>
         </div>
 
-        {/* Description: Responsive text size */}
-        <div className="mb-2 text-xs sm:text-sm">
-          {props.description && (
-            <MarkdownViewer text={props.description || ""} />
-          )}
-        </div>
+        {/* Description: rendered only when present to avoid dead vertical gap */}
+        {props.description ? (
+          <div className="mt-1 text-xs text-gray-500 sm:text-sm">
+            <MarkdownViewer text={props.description} />
+          </div>
+        ) : null}
       </div>
 
       {/*
-       * Uptime graph: Scrollable on mobile, full width on larger screens.
+       * Uptime graph: Scrollable on mobile if needed, full width on larger screens.
        * Left to right in every language, oldest day first, as the dates
        * under it read.
        */}
       {props.showHistoryChart && (
-        <div className="w-full overflow-x-auto" dir="ltr">
+        <div className="mt-2.5 w-full overflow-x-auto" dir="ltr">
           <MonitorUptimeGraph
             error={undefined}
             barColorRules={props.statusPageHistoryChartBarColorRules}
@@ -359,15 +492,16 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
       {/* Time labels: Visible on all screen sizes */}
       {props.showHistoryChart && props.showTimeAxisLabels !== false && (
         <div
-          className="text-xs sm:text-sm text-gray-500 mt-1 justify-between flex"
+          className="status-page-uptime-axis mt-1.5 flex items-center justify-between gap-3 text-xs font-medium text-gray-500"
           dir="ltr"
         >
-          <div>
+          <span className="shrink-0">
             {t("monitorOverview.daysAgo", {
               days: props.uptimeHistoryDays || 90,
             })}
-          </div>
-          <div>{t("monitorOverview.today")}</div>
+          </span>
+          <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+          <span className="shrink-0">{t("monitorOverview.today")}</span>
         </div>
       )}
 
@@ -379,6 +513,9 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
           uptimePercent={selectedDaySummary?.uptimePercent}
           hasEvents={selectedDaySummary?.hasEvents}
           statusDurations={selectedDaySummary?.statusDurations}
+          monitoringOffSeconds={selectedDaySummary?.monitoringOffSeconds}
+          pausedSeconds={selectedDaySummary?.pausedSeconds}
+          pausedBy={selectedDaySummary?.pausedBy}
           maintenanceEvents={selectedDaySummary?.maintenanceEvents}
           onMaintenanceClick={props.onMaintenanceClick}
           labels={uptimeHistoryLabels}

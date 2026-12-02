@@ -3,7 +3,7 @@
 Skicka larm från [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) till OneUptime, så att varje larm som utlöses blir en incident som larmar ditt jourteam och löses när larmet har återhämtat sig. Alertmanager postar sina aviseringar till en webhook-mottagare, så det finns inget att installera på någon av sidorna.
 
 :::cards
-- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En Incoming Request-monitor eller ett eget arbetsflöde.
+- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En monitor för inkommande förfrågningar eller ett eget arbetsflöde.
 - [Ta emot larm med en monitor](#ta-emot-larm-med-en-monitor): En incident per larm, löst vid återhämtning.
 - [Konfigurera Alertmanager](#konfigurera-alertmanager): En webhook-mottagare och den route som använder den.
 - [Felsökning](#felsökning): När larm inte kommer fram eller incidenter förblir öppna.
@@ -33,19 +33,19 @@ Konfigurera OneUptime först: det ger dig den URL som Alertmanager skickar till.
 
 | Väg | Använd den när |
 | --- | --- |
-| En Incoming Request-monitor (rekommenderas) | Du vill att varje larm ska bli en incident som larmar jouren och löses när larmet har återhämtat sig. Det finns inget att bygga. |
+| En monitor för inkommande förfrågningar (rekommenderas) | Du vill att varje larm ska bli en incident som larmar jouren och löses när larmet har återhämtat sig. Det finns inget att bygga. |
 | Ett arbetsflöde med en Webhook-utlösare | Du behöver egen logik: filtrera larm, forma om dem eller anropa andra system först. Ett arbetsflöde öppnar en incident per avisering, inte per larm, och löser den inte vid återhämtning. |
 
 Båda får samma JSON från samma mottagare, så du kan börja med det ena och byta senare genom att ändra en URL i `alertmanager.yml`.
 
 ## Ta emot larm med en monitor
 
-En [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje avisering gör.
+En [monitor för inkommande förfrågningar](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje avisering gör.
 
 :::steps
 ### Skapa monitorn
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Request** under **Monitortyp**, ge den namnet `Alertmanager` och klicka på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Inkommande begäran** under **Monitortyp**, ge den namnet `Alertmanager` och klicka på **Nästa**.
 
 ### Deklarera en incident för varje utlöst larm
 
@@ -58,13 +58,13 @@ Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Reques
 
 ### Öppna en incident per larm
 
-Öppna **Inställningar** i samma kriterium och slå på **Group incidents and alerts by a payload field**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
+Öppna **Inställningar** i samma kriterium och slå på **Gruppera incidenter och larm efter ett fält i nyttolasten**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
 
 | Fält | Värde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Öppna en separat incident för varje…** | `requestBody.alerts[*].fingerprint` |
+| **Fält som signalerar återhämtning** | `requestBody.alerts[*].status` |
+| **Värde som betyder återhämtad** | `resolved` |
 
 ### Få monitorn online igen
 
@@ -81,7 +81,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En egenvärdad installation har sin egen värd i stället för `oneuptime.com`.
 :::
 
-`[*]` läser varje larm i en avisering, så en avisering med tre larm kan öppna tre incidenter, upp till **Max incidents per request** (`100` om du inte ändrar det). Varje larms egen `status` avgör vad som händer med dess incident: när ett larm i en avisering är löst och två fortfarande är utlösta stängs bara det lösta larmets incident. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
+`[*]` läser varje larm i en avisering, så en avisering med tre larm kan öppna tre incidenter, upp till **Max antal incidenter per förfrågan** (`100` om du inte ändrar det). Varje larms egen `status` avgör vad som händer med dess incident: när ett larm i en avisering är löst och två fortfarande är utlösta stängs bara det lösta larmets incident. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
 
 > [!WARNING]
 > Gruppera efter ett värde som skiljer sig från larm till larm inom en avisering. Alertmanagers `fingerprint` är en hash av ett larms hela etikettuppsättning, så den skiljer sig alltid. En etikett i din routes `group_by` skiljer sig aldrig: det är den som samlar larmen i en avisering. Att gruppera efter `requestBody.alerts[*].labels.alertname` med routen nedan slår ihop varje larm i en avisering till en incident, som får det första larmets status.
@@ -193,11 +193,11 @@ Klicka på det streckade blocket **Välj vad som startar det här arbetsflödet*
 
 ### Kontrollera att aviseringen är utlöst
 
-Klicka på **Lägg till komponent**, lägg till ett block **If / Else** och anslut utlösarens punkt **Out** till det. Ställ in **Value to check** på `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** på **is equal to** och **Compare with** på `firing`.
+Klicka på **Lägg till komponent**, lägg till ett block **Om / Annars** och anslut utlösarens punkt **Ut** till det. Ställ in **Värde att kontrollera** på `{{local.components.webhook-1.returnValues.request-body.status}}`, **Jämförelse** på **är lika med** och **Jämför med** på `firing`.
 
 ### Deklarera incidenten
 
-Lägg till ett block **Create One Incident** och anslut sidan **Yes** av blocket **If / Else** till det. Välj under **Incident Template** en mall som ställer in allvarlighetsgraden och de jourpolicyer som ska larmas (se [Incidentmallar](/docs/incidents/settings#incidentmallar)). Ange under **JSON Object** vad som kommer från Alertmanager:
+Lägg till ett block **Skapa Incident (en post)** och anslut sidan **Ja** av blocket **Om / Annars** till det. Välj under **Incidentmall** en mall som ställer in allvarlighetsgraden och de jourpolicyer som ska larmas (se [Incidentmallar](/docs/incidents/settings#incidentmallar)). Ange under **JSON-objekt** vad som kommer från Alertmanager:
 
 ```json
 {
@@ -206,14 +206,14 @@ Lägg till ett block **Create One Incident** och anslut sidan **Yes** av blocket
 }
 ```
 
-Utan en mall måste **JSON Object** också innehålla `incidentSeverityId`, ID:t för en av projektets incidentallvarlighetsgrader.
+Utan en mall måste **JSON-objekt** också innehålla `incidentSeverityId`, ID:t för en av projektets incidentallvarlighetsgrader.
 
 ### Slå på arbetsflödet
 
 Slå på **Aktiverad** överst i **Byggare**. Ett arbetsflöde som är avstängt svarar Alertmanager med `400`.
 :::
 
-En körning hanterar en avisering, så den deklarerar en incident oavsett hur många larm aviseringen innehåller. En avisering som är `resolved` tar sidan **No** av blocket **If / Else**, där ingenting är anslutet, så körningen slutar där. Använd monitorn för en incident per larm som löses vid återhämtning.
+En körning hanterar en avisering, så den deklarerar en incident oavsett hur många larm aviseringen innehåller. En avisering som är `resolved` tar sidan **Nej** av blocket **Om / Annars**, där ingenting är anslutet, så körningen slutar där. Använd monitorn för en incident per larm som löses vid återhämtning.
 
 ## Övervaka själva Alertmanager
 
@@ -222,7 +222,7 @@ Ingen av vägarna märker när Prometheus eller Alertmanager slutar fungera: att
 :::steps
 ### Skapa watchdog-monitorn
 
-Skapa en andra Incoming Request-monitor, som heter `Alertmanager watchdog`. Ställ in filtret för dess första kriterium, det som markerar monitorn som offline, på **Incoming Request**, **Not Recieved In Minutes**, `10`, och filtret för dess andra kriterium på **Incoming Request**, **Recieved In Minutes**, `10`. Instrumentpanelen stavar båda så. Kopiera den nya monitorns **Heartbeat URL**.
+Skapa en andra monitor för inkommande förfrågningar, som heter `Alertmanager watchdog`. Ställ in filtret för dess första kriterium, det som markerar monitorn som offline, på **Inkommande begäran**, **Inte mottaget inom (minuter)**, `10`, och filtret för dess andra kriterium på **Inkommande begäran**, **Mottaget inom (minuter)**, `10`. Instrumentpanelen stavar båda så. Kopiera den nya monitorns **Heartbeat URL**.
 
 ### Skicka watchdog-larmet dit
 
@@ -264,9 +264,9 @@ När watchdog-larmet inte har kommit på tio minuter går watchdog-monitorn offl
 :::details Incidenter skapas men löses aldrig
 - Kontrollera att ingen mottagare anger `send_resolved: false`: då skickar Alertmanager aldrig någon återhämtning.
 - Kriteriets incident behöver **Lös incident automatiskt**, under **Fler fält**.
-- **Field that signals recovery** måste vara `requestBody.alerts[*].status`, och **Value that means recovered** exakt `resolved`. Jämförelsen är skiftlägeskänslig.
-- Larm i en avisering utöver **Max incidents per request** läses inte alls, så deras återhämtningar går också förlorade.
-- En återhämtning som hoppas över i en skur (se nedan) lämnar sin incident öppen för alltid: Alertmanager upprepar utlösta larm, men aldrig en återhämtning. Lös en sådan incident manuellt.
+- **Fält som signalerar återhämtning** måste vara `requestBody.alerts[*].status`, och **Värde som betyder återhämtad** exakt `resolved`. Jämförelsen är skiftlägeskänslig.
+- Larm i en avisering utöver **Max antal incidenter per förfrågan** läses inte alls, så deras återhämtningar går också förlorade.
+- En återhämtning som hoppas över för att för många aviseringar väntade (se nedan) lämnar sin incident öppen för alltid: Alertmanager upprepar utlösta larm, men aldrig en återhämtning. Lös en sådan incident manuellt.
 :::
 
 :::details Ingen incident öppnas
@@ -282,11 +282,11 @@ En referens till ett fält som aviseringen inte har lämnas som den är skriven,
 :::
 
 :::details För många incidenter
-Gruppera din route efter färre etiketter, eller höj `group_interval`, så att Alertmanager skickar relaterade larm tillsammans. En lägre **Max incidents per request** begränsar incidenterna från en avisering, men larm utöver gränsen läses inte, så deras återhämtningar går också förlorade.
+Gruppera din route efter färre etiketter, eller höj `group_interval`, så att Alertmanager skickar relaterade larm tillsammans. En lägre **Max antal incidenter per förfrågan** begränsar incidenterna från en avisering, men larm utöver gränsen läses inte, så deras återhämtningar går också förlorade.
 :::
 
-:::details Aviseringar hoppas över under en skur
-När en nyare begäran når en monitor innan en tidigare har utvärderats, utvärderar OneUptime bara den nyaste, så att en enda avsändare inte kan översvämma en monitor. Den sista aviseringen i en skur utvärderas alltid, men en tidigare om andra larm kan hoppas över, eftersom Alertmanager skickar varje grupp till samma URL. Höj `group_wait` och `group_interval` för att sprida ut aviseringarna. På en egenvärdad installation anger du `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` i OneUptime-appens miljö för att utvärdera varje begäran.
+:::details En skur av aviseringar
+En monitor vars kriterium grupperar efter ett fält, som den här guiden ställer in det, utvärderar varje avisering den tar emot, en i taget och i den ordning de kom, så en skur av utlösta och lösta larm öppnar och löser varje larms incident. Upp till 1 000 aviseringar, eller 16 MB av dem, väntar på att utvärderas; därutöver hoppas de äldsta väntande över, och kortet **Monitor-sammanfattning** säger hur många. Höj `group_wait` och `group_interval` för att skicka färre, större aviseringar. En monitor utan gruppering utvärderar bara den nyaste aviseringen som väntar på den.
 :::
 
 ## Säkerhet

@@ -17,6 +17,11 @@ export function getKubernetesBreadcrumbs(
       "Kubernetes",
       "Costs",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.KUBERNETES_COMPLIANCE, [
+      "Project",
+      "Kubernetes",
+      "Compliance",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.KUBERNETES_ARCHIVED, [
       "Project",
       "Kubernetes",
@@ -38,6 +43,10 @@ export function getKubernetesBreadcrumbs(
       "Settings",
       "Label Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "Kubernetes", "Settings", "Rule Audit Logs"],
+    ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.KUBERNETES_SETTINGS_LABEL_RULE_VIEW,
       ["Project", "Kubernetes", "Settings", "Label Rules", "View Rule"],
@@ -78,7 +87,7 @@ export function getKubernetesBreadcrumbs(
       "Kubernetes",
       "View Cluster",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.KUBERNETES_CLUSTER_VIEW_AI_AGENT, [
       "Project",
@@ -329,7 +338,7 @@ export function getKubernetesBreadcrumbs(
       "Project",
       "Kubernetes",
       "View Cluster",
-      "Performance Profiles",
+      "Profiles",
     ]),
 
     // Observability
@@ -339,6 +348,18 @@ export function getKubernetesBreadcrumbs(
       "View Cluster",
       "Events",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS,
+      ["Project", "Kubernetes", "View Cluster", "Security Events"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY,
+      ["Project", "Kubernetes", "View Cluster", "Data Security"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE,
+      ["Project", "Kubernetes", "View Cluster", "Compliance"],
+    ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS,
       ["Project", "Kubernetes", "View Cluster", "Recommendations"],

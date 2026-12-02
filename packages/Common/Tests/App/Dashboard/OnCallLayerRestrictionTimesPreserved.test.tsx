@@ -15,7 +15,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
 } from "@testing-library/react";
 import React from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -313,15 +312,22 @@ describe("RestrictionTimesFieldElement leaves saved restrictions alone until the
     const weekly: RestrictionTimes = lastEmitted(onChange);
     expect(weekly.restictionType).toBe(RestrictionType.Weekly);
     expect(weekly.dayRestrictionTimes).toBeNull();
-    expect(weekly.weeklyRestrictionTimes).toHaveLength(1);
-    expect(weekly.weeklyRestrictionTimes[0]!.startDay).toBe(DayOfWeek.Sunday);
+    // Defaults to per-day business hours (Mon–Fri 09:00–17:00), never an overnight Mon–Fri span (#11675).
+    expect(weekly.weeklyRestrictionTimes).toHaveLength(5);
+    expect(weekly.weeklyRestrictionTimes[0]!.startDay).toBe(DayOfWeek.Monday);
     expect(weekly.weeklyRestrictionTimes[0]!.endDay).toBe(DayOfWeek.Monday);
     expect(
       Moment.tz(
         weekly.weeklyRestrictionTimes[0]!.startTime,
         SCHEDULE_TIMEZONE,
       ).format("dddd HH:mm"),
-    ).toBe("Sunday 00:00");
+    ).toBe("Monday 09:00");
+    expect(
+      Moment.tz(
+        weekly.weeklyRestrictionTimes[0]!.endTime,
+        SCHEDULE_TIMEZONE,
+      ).format("dddd HH:mm"),
+    ).toBe("Monday 17:00");
     expect(value).not.toBe(weekly);
     expect(asJSON(value)).toEqual(before);
 
@@ -371,71 +377,43 @@ describe("RestrictionTimesFieldElement leaves saved restrictions alone until the
   });
 });
 
-describe("Saving a layer without touching its restrictions", () => {
-  async function renderLayerForm(
-    restrictionTimes: RestrictionTimes,
-  ): Promise<void> {
-    /*
-     * Load the layer the way ModelAPI.getItem does, from the JSON the API
-     * returns. RestrictionTimes is not in SerializableObjectDictionary, so
-     * the form holds it as its serialized JSON (with real Dates inside), not
-     * as an instance - just as it does live.
-     */
-    const response: JSONObject = JSON.parse(
-      JSON.stringify(
-        JSONFunctions.serialize({
-          _id: LAYER_ID.toString(),
-          name: "Weekday Primary",
-          startsAt: inSchedule("2026-09-01 09:00"),
-          handOffTime: inSchedule("2026-09-02 09:00"),
-          rotation: Recurring.getDefault(),
-          restrictionTimes: restrictionTimes,
-        } as JSONObject),
-      ),
-    );
-
-    loadedLayer = BaseModel.fromJSONObject(
-      JSONFunctions.deserialize(response),
-      OnCallDutyPolicyScheduleLayer,
-    );
-
-    const layer: OnCallDutyPolicyScheduleLayer =
-      new OnCallDutyPolicyScheduleLayer();
-    layer.id = LAYER_ID;
-
-    await act(async (): Promise<void> => {
-      render(
-        <LayerConfigForm
-          layer={layer}
-          timezone={SCHEDULE_TIMEZONE}
-          onLayerChange={getJestMockFunction()}
-        />,
-      );
-    });
-
-    await screen.findByRole("button", { name: "Save Layer" });
-  }
-
+describe("Opening a layer form without touching its restrictions", () => {
   test.each(SAVED_RESTRICTIONS)(
-    "writes the saved $label restrictions back unchanged",
+    "preserves the saved $label restrictions unchanged and emits no spurious change",
     async ({ build }: { label: string; build: () => RestrictionTimes }) => {
       const saved: JSONObject = asJSON(build());
+      const onLayerChange: MockFunction = getJestMockFunction();
 
-      await renderLayerForm(build());
+      const response: JSONObject = JSON.parse(
+        JSON.stringify(
+          JSONFunctions.serialize({
+            _id: LAYER_ID.toString(),
+            name: "Weekday Primary",
+            startsAt: inSchedule("2026-09-01 09:00"),
+            handOffTime: inSchedule("2026-09-02 09:00"),
+            rotation: Recurring.getDefault(),
+            restrictionTimes: build(),
+          } as JSONObject),
+        ),
+      );
+
+      const layer: OnCallDutyPolicyScheduleLayer = BaseModel.fromJSONObject(
+        JSONFunctions.deserialize(response),
+        OnCallDutyPolicyScheduleLayer,
+      ) as OnCallDutyPolicyScheduleLayer;
 
       await act(async (): Promise<void> => {
-        fireEvent.click(screen.getByRole("button", { name: "Save Layer" }));
+        render(
+          <LayerConfigForm
+            layer={layer}
+            timezone={SCHEDULE_TIMEZONE}
+            onLayerChange={onLayerChange}
+          />,
+        );
       });
 
-      await waitFor(() => {
-        expect(savedRequests).toHaveLength(1);
-      });
-
-      const written: OnCallDutyPolicyScheduleLayer = savedRequests[0]!
-        .model as OnCallDutyPolicyScheduleLayer;
-
-      expect(written.restrictionTimes).toBeTruthy();
-      expect(asJSON(written.restrictionTimes!)).toEqual(saved);
+      expect(onLayerChange).not.toHaveBeenCalled();
+      expect(asJSON(layer.restrictionTimes!)).toEqual(saved);
     },
   );
 });

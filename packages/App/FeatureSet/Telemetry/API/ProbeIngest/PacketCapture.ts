@@ -1,7 +1,13 @@
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import PacketCaptureService from "Common/Server/Services/PacketCaptureService";
 import Express, {
+  ExpressRequest,
   ExpressResponse,
   ExpressRouter,
   NextFunction,
@@ -124,7 +130,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -138,7 +144,11 @@ router.post(
           req,
           res,
           new BadDataException(
-            "packetCaptureCapability must be an object with isEnabled true or false",
+            getUnreadableProbeReport({
+              report: "what it can capture",
+              problem:
+                "packetCaptureCapability is not an object with isEnabled true or false",
+            }),
           ),
         );
       }
@@ -165,41 +175,101 @@ router.post(
   },
 );
 
+/*
+ * A list request, once its running captures are heard from: which of them
+ * to stop.
+ */
+interface PacketCaptureListRequest extends ProbeExpressRequest {
+  packetCapturesToStop?: Array<string>;
+}
+
+// The answer with no new captures: the running ones to stop, and no more.
+function answerStopsOnly(req: ExpressRequest, res: ExpressResponse): void {
+  return Response.sendJsonObjectResponse(req, res, {
+    packetCaptures: [],
+    stopPacketCaptureIds:
+      (req as PacketCaptureListRequest).packetCapturesToStop || [],
+  });
+}
+
+/*
+ * The first half of a list request: the captures the probe names are heard
+ * from - a capture no probe names for PACKET_CAPTURE_HEARTBEAT_TIMEOUT_IN_
+ * MINUTES is failed by the sweep - and the ones to stop are worked out.
+ *
+ * Before the probe scheduling limit, never held to it (issue #8051): it is
+ * a report of work in hand, at most two captures a probe, and a busy
+ * answer must neither lose it nor keep a Stop from the probe. A probe with
+ * no capture slot free asks for nothing more, and is answered here, without
+ * waiting for a scheduling slot it would not use.
+ */
+async function recordRunningCaptures(
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const listRequest: PacketCaptureListRequest =
+      req as PacketCaptureListRequest;
+    const probeId: ObjectID | null = getProbeId(listRequest);
+
+    if (!probeId) {
+      return Response.sendErrorResponse(
+        req,
+        res,
+        new BadDataException(ProbeConnectionRefusals.unknownProbe),
+      );
+    }
+
+    const runningIds: Array<string> = readRunningIds(
+      readBody(listRequest)["runningPacketCaptureIds"],
+    );
+
+    /*
+     * Stops first, then claims: a slot freed by a stop is the probe's to
+     * report on its next request, not this one.
+     */
+    listRequest.packetCapturesToStop =
+      runningIds.length > 0
+        ? await PacketCaptureService.findCapturesToStop({
+            probeId: probeId,
+            runningPacketCaptureIds: runningIds,
+          })
+        : [];
+
+    if (resolveClaimLimit(readBody(listRequest)["limit"]) === 0) {
+      return answerStopsOnly(req, res);
+    }
+
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}
+
 router.post(
   "/probe/packet-capture/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  recordRunningCaptures,
+  /*
+   * The claim runs under the probe scheduling limit (issue #8051): refused,
+   * it claims nothing, and the captures stay Pending for the probe's next
+   * tick. Every probe is answered busy with the stops alone, never a 429,
+   * which would lose them.
+   */
+  ProbeSchedulingMiddleware.limit(answerStopsOnly, { retriesWhenBusy: null }),
   async (
     req: ProbeExpressRequest,
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const probeId: ObjectID | null = getProbeId(req);
-
-      if (!probeId) {
-        return Response.sendErrorResponse(
-          req,
-          res,
-          new BadDataException("Probe not found"),
-        );
-      }
+      // A request with no probe was refused by recordRunningCaptures.
+      const probeId: ObjectID = getProbeId(req) as ObjectID;
 
       const body: JSONObject = readBody(req);
-      const runningIds: Array<string> = readRunningIds(
-        body["runningPacketCaptureIds"],
-      );
-
-      /*
-       * Stops first, then claims: a slot freed by a stop is the probe's to
-       * report on its next request, not this one.
-       */
       const stopIds: Array<string> =
-        runningIds.length > 0
-          ? await PacketCaptureService.findCapturesToStop({
-              probeId: probeId,
-              runningPacketCaptureIds: runningIds,
-            })
-          : [];
+        (req as PacketCaptureListRequest).packetCapturesToStop || [];
 
       const limit: number = resolveClaimLimit(body["limit"]);
 
@@ -264,7 +334,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -278,7 +348,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("packetCaptureId is not a valid id"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a packet capture's result",
+              problem: "packetCaptureId is not an ID",
+            }),
+          ),
         );
       }
 
@@ -292,7 +367,12 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("statusMessage must be a string"),
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a packet capture's result",
+              problem: "statusMessage is not text",
+            }),
+          ),
         );
       }
 
@@ -319,7 +399,11 @@ router.post(
               req,
               res,
               new BadDataException(
-                "pcapBase64 must be the capture file as base64, within the capture's size limit",
+                getUnreadableProbeReport({
+                  report: "a packet capture's result",
+                  problem:
+                    "pcapBase64 is not the capture file as base64 within the capture's size limit",
+                }),
               ),
             );
           }
@@ -331,7 +415,12 @@ router.post(
               return Response.sendErrorResponse(
                 req,
                 res,
-                new BadDataException("pcapBase64 is not base64"),
+                new BadDataException(
+                  getUnreadableProbeReport({
+                    report: "a packet capture's result",
+                    problem: "pcapBase64 is not base64",
+                  }),
+                ),
               );
             }
           }
@@ -353,7 +442,10 @@ router.post(
           req,
           res,
           new BadDataException(
-            `status must be "${PacketCaptureStatus.Completed}" or "${PacketCaptureStatus.Failed}"`,
+            getUnreadableProbeReport({
+              report: "a packet capture's result",
+              problem: `status is neither "${PacketCaptureStatus.Completed}" nor "${PacketCaptureStatus.Failed}"`,
+            }),
           ),
         );
       }

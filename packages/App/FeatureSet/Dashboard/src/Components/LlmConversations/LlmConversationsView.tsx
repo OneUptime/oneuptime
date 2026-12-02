@@ -7,6 +7,15 @@ import React, {
   useState,
 } from "react";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getTranslatedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
 import IconProp from "Common/Types/Icon/IconProp";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Route from "Common/Types/API/Route";
@@ -49,6 +58,12 @@ import {
   LLM_ISSUE_STYLES,
   LlmSortOption,
 } from "./LlmConversationCopy";
+import { LlmEmptyViewFindingKey } from "Common/Types/Telemetry/LlmSetupCheckApi";
+import OneUptimeDate from "Common/Types/Date";
+import { getLlmEmptyViewState } from "../AI/SetupCheck/LlmEmptyViewDiagnosis";
+import useLlmSetupCheck, {
+  LlmSetupCheckState,
+} from "../AI/SetupCheck/useLlmSetupCheck";
 import {
   LlmConversationListView,
   isLlmConversationListFiltered,
@@ -61,11 +76,10 @@ import {
   getLlmPageRoute,
 } from "./LlmConversationRoutes";
 import { formatLlmCount } from "./LlmConversationFormat";
-import {
-  LlmServiceNames,
-  LlmServiceOption,
-  useLlmServiceNames,
-} from "./useLlmServiceNames";
+import { LlmServiceNames, useLlmServiceNames } from "./useLlmServiceNames";
+import LlmAppPicker from "./LlmAppPicker";
+import ProductShowcase from "../ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../ProductOnboarding/ProductOnboarding";
 
 /*
  * THE HOME OF AI / LLM OBSERVABILITY: every conversation your AI had.
@@ -153,7 +167,16 @@ const Chip: FunctionComponent<ChipProps> = (props: ChipProps): ReactElement => {
 
 const LlmConversationsView: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
+  // The apps the page names, read by their ids as it draws them.
   const services: LlmServiceNames = useLlmServiceNames();
+  const sortOptions: Array<DropdownOption> = LLM_CONVERSATION_SORT_OPTIONS.map(
+    (option: LlmSortOption): DropdownOption => {
+      return getTranslatedDropdownOption(
+        option.sort,
+        translator.translateText(option.label) || option.label,
+      );
+    },
+  );
 
   const [view, setViewState] = useState<LlmConversationListView>(() => {
     return readViewFromUrl();
@@ -253,6 +276,30 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
     summary.conversationCount === 0 &&
     state.kind === "loaded" &&
     state.response.conversations.length === 0;
+
+  /*
+   * Nothing in the time range and nothing narrowing it: ask the project's
+   * setup check why, and lead the empty state with what it finds. The
+   * window is the one the list read, kept as long as the range is.
+   */
+  const rangeKey: string = JSON.stringify({
+    range: view.range.range,
+    start: view.range.startAndEndDate?.startValue?.toString() || "",
+    end: view.range.startAndEndDate?.endValue?.toString() || "",
+  });
+
+  const checkWindow: InBetween<Date> = useMemo(() => {
+    return RangeStartAndEndDateTimeUtil.getStartAndEndDate(view.range);
+  }, [rangeKey]);
+
+  const setupCheck: LlmSetupCheckState = useLlmSetupCheck({
+    enabled:
+      !isFiltered &&
+      state.kind === "loaded" &&
+      state.response.conversations.length === 0,
+    window: checkWindow,
+    reloadToken: reloadToken,
+  });
 
   const totalForFilter: number | null = useMemo(() => {
     if (!summary) {
@@ -367,9 +414,75 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
         );
       }
 
+      /*
+       * "Show the past month" is a way to find older calls: offered unless
+       * the range already holds a month, or the setup check read that no
+       * app has ever sent one the project still keeps.
+       */
+      const hasNoCallsToFind: boolean =
+        setupCheck.kind === "loaded" &&
+        setupCheck.check.apps !== null &&
+        setupCheck.check.apps.callsRecently === 0 &&
+        !setupCheck.check.apps.newestCallAt;
+
       const isWholeMonth: boolean =
         view.range.range === TimeRange.PAST_ONE_MONTH ||
         view.range.range === TimeRange.PAST_THREE_MONTHS;
+
+      const diagnosis: ReturnType<typeof getLlmEmptyViewState> =
+        getLlmEmptyViewState({
+          view: "conversations",
+          check: setupCheck,
+          translator: translator,
+          serviceName: services.nameOf,
+          now: OneUptimeDate.getCurrentDate(),
+          onWiden: (widenTo: {
+            range: TimeRange;
+            startTime?: Date | undefined;
+          }): void => {
+            setView({
+              ...view,
+              range:
+                widenTo.range === TimeRange.CUSTOM && widenTo.startTime
+                  ? {
+                      range: TimeRange.CUSTOM,
+                      startAndEndDate: new InBetween<Date>(
+                        widenTo.startTime,
+                        OneUptimeDate.getCurrentDate(),
+                      ),
+                    }
+                  : { range: widenTo.range },
+              page: 0,
+            });
+          },
+        });
+
+      /*
+       * What the setup check found leads: calls just outside the range, an
+       * app calling a provider with nothing recording it, a quiet company
+       * AI tool, provider accounts or coding assistants that bring usage
+       * only. With nothing found - or a check that could not be read - the
+       * empty state says how AI comes in, as it always did.
+       */
+      if (
+        diagnosis.findingKey !== LlmEmptyViewFindingKey.Nothing &&
+        setupCheck.kind !== "error"
+      ) {
+        return (
+          <TableEmptyState
+            kind={TableEmptyStateKind.Empty}
+            icon={IconProp.ChatBubbleLeftRight}
+            dataTestId="llm-conversations-empty"
+            title={diagnosis.title}
+            description={
+              <span data-testid="llm-conversations-diagnosis">
+                {diagnosis.description}
+              </span>
+            }
+            actions={diagnosis.actions}
+          />
+        );
+      }
 
       return (
         <TableEmptyState
@@ -387,7 +500,7 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
                 Navigation.navigate(setupRoute);
               },
             },
-            ...(isWholeMonth
+            ...(isWholeMonth || hasNoCallsToFind
               ? []
               : [
                   {
@@ -445,7 +558,7 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
               key={conversation.key}
               conversation={conversation}
               route={route}
-              serviceNames={services.names}
+              serviceName={services.nameOf}
             />
           );
         })}
@@ -480,28 +593,12 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {services.options.length > 0 ? (
-            <select
-              value={view.serviceId}
-              onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                setView({ ...view, serviceId: event.target.value, page: 0 });
-              }}
-              aria-label={translator.translateText("App")}
-              className="block rounded-md border border-gray-300 bg-white py-2 pl-3 pr-8 text-sm text-gray-700 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              data-testid="llm-conversations-app"
-            >
-              <option value="">{translator.translateText("All apps")}</option>
-              {services.options.map((option: LlmServiceOption) => {
-                return (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                );
-              })}
-            </select>
-          ) : (
-            <></>
-          )}
+          <LlmAppPicker
+            serviceId={view.serviceId}
+            onChange={(serviceId: string): void => {
+              setView({ ...view, serviceId: serviceId, page: 0 });
+            }}
+          />
           <TimeRangePickerDropdown
             value={view.range}
             onChange={(range: RangeStartAndEndDateTime) => {
@@ -578,29 +675,35 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
               );
             })}
           </div>
-          <label className="flex items-center gap-2 text-xs text-gray-500">
-            <span>{translator.translateText("Sort")}</span>
-            <select
-              value={view.sort}
-              onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                setView({
-                  ...view,
-                  sort: event.target.value as LlmConversationSort,
-                  page: 0,
-                });
-              }}
-              className="rounded-md border border-gray-300 bg-white py-1.5 pl-2.5 pr-8 text-xs text-gray-700 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-              data-testid="llm-conversations-sort"
-            >
-              {LLM_CONVERSATION_SORT_OPTIONS.map((option: LlmSortOption) => {
-                return (
-                  <option key={option.sort} value={option.sort}>
-                    {translator.translateText(option.label)}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+          <div className="flex items-center gap-2 text-xs text-gray-500">
+            <label htmlFor="llm-conversations-sort-picker">
+              {translator.translateText("Sort")}
+            </label>
+            <div data-testid="llm-conversations-sort">
+              <Dropdown
+                inputId="llm-conversations-sort-picker"
+                className="relative w-44 max-w-full overflow-visible"
+                isCompact={true}
+                options={sortOptions}
+                value={findDropdownOption(sortOptions, view.sort)}
+                // A list is always in some order.
+                isClearable={false}
+                onChange={(
+                  next: DropdownValue | Array<DropdownValue> | null,
+                ): void => {
+                  const picked: string | null = readPickedDropdownValue(next);
+
+                  if (picked !== null && picked !== view.sort) {
+                    setView({
+                      ...view,
+                      sort: picked as LlmConversationSort,
+                      page: 0,
+                    });
+                  }
+                }}
+              />
+            </div>
+          </div>
         </div>
 
         {renderList()}
@@ -658,6 +761,11 @@ const LlmConversationsView: FunctionComponent = (): ReactElement => {
           <></>
         )}
       </div>
+
+      {/* What AI / LLM shows once conversations arrive (ProductOnboarding). */}
+      {isFirstRun && (
+        <ProductShowcase product={ProductKey.Llm} hidesSteps={true} />
+      )}
     </div>
   );
 };

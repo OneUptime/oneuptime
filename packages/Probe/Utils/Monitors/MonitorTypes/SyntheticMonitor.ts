@@ -1,4 +1,6 @@
 import {
+  PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
+  PROBE_PRIVATE_NETWORK_HINT,
   PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
   PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES,
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
@@ -16,6 +18,7 @@ import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import SyntheticMonitorResponse from "Common/Types/Monitor/SyntheticMonitors/SyntheticMonitorResponse";
 import ObjectID from "Common/Types/ObjectID";
+import { TotpSecrets, readTotpSecrets } from "Common/Utils/Totp/TotpParameters";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import LocalFile from "Common/Server/Utils/LocalFile";
 import os from "os";
@@ -60,6 +63,12 @@ export interface SyntheticMonitorOptions {
   browserTypes?: Array<BrowserType> | undefined;
   script: string;
   retryCountOnError?: number | undefined;
+  /*
+   * The one-time code (TOTP) secrets the script references (issue #9703).
+   * Each run - every browser, screen size and retry - makes its own codes
+   * when it starts, and when its script asks with oneuptime.getTotpCode.
+   */
+  totpSecrets?: TotpSecrets | undefined;
 }
 
 export default class SyntheticMonitor {
@@ -92,6 +101,7 @@ export default class SyntheticMonitor {
             browserType: browserType,
             screenSizeType: screenSizeType,
             retryCountOnError: options.retryCountOnError || 0,
+            totpSecrets: options.totpSecrets,
           });
 
         if (result) {
@@ -112,6 +122,7 @@ export default class SyntheticMonitor {
     retryCountOnError: number;
     currentRetry?: number;
     attemptHistory?: Array<RetryAttempt>;
+    totpSecrets?: TotpSecrets | undefined;
   }): Promise<SyntheticMonitorResponse | null> {
     const currentRetry: number = options.currentRetry || 0;
     const attemptHistory: Array<RetryAttempt> = options.attemptHistory || [];
@@ -121,6 +132,7 @@ export default class SyntheticMonitor {
         script: options.script,
         browserType: options.browserType,
         screenSizeType: options.screenSizeType,
+        totpSecrets: options.totpSecrets,
       });
     const result: SyntheticMonitorResponse = attempt.response;
 
@@ -147,8 +159,16 @@ export default class SyntheticMonitor {
 
     // If there's an error and we haven't exceeded retry count, retry
     if (result.scriptError && currentRetry < maxRetries) {
+      /*
+       * A runtime fault's message is OneUptime's own. A script's error is
+       * the script's - Playwright quotes the URL a page failed to load, a
+       * monitor secret in it - and is reported with the check, where the
+       * server hides the monitor's secrets (#10825): never logged here.
+       */
       logger.debug(
-        `Synthetic Monitor ${attempt.isRuntimeFault ? "runtime fault" : "script error"}, retrying (${currentRetry + 1}/${maxRetries}): ${result.scriptError}`,
+        attempt.isRuntimeFault
+          ? `Synthetic Monitor runtime fault, retrying (${currentRetry + 1}/${maxRetries}): ${result.scriptError}`
+          : `Synthetic Monitor script error, retrying (${currentRetry + 1}/${maxRetries}).`,
       );
 
       // Wait a bit before retrying
@@ -168,6 +188,7 @@ export default class SyntheticMonitor {
         retryCountOnError: options.retryCountOnError,
         currentRetry: currentRetry + 1,
         attemptHistory: attemptHistory,
+        totpSecrets: options.totpSecrets,
       });
     }
 
@@ -187,6 +208,7 @@ export default class SyntheticMonitor {
     script: string;
     browserType: BrowserType;
     screenSizeType: ScreenSizeType;
+    totpSecrets?: TotpSecrets | undefined;
   }): Promise<SyntheticMonitorAttempt> {
     if (!options) {
       // this should never happen
@@ -231,8 +253,28 @@ export default class SyntheticMonitor {
         chromiumSandboxEnabled:
           PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
         proxy: this.getBrowserProxy(),
+        /*
+         * Where the check's browser and its script's axios may send requests:
+         * this probe's policy for every monitor whose target a project member
+         * chooses (GHSA-9rx7-vwfj-whp7). Loopback, link-local and the cloud
+         * metadata endpoint never; private addresses only where the operator
+         * turned PROBE_ALLOW_PRIVATE_NETWORK_MONITORS on, and never on a
+         * global probe of a BILLING_ENABLED instance. The worker cannot read
+         * this process's environment, so it is handed the answer.
+         */
+        egressPolicy: {
+          allowPrivateNetworkAddresses: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS,
+          privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
+        },
         args: {},
       };
+
+      // Only a script that references one-time code secrets is handed any.
+      const totpSecrets: TotpSecrets = readTotpSecrets(options.totpSecrets);
+
+      if (Object.keys(totpSecrets).length > 0) {
+        workerConfig.totpSecrets = totpSecrets;
+      }
 
       const processResult: { result: SyntheticMonitorWorkerResult } =
         await this.processRunner.run<
@@ -248,7 +290,14 @@ export default class SyntheticMonitor {
         });
       const result: SyntheticMonitorWorkerResult = processResult.result;
 
-      scriptResult.executionTimeInMS = this.getElapsedTimeInMs(startTime);
+      /*
+       * Time the run waited for a one-time code about to expire is
+       * OneUptime's wait, not the monitored site's: it is left out.
+       */
+      scriptResult.executionTimeInMS = Math.max(
+        0,
+        this.getElapsedTimeInMs(startTime) - (result.totpWaitInMs || 0),
+      );
 
       scriptResult.logMessages = result.logMessages;
       scriptResult.capturedMetrics = result.capturedMetrics || [];
@@ -270,8 +319,17 @@ export default class SyntheticMonitor {
          * Playwright script threw, timed out, or returned more data than the
          * result cap allows. A worker or browser failure surfaces as a
          * rejection in the catch below instead, which stays loud.
+         *
+         * The error itself is reported with the check, never logged here:
+         * Playwright quotes the URL a page failed to load, and the server
+         * filled the monitor's secrets into the script. The server hides
+         * them in what the check reports (#10825); the probe cannot tell
+         * which text was one.
          */
-        logger.error(result.scriptError, EXTERNAL_FAULT);
+        logger.error(
+          `Synthetic Monitor script failed (browser: ${options.browserType}, screen size: ${options.screenSizeType}). Its error is reported with the check.`,
+          EXTERNAL_FAULT,
+        );
         scriptResult.scriptError = result.scriptError;
       }
     } catch (err: unknown) {
@@ -420,6 +478,23 @@ export default class SyntheticMonitor {
     }
   }
 
+  private static readonly BROWSER_PATH_CACHE_TTL_IN_MS: number = 60_000;
+  private static cachedChromeExecutable: {
+    browsersPath: string;
+    executablePath: string;
+    cachedAt: number;
+  } | null = null;
+  private static cachedFirefoxExecutable: {
+    browsersPath: string;
+    executablePath: string;
+    cachedAt: number;
+  } | null = null;
+
+  public static clearBrowserExecutablePathCacheForTests(): void {
+    this.cachedChromeExecutable = null;
+    this.cachedFirefoxExecutable = null;
+  }
+
   private static getPlaywrightBrowsersPath(): string {
     return (
       process.env["PLAYWRIGHT_BROWSERS_PATH"] ||
@@ -429,6 +504,27 @@ export default class SyntheticMonitor {
 
   public static async getChromeExecutablePath(): Promise<string> {
     const browsersPath: string = this.getPlaywrightBrowsersPath();
+    const now: number = Date.now();
+    if (
+      this.cachedChromeExecutable &&
+      this.cachedChromeExecutable.browsersPath === browsersPath
+    ) {
+      if (
+        now - this.cachedChromeExecutable.cachedAt <
+        this.BROWSER_PATH_CACHE_TTL_IN_MS
+      ) {
+        return this.cachedChromeExecutable.executablePath;
+      }
+      if (
+        await LocalFile.doesFileExist(
+          this.cachedChromeExecutable.executablePath,
+        )
+      ) {
+        this.cachedChromeExecutable.cachedAt = now;
+        return this.cachedChromeExecutable.executablePath;
+      }
+      this.cachedChromeExecutable = null;
+    }
 
     const doesDirectoryExist: boolean =
       await LocalFile.doesDirectoryExist(browsersPath);
@@ -463,6 +559,11 @@ export default class SyntheticMonitor {
 
     for (const executablePath of chromeExecutableCandidates) {
       if (await LocalFile.doesFileExist(executablePath)) {
+        this.cachedChromeExecutable = {
+          browsersPath,
+          executablePath,
+          cachedAt: now,
+        };
         return executablePath;
       }
     }
@@ -472,6 +573,27 @@ export default class SyntheticMonitor {
 
   public static async getFirefoxExecutablePath(): Promise<string> {
     const browsersPath: string = this.getPlaywrightBrowsersPath();
+    const now: number = Date.now();
+    if (
+      this.cachedFirefoxExecutable &&
+      this.cachedFirefoxExecutable.browsersPath === browsersPath
+    ) {
+      if (
+        now - this.cachedFirefoxExecutable.cachedAt <
+        this.BROWSER_PATH_CACHE_TTL_IN_MS
+      ) {
+        return this.cachedFirefoxExecutable.executablePath;
+      }
+      if (
+        await LocalFile.doesFileExist(
+          this.cachedFirefoxExecutable.executablePath,
+        )
+      ) {
+        this.cachedFirefoxExecutable.cachedAt = now;
+        return this.cachedFirefoxExecutable.executablePath;
+      }
+      this.cachedFirefoxExecutable = null;
+    }
 
     const doesDirectoryExist: boolean =
       await LocalFile.doesDirectoryExist(browsersPath);
@@ -506,6 +628,11 @@ export default class SyntheticMonitor {
 
     for (const executablePath of firefoxExecutableCandidates) {
       if (await LocalFile.doesFileExist(executablePath)) {
+        this.cachedFirefoxExecutable = {
+          browsersPath,
+          executablePath,
+          cachedAt: now,
+        };
         return executablePath;
       }
     }
@@ -527,13 +654,17 @@ export default class SyntheticMonitor {
         };
 
         /*
-         * The sentinel controller origin is always bypassed, ahead of whatever
+         * The browser itself only ever talks to the check's egress proxy
+         * (SyntheticEgressProxy), which goes through this proxy apart from the
+         * hosts this list names, as NO_PROXY does for every other request.
+         *
+         * The sentinel controller origin is always on it, ahead of whatever
          * the operator configured. Interception fulfils that navigation before
-         * the network stack is reached, so in practice the proxy never sees it
-         * -- but "in practice" is an ordering assumption inside Chromium, and
-         * the cost of not relying on it is one entry in a list. A corporate
-         * proxy asked to reach a host that cannot resolve does not fail fast;
-         * it hangs, and the runtime bootstrap is exactly where that is least
+         * the network stack is reached, so in practice no proxy sees it -- but
+         * "in practice" is an ordering assumption inside the browser, and the
+         * cost of not relying on it is one entry in a list. A corporate proxy
+         * asked to reach a host that cannot resolve does not fail fast; it
+         * hangs, and the runtime bootstrap is exactly where that is least
          * affordable.
          */
         proxy.bypass = [SYNTHETIC_RUNTIME_CONTROLLER_HOST, ...NO_PROXY].join(

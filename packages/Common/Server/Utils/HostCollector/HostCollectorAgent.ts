@@ -30,6 +30,7 @@ import {
   hostCollectorHostFeaturesToText,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
 import { canonicalizeEntityValue } from "../../../Utils/Telemetry/EntityKey";
+import { toListOrderNumber } from "../../../Utils/ListOrder";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import HostCollectorAgentCache from "./HostCollectorAgentCache";
@@ -48,6 +49,7 @@ import {
   OpAmpExchangeResult,
   describeHostCollectorAgent,
   exchangeWithHostCollector,
+  getHostCollectorSentConfigHash,
   getOpAmpErrorResponse,
   getOpAmpInstanceUidText,
   getReportFullStateResponse,
@@ -55,8 +57,10 @@ import {
 
 /*
  * The server side of a managed host's collector: every message its OpAMP
- * supervisor posts to <OneUptime URL>/opamp/v1 (authorized by the project's
- * telemetry ingestion key before it gets here) comes through handleMessage.
+ * supervisor posts (to <OneUptime URL>/telemetry/opamp/v1, or /opamp/v1 from
+ * a host installed before the installers moved to /telemetry), authorized by
+ * the project's telemetry ingestion key before it gets here, comes through
+ * handleMessage.
  *
  *   1. Which host: the one the supervisor names (host.name, as the
  *      collector's own telemetry names it - so both land on one host), or
@@ -80,6 +84,9 @@ export const HOST_COLLECTOR_LAST_CONTACT_WRITE_INTERVAL_MS: number =
 
 // The most configs a project's hosts are matched against.
 const MAX_CONFIGS_PER_PROJECT: number = 500;
+
+// The most versions of a config, newest first, a host's hash is matched against.
+const MAX_VERSIONS_MATCHED: number = 500;
 
 type ProjectConfig = HostCollectorProjectConfig;
 
@@ -640,27 +647,43 @@ export default class HostCollectorAgent {
   }
 
   /*
-   * The newest version with this hash of the config the host should run, in
-   * the host's own project: null while the host still runs another config
-   * (or a default, which has no versions). Two projects, or two configs, can
-   * hold the same YAML; a host only ever shows a version of its own config.
+   * The newest version of the config the host should run that the hash it
+   * reports names, in the host's own project: null while the host still
+   * runs another config (or a default, which has no versions). A host
+   * reports the hash OneUptime sent the version with
+   * (getHostCollectorSentConfigHash of the version's own), or the version's
+   * own hash when it was sent before OneUptime added its settings file. Two
+   * projects, or two configs, can hold the same YAML; a host only ever shows
+   * a version of its own config.
    */
   private static async findVersionId(data: {
     projectId: ObjectID;
     configId: string;
     configHash: string;
   }): Promise<string | null> {
-    const version: HostCollectorConfigVersion | null =
-      await HostCollectorConfigVersionService.findOneBy({
+    const versions: Array<HostCollectorConfigVersion> =
+      await HostCollectorConfigVersionService.findBy({
         query: {
           projectId: data.projectId,
           hostCollectorConfigId: new ObjectID(data.configId),
-          configHash: data.configHash,
         },
-        select: { _id: true },
+        select: { _id: true, configHash: true },
         sort: { versionNumber: SortOrder.Descending },
+        limit: MAX_VERSIONS_MATCHED,
+        skip: 0,
         props: { isRoot: true },
       });
+
+    const version: HostCollectorConfigVersion | undefined = versions.find(
+      (item: HostCollectorConfigVersion): boolean => {
+        return (
+          Boolean(item.configHash) &&
+          (item.configHash === data.configHash ||
+            getHostCollectorSentConfigHash(item.configHash!) ===
+              data.configHash)
+        );
+      },
+    );
 
     return version?._id?.toString() || null;
   }
@@ -724,7 +747,8 @@ export default class HostCollectorAgent {
           configHash: true,
           labels: { _id: true },
         },
-        sort: { order: SortOrder.Ascending },
+        // The list's order: two configs at one place the older first.
+        sort: { order: SortOrder.Ascending, createdAt: SortOrder.Ascending },
         limit: MAX_CONFIGS_PER_PROJECT,
         skip: 0,
         props: { isRoot: true },
@@ -732,7 +756,7 @@ export default class HostCollectorAgent {
 
     const configs: Array<ProjectConfig> = [];
 
-    rows.forEach((row: HostCollectorConfig, index: number): void => {
+    rows.forEach((row: HostCollectorConfig): void => {
       const id: string | undefined = row._id?.toString();
       if (!id || !row.configYaml) {
         return;
@@ -750,7 +774,14 @@ export default class HostCollectorAgent {
           .filter((labelId: string): boolean => {
             return Boolean(labelId);
           }),
-        order: typeof row.order === "number" ? row.order : index,
+        /*
+         * A config without a place comes after every config that has one
+         * (Utils/ListOrder), never at its place in this read: beside configs
+         * numbered 10, 20 and 30, as Terraform may leave them, it is read
+         * fourth, and was put at 3 - above them all, for every host it
+         * applies to.
+         */
+        order: toListOrderNumber(row.order),
         configYaml: row.configYaml,
         configHash:
           row.configHash || getHostCollectorConfigHash(row.configYaml),

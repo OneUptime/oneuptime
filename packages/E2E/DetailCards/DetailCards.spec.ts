@@ -8,6 +8,8 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Detail cards (CardModelDetail -> ModelDetail -> Detail) in real Chromium,
@@ -359,8 +361,10 @@ async function expectFieldsUnderTitle(
   card: Locator,
   where: string,
 ): Promise<void> {
-  const title: Box = await box(card.getByTestId("card-details-heading"));
-  const firstField: Box = await box(card.getByTestId("detail-field").first());
+  const [title, firstField] = (await boxesInOneFrame([
+    card.getByTestId("card-details-heading"),
+    card.getByTestId("detail-field").first(),
+  ])) as [FrameBox, FrameBox];
 
   expect(Math.abs(firstField.x - title.x), where).toBeLessThanOrEqual(1);
 }
@@ -412,7 +416,7 @@ async function cardBackground(locator: Locator): Promise<string> {
 }
 
 test.describe("the maintainer's screenshot: User Settings > Profile", () => {
-  test("Name and Email share one top, and the rule above Timezone runs the whole card", async ({
+  test("Name and Email share one top, and Timezone and Language the next, under a rule across the card", async ({
     page,
   }: {
     page: Page;
@@ -420,7 +424,8 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     await open(page, PROFILE, 1280);
     const card: Locator = cardTitled(page, "Basic Info");
 
-    const [name, email, timezone] = (await measureFields(card)) as [
+    const [name, email, timezone, language] = (await measureFields(card)) as [
+      FieldMeasure,
       FieldMeasure,
       FieldMeasure,
       FieldMeasure,
@@ -432,15 +437,27 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     expect(name.borderTop).toBe(0);
     expect(email.borderTop).toBe(0);
 
-    // Timezone is the second row, under a rule across the grid's whole width.
+    /*
+     * Timezone and Language are the second row, side by side, each under the
+     * rule that runs the grid's whole width (fu-i18n-larger added Language).
+     */
     const grid: Box = await box(card.locator("#user-profile"));
     expect(timezone.cell.y).toBeGreaterThan(name.cell.y + name.cell.height - 1);
+    expect(Math.abs(timezone.label!.y - language.label!.y)).toBeLessThanOrEqual(
+      0.5,
+    );
     expect(timezone.borderTop).toBe(1);
+    expect(language.borderTop).toBe(1);
     expect(Math.abs(timezone.cell.x - grid.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(timezone.cell.width - grid.width)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(language.cell.x + language.cell.width - (grid.x + grid.width)),
+    ).toBeLessThanOrEqual(1);
 
     // Two equal columns, the second starting halfway.
     expect(Math.abs(email.cell.x - (grid.x + grid.width / 2))).toBeLessThan(2);
+    expect(Math.abs(language.cell.x - (grid.x + grid.width / 2))).toBeLessThan(
+      2,
+    );
 
     await expectAlignedRows(card, "profile at 1280");
     await expectFieldsUnderTitle(card, "profile at 1280");
@@ -512,20 +529,22 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     const card: Locator = cardTitled(page, "Basic Info");
     const fields: Array<FieldMeasure> = await measureFields(card);
 
-    expect(rowsOf(fields)).toHaveLength(3);
+    expect(rowsOf(fields)).toHaveLength(6);
     expect(
       fields.map((field: FieldMeasure): number => {
         return field.borderTop;
       }),
-    ).toEqual([0, 1, 1]);
+    ).toEqual([0, 1, 1, 1, 1, 1]);
 
     await expectAlignedRows(card, "profile at 390");
     await expectFieldsUnderTitle(card, "profile at 390");
     await expectNothingRunsOff(page, "profile at 390");
 
     // The rule under the header meets the card's edges, no further.
-    const cardBox: Box = await box(card);
-    const body: Box = await box(card.getByTestId("card-model-detail-body"));
+    const [cardBox, body] = (await boxesInOneFrame([
+      card,
+      card.getByTestId("card-model-detail-body"),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(body.x - (cardBox.x + 1))).toBeLessThanOrEqual(1);
     expect(
       Math.abs(body.x + body.width - (cardBox.x + cardBox.width - 1)),
@@ -568,6 +587,41 @@ test.describe("the maintainer's screenshot: User Settings > Profile", () => {
     await expect(timezone.getByTestId("detail-value")).toHaveText(
       "No timezone selected",
     );
+    // Quiet, as the unset Language beside it reads.
+    await expect(
+      timezone.getByTestId("detail-value").getByText("No timezone selected"),
+    ).toHaveCSS("color", "rgb(107, 114, 128)");
+  });
+
+  /*
+   * The language a person picked (User.language) reads in its own words,
+   * then its English name, set apart so it keeps its own direction; none
+   * says what that means - English - as quiet text (fu-i18n-larger).
+   */
+  test("a picked language reads in its own words, an unset one says English, quietly", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, PROFILE, 1280);
+    let card: Locator = cardTitled(page, "Basic Info");
+    let language: Locator = card
+      .getByTestId("detail-field")
+      .filter({ hasText: "Language" });
+
+    await expect(language.getByTestId("user-profile-language")).toHaveText(
+      "Deutsch (German)",
+    );
+
+    await open(page, `${PROFILE}?data=empty`, 1280);
+    card = cardTitled(page, "Basic Info");
+    language = card.getByTestId("detail-field").filter({ hasText: "Language" });
+
+    const notSet: Locator = language.getByTestId(
+      "user-profile-language-not-set",
+    );
+    await expect(notSet).toHaveText("Not set (English)");
+    await expect(notSet).toHaveCSS("color", "rgb(107, 114, 128)");
   });
 
   test("Edit User opens the edit dialog", async ({ page }: { page: Page }) => {
@@ -810,8 +864,10 @@ test.describe("values", () => {
       }
 
       // Inside their column.
-      const cell: Box = await box(labels);
-      const rowBox: Box = await box(row);
+      const [cell, rowBox] = (await boxesInOneFrame([labels, row])) as [
+        FrameBox,
+        FrameBox,
+      ];
       expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
         cell.x + cell.width + 0.5,
       );
@@ -847,7 +903,7 @@ test.describe("values", () => {
     const time: Locator = reports.locator("time");
 
     await expect(time).toHaveAttribute("datetime", "2026-10-01T08:00:00.000Z");
-    await expect(time).toContainText("Oct 01 2026");
+    await expect(time).toContainText("Oct 1, 2026");
     await expect(time).toHaveCSS("font-weight", "400");
     await expect(reports.locator("svg")).toHaveCount(0);
   });
@@ -897,8 +953,10 @@ test.describe("values", () => {
     const description: Locator = card
       .getByTestId("detail-field")
       .filter({ hasText: "Description" });
-    const valueBox: Box = await box(description.getByTestId("detail-value"));
-    const firstParagraph: Box = await box(description.locator("p").first());
+    const [valueBox, firstParagraph] = (await boxesInOneFrame([
+      description.getByTestId("detail-value"),
+      description.locator("p").first(),
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(firstParagraph.y - valueBox.y)).toBeLessThanOrEqual(1);
   });
 });
@@ -928,8 +986,10 @@ test.describe("the card's header", () => {
     // A real button: a border, and the height of Edit beside it.
     await expect(more).toHaveCSS("border-top-width", "1px");
     await expect(more).toHaveCSS("border-top-style", "solid");
-    const editBox: Box = await box(edit);
-    const moreBox: Box = await box(more);
+    const [editBox, moreBox] = (await boxesInOneFrame([edit, more])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(Math.abs(editBox.height - moreBox.height)).toBeLessThanOrEqual(1);
     expect(Math.abs(editBox.y - moreBox.y)).toBeLessThanOrEqual(1);
     expect(moreBox.x).toBeGreaterThan(editBox.x + editBox.width);
@@ -978,8 +1038,10 @@ test.describe("the card's header", () => {
       .getByRole("button", { name: "Edit Status Page" });
 
     await expect(more).toBeVisible();
-    const editBox: Box = await box(edit);
-    const moreBox: Box = await box(more);
+    const [editBox, moreBox] = (await boxesInOneFrame([edit, more])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(Math.abs(editBox.height - moreBox.height)).toBeLessThanOrEqual(1);
 
     const cardBox: Box = await box(card);
@@ -1034,7 +1096,8 @@ test.describe("loading and failing", () => {
     await expect(skeleton).toBeVisible();
     await expect(skeleton).toHaveAttribute("role", "status");
     await expect(skeleton).toHaveAttribute("aria-label", "Loading");
-    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(3);
+    // A cell for each of its fields: Name, Email, Phone Number, Timezone, Time Format and Language.
+    await expect(skeleton.getByTestId("detail-skeleton-cell")).toHaveCount(6);
     await expect(card.getByTestId("bar-loader")).toHaveCount(0);
 
     const loadingHeight: number = (await box(card)).height;
@@ -1205,10 +1268,10 @@ test.describe("other pages built on detail cards", () => {
         fieldsCard,
         `status page custom fields at ${width}`,
       );
-      const fieldsCardBox: Box = await box(fieldsCard);
-      const fieldsBody: Box = await box(
+      const [fieldsCardBox, fieldsBody] = (await boxesInOneFrame([
+        fieldsCard,
         fieldsCard.getByTestId("custom-fields-detail-body"),
-      );
+      ])) as [FrameBox, FrameBox];
       expect(
         Math.abs(fieldsBody.x - (fieldsCardBox.x + 1)),
         `the rule's start at ${width}`,
@@ -1234,6 +1297,9 @@ test.describe("other pages built on detail cards", () => {
     const card: Locator = page.getByTestId("card").first();
 
     await expect(card.getByTestId("detail-label").nth(2)).toHaveText(
+      "Telefonnummer",
+    );
+    await expect(card.getByTestId("detail-label").nth(3)).toHaveText(
       "Zeitzone",
     );
     await expectAlignedRows(card, "German profile at 1280");
@@ -1478,24 +1544,26 @@ test.describe("rows of cards", () => {
     await open(page, CARD_ROWS, 1280);
 
     // The detail card beside nine rows: one height, on one line.
-    const detail: Box = await box(cardTitled(page, "A detail card"));
-    const beside: Box = await box(cardTitled(page, "Beside it"));
+    const [detail, beside] = (await boxesInOneFrame([
+      cardTitled(page, "A detail card"),
+      cardTitled(page, "Beside it"),
+    ])) as [FrameBox, FrameBox];
     expect(Math.round(detail.height)).toBe(Math.round(beside.height));
     expect(Math.round(detail.y)).toBe(Math.round(beside.y));
     // Its fields start under its header, as the rows beside it do.
-    const field: Box = await box(
+    const [field, row] = (await boxesInOneFrame([
       cardTitled(page, "A detail card").getByTestId("detail-field").first(),
-    );
-    const row: Box = await box(
       cardTitled(page, "Beside it").getByTestId("card-rows-list"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(field.y - row.y)).toBeLessThanOrEqual(30);
 
     // Nothing to list: the sentence in the middle of the card's room, across and down.
     const empty: Locator = cardTitled(page, "Top detections");
-    const card: Box = await box(empty);
-    const header: Box = await box(empty.getByTestId("card-header"));
-    const words: Box = await box(page.getByTestId("rows-nothing-sentence"));
+    const [card, header, words] = (await boxesInOneFrame([
+      empty,
+      empty.getByTestId("card-header"),
+      page.getByTestId("rows-nothing-sentence"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     const room: number = (header.y + header.height + card.y + card.height) / 2;
     expect(Math.abs(words.y + words.height / 2 - room)).toBeLessThanOrEqual(24);
     expect(
@@ -1506,4 +1574,18 @@ test.describe("rows of cards", () => {
       Math.round((await box(cardTitled(page, "Riskiest entities"))).height),
     );
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Japanese and Persian whole, parsed on every page load of every
+ * test. English is in the bundle now, and each other language a chunk of its
+ * own, loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js),
+ * built as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? PROFILE : `${PROFILE}?lang=${language}`;
+  },
 });

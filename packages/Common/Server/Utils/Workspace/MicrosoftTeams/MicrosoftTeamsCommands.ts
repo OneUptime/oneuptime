@@ -7,6 +7,7 @@ import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedExc
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
+import ProductKey from "../../../../Types/Product/ProductKey";
 import FeedMarkdown, { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 import logger from "../../Logger";
 import ProductBrandingText from "../../ProductBrandingText";
@@ -92,7 +93,7 @@ const LIST_COMMAND_SPELLINGS: ReadonlyArray<{
   {
     command: MicrosoftTeamsListCommand.ScheduledMaintenance,
     spellings: ["show scheduled maintenance", "scheduled maintenance"],
-    summary: "list the scheduled maintenance events still to come",
+    summary: "list the maintenance events still to come",
     kind: WorkspaceOpenRecordKind.UpcomingMaintenance,
     purpose: "see the scheduled maintenance coming up",
     reads: "read the scheduled maintenance coming up",
@@ -179,6 +180,25 @@ const TITLE_OR_NUMBER_ARGUMENT: string = "title or number";
 const STARTS_WITH_VOWEL: RegExp = /^[aeiou]/i;
 
 export default class MicrosoftTeamsCommands {
+  /*
+   * The product a list command reads (#7479): the active incidents
+   * Incidents', the active alerts Alerts', the maintenance events Scheduled
+   * Maintenance's - refused while the server has switched it off.
+   */
+  public static getProductOfListCommand(
+    listCommand: MicrosoftTeamsListCommand,
+  ): ProductKey {
+    switch (listCommand) {
+      case MicrosoftTeamsListCommand.ActiveIncidents:
+        return ProductKey.Incidents;
+      case MicrosoftTeamsListCommand.ActiveAlerts:
+        return ProductKey.Alerts;
+      case MicrosoftTeamsListCommand.ScheduledMaintenance:
+      case MicrosoftTeamsListCommand.OngoingMaintenance:
+        return ProductKey.ScheduledMaintenance;
+    }
+  }
+
   /*
    * The list command typed, exactly - "show active incidents" or "active
    * incidents" - or null: "show active incidents in eu-west-1" is a
@@ -300,7 +320,7 @@ export default class MicrosoftTeamsCommands {
       ],
       after: [
         options?.isConnected === false
-          ? mdText`**To get started,** a project admin connects your organization in ${productName}, under **Project Settings → Workspace → Microsoft Teams**. Then everyone connects their own Microsoft Teams account the first time they use a command.`
+          ? mdText`**To get started,** a Project Admin connects your organization in ${productName}, under **Project Settings → Workspace → Microsoft Teams**. Then everyone connects their own Microsoft Teams account the first time they use a command.`
           : mdText`The first time you use a command, I ask you to connect your Microsoft Teams account to ${productName}, so that I act as you, with your permissions.`,
       ],
     });

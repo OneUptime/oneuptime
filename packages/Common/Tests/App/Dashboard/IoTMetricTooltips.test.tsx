@@ -255,6 +255,8 @@ import {
   expectReadableDescriptionRecord,
   expectTitleExplained,
 } from "./MetricDescriptionRules";
+// A tooltip draws a duration's figure held to its word (#8811).
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 
 const PAGE_PROPS: PageComponentProps = {} as PageComponentProps;
 
@@ -476,7 +478,7 @@ async function tooltipTextOf(button: HTMLElement): Promise<string> {
 
 async function expectExplained(title: string, key: IoTMetric): Promise<void> {
   expect(await tooltipTextOf(infoButton(title))).toBe(
-    IOT_METRIC_DESCRIPTIONS[key],
+    withDurationWordsHeld(IOT_METRIC_DESCRIPTIONS[key]),
   );
 }
 
@@ -766,7 +768,8 @@ describe("IoT fleet overview", () => {
       "[data-testid='card']",
     ) as HTMLElement;
     const rows: Array<string> = Array.from(
-      card.querySelectorAll("div.py-3\\.5"),
+      // A line is a link to its device, or plain text when it has no ID.
+      card.querySelectorAll(".py-3\\.5"),
     ).map((row: Element): string => {
       return Array.from(row.querySelectorAll("span"))
         .map((span: Element) => {
@@ -779,7 +782,7 @@ describe("IoT fleet overview", () => {
       // Offline first; its stale 15% battery is not repeated.
       "Pump A|Offline",
       "Gate B|Battery 15%",
-      "Probe C|Signal -105 dBm",
+      "Probe C|Signal -105\u00A0dBm",
     ]);
     // Exactly 20% / -100 dBm is not "below"; a 20-minute-old 5% is too old.
     expect(within(card).queryByText("Meter D")).not.toBeInTheDocument();
@@ -886,6 +889,84 @@ describe("IoT fleet overview: the devices-online chip", () => {
     expect(screen.getByText("Agent 0.9.1")).toBeVisible();
     expect(screen.queryByText(/devices? online$/)).not.toBeInTheDocument();
     expectNoInfo("Devices online");
+  });
+});
+
+/*
+ * While the fleet itself is disconnected its devices' last states are not
+ * the truth, and when the collector is what went away every device can read
+ * offline (#9730). Its counts say the fleet is disconnected and blame no
+ * device: the hero's connection pill and the card under it say why.
+ */
+describe("IoT fleet overview: while the fleet itself is disconnected", () => {
+  function disconnectedFleet(): void {
+    modelGetItemMock.mockImplementation(async () => {
+      return {
+        ...FLEET,
+        otelCollectorStatus: "disconnected",
+        lastSeenAt: minutesAgo(180),
+      };
+    });
+  }
+
+  function infoButtonsNamed(title: string): Array<HTMLElement> {
+    return screen.queryAllByRole("button", { name: `About ${title}` });
+  }
+
+  test("the devices chip says how many devices the fleet has, never how many are online", async () => {
+    disconnectedFleet();
+    await renderOverview();
+
+    expect(screen.getByText("Disconnected")).toBeVisible();
+    expect(screen.getByText("3 devices")).toBeVisible();
+    expect(screen.queryByText(/devices? online$/)).not.toBeInTheDocument();
+    // No device is blamed for what the fleet's collector did.
+    expect(screen.queryByTestId("iot-hero-devices-offline")).toBeNull();
+    // Its (i) says what it counts now: the devices, as Total Devices does.
+    expectNoInfo("Devices online");
+    const totals: Array<HTMLElement> = infoButtonsNamed("Total Devices");
+    expect(totals).toHaveLength(2);
+    expect(await tooltipTextOf(totals[0]!)).toBe(
+      withDurationWordsHeld(IOT_METRIC_DESCRIPTIONS.totalDevices),
+    );
+  });
+
+  test("the Online Devices tile says the fleet is disconnected: no figure, no bar, nothing to open", async () => {
+    disconnectedFleet();
+    await renderOverview();
+
+    const online: HTMLElement = tile("Online Devices");
+    expect(within(online).getByText("fleet disconnected")).toBeVisible();
+    expect(within(online).queryByText("2/3")).not.toBeInTheDocument();
+    expect(tileBar("Online Devices")).toBeNull();
+    expect(within(online).queryByTestId("iot-tile-devices-offline")).toBeNull();
+    // The Total Devices tile, after the hero's chip, keeps its own count.
+    const totals: Array<HTMLElement> = infoButtonsNamed("Total Devices");
+    const totalTile: HTMLElement = totals[totals.length - 1]!.closest(
+      "div.rounded-xl",
+    ) as HTMLElement;
+    expect(within(totalTile).getByText("3")).toBeVisible();
+  });
+
+  test("the devices needing attention fold away: their last states blame them", async () => {
+    disconnectedFleet();
+    await renderOverview();
+
+    expectNoInfo("Devices needing attention");
+    expect(screen.queryByText("Pump A")).not.toBeInTheDocument();
+    expect(screen.queryByText("Offline")).not.toBeInTheDocument();
+  });
+
+  test("once the fleet reports again, its offline devices are listed and open from the chip and the tile", async () => {
+    await renderOverview();
+
+    expect(screen.getByTestId("iot-hero-devices-offline")).toHaveTextContent(
+      "1 offline",
+    );
+    expect(
+      within(tile("Online Devices")).getByTestId("iot-tile-devices-offline"),
+    ).toBeVisible();
+    expect(screen.getByText("Pump A")).toBeVisible();
   });
 });
 
@@ -1105,23 +1186,65 @@ describe("IoT Fleets list", () => {
     );
 
     const someOffline: ReturnType<typeof render> = render(
-      devices.getElement!({ deviceCount: 5, onlineDeviceCount: 4 }),
+      devices.getElement!({
+        otelCollectorStatus: "connected",
+        deviceCount: 5,
+        onlineDeviceCount: 4,
+      }),
     );
     expect(someOffline.getByText("4/5 online")).toHaveClass("text-red-700");
     someOffline.unmount();
 
     const allOnline: ReturnType<typeof render> = render(
-      devices.getElement!({ deviceCount: 5, onlineDeviceCount: 5 }),
+      devices.getElement!({
+        otelCollectorStatus: "connected",
+        deviceCount: 5,
+        onlineDeviceCount: 5,
+      }),
     );
     expect(allOnline.getByText("5/5 online")).not.toHaveClass("text-red-700");
     allOnline.unmount();
 
     const none: ReturnType<typeof render> = render(
-      devices.getElement!({ deviceCount: 0, onlineDeviceCount: 0 }),
+      devices.getElement!({
+        otelCollectorStatus: "connected",
+        deviceCount: 0,
+        onlineDeviceCount: 0,
+      }),
     );
     expect(none.getByText("—")).toBeInTheDocument();
     expect(IOT_METRIC_DESCRIPTIONS.fleetDevices).toMatch(
       /red when any of them is offline/,
+    );
+  });
+
+  /*
+   * While a fleet is disconnected its devices' last states are not current
+   * (#10014): the count is of the devices it has, never red, as its
+   * Overview's chip says it.
+   */
+  test("a disconnected fleet's Devices counts the devices it has, never red, as its header says", async () => {
+    const devices: CapturedColumn = column(
+      await capturedColumns(<IoTFleets {...PAGE_PROPS} />),
+      "Devices",
+    );
+
+    for (const status of ["disconnected", ""]) {
+      const disconnected: ReturnType<typeof render> = render(
+        devices.getElement!({
+          otelCollectorStatus: status,
+          deviceCount: 5,
+          onlineDeviceCount: 0,
+        }),
+      );
+      expect(disconnected.getByText("5 devices")).not.toHaveClass(
+        "text-red-700",
+      );
+      expect(disconnected.queryByText("0/5 online")).not.toBeInTheDocument();
+      disconnected.unmount();
+    }
+    expect(IOT_METRIC_DESCRIPTIONS.fleetDevices).toMatch(
+      /While the fleet is disconnected, it counts the devices the fleet has/,
     );
   });
 });

@@ -14,6 +14,12 @@ import FeedWorkspaceNotificationUtil, {
   FeedWorkspaceAuthor,
   FeedWorkspaceNotification,
 } from "../Utils/Feed/FeedWorkspaceNotification";
+import FeedUpdateKinds, {
+  ON_CALL_DUTY_POLICY_FEED_UPDATE_KINDS,
+} from "../Utils/Feed/FeedUpdateKinds";
+import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import WorkspaceType from "../../Types/Workspace/WorkspaceType";
+import { WorkspacePayloadMention } from "../../Types/Workspace/WorkspaceMessagePayload";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
@@ -48,6 +54,23 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
     postedAt?: Date | undefined;
     // Posted to Slack and Microsoft Teams too (FeedWorkspaceNotification).
     workspaceNotification?: FeedWorkspaceNotification | undefined;
+    /*
+     * What the channels are sent, when the entry says more than a channel
+     * needs (issue #7549): the policy's feed keeps which escalation rule a
+     * schedule was added to, and its order; the channel hears "Added
+     * schedule Primary to Payments".
+     */
+    chatInfoInMarkdown?: string | undefined;
+    /*
+     * The channels' line as each workspace reads it, where it is not
+     * chatInfoInMarkdown (issue #7967): its people named as that workspace
+     * knows them - "@ana.lee" where Ana connected her account there - and
+     * its moments as it shows them (OnCallChatByWorkspace). The feed keeps
+     * OneUptime's names.
+     */
+    chatInfoByWorkspaceType?:
+      | Partial<Record<WorkspaceType, string>>
+      | undefined;
   }): Promise<void> {
     try {
       logger.debug(
@@ -92,9 +115,14 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
         data.onCallDutyPolicyFeedEventType;
       onCallDutyPolicyFeed.projectId = data.projectId;
 
-      if (!data.postedAt) {
-        onCallDutyPolicyFeed.postedAt = OneUptimeDate.getCurrentDate();
-      }
+      /*
+       * Filed when asked, else now: "On-Call Policy Created" is filed when
+       * the policy's create began, so it stays the first line of its feed
+       * although its owners are written before it. A time asked for used to
+       * be dropped, leaving the entry with none.
+       */
+      onCallDutyPolicyFeed.postedAt =
+        data.postedAt || OneUptimeDate.getCurrentDate();
 
       if (data.userId) {
         onCallDutyPolicyFeed.userId = data.userId;
@@ -113,7 +141,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
           },
         });
 
-      logger.debug("On Call Duty Policy Feed created", {
+      logger.debug("On-Call Policy Feed created", {
         projectId: data.projectId?.toString(),
         onCallDutyPolicyId: data.onCallDutyPolicyId?.toString(),
       } as LogAttributes);
@@ -131,8 +159,21 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
           await this.sendWorkspaceNotification({
             projectId: data.projectId,
             onCallDutyPolicyId: data.onCallDutyPolicyId,
-            feedInfoInMarkdown: data.feedInfoInMarkdown,
+            feedInfoInMarkdown:
+              data.chatInfoInMarkdown || data.feedInfoInMarkdown,
+            ...(data.chatInfoByWorkspaceType &&
+            Object.keys(data.chatInfoByWorkspaceType).length > 0
+              ? { markdownByWorkspaceType: data.chatInfoByWorkspaceType }
+              : {}),
             workspaceNotification: data.workspaceNotification,
+            // Which updates it is: posted where a rule wants one of them.
+            updateKinds: FeedUpdateKinds.resolve({
+              named: data.workspaceNotification.updateKinds,
+              ofType:
+                ON_CALL_DUTY_POLICY_FEED_UPDATE_KINDS[
+                  data.onCallDutyPolicyFeedEventType
+                ],
+            }),
             author: FeedWorkspaceNotificationUtil.getAuthor({
               workspaceNotification: data.workspaceNotification,
               userId: data.userId,
@@ -177,6 +218,34 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
     workspaceNotification: FeedWorkspaceNotification;
     // Who the message opens with (FeedWorkspaceNotificationUtil.getAuthor).
     author?: FeedWorkspaceAuthor | undefined;
+    /*
+     * Which updates the entry is (FeedUpdateKinds): posted only where a
+     * rule wants one of them. Left out, wherever its messages go.
+     */
+    updateKinds?: Array<NotificationRuleUpdateKind> | undefined;
+    /*
+     * For one of several messages about one handoff (OnCallHandoffPosts):
+     * posted only where a rule also wants one of these updates, and where
+     * no rule wants any of those not wanted.
+     */
+    alsoWantedUpdateKinds?: Array<NotificationRuleUpdateKind> | undefined;
+    notWantedUpdateKinds?: Array<NotificationRuleUpdateKind> | undefined;
+    // What a workspace is sent, where it is not feedInfoInMarkdown.
+    markdownByWorkspaceType?:
+      | Partial<Record<WorkspaceType, string>>
+      | undefined;
+    /*
+     * The person on call each workspace's line mentions, on a rule that
+     * asks for it (issue #7968, OnCallHandoffPosts)...
+     */
+    mentionsByWorkspaceType?:
+      | Partial<Record<WorkspaceType, Array<WorkspacePayloadMention>>>
+      | undefined;
+    /*
+     * ...posted only where a rule that wants the line asks to mention them
+     * (true), or, the line without, only where none does (false).
+     */
+    mentioning?: boolean | undefined;
   }): Promise<void> {
     return await WorkspaceNotificationRuleService.sendWorkspaceMarkdownNotification(
       {
@@ -185,12 +254,27 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicyFeed> {
           onCallDutyPolicyId: data.onCallDutyPolicyId,
         },
         feedInfoInMarkdown: data.feedInfoInMarkdown,
+        markdownByWorkspaceType: data.markdownByWorkspaceType,
+        ...(data.mentionsByWorkspaceType
+          ? { mentionsByWorkspaceType: data.mentionsByWorkspaceType }
+          : {}),
         notificationText: data.workspaceNotification.notificationText,
-        workspaceNotification:
-          FeedWorkspaceNotificationUtil.toWorkspaceNotification({
+        workspaceNotification: {
+          ...FeedWorkspaceNotificationUtil.toWorkspaceNotification({
             workspaceNotification: data.workspaceNotification,
             author: data.author,
+            updateKinds: data.updateKinds,
           }),
+          ...(data.alsoWantedUpdateKinds
+            ? { alsoWantedUpdateKinds: data.alsoWantedUpdateKinds }
+            : {}),
+          ...(data.notWantedUpdateKinds
+            ? { notWantedUpdateKinds: data.notWantedUpdateKinds }
+            : {}),
+          ...(data.mentioning !== undefined
+            ? { mentioning: data.mentioning }
+            : {}),
+        },
       },
     );
   }

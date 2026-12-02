@@ -1,9 +1,11 @@
 import OneUptimeDate from "Common/Types/Date";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import DomainMonitorResponse from "Common/Types/Monitor/DomainMonitor/DomainMonitorResponse";
 import React, { FunctionComponent, ReactElement } from "react";
 import ProbeAttemptsView from "./ProbeAttemptsView";
+import ProbeMessageLine from "./ProbeMessageLine";
 import {
   SUMMARY_TABLE_FRAME_CLASS_NAME,
   SUMMARY_TABLE_VALUE_CLASS_NAME,
@@ -13,6 +15,7 @@ import {
 } from "./SummaryFacts";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
 
 export interface ComponentProps {
   probeMonitorResponse: ProbeMonitorResponse;
@@ -38,7 +41,7 @@ const DomainMonitorView: FunctionComponent<ComponentProps> = (
     dateStr: string | undefined,
   ): string => {
     if (!dateStr) {
-      return "-";
+      return EMPTY_VALUE_MARK;
     }
     try {
       const date: Date = new Date(dateStr);
@@ -68,7 +71,7 @@ const DomainMonitorView: FunctionComponent<ComponentProps> = (
   return (
     <SummaryView dataTestId="domain-monitor-summary">
       <SummaryFacts>
-        <SummaryFact title="Probe" value={props.probeName || "-"} />
+        <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Status"
           value={translator.translateTemplate(
@@ -86,17 +89,21 @@ const DomainMonitorView: FunctionComponent<ComponentProps> = (
         <SummaryFact
           isWide={true}
           title="Registrar"
-          value={domainResponse?.registrar || "-"}
+          value={domainResponse?.registrar}
         />
-        <SummaryFact title="DNSSEC" value={domainResponse?.dnssec || "-"} />
+        <SummaryFact title="DNSSEC" value={domainResponse?.dnssec} />
         {/* With the Auto lookup method this varies by TLD, so it is worth showing. */}
         <SummaryFact
           title="Lookup Method"
-          value={domainResponse?.lookupMethod || "-"}
+          value={domainResponse?.lookupMethod}
         />
         <SummaryFact
           title="Response Time"
-          value={responseTimeInMs ? responseTimeInMs + " ms" : "-"}
+          value={
+            responseTimeInMs
+              ? formatMilliseconds(translator, responseTimeInMs)
+              : undefined
+          }
         />
         <SummaryFact
           title="Monitored At"
@@ -105,11 +112,15 @@ const DomainMonitorView: FunctionComponent<ComponentProps> = (
               ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                   props.probeMonitorResponse.monitoredAt,
                 )
-              : "-"
+              : undefined
           }
         />
         {failureCause ? (
-          <SummaryFact isWide={true} title="Error" value={failureCause} />
+          <SummaryFact
+            isWide={true}
+            title="Error"
+            value={<ProbeMessageLine message={failureCause} />}
+          />
         ) : (
           <></>
         )}

@@ -194,6 +194,7 @@ beforeEach(() => {
   mockRedisState.client = redis;
   mockRedisState.connected = true;
   mockWarnings.length = 0;
+  WrongComponentKeyLimit.clearRecentFailureCache();
 });
 
 afterEach(() => {
@@ -363,7 +364,7 @@ describe("a probe's, a Runner's or an AI agent's own key, counted for that one c
     }
   });
 
-  test("a right key is never counted, however many requests carry it", async () => {
+  test("a right key is never counted and skips Valkey completely when no recent local failure occurred", async () => {
     for (let call: number = 0; call < 1000; call++) {
       expect(
         await presentComponentKey({
@@ -375,7 +376,7 @@ describe("a probe's, a Runner's or an AI agent's own key, counted for that one c
     }
 
     expect(redis.sets.size).toBe(0);
-    expect(redis.commandsSent("eval")).toHaveLength(1000);
+    expect(redis.commandsSent("eval")).toHaveLength(0);
   });
 
   test("every spelling of one id is one component: case, braces and hyphens buy no new count", async () => {
@@ -573,9 +574,14 @@ describe("a probe's, a Runner's or an AI agent's own key, counted for that one c
       ),
     );
 
+    const evalsBeforeNewWindow: number = redis.commandsSent("eval").length;
+
     expect(
       await presentComponentKey({ from: CLIENT, key: "r", isKeyRight: true }),
     ).toBeNull();
+
+    // Once the failure window expires, right-key requests skip Redis again.
+    expect(redis.commandsSent("eval")).toHaveLength(evalsBeforeNewWindow);
   });
 });
 
@@ -1147,8 +1153,8 @@ describe("Valkey away, slow or failing: keys are compared as always", () => {
     const started: number = Date.now();
     const refusal: WrongKeyRefusal | null = await presentComponentKey({
       from: CLIENT,
-      key: "right",
-      isKeyRight: true,
+      key: "wrong-key",
+      isKeyRight: false,
     });
     const waited: number = Date.now() - started;
 

@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import GlobalCache from "../../../../../Server/Infrastructure/GlobalCache";
 import type { SpyInstance } from "jest-mock";
 import SecurityLogSource from "../../../../../Models/DatabaseModels/SecurityLogSource";
 import LogService, {
@@ -60,6 +68,22 @@ import {
   entraExport,
   entraFailedSignIn,
 } from "../../../../Utils/SecurityEvent/Connectors/EntraIdFixtures";
+import Redis from "../../../../../Server/Infrastructure/Redis";
+import logger from "../../../../../Server/Utils/Logger";
+import RefusedTelemetryReader from "../../../../../Server/Utils/SecurityEvent/RefusedTelemetryReader";
+import TelemetryIngestionBudgetStatusReader from "../../../../../Server/Utils/Telemetry/TelemetryIngestionBudgetStatusReader";
+import ProductType from "../../../../../Types/MeteredPlan/ProductType";
+import {
+  TelemetryIngestionBudgetScope,
+  TelemetryIngestionBudgetSignalStatus,
+  TelemetryIngestionBudgetState,
+  TelemetryIngestionBudgetStatus,
+} from "../../../../../Types/Telemetry/TelemetryIngestionBudget";
+import {
+  RefusedTelemetry,
+  RefusedTelemetryKind,
+  readRefusedTelemetryRecord,
+} from "../../../../../Utils/SecurityEvent/RefusedTelemetry";
 
 const NOW: Date = new Date("2026-10-19T12:00:00.000Z");
 const UNTIL: Date = new Date(NOW.getTime() - LOG_SCAN_SETTLE_IN_SECONDS * 1000);
@@ -677,6 +701,7 @@ describe("SecurityLogScanner.scanSource", () => {
               attributes: {
                 "http.response.status_code": "404",
                 "http.request.method": "GET",
+                "network.peer.address": "198.51.100.23",
                 "client.address": "198.51.100.23",
                 "user_agent.original": "Mozilla/5.0 (scanner)",
               },
@@ -776,6 +801,406 @@ describe("SecurityLogScanner.scanSource", () => {
       SecurityLogScanner.scanSource(source(startAt.toISOString())),
     ).rejects.toThrow("ClickHouse is down");
     expect(installed.updates).toHaveLength(0);
+  });
+});
+
+/*
+ * A SENSITIVE FILE A SITE SERVED (#10912), as the scan stores a page: a
+ * 200 the page's other requests decide is stored as what it was - the
+ * file, Critical, or the site's own page, a probe that found nothing - and
+ * one nothing decides is not stored at all.
+ */
+describe("SecurityLogScanner.scanSource - a sensitive file a site served", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function request(data: {
+    index: number;
+    target: string;
+    status: number;
+    size: number;
+    site: string;
+  }): StoredLog {
+    return {
+      id: `0192f1a0-0000-7000-8000-10912${String(data.index).padStart(7, "0")}`,
+      arrivedAt: new Date(
+        OneUptimeDate.addRemoveMinutes(NOW, -3).getTime() + data.index * 1000,
+      ),
+      body: `198.51.100.23 - - [19/Oct/2026:11:57:00 +0000] "GET ${data.target} HTTP/1.1" ${data.status} ${data.size} "-" "Mozilla/5.0 zgrab/0.x"`,
+      primaryEntityId: data.site,
+      primaryEntityType: ServiceType.OpenTelemetry,
+    };
+  }
+
+  const LEAKING_SITE: string = "0192f1a0-0000-7000-8000-0000000a1001";
+  const APP_SITE: string = "0192f1a0-0000-7000-8000-0000000a1002";
+  const QUIET_SITE: string = "0192f1a0-0000-7000-8000-0000000a1003";
+
+  test("stores the leaked .env as served, a single-page app's probes as its own page, and nothing for a 200 nothing decides", async () => {
+    const installed: Installed = install([
+      // A site that leaks its .env, and answers 404 for what it doesn't have.
+      request({
+        index: 1,
+        target: "/.env",
+        status: 200,
+        size: 412,
+        site: LEAKING_SITE,
+      }),
+      request({
+        index: 2,
+        target: "/.git/config",
+        status: 404,
+        size: 153,
+        site: LEAKING_SITE,
+      }),
+      // A single-page app: its page, 1,789 bytes, for every path.
+      request({
+        index: 3,
+        target: "/.env",
+        status: 200,
+        size: 1789,
+        site: APP_SITE,
+      }),
+      request({
+        index: 4,
+        target: "/.git/config",
+        status: 200,
+        size: 1789,
+        site: APP_SITE,
+      }),
+      // A site whose one 200 nothing else of the page decides.
+      request({
+        index: 5,
+        target: "/.aws/credentials",
+        status: 200,
+        size: 1789,
+        site: QUIET_SITE,
+      }),
+    ]);
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -4).toISOString()),
+    );
+
+    expect(result.logsRead).toBe(5);
+    // The lone 200 is no event.
+    expect(result.eventsFound).toBe(4);
+    expect(installed.inserted).toHaveLength(4);
+
+    const stored: Array<string> = installed.inserted.map(
+      (row: JSONObject): string => {
+        return `${String(row["message"])} | ${String(row["severityName"])} | ${String(row["requestOutcome"])}`;
+      },
+    );
+
+    expect(stored).toEqual([
+      "Sensitive file served: GET /.env → 200 | Critical | Reached App",
+      "Request for a sensitive file: GET /.git/config → 404 | Low | Rejected",
+      "Request for a sensitive file: GET /.env → 200 | Low | Rejected",
+      "Request for a sensitive file: GET /.git/config → 200 | Low | Rejected",
+    ]);
+  });
+
+  test("a page of nothing but 200s nothing decides stores nothing, and still moves on", async () => {
+    const installed: Installed = install([
+      request({
+        index: 1,
+        target: "/.env",
+        status: 200,
+        size: 1789,
+        site: QUIET_SITE,
+      }),
+    ]);
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -4).toISOString()),
+    );
+
+    expect(result.logsRead).toBe(1);
+    expect(result.eventsFound).toBe(0);
+    expect(installed.inserted).toEqual([]);
+    expect(installed.updates[0]!["cursor"]).toBe(UNTIL.toISOString());
+  });
+});
+
+/*
+ * A LONE REQUEST FOR /.env, JUDGED BY WHAT ITS SITE ANSWERED BEFORE (#11036):
+ * the scan keeps what its pages said of each site, from one page to the next
+ * and, through the cache, from one scan to the next - one read and at most
+ * one write a scan.
+ */
+describe("SecurityLogScanner.scanSource - a lone request judged by what its site answered before", () => {
+  const CLASSIC_SITE: string = "0192f1a0-0000-7000-8000-0000000b1001";
+  const APP_SITE: string = "0192f1a0-0000-7000-8000-0000000b1002";
+
+  // The cache, kept across the scans of a test, and what each scan asked it.
+  let cached: Map<string, JSONObject>;
+  let cacheReads: number;
+  let cacheWrites: number;
+
+  function installCache(): void {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(GlobalCache, "getJSONObject")
+      .mockImplementation(
+        async (namespace: string, key: string): Promise<JSONObject | null> => {
+          cacheReads++;
+          const value: JSONObject | undefined = cached.get(
+            `${namespace}-${key}`,
+          );
+          return value
+            ? (JSON.parse(JSON.stringify(value)) as JSONObject)
+            : null;
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setJSON")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: JSONObject,
+        ): Promise<void> => {
+          cacheWrites++;
+          cached.set(
+            `${namespace}-${key}`,
+            JSON.parse(JSON.stringify(value)) as JSONObject,
+          );
+        },
+      );
+  }
+
+  beforeEach(() => {
+    cached = new Map();
+    cacheReads = 0;
+    cacheWrites = 0;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  let index: number = 0;
+
+  function request(data: {
+    target: string;
+    status: number;
+    size: number;
+    site: string;
+    arrivedAt?: Date;
+  }): StoredLog {
+    index++;
+
+    return {
+      id: `0192f1a0-0000-7000-8000-11036${String(index).padStart(7, "0")}`,
+      arrivedAt:
+        data.arrivedAt ||
+        new Date(
+          OneUptimeDate.addRemoveMinutes(NOW, -3).getTime() +
+            (index % 60) * 1000,
+        ),
+      body: `198.51.100.23 - - [19/Oct/2026:11:57:00 +0000] "GET ${data.target} HTTP/1.1" ${data.status} ${data.size} "-" "Mozilla/5.0 zgrab/0.x"`,
+      primaryEntityId: data.site,
+      primaryEntityType: ServiceType.OpenTelemetry,
+    };
+  }
+
+  function storedLines(installed: Installed): Array<string> {
+    return installed.inserted.map((row: JSONObject): string => {
+      return `${String(row["message"])} | ${String(row["severityName"])} | ${String(row["requestOutcome"])}`;
+    });
+  }
+
+  // One scan of what arrived in the last four minutes.
+  async function scan(stored: Array<StoredLog>): Promise<{
+    installed: Installed;
+    result: SecurityLogScanResult;
+    reads: number;
+    writes: number;
+  }> {
+    const readsBefore: number = cacheReads;
+    const writesBefore: number = cacheWrites;
+    const installed: Installed = install(stored);
+    installCache();
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -4).toISOString()),
+    );
+
+    jest.restoreAllMocks();
+
+    return {
+      installed,
+      result,
+      reads: cacheReads - readsBefore,
+      writes: cacheWrites - writesBefore,
+    };
+  }
+
+  test("a scan learns the site answers 404; the next stores the lone /.env it served as served, Critical, where it stored nothing before", async () => {
+    const first: { installed: Installed; reads: number; writes: number } =
+      await scan([
+        request({
+          target: "/.git/config",
+          status: 404,
+          size: 153,
+          site: CLASSIC_SITE,
+        }),
+      ]);
+
+    expect(storedLines(first.installed)).toEqual([
+      "Request for a sensitive file: GET /.git/config → 404 | Low | Rejected",
+    ]);
+    // It read what was kept before it wrote, once each.
+    expect(first.reads).toBe(1);
+    expect(first.writes).toBe(1);
+
+    const second: {
+      installed: Installed;
+      result: SecurityLogScanResult;
+      reads: number;
+      writes: number;
+    } = await scan([
+      request({ target: "/.env", status: 200, size: 412, site: CLASSIC_SITE }),
+    ]);
+
+    expect(second.result.eventsFound).toBe(1);
+    expect(storedLines(second.installed)).toEqual([
+      "Sensitive file served: GET /.env → 200 | Critical | Reached App",
+    ]);
+    expect(second.reads).toBe(1);
+    expect(second.writes).toBe(1);
+  });
+
+  test("and not when what the site answered before says the size is its own page", async () => {
+    await scan([
+      request({ target: "/.env", status: 200, size: 1789, site: APP_SITE }),
+      request({
+        target: "/.git/config",
+        status: 200,
+        size: 1789,
+        site: APP_SITE,
+      }),
+      request({
+        target: "/.git/config",
+        status: 404,
+        size: 153,
+        site: CLASSIC_SITE,
+      }),
+    ]);
+
+    const second: { installed: Installed } = await scan([
+      request({
+        target: "/.aws/credentials",
+        status: 200,
+        size: 1789,
+        site: APP_SITE,
+      }),
+    ]);
+
+    expect(storedLines(second.installed)).toEqual([
+      "Request for a sensitive file: GET /.aws/credentials → 200 | Low | Rejected",
+    ]);
+  });
+
+  test("a lone /.env on the page after its site's 404s needs no cache at all: the scan's pages teach each other", async () => {
+    const stored: Array<StoredLog> = [];
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
+
+    // A full page of the site's 404s, then the .env alone on the next.
+    for (let line: number = 0; line < LOG_SCAN_PAGE_SIZE; line++) {
+      stored.push(
+        request({
+          target: `/.env.${line}`,
+          status: 404,
+          size: 153,
+          site: CLASSIC_SITE,
+          arrivedAt: new Date(startAt.getTime() + 1000),
+        }),
+      );
+    }
+
+    stored.push(
+      request({
+        target: "/.env",
+        status: 200,
+        size: 412,
+        site: CLASSIC_SITE,
+        arrivedAt: new Date(startAt.getTime() + 2000),
+      }),
+    );
+
+    const installed: Installed = install(stored);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -4).toISOString()),
+    );
+
+    // Two pages, the second holding only the .env.
+    expect(installed.reads.length).toBeGreaterThanOrEqual(2);
+    expect(result.logsRead).toBe(LOG_SCAN_PAGE_SIZE + 1);
+    expect(storedLines(installed).slice(-1)).toEqual([
+      "Sensitive file served: GET /.env → 200 | Critical | Reached App",
+    ]);
+  });
+
+  test("THE COST BOUND: three pages of lone requests from many sites read the cache once, and write it once", async () => {
+    const stored: Array<StoredLog> = [];
+    const startAt: Date = OneUptimeDate.addRemoveMinutes(NOW, -3);
+
+    for (let line: number = 0; line < LOG_SCAN_PAGE_SIZE * 2 + 10; line++) {
+      stored.push(
+        request({
+          target: `/.env.${line}`,
+          status: 200,
+          size: 1789,
+          site: `0192f1a0-0000-7000-8000-0000${String(line % 150).padStart(8, "0")}`,
+          arrivedAt: new Date(startAt.getTime() + 1000),
+        }),
+      );
+    }
+
+    const run: { installed: Installed; reads: number; writes: number } =
+      await scan(stored);
+
+    expect(run.installed.reads.length).toBe(3);
+    expect(run.reads).toBe(1);
+    expect(run.writes).toBe(1);
+  });
+
+  test("a scan with no request for a sensitive file asks the cache nothing", async () => {
+    const run: { reads: number; writes: number } = await scan([
+      {
+        id: "0192f1a0-0000-7000-8000-110360000999",
+        arrivedAt: OneUptimeDate.addRemoveMinutes(NOW, -2),
+        body: SSH_LINES.failedPasswordInvalidUser,
+      },
+    ]);
+
+    expect(run.reads).toBe(0);
+    expect(run.writes).toBe(0);
+  });
+
+  test("a cache that cannot be read fails nothing: the lone request is left out, as before", async () => {
+    const installed: Installed = install([
+      request({ target: "/.env", status: 200, size: 412, site: CLASSIC_SITE }),
+    ]);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(GlobalCache, "getJSONObject")
+      .mockRejectedValue(new Error("ECONNREFUSED"));
+    jest.spyOn(logger, "warn").mockImplementation(() => {
+      return undefined as never;
+    });
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -4).toISOString()),
+    );
+
+    expect(result.eventsFound).toBe(0);
+    expect(installed.updates[0]!["lastError"]).toBeNull();
   });
 });
 
@@ -1238,5 +1663,345 @@ describe("SecurityLogScanner.scanSource - a record another way stores too", () =
     expect(result.eventsFound).toBe(2);
     expect(keys).toEqual([]);
     expect(lookUp).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * #10431: a brute force floods the project's logs, the flood uses up its
+ * daily logs budget, and what is sent after that is refused at the door -
+ * never stored, so never read here. Each scan reads the budget's own
+ * counters and keeps, on its result, when it was used up, whose budget it
+ * was and how much it refused, from scan to scan: Security Events says what
+ * it could not see instead of looking quiet for it.
+ */
+describe("SecurityLogScanner.scanSource: during an attack that uses up the logs budget", () => {
+  const EXHAUSTED_AT: string = "2026-10-19T11:58:30.000Z";
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    RefusedTelemetryReader.clearCache();
+  });
+
+  const logsSignal: (
+    data: Partial<TelemetryIngestionBudgetSignalStatus>,
+  ) => TelemetryIngestionBudgetSignalStatus = (
+    data: Partial<TelemetryIngestionBudgetSignalStatus>,
+  ): TelemetryIngestionBudgetSignalStatus => {
+    return {
+      signal: ProductType.Logs,
+      dailyBudgetBytes: 10_000_000,
+      dailyBudgetSource: null,
+      rateLimitBytesPerSecond: 100_000,
+      rateLimitSource: null,
+      usedBytes: 10_000_000,
+      droppedBytes: 0,
+      droppedRequests: 0,
+      throttledRequests: 0,
+      percentUsed: 100,
+      state: TelemetryIngestionBudgetState.Exhausted,
+      warningCrossedAt: null,
+      exhaustedAt: EXHAUSTED_AT,
+      ...data,
+    };
+  };
+
+  // The project's budgets as the status reader answers on a budget day.
+  const budgets: (data: {
+    day: string;
+    logs: Partial<TelemetryIngestionBudgetSignalStatus>;
+    key?: Partial<TelemetryIngestionBudgetSignalStatus> | undefined;
+  }) => TelemetryIngestionBudgetStatus = (data: {
+    day: string;
+    logs: Partial<TelemetryIngestionBudgetSignalStatus>;
+    key?: Partial<TelemetryIngestionBudgetSignalStatus> | undefined;
+  }): TelemetryIngestionBudgetStatus => {
+    const startsAt: Date = new Date(`${data.day}T00:00:00.000Z`);
+
+    return {
+      dayStartsAt: startsAt.toISOString(),
+      resetsAt: OneUptimeDate.addRemoveDays(startsAt, 1).toISOString(),
+      resetTime: "00:00",
+      timezone: "UTC",
+      warningPercent: 80,
+      countersAvailable: true,
+      project: {
+        scope: TelemetryIngestionBudgetScope.Project,
+        signals: [logsSignal(data.logs)],
+      },
+      ingestionKeys: data.key
+        ? [
+            {
+              scope: TelemetryIngestionBudgetScope.IngestionKey,
+              ingestionKeyId: "0192f1a0-0000-7000-8000-00000000k101",
+              ingestionKeyName: "Edge collector",
+              signals: [logsSignal(data.key)],
+            },
+          ]
+        : [],
+      teamsAndLabels: [],
+    };
+  };
+
+  // The budget counters each scan reads, one answer per scan.
+  const counters: (
+    statuses: Array<TelemetryIngestionBudgetStatus>,
+  ) => ReturnType<typeof jest.spyOn> = (
+    statuses: Array<TelemetryIngestionBudgetStatus>,
+  ): ReturnType<typeof jest.spyOn> => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    const read: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      TelemetryIngestionBudgetStatusReader,
+      "getProjectStatus",
+    );
+
+    for (const status of statuses) {
+      read.mockResolvedValueOnce(status);
+    }
+
+    return read;
+  };
+
+  // The next scan, a minute (or more) later, from what the last one kept.
+  const scanAgain: (data: {
+    at: Date;
+    previous: JSONObject;
+  }) => Promise<SecurityLogScanResult> = async (data: {
+    at: Date;
+    previous: JSONObject;
+  }): Promise<SecurityLogScanResult> => {
+    RefusedTelemetryReader.clearCache();
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(data.at);
+
+    return SecurityLogScanner.scanSource(
+      source(String(data.previous["scannedTo"]), data.previous),
+    );
+  };
+
+  test("keeps when the budget was used up, whose it was and what it refused - and carries it to the next scan", async () => {
+    // The brute force's first lines got in before the budget was used up.
+    const installed: Installed = install(
+      logs(
+        3,
+        OneUptimeDate.addRemoveMinutes(NOW, -5),
+        60,
+        SSH_LINES.failedPasswordRoot,
+      ),
+    );
+    const read: ReturnType<typeof jest.spyOn> = counters([
+      budgets({
+        day: "2026-10-19",
+        logs: { droppedBytes: 4096, droppedRequests: 30 },
+      }),
+      budgets({
+        day: "2026-10-19",
+        logs: { droppedBytes: 10240, droppedRequests: 80 },
+      }),
+    ]);
+
+    const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -5).toISOString()),
+    );
+
+    // What got in is read as ever.
+    expect(first.eventsFound).toBe(3);
+
+    // What did not is said, on the result.
+    const refusedFirst: RefusedTelemetry = {
+      signal: ProductType.Logs,
+      kind: RefusedTelemetryKind.BudgetUsedUp,
+      scope: TelemetryIngestionBudgetScope.Project,
+      scopeId: PROJECT_ID.toString(),
+      scopeName: "",
+      from: EXHAUSTED_AT,
+      to: null,
+      refusedBytes: 4096,
+      refusedRequests: 30,
+    };
+    expect(first.refusedTelemetry).toEqual([refusedFirst]);
+    expect(first.refusedTelemetryObservation?.observedAt).toBe(
+      NOW.toISOString(),
+    );
+
+    // Read as the ingest gate decides, through the status reader.
+    expect(read.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        readsSettingsAsIngestDoes: true,
+      }),
+    );
+
+    // Kept on the source, where the next scan, the setup and a retrohunt read it.
+    const kept: JSONObject = installed.updates[0]![
+      "lastScanResult"
+    ] as JSONObject;
+    expect(readRefusedTelemetryRecord(kept).refusals).toEqual([refusedFirst]);
+
+    const second: SecurityLogScanResult = await scanAgain({
+      at: OneUptimeDate.addRemoveMinutes(NOW, 1),
+      previous: kept,
+    });
+
+    // Still used up: the same stretch, with what was refused since added.
+    expect(second.refusedTelemetry).toEqual([
+      { ...refusedFirst, refusedBytes: 10240, refusedRequests: 80 },
+    ]);
+    // Nothing new was stored: the attack's later lines were refused.
+    expect(second.eventsFound).toBe(0);
+  });
+
+  test("the stretch ends at the reset of the day it was used up in", async () => {
+    install([]);
+    counters([
+      budgets({
+        day: "2026-10-19",
+        logs: { droppedBytes: 4096, droppedRequests: 30 },
+      }),
+      budgets({
+        day: "2026-10-20",
+        logs: {
+          usedBytes: 120,
+          percentUsed: 0,
+          state: TelemetryIngestionBudgetState.Ok,
+          exhaustedAt: null,
+        },
+      }),
+    ]);
+
+    const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -1).toISOString()),
+    );
+    const afterReset: SecurityLogScanResult = await scanAgain({
+      at: new Date("2026-10-20T00:01:00.000Z"),
+      previous: first as unknown as JSONObject,
+    });
+
+    expect(afterReset.refusedTelemetry).toEqual([
+      expect.objectContaining({
+        from: EXHAUSTED_AT,
+        to: "2026-10-20T00:00:00.000Z",
+        refusedRequests: 30,
+      }),
+    ]);
+  });
+
+  test("a rate that throttles the flood is kept between the scans it happened between", async () => {
+    install([]);
+
+    const underBudget: Partial<TelemetryIngestionBudgetSignalStatus> = {
+      usedBytes: 100,
+      percentUsed: 0,
+      state: TelemetryIngestionBudgetState.Ok,
+      exhaustedAt: null,
+    };
+
+    counters([
+      budgets({ day: "2026-10-19", logs: underBudget }),
+      budgets({
+        day: "2026-10-19",
+        logs: { ...underBudget, throttledRequests: 250 },
+      }),
+    ]);
+
+    const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -1).toISOString()),
+    );
+
+    expect(first.refusedTelemetry).toEqual([]);
+
+    const second: SecurityLogScanResult = await scanAgain({
+      at: OneUptimeDate.addRemoveMinutes(NOW, 1),
+      previous: first as unknown as JSONObject,
+    });
+
+    expect(second.refusedTelemetry).toEqual([
+      {
+        signal: ProductType.Logs,
+        kind: RefusedTelemetryKind.RateLimited,
+        scope: TelemetryIngestionBudgetScope.Project,
+        scopeId: PROJECT_ID.toString(),
+        scopeName: "",
+        from: NOW.toISOString(),
+        to: null,
+        refusedBytes: 0,
+        refusedRequests: 250,
+      },
+    ]);
+  });
+
+  test("an ingestion key's own budget used up names the key", async () => {
+    install([]);
+    counters([
+      budgets({
+        day: "2026-10-19",
+        logs: {
+          usedBytes: 100,
+          percentUsed: 0,
+          state: TelemetryIngestionBudgetState.Ok,
+          exhaustedAt: null,
+        },
+        key: { droppedBytes: 512, droppedRequests: 4 },
+      }),
+    ]);
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -1).toISOString()),
+    );
+
+    expect(result.refusedTelemetry).toEqual([
+      expect.objectContaining({
+        kind: RefusedTelemetryKind.BudgetUsedUp,
+        scope: TelemetryIngestionBudgetScope.IngestionKey,
+        scopeId: "0192f1a0-0000-7000-8000-00000000k101",
+        scopeName: "Edge collector",
+        from: EXHAUSTED_AT,
+        to: null,
+      }),
+    ]);
+  });
+
+  test("a scan that cannot read the counters keeps what it knew, still going on", async () => {
+    install([]);
+    counters([
+      budgets({
+        day: "2026-10-19",
+        logs: { droppedBytes: 4096, droppedRequests: 30 },
+      }),
+    ]).mockRejectedValueOnce(new Error("Postgres is down"));
+    jest.spyOn(logger, "warn").mockImplementation((): void => {
+      return undefined;
+    });
+
+    const first: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -1).toISOString()),
+    );
+    const second: SecurityLogScanResult = await scanAgain({
+      at: OneUptimeDate.addRemoveMinutes(NOW, 1),
+      previous: first as unknown as JSONObject,
+    });
+
+    expect(second.refusedTelemetry).toEqual(first.refusedTelemetry);
+    expect(second.refusedTelemetry[0]!.to).toBeNull();
+    // The read before is kept, so the next good read covers the gap.
+    expect(second.refusedTelemetryObservation).toEqual(
+      first.refusedTelemetryObservation,
+    );
+  });
+
+  test("without Valkey, nothing is read and nothing is said refused", async () => {
+    install([]);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    const read: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      TelemetryIngestionBudgetStatusReader,
+      "getProjectStatus",
+    );
+
+    const result: SecurityLogScanResult = await SecurityLogScanner.scanSource(
+      source(OneUptimeDate.addRemoveMinutes(NOW, -1).toISOString()),
+    );
+
+    expect(read).not.toHaveBeenCalled();
+    expect(result.refusedTelemetry).toEqual([]);
+    expect(result.refusedTelemetryObservation).toBeNull();
   });
 });

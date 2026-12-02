@@ -26,11 +26,13 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import AffectedResourceLinks, {
-  AFFECTED_RESOURCES_ARGUMENT_NAME,
-  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
   AffectedResourcesToLink,
   LinkedAffectedResource,
 } from "./AffectedResourceLinks";
+import {
+  AFFECTED_RESOURCES_ARGUMENT_NAME,
+  AFFECTED_RESOURCES_ARGUMENT_SCHEMA,
+} from "./AffectedResourcesArgument";
 import { AiAffectedResourceRelation } from "../../../../Types/AI/AiAffectedResources";
 import AIChatPageContextType from "../../../../Types/AI/AIChatPageContext";
 import {
@@ -71,6 +73,9 @@ import {
 } from "./NewRecords";
 
 import FeedMarkdown from "../../../../Utils/Markdown/FeedMarkdown";
+import NewIncidentSubscriberNotificationDefaultReader from "../../StatusPage/NewIncidentSubscriberNotificationDefaultReader";
+import { AI_TOOL_CITATIONS } from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence } from "./ReadTableWords";
 /*
  * Derived from the model ACL so the tool gate can never drift from RBAC.
  * Resolved lazily rather than at module load: this module is pulled in through
@@ -425,7 +430,7 @@ export const CreateIncidentTool: ObservabilityTool = {
 
     if (!choice) {
       throw new BadDataException(
-        "No incident severities are configured for this project. Add one in Incidents > Settings > Incident Severity first.",
+        "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities first.",
       );
     }
 
@@ -479,6 +484,19 @@ export const CreateIncidentTool: ObservabilityTool = {
      * the create starts read these lists.
      */
     AffectedResourceLinks.setOnRecord(incident, toLink.linked);
+
+    /*
+     * The approval card asks nothing about status page subscribers, so they
+     * are told as the project starts "Notify Status Page Subscribers" on
+     * Declare New Incident (Incidents > Settings > Subscriber
+     * Notifications): unticked there, declared here without notifying.
+     */
+    await NewIncidentSubscriberNotificationDefaultReader.applyToIncidentDeclaredWithoutBox(
+      {
+        incident: incident,
+        projectId: ctx.projectId,
+      },
+    );
 
     // Created under the user's props so the model-layer RBAC applies too.
     const created: Incident = await IncidentService.create({
@@ -537,7 +555,10 @@ export const CreateIncidentTool: ObservabilityTool = {
           : ""
       }\n${serialized.text}`,
       rowCount: 1,
-      citationLabel: `Created incident #${created.incidentNumber}`,
+      // In the reader's language (issue #8311).
+      ...citationSentence(AI_TOOL_CITATIONS.createdIncident, {
+        incident: `#${created.incidentNumber}`,
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentIdString },
@@ -785,7 +806,9 @@ export const AddIncidentAffectedResourcesTool: ObservabilityTool = {
     return {
       dataForLlm: `${lines.join("\n")}\n${serialized.text}`,
       rowCount: lists.added.length,
-      citationLabel: `Linked incident #${incident.incidentNumber}`,
+      ...citationSentence(AI_TOOL_CITATIONS.linkedIncident, {
+        incident: `#${incident.incidentNumber}`,
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.IncidentView,
         params: { incidentId: incidentIdString },
@@ -888,7 +911,11 @@ async function changeIncidentStateTool(data: {
   return {
     dataForLlm: `Incident #${incident.incidentNumber} ("${incident.title}") is now ${newStateName}.\n${serialized.text}`,
     rowCount: 1,
-    citationLabel: `${newStateName} incident #${incident.incidentNumber}`,
+    // The state as the project named it: data.
+    ...citationSentence(AI_TOOL_CITATIONS.incidentInState, {
+      state: newStateName,
+      incident: `#${incident.incidentNumber}`,
+    }),
     citationTarget: {
       type: AIChatCitationTargetType.IncidentView,
       params: { incidentId: incidentIdString },

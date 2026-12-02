@@ -28,7 +28,7 @@ flowchart TB
 OneUptime svarer, så snart den har læst beskederne fra requesten, og fortolker og gemmer dem et øjeblik senere. Beskedteksten bliver i loggens indhold; alt andet bliver til attributter.
 
 > [!TIP]
-> Netværksenheder kan sende deres syslog direkte til en OneUptime-probe over UDP eller TCP uden relay – OneUptime læser så hver leverandørs beskeder som begivenheder på enheden. Se [Netværksbegivenheder](/docs/monitor/network-events).
+> Netværksenheder kan sende deres syslog direkte til en OneUptime-sonde over UDP eller TCP uden relay – OneUptime læser så hver leverandørs beskeder som begivenheder på enheden. Se [Netværksbegivenheder](/docs/monitor/network-events).
 
 ## Før du begynder
 
@@ -206,8 +206,8 @@ Selve beskeden bliver i loggens indhold. En besked i en netværksleverandørs fo
 
 | Syslog-alvorsgrad | Kode | Alvorsgrad i OneUptime |
 | --- | --- | --- |
-| Emergency, Alert | `0`, `1` | `Fatal` |
-| Critical, Error | `2`, `3` | `Error` |
+| Emergency | `0` | `Fatal` |
+| Alert, Critical, Error | `1`, `2`, `3` | `Error` |
 | Warning | `4` | `Warning` |
 | Notice, Informational | `5`, `6` | `Information` |
 | Debug | `7` | `Debug` |

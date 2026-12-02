@@ -9,7 +9,15 @@ import {
   GENERATE_BACKUP_CODES_API_URL,
   GENERATE_WEBAUTHN_AUTH_OPTIONS_API_URL,
   VERIFY_WEBAUTHN_AUTH_API_URL,
+  SECURITY_KEY_ENROLMENT_OPTIONS_API_URL,
+  VERIFY_SECURITY_KEY_ENROLMENT_API_URL,
 } from "../Utils/ApiPaths";
+import {
+  getSecondStepEnrolmentChoices,
+  SecondStepEnrolmentChoice,
+} from "Common/Types/Accounts/SecondStepEnrolment";
+import CardSelect from "Common/UI/Components/CardSelect/CardSelect";
+import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -22,7 +30,8 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Link from "Common/UI/Components/Link/Link";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Captcha from "Common/UI/Components/Captcha/Captcha";
+// A file of its own: drawn only while the server asks for a captcha.
+import Captcha from "Common/UI/Components/Captcha/LazyCaptcha";
 import {
   DASHBOARD_URL,
   CAPTCHA_ENABLED,
@@ -32,6 +41,11 @@ import {
 } from "Common/UI/Config";
 import GoogleSignInButton from "../Components/GoogleSignInButton/GoogleSignInButton";
 import MicrosoftSignInButton from "../Components/MicrosoftSignInButton/MicrosoftSignInButton";
+import MoreWaysToSignIn, {
+  MORE_WAYS_TO_SIGN_IN_OPTIONS_ID,
+  readMoreWaysToSignInOpen,
+  rememberMoreWaysToSignInOpen,
+} from "../Components/MoreWaysToSignIn/MoreWaysToSignIn";
 import ProductLogo from "Common/UI/Components/ProductLogo/ProductLogo";
 import { isProductRenamed } from "Common/UI/Utils/ProductBranding";
 import EditionLabel from "Common/UI/Components/EditionLabel/EditionLabel";
@@ -43,7 +57,7 @@ import UserWebAuthn from "Common/Models/DatabaseModels/UserWebAuthn";
 import Navigation from "Common/UI/Utils/Navigation";
 import UserUtil from "Common/UI/Utils/User";
 import User from "Common/Models/DatabaseModels/User";
-import React from "react";
+import React, { ComponentType, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import useAsyncEffect from "use-async-effect";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
@@ -64,17 +78,30 @@ import {
 } from "Common/UI/Components/SignInOption/SignInOptionStyle";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import QRCodeElement from "Common/UI/Components/QR/QR";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import AuthenticatorAppSetupCode from "Common/UI/Components/AuthenticatorAppSetupCode/AuthenticatorAppSetupCode";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "Common/Types/SSO/SignInMethods";
 import {
   MAGIC_LINK_ROUTE,
   MAGIC_LINK_TOKEN_FIELD,
 } from "Common/Types/Accounts/MagicLink";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
-import LoginWithSsoPage from "./LoginWithSSO";
+// Type-only on purpose: the page itself is loaded by the import() below.
+import type { ComponentProps as LoginWithSsoPageProps } from "./LoginWithSSO";
 import SessionEndedNotice from "../Components/SessionEndedNotice/SessionEndedNotice";
 import { SignInMethodsRead, useSignInMethods } from "../Utils/SignInMethods";
+
+/*
+ * The single sign-on page, drawn in this page's place while the server
+ * requires SSO. It loads then, with the providers it offers and their
+ * models, rather than with every sign-in page: a provider's model names the
+ * domains it serves, and those are no part of a password sign-in
+ * (packages/Common/Scripts/first-load-budgets.js).
+ */
+const LoginWithSsoPage: React.LazyExoticComponent<
+  ComponentType<LoginWithSsoPageProps>
+> = lazy(() => {
+  return import("./LoginWithSSO");
+});
 
 /*
  * The misc bag travels on the wire under `_miscData` — the key
@@ -219,6 +246,32 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
   const isMagicLinkLoginOffered: boolean =
     Boolean(signInMethodsRead.signInMethods?.isMagicLinkLoginEnabled) &&
     !isMasterAdminPasswordPage;
+
+  /*
+   * Google and Microsoft, where this server offers them: shown under the
+   * password form, not folded. Not on the master admins' page, where the
+   * server requires SSO and they sign nobody in.
+   */
+  const isGoogleSignInOffered: boolean =
+    Boolean(GoogleSignInClientId) && !isMasterAdminPasswordPage;
+  const isMicrosoftSignInOffered: boolean =
+    Boolean(MicrosoftSignInClientId) && !isMasterAdminPasswordPage;
+  const hasProviderSignIn: boolean =
+    isGoogleSignInOffered || isMicrosoftSignInOffered;
+
+  /*
+   * Whether "More ways to sign in" is open: single sign-on, a sign-in link
+   * and a passkey (MoreWaysToSignIn). Folded unless this browser left it
+   * open.
+   */
+  const [isMoreWaysOpen, setIsMoreWaysOpen] = React.useState<boolean>(
+    readMoreWaysToSignInOpen,
+  );
+
+  const toggleMoreWays: (isOpen: boolean) => void = (isOpen: boolean): void => {
+    setIsMoreWaysOpen(isOpen);
+    rememberMoreWaysToSignInOpen(isOpen);
+  };
 
   /*
    * On the page a sign-in link opens: the link's token, read once - "" when
@@ -423,6 +476,36 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     TotpEnrolment | undefined
   >(undefined);
 
+  /*
+   * WHICH SECOND STEP AN ENROLMENT SETS UP (#9764,
+   * Common/Types/Accounts/SecondStepEnrolment): an authenticator app - the
+   * QR code /login sent - or a security key, which is a USB or NFC key or
+   * this device's own fingerprint, face or screen lock. Null while the
+   * person chooses. A browser that cannot register a key (an insecure page,
+   * no WebAuthn) has only the app to offer, and goes straight to it, as the
+   * page always did.
+   */
+  const enrolmentChoices: Array<SecondStepEnrolmentChoice> =
+    getSecondStepEnrolmentChoices(isPasskeySupported);
+
+  const [enrolmentChoice, setEnrolmentChoice] =
+    React.useState<SecondStepEnrolmentChoice | null>(null);
+
+  // The choice the person has picked, before they press Continue.
+  const [pickedEnrolmentChoice, setPickedEnrolmentChoice] =
+    React.useState<SecondStepEnrolmentChoice>(
+      SecondStepEnrolmentChoice.AuthenticatorApp,
+    );
+
+  const [isRegisteringSecurityKey, setIsRegisteringSecurityKey] =
+    React.useState<boolean>(false);
+
+  // Where an enrolment starts: the choice, or the only way there is.
+  const getFirstEnrolmentChoice: () => SecondStepEnrolmentChoice | null =
+    (): SecondStepEnrolmentChoice | null => {
+      return enrolmentChoices.length > 1 ? null : enrolmentChoices[0]!;
+    };
+
   type TwoFactorMethod = {
     type: "totp" | "webauthn";
     item: UserTotpAuth | UserWebAuthn;
@@ -472,9 +555,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       },
       title: t("common.password"),
       required: true,
-      validation: {
-        minLength: 6,
-      },
+      // No length check: a password set before the rule (#9123) still signs in.
       fieldType: FormFieldSchemaType.Password,
       // The sign-in password: password managers fill it.
       autoComplete: "current-password",
@@ -525,11 +606,16 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     if (selectedWebAuthn) {
       setIsTwoFactorAuthLoading(true);
       try {
+        /*
+         * With the email and password again (or the sign-in link's token),
+         * as the key's answer below is sent: the server hands a key's
+         * options only to a sign-in that proves the account (#9822).
+         */
         const result: HTTPResponse<JSONObject> = await API.post({
           url: GENERATE_WEBAUTHN_AUTH_OPTIONS_API_URL,
           data: {
             data: {
-              email: initialValues["email"],
+              ...initialValues,
             },
           },
         });
@@ -617,6 +703,8 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
         twoFactorAuthId: miscData["twoFactorAuthId"] as string,
         twoFactorOtpUrl: miscData["twoFactorOtpUrl"] as string,
       });
+      setPickedEnrolmentChoice(SecondStepEnrolmentChoice.AuthenticatorApp);
+      setEnrolmentChoice(getFirstEnrolmentChoice());
       return;
     }
 
@@ -637,6 +725,18 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
       );
       setTotpAuthList(totpAuthList);
       setWebAuthnList(webAuthnList);
+      /*
+       * A user with a single TOTP authenticator app and no security keys has
+       * only one method to pick — open straight to the 6-digit code input
+       * instead of making them click through a 1-item picker (#11895).
+       */
+      if (totpAuthList.length === 1 && webAuthnList.length === 0) {
+        setSelectedTotpAuth(totpAuthList[0]);
+        setSelectedWebAuthn(undefined);
+      } else {
+        setSelectedTotpAuth(undefined);
+        setSelectedWebAuthn(undefined);
+      }
       /*
        * Absent means "the server could not count them", which is
        * not the same as zero -- see `isKnownToHaveNoBackupCodes`.
@@ -1017,6 +1117,114 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     login(user, miscData);
   };
 
+  type GetSecurityKeyErrorFunction = (error: unknown) => string;
+
+  /*
+   * What a registration the browser did not finish says, in the reader's
+   * language: the prompt closed or timed out, or the key is one this
+   * account has already. Anything else - the server's refusal, a network
+   * failure - is said as every other error on this page is.
+   */
+  const getSecurityKeyError: GetSecurityKeyErrorFunction = (
+    error: unknown,
+  ): string => {
+    if (error instanceof Error || error instanceof DOMException) {
+      if (error.name === "NotAllowedError" || error.name === "AbortError") {
+        return t("login.twoFactorEnrolment.securityKeyNotCompleted");
+      }
+
+      if (error.name === "InvalidStateError") {
+        return t("login.twoFactorEnrolment.securityKeyAlreadyRegistered");
+      }
+    }
+
+    return API.getFriendlyErrorMessage(error as Error);
+  };
+
+  type RegisterSecurityKeyFunction = () => Promise<void>;
+
+  /*
+   * Sets up a security key to finish an enrolment (#9764): the options for
+   * the browser's prompt, the prompt itself, then the key's answer, which
+   * signs the person in. There is no session until then, so both requests
+   * carry the email and password again - or the sign-in link's token - as
+   * the authenticator app's code does. The backup codes a first second step
+   * comes with are shown once, before the dashboard opens
+   * (completeTwoFactorLogin).
+   */
+  const registerSecurityKey: RegisterSecurityKeyFunction =
+    async (): Promise<void> => {
+      if (isRegisteringSecurityKey) {
+        return;
+      }
+
+      setIsRegisteringSecurityKey(true);
+      setTwoFactorAuthError("");
+
+      try {
+        const optionsResult: HTTPErrorResponse | HTTPResponse<JSONObject> =
+          await API.post({
+            url: SECURITY_KEY_ENROLMENT_OPTIONS_API_URL,
+            data: {
+              data: {
+                ...initialValues,
+              },
+            },
+          });
+
+        if (optionsResult instanceof HTTPErrorResponse) {
+          throw optionsResult;
+        }
+
+        let credential: JSONObject;
+
+        try {
+          credential = await WebAuthn.register(
+            optionsResult.data["options"] as JSONObject,
+          );
+        } catch (error) {
+          setTwoFactorAuthError(getSecurityKeyError(error));
+          return;
+        }
+
+        const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
+          await API.post({
+            url: VERIFY_SECURITY_KEY_ENROLMENT_API_URL,
+            data: {
+              data: {
+                ...initialValues,
+                credential: credential,
+              },
+            },
+          });
+
+        if (result instanceof HTTPErrorResponse) {
+          throw result;
+        }
+
+        const user: User = User.fromJSON(
+          result["data"] as JSONObject,
+          User,
+        ) as User;
+
+        /*
+         * The recovery codes minted behind this enrolment, and whether the
+         * account already had some, as for the authenticator app's code.
+         */
+        const enrolmentMiscData: JSONObject = getMiscData(result);
+
+        completeTwoFactorLogin(
+          user,
+          enrolmentMiscData,
+          enrolmentMiscData["hasBackupCodes"] !== true,
+        );
+      } catch (error) {
+        setTwoFactorAuthError(getSecurityKeyError(error));
+      } finally {
+        setIsRegisteringSecurityKey(false);
+      }
+    };
+
   type GenerateBackupCodesFunction = () => Promise<void>;
 
   /*
@@ -1124,7 +1332,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     Boolean(magicLinkToken) && !isMagicLinkTurnedOff;
 
   if (signInMethodsRead.isReading) {
-    return <PageLoader isVisible={true} />;
+    return <AuthPageSkeleton />;
   }
 
   /*
@@ -1138,10 +1346,13 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
     signInMethodsRead.signInMethods
   ) {
     return (
-      <LoginWithSsoPage
-        signInMethods={signInMethodsRead.signInMethods}
-        showEditionLabel={true}
-      />
+      // While it loads, the shape the single sign-on page draws as it reads.
+      <Suspense fallback={<AuthPageSkeleton fields={1} />}>
+        <LoginWithSsoPage
+          signInMethods={signInMethodsRead.signInMethods}
+          showEditionLabel={true}
+        />
+      </Suspense>
     );
   }
 
@@ -1330,6 +1541,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
 
               <Button
                 title={t("login.backupCodes.continue")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.PRIMARY}
                 dataTestId="backup-codes-continue"
                 style={BACKUP_CODES_ACTION_STYLE}
@@ -1373,6 +1585,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
 
               <Button
                 title={t("login.backupCodes.generate")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.PRIMARY}
                 dataTestId="generate-backup-codes"
                 style={BACKUP_CODES_ACTION_STYLE}
@@ -1431,6 +1644,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 {canSignInWithMagicLink && (
                   <Button
                     title={t("login.magicLink.submit")}
+                    isTitleTranslated={true}
                     buttonStyle={ButtonStyleType.PRIMARY}
                     isLoading={isMagicLinkLoading}
                     disabled={isMagicLinkLoading}
@@ -1466,14 +1680,17 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 {/*
                  * The password form comes first, and its "Login" is the page's
                  * one filled button: it is how most people sign in. Under it,
-                 * an "or" divider and the other ways in, as normal buttons as
-                 * wide and as tall as Login, outlined where Login is filled:
-                 * single sign-on, Google and Microsoft where this server offers
-                 * them, and a passkey, last (SignInOptionStyle). Passkeys used to open the
-                 * card in a tinted panel of their own, which pushed the form
-                 * people came for below the fold on a phone; after that, the
-                 * other ways in were centred text links, which read as small
-                 * print rather than as choices.
+                 * Google and Microsoft where this server offers them, after an
+                 * "or", as normal buttons as wide and as tall as Login,
+                 * outlined where Login is filled (SignInOptionStyle). Then one
+                 * quiet line, "More ways to sign in", which opens single
+                 * sign-on, a sign-in link by email and a passkey, last, as the
+                 * same buttons. All five used to stand open under the form,
+                 * and people could not tell which was theirs (#9023). Passkeys
+                 * before that opened the card in a tinted panel of their own,
+                 * which pushed the form people came for below the fold on a
+                 * phone; and before that, the other ways in were centred text
+                 * links, which read as small print rather than as choices.
                  *
                  * While a passkey attempt runs, the form is paused, and looks
                  * it: disabled, faded, and out of the pointer's reach, its
@@ -1563,63 +1780,83 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                     maxPrimaryButtonWidth={true}
                     footer={
                       /*
-                       * The other ways in that leave this page: single sign-on,
-                       * and Google and Microsoft where this server offers them.
-                       * Inside the fieldset, so a passkey attempt pauses them
-                       * with the form; the passkey option, last, follows the
-                       * fieldset.
+                       * The other ways in that leave this page. Google and
+                       * Microsoft, where this server offers them, under an
+                       * "or": one click, and known at a glance. Single
+                       * sign-on and a sign-in link by email fold under "More
+                       * ways to sign in" (MoreWaysToSignIn) with the passkey,
+                       * so the card shows one clear way in, not five buttons
+                       * (#9023). Inside the fieldset, so a passkey attempt
+                       * pauses them with the form; the passkey option, last,
+                       * follows the fieldset.
                        */
                       <div data-testid="sign-in-options">
-                        <LabelledDivider
-                          label={t("common.or")}
-                          className="my-5"
-                          dataTestId="sign-in-options-divider"
+                        {hasProviderSignIn && (
+                          <>
+                            <LabelledDivider
+                              label={t("common.or")}
+                              className="my-5"
+                              dataTestId="sign-in-options-divider"
+                            />
+                            <div className="space-y-3">
+                              {/*
+                               * Not on the master admins' page: while the
+                               * server requires SSO, Google and Microsoft sign
+                               * nobody in.
+                               */}
+                              {isGoogleSignInOffered ? (
+                                <GoogleSignInButton
+                                  title={t("common.continueWithGoogle")}
+                                />
+                              ) : (
+                                <></>
+                              )}
+                              {isMicrosoftSignInOffered ? (
+                                <MicrosoftSignInButton
+                                  title={t("login.signInWithMicrosoft")}
+                                />
+                              ) : (
+                                <></>
+                              )}
+                            </div>
+                          </>
+                        )}
+                        <MoreWaysToSignIn
+                          isOpen={isMoreWaysOpen}
+                          onToggle={toggleMoreWays}
+                          className={hasProviderSignIn ? "mt-4" : "mt-5"}
                         />
-                        <div className="space-y-3">
-                          <SignInOptionLink
-                            to={new Route("/accounts/sso")}
-                            id="sso-login"
-                            dataTestId="sso-login"
-                            icon={IconProp.ShieldCheck}
-                            title={t("login.signInWithSso")}
-                          />
-                          {/*
-                           * Not on the master admins' page: while the server
-                           * requires SSO, Google and Microsoft sign nobody in.
-                           */}
-                          {GoogleSignInClientId &&
-                          !isMasterAdminPasswordPage ? (
-                            <GoogleSignInButton
-                              title={t("common.continueWithGoogle")}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                          {MicrosoftSignInClientId &&
-                          !isMasterAdminPasswordPage ? (
-                            <MicrosoftSignInButton
-                              title={t("login.signInWithMicrosoft")}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                          {/*
-                           * A sign-in link emailed to the account, where this
-                           * server takes them (Common/Types/Accounts/MagicLink):
-                           * the address, then the link, on a page of its own.
-                           */}
-                          {isMagicLinkLoginOffered ? (
+                        {isMoreWaysOpen && (
+                          <div
+                            id={MORE_WAYS_TO_SIGN_IN_OPTIONS_ID}
+                            className="mt-3 space-y-3"
+                          >
                             <SignInOptionLink
-                              to={new Route(`/accounts/${MAGIC_LINK_ROUTE}`)}
-                              id={MAGIC_LINK_SIGN_IN_OPTION_TEST_ID}
-                              dataTestId={MAGIC_LINK_SIGN_IN_OPTION_TEST_ID}
-                              icon={IconProp.Email}
-                              title={t("login.emailSignInLink")}
+                              to={new Route("/accounts/sso")}
+                              id="sso-login"
+                              dataTestId="sso-login"
+                              icon={IconProp.ShieldCheck}
+                              title={t("login.signInWithSso")}
                             />
-                          ) : (
-                            <></>
-                          )}
-                        </div>
+                            {/*
+                             * A sign-in link emailed to the account, where
+                             * this server takes them (Common/Types/Accounts/
+                             * MagicLink): the address, then the link, on a
+                             * page of its own.
+                             */}
+                            {isMagicLinkLoginOffered ? (
+                              <SignInOptionLink
+                                to={new Route(`/accounts/${MAGIC_LINK_ROUTE}`)}
+                                id={MAGIC_LINK_SIGN_IN_OPTION_TEST_ID}
+                                dataTestId={MAGIC_LINK_SIGN_IN_OPTION_TEST_ID}
+                                icon={IconProp.Email}
+                                title={t("login.emailSignInLink")}
+                              />
+                            ) : (
+                              <></>
+                            )}
+                          </div>
+                        )}
                       </div>
                     }
                   />
@@ -1652,7 +1889,7 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                  * alone: a passkey is no SSO either, and the page is their way
                  * in when the rest are closed.
                  */}
-                {!isMasterAdminPasswordPage && (
+                {!isMasterAdminPasswordPage && isMoreWaysOpen && (
                   <div
                     className="mt-3 text-center text-sm"
                     data-testid="passkey-option"
@@ -1783,9 +2020,11 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                 {twoFactorMethods.map(
                   (method: TwoFactorMethod, index: number) => {
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={index}
-                        className="cursor-pointer p-4 border border-gray-300 rounded-lg hover:bg-gray-50"
+                        data-testid="two-factor-method"
+                        className="block w-full cursor-pointer rounded-lg border border-gray-300 p-4 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                         onClick={() => {
                           if (method.type === "totp") {
                             setSelectedTotpAuth(method.item as UserTotpAuth);
@@ -1794,15 +2033,15 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                           }
                         }}
                       >
-                        <div className="font-medium">
+                        <span className="block font-medium">
                           {(method.item as any).name}
-                        </div>
-                        <div className="text-sm text-gray-500">
+                        </span>
+                        <span className="block text-sm text-gray-500">
                           {method.type === "totp"
                             ? t("login.twoFactor.authenticatorApp")
                             : t("login.twoFactor.securityKey")}
-                        </div>
-                      </div>
+                        </span>
+                      </button>
                     );
                   },
                 )}
@@ -2033,59 +2272,172 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
               />
             )}
 
-          {!pendingLogin && !showTwoFactorAuth && totpEnrolment && (
-            <div className="space-y-4">
-              <p className="text-sm text-gray-600">
-                {t("login.twoFactorEnrolment.scanInstruction")}
-              </p>
+          {/*
+           * THE CHOICE OF SECOND STEP (#9764), as the profile's own setup
+           * offers it: an authenticator app or a security key, one tap
+           * each, then Continue. Drawn only where this browser can register
+           * a key; elsewhere the app's QR code is all there is to show.
+           */}
+          {!pendingLogin &&
+            !showTwoFactorAuth &&
+            totpEnrolment &&
+            enrolmentChoice === null && (
+              <div className="space-y-4">
+                <p className="text-sm text-gray-600">
+                  {t("login.twoFactorEnrolment.chooseInstruction")}
+                </p>
 
-              {/*
-               * Rendered as a plain element, deliberately NOT as a `required`
-               * CustomComponent field of the form below. A QR code collects
-               * nothing, so making it a field means inventing a fake value to
-               * keep validation happy -- and a form whose validity depends on
-               * a decoration is a form that fails for reasons nobody can see.
-               */}
-              <div className="flex justify-center">
-                <QRCodeElement text={totpEnrolment.twoFactorOtpUrl} />
-              </div>
-
-              <BasicForm
-                id="two-factor-enrolment-form"
-                name="Two Factor Auth Enrolment"
-                fields={[
-                  {
-                    field: {
-                      code: true,
+                <CardSelect
+                  dataTestId="enrolment-choice"
+                  layout="list"
+                  value={pickedEnrolmentChoice}
+                  onChange={(value: string) => {
+                    setPickedEnrolmentChoice(
+                      value as SecondStepEnrolmentChoice,
+                    );
+                  }}
+                  options={[
+                    {
+                      value: SecondStepEnrolmentChoice.AuthenticatorApp,
+                      title: t("login.twoFactorEnrolment.authenticatorApp"),
+                      description: t(
+                        "login.twoFactorEnrolment.authenticatorAppDescription",
+                      ),
+                      icon: IconProp.DevicePhoneMobile,
+                      // In the reader's language already (t).
+                      isUserContent: true,
                     },
-                    title: t("common.code"),
-                    description: t(
-                      "login.twoFactorEnrolment.codeFieldDescription",
-                    ),
-                    required: true,
-                    dataTestId: "enrolment-code",
-                    fieldType: FormFieldSchemaType.Text,
-                  },
-                ]}
-                submitButtonText={t("login.twoFactorEnrolment.submitButton")}
-                maxPrimaryButtonWidth={true}
-                isLoading={isTwoFactorAuthLoading}
-                error={twofactorAuthError}
-                onSubmit={async (data: JSONObject) => {
-                  setIsTwoFactorAuthLoading(true);
-                  setTwoFactorAuthError("");
+                    {
+                      value: SecondStepEnrolmentChoice.SecurityKey,
+                      title: t("login.twoFactorEnrolment.securityKey"),
+                      description: t(
+                        "login.twoFactorEnrolment.securityKeyDescription",
+                      ),
+                      icon: IconProp.Key,
+                      isUserContent: true,
+                    },
+                  ]}
+                />
 
-                  try {
-                    /*
-                     * `initialValues` still holds the email and password the
-                     * user submitted a moment ago, because there is no session
-                     * to authenticate this request with -- the server issues
-                     * one only if the code below verifies. It re-checks the
-                     * password and the email verification exactly as /login
-                     * did.
-                     */
-                    const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
-                      await API.post({
+                <Button
+                  title={t("login.twoFactorEnrolment.continue")}
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.PRIMARY}
+                  dataTestId="enrolment-choice-continue"
+                  style={BACKUP_CODES_ACTION_STYLE}
+                  onClick={() => {
+                    setTwoFactorAuthError("");
+                    setEnrolmentChoice(pickedEnrolmentChoice);
+                  }}
+                />
+              </div>
+            )}
+
+          {/*
+           * A SECURITY KEY (#9764): one button that opens the browser's
+           * prompt - a USB or NFC key, or this device's fingerprint, face or
+           * screen lock - and signs in once the key is registered. On a
+           * phone the prompt is the phone's own: the page only asks for one
+           * tap.
+           */}
+          {!pendingLogin &&
+            !showTwoFactorAuth &&
+            totpEnrolment &&
+            enrolmentChoice === SecondStepEnrolmentChoice.SecurityKey && (
+              <div className="space-y-4">
+                <p className="text-sm text-gray-600">
+                  {t("login.twoFactorEnrolment.securityKeyInstruction")}
+                </p>
+
+                {twofactorAuthError ? (
+                  <ErrorMessage message={twofactorAuthError} />
+                ) : (
+                  <></>
+                )}
+
+                <Button
+                  title={
+                    isRegisteringSecurityKey
+                      ? t("login.twoFactorEnrolment.securityKeyWaiting")
+                      : t("login.twoFactorEnrolment.securityKeyButton")
+                  }
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.PRIMARY}
+                  icon={IconProp.Key}
+                  dataTestId="enrolment-security-key"
+                  style={BACKUP_CODES_ACTION_STYLE}
+                  isLoading={isRegisteringSecurityKey}
+                  disabled={isRegisteringSecurityKey}
+                  onClick={() => {
+                    void registerSecurityKey();
+                  }}
+                />
+              </div>
+            )}
+
+          {!pendingLogin &&
+            !showTwoFactorAuth &&
+            totpEnrolment &&
+            enrolmentChoice === SecondStepEnrolmentChoice.AuthenticatorApp && (
+              <div className="space-y-4">
+                <p className="text-sm text-gray-600">
+                  {t("login.twoFactorEnrolment.scanInstruction")}
+                </p>
+
+                {/*
+                 * Rendered as a plain element, deliberately NOT as a `required`
+                 * CustomComponent field of the form below. A QR code collects
+                 * nothing, so making it a field means inventing a fake value to
+                 * keep validation happy -- and a form whose validity depends on
+                 * a decoration is a form that fails for reasons nobody can see.
+                 *
+                 * The code AND its setup key (issue #6638): every QR code once
+                 * failed to draw, and this screen had nothing else, so somebody
+                 * whose administrator requires two factor auth could not finish
+                 * signing in. Whoever cannot scan - or is shown no code - types
+                 * the key in instead.
+                 */}
+                <AuthenticatorAppSetupCode
+                  otpUrl={totpEnrolment.twoFactorOtpUrl}
+                />
+
+                <BasicForm
+                  id="two-factor-enrolment-form"
+                  name="Two Factor Auth Enrolment"
+                  fields={[
+                    {
+                      field: {
+                        code: true,
+                      },
+                      title: t("common.code"),
+                      description: t(
+                        "login.twoFactorEnrolment.codeFieldDescription",
+                      ),
+                      required: true,
+                      dataTestId: "enrolment-code",
+                      fieldType: FormFieldSchemaType.Text,
+                    },
+                  ]}
+                  submitButtonText={t("login.twoFactorEnrolment.submitButton")}
+                  maxPrimaryButtonWidth={true}
+                  isLoading={isTwoFactorAuthLoading}
+                  error={twofactorAuthError}
+                  onSubmit={async (data: JSONObject) => {
+                    setIsTwoFactorAuthLoading(true);
+                    setTwoFactorAuthError("");
+
+                    try {
+                      /*
+                       * `initialValues` still holds the email and password the
+                       * user submitted a moment ago, because there is no session
+                       * to authenticate this request with -- the server issues
+                       * one only if the code below verifies. It re-checks the
+                       * password and the email verification exactly as /login
+                       * did.
+                       */
+                      const result:
+                        | HTTPErrorResponse
+                        | HTTPResponse<JSONObject> = await API.post({
                         url: VERIFY_TOTP_ENROLMENT_API_URL,
                         data: {
                           data: {
@@ -2096,52 +2448,52 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
                         },
                       });
 
-                    if (result instanceof HTTPErrorResponse) {
-                      throw result;
+                      if (result instanceof HTTPErrorResponse) {
+                        throw result;
+                      }
+
+                      const user: User = User.fromJSON(
+                        result["data"] as JSONObject,
+                        User,
+                      ) as User;
+
+                      /*
+                       * The misc bag is read here now, where it used to be
+                       * discarded with a literal `{}`. It carries the recovery
+                       * codes the server minted behind this enrolment, and that
+                       * response is the only copy of them there will ever be --
+                       * dropping it would sign the user in with ten codes on
+                       * their account that nobody has ever seen.
+                       */
+                      const enrolmentMiscData: JSONObject = getMiscData(result);
+
+                      /*
+                       * The challenge response never happened on this path --
+                       * /login answered with a QR code -- so there is no count to
+                       * read and `backupCodeCount` is still null. The server says
+                       * it directly instead: `hasBackupCodes` is sent only when
+                       * the enrolment found a set already on the account and so
+                       * minted none. Its absence therefore means the account
+                       * genuinely has nothing to fall back on, whether that is
+                       * because the codes are in this response or because minting
+                       * them failed.
+                       */
+                      completeTwoFactorLogin(
+                        user,
+                        enrolmentMiscData,
+                        enrolmentMiscData["hasBackupCodes"] !== true,
+                      );
+                    } catch (error) {
+                      setTwoFactorAuthError(
+                        API.getFriendlyErrorMessage(error as Error),
+                      );
                     }
 
-                    const user: User = User.fromJSON(
-                      result["data"] as JSONObject,
-                      User,
-                    ) as User;
-
-                    /*
-                     * The misc bag is read here now, where it used to be
-                     * discarded with a literal `{}`. It carries the recovery
-                     * codes the server minted behind this enrolment, and that
-                     * response is the only copy of them there will ever be --
-                     * dropping it would sign the user in with ten codes on
-                     * their account that nobody has ever seen.
-                     */
-                    const enrolmentMiscData: JSONObject = getMiscData(result);
-
-                    /*
-                     * The challenge response never happened on this path --
-                     * /login answered with a QR code -- so there is no count to
-                     * read and `backupCodeCount` is still null. The server says
-                     * it directly instead: `hasBackupCodes` is sent only when
-                     * the enrolment found a set already on the account and so
-                     * minted none. Its absence therefore means the account
-                     * genuinely has nothing to fall back on, whether that is
-                     * because the codes are in this response or because minting
-                     * them failed.
-                     */
-                    completeTwoFactorLogin(
-                      user,
-                      enrolmentMiscData,
-                      enrolmentMiscData["hasBackupCodes"] !== true,
-                    );
-                  } catch (error) {
-                    setTwoFactorAuthError(
-                      API.getFriendlyErrorMessage(error as Error),
-                    );
-                  }
-
-                  setIsTwoFactorAuthLoading(false);
-                }}
-              />
-            </div>
-          )}
+                    setIsTwoFactorAuthLoading(false);
+                  }}
+                />
+              </div>
+            )}
         </div>
         <div className="mt-6 sm:mt-10 text-center">
           {/*
@@ -2232,20 +2584,25 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
           )}
 
           {!pendingLogin &&
-          (selectedTotpAuth || selectedWebAuthn || isUsingBackupCode) ? (
+          (isUsingBackupCode ||
+            (totpAuthList.length + webAuthnList.length > 1 &&
+              (selectedTotpAuth || selectedWebAuthn))) ? (
             <div className="text-muted mb-0 text-gray-500">
               <Link
                 onClick={() => {
-                  setSelectedTotpAuth(undefined);
+                  const isSingleTotpOnly: boolean =
+                    totpAuthList.length === 1 && webAuthnList.length === 0;
+                  setSelectedTotpAuth(
+                    isSingleTotpOnly ? totpAuthList[0] : undefined,
+                  );
                   setSelectedWebAuthn(undefined);
 
                   /*
                    * Cleared alongside the two selections so this one link
-                   * returns the user to the method picker from ANY of the
-                   * three challenge screens. Leaving it set would strand
-                   * somebody who opened the backup code form by mistake -- the
-                   * picker is hidden while it is true, so "go back" would
-                   * appear to do nothing.
+                   * returns the user to the method picker (or directly back
+                   * to their lone authenticator code input when they only
+                   * have one TOTP method). Leaving it set would strand
+                   * somebody who opened the backup code form by mistake.
                    */
                   setIsUsingBackupCode(false);
                   setTwoFactorAuthError("");
@@ -2269,11 +2626,38 @@ const LoginPage: (props: ComponentProps) => JSX.Element = (
            * re-submit -- leaving them behind would let the previous account's
            * password ride along into a fresh attempt.
            */}
+          {/*
+           * Back to the choice of second step (#9764), from either one -
+           * somebody who picked a security key and has none to hand takes
+           * the authenticator app instead. Not while a key's prompt is open.
+           */}
+          {!pendingLogin &&
+          totpEnrolment &&
+          enrolmentChoice !== null &&
+          enrolmentChoices.length > 1 &&
+          !isRegisteringSecurityKey ? (
+            <div className="text-muted mb-0 text-gray-500">
+              <Link
+                onClick={() => {
+                  setEnrolmentChoice(null);
+                  setTwoFactorAuthError("");
+                }}
+                className="text-indigo-500 hover:text-indigo-900 cursor-pointer"
+                dataTestId="enrolment-choose-another-way"
+              >
+                {t("login.twoFactorEnrolment.chooseAnotherWay")}
+              </Link>
+            </div>
+          ) : (
+            <></>
+          )}
+
           {!pendingLogin && totpEnrolment ? (
             <div className="text-muted mb-0 text-gray-500">
               <Link
                 onClick={() => {
                   setTotpEnrolment(undefined);
+                  setEnrolmentChoice(null);
                   setTwoFactorAuthError("");
                   setInitialValues({});
                 }}

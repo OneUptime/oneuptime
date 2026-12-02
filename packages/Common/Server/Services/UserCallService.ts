@@ -5,6 +5,7 @@ import { OnCreate, OnDelete } from "../Types/Database/Hooks";
 import logger from "../Utils/Logger";
 import CallService from "./CallService";
 import DatabaseService from "./DatabaseService";
+import GlobalConfigService from "./GlobalConfigService";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import ProjectService from "./ProjectService";
 import UserNotificationRuleService, {
@@ -12,7 +13,11 @@ import UserNotificationRuleService, {
   NotificationMethodChannel,
 } from "./UserNotificationRuleService";
 import UserSmsService from "./UserSmsService";
-import CallRequest from "../../Types/Call/CallRequest";
+import CallRequest, { CallInLanguage } from "../../Types/Call/CallRequest";
+import { Translator } from "../../Types/Translator";
+import { getVerificationCallData } from "../../Utils/Call/VerificationCodeCall";
+import getCallInLanguage from "../Utils/Call/CallInLanguage";
+import UserLanguage from "../Utils/Notification/UserLanguage";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -20,6 +25,7 @@ import ObjectID from "../../Types/ObjectID";
 import Phone from "../../Types/Phone";
 import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
 import ChannelVerification, {
+  ChannelVerificationMessages,
   ChannelVerificationStatus,
 } from "../Utils/ChannelVerification";
 import TwilioAccountAvailability from "../Utils/TwilioAccountAvailability";
@@ -103,7 +109,9 @@ export class Service extends DatabaseService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     if (!createBy.props.isRoot && createBy.data.isVerified) {
-      throw new BadDataException("isVerified cannot be set to true");
+      throw new BadDataException(
+        "A notification method is verified with the code sent to it, so it cannot be created as verified. Leave isVerified out.",
+      );
     }
 
     // check if this project has SMS and Call mEnabled.
@@ -120,7 +128,9 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (!project) {
-      throw new BadDataException("Project not found");
+      throw new BadDataException(
+        "The project this phone number was added to no longer exists. Add the number again in a project you are a member of.",
+      );
     }
 
     if (!project.enableCallNotifications) {
@@ -132,10 +142,11 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * If the project has its own default Twilio config that makes calls,
-     * OneUptime does not charge the project's Call/SMS balance, so the
-     * low-balance check does not apply. A default used for SMS only makes
-     * no calls: they are paid from the balance, as without a config.
+     * If the project has its own default Twilio config for calls, OneUptime
+     * does not charge the project's Call/SMS balance, so the low-balance
+     * check does not apply. A project whose only default is used for SMS
+     * only makes its calls through OneUptime: they are paid from the
+     * balance, as without a config.
      */
     const projectTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
@@ -144,7 +155,10 @@ export class Service extends DatabaseService<Model> {
       );
 
     if (
-      !projectTwilioConfig &&
+      !TwilioPhoneNumbers.canSend(
+        projectTwilioConfig,
+        TwilioMessageKind.Call,
+      ) &&
       (project.smsOrCallCurrentBalanceInUSDCents as number) <= 100 &&
       IsBillingEnabled
     ) {
@@ -172,18 +186,24 @@ export class Service extends DatabaseService<Model> {
         await this.markVerifiedBySms(createdItem);
         createdItem.isVerified = true;
       } else {
-        /*
-         * The first code, or no number: one whose code could not be sent
-         * is taken out again and the add is refused with the reason.
-         */
-        await ChannelVerification.sendFirstCodeOrRemoveItem({
-          service: this,
-          itemId: createdItem.id!,
-          item: createdItem,
-          issueAndSend: async (): Promise<void> => {
-            await this.issueAndSendVerificationCode(createdItem);
-          },
-        });
+        const skipMandatoryVerificationCode: boolean =
+          Boolean(createdItem.isAddedByAdmin) &&
+          (await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications());
+
+        if (!skipMandatoryVerificationCode) {
+          /*
+           * The first code, or no number: one whose code could not be sent
+           * is taken out again and the add is refused with the reason.
+           */
+          await ChannelVerification.sendFirstCodeOrRemoveItem({
+            service: this,
+            itemId: createdItem.id!,
+            item: createdItem,
+            issueAndSend: async (): Promise<void> => {
+              await this.issueAndSendVerificationCode(createdItem);
+            },
+          });
+        }
       }
     }
     return createdItem;
@@ -351,14 +371,16 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * If the project has its own default Twilio config that makes calls,
-     * OneUptime does not charge the project's Call/SMS balance, so the
-     * low-balance check does not apply. A default used for SMS only makes
-     * no calls: they are paid from the balance, as without a config.
+     * If the project has its own default Twilio config for calls, OneUptime
+     * does not charge the project's Call/SMS balance, so the low-balance
+     * check does not apply. A project whose only default is used for SMS
+     * only makes its calls through OneUptime: they are paid from the
+     * balance, as without a config.
      */
     const projectDefaultTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
         projectId,
+        TwilioMessageKind.Call,
       );
 
     if (
@@ -422,9 +444,7 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (!item) {
-      throw new BadDataException(
-        "Item with ID " + itemId.toString() + " not found",
-      );
+      throw new BadDataException(ChannelVerificationMessages.notFound);
     }
 
     /*
@@ -438,7 +458,9 @@ export class Service extends DatabaseService<Model> {
     });
 
     if (item.isVerified) {
-      throw new BadDataException("Phone Number already verified");
+      throw new BadDataException(
+        "This phone number is already verified. You can close this dialog.",
+      );
     }
 
     /*
@@ -510,40 +532,46 @@ export class Service extends DatabaseService<Model> {
    * says whether Twilio took it. It used to be placed fire-and-forget, so a
    * call that never happened - no Twilio account, a number Twilio refused -
    * was still announced as on its way.
+   *
+   * In English as it always was, and - for a person who reads another
+   * language (Types/UserLanguage) - in theirs too (#11461,
+   * Utils/Call/VerificationCodeCall): a voice of their language says it
+   * where the account the call goes out on has one, its code a digit at a
+   * time; a call and SMS gateway is handed both.
    */
   public async sendVerificationCode(item: Model, code: string): Promise<void> {
-    // add space to make it more clear and slow down the message
-    const spokenCode: string = code.split("").join("  ");
-
+    /*
+     * From the product, as the verification text is: "OneUptime", which an
+     * installation that goes by its own name says instead
+     * (ProductBrandingText), and which the call says as two words
+     * (Utils/Call/CallSpeech).
+     */
     const callRequest: CallRequest = {
       to: item.phone!,
-      data: [
-        {
-          sayMessage: "This call is from One Uptime.",
-        },
-        {
-          sayMessage: "Your verification code is " + spokenCode,
-        },
-        {
-          sayMessage: "Your verification code is " + spokenCode,
-        },
-        {
-          sayMessage: "Your verification code is " + spokenCode,
-        },
-        {
-          sayMessage: "Thank you for using One Uptime. Goodbye.",
-        },
-      ],
+      data: getVerificationCallData(code),
     };
 
+    // Whose number it is: a read that fails is English, and the call goes out.
+    const inLanguage: CallInLanguage | undefined = getCallInLanguage(
+      await UserLanguage.getLanguage(item.userId),
+      (translator: Translator): CallRequest["data"] => {
+        return getVerificationCallData(code, translator);
+      },
+    );
+
+    if (inLanguage) {
+      callRequest.inLanguage = inLanguage;
+    }
+
     /*
-     * Through the project's default, whatever it is used for: one used for
-     * SMS only makes no calls, and the Notification service then places the
-     * call as it would without a config - or says why it cannot.
+     * Through the project's default for calls - or, when it has none, its
+     * default for SMS, which makes no calls: the Notification service then
+     * places the call as it would without a config, or says why it cannot.
      */
     const projectTwilioConfig: TwilioConfig | undefined =
       await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
         item.projectId,
+        TwilioMessageKind.Call,
       );
 
     ChannelVerification.throwIfNotSent(

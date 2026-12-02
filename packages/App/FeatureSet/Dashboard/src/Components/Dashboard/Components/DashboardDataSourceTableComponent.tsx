@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import DashboardDataSourceTableComponentType from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DataSourceTableResult, {
   DataSourceTableColumn,
@@ -15,24 +16,29 @@ import DataSourceTableResult, {
 } from "Common/Types/DataSource/DataSourceTableResult";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
 import DataSourceQueryUtil from "../../../Utils/DataSourceQuery";
-import DataSourceQueryText from "Common/Utils/DataSource/DataSourceQueryText";
+import { fillDataSourceVariables } from "../../../Utils/DataSourceVariables";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import {
-  isDataSourceQueryConfigured,
+  capDataSourceTableRows,
+  getRunnableDataSourceQueries,
   sortDataSourceTableRows,
 } from "../Utils/DataSourceWidget";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import API from "Common/UI/Utils/API/API";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import { JSONValue } from "Common/Types/JSON";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
   DASHBOARD_WIDGET_SORT_ARGUMENT,
+  DashboardWidgetSortChoice,
   DashboardWidgetSortColumnInfo,
   DashboardWidgetSortDirection,
   DashboardWidgetSortKind,
@@ -46,8 +52,19 @@ import DashboardSortableColumnHeader from "./DashboardSortableColumnHeader";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumn,
   DashboardWidgetColumns,
+  WIDGET_TABLE_TEXT_CELL_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceTableComponentType;
@@ -84,6 +101,11 @@ function getColumnSortKind(
  * everyone starts on. The widget's Max Rows trims AFTER sorting, so "top
  * 10 by this column" means what it says; the connector's own row cap still
  * applies first, as the query decides what comes back.
+ *
+ * On a public dashboard (issue #10226) it is drawn only when it reads this
+ * project's metrics: the dashboard's public PromQL route runs its stored
+ * query and sends only the rows it draws - sorted the same way, as many as
+ * its Max Rows - so a new sort there reads them again.
  */
 const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -129,14 +151,39 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   const sortDirection: DashboardWidgetSortDirection =
     widgetSort.sort?.direction || DashboardWidgetSortDirection.Ascending;
 
-  const rawQueryConfig: DataSourceQueryConfig | undefined =
-    props.component.arguments.query;
+  // The query it runs, signed in or on a public dashboard.
+  const runnableQuery: DataSourceQueryConfig | undefined = useMemo(() => {
+    return getRunnableDataSourceQueries(props.component.arguments.query)[0];
+  }, [props.component.arguments.query]);
 
-  const isConfigured: boolean = isDataSourceQueryConfigured(rawQueryConfig);
+  const isConfigured: boolean = Boolean(runnableQuery);
 
-  const queryConfig: DataSourceQueryConfig | undefined = isConfigured
-    ? rawQueryConfig
-    : undefined;
+  /*
+   * What the table says until its query is set up, for where it is drawn:
+   * a click opens its settings only on the board being edited (issue
+   * #7160).
+   */
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.Query,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
+
+  const queryConfig: DataSourceQueryConfig | undefined = runnableQuery;
+
+  /*
+   * On a public dashboard the server sends only the rows the table draws
+   * (issue #10226): the ones its sort puts first, as many as its Max Rows.
+   * So there a new sort of a table that keeps only some rows is a new
+   * read; every other table sorts the rows it has, here.
+   */
+  const maxRows: number | undefined = props.component.arguments.maxRows;
+  const publicSortKey: string =
+    isPublicDashboard() &&
+    maxRows !== undefined &&
+    maxRows !== null &&
+    maxRows > 0
+      ? `${sortKey || ""}:${sortKey ? sortDirection : ""}`
+      : "";
 
   const startAndEndDate: ReturnType<
     typeof RangeStartAndEndDateTimeUtil.getStartAndEndDate
@@ -147,21 +194,27 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   }, [props.dashboardStartAndEndDate, props.refreshTick]);
 
   const fetchStateRef: React.MutableRefObject<{
+    componentId: string;
     queryConfig: DataSourceQueryConfig | undefined;
     variables: Array<DashboardVariable> | undefined;
     startDate: Date | undefined;
     endDate: Date | undefined;
+    sort: DashboardWidgetSortChoice | null;
   }> = useRef({
+    componentId: props.componentId.toString(),
     queryConfig: queryConfig,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
     endDate: startAndEndDate?.endValue,
+    sort: widgetSort.sort || null,
   });
   fetchStateRef.current = {
+    componentId: props.componentId.toString(),
     queryConfig: queryConfig,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
     endDate: startAndEndDate?.endValue,
+    sort: widgetSort.sort || null,
   };
 
   // Monotonic id of the newest fetch — see the staleness guard below.
@@ -183,16 +236,41 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     }
 
     try {
-      const interpolatedQuery: string = DataSourceQueryText.applyVariables(
-        state.queryConfig.query,
-        state.variables,
-      );
-      const fetched: DataSourceTableResult =
-        await DataSourceQueryUtil.fetchTable({
-          queryConfig: { ...state.queryConfig, query: interpolatedQuery },
-          startDate: state.startDate,
-          endDate: state.endDate,
-        });
+      /*
+       * The query with the dashboard's variables filled the way its source
+       * reads them; a public dashboard's route fills its own.
+       */
+      const filledQuery: string | Promise<string> = isPublicDashboard()
+        ? ""
+        : fillDataSourceVariables({
+            queryConfig: state.queryConfig,
+            variables: state.variables,
+          });
+
+      // A public dashboard's stored query, by this widget, in its sort.
+      const fetched: DataSourceTableResult = isPublicDashboard()
+        ? await DataSourceQueryUtil.fetchPublicTable({
+            target: {
+              componentId: state.componentId,
+              queryIndex: 0,
+              variables: state.variables,
+            },
+            startDate: state.startDate,
+            endDate: state.endDate,
+            sort: state.sort,
+          })
+        : await DataSourceQueryUtil.fetchTable({
+            queryConfig: {
+              ...state.queryConfig,
+              // Sent at once unless the source's type must be read first.
+              query:
+                typeof filledQuery === "string"
+                  ? filledQuery
+                  : await filledQuery,
+            },
+            startDate: state.startDate,
+            endDate: state.endDate,
+          });
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
@@ -209,16 +287,13 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   }, []);
 
   useEffect(() => {
-    if (isPublicDashboard()) {
-      setIsLoading(false);
-      return;
-    }
     fetchRows();
   }, [
     startAndEndDate,
     queryConfig,
     props.variables,
     props.refreshTick,
+    publicSortKey,
     fetchRows,
   ]);
 
@@ -232,11 +307,10 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
    * — this only trims what gets drawn.
    */
   const visibleRows: Array<{ [key: string]: JSONValue }> = useMemo(() => {
-    const maxRows: number | undefined = props.component.arguments.maxRows;
-    if (maxRows === undefined || maxRows === null || maxRows <= 0) {
-      return sortedRows;
-    }
-    return sortedRows.slice(0, maxRows);
+    return capDataSourceTableRows(
+      sortedRows,
+      props.component.arguments.maxRows,
+    );
   }, [sortedRows, props.component.arguments.maxRows]);
 
   const formatCell: (
@@ -245,21 +319,23 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   ) => string = useCallback(
     (value: JSONValue, column: DataSourceTableColumn): string => {
       if (value === null || value === undefined) {
-        return "-";
+        return EMPTY_VALUE_MARK;
       }
       if (
         column.type === DataSourceTableColumnType.Number &&
         typeof value === "number"
       ) {
         return Number.isInteger(value)
-          ? value.toLocaleString()
-          : value.toLocaleString(undefined, { maximumFractionDigits: 4 });
+          ? value.toLocaleString(getReaderNumberLocale())
+          : value.toLocaleString(getReaderNumberLocale(), {
+              maximumFractionDigits: 4,
+            });
       }
       if (column.type === DataSourceTableColumnType.Date) {
         const parsed: Date = new Date(String(value));
         return isNaN(parsed.getTime())
           ? String(value)
-          : parsed.toLocaleString();
+          : parsed.toLocaleString(getReaderNumberLocale());
       }
       return String(value);
     },
@@ -290,7 +366,8 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
     ),
   );
 
-  if (isPublicDashboard()) {
+  // A public dashboard is served no query of it to run: nothing to draw.
+  if (isPublicDashboard() && !isConfigured) {
     return <DataSourceWidgetPlaceholder icon={IconProp.TableCells} />;
   }
 
@@ -302,11 +379,14 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
             <Icon icon={IconProp.TableCells} />
           </div>
         </div>
-        <p className="text-xs font-medium text-gray-500">
+        <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>
           {title || translator.translateText("Data Source Table")}
         </p>
-        <p className="text-xs text-gray-400 text-center">
-          {translator.translateText("Click to configure a query")}
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {translator.translateText(setupMessage)}
         </p>
       </div>
     );
@@ -331,16 +411,7 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
   }
 
   if (error) {
-    return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-2">
-        <div className="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center">
-          <div className="h-5 w-5 text-gray-300">
-            <Icon icon={IconProp.TableCells} />
-          </div>
-        </div>
-        <p className="text-xs text-gray-400 text-center max-w-48">{error}</p>
-      </div>
-    );
+    return <DashboardWidgetError icon={IconProp.TableCells} error={error} />;
   }
 
   const columns: Array<DataSourceTableColumn> = result?.columns || [];
@@ -356,15 +427,26 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
       <div className="flex items-start justify-between gap-3 px-2 pt-2 pb-2 flex-shrink-0">
         <div className="min-w-0 flex-1">
           {title && (
-            <h3 className="text-sm font-semibold text-gray-700 tracking-tight truncate">
-              {title}
-            </h3>
+            <DashboardWidgetLine
+              as="h3"
+              text={title}
+              className="text-sm font-semibold text-gray-700 tracking-tight truncate"
+            />
           )}
+          {/*
+           * The description, read the way its words are written (#7092): it
+           * wraps, so an English one on an Arabic or Persian board starts
+           * each of its lines at its own start, and ends at its own end.
+           */}
           {description && (
-            <p className="mt-0.5 text-xs text-gray-400">{description}</p>
+            <DashboardWidgetLine
+              as="p"
+              text={description}
+              className="mt-0.5 text-xs text-gray-400 whitespace-normal"
+            />
           )}
         </div>
-        <span className="text-xs text-gray-400 tabular-nums whitespace-nowrap">
+        <span className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
           {translator.translatePlural(
             { one: "{{count}} row", other: "{{count}} rows" },
             visibleRows.length,
@@ -375,10 +457,11 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
         </span>
       </div>
       {columns.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center">
-          <p className="text-xs text-gray-400">
-            {translator.translateText("No rows returned.")}
-          </p>
+        <div className="min-h-0 flex-1">
+          <DashboardWidgetEmpty
+            icon={IconProp.TableCells}
+            message="No rows returned."
+          />
         </div>
       ) : (
         <div className="flex-1 overflow-auto rounded-md border border-gray-100 mx-1 mb-1">
@@ -428,7 +511,10 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                             <td
                               key={column.key}
                               className={`px-3 py-1.5 text-xs text-gray-600 ${
-                                isNumeric ? "text-right tabular-nums" : ""
+                                isNumeric
+                                  ? "text-right tabular-nums"
+                                  : // A long word breaks before it pushes the numbers out (#7524).
+                                    WIDGET_TABLE_TEXT_CELL_CLASS_NAME
                               }`}
                             >
                               {formatCell(row[column.key] ?? null, column)}
@@ -439,6 +525,21 @@ const DashboardDataSourceTableComponent: FunctionComponent<ComponentProps> = (
                     </tr>
                   );
                 },
+              )}
+              {/*
+               * The query named its columns and returned no row: the
+               * headers stay, over the readable no-data row every list
+               * draws (#8038). It drew the headers over nothing at all.
+               */}
+              {visibleRows.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={columns.length}
+                    className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
+                  >
+                    {translator.translateText("No rows returned.")}
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>

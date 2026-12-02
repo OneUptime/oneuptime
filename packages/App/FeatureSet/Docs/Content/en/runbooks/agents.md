@@ -1,6 +1,6 @@
-# Runbook Agents
+# Runners
 
-A **Runbook Agent**, called a **Runner** in the dashboard, is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
+A **Runner** (formerly called a Runbook Agent) is a small self-hosted process that runs the JavaScript, Bash, SSH and kubectl steps of your runbooks **inside your own infrastructure**. The OneUptime Worker never runs your scripts: it queues them, and the Runner the step's author picked claims each one, runs it and posts the result back. This page is for whoever installs and operates Runners. A step that picks no Runner runs on the project's [default Runner](#the-projects-default-runner), if you set one; a JavaScript step otherwise runs on a [global Runner](#global-runners), one OneUptime runs for every project.
 
 :::cards
 - [Install a Runner](#install-a-runner): From the dashboard to a connected container, in five steps.
@@ -66,14 +66,16 @@ Global Runners are the Runners OneUptime runs for every project. A JavaScript st
 
 A global Runner runs the steps of many projects, so each step is kept apart from every other:
 
-- Each step runs in an `isolated-vm` sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next.
+- Each step runs in an `isolated-vm` sandbox of its own, made for that step and thrown away after it: no files, no processes, no environment variables, and nothing kept from one step to the next. The sandbox itself runs in a process started for that one step, as a user of its own: the process holds none of the Runner's key, settings or files, and it ends with the step. The step's process also has no network of its own — it can open no socket — so code that got out of the sandbox reaches nothing by itself, not your cluster, your Docker Compose network, the Kubernetes API or a cloud metadata endpoint; the Runner makes the step's HTTP requests for it, through the same check. This holds on Docker Compose and in Kubernetes, including OpenShift's restricted security context, with no extra capability.
 - Its HTTP requests reach public internet addresses only, never a private, loopback or link-local address or a cloud metadata endpoint, so a global Runner never reaches your network.
 - It gets a secret variable only when the variable's **Global Runners can use it** switch is on, and only for a step of the variable's own project.
 - A project runs at most three steps on global Runners at once, so no project keeps them to itself.
 
-A global Runner also takes OneUptime AI's code fixes, in every code repository that works on **Global Runner**. It writes each fix and opens the pull request, but runs no command, not even the repository's setup, build and test commands, so the pull request says its verification was skipped. It reaches Git servers on the internet only, over HTTPS, except on a self-hosted OneUptime, where it may also reach the private Git servers the server itself may reach. It acts only for the fixes it takes, and gets a repository's token only while it works on a fix there. A GitHub repository's token reaches that one repository and is revoked when the fix ends.
+A global Runner also takes OneUptime AI's code fixes, in every code repository that works on **Global Runner**. It writes each fix and pushes its branch, and OneUptime opens the pull request, but it runs no command, not even the repository's setup, build and test commands, so the pull request says its verification was skipped. It reaches Git servers on the internet only, over HTTPS, except on a self-hosted OneUptime, where it may also reach the private Git servers the server itself may reach. It acts only for the fixes it takes, and gets a repository's token only while it works on a fix there. A GitHub repository's token reaches that one repository and pushes to it, but opens no pull request; a GitLab repository's, where GitLab lets OneUptime make it, is a project access token made for that one fix, which reaches that one project, pushes and calls no API, and ends on its own by the end of the next day in UTC. Both are revoked when the fix ends.
 
 A global Runner older than 14.0.94, or one started with `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false`, takes no code fixes, and OneUptime does not count it for them. A repository on **Global Runner** then says that no global Runner online takes AI code fixes, and the Admin Dashboard's **Global Runners** page says why under that Runner's status.
+
+A master admin can keep a global Runner off code fixes altogether: its **Runs AI Code Fixes** switch, under **More fields** on the Admin Dashboard's **Global Runners** page, is on by default. Off, OneUptime grants that Runner no code fix and hands it no repository's token, so it runs JavaScript steps only. On OneUptime Cloud, global Runners work in GitHub and GitLab repositories only, with the token made for each fix: a Forgejo, Gitea or Git repository is reached with its connection's own token, so its code fixes run on one of your own Runners, and so do a GitLab repository's when GitLab does not let OneUptime make that token. GitLab makes one only for a token of someone with the Maintainer role and the `api` scope, on GitLab self-managed or GitLab.com Premium or Ultimate. A self-hosted install that serves several tenants whose code must stay apart can turn on the same rule with `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true`; a single-tenant install is unchanged.
 
 Pick one of your own Runners for a step that must reach your network, or to keep the step on hosts you control. To keep every step on your own Runners, turn **Use global Runners** off at the bottom of **Runbooks → Runners**. A JavaScript step that picks no Runner then runs on the project's default Runner or, with none set, fails, saying so, until it picks one of yours; a step that picks one of your Runners keeps it either way. A code repository that picks no Runner in its settings in Code works on the project's default Runner too or, with none set, on a global Runner, and needs one of yours while the switch is off; see [Code](/docs/ai/ai-agent#pick-the-repositorys-runner).
 
@@ -81,14 +83,14 @@ Pick one of your own Runners for a step that must reach your network, or to keep
 
 On OneUptime Cloud, OneUptime runs them. A self-hosted install runs one of its own by default, as it runs its own global probes: the `global-runner` service in Docker Compose, and the `globalRunner` deployment in the Helm chart. It holds its own key, `GLOBAL_RUNNER_KEY`, and nothing else of the server's.
 
-A master admin can add more, to run steps and code fixes from other hosts: in the Admin Dashboard, open **Settings**, then **Global Runners**, create one, and run the command its **Show ID and Key** gives on a host that can reach the internet.
+A master admin can add more, to run steps and code fixes from other hosts: in the Admin Dashboard, open **Settings**, then **Global Runners**, create one, and run the command its **Show ID and Key** gives on a host that can reach the internet. Keep that container's defaults: one started with `no-new-privileges`, or without the `SETUID` and `SETGID` capabilities, cannot run each step as a user of its own, so its steps run as the Runner's own user, each still in a process of its own, and its log says so.
 
 To turn the bundled one off, set `GLOBAL_RUNNER_REPLICAS=0` in Docker Compose's `config.env`, or `globalRunner.enabled` to `false` in the Helm chart. With no global Runner at all, **Runbooks → Runners** lists your own Runners only, and every JavaScript step and every code repository picks one of them.
 
 ## Before you begin
 
 - **A host with Docker** inside your infrastructure, that can reach your OneUptime URL over HTTPS and the systems your steps act on.
-- **A role that creates Runners.** Project Owner, Project Admin, Project Member and Runbook Admin can create one. Only a Project Owner, Project Admin or Runbook Admin can see a Runner's key, which the setup command contains.
+- **A role that creates Runners.** Project Owner, Project Admin, Project Member and Runbook Admin can create one. Only a Project Owner, Project Admin or Runbook Admin can see a Runner's key, which the setup command contains. Only they can choose a Runner's key, too: a Runner anyone else creates gets a key OneUptime generates, and creating it does not show them the key.
 
 ## Install a Runner
 
@@ -124,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Every OneUptime serves the install script for its own release: the command below downloads it from `https://oneuptime.com`, so on a self-hosted OneUptime replace it with your URL. The install script is saved as `install.sh` first, so you can read it before you run it.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Verify the agent is connected

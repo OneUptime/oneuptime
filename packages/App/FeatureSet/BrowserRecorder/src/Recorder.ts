@@ -33,15 +33,24 @@ import {
   SessionReplayCustomDroppedPayload,
   SessionReplayCustomEventTag,
   SessionReplayCustomPayload,
+  SessionReplayCustomSignalPayload,
   SessionReplayIdentifyPayload,
   SessionReplayIdlePausedPayload,
   SessionReplayIdleResumedPayload,
+  SessionReplayPauseReason,
   SessionReplaySessionRotatedPayload,
   SessionReplayTagsPayload,
   SessionReplayVisibilityPayload,
   SessionReplayVisibilityState,
 } from "Common/Types/Rum/SessionReplayCustomEvents";
 import SessionReplayTriggerReason from "Common/Types/Rum/SessionReplayTriggerReason";
+import {
+  SESSION_REPLAY_MAX_CUSTOM_SIGNAL_EVENTS_PER_CHUNK,
+  SessionReplayCustomSignalConfig,
+  SessionReplayRefreshRageRule,
+} from "Common/Types/Rum/SessionReplayFrustrationSignals";
+import { isSessionReplayPageRecorded } from "Common/Types/Rum/SessionReplayPageRules";
+import { maskSessionReplayProperties } from "Common/Types/Rum/SessionReplayReadableProperties";
 import CommonMasking from "Common/Utils/Rum/Masking";
 import SessionIdentity, {
   SessionIdentifyDecision,
@@ -79,9 +88,11 @@ import ErrorRecorder, {
 } from "./ErrorRecorder";
 import { ExtendedReplayConfig, readExtendedConfig } from "./ExtendedConfig";
 import FrustrationDetector, { FrustrationSignal } from "./FrustrationDetector";
+import CustomSignalDetector, { CustomSignalHit } from "./CustomSignalDetector";
 import Masking, { MaskInputOptionsShape } from "./Masking";
 import NetworkRecorder, { RecordedRequest } from "./NetworkRecorder";
 import OfflineStore from "./OfflineStore";
+import { applyPageMasking, readPageMaskingOptions } from "./PageMasking";
 import PerformanceRecorder, { PerformanceIssue } from "./PerformanceRecorder";
 import RollingBuffer, { BufferedEvent } from "./RollingBuffer";
 import RouteRecorder, { RecordedRoute } from "./RouteRecorder";
@@ -451,6 +462,7 @@ export default class Recorder {
   private readonly consoleRecorder: ConsoleRecorder;
   private readonly routeRecorder: RouteRecorder;
   private readonly frustrationDetector: FrustrationDetector;
+  private readonly customSignalDetector: CustomSignalDetector;
   private readonly clickRecorder: ClickRecorder;
 
   private stopRrweb: (() => void) | null = null;
@@ -553,6 +565,14 @@ export default class Recorder {
   private customEventsDroppedInChunk: number = 0;
 
   /*
+   * Per-chunk window for the application's own signals: past
+   * SESSION_REPLAY_MAX_CUSTOM_SIGNAL_EVENTS_PER_CHUNK a chunk neither marks
+   * nor counts another, so the count on the session is the markers on its
+   * timeline.
+   */
+  private customSignalsInChunk: number = 0;
+
+  /*
    * rrweb's first FullSnapshot has been seen on this page. Until then
    * addCustomEvent throws, so custom events wait in pendingCustomEvents.
    */
@@ -617,6 +637,37 @@ export default class Recorder {
    * through all of it (#4208).
    */
   private pausedForIdle: boolean = false;
+
+  /*
+   * Capture is held for the page: it paused recording (pause()) and has not
+   * resumed it (resume()), or the replay policy's page rules keep the page
+   * now at the address out of recordings (issue #7502), or both. It is the
+   * idle pause above, held by the page instead of by the clock: capture
+   * stops the same way and resumes the same way, on a fresh snapshot in the
+   * same session - but nothing the visitor does resumes it, and neither does
+   * captureSession(). Only what held it lets go: resume(), or the policy on
+   * a page it records - and only once nothing else holds it.
+   *
+   * For a page that must not be recorded in places: OneUptime's Dashboard
+   * records only its first-run pages, and pauses on every other one (issue
+   * #6834). While this is set pausedForIdle is set too, so everything that
+   * stands still during an idle pause stands still here.
+   */
+  private pausedByPage: boolean = false;
+
+  // The page's own pause(), not yet resumed.
+  private pageAskedPause: boolean = false;
+
+  /*
+   * The replay policy keeps the page now at the address out of recordings
+   * (Record only these pages, Never record these pages: issue #7502). Set
+   * the moment the address changes to such a page, inside the history call
+   * - before the router draws it - and at start on one. Its address is then
+   * named nowhere: not as the entry, not as a route, not as the page a chunk
+   * was sent from (RouteRecorder.allowsPage). The page's own resume() does
+   * not let go of it.
+   */
+  private policyHolds: boolean = false;
   private resumeFromIdlePauseScheduled: boolean = false;
   private idlePausedAtUnixMs: number = 0;
 
@@ -628,6 +679,15 @@ export default class Recorder {
    * chunk holds would draw a stretch the player cannot place.
    */
   private idlePauseMarkerSent: boolean = false;
+
+  /*
+   * The reason the pause in progress gave on its paused marker: "page" for
+   * the page's pause(), none for an idle one. The resumed marker says it
+   * again, so the player can say whose pause it was from that marker alone
+   * (issue #7498). A page that holds an idle pause already under way keeps
+   * the idle one's: the stretch began because nobody was there.
+   */
+  private idlePauseReason: SessionReplayPauseReason | undefined = undefined;
 
   /*
    * The visibility state the stream last reported. Visibility changes
@@ -651,9 +711,19 @@ export default class Recorder {
   public constructor(options: RecorderRuntimeOptions) {
     this.earlyErrors = options.earlyErrors || [];
     this.initOptions = options.initOptions;
-    this.config = options.config;
     this.windowRef = options.windowRef || window;
     this.documentRef = options.documentRef || document;
+
+    /*
+     * The page may ask for more masking than the policy gives - MaskAllText,
+     * more blocked elements - never for less (PageMasking.ts). Applied to
+     * the config itself, so everything downstream reads the masking that is
+     * actually in force.
+     */
+    this.config = applyPageMasking(
+      options.config,
+      readPageMaskingOptions(this.windowRef),
+    );
     this.sessionChangeListener = options.onSessionChange || null;
 
     if (this.initOptions.userRef !== undefined) {
@@ -736,6 +806,18 @@ export default class Recorder {
       },
     });
 
+    /*
+     * Error signals of the application's own are matched against the raw
+     * text of uncaught errors and console.error, so those two recorders get
+     * a hook for it - only when there is one to look for.
+     */
+    const hasErrorSignals: boolean =
+      this.extendedConfig.frustrationSignals.customSignals.some(
+        (signal: SessionReplayCustomSignalConfig): boolean => {
+          return signal.trigger === "error";
+        },
+      );
+
     const compiledIgnorePatterns: CompiledIgnorePatterns =
       ErrorRecorder.compileIgnorePatterns(
         this.config.ignoreErrorPatterns || [],
@@ -758,6 +840,11 @@ export default class Recorder {
         return this.scrubUrl(url);
       },
       ignorePatterns: compiledIgnorePatterns.patterns,
+      ...(hasErrorSignals && {
+        onErrorText: (atUnixMs: number, rawMessage: string): void => {
+          this.customSignalDetector.notifyErrorText(rawMessage, atUnixMs);
+        },
+      }),
       onCapReached: (): void => {
         this.onSignalCapReached();
       },
@@ -901,6 +988,11 @@ export default class Recorder {
       maskArgument: (value: string): string => {
         return this.masking.maskConsoleArgument(value);
       },
+      ...(hasErrorSignals && {
+        onErrorText: (atUnixMs: number, rawText: string): void => {
+          this.customSignalDetector.notifyErrorText(rawText, atUnixMs);
+        },
+      }),
       onCapReached: (): void => {
         this.onSignalCapReached();
       },
@@ -929,6 +1021,9 @@ export default class Recorder {
       isSuspended: (): boolean => {
         return this.pausedForIdle;
       },
+      allowsPage: (kind: RecordedRoute["kind"]): boolean => {
+        return this.allowsPage(kind);
+      },
       onRouteChange: (atUnixMs: number, route: RecordedRoute): void => {
         this.chunker.countSignal("routeCount");
         /*
@@ -939,6 +1034,15 @@ export default class Recorder {
          */
         this.chunker.addRoute(route.to);
         this.frustrationDetector.notifyActivity(atUnixMs);
+        /*
+         * Matched on the page's own path, read now that it has changed: a
+         * page signal is about the address the visitor is on, and only its
+         * name is recorded.
+         */
+        this.customSignalDetector.notifyPage(
+          CustomSignalDetector.pagePathsOf(this.windowRef.location),
+          atUnixMs,
+        );
         /* A new view: INP is measured per route, not per document. */
         this.performanceRecorder.noteRouteChange(route.from, route.to);
       },
@@ -953,6 +1057,15 @@ export default class Recorder {
       },
       onSignal: (signal: FrustrationSignal): void => {
         this.onFrustrationSignal(signal);
+      },
+      /* The application's rules (its Frustration Signals page). */
+      rules: this.extendedConfig.frustrationSignals,
+    });
+
+    this.customSignalDetector = new CustomSignalDetector({
+      signals: this.extendedConfig.frustrationSignals.customSignals,
+      onSignal: (hit: CustomSignalHit): void => {
+        this.onCustomSignal(hit);
       },
     });
 
@@ -969,7 +1082,11 @@ export default class Recorder {
        */
       blockSelectors: this.config.blockSelectors,
       onClick: (atUnixMs: number, _click: SessionReplayClickPayload): void => {
-        this.chunker.countSignal("clickCount");
+        // Not counted on a recording that holds none of the page it was on.
+        if (!this.pausedByPage) {
+          this.chunker.countSignal("clickCount");
+        }
+
         this.noteUserActivity(atUnixMs);
       },
     });
@@ -1156,21 +1273,27 @@ export default class Recorder {
     this.isHidden = this.documentRef.visibilityState === "hidden";
 
     /*
+     * The replay policy's page rules (issue #7502): a page they keep out of
+     * recordings starts held, as one the page paused before the recorder
+     * started does - everything armed, nothing observed - and its address
+     * is named nowhere. Asked as an address change is (allowsPage): nothing
+     * held yet, so the page is either recorded or held from here.
+     */
+    this.allowsPage("replaceState");
+
+    /*
      * Captured once, here. Everything downstream that says "where did this
      * recording begin" reads it, and the answer has to KEEP being true after
      * the page navigates - which is why it is not re-read from
      * location.href, and why rotateSession re-captures it for the new
      * session rather than sharing this one.
+     *
+     * It also seeds routes[] with the landing page. Without it a session
+     * that never navigates would report an empty route list while pageCount
+     * said 0 - technically consistent, and useless for "which pages did this
+     * person see".
      */
-    this.entryUrl = this.scrubUrl(this.windowRef.location.href);
-
-    /*
-     * Seeds routes[] with the landing page. Without it a session that never
-     * navigates would report an empty route list while pageCount said 0 -
-     * technically consistent, and useless for "which pages did this person
-     * see".
-     */
-    this.chunker.addRoute(this.entryUrl);
+    this.beginAtCurrentPage();
 
     /*
      * A page load is itself activity. Without this seed a tab that loads and
@@ -1189,17 +1312,26 @@ export default class Recorder {
 
     this.detectFidelityNotices();
 
+    const refreshRage: SessionReplayRefreshRageRule =
+      this.extendedConfig.frustrationSignals.refreshRage;
+
+    /*
+     * Logged whether or not the rule is on, so switching it back on judges
+     * the loads that came before as well.
+     */
     const refreshRageCount: number = SessionId.recordPageLoad(
       this.windowRef.location.href,
       Date.now(),
+      refreshRage.windowSeconds * 1000,
     );
 
     this.errorRecorder.start(this.windowRef);
     this.networkRecorder.start(this.windowRef);
     this.performanceRecorder.start(this.windowRef);
     this.consoleRecorder.start();
-    this.routeRecorder.start(this.windowRef);
+    this.routeRecorder.start(this.windowRef, !this.policyHolds);
     this.frustrationDetector.start(this.documentRef);
+    this.customSignalDetector.start(this.documentRef);
     this.clickRecorder.start(this.documentRef);
 
     /*
@@ -1256,7 +1388,20 @@ export default class Recorder {
     this.windowRef.addEventListener("online", this.onlineListener);
     this.windowRef.addEventListener("offline", this.offlineListener);
 
-    this.startRrweb();
+    /*
+     * The page paused recording before the recorder started (a pause()
+     * queued while the artifact loaded): everything above is armed, and
+     * nothing is observed - no snapshot of a page it asked not to have
+     * recorded - until resume() starts rrweb on what is on screen then.
+     */
+    if (this.pausedByPage) {
+      this.pausedForIdle = true;
+      this.idlePausedAtUnixMs = Date.now();
+      this.idlePauseMarkerSent = false;
+      this.idlePauseReason = "page";
+    } else {
+      this.startRrweb();
+    }
 
     this.flushTimer = setInterval((): void => {
       this.onFlushTimer();
@@ -1271,9 +1416,18 @@ export default class Recorder {
       this.trigger(SessionReplayTriggerReason.Sampled);
     }
 
-    if (SessionId.isRefreshRage(refreshRageCount)) {
+    if (
+      refreshRage.isEnabled &&
+      SessionId.isRefreshRage(refreshRageCount, refreshRage.reloadCount)
+    ) {
       this.frustrationDetector.reportRefreshRage(refreshRageCount, Date.now());
     }
+
+    /* The page this load landed on, for the application's page signals. */
+    this.customSignalDetector.notifyPage(
+      CustomSignalDetector.pagePathsOf(this.windowRef.location),
+      Date.now(),
+    );
 
     /*
      * The single most useful line in this whole file.
@@ -1911,6 +2065,14 @@ export default class Recorder {
       }
     }
 
+    /*
+     * Paused by the page: the visitor is using it, on a part it does not
+     * record. Their input keeps the session alive (above) and wakes nothing.
+     */
+    if (this.pausedByPage) {
+      return;
+    }
+
     if (this.sealedForIdle) {
       this.scheduleWakeFromIdle();
     } else if (this.pausedForIdle) {
@@ -1966,6 +2128,29 @@ export default class Recorder {
     }
 
     const idleSinceUnixMs: number = this.lastUserActivityUnixMs;
+
+    this.pauseCapture(nowUnixMs, idleSinceUnixMs, false);
+
+    debugLog(
+      "recording-paused-idle",
+      "Nobody has touched the page for 5 minutes, so recording paused. Nothing is captured or uploaded until the next key, click, scroll or touch.",
+      {
+        sessionId: this.identity.sessionId,
+        idleForMs: Math.max(0, nowUnixMs - idleSinceUnixMs),
+      },
+    );
+  }
+
+  /*
+   * The steps of a pause, shared by the idle pause and the page's pause().
+   * The paused marker says which it was (`reason`), so the player can tell
+   * a page that paused itself from a visitor who walked away.
+   */
+  private pauseCapture(
+    nowUnixMs: number,
+    idleSinceUnixMs: number,
+    isPageAsking: boolean,
+  ): void {
     const canMark: boolean =
       this.uploading && !this.hasSentFinalChunk && !this.sealedForIdle;
 
@@ -1977,6 +2162,10 @@ export default class Recorder {
         pausedAtUnixMs: nowUnixMs,
       };
 
+      if (isPageAsking) {
+        paused.reason = "page";
+      }
+
       this.emitCustomEvent(SessionReplayCustomEventTag.IdlePaused, paused);
       this.chunker.close(false);
     }
@@ -1984,18 +2173,201 @@ export default class Recorder {
     this.pausedForIdle = true;
     this.idlePausedAtUnixMs = nowUnixMs;
     this.idlePauseMarkerSent = canMark;
+    this.idlePauseReason = isPageAsking ? "page" : undefined;
     this.buffer.clear();
     this.pendingCustomEvents = [];
     this.stopObservingPage();
+  }
 
-    debugLog(
-      "recording-paused-idle",
-      "Nobody has touched the page for 5 minutes, so recording paused. Nothing is captured or uploaded until the next key, click, scroll or touch.",
-      {
-        sessionId: this.identity.sessionId,
-        idleForMs: Math.max(0, nowUnixMs - idleSinceUnixMs),
-      },
+  /*
+   * The page asks for recording to pause: what is on screen from now on is
+   * not to be recorded. The open chunk goes out with a paused marker at its
+   * end, rrweb stops, and nothing - no DOM, input, request, console line,
+   * error, click or signal - is captured until resume(). The session stays
+   * open; the visitor's input keeps it alive and resumes nothing.
+   *
+   * Before start() it is remembered, and start() begins paused: everything
+   * is armed, nothing observed (see start()). A recorder already paused for
+   * idle simply becomes held by the page as well.
+   */
+  public pause(): void {
+    if (this.stopped || this.pageAskedPause) {
+      return;
+    }
+
+    this.pageAskedPause = true;
+
+    debugLog("recording-paused-page", "The page paused recording.", {
+      sessionId: this.identity.sessionId,
+    });
+
+    this.hold();
+  }
+
+  /*
+   * Hold capture for the page: the page's pause(), or the replay policy on
+   * a page it keeps out. Holding what is already held changes nothing.
+   */
+  private hold(): void {
+    if (this.pausedByPage) {
+      return;
+    }
+
+    this.pausedByPage = true;
+
+    if (!this.started || this.pausedForIdle) {
+      return;
+    }
+
+    const nowUnixMs: number = Date.now();
+
+    this.pauseCapture(nowUnixMs, nowUnixMs, true);
+  }
+
+  /*
+   * The page lets recording go on: the same session, opening on a fresh
+   * snapshot of what is on screen now, with the resumed marker behind it -
+   * exactly as an idle pause ends. A session that ended while it was paused
+   * (the idle window ran out) starts the next one instead, as the visitor's
+   * return after an idle seal does.
+   */
+  public resume(): void {
+    if (!this.pageAskedPause) {
+      return;
+    }
+
+    this.pageAskedPause = false;
+
+    debugLog("recording-resumed-page", "The page resumed recording.", {
+      sessionId: this.identity.sessionId,
+    });
+
+    this.release();
+  }
+
+  /*
+   * Let capture go on, once nothing holds it: a page the replay policy keeps
+   * out stays unrecorded whatever the page's resume() says, and the page's
+   * own pause() outlasts the policy.
+   */
+  private release(): void {
+    if (this.pageAskedPause || this.policyHolds || !this.pausedByPage) {
+      return;
+    }
+
+    this.pausedByPage = false;
+
+    if (this.stopped || !this.started) {
+      return;
+    }
+
+    if (this.sealedForIdle) {
+      this.wakeFromIdle();
+      return;
+    }
+
+    this.resumeFromIdlePause();
+  }
+
+  // May a recording hold the page now at the address (issue #7502)?
+  private isPageRecorded(): boolean {
+    return isSessionReplayPageRecorded(
+      this.extendedConfig.pageRules,
+      CustomSignalDetector.pagePathsOf(this.windowRef.location),
     );
+  }
+
+  /*
+   * The address changed (RouteRecorder asks before it reads it): may the
+   * recording name the page now there?
+   *
+   * Not when the replay policy keeps it out. Capture is held there and then,
+   * inside the history call or the popstate listener that told us - so
+   * rrweb stops before the router draws the page, and what it was about to
+   * observe of it is dropped with it.
+   *
+   * Not yet when the policy records it but held the page before: the router
+   * has not drawn it yet, and the snapshot capture goes on with must be of
+   * this page, not of the one the policy kept out (schedulePolicyRelease).
+   */
+  private allowsPage(kind: RecordedRoute["kind"]): boolean {
+    if (this.isPageRecorded()) {
+      if (this.policyHolds) {
+        this.schedulePolicyRelease(kind);
+        return false;
+      }
+
+      return true;
+    }
+
+    if (!this.policyHolds) {
+      this.policyHolds = true;
+
+      debugLog(
+        "recording-paused-page-rule",
+        "The replay policy does not record this page; recording paused.",
+        { sessionId: this.identity.sessionId },
+      );
+
+      this.hold();
+    }
+
+    return false;
+  }
+
+  /*
+   * Recording goes on, on a page the policy records, once the router has
+   * drawn it: after the next frame, then one task, as the route's own
+   * snapshot waits (RouteRecorder.deferSnapshot) - and only if the page is
+   * still one it records then. The route to it is recorded behind the
+   * fresh snapshot, from the last page the recording held. A burst of
+   * address changes schedules one release each; the first to find the
+   * page recorded lets go, and the others find nothing held.
+   */
+  private schedulePolicyRelease(kind: RecordedRoute["kind"]): void {
+    const releaseNow: () => void = (): void => {
+      setTimeout((): void => {
+        if (!this.policyHolds || this.stopped || !this.isPageRecorded()) {
+          return;
+        }
+
+        this.policyHolds = false;
+        this.release();
+
+        // A session that began on a page the policy kept out begins here.
+        if (!this.entryUrl) {
+          this.entryUrl = this.scrubUrl(this.windowRef.location.href);
+        }
+
+        this.routeRecorder.handle(kind, this.windowRef, true);
+      }, 0);
+    };
+
+    try {
+      this.windowRef.requestAnimationFrame(releaseNow);
+    } catch {
+      releaseNow();
+    }
+  }
+
+  /*
+   * Where a new recording begins: chunk 0 carries it as meta.entryUrl, and
+   * routes[] starts with it. Nothing while the replay policy keeps the page
+   * out of recordings: the first page it records begins the recording then
+   * (schedulePolicyRelease).
+   */
+  private beginAtCurrentPage(): void {
+    this.entryUrl = this.policyHolds
+      ? ""
+      : this.scrubUrl(this.windowRef.location.href);
+
+    if (this.entryUrl) {
+      this.chunker.addRoute(this.entryUrl);
+    }
+  }
+
+  public isPausedByPage(): boolean {
+    return this.pausedByPage;
   }
 
   /*
@@ -2021,6 +2393,8 @@ export default class Recorder {
     const nowUnixMs: number = Date.now();
     const pausedAtUnixMs: number = this.idlePausedAtUnixMs;
     const owesResumeMarker: boolean = this.idlePauseMarkerSent;
+    const pauseReason: SessionReplayPauseReason | undefined =
+      this.idlePauseReason;
 
     this.resumeObservingPage();
 
@@ -2029,6 +2403,10 @@ export default class Recorder {
         pausedAtUnixMs: pausedAtUnixMs,
         resumedAtUnixMs: Math.max(pausedAtUnixMs, nowUnixMs),
       };
+
+      if (pauseReason) {
+        resumed.reason = pauseReason;
+      }
 
       this.emitCustomEvent(SessionReplayCustomEventTag.IdleResumed, resumed);
 
@@ -2072,12 +2450,19 @@ export default class Recorder {
    * a caller opening a new recording would otherwise ask for.
    */
   private resumeObservingPage(): boolean {
-    if (!this.pausedForIdle) {
+    /*
+     * Held by the page: a rotation, an adopted sibling session or a page
+     * back from the back/forward cache changes which session the footage
+     * belongs to, but still records none of it until resume(). rrweb is
+     * not running, so the snapshot a caller takes instead does nothing.
+     */
+    if (!this.pausedForIdle || this.pausedByPage) {
       return false;
     }
 
     this.pausedForIdle = false;
     this.idlePauseMarkerSent = false;
+    this.idlePauseReason = undefined;
 
     if (this.stopRrweb) {
       return false;
@@ -2157,11 +2542,20 @@ export default class Recorder {
     this.identity = { ...this.identity, tabId: tabId };
     this.customEventsInChunk = 0;
     this.customEventsDroppedInChunk = 0;
+    this.customSignalsInChunk = 0;
 
     this.recordOnInSameSession(now);
   }
 
   private onFrustrationSignal(signal: FrustrationSignal): void {
+    /*
+     * A rage or dead click on a part of the page the page asked not to be
+     * recorded: not counted against a recording that holds none of it.
+     */
+    if (this.pausedByPage) {
+      return;
+    }
+
     if (signal.kind === "rage-click") {
       this.chunker.countSignal("rageClickCount");
     } else if (signal.kind === "dead-click") {
@@ -2173,6 +2567,48 @@ export default class Recorder {
     }
 
     this.trigger(SessionReplayTriggerReason.Frustration);
+  }
+
+  /*
+   * One of the application's own signals. Marked on the timeline and
+   * counted on the chunk like the built-in four; one that counts as
+   * frustration also starts an upload under "On error or frustration",
+   * exactly as a rage click does. Nothing while paused for idle, like
+   * track(): a background error on an unattended tab is not something the
+   * visitor went through.
+   */
+  private onCustomSignal(hit: CustomSignalHit): void {
+    if (this.stopped || this.pausedForIdle) {
+      return;
+    }
+
+    if (
+      this.customSignalsInChunk >=
+      SESSION_REPLAY_MAX_CUSTOM_SIGNAL_EVENTS_PER_CHUNK
+    ) {
+      return;
+    }
+
+    this.customSignalsInChunk++;
+
+    const payload: SessionReplayCustomSignalPayload = {
+      name: hit.name,
+      trigger: hit.trigger,
+      isFrustration: hit.isFrustration,
+      atUnixMs: hit.atUnixMs,
+    };
+
+    if (hit.x !== undefined && hit.y !== undefined) {
+      payload.x = hit.x;
+      payload.y = hit.y;
+    }
+
+    this.emitCustomEvent(SessionReplayCustomEventTag.CustomSignal, payload);
+    this.chunker.countCustomSignal(hit.name, hit.isFrustration);
+
+    if (hit.isFrustration) {
+      this.trigger(SessionReplayTriggerReason.Frustration);
+    }
   }
 
   /*
@@ -2193,7 +2629,18 @@ export default class Recorder {
      * that ended minutes before it - would. A person asking (Manual) still
      * counts; captureSession() resumes capture before it gets here.
      */
-    if (this.pausedForIdle && reason !== SessionReplayTriggerReason.Manual) {
+    /*
+     * The sample draw is not something that happened on the page: it is
+     * decided from the session id, when a session starts. A session that
+     * starts while the page holds recording paused - a recorder started
+     * after a queued pause(), a page back from the back/forward cache on a
+     * new session - is still a sampled one, and uploads once resumed.
+     */
+    if (
+      this.pausedForIdle &&
+      reason !== SessionReplayTriggerReason.Manual &&
+      reason !== SessionReplayTriggerReason.Sampled
+    ) {
       return;
     }
 
@@ -2706,6 +3153,7 @@ export default class Recorder {
     this.droppedEvents = 0;
     this.customEventsInChunk = 0;
     this.customEventsDroppedInChunk = 0;
+    this.customSignalsInChunk = 0;
 
     this.identity = next;
     this.adoptSessionUser();
@@ -2722,8 +3170,7 @@ export default class Recorder {
      * user left hours ago. The new chunker is re-seeded for the same reason:
      * its routes list starts empty.
      */
-    this.entryUrl = this.scrubUrl(this.windowRef.location.href);
-    this.chunker.addRoute(this.entryUrl);
+    this.beginAtCurrentPage();
 
     this.lastUserActivityUnixMs = nowUnixMs;
     this.lastTouchedUnixMs = nowUnixMs;
@@ -3004,8 +3451,7 @@ export default class Recorder {
      * Where THIS tab began, like any page load: chunk 0 carries it as
      * meta.entryUrl, and routes[] starts with it.
      */
-    this.entryUrl = this.scrubUrl(this.windowRef.location.href);
-    this.chunker.addRoute(this.entryUrl);
+    this.beginAtCurrentPage();
 
     /* Returning is activity; written through on the next tick. */
     this.lastUserActivityUnixMs = nowUnixMs;
@@ -3090,6 +3536,7 @@ export default class Recorder {
     this.identity = { ...this.identity, tabId: tabId };
     this.customEventsInChunk = 0;
     this.customEventsDroppedInChunk = 0;
+    this.customSignalsInChunk = 0;
 
     /*
      * 3. A session that changed while the page was away is a different
@@ -3196,6 +3643,7 @@ export default class Recorder {
 
     this.customEventsInChunk = 0;
     this.customEventsDroppedInChunk = 0;
+    this.customSignalsInChunk = 0;
   }
 
   private buildEnvelope(
@@ -3330,6 +3778,20 @@ export default class Recorder {
       shed.push("tags");
     }
 
+    /*
+     * The application's own signal counts, only past everything above:
+     * twenty names of forty characters fit with room to spare, so this is
+     * for names written almost entirely in escaped characters. Their
+     * markers are still in the payload.
+     */
+    if (
+      Recorder.envelopeBytes(envelope) > MAX_ENVELOPE_JSON_BYTES &&
+      envelope.signals.customSignals
+    ) {
+      delete envelope.signals.customSignals;
+      shed.push("customSignals");
+    }
+
     if (
       Recorder.envelopeBytes(envelope) > MAX_ENVELOPE_JSON_BYTES &&
       envelope.fidelityNotices.length > 0
@@ -3444,6 +3906,15 @@ export default class Recorder {
      */
     if (this.visitorId) {
       meta.visitorId = this.visitorId;
+    }
+
+    /*
+     * The page's own app version (the appVersion init option, issue #6625),
+     * so Product Analytics breaks this session down by release. Left off
+     * when the page set none, so a chunk carries what it always carried.
+     */
+    if (this.initOptions.appVersion) {
+      meta.appVersion = this.initOptions.appVersion;
     }
 
     return meta;
@@ -4126,6 +4597,9 @@ export default class Recorder {
       this.customEventsInChunk >= SESSION_REPLAY_MAX_CUSTOM_EVENTS_PER_CHUNK
     ) {
       this.customEventsDroppedInChunk++;
+
+      /* A signal the event names is the application's, not track()'s cap. */
+      this.customSignalDetector.notifyEvent(name, Date.now());
       return;
     }
 
@@ -4141,6 +4615,7 @@ export default class Recorder {
           properties,
           CUSTOM_EVENT_PROPERTY_LIMITS,
         ),
+        this.extendedConfig.readableEventPropertyKeys,
       );
 
       if (Object.keys(sanitised).length > 0) {
@@ -4150,6 +4625,9 @@ export default class Recorder {
 
     this.chunker.countSignal("customEventCount");
     this.emitCustomEvent(SessionReplayCustomEventTag.Custom, payload);
+
+    /* After the event, so its marker follows the event it names. */
+    this.customSignalDetector.notifyEvent(name, Date.now());
   }
 
   /*
@@ -4158,6 +4636,14 @@ export default class Recorder {
    * moment it was asked for.
    */
   public captureSession(reason?: string): void {
+    /*
+     * The page paused recording: what is on screen now is what it asked
+     * not to be recorded, so there is nothing here to capture.
+     */
+    if (this.pausedByPage) {
+      return;
+    }
+
     /*
      * An explicit ask for a recording, on a tab whose session ended idle,
      * starts the next session first - so the marker below lands in it
@@ -4248,19 +4734,81 @@ export default class Recorder {
    * Values the host page hands us are page content by another route, so
    * under MaskAllText they get the text mask exactly as a console argument
    * does. Keys are the page's own vocabulary ("plan", "tenant") and stay.
+   *
+   * An event's properties are handed the application's readable event
+   * properties (issue #7501): a listed key keeps its value as written while
+   * the value is a short token; anything else under it is masked. Traits
+   * never are: they describe a person, and keep the mask.
    */
-  private maskStringMap(map: Record<string, string>): Record<string, string> {
-    const masked: Record<string, string> = {};
-
-    for (const key of Object.keys(map)) {
-      masked[key] = this.masking.maskConsoleArgument(map[key] as string);
-    }
-
-    return masked;
+  private maskStringMap(
+    map: Record<string, string>,
+    readableKeys: Array<string> = [],
+  ): Record<string, string> {
+    return maskSessionReplayProperties(
+      map,
+      readableKeys,
+      (value: string): string => {
+        return this.masking.maskConsoleArgument(value);
+      },
+    );
   }
 
   public getSessionId(): string {
     return this.identity.sessionId;
+  }
+
+  /*
+   * The session product analytics files an event under (ProductAnalytics.ts).
+   * A recorder that runs keeps its session itself - idle and duration
+   * rollover, other tabs' rotations. One the replay sample left out stops
+   * at start() and keeps nothing, so the event itself keeps the shared
+   * session alive here, and rolls it over when it went idle, as a running
+   * recorder would have.
+   */
+  public getAnalyticsSessionId(nowUnixMs: number): string {
+    if (this.startDecision === "not-sampled" && !this.consent.isRevoked()) {
+      this.identity = SessionId.resolveSession(
+        nowUnixMs,
+        this.identity.tabId,
+        this.identity.sessionId,
+      );
+    }
+
+    return this.identity.sessionId;
+  }
+
+  /* What a replay chunk would say about consent: "Granted", "NotRequired" or "Unknown". */
+  public getConsentState(): SessionReplayConsentState {
+    return this.consent.getState();
+  }
+
+  /*
+   * Who the session's events belong to, for product analytics: the user
+   * the session belongs to and the traits this page gave, only while the
+   * application captures identity - as on a replay chunk.
+   */
+  public getAnalyticsIdentity(): {
+    userRef: string;
+    traits: Record<string, string> | null;
+  } {
+    if (!this.config.captureUserIdentity || this.consent.isRevoked()) {
+      return { userRef: "", traits: null };
+    }
+
+    return { userRef: this.getSessionUserRef() || "", traits: this.traits };
+  }
+
+  /*
+   * A track() call's properties and a metric() point's attributes, masked
+   * as the replay masks an event's properties: the readable ones kept.
+   */
+  public maskAnalyticsProperties(
+    map: Record<string, string>,
+  ): Record<string, string> {
+    return this.maskStringMap(
+      map,
+      this.extendedConfig.readableEventPropertyKeys,
+    );
   }
 
   public getTabId(): string {
@@ -4416,6 +4964,7 @@ export default class Recorder {
     this.consoleRecorder.stop();
     this.routeRecorder.stop(this.windowRef);
     this.frustrationDetector.stop(this.documentRef);
+    this.customSignalDetector.stop(this.documentRef);
     this.clickRecorder.stop(this.documentRef);
 
     this.documentRef.removeEventListener(

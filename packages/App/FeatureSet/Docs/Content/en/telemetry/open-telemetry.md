@@ -36,7 +36,7 @@ flowchart TB
 
 ## Before you begin
 
-- A OneUptime project in which you can create ingestion keys: project owners and admins can, and so can anyone with the **Create Telemetry Ingestion Key** permission.
+- A OneUptime project in which you can create ingestion keys: Project Owners and Project Admins can, and so can anyone with the Create Ingestion Key permission.
 - An application you can add an OpenTelemetry SDK to, or an OpenTelemetry Collector.
 - Outbound HTTPS (port 443) from your application or collector to `oneuptime.com`, or to your own OneUptime host.
 
@@ -52,7 +52,7 @@ flowchart TB
 2. In the side menu, open **Telemetry & APM** and select **Ingestion Keys**.
 3. Click **Create Ingestion Key**. The dialog fills in a name and picks the **Server** key type, which is what an application or a collector sends with. Rename it if you like, then click **Create Ingestion Key**.
 
-![The Telemetry Ingestion Keys page in Project Settings](/docs/static/images/TelemetryIngestionKeys.png)
+![The "Ingestion Keys" list, with "Create Ingestion Key" ringed](screen:ingestion-keys)
 
 The new key opens on its own page. Copy its **Secret Key** — this is the token you send as `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Using a framework? The [integration guides](https://oneuptime.com/integrations) 
 Install the SDK, the automatic instrumentations and the OTLP/HTTP exporters:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Create the SDK in a file of its own:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Over HTTP, each signal has its own path under the endpoint. SDKs and the collect
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Profiles | `https://oneuptime.com/otlp/v1/profiles` |
 
-For continuous profiling, most profilers send to the Pyroscope-compatible endpoint instead — see [Continuous Profiling](/docs/telemetry/profiles). A collector that exports OTLP profiles must set the exporter's `profiles_endpoint` to `https://oneuptime.com/otlp/v1/profiles`, because by default it posts profiles to a development path that OneUptime does not serve.
+For continuous profiling, most profilers send to the Pyroscope-compatible endpoint instead — see [Profiles](/docs/telemetry/profiles). A collector that exports OTLP profiles must set the exporter's `profiles_endpoint` to `https://oneuptime.com/otlp/v1/profiles`, because by default it posts profiles to a development path that OneUptime does not serve.
 
 ### OTLP over gRPC
 
@@ -373,7 +375,7 @@ OneUptime serves OTLP/gRPC on the same host as the web app, on port 443 over TLS
 
 On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused. If your instance is served over plain HTTP, use OTLP/HTTP.
 
-Two of a key's settings apply to OTLP/HTTP only: its **Requests Per Minute Limit** and its **Pinned Service Name**. Data sent over gRPC keeps the `service.name` it was sent with, and is not counted against the limit.
+One of a key's settings applies to OTLP/HTTP only: its **Pinned Service Name**. Data sent over gRPC keeps the `service.name` it was sent with.
 
 ### Responses
 
@@ -387,7 +389,7 @@ OneUptime answers an export as soon as the data is queued, and the data appears 
 | `413` | — | The request is larger than the size limit. | Send smaller batches. |
 | `415` | — | Unsupported `Content-Encoding`. | Use `gzip`, `deflate` or `zstd`, or no compression. |
 | `422` | `PERMISSION_DENIED` | The key is disabled, or it is a Browser key used outside its allowed origins. | Re-enable the key, or send with a Server key. |
-| `429` | — | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
+| `429` | `RESOURCE_EXHAUSTED` | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
 | `503` | `UNAVAILABLE` | OneUptime is starting up, or the ingest queue is unavailable. | Nothing: OTLP exporters retry `503` by themselves. |
 
 `401`, `402`, `413`, `415` and `422` are permanent errors for OTLP exporters: the exporter drops the batch and logs the error rather than retrying it.

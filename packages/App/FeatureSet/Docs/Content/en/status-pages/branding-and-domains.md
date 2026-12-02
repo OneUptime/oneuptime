@@ -1,6 +1,9 @@
 # Status Page Branding & Domains
 
-Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Branding** page card by card, then puts the page on your domain: add the domain, add one DNS record, and the free SSL certificate follows on its own.
+Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Branding** page card by card, then puts the page on your domain: add the domain, add its DNS records, and the free SSL certificate follows on its own.
+
+> [!TIP]
+> New here? Follow the guide first: [Publish a Status Page](/docs/guides/status-page).
 
 :::cards
 - [The Branding page](#the-branding-page): Logo, theme, title, favicon, links, footer, colors and languages.
@@ -15,17 +18,17 @@ Open a status page, and the side menu's **Branding** section has three items:
 
 | Page | What you set there |
 | ---- | ------------------ |
-| **Branding** | Logo and cover image, the theme (light, dark, or as each visitor's device is set), page title and description, favicon, header links, the overview page description, the copyright line and footer links. Folded under **More settings**: history chart colors, languages and search engine indexing. |
+| **Branding** | Logo and cover image, the theme (light, dark, or as each visitor's device is set), header links, the intro text, the copyright line and footer links. Folded under **More settings**: the page title and search engine description, the favicon, history chart colors, languages and search engine indexing. |
 | **Custom Domains** | Your own domain, its DNS record, and its free SSL certificate. |
 | **HTML, CSS & JavaScript** | Header HTML, footer HTML, custom CSS, custom JavaScript. |
 
-Three things that look like branding are on **Status Pages → your page → Advanced → Advanced Settings** (`{id}/settings`) instead, because they decide what the page shows rather than how it looks: the overall uptime percent, which monitor statuses count against uptime, and the "Powered by OneUptime" line. The first two are rows of the **What your status page shows** card there, and the line has a card of its own, folded under **More settings** just under it.
+Three things that look like branding are on **Status Pages → your page → Advanced → Settings** (`{id}/settings`) instead, because they decide what the page shows rather than how it looks: the overall uptime percent, which monitor statuses count against uptime, and the "Powered by OneUptime" line. The first two are rows of the **What your status page shows** card there, and the line has a card of its own, folded under **More settings** just under it.
 
 Branding used to be split across separate **Essential Branding**, **Header**, **Footer**, **Overview Page** and **Languages** screens. Their old addresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` and `{id}/languages`) now open the **Branding** page, so old bookmarks and links still work.
 
 ## The Branding page
 
-**Status Pages → your page → Branding → Branding** (`{id}/branding`). Each card saves on its own. After the logo, the theme, the title and the favicon, the cards follow your status page from top to bottom: the header's links, the text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom.
+**Status Pages → your page → Branding → Branding** (`{id}/branding`). Each card saves on its own. After the logo and the theme, the cards follow your status page from top to bottom: the header's links, the intro text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom: the title and search engine description, the favicon, the history chart's colors, the languages and search engine indexing.
 
 ### Logo and cover image
 
@@ -39,6 +42,8 @@ The first card, **Logo and Cover Image**, has an **Edit Images** button that ope
 The logo, the dark theme logo, the cover image and the favicon are files uploaded in the status page's own project, and that is checked whenever one is saved — from the dashboard, the API, Terraform or a workflow. A file uploaded in another project is refused with the words a file that no longer exists gets: "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again.", "The cover image's file could not be found. Upload the cover image again." or "The favicon's file could not be found. Upload the favicon again." Uploading the image again from the page fixes it.
 
 Your status page shows only images of its own project; an image it cannot show is left out, as if the page had none. The dashboard, the API and Terraform read the page's images the same way: an image of another project comes back as no image at all. The emails the page sends — to subscribers, and to private users about their sign-in — show its logo the same way: a logo the page cannot show is left out of them too, rather than shown as a broken image.
+
+Those emails carry the logo inside them, so it shows even where a mail client loads no images from the internet or cannot reach OneUptime: a PNG, JPEG, GIF, WebP or SVG logo goes in as an image sized for the email's header. An SVG logo whose words are text, rather than shapes, is shown from its address instead, because the server has no font to draw the words with: turn the text into outlines in your design tool, or upload a PNG.
 
 ### Theme
 
@@ -60,18 +65,25 @@ The theme is in the page's HTML, so the page is drawn in it from the start: a da
 
 Your custom CSS and HTML apply in both themes; [Custom HTML, CSS and JavaScript](#custom-html-css-and-javascript) says how to style the dark one.
 
-### Title, description and favicon
-
-- **Title and Description** — the page's name in the browser tab and in subscriber emails, and the description search engines show. **Edit** opens **Page Title** (placeholder `e.g., Acme Status`) and **Page Description**. Search engines and link previews show these, so write them for a customer, not for your team.
-- **Favicon** — **Edit Favicon** opens the **Favicon** upload: the small icon in the browser tab.
-
 ### Header links
 
 The **Header Links** table holds the links in the status page's header, such as your website, your docs or a support portal. Each link has a **Title** and a **Link** (a URL, placeholder `https://link.com`), and you reorder them by dragging. With none, the table says what they are for, with **Add Header Link** under it.
 
-### Overview page description
+### Intro text
 
-**Overview Page Description** is the first thing on the status page's overview, above the announcements, the overall status and your resources. **Edit Description** opens a markdown field. Use it for a sentence of context: what this page covers, and where to go for support. An image you put in it is shown to every visitor of the page.
+**Intro Text** is the first thing visitors read on the status page's overview, above the announcements, the overall status and your resources. **Edit Intro Text** opens a markdown field. It was called **Overview Page Description**. Use it for a sentence of context: what this page covers, and where to go for support. An image you put in it is shown to every visitor of the page.
+
+### Three descriptions, three readers
+
+A status page has three descriptions, each named for who reads it:
+
+| Field | Where it is set | Who reads it |
+| --- | --- | --- |
+| **Internal Description** | The **Status Page Details** card on the page's **Overview** | Your team only. Visitors never see it. |
+| **Search Engine Description** | **Title and Search Engine Description**, under **More settings** on **Branding** | Search engines and link previews. |
+| **Intro Text** | **Intro Text** on **Branding** | Visitors, at the top of the status page. |
+
+To change what visitors read on the page, edit the **Intro Text**.
 
 ### Footer
 
@@ -82,7 +94,12 @@ Header links are for navigation; footer links are for the fine print, such as le
 
 ### More settings
 
-The last section of the page is folded under **More settings**, because few people ever change what is in it. Folded, its header names its four sections — **Default Bar Color**, **Bar Color Rules**, **Languages** and **Search Engine Indexing** — and shows each one that differs from what a new status page starts with: a default bar color other than the green every page starts with, bar color rules other than the recommended ones, a default language other than English, a shorter list of languages, or search engine indexing turned off. Click it to open it: it is one card, its sections one under the other, each with its own title, separated by dividers.
+The last section of the page is folded under **More settings**, because few people ever change what is in it. Folded, its header names its first four sections — **Title and Search Engine Description**, **Favicon**, **Default Bar Color** and **Bar Color Rules** — then how many more there are (**Languages** and **Search Engine Indexing**), and shows each one that differs from what a new status page starts with: a page title or search engine description, a favicon, a default bar color other than the green every page starts with, bar color rules other than the recommended ones, a default language other than English, a shorter list of languages, or search engine indexing turned off. Click it to open it: it is one card, its sections one under the other, each with its own title, separated by dividers.
+
+**Title and search engine description, and favicon.** Set once, if ever, and neither is what visitors read on the page, which is the **Intro Text**.
+
+- **Title and Search Engine Description** — the page's name in the browser tab and in subscriber emails, and the description search engines show. **Edit** opens **Page Title** (placeholder `e.g., Acme Status`) and **Search Engine Description**. Search engines and link previews show these, so write them for a customer, not for your team.
+- **Favicon** — **Edit Favicon** opens the **Favicon** upload: the small icon in the browser tab.
 
 **History chart colors.** Besides the **Theme**, these are the only built-in color controls on a status page. Each bar of the uptime history is one day.
 
@@ -101,7 +118,7 @@ A day the page has no data for is always drawn gray with diagonal stripes, whate
 
 A day's uptime is measured over the part of the day that has data, counting the statuses chosen in **Counts as downtime**. The recommended colors differ in lightness as well as in hue, so people with red-green color blindness, about one man in twelve, can tell them apart; the Operational green and Offline red that monitor statuses start with look almost the same to them. A page created before these rules, or through the API or Terraform, has no rules until you add some: an empty **Bar Color Rules** table and **Bar Color Preview** both offer **Use Recommended Rules**. Through the API, send `"miscDataProps": {"addRecommendedBarColorRules": true}` with the request that creates the status page.
 
-How many days the chart covers is not set here. That is **Uptime History** in the **What your status page shows** card on **Advanced → Advanced Settings**, from 1 to 90 days. Which monitor statuses count as down is **Counts as downtime**, in the same row of that card.
+How many days the chart covers is not set here. That is **Uptime History** in the **What your status page shows** card on **Advanced → Settings**, from 1 to 90 days. Which monitor statuses count as down is **Counts as downtime**, in the same row of that card.
 
 **Languages.** The **Languages** section sets the language switcher visitors get in the page footer. **Edit Languages** opens two fields:
 
@@ -110,7 +127,7 @@ How many days the chart covers is not set here. That is **Uptime History** in th
 | **Default Language** | The language first-time visitors see, picked from a list that names each language natively and in English (`Deutsch (German)`). It defaults to English, and visitors can always switch from the footer. Subscribers are written to in it too, unless they subscribed while reading the page in another language. |
 | **Enabled Languages** | A multi-select, placeholder `All languages`. Leave it empty and every supported language is offered; choose a few and the footer lists only those. |
 
-Seventeen languages ship with OneUptime: English, German, French, Spanish, Italian, Portuguese, Dutch, Danish, Norwegian, Swedish, Russian, Japanese, Korean, Chinese (Simplified), Chinese (Traditional), Hindi and Persian. Persian reads right to left, so a page shown in Persian is laid out from the right, from its first moment when Persian is its default language. Its uptime bars still run from the oldest day on the left.
+Eighteen languages ship with OneUptime: English, German, French, Spanish, Italian, Portuguese, Dutch, Danish, Norwegian, Swedish, Russian, Japanese, Korean, Chinese (Simplified), Chinese (Traditional), Hindi, Persian and Arabic. Persian and Arabic read right to left, so a page shown in either is laid out from the right, from its first moment when that language is its default. Its uptime bars still run from the oldest day on the left.
 
 **Search Engine Indexing.** One switch, **Allow Search Engines to Index this Status Page**, decides whether Google, Bing and other search engines may list the page. It is on by default. There is no **Edit** button: the switch saves the moment you flip it. Switch it off and the page is served with `noindex, nofollow` (a robots meta tag and an `X-Robots-Tag` header); anyone with the link can still open it. Search engines can take a few weeks to drop a page they have already indexed. The switch covers the page on its custom domains only. Its preview URL is always served with `noindex, nofollow`, so a status page shows up in search results only once it has a custom domain.
 
@@ -119,7 +136,7 @@ Seventeen languages ship with OneUptime: English, German, French, Spanish, Itali
 
 ## Uptime percent and downtime statuses
 
-Both are in the **Uptime History** row of the **What your status page shows** card on **Status Pages → your page → Advanced → Advanced Settings** (`{id}/settings`). There is no **Edit** button: each saves the moment you change it.
+Both are in the **Uptime History** row of the **What your status page shows** card on **Status Pages → your page → Advanced → Settings** (`{id}/settings`). There is no **Edit** button: each saves the moment you change it.
 
 - **Show Overall Uptime Percent** — a switch, off by default. While it is on, **Precision** beside it picks how many decimals the percentage shows: `99%`, `99.9%`, `99.99%` (the default) or `99.999%`. On OneUptime Cloud, turning the percentage on needs the **Scale** plan; its precision can be changed on every plan.
 - **Counts as downtime** — the monitor statuses, as colored chips, whose time counts against uptime on this page. This is where you decide whether, say, a degraded status counts against uptime. At least one status stays picked.
@@ -153,20 +170,20 @@ On OneUptime Cloud, adding or changing any of them needs the **Growth** plan. Em
 
 By default a status page is reachable at the preview URL on its **Overview** screen. To put it on your own hostname, go to **Status Pages → your page → Branding → Custom Domains** (`{id}/domains`).
 
-The **Custom Domains** card says what to do: point each domain's CNAME record to your installation's status page CNAME record, and OneUptime issues the domain's SSL certificate and renews it for you. With nothing set up, the table says **No custom domains found**, with **Create Status Page Domain** under it. The table has two columns, **Domain** and **Status**, and filters for **Domain**, **CNAME Valid** and **SSL Provisioned**.
+The **Custom Domains** card says what to do: point each domain's CNAME record to your installation's status page CNAME record, and OneUptime issues the domain's SSL certificate and renews it for you. With nothing set up, the table says **No custom domains yet**, with **Add Custom Domain** under it. The table has two columns, **Domain** and **Status**, and filters for **Domain**, **CNAME Valid** and **SSL Provisioned**.
 
-Putting the page on your domain takes three steps, and only the first two are yours:
+Putting the page on your domain takes three steps, all on this page, and only the first two are yours:
 
-1. **Add the domain**: a subdomain and one of your verified domains.
-2. **Add its CNAME record** at your DNS provider. The **DNS Setup** dialog shows the record as soon as you add the domain.
-3. **The free SSL certificate is issued automatically** once the record is found. There is no button to press.
+1. **Add the domain**: type the address people will open, such as `status.yourcompany.com`.
+2. **Add its DNS records** at your DNS provider. The **DNS Setup** dialog shows them: a CNAME record for the address and, the first time the project uses a domain, a TXT record that shows the project owns it.
+3. **The free SSL certificate is issued automatically** once the records are found. There is no button to press.
 
 ```mermaid title="From a new custom domain to HTTPS"
 flowchart TB
-    A["Add the domain"] --> B["DNS Setup shows the CNAME record"]
-    B --> C["Add the record at your DNS provider"]
-    C --> D{"Record found?"}
-    D -->|"Not yet"| E["Check now, or the check every 15 minutes"]
+    A["Type the address"] --> B["DNS Setup shows the records"]
+    B --> C["Add them at your DNS provider"]
+    C --> D{"Records found?"}
+    D -->|"Not yet"| E["Check now says what it found"]
     E --> D
     D -->|"Yes"| F["Domain verified"]
     F --> G["Free certificate ordered from Let's Encrypt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Before you start
 
-- **The parent domain must be verified.** The **Domain** dropdown lists only the domains verified under **Project Settings → Advanced → Domains**, where you prove you own a domain with a TXT record. The **Add a domain** link beside the field opens that page in a new tab.
-- **Your installation needs a status page CNAME record.** OneUptime Cloud has one. On a self-hosted installation, set it to a hostname that points at your OneUptime server (an A record), and make sure the server answers on port 80, where Let's Encrypt checks it. Without it, the card and the **DNS Setup** dialog say "Custom Domains not enabled for this OneUptime installation" instead of showing a record.
+- **Your installation needs a status page CNAME record.** OneUptime Cloud has one. On a self-hosted installation, set it to a hostname that points at your OneUptime server (an A record), and make sure the server answers on ports 80 and 443: visitors and Let's Encrypt reach every custom domain there. Without it, the card and the **DNS Setup** dialog say "Custom Domains not enabled for this OneUptime installation" instead of showing a record.
+- **A self-hosted server is checked first.** **Add Custom Domain** and **DNS Setup** say what the server still needs before any custom domain can work, under "This server is not ready for custom domains yet": whether the CNAME record setting is set, whether its hostname resolves, whether it reaches this OneUptime on port 80 and accepts connections on port 443, and whether the server issues free certificates. Each line says what to change and where. The checks run from the server itself, so people outside your network must reach the hostname on the same ports.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Adding the domain
 
 :::steps
-#### Open Create Status Page Domain
+#### Open Add Custom Domain
 
-On **Custom Domains**, click **Create Status Page Domain**. The dialog is one page.
+On **Custom Domains**, click **Add Custom Domain**. The dialog asks for one thing.
 
-#### Enter the subdomain
+#### Type the address
 
-In **Subdomain** (placeholder `status (leave blank for root)`), enter only the label, such as `status`, not the whole hostname. Leave it blank, or enter `@`, to use the root (apex) domain.
-
-#### Pick the domain
-
-In **Domain** (placeholder `Select domain`), pick one of your verified domains. A domain you have not verified is not listed, because it would be refused.
+In **Domain** (placeholder `status.example.com`), type the whole address people will open, such as `status.yourcompany.com`. A pasted link works too: only its hostname is kept. To use the root of a domain, type the domain itself.
 
 #### Keep the free certificate, or upload your own
 
-**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required.
+**More fields** is folded, and its header says which certificate the domain will use: "We issue a free SSL certificate for this domain and renew it automatically." Open it only to use a certificate of your own: switch **Upload Custom Certificate** on, then paste the **Certificate** and the **Certificate Private Key** in PEM format. Both are then required. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong.
 
-#### Create the domain
+#### Continue
 
-Click **Create Status Page Domain**. The dialog closes and the new domain's **DNS Setup** opens, with the record to add.
+Click **Continue**. If the project has verified the domain the address is on, the domain is added and its **DNS Setup** opens, with the CNAME record to add. If it has not, OneUptime adds that domain to **Project Settings → Advanced → Domains**, and **DNS Setup** opens with both records, so you verify the domain right there, without leaving the page.
 :::
 
-A domain's full name is fixed when you add it, so **Edit** changes only its certificate. To use a different subdomain, add that domain and delete the old one. A name a dashboard or a form already uses, in any project, is refused: one domain shows one status page, dashboard or form.
+A domain's full name is fixed when you add it, so **Edit** changes only its certificate. On a domain that serves your own certificate, **Certificate Private Key** is empty in the **Edit** dialog: leave it blank to keep the stored key, which is all a certificate renewed with the same key needs, or paste a new key. On a domain on the free certificate, switching **Upload Custom Certificate** on asks for the key. To use a different address, add that one and delete the old one. A name a dashboard or a form already uses, in any project, is refused: one domain shows one status page, dashboard or form.
+
+Adding a domain to the project takes permission to create project domains (**Create Domain**, or Project Owner or Project Admin), and verifying it takes **Edit Domain**. Without them, the dialog says who can do it.
 
 ### DNS Setup and verification
 
-The **DNS Setup** dialog shows the record to add at your DNS provider, one field per row, each with a copy button:
+The **DNS Setup** dialog shows each record still needed at your DNS provider, one field per row, each with a copy button:
 
-| Field | What to enter |
-| ----- | ------------- |
-| **Type** | `CNAME` |
-| **Name** | The full domain you added, for example `status.yourcompany.com` |
-| **Value** | Your installation's status page CNAME record |
+| Record | **Type** | **Name** | **Value** |
+| ------ | -------- | -------- | --------- |
+| Shows the project owns the domain, until it is verified | `TXT` | The domain, for example `yourcompany.com` | Its verification text, `oneuptime-verification-…` |
+| Points the address to OneUptime | `CNAME` | The full address, for example `status.yourcompany.com` | Your installation's status page CNAME record |
+
+You add the TXT record once per domain: every later address on it needs only its CNAME record. For an address under the domain the two sit on different names, because a name with a CNAME record can have no other record; for the root of the domain, the ALIAS or flattened CNAME record sits beside the TXT record.
 
 > [!NOTE]
 > For a root domain, one with no subdomain, the dialog adds a note: many DNS providers do not allow a CNAME record there. Use your provider's ALIAS, ANAME or CNAME flattening record with the same value instead.
 
-OneUptime checks every unverified domain every 15 minutes and verifies yours as soon as its record is live, whether or not you come back. To check right away, click **Check now**:
+Click **Check now** to look the records up at once. It checks the TXT record first, and as soon as that is found, adds the domain to the status page and checks its CNAME record. Each record then shows its own status, **Found**, **Wrong value**, **Not found yet** or **Could not check**, and under it what OneUptime looked up and what came back, with what to change:
 
-- **The record is not found yet.** The dialog stays open and says which record it looked for. A new DNS record can take a while to show up: click **Check now** again later, or leave it to the 15-minute check.
-- **The record is found.** The dialog says "Your CNAME record is verified." and what happens to the certificate next. The free certificate is ordered at that moment.
+- "We looked up the CNAME record of status.yourcompany.com and got nothing." The record is not there yet, or not yet visible: a new record can take a while to show up.
+- "We looked up the CNAME record of status.yourcompany.com and got other.example.net, but expected oneuptime.yourcompany.com." The record points somewhere else: change its value.
+- "We looked up the CNAME record of status.yourcompany.com and got nothing, but the name answers with the address 203.0.113.10." The name has an A record, or its DNS provider proxies or flattens it (Cloudflare's orange cloud does), which hides the CNAME record from everyone: replace the A record, or set the name to DNS only.
 
-Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
+OneUptime follows the whole CNAME chain, so a record that points at a name of your own, which points at your installation's record, counts. So does a name whose requests reach OneUptime, even when its DNS provider hides the CNAME record.
+
+Once the CNAME record is found, the dialog says "Your CNAME record is verified." and what happens to the certificate next. The free certificate is ordered at that moment. If requests to the address still do not reach OneUptime, for example because a proxy in front of a self-hosted server does not pass the address on, the dialog says so: the certificate cannot be issued until they do.
+
+OneUptime checks the CNAME record of every unverified domain every 15 minutes and verifies yours as soon as it is live, whether or not you come back. Until a domain is verified and its certificate is in place, its row has a **DNS Setup** action that opens the same dialog. On a verified domain whose certificate order keeps failing, or whose certificate has expired, **Check now** there orders again and shows why the last order failed. It orders at most once per domain every 15 minutes; in between, OneUptime keeps retrying on its own.
 
 ### SSL certificates
 
@@ -265,7 +286,7 @@ Its dialog, **Reissue SSL Certificate for this Status Page**, asks Let's Encrypt
 
 The action does not appear on a domain using a certificate you uploaded: there is no Let's Encrypt certificate to reissue, so upload a new one by editing the domain instead. It also does not appear before the domain's first certificate is ordered, which happens on its own once its CNAME record is verified.
 
-The same button, with the same 24 hour limit, is on dashboard custom domains under **Dashboards → your dashboard → Branding → Custom Domains**, which work the same way as status page custom domains: see [Sharing & Public Dashboards](/docs/dashboards/sharing#custom-domains).
+The same button, with the same 24 hour limit, is on dashboard custom domains under **Dashboards → your dashboard → Public Link → Custom Domains**, which work the same way as status page custom domains: see [Sharing & Public Dashboards](/docs/dashboards/sharing#custom-domains).
 
 ### Reading the domain Status column
 
@@ -283,7 +304,7 @@ The **Status** column says where each domain is on its way to HTTPS, in one of e
 | Verified. Uses your own proxy's HTTPS. | On a self-hosted installation without a Let's Encrypt account key, the record is verified and the domain is live. Its HTTPS is up to your own proxy, unless you upload a certificate. |
 
 :::details A domain stays on "Waiting for DNS" long after I added the record
-Check that the record's name is the full domain, such as `status.yourcompany.com`, and that its value matches your installation's CNAME record exactly. On a root domain, use an ALIAS, ANAME or flattened CNAME record. Then click **Check now** in **DNS Setup**.
+Open **DNS Setup** and click **Check now**: under the record, it says what OneUptime looked up and what came back. Check that the record's name is the full domain, such as `status.yourcompany.com`, and that its value matches your installation's CNAME record. If it says the name answers with an address, the name has an A record or is proxied by its DNS provider: replace the A record, or set the name to DNS only. On a root domain, use an ALIAS, ANAME or flattened CNAME record.
 :::
 
 :::details The Status column says it could not issue a free certificate
@@ -296,11 +317,11 @@ Look for a CAA record on your domain that leaves out `letsencrypt.org`, and, on 
 
 Someone who can only read the domain, such as a Viewer or a Status Page Viewer, still sees the **Status** column and the record to add in **DNS Setup**. For them **Check now** and **Reissue SSL** are locked, and say which permission they need. OneUptime keeps checking every domain and ordering its certificate on its own either way.
 
-The same goes for API keys. A key that can only read status page domains can't call `verify-cname`, `order-ssl` or `reissue-ssl` on `/status-page-domain`. Give it **Read Status Page Domain** and **Edit Status Page Domain** if it needs to.
+The same goes for API keys. A key that can only read status page domains can't call `verify-cname`, `check-dns`, `order-ssl` or `reissue-ssl` on `/status-page-domain`. Give it **Read Status Page Domain** and **Edit Status Page Domain** if it needs to. When the record is not found, `verify-cname` refuses with what it looked up and what came back, in the words **DNS Setup** shows; `check-dns` answers every record it looked up either way.
 
 ## Powered by OneUptime
 
-The "Powered by OneUptime" line is not a branding setting. It has a card of its own, **Powered by OneUptime**, folded under **More settings** below the **What your status page shows** card on **Status Pages → your page → Advanced → Advanced Settings** (`{id}/settings`): **Show Powered By OneUptime Branding**, on by default. Turn it off to hide the line; it saves at once. On OneUptime Cloud, hiding it needs the **Scale** plan. Self-hosted, hiding it is part of the Enterprise Edition: on the Community Edition, every status page shows the line.
+The "Powered by OneUptime" line is not a branding setting. It has a card of its own, **Powered by OneUptime**, folded under **More settings** below the **What your status page shows** card on **Status Pages → your page → Advanced → Settings** (`{id}/settings`): **Show Powered By OneUptime Branding**, on by default. Turn it off to hide the line; it saves at once. On OneUptime Cloud, hiding it needs the **Scale** plan. Self-hosted, hiding it is part of the Enterprise Edition: on the Community Edition, every status page shows the line.
 
 ## Next steps
 

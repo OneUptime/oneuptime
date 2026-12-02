@@ -9,6 +9,8 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Where visitors find a status page or a public dashboard, in real Chromium,
@@ -61,6 +63,8 @@ const SCREENSHOTS: string = path.resolve(
 interface FixtureRecord {
   listRequests: Array<{ tableName: string; query: Array<string> }>;
   apiGets: Array<string>;
+  // What Add Custom Domain added.
+  created: Array<{ tableName: string }>;
   unmodelled: Array<string>;
 }
 
@@ -171,8 +175,10 @@ async function expectRowsInside(
   where: string,
   cardLocator?: Locator | undefined,
 ): Promise<void> {
-  const list: Box = await box(page.getByTestId("public-addresses"));
-  const card: Box = await box(cardLocator || page.getByTestId("card").first());
+  const [list, card] = (await boxesInOneFrame([
+    page.getByTestId("public-addresses"),
+    cardLocator || page.getByTestId("card").first(),
+  ])) as [FrameBox, FrameBox];
 
   expect(list.x, where).toBeGreaterThanOrEqual(card.x);
   expect(list.x + list.width, where).toBeLessThanOrEqual(
@@ -259,18 +265,52 @@ function contrast(first: string, second: string): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-// The colour an element is painted on: the first non-transparent background up.
+/*
+ * The colour an element is painted on: its own background and the ones
+ * behind it, each laid over the next, down to the nearest opaque one (white,
+ * if none is). "Not live yet" is the shared Pill, whose background is a
+ * wash - its tone's colour at a low opacity (Common's PillColors) - so its
+ * words are read against that wash over the card, not against the colour
+ * itself: with the opacity thrown away, the dark theme's amber words read
+ * 1:1 on solid amber.
+ */
 async function backgroundOf(locator: Locator): Promise<string> {
   return await locator.evaluate((element: Element): string => {
+    const layers: Array<Array<number>> = [];
     let current: Element | null = element;
+
     while (current) {
-      const background: string = getComputedStyle(current).backgroundColor;
-      if (background && background !== "rgba(0, 0, 0, 0)") {
-        return background;
+      const parts: Array<number> = (
+        getComputedStyle(current).backgroundColor.match(/[\d.]+/g) || []
+      ).map(Number);
+      const alpha: number = parts.length > 3 ? parts[3]! : 1;
+
+      if (parts.length >= 3 && alpha > 0) {
+        layers.push([parts[0]!, parts[1]!, parts[2]!, alpha]);
       }
+
+      if (parts.length >= 3 && alpha >= 1) {
+        break;
+      }
+
       current = current.parentElement;
     }
-    return "rgb(255, 255, 255)";
+
+    let painted: Array<number> = [255, 255, 255];
+
+    for (const layer of layers.reverse()) {
+      const alpha: number = layer[3]!;
+
+      painted = painted.map((under: number, index: number): number => {
+        return layer[index]! * alpha + under * (1 - alpha);
+      });
+    }
+
+    return `rgb(${painted
+      .map((channel: number): number => {
+        return Math.round(channel);
+      })
+      .join(", ")})`;
   });
 }
 
@@ -441,12 +481,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
     ).toHaveCount(0);
 
     // The Copy link and DNS Setup buttons are one size, lined up.
-    const copy: Box = await box(
+    const [copy, dnsSetup] = (await boxesInOneFrame([
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
-    const dnsSetup: Box = await box(
       row(page, "status-eu.acme.com").getByTestId("public-address-dns-setup"),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(Math.abs(copy.height - dnsSetup.height)).toBeLessThanOrEqual(1);
     expect(
       Math.abs(copy.x + copy.width - (dnsSetup.x + dnsSetup.width)),
@@ -554,10 +592,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     // Copy link sits under the address, lined up with its text.
     const live: Locator = row(page, "status.acme.com");
-    const address: Box = await box(live.locator("span[title]"));
-    const copy: Box = await box(
+    const [address, copy] = (await boxesInOneFrame([
+      live.locator("span[title]"),
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
+    ])) as [FrameBox, FrameBox];
 
     expect(copy.y).toBeGreaterThanOrEqual(address.y + address.height);
     expect(Math.abs(copy.x - address.x)).toBeLessThanOrEqual(1);
@@ -575,11 +613,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     // From sm up it is beside the address, at the row's right.
     await page.setViewportSize({ width: 1280, height: 900 });
-    const wideAddress: Box = await box(live.getByRole("link"));
-    const wideCopy: Box = await box(
+    const [wideAddress, wideCopy, wideRow] = (await boxesInOneFrame([
+      live.getByRole("link"),
       live.getByRole("button", { name: "Copy link to status.acme.com" }),
-    );
-    const wideRow: Box = await box(live);
+      live,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(wideCopy.x).toBeGreaterThan(wideAddress.x + wideAddress.width);
     expect(
@@ -604,9 +642,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     const live: Locator = row(page, "status.acme.com");
     const link: Locator = live.getByRole("link");
-    const linkBox: Box = await box(link);
-    const words: Box = await box(live.locator("span[title]"));
-    const rowBox: Box = await box(live);
+    const [linkBox, words, rowBox] = (await boxesInOneFrame([
+      link,
+      live.locator("span[title]"),
+      live,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The link ends with its words and their icon, far from the row's end.
     expect(linkBox.width).toBeLessThan(words.width + 40);
@@ -650,8 +690,10 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
     expect(ring).toContain("inset");
     expect(ring).toContain("rgb(99, 102, 241)");
 
-    const focusedBox: Box = await box(link);
-    const whatItIs: Box = await box(live.getByText("Custom domain"));
+    const [focusedBox, whatItIs] = (await boxesInOneFrame([
+      link,
+      live.getByText("Custom domain"),
+    ])) as [FrameBox, FrameBox];
 
     expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(
       whatItIs.y + 0.5,
@@ -680,11 +722,11 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
         line.getByRole("link", { name: "Change access" }),
       ).toHaveAttribute("href", `${STATUS_PAGE}/authentication-settings`);
 
-      const list: Box = await box(page.getByTestId("public-addresses"));
-      const note: Box = await box(line);
-      const add: Box = await box(
+      const [list, note, add] = (await boxesInOneFrame([
+        page.getByTestId("public-addresses"),
+        line,
         page.getByTestId("public-addresses-add-custom-domain"),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(note.y).toBeGreaterThanOrEqual(list.y + list.height);
       expect(add.y).toBeGreaterThanOrEqual(note.y + note.height);
@@ -782,6 +824,14 @@ test.describe("a status page's Overview: the Status Page Link card", () => {
 
     // The card is a dark surface, not white.
     expect(luminance(parseRgb(background))).toBeLessThan(0.05);
+
+    /*
+     * "Not live yet" is the shared Pill in its warning tone: its words are
+     * read against its wash laid over the card (backgroundOf).
+     */
+    await expect(
+      row(page, "status-eu.acme.com").getByTestId("public-address-not-live"),
+    ).toHaveAttribute("data-tone", "warning");
 
     const words: Array<[string, Locator]> = [
       ["the address", live.getByRole("link")],
@@ -1096,8 +1146,10 @@ test.describe("a form's Share page: the Share Link card", () => {
 
     await expect(turnedOff).toBeVisible();
 
-    const list: Box = await box(card.getByTestId("public-addresses"));
-    const alert: Box = await box(turnedOff);
+    const [list, alert] = (await boxesInOneFrame([
+      card.getByTestId("public-addresses"),
+      turnedOff,
+    ])) as [FrameBox, FrameBox];
 
     expect(alert.y).toBeGreaterThanOrEqual(list.y + list.height);
 
@@ -1180,4 +1232,255 @@ test.describe("a form's Share page: the Share Link card", () => {
       await screenshot(page, `form-share-${language.code}-390`);
     }
   });
+});
+
+/*
+ * A status page's Custom Domains page: from the page to a verified domain
+ * without leaving it (#6835). Add Custom Domain asks for the address people
+ * will open; on a domain the project has not verified, it becomes DNS Setup
+ * with both records - the domain's TXT and the address's CNAME - each with
+ * its own status, and Check now says what it looked up and what came back.
+ * A self-hosted server says first what it still needs.
+ */
+test.describe("a status page's Custom Domains page: Add Custom Domain and DNS Setup", () => {
+  const DOMAINS_PAGE: string = `/dashboard/${PROJECT}/status-pages/${STATUS_PAGE_ID}/domains`;
+
+  async function openDomains(
+    page: Page,
+    query: string,
+    width: number = 1280,
+  ): Promise<void> {
+    await page.setViewportSize({ width: width, height: 900 });
+    await page.goto(`${DOMAINS_PAGE}?${query}`);
+    await page.evaluate(async (): Promise<void> => {
+      await document.fonts.ready;
+    });
+    await expect(
+      page.getByRole("button", { name: "Add Custom Domain" }).first(),
+    ).toBeVisible();
+  }
+
+  async function addAddress(page: Page, address: string): Promise<Locator> {
+    await page
+      .getByRole("button", { name: "Add Custom Domain" })
+      .first()
+      .click();
+
+    const dialog: Locator = page.getByTestId("modal");
+
+    await expect(dialog).toContainText("Add Custom Domain");
+    await dialog.getByPlaceholder("status.example.com").fill(address);
+    await dialog.getByRole("button", { name: "Continue" }).click();
+
+    return dialog;
+  }
+
+  test("on a domain the project does not have: it is added, and DNS Setup shows both records; Check now says what it found", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openDomains(page, "txt=missing");
+
+    const dialog: Locator = await addAddress(page, "status.acme.com");
+
+    await expect(dialog.getByTestId("dns-setup-txt-record")).toBeVisible();
+    await expect(dialog.getByTestId("dns-setup-txt-record-name")).toHaveText(
+      "acme.com",
+    );
+    await expect(dialog.getByTestId("dns-setup-txt-record-value")).toHaveText(
+      "oneuptime-verification-3kd8f2hq9x",
+    );
+    await expect(dialog.getByTestId("dns-setup-record-name")).toHaveText(
+      "status.acme.com",
+    );
+    await expect(dialog.getByTestId("dns-setup-record-value")).toHaveText(
+      "statuspage.oneuptime.com",
+    );
+
+    // The project's domain was added for the person, and nothing else yet.
+    expect(
+      (await fixture(page)).created.map((entry: { tableName: string }) => {
+        return entry.tableName;
+      }),
+    ).toEqual(["Domain"]);
+
+    await page.waitForTimeout(200);
+    await screenshot(page, "custom-domain-two-records-1280");
+
+    await dialog.getByRole("button", { name: "Check now" }).click();
+
+    await expect(dialog.getByTestId("dns-setup-txt-status")).toHaveText(
+      "Wrong value",
+    );
+    await expect(dialog.getByTestId("dns-setup-txt-looked-up")).toContainText(
+      'We looked up the TXT records of acme.com and got "v=spf1 include:_spf.google.com ~all", but none of them is oneuptime-verification-3kd8f2hq9x.',
+    );
+    await expect(dialog.getByTestId("dns-setup-cname-status")).toHaveText(
+      "Not checked yet",
+    );
+
+    await page.waitForTimeout(200);
+    await screenshot(page, "custom-domain-txt-not-found-1280");
+  });
+
+  test("the TXT found: the custom domain is added and its CNAME checked - a proxied name says so", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openDomains(page, "projectdomain=unverified&txt=found&dns=proxied");
+
+    const dialog: Locator = await addAddress(page, "status.acme.com");
+
+    await expect(dialog.getByTestId("dns-setup-txt-record")).toBeVisible();
+    await dialog.getByRole("button", { name: "Check now" }).click();
+
+    await expect(dialog.getByTestId("dns-setup-txt-status")).toHaveText(
+      "Found",
+    );
+    await expect(dialog.getByTestId("dns-setup-cname-status")).toHaveText(
+      "Not found yet",
+    );
+    await expect(dialog.getByTestId("dns-setup-cname-looked-up")).toContainText(
+      "We looked up the CNAME record of status.acme.com and got nothing, but the name answers with the address 104.21.32.1, 172.67.150.2.",
+    );
+    await expect(dialog.getByTestId("dns-setup-cname-looked-up")).toContainText(
+      "Cloudflare's orange cloud",
+    );
+
+    // The custom domain was added once the TXT was found: the table lists it.
+    expect(
+      (await fixture(page)).created.map((entry: { tableName: string }) => {
+        return entry.tableName;
+      }),
+    ).toEqual(["StatusPageDomain"]);
+
+    await page.waitForTimeout(200);
+    await screenshot(page, "custom-domain-cname-proxied-1280");
+
+    await dialog.getByTestId("modal-footer-close-button").click();
+    await expect(page.getByText("status.acme.com").first()).toBeVisible();
+    await expect(
+      page.getByText("Waiting for DNS: add the CNAME record.").first(),
+    ).toBeVisible();
+  });
+
+  test("on a verified domain the custom domain is added at once, and DNS Setup shows the CNAME alone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openDomains(page, "projectdomain=verified&dns=found");
+
+    const dialog: Locator = await addAddress(page, "status.acme.com");
+
+    await expect(dialog.getByTestId("dns-setup-record-name")).toHaveText(
+      "status.acme.com",
+    );
+    await expect(dialog.getByTestId("dns-setup-txt-record")).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: "Check now" }).click();
+    await expect(dialog.getByTestId("dns-setup-verified")).toBeVisible();
+  });
+
+  test("a self-hosted server that is not ready says what is missing, before anything is added; at a phone's width, in the dark and in German", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openDomains(page, "readiness=notready");
+
+    await page
+      .getByRole("button", { name: "Add Custom Domain" })
+      .first()
+      .click();
+
+    const notice: Locator = page.getByTestId("custom-domain-server-readiness");
+
+    await expect(notice).toContainText(
+      "This server is not ready for custom domains yet",
+    );
+    await expect(notice).toContainText(
+      "oneuptime.acme.com answers on port 80, but not as this OneUptime server (HTTP 404).",
+    );
+    await expect(notice).toContainText(
+      "oneuptime.acme.com does not accept connections on port 443.",
+    );
+    await expect(
+      notice.getByTestId("custom-domain-server-readiness-check"),
+    ).toHaveCount(3);
+
+    await page.waitForTimeout(200);
+    await screenshot(page, "custom-domain-server-not-ready-1280");
+
+    for (const variant of [
+      { query: "readiness=notready&txt=missing", name: "390", lang: "en" },
+      {
+        query: "readiness=notready&txt=missing&theme=dark",
+        name: "dark-390",
+        lang: "en",
+      },
+      {
+        query: "readiness=notready&txt=missing&lang=de",
+        name: "de-390",
+        lang: "de",
+      },
+      // Persian reads right to left: the records and their values still fit.
+      {
+        query: "readiness=notready&txt=missing&lang=fa",
+        name: "fa-390",
+        lang: "fa",
+      },
+    ]) {
+      await page.setViewportSize({ width: 390, height: 900 });
+      await page.goto(`${DOMAINS_PAGE}?${variant.query}`);
+      await page.evaluate(async (): Promise<void> => {
+        await document.fonts.ready;
+      });
+
+      await page.getByTestId("card-button").first().click();
+
+      const dialog: Locator = page.getByTestId("modal");
+
+      await expect(
+        dialog.getByTestId("custom-domain-server-readiness"),
+      ).toBeVisible();
+      await dialog
+        .getByPlaceholder("status.example.com")
+        .fill("status.acme.com");
+      await dialog.getByTestId("modal-footer-submit-button").click();
+
+      await expect(dialog.getByTestId("dns-setup-txt-record")).toBeVisible();
+      expect(
+        await page.evaluate((): string => {
+          return document.documentElement.dir;
+        }),
+      ).toBe(variant.lang === "fa" ? "rtl" : "ltr");
+      // A record's value is DNS: it reads left to right in every language.
+      await expect(dialog.getByTestId("dns-setup-txt-record-value")).toHaveText(
+        "oneuptime-verification-3kd8f2hq9x",
+      );
+      await expectNothingRunsOff(
+        page,
+        `DNS Setup with two records (${variant.name})`,
+      );
+      await page.waitForTimeout(200);
+      await screenshot(page, `custom-domain-two-records-${variant.name}`);
+    }
+  });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Japanese and Persian whole, parsed on every page load of every
+ * test. English is in the bundle now, and each other language a chunk of its
+ * own, loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js),
+ * built as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? STATUS_PAGE : `${STATUS_PAGE}?lang=${language}`;
+  },
 });

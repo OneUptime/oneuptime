@@ -1,8 +1,6 @@
 import ObjectID from "../../../../Types/ObjectID";
 import AIRunType from "../../../../Types/AI/AIRunType";
-import AIRunStatus, {
-  AIRunStatusHelper,
-} from "../../../../Types/AI/AIRunStatus";
+import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import AIRunCodeFixRecommendation from "../../../../Types/AI/AIRunCodeFixRecommendation";
 import CodeFixTaskContext, {
   getInvestigationCodeFixTaskSnapshot,
@@ -33,8 +31,13 @@ import Project from "../../../../Models/DatabaseModels/Project";
 import AIRunService from "../../../Services/AIRunService";
 import ProjectService from "../../../Services/ProjectService";
 import FixRunBudget, { FixRunBudgetDecision } from "../CodeFix/FixRunBudget";
+import CodeFixPersonRepository, {
+  CodeFixRepositoryUse,
+} from "../CodeFix/CodeFixPersonRepository";
 import CodeFixStartGate, { CodeFixStart } from "../CodeFix/CodeFixStartGate";
 import CodeTaskRuns from "../CodeTask/CodeTaskRuns";
+import CodeTaskThread from "../CodeTask/CodeTaskThread";
+import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SubjectCodeFixRun from "./SubjectCodeFixRun";
 import PostedRootCause from "./PostedRootCause";
 import RemediationRulePullRequests from "./RemediationRulePullRequests";
@@ -53,10 +56,13 @@ import {
   AUTOMATIC_CODE_FIX_BLOCKER_BY_RULE_BLOCKER,
   AutomaticCodeFixBlocker,
   getInvestigationCodeFixSuggestion,
+  HIDDEN_INVESTIGATION_CODE_FIX_SUGGESTION,
   InvestigationCodeFixSuggestion,
   InvestigationCodeFixSuggestionInput,
   NO_INVESTIGATION_CODE_FIX_SUGGESTION,
+  PICK_A_REPOSITORY_FOR_THE_CODE_FIX_MESSAGES,
 } from "../../../../Utils/Suggestions/InvestigationCodeFixSuggestion";
+import { CodeFixRepositoryChoice } from "../../../../Utils/Suggestions/CodeFixRepositoryPick";
 
 /*
  * AI SRE — the FixFromIncident trigger (the roadmap's headline `code_fix`
@@ -64,11 +70,19 @@ import {
  *
  * HUMAN-TRIGGERED: after an AI investigation posts a root-cause analysis on
  * an incident or alert and records a Recommended code-fix decision, the user
- * can click "Open Fix PR from this analysis" on the investigation panel: the
- * agent takes the immutable stored copy of that posted analysis as its
- * context and opens a fix pull request. No project opt-in flag is needed for
- * this form, but the durable recommendation remains a server-side gate so a
- * stale or forged client cannot turn a non-code investigation into a PR.
+ * can click "Open fix pull request" in the Remediation step of the
+ * record's OneUptime AI card: the agent takes the immutable stored copy of
+ * that posted analysis as its context and opens a fix pull request. No
+ * project opt-in flag is needed for this form, but the durable
+ * recommendation remains a server-side gate so a stale or forged client
+ * cannot turn a non-code investigation into a PR. The click starts a code
+ * task on the person's behalf, so it is held to the repositories they may
+ * use in Code - read, and ask OneUptime AI to work in - as every Fix with
+ * AI is (CodeFixPersonRepository, #11209): a pick they may not use is
+ * refused, without one the record's monitor is resolved among theirs only,
+ * and the run is held to the repository decided, when it is queued and
+ * when it starts. It used to be made wherever the monitor's name pointed,
+ * for anyone who may read the record.
  *
  * AUTOMATIC: while the subject lane's fixing switch ("Fix new incidents
  * automatically" or alerts) is on, and the project has no auto remediation
@@ -85,7 +99,13 @@ import {
  * for review, in one of the repositories the matching rules name (every
  * connected one when they name none), and is always human-reviewed — the
  * setting moves the human gate from PR creation to PR review, never past it.
+ * No person started it, so no person's repositories hold it: the rules'
+ * repositories do (allowedCodeRepositoryIds), as before.
  */
+
+// No repository the agent could open the fix pull request in.
+export const NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE: string =
+  "No connected repository exists for this project, so the agent has nowhere to open the fix pull request. Connect one in Code.";
 
 export interface AutoFixTaskGateInput {
   // The project row with enableAi and the subject lane's fixing switch selected.
@@ -127,13 +147,17 @@ export default class FixFromIncidentTaskTrigger {
   /*
    * Gate and enqueue a FixFromIncident CodeFix run for the subject. The
    * caller must already have access-checked the subject under the USER's
-   * permissions — this method reads and writes as root. Exactly one of
-   * incidentId/alertId is expected; userId is the clicking user
-   * (attribution on the run).
+   * permissions. The repository the run works in is held to the ones the
+   * person may use in Code, under `props` (#11209); everything else is
+   * read and written as root. Exactly one of incidentId/alertId is
+   * expected; userId is the clicking user (attribution on the run).
    *
-   * Throws BadDataException naming the failed gate: no latest
-   * completed/recommended investigation, no GitHub-App repository, or a
-   * duplicate active run.
+   * Throws naming the failed gate: no latest completed/recommended
+   * investigation, no connected repository, a duplicate active run, a
+   * repository the person may not use (a pick they may not read or ask AI
+   * in, or none of the connected ones theirs to ask in), what Code's gate
+   * says about the run (CodeFixStartGate, as an error of its kind: the plan
+   * and the bill first, as payment required), or a pick to make.
    */
   @CaptureSpan()
   public static async createFixTaskFromInvestigation(data: {
@@ -142,6 +166,13 @@ export default class FixFromIncidentTaskTrigger {
     incidentId?: ObjectID | undefined;
     alertId?: ObjectID | undefined;
     userId: ObjectID;
+    // Who clicked, as their request reads: whose repositories the fix may use.
+    props: DatabaseCommonInteractionProps;
+    /*
+     * The repository the person picked, when the Remediation step asked for
+     * a pick: several are theirs, and none is named like the monitor.
+     */
+    repositoryId?: ObjectID | undefined;
   }): Promise<AIRun> {
     if (!data.investigationRunId) {
       throw new BadDataException(
@@ -278,9 +309,7 @@ export default class FixFromIncidentTaskTrigger {
       await SubjectCodeFixRun.hasConnectedRepository(data.projectId);
 
     if (!hasConnectedRepository) {
-      throw new BadDataException(
-        "No connected repository exists for this project, so the agent has nowhere to open the fix pull request. Connect one in Code.",
-      );
+      throw new BadDataException(NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE);
     }
 
     /*
@@ -290,6 +319,7 @@ export default class FixFromIncidentTaskTrigger {
      */
     const existingRun: AIRun | null =
       await SubjectCodeFixRun.findNonTerminalRunForSubject({
+        projectId: data.projectId,
         taskType: CodeFixTaskType.FixFromIncident,
         incidentId: data.incidentId,
         alertId: data.alertId,
@@ -301,16 +331,41 @@ export default class FixFromIncidentTaskTrigger {
       );
     }
 
+    const taskContext: CodeFixTaskContext = {
+      sourceInvestigationRunId: data.investigationRunId.toString(),
+      sourceInvestigationAnalysisMarkdown: analysisMarkdown,
+    };
+
+    /*
+     * Gate 4: the repository the person's click has the run made in, among
+     * the ones they may use in Code, with what Code's gate says about it -
+     * the bill and the plan first (CodeFixPersonRepository, #11209). The
+     * run is queued on it, and held to it when it starts.
+     */
+    const codeRepositoryId: ObjectID =
+      await CodeFixPersonRepository.decideRepository({
+        projectId: data.projectId,
+        taskType: CodeFixTaskType.FixFromIncident,
+        taskContext,
+        person: data.props,
+        pickedRepositoryId: data.repositoryId,
+        incidentId: data.incidentId,
+        alertId: data.alertId,
+        refusals: {
+          noConnectedRepository: NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE,
+          pickARepository:
+            PICK_A_REPOSITORY_FOR_THE_CODE_FIX_MESSAGES[subjectLabel],
+        },
+      });
+
     return SubjectCodeFixRun.enqueueSubjectCodeFixRun({
       projectId: data.projectId,
       taskType: CodeFixTaskType.FixFromIncident,
       incidentId: data.incidentId,
       alertId: data.alertId,
       userId: data.userId,
-      taskContext: {
-        sourceInvestigationRunId: data.investigationRunId.toString(),
-        sourceInvestigationAnalysisMarkdown: analysisMarkdown,
-      },
+      taskContext,
+      codeRepositoryId,
     });
   }
 
@@ -327,13 +382,23 @@ export default class FixFromIncidentTaskTrigger {
    * Read as OneUptime: the caller has checked the reader may read the
    * record. Asks only what the answer needs: nothing past the investigation
    * when it recommends no change in the code, and the automatic gates only
-   * while no fix exists.
+   * while no fix exists. The fix itself is read as its task's own page reads
+   * it, for `reader`: one a reply carried a private incident or alert into
+   * that they do not see says it is there, and nothing more
+   * (HIDDEN_INVESTIGATION_CODE_FIX_SUGGESTION).
+   *
+   * The pull request it would open is offered by the rule the click is
+   * held to (CodeFixPersonRepository, #11209): resolved among the
+   * repositories `reader` may use in Code, with the ones to pick from when
+   * the monitor names none of them - and a reader who may use none is
+   * offered nothing, unless the bill or the plan stops everyone first.
    */
   @CaptureSpan()
   public static async getSuggestionForSubject(data: {
     projectId: ObjectID;
     incidentId?: ObjectID | undefined;
     alertId?: ObjectID | undefined;
+    reader: DatabaseCommonInteractionProps;
   }): Promise<InvestigationCodeFixSuggestion> {
     const signal: IncidentOrAlertTriggerEntity | null = getAutomaticFixSignal({
       incidentId: data.incidentId,
@@ -386,20 +451,23 @@ export default class FixFromIncidentTaskTrigger {
       return NO_INVESTIGATION_CODE_FIX_SUGGESTION;
     }
 
-    const activeRun: AIRun | null = await AIRunService.findOneBy({
-      query: {
+    /*
+     * The fix on its way, or the newest that did its work: a turn of a fix
+     * task of this record - its first, the fix asked again from Code (Try
+     * again, #6509), which is a later turn of the same task with the same
+     * recipe and record, or a reply someone sent in Code, which carries
+     * neither. On its way is the rule the create path holds to
+     * (SubjectCodeFixRun.findNonTerminalRunForSubject, CodeFixOnItsWay), so
+     * a fix asked again or a reply working is on its way here too, and the
+     * step never offers a second fix beside it.
+     */
+    const activeRun: AIRun | null =
+      await SubjectCodeFixRun.findNonTerminalRunForSubject({
         projectId: data.projectId,
-        runType: AIRunType.CodeFix,
-        codeFixTaskType: CodeFixTaskType.FixFromIncident,
-        // A task's first turn: its replies are the same task.
-        codeTaskId: QueryHelper.isNull(),
-        status: QueryHelper.notIn(AIRunStatusHelper.terminalStatuses()),
-        ...subjectQuery,
-      },
-      select: { _id: true, userId: true },
-      sort: { createdAt: SortOrder.Descending },
-      props: { isRoot: true },
-    });
+        taskType: CodeFixTaskType.FixFromIncident,
+        incidentId: data.incidentId,
+        alertId: data.incidentId ? undefined : data.alertId,
+      });
 
     const finishedRun: AIRun | null = activeRun
       ? null
@@ -408,7 +476,6 @@ export default class FixFromIncidentTaskTrigger {
             projectId: data.projectId,
             runType: AIRunType.CodeFix,
             codeFixTaskType: CodeFixTaskType.FixFromIncident,
-            codeTaskId: QueryHelper.isNull(),
             status: QueryHelper.any([...FINISHED_FIX_STATUSES]),
             ...subjectQuery,
           },
@@ -417,21 +484,53 @@ export default class FixFromIncidentTaskTrigger {
             status: true,
             needsUserInput: true,
             userId: true,
+            codeTaskId: true,
           },
           sort: { createdAt: SortOrder.Descending },
           props: { isRoot: true },
         });
 
+    /*
+     * The fix the step would show, read as its task's own page reads it: a
+     * task a reply carried a private incident or alert into, which the
+     * reader does not see, says it is there - so no second one is offered -
+     * and nothing of how it stands, nor where it is. A task is named by its
+     * first turn's id: a later turn's names it (codeTaskId).
+     */
+    const fixRun: AIRun | null = activeRun || finishedRun;
+    const fixTaskId: ObjectID | null = SubjectCodeFixRun.taskIdOf(fixRun);
+
+    if (
+      fixTaskId &&
+      (
+        await CodeTaskThread.findTasksHiddenFrom({
+          projectId: data.projectId,
+          taskIds: [fixTaskId],
+          reader: data.reader,
+        })
+      ).size > 0
+    ) {
+      return HIDDEN_INVESTIGATION_CODE_FIX_SUGGESTION;
+    }
+
     let finishedFix: InvestigationCodeFixSuggestionInput["finishedFix"] = null;
 
-    if (finishedRun?.id) {
+    if (finishedRun?.id && fixTaskId) {
+      // The task's latest turn: a later turn's task is its first turn.
+      let task: AIRun = finishedRun;
+
+      if (finishedRun.codeTaskId) {
+        task = new AIRun();
+        task.id = finishedRun.codeTaskId;
+      }
+
       const latestTurn: AIRun = await CodeTaskRuns.getLatestTurn({
         projectId: data.projectId,
-        task: finishedRun,
+        task,
       });
 
       finishedFix = {
-        aiRunId: finishedRun.id.toString(),
+        aiRunId: fixTaskId.toString(),
         isAutomatic: !finishedRun.userId,
         outcome: getFinishedFixOutcome({ fix: finishedRun, latestTurn }),
       };
@@ -442,21 +541,58 @@ export default class FixFromIncidentTaskTrigger {
      * still connected does not change what the step links to.
      */
     const hasFix: boolean = Boolean(activeRun || finishedFix);
-    const hasConnectedRepository: boolean = hasFix
+    let hasConnectedRepository: boolean = hasFix
       ? true
       : await SubjectCodeFixRun.hasConnectedRepository(data.projectId);
 
-    // Code's gate: only where it decides the answer - no fix yet, a repository.
-    let blocker: SuggestionBlocker | null = null;
+    /*
+     * The connected repositories the reader may use in Code (#11209),
+     * weighed only where they decide the answer: no fix yet, and a
+     * repository to work in. None OneUptime AI can work in after all (a
+     * GitHub installation that is no longer the project's) is a repository
+     * to connect, as no repository at all is.
+     */
+    let use: CodeFixRepositoryUse | null = null;
 
     if (!hasFix && hasConnectedRepository) {
+      use = await CodeFixPersonRepository.getUsableRepositories({
+        projectId: data.projectId,
+        props: data.reader,
+      });
+      hasConnectedRepository = use.connectedCount > 0;
+    }
+
+    // Code's gate: only where it decides the answer - no fix yet, a repository.
+    let blocker: SuggestionBlocker | null = null;
+    // The repositories to pick from, when the record resolves to none of them.
+    let repositories: Array<CodeFixRepositoryChoice> = [];
+
+    if (use && hasConnectedRepository) {
       const start: CodeFixStart = await CodeFixStartGate.check({
         projectId: data.projectId,
         taskType: CodeFixTaskType.FixFromIncident,
         taskContext: {
           sourceInvestigationRunId: latestInvestigation!.id!.toString(),
         },
+        // Resolved by the record's monitor, as the run resolves it.
+        incidentId: data.incidentId,
+        alertId: data.incidentId ? undefined : data.alertId,
+        // Among the repositories the reader may use, as a click is.
+        allowance: use.allowance,
       });
+
+      /*
+       * Repositories are connected, but none the reader may use in Code:
+       * nothing they could do here would open the pull request - unless
+       * what stops everyone in the project comes first (the bill, the
+       * plan), which the step says as Code would.
+       */
+      if (
+        use.usable.length === 0 &&
+        !CodeFixPersonRepository.isEveryonesBlocker(start.blocker)
+      ) {
+        return NO_INVESTIGATION_CODE_FIX_SUGGESTION;
+      }
 
       blocker = start.blocker
         ? toSuggestionBlocker(
@@ -464,14 +600,27 @@ export default class FixFromIncidentTaskTrigger {
             start.codeRepositoryId?.toString() || null,
           )
         : null;
+
+      /*
+       * The record's monitor names none of the reader's repositories for
+       * certain: the person picks one before the pull request opens - or
+       * the run would find none when it starts. Offered with Act alone.
+       */
+      if (!start.codeRepositoryId) {
+        repositories = CodeFixPersonRepository.getRepositoryChoices(use);
+      }
     }
 
     return getInvestigationCodeFixSuggestion({
       isAiEnabled: true,
       isCodeFixRecommended,
-      activeFix: activeRun?.id
-        ? { aiRunId: activeRun.id.toString(), isAutomatic: !activeRun.userId }
-        : null,
+      activeFix:
+        activeRun?.id && fixTaskId
+          ? {
+              aiRunId: fixTaskId.toString(),
+              isAutomatic: !activeRun.userId,
+            }
+          : null,
       finishedFix,
       hasConnectedRepository,
       blocker,
@@ -484,6 +633,7 @@ export default class FixFromIncidentTaskTrigger {
             incidentId: data.incidentId,
             alertId: data.alertId,
           }),
+      repositories,
     });
   }
 
@@ -825,6 +975,7 @@ export default class FixFromIncidentTaskTrigger {
 
       const existingRun: AIRun | null =
         await SubjectCodeFixRun.findNonTerminalRunForSubject({
+          projectId,
           taskType: CodeFixTaskType.FixFromIncident,
           incidentId: data.incidentId,
           alertId: data.alertId,

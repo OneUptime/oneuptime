@@ -8,6 +8,7 @@ import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../../Types/Date";
 import logger from "../../Logger";
 import ObjectID from "../../../../Types/ObjectID";
+import { DEFAULT_LANGUAGE, toSentenceTerm } from "../../../../Types/Translator";
 import PromptText from "../../../../Utils/AI/PromptText";
 import AlertService from "../../../Services/AlertService";
 import AlertStateService from "../../../Services/AlertStateService";
@@ -62,6 +63,10 @@ import {
   isOpenStackReachEmpty,
 } from "../../../../Types/OpenStack/OpenStackLinks";
 import ServiceService from "../../../Services/ServiceService";
+import OpenStackCloudService from "../../../Services/OpenStackCloudService";
+import ReadAudienceReader from "../../ReadAudience/ReadAudienceReader";
+import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
+import ReadAudiencePermission from "../../../Types/Database/Permissions/ReadAudiencePermission";
 
 /*
  * AI SRE - the infrastructure an incident or alert is linked to, and the
@@ -88,6 +93,12 @@ import ServiceService from "../../../Services/ServiceService";
  *     another project;
  *   - a private alert: its title would reach the subject's report, which
  *     everyone who can see the subject reads;
+ *   - an alert, or an OpenStack cloud a resource runs on, set apart by an
+ *     owner or a label from somebody who reads the report, where some role
+ *     reads them only by owner or label: the alerts are read for the
+ *     subject's readers (readAudience, #9576), and a placement on a cloud
+ *     they may not read is never told. The resources themselves are the
+ *     subject's own: its Affected Resources name them to every reader;
  *   - for an alert subject, the alert itself.
  */
 
@@ -172,6 +183,11 @@ export const LINKED_INFRASTRUCTURE_KINDS: ReadonlyArray<{
     type: LinkedAffectedResourceType.VMwareVCenter,
     aiResourceType: AIResourceType.VMwareVCenter,
     noun: "VMware vCenter",
+  },
+  {
+    type: LinkedAffectedResourceType.XcpNgPool,
+    aiResourceType: AIResourceType.XcpNgPool,
+    noun: "XCP-ng pool",
   },
   {
     type: LinkedAffectedResourceType.CephCluster,
@@ -331,7 +347,32 @@ export function describeActivityResourceKind(kind: string): string {
     : describeLinkedResourceKind(kind as LinkedAffectedResourceType);
 }
 
-// 'Host "web-1"' - how a linked resource is named in the context.
+/*
+ * "host web-1", "Docker host web-2": a resource a run's activity recorded,
+ * named in the middle of an English sentence for people (#7952). Its kind's
+ * noun is cased by the AI Investigation card's rule (ChatActivityFeed's
+ * describeLinkedResource: toSentenceTerm, which keeps "Docker",
+ * "Kubernetes" and "IoT"), not written as the label "Host"; a resource
+ * without a name is its noun alone. The run's activity lines and the
+ * follow-up check's report lead name a resource this way.
+ */
+export function describeActivityResource(resource: {
+  kind: string;
+  name: string;
+}): string {
+  const noun: string = toSentenceTerm(
+    describeActivityResourceKind(resource.kind),
+    DEFAULT_LANGUAGE,
+  );
+
+  return resource.name ? `${noun} ${resource.name}` : noun;
+}
+
+/*
+ * 'Host "web-1"' - how a linked resource is named in the context, for the
+ * model: the noun as a label, the name a quoted field. A sentence for
+ * people says describeActivityResource's "host web-1".
+ */
 export function describeLinkedResource(
   resource: LinkedInfrastructureResource,
 ): string {
@@ -446,6 +487,8 @@ export default class LinkedInfrastructureContext {
   public static async readForIncident(data: {
     projectId: ObjectID;
     incidentId: ObjectID;
+    // Everyone who may see the incident: what every one of them may read.
+    readAudience: ReadAudience;
   }): Promise<LinkedInfrastructure | null> {
     const incident: {
       createdAt?: Date | undefined;
@@ -481,6 +524,7 @@ export default class LinkedInfrastructureContext {
         subjectKind: "incident",
         subjectCreatedAt: incident.createdAt,
         resources,
+        readAudience: data.readAudience,
       })),
       openStack: await LinkedInfrastructureContext.readOpenStack({
         projectId: data.projectId,
@@ -492,6 +536,7 @@ export default class LinkedInfrastructureContext {
         await LinkedInfrastructureContext.readOpenStackPlacements({
           projectId: data.projectId,
           resources,
+          readAudience: data.readAudience,
         }),
       openStackAttention:
         await LinkedInfrastructureContext.readOpenStackAttention({
@@ -506,6 +551,8 @@ export default class LinkedInfrastructureContext {
   public static async readForAlert(data: {
     projectId: ObjectID;
     alertId: ObjectID;
+    // Everyone who may see the alert: what every one of them may read.
+    readAudience: ReadAudience;
   }): Promise<LinkedInfrastructure | null> {
     const alert: Alert | null = await AlertService.findOneBy({
       query: { _id: data.alertId.toString(), projectId: data.projectId },
@@ -538,6 +585,7 @@ export default class LinkedInfrastructureContext {
         subjectCreatedAt: alert.createdAt,
         resources,
         excludeAlertId: data.alertId,
+        readAudience: data.readAudience,
       })),
       openStack: await LinkedInfrastructureContext.readOpenStack({
         projectId: data.projectId,
@@ -549,6 +597,7 @@ export default class LinkedInfrastructureContext {
         await LinkedInfrastructureContext.readOpenStackPlacements({
           projectId: data.projectId,
           resources,
+          readAudience: data.readAudience,
         }),
       openStackAttention:
         await LinkedInfrastructureContext.readOpenStackAttention({
@@ -563,6 +612,42 @@ export default class LinkedInfrastructureContext {
    * know rather than the thing an investigation stands on, so a read that fails says nothing.
    */
   private static async readOpenStackPlacements(data: {
+    projectId: ObjectID;
+    resources: Array<LinkedInfrastructureResource>;
+    readAudience: ReadAudience;
+  }): Promise<Array<OpenStackPlacementOfResource> | undefined> {
+    const found: Array<OpenStackPlacementOfResource> | undefined =
+      await LinkedInfrastructureContext.readEveryOpenStackPlacement(data);
+
+    if (!found) {
+      return undefined;
+    }
+
+    /*
+     * A placement names the cloud, its instance and project: one on a cloud
+     * the subject's readers may not read is never told (#9576).
+     */
+    const readableClouds: Set<string> =
+      await ReadAudienceReader.readReadableIds({
+        service: OpenStackCloudService,
+        ids: found.map((each: OpenStackPlacementOfResource): string => {
+          return each.placement.openStackCloudId;
+        }),
+        audience: data.readAudience,
+      });
+    const kept: Array<OpenStackPlacementOfResource> = found.filter(
+      (each: OpenStackPlacementOfResource): boolean => {
+        return readableClouds.has(
+          each.placement.openStackCloudId.toLowerCase(),
+        );
+      },
+    );
+
+    return kept.length > 0 ? kept : undefined;
+  }
+
+  // Where each linked resource is in a cloud, whoever may read the cloud.
+  private static async readEveryOpenStackPlacement(data: {
     projectId: ObjectID;
     resources: Array<LinkedInfrastructureResource>;
   }): Promise<Array<OpenStackPlacementOfResource> | undefined> {
@@ -745,6 +830,8 @@ export default class LinkedInfrastructureContext {
     subjectCreatedAt: Date;
     resources: Array<LinkedInfrastructureResource>;
     excludeAlertId?: ObjectID | undefined;
+    // The subject's readers: an alert set apart from one of them is never read.
+    readAudience: ReadAudience;
   }): Promise<LinkedInfrastructure> {
     const readAt: Date = OneUptimeDate.getCurrentDate();
     const windowStart: Date = OneUptimeDate.addRemoveMinutes(
@@ -792,20 +879,28 @@ export default class LinkedInfrastructureContext {
 
       const reads: Array<Promise<Array<Alert>>> = [
         // Opened in the window, whatever their state now.
-        LinkedInfrastructureContext.findAlerts(column, {
-          ...relationQuery,
-          createdAt: QueryHelper.greaterThanEqualTo(windowStart),
-        } as Query<Alert>),
+        LinkedInfrastructureContext.findAlerts(
+          column,
+          {
+            ...relationQuery,
+            createdAt: QueryHelper.greaterThanEqualTo(windowStart),
+          } as Query<Alert>,
+          data.readAudience,
+        ),
       ];
 
       // Opened before the window and still open.
       if (openStateIds.length > 0) {
         reads.push(
-          LinkedInfrastructureContext.findAlerts(column, {
-            ...relationQuery,
-            createdAt: QueryHelper.lessThan(windowStart),
-            currentAlertStateId: QueryHelper.any(openStateIds),
-          } as Query<Alert>),
+          LinkedInfrastructureContext.findAlerts(
+            column,
+            {
+              ...relationQuery,
+              createdAt: QueryHelper.lessThan(windowStart),
+              currentAlertStateId: QueryHelper.any(openStateIds),
+            } as Query<Alert>,
+            data.readAudience,
+          ),
         );
       }
 
@@ -1243,9 +1338,11 @@ export default class LinkedInfrastructureContext {
 
   /*
    * The activity line in English, worded as the AI Investigation card draws
-   * it (ChatActivityFeed.describeLinkedInfrastructure): the card words it
-   * from the data in the reader's language; this is what an API reader of
-   * the run's events gets.
+   * it (ChatActivityFeed.describeLinkedInfrastructure), each kind cased for
+   * the middle of the sentence as the card cases it: "on host web-1 and
+   * Docker host web-2" (describeActivityResource). The card words it from
+   * the data in the reader's language; this is what an API reader of the
+   * run's events gets.
    */
   public static describeActivity(
     activity: LinkedInfrastructureActivity,
@@ -1253,9 +1350,7 @@ export default class LinkedInfrastructureContext {
     const names: Array<string> = activity.resources
       .slice(0, 3)
       .map((resource: { kind: string; name: string }): string => {
-        const noun: string = describeActivityResourceKind(resource.kind);
-
-        return resource.name ? `${noun} ${resource.name}` : noun;
+        return describeActivityResource(resource);
       });
     const more: number = activity.resources.length - names.length;
     // "a", "a and b", "a, b and c", "a, b, c and 2 more".
@@ -1388,6 +1483,7 @@ export default class LinkedInfrastructureContext {
   private static async findAlerts(
     column: string,
     query: Query<Alert>,
+    readAudience: ReadAudience,
   ): Promise<Array<Alert>> {
     return await AlertService.findBy({
       query,
@@ -1410,7 +1506,8 @@ export default class LinkedInfrastructureContext {
       // One more than listed, to know when there were more.
       limit: MAX_RELATED_ALERTS + 1,
       skip: 0,
-      props: { isRoot: true },
+      // As everyone who may see the subject may read them (#9576).
+      props: ReadAudiencePermission.getReadProps(readAudience),
     });
   }
 

@@ -71,6 +71,8 @@ interface EpisodePage {
   membership: string;
   membershipModel: string;
   memberSortField: string;
+  // The rule its first member is picked by (EpisodeFirstMember).
+  firstMember: string;
   countLabel: string;
   countField: string;
   cardTitle: string;
@@ -90,6 +92,8 @@ interface EpisodePage {
   ownerUserModel: string;
   ownerTeamModel: string;
   ownersPage: string;
+  // The list its states are of, which its tiles read their names by.
+  stateList: string;
 }
 
 const EPISODE_PAGES: Array<EpisodePage> = [
@@ -103,13 +107,17 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     membership: "INCIDENT_EPISODE_MEMBERSHIP",
     membershipModel: "IncidentEpisodeMember",
     memberSortField: "declaredAt",
+    firstMember: "INCIDENT_EPISODE_FIRST_MEMBER",
     countLabel: "Incidents",
     countField: "incidentCount",
     cardTitle: "Incidents in this episode",
     feedElement: "<IncidentEpisodeFeedElement",
-    // The incident episode feed also takes the public note notify default.
+    /*
+     * The incident episode feed also takes the public note notify default,
+     * and where the episode stands, for Execute On-Call Policy (#7839).
+     */
     feedElementRest:
-      "notifyStatusPageSubscribersByDefault={ notifyStatusPageSubscribersByDefault } isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)} />",
+      "notifyStatusPageSubscribersByDefault={ notifyStatusPageSubscribersByDefault } isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)} standing={timing.standing} />",
     viewAllPage: "PageMap.INCIDENT_EPISODE_VIEW_INCIDENTS",
     memberViewPage: "PageMap.INCIDENT_VIEW",
     memberSelect: "INCIDENT_EPISODE_MEMBER_SELECT",
@@ -121,6 +129,7 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     ownerUserModel: "IncidentEpisodeOwnerUser",
     ownerTeamModel: "IncidentEpisodeOwnerTeam",
     ownersPage: "PageMap.INCIDENT_EPISODE_VIEW_OWNERS",
+    stateList: "StateListType.IncidentState",
   },
   {
     name: "Alert episode",
@@ -132,11 +141,13 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     membership: "ALERT_EPISODE_MEMBERSHIP",
     membershipModel: "AlertEpisodeMember",
     memberSortField: "createdAt",
+    firstMember: "ALERT_EPISODE_FIRST_MEMBER",
     countLabel: "Alerts",
     countField: "alertCount",
     cardTitle: "Alerts in this episode",
     feedElement: "<AlertEpisodeFeedElement",
-    feedElementRest: "/>",
+    // Execute On-Call Policy follows where the episode stands (#7839).
+    feedElementRest: "standing={timing.standing} />",
     viewAllPage: "PageMap.ALERT_EPISODE_VIEW_ALERTS",
     memberViewPage: "PageMap.ALERT_VIEW",
     memberSelect: "ALERT_EPISODE_MEMBER_SELECT",
@@ -147,6 +158,7 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     ownerUserModel: "AlertEpisodeOwnerUser",
     ownerTeamModel: "AlertEpisodeOwnerTeam",
     ownersPage: "PageMap.ALERT_EPISODE_VIEW_OWNERS",
+    stateList: "StateListType.AlertState",
   },
 ];
 
@@ -239,12 +251,18 @@ describe("episode overview layout", () => {
       expect(countOccurrences(source, '<EventStatTile variant="segment"')).toBe(
         4,
       );
+      /*
+       * "<state's name> in", translated whole, the name read by its list
+       * (Common/Utils/DefaultRecordNames): the default "Resolved" in the
+       * reader's words, a state the project named "Open" as written (#8064).
+       */
       expect(source).toContain(
-        'label={translator.translateTemplate("{{stateName}} in", { stateName: translatableTerm(timing.acknowledgedStateName), })}',
+        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${page.stateList}, timing.acknowledgedStateName, ), })}`,
       );
       expect(source).toContain(
-        'label={translator.translateTemplate("{{stateName}} in", { stateName: translatableTerm(timing.resolvedStateName), })}',
+        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${page.stateList}, timing.resolvedStateName, ), })}`,
       );
+      expect(source).not.toContain("translatableTerm(timing.");
       expect(source).toContain(`label="${page.countLabel}"`);
 
       /*
@@ -256,7 +274,7 @@ describe("episode overview layout", () => {
           indexOfOrFail(source, "<EventStatTile"),
           indexOfOrFail(
             source,
-            'label={translator.translateTemplate("{{stateName}} in", { stateName: translatableTerm(timing.acknowledgedStateName',
+            'label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence(',
           ),
         ),
       );
@@ -265,7 +283,7 @@ describe("episode overview layout", () => {
       expect(startTile).toContain("icon={IconProp.Calendar}");
       // The time, then its zone, smaller (EventStartTileValue).
       expect(startTile).toContain(
-        'timing.durationStartsAt ? (<EventStartTileValue startedAt={timing.durationStartsAt} />) : ("-")',
+        "timing.durationStartsAt ? (<EventStartTileValue startedAt={timing.durationStartsAt} />) : undefined",
       );
       expect(startTile).toContain(
         "description={getEventStartedByText({ user: episode?.createdByUser, isCreatedAutomatically: episode?.isManuallyCreated === false, }, translator)}",
@@ -350,9 +368,28 @@ describe("episode overview layout", () => {
         `modelType: ${page.memberModel}, query: { ${page.episodeIdField}`,
       );
       expect(source).not.toContain(`episodeIdField="${page.episodeIdField}"`);
+
+      /*
+       * The telemetry's first member, by the rule the episode's Root Cause
+       * page picks it by too (issue #6320): its earliest started member, by
+       * the membership.
+       */
       expect(source).toContain(
-        `fetchEpisodeMembers<${page.memberModel}, ${page.membershipModel}>({ episodeId: modelId, membership: ${page.membership}, modelType: ${page.memberModel},`,
+        `fetchFirstEpisodeMember<${page.memberModel}, ${page.membershipModel}>({ episodeId: modelId, kind: ${page.firstMember},`,
       );
+      expect(source).not.toContain("fetchEpisodeMembers<");
+
+      const firstMember: string = readSquashed(
+        "Components/EpisodeView/EpisodeFirstMember.ts",
+      );
+
+      expect(firstMember).toContain(
+        `${page.firstMember}: EpisodeFirstMemberKind< ${page.memberModel}, ${page.membershipModel} > = { membership: ${page.membership}, modelType: ${page.memberModel}, startedAtField: "${page.memberSortField}", };`,
+      );
+      expect(firstMember).toContain(
+        "await fetchEpisodeMembers< TMember, TMembership >({ episodeId: data.episodeId, membership: data.kind.membership, modelType: data.kind.modelType, select: data.select, sortField: data.kind.startedAtField, sortOrder: SortOrder.Ascending, limit: 1, });",
+      );
+      expect(firstMember).not.toContain("ModelAPI");
 
       const card: string = readSquashed(
         "Components/EpisodeView/EpisodeMembersCard.tsx",
@@ -402,7 +439,7 @@ describe("episode overview layout", () => {
         "Episode Severity",
         page.countLabel === "Incidents" ? "Incident Count" : "Alert Count",
         "Grouping Rule",
-        "On-Call Duty Policies",
+        "On-Call Policies",
         "Created At",
         "Labels",
         "Episode ID",
@@ -529,12 +566,47 @@ describe("episode overview layout", () => {
      * episode's feed read again.
      */
     expect(incident).toContain(
-      "const mayAssignRoles: boolean = PermissionGate.check( new IncidentEpisodeRoleMember(), ModelAction.Create, privateRecordGate(new IncidentEpisodeRoleMember()), ).isAllowed; const commanderFact: EventStatusFact | null = getCommanderFact({ holding: primaryRole, onAssign: timing.isResolved || !primaryRole || !mayAssignRoles ? undefined : async (person: PeoplePickerOption): Promise<void> => { const episodeId: string = modelIdString; await assignIncidentEpisodeRole({ incidentEpisodeId: new ObjectID(episodeId), userId: new ObjectID(person.id), roleId: new ObjectID(primaryRole.role.id), });",
+      "const mayAssignRoles: boolean = roleGates.mayAssign; const commanderFact: EventStatusFact | null = getCommanderFact({ holding: primaryRole, onAssign: timing.isResolved || !primaryRole || !mayAssignRoles ? undefined : async (person: PeoplePickerOption): Promise<void> => { const episodeId: string = modelIdString; await assignIncidentEpisodeRole({ incidentEpisodeId: new ObjectID(episodeId), userId: new ObjectID(person.id), roleId: new ObjectID(primaryRole.role.id), });",
     );
     expect(incident).toContain("withRoleGiven({");
     expect(incident).toContain(
       "setRolesRefreshToken((token: number): number => { return token + 1; });",
     );
+    /*
+     * The commander's name hands the role on (#10195) while the episode is
+     * open, to a reader who may change the role row's person: one update
+     * of the episode's row, which its incidents follow on the server.
+     */
+    expect(incident).toContain(
+      "const mayReassignRoles: boolean = roleGates.mayReassign;",
+    );
+    /*
+     * Assign and the name ask the roles card's own gates (#10272): the
+     * role row's create and its person's update, with what the reader
+     * holds on a private episode's role row and what the server says they
+     * may do on this episode (useEpisodeRoleGates). The page no longer
+     * builds role gates of its own: built there, they let the header offer
+     * the commander's hand-over where the roles card below it locked
+     * Reassign.
+     */
+    const roleGates: string = readSquashed("Utils/EventRoleGates.ts");
+
+    expect(incident).toContain(
+      "const roleGates: EventRoleGates = useEpisodeRoleGates();",
+    );
+    expect(roleGates).toContain(
+      "const EPISODE_ROLE_ROW: IncidentEpisodeRoleMember = new IncidentEpisodeRoleMember();",
+    );
+    expect(tight(roleGates)).toContain(
+      "export const useEpisodeRoleGates: () => EventRoleGates = (): EventRoleGates => { const options: PermissionGateOptions | undefined = usePrivateRecordGateOptions(EPISODE_ROLE_ROW); return { mayAssign: PermissionGate.check(EPISODE_ROLE_ROW, ModelAction.Create, options).isAllowed, mayReassign: getEpisodeRoleReassignGate(options).isAllowed, }; };",
+    );
+    expect(incident).not.toContain("getEpisodeRoleReassignGate(");
+    expect(incident).not.toContain("new IncidentEpisodeRoleMember()");
+    expect(incident).not.toContain("privateRecordGate(");
+    expect(incident).toContain(
+      "onReassign: timing.isResolved || !primaryRole || !mayReassignRoles ? undefined : async ( member: EventRoleMember, person: PeoplePickerOption, ): Promise<void> => { const episodeId: string = modelIdString; await reassignIncidentEpisodeRole({ memberId: new ObjectID(member.memberId!), userId: new ObjectID(person.id), });",
+    );
+    expect(incident).toContain("withRoleReassigned({");
     expect(incident).toContain(
       'headerLayout="stacked" onRolesLoaded={onRolesLoaded} refreshToken={rolesRefreshToken}',
     );

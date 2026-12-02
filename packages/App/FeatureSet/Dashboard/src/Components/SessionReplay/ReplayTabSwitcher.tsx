@@ -9,9 +9,28 @@ import React, {
   useState,
 } from "react";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import IconProp from "Common/Types/Icon/IconProp";
 import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
-import { formatReplayDuration } from "./ReplayTimeFormat";
+import {
+  DropdownPlacement,
+  getDropdownAlignmentClassName,
+  getDropdownShiftStyle,
+  useDropdownPlacement,
+} from "Common/UI/Utils/DropdownAlignment";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  formatInline,
+  getInlineSeparator,
+  TemplateValues,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatReplayDurationInLanguage } from "./ReplayTimelineMath";
 import {
   ReplayPill,
   ReplayToolButton,
@@ -25,6 +44,8 @@ import {
   ReplayTabSummary,
   computeReplayTabSpan,
   describeReplayTabCounts,
+  describeReplayTabGroupHeading,
+  describeReplayTabName,
   describeReplayTabOpened,
   describeReplayTabPage,
   filterReplayTabs,
@@ -90,16 +111,34 @@ const STATUS_DOT_CLASS: Record<ReplayTabStatus, string> = {
 };
 
 /*
- * The word a tooltip uses for a status. "unknown" and "empty" have none
- * on purpose: the server did not say, and a tooltip that guessed would be
- * the one claim an evidence tool must not make.
+ * A tab's name with what the server says of it, for the tooltip: "Tab 2
+ * (still open)", "Tab 2 (closed)". Each is a sentence with the tab in it,
+ * so a language words the state for a tab, in a tab's gender, and never
+ * with the bare "Open" that every Open button reads (a verb: German
+ * "Öffnen"). "unknown" and "empty" have none on purpose: the server did
+ * not say, and a tooltip that guessed would be the one claim an evidence
+ * tool must not make. English keys, looked up where the tooltip is written.
  */
-const STATUS_TITLE_WORD: Record<ReplayTabStatus, string | null> = {
-  open: "Open",
-  closed: "Closed",
+const NAME_WITH_STATUS: Record<ReplayTabStatus, string | null> = {
+  open: translationKey("{{tab}} (still open)"),
+  closed: translationKey("{{tab}} (closed)"),
   unknown: null,
   empty: null,
 };
+
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+/*
+ * The picker is 28rem wide, room for a tab's name, page, opening and
+ * length on one row, and never wider than the screen between the 8px
+ * gutters every dropdown keeps (DEFAULT_DROPDOWN_VIEWPORT_MARGIN_IN_PX):
+ * 374px on a 390px phone, which useDropdownPlacement slides onto the
+ * screen wherever its button sits.
+ */
+export const REPLAY_TAB_PICKER_WIDTH_IN_PX: number = 448;
+
+export const REPLAY_TAB_PICKER_WIDTH_CLASS_NAME: string =
+  "w-[28rem] max-w-[calc(100vw-1rem)]";
 
 /*
  * The page a tab is showing: its LAST url, falling back to its first.
@@ -116,50 +155,84 @@ export function readReplayTabUrl(tab: ReplayTabSummary): string {
   return (tab.firstUrl ?? "").trim();
 }
 
-/* "30s", or "no footage" for a tab that stored nothing to play. */
-export function describeReplayTabDuration(tab: ReplayTabSummary): string {
-  return tab.hasFootage ? formatReplayDuration(tab.durationMs) : "no footage";
+/*
+ * "30s", or "no footage" for a tab that stored nothing to play, in the
+ * translator's language.
+ */
+export function describeReplayTabDuration(
+  tab: ReplayTabSummary,
+  translator: Translator = ENGLISH,
+): string {
+  return tab.hasFootage
+    ? formatReplayDurationInLanguage(tab.durationMs, translator)
+    : translator.translateText("no footage") || "no footage";
 }
 
 /*
- * "Tab 2 · Open · /checkout · opened 2:14 · 30s — switch to this tab; the
- * playhead stays where it is". The pill itself only has room for a couple
+ * "Tab 2 (still open) · /checkout · opened 2:14 · 30s — switch to this tab;
+ * the playhead stays where it is". The pill itself only has room for a couple
  * of those parts at a narrow width, so the tooltip carries all of them.
+ * One sentence in the translator's language, its facts worded in the
+ * sentence's language too.
  */
-export function buildReplayTabPillTitle(tab: ReplayTabSummary): string {
+export function buildReplayTabPillTitle(
+  tab: ReplayTabSummary,
+  translator: Translator = ENGLISH,
+): string {
   if (!tab.hasFootage) {
-    return "No footage stored for this tab";
+    return (
+      translator.translateText("No footage stored for this tab") ||
+      "No footage stored for this tab"
+    );
   }
 
-  const parts: Array<string> = [tab.label];
-  const statusWord: string | null = STATUS_TITLE_WORD[getReplayTabStatus(tab)];
+  const facts: (sentence: Translator) => string = (
+    sentence: Translator,
+  ): string => {
+    const nameWithStatus: string | null =
+      NAME_WITH_STATUS[getReplayTabStatus(tab)];
+    const parts: Array<string> = [
+      nameWithStatus === null
+        ? describeReplayTabName(tab, sentence)
+        : sentence.translateTemplate(nameWithStatus, tabNameValue(tab)),
+    ];
 
-  if (statusWord !== null) {
-    parts.push(statusWord);
-  }
+    const page: string = describeReplayTabPage(readReplayTabUrl(tab));
 
-  const page: string = describeReplayTabPage(readReplayTabUrl(tab));
+    if (page !== REPLAY_TAB_UNKNOWN_PAGE) {
+      parts.push(page);
+    }
 
-  if (page !== REPLAY_TAB_UNKNOWN_PAGE) {
-    parts.push(page);
-  }
+    const opened: string | null = describeReplayTabOpened(tab, sentence);
 
-  const opened: string | null = describeReplayTabOpened(tab);
+    if (opened !== null) {
+      parts.push(opened);
+    }
 
-  if (opened !== null) {
-    parts.push(opened);
-  }
+    parts.push(formatReplayDurationInLanguage(tab.durationMs, sentence));
 
-  parts.push(formatReplayDuration(tab.durationMs));
+    return formatInline(parts, sentence);
+  };
 
-  return `${parts.join(
-    " · ",
-  )} — switch to this tab; the playhead stays where it is`;
+  return translator.translateTemplate(
+    "{{facts}} — switch to this tab; the playhead stays where it is",
+    { facts: composedValue(facts) },
+  );
+}
+
+/* A tab's name as a value of a sentence: in the sentence's language. */
+function tabNameValue(tab: ReplayTabSummary): TemplateValues {
+  return {
+    tab: composedValue((sentence: Translator): string => {
+      return describeReplayTabName(tab, sentence);
+    }),
+  };
 }
 
 const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
   props: ReplayTabSwitcherProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const { tabs, onSwitchTab } = props;
 
   /*
@@ -182,6 +255,20 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
 
   const pickerButtonRef: React.RefObject<HTMLButtonElement> =
     useRef<HTMLButtonElement>(null);
+  const pickerPanelRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  /*
+   * The picker hangs from the edge of its button with room for it, and
+   * slides along the line when neither edge has (a button in the middle of
+   * a phone): on a page that reads right to left as well, where its start is
+   * the button's right edge (#7098).
+   */
+  const pickerPlacement: DropdownPlacement = useDropdownPlacement({
+    isOpen: isPickerOpen,
+    anchorRef: pickerButtonRef,
+    dropdownRef: pickerPanelRef,
+    dropdownWidthInPx: REPLAY_TAB_PICKER_WIDTH_IN_PX,
+  });
   const searchRef: React.RefObject<HTMLInputElement> =
     useRef<HTMLInputElement>(null);
   const optionRefs: React.MutableRefObject<Array<HTMLButtonElement | null>> =
@@ -201,13 +288,17 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
       return selectVisibleReplayTabs(tabs);
     }, [tabs]);
 
-  const summaryText: string = useMemo((): string => {
-    return describeReplayTabCounts(tabs);
-  }, [tabs]);
+  const summaryText: string = describeReplayTabCounts(tabs, translator);
 
+  /*
+   * Keyed on the language rather than the translator, which useTranslator
+   * builds anew on every render: the filter only reads it to match the
+   * query against the name the reader sees, and every keystroke filters
+   * again.
+   */
   const groups: Array<ReplayTabGroup> = useMemo((): Array<ReplayTabGroup> => {
-    return groupReplayTabs(filterReplayTabs(tabs, query));
-  }, [tabs, query]);
+    return groupReplayTabs(filterReplayTabs(tabs, query, translator));
+  }, [tabs, query, translator.language]);
 
   /*
    * The options in the order they are drawn, so the arrow keys and the
@@ -541,6 +632,8 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
     );
   };
 
+  /* " · " between a pill's facts, " • " where the language reads "·" as a 0. */
+  const separator: string = getInlineSeparator(translator.language);
   const pillNodes: Array<ReactElement> = [];
   let hasDrawnOpenPill: boolean = false;
   let hasDrawnClosedDivider: boolean = false;
@@ -549,9 +642,12 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
     const status: ReplayTabStatus = getReplayTabStatus(tab);
 
     /*
-     * One word where the open run ends. Without it the strip reads as one
+     * A word where the open run ends. Without it the strip reads as one
      * undifferentiated row and the dots alone have to carry "these three
-     * are still going, those two are done".
+     * are still going, those two are done". "Closed tabs", never the bare
+     * "Closed" that cases and pull requests use: a language words it for
+     * tabs, in their gender, as the summary beside it does (Spanish
+     * "Pestañas cerradas" next to "5 cerradas", not "Cerrado").
      */
     if (status === "closed" && hasDrawnOpenPill && !hasDrawnClosedDivider) {
       hasDrawnClosedDivider = true;
@@ -562,7 +658,7 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
           data-testid="replay-tab-strip-divider"
           className="shrink-0 px-1 text-[11px] font-medium uppercase tracking-wide text-gray-400"
         >
-          Closed
+          {translator.translateText("Closed tabs")}
         </span>,
       );
     }
@@ -591,7 +687,7 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
         data-tab-id={tab.tabId}
         data-tab-status={status}
         disabled={!tab.hasFootage}
-        title={buildReplayTabPillTitle(tab)}
+        title={buildReplayTabPillTitle(tab, translator)}
         className={getReplaySegmentClassName({
           isSelected: tab.isActive,
           isDisabled: !tab.hasFootage,
@@ -610,12 +706,26 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
          * gray dots says nothing.
          */}
         {hasAnyOpenTab && renderStatusDot(status)}
-        <span className="shrink-0">{tab.label}</span>
+        <span className="shrink-0">
+          {describeReplayTabName(tab, translator)}
+        </span>
+        {/*
+         * The page is the end user's address, read left to right on every
+         * page: on an Arabic or Persian one, drawn the page's way, "/cart"
+         * came out as "cart/" (IsolatedText keeps it as written).
+         */}
         {page !== REPLAY_TAB_UNKNOWN_PAGE && (
-          <span className="max-sm:hidden max-w-[12rem] truncate sm:inline">{` · ${page}`}</span>
+          <span
+            data-testid="replay-tab-pill-page"
+            className="max-sm:hidden max-w-[12rem] truncate sm:inline"
+          >
+            {separator}
+            <IsolatedText text={page} />
+          </span>
         )}
-        <span className="shrink-0 whitespace-nowrap">{` · ${describeReplayTabDuration(
+        <span className="shrink-0 whitespace-nowrap">{`${separator}${describeReplayTabDuration(
           tab,
+          translator,
         )}`}</span>
       </button>,
     );
@@ -633,7 +743,7 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
     const status: ReplayTabStatus = getReplayTabStatus(tab);
     const url: string = readReplayTabUrl(tab);
     const page: string = describeReplayTabPage(url);
-    const opened: string | null = describeReplayTabOpened(tab);
+    const opened: string | null = describeReplayTabOpened(tab, translator);
     const errorCount: number = tab.errorCount ?? 0;
     const frustrationCount: number = tab.frustrationCount ?? 0;
     const span: { leftPercent: number; widthPercent: number } | null =
@@ -659,8 +769,11 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
         data-tab-status={status}
         title={
           tab.hasFootage
-            ? `Switch to ${tab.label}; the playhead stays where it is`
-            : "No footage stored for this tab"
+            ? translator.translateTemplate(
+                "Switch to {{tab}}; the playhead stays where it is",
+                tabNameValue(tab),
+              )
+            : translator.translateText("No footage stored for this tab")
         }
         className={`flex w-full flex-col gap-1 rounded-lg px-2.5 py-1.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
           tab.isActive ? "bg-indigo-50" : ""
@@ -675,43 +788,73 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
         <span className="flex min-w-0 items-center gap-2">
           {renderStatusDot(status)}
           <span className="shrink-0 text-xs font-medium text-gray-900">
-            {tab.label}
+            {describeReplayTabName(tab, translator)}
           </span>
-          <span
+          {/*
+           * The page in its own direction: "/cart" on an Arabic or Persian
+           * page too, beside the tab's name, cut short at its own end
+           * (IsolatedLine). "Unknown page" is the page's own words.
+           */}
+          <IsolatedLine
+            as="span"
+            dataTestId="replay-tab-option-page"
+            text={
+              page === REPLAY_TAB_UNKNOWN_PAGE
+                ? translator.translateText(REPLAY_TAB_UNKNOWN_PAGE) || page
+                : page
+            }
             className="min-w-0 flex-1 truncate text-xs text-gray-600"
             title={url.length > 0 ? url : undefined}
-          >
-            {page}
-          </span>
+          />
           {opened !== null && (
-            <span className="shrink-0 text-[11px] text-gray-500">{opened}</span>
+            <span className="shrink-0 text-xs text-gray-500">{opened}</span>
           )}
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-gray-600">
-            {describeReplayTabDuration(tab)}
+          {/*
+           * Words, not a clock ("1m 30s", "۳۰ ثانیه"): in the row's own
+           * font, as the strip draws them. A monospace font laid Persian
+           * and Arabic letters out one per cell, unjoined.
+           */}
+          <span
+            data-testid="replay-tab-option-duration"
+            className="shrink-0 text-xs tabular-nums text-gray-600"
+          >
+            {describeReplayTabDuration(tab, translator)}
           </span>
           {errorCount > 0 && (
             <span
               data-testid="replay-tab-option-errors"
-              title={`${errorCount} error${
-                errorCount === 1 ? "" : "s"
-              } in this tab`}
+              title={translator.translatePlural(
+                {
+                  one: "{{count}} error in this tab",
+                  other: "{{count}} errors in this tab",
+                },
+                errorCount,
+              )}
               className="shrink-0 rounded-full bg-rose-50 px-1.5 text-[11px] font-medium text-rose-700"
             >
-              {errorCount}
+              {translator.formatNumber(errorCount)}
             </span>
           )}
           {frustrationCount > 0 && (
             <span
               data-testid="replay-tab-option-frustrations"
-              title={`${frustrationCount} rage, dead or error click${
-                frustrationCount === 1 ? "" : "s"
-              } in this tab`}
+              title={translator.translatePlural(
+                {
+                  one: "{{count}} rage, dead or error click in this tab",
+                  other: "{{count}} rage, dead or error clicks in this tab",
+                },
+                frustrationCount,
+              )}
               className="shrink-0 rounded-full bg-amber-50 px-1.5 text-[11px] font-medium text-amber-800"
             >
-              {frustrationCount}
+              {translator.formatNumber(frustrationCount)}
             </span>
           )}
-          {tab.isActive && <ReplayPill tone="accent">Watching</ReplayPill>}
+          {tab.isActive && (
+            <ReplayPill tone="accent">
+              {translator.translateText("Watching")}
+            </ReplayPill>
+          )}
         </span>
         {/*
          * Where this tab sits on the session. With a dozen tabs the list
@@ -760,7 +903,9 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
            */}
           <div
             role="tablist"
-            aria-label="Browser tabs in this recording"
+            aria-label={translator.translateText(
+              "Browser tabs in this recording",
+            )}
             className="flex min-w-0 flex-wrap items-center gap-1"
           >
             {pillNodes}
@@ -771,7 +916,11 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
               <ReplayToolButton
                 ref={pickerButtonRef}
                 dataTestId="replay-tab-picker-button"
-                label={`All ${tabs.length} tabs`}
+                label={translator.translatePlural(
+                  { one: "All {{count}} tab", other: "All {{count}} tabs" },
+                  tabs.length,
+                )}
+                isLabelTranslated={true}
                 trailingIcon={IconProp.ChevronDown}
                 variant="ghost"
                 tone="accent"
@@ -785,8 +934,13 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
 
               {isPickerOpen && (
                 <div
+                  ref={pickerPanelRef}
                   data-testid="replay-tab-picker"
-                  className="absolute left-0 z-30 mt-1 w-[28rem] max-w-[90vw] rounded-xl border border-gray-200 bg-white p-1 shadow-lg"
+                  data-align={pickerPlacement.alignment}
+                  className={`absolute ${getDropdownAlignmentClassName(
+                    pickerPlacement.alignment,
+                  )} z-30 mt-1 ${REPLAY_TAB_PICKER_WIDTH_CLASS_NAME} rounded-xl border border-gray-200 bg-white p-1 shadow-lg`}
+                  style={getDropdownShiftStyle(pickerPlacement)}
                 >
                   <div className="p-1">
                     <input
@@ -795,8 +949,10 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
                       type="text"
                       value={query}
                       data-testid="replay-tab-picker-search"
-                      aria-label="Filter tabs"
-                      placeholder="Filter by page or tab"
+                      aria-label={translator.translateText("Filter tabs")}
+                      placeholder={translator.translateText(
+                        "Filter by page or tab",
+                      )}
                       className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-800 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none"
                       onChange={(
                         event: React.ChangeEvent<HTMLInputElement>,
@@ -808,7 +964,7 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
                   </div>
                   <div
                     role="listbox"
-                    aria-label="Browser tabs"
+                    aria-label={translator.translateText("Browser tabs")}
                     className="max-h-80 overflow-y-auto"
                     onKeyDown={handleListKeyDown}
                   >
@@ -817,7 +973,10 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
                         data-testid="replay-tab-picker-empty"
                         className="px-2.5 py-3 text-xs text-gray-500"
                       >
-                        {`No tab matches “${trimmedQuery}”`}
+                        {translator.translateTemplate(
+                          "No tab matches “{{query}}”",
+                          { query: trimmedQuery },
+                        )}
                       </div>
                     ) : (
                       groups.map((group: ReplayTabGroup): ReactElement => {
@@ -829,7 +988,11 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
                           );
                         }
 
-                        const heading: string = `${group.title} · ${group.tabs.length}`;
+                        /* "3 still open": the group's count of tabs. */
+                        const heading: string = describeReplayTabGroupHeading(
+                          group,
+                          translator,
+                        );
 
                         return (
                           <div key={group.id} role="group" aria-label={heading}>
@@ -858,7 +1021,9 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
           type="button"
           data-testid="replay-continue-in-tab"
           className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-          title="This tab has played out; the session continues in another tab"
+          title={translator.translateText(
+            "This tab has played out; the session continues in another tab",
+          )}
           onClick={(): void => {
             const tabId: string = props.continueInTab?.tabId ?? "";
 
@@ -871,7 +1036,10 @@ const ReplayTabSwitcher: FunctionComponent<ReplayTabSwitcherProps> = (
           }}
         >
           <Icon icon={IconProp.ArrowRight} className="h-3.5 w-3.5" />
-          Continue in {props.continueInTab.label}
+          {translator.translateTemplate(
+            "Continue in {{tab}}",
+            tabNameValue(props.continueInTab),
+          )}
         </button>
       )}
     </div>

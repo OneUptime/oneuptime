@@ -12,9 +12,8 @@ const ScheduledMaintenanceAuditLogs: FunctionComponent<
   return (
     <AuditLogsTable
       title="Scheduled Maintenance Audit Logs"
-      description="All changes made to this scheduled maintenance event."
-      resourceType="Scheduled Maintenance Event"
-      resourceId={modelId}
+      description="All changes made to this maintenance event."
+      rootResourceId={modelId}
     />
   );
 };

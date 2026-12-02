@@ -5,6 +5,10 @@ import type {
 } from "./EnterpriseLicenseSnapshot";
 import type BillingProvider from "../Types/Billing/BillingProvider";
 import type BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import type { SessionAuditEvent } from "../../Types/AuditLog/AuditLogSessionEvent";
+import type { SignInFailureAuditEvent } from "../../Types/AuditLog/AuditLogSignInFailure";
+import type { SignInSettingsClearedAuditEvent } from "../../Types/AuditLog/AuditLogSignInSettingsCleared";
+import type { StatusPageSessionAuditEvent } from "../../Types/AuditLog/AuditLogStatusPageSession";
 import type DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import type { ProductBranding } from "../../Types/Branding/ProductBranding";
 import type { JSONObject } from "../../Types/JSON";
@@ -42,12 +46,20 @@ export interface AuditLogRecorder {
     props: DatabaseCommonInteractionProps;
   }): Promise<void>;
 
+  /*
+   * `includeColumns`: what a write OneUptime makes for a person, round
+   * DatabaseService's hooks, records although the model's audit
+   * configuration leaves it out as OneUptime's own bookkeeping - the
+   * exception an exception was merged into. AuditLogService.recordUpdate
+   * says more.
+   */
   recordUpdate<TModel extends BaseModel>(data: {
     model: TModel;
     before: TModel;
     updatedFields: JSONObject;
     itemId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    includeColumns?: Array<string> | undefined;
   }): Promise<void>;
 
   recordDelete<TModel extends BaseModel>(data: {
@@ -68,6 +80,46 @@ export interface AuditLogRecorder {
     itemId: ObjectID;
     props: DatabaseCommonInteractionProps;
   }): Promise<void>;
+
+  /*
+   * People's sessions (issue #6762): a sign-in, a sign-out, a session that
+   * timed out or was revoked - each recorded in every project its person
+   * is a member of that records audit logs (Types/AuditLog/
+   * AuditLogSessionEvent). Several at once, for a revocation or a sweep
+   * that ends many sessions.
+   */
+  recordSessionEvents(events: Array<SessionAuditEvent>): Promise<void>;
+
+  /*
+   * Failed sign-ins on existing accounts (issue #6788): each recorded in
+   * every project the account's person is a member of that records audit
+   * logs, as a session event is (Types/AuditLog/AuditLogSignInFailure).
+   * Core hands over only the attempts its bound let through
+   * (Server/Utils/AuditLog/FailedSignInAuditLog).
+   */
+  recordSignInFailures(events: Array<SignInFailureAuditEvent>): Promise<void>;
+
+  /*
+   * People's sign-in settings cleared (issue #9762): each person's recorded
+   * in every project they are a member of that records audit logs, as their
+   * sessions are, by whoever cleared them - a master admin, or an owner of
+   * every project the person is in (#9820)
+   * (Types/AuditLog/AuditLogSignInSettingsCleared). Several at once, for a
+   * clear of everyone the server's SSO requirement covers, or of a
+   * project's people.
+   */
+  recordSignInSettingsCleared(
+    events: Array<SignInSettingsClearedAuditEvent>,
+  ): Promise<void>;
+
+  /*
+   * A private status page's readers' sessions (issue #6790): a sign-in, a
+   * sign-out, a session revoked - each recorded in the status page's
+   * project only (Types/AuditLog/AuditLogStatusPageSession).
+   */
+  recordStatusPageSessionEvents(
+    events: Array<StatusPageSessionAuditEvent>,
+  ): Promise<void>;
 
   invalidateProjectSettings(projectId: ObjectID): void;
 }

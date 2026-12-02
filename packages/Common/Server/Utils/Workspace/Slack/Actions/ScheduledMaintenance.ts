@@ -35,6 +35,10 @@ import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
 import WorkspaceNotificationLogService from "../../../../Services/WorkspaceNotificationLogService";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
 import WorkspaceMemberActions, {
   WorkspaceEventStanding,
   WorkspaceEventStateOption,
@@ -42,7 +46,14 @@ import WorkspaceMemberActions, {
   WorkspaceEventType,
 } from "../../WorkspaceMemberActions";
 import SlackActionAnswer, { SlackAnswerPlace } from "./Answer";
-import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
+import {
+  WorkspaceAnswer,
+  WorkspaceLatePress,
+} from "../../WorkspaceActionAnswers";
+import WorkspaceHeldPublicNote from "../../WorkspaceHeldPublicNote";
+import WorkspaceNoteForm, {
+  SCHEDULED_MAINTENANCE_NOTE_NOUN,
+} from "../../WorkspaceNoteForm";
 import Dictionary from "../../../../../Types/Dictionary";
 import ScheduledMaintenanceStateTimeline from "../../../../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import ScheduledMaintenancePublicNote from "../../../../../Models/DatabaseModels/ScheduledMaintenancePublicNote";
@@ -56,11 +67,11 @@ import { mdText } from "../../../../../Utils/Markdown/FeedMarkdown";
 export default class SlackScheduledMaintenanceActions {
   // Changing an event's state, as a refusal names it.
   public static readonly CHANGE_STATE_ACTION: string =
-    "change the state of this scheduled maintenance event";
+    "change the state of this maintenance event";
 
   // What a change-state form says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No scheduled maintenance states are available to you in this project. Ask a project admin for access to them.";
+    "No scheduled maintenance states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static isScheduledMaintenanceAction(data: {
@@ -232,7 +243,7 @@ export default class SlackScheduledMaintenanceActions {
         await SlackActionAuthorization.authorize({
           requester: slackRequest,
           modelType: ScheduledMaintenance,
-          action: "create a scheduled maintenance event",
+          action: "create a maintenance event",
           resources: [],
         });
 
@@ -307,7 +318,7 @@ export default class SlackScheduledMaintenanceActions {
       const createdEvent: ScheduledMaintenance | null =
         await SlackActionAuthorization.runForRequester({
           requester: slackRequest,
-          action: "create the scheduled maintenance event",
+          action: "create the maintenance event",
           run: async (): Promise<ScheduledMaintenance> => {
             return await ScheduledMaintenanceService.create({
               data: scheduledMaintenance,
@@ -346,8 +357,8 @@ export default class SlackScheduledMaintenanceActions {
       const confirmation: WorkspacePayloadMarkdown = {
         _type: "WorkspacePayloadMarkdown",
         text: (eventName
-          ? mdText`**Scheduled Event ${eventName}** created successfully. [View Event](${eventLink})`
-          : mdText`Scheduled event created successfully. [View Event](${eventLink})`
+          ? mdText`**Maintenance Event ${eventName}** created successfully. [View Event](${eventLink})`
+          : mdText`Maintenance event created successfully. [View Event](${eventLink})`
         ).toString(),
       };
 
@@ -378,8 +389,8 @@ export default class SlackScheduledMaintenanceActions {
             place: place,
             messageBlocks: [confirmation],
             text: eventName
-              ? `Scheduled Event ${eventName} created successfully.`
-              : "Scheduled event created successfully.",
+              ? `Maintenance Event ${eventName} created successfully.`
+              : "Maintenance event created successfully.",
           });
         }
       }
@@ -409,7 +420,7 @@ export default class SlackScheduledMaintenanceActions {
       await SlackActionAuthorization.authorize({
         requester: data.slackRequest,
         modelType: ScheduledMaintenance,
-        action: "create a scheduled maintenance event",
+        action: "create a maintenance event",
       });
 
     if (!props) {
@@ -511,6 +522,8 @@ export default class SlackScheduledMaintenanceActions {
         },
         select: {
           name: true,
+          // What tells two labels of one name apart (#10314).
+          ...getSharedNameSelect(Label),
         },
         limit: LIMIT_PER_PROJECT,
       }),
@@ -564,14 +577,16 @@ export default class SlackScheduledMaintenanceActions {
       blocks.push(monitorStatusDropdown);
     }
 
-    const labelsDropdownOptions: Array<DropdownOption> = labelsForProject.map(
-      (label: Label) => {
-        return {
-          label: label.name || "",
-          value: label._id?.toString() || "",
-        };
-      },
-    );
+    // Two labels of one name told apart in their labels (#10314).
+    const labelsDropdownOptions: Array<DropdownOption> = (
+      await WorkspaceSharedNames.getOptions({
+        records: labelsForProject,
+        readerUserId: props.userId,
+        maxLength: SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+      })
+    ).map((option: WorkspaceNamedOption): DropdownOption => {
+      return { label: option.label, value: option.value };
+    });
 
     const labelsDropdown: WorkspaceDropdownBlock = {
       _type: "WorkspaceDropdownBlock",
@@ -589,7 +604,7 @@ export default class SlackScheduledMaintenanceActions {
 
     const modalBlock: WorkspaceModalBlock = {
       _type: "WorkspaceModalBlock",
-      title: "New Scheduled Event",
+      title: "New Maintenance Event",
       submitButtonTitle: "Submit",
       cancelButtonTitle: "Cancel",
       actionId: SlackActionType.SubmitNewScheduledMaintenance,
@@ -666,7 +681,7 @@ export default class SlackScheduledMaintenanceActions {
         await SlackActionAuthorization.authorizeEvent({
           requester: slackRequest,
           modelType: ScheduledMaintenanceStateTimeline,
-          action: "mark this scheduled maintenance event as ongoing",
+          action: "mark this maintenance event as ongoing",
           event: {
             type: WorkspaceEventType.ScheduledMaintenance,
             id: scheduledMaintenanceId,
@@ -703,7 +718,7 @@ export default class SlackScheduledMaintenanceActions {
       const isMarked: boolean | null =
         await SlackActionAuthorization.runForRequester({
           requester: slackRequest,
-          action: "mark the scheduled maintenance event as ongoing",
+          action: "mark the maintenance event as ongoing",
           run: async (): Promise<boolean> => {
             await WorkspaceMemberActions.markScheduledMaintenanceAsOngoing({
               event: scheduledMaintenance,
@@ -827,7 +842,7 @@ export default class SlackScheduledMaintenanceActions {
         await SlackActionAuthorization.authorizeEvent({
           requester: slackRequest,
           modelType: ScheduledMaintenanceStateTimeline,
-          action: "mark this scheduled maintenance event as complete",
+          action: "mark this maintenance event as complete",
           event: {
             type: WorkspaceEventType.ScheduledMaintenance,
             id: scheduledMaintenanceId,
@@ -858,7 +873,7 @@ export default class SlackScheduledMaintenanceActions {
       const isMarked: boolean | null =
         await SlackActionAuthorization.runForRequester({
           requester: slackRequest,
-          action: "mark the scheduled maintenance event as complete",
+          action: "mark the maintenance event as complete",
           run: async (): Promise<boolean> => {
             await WorkspaceMemberActions.resolve({
               event: scheduledMaintenance,
@@ -1006,7 +1021,7 @@ export default class SlackScheduledMaintenanceActions {
 
     const modalBlock: WorkspaceModalBlock = {
       _type: "WorkspaceModalBlock",
-      title: "Change Event State",
+      title: "Change Maintenance State",
       submitButtonTitle: "Submit",
       cancelButtonTitle: "Cancel",
       actionId: SlackActionType.SubmitChangeScheduledMaintenanceState,
@@ -1086,7 +1101,7 @@ export default class SlackScheduledMaintenanceActions {
      */
     await SlackActionAuthorization.runForRequester({
       requester: data.slackRequest,
-      action: "change the state of the scheduled maintenance event",
+      action: "change the state of the maintenance event",
       run: async (): Promise<void> => {
         await WorkspaceMemberActions.changeState({
           event: authorized.event,
@@ -1173,8 +1188,8 @@ export default class SlackScheduledMaintenanceActions {
             : ScheduledMaintenanceInternalNote,
         action:
           noteType === "public"
-            ? "add a public note to this scheduled maintenance event"
-            : "add a private note to this scheduled maintenance event",
+            ? "add a public note to this maintenance event"
+            : "add a private note to this maintenance event",
         resources: [
           { service: ScheduledMaintenanceService, id: scheduledMaintenanceId },
         ],
@@ -1185,28 +1200,64 @@ export default class SlackScheduledMaintenanceActions {
     }
 
     // Posted by the member, as the dashboard posts it for them.
-    await SlackActionAuthorization.runForRequester({
-      requester: data.slackRequest,
-      action: "add the note",
-      run: async (): Promise<void> => {
-        if (noteType === "public") {
-          await ScheduledMaintenancePublicNoteService.addNote({
+    const added: { publicNote: ScheduledMaintenancePublicNote | null } | null =
+      await SlackActionAuthorization.runForRequester({
+        requester: data.slackRequest,
+        action: "add the note",
+        run: async (): Promise<{
+          publicNote: ScheduledMaintenancePublicNote | null;
+        }> => {
+          if (noteType === "public") {
+            return {
+              publicNote: await ScheduledMaintenancePublicNoteService.addNote({
+                scheduledMaintenanceId: scheduledMaintenanceId,
+                note: note,
+                projectId: data.slackRequest.projectId!,
+                props: props,
+              }),
+            };
+          }
+
+          await ScheduledMaintenanceInternalNoteService.addNote({
             scheduledMaintenanceId: scheduledMaintenanceId,
             note: note,
             projectId: data.slackRequest.projectId!,
             props: props,
           });
-          return;
-        }
+          return { publicNote: null };
+        },
+      });
 
-        await ScheduledMaintenanceInternalNoteService.addNote({
-          scheduledMaintenanceId: scheduledMaintenanceId,
-          note: note,
-          projectId: data.slackRequest.projectId!,
-          props: props,
-        });
-      },
-    });
+    if (!added) {
+      return;
+    }
+
+    /*
+     * Held for approval: posted to no channel until it is approved, so told
+     * here - where they opened the form, to them alone - that it waits, and
+     * for whom (WorkspaceHeldPublicNote).
+     */
+    const heldAnswer: WorkspaceAnswer | null =
+      await WorkspaceHeldPublicNote.getAnswerForAddedNote({
+        event: {
+          type: WorkspaceEventType.ScheduledMaintenance,
+          id: scheduledMaintenanceId,
+        },
+        note: added.publicNote,
+        props: props,
+      });
+
+    if (!heldAnswer) {
+      return;
+    }
+
+    const place: SlackAnswerPlace | null = SlackActionAnswer.getPlace(
+      data.slackRequest,
+    );
+
+    if (place) {
+      await SlackActionAnswer.answer({ place: place, answer: heldAnswer });
+    }
   }
 
   @CaptureSpan()
@@ -1243,11 +1294,18 @@ export default class SlackScheduledMaintenanceActions {
       placeholder: "Select Note Type",
       options: [
         {
-          label: "Public Note (Will be posted on Status Page)",
+          label: WorkspaceNoteForm.getPublicOption(
+            await WorkspaceHeldPublicNote.isApprovalRequired({
+              type: WorkspaceEventType.ScheduledMaintenance,
+              projectId: data.slackRequest.projectId,
+            }),
+          ),
           value: "public",
         },
         {
-          label: "Private Note (Only visible to team members)",
+          label: WorkspaceNoteForm.getPrivateOption(
+            SCHEDULED_MAINTENANCE_NOTE_NOUN,
+          ),
           value: "private",
         },
       ],

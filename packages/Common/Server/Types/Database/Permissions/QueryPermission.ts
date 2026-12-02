@@ -5,9 +5,15 @@ import ColumnPermissions from "./ColumnPermission";
 import ColumnRefusalMessage from "./ColumnRefusalMessage";
 import OwnedScopePermission from "./OwnedScopePermission";
 import OwnerOnlyColumnPermission from "./OwnerOnlyColumnPermission";
+import RelatedRecordReach, { RelatedReach } from "./RelatedRecordReach";
 import RelationListPermission from "./RelationListPermission";
 import TablePermission from "./TablePermission";
+import type { RecordScopeOptions } from "./BasePermission";
 import OwnedByFilter, { OwnerTable, OwnerTablesOfKind } from "../OwnedByFilter";
+import LinkedToLinkTables, { LinkTableRelation } from "../LinkedToLinkTables";
+import FilterGroups, {
+  FILTER_GROUPS_QUERY_KEY,
+} from "../../../../Types/BaseDatabase/FilterGroups";
 import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -17,7 +23,14 @@ import OwnedBy, {
   OWNED_BY_QUERY_KEY,
   OwnedByMatch,
 } from "../../../../Types/BaseDatabase/OwnedBy";
+import LinkedTo, {
+  LINKED_TO_QUERY_KEY,
+} from "../../../../Types/BaseDatabase/LinkedTo";
 import Columns from "../../../../Types/Database/Columns";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
+import RelationReadersUtil, {
+  NoneReadReason,
+} from "../../../../Types/Database/RelationReadersUtil";
 import { TableColumnMetadata } from "../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 import BadDataException from "../../../../Types/Exception/BadDataException";
@@ -29,6 +42,7 @@ import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
 import Typeof from "../../../../Types/Typeof";
+import PendingInviteeProfiles from "../../../Utils/TeamMember/PendingInviteeProfiles";
 
 export default class QueryPermission {
   /**
@@ -42,6 +56,25 @@ export default class QueryPermission {
    * whichever ones the join drags in. An owner-only column needs both answers,
    * so the outer query is threaded down here rather than left behind in
    * BasePermission.
+   *
+   * Each column a relation reads is one of two kinds (RelationReaders,
+   * #10281): a label every reader of the relation reads - the related
+   * record's own read is not asked - or a column held to its own read, which
+   * only those who may read it on the related record read through the
+   * relation. A data store's name is the first kind on the data assets in the
+   * store; its sensitivity, exposure and risk score are the second, which the
+   * Security tiers read through a data security issue and a Viewer of the
+   * assets does not. Which kind a column is, is the related model's to say,
+   * and a label read by more roles than its own read lets in is so for a
+   * reason written down (RelationReadsNoWiderThanTheColumn).
+   *
+   * A column held to its own read is read on the related records the caller
+   * may read it on themselves - by their labels, owners and blocks - and
+   * left out of the others (RelatedRecordReach, #10472). Only a read that
+   * leaves it out per record does that (`options`
+   * .relatedColumnsWithheldPerRecord: DatabaseService's); any other read is
+   * refused such a column for a caller who reads it on some of the related
+   * records only, rather than handed it on all of them.
    */
   @CaptureSpan()
   public static checkRelationQueryPermission<TBaseModel extends BaseModel>(
@@ -49,8 +82,9 @@ export default class QueryPermission {
     query: Query<TBaseModel>,
     select: Select<TBaseModel>,
     props: DatabaseCommonInteractionProps,
+    options?: RecordScopeOptions | undefined,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * What the caller holds, read the way the select check reads it
@@ -62,7 +96,14 @@ export default class QueryPermission {
     });
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
+
+    /*
+     * Whether the read's own query is pinned to the caller's own records
+     * (canFilterOrOrderByRelatedColumn), asked once a column held to its
+     * own read is selected through a relation.
+     */
+    let isReadPinnedToCaller: boolean | null = null;
 
     for (const key in select) {
       if (typeof (select as JSONObject)[key] === Typeof.Object) {
@@ -134,7 +175,82 @@ export default class QueryPermission {
               );
             }
 
-            if (getRelatedTableColumnMetadata.canReadOnRelationQuery) {
+            // A label on the joined row: every reader of the relation reads it.
+            if (
+              RelationReadersUtil.isReadByEveryReaderOfTheRelation(
+                getRelatedTableColumnMetadata,
+              )
+            ) {
+              continue;
+            }
+
+            /*
+             * A column held to its own read through a relation
+             * (RelationReaders.ColumnReaders): only by who may read it on
+             * the related record itself - as a filter or an order by it
+             * through the relation is held (#10281). A data store's
+             * sensitivity, exposure and risk score are read through the data
+             * security issue that names the store by the Security tiers,
+             * and are no Viewer's who reads the data assets in it.
+             */
+            if (
+              RelationReadersUtil.isHeldToItsOwnRead(
+                getRelatedTableColumnMetadata,
+              )
+            ) {
+              if (isReadPinnedToCaller === null) {
+                isReadPinnedToCaller =
+                  OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+                    modelType,
+                    query,
+                    props,
+                  );
+              }
+
+              if (
+                !QueryPermission.mayReadRelatedColumnByItsOwnRead({
+                  relatedModelType: tableColumnMetadata.modelType,
+                  relatedModel: relatedModel,
+                  column: innerKey,
+                  held: held,
+                  props: props,
+                  isReadPinnedToCaller: isReadPinnedToCaller,
+                })
+              ) {
+                throw new NotAuthorizedException(
+                  ColumnRefusalMessage.getRelationSelectRefusal({
+                    column: innerKey,
+                    relatedModelName: relatedModel.singularName || "",
+                    relationColumn: key,
+                    modelName: model.singularName || "",
+                    permissions: QueryPermission.getRelatedFilterPermissions(
+                      relatedModel,
+                      innerKey,
+                    ),
+                    why: QueryPermission.getNoneReadWhy(relatedModel, held),
+                  }),
+                );
+              }
+
+              if (!options?.relatedColumnsWithheldPerRecord) {
+                const reach: RelatedReach | null = RelatedRecordReach.getReach({
+                  relatedModelType: tableColumnMetadata.modelType,
+                  column: innerKey,
+                  props: props,
+                });
+
+                if (reach) {
+                  throw new NotAuthorizedException(
+                    RelatedRecordReach.getSelectRefusal({
+                      reach: reach,
+                      column: innerKey,
+                      relationColumn: key,
+                      modelName: model.singularName || "",
+                    }),
+                  );
+                }
+              }
+
               continue;
             }
 
@@ -174,34 +290,172 @@ export default class QueryPermission {
     }
   }
 
-  // Whether `held` may read one column of a record reached by a relation.
-  private static canReadRelatedColumn(data: {
+  /*
+   * Whether `held` may read one column of a record reached by a relation -
+   * for a select through the relation here. `notCounted` are permissions
+   * that let nobody read it this way (canFilterOrOrderByRelatedColumn). The
+   * rule is the dashboard's too (RelationReadersUtil.canReadRelatedColumn).
+   */
+  public static canReadRelatedColumn(data: {
     relatedModel: BaseModel;
     column: string;
     held: HeldPermissions;
+    notCounted?: ReadonlyArray<Permission> | undefined;
   }): boolean {
-    const tablePermissions: Array<Permission> =
-      data.relatedModel.getReadPermissions() || [];
+    return RelationReadersUtil.canReadRelatedColumn(data);
+  }
 
-    if (!data.relatedModel.getColumnAccessControlFor(data.column)) {
-      return HeldPermissionsUtil.holdsAnyOf(data.held, tablePermissions, {
-        wildcard: HeldPermissionsUtil.getModelWildcard({
-          isOperationalResource: data.relatedModel.isOperationalResource,
-          operation: "read",
-        }),
-      });
+  /*
+   * A select as `props` may send it: every column of a related record held
+   * to its own read through a relation (RelationReaders.ColumnReaders) that
+   * the caller may not read on the related record left out, so a read on
+   * the caller's behalf - an AI tool's, with the caller's own permissions -
+   * is answered with the rest instead of refused whole (#10281). OneUptime
+   * itself and a server admin read everything. The select handed in is
+   * never changed.
+   */
+  public static getSelectReadableThroughRelations<
+    TBaseModel extends BaseModel,
+  >(data: {
+    modelType: { new (): TBaseModel };
+    select: Select<TBaseModel>;
+    props: DatabaseCommonInteractionProps;
+  }): Select<TBaseModel> {
+    if (data.props.isRoot || data.props.isMasterAdmin) {
+      return data.select;
     }
 
-    const columnPermissions: Array<Permission> =
-      data.relatedModel.getColumnAccessControlFor(data.column)!.read || [];
+    const held: HeldPermissions = HeldPermissionsUtil.fromRows({
+      rows: ColumnPermissions.getColumnCheckRows(data.props),
+    });
 
-    return HeldPermissionsUtil.holdsAnyOf(data.held, columnPermissions, {
-      wildcard: HeldPermissionsUtil.getColumnWildcard({
-        isOperationalResource: data.relatedModel.isOperationalResource,
-        operation: "read",
-        tablePermissions: tablePermissions,
-        columnPermissions: columnPermissions,
-      }),
+    // The same keys, as the select a find takes (Server/Types/Database/Select).
+    return RelationReadersUtil.getSelectReadableThroughRelations<TBaseModel>({
+      model: new data.modelType(),
+      select: data.select,
+      mayRead: (relatedModel: BaseModel, column: string): boolean => {
+        return QueryPermission.mayReadRelatedColumnByItsOwnRead({
+          relatedModelType: relatedModel.constructor as DatabaseBaseModelType,
+          relatedModel: relatedModel,
+          column: column,
+          held: held,
+          props: data.props,
+        });
+      },
+    }) as Select<TBaseModel>;
+  }
+
+  /*
+   * READING A RELATED COLUMN BY ITS OWN READ: whether the caller may select,
+   * filter or order by one column of a record a relation reaches that is
+   * not a label every reader of the relation reads - a column held to its
+   * own read (RelationReaders.ColumnReaders, #10281) in a select, any such
+   * column in a filter or an order. One of its read permissions held
+   * (canFilterOrOrderByRelatedColumn: never CurrentUser on a person's own
+   * records, #9895, #10176), and never by a workflow's step when the
+   * related model is a setting that holds credentials, whose read a step
+   * acting as a Project Admin is not lent
+   * (RelationListPermission.isReadWithheldFromWorkflow).
+   */
+  public static mayReadRelatedColumnByItsOwnRead(data: {
+    relatedModelType: DatabaseBaseModelType;
+    relatedModel: BaseModel;
+    column: string;
+    held: HeldPermissions;
+    props: DatabaseCommonInteractionProps;
+    isReadPinnedToCaller?: boolean | undefined;
+  }): boolean {
+    return (
+      QueryPermission.canFilterOrOrderByRelatedColumn({
+        relatedModel: data.relatedModel,
+        column: data.column,
+        held: data.held,
+        isReadPinnedToCaller: data.isReadPinnedToCaller,
+      }) &&
+      !RelationListPermission.isReadWithheldFromWorkflow(
+        data.relatedModelType,
+        data.props,
+      )
+    );
+  }
+
+  /*
+   * Whether `held` may filter or order a list by one column of a record a
+   * relation reaches - checkRelationFilterPermission here, and
+   * SortValidator.checkSortPermission - the way canReadRelatedColumn reads
+   * it, but for the permissions that let nobody read through a relation
+   * (PendingInviteeProfiles.getPermissionsNotCountedThroughRelation): on a
+   * person's own records, CurrentUser, which every signed-in person holds
+   * and which means the record's own person - whom a relation never shows
+   * the reader to be. Without it, a project member filtered its people by
+   * `user.isEmailVerified` (whether an address it invited had an account
+   * before), and by their language, time zone, company or phone (#9895);
+   * and its SMS, call and WhatsApp logs by the on-call timeline entry,
+   * notification rule and method of the person each was sent to (#10176).
+   */
+  public static canFilterOrOrderByRelatedColumn(data: {
+    relatedModel: BaseModel;
+    column: string;
+    held: HeldPermissions;
+    /*
+     * Whether the read's own query is pinned to the caller's own records
+     * (OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser): then the
+     * person's own records its relations reach are the caller's.
+     */
+    isReadPinnedToCaller?: boolean | undefined;
+  }): boolean {
+    return QueryPermission.canReadRelatedColumn({
+      relatedModel: data.relatedModel,
+      column: data.column,
+      held: data.held,
+      notCounted:
+        PendingInviteeProfiles.getPermissionsNotCountedThroughRelation(
+          data.relatedModel,
+          { isReadPinnedToCaller: data.isReadPinnedToCaller },
+        ),
+    });
+  }
+
+  /*
+   * Why the caller reads none of a related model's records, for a refusal
+   * of one of its columns through a relation - said instead of who may read
+   * the column, which they may hold already (#10472,
+   * RelationReadersUtil.getWhyNoneIsRead) - or undefined when they may read
+   * some.
+   */
+  public static getNoneReadWhy(
+    relatedModel: BaseModel,
+    held: HeldPermissions,
+  ): string | undefined {
+    const reason: NoneReadReason | null = RelationReadersUtil.getWhyNoneIsRead(
+      relatedModel,
+      held,
+    );
+
+    return reason
+      ? ColumnRefusalMessage.getNoneReadSentence(relatedModel, reason)
+      : undefined;
+  }
+
+  /*
+   * Who may filter or order by one column of a related model, as a refusal
+   * names them: its readers but those canFilterOrOrderByRelatedColumn does
+   * not count.
+   */
+  public static getRelatedFilterPermissions(
+    relatedModel: BaseModel,
+    column: string,
+  ): Array<Permission> {
+    const notCounted: ReadonlyArray<Permission> =
+      PendingInviteeProfiles.getPermissionsNotCountedThroughRelation(
+        relatedModel,
+      );
+
+    return QueryPermission.getRelatedReadPermissions(
+      relatedModel,
+      column,
+    ).filter((permission: Permission): boolean => {
+      return !notCounted.includes(permission);
     });
   }
 
@@ -211,7 +465,7 @@ export default class QueryPermission {
     query: Query<TBaseModel>,
     props: DatabaseCommonInteractionProps,
   ): void {
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     /*
      * A WHERE clause reads a value just as surely as a SELECT does, one guess
@@ -234,7 +488,7 @@ export default class QueryPermission {
     const tableColumns: Array<string> = model.getTableColumns().columns;
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(props);
 
     /*
      * What the caller holds, read the way the select check reads it - for
@@ -243,6 +497,17 @@ export default class QueryPermission {
     const held: HeldPermissions = HeldPermissionsUtil.fromRows({
       rows: ColumnPermissions.getColumnCheckRows(props),
     });
+
+    /*
+     * A read pinned to the caller's own records reaches their own records
+     * through its relations too (canFilterOrOrderByRelatedColumn, #10176).
+     */
+    const isReadPinnedToCaller: boolean =
+      OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+        modelType,
+        query,
+        props,
+      );
 
     // Now we need to check all columns.
 
@@ -256,7 +521,11 @@ export default class QueryPermission {
        * but the operator carries the list of fields it will ILIKE against
        * (QueryUtil.serializeQuery expands it into an OR over those fields).
        * Validate each inner field the same way we validate any other queried
-       * column so a client can't search across columns the user can't read.
+       * column so a client can't search across columns the user can't read -
+       * a marked one only on a read pinned to the caller
+       * (OwnerOnlyColumnPermission, #11381): which rows a search of
+       * somebody's phone matches confirms or denies a guess at it, as
+       * `{ phone: "+1555..." }` does.
        */
       if (query[key] instanceof MultiSearch) {
         const multiSearch: MultiSearch = query[key] as unknown as MultiSearch;
@@ -282,6 +551,13 @@ export default class QueryPermission {
           }
         }
 
+        OwnerOnlyColumnPermission.checkColumnsFilteredWithin({
+          modelType: modelType,
+          query: query,
+          columns: multiSearch.fields,
+          props: props,
+        });
+
         continue;
       }
 
@@ -294,6 +570,128 @@ export default class QueryPermission {
           modelType: modelType,
           key: key,
           ownedBy: query[key] as unknown as OwnedBy,
+          props: props,
+        });
+
+        continue;
+      }
+
+      /*
+       * THE RECORDS LINKED TO SOME RECORDS (LinkedTo, under "linkedTo",
+       * #11073) is no column either: it filters through each relation it
+       * names, so each is held to what a filter on that column itself is -
+       * a column of the record, which the caller may read, a marked one
+       * only on a read pinned to the caller (OwnerOnlyColumnPermission,
+       * #11381). No marked column is one it can name today - it names ids
+       * and lists of linked records, and every marked column is text - so
+       * that last check holds for the day an id is marked.
+       */
+      if (query[key] instanceof LinkedTo) {
+        if (key !== LINKED_TO_QUERY_KEY) {
+          throw new BadDataException(
+            `A filter by linked records goes under "${LINKED_TO_QUERY_KEY}", not "${key}".`,
+          );
+        }
+
+        const linkedRelations: Array<string> = Object.keys(
+          (query[key] as unknown as LinkedTo).relations,
+        );
+
+        for (const relation of linkedRelations) {
+          /*
+           * A relation kept in a table of its own (a team's members,
+           * LinkedToLinkTables, #11211) reads that table: held to its read.
+           */
+          const linkTable: LinkTableRelation | null = LinkedToLinkTables.get(
+            modelType,
+            relation,
+          );
+
+          if (linkTable) {
+            QueryPermission.checkLinkTableRelationPermission({
+              relation: relation,
+              linkTable: linkTable,
+              held: held,
+              props: props,
+            });
+
+            continue;
+          }
+
+          if (excludedColumnNames.includes(relation)) {
+            continue;
+          }
+
+          if (!tableColumns.includes(relation)) {
+            throw new BadDataException(
+              `Invalid column on ${model.singularName} - ${relation}. Column does not exist.`,
+            );
+          }
+
+          if (!canReadOnTheseColumns.columns.includes(relation)) {
+            throw new NotAuthorizedException(
+              ColumnRefusalMessage.getQueryRefusal({
+                column: relation,
+                permissions:
+                  model.getColumnAccessControlFor(relation)?.read || [],
+              }),
+            );
+          }
+        }
+
+        OwnerOnlyColumnPermission.checkColumnsFilteredWithin({
+          modelType: modelType,
+          query: query,
+          columns: linkedRelations,
+          props: props,
+        });
+
+        continue;
+      }
+
+      /*
+       * THE RECORDS ONE OF SEVERAL FILTERS MATCHES (FilterGroups, under
+       * "filterGroups", #11211) is no column either: each group filters
+       * the record's own columns, so each column a group names is held to
+       * what a filter on that column itself is - a column of the record,
+       * which the caller may read, a marked one only on a read pinned to
+       * the caller (OwnerOnlyColumnPermission).
+       */
+      if (query[key] instanceof FilterGroups) {
+        if (key !== FILTER_GROUPS_QUERY_KEY) {
+          throw new BadDataException(
+            `A filter of several groups goes under "${FILTER_GROUPS_QUERY_KEY}", not "${key}".`,
+          );
+        }
+
+        const columns: Array<string> = (query[key] as unknown as FilterGroups)
+          .columns;
+
+        for (const column of columns) {
+          if (!tableColumns.includes(column)) {
+            throw new BadDataException(
+              `Invalid column on ${model.singularName} - ${column}. Column does not exist.`,
+            );
+          }
+
+          if (
+            !excludedColumnNames.includes(column) &&
+            !canReadOnTheseColumns.columns.includes(column)
+          ) {
+            throw new NotAuthorizedException(
+              ColumnRefusalMessage.getQueryRefusal({
+                column: column,
+                permissions:
+                  model.getColumnAccessControlFor(column)?.read || [],
+              }),
+            );
+          }
+        }
+
+        OwnerOnlyColumnPermission.checkColumnsFilteredWithin({
+          modelType: modelType,
+          query: query,
+          columns: columns,
           props: props,
         });
 
@@ -322,7 +720,87 @@ export default class QueryPermission {
         filter: (query as Record<string, unknown>)[key],
         held: held,
         props: props,
+        isReadPinnedToCaller: isReadPinnedToCaller,
       });
+    }
+  }
+
+  /*
+   * A FILTER THROUGH A LINK TABLE IS A READ OF THE LINK TABLE (#11211).
+   *
+   * `{ linkedTo: LinkedTo({ relations: { members: [...] } }) }` on a list of
+   * teams matches the teams some people are in, which is what TeamMember
+   * holds (LinkedToLinkTables): a row naming the team beside one of them.
+   * So it is held to what listing those rows by the same people would be
+   * held to: the table's read permission, no block on it, and the read of
+   * the two columns it compares - by one of their own read permissions,
+   * never by CurrentUser alone, which reads only the caller's own rows of a
+   * person's records (canFilterOrOrderByRelatedColumn, #9895) - and none of
+   * them read only on the records the caller's teams own. The link rows are
+   * read through the record they name, so the records this query reaches
+   * are already the ones whose links the caller may read.
+   */
+  private static checkLinkTableRelationPermission(data: {
+    relation: string;
+    linkTable: LinkTableRelation;
+    held: HeldPermissions;
+    props: DatabaseCommonInteractionProps;
+  }): void {
+    const linkModelType: DatabaseBaseModelType = data.linkTable
+      .modelType as DatabaseBaseModelType;
+    const linkModel: BaseModel = new linkModelType();
+
+    TablePermission.checkTableLevelPermissions(
+      linkModelType,
+      data.props,
+      DatabaseRequestType.Read,
+    );
+
+    TablePermission.checkTableLevelBlockPermissions(
+      linkModelType,
+      data.props,
+      DatabaseRequestType.Read,
+    );
+
+    const keptToOwners: Array<string> =
+      OwnedScopePermission.getColumnsKeptToOwners(linkModelType, data.props);
+
+    for (const column of [
+      data.linkTable.recordColumnName,
+      data.linkTable.linkedColumnName,
+    ]) {
+      if (keptToOwners.includes(column)) {
+        throw new NotAuthorizedException(
+          OwnedScopePermission.getColumnKeptToOwnersRefusal(
+            linkModelType,
+            column,
+          ),
+        );
+      }
+
+      if (
+        !QueryPermission.mayReadRelatedColumnByItsOwnRead({
+          relatedModelType: linkModelType,
+          relatedModel: linkModel,
+          column: column,
+          held: data.held,
+          props: data.props,
+        })
+      ) {
+        throw new NotAuthorizedException(
+          ColumnRefusalMessage.getRelationQueryRefusal({
+            column: column,
+            relatedModelName:
+              linkModel.singularName || linkModel.tableName || "",
+            relationColumn: data.relation,
+            permissions: QueryPermission.getRelatedFilterPermissions(
+              linkModel,
+              column,
+            ),
+            why: QueryPermission.getNoneReadWhy(linkModel, data.held),
+          }),
+        );
+      }
     }
   }
 
@@ -425,10 +903,15 @@ export default class QueryPermission {
    * compares, so a WHERE reads a value as surely as a SELECT does.
    *
    * So each column a relation filter names is held to the related column's
-   * read: a column marked canReadOnRelationQuery, which any reader of the
-   * relation may select, or one of the id and timestamp columns every
-   * select may name, is filtered on freely; any other only by a caller who
-   * may read that column of the related model (canReadRelatedColumn) - and
+   * read: a label every reader of the relation may select
+   * (canReadOnRelationQuery, RelationReadersUtil
+   * .isReadByEveryReaderOfTheRelation), or one of the id and timestamp
+   * columns every select may name, is filtered on freely; any other - a
+   * column a relation reads only for those who may read it itself
+   * (RelationReaders.ColumnReaders: a data store's sensitivity through the
+   * data assets in it, #10281) among them - only by a caller who may read
+   * that column of the related model (mayReadRelatedColumnByItsOwnRead:
+   * never through CurrentUser on a person's own records, #9895, #10176) - and
    * never by a workflow's step when the related model is a setting that
    * holds credentials, whose read a step acting as a Project Admin is not
    * lent (RelationListPermission.isReadWithheldFromWorkflow): whoever may
@@ -442,6 +925,8 @@ export default class QueryPermission {
     filter: unknown;
     held: HeldPermissions;
     props: DatabaseCommonInteractionProps;
+    // The read's own query pinned to the caller's own records.
+    isReadPinnedToCaller: boolean;
   }): void {
     const filters: Array<unknown> = Array.isArray(data.filter)
       ? data.filter
@@ -472,7 +957,7 @@ export default class QueryPermission {
     const relatedModel: BaseModel = new tableColumnMetadata.modelType();
 
     const excludedColumnNames: Array<string> =
-      ColumnPermissions.getExcludedColumnNames();
+      ColumnPermissions.getExcludedColumnNamesForRead(data.props);
 
     /*
      * The related model's columns the caller reads only on the records they
@@ -506,28 +991,40 @@ export default class QueryPermission {
           );
         }
 
+        /*
+         * A person's account dates say when they were last active: never
+         * a filter through a relation (#9823, PendingInviteeProfiles).
+         */
+        PendingInviteeProfiles.assertMayReadThroughRelation({
+          relatedModel: relatedModel,
+          column: relatedColumn,
+          props: data.props,
+        });
+
         if (
           !excludedColumnNames.includes(relatedColumn) &&
-          !relatedColumnMetadata.canReadOnRelationQuery &&
-          (!QueryPermission.canReadRelatedColumn({
+          !RelationReadersUtil.isReadByEveryReaderOfTheRelation(
+            relatedColumnMetadata,
+          ) &&
+          !QueryPermission.mayReadRelatedColumnByItsOwnRead({
+            relatedModelType: tableColumnMetadata.modelType,
             relatedModel: relatedModel,
             column: relatedColumn,
             held: data.held,
-          }) ||
-            RelationListPermission.isReadWithheldFromWorkflow(
-              tableColumnMetadata.modelType,
-              data.props,
-            ))
+            props: data.props,
+            isReadPinnedToCaller: data.isReadPinnedToCaller,
+          })
         ) {
           throw new NotAuthorizedException(
             ColumnRefusalMessage.getRelationQueryRefusal({
               column: relatedColumn,
               relatedModelName: relatedModel.singularName || "",
               relationColumn: data.relationColumn,
-              permissions: QueryPermission.getRelatedReadPermissions(
+              permissions: QueryPermission.getRelatedFilterPermissions(
                 relatedModel,
                 relatedColumn,
               ),
+              why: QueryPermission.getNoneReadWhy(relatedModel, data.held),
             }),
           );
         }
@@ -538,13 +1035,14 @@ export default class QueryPermission {
           filter: relationFilter[relatedColumn],
           held: data.held,
           props: data.props,
+          isReadPinnedToCaller: data.isReadPinnedToCaller,
         });
       }
     }
   }
 
   // Who may read one column of a related model, as a refusal names them.
-  private static getRelatedReadPermissions(
+  public static getRelatedReadPermissions(
     relatedModel: BaseModel,
     column: string,
   ): Array<Permission> {

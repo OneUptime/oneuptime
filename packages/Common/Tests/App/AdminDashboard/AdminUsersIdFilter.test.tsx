@@ -60,6 +60,46 @@ jest.mock("../../../UI/Utils/User", () => {
 });
 
 /*
+ * The Users page draws the security advisory notice above the table, which
+ * reads this installation's update status (GET /global-config/update-status)
+ * for a master admin of a self-hosted installation - which this reader is.
+ * The notice is not what this file is about (SecurityAdvisoryNotice.test.tsx
+ * is), so the page is told there is no status to draw rather than sending
+ * the read (#9083).
+ */
+jest.mock("../../../UI/Utils/UpdateStatus", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Utils/UpdateStatus",
+  ) as Record<string, unknown>;
+
+  return {
+    ...actual,
+    useUpdateStatus: (): null => {
+      return null;
+    },
+  };
+});
+
+/*
+ * Create User asks whether this server can send email
+ * (GET /global-config/vars) to say what happens to a new user's password
+ * (#9139). Not what this file is about (AdminCreateUserSetPassword.test.tsx
+ * is), so the page is told it can.
+ */
+jest.mock("../../../UI/Utils/ServerSending", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../UI/Utils/ServerSending",
+  ) as Record<string, unknown>;
+
+  return {
+    ...actual,
+    useServerCanSendEmail: (): boolean => {
+      return true;
+    },
+  };
+});
+
+/*
  * The real ModelTable would drag in the pager, the URL state and a live fetch.
  * What this file is about is the props the page hands it, so a stand-in that
  * records them is both enough and more precise.
@@ -191,6 +231,7 @@ describe("Admin > Users page", () => {
         "User ID",
         "Full Name",
         "Email",
+        "Phone",
         "Email Verified",
         "Last Active At",
       ]);

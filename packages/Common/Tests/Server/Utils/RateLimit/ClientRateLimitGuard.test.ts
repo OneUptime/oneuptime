@@ -53,16 +53,24 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "feed lines per OpenStack cloud per hour",
   "packages/Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter.ts":
     "telemetry per ingestion key",
+  "packages/Common/Server/Utils/Telemetry/TelemetryIngestionBudgetCounter.ts":
+    "telemetry bytes and requests per project or ingestion key with a budget of its own, signal and day, and their per-second rate",
+  "packages/Common/Server/Utils/Telemetry/TelemetryIngestAttributionCounter.ts":
+    "ingested telemetry bytes per team or label with a budget of its own, signal and day, and per resource and signal every five minutes for the usage metrics (#6386, #6355): what was sent, never who sent it",
   "packages/Common/Server/Utils/Telemetry/TelemetryWriterShedMetrics.ts":
     "telemetry writes shed per minute, for the instance's health",
   "packages/Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts":
     "session replay refusals per project and reason, for its health page",
   "packages/App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts":
     "session replay chunks and bytes per project and application",
+  "packages/App/FeatureSet/Telemetry/Utils/IncomingRequestPendingStore.ts":
+    "an Incoming Request monitor's waiting requests: their bytes, the requests skipped over its limits and each one's failed evaluations, per monitor, keyed by the hash of its secret key (#10582); never who sent them",
+  "packages/App/FeatureSet/Telemetry/Services/ProductAnalyticsEventIngestService.ts":
+    "product analytics events and metric points per project and minute",
   "packages/App/FeatureSet/Workers/Jobs/Rum/FinalizeSessions.ts":
     "the project a worker run starts from",
   "packages/Common/Server/Infrastructure/GlobalCache.ts":
-    "the counters its callers name: certificate orders, production review AI reads and cloud live reads, below",
+    "the counters its callers name: certificate orders, production review AI reads, cloud live reads, Cloud AI agent registrations and on-call test pages, below",
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewRunner.ts":
     "OneUptime AI's production review reads per repository and day",
   "packages/Common/Server/Utils/Greenlock/CertificateOrder.ts":
@@ -71,14 +79,34 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "certificate orders for the instance's ACME account",
   "packages/Common/Server/Utils/TwoFactorWrongCodes.ts":
     "wrong two factor codes per account, wherever they come from",
+  "packages/Common/Server/Utils/EmailChange/EmailChangeConfirmation.ts":
+    "changes of email address per signed-in account, and per new address, an hour (#9821)",
+  "packages/Common/Server/Utils/Reauthentication/Reauthentication.ts":
+    "wrong attempts to confirm it's you per signed-in session (#10155); its attempts per person and client are counted by IdentityRateLimit",
+  "packages/Common/Server/Utils/Reauthentication/SignedOutEmail.ts":
+    "emails about sessions signed out for getting Confirm It's You wrong, per account and day (#10218), so nobody can fill an owner's inbox with them",
   "packages/Common/Server/Utils/Telemetry/ChangeDetection/TelemetryChangeDetector.ts":
     "deploys and rollouts recorded per service or workload and hour",
   "packages/Common/Server/Utils/CloudConnection/LiveRead/CloudLiveReadRateLimit.ts":
     "OneUptime AI's live reads per cloud account and minute",
+  "packages/Common/Server/Utils/CloudConnection/CloudAiAgentKeyAuthentication.ts":
+    "Cloud AI agent registrations per cloud account and minute, counted once its key is right",
   "packages/Common/Server/Utils/Form/FormFileAllowance.ts":
     "megabytes of files a form takes in per hour, every address together",
   "packages/Common/Server/API/MattermostAPI.ts":
     "Mattermost sign-in links sent per OneUptime user in 15 minutes",
+  "packages/Common/Server/Services/OnCallTestPageService.ts":
+    "on-call test pages sent per project and hour",
+  "packages/Common/Server/Utils/Workspace/WorkspaceCreatedMessageLine.ts":
+    "the tickets of a new record's line, where its workspace messages wait for its Created message, per record (#11198): a place in a queue, never who sent anything",
+  "packages/App/FeatureSet/Workflow/Services/QueueWorkflow.ts":
+    "rolling 30-day workflow run count per project for plan quota caching",
+  "packages/Common/Server/Services/RunnerJobService.ts":
+    "pending job sequence counter per runner or project scope for idle-poll wakeup hints",
+  "packages/Common/Server/Utils/Telemetry/ProbeReadAgentData.ts":
+    "datapoints left out per probe-read resource and day when reporting partial reads",
+  "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
+    "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
 };
 
 /*
@@ -90,10 +118,24 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
 const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
   "packages/Common/Server/Utils/Express.ts":
     "defines getClientIp, the address requests are recorded and logged with",
+  "packages/Common/Server/API/SecurityBlockAPI.ts":
+    "tells the person checking a block whether it covers the address they are using now, so they do not block themselves out of their own app (#10338); it counts nothing",
+  "packages/App/FeatureSet/Telemetry/Middleware/ProbeAuthorization.ts":
+    "records on an authenticated probe the address its requests come from, the address its checks leave from, so the blocklist never blocks it (#10338); it counts nothing",
+  "packages/Common/Types/SecurityBlocklist/SecurityBlockCloudWaf.ts":
+    "names the header a cloud WAF reads a client's address from, for the rule OneUptime writes there (#10344); it reads no request and counts nothing",
+  "packages/Common/Utils/SecurityEvent/ClientAddressTrust.ts":
+    "decides which client address a recorded request's telemetry names is its sender's (client.address, http.client_ip, X-Forwarded-For, Forwarded), for a security event (#10416); it reads no live request and counts nothing",
+  "packages/Common/Utils/SecurityEvent/LogParsers/WebAttackLogParser.ts":
+    "parses the client address an access log line records (its client, remoteAddress, X-Forwarded-For and Forwarded fields) into a security event (#10416); it reads no live request and counts nothing",
+  "packages/Common/Server/API/SecurityBlocklistFeedAPI.ts":
+    "holds a firewall's fetch of a blocklist feed to the feed's allowlist and records the address of each fetch (#10345); its fetches are counted by SecurityBlocklistFeedRateLimit, per feed and address and per address",
   "packages/App/FeatureSet/Identity/API/Authentication.ts":
     "records the address of a sign-in and hands it to the captcha check; its attempts are counted by IdentityRateLimit",
   "packages/App/FeatureSet/Identity/API/StatusPageAuthentication.ts":
     "records the address of a status page sign-in; its attempts are counted by IdentityRateLimit",
+  "packages/App/FeatureSet/Identity/API/SsoSignInLinks.ts":
+    "hands the address to the captcha check; its requests are counted by PublicMessageRateLimit, per caller and per address",
   "packages/App/FeatureSet/Identity/API/SSO.ts":
     "records the address of a single sign-on",
   "packages/App/FeatureSet/Identity/API/GlobalSSO.ts":
@@ -108,6 +150,20 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the address of a status page single sign-on",
   "packages/App/FeatureSet/Identity/API/StatusPageOIDC.ts":
     "records the address of a status page single sign-on",
+  "packages/App/FeatureSet/Identity/API/DashboardPrivateUserAuthentication.ts":
+    "records the address of a dashboard private user's sign-in (#10250); its attempts are counted by IdentityRateLimit, and its password resets by PublicMessageRateLimit",
+  "packages/App/FeatureSet/Identity/API/DashboardSSO.ts":
+    "records the address of a dashboard single sign-on",
+  "packages/App/FeatureSet/Identity/API/DashboardOIDC.ts":
+    "records the address of a dashboard single sign-on",
+  "packages/App/FeatureSet/Identity/API/FormPrivateUserAuthentication.ts":
+    "records the address of a form private user's sign-in (#10249); its attempts are counted by IdentityRateLimit, and its password resets by PublicMessageRateLimit",
+  "packages/App/FeatureSet/Identity/API/FormSSO.ts":
+    "records the address of a form single sign-on",
+  "packages/App/FeatureSet/Identity/API/FormOIDC.ts":
+    "records the address of a form single sign-on",
+  "packages/App/FeatureSet/Identity/Utils/FormSignIn.ts":
+    "holds a form's sign-in to the form's IP allowlist, as every public form route is held",
   "packages/App/FeatureSet/Notification/API/Telegram.ts":
     "hands the address to VerificationCodeRateLimit.consume, which counts through ClientRateLimitCounter",
   "packages/App/FeatureSet/Runbook/API/RunbookWebhook.ts":
@@ -116,6 +172,8 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the address of a sign-in from Vercel Marketplace",
   "packages/Common/Server/API/FormAPI.ts":
     "checks the form's IP allowlist; its requests are counted by FormRateLimit",
+  "packages/Common/Server/API/UserAPI.ts":
+    "hands the address of a session confirming it's its person's to Utils/Reauthentication, whose attempts are counted by IdentityRateLimit (#10155)",
   "packages/App/FeatureSet/Frontend/Index.ts":
     "checks a form's IP allowlist before its own domain's page is titled with the form's name",
   "packages/Common/Server/API/TelemetryAPI.ts":
@@ -128,10 +186,14 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "forwards the feed reader's address with the feed's reads of the page, so the page's IP allowlist judges the reader",
   "packages/Common/Server/Utils/RequestOrigin/RequestOriginUtil.ts":
     "writes the address a security email's request came from into that email, beside roughly where and on which device; it counts nothing",
+  "packages/Common/Server/Utils/AuditLog/FailedSignInAuditLog.ts":
+    "keeps a failed sign-in's origin for the audit log entry it writes once the route has answered; what it counts is each account's attempts, keyed on the account, and the sign-in's are counted per client by IdentityRateLimit",
   "packages/Probe/Services/SyslogReceiver.ts":
     "records the address a syslog message arrived from",
   "packages/Probe/Utils/ProbeApiDiagnostics.ts":
     "reports the address an outbound connection to the API reached",
+  "packages/Common/Server/Utils/RateLimit/WrongComponentKeyLimit.ts":
+    "caches recent failure windows per component and client address or IPv6 /64 to skip post-verify Redis reads on valid keys; all wrong-key counting is done in Redis by WrongKeyLimit through ClientRateLimitCounter",
 };
 
 /*
@@ -151,12 +213,27 @@ const REDIS_LIMITS: Array<string> = [
   "packages/Common/Server/Middleware/PublicDashboardRateLimit.ts",
   "packages/Common/Server/Middleware/FormRateLimit.ts",
   "packages/Common/Server/Middleware/OnCallCalendarFeedRateLimit.ts",
+  "packages/Common/Server/Middleware/SecurityBlocklistFeedRateLimit.ts",
   "packages/Common/Server/Middleware/McpOAuthRateLimit.ts",
   "packages/Common/Server/Utils/Runbook/RunbookWebhookRateLimit.ts",
   "packages/Common/Server/Utils/RateLimit/PublicMessageRateLimit.ts",
   "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts",
   "ee/Server/LicenseServer/LicenseServerRateLimit.ts",
 ];
+
+/*
+ * The limits that count only keys that are not a client - a signed-in
+ * person, say - through ClientRateLimitCounter.countFixed, with what they
+ * count. A limit that counts a client as well (count or countDifferent) is
+ * in REDIS_LIMITS above. Listed so that a fixed key is never quietly a
+ * client's address: none of them may read one.
+ */
+const FIXED_KEY_LIMITS: Record<string, string> = {
+  "packages/Common/Server/Middleware/AutoRemediationRoundRateLimit.ts":
+    "reads of an AI fix's round and presses of Try again, per signed-in user (#6525)",
+  "packages/Common/Server/Middleware/CompatibleQueryRateLimit.ts":
+    "queries to the Prometheus- and Loki-compatible query APIs, per project and API, a minute at a time (#7700): what a project's dashboards read with its keys",
+};
 
 /*
  * The limits that count a client in a process's memory: each reads the
@@ -188,6 +265,9 @@ const CLIENT_ADDRESS_READ: RegExp =
  */
 const COUNTS_THROUGH_COUNTER: RegExp =
   /\bClientRateLimitCounter\.count(?:Different)?(?:<[^<>()]*>)?\(/;
+// ClientRateLimitCounter.countFixed(...), with or without its type argument.
+const COUNTS_FIXED_KEYS: RegExp =
+  /\bClientRateLimitCounter\.countFixed(?:<[^<>()]*>)?\(/;
 // From any folder, or from its own (a limit next to it in RateLimit/).
 const IMPORTS_COUNTER: RegExp =
   /from\s+["'](?:[^"']*\/)?(?:RateLimit\/|\.\/)ClientRateLimitCounter["']/;
@@ -305,6 +385,31 @@ describe("every Redis counter is the client counter, or counts something that is
         relativePath,
         REDIS_INCREMENT.test(codeOf(relativePath)),
       ]).toEqual([relativePath, false]);
+    }
+  });
+
+  test("the limits that count only fixed keys through the counter are listed with what they count, and read no client address", () => {
+    const fixedOnly: Array<string> = productFilesWhoseCodeMatches(
+      COUNTS_FIXED_KEYS,
+    ).filter((relativePath: string): boolean => {
+      return !REDIS_LIMITS.includes(relativePath);
+    });
+
+    expect(fixedOnly).toEqual(
+      Object.keys(FIXED_KEY_LIMITS).filter(isCheckedOut).sort(),
+    );
+
+    for (const relativePath of fixedOnly) {
+      const code: string = codeOf(relativePath);
+
+      expect([relativePath, CLIENT_ADDRESS_READ.test(code)]).toEqual([
+        relativePath,
+        false,
+      ]);
+      expect([relativePath, REDIS_INCREMENT.test(code)]).toEqual([
+        relativePath,
+        false,
+      ]);
     }
   });
 });
@@ -492,5 +597,22 @@ describe("the guard's own patterns", () => {
         "await ClientRateLimitCounter.countDifferentThings({",
       ),
     ).toBe(false);
+  });
+
+  test("see a count of fixed keys, with or without its type argument", () => {
+    for (const code of [
+      "await ClientRateLimitCounter.countFixed({",
+      "await ClientRateLimitCounter.countFixed<AutoRemediationRoundRateLimitBucket>(",
+    ]) {
+      expect([code, COUNTS_FIXED_KEYS.test(code)]).toEqual([code, true]);
+    }
+
+    for (const code of [
+      "await ClientRateLimitCounter.count({",
+      "await ClientRateLimitCounter.uncountFixed({",
+      "await ClientRateLimitCounter.countFixedKeys({",
+    ]) {
+      expect([code, COUNTS_FIXED_KEYS.test(code)]).toEqual([code, false]);
+    }
   });
 });

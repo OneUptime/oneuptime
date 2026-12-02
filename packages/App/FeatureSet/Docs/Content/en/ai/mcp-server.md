@@ -41,7 +41,7 @@ The server is stateless: it issues no session ids, and every request stands on i
 - **Scheduled maintenance**: create and manage maintenance events.
 - **Telemetry**: query logs, metrics, traces, exceptions, monitor logs, security events and more, read-only.
 
-There are create, get, list, update, delete and count tools for 52 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. Read-only tools carry `readOnlyHint`, every tool that changes something carries `destructiveHint`, and only the public status page tools carry `openWorldHint`, so a client can run read-only calls on its own and ask you before any change. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself.
+There are create, get, list, update, delete and count tools for 66 kinds of record, list and count tools for 9 kinds of telemetry, and tools made for incident response. A kind of record with no field you can change once it is made, such as an incident's link to an alert, has no update tool. Read-only tools carry `readOnlyHint` and every tool that changes something carries `destructiveHint`, so a client can run read-only calls on its own and ask you before any change. `openWorldHint` marks the tools that reach past your project: the public status page tools; the changes that are shown on a status page and sent to its subscribers, such as a new incident, a change of its state or a public note; invitations, which are emailed to people who need not be in your project yet; and the tools that make or change a monitor, a data store or a BI tool, since OneUptime then reaches the address you give it. A failed tool call comes back as a tool result (`isError: true`) with a `statusCode`, the details and a suggestion, not as an MCP protocol error, so the agent can read the failure and correct itself. By default, `tools/list` returns the curated `core` toolset (under 60 tools) so IDE clients stay within their tool limits; append `?toolsets=core,incidents,monitors,telemetry` or `?toolsets=all` to choose which tool groups are listed. Date and color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex colors (`"#ff0000"`) as well as typed objects.
 
 ## Before you begin
 
@@ -88,7 +88,7 @@ Add this to your MCP configuration (see [VS Code with GitHub Copilot](#vs-code-w
 
 Any other client that supports MCP authorization works the same way: give it the address and it discovers everything else. See [Signing In (OAuth 2.1)](#signing-in-oauth-21) for the protocol.
 
-The dashboard has these steps too, with your instance's address filled in: **Project Settings → AI → MCP Server**. And from any resource (a monitor, an incident, a status page, and so on), expand **Developer** in its side menu and choose **AI Assistants**: that page also suggests prompts that name the resource and its ID, so the assistant finds it straight away. For a resource the MCP server has no tools for yet, such as a workflow, the page shows how an assistant that can run commands can work with it through the REST API instead.
+The dashboard has these steps too, with your instance's address filled in: **Project Settings → AI → MCP Server**. And from any resource (a monitor, an incident, a status page, and so on), expand **Developer** in its side menu and choose **AI Assistants**: that page also suggests prompts that name the resource and its ID, so the assistant finds it straight away. For a resource the MCP server has no tools for yet, such as a monitor group, the page shows how an assistant that can run commands can work with it through the REST API instead.
 
 ## Signing In with OneUptime
 
@@ -113,7 +113,7 @@ What a connected client can do:
 
 ### Managing Connected Clients
 
-Every client connected by signing in is listed on **Project Settings → AI → MCP Server**, under **Connected MCP Clients**, with who connected it, what it may do and when it was last used. You see the clients you connected; project owners and admins see everyone's.
+Every client connected by signing in is listed on **Project Settings → AI → MCP Server**, under **Connected MCP Clients**, with who connected it, what it may do and when it was last used. You see the clients you connected; Project Owners and Project Admins see everyone's.
 
 Click **Disconnect** to sign a client out. It stops working at once.
 
@@ -144,7 +144,7 @@ Under **Access**, pick **Viewer** for an agent that only reads, or **Project Adm
 
 ### Copy the key
 
-Click **Create API Key**: the key's page opens. Copy the key from there.
+Click **Create API Key**. OneUptime shows the key once, in the **Copy Your API Key** dialog: copy it before you press **Done**.
 :::
 
 API keys belong to one project: the MCP server takes the project from the key, so create tools never need a `projectId` argument.
@@ -251,9 +251,11 @@ Without an API key or a sign-in, a client can use the public tools:
 - **`oneuptime_help`**: help and guidance about OneUptime's MCP tools
 - **`oneuptime_list_resources`**: the resources and what you can do with each
 - **`oneuptime_describe_resource`**: a resource's fields, and how to filter, sort and select on them
+- **`search_docs`**: search OneUptime's built-in documentation
+- **`read_docs`**: read a documentation page in full Markdown
 - **`get_public_status_page_overview`**: the overview of a public status page
 - **`get_public_status_page_incidents`**: the incidents of a public status page
-- **`get_public_status_page_scheduled_maintenance`**: its scheduled maintenance events
+- **`get_public_status_page_scheduled_maintenance`**: its maintenance events
 - **`get_public_status_page_announcements`**: its announcements
 
 The public status page tools take a status page's ID (a UUID) or its domain name. To use only these, connect with the address and no credentials:
@@ -269,7 +271,7 @@ The public status page tools take a status page's ID (a UUID) or its domain name
 }
 ```
 
-A status page's owners can turn MCP access off for that page: on the status page, open **MCP** in the **AI** section of its side menu and switch off **Enable MCP Server**. The switch saves as soon as it is flipped. MCP access is on by default. While it is off, the four `get_public_status_page_*` tools return an error for that status page; the status page website, its RSS feed and its public JSON API are unaffected, and the status page tools that need sign-in (`get_status_page`, `list_status_pages` and so on) keep working for the page's own project.
+A status page's owners can turn MCP access off for that page: on the status page, open **Sharing & Reports** in the **Advanced** section of its side menu, open the **MCP** tab, and switch off **Enable MCP Server**. The switch saves as soon as it is flipped. MCP access is on by default. While it is off, the four `get_public_status_page_*` tools return an error for that status page; the status page website, its RSS feed and its public JSON API are unaffected, and the status page tools that need sign-in (`get_status_page`, `list_status_pages` and so on) keep working for the page's own project.
 
 ### Signing In (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Beside the tools for each kind of record, the server has tools made for respondi
 
 - **`acknowledge_incident`** / **`resolve_incident`**: move an incident to the project's Acknowledged or Resolved state, as the dashboard's button does
 - **`acknowledge_alert`** / **`resolve_alert`**: the same for alerts
-- **`add_incident_note`**: add a note to an incident with `visibility: "internal"` (the team only, the default) or `visibility: "public"` (posted to the status page). Markdown is supported
+- **`add_incident_note`**: add a note to an incident with `visibility: "internal"` (only the people who can see the incident, the default) or `visibility: "public"` (posted to the status page). Markdown is supported
 - **`add_alert_note`**: add an internal note to an alert
 
 A typical loop: `list_incidents` → `acknowledge_incident` → investigate with `list_logs` → `add_incident_note` (public) → `resolve_incident`.
 
 The **`oneuptime_whoami`** tool returns the project your credentials belong to (its ID and name). For a client that signed in, it also says who it is signed in as and whether it may make changes. It is a good first call for an agent to find its bearings, and since create tools take `projectId` from the credentials, the agent never has to pass a project ID.
 
+The **`get_setup_health`** tool checks what is misconfigured or missing in the project (monitors with no on-call policy, unverified notification methods, disconnected probes, status pages without monitors) and returns the recommended fix for each finding. It changes nothing.
+
 The **`get_data_table_freshness`** tool tells an agent whether a table Data Observability watches is fresh, before it uses the data: fresh or late by the table's own rhythm, when it last changed, its open alerts, and how the latest run of each pipeline that writes it went. Pass `table` as `schema.table`, the table's name alone, or its ID. It changes nothing.
+
+The **`get_data_table_lineage`** tool tells an agent what a watched table is built from and what is built from it, before it changes the table or trusts its data: the tables upstream and downstream that are late, dropped, have open alerts or whose pipeline failed its last run, nearest first, with how many steps away each is, then the rest, the pipelines that load its sources from outside and the BI dashboards built on it. It goes three steps each way, or up to five with `depth`. Pass `table` as for `get_data_table_freshness`. It changes nothing.
+
+The **`oneuptime_move_in_list`** tool moves a row of an ordered list, such as an incident severity, an incident state or a monitor status, to another row's place, as dragging it in the dashboard does: the rows in between step one place, and it answers with each row whose number changed. Pass `resource` (such as `Incident Severity`), the row's `id` and `placeOfId`, the ID of the row whose place it takes. Writing a row's number with its `update_` tool places only that row, beside any row that already has that number.
+
+## Tools for setting things up
+
+The server also has Ask AI's setup actions, one call each: what you set up, rather than one record at a time. Each makes the records Ask AI and the guided setups make for the same answers, with the same checks:
+
+- **`set_up_website_monitoring`**: a website or API monitor for an address, which opens an incident when the address does not answer or answers with an error. You own it, and an address a monitor already checks gets no second one
+- **`set_up_service_monitor`**: one of the monitors the telemetry guided setup recommends for a service that sends telemetry, for failing requests, slow requests, unhandled exceptions or a spike in error logs. It opens an alert for your team, and a monitor the service has already gets no second one
+- **`set_up_paging`**: in a project that pages nobody yet, its first on-call policy, which pages you and the people and teams you name for every new incident and alert
+- **`add_to_on_call_policy`**: members and teams added to an on-call policy the project has, at one of its levels or as a new level that pages them when nobody acknowledges. Someone a level pages already is not added twice. Someone invited who has not joined yet is added by the address they were invited at, and paged once they join. An address with no invitation to the project is not added
+- **`invite_people`**: people invited to the project by email. Each of them gets an invitation email in your name, and an address in the project already is not invited again. They are paged only once they join, and `add_to_on_call_policy` can add them to an on-call policy by their address before that
+- **`set_how_to_reach_me`**: how pages reach you, such as a text at once and a call after five minutes. It replaces your How to Reach Me, and uses only the methods you have verified
+- **`publish_status_page`**: a public status page that shows the monitors you name
+- **`add_monitors_to_status_page`**: monitors put on a status page the project has
+- **`who_is_told`**: who is told when a monitor goes down, and what would stop them being reached. It changes nothing
+
+They act as you, signed in with OAuth: a project API key cannot use the eight that make something. Your client asks you before each of them, and its answer says what was made. What is missing, such as a permission, an address or room in the plan, is said before anything is made.
+
+## Tools for Data Security
+
+The server also has [Ask AI's Data Security actions](/docs/data-security/integrations#ask-ai), one call each. Each makes the very change its button makes in Data Security, as you and with your permissions, after the same checks:
+
+- **`query_data_security_proposals`**: what OneUptime AI proposes, waiting for a person, riskiest first. With `which: "data-types"`, the data types it found that scans do not look for yet: each one's name, category and sensitivity, how it was proven, and the stores and fields it is in, never a value. It changes nothing
+- **`draft_data_security_rule`**: a residency, owner or label rule drafted from a sentence, such as "EU personal data must stay in the EU", with the stores it matches today. It changes nothing
+- **`scrub_data_security_finding`**: **Scrub It** on a finding in telemetry
+- **`judge_data_security_finding`**: **Confirm**, or **Not Sensitive** with a reason, and the same for the findings like it
+- **`change_data_security_issue`**: **Reopen**, **Assign**, **Accept Risk** or **Not an Issue**
+- **`set_data_store_owners`**: a store's owners, added or removed
+- **`save_data_security_rule`**: a rule `draft_data_security_rule` drafted
+- **`respond_on_data_store`**: a response action through the store's cloud connection, such as **Block Public Access**
+- **`fix_data_security_issue_with_ai`**: **Fix with AI**, a pull request for someone to review and merge
+- **`decide_data_security_proposal`**: **Approve** or **Dismiss** on a proposal
+
+Ask AI asks a person before some of these in every mode, on a card that says what changes, what stops working and what it costs: responding on a store, **Not Sensitive**, **Accept Risk**, **Not an Issue**, changing a store's owners, saving a rule, deciding a proposal, a scrub that something reads, and **Confirm** in a project that pages someone for a Critical issue. This server cannot show you that card, so it refuses those, says why, and names the page in OneUptime where you make the change. Nothing is ever run without it.
+
+The create, update and delete tools are held to the same, for a client signed in with OAuth and for an API key alike, whatever its permissions: a write that makes one of those changes is refused in the same words, with the same page. `update_data_security_issue` does not set `status` to `Accepted` or `Not an issue`, `update_data_store_finding` does not turn on `isSuppressed`, nor `isConfirmed` where a Critical issue pages someone, and `create_residency_rule` saves no rule. Nor do they make what OneUptime AI asks a person before whatever its rules say: a data type turned off in `disabledDataTypeIds`, a place left out of a store's scans in `scanExclusions`, or a security playbook step that contains a threat, or responds on a data store, with nobody's approval. And `update_label` does not rename a label that says production, such as `Production` or `env: prod`, to a name that does not, nor does `delete_label` delete one: such a label keeps the cloud resources it is on from off-hours schedules and from AI rules that act without asking, and the refusal names **Project Settings → Basic → Labels**, where you make the change.
+
+Every other write is made as before: an issue reopened, assigned or resolved, a finding made sensitive again, a rule renamed or turned off, a data type turned back on, any other label renamed or deleted. `oneuptime_describe_resource` says which writes of a resource are refused, and the agent is told not to retry one, nor to make it another way.
+
+The others act as you, signed in with OAuth: a project API key cannot use them, and uses only the two that change nothing. On a self-hosted server, `MCP_READ_ONLY=true` leaves only the tools that change nothing, and `MCP_ALLOW_DESTRUCTIVE=false` refuses removing a store's owners, which deletes them.
 
 ## Querying Telemetry
 
@@ -358,6 +405,8 @@ Always query telemetry with a time range. A query field takes a value, or an ope
 The operators are `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` and `Includes`. Sort values are `"ASC"` or `"DESC"`.
 
 The `list_` and `count_` tools take any field, which keeps the list of tools small enough for a client to load at once. To see a resource's fields, what each one means and which operators it takes, an agent calls `oneuptime_describe_resource` with the resource or one of its tools, such as `Incident` or `list_incidents`.
+
+The other `list_` tools, of incidents, monitors and every other kind of record, sort the way the API does: a field takes a direction, or `{ "direction": "DESC", "nulls": "LAST" }` to put the records with no value in it last, and a relation of one record sorts by a field of the record it names, as in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` marks each such relation `sort`, and names the fields it sorts by under `sortBy`.
 
 ## Field Selection and Pagination
 
@@ -412,7 +461,7 @@ These work without credentials, with the public status page tools alone:
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -478,15 +527,18 @@ The MCP server is stateless: it neither issues nor tracks session ids, so every 
 | Area | Records with create, get, list, update, delete and count tools |
 | --- | --- |
 | Monitoring | Monitor, Monitor Status, Monitor Status Event |
-| Incidents | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Incidents | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Alerts | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Status pages | Status Page, Status Page Announcement |
-| Scheduled maintenance | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams and on-call | Team, On-Call Policy |
+| Scheduled maintenance | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Teams and on-call | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Services, SLOs and hosts | Service, Service Level Objective, Host |
+| Workflows and runbooks | Workflow, Runbook |
 | Security | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Data security | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Data security | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Data observability | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Cloud | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Area | Telemetry with list and count tools only |
 | --- | --- |
@@ -494,7 +546,7 @@ The MCP server is stateless: it neither issues nor tracks session ids, so every 
 | Security | Security Event, Threat Intel Indicator |
 | Changes and cost | Change Event, Kubernetes Cost Allocation |
 
-The tools are named in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` and `count_incidents`, or `list_logs` and `count_spans` for telemetry.
+The tools are named in snake case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` and `count_incidents`, or `list_logs` and `count_spans` for telemetry. `create_incident` and `create_alert` also take `ownerUsers` and `ownerTeams`: the IDs of the users and teams who own the record from the start, who are told it was created.
 
 ## Next steps
 

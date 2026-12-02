@@ -31,6 +31,12 @@ import React, {
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import { getDeveloperSideMenuSection } from "../../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../../Components/DeveloperDocs/DeveloperDocsPages";
+import {
+  ResourceDataSecurityMenu,
+  useResourceDataSecurityMenu,
+  useResourceSecurityEventsMenu,
+} from "../../../Components/ResourceDataSecurity/UseResourceSecurityMenu";
+import { DataStoreResourceKind } from "Common/Types/DataSecurity/DataStoreResource";
 
 export interface ResourceCounts {
   namespaces?: number | undefined;
@@ -62,6 +68,14 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
   const counts: ResourceCounts = props.resourceCounts || {};
 
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+  // Security Events and Data Security inside the cluster (#9547, #9555).
+  const showSecurityEvents: boolean = useResourceSecurityEventsMenu();
+  const dataSecurityMenu: ResourceDataSecurityMenu | null =
+    useResourceDataSecurityMenu({
+      kind: DataStoreResourceKind.KubernetesCluster,
+      modelId: props.modelId,
+    });
 
   const [unresolvedIncidentStates, setUnresolvedIncidentStates] = useState<
     Array<IncidentState>
@@ -224,7 +238,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS] as Route,
               { modelId: props.modelId },
@@ -244,7 +258,13 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Telemetry">
+      {/*
+       * Telemetry, Networking, Infrastructure and Activity start folded so
+       * the cluster menu opens on Basic and Workloads rather than 29+ items
+       * at once. Each opens with one click, and automatically when visiting
+       * any of its pages (including Events beside Logs).
+       */}
+      <SideMenuSection title="Telemetry" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Metrics",
@@ -291,9 +311,30 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Bolt}
         />
+        {/*
+         * What the cluster's audit log, and any other source, says about
+         * it (#9547): only in a project that uses Security Events, for
+         * whoever may read them, as a network device's menu has it.
+         */}
+        {showSecurityEvents ? (
+          <SideMenuItem
+            link={{
+              title: "Security Events",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[
+                  PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS
+                ] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.ShieldCheck}
+          />
+        ) : (
+          <></>
+        )}
         <SideMenuItem
           link={{
-            title: "Performance Profiles",
+            title: "Profiles",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_PROFILES] as Route,
               { modelId: props.modelId },
@@ -420,7 +461,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
        * it: today the openshift preset's Routes and their Services.
        */}
       {counts.routes || counts.services ? (
-        <SideMenuSection title="Networking">
+        <SideMenuSection title="Networking" defaultCollapsed={true}>
           <SideMenuItem
             link={{
               title: "Routes",
@@ -448,7 +489,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         <></>
       )}
 
-      <SideMenuSection title="Infrastructure">
+      <SideMenuSection title="Infrastructure" defaultCollapsed={true}>
         <SideMenuItem
           link={{
             title: "Nodes",
@@ -540,7 +581,7 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Activity">
+      <SideMenuSection title="Activity" defaultCollapsed={true}>
         <CountModelSideMenuItem<Incident>
           link={{
             title: "Incidents",
@@ -609,6 +650,43 @@ const KubernetesClusterSideMenu: FunctionComponent<ComponentProps> = (
           }}
         />
       </SideMenuSection>
+
+      {/*
+       * How the cluster itself stands against the Pod Security Standards
+       * and the CIS Kubernetes Benchmark (#9627) - for a cluster whose agent
+       * reports the pods it runs, as there is nothing to score before - and,
+       * for a cluster with a data store in a project that uses Data
+       * Security, what it says about the databases running on it (#9547)
+       * and how they stand against each framework (#9555). Folded by its
+       * title, and open by itself on its own pages.
+       */}
+      {dataSecurityMenu || counts.pods ? (
+        <SideMenuSection title="Security">
+          {dataSecurityMenu ? (
+            <SideMenuItem
+              link={{
+                title: "Data Security",
+                to: dataSecurityMenu.dataSecurityRoute,
+              }}
+              icon={IconProp.Fingerprint}
+            />
+          ) : (
+            <></>
+          )}
+          <SideMenuItem
+            link={{
+              title: "Compliance",
+              to: RouteUtil.populateRouteParams(
+                RouteMap[PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE] as Route,
+                { modelId: props.modelId },
+              ),
+            }}
+            icon={IconProp.ClipboardDocumentCheck}
+          />
+        </SideMenuSection>
+      ) : (
+        <></>
+      )}
 
       {getDeveloperSideMenuSection({
         modelType: KubernetesCluster,

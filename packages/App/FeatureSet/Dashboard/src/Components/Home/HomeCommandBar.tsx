@@ -6,6 +6,14 @@ import {
 import EventName from "../../Utils/EventName";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import {
+  getOffProductOfPath,
+  getProductsOfPath,
+} from "../../Utils/ProjectProducts/ProductOfRoute";
+import useProjectProducts from "../../Utils/ProjectProducts/UseProjectProducts";
+import { ProjectProductsState } from "../../Utils/ProjectProducts/ProjectProductsStore";
+import ProductKey from "Common/Types/Product/ProductKey";
+import { ServerProductsOff } from "Common/Types/Product/ServerProducts";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -112,19 +120,83 @@ export interface HomeQuickActions {
   create: Array<HomeQuickAction>;
 }
 
-// The actions these gates allow.
+/*
+ * Whether an action opens a page of a product switched off on the server
+ * (#7478): Declare Incident while Incidents is off would open the page that
+ * says so, so it is not offered.
+ */
+const isOfProductOff: (
+  definition: QuickActionDefinition,
+  offOnServer: ServerProductsOff,
+) => boolean = (
+  definition: QuickActionDefinition,
+  offOnServer: ServerProductsOff,
+): boolean => {
+  const route: Route | undefined = RouteMap[definition.pageMap];
+
+  return Boolean(
+    route &&
+      getOffProductOfPath({
+        pathname: route.toString(),
+        offOnServer: offOnServer,
+      }),
+  );
+};
+
+/*
+ * Whether an action belongs to a product hidden for this project (#11666):
+ * hiding a product removes its quick-create shortcut from Home while keeping
+ * its pages reachable via More products and Search.
+ */
+const isOfHiddenProduct: (
+  definition: QuickActionDefinition,
+  hiddenProducts: ReadonlyArray<ProductKey>,
+) => boolean = (
+  definition: QuickActionDefinition,
+  hiddenProducts: ReadonlyArray<ProductKey>,
+): boolean => {
+  if (hiddenProducts.length === 0) {
+    return false;
+  }
+
+  const route: Route | undefined = RouteMap[definition.pageMap];
+
+  if (!route) {
+    return false;
+  }
+
+  return getProductsOfPath(route.toString()).some(
+    (product: ProductKey): boolean => {
+      return hiddenProducts.includes(product);
+    },
+  );
+};
+
+// The actions these gates allow, excluding products off on the server or hidden.
 export const getHomeQuickActions: (
   gates: PaletteCreateActionGates,
-) => HomeQuickActions = (gates: PaletteCreateActionGates): HomeQuickActions => {
+  offOnServer?: ServerProductsOff,
+  hiddenProducts?: ReadonlyArray<ProductKey>,
+) => HomeQuickActions = (
+  gates: PaletteCreateActionGates,
+  offOnServer: ServerProductsOff = {},
+  hiddenProducts: ReadonlyArray<ProductKey> = [],
+): HomeQuickActions => {
+  const isOffered: (definition: QuickActionDefinition) => boolean = (
+    definition: QuickActionDefinition,
+  ): boolean => {
+    return (
+      definition.isAllowed(gates) &&
+      !isOfProductOff(definition, offOnServer) &&
+      !isOfHiddenProduct(definition, hiddenProducts)
+    );
+  };
+
   return {
-    declareIncident: DECLARE_INCIDENT_ACTION.isAllowed(gates)
+    declareIncident: isOffered(DECLARE_INCIDENT_ACTION)
       ? toAction(DECLARE_INCIDENT_ACTION)
       : null,
-    create: CREATE_ACTIONS.filter(
-      (definition: QuickActionDefinition): boolean => {
-        return definition.isAllowed(gates);
-      },
-    ).map(toAction),
+    create: CREATE_ACTIONS.filter(isOffered).map(toAction),
   };
 };
 
@@ -146,7 +218,7 @@ const SEARCH_SHORTCUT: Array<KeyboardShortcutKey> = [KeyboardKey.Mod, "K"];
  * tab, and neither is colored: the headline is where Home shows urgency.
  */
 export const ACTION_BUTTON_CLASS_NAME: string =
-  "inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 shadow-sm transition-colors duration-150 ease-out ou-pressable hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
 
 export interface ComponentProps {
   projectId: string;
@@ -157,7 +229,12 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const actions: HomeQuickActions = getHomeQuickActions(props.gates);
+  const products: ProjectProductsState = useProjectProducts();
+  const actions: HomeQuickActions = getHomeQuickActions(
+    props.gates,
+    products.answer.offOnServer || {},
+    products.answer.hidden || [],
+  );
 
   const openSearch: () => void = (): void => {
     UiAnalytics.capture("dashboard/home/search-opened", {
@@ -223,7 +300,7 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
     return (
       <MoreMenu
         dataTestId="home-create-menu"
-        ariaLabel={translator.translateText("Create") || "Create"}
+        ariaLabel="Create"
         triggerClassName={ACTION_BUTTON_CLASS_NAME}
         elementToBeShownInsteadOfButton={
           <span className="inline-flex items-center gap-1.5">
@@ -270,7 +347,7 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
         onClick={openSearch}
         data-testid="home-search"
         aria-keyshortcuts={KeyboardKeyUtil.getAriaKeyShortcuts(SEARCH_SHORTCUT)}
-        className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-left shadow-sm transition hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-left shadow-sm transition-[border-color,box-shadow] duration-150 ease-out motion-reduce:transition-none hover:border-indigo-300 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
       >
         <Icon
           icon={IconProp.Search}
@@ -287,6 +364,26 @@ const HomeCommandBar: FunctionComponent<ComponentProps> = (
           className="max-sm:hidden sm:inline-flex"
         />
       </button>
+      <AppLink
+        to={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.HOME_CONNECT] as Route,
+        )}
+        onNavigateComplete={() => {
+          UiAnalytics.capture("dashboard/home/quick-action", {
+            projectId: props.projectId,
+            action: "connect-data-sources",
+          });
+        }}
+        className={ACTION_BUTTON_CLASS_NAME}
+        dataTestId="home-connect-button"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <Icon icon={IconProp.Link} className="h-4 w-4 flex-none" />
+          <span className="whitespace-nowrap">
+            {translator.translateText("Connect")}
+          </span>
+        </span>
+      </AppLink>
       {hasActions ? (
         <div
           data-testid="home-quick-actions"

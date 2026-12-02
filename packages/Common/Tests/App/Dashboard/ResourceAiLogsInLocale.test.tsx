@@ -81,6 +81,7 @@ import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 /*
  * A RESOURCE'S AI LOGS PAGE IN EVERY LANGUAGE (#5367's follow-up).
@@ -106,24 +107,7 @@ import { goTo, PROJECT_ID } from "./SideMenuHarness";
 
 const WAIT_TIMEOUT: number = 20000;
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const LOCALES_DIR: string = path.resolve(
   __dirname,
@@ -193,7 +177,6 @@ const AI_LOGS_SENTENCES: Array<string> = [
   "Why",
   "When",
   "{{status}} (exit {{exitCode}})",
-  "Seeing the commands needs permission to read Runner jobs (one of: {{permissions}}). Commands AI ran while investigating or fixing an incident or alert also appear on that incident or alert.",
 ];
 
 // The page's words held in its module: titles, labels and every status.
@@ -210,6 +193,11 @@ const AI_LOGS_HELD_WORDS: Array<string> = [
       return getResourceFixStatusLook(status).label;
     },
   ),
+  // A fix approved once that waits for the second of two approvals (#6422).
+  getResourceFixStatusLook(
+    AutoRemediationSuggestionStatus.Suggested,
+    "2026-09-22T09:06:00.000Z",
+  ).label,
   ...getResourceCommandStatusOptions().map(
     (option: { label: string }): string => {
       return option.label;
@@ -764,7 +752,7 @@ describe("an AWS account's AI Logs page in the reader's language", () => {
       openLogsPage();
 
       const heading: HTMLElement = await findTestId("ai-logs-page-heading");
-      expect(heading).toHaveTextContent(wordingIn(code, "AI Logs"));
+      expect(heading).toHaveTextContent(wordingIn(code, "AI Activity"));
       expect(heading).toHaveTextContent(
         filledIn(
           code,
@@ -881,6 +869,59 @@ describe("an AWS account's AI Logs page in the reader's language", () => {
       expect(
         within(approved).getByTestId("ai-logs-fix-approved-by"),
       ).toHaveTextContent(`${wordingIn(code, "Approved by")} Maya Chen`);
+    },
+  );
+
+  /*
+   * The Result pill's words are worded once, by the page (#8178): a
+   * status alone, and "Failed (exit 1)" around its code. Looked up again
+   * by the pill, a wording that is itself a key would read as another
+   * word; here both are made keys that read TWICE.
+   */
+  test.each(RENDERED_LANGUAGES)(
+    "%s: a command's result is worded once, even where its words are a key of their own",
+    async (code: string) => {
+      const TWICE: string = "Looked up twice";
+      const sentence: string = filledIn(
+        code,
+        "{{status}} (exit {{exitCode}})",
+        {
+          status: wordingIn(code, "Failed"),
+          exitCode: "1",
+        },
+      );
+      const statusAlone: string = wordingIn(code, "Not picked up in time");
+
+      i18next.addResource(code, "translation", sentence, TWICE);
+      i18next.addResource(code, "translation", statusAlone, TWICE);
+
+      try {
+        await setLanguage(code);
+        openLogsPage();
+
+        const failed: HTMLElement = (
+          await screen.findByText(
+            "cloud restart checkout-api",
+            {},
+            { timeout: WAIT_TIMEOUT },
+          )
+        ).closest("tr")!;
+        const timedOut: HTMLElement = screen
+          .getByText("cloud scale-out checkout-api --count 4")
+          .closest("tr")!;
+
+        expect(failed).toHaveTextContent(sentence);
+        expect(timedOut).toHaveTextContent(statusAlone);
+        expect(document.body).not.toHaveTextContent(TWICE);
+      } finally {
+        // The locale as it ships again, for the cases after this one.
+        const words: Record<string, unknown> = i18next.store.data[code]![
+          "translation"
+        ] as Record<string, unknown>;
+
+        delete words[sentence];
+        delete words[statusAlone];
+      }
     },
   );
 

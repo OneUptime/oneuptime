@@ -20,14 +20,16 @@ På OneUptime Cloud virker API-nøkler bare mens prosjektet har abonnementet **G
 `oneuptime login` lagrer en API-nøkkel og adressen til OneUptime-en din som en kontekst, og gjør den til den gjeldende konteksten:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller alternativ | Hva det er |
 | --- | --- |
-| `<api-key>` | En API-nøkkel til prosjektet ditt |
-| `<instance-url>` | Adressen til OneUptime-en din: `https://oneuptime.com`, eller adressen til din egen server, for eksempel `https://oneuptime.example.com` |
+| `[api-key]` | En API-nøkkel til prosjektet ditt (utelat for sikker ledetekst, bruk `--api-key-stdin` eller sett `ONEUPTIME_API_KEY`) |
+| `[instance-url]` | Adressen til OneUptime-en din: `https://oneuptime.com`, eller adressen til din egen server, for eksempel `https://oneuptime.example.com` |
 | `--context-name <name>` | Navnet konteksten lagres under. Standard: `default` |
+| `--api-key-stdin` | Les API-nøkkelen fra standardinndata |
+| `--skip-verify` | Lagre legitimasjon uten å validere den mot OneUptime |
 
 For eksempel en kontekst med navnet `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Den svarer `Logged in successfully. Context "production" is now active.` En skråstrek på slutten av adressen fjernes, og en ny innlogging under samme navn erstatter den konteksten.
 
 > [!NOTE]
-> `login` lagrer nøkkelen uten å spørre OneUptime om den. Kjør `oneuptime whoami --check` for å se at OneUptime godtar den.
+> `login` kontrollerer nøkkelen mot OneUptime før den lagres, med mindre `--skip-verify` er oppgitt. I en terminal kan du utelate `[api-key]` for skjult inntasting, eller sende den med `--api-key-stdin`.
 
 ## Kontekster
 
@@ -199,7 +201,7 @@ Utdataformater og listestørrelser lagres ikke her: gi `-o` og `--limit` til hve
 :::
 
 :::details Meldingen «API error (400): Invalid API Key»
-Nøkkelen er ikke en API-nøkkel til OneUptime, har utløpt eller er tilbakestilt. Kopier den på nytt fra siden dens under **Prosjektinnstillinger → Avansert → API-nøkler**, der også datoen dens står under **Utløper**, og logg inn på nytt under samme kontekstnavn. Kommandoen avslutter med koden `2`.
+Nøkkelen er ikke en API-nøkkel til OneUptime, har utløpt eller er tilbakestilt. Finn den under **Prosjektinnstillinger → Avansert → API-nøkler** på hvordan den slutter, og sjekk datoen dens under **Utløper**. En nøkkel du ikke lenger har, kan ikke vises igjen: tilbakestill den på siden dens, og logg inn på nytt med den nye under samme kontekstnavn. Kommandoen avslutter med koden `2`.
 :::
 
 :::details Meldingen «API error (402): API keys need the Growth plan»

@@ -11,6 +11,7 @@ import CorrelationRuleMatcher, {
   CorrelationMatchResult,
 } from "../../../../Server/Utils/SecurityEvent/Correlation/CorrelationRuleMatcher";
 import SecurityWatchlists from "../../../../Server/Utils/SecurityEvent/Watchlists/SecurityWatchlists";
+import Semaphore from "../../../../Server/Infrastructure/Semaphore";
 import DetectionRule from "../../../../Models/DatabaseModels/DetectionRule";
 import AlertSeverityService from "../../../../Server/Services/AlertSeverityService";
 import DetectionRuleService from "../../../../Server/Services/DetectionRuleService";
@@ -20,6 +21,7 @@ import SecurityEventService, {
 } from "../../../../Server/Services/SecurityEventService";
 import SecurityCaseIngest from "../../../../Server/Utils/SecurityCase/SecurityCaseIngest";
 import SecurityEntityRiskRecorder from "../../../../Server/Utils/SecurityEvent/EntityRisk/SecurityEntityRiskRecorder";
+import SecurityEventRetention from "../../../../Server/Utils/SecurityEvent/SecurityEventRetention";
 import logger from "../../../../Server/Utils/Logger";
 import ObjectID from "../../../../Types/ObjectID";
 import { JSONObject } from "../../../../Types/JSON";
@@ -27,6 +29,7 @@ import { SecurityEntityType } from "../../../../Types/SecurityCase/SecurityEntit
 import { SigmaWatchlist } from "../../../../Types/SecurityEvent/SecurityWatchlist";
 import { SigmaCorrelationStep } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import { getJestSpyOn } from "../../../Spy";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 import {
   afterEach,
   beforeEach,
@@ -131,6 +134,10 @@ beforeEach(() => {
   getJestSpyOn(DetectionRuleExceptionService, "findAllBy").mockResolvedValue(
     [] as never,
   );
+  // How long the project keeps its security events: a correlation reads only those.
+  getJestSpyOn(SecurityEventRetention, "getRetentionInDays").mockResolvedValue(
+    15 as never,
+  );
   getJestSpyOn(AlertSeverityService, "findBy").mockResolvedValue([] as never);
   findDetectionMatches = getJestSpyOn(
     SecurityEventService,
@@ -143,6 +150,40 @@ beforeEach(() => {
   loadLists = getJestSpyOn(SecurityWatchlists, "load").mockResolvedValue(
     new Map([["vip_users", VIP_LIST]]) as never,
   );
+  /*
+   * A turn runs each rule under its own lock and reads it again under it
+   * (DetectionRuleEvaluator's own suite pins both): the lock is free, and
+   * the rule is the one the turn read.
+   */
+  getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
+  getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+  getJestSpyOn(DetectionRuleService, "findOneById").mockImplementation(
+    (async (args: { id: ObjectID }) => {
+      const rules: Array<DetectionRule> =
+        ((await DetectionRuleService.findAllBy({} as never)) as unknown as
+          | Array<DetectionRule>
+          | undefined) || [];
+
+      return (
+        rules.find((rule: DetectionRule): boolean => {
+          return rule.id?.toString() === args.id.toString();
+        }) || null
+      );
+    }) as never,
+  );
+  // A correlation reads the window its run's events fall in (#10337).
+  getJestSpyOn(
+    SecurityEventService,
+    "findDetectionArrivalWindows",
+  ).mockResolvedValue([
+    {
+      windowStart: new Date(
+        Math.floor(Date.now() / (5 * 60 * 1000)) * (5 * 60 * 1000) -
+          5 * 60 * 1000,
+      ),
+      firstArrivedAt: new Date(Date.now() - 3 * 60 * 1000),
+    },
+  ] as never);
 });
 
 afterEach(() => {
@@ -162,9 +203,9 @@ describe("a run of a rule that reads a watchlist", () => {
       .calls[0]![0] as FindDetectionMatchesData;
 
     expect(data.whereFragment.query).toContain(
-      "lowerUTF8(principalUser) IN {p1:Array(String)}",
+      "lowerUTF8(principalUser) IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)')))",
     );
-    expect(Object.values(data.whereFragment.query_params)).toContainEqual([
+    expect(readStatementValues(data.whereFragment)).toContainEqual([
       "alice",
       "bob",
     ]);

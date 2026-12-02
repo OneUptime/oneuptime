@@ -168,7 +168,7 @@ Créez un moniteur **Métriques** (voir [Surveillance des métriques](/docs/moni
 
 1. **Requête de métrique :** `sdwan.gateway.latency.ms`, agrégation **Moyenne**, **Regrouper par** `gw_name` et `profile_name`.
 2. **Fenêtre de temps glissante :** Past 15 Minutes. Le pare-feu rapporte toutes les quelques minutes, la fenêtre contient donc plusieurs points par passerelle.
-3. **Stratégie d'agrégation :** **All Values** : chaque point de la fenêtre doit dépasser le seuil, pour qu'un seul résumé lent n'alerte personne. Utilisez plutôt **Moyenne** pour alerter sur une moyenne élevée.
+3. **Stratégie d'agrégation :** **Toutes les valeurs** : chaque point de la fenêtre doit dépasser le seuil, pour qu'un seul résumé lent n'alerte personne. Utilisez plutôt **Moyenne** pour alerter sur une moyenne élevée.
 4. **Critères :** Metric value **Supérieur à** `150` ouvre une alerte.
 5. Utilisez éventuellement les valeurs de regroupement dans le titre de l'alerte, par exemple `SD-WAN latency high on {{gw_name}} ({{profile_name}})`.
 
@@ -180,7 +180,7 @@ Avec un regroupement défini, chaque passerelle est sa propre série : si WAN2 r
 - **Les horodatages viennent des journaux.** Un journal tombe dans la minute de son propre horodatage. Un équipement dont l'horloge dérive de plus d'un petit peu range ses journaux dans la mauvaise minute, ou complètement hors de la fenêtre.
 - **Pas de calcul rétroactif.** Une nouvelle règle commence par la minute qui précède sa première exécution ; les journaux plus anciens ne sont pas calculés.
 - **Supprimer une règle** l'arrête. Les points déjà écrits restent jusqu'à leur expiration.
-- **Les règles d'enregistrement voient tous les journaux du projet.** Quiconque peut lire la métrique de sortie voit des nombres calculés à partir de chaque journal auquel le filtre de la règle correspond : créer et modifier des règles d'enregistrement de journaux est donc réservé aux propriétaires et administrateurs du projet et aux autorisations **Create / Edit Log Recording Rule**.
+- **Les règles d'enregistrement voient tous les journaux du projet.** Quiconque peut lire la métrique de sortie voit des nombres calculés à partir de chaque journal auquel le filtre de la règle correspond : créer et modifier des règles d'enregistrement de journaux est donc réservé aux Propriétaires du projet et Administrateurs du projet et aux autorisations **Create / Edit Log Recording Rule**.
 
 ## Autorisations
 
@@ -191,7 +191,7 @@ Avec un regroupement défini, chaque passerelle est sa propre série : si WAN2 r
 | Delete Log Recording Rule | Supprimer des règles. |
 | Read Log Recording Rule | Voir les règles et ce qu'elles calculent. |
 
-Les propriétaires et administrateurs du projet peuvent tout faire. Les membres du projet, les lecteurs et les rôles de télémétrie peuvent lire les règles.
+Les Propriétaires du projet et Administrateurs du projet peuvent tout faire. Les Membres du projet, les Lecteurs et les rôles de télémétrie peuvent lire les règles.
 
 ## Étapes suivantes
 

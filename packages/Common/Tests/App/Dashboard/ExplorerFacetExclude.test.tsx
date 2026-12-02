@@ -128,6 +128,9 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
     default: () => {
       return {};
     },
+    useTelemetryEntityLookup: () => {
+      return { names: {}, notFound: new Set<string>() };
+    },
   };
 });
 
@@ -151,7 +154,7 @@ jest.mock(
       default: () => {
         return null;
       },
-      formatDurationMs: (ms: number) => {
+      formatDurationMsInLanguage: (ms: number) => {
         return `${ms} ms`;
       },
     };

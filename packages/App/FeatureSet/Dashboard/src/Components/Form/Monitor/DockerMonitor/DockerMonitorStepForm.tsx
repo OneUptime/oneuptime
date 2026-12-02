@@ -36,7 +36,10 @@ import {
 import AlertTemplateConfiguration from "../AlertTemplatePicker/AlertTemplateConfiguration";
 import { DockerMetricDefinition } from "Common/Types/Monitor/DockerMetricCatalog";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricQueries from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import InfrastructureMonitorSetup from "../InfrastructureMonitorSetup/InfrastructureMonitorSetup";
 import InfrastructureResourceField from "../InfrastructureMonitorSetup/InfrastructureResourceField";
 import useInfrastructureResources, {
@@ -73,6 +76,7 @@ const aggregationOptions: Array<DropdownOption> = [
 const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [rollingTime, setRollingTime] = React.useState<RollingTime | null>(
     null,
   );
@@ -130,6 +134,9 @@ const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
 
   const resources: InfrastructureResources<DockerHost> =
     useInfrastructureResources<DockerHost>({
+      valueField: "hostIdentifier",
+      searchFields: ["name", "hostIdentifier"],
+      heldValue: monitorStepDockerMonitor.hostIdentifier,
       modelType: DockerHost,
       select: {
         _id: true,
@@ -140,6 +147,8 @@ const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
       toOption: (host: DockerHost): DropdownOption => {
         return {
           label: host.name || host.hostIdentifier || "Unknown",
+          // Its own name as written; "Unknown" in the reader's words.
+          isUserContent: Boolean(host.name || host.hostIdentifier),
           value: host.hostIdentifier || "",
         };
       },
@@ -292,6 +301,7 @@ const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
             props.defaultIncidentSeverityId || ObjectID.generate(),
           defaultAlertSeverityId:
             props.defaultAlertSeverityId || ObjectID.generate(),
+          translator: translator,
         }),
       );
     }
@@ -310,6 +320,7 @@ const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
         onChange={changeResource}
         isLoading={resources.isLoading}
         lastSeenAtByValue={resources.lastSeenAtByValue}
+        onSearchTextChange={resources.onSearchTextChange}
         addResource={{
           title: DOCKER_HOST_ONBOARDING.addTitle,
           renderModal: (input: {
@@ -548,6 +559,15 @@ const DockerMonitorStepForm: FunctionComponent<ComponentProps> = (
               formulaConfigs:
                 monitorStepDockerMonitor.metricViewConfig.formulaConfigs,
             }}
+            /*
+             * Charted as the monitor reads them: narrowed to the resource
+             * picked above and its filters, which the worker adds before
+             * each check and the step never saves (issue #6264).
+             */
+            chartQueryConfigs={MonitorStepMetricQueries.getReadQueryConfigs({
+              monitorType: MonitorType.Docker,
+              settings: monitorStepDockerMonitor,
+            })}
             hideCardInQueryElements={true}
             hideCardInCharts={true}
             chartCssClass="rounded-lg border border-gray-200 shadow-sm"

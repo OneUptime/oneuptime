@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#a-records-overview
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -84,6 +85,12 @@ import {
  *      follows the cluster's rules (CephHealth). Nine heroes wrote
  *      "Connected", "Disconnected", "Healthy" and "Unknown" in English on
  *      every page, German and Persian included.
+ *  10. A part page's status opens why: every ResourcePartHero is handed
+ *      what needs attention on its part (`attention`), each part hero takes
+ *      it from its page and hands it on, and the page hands the same list to
+ *      its Needs attention card - so "Offline" or "CrashLoopBackOff" beside
+ *      a part's name opens the reasons the card lists, never a list of its
+ *      own (#9594).
  */
 
 const DASHBOARD_SRC: string = path.resolve(
@@ -119,6 +126,7 @@ const KNOWN_HEROES: Array<string> = [
   "Pages/Proxmox/View/Index.tsx",
   "Pages/StorageArray/View/Index.tsx",
   "Pages/VMware/View/Index.tsx",
+  "Pages/XcpNg/View/Index.tsx",
 ];
 
 // The hero row every page used before: controls beside the name from md.
@@ -551,6 +559,7 @@ const DESCRIBED_HEROES: Array<string> = [
   "Pages/Proxmox/View/Index.tsx",
   "Pages/StorageArray/View/Index.tsx",
   "Pages/VMware/View/Index.tsx",
+  "Pages/XcpNg/View/Index.tsx",
 ];
 
 // The line the first four drew before: one line, cut short.
@@ -806,21 +815,36 @@ describe("rule 6: ResourceOverview's hero row is every hero's", () => {
  * Rule 7: the connection pill, then the health pill
  * ---------------------------------------------------------------------------
  */
-// Each hero with a health pill: how its source writes the two pills.
+/*
+ * Each hero with a health pill: how its source writes the two pills. Every
+ * health pill is the shared ResourceHealthPill (a Docker or Podman host's
+ * through ContainerHostHealthPill, which draws it): Degraded or Unhealthy
+ * opens why (#9537).
+ */
 const HEALTH_HEROES: Array<[string, string, string]> = [
   // A Ceph cluster's health by its rules: Ceph's verdict, OSDs, pools.
-  ["Pages/Ceph/View/Index.tsx", "{statusLabel}", "{healthLabel}"],
+  ["Pages/Ceph/View/Index.tsx", "{statusLabel}", "<ResourceHealthPill"],
   /*
    * A storage array's health by its rules: its own alerts, how full and
    * how slow it is, and its parts.
    */
-  ["Pages/StorageArray/View/Index.tsx", "{statusLabel}", "{healthLabel}"],
-  ["Pages/DockerSwarm/View/Index.tsx", "{connectionLabel}", "{healthLabel}"],
+  ["Pages/StorageArray/View/Index.tsx", "{statusLabel}", "<ResourceHealthPill"],
+  [
+    "Pages/DockerSwarm/View/Index.tsx",
+    "{connectionLabel}",
+    "<ResourceHealthPill",
+  ],
   // A host's health by HostHealth's rules, beside its collector's pill.
-  ["Pages/Host/View/Overview.tsx", "{statusLabel}", "{healthLabel}"],
-  ["Pages/Kubernetes/View/Index.tsx", "{connectionLabel}", "{healthLabel}"],
-  ["Pages/Proxmox/View/Index.tsx", "{connectionLabel}", "{healthLabel}"],
-  ["Pages/VMware/View/Index.tsx", "{connectionLabel}", "{healthLabel}"],
+  ["Pages/Host/View/Overview.tsx", "{statusLabel}", "<ResourceHealthPill"],
+  [
+    "Pages/Kubernetes/View/Index.tsx",
+    "{connectionLabel}",
+    "<ResourceHealthPill",
+  ],
+  ["Pages/Proxmox/View/Index.tsx", "{connectionLabel}", "<ResourceHealthPill"],
+  ["Pages/VMware/View/Index.tsx", "{connectionLabel}", "<ResourceHealthPill"],
+  // An XCP-ng pool's health by XcpNgHealth's rules.
+  ["Pages/XcpNg/View/Index.tsx", "{connectionLabel}", "<ResourceHealthPill"],
   // A Docker or Podman host's health by its containers' rules.
   [
     "Pages/Docker/View/Overview.tsx",
@@ -937,6 +961,7 @@ const CONNECTION_PILL_HEROES: Array<string> = [
   "Pages/Proxmox/View/Index.tsx",
   "Pages/StorageArray/View/Index.tsx",
   "Pages/VMware/View/Index.tsx",
+  "Pages/XcpNg/View/Index.tsx",
 ];
 
 // The pill variables a hero's identity draws as `{name}`.
@@ -1101,24 +1126,69 @@ describe("rule 9: a hero's pills are in the reader's language", () => {
     expect(withPill.sort()).toEqual([...CONNECTION_PILL_HEROES].sort());
   });
 
-  test("the seven heroes that work out a health draw it from getResourceHealthLabel", () => {
-    const withHealth: Array<string> = HEROES.filter((hero: Hero): boolean => {
+  /*
+   * A health pill said "Degraded" and nothing else; the reasons were a card
+   * further down (#9537). Every hero now draws its health through one
+   * component, whose words are getResourceHealthLabel's and whose Degraded
+   * or Unhealthy opens what needs attention - never a pill of its own.
+   */
+  test("every hero that works out a health draws it through ResourceHealthPill, in getResourceHealthLabel's words", () => {
+    const byHand: Array<string> = HEROES.filter((hero: Hero): boolean => {
       return pillVariablesDrawn(hero).includes("healthLabel");
     }).map((hero: Hero): string => {
       return relative(hero.file);
     });
+    expect(byHand).toEqual([]);
 
-    expect(withHealth.sort()).toEqual(
-      [
-        "Pages/Ceph/View/Index.tsx",
-        "Pages/DockerSwarm/View/Index.tsx",
-        "Pages/Host/View/Overview.tsx",
-        "Pages/Kubernetes/View/Index.tsx",
-        "Pages/Proxmox/View/Index.tsx",
-        "Pages/StorageArray/View/Index.tsx",
-        "Pages/VMware/View/Index.tsx",
-      ].sort(),
+    for (const [file, , health] of HEALTH_HEROES) {
+      const hero: Hero | undefined = HEROES.find((candidate: Hero): boolean => {
+        return relative(candidate.file) === file;
+      });
+      expect(hero).toBeDefined();
+      expect({
+        file,
+        draws: identityOf(hero!).getText().includes(health),
+      }).toEqual({ file, draws: true });
+    }
+
+    const containerHostPill: string = fs.readFileSync(
+      path.join(
+        DASHBOARD_SRC,
+        "Components/ContainerHost/ContainerHostHealthPill.tsx",
+      ),
+      "utf8",
     );
+    expect(containerHostPill).toContain("<ResourceHealthPill");
+    expect(containerHostPill).toContain("items={props.items}");
+
+    const pill: string = fs.readFileSync(
+      path.join(
+        DASHBOARD_SRC,
+        "Components/ResourcePart/ResourceHealthPill.tsx",
+      ),
+      "utf8",
+    );
+    expect(pill).toContain("getResourceHealthLabel({");
+    // Degraded or Unhealthy, with something to list, opens it.
+    expect(pill).toContain("<ResourceAttentionPill");
+  });
+
+  test("each hero hands its health pill what needs attention, the list its health was worked out from", () => {
+    for (const [file, , health] of HEALTH_HEROES) {
+      if (health !== "<ResourceHealthPill") {
+        continue;
+      }
+      const hero: Hero | undefined = HEROES.find((candidate: Hero): boolean => {
+        return relative(candidate.file) === file;
+      });
+      const identity: string = identityOf(hero!).getText();
+      const pillAt: number = identity.indexOf(health);
+      const pillEnd: number = identity.indexOf("/>", pillAt);
+      expect({
+        file,
+        hasItems: identity.slice(pillAt, pillEnd).includes("items={"),
+      }).toEqual({ file, hasItems: true });
+    }
   });
 
   /*
@@ -1137,6 +1207,266 @@ describe("rule 9: a hero's pills are in the reader's language", () => {
     expect(text).toContain("getCephHealth(attentionItems)");
     expect(text).not.toContain("renderHealthPill");
     expect(text).not.toContain('translationKey("Health OK")');
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Rule 10: a part page's status opens why
+ * ---------------------------------------------------------------------------
+ *
+ * "Offline", "CrashLoopBackOff" or "Lost redundant paths" beside a part's
+ * name said the word, on hover; why was the Overview's Needs attention card
+ * under the tabs (#9594). ResourcePartHero opens that list from a status
+ * that says something is wrong when it is handed it (`attention`). Each part
+ * page reads the list once and hands the same one to its card and its hero,
+ * so the two can never disagree.
+ */
+
+// Every file that draws ResourcePartHero itself.
+const PART_HERO_RENDER_SITES: Array<string> = [
+  "Components/Ceph/Part/CephPartHero.tsx",
+  "Components/ContainerHost/ContainerHostContainerHero.tsx",
+  "Components/DockerSwarm/Part/DockerSwarmPartHero.tsx",
+  // A Kubernetes container's own page (#9595).
+  "Components/Kubernetes/Part/KubernetesContainerHero.tsx",
+  "Components/Kubernetes/Part/KubernetesPartHero.tsx",
+  "Components/OpenStack/Part/OpenStackHostGroups.tsx",
+  "Components/OpenStack/Part/OpenStackPartHero.tsx",
+  "Components/Proxmox/Part/ProxmoxPartHero.tsx",
+  "Components/StorageArray/StorageArrayResourceDetail.tsx",
+  "Components/VMware/Part/VMwarePartHero.tsx",
+  "Components/XcpNg/Part/XcpNgPartHero.tsx",
+  "Pages/OpenStack/View/ProjectDetail.tsx",
+];
+
+/*
+ * The part heroes a page hands what needs attention to, and the pages that
+ * draw them. (A Kubernetes part's hero works the list out from the read it
+ * is handed, as its Overview does; an OpenStack part's is handed it through
+ * OpenStackPartPage's `hero`.)
+ */
+const PART_HERO_WRAPPERS: Record<string, Array<string>> = {
+  CephPartHero: [
+    "Pages/Ceph/View/OsdDetail.tsx",
+    "Pages/Ceph/View/PoolDetail.tsx",
+  ],
+  ContainerHostContainerHero: [
+    "Pages/Docker/View/ContainerDetail.tsx",
+    "Pages/Podman/View/ContainerDetail.tsx",
+  ],
+  DockerSwarmPartHero: [
+    "Pages/DockerSwarm/View/NodeDetail.tsx",
+    "Pages/DockerSwarm/View/ServiceDetail.tsx",
+    "Pages/DockerSwarm/View/TaskDetail.tsx",
+  ],
+  ProxmoxPartHero: [
+    "Pages/Proxmox/View/GuestDetail.tsx",
+    "Pages/Proxmox/View/NodeDetail.tsx",
+    "Pages/Proxmox/View/StorageDetail.tsx",
+  ],
+  VMwarePartHero: [
+    "Pages/VMware/View/ClusterDetail.tsx",
+    "Pages/VMware/View/DatastoreDetail.tsx",
+    "Pages/VMware/View/HostDetail.tsx",
+    "Pages/VMware/View/VirtualMachineDetail.tsx",
+  ],
+  XcpNgPartHero: [
+    "Pages/XcpNg/View/HostDetail.tsx",
+    "Pages/XcpNg/View/StorageDetail.tsx",
+    "Pages/XcpNg/View/VmDetail.tsx",
+  ],
+};
+
+// The overviews an OpenStack page draws its Needs attention card through.
+const OPENSTACK_ATTENTION_DRAWERS: Array<string> = [
+  "NeedsAttentionCard",
+  "OpenStackServicePartOverview",
+  "OpenStackServiceOverview",
+];
+
+interface ParsedFile {
+  file: string;
+  source: ts.SourceFile;
+}
+
+const PARSED_FILES: Array<ParsedFile> = FILES.filter((file: string) => {
+  return file.endsWith(".tsx");
+}).map((file: string): ParsedFile => {
+  return { file: file, source: parse(file) };
+});
+
+function tagsNamed(source: ts.SourceFile, name: string): Array<JsxTag> {
+  return jsxTags(source).filter((tag: JsxTag): boolean => {
+    return tagName(tag) === name;
+  });
+}
+
+function attributeNamed(
+  element: JsxTag,
+  name: string,
+): ts.JsxAttribute | undefined {
+  return attributesOf(element).properties.find(
+    (property: ts.JsxAttributeLike): property is ts.JsxAttribute => {
+      return ts.isJsxAttribute(property) && property.name.getText() === name;
+    },
+  );
+}
+
+function filesDrawing(name: string): Array<string> {
+  return PARSED_FILES.filter((parsed: ParsedFile): boolean => {
+    return tagsNamed(parsed.source, name).length > 0;
+  })
+    .map((parsed: ParsedFile): string => {
+      return relative(parsed.file);
+    })
+    .sort();
+}
+
+function parsedFile(file: string): ParsedFile {
+  const found: ParsedFile | undefined = PARSED_FILES.find(
+    (parsed: ParsedFile): boolean => {
+      return relative(parsed.file) === file;
+    },
+  );
+  if (!found) {
+    throw new Error(`${file} is not in the Dashboard's source`);
+  }
+  return found;
+}
+
+describe("rule 10: a part page's status opens why", () => {
+  test("every file that draws ResourcePartHero is listed, and hands it what needs attention", () => {
+    expect(
+      filesDrawing("ResourcePartHero").filter((file: string): boolean => {
+        return file !== "Components/ResourcePart/ResourcePartHero.tsx";
+      }),
+    ).toEqual([...PART_HERO_RENDER_SITES].sort());
+
+    for (const file of PART_HERO_RENDER_SITES) {
+      for (const hero of tagsNamed(
+        parsedFile(file).source,
+        "ResourcePartHero",
+      )) {
+        expect({
+          file,
+          hasAttention: Boolean(attributeNamed(hero, "attention")),
+        }).toEqual({
+          file,
+          hasAttention: true,
+        });
+      }
+    }
+  });
+
+  test("each part hero takes the list its page read and hands it on", () => {
+    const wrappers: Array<string> = [
+      ...Object.keys(PART_HERO_WRAPPERS),
+      "OpenStackPartHero",
+    ];
+    for (const wrapper of wrappers) {
+      const file: string | undefined = PART_HERO_RENDER_SITES.find(
+        (site: string): boolean => {
+          return site.endsWith(`/${wrapper}.tsx`);
+        },
+      );
+      expect({ wrapper, file: Boolean(file) }).toEqual({ wrapper, file: true });
+      const source: ts.SourceFile = parsedFile(file!).source;
+      expect(source.getFullText()).toContain(
+        "attention?: ResourcePartAttention | undefined;",
+      );
+      const hero: JsxTag = tagsNamed(source, "ResourcePartHero")[0]!;
+      expect({
+        wrapper,
+        forwards: attributeNamed(hero, "attention")?.initializer?.getText(),
+      }).toEqual({ wrapper, forwards: "{props.attention}" });
+    }
+
+    // A Kubernetes part's hero reads the list its Overview's card draws.
+    const kubernetes: string = parsedFile(
+      "Components/Kubernetes/Part/KubernetesPartHero.tsx",
+    ).source.getFullText();
+    expect(kubernetes).toContain("getKubernetesPartAttentionItems({");
+
+    /*
+     * A container's hero reads its pod's status for it: the container's
+     * reason, exit code and since when, by the pod's rules.
+     */
+    const container: string = parsedFile(
+      "Components/Kubernetes/Part/KubernetesContainerHero.tsx",
+    ).source.getFullText();
+    expect(container).toContain("getKubernetesContainerAttentionItems({");
+    expect(container).toContain("assessKubernetesContainer(pod,");
+  });
+
+  test.each(Object.entries(PART_HERO_WRAPPERS))(
+    "every page that draws %s hands it the one list its card draws",
+    (wrapper: string, pages: Array<string>) => {
+      // A page that moves, or a new one, is read too.
+      expect(filesDrawing(wrapper)).toEqual([...pages].sort());
+
+      for (const page of pages) {
+        const source: ts.SourceFile = parsedFile(page).source;
+        const hero: JsxTag = tagsNamed(source, wrapper)[0]!;
+        const handed: string | undefined = attributeIdentifier(
+          hero,
+          "attention",
+        );
+        expect({ page, handed }).toEqual({ page, handed: "attention" });
+
+        // The same list goes to the Overview that draws the card.
+        const others: Array<JsxTag> = jsxTags(source).filter(
+          (tag: JsxTag): boolean => {
+            return (
+              tag !== hero && attributeIdentifier(tag, "attention") === handed
+            );
+          },
+        );
+        expect({ page, overviews: others.length > 0 }).toEqual({
+          page,
+          overviews: true,
+        });
+      }
+    },
+  );
+
+  test("every OpenStack page with a Needs attention card hands its hero the list", () => {
+    const pages: Array<ParsedFile> = PARSED_FILES.filter(
+      (parsed: ParsedFile): boolean => {
+        const file: string = relative(parsed.file);
+        return (
+          file.startsWith("Pages/OpenStack/View/") &&
+          tagsNamed(parsed.source, "OpenStackPartPage").length > 0 &&
+          OPENSTACK_ATTENTION_DRAWERS.some((name: string): boolean => {
+            return tagsNamed(parsed.source, name).length > 0;
+          })
+        );
+      },
+    );
+    // The cloud's part pages with a card: compute, network, storage and services.
+    expect(pages.length).toBeGreaterThanOrEqual(20);
+
+    for (const parsed of pages) {
+      const page: JsxTag = tagsNamed(parsed.source, "OpenStackPartPage")[0]!;
+      const hero: ts.JsxAttribute | undefined = attributeNamed(page, "hero");
+      const heroObject: ts.Expression | undefined =
+        hero?.initializer && ts.isJsxExpression(hero.initializer)
+          ? hero.initializer.expression
+          : undefined;
+      const handsAttention: boolean = Boolean(
+        heroObject &&
+          ts.isObjectLiteralExpression(heroObject) &&
+          heroObject.properties.some(
+            (property: ts.ObjectLiteralElementLike): boolean => {
+              return property.name?.getText() === "attention";
+            },
+          ),
+      );
+      expect({ page: relative(parsed.file), handsAttention }).toEqual({
+        page: relative(parsed.file),
+        handsAttention: true,
+      });
+    }
   });
 });
 

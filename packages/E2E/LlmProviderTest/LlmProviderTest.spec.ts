@@ -2,6 +2,7 @@ import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * Test LLM Provider, end to end in a browser, against the fixture's in-page
@@ -60,6 +61,13 @@ const TESTING: string = "Sending a test prompt to your LLM provider…";
 
 const CHECKS: string =
   "This checks its API key, model and Base URL, and whether its model can call tools.";
+
+/*
+ * A project below the plan that sells providers: the server's refusal,
+ * which says the plan and where to upgrade (PLAN_REQUIRED_REFUSAL, #7276).
+ */
+const PLAN_REFUSAL: string =
+  "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.";
 
 const CUSTOMER_REFUSAL: string =
   "You do not have permissions to select on - isGlobalLlm. No permission allows it: the column is not readable through the API.";
@@ -495,7 +503,7 @@ test.describe("a provider's own page: the Test dialog", () => {
   for (const [verdict, role, words] of [
     // The server's own refusal, whole: it names every permission.
     ["refused", "member", REFUSAL],
-    ["plan", "owner", "Please upgrade your plan to Growth"],
+    ["plan", "owner", PLAN_REFUSAL],
   ]) {
     test(`${verdict}: the server's words alone - no line telling to change a provider that is not the trouble`, async ({
       page,
@@ -828,4 +836,18 @@ test.describe("the dialog at phone width, in the dark theme and in Japanese", ()
     expect(await footerButtons(page)).toEqual(["再テスト", "閉じる"]);
     await shoot(page, "failed-ja-1280");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * Japanese and German whole, parsed on every page load of every test.
+ * English is in the bundle now, and each other language a chunk of its own,
+ * loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built
+ * as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["ja", "de"],
+  address: (language: string): string => {
+    return `/?role=owner${language === "en" ? "" : `&lang=${language}`}`;
+  },
 });

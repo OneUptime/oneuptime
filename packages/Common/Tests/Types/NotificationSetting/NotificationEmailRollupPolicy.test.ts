@@ -36,7 +36,7 @@ import {
  * No mocks: both modules under test are pure and import nothing but the enum.
  */
 describe("NotificationEmailRollupPolicy - the two sets partition the enum", () => {
-  test("the enum still has exactly 56 members, split 7 / 49", () => {
+  test("the enum still has exactly 76 members, split 11 / 65", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );
@@ -54,14 +54,36 @@ describe("NotificationEmailRollupPolicy - the two sets partition the enum", () =
      * own: what a hunt finds is for reading, not paging. 56 with an
      * exception assigned to the person or their team, which rolls up in a
      * section of its own like an owner-added email: twenty handed over at
-     * once from Bulk Actions are one email.
+     * once from Bulk Actions are one email. 58 with public note approval: a
+     * note waiting for the person's approval, never rolled up - customers
+     * wait for it - and how a note they sent was decided, which rolls up
+     * with the status pages' emails. 61 with being made an owner of a
+     * table, a pipeline or a data store (#9681), which roll up in sections
+     * of their own, Data Observability and Data Security, as every other
+     * owner-added email rolls up in its product's. 68 with being made an
+     * owner of a service or a piece of infrastructure, of a dashboard, a
+     * workflow or a runbook, and of an on-call policy, schedule or incoming
+     * call policy (#9700), which roll up too. 70 with being made an owner of
+     * a monitor group or a Runner (#9758), which roll up with the monitors'
+     * and the runbooks' emails. 71 with a step of a security case that
+     * stopped holding (#10340), never rolled up: the attacker is back. 72
+     * with a security case OneUptime AI handed to people (#10352), never
+     * rolled up: a case nobody is working has to be picked up now. 73 with
+     * a custom probe a major release behind (#9977), which rolls up with the
+     * probes' other emails: it is told once, and waits well. 74 with a cloud
+     * budget passing an early threshold (#11008), which rolls up with the
+     * cloud resources' notices: it is below the budget. 75 with a scheduled
+     * cloud cost report (#11009), never rolled up: it carries a file, and
+     * goes out once a week or month. 76 with an XCP-ng connection's API
+     * token about to expire (#11316), which rolls up with the pools' other
+     * notices: it is told days ahead, so a few minutes' wait costs nothing.
      */
-    expect(allEventTypes.length).toBe(56);
-    expect(NEVER_ROLLED_UP_EVENT_TYPES.size).toBe(7);
-    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(49);
+    expect(allEventTypes.length).toBe(76);
+    expect(NEVER_ROLLED_UP_EVENT_TYPES.size).toBe(11);
+    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(65);
   });
 
-  test("their union is exactly the enum, so a 57th member fails CI until classified", () => {
+  test("their union is exactly the enum, so a 76th member fails CI until classified", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );
@@ -87,7 +109,7 @@ describe("NotificationEmailRollupPolicy - the two sets partition the enum", () =
 });
 
 describe("NotificationEmailRollupPolicy - never rolled up", () => {
-  test("holds exactly the five time-critical on-call events, the SLA breach and a security case's response target, and nothing else", () => {
+  test("holds exactly the five time-critical on-call events, the SLA breach, a security case's response target, a step of one that stopped holding and one OneUptime AI handed to people, a public note waiting for approval, and a scheduled cloud cost report, and nothing else", () => {
     expect(Array.from(NEVER_ROLLED_UP_EVENT_TYPES).sort()).toEqual(
       [
         NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER,
@@ -97,8 +119,35 @@ describe("NotificationEmailRollupPolicy - never rolled up", () => {
         NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED,
         NotificationSettingEventType.SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION,
         NotificationSettingEventType.SEND_SECURITY_CASE_TARGET_NOTIFICATION,
+        NotificationSettingEventType.SEND_SECURITY_CASE_STEP_REGRESSED_NOTIFICATION,
+        NotificationSettingEventType.SEND_SECURITY_CASE_AI_HANDED_OFF_NOTIFICATION,
+        NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION,
+        NotificationSettingEventType.SEND_CLOUD_COST_REPORT_NOTIFICATION,
       ].sort(),
     );
+  });
+
+  test("how a public note was decided rolls up with the status pages' emails; the request to approve one never waits", () => {
+    expect(
+      isRollupEligible(
+        NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_DECIDED_NOTIFICATION,
+      ),
+    ).toBe(true);
+    expect(
+      isRollupEligible(
+        NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION,
+      ),
+    ).toBe(false);
+    expect(
+      getRollupCategory(
+        NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_DECIDED_NOTIFICATION,
+      ),
+    ).toBe(RollupCategory.StatusPages);
+    expect(
+      getRollupCategory(
+        NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION,
+      ),
+    ).toBe(RollupCategory.StatusPages);
   });
 
   test("a task handed to somebody rolls up with the other security case emails", () => {
@@ -109,7 +158,7 @@ describe("NotificationEmailRollupPolicy - never rolled up", () => {
     ).toBe(true);
   });
 
-  test("none of the seven is rollup eligible", () => {
+  test("none of the eight is rollup eligible", () => {
     for (const eventType of Array.from(NEVER_ROLLED_UP_EVENT_TYPES)) {
       expect(isRollupEligible(eventType)).toBe(false);
     }
@@ -145,14 +194,22 @@ describe("NotificationEmailRollupPolicy - the shrink-only on-call exception", ()
 
     /*
      * Guards the loop itself: if a rename ever drops ON_CALL out of every
-     * member name the loop above would pass by doing nothing at all.
+     * member name the loop above would pass by doing nothing at all. 9 with
+     * being made an owner of an on-call policy or schedule (#9700).
      */
-    expect(onCallMemberNames.length).toBe(7);
+    expect(onCallMemberNames.length).toBe(9);
   });
 
-  test("the exception set is capped at two and holds exactly the two policy-membership events", () => {
+  /*
+   * Grown once, on purpose (#9700): being made an OWNER of an on-call
+   * policy or of an on-call schedule is a configuration notice, as being
+   * added to a policy is - no deadline, nothing to acknowledge, and an owner
+   * rule over fifty policies is fifty emails a member. It carries ON_CALL
+   * for what it is about, not because anyone is paged.
+   */
+  test("the exception set is capped at four and holds exactly the two policy-membership events and the two on-call ownership ones", () => {
     expect(ROLLUP_ELIGIBLE_ON_CALL_ADMIN_EVENT_TYPES.size).toBeLessThanOrEqual(
-      2,
+      4,
     );
 
     expect(
@@ -161,6 +218,8 @@ describe("NotificationEmailRollupPolicy - the shrink-only on-call exception", ()
       [
         NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY,
         NotificationSettingEventType.SEND_WHEN_USER_IS_REMOVED_FROM_ON_CALL_POLICY,
+        NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+        NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION,
       ].sort(),
     );
   });
@@ -244,6 +303,149 @@ describe("NotificationEmailRollupCategory", () => {
         NotificationSettingEventType.SEND_WHEN_USER_IS_ADDED_TO_ON_CALL_POLICY,
       ),
     ).toBe(RollupCategory.OnCall);
+  });
+
+  /*
+   * #9681: an owner rule run over a thousand tables rolls up with itself,
+   * never with an incident's email - and a data store's, Data Security's
+   * page, apart from Data Observability's tables and pipelines.
+   */
+  test("being made an owner of a table or a pipeline rolls up under Data Observability, of a data store under Data Security", () => {
+    expect(
+      getRollupCategory(
+        NotificationSettingEventType.SEND_DATA_ASSET_OWNER_ADDED_NOTIFICATION,
+      ),
+    ).toBe(RollupCategory.DataObservability);
+    expect(
+      getRollupCategory(
+        NotificationSettingEventType.SEND_DATA_PIPELINE_OWNER_ADDED_NOTIFICATION,
+      ),
+    ).toBe(RollupCategory.DataObservability);
+    expect(
+      getRollupCategory(
+        NotificationSettingEventType.SEND_DATA_STORE_OWNER_ADDED_NOTIFICATION,
+      ),
+    ).toBe(RollupCategory.DataSecurity);
+
+    expect(ROLLUP_CATEGORY_LABEL[RollupCategory.DataObservability]).toBe(
+      "Data Observability",
+    );
+    expect(ROLLUP_CATEGORY_LABEL[RollupCategory.DataSecurity]).toBe(
+      "Data Security",
+    );
+
+    // Routine news: after what pages people, before the Other bucket.
+    expect(
+      ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.DataObservability),
+    ).toBeGreaterThan(ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.Monitors));
+    expect(
+      ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.DataSecurity),
+    ).toBeLessThan(ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.Other));
+
+    for (const eventType of [
+      NotificationSettingEventType.SEND_DATA_ASSET_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_DATA_PIPELINE_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_DATA_STORE_OWNER_ADDED_NOTIFICATION,
+    ]) {
+      expect(isRollupEligible(eventType)).toBe(true);
+    }
+  });
+
+  /*
+   * #9700: an owner rule over two thousand cloud resources rolls up with
+   * itself under Services and Infrastructure, dashboards, workflows and
+   * runbooks under Dashboards & Automation, and the on-call records under
+   * On-Call - never under Incoming Calls, whose missed customer call a
+   * burst of configuration notices must not hold back.
+   */
+  test("being made an owner of the 23 records rolls up under its own heading, every one of them eligible", () => {
+    const expected: Array<[NotificationSettingEventType, RollupCategory]> = [
+      [
+        NotificationSettingEventType.SEND_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.ServicesAndInfrastructure,
+      ],
+      [
+        NotificationSettingEventType.SEND_DASHBOARD_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.DashboardsAndAutomation,
+      ],
+      [
+        NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.DashboardsAndAutomation,
+      ],
+      [
+        NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.DashboardsAndAutomation,
+      ],
+      [
+        NotificationSettingEventType.SEND_ON_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.OnCall,
+      ],
+      [
+        NotificationSettingEventType.SEND_ON_CALL_SCHEDULE_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.OnCall,
+      ],
+      [
+        NotificationSettingEventType.SEND_INCOMING_CALL_POLICY_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.OnCall,
+      ],
+      /*
+       * #9758: a monitor group is Monitors', and a Runner, which runs
+       * runbook steps, is filed with the runbooks.
+       */
+      [
+        NotificationSettingEventType.SEND_MONITOR_GROUP_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.Monitors,
+      ],
+      [
+        NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.DashboardsAndAutomation,
+      ],
+    ];
+
+    for (const [eventType, category] of expected) {
+      expect({ eventType, category: getRollupCategory(eventType) }).toEqual({
+        eventType,
+        category,
+      });
+      expect(isRollupEligible(eventType)).toBe(true);
+      expect(NEVER_ROLLED_UP_EVENT_TYPES.has(eventType)).toBe(false);
+    }
+
+    expect(
+      ROLLUP_CATEGORY_LABEL[RollupCategory.ServicesAndInfrastructure],
+    ).toBe("Services and Infrastructure");
+    expect(ROLLUP_CATEGORY_LABEL[RollupCategory.DashboardsAndAutomation]).toBe(
+      "Dashboards & Automation",
+    );
+    // Stored codes, never reworded.
+    expect(RollupCategory.ServicesAndInfrastructure).toBe(
+      "services-and-infrastructure",
+    );
+    expect(RollupCategory.DashboardsAndAutomation).toBe(
+      "dashboards-and-automation",
+    );
+
+    // Routine news: after what pages people, before the Other bucket, each once.
+    for (const category of [
+      RollupCategory.ServicesAndInfrastructure,
+      RollupCategory.DashboardsAndAutomation,
+    ]) {
+      expect(
+        ROLLUP_CATEGORY_ORDER.filter((each: RollupCategory): boolean => {
+          return each === category;
+        }),
+      ).toHaveLength(1);
+      expect(ROLLUP_CATEGORY_ORDER.indexOf(category)).toBeGreaterThan(
+        ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.Monitors),
+      );
+      expect(ROLLUP_CATEGORY_ORDER.indexOf(category)).toBeLessThan(
+        ROLLUP_CATEGORY_ORDER.indexOf(RollupCategory.Other),
+      );
+    }
+
+    expect(ROLLUP_CATEGORY_ORDER).toHaveLength(
+      Object.values(RollupCategory).length,
+    );
   });
 
   test("getRollupCategory falls back to Other for a value cast in from the database", () => {

@@ -2,6 +2,9 @@
 
 Eine Benachrichtigungsmethode ist eine Adresse, unter der OneUptime Sie in einem Projekt erreichen darf: eine E-Mail-Adresse, eine Telefonnummer für SMS oder Anrufe, eine WhatsApp-Nummer, ein Telegram-Konto, Ihr Slack-, Microsoft Teams- oder Mattermost-Konto, ein Telefon oder Browser für Push-Benachrichtigungen oder ein Webhook. Sie fügen sie unter **Benutzereinstellungen → Benachrichtigungsmethoden** hinzu, verifizieren sie, und OneUptime nutzt sie sofort für Ihre Alarme.
 
+> [!TIP]
+> Neu hier? Folgen Sie zuerst der Anleitung: [Per Anruf, SMS oder Push alarmiert werden](/docs/guides/paging).
+
 :::cards
 - [Eine Methode wählen](#eine-methode-wählen): Was jede Methode braucht, und wie sie verifiziert wird.
 - [Eine Methode hinzufügen und verifizieren](#eine-methode-hinzufügen-und-verifizieren): E-Mail, SMS, Anrufe und WhatsApp, mit einem 6-stelligen Code.
@@ -64,7 +67,7 @@ Die Zeile ist jetzt als **Verifiziert** markiert. Den Dialog zu früh geschlosse
 :::
 
 - Ein Code gilt 15 Minuten. Fünf falsche Versuche machen ihn ungültig, und Sie brauchen einen neuen.
-- **Send a new code**, oder **Call me with a new code** für eine Anrufnummer, ist im Dialog. Sie können einen neuen eine Minute nach dem letzten anfordern.
+- **Neuen Code senden**, oder **Mich mit neuem Code anrufen** für eine Anrufnummer, ist im Dialog. Sie können einen neuen eine Minute nach dem letzten anfordern.
 - Eine Nummer, die Sie für SMS verifiziert haben, ist auch für Anrufe verifiziert. Sie unter **Telefonnummern für Anrufbenachrichtigungen** hinzuzufügen braucht keinen Code, und eine SMS-Nummer zu verifizieren verifiziert auch die Anrufnummer, die Sie dafür hinzugefügt haben.
 - Ihre Anmelde-E-Mail ist bereits da, verifiziert, seit dem Tag, an dem Sie dem Projekt beigetreten sind.
 
@@ -99,7 +102,7 @@ Der Tab **Push-Benachrichtigungen** listet Ihre **Geräte für Push-Benachrichti
 - **Ein Telefon.** Installieren Sie die App OneUptime On-Call, verbinden Sie sie mit Ihrem OneUptime, melden Sie sich an und erlauben Sie Benachrichtigungen: Das Telefon trägt sich selbst in diese Liste ein. Siehe [Apps – Übersicht](/docs/mobile-desktop-apps/index).
 - **Dieser Browser.** Klicken Sie auf **Gerät registrieren**, tragen Sie unter **Gerätename** einen Namen ein, und erlauben Sie Benachrichtigungen, wenn der Browser fragt.
 - **Testbenachrichtigung** in der Zeile eines Geräts sendet sofort einen Push dorthin.
-- **Kritische Warnungen** zeigt, ob die Alarme des Telefons den Lautlosmodus und „Nicht stören“ durchbrechen. Das wird in der App eingeschaltet, nie hier, und ein Browser kann es nicht. Siehe [Kritische Bereitschaftswarnungen](/docs/self-hosted/push-notifications#kritische-bereitschaftsalarme-stummmodus-durchbrechen).
+- **Kritische Warnungen** zeigt, ob die Warnungen des Telefons den Lautlosmodus und „Nicht stören“ durchbrechen. Das wird in der App eingeschaltet, nie hier, und ein Browser kann es nicht. Siehe [Kritische Bereitschaftswarnungen](/docs/self-hosted/push-notifications#kritische-bereitschaftsalarme-stummmodus-durchbrechen).
 - An ein Gerät mit der Markierung **Keine Benachrichtigungen** wird nichts gesendet. Öffnen Sie die App auf diesem Telefon, oder registrieren Sie den Browser erneut, dann ist es wieder dabei.
 
 ## Webhooks
@@ -166,11 +169,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Ein Webhook braucht keine Verifizierung, daher fügt das Hinzufügen sofort seine Regeln hinzu. Private und interne Adressen werden abgelehnt, es sei denn, der Admin eines selbst gehosteten Servers erlaubt sie: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access#webhooks-und-workflows).
 
+Die Adresse Ihres Webhooks wird verschlüsselt gespeichert, und nur Sie lesen sie wieder: Eine Slack-, Microsoft-Teams- oder Discord-Adresse enthält ein Geheimnis, und wer sie hat, kann an Ihren Endpunkt senden. Ihre Benachrichtigungsregeln nennen den Webhook bei seinem **Name**, und die Webhook-Protokolle des Projekts behalten von der Adresse nur Schema und Host.
+
 ## Einen Kanal für Ihr Projekt einschalten
 
 **SMS**, **Telefonanrufe**, **WhatsApp** und **Telegram** sind in jedem neuen Projekt ausgeschaltet, weil jede Nachricht Geld kostet: In OneUptime Cloud wird sie vom Guthaben des Projekts bezahlt, und SMS und Anrufe laufen stattdessen über das eigene Twilio-Konto des Projekts, wenn sein Standardkonto sie sendet. E-Mail, Push, Slack, Microsoft Teams, Mattermost und Webhooks sind immer eingeschaltet.
 
-Solange ein Kanal ausgeschaltet ist, kann niemand im Projekt eine Methode darauf hinzufügen: Seine Karte hat keine Schaltfläche zum Hinzufügen und sagt, wer ihn einschalten kann. Ein Projekteigentümer, ein **Abrechnungs-Administrator** oder jemand mit **Manage Billing** schaltet ihn ein, in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungseinstellungen**. Ein Projekt-Admin kann das nicht. In einem selbst gehosteten OneUptime brauchen SMS und Anrufe außerdem ein Twilio-Konto oder ein Gateway, das Sie selbst betreiben, und Telegram einen Bot, den der Admin des Servers verbindet; siehe [Twilio-Integration](/docs/self-hosted/twilio-integration) und [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway).
+Solange ein Kanal ausgeschaltet ist, kann niemand im Projekt eine Methode darauf hinzufügen: Seine Karte hat keine Schaltfläche zum Hinzufügen und sagt, wer ihn einschalten kann. Ein Projektinhaber, ein **Abrechnungs-Administrator** oder jemand mit **Manage Billing** schaltet ihn ein, in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle**. Ein Projektadministrator kann das nicht. In einem selbst gehosteten OneUptime brauchen SMS und Anrufe außerdem ein Twilio-Konto oder ein Gateway, das Sie selbst betreiben, und Telegram einen Bot, den der Admin des Servers verbindet; siehe [Twilio-Integration](/docs/self-hosted/twilio-integration) und [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Eine Methode löschen
 
@@ -183,7 +188,7 @@ Dieser Kanal ist in diesem Projekt ausgeschaltet. Die Karte sagt, wer ihn einsch
 :::
 
 :::details Der Code ist nie angekommen
-E-Mails können einige Minuten dauern und landen manchmal im Spam; SMS können eine Minute dauern. Warten Sie eine Minute und klicken Sie dann im Dialog auf **Send a new code**. **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** zeigt, was mit der Nachricht passiert ist.
+E-Mails können einige Minuten dauern und landen manchmal im Spam; SMS können eine Minute dauern. Warten Sie eine Minute und klicken Sie dann im Dialog auf **Neuen Code senden**. **Projekteinstellungen → Benachrichtigungen → Benachrichtigungsprotokolle** zeigt, was mit der Nachricht passiert ist. Wer diese Protokolle lesen darf, bekommt unter dem Code **Benachrichtigungsprotokolle öffnen**, das den Reiter der Nachricht öffnet; alle anderen werden gebeten, einen Projektinhaber oder Projektadministrator zu fragen.
 :::
 
 :::details Mein Slack-Konto lässt sich nicht hinzufügen
@@ -194,10 +199,14 @@ Verknüpfen Sie zuerst Ihr Konto unter **Benutzereinstellungen → Arbeitsbereic
 Prüfen Sie, ob das Telefon unter **Geräte für Push-Benachrichtigungen** aufgeführt ist, und senden Sie ihm eine **Testbenachrichtigung**. Siehe [FAQ & Fehlerbehebung](/docs/mobile-desktop-apps/faq-troubleshooting#benachrichtigungen).
 :::
 
+### Die Seite meldet, dass dieser Server keine SMS senden kann
+
+Ihr Server hat gerade keinen funktionierenden Weg, SMS zu senden oder Anrufe zu tätigen: Es ist nichts eingerichtet, oder das Eingerichtete schlägt fehl. Bis es funktioniert, sagt die Seite das, und Sie können keine Nummer dafür hinzufügen. Fragen Sie den Administrator Ihres Servers, der stattdessen einen Link zu den Einstellungen sieht. Ein Projekt mit eigener Twilio-Konfiguration sendet darüber und ist nicht betroffen. Für E-Mail gilt dasselbe.
+
 ## Nächste Schritte
 
 :::cards
-- [Persönliche Bereitschaftsregeln](/docs/notifications/on-call-rules): Legen Sie fest, welche Methode jeder Alarm versucht, und wann.
+- [Wie ich erreichbar bin](/docs/notifications/on-call-rules): Legen Sie fest, welche Methode jeder Alarm versucht, und wann.
 - [Benachrichtigungseinstellungen](/docs/notifications/notification-settings): Wählen Sie die Neuigkeiten, von denen Sie erfahren, und über welche Kanäle.
 - [Apps – Übersicht](/docs/mobile-desktop-apps/index): Erhalten Sie Alarme auf Ihrem Telefon oder Desktop.
 - [Wie OneUptime Sie erreicht](/docs/notifications/index): Wie Methoden, Regeln und Einstellungen zusammenpassen.

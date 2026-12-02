@@ -1,11 +1,15 @@
 import {
+  getSetupStepDetailText,
   SetupStep,
   SetupStepImportance,
   SetupStepStatus,
 } from "./ChecklistModel";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { RouteUtil } from "../../../Utils/RouteMap";
 import IconProp from "Common/Types/Icon/IconProp";
 import ProviderLogo from "Common/Types/ProviderLogo/ProviderLogo";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ProviderLogoImage from "Common/UI/Components/ProviderLogo/ProviderLogoImage";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -199,15 +203,13 @@ const SetupChecklistTile: FunctionComponent<ComponentProps> = (
         >
           <span>{translator.translateText(step.title)}</span>
           {step.importance === SetupStepImportance.Optional && (
-            <span className="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200">
-              {translator.translateText("Optional")}
-            </span>
+            <Pill text="Optional" tone={PillTone.Neutral} isDotHidden={true} />
           )}
         </div>
         <div className="mt-1 text-sm text-gray-500">
           {translator.translateText(step.description)}
         </div>
-        {step.detail ? (
+        {step.detailWords ? (
           <div
             data-testid={`setup-checklist-detail-${step.key}`}
             className={`mt-1 text-sm font-medium ${
@@ -218,14 +220,24 @@ const SetupChecklistTile: FunctionComponent<ComponentProps> = (
                   : "text-gray-700"
             }`}
           >
-            {translator.translateText(step.detail)}
+            {/*
+             * The sentence and its values, worded whole in the reader's
+             * language (#11523) - never `detail`, the English it fills to,
+             * which no locale has a key for. Each value is set apart, so a
+             * severity named in Latin letters stays in its place on a page
+             * read from the right.
+             */}
+            {getSetupStepDetailText(step.detailWords, translator, {
+              setsValuesApart: true,
+            })}
           </div>
         ) : (
           <></>
         )}
         {isActionable ? (
           <div className="mt-2 text-sm font-medium text-indigo-600 transition group-hover:text-indigo-700">
-            {translator.translateText(step.actionTitle)} →
+            {translator.translateText(step.actionTitle)}{" "}
+            <DirectionArrow isDecorative={true} />
           </div>
         ) : (
           <></>

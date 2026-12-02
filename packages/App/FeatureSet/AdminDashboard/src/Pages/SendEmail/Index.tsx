@@ -64,13 +64,16 @@ const SendEmail: FunctionComponent = (): ReactElement => {
   return (
     <Page
       title={t("pages.sendEmail.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.sendEmail"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.SEND_EMAIL] as Route,
           ),
@@ -259,6 +262,7 @@ const SendEmail: FunctionComponent = (): ReactElement => {
       {showConfirmModal ? (
         <ConfirmModal
           title={t("pages.sendEmail.confirmTitle")}
+          isTitleTranslated={true}
           description={t("pages.sendEmail.confirmDescription")}
           submitButtonText={t("pages.sendEmail.confirmButton")}
           onSubmit={async () => {

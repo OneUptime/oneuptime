@@ -25,6 +25,8 @@ import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import { translateValidationMessage } from "../Forms/Validation";
 import Icon from "../Icon/Icon";
 import Input, { InputType } from "../Input/Input";
+import Pill from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import {
   changeRuleCriteriaFilterField,
   changeRuleCriteriaFilterOperator,
@@ -41,13 +43,17 @@ import {
   getRuleCriteriaOperatorsForField,
   getRuleCriteriaValuePlaceholder,
   isRuleCriteriaArrayOperator,
+  isRuleCriteriaOwnerField,
   normalizeRuleCriteriaValue,
   RULE_CRITERIA_SCALAR_OPERATORS,
   RuleCriteriaCopy,
   RuleCriteriaMessage,
 } from "./RuleCriteriaFields";
 import RuleAppliesToChoice from "./RuleAppliesToChoice";
+import RuleCriteriaOwnersValue from "./RuleCriteriaOwnersValue";
 import {
+  RULE_CRITERIA_ADD_CELL_CLASS_NAME,
+  RULE_CRITERIA_ADD_ROW_CLASS_NAME,
   RULE_CRITERIA_CONNECTOR_CELL_CLASS_NAME,
   RULE_CRITERIA_FIELD_CELL_CLASS_NAME,
   RULE_CRITERIA_LIST_CLASS_NAME,
@@ -255,6 +261,8 @@ const RuleCriteriaBuilder: <TEntity>(
       return {
         value: fieldName,
         label: getRuleCriteriaFieldTitle(field, fieldName),
+        // A field's title is the product's words, looked up ("Incident Title").
+        isUserContent: false,
       };
     },
   );
@@ -291,14 +299,20 @@ const RuleCriteriaBuilder: <TEntity>(
     },
   );
 
+  /*
+   * Adding a condition is a step inside the form, not the form's own action:
+   * an outline button, sized to its words. It was the tinted indigo
+   * SECONDARY button, which read as the dialog's main action beside a
+   * footer whose Next is (rightly) not primary (#9116).
+   */
   const addButton: ReactElement = (
     <Button
       title={RuleCriteriaCopy.addCondition}
-      ariaLabel={tx(RuleCriteriaCopy.addCondition)}
+      ariaLabel={RuleCriteriaCopy.addCondition}
       dataTestId="rule-criteria-add"
       icon={IconProp.Add}
-      buttonSize={ButtonSize.Normal}
-      buttonStyle={ButtonStyleType.SECONDARY}
+      buttonSize={ButtonSize.Small}
+      buttonStyle={ButtonStyleType.OUTLINE}
       disabled={props.disabled || availableFields.length === 0}
       onClick={addCondition}
     />
@@ -316,7 +330,10 @@ const RuleCriteriaBuilder: <TEntity>(
     problem: string | null,
   ): ReactElement => {
     const isMultiSelect: boolean = isRuleCriteriaArrayOperator(filter.operator);
-    // Dropdown and Input translate their own placeholder; EntityDropdown does not.
+    /*
+     * In English: Dropdown, EntityDropdown and Input each look their
+     * placeholder up, once (#7682).
+     */
     const placeholder: string = getRuleCriteriaValuePlaceholder(
       field,
       filter.operator,
@@ -337,6 +354,52 @@ const RuleCriteriaBuilder: <TEntity>(
     };
     const error: string | undefined = problem || undefined;
 
+    /*
+     * Who owns the record: people and teams, picked as owners are, with the
+     * field's line under them - who counts as an owner.
+     */
+    if (isRuleCriteriaOwnerField(field)) {
+      const labelId: string = `rule-criteria-value-${index}-label`;
+      const hintId: string = `rule-criteria-value-${index}-hint`;
+      const hint: string | undefined =
+        typeof field.description === "string" && field.description
+          ? field.description
+          : undefined;
+
+      return (
+        <div>
+          <span id={labelId} className="sr-only">
+            {commonProps.ariaLabel}
+          </span>
+          <RuleCriteriaOwnersValue
+            ids={Array.isArray(filter.value) ? filter.value : []}
+            disabled={props.disabled}
+            error={error}
+            ariaLabelledby={labelId}
+            ariaDescribedby={hint ? hintId : undefined}
+            dataTestId={commonProps.dataTestId}
+            onChange={(ids: Array<string>): void => {
+              changeFilter(index, {
+                ...filter,
+                value: ids,
+              });
+            }}
+          />
+          {hint ? (
+            <p
+              id={hintId}
+              className="mt-1 text-sm text-gray-500"
+              data-testid={`rule-criteria-value-hint-${index}`}
+            >
+              {tx(hint)}
+            </p>
+          ) : (
+            <></>
+          )}
+        </div>
+      );
+    }
+
     if (field.dropdownModal) {
       return (
         <EntityDropdown
@@ -349,8 +412,15 @@ const RuleCriteriaBuilder: <TEntity>(
           valueField={field.dropdownModal.valueField}
           isMultiSelect={isMultiSelect}
           value={filter.value}
-          placeholder={tx(placeholder)}
+          placeholder={placeholder}
           error={error}
+          /*
+           * A condition keeps the ids it names when a record is deleted
+           * (the rule matches nothing for it): such a value says so, as a
+           * workspace rule's Conditions step and card do (#7807), not as
+           * its raw id.
+           */
+          notFoundLabel={RuleCriteriaCopy.valueNotFound}
           onChange={(
             value: DropdownValue | Array<DropdownValue> | null,
           ): void => {
@@ -425,27 +495,23 @@ const RuleCriteriaBuilder: <TEntity>(
   ): ReactElement => {
     if (index === 0) {
       return (
-        <span className="text-sm font-semibold text-gray-700">
+        <span className="text-sm font-medium text-gray-500">
           {tx(RuleCriteriaCopy.ifConnector)}
         </span>
       );
     }
 
     return (
-      <span
-        className={`inline-flex whitespace-nowrap rounded-md border px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide ${
-          matchesAll
-            ? "border-blue-200 bg-blue-50 text-blue-700"
-            : "border-amber-200 bg-amber-50 text-amber-700"
-        }`}
-        data-testid={`rule-criteria-connector-${index}`}
-      >
-        {tx(
+      <Pill
+        text={
           matchesAll
             ? RuleCriteriaCopy.andConnector
-            : RuleCriteriaCopy.orConnector,
-        )}
-      </span>
+            : RuleCriteriaCopy.orConnector
+        }
+        tone={matchesAll ? PillTone.Info : PillTone.Warning}
+        isDotHidden={true}
+        dataTestId={`rule-criteria-connector-${index}`}
+      />
     );
   };
 
@@ -489,6 +555,7 @@ const RuleCriteriaBuilder: <TEntity>(
               "Criteria for condition {{number}}",
               { number: index + 1 },
             )}
+            isAriaLabelTranslated={true}
             dataTestId={`rule-criteria-field-${index}`}
             className="relative w-full"
             isClearable={false}
@@ -526,6 +593,7 @@ const RuleCriteriaBuilder: <TEntity>(
               "Operator for condition {{number}}",
               { number: index + 1 },
             )}
+            isAriaLabelTranslated={true}
             dataTestId={`rule-criteria-operator-${index}`}
             className="relative w-full"
             isClearable={false}
@@ -577,6 +645,7 @@ const RuleCriteriaBuilder: <TEntity>(
                 number: index + 1,
               },
             )}
+            isAriaLabelTranslated={true}
             dataTestId={`rule-criteria-delete-${index}`}
             icon={IconProp.Trash}
             buttonSize={ButtonSize.Small}
@@ -629,7 +698,7 @@ const RuleCriteriaBuilder: <TEntity>(
   const renderConditions: () => ReactElement = (): ReactElement => {
     return (
       <div
-        className="space-y-4 rounded-lg border border-gray-200 bg-white p-4"
+        className="space-y-4 rounded-lg border border-gray-200 bg-gray-50 p-4"
         data-testid="rule-criteria-conditions"
       >
         {isFilterConditionNeeded(criteria.filters) && (
@@ -640,7 +709,7 @@ const RuleCriteriaBuilder: <TEntity>(
             <legend className="sr-only">
               {tx(RuleCriteriaCopy.combineLegend)}
             </legend>
-            <div className="inline-flex flex-wrap gap-1 rounded-lg border border-gray-200 bg-gray-50 p-1">
+            <div className="inline-flex flex-wrap gap-1 rounded-lg border border-gray-200 bg-gray-100 p-1">
               {[FilterCondition.All, FilterCondition.Any].map(
                 (filterCondition: FilterCondition): ReactElement => {
                   const isChecked: boolean =
@@ -703,7 +772,9 @@ const RuleCriteriaBuilder: <TEntity>(
           {criteria.filters.map(renderRow)}
         </ol>
 
-        <div>{addButton}</div>
+        <div className={RULE_CRITERIA_ADD_ROW_CLASS_NAME}>
+          <div className={RULE_CRITERIA_ADD_CELL_CLASS_NAME}>{addButton}</div>
+        </div>
       </div>
     );
   };
@@ -735,7 +806,7 @@ const RuleCriteriaBuilder: <TEntity>(
       {props.error && !hasRowProblem && (
         <FieldError
           message={props.error}
-          className="text-sm text-red-600"
+          className="text-sm"
           dataTestId="rule-criteria-error"
         />
       )}

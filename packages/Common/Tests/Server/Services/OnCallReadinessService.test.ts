@@ -41,6 +41,9 @@ import logger from "../../../Server/Utils/Logger";
 import ProjectMembership, {
   ProjectMembershipStandings,
 } from "../../../Server/Utils/TeamMember/ProjectMembership";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../../../Server/Utils/TeamMember/PendingInviteeProfiles";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -1724,6 +1727,43 @@ describe("the teams that page a responder", () => {
     ).toEqual(["Platform"]);
   });
 
+  /*
+   * Two teams of one name, named alike before names were held to one team
+   * each, are told apart in the readiness table's team filter (#10314): by
+   * when each was made, read with its name - never a description.
+   */
+  test("each team that pages a responder says when it was made, and one whose row does not say carries nothing", async () => {
+    const MARCH: Date = new Date("2024-03-05T09:30:00.000Z");
+    const platform: Team = teamRow(TEAM_ID, "Platform");
+    platform.createdAt = MARCH;
+    teamDirectory = [platform, teamRow(OTHER_TEAM_ID, "Platform")];
+
+    escalationTeamFindBy.mockResolvedValue([
+      escalationTeamRow(TEAM_ID),
+      escalationTeamRow(OTHER_TEAM_ID),
+    ] as never);
+    teamMemberRows = [
+      teamMemberRow(USER_B_ID, TEAM_ID),
+      teamMemberRow(USER_B_ID, OTHER_TEAM_ID),
+    ];
+
+    const readiness: UserReadiness = await onlyUser();
+
+    const byId: Map<string, ReadinessTeam> = new Map<string, ReadinessTeam>(
+      readiness.teams.map((team: ReadinessTeam): [string, ReadinessTeam] => {
+        return [team._id.toString(), team];
+      }),
+    );
+
+    expect(byId.get(TEAM_ID.toString())?.createdAt).toEqual(MARCH);
+    expect(byId.get(OTHER_TEAM_ID.toString())).not.toHaveProperty("createdAt");
+    expect(firstCall(teamFindBy).select).toEqual({
+      _id: true,
+      name: true,
+      createdAt: true,
+    });
+  });
+
   test("the team read is scoped to the project and to the teams that page somebody", async () => {
     escalationTeamFindBy.mockResolvedValue([
       escalationTeamRow(TEAM_ID),
@@ -2154,7 +2194,7 @@ describe("status", () => {
 
       expect(readiness.status).toBe(ReadinessStatus.NotReachable);
       expect(readiness.reasons[1]).toBe(
-        "Every method they have verified is on SMS, Call, and this project has those channels switched off - a project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Settings",
+        "Every method they have verified is on SMS, Call, and this project has those channels switched off - a Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels",
       );
     });
 
@@ -2181,10 +2221,10 @@ describe("status", () => {
        */
       expect(readiness.reasons[1]).toContain("WhatsApp");
       expect(readiness.reasons[1]).toContain(
-        "a project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Settings",
+        "a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels",
       );
       expect((readiness.reasons[1] || "").toLowerCase()).not.toContain(
-        "project admin",
+        "Project Admin",
       );
       expect(
         readiness.reasons.some((reason: string): boolean => {
@@ -3196,7 +3236,7 @@ describe("notification channels", () => {
         "No usable notification method - cannot be paged",
       );
       expect(readiness.reasons[1]).toBe(
-        "Every method they have verified is on Telegram, and this project has that channel switched off - a project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Settings",
+        "Every method they have verified is on Telegram, and this project has that channel switched off - a Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels",
       );
     });
 
@@ -4798,9 +4838,7 @@ describe("getReadinessForPolicy guards", () => {
   test("an unknown policy is an error, not an empty and reassuring summary", async () => {
     policyFindOneById.mockResolvedValue(null as never);
 
-    await expect(policySummary()).rejects.toThrow(
-      "On-call duty policy not found",
-    );
+    await expect(policySummary()).rejects.toThrow("On-call policy not found");
     expect(escalationUserFindBy).not.toHaveBeenCalled();
   });
 
@@ -4811,9 +4849,7 @@ describe("getReadinessForPolicy guards", () => {
      * "0 responders, nothing wrong" is the most dangerous possible answer to
      * "is this policy safe to rely on?".
      */
-    await expect(policySummary()).rejects.toThrow(
-      "On-call duty policy not found",
-    );
+    await expect(policySummary()).rejects.toThrow("On-call policy not found");
     expect(escalationUserFindBy).not.toHaveBeenCalled();
   });
 
@@ -4822,9 +4858,7 @@ describe("getReadinessForPolicy guards", () => {
     orphan.id = POLICY_ID;
     policyFindOneById.mockResolvedValue(orphan as never);
 
-    await expect(policySummary()).rejects.toThrow(
-      "On-call duty policy not found",
-    );
+    await expect(policySummary()).rejects.toThrow("On-call policy not found");
   });
 });
 
@@ -5011,6 +5045,107 @@ describe("a responder who is no longer a member of the project", () => {
 
     // Told apart in the same one read: no second read for invitations.
     expect(projectStandingsRead).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * The project sees only what it invited of somebody who has not accepted:
+   * the name typed for them, else their address - never their account's
+   * own name or picture (#9823).
+   */
+  test("somebody invited who has not accepted yet is named by the name typed for them, with no picture", async () => {
+    invitedUserIds = [USER_B_ID];
+
+    const pictureId: ObjectID = new ObjectID(
+      "9a9a9a9a-9a9a-4a9a-8a9a-9a9a9a9a9a9a",
+    );
+
+    for (const user of userDirectory) {
+      user.profilePictureId = pictureId;
+    }
+
+    const withheldIn: jest.SpyInstance = jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [
+            USER_B_ID.toString().toLowerCase(),
+            { inviteeName: "Grace from Payments" },
+          ],
+        ]),
+      );
+
+    const summary: ReadinessSummary = await policySummary();
+
+    const invited: UserReadiness = readinessOf(summary, USER_B_ID);
+
+    expect(invited.userName).toBe("Grace from Payments");
+    expect(invited.userProfilePictureId).toBeUndefined();
+    expect(JSON.stringify(summary)).not.toContain("Grace Hopper");
+
+    // A member is shown as they are.
+    const member: UserReadiness = readinessOf(summary, USER_A_ID);
+
+    expect(member.userName).toBe("Ada Lovelace");
+    expect(member.userProfilePictureId?.toString()).toBe(pictureId.toString());
+
+    // One read for the whole responder set, in the policy's project.
+    expect(withheldIn).toHaveBeenCalledTimes(1);
+    expect(
+      (withheldIn.mock.calls[0]![0] as { projectId: ObjectID }).projectId,
+    ).toBe(PROJECT_ID);
+  });
+
+  test("somebody invited with no name typed for them is named by their address", async () => {
+    invitedUserIds = [USER_B_ID];
+
+    jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [USER_B_ID.toString().toLowerCase(), { inviteeName: null }],
+        ]),
+      );
+
+    const summary: ReadinessSummary = await policySummary();
+
+    expect(readinessOf(summary, USER_B_ID).userName).toBe(
+      "grace@corp.example.com",
+    );
+    expect(JSON.stringify(summary)).not.toContain("Grace Hopper");
+  });
+
+  /*
+   * ...and by the address they were invited at, never the one their account
+   * has moved to since (#10175): both where the name falls back to it and
+   * in the row's own email.
+   */
+  test("somebody invited whose account has moved is shown by the address invited, never the new one", async () => {
+    invitedUserIds = [USER_B_ID];
+
+    jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [
+            USER_B_ID.toString().toLowerCase(),
+            { inviteeName: null, inviteeEmail: "grace.old@corp.example.com" },
+          ],
+        ]),
+      );
+
+    const summary: ReadinessSummary = await policySummary();
+    const invited: UserReadiness = readinessOf(summary, USER_B_ID);
+
+    expect(invited.userName).toBe("grace.old@corp.example.com");
+    expect(invited.userEmail).toBe("grace.old@corp.example.com");
+    // The account's own address, and name, are nowhere in what the project reads.
+    expect(JSON.stringify(summary)).not.toContain("grace@corp.example.com");
+    expect(JSON.stringify(summary)).not.toContain("Grace Hopper");
+
+    // A member keeps their own.
+    expect(readinessOf(summary, USER_A_ID).userEmail).not.toBe(
+      "grace.old@corp.example.com",
+    );
   });
 
   test("everybody a member: one read, and nobody is asked about invitations", async () => {

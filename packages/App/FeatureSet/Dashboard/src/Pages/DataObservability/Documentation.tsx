@@ -1,6 +1,8 @@
 import PageComponentProps from "../PageComponentProps";
+import DocumentationInReadersLanguage, {
+  DocumentationTranslations,
+} from "../../Components/Documentation/DocumentationInReadersLanguage";
 import Card from "Common/UI/Components/Card/Card";
-import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -9,8 +11,18 @@ import React, { FunctionComponent, ReactElement } from "react";
  * needs, how a probe collects a database only the customer's network can
  * reach, and the metrics every table writes - which is how alerts, charts
  * and dashboards are made from table health.
+ *
+ * In every language the Dashboard is read in (#7531): each has its text in
+ * DocumentationTranslations/<code>.ts, fetched when a reader of that
+ * language opens the page (DocumentationInReadersLanguage). A translation
+ * keeps the code, field names, metric names and product names as they are
+ * written here, and names what the product draws - a check type, a tab, a
+ * setting - as that language's Dashboard words it. A change to this text
+ * changes every translation in the same pull request:
+ * DataObservabilityDocumentationInLocale holds each to this text's code
+ * blocks, inline code, links, headings and tables.
  */
-const DOCUMENTATION: string = `
+export const DOCUMENTATION: string = `
 ## What Data Observability watches
 
 Every table and view of each connected database, every five minutes:
@@ -26,14 +38,21 @@ A catalog can say a table changed when only its housekeeping did, or say nothing
 
 A PostgreSQL or SQL Server read replica does not move its write counters, so OneUptime leaves them out there and says so on the database.
 
+## The Overview
+
+The **Overview** says how your data stands now. Until the project is set up, it lists the steps left: alerts on every database, owners for the tables, a check, and your pipeline runs. **Needs Attention** lists what needs someone, worst first: a database that could not be read, a pipeline run that failed or is late, a check that is failing or could not run, a reconciliation that drifted, and a late data product or table. Each says who owns it and whether its alert is open, or that nobody is told because its database has no alert on, and opens the page where it is put right. **Databases** shows how each database's last read went and whether its alerts are on. The number beside **Overview** in the menu counts what needs someone, and **Issues**, under it, lists every one, a page at a time, filtered by kind, database, owner (or **No owner**) and whether an alert is open. Each count on the **Overview** opens its list: **Needs Attention** opens **Issues**, **Late Tables** opens **Tables** showing only the late ones, and **Failing Checks** opens **Checks** showing only the failing ones.
+
 ## Connect a database
 
-Use a **read-only login**. On Databases, choose **Connect a Database**, then either:
+Use a **read-only login**. On the Overview or on Databases, choose **Connect a Database**, then one of:
 
 - **OneUptime connects**: paste a connection string. It is stored encrypted and never shown again.
 - **A probe in my network connects**: pick one of this project's probes and name the probe's environment variable that holds the connection string (for example \`ORDERS_DB_URL\`). The connection string never leaves your network. Update the probe to the latest version first.
+- **My Database Agent connects**: pick the database server whose Database Agent runs beside it, and name the database on it to read. The agent reads it with logins of its own, so none is saved in OneUptime. It reads PostgreSQL, MySQL and MariaDB once its owner sets \`ONEUPTIME_DATA_OBSERVABILITY=true\` where it runs.
 
 A database already connected for Data Security is watched too.
+
+A database's **Settings**, in its menu, renames it (**Edit Details**), gives it another login, probe or Database Agent (**Change Connection**), stops reading it and forgets its tables and checks while Data Security keeps it (**Remove from Data Observability**), or deletes it from OneUptime (**Delete Database**). While Data Security relies on a database, only someone who may delete Data Security's data stores can delete it.
 
 **Databases You Could Connect**, on the same page, lists what your project already knows of and nobody has connected: databases your traces talk to, ones in your cloud accounts, and ones Database Monitoring watches. **Connect** starts the form from what is known of each. Nothing is read until you connect it.
 
@@ -158,6 +177,16 @@ db.createUser({
 
 To watch one database only, grant \`{ role: "read", db: "orders" }\` in place of \`readAnyDatabase\`.
 
+Microsoft Dataverse: one environment is a database, its tables in \`dbo\`, as its SQL endpoint names them. OneUptime signs in as an app: register one in Microsoft Entra ID with a client secret, and add it to the environment as an application user (Power Platform admin center > the environment > Settings > Users + permissions > Application users) with a security role that may read the tables. Connect with JSON, or with a Dataverse connection string that says \`AuthType=ClientSecret\`. The tenant may be left out: the environment says which one it is in.
+
+\`\`\`json
+{ "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "...", "clientId": "...", "clientSecret": "..." }
+\`\`\`
+
+Every five minutes the Web API gives each table's definition, its rows, from the snapshot Dataverse takes once a day (so they lag by up to a day), and its newest \`modifiedon\`, which is when it last changed. Its columns are read once an hour. Every read counts against the app's Dataverse request limits, and a collection that is asked to slow down leaves the rest to the next one. An environment holds hundreds of tables of its own, so only the core business tables (accounts, contacts, leads, opportunities, quotes, orders, invoices, products, cases, emails, phone calls, appointments, tasks and notes) and your own custom tables are watched. Tables of Microsoft's apps (\`msdyn_\`, \`adx_\` and the other \`ms\` prefixes) are left out: name any other table to watch, as in \`"tables": ["msdyn_workorder"]\`.
+
+Data checks run as read-only SQL on the environment's TDS endpoint, on port 1433 or 5558. It is on unless an admin turned it off; where user level access control for it is on, the app's role needs the **Allow user to access TDS endpoint** privilege. Its SQL has no regular expressions, no \`WITH\` and no sample.
+
 ## Metrics every table writes
 
 Each collection writes these for every table, so you can chart them, put them on dashboards and alert on them like any other metric:
@@ -176,7 +205,7 @@ Every row carries \`oneuptime.data.store.id\`, \`oneuptime.data.store.name\`, \`
 
 ## Alerts
 
-On **Databases**, choose **Recommended Alerts** for a database. Each recommendation is one Metrics monitor for the whole database that alerts once per table, so a table created later is watched too:
+A database you connect opens on its **Recommended Alerts**; later, choose them for it on **Databases**. Each recommendation is one Metrics monitor for the whole database that alerts once per table, so a table created later is watched too:
 
 | Alert | Fires when |
 | --- | --- |
@@ -188,15 +217,15 @@ On **Databases**, choose **Recommended Alerts** for a database. Each recommendat
 
 Pick severities, on-call policies, owners and labels when you create them. They are ordinary monitors from then on: edit, mute or put them on a status page like any other.
 
-A backfill or a migration should page nobody. Name the database under **Data Observability Databases** on a scheduled maintenance event, or put its database server in one, and its data alerts stay quiet while the event is on.
+A backfill or a migration should page nobody. Name the database under **Data Observability Databases** on a maintenance event, or put its database server in one, and its data alerts stay quiet while the event is on.
 
 ## Owners and labels
 
-A table's **Owners** tab names the people and teams it belongs to, and a table's alert goes to them; with none, to the owners of its database. **Owner Rules** and **Label Rules** apply to every table as it first appears, matched by its labels, or by a regular expression on its name, schema or database. A permission scoped to \`Owned\` reaches only the tables its holder or their teams own, with those tables' checks, activity and reported problems. Owning a database does not make someone an owner of its tables: use an owner rule to give a team a whole database.
+A table's **Owners** tab names the people and teams it belongs to, and a table's alert goes to them; with none, to the owners of its database. **Owner Rules** and **Label Rules** apply to every table as it first appears, matched by its labels, or by a regular expression on its name, schema or database. A permission scoped to \`Owned\` reaches only the tables its holder or their teams own, with those tables' checks, activity and reported problems. Owning a database does not make someone an owner of its tables: use an owner rule to give a team a whole database. On their **Pipeline Rules** tab, owner rules name a pipeline's owners too, matched by a regular expression on its name or its namespace as OneUptime first sees the pipeline.
 
 ## When an alert opens
 
-A table's alert has a **Data** card that says why it most likely happened, ranked: an alert upstream, a failed run, a deploy of a service that writes it, its failing writes, a column that changed, the database or the server it runs on. Below that is what depends on it: tables, dashboards, services and the people who own them.
+A table's alert has a **Data** card that says why it most likely happened, ranked: an alert upstream, a failed run, a deploy of a service that writes it, its failing writes, a column that changed, the database or the server it runs on. Below that is what depends on it: tables, dashboards, services and the people who own them. Like the alert's **Lineage** card, it tells only of the tables and pipelines your role lets you read.
 
 Say what you made of it: **Useful**, **Expected** (a planned event: nothing changes) or **Not an Issue** (the table is given more room, so the same thing stays quiet next time). If a person finds a problem first, **Report a Problem** on the table records it. **Overview** shows how it adds up: useful issues a week, how many were not noise, how often a problem was raised before someone reported it, how quickly, and how often the likely cause was the real one.
 
@@ -311,6 +340,10 @@ They read these metrics, each tagged with \`oneuptime.data.pipeline.id\` and \`o
 - \`oneuptime.data.pipeline.run_duration_ratio\`: the run's time over the typical run's (counted as at least a minute), as each run ends and every five minutes while it runs.
 - \`oneuptime.data.pipeline.overdue_seconds\`: how long past its schedule the next run is, every five minutes; 0 while on time.
 
+A pipeline's page draws its **Lineage**, the first place to look when a run fails or is late: the tables it reads on the left, the tables it writes on the right, and how each is now. Pick more steps to see what those tables are built from and what is built from them; a count of tables not drawn, on the pipeline's card or a table's, draws more of them in place. The same lineage is at \`POST /api/data-observability/pipelines/lineage\`, for your own tools. Pick one of the columns it writes to follow it across the pipeline: up to the column of each table it reads that it was built from, and down to each table it writes it to. For your own tools, send \`"withColumns": true\` for the columns its runs moved.
+
+A pipeline's **Circuit Breaker** page sets up a step that asks, before the pipeline runs, whether the tables it reads are healthy: a failing check stops the run, and a late table too while **Stop when a table it reads is late** is on. A stopped pipeline is listed in **Needs Attention** until the circuit breaker says go again or a run starts.
+
 
 
 ## Fivetran and Airbyte syncs
@@ -340,6 +373,8 @@ The real impact of bad data is the dashboard someone opens. Under **BI Dashboard
 
 Every hour, and when a tool is added or you choose **Read Now**, OneUptime reads each dashboard and the tables behind it: a card's table and a native question's SQL (Metabase), a dataset's table or a virtual dataset's SQL (Superset), the Metadata API's upstream tables (Tableau), each tile's explore (Looker), and each report's dataset (Power BI, from a workspace scan). Each table is matched to a watched one by its database, schema and name; a name that still fits two watched tables is left unmatched. A table's **Lineage** tab, its alerts' **Data** card and Production Review list the dashboards built on it, and on the tables built from it. Only names and links are read, never a dashboard's data.
 
+A Power BI tool can also alert on its datasets' failed refreshes. With **Alert on Failed Refreshes** on, as it is for a tool added now, OneUptime keeps one monitor for the tool that opens an alert for each dataset whose last refresh failed or was cancelled, named in the alert's title, and resolves it once a later refresh completes. It reads \`oneuptime.data.bi.refresh_failed\`, tagged with \`oneuptime.data.bi.dataset.name\` and \`oneuptime.data.bi.workspace.name\`: every five minutes, each dataset the hourly read found failing writes 1, and 0 for the hour after a later refresh completes. A refresh still running changes nothing, so one failure is one alert, however many hourly reads see it.
+
 ## Jobs in your traces
 
 A Kubernetes CronJob, or a function on a timer, needs nothing installed to show up as a pipeline: spans with \`k8s.cronjob.name\` or \`k8s.job.name\`, or \`faas.name\` with a \`faas.trigger\` of \`timer\` or \`datasource\`, become one, with its runs and the tables its database calls touched. Each run links to its trace and logs, and a CronJob that stops running is seen as late.
@@ -354,6 +389,8 @@ Lineage is read once an hour, back to the last read, and a week back at a databa
 
 Each edge on a table's **Lineage** tab says where it was seen: a pipeline's run, the query history (with a login whose queries moved the data), or a view's definition. Lineage from every source counts for **One issue per cause**.
 
+At the top of a table's **Lineage** tab, a diagram draws its lineage a few steps each way (three, or pick 1, 2 or 5): what it is built from on the left, the tables and dashboards built from it on the right, and the pipelines that load data from outside where it comes in. Each card says how it is now - late, an open alert, a failed run - and an arrow turns red when its pipeline's latest run failed, so a late table can be followed up to the run that broke it. Open any table to center the diagram on it. A card draws at most ten tables each way and counts the rest, such as **+14**: select the count to draw the next of them where they are, and **Reset diagram** to go back. Where the sources name columns, pick one of the table's columns in **Follow a column** to highlight where it comes from and where it goes, even where it is renamed on the way. The same lineage is at \`POST /api/data-observability/tables/lineage\`, for your own tools: send \`"withColumns": true\` for each arrow's columns, and ask \`POST /api/data-observability/lineage/expand\` for a card's next tables. Lineage shows only the tables and pipelines your role lets you read: one you may not read is never drawn, named on an arrow, or counted.
+
 ## dbt
 
 After \`dbt build\` (or run, test, seed or snapshot), send the project's artifacts with the CLI and a telemetry ingestion key. It reads \`target/manifest.json\` and \`target/run_results.json\` and sends only what Data Observability reads of them:
@@ -361,7 +398,7 @@ After \`dbt build\` (or run, test, seed or snapshot), send the project's artifac
 \`\`\`bash
 npm install -g @oneuptime/cli
 export ONEUPTIME_URL=https://oneuptime.com
-export ONEUPTIME_TELEMETRY_INGESTION_KEY=<ingestion key>
+export ONEUPTIME_INGESTION_KEY=<ingestion key>
 dbt build
 oneuptime dbt upload
 \`\`\`
@@ -400,12 +437,15 @@ When a table goes stale, every table built from it goes stale too. Before a data
 
 The cause's **Data** card lists its **Downstream Impact**: every alert it caused. A table alert's card also shows the services that write the table, with their failed writes, and their deploys and other changes in the day before the alert.
 
+Under the **Data** card, an alert's page draws its **Lineage**: around its table, as the table's **Lineage** tab draws it, or around its pipeline, with the way up to the alert that caused it and down to each alert it caused highlighted, the cause marked **Cause** and each alert it caused **Consequence**. When the cause is on a pipeline drawn on an arrow, the arrow says **Cause** under the pipeline's name. An alert from a check on one column, such as a Null Percent check on \`customer_id\`, opens with that column followed beside these ways, as on the table's **Lineage** tab; pick another of the table's columns there, or clear it to see the ways alone. Someone who may not see the alert that caused it gets neither the **Data** card nor the lineage, and an alert it caused that they may not see is neither highlighted nor counted. The same lineage is at \`POST /api/data-observability/alerts/<alert ID>/lineage\`, with the \`column\` a column check's alert reads and the columns each arrow carries. An alert it caused on a pipeline drawn on an arrow says **Consequence** there in the same way, and the column picker offers the check's column first, then the table's other columns in its own order.
+
 
 ## OneUptime AI
 
-- **Investigations of data alerts.** When OneUptime AI investigates an alert on a table, a pipeline or a database, it reads what is next to it: the table's freshness and open alerts, the alert it is a consequence of, the runs of the pipelines that write it since the day before (a failed run with its error), the services that write it with their failed writes and their deploys and other changes, and the tables it is built from. It names the run, deploy or upstream table behind the alert.
+- **Investigations of data alerts.** When OneUptime AI investigates an alert on a table, a pipeline or a database, it reads what is next to it: the table's freshness and open alerts, the alert it is a consequence of, the runs of the pipelines that write it since the day before (a failed run with its error), the services that write it with their failed writes and their deploys and other changes, and its lineage: the tables it is built from and the tables built from it, the ones with a problem first, with where the alert it is a consequence of sits and which tables the alerts it caused are on. For an alert from a check on one column, it also follows that column through the lineage: the columns it is built from upstream and the columns built from it downstream, table by table. It names the run, deploy or upstream table behind the alert. Everyone who may see the alert reads its report, so it reads only what all of them may read: where a role reads tables or pipelines only by **Owners** or **Labels**, none that those set apart, beside the alert's own table or pipeline. It never names or counts any other, in what it starts from or in what it asks along the way.
 - **A check from a sentence.** On a table's Checks tab, **Write a Check from a Sentence** turns a rule such as "orders never have a negative total" into a Custom SQL check that counts the rows breaking it, with an alert when any do. You read the query before **Add Check** adds it, and it is held to everything any Custom SQL check is: one read-only statement, run in a read-only transaction.
 - **Is this table fresh?** Ask OneUptime AI in Ask AI, Slack or Microsoft Teams ("is the orders table fresh?"). It answers with the table's freshness by its own rhythm, when it last changed, its open alerts, its writers' latest runs and the data products it is part of. AI agents ask the same through the MCP server's \`get_data_table_freshness\` tool, before they use the data.
+- **What is this table built from?** Ask the same way ("what feeds the revenue table?", "what breaks if raw.orders stops loading?"). It follows the table's lineage three steps each way, or up to five when asked, and puts the tables upstream and downstream that are late, dropped, have open alerts or whose pipeline failed its last run first, nearest first, with how many steps away each is and the tables between; then the rest, the pipelines that load its sources from outside what OneUptime watches, and the BI dashboards built on it. Open alerts are counted, never named, and only those the person who asks may see. AI agents ask the same through the MCP server's \`get_data_table_lineage\` tool, before they change a table. It counts the tables further than it tells once each, however many of the tables it tells are next to them. Opened on a table's page, Ask AI knows which table "this table" is and asks about that one, even when several databases have a table of its name. Like every lineage view, it tells only of the tables and pipelines the person who asks may read.
 
 ## Services that use each table
 
@@ -418,6 +458,64 @@ A span is tied to a table only when its database is the one a collection read, a
 These metrics are OneUptime's own operational data and are not billed as telemetry.
 `;
 
+/*
+ * Each language's text, by the Dashboard's language code: one chunk each,
+ * fetched only by a reader of that language.
+ */
+export const DOCUMENTATION_TRANSLATIONS: DocumentationTranslations = {
+  de: () => {
+    return import("./DocumentationTranslations/de");
+  },
+  fr: () => {
+    return import("./DocumentationTranslations/fr");
+  },
+  es: () => {
+    return import("./DocumentationTranslations/es");
+  },
+  it: () => {
+    return import("./DocumentationTranslations/it");
+  },
+  pt: () => {
+    return import("./DocumentationTranslations/pt");
+  },
+  nl: () => {
+    return import("./DocumentationTranslations/nl");
+  },
+  da: () => {
+    return import("./DocumentationTranslations/da");
+  },
+  no: () => {
+    return import("./DocumentationTranslations/no");
+  },
+  sv: () => {
+    return import("./DocumentationTranslations/sv");
+  },
+  ru: () => {
+    return import("./DocumentationTranslations/ru");
+  },
+  ja: () => {
+    return import("./DocumentationTranslations/ja");
+  },
+  ko: () => {
+    return import("./DocumentationTranslations/ko");
+  },
+  "zh-CN": () => {
+    return import("./DocumentationTranslations/zh-CN");
+  },
+  "zh-TW": () => {
+    return import("./DocumentationTranslations/zh-TW");
+  },
+  hi: () => {
+    return import("./DocumentationTranslations/hi");
+  },
+  fa: () => {
+    return import("./DocumentationTranslations/fa");
+  },
+  ar: () => {
+    return import("./DocumentationTranslations/ar");
+  },
+};
+
 const DataObservabilityDocumentationPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
@@ -426,9 +524,10 @@ const DataObservabilityDocumentationPage: FunctionComponent<
       title="Documentation"
       description="How Data Observability watches your tables, and how to connect a database."
     >
-      <div className="px-6 pb-6">
-        <MarkdownViewer text={DOCUMENTATION} />
-      </div>
+      <DocumentationInReadersLanguage
+        english={DOCUMENTATION}
+        translations={DOCUMENTATION_TRANSLATIONS}
+      />
     </Card>
   );
 };

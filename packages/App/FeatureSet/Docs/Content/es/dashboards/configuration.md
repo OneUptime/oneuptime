@@ -15,15 +15,15 @@ Los paneles siguen los [permisos](/docs/permissions/index) de tu proyecto. Cada 
 
 | Para | Se necesita |
 | --- | --- |
-| Leer paneles | `ReadDashboard`, o un rol del proyecto: Project Owner, Project Admin, Project Member, Viewer o un rol Settings |
-| Crear paneles | `CreateDashboard`, Project Owner o Project Admin |
-| Cambiar un panel: sus widgets, variables, uso compartido y marca, y archivarlo | `EditDashboard`, Project Owner o Project Admin |
-| Eliminar un panel | `DeleteDashboard`, Project Owner o Project Admin |
-| Añadir y quitar propietarios | Los permisos de propietarios de paneles, Project Owner, Project Admin o Project Member |
-| Añadir y cambiar dominios personalizados | Los permisos de dominios de paneles, Project Owner, Project Admin, Project Member, Settings Admin o Settings Member |
-| Crear reglas del propietario y reglas de etiquetas | Los permisos de reglas, Project Owner o Project Admin |
+| Leer paneles | `ReadDashboard`, o un rol del proyecto: Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor o un rol Settings |
+| Crear paneles | `CreateDashboard`, Propietario del proyecto o Administrador del proyecto |
+| Cambiar un panel: sus widgets, variables, uso compartido y marca, y archivarlo | `EditDashboard`, Propietario del proyecto o Administrador del proyecto |
+| Eliminar un panel | `DeleteDashboard`, Propietario del proyecto o Administrador del proyecto |
+| Añadir y quitar propietarios | Los permisos de propietarios de paneles, Propietario del proyecto, Administrador del proyecto o Miembro del proyecto |
+| Añadir y cambiar dominios personalizados | Los permisos de dominios de paneles, Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de ajustes o Miembro de ajustes |
+| Crear reglas del propietario y reglas de etiquetas | Los permisos de reglas, Propietario del proyecto o Administrador del proyecto |
 
-Así, un Project Member lee todos los paneles, pero necesita `CreateDashboard` y `EditDashboard` para construirlos. Leer, editar y eliminar pueden limitarse cada uno a los paneles que posee un equipo, o a los paneles que llevan ciertas etiquetas: consulta [Alcance: hasta dónde llega un permiso concedido](/docs/permissions/index#alcance-hasta-dónde-llega-un-permiso-concedido).
+Así, un Miembro del proyecto lee todos los paneles, pero necesita `CreateDashboard` y `EditDashboard` para construirlos. Leer, editar y eliminar pueden limitarse cada uno a los paneles que posee un equipo, o a los paneles que llevan ciertas etiquetas: consulta [Alcance: hasta dónde llega un permiso concedido](/docs/permissions/index#alcance-hasta-dónde-llega-un-permiso-concedido).
 
 Asígnalos en la página **Permisos** de un equipo: abre **Productos → Equipos** y elige el equipo.
 
@@ -60,6 +60,7 @@ Quién puede ver un panel fuera del proyecto es una sola elección en su página
 1. **Solo las personas de este proyecto** (la opción predeterminada): el panel no tiene enlace público; su dirección pública muestra una página de no encontrado.
 2. **Cualquiera con el enlace**: cualquiera que tenga el enlace público puede verlo, sin iniciar sesión.
 3. **Cualquiera con el enlace y una contraseña**: los visitantes introducen una contraseña antes de que aparezca el panel.
+4. **Solo quienes inician sesión**: solo lo ven, una vez que inician sesión, los usuarios privados que invitas y las personas que tu inicio de sesión único deja entrar.
 
 En **Más ajustes** de la misma página, la **Lista de IP permitidas** (plan Scale) rechaza las peticiones al enlace público desde cualquier dirección IP que no esté en ella. La configuración pública más restringida es **Cualquiera con el enlace y una contraseña** con una lista de IP permitidas, útil para portales de socios en los que quieres las dos capas.
 
@@ -96,7 +97,7 @@ Archivar es la alternativa reversible a eliminar: recurre primero a ella cuando 
 
 ## Eliminar un panel
 
-Abre la página **Eliminar** del panel. Eliminar no se puede deshacer: se quitan el panel, sus widgets y variables, y todos los dominios personalizados asociados a él. Tu telemetría no se toca.
+Abre la página **Eliminar panel** del panel. Eliminar no se puede deshacer: se quitan el panel, sus widgets y variables, y todos los dominios personalizados asociados a él. Tu telemetría no se toca.
 
 Si el panel es público en un dominio personalizado, la dirección deja de responder en cuanto lo eliminas. Para seguir sirviendo la dirección, añade el dominio a otro panel después de eliminar este: un dominio pertenece a un solo panel a la vez.
 

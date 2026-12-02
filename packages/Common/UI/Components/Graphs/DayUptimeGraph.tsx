@@ -9,13 +9,21 @@ import Dictionary from "../../../Types/Dictionary";
 import ObjectID from "../../../Types/ObjectID";
 import UptimeBarTooltipIncident from "../../../Types/Monitor/UptimeBarTooltipIncident";
 import UptimeBarTooltipMaintenance from "../../../Types/Monitor/UptimeBarTooltipMaintenance";
+import MonitorPausedBy, {
+  MonitorPausedByUtil,
+} from "../../../Types/Monitor/MonitorPausedBy";
 import DayUptimeGraphUtil, {
+  DayLeftOutReading,
+  DaySpan,
+  PausedDaySpan,
   UptimeGraphDay,
 } from "../../../Utils/Uptime/DayUptimeGraphUtil";
 import UptimeMaintenanceUtil from "../../../Utils/Uptime/UptimeMaintenanceUtil";
 import UptimeHistoryLabels from "../../../Types/Monitor/UptimeHistoryLabels";
 import {
   MAINTENANCE_BAR_CLASS_NAME,
+  MONITORING_OFF_BAR_CLASS_NAME,
+  MONITORING_OFF_BAR_COLOR,
   NO_DATA_BAR_CLASS_NAME,
   NO_DATA_BAR_COLOR,
   getBarColorForUptimePercent,
@@ -54,6 +62,17 @@ export interface UptimeBarDaySummary {
    * so the dialog lists the same events the tooltip does.
    */
   maintenanceEvents: Array<UptimeBarTooltipMaintenance>;
+  /*
+   * How long monitoring was off that day (issue #7112), so the dialog says
+   * what the tooltip says: a day monitoring was off, or for how long.
+   */
+  monitoringOffSeconds: number;
+  /*
+   * Of it, what a pause left out, and what paused the monitor (#11433), so
+   * the dialog says "paused" and why, as the tooltip does.
+   */
+  pausedSeconds: number;
+  pausedBy: MonitorPausedBy | null;
 }
 
 /*
@@ -76,6 +95,18 @@ export interface DayReading {
   /* Zero means nothing was ever recorded for this day. */
   coveredSeconds: number;
   statusDurations: Array<StatusDuration>;
+  /*
+   * Seconds of the day nothing checked the monitor because its monitoring
+   * was off (UptimeDayBucket.monitoringOffSeconds, issue #7112). Not part of
+   * coveredSeconds: with no coverage, the day was off, not without data.
+   */
+  monitoringOffSeconds?: number | undefined;
+  /*
+   * Of it, the time a pause left out (UptimeDayBucket.pausedSeconds,
+   * #11433), and what paused the monitor.
+   */
+  pausedSeconds?: number | undefined;
+  pausedBy?: MonitorPausedBy | null | undefined;
 }
 
 /*
@@ -91,6 +122,13 @@ export interface DayReading {
  * reads them too.
  */
 export { NO_DATA_BAR_CLASS_NAME, NO_DATA_BAR_COLOR };
+
+/*
+ * A day monitoring was off (issue #7112) is not a day with no data either:
+ * a lighter grey with the Status Timeline's thin dark stripes, which a
+ * legend's monitoring-off swatch reads too.
+ */
+export { MONITORING_OFF_BAR_CLASS_NAME, MONITORING_OFF_BAR_COLOR };
 
 export interface ComponentProps {
   startDate: Date;
@@ -133,6 +171,14 @@ export interface ComponentProps {
    */
   maintenanceEvents?: Array<UptimeBarTooltipMaintenance> | undefined;
   onMaintenanceClick?: ((maintenanceId: string) => void) | undefined;
+  /*
+   * The time monitoring was off, from the timeline rows (UptimeUtil
+   * .getMonitoringOffSpans), for a day the events decide: a day with a
+   * reading takes its monitoringOffSeconds instead. A day nothing was
+   * checked on, but monitoring was off for, says so (issue #7112). Each
+   * span says what paused the monitor, when a pause left it out (#11433).
+   */
+  monitoringOffSpans?: Array<PausedDaySpan> | undefined;
   /*
    * Wording for the accessible names. Defaults to English, matching the
    * tooltip; the status page passes translated strings.
@@ -296,8 +342,18 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       return [];
     }
 
-    return props.incidents.filter((incident: UptimeBarTooltipIncident) => {
-      return OneUptimeDate.isBetween(incident.declaredAt, startOfDay, endOfDay);
+    /*
+     * Inclusive at both ends: endOfDay is the next day's start less a
+     * millisecond, so every instant is in exactly one day. moment's
+     * isBetween, which this used, is exclusive at both ends, and an incident
+     * declared on the stroke of midnight was listed on no day. Each event
+     * once: an episode listed for two of its incidents that day is one
+     * (DayUptimeGraphUtil.getEventsOfDay).
+     */
+    return DayUptimeGraphUtil.getEventsOfDay<UptimeBarTooltipIncident>({
+      events: props.incidents,
+      startOfDay: startOfDay,
+      endOfDay: endOfDay,
     });
   };
 
@@ -328,31 +384,54 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       );
     });
 
-    const todaysEvents: Array<Event> = props.events.filter((event: Event) => {
-      let doesEventBelongsToToday: boolean = false;
+    /*
+     * The day as a half-open span, [start of the day, start of the next
+     * day), to the millisecond: endOfDay is the next day's start less a
+     * millisecond. Measured to it, a fully covered day is 24 hours, not
+     * 23:59:59.999 - and a day only reaches as far as now.
+     */
+    const dayStartTime: number = startOfTheDay.getTime();
+    const dayEndTime: number = Math.min(
+      endOfTheDay.getTime() + 1,
+      now.getTime(),
+    );
 
-      /// if the event starts or end today.
-      if (
-        OneUptimeDate.isBetween(event.startDate, startOfTheDay, endOfTheDay)
-      ) {
-        doesEventBelongsToToday = true;
+    /*
+     * The part of each event that falls in this day and has happened. An
+     * event overlaps the day when it starts before the day ends and ends
+     * after it starts. The test this replaces was strict at both ends, so an
+     * event starting exactly at the day's first instant - a monitor group's
+     * merged timeline turns at any instant - and running past its last one
+     * was in no day at all.
+     */
+    const todaysEventSpans: Array<{
+      event: Event;
+      seconds: number;
+    }> = [];
+
+    for (const event of props.events) {
+      const eventStartTime: number = OneUptimeDate.fromString(
+        event.startDate,
+      ).getTime();
+      const eventEndTime: number = OneUptimeDate.fromString(
+        event.endDate,
+      ).getTime();
+
+      const from: number = Math.max(eventStartTime, dayStartTime);
+      const to: number = Math.min(eventEndTime, dayEndTime);
+
+      if (!(to > from)) {
+        continue;
       }
 
-      if (OneUptimeDate.isBetween(event.endDate, startOfTheDay, endOfTheDay)) {
-        doesEventBelongsToToday = true;
-      }
+      todaysEventSpans.push({ event: event, seconds: (to - from) / 1000 });
+    }
 
-      // if the event is outside start or end day but overlaps the day completely.
-
-      if (
-        OneUptimeDate.isBetween(startOfTheDay, event.startDate, endOfTheDay) &&
-        OneUptimeDate.isBetween(endOfTheDay, startOfTheDay, event.endDate)
-      ) {
-        doesEventBelongsToToday = true;
-      }
-
-      return doesEventBelongsToToday;
-    });
+    const todaysEvents: Array<Event> = todaysEventSpans.map(
+      (span: { event: Event; seconds: number }): Event => {
+        return span.event;
+      },
+    );
 
     const secondsOfEvent: Dictionary<number> = {};
     const eventColors: Dictionary<Color> = {};
@@ -361,24 +440,9 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
 
     const eventLabels: Dictionary<string> = {};
 
-    for (const event of todaysEvents) {
-      const startDate: Date = OneUptimeDate.getGreaterDate(
-        event.startDate,
-        startOfTheDay,
-      );
-
-      const endDate: Date = OneUptimeDate.getLesserDate(
-        event.endDate,
-        OneUptimeDate.getLesserDate(
-          OneUptimeDate.getCurrentDate(),
-          endOfTheDay,
-        ),
-      );
-
-      const seconds: number = OneUptimeDate.getSecondsBetweenDates(
-        startDate,
-        endDate,
-      );
+    for (const span of todaysEventSpans) {
+      const event: Event = span.event;
+      const seconds: number = span.seconds;
 
       if (!secondsOfEvent[event.eventStatusId.toString()]) {
         secondsOfEvent[event.eventStatusId.toString()] = 0;
@@ -568,10 +632,74 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
      */
     hasEvents = hasDataForTheDay;
 
+    /*
+     * How long monitoring was off this day (issue #7112): the server's
+     * reading says, when there is one; otherwise the timeline's spans with
+     * monitoring off, less the time something was checked. A day nothing
+     * was checked on, but monitoring was off for, is not a day with no data:
+     * someone turned monitoring off, and the bar, its name and its tooltip
+     * say so. A day with data keeps its uptime, of the time that was checked.
+     */
+    const checkedSpansOfTheDay: Array<DaySpan> = todaysReading
+      ? []
+      : todaysEvents.map((event: Event): DaySpan => {
+          return {
+            startDate: OneUptimeDate.fromString(event.startDate),
+            endDate: OneUptimeDate.fromString(event.endDate),
+          };
+        });
+
+    const monitoringOffSeconds: number = todaysReading
+      ? Math.max(Number(todaysReading.monitoringOffSeconds) || 0, 0)
+      : DayUptimeGraphUtil.getMonitoringOffSecondsOfDay({
+          monitoringOffSpans: props.monitoringOffSpans || [],
+          checkedSpans: checkedSpansOfTheDay,
+          dayStart: startOfTheDay,
+          dayEnd: new Date(dayEndTime),
+        });
+
+    /*
+     * Of it, what a pause left out and what paused the monitor (#11433):
+     * the reading's, or the paused spans' less what was checked.
+     */
+    const pausedTime: {
+      pausedSeconds: number;
+      pausedBy: MonitorPausedBy | null;
+    } = todaysReading
+      ? {
+          pausedSeconds: Math.max(Number(todaysReading.pausedSeconds) || 0, 0),
+          pausedBy: MonitorPausedByUtil.fromValue(todaysReading.pausedBy),
+        }
+      : DayUptimeGraphUtil.getPausedTimeOfDay({
+          monitoringOffSpans: props.monitoringOffSpans || [],
+          checkedSpans: checkedSpansOfTheDay,
+          dayStart: startOfTheDay,
+          dayEnd: new Date(dayEndTime),
+        });
+
+    const leftOut: DayLeftOutReading = DayUptimeGraphUtil.readLeftOutTime({
+      monitoringOffSeconds: monitoringOffSeconds,
+      pausedSeconds: pausedTime.pausedSeconds,
+      pausedBy: pausedTime.pausedBy,
+    });
+
+    const isMonitoringOffDay: boolean = DayUptimeGraphUtil.isMonitoringOffDay({
+      hasEvents: hasDataForTheDay,
+      monitoringOffSeconds: monitoringOffSeconds,
+    });
+
     if (!hasDataForTheDay) {
-      color = NO_DATA_BAR_COLOR;
+      color = isMonitoringOffDay ? MONITORING_OFF_BAR_COLOR : NO_DATA_BAR_COLOR;
     } else if (todaysEvents.length === 0 && !readingDecidesTheDay) {
       color = props.defaultBarColor || Green;
+    }
+
+    let dayStateClassName: string = "";
+
+    if (isMonitoringOffDay) {
+      dayStateClassName = ` ${MONITORING_OFF_BAR_CLASS_NAME}`;
+    } else if (!hasDataForTheDay) {
+      dayStateClassName = ` ${NO_DATA_BAR_CLASS_NAME}`;
     }
 
     // Get incidents for this day
@@ -595,10 +723,13 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
 
     const hasMaintenance: boolean = dayMaintenance.length > 0;
 
-    let className: string = "h-20 w-20";
+    let className: string =
+      "status-page-uptime-bar h-20 flex-1 min-w-0 rounded-[1.5px] sm:rounded-[3px]";
 
     if (props.height) {
-      className = "w-20 h-" + props.height;
+      className =
+        "status-page-uptime-bar flex-1 min-w-0 rounded-[1.5px] sm:rounded-[3px] h-" +
+        props.height;
     }
 
     /*
@@ -637,6 +768,9 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       statusDurations: statusDurations,
       incidents: dayIncidents,
       maintenanceEvents: dayMaintenance,
+      monitoringOffSeconds: monitoringOffSeconds,
+      pausedSeconds: leftOut.pausedSeconds,
+      pausedBy: leftOut.pausedBy,
     };
 
     const ariaLabel: string = DayUptimeGraphUtil.getDayAriaLabel({
@@ -648,6 +782,9 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       uptimePercent: uptimePercentForTheDay,
       incidentCount: dayIncidents.length,
       maintenanceCount: dayMaintenance.length,
+      monitoringOffSeconds: monitoringOffSeconds,
+      pausedSeconds: leftOut.pausedSeconds,
+      pausedBy: leftOut.pausedBy,
       labels: props.labels,
     });
 
@@ -662,6 +799,9 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
             uptimePercent={uptimePercentForTheDay}
             hasEvents={hasEvents}
             statusDurations={statusDurations}
+            monitoringOffSeconds={monitoringOffSeconds}
+            pausedSeconds={leftOut.pausedSeconds}
+            pausedBy={leftOut.pausedBy}
             incidents={dayIncidents}
             onIncidentClick={props.onIncidentClick}
             maintenanceEvents={dayMaintenance}
@@ -696,12 +836,18 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * pixels of indigo inside a seven pixel bar reads clearly against
            * every bar colour and cannot be clipped by anything.
            */
-          className={`${className} relative block p-0 border-0 appearance-none focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
+          className={`${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
             isClickable ? " cursor-pointer hover:opacity-80" : ""
-          }${hasDataForTheDay ? "" : ` ${NO_DATA_BAR_CLASS_NAME}`}${
+          }${dayStateClassName}${
             hasMaintenance ? ` ${MAINTENANCE_BAR_CLASS_NAME}` : ""
           }`}
           data-has-data={hasDataForTheDay ? "true" : "false"}
+          data-monitoring-off={isMonitoringOffDay ? "true" : "false"}
+          data-paused-by={
+            isMonitoringOffDay && leftOut.isNamedPaused && leftOut.pausedBy
+              ? leftOut.pausedBy
+              : undefined
+          }
           data-has-maintenance={hasMaintenance ? "true" : "false"}
           /*
            * The bar's colour exactly as picked, in both themes. On the dark
@@ -751,7 +897,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    */
   return (
     <div
-      className="flex space-x-0.5 rounded"
+      className="flex items-stretch gap-[1px] sm:gap-[2px] md:gap-[2.5px] rounded"
       dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({

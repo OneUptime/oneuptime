@@ -1,4 +1,6 @@
 import PageLogo from "../../Components/Logo/PageLogo";
+import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
+import AuthPage from "Common/UI/Components/AuthPage/AuthPage";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
 import StatusPageUtil from "../../Utils/StatusPage";
 import UserUtil from "../../Utils/User";
@@ -11,7 +13,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { JSONObject } from "Common/Types/JSON";
 import API from "../../Utils/API";
 import Navigation from "Common/UI/Utils/Navigation";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import React, { FunctionComponent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -75,7 +76,7 @@ const MasterPasswordPage: FunctionComponent<ComponentProps> = (
   }, [statusPageIdKey]);
 
   if (!statusPageId || !StatusPageUtil.requiresMasterPassword()) {
-    return <PageLoader isVisible={true} />;
+    return <AuthPageSkeleton fields={1} />;
   }
 
   const privatePageCopy: string = t("accounts.masterPassword.prompt");
@@ -142,67 +143,55 @@ const MasterPasswordPage: FunctionComponent<ComponentProps> = (
     }
   };
 
+  /*
+   * What the visitor is opening, then what to do, once: the title, the
+   * sentence under it, the field's description and its placeholder used to
+   * say "enter the password" four times over.
+   */
   return (
-    <div className="flex min-h-full flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="px-4 sm:mx-auto sm:w-full sm:max-w-md sm:px-0">
+    <AuthPage
+      logo={
         <PageLogo
           logoFileId={props.logoFileId}
           darkThemeLogoFileId={props.darkThemeLogoFileId}
           altText={props.statusPageName}
         />
-        {/*
-         * What the visitor is opening, then what to do, once: the title, the
-         * sentence under it, the field's description and its placeholder
-         * used to say "enter the password" four times over.
-         */}
-        <h2
-          className="mt-6 break-words text-center text-2xl tracking-tight text-gray-900"
-          data-testid="master-password-title"
-        >
-          {props.statusPageName || t("common.statusPage")}
-        </h2>
-        <p
-          className="mt-2 text-center text-sm text-gray-600"
-          data-testid="master-password-prompt"
-        >
-          {privatePageCopy}
-        </p>
-      </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
-          <BasicForm
-            id="master-password-form"
-            name="Password Unlock"
-            initialValues={{
-              password: "",
-            }}
-            fields={[
-              {
-                field: {
-                  password: true,
-                },
-                title: t("accounts.masterPassword.passwordLabel"),
-                required: true,
-                fieldType: FormFieldSchemaType.Password,
-                // What unlocks the page: password managers may fill it.
-                autoComplete: "current-password",
-                isOwnCredential: true,
-                disableSpellCheck: true,
-              },
-            ]}
-            submitButtonText={t("accounts.masterPassword.submit")}
-            maxPrimaryButtonWidth={true}
-            isLoading={isSubmitting}
-            error={formError || undefined}
-            onSubmit={(values: JSONObject, onSubmitSuccessful?: () => void) => {
-              void handleFormSubmit(values, onSubmitSuccessful);
-            }}
-            footer={<></>}
-          />
-        </div>
-      </div>
-    </div>
+      }
+      title={props.statusPageName || t("common.statusPage")}
+      titleTestId="master-password-title"
+      subtitle={privatePageCopy}
+      subtitleTestId="master-password-prompt"
+    >
+      <BasicForm
+        id="master-password-form"
+        name="Password Unlock"
+        initialValues={{
+          password: "",
+        }}
+        fields={[
+          {
+            field: {
+              password: true,
+            },
+            title: t("accounts.masterPassword.passwordLabel"),
+            required: true,
+            fieldType: FormFieldSchemaType.Password,
+            // What unlocks the page: password managers may fill it.
+            autoComplete: "current-password",
+            isOwnCredential: true,
+            disableSpellCheck: true,
+          },
+        ]}
+        submitButtonText={t("accounts.masterPassword.submit")}
+        maxPrimaryButtonWidth={true}
+        isLoading={isSubmitting}
+        error={formError || undefined}
+        onSubmit={(values: JSONObject, onSubmitSuccessful?: () => void) => {
+          void handleFormSubmit(values, onSubmitSuccessful);
+        }}
+        footer={<></>}
+      />
+    </AuthPage>
   );
 };
 

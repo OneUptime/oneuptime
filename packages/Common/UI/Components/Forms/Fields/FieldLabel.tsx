@@ -1,3 +1,9 @@
+import GlossaryTerm from "../../../../Types/Docs/GlossaryTerm";
+import DefinedTerm from "../../Glossary/LazyDefinedTerm";
+import readAsWritten from "../../IsolatedText/ReadAsWritten";
+import { PRODUCT_TEXT_CLASS_NAME } from "../../../Utils/ProductText";
+import useTranslator from "../../../Utils/UseTranslator";
+import { Translator } from "../../../Utils/TranslateTemplate";
 import Link from "../../Link/Link";
 import InfoTooltip from "../../Tooltip/InfoTooltip";
 import { FormFieldSideLink } from "../Types/Field";
@@ -30,6 +36,13 @@ export interface ComponentProps {
    * name the field is read out by.
    */
   tooltip?: string | undefined;
+  /*
+   * The Glossary term the title names: the title is drawn as a defined
+   * term (Glossary/DefinedTerm), and hovering, focusing or tapping it shows
+   * what the word means. For the field where a page first uses a word
+   * people trip on ("Criteria", "Probes"), not every field that uses it.
+   */
+  glossaryTerm?: GlossaryTerm | undefined;
   isHeading?: boolean | undefined;
   hideOptionalLabel?: boolean | undefined;
   className?: string | undefined;
@@ -42,6 +55,7 @@ const FieldLabelElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString, translateValue } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const translatedTitle: string = translateString(props.title) ?? props.title;
   const translatedSideLinkText: string | undefined = translateString(
     props.sideLink?.text,
@@ -70,20 +84,31 @@ const FieldLabelElement: FunctionComponent<ComponentProps> = (
   const showsOptionalMark: boolean =
     Boolean(titleMark.mark) || !(props.required || props.hideOptionalLabel);
 
-  const label: ReactElement = (
-    <label
-      id={props.id}
-      htmlFor={props.htmlFor}
-      className={
-        props.className ||
-        `block ${
-          props.isHeading ? "text-lg" : "text-sm"
-        }  font-medium text-gray-700 flex justify-between`
-      }
-    >
-      <span>
-        {drawnTitle}{" "}
-        <span className="text-gray-400 text-xs">
+  const className: string =
+    props.className ||
+    `block ${
+      props.isHeading ? "text-lg" : "text-sm"
+    }  font-medium text-gray-700 flex justify-between`;
+
+  /*
+   * A defined term's definition is drawn on the page's body (DefinedTerm),
+   * never in the title. The title names the field - a dropdown or a picker
+   * through its id (aria-labelledby), a native input as its <label for> -
+   * and a field is named by every word inside its title: drawn in it, the
+   * open definition and its Read more were read out as the field's name
+   * ("Probes Probe A machine that runs checks. Read more") for as long as
+   * it showed. Tab still goes from the word to Read more, then on from the
+   * word to the (i) and the field (keepTabOrder).
+   */
+  const words: ReactElement = (
+    <>
+      <span className={PRODUCT_TEXT_CLASS_NAME}>
+        {props.glossaryTerm ? (
+          <DefinedTerm term={props.glossaryTerm}>{drawnTitle}</DefinedTerm>
+        ) : (
+          drawnTitle
+        )}{" "}
+        <span className="text-gray-500 text-xs">
           {showsOptionalMark
             ? translateString("(Optional)") ?? "(Optional)"
             : ""}
@@ -100,8 +125,31 @@ const FieldLabelElement: FunctionComponent<ComponentProps> = (
           </Link>
         </span>
       )}
-    </label>
+    </>
   );
+
+  /*
+   * A title with no control to point at (no `for`: a dropdown's, a
+   * picker's) whose word is a defined term is not a <label>. A <label> with
+   * no `for` takes the first button inside it, the word's, for the control
+   * it labels, and the browser hands that control a click on any of the
+   * label's own words or space: a click on "(Optional)", or on the empty
+   * end of the row, opened the definition. The control is named by the
+   * title through its id (aria-labelledby) all the same, and the title
+   * keeps a label's arrow over its words.
+   */
+  const title: ReactElement =
+    props.glossaryTerm && !props.htmlFor ? (
+      <span id={props.id} className={`${className} cursor-default`}>
+        {words}
+      </span>
+    ) : (
+      <label id={props.id} htmlFor={props.htmlFor} className={className}>
+        {words}
+      </label>
+    );
+
+  const label: ReactElement = title;
 
   return (
     <>
@@ -124,7 +172,7 @@ const FieldLabelElement: FunctionComponent<ComponentProps> = (
 
       {translatedDescription && (
         <div id={props.descriptionId} className="mt-1 text-sm text-gray-500">
-          {translatedDescription}
+          {readAsWritten(translatedDescription, translator.language)}
         </div>
       )}
     </>

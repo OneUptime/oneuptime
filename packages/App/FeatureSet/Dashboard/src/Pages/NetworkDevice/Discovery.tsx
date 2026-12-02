@@ -3,6 +3,7 @@ import DiscoveryScanProgress, {
   isWaitingForDiscoveryProgress,
 } from "../../Components/NetworkDevice/DiscoveryScanProgress";
 import DiscoveryScanStatusMessage from "../../Components/NetworkDevice/DiscoveryScanStatusMessage";
+import DiscoveryScanRunAgain from "../../Components/NetworkDevice/DiscoveryScanRunAgain";
 import DiscoveryImportDialog from "../../Components/NetworkDevice/DiscoveryImport/DiscoveryImportDialog";
 import DiscoveryImportRowStatus from "../../Components/NetworkDevice/DiscoveryImport/DiscoveryImportRowStatus";
 import useActiveDiscoveryImports, {
@@ -21,6 +22,8 @@ import NetworkDeviceDiscoveryScan from "Common/Models/DatabaseModels/NetworkDevi
 import Probe from "Common/Models/DatabaseModels/Probe";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import Button, {
   ButtonSize,
@@ -31,7 +34,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import OneUptimeDate from "Common/Types/Date";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
@@ -101,6 +104,10 @@ import {
   translateTemplate,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { writeReaderTimeOfDay } from "Common/UI/Utils/ReaderMoments";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * More fields on the new-scan form: the name, how hosts are named, and the
@@ -735,6 +742,17 @@ const NetworkDeviceDiscovery: FunctionComponent<
    */
   const activeImports: ActiveDiscoveryImports = useActiveDiscoveryImports();
 
+  /*
+   * Whether the reader may run a scan again (issue #10334): running one
+   * replaces its results and queues it, a change to the scan, so it takes
+   * the permission to edit scans - the same one Edit is gated on, and the
+   * one the run's route checks.
+   */
+  const canRunScans: boolean = PermissionGate.check(
+    new NetworkDeviceDiscoveryScan(),
+    ModelAction.Update,
+  ).isAllowed;
+
   const fetchProbes: PromiseVoidFunction = async (): Promise<void> => {
     setIsLoading(true);
     try {
@@ -756,7 +774,7 @@ const NetworkDeviceDiscovery: FunctionComponent<
   useRefreshProbesOnFocus(setProbes);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -836,7 +854,10 @@ const NetworkDeviceDiscovery: FunctionComponent<
                 </p>
                 {liveUpdates.error && (
                   <p className="mt-1 text-xs text-amber-800">
-                    {liveUpdates.error}
+                    <ErrorInSentence
+                      message={liveUpdates.error}
+                      showWhereToLook={true}
+                    />
                   </p>
                 )}
               </div>
@@ -851,7 +872,9 @@ const NetworkDeviceDiscovery: FunctionComponent<
                       : translator.translateTemplate(
                           "Last refreshed {{time}}",
                           {
-                            time: liveUpdates.lastRefreshedAt.toLocaleTimeString(),
+                            time: writeReaderTimeOfDay(
+                              liveUpdates.lastRefreshedAt,
+                            ),
                           },
                         )}
                 </span>
@@ -948,7 +971,7 @@ const NetworkDeviceDiscovery: FunctionComponent<
                    */}
                   <div className="flex items-start gap-2">
                     <div className="min-w-0 break-words text-sm font-medium text-gray-900">
-                      {name || item.cidr || "—"}
+                      {name || item.cidr || <TableEmptyValue />}
                     </div>
                     {/*
                      * The scan's method, ICMP or SNMP, in the words of the two
@@ -964,13 +987,14 @@ const NetworkDeviceDiscovery: FunctionComponent<
                      * range it sweeps. A badge is decoration on that identity,
                      * not a third thing the cell is keyed on.
                      */}
-                    <span
-                      className="inline-flex flex-shrink-0 items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600"
-                      title={translator.translateText(methodBadge.tooltip)}
-                      data-testid="discovery-scan-method-badge"
-                    >
-                      {translator.translateText(methodBadge.text)}
-                    </span>
+                    <Pill
+                      text={methodBadge.text}
+                      tone={PillTone.Neutral}
+                      isDotHidden={true}
+                      tooltip={methodBadge.tooltip}
+                      className="flex-shrink-0"
+                      dataTestId="discovery-scan-method-badge"
+                    />
                   </div>
                   {name && item.cidr ? (
                     <div className="text-xs text-gray-500">{item.cidr}</div>
@@ -980,7 +1004,13 @@ const NetworkDeviceDiscovery: FunctionComponent<
                   <p className="text-xs text-gray-500">
                     {item.probe?.name ||
                       translator.translateText("Probe not available")}
-                    {" · "}
+                    <InlineSeparator />
+                    {/*
+                     * A scan that does not repeat runs when it is created
+                     * and again whenever someone presses Run Again (issue
+                     * #10334): "On demand", where "One-time" said it ran
+                     * once and never again.
+                     */}
                     {item.isRecurring
                       ? item.rescanIntervalInMinutes
                         ? translator.translateTemplate(
@@ -988,7 +1018,7 @@ const NetworkDeviceDiscovery: FunctionComponent<
                             { minutes: item.rescanIntervalInMinutes },
                           )
                         : translator.translateText("Repeats automatically")
-                      : translator.translateText("One-time")}
+                      : translator.translateText("On demand")}
                   </p>
                   {/*
                    * The message renders once, as a two-line preview, and
@@ -1053,13 +1083,10 @@ const NetworkDeviceDiscovery: FunctionComponent<
             type: FieldType.Text,
             isHiddenByDefault: true,
             /*
-             * `cidr` is NOT NULL, so this is near-hypothetical — but a bare
-             * FieldType.Text cell renders "" for a missing value, and the
-             * mobile card drops the whole labelled block, so the "Scan Target"
-             * label itself would vanish. Every other cell on this table shows
-             * an em-dash instead.
+             * `cidr` is NOT NULL, so an empty target is near-hypothetical; it
+             * would be the quiet dash every other empty cell on this table
+             * is (TableEmptyValue), with no words of its own to set.
              */
-            noValueMessage: "—",
             /*
              * The six sibling columns all wrap their content in a gray-900 /
              * gray-600 span; the default cell class is a lighter gray-500,
@@ -1082,7 +1109,7 @@ const NetworkDeviceDiscovery: FunctionComponent<
             getElement: (item: NetworkDeviceDiscoveryScan): ReactElement => {
               return (
                 <span className="text-sm text-gray-900">
-                  {item.probe?.name || "—"}
+                  {item.probe?.name || <TableEmptyValue />}
                 </span>
               );
             },
@@ -1102,6 +1129,20 @@ const NetworkDeviceDiscovery: FunctionComponent<
               return (
                 <div className="space-y-3">
                   <DiscoveryScanProgress scan={liveUpdates.getScan(item)} />
+                  {/*
+                   * When the scan last ran, who asked for the run on the
+                   * row, and Run Again once that run has ended (#10334):
+                   * the running state above takes its place while a run is
+                   * queued or sweeping.
+                   */}
+                  <DiscoveryScanRunAgain
+                    scan={liveUpdates.getScan(item)}
+                    canRun={canRunScans}
+                    onRunQueued={() => {
+                      // The row turns Queued, and live updates follow it.
+                      setRefreshToggle(Date.now().toString());
+                    }}
+                  />
                   {activeImport && (
                     <DiscoveryImportRowStatus
                       view={activeImport}
@@ -1212,8 +1253,8 @@ const NetworkDeviceDiscovery: FunctionComponent<
               item = liveUpdates.getScan(item);
               if (!item.isRecurring) {
                 return (
-                  <span className="text-sm text-gray-400">
-                    {translator.translateText("One-time")}
+                  <span className="text-sm text-gray-500">
+                    {translator.translateText("On demand")}
                   </span>
                 );
               }
@@ -1317,6 +1358,15 @@ const NetworkDeviceDiscovery: FunctionComponent<
           // Recurrence details rendered inside the "Recurrence" column.
           rescanIntervalInMinutes: true,
           nextScanAt: true,
+          /*
+           * Who asked for the run on the row with Run Again, and when
+           * (#10334): the Status column names them.
+           */
+          runRequestedAt: true,
+          runRequestedByUser: {
+            name: true,
+            email: true,
+          },
           probeId: true,
           /*
            * The credential list, so the import below can build each device

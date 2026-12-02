@@ -1,4 +1,5 @@
 import AlertStateUtil from "../../Utils/AlertState";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IncidentStateUtil from "../../Utils/IncidentState";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -21,12 +22,19 @@ import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
   useState,
 } from "react";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   sloId: ObjectID;
@@ -45,9 +53,10 @@ interface OpenEventRow {
   title: string;
   to: Route;
   startedAt: Date | undefined;
-  severityName: string | undefined;
+  // Its severity and state in the reader's words, read by their lists.
+  severityText: string | undefined;
   severityColor: Color | undefined;
-  stateName: string | undefined;
+  stateText: string | undefined;
 }
 
 interface OpenEvents {
@@ -134,6 +143,7 @@ const toDate: DateOrUndefinedFunction = (
 const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [openEvents, setOpenEvents] = useState<OpenEvents | null>(null);
   const [error, setError] = useState<string>("");
 
@@ -145,7 +155,11 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
 
       if (!projectId) {
         // Nothing can be counted outside a project; say so rather than load forever.
-        setError("Select a project to see open alerts and incidents.");
+        setError(
+          translator.translateTemplate(
+            "Select a project to see open alerts and incidents.",
+          ),
+        );
         return;
       }
 
@@ -253,15 +267,30 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
           rows.push({
             key: `incident-${incident._id.toString()}`,
             kind: "Incident",
-            title: incident.title || "Untitled incident",
+            title:
+              incident.title ||
+              translator.translateTemplate("Untitled incident"),
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENT_VIEW] as Route,
               { modelId: new ObjectID(incident._id.toString()) },
             ),
             startedAt: toDate(incident.declaredAt || incident.createdAt),
-            severityName: incident.incidentSeverity?.name,
+            /*
+             * Its severity and state by their lists
+             * (Common/Utils/DefaultRecordNames): the ones a project starts
+             * with in the reader's words, a project's own as written.
+             */
+            severityText: translateRecordName(
+              translator,
+              StateListType.IncidentSeverity,
+              incident.incidentSeverity?.name,
+            ),
             severityColor: incident.incidentSeverity?.color,
-            stateName: incident.currentIncidentState?.name,
+            stateText: translateRecordName(
+              translator,
+              StateListType.IncidentState,
+              incident.currentIncidentState?.name,
+            ),
           });
         }
 
@@ -273,15 +302,24 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
           rows.push({
             key: `alert-${alert._id.toString()}`,
             kind: "Alert",
-            title: alert.title || "Untitled alert",
+            title:
+              alert.title || translator.translateTemplate("Untitled alert"),
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.ALERT_VIEW] as Route,
               { modelId: new ObjectID(alert._id.toString()) },
             ),
             startedAt: toDate(alert.createdAt),
-            severityName: alert.alertSeverity?.name,
+            severityText: translateRecordName(
+              translator,
+              StateListType.AlertSeverity,
+              alert.alertSeverity?.name,
+            ),
             severityColor: alert.alertSeverity?.color,
-            stateName: alert.currentAlertState?.name,
+            stateText: translateRecordName(
+              translator,
+              StateListType.AlertState,
+              alert.currentAlertState?.name,
+            ),
           });
         }
 
@@ -342,7 +380,7 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
         className="block rounded-lg border border-gray-200 px-3 py-2.5 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
       >
         <span className="block text-xs font-medium uppercase tracking-wide text-gray-500">
-          {data.label}
+          {translator.translateText(data.label)}
         </span>
         <span
           data-testid={data.testId}
@@ -352,7 +390,7 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
               : "text-gray-900"
           }`}
         >
-          {data.count === null ? "—" : data.count}
+          {data.count === null ? <EmptyFigure /> : data.count}
         </span>
       </Link>
     );
@@ -362,7 +400,11 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
 
   const getBody: GetBodyFunction = (): ReactElement => {
     if (!openEvents && error) {
-      return <p className="text-sm text-red-700">{error}</p>;
+      return (
+        <p className="text-sm text-red-700">
+          <ErrorInSentence message={error} showWhereToLook={true} />
+        </p>
+      );
     }
 
     const incidentCount: number | null = openEvents
@@ -392,7 +434,9 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
         {!openEvents ? (
           <div
             role="status"
-            aria-label="Loading open alerts and incidents"
+            aria-label={translator.translateTemplate(
+              "Loading open alerts and incidents",
+            )}
             className="mt-4 space-y-2 motion-safe:animate-pulse"
           >
             <div className="h-4 w-5/6 rounded bg-gray-100"></div>
@@ -408,7 +452,9 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
           />
         ) : (
           <ul
-            aria-label="Latest open alerts and incidents"
+            aria-label={translator.translateTemplate(
+              "Latest open alerts and incidents",
+            )}
             className="mt-4 divide-y divide-gray-100"
           >
             {openEvents.rows.map((row: OpenEventRow) => {
@@ -441,9 +487,9 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
                     <span className="font-medium text-gray-700">
-                      {row.kind}
+                      {translator.translateText(row.kind)}
                     </span>
-                    {row.severityName ? (
+                    {row.severityText ? (
                       <span className="inline-flex items-center gap-1">
                         <span
                           aria-hidden="true"
@@ -454,12 +500,12 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
                               : undefined,
                           }}
                         ></span>
-                        {row.severityName}
+                        {row.severityText}
                       </span>
                     ) : (
                       <></>
                     )}
-                    {row.stateName ? <span>{row.stateName}</span> : <></>}
+                    {row.stateText ? <span>{row.stateText}</span> : <></>}
                   </div>
                 </li>
               );
@@ -469,7 +515,10 @@ const SloActiveBurnEventsCard: FunctionComponent<ComponentProps> = (
 
         {openEvents && error ? (
           <p role="alert" className="mt-3 text-xs text-red-700">
-            {`Could not refresh: ${error}`}
+            <ErrorSentence
+              template="Could not refresh: {{error}}"
+              error={error}
+            />
           </p>
         ) : (
           <></>

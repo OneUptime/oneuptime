@@ -679,9 +679,9 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "Alert On-Call Duty Policies",
+    title: "Alert On-Call Policies",
     description:
-      "On-call duty policies attached to alerts created by this burn rate rule. Incidents have their own list.",
+      "On-call policies attached to alerts created by this burn rate rule. Incidents have their own list.",
   })
   @ManyToMany(
     () => {
@@ -705,7 +705,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
   /*
    * What the raised alert SAYS and who it belongs to - the options a monitor
    * criteria's alert template offers. Every column is nullable or defaulted to
-   * today's behaviour, so the two rules seeded on SLO create, and every rule
+   * today's behaviour, so the rules seeded on SLO create, and every rule
    * that existed before these options, keep raising exactly the alert they
    * always did. A blank template means "use the built-in text".
    *
@@ -836,7 +836,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Private Alert",
     description:
-      "Make the alert raised by this burn rate rule private, so only its owners, project admins and project owners can see it. Disabled by default.",
+      "Make the alert raised by this burn rate rule private, so only its owners, Project Admins and Project Owners can see it. Disabled by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
   })
@@ -1138,9 +1138,9 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     required: false,
     type: TableColumnType.EntityArray,
     modelType: OnCallDutyPolicy,
-    title: "Incident On-Call Duty Policies",
+    title: "Incident On-Call Policies",
     description:
-      "On-call duty policies attached to incidents declared by this burn rate rule.",
+      "On-call policies attached to incidents declared by this burn rate rule.",
   })
   @ManyToMany(
     () => {
@@ -1295,7 +1295,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Private Incident",
     description:
-      "Make the incident declared by this burn rate rule private, so only its owners, project admins and project owners can see it. Disabled by default.",
+      "Make the incident declared by this burn rate rule private, so only its owners, Project Admins and Project Owners can see it. Disabled by default.",
     defaultValue: false,
     isDefaultValueColumn: true,
   })
@@ -1695,50 +1695,4 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

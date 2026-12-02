@@ -1,5 +1,6 @@
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
+import { EventEmitter } from "events";
 import path from "path";
 import zlib from "zlib";
 import {
@@ -515,10 +516,27 @@ const getPolicyResolverMock: () => MockedFn = (): MockedFn => {
   return TelemetryIngestionKeyService.getPolicyFromSecretKey as unknown as MockedFn;
 };
 
+const getMarkUsedMock: () => MockedFn = (): MockedFn => {
+  return TelemetryIngestionKeyService.markUsed as unknown as MockedFn;
+};
+
+// The ids of the keys stamped as used since the mock was last cleared.
+const stampedKeyIds: () => Array<string> = (): Array<string> => {
+  return getMarkUsedMock().mock.calls.map((args: Array<unknown>): string => {
+    return String(args[0]);
+  });
+};
+
+/*
+ * Nothing went to any signal's queue - and so no key was stamped as used
+ * either: the server stamps a key only for an export the queue took
+ * (issue #7887), never for a refused, failed or dropped one.
+ */
 const assertNothingEnqueued: () => void = (): void => {
   for (const signal of signals) {
     expect(signal.getQueue()).not.toHaveBeenCalled();
   }
+  expect(stampedKeyIds()).toEqual([]);
 };
 
 /*
@@ -574,6 +592,12 @@ interface RefusalCase {
    * token.
    */
   expectedLogLine: string;
+  /*
+   * The level it is logged at: error for a key OneUptime knows, refused;
+   * debug for a missing or unknown token, which comes from anyone and is
+   * counted instead (#10703, TelemetryIngestUnknownKeyRefusals).
+   */
+  expectedLogLevel: "error" | "debug";
 }
 
 type RefusedPolicyCaseFunction = (data: {
@@ -600,6 +624,7 @@ const refusedPolicyCase: RefusedPolicyCaseFunction = (data: {
     policy,
     expectedCode: data.expectedCode,
     expectedLogLine: `gRPC: Ingestion key ${policy.ingestionKeyId.toString()} refused: ${data.loggedReason}.`,
+    expectedLogLevel: "error",
   };
 };
 
@@ -613,6 +638,7 @@ const buildRefusalCases: BuildRefusalCasesFunction = (): Array<RefusalCase> => {
       policy: null,
       expectedCode: grpc.status.UNAUTHENTICATED,
       expectedLogLine: "gRPC: Missing metadata: x-oneuptime-token",
+      expectedLogLevel: "debug",
     },
     {
       reason: "unknown token",
@@ -620,6 +646,7 @@ const buildRefusalCases: BuildRefusalCasesFunction = (): Array<RefusalCase> => {
       policy: null,
       expectedCode: grpc.status.UNAUTHENTICATED,
       expectedLogLine: "gRPC: Invalid service token.",
+      expectedLogLevel: "debug",
     },
     refusedPolicyCase({
       reason: "disabled key",
@@ -732,6 +759,7 @@ const clients: Map<string, OtlpExportClient> = new Map();
  * is the wire shape a migrated collector actually sends.
  */
 const gzipClients: Map<string, OtlpExportClient> = new Map();
+const requestDeserializers: Map<string, grpc.deserialize<unknown>> = new Map();
 
 type MakeMetadataFunction = (entries: Array<[string, string]>) => grpc.Metadata;
 
@@ -956,6 +984,12 @@ type AskHttpMiddlewareFunction = (
  * the call records it left, so the gRPC call that follows is observed on its
  * own: resolver call counts and the log transcript describe the gRPC server
  * alone. The resolver keeps answering the same way.
+ *
+ * A request the middleware admits is then answered as an OTLP/HTTP route
+ * answers one whose export the queue took: 200. The middleware marks the key
+ * used only once the route has answered with a success (issue #8021), as
+ * the gRPC server marks it only once the queue has the export, so what HTTP
+ * stamped can be put beside what gRPC did.
  */
 const askHttpMiddleware: AskHttpMiddlewareFunction = async (
   resolution: KeyResolution,
@@ -964,9 +998,13 @@ const askHttpMiddleware: AskHttpMiddlewareFunction = async (
   armResolver(resolution);
 
   const verdict: HttpVerdict = { status: null, message: null, nextArgs: null };
-  const res: Record<string, unknown> = {};
+  const res: EventEmitter & Record<string, unknown> = Object.assign(
+    new EventEmitter(),
+    { statusCode: 200 },
+  ) as unknown as EventEmitter & Record<string, unknown>;
   res["status"] = (code: number): Record<string, unknown> => {
     verdict.status = code;
+    res["statusCode"] = code;
     return res;
   };
   res["send"] = (body: unknown): Record<string, unknown> => {
@@ -988,6 +1026,12 @@ const askHttpMiddleware: AskHttpMiddlewareFunction = async (
     res as unknown as ExpressResponse,
     next as unknown as NextFunction,
   );
+
+  // Admitted: the route took the export and answered.
+  if (verdict.nextArgs !== null && verdict.nextArgs.length === 0) {
+    res["statusCode"] = 200;
+    res.emit("finish");
+  }
 
   getPolicyResolverMock().mockClear();
   for (const fn of [logger.error, logger.warn, logger.info, logger.debug]) {
@@ -1138,6 +1182,10 @@ beforeAll(async () => {
     }
     const ClientConstructor: grpc.ServiceClientConstructor =
       node as grpc.ServiceClientConstructor;
+    requestDeserializers.set(
+      signal.name,
+      ClientConstructor.service["Export"]!.requestDeserialize,
+    );
     clients.set(
       signal.name,
       new ClientConstructor(
@@ -1269,9 +1317,20 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
        * The caller is told the problem; the key id and the guard's reason
        * code are only in the server log.
        */
-      expect(logger.error).toHaveBeenCalledWith(refusal.expectedLogLine, {
-        service: "telemetry",
-      });
+      expect(logger[refusal.expectedLogLevel]).toHaveBeenCalledWith(
+        refusal.expectedLogLine,
+        {
+          service: "telemetry",
+        },
+      );
+
+      // A missing or unknown token is never an error-level line (#10703).
+      if (refusal.expectedLogLevel === "debug") {
+        expect(logger.error).not.toHaveBeenCalledWith(
+          refusal.expectedLogLine,
+          expect.anything(),
+        );
+      }
 
       assertNothingEnqueued();
     },
@@ -1333,7 +1392,10 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       expect(queued.projectId).toBe(policy.projectId);
       expect(queued.productType).toBe(signal.product);
       expect(queued.path).toBe(`/otlp/v1/${signal.product}`);
-      expect(queued.body).toMatchObject(signal.expectedBody);
+      expect(Buffer.isBuffer(queued.body)).toBe(true);
+      expect(
+        requestDeserializers.get(signal.name)!(queued.body as Buffer),
+      ).toMatchObject(signal.expectedBody);
       /*
        * The job payload is serialized into Redis; the ingestion key must not
        * ride along with it, whichever header carried it.
@@ -1349,6 +1411,9 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
           expect(other.getQueue()).not.toHaveBeenCalled();
         }
       }
+
+      // The key that sent it is now in use (issue #7887).
+      expect(stampedKeyIds()).toEqual([policy.ingestionKeyId.toString()]);
     },
   );
 
@@ -1417,7 +1482,10 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
       expect(signal.getQueue()).toHaveBeenCalledTimes(1);
       const queued: TelemetryRequest = signal.getQueue().mock.calls[0]![0];
       expect(queued.projectId).toBe(policy.projectId);
-      expect(queued.body).toMatchObject(signal.expectedBody);
+      expect(Buffer.isBuffer(queued.body)).toBe(true);
+      expect(
+        requestDeserializers.get(signal.name)!(queued.body as Buffer),
+      ).toMatchObject(signal.expectedBody);
     };
 
   test("a gzip-compressed export (the Collector's default) is refused and accepted exactly like an uncompressed one", async () => {
@@ -1489,6 +1557,8 @@ describe.each(signals)("live gRPC $name Export", (signal: Signal) => {
        */
       expect(signal.getQueue()).toHaveBeenCalledTimes(1);
       expect(logTranscript()).toContain("redis-backend-detail-must-not-leak");
+      // Not taken, so not used: the exporter's retry is what stamps the key.
+      expect(stampedKeyIds()).toEqual([]);
     },
   );
 
@@ -1667,9 +1737,21 @@ describe("live gRPC refusal reply depends on the reason alone", () => {
     for (const token of presentedTokens) {
       expect(transcript).not.toContain(token);
     }
-    // The transcript is not vacuous: every refusal was logged.
+    /*
+     * The transcript is not vacuous: every refusal was logged - a key
+     * OneUptime knows at error, a missing or unknown token at debug, which
+     * comes from anyone and is counted instead (#10703).
+     */
     expect(
-      (logger.error as unknown as MockedFn).mock.calls.length,
+      (logger.error as unknown as MockedFn).mock.calls.length +
+        (logger.debug as unknown as MockedFn).mock.calls.filter(
+          (call: Array<unknown>): boolean => {
+            return (
+              call[0] === "gRPC: Missing metadata: x-oneuptime-token" ||
+              call[0] === "gRPC: Invalid service token."
+            );
+          },
+        ).length,
     ).toBeGreaterThanOrEqual(totalObserved);
     assertNothingEnqueued();
   });
@@ -1706,9 +1788,11 @@ describe("live gRPC refusal reply depends on the reason alone", () => {
  * the live gRPC server with the same resolver answer and the same token in
  * the same header, and the two answers must agree: admitted on both, or
  * refused on both with HTTP's sentence as the gRPC details and HTTP's status
- * mapped onto the gRPC code. The combinations (a key both disabled and
- * expired, a disabled browser key, ...) pin that both sides check in the
- * same order, since only the first refusal is reported.
+ * mapped onto the gRPC code. They agree on the key's last-used stamp too:
+ * both stamp an admitted key, by its id, and neither stamps a refused one
+ * (issue #7887). The combinations (a key both disabled and expired, a
+ * disabled browser key, ...) pin that both sides check in the same order,
+ * since only the first refusal is reported.
  * ---------------------------------------------------------------------------
  */
 interface AgreementCase {
@@ -1859,10 +1943,14 @@ describe("HTTP and gRPC agree on every credential, case by case", () => {
             ? credentialEntries(null)
             : credentialEntries(token, header);
 
+        getMarkUsedMock().mockClear();
         const http: HttpVerdict = await askHttpMiddleware(resolution, entries);
         for (const other of signals) {
           other.getQueue().mockClear();
         }
+        // What HTTP stamped as used; the gRPC call is observed on its own.
+        const httpStamped: Array<string> = stampedKeyIds();
+        getMarkUsedMock().mockClear();
 
         const outcome: ExportOutcome = await callExport(
           signal,
@@ -1879,6 +1967,11 @@ describe("HTTP and gRPC agree on every credential, case by case", () => {
           expect(signal.getQueue().mock.calls[0]![0].projectId).toBe(
             (resolution as TelemetryIngestionKeyPolicy).projectId,
           );
+          expect(httpStamped).toEqual([
+            (
+              resolution as TelemetryIngestionKeyPolicy
+            ).ingestionKeyId.toString(),
+          ]);
         } else if (
           http.nextArgs !== null &&
           http.nextArgs[0] instanceof PaymentRequiredException
@@ -1892,11 +1985,16 @@ describe("HTTP and gRPC agree on every credential, case by case", () => {
             details: (http.nextArgs[0] as PaymentRequiredException).message,
           });
           assertNothingEnqueued();
+          expect(httpStamped).toEqual([]);
         } else {
           // HTTP refused it: gRPC refuses with the same sentence.
           expectRefusalReply(outcome, expectedReplyFor(http));
           assertNothingEnqueued();
+          expect(httpStamped).toEqual([]);
         }
+
+        // Both stamped the same key, or neither stamped any.
+        expect(stampedKeyIds()).toEqual(httpStamped);
 
         if (token !== null) {
           expect(clientObservableText(outcome)).not.toContain(token);

@@ -1,17 +1,21 @@
 # SSL-certifikat-monitor
 
-En SSL-certifikat-monitor kontrollerer de TLS-certifikater, som dine websteder og tjenester præsenterer, på samme måde som en browser, og advarer dig, før de udløber. Den tager også monitoren offline, når et certifikat ikke længere er gyldigt: udløbet, selvsigneret, udstedt til et andet værtsnavn eller fra en udsteder, som browsere ikke stoler på.
+En SSL-certifikat-monitor kontrollerer de TLS-certifikater, som dine websteder og tjenester præsenterer, på samme måde som en browser, og advarer dig, før de udløber. Den tager også monitoren offline, når et certifikat ikke længere er gyldigt: udløbet, tilbagekaldt af sin udsteder, selvsigneret, udstedt til et andet værtsnavn eller fra en udsteder, som browsere ikke stoler på.
 
 :::cards
 - [Opret monitoren](#opret-en-ssl-certifikat-monitor): Seks trin i dashboardet.
 - [Standardkriterier](#standardkriterier): En udløbsadvarsel 14 dage i forvejen, uden opsætning.
-- [Overvågningskriterier](#overvågningskriterier): Gyldighed, udløb og selvsignerede certifikater.
-- [Fejlfinding](#fejlfinding): Selvsignerede og interne certifikater.
+- [Overvågningskriterier](#overvågningskriterier): Gyldighed, udløb, tilbagekaldelse og selvsignerede certifikater.
+- [Fejlfinding](#fejlfinding): Selvsignerede og interne certifikater samt kontrol af tilbagekaldelse.
 :::
 
 ## Sådan virker det
 
 Ved hver kontrol åbner en sonde en TLS-forbindelse til værten og porten i URL'en, port `443`, medmindre URL'en angiver en anden, og verificerer certifikatet, som en browser ville: en udsteder, der er tillid til, et værtsnavn, der passer, og en gyldighedsperiode, der omfatter i dag. Hvis certifikatet ikke består verifikationen, læser sonden det alligevel, så dets udløbsdato, udsteder og fingeraftryk registreres under alle omstændigheder. En forbindelse, der fejler, får timeout eller præsenterer et ugyldigt certifikat, forsøges igen, op til det antal genforsøg, du tillader. Derefter kører OneUptime resultatet gennem monitorens kriterier.
+
+Et certifikat, der består disse kontroller, kontrolleres også for tilbagekaldelse, som en browser gør. Sonden læser det OCSP-svar, serveren sender med sit certifikat, hvis der er et, spørger derefter udstederens OCSP-responder, som certifikatet nævner, og læser, kun hvis den ikke giver et svar, udstederens liste over tilbagekaldte certifikater (CRL). Den stoler kun på et aktuelt svar, der er signeret af udstederen eller af en responder, som udstederen har autoriseret, og den kontrollerer serverens eget certifikat, ikke mellemcertifikaterne. Et tilbagekaldt certifikat er ikke gyldigt. Når der ikke kan fås et signeret svar, er tilbagekaldelsesstatus ukendt, og som i en browser behandles certifikatet ikke som tilbagekaldt.
+
+Et svar gemmes indtil udstederens næste opdatering, højst en time, og et opslag, der mislykkedes, prøves igen efter 5 minutter. Et nyt certifikat kontrolleres altså med det samme, og et certifikat, der tilbagekaldes, mens det er i brug, opdages inden for en time.
 
 ```mermaid title="Sådan bedømmer standardkriterierne et certifikat"
 flowchart TB
@@ -26,7 +30,7 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 
 ## Før du starter
 
-- **En rolle, der kan oprette monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member eller en brugerdefineret rolle med tilladelsen Create Monitor.
+- **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
 - **En sonde, der kan nå værten og porten.** Dit projekts standardsonder vælges for hver ny monitor. En tjeneste på et privat netværk kræver en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk.
 
 ## Opret en SSL-certifikat-monitor
@@ -34,23 +38,23 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 :::steps
 ### Start en ny monitor
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **SSL Certificate** under **Monitortype**.
-
-### Navngiv den
-
-Indtast et **Navn**, for eksempel `example.com certificate`, og klik derefter på **Næste**.
+Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **SSL-certifikat** under **Monitortype**.
 
 ### Angiv URL'en
 
 Indtast det websted, hvis certifikat skal kontrolleres, i **Websteds-URL**, for eksempel `https://example.com`. For en tjeneste på en anden port skal du tage porten med: `https://example.com:8443`.
 
+### Navngiv den
+
+**Navn** udfyldes ud fra det, du angav, som `example.com`. Behold det, eller angiv dit eget, som `example.com certificate`, og klik så på **Næste**.
+
 ### Test den
 
-Klik på **Test monitor**, vælg en sonde under **Vælg sonde**, og klik på **Kør test**. **Overvågningstestresultat** viser det certifikat, sonden fik, med dets udsteder og udløbsdato.
+Klik på **Test monitor**: testen starter på en sonde, der tjekker monitoren. Vælg en anden under **Vælg sonde**, hvis du vil, og klik så på **Kør test**. **Monitortestresultat** viser det certifikat, sonden fik, med dets udsteder og udløbsdato. Det fortæller også, hvilket kriterium svaret opfylder, og hvad der ville følge: status, hændelsen eller advarslen, og hvem der får besked.
 
 ### Gennemgå kriterierne
 
-**Monitorkriterier** starter med [standardkriterierne](#standardkriterier): offline, når certifikatet ikke er gyldigt, en advarsel, når det udløber om 14 dage eller mindre. Ret dem efter behov, og klik derefter på **Næste**.
+**Kriterier** starter med [standardkriterierne](#standardkriterier): offline, når certifikatet ikke er gyldigt, en advarsel, når det udløber om 14 dage eller mindre. Ret dem efter behov, og klik derefter på **Næste**.
 
 ### Vælg sonder, og opret
 
@@ -73,14 +77,17 @@ Kriterier afgør, hvornår certifikatet tæller som i orden, forringet eller fej
 
 | Filter | Betingelser | Hvad det kontrollerer |
 | --- | --- | --- |
-| **Is Valid Certificate** | **Sand**, **Falsk** | Certifikatet består en browsers kontroller: en udsteder, der er tillid til, et værtsnavn, der passer, og en gyldighedsperiode, der omfatter i dag. **Falsk**, når endpointet ikke svarede. |
-| **Is Not A Valid Certificate** | **Sand**, **Falsk** | Det modsatte af **Is Valid Certificate**: **Sand**, når certifikatet ikke består de kontroller eller ikke kunne kontrolleres. |
-| **Is Expired Certificate** | **Sand**, **Falsk** | Certifikatets udløbsdato er passeret. |
-| **Is Self Signed Certificate** | **Sand**, **Falsk** | Certifikatet, eller et i dets kæde, er selvsigneret. |
-| **Expires In Days** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Dage, indtil certifikatet udløber. |
-| **Expires In Hours** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Timer, indtil certifikatet udløber. |
+| **Certifikatet er gyldigt** | **Sand**, **Falsk** | Certifikatet består en browsers kontroller: en udsteder, der er tillid til, et værtsnavn, der passer, en gyldighedsperiode, der omfatter i dag, og ingen tilbagekaldelse fra udstederen. **Falsk**, når endpointet ikke svarede. |
+| **Certifikatet er ugyldigt** | **Sand**, **Falsk** | Det modsatte af **Certifikatet er gyldigt**: **Sand**, når certifikatet ikke består de kontroller eller ikke kunne kontrolleres. |
+| **Certifikatet er udløbet** | **Sand**, **Falsk** | Certifikatets udløbsdato er passeret. |
+| **Certifikatet er tilbagekaldt** | **Sand**, **Falsk** | Certifikatets udsteder har tilbagekaldt det. **Falsk**, når udstederen siger, at det ikke er tilbagekaldt, og når det ikke kunne kontrolleres. |
+| **Certifikatet er selvsigneret** | **Sand**, **Falsk** | Certifikatet, eller et i dets kæde, er selvsigneret. |
+| **Dage til udløb** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Dage, indtil certifikatet udløber. |
+| **Timer til udløb** | **Større end**, **Mindre end**, **Større end eller lig med**, **Mindre end eller lig med** | Timer, indtil certifikatet udløber. |
 
-**Expires In Days** tæller hele dage: et certifikat, der udløber om 14 dage og 20 timer, har 14 dage tilbage. **Expires In Hours** tæller hele timer på samme måde.
+**Dage til udløb** tæller hele dage: et certifikat, der udløber om 14 dage og 20 timer, har 14 dage tilbage. **Timer til udløb** tæller hele timer på samme måde.
+
+**Dage til udløb** tilbyder også **Evaluér disse kriterier over en periode**, og med **Forrige kontrol** sammenligner det hver kontrol med den samme sondes forrige. **Mindre end** med en **Værdi i kontrollens egen enhed** på `1` matcher, når de resterende dage er faldet med mere end én siden den forrige kontrol, som når certifikatet er blevet erstattet af et, der udløber før. **Større end** matcher, når de er steget, som når certifikatet er blevet fornyet. Se [Sammenlign en kontrol med den forrige](/docs/monitor/criteria-and-statuses#sammenlign-en-kontrol-med-den-forrige).
 
 Med to eller flere filtre afgør **Matchbetingelse**, om **Alle** skal matche, eller om **Enhver** af dem er nok. Et kriteriums **Handlinger** afgør, hvad det gør: ændrer monitorens status, opretter en advarsel, erklærer en hændelse eller flere af disse.
 
@@ -88,22 +95,22 @@ Med to eller flere filtre afgør **Matchbetingelse**, om **Alle** skal matche, e
 
 En ny SSL-certifikat-monitor starter med tre kriterier, så den advarer dig, før et certifikat udløber, uden nogen opsætning:
 
-1. **Certifikatet er ikke gyldigt** — certifikatet er udløbet, selvsigneret, udstedt til et andet værtsnavn eller af en udsteder, der ikke er tillid til, eller kunne ikke kontrolleres, fordi endpointet ikke svarede. Monitoren markeres som **Offline**, og der oprettes en hændelse med navnet "_monitor name_ certificate is not valid". Dens grundårsag fortæller, hvilket af disse tilfælde det var. Hændelsen løser sig selv, så snart certifikatet er gyldigt igen.
-2. **Certifikatet udløber snart** — certifikatet er gyldigt, men udløber om 14 dage eller mindre. Der oprettes en **advarsel** med navnet "_monitor name_ certificate expires soon".
+1. **Certifikatet er ikke gyldigt** — certifikatet er udløbet, tilbagekaldt af sin udsteder, selvsigneret, udstedt til et andet værtsnavn eller af en udsteder, der ikke er tillid til, eller kunne ikke kontrolleres, fordi endpointet ikke svarede. Monitoren markeres som **Offline**, og der oprettes en hændelse med navnet "Certifikatet for _monitornavn_ er ugyldigt". Dens grundårsag fortæller, hvilket af disse tilfælde det var, og for et tilbagekaldt certifikat, hvornår og hvorfor udstederen tilbagekaldte det. Hændelsen løser sig selv, så snart certifikatet er gyldigt igen.
+2. **Certifikatet udløber snart** — certifikatet er gyldigt, men udløber om 14 dage eller mindre. Der oprettes en **advarsel** med navnet "Certifikatet for _monitornavn_ udløber snart".
 3. **Certifikatet er gyldigt** — monitoren markeres som **I drift**.
 
 Advarslen "udløber snart" er en advarsel, ikke en hændelse: den vises ikke på dine statussider, den tilkalder ingen, medmindre du føjer en vagtpolitik til den, og den ændrer ikke monitorens status. Den bruger dit projekts anden advarselsalvorlighed, **Lav** i et nyt projekt. Når det fornyede certifikat bliver opfanget, er monitoren tilbage på "Certifikatet er gyldigt", og advarslen løser sig selv.
 
 Kriterier kontrolleres fra top til bund, og det første, der matcher, afgør, hvad der sker. Derfor står "udløber snart" over "er gyldigt": et certifikat, der er ved at udløbe, er stadig gyldigt, så det ville matche begge.
 
-For at blive advaret tidligere skal du ændre værdien af filteret **Expires In Days** i kriteriet "udløber snart", for eksempel til `30`. For at få nogen tilkaldt i stedet skal du åbne kriteriets **Handlinger**: slå **Når filtre matcher, erklæres en hændelse.** til, eller behold advarslen, og føj en vagtpolitik til den under **Vagtpolitikker**.
+For at blive advaret tidligere skal du ændre værdien af filteret **Dage til udløb** i kriteriet "udløber snart", for eksempel til `30`. For at få nogen tilkaldt i stedet skal du åbne kriteriets **Handlinger**: slå **Når filtre matcher, erklæres en hændelse.** til, eller behold advarslen, og føj en vagtpolitik til den under **Vagtpolitikker**.
 
 :::details Føj advarslen til en monitor, der blev oprettet, før den fandtes
 Monitorer, der blev oprettet, før OneUptime indførte denne advarsel, har intet kriterium "udløber snart". Sådan tilføjer du det:
 
-1. Åbn **Konfiguration → Kriterier** på monitoren, og klik på **Rediger Overvågningskriterier**.
-2. Klik på **Tilføj kriterier**. Sæt dets filter til **Is Valid Certificate** / **Sand**, klik på **Tilføj filter**, og sæt det andet til **Expires In Days** / **Mindre end eller lig med** / `14`. Lad **Matchbetingelse** stå på **Alle** (den vises under filtrene, så snart der er to).
-3. Slå **Når filtre matcher, oprettes en advarsel.** til under **Handlinger**, og lad **Når filtre matcher, ændres overvågningsstatus.** være slået fra, så det opretter en advarsel og ikke ændrer monitorens status.
+1. Åbn **Konfiguration → Kriterier** på monitoren, og klik på **Rediger kriterier**.
+2. Klik på **Tilføj kriterier**. Sæt dets filter til **Certifikatet er gyldigt** / **Sand**, klik på **Tilføj filter**, og sæt det andet til **Dage til udløb** / **Mindre end eller lig med** / `14`. Lad **Matchbetingelse** stå på **Alle** (den vises under filtrene, så snart der er to).
+3. Slå **Når filtre matcher, oprettes en advarsel.** til under **Handlinger**, og lad **Når filtre matcher, ændres monitorstatus.** være slået fra, så det opretter en advarsel og ikke ændrer monitorens status.
 4. Træk det nye kriterium op over det kriterium, der markerer monitoren som online, og gem derefter.
 :::
 
@@ -111,12 +118,13 @@ Monitorer, der blev oprettet, før OneUptime indførte denne advarsel, har intet
 
 | Mål | Filter | Betingelse | Værdi |
 | --- | --- | --- | --- |
-| Advar en måned i forvejen | **Expires In Days** | **Mindre end eller lig med** | `30` |
-| Tilkald nogen på den sidste dag | **Expires In Hours** | **Mindre end** | `24` |
-| Først offline, når certifikatet er udløbet | **Is Expired Certificate** | **Sand** | — |
-| Markér et selvsigneret certifikat | **Is Self Signed Certificate** | **Sand** | — |
+| Advar en måned i forvejen | **Dage til udløb** | **Mindre end eller lig med** | `30` |
+| Tilkald nogen på den sidste dag | **Timer til udløb** | **Mindre end** | `24` |
+| Først offline, når certifikatet er udløbet | **Certifikatet er udløbet** | **Sand** | — |
+| Markér et selvsigneret certifikat | **Certifikatet er selvsigneret** | **Sand** | — |
+| Tilkald sikkerhedsteamet, når udstederen tilbagekalder certifikatet | **Certifikatet er tilbagekaldt** | **Sand** | — |
 
-Et kriterium om udløb skal stå over det kriterium, der markerer certifikatet som gyldigt: et certifikat, der snart udløber, er stadig gyldigt, og det første kriterium, der matcher, vinder.
+Et kriterium om udløb skal stå over det kriterium, der markerer certifikatet som gyldigt: et certifikat, der snart udløber, er stadig gyldigt, og det første kriterium, der matcher, vinder. På samme måde er et tilbagekaldt certifikat heller ikke gyldigt, så et kriterium med **Certifikatet er tilbagekaldt** skal stå over kriteriet "ikke gyldigt".
 
 ## Bedste praksis
 
@@ -132,17 +140,23 @@ Hændelsens grundårsag fortæller hvorfor. En almindelig årsag er en server, d
 :::
 
 :::details Jeg overvåger en intern tjeneste med et selvsigneret certifikat
-Et selvsigneret certifikat er aldrig gyldigt, så standardkriterierne holder monitoren offline. **Is Self Signed Certificate**, **Is Expired Certificate** og **Expires In Days** virker stadig for det, så byg kriterierne på dem. På **Konfiguration → Kriterier**:
+Et selvsigneret certifikat er aldrig gyldigt, så standardkriterierne holder monitoren offline. **Certifikatet er selvsigneret**, **Certifikatet er udløbet** og **Dage til udløb** virker stadig for det, så byg kriterierne på dem. På **Konfiguration → Kriterier**:
 
-1. Klik på **Tilføj filter** i kriteriet "ikke gyldigt", sæt det nye filter til **Is Self Signed Certificate** / **Falsk**, og sæt **Matchbetingelse** til **Alle**. Kriteriet tager stadig monitoren offline, når endpointet ikke svarer, eller certifikatet er forkert på en anden måde.
-2. Tilføj et kriterium med **Is Expired Certificate** / **Sand**, der markerer monitoren som **Offline** og erklærer en hændelse, og træk det helt op øverst.
-3. Erstat **Is Valid Certificate** / **Sand** med **Is Expired Certificate** / **Falsk** i kriteriet "udløber snart", så advarslen også dækker det selvsignerede certifikat.
+1. Klik på **Tilføj filter** i kriteriet "ikke gyldigt", sæt det nye filter til **Certifikatet er selvsigneret** / **Falsk**, og sæt **Matchbetingelse** til **Alle**. Kriteriet tager stadig monitoren offline, når endpointet ikke svarer, eller certifikatet er forkert på en anden måde.
+2. Tilføj et kriterium med **Certifikatet er udløbet** / **Sand**, der markerer monitoren som **Offline** og erklærer en hændelse, og træk det helt op øverst.
+3. Erstat **Certifikatet er gyldigt** / **Sand** med **Certifikatet er udløbet** / **Falsk** i kriteriet "udløber snart", så advarslen også dækker det selvsignerede certifikat.
 
 Så længe certifikatet er gældende, matcher intet kriterium, og monitoren viser sin standardstatus, **I drift**.
 :::
 
 :::details Monitoren er offline med "could not be checked because the endpoint is not reachable"
 Sonden kunne ikke åbne en TLS-forbindelse til værten og porten. Kontrollér porten i URL'en, og at en firewall lukker sonderne igennem. En vært på et privat netværk kræver en [brugerdefineret sonde](/docs/probe/custom-probe).
+:::
+
+:::details Certifikatets tilbagekaldelsesstatus kunne ikke kontrolleres
+Når sonden ikke kan få et signeret svar fra certifikatets udsteder, viser monitorens oversigt **Tilbagekaldelsesstatus** som **Kunne ikke kontrolleres**, og **Problem med kontrol af tilbagekaldelse** under **Vis flere detaljer** fortæller hvorfor: certifikatet nævner ingen OCSP-responder eller CRL, udstederen svarede ikke i tide, eller dens svar kunne ikke verificeres. Som i en browser behandles et sådant certifikat ikke som tilbagekaldt, og sonden spørger igen efter 5 minutter.
+
+En [brugerdefineret sonde](/docs/probe/custom-probe) uden internetadgang kan ikke nå nogen udsteder. Den kontrollerer stadig certifikater: den venter nogle sekunder på hver responder, den ikke kan nå, cirka én gang hvert 5. minut. Sæt `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` til `false` på sonden, og genstart den, for at få den til at holde op med at spørge.
 :::
 
 ## Næste skridt

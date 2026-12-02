@@ -3,7 +3,7 @@
 OneUptime wird aus einem Repository gebaut und in zwei Editionen ausgeliefert:
 
 - **Community Edition**: die gesamte Plattform für Monitoring, Incidents und Observability, einschließlich Single Sign-On per SAML und OpenID Connect, Open Source unter der Apache License 2.0 und in jeder Größenordnung kostenlos selbst zu hosten.
-- **Enterprise Edition**: die Community Edition plus die Enterprise-Module im Verzeichnis [`ee/`](https://github.com/OneUptime/oneuptime/tree/master/ee) des Repositorys. Diese Module ergänzen SCIM-Provisionierung sowie Funktionen für Governance und Instanzverwaltung. Sie stehen unter der [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE), und der Produktivbetrieb erfordert eine Enterprise-Lizenz für Ihre Anzahl an Benutzern.
+- **Enterprise Edition**: die Community Edition plus die Enterprise-Module im Verzeichnis [`ee/`](https://github.com/OneUptime/oneuptime/tree/main/ee) des Repositorys. Diese Module ergänzen SCIM-Provisionierung sowie Funktionen für Governance und Instanzverwaltung. Sie stehen unter der [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE), und der Produktivbetrieb erfordert eine Enterprise-Lizenz für Ihre Anzahl an Benutzern.
 
 Die beiden Editionen sind getrennte Container-Images. Das Community-Image enthält keinen Code aus `ee/`. OneUptime Cloud betreibt die Enterprise Edition, und in der Cloud entscheidet Ihr Plan, welche dieser Funktionen Sie erhalten.
 
@@ -19,7 +19,7 @@ flowchart TB
 ```
 
 > [!NOTE]
-> **Single Sign-On ist in jeder Edition enthalten.** Die Anmeldung per SAML und OIDC für Projekte und Statusseiten, globales SSO und „Require SSO for login“ gehören zur Community Edition, und kein Lizenzzustand schaltet sie ab.
+> **Single Sign-On ist in jeder Edition enthalten.** Die Anmeldung per SAML und OIDC für Projekte und Statusseiten, globales SSO und „Require SSO to sign in“ gehören zur Community Edition, und kein Lizenzzustand schaltet sie ab.
 
 Diese Seite beschreibt, was jede Edition enthält, wie Sie die Enterprise Edition betreiben, wie die Lizenzierung funktioniert und was geschieht, wenn Sie die Edition wechseln.
 
@@ -34,7 +34,7 @@ Diese Seite beschreibt, was jede Edition enthält, wie Sie die Enterprise Editio
 
 | Funktion | Community | Enterprise | OneUptime Cloud |
 | --- | --- | --- | --- |
-| Monitoring, Alarme, Incidents, Bereitschaftsdienst, Statusseiten, Logs, Metriken, Traces, Exceptions, Dashboards, Workflows, KI-Funktionen, API und Terraform | Ja | Ja | Jeder Plan |
+| Monitoring, Warnungen, Incidents, Bereitschaftsdienst, Statusseiten, Logs, Metriken, Traces, Exceptions, Dashboards, Workflows, KI-Funktionen, API und Terraform | Ja | Ja | Jeder Plan |
 | Anmeldung mit Passwort, Zwei-Faktor-Authentifizierung, Teams, integrierte Rollen und API-Schlüssel | Ja | Ja | Jeder Plan |
 | [SAML-SSO und OpenID Connect](/docs/identity/sso) für die Anmeldung bei Projekten | Ja | Ja | Ab dem Plan Scale |
 | SAML-SSO und OpenID Connect für die Anmeldung bei privaten Statusseiten | Ja | Ja | Ab dem Plan Scale |
@@ -49,15 +49,15 @@ Diese Seite beschreibt, was jede Edition enthält, wie Sie die Enterprise Editio
 | „Powered by OneUptime“ auf Statusseiten ausblenden | Nein | Ja | Ab dem Plan Scale |
 | Dashboards unter **Health** im Admin-Dashboard: Instanzübersicht, Hintergrund-Warteschlangen, Instanz-Logs, PostgreSQL, Valkey, ClickHouse-Cluster, Diagnose-Logs und Telemetrie-Ingestion | Nein | Ja | Nicht zutreffend |
 | **Query Console** im Admin-Dashboard | Nein | Ja | Nicht verfügbar |
-| Health-Alarme für PostgreSQL und Valkey (Redis) | Nein | Ja | Nicht zutreffend |
+| Health-Warnungen für PostgreSQL und Valkey (Redis) | Nein | Ja | Nicht zutreffend |
 | [Backups](/docs/installation/backups) von PostgreSQL und ClickHouse in Ihren eigenen Speicher, nach Zeitplan, mit Wiederherstellung | Nein | Ja | Nicht zutreffend |
 | [Benutzerdefinierte Benachrichtigungskanäle](/docs/self-hosted/custom-notification-channels): Personen über Ihren eigenen Dienst alarmieren, etwa über die App Ihres Unternehmens | Nein | Ja | Nicht zutreffend |
 | [Sitzungsdauer](/docs/self-hosted/session-length): wie lange Personen angemeldet bleiben, und wie lange ohne OneUptime zu nutzen | Nein | Ja | Nicht zutreffend |
 | Kapazitätsansicht, Kapazitätsalarme und automatisches Bereinigen der Festplatte für ClickHouse | Ja | Ja | Nicht zutreffend |
-| Migrationsstatus, Support-Bundle und globale Probes im Admin-Dashboard | Ja | Ja | Nicht zutreffend |
+| Migrationsstatus, Support-Bundle und globale Sonden im Admin-Dashboard | Ja | Ja | Nicht zutreffend |
 | Verwaltung von Enterprise-Lizenz, Plätzen und Instanzen | Nein | Ja | Nicht zutreffend |
 
-Single Sign-On umfasst „Require SSO for login“ für Projekte, private Statusseiten und die gesamte Instanz, in beiden Editionen.
+Single Sign-On umfasst „Require SSO to sign in“ für Projekte, private Statusseiten und die gesamte Instanz, in beiden Editionen.
 
 Jede Edition hat die Standard-Aufbewahrung des Projekts für Telemetrie unter **Projekteinstellungen > Telemetrie & APM > Datenaufbewahrung**. Aufbewahrungs-Überschreibungen sind das, was die Enterprise Edition darüber hinaus hinzufügt.
 
@@ -113,7 +113,7 @@ Wenn Sie `IS_ENTERPRISE_EDITION=true` auf dem Community-Image setzen, aktiviert 
 
 ## Lizenzierung
 
-Die Datei [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/master/LICENSE) im Stammverzeichnis des Repositorys legt fest, welche Lizenz was abdeckt: Alles im Verzeichnis `ee/` steht unter der [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/master/ee/LICENSE), Komponenten Dritter behalten die Lizenzen, unter denen ihre Eigentümer sie bereitstellen, und alles andere steht unter der Apache License 2.0.
+Die Datei [`LICENSE`](https://github.com/OneUptime/oneuptime/blob/main/LICENSE) im Stammverzeichnis des Repositorys legt fest, welche Lizenz was abdeckt: Alles im Verzeichnis `ee/` steht unter der [OneUptime Enterprise License](https://github.com/OneUptime/oneuptime/blob/main/ee/LICENSE), Komponenten Dritter behalten die Lizenzen, unter denen ihre Eigentümer sie bereitstellen, und alles andere steht unter der Apache License 2.0.
 
 Eine neue Installation der Enterprise Edition läuft als **14-tägige Testphase**, gezählt ab dem ersten Start der Enterprise Edition durch die Installation. Die Testphase dient der Evaluierung: Der Produktivbetrieb der Enterprise Edition erfordert ein Abonnement unter der OneUptime Enterprise License. Aktivieren Sie vor dem Ende der Testphase eine Lizenz: Danach enden SCIM, Audit-Protokollierung und Aufbewahrungs-Überschreibungen, und die Enterprise-Konfiguration wird schreibgeschützt (siehe [Wenn eine Lizenz abläuft oder fehlt](#wenn-eine-lizenz-abläuft-oder-fehlt)). Für eine Lizenz wenden Sie sich an [sales@oneuptime.com](mailto:sales@oneuptime.com).
 
@@ -128,7 +128,7 @@ OneUptime Enterprise, gekauft auf AWS Marketplace, Microsoft Marketplace oder Go
 2. Geben Sie Ihren Lizenzschlüssel ein und validieren Sie ihn.
 :::
 
-Die Installation prüft den Schlüssel bei OneUptime und speichert die Lizenz, die sie erhält. Danach hält sie die Lizenz mit einer täglichen Synchronisierung aktuell. Verwenden Sie **Refresh license** auf derselben Seite, um Änderungen wie zusätzliche Plätze oder eine Verlängerung sofort abzurufen.
+Die Installation prüft den Schlüssel bei OneUptime und speichert die Lizenz, die sie erhält. Danach hält sie die Lizenz mit einer täglichen Synchronisierung aktuell. Verwenden Sie **Lizenz aktualisieren** auf derselben Seite, um Änderungen wie zusätzliche Plätze oder eine Verlängerung sofort abzurufen.
 
 Die Online-Aktivierung benötigt ausgehendes HTTPS vom OneUptime-Server zu `https://oneuptime.com`. Erreicht der Server das Internet nur über ein Relay, setzen Sie `ENTERPRISE_LICENSE_SERVER_URL` auf die `https://`-Adresse des Relays. Das Relay muss `/api/enterprise-license/` an oneuptime.com weiterleiten.
 
@@ -166,7 +166,7 @@ Sonst wird nichts gesendet. Keine Monitoring-Daten, keine Telemetrie, keine Logs
 
 ### Wenn eine Lizenz abläuft oder fehlt
 
-Jede Enterprise-Funktion funktioniert während der 14-tägigen Testphase und 30 Tage lang nach dem Ablauf einer Lizenz (der Kulanzfrist). Das Editions-Label warnt, bevor eine der beiden endet. Danach **enden SCIM, Audit-Protokollierung und Aufbewahrungs-Überschreibungen**, bis eine Lizenz aktiviert wird, genau wie in der Community Edition, und die Enterprise-Konfiguration wird schreibgeschützt. Single Sign-On ist keine Enterprise-Funktion: Die Anmeldung per SAML und OIDC, globales SSO und „Require SSO for login“ funktionieren in jedem Lizenzzustand gleich.
+Jede Enterprise-Funktion funktioniert während der 14-tägigen Testphase und 30 Tage lang nach dem Ablauf einer Lizenz (der Kulanzfrist). Das Editions-Label warnt, bevor eine der beiden endet. Danach **enden SCIM, Audit-Protokollierung und Aufbewahrungs-Überschreibungen**, bis eine Lizenz aktiviert wird, genau wie in der Community Edition, und die Enterprise-Konfiguration wird schreibgeschützt. Single Sign-On ist keine Enterprise-Funktion: Die Anmeldung per SAML und OIDC, globales SSO und „Require SSO to sign in“ funktionieren in jedem Lizenzzustand gleich.
 
 ```mermaid title="Wie eine Lizenz zwischen Zuständen wechselt"
 stateDiagram-v2
@@ -200,8 +200,8 @@ Was endet, wenn eine Lizenz ausläuft:
 
 Was **nicht** endet:
 
-- **Single Sign-On.** Die Anmeldung per SAML und OIDC für Projekte, private Statusseiten, die gesamte Instanz (globales SSO) und die mobilen Apps sowie „Require SSO for login“ gehören zu jeder Edition. Eine abgelaufene Lizenz ändert nichts daran, und die Single-Sign-On-Konfiguration bleibt bearbeitbar.
-- **Das Kern-Monitoring ist nie betroffen**: Monitore, Alarme, Incidents, Bereitschaftsdienst, Statusseiten und Telemetrie funktionieren alle weiter.
+- **Single Sign-On.** Die Anmeldung per SAML und OIDC für Projekte, private Statusseiten, die gesamte Instanz (globales SSO) und die mobilen Apps sowie „Require SSO to sign in“ gehören zu jeder Edition. Eine abgelaufene Lizenz ändert nichts daran, und die Single-Sign-On-Konfiguration bleibt bearbeitbar.
+- **Das Kern-Monitoring ist nie betroffen**: Monitore, Warnungen, Incidents, Bereitschaftsdienst, Statusseiten und Telemetrie funktionieren alle weiter.
 - **Master-Admins können sich immer mit ihrem Passwort anmelden.**
 - **Benutzerdefinierte Rollen, IP-Zulassungslisten und die Zugriffssteuerung für Statusseiten gelten weiter.** Sie können sie entfernen, aber nicht anlegen oder ändern.
 - **Sitzungsdauern gelten weiter.** Sie können sie entfernen, aber nicht festlegen oder ändern.
@@ -210,11 +210,11 @@ Was **nicht** endet:
 **Alles läuft wieder, sobald eine Lizenz aktiviert ist**, ohne Neustart: SCIM-Provisionierung, Audit-Protokollierung und Aufbewahrungs-Überschreibungen kehren mit Ihrer bestehenden Konfiguration zurück. OneUptime schaltet sie nur ab, wenn es weiß, dass die Lizenz abgelaufen ist. Solange es den Lizenzzustand nicht lesen kann, etwa einen Moment lang beim Start des Servers, bleiben SCIM, Audit-Protokollierung und Aufbewahrungs-Überschreibungen eingeschaltet.
 
 > [!WARNING]
-> **Wenn Ihr Identity Provider Benutzer per SCIM deprovisioniert, aktivieren Sie eine Lizenz, bevor die Testphase oder die Kulanzfrist endet.** Danach deprovisioniert SCIM die Personen, die Sie bei Ihrem Identity Provider entfernen, nicht mehr: Ihre OneUptime-Konten bleiben bestehen, und sofern „Require SSO for login“ nicht für sie gilt, kann jeder, der das E-Mail-Postfach eines solchen Kontos noch erreicht, ein Passwort setzen und sich anmelden. Wenn Sie die Lizenz auslaufen lassen, entfernen Sie diese Benutzer selbst in OneUptime.
+> **Wenn Ihr Identity Provider Benutzer per SCIM deprovisioniert, aktivieren Sie eine Lizenz, bevor die Testphase oder die Kulanzfrist endet.** Danach deprovisioniert SCIM die Personen, die Sie bei Ihrem Identity Provider entfernen, nicht mehr: Ihre OneUptime-Konten bleiben bestehen, und sofern „Require SSO to sign in“ nicht für sie gilt, kann jeder, der das E-Mail-Postfach eines solchen Kontos noch erreicht, ein Passwort setzen und sich anmelden. Wenn Sie die Lizenz auslaufen lassen, entfernen Sie diese Benutzer selbst in OneUptime.
 
 ## Von Enterprise zu Community wechseln
 
-Ihre Konfiguration bleibt in der Datenbank. Ein Wechsel zurück auf das Enterprise-Image stellt alles so wieder her, wie es war, sofern die Installation eine gültige Lizenz hat oder sich noch in ihrer Testphase oder Kulanzfrist befindet. Single Sign-On ändert sich nicht: Die Anmeldung per SAML und OIDC, globales SSO und „Require SSO for login“ funktionieren auf beiden Images gleich. Auf dem Community-Image:
+Ihre Konfiguration bleibt in der Datenbank. Ein Wechsel zurück auf das Enterprise-Image stellt alles so wieder her, wie es war, sofern die Installation eine gültige Lizenz hat oder sich noch in ihrer Testphase oder Kulanzfrist befindet. Single Sign-On ändert sich nicht: Die Anmeldung per SAML und OIDC, globales SSO und „Require SSO to sign in“ funktionieren auf beiden Images gleich. Auf dem Community-Image:
 
 - **SCIM endet.** Seine Provisionierungs-Endpunkte existieren nicht mehr, daher schlagen vom IdP ausgelöste SCIM-Aufrufe fehl. Das schließt die SCIM-Deprovisionierung ein.
 - **SCIM-Teamsperren werden aufgehoben**, sodass Teams, die von SCIM-Push-Gruppen verwaltet wurden, von Hand bearbeitet werden können. Beim Start protokolliert der Server, bei welchen Projekten die SCIM-Teamsperren aufgehoben wurden.
@@ -224,10 +224,10 @@ Ihre Konfiguration bleibt in der Datenbank. Ein Wechsel zurück auf das Enterpri
 - **Benutzerdefinierte Rollen, IP-Zulassungslisten und die Zugriffssteuerung für Statusseiten gelten weiter.** Ihre Einstellungen zeigen einen Upgrade-Hinweis, mit dem, was noch gesetzt ist, und einer Schaltfläche zum Entfernen.
 - **Sitzungsdauern gelten nicht mehr.** Jede Anmeldung dauert so lange wie in der Community Edition. Die Dauern bleiben in der Datenbank und gelten wieder, wenn Sie zurückwechseln.
 - **Enterprise-Einstellungsseiten zeigen einen Upgrade-Hinweis.** Über die API können Sie die Enterprise-Konfiguration weiterhin lesen und löschen und ein SCIM-Bearer-Token zurücksetzen, aber nichts anderes anlegen oder ändern. Die Audit-Protokollierung lässt sich nicht einschalten.
-- **Die Enterprise-Dashboards unter Health, die Query Console sowie die Health-Alarme für PostgreSQL und Valkey enden.** Kapazitätsüberwachung und Bereinigung für ClickHouse, Migrationsstatus und das Support-Bundle funktionieren weiter.
+- **Die Enterprise-Dashboards unter Health, die Query Console sowie die Health-Warnungen für PostgreSQL und Valkey enden.** Kapazitätsüberwachung und Bereinigung für ClickHouse, Migrationsstatus und das Support-Bundle funktionieren weiter.
 
 > [!CAUTION]
-> **Bevor Sie eine Installation, deren Identity Provider Benutzer per SCIM deprovisioniert, auf das Community-Image umstellen, prüfen Sie, wer Zugriff hat.** Ohne SCIM behalten die Personen, die Sie bei Ihrem Identity Provider entfernen, ihre OneUptime-Konten, und sofern „Require SSO for login“ nicht für sie gilt, kann jeder, der das E-Mail-Postfach eines solchen Kontos noch erreicht, ein Passwort setzen und sich anmelden. Entfernen Sie diese Benutzer zuerst.
+> **Bevor Sie eine Installation, deren Identity Provider Benutzer per SCIM deprovisioniert, auf das Community-Image umstellen, prüfen Sie, wer Zugriff hat.** Ohne SCIM behalten die Personen, die Sie bei Ihrem Identity Provider entfernen, ihre OneUptime-Konten, und sofern „Require SSO to sign in“ nicht für sie gilt, kann jeder, der das E-Mail-Postfach eines solchen Kontos noch erreicht, ein Passwort setzen und sich anmelden. Entfernen Sie diese Benutzer zuerst.
 
 ## Fehlerbehebung
 

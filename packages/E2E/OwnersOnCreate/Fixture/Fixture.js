@@ -104,7 +104,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000c7";
 const ADA_ID = "20000000-0000-4000-8000-0000000000c7";
@@ -168,6 +169,12 @@ const project = new Project();
 project._id = PROJECT_ID;
 project.id = new ObjectID(PROJECT_ID);
 project.name = "Acme Production";
+/*
+ * Declare Incident reads the selected project for how its Notify Status Page
+ * Subscribers box starts (useNewIncidentNotifyDefault, #7606). The switch is
+ * on in every project until an owner turns it off, so this one has it on.
+ */
+project.notifyStatusPageSubscribersOfNewIncidentsByDefault = true;
 
 ProjectUtil.getCurrentProjectId = () => new ObjectID(PROJECT_ID);
 ProjectUtil.getCurrentProject = () => project;
@@ -287,6 +294,8 @@ const INCIDENT_OWNER_RULES = [
 ];
 
 const TABLES = {
+  // The selected project, read by Declare Incident (see above).
+  Project: [project],
   User: [ADA, GRACE, LINUS],
   Team: [PLATFORM, DATABASE, SRE, MEMBERS, FRONTEND, ...CROWDED_TEAMS],
   TeamMember: [
@@ -345,6 +354,11 @@ const TABLES = {
   ],
   Monitor: [record(Monitor, "80", { name: "Checkout API" })],
   IncidentOwnerRule: INCIDENT_OWNER_RULES,
+  /*
+   * The teams that own each incident owner rule (its Owning Teams): neither
+   * rule belongs to a team, so whoever may edit rules may edit both.
+   */
+  IncidentOwnerRuleOwningTeam: [],
   // Read by the pages, empty in this project.
   IncidentEpisodeOwnerRule: [],
   AlertOwnerRule: [],
@@ -699,13 +713,27 @@ API.get = async (options) => {
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,

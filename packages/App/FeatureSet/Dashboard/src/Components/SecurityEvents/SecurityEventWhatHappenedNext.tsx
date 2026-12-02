@@ -15,6 +15,8 @@ import {
   describeWhatHappenedNext,
   getRequestOutcomeColor,
 } from "./SecurityEventRequestStory";
+import { FROM_A_HIDDEN_ADDRESS } from "./HiddenClientAddressCopy";
+import { CLAIMED_ADDRESS_NOT_VERIFIED } from "./ClaimedClientAddressCopy";
 
 export const WHAT_HAPPENED_NEXT_TEST_ID: string =
   "security-event-what-happened-next";
@@ -74,6 +76,25 @@ const SecurityEventWhatHappenedNext: FunctionComponent<ComponentProps> = (
         address: facts.clientAddress,
       }),
     });
+  } else if (facts.hiddenClientAddress) {
+    // Who sent it is said even when a scrub rule hid the address (#10397).
+    chips.push({
+      text:
+        translator.translateText(FROM_A_HIDDEN_ADDRESS) ||
+        FROM_A_HIDDEN_ADDRESS,
+    });
+  }
+
+  /*
+   * An address the request only claimed (#10416): said as claimed, never
+   * as who sent it - and not at all when a scrub rule hid it too.
+   */
+  if (facts.claimedClientAddress?.address) {
+    chips.push({
+      text: translator.translateTemplate(CLAIMED_ADDRESS_NOT_VERIFIED, {
+        address: facts.claimedClientAddress.address,
+      }),
+    });
   }
 
   if (facts.userId) {
@@ -99,7 +120,11 @@ const SecurityEventWhatHappenedNext: FunctionComponent<ComponentProps> = (
         borderLeftColor: getRequestOutcomeColor(facts.outcome).toString(),
       }}
     >
-      <div className="flex items-center justify-between gap-2">
+      {/*
+       * The outcome pill moves under the title when both do not fit, so a
+       * longer title (Что произошло дальше) is never squeezed onto three lines.
+       */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <h3 className="text-sm font-semibold text-gray-900">
           {translator.translateText(WHAT_HAPPENED_NEXT_TITLE)}
         </h3>

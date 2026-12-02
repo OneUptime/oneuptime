@@ -1,10 +1,10 @@
-# Metrikkutforsker
+# Målingsutforsker
 
-Metrikker er tallene tjenestene og infrastrukturen din rapporterer over tid: antall forespørsler, latenser, CPU, kødybde. Metrikkutforskeren viser hver metrikk prosjektet ditt mottar, viser hvilken som helst av dem i et diagram, kombinerer dem med formler og gjør et diagram om til en monitor eller en dashbord-widget.
+Målinger er tallene tjenestene og infrastrukturen din rapporterer over tid: antall forespørsler, latenser, CPU, kødybde. Målingsutforskeren viser hver måling prosjektet ditt mottar, viser hvilken som helst av dem i et diagram, kombinerer dem med formler og gjør et diagram om til en monitor eller en dashbord-widget.
 
 :::cards
-- [Finn en metrikk](#finn-en-metrikk): Søk i listen over metrikknavn.
-- [Vis en metrikk i et diagram](#vis-en-metrikk-i-et-diagram): Aggreger, filtrer og grupper en spørring.
+- [Finn en måling](#finn-en-måling): Søk i listen over målingsnavn.
+- [Vis en måling i et diagram](#vis-en-måling-i-et-diagram): Aggreger, filtrer og grupper en spørring.
 - [Kombiner spørringer med en formel](#kombiner-spørringer-med-en-formel): Feilrater og andre forholdstall.
 - [Bruk det du har vist i diagrammet](#bruk-det-du-har-vist-i-diagrammet): En monitor, en dashbord-widget eller en lenke.
 - [Forbedre målinger og legg til de som mangler med KI](#forbedre-målinger-og-legg-til-de-som-mangler-med-ki): Pull-forespørsler som retter målingene dine og legger til dem en tjeneste mangler.
@@ -12,71 +12,74 @@ Metrikker er tallene tjenestene og infrastrukturen din rapporterer over tid: ant
 
 ## Slik fungerer utforskeren
 
-Utforskeren har to nivåer. Fanen **Leser** viser metrikkene prosjektet ditt mottar. Klikk på en, så åpnes metrikkutforskeren med en spørring for den: en metrikk, hvordan den aggregeres, og hvordan den filtreres og grupperes. Hver spørring er en variabel, `a`, `b` og så videre, som en formel kan bruke.
+Utforskeren har to nivåer. Fanen **Leser** viser målingene prosjektet ditt mottar. Klikk på en, så åpnes målingsutforskeren med en spørring for den: en måling, hvordan den aggregeres, og hvordan den filtreres og grupperes. Hver spørring er en variabel, `a`, `b` og så videre, som en formel kan bruke.
 
-```mermaid title="Fra metrikkspørringer til et diagram, en monitor eller et dashbord"
+```mermaid title="Fra målingsspørringer til et diagram, en monitor eller et dashbord"
 flowchart TB
     a["Spørring a: kall,<br/>aggregert med Sum"] --> f["Formel:<br/>$b / $a * 100"]
     b["Spørring b: feil,<br/>aggregert med Sum"] --> f
     f --> chart["Diagram: feilrate<br/>i prosent"]
-    chart --> monitor["En metrikkmonitor"]
+    chart --> monitor["En målingsmonitor"]
     chart --> dash["En dashbord-widget"]
 ```
 
-Utforskeren har fem faner:
+Utforskeren har seks faner:
 
 | Fane | Hva den er til |
 | --- | --- |
-| **Leser** | Listen over metrikker, hver med et lite diagram og den siste verdien. Den åpner på siste time. |
-| **Innsikt** | Hvilke tjenester som rapporterer metrikker, og hvor mange. |
+| **Leser** | Listen over målinger, hver med et lite diagram og den siste verdien. Den åpner på siste time. |
+| **Innsikt** | Hvilke tjenester som rapporterer målinger, og hvor mange. |
 | **KI** | Problemene OneUptime finner i målingene dine (for mange verdier, histogrambøtter som ikke passer, manglende målinger), og hva OneUptime AI gjorde med dem. Se [Forbedre målinger og legg til de som mangler med KI](#forbedre-målinger-og-legg-til-de-som-mangler-med-ki). |
-| **Oppsettveiledning** | Hvordan du sender metrikker med OpenTelemetry med en av inntaksnøklene dine. |
-| **Innstillinger** | **Pipelineregler** og **Opptaksregler**: hva som skjer med metrikker når de kommer inn. |
+| **PromQL** | Spør etter målingene dine med PromQL, spørrespråket til Prometheus, og koble Grafana til dem. Se [Spør etter målinger med PromQL](/docs/telemetry/promql). |
+| **Oppsettveiledning** | Hvordan du sender målinger med OpenTelemetry med en av inntaksnøklene dine. |
+| **Innstillinger** | **Pipelineregler** og **Opptaksregler**: hva som skjer med målinger når de kommer inn. |
 
 ## Før du begynner
 
-- **Metrikker som kommer inn.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), eller fra en agent som [OpenTelemetry-collectoren for verter](/docs/telemetry/host-otel-collector) eller [Kubernetes-agenten](/docs/telemetry/kubernetes-agent).
-- **En rolle som kan lese telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en egendefinert rolle med tillatelsen Read Telemetry Service Metrics. Se [Telemetri](/docs/permissions/index#telemetri) for hvilke metrikker den leser.
+- **Målinger som kommer inn.** Send dem med [OpenTelemetry](/docs/telemetry/open-telemetry), eller fra en agent som [OpenTelemetry-collectoren for verter](/docs/telemetry/host-otel-collector) eller [Kubernetes-agenten](/docs/telemetry/kubernetes-agent). Til de første dataene kommer, tilbyr denne siden **Veiledet oppsett**, som tar deg fra de første loggene, målingene og sporene dine til varsler på dem, ved siden av **Send de første målingene dine**, oppsettsguiden alene.
+- **En rolle som kan lese telemetri.** Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser, Telemetriadministrator, Telemetrimedlem eller Telemetrileser, eller en egendefinert rolle med tillatelsen Read Metrics. Se [Telemetri](/docs/permissions/index#telemetri) for hvilke målinger den leser.
 
-## Finn en metrikk
+## Finn en måling
 
-Gå til **Produkter → Observerbarhet → Målinger**. **Leser** viser hver metrikk prosjektet ditt har mottatt, etter navn, hver med et lite diagram over tidsintervallet og den siste verdien.
+Gå til **Produkter → Observerbarhet → Målinger**. **Leser** viser hver måling prosjektet ditt har mottatt, etter navn, hver med et lite diagram over tidsintervallet og den siste verdien.
 
-- Søk i navn med løse ord eller `name:`, for eksempel finner `name:http.server` metrikken `http.server.request.duration`. Se [Søkesyntaks](/docs/telemetry/search-syntax#målinger).
-- Filtrer etter **Tjeneste** i sidepanelet for bare å se metrikkene én tjeneste rapporterer. Klikk på minustegnet ved siden av en tjeneste for i stedet å skjule metrikkene den rapporterer.
-- Klikk på en metrikk for å vise den i metrikkutforskeren.
+- Søk i navn med løse ord eller `name:`, for eksempel finner `name:http.server` målingen `http.server.request.duration`. Se [Søkesyntaks](/docs/telemetry/search-syntax#målinger).
+- Filtrer etter **Tjeneste** i sidepanelet for bare å se målingene én tjeneste rapporterer. Klikk på minustegnet ved siden av en tjeneste for i stedet å skjule målingene den rapporterer.
+- Klikk på en måling for å vise den i målingsutforskeren.
 
-## Vis en metrikk i et diagram
+## Vis en måling i et diagram
 
 :::steps
-### Åpne metrikken
+### Åpne målingen
 
-Klikk på metrikken i **Leser**. Utforskeren åpnes med én spørring, `a`, for tidsintervallet og filtrene til listen.
+Klikk på målingen i **Leser**. Utforskeren åpnes med én spørring, `a`, for tidsintervallet og filtrene til listen.
 
 ### Velg hvordan den aggregeres
 
-Under **Aggregate by** velger du hvordan verdiene i hvert punkt i diagrammet kombineres: Avg, som er standard, Sum, Min, Max, Count eller en persentil, P50, P75, P90, P95 eller P99. En persentil av en histogrammetrikk, som varigheten til en forespørsel, regnes ut fra bøttene.
+Under **Aggreger etter** velger du hvordan verdiene i hvert punkt i diagrammet kombineres: Avg, som er standard, Sum, Min, Max, Count eller en persentil, P50, P75, P90, P95 eller P99. En persentil av en histogrammåling, som varigheten til en forespørsel, regnes ut fra bøttene.
 
 ### Filtrer og grupper den
 
-Åpne **Filters & grouping**. **Filter by attributes** beholder datapunktene der attributtene passer, som én bestemt `http.route`, og **Grupper etter** tegner én linje per verdi av attributtene du velger, som én linje per vert.
+Åpne **Filtre og gruppering**. **Filtrer etter attributter** beholder datapunktene der attributtene passer, som én bestemt `http.route`, og **Grupper etter** tegner én linje per verdi av attributtene du velger, som én linje per vert.
 
 ### Juster diagrammet
 
-Åpne **Display Settings** for å velge **Chart type** (linje, område eller søyler), tegne en **Warning Threshold** og en **Critical Threshold** i diagrammet, eller slå på **Convert to per-second rate**.
+Åpne **Visningsinnstillinger** for å velge **Diagramtype** (linje, område eller søyler), tegne en **Varselsterskel** og en **Kritisk terskel** i diagrammet, eller slå på **Gjør om til rate per sekund**.
 :::
 
 > [!TIP]
-> En teller som bare øker, som `system.disk.io`, leses best som en rate. Slå på **Convert to per-second rate** for å vise hvor fort den endrer seg i stedet for den løpende summen; utforskeren foreslår det når den kjenner igjen en slik teller.
+> En teller som bare øker, som `system.disk.io`, leses best som en rate. Slå på **Gjør om til rate per sekund** for å vise hvor fort den endrer seg i stedet for den løpende summen; utforskeren foreslår det når den kjenner igjen en slik teller.
 
-Hver spørring tegner sitt eget diagram. For å tegne en spørring i samme diagram som den forrige slår du på **Overlay with previous query** i dens **Display Settings**.
+Hver spørring tegner sitt eget diagram. For å tegne en spørring i samme diagram som den forrige slår du på **Legg over forrige spørring** i dens **Visningsinnstillinger**.
+
+Et overlagt diagram leser den venstre verdiaksen i enheten til sin første spørring, og regner om en spørring i en annen enhet av samme slag til den, som megabyte i et diagram i gigabyte. En spørring i en enhet av et annet slag, som byte i et diagram i prosent, tegnes mot en ekstra verdiakse på høyre side av diagrammet, i sin egen enhet, og forklaringen under diagrammet sier hvilken akse hver serie tegnes mot. Bare et tredje slag enhet passer på ingen av aksene: den tegnes på sin egen skala, uten akse, og både diagrammet og bryteren sier det. Les verdiene i forklaringen og verktøytipset.
 
 ## Kombiner spørringer med en formel
 
 :::steps
 ### Legg til spørringene
 
-Klikk på **Legg til metrikk** for hver metrikk du trenger. De nye spørringene heter `b`, `c` og så videre.
+Klikk på **Legg til måling** for hver måling du trenger. De nye spørringene heter `b`, `c` og så videre.
 
 ### Legg til en formel
 
@@ -84,6 +87,10 @@ Klikk på **Legg til formel** og skriv **Formel** med variablene til spørringen
 :::
 
 En variabel kan skrives med eller uten `$`, med store eller små bokstaver. En formel som nevner en spørring du ikke har definert, sier fra i stedet for å tegne.
+
+En spørring som teller det som skjedde, summen eller antallet av en teller eller et histogram, har ikke noe datapunkt i et trinn der ingenting skjedde, så en formel leser den som 0 der: `$b / $a * 100` tegner 0 i et trinn uten feil. En måler, et gjennomsnitt eller en persentil uten datapunkt er ukjent, og formelen utelater det trinnet. Den utelater også et trinn der ingen av spørringene har et datapunkt, og et som sluttet for mindre enn et minutt siden, der de siste datapunktene fortsatt kan være på vei.
+
+En serie som en collector har markert som foreldet, fordi scrapen feilet eller serien er borte, har ikke noe datapunkt fra det øyeblikket til neste verdi. Et diagram viser et hull der, aldri en 0, og et gjennomsnitt, et minimum eller et antall for trinnet leser bare de faktiske verdiene.
 
 ## Utforsk rundt et diagram
 
@@ -101,14 +108,14 @@ Dra over et diagram for å zoome inn på et øyeblikk, og dobbeltklikk for å zo
 
 ## Bruk det du har vist i diagrammet
 
-- **Handlinger → Opprett monitor fra denne visningen** åpner en ny metrikkmonitor der disse spørringene og formlene allerede er fylt inn. Se [Metrikk-overvåking](/docs/monitor/metrics-monitor).
-- **Handlinger → Add to dashboard** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
+- **Handlinger → Opprett monitor fra denne visningen** åpner en ny målingsmonitor der disse spørringene og formlene allerede er fylt inn. Se [Målingsmonitor](/docs/monitor/metrics-monitor).
+- **Handlinger → Legg til i dashbord** legger diagrammet til et dashbord du velger. Du trenger tillatelse til å redigere det dashbordet.
 - **Kopier lenke** kopierer en lenke til nøyaktig denne visningen: spørringer, formler og tidsintervall.
 - **Lagrede visninger** tar vare på visningen under et navn for alle i prosjektet. **Leser** har egne lagrede visninger for søket og filtrene sine. Lagrede visninger fungerer som i [Loggutforsker](/docs/telemetry/logs-explorer#lagre-en-visning).
 
-## Innsikt i metrikker
+## Innsikt i målinger
 
-Fanen **Innsikt** teller metrikkene i et tidsintervall: **Aktive målinger**, **Rapporteringstjenester** og gjennomsnittet per tjeneste. Den deler metrikkene inn i kategorier og viser tjenestene som rapporterer dem.
+Fanen **Innsikt** teller målingene i et tidsintervall: **Aktive målinger**, **Rapporterende tjenester** og gjennomsnittet per tjeneste. Den deler målingene inn i kategorier og viser tjenestene som rapporterer dem.
 
 ## Forbedre målinger og legg til de som mangler med KI
 
@@ -146,7 +153,7 @@ Under **Flere felt** velger en regel kodelagrene, MCP-serverne og LLM-leverandø
 ### Se hva den gjorde
 
 - **Målinger → KI → Innsikt** viser hva OneUptime fant, hvert funn med bevisene og **Åpne i Målinger**, som åpner målingen for tjenesten fra timen det ble funnet i. En tjeneste uten målinger, eller uten målinger for forespørslene sine, tilbyr i stedet **Åpne i Spor**: spansene målingene ville målt.
-- **Målinger → KI → Logger** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant.
+- **Målinger → KI → Aktivitet** viser hver undersøkelse og hver pull-forespørsel, nyeste først, med status for hver og hva hver undersøkelse fant. En pull-forespørsel sier hvordan oppgaven i Code står nå: en retting som ble bedt om på nytt med Prøv igjen etter at den mislyktes, står ikke lenger som mislykket og viser hvilken pull-forespørsel den åpnet.
 - I Kode sier oppgaven at OneUptime startet den, med en lenke til funnet, og pull-forespørselen sier hvorfor den ble åpnet.
 
 ### Registrer forespørselsmålinger uten å endre kode
@@ -174,41 +181,43 @@ service:
 
 Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender da `traces.span.metrics.calls` og `traces.span.metrics.duration` (i sekunder) for hver operasjon, span-type og status, og OneUptime finner ikke lenger problemet, så løs funnet. Connectoren teller hvert span collectoren mottar, også dem en sampler senere forkaster. En tjeneste som sender rett til OneUptime, trenger først en collector foran seg: se [Send gjennom en OpenTelemetry Collector](/docs/telemetry/open-telemetry#send-gjennom-en-opentelemetry-collector).
 
-## Hva som skjer med metrikker når de kommer inn
+## Hva som skjer med målinger når de kommer inn
 
-**Målinger → Innstillinger → Pipelineregler** endrer metrikker når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester.
+**Målinger → Innstillinger → Pipelineregler** endrer målinger når de kommer inn, før de lagres. Reglene kjører i rekkefølgen i listen, som du endrer ved å dra; en regel for én tjeneste kjører før reglene for alle tjenester.
 
 | Regeltype | Hva den gjør |
 | --- | --- |
 | Filter (tillatelsesliste) | Beholder bare datapunktene som passer, og forkaster resten. |
 | Forkast | Forkaster datapunktene som passer. |
-| Gi måling nytt navn | Gir metrikken et nytt navn. |
+| Gi måling nytt navn | Gir målingen et nytt navn. |
 | Gi attributt nytt navn | Gir nøkkelen til et attributt nytt navn på datapunktene som passer. |
 | Legg til attributt | Legger til et attributt på datapunktene som passer. |
 | Fjern attributt | Fjerner et attributt, for eksempel ett med for mange verdier til å være nyttig. |
 | Sladd attributt | Erstatter verdien til et attributt med en plassholder. |
 | Eksempel | Beholder en prosentandel av datapunktene som passer. |
 
-**Målinger → Innstillinger → Opptaksregler** regner hvert minutt ut nye metrikker fra andre metrikker. Se [Opptaksregler for logger](/docs/telemetry/log-recording-rules) for hvordan opptaksregler fungerer.
+En regel virker på hvert datapunkt, eller bare på dem som filtrene dens treffer. Et filter sammenligner navnet til målingen eller ett attributt med en verdi eller et regulært uttrykk, eller spør med **Samsvarer med mønstertype** om det inneholder en e-postadresse, et kredittkortnummer, et personnummer, et telefonnummer, en IP-adresse, et postnummer eller en koordinat, funnet slik en rensingsregel for logger eller traces med den **Mønstertype** finner den, under attributtets nøkkel: et nasjonalt telefonnummer alene under `user.phone` er et slikt, og det samme gjelder en amerikansk ZIP-kode alene under `address.zip`. Et attributt som inneholder en liste eller et map, leses som JSON-teksten det er lagret som, av **Samsvarer med mønstertype** og av et regulært uttrykk, så et telefonnummer sendt som tall i `[{"system": "phone", "value": 2012345678}]` er et slikt. Regelen **Sladd attributt** som [Datasikkerhet](/docs/data-security/telemetry) lager for en IP-adresse, en e-postadresse, et kortnummer, et telefonnummer, et personnummer, et postnummer eller en nøyaktig posisjon i et attributt, bruker den. En regel av typen Forkast, Fjern attributt eller Sladd attributt, som skjuler data, ser også etter treff på det regulære uttrykket sitt i verdien slik Datasikkerhet leser den: med prosentkodingene dekodet, slik et skjema skriver spørrestrengen i en URL, med et plusstegn for hvert mellomrom, med sifrene i alle skrifter lest som ASCII-sifre, med tegnene og skilletegnene i full bredde i et nummer og de andre strekene mellom sifrene lest som ASCII-tegn og med bokstaver i full bredde lest som ASCII-tegn. De andre reglene ser etter treff i verdien slik den er skrevet.
+
+**Målinger → Innstillinger → Opptaksregler** regner hvert minutt ut nye målinger fra andre målinger. Se [Opptaksregler for logger](/docs/telemetry/log-recording-rules) for hvordan opptaksregler fungerer.
 
 ## Feilsøking
 
 :::details Diagrammet til en teller bare stiger
-Det er en kumulativ teller. Slå på **Convert to per-second rate** i spørringens **Display Settings**.
+Det er en kumulativ teller. Slå på **Gjør om til rate per sekund** i spørringens **Visningsinnstillinger**.
 :::
 
-:::details Listen sier at ingen metrikker ble funnet
-Tøm først søket og filterbrikkene dine. Er listen fortsatt tom, har ingen metrikker nådd OneUptime ennå: sammenlign oppsettet ditt med **Oppsettveiledning**.
+:::details Listen sier at ingen målinger ble funnet
+Tøm først søket og filterbrikkene dine. Er listen fortsatt tom, har ingen målinger nådd OneUptime ennå: sammenlign oppsettet ditt med **Oppsettveiledning**.
 :::
 
-:::details Metrikkene til en tjeneste mangler
+:::details Målingene til en tjeneste mangler
 Filtrer **Leser** etter den **Tjeneste** og utvid tidsintervallet. Mangler de fortsatt, kan rollens omfang utelate den tjenesten: se [Telemetri](/docs/permissions/index#telemetri).
 :::
 
 ## Neste steg
 
 :::cards
-- [Metrikk-overvåking](/docs/monitor/metrics-monitor): Få varsel når en metrikk krysser en grense.
+- [Målingsmonitor](/docs/monitor/metrics-monitor): Få varsel når en måling krysser en grense.
 - [Opprette et dashbord](/docs/dashboards/authoring): Sett diagrammene dine side om side.
 - [Søkesyntaks](/docs/telemetry/search-syntax): Hvert filter søkefeltet forstår.
 :::

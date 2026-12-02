@@ -1,3 +1,14 @@
+/*
+ * First, before the services below: modules they load read it while this
+ * file is still loading them (WorkspacePageTargetKind says why).
+ */
+import { WorkspacePageTargetKind } from "./WorkspacePageTargetKind";
+import OnCallPageAs from "../../../Types/OnCallDutyPolicy/OnCallPageAs";
+import {
+  ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE,
+  isPageAsObservers,
+  toOnCallPageAs,
+} from "../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyExecutionLog from "../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
@@ -17,6 +28,7 @@ import WorkspaceLiveMessageKey, {
   WorkspaceLiveMessagePageRecordType,
 } from "../../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
+import { WorkspaceDropdownBlock } from "../../../Types/Workspace/WorkspaceMessagePayload";
 import FeedMarkdown, {
   MarkdownText,
   mdText,
@@ -44,6 +56,8 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 import ProjectMembership from "../TeamMember/ProjectMembership";
 import OnCallPolicyRunMessage from "./LiveMessages/OnCallPolicyRunMessage";
 import { WHAT_TO_DO_WHEN_NOBODY_WAS_REACHED } from "./LiveMessages/OnCallPolicyRunMessageView";
+import WorkspaceLiveMessages from "./LiveMessages/WorkspaceLiveMessages";
+import WorkspaceStoredValue from "./WorkspaceStoredValue";
 import { WorkspaceAnswer } from "./WorkspaceActionAnswers";
 import WorkspaceActionAuthorization from "./WorkspaceActionAuthorization";
 import WorkspaceCommands, { WorkspaceCommandName } from "./WorkspaceCommands";
@@ -56,6 +70,18 @@ import WorkspacePageTextReader, {
   WorkspacePagePerson,
   WorkspacePageText,
 } from "./WorkspacePageText";
+import WorkspaceSharedNames, {
+  WorkspaceSharedNameReader,
+  WorkspaceTwinDetails,
+} from "./WorkspaceSharedNames";
+import {
+  SharedNameOption,
+  getSharedNameFacts,
+  getSharedNameOptionKey,
+  getSharedNameSelect,
+  hasSharedNameTwins,
+} from "../../../Types/Database/SharedNameMarks";
+import { getNameKey } from "../../../Types/Database/UniqueName";
 
 /*
  * PAGING SOMEBODY FROM A CHAT: `/oneuptime page` in Slack, "page" typed to
@@ -106,12 +132,7 @@ import WorkspacePageTextReader, {
  */
 
 // The kinds of thing a page names, as a form's choice spells them.
-export enum WorkspacePageTargetKind {
-  Schedule = "schedule",
-  Person = "user",
-  Team = "team",
-  Policy = "policy",
-}
+export { WorkspacePageTargetKind };
 
 // One thing a form offers to page.
 export interface WorkspacePageChoice {
@@ -209,6 +230,8 @@ export interface WorkspacePageFormPrefill {
   message: string;
   // Said above the form: who was named that it cannot pick.
   notes: Array<string>;
+  // What they are paged as: "as observers" typed after them (OnCallPageAs).
+  pageAs?: OnCallPageAs | undefined;
 }
 
 // What a page came to, for the person who paged.
@@ -236,6 +259,21 @@ export const WORKSPACE_PAGE_MAX_CHOICES_PER_KIND: number = 100;
 
 // The longest a choice's label is: Slack shows 75 characters of an option.
 export const WORKSPACE_PAGE_MAX_CHOICE_LABEL_LENGTH: number = 75;
+
+/*
+ * How much of a schedule's description its label shows when another
+ * schedule has its name (#10314): less than a team's or a policy's, since
+ * the label also says who is on call.
+ */
+export const WORKSPACE_PAGE_SCHEDULE_DESCRIPTION_LENGTH: number = 24;
+
+// A kind of the form's choices, as a sentence names one.
+const TARGET_NOUNS: Record<WorkspacePageTargetKind, string> = {
+  [WorkspacePageTargetKind.Schedule]: "on-call schedule",
+  [WorkspacePageTargetKind.Person]: "person",
+  [WorkspacePageTargetKind.Team]: "team",
+  [WorkspacePageTargetKind.Policy]: "on-call policy",
+};
 
 // An alert's title holds this much.
 export const WORKSPACE_PAGE_MAX_TITLE_LENGTH: number = 500;
@@ -269,6 +307,11 @@ export const WORKSPACE_PAGE_FORM_TEXT: {
   pickWho: string;
   pickFewer: string;
   writeMessage: string;
+  // What they are paged as (OnCallPageAs), for a page about a record.
+  pageAsLabel: string;
+  pageAsResponders: string;
+  pageAsObservers: string;
+  pageAsHint: string;
 } = {
   // Slack shows 24 characters of a modal's title.
   title: "Page someone",
@@ -286,6 +329,12 @@ export const WORKSPACE_PAGE_FORM_TEXT: {
   pickWho: "Pick who to page.",
   pickFewer: `Pick ${MAX_ON_CALL_DIRECT_PAGE_TARGETS} at most.`,
   writeMessage: "Write what the page is about.",
+  pageAsLabel: "Page them as",
+  // Slack shows 75 characters of an option.
+  pageAsResponders: "Responders: they take it on",
+  pageAsObservers: "Observers: keep them informed",
+  pageAsHint:
+    "Observers are told while the people responding stay on it. Their answer only says they've seen it: nothing is acknowledged.",
 };
 
 const WHITE_SPACE_RUN: RegExp = /\s+/g;
@@ -670,6 +719,25 @@ export default class WorkspacePage {
   }
 
   /*
+   * Why a page typed "as observers" cannot go out, or null when it can.
+   * Observers are kept informed about an incident or an alert that is there
+   * while somebody else responds (OnCallObserverPage). A page about
+   * something new needs somebody to respond to it, so "as observers"
+   * anywhere but a record's own channel is refused at once: before anybody
+   * is said to be paged, and before an alert is made.
+   */
+  public static getObserverPageRefusal(data: {
+    text: WorkspacePageText;
+    about: WorkspacePageSubject;
+  }): string | null {
+    if (data.about.record || !isPageAsObservers(data.text.pageAs)) {
+      return null;
+    }
+
+    return ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE;
+  }
+
+  /*
    * What the form says under its message: where it goes - "The people you
    * page see it with Incident INC-18."; "The people you page get this as the
    * title of a new alert."; and, in the channel of an incident that is
@@ -792,6 +860,8 @@ export default class WorkspacePage {
         select: {
           _id: true,
           name: true,
+          // What tells two schedules of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicySchedule),
           currentUserOnRoster: {
             _id: true,
             name: true,
@@ -830,6 +900,7 @@ export default class WorkspacePage {
         select: {
           _id: true,
           name: true,
+          ...getSharedNameSelect(Team),
         },
         sort: {
           name: SortOrder.Ascending,
@@ -847,6 +918,7 @@ export default class WorkspacePage {
         select: {
           _id: true,
           name: true,
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         sort: {
           name: SortOrder.Ascending,
@@ -854,6 +926,20 @@ export default class WorkspacePage {
         limit: WORKSPACE_PAGE_MAX_CHOICES_PER_KIND,
       }),
     ]);
+
+    /*
+     * Schedules, teams and policies that share a name (#10314): each told
+     * apart in its label, in the words and the zone of the member the form
+     * is for - read only when the lists hold twins.
+     */
+    const twins: {
+      schedules: WorkspaceTwinDetails;
+      others: WorkspaceTwinDetails;
+    } = await WorkspacePage.getTwinDetails({
+      schedules: schedules,
+      others: [...teams, ...policies],
+      readerUserId: props.userId,
+    });
 
     const groups: Array<WorkspacePageChoiceGroup> = [];
 
@@ -874,7 +960,12 @@ export default class WorkspacePage {
             schedule.id!,
           ),
           name: name,
-          label: WorkspacePage.toScheduleLabel(name, onCall),
+          label: WorkspacePage.toScheduleLabel(name, onCall, {
+            detail: twins.schedules.details.get(
+              getSharedNameOptionKey(schedule.id!.toString()),
+            ),
+            separator: twins.schedules.separator,
+          }),
         };
       });
 
@@ -940,7 +1031,7 @@ export default class WorkspacePage {
         return {
           value: WorkspacePage.toValue(WorkspacePageTargetKind.Team, team.id!),
           name: name,
-          label: WorkspacePage.toLabel(name),
+          label: WorkspacePage.toTwinLabel(name, team.id!, twins.others),
         };
       });
 
@@ -965,7 +1056,7 @@ export default class WorkspacePage {
             policy.id!,
           ),
           name: name,
-          label: WorkspacePage.toLabel(name),
+          label: WorkspacePage.toTwinLabel(name, policy.id!, twins.others),
         };
       });
 
@@ -1094,22 +1185,49 @@ export default class WorkspacePage {
       data.text.groups.length === 0 &&
       data.text.unknownNames.length === 0
     ) {
-      const named: Array<WorkspacePageChoice> = offered.filter(
-        (choice: WorkspacePageChoice): boolean => {
-          return !choice.value.startsWith(`${WorkspacePageTargetKind.Person}:`);
+      const named: Array<WorkspacePageChoiceGroup> = data.choices.filter(
+        (group: WorkspacePageChoiceGroup): boolean => {
+          return group.kind !== WorkspacePageTargetKind.Person;
         },
       );
 
       const name: string | null = WorkspacePageTextReader.startsWithName(
         message,
-        named.map((choice: WorkspacePageChoice): string => {
-          return choice.name;
+        named.flatMap((group: WorkspacePageChoiceGroup): Array<string> => {
+          return group.choices.map((choice: WorkspacePageChoice): string => {
+            return choice.name;
+          });
         }),
       );
 
       if (name) {
-        for (const choice of named) {
-          if (choice.name.trim().toLowerCase() === name.trim().toLowerCase()) {
+        for (const group of named) {
+          // As names are compared: case and spacing aside (getNameKey).
+          const matching: Array<WorkspacePageChoice> = group.choices.filter(
+            (choice: WorkspacePageChoice): boolean => {
+              return getNameKey(choice.name) === getNameKey(name);
+            },
+          );
+
+          /*
+           * Two of one kind with the name - schedules named alike before
+           * names were held to one record each (#10314): which one was
+           * meant is the person's to say, so neither is picked, and the
+           * form says why. A page goes to people: it never guesses. A team
+           * and a schedule of one name are both picked, as before: each
+           * is the one of its kind.
+           */
+          if (matching.length > 1) {
+            notes.push(
+              WorkspacePage.getSharedNameNote({
+                kind: group.kind,
+                name: matching[0]!.name,
+              }),
+            );
+            continue;
+          }
+
+          for (const choice of matching) {
             pick(choice.value);
           }
         }
@@ -1122,6 +1240,7 @@ export default class WorkspacePage {
       values: values,
       message: message,
       notes: notes,
+      ...(data.text.pageAs ? { pageAs: data.text.pageAs } : {}),
     };
   }
 
@@ -1244,12 +1363,18 @@ export default class WorkspacePage {
     // What the page is about: something new when left out.
     about?: WorkspacePageSubject | undefined;
     place?: WorkspacePagePlace | undefined;
+    /*
+     * What they are paged as (OnCallPageAs): responders when left out.
+     * Observers need a record to be told about (OnCallObserverPage).
+     */
+    pageAs?: OnCallPageAs | undefined;
   }): Promise<WorkspacePageOutcome> {
     const record: WorkspacePageRecord | null = data.about?.record || null;
 
     const result: OnCallPageResult = await OnCallPageService.page({
       projectId: data.projectId,
       targets: data.targets,
+      pageAs: data.pageAs,
       about: record
         ? {
             ...WorkspacePageAbout.getRecordAbout(record),
@@ -1332,6 +1457,52 @@ export default class WorkspacePage {
   }
 
   /*
+   * The form's "Page them as" choice (OnCallPageAs), in Slack's modal: for a
+   * page about an incident or an alert that is there - observers are told
+   * about something somebody else responds to. Responders until changed.
+   */
+  public static getPageAsDropdown(data: {
+    blockId: string;
+    initialValue?: OnCallPageAs | undefined;
+  }): WorkspaceDropdownBlock {
+    return {
+      _type: "WorkspaceDropdownBlock",
+      label: WORKSPACE_PAGE_FORM_TEXT.pageAsLabel,
+      blockId: data.blockId,
+      placeholder: WORKSPACE_PAGE_FORM_TEXT.pageAsResponders,
+      options: WorkspacePage.getPageAsChoices(),
+      initialValue: data.initialValue || OnCallPageAs.Responders,
+      description: WORKSPACE_PAGE_FORM_TEXT.pageAsHint,
+    };
+  }
+
+  // The choices of "Page them as", in the order the forms list them.
+  public static getPageAsChoices(): Array<{ label: string; value: string }> {
+    return [
+      {
+        label: WORKSPACE_PAGE_FORM_TEXT.pageAsResponders,
+        value: OnCallPageAs.Responders,
+      },
+      {
+        label: WORKSPACE_PAGE_FORM_TEXT.pageAsObservers,
+        value: OnCallPageAs.Observers,
+      },
+    ];
+  }
+
+  /*
+   * What a submitted "Page them as" holds: the chat sends the picked value,
+   * as a string or a one-item list. Responders for anything else.
+   */
+  public static readPageAs(value: unknown): OnCallPageAs {
+    if (Array.isArray(value)) {
+      return toOnCallPageAs(value[0]);
+    }
+
+    return toOnCallPageAs(value);
+  }
+
+  /*
    * What the person who paged is told, only them, when the place they paged
    * from does not show it all:
    *
@@ -1362,12 +1533,20 @@ export default class WorkspacePage {
     const isPeopleShown: boolean =
       data.isShownAtPlace && result.paged.length > 0;
 
+    // Paged as observers (OnCallObserverPage): kept informed.
+    const asObservers: string = result.isObserverPage ? " as observers" : "";
+    const icon: string = result.isObserverPage ? "👀" : "📟";
+
     if (result.paged.length > 0 && !isPeopleShown) {
       const who: { markdown: MarkdownText; text: string } =
         WorkspacePage.getPagedWho(result.paged);
 
-      lines.push(mdText`📟 Paged ${who.markdown} about ${record}${about}`);
-      textParts.push(`Paged ${who.text} about ${result.record.label}`);
+      lines.push(
+        mdText`${icon} Paged ${who.markdown}${asObservers} about ${record}${about}`,
+      );
+      textParts.push(
+        `Paged ${who.text}${asObservers} about ${result.record.label}`,
+      );
     }
 
     if (result.startedPolicies.length > 0) {
@@ -1383,11 +1562,11 @@ export default class WorkspacePage {
 
       lines.push(
         result.paged.length > 0 && !isPeopleShown
-          ? mdText`Started ${noun} ${WorkspacePage.joinBoldNames(names)} too.`
-          : mdText`📟 Started ${noun} ${WorkspacePage.joinBoldNames(names)} for ${record}${about}`,
+          ? mdText`Started ${noun} ${WorkspacePage.joinBoldNames(names)}${asObservers} too.`
+          : mdText`${icon} Started ${noun} ${WorkspacePage.joinBoldNames(names)}${asObservers} for ${record}${about}`,
       );
       textParts.push(
-        `Started ${noun} ${WorkspacePage.joinNames(names)} for ${result.record.label}`,
+        `Started ${noun} ${WorkspacePage.joinNames(names)}${asObservers} for ${result.record.label}`,
       );
     }
 
@@ -1597,6 +1776,10 @@ export default class WorkspacePage {
    * channel: every run of the alert is shown there too
    * (OnCallPolicyRunMessage). A place that cannot be kept only means the
    * page is not followed there - it is never a reason not to page.
+   *
+   * The place is kept as the workspace names it, whole: a Microsoft Teams
+   * personal chat's id is 130 characters and more, and cut to fit it named
+   * no chat, so every post of the run there failed (issue #9284).
    */
   private static async keepPlace(data: {
     projectId: ObjectID;
@@ -1610,6 +1793,16 @@ export default class WorkspacePage {
         : WorkspaceLiveMessagePageRecordType.Alert,
       data.result.record.id,
     );
+
+    if (
+      !WorkspaceLiveMessages.canKeepPlace({
+        projectId: data.projectId,
+        channelId: data.place.channelId,
+        teamId: data.place.teamId,
+      })
+    ) {
+      return;
+    }
 
     try {
       const kept: Array<WorkspaceLiveMessage> =
@@ -1628,14 +1821,18 @@ export default class WorkspacePage {
       place.workspaceType = data.place.workspaceType;
       place.messageKey = messageKey;
       place.destinationType = data.place.destinationType;
-      place.channelId = data.place.channelId.substring(0, 100);
+      place.channelId = data.place.channelId;
 
-      if (data.place.channelName) {
-        place.channelName = data.place.channelName.substring(0, 100);
+      const channelName: string | undefined = WorkspaceStoredValue.channelName(
+        data.place.channelName,
+      );
+
+      if (channelName) {
+        place.channelName = channelName;
       }
 
       if (data.place.teamId) {
-        place.teamId = data.place.teamId.substring(0, 100);
+        place.teamId = data.place.teamId;
       }
 
       // A place, not a message: it has no id of its own.
@@ -1724,12 +1921,32 @@ export default class WorkspacePage {
   /*
    * "Primary (Nawaz Dhandala on call now)", "Primary (nobody on call now)":
    * a schedule pages whoever is on call in it when the page goes out. A long
-   * name is cut before who is on call is.
+   * name is cut before who is on call is. A schedule another one shares its
+   * name with says what sets it apart after its name (#10314): "Primary ·
+   * Created Nov 5, 2026 (Nawaz Dhandala on call now)" - kept whole, the
+   * name cut before it is.
    */
-  private static toScheduleLabel(name: string, onCall: string): string {
+  private static toScheduleLabel(
+    name: string,
+    onCall: string,
+    twin?: { detail?: string | undefined; separator: string } | undefined,
+  ): string {
     const who: string = onCall
       ? ` (${onCall} on call now)`
       : " (nobody on call now)";
+
+    if (twin?.detail) {
+      return WorkspacePage.toLabel(
+        WorkspaceSharedNames.toLabel({
+          name: name,
+          detail: twin.detail,
+          separator: twin.separator,
+          after: who,
+          maxLength: WORKSPACE_PAGE_MAX_CHOICE_LABEL_LENGTH,
+        }),
+      );
+    }
+
     const room: number = WORKSPACE_PAGE_MAX_CHOICE_LABEL_LENGTH - who.length;
     const shortName: string = name.replace(WHITE_SPACE_RUN, " ").trim();
 
@@ -1742,6 +1959,121 @@ export default class WorkspacePage {
         ? `${shortName}${who}`
         : `${shortName.substring(0, room - 1).trimEnd()}…${who}`,
     );
+  }
+
+  /*
+   * A team's or a policy's label: its name, and for one another of its kind
+   * shares the name with, what sets it apart (#10314), the name cut first.
+   */
+  private static toTwinLabel(
+    name: string,
+    id: ObjectID,
+    twins: WorkspaceTwinDetails,
+  ): string {
+    const detail: string | undefined = twins.details.get(
+      getSharedNameOptionKey(id.toString()),
+    );
+
+    if (!detail) {
+      return WorkspacePage.toLabel(name);
+    }
+
+    return WorkspacePage.toLabel(
+      WorkspaceSharedNames.toLabel({
+        name: name,
+        detail: detail,
+        separator: twins.separator,
+        maxLength: WORKSPACE_PAGE_MAX_CHOICE_LABEL_LENGTH,
+      }),
+    );
+  }
+
+  /*
+   * What sets apart each schedule, team and policy another of its kind
+   * shares its name with, in the words and the zone on the reader's
+   * account - read once, and only when any of the lists holds twins.
+   * Schedules on their own: their labels also say who is on call, so they
+   * show less of a description.
+   */
+  private static async getTwinDetails(data: {
+    schedules: Array<OnCallDutyPolicySchedule>;
+    others: Array<Team | OnCallDutyPolicy>;
+    readerUserId?: ObjectID | undefined;
+  }): Promise<{
+    schedules: WorkspaceTwinDetails;
+    others: WorkspaceTwinDetails;
+  }> {
+    const toOptions: (
+      records: Array<OnCallDutyPolicySchedule | Team | OnCallDutyPolicy>,
+    ) => Array<SharedNameOption> = (
+      records: Array<OnCallDutyPolicySchedule | Team | OnCallDutyPolicy>,
+    ): Array<SharedNameOption> => {
+      return records
+        .filter(
+          (record: OnCallDutyPolicySchedule | Team | OnCallDutyPolicy) => {
+            return Boolean(record.id);
+          },
+        )
+        .map(
+          (
+            record: OnCallDutyPolicySchedule | Team | OnCallDutyPolicy,
+          ): SharedNameOption => {
+            return {
+              value: record.id!.toString(),
+              label: record.name?.toString() || "",
+              sharedName: getSharedNameFacts(record),
+            };
+          },
+        );
+    };
+
+    const schedules: Array<SharedNameOption> = toOptions(data.schedules);
+    const others: Array<SharedNameOption> = toOptions(data.others);
+    const none: WorkspaceTwinDetails = {
+      details: new Map<string, string>(),
+      separator: "",
+    };
+
+    const hasScheduleTwins: boolean = hasSharedNameTwins(schedules);
+    const hasOtherTwins: boolean = hasSharedNameTwins(others);
+
+    if (!hasScheduleTwins && !hasOtherTwins) {
+      return { schedules: none, others: none };
+    }
+
+    const reader: WorkspaceSharedNameReader =
+      await WorkspaceSharedNames.getReader(data.readerUserId);
+
+    return {
+      schedules: hasScheduleTwins
+        ? WorkspaceSharedNames.getTwinDetailsFor({
+            options: schedules,
+            reader: reader,
+            descriptionLength: WORKSPACE_PAGE_SCHEDULE_DESCRIPTION_LENGTH,
+          })
+        : none,
+      others: hasOtherTwins
+        ? WorkspaceSharedNames.getTwinDetailsFor({
+            options: others,
+            reader: reader,
+            descriptionLength: WorkspaceSharedNames.getDescriptionLength(
+              WORKSPACE_PAGE_MAX_CHOICE_LABEL_LENGTH,
+            ),
+          })
+        : none,
+    };
+  }
+
+  /*
+   * What the form says when the name typed first is two schedules', two
+   * teams' or two policies' (#10314): neither is picked for the person, who
+   * picks the one they mean - each told apart in the list.
+   */
+  public static getSharedNameNote(data: {
+    kind: WorkspacePageTargetKind;
+    name: string;
+  }): string {
+    return `More than one ${TARGET_NOUNS[data.kind]} is called ${data.name.trim()}. Pick the one you mean below.`;
   }
 
   // A label a list shows, cut to what Slack shows of an option.

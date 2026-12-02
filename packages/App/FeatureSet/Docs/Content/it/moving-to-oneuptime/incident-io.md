@@ -25,7 +25,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un progetto OneUptime e il diritto di creare ciò che importi.** I proprietari e gli amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
+- **Un progetto OneUptime e il diritto di creare ciò che importi.** I Proprietari del progetto e gli Amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
 - **Una chiave API di incident.io che può solo visualizzare i dati.** L'importazione non scrive mai in incident.io, quindi la chiave non ha bisogno di permessi per creare, modificare o gestire nulla.
 
 ## Importa il tuo account incident.io
@@ -54,9 +54,9 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | In incident.io | In OneUptime | Come |
 | --- | --- | --- |
 | Utenti | Membri del progetto | Abbinati per indirizzo email. Chi non è ancora nel progetto viene invitato nel team che scegli. Gli utenti disattivati non vengono importati. |
-| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. |
-| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e lo stesso orario di lavoro, nel fuso orario della pianificazione. Viene importata la versione della rotazione in vigore ora. |
-| Percorsi di escalation | Policy di reperibilità | Ogni livello diventa una regola di escalation che avvisa le stesse pianificazioni, gli stessi utenti e team, dopo la stessa attesa. Una ripetizione diventa le ripetizioni della policy, e da una diramazione viene importato il primo percorso. |
+| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. Se due team hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Platform 2`, e il report indica il nome con cui è stato creato. |
+| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e lo stesso orario di lavoro, nel fuso orario della pianificazione. Viene importata la versione della rotazione in vigore ora. Se due pianificazioni hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
+| Percorsi di escalation | Policy di reperibilità | Ogni livello diventa una regola di escalation che avvisa le stesse pianificazioni, gli stessi utenti e team, dopo la stessa attesa. Una ripetizione diventa le ripetizioni della policy, e da una diramazione viene importato il primo percorso. Se due percorsi di escalation hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
 | Servizi del catalogo | Servizi | Le voci dei tuoi tipi di catalogo della categoria servizio, create nel catalogo servizi. Le voci archiviate vengono escluse. |
 | Gravità | Gravità degli incidenti | Create nell'ordine di incident.io, la più grave per prima. Una gravità il cui nome è già nel progetto viene usata così com'è. |
 | Stati | Stati degli incidenti | Uno stato di triage corrisponde allo stato in cui OneUptime avvia gli incidenti, e uno stato chiuso a quello in cui vengono risolti. Gli stati attivi e in pausa vengono creati tra Riconosciuto e Risolto. |
@@ -68,7 +68,7 @@ Una rotazione con più persone reperibili contemporaneamente diventa una pianifi
 ## Cosa non viene importato
 
 - **Incidenti, avvisi e la loro cronologia.** OneUptime parte dalla tua configurazione, non dai tuoi incidenti passati.
-- **Workflow, pagine di stato, alert route e integrazioni.** Indirizza invece i tuoi monitor e le fonti di avvisi verso OneUptime, come descritto in [Completa il passaggio](#completa-il-passaggio).
+- **Flussi di lavoro, pagine di stato, alert route e integrazioni.** Indirizza invece i tuoi monitor e le fonti di avvisi verso OneUptime, come descritto in [Completa il passaggio](#completa-il-passaggio).
 - **I campi personalizzati le cui opzioni vengono dal catalogo,** e gli stati per cui OneUptime non ha uno stato: declined, merged, canceled e learning.
 - **Le sostituzioni delle pianificazioni e le modifiche a una rotazione previste per più avanti.** L'anteprima nomina ogni modifica prevista, così puoi farla in OneUptime al momento giusto.
 - **I passaggi di escalation senza un equivalente esatto in OneUptime.** Un passaggio che pubblica in un canale Slack o Microsoft Teams viene escluso, perché in OneUptime lo fanno le regole di notifica dell'area di lavoro, e lo stesso vale per un passaggio che passa a un altro percorso di escalation. Un passaggio che avvisa chi sarà reperibile dopo viene importato come la cosa più vicina che OneUptime ha, e l'anteprima indica cosa cambia.
@@ -79,7 +79,7 @@ Un'importazione crea al massimo 2.000 record: al massimo 500 persone, 200 team, 
 
 Su OneUptime Cloud, i record che il tuo piano non include vengono mostrati come non importati, con il piano che richiedono.
 
-Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I proprietari e gli amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
+Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I Proprietari del progetto e gli Amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
 
 ## Completa il passaggio
 
@@ -89,6 +89,9 @@ Apri ogni pianificazione in **Reperibilità** > **Pianificazioni di reperibilit�
 
 ### Assicurati che tutti possano essere avvisati
 Le persone invitate accettano l'invito, poi aggiungono un numero di telefono, un indirizzo email o l'app mobile su cui essere avvisate. **Reperibilità** > **Prontezza** mostra chi non è ancora raggiungibile.
+
+### Invia una chiamata di test
+Nel report, seleziona **Testa questa policy** per avvisare una volta una policy importata, senza un incidente: ogni messaggio dice TEST. Se le policy sono più di una, scegline prima una.
 
 ### Prosegui la numerazione dei tuoi incidenti
 Se il tuo team indica gli incidenti per numero, fai partire quelli di OneUptime dopo il tuo ultimo in incident.io: in **Incidenti** > **Impostazioni** > **Numerazione**, imposta **Numero successivo dell'incidente** nella scheda **Numero successivo** al numero successivo. Così un numero non indica mai due incidenti diversi.

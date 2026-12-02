@@ -3,7 +3,7 @@
 [Helm 차트](https://artifacthub.io/packages/helm/oneuptime/oneuptime)로 Kubernetes에 자체 호스팅하는 OneUptime의 CPU, 메모리, 디스크를 계획합니다. 세 데이터 저장소(**ClickHouse**, **PostgreSQL**, **Valkey**)와 애플리케이션을 따로 사이징하고, 아래 단계 중 하나에서 시작해 실제 수치가 나오면 조정하세요.
 
 > [!IMPORTANT]
-> 차트의 기본값은 프로덕션용 사이징이 아닙니다. 기본으로 실행되는 서비스는 **CPU와 메모리의 요청이나 제한을 설정하지 않으며**, PostgreSQL과 ClickHouse는 **25 Gi**의 작은 볼륨을 받습니다. 어떤 클러스터에도 차트를 설치할 수 있게 하기 위해서입니다. 시험 사용을 넘어서는 경우에는 이 페이지의 수치를 사용해 리소스와 스토리지를 직접 설정하세요.
+> 차트의 기본값은 프로덕션용 사이징이 아닙니다. Valkey를 제외하면, 기본으로 실행되는 서비스는 **CPU와 메모리의 요청이나 제한을 설정하지 않으며**, PostgreSQL과 ClickHouse는 **25 Gi**의 작은 볼륨을 받습니다. 어떤 클러스터에도 차트를 설치할 수 있게 하기 위해서입니다. 시험 사용을 넘어서는 경우에는 이 페이지의 수치를 사용해 리소스와 스토리지를 직접 설정하세요.
 
 대신 서버 한 대에 Docker Compose로 설치했나요? 사이징이 더 간단합니다. [요구 사항](/docs/installation/docker-compose#요구-사항)을 참고하세요(메모리 16 GB, 8코어, 디스크 400 GB 권장).
 
@@ -38,7 +38,7 @@ flowchart TB
 | 데이터 저장소 | 저장하는 것 | 크기를 정하는 것 |
 | --- | --- | --- |
 | **ClickHouse** | 모든 텔레메트리(로그, 메트릭, 트레이스, 예외, 프로필) | 텔레메트리의 **수집 속도 × 보존 기간**. 스토리지의 약 95%를 차지하며 가장 큰 비용입니다. |
-| **PostgreSQL** | 구성과 상태(모니터, 인시던트, 알림, 사용자, 팀, 프로젝트, 워크플로, 상태 페이지, 대시보드) | 텔레메트리 양이 아닌 **엔터티 수와 기록**. 천천히 커집니다. |
+| **PostgreSQL** | 구성과 상태(모니터, 인시던트, 경고, 사용자, 팀, 프로젝트, 워크플로, 상태 페이지, 대시보드) | 텔레메트리 양이 아닌 **엔터티 수와 기록**. 천천히 커집니다. |
 | **Valkey** | 캐시, 작업 큐, 세션 | **큐 깊이와 활성 세션**. 메모리에 좌우되며 크지 않습니다. 원본 데이터 저장소가 아닙니다. |
 
 OneUptime은 실행에 객체 스토리지(S3, MinIO)가 전혀 필요 없으며, 오래된 텔레메트리를 객체 스토리지로 옮기지도 않습니다. 객체 스토리지는 객체 스토리지로 백업하기로 선택한 경우에만 필요합니다. CloudNativePG용 Barman Cloud 플러그인이나 ClickHouse용 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)이 그렇습니다. 차트 자체의 CloudNativePG 백업(`postgresOperator.cnpg.backup`)은 볼륨 스냅샷을 찍으며 객체 스토리지가 필요 없습니다. CloudNativePG는 오래된 스냅샷을 지우지 않으므로 직접 정리하세요. 그러지 않으면 계속 쌓입니다.
@@ -80,13 +80,15 @@ ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days ×
 
 ## PostgreSQL: 구성과 상태
 
-PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하므로 천천히 커지고 ClickHouse에 비해 작게 유지됩니다. 대규모 설치도 보통 수십 GB 수준입니다. 소규모 설치에는 기본 **25 Gi** 볼륨으로 충분하며, 대규모 설치에는 인시던트와 알림 기록의 여유분을 포함해 50–100 GB를 계획하세요.
+PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하므로 천천히 커지고 ClickHouse에 비해 작게 유지됩니다. 대규모 설치도 보통 수십 GB 수준입니다. 소규모 설치에는 기본 **25 Gi** 볼륨으로 충분하며, 대규모 설치에는 인시던트와 경고 기록의 여유분을 포함해 50–100 GB를 계획하세요.
+
+해결된 인시던트와 경고는 각 프로젝트가 보존 기간을 고를 때까지 남습니다. 모든 프로젝트에 한도를 두려면 **Admin Dashboard → 설정 → 서버 → 데이터 보존**에서 **최대 보존 기간**을 설정하세요. [서버 전체 한도](/docs/incidents/settings#서버-전체-한도)를 참고하세요.
 
 앱, 워커, 프로브의 복제본이 많으면 스토리지보다 데이터베이스 연결이 먼저 부족해질 수 있습니다. 파드마다 기본적으로 최대 50개의 연결을 열고, 함께 제공되는 PostgreSQL은 500개까지 허용합니다. 바로 이런 경우를 위해 차트에는 선택 사항인 연결 풀러 **PgBouncer**(`pgbouncer.enabled`)가 들어 있습니다. 복제본이 많은 설치에서는 켜세요.
 
 ## Valkey: 캐시, 큐, 세션
 
-캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요.
+캐시 계층은 Redis 7.2의 BSD 라이선스 포크인 [Valkey](https://valkey.io)를 캐시, 작업 큐, 세션 저장소로 실행합니다. Redis 프로토콜을 쓰는 서버라면 무엇이든 대신 쓸 수 있으며, 아래 사이징은 어느 쪽에나 적용됩니다. Valkey는 **메모리에 좌우되며**, 영속성은 **기본적으로 꺼져 있습니다**. 원본 데이터 저장소가 아니므로 다시 만들 수 있습니다. 큐 깊이와 동시 세션 수로 사이징하세요. 대부분의 설치에는 메모리 2–8 GB면 충분합니다. 차트는 Valkey에 4 Gi의 메모리 제한을 주고 데이터를 그 75%인 3 GiB(`valkey.maxmemory`)로 제한하며, 여기에 이르면 쓰기를 거부합니다. 축출 정책이 `noeviction`이므로, 지속적인 부하로 큐가 밀리면 메모리를 지켜보세요.
 
 ## 애플리케이션 컴퓨팅
 
@@ -100,7 +102,55 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 | 인그레스 게이트웨이 | `nginx` | 요청량 |
 | 텔레메트리 라이터(켠 경우) | `telemetryWriter` | 부하에 따라 커지지 않습니다. 모든 텔레메트리 삽입을 ClickHouse로 묶어 보내므로 ClickHouse가 감당할 수 있는 양에 맞춰 사이징합니다 |
 
-차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. 아직 KEDA가 없는 클러스터에서는 첫 설치에 추가 단계가 필요합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
+모두 Node.js로 실행되며, Node.js는 힙 크기를 컨테이너의 메모리 제한(`resources.limits.memory`)에 맞춥니다. 제한의 75%이며, 최소 256 MB, 최대 8096 MB입니다. 제한이 없으면 힙은 8096 MB까지 커질 수 있습니다. 제한의 나머지는 Node.js가 힙 밖에서 쓰는 메모리를 위한 것입니다. 힙 크기를 직접 정하려면 `NODE_OPTIONS`를 `--max-old-space-size=` 뒤에 MB 단위 크기를 붙인 값으로 서비스의 `extraEnv`에서 설정하세요(Docker Compose에서는 오버라이드 파일에서 서비스의 `environment`에 설정합니다). 이 값이 제한에서 정해지는 크기보다 우선합니다.
+
+차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. 아직 KEDA가 없는 클러스터에서는 첫 설치에 추가 단계가 필요합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
+
+## 많은 모니터 운영하기
+
+각 프로브의 각 워커는 확인할 때가 된 모니터를 배치 단위로 앱 파드에 요청하고, 때가 된 모니터는 정확히 하나의 워커에게만 넘어갑니다. 매분 확인하는 모니터는 모두 매분이 시작될 때 함께 때가 되므로, 중요한 것은 1분 분량의 모니터를 얼마나 빨리 나눠 주느냐입니다. 아래 수치는 39,700개의 모니터(매분 확인하는 28,200개와 5분마다 확인하는 11,500개)를 복제본 20개짜리 프로브 하나로, 바쁜 데이터베이스처럼 모든 데이터베이스 문을 유휴 머신보다 50 ms 또는 100 ms 느리게 만든 상태에서 측정한 것입니다.
+
+### 모니터를 더 큰 배치로 나눠 주기
+
+각 프로브의 가져오기 한도(Helm 차트에서는 `monitorFetchLimit`, 그 밖에서는 `PROBE_MONITOR_FETCH_LIMIT`)를 10에서 50으로 올리세요. 그러면 요청마다 거의 같은 비용으로 다섯 배의 모니터를 나눠 줍니다. 앱 파드 세 개와 50 ms 느린 문에서 매분의 모니터 28,200개는 19초 안에 나눠졌고(한도 10에서는 44초), 5분마다 때가 되는 39,700개도 19초 안에 나눠졌습니다(한도 10에서는 57초). 이때 프로브 복제본 하나는 워커 수 × 가져오기 한도만큼의 확인을 동시에 실행하며, 워커가 3개라면 150개입니다. 그만큼의 메모리를 주거나 복제본을 추가하세요.
+
+```yaml
+probes:
+  one:
+    monitoringWorkers: 3
+    monitorFetchLimit: 50
+```
+
+### 스케줄링 한도는 기본값으로 두기
+
+`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS`(`app.probeSchedulingMaxConcurrentRequests`)는 각 앱 파드가 동시에 처리하는 프로브 요청 수로, 데이터베이스 풀의 5분의 1인 50개 중 10개입니다. 한도는 파드마다 따로 있으므로 추가한 앱 파드는 자기 한도를 함께 가져옵니다. 39,700개가 모두 한꺼번에 때가 되고 문이 100 ms 느린 상태에서, 프로브 하나가 앱 파드 하나에서 초당 313개의 모니터를 받았고, 세 개에서는 659개, 여섯 개에서는 763개를 받았으며, 한도를 20으로 올리자 7% 늘었습니다. 프로브가 하나뿐이면 파드의 모든 슬롯을 쓸 수 있고, 경쟁하는 프로브끼리는 슬롯을 공정하게 나눕니다. Test Monitor 실행에는 전용 슬롯 2개가 있어서, 모니터가 아무리 바빠도 테스트는 프로브의 10초 주기 안에 프로브에 도착합니다. 데이터베이스에 여유가 있는데도 프로브 요청이 계속 슬롯을 기다릴 때만 한도를 올리고, 그때는 파드의 데이터베이스 풀도 함께 늘리세요.
+
+### 프로브 하나 또는 여러 개
+
+각 모니터는 확인해야 하는 위치의 프로브에 두세요. 때가 된 모니터는 동시에 요청하는 복제본이 몇 개든 그 프로브의 복제본 하나에게만 넘어가므로, 복제본이 많은 프로브 하나도 프로브 여러 개만큼 잘 따라갑니다. 모니터가 늦는데 슬롯을 기다리는 요청이 없다면 프로브가 부족한 것입니다. 복제본을 추가하거나, KEDA가 각 프로브를 때가 된 모니터 수에 따라 스케일하게 하세요.
+
+### 프로브가 기다리는 것을 기준으로 오토스케일하기
+
+앱 포트의 `/metrics/probe-scheduling`은 지난 1분 동안 모든 앱 파드가 본 상황을 합산합니다. CPU와 메모리에 더해 그 `queueDepth`를 기준으로 KEDA로 앱 파드를 스케일하고, 모니터가 늦게 나눠지면 경고를 보내세요.
+
+```yaml
+keda:
+  enabled: true
+app:
+  keda:
+    enabled: true
+    probeSchedulingQueueDepthThreshold: 5
+```
+
+| 필드 | 의미 |
+| --- | --- |
+| `queueDepth` | 지금 모든 앱 파드에서 슬롯을 기다리는 프로브 요청 수. 몇 분 동안 0보다 크면 앱 파드를 추가하세요. |
+| `slotWaitP95Ms` | 가장 바쁜 앱 파드에서 요청이 슬롯을 기다린 시간. |
+| `refusalsPerMinute` | 바쁘다는 응답을 받은 프로브 요청 수. |
+| `reconnectsAskedPerMinute` | 다음 요청이 다른 앱 파드로 갈 수 있도록 프로브의 연결에 다시 연결하라고 요청한 응답 수. 앱 파드가 밀려 있는 동안 초당 몇 번입니다. 몇 분 동안 0보다 크면 앱 파드를 추가하세요. |
+| `dispatchLagP95Seconds` | 간격에 따라 때가 된 시점부터 모니터가 얼마나 늦게 나눠졌는지. 기다리는 요청이 없는데 가장 짧은 간격에 가깝다면 프로브 복제본을 추가하세요. |
+| `monitorsLateByAnIntervalPerMinute` | 꼬박 한 간격 늦게 나눠진 모니터 수, 즉 건너뛴 확인. |
+| `monitorTestWaitP95Seconds` | Test Monitor 실행이 프로브를 기다린 시간. |
 
 ## 시작 단계
 
@@ -130,7 +180,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 | **Valkey** | 차트는 Valkey를 복제하지 않습니다. 자동 장애 조치가 되는 외부 관리형 Redis나 Valkey를 OneUptime이 가리키게 하세요(`externalValkey`). OneUptime은 단일 호스트와 포트에 연결하므로, 클러스터 모드 엔드포인트가 아니라 서비스의 기본 엔드포인트를 사용하세요. |
 
 > [!WARNING]
-> 기존 설치에서 두 오퍼레이터 중 하나를 켜면 비어 있는 새 데이터베이스가 시작됩니다. 어느 쪽도 대체하는 단일 인스턴스 데이터베이스의 데이터를 복사하지 않습니다. 차트 가이드에 설명된 대로 데이터를 마이그레이션하세요. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다.
+> 기존 설치에서 두 오퍼레이터 중 하나를 켜면 비어 있는 새 데이터베이스가 시작됩니다. 어느 쪽도 대체하는 단일 인스턴스 데이터베이스의 데이터를 복사하지 않습니다. 차트 가이드에 설명된 대로 데이터를 마이그레이션하세요. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다.
 
 ## 보존 기간과 스토리지에 미치는 영향
 

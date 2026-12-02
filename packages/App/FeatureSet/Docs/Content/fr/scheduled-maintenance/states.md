@@ -1,6 +1,6 @@
 # États de la maintenance
 
-Chaque événement de maintenance planifiée est dans un seul **état** : où en sont les travaux, de prévus à validés. Les états décident de ce que OneUptime fait de l'événement : quand ses moniteurs cessent d'être vérifiés, ce que montrent vos pages de statut, quand ses rappels s'arrêtent. Cette page présente les quatre états avec lesquels démarre chaque projet, ce qui fait passer un événement de l'un à l'autre et comment ajouter vos propres étapes.
+Chaque événement de maintenance est dans un seul **état** : où en sont les travaux, de prévus à validés. Les états décident de ce que OneUptime fait de l'événement : quand ses moniteurs cessent d'être vérifiés, ce que montrent vos pages de statut, quand ses rappels s'arrêtent. Cette page présente les quatre états avec lesquels démarre chaque projet, ce qui fait passer un événement de l'un à l'autre et comment ajouter vos propres étapes.
 
 :::cards
 - [Les états initiaux](#les-états-initiaux): Planifié, En cours, Terminé et Achevé.
@@ -37,7 +37,7 @@ flowchart TB
 Le modèle `ScheduledMaintenanceState` a `name`, `description`, `color` et `order`, plus quatre indicateurs : `isScheduledState`, `isOngoingState`, `isEndedState` et `isResolvedState`. OneUptime lit les indicateurs et l'ordre, jamais le nom, vous pouvez donc renommer **Achevé** en « Validé » sans rien casser.
 
 > [!TIP]
-> La liste se trouve sous **Maintenance planifiée → Paramètres → État de l'événement**. **Paramètres** est replié au départ dans le menu latéral : dépliez-le d'abord.
+> La liste se trouve sous **Maintenance planifiée → Paramètres → État de la maintenance**. **Paramètres** est replié au départ dans le menu latéral : dépliez-le d'abord.
 
 ## Les états initiaux
 
@@ -72,9 +72,9 @@ Les boutons de l'en-tête portent le nom de vos états. Tant que l'événement a
 
 Un événement démarre quand il passe d'un état où il attend à **En cours**, ou directement à l'un de vos états placé entre **En cours** et **Terminé**. Alors :
 
-- **Ses moniteurs cessent d'être vérifiés** et passent à son **Changer le statut du moniteur en**, s'il en a un. Un moniteur que vous ajoutez à l'événement pendant les travaux change aussi.
+- **Ses moniteurs cessent d'être vérifiés** et passent à son **Changer le statut du moniteur en**, s'il en a un, sauf si un incident déclaré à la main ou un autre événement retient l'un d'eux dans un statut plus grave. Un moniteur que vous ajoutez à l'événement pendant les travaux change aussi. S'il n'en a pas, ils gardent leur statut, et leur disponibilité, leurs pages de statut et leurs SLO excluent ce temps jusqu'à la fin de l'événement.
 - **Ses pages de statut le listent comme en cours**, et ses abonnés sont prévenus : à son heure si **Lorsque l'événement commence** est activé, et à la main selon ce que dit **Notifier les abonnés de la page de statut** dans la boîte de dialogue.
-- **Ses propriétaires sont prévenus**, s'ils ont activé la notification de changement d'état, et l'événement apparaît sous **Événements en cours**.
+- **Ses propriétaires sont prévenus**, s'ils ont activé la notification de changement d'état, et l'événement apparaît sous **Événements de maintenance en cours**.
 
 Un événement se termine quand il passe d'un état où il est en cours à **Terminé**, **Achevé** ou l'un de vos états placé après **Terminé**. Ses moniteurs sont alors de nouveau vérifiés et reviennent à « opérationnel », sauf si un autre événement en cours les retient encore, et ses abonnés sont prévenus de la même façon : à son heure si **Lorsque l'événement se termine** est activé, et à la main selon ce que dit la boîte de dialogue.
 
@@ -91,7 +91,7 @@ L'avis indique l'heure prévue et l'état que l'événement n'a pas encore attei
 
 ## L'ordre est imposé
 
-Chaque changement d'état est vérifié par rapport à la liste, quel qu'en soit l'auteur : le tableau de bord, Slack, Microsoft Teams, l'API, Terraform, un workflow ou OneUptime lui-même.
+Chaque changement d'état est vérifié par rapport à la liste, quel qu'en soit l'auteur : le tableau de bord, Slack, Microsoft Teams, l'API, Terraform, un flux de travail ou OneUptime lui-même.
 
 - **Les retours en arrière sont refusés**, avec un message qui nomme les deux états : "Scheduled Maintenance cannot transition to Scheduled state from Ongoing state because Scheduled is before Ongoing in the order of scheduled maintenance states."
 - **Passer à l'état dans lequel il est déjà est refusé** : "Scheduled Maintenance state cannot be same as previous state."
@@ -106,7 +106,7 @@ Un état que vous ajoutez est une étape que votre équipe franchit et que les q
 :::steps
 ### Ouvrir la liste des états
 
-Allez dans **Maintenance planifiée → Paramètres → État de l'événement**. La carte **États de maintenance planifiée** liste vos états dans leur ordre. Chaque ligne affiche sa couleur et son nom, ce que vaut un événement qui s'y trouve (colonne **Compte comme**) et sa description.
+Allez dans **Maintenance planifiée → Paramètres → État de la maintenance**. La carte **États de maintenance planifiée** liste vos états dans leur ordre. Chaque ligne affiche sa couleur et son nom, ce que vaut un événement qui s'y trouve (colonne **Compte comme**) et sa description.
 
 ### Créer l'état
 

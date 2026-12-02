@@ -5,7 +5,7 @@
  *     side menu - All Events, the Maintenance Calendar with its filter
  *     chips, external calendars and Subscribe to calendar dialog, and
  *     Calendar Settings (any path but the two below);
- *   - StatusPageFixture.js: a status page's Scheduled Events list and an
+ *   - StatusPageFixture.js: a status page's Scheduled Maintenance list and an
  *     event's page, with Subscribe to calendar and Add to calendar
  *     (/status-page/<id>/scheduled-events... and /scheduled-events...).
  *
@@ -17,6 +17,9 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { createConfig } = require("../../Common/UI/esbuild-config.js");
+const {
+  dashboardLocalesPlugin,
+} = require("../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../..");
@@ -38,6 +41,8 @@ const config = createConfig({
       "packages/Common/node_modules/react-dom",
     ),
   },
+  // The locales as the Dashboard's own build ships them (#8366).
+  additionalPlugins: [dashboardLocalesPlugin()],
 });
 config.entryPoints = [
   path.join(__dirname, "Fixture.js"),

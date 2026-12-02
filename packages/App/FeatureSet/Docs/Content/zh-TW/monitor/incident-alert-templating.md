@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### 開啟監測器的條件
 
-前往 **監測器**，開啟該監測器，然後在其側邊選單中點選 **條件**。點選 **編輯監測條件**。
+前往 **監測器**，開啟該監測器，然後在其側邊選單中點選 **條件**。點選 **編輯條件**。
 
 ### 開啟事件或警示
 
@@ -196,7 +196,7 @@ Alerts for payments:
 | `requestMethod` | HTTP 方法，例如 `POST`。 | `string` |
 | `incomingRequestReceivedAt` | 收到請求的時間，以 ISO 8601 時間戳記表示。 | `string` |
 
-當條件開啟了 **Group incidents and alerts by a payload field** 時，分組鍵也會成為變數，以分組路徑的 **最後一段** 命名：依 `requestBody.alerts[*].labels.alertname` 分組會得到 `{{alertname}}`，依 `requestBody.alerts[*].fingerprint` 分組會得到 `{{fingerprint}}`。完整的 `requestBody` 仍在旁邊可用。
+當條件開啟了 **依酬載欄位將事件和警示分組** 時，分組鍵也會成為變數，以分組路徑的 **最後一段** 命名：依 `requestBody.alerts[*].labels.alertname` 分組會得到 `{{alertname}}`，依 `requestBody.alerts[*].fingerprint` 分組會得到 `{{fingerprint}}`。完整的 `requestBody` 仍在旁邊可用。
 
 > [!NOTE]
 > `[*]` 只在分組路徑欄位中有效。在範本中它什麼也讀不到，因此預留位置會原樣保留。`{{requestBody.alerts[0].annotations.summary}}` 一律讀取酬載中的第一個警示，而不是事件所針對的那個警示：請使用分組變數和酬載的共用欄位，例如 `commonLabels` 和 `commonAnnotations`。請參閱 [傳入請求監測器](/docs/monitor/incoming-request-monitor)。
@@ -367,7 +367,7 @@ Alerts for payments:
 - 上傳到 Slack 需要應用程式的 `files:write` 權限。如果你的工作區在 OneUptime 要求該權限之前就已連接 Slack，請在 **專案設定 → 工作區 → Slack** 中重新連接 Slack(在自行託管的伺服器上，請先為你的 Slack 應用程式加入該權限——請參閱 [Slack 整合](/docs/self-hosted/slack-integration#訊息中的圖片))。
 - 聊天無法顯示的螢幕截圖——WebP、超出上述限制的螢幕截圖、被 Slack 或 Teams 拒絕的螢幕截圖，或透過傳入 Webhook 傳送的訊息中的任何螢幕截圖——會顯示為其替代文字，沒有替代文字時顯示為 "[image]"，所以請為每張圖片提供替代文字。圖片的 base64 永遠不會進入聊天。
 - 只有你在範本中撰寫的圖片才會顯示。受監控的頁面或指令碼所回報的值(錯誤訊息、日誌行)中的圖片仍會顯示為文字(請參閱 [描述和補救備註中的值](#描述和補救備註中的值))。
-- OneUptime AI 讀取的是螢幕截圖周圍的文字，而不是螢幕截圖本身。調查、起草的事後檢討或備註、執行手冊的 AI 步驟或工作流程的 AI 步驟交給模型的內容中，圖片位置會有一段簡短的說明，例如 `[image omitted: PNG, 340 KB]`：模型讀取的是文字而不是圖片，而螢幕截圖的 base64 每次呼叫都會佔用數十萬個權杖。調查的活動記錄會說明省略了什麼。
+- OneUptime AI 讀取的是螢幕截圖周圍的文字，而不是螢幕截圖本身。調查、起草的事後檢討或備註、運行手冊的 AI 步驟或工作流程的 AI 步驟交給模型的內容中，圖片位置會有一段簡短的說明，例如 `[image omitted: PNG, 340 KB]`：模型讀取的是文字而不是圖片，而螢幕截圖的 base64 每次呼叫都會佔用數十萬個權杖。調查的活動記錄會說明省略了什麼。
 
 若要顯示每次失敗執行的螢幕截圖，請把圖片放進迴圈中。這裡指令碼把每張螢幕截圖儲存為 `screenshots["failure"]`：
 
@@ -416,6 +416,11 @@ Alerts for payments:
 | `trapOid` | Trap 的 OID。僅在 SNMP trap 觸發檢查時。 | `string` |
 | `trapSourceIp` | Trap 的來源位址。僅在 SNMP trap 觸發檢查時。 | `string` |
 | `trapVarbinds` | Trap 的 varbind，每個形如 `{oid, value}`。僅在 SNMP trap 觸發檢查時。 | `Array<Object>` |
+| `trapInterface` | Trap 所涉及的介面：trap 攜帶的名稱，否則為裝置上次走訪為其索引記錄的名稱。僅在 SNMP trap 觸發檢查時。 | `string` |
+| `trapAlarmCounter` | 在 RMON 警報 trap（MDS 連接埠監控警報）中，越過臨界值的計數器。其他 trap 為空。 | `string` |
+| `trapAlarmDirection` | 在 RMON 警報 trap 中，為 `rising` 或 `falling`。其他 trap 為空。 | `string` |
+| `trapAlarmValue` | 在 RMON 警報 trap 中，計數器越過臨界值時的值。其他 trap 為空。 | `string` |
+| `trapAlarmThreshold` | 在 RMON 警報 trap 中，計數器越過的臨界值。其他 trap 為空。 | `string` |
 
 網路設備在每次輪詢時都會被 ping，只有在有認證資訊時才會透過 SNMP 走訪，因此 **在上面的變數中，僅支援 ping 的設備只會填入 `isOnline`**：其他所有變數都來自 SNMP 走訪，沒有走訪時會原樣保留。在可能用於沒有認證資訊之設備的範本中，請以 `{{isOnline}}` 和設備的名稱開頭。每種輪詢收集哪些內容，請參閱 [網路設備監測器](/docs/monitor/network-device-monitor#一次輪詢實際做了什麼)。
 
@@ -452,17 +457,17 @@ Alerts for payments:
 
 ### 指標和基礎設施監測器
 
-Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenStack、VMware、Ceph、Storage Array 和 IoT Device 監測器各有一個自己的變數：
+Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenStack、VMware、XCP-ng、Ceph、儲存陣列 和 IoT 裝置 監測器各有一個自己的變數：
 
 | 變數 | 內容 | 類型 |
 | --- | --- | --- |
 | `metricName` | 監測器的第一個查詢所讀取的指標名稱，例如 `container.cpu.time`。 | `string` |
 
-分組時，它們還有每個 **分組依據** 屬性的值以及 `seriesLabels`：請參閱 [分組監測器的值](#分組監測器的值)。IoT Device 監測器的範本依裝置分組，因此用範本建立的監測器還有 `{{device.id}}`。
+分組時，它們還有每個 **分組依據** 屬性的值以及 `seriesLabels`：請參閱 [分組監測器的值](#分組監測器的值)。IoT 裝置 監測器的範本依裝置分組，因此用範本建立的監測器還有 `{{device.id}}`。
 
 ### 其他監測器類型
 
-Logs、Traces、Exceptions、Security Events、AI / LLM 和 SQL Query 監測器沒有自己的變數。請使用 [所有監測器都有的變數](#所有監測器都有的變數)，在分組的 Logs 監測器上還可以使用 [分組的值](#分組監測器的值)。
+Logs、Traces、Exceptions、安全事件、AI / LLM 和 SQL 查詢 監測器沒有自己的變數。請使用 [所有監測器都有的變數](#所有監測器都有的變數)，在分組的 Logs 監測器上還可以使用 [分組的值](#分組監測器的值)。
 
 ## 範例
 

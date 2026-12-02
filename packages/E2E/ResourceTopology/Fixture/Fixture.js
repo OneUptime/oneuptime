@@ -35,9 +35,9 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import VMwareLayout from "../../../App/FeatureSet/Dashboard/src/Pages/VMware/View/Layout";
@@ -391,6 +391,13 @@ const store = {
     },
   ],
   VMwareResource: estate.vmwareRows,
+  /*
+   * The project's VMware health rules (#11157): none, as the server answers
+   * for a project that has not opened VMware > Settings > Health Rules (it
+   * makes the row there), so the vCenter's map judges by the defaults.
+   */
+  VMwareHealthSetting: [],
+  VMwareHealthRuleOverride: [],
   KubernetesCluster: [
     {
       _id: IDS.kubernetes,
@@ -512,9 +519,36 @@ const store = {
   Incident: incidents,
   Alert: alerts,
   ScheduledMaintenance: [],
-  // What the Recommendations menu item reads: no monitors, nothing dismissed.
+  /*
+   * What the Recommendations menu item weighs: no monitors (the coverage it
+   * asks the server for, POST /monitor/recommendation-coverage), nothing
+   * dismissed, and no connection reading the account - none of its
+   * resources names one - so each window is its template's (#10028).
+   */
   Monitor: [],
   RecommendationDismissal: [],
+  CloudConnection: [],
+  /*
+   * The project's first data of each kind (its activation milestones): the
+   * master Topology page reads the first traces, which its services sent.
+   */
+  ProjectMilestone: [
+    {
+      _id: uuid("55000000", 1),
+      milestone: "first_traces_received",
+      reachedAt: fresh,
+    },
+    {
+      _id: uuid("55000000", 2),
+      milestone: "first_logs_received",
+      reachedAt: fresh,
+    },
+    {
+      _id: uuid("55000000", 3),
+      milestone: "first_metrics_received",
+      reachedAt: fresh,
+    },
+  ],
 };
 
 const INVENTORY_TABLES = new Set([
@@ -716,7 +750,11 @@ async function handleApi(method, options) {
   ) {
     if (failuresLeft > 0) {
       failuresLeft--;
-      return new HTTPErrorResponse(500, { message: "Could not read this." }, {});
+      return new HTTPErrorResponse(
+        500,
+        { message: "Could not read this." },
+        {},
+      );
     }
     const rows = estate.openstackRows;
     const hosts = {};
@@ -793,6 +831,17 @@ async function handleApi(method, options) {
     });
   }
 
+  // Which recommended monitors a monitor covers, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -819,14 +868,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

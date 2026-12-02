@@ -15,9 +15,11 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import { getDateDisplayLanguage } from "Common/Types/DateLanguage";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -290,7 +292,7 @@ const ProxmoxRateChart: FunctionComponent<ComponentProps> = (
     return (
       <ChartRefetchFrame isRefetching={isLoading} refetchError={error}>
         <div
-          className="flex select-none items-center justify-center text-sm text-gray-400"
+          className="flex select-none items-center justify-center text-sm text-gray-500"
           style={{ height: `${heightInPx}px` }}
           onDoubleClick={zoom?.onTimeRangeReset}
         >
@@ -322,8 +324,11 @@ const ProxmoxRateChart: FunctionComponent<ComponentProps> = (
       min: 0,
       max: "auto",
       precision: YAxisPrecision.NoDecimals,
-      formatter: (value: number): string => {
-        return ValueFormatter.formatValue(value, yAxisUnit);
+      formatter: (value: number, precision?: ValueAxisPrecision): string => {
+        return ValueFormatter.formatValue(value, yAxisUnit, {
+          language: getDateDisplayLanguage(),
+          step: precision?.step,
+        });
       },
     },
   };

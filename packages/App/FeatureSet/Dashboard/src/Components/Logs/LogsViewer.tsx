@@ -2,6 +2,8 @@ import Includes from "Common/Types/BaseDatabase/Includes";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import LogsViewer, {
   LogsSortField,
   LiveLogsOptions,
@@ -30,6 +32,7 @@ import TelemetryLoadErrorUtil, {
 import {
   ATTRIBUTE_FACET_PREFIX,
   applyTypedLogFilterToRequest,
+  buildLogsAggregateScope,
   buildLogsHistogramRequest,
   getLogsChosenFacetKeys,
   parseLogsHistogramResponse,
@@ -85,13 +88,18 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import LogSavedView from "Common/Models/DatabaseModels/LogSavedView";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import AddTelemetryToDashboardModal, {
+  buildLogChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import API from "Common/UI/Utils/API/API";
 import LocalStorage from "Common/UI/Utils/LocalStorage";
 import { readLegacySerializedArray } from "Common/Utils/LegacySerializedArray";
 import { describeSearchValue } from "Common/Types/Telemetry/TelemetrySearchQuery";
-import ModelAPI, {
-  ListResult as ModelListResult,
-} from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import AnalyticsModelAPI, {
   ListResult,
 } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -112,9 +120,13 @@ import ModelEventType from "Common/Types/Realtime/ModelEventType";
 import Select from "Common/Types/BaseDatabase/Select";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
-import useTelemetryEntityNames from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
+import {
+  TelemetryEntityLookup,
+  useTelemetryEntityLookup,
+} from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
 import OpenStackLogRequestLink from "../OpenStack/OpenStackLogRequestLink";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
+import { useReportTelemetryDataShown } from "../Telemetry/TelemetryFirstRunHost";
 import { TelemetryFirstStepsSignal } from "../Telemetry/TelemetryFirstSteps";
 import { ResultTotal } from "Common/UI/Utils/Telemetry/ResultTotal";
 import useResultTotal, {
@@ -122,6 +134,7 @@ import useResultTotal, {
 } from "Common/UI/Utils/Telemetry/UseResultTotal";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
+import { getInventoryItemRoute } from "../../Utils/InventoryItemRoute";
 import {
   applyLogsEntityChipDisplay,
   buildFacetDisplayNames,
@@ -136,6 +149,11 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import { APP_API_URL } from "Common/UI/Config";
+import useHashedAddressSearch from "../Telemetry/useHashedAddressSearch";
+import {
+  HashedAddressSignal,
+  getHashedAddressSearchTexts,
+} from "Common/Types/Telemetry/HashedAddressSearch";
 import ProjectUtil from "Common/UI/Utils/Project";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
@@ -152,6 +170,7 @@ import {
   mayApplyInitialSavedView,
   resolveInitialSavedView,
 } from "../../Utils/InitialSavedView";
+import SavedViewReads, { FirstSavedViews } from "../Telemetry/SavedViewReads";
 import {
   buildSavedViewQueryForOverrides,
   buildSavedViewQueryOverBase,
@@ -184,6 +203,7 @@ import {
 import {
   getLogsFilterLinkQuery,
   getTelemetryMonitorLinkParams,
+  TelemetryMonitorLinkQuery,
 } from "../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorType from "Common/Types/Monitor/MonitorType";
@@ -191,6 +211,52 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { resolveReplayMomentRouteForSession } from "../../Utils/RumSessionLookup";
 import SecurityEventsInSignal from "../SecurityEvents/SecurityEventsInSignal";
 import { makeLogSignalId } from "../SessionReplay/Rail/ReplaySignalTypes";
+import { LogsViewerOpenedLog } from "Common/UI/Components/LogsViewer/components/OpenedLogLine";
+import useOpenedLogLine from "./useOpenedLogLine";
+import { buildLogLineLink } from "./LogLineLink";
+
+const LOG_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "time",
+  "primaryEntityId",
+  "severityText",
+]);
+
+function isProjectionEligibleLogCountQuery(query: Query<Log>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["time"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!LOG_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "severityText" &&
+      typeof value !== "string" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 export interface ComponentProps {
   id: string;
@@ -317,7 +383,19 @@ export interface ComponentProps {
 
 const DEFAULT_PAGE_SIZE: number = 100;
 const LIVE_POLL_INTERVAL_MS: number = 10000;
-const SAVED_VIEWS_LIMIT: number = 100;
+// What a saved view is read with: everything applying it sets.
+const LOG_SAVED_VIEW_SELECT: Select<LogSavedView> = {
+  name: true,
+  query: true,
+  timeRange: true,
+  columns: true,
+  sortField: true,
+  sortOrder: true,
+  pageSize: true,
+  isDefault: true,
+  createdByUserId: true,
+};
+const SAVED_VIEW_SEARCH_DEBOUNCE_MS: number = 250;
 /*
  * How long the first reads wait for the saved views before going ahead
  * without them (see awaitsInitialSavedView). The saved views are one small
@@ -665,6 +743,8 @@ async function postApi(
 const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  // The pivot buttons' tooltips are written in the reader's language.
+  const translator: Translator = useTranslator();
   const effectiveDefaultPageSize: number = props.limit || DEFAULT_PAGE_SIZE;
 
   /*
@@ -717,6 +797,15 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   });
 
   const [logs, setLogs] = useState<Array<Log>>([]);
+  /*
+   * The window the rows on screen were read in: the filters' own, or -
+   * while live - the window up to now the latest read took. A line's link
+   * pins it (getLogLink), so the list under the line is the one it was
+   * copied from.
+   */
+  const [rowsWindow, setRowsWindow] = useState<InBetween<Date> | null>(null);
+  // Under the Logs page's explanation: data drawn means it gives way.
+  useReportTelemetryDataShown(logs.length > 0);
   const [error, setError] = useState<string>("");
   /*
    * Why the list did not load (issue #4707). Shown where the rows go, so the
@@ -779,6 +868,17 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   const [isLiveEnabled, setIsLiveEnabled] = useState<boolean>(false);
   const [isLiveUpdating, setIsLiveUpdating] = useState<boolean>(false);
   const [savedViews, setSavedViews] = useState<Array<LogSavedView>>([]);
+  // How many saved views this page has: the list reads its first ones.
+  const [savedViewCount, setSavedViewCount] = useState<number>(0);
+  // What a search of the saved views found, past the first ones (#10646).
+  const [foundSavedViews, setFoundSavedViews] = useState<Array<LogSavedView>>(
+    [],
+  );
+  const savedViewSearchTimerRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+  const savedViewSearchSequenceRef: React.MutableRefObject<number> =
+    useRef<number>(0);
   /*
    * Seeded from the URL like every other carried field.
    *
@@ -1113,6 +1213,15 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   }, []);
 
   /*
+   * The one line the Logs page's address opens by its id, above the list
+   * (#9620): read with the list's columns, as the reader.
+   */
+  const openedLog: LogsViewerOpenedLog | undefined = useOpenedLogLine({
+    isEnabled: Boolean(props.syncUrlState),
+    select,
+  });
+
+  /*
    * The host's ids for the API calls, by value. Pages hand over new arrays on
    * every render (`serviceIds={[modelId]}`); keyed on those, the chart and
    * the facets were read again whenever the page re-rendered.
@@ -1142,10 +1251,16 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       return buildLogsEntityTypeHints(props.serviceIds, props.scopeEntityType);
     }, [props.serviceIds, props.scopeEntityType]);
 
-  const entityNameMap: TelemetryEntityNameMap = useTelemetryEntityNames(
+  /*
+   * The names, and the ids every read answered nothing for: a chip a link
+   * or a saved view brought naming a deleted service reads "No longer
+   * available", never its id (#11213).
+   */
+  const entityLookup: TelemetryEntityLookup = useTelemetryEntityLookup(
     entityChipIds,
     { typeHints: entityTypeHints },
   );
+  const entityNameMap: TelemetryEntityNameMap = entityLookup.names;
 
   /*
    * Extract trace/span IDs for API calls (histogram + facets must respect these
@@ -1220,8 +1335,13 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     // By value, like logQueryAttributes above.
   }, [logQueryScopeKey]);
 
+  // Every view the page knows: the ones read, and what a search found.
+  const knownSavedViews: Array<LogSavedView> = useMemo(() => {
+    return SavedViewReads.merge<LogSavedView>(savedViews, foundSavedViews);
+  }, [savedViews, foundSavedViews]);
+
   const savedViewOptions: Array<LogsSavedViewOption> = useMemo(() => {
-    return [...savedViews]
+    return [...knownSavedViews]
       .sort((left: LogSavedView, right: LogSavedView) => {
         if (Boolean(left.isDefault) !== Boolean(right.isDefault)) {
           return left.isDefault ? -1 : 1;
@@ -1236,62 +1356,140 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           isDefault: Boolean(savedView.isDefault),
         };
       });
-  }, [savedViews]);
+  }, [knownSavedViews]);
 
   const selectedSavedView: LogSavedView | undefined = useMemo(() => {
-    return savedViews.find((savedView: LogSavedView) => {
+    return knownSavedViews.find((savedView: LogSavedView) => {
       return savedView.id?.toString() === selectedSavedViewId;
     });
-  }, [savedViews, selectedSavedViewId]);
+  }, [knownSavedViews, selectedSavedViewId]);
+
+  // The view applied, for a read that must hold it.
+  const selectedSavedViewIdRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  selectedSavedViewIdRef.current = selectedSavedViewId;
+
+  // This page's views: the project's, of this page's scope (issue #5549).
+  const getSavedViewsQuery: (projectId: ObjectID) => Query<LogSavedView> = (
+    projectId: ObjectID,
+  ): Query<LogSavedView> => {
+    return {
+      projectId: projectId,
+      scope: getSavedViewScopeQueryValue(props.savedViewScope!),
+    } as Query<LogSavedView>;
+  };
 
   // --- Fetch logs ---
 
-  const fetchSavedViews: () => Promise<void> =
-    useCallback(async (): Promise<void> => {
-      try {
-        setIsSavedViewLoading(true);
+  /*
+   * The first views by name, and what they do not hold (#10646): the view
+   * the link named (until it is applied), the one applied, any the caller
+   * names (a view just saved), and the page's default - each read by
+   * itself, so a view past the first ones is neither taken for one deleted
+   * nor dropped from the link.
+   */
+  const fetchSavedViews: (holdIds?: Array<string>) => Promise<void> =
+    useCallback(
+      async (holdIds?: Array<string>): Promise<void> => {
+        try {
+          setIsSavedViewLoading(true);
 
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+          const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
-        // A panel with no saved views asks for none.
-        if (!projectId || !props.savedViewScope) {
-          setSavedViews([]);
-          return;
+          // A panel with no saved views asks for none.
+          if (!projectId || !props.savedViewScope) {
+            setSavedViews([]);
+            return;
+          }
+
+          const query: Query<LogSavedView> = getSavedViewsQuery(projectId);
+          const first: FirstSavedViews<LogSavedView> =
+            await SavedViewReads.readFirst<LogSavedView>({
+              modelType: LogSavedView,
+              query: query,
+              select: LOG_SAVED_VIEW_SELECT,
+            });
+          const held: Array<LogSavedView> =
+            await SavedViewReads.readHeld<LogSavedView>({
+              modelType: LogSavedView,
+              query: query,
+              select: LOG_SAVED_VIEW_SELECT,
+              known: first.views,
+              count: first.count,
+              ids: [
+                ...(hasAppliedInitialSavedView.current
+                  ? []
+                  : [initialUrlState?.savedViewId]),
+                selectedSavedViewIdRef.current,
+                ...(holdIds || []),
+              ],
+              readsDefault: true,
+            });
+
+          setSavedViews(SavedViewReads.merge<LogSavedView>(first.views, held));
+          setSavedViewCount(first.count);
+        } catch (err) {
+          setError(API.getFriendlyMessage(err));
+        } finally {
+          setIsSavedViewLoading(false);
+          setHasFetchedSavedViews(true);
         }
+      },
+      [props.savedViewScope],
+    );
 
-        const result: ModelListResult<LogSavedView> = await ModelAPI.getList({
-          modelType: LogSavedView,
-          query: {
-            projectId: projectId,
-            // This page's views only (issue #5549).
-            scope: getSavedViewScopeQueryValue(props.savedViewScope),
-          },
-          limit: SAVED_VIEWS_LIMIT,
-          skip: 0,
-          select: {
-            name: true,
-            query: true,
-            timeRange: true,
-            columns: true,
-            sortField: true,
-            sortOrder: true,
-            pageSize: true,
-            isDefault: true,
-            createdByUserId: true,
-          },
-          sort: {
-            name: SortOrder.Ascending,
-          },
-        });
-
-        setSavedViews(result.data);
-      } catch (err) {
-        setError(API.getFriendlyMessage(err));
-      } finally {
-        setIsSavedViewLoading(false);
-        setHasFetchedSavedViews(true);
+  /*
+   * What is typed into a saved-view search, searched on the server once
+   * this page has more views than were read (#10646).
+   */
+  const searchSavedViews: (text: string) => void = useCallback(
+    (text: string): void => {
+      if (savedViewSearchTimerRef.current !== null) {
+        window.clearTimeout(savedViewSearchTimerRef.current);
       }
-    }, [props.savedViewScope]);
+
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+      const trimmed: string = text.trim();
+
+      if (
+        !projectId ||
+        !props.savedViewScope ||
+        !trimmed ||
+        savedViewCount <= savedViews.length
+      ) {
+        return;
+      }
+
+      const sequence: number = ++savedViewSearchSequenceRef.current;
+
+      savedViewSearchTimerRef.current = window.setTimeout(() => {
+        SavedViewReads.search<LogSavedView>({
+          modelType: LogSavedView,
+          query: getSavedViewsQuery(projectId),
+          select: LOG_SAVED_VIEW_SELECT,
+          text: trimmed,
+        })
+          .then((found: Array<LogSavedView>) => {
+            if (sequence === savedViewSearchSequenceRef.current) {
+              setFoundSavedViews(found);
+            }
+          })
+          .catch(() => {
+            // The views read first are still listed.
+          });
+      }, SAVED_VIEW_SEARCH_DEBOUNCE_MS);
+    },
+    [props.savedViewScope, savedViewCount, savedViews.length],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (savedViewSearchTimerRef.current !== null) {
+        window.clearTimeout(savedViewSearchTimerRef.current);
+      }
+    };
+  }, []);
 
   type FetchOptions = {
     skipLoadingState?: boolean;
@@ -1403,6 +1601,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         }
 
         setLogs(listResult.data);
+        setRowsWindow(
+          (query as any).time instanceof InBetween
+            ? ((query as any).time as InBetween<Date>)
+            : null,
+        );
         setTotalCount(listResult.count);
         setListError(undefined);
 
@@ -1491,19 +1694,23 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   /*
    * How many logs the filters match (issue #4202). The list endpoint skips
    * COUNT(*) and answers with a lower bound, which the toolbar used to print
-   * as the total — "51 results · Page 1 of 2". Counted with the list's own
-   * query (a live poll's fresher window included), exactly or not at all.
+   * as the total — "51 results · Page 1 of 2". When the query only filters on
+   * proj_severity_histogram_v2 keys (default explorer, service, severity),
+   * omit `{ exact: true }` so LogService serves the count from the aggregate
+   * projection instead of full-scanning LogItemV3 (#11743). Filtered queries
+   * touching non-projection columns keep `{ exact: true }`.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Log>>({
     query: filterOptions,
     listAnswer: resultTotalListAnswer,
     countRows: (query: Query<Log>): Promise<number> => {
-      return AnalyticsModelAPI.count<Log>(
-        Log,
-        resultTotalListQueryRef.current || query,
-        undefined,
-        { exact: true },
-      );
+      const targetQuery: Query<Log> = resultTotalListQueryRef.current || query;
+      if (isProjectionEligibleLogCountQuery(targetQuery)) {
+        return AnalyticsModelAPI.count<Log>(Log, targetQuery);
+      }
+      return AnalyticsModelAPI.count<Log>(Log, targetQuery, undefined, {
+        exact: true,
+      });
     },
     // The toolbar shows the total over the analytics view as well.
     refreshKey: resultTotalRefreshKey,
@@ -1533,6 +1740,17 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
        * equal content must be the same identity.
        */
     }, [typedAggregateFilterKey]);
+
+  /*
+   * The addresses the search also matched by the project's IP Address Hash
+   * token (#10418): the texts the list's query compares on the body and
+   * the attributes, asked about only when one holds an address. The list
+   * says so above its results.
+   */
+  const hashedAddresses: Array<string> = useHashedAddressSearch({
+    signal: HashedAddressSignal.Logs,
+    texts: getHashedAddressSearchTexts(filterOptions, HashedAddressSignal.Logs),
+  });
 
   /*
    * Monotonic id of the latest facets request, so a slower earlier one
@@ -1595,6 +1813,42 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     fetchHistogramBuckets,
     { isEnabled: !awaitsInitialSavedView && isListQueryOnScope },
   );
+
+  /*
+   * The rows the Analytics chart reads (#7716): every filter the histogram
+   * above it reads but the window, which the chart resolves with its own
+   * bucket size. It used to compile only some chips itself, so a typed
+   * search, an attribute or message chip, and a host's or a pod's own scope
+   * narrowed the list and the histogram while the chart under them averaged
+   * every log.
+   */
+  const analyticsScope: JSONObject = useMemo((): JSONObject => {
+    const scope: JSONObject = buildLogsAggregateScope({
+      serviceIds: serviceIdStrings,
+      traceIds: traceIdStrings,
+      spanIds: spanIdStrings,
+      attributes: logQueryAttributes,
+      entityKeys: logQueryEntityKeys,
+      appliedFacetFilters: appliedFacetFilters,
+      typedFilter: typedAggregateFilter,
+    });
+
+    // The page's own session scope, as the histogram's.
+    if (sessionIdStrings) {
+      scope["sessionIds"] = sessionIdStrings;
+    }
+
+    return scope;
+  }, [
+    serviceIdStrings,
+    traceIdStrings,
+    spanIdStrings,
+    sessionIdStrings,
+    appliedFacetFilters,
+    logQueryAttributes,
+    logQueryEntityKeys,
+    typedAggregateFilter,
+  ]);
 
   // --- Fetch facets ---
 
@@ -2062,14 +2316,14 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    const exists: boolean = savedViews.some((savedView: LogSavedView) => {
+    const exists: boolean = knownSavedViews.some((savedView: LogSavedView) => {
       return savedView.id?.toString() === selectedSavedViewId;
     });
 
     if (!exists) {
       setSelectedSavedViewId(null);
     }
-  }, [savedViews, selectedSavedViewId, hasFetchedSavedViews]);
+  }, [knownSavedViews, selectedSavedViewId, hasFetchedSavedViews]);
 
   /*
    * Live polling. The list and the histogram come from different endpoints,
@@ -2416,6 +2670,19 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     disableLiveMode();
   }, [props, timeRange, disableLiveMode]);
 
+  const getEntityRoute: (
+    log: Log,
+    resolvedEntityType?: ServiceType,
+  ) => Route | URL | undefined = useCallback(
+    (log: Log, resolvedEntityType?: ServiceType): Route | URL | undefined => {
+      return getInventoryItemRoute({
+        entityId: log.primaryEntityId,
+        entityType: resolvedEntityType || log.primaryEntityType,
+      });
+    },
+    [],
+  );
+
   const getTraceRoute: (traceId: string) => Route | URL | undefined =
     useCallback((traceId: string): Route | URL | undefined => {
       if (!traceId) {
@@ -2543,6 +2810,56 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
   );
 
   /*
+   * Copy Link on a line's details (#9794) and on its row (#9944): the Logs
+   * page's address that opens this very line, with the list it was copied
+   * from under it - this list's chips over the window its rows were read
+   * in, pinned (LogLineLink). A new one whenever that window moves: new
+   * filters, or a live list's read up to now (whose rows the filters'
+   * window, resolved once, no longer held) - so a row's link and its
+   * details' are always the same, over the rows on screen.
+   */
+  const getLogLink: (log: Log) => string | null = useCallback(
+    (log: Log): string | null => {
+      if (typeof window === "undefined") {
+        return null;
+      }
+
+      const listTime: unknown = rowsWindow || (filterOptions as any)?.time;
+      const listWindow: InBetween<Date> =
+        listTime instanceof InBetween
+          ? (listTime as InBetween<Date>)
+          : RangeStartAndEndDateTimeUtil.getStartAndEndDate(timeRange);
+      const time: Date | null = log.time ? new Date(log.time) : null;
+
+      return buildLogLineLink({
+        logsPageUrl: `${window.location.origin}${RouteUtil.populateRouteParams(
+          RouteMap[PageMap.LOGS] as Route,
+        ).toString()}`,
+        line: {
+          id: log._id?.toString() || log.id?.toString() || "",
+          time: time && !Number.isNaN(time.getTime()) ? time : null,
+          primaryEntityId: log.primaryEntityId?.toString() || "",
+        },
+        list: {
+          facetFilters: appliedFacetFilters,
+          window: {
+            start: new Date(listWindow.startValue),
+            end: new Date(listWindow.endValue),
+          },
+          isLogsPage: Boolean(props.syncUrlState),
+        },
+      });
+    },
+    [
+      appliedFacetFilters,
+      rowsWindow,
+      filterOptions,
+      timeRange,
+      props.syncUrlState,
+    ],
+  );
+
+  /*
    * Cross-signal pivots: carry the CURRENT view (base scope, applied facet
    * chips, attribute filters, time window) to the traces / metrics explorer
    * through the CrossSignalScope serializers. Fields the target grammar
@@ -2636,6 +2953,17 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     navigateToExplorer(
       PageMap.MONITOR_CREATE,
@@ -2648,13 +2976,108 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     );
   }, [filterOptions, navigateToExplorer]);
 
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+      filterOptions as unknown as Dictionary<unknown>,
+    );
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityNameMap[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      summaryLines.push(`**Severities:** ${query.severityTexts.join(", ")}`);
+    }
+    if (query.messageContains) {
+      summaryLines.push(`**Search:** \`${query.messageContains}\``);
+    }
+    if (query.attributes && Object.keys(query.attributes).length > 0) {
+      const pairs: string = Object.entries(query.attributes)
+        .map(([k, v]: [string, string]): string => {
+          return `${k}=${v}`;
+        })
+        .join(", ");
+      summaryLines.push(`**Attributes:** \`${pairs}\``);
+    }
+
+    const titleParts: Array<string> = ["Log issue"];
+    if (query.severityTexts && query.severityTexts.length > 0) {
+      titleParts[0] = `${query.severityTexts.join("/")} logs`;
+    }
+    if (singleServiceName) {
+      titleParts.push(`in ${singleServiceName}`);
+    }
+    if (query.messageContains) {
+      titleParts.push(`matching "${query.messageContains}"`);
+    }
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "logs",
+        title: titleParts.join(" "),
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [filterOptions, entityNameMap]);
+
+  const buildLogsDashboardComponent: () => DashboardBaseComponent =
+    useCallback((): DashboardBaseComponent => {
+      const query: TelemetryMonitorLinkQuery = getLogsFilterLinkQuery(
+        filterOptions as unknown as Dictionary<unknown>,
+      );
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityNameMap[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const title: string = singleServiceName
+        ? `Logs · ${singleServiceName}`
+        : query.messageContains
+          ? `Logs · ${query.messageContains}`
+          : "Logs";
+
+      return buildLogChartWidget({
+        title,
+        severityFilters: query.severityTexts,
+        bodyContains: query.messageContains,
+        attributeFilters,
+      });
+    }, [filterOptions, entityNameMap]);
+
+  /*
+   * Made again when the language changes, not when the translator does: a
+   * new translator is made on every render.
+   */
   const signalPivotActions: Array<LogsSignalPivotAction> = useMemo(() => {
+    /*
+     * What the button does and what it leaves out, each a sentence in the
+     * reader's language. With nothing left out the toolbar looks the action
+     * up itself.
+     */
     const buildTooltip: (baseText: string, dropped: Array<string>) => string = (
       baseText: string,
       dropped: Array<string>,
     ): string => {
-      const hint: string = formatDroppedScopeHint(dropped);
-      return hint ? `${baseText} — ${hint}` : baseText;
+      const hint: string = formatDroppedScopeHint(dropped, translator);
+      return hint
+        ? `${translator.translateText(baseText)} — ${hint}`
+        : baseText;
     };
 
     return [
@@ -2663,7 +3086,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         label: "Traces",
         icon: IconProp.Layers,
         tooltip: buildTooltip(
-          "Open the traces explorer with this scope",
+          translationKey("Open the traces explorer with this scope"),
           buildTracesPivot().dropped,
         ),
         onClick: () => {
@@ -2676,7 +3099,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         label: "Metrics",
         icon: IconProp.ChartBar,
         tooltip: buildTooltip(
-          "Open the metrics explorer with this time window",
+          translationKey("Open the metrics explorer with this time window"),
           buildMetricsPivot().dropped,
         ),
         onClick: () => {
@@ -2692,7 +3115,12 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
         },
       },
     ];
-  }, [buildTracesPivot, buildMetricsPivot, navigateToExplorer]);
+  }, [
+    buildTracesPivot,
+    buildMetricsPivot,
+    navigateToExplorer,
+    translator.language,
+  ]);
 
   // Build value suggestions for the search bar autocomplete
   const valueSuggestions: Record<string, Array<string>> = useMemo(() => {
@@ -2918,11 +3346,13 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
       scopeIds: props.serviceIds,
       scopeEntityType: props.scopeEntityType,
       knownNames: entityFacetDisplayNames,
+      notFound: entityLookup.notFound,
     });
   }, [
     appliedFacetFilters,
     traceIdStrings,
     entityNameMap,
+    entityLookup.notFound,
     props.serviceIds,
     props.scopeEntityType,
     entityFacetDisplayNames,
@@ -2983,7 +3413,10 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           }}
           onSuccess={async (savedView: LogSavedView) => {
             setShowCreateSavedViewModal(false);
-            await fetchSavedViews();
+            // Held by its id, wherever its name sorts.
+            await fetchSavedViews(
+              savedView.id ? [savedView.id.toString()] : [],
+            );
             applySavedView(savedView);
           }}
           formProps={{
@@ -3122,6 +3555,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           }}
           onFilterChanged={handleFilterChanged}
           filterData={filterOptions}
+          hashedAddresses={hashedAddresses}
           logs={logs}
           showFilters={props.showFilters}
           noLogsMessage={props.noLogsMessage}
@@ -3141,10 +3575,13 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             onToggle: handleLiveToggle,
             isDisabled: isLiveUpdating,
           }}
+          getEntityRoute={getEntityRoute}
           getTraceRoute={getTraceRoute}
           getSpanRoute={getSpanRoute}
           resolveSpanRoute={resolveSpanRoute}
           getSessionRoute={getSessionRoute}
+          openedLog={openedLog}
+          getLogLink={getLogLink}
           /*
            * A line that is part of an attack says so where it is read: the
            * security events of the request it was written in, or of the line
@@ -3170,10 +3607,23 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
               ? navigateToCreateMonitor
               : undefined
           }
+          onAddToDashboard={
+            props.offersCreateMonitor && canAddToDashboard
+              ? () => {
+                  setShowAddToDashboardModal(true);
+                }
+              : undefined
+          }
+          onDeclareIncident={
+            props.offersCreateMonitor && canDeclareIncident
+              ? navigateToDeclareIncident
+              : undefined
+          }
           lockedFilterSignal="logs"
           histogramBuckets={histogram.buckets}
           histogramLoading={histogram.isLoading}
           histogramBucketIntervalMs={histogram.bucketIntervalMs}
+          histogramBucketTimezone={histogram.bucketTimezone}
           onHistogramTimeRangeSelect={handleHistogramTimeRangeSelect}
           facetData={facetData}
           facetLoading={facetLoading || awaitsInitialSavedView}
@@ -3210,9 +3660,11 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             setSelectedColumns(normalizeLogsTableColumns(columns));
           }}
           savedViews={offersSavedViews ? savedViewOptions : undefined}
+          savedViewCount={savedViewCount}
+          onSavedViewSearch={searchSavedViews}
           selectedSavedViewId={selectedSavedViewId}
           onSavedViewSelect={(viewId: string) => {
-            const savedView: LogSavedView | undefined = savedViews.find(
+            const savedView: LogSavedView | undefined = knownSavedViews.find(
               (item: LogSavedView) => {
                 return item.id?.toString() === viewId;
               },
@@ -3227,7 +3679,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             setShowCreateSavedViewModal(true);
           }}
           onEditSavedView={(viewId: string) => {
-            const savedView: LogSavedView | undefined = savedViews.find(
+            const savedView: LogSavedView | undefined = knownSavedViews.find(
               (item: LogSavedView) => {
                 return item.id?.toString() === viewId;
               },
@@ -3236,7 +3688,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             setSavedViewToEdit(savedView);
           }}
           onDeleteSavedView={(viewId: string) => {
-            const savedView: LogSavedView | undefined = savedViews.find(
+            const savedView: LogSavedView | undefined = knownSavedViews.find(
               (item: LogSavedView) => {
                 return item.id?.toString() === viewId;
               },
@@ -3250,6 +3702,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           analyticsSessionIds={sessionIdStrings}
           projectId={ProjectUtil.getCurrentProjectId() || undefined}
           analyticsAppliedFacetFilters={appliedFacetFilters}
+          analyticsScope={analyticsScope}
           onUpdateCurrentSavedView={async () => {
             if (!selectedSavedView?.id) {
               return;
@@ -3287,6 +3740,15 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
           }}
         />
       </div>
+      {showAddToDashboardModal ? (
+        <AddTelemetryToDashboardModal
+          buildComponent={buildLogsDashboardComponent}
+          defaultNewDashboardName="Logs Dashboard"
+          onClose={() => {
+            setShowAddToDashboardModal(false);
+          }}
+        />
+      ) : null}
     </>
   );
 };

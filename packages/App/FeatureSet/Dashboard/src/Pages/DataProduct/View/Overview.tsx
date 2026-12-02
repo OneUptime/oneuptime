@@ -22,6 +22,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -36,6 +37,7 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Whether a data product's data is fresh, for the people who rely on it:
@@ -135,8 +137,20 @@ const DataProductOverviewPage: FunctionComponent<
 
   return (
     <div className="space-y-5">
-      <EventStatBar columns={4} ariaLabel="Data product freshness">
+      <EventStatBar
+        columns={4}
+        ariaLabel="Data product freshness"
+        isLaidOutByOwnWidth={true}
+        footer={
+          // Who made the data product and who last changed it (#10461).
+          <RecordActivityLine
+            modelType={DataProduct}
+            recordId={dataProductId}
+          />
+        }
+      >
         <EventStatTile
+          variant="segment"
           label="Status"
           value={getDataProductStatusPill(product?.status)}
           note={
@@ -151,13 +165,14 @@ const DataProductOverviewPage: FunctionComponent<
           icon={IconProp.Signal}
         />
         <EventStatTile
+          variant="segment"
           label="Data As Of"
           value={
             product?.dataAsOf
               ? OneUptimeDate.fromNow(
                   OneUptimeDate.fromString(product.dataAsOf),
                 )
-              : "-"
+              : undefined
           }
           note={
             product?.dataAsOf
@@ -167,8 +182,11 @@ const DataProductOverviewPage: FunctionComponent<
           icon={IconProp.Clock}
         />
         <EventStatTile
+          variant="segment"
           label="SLA"
-          value={product ? describeDataProductSla(translator, product) : "-"}
+          value={
+            product ? describeDataProductSla(translator, product) : undefined
+          }
           note={
             product?.slaTargetPercentage !== undefined &&
             product?.slaTargetPercentage !== null
@@ -180,6 +198,7 @@ const DataProductOverviewPage: FunctionComponent<
           icon={IconProp.Flag}
         />
         <EventStatTile
+          variant="segment"
           label="Tables"
           value={translator.formatNumber(tableIds.length)}
           note={
@@ -227,7 +246,7 @@ const DataProductOverviewPage: FunctionComponent<
           columns={[
             {
               field: { assetKey: true },
-              title: "Table",
+              title: "Table (database object)",
               type: FieldType.Element,
               getElement: (asset: DataAsset): ReactElement => {
                 return (
@@ -250,11 +269,13 @@ const DataProductOverviewPage: FunctionComponent<
               getElement: (asset: DataAsset): ReactElement => {
                 return (
                   <span className="whitespace-nowrap text-sm text-gray-700">
-                    {asset.lastChangedAt
-                      ? OneUptimeDate.fromNow(
-                          OneUptimeDate.fromString(asset.lastChangedAt),
-                        )
-                      : "-"}
+                    {asset.lastChangedAt ? (
+                      OneUptimeDate.fromNow(
+                        OneUptimeDate.fromString(asset.lastChangedAt),
+                      )
+                    ) : (
+                      <TableEmptyValue />
+                    )}
                   </span>
                 );
               },
@@ -287,7 +308,7 @@ const DataProductOverviewPage: FunctionComponent<
           title="Tables"
           description="The data product's tables. Add them in its Settings."
         >
-          <p className="px-6 pb-6 text-sm text-gray-600">
+          <p className="text-sm text-gray-600">
             {translator.translateText(
               "This data product has no tables yet, so nothing says whether it is fresh.",
             )}
@@ -315,7 +336,7 @@ const DataProductOverviewPage: FunctionComponent<
           },
         ]}
       >
-        <div className="space-y-3 px-6 pb-6 text-sm text-gray-700">
+        <div className="space-y-3 text-sm text-gray-700">
           <div className="flex flex-wrap gap-x-6 gap-y-2">
             {product?.monitorId ? (
               <AppLink
@@ -384,7 +405,7 @@ const DataProductOverviewPage: FunctionComponent<
         ]}
       >
         {badgeUrl ? (
-          <div className="space-y-4 px-6 pb-6">
+          <div className="space-y-4">
             <img
               src={badgeUrl}
               alt={translator.translateText("Data as of badge")}
@@ -414,7 +435,7 @@ const DataProductOverviewPage: FunctionComponent<
             </div>
           </div>
         ) : (
-          <p className="px-6 pb-6 text-sm text-gray-600">
+          <p className="text-sm text-gray-600">
             {translator.translateText(
               "This data product has no badge link yet. Reset Badge Link makes one.",
             )}

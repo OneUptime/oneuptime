@@ -65,6 +65,7 @@ import {
   getProviderLabel,
   getProviderUsageDimension,
 } from "./LlmProviderUsageQuery";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Usage > Provider accounts: what the connected OpenAI, Anthropic, Azure,
@@ -292,7 +293,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
           kind={TableEmptyStateKind.Empty}
           icon={IconProp.Link}
           title="No provider account connected"
-          description="Connect an OpenAI, Anthropic, Azure, Bedrock or Vertex AI account to see what it used and what it cost, by model, project, key and person."
+          description="Connect an OpenAI, Anthropic, Azure, Bedrock, Vertex AI or Cursor account to see what it used and what it cost, by model, project, key and person."
           actions={[
             {
               title: "Connect a provider account",
@@ -375,7 +376,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
       >
         <LlmTile
           label="Requests"
-          value={summary ? formatLlmCount(summary.totals.requests) : "—"}
+          value={summary ? formatLlmCount(summary.totals.requests) : undefined}
           icon={IconProp.Sparkles}
           iconClassName="text-violet-600"
           iconTileClassName="bg-violet-50"
@@ -384,7 +385,9 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
         />
         <LlmTile
           label="Input tokens"
-          value={summary ? formatLlmTokens(summary.totals.inputTokens) : "—"}
+          value={
+            summary ? formatLlmTokens(summary.totals.inputTokens) : undefined
+          }
           icon={IconProp.ArrowDown}
           iconClassName="text-indigo-600"
           iconTileClassName="bg-indigo-50"
@@ -393,7 +396,9 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
         />
         <LlmTile
           label="Output tokens"
-          value={summary ? formatLlmTokens(summary.totals.outputTokens) : "—"}
+          value={
+            summary ? formatLlmTokens(summary.totals.outputTokens) : undefined
+          }
           icon={IconProp.ArrowUp}
           iconClassName="text-sky-600"
           iconTileClassName="bg-sky-50"
@@ -402,7 +407,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
         />
         <LlmTile
           label="Cost (USD)"
-          value={summary ? formatLlmCost(summary.totals.costUsd) : "—"}
+          value={summary ? formatLlmCost(summary.totals.costUsd) : undefined}
           icon={IconProp.CurrencyDollar}
           iconClassName="text-emerald-600"
           iconTileClassName="bg-emerald-50"
@@ -545,12 +550,16 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
                       key={`${row.key || "unnamed"}-${index}`}
                       data-testid="llm-provider-usage-row"
                     >
-                      <td className="px-4 py-2 text-gray-400">{index + 1}</td>
+                      <td className="px-4 py-2 text-gray-500">{index + 1}</td>
                       <td className="max-w-xs truncate px-4 py-2">
                         {renderGroup(row)}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-xs text-gray-700">
-                        {row.requests > 0 ? formatWhole(row.requests) : "—"}
+                        {row.requests > 0 ? (
+                          formatWhole(row.requests)
+                        ) : (
+                          <TableEmptyValue isSmall={true} />
+                        )}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-xs text-gray-700">
                         {formatWhole(row.inputTokens)}
@@ -562,7 +571,7 @@ const LlmProviderUsage: FunctionComponent = (): ReactElement => {
                         {formatCost(row.costUsd)}
                         {row.costIncludesEstimate ? (
                           <span
-                            className="ml-1 text-gray-400"
+                            className="ml-1 text-gray-500"
                             title={
                               translator.translateText(
                                 "Estimated from the tokens at list price",

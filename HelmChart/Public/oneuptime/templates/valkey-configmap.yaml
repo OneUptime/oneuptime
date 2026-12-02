@@ -16,19 +16,69 @@ data:
     # Network
     bind 0.0.0.0
     port 6379
-    tcp-backlog 511
+    tcp-backlog 2048
     timeout 0
-    tcp-keepalive 300
+    tcp-keepalive 60
 
     # General
     daemonize no
     pidfile /var/run/valkey.pid
     loglevel notice
     databases 16
+{{- $ioThreads := include "oneuptime.valkey.ioThreads" . }}
+{{- if and $ioThreads (gt (int $ioThreads) 1) }}
+    io-threads {{ int $ioThreads }}
+    io-threads-do-reads yes
+{{- end }}
+
+    # Non-blocking background freeing so deleting large BullMQ payloads or
+    # expired cache keys does not stall Valkey's command thread.
+    lazyfree-lazy-eviction yes
+    lazyfree-lazy-expire yes
+    lazyfree-lazy-server-del yes
+    lazyfree-lazy-user-del yes
+    lazyfree-lazy-user-flush yes
+
+    # Active defragmentation prevents BullMQ + telemetry-body key churn from
+    # inflating RSS far above used_memory and tripping the container OOM limit.
+    activedefrag yes
+    active-defrag-ignore-bytes 100mb
+    active-defrag-threshold-lower 10
+    active-defrag-threshold-upper 100
+    active-defrag-cycle-min 1
+    active-defrag-cycle-max 25
 
     # Security
     requirepass ${VALKEY_PASSWORD}
 
-    # Custom configuration from values
-{{ $valkey.commonConfiguration | indent 4 }}
+    # Memory. At maxmemory a write is refused with an OOM error - telemetry
+    # the app cannot queue is answered with a retryable 503 - while reads,
+    # deletes and the workers draining the queue keep working. noeviction
+    # because BullMQ needs it: evicting a queue's keys corrupts the queue.
+    # Without a cap, one flood of queued telemetry grows Valkey until the
+    # node is out of memory (values.yaml, valkey.maxmemory).
+{{- with (include "oneuptime.valkey.maxmemory" .) }}
+    maxmemory {{ . }}
+{{- end }}
+    maxmemory-policy noeviction
+
+    # Persistence (values.yaml, valkey.master.persistence)
+{{- if (($valkey.master).persistence).enabled }}
+    appendonly yes
+    appendfsync everysec
+    no-appendfsync-on-rewrite yes
+    auto-aof-rewrite-percentage 100
+    auto-aof-rewrite-min-size 64mb
+    aof-use-rdb-preamble yes
+    dir /data
+{{- else }}
+    appendonly no
+{{- end }}
+    save ""
+{{- with $valkey.commonConfiguration }}
+
+    # Custom configuration from values. Last, so a setting here wins over the
+    # same setting above.
+{{ . | indent 4 }}
+{{- end }}
 {{- end }}

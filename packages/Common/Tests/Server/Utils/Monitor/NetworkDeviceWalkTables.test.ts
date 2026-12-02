@@ -3,6 +3,7 @@ import NetworkDeviceWalkUtil from "../../../../Server/Utils/Monitor/NetworkDevic
 import NetworkDeviceMetricUtil from "../../../../Server/Utils/Monitor/NetworkDeviceMetricUtil";
 import NetworkInventoryUtil from "../../../../Server/Utils/Monitor/NetworkInventoryUtil";
 import MonitorService from "../../../../Server/Services/MonitorService";
+import MonitorNetworkDeviceService from "../../../../Server/Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "../../../../Server/Services/NetworkDeviceService";
 import NetworkDeviceOidTemplateService from "../../../../Server/Services/NetworkDeviceOidTemplateService";
 import NetworkDevice from "../../../../Models/DatabaseModels/NetworkDevice";
@@ -615,6 +616,7 @@ describe("NetworkDeviceWalkUtil.processWalkResult with tables", () => {
       .spyOn(NetworkDeviceService, "updateColumnsByIdWithoutHooks")
       .mockResolvedValue(undefined);
     jest.spyOn(MonitorService, "findBy").mockResolvedValue([]);
+    jest.spyOn(MonitorNetworkDeviceService, "findBy").mockResolvedValue([]);
     inventorySpy = jest
       .spyOn(NetworkInventoryUtil, "updateFromWalk")
       .mockResolvedValue(undefined);
@@ -744,21 +746,46 @@ describe("NetworkDeviceWalkUtil.processWalkResult with tables", () => {
 
 describe("NetworkInventoryUtil.updateFromWalk stores the table snapshot", () => {
   let updateSpy: jest.SpyInstance;
+  let verdictSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.spyOn(NetworkDeviceService, "findOneBy").mockResolvedValue(device());
     updateSpy = jest
       .spyOn(NetworkDeviceService, "updateOneById")
       .mockResolvedValue(1);
+    // The poll's verdict: a device with no newer one (issue #7389).
+    verdictSpy = jest
+      .spyOn(NetworkDeviceService, "writePollVerdict")
+      .mockResolvedValue(true);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
+  /*
+   * The poll's details as the verdict's one statement is handed them, the
+   * ones it writes (issue #7393): the snapshot rides there, and never in the
+   * hooked write, which it made one of every poll of a device with tables.
+   */
   function writtenColumns(): Record<string, unknown> {
-    return (updateSpy.mock.calls[0]![0] as { data: Record<string, unknown> })
-      .data;
+    expect(verdictSpy).toHaveBeenCalledTimes(1);
+
+    for (const call of updateSpy.mock.calls) {
+      expect(
+        (call[0] as { data: Record<string, unknown> }).data,
+      ).not.toHaveProperty("snmpTableSnapshot");
+    }
+
+    const details: Record<string, unknown> =
+      (verdictSpy.mock.calls[0]![0] as { details?: Record<string, unknown> })
+        .details || {};
+
+    return Object.fromEntries(
+      Object.entries(details).filter(([, value]: [string, unknown]) => {
+        return value !== undefined;
+      }),
+    );
   }
 
   test("writes the snapshot it is given", async () => {

@@ -20,7 +20,7 @@ import {
 import {
   SESSION_REPLAY_RECORDER_ACTIVE_WINDOW_MS,
   SESSION_REPLAY_STALE_CHUNK_MS,
-} from "Common/Utils/Rum/SessionReplayHealth";
+} from "Common/Utils/SessionReplay/SessionReplayHealth";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -224,6 +224,8 @@ describe("Session Replay docs page", (): void => {
       "setTags",
       "addTag",
       "track",
+      // Product analytics points (issue #6629).
+      "metric",
       "setRoute",
       "captureSession",
       "captureError",
@@ -231,6 +233,15 @@ describe("Session Replay docs page", (): void => {
     ]) {
       expect(mobileInstall).toContain(`\`${method}(`);
     }
+
+    // And each one is a public method of the recorder the singleton is.
+    const recorder: string = fs.readFileSync(
+      path.join(MOBILE_RECORDER_DIR, "src/MobileReplayRecorder.ts"),
+      "utf8",
+    );
+
+    expect(recorder).toMatch(/\n {2}public metric\(/);
+    expect(recorder).toMatch(/\n {2}public track\(/);
   });
 
   it("gives native apps exact app allowlist and privacy instructions", (): void => {
@@ -269,7 +280,6 @@ describe("Session Replay docs page", (): void => {
       "Common/Models/DatabaseModels/TelemetryIngestionKey.ts",
       // The create form Settings and every setup guide share.
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeyForm.ts",
-      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
       "App/FeatureSet/Dashboard/src/Components/Telemetry/IngestionKeySelector.tsx",
     ]) {
       const source: string = readRepo(relative);
@@ -279,6 +289,15 @@ describe("Session Replay docs page", (): void => {
         /self-asserted|app entries cannot|never allow wildcards/,
       );
     }
+
+    const keyViewSource: string = readRepo(
+      "App/FeatureSet/Dashboard/src/Pages/Settings/TelemetryIngestionKeyView.tsx",
+    );
+    expect(keyViewSource).toContain("app://");
+    expect(keyViewSource).toContain("exact app:// identities");
+    expect(keyViewSource).toContain(
+      "OriginAllowList.validateAllowedOriginsFormValue",
+    );
   });
 
   /*
@@ -1028,7 +1047,9 @@ describe("Session Replay docs page", (): void => {
     expect(SESSION_REPLAY_STALE_CHUNK_MS).toBe(6 * 60 * 60 * 1000);
     expect(SESSION_REPLAY_RECORDER_ACTIVE_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
 
-    const health: string = readRepo("Common/Utils/Rum/SessionReplayHealth.ts");
+    const health: string = readRepo(
+      "Common/Utils/SessionReplay/SessionReplayHealth.ts",
+    );
 
     /* A recorder that IS still loading is "stale", not "healthy-quiet". */
     const staleBranch: string =
@@ -1288,8 +1309,9 @@ describe("Session Replay docs page", (): void => {
      * CLS and INP over the page's whole life: reported again, as another
      * row, when they grew after the visitor came back - CLS when its value
      * differs from the one last reported, INP when its interaction does -
-     * and the rail's detail of each report names the other (Earlier /
-     * Updated, ReplaySignals.findVitalReports).
+     * and the rail's detail of each report names the other ("Earlier
+     * report" / "Later report", ReplaySignals.findVitalReports; "Earlier"
+     * and "Updated" until the UI review of #6658 named them whole).
      */
     expect(vitals).toContain(
       "CLS and INP cover the page's whole life: if either grows after the visitor comes back to the tab, it is reported again as a new row, and the two rows' details link to each other.",
@@ -1299,12 +1321,12 @@ describe("Session Replay docs page", (): void => {
       "view.reportedLatencyMs === interaction.latencyMs",
     );
     expect(railDetail).toContain("findVitalReports(props.signals");
-    expect(railDetail).toContain('<Fact label="Earlier">');
-    expect(railDetail).toContain('<Fact label="Updated">');
+    expect(railDetail).toContain('<Fact label="Earlier report">');
+    expect(railDetail).toContain('<Fact label="Later report">');
 
     /*
-     * The details name a prerendered or a restored page - the rail's View
-     * row - and nothing claims they name a page opened in a background
+     * The details name a prerendered or a restored page - the rail's
+     * Navigation row - and nothing claims they name a page opened in a background
      * tab: no vital of that page says so.
      */
     expect(vitals).toContain(

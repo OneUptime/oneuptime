@@ -38,7 +38,7 @@ Le bac à sable n'est pas Node.js : il n'y a ni `require`, ni `process`, ni `fet
 :::steps
 ### Commencer un nouveau moniteur
 
-Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **Custom JavaScript Code** sous **Surveillance synthétique**, ou tapez `script` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
+Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, cliquez sur **Plus de types de moniteurs** et choisissez **Code JavaScript personnalisé** sous **Surveillance synthétique**, ou tapez `script` dans le champ de recherche. Saisissez un **Nom**, puis cliquez sur **Suivant**.
 
 ### Ajouter le script
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 Une valeur de secret qui contient un guillemet casse la chaîne qui l'entoure. Une référence que le moniteur n'a pas le droit d'utiliser reste dans le script telle qu'elle est écrite. Pour créer un secret et choisir les moniteurs qui peuvent l'utiliser, voir [Secrets de surveillance](/docs/monitor/monitor-secrets).
 
+Un secret de code à usage unique contient la clé de configuration à deux facteurs d'un site plutôt qu'une valeur. Son `{{monitorSecrets.NAME}}` est le code valable au moment où le script démarre, et `await oneuptime.getTotpCode("NAME")` produit un nouveau code quand le script le demande. Voir [Se connecter avec un code à usage unique](/docs/monitor/monitor-secrets#se-connecter-avec-un-code-à-usage-unique).
+
 ## Métriques personnalisées
 
 Vous pouvez capturer des métriques personnalisées depuis votre script avec la fonction `oneuptime.captureMetric()`. Ces métriques sont stockées dans OneUptime et peuvent être tracées dans des tableaux de bord avec l'explorateur de métriques.
@@ -165,9 +167,9 @@ Une fois capturées, ces métriques apparaissent dans l'explorateur de métrique
 
 Certains noms d'attribut appartiennent à OneUptime, et un script ne peut pas les écrire. Si votre script en définit un, l'attribut est supprimé — la métrique elle-même est quand même enregistrée — et un avertissement nommant la clé est écrit dans les journaux du serveur OneUptime. Ce sont :
 
-- L'identité du moniteur : `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- L'identité du moniteur : `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Tout ce qui est dans les espaces de noms `oneuptime.` ou `resource.` — ils portent les identifiants que OneUptime appose à l'ingestion.
-- Les attributs d'identité de ressource : `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` et `docker.swarm.cluster.name`.
+- Les attributs d'identité de ressource : `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` et `docker.swarm.cluster.name`.
 
 Ces noms ne sont pas de simples étiquettes — OneUptime les relit comme l'affirmation de la ressource à laquelle appartient un point de données. Une métrique marquée `service.name: payments-api` apparaîtrait dans l'onglet Métriques de ce service, et si vous construisiez plus tard un moniteur de métriques regroupé par `service.name`, ses alertes seraient liées à ce service, préviendraient les propriétaires de ce service, et se tairaient pendant une fenêtre de maintenance sur celui-ci. Pour associer un moniteur à un service ou à un hôte, utilisez plutôt les propres étiquettes du moniteur.
 
@@ -178,16 +180,16 @@ Les critères d'un moniteur Custom Code peuvent vérifier :
 | Type de filtre | Ce qu'il vérifie | Conditions de filtre |
 | --- | --- | --- |
 | **Erreur** | L'erreur levée par le script, le cas échéant. | Contient, Ne contient pas, Égal à, Différent de, Est vide, N'est pas vide |
-| **Result Value** | Les `data` renvoyées par le script. Comparées comme un nombre quand c'en est un. | Les mêmes, plus Supérieur à, Inférieur à, Supérieur ou égal à, Inférieur ou égal à, Vrai et Faux |
+| **Valeur du résultat** | Les `data` renvoyées par le script. Comparées comme un nombre quand c'en est un. | Les mêmes, plus Supérieur à, Inférieur à, Supérieur ou égal à, Inférieur ou égal à, Vrai et Faux |
 | **Temps d'exécution (en ms)** | La durée d'exécution du script. | Comparaisons numériques |
 
 Les critères par défaut marquent le moniteur en ligne quand **Erreur** est vide, et hors ligne — avec un incident qui se résout de lui-même quand le script réussit à nouveau — dans le cas contraire. Dans les modèles d'incident et d'alerte, l'exécution est disponible sous `{{result}}`, `{{scriptError}}`, `{{logMessages}}` et `{{executionTimeInMs}}` : voir [Modèles d'incident et d'alerte](/docs/monitor/incident-alert-templating).
 
 ### Alerter sur les données renvoyées
 
-Ce que le script renvoie comme `data` est la **Result Value** du moniteur, et un critère peut la comparer — par exemple _Result Value est Égal à `UP`_.
+Ce que le script renvoie comme `data` est la **Valeur du résultat** du moniteur, et un critère peut la comparer — par exemple _Valeur du résultat est Égal à `UP`_.
 
-Quand `data` est un objet ou un tableau, renseignez **Chemin du champ (facultatif)** dans le filtre Result Value pour comparer un de ses champs plutôt que la valeur entière. Utilisez des points pour les champs imbriqués et `[n]` pour les éléments de tableau :
+Quand `data` est un objet ou un tableau, renseignez **Chemin du champ (facultatif)** dans le filtre Valeur du résultat pour comparer un de ses champs plutôt que la valeur entière. Utilisez des points pour les champs imbriqués et `[n]` pour les éléments de tableau :
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Ajoutez un filtre par champ à vérifier ; chacun peut avoir sa propre condition
 | `http`, `https` | Uniquement leur classe `Agent`, à passer à `axios` — par exemple `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Il n'y a ni `request` ni `get`. |
 | `console.log` | Journalise des données pour le débogage. Seul `console.log` existe ; `console.error` et les autres n'existent pas. |
 | `oneuptime.captureMetric` | Capture une métrique personnalisée. Voir [Métriques personnalisées](#métriques-personnalisées). |
+| `oneuptime.getTotpCode` | Produit le code actuel d'un secret de code à usage unique : `await oneuptime.getTotpCode("NAME")`. Voir [Utiliser les secrets de moniteur](#utiliser-les-secrets-de-moniteur). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Attendre à l'intérieur du script. Un délai ne dépasse jamais le temps limite du script. |
 
 ## Points à considérer

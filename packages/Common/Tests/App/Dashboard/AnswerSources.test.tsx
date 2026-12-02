@@ -257,7 +257,7 @@ describe("AnswerSources", () => {
       "bg-gray-100",
       "font-semibold",
       "rounded-full",
-      "text-[10px]",
+      "text-[11px]",
       "text-gray-600",
     ]);
 

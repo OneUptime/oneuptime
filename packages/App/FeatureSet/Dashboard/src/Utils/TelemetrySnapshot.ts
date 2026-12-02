@@ -10,6 +10,12 @@ export interface DerivedTelemetrySnapshot {
   snapshotWindow: InBetween<Date> | null;
   /** "host.name = prod-01" — the narrowing actually applied; "" if none. */
   seriesSummary: string;
+  /*
+   * The series the event opened for, by its labels: what a PromQL
+   * monitor's card charts alone (issue #10227). None for an event of no one
+   * series.
+   */
+  seriesLabels?: JSONObject | undefined;
 }
 
 export const EMPTY_TELEMETRY_SNAPSHOT: DerivedTelemetrySnapshot = {
@@ -17,6 +23,12 @@ export const EMPTY_TELEMETRY_SNAPSHOT: DerivedTelemetrySnapshot = {
   snapshotWindow: null,
   seriesSummary: "",
 };
+
+// What a snapshot is derived from: an event's stored blob and its series.
+export interface TelemetrySnapshotSource {
+  storedTelemetryQuery: unknown;
+  seriesLabels: JSONObject | undefined;
+}
 
 /**
  * Stored incident/alert `telemetryQuery` blob -> render-ready snapshot:
@@ -27,11 +39,14 @@ export const EMPTY_TELEMETRY_SNAPSHOT: DerivedTelemetrySnapshot = {
  * Pure — the same recipe Pages/Incidents/View and Pages/Alerts/View run
  * inline, packaged so the episode pages (which read the blob off their
  * first member event) can't drift from it.
+ *
+ * `unsetLabel` is the reader's word for a group whose attribute held
+ * nothing, for the summary the page draws ("service.name = (nicht
+ * gesetzt)", #8269); "(unset)" without one.
  */
-export function deriveTelemetrySnapshot(input: {
-  storedTelemetryQuery: unknown;
-  seriesLabels: JSONObject | undefined;
-}): DerivedTelemetrySnapshot {
+export function deriveTelemetrySnapshot(
+  input: TelemetrySnapshotSource & { unsetLabel?: string | undefined },
+): DerivedTelemetrySnapshot {
   if (!input.storedTelemetryQuery) {
     return EMPTY_TELEMETRY_SNAPSHOT;
   }
@@ -63,6 +78,7 @@ export function deriveTelemetrySnapshot(input: {
     seriesSummary = MetricSeriesScope.getAppliedSeriesLabelSummary({
       queryConfigs: telemetryQuery.metricViewData.queryConfigs,
       seriesLabels: input.seriesLabels,
+      unsetLabel: input.unsetLabel,
     });
 
     telemetryQuery = {
@@ -75,5 +91,10 @@ export function deriveTelemetrySnapshot(input: {
     };
   }
 
-  return { telemetryQuery, snapshotWindow, seriesSummary };
+  return {
+    telemetryQuery,
+    snapshotWindow,
+    seriesSummary,
+    ...(input.seriesLabels ? { seriesLabels: input.seriesLabels } : {}),
+  };
 }

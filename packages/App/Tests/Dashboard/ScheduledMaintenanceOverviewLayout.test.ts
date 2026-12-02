@@ -373,10 +373,11 @@ describe("scheduled maintenance overview: columns", () => {
   test("refreshes the feed after state changes and edits", () => {
     expect(page).toContain("refreshToken={feedRefreshToken}");
     /*
-     * State changes, two edits, people added to the event's channel, owners
-     * added from the header, and publishing it now from the header's band.
+     * State changes, two edits, people added to the event's channel, form
+     * submission replies, owners added from the header, and publishing it now
+     * from the header's band.
      */
-    expect(count(page, "setFeedRefreshToken((token: number) => {")).toBe(6);
+    expect(count(page, "setFeedRefreshToken((token: number) => {")).toBe(7);
     expect(feed).toContain("refreshToken?: number | undefined;");
     expect(feed).toContain("refreshToken: props.refreshToken,");
   });
@@ -498,6 +499,7 @@ describe("scheduled maintenance overview: affected resources", () => {
       model: "VMwareVCenter",
       type: "VMwareVCenter",
     },
+    { relation: "xcpNgPools", model: "XcpNgPool", type: "XcpNgPool" },
     { relation: "cephClusters", model: "CephCluster", type: "CephCluster" },
     { relation: "storageArrays", model: "StorageArray", type: "StorageArray" },
     {
@@ -569,7 +571,7 @@ describe("scheduled maintenance overview: affected resources", () => {
   test("the pickers' resource types list every relation, the monitors apart, in the incident page's order plus network sites", () => {
     expect(editFields).toContain('resourceTypes={["Monitor"]}');
     expect(editFields).toContain(
-      'resourceTypes={[ "Host", "KubernetesCluster", "DockerHost", "PodmanHost", "ProxmoxCluster", "OpenStackCloud", "VMwareVCenter", "CephCluster", "StorageArray", "DockerSwarmCluster", "IoTFleet", "DatabaseServer", "NetworkSite", "Service", ]}',
+      'resourceTypes={[ "Host", "KubernetesCluster", "DockerHost", "PodmanHost", "ProxmoxCluster", "OpenStackCloud", "VMwareVCenter", "XcpNgPool", "CephCluster", "StorageArray", "DockerSwarmCluster", "IoTFleet", "DatabaseServer", "CloudResource", "NetworkSite", "Service", ]}',
     );
   });
 });

@@ -16,7 +16,7 @@ Hver visning i Topologi bygges fra en annen type telemetri:
 
 ```mermaid title="Hvor hver visning i Topologi kommer fra"
 flowchart LR
-    traces["Spor og eBPF,<br/>lest hvert<br/>10. minutt"] --> serviceMap["Service Map"]
+    traces["Spor og eBPF,<br/>lest hvert<br/>10. minutt"] --> serviceMap["Tjenestekart"]
     resources["Verter, klynger og<br/>containere som<br/>sender data"] --> infrastructure["Infrastruktur"]
     neighbours["Naboer som enhetene<br/>dine melder<br/>via LLDP"] --> network["Nettverk"]
 ```
@@ -27,16 +27,16 @@ flowchart LR
 
 ## Før du begynner
 
-- **Telemetri som kommer inn.** Tjenestekartet trenger spor: se [OpenTelemetry](/docs/telemetry/open-telemetry). Infrastrukturvisningen trenger en vert eller en klynge som sender data: se [Kubernetes-agenten](/docs/telemetry/kubernetes-agent). Nettverksvisningen trenger nettverksenheter: se [Nettverksenhets-overvåking](/docs/monitor/network-device-monitor).
-- **En rolle som leser telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en egendefinert rolle med tillatelsen Read Telemetry Service.
+- **Telemetri som kommer inn.** Tjenestekartet trenger spor: se [OpenTelemetry](/docs/telemetry/open-telemetry). Infrastrukturvisningen trenger en vert eller en klynge som sender data: se [Kubernetes-agenten](/docs/telemetry/kubernetes-agent). Nettverksvisningen trenger nettverksenheter: se [Monitor for nettverksenhet](/docs/monitor/network-device-monitor).
+- **En rolle som leser telemetri.** Prosjekteier, Prosjektadministrator, Prosjektmedlem, Leser, Telemetriadministrator, Telemetrimedlem eller Telemetrileser, eller en egendefinert rolle med tillatelsen Read Inventory Item.
 
 ## Åpne Topologi
 
-Gå til **Produkter → Observerbarhet → Topologi**. **Inventar → Topologikart** åpner den samme siden. Den åpnes på **Service Map**, for **Siste døgn**.
+Gå til **Produkter → Observerbarhet → Topologi**. **Inventar → Topologi** åpner den samme siden. Den åpnes på **Tjenestekart**, for **Siste døgn**.
 
 | Visning | Spørsmålet den besvarer |
 | --- | --- |
-| **Service Map** | Hvilke tjenester er avhengige av hverandre? |
+| **Tjenestekart** | Hvilke tjenester er avhengige av hverandre? |
 | **Infrastruktur** | Hva kjører hvor i infrastrukturen din? |
 | **Nettverk** | Hvordan er nettverksenhetene dine koblet sammen? |
 
@@ -44,19 +44,19 @@ Ved siden av tidsvelgeren legger **Vis inaktive** til det som ikke sendte data i
 
 ## Les tjenestekartet
 
-**Service Map** tegner hver tjeneste som sendte data, og databasene, API-ene og meldingsmeglerne de kaller, også når disse ikke sender egen telemetri. Piler peker fra den som kaller til den som blir kalt, og tykkere linjer bærer flere forespørsler. Tallene over den sier hvor mange tjenester, avhengigheter og forbindelser den tegner, og hvor mange som krever oppmerksomhet.
+**Tjenestekart** tegner hver tjeneste som sendte data, og databasene, API-ene og meldingsmeglerne de kaller, også når disse ikke sender egen telemetri. Piler peker fra den som kaller til den som blir kalt, og tykkere linjer bærer flere forespørsler. Tallene over det sier hvor mange tjenester, avhengigheter og forbindelser det tegner, og hvor mange som krever oppmerksomhet.
 
 Hver tjeneste viser statusen sin, beregnet fra kallene den mottok de siste 15 minuttene:
 
 | Status | Når |
 | --- | --- |
 | **Feilfri** | Høyst 1 % av de mottatte kallene feilet. |
-| **Some errors** | Mer enn 1 % og mindre enn 5 % feilet. |
-| **High error rate** | 5 % eller mer feilet. |
-| **Entry point** | Den mottok ingen kall, men gjorde noen: en webfrontend eller en planlagt jobb. |
-| **No calls observed** | Den verken gjorde eller mottok et kall. |
+| **Noen feil** | Mer enn 1 % og mindre enn 5 % feilet. |
+| **Høy feilrate** | 5 % eller mer feilet. |
+| **Inngangspunkt** | Den mottok ingen kall, men gjorde noen: en webfrontend eller en planlagt jobb. |
+| **Ingen kall observert** | Den verken gjorde eller mottok et kall. |
 
-En tjeneste med en aktiv hendelse eller et aktivt varsel viser i stedet hvor mange, og i likhet med en tjeneste med **Some errors** eller en **High error rate** teller den som en som krever oppmerksomhet.
+En tjeneste med en aktiv hendelse eller et aktivt varsel viser i stedet hvor mange, og i likhet med en tjeneste med status **Noen feil** eller **Høy feilrate** teller den som en som krever oppmerksomhet.
 
 :::steps
 ### Finn tjenestene som krever oppmerksomhet
@@ -69,7 +69,7 @@ Klikk på en tjeneste for å se forespørslene, feilene og gjennomsnittlig vente
 
 ### Åpne en forbindelse
 
-Klikk på en pil for å se forespørselsraten, feilraten og gjennomsnittlig ventetid. Mellom to tjenester du instrumenterer, har den også en **History** over kall, feil og ventetid.
+Klikk på en pil for å se forespørselsraten, feilraten og gjennomsnittlig ventetid. Mellom to tjenester du instrumenterer, har den også en **Historikk** over kall, feil og ventetid.
 :::
 
 **Tilkoblingsetiketter** skriver et tall på hver pil: **Forespørselshastighet**, **Feilrate** eller **Gjennomsnittlig latens**, eller ingenting før du holder musen over. **Tabell** viser de samme tjenestene med **Forespørsler**, **Feilrate**, **Gj.sn. latens** og **Tilkoblinger**, og **Vis på kartet** tegner én av dem.
@@ -80,22 +80,22 @@ Klikk på en pil for å se forespørselsraten, feilraten og gjennomsnittlig vent
 
 - **Bla gjennom den på din måte.** Vis den som **Liste** eller **Kart**, fra hele infrastrukturen ned til én pod. Tallene over den sier hvor mange ressurser og arbeidslaster den tegner, hvor mange tjenester den kan plassere, og hvor mange stille ressurser den utelater.
 - **Finn en ressurs.** Søk etter den med navn, og klikk på **Vis detaljer** for å åpne siden dens.
-- **Bytt mellom visninger.** En tjeneste som står på en ressurs, åpnes på **Service Map**, og ressursene en tjeneste kjører på, åpnes på **Infrastruktur**.
+- **Bytt mellom visninger.** En tjeneste som står på en ressurs, åpnes på **Tjenestekart**, og ressursene en tjeneste kjører på, åpnes på **Infrastruktur**.
 
 ## Åpne en ressurs sitt eget kart
 
-Et vCenter, en Kubernetes-klynge, en vert, en Docker- eller Podman-vert, en Docker Swarm-, Proxmox- eller Ceph-klynge og et lagringsarray har hver sin egen side **Topologi**. Den tegner nettopp den ressursen i dybden ut fra dens eget inventar: hva som ligger i hva, hver del farget etter hvordan den har det, og hver åpen hendelse og hvert åpent varsel på delen det gjelder.
+Et vCenter, en XCP-ng-pool, en Kubernetes-klynge, en vert, en Docker- eller Podman-vert, en Docker Swarm-, Proxmox- eller Ceph-klynge og et lagringsarray har hver sin egen side **Topologi**. Den tegner nettopp den ressursen i dybden ut fra dens eget inventar: hva som ligger i hva, hver del farget etter hvordan den har det, og hver åpen hendelse og hvert åpent varsel på delen det gjelder.
 
 - **Les det som et tre.** Ressursen står øverst, og delene i hver del tegnes til høyre for den, koblet til den med en linje som blir rød eller oransje der noe krever oppmerksomhet. Deler med problemer inni åpner seg selv, den runde knappen på en del åpner eller lukker den, og piltastene beveger seg gjennom kartet.
 - **Finn det som krever oppmerksomhet.** **Krever oppmerksomhet** beholder bare delene med problemer og veien til hver av dem, og søket finner en del hvor som helst i ressursen.
 - **Se nærmere.** Klikk på en del for å se hva den er, med en lenke til dens egen side, og på **Fokuser på dette** for å tegne bare den delen, hva den inneholder og hva den henger sammen med.
-- **Gå begge veier.** **Åpne i Topologi** åpner ressursen på **Infrastruktur**, og knappen **Åpne vCenter-topologi**, **Åpne klyngetopologi**, **Åpne vertstopologi** eller **Åpne topologien til lagringsarrayet** fører tilbake.
+- **Gå begge veier.** **Åpne i Topologi** åpner ressursen på **Infrastruktur**, og knappen **Åpne vCenter-topologi**, **Åpne pooltopologien**, **Åpne klyngetopologi**, **Åpne vertstopologi** eller **Åpne topologien til lagringsarrayet** fører tilbake.
 
 ## Se nettverket ditt
 
 **Nettverk** er det levende kartet over nettverksenhetene dine, bygget fra naboene de melder via LLDP, og via CDP på Cisco-enheter. Det har ingen tidsvelger: forbindelsene oppdaterer seg selv.
 
-Hvis du grupperer enheter i lokasjoner, åpnes visningen på lokasjonene dine: velg én, eller bytt til **All devices**. **Map options** ordner kartet og velger hva det tar med, og **Eksporter PDF** lagrer kartet du ser. Sidene for nettverksenheter tegner det samme kartet: se [Nettverkstopologi](/docs/monitor/network-device-monitor#nettverkstopologi).
+Hvis du grupperer enheter i lokasjoner, åpnes visningen på lokasjonene dine: velg én, eller bytt til **Alle enheter**. **Map options** ordner kartet og velger hva det tar med, og **Eksporter PDF** lagrer kartet du ser. Sidene for nettverksenheter tegner det samme kartet: se [Nettverkstopologi](/docs/monitor/network-device-monitor#nettverkstopologi).
 
 ## Feilsøking
 
@@ -114,8 +114,8 @@ Et svært stort prosjekt når kartets grenser, og en melding sier hvor mange res
 ## Neste steg
 
 :::cards
-- [Tjenestekatalog](/docs/telemetry/services): Alt om én tjeneste.
+- [Tjenester](/docs/telemetry/services): Alt om én tjeneste.
 - [Sporutforsker](/docs/telemetry/traces-explorer): Forespørslene bak hver pil.
 - [Inventar – Oversikt](/docs/inventory/overview): Hver ressurs kartet tegner.
-- [Nettverksenhets-overvåking](/docs/monitor/network-device-monitor): Sett nettverket ditt på kartet.
+- [Monitor for nettverksenhet](/docs/monitor/network-device-monitor): Sett nettverket ditt på kartet.
 :::

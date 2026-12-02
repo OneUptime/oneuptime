@@ -1,6 +1,6 @@
 # Skjemaer – oversikt
 
-Et skjema er en side som alle med lenken kan fylle ut, uten en OneUptime-konto. Hver innsending oppretter noe i prosjektet ditt: en **hendelse**, for feilrapporter, eller en **planlagt vedlikeholdshendelse**, for endrings- og vedlikeholdsforespørsler. Du bygger skjemaets spørsmål i et dra-og-slipp-verktøy, bestemmer hvordan svarene blir til posten, og deler lenken med dem som skal bruke det.
+Et skjema er en side som alle med lenken kan fylle ut, uten en OneUptime-konto. Hver innsending oppretter noe i prosjektet ditt: en **hendelse**, for feilrapporter, et **varsel**, for advarsler og ting som bør sjekkes, eller en **vedlikeholdshendelse**, for endrings- og vedlikeholdsforespørsler. Du bygger skjemaets spørsmål i et dra-og-slipp-verktøy, bestemmer hvordan svarene blir til posten, og deler lenken med dem som skal bruke det.
 
 Bruk et skjema når de som oppdager et problem, eller trenger en endring, ikke er de som håndterer hendelsene og vedlikeholdet ditt: brukerstøtte, kolleger i en annen avdeling, en butikksjef, driftsteamet til en kunde. De åpner lenken, svarer på spørsmålene dine og trykker på **Send inn**. Teamet ditt får en vanlig hendelse eller vedlikeholdshendelse, med svarene i feltene og et privat notat som viser hvem som sendte den.
 
@@ -8,21 +8,25 @@ Bruk et skjema når de som oppdager et problem, eller trenger en endring, ikke e
 - [Opprett ditt første skjema](#opprett-ditt-første-skjema): Fra et tomt skjema til en lenke du kan dele.
 - [Bygg et skjema](/docs/forms/building): Spørsmål, svartyper, skjulte spørsmål, maler og merkevare.
 - [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene blir til en hendelse eller en vedlikeholdshendelse.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Lenken, IP-tillatelseslisten, hastighetsgrenser og feilsøking.
 :::
 
 ## Slik fungerer et skjema
 
-```mermaid title="Fra et utfylt skjema til en hendelse eller en vedlikeholdshendelse"
+```mermaid title="Fra et utfylt skjema til en hendelse, et varsel eller en vedlikeholdshendelse"
 flowchart TB
     submitter["Noen med lenken,<br/>uten konto"] --> page["Skjemaets side"]
     page -->|Send inn| checks["Beskyttelse og<br/>kontroll av svar"]
     checks --> submission["Innsending, lagret<br/>med skjemaet"]
     submission --> target{"Hver innsending oppretter"}
     target -->|Hendelse| incident["Hendelse, skjult<br/>på statussider"]
+    target -->|Varsel| alert["Varsel, som eierne<br/>skal sjekke"]
     target -->|Planlagt vedlikehold| event["Vedlikeholdshendelse,<br/>skjult med mindre angitt"]
     incident --> response["Vaktpolicyer og<br/>regler kjører"]
+    alert --> response
     incident --> note["Privat notat: hvem som sendte,<br/>øvrige svar"]
+    alert --> note
     event --> note
 ```
 
@@ -49,15 +53,17 @@ Når du oppretter et skjema, velger du hva **Hver innsending oppretter**. Du kan
 | Hver innsending oppretter | Brukes til | Hva som skjer |
 | --- | --- | --- |
 | **Hendelse** | Feilrapporter | En hendelse opprettes med en gang, så vaktpolicyene og reglene dine kjører og de som har vakt, får beskjed. Den holdes borte fra statussider til en som håndterer den, publiserer den. |
+| **Varsel** | Advarsler og ting som bør sjekkes | Et varsel opprettes, så eierne får beskjed og vaktpolicyene og reglene for det kjører, uten at det erklæres en hendelse. Et som starter i en senere tilstand, som **Bekreftet**, tilkaller ingen. |
 | **Planlagt vedlikehold** | Endrings- og vedlikeholdsforespørsler | En vedlikeholdshendelse planlegges for tidsrommet innsenderen ber om. Med mindre skjemaet sier noe annet, holdes den borte fra statussidene og varsler ingen abonnenter. |
 
-Skjemaer starter med disse to, og flere typer poster kommer.
+Å sette opp et skjema krever også tillatelse til å opprette det hver innsending oppretter: se [Tillatelser](#tillatelser).
 
 ## Før du begynner
 
 - **En plan som omfatter skjemaer.** På OneUptime Cloud krever skjemaer planen **Growth** eller høyere. Se [Plan](#plan).
-- **Tillatelse til å opprette skjemaer.** **Create Form** har prosjekteiere og -administratorer, og rollene du gir den til. Se [Tillatelser](#tillatelser).
+- **Tillatelse til å opprette skjemaer.** **Create Form** har Prosjekteiere og Prosjektadministratorer, og rollene du gir den til. Se [Tillatelser](#tillatelser).
 - **For et hendelsesskjema, en alvorlighetsgrad.** Hver hendelse trenger en: fra et spørsmål, fra skjemaets innstillinger eller fra hendelsesmalen. Uten den avvises hver innsending. Se [Hva en innsending oppretter](/docs/forms/on-submit#slik-blir-en-innsending-til-en-hendelse).
+- **For et varselskjema, en alvorlighetsgrad.** Hvert varsel trenger også en: fra et spørsmål eller fra skjemaets innstillinger. Se [Slik blir en innsending til et varsel](/docs/forms/on-submit#slik-blir-en-innsending-til-et-varsel).
 
 ## Opprett ditt første skjema
 
@@ -93,10 +99,13 @@ Under **Del** kopierer du lenken og sender den til dem som skal bruke skjemaet. 
 | **Bygg** | Skjemaets navn og beskrivelse, **Merkevare** (logo og favikon, slått sammen) og byggeverktøyet: spørsmålene, spørsmålspaletten og **Forhåndsvisning**. |
 | **Maler** | Navngitte sett med svar man kan starte skjemaet fra, hvordan hver mal stiller spørsmålene, malen skjemaet åpner med, og hver mals egen lenke. |
 | **Ved innsending** | Hva hver innsending oppretter, og hvordan hvert felt fylles ut. **Rediger innstillinger** endrer standardverdiene og det som alltid gjelder. |
-| **Del** | **Tar imot innsendinger**, **Delingslenke**, meldingen som vises etter innsending, og, under **Flere innstillinger**, **IP-tillatelsesliste**. |
-| **Egendefinerte domener** | Skjemaets egne domener, som `report.acme.com`, med DNS-postene og sertifikatene deres. Se [Egendefinerte domener](/docs/forms/sharing-and-security#egendefinerte-domener). |
 | **Innsendinger** | Hver innsending gjennom skjemaet, nyeste først, med svarene og det den opprettet. |
+| **Del** | **Tar imot innsendinger**, **Delingslenke**, **Hvem som kan åpne dette skjemaet**, meldingen som vises etter innsending, og, under **Flere innstillinger**, **IP-tillatelsesliste**. |
+| **Egendefinerte domener** | Skjemaets egne domener, som `report.acme.com`, med DNS-postene og sertifikatene deres. Se [Egendefinerte domener](/docs/forms/sharing-and-security#egendefinerte-domener). |
+| **Private brukere** | Personene som kan logge på for å åpne skjemaet, når bare personer som logger inn, kan åpne det. Se [Bare personer som logger inn](/docs/forms/sharing-and-security#bare-personer-som-logger-inn). |
+| **Enkel pålogging** | SAML- og OpenID Connect-identitetsleverandørene som logger personer på skjemaet, og **Krev SSO for å logge på**. |
 | **Dupliser skjema** | Under **Avansert**: en kopi av skjemaet, navngitt for deg, med spørsmålene, malene, innstillingene under Ved innsending, merkevaren, takkemeldingen og IP-tillatelseslisten, og en egen lenke. Kopien starter avslått og åpner i byggeverktøyet. |
+| **Revisjonslogger** | Under **Avansert**: hver endring av skjemaet, de egendefinerte domenene og innsendingene, hvem som gjorde den, og når. |
 | **Slett skjema** | Sletting av skjemaet, under **Avansert**. Innsendingene slettes sammen med det; hendelsene det opprettet, gjør ikke det. |
 
 Delen **Utvikler** i skjemaets meny inneholder sidene for Terraform, API og AI-assistenter, som for alle andre ressurser.
@@ -113,7 +122,7 @@ En mal og et skjema sparer deg begge for å skrive den samme hendelsen to ganger
 | Hva man ser | Monitorene, policyene, eierne og hvert felt | Skjemaets navn, beskrivelse og spørsmål, og bare alternativene du tilbyr |
 | Statussider | Det malen og opprettingsskjemaet sier | Skjult til en som håndterer hendelsen, publiserer den |
 
-De virker sammen. Gi et hendelsesskjema en **Hendelse Mal** på siden **Ved innsending**, så opprettes hver hendelse det oppretter, fra den malen: bygg malen for det teamet ditt trenger på hendelsen, og skjemaet for det du vil spørre innsenderen om.
+De virker sammen. Gi et hendelsesskjema en **Hendelsesmal** på siden **Ved innsending**, så opprettes hver hendelse det oppretter, fra den malen: bygg malen for det teamet ditt trenger på hendelsen, og skjemaet for det du vil spørre innsenderen om.
 
 ## Innsendinger
 
@@ -126,22 +135,24 @@ Innsendinger skrives av skjemaet, aldri for hånd, og kan ikke redigeres. Slette
 
 ## Tillatelser
 
-Skjemaer lar folk utenfor teamet ditt opprette hendelser og vedlikeholdshendelser i prosjektet ditt, så de styres av prosjekteiere og -administratorer, og av rollene du gir tillatelsene **Form**. De står i gruppen **Form** i [Tillatelsesreferanse](/docs/permissions/reference):
+Skjemaer lar folk utenfor teamet ditt opprette hendelser og vedlikeholdshendelser i prosjektet ditt, så de styres av Prosjekteiere og Prosjektadministratorer, og av rollene du gir tillatelsene **Form**. De står i gruppen **Form** i [Tillatelsesreferanse](/docs/permissions/reference):
 
 | Tillatelse | Hva den tillater | Hvem har den som standard |
 | --- | --- | --- |
-| **Create Form** | Opprette skjemaer og duplisere dem. | Project Owner, Project Admin |
-| **Edit Form** | Endre et skjema: spørsmålene, merkevaren, malene, innstillingene under Ved innsending, **Tar imot innsendinger**, lenken og **IP-tillatelsesliste**. | Project Owner, Project Admin |
-| **Delete Form** | Slette et skjema, og dermed innsendingene. | Project Owner, Project Admin |
-| **Read Form** | Se skjemaer, spørsmålene, innstillingene og lenkene deres. | De over, pluss Project Member, Viewer og rollene for hendelser og planlagt vedlikehold |
-| **Read Form Submission** | Se innsendingene og svarene. | Project Owner, Project Admin |
-| **Delete Form Submission** | Slette innsendinger. | Project Owner, Project Admin |
-| **Create Form Domain** | Legge til et [egendefinert domene](/docs/forms/sharing-and-security#egendefinerte-domener) på et skjema. | Project Owner, Project Admin og **Edit Form** |
-| **Edit Form Domain** | Sjekke et skjemas egendefinerte domener, og bestille, utstede på nytt eller bytte sertifikatene deres. | Project Owner, Project Admin og **Edit Form** |
-| **Delete Form Domain** | Fjerne et skjemas egendefinerte domener. | Project Owner, Project Admin og **Edit Form** |
+| **Create Form** | Opprette skjemaer og duplisere dem. | Prosjekteier, Prosjektadministrator |
+| **Edit Form** | Endre et skjema: spørsmålene, merkevaren, malene, innstillingene under Ved innsending, **Tar imot innsendinger**, lenken og **IP-tillatelsesliste**. | Prosjekteier, Prosjektadministrator |
+| **Delete Form** | Slette et skjema, og dermed innsendingene. | Prosjekteier, Prosjektadministrator |
+| **Read Form** | Se skjemaer, spørsmålene, innstillingene og lenkene deres. | De over, pluss Prosjektmedlem, Leser og rollene for hendelser og planlagt vedlikehold |
+| **Read Form Submission** | Se innsendingene og svarene. | Prosjekteier, Prosjektadministrator |
+| **Delete Form Submission** | Slette innsendinger. | Prosjekteier, Prosjektadministrator |
+| **Create Form Domain** | Legge til et [egendefinert domene](/docs/forms/sharing-and-security#egendefinerte-domener) på et skjema. | Prosjekteier, Prosjektadministrator og **Edit Form** |
+| **Edit Form Domain** | Sjekke et skjemas egendefinerte domener, og bestille, utstede på nytt eller bytte sertifikatene deres. | Prosjekteier, Prosjektadministrator og **Edit Form** |
+| **Delete Form Domain** | Fjerne et skjemas egendefinerte domener. | Prosjekteier, Prosjektadministrator og **Edit Form** |
 | **Read Form Domain** | Se et skjemas egendefinerte domener, DNS-postene deres og hvor langt hvert har kommet på veien mot HTTPS. | Alle med **Read Form** |
 
-Innsendinger inneholder det fremmede har skrevet (navn, e-postadresser og svar som kanskje aldri havner i posten), så bare prosjekteiere og -administratorer ser dem, med mindre du gir **Read Form Submission**. Alle som kan lese et skjema, kan se og dele lenken. Det krever ingen tillatelse å sende inn et skjema. Hvordan roller og detaljerte tillatelser spiller sammen, finner du i [Brukere, team og tillatelser](/docs/permissions/index).
+**Å sette opp et skjema krever tillatelse til å opprette det det oppretter.** Alle med lenken til et skjema kan opprette oppføringer i prosjektet ditt, varsle eierne deres og tilkalle vakt, så å opprette et skjema, endre hva et skjema oppretter og endre et skjemas spørsmål, maler eller innstillinger under **Ved innsending** krever i hvert tilfelle også tillatelse til å opprette den typen oppføring: Prosjekteier, Prosjektadministrator eller Prosjektmedlem, pluss Hendelsesadministrator, Hendelsesmedlem eller **Create Incident** for hendelser, Varseladministrator, Varselmedlem eller **Create Alert** for varsler, og Vedlikeholdsadministrator, Vedlikeholdsmedlem eller **Create Scheduled Maintenance** for vedlikeholdshendelser. Navnet, lenken, **Tar imot innsendinger**, profileringen og **IP-tillatelsesliste** krever alene tillatelsene for **Form**. Uten tillatelse til å opprette et mål tilbys ikke det målet når du oppretter et skjema — og uten tillatelse til noen av dem er **Opprett skjema** låst — og på skjemaets side **Ved innsending** er det låst med et verktøytips som nevner tillatelsen; en forespørsel som prøver likevel avvises med "Only people who may create incidents can set up a form that creates them.", "Only people who may create alerts can set up a form that creates them." eller "Only people who may create maintenance events can set up a form that creates them."
+
+Innsendinger inneholder det fremmede har skrevet (navn, e-postadresser og svar som kanskje aldri havner i posten), så bare Prosjekteiere og Prosjektadministratorer ser dem, med mindre du gir **Read Form Submission**. Alle som kan lese et skjema, kan se og dele lenken. Det krever ingen tillatelse å sende inn et skjema. Hvordan roller og detaljerte tillatelser spiller sammen, finner du i [Brukere, team og tillatelser](/docs/permissions/index).
 
 ## Plan
 
@@ -153,7 +164,7 @@ Skjemaer er en vanlig API-ressurs på `/api/form`, og innsendingene på `/api/fo
 
 ### Spørsmål og innstillinger
 
-Et skjemas spørsmål er kolonnen `fields`, en JSON-liste i den rekkefølgen skjemaet stiller dem, og innstillingene under Ved innsending er `targetSettings`:
+Et skjemas `targetType` er det hver innsending oppretter: `Incident`, `Alert` eller `ScheduledMaintenance`. Spørsmålene er kolonnen `fields`, en JSON-liste i den rekkefølgen skjemaet stiller dem, og innstillingene under Ved innsending er `targetSettings` — for et varselskjema `defaultTitle`, `alertSeverityId`, `alertStateId`, `monitorId`, `labelIds`, `onCallDutyPolicyIds`, `ownerUserIds` og `ownerTeamIds`:
 
 ```json
 {
@@ -196,8 +207,8 @@ Hvert spørsmål har sin egen `id` (bokstaver, sifre, `-` og `_`), en `source`, 
 | `source` | Hva det spør om |
 | --- | --- |
 | `Question` | Et av skjemaets egne spørsmål, besvart etter `type`: `Text`, `LongText`, `Markdown`, `Number`, `Dropdown`, `MultiSelectDropdown`, `Boolean`, `Date`, `DateTime`, `File` eller `MultipleFiles`. En nedtrekksliste viser `dropdownOptions`, ett per linje. |
-| `TargetField` | Et felt i det skjemaet oppretter, angitt med `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` og `impactStartedAt` for en hendelse; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` og `labels` for en vedlikeholdshendelse. Et felt som besvares ved å velge, viser postene det tilbyr i `allowedOptionIds`. |
-| `TargetCustomField` | Et av hendelsens egendefinerte felt, angitt med `customFieldId`. |
+| `TargetField` | Et felt i det skjemaet oppretter, angitt med `targetField`: `title`, `description`, `incidentSeverityId`, `monitors`, `labels` og `impactStartedAt` for en hendelse; `title`, `description`, `alertSeverityId`, `monitor`, `labels` og `impactStartedAt` for et varsel; `title`, `description`, `startsAt`, `endsAt`, `monitors`, `statusPages` og `labels` for en vedlikeholdshendelse. Et felt som besvares ved å velge, viser postene det tilbyr i `allowedOptionIds`. |
+| `TargetCustomField` | Et av hendelsens, varselets eller begivenhetens egendefinerte felt, angitt med `customFieldId`. |
 | `Submitter` | Innsenderens `Name` eller `Email`, angitt med `submitterField`. |
 
 Et spørsmål med `isHidden` satt til `true` vises ikke på den offentlige siden, er aldri obligatorisk og besvares bare fra malen en innsending oppgir, med mindre den malen stiller det. `isRequired` og `isHidden` er skjemaets standard; hver mal kan stille et spørsmål på sin egen måte.
@@ -246,7 +257,7 @@ curl -X POST https://oneuptime.com/api/form-submission/get-list \
   -H "Content-Type: application/json" \
   -d '{
     "query": { "formId": "<form-id>" },
-    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "scheduledMaintenanceId": true, "createdAt": true },
+    "select": { "submitterName": true, "submitterEmail": true, "answers": true, "incidentId": true, "alertId": true, "scheduledMaintenanceId": true, "createdAt": true },
     "limit": 50,
     "skip": 0
   }'
@@ -256,11 +267,13 @@ Svaret på et filspørsmål er filene slik de ble lagret, hver med sin `fileId`,
 
 ### Arbeidsflyter
 
-Skjemaer har de genererte arbeidsflytkomponentene: **On Create Form**, **On Update Form** og så videre. Bruk **On Create Incident** eller **On Create Scheduled Maintenance Event** for å handle på det et skjema har opprettet.
+Skjemaer har de genererte arbeidsflytkomponentene: **Ved oppretting: Skjema**, **Ved oppdatering: Skjema** og så videre. Bruk **Ved oppretting: Hendelse**, **Ved oppretting: Varsel** eller **Ved oppretting: Vedlikeholdshendelse** for å handle på det et skjema har opprettet.
 
 ### Den offentlige sidens egne endepunkter
 
 Den offentlige siden snakker med to ruter som ikke krever en API-nøkkel: `GET /api/form/public/<shareKey>`, som returnerer skjemaets navn, beskrivelse og spørsmål (og, når det har dem, logoen, logoens alternative tekst og favikonet, bildene som base64, og malene, med svarene deres på spørsmålene siden stiller), og `POST /api/form/public/<shareKey>/submit`, som sender det inn og i `templateId` oppgir malen innsenderen startet fra. Det er sidens egne endepunkter, ikke et API å bygge videre på: hvert kall går gjennom skjemaets beskyttelse (se [Deling og sikkerhet](/docs/forms/sharing-and-security)), og de endres sammen med siden. Bruk `POST /api/incident` med en API-nøkkel for å opprette hendelser fra din egen kode: se [Opprette en hendelse](/docs/incidents/declaring-incidents). På et skjemas [egendefinerte domene](/docs/forms/sharing-and-security#egendefinerte-domener) bruker siden i stedet `GET /api/form/custom-domain` og `POST /api/form/custom-domain/submit` på det domenet, som ikke nevner noen nøkkel: domenet peker ut skjemaet.
+
+På et skjema som bare personer som logger inn, kan åpne, svarer disse rutene `401` til alle som ikke er logget på som en av de private brukerne. Siden leser først `GET /api/form/public/<shareKey>/sign-in-state`, eller `GET /api/form/custom-domain/sign-in-state` på et egendefinert domene, som bare sier om skjemaet ber besøkende logge på, og i så fall ID-en, navnet og hvem som er logget på.
 
 ## Hvor hendelsesskjemaene dine ble av
 
@@ -278,6 +291,7 @@ De gamle dashbordsidene videresender til de nye.
 :::cards
 - [Bygg et skjema](/docs/forms/building): Spørsmål, svartyper, tilknyttede felt, egendefinerte felt og forhåndsvisningen.
 - [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene under Ved innsending blir til en hendelse eller en vedlikeholdshendelse.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Lenken, IP-tillatelseslisten, hastighetsgrenser, captcha og feilsøking.
 - [Opprette en hendelse](/docs/incidents/declaring-incidents): De andre måtene å opprette hendelser på.
 :::

@@ -19,6 +19,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import { UserTenantAccessPermission } from "../../../../Types/Permission";
 import SsoProviderType from "../../../../Types/SSO/SsoProviderType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { treatEverySessionAsLive } from "../../TestingUtils/LiveSessions";
 import CookieParser from "cookie-parser";
 import fs from "fs";
 import path from "path";
@@ -105,6 +106,32 @@ describe("the realtime join runs the API's own checks", () => {
     const join: string = code(methodBody(REALTIME, "listenToModelEvent"));
 
     expect(join).toContain("RealtimeJoinAccess.decide(");
+  });
+
+  // #8626: a project's usage room is joined the same way, and admitted alike.
+  test("a project's usage room is decided by RealtimeJoinAccess too, and both joins are admitted by one path", () => {
+    for (const name of ["listenToModelEvent", "listenToProjectUsage"]) {
+      const join: string = code(methodBody(REALTIME, name));
+
+      expect([name, join.includes("RealtimeJoinAccess.decide(")]).toEqual([
+        name,
+        true,
+      ]);
+      expect([name, join.includes("this.admitToRoom(")]).toEqual([name, true]);
+    }
+
+    const admit: string = code(methodBody(REALTIME, "admitToRoom"));
+
+    // Refused as the decision says, the session checked, then joined.
+    expect(admit).toContain("RealtimeJoinRefusal.AuthenticationRequired");
+    expect(admit).toContain("RealtimeJoinRefusal.SsoRequired");
+    expect(admit.indexOf("RealtimeSessions.wasEnded(")).toBeGreaterThan(0);
+    expect(admit.indexOf("RealtimeSessions.begin(")).toBeGreaterThan(
+      admit.indexOf("RealtimeSessions.wasEnded("),
+    );
+    expect(admit.indexOf("socket.join(")).toBeGreaterThan(
+      admit.indexOf("RealtimeSessions.begin("),
+    );
   });
 
   test("RealtimeJoinAccess reads the session and the project through UserMiddleware", () => {
@@ -451,6 +478,8 @@ describe("for the same handshake, the join answers as the API does", () => {
     (UserService.isUserBlocked as unknown as jest.Mock).mockResolvedValue(
       false,
     );
+    // Its session is live: what an ended one does is EndedSessionAccessToken.test.ts.
+    treatEverySessionAsLive();
     // A handshake that says master admin is one whose person still is one.
     (UserService.isUserMasterAdmin as unknown as jest.Mock).mockResolvedValue(
       true,

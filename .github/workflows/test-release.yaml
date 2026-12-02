@@ -14,7 +14,7 @@ name: Push Test Images to Docker Hub and GitHub Container Registry
 #
 # Because a run now outlives the pushes after it, every job checks out the
 # commit that triggered the run (actions/checkout's default), never the
-# branch: `ref: ${{ github.ref }}` fetches master's tip as of when the job
+# branch: `ref: ${{ github.ref }}` fetches main's tip as of when the job
 # starts, so a job that started after a newer push would build the newer
 # commit, and one run would push images of two commits under one version.
 concurrency:
@@ -24,7 +24,7 @@ concurrency:
 on:
   push:
     branches:
-      - "master"
+      - "main"
 
 permissions:
   contents: write
@@ -757,9 +757,9 @@ jobs:
   # The Kubernetes AI agent, tagged like the Runner above. Nothing here runs
   # it (test-helm-chart installs the oneuptime chart, not kubernetes-agent),
   # so no job needs this one. It is here for two things: both architectures
-  # are built on every push to master, so a wrong arm64 kubectl digest fails
+  # are built on every push to main, so a wrong arm64 kubectl digest fails
   # now rather than in the release (the Build workflow's PR job is amd64
-  # only); and a test cluster can run master's agent from the `test` tag
+  # only); and a test cluster can run main's agent from the `test` tag
   # (aiAgent.image.tag=test with aiAgent.image.pullPolicy=Always).
   kubernetes-ai-agent-docker-image-build:
     needs: [read-version]
@@ -853,10 +853,11 @@ jobs:
 
   # The resource AI agent, tagged like the Kubernetes AI agent above. Nothing
   # here runs it, so no job needs this one. It is here for two things: both
-  # architectures are built on every push to master, so an Alpine package
-  # missing for arm64 (docker-cli, govc, ceph19-common, util-linux-misc) fails
-  # now rather than in the release (the Build workflow's PR job is amd64
-  # only); and a test host can run master's agent from the `test` tag
+  # architectures are built on every push to main, so an Alpine package
+  # missing for arm64 (ceph19-common, util-linux-misc), or a docker or govc
+  # release whose arm64 digest no longer matches, fails now rather than in
+  # the release (the Build workflow's PR job is amd64 only); and a test host
+  # can run main's agent from the `test` tag
   # (oneuptime/resource-ai-agent:test in the resource's docker-compose.yml).
   resource-ai-agent-docker-image-build:
     needs: [read-version]
@@ -1050,6 +1051,10 @@ jobs:
     timeout-minutes: 120
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      # Go's soft memory limit, as release.yml's publish-terraform-provider
+      # sets it: a guard rail, which a compile of the provider, split into
+      # packages, stays far below (Scripts/TerraformProvider/Core/GoCommand.ts).
+      GOMEMLIMIT: 10GiB
     steps:
       - uses: actions/checkout@v4
 
@@ -1059,19 +1064,10 @@ jobs:
           node-version: 26
           cache: 'npm'
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: 'stable'
-          cache: true
-
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v6.1.0
-        with:
-          install-only: true
-          # Pin to v2.x for the same reason as release.yml: a future v3 with
-          # renamed flags/config must not silently break this job.
-          version: '~> v2'
+      # Go and GoReleaser at the versions every release build uses, as
+      # release.yml's publish-terraform-provider installs them (#11464).
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
 
       # The dry run generates the provider: Scripts/TerraformProvider through
       # the root's ts-node, against Common's sources. It needs all three.
@@ -1285,6 +1281,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together: the App image the check
       # below inspects, the rest of the stack, and the e2e image. compose pulls
       # them in parallel, which overlaps everything else with home (~8 GB, the
@@ -1420,6 +1425,15 @@ jobs:
           else
             echo "APP_TAG=${SANITIZED_VERSION}" > config.env
           fi
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-test-saas.
       - name: Pull the stack's images and the e2e image
@@ -1607,6 +1621,15 @@ jobs:
           # so `docker compose` interpolates ${KEY} straight from the process
           # env and does not depend on the config.env round-trip.
           echo "${KEY}=true" >> "$GITHUB_ENV"
+          # Self-hosted config.example.env ships SESSION_REPLAY_ENABLED_BY_DEFAULT=false
+          # to protect single-node ClickHouse disks; turn it on for E2E so
+          # Dashboard/SessionReplay.spec.ts exercises the full replay pipeline.
+          if [ -f config.env ] && grep -q '^SESSION_REPLAY_ENABLED_BY_DEFAULT=' config.env; then
+            sed -i 's|^SESSION_REPLAY_ENABLED_BY_DEFAULT=.*|SESSION_REPLAY_ENABLED_BY_DEFAULT=true|' config.env
+          else
+            echo 'SESSION_REPLAY_ENABLED_BY_DEFAULT=true' >> config.env
+          fi
+          echo "SESSION_REPLAY_ENABLED_BY_DEFAULT=true" >> "$GITHUB_ENV"
       # Every image this job runs, pulled together; see the same step in
       # test-e2e-test-saas.
       - name: Pull the stack's images and the e2e image
@@ -1800,30 +1823,14 @@ jobs:
       - name: Free disk space if the runner is short of it
         uses: ./.github/actions/free-disk-space
 
-      - name: Set up Go
-        uses: actions/setup-go@v4
-
-      - name: Install GoReleaser
-        uses: goreleaser/goreleaser-action@v6.1.0
+      # The same InfrastructureAgent/.goreleaser.yaml as release.yml, with the
+      # same Go, GoReleaser and syft (#11464): its sboms: block needs syft,
+      # and --snapshot does not skip it. GoReleaser makes the packages itself;
+      # the nfpm this job used to `go install` ran nowhere.
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
         with:
-          install-only: true
-
-      - name: GoReleaser Version
-        run: goreleaser -v
-
-      # This tool is used to generate .rpm and .deb packages
-      - name: Install NFPM
-        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
-
-      # This job runs the same InfrastructureAgent/.goreleaser.yaml as
-      # release.yml, and that config now has an sboms: block. --snapshot does
-      # not skip SBOM generation, so without syft on PATH GoReleaser fails the
-      # whole job — and this workflow runs on every push to master.
-      - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
-
-      - name: Show GoReleaser version
-        run: goreleaser -v
+          syft: 'true'
 
       - name: Run GoReleaser
         run: cd agents/InfrastructureAgent && export GORELEASER_CURRENT_TAG=${{needs.read-version.outputs.major_minor}}.${{needs.generate-build-number.outputs.build_number}} && goreleaser release --clean --snapshot

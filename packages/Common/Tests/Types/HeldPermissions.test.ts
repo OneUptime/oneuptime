@@ -809,6 +809,7 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
       readPermissions: readPermissions ?? MONITOR_READ,
       wildcard: Permission.ReadAllOperationalResources,
       recordName: "Monitor",
+      recordsName: "monitors",
       operation: "delete",
     });
   };
@@ -827,7 +828,7 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
 
   test("a caller who holds none of its read permissions is told which they need", () => {
     expect(refusalFor([row(Permission.EditProjectMonitor)])).toBe(
-      "You do not have permissions to delete Monitor: changing or deleting a record needs permission to read it too. You need one of these permissions: Project Owner, Read Monitor",
+      "You do not have permission to delete monitors: changing or deleting a record needs permission to read it too. Ask a Project Owner to give you one of these permissions: Project Owner, Read Monitor.",
     );
   });
 
@@ -838,7 +839,23 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
         row(Permission.ReadProjectMonitor, { isBlock: true }),
       ]),
     ).toBe(
-      `You are not authorized to delete Monitor because you may not read it: ${Permission.ReadProjectMonitor} is in your team's permission block list.`,
+      "You are not authorized to delete Monitor because you may not read it: Read Monitor is in your team's permission block list.",
+    );
+
+    // When the blocking team's name is carried on the block row, name the team directly.
+    expect(
+      refusalFor([
+        row(Permission.ReadAllOperationalResources),
+        {
+          permission: Permission.ReadProjectMonitor,
+          labelIds: [],
+          isBlockPermission: true,
+          teamName: "Security Ops",
+          _type: "UserPermission",
+        },
+      ]),
+    ).toBe(
+      'You are not authorized to delete Monitor because you may not read it: Read Monitor is in the "Security Ops" team\'s permission block list.',
     );
 
     // A block with labels only leaves the records carrying them out.
@@ -852,7 +869,7 @@ describe("HeldPermissionsUtil.getReadForWriteRefusal", () => {
 
   test("a table nobody may read is written by nobody", () => {
     expect(refusalFor([row(Permission.ReadAllOperationalResources)], [])).toBe(
-      "delete on Monitor is not allowed: nobody may read it.",
+      "Monitor records cannot be deleted by anyone, because nobody may read them.",
     );
   });
 });

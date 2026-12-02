@@ -54,8 +54,9 @@
 # and its bindings, the node-operations ClusterRole and its binding, and the
 # Deployment last. Each documentIndex below is paired with an isKind and a
 # name so a reordering fails loudly instead of asserting the wrong document.
-# (helm-unittest v0.5.1, which CI pins, has no documentSelector.matchMany, so
-# "no ClusterRoleBinding points at X" is spelled out per index.)
+# (Written while CI pinned helm-unittest 0.5.1, which has no
+# documentSelector.matchMany, so "no ClusterRoleBinding points at X" is
+# spelled out per index.)
 suite: kubernetes ai agent
 release:
   name: oneuptime-agent
@@ -67,6 +68,7 @@ tests:
 
   - it: is on by default, read-only, with its own ServiceAccount, ClusterRole, binding and Deployment
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -163,6 +165,7 @@ tests:
 
   - it: labels every object component=ai-agent, which the dashboard's `kubectl logs -l component=ai-agent` relies on
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -203,6 +206,7 @@ tests:
 
   - it: renders with an empty oneuptime.url and apiKey, as the release pipeline's render check does
     set:
+      aiAgent.enabled: true
       clusterName: ci-render-check
     asserts:
       - hasDocuments:
@@ -277,6 +281,7 @@ tests:
     release:
       namespace: custom-ns
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -303,6 +308,7 @@ tests:
     chart:
       version: 14.1.0
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -347,6 +353,7 @@ tests:
 
   - it: connects with the collector's API key Secret and the cluster name, even after fullnameOverride
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -372,6 +379,7 @@ tests:
 
   - it: trims the cluster name the agent registers with, like every other workload
     set:
+      aiAgent.enabled: true
       clusterName: "  prod-us  "
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -387,6 +395,7 @@ tests:
 
   - it: tells the agent which namespace it runs in, from the downward API, in every mode
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -413,6 +422,7 @@ tests:
   # the upgraded-release renders to be exactly these again.
   - it: is read-only by default and tells the agent so
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -528,6 +538,7 @@ tests:
 
   - it: puts the fix verbs in a remediation role and node operations in a role of their own, bound cluster-wide when no namespaces are listed
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -716,6 +727,7 @@ tests:
 
   - it: binds the remediation role only in the listed namespaces, never cluster-wide, and tells the agent the list
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -830,6 +842,7 @@ tests:
 
   - it: goes back to the cluster-wide binding on an explicit empty list, as --set-json 'aiAgent.remediation.namespaces=[]' sets it
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -854,6 +867,7 @@ tests:
 
   - it: refuses the empty namespace name `--set "aiAgent.remediation.namespaces={}"` produces
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -865,10 +879,15 @@ tests:
         - ""
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.remediation.namespaces.0: String length must be greater than or equal to 1"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation/namespaces/0': minLength: got 0, want 1
+            - at '/aiAgent/remediation/namespaces/0': '' does not match pattern '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
 
   - it: renders one RoleBinding per namespace even when the list repeats one
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -896,6 +915,7 @@ tests:
 
   - it: binds the remediation role in a protected namespace only when the operator lists it
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -915,6 +935,7 @@ tests:
 
   - it: refuses to bind write access in the release's own namespace
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -927,12 +948,13 @@ tests:
       # could only let a compromised agent patch the Kubernetes agent or
       # itself.
       - failedTemplate:
-          errorPattern: "aiAgent.remediation.namespaces lists oneuptime, the namespace this chart is installed in. The Kubernetes AI agent never changes its own namespace"
+          errorMessage: 'aiAgent.remediation.namespaces lists oneuptime, the namespace this chart is installed in. The Kubernetes AI agent never changes its own namespace (a fix there could scale the agent, or the AI agent itself, away), so write access there would only widen what a compromised agent could do. Remove it from the list, or install the chart into a namespace of its own.'
 
   - it: refuses the release's own namespace whatever namespace the chart is installed in
     release:
       namespace: monitoring
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -941,10 +963,11 @@ tests:
         - monitoring
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.remediation.namespaces lists monitoring, the namespace this chart is installed in"
+          errorMessage: 'aiAgent.remediation.namespaces lists monitoring, the namespace this chart is installed in. The Kubernetes AI agent never changes its own namespace (a fix there could scale the agent, or the AI agent itself, away), so write access there would only widen what a compromised agent could do. Remove it from the list, or install the chart into a namespace of its own.'
 
   - it: ignores remediation.namespaces while remediation is off, even one naming the release's namespace
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -977,6 +1000,7 @@ tests:
 
   - it: renders read-only on an explicit aiAgent.remediation.enabled=false
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -994,6 +1018,7 @@ tests:
 
   - it: rejects a namespace name Kubernetes would not accept
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1002,10 +1027,14 @@ tests:
         - "*"
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.remediation.namespaces.0"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation/namespaces/0': '*' does not match pattern '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
 
   - it: leaves node operations out entirely with nodeOperations=false
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1066,6 +1095,7 @@ tests:
 
   - it: grants node operations only together with remediation
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1098,6 +1128,7 @@ tests:
 
   - it: never grants a delete verb to namespaces, nodes or volumes, in either write role
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1163,6 +1194,7 @@ tests:
   # mode (history) and unattended in automatic mode (undo).
   - it: lets rollout history and undo read DaemonSet and StatefulSet history without write RBAC
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1174,6 +1206,7 @@ tests:
 
   - it: lets kubectl scale read the scale subresource it updates
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1197,6 +1230,7 @@ tests:
 
   - it: runs as a pod Pod Security Admission "restricted" admits, with a writable scratch volume for kubectl
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1255,6 +1289,7 @@ tests:
 
   - it: keeps the ServiceAccount token mounted, since the agent authenticates to the API server with it
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1270,6 +1305,7 @@ tests:
 
   - it: never runs two agents at once, stays on Linux nodes, and fails a stuck rollout after five minutes
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1295,6 +1331,7 @@ tests:
 
   - it: probes the health port the agent's PORT names, on paths that never depend on registration
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1326,6 +1363,7 @@ tests:
 
   - it: names every object after fullnameOverride
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1385,6 +1423,7 @@ tests:
 
   - it: runs the Kubernetes AI agent image on the moving release tag by default and always pulls it
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1405,6 +1444,7 @@ tests:
     chart:
       appVersion: 14.1.0
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1420,6 +1460,7 @@ tests:
 
   - it: always pulls the enterprise moving tag too
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1437,6 +1478,7 @@ tests:
 
   - it: pins the image tag when one is given, and pulls it only if absent
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1454,6 +1496,7 @@ tests:
 
   - it: honours an explicit aiAgent.image.pullPolicy on a pinned tag
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1469,6 +1512,7 @@ tests:
 
   - it: honours an explicit aiAgent.image.pullPolicy on the moving tag
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1484,6 +1528,7 @@ tests:
 
   - it: pulls from a mirror when aiAgent.image.repository points at one
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1498,16 +1543,21 @@ tests:
 
   - it: rejects a pull policy Kubernetes does not know
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.image.pullPolicy: Sometimes
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.image.pullPolicy"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/image/pullPolicy': value must be one of '', 'Always', 'IfNotPresent', 'Never'
 
   - it: sets no image pull secrets by default
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1520,6 +1570,7 @@ tests:
 
   - it: passes aiAgent.imagePullSecrets to the pod for a private registry or mirror
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1538,6 +1589,7 @@ tests:
 
   - it: refuses an image pull secret with no name
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1545,12 +1597,17 @@ tests:
         - secret: mirror-login
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.imagePullSecrets.0"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/imagePullSecrets/0': missing property 'name'
+            - at '/aiAgent/imagePullSecrets/0': additional properties 'secret' not allowed
 
   # ---- Resources -------------------------------------------------------------
 
   - it: requests little, since the agent idles between commands
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1570,6 +1627,7 @@ tests:
 
   - it: honours an operator's own resources
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1591,6 +1649,7 @@ tests:
 
   - it: honours an operator who removes the resource requests and limits
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1610,6 +1669,7 @@ tests:
 
   - it: passes aiAgent.extraEnv into the agent container after its own environment
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1673,6 +1733,7 @@ tests:
 
   - it: passes a valueFrom extraEnv entry through unchanged
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1701,6 +1762,7 @@ tests:
   # which value to change.
   - it: refuses an extraEnv that would override the agent's write switch
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1713,6 +1775,7 @@ tests:
 
   - it: refuses an extraEnv that would override the agent's write namespaces
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1724,10 +1787,11 @@ tests:
           value: ""
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_KUBECTL_WRITE_NAMESPACES: the chart sets it from aiAgent.remediation.namespaces"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_KUBECTL_WRITE_NAMESPACES: the chart sets it from aiAgent.remediation.namespaces so it always matches the RoleBindings it renders; change that value instead. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would turn the agent's node operations back on
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1740,10 +1804,11 @@ tests:
       # With no node role rendered, "true" would have the agent run node
       # operations that can only fail Forbidden.
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS: the chart sets it from aiAgent.remediation.nodeOperations"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS: the chart sets it from aiAgent.remediation.nodeOperations (false whenever aiAgent.remediation.enabled is off) so it always matches the node role it renders; change those values instead. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would override the agent's own namespace
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1752,10 +1817,11 @@ tests:
           value: somewhere-else
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_AI_AGENT_POD_NAMESPACE: the chart sets it to the agent pod's own namespace"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_AI_AGENT_POD_NAMESPACE: the chart sets it to the agent pod''s own namespace through the downward API. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would override the cluster name
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1764,10 +1830,11 @@ tests:
           value: other-cluster
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_KUBERNETES_CLUSTER_NAME: the chart sets it from clusterName"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_KUBERNETES_CLUSTER_NAME: the chart sets it from clusterName. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would override the API key
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1776,10 +1843,11 @@ tests:
           value: another-key
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_API_KEY: the chart sets it from oneuptime.apiKey"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_API_KEY: the chart sets it from oneuptime.apiKey, or from the Secret oneuptime.existingSecretName names. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would override the OneUptime URL
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1788,10 +1856,11 @@ tests:
           value: https://elsewhere.example.com
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_URL: the chart sets it from oneuptime.url"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_URL: the chart sets it from oneuptime.url. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would override the chart version the agent reports
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1800,10 +1869,11 @@ tests:
           value: "99.0.0"
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION: the chart sets it to its own version"
+          errorMessage: 'aiAgent.extraEnv must not set ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION: the chart sets it to its own version. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would move the health port
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1812,10 +1882,11 @@ tests:
           value: "8080"
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set PORT: the chart sets it to the port the health probes use"
+          errorMessage: 'aiAgent.extraEnv must not set PORT: the chart sets it to the port the health probes use. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would move kubectl's writable HOME
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1824,10 +1895,11 @@ tests:
           value: /home/agent
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set HOME: the chart points it at the writable scratch volume"
+          errorMessage: 'aiAgent.extraEnv must not set HOME: the chart points it at the writable scratch volume kubectl needs on a read-only root filesystem. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv that would move kubectl's discovery cache
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1836,10 +1908,11 @@ tests:
           value: /var/cache/kube
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv must not set KUBECACHEDIR: the chart points it at the writable scratch volume"
+          errorMessage: 'aiAgent.extraEnv must not set KUBECACHEDIR: the chart points it at the writable scratch volume kubectl needs on a read-only root filesystem. Remove it from aiAgent.extraEnv.'
 
   - it: refuses an extraEnv entry with no name
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1847,10 +1920,16 @@ tests:
         - nme: HTTPS_PROXY
           value: http://egress.internal:3128
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/extraEnv/0': missing property 'name'
+            - at '/aiAgent/extraEnv/0': additional properties 'nme' not allowed
 
   - it: refuses a non-string extraEnv value instead of rendering one the API server rejects
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1859,7 +1938,10 @@ tests:
           value: true
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.extraEnv.0.value"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/extraEnv/0/value': got boolean, want string
 
   # ---- values.schema.json ----------------------------------------------------
 
@@ -1872,20 +1954,28 @@ tests:
     asserts:
       # Rendered as-is, "false" would be a truthy string.
       - failedTemplate:
-          errorPattern: "aiAgent.enabled"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/enabled': got string, want boolean
 
   - it: refuses a string where the remediation switch expects a boolean
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.remediation.enabled: "true"
     asserts:
       - failedTemplate:
-          errorPattern: "aiAgent.remediation.enabled"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation/enabled': got string, want boolean
 
   - it: refuses aiAgent values the chart does not support
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -1893,17 +1983,24 @@ tests:
         a: b
     asserts:
       - failedTemplate:
-          errorPattern: "nodeSelector"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent': additional properties 'nodeSelector' not allowed
 
   - it: refuses aiAgent.remediation values the chart does not support
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.remediation.mode: automatic
     asserts:
       - failedTemplate:
-          errorPattern: "mode"
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/remediation': additional properties 'mode' not allowed
 
   # ---- Upgrading a release from an older chart --------------------------------
   #
@@ -2223,6 +2320,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-without-access.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2257,6 +2355,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-cluster-wide.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2297,6 +2396,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2333,6 +2433,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2360,6 +2461,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2386,6 +2488,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2413,6 +2516,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2459,7 +2563,7 @@ tests:
       # The value to change is the stored one; aiAgent.remediation.namespaces
       # would replace it.
       - failedTemplate:
-          errorPattern: "aiAccess.remediation.namespaces lists web, the namespace this chart is installed in"
+          errorMessage: 'aiAccess.remediation.namespaces lists web, the namespace this chart is installed in. The Kubernetes AI agent never changes its own namespace (a fix there could scale the agent, or the AI agent itself, away), so write access there would only widen what a compromised agent could do. Remove it from the list, or install the chart into a namespace of its own.'
 
   - it: renders nothing on aiAgent.enabled=false even when a carried-over list holds the release's own namespace
     release:
@@ -2487,10 +2591,11 @@ tests:
           value: another-key
     asserts:
       - failedTemplate:
-          errorPattern: "aiAccess.extraEnv must not set ONEUPTIME_API_KEY: the chart sets it from oneuptime.apiKey. Remove it from aiAccess.extraEnv."
+          errorMessage: 'aiAccess.extraEnv must not set ONEUPTIME_API_KEY: the chart sets it from oneuptime.apiKey, or from the Secret oneuptime.existingSecretName names. Remove it from aiAccess.extraEnv.'
 
   - it: still accepts the deprecated aiAccess block's values in the schema
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2521,6 +2626,7 @@ tests:
 
   - it: names neither setting by default, so the agent reports its defaults and an operator's earlier choice stands
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2544,6 +2650,7 @@ tests:
 
   - it: turns fixes on with aiAgent.fixes alone, granting the write RBAC and telling the agent both settings
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2591,6 +2698,7 @@ tests:
 
   - it: passes every fixes level through, each one granting the write RBAC
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2625,6 +2733,7 @@ tests:
 
   - it: passes automatic through
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2646,6 +2755,7 @@ tests:
 
   - it: grants no write RBAC with fixes off, even over aiAgent.remediation.enabled=true
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2680,6 +2790,7 @@ tests:
     values:
       - values/ai-settings-bare-off.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2695,6 +2806,7 @@ tests:
 
   - it: turns investigation off with aiAgent.investigation=false, and names fixes too at the write switch's default
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2717,6 +2829,7 @@ tests:
 
   - it: names ask-for-approval as the fixes default when only investigation is set and the deprecated write switch is on
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2736,6 +2849,7 @@ tests:
     values:
       - values/aiaccess-14.0.x-remediation-scoped.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2765,34 +2879,50 @@ tests:
 
   - it: refuses a fixes value that is not a level
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.fixes: always
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/fixes': value must be one of '', 'off', 'ask-for-approval', 'automatic', 'bypass-approval', false
 
   - it: refuses fixes true, which names no level
     values:
       - values/ai-settings-fixes-true.yaml
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/fixes': value must be one of '', 'off', 'ask-for-approval', 'automatic', 'bypass-approval', false
 
   - it: refuses a string where investigation expects a boolean
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.investigation: "yes"
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/aiAgent/investigation': got string, want boolean
 
   - it: refuses an extraEnv that would set the investigation switch behind the chart's back
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
@@ -2805,6 +2935,7 @@ tests:
 
   - it: refuses an extraEnv that would set fixes the RBAC does not match
     set:
+      aiAgent.enabled: true
       clusterName: prod-us
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123

@@ -4,9 +4,12 @@
  *
  *   - Hosts: the list, its Add Host dialog (the one command, the key, the
  *     live "wait for the host" step) and the showcase an empty list shows;
- *   - Hosts > Collector Configs: the list, OneUptime's defaults, creating one;
- *   - a Collector Config's page: who it is for, config.yaml and its edit
- *     dialog, the Versions list with Put back, the hosts that run it;
+ *   - Hosts > Configuration > Collector Configs: the list (how a host gets
+ *     its config, how many hosts run each one), OneUptime's defaults and
+ *     how many hosts run each, creating one, from scratch or from a default;
+ *   - a Collector Config's page: who it is for and how many hosts run it,
+ *     then its tabs - config.yaml and its edit dialog, the hosts that run
+ *     it, the Versions list with Put back;
  *   - a host's Collector page: a managed host (state, config, Change config,
  *     Try again, the commands on the host) and one set up by hand (the
  *     command that hands it over, the manual guide);
@@ -51,8 +54,10 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
 import HostLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Host/Layout";
 import HostsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Host/Hosts";
 import CollectorConfigsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Host/CollectorConfigs";
@@ -72,7 +77,11 @@ import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngesti
 import User from "Common/Models/DatabaseModels/User";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import { TRY_COLLECTOR_CONFIG_AGAIN_ROUTE } from "Common/Types/HostCollector/HostCollectorRoutes";
 import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
+import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
@@ -361,7 +370,10 @@ const store = {
   ScheduledMaintenance: [],
   ScheduledMaintenanceState: [],
   MonitorRecommendation: [],
-  // The host's side menu: its recommendations, and the monitors behind them.
+  /*
+   * The host's side menu: its recommendations, and the monitors that cover
+   * them, which it asks the server for (POST /monitor/recommendation-coverage).
+   */
   Monitor: [],
   RecommendationDismissal: [],
 };
@@ -483,6 +495,24 @@ function matchesValue(stored, wanted) {
       return false;
     }
     return new Date(stored).getTime() >= new Date(wanted.value).getTime();
+  }
+
+  /*
+   * The defaults card's counts: a host OneUptime manages (an instance) that
+   * runs no Collector Config (no config id), of one system's os.type values.
+   */
+  if (wanted instanceof IsNull) {
+    return stored === undefined || stored === null || stored === "";
+  }
+
+  if (wanted instanceof NotNull) {
+    return stored !== undefined && stored !== null && stored !== "";
+  }
+
+  if (wanted instanceof Includes) {
+    return wanted.values.some((value) => {
+      return matchesValue(stored, value);
+    });
   }
 
   if (
@@ -950,6 +980,46 @@ async function handleApi(method, options) {
     return new HTTPResponse(200, { hosts: [], isTruncated: false }, {});
   }
 
+  /*
+   * Try again (POST /host/:id/try-collector-config-again): HostAPI clears
+   * the failed config's hash, which only OneUptime writes, so the host is
+   * sent the config again.
+   */
+  const tryAgain = url.match(
+    new RegExp(`/host/([^/]+)/${TRY_COLLECTOR_CONFIG_AGAIN_ROUTE}$`),
+  );
+  if (method === "POST" && tryAgain) {
+    const host = store.Host.find((candidate) => {
+      return idOf(candidate._id) === tryAgain[1];
+    });
+    if (!host) {
+      return new HTTPErrorResponse(404, { message: "Host not found." }, {});
+    }
+    host.collectorFailedConfigHash = null;
+    return new HTTPResponse(200, {}, {});
+  }
+
+  /*
+   * Whether another record has the name a form holds (#10761): a Collector
+   * Config's name is its project's own, so its form asks as the name is
+   * typed (SuiteHelpers/UniqueNameAnswers).
+   */
+  const names = method === "GET" ? answerUniqueNames({ url }) : null;
+  if (names) {
+    return new HTTPResponse(200, names, {});
+  }
+
+  // Which of the host's recommended monitors exist, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body: options.data,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -970,13 +1040,27 @@ API.fetch = async (options) => {
   return handleApi(options.method || "GET", options);
 };
 
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-  },
+  resources: await localeResources({
+    language: language,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

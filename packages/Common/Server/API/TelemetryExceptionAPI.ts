@@ -11,6 +11,10 @@ import TelemetryExceptionService, {
 } from "../Services/TelemetryExceptionService";
 import { AIFixReadiness } from "../../Types/AI/AIFixReadiness";
 import AIRunService from "../Services/AIRunService";
+import CodeTaskListRows, {
+  CodeTaskRepliesRead,
+} from "../Utils/AI/CodeTask/CodeTaskListRows";
+import CodeTaskThread from "../Utils/AI/CodeTask/CodeTaskThread";
 import AIAgentTaskPullRequest from "../../Models/DatabaseModels/AIAgentTaskPullRequest";
 import FixProductionCheck, {
   FixProductionCheckHelper,
@@ -60,6 +64,8 @@ import TelemetryExceptionMerge, {
   ExceptionMergeResult,
   ExceptionUnmergeResult,
 } from "../Utils/Telemetry/TelemetryExceptionMerge";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * User-facing wording for a code-fix run's status on the exception page —
@@ -119,6 +125,7 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/create-ai-agent-task/:telemetryExceptionId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.createAIAgentTask(req, res);
@@ -173,6 +180,7 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/ai-explanation/:telemetryExceptionId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.explainWithAI(req, res);
@@ -211,6 +219,7 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/similar-ai-check/:telemetryExceptionId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.checkDuplicatesWithAI(req, res);
@@ -230,6 +239,7 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     this.router.post(
       `${new this.entityType().getCrudApiPath()?.toString()}/ai-digest`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.digestWithAI(req, res);
@@ -305,6 +315,7 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/merge/:telemetryExceptionId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.mergeExceptions(req, res);
@@ -319,9 +330,31 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/unmerge/:telemetryExceptionId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           await this.unmergeException(req, res);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Merge an exception a scrub rule split before #10434 with the one it
+     * was split from, the older one kept (TelemetryExceptionMerge.
+     * mergeSplit, #10618): what the split exception's page offers, without
+     * OneUptime AI. Takes permission to edit both, as any merge does.
+     */
+    this.router.post(
+      `${new this.entityType()
+        .getCrudApiPath()
+        ?.toString()}/merge-split/:telemetryExceptionId`,
+      UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Exceptions),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          await this.mergeSplitException(req, res);
         } catch (err) {
           next(err);
         }
@@ -426,6 +459,24 @@ export default class TelemetryExceptionAPI extends BaseAPI<
       mergedTelemetryExceptionIds,
       props,
     });
+
+    return Response.sendJsonObjectResponse(req, res, {
+      telemetryExceptionId: result.telemetryExceptionId,
+      merged: result.merged as unknown as JSONArray,
+    });
+  }
+
+  private async mergeSplitException(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): Promise<void> {
+    // Refused before anything is read.
+    const telemetryExceptionId: ObjectID = this.readExceptionId(req);
+    const props: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    const result: ExceptionMergeResult =
+      await TelemetryExceptionMerge.mergeSplit({ telemetryExceptionId, props });
 
     return Response.sendJsonObjectResponse(req, res, {
       telemetryExceptionId: result.telemetryExceptionId,
@@ -827,11 +878,12 @@ export default class TelemetryExceptionAPI extends BaseAPI<
         id: telemetryExceptionId,
         select: {
           _id: true,
+          projectId: true,
         },
         props,
       });
 
-    if (!telemetryException) {
+    if (!telemetryException || !telemetryException.projectId) {
       throw new BadDataException(
         "Telemetry Exception not found (or you do not have access to it).",
       );
@@ -861,23 +913,87 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     }
 
     /*
-     * Whether each run's merged fix fixed the exception in production
-     * (FixProductionVerifier), read as root like the runs themselves: the
-     * caller may read the exception, and these are its runs' pull requests.
+     * Each run is a turn of a Code task: its first, or a later one - a fix
+     * asked again from Code (Try again, #6509) carries the exception and
+     * the recipe as its first turn did. The panel names the task (its
+     * first turn's id), for its link and for whether the caller may see
+     * it, and says how the task stands now: by its newest turn, the fix
+     * asked again or a reply someone sent in Code (#9812).
      */
+    const taskIdOf: (run: AIRun) => ObjectID = (run: AIRun): ObjectID => {
+      return run.codeTaskId || run.id!;
+    };
+
+    /*
+     * A task a reply carried a private incident or alert into, which the
+     * caller does not see, is read as the task's own page reads it: not at
+     * all (CodeTaskThread.findTasksHiddenFrom). The panel learns its type -
+     * the exception's fix is there - and nothing of how it stands: no
+     * state, no words, no time, no pull request and no link.
+     */
+    const hiddenRunIds: Set<string> = await CodeTaskThread.findTasksHiddenFrom({
+      projectId: telemetryException.projectId,
+      taskIds: runs.map(taskIdOf),
+      reader: props,
+    });
+
+    const isHidden: (run: AIRun) => boolean = (run: AIRun): boolean => {
+      return hiddenRunIds.has(taskIdOf(run).toString().toLowerCase());
+    };
+
+    const visibleRuns: Array<AIRun> = runs.filter((run: AIRun): boolean => {
+      return !isHidden(run);
+    });
+
+    // Each task's newest later turn, read per task as Code's lists read it.
+    const replies: Map<string, CodeTaskRepliesRead> =
+      await CodeTaskListRows.readReplies({
+        projectId: telemetryException.projectId,
+        taskIds: visibleRuns.map(taskIdOf),
+      });
+
+    const latestOf: (run: AIRun) => AIRun = (run: AIRun): AIRun => {
+      return replies.get(CodeTaskListRows.key(taskIdOf(run)))?.newest || run;
+    };
+
+    /*
+     * Whether each task's merged fix fixed the exception in production
+     * (FixProductionVerifier), read as root like the runs themselves: the
+     * caller may read the exception, and these are its runs' pull requests
+     * - its newest turn's, else the turn found's.
+     */
+    const turnsById: Map<string, AIRun> = new Map<string, AIRun>();
+
+    for (const turn of [...visibleRuns, ...visibleRuns.map(latestOf)]) {
+      if (turn.id) {
+        turnsById.set(turn.id.toString(), turn);
+      }
+    }
+
     const productionByRunId: Map<string, JSONObject> =
-      await this.readFixProduction(runs);
+      await this.readFixProduction(Array.from(turnsById.values()));
 
     const toTaskJson: (run: AIRun) => JSONObject = (run: AIRun): JSONObject => {
-      const status: AIRunStatus = run.status || AIRunStatus.Queued;
-      const production: JSONObject | undefined = productionByRunId.get(
-        run.id?.toString() || "",
-      );
+      if (isHidden(run)) {
+        return {
+          // Normalized by the service: legacy null rows read as FixException.
+          taskType: CodeFixTaskTypeHelper.fromDatabaseValue(
+            run.codeFixTaskType,
+          ),
+          isHidden: true,
+        };
+      }
+
+      const latest: AIRun = latestOf(run);
+      const status: AIRunStatus = latest.status || AIRunStatus.Queued;
+      const production: JSONObject | undefined =
+        productionByRunId.get(latest.id?.toString() || "") ||
+        productionByRunId.get(run.id?.toString() || "");
 
       return {
-        _id: run.id?.toString(),
+        _id: taskIdOf(run).toString(),
         status: status,
-        statusMessage: run.errorMessage,
+        statusMessage: latest.errorMessage,
         statusTitle: CODE_FIX_STATUS_TEXT[status]?.title,
         statusDescription: CODE_FIX_STATUS_TEXT[status]?.description,
         createdAt: run.createdAt,
@@ -890,10 +1006,13 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     // Newest first — the first element is the latest run overall.
     const latestRunOverall: AIRun = runs[0]!;
     const latestStatus: AIRunStatus =
-      latestRunOverall.status || AIRunStatus.Queued;
+      latestOf(latestRunOverall).status || AIRunStatus.Queued;
 
     return Response.sendJsonObjectResponse(req, res, {
-      hasActiveTask: !AIRunStatusHelper.isTerminalStatus(latestStatus),
+      // Of a task hidden from the caller, not even whether it is working.
+      hasActiveTask:
+        !isHidden(latestRunOverall) &&
+        !AIRunStatusHelper.isTerminalStatus(latestStatus),
       aiAgentTask: toTaskJson(latestRunOverall),
       aiAgentTasks: runs.map(toTaskJson),
     });

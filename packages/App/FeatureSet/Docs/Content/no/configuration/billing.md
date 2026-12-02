@@ -35,7 +35,7 @@ flowchart TB
 ## Før du begynner
 
 - **OneUptime Cloud.** Seksjonen **Fakturering og fakturaer** i **Prosjektinnstillinger** finnes bare i OneUptime Cloud og er slått sammen fra start: klikk på tittelen for å åpne den.
-- **En rolle som kan lese faktureringen.** Project Owners, folk med **Manage Billing** og de tre faktureringsrollene leser alle faktureringssidene. Se [Hvem kan gjøre hva](#hvem-kan-gjøre-hva).
+- **En rolle som kan lese faktureringen.** Prosjekteiere, folk med **Manage Billing** og de tre faktureringsrollene leser alle faktureringssidene. Se [Hvem kan gjøre hva](#hvem-kan-gjøre-hva).
 
 ## Abonnementet og plassene dine
 
@@ -82,8 +82,7 @@ Klikk på **Legg til betalingsmetode** på kortet **Betalingsmetoder**.
 Skriv inn betalingsopplysningene, og klikk på **Save payment method**. Metoden du legger til, blir standard, og når du legger til en, slås betaling etter bruk på. Det endrer ikke abonnementet ditt.
 :::
 
-- **Angi som standard** gjør en annen metode i listen til den fakturaer belastes.
-- **Re-sync Autopay**, på standardmetoden, retter en fornyelse som fortsatt belaster et eldre kort.
+- **Angi som standard** gjør en annen metode på listen til den fakturaer og abonnementsfornyelser belastes fra.
 - Prosjektet beholder minst én betalingsmetode: legg til en annen før du sletter den siste.
 
 ## Fakturaadresse og faktura-e-post
@@ -106,18 +105,20 @@ Når banken din fortsatt behandler en betaling, sier OneUptime det: noen banker 
 
 ## Brukshistorikk
 
-**Prosjektinnstillinger → Fakturering og fakturaer → Brukshistorikk** viser telemetrien prosjektet har sendt, én rad per produkt, tjeneste og dag:
+**Prosjektinnstillinger → Telemetri og APM → Forbruk** viser hvor mye telemetri prosjektet har sendt, per dag, signal og ressurs: se [Telemetriforbruk](/docs/telemetry/usage). På OneUptime Cloud viser listen **Bruksshistorikk for telemetri** der også hva hver dag kostet, én rad per produkt, tjeneste og dag:
 
 | Kolonne | Hva den viser |
 | --- | --- |
-| **Produkt** | Logger, sporinger, metrikker og de andre typene telemetri. |
+| **Produkt** | Logger, sporinger, målinger og de andre typene telemetri. |
 | **Dag** | Dagen den ble sendt. |
 | **Tjeneste** | Tjenesten, eller verten, klyngen eller den andre ressursen som sendte den. |
 | **Data inntatt (i GB)** | Hvor mye som kom inn. |
 | **Dataoppbevaring (i dager)** | Hvor lenge den oppbevares. |
 | **Totalkostnad** | Hva den kostet, i amerikanske dollar. |
 
-En dags bruk vises når dagen er over. Filtrer etter **Produkt**, **Dag** eller **Tjeneste** for å finne det som har vokst.
+En dags bruk vises når dagen er over, innen omtrent kl. 08:00 UTC dagen etter. Filtrer etter **Produkt**, **Dag** eller **Tjeneste** for å finne det som har vokst.
+
+For å sende mindre kaster et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) loggene og spansene du aldri leser, før de lagres, og det det forkaster, faktureres ikke. Før du lagrer et, sier skjemaet hvor mye av det siste døgnets telemetri det treffer, og hva det ville ta fra monitorene, dashbordene, SLO-ene og Sikkerhetshendelser som leser de samme postene: se [Hva et filter ville ta](/docs/telemetry/drop-filters-and-scrub-rules#hva-et-filter-ville-ta).
 
 ## Forhåndsbetalte saldoer
 
@@ -125,32 +126,32 @@ SMS, anrop, WhatsApp- og Telegram-meldinger betales fra prosjektets saldo, og On
 
 | Saldo | Hvor |
 | --- | --- |
-| SMS, anrop, WhatsApp og Telegram | **Prosjektinnstillinger → Varsler → Varselinnstillinger** |
+| SMS, anrop, WhatsApp og Telegram | **Prosjektinnstillinger → Varslinger → Varslingskanaler** |
 | OneUptime AI | **Prosjektinnstillinger → KI → AI-kreditter** |
 
 :::steps
 ### Fyll på nå
 
-Klikk på **Fyll på saldo** på sidens kort **Gjeldende saldo**. Skriv inn et beløp fra $20 til $1,000, og klikk på **Fyll på**. Beløpet belastes prosjektets kort.
+Klikk på **Fyll på saldo** på sidens kort **Gjeldende saldo**. Skriv inn et beløp fra $20 til $1,000, og klikk på **Fyll på saldo**. Beløpet belastes prosjektets kort.
 
 ### Eller la den fylle seg selv på
 
 Klikk på **Rediger Automatisk påfylling** på kortet **Automatisk påfylling**, og slå på **Aktiver automatisk påfylling**. Den er av fra start. Når den er på, legger OneUptime til $20 hver gang saldoen faller til $10, eller beløpene du velger.
 :::
 
-Når en saldo ikke kan betale, sendes ikke meldingen, eller OneUptime AI stopper, og prosjektets eiere får en e-post. Se [Når et varsel ikke sendes](/docs/on-call/escalation-rules#når-et-varsel-ikke-sendes) og [Når AI-kredittene tar slutt](/docs/ai/ai-sre#når-ai-kredittene-tar-slutt).
+Når en saldo ikke kan betale, sendes ikke meldingen, eller OneUptime AI stopper, og Prosjekteiere får en e-post. Se [Når et varsel ikke sendes](/docs/on-call/escalation-rules#når-et-varsel-ikke-sendes) og [Når AI-kredittene tar slutt](/docs/ai/ai-sre#når-ai-kredittene-tar-slutt).
 
 ## Hvem kan gjøre hva
 
 | For å | Kreves |
 | --- | --- |
-| Lese faktureringssidene: abonnementet, fakturaer, bruk, saldoer og betalingsmetoder | Project Owner, **Manage Billing**, **Faktureringsadministrator**, **Faktureringsmedlem** eller **Faktureringsleser** |
-| Laste ned en faktura | Project Owner, Project Admin, **Manage Billing**, **Read Invoices**, **Faktureringsadministrator** eller **Faktureringsmedlem** |
-| Endre fakturaadressen og faktura-e-posten | Project Owner, **Manage Billing**, **Faktureringsadministrator** eller **Faktureringsmedlem** |
-| Slå SMS, anrop, WhatsApp eller Telegram på eller av | Project Owner, **Manage Billing** eller **Faktureringsadministrator** |
-| Legge til en betalingsmetode | Project Owner, **Manage Billing** eller **Create Payment Method** |
-| Betale en faktura | Project Owner, **Manage Billing** eller **Edit Invoices** |
-| Endre abonnementet, fylle på en saldo eller endre automatisk påfylling | Project Owner eller **Manage Billing** |
+| Lese faktureringssidene: abonnementet, fakturaer, bruk, saldoer og betalingsmetoder | Prosjekteier, **Manage Billing**, **Faktureringsadministrator**, **Faktureringsmedlem** eller **Faktureringsleser** |
+| Laste ned en faktura | Prosjekteier, Prosjektadministrator, **Manage Billing**, **Read Invoices**, **Faktureringsadministrator** eller **Faktureringsmedlem** |
+| Endre fakturaadressen og faktura-e-posten | Prosjekteier, **Manage Billing**, **Faktureringsadministrator** eller **Faktureringsmedlem** |
+| Slå SMS, anrop, WhatsApp eller Telegram på eller av | Prosjekteier, **Manage Billing** eller **Faktureringsadministrator** |
+| Legge til en betalingsmetode | Prosjekteier, **Manage Billing** eller **Create Payment Method** |
+| Betale en faktura | Prosjekteier, **Manage Billing** eller **Edit Invoices** |
+| Endre abonnementet, fylle på en saldo eller endre automatisk påfylling | Prosjekteier eller **Manage Billing** |
 
 En knapp du ikke kan bruke, vises låst og sier hvem som kan. Se [Brukere, team og tillatelser](/docs/permissions/index#team) for faktureringsrollene.
 
@@ -172,7 +173,13 @@ I OneUptime Cloud krever disse administrasjonsinnstillingene et abonnement. En s
 
 ## Si opp abonnementet
 
-For å slutte å betale for et prosjekt sletter du det: faktureringen stopper når det er slettet. Se [Slett prosjektet](/docs/configuration/project-settings#slett-prosjektet). Et prosjekt kjøpt via en forhandler sies opp hos forhandleren, og et kjøpt via en skymarkedsplass på markedsplassen.
+For å slutte å betale for plasser flytter du prosjektet til gratisabonnementet. Klikk på **Bytt til gratisabonnementet** på kortet **Si opp abonnementet**: OneUptime forteller hva gratisabonnementet stopper, og flytter prosjektet når du klikker på **Bytt til gratisabonnementet** igjen. Som enhver abonnementsendring krever det en Prosjekteier eller **Manage Billing**, og en betalingsmåte.
+
+- **Ingenting slettes.** Monitorene, hendelsene, statussidene og historikken deres blir værende. Funksjoner som gratisabonnementet ikke omfatter, slutter å virke, og virker igjen når du bytter tilbake til et abonnement som omfatter dem.
+- **Bruk faktureres fortsatt.** Betaling etter bruk fortsetter på gratisabonnementet: telemetrien tjenestene dine sender, og hver monitor som ikke er en manuell monitor. Slutt å sende telemetri, og slett monitorene du ikke lenger trenger, for å stoppe også disse kostnadene.
+- **Spørsmål om fakturaen din?** Klikk på **Kontakt støtte** på det samme kortet for å skrive til support@oneuptime.com.
+
+Å slette prosjektet stopper all fakturering, og fjerner alt i det for godt: se [Slett prosjektet](/docs/configuration/project-settings#slett-prosjektet). Et prosjekt kjøpt via en forhandler sies opp hos forhandleren, og et kjøpt via en skymarkedsplass på markedsplassen.
 
 ## Feilsøking
 
@@ -188,8 +195,8 @@ Et prosjekt med ubetalte fakturaer blir inaktivt og slettes hvis de forblir ubet
 Prosjektet har ingen betalingsmetode ennå. Legg til en, og endre deretter abonnementet.
 :::
 
-:::details Brukshistorikken er tom
-Bruk telles per dag, og en dag vises når den er over. Et prosjekt som ikke har sendt telemetri, har ingen rader.
+:::details Bruksshistorikk for telemetri er tom
+Bruk telles per dag, og en dag vises når den er over, innen omtrent kl. 08:00 UTC dagen etter. Et prosjekt som ikke har sendt telemetri, har ingen rader.
 :::
 
 ## Neste steg

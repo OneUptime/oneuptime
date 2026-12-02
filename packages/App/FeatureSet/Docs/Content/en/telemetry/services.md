@@ -1,6 +1,6 @@
-# Service Catalog
+# Services
 
-The Service Catalog lists the applications and microservices you run. OneUptime adds a service the first time its telemetry arrives, then brings its logs, traces, metrics, exceptions, incidents and owners together on one page, so anyone can find what a service does, who owns it and how it is doing.
+Services lists the applications and microservices you run. OneUptime adds a service the first time its telemetry arrives, then brings its logs, traces, metrics, exceptions, incidents and owners together on one page, so anyone can find what a service does, who owns it and how it is doing. To choose between a service, a monitor group and a label, see [Which One Do I Use?](/docs/introduction/which-one#monitor-group-service-or-label).
 
 :::cards
 - [How a service gets into the catalog](#how-a-service-gets-into-the-catalog): Its `service.name`, on its first telemetry.
@@ -26,7 +26,7 @@ flowchart TB
 - **The name is the service's identity.** It is compared without regard to case, so `Checkout-API` and `checkout-api` are one service. A new `service.name` starts a new service.
 - **Containers name themselves.** Telemetry from the Docker and Podman agents names a service after its container when it has no `service.name`.
 - **An ingestion key can name the service.** OpenTelemetry data sent with a key that has a **Pinned Service Name** is filed under that name, whatever its `service.name` says. See [Ingestion Keys](/docs/telemetry/ingestion-keys#lock-down-a-browser-key).
-- **Browsers and phones are not services.** Telemetry from a browser or a mobile app belongs to a [RUM application](/docs/rum/applications) instead.
+- **Browsers and phones are not services.** Telemetry from a browser or a mobile app, and everything sent with a Browser or Mobile key, belongs to a [RUM application](/docs/rum/applications) instead.
 - **Labels can come with the telemetry.** A resource attribute named `oneuptime.label.<name>` adds the label `<name>:<value>` to the service, such as `oneuptime.label.team=payments` for `team:payments`.
 
 Each time telemetry arrives, the service's **Last Seen** moves forward, and its details are refreshed from the resource attributes that come with it:
@@ -57,17 +57,22 @@ To add a service before its telemetry arrives, for example to set its owners fir
 
 ## A service's pages
 
-A service's side menu has five sections:
+A service's side menu has six sections:
 
 | Section | Pages |
 | --- | --- |
-| **Basic** | **Overview**: requests, error rate and p95 latency from its spans, charts, and its details. **Recommendations**: ready-made monitors for the service, picked for its language. **Owners**: the people and teams responsible for it. **Feed**: everything that happened to it, from how it was created to every change since. |
-| **Telemetry** | Its **Logs**, **Traces**, **Metrics**, **Performance Profiles**, **Exceptions** and **Source Maps**, already filtered to this service. |
+| **Basic** | **Overview**: requests, error rate and p95 latency from its spans, charts, runtime deployments, catalog metadata and details. **Recommendations**: ready-made monitors for the service, picked for its language. **Monitors**: the monitors watching this service, where you can link existing monitors or create a new one pre-linked here. **Dependencies**: upstream callers and downstream services, databases and queues discovered from telemetry. **SLOs**: the SLOs that measure its requests, where you can create one that already measures the service. **Owners**: the people and teams responsible for it. **Custom Fields**: your project's own custom metadata fields on the service. **Feed**: everything that happened to it, from how it was created to every change since. |
+| **Telemetry** | Its **Logs**, **Security Events**, **Traces**, **Metrics**, **Profiles**, **Exceptions** and **Source Maps**, already filtered to this service. |
 | **Activity** | The **Incidents**, **Alerts** and **Scheduled Maintenance** events that affect it. |
-| **Developer** | **Terraform**, **API**, **CLI** and **AI Assistants**: the service managed from code. It starts collapsed. |
+| **Security** | **Data Security**: the sensitive data its logs, traces and exceptions carry, and what to fix ([Sensitive Data in Telemetry](/docs/data-security/telemetry)). **Compliance**: how that data stands against each framework, with a switch that turns a framework or a requirement off for this service ([Data Security Compliance](/docs/data-security/compliance#on-a-resources-page)). It appears once Data Security has scanned the service's telemetry, and starts collapsed. |
+| **Developer** | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: the service managed from code. It starts collapsed. |
 | **Advanced** | **Settings**, **Audit Logs** and **Delete Service**. **Advanced** starts collapsed: expand it first. |
 
+Beside its name, a service's **Overview** says whether its telemetry is arriving: **Receiving data** while something has arrived in the last 30 minutes, **No recent data** once nothing has, and **Waiting for data** before its first telemetry. A service that sends spans only while it handles requests shows **No recent data** whenever nobody calls it, so that alone is not a fault.
+
 Owners matter beyond the page: a role whose scope is Owned reads the telemetry of the services you or your teams own. See [Telemetry](/docs/permissions/index#telemetry).
+
+A service's **Overview** has a **Used by** card: the monitors watching the service, and the SLOs that measure them. Archiving or deleting the service, on its pages or from the list, says these first. What you may not open is counted, not named.
 
 ## Change a service
 
@@ -78,11 +83,15 @@ Open the service, expand **Advanced** in its side menu and click **Settings**.
 
 ### Rename or describe it
 
-On **Service Details**, click **Edit Details** to change its **Name**, **Description** or **Labels**. The name must still match the `service.name` its telemetry reports: change it in your OpenTelemetry setup too, or the next telemetry creates a new service.
+On **Service Details**, click **Edit Details** to change its **Display Name**, **Description**, **Service Name (service.name)** or **Labels**. Telemetry is matched by **Service Name (service.name)**, so renaming the display name is safe and keeps existing telemetry attached to the same service.
 
 ### Pick its color and tech stack
 
 On **Service Settings**, click **Edit Settings**. The **Service Color** marks the service in charts and lists; a new service gets one of its own. **Tech Stack** is optional: leave it empty to show the language detected from its telemetry.
+
+### Set operational metadata
+
+On **Operational Metadata**, click **Edit Operational Metadata** to set the service's **Service Tier**, **Lifecycle**, **Default On-Call Policy**, **Repository URL** and **Primary Runbook URL**.
 :::
 
 The same page holds the service's retention, folded under **More settings**. The **Telemetry Data Retention** and **Retention by Telemetry Type** cards keep its telemetry for longer or shorter than the project's default retention. They are part of the [Enterprise Edition](/docs/self-hosted/enterprise), and of the Scale plan on OneUptime Cloud; without them the page shows what they add, and the service keeps the project's retention.
@@ -112,11 +121,15 @@ Check that its telemetry carries a `service.name`. Telemetry from a browser or a
 **Last Seen** is updated about once a minute, not on every batch, so it can trail live telemetry by a minute or so.
 :::
 
+:::details A service shows No recent data
+Nothing has arrived for it in the last 30 minutes. That is expected for a service that sends telemetry only while it handles requests, when nobody calls it. If it should be busy, check that it is running, that its OpenTelemetry exporter can reach OneUptime, and that it still reports the same `service.name`: a new name starts a new service.
+:::
+
 ## Next steps
 
 :::cards
 - [Logs Explorer](/docs/telemetry/logs-explorer): Search a service's logs.
 - [Traces Explorer](/docs/telemetry/traces-explorer): Follow its requests.
-- [Exception Tracking](/docs/telemetry/exceptions): Triage the errors it throws.
+- [Exceptions](/docs/telemetry/exceptions): Triage the errors it throws.
 - [Label and Owner Rules](/docs/configuration/label-and-owner-rules): Give new services labels and owners.
 :::

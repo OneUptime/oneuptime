@@ -48,7 +48,7 @@ Skabelonerne **HA Resource in Error State**, **Guest Down**, **Guest Not Backed 
 
 ### Hvor agenten skal køre
 
-Agenten forespørger Proxmox VE API'et over netværket, så den behøver ikke at bo på en klyngenode, og det bør den ikke: kør den på en maskine, der overlever et nodenedbrud (en lille overvågnings-VM på separat hardware, en administrationsvært), eller peg `PVE_HOST` på en virtuel IP eller et round-robin-DNS-navn i stedet for én nodes adresse. Hvis agentens API-mål er den node, der lige er gået ned, går din overvågning ned med den. `PVE_NODES` er anderledes: den angiver hver node med dens egen adresse, aldrig en virtuel IP (se [Hvad agenten indsamler](#hvad-agenten-indsamler)). Den ene undtagelse er den valgfrie journald-logpipeline, som skal køre på en Proxmox VE-node (se [Send Proxmox' tjenestelogs](#valgfrit-send-proxmox-tjenestelogs)).
+Agenten forespørger Proxmox VE API'et over netværket, så den behøver ikke at bo på en klyngenode, og det bør den ikke: kør den på en maskine, der overlever et nodenedbrud (en lille overvågnings-VM på separat hardware, en administrationsvært eller en VM, som Proxmox HA genstarter på en anden node). Den læser klyngen fra `PVE_HOST` og, når den node går ned, fra den næste node i `PVE_NODES`, så den behøver ingen virtuel IP (se [Når en node går ned](#når-en-node-går-ned)). `PVE_NODES` angiver hver node med dens egen adresse, aldrig en virtuel IP (se [Hvad agenten indsamler](#hvad-agenten-indsamler)). Den ene undtagelse er den valgfrie journald-logpipeline, som skal køre på en Proxmox VE-node (se [Send Proxmox' tjenestelogs](#valgfrit-send-proxmox-tjenestelogs)).
 
 ## Installer agenten
 
@@ -105,13 +105,17 @@ Opret en `.env`-fil ved siden af dem. Den indeholder token-secretet, så hold de
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES` angiver hver node med dens egen adresse i firkantede parenteser, og `COMPOSE_PROFILES=pve-exporter` starter også den medfølgende exporter. Start agenten:
@@ -134,7 +138,7 @@ docker compose ps
 docker logs -f oneuptime-proxmox-agent
 ```
 
-`docker compose ps` viser collectoren (`oneuptime-proxmox-agent`), den medfølgende exporter (`oneuptime-pve-exporter`, medmindre du bruger din egen) og AI-agenten (`oneuptime-proxmox-ai-agent`). Collectorens logs bør vise denne linje, når den er startet:
+`docker compose ps` viser collectoren (`oneuptime-proxmox-agent`), node-failoveren (`oneuptime-pve-api-failover`), den medfølgende exporter (`oneuptime-pve-exporter`, medmindre du bruger din egen) og AI-agenten (`oneuptime-proxmox-ai-agent`). Collectorens logs bør vise denne linje, når den er startet:
 
 ```text
 Everything is ready. Begin running and processing data.
@@ -152,19 +156,23 @@ Installationsscriptet skriver disse til `/opt/oneuptime-proxmox-agent/.env`; en 
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | Din OneUptime-URL, såsom `https://oneuptime.com` eller din selvhostede instans. Brug `http://` og dens port, hvis instansen kun bruger HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. |
 | `PROXMOX_CLUSTER_NAME` | Ja | Klyngens navn i OneUptime, stemplet på hver metrik som ressourceattributten `proxmox.cluster.name`. Hold det stabilt: at ændre det senere registrerer en anden klynge. Standard er `proxmox-cluster`. |
-| `PVE_HOST` | Ja | Proxmox VE API-værten, som exporteren læser klyngen fra, og som AI-agenten forespørger: en hvilken som helst node eller en virtuel IP, der skifter mellem dem, såsom `192.168.1.10`. |
-| `PVE_NODES` | I en klynge | Hver nodes egen API-adresse, kommasepareret i firkantede parenteser, såsom `[192.168.1.10,192.168.1.11,192.168.1.12]`. Exporteren læser start ved opstart, replikering og abonnementet kun for den node, den spørger, så hver node spørges efter tur. Standard er `PVE_HOST` alene, hvilket er nok til en enkelt node. |
+| `PVE_HOST` | Ja | Den node, hvis Proxmox VE API exporteren læser klyngen fra og AI-agenten forespørger, såsom `192.168.1.10`. Mens dens API ikke svarer, bruger begge den næste node i `PVE_NODES`, der svarer. |
+| `PVE_NODES` | I en klynge | Hver nodes egen API-adresse, kommasepareret i firkantede parenteser, såsom `[192.168.1.10,192.168.1.11,192.168.1.12]`. Exporteren læser start ved opstart, replikering og abonnementet kun for den node, den spørger, så hver node spørges efter tur, og agenten læser klyngen fra den næste af dem, når `PVE_HOST` går ned. Standard er `PVE_HOST` alene, hvilket er nok til en enkelt node. |
 | `PVE_EXPORTER_URL` | Nej | Adressen (`host:port`, intet skema) på prometheus-pve-exporter. Standard er den medfølgende exporter, `pve-exporter:9221`. |
 | `PVE_API_TOKEN_ID` | Medfølgende exporter eller AI-agent | Det fulde id for Proxmox-API-tokenet, såsom `monitoring@pam!oneuptime`. AI-agenten læser API'et med det, medmindre den har sit eget token (`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`). |
 | `PVE_API_TOKEN_SECRET` | Medfølgende exporter eller AI-agent | Proxmox-API-tokenets secret. |
 | `PVE_VERIFY_SSL` | Nej | Verificer Proxmox-API'ets TLS-certifikat (exporteren og AI-agenten). Standard er `false`, fordi Proxmox leveres med selvsignerede certifikater. |
 | `COMPOSE_PROFILES` | Nej | Sæt til `pve-exporter` for at starte den medfølgende exporter-container. |
+| `PROXMOX_AGENT_CONTAINER_NAME` | Nej | Collectorens containernavn. Standard er `oneuptime-proxmox-agent`. En anden klynges agent på samme maskine skal have sine egne navne: se [Overvågning af flere klynger](#overvågning-af-flere-klynger). Installationsscriptet navngiver en ny agents containere efter dens mappe, medmindre du angiver dem, og beholder dem, når du kører scriptet igen. |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | Nej | API-failover-sidecarens containernavn. Standard er `oneuptime-pve-api-failover`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-pve-api-failover-cluster2`. |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | Nej | Den medfølgende exporters containernavn. Standard er `oneuptime-pve-exporter`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-pve-exporter-cluster2`. |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | Nej | AI-agentens containernavn. Standard er `oneuptime-proxmox-ai-agent`, og for en anden agent et navn ved siden af dens collectors, fx `oneuptime-proxmox-ai-agent-cluster2`. |
 
 ## Hvad agenten indsamler
 
-Collectoren scraper exporteren hvert 30. sekund: dens klynge-collectors én gang, på `PVE_HOST`, og dens node-collectors én gang for hver node i `PVE_NODES`. Enhver node besvarer klynge-collectorerne, heriblandt `backup-info`, der er aktiv som standard, for hele klyngen. Node-collectorerne (`config`, for start ved opstart, og `replication`) læser kun den node, exporteren spørger, så en node, der mangler i `PVE_NODES`, sender hverken sine gæsters flag for start ved opstart, som **Guest Down** har brug for, eller sine replikeringsjob. Hver serie bærer en `id`-etiket, der navngiver ressourcen: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>` eller `storage/<node>/<storage>`.
+Collectoren scraper exporteren hvert 30. sekund: dens klynge-collectors én gang, på `PVE_HOST` (eller den node, den læser klyngen fra, mens `PVE_HOST` er nede), og dens node-collectors én gang for hver node i `PVE_NODES`. Enhver node besvarer klynge-collectorerne, heriblandt `backup-info`, der er aktiv som standard, for hele klyngen. Node-collectorerne (`config`, for start ved opstart, og `replication`) læser kun den node, exporteren spørger, så en node, der mangler i `PVE_NODES`, sender hverken sine gæsters flag for start ved opstart, som **Guest Down** har brug for, eller sine replikeringsjob. Hver serie bærer en `id`-etiket, der navngiver ressourcen: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>` eller `storage/<node>/<storage>`.
 
 | Kategori | Metrikker |
 | --- | --- |
@@ -186,6 +194,12 @@ Monitorkriterier og attributfiltre matcher på lighed, ikke på et præfiks, så
 | `pve.id` | Alt efter den første `/` i `id` (`pve1`, `100`, `pve1/local`) | `100` |
 
 Den oprindelige `id`-etiket bevares, som den er.
+
+## Når en node går ned
+
+Agenten læser hele klyngen gennem én nodes API: API'et på `PVE_HOST`, så længe den svarer. Hvert 15. sekund kontrollerer dens container `oneuptime-pve-api-failover` den node, og når dens API holder op med at svare, læser collectoren klyngen fra den næste node i `PVE_NODES`, der svarer, indtil `PVE_HOST` svarer igen. Med API-tokenet i `.env` springer den også en node over, der svarer, men er afskåret fra den del af klyngen, der har quorum, og hvis billede af klyngen ville vise alle andre noder som nede. [AI-agenten](#ai-agent) gør det samme for hvert af sine kald. Så når en node fejler, udløses **Node Offline** for den, og resten af klyngen bliver ved med at rapportere, uden nogen virtuel IP at sætte op. `docker logs oneuptime-pve-api-failover` viser, hvilken node klyngen læses fra, og hvorfor.
+
+Det, den ikke kan dække, er den maskine, agenten kører på: går den ned, bliver hele klyngen tavs, og **Cluster Stopped Reporting** udløses. Kør agenten uden for klyngen eller i en VM, som Proxmox HA genstarter på en anden node (`ha-manager add vm:<vmid>`, på delt lager), og kør én agent pr. klynge: hver agent læser hele klyngen, så en ekstra agent rapporterer hver ressource to gange.
 
 ## Send Proxmox VE's notifikationer
 
@@ -248,7 +262,7 @@ Fjern kommentarerne fra receiveren `journald` og pipelinen `logs` i `otel-collec
 Standardimaget `otel/opentelemetry-collector-contrib` er bygget `FROM scratch`: det har ingen `journalctl`, som journald-receiveren kører, og kører som en bruger, der ikke kan læse journalen. Byg denne wrapper, og peg `image:` i `docker-compose.yml` på den:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -330,6 +344,18 @@ Har du brug for dem, så kør agenten i stedet, og fjern metrikserveren: at kør
 
 Backupresultater, isolerede noder og mislykkede replikeringer når stadig frem til OneUptime: [send Proxmox VE's notifikationer](#send-proxmox-ves-notifikationer), som også virker med native push.
 
+## Overvågning af flere klynger
+
+Én agent læser én klynge. For at overvåge flere fra den samme maskine skal du installere hver i sin egen mappe, med sin egen `.env` og sine egne containernavne, for to containere kan ikke dele et navn:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+Scriptet navngiver agentens containere efter mappen: `oneuptime-proxmox-agent-cluster2`, `oneuptime-pve-api-failover-cluster2`, `oneuptime-pve-exporter-cluster2` og `oneuptime-proxmox-ai-agent-cluster2`. For at vælge dem selv skal du sætte `PROXMOX_AGENT_CONTAINER_NAME` og de øvrige i tabellen ovenfor, når du kører det. Det gemmer navnene i den agents `.env`, så når du kører scriptet igen for at opgradere agenten, beholdes navnene, og en agent, hvis `container_name` du engang redigerede i `docker-compose.yml`, beholder det navn. Giv hver mappe sit eget navn: Docker Compose navngiver et projekt efter dets mappe alene, så scriptet afviser en mappe, der hedder det samme som en, der allerede kører en agent et andet sted. Med Docker Compose sætter du i stedet navnene i hver agents `.env`.
+
+Agentens systemd-enhed antager `/opt/oneuptime-proxmox-agent`: til en anden mappe skal du gemme den under et andet navn, fx `oneuptime-proxmox-agent-cluster2.service`, og ændre dens `WorkingDirectory`. Giv mappen til diagnosescriptet med `-d`.
+
 ## Kør som en systemd-tjeneste
 
 For at starte agenten sammen med maskinen og genstarte den, når den fejler, skal du installere dens systemd-enhed. Den antager, at agenten bor i `/opt/oneuptime-proxmox-agent`, hvor installationsscriptet lægger den:
@@ -344,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 Agenten rapporterer den collector-version, dens filer fastlåser, som sin **Agentversion**. Når den er ældre end den version, denne OneUptime-udgivelse fastlåser, vises et advarselstegn ved siden af den på klyngens **Oversigt**. Vælg det for at se disse kommandoer. En agent, der blev installeret, før dens filer rapporterede en version, viser ingen, indtil den opgraderes på denne måde.
 
-Collector-imaget er fastlåst i `docker-compose.yml`, og dens konfiguration er en fil ved siden af, så et pull alene flytter ikke agenten frem. Kør `install.sh` igen: det genbruger hver værdi i din eksisterende `.env` (der spørges ikke om noget igen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` (en fil, du har redigeret, beholdes som `<file>.bak.<timestamp>`), henter imagene og genopretter agenten, så collectoren læser sin nye konfiguration. En `.env` fra før `PVE_NODES` bliver ved med kun at læse `PVE_HOST`, og scriptet nævner de noder, der skal tilføjes.
+Collector-imaget er fastlåst i `docker-compose.yml`, og dens konfiguration er en fil ved siden af, så et pull alene flytter ikke agenten frem. Kør `install.sh` igen: det genbruger hver værdi i din eksisterende `.env` (der spørges ikke om noget igen), fornyer `docker-compose.yml` og `otel-collector-config.yaml` (en fil, du har redigeret, beholdes som `<file>.bak.<timestamp>`), henter imagene og genopretter agenten, så collectoren læser sin nye konfiguration. En `.env` fra før `PVE_NODES` bliver ved med kun at læse `PVE_HOST`, og scriptet nævner de noder, der skal tilføjes. En agent, der er installeret uden for `/opt/oneuptime-proxmox-agent`, skal have sin mappe, `INSTALL_DIR=<folder> bash install.sh`, og beholder sine containernavne.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh
@@ -402,6 +428,10 @@ Det slutter med en konklusion, der navngiver den mest sandsynlige årsag.
 
 :::details Exporteren returnerer 401- eller 595-fejl
 API-tokenet er forkert eller mangler tilladelser. Kontrollér token-id'ets format (`user@realm!tokenname`), secretet, og at rollen **PVEAuditor** er på stien `/` for tokenet og for dets bruger. Exporterens egne logs viser API'ets svar: `docker logs oneuptime-pve-exporter`.
+:::
+
+:::details Klyngen viser "Kan ikke læse API"
+Agenten kører, men har ikke læst klyngen fra Proxmox VE API'et i 15 minutter eller mere, så klyngen viser **Kan ikke læse API** i stedet for **Forbundet**: noden, den læser fra, er nede, og ingen anden node i `PVE_NODES` svarer, API-tokenet er blevet tilbagekaldt eller har mistet rollen **PVEAuditor**, eller agentens maskine kan ikke nå port `8006` på nogen node. Dens sider beholder det, den sidst læste. Diagnosticeringsscriptet ovenfor tjekker hver af disse årsager, og `docker logs oneuptime-pve-api-failover` fortæller, hvilken node agenten læser fra, og hvorfor den sprang de andre over.
 :::
 
 :::details Kun nodemetrikker, ingen gæstemetrikker

@@ -1,6 +1,6 @@
 # Varsler – Oversikt
 
-Et varsel gjør teamet ditt oppmerksom på et problem som bør undersøkes før brukerne dine merker det: en disk som holder på å bli full, et sertifikat som snart utløper, en feilrate som sniker seg oppover. Varselet kan tilkalle den som har vakt og gi eierne beskjed, men det vises aldri på en statusside og gir aldri abonnentene dine beskjed. Denne siden forklarer hvor varsler kommer fra, hvor de finnes i dashbordet, og hvordan teamet ditt jobber med dem.
+Et varsel gjør teamet ditt oppmerksom på et problem som bør undersøkes før brukerne dine merker det: en disk som holder på å bli full, et sertifikat som snart utløper, en feilrate som sniker seg oppover. Varselet kan tilkalle den som har vakt og gi eierne beskjed, men det vises aldri på en statusside og gir aldri abonnentene dine beskjed. Denne siden forklarer hvor varsler kommer fra, hvor de finnes i dashbordet, og hvordan teamet ditt jobber med dem. Usikker på om et problem er et varsel eller en hendelse? [Hvilken skal jeg bruke?](/docs/introduction/which-one#hendelse-varsel-eller-en-annen-type-problem) stiller dem opp side om side.
 
 :::cards
 - [Varsler og hendelser](#varsler-og-hendelser): Hva et problem bør være, og hvordan de to henger sammen.
@@ -33,7 +33,7 @@ Begge registrerer et problem, og begge kan tilkalle den som har vakt. Forskjelle
 | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **Hva det er**               | Et problem teamet ditt bør undersøke før brukerne rammes | Et problem som rammer brukerne dine, som et avbrudd |
 | **På statussider**           | Aldri                                                  | Kan vises og gir abonnenter beskjed               |
-| **Notater**                  | Private notater, bare for teamet ditt                  | Offentlige notater for kunder og private notater  |
+| **Notater**                  | Private notater, bare for de som kan se varselet                  | Offentlige notater for kunder og private notater  |
 | **Starttilstander**          | **Identifisert**, **Bekreftet**, **Løst**                | **Identifisert**, **Bekreftet**, **Løst**           |
 | **Startalvorlighetsgrader**  | **Høy**, **Lav**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Numre i et nytt prosjekt** | `ALT-42` og `AE-42` for episoder                       | `INC-42` og `IE-42` for episoder                  |
@@ -48,7 +48,7 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 - **Forbruksraten til en SLO.** En forbruksrateregel kan opprette et varsel når en SLO bruker feilbudsjettet sitt for raskt. Se [Forbruksratevarsler og -hendelser](/docs/slo/burn-rate-alerts).
 - **Nettverkslokasjoner og sikkerhetshendelser.** En nettverkslokasjon som er satt til å varsle når den er usunn, åpner et varsel når den samlede helsestatusen ikke lenger er operativ, og deteksjonsreglene dine for sikkerhetshendelser åpner også varsler. Se [Nettverkslokasjoner (samlet helsestatus og oppetid)](/docs/monitor/network-sites) og [Sikkerhetshendelser (SIEM)](/docs/telemetry/security-events).
 - **En tilkalling.** `/oneuptime page` i Slack eller Microsoft Teams, overalt unntatt i en hendelses eller et varsels egen kanal, åpner et varsel med meldingen din som tittel og tilkaller personene du nevner. Tilkallingsblokkene i en arbeidsflyt gjør det samme med tittelen og meldingen du gir dem. Se [Tilkall noen fra Slack](/docs/workspace-connections/slack#tilkall-noen-fra-slack) og [Paging](/docs/workflows/components#paging).
-- **API-et, Terraform og arbeidsflyter.** Varsler er en vanlig ressurs: `/api/alert`, Terraform-ressursen `oneuptime_alert` og trinnet **Create One Alert** i en arbeidsflyt.
+- **API-et, Terraform og arbeidsflyter.** Varsler er en vanlig ressurs: `/api/alert`, Terraform-ressursen `oneuptime_alert` og trinnet **Opprett Varsel (én post)** i en arbeidsflyt.
 
 ## Hvor varsler finnes i dashbordet
 
@@ -58,10 +58,10 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Varsler**       | **Alle varsler** og **Aktive varsler**, der det røde merket teller varslene som ikke er løst ennå.                          |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterte varsler samlet i ett problem å jobbe med. |
-| **KI**            | **Innsikt**, **Logger** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
+| **KI**            | **Innsikt**, **Aktivitet** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
-| **Regler**        | **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**. |
-| **Innstillinger** | **Varselsstatus**, **Varselsalvor**, **Notatmaler**, **Egendefinerte felt**, **Målinger**, **Medlemskap i episoder**, **Nummerering**.               |
+| **Regler** | **Alle regler**, **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**. |
+| **Innstillinger** | **Tilstander og alvorlighetsgrad**, **Maler og felt**, **Nummerering**, **Dataoppbevaring**. |
 
 **Varsler** og **Episoder** er åpne; **KI**, **Arbeidsområde**, **Regler**, **Innstillinger** og **Utvikler** starter sammenfoldet, og en seksjon åpner seg selv når du er på en av sidene i den. Konfigurasjonen av varsler ligger her, ikke i **Prosjektinnstillinger**.
 
@@ -82,7 +82,7 @@ Fyll ut **Tittel**, og velg en **Varselsalvor**; begge er påkrevd. Legg til en 
 
 ### Velg hva det berører, og hvem som tilkalles
 
-Klikk på **Neste** for å komme til **Ressurser og vakt**. Velg **Overvåking** det gjelder, og eventuelle **Andre berørte ressurser**, som verter, nettverksenheter, Kubernetes-klynger eller tjenester. Under **Vaktpolicy** velger du policyene som skal kjøre når varselet opprettes.
+Klikk på **Neste** for å komme til **Ressurser og vakt**. Velg **Monitor** det gjelder, og eventuelle **Andre berørte ressurser**, som verter, nettverksenheter, Kubernetes-klynger eller tjenester. Under **Vaktpolicy** velger du policyene som skal kjøre når varselet opprettes.
 
 ### Opprett det
 
@@ -97,14 +97,16 @@ I det øyeblikket et varsel opprettes, går OneUptime gjennom disse trinnene, i 
 
 1. **Det får et nummer og en tilstand.** Varselnummeret kommer fra en teller per prosjekt og vises med prefikset ditt (`ALT-42`). Varselet starter i opprettelsestilstanden din, med mindre skjemaet, API-et, en arbeidsflyt eller Spør AI valgte en annen.
 2. **Personvernregler kjører først**, slik at alt etter dem vet om varselet er privat.
-3. **Feeden og chatverktøyene dine får vite om det.** En oppføring **Varsel opprettet** skrives i **Varsel Feed**, og kanalene som Slack- og Microsoft Teams-reglene dine nevner, får beskjed; en regel kan opprette en kanal for varselet.
-4. **Eiere og etiketter legges til**: de som monitorens kriterier eller forespørselen nevner, deretter de fra samsvarende eier- og etikettregler.
+3. **Eiere og etiketter legges til**: de som monitorens kriterier eller forespørselen nevner, deretter de fra samsvarende eier- og etikettregler.
+4. **Feeden og chatverktøyene dine får vite om det.** En oppføring **Varsel opprettet** skrives i **Varselsfeed** som feedens første oppføring, og kanalene som Slack- og Microsoft Teams-reglene dine nevner, får beskjed; en regel kan opprette en kanal for varselet. Reglene ser eierne og etikettene varselet ble opprettet med, så en regel som spør hvem som eier et varsel, eller hvilke etiketter det har, publiserer det også. Det som er sagt om varselet i mellomtiden, for eksempel eierne som nettopp ble lagt til, kommer etter **Varsel opprettet** i de kanalene.
 5. **Vaktregler legger til policyene sine**, deretter starter runbook-regler de samsvarende runbookene.
 6. **Vaktpolicyer kjører.** Hver policy på varselet tilkaller personene sine parallelt; at én feiler, stopper ikke de andre. Deretter erklærer den første samsvarende hendelsesregelen en hendelse ut fra varselet, med en gang eller når ventetiden er over.
 7. **Grupperingsregler legger det i en episode**, når en av dem samsvarer. Se [Varselepisoder og grupperingsregler](/docs/alerts/episodes).
 8. **Påminnelser planlegges**, når en påminnelsesregel samsvarer, og **OneUptime AI** undersøker varselet når **Undersøk nye varsler** er slått på under **Varsler → KI → Innstillinger**, og retter det når **Rett nye varsler automatisk** er slått på. Se [AI SRE](/docs/ai/ai-sre).
 
-En bakgrunnsjobb gir varselets eiere beskjed innen ett minutt, og arbeidsflytutløseren **On Create Alert** starter alle arbeidsflyter som bygger på den.
+En bakgrunnsjobb gir varselets eiere beskjed omtrent ett minutt etter at det er opprettet, alle eierne det har da, og arbeidsflytutløseren **Ved oppretting: Varsel** starter alle arbeidsflyter som bygger på den.
+
+For å gjøre personer og team til varselets eiere idet det opprettes, slik at denne beskjeden når dem og ikke Prosjekteiere, gir du dem med opprettelsen: over API-et sender du id-ene deres i `miscDataProps`, som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, med `POST /api/alert`; i en arbeidsflyt velger du dem under **Eierbrukere** og **Eierteam** i **Opprett Varsel (én post)**; over MCP gir du `ownerUsers` og `ownerTeams` til `create_alert`. En forespørsel der avsenderen ikke kan legge til de eierne, avvises før noe lagres. Eiere som en egen forespørsel legger til etter opprettelsen, får bare høre om det hvis de er lagt til innen det minuttet.
 
 ### Opprettet allerede bekreftet eller løst
 
@@ -124,32 +126,32 @@ Reglene, eierne, feeden og den første tilstanden skjer likevel i begge tilfelle
 - **Endre tilstand til**, i menyen **⋯** ved siden av, flytter det til en egen tilstand, som "Under undersøkelse".
 - **Erklær hendelse** åpner en ny hendelse, forhåndsutfylt fra varselet, når det viser seg at problemet rammer brukerne. Se [Koblede varsler](/docs/incidents/linked-alerts).
 
-Et bytte til en annen tilstand ber deg bekrefte, med et valgfritt privat notat sammenfoldet under **Legg til et privat notat**. Hva hver tilstand gjør, står på [Varseltilstander og alvorlighetsgrader](/docs/alerts/states-and-severities).
+Et bytte til en annen tilstand ber deg bekrefte, med et valgfritt privat notat sammenfoldet under **Legg til et privat notat**. Når du løser det fra toppen, er også **Legg til rotårsaken** sammenfoldet: hvorfor det skjedde, som blir varselets rotårsak, og som undersøkelsen til OneUptime AI måles mot. Hva hver tilstand gjør, står på [Varseltilstander og alvorlighetsgrader](/docs/alerts/states-and-severities).
 
-Mens du jobber med det, skriver du ned det du lærer som **Private notater**, fyller ut sidene **Rotårsak** og **Utbedring** og legger til **Eiere**. Menyen **Handlinger** i **Varsel Feed** kjører også en runbook med **Execute Runbook**, eller tilkaller flere personer med **Kjør vakttjenesteretningslinje**.
+Mens du jobber med det, skriver du ned det du lærer som **Private notater**, fyller ut sidene **Rotårsak** og **Utbedring** og legger til **Eiere**. Menyen **Handlinger** i **Varselsfeed** kjører også en runbook med **Kjør runbook**, eller tilkaller flere personer med **Kjør vaktpolicy**.
 
 ## Hva hver side av et varsel viser
 
 | Seksjon i sidemenyen | Sider                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
 | **Oversikt** | **Oversikt** og **Tilstandstidslinje** |
-| **Undersøkelse** | **Beskrivelse**, **Rotårsak**, **Utbedring**, **Runbooks**, **Tilknyttede hendelser** |
+| **Undersøkelse** | **Beskrivelse**, **Rotårsak**, **Utbedring**, **Runbooks**, **Tilknyttede hendelser**, **Private notater** |
 | **Team** | **Vaktutførelser** og **Eiere**: hvem som ble tilkalt for varselet, og hvem som eier det |
-| **Varsler**           | **Varsellogger** og **AI-logger**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
-| **Notater**    | **Private notater**                                                                                         |
-| **Utvikler**         | **Terraform**, **API**, **CLI** og **AI-assistenter**: varselet styrt fra kode                              |
+| **Varslinger**           | **Varslingslogger** og **KI-aktivitet**: hver melding som er sendt om varselet, og alt AI har gjort for det      |
+| **Utvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: varselet styrt fra kode                              |
 | **Avansert** | **Egendefinerte felt**, **Innstillinger**, **Revisjonslogger**, **Slett varsel** |
 
-**Oversikt**, **Undersøkelse**, **Team** og **Notater** er åpne; de andre seksjonene er sammenfoldet til du klikker på dem.
+**Oversikt**, **Undersøkelse** og **Team** er åpne; de andre seksjonene er sammenfoldet til du klikker på dem.
 
-- **Oversikt** — toppen nevner varselets **Eiere**, team først, ved siden av monitoren og episoden. Ruten **Opprettet** viser når og av hva varselet ble opprettet, to andre hvor lang tid det tok å bekrefte og løse det; hvor lenge det har vart, står først i toppen. Kortet **Hva som skjedde** står øverst på siden — varselets beskrivelse og **Rotårsak** — deretter kortet **OneUptime AI** med **Spør OneUptime AI** nederst, og **Varsel Feed** registrerer alt som skjedde med varselet. Ved siden av står kortet **Berørte ressurser**, kortet **Varseldetaljer** og varselets målinger.
+- **Oversikt** — toppen nevner varselets **Eiere**, team først, ved siden av monitoren og episoden. Ruten **Opprettet** viser når og av hva varselet ble opprettet, to andre hvor lang tid det tok å bekrefte og løse det; hvor lenge det har vart, står først i toppen. Kortet **Hva som skjedde** står øverst på siden — varselets beskrivelse og **Rotårsak** — deretter kortet **OneUptime AI** med **Spør OneUptime AI** nederst, og **Varselsfeed** registrerer alt som skjedde med varselet. Når en monitor har opprettet varselet, nevner **Evalueringsdetaljer** under rotårsaken filtrene som samsvarte, og hva hvert fant, og **Vis detaljer** legger til et utdrag av svaret og selve kontrollen. Se [Hva en hendelse eller et varsel tar vare på av kontrollen](/docs/monitor/criteria-and-statuses#hva-en-hendelse-eller-et-varsel-tar-vare-på-av-kontrollen). Når en målingsmonitor har opprettet varselet, viser telemetrikortet målingene monitoren overvåket rundt starten av varselet, med verdien monitoren sammenlignet dem med tegnet som en linje og varselets egne øyeblikk merket: velg et annet tidsrom, dra over et diagram for å zoome inn, eller bytt og legg til målinger rett der, og de andre fanene følger det samme tidsrommet. Når en logg-, spor- eller unntaksmonitor har opprettet det, viser kortet det monitorens spørring fant i vinduet den evaluerte: velg et annet tidsrom rundt varselet, eller ditt eget, og alle fanene følger; dra over volumdiagrammet for å zoome inn, og **Tilbakestill** går tilbake til det monitoren så. Ved siden av står kortet **Berørte ressurser**, kortet **Varseldetaljer** og varselets målinger.
 - **Tilstandstidslinje** — hver tilstand varselet har vært i, når og hvor lenge. Se [Tilstandstidslinjen](/docs/alerts/states-and-severities#tilstandstidslinjen).
+- **Beskrivelse**, **Rotårsak**, **Utbedring** — tre Markdown-sider. Siden Rotårsak viser også målingene bak varselet, slik oversiktens telemetrikort gjør, så du kan lese dem over et hvilket som helst tidsrom rundt varselet mens du skriver ned hvorfor det ble utløst. Når varselet ikke har tatt vare på et øyeblikksbilde av en målingskontroll (et som er opprettet for hånd på en målingsmonitor, for eksempel), viser siden målingene til den monitoren slik monitoren leser dem nå, og sier fra om det.
 - **Tilknyttede hendelser** — hendelsene varselet er en del av, med **Knytt til hendelsen** og **Erklær hendelse**.
 - **Innstillinger** — **Hvem kan se dette varselet** med bryteren **Privat varsel**, og **Påminnelser** med **Send påminnelser**. Hver bryter lagrer i det øyeblikket du slår den om.
 
 ## Private varsler
 
-Et privat varsel ses bare av eierne, det vil si eierbrukerne og medlemmene av eierteamene, og av prosjektets administratorer og eiere. Ingen andre i prosjektet kan åpne det.
+Et privat varsel ses bare av eierne, det vil si eierbrukerne og medlemmene av eierteamene, og av Prosjektadministratorer og Prosjekteiere. Ingen andre i prosjektet kan åpne det.
 
 Gjør et varsel privat med **Privat varsel** under **Flere felt** i opprettelsesskjemaet eller i kriteriene til en monitor, med **Varsler → Regler → Personvernregler**, eller senere på siden **Innstillinger**, som spør **Gjøre dette varselet privat?** før varselet skjules. Er du ikke en av disse personene, mister du også selv tilgangen.
 
@@ -157,9 +159,10 @@ En episode som et privat varsel åpner, er ikke privat, så den viser aldri vars
 
 ## Hvem som får vite om et varsel
 
-- **Vakten.** Varselets vaktpolicyer tilkaller personene sine, hver på den måten de har satt det opp under **Brukerinnstillinger → Vaktregler** på fanen **Varsler**. Den som svarer på tilkallingen, bekrefter varselet, og tilkallingen stopper.
-- **Eierne.** På e-post, med mindre de har valgt andre kanaler under **Brukerinnstillinger → Varselinnstillinger** på fanen **Varsler**: **Varsel opprettet**, **Varseltilstand endret** og **Påminnelse om varsel** er slått på som standard, og **Varselnotat publisert** og **Lagt til som varseleier** er slått av til noen slår dem på. Et varsel uten eiere gir i stedet prosjektets eiere beskjed.
+- **Vakten.** Varselets vaktpolicyer tilkaller personene sine, hver på den måten de har satt det opp under **Brukerinnstillinger → Slik når man meg** på fanen **Varsler**. Den som svarer på tilkallingen, bekrefter varselet, og tilkallingen stopper.
+- **Eierne.** På e-post, med mindre de har valgt andre kanaler under **Brukerinnstillinger → Varslingsinnstillinger** på fanen **Varsler**: **Varsel opprettet**, **Varseltilstand endret** og **Påminnelse om varsel** er slått på som standard, og **Varselnotat publisert** og **Lagt til som varseleier** er slått av til noen slår dem på. Et varsel uten eiere gir i stedet Prosjekteiere beskjed. Den som varselets vakttilkalling allerede har nådd, får ikke beskjed på nytt om at det er opprettet. Stopper OneUptime mens den sender et varsel, får personene den ennå ikke hadde nådd, det når OneUptime er tilbake, noen minutter forsinket, og ingen får det to ganger.
 - **Chatverktøyene dine.** **Varsler → Arbeidsområde** inneholder Slack- og Microsoft Teams-reglene som legger ut varsler og episoder i kanaler. Se [Slack](/docs/workspace-connections/slack) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **Hvem fikk beskjed.** Et varsels **Oversikt** har et kort, **Hvem fikk beskjed**: hvem OneUptime ga beskjed om varselet, hvordan, og hva som mislyktes, mens det skjedde, én linje per person og kanal, med hver tilkalling og hver varsling under **Vis detaljer**. Det leser på nytt så lenge varselet er åpent, og viser bare det du allerede kan lese: varslinger du ikke kan åpne, telles og nevnes aldri.
 
 ## Feilsøking
 
@@ -172,7 +175,7 @@ Et kriterium holder ett åpent varsel om gangen. Til det varselet er løst, legg
 :::
 
 :::details En kollega kan åpne et varsel som jeg ikke finner
-Varselet er sannsynligvis privat. Be en prosjektadministrator om å legge deg til som eier eller slå av **Privat varsel** på varselets side **Innstillinger**.
+Varselet er sannsynligvis privat. Be en Prosjektadministrator om å legge deg til som eier eller slå av **Privat varsel** på varselets side **Innstillinger**.
 :::
 
 ## Neste steg

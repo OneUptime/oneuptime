@@ -3,6 +3,7 @@ import {
   getNetworkQuickActionRoute,
 } from "../Network/NetworkQuickActions";
 import NetworkDeviceGraph from "./NetworkDeviceGraph";
+import OneUptimeDate from "Common/Types/Date";
 import NetworkTopologyToolbar from "./NetworkTopologyToolbar";
 import {
   canChangeProjectDefaultLayout,
@@ -15,6 +16,21 @@ import AddNeighborToMonitoringModal from "./AddNeighborToMonitoringModal";
 import { isAdoptableNode } from "./AdoptNeighborUtil";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkDeviceDiagnostic from "Common/Models/DatabaseModels/NetworkDeviceDiagnostic";
+import NetworkEndpoint from "Common/Models/DatabaseModels/NetworkEndpoint";
+import AddDiscoveredDevicesDialog from "../NetworkDevice/DiscoveredDevices/AddDiscoveredDevicesDialog";
+import { showEverythingOnMap } from "../NetworkDevice/DiscoveredDevices/DiscoveredDeviceApi";
+import {
+  DiscoveredDeviceItem,
+  getDiscoveredDeviceItemForNode,
+} from "../NetworkDevice/DiscoveredDevices/DiscoveredDeviceItems";
+import useDiscoveredDeviceCount from "../NetworkDevice/DiscoveredDevices/useDiscoveredDeviceCount";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
+import ObjectID from "Common/Types/ObjectID";
+import Navigation from "Common/UI/Utils/Navigation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import NetworkLinkDetailPanel from "./NetworkLinkDetailPanel";
 import { edgeKeyForEdge } from "./NetworkTopologyMeta";
@@ -41,7 +57,18 @@ import {
   prunePositionOverrides,
 } from "./TopologyPositionOverrides";
 import { isEndpointNode } from "../NetworkDevice/EndpointNodeUtil";
-import { TopologyLayoutModel } from "../NetworkDevice/TopologyLayout";
+import {
+  TopologyHierarchy,
+  TopologyLayoutModel,
+} from "../NetworkDevice/TopologyLayout";
+import {
+  collapsedBranchesStorageKey,
+  countDescendants,
+  hasBranch,
+  pruneCollapsedBranches,
+  readCollapsedBranches,
+  writeCollapsedBranches,
+} from "./TopologyBranches";
 import { exportNetworkTopologyAsPdf } from "./Export/NetworkTopologyPdfExport";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -65,11 +92,10 @@ import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import NetworkTopologySuppression from "Common/Models/DatabaseModels/NetworkTopologySuppression";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Logger } from "Common/UI/Utils/Logger";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -83,6 +109,9 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Self-contained live network topology view: fetch + auto-refresh + search
@@ -213,6 +242,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const [topology, setTopology] = useState<TopologyViewData>(EMPTY_TOPOLOGY);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
@@ -231,6 +261,27 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
   const [nodeToAdopt, setNodeToAdopt] = useState<NetworkTopologyNode | null>(
     null,
   );
+  /*
+   * The discovered device (an endpoint node) the Discovered Devices list's
+   * Add to monitoring is open for (issue #5775): the discovery import's own
+   * dialog, for the one device.
+   */
+  const [endpointToAdd, setEndpointToAdd] =
+    useState<DiscoveredDeviceItem | null>(null);
+  /*
+   * How many discovered devices are not monitored, for the button to their
+   * list: read again whenever the map changes what is monitored or hidden.
+   */
+  const [discoveredCountKey, setDiscoveredCountKey] = useState<number>(0);
+  const canReadDiscoveredDevices: boolean = PermissionGate.check(
+    new NetworkEndpoint(),
+    ModelAction.Read,
+  ).isAllowed;
+  const discoveredCount: number | null = useDiscoveredDeviceCount({
+    siteId: props.siteId,
+    isEnabled: canReadDiscoveredDevices,
+    refreshKey: discoveredCountKey,
+  });
   /*
    * Issue #5378: the layout the project opens its network maps on, so the
    * whole team reads the network the same way. undefined until it has been
@@ -274,6 +325,32 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
   const [positionOverrides, setPositionOverrides] = useState<PositionOverrides>(
     new Map(),
   );
+  /*
+   * Issue #6606: the device whose branch the map is narrowed to, from the
+   * drawer's "Show only this branch". Never remembered: the next visit
+   * opens on the whole map.
+   */
+  const [focusedBranchNodeId, setFocusedBranchNodeId] = useState<string | null>(
+    null,
+  );
+  /*
+   * Issue #6606: the map drawn as computed, with the dragged positions kept
+   * aside. Never remembered either: a custom layout is the one a reader
+   * comes back to.
+   */
+  const [isShowingOriginalLayout, setIsShowingOriginalLayout] =
+    useState<boolean>(false);
+  // Goes up by one for every Enter in the search box (issue #6606).
+  const [locateNextMatchRequest, setLocateNextMatchRequest] =
+    useState<number>(0);
+  /*
+   * The hierarchy the parent-child layout drew, as the graph reported it:
+   * the drawer offers "Show only this branch" for a device with something
+   * below it.
+   */
+  const [layoutHierarchy, setLayoutHierarchy] = useState<
+    TopologyHierarchy | undefined
+  >(undefined);
   // Issue #4616: the PDF export, which runs in the browser and can take a moment.
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string>("");
@@ -412,6 +489,9 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
         modelType: NetworkTopologySuppression,
       })
         .then(() => {
+          setDiscoveredCountKey((key: number): number => {
+            return key + 1;
+          });
           return fetchTopology(true);
         })
         .catch((err: Error) => {
@@ -443,30 +523,23 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
     ModelAction.Create,
   ).isAllowed;
 
+  /*
+   * Every hidden node shown again, in one request (issue #5775): it used to
+   * delete the project's hidden nodes one request at a time, which a few
+   * thousand devices hidden from the Discovered Devices list would have made
+   * minutes.
+   */
   const restoreAllHiddenNodes: () => void = useCallback((): void => {
     setSuppressionError("");
 
-    ModelAPI.getList<NetworkTopologySuppression>({
-      modelType: NetworkTopologySuppression,
-      query: {},
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      select: { _id: true },
-      sort: {},
-    })
-      .then(async (result: ListResult<NetworkTopologySuppression>) => {
-        for (const row of result.data) {
-          if (!row.id) {
-            continue;
-          }
-          await ModelAPI.deleteItem<NetworkTopologySuppression>({
-            modelType: NetworkTopologySuppression,
-            id: row.id,
-          });
-        }
+    showEverythingOnMap()
+      .then(() => {
+        setDiscoveredCountKey((key: number): number => {
+          return key + 1;
+        });
         return fetchTopology(true);
       })
-      .catch((err: Error) => {
+      .catch((err: unknown) => {
         setSuppressionError(API.getFriendlyMessage(err));
       });
   }, [fetchTopology]);
@@ -491,13 +564,18 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
     return [
       {
         value: ALL_VLANS,
-        label: translateString("All VLANs") || "All VLANs",
+        label: translateString("All VLANs") || "",
       },
       ...sorted.map((vlanId: number): DropdownOption => {
-        return { value: vlanId.toString(), label: `VLAN ${vlanId}` };
+        return {
+          value: vlanId.toString(),
+          label: translator.translateTemplate("VLAN {{vlanId}}", {
+            vlanId: vlanId,
+          }),
+        };
       }),
     ];
-  }, [topology, translateString]);
+  }, [topology, translateString, translator.language]);
 
   /*
    * If the selected VLAN disappears from a refresh (its endpoints aged
@@ -640,7 +718,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
           setDefaultLayoutError(
             translateString(
               "We couldn't change the default layout. Try again.",
-            ) || "We couldn't change the default layout. Try again.",
+            ) || "",
           );
         }
       })
@@ -666,7 +744,12 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
       topology: visibleTopology,
       layoutModel: layoutModelRef.current || undefined,
       layoutMode: layoutMode,
-      positionOverrides: positionOverrides,
+      // The positions on screen: none while the original layout is shown.
+      positionOverrides: isShowingOriginalLayout
+        ? new Map()
+        : positionOverrides,
+      collapsedNodeIds: collapsedNodeIds,
+      focusedBranchNodeId: focusedBranchNodeId,
       searchText: searchText,
       visibleKinds: effectiveVisibleKinds,
       availableKinds: availableKinds,
@@ -692,8 +775,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
         );
         if (isMounted.current) {
           setExportError(
-            translateString("We couldn't create the PDF. Try again.") ||
-              "We couldn't create the PDF. Try again.",
+            translateString("We couldn't create the PDF. Try again.") || "",
           );
         }
       })
@@ -724,6 +806,103 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
       return null;
     }
   }, []);
+
+  /*
+   * ------------------------------------------------------------------
+   * Folded branches (issue #6606)
+   * ------------------------------------------------------------------
+   *
+   * Remembered per browser and per site, like a custom layout, and written
+   * as they change: a fold is one click, not a stream of drag frames, so
+   * there is nothing to debounce.
+   */
+  const collapsedStorageKey: string = useMemo(() => {
+    return collapsedBranchesStorageKey(
+      ProjectUtil.getCurrentProjectId()?.toString() || "",
+      props.siteId,
+    );
+  }, [props.siteId]);
+
+  const [collapsedNodeIds, setCollapsedNodeIds] = useState<ReadonlySet<string>>(
+    (): ReadonlySet<string> => {
+      return readCollapsedBranches(overrideStorage, collapsedStorageKey);
+    },
+  );
+  // The key the folds on screen were read from and are written back to.
+  const collapsedKeyInUse: React.MutableRefObject<string> =
+    useRef<string>(collapsedStorageKey);
+
+  useEffect(() => {
+    if (collapsedKeyInUse.current === collapsedStorageKey) {
+      return;
+    }
+    collapsedKeyInUse.current = collapsedStorageKey;
+    setCollapsedNodeIds(
+      readCollapsedBranches(overrideStorage, collapsedStorageKey),
+    );
+  }, [collapsedStorageKey, overrideStorage]);
+
+  const changeCollapsedNodeIds: (next: ReadonlySet<string>) => void =
+    useCallback(
+      (next: ReadonlySet<string>): void => {
+        setCollapsedNodeIds(next);
+        writeCollapsedBranches(
+          overrideStorage,
+          collapsedKeyInUse.current,
+          next,
+        );
+      },
+      [overrideStorage],
+    );
+
+  /*
+   * Forget folds for devices that left the network - against the
+   * unfiltered node set, and never before the first read, which would see
+   * every fold as stale (see the same guard on dragged positions below).
+   */
+  useEffect(() => {
+    if (topology.nodes.length === 0) {
+      return;
+    }
+    const liveNodeIds: Set<string> = new Set<string>(
+      topology.nodes.map((node: NetworkTopologyNode): string => {
+        return node.id;
+      }),
+    );
+    const pruned: ReadonlySet<string> = pruneCollapsedBranches(
+      collapsedNodeIds,
+      liveNodeIds,
+    );
+    if (pruned !== collapsedNodeIds) {
+      changeCollapsedNodeIds(pruned);
+    }
+    /*
+     * A branch in focus that left the network narrows nothing any more:
+     * let go of it rather than keep a path chip for a device that is gone.
+     */
+    if (focusedBranchNodeId && !liveNodeIds.has(focusedBranchNodeId)) {
+      setFocusedBranchNodeId(null);
+    }
+  }, [topology]);
+
+  // Only the parent-child layout draws branches, so only it can be narrowed.
+  useEffect(() => {
+    if (layoutMode !== "parentChild") {
+      setFocusedBranchNodeId(null);
+    }
+    // Each layout keeps its own custom layout: show it in the new one.
+    setIsShowingOriginalLayout(false);
+  }, [layoutMode]);
+
+  /*
+   * With nothing dragged there is no custom layout to set aside, and the
+   * next drag must show where it went rather than be drawn as computed.
+   */
+  useEffect(() => {
+    if (positionOverrides.size === 0) {
+      setIsShowingOriginalLayout(false);
+    }
+  }, [positionOverrides]);
 
   const overridesStorageKey: string = useMemo(() => {
     return positionOverridesStorageKey(
@@ -839,6 +1018,15 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
    */
   const selectedNode: NetworkTopologyNode | null =
     (selectedNodeId && nodeById.get(selectedNodeId)) || null;
+  /*
+   * The selected node as a row of the Discovered Devices list, when it is a
+   * discovered device (an endpoint) with an address to add it by: the drawer
+   * offers Add to monitoring for it, through the discovery import (issue
+   * #5775).
+   */
+  const selectedEndpoint: DiscoveredDeviceItem | null = selectedNode
+    ? getDiscoveredDeviceItemForNode(selectedNode)
+    : null;
   const selectedEdge: NetworkTopologyEdge | null = useMemo(() => {
     if (!selectedEdgeKey) {
       return null;
@@ -859,7 +1047,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
    * no way back until the next poll succeeded.
    */
   if (isLoading && topology.nodes.length === 0) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   /*
@@ -876,7 +1064,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
        * Looked up here: Link draws its children as they are given, so a
        * bare string stayed English in every language.
        */}
-      {translateString("Add a device") || "Add a device"}
+      {translateString("Add a device")}
     </Link>
   );
 
@@ -903,7 +1091,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
    * default and jump.
    */
   if (projectDefaultLayout === undefined && topology.nodes.length > 0) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error && topology.nodes.length === 0) {
@@ -931,6 +1119,13 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
     <Card
       title="Network Topology"
       description="See how your network devices connect. Select a device to inspect its health, or a connection to inspect its ports."
+      /*
+       * A row of controls - when it was updated, Discovered Devices, Export
+       * PDF and Refresh - beside the title, and the description under both
+       * across the card: beside them it was squeezed into a column a few
+       * words wide, seven lines of it in German.
+       */
+      headerLayout="toolbar"
       rightElement={
         <span
           className="inline-flex items-center gap-2 rounded-full bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-500"
@@ -941,13 +1136,54 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
             className={`h-1.5 w-1.5 rounded-full ${error ? "bg-amber-500" : "bg-emerald-500"}`}
           />
           {error
-            ? "Refresh failed"
+            ? translator.translateText("Refresh failed")
             : lastUpdated
-              ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-              : "Updates every minute"}
+              ? translator.translateTemplate("Updated {{time}}", {
+                  time: OneUptimeDate.getLocalTimeString(lastUpdated, {
+                    use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+                  }),
+                })
+              : translator.translateText("Updates every minute")}
         </span>
       }
       buttons={[
+        /*
+         * Every discovered device OneUptime does not monitor, a click away
+         * (issue #5775): the endpoints on this map, and the ones hidden
+         * from it, found by name, address, MAC or vendor and added to
+         * monitoring or hidden many at a time.
+         */
+        ...(canReadDiscoveredDevices
+          ? [
+              {
+                title:
+                  discoveredCount === null
+                    ? "Discovered Devices"
+                    : translator.translateTemplate(
+                        "Discovered Devices ({{count}})",
+                        { count: translator.formatNumber(discoveredCount) },
+                      ),
+                buttonStyle: ButtonStyleType.NORMAL,
+                icon: IconProp.Squares,
+                tooltip:
+                  "Every device your switches, routers and network controllers have seen that OneUptime does not monitor yet. Add them to monitoring, or hide them from this map, many at a time.",
+                onClick: () => {
+                  Navigation.navigate(
+                    props.siteId
+                      ? RouteUtil.populateRouteParams(
+                          RouteMap[
+                            PageMap.NETWORK_SITE_VIEW_ENDPOINTS
+                          ] as Route,
+                          { modelId: new ObjectID(props.siteId) },
+                        )
+                      : RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.NETWORK_DEVICE_ENDPOINTS] as Route,
+                        ),
+                  );
+                },
+              },
+            ]
+          : []),
         {
           title: "Export PDF",
           buttonStyle: ButtonStyleType.NORMAL,
@@ -974,6 +1210,11 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
       <NetworkTopologyToolbar
         searchText={searchText}
         onSearchChange={setSearchText}
+        onSearchEnter={() => {
+          setLocateNextMatchRequest((count: number): number => {
+            return count + 1;
+          });
+        }}
         layoutMode={layoutMode}
         onLayoutChange={(mode: TopologyLayoutMode) => {
           setChosenLayoutMode(mode);
@@ -1032,7 +1273,10 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
           className="mb-3 rounded-md bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-800"
           data-testid="network-topology-refresh-error"
         >
-          {`${error} — showing the last map that loaded.`}
+          <ErrorSentence
+            template="{{error}} — showing the last map that loaded."
+            error={error}
+          />
         </div>
       ) : (
         <></>
@@ -1042,8 +1286,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
         <div className="mb-3 rounded-md bg-amber-50 border border-amber-200 px-4 py-2 text-sm text-amber-800">
           {translateString(
             "This map shows part of a large network. Open a specific site to explore a smaller area.",
-          ) ||
-            "This map shows part of a large network. Open a specific site to explore a smaller area."}
+          )}
         </div>
       ) : (
         <></>
@@ -1053,7 +1296,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
         <div className="mb-3 rounded-md bg-amber-50 border border-amber-200 px-4 py-2 text-sm text-amber-800">
           {translateString(
             "Showing up to 2,000 endpoints because this network is large.",
-          ) || "Showing up to 2,000 endpoints because this network is large."}
+          )}
         </div>
       ) : (
         <></>
@@ -1061,9 +1304,14 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
 
       {topology.droppedEndpointCount && topology.droppedEndpointCount > 0 ? (
         <p className="mb-3 text-xs text-gray-500">
-          {`${topology.droppedEndpointCount} ${
-            topology.droppedEndpointCount === 1 ? "endpoint" : "endpoints"
-          } not shown (no attached switch in view)`}
+          {translator.translatePlural(
+            {
+              one: "{{count}} endpoint not shown (no attached switch in view)",
+              other:
+                "{{count}} endpoints not shown (no attached switch in view)",
+            },
+            topology.droppedEndpointCount,
+          )}
         </p>
       ) : (
         <></>
@@ -1080,15 +1328,19 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
           className="mb-3 text-xs text-gray-500"
           data-testid="network-topology-suppressed-note"
         >
-          {`${topology.suppressedNodeCount} ${
-            topology.suppressedNodeCount === 1 ? "node is" : "nodes are"
-          } hidden from this map. `}
+          {translator.translatePlural(
+            {
+              one: "{{count}} node is hidden from this map.",
+              other: "{{count}} nodes are hidden from this map.",
+            },
+            topology.suppressedNodeCount,
+          )}{" "}
           <button
             type="button"
             className="font-medium text-indigo-600 underline hover:text-indigo-800"
             onClick={restoreAllHiddenNodes}
           >
-            {translateString("Show them") || "Show them"}
+            {translateString("Show them")}
           </button>
         </p>
       ) : (
@@ -1097,7 +1349,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
 
       {suppressionError ? (
         <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-800">
-          {suppressionError}
+          <ErrorInSentence message={suppressionError} showWhereToLook={true} />
         </div>
       ) : (
         <></>
@@ -1136,7 +1388,8 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
                 return (
                   <li key={index}>
                     <span className="font-medium">
-                      {warning.ruleName || "Link rule"}
+                      {warning.ruleName ||
+                        translator.translateText("Link rule")}
                     </span>
                     {`: ${warning.message}`}
                     {/*
@@ -1149,7 +1402,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
                     {warning.sites && warning.sites.length > 0 ? (
                       <details className="mt-1">
                         <summary className="cursor-pointer select-none text-amber-900 underline">
-                          {describeSiteListToggle(warning)}
+                          {describeSiteListToggle(warning, translator)}
                         </summary>
                         <ul className="mt-1 list-disc space-y-0.5 pl-4">
                           {warning.sites.map(
@@ -1158,7 +1411,7 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
                             ): ReactElement => {
                               return (
                                 <li key={site.siteId}>
-                                  {describeWarningSite(site)}
+                                  {describeWarningSite(site, translator)}
                                 </li>
                               );
                             },
@@ -1166,9 +1419,13 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
                         </ul>
                         {hidden > 0 ? (
                           <div className="mt-1 italic">
-                            {`${hidden} more site${
-                              hidden === 1 ? "" : "s"
-                            } not listed here.`}
+                            {translator.translatePlural(
+                              {
+                                one: "{{count}} more site not listed here.",
+                                other: "{{count}} more sites not listed here.",
+                              },
+                              hidden,
+                            )}
                           </div>
                         ) : (
                           <></>
@@ -1198,17 +1455,16 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
          */}
         <span>
           <span className="font-medium text-gray-700">
-            {translateString("Read the map:") || "Read the map:"}
+            {translateString("Read the map:")}
           </span>{" "}
           {translateString(
             "devices are nodes, lines are network connections, and the numbers on a device are its ports up / down.",
-          ) ||
-            "devices are nodes, lines are network connections, and the numbers on a device are its ports up / down."}
+          )}
         </span>
         <span>
           {translateString(
             "Click to inspect · Drag to arrange · Updates every minute",
-          ) || "Click to inspect · Drag to arrange · Updates every minute"}
+          )}
         </span>
       </div>
 
@@ -1236,8 +1492,23 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
         }}
         onLayoutModelChange={(model: TopologyLayoutModel) => {
           layoutModelRef.current = model;
+          setLayoutHierarchy(model.hierarchy);
         }}
         emptyStateFooter={addDeviceLink}
+        collapsedNodeIds={collapsedNodeIds}
+        onCollapsedNodeIdsChange={changeCollapsedNodeIds}
+        focusedBranchNodeId={focusedBranchNodeId}
+        onFocusedBranchChange={setFocusedBranchNodeId}
+        isShowingOriginalLayout={isShowingOriginalLayout}
+        onShowOriginalLayoutChange={(isShowing: boolean) => {
+          /*
+           * Only with a custom layout to set aside: shown over nothing, the
+           * next drag would be drawn where the layout puts it, not where it
+           * was dropped.
+           */
+          setIsShowingOriginalLayout(isShowing && positionOverrides.size > 0);
+        }}
+        locateNextMatchRequest={locateNextMatchRequest}
       />
 
       {selectedNode ? (
@@ -1253,7 +1524,35 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
             setSelectedEdgeKey(edgeKeyForEdge(edge));
           }}
           onHideNode={hideNode}
+          onShowOnlyBranch={
+            layoutMode === "parentChild" &&
+            hasBranch(layoutHierarchy, selectedNode.id) &&
+            focusedBranchNodeId !== selectedNode.id
+              ? () => {
+                  /*
+                   * Close the drawer first: the map re-frames to the
+                   * branch, and the drawer would cover half of it.
+                   */
+                  setSelectedNodeId(null);
+                  setFocusedBranchNodeId(selectedNode.id);
+                }
+              : undefined
+          }
+          branchDeviceCount={
+            layoutHierarchy
+              ? countDescendants(layoutHierarchy, selectedNode.id)
+              : 0
+          }
           canRunDiagnostics={canRunDiagnostics}
+          readMapAgain={(): Promise<void> => {
+            /*
+             * After "Turn monitoring on": the device is stamped with its
+             * monitor's status before the save answers, so this read draws
+             * it in that status. A failure keeps the last graph, as the
+             * minute-by-minute refresh does.
+             */
+            return fetchTopology(true);
+          }}
           onAddToMonitoring={
             canCreateDevice && isAdoptableNode(selectedNode)
               ? (node: NetworkTopologyNode) => {
@@ -1266,7 +1565,17 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
                   setSelectedNodeId(null);
                   setNodeToAdopt(node);
                 }
-              : undefined
+              : canCreateDevice && selectedEndpoint
+                ? () => {
+                    /*
+                     * A discovered device (an endpoint) is added through
+                     * the discovery import, as from the Discovered Devices
+                     * list - the drawer closes first here too.
+                     */
+                    setSelectedNodeId(null);
+                    setEndpointToAdd(selectedEndpoint);
+                  }
+                : undefined
           }
         />
       ) : (
@@ -1296,6 +1605,31 @@ const NetworkTopologyLiveView: FunctionComponent<ComponentProps> = (
              * rather than reporting an error about a device that WAS
              * created.
              */
+            fetchTopology(true).catch(() => {
+              // Non-fatal: the next scheduled refresh picks the device up.
+            });
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {endpointToAdd ? (
+        <AddDiscoveredDevicesDialog
+          key={endpointToAdd.id}
+          devices={[endpointToAdd]}
+          onClose={() => {
+            setEndpointToAdd(null);
+          }}
+          onImportsChanged={() => {
+            /*
+             * The new device absorbs the endpoint node on the server, as an
+             * adopted neighbour does: read the map again, in the background,
+             * so the viewport and the arrangement stay.
+             */
+            setDiscoveredCountKey((key: number): number => {
+              return key + 1;
+            });
             fetchTopology(true).catch(() => {
               // Non-fatal: the next scheduled refresh picks the device up.
             });

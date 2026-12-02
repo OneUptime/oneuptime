@@ -1,4 +1,9 @@
 import ProjectUtil from "Common/UI/Utils/Project";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
@@ -11,6 +16,11 @@ import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
 import Team from "Common/Models/DatabaseModels/Team";
 import TeamCustomField from "Common/Models/DatabaseModels/TeamCustomField";
+import TeamOwnerTeam from "Common/Models/DatabaseModels/TeamOwnerTeam";
+import TeamOwnerUser from "Common/Models/DatabaseModels/TeamOwnerUser";
+import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
+import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
+import { getTeamOwnersDisabledReason } from "../../Components/Team/BuiltInTeamOwners";
 import useCustomFieldFacets from "../../Components/CustomFields/useCustomFieldFacets";
 import {
   ROLE_ACCESS_FIELD_KEY,
@@ -38,6 +48,7 @@ import {
   getTeamCreateFormFields,
 } from "../../Components/Team/TeamCreateForm";
 import Route from "Common/Types/API/Route";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import IconProp from "Common/Types/Icon/IconProp";
 import Query from "Common/Types/BaseDatabase/Query";
 import { JSONObject } from "Common/Types/JSON";
@@ -59,7 +70,7 @@ import useResourceOwners, {
 } from "../../Components/ResourceOwners/useResourceOwners";
 import { FilterOperator } from "../../Components/ResourceOwners/FilterChipDropdown";
 import {
-  computeTeamIdsForMembers,
+  buildTeamMemberFilter,
   loadProjectUserOptions,
   resolveProjectUserOptions,
 } from "../../Components/ResourceOwners/ProjectUserFacetOptions";
@@ -68,6 +79,10 @@ import {
   CUSTOM_ROLES_REQUIRED_PLAN,
   isEnterpriseFeatureEligible,
 } from "../../Enterprise/EnterpriseEligibility";
+import useSharedNames, {
+  SharedNamesOfList,
+} from "../../Components/SharedName/UseSharedNames";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
 
 /*
  * A team whose access could not be added after it was made: what to say,
@@ -235,12 +250,11 @@ const Teams: FunctionComponent<PageComponentProps> = (
       supportedOperators: ["is", "is_not"],
       loadOptions: loadProjectUserOptions,
       resolveOptions: resolveProjectUserOptions,
-      computeMatchingResourceIds: (
-        projectId: ObjectID,
-        values: Array<string>,
-      ): Promise<Array<string>> => {
-        return computeTeamIdsForMembers(projectId, values);
-      },
+      /*
+       * The teams one of them is in, or none of them is, through their
+       * TeamMember rows: answered in the list's own query (#11211).
+       */
+      toLinkedTo: buildTeamMemberFilter,
     },
     {
       key: "createdByUser",
@@ -268,7 +282,17 @@ const Teams: FunctionComponent<PageComponentProps> = (
   const { facets: customFieldFacets, isLoading: areCustomFieldFacetsLoading } =
     useCustomFieldFacets({ customFieldsModelType: TeamCustomField });
 
+  /*
+   * A team's owners look after it - who is in it and what it may do - with
+   * the team permissions limited to the teams they own (TeamOwnerUser,
+   * TeamOwnerTeam). The Owner chip finds the teams someone owns, answered
+   * by the server in the list's own query, and the Owners column shows who
+   * owns each one.
+   */
   const {
+    getOwnersForResource,
+    isLoadingOwners,
+    onResourcesFetched,
     filterBar,
     emptyState: facetEmptyState,
     mergeFiltersIntoQuery,
@@ -276,9 +300,48 @@ const Teams: FunctionComponent<PageComponentProps> = (
     restoreFacetState,
   } = useResourceOwners<Team>({
     persistKey: "settings-teams-table",
-    showOwnerFacet: false,
+    ownerUserModelType: TeamOwnerUser,
+    ownerTeamModelType: TeamOwnerTeam,
+    resourceIdField: "ownedTeamId",
     extraFacets: [...teamExtraFacets, ...customFieldFacets],
     areFacetsLoading: areCustomFieldFacetsLoading,
+  });
+
+  /*
+   * Add Owner and Remove Owner for the selected teams, as every list of
+   * things with owners has them. Owners and Admin take no owners: a run
+   * that includes them sends nothing for them and lists them as left
+   * alone, saying why (Components/Team/BuiltInTeamOwners).
+   */
+  const { bulkActions: ownerBulkActions, modals: ownerBulkActionModals } =
+    useBulkOwnerActions<Team>({
+      ownerUserModelType: TeamOwnerUser,
+      ownerTeamModelType: TeamOwnerTeam,
+      resourceIdField: "ownedTeamId",
+      getOwnersDisabledReason: getTeamOwnersDisabledReason,
+    });
+
+  /*
+   * A row's Delete and the bulk Delete say what still uses the
+   * records first (#7435).
+   */
+  const usedBy: UsedByListActions<Team> = getUsedByListActions<Team>(
+    UsedByRecordKind.Team,
+  );
+
+  /*
+   * Teams that share a name with another team (#9746): made before a
+   * team's name was one team's (#9674), they keep it, and every picker
+   * draws them alike. Marked beside their name, counted above the list
+   * with how to tell them apart, and each given Rename. Owners and Admin
+   * cannot be renamed: their twin is the one to rename.
+   */
+  const sharedNames: SharedNamesOfList<Team> = useSharedNames<Team>({
+    kind: SharedNameKind.Team,
+    modelType: Team,
+    canRename: (team: Team): boolean => {
+      return team.isTeamEditable !== false;
+    },
   });
 
   return (
@@ -301,6 +364,11 @@ const Teams: FunctionComponent<PageComponentProps> = (
           }}
         />
       )}
+      {/*
+       * Above the list while records share a name (#9746): how many, and
+       * how to tell them apart. Nothing otherwise.
+       */}
+      {sharedNames.note}
       <ModelTable<Team>
         modelType={Team}
         id="teams-table"
@@ -309,10 +377,18 @@ const Teams: FunctionComponent<PageComponentProps> = (
           tableId: "settings-teams-table",
         }}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
+        refreshToggle={sharedNames.refreshToken}
+        actionButtons={[sharedNames.renameAction]}
         selectMoreFields={{
           isTeamDeleteable: true,
+          isTeamEditable: true,
         }}
         getDeleteDisabledReason={getTeamDeleteDisabledReason}
+        bulkActions={{
+          buttons: ownerBulkActions,
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
+        }}
         isEditable={false}
         isCreateable={true}
         isViewable={true}
@@ -322,10 +398,16 @@ const Teams: FunctionComponent<PageComponentProps> = (
         emptyState={facetEmptyState}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
+        onFetchSuccess={(items: Array<Team>): void => {
+          onResourcesFetched(items);
+          sharedNames.onListFetched();
+        }}
         cardProps={{
           title: "Teams",
           description:
             "Teams decide what their members can do in this project. Every project starts with Owners, Admin and Members; create your own teams for finer-grained permissions.",
+          // Where a newcomer first meets the word: what a team is (#6935).
+          titleGlossaryTerm: GlossaryTerm.Team,
         }}
         query={mergeFiltersIntoQuery({
           projectId: ProjectUtil.getCurrentProjectId()!,
@@ -418,23 +500,35 @@ const Teams: FunctionComponent<PageComponentProps> = (
         viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
         filters={[]}
         columns={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            type: FieldType.Text,
-          },
+          // The team's name, marked when another team shares it (#9746).
+          sharedNames.nameColumn,
           {
             field: {
               description: true,
             },
-            noValueMessage: "-",
             title: "Description",
             type: FieldType.LongText,
           },
+          {
+            field: {
+              _id: true,
+            },
+            title: "Owners",
+            type: FieldType.Element,
+            hideOnMobile: true,
+            getElement: (item: Team): ReactElement => {
+              return (
+                <OwnersCell
+                  owners={getOwnersForResource(item)}
+                  isLoading={isLoadingOwners}
+                />
+              );
+            },
+          },
         ]}
       />
+      {ownerBulkActionModals}
+      {sharedNames.renameModal}
     </Fragment>
   );
 };

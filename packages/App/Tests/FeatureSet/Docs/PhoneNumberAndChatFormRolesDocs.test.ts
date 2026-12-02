@@ -187,7 +187,7 @@ describe("Docs: who can add and release an incoming call policy's phone numbers"
 
     expect(text).toContain("A team's block with no labels");
     expect(text).toContain(
-      "**Add Phone Number** and **Release** stay on the page, locked",
+      "**Add Phone Number** and **Release Number** stay on the page, locked",
     );
     expect(text).toContain("so it needs no billing permission");
   });
@@ -224,7 +224,7 @@ describe("Docs: Slack's and Microsoft Teams' create forms act as the member", ()
       },
     },
   ])(
-    "$name names exactly the roles that may declare an incident or create a scheduled maintenance event",
+    "$name names exactly the roles that may declare an incident or create a maintenance event",
     (row: { text: () => string }) => {
       const line: string = bullet(row.text(), "**Who may use them.**");
 

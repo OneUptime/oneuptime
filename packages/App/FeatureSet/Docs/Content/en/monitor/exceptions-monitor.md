@@ -49,7 +49,7 @@ In **Exceptions to watch**, set **Message contains**, **Exception Types** and **
 
 ### Narrow them down (optional)
 
-Open **More fields** to filter by telemetry service or infrastructure entity, or to count resolved and archived exceptions too.
+Open **More fields** to filter by telemetry service or infrastructure entity, to count only unhandled exceptions or leave some types out, or to count resolved and archived exceptions too.
 
 ### Say when to alert
 
@@ -72,8 +72,10 @@ Click **Create Monitor**. The monitor opens on its **Overview** page, and its fi
 | **Exception Types** | Exceptions of any of these types, separated by commas, such as `TypeError, NullReferenceException`. The type name must match exactly. | Empty: every type |
 | **Environments** | Exceptions from any of these environments, separated by commas — see [Environments](#environments). | Empty: every environment |
 | **Time window** (in **When to alert**) | Exceptions from the last 5 seconds up to the last 24 hours. | **Last 5 minutes** |
-| **Filter by Telemetry Service** (under **More fields**) | Exceptions from any of the chosen services. | Empty: every service |
+| **Filter by Service** (under **More fields**) | Exceptions from any of the chosen services. | Empty: every service |
 | **Filter by Infrastructure Entity** (under **More fields**) | Exceptions from any of the chosen hosts, pods, containers and other entities. | Empty: every entity |
+| **Only Unhandled Exceptions** (under **More fields**) | Only the exceptions nothing caught, such as a crash: the ones the Exceptions explorer marks **Unhandled**. An exception that does not say whether it was caught counts as handled. | Off |
+| **Leave Out Exception Types** (under **More fields**) | Not the exceptions of these types, separated by commas, such as `ANR, Hang`. The type name must match exactly. A type listed here is left out even when **Exception Types** lists it too. | Empty: no type is left out |
 | **Include Resolved Exceptions** (under **More fields**) | Also count exceptions marked as resolved. | Off |
 | **Include Archived Exceptions** (under **More fields**) | Also count exceptions that are archived. | Off |
 
@@ -103,6 +105,17 @@ When creating the monitor through the API, set `environments` on the step's `exc
 }
 ```
 
+Through the API, **Only Unhandled Exceptions** is `unhandledOnly` and **Leave Out Exception Types** is `excludedExceptionTypes`, a list of type names. A mobile app's **App Crashes** recommendation sets both, to count its crashes and not its freezes:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## How it is evaluated
 
 - **Every minute.** An Exceptions monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
@@ -116,7 +129,7 @@ Each status change, with the reason for it, is recorded on the monitor's **Statu
 
 ## Criteria
 
-An Exceptions monitor's criteria have four kinds of **Filter Type**: **Exception Count**, the number of exceptions that matched in the window, and **New Exceptions**, **Regressed Exceptions** and **Exception Increase (in %)**, described below. **When to alert** sets up one criteria, its **Condition** reading **More than**, **At least**, **Fewer than**, **At most**, **Exactly**, **Unusually high**, **Unusually low** or **Unusually high or low**. For several criteria, or one with more than one filter, click **Edit as custom criteria** under **More fields** in **What happens**: each criteria there has a **Filter Condition** and a **Value**.
+An Exceptions monitor's criteria have eight kinds of **Filter Type**: **Exception Count**, the number of exceptions that matched in the window, and **New Exceptions**, **Regressed Exceptions**, **Exception Increase (in %)**, **Sessions With Exceptions (in %)**, **Sessions**, **Installs With Exceptions (in %)** and **Installs**, described below. **When to alert** sets up one criteria, its **Condition** reading **More than**, **At least**, **Fewer than**, **At most**, **Exactly**, **Unusually high**, **Unusually low** or **Unusually high or low**. For several criteria, or one with more than one filter, click **Edit as custom criteria** under **More fields** in **What happens**: each criteria there has a **Filter Condition** and a **Value**.
 
 | Filter Condition | Matches when the exception count is… |
 | --- | --- |
@@ -161,6 +174,30 @@ Besides how many exceptions happened, an Exceptions monitor can alert on what an
 
 New and regressed exceptions are matched by service, exception type, environment and message, and by the infrastructure entity filter too: an exception counts when one of its occurrences in the window came from one of the chosen entities.
 
+## A share of sessions
+
+An app on thousands of phones always has some crashes, so what its team wants to hear is the rate going up. For an app whose spans carry `session.id`, such as a mobile app, an Exceptions monitor can alert on the share of sessions an exception happened in. Both are read only when a criteria checks them.
+
+| Filter Type | What it reads in the window |
+| --- | --- |
+| **Sessions With Exceptions (in %)** | The share of the window's sessions in which a matching exception happened. With no session in the window there is no share, and no criteria on it matches. |
+| **Sessions** | The window's sessions: the distinct `session.id` of the spans of the monitor's services. Pair it with the share, so that a share of a few sessions does not alert. |
+
+With **Only Unhandled Exceptions** on and the types `ANR` and `Hang` left out, the share is a mobile app's crash rate. A mobile app's **App Crash Rate** recommendation alerts when more than 1.09% of an hour's sessions crash, the rate Android vitals calls bad behaviour, once the hour has at least 250 sessions. **App ANR Rate** counts `ANR` and `Hang` alone, above 0.47%. To write such a rule yourself, pick **A share of sessions** under **Alert on** in **When to alert**.
+
+## A share of installs
+
+Over a day, the rate Android vitals judges and the Play Console shows is the share of an app's installs that crashed: someone whose app crashes five times is one install that crashed. For a mobile app whose telemetry names its install, an Exceptions monitor can alert on that share, beside or instead of the share of sessions.
+
+| Filter Type | What it reads in the window |
+| --- | --- |
+| **Installs With Exceptions (in %)** | The share of the window's installs on which a matching exception happened. With no install in the window there is no share, and no criteria on it matches. |
+| **Installs** | The window's installs: the distinct installs the spans of the monitor's services name. Pair it with the share, so that a share of a few installs does not alert. |
+
+An install is what the app's resource names: the `app.installation.id` OpenTelemetry Android 1.1 and later set, else an iOS app's `device.id`, its identifier for vendor. An Android install ends when the app is uninstalled, so a reinstall is a new install. An iOS one lasts while any of the vendor's apps stays on the device, so reinstalling the only one is a new install, and reinstalling one of two is not. An install is one of the window's when its app sent a span in it. A crash still counts when its install sent none, as an iOS crash MetricKit reports a day later does, and the share never passes 100%.
+
+**Daily Crash Rate** alerts when more than 1.09% of at least 250 installs in a day crash, and **Daily ANR Rate** when more than 0.47% of them have an ANR or a hang. To write such a rule yourself, pick **A share of installs** under **Alert on** in **When to alert**.
+
 ## Spikes against what is normal
 
 **Exceptions spike** compares the window with the same hours of the weeks before, not with a fixed number. A Monday-morning peak is normal on a Monday morning, the same count at 3am on a Sunday is not, and a slow climb over several days shows as soon as it leaves last week's range.
@@ -193,7 +230,7 @@ The **Exception Count** is 3, so **More than** `0` matches: the monitor goes off
 ## Troubleshooting
 
 :::details Exceptions appear in the explorer, but the monitor counts 0
-Check the **Environments** value against the explorer's `env:` filter: matching is exact and case-sensitive, and exceptions without an environment are left out when the filter is set. Then check whether those exceptions are resolved or archived. Open the monitor's **Criteria** page (under **Configuration**) and click **Edit Monitoring Criteria**: **Matching exceptions** shows what the filters match.
+Check the **Environments** value against the explorer's `env:` filter: matching is exact and case-sensitive, and exceptions without an environment are left out when the filter is set. Then check whether those exceptions are resolved or archived. Open the monitor's **Criteria** page (under **Configuration**) and click **Edit Criteria**: **Matching exceptions** shows what the filters match.
 :::
 
 :::details The incident resolved when I resolved the exception

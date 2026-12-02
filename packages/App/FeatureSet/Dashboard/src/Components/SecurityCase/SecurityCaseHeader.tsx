@@ -40,6 +40,8 @@ import SecurityCaseStage from "Common/Types/SecurityCase/SecurityCaseStage";
 import { isArchivedValue } from "Common/Utils/ArchivableValues";
 import SecurityCasePriorities from "Common/Utils/SecurityCase/SecurityCasePriorities";
 import SecurityCaseStatuses from "Common/Utils/SecurityCase/SecurityCaseStatuses";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import { DetailValueContext } from "Common/UI/Components/Detail/DetailValueContext";
 import Icon from "Common/UI/Components/Icon/Icon";
 import LabelsElement from "Common/UI/Components/Label/Labels";
@@ -57,6 +59,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import User from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 export interface ComponentProps {
   securityCase: SecurityCase;
@@ -111,8 +114,14 @@ export interface HeaderAction {
   icon: IconProp;
   isPrimary?: boolean | undefined;
   isDisabled: boolean;
-  // Why it is locked, for who may not press it; undefined when it is not.
+  /*
+   * Why it is locked, for who may not press it; undefined when it is not.
+   * English, looked up here - unless isTooltipTranslated says it is in the
+   * reader's words already, as a permission check (PermissionGate) words
+   * its reason: drawn as given then, never looked up again (#8423).
+   */
   tooltip?: string | undefined;
+  isTooltipTranslated?: boolean | undefined;
   dataTestId: string;
   onClick: () => void;
 }
@@ -132,7 +141,9 @@ export const HeaderActionButton: FunctionComponent<{
   const action: HeaderAction = props.action;
   const title: string = translator.translateText(action.title) || action.title;
   const tooltip: string | undefined = action.tooltip
-    ? translator.translateText(action.tooltip) || action.tooltip
+    ? action.isTooltipTranslated
+      ? action.tooltip
+      : translator.translateText(action.tooltip) || action.tooltip
     : undefined;
   const hasReachableTooltip: boolean = action.isDisabled && Boolean(tooltip);
 
@@ -165,7 +176,7 @@ export const HeaderActionButton: FunctionComponent<{
   }
 
   return (
-    <Tooltip text={tooltip}>
+    <Tooltip text={tooltip} isTextTranslated={true}>
       <span
         className={SECURITY_CASE_HEADER_LOCKED_WRAPPER_CLASS_NAME}
         tabIndex={0}
@@ -256,6 +267,10 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
       },
     );
 
+  /*
+   * Why a move is locked, as the permission check words it: in the reader's
+   * language already, so each action says so (isTooltipTranslated).
+   */
   const disabledTooltip: string | undefined = updateGate.isAllowed
     ? undefined
     : updateGate.disabledReason;
@@ -269,6 +284,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
       icon: IconProp.User,
       isDisabled: isUpdateLocked,
       tooltip: disabledTooltip,
+      isTooltipTranslated: true,
       dataTestId: SECURITY_CASE_HEADER_TEST_IDS.assignToMe,
       onClick: props.onAssignToMe,
     });
@@ -279,6 +295,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
     icon: IconProp.Play,
     isDisabled: !runGate.isAllowed || props.isWorking,
     tooltip: runGate.isAllowed ? undefined : runGate.disabledReason,
+    isTooltipTranslated: true,
     dataTestId: SECURITY_CASE_HEADER_TEST_IDS.runPlaybook,
     onClick: props.onRunPlaybook,
   });
@@ -289,6 +306,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
       icon: IconProp.Alert,
       isDisabled: isUpdateLocked,
       tooltip: disabledTooltip,
+      isTooltipTranslated: true,
       dataTestId: SECURITY_CASE_HEADER_TEST_IDS.declareIncident,
       onClick: props.onDeclareIncident,
     });
@@ -301,6 +319,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
       isPrimary: true,
       isDisabled: isUpdateLocked,
       tooltip: disabledTooltip,
+      isTooltipTranslated: true,
       dataTestId: SECURITY_CASE_HEADER_TEST_IDS.close,
       onClick: () => {
         props.onChangeStatus(closedStatus);
@@ -314,6 +333,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
       icon: IconProp.Refresh,
       isDisabled: isUpdateLocked,
       tooltip: disabledTooltip,
+      isTooltipTranslated: true,
       dataTestId: SECURITY_CASE_HEADER_TEST_IDS.reopen,
       onClick: () => {
         props.onChangeStatus(reopenStatus);
@@ -323,7 +343,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
 
   const moreMenu: ReactElement = (
     <MoreMenu
-      ariaLabel={translator.translateText("More case actions")}
+      ariaLabel="More case actions"
       dataTestId={SECURITY_CASE_HEADER_TEST_IDS.more}
       elementToBeShownInsteadOfButton={
         <Icon icon={IconProp.EllipsisHorizontal} className="h-4 w-4" />
@@ -348,7 +368,12 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                     return (
                       <MoreMenuItem
                         key={`priority-${candidate.id?.toString() || name}`}
-                        text={translator.translateText(name) || name}
+                        text={name}
+                        // A priority the project named itself reads as written.
+                        isUserContent={isRecordNameAsWritten(
+                          StateListType.SecurityCasePriority,
+                          name,
+                        )}
                         color={candidate.color}
                         isChecked={isCurrent}
                         rightElement={
@@ -361,6 +386,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                         }
                         isDisabled={!updateGate.isAllowed}
                         tooltip={disabledTooltip}
+                        isTooltipTranslated={true}
                         dataTestId={
                           SECURITY_CASE_HEADER_TEST_IDS.priorityOption
                         }
@@ -384,6 +410,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                 text="Assign to Someone Else"
                 isDisabled={isUpdateLocked}
                 tooltip={disabledTooltip}
+                isTooltipTranslated={true}
                 dataTestId={SECURITY_CASE_HEADER_TEST_IDS.assignToSomeoneElse}
                 onClick={props.onAssignToSomeoneElse}
               />,
@@ -395,6 +422,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
           text="Change Status"
           isDisabled={isUpdateLocked}
           tooltip={disabledTooltip}
+          isTooltipTranslated={true}
           dataTestId={SECURITY_CASE_HEADER_TEST_IDS.changeStatus}
           onClick={props.onPickStatus}
         />,
@@ -404,6 +432,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
           text="Edit Case"
           isDisabled={!updateGate.isAllowed}
           tooltip={disabledTooltip}
+          isTooltipTranslated={true}
           dataTestId={SECURITY_CASE_HEADER_TEST_IDS.edit}
           onClick={props.onEdit}
         />,
@@ -416,6 +445,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
           isDestructive={true}
           isDisabled={!deleteGate.isAllowed}
           tooltip={deleteGate.isAllowed ? undefined : deleteGate.disabledReason}
+          isTooltipTranslated={true}
           dataTestId={SECURITY_CASE_HEADER_TEST_IDS.delete}
           onClick={props.onDelete}
         />,
@@ -566,7 +596,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                   hideEmail={true}
                 />
               ) : (
-                <span className="text-gray-400">
+                <span className="text-gray-500">
                   {translator.translateText("Unassigned")}
                 </span>
               )}
@@ -581,7 +611,7 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                   {securityCase.assignedToTeam.name}
                 </span>
               ) : (
-                <span className="text-gray-400">-</span>
+                <EmptyValue />
               )}
             </MetaItem>
             <MetaItem label="Opened By">
@@ -590,22 +620,28 @@ const SecurityCaseHeader: FunctionComponent<ComponentProps> = (
                   icon={getSecurityDetectionSourceIcon(securityCase.source)}
                   className="h-4 w-4 text-gray-400"
                 />
-                {securityCase.source
-                  ? translator.translateText(securityCase.source)
-                  : "-"}
+                {securityCase.source ? (
+                  translator.translateText(securityCase.source)
+                ) : (
+                  <EmptyValue />
+                )}
               </span>
             </MetaItem>
             <MetaItem label="Opened">
-              {securityCase.createdAt
-                ? OneUptimeDate.getDateAsLocalFormattedString(
-                    securityCase.createdAt,
-                  )
-                : "-"}
+              {securityCase.createdAt ? (
+                OneUptimeDate.getDateAsLocalFormattedString(
+                  securityCase.createdAt,
+                )
+              ) : (
+                <EmptyValue />
+              )}
             </MetaItem>
             <MetaItem label="Last Detection">
-              {securityCase.lastDetectedAt
-                ? OneUptimeDate.fromNow(securityCase.lastDetectedAt)
-                : "-"}
+              {securityCase.lastDetectedAt ? (
+                OneUptimeDate.fromNow(securityCase.lastDetectedAt)
+              ) : (
+                <EmptyValue />
+              )}
             </MetaItem>
           </dl>
 

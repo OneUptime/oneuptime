@@ -1,11 +1,12 @@
 # CrowdStrike Falcon
 
-Importieren Sie Warnungen von [CrowdStrike Falcon](https://www.crowdstrike.com/platform/), aus Erkennungen auf Endpunkten, bei Identitäten und in der Cloud, in die Sicherheitsereignisse von OneUptime. Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie über die Falcon Alerts API mit einem API-Client, den Sie anlegen, und schreibt nie in Falcon.
+Importieren Sie Warnungen von [CrowdStrike Falcon](https://www.crowdstrike.com/platform/), aus Erkennungen auf Endpunkten, bei Identitäten und in der Cloud, in die Sicherheitsereignisse von OneUptime. Dort durchsuchen Sie sie neben Ihren Logs, Traces und Metriken, verknüpfen sie mit jeder anderen Quelle und alarmieren die Bereitschaft für die wichtigen. OneUptime liest sie über die Falcon Alerts API mit einem API-Client, den Sie anlegen, und schreibt in Falcon nur, um die Dateien zu sperren, die Sie sperren, sobald Sie das einschalten.
 
 :::cards
 - [Die Verbindung einrichten](#die-verbindung-einrichten): Ein API-Client mit einem Bereich und das Formular der Verbindung.
 - [Was importiert wird](#was-importiert-wird): Wie aus jeder Falcon-Warnung ein Sicherheitsereignis wird.
 - [So funktioniert das Abfragen](#so-funktioniert-das-abfragen): Das Zeitfenster jeder Abfrage, und was eine ausgelastete CID damit macht.
+- [Dateien mit CrowdStrike sperren](#dateien-mit-crowdstrike-sperren): Stoppen Sie die Dateien auf Ihrer Sperrliste auf jedem Host.
 - [Fehlerbehebung](#fehlerbehebung): Was jeder Fehler bedeutet und was zu ändern ist.
 :::
 
@@ -23,9 +24,9 @@ Jede Minute fragt OneUptime jede aktivierte Verbindung ab, deren Abfrageinterval
 
 ## Bevor Sie beginnen
 
-- In OneUptime die Rolle Project Owner, Project Admin oder Security Admin. Security Member und Security Viewer sehen Verbindungen und ihren Laufverlauf, können sie aber nicht ändern.
+- In OneUptime die Rolle Projektinhaber, Projektadministrator oder Sicherheits-Administrator. Sicherheits-Mitglied und Sicherheits-Betrachter sehen Verbindungen und ihren Laufverlauf, können sie aber nicht ändern.
 - Eine Falcon-Kunden-ID (CID) und einen Benutzer der Falcon-Konsole, der API-Clients verwalten darf: mit der Rolle Falcon Administrator oder einer eigenen Rolle mit der Berechtigung für API-Clients und -Schlüssel.
-- Ausgehendes HTTPS von der OneUptime-App und den Workern zum API-Host Ihrer Falcon-Cloud, aufgeführt unter **Falcon cloud** unten.
+- Ausgehendes HTTPS von der OneUptime-App und den Workern zum API-Host Ihrer Falcon-Cloud, aufgeführt unter **Falcon-Cloud** unten.
 
 ## Die Verbindung einrichten
 
@@ -33,7 +34,7 @@ Jede Minute fragt OneUptime jede aktivierte Verbindung ab, deren Abfrageinterval
 ### Einen API-Client anlegen
 
 1. Öffnen Sie in der Falcon-Konsole **Support and resources → API clients and keys** und wählen Sie **Create API client**.
-2. Benennen Sie ihn, etwa `OneUptime security events`. Schalten Sie unter **API scopes** den Bereich **Alerts → Read** ein und lassen Sie jeden anderen Bereich aus: Die Verbindung schreibt nie in Falcon.
+2. Benennen Sie ihn, etwa `OneUptime security events`. Schalten Sie unter **API scopes** den Bereich **Alerts → Read** ein und lassen Sie jeden anderen Bereich aus: Das Lesen von Warnungen schreibt nichts in Falcon. Das Sperren von Dateien braucht zwei weitere (siehe [Dateien mit CrowdStrike sperren](#dateien-mit-crowdstrike-sperren)).
 3. Legen Sie den Client an. Falcon zeigt seine Client-ID, sein Geheimnis und seine Basis-URL einmal an. Kopieren Sie jetzt alle drei: Das Geheimnis lässt sich später zurücksetzen, aber nie wieder anzeigen.
 
 ### Ihre Falcon-Cloud finden
@@ -59,7 +60,8 @@ Klicken Sie unter **Vor dem Speichern testen** auf **Diese Einstellungen testen*
 | Einstellung | Was Sie eintragen |
 | --- | --- |
 | **Client-ID** | Die ID des API-Clients, wie Falcon sie beim Anlegen des Clients gezeigt hat. |
-| **Falcon cloud** | Die Cloud, in der Ihre CID liegt: **US-1 (api.crowdstrike.com)**, **US-2 (api.us-2.crowdstrike.com)**, **EU-1 (api.eu-1.crowdstrike.com)** oder **US-GOV-1 (api.laggar.gcw.crowdstrike.com)**. Jede Anfrage geht an den API-Host dieser Cloud. |
+| **Falcon-Cloud** | Die Cloud, in der Ihre CID liegt: **US-1 (api.crowdstrike.com)**, **US-2 (api.us-2.crowdstrike.com)**, **EU-1 (api.eu-1.crowdstrike.com)** oder **US-GOV-1 (api.laggar.gcw.crowdstrike.com)**. Jede Anfrage geht an den API-Host dieser Cloud. |
+| **Dateien mit CrowdStrike sperren** | Bei einer neuen Verbindung aus. Eingeschaltet stoppt sie die Dateien auf der Sperrliste Ihres Projekts auf jedem Host, und braucht **IOC Management → Read** und **Write** (siehe [Dateien mit CrowdStrike sperren](#dateien-mit-crowdstrike-sperren)). |
 | **Client-Secret** | Das Geheimnis des API-Clients. Es wird verschlüsselt, nie von der API zurückgegeben und nie wieder angezeigt. Ersetzen Sie es mit **Anmeldedaten aktualisieren** an der Verbindung. |
 
 Der Schritt **Abfrage** hat außerdem eine optionale **Beschreibung**, das **Abfrageintervall (Minuten)**, eine ganze Zahl von `1` bis `1440`, die mit `5` beginnt, und **Aktiviert**, das eingeschaltet beginnt. Eine nicht aktivierte Verbindung lässt sich trotzdem testen und von Hand abfragen.
@@ -119,9 +121,20 @@ Ein Lauf, der ganz fehlschlägt, mit einem Fehler von Falcon, behält den Cursor
 Klicken Sie an einer Verbindung auf **Diagnose**, um ihre letzten Läufe zu sehen und von Hand mit ihr zu arbeiten. Wer die Verbindung ändern darf, kann diese starten; wer sie sehen darf, kann den Verlauf lesen.
 
 - **Jetzt ausführen** startet sofort eine Abfrage, mit dem üblichen Cursor, auch wenn die Verbindung nicht **Aktiviert** ist.
-- **Preview alerts** liest einen Zeitraum von bis zu 7 Tagen und importiert nichts.
+- **Vorschau der Warnungen** liest einen Zeitraum von bis zu 7 Tagen und importiert nichts.
 - **Diesen Zeitraum importieren** importiert nach Ihrer Bestätigung einen Zeitraum von bis zu 7 Tagen, ohne den Cursor zu verschieben. Bereits importierte Warnungen werden übersprungen.
 - **Diagnosen kopieren** an einem Lauf kopiert seinen Bericht für den Support. Er enthält nie Anmeldedaten.
+
+## Dateien mit CrowdStrike sperren
+
+Schalten Sie an einer Verbindung **Dateien mit CrowdStrike sperren** ein, und die Dateien auf der [Sperrliste](/docs/telemetry/security-cases#sperrliste) Ihres Projekts werden auf jedem Host gestoppt, den Falcon schützt. Jede Datei wird zu einem eigenen IOC ihres SHA-256- oder MD5-Hashes, mit der Quelle `OneUptime` und der Aktion `prevent`, auf Windows-, Mac- und Linux-Hosts, der abläuft, wenn die Sperre abläuft. Eine Datei, die auch unter Quarantäne soll, wird gesperrt, und Falcon stellt sie so unter Quarantäne, wie es die Prevention-Richtlinie des Hosts vorgibt. Falcon erkennt keinen SHA-1-Hash und erkennt eine Domäne oder Adresse nur, statt sie zu sperren, daher bekommt es nichts davon: Sperren Sie diese mit [Microsoft Defender](/docs/integrations/microsoft-defender-xdr).
+
+Der Schalter ist bei einer neuen Verbindung aus. So schalten Sie ihn ein:
+
+1. Öffnen Sie in der Falcon-Konsole **Support and resources → API clients and keys**, bearbeiten Sie den API-Client und schalten Sie **IOC Management → Read** und **Write** ein.
+2. Schalten Sie an der Verbindung **Dateien mit CrowdStrike sperren** ein und klicken Sie auf **Verbindung testen**: **Block with CrowdStrike Falcon** prüft beide Bereiche, ohne einen IOC zu ändern.
+
+Ein IOC, den Falcon ablehnt, erscheint auf der Sperrliste als nicht durchgesetzt, mit dem Grund. OneUptime liest und ändert nur die IOCs, die es für diese Verbindung angelegt hat, nie einen, den eine Person angelegt hat.
 
 ## Verbindung testen
 
@@ -129,10 +142,11 @@ Klicken Sie an einer Verbindung auf **Diagnose**, um ihre letzten Läufe zu sehe
 
 | Prüfung | Was sie prüft |
 | --- | --- |
-| **Konfiguration** | **Client-ID**, **Falcon cloud** und **Client-Secret** sind vorhanden und gültig. Schlägt das fehl, wird nichts kontaktiert. |
+| **Konfiguration** | **Client-ID**, **Falcon-Cloud** und **Client-Secret** sind vorhanden und gültig. Schlägt das fehl, wird nichts kontaktiert. |
 | **Authenticate with CrowdStrike Falcon** | `POST /oauth2/token` mit ID und Geheimnis des API-Clients, auf dem Host Ihrer Cloud, gibt ein Token zurück. |
 | **Read alerts from the Falcon Alerts API** | Eine Abfrage nach einer Warnung (`limit=1`) über die letzten 24 Stunden wird angenommen, was den Bereich **Alerts → Read** beweist. |
 | **Alerts available to import** | Wie viele Warnungen in den letzten 24 Stunden und den letzten 7 Tagen erstellt wurden. Keine in 7 Tagen ist eine Warnung, kein Fehler: Das Abfragen importiert neue Warnungen, sobald Falcon sie erstellt. |
+| **Block with CrowdStrike Falcon** | Nur mit eingeschaltetem **Dateien mit CrowdStrike sperren**: Der API-Client hält **IOC Management → Read** und **Write**. Die Prüfung sagt, wie viele eigene IOCs OneUptime in Falcon hält, und ändert keinen. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, der Abfrageauftrag läuft jede Minute, und der Speicher der Sicherheitsereignisse antwortet. |
 | **Geplante Abfrage** | Für eine gespeicherte Verbindung: Das Abfragen ist eingeschaltet, kein Lauf wartet festgefahren auf einen Worker, und die Abfragen laufen pünktlich. |
 
@@ -143,13 +157,13 @@ Jede Anfrage in einem Test hat eine Frist von 20 Sekunden. Ein Test importiert n
 Der **Letzter Fehler** der Verbindung und jede fehlgeschlagene Prüfung bewahren die vollständige Fehlermeldung, mit geschwärzten Anmeldedaten, hinter einem Präfix, das den fehlgeschlagenen Schritt nennt. Hat eine Verbindung einen Fehler, wählen Sie in ihrer Spalte **Aktionen** die Aktion **Fehler anzeigen**, um ihn zu lesen, und im Dialog **Fehler kopieren**, um ihn zu kopieren. Lesen Sie zuerst das Präfix.
 
 :::details Letzter Fehler beginnt mit `CrowdStrike Falcon token request`
-- `CrowdStrike Falcon token request failed (HTTP 401)` oder `(HTTP 403)`: Falcon hat ID und Geheimnis des API-Clients abgelehnt, bevor die Alerts API kontaktiert wurde. Prüfen Sie, dass **Falcon cloud** die Cloud Ihrer CID ist, denn ein Client aus einer anderen Cloud wird hier abgelehnt, dass **Client-ID** die des Clients ist und dass **Client-Secret** das mit ihm ausgestellte Geheimnis ist. Ging das Geheimnis verloren, setzen Sie es in der Falcon-Konsole zurück und speichern Sie es mit **Anmeldedaten aktualisieren**.
+- `CrowdStrike Falcon token request failed (HTTP 401)` oder `(HTTP 403)`: Falcon hat ID und Geheimnis des API-Clients abgelehnt, bevor die Alerts API kontaktiert wurde. Prüfen Sie, dass **Falcon-Cloud** die Cloud Ihrer CID ist, denn ein Client aus einer anderen Cloud wird hier abgelehnt, dass **Client-ID** die des Clients ist und dass **Client-Secret** das mit ihm ausgestellte Geheimnis ist. Ging das Geheimnis verloren, setzen Sie es in der Falcon-Konsole zurück und speichern Sie es mit **Anmeldedaten aktualisieren**.
 - `CrowdStrike Falcon token request returned ...`: Falcon hat mit etwas Unbrauchbarem geantwortet, einem Text, der kein JSON ist oder kein `access_token` hat. Das ist meist ein Proxy oder Gateway dazwischen, nicht die Anmeldedaten.
 :::
 
 :::details Letzter Fehler beginnt mit `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: Das Token wurde angenommen, aber der API-Client hat den Bereich **Alerts → Read** nicht. Schalten Sie ihn für den Client unter **API clients and keys** ein und speichern Sie. Er gilt ab dem nächsten Token, testen Sie also nach einer Minute erneut.
-- `CrowdStrike Falcon alerts query failed (HTTP 401)`: Die Alerts API hat das Token abgelehnt, was fast immer heißt, dass **Falcon cloud** nicht die Cloud ist, die den Client ausgestellt hat.
+- `CrowdStrike Falcon alerts query failed (HTTP 401)`: Die Alerts API hat das Token abgelehnt, was fast immer heißt, dass **Falcon-Cloud** nicht die Cloud ist, die den Client ausgestellt hat.
 - `CrowdStrike Falcon alerts query failed (HTTP 429)` oder `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begrenzt die Rate dieses API-Clients. Der HTTP-Client von OneUptime behält bei einem Fehler keine Antwort-Header, deshalb endet die Meldung meist mit `the X-RateLimit-RetryAfter header was not available`, statt ihn zu zitieren. Geplante Abfragen versuchen es von selbst erneut. Wiederholt sich das, geben Sie OneUptime einen eigenen API-Client, statt einen mit anderen Werkzeugen zu teilen.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon hat die Abfrage abgelehnt. Die Verbindung sendet einen festen FQL-Filter auf `created_timestamp`, kopieren Sie also den Bericht und senden Sie ihn an den OneUptime-Support.
 - `CrowdStrike Falcon alerts query returned ...` oder `CrowdStrike Falcon alerts fetch returned ...`: Falcon hat mit `200` geantwortet, mit einem Text, der kein JSON ist oder keine Form hat, die die Verbindung kennt. Das wird gemeldet statt als leeres Zeitfenster genommen, damit der Cursor nie über Warnungen hinwegrückt, die niemand gelesen hat.

@@ -1,7 +1,11 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import Label from "./Label";
 import Monitor from "./Monitor";
 import MonitorStatus from "./MonitorStatus";
 import Project from "./Project";
+import Service from "./Service";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
@@ -14,6 +18,7 @@ import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
+import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -86,9 +91,19 @@ const decimalTransformer: ValueTransformer = {
  * told, with their context, in the SLO feed), so a worker-only write records
  * nothing. autoAddedMonitors is the monitor-rule engine's bookkeeping of which
  * attached monitors it owns; the attachment itself stays audited on
- * `monitors`. The SLO's burn-rate rules, monitor rules and owners roll their
- * entries up to this resource (their rootResource), so the SLO's Audit Logs
- * page shows them too.
+ * `monitors`. Two worker columns ARE recorded:
+ * currentErrorBudgetPolicyTierName - an SLO entering or leaving a tier of its
+ * error budget policy is a decision the team agreed to act on - and, by the
+ * same reasoning, deploymentsAllowed: deployments frozen and allowed again
+ * is that decision as CI/CD acts on it. Both are recorded as system events,
+ * like every change the worker makes, while the tier's id and entry time and
+ * the freeze time beside them stay out. The SLO's burn-rate rules, monitor
+ * rules and owners roll their entries up to this resource (their
+ * rootResource), so the SLO's Audit Logs page shows them too.
+ *
+ * A request SLO's services and latency threshold are its definition too, so
+ * their edits are recorded; the request counts the worker writes beside its
+ * budget, and its counting cursors, are its output and stay out.
  */
 @EnableAuditLog({
   ignoreColumns: [
@@ -96,9 +111,18 @@ const decimalTransformer: ValueTransformer = {
     "errorBudgetRemainingPercentage",
     "errorBudgetRemainingSeconds",
     "errorBudgetTotalSeconds",
+    "goodEventCount",
+    "totalEventCount",
+    "errorBudgetTotalEvents",
+    "errorBudgetRemainingEvents",
+    "firstAccumulatedBucketStartAt",
+    "eventAccumulationFingerprint",
     "currentBurnRate",
     "sloStatus",
     "statusChangeNotificationSentAt",
+    "currentErrorBudgetPolicyTierId",
+    "currentErrorBudgetPolicyTierEnteredAt",
+    "deploymentsFrozenAt",
     "lastEvaluatedAt",
     "nextEvaluationAt",
     "lastAccumulatedBucketEndAt",
@@ -106,6 +130,7 @@ const decimalTransformer: ValueTransformer = {
   ],
 })
 @EnableDocumentation()
+@EnableMCP()
 @AccessControlColumn("labels")
 @TenantColumn("projectId")
 @TableAccessControl({
@@ -134,6 +159,18 @@ const decimalTransformer: ValueTransformer = {
 })
 @CrudApiEndpoint(new Route("/service-level-objective"))
 @SlugifyColumn("name", "slug")
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_SERVICELEVELOBJECTIVE_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "ServiceLevelObjective",
 })
@@ -247,6 +284,7 @@ export default class ServiceLevelObjective extends BaseModel {
     ],
   })
   @Index()
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -347,6 +385,7 @@ export default class ServiceLevelObjective extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -558,7 +597,7 @@ export default class ServiceLevelObjective extends BaseModel {
     allowedValues: Object.values(SliType),
     title: "SLI Type",
     description:
-      "Type of Service Level Indicator this objective measures (Monitor Uptime or Metric)",
+      "What this objective measures: Monitor Uptime (the share of time its monitors are up), Request Success (the share of its services' requests that did not fail) or Request Latency (the share of its services' requests served within the latency threshold). Metric is reserved and not measured yet.",
     defaultValue: SliType.MonitorUptime,
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
@@ -632,6 +671,7 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Monitors",
     description:
       "Monitors whose uptime is measured by this Service Level Objective (for Monitor Uptime SLIs).",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -651,6 +691,136 @@ export default class ServiceLevelObjective extends BaseModel {
     },
   })
   public monitors?: Array<Monitor> = undefined;
+
+  /*
+   * The services whose requests a Request Success or Request Latency SLO
+   * measures: the entry spans of their traces (where a request enters the
+   * service), counted by the evaluation worker every few minutes
+   * (Utils/Slo/SloRequestSli). Ignored by a Monitor Uptime SLO, which
+   * measures its monitors instead.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateServiceLevelObjective,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditServiceLevelObjective,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: Service,
+    title: "Services",
+    description:
+      "Services whose requests this Service Level Objective measures, for the Request Success and Request Latency SLI types. Their requests are counted from their traces.",
+  })
+  @ManyToMany(
+    () => {
+      return Service;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "ServiceLevelObjectiveService",
+    inverseJoinColumn: {
+      name: "serviceId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "serviceLevelObjectiveId",
+      referencedColumnName: "_id",
+    },
+  })
+  public services?: Array<Service> = undefined;
+
+  /*
+   * What "fast enough" means for a Request Latency SLO: a request served in
+   * this many milliseconds or less is good. Whole milliseconds, validated by
+   * ServiceLevelObjectiveService; ignored by every other SLI type.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateServiceLevelObjective,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditServiceLevelObjective,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Latency Threshold (ms)",
+    description:
+      "For the Request Latency SLI type: a request served in this many milliseconds or less counts as good. A whole number from 1 to 3600000.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public latencyThresholdInMilliseconds?: number = undefined;
+
+  /*
+   * Which of its services' requests a request SLO counts (#8444): a traces
+   * search, in the Traces explorer's own syntax - `@http.route:/checkout*
+   * -@http.route:/health` - of span attributes and the span's name. Empty
+   * counts every request its services serve. Validated by
+   * ServiceLevelObjectiveService (Common/Utils/Slo/SloRequestFilter).
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateServiceLevelObjective,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditServiceLevelObjective,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Request Filter",
+    description:
+      "For request SLI types: count only the requests that match this traces search of span attributes and the span's name, such as @http.route:/checkout* -@http.route:/health. Empty counts every request of the SLO's services.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+  })
+  public requestFilter?: string = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -762,6 +932,12 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   public autoAddedMonitors?: Array<Monitor> = undefined;
 
+  /*
+   * The monitor statuses that spend the SLO's error budget: a setting, which
+   * whoever creates or edits the SLO may choose (#8907, #8939). When a create
+   * names none, ServiceLevelObjectiveService.onBeforeCreate fills in every
+   * status of the project that is not operational.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -786,7 +962,6 @@ export default class ServiceLevelObjective extends BaseModel {
     type: TableColumnType.EntityArray,
     modelType: MonitorStatus,
     isDefaultValueColumn: true,
-    computed: true,
     title: "Downtime Monitor Statuses",
     description:
       'List of monitor statuses that are considered as "down" for this Service Level Objective.',
@@ -1120,6 +1295,116 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   public errorBudgetTotalSeconds?: number = undefined;
 
+  /*
+   * A request SLO's budget is counted in requests, not seconds: these four
+   * columns are its numbers over the compliance window, written by the
+   * evaluation worker beside the SLI and budget percentages, and empty for a
+   * Monitor Uptime SLO (whose budget is in the two seconds columns above).
+   *
+   * Decimal, because a busy service serves more requests in a month than a
+   * Postgres integer holds, and the allowed failures are a share of them
+   * (0.1% of 12,345 requests is 12.345).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Good Requests",
+    description:
+      "For request SLIs: the requests in the compliance window that counted as good (did not fail, or were fast enough). Computed by the worker.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: decimalTransformer,
+  })
+  public goodEventCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Total Requests",
+    description:
+      "For request SLIs: every request in the compliance window that this Service Level Objective measures. Computed by the worker.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: decimalTransformer,
+  })
+  public totalEventCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Error Budget Total (Requests)",
+    description:
+      "For request SLIs: how many bad requests the target allows in the compliance window. Computed by the worker.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: decimalTransformer,
+  })
+  public errorBudgetTotalEvents?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Error Budget Remaining (Requests)",
+    description:
+      "For request SLIs: how many more bad requests the target allows in the compliance window. Negative when the budget is exhausted. Computed by the worker.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: decimalTransformer,
+  })
+  public errorBudgetRemainingEvents?: number = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -1198,6 +1483,163 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   public statusChangeNotificationSentAt?: Date = undefined;
 
+  /*
+   * The tier of the SLO's error budget policy it is in, decided by the
+   * evaluation worker (SloErrorBudgetPolicy.computeSloPolicyTier) and empty
+   * while the budget is above every tier or the SLO has no policy. Readable
+   * with the SLO's own read permission, so CI and scripts can ask "what tier
+   * is this SLO in?" with the same API key that reads its budget.
+   *
+   * A snapshot rather than a relation: the name is what readers want, it is
+   * what the audit log records the change under, and it stays readable when
+   * the tier itself has since been renamed or deleted (the worker refreshes
+   * it on its next evaluation). The id says which tier it is, for a reader
+   * who goes on to read that tier's "what we do".
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Current Error Budget Policy Tier ID",
+    description:
+      "ID of the error budget policy tier this Service Level Objective is in. Empty while its error budget is above every tier, or when it has no error budget policy. Computed by the worker.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public currentErrorBudgetPolicyTierId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Current Error Budget Policy Tier",
+    description:
+      "Name of the error budget policy tier this Service Level Objective is in. Empty while its error budget is above every tier, or when it has no error budget policy. Computed by the worker.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    nullable: true,
+    length: ColumnLength.ShortText,
+  })
+  public currentErrorBudgetPolicyTierName?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Current Error Budget Policy Tier Entered At",
+    description:
+      "When this Service Level Objective entered the error budget policy tier it is in. Empty while it is in no tier. Computed by the worker.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public currentErrorBudgetPolicyTierEnteredAt?: Date = undefined;
+
+  /*
+   * THE DEPLOY GATE: CI/CD's yes/no. False while the SLO is in a tier of its
+   * error budget policy that freezes deployments, true otherwise - with no
+   * policy, above every tier, or in a tier that does not freeze them. The
+   * evaluation worker writes it in the same hooked state write as the tier
+   * columns, from the tier it just decided, so it moves with the tier and
+   * its hysteresis (SloErrorBudgetPolicy.computeSloDeploymentGate). While
+   * the SLO is not measured - Paused, Misconfigured, disabled or archived -
+   * its tier stays as it was, and so does this answer.
+   *
+   * A column rather than an answer worked out on each read: a pipeline asks
+   * with the API key that reads the SLO's budget, gets the answer the
+   * Overview shows, and a workflow can follow it as an SLO update.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: true,
+    title: "Deployments Allowed",
+    description:
+      "False while this Service Level Objective is in a tier of its error budget policy that freezes deployments, and true otherwise, so a CI/CD pipeline can check it before it releases. Kept as it is while the SLO is not measured. Computed by the worker.",
+    defaultValue: true,
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public deploymentsAllowed?: boolean = undefined;
+
+  /*
+   * Since when deployments are frozen: the evaluation that froze them. Kept
+   * while the SLO moves between two tiers that both freeze, so the Overview's
+   * "Deployments frozen since" does not reset; empty while they are allowed.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Deployments Frozen At",
+    description:
+      "When deployments of this Service Level Objective were frozen: when it entered a tier of its error budget policy that freezes deployments, or the tier it is in started freezing them. Empty while deployments are allowed. Computed by the worker.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public deploymentsFrozenAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -1263,13 +1705,71 @@ export default class ServiceLevelObjective extends BaseModel {
     required: false,
     title: "Last Accumulated Bucket End At",
     description:
-      "Accumulation cursor for Metric SLIs: end of the last bucket whose good/total counts were persisted. Computed by the worker.",
+      "For request SLIs: the end of the newest 5-minute step whose good and total requests were counted. Computed by the worker.",
   })
   @Column({
     type: ColumnType.Date,
     nullable: true,
   })
   public lastAccumulatedBucketEndAt?: Date = undefined;
+
+  /*
+   * The other end of what a request SLO has counted: the worker counts its
+   * services' requests in 5-minute steps into SloHistory, from the newest
+   * step back to the start of the window (SloRequestSli.planRequestCounting),
+   * so [firstAccumulatedBucketStartAt, lastAccumulatedBucketEndAt) is the
+   * span of time its numbers cover - "counting since" on the Overview, and
+   * how far back a burn rate rule can look.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadServiceLevelObjective,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "First Accumulated Bucket Start At",
+    description:
+      "For request SLIs: the start of the oldest 5-minute step whose good and total requests were counted, so the time this objective's numbers cover. Computed by the worker.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public firstAccumulatedBucketStartAt?: Date = undefined;
+
+  /*
+   * What the counted steps were counted for: the SLI type, the services and
+   * the latency threshold (SloRequestSli.getRequestCountingFingerprint). A
+   * change to any of them makes every step counted before it wrong, so the
+   * worker starts counting again when this no longer matches the SLO.
+   * Bookkeeping only: nobody reads it but the worker.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    required: false,
+    title: "Event Accumulation Fingerprint",
+    description:
+      "For request SLIs: what the counted requests were counted for (SLI type, services and latency threshold). Maintained by the worker.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    nullable: true,
+    length: ColumnLength.ShortText,
+  })
+  public eventAccumulationFingerprint?: string = undefined;
 
   // Created By / Deleted By User Relations
 
@@ -1337,50 +1837,4 @@ export default class ServiceLevelObjective extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

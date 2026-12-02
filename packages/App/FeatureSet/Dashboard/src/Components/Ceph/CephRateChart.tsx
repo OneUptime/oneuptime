@@ -14,6 +14,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import {
@@ -21,6 +22,10 @@ import {
   useChartTimeRangeZoom,
 } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -294,7 +299,7 @@ const CephRateChart: FunctionComponent<ComponentProps> = (
     return (
       <ChartRefetchFrame isRefetching={isLoading} refetchError={error}>
         <div
-          className="flex select-none items-center justify-center text-sm text-gray-400"
+          className="flex select-none items-center justify-center text-sm text-gray-500"
           style={{ height: `${heightInPx}px` }}
           onDoubleClick={zoom?.onTimeRangeReset}
         >
@@ -324,11 +329,14 @@ const CephRateChart: FunctionComponent<ComponentProps> = (
       min: 0,
       max: "auto",
       precision: YAxisPrecision.NoDecimals,
-      formatter: (value: number): string => {
+      formatter: (value: number, precision?: ValueAxisPrecision): string => {
         if (props.yAxisUnit) {
-          return ValueFormatter.formatValue(value, props.yAxisUnit);
+          return ValueFormatter.formatValue(value, props.yAxisUnit, {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         }
-        return `${Math.round(value)} ops/s`;
+        return `${formatReaderFigure(Math.round(value), { decimals: 0 })}\u00A0ops/s`;
       },
     },
   };

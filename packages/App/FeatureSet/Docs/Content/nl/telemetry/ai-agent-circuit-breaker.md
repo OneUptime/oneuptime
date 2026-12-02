@@ -15,7 +15,7 @@ Een AI-agent faalt zelden door te crashen. Hij faalt door door te gaan: hij prob
 flowchart TB
     agent["Je agent stuurt<br/>gen_ai.*-spans"] --> ingest["OneUptime"]
     ingest --> wire{"Struikeldraad: budget-<br/>of luswaarschuwing"}
-    wire -->|"Waarschuwing gemaakt"| workflow["Workflow:<br/>On Create Alert"]
+    wire -->|"Waarschuwing gemaakt"| workflow["Workflow:<br/>Bij aanmaken: Waarschuwing"]
     workflow -->|"API Post (JSON)"| endpoint["Je stop-endpoint"]
     endpoint --> runner["De runner pauzeert<br/>of stopt de agent"]
 ```
@@ -60,7 +60,7 @@ Een vastgelopen agent laat een herkenbaar spoor na: dezelfde tool-span, steeds w
 
 :::steps
 1. Open **Monitoren**, klik op **Monitor maken** en kies **Traces** onder **Meer monitortypen**. Kies onder **Waarover moet deze monitor je informeren?** voor **Iets anders**, en maak **Span-status** leeg.
-2. Zet onder **Meer velden** de optie **Filteren op telemetrieservice** op de service van de agent, en **Filteren op attributen** op `gen_ai.tool.name` gelijk aan de tool waarop je een lus verwacht, zoals `search_web`. Als je instrumentatie de span van elke tool een naam geeft, zet die naam dan in **Spannaam bevat**.
+2. Zet onder **Meer velden** de optie **Filteren op service** op de service van de agent, en **Filteren op attributen** op `gen_ai.tool.name` gelijk aan de tool waarop je een lus verwacht, zoals `search_web`. Als je instrumentatie de span van elke tool een naam geeft, zet die naam dan in **Spannaam bevat**.
 3. Zet het **Tijdvenster** op **Laatste 5 minuten**.
 4. Zet in **Wanneer waarschuwen** **Meer dan** op een getal dat geen gezonde run in vijf minuten haalt, zoals `50`, en geef de waarschuwing een titel als `Agent loop: support-bot`.
 :::
@@ -116,7 +116,7 @@ Het verzoek gaat uit van OneUptime. Op OneUptime Cloud moet je endpoint vanaf in
 
 ## Bouw de workflow
 
-Bewaar eerst het token van het endpoint op een plek waar de workflow het kan gebruiken zonder het te tonen: open **Workflows → Globale variabelen**, klik op **Workflow Variabele aanmaken**, noem hem `AGENT_KILL_TOKEN`, zet het token in **Inhoud** en zet **Geheim** aan. Een geheime waarde wordt uit de logboeken van runs en de sporen van stappen gehaald.
+Bewaar eerst het token van het endpoint op een plek waar de workflow het kan gebruiken zonder het te tonen: open **Workflows → Globale variabelen**, klik op **Workflowvariabele aanmaken**, noem hem `AGENT_KILL_TOKEN`, zet het token in **Inhoud** en zet **Geheim** aan. Een geheime waarde wordt uit de logboeken van runs en de sporen van stappen gehaald.
 
 :::steps
 ### Maak de workflow aan
@@ -125,26 +125,26 @@ Open **Producten → Workflows** en klik op **Workflow maken**. Klik op **Vanaf 
 
 ### Voeg de trigger toe
 
-Klik op het gestippelde blok **Kies wat deze workflow start** en kies **On Create Alert** in het paneel **Trigger toevoegen**. Klik op de trigger: **Fields to pass on** begint met de titel, dus klik op **Veld toevoegen**, vink de beschrijving aan en klik op **Opslaan**. De ID op het blok, `alert-on-create-1`, is hoe latere blokken ernaar verwijzen.
+Klik op het gestippelde blok **Kies wat deze workflow start** en kies **Bij aanmaken: Waarschuwing** in het paneel **Trigger toevoegen**. Klik op de trigger: **Velden om door te geven** begint met de titel, dus klik op **Veld toevoegen**, vink de beschrijving aan en klik op **Opslaan**. De ID op het blok, `alert-on-create-1`, is hoe latere blokken ernaar verwijzen.
 
 ### Controleer de titel
 
-Klik op **Component toevoegen**, kies **If / Else** en verbind het punt **Success** van de trigger ermee. Zet **Te controleren waarde** op de titel van de waarschuwing (klik op **{ }** en kies hem), **Vergelijking** op **bevat** en **Vergelijken met** op het begin dat de titels van je struikeldraden delen, zoals `LLM budget exceeded`.
+Klik op **Component toevoegen**, kies **Als / Anders** en verbind het punt **Succes** van de trigger ermee. Zet **Te controleren waarde** op de titel van de waarschuwing (klik op **{ }** en kies hem), **Vergelijking** op **bevat** en **Vergelijken met** op het begin dat de titels van je struikeldraden delen, zoals `LLM budget exceeded`.
 
 ### Roep je endpoint aan
 
-Voeg **API Post (JSON)** toe en verbind het punt **Yes** van de **If / Else** ermee. Zet de **URL** op je endpoint, zoals `https://agents.example.com/circuit-breaker`, en vul de headers en de body hieronder in.
+Voeg **API-aanroep POST (JSON)** toe en verbind het punt **Ja** van de **Als / Anders** ermee. Zet de **URL** op je endpoint, zoals `https://agents.example.com/circuit-breaker`, en vul de headers en de body hieronder in.
 
 ### Meld een mislukking
 
-Voeg **Send Message to Slack** of **Send Email** toe en verbind het punt **Error** van het API-blok ermee. Een circuit breaker die niet afgaat, is precies de waarschuwing die een mens moet zien.
+Voeg **Bericht naar Slack sturen** of **E-mail versturen** toe en verbind het punt **Fout** van het API-blok ermee. Een circuit breaker die niet afgaat, is precies de waarschuwing die een mens moet zien.
 
 ### Zet hem aan
 
 Zet **Ingeschakeld** aan bovenaan de **Bouwer**.
 :::
 
-De **Request Headers** van het API-blok:
+De **Aanvraagheaders** van het API-blok:
 
 ```json title="Request Headers"
 {
@@ -153,7 +153,7 @@ De **Request Headers** van het API-blok:
 }
 ```
 
-Zijn **Request Body**:
+Zijn **Verzoeklichaam**:
 
 ```json title="Request Body"
 {
@@ -164,12 +164,12 @@ Zijn **Request Body**:
 }
 ```
 
-Om op meerdere struikeldraden te reageren, laat je al hun titels hetzelfde beginnen, of koppel je meer **If / Else**-blokken aan het punt **No**. Zie [Een workflow bouwen](/docs/workflows/authoring) voor het canvas en [Variabelen](/docs/workflows/variables) voor de `{{…}}`-verwijzingen.
+Om op meerdere struikeldraden te reageren, laat je al hun titels hetzelfde beginnen, of koppel je meer **Als / Anders**-blokken aan het punt **Nee**. Zie [Een workflow bouwen](/docs/workflows/authoring) voor het canvas en [Variabelen](/docs/workflows/variables) voor de `{{…}}`-verwijzingen.
 
 ## Test de circuit breaker
 
 :::steps
-1. Laat hem met de hand afgaan. Open **Waarschuwingen**, klik op **Waarschuwing maken** en maak er een met de titel `LLM budget exceeded: test`. De run verschijnt onder **Workflows → Logboeken → Uitvoeringen**, en je endpoint krijgt de aanroep.
+1. Laat hem met de hand afgaan. Open **Waarschuwingen**, klik op **Waarschuwing maken** en maak er een met de titel `LLM budget exceeded: test`. De run verschijnt onder **Workflows → Uitvoeringen**, en je endpoint krijgt de aanroep.
 2. Laat hem echt afgaan. Maak een budget met een piepkleine limiet, zoals `0.01` USD, op de service van een testagent, richt een budgetmonitor erop en laat de agent draaien: het percentage gaat over 100, de waarschuwing gaat open, de workflow draait en de circuit breaker gaat af. Geef voor de luswaarschuwing een testagent een tool die altijd faalt.
 3. Laat hem twee keer afgaan. Maak dezelfde waarschuwing opnieuw: je endpoint moet de tweede keer accepteren zonder iets te veranderen.
 :::
@@ -180,7 +180,7 @@ Om op meerdere struikeldraden te reageren, laat je al hun titels hetzelfde begin
 - Een budget telt de UTC-dag, dus het percentage begint om middernacht UTC weer bij 0. Een budgetwaarschuwing kan dan opgelost raken, en de volgende slechte dag opent een nieuwe waarschuwing die de circuit breaker opnieuw laat afgaan.
 - Een monitor houdt zijn waarschuwing open zolang aan de criteria wordt voldaan. Met **Waarschuwing automatisch oplossen** aan, lost de waarschuwing op wanneer dat niet meer zo is, en de volgende overschrijding opent een nieuwe waarschuwing.
 - Resetten is aan beide kanten de beslissing van een mens: los de waarschuwing in OneUptime op, en reset de circuit breaker in je runner.
-- Elke nieuwe waarschuwing in het project start de workflow. De **If / Else** houdt andere waarschuwingen weg bij de circuit breaker: laat hem niet weg.
+- Elke nieuwe waarschuwing in het project start de workflow. De **Als / Anders** houdt andere waarschuwingen weg bij de circuit breaker: laat hem niet weg.
 
 ## Probleemoplossing
 
@@ -189,11 +189,11 @@ Controleer of **Ingeschakeld** aan staat bovenaan de **Bouwer**: workflows worde
 :::
 
 :::details De workflow draait, maar neemt altijd de tak No
-De titel is leeg of komt niet overeen. Een veld dat niet in **Fields to pass on** van de trigger staat, komt leeg aan, dus voeg de titel daar toe. Vergelijk daarna de titel van de waarschuwing met **Vergelijken met**: **bevat** moet precies die tekst erin vinden.
+De titel is leeg of komt niet overeen. Een veld dat niet in **Velden om door te geven** van de trigger staat, komt leeg aan, dus voeg de titel daar toe. Vergelijk daarna de titel van de waarschuwing met **Vergelijken met**: **bevat** moet precies die tekst erin vinden.
 :::
 
 :::details Je endpoint antwoordt 401
-De header `Authorization` komt niet overeen met het token dat je endpoint verwacht. Controleer de naam in `{{global.variables.AGENT_KILL_TOKEN}}` en de waarde die in de globale variabele is opgeslagen. De waarde van een geheime variabele kan niet worden teruggelezen, dus typ hem bij twijfel opnieuw met **Update Content**.
+De header `Authorization` komt niet overeen met het token dat je endpoint verwacht. Controleer de naam in `{{global.variables.AGENT_KILL_TOKEN}}` en de waarde die in de globale variabele is opgeslagen. De waarde van een geheime variabele kan niet worden teruggelezen, dus typ hem bij twijfel opnieuw met **Inhoud bijwerken**.
 :::
 
 :::details De budgetwaarschuwing gaat steeds open en dicht
@@ -201,7 +201,7 @@ Het **Tijdsbereik** van de monitor is korter dan de 15 minuten tussen twee punte
 :::
 
 :::details Het verzoek bereikt je endpoint nooit
-Open de run onder **Workflows → Logboeken → Uitvoeringen** en de stap **API Post (JSON)**: daar staat waarom het verzoek mislukte. Op OneUptime Cloud moet het endpoint vanaf internet bereikbaar zijn; een zelf gehoste installatie weigert privénetwerkadressen, tenzij een beheerder ze toestaat.
+Open de run onder **Workflows → Uitvoeringen** en de stap **API-aanroep POST (JSON)**: daar staat waarom het verzoek mislukte. Op OneUptime Cloud moet het endpoint vanaf internet bereikbaar zijn; een zelf gehoste installatie weigert privénetwerkadressen, tenzij een beheerder ze toestaat.
 :::
 
 ## Volgende stappen

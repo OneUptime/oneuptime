@@ -433,8 +433,13 @@ describe("probe ingest: the request is the authenticated probe's", () => {
     expect(reads).toEqual([]);
   });
 
+  /*
+   * Once: the body's id is handed to the one key check, which a
+   * collection's headers and its report's opening are handed to as well
+   * (#10222), and nothing else reads it.
+   */
   test("the probe-auth middleware is the one reader of the body's probe id", () => {
-    expect(bodyProbeIdReads(readSource(MIDDLEWARE_FILE)).length).toBe(2);
+    expect(bodyProbeIdReads(readSource(MIDDLEWARE_FILE)).length).toBe(1);
   });
 
   test("the scan sees a body read when there is one", () => {
@@ -542,8 +547,10 @@ describe("probe ingest: the request is the authenticated probe's", () => {
     const calls: Array<QueueCall> = queueCalls().filter((call: QueueCall) => {
       return [
         "addProbeIngestJob",
+        "addProbeIngestBatchJob",
         "addSnmpTrapIngestJob",
         "addNetworkDeviceWalkJob",
+        "addNetworkDeviceWalkJobBatch",
       ].includes(call.method);
     });
 
@@ -575,6 +582,8 @@ describe("probe ingest: the request is the authenticated probe's", () => {
   });
 
   test("a route that names its probe reads it from the authenticated request", () => {
+    let authenticatedRoutes: number = 0;
+
     for (const file of probeIngestRouteFiles()) {
       const source: string = fs.readFileSync(file, "utf8");
 
@@ -583,6 +592,8 @@ describe("probe ingest: the request is the authenticated probe's", () => {
       ) {
         continue;
       }
+
+      authenticatedRoutes++;
 
       const readsProbe: boolean =
         source.includes("ProbeRequest.getProbeId(req)") ||
@@ -593,6 +604,13 @@ describe("probe ingest: the request is the authenticated probe's", () => {
         readsProbe: true,
       });
     }
+
+    /*
+     * 16 of the 18 route files when this was written. The middleware
+     * renamed, or imported under another name, would skip every one of
+     * them and leave this checking nothing (#11403).
+     */
+    expect(authenticatedRoutes).toBeGreaterThan(10);
   });
 });
 
@@ -602,12 +620,32 @@ describe("probe ingest worker: a job is the sender's", () => {
   test("a check result is held to its sender and judged as the sender's", () => {
     const body: string = enclosingFunctionText(worker, "processProbeFromQueue");
 
-    expect(body).toContain("ProbeReportIdentity.readSender(");
-    expect(body).toContain("ProbeReportIdentity.bindResultToSender(");
+    /*
+     * Through two helpers that log a refusal once and throw it on (issue
+     * #8424): the refusal still stops the job before anything is judged.
+     */
+    expect(body.replace(WHITESPACE, "")).toContain(
+      "constreportingProbeId:ObjectID=readSenderOfResult(jobData);",
+    );
+    expect(body.replace(WHITESPACE, "")).toContain(
+      "bindResultToSender({jobData:jobData,probeResponse:probeResponse,reportingProbeId:reportingProbeId,});",
+    );
     expect(body.replace(WHITESPACE, "")).toContain(
       "MonitorResourceUtil.monitorResource(probeResponse,{reportingProbeId:reportingProbeId,})",
     );
     expect(body.replace(WHITESPACE, "")).toContain("probeId:reportingProbeId,");
+
+    // Each helper asks ProbeReportIdentity, and lets its refusal through.
+    const readsSender: string = enclosingFunctionText(
+      worker,
+      "readSenderOfResult",
+    );
+    expect(readsSender).toContain("return ProbeReportIdentity.readSender(");
+    expect(readsSender).toContain("throw err;");
+
+    const binds: string = enclosingFunctionText(worker, "bindResultToSender");
+    expect(binds).toContain("ProbeReportIdentity.bindResultToSender(");
+    expect(binds).toContain("throw err;");
   });
 
   test("a trap is matched as the probe's that received it", () => {

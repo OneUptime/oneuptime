@@ -1,3 +1,4 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import PageComponentProps from "../../PageComponentProps";
 import {
   getWordListElement,
@@ -6,7 +7,6 @@ import {
 } from "../../../Components/DataSecurity/WordListField";
 import DataSecurityResidencyRule from "Common/Models/DatabaseModels/DataSecurityResidencyRule";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Green, Red } from "Common/Types/BrandColors";
 import DataCategory, {
   ALL_DATA_CATEGORIES,
   DATA_CATEGORY_DESCRIPTION,
@@ -20,7 +20,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { Countries, CountryOption } from "Common/UI/Utils/Countries";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -31,6 +30,9 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 
 /*
  * Data Security > Settings > Residency: where data may live.
@@ -371,16 +373,20 @@ const DataSecurityResidency: FunctionComponent<
             field: { name: true },
             title: "Name",
             type: FieldType.Element,
+            // A description under the name: each reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: DataSecurityResidencyRule): ReactElement => {
               return (
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-gray-900">
-                    {item.name || ""}
-                  </div>
+                  <IsolatedLine
+                    text={item.name || ""}
+                    className="truncate text-sm font-medium text-gray-900"
+                  />
                   {item.description ? (
-                    <div className="mt-0.5 text-sm text-gray-500">
-                      {item.description}
-                    </div>
+                    <IsolatedLine
+                      text={item.description}
+                      className="mt-0.5 truncate text-sm text-gray-500"
+                    />
                   ) : (
                     <></>
                   )}
@@ -408,11 +414,11 @@ const DataSecurityResidency: FunctionComponent<
                 <span className="text-sm text-gray-700">
                   {categories.length === 0
                     ? translator.translateText("All personal data")
-                    : categories
-                        .map((category: string): string => {
+                    : joinList(
+                        categories.map((category: string): string => {
                           return translator.translateText(category) || category;
-                        })
-                        .join(", ")}
+                        }),
+                      )}
                 </span>
               );
             },
@@ -429,13 +435,13 @@ const DataSecurityResidency: FunctionComponent<
                 <span className="text-sm text-gray-700">
                   {countries.length === 0
                     ? translator.translateText("Anyone")
-                    : countries
-                        .map((code: string): string => {
+                    : joinList(
+                        countries.map((code: string): string => {
                           const name: string = getCountryName(code);
 
                           return translator.translateText(name) || name;
-                        })
-                        .join(", ")}
+                        }),
+                      )}
                 </span>
               );
             },
@@ -445,11 +451,7 @@ const DataSecurityResidency: FunctionComponent<
             title: "Status",
             type: FieldType.Boolean,
             getElement: (item: DataSecurityResidencyRule): ReactElement => {
-              return item.isEnabled ? (
-                <Pill color={Green} text="Enabled" />
-              ) : (
-                <Pill color={Red} text="Disabled" />
-              );
+              return <EnabledPill isEnabled={item.isEnabled} />;
             },
           },
         ]}

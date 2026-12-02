@@ -1,5 +1,7 @@
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import FormsCopy from "../FormsCopy";
+import { getFormTargetSetUpGate } from "../OnSubmit/FormTargetChoices";
 import {
   FormQuestionData,
   FormRecordOptionsBySource,
@@ -54,9 +56,10 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import Field, {
@@ -65,6 +68,8 @@ import Field, {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import {
@@ -78,6 +83,8 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
 
@@ -146,6 +153,7 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
 
   const tx: (text: string) => string = (text: string): string => {
     return translateString(text) || text;
@@ -167,10 +175,19 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
   const [editorError, setEditorError] = useState<string>("");
   const [deleting, setDeleting] = useState<FormTemplate | null>(null);
 
-  const updateGate: PermissionGateResult = PermissionGate.check(
+  /*
+   * Edit Form, then what setting a form up for its target takes: changing
+   * templates takes permission to create that kind of record, as the server
+   * asks (FormService.assertMaySetUpTarget).
+   */
+  const formUpdateGate: PermissionGateResult = PermissionGate.check(
     new Form(),
     ModelAction.Update,
   );
+  const updateGate: PermissionGateResult =
+    form && formUpdateGate.isAllowed
+      ? getFormTargetSetUpGate(readFormTargetType(form.targetType))
+      : formUpdateGate;
   const isReadOnly: boolean = !updateGate.isAllowed;
 
   const load: () => Promise<void> = async (): Promise<void> => {
@@ -255,7 +272,7 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
   if (isLoading) {
     return (
       <Card title="Templates" description={FormsCopy.templatesDescription}>
-        <ComponentLoader />
+        <CardListSkeleton />
       </Card>
     );
   }
@@ -445,12 +462,12 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
               {template.name}
             </span>
             {template.isDefault ? (
-              <span
-                className="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200"
-                data-testid={`form-template-default-${template.id}`}
-              >
-                {tx("Default")}
-              </span>
+              <Pill
+                dataTestId={`form-template-default-${template.id}`}
+                text="Default"
+                tone={PillTone.Info}
+                isDotHidden={true}
+              />
             ) : (
               <></>
             )}
@@ -542,7 +559,9 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
               <button
                 type="button"
                 className={getIconButtonClassName(index === 0 || isSaving)}
-                aria-label={`${tx(FormsCopy.moveUp)}: ${template.name}`}
+                aria-label={translator.translateTemplate("Move Up: {{name}}", {
+                  name: template.name,
+                })}
                 title={tx(FormsCopy.moveUp)}
                 disabled={index === 0 || isSaving}
                 data-testid={`form-template-move-up-${template.id}`}
@@ -563,7 +582,10 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 className={getIconButtonClassName(
                   index === templates.length - 1 || isSaving,
                 )}
-                aria-label={`${tx(FormsCopy.moveDown)}: ${template.name}`}
+                aria-label={translator.translateTemplate(
+                  "Move Down: {{name}}",
+                  { name: template.name },
+                )}
                 title={tx(FormsCopy.moveDown)}
                 disabled={index === templates.length - 1 || isSaving}
                 data-testid={`form-template-move-down-${template.id}`}
@@ -580,7 +602,6 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 icon={IconProp.Edit}
                 buttonStyle={ButtonStyleType.NORMAL}
                 buttonSize={ButtonSize.Small}
-                className="!ml-0"
                 disabled={isSaving}
                 dataTestId={`form-template-edit-${template.id}`}
                 onClick={() => {
@@ -593,7 +614,6 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 icon={IconProp.DocumentDuplicate}
                 buttonStyle={ButtonStyleType.NORMAL}
                 buttonSize={ButtonSize.Small}
-                className="!ml-0"
                 disabled={isFull || isSaving}
                 tooltip={isFull ? FormsCopy.templatesFull : undefined}
                 dataTestId={`form-template-duplicate-${template.id}`}
@@ -626,7 +646,6 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 icon={IconProp.Trash}
                 buttonStyle={ButtonStyleType.DANGER_OUTLINE}
                 buttonSize={ButtonSize.Small}
-                className="!ml-0"
                 disabled={isSaving}
                 dataTestId={`form-template-delete-${template.id}`}
                 onClick={() => {
@@ -695,7 +714,7 @@ const FormTemplates: FunctionComponent<ComponentProps> = (
                 icon={IconProp.DocumentDuplicate}
                 title="Templates"
                 description={FormsCopy.templatesEmpty}
-                paddingClassName="py-10"
+                size={EmptyStateSize.Inline}
               />
             </div>
           ) : (

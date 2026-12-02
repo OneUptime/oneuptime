@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
@@ -28,6 +29,7 @@ import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
+  formatInline,
   getGlobalTranslator,
   translatableTerm,
   translateTemplate,
@@ -39,10 +41,15 @@ import {
   ChangeEventAttribute,
   ChangeEventSource,
 } from "Common/Utils/Telemetry/ChangeEventFields";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import {
   CloudChangeTitleFacts,
+  CloudHealthTitleFacts,
   getCloudChangeTitle,
+  getCloudHealthTitle,
   readCloudChangeTitleFacts,
+  readCloudHealthTitleFacts,
 } from "Common/Utils/Telemetry/CloudChangeTitle";
 import { JSONObject } from "Common/Types/JSON";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -119,7 +126,8 @@ export function getChangeEventTypeLabel(eventType: string | undefined): string {
  * What a change's marker calls it: an operation a cloud account's activity
  * log recorded in the reader's language, worded from its operation,
  * resource and outcome (CloudChangeTitle), as the cloud Changes lists say
- * it; any other change by its own title.
+ * it; a cloud's health event with its frame and state in the reader's
+ * language; any other change by its own title.
  */
 export function getChangeEventMarkerTitle(
   change: {
@@ -133,14 +141,83 @@ export function getChangeEventMarkerTitle(
     attributes: change.attributes,
   });
 
-  return facts
-    ? getCloudChangeTitle(facts, translator, { setsValuesApart: true })
+  if (facts) {
+    return getCloudChangeTitle(facts, translator, { setsValuesApart: true });
+  }
+
+  const health: CloudHealthTitleFacts | null = readCloudHealthTitleFacts({
+    title: change.title,
+    attributes: change.attributes,
+  });
+
+  return health
+    ? getCloudHealthTitle(health, translator, { setsValuesApart: true })
     : change.title || "";
 }
 
 // The line under a change marker's title in its hover card.
 export const CHANGE_EVENT_MARKER_SUBTITLE: string =
   translationKey("Change event");
+
+/*
+ * The line under an incident's or an alert's marker in its hover card: its
+ * kind and its severity side by side, "Incident · Critical Incident" - two
+ * facts on a line, as a row's subtitle writes them, never a sentence. The
+ * severity is read by its list (Common/Utils/DefaultRecordNames): one a
+ * project starts with in the reader's words - "Vorfall · Kritischer
+ * Vorfall", "Incident · Incident critique" - a project's own as written.
+ */
+const getEventMarkerSubtitle: (data: {
+  kind: string;
+  list: StateListType.IncidentSeverity | StateListType.AlertSeverity;
+  severityName: string | undefined;
+  translator: Translator;
+}) => string = (data: {
+  kind: string;
+  list: StateListType.IncidentSeverity | StateListType.AlertSeverity;
+  severityName: string | undefined;
+  translator: Translator;
+}): string => {
+  const severity: string = translateRecordName(
+    data.translator,
+    data.list,
+    data.severityName,
+  );
+
+  return formatInline(
+    [data.translator.translateText(data.kind) || data.kind, severity].filter(
+      (part: string): boolean => {
+        return part.length > 0;
+      },
+    ),
+    data.translator,
+  );
+};
+
+export function getIncidentMarkerSubtitle(
+  severityName: string | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
+  return getEventMarkerSubtitle({
+    kind: translationKey("Incident"),
+    list: StateListType.IncidentSeverity,
+    severityName: severityName,
+    translator: translator,
+  });
+}
+
+// The same for an alert's marker: "Alert · High".
+export function getAlertMarkerSubtitle(
+  severityName: string | undefined,
+  translator: Translator = getGlobalTranslator(),
+): string {
+  return getEventMarkerSubtitle({
+    kind: translationKey("Alert"),
+    list: StateListType.AlertSeverity,
+    severityName: severityName,
+    translator: translator,
+  });
+}
 
 export function getChangeEventMarkerLabel(
   eventType: string | undefined,
@@ -200,6 +277,30 @@ export interface EventTimeReferenceLines {
   markerCount: number;
 }
 
+/*
+ * A monitor's own incidents and alerts, and the changes the charts' resource
+ * filters find (the monitor's page): the incidents that list the monitor,
+ * the alerts it opened.
+ */
+export function getMonitorEventOverlayScope(
+  queryScope: EventOverlayScope,
+  monitorId: string,
+): EventOverlayScope {
+  let id: ObjectID;
+
+  try {
+    id = new ObjectID(monitorId);
+  } catch {
+    return queryScope;
+  }
+
+  return {
+    incidentQueries: [{ monitors: new Includes([id]) } as Query<Incident>],
+    alertQueries: [{ monitorId: id } as Query<Alert>],
+    changeEventQueries: queryScope.changeEventQueries,
+  };
+}
+
 /** Merge overlapping resource queries without duplicating an event on the chart. */
 function mergeEventResults<T extends { id?: ObjectID | null | undefined }>(
   results: Array<{ data: Array<T> }>,
@@ -243,15 +344,39 @@ export default function useEventTimeReferenceLines(input: {
   queryConfigs?: Array<MetricQueryConfigData> | undefined;
   /** Bump to re-fetch (dashboards pass their auto-refresh tick). */
   refreshTick?: number | undefined;
+  /*
+   * Incidents and alerts left off the charts: the one a page is about,
+   * whose own moments the page marks itself (declared, acknowledged,
+   * resolved), would otherwise be marked twice where it started.
+   */
+  excludedIncidentIds?: Array<string> | undefined;
+  excludedAlertIds?: Array<string> | undefined;
+  /*
+   * The incidents and alerts of this monitor, rather than those the
+   * charts' resource filters find: a monitor's page marks what the monitor
+   * opened. Changes are still found by the charts' filters.
+   */
+  monitorId?: string | undefined;
+  /*
+   * Whether a click on an incident's or an alert's marker opens it, as it
+   * does unless this is false. A dashboard widget's live preview says no
+   * (issue #6859): it sits over a board being edited, and the incident's
+   * page would take what is not saved yet with it.
+   */
+  opensEvents?: boolean | undefined;
 }): EventTimeReferenceLines {
   const [result, setResult] = useState<{
     requestKey: string;
     markers: Array<EventMarker>;
   } | null>(null);
 
-  const scope: EventOverlayScope = getEventOverlayScope(
+  const queryScope: EventOverlayScope = getEventOverlayScope(
     input.queryConfigs || [],
   );
+  const monitorId: string = (input.monitorId || "").trim();
+  const scope: EventOverlayScope = monitorId
+    ? getMonitorEventOverlayScope(queryScope, monitorId)
+    : queryScope;
   const scopeKey: string = JSON.stringify(scope);
   const projectIdString: string | undefined =
     ProjectUtil.getCurrentProjectId()?.toString();
@@ -277,6 +402,9 @@ export default function useEventTimeReferenceLines(input: {
     windowEndMs !== undefined &&
     !isPublicDashboard();
 
+  const excludedIncidentIds: Array<string> = input.excludedIncidentIds || [];
+  const excludedAlertIds: Array<string> = input.excludedAlertIds || [];
+
   const requestKey: string = JSON.stringify([
     enabled,
     projectIdString,
@@ -284,6 +412,9 @@ export default function useEventTimeReferenceLines(input: {
     windowStartMs,
     windowEndMs,
     input.refreshTick,
+    ...(excludedIncidentIds.length > 0 || excludedAlertIds.length > 0
+      ? [excludedIncidentIds, excludedAlertIds]
+      : []),
   ]);
 
   useEffect(() => {
@@ -407,6 +538,9 @@ export default function useEventTimeReferenceLines(input: {
         if (!incident.createdAt || !incident.id) {
           continue;
         }
+        if (excludedIncidentIds.includes(incident.id.toString())) {
+          continue;
+        }
         markers.push({
           date: OneUptimeDate.fromString(
             incident.createdAt as unknown as string,
@@ -415,11 +549,7 @@ export default function useEventTimeReferenceLines(input: {
             title: truncateEventMarkerTitle(incident.title || ""),
           }),
           kind: ChartEventKind.Incident,
-          subtitle: incident.incidentSeverity?.name
-            ? translateTemplate("Incident · {{severity}}", {
-                severity: incident.incidentSeverity.name,
-              })
-            : translateTemplate("Incident"),
+          subtitle: getIncidentMarkerSubtitle(incident.incidentSeverity?.name),
           color:
             incident.incidentSeverity?.color?.toString() ||
             INCIDENT_MARKER_COLOR,
@@ -434,17 +564,16 @@ export default function useEventTimeReferenceLines(input: {
         if (!alert.createdAt || !alert.id) {
           continue;
         }
+        if (excludedAlertIds.includes(alert.id.toString())) {
+          continue;
+        }
         markers.push({
           date: OneUptimeDate.fromString(alert.createdAt as unknown as string),
           label: translateTemplate("Alert: {{title}}", {
             title: truncateEventMarkerTitle(alert.title || ""),
           }),
           kind: ChartEventKind.Alert,
-          subtitle: alert.alertSeverity?.name
-            ? translateTemplate("Alert · {{severity}}", {
-                severity: alert.alertSeverity.name,
-              })
-            : translateTemplate("Alert"),
+          subtitle: getAlertMarkerSubtitle(alert.alertSeverity?.name),
           color: alert.alertSeverity?.color?.toString() || ALERT_MARKER_COLOR,
           route: RouteUtil.populateRouteParams(RouteMap[PageMap.ALERT_VIEW]!, {
             modelId: alert.id,
@@ -484,6 +613,8 @@ export default function useEventTimeReferenceLines(input: {
     };
   }, [requestKey]);
 
+  const opensEvents: boolean = input.opensEvents !== false;
+
   const lines: Array<ChartTimeReferenceLineProps> =
     useMemo((): Array<ChartTimeReferenceLineProps> => {
       if (!enabled || result?.requestKey !== requestKey) {
@@ -498,15 +629,16 @@ export default function useEventTimeReferenceLines(input: {
             kind: marker.kind,
             subtitle: marker.subtitle,
             strokeDasharray: marker.strokeDasharray,
-            onClick: marker.route
-              ? () => {
-                  Navigation.navigate(marker.route!);
-                }
-              : undefined,
+            onClick:
+              marker.route && opensEvents
+                ? () => {
+                    Navigation.navigate(marker.route!);
+                  }
+                : undefined,
           };
         },
       );
-    }, [enabled, requestKey, result]);
+    }, [enabled, requestKey, result, opensEvents]);
 
   return { lines, markerCount: lines.length };
 }

@@ -5,6 +5,7 @@ Un formulaire est ouvert à toute personne qui a son lien, et chaque soumission 
 :::cards
 - [Partager le lien](#partager-le-lien): Le copier, l'ouvrir et le réinitialiser quand il circule trop.
 - [Un lien pour chaque modèle](#un-lien-pour-chaque-modèle): Un favori par cas, un seul formulaire derrière.
+- [Uniquement les personnes qui se connectent](#uniquement-les-personnes-qui-se-connectent): Invitez les personnes qui peuvent ouvrir le formulaire, ou laissez votre authentification unique les connecter.
 - [Domaines personnalisés](#domaines-personnalisés): Servir le formulaire sur votre propre domaine, avec un certificat gratuit.
 - [Ce qui protège un formulaire](#ce-qui-protège-un-formulaire): Chaque vérification qu'une requête passe, dans l'ordre.
 - [Dépannage](#dépannage): Ce que veut dire chaque message de la page du formulaire, et quoi faire.
@@ -16,6 +17,7 @@ Un formulaire est ouvert à toute personne qui a son lien, et chaque soumission 
 | --- | --- |
 | **Statut** | **Accepte les soumissions** — si le lien du formulaire fonctionne. |
 | **Lien de partage** | Chaque adresse à laquelle le formulaire répond, chacune avec **Copier le lien**, et **Réinitialiser le lien**. |
+| **Qui peut ouvrir ce formulaire** | **Uniquement les personnes qui se connectent** — si seules les personnes que vous choisissez peuvent ouvrir le formulaire, une fois connectées. |
 | **Après la soumission** | Le **Message de remerciement** que les gens voient une fois qu'ils ont soumis, sous le numéro de ce que le formulaire a créé. |
 | **Plus de paramètres** | La **Liste d'autorisation IP**, repliée jusqu'à ce que vous l'ouvriez. |
 
@@ -28,6 +30,8 @@ La carte **Lien de partage** liste chaque adresse à laquelle le formulaire rép
 - **Réinitialiser le lien** donne au formulaire un nouveau lien, après confirmation. L'ancien lien cesse aussitôt de fonctionner et affiche le message d'indisponibilité, donc toutes les personnes avec qui vous l'avez partagé ont besoin du nouveau. Utilisez-le quand un lien a circulé plus loin qu'il ne devrait. Les domaines personnalisés du formulaire ne portent aucune clé, et continuent de fonctionner.
 
 Toute personne qui a le lien peut ouvrir le formulaire et le soumettre, sans compte OneUptime et sans se connecter. Être connecté ne change rien : OneUptime ne sait qui a soumis que par le nom et l'e-mail saisis dans le formulaire. Traitez donc le lien comme un numéro de téléphone de votre équipe d'astreinte. Partagez-le là où les personnes qui doivent l'utiliser le trouveront — une page d'intranet, un runbook de support, un message épinglé dans une discussion — et pas sur un site web public, sauf si vous voulez des soumissions de n'importe qui.
+
+Pour que seules les personnes que vous choisissez ouvrent et soumettent le formulaire, activez **Uniquement les personnes qui se connectent** — voir [Uniquement les personnes qui se connectent](#uniquement-les-personnes-qui-se-connectent).
 
 Le lien porte une clé aléatoire qui lui est propre, pas l'ID du formulaire. Sur une installation auto-hébergée, il est servi depuis votre propre hôte OneUptime, et ne fonctionne qu'à l'adresse que configurent `HTTP_PROTOCOL` et `HOST` : ouvert sous un autre nom du serveur, ou à son adresse IP, les requêtes du formulaire sont refusées comme venant d'un autre site.
 
@@ -49,33 +53,46 @@ Après une soumission, la page dit "Merci — votre réponse a été envoyée." 
 
 Une image dans la description ou le message de remerciement du formulaire est montrée à toute personne qui ouvre le lien tant que le formulaire est en **Accepte les soumissions**. Désactivez le formulaire, ou retirez l'image, et l'image redevient privée, sauf si un autre élément visible de tous la contient encore.
 
+## Uniquement les personnes qui se connectent
+
+Activez **Uniquement les personnes qui se connectent**, sous **Qui peut ouvrir ce formulaire** sur la page **Partager** du formulaire, pour que seules les personnes que vous choisissez ouvrent et soumettent le formulaire. L'activer vous demande de confirmer. Dès lors, chaque visiteur arrive d'abord sur une page de connexion, sur le lien du formulaire et sur chaque domaine personnalisé. Elle affiche le nom du formulaire et rien d'autre : ni ses questions, ni ses modèles, ni son logo, ni qui peut se connecter. Une fois connecté, le formulaire indique qui est connecté, avec **Se déconnecter** à côté.
+
+Ouvrez **Utilisateurs privés** dans le menu latéral du formulaire pour ajouter, par e-mail, les personnes qui peuvent se connecter. Chacune reçoit par e-mail une invitation dont le lien lui permet de choisir un mot de passe. Le lien est valable 24 heures, et **Mot de passe oublié ?** sur la page de connexion en envoie un nouveau. Le tableau indique qui est **Inscrit**, quelle invitation est **Invitation envoyée**, et la **Dernière connexion** de chacun. Retirer quelqu'un, ou un nouveau mot de passe, le déconnecte partout à sa prochaine requête.
+
+Ouvrez **Authentification unique** pour que votre fournisseur d'identité connecte les personnes, avec SAML ou OpenID Connect. Chaque fournisseur affiche les valeurs à coller dans votre fournisseur d'identité. Toute personne que votre fournisseur d'identité laisse entrer devient un utilisateur privé à sa première connexion. Désactiver un fournisseur, ou le supprimer, déconnecte tous ceux qu'il a connectés. **Exiger le SSO pour la connexion** désactive la connexion par mot de passe : tout le monde se connecte alors par authentification unique, et toute personne connectée avec un mot de passe est déconnectée à sa prochaine requête.
+
+Une connexion dure jusqu'à ce qu'elle reste inutilisée pendant 30 jours. Ses cookies ne sont envoyés qu'avec les requêtes propres du formulaire, si bien qu'aucun autre site ne peut ouvrir ou soumettre le formulaire avec eux, ni déconnecter qui que ce soit. Les tentatives de connexion sont limitées pour chaque adresse et chaque compte, et les pages de connexion et de mot de passe oublié répondent de la même façon, qu'une adresse puisse se connecter ou non.
+
+Une soumission ne nomme que le nom et l'e-mail saisis dans le formulaire, comme sur tout autre formulaire, et non l'utilisateur privé qui l'a envoyée. Une image de la description ou du message de remerciement du formulaire reste publique à son adresse impossible à deviner tant que le formulaire accepte les soumissions, comme sur une page de statut qui demande à ses visiteurs de se connecter : c'est ainsi que les navigateurs des utilisateurs privés la chargent.
+
+Sur OneUptime Cloud, l'authentification unique et **Exiger le SSO pour la connexion** demandent le plan **Scale**. Dans l'API, les utilisateurs privés et les fournisseurs d'authentification unique sont des enregistrements à part entière : `/form-private-user`, `/form-sso` et `/form-oidc`, chacun avec des permissions portant son nom.
+
 ## Domaines personnalisés
 
 Par défaut, un formulaire est servi à son lien, sur l'adresse de OneUptime. Pour le servir sur un domaine à vous, comme `report.acme.com`, ouvrez la page **Domaines personnalisés** du formulaire, juste après **Partager** dans son menu latéral. Elle fonctionne comme les [domaines personnalisés d'une page de statut](/docs/status-pages/branding-and-domains#domaines-personnalisés).
 
 Placer le formulaire sur votre propre domaine se fait en trois étapes, et seules les deux premières vous reviennent :
 
-1. **Ajouter le domaine** : un sous-domaine et l'un de vos domaines vérifiés.
-2. **Ajouter son enregistrement CNAME** chez votre fournisseur DNS. La boîte de dialogue **Configuration DNS** s'ouvre avec l'enregistrement dès que vous ajoutez le domaine.
+1. **Ajouter le domaine** : saisissez l'adresse que les gens ouvriront, comme `report.acme.com`.
+2. **Ajouter ses enregistrements DNS** chez votre fournisseur DNS. La boîte de dialogue **Configuration DNS** les affiche : un enregistrement CNAME pour l'adresse et, la première fois que le projet utilise un domaine, un enregistrement TXT qui montre que le projet en est propriétaire.
 3. **Le certificat SSL gratuit est émis automatiquement** une fois l'enregistrement trouvé. Il n'y a aucun bouton à presser.
 
 Une fois le domaine en service, la carte **Lien de partage** le liste au-dessus du lien du formulaire. Les deux ouvrent le même formulaire.
 
 ### Ajouter un domaine
 
-Cliquez sur **Créer : Domaine de formulaire**. La boîte de dialogue tient sur une page :
+Cliquez sur **Ajouter un domaine personnalisé**. La boîte de dialogue ne demande qu'une chose :
 
-- **Sous-domaine** : le libellé seul, avec le texte indicatif `report (leave blank for root)`. Saisissez juste `report`, pas le nom d'hôte complet. Laissez-le vide ou saisissez `@` pour utiliser le domaine racine.
-- **Domaine** : l'un des domaines vérifiés sous **Paramètres du projet** > **Avancé** > **Domaines**, où vous prouvez qu'un domaine vous appartient avec un enregistrement TXT. Le lien **Ajouter un domaine** à côté du champ ouvre cette page dans un nouvel onglet.
-- **Plus de champs** : replié. Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et sa **Clé privée du certificat**.
+- **Domaine** : l'adresse complète que les gens ouvriront, avec le texte indicatif `report.example.com`. Un lien collé fonctionne aussi : seul son nom d'hôte est conservé. Pour utiliser la racine d'un domaine, saisissez le domaine lui-même.
+- **Plus de champs** : replié. Ne l'ouvrez que pour utiliser votre propre certificat : activez **Téléverser un certificat personnalisé**, puis collez le **Certificat** et sa **Clé privée du certificat**. La clé est stockée chiffrée et n'est plus jamais affichée. Un certificat et une clé qui ne vont pas ensemble sont refusés, avec la raison sous le champ en cause.
 
-Cliquez de nouveau sur **Créer : Domaine de formulaire** pour l'ajouter. La boîte de dialogue se ferme et la **Configuration DNS** du nouveau domaine s'ouvre. Le nom d'un domaine et son formulaire sont fixés dès qu'il est ajouté, donc **Modifier** ne change que son certificat : pour changer l'un ou l'autre, ajoutez le nouveau domaine et supprimez l'ancien.
+Cliquez sur **Continuer**. Si le projet a vérifié le domaine sur lequel se trouve l'adresse, sous **Paramètres du projet** > **Avancé** > **Domaines**, le domaine est ajouté et sa **Configuration DNS** s'ouvre. Sinon, OneUptime ajoute ce domaine au projet et la **Configuration DNS** s'ouvre avec aussi son enregistrement TXT, pour que vous le vérifiiez sur place. Le nom d'un domaine et son formulaire sont fixés dès qu'il est ajouté, donc **Modifier** ne change que son certificat : pour changer l'un ou l'autre, ajoutez le nouveau domaine et supprimez l'ancien. Sur un domaine qui sert votre propre certificat, **Clé privée du certificat** est vide dans la boîte de dialogue **Modifier** : laissez-la vide pour conserver la clé enregistrée, ce qui suffit à un certificat renouvelé avec la même clé, ou collez une nouvelle clé. Sur un domaine qui utilise le certificat gratuit, activer **Téléverser un certificat personnalisé** demande la clé.
 
 Un domaine affiche une seule page de statut, un seul tableau de bord ou un seul formulaire, donc un nom que l'un d'eux a déjà, dans n'importe quel projet, est refusé : "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### Configuration DNS et Vérifier maintenant
 
-La boîte de dialogue **Configuration DNS** montre l'enregistrement à ajouter chez votre fournisseur DNS, chaque champ avec un bouton de copie : **Type** `CNAME`, **Nom** le domaine complet que vous avez ajouté, et **Valeur** l'enregistrement CNAME de votre installation. Pour un domaine racine, beaucoup de fournisseurs DNS n'acceptent pas d'enregistrement CNAME : utilisez plutôt l'enregistrement ALIAS, ANAME ou CNAME aplati de votre fournisseur, avec la même valeur.
+La boîte de dialogue **Configuration DNS** montre chaque enregistrement à ajouter chez votre fournisseur DNS, chaque champ avec un bouton de copie : **Type** `CNAME`, **Nom** le domaine complet que vous avez ajouté, et **Valeur** l'enregistrement CNAME de votre installation, après l'enregistrement TXT du domaine tant que le projet ne l'a pas vérifié. Sous chaque enregistrement, **Vérifier maintenant** indique ce que OneUptime a recherché et ce qui est revenu. Pour un domaine racine, beaucoup de fournisseurs DNS n'acceptent pas d'enregistrement CNAME : utilisez plutôt l'enregistrement ALIAS, ANAME ou CNAME aplati de votre fournisseur, avec la même valeur.
 
 OneUptime vérifie chaque domaine non vérifié toutes les 15 minutes, et quand il trouve l'enregistrement, il commande le certificat Let's Encrypt gratuit du domaine lors de la même vérification. Pour vérifier tout de suite, cliquez sur **Vérifier maintenant**. Tant qu'un domaine n'est pas en service, sa ligne a une action **Configuration DNS** qui ouvre la même boîte de dialogue, où **Vérifier maintenant** commande aussi de nouveau un certificat qui a échoué ou expiré, au plus une fois par domaine toutes les 15 minutes. Le renouvellement est automatique, bien avant l'expiration du certificat.
 
@@ -99,7 +116,7 @@ Le serveur doit répondre sur le port 80, où Let's Encrypt vérifie chaque doma
 
 ### Qui peut gérer les domaines
 
-Les propriétaires et administrateurs du projet, et toute personne qui a **Edit Form**, peuvent ajouter les domaines d'un formulaire, les vérifier, réémettre leurs certificats et les supprimer. Les permissions propres aux domaines d'un formulaire le peuvent aussi, comme **Edit Form Domain** : la [Vue d'ensemble des formulaires](/docs/forms/index#autorisations) les liste. Toute personne qui peut lire un formulaire voit ses domaines, leur **Statut** et l'enregistrement dans **Configuration DNS** ; pour elle, **Vérifier maintenant** et **Reissue SSL** sont verrouillés et disent quelle permission il faut. Une clé d'API fonctionne de la même façon sur `/form-domain` : `verify-cname`, `order-ssl` et `reissue-ssl` demandent **Edit Form Domain** ou **Edit Form**.
+Les Propriétaires du projet et Administrateurs du projet, et toute personne qui a **Edit Form**, peuvent ajouter les domaines d'un formulaire, les vérifier, réémettre leurs certificats et les supprimer. Les permissions propres aux domaines d'un formulaire le peuvent aussi, comme **Edit Form Domain** : la [Vue d'ensemble des formulaires](/docs/forms/index#autorisations) les liste. Toute personne qui peut lire un formulaire voit ses domaines, leur **Statut** et l'enregistrement dans **Configuration DNS** ; pour elle, **Vérifier maintenant** et **Reissue SSL** sont verrouillés et disent quelle permission il faut. Une clé d'API fonctionne de la même façon sur `/form-domain` : `verify-cname`, `order-ssl` et `reissue-ssl` demandent **Edit Form Domain** ou **Edit Form**.
 
 ## Ce qui protège un formulaire
 
@@ -120,13 +137,14 @@ Chaque requête passe ces vérifications, dans cet ordre :
 2. Elle doit respecter les limites de débit.
 3. Le formulaire doit exister, être en **Accepte les soumissions**, et appartenir à un projet dont le plan inclut les formulaires.
 4. Elle doit venir d'une adresse de la **Liste d'autorisation IP**, quand le formulaire en a une.
-5. Une soumission doit réussir le captcha, quand l'instance a activé le captcha.
-6. Chaque réponse doit respecter les limites de taille et convenir à sa question — voir [Créer un formulaire](/docs/forms/building#limites-de-taille).
-7. Ce que les réponses et les paramètres produisent doit pouvoir être créé : un incident a besoin d'une gravité, un événement d'une fin après son début.
-8. Une soumission doit tenir dans le quota horaire du formulaire — voir [Limites de débit](#limites-de-débit).
-9. Ses fichiers doivent tenir dans le quota horaire de fichiers du formulaire, juste avant d'être enregistrés.
+5. Elle doit venir d'un utilisateur privé du formulaire, connecté, quand le formulaire est réglé sur **Uniquement les personnes qui se connectent** — voir [Uniquement les personnes qui se connectent](#uniquement-les-personnes-qui-se-connectent).
+6. Une soumission doit réussir le captcha, quand l'instance a activé le captcha.
+7. Chaque réponse doit respecter les limites de taille et convenir à sa question — voir [Créer un formulaire](/docs/forms/building#limites-de-taille).
+8. Ce que les réponses et les paramètres produisent doit pouvoir être créé : un incident ou une alerte a besoin d'une gravité, un événement d'une fin après son début.
+9. Une soumission doit tenir dans le quota horaire du formulaire — voir [Limites de débit](#limites-de-débit).
+10. Ses fichiers doivent tenir dans le quota horaire de fichiers du formulaire, juste avant d'être enregistrés.
 
-Le logo et le favicon d'un formulaire font partie du formulaire : ils sont envoyés à l'intérieur de la réponse qui l'ouvre, en base64, seulement une fois les quatre premières vérifications passées, et jamais depuis une adresse à eux. Personne ne peut les récupérer sans le formulaire, et aucun fichier ne peut être récupéré par son ID via un formulaire ; les fichiers eux-mêmes restent privés. Un formulaire n'affiche que des images téléversées dans son propre projet : un fichier d'un autre projet est refusé à l'enregistrement du formulaire, et jamais envoyé à sa page.
+Le logo et le favicon d'un formulaire font partie du formulaire : ils sont envoyés à l'intérieur de la réponse qui l'ouvre, en base64, seulement une fois les cinq premières vérifications passées, et jamais depuis une adresse à eux. Personne ne peut les récupérer sans le formulaire, et aucun fichier ne peut être récupéré par son ID via un formulaire ; les fichiers eux-mêmes restent privés. Un formulaire n'affiche que des images téléversées dans son propre projet : un fichier d'un autre projet est refusé à l'enregistrement du formulaire, et jamais envoyé à sa page.
 
 ### Liste d'adresses IP autorisées
 
@@ -188,6 +206,12 @@ Chaque variable lit aussi son ancien nom, avec `INCIDENT_FORM_` devant au lieu d
 
 Quand votre instance OneUptime a activé hCaptcha, le formulaire affiche un captcha, et une soumission qui ne l'a pas réussi est refusée. Il n'y a pas de réglage par formulaire. Une installation auto-hébergée active le captcha avec `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` et `CAPTCHA_SECRET_KEY` — les mêmes paramètres qui protègent l'inscription. Sans lui, les limites de débit et la liste d'adresses IP autorisées portent la charge.
 
+### Analyse antivirus
+
+Une installation auto-hébergée peut faire analyser par ClamAV chaque fichier envoyé avant de le stocker : les fichiers d'un formulaire, et ceux que les personnes téléversent une fois connectées ou avec une clé d'API. Indiquez dans `CLAMAV_HOST` (et `CLAMAV_PORT`, `3310` par défaut) l'adresse d'un démon ClamAV. Avec Docker Compose, `COMPOSE_PROFILES=clamav` et `CLAMAV_HOST=clamav` dans `config.env` démarrent le ClamAV fourni avec OneUptime ; avec Helm, activez `clamav.enabled`. Un fichier signalé par ClamAV est refusé, avec son nom, et rien de l'envoi n'est stocké. Tant que ClamAV ne répond pas, chaque fichier est refusé avec "Les fichiers ne peuvent pas être analysés contre les virus pour le moment, ils n'ont donc pas été acceptés. Veuillez réessayer dans quelques minutes." (503), si bien qu'aucun fichier n'est stocké sans avoir été vérifié. Sans `CLAMAV_HOST`, les fichiers ne sont pas analysés, comme avant.
+
+Le ClamAV fourni avec OneUptime télécharge ses signatures depuis `database.clamav.net` au démarrage et les tient à jour : une connexion vers l'extérieur de votre réseau. Sur un réseau sans accès à Internet, indiquez dans `CLAMAV_HOST` (`clamav.host` dans le chart Helm) un démon ClamAV à vous, tenu à jour depuis un miroir à l'intérieur de ce réseau : voir [Installation isolée (air-gapped)](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Dépannage
 
 :::details Le lien dit que le formulaire n'est pas disponible
@@ -220,6 +244,10 @@ Ouvrez la page **Domaines personnalisés** du formulaire et lisez la colonne **S
 Le formulaire ne demande pas de gravité, ses paramètres n'en nomment aucune — ou celle nommée a été supprimée — et son modèle d'incident n'en définit pas non plus. Choisissez une gravité sur la page **À la soumission** du formulaire. Voir [Pas de gravité, pas d'incident](/docs/forms/on-submit#comment-une-soumission-devient-un-incident).
 :::
 
+:::details Ce formulaire ne peut pas créer d'alerte parce qu'il n'a pas de gravité
+Le formulaire d'alerte ne demande pas de gravité, et ses paramètres n'en nomment aucune — ou celle nommée a été supprimée. Choisissez une gravité sur la page **À la soumission** du formulaire. Voir [Comment une soumission devient une alerte](/docs/forms/on-submit#comment-une-soumission-devient-une-alerte).
+:::
+
 :::details Une soumission est refusée
 Le message dit ce qui ne va pas : une réponse obligatoire manque ou ne contient que des espaces, une réponse est trop longue ou ne convient pas à sa question, l'adresse e-mail n'est pas une seule adresse ordinaire, ou une fenêtre de maintenance finit avant de commencer. "La vérification captcha a échoué. Veuillez réessayer." signifie que le captcha n'a pas été réussi, ou a expiré : résolvez-le à nouveau. Sur une installation auto-hébergée où chaque soumission échoue au captcha, vérifiez que `CAPTCHA_SITE_KEY` et `CAPTCHA_SECRET_KEY` sont tous deux définis.
 :::
@@ -237,7 +265,7 @@ C'est voulu : les incidents d'un formulaire sont déclarés masqués, et les év
 :::
 
 :::details Personne n'a été alerté
-L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres et son modèle, et ce que vos règles d'astreinte ajoutent, comme tout autre incident. Sans rien de cela, personne n'est alerté. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents — par une étiquette que le formulaire ajoute toujours, par exemple.
+L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres et son modèle, et ce que vos règles d'astreinte ajoutent, comme tout autre incident ; l'alerte d'un formulaire, les politiques que nomment ses paramètres et ce que vos règles d'astreinte des alertes ajoutent. Sans rien de cela, personne n'est alerté. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne, et c'est voulu. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents ou à ses alertes — par une étiquette que le formulaire ajoute toujours, par exemple.
 :::
 
 ## Étapes suivantes
@@ -246,4 +274,5 @@ L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses p
 - [Vue d'ensemble des formulaires](/docs/forms/index): À quoi servent les formulaires, les autorisations et l'API.
 - [Créer un formulaire](/docs/forms/building): Les questions, les questions masquées et les modèles.
 - [Ce que crée une soumission](/docs/forms/on-submit): L'incident ou l'événement que crée chaque soumission.
+- [Suivre une soumission](/docs/forms/follow-ups): Les personnes qui envoient suivent leur demande, écrivent à votre équipe et ajoutent d'autres personnes.
 :::

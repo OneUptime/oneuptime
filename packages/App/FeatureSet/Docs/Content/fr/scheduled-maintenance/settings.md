@@ -19,10 +19,11 @@ Ouvrez **Maintenance planifiée** depuis le menu **Produits** de la barre supér
 | **Règles de runbook** | Démarre des runbooks pour les événements qui correspondent.      |
 | **Règles d'étiquettes** | Ajoute des étiquettes aux événements qui correspondent.        |
 | **Règles de rappel** | Rappelle l'événement aux propriétaires à intervalle régulier jusqu'à ce qu'il soit achevé. |
+| **Journaux d'audit** | Indique qui a créé, modifié ou supprimé l'une de ces règles, et quand. |
 
-La section **Paramètres** contient **État de l'événement**, traité dans [États de la maintenance](/docs/scheduled-maintenance/states), **Modèles d'événement**, traité dans [Modèles et événements récurrents](/docs/scheduled-maintenance/templates), puis **Modèles de notes**, **Champs personnalisés**, **Mesures**, **Paramètres du calendrier** et **Numérotation**. **Paramètres du calendrier** est traité dans [Calendrier de maintenance](/docs/scheduled-maintenance/calendar#calendriers-externes), le reste ci-dessous.
+La section **Paramètres** contient **État de la maintenance**, traité dans [États de la maintenance](/docs/scheduled-maintenance/states), **Modèles de maintenance**, traité dans [Modèles et événements récurrents](/docs/scheduled-maintenance/templates), puis **Modèles de notes**, **Approbation des notes publiques**, **Champs personnalisés**, **Mesures**, **Paramètres du calendrier** et **Numérotation**. **Paramètres du calendrier** est traité dans [Calendrier de maintenance](/docs/scheduled-maintenance/calendar#calendriers-externes), le reste ci-dessous.
 
-La section **Espace de travail** contient les règles Slack et Microsoft Teams qui publient les événements dans des canaux. Voir [Slack](/docs/workspace-connections/slack#règles-de-notification) et [Microsoft Teams](/docs/workspace-connections/microsoft-teams#règles-de-notification).
+La section **Espace de travail** contient les règles Slack et Microsoft Teams qui publient les événements dans des canaux : chaque événement dès sa création, puis ses changements d'état, ses notes, les propriétaires ajoutés et retirés, et ses rappels, selon ce que chaque règle choisit à son étape **Mises à jour**. Voir [Slack](/docs/workspace-connections/slack#règles-de-notification) et [Microsoft Teams](/docs/workspace-connections/microsoft-teams#règles-de-notification).
 
 ## Les règles que traverse un nouvel événement
 
@@ -39,18 +40,18 @@ Les règles diffèrent dans la façon dont plusieurs correspondances se résolve
 - **Règles de propriétaire**, **Règles d'étiquettes** et **Règles de runbook** agissent toutes quand elles correspondent. Les propriétaires et étiquettes ajoutés par plusieurs règles sont ajoutés une seule fois.
 - **Règles de rappel** sont vérifiées du haut de leur liste vers le bas, et la première correspondance l'emporte. Faites glisser une règle pour changer sa place ; une nouvelle règle va à la fin.
 
-Une nouvelle règle démarre activée ; désactivez **Activé** dans son formulaire de modification pour la mettre en pause, et la liste affiche pour chaque règle un **Activé** vert ou un **Désactivé** rouge. Les règles de propriétaire, d'étiquettes et de runbook agissent sur les événements créés après leur enregistrement. Pour appliquer une règle de propriétaire ou d'étiquettes aux événements que vous avez déjà, utilisez **Exécuter maintenant** : voir [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now).
+Une nouvelle règle démarre activée ; désactivez **Activé** dans son formulaire de modification pour la mettre en pause, et la liste affiche pour chaque règle un **Activé** vert ou un **Désactivé** gris. Les règles de propriétaire, d'étiquettes et de runbook agissent sur les événements créés après leur enregistrement. Pour appliquer une règle de propriétaire ou d'étiquettes aux événements que vous avez déjà, utilisez **Exécuter maintenant** : voir [Exécuter des règles sur les ressources existantes](/docs/configuration/run-rules-now).
 
 ## Règles de propriétaire et d'étiquettes
 
 Les **Règles de propriétaire** ajoutent des utilisateurs et équipes propriétaires aux nouveaux événements qui correspondent, et les **Règles d'étiquettes** ajoutent des étiquettes. En créer une prend deux étapes : **Correspondance**, les conditions, puis **Propriétaires** ou **Étiquettes**, ce que la règle ajoute.
 
-| Condition                                                       | Correspond à                                                               |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Moniteurs**, **Étiquettes de l'événement**, **Étiquettes du moniteur** | Les événements avec l'un des moniteurs ou l'une des étiquettes choisis. |
-| **Titre de l'événement**, **Description de l'événement**, **Nom du moniteur**, **Description du moniteur** | Un motif, sous forme d'expression régulière, sans tenir compte de la casse. |
+À l'étape **Correspondance**, **S'applique à** démarre sur **Tous les événements de maintenance** : la règle agit sur chaque nouvel événement. Pour la restreindre, choisissez **Uniquement les événements de maintenance qui correspondent aux conditions**, remplissez la condition qui s'ouvre, puis cliquez sur **Ajouter une condition** pour chacune des autres. Avec deux conditions ou plus, choisissez **Toutes requises**, où chaque condition doit être remplie, ou **Au moins une requise**, où une seule suffit.
 
-Une règle ne correspond que lorsque chaque condition remplie est vraie ; une condition laissée vide est ignorée.
+| Condition                                                       | Compare avec                                                               |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Moniteurs**, **Étiquettes de l'événement**, **Étiquettes du moniteur** | **Contient l'un de**, **Contient tous les** ou **Ne contient aucun de**, appliqués aux moniteurs ou aux étiquettes que vous choisissez. |
+| **Titre de l'événement**, **Description de l'événement**, **Nom du moniteur**, **Description du moniteur** | **Contient**, **Ne contient pas**, **Égal à**, **Différent de**, **Commence par**, **Se termine par**, sans tenir compte de la casse, ou **Correspond au modèle** et **Ne correspond pas au modèle**, pour une expression régulière ou un joker `*`. |
 
 - **Une règle peut hériter.** Repliés sous **Hériter des propriétaires** ou **Hériter des étiquettes**, six interrupteurs transmettent les propriétaires ou les étiquettes des moniteurs, hôtes, clusters Kubernetes, hôtes Docker, hôtes Podman et services de l'événement.
 - **Une nouvelle règle doit ajouter quelque chose** : choisissez au moins un propriétaire ou une étiquette, ou activez un interrupteur.
@@ -69,7 +70,7 @@ Les **Règles de runbook** démarrent un runbook quand un nouvel événement cor
 :::steps
 ### Choisir les événements concernés
 
-Cliquez sur **Créer : Règle de rappel des maintenances planifiées**. Dans **Correspondance**, laissez **Tous les événements de maintenance planifiée** sélectionné pour faire des rappels sur chaque événement, ou choisissez **Uniquement les événements de maintenance planifiée qui correspondent aux conditions** puis les **Étiquettes** auxquelles elle s'applique.
+Cliquez sur **Créer : Règle de rappel des maintenances planifiées**. Dans **Correspondance**, laissez **Tous les événements de maintenance** sélectionné pour faire des rappels sur chaque événement, ou choisissez **Uniquement les événements de maintenance qui correspondent aux conditions** puis les **Étiquettes** auxquelles elle s'applique.
 
 ### Régler l'intervalle
 
@@ -92,7 +93,11 @@ Ces rappels sont pour votre équipe. Les rappels que reçoivent les abonnés de 
 
 ### Modèles de notes
 
-**Maintenance planifiée → Paramètres → Modèles de notes** contient des textes prêts à l'emploi pour les mises à jour de maintenance. La carte **Modèles de notes publiques ou privées pour les événements de maintenance planifiée** les liste ; **Créer : Modèle de note de maintenance planifiée** demande un **Nom du modèle**, une **Description du modèle** et la **Note**. Un modèle est proposé quand quelqu'un écrit une note publique ou privée sur un événement, et quand quelqu'un change son état, et son texte peut être modifié avant publication. Contrairement aux modèles de notes d'incident, les modèles de notes de maintenance ne remplissent aucune variable.
+**Maintenance planifiée → Paramètres → Modèles de notes** contient des textes prêts à l'emploi pour les mises à jour de maintenance. La carte **Modèles de notes publiques ou privées pour les événements de maintenance** les liste ; **Créer : Modèle de note de maintenance planifiée** demande un **Nom du modèle**, une **Description du modèle** et la **Note**. Un modèle est proposé quand quelqu'un écrit une note publique ou privée sur un événement, et quand quelqu'un change son état, et son texte peut être modifié avant publication. Contrairement aux modèles de notes d'incident, les modèles de notes de maintenance ne remplissent aucune variable.
+
+### Approbation des notes publiques
+
+**Maintenance planifiée → Paramètres → Approbation des notes publiques** fait approuver les notes publiques des événements de maintenance avant leur publication. Elle fonctionne comme la page des incidents, avec son propre interrupteur et ses propres étapes : activez **Exiger une approbation avant la publication des notes publiques** et choisissez qui approuve sous **Qui approuve**. Ainsi, les notes de maintenance peuvent exiger une approbation alors que celles des incidents non, ou être approuvées par d'autres personnes. Seuls **Propriétaire du projet** et **Administrateur du projet** peuvent la modifier. Voir [Approbation des notes publiques](/docs/incidents/settings#approbation-des-notes-publiques) pour les étapes, et [Approbation des notes publiques](/docs/incidents/notes-owners-and-feed#approbation-des-notes-publiques) pour ce que fait une note pendant qu'elle attend.
 
 ### Champs personnalisés
 
@@ -111,9 +116,9 @@ La carte **Prochain numéro** en dessous fixe le numéro que recevra le prochain
 > [!NOTE]
 > Sur OneUptime Cloud, les champs personnalisés requièrent le forfait **Growth** ou supérieur, tout comme l'ajout et la modification d'états de maintenance et de modèles.
 
-## Workflows
+## Flux de travail
 
-Chaque modèle de maintenance a des déclencheurs et des actions de workflow, nommés d'après lui : **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** et **On Delete Scheduled Maintenance Event**, de même pour **Scheduled Maintenance State Timeline** et les autres, et des actions comme **Create One Scheduled Maintenance Event** et **Update One Scheduled Maintenance Event**. Les définitions de champs personnalisés et les valeurs de mesure sont les exceptions : elles n'ont aucune étape de workflow. Voir [Présentation des workflows](/docs/workflows/index).
+Chaque modèle de maintenance a des déclencheurs et des actions de flux de travail, nommés d'après lui : **À la création : Événement de maintenance**, **À la mise à jour : Événement de maintenance**, **À la création ou à la mise à jour : Événement de maintenance** et **À la suppression : Événement de maintenance**, de même pour **Scheduled Maintenance State Timeline** et les autres, et des actions comme **Créer : Événement de maintenance (un seul)** et **Mettre à jour : Événement de maintenance (un seul)**. Les définitions de champs personnalisés et les valeurs de mesure sont les exceptions : elles n'ont aucune étape de flux de travail. Voir [Présentation des flux de travail](/docs/workflows/index).
 
 ## Qui peut les modifier
 
@@ -128,7 +133,7 @@ Les règles, champs personnalisés et mesures requièrent **Propriétaire du pro
 ## Dépannage
 
 :::details Une règle de propriétaire n'a ajouté personne à un nouvel événement
-Ouvrez la règle et vérifiez ses conditions : chaque condition remplie doit être vraie. Un motif de titre est une expression régulière, donc `db upgrade` ne correspond pas à « DB-Upgrade » ; écrivez `db.upgrade`. Une règle n'agit par ailleurs que sur les événements créés après son enregistrement : utilisez **Exécuter maintenant** pour ceux que vous avez déjà.
+Ouvrez la règle et vérifiez ses conditions : avec **Toutes requises**, chacune doit être remplie. Le texte est comparé tel qu'il est écrit, à la casse près, donc **Contient** `db upgrade` ne correspond pas à « DB-Upgrade » ; choisissez **Correspond au modèle** et écrivez `db.upgrade`. Une règle n'agit par ailleurs que sur les événements créés après son enregistrement : utilisez **Exécuter maintenant** pour ceux que vous avez déjà.
 :::
 
 :::details Les propriétaires n'ont reçu aucun rappel
@@ -138,8 +143,8 @@ Vérifiez qu'une règle de rappel correspond aux étiquettes de l'événement, q
 ## Prochaines étapes
 
 :::cards
-- [États de la maintenance](/docs/scheduled-maintenance/states): La page État de l'événement, et ce que fait chaque état.
-- [Modèles et événements récurrents](/docs/scheduled-maintenance/templates): La page Modèles d'événement, en détail.
+- [États de la maintenance](/docs/scheduled-maintenance/states): La page État de la maintenance, et ce que fait chaque état.
+- [Modèles et événements récurrents](/docs/scheduled-maintenance/templates): La page Modèles de maintenance, en détail.
 - [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules): Le formulaire de règle, étape par étape.
 - [Paramètres de notification](/docs/notifications/notification-settings): Comment chaque propriétaire choisit ce qui lui parvient.
 :::

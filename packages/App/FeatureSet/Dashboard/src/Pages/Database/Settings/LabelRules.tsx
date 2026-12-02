@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,33 +12,20 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DatabaseServerLabelRule from "Common/Models/DatabaseModels/DatabaseServerLabelRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
-const databaseServerLabelDocumentation: string = `
-### How Database Label Rules Work
-
-Database Label Rules attach labels to a database automatically when it matches your criteria — so you don't have to remember to tag new databases.
-
-### Match Criteria
-
-A rule matches a database only when **all** specified criteria pass. Empty criteria are skipped.
-
-- **Database Labels** (prerequisite) — any-of
-- **Database Name**, **Database Description** — text, or a regular expression or \`*\` wildcard pattern
-
-### Matching Discovered Databases
-
-Discovered databases are named after their engine and endpoint (\`PostgreSQL db.prod:5432\`), so the condition **Database Name** starts with \`PostgreSQL\` matches every PostgreSQL database.
-
-### Action
-
-When a rule matches, every label listed in \`Labels to Add\` is attached to the database. Already-attached labels are not duplicated. Multiple matching rules all fire — the union of their labels ends up attached.
-`;
+const databaseServerLabelDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "database", plural: "databases" },
+  topics: [
+    {
+      topic: "Matching Discovered Databases",
+      markdown: `A database OneUptime discovers is named after its engine and endpoint, such as \`PostgreSQL db.prod:5432\`. So **Database Name** starts with \`PostgreSQL\` matches every PostgreSQL database.`,
+    },
+  ],
+});
 
 const DatabaseServerLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
@@ -99,11 +88,7 @@ const DatabaseServerLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: DatabaseServerLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

@@ -2,8 +2,20 @@ import { expect } from "@jest/globals";
 import IdentityFeatureSet from "../../../FeatureSet/Identity/Index";
 import { SSO_SIGN_IN_CONFIRMATION_VIEW } from "../../../FeatureSet/Identity/API/ProjectSsoSignInConfirmation";
 import { MOBILE_SSO_CALLBACK_URL } from "../../../FeatureSet/Identity/Utils/MobileSso";
+import DashboardOidcService from "Common/Server/Services/DashboardOidcService";
+import DashboardService from "Common/Server/Services/DashboardService";
+import DashboardSsoService from "Common/Server/Services/DashboardSsoService";
+import DomainService from "Common/Server/Services/DomainService";
+import FormOidcService from "Common/Server/Services/FormOidcService";
+import FormService from "Common/Server/Services/FormService";
+import FormSsoService from "Common/Server/Services/FormSsoService";
+import {
+  SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+  SAML_SIGN_OUT_NOT_SET_UP_TITLE,
+} from "../../../FeatureSet/Identity/Utils/SamlSingleLogoutEndpoint";
 import GlobalOIDCService from "Common/Server/Services/GlobalOidcService";
 import GlobalSSOService from "Common/Server/Services/GlobalSsoService";
+import InstanceSamlSigningKeyService from "Common/Server/Services/InstanceSamlSigningKeyService";
 import ProjectOidcService from "Common/Server/Services/ProjectOidcService";
 import ProjectSSOService from "Common/Server/Services/ProjectSsoService";
 import StatusPageOidcService from "Common/Server/Services/StatusPageOidcService";
@@ -77,8 +89,11 @@ export interface SsoProbe {
 
 export interface ExpectedSsoAnswer {
   status: number;
-  // The JSON body, exactly (a rendered view answers with its view and variables).
-  body?: JSONObject | undefined;
+  /*
+   * The JSON body, exactly (a rendered view answers with its view and
+   * variables), or the text of one that is not JSON.
+   */
+  body?: JSONObject | string | undefined;
   // For a redirect to the mobile app: every query parameter of the deep link.
   deepLink?: Record<string, string> | undefined;
 }
@@ -88,6 +103,27 @@ const badRequest: (message: string) => ExpectedSsoAnswer = (
 ): ExpectedSsoAnswer => {
   return { status: 400, body: { message } };
 };
+
+// What a value that is not one email address is refused with (Types/Email).
+const NOT_AN_ADDRESS: string = "Email nobody is not in valid format.";
+
+/*
+ * What a Single Logout URL answers for a provider that does not sign people
+ * out (#9603): the identity provider's sign-out is taken by none, so the
+ * page says so.
+ */
+const SIGN_OUT_NOT_SET_UP: ExpectedSsoAnswer = {
+  status: 200,
+  body: {
+    view: "/usr/src/app/FeatureSet/Identity/Views/Message.ejs",
+    title: SAML_SIGN_OUT_NOT_SET_UP_TITLE,
+    message: SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
+  },
+};
+
+// The installation's SAML signing certificate, as the stubbed key service has it.
+export const PROBE_SIGNING_CERTIFICATE: string =
+  "-----BEGIN CERTIFICATE-----\nTUlJQ3Byb2Jl\n-----END CERTIFICATE-----\n";
 
 const EMPTY_PROVIDER_LIST: ExpectedSsoAnswer = {
   status: 200,
@@ -124,13 +160,27 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
     path: "/service-provider-login",
     expected: badRequest("Email is required"),
   },
+  /*
+   * An address on a domain no project verified: the answer every address
+   * there gets, with an account or without one. Discovery reads the
+   * address's domain and never an account (#9745, #9824).
+   */
   {
-    label: "project SAML discovery for an address with no account",
+    label: "project SAML discovery for an address on a domain nobody verified",
     router: "SSO",
     method: "GET",
     route: "/service-provider-login",
     path: "/service-provider-login?email=nobody%40example.com",
-    expected: badRequest("No SSO config found for this user"),
+    expected: EMPTY_PROVIDER_LIST,
+  },
+  // A value that is not an address is refused, as it always was.
+  {
+    label: "project SAML discovery for a value that is not an address",
+    router: "SSO",
+    method: "GET",
+    route: "/service-provider-login",
+    path: "/service-provider-login?email=nobody",
+    expected: badRequest(NOT_AN_ADDRESS),
   },
   {
     label: "project SAML start for an unknown provider",
@@ -174,6 +224,31 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
     expected: badRequest("SSO Config not found"),
   },
   {
+    label: "project SAML Single Logout URL (GET) for an unknown provider",
+    router: "SSO",
+    method: "GET",
+    route: "/idp-logout/:projectId/:projectSsoId",
+    path: `/idp-logout/${PROJECT_ID}/${PROVIDER_ID}?SAMLResponse=abc`,
+    expected: SIGN_OUT_NOT_SET_UP,
+  },
+  {
+    label: "project SAML Single Logout URL (POST) for an unknown provider",
+    router: "SSO",
+    method: "POST",
+    route: "/idp-logout/:projectId/:projectSsoId",
+    path: `/idp-logout/${PROJECT_ID}/${PROVIDER_ID}`,
+    form: { SAMLRequest: SAML_RESPONSE },
+    expected: SIGN_OUT_NOT_SET_UP,
+  },
+  {
+    label: "the SAML signing certificate",
+    router: "SSO",
+    method: "GET",
+    route: "/saml-signing-certificate",
+    path: "/saml-signing-certificate",
+    expected: { status: 200, body: PROBE_SIGNING_CERTIFICATE },
+  },
+  {
     label: "project OIDC discovery without an email",
     router: "OIDC",
     method: "GET",
@@ -181,13 +256,22 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
     path: "/service-provider-login-oidc",
     expected: badRequest("Email is required"),
   },
+  // As SAML's, above (#9745, #9824).
   {
-    label: "project OIDC discovery for an address with no account",
+    label: "project OIDC discovery for an address on a domain nobody verified",
     router: "OIDC",
     method: "GET",
     route: "/service-provider-login-oidc",
     path: "/service-provider-login-oidc?email=nobody%40example.com",
-    expected: badRequest("No OIDC config found for this user"),
+    expected: EMPTY_PROVIDER_LIST,
+  },
+  {
+    label: "project OIDC discovery for a value that is not an address",
+    router: "OIDC",
+    method: "GET",
+    route: "/service-provider-login-oidc",
+    path: "/service-provider-login-oidc?email=nobody",
+    expected: badRequest(NOT_AN_ADDRESS),
   },
   {
     label: "project OIDC start from the mobile app for an unknown provider",
@@ -307,6 +391,23 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
     ),
   },
   {
+    label: "Global SSO Single Logout URL (GET) for an unknown provider",
+    router: "GlobalSSO",
+    method: "GET",
+    route: "/global-idp-logout/:globalSsoId",
+    path: `/global-idp-logout/${PROVIDER_ID}?SAMLRequest=abc`,
+    expected: SIGN_OUT_NOT_SET_UP,
+  },
+  {
+    label: "Global SSO Single Logout URL (POST) for an unknown provider",
+    router: "GlobalSSO",
+    method: "POST",
+    route: "/global-idp-logout/:globalSsoId",
+    path: `/global-idp-logout/${PROVIDER_ID}`,
+    form: { SAMLResponse: SAML_RESPONSE },
+    expected: SIGN_OUT_NOT_SET_UP,
+  },
+  {
     label: "Global OIDC discovery",
     router: "GlobalOIDC",
     method: "GET",
@@ -382,6 +483,94 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
       "OIDC login session expired. Please try signing in again.",
     ),
   },
+  /*
+   * A dashboard's and a form's single sign-on (#10250, #10249): a start
+   * that names no provider is refused before anything is read, a SAML
+   * response for a provider it does not have is refused, and an OIDC
+   * callback without its state cookie has nothing to finish.
+   */
+  {
+    label: "dashboard SAML start naming no provider",
+    router: "DashboardSSO",
+    method: "GET",
+    route: "/dashboard-sso/:dashboardId/:dashboardSsoId",
+    path: `/dashboard-sso/${PROJECT_ID}/not-a-provider`,
+    expected: badRequest(
+      "This sign-in link names no single sign-on provider. Open the dashboard's link and sign in from there.",
+    ),
+  },
+  {
+    label: "dashboard SAML reply for an unknown provider",
+    router: "DashboardSSO",
+    method: "POST",
+    route: "/dashboard-idp-login/:dashboardId/:dashboardSsoId",
+    path: `/dashboard-idp-login/${PROJECT_ID}/${PROVIDER_ID}`,
+    form: { SAMLResponse: SAML_RESPONSE },
+    expected: badRequest(
+      "This single sign-on provider is not set up for this dashboard, or is turned off. Ask the dashboard's team to check its Single Sign-On settings.",
+    ),
+  },
+  {
+    label: "dashboard OIDC start naming no provider",
+    router: "DashboardOIDC",
+    method: "GET",
+    route: "/dashboard-oidc/:dashboardId/:dashboardOidcId",
+    path: `/dashboard-oidc/${PROJECT_ID}/not-a-provider`,
+    expected: badRequest(
+      "This sign-in link names no OpenID Connect provider. Open the dashboard's link and sign in from there.",
+    ),
+  },
+  {
+    label: "dashboard OIDC callback without its state cookie",
+    router: "DashboardOIDC",
+    method: "GET",
+    route: "/dashboard-oidc-callback/:dashboardId/:dashboardOidcId",
+    path: `/dashboard-oidc-callback/${PROJECT_ID}/${PROVIDER_ID}?code=code&state=state`,
+    expected: badRequest(
+      "OIDC sign-in session expired. Please try signing in again.",
+    ),
+  },
+  {
+    label: "form SAML start naming no provider",
+    router: "FormSSO",
+    method: "GET",
+    route: "/form-sso/:formId/:formSsoId",
+    path: `/form-sso/${PROJECT_ID}/not-a-provider`,
+    expected: badRequest(
+      "This sign-in link names no single sign-on provider. Open the form's link and sign in from there.",
+    ),
+  },
+  {
+    label: "form SAML reply for an unknown provider",
+    router: "FormSSO",
+    method: "POST",
+    route: "/form-idp-login/:formId/:formSsoId",
+    path: `/form-idp-login/${PROJECT_ID}/${PROVIDER_ID}`,
+    form: { SAMLResponse: SAML_RESPONSE },
+    expected: badRequest(
+      "This single sign-on provider is not set up for this form, or is turned off. Ask the form's team to check its Single Sign-On settings.",
+    ),
+  },
+  {
+    label: "form OIDC start naming no provider",
+    router: "FormOIDC",
+    method: "GET",
+    route: "/form-oidc/:formId/:formOidcId",
+    path: `/form-oidc/${PROJECT_ID}/not-a-provider`,
+    expected: badRequest(
+      "This sign-in link names no OpenID Connect provider. Open the form's link and sign in from there.",
+    ),
+  },
+  {
+    label: "form OIDC callback without its state cookie",
+    router: "FormOIDC",
+    method: "GET",
+    route: "/form-oidc-callback/:formId/:formOidcId",
+    path: `/form-oidc-callback/${PROJECT_ID}/${PROVIDER_ID}?code=code&state=state`,
+    expected: badRequest(
+      "OIDC sign-in session expired. Please try signing in again.",
+    ),
+  },
   {
     label: "project SSO confirmation page for a forged link",
     router: "ProjectSsoSignInConfirmation",
@@ -401,13 +590,16 @@ export const SSO_ROUTE_PROBES: ReadonlyArray<SsoProbe> = [
 ];
 
 /*
- * Every provider and account lookup the probes can reach finds nothing, so no
- * probe needs a database. Returns the spies (restored by jest.restoreAllMocks).
+ * Every provider, domain and account lookup the probes can reach finds
+ * nothing, and the SAML signing certificate is a fixed one, so no probe
+ * needs a database. Returns the spies (restored by jest.restoreAllMocks).
  */
 export const stubSsoDatabaseReads: () => Array<jest.SpyInstance> =
   (): Array<jest.SpyInstance> => {
     return [
       jest.spyOn(UserService, "findOneBy").mockResolvedValue(null),
+      // The verified domains "Sign in with SSO" finds providers by.
+      jest.spyOn(DomainService, "findBy").mockResolvedValue([]),
       jest.spyOn(ProjectSSOService, "findOneBy").mockResolvedValue(null),
       jest.spyOn(ProjectOidcService, "findOneBy").mockResolvedValue(null),
       jest.spyOn(GlobalSSOService, "findBy").mockResolvedValue([]),
@@ -416,6 +608,16 @@ export const stubSsoDatabaseReads: () => Array<jest.SpyInstance> =
       jest.spyOn(GlobalOIDCService, "findOneBy").mockResolvedValue(null),
       jest.spyOn(StatusPageSsoService, "findOneBy").mockResolvedValue(null),
       jest.spyOn(StatusPageOidcService, "findOneBy").mockResolvedValue(null),
+      // The dashboard or form a sign-in is for, and their providers (#10250, #10249).
+      jest.spyOn(DashboardService, "findOneById").mockResolvedValue(null),
+      jest.spyOn(DashboardSsoService, "findOneBy").mockResolvedValue(null),
+      jest.spyOn(DashboardOidcService, "findOneBy").mockResolvedValue(null),
+      jest.spyOn(FormService, "findOneById").mockResolvedValue(null),
+      jest.spyOn(FormSsoService, "findOneBy").mockResolvedValue(null),
+      jest.spyOn(FormOidcService, "findOneBy").mockResolvedValue(null),
+      jest
+        .spyOn(InstanceSamlSigningKeyService, "getCertificate")
+        .mockResolvedValue(PROBE_SIGNING_CERTIFICATE),
     ] as Array<jest.SpyInstance>;
   };
 

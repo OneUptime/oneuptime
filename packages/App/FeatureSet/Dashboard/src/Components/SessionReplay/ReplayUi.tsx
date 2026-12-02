@@ -160,8 +160,16 @@ export interface ReplayToolButtonProps {
    * The visible label. Omitted for icon-only buttons, which then MUST
    * supply title or ariaLabel - an icon button with no accessible name
    * is the single most common a11y defect in a toolbar.
+   *
+   * The label, the title and the tooltip are English, looked up here -
+   * unless is<Prop>Translated says the page put one in the reader's words
+   * already (a count's plural, a sentence around a value): drawn as given
+   * then, never looked up again (#8423). Looked up again, a translation
+   * that is itself an English key reads as another word, as the Spanish
+   * "Red" (Network) read "Rojo".
    */
   label?: string | undefined;
+  isLabelTranslated?: boolean | undefined;
   icon?: IconProp | undefined;
   /* Drawn after the label rather than before it (the "10s >" button). */
   trailingIcon?: IconProp | undefined;
@@ -178,8 +186,16 @@ export interface ReplayToolButtonProps {
    */
   collapseLabelOnSmallScreens?: boolean | undefined;
   title?: string | undefined;
+  isTitleTranslated?: boolean | undefined;
   tooltip?: string | undefined;
+  isTooltipTranslated?: boolean | undefined;
   ariaLabel?: string | undefined;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
   dataTestId?: string | undefined;
   className?: string | undefined;
   onClick: () => void;
@@ -237,14 +253,18 @@ export const ReplayToolButton: React.ForwardRefExoticComponent<
     ref: React.ForwardedRef<HTMLButtonElement>,
   ): ReactElement => {
     const { translateString } = useTranslateValue();
-    const translatedLabel: string | undefined =
-      translateString(props.label) ?? props.label;
-    const translatedTitle: string | undefined =
-      translateString(props.title) ?? props.title;
-    const translatedTooltip: string | undefined =
-      translateString(props.tooltip) ?? props.tooltip;
-    const translatedAriaLabel: string | undefined =
-      translateString(props.ariaLabel) ?? props.ariaLabel;
+    const translatedLabel: string | undefined = props.isLabelTranslated
+      ? props.label
+      : translateString(props.label) ?? props.label;
+    const translatedTitle: string | undefined = props.isTitleTranslated
+      ? props.title
+      : translateString(props.title) ?? props.title;
+    const translatedTooltip: string | undefined = props.isTooltipTranslated
+      ? props.tooltip
+      : translateString(props.tooltip) ?? props.tooltip;
+    const translatedAriaLabel: string | undefined = props.isAriaLabelTranslated
+      ? props.ariaLabel
+      : translateString(props.ariaLabel) ?? props.ariaLabel;
 
     /*
      * A single icon with no label gets a square button; anything wider -
@@ -351,7 +371,7 @@ export const ReplayToolButton: React.ForwardRefExoticComponent<
         translatedAriaLabel || translatedLabel || translatedTitle;
 
       return (
-        <Tooltip text={translatedTooltip}>
+        <Tooltip text={translatedTooltip} isTextTranslated={true}>
           <span
             role="group"
             aria-label={wrapperAccessibleName}
@@ -369,7 +389,11 @@ export const ReplayToolButton: React.ForwardRefExoticComponent<
       );
     }
 
-    return <Tooltip text={translatedTooltip}>{button}</Tooltip>;
+    return (
+      <Tooltip text={translatedTooltip} isTextTranslated={true}>
+        {button}
+      </Tooltip>
+    );
   },
 );
 
@@ -464,7 +488,7 @@ export const ReplayPill: FunctionComponent<ReplayPillProps> = (
       title={props.title}
       data-testid={props.dataTestId}
       aria-hidden={props.isHiddenFromScreenReaders ? "true" : undefined}
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
         PILL_TONE_CLASS[tone]
       } ${props.className || ""}`}
     >
@@ -560,6 +584,10 @@ export interface ReplayClockProps {
  * The playhead readout. The elapsed half carries the weight because it
  * is the number that moves; the total is a reference and recedes. Both
  * halves are tabular so the row does not twitch every tick.
+ *
+ * Left to right in every language, as a player's clock reads: on a page
+ * read from the right the two halves would swap places, and "۰:۰۱ / ۰:۳۰"
+ * would be drawn as "۰:۳۰ / ۰:۰۱" (#7318).
  */
 export const ReplayClock: FunctionComponent<ReplayClockProps> = (
   props: ReplayClockProps,
@@ -567,6 +595,7 @@ export const ReplayClock: FunctionComponent<ReplayClockProps> = (
   return (
     <div
       data-testid={props.dataTestId}
+      dir="ltr"
       aria-live="off"
       className="flex shrink-0 items-baseline gap-1 px-1 font-mono tabular-nums"
     >
@@ -578,7 +607,7 @@ export const ReplayClock: FunctionComponent<ReplayClockProps> = (
        * asserted as one string ("0:12 / 10:00"), and two adjacent spans
        * with only a flex gap between them would read as "0:12/ 10:00".
        */}
-      <span className="text-xs text-gray-400">{` / ${props.totalText}`}</span>
+      <span className="text-xs text-gray-500">{` / ${props.totalText}`}</span>
     </div>
   );
 };

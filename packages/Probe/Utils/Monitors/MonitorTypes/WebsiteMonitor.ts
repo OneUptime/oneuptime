@@ -1,4 +1,5 @@
 import OnlineCheck from "../../OnlineCheck";
+import MonitorLogUrl from "../MonitorLogUrl";
 import MonitorRetry from "../MonitorRetry";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import Headers from "Common/Types/API/Headers";
@@ -13,6 +14,9 @@ import RequestFailedDetails from "Common/Types/Probe/RequestFailedDetails";
 import WebsiteRequest, { WebsiteResponse } from "Common/Types/WebsiteRequest";
 import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
 import API from "Common/Utils/API";
+import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
+import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
+import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import axios from "axios";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -24,6 +28,13 @@ import HttpMonitorRequest, {
   PreparedHttpMonitorRequest,
   RedirectRequest,
 } from "../HttpMonitorRequest";
+import CertificateRevocationChecker from "../CertificateRevocation/CertificateRevocationChecker";
+import { TlsPeerCertificateRecorder } from "../CertificateRevocation/TlsPeerCertificates";
+import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "Common/Utils/Monitor/ProbeFailureCauses";
 
 // Five attempts, the same as before retries were counted after the first attempt.
 const DEFAULT_RETRIES_WHEN_UNSET: number = 4;
@@ -93,13 +104,38 @@ export default class WebsiteMonitor {
 
     const timingCollector: HttpTimingCollector = new HttpTimingCollector();
 
+    /*
+     * The TLS certificates of every hop that answered, checked for
+     * revocation once the response time has been taken.
+     */
+    const answeredHops: Array<{
+      url: string;
+      peerCertificates?: TlsPeerCertificateRecorder | undefined;
+    }> = [];
+    const checkCertificateRevocation: boolean =
+      CertificateRevocationChecker.isEnabled();
+
+    /*
+     * The URLs this attempt sends - the monitor's own and each hop's as it
+     * goes out - which what it reports and logs names by their scheme,
+     * host and port alone: the server filled the monitor's secrets into
+     * them (#10785). Each is found exactly, so none is cut in two where no
+     * pattern can tell where it ends.
+     */
+    const sentUrls: Array<string> = [url.toString()];
+
     const attemptedAt: Date = new Date();
+    const isDebugLoggingEnabled: boolean =
+      typeof logger.isLevelEnabled !== "function" ||
+      logger.isLevelEnabled(ConfigLogLevel.DEBUG);
     try {
-      logger.debug(
-        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${url.toString()} - Retry: ${
-          options.currentRetryCount
-        }`,
-      );
+      if (isDebugLoggingEnabled) {
+        logger.debug(
+          `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - Retry: ${
+            options.currentRetryCount
+          }`,
+        );
+      }
 
       const executeRequest: (
         initialUrl: string,
@@ -133,6 +169,7 @@ export default class WebsiteMonitor {
                 includeClientIdentity: includeTlsClientIdentity,
               }),
               timingCollector: timingCollector,
+              recordPeerCertificates: checkCertificateRevocation,
             });
           });
         };
@@ -175,11 +212,16 @@ export default class WebsiteMonitor {
         let includeTlsClientIdentity: boolean = true;
 
         while (true) {
+          // A refusal of the address quotes it whole.
+          sentUrls.push(currentUrl);
+
           const prepared: PreparedHttpMonitorRequest = await prepareRequest(
             currentUrl,
             currentHeaders,
             includeTlsClientIdentity,
           );
+
+          sentUrls.push(prepared.dispatchUrl, prepared.url.toString());
 
           let result: WebsiteResponse;
           try {
@@ -195,7 +237,15 @@ export default class WebsiteMonitor {
               continue;
             }
             throw error;
+          } finally {
+            prepared.httpAgent?.destroy();
+            prepared.httpsAgent?.destroy();
           }
+
+          answeredHops.push({
+            url: currentUrl,
+            peerCertificates: prepared.peerCertificates,
+          });
 
           if (options.doNotFollowRedirects) {
             return result;
@@ -241,6 +291,18 @@ export default class WebsiteMonitor {
       const responseTimeInMS: PositiveNumber = new PositiveNumber(
         Math.ceil((endTime[0] * 1000000000 + endTime[1]) / 1000000),
       );
+
+      /*
+       * A browser refuses a certificate its issuer revoked, so the check
+       * fails too - exactly as it does for an expired one, which Node
+       * rejects on its own. Throws CertificateRevokedError into the catch
+       * below; asked after the response time is taken so it is not counted.
+       */
+      await HttpMonitorRequest.assertCertificatesNotRevoked({
+        hops: answeredHops,
+        remainingTimeInMs: executionContext.remainingTimeInMsOrZero(),
+      });
+
       const responseReceivedAt: Date = new Date();
 
       options.attempts!.push({
@@ -252,7 +314,9 @@ export default class WebsiteMonitor {
         isOnline: true,
         failureCause:
           result.responseStatusCode >= 400 && result.responseStatusCode < 600
-            ? `Server returned ${result.responseStatusCode}`
+            ? writeProbeFailureCause(ProbeFailureCause.ServerReturned, {
+                status: result.responseStatusCode,
+              })
             : undefined,
       });
 
@@ -297,7 +361,7 @@ export default class WebsiteMonitor {
       };
 
       logger.debug(
-        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${url.toString()} succeeded with status ${probeWebsiteResponse.statusCode}`,
+        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} succeeded with status ${probeWebsiteResponse.statusCode}`,
       );
 
       return probeWebsiteResponse;
@@ -319,10 +383,19 @@ export default class WebsiteMonitor {
        * A request that failed on the probe itself (no usable IPv6, say) is
        * worded as such. A bare "connect EADDRNOTAVAIL ..." reads as the site
        * being down, and it goes on to be the incident's root cause.
+       *
+       * It names the URL the request went to by its scheme, host and port
+       * alone, as everything the check reports does (#10785): the server
+       * filled the monitor's secrets into it, and the cause is shown to
+       * everyone who can read the monitor.
        */
-      const failureCauseForAttempt: string =
-        API.getProbeNetworkFailureDescription(err) ||
-        API.getFriendlyErrorMessage(err as Error);
+      const failureCauseForAttempt: string = MonitorUrlInText.writeUrls(
+        RequestFailedDetailsUtil.getProbeNetworkFailureDescription(err) ||
+          API.getFriendlyErrorMessage(err as Error),
+        sentUrls,
+      );
+      // Said in the logs below, its URLs written as the cause's (#10782).
+      const errorText: string = MonitorLogUrl.scrub(String(err), sentUrls);
       const statusCodeForAttempt: number | undefined = axios.isAxiosError(err)
         ? err.response?.status
         : undefined;
@@ -382,9 +455,12 @@ export default class WebsiteMonitor {
         responsebody = JSON.stringify(responsebody);
       }
 
-      // Get detailed error information
+      // Get detailed error information, its URLs written as the cause's.
       const requestFailedDetails: RequestFailedDetails =
-        API.getRequestFailedDetails(err);
+        MonitorUrlInText.writeRequestFailedDetails(
+          RequestFailedDetailsUtil.getRequestFailedDetails(err),
+          sentUrls,
+        );
 
       if (axios.isAxiosError(err)) {
         probeWebsiteResponse = {
@@ -444,7 +520,7 @@ export default class WebsiteMonitor {
       if (shouldVerifyProbeIsOnline && !options.isOnlineCheckRequest) {
         if (!(await OnlineCheck.canProbeMonitorWebsiteMonitors())) {
           logger.error(
-            `Website Monitor - Probe is not online. Cannot ping ${options.monitorId?.toString()} ${requestType} ${url.toString()} - ERROR: ${err}`,
+            `Website Monitor - Probe is not online. Cannot ping ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - ERROR: ${errorText}`,
           );
           return null;
         }
@@ -459,13 +535,12 @@ export default class WebsiteMonitor {
           (err as any).toString().includes("exceeded"))
       ) {
         logger.debug(
-          `Website Monitor - Timeout exceeded ${options.monitorId?.toString()} ${requestType} ${url.toString()} - ERROR: ${err}`,
+          `Website Monitor - Timeout exceeded ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - ERROR: ${errorText}`,
         );
 
-        probeWebsiteResponse.failureCause =
-          "Request was tried " +
-          options.currentRetryCount +
-          " times and it timed out.";
+        probeWebsiteResponse.failureCause = writeProbeTimeoutFailureCause(
+          options.currentRetryCount,
+        );
         probeWebsiteResponse.isOnline = false;
         probeWebsiteResponse.isTimeout = true;
 
@@ -476,9 +551,10 @@ export default class WebsiteMonitor {
       if (
         API.getFriendlyErrorMessage(err as Error).includes("AggregateError")
       ) {
-        probeWebsiteResponse.failureCause =
-          "Request failed with AggregateError (all connection attempts failed). " +
-          probeWebsiteResponse.failureCause;
+        probeWebsiteResponse.failureCause = writeProbeFailureCause(
+          ProbeFailureCause.AllConnectionAttemptsFailed,
+          { error: probeWebsiteResponse.failureCause },
+        );
         probeWebsiteResponse.isOnline = false;
         return probeWebsiteResponse;
       }
@@ -487,10 +563,28 @@ export default class WebsiteMonitor {
        * The tenant's own URL refused to answer. That failure is the ANSWER
        * this check exists to produce — it is returned right below as an
        * offline response - so it must never open an Issue against OneUptime.
+       * Omit responseBody (which can be up to 512 KB of HTML) from error logs
+       * so failing checks do not stall the event loop serializing huge bodies
+       * (#11745).
        */
+      const { responseBody: omittedResponseBody, ...loggableWebsiteResponse } =
+        probeWebsiteResponse;
+      const responseBodyLength: number | undefined =
+        typeof omittedResponseBody === "string"
+          ? omittedResponseBody.length
+          : undefined;
+
       logger.error(
-        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${url.toString()} - ERROR: ${err} Response: ${JSON.stringify(
-          probeWebsiteResponse,
+        `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} - ERROR: ${errorText} Response: ${MonitorLogUrl.scrub(
+          JSON.stringify({
+            ...loggableWebsiteResponse,
+            ...(responseBodyLength !== undefined
+              ? { responseBodyLength: responseBodyLength }
+              : {}),
+            // Its scheme and host alone: the server filled secrets into it (#10782).
+            url: MonitorLogUrl.write(url),
+          }),
+          sentUrls,
         )}`,
         EXTERNAL_FAULT,
       );

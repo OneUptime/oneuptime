@@ -39,6 +39,8 @@ export interface ComponentProps {
   id?: string | undefined;
   value?: string | undefined;
   placeholder?: undefined | string;
+  // In the reader's words already: drawn as given (Field's, #7682).
+  isPlaceholderTranslated?: boolean | undefined;
   onFocus?: () => void;
   onBlur?: () => void;
   className?: undefined | string;
@@ -61,6 +63,13 @@ export interface ComponentProps {
   rows?: number | undefined;
   // Only with autoGrow: the most lines it grows to before it scrolls.
   maxRows?: number | undefined;
+  /*
+   * Lines that read left to right in every language - phone numbers, one
+   * a line: the box reads left to right on a page read right to left too,
+   * its example with it, as a phone number field does (Input). Drawn the
+   * page's way, "+11234567890" put its "+" after its digits (#7180).
+   */
+  readsLeftToRight?: boolean | undefined;
 }
 
 type ToPixelsFunction = (value: string) => number;
@@ -125,8 +134,14 @@ const TextArea: FunctionComponent<ComponentProps> = (
   // Each line reads the way it is written (TypedTextDirection).
   className += ` ${TYPED_TEXT_READS_ITS_OWN_WAY_CLASS_NAME}`;
 
+  /*
+   * Follow value when the page changes it, an empty one too: a box the page
+   * cleared (a message sent, a dialog opened again) is empty. Only a value
+   * that was something was taken, so a cleared box kept the old text, and
+   * the next keystroke wrote it back (#8893).
+   */
   useEffect(() => {
-    if (props.value) {
+    if (props.value !== undefined && props.value !== null) {
       textRef.current = props.value.toString();
       setText(props.value.toString());
     }
@@ -253,12 +268,20 @@ const TextArea: FunctionComponent<ComponentProps> = (
 
   return (
     <>
-      <div className="relative mt-2 mb-1 rounded-md shadow-sm">
+      <div
+        className="relative mt-2 mb-1 rounded-md shadow-sm"
+        dir={props.readsLeftToRight ? "ltr" : undefined}
+      >
         <textarea
           ref={textAreaRef}
           autoFocus={props.autoFocus}
           id={props.id}
-          placeholder={translateString(props.placeholder)}
+          dir={props.readsLeftToRight ? "ltr" : undefined}
+          placeholder={
+            props.isPlaceholderTranslated
+              ? props.placeholder
+              : translateString(props.placeholder)
+          }
           data-testid={props.dataTestId}
           className={`${className || ""}`}
           value={text}

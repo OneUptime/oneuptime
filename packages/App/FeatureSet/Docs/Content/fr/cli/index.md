@@ -97,15 +97,20 @@ La liste montre chaque type d'enregistrement avec lequel vous pouvez travailler,
 
 | Commande | Ce qu'elle fait | En savoir plus |
 | --- | --- | --- |
-| `oneuptime login <api-key> <instance-url>` | Enregistre une clé API et une adresse comme contexte | [Authentification](/docs/cli/authentication#se-connecter) |
+| `oneuptime login [api-key] [instance-url]` | Vérifie et enregistre une clé API et une adresse comme contexte | [Authentification](/docs/cli/authentication#se-connecter) |
 | `oneuptime context list`, `use`, `current`, `delete` | Liste, change, affiche et supprime les contextes enregistrés | [Authentification](/docs/cli/authentication#contextes) |
 | `oneuptime whoami` | Affiche l'URL et la clé API que la prochaine commande utilisera, et avec `--check` si OneUptime accepte la clé | [Authentification](/docs/cli/authentication#vérifier-ce-que-la-cli-va-utiliser) |
+| `oneuptime doctor` | Vérifie les identifiants, l'accessibilité du serveur, la correspondance de version de la CLI et la santé administrateur | [Référence des commandes](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime logs` | Interroge ou suit les journaux applicatifs filtrés par service, gravité ou période | [Référence des commandes](/docs/cli/command-reference#oneuptime-logs) |
+| `oneuptime completion <shell>` | Affiche un script de complétion shell pour `bash`, `zsh` ou `fish` | [Référence des commandes](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Enregistre un déploiement, ou un autre changement, pour les graphiques et OneUptime AI | [Déploiements et changements](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Fait correspondre les contrôles de données du projet à un fichier de votre dépôt | [Référence des commandes](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Envoie les artefacts d'un projet dbt après un build à l'Observabilité des données | [Référence des commandes](/docs/cli/command-reference#oneuptime-dbt-upload) |
+| `oneuptime dsym upload <paths...>` | Envoie les dSYM d'une application iOS après un build, pour que ses plantages et blocages se lisent par fonction | [Configuration mobile](/docs/rum/mobile-setup#envoyer-vos-dsym) |
 | `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Travaille avec un type d'enregistrement | [Opérations sur les ressources](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Liste les champs d'une ressource, et les options qui les définissent | [Opérations sur les ressources](/docs/cli/resource-operations#voir-les-champs-dune-ressource) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Fait ce que font les boutons du tableau de bord sur les incidents, les alertes et les maintenances planifiées | [Opérations sur les ressources](/docs/cli/resource-operations#prendre-en-compte-résoudre-et-ajouter-des-notes) |
+| `oneuptime <resource> breakdown`, `export` | Répartit les dépenses cloud d'une période, ou les exporte en fichier FOCUS 1.2, pour `cloud-cost` | [Rapports et exports](/docs/telemetry/cloud-costs#rapports-et-exports) |
 | `oneuptime resources` | Liste les types d'enregistrements, avec leurs commandes | [Référence des commandes](/docs/cli/command-reference#oneuptime-resources) |
 | `oneuptime version` | Affiche la version de la CLI | [Référence des commandes](/docs/cli/command-reference#oneuptime-version) |
 | `oneuptime help [command]` | Affiche l'aide d'une commande | [Obtenir de l'aide](#obtenir-de-laide) |

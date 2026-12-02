@@ -23,6 +23,7 @@ import {
   renderCustomFieldValue,
 } from "../../../../UI/Components/ModelTable/CustomFieldColumns";
 import FieldType from "../../../../UI/Components/Types/FieldType";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../../UI/Components/Table/TableEmptyValue";
 import FileModel from "../../../../Models/DatabaseModels/File";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import {
@@ -35,6 +36,7 @@ import MimeType from "../../../../Types/File/MimeType";
 import IconProp from "../../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import { QUIET_DASH_TEXT } from "../../../Helpers/QuietDash";
 
 /*
  * The files a File or Multiple files custom field holds, as people see them:
@@ -197,7 +199,7 @@ describe("the list of a field's files", () => {
     );
   });
 
-  test("no file is the field's empty text, or a dash", () => {
+  test("no file is the field's empty text, or the quiet dash", () => {
     render(
       <CustomFieldFileList
         files={[]}
@@ -211,7 +213,13 @@ describe("the list of a field's files", () => {
 
     render(<CustomFieldFileList files={[]} dataTestId="empty" />);
 
-    expect(screen.getByTestId("empty")).toHaveTextContent("-");
+    // No words of its own: the quiet dash every empty value is (#7603).
+    expect(screen.getByTestId("empty")).toHaveTextContent(QUIET_DASH_TEXT);
+    expect(
+      within(screen.getByTestId("empty")).getByTestId(
+        TABLE_EMPTY_VALUE_TEST_ID,
+      ),
+    ).toBeInTheDocument();
   });
 
   test("no file reads as a detail card's empty value does, not paler than the text field beside it", () => {
@@ -415,7 +423,11 @@ describe("a detail field of files", () => {
       rows.map((row: HTMLElement): string | null => {
         return row.textContent;
       }),
-    ).toEqual(["signed-contract.pdf47 KB", "rack.png1.5 MB", "inventory.xlsx"]);
+    ).toEqual([
+      "signed-contract.pdf47\u00A0KB",
+      "rack.png1.5\u00A0MB",
+      "inventory.xlsx",
+    ]);
     expect(screen.queryByRole("link")).toBeNull();
   });
 
@@ -537,7 +549,10 @@ describe("a file field in a table", () => {
         </>,
       );
 
-      expect(container.textContent).toBe("-");
+      // The quiet dash every empty cell is, for a '-' too (#7264).
+      expect(
+        container.querySelector(`[data-testid="${TABLE_EMPTY_VALUE_TEST_ID}"]`),
+      ).not.toBeNull();
       cleanup();
     }
   });

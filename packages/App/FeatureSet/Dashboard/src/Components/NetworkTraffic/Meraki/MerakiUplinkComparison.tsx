@@ -13,7 +13,7 @@ import {
   MerakiUplinkChartMode,
   MerakiUplinkComparisonRow,
   UNKNOWN_VALUE,
-  formatLatency,
+  formatLatencyInLanguage,
   formatLoss,
   getUplinkChartLines,
   hasUplinkHealth,
@@ -33,7 +33,7 @@ import YAxis, {
 import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
 import { ChartColorValue } from "Common/UI/Components/Charts/ChartLibrary/Utils/ChartColors";
 import Icon from "Common/UI/Components/Icon/Icon";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -83,7 +83,14 @@ const LINE_COLORS: Array<ChartColorValue> = [
   "cyan",
 ];
 
-function getMeasurementAxis(mode: "latency" | "loss"): YAxis {
+/*
+ * The latency or loss axis, its ticks and tooltip written as the rows under
+ * the chart write them, in the reader's words and digits (#8349).
+ */
+function getMeasurementAxis(
+  mode: "latency" | "loss",
+  translator: Translator,
+): YAxis {
   return {
     legend: mode === "latency" ? "ms" : "%",
     options: {
@@ -91,7 +98,14 @@ function getMeasurementAxis(mode: "latency" | "loss"): YAxis {
       min: 0,
       max: "auto",
       precision: YAxisPrecision.TwoDecimals,
-      formatter: mode === "latency" ? formatLatency : formatLoss,
+      formatter:
+        mode === "latency"
+          ? (value: number): string => {
+              return formatLatencyInLanguage(value, translator);
+            }
+          : (value: number): string => {
+              return formatLoss(value, translator.language);
+            },
     },
   };
 }
@@ -205,13 +219,11 @@ const MerakiUplinkComparison: FunctionComponent<ComponentProps> = (
   return (
     <Card
       title={
-        <span className="inline-flex items-center gap-1.5">
-          {translator.translateText("WAN uplinks")}
-          <InfoTooltip
-            label="WAN uplinks"
-            text={MERAKI_VIEW_HELP.uplinkComparison}
-          />
-        </span>
+        <WordsWithInfoTooltip
+          text={translator.translateText("WAN uplinks") || "WAN uplinks"}
+          label="WAN uplinks"
+          description={MERAKI_VIEW_HELP.uplinkComparison}
+        />
       }
       description="Which uplink carried the traffic, and how each line held up."
       rightElement={
@@ -270,7 +282,7 @@ const MerakiUplinkComparison: FunctionComponent<ComponentProps> = (
               yAxis={
                 mode === "traffic"
                   ? getTrafficChartRateAxis()
-                  : getMeasurementAxis(mode)
+                  : getMeasurementAxis(mode, translator)
               }
               curve={ChartCurve.MONOTONE}
               sync={false}
@@ -409,7 +421,7 @@ const MerakiUplinkComparison: FunctionComponent<ComponentProps> = (
                       value={
                         row.latencyMs === null
                           ? UNKNOWN_VALUE
-                          : formatLatency(row.latencyMs)
+                          : formatLatencyInLanguage(row.latencyMs, translator)
                       }
                       dataTestId="meraki-uplink-row-latency"
                     />
@@ -422,7 +434,7 @@ const MerakiUplinkComparison: FunctionComponent<ComponentProps> = (
                       value={
                         row.lossPercent === null
                           ? UNKNOWN_VALUE
-                          : formatLoss(row.lossPercent)
+                          : formatLoss(row.lossPercent, translator.language)
                       }
                       dataTestId="meraki-uplink-row-loss"
                     />

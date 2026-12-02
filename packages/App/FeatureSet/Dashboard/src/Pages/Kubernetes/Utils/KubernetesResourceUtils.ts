@@ -1,4 +1,10 @@
 import Metric from "Common/Models/AnalyticsModels/Metric";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  getGlobalTranslator,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Utils/Milliseconds";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import OneUptimeDate from "Common/Types/Date";
@@ -22,6 +28,7 @@ import {
   KubernetesHealthText,
   assessKubernetesResource,
 } from "Common/Types/Kubernetes/KubernetesHealth";
+import { StorageUsage } from "Common/Utils/Storage/StorageUsage";
 
 // The kinds the cluster's rules give a status of their own.
 const KINDS_WITH_HEALTH_RULES: ReadonlySet<string> = new Set<string>([
@@ -59,6 +66,26 @@ export function kubernetesHealthTextInEnglish(
   return filled;
 }
 
+/*
+ * Why a row of a Kubernetes list reads as it does, under its status (the
+ * shared table's statusReasons): a crash-looping pod's "Last restart:
+ * OOMKilled", a failed pod's "Error, exit code 1" - so a list says what is
+ * wrong without opening the part (#9537). Only for what needs attention,
+ * and never the status's own word again ("CrashLoopBackOff" under
+ * "CrashLoopBackOff").
+ */
+export function getKubernetesListStatusReasons(
+  assessment: KubernetesHealthAssessment,
+): Array<KubernetesHealthText> {
+  if (!assessment.severity) {
+    return [];
+  }
+  const statusWords: string = kubernetesHealthTextInEnglish(assessment.status);
+  return assessment.reasons.filter((reason: KubernetesHealthText): boolean => {
+    return kubernetesHealthTextInEnglish(reason) !== statusWords;
+  });
+}
+
 export interface PodMetricAggregate {
   cpuPercent: number;
   memoryBytes: number;
@@ -86,8 +113,21 @@ export interface KubernetesResource {
   statusText?:
     | { text: string; values?: Record<string, string> | undefined }
     | undefined;
+  // Why, under the status, for what needs attention (ResourceTable).
+  statusReasons?: Array<KubernetesHealthText> | undefined;
   age: string;
   additionalAttributes: Record<string, string>;
+  /*
+   * A claim's used and free, or a node's root disk's, for the Used and Free
+   * columns (ResourceTable).
+   */
+  storageUsage?:
+    | { usage: StorageUsage | null; noUsageText?: string | undefined }
+    | undefined;
+  // A node's image filesystem, when it is a disk of its own (ResourceTable).
+  secondaryStorageUsage?:
+    | { usage: StorageUsage | null; noUsageText?: string | undefined }
+    | undefined;
 }
 
 export interface FetchResourceListOptions {
@@ -282,7 +322,15 @@ export default class KubernetesResourceUtils {
     return resources;
   }
 
-  public static formatAge(creationTimestamp: string | undefined): string {
+  /*
+   * An object's age, as kubectl's AGE column says it: "12s", "5m", "3h",
+   * "2d", "4mo" in English, the reader's short units and digits in their
+   * language ("5 Min.", "۴ ماه"; #8455).
+   */
+  public static formatAge(
+    creationTimestamp: string | undefined,
+    translator: Translator = getGlobalTranslator(),
+  ): string {
     if (!creationTimestamp) {
       return "N/A";
     }
@@ -292,22 +340,22 @@ export default class KubernetesResourceUtils {
     const diffSec: number = Math.floor(diffMs / 1000);
 
     if (diffSec < 60) {
-      return `${diffSec}s`;
+      return formatCompactDuration(translator, { seconds: diffSec });
     }
     const diffMin: number = Math.floor(diffSec / 60);
     if (diffMin < 60) {
-      return `${diffMin}m`;
+      return formatCompactDuration(translator, { minutes: diffMin });
     }
     const diffHours: number = Math.floor(diffMin / 60);
     if (diffHours < 24) {
-      return `${diffHours}h`;
+      return formatCompactDuration(translator, { hours: diffHours });
     }
     const diffDays: number = Math.floor(diffHours / 24);
     if (diffDays < 30) {
-      return `${diffDays}d`;
+      return formatCompactDuration(translator, { days: diffDays });
     }
     const diffMonths: number = Math.floor(diffDays / 30);
-    return `${diffMonths}mo`;
+    return formatCompactDuration(translator, { months: diffMonths });
   }
 
   /*
@@ -335,11 +383,15 @@ export default class KubernetesResourceUtils {
     return Number.isFinite(date.getTime()) ? date : null;
   }
 
+  /*
+   * A pod's or a node's CPU and memory in the reader's digits ("۱۲٫۵٪",
+   * "12,5 %"; issue #7106). English reads as it always has.
+   */
   public static formatCpuValue(value: number | null): string {
     if (value === null || value === undefined) {
       return "N/A";
     }
-    return `${value.toFixed(1)}%`;
+    return formatReaderFigure(value, { decimals: 1, isPercent: true });
   }
 
   public static formatMemoryValue(bytes: number | null): string {
@@ -347,19 +399,25 @@ export default class KubernetesResourceUtils {
       return "N/A";
     }
 
+    // The number in the reader's digits, the unit as written: "۱۲٫۵ MB".
     if (bytes < 1024) {
-      return `${bytes} B`;
+      return `${formatReaderFigure(bytes, {
+        decimals: 1,
+        dropTrailingZeros: true,
+      })}\u00A0B`;
     }
 
     if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${formatReaderFigure(bytes / 1024, { decimals: 1 })}\u00A0KB`;
     }
 
     if (bytes < 1024 * 1024 * 1024) {
-      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      return `${formatReaderFigure(bytes / (1024 * 1024), { decimals: 1 })}\u00A0MB`;
     }
 
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${formatReaderFigure(bytes / (1024 * 1024 * 1024), {
+      decimals: 2,
+    })}\u00A0GB`;
   }
 
   /**
@@ -425,18 +483,18 @@ export default class KubernetesResourceUtils {
     const absValue: number = Math.abs(value);
 
     if (absValue < 1024) {
-      return `${value.toFixed(0)} B`;
+      return `${value.toFixed(0)}\u00A0B`;
     }
 
     if (absValue < 1024 * 1024) {
-      return `${(value / 1024).toFixed(1)} KB`;
+      return `${(value / 1024).toFixed(1)}\u00A0KB`;
     }
 
     if (absValue < 1024 * 1024 * 1024) {
-      return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(value / (1024 * 1024)).toFixed(1)}\u00A0MB`;
     }
 
-    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)}\u00A0GB`;
   }
 
   public static formatBytesPerSecForChart(value: number): string {
@@ -447,18 +505,18 @@ export default class KubernetesResourceUtils {
     const absValue: number = Math.abs(value);
 
     if (absValue < 1024) {
-      return `${value.toFixed(0)} B/s`;
+      return `${value.toFixed(0)}\u00A0B/s`;
     }
 
     if (absValue < 1024 * 1024) {
-      return `${(value / 1024).toFixed(1)} KB/s`;
+      return `${(value / 1024).toFixed(1)}\u00A0KB/s`;
     }
 
     if (absValue < 1024 * 1024 * 1024) {
-      return `${(value / (1024 * 1024)).toFixed(1)} MB/s`;
+      return `${(value / (1024 * 1024)).toFixed(1)}\u00A0MB/s`;
     }
 
-    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)}\u00A0GB/s`;
   }
 
   /*
@@ -489,6 +547,14 @@ export default class KubernetesResourceUtils {
     kubernetesClusterId: ObjectID;
     kind: string;
     selectFullSpec?: boolean;
+    /*
+     * The latest disk reading: a claim's volume, or a node's root and image
+     * filesystems (latestVolume* and latestImageFs* columns, and when they
+     * were measured), for the Used and Free columns (KubernetesVolumeUsage,
+     * KubernetesNodeDisk) and for the status, which says a nearly full disk
+     * as the cluster's Needs attention does.
+     */
+    selectVolumeUsage?: boolean;
     transform?: (
       resource: KubernetesResource,
       row: KubernetesResourceModel,
@@ -513,6 +579,17 @@ export default class KubernetesResourceUtils {
     if (options.selectFullSpec) {
       select["spec"] = true;
       select["status"] = true;
+    }
+    if (options.selectVolumeUsage) {
+      select["latestVolumeCapacityBytes"] = true;
+      select["latestVolumeAvailableBytes"] = true;
+      select["latestVolumeInodes"] = true;
+      select["latestVolumeInodesFree"] = true;
+      select["latestVolumeMeasuredAt"] = true;
+      select["latestVolumeUsedBaselineBytes"] = true;
+      select["latestVolumeUsedBaselineAt"] = true;
+      select["latestImageFsCapacityBytes"] = true;
+      select["latestImageFsAvailableBytes"] = true;
     }
 
     const result: ListResult<KubernetesResourceModel> =
@@ -547,6 +624,7 @@ export default class KubernetesResourceUtils {
         let displayStatus: string = "";
         let statusText: KubernetesResource["statusText"] = undefined;
         let statusTone: KubernetesResource["statusTone"] = undefined;
+        let statusReasons: Array<KubernetesHealthText> = [];
         if (
           KINDS_WITH_HEALTH_RULES.has(options.kind) &&
           (options.selectFullSpec || options.kind === "Node")
@@ -566,12 +644,24 @@ export default class KubernetesResourceUtils {
               status: row.status,
               lastSeenAt: row.lastSeenAt,
               resourceCreationTimestamp: row.resourceCreationTimestamp,
+              // Its disk, when the list read it: "Nearly full", "Disk almost full".
+              latestVolumeCapacityBytes: row.latestVolumeCapacityBytes,
+              latestVolumeAvailableBytes: row.latestVolumeAvailableBytes,
+              latestVolumeInodes: row.latestVolumeInodes,
+              latestVolumeInodesFree: row.latestVolumeInodesFree,
+              latestVolumeMeasuredAt: row.latestVolumeMeasuredAt,
+              latestVolumeUsedBaselineBytes: row.latestVolumeUsedBaselineBytes,
+              latestVolumeUsedBaselineAt: row.latestVolumeUsedBaselineAt,
+              latestImageFsCapacityBytes: row.latestImageFsCapacityBytes,
+              latestImageFsAvailableBytes: row.latestImageFsAvailableBytes,
+              metricsUpdatedAt: row.metricsUpdatedAt,
             });
           displayStatus = kubernetesHealthTextInEnglish(assessment.status);
           statusText = assessment.status.values
             ? { text: assessment.status.text, values: assessment.status.values }
             : { text: assessment.status.text };
           statusTone = assessment.tone;
+          statusReasons = getKubernetesListStatusReasons(assessment);
         } else if (options.kind === "Pod") {
           displayStatus = row.phase || "";
         } else {
@@ -622,6 +712,9 @@ export default class KubernetesResourceUtils {
         }
         if (statusTone) {
           resource.statusTone = statusTone;
+        }
+        if (statusReasons.length > 0) {
+          resource.statusReasons = statusReasons;
         }
 
         if (options.transform) {

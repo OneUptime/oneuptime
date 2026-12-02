@@ -1,8 +1,15 @@
 import { AI_AUTO_RECHARGE_RETRY_AFTER_IN_SECONDS } from "Common/Server/Services/AIBillingService";
+import { getNotReachedStatusMessage } from "Common/Server/Utils/OnCall/NotificationRequestFailure";
+import {
+  STUCK_NOTIFICATION_AFTER_MINUTES,
+  STUCK_NOTIFICATION_STATUS_MESSAGE,
+} from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import {
   getProjectBalanceWhoCanAddSentence,
   ProjectBalanceType,
 } from "Common/Utils/Project/ProjectBalance";
+import { getLlmLogStatusLabel } from "../../../FeatureSet/Dashboard/src/Components/AILogs/LlmLogStatusWords";
+import LlmLogStatus from "Common/Types/LlmLogStatus";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -15,13 +22,15 @@ import path from "path";
  *   first and runs, calls arriving together charge the card once, and
  *   turning Auto Recharge on below its threshold tops up at once;
  * - with it off, AI stops: refusals name who can add credits, the AI Logs
- *   list them as Insufficient Balance, investigations are not started;
+ *   list them as AI Credits Used Up, investigations are not started;
  * - a failed charge stops AI too, the card is tried again an hour later,
  *   and a recharge by hand tries at once;
  * - the owners are emailed once each time the credits run out.
  *
  * And the on-call docs say a page that is not sent shows why in the
- * person's On-Call Logs, instead of "Sending" for ever.
+ * person's On-Call Logs, instead of "Sending" for ever - with the two
+ * messages of a page OneUptime itself could not finish sending, as the
+ * server writes them (issue #6873).
  */
 
 const DOCS_ROOT: string = path.join(
@@ -92,7 +101,12 @@ describe("AI SRE: when AI credits run out", () => {
     expect(credits).toContain(
       `"${getProjectBalanceWhoCanAddSentence(ProjectBalanceType.AI)}"`,
     );
-    expect(credits).toContain("**Insufficient Balance**");
+    // As the AI Logs' pill says it (issue #6495), not the stored value.
+    expect(credits).toContain(
+      `**${getLlmLogStatusLabel(LlmLogStatus.InsufficientBalance)}**`,
+    );
+    expect(credits).toContain("**AI Credits Used Up**");
+    expect(credits).not.toContain("Insufficient Balance");
     expect(credits).toContain(
       "Automatic investigations and postmortem drafts are not started",
     );
@@ -113,7 +127,7 @@ describe("AI SRE: when AI credits run out", () => {
 
   test("the owners are emailed once each time the credits run out, with a link to AI Credits", () => {
     expect(credits).toContain(
-      "**The project's owners are emailed** the first time OneUptime AI stops for want of credits",
+      "**Project Owners are emailed** the first time OneUptime AI stops for want of credits",
     );
     expect(credits).toContain("links to **AI Credits**");
     expect(credits).toContain("It comes once each time the credits run out");
@@ -141,6 +155,19 @@ describe("Escalation rules: a page that is not sent", () => {
     );
     expect(page).toContain(
       "the channel is off in the project, and who can turn it on",
+    );
+  });
+
+  test("quotes what a page that never reached the notification service says, with its error's code", () => {
+    expect(page).toContain(
+      `A page that could not reach OneUptime's notification service says \`${getNotReachedStatusMessage("ECONNREFUSED")}\`, with the network error's code in the brackets.`,
+    );
+  });
+
+  test("quotes what a page whose send never finished says, and that a late result replaces it", () => {
+    expect(STUCK_NOTIFICATION_AFTER_MINUTES).toBe(15);
+    expect(page).toContain(
+      `A page whose send never finished, for example because a server restarted while sending it, says \`${STUCK_NOTIFICATION_STATUS_MESSAGE}\` If the send finishes after all, its result replaces that message.`,
     );
   });
 });

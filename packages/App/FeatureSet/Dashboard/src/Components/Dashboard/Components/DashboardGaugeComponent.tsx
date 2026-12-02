@@ -21,12 +21,21 @@ import DashboardVariableInterpolation from "Common/Utils/Dashboard/VariableInter
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import GaugeWidgetView from "./GaugeWidgetView";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
+import { isMetricWidgetQuerySet } from "./MetricWidgetQuery";
 import {
   aggregateValues,
   collectDataPoints,
   getNumericValues,
   getResultsErrorMessage,
 } from "./ValueWidgetData";
+import { RetiredCloudMetricCorner } from "../../Metrics/RetiredCloudMetricNotice";
+import { getRetiredCloudMetricNoticesOfWidget } from "Common/Utils/Metrics/RetiredCloudMetricChartMoves";
+import { RetiredCloudMetricNotice as RetiredCloudMetricNoticeData } from "Common/Utils/Metrics/RetiredCloudMetricMoves";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardGaugeComponent;
@@ -174,37 +183,52 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
       return item.name?.toString() === metricName;
     })?.unit || "";
 
-  const isConfigured: boolean = Boolean(
-    props.component.arguments.metricQueryConfig?.metricQueryData?.filterData &&
-      Object.keys(
-        props.component.arguments.metricQueryConfig.metricQueryData.filterData,
-      ).length > 0,
+  const isConfigured: boolean = isMetricWidgetQuerySet(
+    props.component.arguments.metricQueryConfig,
   );
 
+  // Until a metric is picked: a click only where it opens the settings.
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.Metric,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
+
+  /*
+   * A query of a metric its cloud deprecates says so in the tile's corner
+   * (#10027), as a chart says it in a line.
+   */
+  const retiredMetricNotices: Array<RetiredCloudMetricNoticeData> =
+    useMemo(() => {
+      return getRetiredCloudMetricNoticesOfWidget(props.component);
+    }, [props.component]);
+
   return (
-    <GaugeWidgetView
-      widthInPx={props.dashboardComponentWidthInPx}
-      heightInPx={props.dashboardComponentHeightInPx}
-      componentId={props.componentId?.toString() || ""}
-      isLoading={isLoading}
-      hasEverLoaded={metricResults.length > 0}
-      error={error}
-      value={aggregatedValue}
-      noDataMessage={
-        getResultsErrorMessage(metricResults) ||
-        translationKey("No data for the selected time range")
-      }
-      isConfigured={isConfigured}
-      setupTitle={translationKey("Gauge Widget")}
-      setupMessage={translationKey("Click to configure metric")}
-      title={props.component.arguments.gaugeTitle}
-      rawUnit={rawUnit}
-      metricName={metricName}
-      minValue={props.component.arguments.minValue ?? 0}
-      maxValue={props.component.arguments.maxValue ?? 100}
-      warningThreshold={props.component.arguments.warningThreshold}
-      criticalThreshold={props.component.arguments.criticalThreshold}
-    />
+    <RetiredCloudMetricCorner notices={retiredMetricNotices}>
+      <GaugeWidgetView
+        hasCornerMark={retiredMetricNotices.length > 0}
+        widthInPx={props.dashboardComponentWidthInPx}
+        heightInPx={props.dashboardComponentHeightInPx}
+        componentId={props.componentId?.toString() || ""}
+        isLoading={isLoading}
+        hasEverLoaded={metricResults.length > 0}
+        error={error}
+        value={aggregatedValue}
+        noDataMessage={
+          getResultsErrorMessage(metricResults) ||
+          translationKey("No data for the selected time range")
+        }
+        isConfigured={isConfigured}
+        setupTitle={translationKey("Gauge Widget")}
+        setupMessage={setupMessage}
+        title={props.component.arguments.gaugeTitle}
+        rawUnit={rawUnit}
+        metricName={metricName}
+        minValue={props.component.arguments.minValue ?? 0}
+        maxValue={props.component.arguments.maxValue ?? 100}
+        warningThreshold={props.component.arguments.warningThreshold}
+        criticalThreshold={props.component.arguments.criticalThreshold}
+      />
+    </RetiredCloudMetricCorner>
   );
 };
 

@@ -1,11 +1,14 @@
 import PageComponentProps from "../../PageComponentProps";
 import AppLink from "../../../Components/AppLink/AppLink";
+import PipelineLastError from "../../../Components/DataObservability/PipelineLastError";
 import TableDashboards from "../../../Components/DataObservability/TableDashboards";
+import TableLineageDiagram from "../../../Components/DataObservability/TableLineageDiagram";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { getRunStatePill } from "../Pipelines";
 import { useTableViewContext } from "./TableViewContext";
 import DataAssetLineage from "Common/Models/DatabaseModels/DataAssetLineage";
+import { readDataAssetColumns } from "Common/Types/DataObservability/DataAssetColumn";
 import DataAssetLineageSource from "Common/Types/DataObservability/DataAssetLineageSource";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -14,16 +17,18 @@ import ObjectID from "Common/Types/ObjectID";
 import Column from "Common/UI/Components/ModelTable/Column";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import SelectEntityField from "Common/UI/Types/SelectEntityField";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useMemo } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 function tableLink(
   id: ObjectID | undefined,
   key: string | undefined,
 ): ReactElement {
   if (!id) {
-    return <span className="text-sm text-gray-500">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -40,7 +45,25 @@ function tableLink(
 }
 
 /*
- * Where the table's data comes from and where it goes: the tables it is
+ * What the Seen In column reads of an edge: the pipeline behind it by what a
+ * relation reads of it - its name, and how and when its latest run went -
+ * and its id, to read a failed run's error from the pipeline itself
+ * (PipelineLastError). The error, free text, was read through the relation
+ * too, which the server refused for both lists whole (#10238's guard).
+ */
+export const LINEAGE_SEEN_IN_FIELD: SelectEntityField<DataAssetLineage> = {
+  dataPipeline: {
+    jobName: true,
+    lastRunState: true,
+    lastRunStartedAt: true,
+  },
+  dataPipelineId: true,
+};
+
+/*
+ * Where the table's data comes from and where it goes. First as a diagram,
+ * a few steps each way with how each table and pipeline is now
+ * (TableLineageDiagram); then one step each way as lists: the tables it is
  * built from - or the pipeline that writes it from data OneUptime does not
  * watch - and the tables built from it. Each edge says where it was seen:
  * a pipeline's run (OpenLineage, dbt), with how its latest run went, so a
@@ -52,17 +75,18 @@ const TableLineagePage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
-  const { dataAssetId } = useTableViewContext();
+  const { dataAssetId, dataAsset } = useTableViewContext();
+  // Its columns in its own order: a column of it can be followed in the diagram.
+  const columnOrder: Array<string> = useMemo((): Array<string> => {
+    return readDataAssetColumns(dataAsset?.columns).map(
+      (column: { name: string }): string => {
+        return column.name;
+      },
+    );
+  }, [dataAsset]);
 
   const seenInColumn: Column<DataAssetLineage> = {
-    field: {
-      dataPipeline: {
-        jobName: true,
-        lastRunState: true,
-        lastRunStartedAt: true,
-        lastErrorMessage: true,
-      },
-    },
+    field: LINEAGE_SEEN_IN_FIELD,
     title: "Seen In",
     type: FieldType.Element,
     disableSort: true,
@@ -93,7 +117,7 @@ const TableLineagePage: FunctionComponent<
       }
 
       if (!edge.dataPipeline) {
-        return <span className="text-sm text-gray-500">-</span>;
+        return <TableEmptyValue />;
       }
 
       return (
@@ -113,11 +137,11 @@ const TableLineagePage: FunctionComponent<
               <></>
             )}
           </div>
-          {edge.dataPipeline.lastRunState === "FAIL" &&
-          edge.dataPipeline.lastErrorMessage ? (
-            <span className="block max-w-md truncate text-xs text-red-600">
-              {edge.dataPipeline.lastErrorMessage}
-            </span>
+          {edge.dataPipeline.lastRunState === "FAIL" && edge.dataPipelineId ? (
+            <PipelineLastError
+              pipelineId={edge.dataPipelineId}
+              runStartedAt={edge.dataPipeline.lastRunStartedAt}
+            />
           ) : (
             <></>
           )}
@@ -133,9 +157,11 @@ const TableLineagePage: FunctionComponent<
     getElement: (edge: DataAssetLineage): ReactElement => {
       return (
         <span className="whitespace-nowrap text-sm text-gray-700">
-          {edge.lastSeenAt
-            ? OneUptimeDate.fromNow(OneUptimeDate.fromString(edge.lastSeenAt))
-            : "-"}
+          {edge.lastSeenAt ? (
+            OneUptimeDate.fromNow(OneUptimeDate.fromString(edge.lastSeenAt))
+          ) : (
+            <TableEmptyValue />
+          )}
         </span>
       );
     },
@@ -143,6 +169,10 @@ const TableLineagePage: FunctionComponent<
 
   return (
     <div className="space-y-5">
+      <TableLineageDiagram
+        dataAssetId={dataAssetId}
+        columnOrder={columnOrder}
+      />
       <TableDashboards dataAssetId={dataAssetId} />
       <ModelTable<DataAssetLineage>
         modelType={DataAssetLineage}
@@ -220,7 +250,7 @@ const TableLineagePage: FunctionComponent<
         columns={[
           {
             field: { downstreamDataAsset: { assetKey: true } },
-            title: "Table",
+            title: "Table (database object)",
             type: FieldType.Element,
             disableSort: true,
             getElement: (edge: DataAssetLineage): ReactElement => {

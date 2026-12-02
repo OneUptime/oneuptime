@@ -11,7 +11,6 @@ import { ScheduledMaintenanceFeedEventType } from "../../../Models/DatabaseModel
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import WorkspaceProjectAuthToken, {
-  MattermostMiscData,
   MicrosoftTeamsMiscData,
   SlackMiscData,
 } from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -70,6 +69,9 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import ProjectMembership from "../TeamMember/ProjectMembership";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../TeamMember/PendingInviteeProfiles";
 import MattermostUtil, {
   MattermostChannel,
   MattermostRequestError,
@@ -78,6 +80,7 @@ import MattermostUtil, {
 import MattermostConnection, {
   MattermostConnectionData,
 } from "./Mattermost/MattermostConnection";
+import MattermostTeams from "./Mattermost/MattermostTeams";
 import MicrosoftTeamsUtil from "./MicrosoftTeams/MicrosoftTeams";
 import SlackAccountByEmail, {
   SlackEmailAccount,
@@ -371,7 +374,7 @@ const RECORD_KINDS: Record<WorkspaceChannelRecordType, ChannelRecordKind> = {
     },
   },
   [WorkspaceChannelRecordType.ScheduledMaintenance]: {
-    noun: "scheduled maintenance event",
+    noun: "maintenance event",
     findReadable: async (data: {
       id: ObjectID;
       props: DatabaseCommonInteractionProps;
@@ -486,7 +489,11 @@ interface ProjectMattermostConnection {
   authToken: string;
   botUserId: string;
   serverUrl: string;
-  teamName: string;
+  // Its teams, which a channel's address names (MattermostTeams).
+  projectAuth: Pick<
+    WorkspaceProjectAuthToken,
+    "miscData" | "workspaceProjectId"
+  >;
 }
 
 export default class WorkspaceChannelMembers {
@@ -791,7 +798,10 @@ export default class WorkspaceChannelMembers {
             });
           } catch (err) {
             return SlackChannelMembersError.isNotConnected(err)
-              ? { channelState: WorkspaceChannelState.NotConnected }
+              ? {
+                  channelState:
+                    WorkspaceChannelMembers.getChannelStateOfError(err),
+                }
               : { outcome: WorkspaceChannelAddOutcome.TryAgain };
           }
 
@@ -950,6 +960,7 @@ export default class WorkspaceChannelMembers {
       channelUrl: WorkspaceChannelMembers.getMattermostChannelUrl({
         connection: connection,
         channelName: facts.name,
+        teamId: facts.teamId || data.channel.teamId,
       }),
     };
   }
@@ -975,6 +986,19 @@ export default class WorkspaceChannelMembers {
         userIds: data.people,
       });
 
+    /*
+     * Someone only invited to the project - not added, as not a member yet
+     * - is named as the project knows them: the name typed for them, else
+     * their address, never their account's own name (#9823).
+     */
+    const withheld: Map<string, WithheldProfile> =
+      await PendingInviteeProfiles.readWithheldProfilesInProject({
+        userIds: data.people.map((userId: ObjectID): string => {
+          return userId.toString();
+        }),
+        projectId: data.projectId,
+      });
+
     const answer: WorkspaceChannelAddAnswer = { results: [] };
 
     for (const userId of data.people) {
@@ -995,7 +1019,13 @@ export default class WorkspaceChannelMembers {
 
       answer.results.push({
         userId: userId.toString(),
-        name: user?.name?.toString() || user?.email?.toString() || "Someone",
+        name:
+          PendingInviteeProfiles.getNameInProject({
+            userId: userId,
+            name: user?.name,
+            email: user?.email,
+            withheld: withheld,
+          }) || "Someone",
         outcome: attempt.outcome,
       });
     }
@@ -1395,6 +1425,15 @@ export default class WorkspaceChannelMembers {
   private static getChannelStateOfError(err: unknown): WorkspaceChannelState {
     if (SlackChannelMembersError.isChannelGone(err)) {
       return WorkspaceChannelState.Unreachable;
+    }
+
+    /*
+     * The channel's workspace no longer has OneUptime - an Enterprise
+     * organization's installation removed from it - not the project's whole
+     * connection gone: its other workspaces still work.
+     */
+    if (SlackChannelMembersError.isWorkspaceNotAdded(err)) {
+      return WorkspaceChannelState.WorkspaceNotAdded;
     }
 
     if (SlackChannelMembersError.isNotConnected(err)) {
@@ -1991,15 +2030,12 @@ export default class WorkspaceChannelMembers {
     try {
       const connection: MattermostConnectionData =
         MattermostConnection.fromAuthToken(projectAuth.authToken);
-      const miscData: MattermostMiscData | undefined = projectAuth.miscData as
-        | MattermostMiscData
-        | undefined;
 
       return {
         authToken: projectAuth.authToken,
         botUserId: connection.botUserId,
         serverUrl: connection.serverUrl,
-        teamName: miscData?.teamName || "",
+        projectAuth: projectAuth,
       };
     } catch (err) {
       logger.error(err);
@@ -2007,13 +2043,18 @@ export default class WorkspaceChannelMembers {
     }
   }
 
+  // A channel's address: on the server, in the team the channel is in.
   private static getMattermostChannelUrl(data: {
     connection: ProjectMattermostConnection;
     channelName: string;
+    teamId: string | undefined;
   }): string | null {
     return WorkspaceChannelLinkUtil.getMattermostChannelUrl({
       serverUrl: data.connection.serverUrl,
-      teamName: data.connection.teamName,
+      teamName: MattermostTeams.getTeamNameOfChannel({
+        projectAuth: data.connection.projectAuth,
+        teamId: data.teamId,
+      }),
       channelName: data.channelName,
     });
   }
@@ -2229,6 +2270,7 @@ export default class WorkspaceChannelMembers {
       WorkspaceChannelMembers.getMattermostChannelUrl({
         connection: data.connection,
         channelName: data.channel.name,
+        teamId: data.channel.teamId,
       });
 
     if (!MattermostConnection.isMattermostId(data.channel.id)) {
@@ -2254,12 +2296,23 @@ export default class WorkspaceChannelMembers {
       });
     }
 
-    // Its address goes by its name now: somebody may have renamed it since.
+    /*
+     * Its address goes by its name now - somebody may have renamed it since
+     * - else by the name stored, and always in the team Mattermost says it
+     * is in: never another team's address for it.
+     */
+    const teamId: string | undefined = facts.teamId || data.channel.teamId;
     const url: string | null =
       WorkspaceChannelMembers.getMattermostChannelUrl({
         connection: data.connection,
         channelName: facts.name,
-      }) || storedUrl;
+        teamId: teamId,
+      }) ||
+      WorkspaceChannelMembers.getMattermostChannelUrl({
+        connection: data.connection,
+        channelName: data.channel.name,
+        teamId: teamId,
+      });
     const isPrivate: boolean | null =
       facts.type === "P" ? true : facts.type === "O" ? false : null;
 

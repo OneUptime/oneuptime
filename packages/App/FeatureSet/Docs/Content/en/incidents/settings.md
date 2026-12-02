@@ -15,24 +15,17 @@ Open **Incidents** from the **Products** menu in the top bar, then expand **Sett
 
 | Page                     | What you do there                                                                            |
 | ------------------------ | -------------------------------------------------------------------------------------------- |
-| **Incident State**       | Add, rename, recolor and reorder the states an incident moves through.                       |
-| **Incident Severity**    | Add, rename, recolor and reorder severity levels.                                            |
-| **Incident Templates**   | Pre-fill a whole incident — title, description, resources, on-call policies, owners, labels. |
-| **Note Templates**       | Reusable text for public and private notes.                                                  |
-| **Postmortem Templates** | Reusable postmortem structures.                                                              |
-| **Postmortem Statuses** | The statuses a postmortem moves through, from Not Started to Completed. |
-| **Custom Fields**        | Define extra fields that appear on every incident.                                           |
-| **Incident Roles**       | Define the roles you assign responders to, such as Incident Commander.                       |
-| **Measurements**         | Time how long things take, like time to acknowledge or time to resolve, on every incident.    |
-| **Linked Alerts**        | Choose whether the alerts linked to an incident are acknowledged and resolved along with it. Both are on for new projects. |
-| **Episode Membership**   | Choose whether an incident can be in only one episode. Off by default. |
+| **States & Severities** | Add, rename, recolor and reorder incident states and severities, and choose whether manually declared incidents start acknowledged. |
+| **Templates & Notes** | Manage incident templates, note templates, public note approval, subscriber notification defaults, and postmortem templates and statuses. |
+| **Fields & Workflow** | Configure custom fields, incident roles, measurements, linked alert behavior, and episode membership rules. |
 | **Numbering**            | The text in front of incident and episode numbers, such as `INC-` in `INC-42`, and the number the next one gets. |
+| **Data Retention**       | How long resolved incidents are kept before they are deleted. All are kept until you choose a length. |
 
-What OneUptime AI does on its own is not set here: it has a section of its own, **Incidents → AI**, at routes beginning `/dashboard/{projectId}/incidents/ai/`. Its **Settings** page switches investigating new incidents, fixing them automatically (off until you turn it on), and drafting postmortems on or off, each saving as soon as you flip it; the AI rules that narrow which incidents are investigated and fixed, and with which code repositories and pull requests, the postmortem rules that choose which resolved incidents get a draft and the templates it follows, and the optional limits AI works under, are folded under **More settings**, and none apply until you set them. **Insights** and **Logs** are next to it: what AI learned from your incidents, and everything it did. See [AI SRE](/docs/ai/ai-sre).
+What OneUptime AI does on its own is not set here: it has a section of its own, **Incidents → AI**, at routes beginning `/dashboard/{projectId}/incidents/ai/`. Its **Settings** page switches investigating new incidents, fixing them automatically (off until you turn it on), and drafting postmortems on or off, each saving as soon as you flip it; the AI rules that narrow which incidents are investigated and fixed, and with which code repositories and pull requests, the postmortem rules that choose which resolved incidents get a draft and the templates it follows, and the optional limits AI works under, are folded under **More settings**, and none apply until you set them. **Insights** and **Activity** are next to it: what AI learned from your incidents, and everything it did. See [AI SRE](/docs/ai/ai-sre).
 
 **Incident State** and **Incident Severity** are covered in depth on [Incident States & Severities](/docs/incidents/states-and-severities) — the rest of this page picks up from **Incident Templates**. Forms that let people outside your team report incidents are a product of their own: see [Forms](/docs/forms/index). Tools that open incidents on their own, such as [Huntress](/docs/integrations/huntress), are set up as workflows.
 
-Expand **Rules** and you get eight more pages: **Grouping Rules**, **On-Call Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **SLA Rules** and **Reminder Rules**. Those are covered further down.
+Expand **Rules** and you get nine more pages: **Grouping Rules**, **On-Call Rules**, **Owner Rules**, **Runbook Rules**, **Privacy Rules**, **Label Rules**, **SLA Rules**, **Reminder Rules** and **Audit Logs**: who created, changed or deleted any of these rules, what they changed and when, deleted rules included. The rules are covered further down.
 
 ## Incident templates
 
@@ -62,7 +55,7 @@ A few quick rules:
 - The template list shows only **Name** and **Description**. Rows are not editable or deletable from the list — open a template (`/dashboard/{projectId}/incidents/settings/templates/{modelId}`) to change it.
 - Everyone who can edit a template can change its details and its affected resources, **Initial Incident State** and **Change Monitor Status to** included: Project Owners, Project Admins and Project Members, Incident Admins and Incident Members, and a role with **Edit Incident Template**.
 - Templates support JSON import and export, so you can move one between projects.
-- With no templates, the list says **No incident templates found** with **Create Incident Template** right under it.
+- With no templates, the list says **No incident templates yet** with **Create Incident Template** right under it.
 - With no templates either, **Create from Template** on the incidents list opens a **No Incident Templates** dialog that says where templates are made, and its **Create Template** button opens **Incidents → Settings → Incident Templates**.
 
 ### How a template gets applied
@@ -79,7 +72,7 @@ flowchart TB
     merge --> incident
 ```
 
-- **In the dashboard** — the **Create from Template** button on the incidents list opens a **Select Incident Template** picker, and the declare page reads the template from the `incidentTemplateId` query string parameter, then pre-fills the form with the template plus its owner teams and owner users. Its **Details** step follows the template's [custom fields on create](#custom-fields-on-create). The owners become the incident's owners without being notified, once the incident's Slack and Microsoft Teams channels exist, so a notification rule that invites incident owners to a new channel invites them too.
+- **In the dashboard** — the **Create from Template** button on the incidents list opens a **Select Incident Template** picker, and the declare page reads the template from the `incidentTemplateId` query string parameter, then pre-fills the form with the template plus its owner teams and owner users. Its **Details** step follows the template's [custom fields on create](#custom-fields-on-create). The owners become the incident's owners without being notified, before the incident's Slack and Microsoft Teams channels are created, so a notification rule that asks who owns the incident matches them, and one that invites incident owners to a new channel invites them too.
 - **On the server** — a [form](/docs/forms/on-submit#the-incident-template) that has an **Incident Template**, and a workflow's **Create One Incident** step with an **Incident Template** picked, declare the incident from the template on the server. The step reads the template as a Project Admin of the workflow's project, so a template from another project, or one that was deleted, is refused, and on a plan that doesn't include incident templates the step is refused with the plan it needs. The template's owners become the incident's owners, as they do on the dashboard. See [Declaring an incident from a template](/docs/workflows/components#declaring-an-incident-from-a-template).
 
 An incident declared on the server records the template in `createdIncidentTemplateId`. Only OneUptime sets that column, for a form or a workflow step that names a template: an API key or a signed-in user cannot, and a request that sends `createdIncidentTemplateId` is refused. To declare from a template over the API, read it from `/api/incident-templates` and send its values in the request.
@@ -163,6 +156,33 @@ The same list, button and `{{` come with the other templates that have variables
 
 Note templates surface where you actually need them: the **Acknowledge Incident** and **Resolve Incident** confirmation dialogs both offer **Select Note Template** above the **Public Note** field, folded under **Add a public note**. See [Incident Notes, Owners & Feed](/docs/incidents/notes-owners-and-feed) for how public and private notes differ.
 
+## Public note approval
+
+**Public Note Approval** has public notes on incidents and incident episodes approved before they are published, for the updates that need a second pair of eyes before customers read them. It is off in every project until you turn it on.
+
+:::steps
+1. Go to **Incidents → Settings → Public Note Approval** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+2. Under **Who Approves**, click **Add Approval Step** and pick the step's **Approvers**: people, teams or both, any one of whom can approve a note for the step. A **Name**, such as Legal, is optional: notes waiting for the step show it.
+3. Turn on **Require approval before public notes are published**. From then on, a new public note, and an edit of a published one, waits until it is approved.
+:::
+
+Most projects need one step. Add another when a note needs a second approval, for example from your legal team after your support lead. Steps are approved in the order of the list, which you drag to reorder, and a note is published when the last one approves it.
+
+- **Every step names somebody.** A step needs at least one person or team, and approval cannot be turned on until a step names somebody.
+- **The last step stays while approval is on.** To delete it, turn approval off first, or add another step.
+- **Changes count at once.** Who may approve is read when somebody decides, and notes already waiting follow your changes. When you add, delete or reorder steps, or change who a step names, whoever can now approve a waiting note and was not asked about it yet is asked, by their notification settings, and so is somebody who joins a team named on the step a note waits for. Nobody is asked twice about the same step of a note. Somebody taken off the step, or out of its team, can no longer decide on the note, and their Slack, Microsoft Teams or Mattermost message about it says so. A note keeps the approvals it has.
+- **Nobody approves their own note, or two steps of one note.** Whoever sent a note for approval cannot approve or reject it, and whoever approved one of its steps cannot approve another.
+
+Only Project Owners and Project Admins can change these settings, and everyone who reads the notes can see who approves them. **Scheduled Maintenance → Settings → Public Note Approval** is the same page for maintenance events, with a switch and steps of its own. What a note does while it waits, and how approvers decide, is under [Public note approval](/docs/incidents/notes-owners-and-feed#public-note-approval).
+
+## Subscriber notifications
+
+When someone declares an incident, **Notify Status Page Subscribers** starts ticked, so status page subscribers hear about the incident unless the person declaring it unticks the box. If your team works on an incident before anyone outside hears of it, start the box unticked instead: go to **Incidents → Settings → Subscriber Notifications** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) and turn off **Notify status page subscribers by default**. It is on in every project until you turn it off, and it saves as soon as you flip it. Only Project Owners and Project Admins can change it; for everyone else the switch is locked and says which permission it needs.
+
+While it is off, the box starts unticked on **Declare New Incident**, whether the incident is declared from the incidents list, a template, an alert or a monitor, and its description says it is unticked by default in this project. Subscribers are told only when the person declaring ticks it. On the summary, before you submit, its **No** has **Change to Yes** beside it, which ticks the box without going back to **Resources Affected**. It is not offered for a private incident, which no status page shows. The switch changes only where the box starts: the incident records what the box was left at, and one declared without notifying stays quiet, as [Declaring an Incident](/docs/incidents/declaring-incidents) describes.
+
+Slack's and Microsoft Teams' incident forms ask too: their box starts as the switch says, the incident is declared as it is left, and the message that confirms it says whether status page subscribers will be notified, naming the status pages, or why not. An incident declared by asking OneUptime AI follows the switch: nothing there asks about subscribers, so while the switch is off it is declared without notifying them, and you can tell them later with a public note. Incidents created any other way — by monitors, or through the API, Terraform or workflows — keep their own `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated`, which notifies subscribers unless it is `false`. Over the API, the switch is the project's `notifyStatusPageSubscribersOfNewIncidentsByDefault`.
+
 ## Postmortem templates
 
 A postmortem template is the skeleton of the write-up you produce after an incident — your headings, your prompts, your standing questions — so every review in the project follows the same shape.
@@ -206,7 +226,7 @@ Each definition has:
 - **Include in Subscriber Notifications** — under **More fields**. Sends the field and its value to status page subscribers with the incident's messages: the default email, Slack and Microsoft Teams messages and webhooks, but not SMS. Subscribers are usually outside your team, so only turn it on for fields that are safe to share. See [Incident custom fields in notifications](/docs/status-pages/subscribers#incident-custom-fields-in-notifications).
 - **Template Variable** — the key a template reaches the field by, `{{incident.customFields.<key>}}`, in note templates and custom subscriber notification templates. It is made from the field's name when the field is created — lowercase letters, digits and underscores, so `Expected Resolution` becomes `expected_resolution`, with `_2`, `_3` and so on added when another field already has the key — and it does not change when the field is renamed. Nobody sets it by hand: the API ignores a value sent for it. Templates written with the older `{{customFields.<key>}}` keep working. You never need to look it up: the editors that place it — a note template's **Note** and a status page's custom subscriber notification templates for incident events — list every field's variable under **Template variables**, by the field's name. A field's **Edit** form also shows it, read only, at the bottom of **More fields**, with a button that copies it.
 
-**Order**, **Show on Create**, **Required on Create**, **Include in Subscriber Notifications** and **Template Variable** exist on incident custom fields only. The custom fields of monitors, alerts, scheduled maintenance events and the other resources do not have them.
+**Order**, **Show on Create**, **Required on Create**, **Include in Subscriber Notifications** and **Template Variable** exist on incident custom fields only. The custom fields of monitors, alerts, maintenance events and the other resources do not have them.
 
 Definitions live in their own model; the values live on the incident itself in the `customFields` column. On a single incident you fill them in from **Custom Fields** in the incident side menu (`/dashboard/{projectId}/incidents/{incidentId}/custom-fields`), where the fields are listed in their **Order**. Incident templates keep values for the same fields in their own `customFields`.
 
@@ -332,7 +352,7 @@ When you save, a renamed option and a value you pick an option for are moved: on
 
 An incident whose value its field no longer offers shows the value, marked _no longer an option_, on its **Custom Fields** page and in the incidents list. Editing its other fields keeps it; pick another option to change it.
 
-The custom fields of every other resource work the same way: monitors, alerts, scheduled maintenance events, status pages, on-call policies, teams, team members and inventory items. Renaming an option of a monitor field, or adding one, does the same to the incident, alert and scheduled maintenance fields that copy it (see [Fields copied from a monitor](#fields-copied-from-a-monitor)), so they keep offering every value they copy.
+The custom fields of every other resource work the same way: monitors, alerts, maintenance events, status pages, on-call policies, teams, team members and inventory items. Renaming an option of a monitor field, or adding one, does the same to the incident, alert and scheduled maintenance fields that copy it (see [Fields copied from a monitor](#fields-copied-from-a-monitor)), so they keep offering every value they copy.
 
 Through the API, send the new list as `dropdownOptions`, and the renames in `miscDataProps`:
 
@@ -351,7 +371,7 @@ Each `to` must be one of the field's options once it is saved, and each `from` c
 
 The settings are on the `oneuptime_incident_custom_field` resource as `sort_order`, `show_on_create`, `is_required_on_create` and `include_in_subscriber_notifications`. `variable_key` is read-only: the key OneUptime made when the field was created.
 
-Leave `sort_order` out and a new field goes to the end of the list. Give it the number another field already has and it takes that place, while the fields in the way move one place along. A number no other field has is kept as you wrote it.
+Leave `sort_order` out and a new field goes to the end of the list. A number you give is kept as you wrote it, and no other field moves for it, even when another field already has it: of the two, the older is shown first.
 
 ## Measurements
 
@@ -366,7 +386,7 @@ flowchart TB
     resolved -->|"Time to postmortem"| postmortem["The postmortem is published"]
 ```
 
-Alerts and scheduled maintenance events have the same feature, at **Alerts → Settings → Measurements** and **Scheduled Maintenance → Settings → Measurements**. Everything below applies to all three, with each one's own moments.
+Alerts and maintenance events have the same feature, at **Alerts → Settings → Measurements** and **Scheduled Maintenance → Settings → Measurements**. Everything below applies to all three, with each one's own moments.
 
 ### Ready-made measurements
 
@@ -447,7 +467,7 @@ Each incident's page shows its own measurements in a **Measurements** card, righ
 
 A measurement whose start or end you change keeps showing its old value on each incident until OneUptime has worked it out again, as its chart does. Right after a state change from the incident's header, the card reads the new values as soon as OneUptime has worked them out, usually at once.
 
-Alerts and scheduled maintenance events have the same card on their pages. For a maintenance event, **Not reached** comes once the event has ended: once it is in the ended or the completed state, or in a state of your own placed after the ended state. Its moments follow the same places: **The maintenance starts**, **ends** and **is completed** are the moves into a state where the event is in progress, over or complete from one where it was not - so an event completed straight from the ongoing state ends there, an event moved from the ended state straight into a state of your own placed after the completed state is completed there, and moving on from the completed state to such a state completes nothing again. See [Scheduled maintenance events](/docs/status-pages/subscribers#scheduled-maintenance-events). The card is left out when no enabled measurement has **Show on incident pages** on, and for someone who may not read measurements.
+Alerts and maintenance events have the same card on their pages. For a maintenance event, **Not reached** comes once the event has ended: once it is in the ended or the completed state, or in a state of your own placed after the ended state. Its moments follow the same places: **The maintenance starts**, **ends** and **is completed** are the moves into a state where the event is in progress, over or complete from one where it was not - so an event completed straight from the ongoing state ends there, an event moved from the ended state straight into a state of your own placed after the completed state is completed there, and moving on from the completed state to such a state completes nothing again. See [Maintenance events](/docs/status-pages/subscribers#maintenance-events). The card is left out when no enabled measurement has **Show on incident pages** on, and for someone who may not read measurements.
 
 ### Impact Started At, and why it is blank
 
@@ -503,7 +523,7 @@ A new project starts with one role, **Incident Commander**, the person in charge
 
 Add the other roles your team uses, such as Responder, Communications Lead or Scribe, with **Create Incident Role**. The form is one page: a name and a description, then **More fields**, folded, with **Allow Multiple Users**, the role's icon and its colour. A new role's colour is already picked, one the roles in the list don't use yet, and the icon is optional, so you only open **More fields** to change them. A role is held by one person per incident unless you turn on **Allow Multiple Users**. Projects created by earlier versions of OneUptime also started with Responder, Communications Lead and Observer. They keep them until you delete them.
 
-Roles are definitions only. You assign people to them per incident — the declare wizard asks on its **On-Call & Roles** step, with an **Assign Incident Roles** field, and each incident has a **Roles** page in its side menu. A monitor's criteria and an incident grouping rule can pick people for them ahead of time. Every one of these forms asks with the same cards, one per role: a role tagged **Primary** is Incident Commander or another primary role, and a role that takes one person drops its picker once it has one. On an incident's **Roles** card, a role that takes several people offers **Add More**.
+Roles are definitions only. You assign people to them per incident — the declare wizard asks on its **On-Call & Roles** step, with an **Assign Incident Roles** field, and each incident has a **Roles** page in its side menu. A monitor's criteria and an incident grouping rule can pick people for them ahead of time. Every one of these forms asks with the same cards, one per role: a role tagged **Primary** is Incident Commander or another primary role, and a role that takes one person drops its picker once it has one. On an incident's **Roles** card, a role that takes several people offers **Add More**. **Reassign** hands a role from the person who holds it to someone else in one step, and needs permission to change the incident's roles (**Edit Incident Member** in a custom role); **Remove** takes someone off a role, and needs **Delete Incident Member**. A button whose permission does not reach this incident, because it is limited to some labels or to the incidents you own, is locked and says why.
 
 ### Archiving a role
 
@@ -533,7 +553,7 @@ The dialog says what is wrong before you save, and the API refuses the same pref
 
 Project Owners, Project Admins and anyone with **Edit Project** can change the prefixes. Everyone else sees them with the **Update** button locked.
 
-Alerts and scheduled maintenance events have the same page: **Alerts → Settings → Numbering** for alert and alert episode numbers (`ALT-` and `AE-` for new projects), and **Scheduled Maintenance → Settings → Numbering** for event numbers (`SM-`). In all three, the page's old addresses still work and open **Numbering**: **More Settings** (`…/settings/more`) and **Number Prefix** (`…/settings/number-prefix`).
+Alerts and maintenance events have the same page: **Alerts → Settings → Numbering** for alert and alert episode numbers (`ALT-` and `AE-` for new projects), and **Scheduled Maintenance → Settings → Numbering** for event numbers (`SM-`). In all three, the page's old addresses still work and open **Numbering**: **More Settings** (`…/settings/more`) and **Number Prefix** (`…/settings/number-prefix`).
 
 ## Next numbers
 
@@ -559,7 +579,7 @@ The dialog says what is wrong before you save, and only the numbers you changed 
 
 Project Owners, Project Admins and anyone with **Edit Project** can change the next numbers, as they can the prefixes. Everyone else sees them with the **Update** button locked.
 
-Alerts and scheduled maintenance events have the same card on their **Numbering** pages: **Next Alert Number** and **Next Alert Episode Number**, and **Next Scheduled Maintenance Number**. [Import from another tool](/docs/moving-to-oneuptime/incident-io) brings your setup over, not your past incidents, so it leaves the numbers as they are: set the next numbers before the first incident is declared in OneUptime.
+Alerts and maintenance events have the same card on their **Numbering** pages: **Next Alert Number** and **Next Alert Episode Number**, and **Next Scheduled Maintenance Number**. [Import from another tool](/docs/moving-to-oneuptime/incident-io) brings your setup over, not your past incidents, so it leaves the numbers as they are: set the next numbers before the first incident is declared in OneUptime.
 
 ## Linked alert switches
 
@@ -573,6 +593,31 @@ Both are on for new projects; a project created before they were on by default k
 ## Episode membership
 
 An incident can be in several episodes at once. **Incidents → Settings → Episode Membership** (`/dashboard/{projectId}/incidents/settings/episode-membership`) has one switch, **An incident can be in only one episode**: while it is on, an incident that is in an episode is not added to another one, from the dashboard, the API, a workflow or a grouping rule, until it is removed from that episode. It is off until you turn it on, and it saves as soon as you flip it. Only Project Owners and Project Admins can change it; for everyone else the switch is locked and says which permission it needs. Turning it on takes no incident out of an episode. [One episode per incident](/docs/incidents/episodes#one-episode-per-incident) has what each way of adding does while it is on.
+
+## On-Call Policy
+
+Selecting an on-call policy when declaring an incident is optional by default. **Incidents → Settings → Fields & Workflow → On-Call Policy** (`/dashboard/{projectId}/incidents/settings/on-call-policy`) has one switch, **Require an on-call policy when declaring an incident**: while it is on, anyone declaring an open incident by hand — in the dashboard, Slack or Microsoft Teams — must pick at least one on-call policy, or declare from an incident template that already sets one. It is off until you turn it on, and it saves as soon as you flip it. Only Project Owners and Project Admins can change it; for everyone else the switch is locked and says which permission it needs. Turning it on requires at least one active on-call policy in the project, and while it is on the last active policy cannot be deleted or archived. Recording an incident that starts already acknowledged or resolved still leaves on-call policies optional, and incidents opened by monitors, rules, workflows, forms or the API are not affected. While it is on, **Start incidents declared by hand acknowledged** has no effect because every open incident declared by hand pages an on-call policy. Over the API, the switch is the project's `requireOnCallPolicyWhenDeclaringIncident`.
+
+## Data retention
+
+Resolved incidents stay until someone deletes them, each with its state timeline, notes, feed and notification logs, so a busy project's database keeps growing. **Incidents → Settings → Data Retention** (`/dashboard/{projectId}/incidents/settings/data-retention`) deletes them once they have been resolved for long enough. Its **Resolved Incidents** card asks **Delete after**: **Never**, where every project starts, or a length from 30 days to 3 years. It saves as soon as you pick, and a length that deletes more than before asks first, with **Delete old incidents**. The question says how many incidents go now, such as **This deletes 4,512 incidents now.**, or **Nothing is old enough to delete yet.**; past 10,000 it says the change deletes more than that.
+
+Every hour, each incident resolved for longer than that is deleted with everything attached to it: its state timeline, notes, feed, owners, notification logs and on-call runs, and the files attached to its notes and its postmortem. A file stays while something else still uses it, such as a note of another incident. Deleting an incident yourself takes those files with it the same way. The length counts from the incident's last state change, so one that was open for a year and resolved last week stays the whole length. An episode is deleted once it has been resolved as long and none of its incidents are left. Status pages stop showing deleted incidents, nothing deleted can be brought back, and incident numbers are never given out again. A project with years of resolved incidents catches up over a few hourly runs.
+
+However long ago it was resolved, an incident stays:
+
+- while it is not resolved;
+- while **Keep incidents with a completed postmortem** is on and its postmortem is in one of the **Postmortem statuses that keep an incident**: **Completed**, unless you choose others. Add the statuses of your own that mean a postmortem is written, such as a **Published** status; **Not Needed** keeps nothing unless you add it. The switch is on the same card, is on by default, and asks before it is turned off, as taking a status out does. While it is on, an episode with a postmortem written stays too;
+- while it is in an episode that is still open, or was resolved more recently than the length.
+
+Only Project Owners and Project Admins can change these settings. Over the API they are the project's `incidentRetentionInDays`, `0` for **Never**, `keepIncidentsWithCompletedPostmortem`, and `keepIncidentsInPostmortemStatusIds`, the ids of the postmortem statuses that keep an incident, empty for the **Completed** status. Alerts have a setting of their own: see [Alert Rules & Settings](/docs/alerts/settings#data-retention).
+
+### A limit for the whole server
+
+On a self-hosted server, a master admin can hold every project to a limit on **Admin Dashboard → Settings → Server → Data Retention**. Its **Resolved Incidents** and **Resolved Alerts** cards each ask **Keep for at most**, the longest any project keeps them, projects set to **Never** included, and **New projects delete after**, where a new project starts. They start at **No limit** and **Never**, so nothing changes until a master admin picks one, and setting a limit says first how many projects it reaches. Under a limit, a project's **Delete after** shows the length it really keeps incidents for, with **Never** and the longer lengths locked and a line such as **Your server keeps resolved incidents for at most 1 year.** The project's own setting is kept, so lifting the limit gives it back. While a project keeps incidents with a completed postmortem, they stay under the limit too.
+
+> [!NOTE]
+> On a self-hosted install, PostgreSQL reuses the space deleted rows leave, but does not give it back to the disk. To shrink the database after a large first purge, run `VACUUM FULL` on the biggest tables in a maintenance window, as it locks each table while it rewrites it, or use `pg_repack`, which does not.
 
 ## Rules that run when an incident is created
 
@@ -591,7 +636,7 @@ flowchart TB
 Grouping, SLA, reminder and AI rules act on the new incident as well, each on its own: see each rule below.
 
 - **Grouping Rules** — group related incidents into episodes. Rules are evaluated from the top of the list down; drag a rule to change its place. Covered in detail below.
-- **On-Call Rules** — execute on-call duty policies for matching incidents. Covered in detail below.
+- **On-Call Rules** — execute on-call policies for matching incidents. Covered in detail below.
 - **Owner Rules** — assign owners automatically.
 - **Runbook Rules** — start a [runbook](/docs/runbooks/index) when an incident matches.
 - **AI rules**, under **AI** → **Settings** — which new incidents OneUptime AI investigates and, while **Fix new incidents automatically** is on, which it fixes, and how: asking before fixing or not, and the runbooks OneUptime AI may run. With no rule, every new incident is investigated, and fixed while fixing is on. A rule can also make OneUptime AI wait, and investigate only the incidents still open after that many minutes. If an AI investigation is queued for the incident, fixing starts once it finishes, with its analysis in hand. See [AI SRE](/docs/ai/ai-sre).
@@ -607,9 +652,17 @@ The **On-Call Rules**, **Owner Rules**, **Label Rules** and **Privacy Rules** pa
 
 Owner, Label and Privacy Rules only act on incidents and episodes created after the rule exists. To apply one of them to incidents that are already there, use **Run Now** on the rule's row, on its own page, or from the table's bulk actions — see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). On-Call, Runbook, AI, Grouping, SLA and Reminder Rules cannot be run against existing incidents.
 
-**A new rule starts on.** Creating a rule does not ask whether it should be enabled: it starts enabled, exactly as one created through the API or Terraform does, and every other switch on the form starts the way the API would store it — **Notify Owners** on an owner rule is on, for example. To pause a rule without deleting it, switch **Enabled** off on its edit form; the list shows a green **Enabled** or red **Disabled** pill for each rule. Grouping rules are the exception: their create form shows the **Enabled** switch, already on.
+**A new rule starts on.** Creating a rule does not ask whether it should be enabled: it starts enabled, exactly as one created through the API or Terraform does, and every other switch on the form starts the way the API would store it — **Notify Owners** on an owner rule is on, for example. To pause a rule without deleting it, switch **Enabled** off on its edit form; the list shows a green **Enabled** or grey **Disabled** pill for each rule. Grouping rules are the exception: their create form shows the **Enabled** switch, already on.
 
 **A rule names only your project's records.** The monitors, labels, severities, on-call policies, roles and teams a rule picks are your project's, and the people are its members — the form's pickers offer nothing else. Rules saved through the API, Terraform or a workflow are held to the same: a rule that names a record from another project, a record that does not exist, or someone who is not a member of the project is refused, and the error names the field and the id. Editing a rule checks only what the edit adds, so a rule that names someone who has since left the project can still be saved. When a rule runs, it adds only your project's own teams as owners and pages only your project's own on-call policies.
+
+### When the records a rule is limited to are deleted
+
+A rule limited to some records never starts applying to every record because those records are deleted. When the last record in one of its lists is deleted, such as its only monitor, severity or label, or the only runbook, code repository or MCP server an AI rule may use, OneUptime switches the rule off in the same delete, whoever or whatever deletes it. A rule that keeps another record in the list keeps its limit, a rule saved with the list empty on purpose is left as it is, and a condition that names a deleted record simply stops matching it.
+
+The rule's row then says **Limited to deleted records** beside its status: which list lost which records, and when. Its edit form says the same above what it applies to, and the audit log records the change as made by whoever deleted the records. To use the rule again, edit it to choose what it applies to, then switch it on. Switching it on as it is, from the list or through the API, is refused while the list is still empty; through the API, send the list in the same update, empty if the rule should apply to every record.
+
+A rule emptied by a delete before OneUptime switched such rules off is left as it is: nothing tells it apart from a rule saved empty on purpose. The exception is a rule whose list still holds records that are all deleted, which the upgrade switches off and marks the same way. If you deleted monitors, labels or severities that rules were limited to, look over the rules that apply to every record.
 
 ## Incident label and owner rules
 
@@ -617,33 +670,43 @@ Owner, Label and Privacy Rules only act on incidents and episodes created after 
 
 **A rule can inherit.** Under **Labels to Add** (or **Owners**), the folded **Inherit Labels** (or **Inherit Owners**) section holds six switches that also hand on the labels (or owners) of the incident's monitors, hosts, Kubernetes clusters, Docker hosts, Podman hosts and services. A rule that inherits can leave **Labels to Add** empty, and is then named after what it inherits from (_Inherit labels from monitors, hosts_); a new rule that neither names nor inherits anything cannot be saved — from the form, the API or Terraform. Episode rules, on the **Episode Rules** tab, have no inherit switches. On an incident or alert owner rule, **Inherit Owners** ends with **Creator's Team**: of the teams listed there, each one the person who declares the incident, or creates the alert, is in becomes an owner too.
 
+An incident owner rule can belong to teams too: **Owning Teams**, under **More fields**, says who may edit or delete the rule — only the members of those teams and Project Admins — not who the rule makes owners. See [Rules owned by teams](/docs/permissions/index#rules-owned-by-teams).
+
 **Older rules that add nothing** — saved before OneUptime asked what they add — can still be renamed, switched off or deleted, and the list marks each one **Adds nothing**. [Label and Owner Rules](/docs/configuration/label-and-owner-rules) covers the form step by step.
 
 ## Incident grouping rules
 
 **Incidents → Rules → Grouping Rules** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) puts related incidents into one episode. When a database goes down and 20 monitors open incidents within five minutes, a rule can put all 20 into one episode that your team acknowledges and resolves together. **Alerts → Rules → Grouping Rules** does the same for alerts.
 
-**Start from a template.** A project with no grouping rules sees four ready-made rules in place of the empty list; once there are rules, **Create from Template** on the card opens the same four. **Add Rule** saves one in a single click — enabled, at the end of the list, and applying to every new incident. Edit it afterwards like any other rule.
+**Start from a template.** A project with no grouping rules sees five ready-made rules in place of the empty list; once there are rules, **Create from Template** on the card opens the same five. **Add Rule** saves one in a single click — enabled, at the end of the list, and applying to every new incident. Edit it afterwards like any other rule.
 
 | Template                                   | Groups                                                     | Time window |
 | ------------------------------------------ | ---------------------------------------------------------- | ----------- |
 | **Group incidents from the same monitor**  | One episode per monitor                                    | 30 minutes  |
 | **Group incidents that happen together**   | One shared episode, whatever the monitor                   | 10 minutes  |
+| **Group incidents on connected services**  | One episode for services that call each other on the Service Map | 30 minutes  |
 | **Group incidents by severity**            | One episode per severity                                   | 30 minutes  |
 | **Group repeats of the same incident**     | One episode per incident title, numbers and case ignored   | 1 hour      |
 
 **Or answer two questions.** **Create Custom Rule**, or the card's create button, opens a form that starts as a working rule:
 
-- **Grouping** — **Group incidents by**: **Monitor**, **Everything Together**, **Severity**, **Title** or **Custom**. Custom adds a **Group By** step with the five switches underneath the answers (monitor, severity, incident title, incident labels and monitor labels; labels group by their exact set). **Only group incidents that arrive close together** is on by default: an incident joins an episode only if it arrives within the time window of the episode's previous incident. Turned off, matching incidents keep joining the open episode until it is resolved. **Name** follows the answer until you type your own, and **Enabled** is on.
+- **Grouping** — **Group incidents by**: **Monitor**, **Everything Together**, **Connected Services**, **Severity**, **Title** or **Custom**. Custom adds a **Group By** step with the six switches underneath the answers (monitor, severity, incident title, incident labels, monitor labels and connected services; labels group by their exact set). **Only group incidents that arrive close together** is on by default: an incident joins an episode only if it arrives within the time window of the episode's previous incident. Turned off, matching incidents keep joining the open episode until it is resolved. **Name** follows the answer until you type your own, and **Enabled** is on.
 - **Which Incidents** — **All incidents**, where a new rule starts, groups every new incident. **Only incidents that match conditions** opens the conditions that narrow the rule down.
 
-Everything else a rule can do is folded under **More fields**, at the end of the **Grouping** step, in three groups: **On-Call & Ownership** (the on-call policies to run when the rule opens an episode, **Episode Owners**, and episode role assignments), **Episode Lifecycle** (reopen recently resolved episodes, wait before resolving an episode, and resolve quiet episodes — each a switch with its minutes) and **Details** (the rule's description, the episode title and description templates, showing episodes on status pages, and episode labels). Folded, its header names what it holds, and each setting a rule uses says what it is set to — "On-Call Duty Policies: 2", "Reopen recently resolved episodes: 30 minutes" — so editing a rule never hides what it does. Opening it adds no step: **Create Incident Grouping Rule** is on **Which Incidents**, the last step. The alert form has no status page or episode role settings.
+Everything else a rule can do is folded under **More fields**, at the end of the **Grouping** step, in three groups: **On-Call & Ownership** (the on-call policies to run when the rule opens an episode, **Episode Owners**, and episode role assignments), **Episode Lifecycle** (wait for more incidents before opening an episode — a switch with a count — then reopen recently resolved episodes, wait before resolving an episode, and resolve quiet episodes — each a switch with its minutes) and **Details** (the rule's description, the episode title and description templates, showing episodes on status pages, and episode labels). Folded, its header names what it holds, and each setting a rule uses says what it is set to — "On-Call Policies: 2", "Reopen recently resolved episodes: 30 minutes" — so editing a rule never hides what it does. Opening it adds no step: **Create Incident Grouping Rule** is on **Which Incidents**, the last step. The alert form has no status page or episode role settings.
 
 Reopening recently resolved episodes is the one way an episode moves back up its list of states. When a matching incident arrives within the minutes it sets, OneUptime moves the resolved episode back to your created state and adds the incident to it. Nobody else can: a state change of an episode is held to the order of your incident states exactly as an incident's is, from the dashboard, Slack, Microsoft Teams, the API or Terraform (see [Order is a real constraint](/docs/incidents/states-and-severities#order-is-a-real-constraint-not-a-display-preference)). The reopen does not move the episode's incidents back either: those already resolved stay resolved. Alert grouping rules reopen alert episodes the same way.
 
+**Connected Services** groups incidents by the [Service Map](/docs/telemetry/topology), which OneUptime draws from your traces. An incident joins an open episode of the rule when one of its services — the ones linked to it under **Affected Resources**, and those linked to its monitors — is, calls or is called by a service of an incident already in it, so the incidents of one failure spreading to its callers share one episode. Connected means one call apart: two services that only call the same database or outside API are not connected. An incident on no service is grouped by its first monitor. The list's **Grouping** column says "Incidents on connected services share one episode". Through the API and Terraform it is `groupByConnectedServices`, on alert grouping rules too.
+
+**Wait for more incidents** keeps a lone incident out of an episode. It is off until you turn it on, and then asks how many: **Open an episode once 3 matching incidents are ongoing**, from 2 to 100. While it is on, an incident that finds no open episode of its group to join, and no resolved one to reopen, does not open an episode: it waits on its own and pages only its own on-call policies, as an incident no rule matches does. Once that many incidents of the group are ongoing, the arriving one included, the rule opens one episode with every incident that waited and the one that arrived last. The episode takes its title, monitor and severity from the first of them and rises to the most severe, and the incidents after them join it as usual. Only incidents that are still ongoing count, so a monitor that keeps failing and recovering never opens an episode by itself, and while **Only group incidents that arrive close together** is on they must also have arrived within its window of each other. Pair it with **Everything Together** to open an episode only for an outage that trips several monitors at once. It works with every answer to **Group incidents by**: with **Title**, a problem gets an episode once it fires again while the first one is still open. The list's **Grouping** column says "Opens an episode once 3 matching incidents are ongoing". Through the API and Terraform it is `enableMinimumIncidentCount` and `minimumIncidentCount`, and `enableMinimumAlertCount` and `minimumAlertCount` on an alert grouping rule.
+
+> [!WARNING]
+> An incident that waits pages only its own on-call policies. If the rule's **On-Call Policies** are the only ones that page for these incidents, a lone incident pages nobody until enough of them are ongoing.
+
 The list's **Grouping** column says what each rule does — "One episode per monitor", "New incidents join while they arrive within 30 minutes of the last one" — with a note for each lifecycle setting that is on, for the on-call policies it runs and for showing episodes on status pages. **Match Criteria** shows which incidents it applies to, and **Status** whether it is on.
 
-**Episode Owners** is one picker for people and teams, opened with **Add owner**. Each one you pick becomes an owner of every episode the rule opens: listed on the episode's **Owners** page and notified like any other owner. Only your project's teams and members can be picked, and the API refuses a rule that names a team from another project or someone who is not a member. Someone who leaves the project later is skipped, and someone whose invitation is still pending becomes an owner of the episodes opened after they join. Owners apply to episodes the rule opens after you save; episodes it opened before keep the owners they have.
+**Episode Owners** is one picker for people and teams, opened with **Add owner**. Each one you pick becomes an owner of every episode the rule opens: listed on the episode's **Owners** page and notified like any other owner. They are in before Slack and Microsoft Teams hear of the episode, so a notification rule that asks who owns an episode posts its created message. Only your project's teams and members can be picked, and the API refuses a rule that names a team from another project or someone who is not a member. Someone who leaves the project later is skipped, and someone whose invitation is still pending becomes an owner of the episodes opened after they join. Owners apply to episodes the rule opens after you save; episodes it opened before keep the owners they have.
 
 :::details Rules saved with a default assignee
 Rules saved before the form asked for owners may still have a default team and user, which the form used to ask for as Default Assign To Team and Default Assign To User. Nothing in OneUptime showed that default assignee, so it made no one responsible. Editing such a rule says so on the folded **More fields** header — **Default assignee**, and a sentence under it asking you to settle it — and opening the fold shows a **Default assignee** line under **Episode Owners** that names them: **Add as owners** makes them owners of the episodes the rule opens from then on, and **Remove** drops the old setting. Either takes effect when you save. Until someone does, the rule keeps it: the API still returns it as `defaultAssignToUser` and `defaultAssignToTeam`, and each new episode still carries it as `assignedToUser` and `assignedToTeam` while it names a member and one of your project's teams, but it does not make anyone an owner or send anyone a notification.
@@ -651,16 +714,24 @@ Rules saved before the form asked for owners may still have a default team and u
 
 ## Incident on-call rules
 
-**Incidents → Rules → On-Call Rules** (`/dashboard/{projectId}/incidents/settings/on-call-rules`) is where you make paging automatic. The card, **Incident On-Call Rules**, says what they do: page on-call policies automatically for new incidents that match. The page has two tabs: **Incident Rules** and **Episode Rules**.
+**Incidents → Rules → On-Call Rules** (`/dashboard/{projectId}/incidents/settings/on-call-rules`) is where you make paging automatic. The card, **Incident On-Call Rules**, says what they do: page on-call policies automatically for incidents that match, as responders or as observers kept informed. The page has two tabs: **Incident Rules** and **Episode Rules**.
 
 The create form has two steps:
 
 :::steps
 1. **Match** — **All incidents**, where a new rule starts, or **Only incidents that match conditions**, which opens the rule's conditions. Each condition picks a criterion — **Monitors**, **Incident Severities**, **Incident Labels**, **Monitor Labels**, **Incident Title**, **Incident Description**, **Monitor Name** or **Monitor Description** — an operator and a value, and reads like a sentence: "If **Incident Title** contains `database`", "And **Monitor Labels** has any of _Production_".
-2. **On-Call Policies** — the policies this rule pages, and the rule's **Name**, filled in from them ("Page Platform on-call") until you type a name of your own; its **Description** waits under **More fields**. The rule starts enabled; its edit form adds the **Enabled** switch, and the list renders a green **Enabled** or red **Disabled** pill per rule.
+2. **On-Call Policies** — the policies this rule pages, and the rule's **Name**, filled in from them ("Page Platform on-call") until you type a name of your own; its **Description** waits under **More fields**. The rule starts enabled; its edit form adds the **Enabled** switch, and the list renders a green **Enabled** or grey **Disabled** pill per rule.
 :::
 
 A rule pages as soon as an incident matches it. To make it wait for working hours instead, answer **When should this rule page?** under **More fields** with **Only during working hours**. The **Working Hours** start as Monday to Friday, 09:00 to 17:00, in your own time zone: pick other days, another **Start Time** or **End Time**, or another **Timezone**, and a sentence under the choice says what will happen. In the list, the rule shows its hours under its name. An incident that matches outside those hours gets a run that waits, as **Waiting**, and pages nobody; when the hours begin, the policy pages its first escalation rule and escalates as usual. If the incident is acknowledged or resolved first, nobody is paged. If the incident changes while it waits and now matches a rule that pages right away, for example when its severity is raised, the run starts paging at once, and the incident's feed says why.
+
+Working hours written through the API, Terraform or the MCP server are on the days they name: each weekly window's `startTime` and `endTime` must fall on its `startDay` and `endDay` in the rule's `workingHoursTimezone`, or the write is refused with a `400` that names the window and gives a time on the named day to send. A day left out is filled in from its time, and a new `workingHoursTimezone` written without the hours keeps them on its clock, as the form does. Upgrading OneUptime moved each stored window whose times fell on another day than it named, and on that day in no time zone, onto the day it names at the same time of day, and said so on the feed of each on-call policy the rule pages. A window a time zone could explain was left as it pages: the rule shows **Working hours to check** under its name, and its form says what the window was saved as. Pick the days you mean, then save the rule. This holds for alert, alert episode and incident episode rules too.
+
+A rule pages its policies' people to respond: acknowledging the page acknowledges the incident. To keep a team informed while another one responds, such as an oversight team told about every critical incident, answer **Page the people of these policies as** under **More fields** with **Observers**. Their page says they are observers, and acknowledging it only says they have seen it: the incident is not acknowledged, nobody else's page stops, and nobody becomes its Incident Commander. Their page goes on until one of them answers it or the incident is resolved, and a Slack or Microsoft Teams rule that invites on-call responders to the incident's channel leaves them out. In the list, the rule says under its name that it pages as observers. A policy that one matching rule pages as responders and another as observers pages responders.
+
+Rules run when an incident is declared, and again whenever its severity or labels change while it is open. When it is raised to a severity a rule matches, or given a label one matches, that rule's policies page then, as responders or as observers, and the incident's feed says the rule now matches it, and why. A policy that has already paged about the incident does not page again, unless it paged as observers and is now asked to respond. Nothing is undone when the incident stops matching, and a changed title, description or monitor does not run the rules again.
+
+A rule can belong to teams. **Owning Teams**, under **More fields**, keeps it to the teams you pick: only their members and Project Admins can edit or delete it, and everyone else who can see rules sees it read-only. A rule no team owns can be changed by everyone who can edit on-call rules, and episode rules can belong to teams too. See [Rules owned by teams](/docs/permissions/index#rules-owned-by-teams).
 
 ### How matching resolves
 

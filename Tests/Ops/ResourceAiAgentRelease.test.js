@@ -21,10 +21,11 @@
  *  - generate-sboms waits for its merge, and generate_sboms.sh scans it (its
  *    drift check against release.yml fails a release that builds an image the
  *    script does not account for);
- *  - pull requests build it in build.yml (amd64), and every push to master
+ *  - pull requests build it in build.yml (amd64), and every push to main
  *    builds both architectures in test-release.yaml with the `test` tags, so
- *    an Alpine package that goes missing for one architecture (docker-cli,
- *    govc, ceph19-common, util-linux-misc) fails before a release does;
+ *    an Alpine package that goes missing for one architecture
+ *    (ceph19-common, util-linux-misc), or a docker or govc release whose
+ *    digest no longer matches, fails before a release does;
  *  - pull requests run the agent's own tests (test.resource-ai-agent.yaml),
  *    including the check that its Common copies have not drifted;
  *  - everything in the repository that tells someone to run the image names a
@@ -82,6 +83,7 @@ const TEMPLATE = `${AGENT_DIR}/Dockerfile.tpl`;
 const AGENT_ACCESS_TYPES = `${AGENT_DIR}/Common/Types/ResourceAiAgent/ResourceAiAccess.ts`;
 const BUILD_JOB = `${IMAGE}-docker-image-build`;
 const MERGE_JOB = `${IMAGE}-docker-image-merge`;
+const RELEASE_MERGE_JOB = "merge-core-docker-images";
 const PR_BUILD_JOB = `docker-build-${IMAGE}`;
 const RELEASE_VERSION = "${{needs.read-version.outputs.major_minor}}";
 const PLATFORMS = ["linux/amd64", "linux/arm64"];
@@ -480,8 +482,8 @@ describe("release.yml: the resource AI agent image", () => {
       merges.map((merge) => {
         return merge.job;
       }),
-    ).toEqual([MERGE_JOB]);
-    expect(needsOf(jobs[MERGE_JOB])).toEqual(
+    ).toEqual([RELEASE_MERGE_JOB]);
+    expect(needsOf(jobs[RELEASE_MERGE_JOB])).toEqual(
       expect.arrayContaining([BUILD_JOB, "read-version"]),
     );
     expect(mergedTags(merges[0].command)).toEqual([
@@ -489,7 +491,7 @@ describe("release.yml: the resource AI agent image", () => {
       "enterprise-${SANITIZED_VERSION}",
     ]);
     expect(
-      commandsMentioning(jobs[MERGE_JOB], "VERSION=").join("\n"),
+      commandsMentioning(jobs[RELEASE_MERGE_JOB], "VERSION=").join("\n"),
     ).toContain(`VERSION="${RELEASE_VERSION}"`);
   });
 
@@ -502,11 +504,7 @@ describe("release.yml: the resource AI agent image", () => {
       expect.arrayContaining([IMAGE, "app"]),
     );
     expect(needsOf(push)).toEqual(
-      expect.arrayContaining([
-        MERGE_JOB,
-        "app-docker-image-merge",
-        ...RELEASE_E2E_JOBS,
-      ]),
+      expect.arrayContaining([RELEASE_MERGE_JOB, ...RELEASE_E2E_JOBS]),
     );
 
     const commands = commandsMentioning(push, "imagetools create").join("\n");
@@ -532,14 +530,18 @@ describe("release.yml: the resource AI agent image", () => {
   });
 
   test("generate-sboms names its merge, so an SBOM is never taken of a tag that was not pushed", () => {
-    expect(needsOf(jobs["generate-sboms"])).toContain(MERGE_JOB);
+    expect(needsOf(jobs["generate-sboms"])).toContain(RELEASE_MERGE_JOB);
     expect(ancestorsOf(jobs, "generate-sboms").has(BUILD_JOB)).toBe(true);
   });
 
   test("the GitHub release is not published before this image's release tags have moved", () => {
     const waitsFor = ancestorsOf(jobs, "finalize-github-release");
 
-    for (const job of [MERGE_JOB, "push-release-tags", "generate-sboms"]) {
+    for (const job of [
+      RELEASE_MERGE_JOB,
+      "push-release-tags",
+      "generate-sboms",
+    ]) {
       expect({ job, waitedFor: waitsFor.has(job) }).toEqual({
         job,
         waitedFor: true,
@@ -554,7 +556,7 @@ describe("release.yml: the resource AI agent image", () => {
       }),
     );
 
-    expect(Object.keys(own).sort()).toEqual([BUILD_JOB, MERGE_JOB]);
+    expect(Object.keys(own).sort()).toEqual([BUILD_JOB]);
     expect(
       danglingNeeds({ ...jobs }).filter((entry) => {
         return entry.startsWith(`${IMAGE}-`) || entry.includes(`-> ${IMAGE}`);
@@ -630,7 +632,7 @@ describe("build.yml: pull requests build the resource AI agent image", () => {
   });
 });
 
-describe("test-release.yaml: every push to master builds the resource AI agent for both architectures", () => {
+describe("test-release.yaml: every push to main builds the resource AI agent for both architectures", () => {
   const jobs = readYaml(TEST_RELEASE_WORKFLOW).jobs;
   const builds = callsFor(jobs, "build_docker_images.sh", IMAGE);
   const merges = callsFor(jobs, "merge_docker_manifests.sh", IMAGE);
@@ -686,14 +688,15 @@ describe("test.resource-ai-agent.yaml: pull requests run the agent's own tests",
     });
   const scripts = readJson(`${AGENT_DIR}/package.json`).scripts;
 
-  test("on every pull request and every push to master", () => {
+  test("on every pull request, and on main nightly", () => {
     // js-yaml reads the `on:` key as the boolean true (YAML 1.1).
     const triggers = workflow.on || workflow[true];
 
+    // Not on every push to main (PullRequestChecksNotOnPush.test.js).
     expect(Object.keys(triggers)).toEqual(
-      expect.arrayContaining(["pull_request", "push"]),
+      expect.arrayContaining(["pull_request", "schedule"]),
     );
-    expect(triggers.push.branches).toContain("master");
+    expect(triggers.pull_request).toBeNull();
   });
 
   test("installs, checks the Common copies, and runs the tests, in the agent's directory", () => {

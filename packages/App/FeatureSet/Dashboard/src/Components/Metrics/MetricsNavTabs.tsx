@@ -5,7 +5,13 @@ import PageMap from "../../Utils/PageMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 
-export type MetricsTabKey = "viewer" | "insights" | "ai" | "setup" | "settings";
+export type MetricsTabKey =
+  | "viewer"
+  | "promql"
+  | "insights"
+  | "ai"
+  | "setup"
+  | "settings";
 
 interface Props {
   active: MetricsTabKey;
@@ -25,7 +31,7 @@ const MetricsNavTabs: FunctionComponent<Props> = (
     },
     {
       key: "insights",
-      label: "Insights",
+      label: "Insights (explorer analytics)",
       icon: IconProp.ChartBar,
       to: RouteUtil.populateRouteParams(
         RouteMap[PageMap.METRICS_INSIGHTS] as Route,
@@ -42,6 +48,19 @@ const MetricsNavTabs: FunctionComponent<Props> = (
       icon: IconProp.Sparkles,
       to: RouteUtil.populateRouteParams(
         RouteMap[PageMap.METRICS_AI_INSIGHTS] as Route,
+      ),
+    },
+    /*
+     * Query the project's metrics with PromQL, and see how Grafana reads
+     * them (#6796). A query language is for those who already know it, so
+     * it comes after the views everyone uses, not second (#9133).
+     */
+    {
+      key: "promql",
+      label: "PromQL",
+      icon: IconProp.Code,
+      to: RouteUtil.populateRouteParams(
+        RouteMap[PageMap.METRICS_PROMQL] as Route,
       ),
     },
     {

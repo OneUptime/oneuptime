@@ -3,17 +3,20 @@ import fs from "fs";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
- * Scheduled Maintenance > Calendar > Maintenance Calendar, end to end in a
+ * Scheduled Maintenance > Overview > Maintenance Calendar, end to end in a
  * browser, on the real pages against the fixture's in-page API (Fixture.js).
  *
  * The maintainer's asks: "We currently do not have calendar views and
  * calendar feeds for scheduling events", then "calendar view as separate
  * page in side menu with its own side menu section called Calendar", with
  * calendars from outside the project overlaid on it (issue #5084) and set up
- * on a Calendar Settings page. What only a browser shows is pinned here: the
- * calendar's own page in the side menu's Calendar section, All Events the
+ * on a Calendar Settings page. That section, whose heading said nothing the
+ * page's name did not, later joined Overview (c76af29cbe3). What only a
+ * browser shows is pinned here: the calendar's own page in the side menu's
+ * Overview, All Maintenance Events the
  * list alone, a reader whose browser had left the old List | Calendar switch
  * on Calendar taken there once; the external calendars drawn beside the
  * events - lighter, dashed, opening nothing - with a toggle each, a hidden one
@@ -190,6 +193,27 @@ function sideMenu(page: Page): Locator {
   return page.getByTestId("fixture-side-menu");
 }
 
+// A side menu section's toggle, by its heading's words (CSS draws them in capitals).
+function sideMenuSection(page: Page, title: string): Locator {
+  return sideMenu(page).locator(
+    `xpath=.//h6[normalize-space(.)='${title}']/ancestor::button[1]`,
+  );
+}
+
+// The rows a side menu section's toggle shows and hides.
+async function sideMenuSectionRows(
+  page: Page,
+  title: string,
+): Promise<Locator> {
+  const rowsId: string | null = await sideMenuSection(page, title).getAttribute(
+    "aria-controls",
+  );
+
+  expect(rowsId, `the ${title} toggle names the rows it shows`).toBeTruthy();
+
+  return sideMenu(page).locator(`[id="${rowsId}"]`);
+}
+
 function toggles(page: Page): Locator {
   return page.getByTestId("scheduled-maintenance-calendar-external");
 }
@@ -298,7 +322,12 @@ function channels(color: string): Array<number> {
 }
 
 test.describe("the calendar's own page", () => {
-  test("the side menu's Calendar section holds it, open, and marks it as the page the reader is on", async ({
+  /*
+   * The calendar had a section of its own, "Calendar", whose heading said
+   * nothing its one page's name did not; it joined Overview, beside All
+   * Maintenance Events, its route unchanged (c76af29cbe3).
+   */
+  test("the side menu's Overview holds it, open, and marks it as the page the reader is on", async ({
     page,
   }: {
     page: Page;
@@ -312,19 +341,28 @@ test.describe("the calendar's own page", () => {
     ).toBeVisible();
     await expect(
       page.getByText(
-        "Every scheduled maintenance event by month, week or day, in your own time zone.",
+        "Every maintenance event by month, week or day, in your own time zone.",
       ),
     ).toBeVisible();
 
-    const item: Locator = sideMenu(page).getByRole("link", {
+    const overview: Locator = await sideMenuSectionRows(page, "Overview");
+    const item: Locator = overview.getByRole("link", {
       name: "Maintenance Calendar",
     });
 
+    await expect(sideMenuSection(page, "Overview")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     await expect(item).toBeVisible();
     await expect(item).toHaveClass(ACTIVE_ITEM_PATTERN);
     await expect(
-      sideMenu(page).getByText("Calendar", { exact: true }),
+      overview.getByRole("link", { name: "All Maintenance Events" }),
     ).toBeVisible();
+    // No section of its own any more.
+    await expect(
+      sideMenu(page).getByText("Calendar", { exact: true }),
+    ).toHaveCount(0);
 
     // Calendar Settings waits in the folded Settings.
     await expect(
@@ -334,7 +372,7 @@ test.describe("the calendar's own page", () => {
     await shot(page, "calendar-page");
   });
 
-  test("All Events is the list alone: no switch, and no Subscribe to calendar in its menu", async ({
+  test("All Maintenance Events is the list alone: no switch, and no Subscribe to calendar in its menu", async ({
     page,
   }: {
     page: Page;
@@ -360,7 +398,7 @@ test.describe("the calendar's own page", () => {
    * pages it will show on, and under them from when: it is on none of them
    * yet. Every other event's cell is as it was.
    */
-  test("All Events says, under an event's status pages, from when it shows on them (?publish=later)", async ({
+  test("All Maintenance Events says, under an event's status pages, from when it shows on them (?publish=later)", async ({
     page,
   }: {
     page: Page;
@@ -371,9 +409,10 @@ test.describe("the calendar's own page", () => {
       .locator("tr")
       .filter({ hasText: "Database upgrade" });
     await expect(row).toContainText("Acme Status");
+    // In the browser's zone, UTC, named as it is (#8475).
     await expect(
       row.getByTestId("scheduled-maintenance-shows-from"),
-    ).toHaveText("Shows from Oct 18 2026, 09:00 GMT");
+    ).toHaveText("Shows from Oct 18, 2026, 09:00 UTC");
     await expect(
       page.getByTestId("scheduled-maintenance-shows-from"),
     ).toHaveCount(1);
@@ -392,7 +431,9 @@ test.describe("the calendar's own page", () => {
     await calendarSettled(page);
     expect(addressOf(page)).toMatch(CALENDAR_ADDRESS_PATTERN);
 
-    await sideMenu(page).getByRole("link", { name: "All Events" }).click();
+    await sideMenu(page)
+      .getByRole("link", { name: "All Maintenance Events" })
+      .click();
     await expect(calendar(page)).toHaveCount(0);
     expect(addressOf(page)).toMatch(LIST_ADDRESS_PATTERN);
   });
@@ -412,8 +453,10 @@ test.describe("the calendar's own page", () => {
       }, PREVIOUS_VIEW_KEY),
     ).toBeNull();
 
-    // Once: All Events is the list from then on.
-    await sideMenu(page).getByRole("link", { name: "All Events" }).click();
+    // Once: All Maintenance Events is the list from then on.
+    await sideMenu(page)
+      .getByRole("link", { name: "All Maintenance Events" })
+      .click();
     await expect(page.getByText("Database upgrade").first()).toBeVisible();
     await expect(calendar(page)).toHaveCount(0);
     expect(addressOf(page)).toMatch(LIST_ADDRESS_PATTERN);
@@ -436,13 +479,13 @@ test.describe("the calendar's own page", () => {
     ).toBeNull();
   });
 
-  test("its header reads as All Events' does: the title whole beside the buttons, the description under both", async ({
+  test("its header reads as All Maintenance Events' does: the title whole beside the buttons, the description under both", async ({
     page,
   }: {
     page: Page;
   }) => {
     /*
-     * Beside "Create Scheduled Maintenance Event" the card's default header
+     * Beside "Create Maintenance Event" the card's default header
      * broke the title into a column a word wide at tablet widths, and the
      * description over two lines on a laptop.
      */
@@ -1710,9 +1753,12 @@ test.describe("Subscribe to calendar", () => {
     await open(page, "feed=restricted");
     const dialog: Locator = await openSubscribe(page);
 
+    // The server's words since #7822: the record is a maintenance event.
     await expect(
       dialog.getByTestId("maintenance-calendar-feed-restricted"),
-    ).toContainText("You can see only some of this project's scheduled");
+    ).toContainText(
+      "You can see only some of this project's maintenance events, so its calendar link",
+    );
     await expect(dialog.getByText("Try again")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Manage link" })).toHaveCount(
       0,
@@ -1760,7 +1806,7 @@ test.describe("on a phone", () => {
     await shot(page, "phone-month");
   });
 
-  test("the header keeps Create and the ⋯ on one line, as All Events does", async ({
+  test("the header keeps Create and the ⋯ on one line, as All Maintenance Events does", async ({
     page,
   }: {
     page: Page;
@@ -2081,4 +2127,18 @@ test.describe("in other languages", () => {
     ).toHaveText("この期間に定期メンテナンスはありません。");
     await expect(periodLabel(page)).toHaveText("2026年10月");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Japanese whole, parsed on every page load of every test.
+ * English is in the bundle now, and each other language a chunk of its own,
+ * loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built
+ * as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja"],
+  address: (language: string): string => {
+    return language === "en" ? "/" : `/?lang=${language}`;
+  },
 });

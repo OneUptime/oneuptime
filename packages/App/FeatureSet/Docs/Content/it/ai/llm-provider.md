@@ -15,7 +15,7 @@ Un provider LLM è il modello dietro ogni funzionalità di IA di OneUptime: inda
 - **Domande**: **Chiedi all'IA** risponde a partire dai dati del tuo progetto, con una fonte per ogni affermazione. Vedi [Chiedi all'IA](/docs/ai/ask-ai).
 - **Bozze**: **Bozza con IA** nelle note di incidenti, avvisi e manutenzioni programmate, e i postmortem, scritti su richiesta o quando un incidente si risolve.
 - **Codice**: pull request che correggono eccezioni, tracce lente e le cause trovate dalle indagini, da OneUptime o da GitHub. Vedi [Codice](/docs/ai/ai-agent).
-- **Tutto il resto**: il triage di AI Insights, i passaggi di IA dei flussi di lavoro e dei runbook, e le risposte in Slack e Microsoft Teams.
+- **Tutto il resto**: il triage di Insight IA, i passaggi di IA dei flussi di lavoro e dei runbook, e le risposte in Slack e Microsoft Teams.
 
 ## Quale provider usa l'IA
 
@@ -107,13 +107,13 @@ In **Connessione**, il modulo chiede solo ciò che quel provider usa, con il suo
 - **URL di base**: l'endpoint, necessario per Azure OpenAI, Ollama e OpenAI Compatible; per gli altri, solo per passare da un proxy o da un gateway
 - **Nome modello**: il modello da usare, come `gpt-5.1`, `claude-sonnet-5-5` o `llama3.1`. Se lo lasci vuoto, OneUptime usa il modello predefinito del provider; un server compatibile con OpenAI non ne ha uno, quindi OneUptime gli chiede quali modelli serve e usa il primo che elenca
 - **Nome**: il nome del provider finché non ne scrivi uno tuo, come "Production OpenAI" o "Local Ollama"
-- **Altri campi**, chiusi sotto i campi precedenti: una **Descrizione**, **Imposta come predefinito**, attivo per un nuovo provider perché le funzionalità di IA usano solo il provider predefinito del progetto, e **Parametri aggiuntivi**, un oggetto JSON facoltativo di parametri extra inviati al provider con ogni richiesta (per esempio `{"temperature": 0.2}`)
+- **Altri campi**, chiusi sotto i campi precedenti: una **Descrizione**, **Imposta come predefinito**, attivo per un nuovo provider perché le funzionalità di IA usano solo il provider predefinito del progetto, **Parametri aggiuntivi**, un oggetto JSON facoltativo di parametri extra inviati al provider con ogni richiesta (per esempio `{"temperature": 0.2}`), e **Timeout di risposta (secondi)**, quanto OneUptime attende la risposta del provider a una richiesta, da 10 a 3.600 secondi. Se lo lasci vuoto, il timeout è di 120 secondi (300 per Ollama); aumentalo per un modello lento o self-hosted
 
-**Chi può vedere un provider.** I provider LLM di un progetto li leggono solo i membri che possono leggere le impostazioni del progetto: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Visualizzatore**, **Amministratore delle impostazioni**, **Membro delle impostazioni**, **Visualizzatore delle impostazioni** e **Read LLM**. La **Chiave API** e i **Parametri aggiuntivi** di un provider li leggono solo i proprietari e gli amministratori del progetto, perché i parametri vengono inviati al provider con ogni richiesta e possono contenere un token o un header proprio come la chiave. Gli altri membri vedono se ci sono parametri salvati, non quali. I membri che possono modificare un provider possono comunque sostituirne la chiave API o i parametri senza leggerli: nel modulo di modifica quei campi partono vuoti, e lasciarne uno vuoto mantiene il valore salvato. Per rimuovere i parametri, salva `{}`. Solo i proprietari e gli amministratori del progetto possono cambiare l'**URL di base** di un provider, perché la sua chiave API e i suoi parametri aggiuntivi vengono inviati a quell'indirizzo; gli altri membri che possono modificare un provider possono cambiare tutto il resto. Chiunque possa leggere un provider ne può leggere l'**URL di base**, quindi non metterci mai una chiave, un token o una password: usa la **Chiave API**. L'elenco **Fornitori LLM globali** nella stessa pagina, i provider condivisi su cui un progetto ripiega, mostra nome, descrizione e prezzo a chiunque abbia effettuato l'accesso, e nient'altro.
+**Chi può vedere un provider.** I provider LLM di un progetto li leggono solo i membri che possono leggere le impostazioni del progetto: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Visualizzatore**, **Amministratore delle impostazioni**, **Membro delle impostazioni**, **Visualizzatore delle impostazioni** e **Read LLM**. La **Chiave API** e i **Parametri aggiuntivi** di un provider li leggono solo i Proprietari del progetto e gli Amministratori del progetto, perché i parametri vengono inviati al provider con ogni richiesta e possono contenere un token o un header proprio come la chiave. Gli altri membri vedono se ci sono parametri salvati, non quali. I membri che possono modificare un provider possono comunque sostituirne la chiave API o i parametri senza leggerli: nel modulo di modifica quei campi partono vuoti, e lasciarne uno vuoto mantiene il valore salvato. Per rimuovere i parametri, salva `{}`. Solo i Proprietari del progetto e gli Amministratori del progetto possono cambiare l'**URL di base** di un provider, perché la sua chiave API e i suoi parametri aggiuntivi vengono inviati a quell'indirizzo; gli altri membri che possono modificare un provider possono cambiare tutto il resto. Chiunque possa leggere un provider ne può leggere l'**URL di base**, quindi non metterci mai una chiave, un token o una password: usa la **Chiave API**. L'elenco **Fornitori LLM globali** nella stessa pagina, i provider condivisi su cui un progetto ripiega, mostra nome, descrizione e prezzo a chiunque abbia effettuato l'accesso, e nient'altro.
 
 ### Mettilo alla prova
 
-**Provare un provider.** **Test**, nella pagina del provider o nel menu della sua riga, invia al provider un breve prompt con la sua **Chiave API**, il **Nome modello**, l'**URL di base** e i **Parametri aggiuntivi**, e dice se ha risposto e chiamato uno strumento, cosa di cui le funzionalità di IA di OneUptime hanno bisogno. Un test fallito dice prima cosa controllare, poi cosa ha risposto il provider. Chi può modificare un provider può provarlo: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore delle impostazioni**, **Membro delle impostazioni** e **Edit LLM**. Tutti gli altri che possono vedere il provider trovano **Test** bloccato. Un provider LLM globale lo prova un amministratore del server, nell'Admin Dashboard in **Impostazioni → Fornitori LLM globali**.
+**Provare un provider.** **Test**, nella pagina del provider o nel menu della sua riga, invia al provider un breve prompt con la sua **Chiave API**, il **Nome modello**, l'**URL di base** e i **Parametri aggiuntivi**, e dice se ha risposto e chiamato uno strumento, cosa di cui le funzionalità di IA di OneUptime hanno bisogno. Un test fallito dice prima cosa controllare, poi cosa ha risposto il provider. Chi può modificare un provider può provarlo: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore delle impostazioni**, **Membro delle impostazioni** e **Edit LLM**. Tutti gli altri che possono vedere il provider trovano **Test** bloccato. Un provider LLM globale lo prova un amministratore del server, nell'Admin Dashboard in **Impostazioni → Fornitori LLM globali**. OneUptime legge al massimo 16 MB della risposta di un provider, in un test e in ogni funzionalità di IA. Una risposta più grande non viene letta: la richiesta non riesce, e il test lo dice.
 :::
 
 ## Configurazione per provider
@@ -241,6 +241,8 @@ API Key: (leave blank)
 > [!TIP]
 > Dopo il salvataggio, usa **Test** sul provider per controllare la connessione, il nome del modello e l'URL di base.
 
+**Modelli di ragionamento.** Un modello di ragionamento, come DeepSeek-R1, QwQ o un modello di thinking di Qwen3, ragiona prima di rispondere. OneUptime lascia il ragionamento fuori da ogni risposta, riepilogo, postmortem e titolo, sia che il tuo server lo invii a parte (vLLM o SGLang avviati con un `--reasoning-parser`, l'API di DeepSeek, Ollama) sia che lo lasci nel testo: tra tag `<think>`, o prima di un `</think>` che chiude il blocco aperto dal template di chat del modello. Il ragionamento non viene mai mostrato né conservato come risposta. I Log IA conservano solo la risposta, e i token del ragionamento contano comunque nei token e nel costo della chiamata. Un modello che il tuo provider serve solo in streaming, come QwQ su Alibaba Cloud Model Studio, ha bisogno di `{"stream": true}` nei **Parametri aggiuntivi**: OneUptime legge per intero la risposta in streaming.
+
 ### vLLM self-hosted su Kubernetes (Helm)
 
 Se ospiti OneUptime con il chart Helm, puoi eseguire [vLLM](https://docs.vllm.ai), un server di inferenza compatibile con OpenAI, dentro il tuo cluster e servire modelli locali sulle tue GPU. Nessun dato lascia la tua infrastruttura.
@@ -273,14 +275,14 @@ API Key: (leave blank unless vllm.apiKey is set)
 
 Con la fatturazione attiva, o con `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (`outboundConnections.blockPrivateNetwork: true` nei valori Helm), il provider di un progetto non può raggiungere questo indirizzo interno al cluster, che si risolve in un IP privato del cluster. Crea invece il provider nell'Admin Dashboard in **Impostazioni → Fornitori LLM globali**, con gli stessi campi: un provider LLM globale può raggiungere quell'indirizzo.
 
-Vedi la [guida vLLM del chart Helm](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) per la pianificazione delle GPU, i modelli ad accesso limitato e le opzioni di ottimizzazione.
+Vedi la [guida vLLM del chart Helm](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) per la pianificazione delle GPU, i modelli ad accesso limitato e le opzioni di ottimizzazione.
 
 ## Buone pratiche
 
 - **Dai ai provider nomi chiari**, come "Production OpenAI" o "Development Ollama", così un collega sa qual è quale.
-- **Tieni le chiavi nel campo Chiave API.** Le chiavi API sono cifrate a riposo, e solo i proprietari e gli amministratori del progetto le leggono.
+- **Tieni le chiavi nel campo Chiave API.** Le chiavi API sono cifrate a riposo, e solo i Proprietari del progetto e gli Amministratori del progetto le leggono.
 - **Prova dopo ogni modifica**, con **Test** sul provider.
-- **Tieni d'occhio quanto costa l'IA.** Ogni chiamata è elencata con i suoi token e il suo costo in **Impostazioni del progetto → IA → Registri IA**.
+- **Tieni d'occhio quanto costa l'IA.** Ogni chiamata è elencata con i suoi token e il suo costo in **Impostazioni del progetto → IA → Attività IA**. Su OneUptime Cloud, i log IA vengono conservati per 30 giorni e poi eliminati; le installazioni self-hosted li conservano a tempo indeterminato.
 
 ## Risoluzione dei problemi
 
@@ -300,6 +302,10 @@ Controlla come è scritto il nome del modello. Per Ollama, scarica prima il mode
 :::details La finestra di contesto è troppo piccola
 - **"…the request is larger than the model's context window"**: la richiesta non è entrata nella finestra di contesto del modello, di solito perché un'indagine IA ha raccolto molte prove. Aumenta `num_ctx` nei **Parametri aggiuntivi** del provider, o `OLLAMA_CONTEXT_LENGTH` sul server Ollama; vedi [Ollama (self-hosted)](#ollama-self-hosted)
 - **"no user query found in messages"**: lo stesso problema, come lo segnala Qwen. OneUptime invia sempre la domanda; Ollama l'ha scartata per far stare il resto della richiesta
+:::
+
+:::details Il modello si è fermato senza una risposta
+**"The model stopped without an answer: its reply was only its reasoning."** Un modello di ragionamento si è fermato dopo aver ragionato, prima di scrivere una risposta o di chiamare uno strumento, quindi non c'era alcuna risposta da mostrare. Riprova, oppure scegli un altro modello per il provider.
 :::
 
 Sei ancora bloccato? Cerca il tuo errore nelle [issue GitHub di OneUptime](https://github.com/OneUptime/oneuptime/issues), oppure contatta il supporto se il tuo piano lo include.

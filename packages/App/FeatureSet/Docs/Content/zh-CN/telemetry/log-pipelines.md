@@ -46,15 +46,15 @@ flowchart TB
 
 ## 开始之前
 
-- 正在进入 OneUptime 的日志，通过 [OpenTelemetry](/docs/telemetry/open-telemetry)、[syslog](/docs/telemetry/syslog)、[Fluentd](/docs/telemetry/fluentd) 或探针发送。
-- 更改管道的权限。项目所有者和管理员拥有此权限；其他人需要 **Create Log Pipeline** 和 **Create Log Pipeline Processor** 权限。
+- 正在进入 OneUptime 的日志，通过 [OpenTelemetry](/docs/telemetry/open-telemetry)、[syslog](/docs/telemetry/syslog)、[Fluentd](/docs/telemetry/fluentd) 或探测器发送。
+- 更改管道的权限。项目所有者和项目管理员拥有此权限；其他人需要 **Create Log Pipeline** 和 **Create Log Pipeline Processor** 权限。
 
 ## 创建管道
 
 :::steps
 ### 新建管道
 
-前往 **日志 → 设置 → 管道**，点击 **创建日志 管道**。为它设置 **名称**，例如 *解析防火墙日志*，然后创建。管道的页面随即打开。
+前往 **日志 → 设置 → 管道**，点击 **创建日志管道**。为它设置 **名称**，例如 *解析防火墙日志*，然后创建。管道的页面随即打开。
 
 ### 选择适用的日志
 
@@ -84,7 +84,7 @@ flowchart TB
 
 ## Key=Value Parser
 
-防火墙和其他网络设备把每个事件记录为一行 `key=value` 对。一行包含哪些字段、顺序如何，取决于事件，因此单个 grok 模式无法描述它们。Key=Value Parser 不需要模式：它遍历整行，把找到的每一对都变成日志属性，无论顺序如何。成为属性后，你就可以对它们进行搜索和过滤，在 [日志监控](/docs/monitor/logs-monitor) 中使用它们，并通过 [分组依据](/docs/monitor/logs-monitor#按分组告警group-by) 按隧道、接口或用户各发出一次告警。
+防火墙和其他网络设备把每个事件记录为一行 `key=value` 对。一行包含哪些字段、顺序如何，取决于事件，因此单个 grok 模式无法描述它们。Key=Value Parser 不需要模式：它遍历整行，把找到的每一对都变成日志属性，无论顺序如何。成为属性后，你就可以对它们进行搜索和过滤，在 [日志监控](/docs/monitor/logs-monitor) 中使用它们，并通过 [分组依据](/docs/monitor/logs-monitor#按分组警报group-by) 按隧道、接口或用户各发出一次警报。
 
 ### 配置
 
@@ -110,7 +110,7 @@ flowchart TB
 
 ### 示例：Sophos XGS 防火墙
 
-OneUptime 会自行把 Sophos 和 FortiGate 的 syslog 读取为 `sophos.*` 和 `fortigate.*` 属性（参见[网络事件](/docs/monitor/network-events)）；这个示例手动构建同样的结果，就像你为它不了解的格式所做的那样。当 Sophos XGS 防火墙把 syslog 发送到 [探针](/docs/monitor/network-device-monitor) 时，每条消息都会存储为该网络设备的日志，syslog 消息即为其正文。要解析它：
+OneUptime 会自行把 Sophos 和 FortiGate 的 syslog 读取为 `sophos.*` 和 `fortigate.*` 属性（参见[网络事件](/docs/monitor/network-events)）；这个示例手动构建同样的结果，就像你为它不了解的格式所做的那样。当 Sophos XGS 防火墙把 syslog 发送到 [探测器](/docs/monitor/network-device-monitor) 时，每条消息都会存储为该网络设备的日志，syslog 消息即为其正文。要解析它：
 
 :::steps
 #### 为防火墙创建管道
@@ -162,9 +162,9 @@ date=2024-01-01 time=10:00:00 devname="FG100" logid="0100032001" type="event" su
 
 使用默认设置和 `fortigate` 前缀，会得到 `fortigate.devname = FG100`、`fortigate.subtype = vpn`、`fortigate.action = tunnel-down`、`fortigate.vpntunnel = HQ-to-Branch2` 和 `fortigate.time = 10:00:00`。时间值中的冒号是值的一部分，而不是分隔符。
 
-### 每个隧道只告警一次
+### 每个隧道只警报一次
 
-解析出字段后，[日志监控](/docs/monitor/logs-monitor) 就可以统计故障次数，并为每个隧道分别发出告警：过滤 `sophos.log_component` = `IPSec` 且正文包含 `terminated` 的日志，并按 `sophos.con_name` 分组。参阅 [按组告警](/docs/monitor/logs-monitor#按分组告警group-by)。
+解析出字段后，[日志监控](/docs/monitor/logs-monitor) 就可以统计故障次数，并为每个隧道分别发出警报：过滤 `sophos.log_component` = `IPSec` 且正文包含 `terminated` 的日志，并按 `sophos.con_name` 分组。参阅 [按组警报](/docs/monitor/logs-monitor#按分组警报group-by)。
 
 ## Grok Parser
 
@@ -201,12 +201,12 @@ date=2024-01-01 time=10:00:00 devname="FG100" logid="0100032001" type="event" su
 
 ## 类别处理器
 
-按顺序评估规则列表，并把第一个过滤器匹配的规则名称存储到目标属性中，这样你就可以一次搜索所有 "Payment Error" 日志。设置 **目标属性**（默认为 `category`），然后添加 **类别规则**：每条规则包含一个 **Category name** 和 **When logs match** 下的条件。第一个匹配的规则生效；不匹配任何规则的日志保持不变。在网络设备的日志上，一条以事件形式命名的规则（`ups.on_battery`），放在目标属性 `event.name` 下，会使该日志成为[网络事件](/docs/monitor/network-events#你自己的事件)。
+按顺序评估规则列表，并把第一个过滤器匹配的规则名称存储到目标属性中，这样你就可以一次搜索所有 "Payment Error" 日志。设置 **目标属性**（默认为 `category`），然后添加 **类别规则**：每条规则包含一个 **类别名称** 和 **When logs match** 下的条件。第一个匹配的规则生效；不匹配任何规则的日志保持不变。在网络设备的日志上，一条以事件形式命名的规则（`ups.on_battery`），放在目标属性 `event.name` 下，会使该日志成为[网络事件](/docs/monitor/network-events#你自己的事件)。
 
 ## 后续步骤
 
 :::cards
-- [日志监控](/docs/monitor/logs-monitor): 根据管道提取的属性发出告警。
+- [日志监控](/docs/monitor/logs-monitor): 根据管道提取的属性发出警报。
 - [日志记录规则](/docs/telemetry/log-recording-rules): 把解析出的日志字段变成指标。
 - [Syslog](/docs/telemetry/syslog): 把防火墙和服务器的 syslog 发送到 OneUptime。
 - [搜索语法](/docs/telemetry/search-syntax): 在日志浏览器中按新属性搜索。

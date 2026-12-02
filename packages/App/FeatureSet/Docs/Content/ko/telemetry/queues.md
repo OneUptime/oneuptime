@@ -2,10 +2,12 @@
 
 **큐**는 애플리케이션이 사용하는 모든 메시지 큐, 토픽, 구독에 전용 페이지를 제공합니다. 어떤 서비스가 게시하고 어떤 서비스가 소비하는지, 얼마나 많은 메시지가 오가는지, 얼마나 실패하고 처리에 얼마나 걸리는지, 그 트레이스와 메트릭을 보여 주며, 브로커 자체의 메트릭이 OneUptime에 도달하면 백로그, 컨슈머 지연, 데드 레터, 스로틀링도 보여 줍니다. 큐에는 다른 모든 리소스처럼 레이블, 소유자, 레이블 및 소유자 규칙, 보관 기능이 있습니다. **제품 → 리소스 → 큐**에서 여세요.
 
+**큐 → 토폴로지**는 서비스 사이에서 메시지가 어떻게 흐르는지 보여 줍니다. 각 큐는 그 큐에 게시하는 서비스와 그 큐에서 소비하는 서비스 사이에 그려집니다. 각 선에는 메시지 속도, 오류율, p95 시간이 큐의 **프로듀서** 및 **컨슈머** 카드와 같은 방식으로 집계되어 표시되며, 브로커의 메트릭이 OneUptime에 도달하면 해당 큐에 컨슈머 지연 또는 백로그와 데드 레터도 표시됩니다. 맵을 검색하거나, 브로커로 필터링하거나, 주의가 필요한 항목만 남길 수 있습니다. 각 큐의 **토폴로지** 탭은 그 큐의 메시지가 어디서 와서 어디로 가는지 보여 줍니다.
+
 :::cards
 - [애플리케이션 계측](#애플리케이션-계측): OpenTelemetry 계측이 이미 보내는 메시징 스팬.
 - [브로커 상태 메트릭](#브로커-상태-메트릭): 브로커의 백로그, 지연, 데드 레터를 시스템별로.
-- [알림](#알림): 바로 쓸 수 있는 템플릿과 늦게 도착하는 메트릭 또는 카운터.
+- [경고](#경고): 바로 쓸 수 있는 템플릿과 늦게 도착하는 메트릭 또는 카운터.
 - [문제 해결](#문제-해결): 생성되지 않은 큐, 또는 비어 있는 브로커 상태.
 :::
 
@@ -27,7 +29,7 @@ flowchart TB
 
 트레이스는 큐가 존재한다는 사실과 애플리케이션이 큐를 사용하는 방식을 OneUptime에 알려 주지만, 큐가 얼마나 차 있는지는 알려 주지 않습니다. 그 정보는 브로커 자체나 해당 클라우드 공급자의 모니터링 API에서 옵니다. 작업을 Redis에 저장하고 물어볼 브로커가 없는 [BullMQ](#bullmq)의 경우에는 애플리케이션이 보고하는 게이지에서 옵니다.
 
-큐를 직접 추가할 수도 있습니다. **큐 → Queue 만들기**에서 메시징 시스템과 대상 이름을 지정하고, Azure Service Bus와 Event Hubs의 경우 네임스페이스도 지정하세요. 양식은 첫 단계인 **메시징 시스템**에서 이를 묻고, 이어서 선택 사항인 이름과 설명을 묻습니다. 레이블은 **추가 필드**(**큐 정보**) 아래에 있습니다. 네임스페이스는 애플리케이션이 에뮬레이터나 사용자 지정 도메인 이름을 통해 접근하는 큐에서만 비워 두세요. 그런 스팬은 네임스페이스를 지정하지 않으며, Azure Monitor의 메트릭은 그런 큐에 절대 도달하지 않습니다([제한 사항](#제한-사항) 참조).
+큐를 직접 추가할 수도 있습니다. **큐 → 큐 만들기**에서 메시징 시스템과 대상 이름을 지정하고, Azure Service Bus와 Event Hubs의 경우 네임스페이스도 지정하세요. 양식은 첫 단계인 **메시징 시스템**에서 이를 묻고, 이어서 선택 사항인 이름과 설명을 묻습니다. 레이블은 **추가 필드**(**큐 정보**) 아래에 있습니다. 네임스페이스는 애플리케이션이 에뮬레이터나 사용자 지정 도메인 이름을 통해 접근하는 큐에서만 비워 두세요. 그런 스팬은 네임스페이스를 지정하지 않으며, Azure Monitor의 메트릭은 그런 큐에 절대 도달하지 않습니다([제한 사항](#제한-사항) 참조).
 
 ## 시작하기
 
@@ -214,6 +216,10 @@ builder.Services.AddOpenTelemetry()
 
 각 큐의 **브로커 상태** 섹션은 해당 시스템에 나열된 메트릭을 차트로 보여 주며(게이지는 그 값, 기간별 개수는 간격별 합계, 카운터는 초당 속도), 메트릭마다 필요한 방식으로 큐의 시리즈를 결합합니다(RabbitMQ 큐의 준비된 메시지와 확인되지 않은 메시지는 합산되고, 가장 많이 뒤처진 컨슈머 그룹이 지연이 됩니다). Collector가 보내는 모든 것은 **메트릭** 탐색기에도 있습니다. 나열된 메트릭이 아직 큐에 도착하지 않은 동안에는 이 섹션에 해당 시스템의 메트릭을 어디에서 가져오는지가 여기의 해당 섹션 링크와 함께 표시됩니다.
 
+트레이스를 보내는 애플리케이션이 큐에 게시하지도 큐에서 소비하지도 않으면, 그 큐의 **게시됨**, **소비됨**, **오류** 타일과 **메시지** 차트는 대신 브로커 자체의 개수를 읽습니다. 들어온 메시지, 나간 메시지, 합산한 오류이며, 제한된 요청은 **오류** 아래에 따로 셉니다. 각각은 숫자 아래에 그 사실을 표시합니다. 스팬이 있는 큐는 스팬을 그대로 사용합니다. 어느 서비스가 무엇을 했는지 알려 주기 때문입니다. **p95 처리 시간** 타일은 컨슈머 트레이스에서만 값을 얻습니다. 컨슈머가 메시지를 처리하는 데 걸리는 시간을 측정하는 브로커는 없기 때문입니다. 트레이스가 없으면 **컨슈머 트레이스 필요**가 표시됩니다.
+
+섹션 맨 위의 **브로커 메트릭** 카드는 큐의 시스템에 대해 차트로 표시되는 모든 메트릭을 나열합니다. 선택한 범위에 그 큐에 도착했는지, 마지막으로 도착한 때가 언제인지, 다른 각 메트릭은 왜 도착하지 않았는지입니다. 개수는 보고할 것이 없을 수 있습니다(제한된 요청이 없다는 것은 좋은 소식입니다). 브로커가 항상 보고하는데 한 번도 도착하지 않는 수준 값은 Collector가 요청하지 않는 것이며, 카드는 그 구성에 필요한 줄을 알려 줍니다. 메트릭이 도착을 멈출 수도 있습니다. 어떤 메트릭도 도착하지 않는 Service Bus 또는 Event Hubs 큐의 경우, 카드는 그 네임스페이스가 대신 무엇을 보내는지도 읽습니다([브로커 상태가 비어 있음](#브로커-상태가-비어-있음) 참조). 카드의 요약 아래에는 최근 큐의 메트릭을 읽은 주체가 표시됩니다: Collector의 리시버, **클라우드 → 연결**로 연결되는 클라우드 연결, 또는 둘 다입니다. [연결된 Azure 구독](/docs/telemetry/cloud-accounts)만 읽는 큐에서는 구독이 읽지 않는 메트릭이 누락이 아니라 **컬렉터만**으로 표시되며, 리시버에 추가할 줄도 함께 나옵니다.
+
 ### Amazon SNS
 
 Collector의 `aws_cloudwatch` 리시버로 토픽의 CloudWatch 메트릭을 읽거나, CloudWatch Metric Stream과 Amazon Data Firehose를 거쳐 그 `awsfirehose` 리시버로 스트리밍하세요.
@@ -300,7 +306,7 @@ service:
 
 - **`stats`는 설정하지 마세요.** 설정하지 않으면 각 메트릭이 기간마다 하나의 요약으로 도착하며, OneUptime은 이를 읽습니다. 설정하면 각 통계가 별도의 시리즈가 되어 차트에서 섞입니다.
 - `discovery.limit`은 반드시 설정해야 하며, 스크레이프당 읽는 메트릭 수의 상한입니다. 큐당 약 아홉 개입니다. 각 메트릭은 스크레이프마다 `GetMetricData` 하위 쿼리 네 개를 사용하며, AWS가 이에 비용을 청구합니다.
-- `delay`는 CloudWatch가 기간을 게시하기를 기다리므로(몇 분이 걸립니다), 이 구성에서는 큐의 브로커 메트릭이 11분에서 17분 늦게 도착합니다: 이 메트릭에 대한 모니터에는 더 긴 창이 필요합니다([알림](#알림)의 **늦게 도착하는 메트릭** 참조).
+- `delay`는 CloudWatch가 기간을 게시하기를 기다리므로(몇 분이 걸립니다), 이 구성에서는 큐의 브로커 메트릭이 11분에서 17분 늦게 도착합니다: 이 메트릭에 대한 모니터에는 더 긴 창이 필요합니다([경고](#경고)의 **늦게 도착하는 메트릭** 참조).
 - 하나의 리시버는 하나의 리전과 하나의 네임스페이스를 읽습니다: 리전마다 인스턴스를 추가하세요.
 
 **스트리밍 중**은 CloudWatch가 메트릭을 게시하는 대로 푸시합니다. `AWS/SQS`(및 `AWS/SNS`) 네임스페이스에 대해 출력 형식이 **OpenTelemetry 1.0**인 CloudWatch Metric Stream을 만들고, 대상이 HTTP 엔드포인트(액세스 키를 가진 Collector)인 Amazon Data Firehose 스트림으로 전달하세요. Firehose는 포트 443의 `https://`로만 전달하므로, Collector에는 인증서와 공개 포트 443이 필요합니다(예: 로드 밸런서 뒤):
@@ -589,7 +595,9 @@ OneUptime은 Event Grid의 메트릭을 큐 페이지에 차트로 표시하지 
 
 ### Azure Event Hubs
 
-Collector의 `azure_monitor` 리시버로 Azure Monitor에서 네임스페이스의 메트릭을 읽으세요. 리시버는 EntityName 차원으로 메트릭을 이벤트 허브별로 나눕니다.
+연결된 Azure 구독은 아무것도 실행하지 않아도 네임스페이스의 주요 메트릭을 이벤트 허브별로 읽습니다. 모두 읽으려면 Collector의 `azure_monitor` 리시버를 실행하세요. 리시버는 EntityName 차원으로 메트릭을 이벤트 허브별로 나눕니다.
+
+[연결된 Azure 구독](/docs/telemetry/cloud-accounts)은 네임스페이스의 이벤트 허브 최대 1,000개에 대해 `azure_incomingmessages_total`, `azure_outgoingmessages_total`, `azure_servererrors_total`, `azure_throttledrequests_total`을 읽으며, 이벤트 허브가 몇 개이든 읽을 때마다 네임스페이스당 Azure Monitor 호출은 한 번입니다. 나머지 세 개는 리시버만 읽으며, 이벤트 허브의 **브로커 메트릭** 카드는 이를 **컬렉터만**으로 표시합니다. 둘 다 이벤트 허브의 같은 메트릭을 읽으면 리시버의 값을 유지하고 구독의 값은 제외하므로, 어떤 것도 두 번 세지 않습니다.
 
 리시버는 `azure_auth` 확장을 통해 로그인합니다. 서비스 주체에 구독의 **Monitoring Reader** 역할을 부여하세요:
 
@@ -617,6 +625,7 @@ receivers:
         UserErrors: [Total]
         QuotaExceededErrors: [Total]
         ThrottledRequests: [Total]
+        Size: [Average]
 
 processors:
   batch: {}
@@ -648,10 +657,13 @@ Azure Monitor에는 Event Hubs의 컨슈머 지연 메트릭이 없습니다: �
 | `azure_usererrors_total` | 사용자 오류 | 기간별 개수 |
 | `azure_quotaexceedederrors_total` | 할당량 초과 오류 | 기간별 개수 |
 | `azure_throttledrequests_total` | 제한된 요청 | 기간별 개수 |
+| `azure_size_average` | 크기 | 게이지 |
 
 ### Azure Service Bus
 
-Collector의 `azure_monitor` 리시버로 Azure Monitor에서 네임스페이스의 메트릭을 읽으세요. 리시버는 EntityName 차원으로 메트릭을 큐와 토픽별로 나눕니다.
+연결된 Azure 구독은 아무것도 실행하지 않아도 네임스페이스의 주요 메트릭을 큐와 토픽별로 읽습니다. 모두 읽으려면 Collector의 `azure_monitor` 리시버를 실행하세요. 리시버는 EntityName 차원으로 메트릭을 큐와 토픽별로 나눕니다.
+
+[연결된 Azure 구독](/docs/telemetry/cloud-accounts)은 네임스페이스의 큐와 토픽 최대 1,000개에 대해 `azure_activemessages_average`, `azure_deadletteredmessages_average`, `azure_incomingmessages_total`, `azure_outgoingmessages_total`, `azure_servererrors_total`, `azure_throttledrequests_total`을 읽으며, 큐가 몇 개이든 읽을 때마다 네임스페이스당 Azure Monitor 호출은 한 번입니다: 5분마다 읽으면 큐가 50개인 네임스페이스도 큐가 하나인 네임스페이스처럼 시간당 12번 호출합니다. 나머지 여섯 개는 리시버만 읽으며, 큐의 **브로커 메트릭** 카드는 이를 **컬렉터만**으로 표시합니다. 둘 다 큐의 같은 메트릭을 읽으면 리시버의 값을 유지하고 구독의 값은 제외하므로, 어떤 것도 두 번 세지 않습니다.
 
 리시버는 `azure_auth` 확장을 통해 로그인합니다. 서비스 주체에 구독의 **Monitoring Reader** 역할을 부여하세요:
 
@@ -677,6 +689,8 @@ receivers:
       "Microsoft.ServiceBus/namespaces":
         ActiveMessages: [Average]
         DeadletteredMessages: [Average]
+        ScheduledMessages: [Average]
+        Size: [Average]
         IncomingMessages: [Total]
         OutgoingMessages: [Total]
         CompleteMessage: [Total]
@@ -684,6 +698,7 @@ receivers:
         ServerErrors: [Total]
         UserErrors: [Total]
         ThrottledRequests: [Total]
+        ServerSendLatency: [Average]
 
 processors:
   batch: {}
@@ -706,13 +721,17 @@ service:
 - 메트릭은 네임스페이스(`name`)와 엔터티(`EntityName`)로 큐나 토픽을 찾습니다. SDK의 스팬은 같은 네임스페이스를 `<namespace>.servicebus.windows.net`으로 지정합니다. `orders/Subscriptions/billing` 또는 `orders/$DeadLetterQueue`에 대한 스팬은 메트릭과 마찬가지로 `orders`에 속합니다.
 - `maximum_number_of_records_per_resource`는 Azure가 메트릭과 네임스페이스마다 반환하는 시리즈 수로, 늘리지 않으면 10입니다: 큐와 토픽 수보다 크게 유지하지 않으면(오류 메트릭은 각 엔터티를 결과별로 한 번 더 나눕니다) 나머지는 보고되지 않습니다.
 - Azure Monitor는 토픽 구독별로 나누지 않습니다: 토픽의 개수는 그 모든 구독을 포함합니다.
-- `metrics` 목록은 큐 페이지가 차트로 보여 주는 것을 정확히, 각각 차트에 쓰는 단 하나의 집계로 수집합니다. 메트릭(`ScheduledMessages`, `Size`, …)을 추가하면 그것도 수집합니다.
+- `metrics` 목록은 큐 페이지가 차트로 보여 주는 것을 정확히, 각각 차트에 쓰는 단 하나의 집계로 수집합니다. 메트릭(`IncomingRequests`, `Messages`, …)을 추가하면 그것도 수집합니다. 목록이 `ScheduledMessages`, `Size`, `ServerSendLatency`보다 오래된 Collector는 그중 어느 것도 보내지 않습니다: 큐의 **브로커 메트릭** 카드가 추가할 줄을 알려 줍니다.
+- [연결된 Azure 구독](/docs/telemetry/cloud-accounts)도 이 리시버처럼 여섯 개의 메트릭을 큐와 토픽별로 나누고, **클라우드 → 모든 리소스** 아래의 네임스페이스 자체 페이지가 이를 합산합니다. 구독이 [메트릭을 스트리밍하는](/docs/telemetry/cloud-streaming-azure) 동안에도 네임스페이스의 메트릭은 계속 읽습니다: 진단 설정은 `EntityName` 없이 네임스페이스의 합계만 보내며, 여섯 개 중 네 개는 아예 보내지 않습니다. 이 리시버가 네임스페이스의 합계를 큐나 토픽별로 나누지 않고 보내는 경우, 네임스페이스 페이지는 그 합계를 유지하고 구독의 시계열은 각자의 큐에만 닿으므로, 어떤 메시지도 두 번 집계되지 않습니다.
+- 이 메트릭들은 모두 네임스페이스의 가격 책정 계층과 관계가 없습니다. `ServerSendLatency`는 전송마다 보고되므로, 범위 안에 아무것도 전송되지 않은 큐에는 없습니다.
 - 리시버는 하루에 한 번 네임스페이스 목록을 가져오므로, 새 네임스페이스가 나타나기까지 최대 24시간이 걸릴 수 있습니다.
 
 | 메트릭 | 표시 이름 | 유형 |
 | --- | --- | --- |
 | `azure_activemessages_average` | 활성 메시지 | 게이지 |
 | `azure_deadletteredmessages_average` | 배달 못 한 메시지 | 게이지 |
+| `azure_scheduledmessages_average` | 예약된 메시지 | 게이지 |
+| `azure_size_average` | 크기 | 게이지 |
 | `azure_incomingmessages_total` | 들어오는 메시지 | 기간별 개수 |
 | `azure_outgoingmessages_total` | 나가는 메시지 | 기간별 개수 |
 | `azure_completemessage_total` | 완료된 메시지 | 기간별 개수 |
@@ -720,6 +739,7 @@ service:
 | `azure_servererrors_total` | 서버 오류 | 기간별 개수 |
 | `azure_usererrors_total` | 사용자 오류 | 기간별 개수 |
 | `azure_throttledrequests_total` | 제한된 요청 | 기간별 개수 |
+| `azure_serversendlatency_average` | 서버 전송 지연 시간 | 게이지 |
 
 ### BullMQ
 
@@ -943,15 +963,17 @@ service:
 | `rabbitmq.message.dropped` | 삭제됨 | 카운터, 초당으로 표시 |
 | `rabbitmq.consumer.count` | 컨슈머 | 게이지 |
 
-## 알림
+## 경고
 
 큐는 브로커 메트릭에 대한 **메트릭** 모니터로 감시합니다([메트릭 모니터](/docs/monitor/metrics-monitor) 참조).
 
+각 큐의 **권장 사항** 탭은 브로커가 지난 7일 동안 보고한 메트릭에 대해 이 모니터를 기성품으로 제안합니다. 백로그, 컨슈머 지연, 가장 오래된 메시지의 경과 시간, 데드 레터, 오류, 스로틀링이며, 각각 초기 임계값과 기간이 있습니다. 원하는 모니터를 골라 한 번에 생성하세요. 브로커가 보내지 않은 메트릭은 모니터가 실행될 수 없으므로 제안되지 않습니다.
+
 **큐 페이지에서.** **브로커 상태**의 각 게이지와 기간별 개수에는 **모니터 생성**이 있습니다: 해당 메트릭에 대한 새 메트릭 모니터를 열며, 그 메트릭에서 이 큐를 지정하는 정확한 속성 값으로 필터링하고, 나빠지는 방향이 분명한 것을 측정하는 메트릭(백로그, 데드 레터, 컨슈머 지연, 가장 오래된 메시지의 나이, 스로틀링, 오류)에는 시작 임계값을 넣습니다. 그중 네 개는 고정 임계값이 오해를 부르기 때문에 임계값 없이 시작합니다: 컨슈머 그룹의 지연이 이미 다루는 Kafka의 파티션 지연(`kafka.consumer_group.lag`), 브로커가 시작된 이후의 평균이라 정체가 끝난 뒤에도 오랫동안 높게 유지되는 ActiveMQ의 큐 내 평균 시간(`activemq.message.enqueue.average_duration`, `activemq.message.wait_time.avg`), 그리고 브로커가 판단할 수 없는 동안 `-1`을 나타내는 Pulsar의 백로그 나이(`pulsar_storage_backlog_age_seconds`)입니다. 카운터에는 모니터가 없습니다: 카운터 차트는 속도를 보여 주지만, 모니터에는 속도 함수가 없습니다.
 
-**카운터.** RabbitMQ, Apache ActiveMQ, Apache RocketMQ의 카운터는 누적 합계로 Collector에 도착하며, `cumulative_to_delta` 프로세서(이전 Collector에서는 `cumulativetodelta`)가 이를 모니터가 알림을 보낼 수 있는 델타로 바꿉니다. 카운터 자체가 아니라 별도 이름의 복사본을 변환하세요: 큐 페이지는 이 카운터들을 각각 누적 합계로 읽고 그 증가 속도를 차트로 보여 주므로, 델타로 바뀐 카운터는 **브로커 상태**와 **메트릭** 탭에서 의미 없는 차트가 되어, 꾸준한 트래픽이 초당 0개 메시지로 표시됩니다. Apache Kafka의 오프셋(`kafka.consumer_group.offset_sum`, `kafka.partition.current_offset`)과 Apache Pulsar의 `pulsar_in_messages_total`, `pulsar_out_messages_total`은 게이지로 도착하며, `cumulative_to_delta`는 이를 건드리지 않습니다: 이 시스템들에서는 대신 지연과 백로그 게이지로 알림을 설정하세요.
+**카운터.** RabbitMQ, Apache ActiveMQ, Apache RocketMQ의 카운터는 누적 합계로 Collector에 도착하며, `cumulative_to_delta` 프로세서(이전 Collector에서는 `cumulativetodelta`)가 이를 모니터가 경고를 보낼 수 있는 델타로 바꿉니다. 카운터 자체가 아니라 별도 이름의 복사본을 변환하세요: 큐 페이지는 이 카운터들을 각각 누적 합계로 읽고 그 증가 속도를 차트로 보여 주므로, 델타로 바뀐 카운터는 **브로커 상태**와 **메트릭** 탭에서 의미 없는 차트가 되어, 꾸준한 트래픽이 초당 0개 메시지로 표시됩니다. Apache Kafka의 오프셋(`kafka.consumer_group.offset_sum`, `kafka.partition.current_offset`)과 Apache Pulsar의 `pulsar_in_messages_total`, `pulsar_out_messages_total`은 게이지로 도착하며, `cumulative_to_delta`는 이를 건드리지 않습니다: 이 시스템들에서는 대신 지연과 백로그 게이지로 경고를 설정하세요.
 
-알림용 `rabbitmq.message.published` 복사본을 추가한 [RabbitMQ](#rabbitmq) 구성:
+경고용 `rabbitmq.message.published` 복사본을 추가한 [RabbitMQ](#rabbitmq) 구성:
 
 ```yaml
 receivers:
@@ -996,7 +1018,7 @@ service:
 
 **By hand**로 만들 때는 그 메트릭에서 큐를 지정하는 속성으로 필터링하세요. 이 속성은 한 시스템의 모든 큐에서 같습니다:
 
-| 알림 조건 | 메트릭 | 필터 | 집계 |
+| 경고 조건 | 메트릭 | 필터 | 집계 |
 | --- | --- | --- | --- |
 | Kafka 컨슈머 그룹이 뒤처짐 | `kafka.consumer_group.lag_sum` | `topic` = `orders` | Max |
 | SQS 큐의 가장 오래된 메시지가 오래됨 | `amazonaws.com/aws/sqs/approximateageofoldestmessage` | `Dimensions.QueueName` = `orders` | Max |
@@ -1004,7 +1026,7 @@ service:
 | Pub/Sub 구독의 백로그가 늘어남 | `pubsub.googleapis.com/subscription/num_undelivered_messages` | `resource.subscription_id` = `orders-billing` | Max |
 | 아무도 RabbitMQ 큐를 소비하지 않음 | `rabbitmq.consumer.count` | `resource.rabbitmq.queue.name` = `orders` | Min |
 
-하나의 모니터로 시스템의 모든 큐를 감시하려면 그 속성으로 필터링하는 대신 그룹화하세요: 그러면 각 큐가 따로 알림을 보냅니다([시리즈별 알림](/docs/monitor/metrics-monitor#시리즈별-알림group-by) 참조). RabbitMQ 큐의 깊이(`rabbitmq.message.current`)는 `state` = `ready`와 `state` = `unacknowledged`의 두 시리즈로 도착합니다. **모니터 생성**이 만드는 모니터는 큐 페이지와 같은 방식으로 이를 합산합니다: 상태별 쿼리 `a_ready`와 `a_unacknowledged`, 그리고 수식 `a_ready + a_unacknowledged`를 사용하며, 시작 임계값은 이 수식의 별칭 `a`에 적용됩니다. 직접 만드는 모니터도 같은 방식으로, 조건을 수식에 두세요.
+하나의 모니터로 시스템의 모든 큐를 감시하려면 그 속성으로 필터링하는 대신 그룹화하세요: 그러면 각 큐가 따로 경고를 보냅니다([시리즈별 경고](/docs/monitor/metrics-monitor#시리즈별-경고group-by) 참조). RabbitMQ 큐의 깊이(`rabbitmq.message.current`)는 `state` = `ready`와 `state` = `unacknowledged`의 두 시리즈로 도착합니다. **모니터 생성**이 만드는 모니터는 큐 페이지와 같은 방식으로 이를 합산합니다: 상태별 쿼리 `a_ready`와 `a_unacknowledged`, 그리고 수식 `a_ready + a_unacknowledged`를 사용하며, 시작 임계값은 이 수식의 별칭 `a`에 적용됩니다. 직접 만드는 모니터도 같은 방식으로, 조건을 수식에 두세요.
 
 **늦게 도착하는 메트릭.** 클라우드 모니터링 API는 값을 측정 시점보다 몇 분 뒤에 게시합니다: `aws_cloudwatch` 리시버의 최신 포인트는 이 페이지의 구성에서 11분에서 17분 전의 것이고, 리시버의 기본 5분 `period`로는 최대 25분 전의 것입니다. `googlecloudmonitoring` 리시버는 최대 9분입니다. 따라서 SQS, SNS, Pub/Sub 메트릭에 대한 모니터에는 그보다 긴 창이 필요하며, 그렇지 않으면 데이터를 보지 못해 절대 트리거되지 않습니다. **모니터 생성**은 이런 모니터를 30분과 15분 창으로 시작합니다.
 
@@ -1037,7 +1059,7 @@ service:
 - 큐 이름이 OneUptime이 무시하는 이름이거나([무시되는 항목](#무시되는-항목) 참조), SERVER 스팬만 그 이름을 지정합니다.
 - 최근 15분 동안 도착한 그 스팬이 3개 미만이거나, 프로젝트가 [자동 생성 한도](#자동-생성-한도)에 도달했습니다.
 
-스팬이 실제로 큐를 지정한다면 같은 시스템과 대상으로 직접 만드세요(**큐 → Queue 만들기**): 그 **트레이스** 탭은 이미 저장된 스팬으로 채워집니다.
+스팬이 실제로 큐를 지정한다면 같은 시스템과 대상으로 직접 만드세요(**큐 → 큐 만들기**): 그 **트레이스** 탭은 이미 저장된 스팬으로 채워집니다.
 
 ### 브로커 상태가 비어 있음
 
@@ -1046,6 +1068,10 @@ service:
 - 리시버가 그 큐를 보고하지 않습니다. Kafka는 그룹이 오프셋을 커밋한 뒤에야 컨슈머 그룹의 지연을 보고합니다. RabbitMQ는 사용자가 접근할 수 있는 가상 호스트의 큐만 보고하며, 나머지에 대해서는 오류를 로그에 남기지 않습니다([RabbitMQ](#rabbitmq) 참조). RabbitMQ의 카운터는 첫 활동과 함께 나타납니다. Azure Monitor는 `maximum_number_of_records_per_resource`를 늘리지 않으면 메트릭과 네임스페이스마다 큐 10개를 반환합니다. Cloud Monitoring은 `metrics_list`에 있는 유형만 읽습니다.
 - 늦게 도착합니다. `aws_cloudwatch`는 CloudWatch가 게시하기를 `delay`(10분) 동안 기다리므로 그 포인트는 11분에서 17분 늦게 도착하며, Pub/Sub의 메트릭도 몇 분 늦게 도착합니다.
 - 그 시스템에는 차트로 표시되는 메트릭이 없습니다: Azure Event Grid, NATS, ActiveMQ 외의 JMS 브로커, BullMQ입니다(각 섹션 참조). 이들의 메트릭은 **메트릭** 탐색기에 있습니다.
+- 큐의 **브로커 메트릭** 카드를 여세요: 어떤 메트릭이 도착하고 다른 메트릭은 왜 도착하지 않는지 나열합니다. 어떤 메트릭도 도착하지 않는 Service Bus 또는 Event Hubs 큐의 경우, 네임스페이스가 대신 무엇을 보내는지도 알려 주며, 다음 세 가지 중 하나입니다.
+- **네임스페이스에서 아무것도 오지 않음**: 아무것도 그 네임스페이스를 읽지 않거나, 모든 읽기가 실패합니다. **클라우드 → 연결**에서 그 Azure 구독을 연결하거나 `azure_monitor` 리시버를 실행하세요. 연결의 앱 또는 리시버의 서비스 주체에 **Monitoring Reader** 역할을 부여하고, 연결의 마지막 읽기를 확인하거나 Collector의 로그에서 `AuthorizationFailed` 또는 `401`을 찾으세요: 클라이언트 암호가 만료되면 모든 읽기가 멈춥니다.
+- **합계만**: 네임스페이스의 메트릭이 큐나 토픽 없이 네임스페이스 전체에 대해 도착합니다. 진단 설정은 이것만 보냅니다: 네임스페이스의 구독을 연결하거나 `azure_monitor` 리시버로도 네임스페이스를 읽으세요. 둘 다 `EntityName`별로 나눕니다. [연결된 Azure 구독](/docs/telemetry/cloud-accounts)이 이것만 보낸 것은 각 큐를 읽기 전이거나 큐 읽기가 실패할 때입니다: **클라우드 → 연결**의 마지막 읽기에 이유가 나와 있습니다.
+- **다른 큐만**: 네임스페이스의 다른 큐와 토픽의 메트릭은 도착하지만 이 큐의 메트릭은 도착하지 않습니다. 리시버의 `maximum_number_of_records_per_resource`(늘리지 않으면 10)가 이 큐를 제외했습니다: 네임스페이스의 큐와 토픽 수보다 크게 늘리세요. 연결된 구독은 최대 1,000개까지 읽습니다: 그보다 많으면 리시버로도 네임스페이스를 읽으세요.
 
 ### 하나의 대상에 큐가 두 개
 
@@ -1062,7 +1088,7 @@ OneUptime이 알아보지 못하는, 요청별 또는 컨슈머별로 이름이 
 ## 다음 단계
 
 :::cards
-- [메트릭 모니터](/docs/monitor/metrics-monitor): 큐의 백로그, 지연, 데드 레터에 대해 알림을 보냅니다.
+- [메트릭 모니터](/docs/monitor/metrics-monitor): 큐의 백로그, 지연, 데드 레터에 대해 경고를 보냅니다.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): 애플리케이션의 트레이스를 보내 그 큐가 나타나게 합니다.
 - [서버리스 함수](/docs/telemetry/serverless-functions#azure-functions): Service Bus나 Event Hubs로 트리거되는 Azure Functions.
 :::

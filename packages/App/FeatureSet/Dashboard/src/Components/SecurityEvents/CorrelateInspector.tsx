@@ -11,11 +11,14 @@ import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { PillSize } from "Common/UI/Components/Pill/Pill";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { PluralTemplate, Translator } from "Common/Types/Translator";
 import SecurityEventSeverityPill, {
   getSeverityColor,
 } from "./SecurityEventSeverityPill";
 import { CorrelationGraphNode } from "../../Utils/CorrelationGraph";
 import { CorrelationConnector } from "../../Utils/SecurityEventCorrelation";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * The panel docked beside the correlation graph. With nothing selected it
@@ -32,6 +35,37 @@ const useT: () => TranslateFunction = (): TranslateFunction => {
   return (value: string): string => {
     return translateString(value) || value;
   };
+};
+
+/*
+ * A count and its noun as one sentence, in the plural forms of the reader's
+ * language: "3 matching events", never English's 1-or-more beside a
+ * translated noun (#8290).
+ */
+export const MATCHING_EVENTS: PluralTemplate = {
+  one: "{{count}} matching event",
+  other: "{{count}} matching events",
+};
+
+export const OBSERVABLES_NOT_SHOWN: PluralTemplate = {
+  one: "{{count}} less frequent observable not shown",
+  other: "{{count}} less frequent observables not shown",
+};
+
+/*
+ * A count in the reader's digits, with "+" where it is only a lower bound:
+ * "2+", "۲+".
+ */
+export const formatEventCount: (
+  translator: Translator,
+  count: number,
+  isLowerBound: boolean,
+) => string = (
+  translator: Translator,
+  count: number,
+  isLowerBound: boolean,
+): string => {
+  return `${translator.formatNumber(count)}${isLowerBound ? "+" : ""}`;
 };
 
 // Same neutral the class node card uses, so a list dot matches its card.
@@ -90,6 +124,7 @@ export const CorrelateOverview: FunctionComponent<CorrelateOverviewProps> = (
   props: CorrelateOverviewProps,
 ): ReactElement => {
   const t: TranslateFunction = useT();
+  const translator: Translator = useTranslator();
   const plus: string = props.countsAreLowerBounds ? "+" : "";
   const maxClassCount: number = getMaxCount(props.classes);
   const maxObservableCount: number = getMaxCount(props.observables);
@@ -243,8 +278,10 @@ export const CorrelateOverview: FunctionComponent<CorrelateOverviewProps> = (
             data-testid="correlate-overview-dropped"
             className="mt-2 text-xs text-gray-500"
           >
-            {props.droppedObservableCount}{" "}
-            {t("less frequent observables not shown")}
+            {translator.translatePlural(
+              OBSERVABLES_NOT_SHOWN,
+              props.droppedObservableCount,
+            )}
           </p>
         )}
       </section>
@@ -274,6 +311,7 @@ export const CorrelateClassEventsPanel: FunctionComponent<
   CorrelateClassEventsPanelProps
 > = (props: CorrelateClassEventsPanelProps): ReactElement => {
   const t: TranslateFunction = useT();
+  const translator: Translator = useTranslator();
   const eventCount: number = props.events.length;
   const headingId: string = useId();
   const visibleEvents: Array<SecurityEvent> = props.events.slice(
@@ -299,7 +337,7 @@ export const CorrelateClassEventsPanel: FunctionComponent<
             dataTestId="correlate-drilldown-close"
             buttonStyle={ButtonStyleType.ICON}
             icon={IconProp.Close}
-            ariaLabel={t("Close")}
+            ariaLabel="Close"
             onClick={props.onClose}
           />
         </div>
@@ -317,13 +355,17 @@ export const CorrelateClassEventsPanel: FunctionComponent<
             data-testid="correlate-drilldown-count"
             className="text-xs text-gray-600"
           >
-            {eventCount}
-            {props.countIsLowerBound ? "+" : ""}{" "}
-            {t(eventCount === 1 ? "matching event" : "matching events")}
+            {translator.translatePlural(MATCHING_EVENTS, eventCount, {
+              count: formatEventCount(
+                translator,
+                eventCount,
+                Boolean(props.countIsLowerBound),
+              ),
+            })}
           </p>
         </div>
         {props.canFilterToClass ? (
-          <div className="[&_button]:ml-0">
+          <div>
             <Button
               dataTestId="correlate-drilldown-filter-class"
               title="Filter to this class"
@@ -379,11 +421,11 @@ export const CorrelateClassEventsPanel: FunctionComponent<
                         {OneUptimeDate.fromNow(new Date(event.time))}
                       </span>
                     ) : (
-                      <span className="text-xs text-gray-500">-</span>
+                      <EmptyValue isSmall={true} />
                     )}
                   </span>
                   <span className="mt-1 line-clamp-2 text-sm text-gray-900">
-                    {event.message || "-"}
+                    {event.message || <EmptyValue />}
                   </span>
                   {principal.length > 0 && (
                     <span className="mt-0.5 block truncate font-mono text-xs text-gray-500">
@@ -491,7 +533,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
             dataTestId="correlate-action-dismiss"
             buttonStyle={ButtonStyleType.ICON}
             icon={IconProp.Close}
-            ariaLabel={t("Clear selection")}
+            ariaLabel="Clear selection"
             onClick={props.onDismiss}
           />
         </div>
@@ -518,7 +560,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
           data-testid="correlate-observable-fact-events"
           className="rounded-lg bg-gray-50 px-3 py-2"
         >
-          <dt className="text-[11px] text-gray-500">{t("Events")}</dt>
+          <dt className="text-xs text-gray-500">{t("Events")}</dt>
           <dd className="text-lg font-semibold tabular-nums text-gray-900">
             {props.eventCount}
             {props.countIsLowerBound ? "+" : ""}
@@ -528,7 +570,7 @@ export const CorrelateObservablePivotPanel: FunctionComponent<
           data-testid="correlate-observable-fact-classes"
           className="rounded-lg bg-gray-50 px-3 py-2"
         >
-          <dt className="text-[11px] text-gray-500">{t("Event classes")}</dt>
+          <dt className="text-xs text-gray-500">{t("Event classes")}</dt>
           <dd className="text-lg font-semibold tabular-nums text-gray-900">
             {props.classes.length}
           </dd>

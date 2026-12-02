@@ -6,7 +6,7 @@ Elke opdracht van de CLI `oneuptime`, met zijn argumenten, opties en standaardwa
 - [Globale opties](#globale-opties): De opties die elke opdracht neemt.
 - [Inloggen en contexten](#inloggen-en-contexten): login en de context-opdrachten.
 - [Bronopdrachten](#opdrachten-voor-bronnen): De bewerkingen, velden en acties van elke bron.
-- [Andere opdrachten](#andere-opdrachten): deploy, dbt upload, data-checks apply, whoami, resources, version en help.
+- [Andere opdrachten](#andere-opdrachten): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version en help.
 :::
 
 ## De opdrachten
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ Elke opdracht neemt `-o` en `--json` aan, dus de tabellen hieronder laten ze weg
 
 ### `oneuptime login`
 
-Slaat een API-sleutel en een adres op als context, en maakt die de huidige. Zie [Inloggen](/docs/cli/authentication#inloggen).
+Verifieert en slaat een API-sleutel en een adres op als context en maakt deze actief. Zie [Inloggen](/docs/cli/authentication#inloggen).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument of optie | Verplicht | Wat het is | Standaard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | Een API-sleutel van je project | |
-| `<instance-url>` | Ja | Het adres van je OneUptime, zoals `https://oneuptime.com` | |
+| `[api-key]` | Nee | Een API-sleutel van je project (wordt gevraagd indien weggelaten) | |
+| `[instance-url]` | Nee | Het adres van je OneUptime, zoals `https://oneuptime.com` | |
 | `--context-name <name>` | Nee | De naam waaronder de context wordt opgeslagen | `default` |
+| `--api-key-stdin` | Nee | Lees de API-sleutel van standaardinvoer | |
+| `--skip-verify` | Nee | Sla inloggegevens op zonder ze bij OneUptime te valideren | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Toont records, de nieuwste eerst. Labels worden in plaats daarvan op naam getoond, genummerde labels eerst (`2. Team` vóór `10. Owner`).
+Toont records, de nieuwste eerst. Labels worden in plaats daarvan op naam getoond, genummerde labels eerst (`2. Team` vóór `10. Owner`). Records die je door slepen ordent, zoals incidentstatussen, worden in die volgorde getoond.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Verwijdert een record meteen, zonder te vragen.
+Verwijdert een record. Vraagt om bevestiging in een terminal en vereist `--force` of `-y` in niet-interactieve modus.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument of optie | Verplicht | Wat het is |
 | --- | --- | --- |
 | `<id>` | Ja | De ID van het record |
-| `--force` | Nee | Wordt geaccepteerd en verandert niets: `delete` vraagt nooit om bevestiging |
+| `--force` | Nee | Bevestiging overslaan (verplicht in niet-interactieve modus) |
+| `-y, --yes` | Nee | Bevestiging overslaan (alias voor `--force`) |
+| `--workflows-run-as <value>` | Nee | Alleen aangepaste rollen: waarmee de workflows die met de rol draaien, draaien zodra die is verwijderd, `Default` of `CustomRole`. Een rol waarmee workflows draaien, wordt alleen hiermee verwijderd |
+| `--workflows-run-as-custom-role-id <id>` | Nee | Alleen aangepaste rollen: met `--workflows-run-as CustomRole` de andere aangepaste rol waarmee ze draaien |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Verplaatst een geplande onderhoudsgebeurtenis naar de lopend-status van je project.
+Verplaatst een onderhoudsgebeurtenis naar de lopend-status van je project.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Verplaatst een geplande onderhoudsgebeurtenis naar de beëindigd-status van je project.
+Verplaatst een onderhoudsgebeurtenis naar de beëindigd-status van je project.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Voegt een notitie toe aan een incident, een waarschuwing, een episode van een van beide of een geplande onderhoudsgebeurtenis.
+Voegt een notitie toe aan een incident, een waarschuwing, een episode van een van beide of een onderhoudsgebeurtenis.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | Ja | De ID van het record |
 | `--note <markdown>` | Ja | De notitie, in Markdown |
 | `--public` | Nee | Plaatst haar op de statuspagina's van het record, waar de abonnees ervan een bericht krijgen. Alleen incidenten, hun episoden en gepland onderhoud |
+
+### `oneuptime <resource> breakdown`
+
+Alleen `cloud-cost`. Wat de clouds in een periode kostten, uitgesplitst zoals **Cloud → Uitgaven → Kosten** het uitsplitst, met de periode ervoor naast elke regel: per service, regio, account, resource, App Platforms-omgeving, app, de waarde van een tag of de groepen van een kostenweergave. Het leest zoals de sleutel de kosten mag lezen. Zie [Rapporten en exports](/docs/telemetry/cloud-costs#rapporten-en-exports).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--by <dimension>` | Nee | Waarnaar de uitgaven worden uitgesplitst: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` of `group` | `service` |
+| `--tag-key <key>` | Met `--by tag` | De tag naar wiens waarden de uitgaven worden uitgesplitst, zoals `team` | |
+| `--view <id>` | Met `--by group` | De kostenweergave naar wier groepen de uitgaven worden uitgesplitst | |
+| `--period <period>` | Nee | De dagen die worden gelezen: `this-month`, `last-month`, `last-week` of `last-30-days`, volgens de UTC-kalender | `this-month` |
+| `--start-date <date>` | Nee | De eerste dag, zoals `2026-11-01`, in plaats van `--period` | |
+| `--end-date <date>` | Nee | De laatste dag, zoals `2026-11-30`, met `--start-date` | |
+| `--account <id...>` | Nee | Alleen de kosten van dit cloudaccount; herhaal voor meer | Alle accounts |
+| `--currency <code>` | Nee | De valuta, zoals `USD` | Die van de meeste van uw accounts |
+| `--basis <basis>` | Nee | De kostenbasis: `billed`, `amortized` of `net` | Die van het project |
+| `--no-compare` | Nee | Laat de periode ervoor weg | |
+| `--csv` | Nee | Drukt de CSV af die **CSV downloaden** op de pagina Kosten geeft | |
+
+### `oneuptime <resource> export`
+
+Alleen `cloud-cost`. Alle kosten van een periode als een FOCUS 1.2-bestand, voor financiële tools die FOCUS lezen. Hoogstens 93 dagen tegelijk. Zie [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--period <period>` | Nee | De dagen die worden geëxporteerd: `this-month`, `last-month`, `last-week` of `last-30-days` | `last-month` |
+| `--start-date <date>` | Nee | De eerste dag, zoals `2026-10-01`, in plaats van `--period` | |
+| `--end-date <date>` | Nee | De laatste dag, zoals `2026-12-31`, met `--start-date` | |
+| `--account <id...>` | Nee | Alleen de kosten van dit cloudaccount; herhaal voor meer | Alle accounts |
+| `--file <path>` | Nee | Schrijft het bestand hierheen | De standaarduitvoer |
 
 ### Bronnen
 
@@ -275,7 +320,7 @@ Elke bewerking is één verzoek aan de API, met de sleutel in de header `APIKey`
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | Geen |
+| `delete` | `DELETE /api/<path>/<id>/` | Geen, of `miscDataProps` met `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 Een actie leest de statussen van je project en het record, en maakt dan een rij in de statustijdlijn van het record, net als de knop in het dashboard: `acknowledge` op een incident maakt een `incident-state-timeline`. `add-note` maakt een `incident-internal-note`, of met `--public` een `incident-public-note`. Een e-mailvlag toont eerst de teamleden van het project met dat adres. Als OneUptime een veld weigert dat de sleutel niet mag lezen, vraagt een lijst of een leesbewerking opnieuw zonder dat veld.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | Nee | De naam van het dbt-project, alleen nodig als er geen manifest wordt verstuurd | Het project van het manifest |
 | `--ingestion-key <key>` | Nee | Een telemetrie-ingestiesleutel van het project | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Stuurt de dSYM's van een iOS-app na een build, vanuit CI of een buildfase in Xcode, zodat de frames van de crashes en vastlopers ervan in **Uitzonderingen** naar hun functies worden genoemd en van de ene release naar de volgende op die functies worden gegroepeerd. Hij leest elke dSYM op je computer: een `.dSYM`-bundel, een map ervan zoals de map `dSYMs` van een archief, een zip ervan zoals App Store Connect ze geeft, of het DWARF-bestand van een dSYM. Hij stuurt alleen de UUID, de architectuur en de functienamen van elk binair bestand en schrijft met een telemetrie-ingestiesleutel, niet met een API-sleutel. Een binair bestand waaruit de functies zijn verwijderd, wordt met een waarschuwing overgeslagen. Zie [Je dSYM's uploaden](/docs/rum/mobile-setup#je-dsyms-uploaden).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--app <name>` | Nee | De app waarvoor ze zijn, als zijn `service.name`, die naast ze wordt bewaard | |
+| `--ingestion-key <key>` | Nee | Een telemetrie-ingestiesleutel van het project | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Laat de gegevenscontroles van het project overeenkomen met een YAML-bestand, zodat ze in een repository worden bewaard en als code worden beoordeeld. Een fout ergens in het bestand past niets toe en eindigt met een foutmelding. Het formaat van het bestand staat in [Controles en reconciliaties](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Toont elk soort record waarvoor de CLI een opdracht heeft: de opdracht, enkelvoudige en meervoudige namen, het type en het API-pad, en het totaal. JSON geeft van elk `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` en `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Optie | Verplicht | Wat het is | Standaard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nee | `database` voor records, `analytics` voor telemetrie | Beide |
+| `--search <term>` | Nee | Filtert bronnen op opdrachtnaam, enkelvoudige of meervoudige naam, of API-pad | |
+
+### `oneuptime doctor`
+
+Controleert CLI-inloggegevens, bereikbaarheid van de server, versiegelijkheid tussen CLI en server, authenticatie en `/api/admin/health/doctor` bij gebruik van een beheerderssleutel.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Vraagt applicatielogs op en volgt ze live met filters voor service, ernst, tijdsbestek en tekstzoeken.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Optie | Verplicht | Wat het is | Standaard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nee | Filter op servicenaam of UUID | |
+| `--severity <level>` | Nee | Filter op ernst: `Trace`, `Debug`, `Information`, `Warning`, `Error` of `Fatal` | |
+| `--since <duration>` | Nee | Relatieve duur zoals `15m`, `1h`, `24h`, `7d`, of een ISO-tijdstempel | `1h` |
+| `--search <text>` | Nee | Filter logberichten die deze tekst bevatten | |
+| `--limit <n>` | Nee | Maximaal aantal logregels per aanvraag | `50` |
+| `-f, --follow` | Nee | Blijf polling uitvoeren voor nieuwe logs tot onderbreking | |
+| `--interval <seconds>` | Nee | Polling-interval in seconden wanneer `--follow` actief is | `2` |
+
+### `oneuptime completion`
+
+Genereert een shell-aanvulscript voor `bash`, `zsh` of `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Verplicht | Wat het is |
+| --- | --- | --- |
+| `<shell>` | Ja | Doelshell: `bash`, `zsh` of `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | De API-sleutel, als geen vlag `--api-key` er een geeft |
 | `ONEUPTIME_URL` | Het adres van je OneUptime, als geen vlag `--url` er een geeft |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | De telemetrie-ingestiesleutel waarmee `oneuptime deploy` schrijft, als geen vlag `--ingestion-key` er een geeft |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | De telemetrie-ingestiesleutel waarmee `oneuptime deploy`, `oneuptime dbt upload` en `oneuptime dsym upload` schrijven, als geen vlag `--ingestion-key` er een geeft |
 | `NO_COLOR` | Ingesteld op een willekeurige waarde, zet hij kleuren uit |
 
 ## Bestanden

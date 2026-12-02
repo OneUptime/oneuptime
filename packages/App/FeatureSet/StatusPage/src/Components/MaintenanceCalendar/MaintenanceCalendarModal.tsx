@@ -51,7 +51,7 @@ export interface ComponentProps {
 }
 
 export const CALENDAR_OPTION_CLASS_NAME: string =
-  "group flex min-w-0 items-center gap-3 rounded-lg border border-gray-200 bg-white px-3.5 py-3 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+  "group flex min-w-0 items-center gap-3 rounded-lg border border-gray-200 bg-white px-3.5 py-3 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2";
 
 const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -88,6 +88,7 @@ const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
           ? t("scheduledEvents.calendar.subscribeTitle")
           : t("scheduledEvents.calendar.eventTitle")
       }
+      isTitleTranslated={true}
       description={
         isSubscribe
           ? t("scheduledEvents.calendar.subscribeDescription")
@@ -129,7 +130,7 @@ const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
               className={CALENDAR_OPTION_CLASS_NAME}
               data-testid="maintenance-calendar-google"
             >
-              <div className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+              <div className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-gray-100 text-gray-700">
                 <Icon icon={IconProp.GlobeAlt} className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
@@ -151,7 +152,7 @@ const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
               className={CALENDAR_OPTION_CLASS_NAME}
               data-testid="maintenance-calendar-device"
             >
-              <div className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+              <div className="flex h-9 w-9 flex-none items-center justify-center rounded-lg bg-gray-100 text-gray-700">
                 <Icon icon={IconProp.Calendar} className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
@@ -190,7 +191,7 @@ const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
                 readOnly={true}
                 value={props.copyUrl}
                 aria-label={t("scheduledEvents.calendar.copyHeading")}
-                className="block min-w-0 flex-1 rounded-l-md border border-gray-300 bg-white px-3 py-2 font-mono text-xs text-gray-700 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="block min-w-0 flex-1 rounded-l-md border border-gray-300 bg-white px-3 py-2 font-mono text-xs text-gray-700 focus:border-gray-500 focus:outline-none focus:ring-1 focus:ring-gray-500"
                 data-testid="maintenance-calendar-url"
                 onFocus={(event: React.FocusEvent<HTMLInputElement>) => {
                   event.target.select();
@@ -198,7 +199,7 @@ const MaintenanceCalendarModal: FunctionComponent<ComponentProps> = (
               />
               <button
                 type="button"
-                className="-ml-px inline-flex flex-none items-center gap-1.5 rounded-r-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="-ml-px inline-flex flex-none items-center gap-1.5 rounded-r-md border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
                 data-testid="maintenance-calendar-copy"
                 onClick={() => {
                   void copy();

@@ -263,6 +263,38 @@ describe("route table wiring", () => {
     expect(installer).toContain("Installs OneUptime with Docker Compose");
   });
 
+  test("/compose.quickstart.yml serves the standalone quickstart shipped in the image", () => {
+    const configSource: string = fs.readFileSync(
+      path.join(__dirname, "..", "Utils", "Config.ts"),
+      "utf-8",
+    );
+    const dockerfileTemplate: string = fs.readFileSync(
+      path.join(__dirname, "..", "Dockerfile.tpl"),
+      "utf-8",
+    );
+
+    expect(routesSource).toContain("res.sendFile(ComposeQuickstartPath)");
+    expect(configSource).toContain(
+      'export const ComposeQuickstartPath: string = "/usr/src/compose.quickstart.yml";',
+    );
+    expect(dockerfileTemplate).toMatch(
+      /^COPY\s+(?:--\S+\s+)*\.\/compose\.quickstart\.yml \/usr\/src\/compose\.quickstart\.yml$/m,
+    );
+    const quickstartPath: string = path.join(
+      __dirname,
+      "..",
+      "..",
+      "..",
+      "compose.quickstart.yml",
+    );
+    expect(fs.existsSync(quickstartPath)).toBe(true);
+    const quickstart: string = fs.readFileSync(quickstartPath, "utf-8");
+    expect(quickstart).toContain(
+      "https://oneuptime.com/compose.quickstart.yml",
+    );
+    expect(quickstart).not.toContain("raw.githubusercontent.com");
+  });
+
   test.each([
     ["/self-hosted", "/enterprise/self-hosted"],
     ["/self-hosting", "/enterprise/self-hosted"],

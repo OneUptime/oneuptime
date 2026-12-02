@@ -1,6 +1,6 @@
 # JavaScript-uttrykk
 
-Et kriteriefilter **JavaScript Expression** avgjør med én linje JavaScript i stedet for en fast sammenligning om en monitors kriterium er oppfylt. Bruk det når de innebygde filtrene ikke kan uttrykke betingelsen — et felt dypt inne i et JSON-svar, to verdier som sammenlignes med hverandre, eller flere sjekker kombinert med `&&` og `||`.
+Et kriteriefilter **JavaScript-uttrykk** avgjør med én linje JavaScript i stedet for en fast sammenligning om en monitors kriterium er oppfylt. Bruk det når de innebygde filtrene ikke kan uttrykke betingelsen — et felt dypt inne i et JSON-svar, to verdier som sammenlignes med hverandre, eller flere sjekker kombinert med `&&` og `||`.
 
 :::cards
 - [Slik fungerer det](#slik-fungerer-det): Plassholderne fylles inn, deretter kjører uttrykket.
@@ -24,16 +24,16 @@ flowchart TB
 
 Fordi plassholderne erstattes som tekst, blir `{{responseBody.item}}` til den rå verdien. En streng må stå i anførselstegn for å være en JavaScript-streng; et tall eller en boolsk verdi skal ikke det — se [Regler for anførselstegn](#regler-for-anførselstegn). Uttrykk kjører på OneUptime-serveren, i en isolert sandkasse.
 
-## Legg til et filter av typen JavaScript Expression
+## Legg til et filter av typen JavaScript-uttrykk
 
 :::steps
 ### Åpne kriteriene
 
-Åpne **Konfigurasjon → Kriterier** på monitoren, og klikk på **Rediger Overvåkingskriterier**, eller bruk trinnet **Kriterier** i **Opprett monitor**. Arbeid i kriteriet du vil endre, eller klikk på **Legg til kriterier** for et nytt.
+Åpne **Konfigurasjon → Kriterier** på monitoren, og klikk på **Rediger kriterier**, eller bruk trinnet **Kriterier** i **Opprett monitor**. Arbeid i kriteriet du vil endre, eller klikk på **Legg til kriterier** for et nytt.
 
 ### Legg til et filter
 
-Klikk på **Legg til filter** under **Filtre**, og sett **Filtertype** til **JavaScript Expression**. **Filtervilkår** er **Evaluates To True**.
+Klikk på **Legg til filter** under **Filtre**, og sett **Filtertype** til **JavaScript-uttrykk**. **Filtervilkår** er **Evalueres til sann**.
 
 ### Skriv uttrykket
 
@@ -46,7 +46,7 @@ Lagre monitoren. Filteret evalueres ved monitorens neste sjekk.
 
 ## Variabler etter monitortype
 
-JavaScript-uttrykk tilbys for monitorer av typen Website, API, Incoming Request, Incoming Email, SQL Query og Database Health.
+JavaScript-uttrykk tilbys for monitorer av typen Website, API, Innkommende forespørsel, Innkommende e-post, SQL-spørring og Databasehelse.
 
 ### Nettsted- og API-monitorer
 
@@ -78,11 +78,11 @@ JavaScript-uttrykk tilbys for monitorer av typen Website, API, Incoming Request,
 
 ### Monitorer for databasehelse
 
-`isOnline`, `engineVersion`, `connectionError`, `collectedGroups`, `unavailableGroups` og `metrics`. Se [Variabler for JavaScript-uttrykk](/docs/monitor/database-health-monitor#variabler-for-javascript-uttrykk) på siden om databasehelse-overvåking.
+`isOnline`, `engineVersion`, `connectionError`, `collectedGroups`, `unavailableGroups` og `metrics`. Se [Variabler for JavaScript-uttrykk](/docs/monitor/database-health-monitor#variabler-for-javascript-uttrykk) på siden om databasehelse-monitor.
 
 ### Monitorer for innkommende e-post
 
-Filteret tilbys, men ingen e-postfelt er knyttet til det: et uttrykk kan ikke lese emnet, avsenderen, brødteksten eller mottakeren. Bruk e-postfiltertypene i stedet — se [Innkommende e-post-overvåking](/docs/monitor/incoming-email-monitor#tilgjengelige-filtertyper).
+Filteret tilbys, men ingen e-postfelt er knyttet til det: et uttrykk kan ikke lese emnet, avsenderen, brødteksten eller mottakeren. Bruk e-postfiltertypene i stedet — se [Innkommende e-post-monitor](/docs/monitor/incoming-email-monitor#tilgjengelige-filtertyper).
 
 ## Eksempler
 
@@ -164,6 +164,6 @@ En plassholder i anførselstegn er alene en ikke-tom streng, og den er alltid tr
 
 :::cards
 - [Hendelse- og varslingsmaler](/docs/monitor/incident-alert-templating): Bruk de samme plassholderne i titler og beskrivelser av hendelser.
-- [API-overvåking](/docs/monitor/api-monitor): Sjekk et HTTP-endepunkt og svaret fra det.
-- [Innkommende forespørsel-overvåking](/docs/monitor/incoming-request-monitor): Vurder forespørsler som andre systemer sender deg.
+- [API-monitor](/docs/monitor/api-monitor): Sjekk et HTTP-endepunkt og svaret fra det.
+- [Innkommende forespørsel-monitor](/docs/monitor/incoming-request-monitor): Vurder forespørsler som andre systemer sender deg.
 :::

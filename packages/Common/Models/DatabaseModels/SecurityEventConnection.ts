@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -11,6 +13,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -33,6 +36,15 @@ const adminPermissions: Array<Permission> = [
   Permission.SecurityAdmin,
 ];
 
+/*
+ * Through a relation too (#10310). A threat-intel feed names the connection
+ * it reads through, and a custom role that reads feeds reads the feed: of
+ * the connection, which one it is - its name, its provider and whether it
+ * is on - and nothing of how it polls or what it last read. Every other
+ * column a relation reads is held to the connection's own read
+ * (RelationReaders.ColumnReaders): its cursor, its errors, its poll times
+ * and its settings.
+ */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -59,6 +71,18 @@ const readPermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/security-event-connection"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_SECURITYEVENTCONNECTION_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "SecurityEventConnection",
 })
@@ -128,6 +152,7 @@ export default class SecurityEventConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -251,6 +276,7 @@ export default class SecurityEventConnection extends BaseModel {
     required: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description: "How often new records are polled, in minutes.",
     defaultValue: 5,
     isDefaultValueColumn: true,
@@ -276,6 +302,7 @@ export default class SecurityEventConnection extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Boolean, nullable: false, default: true })
   public alertingOnly?: boolean = undefined;
@@ -301,6 +328,7 @@ export default class SecurityEventConnection extends BaseModel {
       "Imported alerts at or above this severity (Low, Medium, High or Critical) open security cases. Empty imports them as events only.",
     defaultValue: "High",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -318,6 +346,7 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "When a complete poll last finished successfully, including an empty result.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPollAt?: Date = undefined;
@@ -330,6 +359,7 @@ export default class SecurityEventConnection extends BaseModel {
     description:
       "When a new security event was last imported from this connection.",
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public lastEventIngestedAt?: Date = undefined;
@@ -345,6 +375,39 @@ export default class SecurityEventConnection extends BaseModel {
   @Column({ type: ColumnType.JSON, nullable: true })
   public lastPollResult?: JSONObject = undefined;
 
+  /*
+   * Blocking at the provider (#10343): whether it is on, the zones it is on
+   * in and the work asked of OneUptime - written only by the connection's
+   * blocking routes, which check write access first and take the caller's
+   * permission to change the connection, never by a plain update.
+   */
+  @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Blocking Settings",
+    description:
+      "Whether OneUptime enforces your blocklist through this connection, and in which zones. Changed through the connection's blocking routes.",
+  })
+  @Column({ type: ColumnType.JSON, nullable: true })
+  public blockingSettings?: JSONObject = undefined;
+
+  /*
+   * What OneUptime found at the provider the last time it set blocking up or
+   * checked it: each action's mechanism and why, each zone's rules, how
+   * much of the plan the blocks use, and what failed.
+   */
+  @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Blocking Status",
+    description:
+      "What OneUptime last found of its lists and rules at the provider, written by OneUptime.",
+  })
+  @Column({ type: ColumnType.JSON, nullable: true })
+  public blockingStatus?: JSONObject = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: readPermissions,
@@ -355,6 +418,7 @@ export default class SecurityEventConnection extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "When this connection was last polled. Null means it has never run.",
   })
@@ -374,6 +438,7 @@ export default class SecurityEventConnection extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "Poll cursor: the end of the last completely processed creation-time window, as an ISO string.",
   })
@@ -394,6 +459,7 @@ export default class SecurityEventConnection extends BaseModel {
     required: false,
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "The most recent poll error with credentials redacted, if any. Cleared on the next successful poll.",
   })
@@ -445,47 +511,4 @@ export default class SecurityEventConnection extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this connection.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

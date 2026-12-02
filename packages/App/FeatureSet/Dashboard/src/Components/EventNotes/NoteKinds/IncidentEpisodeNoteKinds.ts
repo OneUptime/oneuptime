@@ -60,6 +60,16 @@ export function getIncidentEpisodePublicNoteKind(data: {
     // A private episode's page points here only for a reader who may write one.
     siblingModelType: IncidentEpisodeInternalNote,
     isPrivateEvent: data.isPrivate === true,
+    approval: {
+      apiPath: "/incident-episode-public-note",
+    },
+    /*
+     * Whether a status page shows the episode, through its incidents, and
+     * whether a note notifies anyone.
+     */
+    statusPageReach: {
+      apiPath: "/incident-episode",
+    },
   };
 }
 

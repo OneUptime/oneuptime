@@ -1,7 +1,16 @@
+import SendTestPageButton from "../../OnCallTestPage/SendTestPageButton";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
+import EscalationRuleNotifyNote, {
+  PreviousEscalationLevel,
+} from "./EscalationRuleNotifyNote";
+import { getTestPolicyGate } from "../../OnCallTestPage/OnCallTestPageAccess";
 import {
   ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME,
   ON_CALL_TAG_TEXT_CLASS_NAME,
 } from "../OnCallLabelClasses";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
+import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
+import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
 import EscalationSummary, {
   EscalationLevelSummary,
   EscalationResponder,
@@ -30,10 +39,15 @@ import {
   ESCALATION_RULE_TEAMS_KEY,
   ESCALATION_RULE_USERS_KEY,
   EscalationRuleResponderIds,
+  PAGED_AFTER_DESCRIPTION,
   getEscalationRuleFormFields,
   readEscalationRuleResponderIds,
+  readPagedAfterInMinutes,
   resolveEscalationRuleName,
 } from "./EscalationRuleForm";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
+import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
+import Toast from "Common/UI/Utils/Toast";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
@@ -41,6 +55,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
+  DEFAULT_ESCALATE_AFTER_IN_MINUTES,
   EscalationRuleNameEntry,
   getEscalationRuleDisplayName,
   getEscalationRuleOrderAfterSwap,
@@ -54,12 +69,13 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Image from "Common/UI/Components/Image/Image";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -108,6 +124,7 @@ import {
 import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteConsequences";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 
 export interface ComponentProps {
   onCallDutyPolicyId: ObjectID;
@@ -180,6 +197,35 @@ export const NO_RESPONDERS_NOTICE: string = translationKey(
 export const PAGED_AT_ONCE_CONNECTOR: string = translationKey(
   "Nobody to page here, so the next level is paged at once",
 );
+
+/*
+ * An escalation rule is a level of the policy (the glossary's words), and
+ * its add and edit dialogs say which one (#7373): "Add Escalation Rule"
+ * over "Adds level 3", and the cards' "Level 3", read as one thing.
+ */
+export const ADD_ESCALATION_LEVEL_DESCRIPTION: string = translationKey(
+  "Adds level {{number}} of this policy: who is paged, and when.",
+);
+export const EDIT_ESCALATION_LEVEL_DESCRIPTION: string = translationKey(
+  "Level {{number}} of this policy: who is paged, and how long to wait for an acknowledgement before the next level.",
+);
+
+// A new level was added, but the wait before it could not be saved (#7373).
+export const PAGED_AFTER_NOT_SAVED_TITLE: string = translationKey(
+  "The rule was added, but the wait of {{level}} was not changed",
+);
+
+/*
+ * Whether the person may change a policy's escalation rules: a new rule
+ * after the first then asks when it is paged, which is saved on the level
+ * before it (#7373).
+ */
+export const canChangeEscalationRules: () => boolean = (): boolean => {
+  return PermissionGate.check(
+    new OnCallDutyEscalationRule(),
+    ModelAction.Update,
+  ).isAllowed;
+};
 
 // Whether a rule's schedule row pages the next person in its rotation.
 export const isNextInRotationJoin: (
@@ -402,7 +448,7 @@ const describeResponderCounts: (
   }
 
   return translateTemplate("{{items}} and {{last}}", {
-    items: parts.slice(0, -1).join(", "),
+    items: joinList(parts.slice(0, -1)),
     last: parts[parts.length - 1]!,
   });
 };
@@ -549,6 +595,16 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
       onCallSchedules: [],
       nextInRotationSchedules: [],
     });
+
+  /*
+   * A new rule's "Paged after", as it was sent (#7373): the level before
+   * it, and the wait to save on it once the new rule exists. Null when the
+   * form did not ask.
+   */
+  const pagedAfterRef: React.MutableRefObject<{
+    ruleId: string;
+    minutes: number;
+  } | null> = useRef<{ ruleId: string; minutes: number } | null>(null);
 
   /*
    * The level whose readiness detail is open, by rule id. The label on the card
@@ -1000,13 +1056,19 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
     }
   };
 
+  /*
+   * The rule takes the place of the rule named, and the server steps the
+   * levels between aside, in one transaction (ModelAPI.moveInList). Writing
+   * the rule's `order` would place it alone, beside that rule rather than
+   * past it.
+   */
   const moveRule: (
     rule: OnCallDutyEscalationRule,
-    targetOrder: number,
+    placeOfId: ObjectID,
     levelOrderAfter: Array<string>,
   ) => Promise<void> = async (
     rule: OnCallDutyEscalationRule,
-    targetOrder: number,
+    placeOfId: ObjectID,
     levelOrderAfter: Array<string>,
   ): Promise<void> => {
     if (!rule.id) {
@@ -1015,12 +1077,10 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
 
     try {
       setReorderingRuleId(rule.id.toString());
-      await ModelAPI.updateById({
+      await ModelAPI.moveInList({
         modelType: OnCallDutyEscalationRule,
         id: rule.id,
-        data: {
-          order: targetOrder,
-        } as JSONObject,
+        placeOfId: placeOfId,
       });
       await renameRulesNamedAfterTheirLevel(levelOrderAfter);
       await loadData();
@@ -1479,7 +1539,9 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
      *
      * The rule takes its neighbour's place and the neighbour takes its own
      * (the server shifts the rules in between), so the levels after the move
-     * are the two swapped.
+     * are the two swapped. The neighbour is named by id: a policy numbered
+     * through the API can have two rules at one number, and they must still
+     * swap.
      */
     const moveTo: MoveToFunction = (
       neighbourIndex: number,
@@ -1488,14 +1550,14 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
       const neighbour: OnCallDutyEscalationRule | undefined =
         rules[neighbourIndex];
 
-      if (!neighbour || neighbour.order === undefined) {
+      if (!neighbour || !neighbour.id) {
         onCompleteAction();
         return;
       }
 
       moveRule(
         rule,
-        neighbour.order,
+        neighbour.id,
         getEscalationRuleOrderAfterSwap({
           ids: getRuleIds(),
           index: index,
@@ -1628,27 +1690,26 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
                      * once it has responders.
                      */}
                     {isEmpty ? (
-                      <span
-                        data-testid="escalation-rule-skipped-at-once"
-                        className="inline-flex items-center gap-1 rounded-full bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200"
-                      >
-                        <Icon
-                          icon={IconProp.Forward}
-                          className="h-3 w-3 text-gray-400"
-                          isMirroredRightToLeft={true}
-                        />
-                        {translator.translateText(SKIPPED_LEVEL_TIMING)}
-                      </span>
+                      /*
+                       * The twin of "Escalates after": the same Pill, its
+                       * Forward arrow pointing the way the words run on a
+                       * page read right to left.
+                       */
+                      <Pill
+                        dataTestId="escalation-rule-skipped-at-once"
+                        text={
+                          translator.translateText(SKIPPED_LEVEL_TIMING) ||
+                          SKIPPED_LEVEL_TIMING
+                        }
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={IconProp.Forward}
+                        isIconMirroredRightToLeft={true}
+                      />
                     ) : (
-                      <span
-                        data-testid="escalation-rule-escalates-after"
-                        className="inline-flex items-center gap-1 rounded-full bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200"
-                      >
-                        <Icon
-                          icon={IconProp.Clock}
-                          className="h-3 w-3 text-gray-400"
-                        />
-                        {translator.translateTemplate(
+                      <Pill
+                        dataTestId="escalation-rule-escalates-after"
+                        text={translator.translateTemplate(
                           "Escalates after {{duration}}",
                           {
                             duration: formatMinutes(
@@ -1656,7 +1717,10 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
                             ),
                           },
                         )}
-                      </span>
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={IconProp.Clock}
+                      />
                     )}
                   </div>
                 </div>
@@ -1733,14 +1797,23 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
           className="flex flex-col items-center py-1"
         >
           <div className="h-3 w-px bg-gray-200" />
-          <div className="my-1 inline-flex items-center gap-1.5 rounded-full bg-gray-50 px-3 py-1 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200">
-            <Icon
-              icon={IconProp.Forward}
-              className="h-3.5 w-3.5 text-gray-400"
-              isMirroredRightToLeft={true}
-            />
-            <span>{translator.translateText(PAGED_AT_ONCE_CONNECTOR)}</span>
-          </div>
+          {/*
+           * A Pill whose Forward arrow points the way the words run, and
+           * whose sentence wraps on a phone rather than end in "...".
+           */}
+          <Pill
+            className="my-1"
+            text={
+              translator.translateText(PAGED_AT_ONCE_CONNECTOR) ||
+              PAGED_AT_ONCE_CONNECTOR
+            }
+            isUserContent={true}
+            tone={PillTone.Neutral}
+            icon={IconProp.Forward}
+            isIconMirroredRightToLeft={true}
+            isWrapping={true}
+            isKeepingWordsWhole={true}
+          />
           <Icon icon={IconProp.ChevronDown} className="h-4 w-4 text-gray-300" />
         </div>
       );
@@ -1776,7 +1849,7 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
     if (isLoading) {
       return (
         <div className="flex w-full justify-center py-16">
-          <ComponentLoader />
+          <CardListSkeleton count={2} lines={2} />
         </div>
       );
     }
@@ -1848,20 +1921,120 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
       return Boolean(editRuleId) && rule.id?.toString() === editRuleId;
     }) + 1 || 1;
 
+  /*
+   * The level a new rule comes after, and its wait: when the new level is
+   * paged (#7373). The list's last level, as the page draws them.
+   */
+  const lastRule: OnCallDutyEscalationRule | undefined =
+    rules[rules.length - 1];
+  const previousLevel: PreviousEscalationLevel | undefined = lastRule
+    ? {
+        name: resolveEscalationRuleName(lastRule.name, rules.length),
+        escalateAfterInMinutes: Number(lastRule.escalateAfterInMinutes) || 0,
+      }
+    : undefined;
+
+  /*
+   * A new rule after the first asks when it is paged ("Paged after"), and
+   * the answer is saved as the wait of the level before it - for someone
+   * who may change that level. Anyone else is told when it is paged, under
+   * Notify, and asked "Escalate after" as before.
+   */
+  const asksWhenPaged: boolean =
+    Boolean(previousLevel) && canChangeEscalationRules();
+
   const createFormFields: Array<ModelField<OnCallDutyEscalationRule>> =
     useMemo((): Array<ModelField<OnCallDutyEscalationRule>> => {
       return getEscalationRuleFormFields<OnCallDutyEscalationRule>({
         level: rules.length + 1,
+        notifyFooterElement: (
+          <EscalationRuleNotifyNote
+            previousLevel={asksWhenPaged ? undefined : previousLevel}
+          />
+        ),
+        previousLevel: asksWhenPaged ? previousLevel : undefined,
+        pagedAfterDescriptionElement:
+          asksWhenPaged && previousLevel ? (
+            <span data-testid="escalation-rule-paged-after-description">
+              {translator.translateTemplate(PAGED_AFTER_DESCRIPTION, {
+                level: previousLevel.name,
+              })}
+            </span>
+          ) : undefined,
       });
-    }, [rules.length]);
+    }, [
+      rules.length,
+      previousLevel?.name,
+      previousLevel?.escalateAfterInMinutes,
+      asksWhenPaged,
+      translator.language,
+    ]);
+
+  /*
+   * Saves a new rule's "Paged after" as the wait of the level before it
+   * (#7373), when it changed. Nothing to save resolves at once.
+   */
+  const savePagedAfter: (
+    pagedAfter: { ruleId: string; minutes: number } | null,
+  ) => Promise<void> = async (
+    pagedAfter: { ruleId: string; minutes: number } | null,
+  ): Promise<void> => {
+    if (!pagedAfter) {
+      return;
+    }
+
+    const levelBefore: OnCallDutyEscalationRule | undefined = rules.find(
+      (rule: OnCallDutyEscalationRule): boolean => {
+        return rule.id?.toString() === pagedAfter.ruleId;
+      },
+    );
+
+    if (
+      levelBefore &&
+      (Number(levelBefore.escalateAfterInMinutes) || 0) === pagedAfter.minutes
+    ) {
+      return;
+    }
+
+    await ModelAPI.updateById<OnCallDutyEscalationRule>({
+      modelType: OnCallDutyEscalationRule,
+      id: new ObjectID(pagedAfter.ruleId),
+      data: { escalateAfterInMinutes: pagedAfter.minutes },
+    });
+  };
+
+  /*
+   * The level before the one being edited: its Notify says when the level
+   * is paged, and that the wait is set there (#7373).
+   */
+  const levelBeforeEdited: OnCallDutyEscalationRule | undefined =
+    editRuleLevel > 1 ? rules[editRuleLevel - 2] : undefined;
+  const editPreviousLevel: PreviousEscalationLevel | undefined =
+    levelBeforeEdited
+      ? {
+          name: resolveEscalationRuleName(
+            levelBeforeEdited.name,
+            editRuleLevel - 1,
+          ),
+          escalateAfterInMinutes:
+            Number(levelBeforeEdited.escalateAfterInMinutes) || 0,
+        }
+      : undefined;
 
   const editFormFields: Array<ModelField<OnCallDutyEscalationRule>> =
     useMemo((): Array<ModelField<OnCallDutyEscalationRule>> => {
       return getEscalationRuleFormFields<OnCallDutyEscalationRule>({
         level: editRuleLevel,
         isEditing: true,
+        notifyFooterElement: (
+          <EscalationRuleNotifyNote previousLevel={editPreviousLevel} />
+        ),
       });
-    }, [editRuleLevel]);
+    }, [
+      editRuleLevel,
+      editPreviousLevel?.name,
+      editPreviousLevel?.escalateAfterInMinutes,
+    ]);
 
   /*
    * What the edit dialog opens with: the rule as this page loaded it, and its
@@ -2057,14 +2230,28 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
         {/* Header */}
         <div className="flex flex-col gap-4 border-b border-gray-100 px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
           <div>
+            {/*
+             * Its definition is drawn on the page's body (DefinedTerm), not
+             * in the heading: the heading stays named "Escalation Rules"
+             * while it shows.
+             */}
             <h2 className="text-lg font-semibold text-gray-900">
-              {translator.translateText("Escalation Rules")}
+              <DefinedTerm term={GlossaryTerm.EscalationRule}>
+                {translator.translateText("Escalation Rules")}
+              </DefinedTerm>
             </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-gray-500">
+            {/*
+             * A div, not a p: the link's icon is drawn in a block of its own.
+             */}
+            <div className="mt-1.5 text-sm leading-relaxed text-gray-500">
               {translator.translateText(
                 "Who gets notified when an incident is triggered, and how it climbs the ladder if no one responds.",
-              )}
-            </p>
+              )}{" "}
+              <LearnMoreLink
+                docsPath="/docs/on-call/escalation-rules"
+                dataTestId="escalation-rules-learn-more"
+              />
+            </div>
           </div>
           {/*
             Under the description on a phone, at the right edge, as a card
@@ -2080,6 +2267,25 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
                 loadData().catch(() => {});
               }}
             />
+            {/*
+              Test this policy (OnCallTestPage): pages its first level - or
+              walks every level - with a test page through each person's own
+              rules. Offered once there is a level to page, to whoever may
+              edit the policy, as the server asks.
+            */}
+            {rules.length > 0 && getTestPolicyGate().isAllowed ? (
+              <SendTestPageButton
+                target={{
+                  kind: "policy",
+                  policyId: props.onCallDutyPolicyId.toString(),
+                }}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                dataTestId="test-on-call-policy"
+              />
+            ) : (
+              <></>
+            )}
             <Button
               title="Add Escalation Rule"
               icon={IconProp.Add}
@@ -2101,19 +2307,62 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
         <ModelFormModal<OnCallDutyEscalationRule>
           title="Add Escalation Rule"
           name="Create Escalation Rule"
-          description="Who gets paged at this level, and how long to wait for an acknowledgement before escalating."
+          /*
+           * The rule is a level (#7373): the dialog says which one it adds,
+           * so "Add Escalation Rule" and the "Level 1" on the cards read as
+           * one thing.
+           */
+          description={
+            <span data-testid="escalation-rule-create-description">
+              {translator.translateTemplate(ADD_ESCALATION_LEVEL_DESCRIPTION, {
+                number: translator.formatNumber(rules.length + 1),
+              })}
+            </span>
+          }
           modalWidth={ModalWidth.Normal}
           modelType={OnCallDutyEscalationRule}
           submitButtonText="Create Rule"
           onClose={() => {
+            pagedAfterRef.current = null;
             return setShowCreateModal(false);
           }}
           onSuccess={() => {
             setShowCreateModal(false);
-            loadData().catch(() => {});
+            const pagedAfter: { ruleId: string; minutes: number } | null =
+              pagedAfterRef.current;
+            pagedAfterRef.current = null;
+
+            /*
+             * The new level exists; its "Paged after" is saved as the wait
+             * of the level before (#7373). A wait that could not be saved
+             * leaves that level as it was, and says so: the new level is
+             * there either way.
+             */
+            savePagedAfter(pagedAfter)
+              .catch((err: Error) => {
+                Toast.error(
+                  translator.translateTemplate(PAGED_AFTER_NOT_SAVED_TITLE, {
+                    level: previousLevel?.name || "",
+                  }),
+                  {
+                    description: (
+                      <ErrorLine
+                        as="div"
+                        message={API.getFriendlyMessage(err)}
+                      />
+                    ),
+                    dataTestId: "escalation-rule-paged-after-not-saved",
+                  },
+                );
+              })
+              .finally(() => {
+                loadData().catch(() => {});
+              });
           }}
           onBeforeCreate={(
             item: OnCallDutyEscalationRule,
+            _miscDataProps: JSONObject,
+            formValues: JSONObject,
           ): Promise<OnCallDutyEscalationRule> => {
             item.onCallDutyPolicyId = props.onCallDutyPolicyId;
             item.projectId = props.projectId;
@@ -2126,6 +2375,26 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
              */
             if (!item.name?.toString().trim()) {
               delete item.name;
+            }
+
+            /*
+             * "Paged after" (#7373) is the wait of the level before, saved
+             * there once this rule exists (onSuccess). This level waits the
+             * usual time itself until a level after it asks again.
+             */
+            const pagedAfterInMinutes: number | null =
+              readPagedAfterInMinutes(formValues);
+
+            pagedAfterRef.current =
+              asksWhenPaged && lastRule?.id && pagedAfterInMinutes !== null
+                ? {
+                    ruleId: lastRule.id.toString(),
+                    minutes: pagedAfterInMinutes,
+                  }
+                : null;
+
+            if (asksWhenPaged) {
+              item.escalateAfterInMinutes = DEFAULT_ESCALATE_AFTER_IN_MINUTES;
             }
 
             return Promise.resolve(item);
@@ -2147,7 +2416,13 @@ const EscalationRules: FunctionComponent<ComponentProps> = (
         <ModelFormModal<OnCallDutyEscalationRule>
           title="Edit Escalation Rule"
           name="Edit Escalation Rule"
-          description="Who gets paged at this level, and how long to wait for an acknowledgement before escalating."
+          description={
+            <span data-testid="escalation-rule-edit-description">
+              {translator.translateTemplate(EDIT_ESCALATION_LEVEL_DESCRIPTION, {
+                number: translator.formatNumber(editRuleLevel),
+              })}
+            </span>
+          }
           modalWidth={ModalWidth.Normal}
           modelType={OnCallDutyEscalationRule}
           modelIdToEdit={ruleToEdit.id!}

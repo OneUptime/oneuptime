@@ -134,18 +134,23 @@ test.describe("Telemetry ingestion key details", () => {
     return rows[0]!;
   };
 
-  /*
-   * Replaces the whole document. fill() sets exactly this text - an
-   * unbalanced bracket stays unbalanced - and fires the input event the form
-   * listens to; focus then moves on, as a person's would.
-   */
-  const fillOrigins: (value: string) => Promise<void> = async (
-    value: string,
+  const addOrigin: (origin: string) => Promise<void> = async (
+    origin: string,
   ): Promise<void> => {
     await expect(originsInput()).toBeVisible({ timeout: 30000 });
-    await originsInput().fill(value);
-    await expect(originsInput()).toHaveValue(value);
-    await modal().getByPlaceholder("storefront-web", { exact: true }).focus();
+    await originsInput().fill(origin);
+    await modal().getByTestId("add-allowed-origin-button").click();
+  };
+
+  const clearListedOrigins: () => Promise<void> = async (): Promise<void> => {
+    const removeButtons: Locator = modal().locator(
+      '[data-testid^="remove-allowed-origin-"]',
+    );
+    while ((await removeButtons.count()) > 0) {
+      const count: number = await removeButtons.count();
+      await removeButtons.first().click();
+      await expect(removeButtons).toHaveCount(count - 1);
+    }
   };
 
   /*
@@ -156,7 +161,7 @@ test.describe("Telemetry ingestion key details", () => {
   const openEditForm: () => Promise<void> = async (): Promise<void> => {
     await ctx.page
       .getByRole("button", {
-        name: "Edit Telemetry Ingestion Key",
+        name: "Edit Ingestion Key",
         exact: true,
       })
       .click();
@@ -165,7 +170,7 @@ test.describe("Telemetry ingestion key details", () => {
     const next: Locator = modal().getByTestId("modal-footer-next-button");
 
     await expect(
-      modal().getByPlaceholder("Telemetry Ingestion Key Name", {
+      modal().getByPlaceholder("Ingestion Key Name", {
         exact: true,
       }),
     ).toBeVisible({ timeout: 30000 });
@@ -190,7 +195,7 @@ test.describe("Telemetry ingestion key details", () => {
       projectId: ctx.projectId,
       url: detailUrl(keyId),
       ready: ctx.page.getByRole("button", {
-        name: "Edit Telemetry Ingestion Key",
+        name: "Edit Ingestion Key",
         exact: true,
       }),
     });
@@ -312,8 +317,7 @@ test.describe("Telemetry ingestion key details", () => {
     await openKey(ctx.browserKeyId);
     await openEditForm();
 
-    await fillOrigins('["https://app.example.com/admin"]');
-    await saveButton().click();
+    await addOrigin("https://app.example.com/admin");
 
     await expect(modal().getByText(/must not contain a path/)).toBeVisible();
     await expect(modal()).toBeVisible();
@@ -328,15 +332,14 @@ test.describe("Telemetry ingestion key details", () => {
     ]);
   });
 
-  test("refuses origins that are not valid JSON without sending them", async () => {
+  test("refuses invalid origins without sending them", async () => {
     await openKey(ctx.browserKeyId);
     await openEditForm();
 
-    await fillOrigins('["https://app.example.com"');
-    await saveButton().click();
+    await addOrigin("not-a-valid-origin");
 
     await expect(
-      modal().getByText(/Allowed Origins is not valid JSON\./),
+      modal().getByText(/must start with http:\/\/, https:\/\/ or app:\/\//i),
     ).toBeVisible();
 
     await modal().getByTestId("modal-footer-close-button").click();
@@ -352,9 +355,9 @@ test.describe("Telemetry ingestion key details", () => {
     await openKey(ctx.browserKeyId);
     await openEditForm();
 
-    await fillOrigins(
-      '["https://checkout.example.com", "https://*.example.net"]',
-    );
+    await clearListedOrigins();
+    await addOrigin("https://checkout.example.com");
+    await addOrigin("https://*.example.net");
     await saveButton().click();
     await expect(modal()).toBeHidden({ timeout: 30000 });
 
@@ -373,49 +376,48 @@ test.describe("Telemetry ingestion key details", () => {
   });
 
   /*
-   * Clearing a SERVER key's leftover allowlist is the one case where an
-   * empty list is allowed, so the form must not stand in the way - and the
-   * page has to say what empty now means, because a blank cell would read
-   * as "no restriction" on the key type where empty means the opposite.
+   * Server keys omit the Browser Settings step (#11686) so editing a server
+   * key ends at Access & Limits with no Allowed Origins editor shown.
    */
-  test("clears a server key's leftover allowlist", async () => {
+  test("omits Browser Settings when editing a server key", async () => {
     await openKey(ctx.serverKeyWithOriginsId);
-    await openEditForm();
+    await ctx.page
+      .getByRole("button", {
+        name: "Edit Ingestion Key",
+        exact: true,
+      })
+      .click();
+    await expect(modal()).toBeVisible();
 
-    await fillOrigins("[]");
-    await saveButton().click();
-    await expect(modal()).toBeHidden({ timeout: 30000 });
-
-    const stored: StoredKey = await readKey(ctx.serverKeyWithOriginsId);
-    expect(stored.allowedOrigins).toEqual([]);
-
+    const next: Locator = modal().getByTestId("modal-footer-next-button");
     await expect(
-      ctx.page.getByText(/a server key is never origin checked/i),
+      modal().getByPlaceholder("Ingestion Key Name", { exact: true }),
     ).toBeVisible({ timeout: 30000 });
+    await next.click();
+    await expect(modal().getByRole("switch", { name: /^Enabled/ })).toBeVisible(
+      { timeout: 30000 },
+    );
+    await expect(next).toHaveCount(0);
+    await expect(originsInput()).toHaveCount(0);
+
+    await modal().getByTestId("modal-footer-close-button").click();
+    await expect(modal()).toBeHidden();
   });
 
   /*
-   * The other direction, and the one that matters: an empty allowlist on a
-   * BROWSER key is a key that accepts nothing, so the server refuses to
-   * write it. The form cannot tell - it never loads keyType, deliberately,
-   * because a field that vanishes for the key type that requires it is the
-   * worst failure mode - so this refusal is the server's, and the test is
-   * here to prove the customer is told what to do instead rather than left
-   * with a saved key that silently stopped working.
+   * A browser key must keep at least one allowed origin so it never silently
+   * rejects every browser request.
    */
-  test("refuses to clear a browser key's allowlist, and says what to do instead", async () => {
+  test("refuses to clear a browser key's allowlist", async () => {
     await openKey(ctx.browserKeyId);
     await openEditForm();
 
-    await fillOrigins("[]");
+    await clearListedOrigins();
     await saveButton().click();
 
-    await expect(
-      modal().getByText(/must keep at least one allowed origin/i),
-    ).toBeVisible({ timeout: 30000 });
-    await expect(
-      modal().getByText(/turn the key off or delete it instead/i),
-    ).toBeVisible();
+    await expect(modal().getByText(/at least one allowed origin/i)).toBeVisible(
+      { timeout: 30000 },
+    );
 
     await modal().getByTestId("modal-footer-close-button").click();
     await expect(modal()).toBeHidden();

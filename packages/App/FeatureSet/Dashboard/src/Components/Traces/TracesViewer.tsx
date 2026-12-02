@@ -8,6 +8,17 @@ import React, {
   useState,
 } from "react";
 import TelemetryViewer from "Common/UI/Components/TelemetryViewer/TelemetryViewer";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getTranslatedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TelemetryLoadErrorUtil, {
   TelemetryLoadError,
 } from "Common/UI/Utils/Telemetry/TelemetryLoadError";
@@ -25,16 +36,17 @@ import {
 } from "Common/UI/Components/TelemetryViewer/types";
 import Span, { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
-import Host from "Common/Models/DatabaseModels/Host";
-import DockerHost from "Common/Models/DatabaseModels/DockerHost";
-import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
-import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import DashboardTraceChartComponent from "Common/Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
+import AddTelemetryToDashboardModal, {
+  buildTraceChartWidget,
+  canAddTelemetryToDashboard,
+} from "../Telemetry/AddTelemetryToDashboardModal";
+import { buildTelemetryIncidentUrl } from "../Telemetry/TelemetryIncidentPrefill";
 import AnalyticsModelAPI, {
   ListResult,
 } from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
-import ModelAPI, {
-  ListResult as ModelListResult,
-} from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
@@ -49,8 +61,17 @@ import {
   isResourceFacetKey,
 } from "Common/Types/Telemetry/ResourceEntityFacet";
 import { RESOURCE_FACET_CATALOG_KEYS } from "Common/Types/Telemetry/ResourceFacetCatalog";
+import {
+  HashedAddressSignal,
+  getHashedAddressSearchTexts,
+} from "Common/Types/Telemetry/HashedAddressSearch";
+import useHashedAddressSearch from "../Telemetry/useHashedAddressSearch";
 import { buildResourceFacetConfigs } from "Common/UI/Components/TelemetryViewer/ResourceFacetConfigs";
 import ProjectUtil from "Common/UI/Utils/Project";
+import {
+  TelemetryServicesOnPage,
+  useTelemetryServicesOnPage,
+} from "../Telemetry/TelemetryServicesOnPage";
 import useAttributeValueSuggestions, {
   AttributeValueSuggestionsState,
 } from "Common/UI/Utils/Telemetry/UseAttributeValueSuggestions";
@@ -65,6 +86,12 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { APP_API_URL } from "Common/UI/Config";
 import { JSONObject } from "Common/Types/JSON";
+import Timezone from "Common/Types/Timezone";
+import {
+  getExplorerBarMinutes,
+  getHistogramRequestTimezone,
+  readHistogramBucketTimezone,
+} from "Common/UI/Components/Charts/Utils/HistogramDayBars";
 import {
   EXCEPTION_SPAN_SCOPE_QUERY_KEY,
   ExceptionSpanScope,
@@ -73,11 +100,11 @@ import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import TraceRow from "./TraceRow";
 import SpanDetailsPanel from "./SpanDetailsPanel";
 import TelemetrySavedViewsControl from "../Telemetry/TelemetrySavedViewsControl";
 import TelemetryFirstStepsEmptyState from "../Telemetry/TelemetryFirstStepsEmptyState";
+import { useReportTelemetryDataShown } from "../Telemetry/TelemetryFirstRunHost";
 import {
   showsTelemetryFirstSteps,
   TelemetryFirstStepsSignal,
@@ -93,10 +120,8 @@ import {
 import TraceSavedView from "Common/Models/DatabaseModels/TraceSavedView";
 import TelemetrySavedViewState from "Common/Types/Telemetry/TelemetrySavedViewState";
 import Search from "Common/Types/BaseDatabase/Search";
-import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
-import LessThan from "Common/Types/BaseDatabase/LessThan";
 import TracesAnalyticsView, {
-  formatDurationMs,
+  formatDurationMsInLanguage,
   TraceAnalyticsState,
 } from "./TracesAnalyticsView";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -106,9 +131,11 @@ import TraceRecordingRuleDefinition, {
 } from "Common/Types/Trace/TraceRecordingRuleDefinition";
 import { writeTelemetryViewerUrlState } from "../../Utils/TelemetryViewerUrlState";
 import {
+  DURATION_FACET_KEY,
   SpanQueryScope,
   SpanScopeChip,
   buildSpanQueryScope,
+  describeDurationBoundsInLanguage,
   describeNotCarriedFilter,
 } from "../../Utils/SpanQueryScope";
 import SpanUtil from "../../Utils/SpanUtil";
@@ -162,11 +189,13 @@ import {
   TraceDurationFilter,
   TraceExclusions,
   TraceSearchChip,
+  applyTraceDurationToPayload,
   applyTraceExclusionsToPayload,
   applyTraceExclusionsToQuery,
   compileTraceAttributeFilters,
   getTraceChipFacetKey,
   getTraceChosenFacetKeys,
+  hasTraceDurationFilter,
   isTraceFieldOfFacet,
   parseTraceSearch,
   readTraceExclusions,
@@ -175,6 +204,7 @@ import {
   toSpanKind,
   toSpanStatusCode,
   toTraceDurationFilter,
+  toTraceDurationQueryValue,
 } from "./TracesSearchCompile";
 import {
   FacetChoiceState,
@@ -195,7 +225,10 @@ import {
   ResolvedTelemetryEntity,
   TelemetryEntityNameMap,
 } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
-import useTelemetryEntityNames from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
+import {
+  TelemetryEntityLookup,
+  useTelemetryEntityLookup,
+} from "Common/UI/Utils/Telemetry/UseTelemetryEntityNames";
 import { ResultTotal } from "Common/UI/Utils/Telemetry/ResultTotal";
 import useResultTotal, {
   ResultTotalListAnswer,
@@ -252,14 +285,6 @@ const TOOLBAR_BUTTON_IDLE_CLASS_NAME: string =
   "text-gray-600 hover:bg-gray-100 hover:text-gray-900";
 
 /*
- * Create monitor's words: on a phone, where the toolbar wraps, and on a
- * toolbar 80rem wide or more (TelemetryViewer's toolbar row is the
- * container); between the two the bell alone, so the search keeps room.
- */
-export const TRACES_CREATE_MONITOR_LABEL_CLASS_NAME: string =
-  "md:hidden [@container(min-width:80rem)]:inline";
-
-/*
  * Synthetic "Span Type" facet: a choice of one - Entry spans (the default),
  * Root spans or All spans (Types/Telemetry/TraceSpanType). It is not a Span
  * column: choosing a value drives the `spanType` state, which compiles to
@@ -268,6 +293,52 @@ export const TRACES_CREATE_MONITOR_LABEL_CLASS_NAME: string =
  * `isEntrySpan` / `isRootSpan` keys so it never collides with generic
  * column-chip query building.
  */
+const SPAN_COUNT_PROJECTION_KEYS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "startTime",
+  "isRootSpan",
+  "isEntrySpan",
+  "hasException",
+  "primaryEntityId",
+  "statusCode",
+]);
+
+function isProjectionEligibleSpanCountQuery(query: Query<Span>): boolean {
+  const record: Record<string, unknown> = query as unknown as Record<
+    string,
+    unknown
+  >;
+
+  if (!(record["startTime"] instanceof InBetween)) {
+    return false;
+  }
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (!SPAN_COUNT_PROJECTION_KEYS.has(key)) {
+      return false;
+    }
+    if (
+      key === "primaryEntityId" &&
+      !(value instanceof ObjectID) &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+    if (
+      key === "statusCode" &&
+      typeof value !== "number" &&
+      !(value instanceof Includes)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 const SPAN_TYPE_FACET_KEY: string = "spanType";
 
 async function postApi(
@@ -295,7 +366,8 @@ function computeBucketSizeInMinutes(startTime: Date, endTime: Date): number {
   const totalMs: number = endTime.getTime() - startTime.getTime();
   const targetBuckets: number = 40;
   const raw: number = Math.max(60000, Math.floor(totalMs / targetBuckets));
-  return Math.max(1, Math.ceil(raw / 60000));
+  // A bar of half a day or more is a day, from the reader's midnight (#7923).
+  return getExplorerBarMinutes(Math.max(1, Math.ceil(raw / 60000)));
 }
 
 // The server's histogram bucket key for each status (TraceAggregationService).
@@ -345,7 +417,7 @@ const SEARCH_HELP_ROWS: Array<SearchHelpRow> = [
   },
   {
     syntax: "duration:>N",
-    description: "Duration in milliseconds (also <)",
+    description: "Duration in milliseconds (also >=, <, <=)",
     example: "duration:>500",
   },
   {
@@ -730,11 +802,13 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   /*
    * The host's stored span query, read once into every vocabulary the viewer
    * speaks. See Utils/SpanQueryScope — the single reading is what keeps the
-   * list, the histogram and the facet counts describing the same rows.
+   * list, the histogram and the facet counts describing the same rows. Its
+   * chips are worded in the reader's language; the translator is made anew
+   * on every render (useTranslator), so its language is what is watched.
    */
   const spanScope: SpanQueryScope = useMemo(() => {
-    return buildSpanQueryScope(props.spanQuery);
-  }, [spanQueryKey]);
+    return buildSpanQueryScope(props.spanQuery, translator);
+  }, [spanQueryKey, translator.language]);
 
   /*
    * The window the monitor evaluated over, as a picker value. Always CUSTOM
@@ -835,6 +909,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     }, [initialUrlState]);
 
   const [spans, setSpans] = useState<Array<Span>>([]);
+  // Under the Traces page's explanation: data drawn means it gives way.
+  useReportTelemetryDataShown(spans.length > 0);
   /*
    * The list endpoint's `count` — a lower bound, not a total: it skips
    * COUNT(*) and answers `skip + rows + 1` when more rows follow. The total
@@ -862,19 +938,23 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     undefined,
   );
 
-  const [services, setServices] = useState<Array<Service>>([]);
-  const [hosts, setHosts] = useState<Array<Host>>([]);
-  const [dockerHosts, setDockerHosts] = useState<Array<DockerHost>>([]);
-  const [podmanHosts, setPodmanHosts] = useState<Array<PodmanHost>>([]);
-  const [kubernetesClusters, setKubernetesClusters] = useState<
-    Array<KubernetesCluster>
-  >([]);
   /*
-   * Whether the Service list above has landed (or failed). Span rows only
-   * ask the entity-name lookup about ids that list does not name, and before
-   * it lands every id looks unnamed.
+   * The services the page names - its spans' and its Service facet's - read
+   * by their ids as they land (TelemetryServicesOnPage). The page read the
+   * project's first 10,000 services by name instead, and its first 10,000
+   * hosts, Docker and Podman hosts and Kubernetes clusters: a span whose
+   * service sorted past them read "unknown service" (#10921). Hosts and
+   * clusters are named by their facets' server-side names and the entity
+   * resolver.
    */
-  const [resourcesLoaded, setResourcesLoaded] = useState<boolean>(false);
+  const servicesOnPage: TelemetryServicesOnPage = useTelemetryServicesOnPage();
+  /*
+   * The spans whose services have been read (or failed to be). Span rows
+   * only ask the entity-name lookup about ids no service answers to, and
+   * before the read settles every id looks unnamed.
+   */
+  const [spansWithServicesRead, setSpansWithServicesRead] =
+    useState<Array<Span> | null>(null);
 
   /*
    * A pinned snapshot window outranks a controlled one and the URL: it
@@ -982,6 +1062,15 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
    * status, projection-backed) or a latency aggregate over the same filters.
    */
   const [chartMetric, setChartMetric] = useState<string>("count");
+  // What the histogram plots, in the reader's language.
+  const chartMetricOptions: Array<DropdownOption> = CHART_METRIC_OPTIONS.map(
+    (option: { value: string; label: string }): DropdownOption => {
+      return getTranslatedDropdownOption(
+        option.value,
+        translator.translateText(option.label) || option.label,
+      );
+    },
+  );
 
   // Bumped by the toolbar Refresh button so the analytics view refetches.
   const [analyticsRefreshTick, setAnalyticsRefreshTick] = useState<number>(0);
@@ -1010,6 +1099,10 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const [histogramBucketIntervalMs, setHistogramBucketIntervalMs] = useState<
     number | undefined
   >(undefined);
+  // The zone its day bars were cut in, set with them (#7923).
+  const [histogramBucketTimezone, setHistogramBucketTimezone] = useState<
+    Timezone | undefined
+  >(undefined);
   const [histogramLoading, setHistogramLoading] = useState<boolean>(false);
   // Why the chart did not load; it says so in its own card.
   const [histogramError, setHistogramError] = useState<
@@ -1037,9 +1130,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   >({});
 
   const [isLive, setIsLive] = useState<boolean>(false);
-  const livePollRef: React.MutableRefObject<ReturnType<
-    typeof setInterval
-  > | null> = useRef(null);
 
   // spanId of the row whose inline detail panel is open (null = all collapsed).
   const [expandedSpanId, setExpandedSpanId] = useState<string | null>(null);
@@ -1051,6 +1141,51 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
   const [attributesLoading, setAttributesLoading] = useState<boolean>(false);
   // The key list could not load: the `@key:` value picker then asks for any key.
   const [attributesFailed, setAttributesFailed] = useState<boolean>(false);
+
+  // The ids of the services the spans and the Service facet name.
+  const serviceIdsOnPage: Array<string> = useMemo(() => {
+    return [
+      ...spans.map((span: Span): string => {
+        return span.primaryEntityId?.toString() || "";
+      }),
+      ...(facetData["primaryEntityId"] || []).map(
+        (facet: FacetValue): string => {
+          return facet.value;
+        },
+      ),
+    ];
+  }, [spans, facetData]);
+
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    void servicesOnPage.readServicesOf(serviceIdsOnPage).then(() => {
+      if (isCurrent) {
+        setSpansWithServicesRead(spans);
+      }
+    });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [serviceIdsOnPage]);
+
+  // The services the page knows of, as they are read.
+  const services: Array<Service> = useMemo(() => {
+    const byId: Map<string, Service> = new Map<string, Service>();
+
+    for (const id of serviceIdsOnPage) {
+      const service: Service | undefined = servicesOnPage.knownServices.get(
+        id.toLowerCase(),
+      );
+
+      if (service?.id) {
+        byId.set(service.id.toString().toLowerCase(), service);
+      }
+    }
+
+    return Array.from(byId.values());
+  }, [serviceIdsOnPage, servicesOnPage.knownServices]);
 
   // Service lookup map
   const serviceById: Record<string, Service> = useMemo(() => {
@@ -1129,6 +1264,21 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     if (spanScope.hasException !== null) {
       (query as Record<string, unknown>)["hasException"] =
         spanScope.hasException;
+    }
+
+    /*
+     * A Traces monitor's "Takes at least (ms)" floor: the same comparison it
+     * counted with, so the list holds only the slow spans behind the alert.
+     * A typed `duration:` token below replaces it, as on every column.
+     */
+    if (spanScope.duration) {
+      const scopedDuration: unknown = toTraceDurationQueryValue(
+        spanScope.duration,
+      );
+
+      if (scopedDuration !== undefined) {
+        (query as Record<string, unknown>)[DURATION_FACET_KEY] = scopedDuration;
+      }
     }
 
     /*
@@ -1342,23 +1492,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
       const values: Array<string> = fieldFilters[key]!;
 
-      if (key === "durationUnixNano") {
+      if (key === DURATION_FACET_KEY) {
         /*
          * The bounds are read by the shared parser the aggregation payload
-         * uses, so `duration:>500` cannot mean one thing in the list and
-         * another in the chart above it.
+         * uses, so `duration:>500` (or `>=500`) cannot mean one thing in the
+         * list and another in the chart above it.
          */
-        const duration: TraceDurationFilter = toTraceDurationFilter(values[0]!);
-        if (duration.minDurationNano !== undefined) {
-          (query as Record<string, unknown>)[key] = new GreaterThan(
-            duration.minDurationNano,
-          );
-        } else if (duration.maxDurationNano !== undefined) {
-          (query as Record<string, unknown>)[key] = new LessThan(
-            duration.maxDurationNano,
-          );
-        } else if (duration.exactDurationNano !== undefined) {
-          (query as Record<string, unknown>)[key] = duration.exactDurationNano;
+        const durationValue: unknown = toTraceDurationQueryValue(
+          toTraceDurationFilter(values[0]!),
+        );
+        if (durationValue !== undefined) {
+          (query as Record<string, unknown>)[key] = durationValue;
         }
         continue;
       }
@@ -1463,6 +1607,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     spanType,
   ]);
 
+  /*
+   * The addresses the search also matched by the project's IP Address Hash
+   * token (#10418): the texts the list's query compares on a span's name,
+   * status message and attributes, asked about only when one holds an
+   * address. The list says so above its results.
+   */
+  const hashedAddresses: Array<string> = useHashedAddressSearch({
+    signal: HashedAddressSignal.Traces,
+    texts: getHashedAddressSearchTexts(baseQuery, HashedAddressSignal.Traces),
+  });
+
   const listSelect: Select<Span> = useMemo(() => {
     return {
       traceId: true,
@@ -1561,82 +1716,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     defaultSpanType,
     selectedSavedViewId,
   ]);
-
-  // Load services / hosts / docker hosts / k8s clusters once
-  useEffect(() => {
-    const loadResources: () => Promise<void> = async () => {
-      try {
-        const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-        if (!projectId) {
-          return;
-        }
-        const [
-          serviceResult,
-          hostResult,
-          dockerHostResult,
-          podmanHostResult,
-          clusterResult,
-        ]: [
-          ModelListResult<Service>,
-          ModelListResult<Host>,
-          ModelListResult<DockerHost>,
-          ModelListResult<PodmanHost>,
-          ModelListResult<KubernetesCluster>,
-        ] = await Promise.all([
-          ModelAPI.getList({
-            modelType: Service,
-            query: { projectId: projectId },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: { name: true, serviceColor: true },
-            sort: { name: SortOrder.Ascending },
-          }),
-          ModelAPI.getList({
-            modelType: Host,
-            query: { projectId: projectId },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: { name: true, hostIdentifier: true },
-            sort: { name: SortOrder.Ascending },
-          }),
-          ModelAPI.getList({
-            modelType: DockerHost,
-            query: { projectId: projectId },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: { name: true, hostIdentifier: true },
-            sort: { name: SortOrder.Ascending },
-          }),
-          ModelAPI.getList({
-            modelType: PodmanHost,
-            query: { projectId: projectId },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: { name: true, hostIdentifier: true },
-            sort: { name: SortOrder.Ascending },
-          }),
-          ModelAPI.getList({
-            modelType: KubernetesCluster,
-            query: { projectId: projectId },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: { name: true, clusterIdentifier: true },
-            sort: { name: SortOrder.Ascending },
-          }),
-        ]);
-        setServices(serviceResult.data || []);
-        setHosts(hostResult.data || []);
-        setDockerHosts(dockerHostResult.data || []);
-        setPodmanHosts(podmanHostResult.data || []);
-        setKubernetesClusters(clusterResult.data || []);
-      } catch {
-        // non-critical
-      } finally {
-        setResourcesLoaded(true);
-      }
-    };
-    void loadResources();
-  }, []);
 
   // Load telemetry attributes for search suggestions
   useEffect(() => {
@@ -1783,16 +1862,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
   /*
    * How many spans the list's query matches (issue #4202). Counted with the
-   * list's own query, so it is the number of rows the list pages through —
-   * not the chart's, whose window edges round to the minute — and exactly:
-   * a count that cannot finish in time says so rather than printing part of
-   * one. A page with nothing after it already proves the total, so a narrow
-   * search costs no count at all.
+   * list's own query, so it is the number of rows the list pages through.
+   * When the query touches only proj_hist_by_minute_v2 columns (the default
+   * explorer load, span type, service, status, hasException), omit
+   * `{ exact: true }` so SpanService.tryBuildProjectionCountStatement serves
+   * an instant projection count instead of a full raw-table scan (#11743).
+   * Filtered queries touching non-projection columns still request an exact
+   * count so timeouts surface clearly. A page with nothing after it already
+   * proves the total, so a narrow search costs no count at all.
    */
   const resultTotal: ResultTotal = useResultTotal<Query<Span>>({
     query: baseQuery,
     listAnswer: listAnswer,
     countRows: (query: Query<Span>): Promise<number> => {
+      if (isProjectionEligibleSpanCountQuery(query)) {
+        return AnalyticsModelAPI.count<Span>(Span, query);
+      }
       return AnalyticsModelAPI.count<Span>(Span, query, undefined, {
         exact: true,
       });
@@ -2085,23 +2170,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           }
         }
 
-        if (
-          groups["durationUnixNano"] &&
-          groups["durationUnixNano"].length > 0
-        ) {
-          // Read by the same parser baseQuery uses — one reading, two renderings.
-          const duration: TraceDurationFilter = toTraceDurationFilter(
-            groups["durationUnixNano"][0]!,
-          );
-          if (duration.minDurationNano !== undefined) {
-            payload["minDurationNano"] = duration.minDurationNano;
-          }
-          if (duration.maxDurationNano !== undefined) {
-            payload["maxDurationNano"] = duration.maxDurationNano;
-          }
-          if (duration.exactDurationNano !== undefined) {
-            payload["exactDurationNano"] = duration.exactDurationNano;
-          }
+        /*
+         * Read by the same parser baseQuery uses — one reading, two
+         * renderings — and with its precedence: a typed `duration:` token
+         * replaces the stored scope's floor, which applies otherwise.
+         */
+        const typedDuration: TraceDurationFilter | null =
+          groups[DURATION_FACET_KEY] && groups[DURATION_FACET_KEY].length > 0
+            ? toTraceDurationFilter(groups[DURATION_FACET_KEY][0]!)
+            : null;
+        const duration: TraceDurationFilter | null = hasTraceDurationFilter(
+          typedDuration,
+        )
+          ? typedDuration
+          : spanScope.duration;
+        if (duration) {
+          applyTraceDurationToPayload(payload, duration);
         }
 
         /*
@@ -2182,16 +2266,22 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
      */
     const isLatencyChart: boolean = chartMetric !== "count";
 
+    // A bar of a day starts at the reader's midnight (#7923).
+    const histogramTimezone: Timezone | undefined =
+      getHistogramRequestTimezone();
+
     const histogramPayload: JSONObject = isLatencyChart
       ? {
           ...aggregationRequest,
           bucketSizeInMinutes,
+          ...(histogramTimezone ? { timezone: histogramTimezone } : {}),
           chartType: "timeseries",
           metric: chartMetric,
         }
       : {
           ...aggregationRequest,
           bucketSizeInMinutes,
+          ...(histogramTimezone ? { timezone: histogramTimezone } : {}),
         };
 
     /*
@@ -2316,10 +2406,16 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
       // Both endpoints bucket by the size this request asked for.
       setHistogramBucketIntervalMs(bucketSizeInMinutes * 60 * 1000);
+      setHistogramBucketTimezone(
+        readHistogramBucketTimezone(
+          histogramResult.value.data["bucketTimezone"],
+        ),
+      );
       setHistogramError(undefined);
     } else {
       setHistogramBuckets([]);
       setHistogramBucketIntervalMs(undefined);
+      setHistogramBucketTimezone(undefined);
       setHistogramError(
         TelemetryLoadErrorUtil.fromError(histogramResult.reason),
       );
@@ -2418,32 +2514,21 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     void fetchHistogramAndFacets();
   }, [fetchHistogramAndFacets]);
 
-  // Live polling
-  useEffect(() => {
-    if (livePollRef.current) {
-      clearInterval(livePollRef.current);
-      livePollRef.current = null;
-    }
-    if (isLive) {
-      livePollRef.current = setInterval(() => {
-        /*
-         * A poll never replaces a request still out: it asks for the same
-         * list, and replacing it would drop its answer - on a list slower
-         * than the interval, every answer.
-         */
-        if (spansInFlightRef.current) {
-          return;
-        }
-        void fetchSpans({ skipLoadingState: true });
-      }, LIVE_POLL_INTERVAL_MS);
-    }
-    return () => {
-      if (livePollRef.current) {
-        clearInterval(livePollRef.current);
-        livePollRef.current = null;
+  // Live polling (visibility-aware, jittered, overlap-guarded)
+  useVisibilityAwareInterval(
+    (): void | Promise<void> => {
+      /*
+       * A poll never replaces a request still out: it asks for the same
+       * list, and replacing it would drop its answer - on a list slower
+       * than the interval, every answer.
+       */
+      if (spansInFlightRef.current) {
+        return undefined;
       }
-    };
-  }, [isLive, fetchSpans]);
+      return fetchSpans({ skipLoadingState: true });
+    },
+    isLive ? LIVE_POLL_INTERVAL_MS : null,
+  );
 
   // Max duration in visible set — for duration bar scaling
   const maxDurationNano: number = useMemo(() => {
@@ -2474,38 +2559,6 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       }
     }
 
-    const hostNameMap: Record<string, string> = {};
-    for (const host of hosts) {
-      if (host.id) {
-        hostNameMap[host.id.toString()] =
-          host.name || host.hostIdentifier || unknownName;
-      }
-    }
-
-    const dockerHostNameMap: Record<string, string> = {};
-    for (const dockerHost of dockerHosts) {
-      if (dockerHost.id) {
-        dockerHostNameMap[dockerHost.id.toString()] =
-          dockerHost.name || dockerHost.hostIdentifier || unknownName;
-      }
-    }
-
-    const podmanHostNameMap: Record<string, string> = {};
-    for (const podmanHost of podmanHosts) {
-      if (podmanHost.id) {
-        podmanHostNameMap[podmanHost.id.toString()] =
-          podmanHost.name || podmanHost.hostIdentifier || unknownName;
-      }
-    }
-
-    const clusterNameMap: Record<string, string> = {};
-    for (const cluster of kubernetesClusters) {
-      if (cluster.id) {
-        clusterNameMap[cluster.id.toString()] =
-          cluster.name || cluster.clusterIdentifier || unknownName;
-      }
-    }
-
     const statusLabelMap: Record<string, string> =
       getSpanStatusDisplayLabelMap(translator);
     const statusColorMap: Record<string, string> = getSpanStatusColorMap();
@@ -2524,17 +2577,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       /*
        * One facet per catalog resource type (Host … IoT Fleet), at 2.00 –
        * 2.11 so they stay grouped under Service and above Status. Each folds
-       * away while empty. Types without a preloaded list are named by the
-       * server's facet displayName.
+       * away while empty. Each value is named by the server's facet
+       * displayName, read from Postgres by its id.
        */
       ...buildResourceFacetConfigs({
         basePriority: 2,
-        valueDisplayMaps: {
-          hostId: hostNameMap,
-          dockerHostId: dockerHostNameMap,
-          podmanHostId: podmanHostNameMap,
-          kubernetesClusterId: clusterNameMap,
-        },
       }),
       {
         key: "statusCode",
@@ -2554,6 +2601,11 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       {
         key: SPAN_TYPE_FACET_KEY,
         title: "Span Type",
+        /*
+         * Where the explorer first says "span": its title is the defined
+         * term, so what a span is sits one hover or tap away (#9133).
+         */
+        titleGlossaryTerm: GlossaryTerm.Span,
         valueDisplayMap: Object.fromEntries(
           TRACE_SPAN_TYPE_OPTIONS.map(
             (option: TraceSpanTypeOption): [string, string] => {
@@ -2616,15 +2668,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         priority: 9,
       },
     ];
-  }, [
-    services,
-    hosts,
-    dockerHosts,
-    podmanHosts,
-    kubernetesClusters,
-    spanType,
-    translator.language,
-  ]);
+  }, [services, spanType, translator.language]);
 
   // Histogram series — status-stacked counts, or a single latency series.
   const histogramSeries: Array<HistogramSeriesOption> = useMemo(() => {
@@ -2837,7 +2881,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         return span.primaryEntityId?.toString();
       }),
       knownNames: [serviceNameMap, facetDisplayNames["primaryEntityId"]],
-      includeSpanEntityIds: resourcesLoaded,
+      includeSpanEntityIds: spansWithServicesRead === spans,
     });
   }, [
     scopeEntityId,
@@ -2846,17 +2890,36 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     spans,
     serviceNameMap,
     facetDisplayNames,
-    resourcesLoaded,
+    spansWithServicesRead,
   ]);
 
   const entityTypeHints: Record<string, ServiceType> = useMemo(() => {
     return buildTraceEntityTypeHints(scopeEntityId, props.scopeEntityType);
   }, [scopeEntityId, props.scopeEntityType]);
 
-  const entityNames: TelemetryEntityNameMap = useTelemetryEntityNames(
+  /*
+   * The names, and the ids every read answered nothing for: a chip a link
+   * or a saved view brought naming a deleted service reads "No longer
+   * available", never its id (#11213).
+   */
+  const entityLookup: TelemetryEntityLookup = useTelemetryEntityLookup(
     entityIdsToResolve,
     { typeHints: entityTypeHints },
   );
+  const entityNames: TelemetryEntityNameMap = entityLookup.names;
+
+  // The services read so far that are archived: a chip naming one says so.
+  const archivedServiceIds: ReadonlySet<string> = useMemo(() => {
+    const ids: Set<string> = new Set<string>();
+
+    for (const service of services) {
+      if (service.isArchived && service.id) {
+        ids.add(service.id.toString().toLowerCase());
+      }
+    }
+
+    return ids;
+  }, [services]);
 
   /*
    * Display labels are re-derived on every render (see
@@ -2872,6 +2935,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         entityNames,
         scopeEntityId,
         scopeEntityType: props.scopeEntityType,
+        notFoundEntityIds: entityLookup.notFound,
+        archivedEntityIds: archivedServiceIds,
       });
     },
     [
@@ -2880,6 +2945,8 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       entityNames,
       scopeEntityId,
       props.scopeEntityType,
+      entityLookup.notFound,
+      archivedServiceIds,
     ],
   );
 
@@ -2985,6 +3052,18 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         readOnly: true,
       });
 
+      /*
+       * A duration floor reads "Duration: ≥ 5.00 s", its durations worded
+       * in the reader's language as the scope words them, whatever the
+       * chip's facet config would make of its value.
+       */
+      if (chip.facetKey === DURATION_FACET_KEY && spanScope.duration) {
+        resolved.displayValue = describeDurationBoundsInLanguage(
+          spanScope.duration,
+          translator,
+        );
+      }
+
       base.push({
         ...resolved,
         lockedDetail: describeStoredQueryChip(resolved),
@@ -3049,6 +3128,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     activeFilters,
     submittedSearch,
     resolveChipDisplay,
+    translator,
   ]);
 
   /*
@@ -3385,6 +3465,17 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     return PermissionGate.check(new Monitor(), ModelAction.Create).isAllowed;
   }, []);
 
+  const canAddToDashboard: boolean = useMemo(() => {
+    return canAddTelemetryToDashboard();
+  }, []);
+
+  const canDeclareIncident: boolean = useMemo(() => {
+    return PermissionGate.check(new Incident(), ModelAction.Create).isAllowed;
+  }, []);
+
+  const [showAddToDashboardModal, setShowAddToDashboardModal] =
+    useState<boolean>(false);
+
   const navigateToCreateMonitor: () => void = useCallback((): void => {
     const params: Dictionary<string> = getTelemetryMonitorLinkParams({
       monitorType: MonitorType.Traces,
@@ -3409,6 +3500,90 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
 
     Navigation.navigate(targetUrl);
   }, [baseQuery]);
+
+  const navigateToDeclareIncident: () => void = useCallback((): void => {
+    const query: ReturnType<typeof getTracesFilterLinkQuery> =
+      getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+    const singleServiceId: string | undefined =
+      query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+    const singleServiceName: string | undefined = singleServiceId
+      ? entityLookup.names[singleServiceId]?.name
+      : undefined;
+
+    const summaryLines: Array<string> = [];
+    if (query.spanName) {
+      summaryLines.push(`**Operation:** \`${query.spanName}\``);
+    }
+    if (query.spanStatuses && query.spanStatuses.length > 0) {
+      summaryLines.push(`**Status filter:** ${query.spanStatuses.join(", ")}`);
+    }
+    if (submittedSearch.trim()) {
+      summaryLines.push(`**Search:** \`${submittedSearch.trim()}\``);
+    }
+
+    const title: string = query.spanName
+      ? singleServiceName
+        ? `Trace issue: ${query.spanName} (${singleServiceName})`
+        : `Trace issue: ${query.spanName}`
+      : singleServiceName
+        ? `Trace issue in ${singleServiceName}`
+        : "Trace issue";
+
+    const targetUrl: URL = buildTelemetryIncidentUrl({
+      context: {
+        signal: "traces",
+        title,
+        serviceId: singleServiceId,
+        serviceName: singleServiceName,
+        summaryLines,
+        explorerUrl: Navigation.getCurrentURL().toString(),
+      },
+      currentUrl: Navigation.getCurrentURL(),
+    });
+
+    Navigation.navigate(targetUrl);
+  }, [baseQuery, entityLookup.names, submittedSearch]);
+
+  const buildTracesDashboardComponent: () => DashboardTraceChartComponent =
+    useCallback((): DashboardTraceChartComponent => {
+      const query: ReturnType<typeof getTracesFilterLinkQuery> =
+        getTracesFilterLinkQuery(baseQuery as unknown as Dictionary<unknown>);
+      const singleServiceId: string | undefined =
+        query.serviceIds?.length === 1 ? query.serviceIds[0] : undefined;
+      const singleServiceName: string | undefined = singleServiceId
+        ? entityLookup.names[singleServiceId]?.name
+        : undefined;
+
+      const attributeFilters: Record<string, string | number | boolean> = {
+        ...(query.attributes || {}),
+      };
+      if (singleServiceName && !attributeFilters["resource.service.name"]) {
+        attributeFilters["resource.service.name"] = singleServiceName;
+      }
+
+      const metricKey: string =
+        chartMetric === "errorCount" ||
+        chartMetric === "avgDuration" ||
+        chartMetric === "p50Duration" ||
+        chartMetric === "p90Duration" ||
+        chartMetric === "p95Duration" ||
+        chartMetric === "p99Duration"
+          ? chartMetric
+          : "count";
+
+      const title: string = query.spanName
+        ? `Traces · ${query.spanName}`
+        : singleServiceName
+          ? `Traces · ${singleServiceName}`
+          : "Traces";
+
+      return buildTraceChartWidget({
+        title,
+        metric: metricKey,
+        spanNameContains: query.spanName,
+        attributeFilters,
+      });
+    }, [baseQuery, entityLookup.names, chartMetric]);
 
   /*
    * Build the route to a trace's detail page so rows can render as real
@@ -3606,6 +3781,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
       items={spans}
       isLoading={isLoading}
       error={listError || error || undefined}
+      hashedAddresses={hashedAddresses}
       onRefresh={() => {
         void fetchSpans();
         void fetchHistogramAndFacets();
@@ -3667,6 +3843,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                       "Open the logs explorer scoped like this view",
                     )
               }
+              isTextTranslated={true}
             >
               <button
                 type="button"
@@ -3693,6 +3870,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                       "Open the metric explorer scoped like this view",
                     )
               }
+              isTextTranslated={true}
             >
               <button
                 type="button"
@@ -3712,26 +3890,53 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
           {props.offersCreateMonitor && canCreateMonitor ? (
             <Tooltip text="Create monitor: get alerted about requests like these.">
               {/*
-               * Its words show on a phone, where the toolbar wraps onto
-               * rows of its own, and on a toolbar of 80rem and more;
-               * between the two the bell alone, so the search keeps its
-               * room beside the buttons (with the words it was 16rem in a
-               * 1280px window). It is named Create monitor either way.
+               * Its words show at every width: a bell alone, named only by
+               * this tooltip, was found by hovering (#9455). The toolbar
+               * wraps instead - the search keeps its 16rem, and the buttons
+               * that do not fit beside it go onto a row of their own.
                */}
               <button
                 type="button"
-                aria-label={translator.translateText("Create monitor")}
                 className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
                 onClick={navigateToCreateMonitor}
                 data-testid="traces-create-monitor"
               >
                 <Icon icon={IconProp.Bell} className="h-3.5 w-3.5" />
-                <span
-                  className={TRACES_CREATE_MONITOR_LABEL_CLASS_NAME}
-                  data-testid="traces-create-monitor-label"
-                >
+                <span data-testid="traces-create-monitor-label">
                   {translator.translateText("Create monitor")}
                 </span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
+          {props.offersCreateMonitor && canAddToDashboard ? (
+            <Tooltip text="Add this trace view as a chart widget on a dashboard.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+                onClick={() => {
+                  setShowAddToDashboardModal(true);
+                }}
+                data-testid="traces-add-to-dashboard"
+              >
+                <Icon icon={IconProp.ChartPie} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Add to dashboard")}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <></>
+          )}
+          {props.offersCreateMonitor && canDeclareIncident ? (
+            <Tooltip text="Declare an incident with this trace view's context pre-filled.">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 shadow-sm transition-colors hover:border-red-300 hover:bg-red-50"
+                onClick={navigateToDeclareIncident}
+                data-testid="traces-declare-incident"
+              >
+                <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Declare incident")}</span>
               </button>
             </Tooltip>
           ) : (
@@ -3798,7 +4003,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
                 props.emptyMessage || getTraceSpanTypeEmptyMessage(spanType),
               )}
             </p>
-            <p className="text-xs text-gray-400">
+            <p className="text-xs text-gray-500">
               {translator.translateText(
                 "Try adjusting filters or time range, or show every span, including database calls and internal steps.",
               )}
@@ -4004,27 +4209,41 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         void fetchHistogramAndFacets();
       }}
       histogramBucketIntervalMs={histogramBucketIntervalMs}
+      histogramBucketTimezone={histogramBucketTimezone}
       onHistogramTimeRangeSelect={handleHistogramTimeRangeSelect}
       histogramValueFormatter={
-        chartMetric === "count" ? undefined : formatDurationMs
+        chartMetric === "count"
+          ? undefined
+          : (value: number): string => {
+              // The reader's words on the axis, as in its tooltip (#8349).
+              return formatDurationMsInLanguage(value, translator);
+            }
       }
       histogramHeaderActions={
-        <select
-          className="rounded-md border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-gray-600 focus:border-indigo-400 focus:outline-none"
-          value={chartMetric}
-          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-            setChartMetric(e.target.value);
-          }}
+        <div
           title={translator.translateText("Chart metric")}
+          data-testid="traces-chart-metric"
         >
-          {CHART_METRIC_OPTIONS.map((opt: { value: string; label: string }) => {
-            return (
-              <option key={opt.value} value={opt.value}>
-                {translator.translateText(opt.label)}
-              </option>
-            );
-          })}
-        </select>
+          <Dropdown
+            className="relative w-44 max-w-full overflow-visible"
+            isCompact={true}
+            ariaLabel={translator.translateText("Chart metric")}
+            isAriaLabelTranslated={true}
+            options={chartMetricOptions}
+            value={findDropdownOption(chartMetricOptions, chartMetric)}
+            // The chart always plots something: the count, or a latency.
+            isClearable={false}
+            onChange={(
+              next: DropdownValue | Array<DropdownValue> | null,
+            ): void => {
+              const picked: string | null = readPickedDropdownValue(next);
+
+              if (picked !== null && picked !== chartMetric) {
+                setChartMetric(picked);
+              }
+            }}
+          />
+        </div>
       }
       mainContentOverride={
         viewMode === "analytics" ? (
@@ -4056,8 +4275,23 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
     />
   );
 
+  const addToDashboardDialog: ReactElement | null = showAddToDashboardModal ? (
+    <AddTelemetryToDashboardModal
+      buildComponent={buildTracesDashboardComponent}
+      defaultNewDashboardName="Traces Dashboard"
+      onClose={() => {
+        setShowAddToDashboardModal(false);
+      }}
+    />
+  ) : null;
+
   if (!hasScopeHint) {
-    return viewer;
+    return (
+      <>
+        {viewer}
+        {addToDashboardDialog}
+      </>
+    );
   }
 
   return (
@@ -4069,6 +4303,7 @@ const TracesViewer: FunctionComponent<Props> = (props: Props): ReactElement => {
         )}
       </div>
       {viewer}
+      {addToDashboardDialog}
     </div>
   );
 };

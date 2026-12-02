@@ -16,7 +16,7 @@ Hver integrasjon flytter data i én retning eller begge. **Innkommende**: et ann
 ```mermaid title="Innkommende og utgående"
 flowchart TB
     tool["Varslings- eller<br/>sikkerhetsverktøy"] -->|"innkommende"| record["Hendelse eller<br/>varsel, vakt varslet"]
-    record -->|"utgående"| workflow["Arbeidsflyt, f.eks.<br/>On Create Incident"]
+    record -->|"utgående"| workflow["Arbeidsflyt, f.eks.<br/>Ved oppretting:<br/>Hendelse"]
     workflow -->|"API-kall<br/>eller melding"| other["Saks-, varslings-<br/>eller chatverktøy"]
     other -.->|"webhook tilbake"| record
 ```
@@ -29,7 +29,7 @@ En toveisintegrasjon, som Jira eller Dynamics 365, bruker begge retningene: én 
 | --- | --- | --- |
 | En innebygd tilkobling | Verktøy OneUptime kobler seg til selv. Du fyller ut et skjema, og det er ingenting å bygge. | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), tilkoblingene for [Sikkerhetshendelser](/docs/telemetry/security-events) |
 | En arbeidsflytmal | Saksverktøy, holdt i takt begge veier, overvåkingsproblemer, sikkerhetshendelsesrapporter og chatmeldinger. Du velger en mal og fyller ut noen få innstillinger. | [Jira](/docs/integrations/jira), [Microsoft Dynamics 365](/docs/integrations/microsoft-dynamics-365), [Huntress](/docs/integrations/huntress), [Zabbix](/docs/integrations/zabbix), [Datadog](/docs/integrations/datadog), [New Relic](/docs/integrations/new-relic) |
-| En Incoming Request-monitor | Varslingsverktøy som sender en webhook. Du får én hendelse per varsel, sendt til vakten og løst når varselet er over, uten arbeidsflyt. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
+| En monitor for innkommende forespørsler | Varslingsverktøy som sender en webhook. Du får én hendelse per varsel, sendt til vakten og løst når varselet er over, uten arbeidsflyt. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
 | En arbeidsflyt du bygger selv | Alle verktøy med en webhook eller et REST API, og all logikk du trenger selv. | [PagerDuty](/docs/integrations/pagerduty), [Opsgenie](/docs/integrations/opsgenie), [ServiceNow](/docs/integrations/servicenow) |
 
 Start fra toppen av tabellen: jo høyere en måte står, jo mindre er det å vedlikeholde.
@@ -61,6 +61,9 @@ Start fra toppen av tabellen: jo høyere en måte står, jo mindre er det å ved
 | [Okta System Log](/docs/integrations/okta) | Innkommende | Henter pålogginger, kontoendringer og trusseldeteksjoner fra Okta inn i Sikkerhetshendelser. |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Innkommende | Henter pålogginger og katalogendringer fra Microsoft Entra ID og Microsoft 365-revisjonsloggen inn i Sikkerhetshendelser. |
 | [Google Workspace](/docs/integrations/google-workspace) | Innkommende | Henter pålogginger, administratorendringer og deteksjoner fra Google Workspace inn i Sikkerhetshendelser. |
+| [Cloudflare](/docs/integrations/cloudflare) | Innkommende | Henter det Cloudflares brannmur blokkerte, utfordret og logget, inn i Sikkerhetshendelser, ved siden av det som nådde appen din. |
+| [CrowdSec](/docs/integrations/crowdsec) | Innkommende | Henter varsler fra CrowdSec inn i Sikkerhetshendelser, og utestenger i CrowdSec adressene du blokkerer. |
+| [NeuVector](/docs/integrations/neuvector) | Innkommende | Henter kjøretidsvarsler for containere og CVE-skannerapporter fra NeuVector inn i Sikkerhetshendelser, og setter kompromitterte containere i karantene fra playbooks. |
 
 ### Saksbehandling og IT-tjenestestyring
 
@@ -112,14 +115,14 @@ Et verktøy uten veiledning passer likevel inn i ett av to mønstre. Kan det sen
 
 ### Innkommende: et annet verktøy sender data til OneUptime
 
-For et varslingsverktøy starter du med en [Incoming Request-monitor](/docs/monitor/incoming-request-monitor#motta-varsler-fra-et-annet-system): den oppretter én hendelse per varsel og løser den ved gjenoppretting, uten at du må bygge noe. Bygg en arbeidsflyt når du trenger din egen logikk:
+For et varslingsverktøy starter du med en [monitor for innkommende forespørsler](/docs/monitor/incoming-request-monitor#motta-varsler-fra-et-annet-system): den oppretter én hendelse per varsel og løser den ved gjenoppretting, uten at du må bygge noe. Bygg en arbeidsflyt når du trenger din egen logikk:
 
 :::steps
 1. Åpne **Arbeidsflyter**, klikk på **Opprett arbeidsflyt** og deretter på **Start fra bunnen**. Gi arbeidsflyten et navn, og klikk på **Opprett arbeidsflyt**.
 2. Klikk på den stiplede blokken **Velg hva som starter denne arbeidsflyten**, og velg **Webhook**. Klikk på triggeren og deretter på **Kopier URL**.
 3. Send det andre verktøyets webhook til den URL-en som en `POST` med `Content-Type: application/json`.
-4. Legg til blokkene som handler på den. De leser forespørselen med referanser som `{{local.components.webhook-1.returnValues.request-body.status}}`: en **If / Else**-blokk for å sjekke et felt, og deretter **Create One Incident** for å erklære en hendelse.
-5. Slå på **Aktivert** øverst i **Bygger**, send en test fra det andre verktøyet, og åpne **Logger → Kjøringer** for å se hva som kom inn.
+4. Legg til blokkene som handler på den. De leser forespørselen med referanser som `{{local.components.webhook-1.returnValues.request-body.status}}`: en **Hvis / Ellers**-blokk for å sjekke et felt, og deretter **Opprett Hendelse (én post)** for å erklære en hendelse.
+5. Slå på **Aktivert** øverst i **Bygger**, send en test fra det andre verktøyet, og åpne **Kjøringer** for å se hva som kom inn.
 :::
 
 URL-en er den eneste påloggingsinformasjonen, så behandle den som et passord. Se [Webhook](/docs/workflows/triggers#webhook).
@@ -128,9 +131,9 @@ URL-en er den eneste påloggingsinformasjonen, så behandle den som et passord. 
 
 :::steps
 1. Lagre verktøyets API-nøkkel som en hemmelig global variabel, som vist [nedenfor](#hold-påloggingsinformasjon-trygg).
-2. Opprett en arbeidsflyt, klikk på den stiplede blokken, og velg en hendelsestrigger, f.eks. **On Create Incident**. Klikk på triggeren: **Fields to pass on** starter med **Tittel**, så klikk på **Legg til felt**, og velg de andre feltene som skal sendes, f.eks. **Beskrivelse**.
-3. Klikk på **Legg til komponent**, og legg til en **API Post (JSON)**-blokk. Koble triggerens **Success**-punkt til den.
-4. Fyll ut **URL**, **Request Headers** med `Authorization`-overskriften og **Request Body** med hendelsens felt, f.eks. `{{local.components.incident-on-create-1.returnValues.model.title}}`.
+2. Opprett en arbeidsflyt, klikk på den stiplede blokken, og velg en hendelsestrigger, f.eks. **Ved oppretting: Hendelse**. Klikk på triggeren: **Felt som sendes videre** starter med **Tittel**, så klikk på **Legg til felt**, og velg de andre feltene som skal sendes, f.eks. **Beskrivelse**.
+3. Klikk på **Legg til komponent**, og legg til en **API-kall POST (JSON)**-blokk. Koble triggerens **Suksess**-punkt til den.
+4. Fyll ut **URL**, **Forespørselshoder** med `Authorization`-overskriften og **Forespørselstekst** med hendelsens felt, f.eks. `{{local.components.incident-on-create-1.returnValues.model.title}}`.
 5. Klikk på **Kjør arbeidsflyt**, velg en hendelse under **Hendelse**, og kjør den. En testkjøring sender forespørselen på ordentlig. Slå deretter på **Aktivert**.
 :::
 
@@ -181,7 +184,7 @@ En selvhostet OneUptime kaller andre verktøy fra nettverket ditt, og andre verk
 
 :::cards
 - [Oversikt over arbeidsflyter](/docs/workflows/index): Hvordan arbeidsflyter kjører, og hvordan du bygger din første.
-- [Innkommende forespørsel-overvåking](/docs/monitor/incoming-request-monitor): Motta varsler fra alle verktøy uten arbeidsflyt.
+- [Innkommende forespørsel-monitor](/docs/monitor/incoming-request-monitor): Motta varsler fra alle verktøy uten arbeidsflyt.
 - [Jira](/docs/integrations/jira): En komplett toveisintegrasjon, ut fra maler.
 - [Arbeidsflyt-variabler](/docs/workflows/variables): Send data mellom blokker, og hold hemmeligheter unna dem.
 :::

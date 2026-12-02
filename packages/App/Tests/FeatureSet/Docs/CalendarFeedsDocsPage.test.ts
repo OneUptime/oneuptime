@@ -7,6 +7,10 @@ import {
 } from "../../../FeatureSet/Docs/Utils/I18n";
 import slugify from "Common/Server/Types/MarkdownSlugify";
 import {
+  MEANING_KEYS,
+  withMeaningKeyAsItsWord,
+} from "Common/Types/MeaningKeys";
+import {
   DEFAULT_FUTURE_DAYS,
   DEFAULT_PAST_DAYS,
   MAX_EVENTS,
@@ -17,6 +21,12 @@ import {
   PREVIOUS_TOKEN_GRACE_DAYS,
 } from "Common/Types/OnCallDutyPolicy/CalendarFeedWindow";
 import { strayMarkers } from "./DocsTranslationChecks";
+import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
+import {
+  getWhatsAppTemplateIdOfEvent,
+  hasWhatsAppTemplate,
+} from "Common/Types/WhatsApp/WhatsAppEventTemplates";
+import { WhatsAppTemplateIds } from "Common/Types/WhatsApp/WhatsAppTemplates";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -45,7 +55,7 @@ const LOCALES_DIR: string = path.resolve(
   "../../../FeatureSet/Docs/Locales",
 );
 
-const NAV_GROUP_TITLE: string = "On Call";
+const NAV_GROUP_TITLE: string = "On-Call";
 const PAGE_TITLE: string = "Calendar Feeds";
 const PAGE_RELATIVE_PATH: string = "on-call/calendar-feeds";
 const PAGE_URL: string = `/docs/${PAGE_RELATIVE_PATH}`;
@@ -194,7 +204,7 @@ const LITERALS_ON_EVERY_PAGE: Array<string> = [
   "onCallCalendarFeed.rateLimit.perTokenPerWindow",
   "onCallCalendarFeed.rateLimit.perIpPerWindow",
   "worker.enabled: true",
-  "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/",
+  "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/",
   "access_log off;",
   "error_log /dev/null crit;",
   "proxy_max_temp_file_size 0;",
@@ -274,7 +284,7 @@ const MOBILE_UI_NAMES: Array<string> = [
 
 describe("Calendar Feeds docs page", () => {
   describe("navigation", () => {
-    it("is linked from the On Call group", () => {
+    it("is linked from the On-Call group", () => {
       expect(onCallGroup).toBeDefined();
 
       const link: NavLink | undefined = onCallGroup.links.find(
@@ -582,9 +592,12 @@ describe("Calendar Feeds docs page", () => {
 
     it("quotes the Nginx logging exemption that the shipped template contains", () => {
       const template: string = readRepoFile("Nginx/default.conf.template");
-      // One location keeps the on-call links and the maintenance calendar link out.
+      /*
+       * One location keeps the on-call links, the maintenance calendar link
+       * and the blocklist feeds' secret links (#10596) out.
+       */
       const location: string =
-        "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/";
+        "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/";
 
       expect(template).toContain(location);
       expect(english).toContain(location);
@@ -709,13 +722,27 @@ describe("Calendar Feeds docs page", () => {
         "Common/Server/Utils/OnCall/OnCallShiftReminderRunner.ts",
       );
 
-      // The reminder rides the approved template; anything else gets undefined.
+      /*
+       * The reminder rides the approved template; anything else gets
+       * undefined. Which template is the one map the server sends by and
+       * Notification Settings offers WhatsApp from (#9715).
+       */
       expect(runner).toMatch(
-        /buildWhatsAppMessage[\s\S]*?message\.eventType !==\s*NotificationSettingEventType\.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS[\s\S]*?return undefined;/,
+        /buildWhatsAppMessage[\s\S]*?if \(!hasWhatsAppTemplate\(message\.eventType\)\) \{\s*return undefined;/,
       );
       expect(runner).toMatch(
-        /buildWhatsAppMessage[\s\S]*?templateKey:\s*WhatsAppTemplateIds\.OnCallUserIsNextNotification/,
+        /buildWhatsAppMessage[\s\S]*?createWhatsAppMessageFromTemplate\(\{\s*eventType: message\.eventType,/,
       );
+      expect(
+        getWhatsAppTemplateIdOfEvent(
+          NotificationSettingEventType.SEND_BEFORE_USER_ON_CALL_SHIFT_STARTS,
+        ),
+      ).toBe(WhatsAppTemplateIds.OnCallUserIsNextNotification);
+      expect(
+        hasWhatsAppTemplate(
+          NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED,
+        ),
+      ).toBe(false);
 
       const templates: string = readRepoFile(
         "Common/Types/WhatsApp/WhatsAppTemplates.ts",
@@ -835,8 +862,25 @@ describe("Calendar Feeds docs page", () => {
         readSourceTree("App/FeatureSet/Dashboard/src/Pages/Global"),
       ].join("\n");
 
+      /*
+       * Drawn as the word itself, or by a key that names its meaning and
+       * reads in English as the word: the Status panel's Not fetched yet is
+       * the calendar link's own key (#8659).
+       */
+      const drawn: (name: string) => boolean = (name: string): boolean => {
+        return (
+          dashboard.includes(`"${name}"`) ||
+          MEANING_KEYS.some((key: string): boolean => {
+            return (
+              withMeaningKeyAsItsWord(key) === name &&
+              dashboard.includes(`"${key}"`)
+            );
+          })
+        );
+      };
+
       for (const name of DASHBOARD_UI_NAMES) {
-        expect({ name, inDashboard: dashboard.includes(`"${name}"`) }).toEqual({
+        expect({ name, inDashboard: drawn(name) }).toEqual({
           name,
           inDashboard: true,
         });
@@ -858,10 +902,11 @@ describe("Calendar Feeds docs page", () => {
       );
       const start: number = util.indexOf("FEED_HEALTH_LABELS");
       const block: string = util.slice(start, util.indexOf("};", start));
+      // Each as English draws it: a key that names its meaning reads as its word.
       const badges: Array<string> = Array.from(
-        block.matchAll(/translationKey\("([^"]+)"\)/g),
+        block.matchAll(/translationKey\(\s*"([^"]+)",?\s*\)/g),
       ).map((match: RegExpMatchArray): string => {
-        return match[1] || "";
+        return withMeaningKeyAsItsWord(match[1] || "");
       });
 
       expect(start).toBeGreaterThan(0);
@@ -955,21 +1000,22 @@ describe("Calendar Feeds docs page", () => {
       expect(english).toContain("**Last fetched … by Google Calendar**");
     });
 
-    it("sends readers to the Calendar section of User Settings, which starts folded", () => {
+    it("sends readers to the Profile & Calendar section of User Settings, which starts folded", () => {
       const userSettingsMenu: string = readRepoFile(
         "App/FeatureSet/Dashboard/src/Pages/UserSettings/SideMenu.tsx",
       );
 
       expect(userSettingsMenu).toMatch(
-        /title: "Calendar",\s*defaultCollapsed: true,\s*items: \[\s*\{\s*link: \{\s*title: "Calendar Feed"/,
+        /title: "Profile & Calendar",\s*defaultCollapsed: true,\s*items: \[\s*\{\s*link: \{\s*title: "Calendar Feed"/,
       );
       expect(english).toContain(
-        "**User Settings** > **Calendar** > **Calendar Feed**",
+        "**User Settings** > **Profile & Calendar** > **Calendar Feed**",
       );
       expect(english).not.toContain("**User Settings** > **Calendar Feed**");
     });
 
-    it("says where both time zones are set: your Profile, and the schedule's Layers page", () => {
+    // Your User Profile, as the user menu's entry and the page's title name it (#7474).
+    it("says where both time zones are set: your User Profile, and the schedule's Layers page", () => {
       const profile: string = readRepoFile(
         "App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/Index.tsx",
       );
@@ -979,7 +1025,7 @@ describe("Calendar Feeds docs page", () => {
 
       expect(profile).toContain('title: "Timezone"');
       expect(layers).toContain('title="Schedule timezone"');
-      expect(english).toContain("**Timezone** on your **Profile**");
+      expect(english).toContain("**Timezone** on your **User Profile**");
       expect(english).toContain(
         "**Schedule timezone** card on its **Layers** page",
       );

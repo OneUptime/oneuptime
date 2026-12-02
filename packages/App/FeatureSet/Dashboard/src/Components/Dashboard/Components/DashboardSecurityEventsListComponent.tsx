@@ -10,6 +10,7 @@ import DashboardSecurityEventsListComponent from "Common/Types/Dashboard/Dashboa
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
 } from "./DashboardResourceListBase";
 import AnalyticsModelAPI, {
   ListResult,
@@ -18,6 +19,8 @@ import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DashboardResourceList from "../Utils/DashboardResourceList";
 import API from "Common/UI/Utils/API/API";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
+import { WIDGET_NO_EVENTS_BUT_REFUSED } from "../../SecurityEvents/RefusedTelemetry/RefusedTelemetryCopy";
+import { readIsPeriodRefused } from "../../SecurityEvents/RefusedTelemetry/useProjectRefusedTelemetry";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -32,11 +35,15 @@ import {
 } from "../Utils/DashboardDateTime";
 import {
   getSecurityEventSeverityColor,
+  getSecurityEventSeverityText,
   resolveSecurityEventsListLimit,
 } from "./SecurityEventsWidgetData";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/Types/Translator";
 import useDashboardListWidgetSort, {
   DashboardListWidgetSort,
 } from "../Utils/UseDashboardListWidgetSort";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardSecurityEventsListComponent;
@@ -68,11 +75,13 @@ const COLUMNS: Array<ResourceListColumn> = [
 const DashboardSecurityEventsListComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
+  const translator: Translator = useTranslator();
   const [securityEvents, setSecurityEvents] = useState<Array<SecurityEvent>>(
     [],
   );
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefusedInRange, setIsRefusedInRange] = useState<boolean>(false);
   const requestSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
   const widgetSort: DashboardListWidgetSort = useDashboardListWidgetSort(
     props,
@@ -159,7 +168,24 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
           return;
         }
 
+        /*
+         * Nothing found over a time range in which an ingestion budget or
+         * rate refused some of the logs or traces Security Events reads is
+         * not "no security events" (#10431): the line says so.
+         */
+        const isRefused: boolean =
+          listResult.data.length === 0 &&
+          (await readIsPeriodRefused({
+            from: startAndEndDate.startValue,
+            to: startAndEndDate.endValue,
+          }));
+
+        if (isStale()) {
+          return;
+        }
+
         setSecurityEvents(listResult.data);
+        setIsRefusedInRange(isRefused);
         setError(null);
       } catch (err: unknown) {
         if (isStale()) {
@@ -190,6 +216,14 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
       const severity: string =
         (securityEvent.severityName as string) || "Unknown";
       const severityColor: string = getSecurityEventSeverityColor(severity);
+      /*
+       * OCSF's word in the reader's language, in the cell and its title,
+       * as the Security Events page's severity pill says it (#8295).
+       */
+      const severityText: string = getSecurityEventSeverityText(
+        severity,
+        translator,
+      );
       const time: DashboardDateTime | null = securityEvent.time
         ? getDashboardDateTime(
             securityEvent.time as unknown as string,
@@ -210,9 +244,9 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
             className="whitespace-nowrap px-3 py-1.5 text-xs text-gray-500 tabular-nums"
             title={time?.title}
           >
-            {time ? time.label : "—"}
+            {getValueOrQuietDash(time?.label, { isSmall: true })}
           </td>
-          <td className="whitespace-nowrap px-3 py-1.5" title={severity}>
+          <td className="whitespace-nowrap px-3 py-1.5" title={severityText}>
             <span className="inline-flex items-center gap-1">
               <span
                 className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
@@ -222,28 +256,25 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
                 className="text-xs font-medium"
                 style={{ fontSize: "10px", color: severityColor }}
               >
-                {severity}
+                {severityText}
               </span>
             </span>
           </td>
-          <td
+          <ResourceListNameCell
+            name={className}
             className="max-w-0 truncate px-3 py-1.5 text-xs text-gray-500"
             title={className}
-          >
-            {className || "—"}
-          </td>
-          <td
+          />
+          <ResourceListNameCell
+            name={message}
             className="max-w-0 truncate px-3 py-1.5 text-xs text-gray-600"
             title={message}
-          >
-            {message || "—"}
-          </td>
-          <td
+          />
+          <ResourceListNameCell
+            name={host}
             className="max-w-0 truncate px-3 py-1.5 text-xs text-gray-400"
             title={host}
-          >
-            {host || "—"}
-          </td>
+          />
         </tr>
       );
     },
@@ -252,13 +283,20 @@ const DashboardSecurityEventsListComponentElement: FunctionComponent<
   return (
     <DashboardResourceListBase
       title={props.component.arguments.title}
-      pluralLabel="events"
+      countLabel={{
+        one: "{{count}} event",
+        other: "{{count}} events",
+      }}
       columns={COLUMNS}
       count={securityEvents.length}
       isLoading={isLoading}
       error={error}
       isEmpty={securityEvents.length === 0}
-      emptyMessage="No security events for the selected time range and filters"
+      emptyMessage={
+        isRefusedInRange
+          ? WIDGET_NO_EVENTS_BUT_REFUSED
+          : "No security events for the selected time range and filters"
+      }
       emptyIcon={IconProp.ShieldExclamation}
       sort={widgetSort.listSort}
     >

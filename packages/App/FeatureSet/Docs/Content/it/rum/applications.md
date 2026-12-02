@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - Il `service.name` è l'identità dell'applicazione e viene confrontato senza distinguere maiuscole e minuscole: `Storefront-Web` e `storefront-web` sono un'unica applicazione.
-- Un nuovo `service.name` avvia una nuova applicazione. Quella vecchia conserva la sua cronologia e passa a **Disconnesso**, quella nuova parte vuota, e le due non vengono mai unite.
+- Un nuovo `service.name` avvia una nuova applicazione. Quella vecchia conserva la sua cronologia e mostra **Nessun traffico recente** quando i suoi dati si fermano, quella nuova parte vuota, e le due non vengono mai unite.
 - Usa un `service.name` per app, non uno per ambiente. Distingui gli ambienti con un'etichetta come `oneuptime.label.env=production`, così condividono un'applicazione e una cronologia.
 
 ### Rinominare un'applicazione
@@ -52,13 +52,19 @@ Si apre quindi da sola la sua guida di configurazione, con il nome dell'app come
 
 Se il progetto ha già un'applicazione con quel `service.name`, scoperta, aggiunta in precedenza o archiviata, il modulo lo segnala invece di crearne una seconda.
 
-## Stato della connessione
+## Stato
 
-Un'applicazione mostra **Connesso** mentre arriva telemetria e **Disconnesso** dopo 15 minuti senza. Contano sia la telemetria OpenTelemetry sia il traffico della riproduzione delle sessioni.
+Lo **Stato** di un'applicazione dice se i suoi dati stanno arrivando, e passandoci sopra il mouse dice cosa significa. Contano sia la telemetria OpenTelemetry sia il traffico della riproduzione delle sessioni.
+
+| Stato | Cosa significa |
+| --- | --- |
+| **Riceve dati** | È arrivata telemetria negli ultimi 15 minuti. |
+| **Nessun traffico recente** | È arrivata telemetria in passato, ma nessuna negli ultimi 15 minuti. Un'app invia dati solo mentre le persone la usano, quindi è normale quando nessuno la usa, per esempio di notte. |
+| **In attesa di dati** | Non è ancora arrivato nulla: l'applicazione è stata aggiunta a mano e la sua app non ha ancora inviato niente. La sua **Panoramica** mostra come configurarla. |
 
 **Visto l'ultima volta** si aggiorna ogni pochi minuti anziché a ogni batch, quindi può restare indietro fino a circa cinque minuti rispetto al traffico reale, e i 15 minuti lasciano margine per questo. Il tempo in cui OneUptime stesso era inattivo o stava smaltendo la sua coda di acquisizione non conta.
 
-**Disconnesso** di per sé non è un errore: uno strumento interno senza visitatori di notte è davvero disconnesso. Se ci sono persone che usano l'app, consulta [Risoluzione dei problemi RUM](/docs/rum/troubleshooting).
+**Nessun traffico recente** non è un errore. Se qualcuno sta usando l'app in questo momento, la **Panoramica** dell'applicazione indica cosa controllare, e [Risoluzione dei problemi RUM](/docs/rum/troubleshooting) passa in rassegna ogni verifica.
 
 ## Etichette
 
@@ -139,7 +145,7 @@ Per eliminare i dati di una persona anziché un'intera applicazione, presenta un
 
 ## Autorizzazioni
 
-Chiunque abbia il ruolo Viewer del progetto può vedere le applicazioni RUM e la loro telemetria. La riproduzione delle sessioni è esclusa da quel ruolo di proposito: elencare le registrazioni, guardarne una e leggere chi l'ha guardata sono autorizzazioni separate. I proprietari e gli amministratori del progetto le hanno tutte. I selettori delle autorizzazioni mostrano ogni autorizzazione con il suo titolo, qui in corsivo.
+Chiunque abbia il ruolo Visualizzatore del progetto può vedere le applicazioni RUM e la loro telemetria. La riproduzione delle sessioni è esclusa da quel ruolo di proposito: elencare le registrazioni, guardarne una e leggere chi l'ha guardata sono autorizzazioni separate. I Proprietari del progetto e gli Amministratori del progetto le hanno tutte. I selettori delle autorizzazioni mostrano ogni autorizzazione con il suo titolo, qui in corsivo.
 
 | Autorizzazione | Consente a un membro di |
 | --- | --- |
@@ -147,29 +153,31 @@ Chiunque abbia il ruolo Viewer del progetto può vedere le applicazioni RUM e la
 | `CreateRumApplication`, `EditRumApplication`, `DeleteRumApplication` | Aggiungere, modificare ed eliminare applicazioni. |
 | `ReadRumSessionReplay` (_List Session Replays_) | Elencare le sessioni registrate e i loro dettagli, senza riprodurle né sapere chi era l'utente. |
 | `ReadRumSessionReplayPayload` (_Watch Session Replays_) | Riprodurre le registrazioni e leggere il riferimento e gli attributi dell'utente identificato. |
-| `ReadRumSessionReplayAudit` (_Read Session Replay Audit_) | Leggere il **Registro degli accessi alle riproduzioni**: chi ha guardato quale registrazione. |
+| `ReadRumSessionReplayAudit` (_Read Session Replay Audit_) | Leggere il **Log degli accessi alle riproduzioni**: chi ha guardato quale registrazione. |
 | `DeleteRumSessionReplay` (_Delete Session Replays_) | Eliminare le registrazioni. |
 | `CreateRumSessionErasureRequest`, `ReadRumSessionErasureRequest` | Presentare richieste di cancellazione e seguirle. |
 | `ReadRumApplicationLabelRule`, `ReadRumApplicationOwnerRule` (e i loro Create, Edit e Delete) | Gestire le regole per le etichette e le regole per i proprietari. |
 | `ReadRumApplicationOwnerUser`, `ReadRumApplicationOwnerTeam` (e i loro Create, Edit e Delete) | Aggiungere e rimuovere proprietari tramite l'API. |
 
-Una suddivisione utile: dai a un tecnico del supporto `ReadRumApplication` e `ReadRumSessionReplay`. Potrà vedere quali sessioni hanno avuto errori senza guardare lo schermo di nessuno né sapere chi era l'utente. Dai `ReadRumSessionReplayPayload` solo alle persone che ne hanno bisogno; i membri con `ReadRumSessionReplayAudit` vedranno allora ogni riproduzione nella pagina **Registro degli accessi alle riproduzioni** dell'applicazione. [Chi può guardare una registrazione](/docs/telemetry/session-replay#chi-può-guardare-una-registrazione) mostra cosa sblocca ogni autorizzazione nell'elenco delle sessioni e nel lettore.
+Una suddivisione utile: dai a un tecnico del supporto `ReadRumApplication` e `ReadRumSessionReplay`. Potrà vedere quali sessioni hanno avuto errori senza guardare lo schermo di nessuno né sapere chi era l'utente. Dai `ReadRumSessionReplayPayload` solo alle persone che ne hanno bisogno; i membri con `ReadRumSessionReplayAudit` vedranno allora ogni riproduzione nella pagina **Log degli accessi alle riproduzioni** dell'applicazione. [Chi può guardare una registrazione](/docs/telemetry/session-replay#chi-può-guardare-una-registrazione) mostra cosa sblocca ogni autorizzazione nell'elenco delle sessioni e nel lettore.
 
 ## Avvisi sui dati RUM
 
-La telemetria RUM è fatta di normali log, metriche e tracce, quindi non esiste un monitor RUM separato: i monitor abituali funzionano con essa. Il modo più rapido per iniziare è la pagina **Raccomandazioni** dell'applicazione, che offre monitor già limitati all'applicazione:
+La telemetria RUM è fatta di normali log, metriche e tracce, quindi non esiste un monitor RUM separato: i monitor abituali funzionano con essa. Il modo più rapido per iniziare è la pagina **Raccomandazioni** dell'applicazione, che offre monitor già limitati all'applicazione, quelli adatti a un'app web o a un'app mobile:
 
 | Gruppo | Raccomandazioni |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint e Slow Time to First Byte. Vedi [Core Web Vitals](/docs/rum/web-vitals). |
-| Errori | Failed User Operations e Unhandled Browser Exceptions. |
+| Core Web Vitals | Per un'app web: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint e Slow Time to First Byte. Vedi [Core Web Vitals](/docs/rum/web-vitals). |
+| Errori | App Crashes e App Not Responding (ANR) per un'app mobile, e i loro tassi, App Crash Rate e App ANR Rate, per un'app con centinaia di sessioni all'ora, e Daily Crash Rate e Daily ANR Rate, la quota delle installazioni di un giorno che sono andate in crash o si sono bloccate; Failed User Operations per entrambe, e Unhandled Browser Exceptions per un'app web. |
+| Prestazioni | Per un'app mobile: Slow Cold Start, quando un avvio a freddo dura 5 secondi o più, che Android vitals considera eccessivo, e Frozen Frames, quando un frame impiega più di 700 ms per essere disegnato. |
+| Disponibilità | Per un'app mobile: App Stopped Reporting, quando l'app non invia alcuno span per 30 minuti, e Device Stopped Reporting, quando uno dei suoi dispositivi non ne invia nessuno per un'ora dopo averne inviati nell'ultima settimana. |
 | Riproduzione delle sessioni | I quattro [avvisi sul budget di archiviazione](/docs/telemetry/session-replay#avvisi-sul-budget-di-archiviazione), che avvisano prima che si esauriscano il limite giornaliero del progetto o il budget mensile dell'applicazione. Vengono offerti non appena l'applicazione ha registrato una riproduzione, e la coppia mensile quando ha anche un budget mensile. |
 
 Per creare il tuo monitor, scegli quello che legge il segnale:
 
 - [Monitor metriche](/docs/monitor/metrics-monitor): una Core Web Vital, o qualsiasi metrica inviata dalla tua app.
-- [Monitor tracce](/docs/monitor/traces-monitor): il tasso di errori o la latenza lato client.
-- [Monitor log](/docs/monitor/logs-monitor): un pattern nei log del browser.
+- [Monitor tracce](/docs/monitor/traces-monitor): il tasso di errori o la latenza lato client, o gli avvii dell'app più lenti di una durata che imposti tu.
+- [Monitor log](/docs/monitor/logs-monitor): un pattern nei log del browser, o gli eventi `app.crash`, `device.anr` e `app.jank` di un'app mobile.
 - [Monitor eccezioni](/docs/monitor/exceptions-monitor): eccezioni lato client nuove o in forte aumento.
 
 Limita all'applicazione il monitor che crei, così che un servizio di backend con una firma simile non lo faccia scattare.
@@ -180,5 +188,5 @@ Limita all'applicazione il monitor che crei, così che un servizio di backend co
 - [Riproduzione delle sessioni](/docs/telemetry/session-replay): Registra ciò che hanno visto gli utenti, con policy e conservazione proprie.
 - [Regole per etichette e proprietari](/docs/configuration/label-and-owner-rules): I due moduli delle regole, passo dopo passo.
 - [Eseguire le regole sulle risorse esistenti](/docs/configuration/run-rules-now): Applica una nuova regola alle applicazioni che hai già.
-- [Risoluzione dei problemi RUM](/docs/rum/troubleshooting): Quando un'applicazione manca, è vuota o risulta Disconnesso.
+- [Risoluzione dei problemi RUM](/docs/rum/troubleshooting): Quando un'applicazione manca o è vuota, oppure non ha traffico recente mentre le persone la usano.
 :::

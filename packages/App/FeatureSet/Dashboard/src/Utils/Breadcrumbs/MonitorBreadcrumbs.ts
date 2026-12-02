@@ -46,6 +46,11 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
       "Monitors",
       "Create New Monitor",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.MONITOR_GUIDED_SETUP, [
+      "Project",
+      "Monitors",
+      "Guided setup",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITOR_VIEW, [
       "Project",
       "Monitors",
@@ -133,12 +138,12 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_PROBE_DISCONNECTED, [
       "Project",
       "Monitors",
-      "Probe Disconnected",
+      "Probes Disconnected",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_PROBE_DISABLED, [
       "Project",
       "Monitors",
-      "Probe Disabled",
+      "No Probe Enabled",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITOR_VIEW_ALERTS, [
       "Project",
@@ -176,26 +181,30 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_OWNER_RULES, [
       "Project",
       "Monitors",
-      "Settings",
+      "Rules",
       "Owner Rules",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_OWNER_RULE_VIEW, [
       "Project",
       "Monitors",
-      "Settings",
+      "Rules",
       "Owner Rules",
       "View Rule",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_LABEL_RULES, [
       "Project",
       "Monitors",
-      "Settings",
+      "Rules",
       "Label Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "Monitors", "Rules", "Audit Logs"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_LABEL_RULE_VIEW, [
       "Project",
       "Monitors",
-      "Settings",
+      "Rules",
       "Label Rules",
       "View Rule",
     ]),
@@ -215,8 +224,12 @@ export function getMonitorBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Monitors",
       "Settings",
-      "Secrets",
+      "Outbound Monitor Secrets",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS,
+      ["Project", "Monitors", "Settings", "Inbound Webhook Secrets"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.MONITORS_SETTINGS_PROBES, [
       "Project",
       "Monitors",

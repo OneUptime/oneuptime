@@ -12,15 +12,21 @@ import {
 import Response from "../Utils/Response";
 import Select from "../Types/Database/Select";
 import BaseAPI from "./BaseAPI";
-import { AppApiRoute, DashboardRoute } from "../../ServiceRoute";
+import { DashboardRoute } from "../../ServiceRoute";
 import Hostname from "../../Types/API/Hostname";
 import Protocol from "../../Types/API/Protocol";
 import URL from "../../Types/API/URL";
-import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
+import {
+  getOnCallLinkRefusalWords,
+  ON_CALL_LINK_ACKNOWLEDGED_MESSAGE,
+  ON_CALL_LINK_ACKNOWLEDGED_TITLE,
+  ON_CALL_LINK_OPEN_ONEUPTIME_LABEL,
+  OnCallLinkRefusal,
+} from "../../Types/OnCallDutyPolicy/OnCallLinkRefusals";
+import ProductBrandingText from "../Utils/ProductBrandingText";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
 import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTimeline";
 import Route from "../../Types/API/Route";
 import {
@@ -31,10 +37,62 @@ import {
   getResourceReference,
 } from "../Utils/OnCallNotificationContext";
 import OnCallPagePassOn from "../Utils/OnCall/OnCallPagePassOn";
+import {
+  getCallAnswerEscalated,
+  getCallAnswerNotAcknowledged,
+  getCallAnswerNotEscalated,
+} from "../Utils/OnCall/OnCallPageCallAnswers";
+import OnCallAcknowledgePageAnswerReader from "../Utils/OnCall/OnCallAcknowledgePageAnswer";
+import {
+  ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+  ON_CALL_NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE,
+  ON_CALL_OBSERVER_NOTIFICATION_SEEN_MESSAGE,
+  isNotificationAcknowledged,
+  recordAcknowledgement,
+} from "../Utils/OnCall/OnCallNotificationStatus";
+import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
+import {
+  ON_CALL_PAGE_LINK_EXPIRED_TITLE,
+  OnCallAcknowledgePageAnswer,
+  getOnCallAcknowledgeLinkRefusedSentence,
+  getOnCallAcknowledgePageAnsweredHeading,
+  getOnCallAcknowledgePageAnsweredSentence,
+  isOnCallAcknowledgePageOpen,
+} from "../../Types/OnCallDutyPolicy/OnCallAcknowledgePage";
+import {
+  ON_CALL_OBSERVER_PAGE_ACKNOWLEDGE_LABEL,
+  isOnCallObserverPage,
+} from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import OnCallPageLinks from "../Utils/OnCall/OnCallPageLinks";
+import OnCallTestPageAcknowledge, {
+  OnCallTestPageAnswer,
+} from "../Utils/OnCall/OnCallTestPageAcknowledge";
+import {
+  ON_CALL_TEST_PAGE_ACKNOWLEDGE_MESSAGE,
+  ON_CALL_TEST_PAGE_ACKNOWLEDGE_TITLE,
+  ON_CALL_TEST_PAGE_ANSWERED_MESSAGE,
+  ON_CALL_TEST_PAGE_ANSWERED_TITLE,
+  ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_MESSAGE,
+  ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_TITLE,
+  isOnCallTestPage,
+} from "../../Types/OnCallDutyPolicy/OnCallTestPage";
 import OnCallPageLinkToken, {
   ON_CALL_PAGE_LINK_TOKEN_PARAM,
 } from "../Utils/OnCall/OnCallPageLinkToken";
+import OnCallAcknowledgeLink, {
+  OnCallAcknowledgeLinkProof,
+} from "../Utils/OnCall/OnCallAcknowledgeLink";
+import OnCallKeypadToken, {
+  ON_CALL_KEYPAD_TOKEN_PARAM,
+  ON_CALL_KEYPAD_WRONG_KEYS_PARAM,
+  OnCallKeypadTokenReading,
+  getOnCallKeypadTokenRefusalSentence,
+} from "../Utils/OnCall/OnCallKeypadToken";
+import {
+  getKeyAnswer,
+  readWrongKeyCount,
+  shouldAskAgainAfterWrongKey,
+} from "../../Utils/Call/CallKeypad";
 import {
   CANT_TAKE_IT,
   ESCALATE,
@@ -61,6 +119,14 @@ import {
   hasOnCallPassOnLevelChoice,
   isOnCallPassOnPagingStopped,
 } from "../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import {
+  findTwilioAccountThatSigned,
+  getTwilioCallbackRefusedMessage,
+  TwilioSignatureCheck,
+} from "../Utils/TwilioWebhookSignature";
+import { WebhookRequest } from "../../Types/Call/CallProvider";
+import { OnCallInputRequest } from "../../Types/Call/CallRequest";
+import logger from "../Utils/Logger";
 
 /*
  * What the public pages about a notification read of it: the person, their
@@ -68,10 +134,21 @@ import {
  */
 const NOTIFICATION_PAGE_SELECT: Select<UserOnCallLogTimeline> = {
   _id: true,
+  /*
+   * When it was sent: a link without the page's token acknowledges a page
+   * sent before the upgrade, for a week after it was sent
+   * (OnCallAcknowledgeLink).
+   */
+  createdAt: true,
   projectId: true,
   userId: true,
   onCallDutyPolicyExecutionLogId: true,
+  // A test page (OnCallTestPage) opens a page of its own, about no record.
+  userNotificationEventType: true,
+  userNotificationLogId: true,
   isAcknowledged: true,
+  // When it was answered from its own link: "You already acknowledged ... at 5:28 AM UTC."
+  acknowledgedAt: true,
   triggeredByIncidentId: true,
   triggeredByIncident: {
     title: true,
@@ -211,11 +288,14 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
             return Response.sendErrorResponse(
               req,
               res,
-              new BadDataException("Invalid item ID"),
+              new BadDataException(
+                getOnCallLinkRefusalWords(OnCallLinkRefusal.Incomplete).message,
+              ),
             );
           }
 
-          const token: JSONObject = (req as any).callTokenData;
+          // The call token's claims, as NotificationMiddleware verified them.
+          const callTokenClaims: JSONObject = (req as any).callTokenData;
 
           const itemId: ObjectID = new ObjectID(req.params["itemId"]);
 
@@ -245,53 +325,173 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
             return Response.sendErrorResponse(
               req,
               res,
-              new BadDataException("Invalid item Id"),
+              new BadDataException(
+                getOnCallLinkRefusalWords(
+                  OnCallLinkRefusal.NotAvailable,
+                ).message,
+              ),
             );
           }
 
           /*
-           * The second key escalates the page - only for a call that offered
-           * it: its address carries the page's own token
-           * (OnCallPageLinks.getCallResponseUrl). A call placed before, with
-           * no "press 2" in it, answers as it always did.
+           * Twilio posts the key here, as the call's <Gather> was told to,
+           * and signs the request (X-Twilio-Signature) with the auth token
+           * of the account that placed the call: the project's own Twilio
+           * config, or the OneUptime server's (TwilioWebhookSignature). The
+           * tokens in this address travel in a URL - Twilio's request logs,
+           * a proxy's access log - so alone they acknowledge and escalate
+           * nothing: a request Twilio did not sign is refused (403), changes
+           * nothing, and is logged with why, its tokens left out.
            */
-          if (
-            req.body["Digits"] === ON_CALL_PAGE_CALL_PASS_ON_DIGIT &&
-            OnCallPageLinkToken.isValid({
-              token: req.query?.[ON_CALL_PAGE_LINK_TOKEN_PARAM],
-              userOnCallLogTimelineId: itemId,
-            })
-          ) {
+          const signed: TwilioSignatureCheck =
+            await findTwilioAccountThatSigned({
+              request: req as unknown as WebhookRequest,
+              projectId: timelineItem.projectId,
+            });
+
+          if (!signed.account) {
+            logger.warn(
+              getTwilioCallbackRefusedMessage({
+                callback: `the keypad callback for on-call notification ${itemId.toString()}`,
+                reason: signed.refusalReason,
+              }),
+            );
+            res.status(403).send("Forbidden");
+            return;
+          }
+
+          /*
+           * And the key is this call's: its keypad token names the
+           * notification in this address (OnCallKeypadToken). A call placed
+           * before this release - its call token names none - is bound by
+           * the page's link token its address carried instead, while its
+           * call token lasts: a day. Refused like an unsigned request, with
+           * why, and no token in the log.
+           */
+          const keypad: OnCallKeypadTokenReading = OnCallKeypadToken.read({
+            claims: callTokenClaims,
+            userOnCallLogTimelineId: itemId,
+            pageToken: req.query?.[ON_CALL_PAGE_LINK_TOKEN_PARAM],
+          });
+
+          if (!keypad.isAccepted) {
+            logger.warn(
+              `On-call keypad press refused: the keypad callback for on-call notification ${itemId.toString()}. ${getOnCallKeypadTokenRefusalSentence(keypad.refusal)} Nothing was acknowledged or escalated.`,
+            );
+            res.status(403).send("Forbidden");
+            return;
+          }
+
+          const answers: OnCallInputRequest = keypad.answers;
+
+          /*
+           * Every answer is said in the voice the call speaks with (#10948),
+           * and in its language (#11066): the answers the call carries are
+           * in it already, and what this route words itself is worded in
+           * the language of that voice (OnCallPageCallAnswers).
+           */
+          const voice: string | undefined = keypad.voice;
+
+          /*
+           * The second key escalates the page. Every call bound to its page
+           * offers it - this release's by its keypad token, one placed
+           * before by the page's link token in its address
+           * (OnCallPageLinks.getCallResponseUrl).
+           */
+          if (req.body["Digits"] === ON_CALL_PAGE_CALL_PASS_ON_DIGIT) {
             return NotificationMiddleware.sendResponse(
               req,
               res,
-              token as any,
+              answers,
               await this.passOnFromCall({
                 itemId: itemId,
                 timelineItem: timelineItem,
+                voice: voice,
               }),
+              voice,
             );
           }
 
-          // check digits.
-
+          /*
+           * The first key acknowledges the page: written once, over what
+           * the call's send or its provider wrote
+           * (OnCallNotificationStatus.recordAcknowledgement), and the
+           * notification's update hook acknowledges the page and its record.
+           */
           if (req.body["Digits"] === "1") {
-            // then ack incident
-            await this.service.updateOneById({
-              id: itemId,
-              data: {
-                acknowledgedAt: OneUptimeDate.getCurrentDate(),
-                isAcknowledged: true,
-                status: UserNotificationStatus.Acknowledged,
-                statusMessage: "Notification Acknowledged",
-              },
-              props: {
-                isRoot: true,
-              },
+            const isAcknowledged: boolean = await recordAcknowledgement({
+              userOnCallLogTimelineId: itemId,
+              statusMessage: ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+            });
+
+            /*
+             * Not written, and not acknowledged meanwhile either - from
+             * another of the page's messages: the notification kept changing
+             * under every try. The call never says a page is acknowledged
+             * that goes on paging the person.
+             */
+            if (
+              !isAcknowledged &&
+              !(await isNotificationAcknowledged(itemId))
+            ) {
+              return NotificationMiddleware.sendResponse(
+                req,
+                res,
+                answers,
+                getCallAnswerNotAcknowledged(voice),
+                voice,
+              );
+            }
+
+            return NotificationMiddleware.sendResponse(
+              req,
+              res,
+              answers,
+              undefined,
+              voice,
+            );
+          }
+
+          /*
+           * Any other key - one the call did not offer, # and * among them -
+           * acknowledges nothing and escalates nothing (#10949). It used to
+           * end the call: "Invalid input. Good bye", and the person who
+           * pressed it by mistake lost the page. Now the call says so and
+           * asks again, as often as it asks when no key is pressed, posting
+           * the next key back here with how many it has asked again for
+           * (Utils/Call/CallKeypad). Once those are spent - or for a call
+           * placed before this release, which carried no prompt to say
+           * again - it says what the call said it would and ends.
+           */
+          const wrongKeysSoFar: number = readWrongKeyCount(
+            req.query?.[ON_CALL_KEYPAD_WRONG_KEYS_PARAM],
+          );
+          const keypadToken: unknown = req.query?.[ON_CALL_KEYPAD_TOKEN_PARAM];
+
+          if (
+            !getKeyAnswer(answers, req.body["Digits"]) &&
+            keypad.prompt &&
+            typeof keypadToken === "string" &&
+            shouldAskAgainAfterWrongKey(wrongKeysSoFar)
+          ) {
+            return NotificationMiddleware.sendAskAgain(req, res, {
+              prompt: keypad.prompt,
+              voice: voice,
+              action: await OnCallPageLinks.getCallAskAgainUrl({
+                userOnCallLogTimelineId: itemId,
+                keypadToken: keypadToken,
+                wrongKeys: wrongKeysSoFar + 1,
+              }),
             });
           }
 
-          return NotificationMiddleware.sendResponse(req, res, token as any);
+          return NotificationMiddleware.sendResponse(
+            req,
+            res,
+            answers,
+            undefined,
+            voice,
+          );
         } catch (error) {
           return next(error);
         }
@@ -299,9 +499,22 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     );
 
     /*
-     * We have this ack page to show the user a confirmation page before acknowledging the notification.
-     * this is because email clients automatically make a get request to the url in the email and ack the notification automatically which is not what we want.
-     * so we need to create this page for the user to confirm that they want to acknowledge the notification.
+     * The page a message's Acknowledge link opens: what the page is about,
+     * and Acknowledge. Opening it changes nothing - mail scanners and link
+     * previews open every link in a message, and every link on the page it
+     * opens - so the page asks, and only its button, a form they do not
+     * send, acknowledges (POST acknowledge/:itemId). The button sends the
+     * page's token on (OnCallAcknowledgeLink), the proof that the press is
+     * the person's own: a link without a valid one says it cannot
+     * acknowledge the page, and still opens it in the Dashboard. A link sent
+     * before links carried a token still asks, for a page sent before the
+     * upgrade, for a week after it was sent.
+     *
+     * It offers Acknowledge only while the person's page still waits for an
+     * answer (OnCallAcknowledgePage): once they answered it some other way,
+     * somebody else took the record, or it is resolved, it says so instead
+     * (https://github.com/OneUptime/oneuptime/issues/6706). Either way it
+     * links the record in the Dashboard.
      */
     this.router.get(
       `${new this.entityType()
@@ -309,291 +522,55 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
         ?.toString()}/acknowledge-page/:itemId`,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
-          req = req as OneUptimeRequest;
-
-          if (!req.params["itemId"]) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Item ID is required"),
-            );
-          }
-
-          const itemId: ObjectID = new ObjectID(req.params["itemId"]);
-
-          const timelineItem: UserOnCallLogTimeline | null =
-            await this.service.findOneById({
-              id: itemId,
-              select: {
-                _id: true,
-                projectId: true,
-                // Whose page it is, for "Can't take it? Escalate" below.
-                userId: true,
-                onCallDutyPolicyExecutionLogId: true,
-                triggeredByIncidentId: true,
-                triggeredByIncident: {
-                  title: true,
-                },
-                triggeredByAlertId: true,
-                triggeredByAlert: {
-                  title: true,
-                },
-                triggeredByAlertEpisodeId: true,
-                triggeredByAlertEpisode: {
-                  title: true,
-                },
-                triggeredByIncidentEpisodeId: true,
-                triggeredByIncidentEpisode: {
-                  title: true,
-                },
-                /*
-                 * The timestamps below are rendered in the recipient's own
-                 * timezone. Formatting them in the container's zone would tell
-                 * an on-call engineer nothing.
-                 */
-                user: {
-                  timezone: true,
-                },
-              },
-              props: {
-                isRoot: true,
-              },
-            });
-
-          if (!timelineItem) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Invalid item Id"),
-            );
-          }
-
-          const reference: OnCallNotificationResourceReference | null =
-            getResourceReference(timelineItem);
-
-          const notificationType: string = reference
-            ? reference.resourceType.toString()
-            : "Alert";
-
-          /*
-           * The context read is what puts severity, state, project, monitors
-           * and the time it was raised on the page. It is best effort on
-           * purpose: a deleted resource, or a resource this notification no
-           * longer points at, must still leave a page the engineer can
-           * acknowledge from.
-           */
-          const context: OnCallNotificationContext | null =
-            await getOnCallNotificationContext({
-              timelineItem: timelineItem,
-              timezone: timelineItem.user?.timezone?.toString(),
-            });
-
-          const notificationTitle: string =
-            context?.resourceTitle ||
-            timelineItem.triggeredByIncident?.title ||
-            timelineItem.triggeredByIncidentEpisode?.title ||
-            timelineItem.triggeredByAlertEpisode?.title ||
-            timelineItem.triggeredByAlert?.title ||
-            "";
-
-          const host: Hostname = await DatabaseConfig.getHost();
-          const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
-
-          /*
-           * "Can't take it? Escalate" beside Acknowledge - for a link that
-           * carries the page's own token (OnCallPageLinkToken), while the
-           * page is still the person's to escalate. The texts, the WhatsApp
-           * messages and the chat messages all lead here.
-           */
-          const passOn: JSONObject | null = await this.getPassOnBlock({
-            token: req.query?.[ON_CALL_PAGE_LINK_TOKEN_PARAM],
-            itemId: itemId,
-            timelineItem: timelineItem,
-            timezone: timelineItem.user?.timezone?.toString(),
-            recordNoun: notificationType,
+          return await this.renderAcknowledgePage({
+            req: req,
+            res: res,
+            pageToken: req.query?.[ON_CALL_PAGE_LINK_TOKEN_PARAM],
           });
-
-          return Response.render(
-            req,
-            res,
-            "/usr/src/Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
-            {
-              title: `Acknowledge ${notificationType} - ${notificationTitle}`,
-              message: `Do you want to acknowledge this ${notificationType}?`,
-              acknowledgeText: `Acknowledge ${notificationType}`,
-              acknowledgeUrl: new URL(
-                httpProtocol,
-                host,
-                new Route(AppApiRoute.toString())
-                  .addRoute(new UserOnCallLogTimeline().crudApiPath!)
-                  .addRoute("/acknowledge/" + itemId.toString()),
-              ).toString(),
-              resourceNumber: context?.resourceNumber || "",
-              resourceTitle: notificationTitle,
-              resourceDescription: context?.resourceDescription || "",
-              details: detailsToJSON(context?.details || []),
-              ...(passOn ? { passOn: passOn } : {}),
-            },
-          );
         } catch (error) {
           return next(error);
         }
       },
     );
 
-    // This is the link that actually acknowledges the notification.
+    /*
+     * The acknowledge page's button, opened rather than sent: an acknowledge
+     * page drawn before this release linked its Acknowledge here, and a
+     * scanner that follows the links on a page lands here too. Opening it
+     * acknowledges nothing: it shows the acknowledge page, whose button
+     * does.
+     */
     this.router.get(
-      `${new this.entityType()
-        .getCrudApiPath()
-        ?.toString()}/acknowledge/:itemId`,
+      `${new this.entityType().getCrudApiPath()?.toString()}/acknowledge/:itemId`,
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
-          req = req as OneUptimeRequest;
-
-          if (!req.params["itemId"]) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Item ID is required"),
-            );
-          }
-
-          const itemId: ObjectID = new ObjectID(req.params["itemId"]);
-
-          const timelineItem: UserOnCallLogTimeline | null =
-            await this.service.findOneById({
-              id: itemId,
-              select: {
-                _id: true,
-                projectId: true,
-                triggeredByIncidentId: true,
-                triggeredByAlertId: true,
-                triggeredByAlertEpisodeId: true,
-                triggeredByIncidentEpisodeId: true,
-                triggeredByAlert: {
-                  title: true,
-                },
-                triggeredByIncident: {
-                  title: true,
-                },
-                triggeredByAlertEpisode: {
-                  title: true,
-                },
-                triggeredByIncidentEpisode: {
-                  title: true,
-                },
-                acknowledgedAt: true,
-                isAcknowledged: true,
-                user: {
-                  timezone: true,
-                },
-              },
-              props: {
-                isRoot: true,
-              },
-            });
-
-          if (!timelineItem) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Invalid item Id"),
-            );
-          }
-
-          const host: Hostname = await DatabaseConfig.getHost();
-          const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
-
-          // Determine the resource type and ID for routing.
-          const reference: OnCallNotificationResourceReference | null =
-            getResourceReference(timelineItem);
-
-          const fallbackTitle: string =
-            timelineItem.triggeredByIncident?.title ||
-            timelineItem.triggeredByIncidentEpisode?.title ||
-            timelineItem.triggeredByAlertEpisode?.title ||
-            timelineItem.triggeredByAlert?.title ||
-            "";
-
-          if (timelineItem.isAcknowledged) {
-            // already acknowledged. Then show already acknowledged page with view details button.
-
-            /*
-             * Same context the acknowledge page shows. Someone who follows the
-             * link twice - or whose colleague got there first - still needs to
-             * know what the page they are looking at is about.
-             */
-            const context: OnCallNotificationContext | null =
-              await getOnCallNotificationContext({
-                timelineItem: timelineItem,
-                timezone: timelineItem.user?.timezone?.toString(),
-              });
-
-            const acknowledgedTitle: string =
-              context?.resourceTitle || fallbackTitle;
-
-            const viewDetailsRoute: Route = new Route(
-              DashboardRoute.toString(),
-            ).addRoute(
-              `/${timelineItem.projectId?.toString()}/${reference?.dashboardPath || ""}/${reference?.resourceId.toString() || ""}`,
-            );
-
-            const viewDetailsUrl: URL = new URL(
-              httpProtocol,
-              host,
-              viewDetailsRoute,
-            );
-
-            return Response.render(
-              req,
-              res,
-              "/usr/src/Common/Server/Views/ViewMessage.ejs",
-              {
-                title: `Notification Already Acknowledged - ${acknowledgedTitle}`,
-                message: `This notification has already been acknowledged.`,
-                viewDetailsText: `View ${reference?.resourceType.toString() || ""}`,
-                viewDetailsUrl: viewDetailsUrl.toString(),
-                resourceNumber: context?.resourceNumber || "",
-                resourceTitle: acknowledgedTitle,
-                resourceDescription: context?.resourceDescription || "",
-                details: detailsToJSON(context?.details || []),
-              },
-            );
-          }
-
-          await this.service.updateOneById({
-            id: itemId,
-            data: {
-              acknowledgedAt: OneUptimeDate.getCurrentDate(),
-              isAcknowledged: true,
-              status: UserNotificationStatus.Acknowledged,
-              statusMessage: "Notification Acknowledged",
-            },
-            props: {
-              isRoot: true,
-            },
+          return await this.renderAcknowledgePage({
+            req: req,
+            res: res,
+            pageToken: req.query?.[ON_CALL_PAGE_LINK_TOKEN_PARAM],
           });
+        } catch (error) {
+          return next(error);
+        }
+      },
+    );
 
-          // redirect to dashboard to the resource page.
-          if (reference) {
-            const resourceRoute: Route = new Route(
-              DashboardRoute.toString(),
-            ).addRoute(
-              `/${timelineItem.projectId?.toString()}/${reference.dashboardPath}/${reference.resourceId.toString()}`,
-            );
-
-            return Response.redirect(
-              req,
-              res,
-              new URL(httpProtocol, host, resourceRoute),
-            );
-          }
-
-          return Response.sendErrorResponse(
-            req,
-            res,
-            new BadDataException("Invalid item Id"),
-          );
+    /*
+     * The Acknowledge button: acknowledges the person's page, with the
+     * page's token its form sends (OnCallAcknowledgeLink), and opens the
+     * record in the Dashboard.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/acknowledge/:itemId`,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          return await this.acknowledgeFromLink({
+            req: req,
+            res: res,
+            pageToken: (req.body as JSONObject | undefined)?.[
+              ON_CALL_PAGE_LINK_TOKEN_PARAM
+            ],
+          });
         } catch (error) {
           return next(error);
         }
@@ -618,22 +595,22 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
           const itemId: ObjectID | null = this.readItemId(req);
 
           if (!itemId) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Item ID is required"),
-            );
+            return await this.renderLinkRefused({
+              req: req,
+              res: res,
+              refusal: OnCallLinkRefusal.Incomplete,
+            });
           }
 
           const timelineItem: UserOnCallLogTimeline | null =
             await this.readNotification(itemId);
 
           if (!timelineItem) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Invalid item Id"),
-            );
+            return await this.renderLinkRefused({
+              req: req,
+              res: res,
+              refusal: OnCallLinkRefusal.NotAvailable,
+            });
           }
 
           const record: NotificationRecord =
@@ -682,22 +659,22 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
           const itemId: ObjectID | null = this.readItemId(req);
 
           if (!itemId) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Item ID is required"),
-            );
+            return await this.renderLinkRefused({
+              req: req,
+              res: res,
+              refusal: OnCallLinkRefusal.Incomplete,
+            });
           }
 
           const timelineItem: UserOnCallLogTimeline | null =
             await this.readNotification(itemId);
 
           if (!timelineItem) {
-            return Response.sendErrorResponse(
-              req,
-              res,
-              new BadDataException("Invalid item Id"),
-            );
+            return await this.renderLinkRefused({
+              req: req,
+              res: res,
+              refusal: OnCallLinkRefusal.NotAvailable,
+            });
           }
 
           const record: NotificationRecord =
@@ -772,6 +749,555 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     );
   }
 
+  /*
+   * The acknowledge page, as the link opened it: Acknowledge, while the
+   * page waits for an answer and the link may acknowledge it
+   * (OnCallAcknowledgeLink) - with "Can't take it? Escalate" beside it for a
+   * link with the page's token - or why not. It changes nothing.
+   */
+  private async renderAcknowledgePage(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    // The page's token, as the link carries it.
+    pageToken: unknown;
+  }): Promise<void> {
+    const req: ExpressRequest = data.req;
+    const res: ExpressResponse = data.res;
+
+    const itemId: ObjectID | null = this.readItemId(req);
+
+    if (!itemId) {
+      return await this.renderLinkRefused({
+        req: req,
+        res: res,
+        refusal: OnCallLinkRefusal.Incomplete,
+      });
+    }
+
+    const timelineItem: UserOnCallLogTimeline | null =
+      await this.readNotification(itemId);
+
+    if (!timelineItem) {
+      return await this.renderLinkRefused({
+        req: req,
+        res: res,
+        refusal: OnCallLinkRefusal.NotAvailable,
+      });
+    }
+
+    // A test page (OnCallTestPage) is about no record: a page of its own.
+    if (isOnCallTestPage(timelineItem)) {
+      return await this.renderTestPageAcknowledgePage({
+        req: req,
+        res: res,
+        itemId: itemId,
+        timelineItem: timelineItem,
+        pageToken: data.pageToken,
+      });
+    }
+
+    /*
+     * The context read is what puts severity, state, project, monitors and
+     * the time it was raised on the page. It is best effort on purpose: a
+     * deleted resource, or a resource this notification no longer points
+     * at, must still leave a page the engineer can acknowledge from.
+     */
+    const record: NotificationRecord =
+      await this.readNotificationRecord(timelineItem);
+
+    /*
+     * The run says what kind of page this is - an observer's page
+     * (OnCallObserverPage) is answered by saying they have seen it: the
+     * record is not acknowledged, and there is nothing to escalate - and
+     * whether, and by whom, it was answered.
+     */
+    const run: OnCallDutyPolicyExecutionLog | null =
+      await OnCallAcknowledgePageAnswerReader.readRun(
+        timelineItem.onCallDutyPolicyExecutionLogId,
+      );
+
+    const isObserverPage: boolean = isOnCallObserverPage(run);
+
+    const answer: OnCallAcknowledgePageAnswer =
+      await OnCallAcknowledgePageAnswerReader.read({
+        timelineItem: timelineItem,
+        reference: record.reference,
+        run: run,
+      });
+
+    if (!isOnCallAcknowledgePageOpen(answer)) {
+      return this.renderAcknowledgePageAnswered({
+        req: req,
+        res: res,
+        record: record,
+        answer: answer,
+        isObserverPage: isObserverPage,
+      });
+    }
+
+    const proof: OnCallAcknowledgeLinkProof =
+      await OnCallAcknowledgeLink.getProof({
+        token: data.pageToken,
+        userOnCallLogTimelineId: itemId,
+        sentAt: timelineItem.createdAt,
+      });
+
+    if (proof === OnCallAcknowledgeLinkProof.None) {
+      return this.renderLinkCannotAcknowledge({
+        req: req,
+        res: res,
+        record: record,
+        isObserverPage: isObserverPage,
+      });
+    }
+
+    const notificationType: string = record.notificationType;
+
+    /*
+     * "Can't take it? Escalate" beside Acknowledge - for a link that
+     * carries the page's own token (OnCallPageLinkToken), while the page is
+     * still the person's to escalate. Every message leads here.
+     */
+    const passOn: JSONObject | null = isObserverPage
+      ? null
+      : await this.getPassOnBlock({
+          token: data.pageToken,
+          itemId: itemId,
+          timelineItem: timelineItem,
+          timezone: record.timezone,
+          recordNoun: notificationType,
+        });
+
+    const recordNoun: string = notificationType.toLowerCase();
+
+    return Response.render(
+      req,
+      res,
+      "/usr/src/Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
+      {
+        title: isObserverPage
+          ? `${ON_CALL_OBSERVER_PAGE_ACKNOWLEDGE_LABEL} - ${record.title}`
+          : `Acknowledge ${notificationType} - ${record.title}`,
+        message: isObserverPage
+          ? `You're paged as an observer: the people responding stay on this ${recordNoun}. Saying you've seen it does not acknowledge the ${recordNoun}.`
+          : `Do you want to acknowledge this ${notificationType}?`,
+        acknowledgeText: isObserverPage
+          ? ON_CALL_OBSERVER_PAGE_ACKNOWLEDGE_LABEL
+          : `Acknowledge ${notificationType}`,
+        // Where the button's form goes, with the page's token in it.
+        acknowledgeUrl: (
+          await OnCallPageLinks.getAcknowledgeUrl(itemId)
+        ).toString(),
+        ...this.getAcknowledgeFormToken(proof, data.pageToken),
+        // "View Incident": the record in the Dashboard, under Acknowledge.
+        viewDetailsText: record.viewDetailsText,
+        viewDetailsUrl: record.viewDetailsUrl,
+        resourceNumber: record.context?.resourceNumber || "",
+        resourceTitle: record.title,
+        resourceDescription: record.context?.resourceDescription || "",
+        details: detailsToJSON(record.context?.details || []),
+        ...(passOn ? { passOn: passOn } : {}),
+      },
+    );
+  }
+
+  /*
+   * The Acknowledge button's press: acknowledges the person's page with the
+   * proof its form sends (OnCallAcknowledgeLink), and opens the record in
+   * the Dashboard. A press without one - no token, or one not valid any
+   * more, on a page that is not one sent before the upgrade in the last
+   * week - acknowledges nothing, and says why.
+   */
+  private async acknowledgeFromLink(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    // The page's token, as the form sends it.
+    pageToken: unknown;
+  }): Promise<void> {
+    const req: ExpressRequest = data.req;
+    const res: ExpressResponse = data.res;
+
+    const itemId: ObjectID | null = this.readItemId(req);
+
+    if (!itemId) {
+      return await this.renderLinkRefused({
+        req: req,
+        res: res,
+        refusal: OnCallLinkRefusal.Incomplete,
+      });
+    }
+
+    const timelineItem: UserOnCallLogTimeline | null =
+      await this.readNotification(itemId);
+
+    if (!timelineItem) {
+      return await this.renderLinkRefused({
+        req: req,
+        res: res,
+        refusal: OnCallLinkRefusal.NotAvailable,
+      });
+    }
+
+    const proof: OnCallAcknowledgeLinkProof =
+      await OnCallAcknowledgeLink.getProof({
+        token: data.pageToken,
+        userOnCallLogTimelineId: itemId,
+        sentAt: timelineItem.createdAt,
+      });
+
+    if (proof === OnCallAcknowledgeLinkProof.None) {
+      if (isOnCallTestPage(timelineItem)) {
+        return this.renderLinkCannotAcknowledge({
+          req: req,
+          res: res,
+          record: null,
+          isObserverPage: false,
+        });
+      }
+
+      return this.renderLinkCannotAcknowledge({
+        req: req,
+        res: res,
+        record: await this.readNotificationRecord(timelineItem),
+        isObserverPage: isOnCallObserverPage(
+          await OnCallAcknowledgePageAnswerReader.readRun(
+            timelineItem.onCallDutyPolicyExecutionLogId,
+          ),
+        ),
+      });
+    }
+
+    /*
+     * A test page (OnCallTestPage): acknowledged here, and the page says it
+     * works - there is no record to send the person to.
+     */
+    if (isOnCallTestPage(timelineItem)) {
+      return await this.acknowledgeTestPage({
+        req: req,
+        res: res,
+        itemId: itemId,
+        timelineItem: timelineItem,
+      });
+    }
+
+    const host: Hostname = await DatabaseConfig.getHost();
+    const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
+
+    // Determine the resource type and ID for routing.
+    const reference: OnCallNotificationResourceReference | null =
+      getResourceReference(timelineItem);
+
+    // An observer's page is answered as seen (OnCallObserverPage).
+    const run: OnCallDutyPolicyExecutionLog | null =
+      await OnCallAcknowledgePageAnswerReader.readRun(
+        timelineItem.onCallDutyPolicyExecutionLogId,
+      );
+
+    const isObserverPage: boolean = isOnCallObserverPage(run);
+
+    /*
+     * Asked again as the button is pressed, not only as the page was
+     * drawn: a page left open while a colleague acknowledged the incident -
+     * or after the person answered another of their messages - says so,
+     * and acknowledges nothing a second time.
+     */
+    const answer: OnCallAcknowledgePageAnswer =
+      await OnCallAcknowledgePageAnswerReader.read({
+        timelineItem: timelineItem,
+        reference: reference,
+        run: run,
+      });
+
+    if (!isOnCallAcknowledgePageOpen(answer)) {
+      /*
+       * Same context the acknowledge page shows. Someone who presses twice
+       * - or whose colleague got there first - still needs to know what
+       * the page they are looking at is about.
+       */
+      return this.renderAcknowledgePageAnswered({
+        req: req,
+        res: res,
+        record: await this.readNotificationRecord(timelineItem),
+        answer: answer,
+        isObserverPage: isObserverPage,
+      });
+    }
+
+    /*
+     * Written once (OnCallNotificationStatus.recordAcknowledgement): a
+     * second press landing meanwhile - the button pressed twice, the link
+     * opened on two devices - acknowledges nothing again, and is told what
+     * the page says now.
+     */
+    const isAcknowledged: boolean = await recordAcknowledgement({
+      userOnCallLogTimelineId: itemId,
+      statusMessage: isObserverPage
+        ? ON_CALL_OBSERVER_NOTIFICATION_SEEN_MESSAGE
+        : ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+    });
+
+    if (!isAcknowledged) {
+      // Read again, as they are now: whose answer it was, and when.
+      const answeredItem: UserOnCallLogTimeline =
+        (await this.readNotification(itemId)) || timelineItem;
+
+      const runNow: OnCallDutyPolicyExecutionLog | null =
+        (await OnCallAcknowledgePageAnswerReader.readRun(
+          answeredItem.onCallDutyPolicyExecutionLogId,
+        )) || run;
+
+      const answerNow: OnCallAcknowledgePageAnswer =
+        await OnCallAcknowledgePageAnswerReader.read({
+          timelineItem: answeredItem,
+          reference: reference,
+          run: runNow,
+        });
+
+      // Not acknowledged, and not answered either: nothing to claim.
+      if (isOnCallAcknowledgePageOpen(answerNow)) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ON_CALL_NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE),
+        );
+      }
+
+      return this.renderAcknowledgePageAnswered({
+        req: req,
+        res: res,
+        record: await this.readNotificationRecord(answeredItem),
+        answer: answerNow,
+        isObserverPage: isObserverPage,
+      });
+    }
+
+    // redirect to dashboard to the resource page.
+    if (reference) {
+      const resourceRoute: Route = new Route(
+        DashboardRoute.toString(),
+      ).addRoute(
+        `/${timelineItem.projectId?.toString()}/${reference.dashboardPath}/${reference.resourceId.toString()}`,
+      );
+
+      return Response.redirect(
+        req,
+        res,
+        new URL(httpProtocol, host, resourceRoute),
+      );
+    }
+
+    /*
+     * Acknowledged, with no record to open: it was answered "Invalid item
+     * Id" after the page was acknowledged.
+     */
+    return Response.render(
+      req,
+      res,
+      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      {
+        title: ON_CALL_LINK_ACKNOWLEDGED_TITLE,
+        message: ProductBrandingText.brandText(
+          ON_CALL_LINK_ACKNOWLEDGED_MESSAGE,
+        ),
+        statusIcon: "check",
+      },
+    );
+  }
+
+  /*
+   * A link that opens no page (#11056): one with no notification in it or
+   * cut short, or one whose notification is not there. A page that says
+   * which, and what to do next - with the button to OneUptime itself - never
+   * the JSON of an API error. A notification that is not there reads the
+   * same whatever the reason, so the answer says nothing more about an id
+   * than "Invalid item Id" did, with the same status.
+   */
+  private async renderLinkRefused(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    refusal: OnCallLinkRefusal;
+  }): Promise<void> {
+    const words: { title: string; message: string } = getOnCallLinkRefusalWords(
+      data.refusal,
+    );
+
+    const host: Hostname = await DatabaseConfig.getHost();
+    const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
+
+    data.res.status(400);
+
+    return Response.render(
+      data.req,
+      data.res,
+      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      {
+        title: words.title,
+        message: ProductBrandingText.brandText(words.message),
+        viewDetailsText: ProductBrandingText.brandText(
+          ON_CALL_LINK_OPEN_ONEUPTIME_LABEL,
+        ),
+        viewDetailsUrl: new URL(
+          httpProtocol,
+          host,
+          new Route(DashboardRoute.toString()),
+        ).toString(),
+      },
+    );
+  }
+
+  /*
+   * What the Acknowledge button's form sends besides the press: the page's
+   * token, for a link that carries one. A link sent before links carried a
+   * token sends none, and is taken while it may be (OnCallAcknowledgeLink).
+   */
+  private getAcknowledgeFormToken(
+    proof: OnCallAcknowledgeLinkProof,
+    pageToken: unknown,
+  ): JSONObject {
+    return {
+      pageTokenParam: ON_CALL_PAGE_LINK_TOKEN_PARAM,
+      pageToken:
+        proof === OnCallAcknowledgeLinkProof.PageToken ? String(pageToken) : "",
+    };
+  }
+
+  /*
+   * A link that cannot acknowledge its page (OnCallAcknowledgeLink): why,
+   * under "This link has expired", with what the page is about and the
+   * button that opens it in the Dashboard - where the person can
+   * acknowledge it. A test page has no record: the sentence alone.
+   */
+  private renderLinkCannotAcknowledge(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    record: NotificationRecord | null;
+    isObserverPage: boolean;
+  }): void {
+    const record: NotificationRecord | null = data.record;
+
+    return Response.render(
+      data.req,
+      data.res,
+      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      {
+        title: record?.title
+          ? `${ON_CALL_PAGE_LINK_EXPIRED_TITLE} - ${record.title}`
+          : ON_CALL_PAGE_LINK_EXPIRED_TITLE,
+        message: getOnCallAcknowledgeLinkRefusedSentence({
+          isObserverPage: data.isObserverPage,
+        }),
+        ...(record
+          ? {
+              viewDetailsText: record.viewDetailsText,
+              viewDetailsUrl: record.viewDetailsUrl,
+              resourceNumber: record.context?.resourceNumber || "",
+              resourceTitle: record.title,
+              resourceDescription: record.context?.resourceDescription || "",
+              details: detailsToJSON(record.context?.details || []),
+            }
+          : {}),
+      },
+    );
+  }
+
+  /*
+   * A test page's link: Acknowledge, or that it works once the person
+   * acknowledged it - from this message, or another of theirs
+   * (OnCallTestPageAcknowledge, the rule the On-Call app's push asks too).
+   * Its button asks for the page's token, as a real page's does.
+   */
+  private async renderTestPageAcknowledgePage(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    itemId: ObjectID;
+    timelineItem: UserOnCallLogTimeline;
+    pageToken: unknown;
+  }): Promise<void> {
+    if (await OnCallTestPageAcknowledge.isAnswered(data.timelineItem)) {
+      return this.renderTestPageAnswered(data.req, data.res);
+    }
+
+    const proof: OnCallAcknowledgeLinkProof =
+      await OnCallAcknowledgeLink.getProof({
+        token: data.pageToken,
+        userOnCallLogTimelineId: data.itemId,
+        sentAt: data.timelineItem.createdAt,
+      });
+
+    if (proof === OnCallAcknowledgeLinkProof.None) {
+      return this.renderLinkCannotAcknowledge({
+        req: data.req,
+        res: data.res,
+        record: null,
+        isObserverPage: false,
+      });
+    }
+
+    return Response.render(
+      data.req,
+      data.res,
+      "/usr/src/Common/Server/Views/AcknowledgeUserOnCallNotification.ejs",
+      {
+        title: ON_CALL_TEST_PAGE_ACKNOWLEDGE_TITLE,
+        message: ON_CALL_TEST_PAGE_ACKNOWLEDGE_MESSAGE,
+        acknowledgeText: ON_CALL_TEST_PAGE_ACKNOWLEDGE_TITLE,
+        acknowledgeUrl: (
+          await OnCallPageLinks.getAcknowledgeUrl(data.itemId)
+        ).toString(),
+        ...this.getAcknowledgeFormToken(proof, data.pageToken),
+      },
+    );
+  }
+
+  /*
+   * The test page's Acknowledge: the message is acknowledged - once, by the
+   * rule every way of answering a test asks (OnCallTestPageAcknowledge) -
+   * and it works. A message that kept changing under every try is not
+   * acknowledged, and the page says so rather than that it works.
+   */
+  private async acknowledgeTestPage(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    itemId: ObjectID;
+    timelineItem: UserOnCallLogTimeline;
+  }): Promise<void> {
+    const answer: OnCallTestPageAnswer =
+      await OnCallTestPageAcknowledge.acknowledge({
+        userOnCallLogTimelineId: data.itemId,
+        message: data.timelineItem,
+      });
+
+    if (answer === OnCallTestPageAnswer.NotAcknowledged) {
+      return Response.render(
+        data.req,
+        data.res,
+        "/usr/src/Common/Server/Views/ViewMessage.ejs",
+        {
+          title: ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_TITLE,
+          message: ON_CALL_TEST_PAGE_NOT_ACKNOWLEDGED_MESSAGE,
+        },
+      );
+    }
+
+    return this.renderTestPageAnswered(data.req, data.res);
+  }
+
+  private renderTestPageAnswered(
+    req: ExpressRequest,
+    res: ExpressResponse,
+  ): void {
+    return Response.render(
+      req,
+      res,
+      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      {
+        title: ON_CALL_TEST_PAGE_ANSWERED_TITLE,
+        message: ON_CALL_TEST_PAGE_ANSWERED_MESSAGE,
+        statusIcon: "check",
+      },
+    );
+  }
+
   private readItemId(req: ExpressRequest): ObjectID | null {
     const itemId: string = String(req.params["itemId"] || "");
 
@@ -838,16 +1364,66 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
       labelInSentence: resourceNumber
         ? `${notificationType} ${resourceNumber}`
         : `this ${notificationType.toLowerCase()}`,
-      viewDetailsUrl: new URL(
-        httpProtocol,
-        host,
-        new Route(DashboardRoute.toString()).addRoute(
-          `/${timelineItem.projectId?.toString()}/${reference?.dashboardPath || ""}/${reference?.resourceId.toString() || ""}`,
-        ),
-      ).toString(),
+      // None for a notification that points at nothing: no button to a page that is not there.
+      viewDetailsUrl: reference
+        ? new URL(
+            httpProtocol,
+            host,
+            new Route(DashboardRoute.toString()).addRoute(
+              `/${timelineItem.projectId?.toString()}/${reference.dashboardPath}/${reference.resourceId.toString()}`,
+            ),
+          ).toString()
+        : "",
       viewDetailsText: `View ${notificationType}`,
       timezone: timezone,
     };
+  }
+
+  /*
+   * The acknowledge page once it no longer offers Acknowledge
+   * (OnCallAcknowledgePage): why - "Incident INC-42 was already acknowledged
+   * by Ana Lopez at 5:28 AM UTC." - under a check, with what it is about and
+   * the button that opens it in the Dashboard. The time is on the person's
+   * own clock. The address its button opens says the same when it is
+   * pressed too late.
+   */
+  private renderAcknowledgePageAnswered(data: {
+    req: ExpressRequest;
+    res: ExpressResponse;
+    record: NotificationRecord;
+    answer: OnCallAcknowledgePageAnswer;
+    isObserverPage: boolean;
+  }): void {
+    const record: NotificationRecord = data.record;
+
+    const heading: string = getOnCallAcknowledgePageAnsweredHeading({
+      state: data.answer.state,
+      isObserverPage: data.isObserverPage,
+    });
+
+    return Response.render(
+      data.req,
+      data.res,
+      "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      {
+        title: record.title ? `${heading} - ${record.title}` : heading,
+        message: getOnCallAcknowledgePageAnsweredSentence({
+          answer: data.answer,
+          isObserverPage: data.isObserverPage,
+          recordLabel: record.label,
+          recordLabelInSentence: record.labelInSentence,
+          timezone: record.timezone,
+        }),
+        // Nothing is asked of the person: the heading wears a check.
+        statusIcon: "check",
+        viewDetailsText: record.viewDetailsText,
+        viewDetailsUrl: record.viewDetailsUrl,
+        resourceNumber: record.context?.resourceNumber || "",
+        resourceTitle: record.title,
+        resourceDescription: record.context?.resourceDescription || "",
+        details: detailsToJSON(record.context?.details || []),
+      },
+    );
   }
 
   /*
@@ -1056,7 +1632,7 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
         return ON_CALL_PAGE_ALREADY_ESCALATED_TITLE;
       // A link outlives its page by days at most: one past its week is why.
       case OnCallPassOnRefusal.InvalidLink:
-        return "This link has expired";
+        return ON_CALL_PAGE_LINK_EXPIRED_TITLE;
       case OnCallPassOnRefusal.LevelNotAvailable:
         return ON_CALL_PAGE_NOT_ESCALATED_TITLE;
       case OnCallPassOnRefusal.PageOver:
@@ -1113,11 +1689,14 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
 
   /*
    * The second key of a call: escalates the person's page and says what came
-   * of it, in a sentence or two the call reads out.
+   * of it, in a sentence or two the call reads out - in the language of the
+   * voice the call speaks with (#11066, OnCallPageCallAnswers).
    */
   private async passOnFromCall(data: {
     itemId: ObjectID;
     timelineItem: UserOnCallLogTimeline;
+    // The voice the call speaks with, from its keypad token.
+    voice?: string | undefined;
   }): Promise<string> {
     const timelineItem: UserOnCallLogTimeline = data.timelineItem;
 
@@ -1126,10 +1705,13 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
     ).toLowerCase();
 
     if (!timelineItem.userId || !timelineItem.onCallDutyPolicyExecutionLogId) {
-      return `${getOnCallPassOnRefusalSentence({
-        passedOn: false,
-        refusal: OnCallPassOnRefusal.NotPaged,
-      })} Good bye.`;
+      return getCallAnswerNotEscalated({
+        voice: data.voice,
+        answer: {
+          passedOn: false,
+          refusal: OnCallPassOnRefusal.NotPaged,
+        },
+      });
     }
 
     const answer: OnCallPassOnAnswer = await OnCallPagePassOn.passOn({
@@ -1143,14 +1725,20 @@ export default class UserNotificationLogTimelineAPI extends BaseAPI<
        * "by 3:34 AM CEST": a time read out is the person's own. Read out, a
        * sentence keeps plain spaces (no keepTogether).
        */
-      return `You escalated this ${noun}. ${getOnCallPassOnSentence(
-        answer.result,
-        { timezone: timelineItem.user?.timezone?.toString() || undefined },
-      )} Good bye.`;
+      return getCallAnswerEscalated({
+        voice: data.voice,
+        noun: noun,
+        result: answer.result,
+        wording: {
+          timezone: timelineItem.user?.timezone?.toString() || undefined,
+        },
+      });
     }
 
-    return `${getOnCallPassOnRefusalSentence(answer, {
-      recordLabel: `This ${noun}`,
-    })} Good bye.`;
+    return getCallAnswerNotEscalated({
+      voice: data.voice,
+      answer: answer,
+      wording: { recordLabel: `This ${noun}` },
+    });
   }
 }

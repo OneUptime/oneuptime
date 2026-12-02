@@ -333,11 +333,26 @@ describe.each(ENGINES)("the %s config", (engine) => {
     expect(parsed.exporters).toEqual({
       otlphttp: {
         endpoint: "${env:ONEUPTIME_URL}/otlp",
+        compression: "gzip",
+        timeout: "30s",
         headers: {
-          "x-oneuptime-token": "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+          "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
+        },
+        retry_on_failure: {
+          enabled: true,
+          initial_interval: "5s",
+          max_interval: "30s",
+          max_elapsed_time: "120s",
+        },
+        sending_queue: {
+          enabled: true,
+          num_consumers: 4,
+          queue_size: 256,
         },
       },
     });
+    expect(parsed.processors.memory_limiter.check_interval).toBe("1s");
+    expect(parsed.processors.batch.send_batch_max_size).toBe(4096);
 
     for (const pipeline of Object.values(parsed.service.pipelines)) {
       expect(pipeline.exporters).toEqual(["otlphttp"]);

@@ -1,11 +1,26 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import CreateBy from "../Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
+import CountBy from "../Types/Database/CountBy";
+import FindBy from "../Types/Database/FindBy";
+import {
+  DatabaseTriggerType,
+  OnCreate,
+  OnFind,
+  OnUpdate,
+} from "../Types/Database/Hooks";
+import PrivateRecordReadFilter from "../Utils/Permission/PrivateRecordReadFilter";
 import ProjectReferencesService from "./ProjectReferencesService";
 import OnCallDutyPolicyEscalationRuleService, {
   OnCallPagingOutcome,
   OnCallRuleExecutionOutcome,
 } from "./OnCallDutyPolicyEscalationRuleService";
-import OnCallEscalationAdvance from "../Utils/OnCall/OnCallEscalationAdvance";
+import OnCallEscalationAdvance, {
+  OnCallEscalationAdvanceResult,
+} from "../Utils/OnCall/OnCallEscalationAdvance";
+import OnCallPageTiming, {
+  OnCallPageStartMoment,
+} from "../Utils/OnCall/OnCallPageTiming";
 import UserOnCallLogService from "./UserOnCallLogService";
 import UserService from "./UserService";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -14,8 +29,20 @@ import UserNotificationExecutionStatus from "../../Types/UserNotification/UserNo
 import QueryHelper from "../Types/Database/QueryHelper";
 import { ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import { hasOnCallRunStartedALevel } from "../../Types/OnCallDutyPolicy/OnCallRunLevel";
+import {
+  ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
+  ON_CALL_RUN_PAGING_STARTED_MESSAGE,
+  ON_CALL_RUN_SCHEDULED_MESSAGE,
+} from "../../Types/OnCallDutyPolicy/OnCallRunStart";
 import { OnCallPolicyAiHoldOutcome } from "../../Types/OnCallDutyPolicy/OnCallPolicyAiHold";
 import { toOnCallPersonPageMessage } from "../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import { isOnCallObserverPage } from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
+import { getOnCallPolicyStartedOnResolvedRecordMessage } from "../../Types/OnCallDutyPolicy/OnCallPolicyStartedByHand";
+import type {
+  OnCallTimeoutRecordKind,
+  OnCallTimeoutRecordState,
+} from "../Utils/OnCall/OnCallAcknowledgementTimeout";
 import UserNotificationEventType from "../../Types/UserNotification/UserNotificationEventType";
 import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
@@ -38,14 +65,24 @@ import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyArchive";
+import { ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallPageLine";
 import {
   ON_CALL_POLICY_RUN_STARTED_EARLY_REASON_MAX_LENGTH,
+  getOnCallPolicyRunPagingDueAt,
   getOnCallPolicyRunWaitingMessage,
 } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
-import { IsNull, UpdateResult } from "typeorm";
+import { In, IsNull, Not, UpdateResult } from "typeorm";
+import OnCallRunFailure, {
+  OnCallRunFailureKind,
+} from "../Utils/OnCall/OnCallRunFailure";
+import OnCallLevelsInFlight, {
+  OnCallLevelInFlight,
+  OnCallPageAgainInFlight,
+} from "../Utils/OnCall/OnCallLevelsInFlight";
 import FeedMarkdown, { MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import logger, { LogAttributes } from "../Utils/Logger";
 import OnCallPolicyRunMessage from "../Utils/Workspace/LiveMessages/OnCallPolicyRunMessage";
+import OnCallRunPageMessage from "../Utils/OnCall/OnCallRunPageMessage";
 import OnCallFeedText, {
   OnCallDirectPagePager,
 } from "../Utils/OnCall/OnCallFeedText";
@@ -60,11 +97,21 @@ import {
   isOnCallDirectPage,
 } from "../../Types/OnCallDutyPolicy/OnCallDirectPage";
 import OneUptimeDate from "../../Types/Date";
-import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import {
   getOnCallPageAgainStatusMessage,
   isOnCallPageAgainRun,
 } from "../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
+import {
+  ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE,
+  ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE,
+  ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE,
+  ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
+  OnCallTestPageRecordKind,
+  getOnCallTestPagePagingMessage,
+  isOnCallTestPage,
+} from "../../Types/OnCallDutyPolicy/OnCallTestPage";
+import { JSONObject } from "../../Types/JSON";
+import { OnCallFireDrillFailureRecord } from "../../Types/OnCallDutyPolicy/OnCallFireDrill";
 
 /*
  * Who started a direct page, for its run to record: the person, or the
@@ -82,6 +129,32 @@ export interface OnCallDirectPageRun {
   outcome: OnCallPagingOutcome;
 }
 
+/*
+ * The fire drill a policy's test is part of (#9386): the drill, the same on
+ * every policy's test it starts; the monitor whose failure it rehearses; and
+ * that failure, as the drill's dialog named it.
+ */
+export interface OnCallFireDrillOfRun {
+  fireDrillId: ObjectID;
+  monitorId: ObjectID;
+  failure: OnCallFireDrillFailureRecord;
+}
+
+/*
+ * The statuses of a person's page that keep a direct page open
+ * (endDirectPageIfItsPagesAreOver): its notifications are still going out,
+ * or it is merged into the person's open page from another run and waits on
+ * it (OnCallPageMerge, #8859) - it takes the page over should that one end
+ * without their answer, so the direct page is not over while it waits.
+ */
+export const ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT: ReadonlyArray<UserNotificationExecutionStatus> =
+  [
+    UserNotificationExecutionStatus.Scheduled,
+    UserNotificationExecutionStatus.Started,
+    UserNotificationExecutionStatus.Executing,
+    UserNotificationExecutionStatus.AlreadyPaged,
+  ];
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -98,6 +171,44 @@ export class Service extends ProjectReferencesService<Model> {
    */
   protected override checksServerWrites(): boolean {
     return false;
+  }
+
+  /*
+   * A page about a private incident, alert or episode is read only by those
+   * who see that record (PrivateRecordReadFilter): its own columns say who
+   * was paged about it and what the person who paged wrote, and its
+   * relation reads the record itself. A page about no private record is
+   * read as before.
+   */
+  @CaptureSpan()
+  protected override async onBeforeFind(
+    findBy: FindBy<Model>,
+  ): Promise<OnFind<Model>> {
+    findBy.query = PrivateRecordReadFilter.apply(
+      findBy.query,
+      findBy.props,
+      Model,
+    );
+
+    return { findBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  public override async countBy(
+    countBy: CountBy<Model>,
+  ): Promise<PositiveNumber> {
+    countBy.query = PrivateRecordReadFilter.apply(
+      countBy.query,
+      countBy.props,
+      Model,
+    );
+
+    return await super.countBy(countBy);
+  }
+
+  // The read hook narrows by the records a page is about. See onBeforeFind.
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return PrivateRecordReadFilter.getNamedRecordColumnNames(Model);
   }
 
   /**
@@ -138,6 +249,178 @@ export class Service extends ProjectReferencesService<Model> {
     return (result.affected || 0) > 0;
   }
 
+  /*
+   * RECORDS AN ESCALATION RULE'S PLACE NOW ON THE RUNS STILL ON IT, as the
+   * rule is about to be deleted (issue #9036).
+   *
+   * Deleting the rule keeps those runs and clears it from them (ON DELETE
+   * SET NULL); each then goes on from the place it recorded - to the first
+   * level at that place or after it - once the wait it started is over
+   * (OnCallRunLevel). The place a run recorded when it reached the level is
+   * out of date if the rule was given another number since, so it is
+   * written again from the rule as it is now. One statement, found by the
+   * rule's own index (lastExecutedEscalationRuleId) - never by the place,
+   * which no index holds (OnCallExecutionLogStepColumnReads); runs already
+   * over keep what they recorded, and the moment the claims compare
+   * (lastEscalationRuleExecutedAt) is left alone. Returns how many runs it
+   * wrote.
+   */
+  @CaptureSpan()
+  public async recordPlaceOfRunsOnRule(data: {
+    ruleId: ObjectID;
+    order: number;
+  }): Promise<number> {
+    const result: UpdateResult = await this.getRepository().update(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        lastExecutedEscalationRuleId: data.ruleId.toString(),
+        status: In([
+          OnCallDutyPolicyStatus.Executing,
+          OnCallDutyPolicyStatus.Started,
+          OnCallDutyPolicyStatus.Scheduled,
+        ]),
+      } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      {
+        lastExecutedEscalationRuleOrder: data.order,
+      } as any,
+    );
+
+    return result.affected || 0;
+  }
+
+  /*
+   * GIVES BACK A CLAIM TO MOVE A RUN ON THAT PAGED NOBODY (issue #8167).
+   *
+   * A move on (OnCallEscalationAdvance) is claimed first, by moving the
+   * run's lastEscalationRuleExecutedAt to the moment of the claim - which
+   * also starts the wait of the rule the run is on afresh. A move that
+   * failed after its claim but before it started its next rule - before
+   * anybody was paged - would leave the run to wait that rule's whole wait
+   * again (half an hour, say) before it is tried again. So the claim is
+   * given back: the run's moment is put back as it was, and the worker's
+   * next tick tries the move again at once.
+   *
+   * Only while the run is as the claim left it: still executing, its moment
+   * still the claim's, on the same rule and the same pass. A run that
+   * started its next rule - some of whose people may be paged - began its
+   * policy again, ended, or that somebody else moved on keeps what it has,
+   * so nobody is paged twice. Never throws: a claim that cannot be given
+   * back is kept, and the run waits its rule's wait again, as it did.
+   */
+  @CaptureSpan()
+  public async giveBackEscalationAdvance(data: {
+    executionLogId: ObjectID;
+    // What the claim wrote.
+    claimedLastEscalationRuleExecutedAt: Date;
+    // What the claim found, and is put back.
+    previousLastEscalationRuleExecutedAt: Date | null;
+    // The rule the run was on, and its pass, when it was claimed.
+    lastExecutedEscalationRuleId: ObjectID | null;
+    onCallPolicyExecutionRepeatCount: number | null;
+    /*
+     * Throw what the database throws, rather than log it and say nothing
+     * was given back: for a caller that tries again later (issue #8410).
+     */
+    throwOnError?: boolean | undefined;
+    /*
+     * The rule the run is on reached nobody, and was claimed past at once
+     * (issue #8515): giving the claim back also clears the rule's wait, so
+     * the run moves on now rather than after it.
+     */
+    clearWait?: boolean | undefined;
+  }): Promise<boolean> {
+    try {
+      const current: Model | null = await this.findOneById({
+        id: data.executionLogId,
+        select: {
+          status: true,
+          lastEscalationRuleExecutedAt: true,
+          lastExecutedEscalationRuleId: true,
+          onCallPolicyExecutionRepeatCount: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      /*
+       * The same level: the same rule - or the rule it was on then, deleted
+       * since, which clears it from the run (ON DELETE SET NULL, issue
+       * #9036). Nothing else clears it: moving on to another level names
+       * that level's rule.
+       */
+      const currentRuleId: string | null =
+        current?.lastExecutedEscalationRuleId?.toString() || null;
+      const claimedRuleId: string | null =
+        data.lastExecutedEscalationRuleId?.toString() || null;
+
+      const isOnTheSameRuleAndPass: boolean = Boolean(
+        current &&
+          current.status === OnCallDutyPolicyStatus.Executing &&
+          (currentRuleId === claimedRuleId ||
+            (currentRuleId === null && claimedRuleId !== null)) &&
+          (current.onCallPolicyExecutionRepeatCount ?? null) ===
+            (data.onCallPolicyExecutionRepeatCount ?? null),
+      );
+
+      const isAsClaimed: boolean = Boolean(
+        isOnTheSameRuleAndPass &&
+          current!.lastEscalationRuleExecutedAt &&
+          new Date(current!.lastEscalationRuleExecutedAt).getTime() ===
+            data.claimedLastEscalationRuleExecutedAt.getTime(),
+      );
+
+      /*
+       * A claim past a level that reached nobody whose process stopped
+       * before the claim itself was written (issue #8515): the run is as
+       * it was before it, waiting out the level's wait - which is cleared.
+       */
+      const isAsBeforeTheClaim: boolean = Boolean(
+        data.clearWait &&
+          isOnTheSameRuleAndPass &&
+          data.previousLastEscalationRuleExecutedAt &&
+          current!.lastEscalationRuleExecutedAt &&
+          new Date(current!.lastEscalationRuleExecutedAt).getTime() ===
+            data.previousLastEscalationRuleExecutedAt.getTime(),
+      );
+
+      if (!isAsClaimed && !isAsBeforeTheClaim) {
+        return false;
+      }
+
+      const result: UpdateResult = await this.getRepository().update(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        {
+          _id: data.executionLogId.toString(),
+          status: OnCallDutyPolicyStatus.Executing,
+          lastEscalationRuleExecutedAt: isAsClaimed
+            ? data.claimedLastEscalationRuleExecutedAt
+            : data.previousLastEscalationRuleExecutedAt,
+        } as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        {
+          lastEscalationRuleExecutedAt:
+            data.previousLastEscalationRuleExecutedAt,
+          ...(data.clearWait ? { executeNextEscalationRuleInMinutes: 0 } : {}),
+        } as any,
+      );
+
+      return (result.affected || 0) > 0;
+    } catch (err) {
+      if (data.throwOnError) {
+        throw err;
+      }
+
+      logger.error(
+        `Could not give back the claim to move on-call execution log ${data.executionLogId.toString()} on; it waits its rule's wait again before it is tried.`,
+      );
+      logger.error(err as Error);
+
+      return false;
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
@@ -155,10 +438,20 @@ export class Service extends ProjectReferencesService<Model> {
       !RelationIdUtil.readConsistent(
         createBy.data as unknown as Record<string, unknown>,
         ["onCallDutyPolicyId", "onCallDutyPolicy"],
-        "On-Call Duty Policy",
+        "On-Call Policy",
       )
     ) {
       throw new BadDataException(ON_CALL_POLICY_REQUIRED_MESSAGE);
+    }
+
+    /*
+     * A test page (OnCallTestPage) is OneUptime's own run, started where who
+     * may send it and how often are checked (OnCallTestPageService). An API
+     * call or a workflow that writes one is told where to send it from, so a
+     * test cannot be sent past its limits.
+     */
+    if (!createBy.props.isRoot && isOnCallTestPage(createBy.data)) {
+      throw new BadDataException(ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE);
     }
 
     /*
@@ -207,7 +500,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (!createBy.data.statusMessage) {
-      createBy.data.statusMessage = "Scheduled.";
+      createBy.data.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
     }
 
     /*
@@ -266,6 +559,41 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<void> {
     const props: DatabaseCommonInteractionProps = onCreate.createBy.props;
 
+    /*
+     * A person starting a policy by hand (OnCallPolicyStartedByHand) - the
+     * Dashboard's Execute On-Call Policy, a page that names the policy, the
+     * API signed in as them - for a record that is resolved is told so, and
+     * nothing starts: nobody is needed any more, and the policy's first
+     * level would have been paged about it all the same before the run
+     * ended a minute later. Slack and Microsoft Teams say so before they
+     * get here (WorkspaceLatePress.ExecuteOnCallPolicy). Asked once every
+     * check on the caller has passed, so nobody who may not start a run
+     * learns where a record stands. OneUptime's own runs, a workflow's and
+     * an API key's are left as they were.
+     */
+    if (!props.isRoot && props.userId && !props.workflowId) {
+      const resolvedRecordKind: string | null =
+        await this.readResolvedRecordKind(onCreate.createBy.data);
+
+      if (resolvedRecordKind) {
+        throw new BadDataException(
+          getOnCallPolicyStartedOnResolvedRecordMessage(resolvedRecordKind),
+        );
+      }
+    }
+
+    /*
+     * What the person who paged wrote, for a policy a page from Slack or
+     * Microsoft Teams starts as them (OnCallRunPageMessage): on the run
+     * from its creation, so the notifications its first level sends as it
+     * is created carry it. OneUptime's to write, never the caller's.
+     */
+    const pageMessage: string | undefined = OnCallRunPageMessage.take();
+
+    if (pageMessage) {
+      onCreate.createBy.data.pageMessage = pageMessage;
+    }
+
     if (!props.workflowId) {
       return;
     }
@@ -276,6 +604,43 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (workflowName) {
       onCreate.createBy.data.triggeredByWorkflowName = workflowName;
+    }
+  }
+
+  /*
+   * The record a new run is about, in words - "incident", "alert episode" -
+   * when it is resolved; null while it is not, when the run is about none,
+   * or when where it stands cannot be read: a policy that could not be
+   * checked is started, as it always was, rather than lost. The clock's
+   * reader of a record's state (OnCallAcknowledgementTimeout) is loaded
+   * when it is needed: it reads this service, so a static import would be a
+   * cycle.
+   */
+  private async readResolvedRecordKind(data: Model): Promise<string | null> {
+    try {
+      const timeout: typeof import("../Utils/OnCall/OnCallAcknowledgementTimeout") =
+        await import("../Utils/OnCall/OnCallAcknowledgementTimeout");
+
+      const record: {
+        kind: OnCallTimeoutRecordKind;
+        recordId: ObjectID;
+      } | null = timeout.default.getRunRecord(data);
+
+      if (!record) {
+        return null;
+      }
+
+      const state: OnCallTimeoutRecordState | null =
+        await timeout.default.readRecordState(record);
+
+      return state?.isResolved ? record.kind : null;
+    } catch (err) {
+      logger.error(
+        "Could not read whether the record of a policy started by hand is resolved; starting it.",
+        { projectId: data.projectId?.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+      return null;
     }
   }
 
@@ -312,6 +677,12 @@ export class Service extends ProjectReferencesService<Model> {
      * the run as it is then.
      */
     pageMessage?: string | undefined;
+    /*
+     * Pages its people as observers (OnCallObserverPage): kept informed, and
+     * answering only says they have seen it. Left out, they are paged as
+     * responders.
+     */
+    isObserverPage?: boolean | undefined;
   }): Promise<OnCallDirectPageRun> {
     if (
       Boolean(data.triggeredByIncidentId) === Boolean(data.triggeredByAlertId)
@@ -339,7 +710,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     log.projectId = data.projectId;
     log.status = OnCallDutyPolicyStatus.Scheduled;
-    log.statusMessage = "Scheduled.";
+    log.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
 
     if (data.triggeredByIncidentId) {
       log.triggeredByIncidentId = data.triggeredByIncidentId;
@@ -353,6 +724,10 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (pageMessage) {
       log.pageMessage = pageMessage;
+    }
+
+    if (data.isObserverPage) {
+      log.isObserverPage = true;
     }
 
     /*
@@ -384,7 +759,7 @@ export class Service extends ProjectReferencesService<Model> {
       id: executionLogId,
       data: {
         status: OnCallDutyPolicyStatus.Started,
-        statusMessage: "Paging started...",
+        statusMessage: ON_CALL_RUN_PAGING_STARTED_MESSAGE,
       },
       props: {
         isRoot: true,
@@ -394,14 +769,20 @@ export class Service extends ProjectReferencesService<Model> {
     let outcome: OnCallPagingOutcome;
 
     try {
-      outcome = await OnCallDutyPolicyEscalationRuleService.startDirectPage({
-        projectId: data.projectId,
-        triggeredByIncidentId: data.triggeredByIncidentId,
-        triggeredByAlertId: data.triggeredByAlertId,
-        userNotificationEventType: log.userNotificationEventType!,
-        onCallPolicyExecutionLogId: executionLogId,
-        targets: data.targets,
-      });
+      // A direct page starts now (OnCallPageTiming).
+      outcome = await OnCallPageTiming.runInPageStart(
+        OnCallPageTiming.startPage(),
+        (): Promise<OnCallPagingOutcome> => {
+          return OnCallDutyPolicyEscalationRuleService.startDirectPage({
+            projectId: data.projectId,
+            triggeredByIncidentId: data.triggeredByIncidentId,
+            triggeredByAlertId: data.triggeredByAlertId,
+            userNotificationEventType: log.userNotificationEventType!,
+            onCallPolicyExecutionLogId: executionLogId,
+            targets: data.targets,
+          });
+        },
+      );
     } catch (err) {
       /*
        * The run says what went wrong rather than sitting at "started" until
@@ -455,6 +836,224 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * STARTS A TEST PAGE TO PEOPLE (OnCallTestPage): "Send me a test page",
+   * or an admin's test page to a member. A run with no policy and no
+   * record, whose event type is Test Page, that pages the people it names
+   * at once - as a direct page does (OnCallDutyPolicyEscalationRuleService
+   * .startDirectPage), so a user override, a person who left the project
+   * and nobody paged twice are handled exactly as for a real page - each
+   * through their own On-Call Rules for `recordKind` and `severityId`.
+   *
+   * OneUptime's own write: OnCallTestPageService has checked who may send
+   * it and how often. Credited to `startedByUserId`. Hands back the run
+   * and who it paged; one that reached nobody is over at once, and says so.
+   */
+  @CaptureSpan()
+  public async startTestPage(data: {
+    projectId: ObjectID;
+    userIds: Array<ObjectID>;
+    recordKind: OnCallTestPageRecordKind;
+    severityId: ObjectID;
+    startedByUserId: ObjectID;
+  }): Promise<OnCallDirectPageRun> {
+    if (data.userIds.length === 0) {
+      throw new BadDataException("A test page needs somebody to page.");
+    }
+
+    const log: Model = new Model();
+
+    log.projectId = data.projectId;
+    log.status = OnCallDutyPolicyStatus.Scheduled;
+    log.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
+    log.userNotificationEventType = UserNotificationEventType.TestPage;
+    log.testPageRecordKind = data.recordKind;
+    log.testPageSeverityId = data.severityId;
+
+    const createdLog: Model = await this.create({
+      data: log,
+      props: {
+        isRoot: true,
+        userId: data.startedByUserId,
+      },
+    });
+
+    const executionLogId: ObjectID = createdLog.id!;
+
+    await this.updateOneById({
+      id: executionLogId,
+      data: {
+        status: OnCallDutyPolicyStatus.Started,
+        statusMessage: ON_CALL_RUN_PAGING_STARTED_MESSAGE,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let outcome: OnCallPagingOutcome;
+
+    try {
+      outcome = await OnCallPageTiming.runInPageStart(
+        OnCallPageTiming.startPage(),
+        (): Promise<OnCallPagingOutcome> => {
+          return OnCallDutyPolicyEscalationRuleService.startDirectPage({
+            projectId: data.projectId,
+            userNotificationEventType: UserNotificationEventType.TestPage,
+            onCallPolicyExecutionLogId: executionLogId,
+            targets: {
+              userIds: data.userIds,
+              teamIds: [],
+              onCallScheduleIds: [],
+            },
+          });
+        },
+      );
+    } catch (err) {
+      await this.updateOneById({
+        id: executionLogId,
+        data: {
+          status: OnCallDutyPolicyStatus.Error,
+          statusMessage:
+            (err as Error)?.message ||
+            "Error occurred while sending the test page.",
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      throw err;
+    }
+
+    await this.updateOneById({
+      id: executionLogId,
+      data:
+        outcome.paged.length > 0
+          ? {
+              status: OnCallDutyPolicyStatus.Executing,
+              statusMessage: getOnCallTestPagePagingMessage(
+                outcome.paged.length,
+              ),
+            }
+          : {
+              status: OnCallDutyPolicyStatus.CompletedWithNoNotifications,
+              statusMessage: ON_CALL_TEST_PAGE_NOBODY_PAGED_MESSAGE,
+            },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return {
+      executionLogId: executionLogId,
+      outcome: outcome,
+    };
+  }
+
+  /*
+   * STARTS A TEST OF AN ON-CALL POLICY (OnCallTestPage): "Test this policy".
+   * A run of the policy whose event type is Test Page, with no record: it
+   * pages the policy's first escalation level as a real run does
+   * (onCreateSuccess, startFirstEscalationRule) - its teams, schedules,
+   * overrides and people - through each person's On-Call Rules for
+   * `recordKind` and `severityId`. It walks every level, each after a short
+   * wait, only when asked to (walksEscalation); it never repeats the policy.
+   *
+   * OneUptime's own write: OnCallTestPageService has checked that the caller
+   * may edit the policy, and how often it is tested. An archived policy, or
+   * one without escalation rules, writes the run with the reason, as for any
+   * run. Returns the run's id.
+   *
+   * A monitor's fire drill (OnCallFireDrillService) starts one for each
+   * policy its failure pages, and keeps on each the drill, the monitor and
+   * the failure it rehearsed (#9386): the policy's execution logs say the
+   * run was part of a fire drill of that monitor, and the monitor's card
+   * says how the drill went.
+   */
+  @CaptureSpan()
+  public async startPolicyTest(data: {
+    projectId: ObjectID;
+    onCallDutyPolicyId: ObjectID;
+    recordKind: OnCallTestPageRecordKind;
+    severityId: ObjectID;
+    walksEscalation: boolean;
+    startedByUserId: ObjectID;
+    fireDrill?: OnCallFireDrillOfRun | undefined;
+  }): Promise<ObjectID> {
+    const log: Model = new Model();
+
+    log.projectId = data.projectId;
+    log.onCallDutyPolicyId = data.onCallDutyPolicyId;
+    log.status = OnCallDutyPolicyStatus.Scheduled;
+    log.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
+    log.userNotificationEventType = UserNotificationEventType.TestPage;
+    log.testPageRecordKind = data.recordKind;
+    log.testPageSeverityId = data.severityId;
+    log.testPageWalksEscalation = data.walksEscalation;
+
+    if (data.fireDrill) {
+      log.testPageFireDrillId = data.fireDrill.fireDrillId;
+      log.testPageFireDrillMonitorId = data.fireDrill.monitorId;
+      log.testPageFireDrillFailure = data.fireDrill.failure;
+    }
+
+    const createdLog: Model = await this.create({
+      data: log,
+      props: {
+        isRoot: true,
+        userId: data.startedByUserId,
+      },
+    });
+
+    return createdLog.id!;
+  }
+
+  /*
+   * A test page (OnCallTestPage) starts none of the customer's workflows:
+   * it is not news about the project, and a workflow that pages, posts or
+   * opens a ticket on every run would turn a test into the real thing. Read
+   * by the run's id, as the workflow is asked for: a run that cannot be read
+   * is not taken for a test.
+   */
+  @CaptureSpan()
+  public override async onTriggerWorkflow(
+    id: ObjectID,
+    projectId: ObjectID,
+    triggerType: DatabaseTriggerType,
+    miscData?: JSONObject | undefined,
+  ): Promise<void> {
+    if (await this.isTestPageRun(id)) {
+      return;
+    }
+
+    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+  }
+
+  // Whether a run is a test page, read by its id as OneUptime.
+  public async isTestPageRun(id: ObjectID): Promise<boolean> {
+    try {
+      const run: Model | null = await this.findOneById({
+        id: id,
+        select: {
+          _id: true,
+          userNotificationEventType: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return isOnCallTestPage(run);
+    } catch (err) {
+      logger.error(
+        `Could not read whether on-call execution log ${id.toString()} is a test page: ${err}`,
+      );
+
+      return false;
+    }
+  }
+
+  /*
    * STARTS A PAGE AGAIN (OnCallAcknowledgementTimeout): a record a policy
    * paged about stayed acknowledged without being resolved past the
    * policy's acknowledgement timeout, so the policy pages again - a run of
@@ -490,6 +1089,17 @@ export class Service extends ProjectReferencesService<Model> {
     startAtRuleId?: ObjectID | undefined;
     // Who acknowledged the record last: paged first.
     acknowledgedByUserId?: ObjectID | undefined;
+    /*
+     * When the timeout ran out: the page again is timed from then
+     * (OnCallPageTiming.startPage), however late the worker got to it.
+     * Now without one.
+     */
+    dueAt?: Date | undefined;
+    /*
+     * Told once the page again's run is written: a page again whose run
+     * was never written gives its acknowledgement clock back (issue #8514).
+     */
+    onRunCreated?: ((runId: ObjectID) => void | Promise<void>) | undefined;
   }): Promise<ObjectID | null> {
     const log: Model = new Model();
 
@@ -497,7 +1107,7 @@ export class Service extends ProjectReferencesService<Model> {
     log.onCallDutyPolicyId = data.onCallDutyPolicyId;
     log.userNotificationEventType = data.userNotificationEventType;
     log.status = OnCallDutyPolicyStatus.Scheduled;
-    log.statusMessage = "Scheduled.";
+    log.statusMessage = ON_CALL_RUN_SCHEDULED_MESSAGE;
     log.pageAgainNumber = data.pageAgainNumber;
 
     if (data.triggeredByIncidentId) {
@@ -525,10 +1135,39 @@ export class Service extends ProjectReferencesService<Model> {
 
     const runId: ObjectID = run.id!;
 
+    if (data.onRunCreated) {
+      await data.onRunCreated(runId);
+    }
+
     // Archived meanwhile: the run says it was not executed, as any run does.
     if (run.status === OnCallDutyPolicyStatus.Error) {
       return null;
     }
+
+    /*
+     * A page again starts when its timeout ran out (dueAt), or now
+     * without one (OnCallPageTiming).
+     */
+    const pageStart: OnCallPageStartMoment = OnCallPageTiming.startPage({
+      dueAt: data.dueAt,
+    });
+
+    /*
+     * Where it starts, and who it pages first, kept in flight until its
+     * rule is recorded (OnCallLevelsInFlight, issue #8514): a start that
+     * fails or stops before that is started by the policy-run worker, from
+     * the same rule, the person who acknowledged first, rather than ended
+     * in Error with nobody paged - the acknowledgement clock is stopped,
+     * and no later page again would come.
+     */
+    const startInFlight: OnCallLevelInFlight = this.getPageAgainStart({
+      startAtRuleId: data.startAtRuleId?.toString() || null,
+      acknowledgedByUserId: data.acknowledgedByUserId?.toString() || null,
+      minutes: data.minutes,
+      pageStart: pageStart,
+    });
+
+    await OnCallLevelsInFlight.keep(runId, startInFlight);
 
     try {
       const policyLink: MarkdownText | null = await this.getPolicyLink(run);
@@ -561,81 +1200,25 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     try {
-      const rule: OnCallDutyPolicyEscalationRule | null =
-        await this.getPageAgainRule({
+      await this.startPageAgainLevel({
+        ...data,
+        runId: runId,
+        pageStart: pageStart,
+        isHandedOver: false,
+      });
+    } catch (err) {
+      if (
+        await this.handPageAgainToEscalation({
+          runId: runId,
           projectId: data.projectId,
-          onCallDutyPolicyId: data.onCallDutyPolicyId,
-          startAtRuleId: data.startAtRuleId,
-        });
-
-      if (!rule) {
-        await this.updateOneById({
-          id: runId,
-          data: {
-            status: OnCallDutyPolicyStatus.Error,
-            statusMessage:
-              "No Escalation Rules in Policy. Please add escalation rules to this policy.",
-          },
-          props: {
-            isRoot: true,
-          },
-        });
-
+          startInFlight: startInFlight,
+          dueAt: pageStart.startedAt,
+          error: err,
+        })
+      ) {
         return runId;
       }
 
-      await this.updateOneById({
-        id: runId,
-        data: {
-          status: OnCallDutyPolicyStatus.Started,
-          statusMessage: "Execution started...",
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-      const firstRuleOutcome: OnCallRuleExecutionOutcome =
-        await OnCallDutyPolicyEscalationRuleService.startRuleExecution(
-          rule.id!,
-          {
-            projectId: data.projectId,
-            triggeredByIncidentId: data.triggeredByIncidentId,
-            triggeredByAlertId: data.triggeredByAlertId,
-            triggeredByAlertEpisodeId: data.triggeredByAlertEpisodeId,
-            triggeredByIncidentEpisodeId: data.triggeredByIncidentEpisodeId,
-            userNotificationEventType: data.userNotificationEventType,
-            onCallPolicyExecutionLogId: runId,
-            onCallPolicyId: data.onCallDutyPolicyId,
-            alsoPageUserIds: data.acknowledgedByUserId
-              ? [data.acknowledgedByUserId]
-              : [],
-          },
-        );
-
-      await this.updateOneById({
-        id: runId,
-        data: {
-          status: OnCallDutyPolicyStatus.Executing,
-          statusMessage: getOnCallPageAgainStatusMessage({
-            pageAgainNumber: data.pageAgainNumber,
-            minutes: data.minutes,
-          }),
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-      /*
-       * Nobody at the level it starts at could be paged - not even whoever
-       * acknowledged: the page again moves on now, as any run does from a
-       * level with nobody to wait for (OnCallEmptyLevel).
-       */
-      if (firstRuleOutcome?.movesOnAtOnce) {
-        await OnCallEscalationAdvance.moveOnAtOnce({ runId: runId });
-      }
-    } catch (err) {
       // The run says what went wrong rather than sitting at "started".
       await this.updateOneById({
         id: runId,
@@ -650,10 +1233,365 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
+      await OnCallLevelsInFlight.forget(runId);
+
       throw err;
     }
 
     return runId;
+  }
+
+  /*
+   * A page again's rule, paged: the rule it starts at - the policy's
+   * first when that one is gone - the person who acknowledged first, then
+   * the run moves on if nobody could be paged (startPageAgain). The
+   * policy-run worker runs it too, for a page again handed over before its
+   * rule was recorded (startHandedOverPageAgain, issue #8514).
+   */
+  private async startPageAgainLevel(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    onCallDutyPolicyId: ObjectID;
+    triggeredByIncidentId?: ObjectID | undefined;
+    triggeredByAlertId?: ObjectID | undefined;
+    triggeredByAlertEpisodeId?: ObjectID | undefined;
+    triggeredByIncidentEpisodeId?: ObjectID | undefined;
+    userNotificationEventType: UserNotificationEventType;
+    pageAgainNumber: number;
+    minutes: number;
+    startAtRuleId?: ObjectID | undefined;
+    acknowledgedByUserId?: ObjectID | undefined;
+    pageStart: OnCallPageStartMoment;
+    // Handed to its escalation already: Executing, not to be marked Started.
+    isHandedOver: boolean;
+  }): Promise<void> {
+    const runId: ObjectID = data.runId;
+    const pageStart: OnCallPageStartMoment = data.pageStart;
+
+    const rule: OnCallDutyPolicyEscalationRule | null =
+      await this.getPageAgainRule({
+        projectId: data.projectId,
+        onCallDutyPolicyId: data.onCallDutyPolicyId,
+        startAtRuleId: data.startAtRuleId,
+      });
+
+    if (!rule) {
+      await this.updateOneById({
+        id: runId,
+        data: {
+          status: OnCallDutyPolicyStatus.Error,
+          statusMessage: ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      await OnCallLevelsInFlight.forget(runId);
+      return;
+    }
+
+    // One handed over is Executing already, for the worker to read.
+    if (!data.isHandedOver) {
+      await this.updateOneById({
+        id: runId,
+        data: {
+          status: OnCallDutyPolicyStatus.Started,
+          statusMessage: ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+    }
+
+    const firstRuleOutcome: OnCallRuleExecutionOutcome =
+      await OnCallPageTiming.runInPageStart(
+        pageStart,
+        (): Promise<OnCallRuleExecutionOutcome> => {
+          return OnCallDutyPolicyEscalationRuleService.startRuleExecution(
+            rule.id!,
+            {
+              projectId: data.projectId,
+              triggeredByIncidentId: data.triggeredByIncidentId,
+              triggeredByAlertId: data.triggeredByAlertId,
+              triggeredByAlertEpisodeId: data.triggeredByAlertEpisodeId,
+              triggeredByIncidentEpisodeId: data.triggeredByIncidentEpisodeId,
+              userNotificationEventType: data.userNotificationEventType,
+              onCallPolicyExecutionLogId: runId,
+              onCallPolicyId: data.onCallDutyPolicyId,
+              alsoPageUserIds: data.acknowledgedByUserId
+                ? [data.acknowledgedByUserId]
+                : [],
+            },
+          );
+        },
+      );
+
+    await this.updateOneById({
+      id: runId,
+      data: {
+        status: OnCallDutyPolicyStatus.Executing,
+        statusMessage: getOnCallPageAgainStatusMessage({
+          pageAgainNumber: data.pageAgainNumber,
+          minutes: data.minutes,
+        }),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    /*
+     * Nobody at the level it starts at could be paged - not even whoever
+     * acknowledged: the page again moves on now, as any run does from a
+     * level with nobody to wait for (OnCallEmptyLevel).
+     */
+    if (firstRuleOutcome?.movesOnAtOnce) {
+      await OnCallPageTiming.runInPageStart(
+        pageStart,
+        (): Promise<OnCallEscalationAdvanceResult | null> => {
+          return OnCallEscalationAdvance.moveOnAtOnce({ runId: runId });
+        },
+      );
+    }
+
+    await OnCallLevelsInFlight.forget(runId);
+  }
+
+  /*
+   * A page again whose start failed for a reason a retry can outlast is
+   * handed to its escalation rather than ended in Error (issues #8471,
+   * #8514): from its rule when its rule was recorded - the worker resumes
+   * its level, the person who acknowledged first - or, when it was not,
+   * with its start kept in flight, stopped, for the worker to start it
+   * from where it starts (startHandedOverPageAgain). Returns whether it was
+   * handed over.
+   */
+  private async handPageAgainToEscalation(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    startInFlight: OnCallLevelInFlight;
+    dueAt: Date;
+    error: unknown;
+  }): Promise<boolean> {
+    if (
+      OnCallRunFailure.classify(data.error) === OnCallRunFailureKind.Permanent
+    ) {
+      return false;
+    }
+
+    let handedOver: boolean = await this.handStartedRunToEscalation({
+      executionLogId: data.runId,
+      dueAt: data.dueAt,
+      onlyFromItsRule: true,
+    });
+
+    if (!handedOver) {
+      await OnCallLevelsInFlight.keep(data.runId, {
+        ...data.startInFlight,
+        heartbeatAt: OneUptimeDate.getCurrentDate(),
+        stopped: true,
+      });
+
+      handedOver = await this.handStartedRunToEscalation({
+        executionLogId: data.runId,
+        dueAt: data.dueAt,
+        fromStatuses: [
+          OnCallDutyPolicyStatus.Started,
+          OnCallDutyPolicyStatus.Scheduled,
+        ],
+      });
+    }
+
+    if (handedOver) {
+      logger.error(
+        `On-call execution log ${data.runId.toString()}: its page again failed as it started; handed to its escalation, which pages what it did not.`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      logger.error(data.error as Error);
+    }
+
+    return handedOver;
+  }
+
+  /*
+   * STARTS A PAGE AGAIN HANDED OVER BEFORE ITS RULE WAS RECORDED
+   * (issue #8514), for the policy-run worker: its start failed or stopped,
+   * and its start was kept in flight (OnCallLevelsInFlight) - where it
+   * starts, who acknowledged, and when it was due. It is started as it
+   * would have been, the person who acknowledged first. Throws as paging
+   * does: the start stays in flight for the run's next try.
+   */
+  @CaptureSpan()
+  public async startHandedOverPageAgain(data: {
+    run: Model;
+    level: OnCallLevelInFlight;
+  }): Promise<void> {
+    const run: Model = data.run;
+    const pageAgain: OnCallPageAgainInFlight = data.level.pageAgain!;
+
+    await this.startPageAgainLevel({
+      runId: run.id!,
+      projectId: run.projectId!,
+      onCallDutyPolicyId: run.onCallDutyPolicyId!,
+      triggeredByIncidentId: run.triggeredByIncidentId,
+      triggeredByAlertId: run.triggeredByAlertId,
+      triggeredByAlertEpisodeId: run.triggeredByAlertEpisodeId,
+      triggeredByIncidentEpisodeId: run.triggeredByIncidentEpisodeId,
+      userNotificationEventType: run.userNotificationEventType!,
+      pageAgainNumber: Number(run.pageAgainNumber),
+      minutes: pageAgain.minutes,
+      startAtRuleId: pageAgain.startAtRuleId
+        ? new ObjectID(pageAgain.startAtRuleId)
+        : undefined,
+      acknowledgedByUserId: pageAgain.acknowledgedByUserId
+        ? new ObjectID(pageAgain.acknowledgedByUserId)
+        : undefined,
+      pageStart: data.level.pageStart
+        ? {
+            startedAt: data.level.pageStart.startedAt,
+            start: data.level.pageStart.start,
+          }
+        : OnCallPageTiming.startPage({}),
+      isHandedOver: true,
+    });
+  }
+
+  // A page again's start, as it is kept in flight until its rule is recorded (issue #8514).
+  private getPageAgainStart(data: {
+    startAtRuleId: string | null;
+    acknowledgedByUserId: string | null;
+    minutes: number;
+    pageStart: OnCallPageStartMoment;
+  }): OnCallLevelInFlight {
+    return {
+      ruleId: data.startAtRuleId || "",
+      startedAt: OneUptimeDate.getCurrentDate(),
+      heartbeatAt: OneUptimeDate.getCurrentDate(),
+      stopped: false,
+      ...(data.acknowledgedByUserId
+        ? { firstUserIds: [data.acknowledgedByUserId] }
+        : {}),
+      pageStart: {
+        startedAt: data.pageStart.startedAt,
+        start: data.pageStart.start,
+      },
+      pageAgain: {
+        startAtRuleId: data.startAtRuleId,
+        acknowledgedByUserId: data.acknowledgedByUserId,
+        minutes: data.minutes,
+      },
+    };
+  }
+
+  /*
+   * Keeps the start of a page again whose run was written, and whose
+   * process stopped before it kept its start (issue #8549): the page-again
+   * tick asks for this once the page again has been in flight a while
+   * (OnCallPageAgainClaimsInFlight). Only for a run still starting - no
+   * rule recorded, Scheduled or Started - with no start kept already: the
+   * stuck-run job then hands it to its escalation, and the policy-run
+   * worker starts it from where it starts, the person who acknowledged
+   * first (startHandedOverPageAgain). Throws as the database does, and
+   * when Redis did not take the start.
+   */
+  @CaptureSpan()
+  public async keepPageAgainStartIfMissing(data: {
+    runId: ObjectID;
+    startAtRuleId: string | null;
+    acknowledgedByUserId: string | null;
+    minutes: number;
+    dueAt: Date;
+  }): Promise<boolean> {
+    const run: Model | null = await this.findOneById({
+      id: data.runId,
+      select: {
+        status: true,
+        lastExecutedEscalationRuleId: true,
+        // Kept when the level's rule is deleted (OnCallRunLevel, #9036).
+        lastExecutedEscalationRuleOrder: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (
+      !run ||
+      hasOnCallRunStartedALevel(run) ||
+      (run.status !== OnCallDutyPolicyStatus.Scheduled &&
+        run.status !== OnCallDutyPolicyStatus.Started)
+    ) {
+      return false;
+    }
+
+    const kept: Map<string, OnCallLevelInFlight> =
+      await OnCallLevelsInFlight.read([data.runId]);
+
+    if (kept.has(data.runId.toString())) {
+      return false;
+    }
+
+    await OnCallLevelsInFlight.keep(data.runId, {
+      ...this.getPageAgainStart({
+        startAtRuleId: data.startAtRuleId,
+        acknowledgedByUserId: data.acknowledgedByUserId,
+        minutes: data.minutes,
+        pageStart: OnCallPageTiming.startPage({ dueAt: data.dueAt }),
+      }),
+      stopped: true,
+    });
+
+    // Kept only once Redis has it: else the page-again tick tries again at its next.
+    if (
+      !(await OnCallLevelsInFlight.read([data.runId])).has(
+        data.runId.toString(),
+      )
+    ) {
+      throw new Error(
+        `Could not keep the start of the page again of on-call execution log ${data.runId.toString()}.`,
+      );
+    }
+
+    return true;
+  }
+
+  /*
+   * Gives a run's acknowledgement clock back (issue #8514): its page
+   * again's run was never written, so the next tick pages again. Only
+   * while the clock is still stopped. Never throws, unless asked to: the
+   * page-again tick's settle (issue #8549) keeps its page again in flight
+   * for its next tick on a database error.
+   */
+  @CaptureSpan()
+  public async restartAcknowledgementTimeoutClock(data: {
+    executionLogId: ObjectID;
+    startedAt: Date;
+    throwOnError?: boolean | undefined;
+  }): Promise<boolean> {
+    try {
+      return await this.compareAndSetColumnsByIdWithoutHooks({
+        id: data.executionLogId,
+        data: {
+          acknowledgementTimeoutStartedAt: data.startedAt,
+        },
+        expectedData: {
+          acknowledgementTimeoutStartedAt: null,
+        },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      if (data.throwOnError) {
+        throw err;
+      }
+
+      logger.error(
+        `Could not give back the acknowledgement clock of on-call execution log ${data.executionLogId.toString()}; its page again is not tried again.`,
+      );
+      logger.error(err as Error);
+      return false;
+    }
   }
 
   /*
@@ -688,21 +1626,10 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
-    return await OnCallDutyPolicyEscalationRuleService.findOneBy({
-      query: {
-        projectId: data.projectId,
-        onCallDutyPolicyId: data.onCallDutyPolicyId,
-      },
-      select: {
-        _id: true,
-        order: true,
-      },
-      sort: {
-        order: SortOrder.Ascending,
-      },
-      props: {
-        isRoot: true,
-      },
+    // The policy's first, as a new run starts at (#9369).
+    return await OnCallDutyPolicyEscalationRuleService.findFirstOfPolicy({
+      projectId: data.projectId,
+      onCallDutyPolicyId: data.onCallDutyPolicyId,
     });
   }
 
@@ -760,7 +1687,10 @@ export class Service extends ProjectReferencesService<Model> {
    * sent everything they had to send (a call after ten minutes, a push that
    * repeats), with nobody acknowledging. Until then it stays open, so its
    * Slack and Microsoft Teams message goes on saying people are being paged
-   * while they are.
+   * while they are. A page of it merged into the person's open page from
+   * another run waits on that page, and keeps it open too
+   * (ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT): it pages them itself should
+   * that page end without their answer (#8859).
    *
    * It stays open for a while after paging started in any case
    * (ON_CALL_DIRECT_PAGE_ACKNOWLEDGE_WAIT_IN_MINUTES): somebody whose one
@@ -795,11 +1725,7 @@ export class Service extends ProjectReferencesService<Model> {
     const pagesStillOut: PositiveNumber = await UserOnCallLogService.countBy({
       query: {
         onCallDutyPolicyExecutionLogId: executionLogId,
-        status: QueryHelper.any([
-          UserNotificationExecutionStatus.Scheduled,
-          UserNotificationExecutionStatus.Started,
-          UserNotificationExecutionStatus.Executing,
-        ]),
+        status: QueryHelper.any([...ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT]),
       },
       props: {
         isRoot: true,
@@ -858,7 +1784,7 @@ export class Service extends ProjectReferencesService<Model> {
     const policyId: ObjectID | null = RelationIdUtil.readConsistent(
       data as unknown as Record<string, unknown>,
       ["onCallDutyPolicyId", "onCallDutyPolicy"],
-      "On-Call Duty Policy",
+      "On-Call Policy",
     );
 
     if (!policyId) {
@@ -911,6 +1837,20 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
+     * The project's first on-call policy that ran (issue #6830): a policy's
+     * run that starts its escalation - not an archived policy's, which says
+     * why nobody was paged, nor a direct page, which has no policy, nor a
+     * test of the policy (OnCallTestPage), which has its own milestone once
+     * somebody acknowledges it.
+     */
+    if (!isOnCallTestPage(createdItem)) {
+      ProjectMilestoneService.reachInBackground({
+        projectId: createdItem.projectId,
+        milestone: ActivationMilestone.FirstOnCallPolicyExecuted,
+      });
+    }
+
+    /*
      * A page again starts at the escalation rule that was paging when its
      * record was acknowledged, with the person who acknowledged it, and
      * says why in the feed: whoever created it does that (startPageAgain).
@@ -947,11 +1887,13 @@ export class Service extends ProjectReferencesService<Model> {
               isStartedBySomeone: Boolean(startedByUserId),
               startedByWorkflowName: createdItem.triggeredByWorkflowName,
               waitingMessage: createdItem.statusMessage,
+              isObserverPage: isOnCallObserverPage(createdItem),
             })
           : OnCallFeedText.getRunStartedMarkdown({
               policyLink: policyLink,
               isStartedBySomeone: Boolean(startedByUserId),
               startedByWorkflowName: createdItem.triggeredByWorkflowName,
+              isObserverPage: isOnCallObserverPage(createdItem),
             });
 
         await this.addToRecordFeed({
@@ -969,7 +1911,45 @@ export class Service extends ProjectReferencesService<Model> {
       return createdItem;
     }
 
-    await this.startFirstEscalationRule(createdItem);
+    try {
+      await this.startFirstEscalationRule(createdItem);
+    } catch (err) {
+      /*
+       * The start failed - the database lost as it read the first rule, or
+       * as the rule paged (issue #8405). The run was left Started (or still
+       * Scheduled), which no tick of the worker reads: it was ended in
+       * Error five minutes later, having paged nobody, and its later rules
+       * were never paged either. It is handed to its escalation now, as a
+       * waiting run whose start fails is (startWaitingRun): the worker
+       * pages within a minute what the start did not, claimed, so nobody
+       * is paged twice, and tries a run that keeps failing a few times
+       * before it ends it, saying why (OnCallPolicyRunRetry). The page
+       * that created the run goes on: the run is paged from here.
+       *
+       * Not a test page (OnCallTestPage): a test of the policy's first
+       * level only must not walk on to its later levels, which its
+       * escalation would. Its start fails as it always did, and it is
+       * stopped as Error.
+       */
+      if (isOnCallTestPage(createdItem)) {
+        throw err;
+      }
+
+      logger.error(
+        `On-call execution log ${createdItem.id?.toString()}: its start failed; handing it to its escalation, which pages what the start did not.`,
+        { projectId: createdItem.projectId?.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+
+      await this.handStartedRunToEscalation({
+        executionLogId: createdItem.id!,
+        dueAt: createdItem.createdAt || OneUptimeDate.getCurrentDate(),
+        fromStatuses: [
+          OnCallDutyPolicyStatus.Started,
+          OnCallDutyPolicyStatus.Scheduled,
+        ],
+      });
+    }
 
     return createdItem;
   }
@@ -1016,7 +1996,7 @@ export class Service extends ProjectReferencesService<Model> {
     const claimed: boolean = await this.claimWaitingRun({
       executionLogId: run.id!,
       status: OnCallDutyPolicyStatus.Started,
-      statusMessage: "Execution started...",
+      statusMessage: ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
       pagingStartsAt: data.now,
       pagingStartedEarlyReason: startedEarlyReason,
       aiHoldOutcome: data.aiHoldOutcome,
@@ -1045,6 +2025,7 @@ export class Service extends ProjectReferencesService<Model> {
             policyLink: policyLink,
             isStartedBySomeone: false,
             startedEarlyReason: startedEarlyReason,
+            isObserverPage: isOnCallObserverPage(run),
           }),
           displayColor: Yellow500,
         });
@@ -1057,9 +2038,145 @@ export class Service extends ProjectReferencesService<Model> {
       logger.error(err as Error);
     }
 
-    await this.startFirstEscalationRule(run, { isStarted: true });
+    /*
+     * Its page is due when its hold ended: at its moment - however late the
+     * worker got to it, as `run` was read before the claim moved the moment
+     * - or now, for a run started before its moment (OnCallPageTiming).
+     */
+    try {
+      await this.startFirstEscalationRule(run, {
+        isStarted: true,
+        dueAt: getOnCallPolicyRunPagingDueAt({
+          pagingStartsAt: run.pagingStartsAt,
+          now: data.now,
+        }),
+      });
+    } catch (err) {
+      /*
+       * The start failed after its claim: the run is Started, which no tick
+       * reads, and would be timed out having paged nobody. It is handed to
+       * its escalation, which pages what the start did not, and the failure
+       * goes on to the worker, which says what it means (issue #8167).
+       */
+      await this.handStartedRunToEscalation({
+        executionLogId: run.id!,
+        dueAt: getOnCallPolicyRunPagingDueAt({
+          pagingStartsAt: run.pagingStartsAt,
+          now: data.now,
+        }),
+      });
+
+      throw err;
+    }
 
     return true;
+  }
+
+  /*
+   * HANDS A RUN WHOSE START FAILED TO ITS ESCALATION (issue #8167).
+   *
+   * Starting a run that waited is claimed by moving it from Waiting to
+   * Started (claimWaitingRun). A start that then failed - the database lost
+   * as it read the first rule, or as the rule paged - left the run Started,
+   * which no tick of the worker reads: TimeoutStuckExecutions ended it in
+   * Error five minutes later, having paged nobody, and its later rules were
+   * never paged either. The run is handed to its escalation instead
+   * (Executing), and the worker's next tick pages what the start did not, in
+   * the one way a run moves on (OnCallEscalationAdvance), claimed, so nobody
+   * is paged twice:
+   *
+   *   - a start that did not get as far as its first rule (none recorded on
+   *     the run) paged nobody: its escalation starts from its first rule at
+   *     once, due when the run's page was (`dueAt`);
+   *   - a start whose first rule started - some of whose people may be
+   *     paged - goes on from that rule, to the next once its wait is over.
+   *
+   * Only a run still in one of `fromStatuses` - Started, unless said - is
+   * handed over: a run left Scheduled never got as far as its first rule
+   * (issue #8405). Never throws: a run that cannot be handed over stays
+   * where it was.
+   */
+  @CaptureSpan()
+  public async handStartedRunToEscalation(data: {
+    executionLogId: ObjectID;
+    // When the run's page was due.
+    dueAt: Date;
+    // The statuses the run may have been left in; Started when absent.
+    fromStatuses?: Array<OnCallDutyPolicyStatus> | undefined;
+    /*
+     * Only a run whose rule was recorded, which goes on from it: a page
+     * again starts at a rule of its own, not its policy's first.
+     */
+    onlyFromItsRule?: boolean | undefined;
+  }): Promise<boolean> {
+    try {
+      let handedOver: boolean = false;
+
+      for (const fromStatus of data.fromStatuses || [
+        OnCallDutyPolicyStatus.Started,
+      ]) {
+        if (!data.onlyFromItsRule) {
+          const fromFirstRule: UpdateResult = await this.getRepository().update(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            {
+              _id: data.executionLogId.toString(),
+              status: fromStatus,
+              lastExecutedEscalationRuleId: IsNull(),
+              lastEscalationRuleExecutedAt: IsNull(),
+            } as any,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            {
+              status: OnCallDutyPolicyStatus.Executing,
+              lastEscalationRuleExecutedAt: data.dueAt,
+              executeNextEscalationRuleInMinutes: 0,
+            } as any,
+          );
+
+          handedOver = (fromFirstRule.affected || 0) > 0;
+        }
+
+        if (!handedOver) {
+          const fromItsRule: UpdateResult = await this.getRepository().update(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            {
+              _id: data.executionLogId.toString(),
+              status: fromStatus,
+              /*
+               * Its rule recorded: its place, which stays when the rule is
+               * deleted - then the run goes on from that place
+               * (OnCallRunLevel, issue #9036).
+               */
+              ...(data.onlyFromItsRule
+                ? { lastExecutedEscalationRuleOrder: Not(IsNull()) }
+                : {}),
+            } as any,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            {
+              status: OnCallDutyPolicyStatus.Executing,
+            } as any,
+          );
+
+          handedOver = (fromItsRule.affected || 0) > 0;
+        }
+
+        if (handedOver) {
+          break;
+        }
+      }
+
+      if (handedOver) {
+        OnCallPolicyRunMessage.refresh(data.executionLogId);
+      }
+
+      return handedOver;
+    } catch (err) {
+      logger.error(
+        `Could not hand on-call execution log ${data.executionLogId.toString()} to its escalation after its start failed.`,
+      );
+      logger.error(err as Error);
+
+      return false;
+    }
   }
 
   /*
@@ -1155,26 +2272,29 @@ export class Service extends ProjectReferencesService<Model> {
    * pages, and the run is executing - or, with no escalation rules in its
    * policy, it ends with an error that says so. A run does this as it is
    * created, and a run that waited once its moment came (startWaitingRun),
-   * which is started already.
+   * which is started already and names when its page was due (dueAt).
    */
   private async startFirstEscalationRule(
     run: Model,
-    options?: { isStarted?: boolean | undefined } | undefined,
+    options?:
+      | {
+          isStarted?: boolean | undefined;
+          /*
+           * When the page was due, for a run that waited: its page is timed
+           * from then (OnCallPageTiming.startPage). Now without one.
+           */
+          dueAt?: Date | undefined;
+        }
+      | undefined,
   ): Promise<void> {
-    // get execution rules in this policy adn execute the first rule.
+    /*
+     * The policy's first escalation rule: its lowest place, which need not
+     * be 1 (#9369).
+     */
     const executionRule: OnCallDutyPolicyEscalationRule | null =
-      await OnCallDutyPolicyEscalationRuleService.findOneBy({
-        query: {
-          projectId: run.projectId!,
-          onCallDutyPolicyId: run.onCallDutyPolicyId!,
-          order: 1,
-        },
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-        },
+      await OnCallDutyPolicyEscalationRuleService.findFirstOfPolicy({
+        projectId: run.projectId!,
+        onCallDutyPolicyId: run.onCallDutyPolicyId!,
       });
 
     if (!executionRule) {
@@ -1182,8 +2302,7 @@ export class Service extends ProjectReferencesService<Model> {
         id: run.id!,
         data: {
           status: OnCallDutyPolicyStatus.Error,
-          statusMessage:
-            "No Escalation Rules in Policy. Please add escalation rules to this policy.",
+          statusMessage: ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE,
         },
         props: {
           isRoot: true,
@@ -1198,7 +2317,7 @@ export class Service extends ProjectReferencesService<Model> {
         id: run.id!,
         data: {
           status: OnCallDutyPolicyStatus.Started,
-          statusMessage: "Execution started...",
+          statusMessage: ON_CALL_RUN_EXECUTION_STARTED_MESSAGE,
         },
         props: {
           isRoot: true,
@@ -1207,6 +2326,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     let userNotificationEventType: UserNotificationEventType | null = null;
+
+    /*
+     * A test page (OnCallTestPage) has no record to read its kind from: it
+     * says it is one, and pages its people through the rules of the kind
+     * and severity it stands in for.
+     */
+    const isTestPage: boolean = isOnCallTestPage(run);
+
+    if (isTestPage) {
+      userNotificationEventType = UserNotificationEventType.TestPage;
+    }
 
     if (run.triggeredByIncidentId) {
       userNotificationEventType = UserNotificationEventType.IncidentCreated;
@@ -1229,26 +2359,66 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException("Invalid userNotificationEventType");
     }
 
+    /*
+     * The page starts now - or, for a run started as its record was
+     * created, when the record was, and for a run that waited, when its
+     * hold ended (dueAt) - and every notification its first rule sends at
+     * once is due then (OnCallPageTiming).
+     */
+    const pageStart: OnCallPageStartMoment = OnCallPageTiming.startPage({
+      dueAt: options?.dueAt,
+    });
+
     const firstRuleOutcome: OnCallRuleExecutionOutcome =
-      await OnCallDutyPolicyEscalationRuleService.startRuleExecution(
-        executionRule.id!,
-        {
-          projectId: run.projectId!,
-          triggeredByIncidentId: run.triggeredByIncidentId,
-          triggeredByAlertId: run.triggeredByAlertId,
-          triggeredByAlertEpisodeId: run.triggeredByAlertEpisodeId,
-          triggeredByIncidentEpisodeId: run.triggeredByIncidentEpisodeId,
-          userNotificationEventType: userNotificationEventType,
-          onCallPolicyExecutionLogId: run.id!,
-          onCallPolicyId: run.onCallDutyPolicyId!,
+      await OnCallPageTiming.runInPageStart(
+        pageStart,
+        (): Promise<OnCallRuleExecutionOutcome> => {
+          return OnCallDutyPolicyEscalationRuleService.startRuleExecution(
+            executionRule.id!,
+            {
+              projectId: run.projectId!,
+              triggeredByIncidentId: run.triggeredByIncidentId,
+              triggeredByAlertId: run.triggeredByAlertId,
+              triggeredByAlertEpisodeId: run.triggeredByAlertEpisodeId,
+              triggeredByIncidentEpisodeId: run.triggeredByIncidentEpisodeId,
+              userNotificationEventType: userNotificationEventType!,
+              onCallPolicyExecutionLogId: run.id!,
+              onCallPolicyId: run.onCallDutyPolicyId!,
+            },
+          );
         },
       );
+
+    /*
+     * A test of the policy's first level only (OnCallTestPage) pages nobody
+     * the dialog did not name: a first level that reached nobody ends it,
+     * saying so, rather than moving on to the next level.
+     */
+    const isFirstLevelOnlyTest: boolean =
+      isTestPage && !run.testPageWalksEscalation;
+
+    if (isFirstLevelOnlyTest && firstRuleOutcome?.movesOnAtOnce) {
+      await this.updateOneById({
+        id: run.id!,
+        data: {
+          status: OnCallDutyPolicyStatus.CompletedWithNoNotifications,
+          statusMessage: ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return;
+    }
 
     await this.updateOneById({
       id: run.id!,
       data: {
         status: OnCallDutyPolicyStatus.Executing,
-        statusMessage: "First escalation rule executed...",
+        statusMessage: isTestPage
+          ? ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE
+          : "First escalation rule executed...",
       },
       props: {
         isRoot: true,
@@ -1258,10 +2428,16 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The first rule reached nobody: there is nobody on it to wait for, so
      * the run moves on now - to the next level, or to its end - rather than
-     * a whole wait later (Types/OnCallDutyPolicy/OnCallEmptyLevel).
+     * a whole wait later (Types/OnCallDutyPolicy/OnCallEmptyLevel). What it
+     * pages there is due as the page starts, too.
      */
     if (firstRuleOutcome?.movesOnAtOnce) {
-      await OnCallEscalationAdvance.moveOnAtOnce({ runId: run.id! });
+      await OnCallPageTiming.runInPageStart(
+        pageStart,
+        (): Promise<OnCallEscalationAdvanceResult | null> => {
+          return OnCallEscalationAdvance.moveOnAtOnce({ runId: run.id! });
+        },
+      );
     }
   }
 

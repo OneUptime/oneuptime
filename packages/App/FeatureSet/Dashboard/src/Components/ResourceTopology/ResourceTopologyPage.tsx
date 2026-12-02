@@ -1,3 +1,4 @@
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import React, {
   FunctionComponent,
@@ -10,7 +11,7 @@ import React, {
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -171,9 +172,12 @@ const ResourceTopologyPage: FunctionComponent<ComponentProps> = (
   const renderBody: () => ReactElement = (): ReactElement => {
     if (state === "loading") {
       return (
-        <div role="status" aria-live="polite" className="py-12">
-          <ComponentLoader />
-          <p className="mt-2 text-center text-sm text-gray-500">
+        <div>
+          <ChartSkeleton hasLegend={false} />
+          <p
+            className="mt-2 text-center text-sm text-gray-500"
+            aria-hidden="true"
+          >
             {tx("Loading topology…", translator)}
           </p>
         </div>
@@ -187,18 +191,16 @@ const ResourceTopologyPage: FunctionComponent<ComponentProps> = (
           <ErrorMessage
             message={error || tx("Could not load the topology.", translator)}
             action={
-              <button
-                type="button"
-                data-testid="resource-topology-retry"
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+              <Button
+                title="Try again"
+                dataTestId="resource-topology-retry"
+                buttonStyle={ButtonStyleType.PRIMARY}
                 onClick={() => {
                   load(false).catch(() => {
                     // load reports its own errors
                   });
                 }}
-              >
-                {tx("Try again", translator)}
-              </button>
+              />
             }
           />
         </div>

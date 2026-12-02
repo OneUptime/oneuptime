@@ -15,6 +15,7 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -80,7 +81,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.List,
   singularName: "Scheduled Maintenance State Timeline",
   pluralName: "Scheduled Maintenance State Timelines",
-  tableDescription: "Change state of your scheduled maintenance event.",
+  tableDescription: "Change state of your maintenance event.",
 })
 export default class ScheduledMaintenanceStateTimeline extends BaseModel {
   @ColumnAccessControl({
@@ -189,8 +190,7 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     type: TableColumnType.Entity,
     modelType: ScheduledMaintenance,
     title: "Scheduled Maintenance",
-    description:
-      "Relation to Scheduled Maintenance Event this resource belongs to",
+    description: "Relation to Maintenance Event this resource belongs to",
     example: "c9d0e1f2-a3b4-5678-90ab-cdef01234567",
   })
   @ManyToOne(
@@ -323,54 +323,6 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -403,7 +355,7 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     type: TableColumnType.Entity,
     modelType: ScheduledMaintenanceState,
     title: "Scheduled Maintenance State",
-    description: "The state the scheduled maintenance event changes to",
+    description: "The state the maintenance event changes to",
     example: "d0e1f2a3-b4c5-6789-01ab-cdef12345678",
   })
   @ManyToOne(
@@ -453,7 +405,7 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     title: "Scheduled Maintenance State ID",
-    description: "ID of the state the scheduled maintenance event changes to",
+    description: "ID of the state the maintenance event changes to",
     example: "d0e1f2a3-b4c5-6789-01ab-cdef12345678",
   })
   @Column({
@@ -463,15 +415,18 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
   })
   public scheduledMaintenanceStateId?: ObjectID = undefined;
 
+  /*
+   * Whether the subscribers were told about the state change, and how it went
+   * (subscriberNotificationStatusMessage below): OneUptime's record of the
+   * notification, so nobody may give a new state change either (#8907). The
+   * create decides it from shouldStatusPageSubscribersBeNotified and the
+   * public note posted with the change (StateChangeSubscriberNotification) -
+   * queued, sent by the note, or skipped saying why - and the job that sends
+   * it writes the rest. Editors may still write it back to Pending: that is
+   * how the dashboard sends it again.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.ScheduledMaintenanceAdmin,
-      Permission.ScheduledMaintenanceMember,
-      Permission.CreateScheduledMaintenanceStateTimeline,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -512,14 +467,7 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.ScheduledMaintenanceAdmin,
-      Permission.ScheduledMaintenanceMember,
-      Permission.CreateScheduledMaintenanceStateTimeline,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -648,6 +596,7 @@ export default class ScheduledMaintenanceStateTimeline extends BaseModel {
     title: "Ends At",
     description: "When did this status change end?",
     example: "2024-01-16T04:00:00.000Z",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Date,

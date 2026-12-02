@@ -12,10 +12,41 @@ import {
   redactLogString,
   redactLogValue,
 } from "Common/Server/Utils/LogRedaction";
+import Telemetry, { SeverityNumber } from "Common/Server/Utils/Telemetry";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 
 export type LogBody = string | JSONObject | Exception | Error | unknown;
 
 export default class MCPLogger {
+  private static emitOtlp(
+    severityNumber: SeverityNumber,
+    severityText: string,
+    serializedBody: string,
+  ): void {
+    try {
+      if (
+        typeof Telemetry.isLogExportEnabled === "function" &&
+        Telemetry.isLogExportEnabled()
+      ) {
+        const otelLogger: ReturnType<typeof Telemetry.getLogger> =
+          Telemetry.getLogger();
+        if (otelLogger) {
+          otelLogger.emit({
+            severityNumber,
+            severityText,
+            body: serializedBody,
+            attributes: {
+              ...TelemetryContext.getAttributes(),
+              "oneuptime.component": "mcp",
+            },
+          });
+        }
+      }
+    } catch {
+      // OTLP log export must never disrupt MCP stderr logging.
+    }
+  }
+
   public static getLogLevel(): ConfigLogLevel {
     if (!LogLevel) {
       return ConfigLogLevel.INFO;
@@ -50,8 +81,10 @@ export default class MCPLogger {
     const logLevel: ConfigLogLevel = this.getLogLevel();
 
     if (logLevel === ConfigLogLevel.DEBUG || logLevel === ConfigLogLevel.INFO) {
+      const serialized: string = this.serializeLogBody(message);
       // Use stderr instead of stdout for MCP compatibility
-      process.stderr.write(`[INFO] ${this.serializeLogBody(message)}\n`);
+      process.stderr.write(`[INFO] ${serialized}\n`);
+      this.emitOtlp(SeverityNumber.INFO, "INFO", serialized);
     }
   }
 
@@ -64,8 +97,10 @@ export default class MCPLogger {
       logLevel === ConfigLogLevel.WARN ||
       logLevel === ConfigLogLevel.ERROR
     ) {
+      const serialized: string = this.serializeLogBody(message);
       // Use stderr for error messages
-      process.stderr.write(`[ERROR] ${this.serializeLogBody(message)}\n`);
+      process.stderr.write(`[ERROR] ${serialized}\n`);
+      this.emitOtlp(SeverityNumber.ERROR, "ERROR", serialized);
     }
   }
 
@@ -77,8 +112,10 @@ export default class MCPLogger {
       logLevel === ConfigLogLevel.INFO ||
       logLevel === ConfigLogLevel.WARN
     ) {
+      const serialized: string = this.serializeLogBody(message);
       // Use stderr for warning messages
-      process.stderr.write(`[WARN] ${this.serializeLogBody(message)}\n`);
+      process.stderr.write(`[WARN] ${serialized}\n`);
+      this.emitOtlp(SeverityNumber.WARN, "WARN", serialized);
     }
   }
 
@@ -86,8 +123,10 @@ export default class MCPLogger {
     const logLevel: ConfigLogLevel = this.getLogLevel();
 
     if (logLevel === ConfigLogLevel.DEBUG) {
+      const serialized: string = this.serializeLogBody(message);
       // Use stderr for debug messages
-      process.stderr.write(`[DEBUG] ${this.serializeLogBody(message)}\n`);
+      process.stderr.write(`[DEBUG] ${serialized}\n`);
+      this.emitOtlp(SeverityNumber.DEBUG, "DEBUG", serialized);
     }
   }
 
@@ -95,8 +134,10 @@ export default class MCPLogger {
     const logLevel: ConfigLogLevel = this.getLogLevel();
 
     if (logLevel === ConfigLogLevel.DEBUG) {
+      const serialized: string = this.serializeLogBody(message);
       // Use stderr for trace messages
-      process.stderr.write(`[TRACE] ${this.serializeLogBody(message)}\n`);
+      process.stderr.write(`[TRACE] ${serialized}\n`);
+      this.emitOtlp(SeverityNumber.TRACE, "TRACE", serialized);
     }
   }
 }

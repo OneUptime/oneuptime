@@ -1,3 +1,7 @@
+import SubscribeConfirmation, {
+  SubscribeConfirmationTone,
+} from "../../Components/Subscribe/SubscribeConfirmation";
+import IconProp from "Common/Types/Icon/IconProp";
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
@@ -128,6 +132,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
       fieldType: FormFieldSchemaType.Text,
       required: true,
       placeholder: t("subscribe.slack.workspaceNamePlaceholder"),
+      isPlaceholderTranslated: true,
     },
     {
       field: {
@@ -138,6 +143,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
       fieldType: FormFieldSchemaType.URL,
       required: true,
       placeholder: t("subscribe.slack.webhookUrlPlaceholder"),
+      isPlaceholderTranslated: true,
     },
     // On a page that lets subscribers choose: Preferences, folded.
     ...getSubscribePreferenceFields({
@@ -201,6 +207,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
               fieldType: FormFieldSchemaType.Text,
               required: true,
               placeholder: t("subscribe.slack.workspaceNamePlaceholder"),
+              isPlaceholderTranslated: true,
             },
           ]}
           createOrUpdateApiUrl={URL.fromString(
@@ -225,9 +232,11 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
   return (
     <Page
       title={t("subscribe.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("nav.overview"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_OVERVIEW] as Route)
@@ -236,6 +245,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
         },
         {
           title: t("subscribe.title"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_SUBSCRIBE_SLACK] as Route)
@@ -270,15 +280,19 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
         <div className="justify-center">
           <div>
             {isSuccess && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {t("subscribe.subscribedSuccessfully")}
-              </p>
+              <SubscribeConfirmation
+                message={t("subscribe.subscribedSuccessfully")}
+                icon={IconProp.CheckCircle}
+                tone={SubscribeConfirmationTone.Done}
+              />
             )}
 
             {isManageLinkRequested && (
-              <p className="text-center text-gray-400 mb-20 mt-20">
-                {t("subscribe.manageLinkSent")}
-              </p>
+              <SubscribeConfirmation
+                message={t("subscribe.manageLinkSent")}
+                icon={IconProp.Link}
+                tone={SubscribeConfirmationTone.NextStep}
+              />
             )}
 
             {!isSuccess && !isManageLinkRequested ? (
@@ -288,6 +302,8 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
                   description={t("subscribe.slack.description")}
                 >
                   <Tabs
+                    label={t("subscribe.slack.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

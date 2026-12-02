@@ -3,7 +3,7 @@
 Stuur waarschuwingen van [Grafana](https://grafana.com) naar OneUptime, zodat elke afgaande waarschuwing een incident wordt dat je team met dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Grafana stuurt zijn waarschuwingen via een webhook-contactpunt, dus aan geen van beide kanten hoef je iets te installeren.
 
 :::cards
-- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een Incoming Request-monitor of een eigen workflow.
+- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een monitor voor inkomende verzoeken of een eigen workflow.
 - [Waarschuwingen ontvangen met een monitor](#waarschuwingen-ontvangen-met-een-monitor): Eén incident per waarschuwing, opgelost bij herstel.
 - [Grafana configureren](#grafana-configureren): Een webhook-contactpunt en het beleid dat het gebruikt.
 - [Problemen oplossen](#problemen-oplossen): Wanneer waarschuwingen niet aankomen of incidenten open blijven.
@@ -33,19 +33,19 @@ Stel eerst OneUptime in: dat geeft je de URL waar Grafana naartoe stuurt.
 
 | Weg | Gebruik hem als |
 | --- | --- |
-| Een Incoming Request-monitor (aanbevolen) | Je wilt dat elke waarschuwing een incident is dat de dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Er valt niets te bouwen. |
+| Een monitor voor inkomende verzoeken (aanbevolen) | Je wilt dat elke waarschuwing een incident is dat de dienst oproept en wordt opgelost wanneer de waarschuwing herstelt. Er valt niets te bouwen. |
 | Een workflow met een Webhook-trigger | Je hebt eigen logica nodig: waarschuwingen filteren, ze omvormen of eerst andere systemen aanroepen. Een workflow opent één incident per melding, niet per waarschuwing, en lost het niet op bij herstel. |
 
 Beide krijgen dezelfde JSON van hetzelfde contactpunt, dus je kunt met de ene beginnen en later overstappen door één URL in Grafana te wijzigen.
 
 ## Waarschuwingen ontvangen met een monitor
 
-Een [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke melding doet.
+Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke melding doet.
 
 :::steps
 ### De monitor maken
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Incoming Request** onder **Monitortype**, noem hem `Grafana` en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Grafana` en klik op **Volgende**.
 
 ### Een incident declareren voor elke afgaande waarschuwing
 
@@ -59,13 +59,13 @@ Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor 
 
 ### Eén incident per waarschuwing openen
 
-Open in hetzelfde criterium **Instellingen** en zet **Group incidents and alerts by a payload field** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
+Open in hetzelfde criterium **Instellingen** en zet **Incidenten en waarschuwingen groeperen op een veld uit de payload** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
 
 | Veld | Waarde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Een apart incident openen voor elke…** | `requestBody.alerts[*].fingerprint` |
+| **Veld dat herstel aangeeft** | `requestBody.alerts[*].status` |
+| **Waarde die hersteld betekent** | `resolved` |
 
 ### De monitor weer online brengen
 
@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 Een zelf gehoste installatie heeft een eigen host in plaats van `oneuptime.com`.
 :::
 
-Elke waarschuwing van een melding opent een eigen incident, tot **Max incidents per request** (`100`, tenzij je het wijzigt), en de eigen `status` van elke waarschuwing bepaalt wanneer haar incident wordt opgelost. De `fingerprint` van Grafana identificeert een waarschuwing aan de hand van haar labels, dus dat is de waarde om op te groeperen. Zie [Waarschuwingen uit een ander systeem ontvangen](/docs/monitor/incoming-request-monitor#waarschuwingen-uit-een-ander-systeem-ontvangen) voor wat elke instelling doet.
+Elke waarschuwing van een melding opent een eigen incident, tot **Max. incidenten per verzoek** (`100`, tenzij je het wijzigt), en de eigen `status` van elke waarschuwing bepaalt wanneer haar incident wordt opgelost. De `fingerprint` van Grafana identificeert een waarschuwing aan de hand van haar labels, dus dat is de waarde om op te groeperen. Zie [Waarschuwingen uit een ander systeem ontvangen](/docs/monitor/incoming-request-monitor#waarschuwingen-uit-een-ander-systeem-ontvangen) voor wat elke instelling doet.
 
 > [!WARNING]
 > Groepeer niet op een label dat alle waarschuwingen van een melding delen. Het standaardmeldingsbeleid van Grafana groepeert waarschuwingen op `grafana_folder` en `alertname`, dus alle waarschuwingen van één melding hebben dezelfde `alertname`: groeperen op `requestBody.alerts[*].labels.alertname` vouwt de hele melding samen tot één incident.
@@ -103,7 +103,7 @@ Noem het contactpunt `OneUptime`, kies **Webhook** onder **Integration** en plak
 Ga naar **Alerting → Notification policies**. Zet het contactpunt van het standaardbeleid op `OneUptime`, of voeg een onderliggend beleid toe dat overeenkomt met de waarschuwingen die OneUptime moet krijgen, met `OneUptime` als contactpunt.
 :::
 
-Grafana stuurt `Content-Type: application/json`, wat de monitor nodig heeft om de velden van een melding te lezen. De instelling **Max Alerts** van het contactpunt beperkt de waarschuwingen van één melding: houd haar op `0`, geen limiet, of hooguit op de **Max incidents per request** van de monitor.
+Grafana stuurt `Content-Type: application/json`, wat de monitor nodig heeft om de velden van een melding te lezen. De instelling **Max Alerts** van het contactpunt beperkt de waarschuwingen van één melding: houd haar op `0`, geen limiet, of hooguit op de **Max. incidenten per verzoek** van de monitor.
 
 ## Testen
 
@@ -125,11 +125,11 @@ Klik op het gestippelde blok **Kies wat deze workflow start** en kies **Webhook*
 
 ### Controleren dat de melding afgaat
 
-Klik op **Component toevoegen**, voeg een blok **If / Else** toe en verbind de punt **Out** van de trigger ermee. Zet **Value to check** op `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** op **is equal to** en **Compare with** op `firing`.
+Klik op **Component toevoegen**, voeg een blok **Als / Anders** toe en verbind de punt **Uitgaand** van de trigger ermee. Zet **Te controleren waarde** op `{{local.components.webhook-1.returnValues.request-body.status}}`, **Vergelijking** op **is gelijk aan** en **Vergelijken met** op `firing`.
 
 ### Het incident declareren
 
-Voeg een blok **Create One Incident** toe en verbind de kant **Yes** van het blok **If / Else** ermee. Kies onder **Incident Template** een sjabloon dat de ernst en het bereikbaarheidsbeleid instelt dat moet worden opgeroepen (zie [Incidentsjablonen](/docs/incidents/settings#incidentsjablonen)). Stel onder **JSON Object** in wat van Grafana komt:
+Voeg een blok **Incident aanmaken (één record)** toe en verbind de kant **Ja** van het blok **Als / Anders** ermee. Kies onder **Incidentsjabloon** een sjabloon dat de ernst en het bereikbaarheidsbeleid instelt dat moet worden opgeroepen (zie [Incidentsjablonen](/docs/incidents/settings#incidentsjablonen)). Stel onder **JSON-object** in wat van Grafana komt:
 
 ```json
 {
@@ -138,14 +138,14 @@ Voeg een blok **Create One Incident** toe en verbind de kant **Yes** van het blo
 }
 ```
 
-Zonder sjabloon moet **JSON Object** ook `incidentSeverityId` bevatten, de ID van een van de incidenternstniveaus van het project.
+Zonder sjabloon moet **JSON-object** ook `incidentSeverityId` bevatten, de ID van een van de incidenternstniveaus van het project.
 
 ### De workflow inschakelen
 
 Zet **Ingeschakeld** aan bovenaan de **Bouwer**. Een uitgeschakelde workflow antwoordt Grafana met `400`.
 :::
 
-Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **No** van het blok **If / Else**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
+Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waarschuwingen de melding ook bevat. Een melding die `resolved` is, neemt de kant **Nee** van het blok **Als / Anders**, waar niets is verbonden, dus daar stopt de run. Gebruik de monitor voor één incident per waarschuwing dat bij herstel wordt opgelost.
 
 ## Problemen oplossen
 
@@ -157,7 +157,7 @@ Eén run verwerkt één melding, dus hij declareert één incident, hoeveel waar
 
 :::details Incidenten gaan open maar worden nooit opgelost
 - Het incident van het criterium heeft **Incident automatisch oplossen** nodig, onder **Meer velden**.
-- **Field that signals recovery** moet `requestBody.alerts[*].status` zijn, en **Value that means recovered** precies `resolved`. De vergelijking is hoofdlettergevoelig.
+- **Veld dat herstel aangeeft** moet `requestBody.alerts[*].status` zijn, en **Waarde die hersteld betekent** precies `resolved`. De vergelijking is hoofdlettergevoelig.
 - De groeperingspaden moeten met `requestBody.` beginnen, en alleen de eerste `[*]` in een pad leest een lijst. Een pad dat een van beide regels breekt, komt nergens mee overeen, zonder foutmelding.
 :::
 
@@ -166,7 +166,7 @@ Je hebt gegroepeerd op een label dat voor elke waarschuwing van een melding hetz
 :::
 
 :::details Het incident toont een verwijzing in plaats van een waarde
-Een verwijzing naar een veld dat de melding niet heeft, blijft staan zoals ze geschreven is, accolades en al. Vergelijk de naam van het veld met wat Grafana heeft gestuurd: open voor een workflow de run in **Logboeken → Uitvoeringen** en vergelijk met wat de trigger ontving.
+Een verwijzing naar een veld dat de melding niet heeft, blijft staan zoals ze geschreven is, accolades en al. Vergelijk de naam van het veld met wat Grafana heeft gestuurd: open voor een workflow de run in **Uitvoeringen** en vergelijk met wat de trigger ontving.
 :::
 
 De gids voor [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager#problemen-oplossen) behandelt meer gevallen, en die gelden ook voor de meldingen van Grafana.

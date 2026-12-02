@@ -28,7 +28,23 @@ export const PROJECT_TWILIO_CONFIG_SELECT: Select<ProjectCallSMSConfig> = {
   twilioPrimaryPhoneNumber: true,
   twilioSecondaryPhoneNumbers: true,
   twilioSmsPhoneNumbers: true,
+  // The voice its calls speak with (Types/Call/CallVoice, #10948).
+  twilioCallVoice: true,
 };
+
+/*
+ * A project's default configs, as the senders read them: the config, and
+ * what it is the project default for - its SMS, its calls or both
+ * (Types/CallAndSMS/TwilioConfigDefaults) - so each message goes through
+ * the default for its kind.
+ */
+export const PROJECT_DEFAULT_TWILIO_CONFIG_SELECT: Select<ProjectCallSMSConfig> =
+  {
+    ...PROJECT_TWILIO_CONFIG_SELECT,
+    isProjectDefault: true,
+    isProjectDefaultForSms: true,
+    isProjectDefaultForCalls: true,
+  };
 
 // The OneUptime server's own account (Admin Dashboard > Settings > Call and SMS).
 export const GLOBAL_TWILIO_CONFIG_SELECT: Select<GlobalConfig> = {
@@ -38,6 +54,12 @@ export const GLOBAL_TWILIO_CONFIG_SELECT: Select<GlobalConfig> = {
   twilioPrimaryPhoneNumber: true,
   twilioSecondaryPhoneNumbers: true,
   twilioSmsPhoneNumbers: true,
+  /*
+   * The voice its calls speak with (Types/Call/CallVoice, #10948): chosen
+   * in the Admin Dashboard even while the GLOBAL_TWILIO_ environment
+   * variables set the account.
+   */
+  twilioCallVoice: true,
 };
 
 /*

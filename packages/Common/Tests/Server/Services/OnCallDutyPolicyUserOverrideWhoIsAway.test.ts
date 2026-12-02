@@ -47,6 +47,7 @@ import {
   test,
 } from "@jest/globals";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import { useUserOverrideTimesInMemory } from "../TestingUtils/UserOverrideTimesInMemory";
 
 import FeedMarkdown from "../../../Utils/Markdown/FeedMarkdown";
 /*
@@ -370,6 +371,16 @@ beforeEach(() => {
       },
     } as never);
 
+  // Saved under the project's lock on override times, as overlaps are refused.
+  useUserOverrideTimesInMemory({
+    overrides: (): Array<Record<string, unknown>> => {
+      return db.overrides;
+    },
+    users: (): Array<Record<string, unknown>> => {
+      return db.users;
+    },
+  });
+
   // What a saved override sets off: the policy feed and roster refreshes.
   jest
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyName")
@@ -378,6 +389,7 @@ beforeEach(() => {
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
     .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   jest
     .spyOn(UserService, "getUserMarkdownString")
     .mockResolvedValue(FeedMarkdown.asMarkdown("a person"));
@@ -525,7 +537,7 @@ describe("an override booked from the Add User Override form", () => {
     expect(await pagedBySchedule(OTHER_POLICY)).toBe(ALEX);
   });
 
-  test("from On-Call Duty > Advanced > User Overrides, it covers every policy", async () => {
+  test("from On-Call > Schedules > User Overrides, it covers every policy", async () => {
     const saved: OnCallDutyPolicyUserOverride = await addOverride({
       signedInAs: ALEX,
       whoCovers: SAM,

@@ -29,15 +29,15 @@ L'esploratore ha cinque schede:
 | Scheda | A cosa serve |
 | --- | --- |
 | **Visualizzatore** | Cercare, filtrare e leggere i log. Si apre sull'ultima ora, prima i più recenti, 100 log per pagina. |
-| **Informazioni** | Che cosa hanno registrato i vostri servizi in un intervallo di tempo, e che cosa è andato storto. |
+| **Analisi** | Che cosa hanno registrato i vostri servizi in un intervallo di tempo, e che cosa è andato storto. |
 | **IA** | I log di errore, i log mancanti e i log rumorosi che OneUptime trova nei vostri log, e ciò che OneUptime AI ha fatto al riguardo. Vedete [Trovare e correggere con l'IA i log di errore, mancanti o rumorosi](#trovare-e-correggere-con-lia-i-log-di-errore-mancanti-o-rumorosi). |
-| **Guida alla configurazione** | Come inviare log con OpenTelemetry, Fluent Bit o Fluentd, usando una delle vostre [chiavi di ingestione](/docs/telemetry/ingestion-keys). |
+| **Guida alla configurazione** | Come inviare log con OpenTelemetry, Fluent Bit o Fluentd, usando una delle vostre [chiavi di acquisizione](/docs/telemetry/ingestion-keys). |
 | **Impostazioni** | Che cosa succede ai log quando arrivano: **Pipeline**, **Filtri di scarto**, **Regole di mascheramento** e **Regole di registrazione**. |
 
 ## Prima di iniziare
 
-- **Log in arrivo.** Inviateli con [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) o [Syslog](/docs/telemetry/syslog). La scheda **Guida alla configurazione** mostra la configurazione per il vostro linguaggio o collector.
-- **Un ruolo che può leggere la telemetria.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member o Telemetry Viewer, oppure un ruolo personalizzato con il permesso Read Telemetry Service Log. Il suo ambito decide di chi sono i log che vedete: vedere [Telemetria](/docs/permissions/index#telemetria).
+- **Log in arrivo.** Inviateli con [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) o [Syslog](/docs/telemetry/syslog). La scheda **Guida alla configurazione** mostra la configurazione per il vostro linguaggio o collector. Finché non arrivano i primi dati, questa pagina offre **Configurazione guidata**, che vi porta dai primi log, metriche e tracce fino agli avvisi su di essi, accanto a **Invia i tuoi primi log**, la sola guida all'installazione. Per verificare l'endpoint e la vostra chiave prima di configurare un'app, aprite **Invia un log di prova** nel primo passaggio della guida: invia un log dal servizio `oneuptime-test`, che potrete eliminare in seguito.
+- **Un ruolo che può leggere la telemetria.** Proprietario del progetto, Amministratore del progetto, Membro del progetto, Visualizzatore, Amministratore della telemetria, Membro della telemetria o Visualizzatore della telemetria, oppure un ruolo personalizzato con il permesso Read Logs. Il suo ambito decide di chi sono i log che vedete: vedere [Telemetria](/docs/permissions/index#telemetria).
 
 ## Trovare una riga di log
 
@@ -63,7 +63,7 @@ Fate clic su un valore nella barra laterale **Filtri** per aggiungerlo come chip
 Fate clic su una riga. I suoi dettagli si aprono accanto all'elenco.
 :::
 
-La ricerca, i chip e l'intervallo di tempo restano nell'indirizzo della pagina, quindi un aggiornamento, un segnalibro o un link condiviso apre gli stessi log.
+La ricerca, i chip e l'intervallo di tempo restano nell'indirizzo della pagina, quindi un aggiornamento, un segnalibro o un link condiviso apre gli stessi log. Un link a una singola riga di log, come **Visualizza riga di log** di un evento di sicurezza, apre quella riga sopra l'elenco, letta con i vostri permessi. **Copia link**, nei dettagli di una riga, copia un link di questo tipo, con sotto l'elenco da cui l'avete copiato, sullo stesso intervallo di tempo. Anche ogni riga dell'elenco ha **Copia link**, accanto al suo messaggio, per copiare il link di una riga senza aprirla.
 
 ## Leggere un log
 
@@ -108,11 +108,13 @@ Aprite **Viste salvate** e fate clic su **+ Salva vista corrente**. Inserite un 
 Scegliete la vista da **Viste salvate** per applicarla, e **Cancella vista** per tornare all'ultima ora senza filtri. Puntate una vista nell'elenco per **Modifica** o **Elimina**, oppure, mentre è applicata, per **Aggiorna** con le vostre modifiche.
 :::
 
-Le viste salvate appartengono al progetto, quindi tutti nel progetto vedono le stesse viste, e ogni vista resta nella pagina in cui è stata salvata: una vista salvata nella pagina Registri compare nella pagina Registri, e una vista salvata nella scheda Registri di una risorsa, come quella di un cluster Kubernetes o di un host, compare solo in quella scheda. Un intervallo mobile come l'ultima ora resta mobile: la vista mostra l'ora che precede la sua apertura, non l'ora in cui l'avete salvata. Finché una pagina non ha una vista predefinita, la prossima vista salvata in quella pagina diventa la sua predefinita, e ogni pagina ha una sola predefinita alla volta.
+Le viste salvate appartengono al progetto, quindi tutti nel progetto vedono le stesse viste, e ogni vista resta nella pagina in cui è stata salvata: una vista salvata nella pagina Log compare nella pagina Log, e una vista salvata nella scheda Log di una risorsa, come quella di un cluster Kubernetes o di un host, compare solo in quella scheda. Un intervallo mobile come l'ultima ora resta mobile: la vista mostra l'ora che precede la sua apertura, non l'ora in cui l'avete salvata. Finché una pagina non ha una vista predefinita, la prossima vista salvata in quella pagina diventa la sua predefinita, e ogni pagina ha una sola predefinita alla volta.
 
 ## Rappresentare i log in grafici
 
-Passate l'elenco ad **Analisi** per contare i log invece di leggerli. Scegliete una serie temporale, una classifica o una tabella; contate ogni log, o i valori univoci di un campo; e raggruppate per gravità, servizio, traccia, span o qualsiasi attributo, poi per un secondo campo. Una classifica o una tabella mostra i primi 5, 10, 25 o 50 gruppi.
+Passate l'elenco ad **Analisi** per rappresentare i log in grafici invece di leggerli. Scegliete una serie temporale, una classifica o una tabella, e cosa misura: ogni log contato, i valori univoci di un campo, oppure la somma, la media, la mediana, il P90, il P95, il P99, il minimo o il massimo di un attributo numerico, come il P95 di `duration_ms`. Raggruppate per gravità, servizio, traccia, span o qualsiasi attributo, poi per un secondo campo. Una classifica o una tabella mostra i primi 5, 10, 25 o 50 gruppi.
+
+Un attributo numerico viene letto solo dove il suo valore è un numero: un intero o un decimale, con o senza segno, in notazione scientifica o no, come `42`, `-7`, `3.14` o `1e3`. Un log senza l'attributo, o con qualsiasi altra cosa dentro, come `12ms` o `n/a`, viene escluso invece di essere letto come 0. Un percentile è calcolato da un massimo di 8.192 valori per punto, quindi un punto con più log ha una stima vicina invece del valore esatto.
 
 Fate clic su **Elenco** per tornare alle righe stesse.
 
@@ -122,7 +124,7 @@ I pulsanti **Tracce** e **Metriche** accanto a **Viste salvate** aprono l'[Esplo
 
 ## Informazioni sui log
 
-La scheda **Informazioni** mostra che cosa hanno registrato i vostri servizi in un intervallo di tempo, e che cosa è andato storto. Limitatela ad alcuni servizi, host o cluster con il menu a discesa accanto al selettore del tempo.
+La scheda **Analisi** mostra che cosa hanno registrato i vostri servizi in un intervallo di tempo, e che cosa è andato storto. Limitatela ad alcuni servizi, host o cluster con il menu a discesa accanto al selettore del tempo.
 
 | Pannello | Cosa mostra |
 | --- | --- |
@@ -141,7 +143,7 @@ OneUptime registra tre tipi di rilevamento:
 
 | Rilevamento | Quando OneUptime lo registra | La pull request |
 | --- | --- | --- |
-| **Log di errore** | Un servizio ha registrato uno stesso messaggio in Error o Fatal 20 volte o più nell'ora, un messaggio con parole proprie e senza eccezione. Un messaggio registrato con un'eccezione, o con uno stack trace al suo interno, viene invece seguito nel [Tracciamento delle eccezioni](/docs/telemetry/exceptions). | Corregge il motivo per cui l'errore viene registrato, o lo registra al livello che merita. |
+| **Log di errore** | Un servizio ha registrato uno stesso messaggio in Error o Fatal 20 volte o più nell'ora, un messaggio con parole proprie e senza eccezione. Un messaggio registrato con un'eccezione, o con uno stack trace al suo interno, viene invece seguito nel [Eccezioni](/docs/telemetry/exceptions). | Corregge il motivo per cui l'errore viene registrato, o lo registra al livello che merita. |
 | **Log mancanti** | Almeno 20 span di un'operazione sono falliti nell'ora, il 5% o più di essi, mentre almeno 100 log del servizio portano un ID di traccia, e nessuna delle 20 richieste fallite più recenti dell'operazione ha scritto una riga di log. Oppure un servizio ha inviato 500 log o più e 100 span o più nell'ora, e meno dell'1% dei suoi log porta un ID di traccia. | Registra il fallimento dove avviene, o fa sì che i log del servizio portino l'ID di traccia. |
 | **Log rumoroso** | Un messaggio registrato sotto Error è il 25% o più delle righe di un servizio nell'ora, circa 10.000 righe o più. | Registra la riga meno spesso: in Debug, una volta per lotto o per niente. |
 
@@ -169,8 +171,8 @@ In **Altri campi** una regola sceglie i repository di codice, i server MCP e il 
 
 ### Vedere cosa ha fatto
 
-- **Log → IA → Informazioni** elenca ciò che OneUptime ha trovato, ogni rilevamento con le sue prove e **Apri in Registri**, che apre le righe di cui si tratta, dell'ora in cui è stato trovato, nel **Visualizzatore**. Un fallimento che non scrive alcuna riga di log non ha righe da aprire: **Apri in Tracce** apre invece i suoi span falliti. Su un log di errore, **Crea monitor** imposta un monitor dei log che conta le righe del messaggio.
-- **Log → IA → Attività** elenca ogni indagine e ogni pull request, dalla più recente, con lo stato di ciascuna. Un'indagine conclusa dice anche cosa ha trovato OneUptime AI, come la causa di un errore fuori dal codice, ed è per questo che quel log di errore non ha ricevuto da solo alcuna pull request.
+- **Log → IA → Insight** elenca ciò che OneUptime ha trovato, ogni rilevamento con le sue prove e **Apri in Log**, che apre le righe di cui si tratta, dell'ora in cui è stato trovato, nel **Visualizzatore**. Un fallimento che non scrive alcuna riga di log non ha righe da aprire: **Apri in Tracce** apre invece i suoi span falliti. Su un log di errore, **Crea monitor** imposta un monitor dei log che conta le righe del messaggio.
+- **Log → IA → Attività** elenca ogni indagine e ogni pull request, dalla più recente, con lo stato di ciascuna. Un'indagine conclusa dice anche cosa ha trovato OneUptime AI, come la causa di un errore fuori dal codice, ed è per questo che quel log di errore non ha ricevuto da solo alcuna pull request. Una pull request dice come sta ora la sua attività in Code: una correzione richiesta di nuovo con Riprova dopo un errore non risulta più non riuscita e mostra la pull request che ha aperto.
 - In Codice, l'attività indica che l'ha avviata OneUptime, con un link al suo rilevamento, e la pull request spiega perché è stata aperta.
 
 ## Che cosa succede ai log quando arrivano
@@ -192,6 +194,7 @@ Premete `?` nel Visualizzatore per vederle.
 | --- | --- |
 | `j` / `k` | Passare al log successivo o precedente. |
 | Enter | Aprire o chiudere il log selezionato. |
+| `l` | Copiare un link al log selezionato. |
 | Esc | Chiudere il pannello dei dettagli. |
 | `/` | Andare alla casella di ricerca. |
 | ⌘ + Enter o Ctrl + Enter | Applicare la ricerca. |

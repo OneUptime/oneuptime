@@ -16,9 +16,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import fs from "fs";
+import path from "path";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * Security Events, connected to the rest of OneUptime, as a reader sees it.
@@ -46,12 +49,25 @@ const getResourceSecurityMock: MockFunction = getJestMockFunction();
 const getIncidentSecurityMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
 
+/*
+ * The reader's language and its words: English, as written, unless a test
+ * reads the cards in another language.
+ */
+const mockReader: { language: string; words: Record<string, string> } = {
+  language: "en",
+  words: {},
+};
+
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
       return {
         t: (value: string): string => {
-          return value;
+          return mockReader.words[value] ?? value;
+        },
+        i18n: {
+          language: mockReader.language,
+          resolvedLanguage: mockReader.language,
         },
       };
     },
@@ -115,6 +131,11 @@ import {
   CONNECTED_SIGNALS_EVENT_DESCRIPTION,
   SECURITY_CONNECTIONS_TEST_IDS,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityConnections/SecurityConnectionsCopy";
+import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import {
+  getUnexplainedServerErrorMessage,
+  UnexplainedErrorWords,
+} from "../../../Types/Exception/UnexplainedError";
 import ObjectID from "../../../Types/ObjectID";
 import {
   IncidentSecurityJson,
@@ -292,6 +313,94 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+  mockReader.language = "en";
+  mockReader.words = {};
+});
+
+/*
+ * A record's reason is a sentence drawn and nothing else, so its values
+ * are set apart (setsValuesApart): in Persian, what the case named and what
+ * the record holds - a host, an address, a URL - are each an isolate, read
+ * left to right in one piece, where the sentence reads from the right.
+ */
+describe("a record's reason, read from the right", () => {
+  const PERSIAN: Record<string, string> = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json",
+      ),
+      "utf-8",
+    ),
+  ) as Record<string, string>;
+
+  test("in Persian the host the case named is an isolate in its sentence", async () => {
+    mockReader.language = "fa";
+    mockReader.words = PERSIAN;
+    getConnectionsMock.mockResolvedValue(answer() as never);
+
+    await drawConnectedSignals();
+
+    const record: HTMLElement = await screen.findByTestId(IDS.record);
+    const reason: string =
+      within(record).getByTestId(IDS.recordReason).textContent || "";
+
+    expect(reason).toBe(
+      (PERSIAN["Named {{value}}, the name it reports."] as string).replace(
+        "{{value}}",
+        isolated("web-1"),
+      ),
+    );
+  });
+
+  test("a URL the case named, beside the address the monitor checks, is two isolates", async () => {
+    mockReader.language = "fa";
+    mockReader.words = PERSIAN;
+    getConnectionsMock.mockResolvedValue(
+      answer({
+        resources: [
+          host({
+            kind: SecurityConnectionKind.Monitor,
+            id: MONITOR_ID,
+            name: "Checkout login",
+            matches: [
+              {
+                entityType: SecurityEntityType.Url,
+                entityValue: "https://login.acme-retail.example/sign-in?next=/",
+                certainty: SecurityConnectionCertainty.Exact,
+                reason: SecurityConnectionReason.MonitorTarget,
+                matchedValue: "https://login.acme-retail.example",
+              },
+            ],
+          }),
+        ],
+      }) as never,
+    );
+
+    await drawConnectedSignals();
+
+    const record: HTMLElement = await screen.findByTestId(IDS.record);
+    const reason: string =
+      within(record).getByTestId(IDS.recordReason).textContent || "";
+
+    expect(reason).toContain(
+      isolated("https://login.acme-retail.example/sign-in?next=/"),
+    );
+    expect(reason).toContain(isolated("https://login.acme-retail.example"));
+  });
+
+  test("in English the reason carries no mark", async () => {
+    getConnectionsMock.mockResolvedValue(answer() as never);
+
+    await drawConnectedSignals();
+
+    const record: HTMLElement = await screen.findByTestId(IDS.record);
+    const reason: string =
+      within(record).getByTestId(IDS.recordReason).textContent || "";
+
+    expect(reason).toBe("Named web-1, the name it reports.");
+    expect(reason).toBe(withoutIsolateMarks(reason));
+  });
 });
 
 describe("Connected Signals", () => {
@@ -1624,6 +1733,84 @@ describe("In your logs and traces, under Connected Signals", () => {
     expect(screen.queryByTestId(IDS.telemetryError)).toBeNull();
   });
 
+  test("a search the server could not explain says why once, on its one line - and a reference to give is said whole", async () => {
+    getConnectionsMock.mockResolvedValue(answer() as never);
+    // An answer that says nothing, as an older server or a proxy's (#6836).
+    getTelemetryMentionsMock.mockRejectedValue(
+      new HTTPErrorResponse(500, { message: "Server Error" }, {}) as never,
+    );
+
+    await drawConnectedSignals();
+
+    const error: HTMLElement = await screen.findByTestId(IDS.telemetryError);
+
+    /*
+     * Why is that the server could not explain it - and only that: the line
+     * already says the search did not finish, and Try again is its button.
+     */
+    expect(error).toHaveTextContent(
+      "Logs and Traces could not be searched just now. The server ran into a problem it could not explain. Try again",
+    );
+    expect(error.querySelector("bdi")).toHaveTextContent(
+      UnexplainedErrorWords.serverWhy,
+    );
+    expect(error).not.toHaveTextContent("Server Error");
+    expect(error).not.toHaveTextContent("did not finish");
+    expect(within(error).getAllByText(/try again/i)).toHaveLength(1);
+
+    // A reference is something to give, so that sentence is said whole.
+    getTelemetryMentionsMock.mockRejectedValue(
+      new HTTPErrorResponse(
+        500,
+        {
+          message: getUnexplainedServerErrorMessage("abcd1234"),
+          reference: "abcd1234",
+        },
+        {},
+      ) as never,
+    );
+
+    await act(async () => {
+      fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId(IDS.telemetryError)).toHaveTextContent(
+        "abcd1234",
+      );
+    });
+    expect(screen.getByTestId(IDS.telemetryError)).toHaveTextContent(
+      `Logs and Traces could not be searched just now. ${getUnexplainedServerErrorMessage("abcd1234")} Try again`,
+    );
+  });
+
+  test("a search the server could not explain says why in the reader's language", async () => {
+    mockReader.language = "fa";
+    mockReader.words = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../App/FeatureSet/Dashboard/src/Locales/fa.json",
+        ),
+        "utf-8",
+      ),
+    ) as Record<string, string>;
+    getConnectionsMock.mockResolvedValue(answer() as never);
+    getTelemetryMentionsMock.mockRejectedValue(
+      new HTTPErrorResponse(500, { message: "Server Error" }, {}) as never,
+    );
+
+    await drawConnectedSignals();
+
+    const error: HTMLElement = await screen.findByTestId(IDS.telemetryError);
+    const why: string | undefined =
+      mockReader.words[UnexplainedErrorWords.serverWhy];
+
+    expect(why).toBeTruthy();
+    expect(why).not.toBe(UnexplainedErrorWords.serverWhy);
+    expect(error.querySelector("bdi")).toHaveTextContent(why as string);
+  });
+
   test("while the search runs, one quiet line under the records says so - no heading yet - and its answer takes the line's place", async () => {
     let resolveSearch: (
       value: SecurityTelemetryMentionsJson,
@@ -1647,7 +1834,7 @@ describe("In your logs and traces, under Connected Signals", () => {
     expect(searching).toHaveTextContent("Searching your logs and traces…");
     // Said once to a screen reader, and not a page's loader band.
     expect(searching).toHaveAttribute("role", "status");
-    expect(screen.queryByTestId("component-loader")).toBeNull();
+    expect(screen.queryByTestId("card-list-skeleton")).toBeNull();
     // Under the records, a rule between, as the answer will be.
     expect(searching.parentElement!.className).toBe(
       TELEMETRY_SECTION_CLASS_NAME,
@@ -2016,42 +2203,79 @@ describe("a record's Security card", () => {
     ).toBe("observable:shop.acme.example");
   });
 
-  test("a serverless function's card, and a cloud resource searched by its logs, are about its logs", async () => {
-    const FUNCTION_ID: string = "60000000-0000-4000-8000-000000000002";
+  test("a serverless function's and a cloud resource's cards open their own pages, and say what their own logs add (#9779, #9780)", async () => {
+    const RECORD_ID: string = "60000000-0000-4000-8000-000000000002";
+    const FUNCTION_ARN: string =
+      "arn:aws:lambda:us-east-1:111122223333:function:checkout";
 
-    for (const kind of [
-      SecurityConnectionKind.ServerlessFunction,
-      SecurityConnectionKind.CloudResource,
-    ]) {
+    for (const [kind, root, values, news] of [
+      // A function read from its own logs alone: its telemetry does not say its account.
+      [
+        SecurityConnectionKind.ServerlessFunction,
+        "serverless",
+        [],
+        "What Security Events found in its logs in the last 7 days.",
+      ],
+      // A cloud resource named by its ARN, and read from its own logs too.
+      [
+        SecurityConnectionKind.CloudResource,
+        "cloud",
+        [FUNCTION_ARN],
+        "What Security Events found about it in the last 7 days.",
+      ],
+    ] as Array<[SecurityConnectionKind, string, Array<string>, string]>) {
       cleanup();
       getResourceSecurityMock.mockResolvedValue(
         security({
           kind,
-          id: FUNCTION_ID,
-          values: [],
-          isSearchedByLogs: true,
+          id: RECORD_ID,
+          values,
+          isSearchedByLogs: false,
+          isReadFromOwnLogs: true,
           entity: null,
           openCases: null,
           risk: null,
         }) as never,
       );
 
-      await drawCard(kind, FUNCTION_ID);
+      await drawCard(kind, RECORD_ID);
 
       const card: HTMLElement = await screen.findByTestId(IDS.resourceSecurity);
-
-      expect(card).toHaveTextContent(
-        "What Security Events found in its logs in the last 7 days.",
+      const events: globalThis.URL = new globalThis.URL(
+        href(within(card).getByTestId(IDS.resourceSecurityOpen)),
+        "https://oneuptime.example",
       );
-      expect(
-        decodeURIComponent(
-          new globalThis.URL(
-            href(within(card).getByTestId(IDS.resourceSecurityOpen)),
-            "https://oneuptime.example",
-          ).searchParams.get("search") || "",
-        ),
-      ).toBe(`@oneuptime.log.resource.id:${FUNCTION_ID}`);
+
+      expect(card).toHaveTextContent(news);
+      // Its own Security Events page, which carries its scope.
+      expect(events.pathname).toBe(
+        `${BASE}/${root}/${RECORD_ID}/security-events`,
+      );
+      expect(events.searchParams.get("search")).toBeNull();
     }
+  });
+
+  test("a quiet cloud resource whose own logs are read says neither named it", async () => {
+    getResourceSecurityMock.mockResolvedValue(
+      security({
+        kind: SecurityConnectionKind.CloudResource,
+        values: ["arn:aws:rds:us-east-1:111122223333:db:orders"],
+        isReadFromOwnLogs: true,
+        entity: null,
+        eventCount: 0,
+        findingCount: 0,
+        maxSeverityId: 0,
+        lastSeen: null,
+        openCases: null,
+        risk: null,
+      }) as never,
+    );
+
+    await drawCard(SecurityConnectionKind.CloudResource);
+
+    expect(await screen.findByTestId(IDS.resourceSecurity)).toHaveTextContent(
+      "No security event named it or was read from its logs in the last 7 days.",
+    );
   });
 
   test("a cloud resource searched by its names reads as any record does", async () => {
@@ -2096,10 +2320,9 @@ describe("a record's Security card", () => {
     expect(
       within(card).getByTestId(IDS.resourceSecurityOpen),
     ).toHaveTextContent("42");
-    expect(events.pathname).toBe(`${BASE}/security-events`);
-    expect(decodeURIComponent(events.searchParams.get("search") || "")).toBe(
-      "observable:web-1",
-    );
+    // The host's own Security Events page (#9547), which carries its scope.
+    expect(events.pathname).toBe(`${BASE}/host/${HOST_ID}/security-events`);
+    expect(events.searchParams.get("search")).toBeNull();
 
     const cases: HTMLElement = within(card).getByTestId(
       IDS.resourceSecurityCases,

@@ -20,6 +20,29 @@ import GracefulShutdown, { ShutdownPriority } from "../../GracefulShutdown";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import InvestigationSubjectLock from "./InvestigationSubjectLock";
+import AIRunRetryPolicy, { AIRunRetryDecision } from "../AIRunRetryPolicy";
+import AIRunEventService from "../../../Services/AIRunEventService";
+import AIRunEventType from "../../../../Types/AI/AIRunEventType";
+import {
+  AIRunAttemptEnd,
+  AIRunAttemptOutcome,
+  AIRunFailureKind,
+  PROVIDER_FIXED_FAILURE_KINDS,
+} from "../../../../Types/AI/AIRunAttempt";
+import LlmLog from "../../../../Models/DatabaseModels/LlmLog";
+import LlmLogService from "../../../Services/LlmLogService";
+
+/*
+ * How much of a failed attempt's error its AttemptEnded or RunFailed event
+ * keeps: the run's own errorMessage cut, and the engine's.
+ */
+export const MAX_ATTEMPT_ERROR_LENGTH: number = 400;
+
+// What failOrRequeueWithDetails did with a failed attempt, and how it ended.
+export interface FailedAttemptResult {
+  outcome: "requeued" | "finalized" | "noop";
+  attemptEnd: AIRunAttemptEnd;
+}
 
 /*
  * AI SRE — the durable investigation queue (Phase 2's first item; Q1
@@ -42,15 +65,20 @@ import InvestigationSubjectLock from "./InvestigationSubjectLock";
  *      attemptCount — so two jobs for one run can race and exactly one
  *      wins, and a stale job can never claim (or re-number) a run that
  *      moved on. The attempts that count — attemptCount less
- *      handedBackCount — can therefore never exceed
- *      MAX_INVESTIGATION_ATTEMPTS.
+ *      handedBackCount — can therefore never exceed what the retry
+ *      policy gives the run's failure (AIRunRetryPolicy).
  *   3. A Workers poller sends to the workers whatever is still Queued (a
  *      job that could not be added, a run a cap or the budget held back, a
  *      requeued attempt) and expires runs that sat queued past their
  *      usefulness window.
  *   4. Failed attempts requeue (transient errors and stale heartbeats)
- *      until MAX_ATTEMPTS, then finalize as Error/Stale — G9's retry
- *      policy. Permanent errors (bad configuration) never retry.
+ *      until the retry policy's attempts are spent, then finalize as
+ *      Error/Stale. A failure of the AI provider waits before the next
+ *      attempt (AIRun.retryAt) and gets three attempts; permanent errors
+ *      (bad configuration, a refused key) never retry. Each attempt that
+ *      ends without settling the run says how on an AttemptEnded event,
+ *      and a run that fails for good on its RunFailed event, so no step
+ *      of its activity is left open (issue #6437).
  *   5. A server shutting down hands the runs it is executing back
  *      (handBackRunsInFlight): another server picks each one up within
  *      seconds instead of after the stale sweep's twelve minutes, and the
@@ -61,8 +89,13 @@ import InvestigationSubjectLock from "./InvestigationSubjectLock";
  * are read-only until the single postAnalysis at the end.
  */
 
-// Initial attempt + one retry.
-export const MAX_INVESTIGATION_ATTEMPTS: number = 2;
+/*
+ * Initial attempt + one retry: what a failure that is not the AI
+ * provider's gets, and what a stale attempt gets. A provider failure gets
+ * AIRunRetryPolicy.PROVIDER_FAILURE_MAX_ATTEMPTS.
+ */
+export const MAX_INVESTIGATION_ATTEMPTS: number =
+  AIRunRetryPolicy.OTHER_FAILURE_MAX_ATTEMPTS;
 
 /*
  * G4 cost guardrail, opt-in: a project may cap how many runs go at once in
@@ -105,6 +138,24 @@ export const QUEUE_TTL_MINUTES: number = 30;
 
 // How many queued runs one poller tick sends to the workers.
 const POLLER_BATCH_SIZE: number = 10;
+
+// The kinds of run the queue holds, expires and sends to the workers.
+export const QUEUED_RUN_TYPES: Array<AIRunType> = [
+  AIRunType.Investigation,
+  AIRunType.RemediationPlan,
+  AIRunType.RemediationExecution,
+  AIRunType.SecurityCaseResponse,
+];
+
+/*
+ * The runs a server shutting down never hands back while it executes them:
+ * they change things outside the run, which its attempt does not fence
+ * (handBackRunsInFlight).
+ */
+export const RUNS_NEVER_HANDED_BACK: ReadonlyArray<AIRunType> = [
+  AIRunType.RemediationExecution,
+  AIRunType.SecurityCaseResponse,
+];
 
 // The name of an AIInvestigation job; its data names the run it is for.
 const RUN_JOB_NAME: string = "ProcessQueuedRun";
@@ -194,6 +245,13 @@ export default class AIInvestigationQueue {
      * with insight triage.
      */
     subjectSecurityCaseId?: ObjectID | undefined;
+    /*
+     * Only with subjectSecurityCaseId: a run of OneUptime AI working the
+     * case end to end (SecurityCaseResponseRunner, #10352) rather than its
+     * triage. Its starter has made sure the case has no other one queued
+     * or running (SecurityCaseResponse.start).
+     */
+    isSecurityCaseResponse?: boolean | undefined;
     onNotEnqueued?:
       | ((
           code: InvestigationNotStartedCode,
@@ -242,6 +300,13 @@ export default class AIInvestigationQueue {
      * provider, else the global one.
      */
     llmProviderId?: ObjectID | undefined;
+    /*
+     * The id to create the run with. A round of an AI fix tried again
+     * (RemediationRound.tryAgain) names its new run on the round inside
+     * admitInsideSubjectLock, before the run exists, so no other run - an
+     * older one, or a second press's - ever acts on it.
+     */
+    runId?: ObjectID | undefined;
   }): Promise<ObjectID | null> {
     const { projectId } = data;
 
@@ -280,6 +345,35 @@ export default class AIInvestigationQueue {
     ) {
       logger.error(
         `AI: not enqueueing investigation for project ${projectId.toString()} — a security case triage cannot also belong to an incident, an alert or a remediation.`,
+      );
+      return null;
+    }
+
+    const runType: AIRunType = data.subjectAutoRemediationSuggestionId
+      ? data.remediationRunType || AIRunType.RemediationPlan
+      : data.subjectSecurityCaseId && data.isSecurityCaseResponse
+        ? AIRunType.SecurityCaseResponse
+        : AIRunType.Investigation;
+
+    /*
+     * OneUptime AI starts nothing on a product switched off on the server
+     * (#9489, AIRunService.getOffProductOfRun): the incident's or alert's,
+     * a finding's, a security case's, and Runbooks for a runbook pick.
+     * Quiet, as the cost gates are: nobody sees the record's AI card while
+     * its product is off, and nothing is written for it.
+     */
+    if (
+      await AIRunService.getOffProductOfRun({
+        runType: runType,
+        triggeredByIncidentId: data.subjectIncidentId,
+        triggeredByAlertId: data.subjectAlertId,
+        triggeredByAiInsightId: data.subjectAIInsightId,
+        triggeredBySecurityCaseId: data.subjectSecurityCaseId,
+        followUpForAlertId: data.followUpForAlertId,
+      })
+    ) {
+      logger.debug(
+        `AI: not enqueueing a run for project ${projectId.toString()} — a product it works on is switched off on this server.`,
       );
       return null;
     }
@@ -326,11 +420,12 @@ export default class AIInvestigationQueue {
       return null;
     }
 
-    const runType: AIRunType = data.subjectAutoRemediationSuggestionId
-      ? data.remediationRunType || AIRunType.RemediationPlan
-      : AIRunType.Investigation;
-
     const run: AIRun = new AIRun();
+
+    if (data.runId) {
+      run.id = data.runId;
+    }
+
     run.projectId = projectId;
     run.runType = runType;
     run.status = AIRunStatus.Queued;
@@ -444,6 +539,15 @@ export default class AIInvestigationQueue {
   }
 
   /*
+   * Lock duration for AIInvestigation jobs (10 minutes). Investigations spend
+   * minutes waiting on LLM providers and tool calls; BullMQ's default 30s lock
+   * caused spurious stall redeliveries under event-loop load (#11749).
+   * Graceful shutdown still hands in-flight runs back immediately via
+   * handBackRunsInFlight().
+   */
+  public static readonly WORKER_LOCK_DURATION_MS: number = 10 * 60 * 1000;
+
+  /*
    * Run this server's share of the queue: a worker on the AIInvestigation
    * queue that runs up to `concurrency` runs at once, and the hand-back of
    * those still running when the server shuts down. Workers starts it on
@@ -456,7 +560,11 @@ export default class AIInvestigationQueue {
       async (job: QueueJob): Promise<void> => {
         await this.processQueueJob(job.data as JSONObject);
       },
-      { concurrency: options.concurrency },
+      {
+        concurrency: options.concurrency,
+        drainDelay: 15,
+        lockDuration: AIInvestigationQueue.WORKER_LOCK_DURATION_MS,
+      },
     );
 
     GracefulShutdown.registerHandler(
@@ -585,10 +693,14 @@ export default class AIInvestigationQueue {
          * A remediation execution stays, for the stale sweep to requeue and
          * its interrupted-execution check to settle: its commands change
          * things and are not fenced by the attempt, so this server's
-         * execution could start one after another server took the run.
+         * execution could start one after another server took the run. So
+         * does OneUptime AI's run on a security case (#10352): it starts
+         * blocks, containment and closes through the playbook engine, which
+         * no attempt fences either, and its next attempt reads how each one
+         * it recorded went instead of starting it again.
          */
         .filter((run: RunInFlight): boolean => {
-          return run.runType !== AIRunType.RemediationExecution;
+          return !RUNS_NEVER_HANDED_BACK.includes(run.runType as AIRunType);
         })
         .map((run: RunInFlight): Promise<void> => {
           return this.handBack(run);
@@ -613,16 +725,20 @@ export default class AIInvestigationQueue {
   public static async processQueuedRuns(): Promise<void> {
     const expiryThreshold: Date =
       OneUptimeDate.getSomeMinutesAgo(QUEUE_TTL_MINUTES);
+    const now: Date = OneUptimeDate.getCurrentDate();
 
     const expiredRuns: Array<AIRun> = await AIRunService.findBy({
       query: {
-        runType: QueryHelper.any([
-          AIRunType.Investigation,
-          AIRunType.RemediationPlan,
-          AIRunType.RemediationExecution,
-        ]),
+        runType: QueryHelper.any(QUEUED_RUN_TYPES),
         status: AIRunStatus.Queued,
         createdAt: QueryHelper.lessThan(expiryThreshold),
+        /*
+         * A run that went back to the queue counts its time there from
+         * then (retryAt), not from when it was created: a run a provider
+         * outage failed twice is not expired while it waits for its next
+         * attempt.
+         */
+        retryAt: QueryHelper.lessThanOrNull(expiryThreshold),
       },
       select: {
         _id: true,
@@ -671,12 +787,10 @@ export default class AIInvestigationQueue {
 
     const queuedRuns: Array<AIRun> = await AIRunService.findBy({
       query: {
-        runType: QueryHelper.any([
-          AIRunType.Investigation,
-          AIRunType.RemediationPlan,
-          AIRunType.RemediationExecution,
-        ]),
+        runType: QueryHelper.any(QUEUED_RUN_TYPES),
         status: AIRunStatus.Queued,
+        // A run waiting before its next attempt is not sent before it is due.
+        retryAt: QueryHelper.lessThanEqualToOrNull(now),
       },
       select: {
         _id: true,
@@ -723,6 +837,17 @@ export default class AIInvestigationQueue {
    * so a run that already completed (e.g. only postAnalysis failed) is
    * never clobbered or re-run.
    *
+   * For an attempt that failed before the engine ran it - its context
+   * could not be built, its fix could not be prepared - which says nothing
+   * of how it ended itself. So it is said here, as the engine says it of
+   * its own attempts (issue #6490): an AttemptEnded event when the run goes
+   * back to the queue, a RunFailed event when it fails for good, each with
+   * the attempt's end - the kind of failure, attempt N of M, and when the
+   * next attempt starts. The run's activity then ends the attempt with a
+   * line, and its failure notice says how many times OneUptime tried.
+   * Nothing is written when the run had moved on ("noop"): its new owner
+   * says how it ends.
+   *
    * Returns what actually happened, so callers can settle post-terminal
    * work (the remediation hand-off) exactly once: "requeued" — a later
    * attempt owns the run now; "finalized" — THIS call moved the run to
@@ -732,17 +857,78 @@ export default class AIInvestigationQueue {
   @CaptureSpan()
   public static async failOrRequeue(data: {
     aiRunId: ObjectID;
+    // The run's project, whose activity the attempt's end is written to.
+    projectId: ObjectID;
     attemptCount: number;
     errorMessage: string;
     isPermanent: boolean;
+    // The error itself, when there is one: its status code tells more.
+    error?: unknown;
   }): Promise<"requeued" | "finalized" | "noop"> {
+    const failed: FailedAttemptResult =
+      await this.failOrRequeueWithDetails(data);
+
+    if (failed.outcome !== "noop") {
+      await this.recordAttemptEnd({
+        run: { id: data.aiRunId, projectId: data.projectId },
+        eventType:
+          failed.outcome === "requeued"
+            ? AIRunEventType.AttemptEnded
+            : AIRunEventType.RunFailed,
+        attemptEnd: failed.attemptEnd,
+        errorMessage: data.errorMessage,
+      });
+    }
+
+    return failed.outcome;
+  }
+
+  /*
+   * failOrRequeue, saying how the attempt ended too, for the AttemptEnded
+   * or RunFailed event its executor writes itself (AIInvestigationEngine,
+   * which numbers its own events), so the run's activity says what
+   * happened, how many times the run was tried and when it is tried next.
+   * Whether and when is AIRunRetryPolicy's decision: a provider failure
+   * waits a minute, then five, before the next attempt (retryAt), and gets
+   * three attempts in all.
+   */
+  @CaptureSpan()
+  public static async failOrRequeueWithDetails(data: {
+    aiRunId: ObjectID;
+    attemptCount: number;
+    errorMessage: string;
+    isPermanent: boolean;
+    error?: unknown;
+    // The attempt may have changed something outside OneUptime: never rerun it.
+    mayHaveChangedSomething?: boolean | undefined;
+  }): Promise<FailedAttemptResult> {
     const truncatedMessage: string = data.errorMessage.substring(0, 400);
 
     // A claim a server shutting down handed back is not a failed attempt.
     const countedAttempts: number =
       data.attemptCount - this.getHandedBackCount(data);
 
-    if (!data.isPermanent && countedAttempts < MAX_INVESTIGATION_ATTEMPTS) {
+    const decision: AIRunRetryDecision = AIRunRetryPolicy.decide({
+      error: data.error,
+      message: data.errorMessage,
+      attempt: countedAttempts,
+      isPermanent: data.isPermanent,
+      mayHaveChangedSomething: data.mayHaveChangedSomething,
+    });
+
+    // A provider's failure says whose provider it was (issue #6494).
+    const providerIsGlobal: boolean = PROVIDER_FIXED_FAILURE_KINDS.includes(
+      decision.failureKind,
+    )
+      ? await this.didLastModelCallUseGlobalProvider(data.aiRunId)
+      : false;
+
+    if (decision.shouldRetry) {
+      const retryAt: Date = OneUptimeDate.addRemoveSeconds(
+        OneUptimeDate.getCurrentDate(),
+        Math.round(decision.delayInMs / 1000),
+      );
+
       const requeued: number = await AIRunService.attemptStatusTransition({
         aiRunId: data.aiRunId,
         fromStatus: AIRunStatus.Running,
@@ -751,16 +937,23 @@ export default class AIInvestigationQueue {
           status: AIRunStatus.Queued,
           codeFixRecommendation: AIRunCodeFixRecommendation.NotRecommended,
           errorMessage: `Attempt ${data.attemptCount} failed and the run was requeued: ${truncatedMessage}`,
+          retryAt,
         },
       });
 
+      const attemptEnd: AIRunAttemptEnd = AIRunRetryPolicy.toAttemptEnd(
+        decision,
+        retryAt,
+        { providerIsGlobal },
+      );
+
       if (requeued > 0) {
         logger.debug(
-          `AI: requeued run ${data.aiRunId.toString()} after attempt ${data.attemptCount} failed.`,
+          `AI: requeued run ${data.aiRunId.toString()} after attempt ${data.attemptCount} failed; the next attempt is due at ${retryAt.toISOString()}.`,
         );
-        return "requeued";
+        return { outcome: "requeued", attemptEnd };
       }
-      return "noop";
+      return { outcome: "noop", attemptEnd };
     }
 
     const finalized: number = await AIRunService.attemptStatusTransition({
@@ -775,7 +968,42 @@ export default class AIInvestigationQueue {
       },
     });
 
-    return finalized > 0 ? "finalized" : "noop";
+    return {
+      outcome: finalized > 0 ? "finalized" : "noop",
+      attemptEnd: AIRunRetryPolicy.toAttemptEnd(decision, undefined, {
+        providerIsGlobal,
+      }),
+    };
+  }
+
+  /*
+   * Whether the run's last model call went to the global LLM provider -
+   * the one the server's admin sets up (LlmProvider.isGlobalLlm) - as its
+   * AI log says (AIService writes one for every call, a failed one too,
+   * with the run's id and whose provider it was). A project's members
+   * cannot change that provider, so a failure there is worded for them
+   * (issue #6494). False when no log says so, or it cannot be read: the
+   * words for a project's own provider, as before.
+   */
+  private static async didLastModelCallUseGlobalProvider(
+    aiRunId: ObjectID,
+  ): Promise<boolean> {
+    try {
+      const lastCall: LlmLog | null = await LlmLogService.findOneBy({
+        query: { aiRunId },
+        select: { isGlobalProvider: true },
+        sort: { createdAt: SortOrder.Descending },
+        props: { isRoot: true },
+      });
+
+      return lastCall?.isGlobalProvider === true;
+    } catch (error) {
+      logger.error(
+        `AI: could not read which LLM provider run ${aiRunId.toString()} used last: ${error}`,
+      );
+
+      return false;
+    }
   }
 
   /*
@@ -817,10 +1045,23 @@ export default class AIInvestigationQueue {
           status: AIRunStatus.Queued,
           codeFixRecommendation: AIRunCodeFixRecommendation.NotRecommended,
           errorMessage: `Attempt ${run.attemptCount} stopped reporting progress (the server processing it may have restarted) and the run was requeued.`,
+          // Due at once; its time in the queue starts again.
+          retryAt: OneUptimeDate.getCurrentDate(),
         },
       });
 
       if (requeued > 0) {
+        // The dead attempt cannot say so itself: its steps end here.
+        await this.recordAttemptEnd({
+          run,
+          eventType: AIRunEventType.AttemptEnded,
+          attemptEnd: {
+            outcome: AIRunAttemptOutcome.Stalled,
+            failureKind: AIRunFailureKind.ServerStopped,
+            attempt: (run.attemptCount || 0) - (run.handedBackCount || 0),
+            maxAttempts: MAX_INVESTIGATION_ATTEMPTS,
+          },
+        });
         return "requeued";
       }
     }
@@ -844,6 +1085,22 @@ export default class AIInvestigationQueue {
      * transition means the run moved on and another actor owns settlement.
      */
     if (staled > 0) {
+      await this.recordAttemptEnd({
+        run,
+        eventType: AIRunEventType.RunFailed,
+        attemptEnd: {
+          outcome: AIRunAttemptOutcome.GaveUp,
+          failureKind: AIRunFailureKind.ServerStopped,
+          attempt: Math.max(
+            (run.attemptCount || 0) - (run.handedBackCount || 0),
+            1,
+          ),
+          maxAttempts: Math.max(
+            (run.attemptCount || 0) - (run.handedBackCount || 0),
+            1,
+          ),
+        },
+      });
       await this.handOffSettledInvestigationToRemediation(run);
       return "stale";
     }
@@ -883,6 +1140,8 @@ export default class AIInvestigationQueue {
           handedBackCount: handedBackCount + 1,
           codeFixRecommendation: AIRunCodeFixRecommendation.NotRecommended,
           errorMessage: `Attempt ${run.attempt} was handed back to the queue because the server running it shut down.`,
+          // Due at once; its time in the queue starts again.
+          retryAt: OneUptimeDate.getCurrentDate(),
         },
       });
 
@@ -890,6 +1149,16 @@ export default class AIInvestigationQueue {
       if (handedBack === 0) {
         return;
       }
+
+      // The steps the attempt had open end here; the next attempt goes on.
+      await this.recordAttemptEnd({
+        run: { id: run.id, projectId: run.projectId },
+        eventType: AIRunEventType.AttemptEnded,
+        attemptEnd: {
+          outcome: AIRunAttemptOutcome.HandedBack,
+          failureKind: AIRunFailureKind.ServerStopped,
+        },
+      });
 
       await this.sendToWorkers({
         ...run,
@@ -899,6 +1168,49 @@ export default class AIInvestigationQueue {
     } catch (error) {
       logger.error(
         `AI: could not hand run ${run.id.toString()} back; the stale sweep requeues it: ${error}`,
+      );
+    }
+  }
+
+  /*
+   * Say on the run's activity how an attempt ended that cannot say so
+   * itself - its server is gone, or going, or it failed before the engine
+   * ran it - after every event it wrote (AIRunEventService.appendEventToRun,
+   * afterLastEvent). Best-effort: the run has already moved on, and the
+   * dashboard reads its state from the run's status as well.
+   */
+  private static async recordAttemptEnd(data: {
+    run: { id: ObjectID; projectId?: ObjectID | undefined };
+    eventType: AIRunEventType;
+    attemptEnd: AIRunAttemptEnd;
+    // What the attempt failed with, kept as the engine keeps it.
+    errorMessage?: string | undefined;
+  }): Promise<void> {
+    if (!data.run.projectId) {
+      return;
+    }
+
+    try {
+      await AIRunEventService.appendEventToRun({
+        projectId: data.run.projectId,
+        aiRunId: data.run.id,
+        eventType: data.eventType,
+        resultSummary: {
+          attemptEnd: data.attemptEnd,
+          ...(data.errorMessage
+            ? {
+                errorMessage: data.errorMessage.substring(
+                  0,
+                  MAX_ATTEMPT_ERROR_LENGTH,
+                ),
+              }
+            : {}),
+        },
+        afterLastEvent: true,
+      });
+    } catch (error) {
+      logger.error(
+        `AI: could not record how attempt of run ${data.run.id.toString()} ended: ${error}`,
       );
     }
   }
@@ -1084,6 +1396,39 @@ export default class AIInvestigationQueue {
     if (run.triggeredByIncidentId && run.triggeredByAlertId) {
       logger.error(
         `AI: leaving run ${run.id.toString()} queued — a run cannot belong to both an incident and an alert.`,
+      );
+      return false;
+    }
+
+    /*
+     * Nothing starts on a product switched off on the server (see
+     * enqueue): a run queued before it was switched off waits, and the TTL
+     * expires what never starts.
+     */
+    if (await AIRunService.getOffProductOfRun(run)) {
+      logger.debug(
+        `AI: leaving run ${run.id.toString()} queued — a product it works on is switched off on this server.`,
+      );
+      return false;
+    }
+
+    /*
+     * One write-capable run per security case at a time (#10352): a run of
+     * OneUptime AI working a case waits while another of the case's runs
+     * is executing - the starter queues one at a time, and this holds it
+     * should two ever be queued.
+     */
+    if (
+      run.runType === AIRunType.SecurityCaseResponse &&
+      run.triggeredBySecurityCaseId &&
+      (await this.isSecurityCaseResponseRunning({
+        projectId: run.projectId,
+        securityCaseId: run.triggeredBySecurityCaseId,
+        exceptRunId: run.id,
+      }))
+    ) {
+      logger.debug(
+        `AI: leaving run ${run.id.toString()} queued — OneUptime AI is already working security case ${run.triggeredBySecurityCaseId.toString()} in another run.`,
       );
       return false;
     }
@@ -1305,6 +1650,30 @@ export default class AIInvestigationQueue {
     return attempt;
   }
 
+  // Whether another of a security case's response runs is executing now.
+  public static async isSecurityCaseResponseRunning(data: {
+    projectId: ObjectID;
+    securityCaseId: ObjectID;
+    exceptRunId?: ObjectID | undefined;
+  }): Promise<boolean> {
+    const running: number = (
+      await AIRunService.countBy({
+        query: {
+          projectId: data.projectId,
+          runType: AIRunType.SecurityCaseResponse,
+          triggeredBySecurityCaseId: data.securityCaseId,
+          status: AIRunStatus.Running,
+          ...(data.exceptRunId
+            ? { _id: QueryHelper.notEquals(data.exceptRunId) }
+            : {}),
+        },
+        props: { isRoot: true },
+      })
+    ).toNumber();
+
+    return running > 0;
+  }
+
   // Route a claimed run to its subject's executor.
   private static async dispatch(
     run: QueuedRunRef,
@@ -1340,6 +1709,40 @@ export default class AIInvestigationQueue {
         aiRunId: run.id,
         projectId: run.projectId,
         suggestionId: run.triggeredByAutoRemediationSuggestionId,
+        attemptCount: attempt,
+      });
+      return;
+    }
+
+    /*
+     * OneUptime AI working a security case (#10352). It carries the case in
+     * triggeredBySecurityCaseId as its triage does, so it is routed on its
+     * type before the triage below.
+     */
+    if (run.runType === AIRunType.SecurityCaseResponse) {
+      if (!run.triggeredBySecurityCaseId) {
+        await AIRunService.attemptStatusTransition({
+          aiRunId: run.id,
+          fromStatus: AIRunStatus.Running,
+          expectedAttemptCount: attempt,
+          set: {
+            status: AIRunStatus.Error,
+            completedAt: OneUptimeDate.getCurrentDate(),
+            errorMessage:
+              "Queued security case response has no case to work on.",
+          },
+        });
+        return;
+      }
+
+      const securityCaseResponseRunner: typeof import("../Security/Response/SecurityCaseResponseRunner").default =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+        require("../Security/Response/SecurityCaseResponseRunner").default;
+
+      await securityCaseResponseRunner.executeRun({
+        aiRunId: run.id,
+        projectId: run.projectId,
+        securityCaseId: run.triggeredBySecurityCaseId,
         attemptCount: attempt,
       });
       return;

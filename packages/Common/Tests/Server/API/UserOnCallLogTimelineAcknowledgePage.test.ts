@@ -20,6 +20,7 @@ import {
   ExpressResponse,
   NextFunction,
 } from "../../../Server/Utils/Express";
+import OnCallPageLinkToken from "../../../Server/Utils/OnCall/OnCallPageLinkToken";
 import Response from "../../../Server/Utils/Response";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
@@ -38,6 +39,22 @@ import Color from "../../../Types/Color";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Timezone from "../../../Types/Timezone";
+import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
+import { ON_CALL_PASS_ON_NO_BREAK_SPACE } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import {
+  MAX_NOTIFICATION_WRITE_ATTEMPTS,
+  ON_CALL_NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE,
+} from "../../../Server/Utils/OnCall/OnCallNotificationStatus";
+import {
+  UpdateOneByInput,
+  updateNotificationWhileStill,
+} from "../TestingUtils/OnCallTimelineRows";
+import {
+  ON_CALL_LINK_ACKNOWLEDGED_MESSAGE,
+  ON_CALL_LINK_ACKNOWLEDGED_TITLE,
+  ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE,
+  ON_CALL_LINK_PAGE_NOT_AVAILABLE_TITLE,
+} from "../../../Types/OnCallDutyPolicy/OnCallLinkRefusals";
 import { beforeAll, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -92,16 +109,32 @@ type RouterFunction = (
 
 type CallRoute = (uri: string, itemId: string) => Promise<void>;
 
+/*
+ * The page opened from a message's link, with the page's own token every
+ * link OneUptime sends carries - or, for the acknowledge address, its
+ * button pressed: a form that posts the token (#10025).
+ */
 const callRoute: CallRoute = async (
   uri: string,
   itemId: string,
 ): Promise<void> => {
-  const handler: RouterFunction = mockRouter.match("GET", uri)
-    .handlerFunction as RouterFunction;
+  const pageToken: string = OnCallPageLinkToken.sign({
+    userOnCallLogTimelineId: new ObjectID(itemId),
+  });
+  const isPress: boolean = uri === ACKNOWLEDGE_ROUTE;
+  const handler: RouterFunction = mockRouter.match(
+    isPress ? "POST" : "GET",
+    uri,
+  ).handlerFunction as RouterFunction;
 
   await handler(
-    { params: { itemId: itemId } } as unknown as ExpressRequest,
-    {} as unknown as ExpressResponse,
+    {
+      params: { itemId: itemId },
+      query: isPress ? {} : { pageToken: pageToken },
+      body: isPress ? { pageToken: pageToken } : {},
+    } as unknown as ExpressRequest,
+    // A link that opens no page sets the page's status (#11056).
+    { status: jest.fn() } as unknown as ExpressResponse,
     (() => {
       throw new Error("the route handler must not fall through to next()");
     }) as unknown as NextFunction,
@@ -149,6 +182,9 @@ const buildTimelineItem: BuildTimelineItem = (
 ): UserOnCallLogTimeline => {
   const timelineItem: UserOnCallLogTimeline = new UserOnCallLogTimeline();
   timelineItem.projectId = ObjectID.generate();
+  // As the send left it, at the first version.
+  timelineItem.status = UserNotificationStatus.Sent;
+  timelineItem.version = 1;
 
   const user: User = new User();
   user.timezone = Timezone.AmericaNew_York;
@@ -156,7 +192,32 @@ const buildTimelineItem: BuildTimelineItem = (
 
   Object.assign(timelineItem, overrides);
 
+  if (overrides.isAcknowledged && !overrides.status) {
+    timelineItem.status = UserNotificationStatus.Acknowledged;
+  }
+
   return timelineItem;
+};
+
+/*
+ * The notification the acknowledge route reads, and writes the
+ * acknowledgement to as OnCallNotificationStatus does: only while it still
+ * holds the status and the version read. The write, to look at.
+ */
+type GivenNotification = (timelineItem: UserOnCallLogTimeline) => jest.Mock;
+
+const givenNotification: GivenNotification = (
+  timelineItem: UserOnCallLogTimeline,
+): jest.Mock => {
+  jest
+    .spyOn(UserOnCallLogTimelineService, "findOneById")
+    .mockResolvedValue(timelineItem);
+
+  return jest
+    .spyOn(UserOnCallLogTimelineService, "updateOneBy")
+    .mockImplementation((async (updateBy: UpdateOneByInput) => {
+      return updateNotificationWhileStill(timelineItem, updateBy);
+    }) as never) as unknown as jest.Mock;
 };
 
 describe("the acknowledge page route", () => {
@@ -178,8 +239,9 @@ describe("the acknowledge page route", () => {
       .mockResolvedValue(Protocol.HTTPS);
   });
 
-  test("is registered", () => {
+  test("is registered, and so is the button it posts to", () => {
     expect(mockRouter.match("GET", ACKNOWLEDGE_PAGE_ROUTE)).toBeTruthy();
+    expect(mockRouter.match("POST", ACKNOWLEDGE_ROUTE)).toBeTruthy();
   });
 
   describe("an alert", () => {
@@ -443,15 +505,36 @@ describe("the acknowledge page route", () => {
   });
 
   describe("when the timeline row does not exist", () => {
-    test("refuses rather than rendering", async () => {
+    /*
+     * A page that says so and what to do, never the JSON of "Invalid item
+     * Id", and no acknowledge page for a notification that is not there
+     * (#11056).
+     */
+    test("says the page is not available, with what to do, and offers no Acknowledge", async () => {
       jest
         .spyOn(UserOnCallLogTimelineService, "findOneById")
         .mockResolvedValue(null);
+      jest
+        .spyOn(DatabaseConfig, "getHost")
+        .mockResolvedValue(new Hostname("oneuptime.example.com"));
+      jest
+        .spyOn(DatabaseConfig, "getHttpProtocol")
+        .mockResolvedValue(Protocol.HTTPS);
 
       await callRoute(ACKNOWLEDGE_PAGE_ROUTE, ObjectID.generate().toString());
 
-      expect(Response.render).not.toHaveBeenCalled();
-      expect(Response.sendErrorResponse).toHaveBeenCalledTimes(1);
+      expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+      expect(renderedPath()).toBe(
+        "/usr/src/Common/Server/Views/ViewMessage.ejs",
+      );
+
+      const variables: JSONObject = renderedVariables();
+
+      expect(variables["title"]).toBe(ON_CALL_LINK_PAGE_NOT_AVAILABLE_TITLE);
+      expect(variables["message"]).toBe(
+        ON_CALL_LINK_PAGE_NOT_AVAILABLE_MESSAGE,
+      );
+      expect(variables["acknowledgeUrl"]).toBeUndefined();
     });
   });
 });
@@ -484,17 +567,14 @@ describe("the acknowledge route", () => {
       triggeredByAlertId: alertId,
     });
 
-    jest
-      .spyOn(UserOnCallLogTimelineService, "findOneById")
-      .mockResolvedValue(timelineItem);
-
-    const updateOneById: jest.Mock = jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
-      .mockResolvedValue(1) as unknown as jest.Mock;
+    const updateOneBy: jest.Mock = givenNotification(timelineItem);
 
     await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
 
-    expect(updateOneById).toHaveBeenCalledTimes(1);
+    expect(updateOneBy).toHaveBeenCalledTimes(1);
+    expect(timelineItem.status).toBe(UserNotificationStatus.Acknowledged);
+    expect(timelineItem.isAcknowledged).toBe(true);
+    expect(timelineItem.acknowledgedAt).toBeInstanceOf(Date);
 
     const redirect: jest.Mock = Response.redirect as unknown as jest.Mock;
 
@@ -508,16 +588,12 @@ describe("the acknowledge route", () => {
     const episodeId: ObjectID = ObjectID.generate();
     const projectId: ObjectID = ObjectID.generate();
 
-    jest.spyOn(UserOnCallLogTimelineService, "findOneById").mockResolvedValue(
+    givenNotification(
       buildTimelineItem({
         projectId: projectId,
         triggeredByAlertEpisodeId: episodeId,
       }),
     );
-
-    jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
-      .mockResolvedValue(1);
 
     await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
 
@@ -532,16 +608,12 @@ describe("the acknowledge route", () => {
     const episodeId: ObjectID = ObjectID.generate();
     const projectId: ObjectID = ObjectID.generate();
 
-    jest.spyOn(UserOnCallLogTimelineService, "findOneById").mockResolvedValue(
+    givenNotification(
       buildTimelineItem({
         projectId: projectId,
         triggeredByIncidentEpisodeId: episodeId,
       }),
     );
-
-    jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
-      .mockResolvedValue(1);
 
     await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
 
@@ -576,36 +648,168 @@ describe("the acknowledge route", () => {
 
     jest.spyOn(AlertService, "findOneById").mockResolvedValue(alert);
 
-    const updateOneById: jest.Mock = jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
+    const updateOneBy: jest.Mock = jest
+      .spyOn(UserOnCallLogTimelineService, "updateOneBy")
       .mockResolvedValue(1) as unknown as jest.Mock;
 
     await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
 
-    expect(updateOneById).not.toHaveBeenCalled();
+    expect(updateOneBy).not.toHaveBeenCalled();
     expect(renderedPath()).toContain("ViewMessage.ejs");
 
     const variables: JSONObject = renderedVariables();
 
+    /*
+     * In the words the acknowledge page itself now says it with
+     * (OnCallAcknowledgePage, issue #6706): whose answer it was, not that
+     * "this notification" was acknowledged.
+     */
     expect(variables["title"]).toBe(
-      "Notification Already Acknowledged - CPU above 90% on prod-web-1",
+      "Already acknowledged - CPU above 90% on prod-web-1",
     );
+    expect(variables["message"]).toBe("You already acknowledged this alert.");
+    expect(variables["statusIcon"]).toBe("check");
     expect(variables["viewDetailsText"]).toBe("View Alert");
     expect(detailValue(variables, "Severity")).toBe("Critical");
   });
 
-  test("refuses a notification that points at nothing", async () => {
-    jest
-      .spyOn(UserOnCallLogTimelineService, "findOneById")
-      .mockResolvedValue(buildTimelineItem({}));
+  /*
+   * Issue #7082: the acknowledgement is written once, at the status and the
+   * version read. A second press - the button pressed twice, the link
+   * opened on two phones - landing between this press's read and its write
+   * acknowledges nothing again: this press is told what the page says now.
+   */
+  test("a second press landing between this one's read and its write: told it is acknowledged already, and acknowledged once", async () => {
+    const alertId: ObjectID = ObjectID.generate();
+    const timelineItem: UserOnCallLogTimeline = buildTimelineItem({
+      triggeredByAlertId: alertId,
+    });
+
+    const alert: Alert = new Alert();
+    alert.title = "CPU above 90% on prod-web-1";
+    alert.createdAt = RAISED_AT;
+    jest.spyOn(AlertService, "findOneById").mockResolvedValue(alert);
 
     jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
-      .mockResolvedValue(1);
+      .spyOn(UserOnCallLogTimelineService, "findOneById")
+      .mockResolvedValue(timelineItem);
+
+    let pressedMeanwhile: boolean = false;
+
+    const updateOneBy: jest.Mock = jest
+      .spyOn(UserOnCallLogTimelineService, "updateOneBy")
+      .mockImplementation((async (updateBy: UpdateOneByInput) => {
+        if (!pressedMeanwhile) {
+          // The other press lands first, and moves the version on.
+          pressedMeanwhile = true;
+          updateNotificationWhileStill(timelineItem, {
+            query: {
+              _id: updateBy.query["_id"],
+              status: timelineItem.status,
+              version: timelineItem.version,
+            },
+            data: {
+              status: UserNotificationStatus.Acknowledged,
+              statusMessage: "Notification Acknowledged",
+              isAcknowledged: true,
+              acknowledgedAt: RAISED_AT,
+            },
+          });
+        }
+
+        return updateNotificationWhileStill(timelineItem, updateBy);
+      }) as never) as unknown as jest.Mock;
 
     await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
 
+    // This press's write found the notification moved on, read it again: acknowledged.
+    expect(updateOneBy).toHaveBeenCalledTimes(1);
+    expect(timelineItem.acknowledgedAt).toBe(RAISED_AT);
     expect(Response.redirect).not.toHaveBeenCalled();
-    expect(Response.sendErrorResponse).toHaveBeenCalledTimes(1);
+    expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+    expect(renderedPath()).toContain("ViewMessage.ejs");
+    // When the other press acknowledged it, in the person's own time zone, kept on one line.
+    expect(renderedVariables()["message"]).toBe(
+      `You already acknowledged this alert on ${"Jan 15, 2026, 4:30 AM EST"
+        .split(" ")
+        .join(ON_CALL_PASS_ON_NO_BREAK_SPACE)}.`,
+    );
+  });
+
+  test("a notification that keeps changing under every try: the press is told to try again, and nothing is claimed", async () => {
+    const timelineItem: UserOnCallLogTimeline = buildTimelineItem({
+      triggeredByAlertId: ObjectID.generate(),
+    });
+
+    jest
+      .spyOn(UserOnCallLogTimelineService, "findOneById")
+      .mockResolvedValue(timelineItem);
+
+    const updateOneBy: jest.Mock = jest
+      .spyOn(UserOnCallLogTimelineService, "updateOneBy")
+      .mockImplementation((async () => {
+        // Something else writes it every time, just before.
+        timelineItem.version = (timelineItem.version || 0) + 1;
+        return 0;
+      }) as never) as unknown as jest.Mock;
+
+    await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
+
+    expect(updateOneBy).toHaveBeenCalledTimes(MAX_NOTIFICATION_WRITE_ATTEMPTS);
+    expect(timelineItem.isAcknowledged).toBeFalsy();
+    expect(Response.redirect).not.toHaveBeenCalled();
+    expect(Response.render).not.toHaveBeenCalled();
+
+    const sendErrorResponse: jest.Mock =
+      Response.sendErrorResponse as unknown as jest.Mock;
+
+    expect(sendErrorResponse).toHaveBeenCalledTimes(1);
+    expect((sendErrorResponse.mock.calls[0]?.[2] as Error).message).toBe(
+      ON_CALL_NOTIFICATION_NOT_ACKNOWLEDGED_MESSAGE,
+    );
+  });
+
+  test.each([
+    UserNotificationStatus.Sending,
+    UserNotificationStatus.Error,
+    UserNotificationStatus.NotAnswered,
+    UserNotificationStatus.PassedOn,
+  ])(
+    "a notification at %s is acknowledged, and opens the record",
+    async (status: UserNotificationStatus) => {
+      const timelineItem: UserOnCallLogTimeline = buildTimelineItem({
+        triggeredByAlertId: ObjectID.generate(),
+        status: status,
+      });
+
+      givenNotification(timelineItem);
+
+      await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
+
+      expect(timelineItem.status).toBe(UserNotificationStatus.Acknowledged);
+      expect(Response.redirect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  /*
+   * Acknowledged, with no record to open: said so, where it was answered
+   * "Invalid item Id" after the page was acknowledged (#11056).
+   */
+  test("a notification that points at nothing is acknowledged and says so, with nothing to open", async () => {
+    const timelineItem: UserOnCallLogTimeline = buildTimelineItem({});
+    const updateOneBy: jest.Mock = givenNotification(timelineItem);
+
+    await callRoute(ACKNOWLEDGE_ROUTE, ObjectID.generate().toString());
+
+    expect(updateOneBy).toHaveBeenCalledTimes(1);
+    expect(timelineItem.isAcknowledged).toBe(true);
+    expect(Response.redirect).not.toHaveBeenCalled();
+    expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+    expect(renderedPath()).toBe("/usr/src/Common/Server/Views/ViewMessage.ejs");
+    expect(renderedVariables()).toEqual({
+      title: ON_CALL_LINK_ACKNOWLEDGED_TITLE,
+      message: ON_CALL_LINK_ACKNOWLEDGED_MESSAGE,
+      statusIcon: "check",
+    });
   });
 });

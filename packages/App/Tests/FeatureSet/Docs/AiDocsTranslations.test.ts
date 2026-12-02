@@ -314,7 +314,14 @@ function englishBoldDrawings(
     }),
     ...spans
       .filter((span: string): boolean => {
-        return ACCOUNTS_LABELS[span] !== undefined;
+        /*
+         * Not where the page means something else by the word, such as
+         * Xen Orchestra's Read only role (OTHER_NAMES).
+         */
+        return (
+          ACCOUNTS_LABELS[span] !== undefined &&
+          !listed(OTHER_NAMES, page).includes(span)
+        );
       })
       .map((span: string): [string, string] => {
         return [
@@ -1063,13 +1070,15 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 });
 
 describe("the helpers, on these pages' shapes", () => {
-  it("draw the AI and Code products from the Products menu's own keys", () => {
-    expect(drawnPath("en", ["Products", "AI", "Chat"])).toBe(
-      "**Products → AI → Chat**",
+  it("draw the AI & Code products from the Products menu's own keys", () => {
+    expect(drawnPath("en", ["Products", "AI & Code", "AI Insights"])).toBe(
+      "**Products → AI & Code → AI Insights**",
     );
     expect(drawnPath("en", ["Products", "Code"])).toBe("**Products → Code**");
-    // The German menu reads "Chat" where no flat label of it exists.
-    expect(drawnPathSegment("de", ["Products", "AI", "Chat"], 2)).toBe("Chat");
+    // The German menu names the merged AI & Code group and AI Insights from its locale.
+    expect(
+      drawnPathSegment("de", ["Products", "AI & Code", "AI Insights"], 1),
+    ).toBe("KI & Code");
     // A Persian path is a bold span per segment.
     expect(drawnPath("fa", ["Products", "Code"])).toBe(
       `**${drawnPathSegment("fa", ["Products", "Code"], 0)}** > **${drawnPathSegment("fa", ["Products", "Code"], 1)}**`,
@@ -1077,16 +1086,13 @@ describe("the helpers, on these pages' shapes", () => {
   });
 
   /*
-   * "Products → Code" names the menu's Code group, and Code, its one
-   * product: a page names the two as one only while every menu reads them
-   * alike.
+   * "AI & Code" holds both AI Insights and Code in every language, and
+   * drawnMenuGroup / drawnMenuItem read each from its Dashboard locale key.
    */
-  it("read the Code group and its one product alike in every language", () => {
+  it("read the AI & Code group and Code product from every language's locale", () => {
     for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
-      expect({
-        language,
-        product: drawnMenuItem(language, "Code"),
-      }).toEqual({ language, product: drawnMenuGroup(language, "Code") });
+      expect(drawnMenuGroup(language, "AI & Code").length).toBeGreaterThan(0);
+      expect(drawnMenuItem(language, "Code").length).toBeGreaterThan(0);
     }
   });
 
@@ -1144,4 +1150,37 @@ describe("the helpers, on these pages' shapes", () => {
       }
     }
   });
+});
+
+/*
+ * Issue #6529: what a long task's page shows - its first turn and its
+ * newest, and how many turns are not shown - said in every language, with
+ * the numbers the English sentence states (AiDocsFacts holds them to
+ * MAX_TURNS_PER_TASK, and the turns Show earlier turns adds each time,
+ * #7128, to MAX_EARLIER_TURNS_PER_READ) on the translated line beside it,
+ * in the language's own digits.
+ */
+describe("a long task's page, in every language", () => {
+  const english: Array<string> = englishPage(CODE_PAGE).split("\n");
+  const lineIndex: number = english.findIndex((line: string): boolean => {
+    return line.includes("turns shows its first turn and its newest");
+  });
+
+  it("is said on one line of the English page", () => {
+    expect(lineIndex).toBeGreaterThan(0);
+    expect(numbersIn(english[lineIndex]!)).toEqual(["199", "200", "50"]);
+  });
+
+  it.each(LANGUAGES)(
+    "%s states the same numbers on that line",
+    (language: string) => {
+      const translated: string = readPage(language, CODE_PAGE).split("\n")[
+        lineIndex
+      ]!;
+
+      expect(numbersIn(translated)).toEqual(
+        expect.arrayContaining(numbersIn(english[lineIndex]!)),
+      );
+    },
+  );
 });

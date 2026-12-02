@@ -1,6 +1,6 @@
 # Advarsler – Oversigt
 
-En advarsel gør dit team opmærksom på et problem, der skal undersøges, før dine brugere opdager det: en disk, der er ved at blive fuld, et certifikat, der snart udløber, en fejlrate, der kryber op. Den kan tilkalde den, der har vagt, og give dens ejere besked, men den vises aldrig på en statusside og giver aldrig dine abonnenter besked. Denne side forklarer, hvor advarsler kommer fra, hvor de findes i dashboardet, og hvordan dit team arbejder med dem.
+En advarsel gør dit team opmærksom på et problem, der skal undersøges, før dine brugere opdager det: en disk, der er ved at blive fuld, et certifikat, der snart udløber, en fejlrate, der kryber op. Den kan tilkalde den, der har vagt, og give dens ejere besked, men den vises aldrig på en statusside og giver aldrig dine abonnenter besked. Denne side forklarer, hvor advarsler kommer fra, hvor de findes i dashboardet, og hvordan dit team arbejder med dem. Er du i tvivl om, hvorvidt et problem er en advarsel eller en hændelse? [Hvilken skal jeg bruge?](/docs/introduction/which-one#hændelse-advarsel-eller-en-anden-slags-problem) stiller dem op side om side.
 
 :::cards
 - [Advarsler og hændelser](#advarsler-og-hændelser): Hvilken af dem et problem skal være, og hvordan de to hænger sammen.
@@ -33,7 +33,7 @@ Begge registrerer et problem, og begge kan tilkalde den, der har vagt. Forskelle
 | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **Hvad det er**              | Et problem, dit team skal undersøge, før brugerne rammes | Et problem, der rammer dine brugere, som et udfald |
 | **På statussider**           | Aldrig                                                 | Kan vises og giver abonnenter besked              |
-| **Noter**                    | Private noter, kun for dit team                        | Offentlige noter til kunder og private noter      |
+| **Noter**                    | Private noter, kun for dem, der kan se advarslen                        | Offentlige noter til kunder og private noter      |
 | **Starttilstande**           | **Identificeret**, **Bekræftet**, **Løst**                | **Identificeret**, **Bekræftet**, **Løst**           |
 | **Startalvorsgrader**        | **Høj**, **Lav**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Numre i et nyt projekt**   | `ALT-42` og `AE-42` for episoder                       | `INC-42` og `IE-42` for episoder                  |
@@ -47,8 +47,8 @@ Udløs en advarsel, når dit team bør kigge, før nogen udenfor opdager noget, 
 - **Spørg AI.** Bed om en advarsel i [Spørg AI](/docs/ai/ask-ai): den opretter den som dig, knyttet til den ressource, hvis side du spurgte fra, fx en værts. For at registrere et problem, som nogen allerede tager sig af, eller som allerede er overstået, så bed om den bekræftet eller løst: den starter i den tilstand og tilkalder ingen. Se [Oprettet allerede bekræftet eller løst](#oprettet-allerede-bekræftet-eller-løst).
 - **En SLO's forbrugsrate.** En forbrugsrateregel kan oprette en advarsel, når en SLO bruger sit fejlbudget for hurtigt. Se [Forbrugsrateadvarsler og -hændelser](/docs/slo/burn-rate-alerts).
 - **Netværkslokationer og sikkerhedsbegivenheder.** En netværkslokation, der er sat til at advare, når den er usund, åbner en advarsel, når dens samlede tilstand ikke længere er operationel, og dine detektionsregler for sikkerhedsbegivenheder åbner også advarsler. Se [Netværkslokationer (tilstandsoversigt og oppetid)](/docs/monitor/network-sites) og [Sikkerhedsbegivenheder (SIEM)](/docs/telemetry/security-events).
-- **En tilkaldelse.** `/oneuptime page` i Slack eller Microsoft Teams, alle steder undtagen en hændelses eller en advarsels egen kanal, åbner en advarsel med din besked som titel og tilkalder de personer, du nævner. Et workflows tilkaldelsesblokke gør det samme med den titel og besked, du giver dem. Se [Tilkald nogen fra Slack](/docs/workspace-connections/slack#tilkald-nogen-fra-slack) og [Paging](/docs/workflows/components#paging).
-- **API'et, Terraform og workflows.** Advarsler er en almindelig ressource: `/api/alert`, Terraform-ressourcen `oneuptime_alert` og et workflows trin **Create One Alert**.
+- **En tilkaldelse.** `/oneuptime page` i Slack eller Microsoft Teams, alle steder undtagen en hændelses eller en advarsels egen kanal, åbner en advarsel med din besked som titel og tilkalder de personer, du nævner. En arbejdsgangs tilkaldelsesblokke gør det samme med den titel og besked, du giver dem. Se [Tilkald nogen fra Slack](/docs/workspace-connections/slack#tilkald-nogen-fra-slack) og [Paging](/docs/workflows/components#paging).
+- **API'et, Terraform og arbejdsgange.** Advarsler er en almindelig ressource: `/api/alert`, Terraform-ressourcen `oneuptime_alert` og en arbejdsgangs trin **Opret Advarsel (én post)**.
 
 ## Hvor advarsler findes i dashboardet
 
@@ -58,10 +58,10 @@ Udløs en advarsel, når dit team bør kigge, før nogen udenfor opdager noget, 
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Advarsler**     | **Alle advarsler** og **Aktive advarsler**, hvis røde mærke tæller de advarsler, der endnu ikke er løst.                    |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterede advarsler samlet i ét problem at arbejde på. |
-| **AI**            | **Indsigter**, **Protokoller** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
+| **AI**            | **Indsigter**, **Aktivitet** og **Indstillinger**: hvad OneUptime AI har lært af dine advarsler, alt, hvad den har gjort, og hvad den må gøre. |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, alt efter hvad projektet har forbundet, eller **Forbind et arbejdsområde**, når det har ingen af dem. |
-| **Regler**        | **Grupperingsregler**, **Vagtregler**, **Hændelsesregler**, **Ejerregler**, **Runbook-regler**, **Privatlivsregler**, **Etiketregler**, **Påmindelsesregler**. |
-| **Indstillinger** | **Advarselsstatus**, **Advarselsalvor**, **Noteskabeloner**, **Brugerdefinerede felter**, **Målinger**, **Medlemskab af episoder**, **Nummerering**. |
+| **Regler** | **Alle regler**, **Grupperingsregler**, **Vagtregler**, **Hændelsesregler**, **Ejerregler**, **Runbook-regler**, **Privatlivsregler**, **Etiketregler**, **Påmindelsesregler**, **Auditlogs**. |
+| **Indstillinger** | **Tilstande og alvorlighed**, **Skabeloner og felter**, **Nummerering**, **Dataopbevaring**. |
 
 **Advarsler** og **Episoder** er åbne; **AI**, **Arbejdsområde**, **Regler**, **Indstillinger** og **Udvikler** er foldet sammen fra start, og en sektion åbner af sig selv, når du er på en af dens sider. Konfigurationen af advarsler ligger her, ikke i **Projektindstillinger**.
 
@@ -82,7 +82,7 @@ Udfyld **Titel**, og vælg en **Advarselsalvor**; begge er påkrævede. Tilføj 
 
 ### Vælg, hvad den berører, og hvem der tilkaldes
 
-Klik på **Næste** for at komme til **Ressourcer og vagt**. Vælg den **Overvågning**, den handler om, og eventuelle **Andre berørte ressourcer**, som hosts, netværksenheder, Kubernetes-klynger eller tjenester. Under **Vagtpolitik** vælger du de politikker, der skal køre, når advarslen oprettes.
+Klik på **Næste** for at komme til **Ressourcer og vagt**. Vælg den **Monitor**, den handler om, og eventuelle **Andre berørte ressourcer**, som hosts, netværksenheder, Kubernetes-klynger eller tjenester. Under **Vagtpolitik** vælger du de politikker, der skal køre, når advarslen oprettes.
 
 ### Opret den
 
@@ -95,16 +95,18 @@ Lader du **Indledende tilstand** være tom, starter advarslen, hvor enhver ny ad
 
 I det øjeblik en advarsel oprettes, gennemgår OneUptime disse trin i denne rækkefølge:
 
-1. **Den får et nummer og en tilstand.** Advarselsnummeret kommer fra en tæller pr. projekt og vises med dit præfiks (`ALT-42`). Advarslen starter i din oprettelsestilstand, medmindre formularen, API'et, et workflow eller Spørg AI valgte en anden.
+1. **Den får et nummer og en tilstand.** Advarselsnummeret kommer fra en tæller pr. projekt og vises med dit præfiks (`ALT-42`). Advarslen starter i din oprettelsestilstand, medmindre formularen, API'et, en arbejdsgang eller Spørg AI valgte en anden.
 2. **Privatlivsregler kører først**, så alt efter dem ved, om advarslen er privat.
-3. **Feedet og dine chatværktøjer hører om den.** En post **Advarsel oprettet** skrives i **Advarsel Feed**, og de kanaler, dine Slack- og Microsoft Teams-regler nævner, får besked; en regel kan oprette en kanal til advarslen.
-4. **Ejere og etiketter tilføjes**: dem, monitorens kriterier eller forespørgslen nævner, derefter dem fra matchende ejer- og etiketregler.
+3. **Ejere og etiketter tilføjes**: dem, monitorens kriterier eller forespørgslen nævner, derefter dem fra matchende ejer- og etiketregler.
+4. **Feedet og dine chatværktøjer hører om den.** En post **Advarsel oprettet** skrives i **Advarselsfeed** som feedets første post, og de kanaler, dine Slack- og Microsoft Teams-regler nævner, får besked; en regel kan oprette en kanal til advarslen. Reglerne ser de ejere og etiketter, advarslen blev oprettet med, så en regel, der spørger, hvem der ejer en advarsel, eller hvilke etiketter den har, også slår den op. Det, der i mellemtiden er sagt om advarslen, f.eks. de netop tilføjede ejere, følger efter **Advarsel oprettet** i de kanaler.
 5. **Vagtregler tilføjer deres politikker**, derefter starter runbook-regler de runbooks, der matcher.
 6. **Vagtpolitikker kører.** Hver politik på advarslen tilkalder sine personer parallelt; at én fejler, stopper ikke de andre. Derefter erklærer den første matchende hændelsesregel en hændelse ud fra advarslen, med det samme eller når dens ventetid er gået.
 7. **Grupperingsregler lægger den i en episode**, når en af dem matcher. Se [Advarselsepisoder og grupperingsregler](/docs/alerts/episodes).
 8. **Påmindelser planlægges**, når en påmindelsesregel matcher, og **OneUptime AI** undersøger advarslen, når **Undersøg nye advarsler** er slået til under **Advarsler → AI → Indstillinger**, og retter den, når **Ret nye advarsler automatisk** er slået til. Se [AI SRE](/docs/ai/ai-sre).
 
-Et baggrundsjob giver advarslens ejere besked inden for et minut, og workflow-udløseren **On Create Alert** starter ethvert workflow, der bygger på den.
+Et baggrundsjob giver advarslens ejere besked omkring et minut efter, at den er oprettet, alle de ejere, den har til den tid, og arbejdsgangsudløseren **Ved oprettelse: Advarsel** starter enhver arbejdsgang, der bygger på den.
+
+For at gøre personer og teams til advarslens ejere, når den oprettes, så denne besked når dem og ikke Projektejere, giver du dem med ved oprettelsen: over API'et sender du deres id'er i `miscDataProps` som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }` med `POST /api/alert`; i en arbejdsgang vælger du dem under **Ejer-brugere** og **Ejer-teams** i **Opret Advarsel (én post)**; over MCP giver du `ownerUsers` og `ownerTeams` til `create_alert`. En anmodning, hvis afsender ikke må tilføje de ejere, afvises, før noget gemmes. Ejere, som en separat anmodning tilføjer efter oprettelsen, hører kun om den, hvis de er tilføjet inden for det minut.
 
 ### Oprettet allerede bekræftet eller løst
 
@@ -124,32 +126,32 @@ Dens regler, dens ejere, dens feed og dens første tilstand sker stadig i begge 
 - **Skift tilstand til**, i menuen **⋯** ved siden af dem, flytter den til en af dine egne tilstande, som "Under undersøgelse".
 - **Erklær hændelse** åbner en ny hændelse, udfyldt på forhånd fra advarslen, når det viser sig, at problemet rammer brugerne. Se [Tilknyttede advarsler](/docs/incidents/linked-alerts).
 
-Et skift til en anden tilstand beder dig bekræfte, med en valgfri privat note foldet sammen under **Tilføj en privat note**. Hvad hver tilstand gør, står på [Advarselstilstande og alvorsgrader](/docs/alerts/states-and-severities).
+Et skift til en anden tilstand beder dig bekræfte, med en valgfri privat note foldet sammen under **Tilføj en privat note**. Når du løser den fra dens hoved, er **Tilføj grundårsagen** også foldet sammen: hvorfor den skete, som bliver advarslens grundårsag, og som OneUptime AI's undersøgelse af den holdes op mod. Hvad hver tilstand gør, står på [Advarselstilstande og alvorsgrader](/docs/alerts/states-and-severities).
 
-Mens du arbejder med den, skriver du det, du lærer, ned som **Private noter**, udfylder dens sider **Grundårsag** og **Afhjælpning** og tilføjer **Ejere**. Menuen **Handlinger** i **Advarsel Feed** kører også en runbook med **Execute Runbook** eller tilkalder flere personer med **Udfør vagtpolitik**.
+Mens du arbejder med den, skriver du det, du lærer, ned som **Private noter**, udfylder dens sider **Grundårsag** og **Afhjælpning** og tilføjer **Ejere**. Menuen **Handlinger** i **Advarselsfeed** kører også en runbook med **Kør runbook** eller tilkalder flere personer med **Udfør vagtpolitik**.
 
 ## Hvad hver side af en advarsel viser
 
 | Sektion i sidemenuen | Sider                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
 | **Oversigt** | **Oversigt** og **Tilstandstidslinje** |
-| **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpning**, **Runbooks**, **Tilknyttede hændelser** |
+| **Undersøgelse** | **Beskrivelse**, **Grundårsag**, **Afhjælpning**, **Runbooks**, **Tilknyttede hændelser**, **Private noter** |
 | **Team** | **Vagtudførelser** og **Ejere**: hvem der blev tilkaldt for advarslen, og hvem der ejer den |
-| **Notifikationer**      | **Notifikationslogs** og **AI-logs**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
-| **Noter**   | **Private noter**                                                                                           |
-| **Udvikler**         | **Terraform**, **API**, **CLI** og **AI-assistenter**: advarslen styret fra kode                            |
+| **Notifikationer**      | **Notifikationslogs** og **AI-aktivitet**: hver besked, der er sendt om advarslen, og alt, hvad AI gjorde for den |
+| **Udvikler**         | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: advarslen styret fra kode                            |
 | **Avanceret** | **Brugerdefinerede felter**, **Indstillinger**, **Auditlogs**, **Slet advarsel** |
 
-**Oversigt**, **Undersøgelse**, **Team** og **Noter** er åbne; de andre sektioner er foldet sammen, indtil du klikker på dem.
+**Oversigt**, **Undersøgelse** og **Team** er åbne; de andre sektioner er foldet sammen, indtil du klikker på dem.
 
-- **Oversigt** — hovedet nævner advarslens **Ejere**, teams først, ved siden af dens monitor og episode. Feltet **Oprettet** viser, hvornår og af hvad den blev oprettet, to andre, hvor lang tid det tog at bekræfte og løse advarslen; hvor længe den har varet, står først i hovedet. Kortet **Hvad der skete** står øverst på siden — advarslens beskrivelse og dens **Grundårsag** — derefter kortet **OneUptime AI** med **Spørg OneUptime AI** nederst, og **Advarsel Feed** registrerer alt, hvad der skete med advarslen. Ved siden af dem står kortet **Berørte ressourcer**, kortet **Advarselsdetaljer** og advarslens målinger.
+- **Oversigt** — hovedet nævner advarslens **Ejere**, teams først, ved siden af dens monitor og episode. Feltet **Oprettet** viser, hvornår og af hvad den blev oprettet, to andre, hvor lang tid det tog at bekræfte og løse advarslen; hvor længe den har varet, står først i hovedet. Kortet **Hvad der skete** står øverst på siden — advarslens beskrivelse og dens **Grundårsag** — derefter kortet **OneUptime AI** med **Spørg OneUptime AI** nederst, og **Advarselsfeed** registrerer alt, hvad der skete med advarslen. Når en monitor har oprettet advarslen, nævner **Evalueringsdetaljer** under grundårsagen de filtre, der matchede, og hvad hvert fandt, og **Vis detaljer** tilføjer et uddrag af svaret og selve kontrollen. Se [Hvad en hændelse eller advarsel beholder af kontrollen](/docs/monitor/criteria-and-statuses#hvad-en-hændelse-eller-advarsel-beholder-af-kontrollen). Når en metrikmonitor har oprettet advarslen, viser dens telemetrikort de metrikker, monitoren overvågede, omkring advarslens start, med den værdi, monitoren sammenlignede dem med, tegnet som en linje og advarslens egne øjeblikke markeret: vælg et andet tidsinterval, træk hen over en graf for at zoome ind, eller skift og tilføj metrikker lige dér, og de andre faner følger det samme interval. Når en log-, spor- eller undtagelsesmonitor har oprettet den, viser kortet det, monitorens forespørgsel fandt i det vindue, den evaluerede: vælg et andet interval omkring advarslen, eller dit eget, og alle faner følger med; træk hen over volumengrafen for at zoome ind, og **Nulstil** går tilbage til det, monitoren så. Ved siden af dem står kortet **Berørte ressourcer**, kortet **Advarselsdetaljer** og advarslens målinger.
 - **Tilstandstidslinje** — hver tilstand, advarslen har været i, hvornår og hvor længe. Se [Tilstandstidslinjen](/docs/alerts/states-and-severities#tilstandstidslinjen).
+- **Beskrivelse**, **Grundårsag**, **Afhjælpning** — tre Markdown-sider. Siden Grundårsag viser også metrikkerne bag advarslen, som oversigtens telemetrikort gør, så du kan læse dem over ethvert interval omkring advarslen, mens du skriver ned, hvorfor den blev udløst. Når advarslen ikke har gemt et øjebliksbillede af et metriktjek (en, der er oprettet i hånden på en metrikmonitor, for eksempel), viser siden den monitors metrikker, som monitoren læser dem nu, og siger det.
 - **Tilknyttede hændelser** — de hændelser, advarslen er en del af, med **Tilknyt hændelse** og **Erklær hændelse**.
 - **Indstillinger** — **Hvem kan se denne advarsel** med kontakten **Privat advarsel** og **Påmindelser** med **Send påmindelser**. Hver kontakt gemmer i det øjeblik, du slår den om.
 
 ## Private advarsler
 
-En privat advarsel ses kun af dens ejere, det vil sige ejerbrugerne og medlemmerne af dens ejerteams, og af dit projekts administratorer og ejere. Ingen andre i projektet kan åbne den.
+En privat advarsel ses kun af dens ejere, det vil sige ejerbrugerne og medlemmerne af dens ejerteams, og af Projektadministratorer og Projektejere. Ingen andre i projektet kan åbne den.
 
 Gør en advarsel privat med **Privat advarsel** under **Flere felter** på oprettelsesformularen eller i en monitors kriterier, med **Advarsler → Regler → Privatlivsregler** eller senere på dens side **Indstillinger**, som spørger **Gør denne advarsel privat?**, før den skjuler advarslen. Er du ikke en af de personer, mister du også selv adgangen.
 
@@ -157,9 +159,10 @@ En episode, som en privat advarsel åbner, er ikke privat, så den viser aldrig 
 
 ## Hvem der hører om en advarsel
 
-- **Vagten.** Advarslens vagtpolitikker tilkalder deres personer, hver på den måde, de har sat det op under **Brugerindstillinger → Vagtregler** på fanen **Advarsler**. Svarer man på tilkaldelsen, bekræftes advarslen, og tilkaldelsen stopper.
-- **Dens ejere.** Via e-mail, medmindre de har valgt andre kanaler under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Advarsler**: **Advarsel oprettet**, **Advarselstilstand ændret** og **Påmindelse om advarsel** er slået til som standard, og **Advarselsnote offentliggjort** og **Tilføjet som advarselsejer** er slået fra, indtil nogen slår dem til. En advarsel uden ejere giver i stedet projektets ejere besked.
+- **Vagten.** Advarslens vagtpolitikker tilkalder deres personer, hver på den måde, de har sat det op under **Brugerindstillinger → Sådan når man mig** på fanen **Advarsler**. Svarer man på tilkaldelsen, bekræftes advarslen, og tilkaldelsen stopper.
+- **Dens ejere.** Via e-mail, medmindre de har valgt andre kanaler under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Advarsler**: **Advarsel oprettet**, **Advarselstilstand ændret** og **Påmindelse om advarsel** er slået til som standard, og **Advarselsnote offentliggjort** og **Tilføjet som advarselsejer** er slået fra, indtil nogen slår dem til. En advarsel uden ejere giver i stedet Projektejere besked. Den, som advarslens vagttilkald allerede har nået, får ikke besked igen om, at den er oprettet. Hvis OneUptime stopper, mens den sender en notifikation, får de personer, den endnu ikke var nået til, den, når OneUptime er tilbage, et par minutter forsinket, og ingen får den to gange.
 - **Dine chatværktøjer.** **Advarsler → Arbejdsområde** rummer de Slack- og Microsoft Teams-regler, der slår advarsler og episoder op i kanaler. Se [Slack](/docs/workspace-connections/slack) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **Hvem fik besked.** En advarsels **Oversigt** har et kort, **Hvem fik besked**: hvem OneUptime gav besked om advarslen, hvordan, og hvad der mislykkedes, mens det skete, én linje pr. person og kanal, med hvert tilkald og hver notifikation under **Vis detaljer**. Det læser igen, så længe advarslen er åben, og viser kun det, du allerede kan læse: notifikationer, du ikke kan åbne, tælles og nævnes aldrig.
 
 ## Fejlfinding
 
@@ -172,7 +175,7 @@ Et kriterium holder én åben advarsel ad gangen. Indtil den advarsel er løst, 
 :::
 
 :::details En kollega kan åbne en advarsel, som jeg ikke kan finde
-Advarslen er sandsynligvis privat. Bed en projektadministrator om at tilføje dig som ejer eller om at slå **Privat advarsel** fra på advarslens side **Indstillinger**.
+Advarslen er sandsynligvis privat. Bed en Projektadministrator om at tilføje dig som ejer eller om at slå **Privat advarsel** fra på advarslens side **Indstillinger**.
 :::
 
 ## Næste skridt

@@ -70,6 +70,8 @@ import { getIpv6NetworkRateLimit } from "../../../Server/Utils/ClientIp";
 import IdentityRateLimit, {
   IDENTITY_RATE_LIMITED_MESSAGE,
   IdentityRateLimitBucket,
+  REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
+  SIGN_UP_RATE_LIMITED_MESSAGE,
   VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
 } from "../../../Server/Middleware/IdentityRateLimit";
 import VerificationCodeRateLimit, {
@@ -663,12 +665,6 @@ function everySurface(): Array<Surface> {
       refusal: IDENTITY_RATE_LIMITED_MESSAGE,
       namesAccount: true,
     }),
-    identitySurface(IdentityRateLimitBucket.WebAuthnChallenge, {
-      perResource: 30,
-      perClient: 150,
-      refusal: IDENTITY_RATE_LIMITED_MESSAGE,
-      namesAccount: true,
-    }),
     identitySurface(IdentityRateLimitBucket.Passkey, {
       perResource: 300,
       perClient: 300,
@@ -682,10 +678,30 @@ function everySurface(): Array<Surface> {
       refusal: IDENTITY_RATE_LIMITED_MESSAGE,
       namesAccount: false,
     }),
+    // An invitation's sign-up page names the invited address with its token.
+    identitySurface(IdentityRateLimitBucket.SignUpInvitation, {
+      perResource: 150,
+      perClient: 150,
+      refusal: IDENTITY_RATE_LIMITED_MESSAGE,
+      namesAccount: true,
+    }),
+    // A sign-up names the address it is for (#9816).
+    identitySurface(IdentityRateLimitBucket.SignUp, {
+      perResource: 10,
+      perClient: 150,
+      refusal: SIGN_UP_RATE_LIMITED_MESSAGE,
+      namesAccount: true,
+    }),
     identitySurface(IdentityRateLimitBucket.VerificationEmailResend, {
       perResource: 20,
       perClient: 20,
       refusal: VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
+      namesAccount: false,
+    }),
+    identitySurface(IdentityRateLimitBucket.RefreshToken, {
+      perResource: 300,
+      perClient: 300,
+      refusal: REFRESH_TOKEN_RATE_LIMITED_MESSAGE,
       namesAccount: false,
     }),
     verificationSurface(VerificationCodeRateLimitBucket.Verify),
@@ -717,6 +733,7 @@ function everySurface(): Array<Surface> {
     mcpOAuthSurface(McpOAuthRateLimitBucket.Register),
     mcpOAuthSurface(McpOAuthRateLimitBucket.Revoke),
     mcpOAuthSurface(McpOAuthRateLimitBucket.Consent),
+    mcpOAuthSurface(McpOAuthRateLimitBucket.McpRequest),
     runbookWebhookSurface(),
     publicMessageSurface(PublicMessageKind.StatusPageSignUp),
     publicMessageSurface(PublicMessageKind.StatusPageSignUp, true),

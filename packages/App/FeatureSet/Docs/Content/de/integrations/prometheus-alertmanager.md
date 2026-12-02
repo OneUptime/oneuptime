@@ -193,11 +193,11 @@ Klicken Sie auf den gestrichelten Baustein **Wählen Sie, was diesen Arbeitsabla
 
 ### Prüfen, ob die Benachrichtigung auslöst
 
-Klicken Sie auf **Komponente hinzufügen**, fügen Sie einen **If / Else**-Baustein hinzu und verbinden Sie den Punkt **Out** des Triggers damit. Setzen Sie **Value to check** auf `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** auf **is equal to** und **Compare with** auf `firing`.
+Klicken Sie auf **Komponente hinzufügen**, fügen Sie einen **Wenn / Sonst**-Baustein hinzu und verbinden Sie den Punkt **Ausgehend** des Triggers damit. Setzen Sie **Zu prüfender Wert** auf `{{local.components.webhook-1.returnValues.request-body.status}}`, **Vergleich** auf **ist gleich** und **Vergleichen mit** auf `firing`.
 
 ### Den Vorfall melden
 
-Fügen Sie einen **Create One Incident**-Baustein hinzu und verbinden Sie die Seite **Yes** des **If / Else**-Bausteins damit. Wählen Sie unter **Incident Template** eine Vorlage, die den Schweregrad und die zu alarmierenden Bereitschaftsrichtlinien festlegt (siehe [Vorfallvorlagen](/docs/incidents/settings#vorfall-vorlagen)). Setzen Sie in **JSON Object**, was von Alertmanager kommt:
+Fügen Sie einen **Vorfall erstellen (einzeln)**-Baustein hinzu und verbinden Sie die Seite **Ja** des **Wenn / Sonst**-Bausteins damit. Wählen Sie unter **Vorfallsvorlage** eine Vorlage, die den Schweregrad und die zu alarmierenden Bereitschaftsrichtlinien festlegt (siehe [Vorfallvorlagen](/docs/incidents/settings#vorfall-vorlagen)). Setzen Sie in **JSON-Objekt**, was von Alertmanager kommt:
 
 ```json
 {
@@ -206,14 +206,14 @@ Fügen Sie einen **Create One Incident**-Baustein hinzu und verbinden Sie die Se
 }
 ```
 
-Ohne Vorlage braucht **JSON Object** zusätzlich `incidentSeverityId`, die ID eines Vorfallschweregrads des Projekts.
+Ohne Vorlage braucht **JSON-Objekt** zusätzlich `incidentSeverityId`, die ID eines Vorfallschweregrads des Projekts.
 
 ### Den Workflow einschalten
 
 Schalten Sie oben im **Editor** **Aktiviert** ein. Ein ausgeschalteter Workflow antwortet Alertmanager mit `400`.
 :::
 
-Eine Ausführung bearbeitet eine Benachrichtigung und meldet also einen Vorfall, wie viele Warnungen die Benachrichtigung auch enthält. Eine Benachrichtigung mit `resolved` nimmt die Seite **No** des **If / Else**-Bausteins, an der nichts angeschlossen ist, die Ausführung endet also dort. Für einen Vorfall pro Warnung, bei der Erholung behoben, nutzen Sie den Monitor.
+Eine Ausführung bearbeitet eine Benachrichtigung und meldet also einen Vorfall, wie viele Warnungen die Benachrichtigung auch enthält. Eine Benachrichtigung mit `resolved` nimmt die Seite **Nein** des **Wenn / Sonst**-Bausteins, an der nichts angeschlossen ist, die Ausführung endet also dort. Für einen Vorfall pro Warnung, bei der Erholung behoben, nutzen Sie den Monitor.
 
 ## Alertmanager selbst überwachen
 
@@ -222,7 +222,7 @@ Keiner der beiden Wege bemerkt, wenn Prometheus oder Alertmanager nicht mehr arb
 :::steps
 ### Den Watchdog-Monitor anlegen
 
-Legen Sie einen zweiten Monitor für eingehende Anfragen an, namens `Alertmanager watchdog`. Setzen Sie den Filter seines ersten Kriteriums, das den Monitor als offline markiert, auf **Eingehende Anfrage**, **Not Recieved In Minutes**, `10`, und den Filter seines zweiten Kriteriums auf **Eingehende Anfrage**, **Recieved In Minutes**, `10`. Das Dashboard schreibt beide so. Kopieren Sie die **Heartbeat-URL** des neuen Monitors.
+Legen Sie einen zweiten Monitor für eingehende Anfragen an, namens `Alertmanager watchdog`. Setzen Sie den Filter seines ersten Kriteriums, das den Monitor als offline markiert, auf **Eingehende Anfrage**, **Nicht empfangen in Minuten**, `10`, und den Filter seines zweiten Kriteriums auf **Eingehende Anfrage**, **Empfangen in Minuten**, `10`. Das Dashboard schreibt beide so. Kopieren Sie die **Heartbeat-URL** des neuen Monitors.
 
 ### Die Watchdog-Warnung dorthin leiten
 
@@ -266,7 +266,7 @@ Ist die Watchdog-Warnung zehn Minuten lang nicht angekommen, geht der Watchdog-M
 - Der Vorfall des Kriteriums braucht **Vorfall automatisch beheben** unter **Weitere Felder**.
 - **Feld, das die Erholung signalisiert** muss `requestBody.alerts[*].status` sein und **Wert, der „wiederhergestellt“ bedeutet** genau `resolved`. Der Vergleich unterscheidet Groß- und Kleinschreibung.
 - Die Warnungen einer Benachrichtigung jenseits von **Max. Vorfälle pro Anfrage** werden gar nicht gelesen, ihre Erholungen gehen also auch verloren.
-- Eine Erholung, die in einem Schwall übersprungen wird (siehe unten), lässt ihren Vorfall für immer offen: Alertmanager wiederholt auslösende Warnungen, aber nie eine Erholung. Beheben Sie einen solchen Vorfall von Hand.
+- Eine Erholung, die übersprungen wird, weil zu viele Benachrichtigungen warteten (siehe unten), lässt ihren Vorfall für immer offen: Alertmanager wiederholt auslösende Warnungen, aber nie eine Erholung. Beheben Sie einen solchen Vorfall von Hand.
 :::
 
 :::details Es wird gar kein Vorfall eröffnet
@@ -285,8 +285,8 @@ Ein Verweis auf ein Feld, das die Benachrichtigung nicht hat, bleibt so stehen, 
 Gruppieren Sie Ihre Route nach weniger Labels oder erhöhen Sie `group_interval`, damit Alertmanager zusammengehörige Warnungen gemeinsam sendet. Ein niedrigeres **Max. Vorfälle pro Anfrage** begrenzt die Vorfälle einer Benachrichtigung, doch die Warnungen jenseits der Grenze werden nicht gelesen, ihre Erholungen gehen also auch verloren.
 :::
 
-:::details Manche Benachrichtigungen werden in einem Schwall übersprungen
-Erreicht eine neuere Anfrage einen Monitor, bevor eine frühere ausgewertet ist, wertet OneUptime nur die neuere aus, damit ein einzelner Absender einen Monitor nicht überlasten kann. Die letzte Benachrichtigung eines Schwalls wird immer ausgewertet, eine frühere zu anderen Warnungen kann aber übersprungen werden, denn Alertmanager sendet jede Gruppe an dieselbe URL. Erhöhen Sie `group_wait` und `group_interval`, um Benachrichtigungen zu verteilen. Setzen Sie bei einer selbst gehosteten Installation `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` in der Umgebung der OneUptime-App, damit jede Anfrage ausgewertet wird.
+:::details Ein Schwall von Benachrichtigungen
+Ein Monitor, dessen Kriterium nach einem Feld gruppiert, wie diese Anleitung es einrichtet, wertet jede Benachrichtigung, die er erhält, einzeln und in der Reihenfolge ihres Eingangs aus, sodass ein Schwall auslösender und behobener Warnungen den Vorfall jeder Warnung eröffnet und behebt. Bis zu 1.000 Benachrichtigungen oder 16 MB davon warten auf ihre Auswertung; darüber hinaus werden die ältesten wartenden übersprungen, und die Karte **Monitor-Zusammenfassung** nennt, wie viele. Erhöhen Sie `group_wait` und `group_interval`, um weniger, größere Benachrichtigungen zu senden. Ein Monitor ohne Gruppierung wertet nur die neueste Benachrichtigung aus, die auf ihn wartet.
 :::
 
 ## Sicherheit

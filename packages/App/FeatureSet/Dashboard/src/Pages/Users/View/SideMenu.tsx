@@ -66,7 +66,7 @@ const ON_CALL_MENU_ENTRIES: Array<OnCallMenuEntry> = [
   },
   {
     pageMapKey: PageMap.USER_VIEW_ON_CALL_RULES,
-    title: "On-Call Rules",
+    title: "How to Reach Me",
     icon: IconProp.BellRinging,
   },
 ];
@@ -88,11 +88,10 @@ const UserViewSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.User,
         },
-      ],
-    },
-    {
-      title: "Membership",
-      items: [
+        /*
+         * The teams this person is on, with their profile. They had a
+         * Membership section of their own, for this one entry (#9216).
+         */
         {
           link: {
             title: "Teams",
@@ -102,6 +101,16 @@ const UserViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           },
           icon: IconProp.Team,
+        },
+        {
+          link: {
+            title: "Effective Permissions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS] as Route,
+              { modelId: props.modelId },
+            ),
+          },
+          icon: IconProp.ShieldCheck,
         },
       ],
     },

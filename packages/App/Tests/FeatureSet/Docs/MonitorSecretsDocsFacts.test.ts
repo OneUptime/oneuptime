@@ -67,6 +67,9 @@ import path from "path";
 const PACKAGES_DIR: string = path.resolve(__dirname, "../../../..");
 
 const SECRET_FILLING_FILE: string = "App/FeatureSet/Telemetry/Utils/Monitor.ts";
+// Which secrets a Test Monitor run is filled in with, and hidden in its check by.
+const TEST_SECRETS_RULE_FILE: string =
+  "Common/Server/Utils/Monitor/MonitorCheckSecretValues.ts";
 const PROBE_INGEST_FILE: string =
   "App/FeatureSet/Telemetry/API/ProbeIngest/Monitor.ts";
 const SECRETS_PAGE_FILE: string =
@@ -369,7 +372,7 @@ describe("the fields that take a secret", () => {
 
     expect(ingest).toContain("MonitorUtil.populateSecrets(");
     expect(ingest).toContain(
-      "MonitorUtil.populateSecretsOnMonitorTest(monitorTest)",
+      "MonitorUtil.populateSecretsOnMonitorTest(monitorTest,",
     );
     expect(page).toContain(
       "Before OneUptime hands a monitor to a probe, it replaces each reference the monitor may use with the decrypted value",
@@ -398,10 +401,24 @@ describe("the fields that take a secret", () => {
   });
 
   it("are filled in from All monitors secrets only while a monitor is not saved yet", () => {
-    const loading: string = sourceBetween(
+    /*
+     * The probe's fetch reads a test's secrets by the rule the server also
+     * hides them by in the test's check (#10825): one rule, in Common.
+     */
+    const delegating: string = sourceBetween(
       readRepoFile(SECRET_FILLING_FILE),
       "public static async loadMonitorSecretsForMonitorTest(",
-      "// True when any part",
+      "public static monitorStepsReferenceSecrets(",
+    );
+
+    expect(delegating).toContain(
+      "return await MonitorCheckSecretValues.loadSecretsForMonitorTest(data);",
+    );
+
+    const loading: string = sourceBetween(
+      readRepoFile(TEST_SECRETS_RULE_FILE),
+      "public static async loadSecretsForMonitorTest(",
+      "public static async hideInMonitorCheck(",
     );
 
     expect(loading).toContain(
@@ -416,7 +433,7 @@ describe("the fields that take a secret", () => {
 describe("adding a secret", () => {
   const adding: string = section("### Adding a secret");
 
-  it("starts under Monitors → Settings → Secrets", () => {
+  it("starts under Monitors → Settings → Outbound Monitor Secrets", () => {
     const menu: string = readRepoFile(MONITORS_MENU_FILE);
     const settings: string = sourceBetween(
       menu,
@@ -424,10 +441,10 @@ describe("adding a secret", () => {
       'title: "Advanced"',
     );
 
-    expect(settings).toContain('title: "Secrets",');
+    expect(settings).toContain('title: "Outbound Monitor Secrets",');
     expect(settings).toContain("PageMap.MONITORS_SETTINGS_SECRETS");
     expect(adding).toContain(
-      "Go to **Monitors → Settings → Secrets** and click **Create Monitor Secret**.",
+      "Go to **Monitors → Settings → Outbound Monitor Secrets** and click **Create Monitor Secret**.",
     );
   });
 

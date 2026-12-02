@@ -377,10 +377,10 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
    * which is why this column, like every other encrypted text column in the
    * schema (MonitorSecret.secretValue, RunbookVariable.secretValue), is `text`.
    *
-   * The device's own snmpCommunityString predates encryption and still holds
-   * plaintext in a varchar(100). Bringing it in line means re-encrypting
-   * every existing row in place and is a separate migration; a profile can
-   * only make sure that the credentials it holds are not the weak copy.
+   * The device's own snmpCommunityString, and a discovery scan's, are kept
+   * encrypted at rest too since #9014, in text columns: the
+   * EncryptSnmpCredentials data migration encrypted the rows that predate
+   * it.
    */
   @TableColumn({
     required: false,
@@ -774,68 +774,4 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkSnmpCredentialProfile,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkSnmpCredentialProfile,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

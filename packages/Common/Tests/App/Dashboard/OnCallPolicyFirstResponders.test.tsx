@@ -40,6 +40,24 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 let permissionsForTest: Array<string> = [];
 
+/*
+ * The list asks the server which of its records share a name (#9746,
+ * Components/SharedName): none here.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SharedName/SharedNamesApi",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        read: async (): Promise<{ groups: Array<Array<string>> }> => {
+          return { groups: [] };
+        },
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/Permission", () => {
   return {
     __esModule: true,
@@ -180,6 +198,7 @@ import { FormType } from "../../../UI/Components/Forms/ModelForm";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 
 jest.setTimeout(30000);
@@ -263,6 +282,16 @@ beforeEach(() => {
     },
   );
 
+  /*
+   * Once typing stops, the form asks the server whether another policy has
+   * the name typed (DuplicateNameNotice, #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
+
   getListMock.mockImplementation(async (params: any): Promise<any> => {
     const query: Record<string, unknown> = params.query || {};
 
@@ -308,11 +337,7 @@ afterEach(() => {
 async function openCreateForm(): Promise<HTMLElement> {
   render(<OnCallDutyPoliciesPage {...pageProps} />);
 
-  await screen.findByText(
-    "No on-call duty policies yet",
-    {},
-    { timeout: 10000 },
-  );
+  await screen.findByText("No on-call policies yet", {}, { timeout: 10000 });
 
   const createButton: HTMLElement = await waitFor((): HTMLElement => {
     const button: HTMLElement | undefined = screen
@@ -419,9 +444,12 @@ describe("the Create On-Call Policy form", () => {
       within(modal).getByText(FIELD_TITLE).closest("label")?.textContent,
     ).toContain("(Optional)");
 
-    // One picker for schedules, teams and people.
+    /*
+     * One picker for schedules, teams and people. It loads on its own
+     * (LazyPeoplePicker), so the form draws its placeholder until it does.
+     */
     expect(
-      within(modal).getByRole("button", { name: "Add responder" }),
+      await within(modal).findByRole("button", { name: "Add responder" }),
     ).toBeInTheDocument();
 
     // No wizard.

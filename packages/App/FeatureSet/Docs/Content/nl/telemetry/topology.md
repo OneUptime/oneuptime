@@ -16,7 +16,7 @@ Elke weergave van Topologie is opgebouwd uit een ander soort telemetrie:
 
 ```mermaid title="Waar elke weergave van Topologie vandaan komt"
 flowchart LR
-    traces["Traces en eBPF,<br/>elke 10 minuten<br/>gelezen"] --> serviceMap["Service Map"]
+    traces["Traces en eBPF,<br/>elke 10 minuten<br/>gelezen"] --> serviceMap["Servicekaart"]
     resources["Hosts, clusters en<br/>containers die<br/>gegevens sturen"] --> infrastructure["Infrastructuur"]
     neighbours["Buren die uw<br/>apparaten via LLDP<br/>melden"] --> network["Netwerk"]
 ```
@@ -28,15 +28,15 @@ flowchart LR
 ## Voordat u begint
 
 - **Telemetrie die binnenkomt.** De servicekaart heeft traces nodig: zie [OpenTelemetry](/docs/telemetry/open-telemetry). De infrastructuurweergave heeft een host of een cluster nodig die gegevens stuurt: zie de [Kubernetes-agent](/docs/telemetry/kubernetes-agent). De netwerkweergave heeft netwerkapparaten nodig: zie [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor).
-- **Een rol die telemetrie leest.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member of Telemetry Viewer, of een aangepaste rol met de machtiging Read Telemetry Service.
+- **Een rol die telemetrie leest.** Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Telemetriebeheerder, Telemetrielid of Telemetriekijker, of een aangepaste rol met de machtiging Read Inventory Item.
 
 ## Topologie openen
 
-Ga naar **Producten → Observability → Topologie**. **Inventaris → Topologiekaart** opent dezelfde pagina. Die opent op de **Service Map**, voor **Afgelopen dag**.
+Ga naar **Producten → Observability → Topologie**. **Inventaris → Topologie** opent dezelfde pagina. Die opent op de **Servicekaart**, voor **Afgelopen dag**.
 
 | Weergave | De vraag die ze beantwoordt |
 | --- | --- |
-| **Service Map** | Welke services zijn van elkaar afhankelijk? |
+| **Servicekaart** | Welke services zijn van elkaar afhankelijk? |
 | **Infrastructuur** | Wat draait waar in uw infrastructuur? |
 | **Netwerk** | Hoe zijn uw netwerkapparaten verbonden? |
 
@@ -44,19 +44,19 @@ Naast de tijdkiezer voegt **Inactieve tonen** toe wat in het bereik niets stuurd
 
 ## De servicekaart lezen
 
-De **Service Map** tekent elke service die gegevens stuurde, en de databases, API's en message brokers die ze aanroepen, ook als die zelf geen telemetrie sturen. Pijlen wijzen van aanroeper naar aangeroepene, en dikkere lijnen dragen meer verzoeken. De aantallen erboven zeggen hoeveel services, afhankelijkheden en verbindingen ze tekent, en hoeveel er aandacht vragen.
+De **Servicekaart** tekent elke service die gegevens stuurde, en de databases, API's en message brokers die ze aanroepen, ook als die zelf geen telemetrie sturen. Pijlen wijzen van aanroeper naar aangeroepene, en dikkere lijnen dragen meer verzoeken. De aantallen erboven zeggen hoeveel services, afhankelijkheden en verbindingen ze tekent, en hoeveel er aandacht vragen.
 
 Elke service toont zijn status, berekend uit de aanroepen die hij in de laatste 15 minuten ontving:
 
 | Status | Wanneer |
 | --- | --- |
 | **Gezond** | Hooguit 1% van de ontvangen aanroepen mislukte. |
-| **Some errors** | Meer dan 1% en minder dan 5% mislukte. |
-| **High error rate** | 5% of meer mislukte. |
-| **Entry point** | Hij ontving geen aanroepen, maar deed er wel: een webfrontend of een geplande taak. |
-| **No calls observed** | Hij deed noch ontving een aanroep. |
+| **Enkele fouten** | Meer dan 1% en minder dan 5% mislukte. |
+| **Hoog foutpercentage** | 5% of meer mislukte. |
+| **Ingangspunt** | Hij ontving geen aanroepen, maar deed er wel: een webfrontend of een geplande taak. |
+| **Geen aanroepen waargenomen** | Hij deed noch ontving een aanroep. |
 
-Een service met een actief incident of een actieve waarschuwing toont in plaats daarvan hoeveel, en net als een service met **Some errors** of een **High error rate** telt hij als een die aandacht vraagt.
+Een service met een actief incident of een actieve waarschuwing toont in plaats daarvan hoeveel, en net als een service met de status **Enkele fouten** of **Hoog foutpercentage** telt hij als een die aandacht vraagt.
 
 :::steps
 ### De services vinden die aandacht vragen
@@ -69,7 +69,7 @@ Klik op een service voor zijn verzoeken, fouten en gemiddelde latentie in de laa
 
 ### Een verbinding openen
 
-Klik op een pijl voor het aantal verzoeken, het foutpercentage en de gemiddelde latentie ervan. Tussen twee services die u instrumenteert, heeft ze ook een **History** van aanroepen, fouten en latentie.
+Klik op een pijl voor het aantal verzoeken, het foutpercentage en de gemiddelde latentie ervan. Tussen twee services die u instrumenteert, heeft ze ook een **Geschiedenis** van aanroepen, fouten en latentie.
 :::
 
 **Verbindingslabels** schrijft een waarde op elke pijl: **Aanvraagsnelheid**, **Foutpercentage** of **Gemiddelde latentie**, of niets totdat u erboven zweeft. **Tabel** toont dezelfde services met hun **Aanvragen**, **Foutpercentage**, **Gem. latentie** en **Verbindingen**, en **Op kaart tonen** tekent er één van.
@@ -80,22 +80,22 @@ Klik op een pijl voor het aantal verzoeken, het foutpercentage en de gemiddelde 
 
 - **Blader er op uw manier door.** Toon haar als **Lijst** of als **Kaart**, van uw hele infrastructuur tot één pod. De aantallen erboven zeggen hoeveel resources en workloads ze tekent, hoeveel services ze kan plaatsen en hoeveel stille resources ze weglaat.
 - **Zoek een resource.** Zoek er op naam naar, en klik op **Details bekijken** om de pagina ervan te openen.
-- **Wissel tussen weergaven.** Een service die bij een resource staat, opent op de **Service Map**, en de resources waarop een service draait, openen op **Infrastructuur**.
+- **Wissel tussen weergaven.** Een service die bij een resource staat, opent op de **Servicekaart**, en de resources waarop een service draait, openen op **Infrastructuur**.
 
 ## De eigen kaart van een resource openen
 
-Een vCenter, een Kubernetes-cluster, een host, een Docker- of Podman-host, een Docker Swarm-, Proxmox- of Ceph-cluster en een storage-array hebben elk een eigen pagina **Topologie**. Die tekent die ene resource in detail, uit haar eigen inventaris: wat waarin zit, elk onderdeel gekleurd naar hoe het ervoor staat, en elk open incident en elke open waarschuwing bij het onderdeel waar die over gaat.
+Een vCenter, een XCP-ng-pool, een Kubernetes-cluster, een host, een Docker- of Podman-host, een Docker Swarm-, Proxmox- of Ceph-cluster en een storage-array hebben elk een eigen pagina **Topologie**. Die tekent die ene resource in detail, uit haar eigen inventaris: wat waarin zit, elk onderdeel gekleurd naar hoe het ervoor staat, en elk open incident en elke open waarschuwing bij het onderdeel waar die over gaat.
 
 - **Lees het als een boom.** De resource staat bovenaan, en de onderdelen van elk onderdeel staan rechts ervan, ermee verbonden door een lijn die rood of oranje wordt waar iets aandacht vraagt. Onderdelen met een probleem erin gaan vanzelf open, de ronde knop op een onderdeel opent of sluit het, en de pijltjestoetsen bewegen door de kaart.
 - **Vind wat aandacht vraagt.** **Vraagt aandacht** houdt alleen de onderdelen met problemen over en de weg naar elk ervan, en de zoekfunctie vindt een onderdeel overal in de resource.
 - **Kijk van dichterbij.** Klik op een onderdeel voor wat het is en een link naar zijn eigen pagina, en op **Hierop focussen** om alleen dat onderdeel te tekenen, met wat erin zit en waarmee het samenhangt.
-- **Ga beide kanten op.** **Openen in Topologie** opent de resource op **Infrastructuur**, en haar knop **vCenter-topologie openen**, **Clustertopologie openen**, **Hosttopologie openen** of **Topologie van de storage-array openen** brengt u terug.
+- **Ga beide kanten op.** **Openen in Topologie** opent de resource op **Infrastructuur**, en haar knop **vCenter-topologie openen**, **Pooltopologie openen**, **Clustertopologie openen**, **Hosttopologie openen** of **Topologie van de storage-array openen** brengt u terug.
 
 ## Uw netwerk bekijken
 
 **Netwerk** is de live kaart van uw netwerkapparaten, opgebouwd uit de buren die ze via LLDP melden, en via CDP op Cisco-apparaten. Ze heeft geen tijdkiezer: verbindingen vernieuwen zichzelf.
 
-Als u apparaten in sites groepeert, opent de weergave op uw sites: kies er een, of schakel over naar **All devices**. **Map options** ordent de kaart en kiest wat ze bevat, en **PDF exporteren** slaat de kaart op die u ziet. De pagina's van netwerkapparaten tekenen dezelfde kaart: zie [Netwerktopologie](/docs/monitor/network-device-monitor#netwerktopologie).
+Als u apparaten in sites groepeert, opent de weergave op uw sites: kies er een, of schakel over naar **Alle apparaten**. **Map options** ordent de kaart en kiest wat ze bevat, en **PDF exporteren** slaat de kaart op die u ziet. De pagina's van netwerkapparaten tekenen dezelfde kaart: zie [Netwerktopologie](/docs/monitor/network-device-monitor#netwerktopologie).
 
 ## Problemen oplossen
 
@@ -114,7 +114,7 @@ Een heel groot project bereikt de grenzen van de kaart, en een melding zegt hoev
 ## Volgende stappen
 
 :::cards
-- [Servicecatalogus](/docs/telemetry/services): Alles over één service.
+- [Services](/docs/telemetry/services): Alles over één service.
 - [Traceverkenner](/docs/telemetry/traces-explorer): De verzoeken achter elke pijl.
 - [Inventaris – Overzicht](/docs/inventory/overview): Elke resource die de kaart tekent.
 - [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor): Zet uw netwerk op de kaart.

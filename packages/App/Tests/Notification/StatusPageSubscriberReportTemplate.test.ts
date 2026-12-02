@@ -14,7 +14,10 @@
  */
 
 import Handlebars from "handlebars";
-import { registerEmailLanguageHelpers } from "../../FeatureSet/Notification/Utils/EmailLanguage";
+import {
+  getEmailLanguageVariables,
+  registerEmailLanguageHelpers,
+} from "../../FeatureSet/Notification/Utils/EmailLanguage";
 import fs from "fs";
 import Path from "path";
 import StatusPageReportTreeUtil, {
@@ -33,6 +36,8 @@ import { getDefaultSubscriberNotificationTemplate } from "../../FeatureSet/Dashb
 import StatusPageSubscriberNotificationEventType from "Common/Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import StatusPageSubscriberNotificationMethod from "Common/Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import { beforeAll, describe, expect, test } from "@jest/globals";
+import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
+import { withoutIsolateMarks } from "Common/Tests/Helpers/IsolateMarks";
 
 // The email language helpers the templates word their text with.
 registerEmailLanguageHelpers(Handlebars);
@@ -874,4 +879,588 @@ describe("on a phone, the uptime report's three stats are rows", () => {
       );
     },
   );
+});
+
+/*
+ * THE REPORT IN ITS READER'S LANGUAGE.
+ *
+ * StatusPageService.sendEmailReport puts each subscriber's language on the
+ * email (MailService.render gives the template emailLanguage, and for
+ * Persian emailDirection and isEmailRightToLeft), and hands it the report
+ * written in that language (Common/Utils/StatusPage/ReportText). The
+ * template words its own text in it, writes its counts the language's way
+ * (tNumber), and in an email read from the right lays its table and stat
+ * strip out from the right. An English email reads exactly as it did.
+ */
+describe("the uptime report in its reader's language", () => {
+  // The fixture's report, rendered as an email in `language`.
+  const renderIn: (
+    language: string,
+    report?: StatusPageReport | undefined,
+  ) => string = (
+    language: string,
+    report?: StatusPageReport | undefined,
+  ): string => {
+    return renderReportTemplate({
+      statusPageName: "WBHQ Status Page",
+      hasResources: "true",
+      statusPageUrl: "https://status.example.com",
+      detailsUrl: "https://status.example.com",
+      report:
+        report ||
+        buildReport({
+          entries: nestedEntries(),
+          statusPageGroups: nestedGroups(),
+          groupMetricsByGroupId: nestedMetrics(),
+        }),
+      ...getEmailLanguageVariables(language),
+    });
+  };
+
+  // The English words a report email used to be written in.
+  const ENGLISH_WORDS: Array<string> = [
+    "Uptime Report:",
+    "Here is your status summary for",
+    ">Average Uptime<",
+    ">Downtime<",
+    ">Resources<",
+    "Breakdown by group",
+    ">Group / Resource<",
+    ">Uptime<",
+    " resources<",
+    "View Full Status Page",
+    'aria-label="Uptime by resource"',
+    "uptime report",
+  ];
+
+  test("German: every word of the email is German", () => {
+    const html: string = renderIn("de");
+
+    for (const words of [
+      "Verfügbarkeitsbericht: WBHQ Status Page",
+      "Hier ist Ihre Statusübersicht für July 2026.",
+      ">Durchschnittliche Verfügbarkeit</p>",
+      ">Ausfallzeit</p>",
+      ">Vorfälle</p>",
+      ">Ressourcen</p>",
+      "Aufschlüsselung nach Gruppe",
+      ">Gruppe / Ressource</th>",
+      ">Verfügbarkeit</th>",
+      ">Ausfallzeit</th>",
+      ">Vorfälle</th>",
+      " &middot; 2 Ressourcen</span>",
+      'aria-label="Verfügbarkeit nach Ressource"',
+      "Vollständige Statusseite ansehen",
+      "WBHQ Status Page: Verfügbarkeitsbericht",
+    ]) {
+      expect([words, html.includes(words)]).toEqual([words, true]);
+    }
+
+    for (const words of ENGLISH_WORDS) {
+      expect([words, html.includes(words)]).toEqual([words, false]);
+    }
+  });
+
+  test("German: a page without groups says so in German", () => {
+    const html: string = renderIn(
+      "de",
+      buildReport({
+        entries: [makeEntry({ resourceName: "Router" })],
+        statusPageGroups: [],
+      }),
+    );
+
+    expect(html).toContain("Aufschlüsselung nach Ressource");
+    expect(html).toContain(">Ressource</th>");
+    expect(html).not.toContain("Per-resource breakdown");
+  });
+
+  test("German: a page without resources says so in German", () => {
+    const html: string = renderReportTemplate({
+      statusPageName: "WBHQ Status Page",
+      hasResources: "false",
+      report: buildReport({ entries: [], statusPageGroups: [] }),
+      ...getEmailLanguageVariables("de"),
+    });
+
+    expect(html).toContain(
+      "Dieser Statusseite wurden noch keine Ressourcen hinzugefügt",
+    );
+    expect(html).not.toContain("No resources have been added");
+  });
+
+  test.each([...STATUS_PAGE_LANGUAGES])(
+    "%s words the title, the summary and the button",
+    (language: string) => {
+      const html: string = renderIn(language);
+
+      for (const words of [
+        "Uptime Report:",
+        "Here is your status summary for",
+        "View Full Status Page",
+        "Breakdown by group",
+      ]) {
+        expect([language, words, html.includes(words)]).toEqual([
+          language,
+          words,
+          false,
+        ]);
+      }
+
+      expect(html).toContain(`lang="${language}"`);
+    },
+  );
+
+  test("English: one resource is one resource", () => {
+    const html: string = renderIn(
+      "en",
+      buildReport({
+        entries: [makeEntry({ resourceName: "Router", groupId: CORPORATE })],
+        statusPageGroups: [makeGroup({ id: CORPORATE, name: "Corporate" })],
+      }),
+    );
+
+    expect(html).toContain(" &middot; 1 resource</span>");
+    expect(html).not.toContain("1 resources");
+    // And two are two, as they always were.
+    expect(renderIn("en")).toContain(" &middot; 2 resources</span>");
+  });
+
+  test("English: the email has no direction and its counts are as written", () => {
+    const html: string = renderIn("en");
+
+    expect(html).not.toContain('dir="rtl"');
+    expect(html).not.toContain("<span dir=");
+    expect(html).toContain('<th scope="col" align="left" width="34%"');
+    expect(html).toContain(">3</div>");
+  });
+
+  describe("in Persian, read from the right", () => {
+    let html: string = "";
+
+    beforeAll(() => {
+      html = renderIn("fa");
+    });
+
+    test("is laid out from the right", () => {
+      expect(html).toContain('lang="fa" dir="rtl"');
+    });
+
+    test("puts the name column at the right and the figures at the left", () => {
+      expect(html).toContain(
+        '<th scope="col" align="right" width="34%" bgcolor="#f8fafc" style="background-color:#f8fafc;color:#64748b;padding:14px 10px;font-size:12px;line-height:18px;font-weight:600;text-align:right;">',
+      );
+      expect(html).toContain(
+        '<th scope="col" align="left" width="22%" bgcolor="#f8fafc" style="background-color:#f8fafc;color:#64748b;padding:14px 10px;font-size:12px;line-height:18px;font-weight:600;text-align:left;">',
+      );
+      expect(html).not.toContain('align="left" width="34%"');
+    });
+
+    test("indents each level from the right", () => {
+      expect(html).toContain('style="margin-right:16px;">');
+      expect(html).toContain('style="margin-right:64px;">');
+      expect(html).not.toContain("margin-left:16px");
+    });
+
+    test("an English name reads left to right, set apart in its line", () => {
+      expect(html).toContain('<span dir="ltr">Region 001</span>');
+      expect(html).toContain('<span dir="ltr">Router</span>');
+    });
+
+    test("a Persian name reads right to left", () => {
+      const persian: string = renderIn(
+        "fa",
+        buildReport({
+          entries: [makeEntry({ resourceName: "درگاه پرداخت" })],
+          statusPageGroups: [],
+        }),
+      );
+
+      expect(persian).toContain('<span dir="rtl">درگاه پرداخت</span>');
+    });
+
+    test("its counts are in Persian digits", () => {
+      // The page's three incidents, and a group's two resources.
+      expect(html).toContain(">۳</div>");
+      expect(html).toContain("۲ منبع");
+    });
+
+    test("the report's time zone reads left to right in its brackets", () => {
+      expect(html).toContain('(<span dir="ltr">UTC</span>)');
+    });
+
+    test("the middle tile draws both of the strip's dividers, the outer ones none", () => {
+      const tiles: Array<string> = statTiles(html);
+
+      expect(tiles).toHaveLength(3);
+
+      const style: (tile: string) => string = (tile: string): string => {
+        const at: number = tile.indexOf('style="');
+        return tile.slice(at, tile.indexOf('"', at + 'style="'.length));
+      };
+
+      expect(style(tiles[0]!)).not.toContain("border");
+      expect(style(tiles[1]!)).toContain("border-left:1px solid #e2e8f0;");
+      expect(style(tiles[1]!)).toContain("border-right:1px solid #e2e8f0;");
+      expect(style(tiles[2]!)).not.toContain("border");
+    });
+
+    test("on a phone, each stat's label is on the right and its value on the left", () => {
+      const rules: Map<string, Map<string, string>> = phoneRules(html);
+      const cell: Map<string, string> | undefined = rules.get(
+        "body[override] td.st-Stat",
+      );
+      const label: Map<string, string> | undefined = rules.get(
+        "body[override] .st-Stat .st-Stat-label",
+      );
+
+      expect(cell?.get("text-align")).toBe("left !important");
+      expect(cell?.get("border-left")).toBe("0 !important");
+      expect(cell?.get("border-right")).toBe("0 !important");
+      expect(label?.get("float")).toBe("right !important");
+      expect(label?.get("margin")).toBe("0 0 0 16px !important");
+      expect(
+        rules.get("body[override] .st-ReportIndent")?.get("margin-right"),
+      ).toBe("0 !important");
+    });
+  });
+});
+
+/*
+ * WHAT A SUBSCRIBER SEES BEFORE THEY OPEN THE REPORT, AND ON A PHONE.
+ *
+ * The inbox shows a line of the email beside its subject: the hidden
+ * preview at its top. A page with no resources has no uptime to sum up -
+ * its report's "average" is a 0% - so its preview says what the email
+ * says, never "0% average uptime", which reads as an outage.
+ *
+ * On a phone each figure column has about 60 pixels, narrower than a
+ * heading such as "Verfügbarkeit" or "Доступность": a heading breaks where
+ * the email's language hyphenates it ("Verfüg-barkeit"; Start.hbs puts the
+ * language on <html lang>), not anywhere inside the word, and the columns
+ * keep their widths.
+ */
+describe("the uptime report's inbox preview, and its headings on a phone", () => {
+  const PREVIEW_START: string =
+    '<div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all;">';
+
+  // The report's one hidden preview line, as an inbox shows it.
+  const previewOf: (html: string) => string = (html: string): string => {
+    const at: number = html.indexOf(PREVIEW_START);
+
+    expect(at).toBeGreaterThan(-1);
+    expect(html.indexOf(PREVIEW_START, at + 1)).toBe(-1);
+
+    const start: number = at + PREVIEW_START.length;
+
+    return html.slice(start, html.indexOf("</div>", start));
+  };
+
+  const renderEmpty: (language: string) => string = (
+    language: string,
+  ): string => {
+    return renderReportTemplate({
+      statusPageName: "WBHQ Status Page",
+      hasResources: "false",
+      report: {
+        ...buildReport({ entries: [], statusPageGroups: [] }),
+        // What StatusPageService builds for a page with no resources.
+        averageUptimePercent: "0%",
+        totalResources: 0,
+      },
+      ...getEmailLanguageVariables(language),
+    });
+  };
+
+  const renderWithResources: (language: string) => string = (
+    language: string,
+  ): string => {
+    return renderReportTemplate({
+      statusPageName: "WBHQ Status Page",
+      hasResources: "true",
+      statusPageUrl: "https://status.example.com",
+      detailsUrl: "https://status.example.com",
+      report: buildReport({
+        entries: nestedEntries(),
+        statusPageGroups: nestedGroups(),
+        groupMetricsByGroupId: nestedMetrics(),
+      }),
+      ...getEmailLanguageVariables(language),
+    });
+  };
+
+  test("a page with resources previews its average uptime for the period", () => {
+    expect(previewOf(renderWithResources("en"))).toBe(
+      "WBHQ Status Page uptime report — 97.85% average uptime for July 2026.",
+    );
+  });
+
+  test("a page without resources previews that there is nothing to report, never a 0% uptime", () => {
+    const preview: string = previewOf(renderEmpty("en"));
+
+    expect(preview).toBe(
+      "No resources have been added to this status page yet, so there is nothing to report this period.",
+    );
+    expect(preview).not.toContain("0%");
+    expect(preview).not.toContain("average uptime");
+  });
+
+  test("and says so in the reader's language", () => {
+    const preview: string = previewOf(renderEmpty("de"));
+
+    expect(preview).toBe(
+      "Dieser Statusseite wurden noch keine Ressourcen hinzugefügt, daher gibt es für diesen Zeitraum nichts zu berichten.",
+    );
+    expect(preview).not.toContain("0 %");
+  });
+
+  test.each(["en", "de", "ru", "nl", "pt", "fa"])(
+    "%s: on a phone, a heading breaks where the email's language hyphenates it",
+    (language: string) => {
+      const html: string = renderWithResources(language);
+      const heading: Map<string, string> | undefined = phoneRules(html).get(
+        "body[override] .st-ReportTable th",
+      );
+
+      expect(heading?.get("hyphens")).toBe("auto !important");
+      expect(heading?.get("-webkit-hyphens")).toBe("auto !important");
+      // In the email's language, which the hyphenation follows.
+      expect(html).toContain(`lang="${language}"`);
+    },
+  );
+
+  test("on a phone the columns keep their widths, so the names keep theirs", () => {
+    const html: string = renderWithResources("de");
+
+    for (const [selector, declarations] of phoneRules(html)) {
+      if (!selector.includes("st-ReportTable")) {
+        continue;
+      }
+
+      expect(`${selector} ${declarations.get("table-layout")}`).toBe(
+        `${selector} undefined`,
+      );
+      expect(`${selector} ${declarations.get("width")}`).toBe(
+        `${selector} undefined`,
+      );
+    }
+
+    expect(html).toContain('<th scope="col" align="left" width="34%"');
+    expect(html).toContain('<th scope="col" align="right" width="22%"');
+  });
+});
+
+/*
+ * A RESOURCE THE REPORT MEASURED NOTHING FOR (issue #9030).
+ *
+ * A monitor nothing had checked yet in the period, or whose monitoring was
+ * off throughout, has no uptime: the status page shows a dash for it, and
+ * under its name, where the page shows a status, "Not monitored yet" or
+ * "Not monitored". The report used to print 100% and no downtime for it,
+ * and average that 100% in. Now its row reads the dash for both figures
+ * and the page's words under its name, in the built-in email and in the
+ * starter a status page is offered for its own; and a page nothing on
+ * which was measured previews the period and says so, never "— average
+ * uptime".
+ */
+describe("a resource the uptime report measured nothing for (#9030)", () => {
+  const DASH: string = "—";
+
+  function reportWithUnmeasured(notMonitoredText: string): StatusPageReport {
+    const unmeasured: StatusPageReportResourceEntry = {
+      statusPageResource: ((): StatusPageResource => {
+        const resource: StatusPageResource = new StatusPageResource();
+        resource.displayName = "New API";
+        return resource;
+      })(),
+      reportItem: {
+        resourceName: "New API",
+        totalIncidentCount: 0,
+        uptimePercent: null,
+        uptimePercentAsString: DASH,
+        downtimeInHoursAndMinutes: DASH,
+        notMonitoredText: notMonitoredText,
+      },
+    };
+
+    return {
+      ...buildReport({
+        entries: [makeEntry({ resourceName: "WBHQ website" }), unmeasured],
+        statusPageGroups: [],
+      }),
+      averageUptimePercent: "100.00%",
+      hasUptime: true,
+    };
+  }
+
+  // The cells of the row whose name is `name`, as rendered.
+  function rowOf(html: string, name: string): string {
+    const at: number = html.indexOf(`>${name}`);
+
+    expect(at).toBeGreaterThan(-1);
+
+    return html.slice(at, html.indexOf("</tr>", at));
+  }
+
+  function renderBuiltIn(
+    report: StatusPageReport,
+    vars: Record<string, unknown> = {},
+  ): string {
+    return renderReportTemplate({
+      statusPageName: "WBHQ Status Page",
+      hasResources: "true",
+      hasUptime: report.hasUptime === false ? "false" : "true",
+      statusPageUrl: "https://status.example.com",
+      detailsUrl: "https://status.example.com",
+      report: report,
+      ...getEmailLanguageVariables("en"),
+      ...vars,
+    });
+  }
+
+  test("the built-in report reads a dash for its uptime and downtime, and the status page's words under its name", () => {
+    const row: string = rowOf(
+      renderBuiltIn(reportWithUnmeasured("Not monitored yet")),
+      "New API",
+    );
+
+    expect(row).toContain(">Not monitored yet</div>");
+    expect(row.match(new RegExp(`>${DASH}</td>`, "g"))).toHaveLength(2);
+    expect(row).not.toContain("100%");
+  });
+
+  test("a measured resource says nothing under its name", () => {
+    const row: string = rowOf(
+      renderBuiltIn(reportWithUnmeasured("Not monitored yet")),
+      "WBHQ website",
+    );
+
+    expect(row).not.toContain("Not monitored");
+    expect(row).toContain(">100%</td>");
+  });
+
+  test.each(STATUS_PAGE_LANGUAGES)(
+    "%s: the words under the name are the report's, written in the reader's language",
+    (language: string) => {
+      // writeReportInLanguage puts the status page's words in; the template draws them.
+      const words: string = `${language}: not monitored yet`;
+      const html: string = renderBuiltIn(reportWithUnmeasured(words), {
+        ...getEmailLanguageVariables(language),
+      });
+
+      expect(rowOf(html, "New API")).toContain(`>${words}</div>`);
+    },
+  );
+
+  test("the starter offered for a page's own template reads the same", () => {
+    const html: string = renderStarter(reportWithUnmeasured("Not monitored"));
+    const row: string = rowOf(html, "New API");
+
+    expect(row).toContain(">Not monitored</div>");
+    expect(row.match(new RegExp(`>${DASH}</td>`, "g"))).toHaveLength(2);
+  });
+
+  describe("a page nothing on which was measured", () => {
+    function nothingMeasured(): StatusPageReport {
+      return {
+        ...reportWithUnmeasured("Not monitored yet"),
+        averageUptimePercent: DASH,
+        hasUptime: false,
+        totalDowntimeInHoursAndMinutes: DASH,
+      };
+    }
+
+    const PREVIEW_START: string =
+      '<div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all;">';
+
+    function previewOf(html: string): string {
+      const start: number = html.indexOf(PREVIEW_START) + PREVIEW_START.length;
+
+      return html.slice(start, html.indexOf("</div>", start));
+    }
+
+    test("previews the period and that nothing on it was monitored, never '— average uptime'", () => {
+      const preview: string = previewOf(renderBuiltIn(nothingMeasured()));
+
+      expect(preview).toBe(
+        "WBHQ Status Page uptime report for July 2026: none of its resources were monitored.",
+      );
+      expect(preview).not.toContain("average uptime");
+      expect(preview).not.toContain("100%");
+    });
+
+    test.each(STATUS_PAGE_LANGUAGES)(
+      "%s previews it in the reader's language",
+      (language: string) => {
+        const preview: string = previewOf(
+          renderBuiltIn(nothingMeasured(), {
+            ...getEmailLanguageVariables(language),
+          }),
+        );
+
+        // The sentence as the server's locale words it, its values filled in.
+        const locale: Record<string, string> = JSON.parse(
+          fs.readFileSync(
+            Path.resolve(
+              __dirname,
+              "../../../Common/Server/Locales",
+              `${language}.json`,
+            ),
+            { encoding: "utf8" },
+          ),
+        ) as Record<string, string>;
+
+        const sentence: string =
+          locale[
+            "{{statusPageName}} uptime report for {{period}}: none of its resources were monitored."
+          ]!;
+
+        /*
+         * As the inbox reads the HTML: its entities as the characters they
+         * are, and French's no-break space before a colon as a space.
+         */
+        const read: string = withoutIsolateMarks(preview)
+          .replace(/&#x27;/g, "'")
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, "&")
+          .replace(/\s/g, " ");
+
+        expect(read).toBe(
+          sentence
+            .replace("{{statusPageName}}", "WBHQ Status Page")
+            .replace("{{period}}", "July 2026")
+            .replace(/\s/g, " "),
+        );
+        expect(preview).not.toContain("none of its resources were monitored");
+      },
+    );
+
+    test("its hero and its downtime read a dash", () => {
+      const html: string = renderBuiltIn(nothingMeasured());
+
+      expect(html).toContain(`>${DASH}</p>`);
+      expectLabelsFirstAndLinedUp(html, [
+        ["Downtime", DASH],
+        ["Incidents", "3"],
+        ["Resources", "2"],
+      ]);
+    });
+
+    test("a report built without hasUptime previews its average, as it always did", () => {
+      const report: StatusPageReport = reportWithUnmeasured("Not monitored");
+      delete (report as { hasUptime?: boolean | undefined }).hasUptime;
+
+      const html: string = renderReportTemplate({
+        statusPageName: "WBHQ Status Page",
+        hasResources: "true",
+        statusPageUrl: "https://status.example.com",
+        report: report,
+        ...getEmailLanguageVariables("en"),
+      });
+
+      expect(previewOf(html)).toBe(
+        "WBHQ Status Page uptime report — 100.00% average uptime for July 2026.",
+      );
+    });
+  });
 });

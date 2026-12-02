@@ -74,6 +74,20 @@ const MASKED_TELEGRAM: string = "@ja•••";
 const RAW_PHONE: string = "+15551234821";
 
 /*
+ * Every method option is drawn as written, in the page's direction, as the
+ * "Notification Method" column draws the same line: never looked up again,
+ * and on a Persian page "پیامک: ..." and "WhatsApp: ..." both read from the
+ * right. Restated rather than imported, so dropping either flag fails here.
+ */
+const TRANSLATED_LABEL_OPTION: {
+  isUserContent: boolean;
+  isInPageDirection: boolean;
+} = {
+  isUserContent: true,
+  isInPageDirection: true,
+};
+
+/*
  * Restated rather than imported, so that changing the wording in the component
  * fails here. This string is what distinguishes "deliberately never page me for
  * this" from a row that merely looks broken, and the whole risk it guards
@@ -92,6 +106,33 @@ const getListMock: MockFunction = getJestMockFunction();
  * requires, so the consts above are still in their temporal dead zone when the
  * factory body runs. Dereferencing them lazily, at call time, is what works.
  */
+/*
+ * How to Reach Me's own reads - the ladder above the tabs (#6820) - are not
+ * the tables': stood in for, so what is counted here is what the tables read.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/PagingLadder/PagingLadderApi",
+  () => {
+    return {
+      __esModule: true,
+      loadPagingLadderData: () => {
+        return Promise.resolve({ cells: [], rules: [], severityColors: {} });
+      },
+      loadOwnPagingMethods: () => {
+        return Promise.resolve([]);
+      },
+      savePagingLadder: () => {
+        return Promise.resolve({
+          createdCount: 0,
+          updatedCount: 0,
+          deletedCount: 0,
+          unchangedCount: 0,
+        });
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
@@ -176,9 +217,8 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
-import OnCallRulesTable, {
-  NotificationMethodChoice,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
+import { NotificationMethodChoice } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/NotificationMethodChoice";
+import OnCallRulesTable from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationRule/OnCallRulesTable";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import UserSettingsOnCallRules from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/OnCallRules";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
@@ -202,6 +242,32 @@ import NotificationRuleType from "../../../Types/NotificationRule/NotificationRu
 import OnCallRuleKind from "../../../Types/NotificationRule/OnCallRuleKind";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { ProjectCanSendLoader } from "../../../UI/Utils/ServerSending";
+import { PROJECT_CAN_SEND_EVERYTHING } from "../../../Types/ServerSending/ProjectCanSend";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+import { stubDashboardCustomNotificationChannels } from "./CustomNotificationChannelsStub";
+
+// The custom channels that are on, answered here rather than over the network: none.
+beforeEach((): void => {
+  stubDashboardCustomNotificationChannels();
+});
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
+
+/*
+ * Whether this server can send email, SMS and calls (GET /project-can-send),
+ * which How to Reach Me reads to mark the steps it can't send (#9446),
+ * answered here rather than over the network: it can, as on OneUptime
+ * Cloud. What the ladder says when it cannot is HowToReachMe's to test.
+ */
+beforeEach((): void => {
+  jest
+    .spyOn(ProjectCanSendLoader, "load")
+    .mockResolvedValue({ ...PROJECT_CAN_SEND_EVERYTHING });
+});
 
 /*
  * The ten models whose rows only their owner may read. They are listed
@@ -817,8 +883,16 @@ describe("OnCallRulesTable", () => {
      * foreign key, so the number itself is never in the page to begin with.
      */
     expect(options).toEqual([
-      { label: `SMS: ${MASKED_SMS}`, value: SUPPLIED_SMS_ID },
-      { label: `Email: ${MASKED_EMAIL}`, value: SUPPLIED_EMAIL_ID },
+      {
+        label: `SMS: ${MASKED_SMS}`,
+        value: SUPPLIED_SMS_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      },
+      {
+        label: `Email: ${MASKED_EMAIL}`,
+        value: SUPPLIED_EMAIL_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      },
     ]);
 
     for (const option of options) {
@@ -1029,7 +1103,11 @@ describe("OnCallRulesTable", () => {
     ).toHaveLength(10);
 
     expect(getMethodOptions(capturedTables[0]!)).toEqual([
-      { label: `Email: ${OWN_EMAIL_ADDRESS}`, value: OWN_EMAIL_ID },
+      {
+        label: `Email: ${OWN_EMAIL_ADDRESS}`,
+        value: OWN_EMAIL_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      },
     ]);
 
     const created: UserNotificationRule =
@@ -1063,7 +1141,11 @@ describe("OnCallRulesTable", () => {
     );
 
     expect(getMethodOptions(capturedTables[0]!)).toEqual([
-      { label: `Email: ${OWN_EMAIL_ADDRESS}`, value: OWN_EMAIL_ID },
+      {
+        label: `Email: ${OWN_EMAIL_ADDRESS}`,
+        value: OWN_EMAIL_ID,
+        ...TRANSLATED_LABEL_OPTION,
+      },
     ]);
   });
 

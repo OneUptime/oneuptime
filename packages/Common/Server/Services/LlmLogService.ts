@@ -5,6 +5,11 @@ import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
 import AiTokenCount from "../../Types/AI/AiTokenCount";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import FindBy from "../Types/Database/FindBy";
+import CountBy from "../Types/Database/CountBy";
+import { OnFind } from "../Types/Database/Hooks";
+import PositiveNumber from "../../Types/PositiveNumber";
+import PrivateRecordReadFilter from "../Utils/Permission/PrivateRecordReadFilter";
 
 /*
  * The cached part of the tokens a usage aggregate adds up: read from and
@@ -56,12 +61,60 @@ function countSummedTokens(rows: Array<SummedTokensOfAModel>): number {
   }, 0);
 }
 
+/*
+ * How long OneUptime Cloud keeps AI Logs (#10828): 30 days, long enough for
+ * an incident's or alert's AI Logs to outlive postmortems and audits while
+ * keeping Postgres bounded (the same 30-day window workflow runs, sessions
+ * and investigation recordings use). Self-hosted installations keep AI Logs
+ * indefinitely.
+ */
+export const LLM_LOG_CLOUD_RETENTION_IN_DAYS: number = 30;
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
-      this.hardDeleteItemsOlderThanInDays("createdAt", 3);
+      this.hardDeleteItemsOlderThanInDays(
+        "createdAt",
+        LLM_LOG_CLOUD_RETENTION_IN_DAYS,
+      );
     }
+  }
+
+  /*
+   * A log of a call OneUptime made to an AI provider about a private incident, alert or episode is read only by
+   * those who see that record (PrivateRecordReadFilter, #8913): its prompt and answer are about the record, and its relation reads the record itself.
+   * One about no private record is read as before.
+   */
+  @CaptureSpan()
+  protected override async onBeforeFind(
+    findBy: FindBy<Model>,
+  ): Promise<OnFind<Model>> {
+    findBy.query = PrivateRecordReadFilter.apply(
+      findBy.query,
+      findBy.props,
+      Model,
+    );
+
+    return { findBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  public override async countBy(
+    countBy: CountBy<Model>,
+  ): Promise<PositiveNumber> {
+    countBy.query = PrivateRecordReadFilter.apply(
+      countBy.query,
+      countBy.props,
+      Model,
+    );
+
+    return await super.countBy(countBy);
+  }
+
+  // The read hook narrows by the records it names. See onBeforeFind.
+  public override getColumnsReadHooksNarrowBy(): Array<string> {
+    return PrivateRecordReadFilter.getNamedRecordColumnNames(Model);
   }
 
   /*
@@ -163,8 +216,8 @@ export class Service extends DatabaseService<Model> {
    * call through the OneUptime-hosted provider, with billing on, is. A call
    * that was refused or failed wrote 0 tokens and no cost, so it counts for
    * nothing. Rows are never deleted by anyone but the retention sweep
-   * (LlmLog has no delete permission), which keeps 3 days - more than the
-   * one day this ever reads.
+   * (LlmLog has no delete permission), which keeps 30 days on Cloud - more
+   * than the one day this ever reads.
    */
   @CaptureSpan()
   public async getProjectUsageSince(data: {
@@ -216,29 +269,74 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
-   * Per-run LLM usage for the server-mediated code-fix agent loop budgets
-   * (B4 Tier 0): how many completion calls a run has made and how many
-   * output tokens they produced. One SQL aggregate over the run's LlmLog
-   * rows — executeWithLogging writes exactly one row per call (success,
-   * error, or budget rejection), so the count is the honest call count and
-   * errored calls conservatively consume a slot. Runs are bounded to ~30
-   * minutes, far inside the 3-day cloud LlmLog retention.
+   * What one run of the server-mediated code agent has used (B4 Tier 0),
+   * for its limits (issue #6440: none unless the project set them): how many
+   * model calls it made, the output tokens they produced, and all their
+   * tokens as OneUptime counts them (AiTokenCount, each model's at its own
+   * weights) - the count the project's limit of tokens per run is held to.
+   * One SQL aggregate over the run's LlmLog rows - executeWithLogging writes
+   * exactly one row per call (success, error, or a refusal), so the count is
+   * the honest call count and an errored call counts as one. A run's time
+   * limit is at most a day, inside the 30-day cloud LlmLog retention.
    */
   @CaptureSpan()
-  public async getRunCompletionUsage(data: {
-    aiRunId: ObjectID;
-  }): Promise<{ completionCalls: number; outputTokens: number }> {
-    const rows: Array<{
-      calls: string | number | null;
-      outputTokens: string | number | null;
-    }> = await this.getRepository().manager.query(
-      `SELECT COUNT(*) AS "calls", COALESCE(SUM("completionTokens"), 0) AS "outputTokens" FROM "LlmLog" WHERE "aiRunId" = $1 AND "deletedAt" IS NULL`,
+  public async getRunCompletionUsage(data: { aiRunId: ObjectID }): Promise<{
+    completionCalls: number;
+    outputTokens: number;
+    totalTokens: number;
+  }> {
+    const rows: Array<
+      SummedTokensOfAModel & {
+        calls: string | number | null;
+        outputTokens: string | number | null;
+      }
+    > = await this.getRepository().manager.query(
+      `SELECT ${MODEL_OF_THE_SUMS}, COUNT(*) AS "calls", COALESCE(SUM("log"."completionTokens"), 0) AS "outputTokens", COALESCE(SUM("log"."totalTokens"), 0) AS "total", ${CACHE_TOKEN_SUMS} FROM "LlmLog" AS "log" WHERE "log"."aiRunId" = $1 AND "log"."deletedAt" IS NULL ${GROUP_BY_MODEL}`,
       [data.aiRunId.toString()],
     );
 
+    const sum: (
+      read: (row: {
+        calls: SummedTokens;
+        outputTokens: SummedTokens;
+      }) => SummedTokens,
+    ) => number = (
+      read: (row: {
+        calls: SummedTokens;
+        outputTokens: SummedTokens;
+      }) => SummedTokens,
+    ): number => {
+      return (rows || []).reduce(
+        (
+          total: number,
+          row: { calls: SummedTokens; outputTokens: SummedTokens },
+        ): number => {
+          const value: number = Number(read(row) || 0);
+
+          return total + (Number.isFinite(value) ? value : 0);
+        },
+        0,
+      );
+    };
+
     return {
-      completionCalls: Number(rows[0]?.calls || 0),
-      outputTokens: Number(rows[0]?.outputTokens || 0),
+      completionCalls: sum(
+        (row: {
+          calls: SummedTokens;
+          outputTokens: SummedTokens;
+        }): SummedTokens => {
+          return row.calls;
+        },
+      ),
+      outputTokens: sum(
+        (row: {
+          calls: SummedTokens;
+          outputTokens: SummedTokens;
+        }): SummedTokens => {
+          return row.outputTokens;
+        },
+      ),
+      totalTokens: countSummedTokens(rows || []),
     };
   }
 }

@@ -4,6 +4,10 @@ import LogSeverity from "Common/Types/Log/LogSeverity";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import SnmpTrap from "Common/Types/Monitor/SnmpMonitor/SnmpTrap";
+import SnmpSecurityLevel, {
+  SnmpSecurityLevelUtil,
+} from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
+import SnmpTrapReceiverUtil from "Common/Types/Probe/SnmpTrapReceiver";
 import {
   getSnmpTrapEventAttributes,
   getSnmpTrapInterfaceIndex,
@@ -13,6 +17,8 @@ import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/Telemetr
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
 import LogService from "Common/Server/Services/LogService";
+import TelemetryMilestones from "Common/Server/Utils/Activation/TelemetryMilestones";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import NetworkInterfaceService from "Common/Server/Services/NetworkInterfaceService";
 import OTelIngestService, {
   TelemetryServiceMetadata,
@@ -22,6 +28,7 @@ import TelemetryUtil, {
   AttributeType,
 } from "Common/Server/Utils/Telemetry/Telemetry";
 import logger from "Common/Server/Utils/Logger";
+import lookupTable from "Common/Utils/LookupTable";
 
 /*
  * Persists SNMP traps as device-attributed rows in the telemetry Log table
@@ -36,15 +43,20 @@ import logger from "Common/Server/Utils/Logger";
 
 const DEFAULT_SERVICE_NAME: string = "network-devices";
 
-// Standard trap OIDs → readable names for the log body.
-const WELL_KNOWN_TRAPS: Dictionary<string> = {
+/*
+ * Standard trap OIDs → readable names for the log body. Read by the OID a
+ * probe reports, so a Map (lookupTable): a plain object answered an OID
+ * written as "constructor" or "toString" with a function, which went into
+ * the row's snmpTrap.name and its body as the function's source.
+ */
+const WELL_KNOWN_TRAPS: ReadonlyMap<string, string> = lookupTable<string>({
   "1.3.6.1.6.3.1.1.5.1": "coldStart",
   "1.3.6.1.6.3.1.1.5.2": "warmStart",
   "1.3.6.1.6.3.1.1.5.3": "linkDown",
   "1.3.6.1.6.3.1.1.5.4": "linkUp",
   "1.3.6.1.6.3.1.1.5.5": "authenticationFailure",
   "1.3.6.1.6.3.1.1.5.6": "egpNeighborLoss",
-};
+});
 
 export default class SnmpTrapLogWriter {
   /*
@@ -81,6 +93,8 @@ export default class SnmpTrapLogWriter {
 
       if (dbLogs.length > 0) {
         await LogService.insertJsonRows(dbLogs);
+        // The project's first logs (#6897), as for a probe's syslog.
+        TelemetryMilestones.markInserted(AnalyticsTableName.Log, dbLogs);
       }
     } catch (err) {
       logger.error("SNMP trap log writer: error persisting trap:");
@@ -89,16 +103,20 @@ export default class SnmpTrapLogWriter {
   }
 
   /*
-   * A trap whose source matched no device still gets recorded when the
-   * receiving probe is project-scoped — attributed to the shared
+   * A trap whose source matched no device still gets recorded, in the
+   * project it can be told is theirs (SnmpTrapUnmatchedHome): the receiving
+   * probe's own project, or on a global probe the one project whose SNMPv3
+   * credential signed it (#11174). Attributed to the shared
    * "network-devices" service with snmpTrap.unmatched=true, so operators
-   * can see traps arriving from gear they have not registered yet. Global
-   * probes have no project to attribute to; those traps stay dropped.
+   * can see traps arriving from gear they have not registered yet, and add
+   * it - into the site whose default credential signed it, when one did
+   * (networkSite.id).
    */
   public static async writeUnmatchedTrapLogRow(data: {
     snmpTrap: SnmpTrap;
     probeId: ObjectID;
     projectId: ObjectID;
+    siteId?: ObjectID | undefined;
   }): Promise<void> {
     try {
       const row: JSONObject | null = await SnmpTrapLogWriter.buildTrapLogRow({
@@ -107,10 +125,12 @@ export default class SnmpTrapLogWriter {
         projectId: data.projectId,
         device: null,
         serviceCache: {},
+        siteId: data.siteId,
       });
 
       if (row) {
         await LogService.insertJsonRows([row]);
+        TelemetryMilestones.markInserted(AnalyticsTableName.Log, [row]);
       }
     } catch (err) {
       logger.error("SNMP trap log writer: error persisting unmatched trap:");
@@ -171,6 +191,8 @@ export default class SnmpTrapLogWriter {
     projectId: ObjectID;
     device: NetworkDevice | null;
     serviceCache: Dictionary<TelemetryServiceMetadata>;
+    // An unknown source's site: the site whose default credential signed it.
+    siteId?: ObjectID | undefined;
   }): Promise<JSONObject | null> {
     const snmpTrap: SnmpTrap = data.snmpTrap;
 
@@ -212,13 +234,25 @@ export default class SnmpTrapLogWriter {
       "probe.id": data.probeId.toString(),
     };
 
-    const trapName: string | undefined = WELL_KNOWN_TRAPS[snmpTrap.trapOid];
+    const trapName: string | undefined = WELL_KNOWN_TRAPS.get(snmpTrap.trapOid);
     if (trapName) {
       attributes["snmpTrap.name"] = trapName;
     }
 
+    /*
+     * What says who sent it, beside the OID and the varbinds (#11005): an
+     * inform says so, and an SNMPv3 one the user it was authenticated as,
+     * how (authNoPriv, authPriv), the sending engine and its context. Each
+     * only when the probe said it, each only as itself.
+     */
+    Object.assign(attributes, SnmpTrapLogWriter.getSenderAttributes(snmpTrap));
+
     if (!data.device) {
       attributes["snmpTrap.unmatched"] = true;
+
+      if (data.siteId) {
+        attributes["networkSite.id"] = data.siteId.toString();
+      }
     }
 
     if (data.device?.id) {
@@ -261,12 +295,15 @@ export default class SnmpTrapLogWriter {
       projectRetentionInDays: serviceMetadata.projectRetentionInDays,
     });
 
-    const retentionDate: Date = OneUptimeDate.addRemoveDays(
+    const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
       ingestionDate,
       retentionDays,
     );
 
     const bodyName: string = trapName ? ` (${trapName})` : "";
+    const bodyKind: string = `SNMP${snmpTrap.snmpVersion === "3" ? "v3" : ""} ${
+      snmpTrap.isInform === true ? "inform" : "trap"
+    }`;
 
     return {
       _id: ObjectID.generateTimeOrdered().toString(),
@@ -284,8 +321,54 @@ export default class SnmpTrapLogWriter {
       attributeKeys: TelemetryUtil.getAttributeKeys(attributes),
       traceId: "",
       spanId: "",
-      body: `SNMP trap ${snmpTrap.trapOid}${bodyName} received from ${snmpTrap.sourceIpAddress}`,
+      body: `${bodyKind} ${snmpTrap.trapOid}${bodyName} received from ${snmpTrap.sourceIpAddress}`,
       retentionDate: OneUptimeDate.toClickhouseDateTime(retentionDate),
     } satisfies JSONObject;
+  }
+
+  /*
+   * The attributes that say who sent a trap and how, each only when the
+   * probe said it and only as what it can be: a user name and a context of
+   * SNMPv3's 32 octets at most, a level SNMPv3 has, an engine ID of hex.
+   */
+  public static getSenderAttributes(
+    snmpTrap: SnmpTrap,
+  ): Dictionary<AttributeType> {
+    const attributes: Dictionary<AttributeType> = {};
+
+    if (snmpTrap.isInform === true) {
+      attributes["snmpTrap.isInform"] = true;
+    }
+
+    if (typeof snmpTrap.securityName === "string" && snmpTrap.securityName) {
+      attributes["snmpTrap.securityName"] =
+        SnmpTrapReceiverUtil.toDisplayableUserName(snmpTrap.securityName);
+    }
+
+    const securityLevel: SnmpSecurityLevel | undefined =
+      SnmpSecurityLevelUtil.parse(
+        typeof snmpTrap.securityLevel === "string"
+          ? snmpTrap.securityLevel
+          : undefined,
+      );
+
+    if (securityLevel) {
+      attributes["snmpTrap.securityLevel"] = securityLevel;
+    }
+
+    const engineId: string | null = SnmpTrapReceiverUtil.normalizeEngineId(
+      snmpTrap.engineId,
+    );
+
+    if (engineId) {
+      attributes["snmpTrap.engineId"] = engineId;
+    }
+
+    if (typeof snmpTrap.contextName === "string" && snmpTrap.contextName) {
+      attributes["snmpTrap.contextName"] =
+        SnmpTrapReceiverUtil.toDisplayableUserName(snmpTrap.contextName);
+    }
+
+    return attributes;
   }
 }

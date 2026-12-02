@@ -231,19 +231,26 @@ describe("search, then health — in that order", () => {
    * the product disagree about their own vocabulary.
    */
   test("plurals of the customer's noun go through the shared pluraliser", () => {
+    /*
+     * The noun inside a sentence comes from childNounInSentence, which
+     * pluralises the customer's word with the shared pluraliser and gives
+     * OneUptime's own "sites" in the reader's language (#6658).
+     */
     expect(EXPLORER_CODE).toContain(
       squash(
-        "const childTypeLabelPlural: string = pluralChildLabel(childTypeLabel);",
+        "const childrenInSentence: TemplateValue = childNounInSentence( childTypeLabel, true, );",
       ),
     );
     /*
-     * The aria-label on the jump button is the one place a bare
-     * .toLowerCase() is correct: it names ONE site, so the noun is singular
-     * there by construction. Every other use must be the plural helper.
+     * The aria-label on the jump button names ONE site, so it asks for the
+     * singular. No sentence in the explorer lower-cases or pluralises the
+     * noun by hand any more.
      */
-    expect(EXPLORER_CODE.split("childTypeLabel.toLowerCase()").length - 1).toBe(
-      1,
+    expect(EXPLORER_CODE).toContain(
+      squash("child: childNounInSentence(childTypeLabel, false),"),
     );
+    expect(EXPLORER_CODE).not.toContain("childTypeLabel.toLowerCase()");
+    expect(EXPLORER_CODE).not.toContain("childTypeLabelPlural");
   });
 });
 
@@ -351,11 +358,15 @@ describe("nothing is hidden without saying so", () => {
 
   /*
    * A failed background poll keeps the last good level on screen and says
-   * so, rather than replacing a working page with an error.
+   * so, rather than replacing a working page with an error. The error is
+   * said in the reader's language, a server failure's reference with its
+   * copy button (ErrorSentence, #7307).
    */
   test("a refresh failure keeps the level it already has", () => {
     expect(EXPLORER_CODE).toContain(
-      squash("`${error} — showing the last level that loaded.`"),
+      squash(
+        '<ErrorSentence template="{{error}} — showing the last level that loaded." error={error} />',
+      ),
     );
   });
 });
@@ -490,7 +501,9 @@ describe("the filter's effect reaches a screen reader", () => {
 
   test("the jump button names the site it opens", () => {
     expect(EXPLORER_CODE).toContain(
-      squash("aria-label={`Open ${focusedSite.name}"),
+      squash(
+        'aria-label={translator.translateTemplate( "Open {{site}}, the first {{child}} that needs a look", { site: focusedSite.name,',
+      ),
     );
   });
 
@@ -753,13 +766,27 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
   });
 
   test("the placeholder says the search reaches the whole network, translated", () => {
+    // Marked as a key, so the extractor finds it and every locale words it.
     expect(EXPLORER_CODE).toContain(
       squash(
-        'const SEARCH_PLACEHOLDER: string = "Search sites by name — anywhere in your network";',
+        'const SEARCH_PLACEHOLDER: string = translationKey( "Search sites by name — anywhere in your network", );',
       ),
     );
-    expect(EXPLORER_SEARCH_BOX).toContain(
-      squash("translateString(SEARCH_PLACEHOLDER) || SEARCH_PLACEHOLDER"),
+    /*
+     * Handed over in English, and looked up once, by the Input the box
+     * draws. Looked up here too, its translation was looked up again: a
+     * translation that is itself an English key read as another word
+     * (#7682).
+     */
+    expect(EXPLORER_SEARCH_BOX).toContain("placeholder={SEARCH_PLACEHOLDER}");
+    expect(EXPLORER_SEARCH_BOX).not.toContain("translateString(");
+
+    const boxInput: string = jsxElement(
+      readCode("Components", "NetworkSite", "SiteSearchBox.tsx"),
+      "Input",
+    );
+    expect(boxInput).toContain(
+      squash("placeholder={props.placeholder || DEFAULT_PLACEHOLDER}"),
     );
     // The old level-only wording is gone.
     expect(EXPLORER_CODE).not.toContain("`Search ${childTypeLabelPlural}`");
@@ -779,7 +806,7 @@ describe("the explorer's search reaches every level of the hierarchy", () => {
     );
     expect(EXPLORER_CODE).toContain(
       squash(
-        "isRemoteSearchable(normalizedSearch) ? `No ${childTypeLabelPlural}",
+        'isRemoteSearchable(normalizedSearch) ? translator.translateTemplate( "No {{children}} at this level match. Click the search box',
       ),
     );
     expect(EXPLORER_CODE).toContain(

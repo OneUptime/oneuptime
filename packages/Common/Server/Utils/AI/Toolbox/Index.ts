@@ -1,5 +1,13 @@
 import { JSONObject } from "../../../../Types/JSON";
+import ServerProducts from "../../ServerProducts/ServerProducts";
+import { getToolProducts } from "./ToolProducts";
+import ProductKey from "../../../../Types/Product/ProductKey";
+import {
+  ServerProductOffReason,
+  getProductOffMessage,
+} from "../../../../Types/Product/ServerProducts";
 import Permission, { PermissionHelper } from "../../../../Types/Permission";
+import ConflictException from "../../../../Types/Exception/ConflictException";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";
 import HeldPermissionsUtil, {
@@ -10,11 +18,13 @@ import { LLMToolDefinition } from "../../LLM/LLMService";
 import logger from "../../Logger";
 import {
   ObservabilityTool,
+  PreparedMutation,
+  SetupActionRefusal,
   ToolContext,
   ToolExecutionResult,
 } from "./ToolTypes";
 import { QueryIncidentsTool, SearchIncidentsTool } from "./IncidentTools";
-import { QueryAlertsTool } from "./AlertTools";
+import { QueryAlertsTool, SearchAlertsTool } from "./AlertTools";
 import { QueryMonitorsTool } from "./MonitorTools";
 import { QueryRumApplicationsTool, QueryRumWebVitalsTool } from "./RumTools";
 import {
@@ -50,6 +60,7 @@ import {
   UpdateWorkflowTool,
 } from "./WorkflowBuilderTools";
 import { QueryTeamsTool } from "./TeamTools";
+import { GetSetupHealthTool } from "./SetupHealthTools";
 import { CreateAlertNoteTool, CreateIncidentNoteTool } from "./NoteWriteTools";
 import { TopExceptionsTool } from "./ExceptionTools";
 import { LogHistogramTool, SearchLogsTool } from "./LogTools";
@@ -71,7 +82,30 @@ import {
   QueryDataStoreAccessTool,
   QueryDataStoresTool,
 } from "./DataSecurityTools";
-import { GetDataTableFreshnessTool } from "./DataObservabilityTools";
+import {
+  JudgeDataSecurityFindingTool,
+  ScrubDataSecurityFindingTool,
+} from "./DataSecurityFindingActionTools";
+import {
+  ChangeDataSecurityIssueTool,
+  FixDataSecurityIssueWithAiTool,
+} from "./DataSecurityIssueActionTools";
+import {
+  RespondOnDataStoreTool,
+  SetDataStoreOwnersTool,
+} from "./DataSecurityStoreActionTools";
+import {
+  DraftDataSecurityRuleTool,
+  SaveDataSecurityRuleTool,
+} from "./DataSecurityRuleTools";
+import {
+  DecideDataSecurityProposalTool,
+  QueryDataSecurityProposalsTool,
+} from "./DataSecurityProposalTools";
+import {
+  GetDataTableFreshnessTool,
+  GetDataTableLineageTool,
+} from "./DataObservabilityTools";
 import { GetChangeDetailsTool } from "./ChangeTools";
 import { BaselineAnomalyTool, QueryMetricsTool } from "./MetricTools";
 import { GetTraceTool, QueryTracesTool } from "./TraceTools";
@@ -81,6 +115,11 @@ import {
   GetProfileHotspotsTool,
 } from "./ProfileTools";
 import { LookupContextTool } from "./ContextTools";
+import {
+  FindDashboardPageTool,
+  ReadDocsTool,
+  SearchDocsTool,
+} from "./DocsTools";
 import {
   FindCodeForExceptionTool,
   ListCodeRepositoriesTool,
@@ -109,6 +148,20 @@ import {
   PostIncidentStatusUpdateTool,
   ChangeIncidentSeverityTool,
 } from "./AIActionTools";
+import {
+  AddMonitorsToStatusPageTool,
+  AddToOnCallPolicyTool,
+  ApplySetupHealthFixTool,
+  InvitePeopleTool,
+  PublishStatusPageTool,
+  SetHowToReachMeTool,
+  SetUpMonitorTool,
+  SetUpPagingTool,
+  SetUpServiceMonitorTool,
+  SetUpSloTool,
+  SetUpWebsiteMonitoringTool,
+} from "./SetupTools";
+import { WhoIsToldTool } from "./WhoIsToldTools";
 import AIChatPermissionMode from "../../../../Types/AI/AIChatPermissionMode";
 import { AIToolRefusal } from "../../../../Types/AI/AIChatTypes";
 
@@ -133,23 +186,25 @@ export interface ToolCallOutcome {
 const TOOL_EXECUTION_TIMEOUT_MS: number = 45 * 1000;
 
 /*
- * The curated tool belt for AI features (chat today, the Investigation Engine
- * later). Read tools wrap an existing deterministic query; write tools mutate
- * the project (create/acknowledge/resolve). Every tool executes under the
- * requesting user's permission props. A write tool makes the change the
- * dashboard makes for the same action, with those props, and runs only for a
- * signed-in person (executeTool; ToolboxWritesAsThePersonGuard holds every
- * write to it); write tools are additionally gated by the conversation's
- * permission mode (see ChatAgentRunner).
+ * Every tool, in the order the model is offered them - built on first use
+ * (AIToolbox.getTools), never as this module loads. The toolbox is reached
+ * from inside the services' import cycle (from IncidentStateTimelineService
+ * on), and so are the tools' own modules: a list built as this module
+ * loaded held undefined for the tools of each one still loading, for the
+ * life of the process - with AlertWriteTools loaded first, its four
+ * (#11566). By the first call, every module has loaded.
  */
-export default class AIToolbox {
-  private static readonly tools: Array<ObservabilityTool> = [
+let tools: Array<ObservabilityTool> | null = null;
+
+function buildTools(): Array<ObservabilityTool> {
+  return [
     LookupContextTool,
     QueryIncidentsTool,
     SearchIncidentsTool,
     GetIncidentTimelineTool,
     GetAlertTimelineTool,
     QueryAlertsTool,
+    SearchAlertsTool,
     QueryMonitorsTool,
     QueryRumApplicationsTool,
     QueryRumWebVitalsTool,
@@ -182,6 +237,25 @@ export default class AIToolbox {
     QueryProbesTool,
     QueryTeamsTool,
     /*
+     * Who is told when a monitor goes down, and where that breaks (#6810's
+     * resolver): how Ask AI answers it once a monitor is set up (#6829).
+     */
+    WhoIsToldTool,
+    /*
+     * "Is my setup OK?" (#6812): what would stop the right people from
+     * being told, each with its fix - the Setup health list, as the
+     * person may see it (SetupHealthTools).
+     */
+    GetSetupHealthTool,
+    /*
+     * OneUptime itself (#6828): "how do I...?" answered from the docs this
+     * installation serves, ending at the page of the project where it is
+     * done (DocsTools).
+     */
+    SearchDocsTool,
+    ReadDocsTool,
+    FindDashboardPageTool,
+    /*
      * The AI's own prior work: autonomous investigation results and insight
      * findings. Chat reads these first instead of re-deriving a root cause
      * the platform already posted.
@@ -197,11 +271,20 @@ export default class AIToolbox {
     QueryDataSecurityIssuesTool,
     QueryDataStoreAccessTool,
     /*
+     * What OneUptime AI proposes in Data Security, the data types it found
+     * among them (#10889), and a rule drafted from the person's sentence
+     * with the stores it matches today (#10378): reads, saving nothing.
+     */
+    QueryDataSecurityProposalsTool,
+    DraftDataSecurityRuleTool,
+    /*
      * Data Observability: whether a watched table is fresh, its open alerts
-     * and its writers' latest runs - also how Slack and Microsoft Teams
-     * answer "is the orders table fresh?" (DataObservabilityTools).
+     * and its writers' latest runs, and what it is built from and what is
+     * built from it - also how Slack and Microsoft Teams answer "is the
+     * orders table fresh?" and "what feeds it?" (DataObservabilityTools).
      */
     GetDataTableFreshnessTool,
+    GetDataTableLineageTool,
     TopExceptionsTool,
     SearchLogsTool,
     SearchSecurityEventsTool,
@@ -270,6 +353,23 @@ export default class AIToolbox {
     AddSecurityCaseNoteTool,
     RunSecurityPlaybookTool,
     /*
+     * Data Security's buttons as actions (#10378), each the very server code
+     * its button calls, as the person: Scrub It, Confirm and Not Sensitive,
+     * Accept Risk, Not an Issue, Reopen and Assign, a store's owners, a rule
+     * from a sentence, a response action on a store, Fix with AI, and
+     * Approve or Dismiss on a proposal. Responding on a store, Not
+     * Sensitive, Accept Risk and the rest whose card says why ask in every
+     * mode (ObservabilityTool.asksInEveryMode).
+     */
+    ScrubDataSecurityFindingTool,
+    JudgeDataSecurityFindingTool,
+    ChangeDataSecurityIssueTool,
+    SetDataStoreOwnersTool,
+    SaveDataSecurityRuleTool,
+    RespondOnDataStoreTool,
+    FixDataSecurityIssueWithAiTool,
+    DecideDataSecurityProposalTool,
+    /*
      * Code writes (mutations). These never touch the default or a protected
      * branch — every chat-authored commit lands somewhere a human must still
      * merge from. See CodeWriteTools for why that invariant is load-bearing.
@@ -282,10 +382,196 @@ export default class AIToolbox {
      */
     CreateWorkflowTool,
     UpdateWorkflowTool,
+    /*
+     * Setting things up by conversation (#6829): a website monitor, who is
+     * paged, a status page and the monitors on it - the guided setups'
+     * records, as the person, each part of a plan approved on one card in
+     * every mode (SetupTools). And people invited to the project (#7242),
+     * people added to a policy it has (#7244), how pages reach the person
+     * (#7454) and a service's recommended monitors (#7243).
+     */
+    InvitePeopleTool,
+    SetUpPagingTool,
+    AddToOnCallPolicyTool,
+    ApplySetupHealthFixTool,
+    SetHowToReachMeTool,
+    SetUpWebsiteMonitoringTool,
+    SetUpMonitorTool,
+    SetUpServiceMonitorTool,
+    SetUpSloTool,
+    PublishStatusPageTool,
+    AddMonitorsToStatusPageTool,
   ];
+}
 
+/*
+ * The curated tool belt for AI features (chat today, the Investigation Engine
+ * later). Read tools wrap an existing deterministic query; write tools mutate
+ * the project (create/acknowledge/resolve). Every tool executes under the
+ * requesting user's permission props. A write tool makes the change the
+ * dashboard makes for the same action, with those props, and runs only for a
+ * signed-in person (executeTool; ToolboxWritesAsThePersonGuard holds every
+ * write to it); write tools are additionally gated by the conversation's
+ * permission mode (see ChatAgentRunner).
+ */
+export default class AIToolbox {
   public static getTools(): Array<ObservabilityTool> {
-    return this.tools;
+    if (!tools) {
+      tools = buildTools();
+    }
+
+    return tools;
+  }
+
+  /*
+   * Whether a tool is one of Ask AI's setup actions (#6829): it asks for
+   * approval in every permission mode, Auto-run included, and is checked
+   * before its card is shown (checkBeforeApproval).
+   */
+  public static isSetupAction(name: string): boolean {
+    return Boolean(this.getToolByName(name)?.setupAction);
+  }
+
+  /*
+   * Whether this call waits for a person's approval in every permission
+   * mode, Auto-run included: a setup action always does (#6829), and a
+   * Data Security action when the tool says so for the arguments it will
+   * run with and what its prepare read (ObservabilityTool.asksInEveryMode,
+   * #10378) - `prepared` undefined when the prepare failed or there is
+   * none. A tool whose answer throws asks: an action that could not be
+   * judged is shown to a person, never run unseen. False for a read, which
+   * changes nothing.
+   */
+  public static asksInEveryMode(data: {
+    name: string;
+    args: JSONObject;
+    prepared: PreparedMutation | undefined;
+  }): boolean {
+    const tool: ObservabilityTool | undefined = this.getToolByName(data.name);
+
+    if (!tool?.isMutation) {
+      return false;
+    }
+
+    if (tool.setupAction) {
+      return true;
+    }
+
+    if (!tool.asksInEveryMode) {
+      return false;
+    }
+
+    try {
+      return tool.asksInEveryMode(data.args || {}, data.prepared) !== false;
+    } catch (error) {
+      logger.error(
+        `AI toolbox could not tell whether ${data.name} asks in every mode; it asks: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return true;
+    }
+  }
+
+  /*
+   * Where a setup action runs in its plan once approved (setupAction.
+   * planOrder); every other tool keeps its place, after them.
+   */
+  public static getSetupPlanOrder(name: string): number {
+    return (
+      this.getToolByName(name)?.setupAction?.planOrder ??
+      Number.MAX_SAFE_INTEGER
+    );
+  }
+
+  /*
+   * WHY AN ACTION IS NOT PROPOSED AT ALL, before its approval card is shown
+   * (#6829 for the setup actions, #7248 for every action): the gates a run
+   * checks - the request is for this project, there is a signed-in person
+   * to act as, and they hold the tool's permissions (for its arguments,
+   * with no team of theirs blocking them) - then the server's switch for
+   * the tool's products, and then, for a setup action, its own check of
+   * what is missing (an address, monitors, paging the project has
+   * already).
+   *
+   * They are the very checks executeTool makes before it runs the tool -
+   * refuseByGates and refuseProductsOffOnServer, asked with the arguments
+   * it would run with - so the card and the run cannot disagree: an action
+   * the person may not take is never shown to be approved and then
+   * refused ("Not done: your role does not allow it"). The model is told
+   * what is needed, and says it. They are asked again when the action runs:
+   * a role can change while a card waits.
+   *
+   * A record the person's labels do not reach is refused by the record's
+   * own service when the action runs, in the service's words, as before:
+   * the label rules are the service's, and a second copy of them here could
+   * disagree with it.
+   *
+   * Null when nothing stops it, and for a tool that only reads (it runs at
+   * once, through the same gates).
+   */
+  public static async checkBeforeApproval(data: {
+    name: string;
+    args: JSONObject;
+    ctx: ToolContext;
+  }): Promise<ToolCallOutcome | null> {
+    const tool: ObservabilityTool | undefined = this.getToolByName(data.name);
+
+    if (!tool?.isMutation) {
+      return null;
+    }
+
+    // The same refusal running it would give, without running it.
+    const refusedByGates: ToolCallOutcome | null = this.refuseByGates(
+      tool,
+      data,
+    );
+
+    if (refusedByGates) {
+      return refusedByGates;
+    }
+
+    // A product switched off on the server: no card for it (#6815).
+    const refusedAsOff: ToolCallOutcome | null =
+      await this.refuseProductsOffOnServer(tool);
+
+    if (refusedAsOff) {
+      return refusedAsOff;
+    }
+
+    /*
+     * A setup action, and a Data Security action (#10378), has a check of
+     * its own (ObservabilityTool.checkBeforeApproval): what is missing, or
+     * what changed since it was proposed.
+     */
+    if (!tool.checkBeforeApproval) {
+      return null;
+    }
+
+    let refused: SetupActionRefusal | null = null;
+
+    try {
+      refused = await tool.checkBeforeApproval(data.args, data.ctx);
+    } catch (error) {
+      // A check that fails lets the card show: running it says what went wrong.
+      logger.debug(
+        `AI toolbox could not check ${data.name} before its approval: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+
+    if (!refused) {
+      return null;
+    }
+
+    return {
+      success: false,
+      textForLlm: refused.toldModel,
+      errorMessage: refused.toldModel,
+      ...(refused.refusal ? { refusal: refused.refusal } : {}),
+    };
   }
 
   /*
@@ -298,7 +584,7 @@ export default class AIToolbox {
   > = new Map();
 
   public static getToolByName(name: string): ObservabilityTool | undefined {
-    return this.tools.find((tool: ObservabilityTool) => {
+    return this.getTools().find((tool: ObservabilityTool) => {
       return tool.name === name;
     });
   }
@@ -331,7 +617,7 @@ export default class AIToolbox {
     const includeMutations: boolean = mode !== AIChatPermissionMode.ReadOnly;
 
     const definitions: ReadonlyArray<LLMToolDefinition> = Object.freeze(
-      this.tools
+      this.getTools()
         .filter((tool: ObservabilityTool) => {
           return includeMutations || !tool.isMutation;
         })
@@ -420,7 +706,7 @@ export default class AIToolbox {
     if (!tool) {
       return {
         success: false,
-        textForLlm: `Error: unknown tool "${data.name}". Available tools: ${this.tools
+        textForLlm: `Error: unknown tool "${data.name}". Available tools: ${this.getTools()
           .map((availableTool: ObservabilityTool) => {
             return availableTool.name;
           })
@@ -429,6 +715,105 @@ export default class AIToolbox {
       };
     }
 
+    const refusedByGates: ToolCallOutcome | null = this.refuseByGates(
+      tool,
+      data,
+    );
+
+    if (refusedByGates) {
+      return refusedByGates;
+    }
+
+    const refusedAsOff: ToolCallOutcome | null =
+      await this.refuseProductsOffOnServer(tool);
+
+    if (refusedAsOff) {
+      return refusedAsOff;
+    }
+
+    try {
+      const result: ToolExecutionResult = await Promise.race([
+        tool.execute(data.args, data.ctx),
+        new Promise<never>(
+          (_resolve: unknown, reject: (err: Error) => void) => {
+            setTimeout(() => {
+              reject(new Error("Tool execution timed out."));
+            }, TOOL_EXECUTION_TIMEOUT_MS);
+          },
+        ),
+      ]);
+
+      return {
+        success: true,
+        textForLlm: result.dataForLlm,
+        result: result,
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      /*
+       * A refusal - the person may not make this change, or the project's
+       * plan does not include it - is no mistake in the arguments: retrying
+       * cannot help, so the model is told to say what was refused, plainly.
+       */
+      if (
+        error instanceof NotAuthorizedException ||
+        error instanceof PaymentRequiredException
+      ) {
+        logger.debug(`AI toolbox tool ${data.name} was refused: ${message}`);
+
+        return {
+          success: false,
+          textForLlm: `Refused: ${data.name} was not allowed for the current user. ${message} Do not retry it. Tell the user plainly that it was not done, and why.`,
+          errorMessage: message,
+          refusal:
+            error instanceof PaymentRequiredException
+              ? AIToolRefusal.Plan
+              : AIToolRefusal.NotAllowed,
+        };
+      }
+
+      /*
+       * What the change was made to moved on before it ran
+       * (ConflictException): a workflow saved after Ask AI proposed a change
+       * to it that the save touched too (issue #6274). Nothing was done,
+       * and nothing in the arguments is wrong: the message says what to do
+       * instead - read the record again and propose the change once more.
+       * The check doing its job is no fault, so it is not logged as one.
+       */
+      if (error instanceof ConflictException) {
+        logger.debug(`AI toolbox tool ${data.name} was not done: ${message}`);
+
+        return {
+          success: false,
+          textForLlm: `Not done: ${message}`,
+          errorMessage: message,
+        };
+      }
+
+      logger.error(`AI toolbox tool ${data.name} failed: ${message}`);
+
+      return {
+        success: false,
+        textForLlm: `Error executing ${data.name}: ${message}. Adjust the arguments and try again, or answer with the data you already have.`,
+        errorMessage: message,
+      };
+    }
+  }
+
+  /*
+   * The gates every call passes before its tool runs, in order - the
+   * request is for this one project, the arguments are an object, a change
+   * has a signed-in person to be made as, and they hold the tool's
+   * permissions - and the refusal of the first it fails, or null. Shared by
+   * executeTool and checkBeforeApproval, which asks them before an action's
+   * card is shown and never runs the tool.
+   */
+  private static refuseByGates(
+    tool: ObservabilityTool,
+    data: { name: string; args: JSONObject; ctx: ToolContext },
+  ): ToolCallOutcome | null {
     // Checked first so the refusal names the real problem, not a permission.
     if (!this.isContextScopedToOneProject(data.ctx)) {
       return {
@@ -489,57 +874,35 @@ export default class AIToolbox {
       };
     }
 
-    try {
-      const result: ToolExecutionResult = await Promise.race([
-        tool.execute(data.args, data.ctx),
-        new Promise<never>(
-          (_resolve: unknown, reject: (err: Error) => void) => {
-            setTimeout(() => {
-              reject(new Error("Tool execution timed out."));
-            }, TOOL_EXECUTION_TIMEOUT_MS);
-          },
-        ),
-      ]);
+    return null;
+  }
 
-      return {
-        success: true,
-        textForLlm: result.dataForLlm,
-        result: result,
-      };
-    } catch (error) {
-      const message: string =
-        error instanceof Error ? error.message : String(error);
+  /*
+   * A tool of a product switched off on this server (#6815, ToolProducts):
+   * not run, and - for a setup action - not proposed. The model is told
+   * what happened and who can switch it on, and to say so rather than try
+   * again. Null when every product the tool names is on, or it names none.
+   */
+  public static async refuseProductsOffOnServer(
+    tool: ObservabilityTool,
+  ): Promise<ToolCallOutcome | null> {
+    const products: ReadonlyArray<ProductKey> = getToolProducts(tool.name);
 
-      /*
-       * A refusal - the person may not make this change, or the project's
-       * plan does not include it - is no mistake in the arguments: retrying
-       * cannot help, so the model is told to say what was refused, plainly.
-       */
-      if (
-        error instanceof NotAuthorizedException ||
-        error instanceof PaymentRequiredException
-      ) {
-        logger.debug(`AI toolbox tool ${data.name} was refused: ${message}`);
+    const off: { product: ProductKey; reason: ServerProductOffReason } | null =
+      await ServerProducts.getFirstOff(products);
 
-        return {
-          success: false,
-          textForLlm: `Refused: ${data.name} was not allowed for the current user. ${message} Do not retry it. Tell the user plainly that it was not done, and why.`,
-          errorMessage: message,
-          refusal:
-            error instanceof PaymentRequiredException
-              ? AIToolRefusal.Plan
-              : AIToolRefusal.NotAllowed,
-        };
-      }
-
-      logger.error(`AI toolbox tool ${data.name} failed: ${message}`);
-
-      return {
-        success: false,
-        textForLlm: `Error executing ${data.name}: ${message}. Adjust the arguments and try again, or answer with the data you already have.`,
-        errorMessage: message,
-      };
+    if (!off) {
+      return null;
     }
+
+    const message: string = getProductOffMessage(off);
+
+    return {
+      success: false,
+      textForLlm: `Not done: ${message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on.`,
+      errorMessage: message,
+      refusal: AIToolRefusal.ProductOff,
+    };
   }
 
   /*

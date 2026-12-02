@@ -45,6 +45,7 @@ The connection signs in with a service account's key and [domain-wide delegation
 1. In the [Google Admin console](https://admin.google.com), as a super administrator, open **Security → Access and data control → API controls → Manage domain-wide delegation**, and select **Add new**.
 2. Enter the service account's **Unique ID** as the **Client ID**, and `https://www.googleapis.com/auth/admin.reports.audit.readonly` as the **OAuth scope**. Select **Authorize**. Google can take a few minutes to apply it.
 3. To let playbooks suspend, unsuspend and sign out users (see [Containment](/docs/telemetry/security-cases#containment)), add `https://www.googleapis.com/auth/admin.directory.user` and `https://www.googleapis.com/auth/admin.directory.user.security` to the same client's scopes, separated by commas. The administrator the connection acts as must then be one who manages those users.
+4. To let a [security case](/docs/telemetry/security-cases#how-oneuptime-checks-a-step) check that an account an attack added to a group was taken out of it, add `https://www.googleapis.com/auth/admin.directory.group.member.readonly` the same way. It reads a group's members and nothing else, for an administrator who may read groups. Without it, the case names each such change for you to confirm, and says which scope to add, with a link to this connection's form under **Security Events → Connections** for someone who may change it. **Test connection** says whether the scope is there, under **Read groups for security cases**, before a case needs it.
 
 ### Add the connection in OneUptime
 
@@ -117,6 +118,7 @@ Click **Diagnostics** on a connection to see its recent runs and to work with it
 | **Authenticate with Google** | Google lets the service account act as the administrator: domain-wide delegation is in place. |
 | **Read the audit logs** | The sign-in and admin logs of the last 24 hours can be read. |
 | **Read Drive activity** | Only with the option on: Drive's log can be read. |
+| **Read groups for security cases** | Google lets the service account read a group's members as the administrator, with `https://www.googleapis.com/auth/admin.directory.group.member.readonly`: what a security case checks a group change with. Without the scope it is a warning that names the scope to add, since polling works without it. |
 | **Activities available to import** | How many sign-in and admin activities the last 24 hours hold, 1,000 each at most, so `1000+` means more. None is a warning. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime's own side: a process takes the Worker queue's jobs, the poll job runs every minute, and the store of security events answers. |
 | **Scheduled polling** | For a saved connection: polling is on, no run is stuck waiting for a worker, and polls run on time. |

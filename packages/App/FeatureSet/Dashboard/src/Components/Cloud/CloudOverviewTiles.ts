@@ -1,4 +1,5 @@
 import Route from "Common/Types/API/Route";
+import { CloudCostBasis } from "Common/Types/Cloud/CloudCostBasis";
 import {
   CLOUD_SAVING_KIND_LABELS,
   CloudCostTotals,
@@ -54,11 +55,33 @@ export const NEEDS_ATTENTION_TILE_DESCRIPTION: string = translationKey(
 export const SPEND_TILE_DESCRIPTION: string = translationKey(
   "What the accounts cost this month so far, from each cloud's own billing, before credits and refunds.",
 );
+// The same on the amortized and net bases (CloudCostBasis).
+export const SPEND_TILE_DESCRIPTION_AMORTIZED: string = translationKey(
+  "What the accounts cost this month so far, from each cloud's own billing, with commitment fees spread over what they cover, before credits and refunds.",
+);
+export const SPEND_TILE_DESCRIPTION_NET: string = translationKey(
+  "What the accounts cost this month so far, from each cloud's own billing, amortized, less credits, refunds and discounts.",
+);
+
+// The spend tile's description on a basis.
+export function getSpendTileDescription(
+  basis: CloudCostBasis | undefined,
+): string {
+  if (basis === CloudCostBasis.Amortized) {
+    return SPEND_TILE_DESCRIPTION_AMORTIZED;
+  }
+
+  if (basis === CloudCostBasis.Net) {
+    return SPEND_TILE_DESCRIPTION_NET;
+  }
+
+  return SPEND_TILE_DESCRIPTION;
+}
 export const PROJECTED_TILE_DESCRIPTION: string = translationKey(
   "This month's total if the days left cost what the last week's did.",
 );
 export const SAVINGS_TILE_DESCRIPTION: string = translationKey(
-  "What your clouds' own recommenders say could be saved a month: smaller sizes, idle resources, commitments.",
+  "What your clouds' recommenders and OneUptime's own right-sizing say could be saved a month: smaller sizes, idle resources, commitments.",
 );
 
 export const ALL_ACCOUNTS_READING: string = translationKey("All reading");
@@ -108,7 +131,15 @@ export function getCloudOverviewTiles(data: {
   attentionFailed?: boolean | undefined;
   now: Date;
   translator: Translator;
-  routes: { accounts: Route; resources: Route; costs: Route };
+  routes: {
+    accounts: Route;
+    resources: Route;
+    costs: Route;
+    // The resources that need attention: All Resources, by its Health filter.
+    attention?: Route | undefined;
+  };
+  // The cost basis the costs are on: what the spend tile says it is.
+  basis?: CloudCostBasis | undefined;
 }): Array<CloudStatTile> {
   const translator: Translator = data.translator;
   const notReading: number = data.accounts.filter(
@@ -141,7 +172,7 @@ export function getCloudOverviewTiles(data: {
         return {
           key: "spend",
           title: SPEND_THIS_MONTH,
-          description: SPEND_TILE_DESCRIPTION,
+          description: getSpendTileDescription(data.basis),
           value: formatCloudMoney({
             amount: data.costs.monthToDate,
             currency: data.costs.currency,
@@ -160,7 +191,7 @@ export function getCloudOverviewTiles(data: {
         key: "spend",
         title: SPEND_THIS_MONTH,
         description: SPEND_TILE_DESCRIPTION,
-        value: "—",
+        value: undefined,
         sublabel: COSTS_NOT_READ_YET,
         icon: IconProp.Billing,
         color: "indigo",
@@ -199,7 +230,7 @@ export function getCloudOverviewTiles(data: {
       description: NEEDS_ATTENTION_TILE_DESCRIPTION,
       value: attention
         ? `${translator.formatNumber(needingAttention)}${attention.isMore ? "+" : ""}`
-        : "—",
+        : undefined,
       loading: attention === null && !data.attentionFailed,
       sublabel: !attention
         ? undefined
@@ -219,6 +250,11 @@ export function getCloudOverviewTiles(data: {
             : "neutral",
       icon: IconProp.Alert,
       color: "rose",
+      /*
+       * Which ones: the list it counts, a click away as the others are,
+       * where the number used to open nothing (#9594).
+       */
+      to: data.routes.attention,
     },
     spend,
   ];
@@ -234,6 +270,8 @@ export function getCloudCostTiles(data: {
   savings: CloudSavingsTotals;
   translator: Translator;
   savingsRoute?: Route | undefined;
+  // The cost basis the costs are on: what the spend tile says it is.
+  basis?: CloudCostBasis | undefined;
 }): Array<CloudStatTile> {
   const translator: Translator = data.translator;
   const money: (amount: number) => string = (amount: number): string => {
@@ -259,7 +297,7 @@ export function getCloudCostTiles(data: {
     {
       key: "spend",
       title: SPEND_THIS_MONTH,
-      description: SPEND_TILE_DESCRIPTION,
+      description: getSpendTileDescription(data.basis),
       value: money(data.costs.monthToDate),
       sublabel: change
         ? change.text
@@ -298,7 +336,7 @@ export function getCloudCostTiles(data: {
             currency: data.savings.currency,
             translator,
           })
-        : "—",
+        : undefined,
       sublabel: !isSavingsRead
         ? translator.translateText(RECOMMENDATIONS_NOT_READ_YET) ||
           RECOMMENDATIONS_NOT_READ_YET

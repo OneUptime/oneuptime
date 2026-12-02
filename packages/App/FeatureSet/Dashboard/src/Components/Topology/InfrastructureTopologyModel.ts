@@ -23,8 +23,9 @@ import {
   healthForErrorRate,
   metaForEntityType,
 } from "./TopologyMeta";
-import { nounForType } from "./ServiceMapViewModel";
+import { countOfType, formatCountLine } from "./TopologyCounts";
 import { workloadNameForReplica } from "./WorkloadNaming";
+import { Translator, translationKey } from "Common/Types/Translator";
 
 /*
  * The Infrastructure view model: "what runs where", as a tree a person can
@@ -66,6 +67,13 @@ export interface InfrastructureNode {
   id: string;
   kind: InfrastructureNodeKind;
   name: string;
+  /*
+   * A resource that reported no display name. Its name is then
+   * UNNAMED_RESOURCE, the product's English, which the explorer draws in
+   * the reader's language (getInfrastructureNodeName) - not as written, as
+   * a resource's own name is (#8260).
+   */
+  isUnnamed?: boolean | undefined;
   /** Entity type of the resource, of every member of a group, or of a collection. */
   entityType: string | null;
   entity: TopologyEntity | null;
@@ -122,6 +130,31 @@ export interface BuildInfrastructureOptions {
 
 export const COLLECTION_ID_PREFIX: string = "collection:";
 
+/*
+ * What a resource that reported no display name is called: the product's
+ * words, a key, drawn in the reader's language by the explorer - never as
+ * a name someone gave it, which a resource's own name is (#8260).
+ */
+export const UNNAMED_RESOURCE: string = translationKey("Unnamed resource");
+
+/*
+ * A node's name as the explorer draws it: a category's and an unnamed
+ * resource's in the reader's language (they are the product's words), any
+ * other name as it was reported. Its tree, its rows, its breadcrumb and
+ * the aria labels on them all read it from here, so none says "Unnamed
+ * resource" in English on a Persian page.
+ */
+export function getInfrastructureNodeName(
+  node: Pick<InfrastructureNode, "kind" | "name" | "isUnnamed">,
+  translate: (text: string) => string,
+): string {
+  if (node.kind === "category" || node.isUnnamed) {
+    return translate(node.name);
+  }
+
+  return node.name;
+}
+
 export function collectionNodeId(entityType: string): string {
   return `${COLLECTION_ID_PREFIX}${entityType}`;
 }
@@ -137,6 +170,13 @@ export function isContainerNode(node: InfrastructureNode): boolean {
 
 export interface InfrastructureCategory {
   id: string;
+  /*
+   * A key of the locale, drawn in the reader's words wherever the explorer
+   * names the category (its tree, its overview's headings, its breadcrumb).
+   * Marked with translationKey so npm run i18n:extract finds it: the
+   * explorer looks it up as t(category.name), which the extractor cannot
+   * read, and every language drew the categories in English (#7725).
+   */
   name: string;
 }
 
@@ -146,35 +186,42 @@ const CATEGORY_BY_INVENTORY_CATEGORY: Record<
 > = {
   [InventoryCategory.Kubernetes]: {
     id: "category:kubernetes",
-    name: "Kubernetes",
+    name: translationKey("Kubernetes"),
   },
   [InventoryCategory.Compute]: {
     id: "category:compute",
-    name: "Hosts & containers",
+    name: translationKey("Hosts & containers"),
   },
   [InventoryCategory.Clusters]: {
     id: "category:virtualization",
-    name: "Virtualization & clusters",
+    name: translationKey("Virtualization & clusters"),
   },
-  [InventoryCategory.Cloud]: { id: "category:cloud", name: "Cloud" },
+  [InventoryCategory.Cloud]: {
+    id: "category:cloud",
+    name: translationKey("Cloud"),
+  },
   [InventoryCategory.Network]: {
     id: "category:network",
-    name: "Network & devices",
+    name: translationKey("Network & devices"),
   },
   [InventoryCategory.External]: {
     id: "category:external",
-    name: "External",
+    name: translationKey("External"),
   },
   [InventoryCategory.Applications]: {
     id: "category:applications",
-    name: "Applications",
+    name: translationKey("Applications"),
   },
 };
 
 const OTHER_CATEGORY: InfrastructureCategory = {
   id: "category:other",
-  name: "Other",
+  name: translationKey("Other"),
 };
+
+// Every category the explorer can name.
+export const INFRASTRUCTURE_CATEGORIES: ReadonlyArray<InfrastructureCategory> =
+  [...Object.values(CATEGORY_BY_INVENTORY_CATEGORY), OTHER_CATEGORY];
 
 const CATEGORY_ORDER: Array<string> = [
   "category:kubernetes",
@@ -351,7 +398,8 @@ export function buildInfrastructureTopologyModel(
     nodes.set(entity.entityKey, {
       id: entity.entityKey,
       kind: "resource",
-      name: entity.displayName || "Unnamed resource",
+      name: entity.displayName || UNNAMED_RESOURCE,
+      isUnnamed: !entity.displayName,
       entityType: entity.entityType || null,
       entity,
       parentId: null,
@@ -895,33 +943,50 @@ export function collectionNameTerms(
   });
 }
 
-/** "Kubernetes Pod", "12 pods", "3 namespaces · 48 pods", "40,000 IoT devices". */
-export function describeInfrastructureNode(node: InfrastructureNode): string {
+/*
+ * "Kubernetes Pod", "12 pods", "3 namespaces · 48 pods", "40,000 IoT
+ * devices": in the reader's language with their translator (TopologyCounts);
+ * without one in English words and the page's digits, as the search index
+ * and the map's cards read them.
+ */
+export function describeInfrastructureNode(
+  node: InfrastructureNode,
+  translator?: Translator,
+): string {
   if (node.kind === "resource") {
-    return metaForEntityType(node.entityType || undefined).label;
+    const label: string = metaForEntityType(node.entityType || undefined).label;
+    return translator?.translateText(label) || label;
   }
   if (node.kind === "group") {
-    return `${node.childIds.length.toLocaleString()} ${nounForType(node.entityType || "", node.childIds.length)}`;
+    return countOfType(node.entityType || "", node.childIds.length, translator);
   }
   if (node.kind === "collection") {
-    return `${node.resourceCount.toLocaleString()} ${nounForType(node.entityType || "", node.resourceCount)}`;
+    return countOfType(node.entityType || "", node.resourceCount, translator);
   }
-  return summarizeCounts(node.countsByType) || "Empty";
+  return (
+    summarizeCounts(node.countsByType, undefined, translator) ||
+    translator?.translateText("Empty") ||
+    "Empty"
+  );
 }
 
+// The most numerous types first, at most `limit` of them: "3 namespaces · 48 pods".
 export function summarizeCounts(
   counts: Map<string, number>,
   limit: number = 3,
+  translator?: Translator,
 ): string {
-  return Array.from(counts.entries())
-    .sort((a: [string, number], b: [string, number]): number => {
-      return b[1] - a[1] || a[0].localeCompare(b[0]);
-    })
-    .slice(0, limit)
-    .map(([type, count]: [string, number]): string => {
-      return `${count.toLocaleString()} ${nounForType(type, count)}`;
-    })
-    .join(" · ");
+  return formatCountLine(
+    Array.from(counts.entries())
+      .sort((a: [string, number], b: [string, number]): number => {
+        return b[1] - a[1] || a[0].localeCompare(b[0]);
+      })
+      .slice(0, limit)
+      .map(([type, count]: [string, number]): string => {
+        return countOfType(type, count, translator);
+      }),
+    translator,
+  );
 }
 
 /*
@@ -940,6 +1005,7 @@ const PASS_THROUGH_TYPES: Set<string> = new Set<string>([
   EntityType.VMwareCluster,
   EntityType.CephCluster,
   EntityType.StorageArray,
+  EntityType.XcpNgPool,
   EntityType.DockerSwarmCluster,
 ]);
 

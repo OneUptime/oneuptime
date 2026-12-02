@@ -12,7 +12,13 @@ import {
 } from "Common/Types/ReadingDirection";
 import { removeHtmlMarkup, replaceHtmlMarkup } from "Common/Types/HtmlMarkup";
 import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
-import { TemplateValues, Translator } from "Common/Types/Translator";
+import {
+  TemplateAround,
+  TemplateValues,
+  Translator,
+  getTemplateAround,
+} from "Common/Types/Translator";
+import { withDurationWordsHeld } from "Common/Types/NoBreakSpaces";
 
 /*
  * AN EMAIL'S OWN WORDS, IN ITS READER'S LANGUAGE.
@@ -43,9 +49,16 @@ import { TemplateValues, Translator } from "Common/Types/Translator";
  *                                             value goes in as written
  *   info=(ttHtml "... for {{name}}." name=statusPageName)
  *                                             the same, escaped, for a raw slot
+ *   info=(ttMailtoHtml "Need help? Write to {{address}}." address=a)
+ *                                             the same, with the address a
+ *                                             mailto: link (MAILTO SLOT)
  *   {{tp "{{count}} resource" "{{count}} resources" count}}
  *                                             a sentence that depends on a
  *                                             count, in the language's forms
+ *   {{tNumber report.totalIncidents}}         a count on its own, written the
+ *                                             language's way: "1234" as
+ *                                             always in English, "1.234" in
+ *                                             German, "۱٬۲۳۴" in Persian
  *   align="{{emailStart}}"                    "left", or "right" in an email
  *   align="{{emailEnd}}"                      read from the right ("right" /
  *                                             "left"): a table's own sides
@@ -124,10 +137,17 @@ const isRightToLeftEmail: (options: unknown) => boolean = (
   return getEmailRoot(options)?.["isEmailRightToLeft"] === "true";
 };
 
+/*
+ * An email's translator: read by a person in a mail client, which draws a
+ * no-break space as a browser does, so its English holds a duration's
+ * figure to its word too (readByAPerson, #8811).
+ */
 const translatorOf: (options: unknown) => Translator = (
   options: unknown,
 ): Translator => {
-  return getServerTranslator(getEmailLanguageFromRoot(options));
+  return getServerTranslator(getEmailLanguageFromRoot(options), {
+    readByAPerson: true,
+  });
 };
 
 /*
@@ -185,6 +205,55 @@ const asText: (value: unknown) => string = (value: unknown): string => {
  * In an email read from the left nothing changes: these are used only in
  * {{#if @root.isEmailRightToLeft}}.
  */
+
+/*
+ * MAILTO SLOT: a sentence that names an address people write to (the
+ * server's own support address, #10941), the address drawn as a mailto:
+ * link in it. The sentence is looked up whole, the address a slot of it
+ * (Translator's getTemplateAround: a language that lost the slot reads in
+ * English), and every word and value is escaped; the link is the one piece
+ * of markup, written here. Its href holds the address percent-encoded on
+ * either side of its @, so nothing in it reads as a mailto: query.
+ */
+export const MAILTO_LINK_STYLE: string =
+  "color: #111111; text-decoration: underline; font-weight: 500;";
+
+export const getMailtoHref: (address: string) => string = (
+  address: string,
+): string => {
+  const at: number = address.lastIndexOf("@");
+
+  if (at <= 0) {
+    return `mailto:${encodeURIComponent(address)}`;
+  }
+
+  return `mailto:${encodeURIComponent(address.slice(0, at))}@${encodeURIComponent(address.slice(at + 1))}`;
+};
+
+export const getSentenceWithMailtoHtml: (data: {
+  translator: Translator;
+  template: string;
+  values: TemplateValues;
+  escape: (text: string) => string;
+}) => string = (data: {
+  translator: Translator;
+  template: string;
+  values: TemplateValues;
+  escape: (text: string) => string;
+}): string => {
+  const address: string = String(data.values["address"] ?? "").trim();
+  const around: TemplateAround = getTemplateAround(
+    data.translator,
+    data.template,
+    "address",
+    data.values,
+  );
+  const link: string = address
+    ? `<a href="${data.escape(getMailtoHref(address))}" style="${MAILTO_LINK_STYLE}">${data.escape(address)}</a>`
+    : "";
+
+  return `${data.escape(around.before)}${link}${data.escape(around.after)}`;
+};
 
 // The elements that make a value a block of its own (see above).
 const BLOCK_ELEMENT_NAMES: ReadonlyArray<string> = [
@@ -332,18 +401,52 @@ export const getEmailHtmlValue: (html: unknown) => string = (
     : `<span dir="${direction}">${value}</span>`;
 };
 
+/*
+ * A count as an email in `language` writes it: exactly as it always was
+ * in English ("1234"), the language's way otherwise ("1.234", "۱٬۲۳۴").
+ * Nothing is written for a missing value, and anything that is not a
+ * number is written as it is.
+ */
+export const writeEmailNumber: (value: unknown, language: string) => string = (
+  value: unknown,
+  language: string,
+): string => {
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    toReaderLanguage(language) === DEFAULT_READER_LANGUAGE
+  ) {
+    return String(value);
+  }
+
+  return getServerTranslator(language).formatNumber(value);
+};
+
 export const registerEmailLanguageHelpers: (
   handlebars: HandlebarsEngine,
 ) => void = (handlebars: HandlebarsEngine): void => {
+  /*
+   * A template's own words, as the reader reads them: OneUptime's English
+   * is held too where it names a duration ("within 15\u00A0minutes"),
+   * as its wordings are (#8811).
+   */
   handlebars.registerHelper("t", (text: unknown, options: unknown): string => {
-    return translatorOf(options).translateText(asText(text)) || "";
+    return withDurationWordsHeld(
+      translatorOf(options).translateText(asText(text)) || "",
+    );
   });
 
   handlebars.registerHelper(
     "tHtml",
     (text: unknown, options: unknown): string => {
       return handlebars.escapeExpression(
-        translatorOf(options).translateText(asText(text)) || "",
+        withDurationWordsHeld(
+          translatorOf(options).translateText(asText(text)) || "",
+        ),
       );
     },
   );
@@ -370,6 +473,23 @@ export const registerEmailLanguageHelpers: (
     },
   );
 
+  // A sentence whose {{address}} is a mailto: link (MAILTO SLOT above).
+  handlebars.registerHelper(
+    "ttMailtoHtml",
+    (template: unknown, options: unknown): Handlebars.SafeString => {
+      return new handlebars.SafeString(
+        getSentenceWithMailtoHtml({
+          translator: translatorOf(options),
+          template: asText(template),
+          values: toTemplateValues(options),
+          escape: (text: string): string => {
+            return handlebars.escapeExpression(text);
+          },
+        }),
+      );
+    },
+  );
+
   handlebars.registerHelper(
     "tp",
     (
@@ -385,6 +505,13 @@ export const registerEmailLanguageHelpers: (
         Number.isFinite(value) ? value : 0,
         toTemplateValues(options),
       );
+    },
+  );
+
+  handlebars.registerHelper(
+    "tNumber",
+    (value: unknown, options: unknown): string => {
+      return writeEmailNumber(value, getEmailLanguageFromRoot(options));
     },
   );
 

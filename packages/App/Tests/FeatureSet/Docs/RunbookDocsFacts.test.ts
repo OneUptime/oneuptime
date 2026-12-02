@@ -1,4 +1,5 @@
 import { readPage } from "./DocsContentSupport";
+import { getRunbookStepExecutionChanges } from "Common/Utils/Runbook/RunbookStepExecutionChanges";
 import {
   MenuSection as DashboardMenuSection,
   developerSection,
@@ -50,10 +51,21 @@ import {
   RunbookStepWait,
   canStepTypeRequireApproval,
 } from "Common/Types/Runbook/RunbookStepApproval";
-import { RunbookStep } from "Common/Types/Runbook/RunbookStep";
+import {
+  HttpRequestStepConfig,
+  RunbookStep,
+} from "Common/Types/Runbook/RunbookStep";
 import { FoldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import {
+  HTTP_STEP_UNTRUSTED_CERTIFICATE_MESSAGE,
+  getHttpStepCaCertificateVariable,
+  getHttpStepCertificateSettings,
+} from "Common/Types/Runbook/HttpStepCertificates";
+import { getHttpStepCertificateSaveRefusal } from "Common/Server/Utils/Runbook/HttpStepCaCertificate";
+import {
   CONTINUE_ON_FAILURE_TITLE,
+  HTTP_ALLOW_SELF_SIGNED_TITLE,
+  HTTP_CA_CERTIFICATE_TITLE,
   HTTP_HEADERS_TITLE,
   HTTP_METHODS_WITH_BODY,
   MANUAL_INSTRUCTIONS_TITLE,
@@ -219,6 +231,10 @@ const RUNNER_JOB_SERVICE: string = readSource(
   "Common/Server/Services/RunnerJobService.ts",
 );
 const VM_RUNNER: string = readSource("Common/Server/Utils/VM/VMRunner.ts");
+// The isolate's HTTP, as the host makes it (VMRunner's, and a global Runner's).
+const VM_HTTP_BRIDGE: string = readSource(
+  "Common/Server/Utils/VM/VMHttpBridge.ts",
+);
 const RUNNER_CONFIG: string = readSource("Runner/Config.ts");
 const RUNNER_INDEX: string = readSource("Runner/Index.ts");
 const RUNNER_DOCKERFILE: string = readSource("Runner/Dockerfile.tpl");
@@ -236,6 +252,14 @@ const STEPS_PAGE: string = readDashboard("Pages/Runbook/View/Steps.tsx");
 // What a step's editor shows and folds under More fields, and its fields' titles.
 const STEP_EDITOR_MODEL: string = readDashboard(
   "Components/Runbook/Steps/RunbookStepEditorModel.ts",
+);
+/*
+ * The model with each translationKey("...") on one line: prettier wraps a
+ * call whose line runs long ("Allow self-signed certificates", #10277).
+ */
+const STEP_EDITOR_MODEL_KEYS: string = STEP_EDITOR_MODEL.replace(
+  /translationKey\(\s*("[^"\n]*")\s*,?\s*\)/g,
+  "translationKey($1)",
 );
 // The Runner picker every Runner-run step draws (its Runner field).
 const RUNNER_PICKER: string = readDashboard(
@@ -637,6 +661,23 @@ describe("what a step's output and network are held to", () => {
     );
   });
 
+  // #8875: the step reads a bounded answer, not one of any size.
+  it("say how much of an answer an HTTP request step reads", () => {
+    expect(STEP_EXECUTORS).toContain(
+      "export const HTTP_STEP_MAX_RESPONSE_BYTES: number = 10 * 1024 * 1024;",
+    );
+    expect(STEP_EXECUTORS).toContain(
+      "maxContentLength: HTTP_STEP_MAX_RESPONSE_BYTES,",
+    );
+    expect(STEP_EXECUTORS).toContain(
+      "errorMessage: ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES),",
+    );
+
+    expect(section(CONFIGURATION, "Output caps and timeouts")).toContain(
+      "| Answer per request | **10 MB**. A larger answer is not read, and fails the step. | HTTP request steps |",
+    );
+  });
+
   it("say what an HTTP request step counts as success, and that it follows no redirect", () => {
     expect(STEP_EXECUTORS).toContain("maxRedirects: 0,");
     expect(STEP_EXECUTORS).toContain(
@@ -690,8 +731,152 @@ describe("what a step's output and network are held to", () => {
 
   it("guard the HTTP request step's target with the egress guard", () => {
     expect(STEP_EXECUTORS).toContain(
-      "await DataSourceEgressGuard.assertUrlAllowedAndPin(config.url",
+      'await DataSourceEgressGuard.assertUrlAllowedAndPin(\n        config.url || "",',
     );
+    // The agents go through an outbound proxy, not axios (#10277).
+    expect(STEP_EXECUTORS).toContain("        proxy: false,");
+  });
+
+  /*
+   * An HTTP request step checks the server's certificate as every
+   * request's, against a CA certificate of its own, or not at all (#10277):
+   * the two fields the editor draws under More fields, the error a refused
+   * certificate gives, and the keys the API and Terraform write.
+   */
+  describe("how an HTTP request step checks the server's certificate", () => {
+    it("names the two fields as the editor draws them, the switch off by default", () => {
+      expect(AUTHORING).toContain(
+        `| **${HTTP_ALLOW_SELF_SIGNED_TITLE}** | Under **More fields**. If on, the step takes whatever certificate the server shows, so a self-signed one works, but it checks neither the host name nor the dates, and anyone on the network path could read the request, its secrets included, and change the answer. | Off |`,
+      );
+      expect(AUTHORING).toContain(
+        `| **${HTTP_CA_CERTIFICATE_TITLE}** | Under **More fields**, while **${HTTP_ALLOW_SELF_SIGNED_TITLE}** is off.`,
+      );
+      expect(
+        getHttpStepCertificateSettings({} as HttpRequestStepConfig),
+      ).toEqual({ skipsCertificateChecks: false, caCertificate: undefined });
+      expect(STEPS_PAGE).toContain("title={HTTP_ALLOW_SELF_SIGNED_TITLE}");
+      expect(STEPS_PAGE).toContain(
+        "{translator.translateText(HTTP_CA_CERTIFICATE_TITLE)}",
+      );
+    });
+
+    it("quotes the start of the error a refused certificate gives", () => {
+      const quoted: string =
+        "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent.";
+
+      expect(HTTP_STEP_UNTRUSTED_CERTIFICATE_MESSAGE.startsWith(quoted)).toBe(
+        true,
+      );
+      expect(AUTHORING).toContain(
+        `The step's error says what to change: "${quoted}"`,
+      );
+    });
+
+    it("says the CA certificate is not used while the switch is on, and that neither reaches anything but the step's request", () => {
+      expect(
+        getHttpStepCertificateSettings({
+          allowSelfSignedCertificates: true,
+          caCertificate: "PEM",
+        } as HttpRequestStepConfig),
+      ).toEqual({ skipsCertificateChecks: true, caCertificate: undefined });
+      expect(AUTHORING).toContain(
+        "Either applies to this step's request alone, never to another step, another request of OneUptime or the connection to an outbound proxy.",
+      );
+    });
+
+    it("gives the keys the API and Terraform write, and what a save refuses", () => {
+      expect(
+        getHttpStepCertificateSaveRefusal([
+          {
+            type: RunbookStepType.HttpRequest,
+            title: "Call",
+            config: { allowSelfSignedCertificates: "true" },
+          },
+        ]),
+      ).not.toBeNull();
+      expect(
+        getHttpStepCertificateSaveRefusal([
+          {
+            type: RunbookStepType.HttpRequest,
+            title: "Call",
+            config: { caCertificate: "not a certificate" },
+          },
+        ]),
+      ).not.toBeNull();
+      // One variable reference alone is taken; one beside other text is not.
+      expect(
+        getHttpStepCertificateSaveRefusal([
+          {
+            type: RunbookStepType.HttpRequest,
+            title: "Call",
+            config: { caCertificate: "{{global.variables.INTERNAL_CA}}" },
+          },
+        ]),
+      ).toBeNull();
+      expect(
+        getHttpStepCertificateSaveRefusal([
+          {
+            type: RunbookStepType.HttpRequest,
+            title: "Call",
+            config: {
+              caCertificate:
+                "{{global.variables.INTERNAL_CA}} {{global.variables.OTHER}}",
+            },
+          },
+        ]),
+      ).not.toBeNull();
+      expect(AUTHORING).toContain(
+        "Through the API and Terraform, the switch is the step config's `allowSelfSignedCertificates`, `true` or `false`, and the CA certificate is its `caCertificate`: the PEM as text, or one variable reference alone. A save is refused when `caCertificate` is neither, or holds a private key.",
+      );
+    });
+
+    /*
+     * One CA, kept in a runbook variable, serves many steps (#10441): the
+     * step fills it in when it runs, as it does its URL, headers and body,
+     * and never reads it while the switch leaves the CA certificate unused.
+     */
+    it("says a CA certificate may be one runbook variable, read each time the step runs and not while the switch is on", () => {
+      expect(
+        getHttpStepCaCertificateVariable({
+          caCertificate: "{{global.variables.INTERNAL_CA}}",
+        } as HttpRequestStepConfig),
+      ).toEqual({ scope: RunbookVariableScope.Global, name: "INTERNAL_CA" });
+      expect(
+        getHttpStepCaCertificateVariable({
+          allowSelfSignedCertificates: true,
+          caCertificate: "{{global.variables.INTERNAL_CA}}",
+        } as HttpRequestStepConfig),
+      ).toBeNull();
+
+      const httpStep: string = STEP_EXECUTORS.slice(
+        STEP_EXECUTORS.indexOf("export async function runHttpStep("),
+      ).replace(/\s+/g, " ");
+
+      // Read from the step as it is sent: its variables filled in.
+      expect(httpStep).toContain("getHttpStepCertificateSettings(config);");
+      expect(httpStep).toContain(
+        "getHttpStepCaCertificateVariable(storedConfig);",
+      );
+
+      expect(AUTHORING).toContain(
+        `or the server's own when it is self-signed, or one [runbook variable](/docs/runbooks/variables) that holds it. The step then trusts only that certificate`,
+      );
+      expect(AUTHORING).toContain(
+        `keep its certificate in a [runbook variable](/docs/runbooks/variables) and write only \`{{global.variables.INTERNAL_CA}}\` in **${HTTP_CA_CERTIFICATE_TITLE}**. The step reads the variable each time it runs, so when the CA changes, you change the variable once.`,
+      );
+      expect(AUTHORING).toContain(
+        "A plain variable is enough, since a certificate is not a secret; a secret one works too, and is hidden in what the step records. A variable that is not there, or that holds no certificate, fails the step before anything is sent, and the error names the variable.",
+      );
+      expect(AUTHORING).toContain(
+        `While **${HTTP_ALLOW_SELF_SIGNED_TITLE}** is on, the step does not read the variable.`,
+      );
+      expect(VARIABLES).toContain(
+        `'s URL, headers, body or **${HTTP_CA_CERTIFICATE_TITLE}**:`,
+      );
+      expect(VARIABLES).toContain(
+        `In **${HTTP_CA_CERTIFICATE_TITLE}**, the reference stands alone, such as \`{{global.variables.INTERNAL_CA}}\`, and the variable holds the certificate in PEM: every step that names it trusts the same CA, and a new CA is set in one place.`,
+      );
+    });
   });
 
   describe("the egress guard an HTTP request step goes through", () => {
@@ -762,8 +947,11 @@ describe("what a step's output and network are held to", () => {
     expect(VM_RUNNER).toContain("new ivm.Isolate({ memoryLimit: 128 })");
 
     // The axios bridge lets a script reach private addresses only when asked to ...
+    expect(VM_HTTP_BRIDGE).toContain(
+      "allowPrivateNetworkTargets:\n        this.policy.allowPrivateNetworkRequests === true,",
+    );
     expect(VM_RUNNER).toContain(
-      "allowPrivateNetworkTargets:\n            options.allowPrivateNetworkRequests === true,",
+      "allowPrivateNetworkRequests: options.allowPrivateNetworkRequests,",
     );
 
     // ... and the Runner never asks.
@@ -1245,6 +1433,8 @@ describe("a step's options on the authoring page", () => {
     expect(foldedKeys(RunbookStepType.HttpRequest)).toEqual([
       ...switches,
       "headersJson",
+      "allowSelfSignedCertificates",
+      "caCertificate",
       "description",
       "timeouts",
     ]);
@@ -1293,7 +1483,7 @@ describe("a step's options on the authoring page", () => {
     }
 
     expect(AUTHORING).toContain(
-      `In every automated step below, the step's **More fields** holds its **${RUNNER_FIELD_TITLE}** first, for a step that runs on one, then **${REQUIRE_APPROVAL_FOLDED_TITLE}** and **${CONTINUE_ON_FAILURE_TITLE}**, then the step's own extra settings - an HTTP request's headers, an SSH step's port, key passphrase and host key, an AI step's provider and context switches - and last the **Description** and the timeouts. Folded, it names the step's Runner, so you see where a step runs without opening it.`,
+      `In every automated step below, the step's **More fields** holds its **${RUNNER_FIELD_TITLE}** first, for a step that runs on one, then **${REQUIRE_APPROVAL_FOLDED_TITLE}** and **${CONTINUE_ON_FAILURE_TITLE}**, then the step's own extra settings - an HTTP request's headers and certificate settings, an SSH step's port, key passphrase and host key, an AI step's provider and context switches - and last the **Description** and the timeouts. Folded, it names the step's Runner, so you see where a step runs without opening it.`,
     );
     expect(STEPS_PAGE).toContain("getStepMoreFieldsItems(");
     expect(STEPS_PAGE).toContain(
@@ -1329,6 +1519,40 @@ describe("a step's options on the authoring page", () => {
         }),
         "and",
       )}.`,
+    );
+  });
+});
+
+describe("saving the steps on the authoring page", () => {
+  it("says leaving the steps before they are saved asks first, in the question the Steps page draws (issue #7401)", () => {
+    const question: string = readDashboard(
+      "Components/UnsavedChanges/LeaveWithoutSavingQuestion.tsx",
+    );
+
+    // Held while the steps differ from the ones last loaded or saved.
+    expect(STEPS_PAGE).toContain(
+      "return getRunbookStepsSignature(steps) !== savedStepsSignature;",
+    );
+    expect(STEPS_PAGE).toContain("useLeaveGuard(hasUnsaved)");
+    expect(STEPS_PAGE).toContain("useUnsavedChanges(hasUnsaved)");
+    expect(STEPS_PAGE).toContain("<LeaveWithoutSavingQuestion");
+    expect(STEPS_PAGE).toContain(
+      'title={isSaving ? "Saving..." : "Save Steps"}',
+    );
+    expect(question).toContain('title={"Leave without saving?"}');
+    expect(question).toContain('closeButtonText={"Keep Editing"}');
+    expect(question).toContain('title="Discard Changes"');
+    // Save Changes saves the steps as Save Steps does, then leaves (issue #7402).
+    expect(question).toContain(
+      'submitButtonText={isSaving ? "Saving..." : "Save Changes"}',
+    );
+    expect(STEPS_PAGE).toContain("onSaveChanges={saveSteps}");
+
+    expect(AUTHORING).toContain(
+      "Click **Save Steps**. Until you do, the editor says **Unsaved changes**.",
+    );
+    expect(AUTHORING).toContain(
+      "Leaving the steps before you save asks first. A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open **Leave without saving?** with three choices: **Save Changes** saves the steps and then goes on to the page you were opening, **Keep Editing** stays on the steps with your changes, and **Discard Changes** goes on without saving. Closing or reloading the tab asks with your browser's own dialog.",
     );
   });
 });
@@ -1664,7 +1888,7 @@ describe("authoring a runbook", () => {
         field,
         drawn:
           STEPS_PAGE.includes(`"${field}"`) ||
-          STEP_EDITOR_MODEL.includes(`translationKey("${field}")`) ||
+          STEP_EDITOR_MODEL_KEYS.includes(`translationKey("${field}")`) ||
           RUNNER_PICKER.includes(`translateText("${field}")`),
       }).toEqual({
         field,
@@ -2214,8 +2438,13 @@ describe("runbook variables", () => {
    */
   it("say an HTTP request step fills in every variable it names, secrets too, and hides them in what it records", () => {
     expect(
-      getHttpStepVariableTexts({ url: "u", headersJson: "h", body: "b" }),
-    ).toEqual(["u", "h", "b"]);
+      getHttpStepVariableTexts({
+        url: "u",
+        headersJson: "h",
+        body: "b",
+        caCertificate: "{{global.variables.INTERNAL_CA}}",
+      }),
+    ).toEqual(["u", "h", "b", "{{global.variables.INTERNAL_CA}}"]);
 
     const httpStep: string = STEP_EXECUTORS.slice(
       STEP_EXECUTORS.indexOf("export async function runHttpStep("),
@@ -2263,21 +2492,36 @@ describe("runbook variables", () => {
 
 describe("the runbook pages' configuration reference", () => {
   it("say how many executions a Worker runs at once", () => {
-    expect(RUNBOOK_FEATURE_INDEX).toContain("concurrency: 25,");
+    expect(RUNBOOK_FEATURE_INDEX).toContain(
+      'parseInt(process.env["RUNBOOK_CONCURRENCY"] || "", 10)',
+    );
+    expect(RUNBOOK_FEATURE_INDEX).toContain("? parsed : 25;");
+    expect(RUNBOOK_FEATURE_INDEX).toContain(
+      "concurrency: RUNBOOK_CONCURRENCY,",
+    );
     expect(CONFIGURATION).toContain(
-      "Each Worker process runs up to 25 executions at once; the number is fixed in the code",
+      "Each Worker process runs up to 25 executions at once by default; set `RUNBOOK_CONCURRENCY` to raise or lower it.",
     );
   });
 
   it("give only menu paths the Runbooks side menu has", () => {
     const sections: Array<MenuSection> = runbookMenuSections();
 
-    // The Runners sit with the runbooks since AI Access went.
+    /*
+     * The Runners sit with the runbooks since AI Access went, and Settings
+     * ends with the history of its rules and of every product's runbook
+     * rules (#10462).
+     */
     expect(sections.slice(0, 2)).toEqual([
       { title: "Runbooks", items: ["Runbooks", "Executions", "Runners"] },
       {
         title: "Settings",
-        items: ["Global Variables", "Owner Rules", "Label Rules"],
+        items: [
+          "Global Variables",
+          "Owner Rules",
+          "Label Rules",
+          "Rule Audit Logs",
+        ],
       },
     ]);
 
@@ -2629,8 +2873,9 @@ describe("runbook triggers", () => {
 /*
  * A runbook's own side menu (Pages/Runbook/View/SideMenu.tsx), as the
  * overview tables it and the other pages give paths into it. The maintainer
- * asked for it to show as little as possible: Executions under a folded Logs
- * section, Triggers under a folded Settings section. So Basic is the only
+ * asked for it to show as little as possible: Executions first in a folded
+ * Advanced section (it had a one-entry Logs section until #9216), Triggers
+ * under a folded Settings section. So Basic is the only
  * section open, and a page in another section is named by its path, with the
  * section that has to be opened first.
  */
@@ -2698,14 +2943,19 @@ describe("a runbook's own side menu", () => {
   it("is read with each section and page the menu draws, in order", () => {
     expect(viewMenu).toEqual([
       { title: "Basic", items: ["Overview", "Steps"] },
-      { title: "Logs", items: ["Executions"] },
-      { title: "Owners", items: ["Owners"] },
       { title: "Settings", items: ["Triggers", "Variables", "Settings"] },
       {
         title: "Developer",
-        items: ["Terraform", "API", "CLI", "AI Assistants"],
+        items: ["Terraform", "Crossplane", "API", "CLI", "AI Assistants"],
       },
-      { title: "Advanced", items: ["Audit Logs", "Delete Runbook"] },
+      /*
+       * Owners joined Advanced when its one-entry section went (#9218), and
+       * Executions, first, when the one-entry Logs section went (#9216).
+       */
+      {
+        title: "Advanced",
+        items: ["Executions", "Owners", "Audit Logs", "Delete Runbook"],
+      },
     ]);
   });
 
@@ -2728,14 +2978,14 @@ describe("a runbook's own side menu", () => {
 
   it("names the runs and the triggers by the folded sections that hold them", () => {
     expect(RUNNING).toContain(
-      "| A runbook's **Logs → Executions** | Every run of that runbook,",
+      "| A runbook's **Advanced → Executions** | Every run of that runbook,",
     );
     expect(TRIGGERS).toContain(
       "Open the runbook from **Runbooks**, and click **Settings → Triggers** in its side menu. **Settings** starts folded: click it to show **Triggers**.",
     );
 
     for (const [sectionTitle, page] of [
-      ["Logs", "Executions"],
+      ["Advanced", "Executions"],
       ["Settings", "Triggers"],
     ] as Array<[string, string]>) {
       expect({
@@ -2754,7 +3004,7 @@ describe("a runbook's own side menu", () => {
     const paths: Array<string> = pathsIntoTheMenu();
 
     expect(paths).toEqual([
-      "Logs → Executions",
+      "Advanced → Executions",
       "Settings → Triggers",
       "Settings → Variables",
     ]);
@@ -2776,5 +3026,46 @@ describe("a runbook's own side menu", () => {
         says: false,
       });
     }
+  });
+});
+
+/*
+ * What a run's audit log entries say (issue #6283): the running page quotes
+ * a step's line, and the line is what OneUptime writes for an approval of
+ * that step - never what the step printed.
+ */
+describe("a run in the audit log, as the running page says", () => {
+  it("quotes the line OneUptime writes when a step is approved", () => {
+    const approved: string = 'Approved "Restart the API" (step 3)';
+    const waiting: Array<Record<string, unknown>> = [
+      {
+        step: { id: "a", title: "Check", type: "Manual" },
+        status: "Completed",
+      },
+      { step: { id: "b", title: "Notify", type: "Bash" }, status: "Completed" },
+      {
+        step: {
+          id: "c",
+          title: "Restart the API",
+          type: "Bash",
+          requireApprovalBeforeRunning: true,
+        },
+        status: "WaitingForUser",
+        output: "nothing it printed",
+      },
+    ];
+    const after: Array<Record<string, unknown>> = waiting.map(
+      (entry: Record<string, unknown>, index: number) => {
+        return index === 2
+          ? { ...entry, status: "Pending", approvedAt: "2026-11-08T10:00:00Z" }
+          : entry;
+      },
+    );
+
+    expect(RUNNING).toContain(`\`${approved}\``);
+    expect(
+      getRunbookStepExecutionChanges({ before: waiting, after: after }).lines,
+    ).toEqual([approved]);
+    expect(RUNNING).toContain("Audit Logs");
   });
 });

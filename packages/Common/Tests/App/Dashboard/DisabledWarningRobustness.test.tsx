@@ -39,6 +39,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 });
 
 import DisabledWarning, {
+  MAINTENANCE_PAUSE_MESSAGES,
   getDisabledMessage,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/DisabledWarning";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -236,18 +237,29 @@ describe("getDisabledMessage", () => {
     expect(getDisabledMessage(DISABLED)).toContain(
       "Nothing checks this monitor while monitoring is off",
     );
+    // Until the incident is resolved, and how to keep it checked (#11141).
     expect(
       getDisabledMessage(
         monitorWith({ disableActiveMonitoringBecauseOfManualIncident: true }),
       ),
-    ).toContain("resolve the incident");
+    ).toContain("until it is resolved");
+    expect(
+      getDisabledMessage(
+        monitorWith({ disableActiveMonitoringBecauseOfManualIncident: true }),
+      ),
+    ).toContain("turn on Keep monitoring during incidents in Settings");
+    /*
+     * The record is a maintenance event (#6817), as the pages around it say,
+     * and the banner says what its pause does (#11433): until the newest
+     * status event is read, both ways uptime can take the time.
+     */
     expect(
       getDisabledMessage(
         monitorWith({
           disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
         }),
       ),
-    ).toContain("scheduled maintenance event");
+    ).toBe(MAINTENANCE_PAUSE_MESSAGES.eitherWay);
   });
 
   test("an enabled, manual or missing monitor has no banner", () => {

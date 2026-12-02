@@ -24,6 +24,8 @@ import SlackAuthAction, { SlackAction, SlackRequest } from "./Auth";
 import SlackIncidentActions from "./Incident";
 import SlackPageActions from "./Page";
 import SlackScheduledMaintenanceActions from "./ScheduledMaintenance";
+import SlackActionAuthorization from "./Authorization";
+import { getProductOfSlackAction } from "./ProductOfAction";
 
 /*
  * /oneuptime, AND EVERY WORD AFTER IT.
@@ -72,7 +74,7 @@ export default class SlackCommandActions {
    */
   public static getNotConnectedAnswer(): WorkspaceAnswer {
     const productName: string = ProductBrandingText.getProductName();
-    const message: string = `This Slack workspace is not connected to a ${productName} project yet. A project admin can connect it in ${productName} under Project Settings → Workspace → Slack.`;
+    const message: string = `This Slack workspace is not connected to a ${productName} project yet. A Project Admin can connect it in ${productName} under Project Settings → Workspace → Slack.`;
 
     return {
       markdown: mdText`${message}`.toString(),
@@ -260,6 +262,21 @@ export default class SlackCommandActions {
       },
     );
 
+    /*
+     * A command of a product the server switched off (#7479): answered
+     * where it was run, and nothing is opened or read out.
+     */
+    if (
+      await SlackActionAuthorization.refuseWhileProductIsOff({
+        requester: slackRequest,
+        product: getProductOfSlackAction(action?.actionType),
+        req: data.req,
+        res: data.res,
+      })
+    ) {
+      return;
+    }
+
     switch (action?.actionType) {
       // And `/oneuptime incident 42`: that incident, with its buttons.
       case SlackActionType.NewIncident:
@@ -296,7 +313,9 @@ export default class SlackCommandActions {
         return Response.sendErrorResponse(
           data.req,
           data.res,
-          new BadRequestException("Invalid request"),
+          new BadRequestException(
+            "Slack sent a command OneUptime does not recognise. Type /oneuptime help to see the commands.",
+          ),
         );
     }
   }

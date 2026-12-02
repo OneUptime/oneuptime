@@ -11,7 +11,7 @@ OneUptime vindt bedreigingen in gegevens die u al hebt - uw logs, de beveiliging
 
 ## Voordat u begint
 
-Voor het instellen van beveiliging is de rol Project Owner, Project Admin of Security Admin nodig. De rollen Security Member en Security Viewer lezen wat er gevonden wordt; zie [Rollen](/docs/permissions/reference#rollen).
+Voor het instellen van beveiliging is de rol Projecteigenaar, Projectbeheerder of Beveiligingsbeheerder nodig. De rollen Beveiligingslid en Beveiligingskijker lezen wat er gevonden wordt; zie [Rollen](/docs/permissions/reference#rollen).
 
 ## Instellen
 
@@ -50,6 +50,8 @@ flowchart LR
 
 Boven aan **Overzicht**, onder wat iemand nodig heeft, toont elk onderdeel zijn cijfers: de bronnen en hun gebeurtenissen van de afgelopen 24 uur, de regels die aanstaan, de open zaken en de playbooks die reageren. Een onderdeel dat niet is ingesteld, zegt dat en opent de pagina waar u het instelt.
 
+Daaronder noemt **Overzicht** elke aanbevolen regel die uw project nog niet heeft, met wat hij opvangt en **Aanzetten**, dat hem toevoegt zoals de regelbibliotheek dat doet. Een regel die later aanbevolen wordt, verschijnt daar ook. Bij een project waarin elke andere aanbevolen regel aanstond, zette de upgrade **Sensitive file served** aan, en **Overzicht** zegt dat een maand lang, met **Uitzetten**.
+
 ## Beveiligingsgebeurtenissen in uw logs vinden
 
 De kaart **Uw logboeken**, boven aan **Verbindingen**, hoeft niet geïnstalleerd te worden. Met **Beveiligingsgebeurtenissen in uw logboeken vinden** aan leest OneUptime elke minuut de nieuwe logs van het project en maakt van de regels die het herkent beveiligingsgebeurtenissen:
@@ -62,6 +64,7 @@ De kaart **Uw logboeken**, boven aan **Verbindingen**, hoeft niet geïnstalleerd
 | AWS CloudTrail | Aanmeldingen bij de console, wijzigingen in uw AWS-accounts en aanroepen die AWS weigerde |
 | Google Cloud-auditlogs | Wijzigingen in uw Google Cloud-projecten, aanroepen die Google weigerde en aanmeldingen bij Google Workspace die met Google Cloud worden gedeeld |
 | Azure-activiteitslogs en Entra ID-logs | Wijzigingen in uw Azure-abonnementen, waarschuwingen van Defender for Cloud, en aanmeldingen en directorywijzigingen van Microsoft Entra ID |
+| Azure Key Vault-, Storage- en SQL-logboeken | Gelezen en gewijzigde geheimen in Key Vault, opslagverzoeken die zijn geweigerd, anoniem zijn of met een SAS gegevens wijzigen, en aanmeldingen, weigeringen en machtigingswijzigingen in Azure SQL |
 | OpenStack-audittrail | Mislukte aanmeldingen, roltoekenningen en wijzigingen in Keystone, wat het auditfilter van elke API zag, beveiligingsgroepen die voor iedereen zijn geopend en afbeeldingen die openbaar zijn gemaakt |
 | CEF | Bedreigingen, geblokkeerde verbindingen en aanmeldingen van firewalls, IDS, WAF's en andere beveiligingsproducten die Common Event Format sturen |
 | LEEF | Hetzelfde van producten die Log Event Extended Format sturen, zoals veel producten voor IBM QRadar doen |
@@ -69,9 +72,11 @@ De kaart **Uw logboeken**, boven aan **Verbindingen**, hoeft niet geïnstalleerd
 | Fortinet FortiGate | IPS- en antivirusbevindingen, geweigerd verkeer, VPN- en beheerdersaanmeldingen en configuratiewijzigingen uit de eigen syslog van FortiGate |
 | Cisco ASA | Geweigerde verbindingen, bevindingen van dreigingsdetectie en IPS, VPN- en beheerdersaanmeldingen en opdrachten van Cisco ASA en Firepower Threat Defense |
 | Kubernetes-auditlogs | Wijzigingen aan het cluster, shells die in pods worden geopend, gelezen secrets en geweigerde verzoeken |
-| Webaanvallen | Verzoeken in het toegangslog van een webserver die SQL-injectie, path traversal of Log4Shell proberen |
+| Webaanvallen | Verzoeken in het toegangslog van een webserver die SQL-injectie, path traversal of Log4Shell proberen, verzoeken om gevoelige bestanden zoals `/.env` of `/.git/config` die uw site heeft geweigerd of niet heeft, en een bestand met geheimen dat uw site heeft geleverd |
 
 Uw logs blijven zoals ze zijn. Alleen de regels die voor beveiliging tellen, worden gebeurtenissen: nooit elke pagina die een webserver heeft geleverd, of elke leesactie op een API.
+
+Een bestand met geheimen dat uw site heeft geleverd, zoals `/.env`, is een lek, en de regel **Sensitive file served** uit de regelbibliotheek opent er een zaak met ernst Kritiek over. De eigen pagina van een single-page-app voor een pad dat hij niet heeft, is dat nooit. Zie [Een gevoelig bestand dat je site leverde](/docs/telemetry/security-events#een-gevoelig-bestand-dat-je-site-leverde).
 
 Een bedreiging die een beveiligingsproduct in uw logs schrijft, zoals een CEF- of LEEF-bevinding of een IPS-bevinding van een FortiGate, opent een zaak zoals de waarschuwing van een gekoppeld product dat doet. **Cases openen vanaf**, op **Uw logboeken**, bepaalt vanaf welke ernst: **Hoog en hoger**, tenzij u een andere kiest, of **Nooit**.
 
@@ -84,7 +89,7 @@ Werkt uw team al in een SIEM, dan stuurt OneUptime wat het vindt ook daarheen. K
 ## Problemen oplossen
 
 :::details Turn on recommended is grijs
-Uw rol mag geen detectieregels, playbooks of de logbron toevoegen. Vraag het een Project Owner, een Project Admin of een Security Admin, of laat hen u de rol Security Admin geven.
+Uw rol mag geen detectieregels, playbooks of de logbron toevoegen. Vraag het een Projecteigenaar, een Projectbeheerder of een Beveiligingsbeheerder, of laat hen u de rol Beveiligingsbeheerder geven.
 :::
 
 :::details Turn on recommended kon niet alles inschakelen

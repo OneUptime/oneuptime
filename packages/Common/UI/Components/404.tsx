@@ -10,7 +10,11 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 export interface ComponentProps {
   homeRoute: Route;
-  supportEmail: Email;
+  /*
+   * Where Contact Support writes to, or null where the server's admins hid
+   * the support address (Help and Support, #10865): no Contact Support.
+   */
+  supportEmail: Email | null;
 }
 
 const NotFound: FunctionComponent<ComponentProps> = (
@@ -41,12 +45,8 @@ const NotFound: FunctionComponent<ComponentProps> = (
                   )}
                 </p>
               </div>
-              {/*
-               * The gap spaces the buttons either way round; a Button's own
-               * md:ml-3 (a dialog footer's) would indent the first one and
-               * double the gap right to left.
-               */}
-              <div className="mt-10 flex flex-wrap gap-3 sm:border-s sm:border-transparent sm:ps-6 [&_button]:md:ml-0">
+              {/* The gap spaces the buttons either way round. */}
+              <div className="mt-10 flex flex-wrap gap-3 sm:border-s sm:border-transparent sm:ps-6">
                 <Button
                   title="Go Home"
                   buttonStyle={ButtonStyleType.PRIMARY}
@@ -54,15 +54,21 @@ const NotFound: FunctionComponent<ComponentProps> = (
                     Navigation.navigate(props.homeRoute);
                   }}
                 />
-                <Button
-                  title="Contact Support"
-                  buttonStyle={ButtonStyleType.NORMAL}
-                  onClick={() => {
-                    Navigation.navigate(
-                      URL.fromString("mailto:" + props.supportEmail.toString()),
-                    );
-                  }}
-                />
+                {props.supportEmail ? (
+                  <Button
+                    title="Contact Support"
+                    buttonStyle={ButtonStyleType.NORMAL}
+                    onClick={() => {
+                      Navigation.navigate(
+                        URL.fromString(
+                          "mailto:" + props.supportEmail?.toString(),
+                        ),
+                      );
+                    }}
+                  />
+                ) : (
+                  <></>
+                )}
               </div>
             </div>
           </main>

@@ -42,6 +42,10 @@ Sites form a tree. Each site has a **Site Type** and an optional parent site. Si
 
 A site's type, name, description, parent and location are edited in one place: the **Site Settings** card on the site's **Settings** page. The site's Overview shows them with an **Edit in Settings** link, and the **Sites** list adds sites but does not edit them.
 
+Sites that hold nothing go in one step: **Delete Empty Sites**, in the menu at the top of the **Sites** list, lists every site with no devices (archived ones too), no sites under it, and no endpoint, link, rule or maintenance event that uses it. It names the first ten, and deletes exactly the sites it listed once you confirm: a site that gets a device in the meantime is kept. It is for whoever may delete sites.
+
+The **Hierarchy** card at the top of the **Sites** page draws the tree. It stays folded until you press **Show Hierarchy**, and stays shown the next time if you leave it shown. It lists the sites at the top level first, fifty at a time, and a site's children once you open it. **Search sites by name** finds a site anywhere in the tree and opens the sites above it, and **Hide sites with no devices** leaves out every site with no device in it or below it.
+
 Each device attaches to one site. A site's subtree is the site itself plus every site beneath it, and the subtree's devices are what its health rolls up from, so a Region with no devices of its own still has a status, because the units under it do.
 
 > [!NOTE]
@@ -54,7 +58,7 @@ Each device attaches to one site. A site's subtree is the site itself plus every
 Go to **Network → Sites** and click **Add Site**.
 
 ### Say what the site is
-On the **Site Details** step, pick the **Site Type** (what kind of place this is: a region, a store, a data center) and type a **Name**. The description, the street address, and the latitude and longitude that pin the site on the map are folded under **More fields**: fill them in now or later.
+On the **Site Details** step, pick the **Site Type** (what kind of place this is: a region, a store, a data center) and type a **Name**. The **Site Code**, the description, the street address, and the latitude and longitude that pin the site on the map are folded under **More fields**: fill them in now or later. A site code is a short code such as a store or unit number (`1216`); [naming rules](/docs/monitor/network-device-monitor#naming-devices-by-your-naming-convention) put it in device names with `{site.code}`.
 
 ### Place it in the tree
 On the **Hierarchy** step, pick the **Parent Site** if the site sits under another one. Leave it empty to keep the site at the top level.
@@ -79,6 +83,19 @@ Store 0660,Unit,Leeds,"1 High Street, Leeds",53.7997,-1.5492
 - `name` and `siteType` are required. `siteType` must be one of the project's site types.
 - `parentName` names the parent site, which can be in the same file: rows with no parent, or with a parent that already exists, go in first, then their children. Leave it empty for a top-level site.
 - A row whose parent cannot be found is skipped, and the results list it. **Preview Import** shows what the file will create before anything is written.
+
+## Changing Many Sites at Once
+
+An import of a Meraki organization adds a site for each of its networks, all at the top level. You do not open each of them: select them on the **Sites** list, by ticking rows or selecting every site the filters match, and open **Bulk Actions**.
+
+| Action | What it does |
+| --- | --- |
+| **Set Parent Site** / **Clear Parent Site** | Moves every selected site under the site you pick, with every site below it, where it counts towards that site's health. **Clear Parent Site** moves them to the top level. A site needs a type to sit under another, and a site a Meraki import adds has none: when some of the selected sites have no type, the dialog asks for the type they take, and the others keep theirs. |
+| **Set Default Probe** / **Clear Default Probe** | Sets the [default probe](#monitoring-defaults) of every selected site, for the devices added to it later. The devices already in it keep their probes. |
+| **Add Labels** / **Remove Labels** | Labels group sites so you can filter and select them together. They do not decide who can see a site. |
+| **Add Owner** / **Remove Owner** | A site's owners own the alert it raises when it is unhealthy. A site's own **Owners** page lists them. |
+
+Each action is one dialog and one save for the whole selection, and every site goes through the same checks as an edit on its own Settings page. When an action finishes, it lists how many sites changed, which failed and why (a site cannot go under itself or a site below it, nor under a site of a type that holds devices only), and which it did not change and why: a site already under that parent, or the site picked as the parent.
 
 ## The Map
 
@@ -141,6 +158,7 @@ Both policies agree here, and it matters more than it sounds:
 - Devices that have never reported anything never vote. A device waiting for its first poll is no evidence of an outage, so it is left out of both sides of the share, and a region half-way through onboarding is scored on the half that has answered.
 - A probe-polled device, the normal kind, votes with the outcome of its last poll: reachable by ping or SNMP, not how long ago it last succeeded. A device that answers ping while its SNMP walk fails is reachable and votes that way; the site says it is up, and the device's row says **SNMP failing** so somebody fixes the credentials.
 - A monitor-backed device, one switched to the bound-monitor override on its Settings page, votes with the status of the monitor bound to it, because nothing polls it. With nothing bound it has never reported, so it does not vote at all.
+- A monitor-backed device whose monitor is not checked, because its monitoring is turned off or it is archived, does not vote either: the status that monitor holds is only what its last check saw. The device reads **Pending**, with **Monitoring off** or **Monitor archived** beside it, until the monitor is turned back on or unarchived.
 
 A Network Device monitor on a probe-polled device does not change how the device votes. A monitor with an "interface down, so Offline" criteria would stamp Offline on a switch that answers every ping, and one dark port would turn a whole site red while every device row beneath it reads Up: the site would disagree with the list it sums up. For a polled device, the poll is the source of its health; the monitor is there to raise incidents.
 
@@ -185,7 +203,7 @@ An average over children weighs a store with two devices the same as a distribut
 
 ## Scheduled Maintenance for Network Sites
 
-Attach sites to a scheduled maintenance event under **Other Affected Resources**, on the event's **Resources Affected** step, as you would a host. A site's own **Scheduled Maintenance** page lists the events attached to it, and its **Create Scheduled Maintenance Event** opens the form with the site already picked.
+Attach sites to a maintenance event under **Other Affected Resources**, on the event's **Resources Affected** step, as you would a host. A site's own **Scheduled Maintenance** page lists the events attached to it, and its **Create Maintenance Event** opens the form with the site already picked.
 
 A window on a parent covers everything beneath it: a window on a Region covers every Market and Unit in it, including sites created after the window was scheduled, so a regional carrier cutover does not have to list four hundred stores.
 
@@ -210,9 +228,11 @@ Attaching a monitor to the same event still does what it always does: active mon
 
 ## Alerting on a Site
 
-The **Alerting** card on a site's **Settings** page has **Alert When Unhealthy**: an alert opens when the site's rollup moves to a status that is not operational, and resolves itself when the site recovers. **Alert Severity** sets its severity; left empty, it is the project's most severe.
+The **Alerting** card on a site's **Settings** page has **Alert When Unhealthy**: an alert opens when the site's rollup moves to a status that is not operational, and resolves itself when the site recovers. **Alert Severity** sets its severity; left empty, it is the project's most severe. The site's owners, on its **Owners** page, own the alert.
 
 It alerts on the change only: turning it on for a site that is already unhealthy arms the next change rather than alerting about the past. Degraded is not operational, so a site on the percentage policy alerts as soon as one of its reporting devices is down, as a site on the worst-status policy does; the alert stays open, with no second one, while the site moves between Degraded and Offline, and its title names the status the site reached first.
+
+When nothing at a site reports a status any more, because the monitors behind its devices have their monitoring turned off, are archived or were deleted, the site goes back to no status rather than keeping its last one, and its open alert resolves with that as its root cause. A device that reports a problem again opens a new alert.
 
 ## Troubleshooting
 
@@ -225,7 +245,11 @@ No rollup has ever run for the site, so it has no timeline rows: it is unmonitor
 :::
 
 :::details A device does not count towards its site
-Archived devices, and devices that have not reported yet, never vote. A monitor-backed device with no monitor bound has never reported either. Check the device's status: a **Pending** device starts voting after its first poll.
+Archived devices, and devices that have not reported yet, never vote. A monitor-backed device with no monitor bound has never reported either. Check the device's status: a **Pending** device starts voting after its first poll. One with **Monitoring off** or **Monitor archived** beside it votes again once its monitor is turned back on or unarchived.
+:::
+
+:::details A site has no status any more
+Nothing at the site reports a status: the monitors behind its devices have their monitoring turned off, are archived or were deleted, so the site's last status was cleared and its alert resolved. Turn monitoring back on for those monitors, or unarchive them, and the site's status is worked out from its devices again.
 :::
 
 :::details A site's alert did not fire

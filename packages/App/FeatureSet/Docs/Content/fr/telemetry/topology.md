@@ -16,7 +16,7 @@ Chaque vue de la topologie est construite à partir d'un type de télémétrie d
 
 ```mermaid title="D'où vient chaque vue de la topologie"
 flowchart LR
-    traces["Traces et eBPF,<br/>lus toutes les<br/>10 minutes"] --> serviceMap["Service Map"]
+    traces["Traces et eBPF,<br/>lus toutes les<br/>10 minutes"] --> serviceMap["Carte des services"]
     resources["Hôtes, clusters et<br/>conteneurs qui<br/>remontent des données"] --> infrastructure["Infrastructure"]
     neighbours["Voisins que les<br/>équipements signalent<br/>via LLDP"] --> network["Réseau"]
 ```
@@ -28,15 +28,15 @@ flowchart LR
 ## Avant de commencer
 
 - **De la télémétrie qui arrive.** La carte des services a besoin de traces : voir [OpenTelemetry](/docs/telemetry/open-telemetry). La vue de l'infrastructure a besoin d'un hôte ou d'un cluster qui remonte des données : voir l'[agent Kubernetes](/docs/telemetry/kubernetes-agent). La vue réseau a besoin d'équipements réseau : voir [Surveillance des équipements réseau](/docs/monitor/network-device-monitor).
-- **Un rôle qui lit la télémétrie.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou un rôle personnalisé avec la permission Read Telemetry Service.
+- **Un rôle qui lit la télémétrie.** Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, Administrateur de la télémétrie, Membre de la télémétrie ou Lecteur de la télémétrie, ou un rôle personnalisé avec la permission Read Inventory Item.
 
 ## Ouvrir la topologie
 
-Allez dans **Produits → Observabilité → Topologie**. **Inventaire → Carte de topologie** ouvre la même page. Elle s'ouvre sur la **Service Map**, pour la période **Dernier jour**.
+Allez dans **Produits → Observabilité → Topologie**. **Inventaire → Topologie** ouvre la même page. Elle s'ouvre sur la **Carte des services**, pour la période **Dernier jour**.
 
 | Vue | La question à laquelle elle répond |
 | --- | --- |
-| **Service Map** | Quels services dépendent les uns des autres ? |
+| **Carte des services** | Quels services dépendent les uns des autres ? |
 | **Infrastructure** | Qu'est-ce qui tourne où dans votre infrastructure ? |
 | **Réseau** | Comment vos équipements réseau sont-ils connectés ? |
 
@@ -44,19 +44,19 @@ Allez dans **Produits → Observabilité → Topologie**. **Inventaire → Carte
 
 ## Lire la carte des services
 
-La **Service Map** dessine chaque service qui a remonté des données, ainsi que les bases de données, les API et les brokers de messages qu'il appelle, même quand ceux-ci n'envoient aucune télémétrie. Les flèches vont de l'appelant vers l'appelé, et les lignes plus épaisses portent plus de requêtes. Les chiffres au-dessus indiquent combien de services, de dépendances et de connexions elle dessine, et combien demandent de l'attention.
+La **Carte des services** dessine chaque service qui a remonté des données, ainsi que les bases de données, les API et les brokers de messages qu'il appelle, même quand ceux-ci n'envoient aucune télémétrie. Les flèches vont de l'appelant vers l'appelé, et les lignes plus épaisses portent plus de requêtes. Les chiffres au-dessus indiquent combien de services, de dépendances et de connexions elle dessine, et combien demandent de l'attention.
 
 Chaque service affiche son statut, calculé à partir des appels qu'il a reçus pendant les 15 dernières minutes :
 
 | Statut | Quand |
 | --- | --- |
 | **Sain** | Au plus 1 % des appels reçus ont échoué. |
-| **Some errors** | Plus de 1 % et moins de 5 % ont échoué. |
-| **High error rate** | 5 % ou plus ont échoué. |
-| **Entry point** | Il n'a reçu aucun appel, mais en a passé : un frontend web ou une tâche planifiée. |
-| **No calls observed** | Il n'a ni passé ni reçu d'appel. |
+| **Quelques erreurs** | Plus de 1 % et moins de 5 % ont échoué. |
+| **Taux d'erreur élevé** | 5 % ou plus ont échoué. |
+| **Point d'entrée** | Il n'a reçu aucun appel, mais en a passé : un frontend web ou une tâche planifiée. |
+| **Aucun appel observé** | Il n'a ni passé ni reçu d'appel. |
 
-Un service avec un incident ou une alerte actifs en affiche plutôt le nombre, et comme un service avec **Some errors** ou un **High error rate**, il compte comme demandant de l'attention.
+Un service avec un incident ou une alerte actifs en affiche plutôt le nombre, et comme un service à l'état **Quelques erreurs** ou **Taux d'erreur élevé**, il compte comme demandant de l'attention.
 
 :::steps
 ### Trouver les services qui demandent de l'attention
@@ -80,16 +80,16 @@ Cliquez sur une flèche pour voir son débit de requêtes, son taux d'erreur et 
 
 - **Parcourez-la à votre façon.** Affichez-la en **Liste** ou en **Carte**, de toute votre infrastructure jusqu'à un seul pod. Les chiffres au-dessus indiquent combien de ressources et de charges de travail elle dessine, combien de services elle peut placer, et combien de ressources silencieuses elle laisse de côté.
 - **Trouvez une ressource.** Cherchez-la par son nom, et cliquez sur **Voir les détails** pour ouvrir sa page.
-- **Passez d'une vue à l'autre.** Un service listé sur une ressource s'ouvre sur la **Service Map**, et les ressources sur lesquelles tourne un service s'ouvrent dans **Infrastructure**.
+- **Passez d'une vue à l'autre.** Un service listé sur une ressource s'ouvre sur la **Carte des services**, et les ressources sur lesquelles tourne un service s'ouvrent dans **Infrastructure**.
 
 ## Ouvrir la carte propre à une ressource
 
-Un vCenter, un cluster Kubernetes, un hôte, un hôte Docker ou Podman, un cluster Docker Swarm, Proxmox ou Ceph et une baie de stockage ont chacun leur propre page **Topologie**. Elle dessine cette ressource en détail, à partir de son propre inventaire : ce qui se trouve dans quoi, chaque élément coloré selon son état, et chaque incident et alerte ouverts sur l'élément qu'ils concernent.
+Un vCenter, un pool XCP-ng, un cluster Kubernetes, un hôte, un hôte Docker ou Podman, un cluster Docker Swarm, Proxmox ou Ceph et une baie de stockage ont chacun leur propre page **Topologie**. Elle dessine cette ressource en détail, à partir de son propre inventaire : ce qui se trouve dans quoi, chaque élément coloré selon son état, et chaque incident et alerte ouverts sur l'élément qu'ils concernent.
 
 - **Lisez-la comme un arbre.** La ressource est en haut, et les éléments de chaque élément sont dessinés à sa droite, reliés à lui par une ligne qui devient rouge ou orange là où quelque chose demande votre attention. Les éléments qui contiennent un problème s'ouvrent d'eux-mêmes, le bouton rond d'un élément l'ouvre ou le ferme, et les touches fléchées parcourent la carte.
 - **Trouvez ce qui demande votre attention.** **Attention requise** ne garde que les éléments en difficulté et le chemin vers chacun, et la recherche trouve un élément n'importe où dans la ressource.
 - **Regardez de plus près.** Cliquez sur un élément pour voir ce qu'il est et un lien vers sa propre page, et sur **Se concentrer sur cet élément** pour ne dessiner que cet élément, ce qu'il contient et ce à quoi il est lié.
-- **Allez dans les deux sens.** **Ouvrir dans Topologie** ouvre la ressource dans **Infrastructure**, et son bouton **Ouvrir la topologie du vCenter**, **Ouvrir la topologie du cluster**, **Ouvrir la topologie de l'hôte** ou **Ouvrir la topologie de la baie de stockage** ramène à sa carte.
+- **Allez dans les deux sens.** **Ouvrir dans Topologie** ouvre la ressource dans **Infrastructure**, et son bouton **Ouvrir la topologie du vCenter**, **Ouvrir la topologie du pool**, **Ouvrir la topologie du cluster**, **Ouvrir la topologie de l'hôte** ou **Ouvrir la topologie de la baie de stockage** ramène à sa carte.
 
 ## Voir votre réseau
 
@@ -114,7 +114,7 @@ Un très gros projet atteint les limites de la carte, et un avis indique combien
 ## Étapes suivantes
 
 :::cards
-- [Catalogue de services](/docs/telemetry/services): Tout sur un service.
+- [Services](/docs/telemetry/services): Tout sur un service.
 - [Explorateur de traces](/docs/telemetry/traces-explorer): Les requêtes derrière chaque flèche.
 - [Vue d'ensemble de l'inventaire](/docs/inventory/overview): Chaque ressource que la carte dessine.
 - [Surveillance des équipements réseau](/docs/monitor/network-device-monitor): Mettre votre réseau sur la carte.

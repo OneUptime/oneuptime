@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein incident.io-API-Schlüssel, der nur Daten ansehen kann.** Der Import schreibt nie in incident.io, daher braucht der Schlüssel keine Berechtigung, etwas zu erstellen, zu bearbeiten oder zu verwalten.
 
 ## Ihr incident.io-Konto importieren
@@ -54,9 +54,9 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | In incident.io | In OneUptime | Wie |
 | --- | --- | --- |
 | Users | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. Deaktivierte Benutzer werden nicht übernommen. |
-| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. |
-| Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Schichtlänge und denselben Arbeitszeiten, in der Zeitzone des Plans. Übernommen wird die Version der Rotation, die jetzt gilt. |
-| Escalation paths | Bereitschaftsrichtlinien | Jede Stufe wird zu einer Eskalationsregel, die dieselben Pläne, Benutzer und Teams nach derselben Wartezeit alarmiert. Eine Wiederholung wird zu den Wiederholungen der Richtlinie, und von einer Verzweigung wird der erste Pfad übernommen. |
+| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Schichtlänge und denselben Arbeitszeiten, in der Zeitzone des Plans. Übernommen wird die Version der Rotation, die jetzt gilt. Haben zwei Schedules denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalation paths | Bereitschaftsrichtlinien | Jede Stufe wird zu einer Eskalationsregel, die dieselben Pläne, Benutzer und Teams nach derselben Wartezeit alarmiert. Eine Wiederholung wird zu den Wiederholungen der Richtlinie, und von einer Verzweigung wird der erste Pfad übernommen. Haben zwei Escalation paths denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 | Catalog services | Dienste | Die Einträge Ihrer Katalogtypen in der Kategorie Service, im Dienstkatalog erstellt. Archivierte Einträge werden weggelassen. |
 | Severities | Vorfallsschweregrade | In der Reihenfolge von incident.io erstellt, der schwerste zuerst. Ein Schweregrad, dessen Namen das Projekt schon hat, wird unverändert verwendet. |
 | Statuses | Vorfallsstatus | Ein Triage-Status entspricht dem Status, in dem OneUptime Vorfälle beginnt, und ein Closed-Status dem Status, in dem Vorfälle behoben sind. Live- und Paused-Status werden zwischen Bestätigt und Behoben angelegt. |
@@ -67,8 +67,8 @@ Eine Rotation mit mehreren Personen gleichzeitig in Bereitschaft wird zu einem O
 
 ## Was nicht übernommen wird
 
-- **Vorfälle, Alarme und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
-- **Workflows, Statusseiten, Alert Routes und Integrationen.** Richten Sie stattdessen Ihre Monitore und Alarmquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Vorfälle, Warnungen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
+- **Workflows, Statusseiten, Alert Routes und Integrationen.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Benutzerdefinierte Felder, deren Optionen aus dem Katalog stammen,** und Status, für die OneUptime keinen Status hat: Declined, Merged, Canceled und Learning.
 - **Plan-Überschreibungen und für später geplante Änderungen an einer Rotation.** Die Vorschau nennt jede geplante Änderung, damit Sie sie in OneUptime vornehmen können, wenn sie fällig ist.
 - **Eskalationsschritte, für die OneUptime keine genaue Entsprechung hat.** Ein Schritt, der in einen Slack- oder Microsoft-Teams-Kanal postet, wird weggelassen, weil das in OneUptime die Benachrichtigungsregeln des Arbeitsbereichs tun, ebenso ein Schritt, der an einen anderen Eskalationspfad übergibt. Ein Schritt, der alarmiert, wer als Nächstes Bereitschaft hat, wird als das Nächstliegende übernommen, das OneUptime hat, und die Vorschau sagt, was sich ändert.
@@ -79,22 +79,25 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 500 Personen, 200 T
 
 In OneUptime Cloud werden Datensätze, die Ihr Tarif nicht enthält, als nicht übernommen angezeigt, mit dem Tarif, den sie brauchen.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
 :::steps
 ### Die Bereitschaftspläne prüfen
-Öffnen Sie jeden Plan unter **Bereitschaftsdienst** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
+Öffnen Sie jeden Plan unter **Bereitschaft** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
 
 ### Sicherstellen, dass alle alarmiert werden können
-Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaftsdienst** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaft** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+
+### Test-Alarmierung senden
+Wählen Sie im Bericht **Diese Richtlinie testen**, um eine übernommene Richtlinie einmal ohne Vorfall zu alarmieren: Jede Nachricht sagt TEST. Bei mehreren Richtlinien wählen Sie zuerst eine aus.
 
 ### Ihre Vorfallnummern fortsetzen
 Wenn Ihr Team Vorfälle bei ihrer Nummer nennt, lassen Sie die Nummern von OneUptime nach Ihrer letzten in incident.io beginnen: Setzen Sie unter **Vorfälle** > **Einstellungen** > **Nummerierung** auf der Karte **Nächste Nummer** die **Nächste Vorfallnummer** auf die Nummer danach. Eine Nummer bezeichnet dann nie zwei verschiedene Vorfälle.
 
-### Alarme an OneUptime senden
-Richten Sie Ihre Monitore und die Tools, die Alarme auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
+### Warnungen an OneUptime senden
+Richten Sie Ihre Monitore und die Tools, die Warnungen auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
 
 ### Die Alarmierung in incident.io ausschalten
 Sobald OneUptime die richtigen Personen alarmiert, schalten Sie die Benachrichtigungen in incident.io aus, damit niemand doppelt alarmiert wird.

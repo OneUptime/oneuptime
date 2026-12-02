@@ -25,7 +25,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los propietarios y administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
+- **Un proyecto de OneUptime y el derecho a crear lo que traes.** Los Propietarios del proyecto y los Administradores del proyecto pueden traerlo todo. Otros roles también pueden ejecutar una importación y traer los tipos de registros que pueden crear. Lo demás se muestra como no traído, con el motivo.
 - **Un token de la API Uptime de Better Stack.** Usa un token Uptime de equipo: lee los monitores, latidos y páginas de estado de ese equipo. La importación nunca escribe en Better Stack.
 - **Un método de pago, en OneUptime Cloud.** Los monitores que hacen comprobaciones se cobran según su uso, incluso en el plan Free, así que añade uno en **Ajustes del proyecto** > **Facturación y facturas** > **Facturación** antes de importar. Sin él, esos monitores se muestran como no traídos.
 
@@ -58,7 +58,7 @@ El informe cuenta lo que se creó y no se trajo, y muestra cada elemento con un 
 | Status pages | Páginas de estado | Cada página se trae con sus secciones como grupos y los monitores y latidos que muestra. Un elemento que sigues a mano se convierte en un monitor manual. Una página con contraseña o lista de IP permitidas se trae como privada. |
 | Email subscribers | Suscriptores de la página de estado | Los suscriptores por correo electrónico confirmados se traen cuando confirmas que puedes trasladarlos, y siguen los mismos recursos. No se envía ningún correo, y cada actualización que reciban de OneUptime incluye un enlace para darse de baja. |
 
-- **Los monitores status, expected status code, keyword y keyword absence** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo JSON. Un monitor status está disponible con cualquier respuesta 2xx, y uno expected status code con los códigos que indica.
+- **Los monitores status, expected status code, keyword y keyword absence** se convierten en monitores de sitio web, o en monitores de API cuando envían otro método, encabezados o un cuerpo. Un monitor status está disponible con cualquier respuesta 2xx, y uno expected status code con los códigos que indica.
 - **Los monitores de ping y TCP** se convierten en monitores de ping y de puerto. **Los monitores SMTP, POP e IMAP** se convierten en monitores de puerto en su puerto: OneUptime comprueba que el puerto responde, no la conversación de correo.
 - **Los monitores DNS** se convierten en monitores DNS del nombre que consultan, preguntando al mismo servidor.
 - **Los latidos** se convierten en monitores de solicitudes entrantes, que caen cuando no llega ninguna solicitud durante el periodo y el margen de gracia. Cada uno tiene una dirección nueva en OneUptime.
@@ -82,7 +82,7 @@ Una importación crea como máximo 2.000 registros: como máximo 1.000 monitores
 
 En OneUptime Cloud, los monitores que hacen comprobaciones necesitan un método de pago, y lo que no cabe en tu plan se muestra como no traído, con lo que necesita.
 
-Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los propietarios y administradores del proyecto ven el progreso y el informe de cada importación.
+Una vista previa se guarda un día. Solo la persona que leyó la cuenta puede marcar elementos e iniciarla. Los Propietarios del proyecto y los Administradores del proyecto ven el progreso y el informe de cada importación.
 
 ## Completa el cambio
 
@@ -94,7 +94,7 @@ Abre cada uno en **Monitores** y revisa sus primeros resultados. Un monitor de l
 Añade propietarios a tus monitores, o una política de guardia en **Guardia** > **Políticas de guardia** a los incidentes que abren, para que las personas adecuadas se enteren cuando algo falle.
 
 ### Apunta la dirección de tu página de estado a OneUptime
-En **Páginas de estado**, abre la página, añade tu dominio en **Dominios personalizados** y luego cambia su registro DNS. Así tus visitantes y suscriptores llegarán a la nueva página.
+En **Páginas de estado**, abre la página, añade tu dominio en **Dominios personalizados** y luego cambia su registro DNS. Así tus visitantes y suscriptores llegarán a la nueva página. Hasta entonces, el informe muestra dónde está en línea en OneUptime cada página que trajiste, con **Copiar enlace**.
 
 ### Desactiva las comprobaciones en Better Stack
 Cuando OneUptime compruebe lo mismo, pausa las comprobaciones en Better Stack para que nadie reciba dos avisos.

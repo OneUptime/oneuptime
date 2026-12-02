@@ -2,8 +2,6 @@ import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
-import Label from "Common/Models/DatabaseModels/Label";
-import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
@@ -43,8 +41,10 @@ import AlertNotificationRule from "Common/Types/Workspace/NotificationRules/Noti
 import ScheduledMaintenanceNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/ScheduledMaintenanceNotificationRule";
 import MonitorNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/MonitorNotificationRule";
 import {
+  MattermostConnectionTeam,
   MicrosoftTeamsChat,
   MicrosoftTeamsTeam,
+  SlackOrganizationWorkspace,
 } from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import { WorkspaceChannelNumberPrefixes } from "Common/Utils/Workspace/WorkspaceChannelName";
 import {
@@ -65,6 +65,8 @@ import {
   CREATE_CHANNEL_TITLES,
   EXISTING_CHANNEL_NAMES_DESCRIPTIONS,
   EXISTING_CHANNEL_NAMES_TITLE,
+  EXISTING_CHANNELS_MATTERMOST_TEAM_DESCRIPTION,
+  EXISTING_CHANNELS_SLACK_WORKSPACE_DESCRIPTION,
   EXISTING_CHANNELS_TEAM_DESCRIPTION,
   INCIDENT_ROLES_DESCRIPTION,
   INCIDENT_ROLES_TITLE,
@@ -73,6 +75,13 @@ import {
   MENTION_ON_CALL_EMPTY_TEXT,
   MENTION_ON_CALL_SEARCH_PLACEHOLDER,
   MENTION_ON_CALL_TITLE,
+  getMattermostTeamOptions,
+  getRuleTeamsNotJoined,
+  MATTERMOST_TEAM_PLACEHOLDER,
+  MATTERMOST_TEAM_TITLE,
+  MattermostRuleTeams,
+  NEW_CHANNEL_MATTERMOST_TEAM_DESCRIPTION,
+  NEW_CHANNEL_SLACK_WORKSPACE_DESCRIPTION,
   NEW_CHANNEL_TEAM_DESCRIPTION,
   NO_CHATS_DESCRIPTION,
   NOTIFICATION_RULE_CONDITIONS_DESCRIPTIONS,
@@ -84,6 +93,11 @@ import {
   POST_TO_EXISTING_CHANNELS_DESCRIPTION,
   POST_TO_EXISTING_CHANNELS_TITLE,
   RULE_SUMMARY_TITLE,
+  getRuleWorkspacesNotAdded,
+  SLACK_WORKSPACE_NOT_ADDED_OPTION,
+  SLACK_WORKSPACE_PLACEHOLDER,
+  SLACK_WORKSPACE_TITLE,
+  SlackRuleWorkspaces,
   TEAM_PLACEHOLDER,
   TEAM_TITLE,
   TEAMS_WHO_JOINS_NOTE,
@@ -91,6 +105,7 @@ import {
   WHO_JOINS_SECTION_TITLE,
 } from "./NotificationRuleCopy";
 import NotificationRuleSummary from "./NotificationRuleSummary";
+import { RuleInvitees, useRuleInvitees } from "../WorkspaceRuleHeldRecords";
 import {
   canRuleCreateChannel,
   ChannelRecordEventType,
@@ -147,8 +162,11 @@ export interface ComponentProps {
   value?: undefined | IncidentNotificationRule;
   onChange?: undefined | ((value: IncidentNotificationRule) => void);
   eventType: NotificationRuleEventType;
-  monitors: Array<Monitor>;
-  labels: Array<Label>;
+  /*
+   * The short lists a condition picks from whole. Its monitors, labels,
+   * SLOs and policies are searched on the server, and the ones it holds
+   * read by their ids (RecordConditionPicker, #10646, #10689).
+   */
   alertStates: Array<AlertState>;
   alertSeverities: Array<AlertSeverity>;
   incidentSeverities: Array<IncidentSeverity>;
@@ -159,11 +177,41 @@ export interface ComponentProps {
   securityCaseStatuses?: Array<SecurityCaseStatus> | undefined;
   monitorStatus: Array<MonitorStatus>;
   workspaceType: WorkspaceType;
-  teams: Array<Team>;
+  /*
+   * The teams, people and schedules the page has named already - those its
+   * shown rules hold - for the summary to name who joins the channel. Any
+   * other the rule holds is read by its id (useRuleInvitees, #10689).
+   */
+  teams?: Array<Team> | undefined;
   microsoftTeamsTeams?: Array<MicrosoftTeamsTeam>;
   microsoftTeamsChats?: Array<MicrosoftTeamsChat>;
-  users: Array<User>;
-  // For the summary to name the schedules whose on-call person joins.
+  /*
+   * Slack installed for a whole Enterprise organization: the workspaces
+   * OneUptime was added to. With two or more, a rule picks the workspace of
+   * its channels (SlackOrganization).
+   */
+  slackWorkspaces?: Array<SlackOrganizationWorkspace> | undefined;
+  /*
+   * The same organization, with the workspaces OneUptime was removed from:
+   * a rule that still picks one shows its pick - so it can be changed -
+   * whatever the workspaces left to pick from. Undefined for any other
+   * connection.
+   */
+  slackOrganization?: SlackRuleWorkspaces | undefined;
+  /*
+   * Mattermost: the teams of the server the project's bot is a member of,
+   * the default first. With two or more, a rule picks the team of its
+   * channels (MattermostTeams).
+   */
+  mattermostTeams?: Array<MattermostConnectionTeam> | undefined;
+  /*
+   * The same connection, with the teams the bot was taken out of: a rule
+   * that still names one shows its pick - so it can be changed - whatever
+   * the teams left to pick from. Undefined for any other connection.
+   */
+  mattermostConnection?: MattermostRuleTeams | undefined;
+  users?: Array<User> | undefined;
+  // The schedules whose on-call person joins, as `teams` above.
   onCallSchedules?: Array<OnCallDutyPolicySchedule> | undefined;
   /*
    * The project's number prefixes and a monitor's or on-call policy's name,
@@ -281,8 +329,6 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         return (
           <NotificationRuleConditions
             eventType={props.eventType}
-            monitors={props.monitors}
-            labels={props.labels}
             alertStates={props.alertStates}
             alertSeverities={props.alertSeverities}
             incidentSeverities={props.incidentSeverities}
@@ -290,7 +336,11 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
             scheduledMaintenanceStates={props.scheduledMaintenanceStates}
             securityCasePriorities={props.securityCasePriorities}
             securityCaseStatuses={props.securityCaseStatuses}
+            // Teams known already, among an owners condition's picks.
+            teams={props.teams}
             monitorStatus={props.monitorStatus}
+            // "And" or "Or" between the conditions, as Match Condition says.
+            filterCondition={props.value?.filterCondition}
             // When they are checked, over the conditions once there are some.
             conditionsDescription={
               NOTIFICATION_RULE_CONDITIONS_DESCRIPTIONS[props.eventType]
@@ -338,6 +388,93 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
     },
   ];
 
+  /*
+   * The workspaces this rule picks that OneUptime is no longer added to:
+   * still offered, said to be so, so the pick shows as it is and can be
+   * changed - the rule posts nowhere else instead. Once offered, kept while
+   * the form is open: changing the pick does not take the picker away from
+   * under the person changing it.
+   */
+  const workspacesNotAddedOffered: MutableRefObject<
+    Array<SlackOrganizationWorkspace>
+  > = useRef<Array<SlackOrganizationWorkspace>>([]);
+
+  for (const workspace of getRuleWorkspacesNotAdded({
+    rule: props.value,
+    workspaceType: props.workspaceType,
+    organization: props.slackOrganization,
+  })) {
+    if (
+      !workspacesNotAddedOffered.current.some(
+        (offered: SlackOrganizationWorkspace): boolean => {
+          return offered.id === workspace.id;
+        },
+      )
+    ) {
+      workspacesNotAddedOffered.current = [
+        ...workspacesNotAddedOffered.current,
+        workspace,
+      ];
+    }
+  }
+
+  const workspacesNotAdded: Array<SlackOrganizationWorkspace> =
+    workspacesNotAddedOffered.current;
+
+  /*
+   * Slack installed for a whole Enterprise organization and added to two or
+   * more of its workspaces - or with a pick OneUptime is no longer added
+   * to: a rule says which workspace its channels are in, or leaves it to
+   * the default one.
+   */
+  const isSlackOrganization: boolean =
+    props.workspaceType === WorkspaceType.Slack &&
+    ((props.slackWorkspaces || []).length > 1 || workspacesNotAdded.length > 0);
+
+  /*
+   * The Mattermost teams this rule names that the project's bot is no
+   * longer a member of: still offered, said to be so, as Slack's workspaces
+   * above - kept while the form is open.
+   */
+  const teamsNotJoinedOffered: MutableRefObject<
+    Array<MattermostConnectionTeam>
+  > = useRef<Array<MattermostConnectionTeam>>([]);
+
+  for (const team of getRuleTeamsNotJoined({
+    rule: props.value,
+    workspaceType: props.workspaceType,
+    connection: props.mattermostConnection,
+  })) {
+    if (
+      !teamsNotJoinedOffered.current.some(
+        (offered: MattermostConnectionTeam): boolean => {
+          return offered.id === team.id;
+        },
+      )
+    ) {
+      teamsNotJoinedOffered.current = [...teamsNotJoinedOffered.current, team];
+    }
+  }
+
+  const teamsNotJoined: Array<MattermostConnectionTeam> =
+    teamsNotJoinedOffered.current;
+
+  /*
+   * Mattermost, whose bot is a member of two or more teams of the server -
+   * or with a pick of a team the bot was taken out of: a rule says which
+   * team its channels are in, or leaves it to the default one.
+   */
+  const isMattermostTeams: boolean =
+    props.workspaceType === WorkspaceType.Mattermost &&
+    ((props.mattermostTeams || []).length > 1 || teamsNotJoined.length > 0);
+
+  /*
+   * Where the rule's channels are: a Microsoft Teams team, a Slack
+   * workspace, or a Mattermost team.
+   */
+  const hasPlacePicker: boolean =
+    isTeams || isSlackOrganization || isMattermostTeams;
+
   const teamOptions: Array<{ label: string; value: string }> = isTeams
     ? (props.microsoftTeamsTeams || []).map((team: MicrosoftTeamsTeam) => {
         return {
@@ -345,7 +482,59 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
           value: team.id,
         };
       })
-    : [];
+    : isSlackOrganization
+      ? [
+          ...(props.slackWorkspaces || []).map(
+            (workspace: SlackOrganizationWorkspace) => {
+              return {
+                label: workspace.name,
+                value: workspace.id,
+              };
+            },
+          ),
+          ...workspacesNotAdded.map((workspace: SlackOrganizationWorkspace) => {
+            return {
+              label: translator.translateTemplate(
+                SLACK_WORKSPACE_NOT_ADDED_OPTION,
+                { workspace: workspace.name },
+              ),
+              value: workspace.id,
+            };
+          }),
+        ]
+      : isMattermostTeams
+        ? getMattermostTeamOptions({
+            connection: props.mattermostConnection,
+            teams: props.mattermostTeams || [],
+            notJoined: teamsNotJoined,
+            translator: translator,
+          })
+        : [];
+
+  // What the picker of the place is called, and what it says.
+  const placeTitle: string = isTeams
+    ? TEAM_TITLE
+    : isMattermostTeams
+      ? MATTERMOST_TEAM_TITLE
+      : SLACK_WORKSPACE_TITLE;
+
+  const placePlaceholder: string = isTeams
+    ? TEAM_PLACEHOLDER
+    : isMattermostTeams
+      ? MATTERMOST_TEAM_PLACEHOLDER
+      : SLACK_WORKSPACE_PLACEHOLDER;
+
+  const existingChannelsPlaceDescription: string = isTeams
+    ? EXISTING_CHANNELS_TEAM_DESCRIPTION
+    : isMattermostTeams
+      ? EXISTING_CHANNELS_MATTERMOST_TEAM_DESCRIPTION
+      : EXISTING_CHANNELS_SLACK_WORKSPACE_DESCRIPTION;
+
+  const newChannelPlaceDescription: string = isTeams
+    ? NEW_CHANNEL_TEAM_DESCRIPTION
+    : isMattermostTeams
+      ? NEW_CHANNEL_MATTERMOST_TEAM_DESCRIPTION
+      : NEW_CHANNEL_SLACK_WORKSPACE_DESCRIPTION;
 
   /*
    * Where it posts, and the channel it creates. Posting to channels people
@@ -368,13 +557,17 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
       field: {
         existingTeam: true,
       },
-      title: TEAM_TITLE,
-      description: EXISTING_CHANNELS_TEAM_DESCRIPTION,
+      title: placeTitle,
+      description: existingChannelsPlaceDescription,
       fieldType: FormFieldSchemaType.Dropdown,
-      placeholder: TEAM_PLACEHOLDER,
-      required: true,
+      placeholder: placePlaceholder,
+      /*
+       * A Slack organization's rule may leave it to the default workspace,
+       * and a Mattermost rule to the default team.
+       */
+      required: isTeams,
       showIf: (formValue: FormValues<BaseNotificationRule>) => {
-        return Boolean(formValue.shouldPostToExistingChannel) && isTeams;
+        return Boolean(formValue.shouldPostToExistingChannel) && hasPlacePicker;
       },
       dropdownOptions: teamOptions,
     },
@@ -427,8 +620,12 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
             return {
               label:
                 chat.chatType === "personal"
-                  ? `${chat.name} (1:1 chat)`
+                  ? translator.translateTemplate("{{chat}} (1:1 chat)", {
+                      chat: chat.name,
+                    })
                   : chat.name,
+              // The chat's name, its tag already in the reader's words.
+              isUserContent: true,
               value: chat.id,
             };
           },
@@ -605,13 +802,13 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         field: {
           teamToCreateChannelIn: true,
         },
-        title: TEAM_TITLE,
-        description: NEW_CHANNEL_TEAM_DESCRIPTION,
+        title: placeTitle,
+        description: newChannelPlaceDescription,
         fieldType: FormFieldSchemaType.Dropdown,
-        placeholder: TEAM_PLACEHOLDER,
-        required: true,
+        placeholder: placePlaceholder,
+        required: isTeams,
         showIf: (formValue: FormValues<NotificationRulesType>) => {
-          return createsChannel(formValue) && isTeams;
+          return createsChannel(formValue) && hasPlacePicker;
         },
         dropdownOptions: teamOptions,
       },
@@ -685,6 +882,18 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
   const isDestination: boolean =
     props.part === NotificationRuleFormPart.Destination;
 
+  /*
+   * Who the rule invites, named for the summary: those the page knows, and
+   * any other - one just picked, one past the project's first 10,000 - read
+   * by its id (#10689). Only the Destination half has the summary.
+   */
+  const invitees: RuleInvitees = useRuleInvitees({
+    rule: isDestination ? props.value : undefined,
+    users: props.users,
+    teams: props.teams,
+    onCallSchedules: props.onCallSchedules,
+  });
+
   // The Destination half shows a rule as it acts (getDestinationValues).
   const formValue: IncidentNotificationRule | undefined = isDestination
     ? getDestinationValues({ rule: props.value, eventType: props.eventType })
@@ -723,11 +932,13 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
             rule={props.value}
             eventType={props.eventType}
             workspaceType={props.workspaceType}
-            users={props.users}
-            teams={props.teams}
-            onCallSchedules={props.onCallSchedules}
+            users={invitees.users}
+            teams={invitees.teams}
+            onCallSchedules={invitees.onCallSchedules}
             microsoftTeamsTeams={props.microsoftTeamsTeams}
             microsoftTeamsChats={props.microsoftTeamsChats}
+            slackWorkspaces={props.slackWorkspaces}
+            mattermostTeams={props.mattermostTeams}
             numberPrefixes={props.numberPrefixes}
             exampleRecordName={props.exampleRecordName}
             showWhenEmpty={true}

@@ -31,7 +31,8 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * A form (the Forms product): a page anyone with its link can open, without
  * a OneUptime account, built question by question in the dashboard's form
  * builder. Each submission creates something in the form's project - an
- * incident or a scheduled maintenance event (targetType) - from the answers
+ * incident, an alert or a scheduled maintenance event (targetType) - from
+ * the answers
  * (fields) and the form's own settings (targetSettings), and leaves a
  * FormSubmission behind. A submission can start from one of the form's
  * templates (templates): named sets of answers that fill the form in, ask
@@ -44,9 +45,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  *
  * Because a form lets people outside the team page on-call and schedule
  * maintenance, building one takes the project's owners and admins, or the
- * Form permissions given on purpose - not a domain's member tier. Everyone
- * who can read incidents or scheduled maintenance can read forms, and so
- * their links: a link is meant to be passed around.
+ * Form permissions given on purpose - not a domain's member tier. Setting
+ * a form up also takes permission to create the kind of record it creates
+ * (FormService, #10760, #10943). Everyone who can read incidents, alerts or
+ * scheduled maintenance can read forms, and so their links: a link is meant
+ * to be passed around.
  *
  * The link is /accounts/form/<shareKey>. shareKey is minted by FormService
  * on create - never taken from the request - and form editors can replace it
@@ -118,7 +121,7 @@ const UPDATE_PERMISSIONS: Array<Permission> = [
   pluralName: "Forms",
   icon: IconProp.ClipboardDocumentList,
   tableDescription:
-    "Forms anyone with the link can fill in, without a OneUptime account. Each submission creates an incident or a scheduled maintenance event in this project.",
+    "Forms anyone with the link can fill in, without a OneUptime account. Each submission creates an incident, an alert or a maintenance event in this project.",
 })
 export default class Form extends BaseModel {
   @ColumnAccessControl({
@@ -273,7 +276,7 @@ export default class Form extends BaseModel {
     allowedValues: Object.values(FormTargetType),
     title: "Creates",
     description:
-      "What each submission creates: Incident, or ScheduledMaintenance (a scheduled maintenance event).",
+      "What each submission creates: Incident, Alert, or ScheduledMaintenance (a maintenance event). Setting up a form also takes permission to create the kind of record it creates.",
     defaultValue: DEFAULT_FORM_TARGET_TYPE,
     example: FormTargetType.Incident,
   })
@@ -384,7 +387,7 @@ export default class Form extends BaseModel {
     type: TableColumnType.JSON,
     title: "On Submit Settings",
     description:
-      "What every submission starts with besides the answers. For incidents: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds and ownerTeamIds. For scheduled maintenance events: defaultTitle, monitorIds, statusPageIds, labelIds, ownerUserIds, ownerTeamIds, showOnStatusPages and notifySubscribers.",
+      "What every submission starts with besides the answers. For incidents: defaultTitle, incidentSeverityId, incidentTemplateId, monitorIds, labelIds, onCallDutyPolicyIds, ownerUserIds and ownerTeamIds. For alerts: defaultTitle, alertSeverityId, alertStateId, monitorId, labelIds, onCallDutyPolicyIds, ownerUserIds and ownerTeamIds. For maintenance events: defaultTitle, monitorIds, statusPageIds, labelIds, ownerUserIds, ownerTeamIds, showOnStatusPages and notifySubscribers.",
     example: {
       incidentSeverityId: "c3d4e5f6-a7b8-4c9d-8e1f-2a3b4c5d6e7f",
       ownerTeamIds: ["e5f6a7b8-c9d0-4e1f-8a3b-4c5d6e7f8a9b"],
@@ -416,6 +419,37 @@ export default class Form extends BaseModel {
   })
   public successMessage?: string = undefined;
 
+  /*
+   * Follow-ups (Common/Types/Form/FormFollowUp): the person who submits the
+   * form is emailed a private link to what they sent, reads its state and
+   * its conversation with the team on the form's page, writes to the team
+   * there and adds others to follow it; a responder answers from the
+   * record's page. On for a new form; the forms made before follow-ups
+   * existed were left off by the migration that added them, since their
+   * submitters were told nothing would be sent to them.
+   */
+  @ColumnAccessControl({
+    create: [...CREATE_PERMISSIONS],
+    read: [...READ_PERMISSIONS],
+    update: [...UPDATE_PERMISSIONS],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Follow-Ups",
+    description:
+      "Whether the people who submit the form can follow what they sent: they are emailed a private link to it, can read its state and write to your team there, and can add others; your team replies from the record's page.",
+    defaultValue: true,
+    example: true,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: true,
+  })
+  public enableFollowUps?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [...CREATE_PERMISSIONS],
     read: [...READ_PERMISSIONS],
@@ -439,6 +473,68 @@ export default class Form extends BaseModel {
     create: PlanType.Scale,
   })
   public ipWhitelist?: string = undefined;
+
+  /*
+   * Only people who sign in (#10249): the form's public link - OneUptime's
+   * own address and every custom domain - shows a sign-in page, and the
+   * form is neither shown nor taken from a visitor who holds no session of
+   * one of its private users (FormPrivateUser, FormService). Forms are a
+   * Growth product, so this needs no plan of its own. A form a trial left
+   * asking visitors to sign in keeps asking until it is turned off: the
+   * check reads the column, never the plan, so it never opens up by itself.
+   */
+  @ColumnAccessControl({
+    create: [...CREATE_PERMISSIONS],
+    read: [...READ_PERMISSIONS],
+    update: [...UPDATE_PERMISSIONS],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require Sign In",
+    description:
+      "Only this form's private users can open and submit it on its public link, once they sign in with a password or single sign-on.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: false,
+  })
+  public requireSignIn?: boolean = undefined;
+
+  /*
+   * Require SSO to Sign In: while the form asks its visitors to sign in,
+   * only its single sign-on lets them in - a private user's password no
+   * longer does, and a session one signed in with stops counting at its
+   * next request (FormPrivateUserSessionService). As on a status page and
+   * a dashboard, single sign-on is a Scale feature on OneUptime Cloud:
+   * turning this on needs Scale; turning it off works on every plan.
+   */
+  @ColumnAccessControl({
+    create: [...CREATE_PERMISSIONS],
+    read: [...READ_PERMISSIONS],
+    update: [...UPDATE_PERMISSIONS],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Require SSO",
+    description:
+      "While the form asks its visitors to sign in, only its single sign-on lets them in: private users' passwords no longer do.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    unique: false,
+    default: false,
+  })
+  @ColumnBillingAccessControl({
+    read: PlanType.Free,
+    update: PlanType.Scale,
+    create: PlanType.Scale,
+  })
+  public requireSsoForLogin?: boolean = undefined;
 
   /*
    * The form's branding, set in the Build page's Branding section: a logo
@@ -610,50 +706,4 @@ export default class Form extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

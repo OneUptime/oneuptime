@@ -15,6 +15,7 @@ import NetworkSiteService from "../../../Server/Services/NetworkSiteService";
 import PodmanHostService from "../../../Server/Services/PodmanHostService";
 import PodmanResourceService from "../../../Server/Services/PodmanResourceService";
 import ProxmoxResourceService from "../../../Server/Services/ProxmoxResourceService";
+import XcpNgResourceService from "../../../Server/Services/XcpNgResourceService";
 import ServiceLevelObjectiveService from "../../../Server/Services/ServiceLevelObjectiveService";
 import SpanService from "../../../Server/Services/SpanService";
 import StorageArrayResourceService from "../../../Server/Services/StorageArrayResourceService";
@@ -222,6 +223,16 @@ const SORTED_WIDGETS: Array<{
     service: VMwareResourceService,
   },
   {
+    resourceType: "xcp-ng-resource",
+    componentType: DashboardComponentType.XcpNgHostList,
+    service: XcpNgResourceService,
+  },
+  {
+    resourceType: "xcp-ng-resource",
+    componentType: DashboardComponentType.XcpNgVmList,
+    service: XcpNgResourceService,
+  },
+  {
     resourceType: "ceph-resource",
     componentType: DashboardComponentType.CephOsdList,
     service: CephResourceService,
@@ -276,6 +287,7 @@ const ALL_SERVICES: Array<ListService> = [
   PodmanResourceService,
   ProxmoxResourceService,
   VMwareResourceService,
+  XcpNgResourceService,
   CephResourceService,
   StorageArrayResourceService,
   DockerSwarmResourceService,
@@ -546,9 +558,7 @@ describe("a public dashboard's list widgets sorted by a viewer", () => {
         const policy: PublicDashboardResourceListPolicyResult =
           PublicDashboardResourceListPolicy.build({
             widget,
-            dashboardViewConfig: {
-              components: [widget],
-            },
+            variables: [],
             requestedVariables: [],
             requestedQuery: telemetryQuery(entry.resourceType),
           });
@@ -570,17 +580,49 @@ describe("a public dashboard's list widgets sorted by a viewer", () => {
       widgetSort: "status:desc",
     });
 
+    /*
+     * A monitor whose monitoring is off comes after every monitor that is
+     * checked, whatever status it was frozen at (issue #6476).
+     */
     expect(reads[0]!["sort"]).toEqual({
+      disableActiveMonitoring: SortOrder.Ascending,
       currentMonitorStatus: {
         priority: { direction: SortOrder.Descending, nulls: "LAST" },
       },
       name: SortOrder.Ascending,
     });
+    expect(Object.keys(reads[0]!["sort"] as JSONObject)).toEqual([
+      "disableActiveMonitoring",
+      "currentMonitorStatus",
+      "name",
+    ]);
+    /*
+     * The status's priority, which the order reads, beside what a row
+     * draws: whether monitoring is off (issue #6476), and everything else
+     * the Monitors table's row rule reads (MonitorRowStatus), so the public
+     * page says Waiting for data, No results yet, Paused or a probe problem
+     * where the board does (issue #8899).
+     */
     expect(reads[0]!["select"]).toEqual({
       _id: true,
       name: true,
+      isArchived: true,
+      disableActiveMonitoring: true,
+      disableActiveMonitoringBecauseOfManualIncident: true,
+      disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
+      isNoProbeEnabledOnThisMonitor: true,
+      isAllProbesDisconnectedFromThisMonitor: true,
       monitorType: true,
-      currentMonitorStatus: { name: true, color: true, priority: true },
+      firstMeasuredAt: true,
+      createdAt: true,
+      monitoringInterval: true,
+      currentMonitorStatus: {
+        name: true,
+        color: true,
+        isOperationalState: true,
+        isOfflineState: true,
+        priority: true,
+      },
     });
   });
 
@@ -783,7 +825,7 @@ describe("a public dashboard's list widgets sorted by a viewer", () => {
     expect(
       PublicDashboardResourceListPolicy.build({
         widget: monitor,
-        dashboardViewConfig: { components: [monitor] },
+        variables: [],
         requestedVariables: [],
         requestedQuery: {},
       }).sortChoice,
@@ -792,7 +834,7 @@ describe("a public dashboard's list widgets sorted by a viewer", () => {
     expect(
       PublicDashboardResourceListPolicy.build({
         widget: monitor,
-        dashboardViewConfig: { components: [monitor] },
+        variables: [],
         requestedVariables: [],
         requestedQuery: {},
         requestedSort: "status:asc",
@@ -806,7 +848,7 @@ describe("a public dashboard's list widgets sorted by a viewer", () => {
     expect(
       PublicDashboardResourceListPolicy.build({
         widget: map,
-        dashboardViewConfig: { components: [map] },
+        variables: [],
         requestedVariables: [],
         requestedQuery: {},
         requestedSort: "name:desc",

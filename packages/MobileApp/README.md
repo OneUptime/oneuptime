@@ -11,15 +11,19 @@ instructions for maintainers and AI agents.
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 20.19.4+, 22.13+ or 24.3+ (what React Native 0.86 and Metro accept)
 - npm
-- [Expo Go](https://expo.dev/go) app on your iOS or Android device (for quick testing)
+- [Expo Go](https://expo.dev/go) app on your iOS or Android device, for a quick
+  look at screens. Push notifications, critical alerts and the Android posture
+  module (`modules/window-posture`) need a native build (below).
 - A running OneUptime instance (or use `https://oneuptime.com`)
 
 For native builds:
 
-- **iOS**: macOS with Xcode 15+
-- **Android**: Android Studio with SDK 34+
+- **iOS**: macOS with Xcode 26 or later. Store builds compile with Xcode 27.1
+  on EAS (`eas.json`).
+- **Android**: Android Studio with the Android 16 SDK (API 36), the API the
+  store builds target.
 
 ## Setup
 
@@ -78,7 +82,8 @@ The session's tokens and the server URL are stored in AsyncStorage, the app's ow
 MobileApp/
 ├── src/
 │   ├── api/           # Axios client, auth API calls
-│   ├── components/    # Reusable UI components (badges, skeleton, empty state)
+│   ├── components/    # Reusable UI components (badges, skeleton, empty state, filters/)
+│   ├── filters/       # Pure list-filter logic (facets, option visibility, chip summaries, owner scope)
 │   ├── hooks/         # Auth hook / context, data hooks
 │   ├── navigation/    # React Navigation (auth stack, main tabs)
 │   ├── oncall/        # Pure on-call domain logic (shifts, duty state, overrides)
@@ -133,6 +138,11 @@ with both `jest-expo/ios` and `jest-expo/android`. Tests live next to the code t
 (`src/**/*.test.ts[x]`); shared native-module mocks are in
 `src/__tests__/setup.ts`.
 
+A few suites hold the app's copy of the server's words to Common's, so they
+load Common's own modules, and those need Common's dependencies
+(`src/utils/unexplainedError.test.ts` reaches moment-timezone). Run
+`npm install` in `packages/Common` as well, as MobileApp Test does.
+
 See [UI redesign and visual testing](docs/UI_REDESIGN.md) for browser journeys,
 screenshot capture, project isolation checks and the limits of browser previews.
 
@@ -143,6 +153,63 @@ cases (see [Security cases](#security-cases)). Pick a project in any workspace
 header; the selection is remembered for this account and server across
 restarts. Switching returns to Home and clears open forms and details so
 projects never share an editing context.
+
+## Filtering lists
+
+Monitors, incidents, alerts and both kinds of episodes filter the way the
+Dashboard's tables do. A **Filter** button beside each list's search opens a
+sheet with one section per question, in the order people reach for them:
+
+| List                        | Sections                                 |
+| --------------------------- | ---------------------------------------- |
+| Incidents, alerts           | Owner, Severity, State, Labels, Monitors |
+| Incident and alert episodes | Owner, Severity, State, Labels           |
+| Monitors                    | Owner, Status, Type, Labels              |
+
+- **Owner** offers **You** first: records you own, or one of your teams owns.
+  The project's teams and people follow, searched together as the web's one
+  Owners field is. You are not listed again under People.
+- Several values in a section match any of them; sections combine, so a row
+  shows when it matches every section that is set. Nothing applies until
+  **Show results**, so closing the sheet leaves the list as it was.
+- The filters that are on show as chips under the search. A chip opens the
+  sheet; its cross takes that filter off; **Reset** clears them with the
+  search and the quick chips. The Filter button carries how many are on.
+- Picking states (or statuses) in the sheet puts the Active / Resolved (or
+  health) chip back to All, so the two never contradict each other into an
+  empty list. A count on Home opens every record it counted: its shortcut
+  clears the filters, as it clears the search.
+- One set of filters serves a screen's two lists: "Owner: You" stays on
+  from incidents to episodes. A section only one of them asks (an
+  incident's Monitors) is kept, not counted, while the other is on screen.
+
+The filters are asked of the **server**, so they reach every record of the
+project, not only the newest hundred a list holds (`src/api/recordFilters.ts`):
+state, severity and an alert's monitor on their id columns with `Includes`,
+labels through their join table, a monitor's type on `monitorType`, and owners
+with the server's owners filter, `{ "_type": "OwnedBy", "match": "AnyOf",
+"userIds", "teamIds" }`. A server older than that filter refuses it as a bad
+request; the app then reads the record's owner tables
+(`/api/<kind>-owner-user`, `/api/<kind>-owner-team`) and asks for the records
+by id. An incident's monitors are matched in a step of their own, so each row
+keeps every monitor it is about. "You" is made concrete in
+`src/filters/ownerScope.ts`: the reader, and the teams they are on in the
+project (`/api/team-member/get-list`). The sheet's values are read only while it
+is open or a filter is on (`src/hooks/useFilterOptions.ts`).
+
+The rules are pure and unit tested in `src/filters/`; the screens use
+`useRecordFilterControls()` (state in the navigator, so a fold keeps it),
+`SearchFilterRow`, `ActiveFilterBar` and `FilterSheet` from
+`src/components/filters/`. `tests/ui/filters.spec.js` walks the flow in the
+browser build at every size.
+
+### Owners and labels on a record
+
+The Details section of an incident, alert, episode or monitor lists its
+owners - the people and teams in its owner tables, with You first and
+marked - and its labels with their colours (`src/components/RecordOwnersAndLabels.tsx`).
+Owners that could not be read say so with a retry and are never shown as
+nobody; labels show only when there are some.
 
 ## Foldables, tablets and wide windows
 
@@ -246,6 +313,22 @@ Scrollable screens reserve space for the entire bottom navigation bar, the
 device's safe area and an additional 40 points of breathing room. The coverage
 form keeps the same clearance because its nested modal can leave the tab bar
 visible.
+
+### Get Ready for On-Call
+
+The app's first steps, on one screen: **allow notifications**, **ring through
+silent mode** (Critical Alerts on iOS, Do Not Disturb access on Android) and
+**send yourself a test page** and acknowledge it from its notification - the
+same test page as the Dashboard's _Send me a test page_. The next step's button
+is the screen's one primary action, each step says where it stands, and a step
+turned off in the phone's settings opens them.
+
+A new install opens it by itself once, the first time it is signed in to a
+project, and only from Home; Not Now puts it away for good, and **Settings >
+Get Ready for On-Call** opens it whenever the responder wants. An update over a
+phone already registered for pushes never opens it by itself. See
+`src/onboarding/getReady.ts` (the steps, as rules), `src/onboarding/firstRun.ts`
+(when it opens by itself) and `src/screens/GetReadyScreen.tsx`.
 
 ### Where the data comes from
 
@@ -373,7 +456,8 @@ escalated - never owner subscriptions or note-posted notices.
 - **Android** uses the `oncall_critical` notification channel, which requests
   `bypassDnd` and plays on the alarm audio stream. The Do Not Disturb bypass
   needs the user to grant this app **Do Not Disturb access** in system
-  settings; the app opens that screen when the switch is turned on. Channel
+  settings; the app opens that screen when the switch is turned on, and turns
+  the setting on when the user comes back with access granted. Channel
   settings are frozen by Android at creation, so changing them means shipping a
   new channel id, not editing `src/notifications/channels.ts`.
 - **iOS** needs Apple's critical-alerts entitlement. Apple has granted it to

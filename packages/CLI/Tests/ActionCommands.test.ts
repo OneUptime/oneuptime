@@ -418,13 +418,168 @@ describe("the dashboard's buttons as commands", () => {
     expect(requests()[2]?.operation).toBe("create");
   });
 
-  it("refuse an ID that is none before asking OneUptime anything", async () => {
-    const run: CliRun = await runCli(["incident", "acknowledge", "INC-18"]);
+  it("refuse an unrecognized ID before asking OneUptime anything", async () => {
+    const run: CliRun = await runCli(["incident", "acknowledge", "not-an-id"]);
 
     expect(run.exitCode).toBe(1);
     expect(mockExecuteApiRequest).not.toHaveBeenCalled();
     expect(run.errors.join("\n")).toContain(
-      '"INC-18" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: `oneuptime incident list` shows them.',
+      '"not-an-id" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like INC-18): `oneuptime incident list` shows them.',
+    );
+  });
+
+  it("resolve friendly prefixed and numeric IDs for incident, alert, scheduled maintenance, and add-note", async () => {
+    mockExecuteApiRequest.mockImplementation(
+      async (options: ApiRequestOptions): Promise<unknown> => {
+        if (options.operation === "list" && options.apiPath === "/incident") {
+          return [{ _id: INCIDENT_ID }];
+        }
+
+        if (
+          options.operation === "list" &&
+          options.apiPath === "/incident-state"
+        ) {
+          return [ACKNOWLEDGED];
+        }
+
+        if (options.operation === "read") {
+          return {
+            _id: options.id,
+            currentIncidentState: CREATED,
+          };
+        }
+
+        return { _id: "9f5d8e1a-0c2b-4d4e-8f7a-8b9c0d1e2f3a" };
+      },
+    );
+
+    const prefixedRun: CliRun = await runCli([
+      "incident",
+      "acknowledge",
+      "inc-18",
+      "--json",
+    ]);
+
+    expect(prefixedRun.exitCode).toBeUndefined();
+    expect(requests()[0]).toEqual(
+      expect.objectContaining({
+        apiPath: "/incident",
+        operation: "list",
+        query: { incidentNumberWithPrefix: "INC-18" },
+      }),
+    );
+    expect(printedJson(prefixedRun)).toEqual({
+      _id: INCIDENT_ID,
+      action: "acknowledge",
+      changed: true,
+      state: { _id: STATE_ID, name: "Acknowledged" },
+    });
+
+    mockExecuteApiRequest.mockClear();
+
+    const hashNumberRun: CliRun = await runCli([
+      "incident",
+      "acknowledge",
+      "#18",
+      "--json",
+    ]);
+
+    expect(hashNumberRun.exitCode).toBeUndefined();
+    expect(requests()[0]).toEqual(
+      expect.objectContaining({
+        apiPath: "/incident",
+        operation: "list",
+        query: { incidentNumber: 18 },
+      }),
+    );
+
+    mockExecuteApiRequest.mockClear();
+
+    const noteRun: CliRun = await runCli([
+      "incident",
+      "add-note",
+      "INC-18",
+      "--note",
+      "Investigating latency spike.",
+      "--json",
+    ]);
+
+    expect(noteRun.exitCode).toBeUndefined();
+    expect(requests()[0]).toEqual(
+      expect.objectContaining({
+        apiPath: "/incident",
+        operation: "list",
+        query: { incidentNumberWithPrefix: "INC-18" },
+      }),
+    );
+    expect(requests()[1]).toEqual(
+      expect.objectContaining({
+        apiPath: "/incident-internal-note",
+        operation: "create",
+        data: {
+          incidentId: INCIDENT_ID,
+          note: "Investigating latency spike.",
+        },
+      }),
+    );
+    expect(printedJson(noteRun)).toEqual({
+      _id: "9f5d8e1a-0c2b-4d4e-8f7a-8b9c0d1e2f3a",
+      recordId: INCIDENT_ID,
+      visibility: "internal",
+    });
+
+    mockExecuteApiRequest.mockReset();
+    mockExecuteApiRequest.mockImplementation(
+      async (options: ApiRequestOptions): Promise<unknown> => {
+        if (options.operation === "list" && options.apiPath === "/alert") {
+          return [{ _id: INCIDENT_ID }];
+        }
+
+        if (
+          options.operation === "list" &&
+          options.apiPath === "/alert-state"
+        ) {
+          return [ACKNOWLEDGED];
+        }
+
+        if (options.operation === "read") {
+          return { _id: options.id, currentAlertState: CREATED };
+        }
+
+        return { _id: "9f5d8e1a-0c2b-4d4e-8f7a-8b9c0d1e2f3a" };
+      },
+    );
+
+    const alertRun: CliRun = await runCli([
+      "alert",
+      "acknowledge",
+      "ALT-12",
+      "--json",
+    ]);
+
+    expect(alertRun.exitCode).toBeUndefined();
+    expect(requests()[0]).toEqual(
+      expect.objectContaining({
+        apiPath: "/alert",
+        operation: "list",
+        query: { alertNumberWithPrefix: "ALT-12" },
+      }),
+    );
+
+    mockExecuteApiRequest.mockReset();
+    mockExecuteApiRequest.mockImplementation(async (): Promise<unknown> => {
+      return [];
+    });
+
+    const notFoundRun: CliRun = await runCli([
+      "incident",
+      "acknowledge",
+      "INC-9999",
+    ]);
+
+    expect(notFoundRun.exitCode).toBe(1);
+    expect(notFoundRun.errors.join("\n")).toContain(
+      'No Incident found with ID "INC-9999".',
     );
   });
 
@@ -462,7 +617,7 @@ describe("the dashboard's buttons as commands", () => {
     );
     // It names the record, as acknowledge and resolve do.
     expect(internal.printed.join("\n")).toBe(
-      `Added the note to Incident ${INCIDENT_ID}. Only your team sees it.`,
+      `Added the note to Incident ${INCIDENT_ID}. Only the people who can see the Incident can read it.`,
     );
 
     mockExecuteApiRequest.mockReset();

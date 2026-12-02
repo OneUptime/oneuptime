@@ -2,13 +2,16 @@ import MonitorElement from "../../Components/Monitor/Monitor";
 import ProjectElement from "../../Components/Project/Project";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import PageComponentProps from "../PageComponentProps";
+import { CrossProjectPageProps } from "../../Types/CrossProjectPageProps";
+import { getLiveProjectObjectIds } from "../../Utils/LiveProjects";
 import Route from "Common/Types/API/Route";
 import { Black } from "Common/Types/BrandColors";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI, {
   ListResult,
@@ -20,10 +23,11 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, { FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
-const ActiveAlerts: FunctionComponent<
-  PageComponentProps
-> = (): ReactElement => {
+const ActiveAlerts: FunctionComponent<CrossProjectPageProps> = (
+  props: CrossProjectPageProps,
+): ReactElement => {
   return (
     <Page
       title={"Active Alerts"}
@@ -64,6 +68,11 @@ const ActiveAlerts: FunctionComponent<
             isMultiTenantRequest: true,
           } as RequestOptions
         }
+        /*
+         * The alerts of every project are listed, so a change in any of
+         * them reads the page again - not only one in the open project.
+         */
+        liveProjectIds={getLiveProjectObjectIds(props.projects)}
         selectMoreFields={{
           projectId: true,
           alertNumberWithPrefix: true,
@@ -134,6 +143,8 @@ const ActiveAlerts: FunctionComponent<
                 return {
                   label: project.name || "",
                   value: project._id || "",
+                  // A project's name is its owner's, drawn as written.
+                  isUserContent: true,
                 };
               });
             },
@@ -185,7 +196,7 @@ const ActiveAlerts: FunctionComponent<
             type: FieldType.Text,
             getElement: (item: Alert): ReactElement => {
               if (!item.alertNumber) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
               return (
                 <>{item.alertNumberWithPrefix || `#${item.alertNumber}`}</>
@@ -214,6 +225,10 @@ const ActiveAlerts: FunctionComponent<
                   <Pill
                     color={item.currentAlertState.color || Black}
                     text={item.currentAlertState.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.AlertState,
+                      item.currentAlertState.name,
+                    )}
                   />
                 );
               }
@@ -237,6 +252,10 @@ const ActiveAlerts: FunctionComponent<
                   <Pill
                     color={item.alertSeverity.color || Black}
                     text={item.alertSeverity.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.AlertSeverity,
+                      item.alertSeverity.name,
+                    )}
                   />
                 );
               }
@@ -259,7 +278,7 @@ const ActiveAlerts: FunctionComponent<
               if (item["monitor"]) {
                 return <MonitorElement monitor={item["monitor"]!} />;
               }
-              return <span>-</span>;
+              return <TableEmptyValue />;
             },
           },
           {

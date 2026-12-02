@@ -1,3 +1,4 @@
+import HeldPermissionsUtil from "Common/Types/HeldPermissions";
 import CriteriaFilterUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaFilter";
 import { DEFAULT_MONITORING_INTERVAL } from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitoringIntervalDefault";
 import {
@@ -528,12 +529,34 @@ function filterProblems(
     report(path, "value is not a string");
   }
 
+  const overTimeType: string | null = fixedValue(
+    filter,
+    "evaluate_over_time_type",
+    "monitorStepsEvaluateOverTimeTypeValues",
+    path,
+    report,
+  );
+  /*
+   * A measured value compared with the previous check is compared with a
+   * threshold made from that check's value: it takes no value of its own
+   * (#10821).
+   */
+  const comparesWithPreviousCheck: boolean =
+    overTimeType === EvaluateOverTimeType.PreviousCheck &&
+    boolLiteral(attributeNamed(filter, "evaluate_over_time")?.value) === true;
+
   if (filterType) {
     const takesNoValue: boolean =
-      FILTER_TYPES_WITHOUT_VALUE.includes(filterType);
+      FILTER_TYPES_WITHOUT_VALUE.includes(filterType) ||
+      comparesWithPreviousCheck;
 
     if (takesNoValue && value) {
-      report(path, `"${filterType}" takes no value`);
+      report(
+        path,
+        comparesWithPreviousCheck
+          ? `"${filterType}" compared with the previous check takes no value`
+          : `"${filterType}" takes no value`,
+      );
     }
 
     if (!takesNoValue && !value) {
@@ -543,8 +566,8 @@ function filterProblems(
 
   fixedValue(
     filter,
-    "evaluate_over_time_type",
-    "monitorStepsEvaluateOverTimeTypeValues",
+    "evaluate_over_time_change_type",
+    "monitorStepsPreviousCheckChangeTypeValues",
     path,
     report,
   );
@@ -623,13 +646,107 @@ function criteriaProblems(
     );
   }
 
-  objectItems(
-    attributeNamed(criteria, "filters")?.value,
-    `${path}.filters`,
+  // A recovery condition's filters are filters like any other (#10822).
+  for (const list of ["filters", "recovery_filters"]) {
+    const filters: HclAttribute | undefined = attributeNamed(criteria, list);
+
+    // filters is required (nestedProblems says so); recovery_filters is not.
+    if (!filters && list === "recovery_filters") {
+      continue;
+    }
+
+    objectItems(filters?.value, `${path}.${list}`, report).forEach(
+      (filter: Array<HclAttribute>, index: number): void => {
+        filterProblems(
+          filter,
+          monitorType,
+          `${path}.${list}[${index}]`,
+          report,
+        );
+      },
+    );
+  }
+
+  fixedValue(
+    criteria,
+    "recovery_filter_condition",
+    "monitorStepsFilterConditionValues",
+    path,
     report,
-  ).forEach((filter: Array<HclAttribute>, index: number): void => {
-    filterProblems(filter, monitorType, `${path}.filters[${index}]`, report);
-  });
+  );
+
+  if (
+    attributeNamed(criteria, "recovery_filter_condition") &&
+    !attributeNamed(criteria, "recovery_filters")
+  ) {
+    report(path, "has recovery_filter_condition without recovery_filters");
+  }
+
+  activeHoursProblems(criteria, path, report);
+}
+
+// "08:00": a clock time active_hours takes.
+const ACTIVE_HOURS_CLOCK: RegExp = /^([01]?\d|2[0-3]):[0-5]\d$/;
+
+// active_hours: the days and hours, and the zone they are read in (#10822).
+function activeHoursProblems(
+  criteria: Array<HclAttribute>,
+  path: string,
+  report: (path: string, problem: string) => void,
+): void {
+  const activeHours: HclAttribute | undefined = attributeNamed(
+    criteria,
+    "active_hours",
+  );
+
+  if (!activeHours) {
+    return;
+  }
+
+  if (!attributeNamed(criteria, "active_hours_timezone")) {
+    report(path, "has active_hours without active_hours_timezone");
+  }
+
+  if (activeHours.value.kind !== "object") {
+    report(path, "active_hours is not an object");
+    return;
+  }
+
+  const hours: Array<HclAttribute> = activeHours.value.attributes;
+
+  for (const attribute of hours) {
+    if (!["days", "from", "to"].includes(attribute.name)) {
+      report(path, `active_hours has no attribute ${attribute.name}`);
+    }
+  }
+
+  const days: HclValue | undefined = attributeNamed(hours, "days")?.value;
+
+  if (
+    !days ||
+    days.kind !== "tuple" ||
+    days.items.length === 0 ||
+    days.items.some((day: HclValue): boolean => {
+      return (
+        day.kind !== "number" ||
+        !Number.isInteger(day.value) ||
+        day.value < 0 ||
+        day.value > 6
+      );
+    })
+  ) {
+    report(path, "active_hours.days is not a list of days from 0 to 6");
+  }
+
+  for (const clock of ["from", "to"]) {
+    const time: string | null = stringLiteral(
+      attributeNamed(hours, clock)?.value,
+    );
+
+    if (time === null || !ACTIVE_HOURS_CLOCK.test(time)) {
+      report(path, `active_hours.${clock} is not a time such as "08:00"`);
+    }
+  }
 }
 
 function stepProblems(
@@ -814,6 +931,7 @@ function fragmentAsSteps(fragment: HclAttribute): HclValue {
 const PROVIDER_ARGUMENTS: ReadonlyArray<string> = [
   "api_key",
   "oneuptime_url",
+  "exclusive_lists",
   "alias",
 ];
 const VARIABLE_ARGUMENTS: ReadonlyArray<string> = [
@@ -1630,6 +1748,47 @@ describe("the checks themselves", () => {
     );
   });
 
+  it("catch a recovery filter the monitor type does not offer, hours without their zone or out of the week, and a value a previous check does not read", () => {
+    const steps: HclValue = (
+      parseHcl(
+        [
+          "monitor_steps = [{",
+          '  monitor_destination      = "https://example.com"',
+          '  monitor_destination_type = "URL"',
+          "  criteria = [{",
+          '    name             = "x"',
+          '    filter_condition = "All"',
+          "    filters = [{",
+          '      check_on                        = "Response Time (in ms)"',
+          '      filter_type                     = "Greater Than"',
+          '      value                           = "300"',
+          "      evaluate_over_time              = true",
+          '      evaluate_over_time_type         = "Previous Check"',
+          '      evaluate_over_time_change_type  = "Share"',
+          "      evaluate_over_time_change_value = 50",
+          "    }]",
+          '    recovery_filters          = [{ check_on = "Expires In Days", filter_type = "Greater Than", value = "14" }]',
+          '    recovery_filter_condition = "Every"',
+          '    active_hours              = { days = [1, 7], from = "8 am", to = "18:00" }',
+          "  }]",
+          "}]",
+        ].join("\n"),
+      ).attributes[0] as HclAttribute
+    ).value;
+
+    expect(monitorStepsProblems(steps, MonitorType.Website, "x")).toEqual(
+      expect.arrayContaining([
+        'x monitor_steps[0].criteria[0].filters[0]: "Greater Than" compared with the previous check takes no value',
+        'x monitor_steps[0].criteria[0].filters[0]: evaluate_over_time_change_type = "Share" is not one of monitorStepsPreviousCheckChangeTypeValues',
+        'x monitor_steps[0].criteria[0].recovery_filters[0]: a Website monitor\'s criteria editor offers no "Expires In Days"',
+        'x monitor_steps[0].criteria[0]: recovery_filter_condition = "Every" is not one of monitorStepsFilterConditionValues',
+        "x monitor_steps[0].criteria[0]: has active_hours without active_hours_timezone",
+        "x monitor_steps[0].criteria[0]: active_hours.days is not a list of days from 0 to 6",
+        'x monitor_steps[0].criteria[0]: active_hours.from is not a time such as "08:00"',
+      ]),
+    );
+  });
+
   it("catch an empty placeholder, a status change with no status and a destination without its type", () => {
     const steps: HclValue = (
       parseHcl(
@@ -2063,9 +2222,11 @@ function menuSectionOf(menu: string, item: string): string | null {
   return itemAt < 0 ? null : found;
 }
 
-// An attribute of the provider block's schema, up to the next attribute.
+// An attribute of the provider block's schema, of any type, up to the next attribute.
 function providerSchemaAttribute(source: string, name: string): string {
-  const start: number = source.indexOf(`"${name}": schema.StringAttribute{`);
+  const start: number = source.search(
+    new RegExp(`"${name}": schema\\.\\w+Attribute\\{`),
+  );
 
   if (start < 0) {
     throw new Error(`The provider's schema has no ${name}`);
@@ -2142,7 +2303,7 @@ describe("the overview", () => {
     expect(readRepoFile(RESOURCE_GENERATOR)).toContain(
       "has been renamed to ${this.providerName}_${resource.name}",
     );
-    expect(readRepoFile(RESOURCE_GENERATOR)).toContain("legacyNameStateMover(");
+    expect(readRepoFile(RESOURCE_GENERATOR)).toContain("LegacyNameStateMover(");
   });
 
   it("asks for the versions the generated docs give for import blocks", () => {
@@ -2252,6 +2413,12 @@ describe("the quick start", () => {
     const form: string = readRepoFile(
       "packages/App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyCreateForm.ts",
     );
+    const keys: string = readRepoFile(
+      "packages/App/FeatureSet/Dashboard/src/Pages/Settings/APIKeys.tsx",
+    );
+    const shownOnce: string = readRepoFile(
+      "packages/App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyShownOnceCopy.ts",
+    );
     const view: string = readRepoFile(
       "packages/App/FeatureSet/Dashboard/src/Pages/Settings/APIKeyView.tsx",
     );
@@ -2273,17 +2440,33 @@ describe("the quick start", () => {
       "The key stops working on this date. A year from today unless you pick another.",
     );
     expect(MORE_FIELDS_SECTION_TITLE).toBe("More fields");
-    expect(view).toContain('title: "API Key Details"');
-    expect(view).toContain('title: "API Key",');
     expect(menu.indexOf('title: "Advanced"')).toBeLessThan(
       menu.indexOf('title: "API Keys"'),
     );
     expect(page).toContain(
       "The key expires a year from today. To pick another date, open **More fields** before you create it",
     );
-    expect(page).toContain(
-      "copy the **API Key** from the **API Key Details** card",
+
+    /*
+     * The key is stored as its hash (#8902): the create shows it once, in
+     * a dialog Done closes, and its page says only how it ends (#8903).
+     */
+    expect(keys).toContain("<ShownOnceSecretModal");
+    expect(keys).toContain("title={ApiKeyShownOnceCopy.shownOnceTitle}");
+    expect(keys).toContain("doneButtonText={ApiKeyShownOnceCopy.done}");
+    expect(shownOnce).toContain(
+      'shownOnceTitle: translationKey("Copy Your API Key")',
     );
+    expect(shownOnce).toContain('done: translationKey("Done")');
+    expect(view).toContain('title: "API Key",');
+    expect(view).toContain("<ApiKeyHint hint={item.apiKeyHint} />");
+    expect(page).toContain(
+      "Once the key is created, OneUptime shows it once, in the **Copy Your API Key** dialog: copy it before you press **Done**.",
+    );
+    expect(page).toContain(
+      "Check it against how the key ends on its page, or reset it there for a new one.",
+    );
+    expect(page).not.toContain("**API Key Details**");
   });
 
   it("reads the monitor statuses every project starts with, by the names they start with", () => {
@@ -2351,21 +2534,28 @@ describe("the quick start", () => {
     expect(
       readRepoFile("packages/Common/Types/Billing/PlanCutoffCredentials.ts"),
     ).toContain("return `API keys need the ${planName} plan.");
+    // The table's refusal, as the server words it (#11058).
     expect(
       readRepoFile(
         "packages/Common/Server/Types/Database/Permissions/TablePermission.ts",
       ),
-    ).toContain("`You do not have permissions to ${type} ${");
-    expect(new Monitor().singularName).toBe("Monitor");
+    ).toContain("HeldPermissionsUtil.getMissingPermissionRefusal({");
+    expect(
+      HeldPermissionsUtil.getMissingPermissionRefusal({
+        operation: "create",
+        records: HeldPermissionsUtil.getRecordsInSentence(new Monitor()),
+        permissions: new Monitor().createRecordPermissions,
+      }),
+    ).toMatch(/^You do not have permission to create monitors\. Ask /);
     expect(readRepoFile(DATA_SOURCE_GENERATOR)).toContain(
-      '"Not Found", fmt.Sprintf("No ${label} matches %s.", describeLookup(filterNames))',
+      '"Not Found", fmt.Sprintf("No ${label} matches %s.", DescribeLookup(filterNames))',
     );
 
     expect(headings).toEqual([
       "Missing API Key",
       "The OneUptime API returned status 400: Invalid API Key",
       "The OneUptime API returned status 402: API keys need the Growth plan",
-      "The OneUptime API returned status 422: You do not have permissions to create Monitor",
+      "The OneUptime API returned status 422: You do not have permission to create monitors",
       'No monitor status matches {name = "Offline"}',
     ]);
   });
@@ -2522,6 +2712,59 @@ describe("the complete guide", () => {
     }
   });
 
+  /*
+   * A list OneUptime adds to as well - a record's labels - is held to the
+   * entries a configuration declares (#10134), and an update adds and takes
+   * off single entries (#10135): the section says what the provider does,
+   * in the words its reference gives such an attribute.
+   */
+  it("says how labels and the other lists OneUptime adds to are held, as the provider holds them", () => {
+    const labels: string = section(
+      COMPLETE_GUIDE,
+      "## Labels and other lists OneUptime adds to",
+    );
+    const entries: string = readRepoFile(
+      "Scripts/TerraformProvider/StaticFiles/entries.go",
+    );
+    const parser: string = readRepoFile(
+      "Scripts/TerraformProvider/Core/OpenAPIParser.ts",
+    );
+
+    // The reference's own words for such an attribute.
+    expect(labels).toContain('"OneUptime adds to it too, on its own"');
+    expect(parser).toContain(
+      '"OneUptime adds to it too, on its own: the entries listed here are added and taken off, and every other entry stays. Left out, it keeps the entries OneUptime gives it."',
+    );
+
+    // Held to the declared entries, an update sending single ones.
+    expect(entries).toContain(
+      "func heldEntriesAfterRead(client *Client, declared DeclaredEntries",
+    );
+    expect(entries).toContain('addToListKey      = "addToList"');
+    expect(entries).toContain('removeFromListKey = "removeFromList"');
+    expect(labels).toContain(
+      "An apply adds and takes off single labels, so a label a rule adds while it runs stays too.",
+    );
+
+    // An import adopts what the record has; a state an earlier version wrote declares nothing.
+    expect(entries).toContain("An import adopts the record's entries");
+    expect(entries).toContain(
+      "A state an earlier version wrote declares nothing",
+    );
+
+    // The switch back to earlier versions' lists, a provider setting.
+    expect(labels).toContain("set `exclusive_lists` in the provider block");
+    expect(
+      providerSchemaAttribute(providerSource, "exclusive_lists"),
+    ).toContain("Optional:            true,");
+    expect(providerSource).toContain(
+      '"exclusive_lists": schema.BoolAttribute{',
+    );
+    expect(section(COMPLETE_GUIDE, "## Configure the provider")).toContain(
+      "A third setting, `exclusive_lists`, decides what a configuration's labels hold",
+    );
+  });
+
   it("is right that timestamps are compared as instants, and the server's defaults are no drift", () => {
     const rfc3339: string = readRepoFile(
       "Scripts/TerraformProvider/StaticFiles/rfc3339.go",
@@ -2534,8 +2777,57 @@ describe("the complete guide", () => {
     expect(jsonSubset).toContain(
       "func jsonIsSubset(plan, actual interface{}) bool",
     );
+
+    /*
+     * A monitor's steps: what the server writes of its own is no change
+     * (monitorStepsUnsetValues), checked against what its own code answers
+     * (Scripts/TerraformProvider/Tests/MonitorStepsServerDefaultsCases).
+     */
+    const drift: string = readRepoFile(
+      "Scripts/TerraformProvider/StaticFiles/monitorstepsdrift.go",
+    );
+
     expect(readRepoFile(MONITOR_STEPS_GO)).toContain(
-      "return jsonIsSubset(theirsPlain, minePlain), diags",
+      "return monitorStepsHoldsOnlyWhatIsWritten(theirsPlain, minePlain), diags",
+    );
+    expect(drift).toContain(
+      "var monitorStepsUnsetValues = map[monitorStepsLevel]map[string]interface{}{",
+    );
+    for (const serverDefault of [
+      '"requestType": "GET"',
+      '"isEnabled":           true',
+      '"recoveryFilterCondition": "All"',
+    ]) {
+      expect(drift).toContain(serverDefault);
+    }
+    expect(
+      section(COMPLETE_GUIDE, "## Drift, and what does not cause it"),
+    ).toContain(
+      "- **Defaults the server adds** to a monitor's steps, or to a JSON value, are not a difference from what you wrote.",
+    );
+  });
+
+  it("is right that a setting added in OneUptime to a monitor's steps shows in the plan, and the apply removes it (#10907)", () => {
+    const drift: string = readRepoFile(
+      "Scripts/TerraformProvider/StaticFiles/monitorstepsdrift.go",
+    );
+
+    expect(
+      section(COMPLETE_GUIDE, "## Drift, and what does not cause it"),
+    ).toContain(
+      "A setting someone adds in OneUptime to a monitor's steps, which your configuration does not write, is a difference, though: the next plan shows `monitor_steps` changing, and the apply that follows removes the setting, as the plan says.",
+    );
+
+    // A key the server holds and the configuration does not write passes only as its unset value.
+    expect(drift).toContain(
+      "func monitorStepsIsUnset(level monitorStepsLevel, key string, value interface{}, held map[string]interface{}) bool {",
+    );
+    // The state a read and an apply keep: the configuration's steps, and the setting.
+    expect(drift).toContain(
+      "func MonitorStepsKeepWritten(ctx context.Context, prior types.List, held types.List) types.List {",
+    );
+    expect(readRepoFile(RESOURCE_GENERATOR)).toContain(
+      "MonitorStepsKeepWritten(ctx, ${fieldName}.ListValue, mappedSteps)",
     );
   });
 });
@@ -2948,9 +3240,16 @@ describe("the monitor steps page", () => {
       "func MonitorStepsSchemaAttribute(",
     );
 
-    expect(probe).toContain(
-      'logger.debug("No monitor steps found");\n      return;',
+    const noStepsGuardMatch: RegExpMatchArray | null = probe.match(
+      /if\s*\(\s*!monitor\.monitorSteps\s*\|\|\s*monitor\.monitorSteps\.data\?\.monitorStepsInstanceArray\.length\s*===\s*0\s*\)\s*\{([\s\S]*?)\n {4}\}/,
     );
+    expect(noStepsGuardMatch).not.toBeNull();
+    const noStepsGuardBody: string = noStepsGuardMatch![1]!;
+    expect(noStepsGuardBody).toContain(
+      'logger.debug("No monitor steps found");',
+    );
+    expect(noStepsGuardBody).toContain("return;");
+    expect(noStepsGuardBody).not.toContain("probeMonitorStep");
     expect(monitorService).not.toContain("getDefaultMonitorSteps");
     expect(monitorService).toContain("if (createBy.data.monitorSteps) {");
     expect(attribute).toContain("Optional:            true,");
@@ -3471,7 +3770,7 @@ describe("the people and teams page", () => {
     expect(source.attributes.get("user_email")?.personEmailOf).toBe("user_id");
     expect(source.attributes.get("user_id")?.personEmail).toBe("user_email");
     expect(readRepoFile(DATA_SOURCE_GENERATOR)).toContain(
-      "personIDForLookup(ctx, d.client",
+      "PersonIDForLookup(ctx, d.client",
     );
     expect(section).toContain(
       "Other data sources find a record by the address of the person it names, beside their ID.",
@@ -3482,8 +3781,8 @@ describe("the people and teams page", () => {
     const people: string = readRepoFile(
       "Scripts/TerraformProvider/StaticFiles/people.go",
     );
-    const plan: string = goFunction(people, "func planPersonID(");
-    const write: string = goFunction(people, "func personIDForWrite(");
+    const plan: string = goFunction(people, "func PlanPersonID(");
+    const write: string = goFunction(people, "func PersonIDForWrite(");
 
     expect(plan).toContain("resp.Diagnostics.AddAttributeWarning(");
     expect(plan).toContain('" is not in this project yet"');
@@ -3503,10 +3802,12 @@ describe("the people and teams page", () => {
       "Scripts/TerraformProvider/StaticFiles/people.go",
     );
 
+    // The provider knows the refusal by these words (#7271 kept them).
+    expect(errors).toContain("ALREADY_INVITED: translationKey(");
     expect(errors).toContain(
-      'ALREADY_INVITED: "This user has already been invited to this team"',
+      '"This person has already been invited to this team, or is a member of it.',
     );
-    expect(goFunction(people, "func alreadyInvitedHint(")).toContain(
+    expect(goFunction(people, "func AlreadyInvitedHint(")).toContain(
       '"already been invited"',
     );
     expect(page).toContain(

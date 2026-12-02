@@ -39,7 +39,7 @@ flowchart TB
 | OpenTelemetry Collector가 설치된 가상 머신 | **호스트** | 호스트 자체의 메트릭과 로그. [호스트 OpenTelemetry 수집기](/docs/telemetry/host-otel-collector)를 참고하세요 |
 | 애플리케이션이 쓰는 큐와 토픽 | **큐** | 스팬과 같은 클라우드 메트릭. [큐](/docs/telemetry/queues)를 참고하세요 |
 
-하나의 리소스가 여러 곳에 나타날 수 있습니다. Collector가 설치된 가상 머신은 **호스트**며, 그 플랫폼 메트릭(하이퍼바이저가 보는 CPU 크레딧, 디스크, 네트워크) 덕분에 **클라우드 리소스**이기도 합니다. SQS 큐는 **Queue**이자 **클라우드 리소스**입니다. 각 보기는 그 데이터 원본이 아는 것을 보여 줍니다.
+하나의 리소스가 여러 곳에 나타날 수 있습니다. Collector가 설치된 가상 머신은 **호스트**며, 그 플랫폼 메트릭(하이퍼바이저가 보는 CPU 크레딧, 디스크, 네트워크) 덕분에 **클라우드 리소스**이기도 합니다. SQS 큐는 **큐**이자 **클라우드 리소스**입니다. 각 보기는 그 데이터 원본이 아는 것을 보여 줍니다.
 
 ## 시작하기 전에
 
@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ CloudWatch 메트릭은 네임스페이스에 따라 달라지는 차원으로 �
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ CloudWatch 메트릭은 네임스페이스에 따라 달라지는 차원으로 �
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## 리소스 경고
 
+[연결된 계정](/docs/telemetry/cloud-accounts)의 리소스에는 **권장 사항** 탭에서 OneUptime이 그 유형에 권장하는 모니터가 제공되며, 각각 한 번에 만들 수 있습니다. 보고하는 다른 메트릭에 대해 경고를 설정하려면:
+
 :::steps
 1. 리소스를 열고 **메트릭** 탭을 엽니다. 공급자가 그 리소스에 대해 보고하는 모든 메트릭이 나열됩니다.
 2. 메트릭을 열면 메트릭 탐색기에서 그 리소스로 이미 필터링된 차트가 표시됩니다.
 3. **이 보기에서 모니터 만들기**를 클릭합니다. 모니터가 그 리소스의 그 메트릭을 감시합니다.
 :::
+
+Service Bus 네임스페이스는 메트릭을 큐와 토픽마다 한 번씩, Event Hubs 네임스페이스는 이벤트 허브마다 한 번씩 보고합니다. 더할 수 있는 메트릭은 네임스페이스의 **메트릭** 탭 행에 그 합계가 표시되고, 그 아래에 **시리즈 합계**가 표시됩니다. 그 행에서 만든 모니터도 합계를 읽으며, API나 Terraform으로 집계 방식 없이 만든 모니터도 마찬가지입니다. 나머지 행에는 **시리즈 평균**, 즉 평균 큐 또는 이벤트 허브가 표시됩니다. 지연 시간과, 3시간보다 긴 범위에서 대기 중인 메시지처럼 네임스페이스가 보유하는 양이 여기에 해당합니다.
+
+연결은 Container App의 요청을 상태 코드 범주마다 읽어 5xx 응답을 구분하며, 요청 행도 같은 방식으로 합계를 표시합니다. 그 행에서 만든 모니터도 마찬가지입니다.
 
 > [!IMPORTANT]
 > 클라우드 모니터링은 각 값을 측정한 시각보다 몇 분 뒤에 게시합니다. 위와 같이 폴링하는 CloudWatch는 10~20분, Azure Monitor와 Cloud Monitoring은 몇 분입니다. 값은 측정한 시각으로 저장됩니다. 이 메트릭을 감시하는 모니터에는 그 지연보다 긴 기간(CloudWatch는 30분, 나머지는 15분)을 주세요. 그렇지 않으면 데이터를 보지 못해 경고가 발생하지 않습니다.

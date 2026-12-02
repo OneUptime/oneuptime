@@ -2,6 +2,9 @@ import { BrowserContext, expect, Locator, Page, test } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { NO_BREAK_SPACE, withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * Tables (ModelTable -> BaseModelTable -> Table) in real Chromium, against
@@ -61,6 +64,7 @@ interface FixtureRecord {
     query: Record<string, unknown>;
   }>;
   updates: Array<{ tableName: string; id: string; data: unknown }>;
+  moves: Array<{ tableName: string; id: string; placeOfId: string }>;
   navigations: Array<string>;
   unmodelled: Array<string>;
 }
@@ -145,10 +149,19 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: width, height: height });
   await page.goto(address);
+  /*
+   * A page in German, Japanese or Persian awaits its locale chunk at top level
+   * in Fixture.js (after window.load) before mounting React, so wait until
+   * #root has mounted before checking fonts, skeletons, or settled rows.
+   */
+  await expect(page.locator("#root > *").first()).toBeAttached();
+  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
   await page.evaluate(async (): Promise<void> => {
     await document.fonts.ready;
   });
-  await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
+  await expect(
+    page.locator('[data-testid="table-content"][data-settling="true"]'),
+  ).toHaveCount(0);
   await finishFirstPaintTransitions(page);
 }
 
@@ -210,25 +223,6 @@ async function rowHeights(rows: Locator): Promise<Array<number>> {
       return Math.round(element.getBoundingClientRect().height);
     });
   });
-}
-
-/*
- * The buttons beside an opened search fold away over 300ms (their max-width
- * runs down to none): measured before that, the header has not settled.
- */
-async function waitForFoldedButtons(page: Page): Promise<void> {
-  const buttons: Locator = page
-    .getByTestId("model-table-header-toolbar")
-    .locator("> div")
-    .last();
-
-  await expect
-    .poll(async (): Promise<number> => {
-      return Math.round((await box(buttons)).width);
-    })
-    .toBe(0);
-  // And a frame more, for whatever the fold moved.
-  await page.waitForTimeout(100);
 }
 
 /*
@@ -443,9 +437,13 @@ test.describe("the Incidents list of the screenshot", () => {
       .getByTestId("live-duration");
 
     await expect(duration).toHaveText("10 days, 23 hours");
+    /*
+     * An attribute is matched as written: each number held to its unit by a
+     * no-break space (#8669).
+     */
     await expect(duration).toHaveAttribute(
       "title",
-      "10 days, 23 hours, 31 minutes",
+      `${withUnit(10, "days")}, ${withUnit(23, "hours")}, ${withUnit(31, "minutes")}`,
     );
   });
 
@@ -524,6 +522,11 @@ test.describe("the Alerts list of the screenshot", () => {
     "oneuptime-test - HPA Saturated at Max Replicas",
   ];
   const CLUSTER: string = "oneuptime-test";
+  // The service ?services=1 links the first alert to as well.
+  const SERVICE: string = "checkout-api";
+  // The first alert's monitor with ?data=long: a name with nowhere to break.
+  const LONG_MONITOR: string =
+    "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1";
   const PENDING_MONITOR_ID: string = "60000000-0000-4000-8000-000000000013";
   const FIRST_MONITOR_ID: string = "60000000-0000-4000-8000-000000000011";
 
@@ -761,23 +764,51 @@ test.describe("the Alerts list of the screenshot", () => {
   });
 
   /*
-   * How a resource's name is laid out where it is drawn: whether its box
-   * holds all of it or ends it in "...", the lines its words take, where
-   * each line starts, and where its icon ends.
+   * How a resource's name is laid out where it is drawn: whether it shows
+   * all of itself or ends in "...", the lines its words take, where each
+   * line starts, and where its icon and its item are. A name beside its
+   * icon is a line of its own (the Dashboard's RecordLinkName), which reads
+   * its own way and cuts itself short: it, not its item, draws the "..."
+   * then.
    */
   interface NameLayout {
     text: string;
+    // Its item, or its own line, is narrower than its words.
     isCutShort: boolean;
+    // The box that is narrower than its words draws "..." where it ends.
     endsInEllipsis: boolean;
     lineLefts: Array<number>;
+    iconLeft: number;
     iconRight: number;
+    itemLeft: number;
     itemRight: number;
+    // The name's own line beside its icon: its box and the way it reads.
+    nameLeft: number;
+    nameRight: number;
+    nameDir: string | null;
   }
 
   async function nameLayout(link: Locator): Promise<NameLayout> {
     return await link.evaluate((element: Element): NameLayout => {
       const item: HTMLElement = element.parentElement as HTMLElement;
       const icon: Element | null = element.querySelector("svg");
+      const nameLine: HTMLElement =
+        element.querySelector<HTMLElement>(
+          '[data-testid="record-link-name"]',
+        ) || item;
+      const isBoxCutShort: (box: Element) => boolean = (
+        box: Element,
+      ): boolean => {
+        return box.scrollWidth > box.clientWidth;
+      };
+      const drawsEllipsis: (box: Element) => boolean = (
+        box: Element,
+      ): boolean => {
+        return (
+          isBoxCutShort(box) &&
+          getComputedStyle(box).textOverflow === "ellipsis"
+        );
+      };
       const walker: TreeWalker = document.createTreeWalker(
         element,
         NodeFilter.SHOW_TEXT,
@@ -802,8 +833,8 @@ test.describe("the Alerts list of the screenshot", () => {
 
       return {
         text: text,
-        isCutShort: item.scrollWidth > item.clientWidth,
-        endsInEllipsis: getComputedStyle(item).textOverflow === "ellipsis",
+        isCutShort: isBoxCutShort(item) || isBoxCutShort(nameLine),
+        endsInEllipsis: drawsEllipsis(item) || drawsEllipsis(nameLine),
         lineLefts: Array.from(lefts.keys())
           .sort((a: number, b: number): number => {
             return a - b;
@@ -811,8 +842,13 @@ test.describe("the Alerts list of the screenshot", () => {
           .map((top: number): number => {
             return Math.round(lefts.get(top) as number);
           }),
+        iconLeft: icon ? Math.round(icon.getBoundingClientRect().left) : 0,
         iconRight: icon ? Math.round(icon.getBoundingClientRect().right) : 0,
+        itemLeft: Math.round(item.getBoundingClientRect().left),
         itemRight: Math.round(item.getBoundingClientRect().right),
+        nameLeft: Math.round(nameLine.getBoundingClientRect().left),
+        nameRight: Math.round(nameLine.getBoundingClientRect().right),
+        nameDir: nameLine === item ? null : nameLine.getAttribute("dir"),
       };
     });
   }
@@ -844,6 +880,14 @@ test.describe("the Alerts list of the screenshot", () => {
       Math.abs(layout.lineLefts[0]! - layout.lineLefts[1]!),
     ).toBeLessThanOrEqual(1);
     expect(layout.lineLefts[1]!).toBeGreaterThanOrEqual(layout.iconRight);
+    /*
+     * 8px past the icon, as in a row of the table (a gap, where a card's
+     * name used to stand 4px from it).
+     */
+    expect(layout.lineLefts[0]! - layout.iconRight).toBeGreaterThanOrEqual(7);
+    expect(layout.lineLefts[0]! - layout.iconRight).toBeLessThanOrEqual(9);
+    // An English page's name reads the page's way: no dir of its own.
+    expect(layout.nameDir).toBeNull();
 
     // The cluster, short enough, keeps to one line.
     const cluster: NameLayout = await nameLayout(
@@ -859,9 +903,6 @@ test.describe("the Alerts list of the screenshot", () => {
   }: {
     page: Page;
   }) => {
-    const LONG_MONITOR: string =
-      "oneuptime-test - KubeNodeMemoryUtilizationHighOnGeneralPurposePoolNodesInEuWest1";
-
     await open(page, `${ALERTS}?data=long`, 390, 900);
 
     const layout: NameLayout = await nameLayout(
@@ -896,6 +937,11 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(layout.lineLefts).toHaveLength(1);
     expect(layout.isCutShort).toBe(true);
     expect(layout.endsInEllipsis).toBe(true);
+    // 8px past its icon, as it always stood, and inside its item.
+    expect(layout.lineLefts[0]! - layout.iconRight).toBeGreaterThanOrEqual(7);
+    expect(layout.lineLefts[0]! - layout.iconRight).toBeLessThanOrEqual(9);
+    expect(layout.nameRight).toBeLessThanOrEqual(layout.itemRight + 1);
+    expect(layout.nameDir).toBeNull();
 
     await link.hover();
 
@@ -903,6 +949,552 @@ test.describe("the Alerts list of the screenshot", () => {
       "title",
       FIRST_MONITOR,
     );
+  });
+
+  /*
+   * On a Persian (or an Arabic) page, a row's English monitor name was laid
+   * out as a line of the page's: too long for its column, it was cut at its
+   * start, its "..." on the left and its first words out of sight. Its name
+   * is a line of its own beside its icon now (#6740), read left to right:
+   * cut at its own end, its start in sight, its icon at the line's start -
+   * on the right, as the page's lines start.
+   */
+  test("in Persian, a monitor's English name cut short in its row keeps its start: it reads left to right and ends in '...' at its own end, its icon on its right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?lang=fa`);
+
+    const link: Locator = rows(page)
+      .first()
+      .getByRole("link", { name: FIRST_MONITOR });
+    const layout: NameLayout = await nameLayout(link);
+
+    expect(layout.text).toBe(FIRST_MONITOR);
+    expect(layout.nameDir).toBe("ltr");
+    // One line, cut at its own end, which draws the "...".
+    expect(layout.lineLefts).toHaveLength(1);
+    expect(layout.isCutShort).toBe(true);
+    expect(layout.endsInEllipsis).toBe(true);
+    // Its first letter in sight: its words start where its line does.
+    expect(layout.lineLefts[0]!).toBeGreaterThanOrEqual(layout.nameLeft - 1);
+    expect(layout.nameLeft).toBeGreaterThanOrEqual(layout.itemLeft - 1);
+    // Its icon at the line's start, on its right, 8px from it.
+    expect(layout.iconLeft - layout.nameRight).toBeGreaterThanOrEqual(7);
+    expect(layout.iconLeft - layout.nameRight).toBeLessThanOrEqual(9);
+    expect(layout.iconRight).toBeLessThanOrEqual(layout.itemRight + 1);
+
+    await link.hover();
+
+    await expect(link.locator("xpath=..")).toHaveAttribute(
+      "title",
+      FIRST_MONITOR,
+    );
+
+    // The cluster's name, short enough, is whole, beside its icon.
+    const cluster: NameLayout = await nameLayout(
+      rows(page).first().getByRole("link", { name: CLUSTER, exact: true }),
+    );
+
+    expect(cluster.nameDir).toBe("ltr");
+    expect(cluster.isCutShort).toBe(false);
+    expect(cluster.endsInEllipsis).toBe(false);
+    expect(cluster.iconLeft - cluster.nameRight).toBeGreaterThanOrEqual(7);
+    expect(cluster.iconLeft - cluster.nameRight).toBeLessThanOrEqual(9);
+
+    await screenshot(page, "alerts-fa-1280");
+  });
+
+  /*
+   * Where a resource's link is, tabbed onto, and what a click beside it
+   * opens: its focus ring and the boxes that could cut it off above or
+   * below, between its item and its cell.
+   */
+  interface FocusedLink {
+    isFocusVisible: boolean;
+    outlineStyle: string;
+    // Each box from its item to its cell that clips above or below it.
+    clippedAboveOrBelow: Array<string>;
+    /*
+     * Each box from its item to its cell that clips at its sides, and how
+     * far outside the link its clip lets the ring be drawn, at the link's
+     * start and at its end (the least of them): a box that clips at the
+     * link's own edge cuts that side of the ring off (#6862).
+     */
+    clippedSideways: Array<string>;
+    ringRoomAtStart: number;
+    ringRoomAtEnd: number;
+    linkRectCount: number;
+    linkLeft: number;
+    linkRight: number;
+    // Its icon and name: the box the link holds.
+    rowLeft: number;
+    rowRight: number;
+    rowWidth: number;
+    // From the icon's outer edge to the name's: what the box holds.
+    iconToNameWidth: number;
+    itemWidth: number;
+    itemHeight: number;
+    // How the item is laid out: a box of its own (flow-root), clipped across.
+    itemDisplay: string;
+    itemOverflowX: string;
+    // What a click lands on halfway between the name's end and its item's.
+    isPastEndTheLinks: boolean;
+    isPastEndTheItems: boolean;
+  }
+
+  // Tab to a link, as a keyboard does (a focus by script draws no ring).
+  async function tabTo(page: Page, link: Locator): Promise<void> {
+    for (let step: number = 0; step < 150; step++) {
+      await page.keyboard.press("Tab");
+
+      if (
+        await link.evaluate((element: Element): boolean => {
+          return element === document.activeElement;
+        })
+      ) {
+        break;
+      }
+    }
+
+    await expect(link).toBeFocused();
+  }
+
+  // A resource's focused link, its ring and its item (FocusedLink).
+  async function focusedLinkOf(link: Locator): Promise<FocusedLink> {
+    return await link.evaluate((element: Element): FocusedLink => {
+      const holder: Element = element.closest("td") as Element;
+      const item: Element = element.parentElement as Element;
+      const row: Element = element.firstElementChild as Element;
+      const clipped: Array<string> = [];
+      const clippedSideways: Array<string> = [];
+      const isRightToLeft: boolean = getComputedStyle(item).direction === "rtl";
+      const linkBox: DOMRect = element.getBoundingClientRect();
+      let ringRoomAtStart: number = Number.POSITIVE_INFINITY;
+      let ringRoomAtEnd: number = Number.POSITIVE_INFINITY;
+      let box: Element | null = item;
+
+      while (box) {
+        const style: CSSStyleDeclaration = getComputedStyle(box);
+        const overflowY: string = style.overflowY;
+
+        if (overflowY !== "visible") {
+          clipped.push(`${box.tagName.toLowerCase()}: ${overflowY}`);
+        }
+
+        /*
+         * A box that clips at its sides clips at its padding box: inside
+         * its borders, outside its padding.
+         */
+        if (style.overflowX !== "visible") {
+          const boxRect: DOMRect = box.getBoundingClientRect();
+          const clipLeft: number =
+            boxRect.left + parseFloat(style.borderLeftWidth || "0");
+          const clipRight: number =
+            boxRect.right - parseFloat(style.borderRightWidth || "0");
+          const roomLeft: number = linkBox.left - clipLeft;
+          const roomRight: number = clipRight - linkBox.right;
+          const roomAtStart: number = isRightToLeft ? roomRight : roomLeft;
+          const roomAtEnd: number = isRightToLeft ? roomLeft : roomRight;
+
+          clippedSideways.push(
+            `${box.tagName.toLowerCase()}: ${style.overflowX}, ${roomAtStart.toFixed(1)}px before, ${roomAtEnd.toFixed(1)}px after`,
+          );
+          ringRoomAtStart = Math.min(ringRoomAtStart, roomAtStart);
+          ringRoomAtEnd = Math.min(ringRoomAtEnd, roomAtEnd);
+        }
+
+        if (box === holder) {
+          break;
+        }
+
+        box = box.parentElement;
+      }
+
+      const rects: Array<DOMRect> = Array.from(element.getClientRects()).filter(
+        (rect: DOMRect): boolean => {
+          return rect.width > 0;
+        },
+      );
+      const itemBox: DOMRect = item.getBoundingClientRect();
+      const rowBox: DOMRect = row.getBoundingClientRect();
+      const parts: Array<DOMRect> = Array.from(row.children).map(
+        (part: Element): DOMRect => {
+          return part.getBoundingClientRect();
+        },
+      );
+      const iconToNameWidth: number =
+        Math.max(
+          ...parts.map((part: DOMRect): number => {
+            return part.right;
+          }),
+        ) -
+        Math.min(
+          ...parts.map((part: DOMRect): number => {
+            return part.left;
+          }),
+        );
+      const pastEnd: number =
+        getComputedStyle(item).direction === "rtl"
+          ? (itemBox.left + rowBox.left) / 2
+          : (rowBox.right + itemBox.right) / 2;
+      const hit: Element | null = document.elementFromPoint(
+        pastEnd,
+        rowBox.top + rowBox.height / 2,
+      );
+
+      return {
+        isFocusVisible: element.matches(":focus-visible"),
+        outlineStyle: getComputedStyle(element).outlineStyle,
+        clippedAboveOrBelow: clipped,
+        clippedSideways: clippedSideways,
+        ringRoomAtStart: ringRoomAtStart,
+        ringRoomAtEnd: ringRoomAtEnd,
+        linkRectCount: rects.length,
+        linkLeft: rects[0] ? rects[0].left : 0,
+        linkRight: rects[0] ? rects[0].right : 0,
+        rowLeft: rowBox.left,
+        rowRight: rowBox.right,
+        rowWidth: rowBox.width,
+        iconToNameWidth: iconToNameWidth,
+        itemWidth: itemBox.width,
+        itemHeight: itemBox.height,
+        itemDisplay: getComputedStyle(item).display,
+        itemOverflowX: getComputedStyle(item).overflowX,
+        isPastEndTheLinks: hit !== null && element.contains(hit),
+        isPastEndTheItems: hit === item,
+      };
+    });
+  }
+
+  /*
+   * Chrome draws a focused link's ring two pixels wide, just outside the
+   * link. Every box between the link and its cell that clips at its sides
+   * lets it be drawn there, at the link's start and at its end: the item
+   * clipped at the link's own start edge, and cut the ring's start side off
+   * - the left on an English page, the right on a Persian one - and both
+   * sides of a name that fills the column (#6862).
+   */
+  const RING_WIDTH_IN_PX: number = 2;
+
+  function expectRingWholeAtItsSides(focused: FocusedLink): void {
+    // The item still clips at its sides: the ring's room is inside its clip.
+    expect(focused.clippedSideways.length).toBeGreaterThan(0);
+    expect({
+      clippedSideways: focused.clippedSideways,
+      ringRoomAtStart: focused.ringRoomAtStart >= RING_WIDTH_IN_PX,
+      ringRoomAtEnd: focused.ringRoomAtEnd >= RING_WIDTH_IN_PX,
+    }).toEqual({
+      clippedSideways: focused.clippedSideways,
+      ringRoomAtStart: true,
+      ringRoomAtEnd: true,
+    });
+  }
+
+  /*
+   * A resource's link with a short name, tabbed onto: its ring shows whole
+   * above and below it and at its sides, round its icon (or a service's
+   * colour) and name and no wider, on its item's one line; and a click past
+   * its name's end is its row's.
+   */
+  function expectRingRoundIconAndName(focused: FocusedLink): void {
+    expect(focused.isFocusVisible).toBe(true);
+    expect(focused.outlineStyle).not.toBe("none");
+    // Nothing from its item to its cell cuts its ring off above or below.
+    expect(focused.clippedAboveOrBelow).toEqual([]);
+    expectRingWholeAtItsSides(focused);
+    // Its item still clips across, and is still a box of its own.
+    expect(focused.itemOverflowX).toBe("clip");
+    expect(focused.itemDisplay).toBe("flow-root");
+    // The link - its ring - is its icon (or colour) and name's width, no more.
+    expect(focused.linkRectCount).toBe(1);
+    expect(Math.abs(focused.linkLeft - focused.rowLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(focused.linkRight - focused.rowRight)).toBeLessThanOrEqual(
+      1,
+    );
+    expect(
+      Math.abs(focused.rowWidth - focused.iconToNameWidth),
+    ).toBeLessThanOrEqual(1);
+    // A short name leaves room past its end, in its item.
+    expect(focused.rowWidth).toBeLessThan(focused.itemWidth - 4);
+    // On its item's one 24px line, as a name alone is.
+    expect(Math.round(focused.itemHeight)).toBe(24);
+    // A click past its end lands on its item - the row's - not the link.
+    expect(focused.isPastEndTheLinks).toBe(false);
+    expect(focused.isPastEndTheItems).toBe(true);
+  }
+
+  /*
+   * A resource's icon and name are a box of their own on its item's line
+   * (the Dashboard's RecordLinkName). Clipped all round, as truncate clips,
+   * the item would cut off the whole of the focus ring round a box as tall
+   * as its line: a keyboard on a row's Affected Resources could not see
+   * which resource it was on. And a box run the line's whole width would
+   * make its link do so too: a click past a short name's end would open the
+   * resource, not the row. The item clips across only, and the box is as
+   * wide as its icon and name - on the left of an English page, on the
+   * right of a Persian one.
+   */
+  /*
+   * A click past a short name's end needs room past it. At 1280px the
+   * Persian page's other columns, worded in Persian since 7ef63100d98, leave
+   * the cluster's 128px name 3.6px of its item (#8751): its page is read at
+   * 1440px, where the column has room again, as the English one has at
+   * 1280px.
+   */
+  for (const [language, width] of [
+    ["en", 1280],
+    ["fa", 1440],
+  ] as Array<[string, number]>) {
+    test(`a resource's link tabbed onto shows its focus ring above and below it, round its icon and name, and a click past a short name's end is not the link's (${language})`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(
+        page,
+        language === "en" ? ALERTS : `${ALERTS}?lang=${language}`,
+        width,
+      );
+
+      const link: Locator = rows(page)
+        .first()
+        .getByRole("link", { name: CLUSTER, exact: true });
+
+      await tabTo(page, link);
+
+      const focused: FocusedLink = await focusedLinkOf(link);
+
+      expectRingRoundIconAndName(focused);
+
+      await screenshot(page, `alerts-${language}-${width}-resource-focused`);
+    });
+  }
+
+  /*
+   * A name long enough to fill its column - a monitor's, cut short in
+   * "..." - is a link as wide as its item: the clip cut its ring off at
+   * both sides (#6862). The ring shows at both now, and the name is where
+   * it always stood: 8px past its icon, one line, cut at its own end.
+   */
+  for (const [language, width] of [
+    ["en", 1280],
+    ["fa", 1280],
+  ] as Array<[string, number]>) {
+    test(`a long resource name tabbed onto shows its focus ring at both sides, its name where it stood (${language})`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(
+        page,
+        language === "en" ? ALERTS : `${ALERTS}?lang=${language}`,
+        width,
+      );
+
+      const link: Locator = rows(page)
+        .first()
+        .getByRole("link", { name: FIRST_MONITOR });
+      const layout: NameLayout = await nameLayout(link);
+
+      // Long enough to fill its column, as the name of the screenshot is.
+      expect(layout.isCutShort).toBe(true);
+      expect(layout.endsInEllipsis).toBe(true);
+      expect(layout.lineLefts).toHaveLength(1);
+      // Its words where they stood: 8px from its icon, inside its item.
+      if (language === "en") {
+        expect(layout.lineLefts[0]! - layout.iconRight).toBeGreaterThanOrEqual(
+          7,
+        );
+        expect(layout.lineLefts[0]! - layout.iconRight).toBeLessThanOrEqual(9);
+      } else {
+        expect(layout.iconLeft - layout.nameRight).toBeGreaterThanOrEqual(7);
+        expect(layout.iconLeft - layout.nameRight).toBeLessThanOrEqual(9);
+      }
+      expect(layout.nameRight).toBeLessThanOrEqual(layout.itemRight + 1);
+      expect(layout.nameLeft).toBeGreaterThanOrEqual(layout.itemLeft - 1);
+
+      await tabTo(page, link);
+
+      const focused: FocusedLink = await focusedLinkOf(link);
+
+      expect(focused.isFocusVisible).toBe(true);
+      expect(focused.outlineStyle).not.toBe("none");
+      expect(focused.clippedAboveOrBelow).toEqual([]);
+      expectRingWholeAtItsSides(focused);
+      // The item still cuts its line short, at the column's edge.
+      expect(focused.itemOverflowX).toBe("clip");
+      expect(Math.round(focused.itemHeight)).toBe(24);
+
+      await screenshot(
+        page,
+        `alerts-${language}-${width}-long-resource-focused`,
+      );
+    });
+  }
+
+  /*
+   * A service among a row's resources (?services=1 links the first alert
+   * to one, after its monitor and the cluster). Its colour stands where
+   * their icons do (ServiceElement's alignWithIcons), so its name starts
+   * where theirs do; and its link, tabbed onto, is as wide as its colour
+   * and name. Drawn as a row of its own, its 12px colour and gap put its
+   * name 8px before theirs, and its link ran the column's whole width: its
+   * ring was cut off at the column's edges, and a click past its name's
+   * end opened the service rather than the row.
+   */
+  interface ResourceStart {
+    text: string;
+    // Where its name starts, on the page's side: its icon's.
+    nameStart: number;
+    // The box before its name: its icon, or the room its colour is in.
+    roomLeft: number;
+    roomTop: number;
+    roomWidth: number;
+    roomHeight: number;
+    // How far its icon or colour is from its room's middle.
+    markOffCentreX: number;
+    markOffCentreY: number;
+    markColour: string;
+  }
+
+  for (const language of ["en", "fa"]) {
+    test(`a service's colour stands where the others' icons do, its name starts where theirs do, and its link tabbed onto is as wide as its colour and name (${language})`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(
+        page,
+        language === "en"
+          ? `${ALERTS}?services=1`
+          : `${ALERTS}?services=1&lang=${language}`,
+      );
+
+      // The first row's Affected Resources: the cell naming its monitor.
+      const resources: Locator = rows(page)
+        .first()
+        .locator("> td")
+        .filter({
+          has: page.getByRole("link", { name: FIRST_MONITOR, exact: true }),
+        });
+
+      await expect(resources.getByRole("link")).toHaveText([
+        FIRST_MONITOR,
+        CLUSTER,
+        SERVICE,
+      ]);
+
+      const starts: Array<ResourceStart> = await resources
+        .getByTestId("record-link-name")
+        .evaluateAll((names: Array<Element>): Array<ResourceStart> => {
+          return names.map((name: Element): ResourceStart => {
+            const row: Element = name.parentElement as Element;
+            const room: Element = row.firstElementChild!
+              .firstElementChild as Element;
+            const mark: Element =
+              room.tagName.toLowerCase() === "svg"
+                ? room
+                : (room.firstElementChild as Element);
+            const nameBox: DOMRect = name.getBoundingClientRect();
+            const roomBox: DOMRect = room.getBoundingClientRect();
+            const markBox: DOMRect = mark.getBoundingClientRect();
+
+            return {
+              text: name.textContent || "",
+              nameStart:
+                getComputedStyle(row).direction === "rtl"
+                  ? nameBox.right
+                  : nameBox.left,
+              roomLeft: roomBox.left,
+              roomTop: roomBox.top - row.getBoundingClientRect().top,
+              roomWidth: roomBox.width,
+              roomHeight: roomBox.height,
+              markOffCentreX:
+                markBox.left +
+                markBox.width / 2 -
+                (roomBox.left + roomBox.width / 2),
+              markOffCentreY:
+                markBox.top +
+                markBox.height / 2 -
+                (roomBox.top + roomBox.height / 2),
+              markColour: getComputedStyle(mark).backgroundColor,
+            };
+          });
+        });
+
+      expect(
+        starts.map((each: ResourceStart): string => {
+          return each.text;
+        }),
+      ).toEqual([FIRST_MONITOR, CLUSTER, SERVICE]);
+
+      const monitor: ResourceStart = starts[0]!;
+
+      for (const each of starts) {
+        // Every name starts where the monitor's does.
+        expect(Math.abs(each.nameStart - monitor.nameStart)).toBeLessThan(1);
+        // After a 20px room, in one place on its line.
+        expect(Math.abs(each.roomLeft - monitor.roomLeft)).toBeLessThan(1);
+        expect(Math.abs(each.roomTop - monitor.roomTop)).toBeLessThan(1);
+        expect(Math.round(each.roomWidth)).toBe(20);
+        expect(Math.round(each.roomHeight)).toBe(20);
+        // Its icon or colour in its room's middle.
+        expect(Math.abs(each.markOffCentreX)).toBeLessThan(1);
+        expect(Math.abs(each.markOffCentreY)).toBeLessThan(1);
+      }
+
+      // The service's own colour, in the room an icon takes.
+      expect(starts[2]!.markColour).toBe("rgb(99, 102, 241)");
+
+      const link: Locator = resources.getByRole("link", {
+        name: SERVICE,
+        exact: true,
+      });
+
+      await tabTo(page, link);
+
+      expectRingRoundIconAndName(await focusedLinkOf(link));
+
+      await screenshot(page, `alerts-${language}-1280-service-focused`);
+    });
+  }
+
+  test("in Persian, on a phone, a monitor's English name runs onto more lines, each from its own start on the left, its icon on the right", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?lang=fa&data=long`, 390, 900);
+
+    const layout: NameLayout = await nameLayout(
+      page
+        .locator("#alerts-table-body > div")
+        .first()
+        .getByRole("link", { name: LONG_MONITOR }),
+    );
+
+    expect(layout.text).toBe(LONG_MONITOR);
+    expect(layout.nameDir).toBe("ltr");
+    // A card wraps it rather than cut it short.
+    expect(layout.isCutShort).toBe(false);
+    expect(layout.endsInEllipsis).toBe(false);
+    expect(layout.lineLefts.length).toBeGreaterThanOrEqual(3);
+
+    // Every line starts where the first does, on the left: its own start.
+    for (const left of layout.lineLefts) {
+      expect(Math.abs(left - layout.lineLefts[0]!)).toBeLessThanOrEqual(1);
+      expect(left).toBeGreaterThanOrEqual(layout.nameLeft - 1);
+    }
+
+    // Its icon at the line's start, on the right, and nothing off the screen.
+    expect(layout.iconLeft).toBeGreaterThanOrEqual(layout.nameRight);
+    expect(layout.itemLeft).toBeGreaterThanOrEqual(0);
+    expect(layout.itemRight).toBeLessThanOrEqual(390);
+    await expectNoSidewaysScroll(page);
+
+    await screenshot(page, "alerts-fa-long-390");
   });
 
   /*
@@ -931,8 +1523,10 @@ test.describe("the Alerts list of the screenshot", () => {
     const chip: Locator = bar
       .getByTestId("filter-chip")
       .filter({ hasText: FIRST_MONITOR });
-    const chipBox: Box = await box(chip);
-    const barBox: Box = await box(bar);
+    const [chipBox, barBox] = (await boxesInOneFrame([chip, bar])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(
       barBox.x + barBox.width + 1,
@@ -1051,8 +1645,10 @@ test.describe("the Alerts list of the screenshot", () => {
     expect(await drawnChips(bar)).toEqual([]);
 
     // Folded: the row is one line, Filter alone.
-    const folded: Box = await box(bar);
-    const button: Box = await box(filter);
+    const [folded, button] = (await boxesInOneFrame([bar, filter])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(folded.height).toBeLessThanOrEqual(button.height + 1);
 
     // The first alert's card starts on the first screen, its number and title in sight.
@@ -1100,9 +1696,13 @@ test.describe("the Alerts list of the screenshot", () => {
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await expect(cards).toHaveCount(1);
 
-    // Folded again: Filter, with its count, the Monitor chip and Clear all.
+    /*
+     * Folded again: Filter, with its count, the Monitor chip and Clear all.
+     * Its name says the count as a sentence, "Filter: 1 applied"
+     * (FacetFilterBar, d7b86b0b39f), where it read "Filter 1".
+     */
     const filter: Locator = bar.getByRole("button", {
-      name: "Filter 1",
+      name: "Filter: 1 applied",
       exact: true,
     });
     await filter.click();
@@ -1118,11 +1718,11 @@ test.describe("the Alerts list of the screenshot", () => {
      * holds the filter on the line under them: two lines, not three. At the
      * row's end it wrapped onto a line of its own under the chip.
      */
-    const filterBox: Box = await box(filter);
-    const clearBox: Box = await box(clearAll);
-    const chipBox: Box = await box(
+    const [filterBox, clearBox, chipBox] = (await boxesInOneFrame([
+      filter,
+      clearAll,
       bar.locator('[data-filter-chip-set="true"]').first(),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
     expect(
       Math.abs(
         clearBox.y + clearBox.height / 2 - (filterBox.y + filterBox.height / 2),
@@ -1699,10 +2299,10 @@ test.describe("a row's labels, one under another, in natural order", () => {
       expect(heights[3]).toBe(heights[1]);
 
       // Its box starts where the labels do, its words just inside it.
-      const firstPill: Box = await box(
+      const [firstPill, link] = (await boxesInOneFrame([
         assign.getByTestId("table-labels").getByTestId("pill").first(),
-      );
-      const link: Box = await box(more);
+        more,
+      ])) as [FrameBox, FrameBox];
 
       expect(Math.abs(link.x - firstPill.x)).toBeLessThan(1);
       expect(Math.round(link.height)).toBe(20);
@@ -1770,18 +2370,35 @@ test.describe("a row's labels, one under another, in natural order", () => {
 
     /*
      * The ring is drawn inside the link's box, and the box inside the
-     * column's clip: a ring outside it lost its left side at the edge.
+     * column - inside any box between it and its cell that clips, and
+     * inside the cell's padding: a ring outside it lost its left side at
+     * the edge. (A list's cell leaves the clip to its items, #6862, so the
+     * box it stays inside may be the cell's own.)
      */
     const ring: { shadow: string; left: number; clipLeft: number } =
       await more.evaluate((element: Element) => {
+        const cell: Element = element.closest("td") as Element;
         let clip: Element | null = element.parentElement;
-        while (clip && getComputedStyle(clip).overflowX !== "clip") {
+        while (
+          clip &&
+          clip !== cell &&
+          getComputedStyle(clip).overflowX !== "clip"
+        ) {
           clip = clip.parentElement;
         }
+        const clipBox: DOMRect | null = clip
+          ? clip.getBoundingClientRect()
+          : null;
+        const clipLeft: number =
+          clip === cell && clipBox
+            ? clipBox.left + parseFloat(getComputedStyle(cell).paddingLeft)
+            : clipBox
+              ? clipBox.left
+              : -1;
         return {
           shadow: getComputedStyle(element).boxShadow,
           left: element.getBoundingClientRect().left,
-          clipLeft: clip ? clip.getBoundingClientRect().left : -1,
+          clipLeft: clipLeft,
         };
       });
 
@@ -1977,32 +2594,61 @@ test.describe("a value too long for its column", () => {
 
     expect(resources).toBeGreaterThan(-1);
 
+    // The list's first item: its first resource's link's holder.
     const resource: Locator = bodyRows(page, "incidents-table")
       .filter({ hasText: "Checkout requests time out" })
       .locator("td")
       .nth(resources)
-      .locator("div.truncate")
-      .first();
+      .getByRole("link")
+      .first()
+      .locator("xpath=..");
 
+    /*
+     * The name is a line of its own beside its icon (the Dashboard's
+     * RecordLinkName): it, not its item, is cut short and draws the "...".
+     */
     const measure: {
       textOverflow: string;
       scrollWidth: number;
       clientWidth: number;
-      iconDisplay: string;
+      isItemCutShort: boolean;
+      itemRight: number;
+      icon: { top: number; bottom: number; right: number };
+      name: { top: number; bottom: number; left: number; right: number };
     } = await resource.evaluate((element: Element) => {
+      const name: Element = element.querySelector(
+        '[data-testid="record-link-name"]',
+      ) as Element;
+      const icon: DOMRect = (
+        element.querySelector("svg") as Element
+      ).getBoundingClientRect();
+      const line: DOMRect = name.getBoundingClientRect();
+
       return {
-        textOverflow: getComputedStyle(element).textOverflow,
-        scrollWidth: element.scrollWidth,
-        clientWidth: element.clientWidth,
-        iconDisplay: getComputedStyle(
-          element.querySelector("span > div") as Element,
-        ).display,
+        textOverflow: getComputedStyle(name).textOverflow,
+        scrollWidth: name.scrollWidth,
+        clientWidth: name.clientWidth,
+        isItemCutShort: element.scrollWidth > element.clientWidth,
+        itemRight: element.getBoundingClientRect().right,
+        icon: { top: icon.top, bottom: icon.bottom, right: icon.right },
+        name: {
+          top: line.top,
+          bottom: line.bottom,
+          left: line.left,
+          right: line.right,
+        },
       };
     });
 
     expect(measure.textOverflow).toBe("ellipsis");
     expect(measure.scrollWidth).toBeGreaterThan(measure.clientWidth);
-    expect(measure.iconDisplay).toBe("inline-block");
+    // Its item holds it: the name ends, in "...", inside the column.
+    expect(measure.isItemCutShort).toBe(false);
+    expect(measure.name.right).toBeLessThanOrEqual(measure.itemRight + 1);
+    // Its icon beside it, on its line.
+    expect(measure.name.left).toBeGreaterThanOrEqual(measure.icon.right);
+    expect(measure.icon.top).toBeGreaterThanOrEqual(measure.name.top - 1);
+    expect(measure.icon.bottom).toBeLessThanOrEqual(measure.name.bottom + 1);
   });
 });
 
@@ -2614,7 +3260,8 @@ test.describe("a table gives way before its rows scroll", () => {
    * In German at 1280px the alerts list was 19px past its card given way,
    * and 147px past it drawn whole: a table that only just does not fit
    * stays given way, the end of its last value scrolling under the row's
-   * buttons (TABLE_NEARLY_FITS_WITHIN_IN_PX).
+   * buttons (TABLE_NEARLY_FITS_WITHIN_IN_PX; up to 8rem in a card of 48rem
+   * or more, TableFit's TABLE_WIDE_BOX_NEARLY_FITS_WITHIN_IN_PX).
    */
   test("only just too wide given way - a few pixels past its card - it stays given way, the last of them scrolling under its Actions", async ({
     page,
@@ -2908,12 +3555,18 @@ test.describe("a table wider than its card", () => {
    * ring and words hidden and its reason pointing at the column (#5282).
    * The rows now scroll on until it is clear (TableStickyEndFocus). Each
    * reading is one evaluate, once the rows have stopped moving.
+   *
+   * The test needs the pill under the column before the focus lands, or
+   * there is nothing to scroll for. Since the Persian words of 7ef63100d98
+   * the Persian page's columns put it clear of the column at 1280px
+   * (#8751), so that page is read at 1024px, where it starts under the
+   * column again; and the test says so first, should the columns move again.
    */
-  for (const [language, isRightToLeft, reason] of [
-    ["en", false, "This rule never sends a reminder"],
+  for (const [language, isRightToLeft, reason, width] of [
+    ["en", false, "This rule never sends a reminder", 1280],
     // The Dashboard's Persian words for it (Locales/fa.json).
-    ["fa", true, "این قاعده هرگز یادآوری نمی‌فرستد"],
-  ] as Array<[string, boolean, string]>) {
+    ["fa", true, "این قاعده هرگز یادآوری نمی‌فرستد", 1024],
+  ] as Array<[string, boolean, string, number]>) {
     test(`the keyboard never leaves a focused pill under the stuck Actions column${
       isRightToLeft ? ", right to left too (?lang=fa)" : ""
     }`, async ({ page }: { page: Page }) => {
@@ -2922,6 +3575,7 @@ test.describe("a table wider than its card", () => {
         `${GALLERY}?table=wide&data=rich${
           language === "en" ? "" : `&lang=${language}`
         }`,
+        width,
       );
 
       const scroller: Locator = page.getByTestId("table-scroll");
@@ -2929,6 +3583,31 @@ test.describe("a table wider than its card", () => {
       const pill: Locator = row.getByTestId("never-reminds-5");
 
       await expect(scroller).toHaveAttribute("data-overflowing", "true");
+
+      // Before the focus lands, the pill is partly under the stuck column.
+      const atRest: { underTheColumn: boolean; scrollLeft: number } =
+        await pill.evaluate(
+          (
+            element: Element,
+          ): { underTheColumn: boolean; scrollLeft: number } => {
+            const stuck: Element = Array.from(
+              (element.closest("tr") as Element).children,
+            ).find((cell: Element): boolean => {
+              return getComputedStyle(cell).position === "sticky";
+            }) as Element;
+            const pillBox: DOMRect = element.getBoundingClientRect();
+            const stuckBox: DOMRect = stuck.getBoundingClientRect();
+
+            return {
+              underTheColumn:
+                pillBox.left < stuckBox.right && pillBox.right > stuckBox.left,
+              scrollLeft: (
+                element.closest("[data-testid='table-scroll']") as Element
+              ).scrollLeft,
+            };
+          },
+        );
+      expect(atRest).toEqual({ underTheColumn: true, scrollLeft: 0 });
 
       // From the row's select box, the next stop is the pill.
       await row.getByRole("checkbox").focus();
@@ -3274,6 +3953,85 @@ test.describe("on a phone", () => {
     await screenshot(page, "incidents-rich-390");
   });
 
+  /*
+   * A card wraps a value rather than cut it short, and on a Persian (or an
+   * Arabic) phone an English title's lines were laid out as the page's:
+   * each lined up on the right, ragged on the left, where it starts. A
+   * card's value reads its own way now, as its cell does in a table
+   * (#6741): each line from its own start, the value still at the card's
+   * start.
+   */
+  test("in Persian, an English title on a card reads left to right, each of its lines from its own start", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const TITLE: string =
+      "Checkout requests time out for customers in every EU region while the payments gateway retries callbacks against the primary database";
+
+    await open(page, `${INCIDENTS}?data=long&lang=fa`, 390, 900);
+
+    const value: Locator = page
+      .locator("#incidents-table-body > div dd")
+      .filter({ hasText: TITLE })
+      .first();
+
+    await expect(value).toHaveAttribute("dir", "ltr");
+
+    const layout: {
+      lineLefts: Array<number>;
+      left: number;
+      right: number;
+      fieldLeft: number;
+      fieldRight: number;
+    } = await value.evaluate((element: Element) => {
+      const walker: TreeWalker = document.createTreeWalker(
+        element,
+        NodeFilter.SHOW_TEXT,
+      );
+      const lefts: Map<number, number> = new Map();
+      let node: Node | null = walker.nextNode();
+
+      while (node) {
+        if ((node.textContent || "").trim()) {
+          const range: Range = document.createRange();
+          range.selectNodeContents(node);
+          for (const rect of Array.from(range.getClientRects())) {
+            const top: number = Math.round(rect.top);
+            lefts.set(top, Math.min(lefts.get(top) ?? rect.left, rect.left));
+          }
+        }
+        node = walker.nextNode();
+      }
+
+      const frame: DOMRect = element.getBoundingClientRect();
+      const field: DOMRect = (
+        element.parentElement as Element
+      ).getBoundingClientRect();
+
+      return {
+        lineLefts: Array.from(lefts.values()),
+        left: frame.left,
+        right: frame.right,
+        fieldLeft: field.left,
+        fieldRight: field.right,
+      };
+    });
+
+    // Too long for one line on a phone: every line starts on the left.
+    expect(layout.lineLefts.length).toBeGreaterThanOrEqual(2);
+    for (const left of layout.lineLefts) {
+      expect(Math.abs(left - layout.left)).toBeLessThanOrEqual(1);
+    }
+
+    // At the card's start, on the right, as the card's other values are.
+    expect(Math.abs(layout.right - layout.fieldRight)).toBeLessThanOrEqual(1);
+    expect(layout.left).toBeGreaterThanOrEqual(layout.fieldLeft - 1);
+    await expectNoSidewaysScroll(page);
+
+    await screenshot(page, "incidents-fa-long-390");
+  });
+
   test("a field with nothing to say is left out, even one a page's own element draws empty", async ({
     page,
   }: {
@@ -3348,10 +4106,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const card: Box = await box(page.getByTestId("card").first());
-    const title: Box = await box(
+    const [card, title] = (await boxesInOneFrame([
+      page.getByTestId("card").first(),
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
     const cards: Locator = page.locator("#Monitors-table-body > div");
 
     await expect(cards).toHaveCount(4);
@@ -3406,10 +4164,10 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${MONITORS}?data=rich`, 390, 900);
 
-    const title: Box = await box(
+    const [title, card] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const card: Box = await box(page.getByTestId("card").first());
+      page.getByTestId("card").first(),
+    ])) as [FrameBox, FrameBox];
     // The card's text runs from its title's start to as far from its right edge.
     const textRight: number = card.x + card.width - (title.x - card.x);
     const slot: Locator = page.getByTestId("model-table-search-slot");
@@ -3428,18 +4186,20 @@ test.describe("on a phone", () => {
     expect(create.y).toBeGreaterThan(search.y + search.height - 1);
     expect(Math.round(create.height)).toBeLessThanOrEqual(42);
 
-    // Opened: the card's width, the folded buttons clipped to nothing.
+    // Opened: the card's width, with the buttons remaining usable below it (#11678).
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     search = await box(slot);
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(search.x + search.width - textRight)).toBeLessThanOrEqual(
       1,
     );
+    await expect(
+      page.getByRole("button", { name: "Create Monitor" }),
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
 
     await screenshot(page, "monitors-search-open-390");
@@ -3452,25 +4212,27 @@ test.describe("on a phone", () => {
   }) => {
     await open(page, `${INCIDENTS}?data=rich`, 640, 900);
 
-    const title: Box = await box(
+    const [title, search, filter, declare] = (await boxesInOneFrame([
       page.getByTestId("card-details-heading").first(),
-    );
-    const search: Box = await box(page.getByTestId("model-table-search-slot"));
-    const declare: Box = await box(
+      page.getByTestId("model-table-search-slot"),
+      page.getByTestId("model-table-filter-button"),
       page.getByRole("button", { name: "Declare Incident" }),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(search.x - title.x)).toBeLessThanOrEqual(1);
-    // On one line with the buttons, up to them.
+    // On one line with Filter and Declare Incident, filling what they leave.
+    expect(
+      Math.abs(search.y + search.height / 2 - (filter.y + filter.height / 2)),
+    ).toBeLessThanOrEqual(1);
     expect(
       Math.abs(search.y + search.height / 2 - (declare.y + declare.height / 2)),
     ).toBeLessThanOrEqual(1);
-    expect(declare.x - (search.x + search.width)).toBeLessThanOrEqual(13);
+    expect(filter.x - (search.x + search.width)).toBeLessThanOrEqual(13);
   });
 });
 
 test.describe("the header's search, opened on a wide screen", () => {
-  test("stays level with the card's title: the buttons folded beside it keep to one line", async ({
+  test("stays level with the card's title while keeping the toolbar buttons usable beside it (#11678)", async ({
     page,
   }: {
     page: Page;
@@ -3478,24 +4240,21 @@ test.describe("the header's search, opened on a wide screen", () => {
     await open(page, `${MONITORS}?data=rich`, 1280, 900);
 
     const header: Locator = page.getByTestId("card-header").first();
-    const before: Box = await box(header);
-    const title: Box = await box(
+    const [before, title] = (await boxesInOneFrame([
+      header,
       page.getByTestId("card-details-heading").first(),
-    );
+    ])) as [FrameBox, FrameBox];
 
     await page.getByRole("button", { name: "Open search" }).click();
     await expect(
       page.getByPlaceholder("Search monitors by name, description…"),
     ).toBeFocused();
-    await waitForFoldedButtons(page);
 
     const search: Box = await box(page.getByTestId("model-table-search-slot"));
 
     /*
-     * Squeezed to no width, "Create Monitor" broke over two lines and the
-     * opened search dropped 10px below the title. The header's controls
-     * are centred on the title (CardHeaders.spec.ts), so the opened search
-     * is too.
+     * The opened search stays centred on the title and keeps the header on
+     * one line while Filter, Create Monitor and ⋯ stay visible beside it.
      */
     expect(
       Math.abs(search.y + search.height / 2 - (title.y + title.height / 2)),
@@ -3504,26 +4263,12 @@ test.describe("the header's search, opened on a wide screen", () => {
       Math.round(before.height),
     );
 
-    // Tab from the opened search skips the buttons folded out of sight.
+    // Tab from the opened search moves into the toolbar buttons kept beside it.
     await page.keyboard.press("Tab");
+    await expect(page.getByTestId("model-table-filter-button")).toBeFocused();
     await expect(
       page.getByRole("button", { name: "Create Monitor" }),
-    ).not.toBeFocused();
-    expect(
-      await page.evaluate((): boolean => {
-        const focused: Element | null = document.activeElement;
-        const toolbar: Element | null = document.querySelector(
-          '[data-testid="model-table-header-toolbar"]',
-        );
-
-        return Boolean(
-          focused &&
-            toolbar &&
-            toolbar.lastElementChild &&
-            toolbar.lastElementChild.contains(focused),
-        );
-      }),
-    ).toBe(false);
+    ).toBeVisible();
     await expectNoSidewaysScroll(page);
   });
 });
@@ -3533,14 +4278,16 @@ test.describe("the header's controls are one height", () => {
    * The "/" key hint stood on the 15px line its 10px text inherited - 21px
    * with its padding and border - and made every table's search 39px tall
    * beside its 38px buttons. It keeps a 12px line now, and the search takes
-   * the buttons' padding: 38px from md up, 42px on a phone. The x that
-   * empties it, which comes with the first letter typed, hangs over its
-   * line: it grew the search to 40px (44px on a phone) and moved the
-   * card's description down 2px under the reader's typing.
+   * the buttons' padding: 38px at every width, as a button is in text-sm on
+   * a phone too since every button became one frame (#9128) - at 42px there
+   * the search and the ⋯ stood 4px taller than Create Monitor beside them.
+   * The x that empties it, which comes with the first letter typed, hangs
+   * over its line: it grew the search to 40px and moved the card's
+   * description down 2px under the reader's typing.
    */
   for (const size of [
     { width: 1280, height: 38 },
-    { width: 390, height: 42 },
+    { width: 390, height: 38 },
   ]) {
     test(`at ${size.width}px the search, the main button and the ⋯ are ${size.height}px tall, the search folded and opened`, async ({
       page,
@@ -3776,15 +4523,26 @@ test.describe("a list put in order by dragging", () => {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Space");
 
+    /*
+     * The move request a drop sends (POST <list>/:id/move, #9609): Router
+     * takes Firewall's place, named by its id, and writes no number itself.
+     */
     await expect
       .poll(async (): Promise<number> => {
-        return (await fixture(page)).updates.length;
+        return (await fixture(page)).moves.length;
       })
       .toBe(1);
 
-    expect((await fixture(page)).updates[0]).toEqual(
-      expect.objectContaining({ tableName: "NetworkDeviceRole" }),
-    );
+    expect((await fixture(page)).moves[0]).toEqual({
+      tableName: "NetworkDeviceRole",
+      id: "70000000-0000-4000-8000-000000000001",
+      placeOfId: "70000000-0000-4000-8000-000000000002",
+    });
+    expect((await fixture(page)).updates).toEqual([]);
+
+    // The list read again, in its new order.
+    await expect(rows.first()).toContainText("Firewall");
+    await expect(rows.nth(1)).toContainText("Router");
 
     await screenshot(page, "device-roles-1280");
   });
@@ -3874,7 +4632,7 @@ test.describe("a table fits its own card", () => {
       // "Oct 5, 7:04 AM": this year's, in the reader's zone, unnamed.
       expect(date.text).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/);
       // Whole under the pointer: its year, and the zone it is read in.
-      expect(date.title).toMatch(/2026, \d{2}:\d{2} [AP]M BST$/);
+      expect(date.title).toMatch(/2026, \d{1,2}:\d{2} [AP]M BST$/);
       expect(date.dateTime).toMatch(/^2026-\d{2}-\d{2}T/);
       expect(new Date(date.dateTime || "").toISOString()).toBe(date.dateTime);
     }
@@ -4012,7 +4770,9 @@ test.describe("a table fits its own card", () => {
     const duration: string =
       (await row.getByTestId("live-duration").textContent()) || "";
 
-    expect(duration).toMatch(/^\d+\u00a0\S+(, \d+\u00a0\S+)?$/);
+    expect(duration).toMatch(
+      new RegExp(`^\\d+${NO_BREAK_SPACE}\\S+(, \\d+${NO_BREAK_SPACE}\\S+)?$`),
+    );
     await screenshot(page, "incidents-rich-folded-titles-1280");
   });
 
@@ -4210,6 +4970,512 @@ test.describe("a table fits its own card", () => {
 });
 
 /*
+ * "A first visit at a tablet width paints skeleton rows, then cards once
+ * measured", and "Alerts in German at 1280px still scroll: folded and
+ * given way, the list is about 40px too wide (Warnungsnummer is one word)"
+ * - #5485's follow-ups.
+ *
+ * On a page's first list, the first rows are drawn before the page has
+ * their rules (the Dashboard's Tailwind runtime writes a class's rule only
+ * after the commit that draws it): measured then, they were painted as they
+ * came - 1,439px wide in an 834px card, for four frames - before they
+ * folded or turned into cards. They are measured again once the page has
+ * their rules, and shown only then (useTableScrollState's isSettling); and
+ * a box too narrow for rows draws its first page's placeholders as cards
+ * (TableFit's isTableSkeletonDrawnAsCards).
+ */
+test.describe("a first visit, and a header of one long word", () => {
+  const RUNBOOKS: string = `/dashboard/${PROJECT}/runbooks`;
+
+  interface FirstFrame {
+    // What the list's box drew in the frame.
+    kind: string;
+    tableWidth: number;
+    boxWidth: number;
+  }
+
+  /*
+   * From the page's first frame on, what the first list's box draws in
+   * each frame, read in the frame itself (a requestAnimationFrame callback
+   * runs just before its frame is laid out and painted): nothing yet,
+   * placeholders as rows or as cards, rows not shown while they settle,
+   * rows (with the table's and the box's widths), or cards.
+   */
+  async function recordFirstFrames(page: Page): Promise<void> {
+    await page.addInitScript((): void => {
+      const frames: Array<FirstFrame> = [];
+
+      (
+        window as unknown as { __firstFrames: Array<FirstFrame> }
+      ).__firstFrames = frames;
+
+      const read: () => void = (): void => {
+        const box: HTMLElement | null = document.querySelector(
+          '[data-testid="table-scroll"]',
+        );
+        let frame: FirstFrame = { kind: "none", tableWidth: 0, boxWidth: 0 };
+
+        if (box) {
+          const content: HTMLElement | null = box.querySelector(
+            '[data-testid="table-content"]',
+          );
+          const skeleton: HTMLElement | null = box.querySelector(
+            '[data-testid="table-skeleton-loader"]',
+          );
+          const table: HTMLTableElement | null = box.querySelector("table");
+          const boxWidth: number = box.getBoundingClientRect().width;
+
+          if (
+            content &&
+            content.getAttribute("data-settling") === "true" &&
+            getComputedStyle(content).opacity === "0"
+          ) {
+            frame = { kind: "settling", tableWidth: 0, boxWidth: boxWidth };
+          } else if (skeleton) {
+            frame = {
+              kind:
+                skeleton.tagName === "TBODY"
+                  ? "placeholder rows"
+                  : "placeholder cards",
+              tableWidth: 0,
+              boxWidth: boxWidth,
+            };
+          } else if (table) {
+            frame = {
+              kind: "rows",
+              tableWidth: table.getBoundingClientRect().width,
+              boxWidth: boxWidth,
+            };
+          } else {
+            frame = { kind: "cards", tableWidth: 0, boxWidth: boxWidth };
+          }
+        }
+
+        const last: FirstFrame | undefined = frames[frames.length - 1];
+
+        if (
+          !last ||
+          last.kind !== frame.kind ||
+          Math.round(last.tableWidth) !== Math.round(frame.tableWidth)
+        ) {
+          frames.push(frame);
+        }
+
+        requestAnimationFrame(read);
+      };
+
+      requestAnimationFrame(read);
+    });
+  }
+
+  async function firstFrames(page: Page): Promise<Array<FirstFrame>> {
+    return await page.evaluate((): Array<FirstFrame> => {
+      return (window as unknown as { __firstFrames: Array<FirstFrame> })
+        .__firstFrames;
+    });
+  }
+
+  function kinds(frames: Array<FirstFrame>): Array<string> {
+    return frames
+      .map((frame: FirstFrame): string => {
+        return frame.kind;
+      })
+      .filter((kind: string, index: number, all: Array<string>): boolean => {
+        return kind !== "none" && all[index - 1] !== kind;
+      });
+  }
+
+  for (const width of [1280, 900]) {
+    test(`a first visit at ${width}px shows its rows once, as they stay: measured with their rules first, never painted running past their card and then fitted`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await recordFirstFrames(page);
+      await open(page, `${INCIDENTS}?data=rich&delay=400`, width);
+      await expect(bodyRows(page, "incidents-table").first()).toBeVisible();
+
+      const frames: Array<FirstFrame> = await firstFrames(page);
+      const rows: Array<FirstFrame> = frames.filter(
+        (frame: FirstFrame): boolean => {
+          return frame.kind === "rows";
+        },
+      );
+
+      // One drawing of the rows - the one they keep.
+      expect(
+        rows.map((frame: FirstFrame): number => {
+          return Math.round(frame.tableWidth);
+        }),
+      ).toHaveLength(1);
+
+      const shown: FirstFrame = rows[0] as FirstFrame;
+
+      // At most 8rem past a wide card, given way: never the whole 1,439px.
+      expect(shown.tableWidth).toBeLessThanOrEqual(shown.boxWidth + 128);
+      expect(kinds(frames)[0]).toBe("placeholder rows");
+    });
+  }
+
+  test("a list that turns into cards in its card shows no rows first: placeholders, then its cards", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await recordFirstFrames(page);
+    // 724px card: under 48rem, and the long status pages do not fit it.
+    await open(page, `${STATUS_PAGES}?data=long&delay=400`, 790);
+    await expect(page.getByTestId("table-cards-header")).toBeVisible();
+
+    const drawn: Array<string> = kinds(await firstFrames(page));
+
+    expect(drawn).not.toContain("rows");
+    expect(drawn[drawn.length - 1]).toBe("cards");
+  });
+
+  test("in a card too narrow for rows - beside the side menu at 820px - the first page's placeholders are cards: no rows that turn into cards", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await recordFirstFrames(page);
+    await open(page, `${RUNBOOKS}?delay=400`, 820, 1000);
+    await expect(page.getByTestId("table-cards-header")).toBeVisible();
+
+    const frames: Array<FirstFrame> = await firstFrames(page);
+    const drawn: Array<string> = kinds(frames);
+
+    expect(drawn).not.toContain("placeholder rows");
+    expect(drawn).not.toContain("rows");
+    expect(drawn[0]).toBe("placeholder cards");
+    expect(drawn[drawn.length - 1]).toBe("cards");
+
+    // The card the list is in: narrower than 36rem.
+    const card: FirstFrame = frames[frames.length - 1] as FirstFrame;
+
+    expect(card.boxWidth).toBeLessThan(576);
+    await screenshot(page, "runbooks-first-visit-cards-820");
+  });
+
+  test("in German, 'Warnungsnummer' breaks where German hyphenates it, so the alerts list fits its card with every state whole - not cut to 'E.'", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    // An 894px card: a little narrower than beside the side menu at 1280px.
+    await open(page, `${ALERTS}?lang=de`, 960);
+    await expect(bodyRows(page, "alerts-table").first()).toBeVisible();
+
+    const read: {
+      overflowing: string | null;
+      numberTitleLines: number;
+      numberTitleLang: string | null;
+      states: Array<{ text: string; isCut: boolean }>;
+    } = await page.evaluate(() => {
+      const box: Element = document.querySelector(
+        '[data-testid="table-scroll"]',
+      ) as Element;
+      const title: HTMLElement | undefined = Array.from(
+        document.querySelectorAll<HTMLElement>("thead th span[lang]"),
+      ).find((span: HTMLElement): boolean => {
+        return (span.textContent || "").trim() === "Warnungsnummer";
+      });
+      const tops: Set<number> = new Set();
+
+      if (title) {
+        const range: Range = document.createRange();
+
+        range.selectNodeContents(title);
+
+        for (const rect of Array.from(range.getClientRects())) {
+          tops.add(Math.round(rect.top));
+        }
+      }
+
+      const stateCells: Array<HTMLElement> = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "#alerts-table-body > tr > td:nth-child(4) span",
+        ),
+      ).filter((span: HTMLElement): boolean => {
+        return ["Erstellt", "Bestätigt", "Behoben"].includes(
+          (span.textContent || "").trim(),
+        );
+      });
+
+      return {
+        overflowing: box.getAttribute("data-overflowing"),
+        numberTitleLines: tops.size,
+        numberTitleLang: title ? title.getAttribute("lang") : null,
+        states: stateCells.map((span: HTMLElement) => {
+          return {
+            text: (span.textContent || "").trim(),
+            isCut: span.scrollWidth > span.clientWidth + 1,
+          };
+        }),
+      };
+    });
+
+    expect(read.numberTitleLang).toBe("de");
+    // "Warnungs- / nummer": two lines.
+    expect(read.numberTitleLines).toBe(2);
+    expect(read.overflowing).toBe("false");
+    expect(read.states.length).toBeGreaterThan(0);
+
+    for (const state of read.states) {
+      expect(state.isCut, `"${state.text}" is cut short`).toBe(false);
+    }
+
+    await screenshot(page, "alerts-de-hyphenated-number-960");
+  });
+
+  test("in a wide card a list up to 8rem too wide given way stays given way, rather than scrolling every value whole hundreds of pixels wider", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    // An 834px card: 48rem or more, so no cards to turn to.
+    await open(page, `${ALERTS}?lang=de`, 900);
+    await expect(bodyRows(page, "alerts-table").first()).toBeVisible();
+
+    const read: {
+      overflowing: string | null;
+      tableWidth: number;
+      boxWidth: number;
+      given: number;
+    } = await page.evaluate(() => {
+      const box: Element = document.querySelector(
+        '[data-testid="table-scroll"]',
+      ) as Element;
+      const table: Element = box.querySelector("table") as Element;
+
+      return {
+        overflowing: box.getAttribute("data-overflowing"),
+        tableWidth: table.getBoundingClientRect().width,
+        boxWidth: box.getBoundingClientRect().width,
+        given: table.querySelectorAll("[data-give]").length,
+      };
+    });
+
+    expect(read.boxWidth).toBeGreaterThanOrEqual(768);
+    expect(read.overflowing).toBe("true");
+    expect(read.given).toBeGreaterThan(0);
+    expect(read.tableWidth - read.boxWidth).toBeGreaterThan(32);
+    expect(read.tableWidth - read.boxWidth).toBeLessThanOrEqual(128);
+    await screenshot(page, "alerts-de-given-way-900");
+  });
+});
+
+/*
+ * "Default columns per project" (#5485's follow-ups): a Project Owner or
+ * Admin shows a list's columns to everyone in the project from its Customize
+ * Columns, and everyone who has picked no columns of their own for the list
+ * sees them (Project.defaultTableColumns). The project's defaults come with
+ * the project the page holds, so the list draws them from its first paint.
+ * ?defaultColumns=incidents: the incidents list's default has Labels and
+ * Owners off; ?defaultColumns=none: the project keeps none yet.
+ */
+test.describe("default columns per project", () => {
+  async function openColumns(page: Page): Promise<Locator> {
+    await page.getByRole("button", { name: "More options" }).first().click();
+    await page.getByRole("menuitem", { name: "Columns", exact: true }).click();
+
+    const picker: Locator = page.getByTestId("column-customization-modal");
+
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId("modal")).toHaveCSS("opacity", "1");
+
+    return picker;
+  }
+
+  async function headerTitles(page: Page): Promise<Array<string>> {
+    return (await header(page).allInnerTexts()).map((title: string): string => {
+      return title.trim();
+    });
+  }
+
+  async function projectUpdates(page: Page): Promise<Array<unknown>> {
+    return (
+      (await fixture(page)) as unknown as {
+        updates: Array<{ tableName: string; data: unknown }>;
+      }
+    ).updates
+      .filter((update: { tableName: string }): boolean => {
+        return update.tableName === "Project";
+      })
+      .map((update: { data: unknown }): unknown => {
+        return update.data;
+      });
+  }
+
+  async function ownColumns(page: Page): Promise<string | null> {
+    return await page.evaluate((): string | null => {
+      return window.localStorage.getItem(
+        "BaseModelTableColumns.incidents-table",
+      );
+    });
+  }
+
+  test("a list draws the project's default from its first paint: Labels and Owners off for anyone who picked none of their own", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${INCIDENTS}?defaultColumns=incidents`, 1600);
+
+    const titles: Array<string> = await headerTitles(page);
+
+    expect(titles).toEqual(
+      expect.arrayContaining(["Incident Number", "Title", "State"]),
+    );
+    expect(titles).not.toContain("Labels");
+    expect(titles).not.toContain("Owners");
+  });
+
+  test("someone who may not change it is told the columns are the project's, and that what they save is theirs alone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${INCIDENTS}?defaultColumns=incidents&role=viewer`, 1600);
+
+    const picker: Locator = await openColumns(page);
+
+    await expect(
+      picker.getByTestId("column-customization-project-default-note"),
+    ).toHaveText(
+      "These are this project's default columns for this list. Changes you save are only for you.",
+    );
+    await expect(
+      picker.getByTestId("column-customization-everyone"),
+    ).toHaveCount(0);
+    await expect(
+      picker.getByTestId("column-customization-remove-default"),
+    ).toHaveCount(0);
+    await screenshot(page, "default-columns-viewer-note-1600");
+  });
+
+  test("a Project Owner shows their columns to everyone: the project keeps them, and the list opens with them after a reload", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${INCIDENTS}?defaultColumns=none`, 1600);
+
+    const picker: Locator = await openColumns(page);
+    const everyone: Locator = picker
+      .getByTestId("column-customization-everyone")
+      .locator("xpath=ancestor::div[1]")
+      .getByRole("checkbox");
+
+    await expect(everyone).not.toBeChecked();
+    await expect(
+      picker.getByText(
+        "Anyone who hasn't picked their own columns for this list sees these.",
+      ),
+    ).toBeVisible();
+    await screenshot(page, "default-columns-owner-box-1600");
+
+    await picker.getByTestId("column-toggle-labels").uncheck();
+    await everyone.check();
+    await page.getByTestId("modal-footer-submit-button").click();
+    await expect(picker).toHaveCount(0);
+
+    await expect
+      .poll(async () => {
+        return await projectUpdates(page);
+      })
+      .toEqual([
+        {
+          defaultTableColumns: {
+            "incidents-table": expect.objectContaining({ hidden: ["labels"] }),
+          },
+        },
+      ]);
+    expect(await headerTitles(page)).not.toContain("Labels");
+    // The Owner sees what everyone sees: nothing of their own kept.
+    expect(await ownColumns(page)).toBeNull();
+
+    await page.reload();
+    await expect(page.getByTestId("table-skeleton-loader")).toHaveCount(0);
+    await expect(bodyRows(page, "incidents-table").first()).toBeVisible();
+
+    expect(await headerTitles(page)).not.toContain("Labels");
+    expect(await headerTitles(page)).toContain("Owners");
+  });
+
+  test("a Project Owner takes the list's default away: everyone sees the list's own columns again", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${INCIDENTS}?defaultColumns=incidents`, 1600);
+    expect(await headerTitles(page)).not.toContain("Labels");
+
+    const picker: Locator = await openColumns(page);
+
+    await expect(
+      picker.getByText(
+        "This list has default columns for everyone in this project.",
+      ),
+    ).toBeVisible();
+    await expect(
+      picker.getByText(
+        "Replaces this list's default columns. Anyone who picked their own keeps theirs.",
+      ),
+    ).toBeVisible();
+    await screenshot(page, "default-columns-owner-remove-1600");
+
+    await picker.getByTestId("column-customization-remove-default").click();
+    await expect(picker).toHaveCount(0);
+
+    expect(await projectUpdates(page)).toEqual([{ defaultTableColumns: null }]);
+    await expect(header(page).filter({ hasText: "Labels" })).toHaveCount(1);
+    await expect(header(page).filter({ hasText: "Owners" })).toHaveCount(1);
+  });
+
+  test("a person's own columns win, and Reset takes them back to the project's default - and says so", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.addInitScript((): void => {
+      window.localStorage.setItem(
+        "BaseModelTableColumns.incidents-table",
+        JSON.stringify({ order: ["title", "incidentNumber"], hidden: [] }),
+      );
+    });
+    await open(page, `${INCIDENTS}?defaultColumns=incidents&role=viewer`, 1600);
+
+    const isTitleFirst: (titles: Array<string>) => boolean = (
+      titles: Array<string>,
+    ): boolean => {
+      return titles.indexOf("Title") < titles.indexOf("Incident Number");
+    };
+
+    // Their own: Title before the number, Labels and Owners on.
+    expect(isTitleFirst(await headerTitles(page))).toBe(true);
+    expect(await headerTitles(page)).toContain("Labels");
+
+    const picker: Locator = await openColumns(page);
+    const reset: Locator = picker
+      .locator("xpath=ancestor::*[@data-testid='modal']")
+      .getByTestId("column-customization-reset");
+
+    await expect(reset).toHaveText("Reset to project default");
+    await reset.click();
+    await expect(picker).toHaveCount(0);
+
+    await expect
+      .poll(async () => {
+        return await headerTitles(page);
+      })
+      .not.toContain("Labels");
+    expect(isTitleFirst(await headerTitles(page))).toBe(false);
+    expect(await ownColumns(page)).toBeNull();
+  });
+});
+
+/*
  * A member whose teams grant nothing on a list (?role=none: only what every
  * member holds). A list with row actions keeps its Actions column for a
  * locked Edit or Delete, and that column alone used to count as something to
@@ -4230,7 +5496,7 @@ test.describe("a member who may read none of a list", () => {
     await expect(state).toBeVisible();
     await expect(state).toContainText("You don't have access to this list");
     await expect(state).toContainText(
-      "You need this permission: Read Incident. Ask a project admin for access.",
+      "You need this permission: Read Incident. Ask a Project Admin for access.",
     );
     await expect(state).not.toContainText("Project Owner");
 
@@ -4288,4 +5554,18 @@ test.describe("a member who may read none of a list", () => {
 
     await screenshot(page, "no-access-monitors-390-de-dark");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Japanese and Persian whole, parsed on every page load of every
+ * test. English is in the bundle now, and each other language a chunk of its
+ * own, loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js),
+ * built as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "ja", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? INCIDENTS : `${INCIDENTS}?lang=${language}`;
+  },
 });

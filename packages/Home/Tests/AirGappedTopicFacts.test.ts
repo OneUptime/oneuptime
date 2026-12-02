@@ -1275,7 +1275,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "which of their methods is tried, and after how long",
       ON_CALL,
-      "Each person is reached through their personal on-call rules: which of their methods is tried, and after how long.",
+      "Each person is reached as their How to Reach Me says: which of their methods is tried, and after how long.",
     ),
   ],
   "on-call/capability/readiness": [
@@ -1560,7 +1560,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "can require it for everyone",
       STATUS_PAGES,
-      "the **Require SSO for Login** switch",
+      "the **Require SSO to Sign In** switch",
     ),
   ],
   "status-pages/capability/domain": [
@@ -1600,7 +1600,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "Let's Encrypt, which checks your server on port 80",
       BRANDING,
-      "make sure the server answers on port 80, where Let's Encrypt checks it",
+      "make sure the server answers on ports 80 and 443: visitors and Let's Encrypt reach every custom domain there",
     ),
     fact(
       "a domain is live as soon as its CNAME record is verified",
@@ -1647,19 +1647,24 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "status-pages/change/webhook-subscribers": [
     fact(
-      "Private addresses are always refused here",
+      "Ones your team adds reach your own tools",
       PRIVATE_NETWORK,
-      "**Not** covered, and never will be: **status page subscriber webhooks**.",
+      "- Status page webhook subscribers your team adds, from the dashboard, with an API key or by a workflow",
     ),
     fact(
-      "because anyone on a public page can subscribe one",
+      "once webhooks may reach private addresses",
       PRIVATE_NETWORK,
-      "Any visitor to a public status page can register one",
+      "| `ALLOW_PRIVATE_NETWORK_WEBHOOKS` | `webhooks.allowPrivateNetwork` | The whole private tier, when set to `true`. |",
     ),
     fact(
-      "use a project webhook or a workflow",
+      "People who subscribe themselves on the page still need a public address",
       PRIVATE_NETWORK,
-      "Project webhook notifications (incidents, alerts, monitors, on-call, scheduled maintenance, status page events)",
+      "**Not** covered, and never will be: **webhook subscribers who sign up on a status page**.",
+    ),
+    fact(
+      "People who subscribe themselves on the page still need a public address",
+      SUBSCRIBERS,
+      "are rejected for a subscriber who signs up on the status page, whatever your instance allows.",
     ),
   ],
   "status-pages/step/cname": [
@@ -1750,9 +1755,9 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     ),
     fact("Cluster collector", AGENT_INSTALL, 'collector["Cluster collector"]'),
     fact(
-      "Twenty-one templates",
+      "Twenty-six templates",
       KUBERNETES_MONITOR,
-      "Twenty-one ready-made alerts, from a silent cluster to etcd.",
+      "Twenty-six ready-made alerts, from a silent cluster to etcd.",
     ),
   ],
   "kubernetes/install": [
@@ -1808,7 +1813,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "from a silent cluster to etcd",
       KUBERNETES_MONITOR,
-      "Twenty-one ready-made alerts, from a silent cluster to etcd.",
+      "Twenty-six ready-made alerts, from a silent cluster to etcd.",
     ),
   ],
   "kubernetes/capability/openshift": [
@@ -1851,7 +1856,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact("ghcr.io", AGENT_VALUES, "repository: ghcr.io/opencost/opencost"),
     fact("quay.io", AGENT_VALUES, "repository: quay.io/prometheus/prometheus"),
     fact(
-      "such as cost or profiling",
+      "such as profiling",
       AGENT_VALUES,
       "repository: otel/opentelemetry-collector-ebpf-profiler",
     ),
@@ -1928,9 +1933,9 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       'assert_eq "every image of the agent comes from ${REGISTRY}"',
     ),
     fact(
-      "These are the images a default install runs",
+      "These are the images the full profile runs",
       "HelmChart/Tests/suites/air-gapped.sh",
-      'assert_eq "a stock agent chart runs the three images the values name" "3"',
+      'assert_eq "a full-profile agent chart runs the six images the values name" "6"',
     ),
   ],
   "kubernetes/faq/0": [
@@ -2042,9 +2047,9 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "network-monitoring/capability/traps": [
     fact(
-      "v1 and v2c traps and informs",
+      "v1, v2c and v3 traps and informs",
       NETWORK_DEVICE,
-      "takes v1 and v2c traps and informs",
+      "takes v1, v2c and v3 traps and informs",
     ),
     fact(
       "UDP 162 by default",
@@ -2462,7 +2467,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "Investigations are read-only, and secrets are redacted before anything reaches the model.",
       AI_SRE,
-      "**Secrets are redacted** from tool results before anything is sent to the LLM (tokens, credentials, key patterns).",
+      "**Secrets are redacted** from tool results before anything is sent to the LLM (tokens, credentials, key patterns), and so are",
     ),
   ],
   "ai/flow": [
@@ -2869,7 +2874,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "at an https address",
       THREAT_INTEL,
-      "For a list, an `https` address that downloads a text file with one indicator a line.",
+      "For a list, an `https` address that downloads a text file with one indicator a line, freely or with a username and password.",
     ),
     fact(
       "Public lists",
@@ -3540,6 +3545,8 @@ describe("what the pages say the agent chart does", () => {
       "otel/opentelemetry-collector-contrib",
       "otel/ebpf-instrument",
       "oneuptime/kubernetes-ai-agent",
+      // Cost is on by default, so a default install runs its images too.
+      "oneuptime/kubernetes-cost-agent",
     ]) {
       expect(values).toContain(`repository: ${repository}\n`);
       expect(getAirGappedTopicPage("kubernetes").configure.code.text).toContain(

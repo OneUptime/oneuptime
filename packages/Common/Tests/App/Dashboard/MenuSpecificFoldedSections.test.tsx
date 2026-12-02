@@ -153,7 +153,6 @@ describe("project Settings: only Basic starts open", () => {
       { title: "AI", expanded: false },
       { title: "Advanced", expanded: false },
       { title: "Security", expanded: false },
-      { title: "Audit Logs", expanded: false },
       { title: "Danger Zone", expanded: false },
     ]);
     expect(sectionBody("Telemetry & APM")).toHaveClass(
@@ -163,7 +162,7 @@ describe("project Settings: only Basic starts open", () => {
     );
   });
 
-  test("with billing on, Billing and Invoices is folded too", async () => {
+  test("with billing on, Billing and Invoices sits before Security and is folded too", async () => {
     billingEnabledForTest = true;
     await renderSettingsMenuAt(PageMap.SETTINGS);
 
@@ -174,9 +173,8 @@ describe("project Settings: only Basic starts open", () => {
       { title: "Notifications", expanded: false },
       { title: "AI", expanded: false },
       { title: "Advanced", expanded: false },
-      { title: "Security", expanded: false },
       { title: "Billing and Invoices", expanded: false },
-      { title: "Audit Logs", expanded: false },
+      { title: "Security", expanded: false },
       { title: "Danger Zone", expanded: false },
     ]);
   });
@@ -197,18 +195,23 @@ describe("project Settings: only Basic starts open", () => {
       "Ingestion Keys",
     ],
     [PageMap.SETTINGS_TELEMETRY_SETTINGS, "Telemetry & APM", "Data Retention"],
+    // Usage is on every install, billing or not (issue #5916).
+    [PageMap.SETTINGS_USAGE_HISTORY, "Telemetry & APM", "Usage"],
     [PageMap.SETTINGS_SLACK_INTEGRATION, "Workspace", "Slack"],
     [
       PageMap.SETTINGS_NOTIFICATION_SETTINGS,
       "Notifications",
-      "Notification Settings",
+      "Notification Channels",
     ],
     [PageMap.SETTINGS_AI_FEATURES, "AI", "AI Features"],
+    [PageMap.SETTINGS_AI_RESULTS, "AI", "AI Results"],
     [PageMap.SETTINGS_APIKEYS, "Advanced", "API Keys"],
     [PageMap.SETTINGS_IMPORT_FROM_TOOL, "Advanced", "Import from another tool"],
     [PageMap.SETTINGS_SSO, "Security", "SSO"],
-    [PageMap.SETTINGS_AUDIT_LOGS, "Audit Logs", "Audit Logs"],
-    [PageMap.SETTINGS_DANGERZONE, "Danger Zone", "Danger Zone"],
+    [PageMap.SETTINGS_AUDIT_LOGS, "Security", "Audit Logs"],
+    [PageMap.SETTINGS_AUDIT_LOGS_SETTINGS, "Security", "Audit Logs"],
+    [PageMap.SETTINGS_AUDIT_LOGS_EXPORT, "Security", "Audit Logs"],
+    [PageMap.SETTINGS_DANGERZONE, "Danger Zone", "Delete Project"],
   ])(
     "the %s page opens %s and marks %s",
     async (page: string, section: string, entry: string) => {
@@ -232,7 +235,25 @@ describe("project Settings: only Basic starts open", () => {
       linksIn("Telemetry & APM").map((link: MenuLink): string => {
         return link.title;
       }),
-    ).toEqual(["Ingestion Keys", "Data Retention"]);
+    ).toEqual([
+      "Ingestion Keys",
+      "Data Retention",
+      "Privacy & Scrubbing",
+      "Usage",
+    ]);
+  });
+
+  test("with billing on, Usage stays under Telemetry & APM, and Billing and Invoices holds billing alone", async () => {
+    billingEnabledForTest = true;
+    await renderSettingsMenuAt(PageMap.SETTINGS_USAGE_HISTORY);
+
+    expect(isExpanded("Telemetry & APM")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Usage"]);
+    expect(
+      linksIn("Billing and Invoices").map((link: MenuLink): string => {
+        return link.title;
+      }),
+    ).toEqual(["Billing", "Invoices"]);
   });
 
   test("on a phone, the menu names the section and page", async () => {
@@ -246,17 +267,31 @@ describe("project Settings: only Basic starts open", () => {
    * "This should be in the advanced section in the side menu." (the
    * maintainer). A project brings its team over from another tool once,
    * when it starts, so the import waits last in Advanced, folded with the
-   * settings few people open; Basic keeps the project itself and its labels.
+   * settings few people open; Basic keeps the project itself, the products
+   * it shows and its labels.
    */
   describe("Import from another tool waits in Advanced", () => {
-    test("Basic holds the project and its labels, each with its icon, and nothing else", async () => {
+    /*
+     * Products (#6814) is a choice about the whole project, so it sits with
+     * the project itself, between Project and Labels.
+     */
+    test("Basic holds the project, its products, its labels, Connect Data Sources, and Member Onboarding, each with its icon", async () => {
       await renderSettingsMenuAt(PageMap.SETTINGS);
 
       expect(linksIn("Basic")).toEqual([
         { title: "Project", href: routeFor(PageMap.SETTINGS) },
+        { title: "Products", href: routeFor(PageMap.SETTINGS_PRODUCTS) },
         { title: "Labels", href: routeFor(PageMap.SETTINGS_LABELS) },
+        {
+          title: "Connect Data Sources",
+          href: routeFor(PageMap.SETTINGS_CONNECT),
+        },
+        {
+          title: "Member Onboarding",
+          href: routeFor(PageMap.SETTINGS_MEMBER_ONBOARDING),
+        },
       ]);
-      expect(iconCountIn("Basic")).toBe(2);
+      expect(iconCountIn("Basic")).toBe(5);
     });
 
     test("on the Project page it is folded away in Advanced, and a click on Advanced shows it last", async () => {
@@ -277,16 +312,12 @@ describe("project Settings: only Basic starts open", () => {
         { title: "Domains", href: routeFor(PageMap.SETTINGS_DOMAINS) },
         { title: "API Keys", href: routeFor(PageMap.SETTINGS_APIKEYS) },
         {
-          title: "Feature Flags",
-          href: routeFor(PageMap.SETTINGS_FEATURE_FLAGS),
-        },
-        {
           title: "Import from another tool",
           href: routeFor(PageMap.SETTINGS_IMPORT_FROM_TOOL),
         },
       ]);
       // Every entry keeps its icon: the import's inbox-with-arrow came along.
-      expect(iconCountIn("Advanced")).toBe(4);
+      expect(iconCountIn("Advanced")).toBe(3);
       // Opening one section leaves the others as they were.
       expect(isExpanded("Basic")).toBe(true);
       expect(isExpanded("Security")).toBe(false);
@@ -321,11 +352,10 @@ describe("project Settings: only Basic starts open", () => {
           { title: "Notifications", expanded: false },
           { title: "AI", expanded: false },
           { title: "Advanced", expanded: true },
-          { title: "Security", expanded: false },
           ...(billingEnabled
             ? [{ title: "Billing and Invoices", expanded: false }]
             : []),
-          { title: "Audit Logs", expanded: false },
+          { title: "Security", expanded: false },
           { title: "Danger Zone", expanded: false },
         ]);
         expect(activeLinkTitles()).toEqual(["Import from another tool"]);
@@ -375,10 +405,8 @@ describe("User Settings: the checklist and how you are reached start open", () =
     expect(sectionStates()).toEqual([
       { title: "Get Started", expanded: true },
       { title: "Alerts & Notifications", expanded: true },
-      { title: "On-Call Logs", expanded: false },
-      { title: "Incoming Call Policy", expanded: false },
-      { title: "Calendar", expanded: false },
-      { title: "Profile", expanded: false },
+      { title: "Paging & Calls", expanded: false },
+      { title: "Profile & Calendar", expanded: false },
       { title: "Workspace", expanded: false },
     ]);
   });
@@ -389,16 +417,16 @@ describe("User Settings: the checklist and how you are reached start open", () =
 
     expect(sectionTitlesInOrder()).not.toContain("Workspace");
     expect(sectionTitlesInOrder()[sectionTitlesInOrder().length - 1]).toBe(
-      "Profile",
+      "Profile & Calendar",
     );
   });
 
   /*
-   * Your on-call rules are one page, with a tab per kind, among the pages
-   * people come here for: it opens nothing folded, and no section of its
-   * own is left behind for it.
+   * How you are reached is one page (How to Reach Me, #6820: one ladder,
+   * with a tab per kind behind it), among the pages people come here for:
+   * it opens nothing folded, and no section of its own is left behind for it.
    */
-  test("On-Call Rules sits in Alerts & Notifications, right after the methods it uses", async () => {
+  test("How to Reach Me sits in Alerts & Notifications, right after the methods it uses", async () => {
     await renderUserSettingsMenuAt(PageMap.USER_SETTINGS_SETUP);
 
     expect(linksIn("Alerts & Notifications")).toEqual([
@@ -407,7 +435,7 @@ describe("User Settings: the checklist and how you are reached start open", () =
         href: routeFor(PageMap.USER_SETTINGS_NOTIFICATION_METHODS),
       },
       {
-        title: "On-Call Rules",
+        title: "How to Reach Me",
         href: routeFor(PageMap.USER_SETTINGS_ON_CALL_RULES),
       },
       {
@@ -423,24 +451,32 @@ describe("User Settings: the checklist and how you are reached start open", () =
     expect(sectionTitlesInOrder()).not.toContain("Alert On-Call");
   });
 
-  test("the On-Call Rules page marks its entry and opens nothing folded", async () => {
+  test("the How to Reach Me page marks its entry and opens nothing folded", async () => {
     await renderUserSettingsMenuAt(PageMap.USER_SETTINGS_ON_CALL_RULES);
 
-    expect(activeLinkTitles()).toEqual(["On-Call Rules"]);
+    expect(activeLinkTitles()).toEqual(["How to Reach Me"]);
     expect(isExpanded("Alerts & Notifications")).toBe(true);
-    expect(isExpanded("On-Call Logs")).toBe(false);
+    expect(isExpanded("Paging & Calls")).toBe(false);
   });
 
   test.each([
-    [PageMap.USER_SETTINGS_ON_CALL_LOGS, "On-Call Logs", "On-Call Logs"],
+    [PageMap.USER_SETTINGS_ON_CALL_LOGS, "Paging & Calls", "On-Call Logs"],
     [
       PageMap.USER_SETTINGS_INCOMING_CALL_PHONE_NUMBERS,
-      "Incoming Call Policy",
+      "Paging & Calls",
       "Incoming Phone Numbers",
     ],
-    [PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED, "Calendar", "Calendar Feed"],
+    [
+      PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED,
+      "Profile & Calendar",
+      "Calendar Feed",
+    ],
     [PageMap.USER_SETTINGS_SLACK_INTEGRATION, "Workspace", "Slack"],
-    [PageMap.USER_SETTINGS_CUSTOM_FIELDS, "Profile", "Custom Fields"],
+    [
+      PageMap.USER_SETTINGS_CUSTOM_FIELDS,
+      "Profile & Calendar",
+      "Custom Fields",
+    ],
   ])(
     "the %s page opens %s and marks %s",
     async (page: string, section: string, entry: string) => {
@@ -453,12 +489,50 @@ describe("User Settings: the checklist and how you are reached start open", () =
   );
 
   // A single on-call log's timeline is not in the menu; its log list is.
-  test("a timeline under On-Call Logs opens On-Call Logs", async () => {
+  test("a timeline under On-Call Logs opens Paging & Calls", async () => {
     goTo(viewRoute(PageMap.USER_SETTINGS_ON_CALL_LOGS_TIMELINE));
     await renderMenu(<UserSettingsSideMenu />);
 
-    expect(isExpanded("On-Call Logs")).toBe(true);
-    expect(isExpanded("Calendar")).toBe(false);
+    expect(isExpanded("Paging & Calls")).toBe(true);
+    expect(isExpanded("Profile & Calendar")).toBe(false);
+  });
+
+  /*
+   * Four of its sections held one page each, and "On-Call Logs" sat under a
+   * heading of its own name (#9134). They are two sections of related pages.
+   */
+  test("Paging & Calls and Profile & Calendar each hold their pages", async () => {
+    await renderUserSettingsMenuAt(PageMap.USER_SETTINGS_SETUP);
+
+    expect(linksIn("Paging & Calls")).toEqual([
+      {
+        title: "On-Call Logs",
+        href: routeFor(PageMap.USER_SETTINGS_ON_CALL_LOGS),
+      },
+      {
+        title: "Incoming Phone Numbers",
+        href: routeFor(PageMap.USER_SETTINGS_INCOMING_CALL_PHONE_NUMBERS),
+      },
+    ]);
+    expect(linksIn("Profile & Calendar")).toEqual([
+      {
+        title: "Calendar Feed",
+        href: routeFor(PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED),
+      },
+      {
+        title: "Custom Fields",
+        href: routeFor(PageMap.USER_SETTINGS_CUSTOM_FIELDS),
+      },
+    ]);
+
+    for (const gone of [
+      "On-Call Logs",
+      "Incoming Call Policy",
+      "Calendar",
+      "Profile",
+    ]) {
+      expect(sectionTitlesInOrder()).not.toContain(gone);
+    }
   });
 });
 
@@ -492,18 +566,18 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
     );
   }
 
-  test("on the cluster's overview, AI, Scaling and Observability are folded", async () => {
+  test("on the cluster's overview, Basic and Workloads stay open while secondary sections fold", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
     expect(sectionStates()).toEqual([
       { title: "Basic", expanded: true },
       { title: "AI", expanded: false },
-      { title: "Telemetry", expanded: true },
+      { title: "Telemetry", expanded: false },
       { title: "Workloads", expanded: true },
-      { title: "Infrastructure", expanded: true },
+      { title: "Infrastructure", expanded: false },
       { title: "Scaling", expanded: false },
       { title: "Observability", expanded: false },
-      { title: "Activity", expanded: true },
+      { title: "Activity", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
@@ -519,8 +593,8 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
       "Control Plane",
     ],
     [PageMap.KUBERNETES_CLUSTER_VIEW_AI_INSIGHTS, "AI", "Insights"],
-    // Only AI's Logs is marked, never Telemetry's Logs as well.
-    [PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS, "AI", "Logs"],
+    // Only AI's Activity is marked, never Telemetry's Logs as well.
+    [PageMap.KUBERNETES_CLUSTER_VIEW_AI_LOGS, "AI", "Activity"],
   ])(
     "the %s page opens %s and marks %s",
     async (page: string, section: string, entry: string) => {
@@ -550,10 +624,10 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
    * cluster starts (issue #5179): open from the overview on, right after
    * Logs, not folded into Observability.
    */
-  test("Events is in sight under Telemetry, right after Logs", async () => {
+  test("Events sits under Telemetry, right after Logs, and opens Telemetry on visit", async () => {
     await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW);
 
-    expect(isExpanded("Telemetry")).toBe(true);
+    expect(isExpanded("Telemetry")).toBe(false);
     expect(hrefsIn("Telemetry")).toEqual([
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_METRICS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_TRACES),
@@ -561,6 +635,11 @@ describe("a Kubernetes cluster: what a visit starts with stays open", () => {
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS),
       viewRoute(PageMap.KUBERNETES_CLUSTER_VIEW_PROFILES),
     ]);
+
+    cleanup();
+    await renderClusterMenuAt(PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS);
+    expect(isExpanded("Telemetry")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Events"]);
   });
 });
 
@@ -570,31 +649,54 @@ describe("other resource pages that fold a section of their own", () => {
     await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
 
     expect(sectionStates()).toEqual([
-      { title: "Basic", expanded: true },
+      { title: "Overview", expanded: true },
       { title: "Resources", expanded: true },
       { title: "Rules", expanded: false },
       { title: "Subscribers", expanded: false },
-      { title: "Notification Logs", expanded: false },
       { title: "Branding", expanded: false },
-      { title: "Security", expanded: false },
-      { title: "AI", expanded: false },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
   });
 
+  /*
+   * Access & Security and Sharing & Reports lead Advanced on a status page.
+   */
+  test("a status page's Access & Security page opens Advanced, where it sits first", async () => {
+    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS));
+    await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
+
+    expect(isExpanded("Advanced")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Access & Security"]);
+    expect(linksIn("Advanced")[0]).toEqual({
+      title: "Access & Security",
+      href: viewRoute(PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS),
+    });
+    expect(isExpanded("Branding")).toBe(false);
+  });
+
   test("a status page's subscriber list opens Subscribers", async () => {
-    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_EMAIL_SUBSCRIBERS));
+    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS));
     await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
 
     expect(isExpanded("Subscribers")).toBe(true);
-    expect(activeLinkTitles()).toEqual(["Email Subscribers"]);
+    expect(activeLinkTitles()).toEqual(["Subscribers"]);
     expect(isExpanded("Branding")).toBe(false);
+  });
+
+  test("a status page's notification logs open Subscribers, where they sit", async () => {
+    goTo(viewRoute(PageMap.STATUS_PAGE_VIEW_NOTIFICATION_LOGS));
+    await renderMenu(<StatusPageSideMenu modelId={new ObjectID(MODEL_ID)} />);
+
+    expect(isExpanded("Subscribers")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Notification Logs"]);
   });
 
   /*
    * An alert's menu has an incident's sections, and they fold the same
    * way: what the alert is and who works on it stay open, its logs fold.
+   * Private Notes sits in Investigation, not in a "Notes" section of its
+   * own (#9216).
    */
   test("an alert: its sections fold as an incident's do", async () => {
     goTo(viewRoute(PageMap.ALERT_VIEW));
@@ -605,10 +707,23 @@ describe("other resource pages that fold a section of their own", () => {
       { title: "Investigation", expanded: true },
       { title: "Team", expanded: true },
       { title: "Notifications", expanded: false },
-      { title: "Notes", expanded: true },
       { title: "Developer", expanded: false },
       { title: "Advanced", expanded: false },
     ]);
+  });
+
+  test("an alert's Private Notes page is under Investigation, last", async () => {
+    goTo(viewRoute(PageMap.ALERT_VIEW_INTERNAL_NOTE));
+    await renderMenu(<AlertViewSideMenu modelId={new ObjectID(MODEL_ID)} />);
+
+    expect(isExpanded("Investigation")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Private Notes"]);
+    const investigation: Array<MenuLink> = linksIn("Investigation");
+
+    expect(investigation[investigation.length - 1]).toEqual({
+      title: "Private Notes",
+      href: viewRoute(PageMap.ALERT_VIEW_INTERNAL_NOTE),
+    });
   });
 
   test("an alert's On-Call Executions page is under Team, as an incident's is", async () => {

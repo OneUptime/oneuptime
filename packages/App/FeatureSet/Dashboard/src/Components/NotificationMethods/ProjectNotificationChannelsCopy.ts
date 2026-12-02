@@ -84,23 +84,24 @@ export const ProjectNotificationChannelsCopy: {
     "Each of these has to be on before anyone in this project can add it as a notification method.",
   ),
   whoCanChange: translationKey(
-    "A project owner, a Billing Admin or someone with Manage Billing can change these.",
+    "A Project Owner, a Billing Admin or someone with Manage Billing can change these.",
   ),
   settingsLinkText: translationKey(
-    "Project Settings → Notifications → Notification Settings",
+    "Project Settings → Notifications → Notification Channels",
   ),
 };
 
 /*
  * SMS and calls go through the project's own Twilio account, and are not
  * paid from the balance, only when one of its Twilio configs is the project
- * default (ProjectCallSMSConfigService.getProjectDefaultTwilioConfig) - and
- * only the ones that config is used for: a default used for SMS only makes
- * no calls, and its project's calls are paid from the balance, as are the
- * SMS of a project whose default is used for calls only
- * (Common/Types/CallAndSMS/TwilioConfigUse). A project's first config becomes
- * the default; a config that is not the default sends nothing to the
- * project's members.
+ * default for them (ProjectCallSMSConfigService.getProjectDefaultTwilioConfig).
+ * A project has a default for SMS and one for calls, and a config is the
+ * default only for what it is used for (Common/Types/CallAndSMS/
+ * TwilioConfigDefaults): while a project's only default is used for SMS
+ * only, its calls are paid from the balance, as are the SMS of a project
+ * whose only default is used for calls only. A project's first config
+ * becomes the default; a config that is not the default sends nothing to
+ * the project's members.
  */
 const TWILIO_SMS_BALANCE_NOTE: string = translationKey(
   "Paid from the project's balance, unless the project's default Twilio Config sends SMS.",
@@ -301,7 +302,7 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
         "On for this project: everyone can add a phone number for SMS.",
       ),
       offSentence: translationKey(
-        "SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings.",
+        "SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
       ),
       noItemsWhileOff: NO_PHONE_NUMBERS_YET,
     },
@@ -315,7 +316,7 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
         "On for this project: everyone can add a phone number for calls.",
       ),
       offSentence: translationKey(
-        "Phone calls are off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Settings.",
+        "Phone calls are off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings → Notifications → Notification Channels.",
       ),
       noItemsWhileOff: NO_PHONE_NUMBERS_YET,
     },
@@ -329,7 +330,7 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
         "On for this project: everyone can add a WhatsApp number.",
       ),
       offSentence: translationKey(
-        "WhatsApp is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings.",
+        "WhatsApp is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
       ),
       noItemsWhileOff: translationKey("No WhatsApp numbers yet."),
     },
@@ -343,7 +344,7 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
         "On for this project: everyone can link a Telegram account.",
       ),
       offSentence: translationKey(
-        "Telegram is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings.",
+        "Telegram is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
       ),
       noItemsWhileOff: translationKey("No Telegram accounts linked yet."),
     },
@@ -357,7 +358,7 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
         "On for this project: numbers for incoming calls can be added and verified by SMS.",
       ),
       offSentence: translationKey(
-        "Numbers for incoming calls are verified by SMS, which is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings.",
+        "Numbers for incoming calls are verified by SMS, which is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
       ),
       noItemsWhileOff: NO_PHONE_NUMBERS_YET,
     },

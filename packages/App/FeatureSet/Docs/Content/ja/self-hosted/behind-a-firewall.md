@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GET | `/l/*` | SMS、WhatsApp、Telegram のメッセージ内の短縮リンク |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | 呼び出しの内容と **Acknowledge** ボタンを表示するページ |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** ボタン |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** ボタン |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | 任意: 呼び出しを次の人にパスするページ |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | 任意: そのページのボタン |
 | GET | `/oneuptime-assets/*` | これらのページのフォント、スタイル、ロゴ |
@@ -73,7 +73,7 @@
 
 ### Twilio
 
-対応者が通話中に 1 を押して確認応答すると、Twilio はそのキーを `POST /api/user-notification-log-timeline/call/gather-input/*` に送信します。お使いの Twilio のエディションに [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) が含まれていない限り、Twilio の Webhook の送信元アドレスは変わります。SMS の配信状況の更新と着信については、[Twilio 統合](/docs/self-hosted/twilio-integration)で説明しています。
+対応者が通話中に 1 を押して確認応答すると、Twilio はそのキーを `POST /api/user-notification-log-timeline/call/gather-input/*` に送信します。お使いの Twilio のエディションに [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy) が含まれていない限り、Twilio の Webhook の送信元アドレスは変わります。SMS の配信状況の更新、通話の結果、着信については、[Twilio 統合](/docs/self-hosted/twilio-integration)で説明しています。
 
 ### WhatsApp
 

@@ -182,6 +182,25 @@ describe("the old name is gone from the source tree", () => {
     "getTelemetryEntityDisplay",
     "getTelemetryEntityTypeForChipKey",
     "getTelemetryEntityTypeLabel",
+    /*
+     * The same resolver's lookup (the names, and the ids that name nothing)
+     * and the marks an explorer's chip takes from it when the entity it
+     * names is deleted or archived (#11213). Display values as well: none
+     * of them reads the Inventory tables.
+     */
+    "TelemetryEntityLookup",
+    "TelemetryEntityLookupResult",
+    "UseTelemetryEntityLookupFunction",
+    "useTelemetryEntityLookup",
+    "TelemetryEntityChipMarks",
+    "getTelemetryEntityChipMarks",
+    "withTelemetryEntityChipMarks",
+    /*
+     * The display half of the same names, in a module of its own so a chip
+     * helper loads without the resolver (#11576): what an entity is called
+     * and how its chip is drawn. It reads nothing at all.
+     */
+    "TelemetryEntityDisplay",
   ]);
 
   const IDENTIFIER_PATTERN: RegExp = /[$A-Za-z_][$A-Za-z0-9_]*/g;
@@ -312,6 +331,18 @@ describe("the old name is gone from the source tree", () => {
       hasStaleTelemetryEntityReference(
         uiFile,
         "const value: ResolvedTelemetryEntity = legacy as TelemetryEntity;",
+      ),
+    ).toBe(true);
+    expect(
+      hasStaleTelemetryEntityReference(
+        uiFile,
+        "const lookup: TelemetryEntityLookup = useTelemetryEntityLookup(ids);",
+      ),
+    ).toBe(false);
+    expect(
+      hasStaleTelemetryEntityReference(
+        uiFile,
+        "const marks: TelemetryEntityChipMarks = getTelemetryEntityChipMarks(legacy as TelemetryEntity);",
       ),
     ).toBe(true);
     expect(

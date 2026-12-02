@@ -11,7 +11,11 @@ import {
 import ApiKeyPermissionTable, {
   ApiKeyPermissionType,
 } from "../../Components/ApiKey/ApiKeyPermissionTable";
+import ApiKeyProductAccess from "../../Components/ApiKey/ApiKeyProductAccess";
 import ApiKeyStoppedNote from "../../Components/Billing/ApiKeyStoppedNote";
+import ApiKeyHint from "../../Components/ApiKey/ApiKeyHint";
+import { ApiKeyShownOnceCopy } from "../../Components/ApiKey/ApiKeyShownOnceCopy";
+import ResetApiKeyCard from "../../Components/ApiKey/ResetApiKeyCard";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import ObjectID from "Common/Types/ObjectID";
@@ -23,17 +27,20 @@ import {
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
-import ResetObjectID from "Common/UI/Components/ResetObjectID/ResetObjectID";
+import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 
 /*
- * An API key's page, in the order it is used: what the key is (and the key
- * itself, to copy), what it can do - its own roles and permissions -
- * resetting it, then - folded under More settings - the custom roles it is
- * given and what it can never do, and deleting it.
+ * An API key's page, in the order it is used: what the key is - and how it
+ * ends, in place of the key, which is stored as its hash and was shown once,
+ * when it was made (#8902, #8903) - what it can do - its own roles and
+ * permissions - resetting it, which shows the new key once, then - folded
+ * under More settings - the custom roles it is given and what it can never
+ * do, and deleting it.
  *
  * Block permissions are rarely needed and were always on screen, as large as
  * what the key can do; they now sit in the More settings section, whose
@@ -53,6 +60,9 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
 ): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
   const [refresher, setRefresher] = React.useState<boolean>(false);
+  const [tableRefresh, setTableRefresh] = React.useState<string>("");
+  const [productAccessRefresh, setProductAccessRefresh] =
+    React.useState<string>("");
   const [blockPermissionCount, setBlockPermissionCount] =
     React.useState<number>(0);
   // What the Custom Roles card holds, once it says: null until then.
@@ -142,6 +152,24 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
             },
             {
               field: {
+                isEnabled: true,
+              },
+              title: "Status",
+              fieldType: FieldType.Element,
+              getElement: (item: ApiKey): ReactElement => {
+                return <EnabledPill isEnabled={item.isEnabled !== false} />;
+              },
+            },
+            {
+              field: {
+                lastUsedAt: true,
+              },
+              title: "Last Used At",
+              fieldType: FieldType.DateTime,
+              placeholder: "Never",
+            },
+            {
+              field: {
                 projectId: true,
               },
               title: "Project ID",
@@ -151,18 +179,50 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
               },
             },
             {
+              /*
+               * How the key ends: the key itself is stored as its hash and
+               * was shown once, when it was made or last reset.
+               */
               field: {
-                apiKey: true,
+                apiKeyHint: true,
               },
               title: "API Key",
-              fieldType: FieldType.HiddenText,
-              opts: {
-                isCopyable: true,
+              description: ApiKeyShownOnceCopy.keyFieldDescription,
+              fieldType: FieldType.Element,
+              getElement: (item: ApiKey): ReactElement => {
+                return <ApiKeyHint hint={item.apiKeyHint} />;
               },
+            },
+            {
+              // The key's line: its ID, who created it and who last changed it.
+              field: { _id: true },
+              title: "ID",
+              fieldType: FieldType.ObjectID,
             },
           ],
           modelId: modelId,
         }}
+      />
+
+      {/* Kill-switch to pause this key immediately without deleting or rotating it (#11686). */}
+      <ModelSwitchCard<ApiKey>
+        modelType={ApiKey}
+        modelId={modelId}
+        column="isEnabled"
+        cardTitle="API Key Status"
+        cardDescription="Pause this key without deleting or rotating it. Requests using a disabled key are rejected right away."
+        title="Enabled"
+        getDescription={(isOn: boolean): string => {
+          return isOn
+            ? "Requests carrying this API key are accepted while it is unexpired."
+            : "Requests carrying this API key are rejected until you turn it back on.";
+        }}
+        onSaved={() => {
+          setRefresher((value: boolean): boolean => {
+            return !value;
+          });
+        }}
+        dataTestId="api-key-enabled-switch"
       />
 
       {/* What the key can do: a role, or single permissions. */}
@@ -171,16 +231,31 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
         permissionType={ApiKeyPermissionType.AllowPermissions}
         currentProject={props.currentProject}
         customRoleCount={getCustomRoleCount(customRoles)}
+        refreshToggle={tableRefresh}
+        onPermissionCountChange={() => {
+          setProductAccessRefresh(ObjectID.generate().toString());
+        }}
       />
 
-      <ResetObjectID<ApiKey>
-        modelType={ApiKey}
-        fieldName={"apiKey"}
-        title={"Reset API Key"}
-        description={"Reset the API Key to a new value."}
-        modelId={modelId}
-        onUpdateComplete={() => {
-          setRefresher(!refresher);
+      {/* Unified Product Access Matrix across every product and area. */}
+      <ApiKeyProductAccess
+        apiKeyId={modelId}
+        refreshToggle={productAccessRefresh}
+        onLevelChange={() => {
+          setTableRefresh(ObjectID.generate().toString());
+        }}
+      />
+
+      {/*
+       * A new key, made by the server and shown once; the details then say
+       * how the new one ends.
+       */}
+      <ResetApiKeyCard
+        apiKeyId={modelId}
+        onReset={() => {
+          setRefresher((value: boolean): boolean => {
+            return !value;
+          });
         }}
       />
 

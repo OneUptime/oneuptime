@@ -25,7 +25,7 @@ Begge tager op til 100 valgte hændelser. Resultatet siger, hvor mange der blev 
 
 ## Hvad tilføjelse gør
 
-- **Én post i episodens feed** nævner hver tilføjet hændelse: de første 20 med nummer og titel, derefter hvor mange flere. Den sendes én gang til episodens Slack- eller Microsoft Teams-kanal, ikke én gang pr. hændelse. En privat hændelse nævnes kun med sit nummer.
+- **Én post i episodens feed** nævner hver tilføjet hændelse: de første 20 med nummer og titel, derefter hvor mange flere. Den sendes én gang til episodens Slack- eller Microsoft Teams-kanal, ikke én gang pr. hændelse, og for en episode, der oprettes med dem, følger den dér efter episodens oprettelsesbesked. En privat hændelse nævnes kun med sit nummer.
 - **Hver hændelses eget feed** siger, hvilken episode den blev føjet til.
 - **Episodens alvorlighed** hæves til den mest alvorlige hændelse, der føjes til en eksisterende episode, og sænkes aldrig. En ny episode starter med den alvorlighed, du vælger.
 - **En løst episode forbliver løst.** At tilføje til den genåbner den ikke, og tilføjelse ændrer aldrig en hændelses status.
@@ -37,7 +37,7 @@ Under **Medlemshændelser** tager **Fjern** på en række, eller på de valgte r
 
 ## Én episode pr. hændelse
 
-En hændelse kan være i flere episoder på én gang. For at holde hver hændelse i højst én episode slår du **En hændelse kan kun være i én episode** til under **Hændelser → Indstillinger → Medlemskab af episoder**. For advarsler hedder kontakten **En advarsel kan kun være i én episode**, under **Advarsler → Indstillinger → Medlemskab af episoder**. Begge er slået fra, indtil du slår dem til, og kun Project Owners og Project Admins kan ændre dem.
+En hændelse kan være i flere episoder på én gang. For at holde hver hændelse i højst én episode slår du **En hændelse kan kun være i én episode** til under **Hændelser → Indstillinger → Medlemskab af episoder**. For advarsler hedder kontakten **En advarsel kan kun være i én episode**, under **Advarsler → Indstillinger → Medlemskab af episoder**. Begge er slået fra, indtil du slår dem til, og kun Projektejere og Projektadministratorer kan ændre dem.
 
 Mens den er slået til, bliver en hændelse, der er i en episode, ikke føjet til nogen anden:
 
@@ -51,7 +51,7 @@ At slå den til tager ingen hændelse ud af en episode: en hændelse, der allere
 
 ## Hvem kan tilføje
 
-Tilføjelse kræver tilladelse til at føje hændelser til en episode, som rollerne Project Owner, Project Admin, Project Member, Incident Admin og Incident Member har, ligesom en brugerdefineret rolle med Create Incident Episode Member. Du kan kun tilføje hændelser, du kan se: en privat hændelse kan kun tilføjes af sine ejere og af projektets ejere og administratorer. Tilføj til ny episode kræver også tilladelse til at oprette en episode. Når du ikke kan bruge en handling, er den låst, og dens værktøjstip nævner den tilladelse, der mangler.
+Tilføjelse kræver tilladelse til at føje hændelser til en episode, som rollerne Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator og Hændelsesmedlem har, ligesom en brugerdefineret rolle med Create Incident Episode Member. Du kan kun tilføje hændelser, du kan se: en privat hændelse kan kun tilføjes af sine ejere og af Projektejere og Projektadministratorer. Tilføj til ny episode kræver også tilladelse til at oprette en episode. Når du ikke kan bruge en handling, er den låst, og dens værktøjstip nævner den tilladelse, der mangler.
 
 ## Med API'et
 
@@ -85,3 +85,11 @@ Svaret nævner hver sendt hændelse præcis én gang: tilføjet, allerede i epis
 I et projekt, hvor en hændelse kun kan være i én episode, kommer en hændelse, der er i en anden episode, tilbage under `notAdded` med `Already in another episode. An incident can be in only one episode in this project.` som begrundelse.
 
 For advarsler sender du `alertEpisodeId` og `alertIds` til `/api/alert-episode-member/add-alerts`. For at oprette en episode med hændelser i sender du deres id'er med den anmodning, der opretter episoden, `POST /api/incident-episode`, som `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; for en advarselsepisode `POST /api/alert-episode` med `alertIdsToAdd`. Kan en af dem ikke tilføjes, oprettes der ingen episode.
+
+## Hvem der leder en hændelsesepisode
+
+En hændelsesepisodes **Oversigt** nævner dens **Hændelsesleder** i hovedet, den der har dit projekts primære rolle i episodens **Episoderoller**, ved siden af dens **Ejere**. Mens ingen har den rolle, og episoden er åben, åbner **Tildel** en liste over dit projekts personer lige under den. Mens episoden er åben, giver hændelseslederens navn rollen videre: Peg på det, og **Klik for at tildele på ny** vises under det. Klik så på det, eller tryk på Enter på det, og den, du vælger, overtager rollen i ét trin, på episoden og på alle hændelser i den. At give en rolle videre kræver tilladelse til at ændre episodens roller: rollerne **Projektejer**, **Projektadministrator**, **Projektmedlem**, **Hændelsesadministrator** og **Hændelsesmedlem** eller **Edit Incident Episode Role Member** i en brugerdefineret rolle, når deres tilladelse når denne episode. For alle andre, og på en løst episode, er navnet almindelig tekst. Advarselsepisoder har ingen roller.
+
+## Skriv grundårsagen ned
+
+En episodes side **Grundårsag** er stedet, hvor du skriver ned, hvorfor den skete, én gang for alle dens hændelser. Ved siden af grundårsagen viser den metrikkerne bag episoden: dem fra dens første hændelse, den tidligst erklærede, som telemetrikortet på episodens **Oversigt** viser dem, omkring det tidspunkt episoden startede og med episodens egne øjeblikke markeret. Vælg et andet interval, træk hen over en graf for at zoome ind, eller skift og tilføj metrikker lige der; sidens adresse husker, hvad du ændrede, så et link til den åbner de samme grafer. Når den hændelse ikke har gemt et øjebliksbillede af et metriktjek (en, der er erklæret i hånden på en metrikmonitor, for eksempel), viser siden den monitors metrikker, som monitoren læser dem nu, og siger det. En episode, hvis første hændelse ikke har metrikker bag sig, viser kun grundårsagen.

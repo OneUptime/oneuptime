@@ -41,6 +41,15 @@ import {
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
+import { isMetricWidgetQuerySet } from "./MetricWidgetQuery";
+import { RetiredCloudMetricCorner } from "../../Metrics/RetiredCloudMetricNotice";
+import { getRetiredCloudMetricNoticesOfWidget } from "Common/Utils/Metrics/RetiredCloudMetricChartMoves";
+import { RetiredCloudMetricNotice as RetiredCloudMetricNoticeData } from "Common/Utils/Metrics/RetiredCloudMetricMoves";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardValueComponentType;
@@ -141,10 +150,13 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    if (!data.queryConfigs[0].metricQueryData.filterData?.aggegationType) {
-      setIsLoading(false);
-      return;
-    }
+    /*
+     * A missing aggregation is an average, as the Gauge reads it: the
+     * "Aggregate by" picker shows Avg until another is picked, and
+     * MetricUtil.fetchResults asks for Avg when none is stored. A widget
+     * whose metric was picked and nothing else used to read nothing at all
+     * and say "No data" over a metric that had some.
+     */
     setAggregationType(
       (data.queryConfigs[0].metricQueryData.filterData
         ?.aggegationType as AggregationType) || AggregationType.Avg,
@@ -257,11 +269,18 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
       return item.name?.toString() === metricName;
     })?.unit || "";
 
-  const isConfigured: boolean = Boolean(
-    props.component.arguments.metricQueryConfig?.metricQueryData?.filterData &&
-      Object.keys(
-        props.component.arguments.metricQueryConfig.metricQueryData.filterData,
-      ).length > 0,
+  const isConfigured: boolean = isMetricWidgetQuerySet(
+    props.component.arguments.metricQueryConfig,
+  );
+
+  /*
+   * What the widget says until a metric is picked, for where it is drawn:
+   * a click opens its settings only on the board being edited (issue
+   * #7160).
+   */
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.Metric,
+    useDashboardWidgetPlace(props.isEditMode),
   );
 
   /*
@@ -271,34 +290,47 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
   const timeRangeZoom: DashboardWidgetTimeRangeZoomHandlers =
     DashboardWidgetTimeRangeZoom.getHandlers(props);
 
+  /*
+   * A query of a metric its cloud deprecates, which the connection reads
+   * only for what still reads it, says so in the tile's corner (#10027), as
+   * a chart says it in a line: the hourly move could not move this one.
+   */
+  const retiredMetricNotices: Array<RetiredCloudMetricNoticeData> =
+    useMemo(() => {
+      return getRetiredCloudMetricNoticesOfWidget(props.component);
+    }, [props.component]);
+
   return (
-    <ValueWidgetView
-      widthInPx={props.dashboardComponentWidthInPx}
-      heightInPx={props.dashboardComponentHeightInPx}
-      isEditMode={props.isEditMode}
-      isLoading={isLoading}
-      hasEverLoaded={metricResults.length > 0}
-      error={error}
-      value={aggregatedValue}
-      points={sparklineData}
-      trend={trend}
-      noDataMessage={
-        getResultsErrorMessage(metricResults) ||
-        translationKey("No data for the selected time range")
-      }
-      isConfigured={isConfigured}
-      setupTitle={translationKey("Value Widget")}
-      setupMessage={translationKey("Click to configure metric")}
-      title={props.component.arguments.title}
-      rawUnit={rawUnit}
-      metricName={metricName}
-      hideUnit={props.component.arguments.hideUnit === true}
-      warningThreshold={props.component.arguments.warningThreshold}
-      criticalThreshold={props.component.arguments.criticalThreshold}
-      trendDirection={props.component.arguments.trendDirection}
-      onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
-      onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
-    />
+    <RetiredCloudMetricCorner notices={retiredMetricNotices}>
+      <ValueWidgetView
+        hasCornerMark={retiredMetricNotices.length > 0}
+        widthInPx={props.dashboardComponentWidthInPx}
+        heightInPx={props.dashboardComponentHeightInPx}
+        isEditMode={props.isEditMode}
+        isLoading={isLoading}
+        hasEverLoaded={metricResults.length > 0}
+        error={error}
+        value={aggregatedValue}
+        points={sparklineData}
+        trend={trend}
+        noDataMessage={
+          getResultsErrorMessage(metricResults) ||
+          translationKey("No data for the selected time range")
+        }
+        isConfigured={isConfigured}
+        setupTitle={translationKey("Value Widget")}
+        setupMessage={setupMessage}
+        title={props.component.arguments.title}
+        rawUnit={rawUnit}
+        metricName={metricName}
+        hideUnit={props.component.arguments.hideUnit === true}
+        warningThreshold={props.component.arguments.warningThreshold}
+        criticalThreshold={props.component.arguments.criticalThreshold}
+        trendDirection={props.component.arguments.trendDirection}
+        onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
+        onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
+      />
+    </RetiredCloudMetricCorner>
   );
 };
 

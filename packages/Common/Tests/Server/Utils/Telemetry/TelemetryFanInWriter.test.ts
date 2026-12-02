@@ -7,9 +7,12 @@ import {
   TransientInsertError,
   isRetryableInsertError,
   pushObservedAck,
+  readAsyncInsertBufferSettingsFromEnv,
   readFanInWriterOptionsFromEnv,
+  DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+  DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
 } from "../../../../Server/Utils/Telemetry/TelemetryFanInWriter";
-import { runWithInsertDedup } from "../../../../Server/Utils/AnalyticsDatabase/InsertDedupContext";
+import TelemetryInsertBackpressure from "../../../../Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import { JSONObject } from "../../../../Types/JSON";
 import { ClickHouseError, type ClickHouseSettings } from "@clickhouse/client";
 import { describe, expect, test } from "@jest/globals";
@@ -801,7 +804,7 @@ describe("TelemetryFanInWriter", () => {
       await result.flushed;
 
       expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
-      expect(callOptions(target, 0).clickhouseSettings).toBe(settings);
+      expect(callOptions(target, 0).clickhouseSettings).toEqual(settings);
     });
 
     test("a mixed batch applies the FIRST submission's clickhouseSettings", async () => {
@@ -826,16 +829,107 @@ describe("TelemetryFanInWriter", () => {
       await Promise.all([first.flushed, second.flushed]);
 
       expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
-      expect(callOptions(target, 0).clickhouseSettings).toBe(settingsFirst);
+      expect(callOptions(target, 0).clickhouseSettings).toEqual(settingsFirst);
     });
 
     /*
-     * The production shape after the batched-inserts change: one table can
-     * receive tokened submissions (low-volume signals like syslog, still
-     * inside runWithInsertDedup) and untokened ones (traces/logs/metrics)
-     * in the same flush window. Tokened submissions must keep per-job
-     * statement granularity; the untokened remainder must collapse into
-     * one minted-token statement.
+     * 2026-11-27: every fan-in batch was larger than ClickHouse's 10 MiB
+     * async-insert limit, so ClickHouse wrote each as a part of its own and
+     * the parts a second grew with the number of workers until a partition
+     * passed parts_to_throw_insert. The buffer limits go under every insert
+     * the writer makes itself, so ClickHouse buffers them together.
+     */
+    test("insertClickhouseSettings lie under a direct insert's settings, and the submission's own win", async () => {
+      const target: TestTarget = makeTarget();
+      const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+        makeOptions({
+          maxBatchRows: 2,
+          maxWaitMs: 60_000,
+          insertClickhouseSettings: {
+            async_insert_max_data_size: "104857600",
+            async_insert_busy_timeout_ms: 1000,
+          },
+        }),
+      );
+
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+        {
+          clickhouseSettings: {
+            distributed_foreground_insert: 1,
+            async_insert_busy_timeout_ms: 300,
+          },
+        },
+      );
+      await result.flushed;
+
+      expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
+      expect(callOptions(target, 0).clickhouseSettings).toEqual({
+        // Async, said outright: an async insert is sent without its token (#11536).
+        async_insert: 1,
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 300,
+        distributed_foreground_insert: 1,
+      });
+    });
+
+    test("a submission without settings of its own is inserted with insertClickhouseSettings alone", async () => {
+      const target: TestTarget = makeTarget();
+      const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+        makeOptions({
+          maxBatchRows: 2,
+          maxWaitMs: 60_000,
+          insertClickhouseSettings: { async_insert_busy_timeout_ms: 1000 },
+        }),
+      );
+
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await result.flushed;
+
+      expect(callOptions(target, 0).clickhouseSettings).toEqual({
+        async_insert: 1,
+        async_insert_busy_timeout_ms: 1000,
+      });
+    });
+
+    test("every retry of a batch carries the same settings, so ClickHouse buffers it with the others", async () => {
+      const target: TestTarget = makeTarget({
+        impl: failNTimesImpl(1, clickHouseError("252", "Too many parts")),
+      });
+      const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+        makeOptions({
+          maxBatchRows: 2,
+          maxWaitMs: 60_000,
+          insertClickhouseSettings: { async_insert_busy_timeout_ms: 1000 },
+        }),
+      );
+
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+        { clickhouseSettings: { distributed_foreground_insert: 1 } },
+      );
+      await result.flushed;
+
+      expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
+      expect(callOptions(target, 1).clickhouseSettings).toEqual(
+        callOptions(target, 0).clickhouseSettings,
+      );
+      expect(callOptions(target, 1).dedupToken).toBe(
+        callOptions(target, 0).dedupToken,
+      );
+    });
+
+    /*
+     * One table can receive tokened submissions (a worker's group, handed
+     * on by the writer tier with its token) and untokened ones (every
+     * telemetry job's, #11545) in the same flush window. Tokened
+     * submissions keep a statement each; the untokened remainder collapses
+     * into one minted-token statement.
      */
     test("mixed tokened/untokened batch: tokened submissions insert individually under their tokens, the untokened remainder merges under one minted token", async () => {
       const target: TestTarget = makeTarget();
@@ -843,11 +937,10 @@ describe("TelemetryFanInWriter", () => {
         makeOptions({ maxBatchRows: 8, maxWaitMs: 60_000 }),
       );
 
-      const tokenedFirst: FanInSubmitResult = await runWithInsertDedup(
-        "job-a",
-        () => {
-          return writer.submit(target, makeRows(2));
-        },
+      const tokenedFirst: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+        { dedupToken: "job-a:TestTable:0" },
       );
       /*
        * TWO untokened submissions, not one: merging a single-element group is
@@ -864,11 +957,10 @@ describe("TelemetryFanInWriter", () => {
         makeRows(2, 4),
       );
       // Reaching maxBatchRows (8) cuts and dispatches the batch.
-      const tokenedSecond: FanInSubmitResult = await runWithInsertDedup(
-        "job-b",
-        () => {
-          return writer.submit(target, makeRows(2, 6));
-        },
+      const tokenedSecond: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2, 6),
+        { dedupToken: "job-b:TestTable:0" },
       );
 
       await Promise.all([
@@ -880,9 +972,9 @@ describe("TelemetryFanInWriter", () => {
 
       /*
        * Exactly three statements for four submissions: each tokened
-       * submission alone under its deterministic per-job token (in batch
-       * order), then BOTH untokened submissions collapsed into one statement
-       * under a single minted fanin: token.
+       * submission alone under its own token (in batch order), then BOTH
+       * untokened submissions collapsed into one statement under a single
+       * minted fanin: token.
        */
       expect(target.insertJsonRows).toHaveBeenCalledTimes(3);
 
@@ -912,11 +1004,10 @@ describe("TelemetryFanInWriter", () => {
         makeOptions({ maxBatchRows: 6, maxWaitMs: 60_000 }),
       );
 
-      const tokened: FanInSubmitResult = await runWithInsertDedup(
-        "job-a",
-        () => {
-          return writer.submit(target, makeRows(2));
-        },
+      const tokened: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+        { dedupToken: "job-a:TestTable:0" },
       );
       const untokenedFirst: FanInSubmitResult = await writer.submit(
         target,
@@ -956,6 +1047,94 @@ describe("TelemetryFanInWriter", () => {
         activeInserts: 0,
       });
     });
+  });
+});
+
+/*
+ * 2026-11-27: while ClickHouse refused inserts, KEDA scaled the workers on
+ * the backlog of telemetry it could not store, and every new worker added
+ * inserts. A writer whose insert ClickHouse refuses twice in a row marks it
+ * (TelemetryInsertBackpressure), and the autoscaler stops counting that
+ * telemetry.
+ */
+describe("marking ClickHouse as pushing back", () => {
+  test("an insert refused for overload twice in a row marks it", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertBackpressure, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(2, clickHouseError("252", "Too many parts")),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await result.flushed;
+
+      expect(target.insertJsonRows).toHaveBeenCalledTimes(3);
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  test("one blip a retry gets past marks nothing", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertBackpressure, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(1, clickHouseError("202")),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await result.flushed;
+
+      expect(record).not.toHaveBeenCalled();
+    } finally {
+      record.mockRestore();
+    }
+  });
+
+  test("an insert ClickHouse refuses for its content is not pushing back", async () => {
+    const record: jest.SpyInstance = jest
+      .spyOn(TelemetryInsertBackpressure, "record")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(10, clickHouseError("60", "Unknown table")),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 2, maxWaitMs: 60_000 }),
+    );
+
+    try {
+      const result: FanInSubmitResult = await writer.submit(
+        target,
+        makeRows(2),
+      );
+      await expect(result.flushed).rejects.toThrow();
+
+      expect(record).not.toHaveBeenCalled();
+    } finally {
+      record.mockRestore();
+    }
   });
 });
 
@@ -1066,6 +1245,8 @@ describe("readFanInWriterOptionsFromEnv", () => {
     "TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS",
     "TELEMETRY_FANIN_RETRY_BASE_DELAY_MS",
     "TELEMETRY_FANIN_RETRY_MAX_DELAY_MS",
+    "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
+    "TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS",
   ];
 
   function withEnv(
@@ -1141,14 +1322,60 @@ describe("readFanInWriterOptionsFromEnv", () => {
       },
     );
   });
+
+  test("every insert keeps ClickHouse's async-insert buffer: 100 MiB of data and a one-second wait, ClickHouse Cloud's defaults", () => {
+    withEnv({}, () => {
+      expect(DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES).toBe(104_857_600);
+      expect(DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS).toBe(1000);
+
+      const options: FanInWriterOptions = readFanInWriterOptionsFromEnv();
+      expect(options.insertClickhouseSettings).toEqual({
+        // UInt64, which @clickhouse/client types as a string.
+        async_insert_max_data_size: "104857600",
+        // The name every ClickHouse release knows (an alias from 24.2).
+        async_insert_busy_timeout_ms: 1000,
+      });
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual(
+        options.insertClickhouseSettings,
+      );
+    });
+  });
+
+  test("the buffer limits can be changed from the environment, and fall back to the defaults on a bad value", () => {
+    withEnv(
+      {
+        TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: "268435456",
+        TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS: "2000",
+      },
+      () => {
+        expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+          async_insert_max_data_size: "268435456",
+          async_insert_busy_timeout_ms: 2000,
+        });
+      },
+    );
+
+    withEnv(
+      {
+        TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: "lots",
+        TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS: "0",
+      },
+      () => {
+        expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+          async_insert_max_data_size: "104857600",
+          async_insert_busy_timeout_ms: 1000,
+        });
+      },
+    );
+  });
 });
 
 /*
  * The blocks below cover the adversarial-review rework: flushAll's re-cut
  * loop with the acceptingSubmits guard (rows that buffer only after the
- * drain begins must still be drained), the deterministic per-job dedup
- * tokens captured from runWithInsertDedup at submit time, and
- * pushObservedAck's pre-observed durability acks.
+ * drain begins must still be drained), how every job's submissions merge
+ * and what a retried job stores, and pushObservedAck's pre-observed
+ * durability acks.
  */
 
 describe("flushAll strand regressions", () => {
@@ -1255,168 +1482,109 @@ describe("flushAll strand regressions", () => {
   });
 });
 
-describe("deterministic per-job dedup tokens (runWithInsertDedup)", () => {
-  test("tokened submissions insert separately under '<jobId>:<table>:<chunkIndex>' and re-derive byte-identical tokens on a simulated BullMQ retry", async () => {
-    type JobRunner = (
-      writer: TelemetryFanInWriter,
-      target: TestTarget,
-    ) => Promise<Array<Promise<void>>>;
-
-    /*
-     * Simulates one queue job processing a fixed payload: chunk tokens are
-     * a pure function of (jobId, table, submit order), so a retry that
-     * re-processes the same payload must re-issue the same tokens.
-     */
-    const runIdenticalJob: JobRunner = async (
-      writer: TelemetryFanInWriter,
-      target: TestTarget,
-    ): Promise<Array<Promise<void>>> => {
-      const acks: Array<Promise<void>> = [];
-      await runWithInsertDedup("job1", async (): Promise<void> => {
-        acks.push((await writer.submit(target, makeRows(3))).flushed);
-        acks.push((await writer.submit(target, makeRows(2, 3))).flushed);
-      });
-      return acks;
-    };
-
-    // First attempt: the second submit reaches maxBatchRows and triggers the flush.
-    const firstTarget: TestTarget = makeTarget();
-    const firstWriter: TelemetryFanInWriter = new TelemetryFanInWriter(
-      makeOptions({ maxBatchRows: 5, maxWaitMs: 60_000 }),
-    );
-    await Promise.all(await runIdenticalJob(firstWriter, firstTarget));
-
-    // Two SEPARATE inserts — tokened submissions are never merged.
-    expect(firstTarget.insertJsonRows).toHaveBeenCalledTimes(2);
-    expect(rowSeqs(callRows(firstTarget, 0))).toEqual([0, 1, 2]);
-    expect(rowSeqs(callRows(firstTarget, 1))).toEqual([3, 4]);
-    const firstTokens: Array<string | undefined> = [0, 1].map(
-      (callIndex: number) => {
-        return callOptions(firstTarget, callIndex).dedupToken;
-      },
-    );
-    expect(firstTokens).toEqual(["job1:TestTable:0", "job1:TestTable:1"]);
-
-    // Simulated BullMQ retry: identical payload, fresh writer instance.
-    const retryTarget: TestTarget = makeTarget();
-    const retryWriter: TelemetryFanInWriter = new TelemetryFanInWriter(
-      makeOptions({ maxBatchRows: 5, maxWaitMs: 60_000 }),
-    );
-    await Promise.all(await runIdenticalJob(retryWriter, retryTarget));
-
-    expect(retryTarget.insertJsonRows).toHaveBeenCalledTimes(2);
-    const retryTokens: Array<string | undefined> = [0, 1].map(
-      (callIndex: number) => {
-        return callOptions(retryTarget, callIndex).dedupToken;
-      },
-    );
-    // Byte-identical across retries — what lets ClickHouse drop duplicates.
-    expect(retryTokens).toEqual(["job1:TestTable:0", "job1:TestTable:1"]);
-    expect(retryTokens).toEqual(firstTokens);
-  });
-
-  test("mixed batch: tokened rows insert under their deterministic token; untokened rows under a minted fanin token", async () => {
+describe("every telemetry job's submissions merge (#11545)", () => {
+  /*
+   * A telemetry job hands its rows to the writer with no token of its own,
+   * whatever its kind. The low-volume signals - profiles, syslog, fluent
+   * logs, security events, Kubernetes cost - once ran in a per-job scope
+   * that gave each of their submissions an INSERT of its own, under a token
+   * ClickHouse no longer saw (#11536); now theirs merge like everyone's.
+   */
+  test("several jobs' submissions to one table go out as one insert under one minted token", async () => {
     const target: TestTarget = makeTarget();
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
       makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
     );
 
     const acks: Array<Promise<void>> = [];
-    await runWithInsertDedup("job2", async (): Promise<void> => {
-      acks.push((await writer.submit(target, makeRows(2))).flushed);
-    });
-    acks.push((await writer.submit(target, makeRows(3, 100))).flushed);
+    for (let job: number = 0; job < 4; job++) {
+      acks.push((await writer.submit(target, makeRows(3, job * 10))).flushed);
+    }
 
     expect(target.insertJsonRows).not.toHaveBeenCalled();
     await writer.flushAll();
     await Promise.all(acks);
 
-    expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
-    // The tokened submission inserts first, alone, under its per-job token …
-    expect(rowSeqs(callRows(target, 0))).toEqual([0, 1]);
-    expect(callOptions(target, 0).dedupToken).toBe("job2:TestTable:0");
-    // … and the untokened one inserts separately under a minted batch token.
-    expect(rowSeqs(callRows(target, 1))).toEqual([100, 101, 102]);
-    expect(callOptions(target, 1).dedupToken).toMatch(/^fanin:TestTable:/);
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(rowSeqs(callRows(target, 0))).toEqual([
+      0, 1, 2, 10, 11, 12, 20, 21, 22, 30, 31, 32,
+    ]);
+    expect(callOptions(target, 0).dedupToken).toMatch(/^fanin:TestTable:/);
   });
 
-  test("failure isolation: a non-retryable failure on one token group rejects only that group's ack", async () => {
+  test("a simulated BullMQ retry of the jobs a refused insert failed stores each job's rows once", async () => {
+    // What ClickHouse stored: the first insert is refused, so none of its rows.
+    const stored: Array<JSONObject> = [];
+    let refuses: boolean = true;
     const target: TestTarget = makeTarget({
-      impl: async (
-        rows: Array<JSONObject>,
-        options?: InsertRowsOptions,
-      ): Promise<void> => {
-        if (options?.dedupToken?.endsWith(":0")) {
-          throw clickHouseError("60", `Unknown table (${rows.length} rows)`);
+      impl: async (rows: Array<JSONObject>): Promise<void> => {
+        if (refuses) {
+          refuses = false;
+          throw clickHouseError("60", "Unknown table");
         }
+        stored.push(...rows);
       },
     });
-    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
-      makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
-    );
 
-    const acks: Array<Promise<void>> = [];
-    await runWithInsertDedup("job3", async (): Promise<void> => {
-      acks.push((await writer.submit(target, makeRows(2))).flushed);
-      acks.push((await writer.submit(target, makeRows(2, 2))).flushed);
-    });
+    // Three jobs, as a worker runs them: their submissions in one batch.
+    const runJobs: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+        makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
+      );
+      const acks: Array<Promise<void>> = [];
 
-    // Handler attached BEFORE the flush so the rejection is always observed.
-    const firstOutcome: Promise<Error> = captureRejection(acks[0]!);
-    await writer.flushAll();
+      for (let job: number = 0; job < 3; job++) {
+        acks.push((await writer.submit(target, makeRows(2, job * 10))).flushed);
+      }
 
-    const err: Error = await firstOutcome;
-    expect(err).toBeInstanceOf(FanInInsertError);
-    expect(err.message).toContain("after 1 attempt(s)");
-    expect(err.message).toContain("Unknown table");
+      await writer.flushAll();
 
-    // The sibling token group in the SAME batch still lands and resolves.
-    await acks[1]!;
+      return (await Promise.allSettled(acks)).map(
+        (outcome: PromiseSettledResult<void>): string => {
+          return outcome.status;
+        },
+      );
+    };
+
+    // The refused insert fails every job in its batch, and stored nothing.
+    expect(await runJobs()).toEqual(["rejected", "rejected", "rejected"]);
+    expect(stored).toEqual([]);
+
+    // BullMQ runs each again: every job's rows land, once.
+    expect(await runJobs()).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+    expect(rowSeqs(stored)).toEqual([0, 1, 10, 11, 20, 21]);
     expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
-    expect(callOptions(target, 0).dedupToken).toBe("job3:TestTable:0");
-    expect(callOptions(target, 1).dedupToken).toBe("job3:TestTable:1");
-    expect(writer.getStats()).toEqual({
-      bufferedRows: 0,
-      pendingRows: 0,
-      activeInserts: 0,
-    });
   });
 
-  test("tokened retry: transient 202 failures retry with the SAME deterministic token, never a fanin token", async () => {
+  test("a retried insert of a merged batch re-sends the same rows under the same minted token, never a new batch", async () => {
     const target: TestTarget = makeTarget({
       impl: failNTimesImpl(
-        2,
+        1,
         clickHouseError("202", "Too many simultaneous queries. Maximum: 1000"),
       ),
     });
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
       makeOptions({
-        maxBatchRows: 2,
+        maxBatchRows: 100,
         maxWaitMs: 60_000,
-        retryMaxAttempts: 5,
+        retryMaxAttempts: 3,
       }),
     );
 
     const acks: Array<Promise<void>> = [];
-    await runWithInsertDedup("job4", async (): Promise<void> => {
-      acks.push((await writer.submit(target, makeRows(2))).flushed);
-    });
+    acks.push((await writer.submit(target, makeRows(2))).flushed);
+    acks.push((await writer.submit(target, makeRows(2, 10))).flushed);
+    await writer.flushAll();
     await Promise.all(acks);
 
-    expect(target.insertJsonRows).toHaveBeenCalledTimes(3);
-    const tokens: Array<string | undefined> = [0, 1, 2].map(
-      (callIndex: number) => {
-        return callOptions(target, callIndex).dedupToken;
-      },
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(callOptions(target, 1).dedupToken).toBe(
+      callOptions(target, 0).dedupToken,
     );
-    expect(tokens).toEqual([
-      "job4:TestTable:0",
-      "job4:TestTable:0",
-      "job4:TestTable:0",
-    ]);
-    expect(tokens[0]).not.toMatch(/^fanin:/);
-    // Every attempt re-sends the identical row set.
-    expect(rowSeqs(callRows(target, 2))).toEqual([0, 1]);
+    expect(rowSeqs(callRows(target, 1))).toEqual(rowSeqs(callRows(target, 0)));
+    expect(rowSeqs(callRows(target, 1))).toEqual([0, 1, 10, 11]);
   });
 });
 
@@ -1483,7 +1651,7 @@ describe("pushObservedAck", () => {
 });
 
 describe("explicit dedup tokens (writer-tier passthrough)", () => {
-  test("submit honors options.dedupToken outside any dedup scope", async () => {
+  test("submit honors options.dedupToken", async () => {
     const target: TestTarget = makeTarget();
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
       makeOptions(),
@@ -1501,20 +1669,87 @@ describe("explicit dedup tokens (writer-tier passthrough)", () => {
     expect(callOptions(target, 0).dedupToken).toBe("job-9:TestTable:2");
   });
 
-  test("explicit token wins over the ambient dedup context", async () => {
-    const target: TestTarget = makeTarget();
+  test("failure isolation: a non-retryable failure on one token group rejects only that group's ack", async () => {
+    const target: TestTarget = makeTarget({
+      impl: async (
+        rows: Array<JSONObject>,
+        options?: InsertRowsOptions,
+      ): Promise<void> => {
+        if (options?.dedupToken === "group-0") {
+          throw clickHouseError("60", `Unknown table (${rows.length} rows)`);
+        }
+      },
+    });
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
-      makeOptions(),
+      makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
     );
 
-    await runWithInsertDedup("ambient-job", async (): Promise<void> => {
-      await writer.submit(target, makeRows(2), {
-        dedupToken: "explicit-token",
-      });
-    });
+    const acks: Array<Promise<void>> = [];
+    acks.push(
+      (await writer.submit(target, makeRows(2), { dedupToken: "group-0" }))
+        .flushed,
+    );
+    acks.push(
+      (await writer.submit(target, makeRows(2, 2), { dedupToken: "group-1" }))
+        .flushed,
+    );
+
+    // Handler attached BEFORE the flush so the rejection is always observed.
+    const firstOutcome: Promise<Error> = captureRejection(acks[0]!);
     await writer.flushAll();
 
-    expect(callOptions(target, 0).dedupToken).toBe("explicit-token");
+    const err: Error = await firstOutcome;
+    expect(err).toBeInstanceOf(FanInInsertError);
+    expect(err.message).toContain("after 1 attempt(s)");
+    expect(err.message).toContain("Unknown table");
+
+    // The sibling token group in the SAME batch still lands and resolves.
+    await acks[1]!;
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(callOptions(target, 0).dedupToken).toBe("group-0");
+    expect(callOptions(target, 1).dedupToken).toBe("group-1");
+    expect(writer.getStats()).toEqual({
+      bufferedRows: 0,
+      pendingRows: 0,
+      activeInserts: 0,
+    });
+  });
+
+  test("tokened retry: transient 202 failures retry with the SAME token, never a fanin token", async () => {
+    const target: TestTarget = makeTarget({
+      impl: failNTimesImpl(
+        2,
+        clickHouseError("202", "Too many simultaneous queries. Maximum: 1000"),
+      ),
+    });
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({
+        maxBatchRows: 2,
+        maxWaitMs: 60_000,
+        retryMaxAttempts: 5,
+      }),
+    );
+
+    const submission: FanInSubmitResult = await writer.submit(
+      target,
+      makeRows(2),
+      { dedupToken: "worker-group:TestTable" },
+    );
+    await submission.flushed;
+
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(3);
+    const tokens: Array<string | undefined> = [0, 1, 2].map(
+      (callIndex: number) => {
+        return callOptions(target, callIndex).dedupToken;
+      },
+    );
+    expect(tokens).toEqual([
+      "worker-group:TestTable",
+      "worker-group:TestTable",
+      "worker-group:TestTable",
+    ]);
+    // Every attempt re-sends the identical row set.
+    expect(rowSeqs(callRows(target, 2))).toEqual([0, 1]);
   });
 
   test("distinct explicit tokens in one batch insert individually", async () => {
@@ -1536,6 +1771,37 @@ describe("explicit dedup tokens (writer-tier passthrough)", () => {
 });
 
 describe("insert transport hook", () => {
+  test("a transport is told each submission's rows in the group, so a split keeps every job's rows in one post", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 100, maxWaitMs: 60_000 }),
+    );
+    const handedOn: Array<Array<number> | undefined> = [];
+    writer.setInsertTransport(
+      async (
+        _transportTarget: FanInInsertTarget,
+        _rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings: ClickHouseSettings | undefined;
+          submissionRowCounts?: Array<number> | undefined;
+        },
+      ): Promise<void> => {
+        handedOn.push(options.submissionRowCounts);
+      },
+    );
+
+    // Three jobs' submissions, merged into one group.
+    const acks: Array<Promise<void>> = [];
+    acks.push((await writer.submit(target, makeRows(3))).flushed);
+    acks.push((await writer.submit(target, makeRows(1, 3))).flushed);
+    acks.push((await writer.submit(target, makeRows(2, 4))).flushed);
+    await writer.flushAll();
+    await Promise.all(acks);
+
+    expect(handedOn).toEqual([[3, 1, 2]]);
+  });
+
   test("an installed transport replaces the direct insert and receives token + settings", async () => {
     const target: TestTarget = makeTarget();
     const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
@@ -1582,6 +1848,39 @@ describe("insert transport hook", () => {
     expect(transportCalls[0]!.dedupToken).toBe("remote-token");
     expect(transportCalls[0]!.clickhouseSettings).toEqual({ async_insert: 1 });
     expect(rowSeqs(transportCalls[0]!.rows)).toEqual([0, 1]);
+  });
+
+  test("a transport is handed the submission's own settings: the writer tier adds its insertClickhouseSettings where it inserts", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({
+        insertClickhouseSettings: { async_insert_busy_timeout_ms: 1000 },
+      }),
+    );
+    const handedOn: Array<ClickHouseSettings | undefined> = [];
+    writer.setInsertTransport(
+      async (
+        _transportTarget: FanInInsertTarget,
+        _rows: Array<JSONObject>,
+        options: {
+          dedupToken: string;
+          clickhouseSettings: ClickHouseSettings | undefined;
+        },
+      ): Promise<void> => {
+        handedOn.push(options.clickhouseSettings);
+      },
+    );
+
+    const submission: FanInSubmitResult = await writer.submit(
+      target,
+      makeRows(2),
+      { clickhouseSettings: { distributed_foreground_insert: 1 } },
+    );
+    await writer.flushAll();
+    await submission.flushed;
+
+    expect(target.insertJsonRows).not.toHaveBeenCalled();
+    expect(handedOn).toEqual([{ distributed_foreground_insert: 1 }]);
   });
 
   test("TransientInsertError from the transport retries with the SAME token", async () => {
@@ -1797,6 +2096,111 @@ describe("per-table maxBatchRows override", () => {
         delete process.env["TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY"];
       } else {
         process.env["TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY"] = saved;
+      }
+    }
+  });
+});
+
+describe("coalesced tokened submissions and writer durability settings (#11739)", () => {
+  test("coalesce: true merges distinct tokened submissions with compatible ClickHouse settings into one INSERT", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 6, maxWaitMs: 60_000 }),
+    );
+
+    const a: FanInSubmitResult = await writer.submit(target, makeRows(2, 0), {
+      dedupToken: "worker-a:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const b: FanInSubmitResult = await writer.submit(target, makeRows(2, 10), {
+      dedupToken: "worker-b:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const c: FanInSubmitResult = await writer.submit(target, makeRows(2, 20), {
+      dedupToken: "worker-c:TestTable:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+
+    await Promise.all([a.flushed, b.flushed, c.flushed]);
+
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(1);
+    expect(rowSeqs(callRows(target, 0))).toEqual([0, 1, 10, 11, 20, 21]);
+    expect(callOptions(target, 0).dedupToken).toMatch(/^fanin:TestTable:/);
+    expect(callOptions(target, 0).clickhouseSettings).toEqual({
+      async_insert: 1,
+      distributed_foreground_insert: 1,
+    });
+  });
+
+  test("coalesce: true keeps incompatible ClickHouse settings in separate inserts", async () => {
+    const target: TestTarget = makeTarget();
+    const writer: TelemetryFanInWriter = new TelemetryFanInWriter(
+      makeOptions({ maxBatchRows: 6, maxWaitMs: 60_000 }),
+    );
+
+    const a: FanInSubmitResult = await writer.submit(target, makeRows(2, 0), {
+      dedupToken: "worker-a:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+    const b: FanInSubmitResult = await writer.submit(target, makeRows(2, 10), {
+      dedupToken: "worker-b:0",
+      clickhouseSettings: { max_execution_time: 15 },
+      coalesce: true,
+    });
+    const c: FanInSubmitResult = await writer.submit(target, makeRows(2, 20), {
+      dedupToken: "worker-c:0",
+      clickhouseSettings: { distributed_foreground_insert: 1 },
+      coalesce: true,
+    });
+
+    await Promise.all([a.flushed, b.flushed, c.flushed]);
+
+    expect(target.insertJsonRows).toHaveBeenCalledTimes(2);
+    expect(rowSeqs(callRows(target, 0))).toEqual([0, 1, 20, 21]);
+    expect(callOptions(target, 0).clickhouseSettings).toEqual({
+      async_insert: 1,
+      distributed_foreground_insert: 1,
+    });
+    expect(rowSeqs(callRows(target, 1))).toEqual([10, 11]);
+    expect(callOptions(target, 1).dedupToken).toBe("worker-b:0");
+    expect(callOptions(target, 1).clickhouseSettings).toEqual({
+      async_insert: 1,
+      max_execution_time: 15,
+    });
+  });
+
+  test("readAsyncInsertBufferSettingsFromEnv honors TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT when set", () => {
+    const saved: string | undefined =
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+    try {
+      delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+      });
+
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "true";
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+        wait_for_async_insert: 1,
+      });
+
+      process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = "0";
+      expect(readAsyncInsertBufferSettingsFromEnv()).toEqual({
+        async_insert_max_data_size: "104857600",
+        async_insert_busy_timeout_ms: 1000,
+        wait_for_async_insert: 0,
+      });
+    } finally {
+      if (saved === undefined) {
+        delete process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"];
+      } else {
+        process.env["TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT"] = saved;
       }
     }
   });

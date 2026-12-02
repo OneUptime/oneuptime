@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#names
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -5,12 +6,14 @@ import AIToolbox from "../../../Server/Utils/AI/Toolbox/Index";
 import { ObservabilityTool } from "../../../Server/Utils/AI/Toolbox/ToolTypes";
 import { READ_TOOL_OUTPUT_TOOL_NAME } from "../../../Server/Utils/AI/Chat/ToolOutputPager";
 import { ROLL_BACK_CHANGE_TOOL_NAME } from "../../../Server/Utils/AI/Remediation/RemediationCommandTools";
+import { EXPLAIN_NO_FIX_TOOL_NAME } from "../../../Types/AutoRemediation/RemediationRound";
 import {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
 } from "../../../Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
+  CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolNames";
 import {
@@ -74,8 +77,10 @@ const EXTRA_TOOL_NAME_CONSTANTS: Record<string, string> = {
   LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
   CALL_MCP_TOOL_TOOL_NAME,
+  CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   ROLL_BACK_CHANGE_TOOL_NAME,
   READ_TOOL_OUTPUT_TOOL_NAME,
+  EXPLAIN_NO_FIX_TOOL_NAME,
 };
 
 // A run's own tool definition: `definition: { name: "x"` or `name: X_TOOL_NAME`.
@@ -185,6 +190,8 @@ describe("every tool a run can call is checked", () => {
         LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
         LIST_MCP_TOOLS_TOOL_NAME,
         CALL_MCP_TOOL_TOOL_NAME,
+        // Ask AI's and a conversation's MCP change, once approved (#10879).
+        CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
         ROLL_BACK_CHANGE_TOOL_NAME,
         READ_TOOL_OUTPUT_TOOL_NAME,
         "list_command_targets",

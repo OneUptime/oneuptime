@@ -2,6 +2,7 @@
 import { DASHBOARD_ORIGIN } from "../../UI/Utils/API/DashboardHost";
 import FakeAxiosServer, {
   FakeTransport,
+  RENEWED_SESSION,
   SentRequest,
   settle,
 } from "../../UI/Utils/API/FakeAxiosServer";
@@ -235,9 +236,7 @@ beforeEach(() => {
     .mockImplementation((): void => {});
 
   // Also keeps the real logout from wiping storage or POSTing /logout.
-  dashboardLogoutSpy = jest
-    .spyOn(User, "logout")
-    .mockImplementation((): void => {});
+  dashboardLogoutSpy = jest.spyOn(User, "logout").mockResolvedValue(null);
 
   // Navigation.getCurrentRoute needs a router; the viewer is on the dashboard.
   jest.spyOn(Navigation, "getCurrentRoute").mockReturnValue(new Route("/"));
@@ -567,7 +566,8 @@ describe("authenticated dashboard widget lists keep the dashboard client", () =>
         { status: 401, data: { message: "Session expired" } },
         { status: 200, data: EMPTY_LIST_BODY },
       ])
-      .on(HTTPMethod.POST, REFRESH_URL, [{ status: 200 }]);
+      // The identity server's answer to a renewal: the session's new tokens (#8838).
+      .on(HTTPMethod.POST, REFRESH_URL, [RENEWED_SESSION]);
 
     await expect(readDashboardIncidentList()).resolves.toMatchObject({
       data: [],

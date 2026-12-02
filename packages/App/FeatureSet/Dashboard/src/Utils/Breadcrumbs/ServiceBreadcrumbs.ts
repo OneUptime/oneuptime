@@ -17,6 +17,24 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "View Service",
       "Recommendations",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_MONITORS, [
+      "Project",
+      "Services",
+      "View Service",
+      "Monitors",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_DEPENDENCIES, [
+      "Project",
+      "Services",
+      "View Service",
+      "Dependencies",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_CUSTOM_FIELDS, [
+      "Project",
+      "Services",
+      "View Service",
+      "Custom Fields",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_OWNERS, [
       "Project",
       "Services",
@@ -40,6 +58,12 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "Services",
       "View Service",
       "Logs",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_SECURITY_EVENTS, [
+      "Project",
+      "Services",
+      "View Service",
+      "Security Events",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_TRACES, [
       "Project",
@@ -65,10 +89,28 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "View Service",
       "Alerts",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_SLOS, [
+      "Project",
+      "Services",
+      "View Service",
+      "SLOs",
+    ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE,
       ["Project", "Services", "View Service", "Scheduled Maintenance"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_DATA_SECURITY, [
+      "Project",
+      "Services",
+      "View Service",
+      "Data Security",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_COMPLIANCE, [
+      "Project",
+      "Services",
+      "View Service",
+      "Compliance",
+    ]),
 
     // Service Settings (Product-level)
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_SETTINGS_OWNER_RULES, [
@@ -90,12 +132,24 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Label Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "Services",
+      "Settings",
+      "Rule Audit Logs",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW, [
       "Project",
       "Services",
       "Settings",
       "Label Rules",
       "View Rule",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS, [
+      "Project",
+      "Services",
+      "Settings",
+      "Custom Fields",
     ]),
     /*
      * Pages that had no trail. Every page this product routes has one:
@@ -112,7 +166,7 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Services",
       "View Service",
-      "Performance Profiles",
+      "Profiles",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SERVICE_VIEW_EXCEPTIONS, [
       "Project",
@@ -136,6 +190,11 @@ export function getServiceBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Services",
       "Archived",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SERVICES_GUIDED_SETUP, [
+      "Project",
+      "Services",
+      "Guided setup",
     ]),
   };
   return breadcrumpLinksMap[path];

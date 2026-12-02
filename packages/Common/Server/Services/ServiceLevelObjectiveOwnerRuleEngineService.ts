@@ -14,6 +14,7 @@ import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import Select from "../Types/Database/Select";
 import logger, { LogAttributes } from "../Utils/Logger";
 import OwnerRuleAssignment, {
+  OwnerAddOutcome,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
@@ -22,7 +23,9 @@ import {
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import DatabaseService from "./DatabaseService";
 import ServiceLevelObjectiveFeedService from "./ServiceLevelObjectiveFeedService";
@@ -130,6 +133,7 @@ class ServiceLevelObjectiveOwnerRuleEngineServiceClass
         serviceLevelObjective: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
       logger.error(`Error running SLO owner rules: ${error}`, {
@@ -146,6 +150,8 @@ class ServiceLevelObjectiveOwnerRuleEngineServiceClass
     serviceLevelObjective: ServiceLevelObjective;
     rules: Array<ServiceLevelObjectiveOwnerRule>;
     allowOwnerNotification: boolean;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { serviceLevelObjective, rules } = data;
 
@@ -285,6 +291,7 @@ class ServiceLevelObjectiveOwnerRuleEngineServiceClass
             ownerService: ServiceLevelObjectiveOwnerUserService,
             owner: owner,
             serviceLevelObjective: serviceLevelObjective,
+            props: data.props,
           }),
         );
       }
@@ -301,6 +308,7 @@ class ServiceLevelObjectiveOwnerRuleEngineServiceClass
             ownerService: ServiceLevelObjectiveOwnerTeamService,
             owner: owner,
             serviceLevelObjective: serviceLevelObjective,
+            props: data.props,
           }),
         );
       }
@@ -346,15 +354,38 @@ class ServiceLevelObjectiveOwnerRuleEngineServiceClass
     ownerService: DatabaseService<TOwner>;
     owner: TOwner;
     serviceLevelObjective: ServiceLevelObjective;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<OwnerWriteOutcome> {
     try {
-      const added: boolean = await OwnerRuleAssignment.createOwner({
-        ownerService: data.ownerService,
-        owner: data.owner,
-        props: { isRoot: true },
-      });
+      const outcome: OwnerAddOutcome =
+        await OwnerRuleAssignment.createOwnerWithOutcome({
+          ownerService: data.ownerService,
+          owner: data.owner,
+          props: RuleRunWriteProps.get(data.props),
+        });
 
-      return added ? OwnerWriteOutcome.Added : OwnerWriteOutcome.AlreadyOwner;
+      if (outcome === OwnerAddOutcome.Added) {
+        return OwnerWriteOutcome.Added;
+      }
+
+      /*
+       * Skipped by createOwner itself (#9933): a user who has left the
+       * project, a team that is not one of its teams. Counted as refused,
+       * not as an owner the SLO already has.
+       */
+      if (OwnerRuleAssignment.isSkipped(outcome)) {
+        logger.warn(
+          `SLO owner rule did not add an owner to SLO ${data.serviceLevelObjective.id?.toString()}: ${outcome}.`,
+          {
+            projectId: data.serviceLevelObjective.projectId?.toString(),
+          } as LogAttributes,
+        );
+
+        return OwnerWriteOutcome.Rejected;
+      }
+
+      return OwnerWriteOutcome.AlreadyOwner;
     } catch (error) {
       if (!(error instanceof BadDataException)) {
         throw error;

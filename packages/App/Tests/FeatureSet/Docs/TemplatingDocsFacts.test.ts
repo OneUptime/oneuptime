@@ -1015,9 +1015,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         "packages/Common/Server/Utils/Monitor/MonitorResource.ts",
       );
       const load: string = resource.slice(
-        resource.indexOf(
-          "const monitor: Monitor | null = await MonitorService.findOneById({",
-        ),
+        resource.indexOf("return MonitorService.findOneById({"),
         resource.indexOf(
           "props: {",
           resource.indexOf("currentMonitorStatusId"),
@@ -1125,6 +1123,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         "Proxmox",
         "OpenStack",
         "VMware",
+        "XCP-ng",
         "Ceph",
         "Storage Array",
         "IoT Device",
@@ -1135,7 +1134,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         [...MonitorTypeHelper.getMetricBackedMonitorTypes()].sort(),
       );
       expect(section).toContain(
-        "Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, Ceph, Storage Array and IoT Device monitors have one variable of their own:",
+        "Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Array and IoT Device monitors have one variable of their own:",
       );
       expect(
         documentedVariables("### Metric and Infrastructure Monitors"),
@@ -1230,7 +1229,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         'title: "Criteria",',
       );
       expect(source(`${dashboard}/Pages/Monitor/View/Criteria.tsx`)).toContain(
-        'editButtonText="Edit Monitoring Criteria"',
+        'editButtonText="Edit Criteria"',
       );
       expect(
         source("packages/Common/UI/Components/ModelDetail/CardModelDetail.tsx"),
@@ -1239,7 +1238,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
       const steps: string = sectionOf("## Where you write a template");
 
       expect(steps).toContain(
-        "Go to **Monitors**, open the monitor, and click **Criteria** in its side menu. Click **Edit Monitoring Criteria**.",
+        "Go to **Monitors**, open the monitor, and click **Criteria** in its side menu. Click **Edit Criteria**.",
       );
       expect(steps).toContain("Click **Save Changes**.");
     });

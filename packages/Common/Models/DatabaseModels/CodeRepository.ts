@@ -332,6 +332,15 @@ export default class CodeRepository extends BaseModel {
   })
   public repositoryHostedAt?: CodeRepositoryType = undefined;
 
+  /*
+   * The owner, as the host names it. It is part of the repository's
+   * address, so it is stored whole: an owner cut to fit is another group.
+   * VeryLongText (text) holds any GitLab group's full path - a group sits
+   * under at most 20 others and each path is at most 255 characters, so
+   * 5,375 in all - and the path of any Git address OneUptime takes
+   * (MAX_CODE_HOST_URL_LENGTH). At ShortText's 100 a repository in a deeply
+   * nested group could not be connected.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -355,7 +364,7 @@ export default class CodeRepository extends BaseModel {
   })
   @TableColumn({
     required: true,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
     title: "Organization Name",
     description:
@@ -364,8 +373,7 @@ export default class CodeRepository extends BaseModel {
   })
   @Column({
     nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
   })
   public organizationName?: string = undefined;
 
@@ -405,6 +413,15 @@ export default class CodeRepository extends BaseModel {
   })
   public repositoryName?: string = undefined;
 
+  /*
+   * The branch AI's work starts from: the default branch the host reported
+   * when the repository was connected, or the one a person typed. A branch
+   * name is an identifier, so it is stored whole: a name cut to fit is
+   * another branch. LongText, 500 characters, holds any branch GitHub takes
+   * (255 bytes for the whole ref, and a name never has more characters than
+   * bytes); at ShortText's 100 a repository whose default branch is longer
+   * could not be connected.
+   */
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -435,7 +452,7 @@ export default class CodeRepository extends BaseModel {
   })
   @TableColumn({
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     title: "Main Branch Name",
     description: "The name of the main/default branch",
@@ -443,8 +460,8 @@ export default class CodeRepository extends BaseModel {
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
     default: "main",
   })
   public mainBranchName?: string = undefined;
@@ -468,13 +485,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   @TableColumn({
@@ -511,13 +531,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   @TableColumn({
@@ -554,13 +577,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   @TableColumn({
@@ -599,6 +625,13 @@ export default class CodeRepository extends BaseModel {
    * (Runner.isProjectDefault) when it has one - unless it picked the Global
    * Runner itself (isGlobalRunnerPicked, below) - and otherwise runs on a
    * global Runner.
+   *
+   * Picking it, like setting the commands above, decides what runs on the
+   * project's Runners, so it takes what writing a runbook step that runs
+   * takes: these columns' update lists are Runbook.steps', and a create that
+   * picks a Runner is refused for anyone else
+   * (Types/CodeRepository/CodeRepositoryRunnerAuthoring,
+   * CodeRepositoryService.assertMayWriteWhatRunnersRun).
    */
   @ColumnAccessControl({
     create: [
@@ -619,13 +652,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   @TableColumn({
@@ -669,13 +705,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   @Index()
@@ -713,13 +752,16 @@ export default class CodeRepository extends BaseModel {
       Permission.SettingsViewer,
       Permission.ReadCodeRepository,
     ],
+    /*
+     * What a project's Runner runs for the repository: written by those who
+     * write a runbook's steps that run - Runbook.steps' update list
+     * (Types/CodeRepository/CodeRepositoryRunnerAuthoring).
+     */
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditCodeRepository,
+      Permission.EditRunbook,
+      Permission.RunbookAdmin,
     ],
   })
   /*
@@ -1089,6 +1131,58 @@ export default class CodeRepository extends BaseModel {
   })
   public productionReviewLlmProviderId?: ObjectID = undefined;
 
+  /*
+   * Whether this repository's production review fails its check when a
+   * pull request leaks sensitive data (#10376): writes a secret or
+   * Restricted data to telemetry, makes a store that may hold sensitive
+   * data public, or adds a column for a password or a card security code
+   * stored as it is. Unset - every repository, until someone turns it on -
+   * is off: the check stays neutral, and the leak is said in the comment.
+   * On GitHub the check run fails; on GitLab, Forgejo and Gitea the review
+   * writes a commit status a branch rule can require.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateCodeRepository,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadCodeRepository,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditCodeRepository,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Boolean,
+    title: "Fail the Check on a Leak",
+    description:
+      "Whether a production review fails its check when a pull request writes a secret or Restricted data to telemetry, makes a store that may hold sensitive data public, or adds a column for a password or a card security code stored as it is. Off: the check stays neutral.",
+    example: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Boolean,
+  })
+  public isProductionReviewFailOnLeakEnabled?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -1251,6 +1345,39 @@ export default class CodeRepository extends BaseModel {
   })
   public gitLabProjectId?: string = undefined;
 
+  /*
+   * When the repository's host last refused to make the short-lived access
+   * token an AI code fix pushes with (issue #8912: a GitLab project access
+   * token, which GitLab makes only for a Maintainer's or Owner's token with
+   * the api scope, and on GitLab.com only on Premium and Ultimate). Empty
+   * while it makes one, or has not been asked. While it is set, a global
+   * Runner that is never handed a connection's own token takes none of the
+   * repository's fixes (Types/Runner/GlobalRunnerRepositoryTokens).
+   * Server-written; cleared when the connection's token is replaced.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadCodeRepository,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: false,
+    title: "Minted Token Refused At",
+    description:
+      "When the repository's host last refused to make the short-lived access token an AI code fix pushes with. Empty while it makes one. Set by OneUptime, and cleared when the connection's token is replaced.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public mintedTokenRefusedAt?: Date = undefined;
+
   // Webhook secret for verifying incoming webhooks
   @ColumnAccessControl({
     create: [
@@ -1265,13 +1392,22 @@ export default class CodeRepository extends BaseModel {
       Permission.EditCodeRepository,
     ],
   })
+  /*
+   * Write-only (read: []) and kept encrypted at rest (`encrypted: true`):
+   * a webhook signed with it is taken as the repository's own.
+   * DatabaseService encrypts it on every write and decrypts it on every
+   * read; the EncryptProjectCredentials data migration encrypts the tokens
+   * stored before.
+   */
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: false,
     title: "Secret Token",
-    description: "Secret token used to verify incoming webhooks",
+    description:
+      "Secret token used to verify incoming webhooks. Write-only: kept encrypted and never returned by the API.",
   })
   @Column({
     nullable: true,
@@ -1356,71 +1492,6 @@ export default class CodeRepository extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadCodeRepository,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadCodeRepository,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [

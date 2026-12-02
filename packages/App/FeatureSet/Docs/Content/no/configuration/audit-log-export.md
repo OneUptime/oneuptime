@@ -1,6 +1,6 @@
 # Eksport av revisjonslogg
 
-Send revisjonsloggen, etter hvert som den registreres, til lagring eller en tjeneste du velger: Amazon S3 eller S3-kompatibel lagring, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Behold oppføringene der så lenge compliance-gjennomgangene dine krever, og søk i dem i ditt SIEM. Et prosjekts eiere og administratorer eksporterer revisjonsloggen fra prosjektinnstillingene, og master-admins eksporterer loggen for alle prosjekter fra Admin Dashboard. Den er en del av Enterprise-abonnementet i OneUptime Cloud og av Enterprise Edition når du selvhoster.
+Send revisjonsloggen, etter hvert som den registreres, til lagring eller en tjeneste du velger: Amazon S3 eller S3-kompatibel lagring, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Behold oppføringene der så lenge compliance-gjennomgangene dine krever, og søk i dem i ditt SIEM. Prosjekteiere og Prosjektadministratorer eksporterer et prosjekts revisjonslogg fra prosjektinnstillingene, og master-admins eksporterer loggen for alle prosjekter fra Admin Dashboard. Den er en del av Enterprise-abonnementet i OneUptime Cloud og av Enterprise Edition når du selvhoster.
 
 :::cards
 - [Sett opp en eksport](#sett-opp-en-eksport): Velg et mål, test det, lagre det.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Åpne eksportsiden
 
-For et prosjekt går du til **Prosjektinnstillinger → Revisjonslogger → Eksport**. For hele instansen går du til **Innstillinger → Eksport av revisjonslogg** i Admin Dashboard.
+For et prosjekt går du til **Prosjektinnstillinger → Sikkerhet → Revisjonslogger** og åpne **Eksport**-fanen. For hele instansen går du til **Innstillinger → Eksport av revisjonslogg** i Admin Dashboard.
 
 ### Velg et mål
 
@@ -118,13 +118,17 @@ OneUptime sender hver batch med POST til **URL**, som en JSON-matrise (`applicat
 
 ### Syslog
 
-Hver oppføring er én RFC 5424-melding til **Vert** og **Port**, over TLS på port `6514` med mindre **Protokoll** angir TCP, med facility 13 (log audit) og severity 6 (informational):
+Hver oppføring er én RFC 5424-melding til **Vert** og **Port**, over TLS på port `6514` med mindre **Protokoll** angir TCP eller UDP, med facility 13 (log audit) og severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Meldinger skilles med oktettelling (RFC 5425), med mindre **Meldingsskille** angir én melding per linje. En mottaker med et sertifikat som en privat CA har signert, trenger sertifikatet til den CA-en i **CA-sertifikat**. Begge venter under **Flere felt**.
+Over TLS og TCP skilles meldinger med oktettelling (RFC 5425), med mindre **Meldingsskille** angir én melding per linje. En mottaker med et sertifikat som en privat CA har signert, trenger sertifikatet til den CA-en i **CA-sertifikat**. Begge venter under **Flere felt**.
+
+Over UDP starter **Port** på `514`, og hver melding er sitt eget datagram (RFC 5426), så ingen skilles. UDP sender revisjonsloggen som ren tekst, og ingenting bekrefter at en melding kom frem: når mottakerens vert svarer at porten er lukket, mislykkes batchen og prøves igjen, men en melding som går tapt underveis, sendes ikke på nytt. Sjekk etter en test over UDP at testoppføringen kom frem. Når hver oppføring må komme frem, velg TLS eller TCP.
+
+Over UDP er en melding høyst **Maksimal meldingsstørrelse** byte: `8192`, med mindre du endrer den under **Flere felt**, fra `1024` til `65507`. En lengre oppføring forkortes så den passer, og forblir ett JSON-objekt: først kortes verdiene ned, slik revisjonsloggen korter dem, for eksempel `[… 1,234 more characters]` eller `[12.3 KB of JSON]`, deretter telles endringene som fortsatt ikke passer, i én, for eksempel `[… 12 more changes]`.
 
 ## Hva som sendes
 
@@ -132,22 +136,36 @@ Hver oppføring er ett JSON-objekt, med nøklene alltid i denne rekkefølgen:
 
 | Nøkkel | Hva den inneholder |
 | --- | --- |
-| `schemaVersion` | `1`. En endring i skjemaet kommer med en ny versjon. |
+| `schemaVersion` | `3` for en ny eksport, `1` for en som ble lagret før versjon 2. En versjon legger bare til nøkler. |
 | `id` | Oppføringens ID. Den samme oppføringen, sendt to ganger, har den samme ID-en. |
 | `createdAt` | Når endringen ble registrert, i UTC. |
 | `projectId` | Prosjektet endringen ble gjort i. |
-| `action` | `Create`, `Update`, `Delete` eller `Download`. |
+| `action` | `Create`, `Update`, `Delete` eller `Download`, eller for en pålogging eller en økt `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` eller `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Hva som ble endret. |
 | `rootResourceType`, `rootResourceId` | Ressursen den hører til, for eksempel et SLO for regelen sin. |
 | `userId`, `userName`, `userEmail`, `userType` | Hvem som gjorde endringen. |
 | `apiKeyId`, `apiKeyName` | API-nøkkelen den ble gjort med, hvis noen. |
 | `mcpOAuthGrantId`, `mcpClientName` | MCP-klienten den ble gjort gjennom, hvis noen. |
 | `workflowId`, `workflowName` | Arbeidsflyten som gjorde den, hvis noen. |
-| `changes` | Hvert endret felt: `field`, med `oldValue` og `newValue`. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | I versjon 3, hva trinnet i arbeidsflyten kjørte som: `Default`, `ProjectOwner` eller `CustomRole`, og navnet rollen hadde da. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | I versjon 3, hvems tillatelser det kjørte med: id-en til personen eller API-nøkkelen i prosjektet, og navnet de hadde da. Hver av disse fem nøklene er `null` når ingen arbeidsflyt gjorde endringen. |
+| `changes` | Hvert endret felt: `field`, med `oldValue` og `newValue`, og i versjon 2 `summary`. |
 
 En fil har én oppføring per linje, komprimert med gzip, og arkiveres under timen for den første oppføringen: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Hver `oldValue` og `newValue` er feltets verdi: tekst, et tall, `true` eller `false`, eller JSON for en innstilling som består av flere deler. Et telefonnummer, en e-postadresse eller en URL er teksten sin, for eksempel `+14155550100`, og en port er nummeret sitt.
+
 Nøkler, tokener og passord forlater aldri OneUptime: De registreres som `[REDACTED]`, og felt som ingen kan lese, utelates fra alle oppføringer.
+
+## Postversjoner
+
+| Versjon | Hva den sender |
+| --- | --- |
+| `3` | Hver oppføring sier også hva trinnet i arbeidsflyten som gjorde endringen, kjørte som, og med hvems tillatelser, i fem nøkler etter `workflowName`. |
+| `2` | Hver endring har også `summary`: hva som endret seg, i linjene revisjonsloggen viser, for eksempel `Added "Send Email" (send-email-1)` for et trinn i en arbeidsflyt eller stien som endret seg i JSON, ellers `null`. Linjene nevner innstillinger og stier, aldri verdier. |
+| `1` | Oppføringen slik den først ble sendt, uten `summary`. Trinnene i en arbeidsflyt sendes som størrelsen før og etter, for eksempel `3 steps and 2 connections`. |
+
+En ny eksport sender versjon 3. En eksport som ble lagret før versjon 2, fortsetter å sende versjon 1, og en som ble lagret før versjon 3, fortsetter å sende versjon 2, så det som leser den, trenger ingen endring: Når det er klart for det en nyere versjon legger til, klikker du på **Rediger** på eksporten og velger versjon 3 i **Postversjon** under **Flere felt**. Versjonen gjelder oppføringene som sendes fra da av, og hver oppføring oppgir sin egen i `schemaVersion`.
 
 ## Når oppføringer sendes
 
@@ -158,11 +176,11 @@ Nøkler, tokener og passord forlater aldri OneUptime: De registreres som `[REDAC
 
 ## Når et mål feiler
 
-En batch prøves tre ganger med noen sekunders mellomrom, og så venter eksporten før den prøver igjen: ett minutt, så to, fire og så videre, opptil en time. Raden sier **Feiler**, og **Vis feil** viser hva målet svarte og når neste forsøk kommer.
+En batch prøves tre ganger med noen sekunders mellomrom, og så venter eksporten før den prøver igjen: ett minutt, så to, fire og så videre, opptil en time. Raden sier **Feiler**, og **Vis feil** viser hva målet svarte, når neste forsøk kommer, og fra når oppføringene som venter på å bli sendt, begynner å bli slettet, eller, når det tidspunktet er passert, siden når de blir slettet.
 
 Ingenting hoppes over: Oppføringene venter i revisjonsloggen, og den neste leveringen som lykkes, tar igjen fra den eldste. Hver oppføring slettes likevel når den er eldre enn oppbevaringstiden den ble registrert med, sendt eller ikke, så rett en eksport som feiler innen den tiden. En lengre oppbevaringstid gjelder bare oppføringer som registreres etter at du endrer den.
 
-En eksport som feiler, sender e-post til dem som kan rette den: prosjektets eiere for et prosjekts eksport, og alle master-admins for instansens. Den første e-posten kommer etter 30 minutter med feil, med det målet svarte. Den andre kommer en dag før den eldste oppføringen eksporten ikke har sendt, slettes, med når oppføringer begynner å gå tapt. Hver sendes én gang mens feilene varer, og en levering som lykkes, nullstiller begge.
+En eksport som feiler, sender e-post til dem som kan rette den: Prosjekteiere for et prosjekts eksport, og alle master-admins for instansens. Den første e-posten kommer etter 30 minutter med feil, med det målet svarte. Den andre kommer en dag før den første av oppføringene eksporten ikke har sendt, slettes, med når oppføringer begynner å gå tapt. Har det tidspunktet allerede passert, som når **Eksporter fra** går lenger tilbake enn oppbevaringstiden, kommer den andre e-posten i stedet for den første etter 30 minutter og sier at oppføringer går tapt nå. Hver sendes én gang mens feilene varer, og en levering som lykkes, nullstiller begge.
 
 Velg **Slå av** i menyen på raden for å pause en eksport: Den beholder plassen sin, og **Slå på** sender det som ble registrert i mellomtiden. I OneUptime Cloud slutter et prosjekt som forlater Enterprise-abonnementet å eksportere, og eksportene venter under oppgraderingskortet, der de kan slås av eller slettes. Når du selvhoster, stopper eksporten så lenge lisensen ikke inkluderer revisjonslogger, og fortsetter der den stoppet så snart en lisens gjør det.
 
@@ -177,7 +195,7 @@ Et prosjekts eksport i OneUptime Cloud kan ikke nå en privat nettverksadresse. 
 :::
 
 :::details Ingenting kommer frem
-Sjekk at revisjonslogging er slått på i prosjektet, og at noen har endret noe etter at eksporten ble lagret. Lagring mottar en fil først når en batch er full eller fem minutter gammel.
+Sjekk at revisjonslogging er slått på i prosjektet, og at noen har endret noe etter at eksporten ble lagret. Lagring mottar en fil først når en batch er full eller fem minutter gammel. Over UDP kaster en brannmur meldinger uten å si fra: sjekk at UDP kan nå mottakerens port.
 :::
 
 ## Neste steg

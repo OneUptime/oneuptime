@@ -2,7 +2,7 @@
 
 Ett avbrott utlöser sällan bara ett larm. När den primära databasen faller bort går monitorn för replikeringsfördröjning igång, monitorn för API:ts felfrekvens går igång, och SLO:n för kassans svarstid börjar bränna — tre larm, ett problem. Att länka de larmen till incidenten säger just det: incidenten är där insatsen sker, och varje larm visar vilken incident som förklarar det.
 
-En länk är bara en länk. Larmet behåller sitt eget tillstånd, sina ägare, jourpolicyer, anteckningar och sitt flöde; incidenten behåller sina. Länkning slår inte ihop och kopierar ingenting, och bekräftar, löser eller tystar aldrig i sig ett larm. (Att deklarera en ny incident från larm är annorlunda: den nya incidenten förifylls från dem, som [beskrivs nedan](#deklarera-en-incident-från-larm), och om du inte kryssar ur rutan på formuläret bekräftas larmen medan du deklarerar den, vilket stoppar deras eskalering — se [Bekräfta larmen medan du deklarerar](#bekräfta-larmen-medan-du-deklarerar).) Två projektreglage, påslagna i nya projekt, tar med sig de länkade larmen när incidenten bekräftas och löses — se [längre ner](#håll-larmens-tillstånd-i-takt-med-incidenten).
+En länk är bara en länk. Larmet behåller sitt eget tillstånd, sina ägare, jourpolicyer, anteckningar och sitt flöde; incidenten behåller sina. Länkning slår inte ihop och kopierar ingenting, och bekräftar, löser eller tystar aldrig i sig ett larm. (Att deklarera en ny incident från larm är annorlunda: den nya incidenten förifylls från dem och börjar med deras ägare, som [beskrivs nedan](#deklarera-en-incident-från-larm), och om du inte kryssar ur rutan på formuläret bekräftas larmen medan du deklarerar den, vilket stoppar deras eskalering — se [Bekräfta larmen medan du deklarerar](#bekräfta-larmen-medan-du-deklarerar).) Två projektreglage, påslagna i nya projekt, tar med sig de länkade larmen när incidenten bekräftas och löses — se [längre ner](#håll-larmens-tillstånd-i-takt-med-incidenten).
 
 :::cards
 - [Länka larm till en incident](#länka-larm-från-en-incident): Från incidenten, från ett larm eller många på en gång.
@@ -119,11 +119,12 @@ Vilken du än använder hamnar du på det vanliga formuläret **Deklarera ny inc
 | **Incidentallvar**     | Det allvarligaste larmets allvarlighetsgrad, översatt till en allvarlighetsgrad för incidenter. En allvarlighetsgrad för incidenter med samma namn, oavsett versaler och gemener, vinner. Annars tar OneUptime allvarlighetsgraden för incidenter på samma plats i ordningen av allvarlighetsgrader, eller den sista om du har färre allvarlighetsgrader för incidenter. |
 | **Berörda resurser**   | Varje monitor, värd, Kubernetes-kluster, Docker-värd, Podman-värd och tjänst från de valda larmen, sammanslagna. Monitorerna hamnar under **Monitorer**, resten under **Andra påverkade resurser**. Andra resurser, som SLO:er eller VMware-, Proxmox- och Ceph-kluster, kopieras inte — lägg till dem själv om incidenten påverkar dem. |
 | **Etiketter**          | Varje etikett från varje valt larm.                                                                                                                                                                                                                                                    |
-| **Privat incident**    | Påslagen om något av larmen är privat. Formuläret säger det, och larmens ägare blir ägare av incidenten — se nedan.                                                                                                                                                                     |
+| **Ägare**              | Varje person och varje team som äger något av larmen, var och en en gång — men inte en person som har lämnat projektet. Bannern nämner dem. Se [Larmens ägare äger incidenten](#larmens-ägare-äger-incidenten). |
+| **Privat incident**    | Påslagen om något av larmen är privat. Formuläret säger det — se nedan.                                                                                                                                                                                                                |
 
-"Allvarligast" följer ordningen av dina allvarlighetsgrader för larm: den första allvarlighetsgraden för larm i listan är den allvarligaste. Med allvarlighetsgraderna som varje projekt börjar med blir ett larm **Hög** en **Critical Incident** och ett larm **Låg** en **Major Incident**.
+"Allvarligast" följer ordningen av dina allvarlighetsgrader för larm: den första allvarlighetsgraden för larm i listan är den allvarligaste. Med allvarlighetsgraderna som varje projekt börjar med blir ett larm **Hög** en **Kritisk incident** och ett larm **Låg** en **Stor incident**.
 
-Allt går att redigera innan du skickar. **Etiketter** och **Privat incident** finns under **Fler fält** på formulärets första steg, vars hopfällda rubrik visar var och en av dem medan den är satt.
+Allt går att redigera innan du skickar. **Etiketter**, **Privat incident** och **Ägare** finns under **Fler fält** på formulärets första steg, vars hopfällda rubrik visar var och en av dem medan den är satt.
 
 **Ett larm som redan har en incident flaggas.** Med **Deklarera incident** på varje larms sida kan två jourhavande som larmas av samma avbrott deklarera det var för sig. Därför markerar bannern som listar larmen varje larm som redan är länkat till en incident — "(already linked to Incident INC-42)", med en länk till den incidenten — och lägger till en anmärkning, formulerad efter hur många av larmen som är länkade:
 
@@ -135,9 +136,9 @@ Incidentlänkarna öppnas i en ny flik, så att du kan kontrollera den befintlig
 
 **Jourpolicyer kopieras inte.** Larmen körde sina egna jourpolicyer när de skapades, så att kopiera dem till incidenten skulle larma samma personer en gång till. Incidentens jourpolicyer är det du väljer i steget **Jour och roller** plus det som dina jourregler för incidenter lägger till — precis som för vilken annan incident som helst.
 
-**Larmens monitorer förifylls som påverkade monitorer.** Som för varje incident som deklareras för hand pausas den aktiva övervakningen av incidentens monitorer tills incidenten är löst. Ta bort en monitor från **Monitorer** i steget **Berörda resurser** innan du skickar, om den ska fortsätta kontrolleras.
+**Larmens monitorer förifylls som påverkade monitorer.** Som för varje incident som deklareras för hand pausas den aktiva övervakningen av incidentens monitorer tills incidenten är löst, så monitorn som utlöste larmen slutar utlösa fler. För att hålla den kontrollerad kryssar du ur **Pausa övervakningen** i steget **Berörda resurser** innan du skickar, eller slår på **Fortsätt övervaka under incidenter** i monitorns **Inställningar**: incidenten listar fortfarande monitorn, och dess statussidor visar den fortfarande. Se [Övervakning medan en incident är öppen](/docs/incidents/declaring-incidents#övervakning-medan-en-incident-är-öppen).
 
-**Ett privat larm ger en privat incident.** Är något av larmen privat börjar **Privat incident** påslagen, och bannern som listar larmen säger det. En privat incident är bara synlig för sina ägare, Project Owners och Project Admins, så OneUptime ser till att personerna som kunde se larmen kan se incidenten: när den har deklarerats läggs ägarna till varje larm som den deklarerades från — användare och team — till som ägare av incidenten, utan att meddelas. De läggs till precis efter att incidentens Slack- och Microsoft Teams-kanaler har skapats, så att de bjuds in till de kanalerna som vilken annan ägare som helst. Du är också ägare, som för varje incident som du deklarerar. Samma sak händer när en sekretessregel för incidenter gör den nya incidenten privat. Stänger du av **Privat incident** innan du skickar och ingen sekretessregel gäller, är incidenten inte privat och inga ägare kopieras.
+**Ett privat larm ger en privat incident.** Är något av larmen privat börjar **Privat incident** påslagen, och bannern som listar larmen säger det. En privat incident är bara synlig för sina ägare, Projektägare och Projektadministratörer — och larmens ägare är dess ägare från början, så att personerna som kunde se larmen kan se incidenten, om du inte tar bort dem. Du är också ägare, som för varje incident som du deklarerar.
 
 ```mermaid title="Vad som händer när du deklarerar från larm"
 sequenceDiagram
@@ -154,11 +155,22 @@ sequenceDiagram
 
 När du skickar kontrollerar servern larmen innan den skapar något: högst 50 av dem, vart och ett ett larm i det här projektet som du får se, och du måste få länka larm till incidenter. Misslyckas en kontroll avvisas begäran och ingen incident skapas — så ett felaktigt larm-ID förbrukar aldrig ett incidentnummer. När incidenten finns — och när dess sekretessregler har körts, så att länkarna vet om den är privat — länkas varje larm innan begäran returneras, så att incidentens sida **Länkade larm** redan listar dem. Misslyckas en enskild länk — för att larmet togs bort ett ögonblick tidigare, till exempel — deklareras incidenten ändå och de andra larmen länkas ändå.
 
-Incidentens flöde får en enda post **Larm länkat** som listar larmen, skriven efter **Incident skapad**, i stället för en per larm — se [Flödet, Slack och Microsoft Teams](#flödet-slack-och-microsoft-teams).
+Incidentens flöde får en enda post **Larm länkat** som listar larmen, i stället för en per larm, och den är flödets första post, före **Incident skapad** — se [Flödet, Slack och Microsoft Teams](#flödet-slack-och-microsoft-teams).
+
+### Larmens ägare äger incidenten
+
+Personerna som arbetar med larmen är personerna som arbetar med incidenten, så den börjar med dem. Fältet **Ägare** under **Fler fält** börjar med varje person och varje team som äger något av larmen — var och en en gång, efter en incidentmalls ägare om du deklarerar från en mall — och bannern som listar larmen nämner dem: "Larmets ägare äger också incidenten. Ändra dem under Fler fält innan du deklarerar." Ta bort någon av dem, eller lägg till andra, innan du skickar; incidentens ägare är då exakt det som fältet innehåller, privat incident eller inte. Sammanfattningen listar dem tillsammans med de ägarregler som kommer att lägga till fler.
+
+- **En person som har lämnat projektet förs inte över**, och inte heller en vars inbjudan aldrig accepterades. Ett team som har tagits bort äger inte längre larmet, så det förs inte heller över.
+- **De meddelas en gång.** Larmens ägare läggs till som varje ägare som en incident börjar med läggs till — precis efter att dess Slack- och Microsoft Teams-kanaler har skapats, så att de bjuds in till de kanalerna, och innan dess avisering **Incident skapad** skickas — så de får höra om incidenten genom den aviseringen, enligt sina egna aviseringsregler, och får inget meddelande om att de har "lagts till som ägare" utöver det. En ägare som också läggs till av en ägarregel, eller väljs två gånger, läggs till en gång.
+- **Om du inte får lägga till incidentägare** kan du ändå deklarera incidenten: fältet lämnas som det var, OneUptime lägger själv till larmens ägare när incidenten deklareras, och bannern säger "Larmets ägare äger också incidenten när den har deklarerats." Den säger samma sak, utan att nämna dem, när du inte får se vem som äger larmen.
+- **Larm utan ägare** lägger inte till någon, och bannern säger ingenting om ägare.
+
+En incident som deklareras från larm på något annat sätt får också larmens ägare: via API:t (se [Deklarera via API:t](#deklarera-via-apit)), genom en [incidentregel](/docs/alerts/settings#incidentregler) och med `/oneuptime incident` i ett larms [Slack](/docs/workspace-connections/slack)- eller [Microsoft Teams](/docs/workspace-connections/microsoft-teams)-kanal. Att länka ett larm till en incident som redan finns kopierar inga ägare.
 
 ### Bekräfta larmen medan du deklarerar
 
-Att deklarera en incident stoppar inte i sig att dess larm larmar: ett larms eskalering från jouren stoppas först när själva larmet har bekräftats. När något av larmen inte har bekräftats än har bannern på formuläret därför en kryssruta, ikryssad som standard — **Acknowledge this alert to stop its escalation** för ett larm, **Acknowledge these 3 alerts to stop their escalation** för flera. Är några av dem redan bekräftade nämner den bara de andra och säger att resten lämnas som de är.
+Att deklarera en incident stoppar inte i sig att dess larm larmar: ett larms eskalering från jouren stoppas först när själva larmet har bekräftats. När något av larmen inte har bekräftats än har bannern på formuläret därför en kryssruta, ikryssad som standard — **Bekräfta det här larmet för att stoppa dess eskalering** för ett larm, **Bekräfta de här 3 larmen för att stoppa deras eskalering** för flera. Är några av dem redan bekräftade nämner den bara de andra och säger att resten lämnas som de är.
 
 Låt den vara ikryssad, så när incidenten har deklarerats och larmen har länkats:
 
@@ -168,9 +180,9 @@ Låt den vara ikryssad, så när incidenten har deklarerats och larmen har länk
 - **Fortsätter en larmepisod att eskalera.** Hör ett larm till en episod som larmar via sin egen jourpolicy fortsätter episoden att eskalera tills själva episoden har bekräftats.
 - **Lämnas larm som redan är bekräftade eller lösta i fred.** Som överallt annars jämförs tillstånd efter sin ordning, så ett larm i ett eget tillstånd efter **Bekräftad** räknas som bekräftat, och inget flyttas någonsin bakåt.
 
-Kryssa ur rutan för att deklarera utan att bekräfta. När larm kommer att lämnas obekräftade — rutan är urkryssad eller låst — säger formuläret det: "Declaring the incident does not acknowledge the alert: it keeps escalating until it is acknowledged." Och bekräftar du larmen utan att välja en jourpolicy för incidenten påpekar sammanfattningen för steget **Jour och roller**: "The alerts it is declared from are acknowledged too, so their own escalation stops. An alert episode they belong to keeps escalating until the episode is acknowledged, and an incident on-call rule, if any, may still page."
+Kryssa ur rutan för att deklarera utan att bekräfta. När larm kommer att lämnas obekräftade — rutan är urkryssad eller låst — säger formuläret det: "Att deklarera incidenten bekräftar inte larmet: det fortsätter att eskalera tills det bekräftas." Och bekräftar du larmen utan att välja en jourpolicy för incidenten påpekar sammanfattningen för steget **Jour och roller**: "Larmen som den deklareras från bekräftas också, så deras egen eskalering stoppas. En larmepisod som de hör till fortsätter att eskalera tills episoden bekräftas, och en incidentjourregel kan, om det finns en, fortfarande larma."
 
-**Du behöver behörighet att bekräfta larmen.** Att bekräfta dem medan du deklarerar kräver samma sak som att bekräfta vart och ett av dem på dess egen sida: **Create Alert State Timeline**, och ingen **Edit Alert** (se [Ändra ett tillstånd](/docs/permissions/index#ändra-ett-tillstånd)). Project Owner, Project Admin, Project Member, Alert Admin och Alert Member har den, medan Incident Admin och Incident Member, som kan deklarera incidenter från larm, inte har den. Etiketter, ägare och privata larm begränsar den som de gör på ett larms egen sida: varje larm som ska bekräftas måste vara ett som du kan läsa och som din behörighet når — bara de som inte har bekräftats än kontrolleras. Larm som redan är bekräftade eller lösta kräver ingen behörighet och blockerar aldrig deklarationen. Utan behörigheten är rutan låst, med ett verktygstips som nämner den, och du kan fortfarande deklarera incidenten. Servern kontrollerar igen innan den skapar något, för varje larm som den ska bekräfta: får du inte bekräfta ett av dem skapas ingen incident och formuläret säger varför — kryssa ur rutan och skicka igen.
+**Du behöver behörighet att bekräfta larmen.** Att bekräfta dem medan du deklarerar kräver samma sak som att bekräfta vart och ett av dem på dess egen sida: **Create Alert State Timeline**, och ingen **Edit Alert** (se [Ändra ett tillstånd](/docs/permissions/index#ändra-ett-tillstånd)). Projektägare, Projektadministratör, Projektmedlem, Larmadministratör och Larmmedlem har den, medan Incidentadministratör och Incidentmedlem, som kan deklarera incidenter från larm, inte har den. Etiketter, ägare och privata larm begränsar den som de gör på ett larms egen sida: varje larm som ska bekräftas måste vara ett som du kan läsa och som din behörighet når — bara de som inte har bekräftats än kontrolleras. Larm som redan är bekräftade eller lösta kräver ingen behörighet och blockerar aldrig deklarationen. Utan behörigheten är rutan låst, med ett verktygstips som nämner den, och du kan fortfarande deklarera incidenten. Servern kontrollerar igen innan den skapar något, för varje larm som den ska bekräfta: får du inte bekräfta ett av dem skapas ingen incident och formuläret säger varför — kryssa ur rutan och skicka igen.
 
 **Projektet behöver ett larmtillstånd Bekräftad.** Varje projekt börjar med ett. Har ditt inget erbjuds inte rutan.
 
@@ -180,7 +192,7 @@ Larmen bekräftas i bakgrunden, precis efter att de har länkats, några åt gå
 
 ### Deklarera via API:t
 
-`POST /api/incident` tar emot ID:na för larmen som ska länkas i `miscDataProps`, under `alertIdsToLink`, och om de larmen ska bekräftas under `acknowledgeAlertsToLink`:
+`POST /api/incident` tar emot ID:na för larmen som ska länkas i `miscDataProps`, under `alertIdsToLink`, om de larmen ska bekräftas under `acknowledgeAlertsToLink`, och om deras ägare blir incidentens under `carryOverAlertOwners`:
 
 ```bash
 curl -X POST https://oneuptime.com/api/incident \
@@ -208,6 +220,8 @@ curl -X POST https://oneuptime.com/api/incident \
 - API-nyckeln inte får bekräfta varje larm som inte har bekräftats än — det kräver **Create Alert State Timeline**, med etiketter och ett ägaromfång som når vart och ett av de larmen, precis som när vart och ett av dem bekräftas.
 
 En API-nyckel är inte en användare, så larm som bekräftas med en tillskrivs ingen, precis som dess länkar inte har någon **Länkad av**.
+
+`carryOverAlertOwners` är valfritt och påslaget om du inte skickar `false`: varje person och varje team som äger något av larmen blir ägare av incidenten så snart den finns, som i formuläret — en person som har lämnat projektet hoppas över — och får veta det en gång, genom dess avisering **Incident skapad**. De läggs till av OneUptime, så API-nyckeln behöver ingen behörighet att lägga till ägare för dem. Skicka `false` för att välja ägarna själv, i `ownerUsers` och `ownerTeams`. Det avvisas med en 400 när det är något annat än `true` eller `false`, och när det är `true` utan `alertIdsToLink`.
 
 ## Länka och avlänka via API:t
 
@@ -248,7 +262,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 
 Båda ID:na är obligatoriska. En begäran om länkning avvisas också när larmet eller incidenten hör till ett annat projekt eller är en som du inte kan se. Felet lyder likadant oavsett om larmet eller incidenten inte finns eller bara är dold för dig, så att det aldrig avslöjar att ett privat finns.
 
-Samma resurs driver de genererade arbetsflödeskomponenterna — **On Create Incident Alert** utlöses när ett larm länkas och **On Delete Incident Alert** när det avlänkas — och MCP-serverns Incident Alert-verktyg. [API-referensen](/reference) har den fullständiga formen på begäran och svar.
+Samma resurs driver de genererade arbetsflödeskomponenterna — **Vid skapande: Incident Alert** utlöses när ett larm länkas och **Vid borttagning: Incident Alert** när det avlänkas — och MCP-serverns Incident Alert-verktyg. [API-referensen](/reference) har den fullständiga formen på begäran och svar.
 
 ## Avlänka
 
@@ -262,15 +276,15 @@ Länkning har fyra egna detaljerade behörigheter, i gruppen **Incident** i [Beh
 
 | Behörighet                | Vad den tillåter                                                                                                       | Roller som har den                                                                                       |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Create Incident Alert** | Att länka ett larm till en incident, även när en incident deklareras från larm. Du måste också kunna läsa båda.        | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
-| **Delete Incident Alert** | Att avlänka.                                                                                                           | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
-| **Read Incident Alert**   | Att se listorna **Länkade larm** och **Länkade incidenter**.                                                           | Alla ovanstående, plus Viewer, Incident Viewer och Alert Viewer                                          |
-| **Edit Incident Alert**   | I praktiken ingenting — en länk har inga fält som du kan ändra.                                                        | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
+| **Create Incident Alert** | Att länka ett larm till en incident, även när en incident deklareras från larm. Du måste också kunna läsa båda.        | Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör, Incidentmedlem, Larmadministratör, Larmmedlem |
+| **Delete Incident Alert** | Att avlänka.                                                                                                           | Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör, Incidentmedlem, Larmadministratör, Larmmedlem |
+| **Read Incident Alert**   | Att se listorna **Länkade larm** och **Länkade incidenter**.                                                           | Alla ovanstående, plus Tittare, Incidenttittare och Larmtittare                                          |
+| **Edit Incident Alert**   | I praktiken ingenting — en länk har inga fält som du kan ändra.                                                        | Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör, Incidentmedlem, Larmadministratör, Larmmedlem |
 
 Larmroller finns med så att de som arbetar med larm kan länka dem, och incidentroller så att de som arbetar med incidenter kan göra det. Ingen av dem räcker på egen hand, eftersom en länk bara skapas när du kan läsa båda sidor:
 
-- **En larmroll behöver också läsåtkomst till incidenter** — lägg till Viewer, Incident Viewer eller Read Incident.
-- **En incidentroll behöver också läsåtkomst till larm** — lägg till Viewer, Alert Viewer eller Read Alert.
+- **En larmroll behöver också läsåtkomst till incidenter** — lägg till Tittare, Incidenttittare eller Read Incident.
+- **En incidentroll behöver också läsåtkomst till larm** — lägg till Tittare, Larmtittare eller Read Alert.
 
 Ytterligare tre regler gäller ovanpå det:
 
@@ -298,13 +312,13 @@ Det gäller även när båda är privata, eftersom ett privat larm och en privat
 
 **Bara incidentens poster når Slack och Microsoft Teams.** **Larm länkat** och **Larm avlänkat** publiceras där incidentens andra flödesuppdateringar går. Posterna på larmets sida stannar i instrumentpanelen, så att en länk ger ett meddelande i stället för två. Se [Slack](/docs/workspace-connections/slack) och [Microsoft Teams](/docs/workspace-connections/microsoft-teams) för att konfigurera de kanalerna.
 
-**Att deklarera en incident från larm skriver en post, inte en per larm.** Länkarna som skapas medan incidenten deklareras skriver inga egna poster **Larm länkat**. I stället får incidenten, när dess post **Incident skapad** är ute — och incidentens egna Slack- och Microsoft Teams-kanaler, om du använder dem, har skapats — en enda post **Larm länkat**: "Declared from 3 alerts:", följt av en rad per larm med dess nummer och titel (ett privat larm utan sin titel). Det är det enda meddelandet som publiceras i Slack och Microsoft Teams. Varje larm får fortfarande sin egen post **Länkat till incident**.
+**Att deklarera en incident från larm skriver en post, inte en per larm.** Länkarna som skapas medan incidenten deklareras skriver inga egna poster **Larm länkat**. I stället får incidenten en enda post **Larm länkat**: "Declared from 3 alerts:", följt av en rad per larm med dess nummer och titel (ett privat larm utan sin titel). Incidenten skapades genom att den deklarerades från larmen, så det här är den första posten i dess flöde, före **Incident skapad** och före de ägare och roller som den får medan den deklareras. Det är det enda meddelandet som publiceras i Slack och Microsoft Teams, där det kommer efter **Incident skapad**. Varje larm får fortfarande sin egen post **Länkat till incident**.
 
 Båda flödenas dialoger **Filtrera efter händelsetyp**, i varje flödes meny **⋯**, listar de här händelsetyperna, så att du kan visa eller dölja länkningsaktivitet som vilken annan sorts post som helst. Mer om incidentens flöde i [Incidentanteckningar, ägare och flöde](/docs/incidents/notes-owners-and-feed).
 
 ## Håll larmens tillstånd i takt med incidenten
 
-Två projektreglage låter incidenten ta med sig sina länkade larm. Båda är påslagna i nya projekt. Ett projekt som skapades innan de var påslagna som standard behåller inställningen det hade, som är avstängd om ingen slog på dem. De har en egen inställningssida, **Incidenter → Inställningar → Länkade larm**, där vart och ett är ett reglage på kortet **Länkade larm** som sparas så snart du slår om det. Bara Project Owners och Project Admins kan ändra dem; för alla andra är reglagen låsta och säger vilken behörighet de kräver:
+Två projektreglage låter incidenten ta med sig sina länkade larm. Båda är påslagna i nya projekt. Ett projekt som skapades innan de var påslagna som standard behåller inställningen det hade, som är avstängd om ingen slog på dem. De har en egen inställningssida, **Incidenter → Inställningar → Länkade larm**, där vart och ett är ett reglage på kortet **Länkade larm** som sparas så snart du slår om det. Bara Projektägare och Projektadministratörer kan ändra dem; för alla andra är reglagen låsta och säger vilken behörighet de kräver:
 
 - **Bekräfta länkade larm när incidenten bekräftas** — när incidenten når ditt bekräftade tillstånd går varje länkat larm som inte har bekräftats än till ditt larmtillstånd **Bekräftad**. Det är det här som stoppar jourens eskaleringar för de larmen: nästa eskaleringssteg ser ett bekräftat larm och stannar, inom ungefär en minut. Larm som redan har gått ut återkallas inte. Påminnelser för larm stoppas också när larmets påminnelseregel har **Sluta påminna när** satt till **Bekräftad**; annars fortsätter de tills larmet är löst.
 - **Lös länkade larm när incidenten löses** — när incidenten når ditt lösta tillstånd går varje länkat larm som inte har lösts än till ditt larmtillstånd **Löst**, förutom ett larm som fortfarande är länkat till en annan incident som inte är löst. Det larmet lämnas öppet för den andra incidenten — bekräftat, om bekräftelsereglaget också är påslaget — och löses när den sista av dess incidenter löses.
@@ -330,7 +344,7 @@ Att slå på ett reglage överlåter medvetet de länkade larmens tillstånd til
 - **Den som kan ändra en incidents tillstånd flyttar dess länkade larm.** Att bekräfta eller lösa incidenten bekräftar eller löser dem.
 - **Den som kan länka ett larm kan flytta det.** Att länka ett larm till en incident som redan är bekräftad eller löst flyttar larmet medan det länkas.
 
-Ingen av dem kräver behörighet att redigera larmen. OneUptime flyttar dem själv, och länkning kräver bara läsåtkomst till ett larm. Med bekräftelsereglaget påslaget kan alltså alla som kan länka larm eller ändra incidenters tillstånd bekräfta — och stoppa jourens eskalering av — vilket larm som helst som de kan se; med lösningsreglaget påslaget kan de lösa det. Därför kan bara Project Owners och Project Admins ändra reglagen. De är påslagna i ett nytt projekt, så stäng av dem om larms tillstånd bara någonsin ska ändras av personer som kan redigera larm.
+Ingen av dem kräver behörighet att redigera larmen. OneUptime flyttar dem själv, och länkning kräver bara läsåtkomst till ett larm. Med bekräftelsereglaget påslaget kan alltså alla som kan länka larm eller ändra incidenters tillstånd bekräfta — och stoppa jourens eskalering av — vilket larm som helst som de kan se; med lösningsreglaget påslaget kan de lösa det. Därför kan bara Projektägare och Projektadministratörer ändra reglagen. De är påslagna i ett nytt projekt, så stäng av dem om larms tillstånd bara någonsin ska ändras av personer som kan redigera larm.
 
 ### Lös larm som kommer från monitorer
 

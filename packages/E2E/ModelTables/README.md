@@ -27,7 +27,9 @@ The pages:
   card shows four and the fold of five too);
 - `/dashboard/<project>/status-pages` - Status Pages (a long name beside a
   column of prose);
-- `/dashboard/<project>/settings/teams` - Settings > Teams;
+- `/dashboard/<project>/settings/teams` - Settings > Teams (the fixture
+  answers which teams share a name, `GET /shared-names/team` (#9746), as the
+  server does: none);
 - `/dashboard/<project>/network-devices/settings/roles` - Device Roles, a
   list put in order by dragging its rows;
 - `/dashboard/<project>/tables` - the gallery: every kind of column
@@ -41,12 +43,28 @@ The pages:
 - `/dashboard/<project>/runbooks` - the Runbooks list of the maintainer's
   screenshot of the gap under a card's title, in the real Runbooks layout
   (its side menu and breadcrumbs) and as wide as the Dashboard draws it;
+- `/dashboard/<project>/data-observability/checks` and
+  `/dashboard/<project>/data-observability/reconciliations` - Data
+  Observability's Checks list (with its dbt Tests) and Reconciliations list,
+  in the real Data Observability layout (its side menu and breadcrumbs):
+  checks that alert when a value is unusually high or unusually low, one
+  with no alert and one whose alert is open (the fixture answers the check
+  health route, `DataObservabilityApi.getCheckHealth`); reconciliations in
+  step, drifted, and one whose side could not run, between tables named the
+  way a warehouse names them;
 - `/dashboard/<project>/card-headers` - every card header shape
   (`Fixture/CardHeaders.js`): a table's toolbar header with a one-line, a
   wrapped or no description, with no controls or only a status pill; the
   default header; and the stacked header of an overview's one-third column
   (Edit, a wrapped description, a title over two lines, a pill, buttons that
   go under the title, no description, no actions).
+
+Every list of a kind a project can require unique names for - Monitors, the
+gallery's monitors, Data Observability's Reconciliations - asks which of its
+records share a name after each read of its rows (`GET
+/shared-names/<Table>`, #11021). The fixture answers as the server does
+(`SuiteHelpers/SharedNameAnswers.js`), from the rows the list reads: none,
+since every record here has its own name.
 
 The suite (`ModelTables.spec.ts`) measures in Chromium what jsdom cannot:
 
@@ -109,7 +127,9 @@ The suite (`ModelTables.spec.ts`) measures in Chromium what jsdom cannot:
 - while the first page loads, the rows keep their shape and the header its
   height;
 - a drag-ordered list's grips sit on the rows' line, and the keyboard still
-  moves a row;
+  moves a row: the move request a drop sends (`POST <list>/:id/move`, #9609),
+  answered as the server moves the row, and the list read again in its new
+  order;
 - a member who may read none of a list (`?role=none`) is told so, with the
   one permission to ask for ("You need this permission: Read Incident. Ask
   a project admin for access.") - not drawn rows of nothing but a ⋯ under
@@ -148,8 +168,22 @@ tablet's finger (a 24px edge, a touch drag), and a list of 200 rows, where
 only the edge's line follows the pointer until it is let go. Its
 screenshots are `column-resize-*.png`.
 
+`DataObservabilityLists.spec.ts` measures Data Observability's Checks and
+Reconciliations lists at 1280 and 1100px beside the side menu, in English
+and German (#7534, #8345): the list never scrolls sideways, nothing runs
+under the sticky Run Now column (or, drawn as cards in a narrow card, every
+card is inside the list's box), every Status badge, alert and difference is
+whole, and a folded column is named over its value. It found the German
+Checks list 11px past its card at 1100px: a folded value's name and its
+first word could not break apart ("WarnungUngewöhnlich"), and every row
+said "Jetzt ausführen". Its screenshots are `data-observability-*.png`.
+
 `Fixture/Fixture.js` records every list read on
-`window.__fixture.listRequests`, every write on `window.__fixture.updates`,
+`window.__fixture.listRequests`, every count on
+`window.__fixture.countRequests` (a product list counts its table once, to
+explain the product under its empty table while the project has none),
+every write on `window.__fixture.updates`, every row moved in its list on
+`window.__fixture.moves`,
 every delete on `window.__fixture.deletes`, every navigation on
 `window.__fixture.navigations`, and every read of a table it does not model
 on `window.__fixture.unmodelled` (the suite fails on any).
@@ -175,7 +209,7 @@ node ModelTables/Fixture/server.js
 Then open
 `http://127.0.0.1:4319/dashboard/10000000-0000-4000-8000-000000000001/incidents`
 (or any page above), adding `?data=rich`, `?data=long`, `?data=labels` or
-`?data=empty`,
+`?data=empty`, `?services=1` (the first alert is linked to a service too),
 `?rows=<n>` (n more rows on every list), `?role=viewer`, `?delay=<ms>` (each
 list read takes this long), `?fail=<table>` (`Incident`, `Monitor`, ... or
 `all`), `?lang=de|ja|fa` or `?theme=dark`. `--watch` rebuilds the bundle as

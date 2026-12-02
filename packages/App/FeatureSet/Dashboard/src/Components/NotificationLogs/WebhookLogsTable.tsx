@@ -2,15 +2,13 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
 import {
   translatableTerm,
   Translator,
+  translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import WebhookLog from "Common/Models/DatabaseModels/WebhookLog";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Columns from "Common/UI/Components/ModelTable/Columns";
-import Pill from "Common/UI/Components/Pill/Pill";
-import { Green, Grey, Red } from "Common/Types/BrandColors";
-import WebhookStatus from "Common/Types/WebhookStatus";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Filter from "Common/UI/Components/ModelFilter/Filter";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -20,7 +18,13 @@ import Query from "Common/Types/BaseDatabase/Query";
 import BaseModel from "Common/Types/Workflow/Components/BaseModel";
 import UserElement from "../User/User";
 import User from "Common/Models/DatabaseModels/User";
-import Color from "Common/Types/Color";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import {
+  getNotificationLogStatusFilterOptions,
+  NotificationLogKind,
+  NOTIFICATION_LOGS_DOCUMENTATION,
+} from "./NotificationLogStatus";
 
 export interface WebhookLogsTableProps {
   query?: Query<BaseModel>;
@@ -35,25 +39,19 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
   const [modalText, setModalText] = useState<string>("");
   const [modalTitle, setModalTitle] = useState<string>("");
 
-  const getStatusColor: (status?: WebhookStatus) => Color = (
-    status?: WebhookStatus,
-  ): Color => {
-    switch (status) {
-      case WebhookStatus.Success:
-        return Green;
-      case WebhookStatus.Error:
-        return Red;
-      default:
-        return Grey;
-    }
-  };
-
   const defaultColumns: Columns<WebhookLog> = [
     {
       field: { webhookUrl: true },
       title: "Webhook URL",
+      /*
+       * The log keeps an address masked (WebhookAddressMask, #9013): the
+       * rest of it - a Slack, Teams or Discord webhook's path - is the
+       * webhook's credential, read back by its owner alone.
+       */
+      headerTooltip: translationKey(
+        "Only the scheme and host of each address are kept. The rest is the webhook's secret.",
+      ),
       type: FieldType.Text,
-      noValueMessage: "-",
     },
     {
       field: {
@@ -66,10 +64,9 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
       title: "User",
       type: FieldType.Text,
       hideOnMobile: true,
-      noValueMessage: "-",
       getElement: (item: WebhookLog): ReactElement => {
         if (!item["user"]) {
-          return <p>-</p>;
+          return <TableEmptyValue />;
         }
         return <UserElement user={item["user"] as User} />;
       },
@@ -78,32 +75,19 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
       field: { responseStatusCode: true },
       title: "HTTP Status",
       type: FieldType.Number,
-      noValueMessage: "-",
     },
     { field: { createdAt: true }, title: "Sent at", type: FieldType.DateTime },
     {
       field: { status: true },
       title: "Status",
       type: FieldType.Text,
+      // What the status means: the address took the request, or why not (#11138).
       getElement: (item: WebhookLog): ReactElement => {
-        const statusValue: string | undefined =
-          (item["status"] as string | undefined) || undefined;
-
-        if (!statusValue) {
-          return <></>;
-        }
-
-        const normalizedStatus: WebhookStatus | undefined = (
-          Object.values(WebhookStatus) as Array<string>
-        ).includes(statusValue)
-          ? (statusValue as WebhookStatus)
-          : undefined;
-
         return (
-          <Pill
-            isMinimal={false}
-            color={getStatusColor(normalizedStatus)}
-            text={statusValue}
+          <NotificationLogStatusPill
+            kind={NotificationLogKind.Webhook}
+            status={item.status}
+            statusMessage={item.statusMessage}
           />
         );
       },
@@ -112,7 +96,14 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
 
   const defaultFilters: Array<Filter<WebhookLog>> = [
     { field: { createdAt: true }, title: "Sent at", type: FieldType.Date },
-    { field: { status: true }, title: "Status", type: FieldType.Dropdown },
+    {
+      field: { status: true },
+      title: "Status",
+      type: FieldType.Dropdown,
+      filterDropdownOptions: getNotificationLogStatusFilterOptions(
+        NotificationLogKind.Webhook,
+      ),
+    },
   ];
 
   return (
@@ -175,6 +166,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
             : "No webhook logs."
         }
         showRefreshButton={true}
+        documentationLink={NOTIFICATION_LOGS_DOCUMENTATION}
         columns={defaultColumns}
         filters={defaultFilters}
         actionButtons={[
@@ -186,7 +178,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
               item: WebhookLog,
               onCompleteAction: VoidFunction,
             ) => {
-              setModalText((item["requestBody"] as string) || "-");
+              setModalText((item["requestBody"] as string) || "");
               setModalTitle("Request Body");
               setShowModal(true);
               onCompleteAction();
@@ -211,7 +203,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
               if (body) {
                 parts.push(body);
               }
-              setModalText(parts.join("\n\n") || "-");
+              setModalText(parts.join("\n\n") || "");
               setShowModal(true);
               onCompleteAction();
             },
@@ -222,7 +214,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
             icon: IconProp.Error,
             onClick: (item: WebhookLog, onCompleteAction: VoidFunction) => {
               setModalTitle("Status Message");
-              setModalText((item["statusMessage"] as string) || "-");
+              setModalText((item["statusMessage"] as string) || "");
               setShowModal(true);
               onCompleteAction();
             },
@@ -233,7 +225,7 @@ const WebhookLogsTable: FunctionComponent<WebhookLogsTableProps> = (
       {showModal && (
         <ConfirmModal
           title={modalTitle}
-          description={modalText || "-"}
+          description={modalText || "No data"}
           onSubmit={() => {
             setShowModal(false);
           }}

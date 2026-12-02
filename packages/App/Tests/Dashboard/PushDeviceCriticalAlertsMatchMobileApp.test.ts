@@ -467,9 +467,15 @@ describe("the steps follow what the app does on each platform", () => {
     const filledIn: number =
       serverUrlScreen.indexOf("const [url, setUrl] = useState(") +
       "const [url, setUrl] = useState(".length;
-    const filledInValue: string = JSON.parse(
-      serverUrlScreen.slice(filledIn, serverUrlScreen.indexOf(")", filledIn)),
-    ) as string;
+    const filledInExpression: string = serverUrlScreen.slice(
+      filledIn,
+      serverUrlScreen.indexOf(")", filledIn),
+    );
+    const defaultLiteral: RegExpMatchArray | null =
+      filledInExpression.match(/"([^"]+)"/);
+
+    expect(defaultLiteral).not.toBeNull();
+    const filledInValue: string = defaultLiteral![1]!;
 
     expect(new URL(filledInValue).host).toBe("oneuptime.com");
 

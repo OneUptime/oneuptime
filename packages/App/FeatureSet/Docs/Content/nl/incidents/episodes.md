@@ -25,7 +25,7 @@ Beide nemen tot 100 geselecteerde incidenten. Het resultaat meldt hoeveel er zij
 
 ## Wat toevoegen doet
 
-- **Eén item in de feed van de episode** noemt elk toegevoegd incident: de eerste 20 met nummer en titel, daarna hoeveel er nog meer zijn. Het wordt één keer in het Slack- of Microsoft Teams-kanaal van de episode geplaatst, niet één keer per incident. Een privé-incident wordt alleen bij zijn nummer genoemd.
+- **Eén item in de feed van de episode** noemt elk toegevoegd incident: de eerste 20 met nummer en titel, daarna hoeveel er nog meer zijn. Het wordt één keer in het Slack- of Microsoft Teams-kanaal van de episode geplaatst, niet één keer per incident, en bij een episode die met de incidenten is aangemaakt, volgt het daar op het aanmaakbericht van de episode. Een privé-incident wordt alleen bij zijn nummer genoemd.
 - **De eigen feed van elk incident** meldt aan welke episode het is toegevoegd.
 - **De ernst van de episode** wordt verhoogd tot die van het ernstigste incident dat aan een bestaande episode wordt toegevoegd, en nooit verlaagd. Een nieuwe episode begint met de ernst die u kiest.
 - **Een opgeloste episode blijft opgelost.** Toevoegen heropent haar niet, en toevoegen verandert nooit de status van een incident.
@@ -37,7 +37,7 @@ Onder **Lidincidenten** haalt **Verwijderen** op een rij, of op de geselecteerde
 
 ## Eén episode per incident
 
-Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Project Owners en Project Admins kunnen ze wijzigen.
+Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen ze wijzigen.
 
 Zolang hij aanstaat, wordt een incident dat in een episode zit aan geen andere toegevoegd:
 
@@ -51,7 +51,7 @@ Aanzetten haalt geen enkel incident uit een episode: een incident dat al in meer
 
 ## Wie mag toevoegen
 
-Toevoegen vereist de machtiging om incidenten aan een episode toe te voegen. De rollen Project Owner, Project Admin, Project Member, Incident Admin en Incident Member hebben die, net als een eigen rol met Create Incident Episode Member. U kunt alleen incidenten toevoegen die u kunt zien: een privé-incident kan alleen worden toegevoegd door zijn eigenaren en door de eigenaren en beheerders van het project. Aan nieuwe episode toevoegen vereist ook de machtiging om een episode aan te maken. Als u een actie niet kunt gebruiken, is ze vergrendeld en noemt haar tooltip de machtiging die ontbreekt.
+Toevoegen vereist de machtiging om incidenten aan een episode toe te voegen. De rollen Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder en Incidentlid hebben die, net als een eigen rol met Create Incident Episode Member. U kunt alleen incidenten toevoegen die u kunt zien: een privé-incident kan alleen worden toegevoegd door zijn eigenaren en door de Projecteigenaren en Projectbeheerders. Aan nieuwe episode toevoegen vereist ook de machtiging om een episode aan te maken. Als u een actie niet kunt gebruiken, is ze vergrendeld en noemt haar tooltip de machtiging die ontbreekt.
 
 ## Met de API
 
@@ -85,3 +85,11 @@ Het antwoord noemt elk verzonden incident precies één keer: toegevoegd, al in 
 In een project waarin een incident maar in één episode kan zitten, komt een incident dat in een andere episode zit terug in `notAdded`, met `Already in another episode. An incident can be in only one episode in this project.` als reden.
 
 Voor waarschuwingen stuurt u `alertEpisodeId` en `alertIds` naar `/api/alert-episode-member/add-alerts`. Om een episode met incidenten erin aan te maken, stuurt u hun ID's mee met het verzoek dat de episode aanmaakt, `POST /api/incident-episode`, als `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; voor een waarschuwingsepisode `POST /api/alert-episode` met `alertIdsToAdd`. Als een ervan niet kan worden toegevoegd, wordt er geen episode aangemaakt.
+
+## Wie een incidentepisode leidt
+
+Het **Overzicht** van een incidentepisode noemt in de kop de **Incidentcommandant** ervan, wie de primaire rol van uw project heeft in de **Episoderollen** van de episode, naast de **Eigenaren** ervan. Zolang niemand die rol heeft en de episode open is, opent **Toewijzen** er direct onder een lijst van de mensen van uw project. Zolang de episode open is, draagt de naam van de commandant de rol over: wijs ernaar en eronder verschijnt **Klik om opnieuw toe te wijzen**, klik er dan op, of druk erop op Enter, en wie u kiest, neemt de rol in één stap over, op de episode en op elk incident erin. Een rol overdragen vereist toestemming om de rollen van de episode te wijzigen: de rollen **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** en **Incidentlid**, of **Edit Incident Episode Role Member** in een aangepaste rol, wanneer hun toestemming deze episode bereikt. Voor ieder ander, en op een opgeloste episode, is de naam gewone tekst. Waarschuwingsepisodes hebben geen rollen.
+
+## De hoofdoorzaak vastleggen
+
+Op de pagina **Hoofdoorzaak** van een episode legt u vast waarom die gebeurde, één keer voor alle incidenten erin. Naast de hoofdoorzaak toont ze de metrieken achter de episode: die van het eerste incident, het vroegst gemelde, zoals de telemetriekaart van het **Overzicht** van de episode ze toont, rond het begin van de episode en met de eigen momenten van de episode gemarkeerd. Kies een ander bereik, sleep over een grafiek om in te zoomen, of wijzig en voeg metrieken daar meteen toe; het adres van de pagina onthoudt wat u wijzigde, zodat een link ernaar dezelfde grafieken opent. Heeft dat incident geen momentopname van een metriekcontrole bewaard (een incident dat met de hand op een metriekmonitor is gemeld, bijvoorbeeld), dan toont de pagina de metrieken van die monitor zoals de monitor ze nu leest, en zegt dat. Een episode waarvan het eerste incident geen metrieken achter zich heeft, toont alleen de hoofdoorzaak.

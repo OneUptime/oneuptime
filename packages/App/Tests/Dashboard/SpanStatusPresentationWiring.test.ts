@@ -524,7 +524,11 @@ describe("the server contract the Traces chart depends on (TraceAggregationServi
 describe("trace rows (TraceRow)", () => {
   test("REGRESSION: the status dot is announced as an image, with its label and meaning", () => {
     expect(TRACE_ROW.source).toContain(
-      '<span role="img" aria-label={translator.translateTemplate("Status: {{status}}", { status: translatableTerm(statusName), })} title={`${plainStatusName}: ${translator.translateText(status.description)}`}',
+      '<span role="img" aria-label={translator.translateTemplate("Status: {{status}}", { status: translatableTerm(statusName), })} title={translator.translateTemplate("{{label}}: {{identifier}}", { label: translatableTerm(status.label), identifier: translatableTerm(status.description), })}',
+    );
+    // Its title is one line with the reader's own colon, never English's joined on (#8076).
+    expect(TRACE_ROW.source).not.toContain(
+      "title={`${plainStatusName}: ${translator.translateText(status.description)}`}",
     );
     // The old dot: a plain span, its aria-label never read, naming "Unset".
     expect(TRACE_ROW.source).not.toContain(
@@ -563,7 +567,7 @@ describe("trace rows (TraceRow)", () => {
       "const isError: boolean = status.status === SpanStatus.Error;",
     );
     expect(TRACE_ROW.source).toContain(
-      "{isError && ( <span className={`flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${status.pillClassName}`} > {plainStatusName} </span> )}",
+      "{isError && ( <span className={`flex-shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wider ${status.pillClassName}`} > {plainStatusName} </span> )}",
     );
   });
 });
@@ -571,7 +575,7 @@ describe("trace rows (TraceRow)", () => {
 describe("the span panel (SpanDetailsPanel)", () => {
   test("the header pill takes its classes, tooltip, dot color and text from the status", () => {
     expect(SPAN_PANEL.source).toContain(
-      '<span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${status.pillClassName}`} title={translator.translateText(status.description)} data-testid="span-details-status" > <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: status.color }} aria-hidden="true" /> {statusLabel} </span>',
+      '<span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${status.pillClassName}`} title={translator.translateText(status.description)} data-testid="span-details-status" > <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: status.color }} aria-hidden="true" /> {statusLabel} </span>',
     );
   });
 
@@ -660,9 +664,12 @@ describe("the status dot in span tables (SpanStatusElement)", () => {
     expect(SPAN_STATUS_ELEMENT.source).toContain(
       "const status: SpanStatusPresentation = getSpanStatusPresentation(spanStatusCode);",
     );
-    // The display label, "Unset (no error)", unless the row asks for plainLabel.
+    /*
+     * The display label, "Unset (no error)", unless the row asks for
+     * plainLabel - worded here, so the dot draws it as given (#8423).
+     */
     expect(SPAN_STATUS_ELEMENT.source).toContain(
-      "{hasStatus ? ( <ColorCircle color={new Color(status.color)} tooltip={translator.translateTerm( props.plainLabel ? status.plainDotTooltip : status.dotTooltip, )} /> ) : ( <></> )}",
+      "{hasStatus ? ( <ColorCircle color={new Color(status.color)} tooltip={translator.translateTerm( props.plainLabel ? status.plainDotTooltip : status.dotTooltip, )} isTooltipTranslated={true} /> ) : ( <></> )}",
     );
     expect(count(SPAN_STATUS_ELEMENT.source, "<ColorCircle")).toBe(1);
   });
@@ -816,7 +823,7 @@ describe("the dashboard trace chart and table widgets", () => {
       "<Bar key={key} dataKey={key} name={labelForSeries(key)}",
     );
     expect(TRACE_CHART_WIDGET.source).toContain(
-      '<span className="max-w-[180px] truncate text-[10px] text-gray-500"> {labelForSeries(key)} </span>',
+      '<span className="max-w-[180px] truncate text-xs text-gray-500"> {labelForSeries(key)} </span>',
     );
     // The old legend printed the raw key: "0", "1", "2".
     expect(TRACE_CHART_WIDGET.source).not.toContain("> {key} </span>");
@@ -1107,44 +1114,52 @@ describe("help on the Traces settings pages", () => {
   const DROP_FILTERS_HELP: string = readSettingsHelp("DropFilters.tsx");
   const PIPELINES_HELP: string = readSettingsHelp("Pipelines.tsx");
 
+  // Each starts by saying what it is, then its topics (#8889).
   test("both help texts are found", () => {
-    expect(DROP_FILTERS_HELP).toContain("### How Trace Drop Filters Work");
-    expect(PIPELINES_HELP).toContain("### How Trace Pipelines Work");
+    expect(DROP_FILTERS_HELP).toContain(
+      "A drop filter throws away spans you do not need",
+    );
+    expect(DROP_FILTERS_HELP).toContain("\n## How It Works\n");
+    expect(PIPELINES_HELP).toContain(
+      "A trace pipeline changes spans as they arrive",
+    );
+    expect(PIPELINES_HELP).toContain("\n## How It Works\n");
   });
 
-  test("REGRESSION: Drop Filters matches successful spans with statusCode != 2, not statusCode = 1", () => {
+  test("REGRESSION: Drop Filters matches successful spans with Status · does not equal · Error, not Status · equals · Ok", () => {
     const examples: Array<string> = DROP_FILTERS_HELP.split("\n").filter(
       (line: string): boolean => {
         return line.startsWith("- **");
       },
     );
 
+    // Written as the filter builder draws a condition (#9133).
     expect(examples).toContain(
-      "- **Sample successful CRUD:** `kind = 'SPAN_KIND_CLIENT' AND statusCode != 2` (action: Sample, 10%)",
+      "- **Keep a tenth of successful client calls**: **Span Kind** · equals · **Client** and **Status** · does not equal · **Error**, under **All conditions**, with **Sample** at 10%.",
     );
     for (const example of examples) {
-      expect(example).not.toContain("statusCode = 1");
+      expect(example).not.toContain("**Status** · equals · **Ok**");
     }
     // The one mention left is the advice against it.
-    expect(count(DROP_FILTERS_HELP, "statusCode = 1")).toBe(1);
+    expect(count(DROP_FILTERS_HELP, "**Status** · equals · **Ok**")).toBe(1);
     expect(DROP_FILTERS_HELP).toContain(
-      'so match "not an error" with `statusCode != 2` rather than `statusCode = 1`.',
+      'so match "not an error" with **Status** · does not equal · **Error**, not **Status** · equals · **Ok**.',
     );
     expect(DROP_FILTERS_HELP).toContain(
-      "Status codes: `0` Unset, `1` Ok, `2` Error.",
+      "**Status** is **Error**, **Ok** or **Unset**.",
     );
   });
 
   test("Pipelines shows how to mark successful HTTP spans as Ok", () => {
     const exampleStart: number = PIPELINES_HELP.indexOf(
-      "### Example: mark successful HTTP spans as Ok",
+      "## Example: Mark Successful HTTP Spans as Ok",
     );
     const example: string = PIPELINES_HELP.substring(exampleStart);
     const filterStep: number = example.indexOf(
-      "1. Create a pipeline with the filter condition **Status = Unset** (`statusCode = '0'`)",
+      "1. Create a pipeline whose filter is **Status** · equals · **Unset**",
     );
     const remapStep: number = example.indexOf(
-      "2. Add a **Status Remapper** processor with the source key `http.response.status_code`",
+      "2. Add a **Status Remapper** that reads `http.response.status_code`",
     );
 
     expect(exampleStart).toBeGreaterThan(-1);

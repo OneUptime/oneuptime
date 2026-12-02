@@ -74,6 +74,8 @@ const IDENTIFIER: RegExp = /^\w+$/;
  * file (from the Dashboard's src) and the table's id or name.
  */
 const NO_OWNER_CHIP: Record<string, string> = {
+  "Components/IncomingRequestSecret/RequestsWithoutSecretTable.tsx#incoming-request-monitors-without-secret-table":
+    "The monitors that received a request without the project's secret since it began checking: a short to-do on the secrets page, with no filters at all, not a list to search.",
   "Pages/DataProduct/View/Overview.tsx#data-product-tables":
     "The few tables one data product is made of, picked by hand: a part of its page, not a list to search.",
   "Pages/Global/ActiveIncidents.tsx#active-incidents-table":
@@ -90,16 +92,20 @@ const NO_OWNER_CHIP: Record<string, string> = {
     "OneUptime's global Runners: no project owns them.",
   "Pages/Monitor/View/Slos.tsx#monitor-slos-table":
     "The SLOs one monitor's downtime spends; the SLOs list filters them by owner.",
+  "Pages/Service/View/Slos.tsx#service-slos-table":
+    "The SLOs one service's requests spend; the SLOs list filters them by owner.",
   "Pages/Slo/View/Monitors.tsx#slo-monitors-table":
     "The monitors an SLO is measured on, added and removed by hand; the Monitors list filters them by owner.",
   "Pages/NetworkSite/View/Devices.tsx#network-site-devices-table":
     "A site's devices; the Devices list has the Site and Owner chips side by side.",
+  "Pages/NetworkSite/View/ChildSites.tsx#network-site-children-table":
+    "The sites directly under one site; the Sites list has the Parent Site and Owner chips side by side.",
   "Pages/Host/CollectorConfigView.tsx#host-collector-config-hosts-table":
     "The hosts a collector config runs on; the Hosts list filters them by owner.",
+  "Pages/XcpNg/ConnectionView.tsx#xcp-ng-connection-pools-table":
+    "The pools one Xen Orchestra connection reads; the XCP-ng Pools list filters them by owner.",
   "Pages/Rum/Settings/SessionReplay.tsx#rum-application-session-replay-roster-table":
     "Each application's session replay settings, not a list to find applications in.",
-  "Components/TelemetryService/TelemetryServiceTable.tsx#services-table":
-    "Rendered by no page.",
 };
 
 // Kinds with owners whose records no project list shows.

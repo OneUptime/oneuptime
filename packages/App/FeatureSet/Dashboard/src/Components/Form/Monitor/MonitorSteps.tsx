@@ -1,16 +1,20 @@
 import MonitorStepElement from "./MonitorStep";
+import ProbesTooOldWarning from "../../Monitor/ProbesTooOldWarning";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import { IncidentRoleOption } from "./MonitorCriteriaIncidentForm";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import URL from "Common/Types/API/URL";
+import Hostname from "Common/Types/API/Hostname";
+import IP from "Common/Types/IP/IP";
+import Port from "Common/Types/Port";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -28,9 +32,7 @@ import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentRole from "Common/Models/DatabaseModels/IncidentRole";
-import Label from "Common/Models/DatabaseModels/Label";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
-import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import React, { FunctionComponent, ReactElement, useEffect } from "react";
 import useAsyncEffect from "use-async-effect";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
@@ -69,15 +71,17 @@ import {
 } from "../../../Utils/Form/Monitor/TelemetryRule/TelemetryMonitorLink";
 
 /*
- * What a link fills in on a new monitor's step, besides the criteria the
- * form seeds for its type: where it checks, and whether it takes a
- * self-signed certificate - a network device's web UI ("Monitor web UI",
- * DeviceWebUiUtil). Only for the type it was made for: pick another type
- * and the step starts as that type's usually does.
+ * What a new monitor's step starts with, besides the criteria the form
+ * seeds for its type: where it checks - the address Create Monitor asks
+ * with the type (#7463), with a Port monitor's port, or a link's - and
+ * whether it takes a self-signed certificate, as a network device's web UI
+ * does ("Monitor web UI", DeviceWebUiUtil). Only for the type it was made
+ * for: pick another type and the step starts as that type's usually does.
  */
 export interface MonitorStepSeed {
   monitorType: MonitorType;
-  monitorDestination: URL;
+  monitorDestination: URL | IP | Hostname;
+  monitorDestinationPort?: Port | undefined;
   allowSelfSignedCertificates?: boolean | undefined;
 }
 
@@ -105,11 +109,23 @@ export interface ComponentProps extends CustomElementProps {
   /*
    * The form creates a monitor (Create Monitor, not from a template): its
    * steps may have been handed in - the form's own, after a walk back to
-   * Monitor Info, or a link's - but criteria nobody has worked on yet are
+   * What to Monitor, or a link's - but criteria nobody has worked on yet are
    * set up afresh for the monitor type, a telemetry monitor's on its
    * recipe, and a telemetry monitor's recipes are offered.
    */
   isCreating?: boolean | undefined;
+  /*
+   * For Test Monitor (MonitorTest): the probes that check this monitor,
+   * the likeliest first - the form's picks, or the monitor's own - and
+   * the labels a monitor not created yet has.
+   */
+  testProbeIds?: Array<string> | undefined;
+  monitorLabels?: Array<unknown> | undefined;
+  /*
+   * The address was asked with the type, on the form's first step
+   * (Create Monitor, #7463): the step says what it checks instead.
+   */
+  isAddressAskedFirst?: boolean | undefined;
 }
 
 const MonitorStepsElement: FunctionComponent<ComponentProps> = (
@@ -125,13 +141,6 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
 
   const [alertSeverityDropdownOptions, setAlertSeverityDropdownOptions] =
     React.useState<Array<DropdownOption>>([]);
-
-  const [onCallPolicyDropdownOptions, setOnCallPolicyDropdownOptions] =
-    React.useState<Array<DropdownOption>>([]);
-
-  const [labelDropdownOptions, setLabelDropdownOptions] = React.useState<
-    Array<DropdownOption>
-  >([]);
 
   const [userDropdownOptions, setUserDropdownOptions] = React.useState<
     Array<DropdownOption>
@@ -254,10 +263,12 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
     };
     fromStep?: MonitorStep | undefined;
   }): MonitorSteps => {
+    // Its criteria's words in the reader's language (#6542).
     const steps: MonitorSteps = MonitorSteps.getDefaultMonitorSteps({
       monitorType: data.monitorType,
       monitorName: props.monitorName || "",
       ...data.criteriaSeedOptions,
+      translator: translator,
     });
 
     // A link's address, only for the type it was made for (MonitorStepSeed).
@@ -270,6 +281,10 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
 
     if (stepSeed && seededFirstStep) {
       seededFirstStep.setMonitorDestination(stepSeed.monitorDestination);
+
+      if (stepSeed.monitorDestinationPort) {
+        seededFirstStep.setPort(stepSeed.monitorDestinationPort);
+      }
 
       if (stepSeed.allowSelfSignedCertificates !== undefined) {
         seededFirstStep.setAllowSelfSignedCertificates(
@@ -465,18 +480,6 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
       const liveAlertSeverities: Array<AlertSeverity> =
         ArchivedValuePicker.getLiveValues(alertSeverityList.data || []);
 
-      const onCallPolicyList: ListResult<OnCallDutyPolicy> =
-        await ModelAPI.getList({
-          modelType: OnCallDutyPolicy,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            name: true,
-          },
-          sort: {},
-        });
-
       if (incidentSeverityList.data) {
         setIncidentSeverityDropdownOptions(
           ArchivedValuePicker.getPickerOptions({
@@ -520,50 +523,13 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
         }
       }
 
-      if (onCallPolicyList.data) {
-        setOnCallPolicyDropdownOptions(
-          onCallPolicyList.data.map((i: OnCallDutyPolicy) => {
-            return {
-              value: i._id!,
-              label: i.name!,
-            };
-          }),
-        );
-      }
-
-      // Fetch labels
-      const labelList: ListResult<Label> = await ModelAPI.getList({
-        modelType: Label,
-        query: {},
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          name: true,
-          color: true,
-          isArchived: true,
-        },
-        sort: {
-          name: SortOrder.Ascending,
-        },
-      });
-
-      if (labelList.data) {
-        setLabelDropdownOptions(
-          ArchivedValuePicker.getPickerOptions({
-            values: labelList.data,
-            options: DropdownUtil.getDropdownOptionsFromEntityArray({
-              array: labelList.data,
-              labelField: "name",
-              valueField: "_id",
-            }),
-            keptIds: keptArchivedIds(labelList.data),
-          }),
-        );
-      }
-
       /*
-       * Owners are picked with the people picker, which searches the
-       * project's people and teams itself.
+       * The on-call policies and labels a criteria sets are not read here:
+       * their pickers search the server and read the ones the criteria hold
+       * by their ids (CriteriaRecordPicker, #10690). The form read the
+       * project's first 10,000 of each every time it opened, only to name
+       * the picks. Owners are picked with the people picker, which searches
+       * the project's people and teams itself.
        */
 
       // Fetch users
@@ -761,7 +727,7 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
     /*
      * A new monitor's criteria nobody has worked on yet start afresh for
      * the type on screen: a recipe's rule, untouched (seeded here, or
-     * before a walk back to Monitor Info remounted this form), whatever the
+     * before a walk back to What to Monitor remounted this form), whatever the
      * type now is; and, for a telemetry monitor, the empty criteria a link
      * hands in with only a query, or another type's out-of-the-box
      * criteria. The repair below would keep such a rule's filters, half
@@ -832,6 +798,8 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
         seedOptions: {
           ...criteriaSeedIds,
           monitorName: props.monitorName || "",
+          // The language seedNewMonitorSteps wrote the defaults' words in.
+          translator: translator,
         },
       });
 
@@ -891,7 +859,7 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
   }, [hasLoadedOptions, isLoading, isDefaultMonitorStatusMissing]);
 
   if (isLoading) {
-    return <ComponentLoader></ComponentLoader>;
+    return <CardListSkeleton count={2} lines={3} />;
   }
 
   /*
@@ -968,6 +936,17 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
 
   return (
     <div>
+      {/*
+       * A step that needs a one-time code (#9759), or whose request body is
+       * a JSON array, a single value or text (#10788), fails on a custom
+       * probe too old for it: said here, where the step is written, of the
+       * probes that would check it.
+       */}
+      <ProbesTooOldWarning
+        monitorSteps={monitorSteps}
+        monitorType={props.monitorType}
+        probeIds={props.testProbeIds || []}
+      />
       {monitorSteps?.data?.monitorStepsInstanceArray?.map(
         (i: MonitorStep, index: number) => {
           return (
@@ -979,8 +958,6 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
               monitorStatusDropdownOptions={monitorStatusDropdownOptions}
               incidentSeverityDropdownOptions={incidentSeverityDropdownOptions}
               alertSeverityDropdownOptions={alertSeverityDropdownOptions}
-              onCallPolicyDropdownOptions={onCallPolicyDropdownOptions}
-              labelDropdownOptions={labelDropdownOptions}
               userDropdownOptions={userDropdownOptions}
               incidentRoleOptions={incidentRoleOptions}
               value={i}
@@ -999,6 +976,9 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
               }}
               offerRecipes={isNewMonitor}
               showErrors={Boolean(error)}
+              testProbeIds={props.testProbeIds}
+              monitorLabels={props.monitorLabels}
+              isAddressAskedFirst={props.isAddressAskedFirst}
               /*
                * onDelete={() => {
                *     // remove the criteria filter

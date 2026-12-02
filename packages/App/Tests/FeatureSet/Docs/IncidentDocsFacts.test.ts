@@ -602,27 +602,83 @@ describe("every menu path the incident pages give is in that menu", () => {
     expect(paths().length).toBeGreaterThan(40);
   });
 
-  it("resolves each one to a section and its page", () => {
+  it("resolves each one to a section and its page (or consolidated Settings tab)", () => {
+    const readTabs: (file: string) => Array<string> = (
+      file: string,
+    ): Array<string> => {
+      return Array.from(readSource(file).matchAll(/name:\s*"([^"]+)"/g)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      );
+    };
+
+    const consolidatedSettingsTabsByRoot: Record<
+      string,
+      Record<string, Array<string>>
+    > = {
+      Incidents: {
+        "States & Severities": readTabs(
+          "Pages/Incidents/Settings/IncidentLifecycleSettings.tsx",
+        ),
+        "Templates & Notes": readTabs(
+          "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+        ),
+        "Fields & Workflow": readTabs(
+          "Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings.tsx",
+        ),
+      },
+      Alerts: {
+        "States & Severities": readTabs(
+          "Pages/Alerts/Settings/AlertLifecycleSettings.tsx",
+        ),
+        "Templates & Fields": readTabs(
+          "Pages/Alerts/Settings/AlertTemplatesAndFieldsSettings.tsx",
+        ),
+      },
+    };
     const unresolved: Array<string> = [];
 
     for (const found of paths()) {
-      const sections: Array<MenuSection> = (
-        MENUS[found.segments[0] as string] as MenuReader
-      )();
+      const root: string = found.segments[0] as string;
+      const sections: Array<MenuSection> = (MENUS[root] as MenuReader)();
       const rest: Array<string> = found.segments.slice(1);
       const asSection: MenuSection | undefined = sections.find(
         (candidate: MenuSection): boolean => {
           return candidate.title === rest[0];
         },
       );
-      const resolves: boolean = asSection
-        ? rest.length === 1 || asSection.items.includes(rest[1] as string)
-        : rest.length === 1 &&
-          sections.some((candidate: MenuSection): boolean => {
-            return candidate.items.includes(rest[0] as string);
-          });
+      const tabsByPage: Record<string, Array<string>> | undefined =
+        consolidatedSettingsTabsByRoot[root];
+      const allConsolidatedTabs: Array<string> = tabsByPage
+        ? Object.values(tabsByPage).flat()
+        : [];
+      let resolves: boolean = false;
 
-      if (!resolves || rest.length > 2) {
+      if (asSection) {
+        if (rest.length === 1) {
+          resolves = true;
+        } else if (rest.length === 2) {
+          resolves =
+            asSection.items.includes(rest[1] as string) ||
+            (asSection.title === "Settings" &&
+              allConsolidatedTabs.includes(rest[1] as string));
+        } else if (rest.length === 3) {
+          const pageTitle: string = rest[1] as string;
+          const tabTitle: string = rest[2] as string;
+
+          resolves =
+            asSection.title === "Settings" &&
+            asSection.items.includes(pageTitle) &&
+            Boolean(tabsByPage?.[pageTitle]?.includes(tabTitle));
+        }
+      } else if (rest.length === 1) {
+        resolves = sections.some((candidate: MenuSection): boolean => {
+          return candidate.items.includes(rest[0] as string);
+        });
+      }
+
+      if (!resolves) {
         unresolved.push(`${found.page}: ${found.segments.join(" → ")}`);
       }
     }
@@ -751,9 +807,11 @@ describe("Create from Template with no templates", () => {
   it("opens the No Incident Templates dialog, which says where templates are made", () => {
     expect(table).toContain('title="No Incident Templates"');
     expect(table).toContain(
-      "Create them in Incidents → Settings → Incident Templates.",
+      "Create them in Incidents → Settings → Templates & Notes.",
     );
-    expect(table).toContain("RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES]");
+    expect(table).toContain(
+      "RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]",
+    );
   });
 
   it("has a Create Template button that goes to that page", () => {

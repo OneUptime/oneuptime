@@ -12,21 +12,30 @@
  * Compile workflow to running it where the frontends are installed.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const yaml = require("js-yaml");
 
 const {
+  FRONTENDS,
   GZIP_LEVEL,
   PAGES,
+  WARNING_HEADROOM_SHARE,
   describe: describeResult,
+  describeSingleCopies,
+  escapeAnnotation,
   firstLoadOutputs,
   heaviest,
   measurePage,
   outputFor,
+  report,
+  singleCopies,
+  warnNearCeiling,
   weightKey,
 } = require("../../packages/Common/Scripts/first-load-budgets.js");
+const { seededRandom } = require("./Utils/SeededRandom");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const FEATURE_SETS = path.join(REPO_ROOT, "packages", "App", "FeatureSet");
@@ -135,6 +144,25 @@ function gzipped(file) {
   return zlib.gzipSync(contentsOf(file), { level: GZIP_LEVEL }).length;
 }
 
+/*
+ * Each output as 64 KiB that gzip cannot shrink, the same every run: a page
+ * large enough that 1% of its ceiling is hundreds of bytes. The bytes are
+ * SHA-256 digests of the file's name and a block number, one after another:
+ * no generator of the test's own (SeededRandomGuard), and a .js suite with
+ * no transform cannot import Tests/Helpers/SeededRandom.ts.
+ */
+function largeContentsOf(file) {
+  const blocks = [];
+
+  for (let block = 0; block < (64 * 1024) / 32; block++) {
+    blocks.push(
+      crypto.createHash("sha256").update(`${file}\n${block}`).digest(),
+    );
+  }
+
+  return Buffer.concat(blocks);
+}
+
 describe("the outputs a page loads first", () => {
   test("are the entry, the page's chunk and what they import statically, transitively", () => {
     expect(
@@ -202,7 +230,45 @@ describe("a page's measure", () => {
       outputs: loaded,
       bytes,
       over: false,
+      headroom: 0,
+      nearCeiling: true,
       heaviest: [],
+    });
+  });
+
+  test("says what is left under the ceiling, and whether that is less than 1% of it", () => {
+    expect(WARNING_HEADROOM_SHARE).toBe(0.01);
+
+    const at = (ceiling) => {
+      return measurePage(METAFILE, { ...page, ceiling }, largeContentsOf);
+    };
+    const large = at(1).bytes;
+
+    // Half the ceiling left, and 2% of it: not close.
+    expect(at(large * 2)).toMatchObject({
+      headroom: large,
+      nearCeiling: false,
+    });
+    expect(at(Math.floor(large / 0.98)).nearCeiling).toBe(false);
+
+    // Half a per cent of it left: close, and still under it.
+    expect(at(Math.ceil(large / 0.995))).toMatchObject({
+      over: false,
+      nearCeiling: true,
+    });
+
+    // Exactly at the ceiling: nothing left, and not over it.
+    expect(at(large)).toMatchObject({
+      headroom: 0,
+      over: false,
+      nearCeiling: true,
+    });
+
+    // Over it: a failure, not a warning.
+    expect(at(large - 1)).toMatchObject({
+      headroom: -1,
+      over: true,
+      nearCeiling: false,
     });
   });
 
@@ -231,8 +297,15 @@ describe("a page's measure", () => {
       contentsOf,
     );
 
-    expect(describeResult({ ...under, bytes: 2048, outputs: loaded })).toBe(
-      "Accounts sign-in (/accounts/login): 2.0 KiB gzipped in 4 files, ceiling 10.0 KiB",
+    expect(
+      describeResult({
+        ...under,
+        bytes: 2048,
+        headroom: 8 * 1024,
+        outputs: loaded,
+      }),
+    ).toBe(
+      "Accounts sign-in (/accounts/login): 2.0 KiB gzipped in 4 files, ceiling 10.0 KiB, 8.0 KiB under it",
     );
 
     // Over a ceiling of one byte, read as 1.5 KiB against 1 KiB.
@@ -247,6 +320,90 @@ describe("a page's measure", () => {
     expect(lines[2]).toBe("         8.8 KiB  moment-timezone");
     expect(lines[lines.length - 1]).toMatch(
       /import\(\) it where it is used\), or raise the ceiling in packages\/Common\/Scripts\/first-load-budgets\.js, saying when and why\.$/,
+    );
+  });
+});
+
+describe("a page close to its ceiling", () => {
+  // As measurePage reads a page: what report and the warning are handed.
+  const result = (overrides) => {
+    return {
+      frontend: "Accounts",
+      page: "sign-up (/accounts/register)",
+      route: "src/Pages/Register.tsx",
+      ceiling: 770 * 1024,
+      outputs: ["public/dist/Index.js"],
+      heaviest: [],
+      ...overrides,
+    };
+  };
+
+  const near = result({
+    bytes: 768 * 1024,
+    headroom: 2 * 1024,
+    over: false,
+    nearCeiling: true,
+  });
+  const roomy = result({
+    page: "sign-in (/accounts/login)",
+    bytes: 700 * 1024,
+    headroom: 70 * 1024,
+    over: false,
+    nearCeiling: false,
+  });
+  const over = result({
+    frontend: "StatusPage",
+    page: "a status page",
+    bytes: 771 * 1024,
+    headroom: -1024,
+    over: true,
+    nearCeiling: false,
+    heaviest: [{ name: "moment-timezone", bytes: 9000 }],
+  });
+
+  test("warns as a GitHub annotation, saying what is left and what to do", () => {
+    expect(warnNearCeiling(near)).toBe(
+      "::warning title=First-load budget::Accounts sign-up (/accounts/register) is 2.0 KiB under its ceiling of 770.0 KiB, less than 1%25 of it: the next change that adds to what it loads first fails the Compile workflow. Keep what the page does not draw out of its static imports (import() it where it is used), as packages/Common/Scripts/first-load-budgets.js says beside its ceiling.",
+    );
+  });
+
+  test("escapes what a workflow command would read as its own: a per cent sign and a line break", () => {
+    expect(escapeAnnotation("1% of it\r\nleft, 100%")).toBe(
+      "1%25 of it%0D%0Aleft, 100%25",
+    );
+    expect(escapeAnnotation("nothing to escape")).toBe("nothing to escape");
+  });
+
+  test("the run prints a line for each page, then a warning for each page close to its ceiling, and passes", () => {
+    expect(report([roomy, near])).toEqual({
+      lines: [
+        describeResult(roomy),
+        describeResult(near),
+        warnNearCeiling(near),
+      ],
+      failed: false,
+    });
+  });
+
+  test("a page over its ceiling fails the run, and is not warned of besides", () => {
+    const run = report([near, over]);
+
+    expect(run.failed).toBe(true);
+    expect(run.lines).toEqual([
+      describeResult(near),
+      describeResult(over),
+      warnNearCeiling(near),
+    ]);
+    expect(run.lines[1]).toContain("OVER by 1.0 KiB.");
+  });
+
+  test("pages with room to spare print their lines alone", () => {
+    expect(report([roomy])).toEqual({
+      lines: [describeResult(roomy)],
+      failed: false,
+    });
+    expect(describeResult(roomy)).toBe(
+      "Accounts sign-in (/accounts/login): 700.0 KiB gzipped in 1 files, ceiling 770.0 KiB, 70.0 KiB under it",
     );
   });
 });
@@ -297,6 +454,240 @@ describe("what an input weighs toward", () => {
   });
 });
 
+/*
+ * Each frontend's bundle holds one copy of each package its code imports
+ * (issue #9335): a public dashboard carried recharts twice, Common's copy
+ * for Common's charts and the Dashboard's for its widgets.
+ */
+describe("a frontend's copies of a package", () => {
+  // A public dashboard's build, with recharts and @babel/runtime twice.
+  const TWICE = {
+    inputs: {
+      "../../../Common/UI/Components/Charts/ChartLibrary/LineChart/LineChart.tsx":
+        {
+          imports: [
+            { path: "../../../Common/node_modules/recharts/es6/index.js" },
+          ],
+        },
+      "../Dashboard/src/Components/Dashboard/Components/DashboardLogChartComponent.tsx":
+        {
+          imports: [
+            { path: "../Dashboard/node_modules/recharts/es6/index.js" },
+          ],
+        },
+      "../Dashboard/node_modules/jspdf/dist/jspdf.es.min.js": {
+        imports: [
+          {
+            path: "../Dashboard/node_modules/@babel/runtime/helpers/esm/typeof.js",
+          },
+        ],
+      },
+      "../../../Common/node_modules/react-big-calendar/dist/index.js": {
+        imports: [
+          {
+            path: "../../../Common/node_modules/@babel/runtime/helpers/esm/extends.js",
+          },
+        ],
+      },
+    },
+    outputs: {
+      "public/dist/Index.js": output({
+        inputs: {
+          "../../../Common/node_modules/recharts/es6/index.js": {
+            bytesInOutput: 291942,
+          },
+          "../Dashboard/node_modules/recharts/es6/index.js": {
+            bytesInOutput: 291430,
+          },
+          "../Dashboard/node_modules/@babel/runtime/helpers/esm/typeof.js": {
+            bytesInOutput: 2355,
+          },
+          "../../../Common/node_modules/@babel/runtime/helpers/esm/extends.js":
+            { bytesInOutput: 6042 },
+        },
+      }),
+    },
+  };
+
+  // As the run reads them, from each install's package.json.
+  const VERSIONS = {
+    "../../../Common/node_modules recharts": "3.8.1",
+    "../Dashboard/node_modules recharts": "3.9.0",
+    "../../../Common/node_modules @babel/runtime": "7.28.4",
+    "../Dashboard/node_modules @babel/runtime": "7.29.2",
+  };
+
+  const versionOf = (install, name) => {
+    return VERSIONS[`${install} ${name}`] || null;
+  };
+
+  const twice = singleCopies("PublicDashboard", TWICE, versionOf);
+  const once = singleCopies(
+    "Accounts",
+    {
+      inputs: {},
+      outputs: {
+        "public/dist/Index.js": output({
+          inputs: {
+            "../../../Common/node_modules/recharts/es6/index.js": {
+              bytesInOutput: 291942,
+            },
+          },
+        }),
+      },
+    },
+    versionOf,
+  );
+
+  test("are each package from two installs, and whether its own code imports it from more than one, with each copy's version", () => {
+    expect(twice.frontend).toBe("PublicDashboard");
+    expect(twice.twice).toEqual([
+      {
+        name: "recharts",
+        installs: [
+          {
+            install: "../../../Common/node_modules",
+            bytes: 291942,
+            importedByOwnCode: true,
+            version: "3.8.1",
+          },
+          {
+            install: "../Dashboard/node_modules",
+            bytes: 291430,
+            importedByOwnCode: true,
+            version: "3.9.0",
+          },
+        ],
+      },
+    ]);
+    expect(
+      twice.alsoTwice.map((bundled) => {
+        return bundled.name;
+      }),
+    ).toEqual(["@babel/runtime"]);
+    expect(once).toEqual({ frontend: "Accounts", twice: [], alsoTwice: [] });
+  });
+
+  test("a package its code imports from two installs reads as a failure that says what to do", () => {
+    const lines = describeSingleCopies(twice);
+
+    expect(lines).toHaveLength(2);
+    expect(lines[0].split("\n")[0]).toBe(
+      "PublicDashboard bundles recharts twice, and its own code imports it from more than one install: 3.8.1 (285.1 KiB) from ../../../Common/node_modules and 3.9.0 (284.6 KiB) from ../Dashboard/node_modules, before gzip.",
+    );
+    expect(lines[0].split("\n")[1]).toContain(
+      "Run npm update recharts where the copy is older, so one version serves both",
+    );
+    expect(lines[0]).toContain("packages/Common/UI/esbuild-single-copy.js");
+    // A second copy only a package brings is listed, not failed.
+    expect(lines[1]).toBe(
+      "  Packages of its own install also bring a second copy of @babel/runtime: 7.28.4 (5.9 KiB) from ../../../Common/node_modules and 7.29.2 (2.3 KiB) from ../Dashboard/node_modules.",
+    );
+  });
+
+  test("one copy of each reads as one line, and a copy whose version cannot be read is named without one", () => {
+    expect(describeSingleCopies(once)).toEqual([
+      "Accounts bundles one copy of each package its code imports.",
+    ]);
+
+    const unversioned = singleCopies("PublicDashboard", TWICE);
+
+    expect(describeSingleCopies(unversioned)[0].split("\n")[0]).toBe(
+      "PublicDashboard bundles recharts twice, and its own code imports it from more than one install: (285.1 KiB) from ../../../Common/node_modules and (284.6 KiB) from ../Dashboard/node_modules, before gzip.",
+    );
+  });
+
+  test("three copies read as three times", () => {
+    const thrice = singleCopies("PublicDashboard", {
+      inputs: {
+        "src/A.tsx": {
+          imports: [{ path: "node_modules/use-async-effect/index.js" }],
+        },
+        "../Dashboard/src/B.tsx": {
+          imports: [
+            { path: "../Dashboard/node_modules/use-async-effect/index.js" },
+          ],
+        },
+      },
+      outputs: {
+        "public/dist/Index.js": output({
+          inputs: {
+            "node_modules/use-async-effect/index.js": { bytesInOutput: 300 },
+            "../Dashboard/node_modules/use-async-effect/index.js": {
+              bytesInOutput: 300,
+            },
+            "../../../Common/node_modules/use-async-effect/index.js": {
+              bytesInOutput: 300,
+            },
+          },
+        }),
+      },
+    });
+
+    expect(thrice.twice).toHaveLength(1);
+    expect(describeSingleCopies(thrice)[0]).toMatch(
+      /^PublicDashboard bundles use-async-effect 3 times, /,
+    );
+  });
+
+  test("the run fails on a package a frontend's code imports twice, after the pages' lines, and not on a second copy a package brings", () => {
+    const page = {
+      frontend: "PublicDashboard",
+      page: "a public dashboard",
+      route: "src/Pages/AllPages.tsx",
+      ceiling: 1310 * 1024,
+      bytes: 1200 * 1024,
+      headroom: 110 * 1024,
+      outputs: ["public/dist/Index.js"],
+      over: false,
+      nearCeiling: false,
+      heaviest: [],
+    };
+    const onlyAPackagesCopy = { ...twice, twice: [] };
+
+    expect(report([page], [twice, once])).toEqual({
+      lines: [
+        describeResult(page),
+        ...describeSingleCopies(twice),
+        ...describeSingleCopies(once),
+      ],
+      failed: true,
+    });
+    expect(report([page], [onlyAPackagesCopy, once]).failed).toBe(false);
+    expect(report([page], [once])).toEqual({
+      lines: [describeResult(page), ...describeSingleCopies(once)],
+      failed: false,
+    });
+  });
+});
+
+describe("the frontends the run checks for their copies", () => {
+  test("are every frontend built from the shared esbuild config, the pages' among them", () => {
+    const sharedConfig = fs
+      .readdirSync(FEATURE_SETS)
+      .filter((frontend) => {
+        const config = path.join(FEATURE_SETS, frontend, "esbuild.config.js");
+
+        return (
+          fs.existsSync(config) &&
+          /require\("Common\/UI\/esbuild-config"\)/.test(
+            fs.readFileSync(config, "utf8"),
+          )
+        );
+      })
+      .sort();
+
+    expect([...FRONTENDS].sort()).toEqual(sharedConfig);
+    expect(FRONTENDS).toEqual(
+      expect.arrayContaining(
+        PAGES.map((page) => {
+          return page.frontend;
+        }),
+      ),
+    );
+  });
+});
+
 describe("the pages the budget holds", () => {
   test("are the public frontends' sign-in and sign-up, a status page and a public dashboard", () => {
     expect(
@@ -306,7 +697,7 @@ describe("the pages the budget holds", () => {
     ).toEqual([
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
-      "StatusPage src/Pages/AllPages.tsx",
+      "StatusPage src/Pages/Overview/Overview.tsx",
       "PublicDashboard src/Pages/AllPages.tsx",
     ]);
   });
@@ -339,7 +730,7 @@ describe("compile.yml's compile-frontends job", () => {
     expect(budget).toBeGreaterThan(-1);
   });
 
-  test("runs it once every frontend it builds is installed, and Dashboard, whose sources Public Dashboard imports", () => {
+  test("runs it once every frontend it builds is installed, Dashboard among them, whose sources Public Dashboard imports", () => {
     const installed = steps
       .slice(0, budget)
       .map((step) => {
@@ -347,17 +738,13 @@ describe("compile.yml's compile-frontends job", () => {
       })
       .filter(Boolean);
 
+    expect(FRONTENDS).toContain("Dashboard");
     expect(installed).toEqual(
       expect.arrayContaining([
         "packages/Common",
-        "packages/App/FeatureSet/Dashboard",
-        ...Array.from(
-          new Set(
-            PAGES.map((page) => {
-              return `packages/App/FeatureSet/${page.frontend}`;
-            }),
-          ),
-        ),
+        ...FRONTENDS.map((frontend) => {
+          return `packages/App/FeatureSet/${frontend}`;
+        }),
       ]),
     );
   });

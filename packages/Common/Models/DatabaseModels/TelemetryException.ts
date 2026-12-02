@@ -11,6 +11,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -116,6 +117,27 @@ import DatabaseServer from "./DatabaseServer";
 @Index(["projectId", "fingerprint"], {
   where: '"mergedIntoTelemetryExceptionId" IS NOT NULL',
 })
+/*
+ * The former fingerprints of an exception (#10619) and the exceptions a
+ * scrub rule split from one (#10618), by its id: what deleting it reads, and
+ * what an unmerge brings back with it. Partial, so each holds those few rows.
+ */
+@Index(["formerFingerprintOfTelemetryExceptionId"], {
+  where: '"formerFingerprintOfTelemetryExceptionId" IS NOT NULL',
+})
+@Index(["splitFromTelemetryExceptionId"], {
+  where: '"splitFromTelemetryExceptionId" IS NOT NULL',
+})
+/*
+ * What an exception group's first occurrence gives it - its type, message
+ * and stack trace, when and in which release and environment it was first
+ * and last seen, how many times - a create gives (ServerOwned.AfterCreate):
+ * ingest, which makes nearly every group and writes them with its own SQL,
+ * or a create through the API that starts a group, as the exception pages'
+ * end-to-end suite does. Ingest moves the counts and times on from there.
+ * Whether a group is resolved or archived is a person's and OneUptime's both
+ * (ServerOwned.Shared, #10052).
+ */
 export default class TelemetryException extends DatabaseBaseModel {
   @ColumnAccessControl({
     create: [
@@ -297,10 +319,17 @@ export default class TelemetryException extends DatabaseBaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.VeryLongText,
-    canReadOnRelationQuery: false,
+    /*
+     * Readable through a relation, with the type: together they name the
+     * exception an activity entry was merged into or out of
+     * (EXCEPTION_ACTIVITY_SELECT). Only the exception's own activity and its
+     * merged-into link join to it, both read by exactly the exception's readers.
+     */
+    canReadOnRelationQuery: true,
     title: "Exception Message",
     description: "Exception message that was thrown by the telemetry service",
     example: "NullPointerException: Cannot read property 'id' of null",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -339,6 +368,7 @@ export default class TelemetryException extends DatabaseBaseModel {
       "Stack trace of the exception that was thrown by the telemetry service",
     example:
       "at getUserData (/app/src/services/user.js:42:15)\nat processRequest (/app/src/controllers/user.js:89:20)",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -371,11 +401,19 @@ export default class TelemetryException extends DatabaseBaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.VeryLongText,
-    canReadOnRelationQuery: false,
+    /*
+     * Readable through a relation, with the message: together they name the
+     * exception an activity entry was merged into or out of
+     * (EXCEPTION_ACTIVITY_SELECT). Only the exception's own activity and its
+     * merged-into link join to it, both read by exactly the exception's readers.
+     * Its stack trace and fingerprint stay off relations.
+     */
+    canReadOnRelationQuery: true,
     title: "Exception Type",
     description:
       "Type of the exception that was thrown by the telemetry service",
     example: "NullPointerException",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -518,88 +556,6 @@ export default class TelemetryException extends DatabaseBaseModel {
     ],
   })
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.CreateTelemetryException,
-    ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.TelemetryAdmin,
-      Permission.TelemetryMember,
-      Permission.TelemetryViewer,
-      Permission.ReadTelemetryException,
-    ],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.EditTelemetryException,
-    ],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.CreateTelemetryException,
-    ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.TelemetryAdmin,
-      Permission.TelemetryMember,
-      Permission.TelemetryViewer,
-      Permission.ReadTelemetryException,
-    ],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.EditTelemetryException,
-    ],
-  })
-  @TableColumn({
     required: false,
     type: TableColumnType.Date,
     title: "Marked as Resolved At",
@@ -679,6 +635,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "First Seen At",
     description: "When the earliest occurrence of this exception happened.",
     example: "2025-12-10T08:15:00.000Z",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Date,
@@ -715,6 +672,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     title: "Last Seen At",
     description: "When the latest occurrence of this exception happened.",
     example: "2025-12-12T16:20:00.000Z",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Date,
@@ -1082,6 +1040,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1121,6 +1080,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1173,6 +1133,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     type: TableColumnType.Number,
     defaultValue: 1,
     example: 42,
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Number,
@@ -1212,6 +1173,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "The service version / release in which this exception was first observed",
     example: "v1.2.3",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -1250,6 +1212,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "The most recent service version / release in which this exception was observed",
     example: "v1.4.0",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -1288,6 +1251,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     description:
       "Deployment environment from deployment.environment resource attribute",
     example: "production",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -1581,6 +1545,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     required: false,
     type: TableColumnType.Date,
     example: "2026-01-01T00:00:00.000Z",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -1622,6 +1587,7 @@ export default class TelemetryException extends DatabaseBaseModel {
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     example: "v1.4.0",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     nullable: true,
@@ -1867,4 +1833,163 @@ export default class TelemetryException extends DatabaseBaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public mergedByUserId?: ObjectID = undefined;
+
+  /*
+   * AN EXCEPTION'S FORMER FINGERPRINT (#10619).
+   *
+   * Set on a row that is no exception of its own, only the fingerprint an
+   * exception had before OneUptime moved it to a private one: a scrub rule
+   * hid part of the text its old fingerprint was an unkeyed hash of, so
+   * whoever read that fingerprint could hash guesses at the hidden value
+   * (TelemetryExceptionRekey). The row keeps the old fingerprint as a merged
+   * alias of the exception's group - merged into the exception, or into the
+   * one it was merged into - so the occurrences recorded under it before
+   * the move, which keep it in ClickHouse, are still that exception's. It
+   * is never listed, merged or unmerged on its own, and goes with its
+   * exception when that one is deleted. Only OneUptime writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+      Permission.ReadTelemetryException,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "formerFingerprintOfTelemetryExceptionId",
+    type: TableColumnType.Entity,
+    modelType: TelemetryException,
+    title: "Former Fingerprint Of Exception",
+    description:
+      "The exception whose former fingerprint this row keeps. OneUptime moved that exception to a private fingerprint because a scrub rule hid part of what its old one was made from; its occurrences recorded before the move keep the old one and count there.",
+  })
+  @ManyToOne(
+    () => {
+      return TelemetryException;
+    },
+    {
+      eager: false,
+      nullable: true,
+      // The former fingerprint goes with its exception.
+      onDelete: "CASCADE",
+      orphanedRowAction: "delete",
+    },
+  )
+  @JoinColumn({ name: "formerFingerprintOfTelemetryExceptionId" })
+  public formerFingerprintOfTelemetryException?: TelemetryException = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+      Permission.ReadTelemetryException,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Former Fingerprint Of Exception ID",
+    description:
+      "ID of the exception whose former fingerprint this row keeps. Empty for an exception of its own.",
+    example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public formerFingerprintOfTelemetryExceptionId?: ObjectID = undefined;
+
+  /*
+   * THE EXCEPTION A SCRUB RULE SPLIT THIS ONE FROM (#10618).
+   *
+   * Before #10434 the logs ingest grouped an exception found in a log by
+   * the text the scrub rules left, so a rule that hid part of it split it:
+   * the rule's occurrences made this exception, while the one they were
+   * counted in before kept the rest. Ingest records the pair once it sees
+   * it - an occurrence that lands here under the text the rules left while
+   * an exception exists under what it said as it arrived - and the page
+   * offers to merge the two, the older one kept. Nothing is merged without
+   * a person. Only OneUptime writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+      Permission.ReadTelemetryException,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "splitFromTelemetryExceptionId",
+    type: TableColumnType.Entity,
+    modelType: TelemetryException,
+    title: "Split From Exception",
+    description:
+      "The exception a scrub rule split this one from, in a version of OneUptime before scrub rules stopped splitting exceptions. Its occurrences were counted there before the rule.",
+  })
+  @ManyToOne(
+    () => {
+      return TelemetryException;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "splitFromTelemetryExceptionId" })
+  public splitFromTelemetryException?: TelemetryException = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.TelemetryAdmin,
+      Permission.TelemetryMember,
+      Permission.TelemetryViewer,
+      Permission.ReadTelemetryException,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Split From Exception ID",
+    description:
+      "ID of the exception a scrub rule split this one from. Empty for an exception no rule split.",
+    example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public splitFromTelemetryExceptionId?: ObjectID = undefined;
 }

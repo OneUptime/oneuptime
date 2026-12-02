@@ -1,6 +1,6 @@
 # Stati della manutenzione
 
-Ogni evento di manutenzione programmata si trova in un solo **stato**: a che punto è il lavoro, da pianificato ad approvato. Gli stati decidono cosa fa OneUptime con l'evento: quando i suoi monitor smettono di essere controllati, cosa mostrano le vostre pagine di stato, quando si fermano i suoi promemoria. Questa pagina tratta i quattro stati con cui parte ogni progetto, cosa sposta un evento dall'uno all'altro e come aggiungere passi vostri.
+Ogni evento di manutenzione si trova in un solo **stato**: a che punto è il lavoro, da pianificato ad approvato. Gli stati decidono cosa fa OneUptime con l'evento: quando i suoi monitor smettono di essere controllati, cosa mostrano le vostre pagine di stato, quando si fermano i suoi promemoria. Questa pagina tratta i quattro stati con cui parte ogni progetto, cosa sposta un evento dall'uno all'altro e come aggiungere passi vostri.
 
 :::cards
 - [Gli stati iniziali](#gli-stati-iniziali): Programmato, In corso, Terminato e Completato.
@@ -37,7 +37,7 @@ flowchart TB
 Il modello `ScheduledMaintenanceState` ha `name`, `description`, `color` e `order`, più quattro flag: `isScheduledState`, `isOngoingState`, `isEndedState` e `isResolvedState`. OneUptime legge i flag e l'ordine, mai il nome, quindi potete rinominare **Completato** in «Approvato» senza rompere nulla.
 
 > [!TIP]
-> L'elenco si trova in **Manutenzione programmata → Impostazioni → Stato evento**. **Impostazioni** parte chiusa nel menu laterale: apritela prima.
+> L'elenco si trova in **Manutenzione programmata → Impostazioni → Stato della manutenzione**. **Impostazioni** parte chiusa nel menu laterale: apritela prima.
 
 ## Gli stati iniziali
 
@@ -72,9 +72,9 @@ I pulsanti dell'intestazione prendono il nome dai vostri stati. Finché l'evento
 
 Un evento si avvia quando passa da uno stato in cui è in attesa a **In corso**, oppure direttamente a uno stato vostro posto tra **In corso** e **Terminato**. Allora:
 
-- **I suoi monitor smettono di essere controllati** e passano al suo **Cambia lo stato del monitor in**, se ne ha uno. Anche un monitor che aggiungete all'evento mentre è in corso cambia.
+- **I suoi monitor smettono di essere controllati** e passano al suo **Cambia lo stato del monitor in**, se ne ha uno, a meno che un incidente dichiarato a mano o un altro evento ne trattenga uno in uno stato più grave. Anche un monitor che aggiungete all'evento mentre è in corso cambia. Se non ne ha uno, mantengono il loro stato, e il loro tempo di attività, le loro pagine di stato e i loro SLO escludono quel tempo fino alla fine dell'evento.
 - **Le sue pagine di stato lo elencano come in corso**, e i suoi iscritti vengono avvisati: alla sua ora se **Quando l'evento inizia** è attivo, e a mano come dice **Notifica gli iscritti alla pagina di stato** nella finestra di dialogo.
-- **I suoi proprietari vengono avvisati**, se hanno attivato la notifica di cambio di stato, e l'evento compare in **Eventi in corso**.
+- **I suoi proprietari vengono avvisati**, se hanno attivato la notifica di cambio di stato, e l'evento compare in **Eventi di manutenzione in corso**.
 
 Un evento termina quando passa da uno stato in cui è in corso a **Terminato**, **Completato** o a uno stato vostro posto dopo **Terminato**. Allora i suoi monitor tornano a essere controllati e tornano «operativi», a meno che un altro evento in corso li trattenga ancora, e i suoi iscritti vengono avvisati allo stesso modo: alla sua ora se **Quando l'evento termina** è attivo, e a mano come dice la finestra di dialogo.
 
@@ -91,7 +91,7 @@ L'avviso indica l'ora pianificata e lo stato che l'evento non ha ancora raggiunt
 
 ## L'ordine è obbligatorio
 
-Ogni cambio di stato viene controllato rispetto all'elenco, chiunque lo faccia: la dashboard, Slack, Microsoft Teams, l'API, Terraform, un workflow o OneUptime stesso.
+Ogni cambio di stato viene controllato rispetto all'elenco, chiunque lo faccia: la dashboard, Slack, Microsoft Teams, l'API, Terraform, un flusso di lavoro o OneUptime stesso.
 
 - **I passi indietro vengono rifiutati**, con un messaggio che nomina entrambi gli stati: "Scheduled Maintenance cannot transition to Scheduled state from Ongoing state because Scheduled is before Ongoing in the order of scheduled maintenance states."
 - **Passare allo stato in cui si trova già viene rifiutato**: "Scheduled Maintenance state cannot be same as previous state."
@@ -106,11 +106,11 @@ Uno stato che aggiungete è un passo che il vostro team attraversa e che i quatt
 :::steps
 ### Aprire l'elenco degli stati
 
-Andate in **Manutenzione programmata → Impostazioni → Stato evento**. La scheda **Pianificato Manutenzione Stati** elenca i vostri stati nel loro ordine. Ogni riga mostra il colore e il nome, come conta un evento che vi si trova (colonna **Conta come**) e la descrizione.
+Andate in **Manutenzione programmata → Impostazioni → Stato della manutenzione**. La scheda **Stati della manutenzione programmata** elenca i vostri stati nel loro ordine. Ogni riga mostra il colore e il nome, come conta un evento che vi si trova (colonna **Conta come**) e la descrizione.
 
 ### Creare lo stato
 
-Fate clic su **Crea: Pianificato Manutenzione Stato** e compilate **Nome**, **Descrizione** e **Colore**. Il nuovo stato viene aggiunto subito sopra lo stato completato.
+Fate clic su **Crea: Stato della manutenzione programmata** e compilate **Nome**, **Descrizione** e **Colore**. Il nuovo stato viene aggiunto subito sopra lo stato completato.
 
 ### Trascinarlo al suo posto
 
@@ -137,7 +137,7 @@ Archivia uno stato creato da te che il tuo team non deve più usare, invece di e
 
 - **Archivia** si trova nel menu **⋯** della riga. Chiede prima conferma ed elenca le misurazioni e i flussi di lavoro configurati per usare lo stato.
 - **Nessuno può più sceglierlo.** L'intestazione dell'evento, **Cambia stato**, Slack e Microsoft Teams lo escludono, e l'API, Terraform e MCP lo rifiutano. Puoi ancora filtrare gli eventi in base a esso.
-- **Gli stati archiviati sono elencati a parte**, nella sezione compressa **Stati di manutenzione pianificata archiviati** sotto la tabella. **Annulla archiviazione** ne ripristina uno com'era.
+- **Gli stati archiviati sono elencati a parte**, nella sezione compressa **Stati di manutenzione programmata archiviati** sotto la tabella. **Annulla archiviazione** ne ripristina uno com'era.
 - **I quattro stati predefiniti non possono essere archiviati**: OneUptime vi sposta gli eventi. Il loro **Archivia** è bloccato, con il motivo.
 
 ## La cronologia di stato

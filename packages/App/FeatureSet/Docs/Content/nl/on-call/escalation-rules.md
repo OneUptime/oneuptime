@@ -2,6 +2,9 @@
 
 Een bereikbaarheidsbeleid roept mensen op in niveaus. Elke escalatieregel is één niveau: wie wordt opgeroepen en hoe lang er wordt gewacht tot iemand bevestigt voordat het volgende niveau wordt opgeroepen. De regels van een beleid staan op volgorde op de pagina **Escalatieregels** ervan.
 
+> [!TIP]
+> Nieuw hier? Volg eerst de handleiding: [Opgeroepen worden via telefoon, sms of push](/docs/guides/paging).
+
 ```mermaid title="Een bereikbaarheidsbeleid roept niveau na niveau op tot iemand bevestigt"
 flowchart TB
     trigger["Incident of waarschuwing"] --> level1["Level 1 roept op"]
@@ -29,7 +32,7 @@ flowchart TB
 Wanneer u op de pagina **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid maakt, vraagt het formulier om de **Naam** en **Wie wordt als eerste opgeroepen?**. De vraag gebruikt dezelfde kiezer als **Op de hoogte stellen**: bereikbaarheidsschema's, teams en personen, zoveel als nodig. Wie u kiest, vormt de eerste escalatieregel van het beleid, **Level 1**, die **30 minuten** op een bevestiging wacht voordat het volgende niveau wordt opgeroepen.
 
 :::steps
-1. Ga naar **Bereikbaarheidsdienst** > **Bereikbaarheidsbeleid** en klik op **Bereikbaarheidsbeleid aanmaken**.
+1. Ga naar **Bereikbaarheid** > **Bereikbaarheidsbeleid** en klik op **Bereikbaarheidsbeleid aanmaken**.
 2. Vul een **Naam** in.
 3. Klik onder **Wie wordt als eerste opgeroepen?** op **Ontvanger toevoegen** en kies de bereikbaarheidsschema's, teams en personen die als eerste worden opgeroepen.
 4. Klik op **Bereikbaarheidsbeleid aanmaken**. Het nieuwe beleid opent daarna op de pagina **Escalatieregels** ervan, waar u meer niveaus kunt toevoegen.
@@ -42,7 +45,7 @@ Wanneer u op de pagina **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid maakt
 :::steps
 ### Open de escalatieregels van het beleid
 
-Open het bereikbaarheidsbeleid, kies **Escalatieregels** in het zijmenu ervan en klik op **Escalatieregel toevoegen**. Het dialoogvenster is één korte pagina.
+Open het bereikbaarheidsbeleid, kies **Escalatieregels** in het zijmenu ervan en klik op **Escalatieregel toevoegen**. Het dialoogvenster is één korte pagina. Het zegt welk niveau van het beleid de regel toevoegt.
 
 ### Kies wie op de hoogte wordt gesteld
 
@@ -58,6 +61,10 @@ Klik onder **Op de hoogte stellen** op **Ontvanger toevoegen**, zoek en kies zov
 ### Stel in hoe lang er wordt gewacht
 
 **Escaleren na (in minuten)** is hoe lang er op een bevestiging wordt gewacht voordat het volgende niveau wordt opgeroepen. Het begint op **30 minuten**; pas het aan wat bij het niveau past.
+
+![Het dialoogvenster "Escalatieregel toevoegen" van een beleid met één niveau, met "Opgeroepen na (in minuten)" omcirkeld](screen:escalation-rule-paged-after)
+
+Een regel die na de eerste wordt toegevoegd, vraagt in plaats daarvan **Opgeroepen na (in minuten)**: hoe lang het niveau ervoor op een bevestiging wacht voordat dit niveau wordt opgeroepen. Het begint op de wachttijd van dat niveau en wordt als die wachttijd opgeslagen; het nieuwe niveau wacht zelf 30 minuten totdat u er een na toevoegt. Wie regels mag toevoegen maar niet wijzigen, krijgt **Escaleren na (in minuten)**, en het dialoogvenster zegt wanneer het nieuwe niveau wordt opgeroepen.
 
 ### Geef de regel een naam, als u wilt
 
@@ -89,7 +96,7 @@ Het overzicht boven aan de pagina **Escalatieregels** toont de hele ladder: wann
 
 ### Hoe iedere persoon wordt bereikt
 
-Iedere persoon die een niveau oproept, wordt bereikt zoals diens eigen bereikbaarheidsregels voorschrijven: **Gebruikersinstellingen** > **Bereikbaarheidsregels**, met een tabblad voor incidenten, incidentepisodes, waarschuwingen en waarschuwingsepisodes, en per ernst een kaart die laat zien welke meldingsmethode na hoeveel tijd wordt geprobeerd. Een projectbeheerder kan de regels van een lid bekijken en wijzigen onder **Gebruikers** > het lid > **Bereikbaarheidsregels**. Zie [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules).
+Iedere persoon die een niveau oproept, wordt bereikt zoals diens eigen bereikbaarheidsregels voorschrijven: **Gebruikersinstellingen** > **Hoe ik bereikbaar ben**, met een tabblad voor incidenten, incidentepisodes, waarschuwingen en waarschuwingsepisodes, en per ernst een kaart die laat zien welke meldingsmethode na hoeveel tijd wordt geprobeerd. Een Projectbeheerder kan de regels van een lid bekijken en wijzigen onder **Gebruikers** > het lid > **Hoe ik bereikbaar ben**. Zie [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules).
 
 ```mermaid title="Wie een niveau oproept en hoe iedere persoon wordt bereikt"
 flowchart TB
@@ -162,16 +169,18 @@ Een oproep die niet wordt verstuurd, zegt waarom in de **Bereikbaarheidslogboeke
 - het saldo van het project kon hem niet betalen, en wie saldo kan toevoegen;
 - het kanaal staat uit in het project, en wie het kan aanzetten.
 
-De eigenaren van het project krijgen daar één keer een e-mail over, totdat het saldo is aangevuld of het kanaal weer aan staat.
+De Projecteigenaren krijgen daar één keer een e-mail over, totdat het saldo is aangevuld of het kanaal weer aan staat.
 
-Op OneUptime Cloud wordt elke SMS, oproep, WhatsApp- en Telegram-bericht betaald uit het saldo van het project op **Projectinstellingen > Meldingen > Meldingsinstellingen**: de exacte kosten gaan van het saldo af wanneer de provider het bericht aanneemt, hoeveel berichten er ook tegelijk uitgaan.
+Een oproep die de meldingsdienst van OneUptime niet kon bereiken, zegt `Could not reach the Notification service to send this (ECONNREFUSED).`, met de code van de netwerkfout tussen de haakjes. Een oproep waarvan het verzenden nooit klaar was, bijvoorbeeld omdat een server tijdens het verzenden opnieuw opstartte, zegt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Als het verzenden toch nog klaar is, vervangt het resultaat dat bericht.
+
+Op OneUptime Cloud wordt elke SMS, oproep, WhatsApp- en Telegram-bericht betaald uit het saldo van het project op **Projectinstellingen > Meldingen > Meldingskanalen**: de exacte kosten gaan van het saldo af wanneer de provider het bericht aanneemt, hoeveel berichten er ook tegelijk uitgaan.
 
 - Staat **Automatisch bijvullen** daar aan, dan voegt het bericht dat het saldo onder de drempel aantreft eerst het bedrag toe waarop automatisch bijvullen is ingesteld, en belast daarvoor de kaart van het project; berichten die het saldo op hetzelfde moment laag aantreffen, belasten de kaart één keer.
-- Mislukt die betaling (er is geen betaalmethode of de kaart is geweigerd), dan probeert automatisch bijvullen de kaart een uur later opnieuw, en **Meldingsinstellingen** meldt dat tot dan bovenaan. Handmatig saldo toevoegen, of automatisch bijvullen opnieuw opslaan, probeert het meteen.
+- Mislukt die betaling (er is geen betaalmethode of de kaart is geweigerd), dan probeert automatisch bijvullen de kaart een uur later opnieuw, en **Meldingskanalen** meldt dat tot dan bovenaan. Handmatig saldo toevoegen, of automatisch bijvullen opnieuw opslaan, probeert het meteen.
 - Oproepen blijven uitgaan op het resterende saldo zolang automatisch bijvullen de kaart niet kan belasten.
 
 > [!IMPORTANT]
-> SMS, telefoonoproepen, WhatsApp en Telegram staan uit in een nieuw project: op OneUptime Cloud wordt elk bericht betaald uit het saldo van het project, en een zelfgehoste installatie heeft eerst een Twilio-account, een sms- en belgateway of een ingestelde Telegram-bot nodig. Zolang een kanaal uit staat, kan niemand in het project er een methode op toevoegen. Alleen een projecteigenaar of iemand met de rol **Factureringsbeheerder** of de machtiging **Manage Billing** kan er een aanzetten, in de kaart **Meldingskanalen** onder **Projectinstellingen > Meldingen > Meldingsinstellingen** — een projectbeheerder kan dat niet. Alle anderen krijgen overal waar een kanaal uit staat precies te horen wie het kan aanzetten: boven hun eigen lijst met methoden op dat kanaal, op hun installatiechecklist en in het bericht dat ze krijgen wanneer iets het kanaal nodig heeft.
+> SMS, telefoonoproepen, WhatsApp en Telegram staan uit in een nieuw project: op OneUptime Cloud wordt elk bericht betaald uit het saldo van het project, en een zelfgehoste installatie heeft eerst een Twilio-account, een sms- en belgateway of een ingestelde Telegram-bot nodig. Zolang een kanaal uit staat, kan niemand in het project er een methode op toevoegen. Alleen een Projecteigenaar of iemand met de rol **Factureringsbeheerder** of de machtiging **Manage Billing** kan er een aanzetten, in de kaart **Meldingskanalen** onder **Projectinstellingen > Meldingen > Meldingskanalen** — een Projectbeheerder kan dat niet. Alle anderen krijgen overal waar een kanaal uit staat precies te horen wie het kan aanzetten: boven hun eigen lijst met methoden op dat kanaal, op hun installatiechecklist en in het bericht dat ze krijgen wanneer iets het kanaal nodig heeft.
 
 ## Escaleren naar de volgende persoon in de rotatie
 
@@ -185,7 +194,7 @@ Een niveau kan de volgende persoon in de rotatie van een bereikbaarheidsschema o
 
 :::steps
 1. Zorg dat het eerste niveau van het beleid, **Level 1**, het bereikbaarheidsschema op de hoogte stelt.
-2. Klik op **Escalatieregel toevoegen**, dan op **Ontvanger toevoegen**, en kies hetzelfde schema onder **Volgende in de rotatie**. Stel **Escaleren na (in minuten)** in en klik op **Regel maken**.
+2. Klik op **Escalatieregel toevoegen**, dan op **Ontvanger toevoegen**, en kies hetzelfde schema onder **Volgende in de rotatie**. Stel **Opgeroepen na (in minuten)** in en klik op **Regel maken**.
 3. Voeg nog een niveau toe voor het team of de manager die het daarna moet horen.
 :::
 
@@ -258,6 +267,7 @@ Escalatieregels zijn de resource `/api/on-call-duty-policy-escalation-rule`; de 
 - `escalateAfterInMinutes` heeft buiten het dashboard geen standaardwaarde. Een regel die zonder deze waarde wordt gemaakt, wacht niet: het volgende niveau wordt opgeroepen zodra dit niveau is uitgevoerd. Stel de waarde expliciet in — het dashboard stelt 30 voor.
 - Een regel die wordt gemaakt met `onCallSchedules`, `teams` of `users` (lijsten met id's) in de `miscDataProps`, krijgt die ontvangers; zo stuurt de kiezer **Op de hoogte stellen** van het dashboard ze mee. Een regel die zonder deze lijsten wordt gemaakt, roept niemand op totdat u ontvangers toevoegt via de resources hierboven.
 - Een regel die wordt gemaakt met `nextInRotationSchedules` (een lijst met schema-id's) in de `miscDataProps`, roept de volgende persoon in de rotatie van elk van die schema's op. Op de resource `-schedule` doet een rij met `pageNextInRotation` op `true` hetzelfde; die waarde wordt gezet wanneer de rij wordt gemaakt.
+- Een regel roept elke persoon, elk team en elk schema één keer op, en een schema één keer voor elke manier waarop hij het oproept. Een ontvanger toevoegen die de regel al oproept, via de resources hierboven of Terraform, wordt geweigerd met een fout die de ontvanger en de regel noemt, en er verandert niets. Een id die twee keer in een lijst in `miscDataProps` staat, wordt één keer toegevoegd.
 - Regels die naar hun niveau zijn genoemd, worden hernoemd wanneer u regels in het dashboard verplaatst of verwijdert. Wijzigt u `order` via de API of Terraform, dan verandert alleen de volgorde.
 - Een bereikbaarheidsbeleid dat via `/api/on-call-duty-policy` wordt gemaakt met `onCallSchedules`, `teams` of `users` (lijsten met id's) in de `miscDataProps`, krijgt net als in het dashboard zijn eerste escalatieregel: **Level 1**, die hen oproept, met een `escalateAfterInMinutes` van 30. Elke id moet bij het project horen en de aanroeper moet escalatieregels mogen maken; anders wordt het beleid niet gemaakt. Een beleid dat zonder deze lijsten wordt gemaakt, heeft zoals voorheen geen regels; de Terraform-resource voor beleid stuurt ze niet mee.
 

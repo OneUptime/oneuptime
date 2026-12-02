@@ -101,10 +101,13 @@ import "../../FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry";
 
 const BODY_KEY: string = "telemetry:body:k1";
 
-function tracesJob(): unknown {
+// A telemetry job as BullMQ hands it over: three attempts (Queue.addJob).
+function tracesJob(attemptsMade: number = 0): unknown {
   return {
     id: "traces-11111111-1111-1111-1111-111111111111-1-abc",
     name: "ProcessTelemetry",
+    attemptsMade: attemptsMade,
+    opts: { attempts: 3 },
     data: {
       type: "traces",
       projectId: "11111111-1111-1111-1111-111111111111",
@@ -148,5 +151,18 @@ describe("ProcessTelemetry worker — body deleted only on success", () => {
 
     // The body must survive for the BullMQ retry.
     expect(deleteBody).not.toHaveBeenCalled();
+  });
+
+  test("deletes the body when the job fails its last attempt, rather than leaving it in Valkey for its TTL", async () => {
+    processTracesFromQueue.mockRejectedValueOnce(
+      new Error("Invalid resourceSpans format"),
+    );
+
+    await expect(capturedHandler!(tracesJob(2))).rejects.toThrow(
+      /Invalid resourceSpans format/,
+    );
+
+    expect(deleteBody).toHaveBeenCalledTimes(1);
+    expect(deleteBody).toHaveBeenCalledWith(BODY_KEY);
   });
 });

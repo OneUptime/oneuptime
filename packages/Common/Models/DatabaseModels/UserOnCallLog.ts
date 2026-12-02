@@ -24,6 +24,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -62,6 +63,8 @@ import Alert from "./Alert";
 @Entity({
   name: "UserOnCallLog",
 })
+// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
+@Index("IDX_USERONCALLLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 @TableMetadata({
   tableName: "UserOnCallLog",
   singularName: "User Notification Log",
@@ -133,7 +136,11 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the team keeps this row and clears the
+       * reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -329,7 +336,11 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the escalation rule keeps this row and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -369,8 +380,7 @@ export default class UserOnCallLog extends BaseModel {
     type: TableColumnType.Entity,
     modelType: Incident,
     title: "Triggered By Incident",
-    description:
-      "Relation to Incident which triggered this on-call duty policy.",
+    description: "Relation to Incident which triggered this on-call policy.",
   })
   @ManyToOne(
     () => {
@@ -391,6 +401,12 @@ export default class UserOnCallLog extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
+  /*
+   * Indexed: deleting the record it points at finds these rows by it
+   * (the foreign key's ON DELETE), as the purge of resolved incidents
+   * and alerts does in batches (#6903), without reading the whole table.
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident ID",
@@ -416,7 +432,7 @@ export default class UserOnCallLog extends BaseModel {
     type: TableColumnType.Entity,
     modelType: Alert,
     title: "Triggered By Alert",
-    description: "Relation to Alert which triggered this on-call duty policy.",
+    description: "Relation to Alert which triggered this on-call policy.",
   })
   @ManyToOne(
     () => {
@@ -437,6 +453,12 @@ export default class UserOnCallLog extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
+  /*
+   * Indexed: deleting the record it points at finds these rows by it
+   * (the foreign key's ON DELETE), as the purge of resolved incidents
+   * and alerts does in batches (#6903), without reading the whole table.
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert ID",
@@ -463,7 +485,7 @@ export default class UserOnCallLog extends BaseModel {
     modelType: AlertEpisode,
     title: "Triggered By Alert Episode",
     description:
-      "Relation to Alert Episode which triggered this on-call duty policy.",
+      "Relation to Alert Episode which triggered this on-call policy.",
   })
   @ManyToOne(
     () => {
@@ -484,6 +506,12 @@ export default class UserOnCallLog extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
+  /*
+   * Indexed: deleting the record it points at finds these rows by it
+   * (the foreign key's ON DELETE), as the purge of resolved incidents
+   * and alerts does in batches (#6903), without reading the whole table.
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert Episode ID",
@@ -510,7 +538,7 @@ export default class UserOnCallLog extends BaseModel {
     modelType: IncidentEpisode,
     title: "Triggered By Incident Episode",
     description:
-      "Relation to Incident Episode which triggered this on-call duty policy.",
+      "Relation to Incident Episode which triggered this on-call policy.",
   })
   @ManyToOne(
     () => {
@@ -531,6 +559,12 @@ export default class UserOnCallLog extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
+  /*
+   * Indexed: deleting the record it points at finds these rows by it
+   * (the foreign key's ON DELETE), as the purge of resolved incidents
+   * and alerts does in batches (#6903), without reading the whole table.
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident Episode ID",
@@ -711,53 +745,6 @@ export default class UserOnCallLog extends BaseModel {
     update: [],
   })
   @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [Permission.CurrentUser],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
     manyToOneRelationColumn: "acknowledgedByUserId",
     type: TableColumnType.Entity,
     modelType: User,
@@ -773,7 +760,11 @@ export default class UserOnCallLog extends BaseModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting this person's account keeps this row
+       * and clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -852,7 +843,7 @@ export default class UserOnCallLog extends BaseModel {
     manyToOneRelationColumn: "onCallDutyScheduleId",
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicySchedule,
-    title: "On Call Schedule",
+    title: "On-Call Schedule",
     description:
       "Which schedule did the user belong to when the alert was sent?",
   })
@@ -863,7 +854,11 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the schedule keeps this row and clears
+       * the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -877,7 +872,7 @@ export default class UserOnCallLog extends BaseModel {
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
-    title: "On Call Schedule ID",
+    title: "On-Call Schedule ID",
     description:
       "Which schedule ID did the user belong to when the alert was sent?",
     example: "5e6f7a8b-9c0d-1e2f-3a4b-5c6d7e8f9a0b",
@@ -909,7 +904,11 @@ export default class UserOnCallLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting this person's account keeps this row
+       * and clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -934,4 +933,30 @@ export default class UserOnCallLog extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public overridedByUserId?: ObjectID = undefined;
+
+  /*
+   * A page merged into the person's open page about the same record from
+   * another policy's run (status Already Paged): that page's log, whose
+   * notifications stand for this one. Its state says whether this page
+   * waits, is answered with it, or takes the page over
+   * (Types/OnCallDutyPolicy/OnCallPageMerge). Empty for every other page.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    title: "Merged Into On-Call Log ID",
+    description:
+      "The person's page from another on-call policy's run that this page was merged into: its notifications stand for this one. Empty unless this page was merged.",
+    example: "8d9e0f1a-2b3c-4d5e-8f6a-7b8c9d0e1f2a",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public mergedIntoUserOnCallLogId?: ObjectID = undefined;
 }

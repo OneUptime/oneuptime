@@ -1,4 +1,5 @@
 import StatusPageResourceUptimeUtil from "../../../Utils/StatusPage/ResourceUptime";
+import FrozenMonitorResources from "../../../Utils/StatusPage/FrozenMonitorResources";
 import { Green, Red, Yellow } from "../../../Types/BrandColors";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
@@ -604,6 +605,109 @@ describe("StatusPageResourceUptimeUtil", () => {
 
         expect(status.name).toBe("Operational");
       });
+
+      /*
+       * #6478: the child's Offline monitor has its monitoring off, so the
+       * page draws it as Not monitored. The Offline it was left at is frozen
+       * and decides nothing: the parent is its checked monitors' status.
+       */
+      function withOfflineNotMonitored(): {
+        fixture: ReturnType<typeof makeFixture>;
+        offlineId: string;
+      } {
+        const fixture: ReturnType<typeof makeFixture> = makeFixture();
+        const offline: StatusPageResource = fixture.resources[2]!;
+        offline._id = "5e000000-0000-4000-8000-0000000000f1";
+        fixture.resources[0]!._id = "5e000000-0000-4000-8000-0000000000f2";
+        fixture.resources[1]!._id = "5e000000-0000-4000-8000-0000000000f3";
+        return { fixture, offlineId: offline._id };
+      }
+
+      test("a resource drawn as Not monitored decides nothing: its frozen Offline is not the parent's", () => {
+        const { fixture, offlineId } = withOfflineNotMonitored();
+
+        const status: MonitorStatus =
+          StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
+            statusPageGroup: fixture.groups[0]!,
+            monitorStatusTimelines: fixture.timelines,
+            statusPageResources: fixture.resources,
+            monitorStatuses: fixture.statuses,
+            monitorGroupCurrentStatuses: {},
+            allStatusPageGroups: fixture.groups,
+            notMonitoredResourceIds: [offlineId],
+          });
+
+        expect(status.name).toBe("Operational");
+      });
+
+      test("the ids as a set read the same as a list", () => {
+        const { fixture, offlineId } = withOfflineNotMonitored();
+
+        const status: MonitorStatus =
+          StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
+            statusPageGroup: fixture.groups[0]!,
+            monitorStatusTimelines: fixture.timelines,
+            statusPageResources: fixture.resources,
+            monitorStatuses: fixture.statuses,
+            monitorGroupCurrentStatuses: {},
+            allStatusPageGroups: fixture.groups,
+            notMonitoredResourceIds: new Set<string>([offlineId]),
+          });
+
+        expect(status.name).toBe("Operational");
+      });
+
+      test("a resource the list does not name still decides", () => {
+        const { fixture } = withOfflineNotMonitored();
+
+        const status: MonitorStatus =
+          StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
+            statusPageGroup: fixture.groups[0]!,
+            monitorStatusTimelines: fixture.timelines,
+            statusPageResources: fixture.resources,
+            monitorStatuses: fixture.statuses,
+            monitorGroupCurrentStatuses: {},
+            allStatusPageGroups: fixture.groups,
+            notMonitoredResourceIds: ["5e000000-0000-4000-8000-0000000000f2"],
+          });
+
+        expect(status.name).toBe("Offline");
+      });
+
+      test("a group of nothing but resources drawn as Not monitored has no status of its own: the page asks first", () => {
+        const { fixture, offlineId } = withOfflineNotMonitored();
+
+        /*
+         * The child holds the one Offline resource, Not monitored. What
+         * this returns for it is the default, Operational - the page never
+         * shows it: it asks FrozenMonitorResources.isEveryResourceNotMonitored
+         * first and draws the group as Not monitored.
+         */
+        const status: MonitorStatus =
+          StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
+            statusPageGroup: fixture.groups[1]!,
+            monitorStatusTimelines: fixture.timelines,
+            statusPageResources: fixture.resources,
+            monitorStatuses: fixture.statuses,
+            monitorGroupCurrentStatuses: {},
+            allStatusPageGroups: fixture.groups,
+            notMonitoredResourceIds: [offlineId],
+          });
+
+        expect(status.name).toBe("Operational");
+        expect(
+          FrozenMonitorResources.isEveryResourceNotMonitored(
+            StatusPageResourceUptimeUtil.getResourcesInStatusPageGroupAndDescendants(
+              {
+                statusPageGroup: fixture.groups[1]!,
+                statusPageResources: fixture.resources,
+                allStatusPageGroups: fixture.groups,
+              },
+            ),
+            [offlineId],
+          ),
+        ).toBe(true);
+      });
     });
 
     describe("calculateAvgUptimePercentageOfAllResources", () => {
@@ -1113,13 +1217,79 @@ describe("StatusPageResourceUptimeUtil", () => {
         ).toBe(100);
       });
 
+      test("a monitor whose buckets cover nothing has no uptime, whatever its rows say (issue #8960)", () => {
+        /*
+         * The aggregate measured it - a bucket for every day of the window -
+         * and found nothing to count: no check has come back yet, or its
+         * monitoring was off. Its rows still hold that time, in the status
+         * the monitor was created in, and would read it as up; an average of
+         * the page's resources would be lifted by it.
+         */
+        const resource: StatusPageResource = monitorResource({
+          monitorId: MONITOR_A,
+        });
+
+        for (const rows of [
+          sixDaysOfflineRows(MONITOR_A),
+          operationalTail(MONITOR_A),
+        ]) {
+          expect(
+            StatusPageResourceUptimeUtil.calculateUptimePercentOfResource({
+              statusPageResource: resource,
+              monitorStatusTimelines: rows,
+              precision: UptimePrecision.THREE_DECIMAL,
+              downtimeMonitorStatuses: downtimeStatuses(),
+              monitorsInGroup: {},
+              uptimeWindow: WINDOW,
+              uptimeDailyAggregate: aggregateOf([[MONITOR_A, noDataDays(60)]]),
+            }),
+          ).toBeNull();
+        }
+      });
+
+      test("a status page group's average leaves a resource with no uptime out, rather than counting it as up (issue #8960)", () => {
+        const group: StatusPageGroup = new StatusPageGroup();
+        group._id = ObjectID.generate().toString();
+        group.showUptimePercent = true;
+        group.uptimePercentPrecision = UptimePrecision.THREE_DECIMAL;
+
+        const measured: StatusPageResource = monitorResource({
+          monitorId: MONITOR_A,
+        });
+        measured.statusPageGroupId = new ObjectID(group._id);
+
+        const notCheckedYet: StatusPageResource = monitorResource({
+          monitorId: MONITOR_B,
+        });
+        notCheckedYet.statusPageGroupId = new ObjectID(group._id);
+
+        const aggregate: UptimeDailyAggregate = aggregateOf([
+          [MONITOR_A, chainflipBuckets()],
+          [MONITOR_B, noDataDays(60)],
+        ]);
+
+        const average: number | null =
+          StatusPageResourceUptimeUtil.calculateAvgUptimePercentOfStatusPageGroup(
+            {
+              statusPageGroup: group,
+              monitorStatusTimelines: [
+                ...operationalTail(MONITOR_A),
+                ...operationalTail(MONITOR_B),
+              ],
+              precision: UptimePrecision.THREE_DECIMAL,
+              downtimeMonitorStatuses: downtimeStatuses(),
+              statusPageResources: [measured, notCheckedYet],
+              monitorsInGroup: {},
+              uptimeWindow: WINDOW,
+              uptimeDailyAggregate: aggregate,
+            },
+          );
+
+        // The measured monitor's alone, not halfway to 100%.
+        expect(average).toBe(CHAINFLIP_UPTIME_THREE_DECIMAL);
+      });
+
       test.each([
-        [
-          "its buckets cover nothing",
-          (): UptimeDailyAggregate => {
-            return aggregateOf([[MONITOR_A, noDataDays(60)]]);
-          },
-        ],
         [
           "it is missing from the aggregate",
           (): UptimeDailyAggregate => {
@@ -1586,10 +1756,16 @@ describe("StatusPageResourceUptimeUtil", () => {
       describe("calculateUptimePercentOfResource", () => {
         test.each([
           ["the capped rows hold only its last day", cappedTails, 99.96],
+          /*
+           * B's Operational row used to erase A's outage in the row merge,
+           * which read 100%. The merge now takes the worst status at every
+           * instant (WorstStatusTimeline, issue #6697), so every row on its
+           * own agrees with the merged figure.
+           */
           [
-            "every row is there, but B's Operational row erases A's outage in the row merge",
+            "every row is there, and B's Operational row leaves A's outage in the row merge",
             outageErasedByTheRowMerge,
-            100,
+            90,
           ],
         ])(
           "a monitor group reads its merged downtime when %s",
@@ -1659,15 +1835,32 @@ describe("StatusPageResourceUptimeUtil", () => {
           ).toBe(90);
         });
 
-        test.each([
-          [
-            "nothing was recorded for it",
-            (): Dictionary<MergedDowntimeTotals> => {
-              return mergedFor([
+        test("a monitor group the server merged and found nothing recorded for has no uptime, not its rows' (issue #8960)", () => {
+          /*
+           * Its monitors not checked yet, or off the whole window: the rows
+           * hold that time in the status a monitor is created in.
+           */
+          const rows: Array<MonitorStatusTimeline> = [
+            ...sixDaysOfflineRows(MONITOR_A),
+            makeRow({
+              monitorId: MONITOR_B,
+              status: operational(),
+              startsAt: new Date(WINDOW.startDate.getTime() + 6 * DAY_MS),
+            }),
+          ];
+
+          expect(groupUptime({ rows: rows })).toBe(90);
+          expect(
+            groupUptime({
+              rows: rows,
+              monitorGroupMergedDowntime: mergedFor([
                 [MONITOR_GROUP, { coveredSeconds: 0, downtimeSeconds: 0 }],
-              ]);
-            },
-          ],
+              ]),
+            }),
+          ).toBeNull();
+        });
+
+        test.each([
           [
             "only another monitor group has a figure",
             (): Dictionary<MergedDowntimeTotals> => {

@@ -8,6 +8,7 @@ import ScheduledMaintenanceService from "./ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "./ScheduledMaintenanceStateService";
 import QueryHelper from "../Types/Database/QueryHelper";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../Types/ObjectID";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
@@ -19,6 +20,7 @@ import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import CreateBy from "../Types/Database/CreateBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import ColumnRuleCheck, { ColumnRule } from "../Utils/Database/ColumnRuleCheck";
+import ReminderIntervalCheck from "../Utils/Rules/ReminderIntervalCheck";
 import {
   SCHEDULED_MAINTENANCE_REMINDER_TIMING_COLUMNS,
   getScheduledMaintenanceReminderRuleRefusal,
@@ -45,13 +47,16 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * When the rule reminds is checked before anything else is looked up: the
-   * values alone decide (ColumnRuleCheck) - from the Dashboard, the API,
+   * How often the rule reminds - a whole number of minutes from 1 to a year
+   * (Types/Reminder/ReminderInterval) - and when it reminds are checked
+   * before anything else is looked up: the values alone decide
+   * (ReminderIntervalCheck, ColumnRuleCheck) - from the Dashboard, the API,
    * Terraform, MCP or a workflow alike.
    */
   protected override async checkCreateBeforeReferences(
     createBy: CreateBy<Model>,
   ): Promise<void> {
+    ReminderIntervalCheck.check(createBy.data);
     ColumnRuleCheck.checkCreate(
       createBy.data,
       SCHEDULED_MAINTENANCE_REMINDER_TIMING_RULE,
@@ -61,6 +66,7 @@ export class Service extends ProjectReferencesService<Model> {
   protected override async checkUpdateBeforeReferences(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    ReminderIntervalCheck.check(updateBy.data);
     await ColumnRuleCheck.checkUpdate({
       service: this,
       updateBy: updateBy,
@@ -96,6 +102,24 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return onUpdate;
+  }
+
+  /*
+   * A rule moved in its list: the first rule that matches an event may be
+   * another one now, so the open events' reminders are worked out again,
+   * as after any change of a rule.
+   */
+  @CaptureSpan()
+  protected override async onMoveInListSuccess(data: {
+    row: Model;
+    changedRows: Array<{ id: string; order: number }>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    if (data.row.projectId) {
+      await this.refreshSchedulesForOpenScheduledMaintenances(
+        data.row.projectId,
+      );
+    }
   }
 
   @CaptureSpan()

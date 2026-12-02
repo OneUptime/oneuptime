@@ -3,11 +3,17 @@ import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 import ResourceMetricsTab from "../../Infrastructure/ResourceMetricsTab";
-import { formatOpenStackBytes } from "../OpenStackResourceList";
+import { formatOpenStackChartBytes } from "../OpenStackResourceList";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
 import { getOpenStackMetricQuery } from "./OpenStackMetricQueries";
 import OpenStackPartNotice from "./OpenStackPartNotice";
 import { OpenStackPart } from "./UseOpenStackPart";
 import useIsOpenStackProbeCollected from "./UseIsOpenStackProbeCollected";
+import { chartWordsInReadersLanguage } from "../../Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * What a load balancer and its listeners are moving. Octavia keeps counters since each was built, and a
@@ -25,12 +31,19 @@ const OVN_ZEROES: string = translationKey(
   "The OVN provider reports 0 for every counter, so its charts are flat. That is no fault.",
 );
 
+/*
+ * A chart's axis and tooltip write a figure as the tiles beside them do, in
+ * the page's digits and decimal sign: "۱٫۵ KiB/s", "2,5/s" (#8349).
+ */
 function formatBytesPerSecond(value: number): string {
-  return `${formatOpenStackBytes(value)}/s`;
+  return `${formatOpenStackChartBytes(value)}/s`;
 }
 
 function formatPerSecond(value: number): string {
-  return `${Math.round(value * 100) / 100}/s`;
+  return writeFigureInLanguage(
+    `${Math.round(value * 100) / 100}/s`,
+    getDateDisplayLanguage(),
+  );
 }
 
 interface ChartSpec {
@@ -58,9 +71,13 @@ const CHARTS: ReadonlyArray<ChartSpec> = [
       "Connections open at each reading. Short requests close before Octavia is asked, so this can read 0 under real traffic.",
     ),
     suffix: "active_connections",
-    legend: translationKey("Open"),
+    /*
+     * The connections that are open, a state: never the bare "Open", which
+     * every Open button reads as a verb (German "Öffnen").
+     */
+    legend: translationKey("Open connections"),
     format: (value: number): string => {
-      return String(Math.round(value));
+      return formatReaderFigure(Math.round(value), { decimals: 0 });
     },
   },
   {
@@ -149,21 +166,27 @@ const OpenStackLoadBalancerTraffic: FunctionComponent<{
         {translator.translateText("Load balancer")}
       </h3>
       <ResourceMetricsTab
-        queryConfigs={getOpenStackLoadBalancerTrafficQueries({
-          part: props.part,
-          scope: "loadbalancer",
-          loadBalancerId: props.part.externalId,
-        })}
+        queryConfigs={chartWordsInReadersLanguage(
+          getOpenStackLoadBalancerTrafficQueries({
+            part: props.part,
+            scope: "loadbalancer",
+            loadBalancerId: props.part.externalId,
+          }),
+          translator,
+        )}
       />
       <h3 className="mb-2 mt-6 text-sm font-medium text-gray-700">
         {translator.translateText("Listeners")}
       </h3>
       <ResourceMetricsTab
-        queryConfigs={getOpenStackLoadBalancerTrafficQueries({
-          part: props.part,
-          scope: "listener",
-          loadBalancerId: props.part.externalId,
-        })}
+        queryConfigs={chartWordsInReadersLanguage(
+          getOpenStackLoadBalancerTrafficQueries({
+            part: props.part,
+            scope: "listener",
+            loadBalancerId: props.part.externalId,
+          }),
+          translator,
+        )}
       />
     </div>
   );

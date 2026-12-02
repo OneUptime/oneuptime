@@ -4,6 +4,7 @@ import PaymentRequiredException from "../../../../Types/Exception/PaymentRequire
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import Timezone from "../../../../Types/Timezone";
 import SubscriptionPlan, {
   PlanType,
 } from "../../../../Types/Billing/SubscriptionPlan";
@@ -252,6 +253,10 @@ export default class InvestigationThreadService {
     props: DatabaseCommonInteractionProps;
     content: string;
     permissionMode?: string | undefined;
+    // The asker's Dashboard language (ChatTurnRequest.language).
+    language?: string | undefined;
+    // The asker's time zone (ChatTurnRequest.timezone).
+    timezone?: Timezone | undefined;
   }): Promise<InvestigationThreadSendResult> {
     const content: string = (data.content || "").trim();
 
@@ -386,6 +391,8 @@ export default class InvestigationThreadService {
         llmProviderId: conversation.llmProviderId,
         permissionMode,
         props: data.props,
+        language: data.language,
+        timezone: data.timezone,
       },
       subject: data.subject,
     }).catch((error: unknown) => {
@@ -413,6 +420,10 @@ export default class InvestigationThreadService {
     assistantMessageId: ObjectID;
     decisions?: JSONArray | undefined;
     approved?: boolean | undefined;
+    // The decider's Dashboard language: what approved actions write in.
+    language?: string | undefined;
+    // The decider's time zone, for the charts the resumed turn draws.
+    timezone?: Timezone | undefined;
   }): Promise<{ aiRunId: ObjectID }> {
     const conversation: AIConversation | null =
       await InvestigationThread.findThread(data);
@@ -486,6 +497,8 @@ export default class InvestigationThreadService {
         // Only an Ask-for-approval turn ever pauses.
         permissionMode: AIChatPermissionMode.AskForApproval,
         props: data.props,
+        language: data.language,
+        timezone: data.timezone,
       },
       subject: data.subject,
       decisions,
@@ -688,10 +701,20 @@ export default class InvestigationThreadService {
       ...data.turn,
       isSharedThread: true,
       feature: INVESTIGATION_THREAD_FEATURE,
+      /*
+       * The project's external MCP servers, for whoever asked (or decided
+       * on a paused answer), as Ask AI has them (issue #10879): asked in
+       * the box to use one, OneUptime AI said it could not see it. Offered
+       * even when the context could not be built: they need none of it.
+       */
+      offersExternalMcpServers: true,
       ...(context
         ? {
             additionalSystemInstructions: context.additionalSystemInstructions,
             extraTools: context.extraTools,
+            ...(context.outputPager
+              ? { outputPager: context.outputPager }
+              : {}),
             pageContext: context.pageContext,
             ...(context.aiContextRules && context.aiContextRules.length > 0
               ? { aiContextRules: context.aiContextRules }

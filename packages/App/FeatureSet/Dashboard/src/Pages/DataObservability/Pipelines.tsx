@@ -1,9 +1,14 @@
 import PageComponentProps from "../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ConnectSyncToolModal from "../../Components/DataObservability/ConnectSyncToolModal";
+import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
+import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import DataPipeline from "Common/Models/DatabaseModels/DataPipeline";
+import DataPipelineOwnerTeam from "Common/Models/DatabaseModels/DataPipelineOwnerTeam";
+import DataPipelineOwnerUser from "Common/Models/DatabaseModels/DataPipelineOwnerUser";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
   Blue500,
@@ -24,30 +29,43 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
-import Pill from "Common/UI/Components/Pill/Pill";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  CompactDurationOptions,
+  formatCompactDuration,
+} from "../../Utils/Milliseconds";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
-// How a run stands, at a glance.
-export function getRunStatePill(state: string | undefined): ReactElement {
+/*
+ * How a run stands, at a glance.
+ * A run's state as a pill; small where it sits among other small chips (a lineage card).
+ */
+export function getRunStatePill(
+  state: string | undefined,
+  size?: PillSize | undefined,
+): ReactElement {
   switch (state) {
     case "COMPLETE":
-      return <Pill text="Complete" color={Green500} />;
+      return <Pill text="Complete" color={Green500} size={size} />;
     case "FAIL":
-      return <Pill text="Failed" color={Red500} />;
+      return <Pill text="Failed" color={Red500} size={size} />;
     case "ABORT":
-      return <Pill text="Aborted" color={Red500} />;
+      return <Pill text="Aborted" color={Red500} size={size} />;
     // A sync its tool will finish later (Fivetran, at an API's rate limit).
     case "RESCHEDULED":
-      return <Pill text="Rescheduled" color={Blue500} />;
+      return <Pill text="Rescheduled" color={Blue500} size={size} />;
     case "START":
     case "RUNNING":
-      return <Pill text="Running" color={Yellow500} />;
+      return <Pill text="Running" color={Yellow500} size={size} />;
     default:
-      return <Pill text="No run yet" color={Gray500} />;
+      return <Pill text="No run yet" color={Gray500} size={size} />;
   }
 }
 
@@ -56,28 +74,38 @@ export function formatRunDuration(
   seconds: number | undefined | null,
 ): string {
   if (seconds === undefined || seconds === null) {
-    return "-";
+    return EMPTY_VALUE_MARK;
   }
 
+  /*
+   * In the reader's units and digits ("۴ دقیقه ۱۲ ثانیه"; #8455). A run
+   * reported to the millisecond keeps its decimals, as it always read.
+   */
+  const asReported: CompactDurationOptions = {
+    decimals: 3,
+    dropTrailingZeros: true,
+  };
+
   if (seconds < 60) {
-    return translator.translateTemplate("{{count}}s", { count: seconds });
+    return formatCompactDuration(translator, { seconds }, asReported);
   }
 
   if (seconds < 3600) {
-    return translator.translateTemplate("{{minutes}}m {{seconds}}s", {
-      minutes: Math.floor(seconds / 60),
-      seconds: seconds % 60,
-    });
+    return formatCompactDuration(
+      translator,
+      { minutes: Math.floor(seconds / 60), seconds: seconds % 60 },
+      asReported,
+    );
   }
 
   if (seconds < 86400) {
-    return translator.translateTemplate("{{hours}}h {{minutes}}m", {
+    return formatCompactDuration(translator, {
       hours: Math.floor(seconds / 3600),
       minutes: Math.floor((seconds % 3600) / 60),
     });
   }
 
-  return translator.translateTemplate("{{days}}d {{hours}}h", {
+  return formatCompactDuration(translator, {
     days: Math.floor(seconds / 86400),
     hours: Math.floor((seconds % 86400) / 3600),
   });
@@ -155,7 +183,8 @@ export function isLastRunUnusuallyLong(pipeline: DataPipeline): boolean {
  * dbt models - and every Fivetran connector and Airbyte connection that
  * sends its syncs, with how its latest run went, failing first. A pipeline
  * appears with its first event; see Documentation to send them, or Connect
- * Fivetran or Airbyte for the webhooks.
+ * Fivetran or Airbyte for the webhooks. Filtered by who owns each pipeline
+ * (#6551), with its owners in a column of their own.
  */
 const DataObservabilityPipelinesPage: FunctionComponent<
   PageComponentProps
@@ -164,6 +193,21 @@ const DataObservabilityPipelinesPage: FunctionComponent<
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const [isConnectingSyncTool, setIsConnectingSyncTool] =
     useState<boolean>(false);
+  const {
+    onResourcesFetched,
+    getOwnersForResource,
+    isLoadingOwners,
+    filterBar,
+    emptyState: facetEmptyState,
+    mergeFiltersIntoQuery,
+    facetSaveState,
+    restoreFacetState,
+  } = useResourceOwners<DataPipeline>({
+    persistKey: "data-observability-pipelines",
+    ownerUserModelType: DataPipelineOwnerUser,
+    ownerTeamModelType: DataPipelineOwnerTeam,
+    resourceIdField: "dataPipelineId",
+  });
 
   return (
     <>
@@ -172,7 +216,16 @@ const DataObservabilityPipelinesPage: FunctionComponent<
         id="data-observability-pipelines"
         name="Data Observability > Pipelines"
         userPreferencesKey="data-observability-pipelines"
-        query={{ ...(projectId ? { projectId: projectId } : {}) }}
+        topContent={filterBar}
+        emptyState={facetEmptyState}
+        currentFacetState={facetSaveState}
+        onFacetStateRestored={restoreFacetState}
+        query={mergeFiltersIntoQuery({
+          ...(projectId ? { projectId: projectId } : {}),
+        })}
+        onFetchSuccess={(data: Array<DataPipeline>) => {
+          onResourcesFetched(data);
+        }}
         isDeleteable={true}
         isEditable={false}
         isCreateable={false}
@@ -316,9 +369,11 @@ const DataObservabilityPipelinesPage: FunctionComponent<
                         : "text-gray-700"
                     }`}
                   >
-                    {formatRunDuration(
-                      translator,
-                      pipeline.lastRunDurationInSeconds,
+                    {getValueOrQuietDash(
+                      formatRunDuration(
+                        translator,
+                        pipeline.lastRunDurationInSeconds,
+                      ),
                     )}
                   </span>
                   {pipeline.typicalRunDurationInSeconds ? (
@@ -349,11 +404,13 @@ const DataObservabilityPipelinesPage: FunctionComponent<
             getElement: (pipeline: DataPipeline): ReactElement => {
               return (
                 <span className="whitespace-nowrap text-sm text-gray-700">
-                  {pipeline.lastSuccessAt
-                    ? OneUptimeDate.fromNow(
-                        OneUptimeDate.fromString(pipeline.lastSuccessAt),
-                      )
-                    : "-"}
+                  {pipeline.lastSuccessAt ? (
+                    OneUptimeDate.fromNow(
+                      OneUptimeDate.fromString(pipeline.lastSuccessAt),
+                    )
+                  ) : (
+                    <TableEmptyValue />
+                  )}
                 </span>
               );
             },
@@ -370,6 +427,21 @@ const DataObservabilityPipelinesPage: FunctionComponent<
                 <span className="text-sm text-gray-700">
                   {translator.formatNumber(pipeline.runCount || 0)}
                 </span>
+              );
+            },
+          },
+          {
+            field: { _id: true },
+            title: "Owners",
+            type: FieldType.Element,
+            hideOnMobile: true,
+            isHiddenByDefault: true,
+            getElement: (item: DataPipeline): ReactElement => {
+              return (
+                <OwnersCell
+                  owners={getOwnersForResource(item)}
+                  isLoading={isLoadingOwners}
+                />
               );
             },
           },

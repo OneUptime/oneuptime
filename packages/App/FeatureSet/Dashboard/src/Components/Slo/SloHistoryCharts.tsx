@@ -2,6 +2,8 @@ import {
   SLO_CHART_ZOOM_HINT_BODY_CLASS_NAME,
   withSloChartZoomHint,
 } from "./SloChartZoomHint";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
+import { getSloPolicyTierReferenceLines } from "./SloPolicyTier";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -19,31 +21,39 @@ import RangeStartAndEndDateTime, {
 import TimeRange from "Common/Types/Time/TimeRange";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/ServiceLevelObjectiveBurnRateRule";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import SloHistory from "Common/Models/AnalyticsModels/SloHistory";
 import { DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE } from "Common/Utils/Slo/SloHealth";
 import { SLO_CURRENT_BURN_RATE_WINDOW_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import {
+  formatSloBurnRate,
+  formatSloPercent,
   getSloChartAggregationInterval,
   getSloHistoryMetricName,
+  SLI_DECIMALS,
 } from "Common/Utils/Slo/SloWidgetFormat";
-import { formatDurationCompact } from "Common/Utils/Slo/SloDuration";
+import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEndDateView";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
 import { withTranslatedSeriesNames } from "Common/UI/Components/Charts/Utils/SeriesNames";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
 import DataPoint from "Common/UI/Components/Charts/Types/DataPoint";
 import ChartCurve from "Common/UI/Components/Charts/Types/ChartCurve";
-import ChartReferenceLineProps from "Common/UI/Components/Charts/Types/ReferenceLineProps";
+import ChartReferenceLineProps, {
+  ReferenceLineLabelPlacement,
+} from "Common/UI/Components/Charts/Types/ReferenceLineProps";
 import XAxisType from "Common/UI/Components/Charts/Types/XAxis/XAxisType";
 import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
 import {
@@ -93,8 +103,9 @@ const BURN_RULE_LINE_COLOR: string = "#ef4444";
 
 /*
  * The SLO's long-range history: SLI, remaining error budget and burn rate from
- * SloHistory (400 days), with the target, the at-risk / exhausted boundaries
- * and every enabled burn-rate rule's threshold drawn as reference lines. It is
+ * SloHistory (400 days), with the target, the at-risk / exhausted boundaries,
+ * every enabled tier of the SLO's error budget policy and every enabled
+ * burn-rate rule's threshold drawn as reference lines. It is
  * the Error Budget History tab of the Metrics page and the whole of the legacy
  * Charts route. The oneuptime.slo.* metrics on the other tab keep only the
  * monitor-metric retention and cannot draw value reference lines, which is why
@@ -157,6 +168,9 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
   >(null);
   const [burnRateRules, setBurnRateRules] = useState<
     Array<ServiceLevelObjectiveBurnRateRule>
+  >([]);
+  const [policyTiers, setPolicyTiers] = useState<
+    Array<ServiceLevelObjectiveErrorBudgetPolicyTier>
   >([]);
   const [sliPoints, setSliPoints] = useState<Array<DataPoint>>([]);
   const [budgetPoints, setBudgetPoints] = useState<Array<DataPoint>>([]);
@@ -292,9 +306,10 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
         const aggregationInterval: AggregationInterval =
           getSloChartAggregationInterval(spanInMinutes);
 
-        const [slo, rules, sli, budget, burnRate]: [
+        const [slo, rules, tiers, sli, budget, burnRate]: [
           ServiceLevelObjective | null,
           ListResult<ServiceLevelObjectiveBurnRateRule>,
+          Array<ServiceLevelObjectiveErrorBudgetPolicyTier>,
           Array<DataPoint>,
           Array<DataPoint>,
           Array<DataPoint>,
@@ -328,6 +343,38 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
               burnRateThreshold: SortOrder.Ascending,
             },
           }),
+          /*
+           * Enabled tiers only, as for the rules. The lines are drawn over
+           * the budget chart, so a tier list that cannot be read leaves them
+           * out rather than the charts.
+           */
+          ModelAPI.getList<ServiceLevelObjectiveErrorBudgetPolicyTier>({
+            modelType: ServiceLevelObjectiveErrorBudgetPolicyTier,
+            query: {
+              serviceLevelObjectiveId: new ObjectID(sloIdString),
+              projectId: ProjectUtil.getCurrentProjectId()!,
+              isEnabled: true,
+            },
+            select: {
+              name: true,
+              thresholdPercentage: true,
+              isEnabled: true,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            sort: {
+              thresholdPercentage: SortOrder.Descending,
+            },
+          }).then(
+            (
+              result: ListResult<ServiceLevelObjectiveErrorBudgetPolicyTier>,
+            ): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> => {
+              return result.data;
+            },
+            (): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> => {
+              return [];
+            },
+          ),
           fetchSeries(SLI_METRIC_NAME, startDate, endDate, aggregationInterval),
           fetchSeries(
             BUDGET_METRIC_NAME,
@@ -359,6 +406,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
         );
 
         setBurnRateRules(rules.data);
+        setPolicyTiers(tiers);
         setSliPoints(sli);
         setBudgetPoints(budget);
         setBurnRatePoints(burnRate);
@@ -416,15 +464,11 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
      * not even while zoomed.
      */
     if (isLoading && options.points.length === 0) {
-      return withSloChartZoomHint(false, <ComponentLoader />);
+      return withSloChartZoomHint(false, <ChartSkeleton />);
     }
 
     if (options.points.length === 0) {
       /*
-       * The negative margin is the established way to fit EmptyState
-       * inside a Card without the card growing to the empty state's own
-       * generous padding.
-       *
        * A zoom into a stretch with no history lands here, with no chart
        * left to double-click, so the empty state takes the double-click
        * and says how to get back. Only then does it take a gesture, and
@@ -434,7 +478,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
       return withSloChartZoomHint(
         zoom.isZoomed,
         <div
-          className={zoom.isZoomed ? "-my-16 select-none" : "-my-16"}
+          className={zoom.isZoomed ? "select-none" : undefined}
           onDoubleClick={zoom.isZoomed ? zoom.resetZoom : undefined}
         >
           <EmptyState
@@ -491,6 +535,12 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
         sync={true}
         syncid={options.syncId}
         referenceLines={options.referenceLines}
+        /*
+         * Named in a legend under the chart, as on the Overview's burn-down:
+         * a label at the end of its line sat on the series running near it,
+         * and "Budget exhausted", at 0%, on the time axis.
+         */
+        referenceLineLabelPlacement={ReferenceLineLabelPlacement.Legend}
       />,
     );
   };
@@ -502,7 +552,11 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
       ? [
           {
             value: targetPercentage,
-            label: `Target ${targetPercentage}%`,
+            label: translator.translateTemplate("Target {{target}}", {
+              target:
+                formatSloPercent(targetPercentage, SLI_DECIMALS, translator) ||
+                "",
+            }),
             color: TARGET_LINE_COLOR,
             strokeDasharray: "4 4",
           },
@@ -512,21 +566,38 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
   /*
    * The two boundaries the SLO's own status is computed against, so a dip
    * on the chart can be read as "that is when it went At Risk" instead of
-   * requiring the reader to remember the threshold.
+   * requiring the reader to remember the threshold - and a line, named for
+   * its tier, at every enabled tier of the SLO's error budget policy.
    */
-  const budgetReferenceLines: Array<ChartReferenceLineProps> = [
-    {
-      value: 0,
-      label: "Budget exhausted",
-      color: EXHAUSTED_LINE_COLOR,
-    },
-    {
-      value: atRiskThresholdPercentage ?? DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
-      label: "At risk",
-      color: AT_RISK_LINE_COLOR,
-      strokeDasharray: "4 4",
-    },
-  ];
+  const atRiskLinePercentage: number =
+    atRiskThresholdPercentage ?? DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE;
+
+  const budgetReferenceLines: Array<ChartReferenceLineProps> =
+    getSloPolicyTierReferenceLines({
+      lines: [
+        {
+          value: 0,
+          label: translator.translateTemplate("Budget exhausted"),
+          color: EXHAUSTED_LINE_COLOR,
+        },
+        {
+          value: atRiskLinePercentage,
+          /*
+           * "At risk (25%)", as the Overview's burn-down names this line,
+           * and with its figure, as the tiers' lines beside it have theirs.
+           */
+          label: translator.translateTemplate("At risk ({{percent}})", {
+            percent:
+              formatSloPercent(atRiskLinePercentage, undefined, translator) ||
+              "",
+          }),
+          color: AT_RISK_LINE_COLOR,
+          strokeDasharray: "4 4",
+        },
+      ],
+      tiers: policyTiers,
+      translator: translator,
+    });
 
   const burnRateReferenceLines: Array<ChartReferenceLineProps> = burnRateRules
     .filter((rule: ServiceLevelObjectiveBurnRateRule) => {
@@ -539,14 +610,24 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
     .map((rule: ServiceLevelObjectiveBurnRateRule) => {
       return {
         value: rule.burnRateThreshold!,
-        label: `${rule.name || "Rule"} ${rule.burnRateThreshold}×`,
+        label: translator.translateTemplate("{{rule}} {{threshold}}", {
+          rule: rule.name || translatableTerm("Rule"),
+          /*
+           * "14,4×" in German, as the rule's own card writes it: the sign
+           * with its figure, so on an Arabic page it stays after the figure
+           * instead of opening the line ("×Fast burn 14.4").
+           */
+          threshold:
+            formatSloBurnRate(rule.burnRateThreshold!, translator) || "",
+        }),
         color: BURN_RULE_LINE_COLOR,
         strokeDasharray: "4 4",
       };
     });
 
-  const burnRateWindowText: string = formatDurationCompact(
+  const burnRateWindowText: string = formatDurationCompactInLanguage(
     SLO_CURRENT_BURN_RATE_WINDOW_MINUTES * 60,
+    translator.language,
   );
 
   /*
@@ -597,8 +678,9 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
           yAxisLegend: "%",
           yAxisMin: "auto",
           yAxisMax: 100,
+          // The axis and the tooltip in the reader's figures: "99,874 %".
           formatter: (value: number): string => {
-            return `${Math.round(value * 1000) / 1000}%`;
+            return formatSloPercent(value, SLI_DECIMALS, translator) || "";
           },
           referenceLines: sliReferenceLines,
           syncId: syncId,
@@ -618,7 +700,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
           yAxisMin: "auto",
           yAxisMax: 100,
           formatter: (value: number): string => {
-            return `${Math.round(value * 100) / 100}%`;
+            return formatSloPercent(value, 2, translator) || "";
           },
           referenceLines: budgetReferenceLines,
           syncId: syncId,
@@ -629,7 +711,10 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
         className="group/zoomhint"
         bodyClassName={SLO_CHART_ZOOM_HINT_BODY_CLASS_NAME}
         title="Burn Rate"
-        description={`Error-budget burn measured over the trailing ${burnRateWindowText}. A burn rate of 1 spends the budget exactly over the compliance window. Dashed lines are the thresholds of this SLO's enabled burn rate rules.`}
+        description={translator.translateTemplate(
+          "Error-budget burn measured over the trailing {{window}}. A burn rate of 1 spends the budget exactly over the compliance window. Dashed lines are the thresholds of this SLO's enabled burn rate rules.",
+          { window: burnRateWindowText },
+        )}
       >
         {getChart({
           points: burnRatePoints,
@@ -638,7 +723,7 @@ const SloHistoryCharts: FunctionComponent<ComponentProps> = (
           yAxisMin: 0,
           yAxisMax: "auto",
           formatter: (value: number): string => {
-            return `${Math.round(value * 100) / 100}×`;
+            return formatSloBurnRate(value, translator) || "";
           },
           referenceLines: burnRateReferenceLines,
           syncId: syncId,

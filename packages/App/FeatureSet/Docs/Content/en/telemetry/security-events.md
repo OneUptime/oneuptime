@@ -51,7 +51,10 @@ Open **Products → Security Events**, under **Security**. Its menu has a sectio
 | **Playbooks** | Playbooks | Steps that run on cases, by themselves or by hand |
 | **Approvals** | Playbooks | The playbook steps waiting for someone to approve or reject them |
 | **Playbook Runs** | Playbooks | What each playbook did, step by step |
-| **Protected Entities** | Playbooks | The users and hosts no playbook contains |
+| **Automatic Response** | Playbooks | The policies that challenge or block an attacking address as the detection is made, each with its trial run and guardrails |
+| **Blocklist** | Playbooks | The addresses your project blocks, until when, and where each block is enforced |
+| **Blocklist Feeds** | Playbooks | The secret URLs your firewalls and proxies read the blocklist from, and each one's fetches |
+| **Protected Entities** | Playbooks | The users, hosts and addresses no playbook contains and no block touches |
 | **Settings** | AI | Whether OneUptime AI triages each new case |
 | **Connections** | Connections | Your logs, the security products OneUptime polls, and the SIEMs it sends to |
 | **Setup Guide** | Connections | Snippets to send events, filled in with your ingestion key |
@@ -62,8 +65,9 @@ Open **Products → Security Events**, under **Security**. Its menu has a sectio
 | **Note Templates** | Settings | Ready-made text for the notes your team writes on its cases |
 | **Numbering** | Settings | The text in front of case numbers, and the number the next case gets |
 | **Risk Scoring** | Settings | Whether an entity's risk opens a case, at what risk, and how much each entity matters |
+| **Erasure Requests** | Settings | People erased from Security Events on request, and what each erasure changed |
 
-**Detections**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them. New to Security? [Get Started with Security](/docs/telemetry/security-getting-started) sets it up in two clicks.
+**Detections**, **Playbooks**, **AI**, **Connections** and **Settings**, set up once, stay folded until you open them. New to Security? [Get Started with Security](/docs/telemetry/security-getting-started) sets it up in two clicks.
 
 ## Before you begin
 
@@ -72,8 +76,8 @@ Security data is read only by the Project Owner and Project Admin roles and by t
 | Role | What it can do |
 | --- | --- |
 | Security Admin | Everything: events, cases, playbooks, detection rules, threat intel feeds and connections |
-| Security Member | Read events and threat intel, work cases, run playbooks and approve their steps, and create, change and delete detection rules and feeds. It can't set up playbooks or connections, or delete security data. |
-| Security Viewer | Read events, cases, playbooks, rules, feeds, indicators and connections |
+| Security Member | Read events and threat intel, work cases, run playbooks and approve their steps, block addresses, and create, change and delete detection rules and feeds. It can't set up playbooks or connections, or delete security data. |
+| Security Viewer | Read events, cases, playbooks, the blocklist, rules, feeds, indicators and connections |
 
 ## Send security events
 
@@ -125,11 +129,14 @@ Open **Products → Security Events → Events**. The events show within a few s
 | `ocsf` | OCSF event JSON (`class_uid`, `severity_id` and so on) | None |
 | `udm` | Google SecOps (Chronicle) UDM events (`metadata.event_type` and so on) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Google SecOps detections and alerts: SOAR webhooks and the detections stream | `secops-alert`, `detection` |
+| `crowdsec` | CrowdSec's alerts, as its `http` notification plugin sends them (see [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | NeuVector (SUSE Security) JSON webhook and syslog payloads: runtime threats, incidents, violations, CVE scan reports and compliance findings (see [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Any other JSON, read by common field names | None |
 
 Name the format with `?format=`, with the `x-oneuptime-security-event-format` header, or with a top-level `"format"` field. Leave it out, and each event's format is worked out on its own, so one webhook can mix detections with raw events.
 
 - The body can be one event, an array of events, or `{ "events": [...] }`.
+- A batch can be gzip-compressed, sent with `Content-Encoding: gzip`: it is read as the same batch uncompressed. Fluent Bit's `http` output compresses with `compress gzip`, Vector's `http` sink with `compression = "gzip"`, and Logstash's `http` output with `http_compression => true`. Only JSON is read compressed: a compressed body of any other type is refused with `400`.
 - The `x-oneuptime-service-name` header names the telemetry service the events belong to. Without it, they belong to the service named after the first event's product or vendor, or to `Security Events`.
 - Nothing is dropped because it didn't map: every field of the source arrives in the event's attributes.
 
@@ -171,6 +178,7 @@ To send security logs you already collect, such as auditd, syslog or Falco, add 
     tls              On
     URI              /security-events/v1/ingest
     Format           json
+    compress         gzip
     Json_date_key    timestamp
     Json_date_format iso8601
     Header           x-oneuptime-token YOUR_INGESTION_TOKEN
@@ -182,7 +190,7 @@ The **Setup Guide** page, under **Connections**, has these snippets with your ow
 
 ### Find security events in your logs
 
-**Your logs**, at the top of **Connections**, turns the logs you already send OneUptime into a source. With **Find security events in your logs** on, the project's new logs are read every minute, and each SSH or Windows sign-in, sudo command, cloud audit record, security product's CEF or LEEF record, Palo Alto Networks, FortiGate or Cisco ASA firewall record, Kubernetes audit record and web attack in them is stored as a security event. See [Get Started with Security](/docs/telemetry/security-getting-started#find-security-events-in-your-logs) for what each kind covers.
+**Your logs**, at the top of **Connections**, turns the logs you already send OneUptime into a source. With **Find security events in your logs** on, the project's new logs are read every minute, and each SSH or Windows sign-in, sudo command, cloud audit record, security product's CEF or LEEF record, Palo Alto Networks, FortiGate or Cisco ASA firewall record, Kubernetes audit record, web attack and request for a sensitive file in them is stored as a security event. See [Get Started with Security](/docs/telemetry/security-getting-started#find-security-events-in-your-logs) for what each kind covers.
 
 Each kind reaches OneUptime as ordinary logs:
 
@@ -191,19 +199,32 @@ Each kind reaches OneUptime as ordinary logs:
 | SSH sign-ins, sudo | A Linux machine's journal or auth log, with the [OpenTelemetry Collector](/docs/telemetry/host-otel-collector) |
 | Windows events | The collector's `windowseventlog` receiver on the machine, or a forwarder that writes each event as JSON, such as NXLog or Winlogbeat. A [host](/docs/telemetry/hosts) added to OneUptime also reads Sysmon, Microsoft Defender and PowerShell where it has them |
 | AWS CloudTrail | A trail delivered to CloudWatch Logs, read by the collector's `awscloudwatch` receiver, or, for an account connected under **Cloud**, [Cloud audit logs](#read-your-cloud-accounts-audit-logs) |
-| Google Cloud audit logs | A log sink to Pub/Sub, read by the collector's `googlecloudpubsub` receiver with `encoding: raw_text`, or, for a project connected under **Cloud**, [Cloud audit logs](#read-your-cloud-accounts-audit-logs) |
-| Azure activity and Entra ID logs | A diagnostic setting that streams to an Event Hub, read by the collector's `azureeventhub` receiver with `format: raw`, or, for a subscription's Activity Log, connected under **Cloud**, [Cloud audit logs](#read-your-cloud-accounts-audit-logs) |
+| Google Cloud audit logs | A log sink to Pub/Sub, read by the collector's `googlecloudpubsub` receiver with `encoding: raw_text`, or, for a project connected under **Cloud**, its [stream](/docs/telemetry/cloud-streaming-google-cloud) or [Cloud audit logs](#read-your-cloud-accounts-audit-logs) |
+| Azure activity and Entra ID logs | A diagnostic setting that streams to an Event Hub, read by the collector's `azureeventhub` receiver with `format: raw`, or to the event hub of a connected subscription's [stream](/docs/telemetry/cloud-streaming-azure), or, for a subscription's Activity Log, connected under **Cloud**, [Cloud audit logs](#read-your-cloud-accounts-audit-logs) |
+| Azure Key Vault, Storage and SQL logs | A resource's diagnostic setting that streams to an Event Hub, read by the collector's `azureeventhub` receiver with `format: raw`, or the diagnostic settings of a connected subscription's [stream](/docs/telemetry/cloud-streaming-azure), with its logs. See [Azure resources' own audit logs](#azure-resources-own-audit-logs) |
 | OpenStack audit trail | A cloud's notifications and audit filter sent to its logs with `driver = log`, read by the agent's [logs profile](/docs/telemetry/openstack#who-did-what) |
 | CEF, LEEF | The product's syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | The firewall's own syslog, relayed by [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes audit logs | The API server's audit log file, read by the collector's `filelog` receiver |
 | Web attacks | A web server's access log, read by the collector's `filelog` receiver |
 
-On **Your logs**, each kind says when it was last found, and **Check a log line** shows what a line you paste becomes, before any arrives.
+On **Your logs**, each kind says when it was last found, and **Check a log line** shows what a line you paste becomes, before any arrives. OneUptime reads it as the scans read your logs, with your [trusted proxies](#trusted-proxies) and your access logs' settings, so it names the client the stored event will, and saves nothing.
 
 A threat a security product writes in your logs, such as a CEF or LEEF finding or a Palo Alto Networks, FortiGate or Cisco ASA threat, opens a [case](/docs/telemetry/security-cases) as a connected product's alert does, and adds to the risk of the user, host or address it names. **Open cases from**, on **Your logs**, says from which severity: **High and above** unless you choose another, or **Never**. The product's sign-ins and blocked connections stay events, for your rules to read.
 
-A record that reaches OneUptime two ways is stored once: a Microsoft Entra ID sign-in its connection reads and Azure's export of it in your logs, or a CloudTrail record in your logs and in a connected AWS account's audit log.
+A record that reaches OneUptime two ways is stored once: a Microsoft Entra ID sign-in its connection reads and Azure's export of it in your logs, a CloudTrail record in your logs and in a connected AWS account's audit log, or an audit record a cloud account's stream sends that **Cloud audit logs** reads too.
+
+#### Azure resources' own audit logs
+
+A key vault, a storage account and an Azure SQL database each keep an audit log of their own, which records every request. Only what a security team looks at becomes a security event:
+
+| Resource | What becomes a security event |
+| --- | --- |
+| Key vault (`AuditEvent`) | A request the vault refused; a secret handed out; a secret, key, certificate or the vault deleted, purged or backed up; its access policy changed; and a change to what it holds. Not the 401 every Azure SDK client gets on its first call, made without a token to learn the tenant: Key Vault logs it under its `Authentication` operation |
+| Storage account (`StorageRead`, `StorageWrite`, `StorageDelete`) | A request refused for want of a right; one served with no credential at all, but a static website's pages and a CORS preflight; a container's, share's, queue's or table's access list changed, or the whole of one deleted; and a write or delete a shared access signature (SAS) signed. Not a read that succeeded, a SAS read included |
+| Azure SQL (`SQLSecurityAuditEvents`) | A failed sign-in; a sign-in on a new connection, not a pooled connection's reuse; a permission granted, denied or revoked, a role's member or a password changed, an impersonation, and a login, user or role created, altered or dropped; and an action whose permission check failed. Not a batch, the bulk of an audit |
+
+A storage account's successful reads are most of what it logs: a SAS is how most apps hand files to browsers. They stay in Logs, whole, on the account's **Logs** tab: search there for `"type":"SAS"` to see what a shared access signature read. Each event names its resource by its ID, a storage service's its account too, so it shows on that resource's **Security Events** page, and a record that arrives twice is stored once.
 
 ### Read your cloud accounts' audit logs
 
@@ -218,6 +239,17 @@ An AWS account, Google Cloud project or Azure subscription [connected under **Cl
 - Each record is read as **Your logs** reads it from a pipeline, so the rule library's CloudTrail, Google Cloud and Azure rules match it.
 - An event is stamped when it is stored, with the record's own time in `oneuptime.cloud.record_time`: an audit log reaches OneUptime minutes late, and a rule reads events by their time.
 - The account's own read brings nothing more: data events, Data Access logs and Microsoft Entra ID's logs still take **Your logs** or a [connection](/docs/integrations/microsoft-entra-id).
+- Each event names the cloud resources its record is about by their own IDs - an ARN, an Azure resource ID, a Google Cloud resource name - so it shows on each one's **Security Events** page, and on a serverless function's once its telemetry sets `cloud.account.id` and `cloud.region`.
+
+### OneUptime's own probes in your network flows
+
+Turn on **Network flows**, under **Your OneUptime data** on **Connections**, and the flows your network devices export are read for port scans, network sweeps, traffic with known-bad addresses and large transfers out. A probe's own work looks like a scan there: polling 40 devices over SNMP reaches port 161 on 40 hosts every five minutes. So traffic from one of OneUptime's own probes that is exactly what the probe is set to do is set aside:
+
+- the network devices it polls, pinged and asked over SNMP on their port;
+- the range of each of its discovery scans, while the scan runs;
+- the hosts and ports its monitors check.
+
+It is kept as an Informational event, `oneuptime-probe-traffic`, naming the probe, and no rule reads it. **Network flows** says how many it set aside in the last day, with **See them**. Anything else from a probe's address is counted as anyone's traffic is, and a sweep or scan beyond the probe's work is reported, naming the probe. A probe is known by the address it checks in from and the addresses on its own network interfaces, which it lists each time it checks in. A custom probe without host networking, such as a Kubernetes pod or a container on a Docker bridge network, is known by its host's addresses too, which `PROBE_HOST_IP_ADDRESSES` gives it: until it has them, its polling leaves from an address it is not known by and is reported as sweeps. See [What a probe sends when it checks in](/docs/probe/custom-probe#what-a-probe-sends-when-it-checks-in).
 
 ### Connect a security product
 
@@ -235,10 +267,14 @@ An AWS account, Google Cloud project or Azure subscription [connected under **Cl
 | Okta System Log | Sign-in, MFA, account and policy events | [Okta System Log](/docs/integrations/okta) |
 | Microsoft Entra ID | Sign-ins, directory changes and risk detections, failed background and app sign-ins if you choose, and the Microsoft 365 audit log's mail forwarding, sharing and phishing verdicts | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) |
 | Google Workspace | Sign-ins, Google's own findings, admin changes and app grants, and Drive sharing | [Google Workspace](/docs/integrations/google-workspace) |
+| Cloudflare | What its firewall blocked, challenged and logged at the edge, as HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
+| CrowdSec | The alerts its notification plugin sends, as Detection Findings, and bans of the addresses you block | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Container runtime alerts and CVE scan reports pushed via JSON webhook, plus container quarantine from playbooks | [NeuVector](/docs/integrations/neuvector) |
 
 - The product's own alerts at or above **Open Cases From** (**High and above** unless you choose another level, or **Never**) open [cases](/docs/telemetry/security-cases), grouped by the user, host or address they are about.
 - A connection reads records by the time the product created them, not by the time of the activity they describe. A SIEM rule that runs hourly creates detections long after the events it matched, and they are still imported.
 - The first poll looks back 24 hours, so a new connection shows recent records at once.
+- A CrowdSec connection is never polled: CrowdSec sends each alert as it raises it, through the notification the connection's **Send alerts** gives.
 - **Test connection**, in the connection's row, checks access to the product and that OneUptime's own workers are running, and imports nothing. **Run now** polls straight away.
 
 ## What an event holds
@@ -257,6 +293,123 @@ Every event is stored with typed fields and its source payload:
 | Attributes | The whole source payload, flattened to dotted keys |
 
 Events stored before OneUptime 14.0.84 leave the process fields empty and name their process only as `principalProcess`, the process that acted. They are not filled in afterwards: they keep what they were stored with until their retention ends.
+
+### Which address an event names
+
+An event names the address a request came from only when the request's sender could not have written it. That address is verified, and it becomes the event's **Principal IP**: detection rules count it, threat intelligence matches it, and a case's **Response Plan** offers to block it. Any other address a request names is claimed: the event keeps it as **Claimed IP**, and nothing counts or blocks it.
+
+- The connection's own address is verified: a server span's `network.peer.address`, or the first field of a web server's access log line. Nobody can write it into a request.
+- Behind a proxy you trust, the connection's address is the proxy's, and the client is the address the proxy forwarded in `X-Forwarded-For`. Each proxy appends the address it took the connection from, so OneUptime reads the header from the right and takes the first address that is no proxy you trust. What a sender writes in the header lands on its left, and stays a claim.
+- An address a request names about itself is claimed: `client.address`, which instrumentation fills from the left of the header, the rest of `X-Forwarded-For`, and `Forwarded`.
+
+A claimed address is never blocked from a case: anyone can send `X-Forwarded-For: 192.0.2.44`, and a block would cut off whoever 192.0.2.44 is. An event with only a claimed address has a **Response Plan** that tells you to find the real one in your load balancer's or firewall's logs.
+
+An event whose client a proxy you trust forwarded says which proxies it came through, as **Forwarded By**: in the order `X-Forwarded-For` lists them, the connection's own address last. They are in `oneuptime.request.forwarded_by`, and **Check a log line** says why each is trusted.
+
+Record two things on your app's server spans so its addresses are verified: the connection's own address, `network.peer.address`, which OpenTelemetry's HTTP instrumentations set, and, behind a proxy, the `X-Forwarded-For` header, which they record as `http.request.header.x-forwarded-for` once you list it in `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST`. A JSON access log is read the same way: its client field, such as `remote_addr`, is the connection's address, and its `http_x_forwarded_for` field is the header.
+
+#### Trusted Proxies
+
+Security Events trusts a proxy to say who its client was when its address is:
+
+| Trusted | Why |
+| --- | --- |
+| Listed under **Trusted Proxies** | You listed it |
+| In the published ranges of an edge you connected, such as [Cloudflare](/docs/integrations/cloudflare) | While the connection exists |
+| One of your own application load balancers: its public addresses, an AWS load balancer's own private addresses, an Azure Application Gateway's subnet, or a Google Cloud proxy-only subnet only your Application Load Balancers connect from | Unless you turn **Your Load Balancers** off |
+| One of Google's front ends, behind your Google Cloud Application Load Balancer | With your load balancers, unless a TCP or SSL proxy load balancer of yours connects from them too |
+| Private, loopback or link-local, such as `10.0.0.5` | While **Private Addresses** is on |
+
+Where one of your load balancers that works at the TCP level connects from is never trusted, even listed: see [Proxies that work at the TCP level](#proxies-that-work-at-the-tcp-level).
+
+**Security Events → Connections → More settings** holds **Trusted Proxies**, the list you write, and **Trusted Automatically**, which shows the rest and why. List a proxy under **Trusted Proxies**, one address or range a line, when nothing else trusts it: a CDN you have not connected, a load balancer that reaches your app over the internet, a reverse proxy such as nginx on a server with a public address in front of your app, or, while **Private Addresses** is off, an HTTP proxy inside your network, such as your ingress. Until you do, every attack through it is blamed on the proxy. A range wider than a proxy's, such as `0.0.0.0/0`, is refused: it would trust every address, so anyone could choose the address an attack is blamed on. A Project Owner, Project Admin or Security Admin edits the list, and every change is in the project's [audit log](/docs/configuration/audit-logs).
+
+Your own application load balancers are the ones your [connected cloud accounts](/docs/telemetry/cloud-accounts) list: AWS Application Load Balancers, AWS Classic Load Balancers whose every listener is HTTP or HTTPS, Google Cloud Application Load Balancers and Azure Application Gateways. Each adds the client it forwards to `X-Forwarded-For`, and each is trusted by the addresses it reaches your app from, so that an attack through it is never blamed on the load balancer:
+
+- Its public addresses. A Google Cloud load balancer appends its own address after the client's, and an Application Gateway reaches a public backend from its own address.
+- An AWS load balancer's own private addresses, which it reaches your app from: its network interfaces in its subnets. Nothing else in those subnets is trusted. OneUptime reads them with `ec2:DescribeNetworkInterfaces`; if **Trusted Automatically** says a load balancer's private addresses couldn't be read, run your AWS connection's setup command again. A load balancer's new addresses are trusted after its cloud account's next read.
+- An Azure Application Gateway's subnet, which can hold nothing but application gateways, while every gateway in it forwards HTTP. A gateway with a TCP or TLS listener passes on what a client wrote, so neither its subnet nor its public address is trusted.
+
+**Your Load Balancers**, on **Trusted Automatically**, lists them, and a Project Owner, Project Admin or Security Admin can turn it off.
+
+Behind a Google Cloud global external Application Load Balancer, or a classic one, your app's connections come from Google's front ends, not from the load balancer's own address. So while a connected Google Cloud project has one, Security Events trusts the front ends' ranges too: `35.191.0.0/16`, `130.211.0.0/22` and `2600:2d00:1:1::/64`, as Google's [load balancing firewall rules](https://cloud.google.com/load-balancing/docs/firewall-rules) list them. **Your Load Balancers** shows them on the list's last line, with the load balancers that bring them, and its switch turns them off too. Nobody outside Google connects from these ranges, and trusting them never lets anyone name a client: a request through somebody else's load balancer ends its `X-Forwarded-For` with that load balancer's address, which is not yours, so the event names it. But Google's TCP and SSL proxy load balancers connect from the same ranges and pass a request on as the client sent it, so while one of yours exists, or not every load balancer could be listed, the ranges are not trusted, and the line says why. If such a load balancer is in a Google Cloud project you have not connected, connect it, or turn **Your Load Balancers** off. Older versions of these docs said to list `35.191.0.0/16` and `130.211.0.0/22` under **Trusted Proxies**: while a TCP or SSL proxy load balancer of yours connects from them, they are not trusted even listed, and **Trusted Proxies** warns about each range of yours that holds them. You can take them off the list: **Your Load Balancers** trusts them when it's safe to.
+
+Nothing else of yours is trusted automatically: not your hosts, Kubernetes nodes, probes or virtual machines, a NAT gateway, or a Network, Gateway or Azure load balancer. They forward nobody, or pass a request on as it came, so whatever runs on them could name any client: a request a monitor sends with headers of its own, a pod, a laptop behind the gateway. If one of them is your proxy, add it to **Trusted Proxies**. A Kubernetes ingress is trusted as the load balancer it is: a GKE ingress is a Google Cloud Application Load Balancer, an AKS Application Gateway ingress an Application Gateway, and an EKS ingress of class `alb` an AWS Application Load Balancer. An ingress controller inside your cluster forwards from a private address, which is trusted while **Private Addresses** is on; while it's off, list its addresses.
+
+A change to any of these takes effect within a minute, and a new load balancer is trusted within five.
+
+#### Proxies that work at the TCP level
+
+A proxy that works at the TCP level adds nothing to `X-Forwarded-For`: it passes on the header the client wrote, and your app sees the connection come from the proxy. Trusted, it would let a client choose the address an attack is blamed on, and get somebody else's address blocked. Examples are an AWS Network Load Balancer without client IP preservation, Google Cloud's proxy Network Load Balancers, HAProxy in `mode tcp`, nginx's `stream` module, and a Kubernetes Service with `externalTrafficPolicy: Cluster`, which hands your ingress each connection from a node's address.
+
+OneUptime finds the ones your [connected cloud accounts](/docs/telemetry/cloud-accounts) list, and never trusts the addresses they connect from, even where **Trusted Proxies** lists them:
+
+- A Google Cloud regional or cross-region proxy Network Load Balancer: the proxy-only subnet of its region and VPC network, which every load balancer there shares, by its IPv4 range and, when the subnet is dual-stack, its IPv6 range. While only your Application Load Balancers use a proxy-only subnet, nothing else can be in it, and it is trusted as theirs.
+- A Google Cloud global external or classic proxy Network Load Balancer: Google's front ends.
+- An AWS Network Load Balancer that doesn't keep the client's own address, from its own addresses, one in each of its subnets, so anything else of yours in those subnets that is a proxy is still trusted: one with a target group of instances or IP addresses, over TCP or TLS, whose client IP preservation is off (IP targets have it off unless you turn it on); a dualstack one, which hands an IPv6 client to IPv4 targets from its own address; or one whose target groups OneUptime couldn't read. While its own addresses can't be read, none of its subnets is trusted.
+- An AWS Classic Load Balancer with a TCP or SSL listener, from the subnets it is in.
+- An Azure Application Gateway with a TCP or TLS listener: its subnet and its public address.
+
+**Trusted Automatically** lists them under **Not trusted, even if listed**, each with why. Behind one, keep the client's own address on the connection: turn on client IP preservation, or put an Application Load Balancer in front. AWS load balancers are read as your cloud account's inventory is, so a change shows after its next read.
+
+For a proxy OneUptime can't see, turn off **Private Addresses**, on **Trusted Automatically**. Off, a private address is trusted only when it's listed under **Trusted Proxies** or is one of your load balancers', so list your HTTP proxies inside your network first: until you do, every attack through one is blamed on it. A new project starts with **Private Addresses** off. A project from before it keeps trusting private addresses as it did: **Trusted Automatically** says what that risks, and so does the Security Events **Overview**, once, to whoever may change it, until it's off or someone dismisses the notice. A Project Owner, Project Admin or Security Admin flips it, and every change is in the project's audit log.
+
+Whatever you choose, an address is never blocked automatically when it came through a private address that isn't listed or one of your load balancers': [automatic response](/docs/telemetry/security-automatic-response) leaves it for a person, and a playbook's **Block Address** step waits for approval, even one whose approval is turned off, naming the proxy it came through. A case's **Response Plan** says so beside the address's block: through which proxy it came, why OneUptime doesn't trust that proxy, and how to list it. A person who blocks it from there decides for themselves. Behind a private HTTP proxy of yours, list it under **Trusted Proxies**, and automatic response acts on what it forwards.
+
+#### Access logs that end with X-Forwarded-For
+
+Behind a load balancer, many web servers log the forwarded address last, as nginx's own `main` format does:
+
+```nginx
+log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                '$status $body_bytes_sent "$http_referer" '
+                '"$http_user_agent" "$http_x_forwarded_for"';
+```
+
+A line never says what its fields are, so its last field is read as `X-Forwarded-For` only once you turn on **Logs End With X-Forwarded-For**, on **Access Logs** under **More settings**, and then only:
+
+- when the line's first field is a proxy you trust: a line from a client that reached your web server directly is that client's;
+- in the combined format, with exactly one quoted field after the user agent and nothing after it;
+- when that field is `-` or a list of addresses whose last has no port.
+
+Leave it off when your format ends with another header that holds an address, such as `X-Real-IP`, or when your web server writes headers without escaping their quotes, as Express's `morgan` does: a request's own user agent could then add a field. A JSON access log needs no switch, since its fields are named.
+
+#### Your own log format
+
+If your web servers put `X-Forwarded-For` anywhere but last, give their format: **Log Format**, on **Access Logs** under **More settings**. Paste your nginx `log_format` as your `nginx.conf` writes it, or start from a known one, nginx's `main` or ingress-nginx's `upstreaminfo`. For example, a format that logs how long each request took after the header:
+
+```nginx
+log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
+                 '$status $body_bytes_sent "$http_referer" '
+                 '"$http_user_agent" "$http_x_forwarded_for" $request_time';
+```
+
+Each line in your format is read field by field: the address that connected from `$remote_addr`, and `X-Forwarded-For` from `$http_x_forwarded_for`, wherever the format puts it. It is read as any `X-Forwarded-For` is: only when `$remote_addr` is a proxy you trust, and from the right. No other field is ever taken for either, and a line that is not in your format is read as before, with **Logs End With X-Forwarded-For** deciding its last field.
+
+- nginx escapes the quotes a client sends, as `\x22`, so every quote in a line is one of your format's. A line with more quotes than your format, as a server that does not escape them writes (`escape=none`, Express's `morgan`), is no line of your format, and nothing in it is read as one.
+- **Log Format** refuses a format whose `X-Forwarded-For` or `$remote_addr` cannot be told apart from the fields beside it, such as an unquoted header between two fields a client writes, and says to quote it, as `"$http_x_forwarded_for"`.
+- ingress-nginx's `upstreaminfo` logs no `X-Forwarded-For`, so each line's client is its `$remote_addr`. If an Application Load Balancer or another HTTP proxy is in front of it, add `"$http_x_forwarded_for"` to your `log-format-upstream` to read the client it forwarded. Behind a Network Load Balancer, which passes on the header the client wrote, don't.
+- When nginx sets `$remote_addr` from `X-Forwarded-For` itself, with its realip module or ingress-nginx's `use-forwarded-headers`, it believes whoever `set_real_ip_from` or `proxy-real-ip-cidr` names, and ingress-nginx's default names everyone. Log the address that really connected, `$realip_remote_addr`, beside `$http_x_forwarded_for`: Security Events then reads `$realip_remote_addr` as the connection, `$remote_addr` only as a claim, and decides with your Trusted Proxies.
+
+A Project Owner, Project Admin or Security Admin gives it, and every change is in the project's audit log.
+
+### Hidden by a scrub rule
+
+An IP Address scrub rule that redacts or masks your logs or traces hides the address an attack came from before Security Events reads them. The event is still stored, with no address, and wherever it would name the address it says a scrub rule hid it:
+
+- **Principal IP**, in the event's panel, names the rule that hid it when it can, as a link to the logs' or traces' **Scrub Rules**. The filter beside it shows every event whose address a scrub rule hid.
+- **Target IP** says the same when a rule hid where a connection went: a firewall's destination, or where data was sent. The filter beside it shows every event whose target address a scrub rule hid.
+- **What happened next** says the request came from an address a scrub rule hid, and **Campaigns** groups such requests into one row of their own.
+- A case whose events all lost their address says so on its **Response Plan**: in place of blocking the address, it tells you to find it in your load balancer's or firewall's logs and block it there, with **Open Scrub Rules**.
+- The **Overview** names the rule that hides the addresses Security Events reads, with **Open Scrub Rules** too.
+
+A rule that hashes keeps the address for Security Events, so the event names it, unless its token is older than 30 days or was made before tokens had a key: see [Scrub sensitive data](/docs/telemetry/drop-filters-and-scrub-rules#scrub-sensitive-data). To find these events, search `@oneuptime.request.client_address_hidden:scrub-rule`. What the rule left in the address's place, such as `[REDACTED]`, is in `oneuptime.request.client_address_scrubbed`. For a destination, search `@oneuptime.target_address_hidden:scrub-rule`.
+
+A detection rule that counts per address should count per `principalIp` or `targetIp`, which name the address behind a hashing rule's token, as the Rule Library's rules do. A format's own address field, such as `openstack.audit.initiator_address` or `asa.src_ip`, holds only an address the log wrote, so it stays empty wherever a scrub rule hid one.
+
+A rule that redacts or masks a user hides them the same way: where the event would name the user, **Principal User** or **Target User** says a scrub rule hid them. Where Security Events reads a user, a rule that hashes keeps the user for it: a request's `enduser.id` or `user.id`, an AI call's user, and a user a log line names, such as a cloud audit log's principal. So the event names the user behind the token, a case about them names the account, and a playbook can act on it as on any other user. What the rule left is in `oneuptime.principal_user_hashed_as` or `oneuptime.target_user_hashed_as`, so you can find the user in your logs and traces, which hold only the token. A token with no user kept for it, such as one made before tokens had a key, stays the event's user: rules count it as one account, and no playbook acts on it. A case whose events all had their user hidden says so on its **Response Plan**: in place of suspending the account, it tells you to find it in your identity provider's or your app's own logs, with **Open Scrub Rules**.
+
+The event's panel says so under the user it names in **Principal User** and **Target User**: "Hashed in your logs as" the token, or "Hashed in your traces as" it for a user read from your traces. The token is a link that searches your logs or traces for it, from a day before the event to a day after, in the field the user was read from: a log line's body or one of its attributes, or a span's attribute, such as `user.id` or an AI call's user. That field is in `oneuptime.principal_user_hashed_field` or `oneuptime.target_user_hashed_field`. A user erased on request reads **Erased on request** instead, and the event shows their token: see [Erase a person](#erase-a-person).
 
 ## Explore security events
 
@@ -289,9 +442,29 @@ The sidebar counts the window's events by **Source**, **Severity**, **Request Ou
 
 An event read from a log line written inside a traced request is followed into that request. Its panel says how far the request got (**Rejected**, **Reached App**, **Errored** or **Reached Database**), who sent it, and links to its trace, its exception, its session replay and the log line itself. A log line, a trace and an exception that are part of an attack say so on their own pages too.
 
+### A sensitive file your site served
+
+A request for a file that holds secrets, such as `/.env`, `/.git/config`, `/.aws/credentials` or a copy of `wp-config.php`, is a leak when your site answered it with the file itself: whoever asked holds its passwords, keys and tokens. A single-page app answers every path it does not have with its own page and a 200, so a 200 alone never says so. OneUptime reads what the answer carried:
+
+- A type that is no web page, such as `text/plain` or `application/octet-stream`: the file itself.
+- A web page, or JSON for a file that is not JSON: your site's own page.
+- Nothing in it: nothing was taken.
+- A size and no type, as a web server's access log records it: the file itself when no other path got that size and your site answers 404 for the paths it does not have, and your site's own page when the same size answered two different paths. A request with nothing beside it, such as a scanner's lone `/.env`, is judged by what your site answered in the last day. When nothing tells, the request is no event.
+
+A served file is Critical, and the Rule Library's **Sensitive file served** opens a case on it, with steps to take the file down and rotate what it holds. Every one of these requests counts toward **Scanning for sensitive files** too, a single-page app's included. An admin page your site serves, such as WordPress's, is never one, and `wp-config.php` that WordPress ran is your site's own. Cloudflare's firewall events do not say what your origin sent, so a request Cloudflare let through counts toward scanning only. An event's panel says what your site sent under **What happened next**. A project that turned on the recommended rules before **Sensitive file served** was one, and runs every other one, got it on upgrade, and **Overview** says so.
+
 ### Campaigns
 
-**Campaigns** lists every address that sent attack requests as one row, with the kinds of attack, the tools and the requests it sent, and how many got through. The ones whose requests reached your app come first.
+**Campaigns** lists every address that sent attack requests as one row, with the kinds of attack, the tools and the requests it sent, and how many got through. The ones whose requests reached your app come first. A row your blocklist already holds says until when it is blocked or challenged, and names the range or network that holds it.
+
+To block several attackers at once, select their rows and press **Block Addresses**. One dialog lists every address it blocks and every one it leaves out, with why: already blocked, one of your own or a protected one, one a signed-in user used in the last 30 days, or one OneUptime could not check. It blocks for 24 hours unless you choose another length, or challenges with **Challenge Instead**, and each block goes on your [blocklist](/docs/telemetry/security-cases#blocklist) as yours.
+
+**Group by network** puts the addresses of one network on one row: by its ASN where your [Cloudflare](/docs/integrations/cloudflare) connection's events name one, and otherwise by its /24 for IPv4 or its /48 for IPv6. An ASN's row lists the ranges its addresses sent from. **Challenge This Network** says what it will do, where and for how long before it does it: 24 hours unless you choose another length, and the next step of the ladder for a network challenged before. Cloudflare holds a range in its challenge list, and an ASN as an IP Access Rule, which every plan has. A network's **View requests** opens what it sent in **Events**: an ASN's by the ASN its Cloudflare events carry, and a range's as a search for its addresses, such as `ip:203.0.113.*`, which you can change.
+
+- A network that holds an address a signed-in user used in the last 30 days, or one of your own, is never challenged, and the dialog names who or what.
+- A range wider than a /24 (a /48 for IPv6), and a whole ASN, take a Security Admin, a Project Admin or a Project Owner. An ASN's row also offers each of its ranges, which anyone who can block may challenge.
+- When OneUptime cannot tell who uses a network, because it is a whole ASN or a scrub rule hides client addresses, only a Security Admin, a Project Admin or a Project Owner can challenge it, once they tick that they know.
+- Nothing is blocked or challenged while Security Events is switched off on the server.
 
 ### Correlate
 
@@ -324,7 +497,7 @@ A hunt saved with filters from the Events sidebar shows them in **Edit** under *
 
 A scheduled hunt tells the people and teams you choose under **Notify**: at least one, and at most 50 in all. Each run:
 
-- reads the events whose time falls after the run before, up to two minutes ago, so every event is searched once. The first run reads from when the schedule was set or the search last changed, and after an outage a run catches up on at most a day more than its interval.
+- reads the events that arrived after the run before, up to two minutes ago, whenever they happened, so every event is searched once, even one that arrives late. The first run reads from when the schedule was set or the search last changed, and after an outage a run catches up on at most a day more than its interval. An event that arrives more than a day after it happened is stored and searchable, but no run counts it.
 - counts the events its search finds there, exactly as **Events** would list them, reading only what the person it runs as can read.
 - when it finds events, tells the people the hunt names, and the members of the teams it names, who can read hunts and security events.
 
@@ -334,11 +507,11 @@ A scheduled hunt runs as the person who last set its schedule, changed its searc
 
 ### Run history
 
-Each scheduled run is kept for 90 days. **Run history**, at the end of the line that says what a hunt's runs found, lists them newest first: when each ran and the events it searched, then how many it found, with **Show them** to open those events on the hunt's page; that it found nothing; or why it could not run. Whoever can open a hunt can read its runs.
+Each scheduled run is kept for 90 days. **Run history**, at the end of the line that says what a hunt's runs found, lists them newest first: when each ran and when the events it searched arrived, then how many it found, with **Show them** to open exactly those events on the hunt's page; that it found nothing; or why it could not run. Whoever can open a hunt can read its runs.
 
 ### Who is told
 
-The notification **Hunt found security events** names the hunt and its search, how many events its run found and the window it read, and links to the hunt's page on those events; no event's own words are in it. Everyone has it by email and push, and chooses its channels under **User Settings → Notification Settings**. Like other routine emails, it can be held back in an [email rollup](/docs/emails/notification-rollup).
+The notification **Hunt found security events** names the hunt and its search, how many events its run found and when they arrived, in your time zone and on the clock you chose in [your profile](/docs/introduction/your-account#edit-your-details), and links to the hunt's page on exactly those events: the **Arrived** filter over the day before them, which you can take off to see everything else in that time; no event's own words are in it. Everyone has it by email and push, and chooses its channels under **User Settings → Notification Settings**. Like other routine emails, it can be held back in an [email rollup](/docs/emails/notification-rollup).
 
 To post what hunts find to Slack, Microsoft Teams or Mattermost, add a rule to **Hunt Rules** under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**), below the rules that post [security cases](/docs/telemetry/security-cases#post-to-slack-microsoft-teams-and-mattermost-channels). A rule names the channels to post to (and, in Microsoft Teams, the chats) and, if you want, the hunts it is for by **Security Hunt Name**: a name that is, contains, starts with or ends with your text. Each time a scheduled run finds events, it posts the hunt, its search, how many events and when, with a link to them, and none of an event's own words. A hunt rule is set up by a role that may set up security playbooks, such as Project Owner, Project Admin or Security Admin.
 
@@ -371,7 +544,7 @@ flowchart TB
 3. The **Name** fills in from the rule's `title`: type over it to call the rule something else. A new rule runs; **Enabled** is on its edit form.
 4. In **On Match**, keep **Open a Case on Match** on to group its matches into cases, by the value the rule groups by.
 5. Under **Alerts and Incidents**, choose what else a match raises: **Create an alert** (the default), **Declare an incident**, **Both** or **Neither**, with an optional **Alert Severity** or **Incident Severity**.
-6. **More fields** holds the **Description**, **Write Detection Finding on Match** (on), **Run in Real Time** (off) and how matches are counted; see [Evaluation settings](#evaluation-settings).
+6. **More fields** holds the **Description**, **Write Detection Finding on Match** (on), **Run in Real Time** (off), how matches are counted, and **Response Steps**: what to do when the rule opens a case, each step under the part of the case's Response Plan you pick, at most 10. Drag a step by its grip, or use **Move Up** and **Move Down**: the case's plan shows each part's steps in the order you give them. See [Evaluation settings](#evaluation-settings).
 :::
 
 A first rule, which matches failed logons from outside `10.x.x.x`:
@@ -466,13 +639,13 @@ detection:
 
 | Field | What it does |
 | --- | --- |
-| **Evaluation Interval (Minutes)** | How often the rule runs: whole minutes, 1 to 1440. A new rule's form starts at 5. |
+| **Evaluation Interval (Minutes)** | How often the rule runs: whole minutes, 1 to 1440. A new rule's form starts at 5. In real time, the length of the windows a rule that counts reads. |
 | **Run in Real Time** | Off on a new rule. On, the rule checks each event as it arrives instead of every interval; see [Real-time rules](#real-time-rules). |
 | **Group By Field** | Optional. Matches that share this field's value, such as `principalHost`, are counted, alerted and deduplicated together: one alert per host instead of hundreds. |
 | **Distinct Count Field** | Optional. Count the different values of this field instead of the matching events. Empty values are not counted. |
-| **Match Count Threshold** | A group fires only when its count reaches this number within one run: 1 to 1000000, and 1 fires on any match. |
+| **Match Count Threshold** | A group fires only when its count reaches this number within one window of the rule's interval: 1 to 1000000, and 1 fires on any match. |
 
-Group By and Distinct Count take the same field names as the rule. With them, the threshold says "this many, from the same thing, in one run", with no monitor on top:
+Group By and Distinct Count take the same field names as the rule. With them, the threshold says "this many, from the same thing, in one window", with no monitor on top:
 
 | Goal | Group By Field | Distinct Count Field | Threshold |
 | --- | --- | --- | --- |
@@ -482,23 +655,28 @@ Group By and Distinct Count take the same field names as the rule. With them, th
 | Password spraying: one IP failing against 5 different accounts | `principalIp` | `principalUser` | 5 |
 | Port scan: one IP reaching 20 different ports | `principalIp` | `targetPort` | 20 |
 
+A rule with a **Group By Field** that needs more than one event in a group, through a threshold above 1 or a **Distinct Count Field**, leaves out the events that have no value for its field: counted, they would all add up as one value, every failed sign-in with no address as one IP address. A rule that fires on each event keeps firing for them. **Detection Rules** says under a rule's name how many of the last day's matching events it couldn't count, and the line opens why: how many had no value, and how many of those a scrub rule hid, with **Open Scrub Rules**. A rule that could count none of what it matched can't fire, and its **Status** says **Needs attention**. **Run on Past Events** says the same for the period it reads.
+
 ### When a rule runs
 
-OneUptime checks every minute for enabled rules whose interval has passed since their last run. Each run reads the events whose event time falls between the previous run and two minutes ago, then moves on. The two minutes leave room for events still on their way, such as a log line read a minute after it was written:
+OneUptime checks every minute for enabled rules whose interval has passed since their last run. Each run reads the events that reached OneUptime between the previous run and two minutes ago, whenever they happened, then moves on. The two minutes leave room for events still being written:
 
-- Windows are back to back, not rolling. With a 10-minute interval, failures at 09:58 and 10:01 can land in different runs and are counted apart, so leave headroom when you choose a threshold.
+- A rule that counts, and a correlation, count in windows as long as the interval, back to back on the clock: with a 10-minute interval, failures at 09:58 and 10:01 fall in different windows and are counted apart, so leave headroom when you choose a threshold.
 - After a gap, such as a worker outage or a rule turned back on, the next run covers the whole gap, up to the last 24 hours.
-- An event that arrives more than two minutes late, once a run has covered its time, is stored and searchable, but that rule never reads it.
+- A run that fails, such as one that takes too long, leaves the rule where it was: its **Status** says **Run failed**, and it is tried again at its next interval, or within the hour when its interval is longer. The run that works reads everything that arrived since the last one that did, however long ago, a day at a time. A run stopped after it acted on its matches is done again without adding them to their case twice.
+- An event that arrives late is still read, once, by the next run, and counted in the window it happened in: a group fires when its window reaches the count, and at most once a window. One that arrives more than a day after it happened is stored and searchable, but the rule's runs don't read it; **Run on Past Events** does. That is on purpose, so a backfill of history doesn't open alerts about the past: when any arrived that late in the last 7 days, a notice above the rules says how many, from which sources and when they happened, and opens **Run on Past Events** over that time.
 - Every group that reaches the threshold becomes a Detection Finding, up to 10,000 a run. Alerts, incidents and cases open for the 100 with the highest counts; the rest share one case about the rule, and the rule's **Last Error** says how many groups matched.
 
 ### Real-time rules
 
-A rule that fires on one event can run in real time instead of on its interval: turn on **Run in Real Time**, under **More fields** on the **On Match** step. Every event OneUptime receives, from every source, is then checked against the rule as it arrives, and a match opens its case, alert and finding within seconds.
+Any rule but one with a `re` modifier can run in real time instead of on its interval: turn on **Run in Real Time**, under **More fields** on the **On Match** step. Every event OneUptime receives, from every source, is then checked against the rule as it arrives:
 
-- It fits a rule with a **Match Count Threshold** of 1, no **Distinct Count Field** and no `re` modifier. A correlation counts events together, so it runs on its interval. The form says what to change when a rule does not fit.
+- A rule that fires on one event, with a **Match Count Threshold** of 1 and no **Distinct Count Field**, opens its case, alert and finding within seconds of each match, and has no interval.
+- A rule that counts, and a correlation, count in the windows their schedule reads: back to back on the clock, each as long as the **Evaluation Interval (Minutes)**. A group fires the moment its window reaches the count, even when the event that makes it arrives late, and at most once a window, so a burst that goes on fires again in the next one. A correlation's `timespan` still rolls across windows.
 - A project runs at most 50 rules in real time, since every event is checked against each.
-- In **Detection Rules**, a real-time rule's **Status** says **Real time**, and so does its interval column. A check that fails shows in its **Last Error**, as a run's does.
+- In **Detection Rules**, a real-time rule's **Status** says **Real time**, and so does its interval column, after the interval of a rule that counts. A check that fails shows in its **Last Error**, as a run's does.
 - Turned on, the rule first reads what arrived since its last run, so nothing falls between its schedule and real time. Turned off, it goes back to its interval, from two minutes before.
+- Disabled and enabled again, a real-time rule first reads the time it was off, up to the last 24 hours, as a scheduled rule does.
 - Exceptions and watchlists apply to it as to any rule, and **Run on Past Events** reads it like any other.
 
 ### Severity
@@ -540,6 +718,7 @@ An exception is something a rule skips because you expect it, such as a vulnerab
 | **A time window** | Every event from **Starts At** to **Ends At**, at most 30 days apart |
 
 - Values match whatever their case, and `*` stands for any run of characters: `svc-*` skips every service account, and `*.lab.example.com` every host of a domain. An IP address can be a range, such as `10.20.0.0/16`. A value of only `*` is refused: to stop a rule, turn it off.
+- Events from OneUptime's own audit log name a project API key in `principalUser` as `api-key:` followed by its ID, so two keys with one name are two actors, and no playbook offers a key as a user to suspend. The key's name stays in the event's message and in `audit.api_key_name`. An exception for a key's name, as a user or as a value of `principalUser`, still skips every key of that name, and one for `api-key:` followed by the key's ID skips that key alone.
 - Each exception says why in its **Reason**, which everyone who reads the list sees, and keeps who added it and when. An entity or a value can have an **Expires At**, after which the rule sees it again; a time window ends by itself.
 - **Status** says where each one stands: **Active**, **Upcoming** for a window that has not started, **Expired** or **Ended**. Under a rule's name in **Detection Rules**, a line counts its active exceptions, and **View Exceptions** in the rule's row opens the list filtered to it.
 - Skipped events are left out before the rule counts anything, so they never count toward its **Match Count Threshold** and open no case, alert, incident or finding. Exceptions apply to every run of the rule, correlations included, and to **Run on Past Events**, but never to a test attack, which checks that events get through.
@@ -589,7 +768,7 @@ level: high
 
 A Security Events monitor counts the events that match its filters over a rolling window and runs the usual monitor criteria on the count: it changes the monitor's status, opens alerts or incidents, and pages on-call. Create one under **Monitors → Create Monitor**, with **Security Events** as the type; it is listed there with your other monitors.
 
-Its form shows **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** and **Event Class**. **Filter by Telemetry Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists). Its criteria check **Security Event Count**.
+Its form shows **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** and **Event Class**. **Filter by Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists). Its criteria check **Security Event Count**.
 
 | | Detection rule | Security Events monitor |
 | --- | --- | --- |
@@ -619,6 +798,43 @@ The **Create Monitor** action in a rule's row opens a new monitor already set up
 
 Security events are billed per GB ingested, like the rest of your telemetry, and kept for your telemetry retention: the project's **Default Retention (Days)**, under **Project Settings → Telemetry & APM → Data Retention**, or a retention set on the telemetry service they belong to. When an event's retention ends, it is deleted.
 
+Everything in Security Events that reads past events reads only the events still kept, and says when it would need more:
+
+- A **First seen** rule whose timespan is longer than events are kept tells a value is new by the days that are kept: with a 30-day timespan and 15 days kept, its alerts and cases say `First awsRegion in 15 days`, and a value last seen 20 days ago reads as new. Its row reads **Needs attention**, and **View Error** says what to change. The rule form and a rule's details in the Rule Library say so before it is saved or added. A count or a sequence whose window is longer than events are kept counts only those.
+- **Run on Past Events** over a period that starts before the kept events says that security events are kept for 15 days, so it looked back 15 days, and what it did not find is said of those days only. An event that happened earlier but arrived late is still kept, and still read. A **First seen** rule says how much of the 30 days before the period it could see.
+- A hunt whose **Time Range** is longer than events are kept finds nothing older, and its form says so.
+
+**Project Settings → Telemetry & APM → Data Retention** lists the enabled rules that look back further than its **Default Retention (Days)**. To cover them, keep events longer, with **Change Retention** under a rule, or shorten a rule's timespan to what is kept. OneUptime keeps 15 days unless you change it, because retention sets what your telemetry costs and how long personal data in events, such as addresses and user names, is kept. A new retention applies to events that arrive from then on, so rules see further back as those events age.
+
+## Erase a person
+
+When someone asks you to erase their data, for example under GDPR Article 17, erase them from Security Events in **Security Events → Settings → Erasure Requests**. Select **Erase Person** and enter their user ID or email address as your logs held it before your Hash scrub rule hid it, or the token an event shows in its place. An email address is erased in lower case too. Add your own **Reference**, such as the request's ticket number, never the person's name.
+
+What it does:
+
+- Within a minute, Security Events stops naming the person. The user vault refuses their tokens from then on, so no event, case or playbook names them again, even when a later event carries the same token: that event keeps the token as its user, as for any token with no user kept for it. Keeping a token that comes back would name the person again, which is what they asked you to stop.
+- Within a few minutes, it deletes the vault's entries of them and puts the token back in their place in the events that named them through the vault: **Principal User**, **Target User**, the observables and the attributes. It does the same in the Detection Findings a detection rule or a threat intel feed wrote about them, in their message, observables and attributes, and marks each of those findings with `oneuptime.finding_user_erased`. It takes them out of the titles, entities and kept events of cases and detections, and out of entity risk, also where a correlation joins them with another value, such as `alice@example.com / 203.0.113.7`.
+- The fingerprints of what named them change too. A detection rule or a threat intel feed fingerprints the value it groups on, such as a user, with a key of your project's own, so no one can work out a fingerprint from a guess. The person's fingerprints, in a Detection Finding's event ID, in detections, and in the alerts and incidents a detection opened, become the token's: the fingerprint a rule makes when it next matches them, so an open alert goes on grouping those matches. This includes a correlation that writes no Detection Findings and opens no cases: the erasure reads its values from the titles of the alerts and incidents it opened, and from the risk of the other entities in its group, and keeps only the ones their fingerprints prove.
+- When a threat intel feed lists their email address, nothing OneUptime wrote about the match points at the feed's indicator any more. In the Detection Finding, the events the feed matched, the detection and the case, and the alert or incident the match opened, the indicator's ID becomes `[INDICATOR:…]`, a fingerprint of the token, and the indicator's name and confidence go: `(email-addr, confidence 80)` reads `(email-addr)`. In a small feed whose few addresses each have a confidence of their own, the confidence alone could point back at one address, and so could a band of it, so none is kept. For the same reason the Detection Finding and the detection take the severity a match on an indicator with no confidence has, **Medium**, whatever the indicator's confidence made it. The feed and the indicator's type stay. The events also lose the address the feed matched, `threat.indicator_value`, which gets the token.
+- What that confidence decided is worked out again as if the indicator had none, where nobody set it by hand. A case the match opened takes the most urgent priority its detections give now, the priority people were told about it at is never more urgent than that, and its response targets not met or missed yet move as a change of priority moves them. An alert or incident the match opened takes the severity a match with no confidence gets, the line that announced it says that one, and its reminders and an incident's SLA deadlines follow. Nobody is paged or told again: no on-call policy runs and nothing is posted. A line on the case's timeline, or on the alert's or incident's feed, says it was worked out again for an erasure, never what it was. A case a person opened, or whose priority a person, a playbook or OneUptime AI changed, keeps its priority, and an alert or incident whose severity was changed, or is not the one the confidence gave, keeps its severity.
+- A playbook run or an action of OneUptime AI that waits for approval to act on them is withdrawn, and says why.
+
+Each request shows its status, **Queued**, **Erasing**, **Erased** or **Failed**, and what it changed: the vault entries deleted, the events and cases unnamed and the proposals withdrawn. While it reads **Erasing**, a line under it says how far it has got: taking the person out of cases and events, waiting for those changes to be applied, reading the Detection Findings (which pass, and up to which finding's time), when the final check starts, and the final check itself. Erasing starts two minutes after the request is filed, once every OneUptime server has stopped naming the person, and a request reads **Erased** only when every change has been applied and a last read of the project's Detection Findings finds nothing left to change. That read waits until no detection that read the person's name can still be running, so a request usually reads **Erased** about 15 minutes after it is filed. A project with more Detection Findings than one run can read is read over several runs, each going on where the last one stopped. A request that fails is tried again, and after five attempts it reads **Failed** with the reason, and the project's Owners are emailed. Security Events still refuses to name the person, and filing the request again retries it.
+
+What it leaves:
+
+- What people wrote: notes, closing notes, tasks, evidence, custom fields and what OneUptime AI wrote about a case.
+- Events that named the person because your logs, or a product you connected, held them in clear, and your logs and traces themselves, which hold only the token.
+- Notifications already sent, the titles and descriptions of incidents and alerts a detection opened (apart from a threat intel feed's indicator ID and confidence), a case's activity, exports, backups and the audit log.
+- A case's priority, or an alert's or incident's severity, that was set by hand, as above. And the severity of an episode the alert or incident joined: an episode's severity only rises with its members', and stays as it is.
+- A threat intel feed's own indicators. The feed goes on listing the address, and its indicators stay as the feed has them. Which feed matched, the indicator's type and when stay too, so a feed that lists a single email address, or each of its few addresses at a different time, can still point at the person.
+- The risk that a correlation counted for the other entities in its group, when the correlation also groups on a value that carries no risk, such as a process, and opens no alert, incident or case. Nothing left says what that value was, so the fingerprint of the group stays as it was.
+- On a self-hosted OneUptime whose `ENCRYPTION_SECRET` changed, tokens made before the change: erase each one by the token an event shows.
+
+The request keeps who filed it and when, your reference and the person's tokens, which is how the vault goes on refusing them. The user ID or email address, and the names the erasure finds the person under, are stored encrypted, where no page, export or API can read them, and are wiped once the erasure is done; ClickHouse is only ever sent the tokens. Requests can't be edited or deleted: they are your record of the erasure.
+
+Project Owners, Project Admins, Security Admins and anyone with Create Security Erasure Request, such as your privacy officer, can file a request, from the page or through the API's `/security-user-erasure-request`. Every Security role can read them.
+
 ## Troubleshooting
 
 :::details Events don't appear
@@ -626,11 +842,15 @@ Check the key in `x-oneuptime-token` and the path, `/security-events/v1/ingest`.
 :::
 
 :::details A rule never matches
-Check its **Status**: a **Disabled** rule does not run, and when it reads **Run failed**, **View Error** in its row shows why. Open an event you expected to match and compare it with the rule, field by field: a plain value must equal the whole field, so use `contains` or `*` for part of one. An attribute is named as it is in the event (`threat.matched`, not `attributes.threat.matched`). With a threshold above 1, the matches must fall in one run.
+Check its **Status**: a **Disabled** rule does not run, and when it reads **Run failed**, **View Error** in its row shows why. Open an event you expected to match and compare it with the rule, field by field: a plain value must equal the whole field, so use `contains` or `*` for part of one. An attribute is named as it is in the event (`threat.matched`, not `attributes.threat.matched`). With a threshold above 1, the matches must fall in one run, or in one window for a rule in real time.
 :::
 
 :::details Run in Real Time can't be turned on
-The rule counts matches, counts distinct values, reads a regular expression or is a correlation, and the form says which: set **Match Count Threshold** to 1, clear **Distinct Count Field**, or use `contains`, `startswith` or `endswith` in place of `re`. A project runs at most 50 rules in real time: turn it off on another rule first.
+The rule reads a regular expression, itself or in a rule its correlation reads, and the form says so: use `contains`, `startswith` or `endswith` in place of `re`. A project runs at most 50 rules in real time: turn it off on another rule first.
+:::
+
+:::details A real-time rule that counts fired once for a long burst
+It fires the moment a group reaches its count in a window, and at most once a window: the events after that in the same window join no new detection. If the burst goes on, the next window fires again. On its schedule, it would have fired once for that window too, minutes later.
 :::
 
 :::details A rule matched, but no alert opened

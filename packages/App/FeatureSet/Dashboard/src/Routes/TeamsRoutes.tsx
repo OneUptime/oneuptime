@@ -4,15 +4,19 @@ import TeamsIndex from "../Pages/Teams/Index";
 import TeamCustomFields from "../Pages/Teams/CustomFields";
 import TeamRoles from "../Pages/Teams/Roles";
 import TeamRoleView from "../Pages/Teams/RoleView";
+import TeamRoleViewAuditLogs from "../Pages/Teams/RoleViewAuditLogs";
+import TeamRoleViewLayout from "../Pages/Teams/RoleViewLayout";
 
 import TeamsViewLayout from "../Pages/Teams/View/Layout";
 import TeamsViewIndex from "../Pages/Teams/View/Index";
 import TeamsViewMembers from "../Pages/Teams/View/Members";
 import TeamsViewPermissions from "../Pages/Teams/View/Permissions";
+import TeamsViewEffectivePermissions from "../Pages/Teams/View/EffectivePermissions";
 import TeamsViewCompliance from "../Pages/Teams/View/Compliance";
 import TeamsViewOnCallSchedules from "../Pages/Teams/View/OnCallSchedules";
 import TeamsViewCustomFields from "../Pages/Teams/View/CustomFields";
 import TeamsViewDelete from "../Pages/Teams/View/Delete";
+import TeamsViewAuditLogs from "../Pages/Teams/View/AuditLogs";
 
 import PageMap from "../Utils/PageMap";
 import RouteMap, { RouteUtil, TeamsRoutePath } from "../Utils/RouteMap";
@@ -20,6 +24,7 @@ import Route from "Common/Types/API/Route";
 import React, { FunctionComponent, ReactElement } from "react";
 import { Route as PageRoute, Routes } from "react-router-dom";
 import TeamModel from "Common/Models/DatabaseModels/Team";
+import CustomRole from "Common/Models/DatabaseModels/CustomRole";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
 import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPages";
 import MovedPageRedirect from "../Components/Routing/MovedPageRedirect";
@@ -38,6 +43,40 @@ const TeamsRoutes: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   return (
     <Routes>
+      {/*
+       * A custom role's pages - the role, and its Developer pages - under
+       * the role's own layout and side menu (#10139), as a team's are.
+       */}
+      <PageRoute
+        path={TeamsRoutePath[PageMap.TEAM_ROLE_VIEW] || ""}
+        element={<TeamRoleViewLayout />}
+      >
+        <PageRoute
+          index
+          element={
+            <TeamRoleView
+              {...props}
+              pageRoute={RouteMap[PageMap.TEAM_ROLE_VIEW] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS)}
+          element={
+            <TeamRoleViewAuditLogs
+              {...props}
+              pageRoute={RouteMap[PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS] as Route}
+            />
+          }
+        />
+
+        {getDeveloperDocsRoutes({
+          modelType: CustomRole,
+          scope: DeveloperDocsScope.View,
+          props,
+        })}
+      </PageRoute>
+
       {/* Team View - own layout with sidemenu (more specific path first) */}
       <PageRoute
         path={TeamsRoutePath[PageMap.TEAM_VIEW] || ""}
@@ -67,6 +106,19 @@ const TeamsRoutes: FunctionComponent<ComponentProps> = (
             <TeamsViewPermissions
               {...props}
               pageRoute={RouteMap[PageMap.TEAM_VIEW_PERMISSIONS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS,
+          )}
+          element={
+            <TeamsViewEffectivePermissions
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS] as Route
+              }
             />
           }
         />
@@ -102,6 +154,15 @@ const TeamsRoutes: FunctionComponent<ComponentProps> = (
             <TeamsViewCustomFields
               {...props}
               pageRoute={RouteMap[PageMap.TEAM_VIEW_CUSTOM_FIELDS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.TEAM_VIEW_AUDIT_LOGS)}
+          element={
+            <TeamsViewAuditLogs
+              {...props}
+              pageRoute={RouteMap[PageMap.TEAM_VIEW_AUDIT_LOGS] as Route}
             />
           }
         />
@@ -143,22 +204,16 @@ const TeamsRoutes: FunctionComponent<ComponentProps> = (
           }
         />
 
-        {/* The project's custom roles and the built-in ones, and a role's own page. */}
+        {/*
+         * The project's custom roles and the built-in ones. A role's own
+         * page has its own layout, above.
+         */}
         <PageRoute
           path={TeamsRoutePath[PageMap.TEAM_ROLES] || ""}
           element={
             <TeamRoles
               {...props}
               pageRoute={RouteMap[PageMap.TEAM_ROLES] as Route}
-            />
-          }
-        />
-        <PageRoute
-          path={TeamsRoutePath[PageMap.TEAM_ROLE_VIEW] || ""}
-          element={
-            <TeamRoleView
-              {...props}
-              pageRoute={RouteMap[PageMap.TEAM_ROLE_VIEW] as Route}
             />
           }
         />

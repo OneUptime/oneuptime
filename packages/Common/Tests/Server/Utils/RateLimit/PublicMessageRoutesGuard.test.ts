@@ -61,6 +61,13 @@ const AUTHENTICATION: string =
   "packages/App/FeatureSet/Identity/API/Authentication.ts";
 const STATUS_PAGE_AUTHENTICATION: string =
   "packages/App/FeatureSet/Identity/API/StatusPageAuthentication.ts";
+const SSO_SIGN_IN_LINKS: string =
+  "packages/App/FeatureSet/Identity/API/SsoSignInLinks.ts";
+const DASHBOARD_PRIVATE_USER_AUTHENTICATION: string =
+  "packages/App/FeatureSet/Identity/API/DashboardPrivateUserAuthentication.ts";
+const FORM_PRIVATE_USER_AUTHENTICATION: string =
+  "packages/App/FeatureSet/Identity/API/FormPrivateUserAuthentication.ts";
+const FORM_API: string = "packages/Common/Server/API/FormAPI.ts";
 
 const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
   {
@@ -104,8 +111,46 @@ const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
     ],
   },
   {
+    /*
+     * The SSO sign-in links of an address's organizations (#9987). Asked
+     * before anything is looked up - counted whether or not the address has
+     * an account, or one in an organization that uses SSO - and the lookups
+     * and the email happen after the answer, in the background
+     * (SsoSignInLinksRoute.test.ts).
+     */
+    file: SSO_SIGN_IN_LINKS,
+    routePath: "/send-sso-sign-in-links",
+    kind: PublicMessageKind.SsoSignInLinks,
+    branches: [["SsoSignInLinksEmail.sendInBackground("]],
+  },
+  {
+    /*
+     * A sign-up on a server that proves addresses by email answers every
+     * address alike (#9816), then acts on it: a new account and its
+     * welcome, an invitation's registration link again, or word to an
+     * address that already has an account (EmailProvedSignUp.actOnAddress,
+     * driven in SignUpEmails.test.ts). Asked before any of them, whichever
+     * it turns out to be.
+     */
     file: AUTHENTICATION,
     routePath: "/signup",
+    kind: PublicMessageKind.SignUpEmail,
+    branches: [["EmailProvedSignUp.actOnAddress("]],
+  },
+  {
+    /*
+     * A sign-up while sign-ups are off answers as it refuses everyone
+     * (#9816); an invited address is sent its registration link again.
+     */
+    file: AUTHENTICATION,
+    functionName: "refuseWhileSignUpIsOff",
+    kind: PublicMessageKind.SignUpEmail,
+    branches: [["AuthenticationEmail.sendCompleteRegistrationEmail("]],
+  },
+  {
+    // A sign-up on a server that cannot prove addresses by email.
+    file: AUTHENTICATION,
+    functionName: "signUpWithoutProvingTheAddress",
     kind: PublicMessageKind.SignUpEmail,
     branches: [
       // An invitation nobody has claimed: its registration link again.
@@ -113,6 +158,16 @@ const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
       // A new account, and its welcome.
       ["UserService.createUserOnSignup(", "MailService.sendMail("],
     ],
+  },
+  {
+    /*
+     * "Send Email Again" after a sign-up (#9816): the email that sign-up
+     * sent, again - whichever it was - to the address it was sent to.
+     */
+    file: AUTHENTICATION,
+    functionName: "resendSignUpEmail",
+    kind: PublicMessageKind.SignUpEmail,
+    branches: [["AuthenticationEmail.sendVerificationEmail("]],
   },
   {
     /*
@@ -150,6 +205,48 @@ const PUBLIC_MESSAGE_ROUTES: Array<PublicMessageRoute> = [
         "MailService.sendMail(",
       ],
     ],
+  },
+  {
+    /*
+     * A dashboard's and a form's private user's forgotten password (#10250,
+     * #10249). Asked before the address is even looked up - counted whether
+     * or not it may sign in, so that a refusal says nothing about who may.
+     */
+    file: DASHBOARD_PRIVATE_USER_AUTHENTICATION,
+    routePath: "`${DashboardPrivateUserApiRoutes.forgotPassword}/:dashboardId`",
+    kind: PublicMessageKind.PrivateUserPasswordReset,
+    branches: [
+      [
+        "DashboardPrivateUserService.findOneBy(",
+        "DashboardPrivateUserService.updateOneById(",
+        "MailService.sendMail(",
+      ],
+    ],
+  },
+  {
+    file: FORM_PRIVATE_USER_AUTHENTICATION,
+    routePath: "`${FormPrivateUserApiRoutes.forgotPassword}/:formId`",
+    kind: PublicMessageKind.PrivateUserPasswordReset,
+    branches: [
+      [
+        "FormPrivateUserService.findOneBy(",
+        "FormPrivateUserService.updateOneById(",
+        "MailService.sendMail(",
+      ],
+    ],
+  },
+  {
+    /*
+     * Somebody following a form submission adds another person to it
+     * (Types/Form/FormFollowUp), on the form's link and on its own domain:
+     * one handler for both. Asked for the address added before the request
+     * is read at all, and given back when nobody was added
+     * (FormFollowUpRoutes.test.ts).
+     */
+    file: FORM_API,
+    method: "addFollowUpPerson",
+    kind: PublicMessageKind.FormFollowUpInvite,
+    branches: [["FormFollowUp.addPerson("]],
   },
 ];
 
@@ -210,8 +307,11 @@ function findRouteHandler(
       ts.isPropertyAccessExpression(node.expression) &&
       node.expression.expression.getText(sourceFile) === "router" &&
       node.arguments.length > 1 &&
-      ts.isStringLiteral(node.arguments[0]!) &&
-      (node.arguments[0] as ts.StringLiteral).text === routePath
+      ((ts.isStringLiteral(node.arguments[0]!) &&
+        (node.arguments[0] as ts.StringLiteral).text === routePath) ||
+        // A path built from the routes' names, as written: `${...}/:id`.
+        (ts.isTemplateExpression(node.arguments[0]!) &&
+          node.arguments[0]!.getText(sourceFile) === routePath))
     ) {
       found = node.arguments[node.arguments.length - 1];
       return;

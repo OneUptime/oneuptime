@@ -1,3 +1,5 @@
+import ProductKey from "Common/Types/Product/ProductKey";
+
 /*
  * Dashboard pages that live outside any project: the user profile pages, the
  * cross-project inboxes, project invitations, on-call policies and logout.
@@ -25,6 +27,13 @@
  * Teams or Code page a connection came back to - and does so
  * itself, once a project is selected. Sending them to the project's home
  * instead would lose where they were going and what happened.
+ *
+ * /dashboard/status-pages/<id>/resources is listed for the same reason: a
+ * status page's preview links its owner there by the page's id alone
+ * (#9180), and the page finds the project the status page is in and carries
+ * them to its Resources itself (OpenStatusPageResources). The boot-time
+ * selection would otherwise send them to the open project's home before it
+ * could.
  */
 export const projectIndependentRoutes: Array<string> = [
   "/dashboard/user-profile/overview",
@@ -40,6 +49,7 @@ export const projectIndependentRoutes: Array<string> = [
   "/dashboard/project-invitations",
   "/dashboard/my-on-call-policies",
   "/dashboard/connect-return",
+  "/dashboard/status-pages",
   "/dashboard/logout",
 ];
 
@@ -73,6 +83,224 @@ export interface ProjectSelectionNavigationInput {
    * every fresh login back into a full document reload.
    */
   previousProjectId: string | null;
+  /**
+   * Optional list of products hidden or switched off in the destination
+   * project. If the user is on one of these products when switching projects,
+   * we fall back to the destination project's Home instead of carrying them
+   * onto a product the target project hides or disables.
+   */
+  disabledProducts?: ReadonlyArray<ProductKey> | undefined;
+}
+
+/*
+ * Pure mapping from URL prefixes under `/dashboard/:projectId/` to the
+ * ProductKey that owns them, matching ProductOfRoute.ts without pulling in
+ * RouteMap or browser globals.
+ */
+const PRODUCT_PREFIX_TO_KEY: Readonly<Record<string, ProductKey>> = {
+  monitors: ProductKey.Monitors,
+  "monitor-groups": ProductKey.Monitors,
+  incidents: ProductKey.Incidents,
+  alerts: ProductKey.Alerts,
+  "on-call-duty": ProductKey.OnCall,
+  "status-pages": ProductKey.StatusPages,
+  "scheduled-maintenance-events": ProductKey.ScheduledMaintenance,
+  slos: ProductKey.Slos,
+  logs: ProductKey.Logs,
+  metrics: ProductKey.Metrics,
+  traces: ProductKey.Traces,
+  profiles: ProductKey.Profiles,
+  exceptions: ProductKey.Exceptions,
+  llm: ProductKey.Llm,
+  "data-observability": ProductKey.DataObservability,
+  topology: ProductKey.Topology,
+  "security-events": ProductKey.SecurityEvents,
+  "data-security": ProductKey.DataSecurity,
+  "ai/chat": ProductKey.AIChat,
+  "ai/insights": ProductKey.AIInsights,
+  code: ProductKey.Code,
+  "code-repository": ProductKey.Code,
+  "ai-agent-tasks": ProductKey.Code,
+  inventory: ProductKey.Inventory,
+  service: ProductKey.Services,
+  databases: ProductKey.Databases,
+  queues: ProductKey.Queues,
+  rum: ProductKey.Rum,
+  host: ProductKey.Hosts,
+  hosts: ProductKey.Hosts,
+  kubernetes: ProductKey.Kubernetes,
+  docker: ProductKey.Docker,
+  "docker-swarm": ProductKey.DockerSwarm,
+  podman: ProductKey.Podman,
+  proxmox: ProductKey.Proxmox,
+  openstack: ProductKey.OpenStack,
+  vmware: ProductKey.VMware,
+  "xcp-ng": ProductKey.XcpNg,
+  ceph: ProductKey.Ceph,
+  "storage-arrays": ProductKey.StorageArrays,
+  "network-devices": ProductKey.Network,
+  "network-sites": ProductKey.Network,
+  iot: ProductKey.IoT,
+  cloud: ProductKey.Cloud,
+  "app-platforms": ProductKey.AppPlatforms,
+  serverless: ProductKey.Serverless,
+  dashboards: ProductKey.Dashboards,
+  workflows: ProductKey.Workflows,
+  runbooks: ProductKey.Runbooks,
+  forms: ProductKey.Forms,
+  users: ProductKey.Users,
+  teams: ProductKey.Teams,
+  settings: ProductKey.ProjectSettings,
+};
+
+/*
+ * Segments that identify one specific record belonging to the old project:
+ * UUIDs, 24-hex Mongo-style ObjectIDs, long hex trace/profile IDs, pure
+ * numeric IDs, and RUM person IDs ("u-<hex>").
+ */
+const RECORD_ID_SEGMENT: RegExp =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|\d+|u-[0-9a-f]{8,})$/i;
+
+/*
+ * Record detail prefixes whose immediate path before `:id` is NOT a valid list
+ * page in RouteMap.ts — rewrite them to the real parent list route so
+ * switching projects from a record page never lands on a 404.
+ */
+const NON_LIST_RECORD_PARENT_REWRITES: Readonly<Record<string, string>> = {
+  "traces/view": "traces",
+  "profiles/view": "profiles",
+  "network-sites/view": "network-sites",
+  "inventory/item": "inventory",
+  "code/tasks": "code",
+  "incidents/settings/label-rules/episodes": "incidents/settings/label-rules",
+  "incidents/settings/owner-rules/episodes": "incidents/settings/owner-rules",
+  "incidents/settings/privacy-rules/episodes":
+    "incidents/settings/privacy-rules",
+  "alerts/settings/label-rules/episodes": "alerts/settings/label-rules",
+  "alerts/settings/owner-rules/episodes": "alerts/settings/owner-rules",
+  "alerts/settings/privacy-rules/episodes": "alerts/settings/privacy-rules",
+  "on-call-duty/settings/label-rules/schedules":
+    "on-call-duty/settings/label-rules",
+  "on-call-duty/settings/owner-rules/schedules":
+    "on-call-duty/settings/owner-rules",
+  "on-call-duty/settings/label-rules/incoming-call-policies":
+    "on-call-duty/settings/label-rules",
+  "on-call-duty/settings/owner-rules/incoming-call-policies":
+    "on-call-duty/settings/owner-rules",
+  "data-observability/settings/owner-rules/pipelines":
+    "data-observability/settings/owner-rules",
+  "ai/chat": "",
+};
+
+/**
+ * Determine which ProductKey owns the given sub-path segments (relative to
+ * `/dashboard/:projectId/`), or null for project-level areas like Home.
+ */
+export function getProductKeyForSubPath(
+  segments: ReadonlyArray<string>,
+): ProductKey | null {
+  if (segments.length === 0) {
+    return null;
+  }
+
+  if (segments.length >= 2) {
+    const twoSegmentKey: ProductKey | undefined =
+      PRODUCT_PREFIX_TO_KEY[`${segments[0]}/${segments[1]}`];
+
+    if (twoSegmentKey) {
+      return twoSegmentKey;
+    }
+  }
+
+  return PRODUCT_PREFIX_TO_KEY[segments[0]!] ?? null;
+}
+
+/**
+ * Resolve the destination dashboard path when switching from one project to
+ * another:
+ *
+ * - On a product list, overview, or settings route
+ *   (`/dashboard/:oldId/monitors`, `/incidents`, `/settings/labels`, ...),
+ *   preserve the same route in the new project (`/dashboard/:newId/monitors`)
+ *   unless that product is disabled/hidden in the new project.
+ * - On a record-specific `:id` route (`/dashboard/:oldId/monitors/<uuid>/settings`,
+ *   `/dashboard/:oldId/incidents/<uuid>`), fall back to that product's list
+ *   page (`/dashboard/:newId/monitors`, `/dashboard/:newId/incidents`) so
+ *   switching projects never lands on a 404 "record not found".
+ * - Strip query strings and fragments so project-A filter IDs never leak into
+ *   project B.
+ * - On Home, `/ai/chat`, project-independent routes, or disabled products,
+ *   fall back to `/dashboard/:newId`.
+ */
+export function resolveProjectSwitchRoutePath(input: {
+  currentRoute: string;
+  previousProjectId: string;
+  selectedProjectId: string;
+  disabledProducts?: ReadonlyArray<ProductKey> | undefined;
+}): string {
+  const homePath: string = `/dashboard/${input.selectedProjectId}`;
+  const cleanPath: string = input.currentRoute
+    .split("?")[0]!
+    .split("#")[0]!
+    .replace(/\/+$/, "");
+
+  const previousPrefix: string = `/dashboard/${input.previousProjectId}/`;
+
+  if (!cleanPath.startsWith(previousPrefix)) {
+    return homePath;
+  }
+
+  const subPath: string = cleanPath.slice(previousPrefix.length);
+  const segments: Array<string> = subPath
+    .split("/")
+    .filter((segment: string): boolean => {
+      return segment.length > 0;
+    });
+
+  if (segments.length === 0) {
+    return homePath;
+  }
+
+  // Home root and Ask AI forwarder route fall back cleanly to the new project's Home.
+  if (
+    (segments.length === 1 && segments[0] === "home") ||
+    (segments[0] === "ai" && segments[1] === "chat")
+  ) {
+    return homePath;
+  }
+
+  // Fall back to Home when the target project hides or disables this product.
+  if (input.disabledProducts && input.disabledProducts.length > 0) {
+    const productKey: ProductKey | null = getProductKeyForSubPath(segments);
+
+    if (productKey && input.disabledProducts.includes(productKey)) {
+      return homePath;
+    }
+  }
+
+  const firstRecordIndex: number = segments.findIndex(
+    (segment: string): boolean => {
+      return RECORD_ID_SEGMENT.test(segment);
+    },
+  );
+
+  if (firstRecordIndex === -1) {
+    return `${homePath}/${segments.join("/")}`;
+  }
+
+  if (firstRecordIndex === 0) {
+    return homePath;
+  }
+
+  const rawParentPath: string = segments.slice(0, firstRecordIndex).join("/");
+  const rewrittenParentPath: string =
+    NON_LIST_RECORD_PARENT_REWRITES[rawParentPath] ?? rawParentPath;
+
+  if (!rewrittenParentPath) {
+    return homePath;
+  }
+
+  return `${homePath}/${rewrittenParentPath}`;
 }
 
 export interface ProjectSelectionNavigationDecision {
@@ -154,9 +382,53 @@ export function getProjectSelectionNavigationDecision(
     };
   }
 
+  const targetRoutePath: string =
+    isSwitchingBetweenProjects && input.previousProjectId
+      ? resolveProjectSwitchRoutePath({
+          currentRoute: input.currentRoute,
+          previousProjectId: input.previousProjectId,
+          selectedProjectId: projectId,
+          disabledProducts: input.disabledProducts,
+        })
+      : routePath;
+
   return {
     shouldNavigate: true,
     forceNavigate: isSwitchingBetweenProjects,
-    routePath: routePath,
+    routePath: targetRoutePath,
   };
+}
+
+export interface ProjectIdLike {
+  _id?: { toString: () => string } | string | undefined;
+}
+
+/**
+ * Resolve a project from the user's loaded project list when the browser URL
+ * moves into a different project's route (for example, opening an incident or
+ * alert from a global cross-project inbox) without going through ProjectPicker.
+ * Returns null when the URL carries no project id, already matches the
+ * currently selected project, or refers to a project outside `projects`.
+ */
+export function getProjectToSyncFromUrl<T extends ProjectIdLike>(input: {
+  urlProjectId: string | null;
+  selectedProjectId: string | null;
+  projects: ReadonlyArray<T>;
+}): T | null {
+  if (!input.urlProjectId) {
+    return null;
+  }
+
+  if (
+    input.selectedProjectId &&
+    input.selectedProjectId === input.urlProjectId
+  ) {
+    return null;
+  }
+
+  const matched: T | undefined = input.projects.find((project: T): boolean => {
+    return project?._id?.toString() === input.urlProjectId;
+  });
+
+  return matched || null;
 }

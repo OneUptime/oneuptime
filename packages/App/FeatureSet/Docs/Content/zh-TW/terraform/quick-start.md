@@ -32,7 +32,7 @@ flowchart TB
 
 在 OneUptime 儀表板中，開啟 **專案設定 → 進階 → API 金鑰**，然後點選 **建立API 金鑰**。為它填寫 **名稱**，例如 `terraform`，並在 **存取** 下選擇 **專案管理員**：Terraform 會建立、讀取、更改和刪除它管理的每種記錄，而 **專案管理員** 可以完成所有這些操作。如果想要權限更窄的金鑰，請選擇 **稍後選擇權限**，然後在金鑰頁面上只新增你需要的權限。
 
-金鑰從今天起一年後過期。要選擇其他日期，請在建立前展開 **更多欄位**，或稍後在金鑰頁面上更改日期。金鑰建立後會開啟它的頁面：從 **API 金鑰詳細資訊** 卡片中複製 **API 金鑰**。
+金鑰從今天起一年後過期。要選擇其他日期，請在建立前展開 **更多欄位**，或稍後在金鑰頁面上更改日期。金鑰建立後，OneUptime 會在 **複製你的 API 金鑰** 對話方塊中顯示一次金鑰：請在按下 **完成** 之前複製它。
 
 ### 讓 Terraform 能使用金鑰
 
@@ -158,7 +158,7 @@ output "monitor_id" {
 }
 ```
 
-監測器的 `monitor_steps` 說明它檢查什麼，以及每個結果意味著什麼：每次檢查後，第一個相符的條件決定它的狀態。[監控步驟](/docs/terraform/monitor-steps) 解釋了每個部分。
+監測器的 `monitor_steps` 說明它檢查什麼，以及每個結果意味著什麼：每次檢查後，第一個相符且會變更狀態的條件決定它的狀態。[監控步驟](/docs/terraform/monitor-steps) 解釋了每個部分。
 
 ### 計畫並套用
 
@@ -218,19 +218,19 @@ terraform destroy
 :::
 
 :::details 訊息「the OneUptime API returned status 400: Invalid API Key」
-金鑰輸入有誤、已過期或已刪除，或者它屬於另一個 OneUptime，而不是 `oneuptime_url` 指向的那個。請從金鑰頁面重新複製金鑰，或建立一個新金鑰。
+金鑰輸入有誤、已過期或已刪除，或者它屬於另一個 OneUptime，而不是 `oneuptime_url` 指向的那個。請將它與金鑰頁面上顯示的結尾字元核對，或在那裡重設它以取得一個新金鑰。
 :::
 
 :::details 訊息「the OneUptime API returned status 402: API keys need the Growth plan」
 在 OneUptime Cloud 上，專案的 API 金鑰只在 Growth 或更高方案上有效。在 **專案設定 → 帳單與發票 → 帳單** 中升級專案後，同一個金鑰即可重新使用。
 :::
 
-:::details 訊息「the OneUptime API returned status 422: You do not have permissions to create Monitor」
+:::details 訊息「the OneUptime API returned status 422: You do not have permission to create monitors」
 金鑰沒有該類記錄的權限。在金鑰頁面上授予它 **專案管理員**，或訊息中提到的權限。
 :::
 
 :::details 訊息「No monitor status matches {name = "Offline"}」
-你專案的監測器狀態使用了其他名稱。請使用你在 **監測 → 設定 → 監測器狀態** 中看到的名稱，或改為按 `is_offline_state = true` 查詢狀態。
+你專案的監測器狀態使用了其他名稱。請使用你在 **監測器 → 設定 → 監測器狀態** 中看到的名稱，或改為按 `is_offline_state = true` 查詢狀態。
 :::
 
 ## 後續步驟

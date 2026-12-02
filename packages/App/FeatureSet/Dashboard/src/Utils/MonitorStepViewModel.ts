@@ -7,10 +7,13 @@ import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsViewConfig from "Common/Types/Metrics/MetricsViewConfig";
 import DomainLookupMethod from "Common/Types/Monitor/DomainMonitor/DomainLookupMethod";
 import MonitorStep, { MonitorStepType } from "Common/Types/Monitor/MonitorStep";
+import { MonitorRequestBodyFormatUtil } from "Common/Types/Monitor/MonitorRequestBodyFormat";
 import { MonitorStepExceptionMonitorUtil } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
 import { MonitorStepExternalStatusPageMonitorUtil } from "Common/Types/Monitor/MonitorStepExternalStatusPageMonitor";
 import { MonitorStepLogMonitorUtil } from "Common/Types/Monitor/MonitorStepLogMonitor";
+import { MonitorStepMetricMonitorUtil } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import { MonitorStepProbeStatusMonitorUtil } from "Common/Types/Monitor/MonitorStepProbeStatusMonitor";
+import { MonitorStepTraceMonitorUtil } from "Common/Types/Monitor/MonitorStepTraceMonitor";
 import MonitorStepLlmMonitor, {
   LlmBadAnswerRule,
   MonitorStepLlmMonitorUtil,
@@ -32,9 +35,16 @@ import {
   describeSecurityWatchlistFilters,
   readSecurityWatchlistFilters,
 } from "Common/Types/SecurityEvent/SecurityWatchlistFilter";
-import { formatDictionaryValueForDisplay } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getGlobalTranslator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import { formatMilliseconds } from "./Milliseconds";
+import MonitorStepMetricQueries, {
+  MonitorStepMetricReads,
+} from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import { PROBE_DEFAULT_RETRY_COUNT_LABEL } from "./MonitorRetryHelpText";
+import { XcpNgScope } from "Common/Types/XcpNg/XcpNgTelemetry";
 
 /*
  * WHY THIS FILE EXISTS
@@ -55,11 +65,9 @@ import { PROBE_DEFAULT_RETRY_COUNT_LABEL } from "./MonitorRetryHelpText";
  * suite can hold to every monitor type at once.
  *
  * Rows carry a `valueType` rather than a UI FieldType so this file never
- * imports the component layer's rendering. The viewer translates them.
- * `formatDictionaryValueForDisplay` is the one import from under
- * `Common/UI`: a pure string function with no React in it, shared so the
- * criteria page names filter operators exactly the way the log viewer's
- * chips do.
+ * imports the component layer's rendering. The viewer translates them: an
+ * attribute filter row hands it the filters as stored, and the viewer says
+ * each as one sentence in the reader's language (#8309).
  */
 
 export enum MonitorStepViewValueType {
@@ -81,6 +89,15 @@ export enum MonitorStepViewValueType {
   NetworkDevice = "NetworkDevice",
   // Value is an array of probe id strings, resolved to the probes' names.
   Probes = "Probes",
+  /*
+   * Value is a dictionary of attribute filters as stored: a bare value (=)
+   * or an operator's (a Search, an Includes, an IsNull..., or the
+   * `{_type, value}` JSON a step read back from storage holds). The viewer
+   * says each as one sentence in the reader's language
+   * (DictionaryFilterSentence): "http.route stimmt überein /api/*", never
+   * the operator's English word glued before the value (#8309).
+   */
+  AttributeFilters = "AttributeFilters",
 }
 
 export type MonitorStepViewValue =
@@ -162,6 +179,25 @@ const toText: (value: unknown) => string | undefined = (
   return String(value);
 };
 
+/*
+ * An XCP-ng step's scope (the `xcp_ng.scope` value it filters on) by the
+ * name the form's Resource Scope gives it, in English, looked up where it
+ * is drawn.
+ */
+const XCP_NG_SCOPE_WORDS: Record<string, string> = {
+  /*
+   * Never the bare "Pool": that key is a Ceph or OpenStack storage pool,
+   * which some languages word apart from a pool of hosts.
+   */
+  [XcpNgScope.Pool]: translationKey("XCP-ng Pool"),
+  [XcpNgScope.Host]: translationKey("Host"),
+  [XcpNgScope.VM]: translationKey("VM"),
+  [XcpNgScope.StorageRepository]: translationKey("Storage Repository"),
+  [XcpNgScope.VDI]: translationKey("Virtual Disk"),
+  [XcpNgScope.Xostor]: translationKey("XOSTOR"),
+};
+
+// A timeout in the reader's words: "5,000 ms", "۵٬۰۰۰ میلی‌ثانیه" (#7418).
 const toMilliseconds: (value: number | undefined) => string | undefined = (
   value: number | undefined,
 ): string | undefined => {
@@ -169,7 +205,7 @@ const toMilliseconds: (value: number | undefined) => string | undefined = (
     return undefined;
   }
 
-  return `${value} ms`;
+  return formatMilliseconds(getGlobalTranslator(), value);
 };
 
 const toDuration: (seconds: number | undefined) => string | undefined = (
@@ -209,23 +245,25 @@ const toSpanStatusText: (status: SpanStatus) => string = (
  * Emitting the raw object as a JSON row printed that wire shape at the
  * operator, so the criteria page showed
  * `{ "env": { "_type": "Search", "value": "web" } }` where it meant
- * `env: contains web`. The shared formatter names the operator instead, and
- * the row leaves here as a dictionary of strings so the viewer tabulates it
- * the way it already tabulates request headers.
+ * `env: contains web`. Formatting it here as "contains web" named the
+ * operator in English in every language (#8309): this file is React-free
+ * and translates nothing. So the row leaves here as the filters as stored
+ * (an AttributeFilters row), and the viewer says each one as a sentence in
+ * the reader's language.
  */
 const toAttributeFilters: (
   attributes: Dictionary<string | number | boolean> | undefined,
-) => Dictionary<string> | undefined = (
+) => JSONObject | undefined = (
   attributes: Dictionary<string | number | boolean> | undefined,
-): Dictionary<string> | undefined => {
+): JSONObject | undefined => {
   if (!attributes) {
     return undefined;
   }
 
-  const filters: Dictionary<string> = {};
+  const filters: JSONObject = {};
 
   for (const key of Object.keys(attributes)) {
-    filters[key] = formatDictionaryValueForDisplay(attributes[key]);
+    filters[key] = attributes[key] as JSONObject[string];
   }
 
   return filters;
@@ -285,6 +323,33 @@ export default class MonitorStepViewModel {
   }
 
   /**
+   * The step's queries as its monitor reads them, for the chart preview:
+   * an infrastructure monitor's queries narrowed to what it watches (its
+   * cluster, host, array or fleet) and its resource filters, the way the
+   * worker reads them and the overview's Metrics card charts them
+   * (MonitorStepMetricQueries). The step's own queries name only the
+   * metric, so charting them as they are shows that metric across every
+   * resource in the project. A step that is not metric-backed falls back
+   * to its own config.
+   */
+  public static getEvaluatedMetricsViewConfig(input: {
+    monitorType: MonitorType;
+    monitorStep: MonitorStep | undefined;
+  }): MetricsViewConfig {
+    const reads: MonitorStepMetricReads | null =
+      MonitorStepMetricQueries.getReads(input);
+
+    if (!reads) {
+      return MonitorStepViewModel.getMetricsViewConfig(input.monitorStep);
+    }
+
+    return {
+      queryConfigs: reads.queryConfigs,
+      formulaConfigs: reads.formulaConfigs,
+    };
+  }
+
+  /**
    * The rolling window a metric-backed monitor evaluates over. Each
    * telemetry step shape carries its own copy, so this reads whichever one
    * the step has.
@@ -309,6 +374,7 @@ export default class MonitorStepViewModel {
       data.proxmoxMonitor?.rollingTime ||
       data.openstackMonitor?.rollingTime ||
       data.vmwareMonitor?.rollingTime ||
+      data.xcpNgMonitor?.rollingTime ||
       data.cephMonitor?.rollingTime ||
       data.storageArrayMonitor?.rollingTime
     );
@@ -488,6 +554,8 @@ export default class MonitorStepViewModel {
         return MonitorStepViewModel.getOpenStackRows(data);
       case MonitorType.VMware:
         return MonitorStepViewModel.getVMwareRows(data);
+      case MonitorType.XcpNg:
+        return MonitorStepViewModel.getXcpNgRows(data);
       case MonitorType.DockerSwarm:
         return MonitorStepViewModel.getDockerSwarmRows(data);
       case MonitorType.Ceph:
@@ -569,6 +637,11 @@ export default class MonitorStepViewModel {
   }
 
   private static getApiRows(data: MonitorStepType): Array<MonitorStepViewRow> {
+    // A text body is shown as it is written, never formatted as JSON (#10736).
+    const isTextBody: boolean = MonitorRequestBodyFormatUtil.isText(
+      data.requestBodyFormat,
+    );
+
     return compact([
       MonitorStepViewModel.getDestinationRow(
         data,
@@ -583,11 +656,24 @@ export default class MonitorStepViewModel {
         value: toText(data.requestType),
         placeholder: "No data entered",
       },
+      isTextBody
+        ? {
+            key: "requestBodyFormat",
+            title: "Request Body Format",
+            description: "The body is sent as text, exactly as written.",
+            valueType: MonitorStepViewValueType.Text,
+            value: "Text",
+            placeholder: "No data entered",
+            translateValue: true,
+          }
+        : null,
       {
         key: "requestBody",
         title: "Request Body",
         description: "Request Body to send, if any.",
-        valueType: MonitorStepViewValueType.JSON,
+        valueType: isTextBody
+          ? MonitorStepViewValueType.Code
+          : MonitorStepViewValueType.JSON,
         value: data.requestBody,
         placeholder: "No data entered",
       },
@@ -1184,7 +1270,7 @@ export default class MonitorStepViewModel {
         key: "logAttributes",
         title: "Log Attributes",
         description: "Attributes of the logs to monitor.",
-        valueType: MonitorStepViewValueType.DictionaryOfStrings,
+        valueType: MonitorStepViewValueType.AttributeFilters,
         value: toAttributeFilters(logMonitor?.attributes),
         placeholder: "No attributes entered",
       }),
@@ -1216,7 +1302,7 @@ export default class MonitorStepViewModel {
       }),
       optional({
         key: "logTelemetryServices",
-        title: "Telemetry Services",
+        title: "Services",
         description: "Telemetry services to monitor.",
         valueType: MonitorStepViewValueType.TelemetryServices,
         value: (logMonitor?.telemetryServiceIds || []).map(
@@ -1280,7 +1366,7 @@ export default class MonitorStepViewModel {
         key: "securityEventAttributes",
         title: "Event Attributes",
         description: "Attributes of the security events to monitor.",
-        valueType: MonitorStepViewValueType.DictionaryOfStrings,
+        valueType: MonitorStepViewValueType.AttributeFilters,
         value: toAttributeFilters(securityEventsMonitor?.attributes),
         placeholder: "No attributes entered",
       }),
@@ -1302,7 +1388,7 @@ export default class MonitorStepViewModel {
       }),
       optional({
         key: "securityEventTelemetryServices",
-        title: "Telemetry Services",
+        title: "Services",
         description: "Telemetry services to monitor.",
         valueType: MonitorStepViewValueType.TelemetryServices,
         value: (securityEventsMonitor?.telemetryServiceIds || []).map(
@@ -1412,12 +1498,36 @@ export default class MonitorStepViewModel {
         placeholder: "No span status entered. All statuses will be monitored.",
       }),
       optional({
+        key: "minimumDurationInMs",
+        title: "Takes at least (ms)",
+        description: "Only spans that took this long or longer.",
+        valueType: MonitorStepViewValueType.Text,
+        value: toMilliseconds(
+          traceMonitor
+            ? MonitorStepTraceMonitorUtil.getMinimumDurationInMs(
+                traceMonitor,
+              ) ?? undefined
+            : undefined,
+        ),
+        placeholder: "Any duration",
+      }),
+      optional({
         key: "spanAttributes",
         title: "Span Attributes",
         description: "Attributes of the spans to monitor.",
-        valueType: MonitorStepViewValueType.DictionaryOfStrings,
+        valueType: MonitorStepViewValueType.AttributeFilters,
         value: toAttributeFilters(traceMonitor?.attributes),
         placeholder: "No attributes entered",
+      }),
+      // One alert per group, as a Logs monitor's (#9711).
+      optional({
+        key: "traceGroupByAttributes",
+        title: "Group by Attributes",
+        description:
+          "One alert or incident is raised per distinct combination of these attribute values.",
+        valueType: MonitorStepViewValueType.ArrayOfText,
+        value: MonitorStepTraceMonitorUtil.getGroupByAttributes(traceMonitor),
+        placeholder: "Not grouped",
       }),
       optional({
         key: "traceEntityKeys",
@@ -1429,7 +1539,7 @@ export default class MonitorStepViewModel {
       }),
       optional({
         key: "traceTelemetryServices",
-        title: "Telemetry Services",
+        title: "Services",
         description: "Telemetry services to monitor.",
         valueType: MonitorStepViewValueType.TelemetryServices,
         value: (traceMonitor?.telemetryServiceIds || []).map(
@@ -1466,6 +1576,16 @@ export default class MonitorStepViewModel {
         placeholder: "All exception types",
       }),
       optional({
+        key: "excludedExceptionTypes",
+        title: "Leave Out Exception Types",
+        description: "Exception types this monitor does not count.",
+        valueType: MonitorStepViewValueType.ArrayOfText,
+        value: MonitorStepExceptionMonitorUtil.normalizeExceptionTypes(
+          exceptionMonitor?.excludedExceptionTypes,
+        ),
+        placeholder: "No exception type left out",
+      }),
+      optional({
         key: "exceptionEnvironments",
         title: "Environments",
         description: "Deployment environments this monitor watches.",
@@ -1482,6 +1602,17 @@ export default class MonitorStepViewModel {
         valueType: MonitorStepViewValueType.Text,
         value: toDuration(exceptionMonitor?.lastXSecondsOfExceptions),
         placeholder: "1 minute",
+      },
+      {
+        key: "unhandledOnly",
+        title: "Only Unhandled Exceptions",
+        description:
+          "Whether only the exceptions nothing caught count towards criteria.",
+        valueType: MonitorStepViewValueType.Boolean,
+        value: exceptionMonitor
+          ? MonitorStepExceptionMonitorUtil.isUnhandledOnly(exceptionMonitor)
+          : false,
+        placeholder: "No",
       },
       {
         key: "includeResolved",
@@ -1511,7 +1642,7 @@ export default class MonitorStepViewModel {
       }),
       optional({
         key: "exceptionTelemetryServices",
-        title: "Telemetry Services",
+        title: "Services",
         description: "Telemetry services to monitor.",
         valueType: MonitorStepViewValueType.TelemetryServices,
         value: (exceptionMonitor?.telemetryServiceIds || []).map(
@@ -1614,7 +1745,7 @@ export default class MonitorStepViewModel {
       },
       optional({
         key: "metricTelemetryServices",
-        title: "Telemetry Services",
+        title: "Services",
         description: "Telemetry services this monitor is scoped to.",
         valueType: MonitorStepViewValueType.TelemetryServices,
         value: (data.metricMonitor?.telemetryServiceIds || []).map(
@@ -1630,6 +1761,43 @@ export default class MonitorStepViewModel {
   private static getMetricRows(
     data: MonitorStepType,
   ): Array<MonitorStepViewRow> {
+    // A step written in PromQL is its expression and its window (#7712).
+    if (MonitorStepMetricMonitorUtil.isPromQL(data.metricMonitor)) {
+      return compact([
+        {
+          key: "promQLQuery",
+          title: "PromQL",
+          description:
+            "The PromQL expression this monitor evaluates; each series it returns is judged on its own.",
+          valueType: MonitorStepViewValueType.Code,
+          value: toText(
+            MonitorStepMetricMonitorUtil.getPromQLQuery(data.metricMonitor),
+          ),
+          placeholder: "No data entered",
+        },
+        {
+          key: "rollingTime",
+          title: "Time Range",
+          description: "The rolling window each check evaluates over.",
+          valueType: MonitorStepViewValueType.Text,
+          value: toText(data.metricMonitor?.rollingTime),
+          placeholder: RollingTime.Past1Minute,
+        },
+        optional({
+          key: "metricTelemetryServices",
+          title: "Services",
+          description: "Telemetry services this monitor is scoped to.",
+          valueType: MonitorStepViewValueType.TelemetryServices,
+          value: (data.metricMonitor?.telemetryServiceIds || []).map(
+            (serviceId: { toString: () => string }) => {
+              return serviceId.toString();
+            },
+          ),
+          placeholder: "All services",
+        }),
+      ]);
+    }
+
     return compact([
       ...MonitorStepViewModel.getMetricConfigRows(data, {
         metricViewConfig: data.metricMonitor?.metricViewConfig,
@@ -2007,6 +2175,66 @@ export default class MonitorStepViewModel {
       ...MonitorStepViewModel.getMetricConfigRows(data, {
         metricViewConfig: vmwareMonitor?.metricViewConfig,
         rollingTime: vmwareMonitor?.rollingTime,
+      }),
+    ]);
+  }
+
+  /*
+   * The pool by its XAPI UUID, as the step keeps it and the worker reads
+   * it, then one row per XcpNgResourceFilters key that is set. The scope is
+   * shown by the name the form's Resource Scope gives it ("Storage
+   * Repository", not "sr"), in the reader's language; a scope the form
+   * does not offer (one written through the API) is shown as written.
+   */
+  private static getXcpNgRows(
+    data: MonitorStepType,
+  ): Array<MonitorStepViewRow> {
+    const xcpNgMonitor: MonitorStepType["xcpNgMonitor"] = data.xcpNgMonitor;
+    const scope: string | undefined = toText(
+      xcpNgMonitor?.resourceFilters?.scope,
+    );
+    const scopeWords: string | undefined = scope
+      ? XCP_NG_SCOPE_WORDS[scope]
+      : undefined;
+
+    return compact([
+      {
+        key: "poolIdentifier",
+        title: "XCP-ng Pool",
+        description: "The XCP-ng pool this monitor watches, by its UUID.",
+        valueType: MonitorStepViewValueType.Text,
+        value: toText(xcpNgMonitor?.poolIdentifier),
+        placeholder: "No pool selected",
+      },
+      optional({
+        key: "xcpNgScope",
+        title: "Resource Scope",
+        description: "The kind of object in the pool this monitor evaluates.",
+        valueType: MonitorStepViewValueType.Text,
+        value: scopeWords || scope,
+        placeholder: "Whole pool",
+        ...(scopeWords ? { translateValue: true } : {}),
+      }),
+      optional({
+        key: "xcpNgId",
+        title: "UUID",
+        description: "Only the object with this UUID is monitored.",
+        valueType: MonitorStepViewValueType.Text,
+        value: toText(xcpNgMonitor?.resourceFilters?.xcpNgId),
+        placeholder: "All objects",
+      }),
+      optional({
+        key: "xcpNgHostName",
+        title: "Host Name",
+        description:
+          "Only this host's own series, and the VMs running on it, are monitored.",
+        valueType: MonitorStepViewValueType.Text,
+        value: toText(xcpNgMonitor?.resourceFilters?.hostName),
+        placeholder: "All hosts",
+      }),
+      ...MonitorStepViewModel.getMetricConfigRows(data, {
+        metricViewConfig: xcpNgMonitor?.metricViewConfig,
+        rollingTime: xcpNgMonitor?.rollingTime,
       }),
     ]);
   }

@@ -527,7 +527,7 @@ describe("StripeBillingProvider", () => {
         billingService = await mockIsBillingEnabled(false);
 
         await expect(
-          billingService.changeQuantity(mockSubscription.id, 1),
+          billingService.changeQuantity(mockSubscription.id, 1, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.BILLING_NOT_ENABLED);
       });
 
@@ -539,7 +539,12 @@ describe("StripeBillingProvider", () => {
         mockStripe.subscriptions.update =
           getJestMockFunction().mockResolvedValue({});
 
-        await billingService.changeQuantity(mockSubscription.id, newQuantity);
+        // The price OneUptime put on the item: the project's plan price.
+        await billingService.changeQuantity(
+          mockSubscription.id,
+          newQuantity,
+          mockSubscription.items.data[0]!.price.id,
+        );
 
         expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith(
           mockSubscription.id,
@@ -569,7 +574,7 @@ describe("StripeBillingProvider", () => {
           getJestMockFunction().mockResolvedValue(null);
 
         await expect(
-          billingService.changeQuantity("invalid_id", 2),
+          billingService.changeQuantity("invalid_id", 2, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_NOT_FOUND);
       });
 
@@ -578,7 +583,11 @@ describe("StripeBillingProvider", () => {
         mockStripe.subscriptions.retrieve =
           getJestMockFunction().mockResolvedValue(mockSubscription);
 
-        await billingService.changeQuantity(mockSubscription.id, 2);
+        await billingService.changeQuantity(
+          mockSubscription.id,
+          2,
+          mockSubscription.items.data[0]!.price.id,
+        );
 
         expect(mockStripe.subscriptions.retrieve).toHaveBeenCalled();
         expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
@@ -590,7 +599,7 @@ describe("StripeBillingProvider", () => {
           getJestMockFunction().mockResolvedValue(mockSubscription);
 
         await expect(
-          billingService.changeQuantity(mockSubscription.id, 2),
+          billingService.changeQuantity(mockSubscription.id, 2, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_ITEM_NOT_FOUND);
       });
     });
@@ -758,6 +767,60 @@ describe("StripeBillingProvider", () => {
         await expect(billingService.changePlan(newPlan)).rejects.toThrow(
           Errors.BillingService.NO_PAYMENTS_METHODS,
         );
+      });
+
+      it("should still refuse a change without a payment method when one is asked for outright", async () => {
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockResolvedValue(mockSubscription);
+        mockStripe.subscriptions.update =
+          getJestMockFunction().mockResolvedValue({});
+        billingService.getPaymentMethods =
+          getJestMockFunction().mockResolvedValue([]);
+
+        await expect(
+          billingService.changePlan({ ...newPlan, requirePaymentMethod: true }),
+        ).rejects.toThrow(Errors.BillingService.NO_PAYMENTS_METHODS);
+        expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+      });
+
+      it("should move a project with no payment method when a master admin moves it", async () => {
+        /*
+         * The Admin Dashboard's Change Plan: staff move a project whatever
+         * the customer has on file. The price is swapped in place, as for
+         * any change, and what the new plan owes waits on an invoice.
+         */
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockResolvedValue(mockSubscription);
+        mockStripe.subscriptions.update =
+          getJestMockFunction().mockResolvedValue({});
+        mockStripe.subscriptions.del = getJestMockFunction().mockResolvedValue(
+          {},
+        );
+        billingService.getPaymentMethods =
+          getJestMockFunction().mockResolvedValue([]);
+
+        const result: {
+          subscriptionId: string;
+          meteredSubscriptionId: string;
+        } = await billingService.changePlan({
+          ...newPlan,
+          requirePaymentMethod: false,
+        });
+
+        expect(mockStripe.subscriptions.update).toHaveBeenCalledWith(
+          newPlan.subscriptionId,
+          expect.objectContaining({
+            items: [
+              {
+                id: mockSubscription.items.data[0]?.id,
+                price: newPlan.newPlan.getMonthlyPlanId(),
+                quantity: newPlan.quantity,
+              },
+            ],
+          }),
+        );
+        expect(result.subscriptionId).toEqual(newPlan.subscriptionId);
+        expect(mockStripe.subscriptions.del).not.toHaveBeenCalled();
       });
     });
 

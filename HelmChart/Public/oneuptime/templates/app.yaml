@@ -1,4 +1,11 @@
 {{- if and $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $.Values)) "true" }}
+{{- $appEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "app" "Configured" $.Values.app.resources) | fromYaml }}
+{{- $appExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.app.extraVolumes) }}
+{{- $appExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.app.extraVolumeMounts) }}
+{{- $appExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.app.extraEnv) }}
+{{- $appHpaActive := and (not $.Values.app.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true") }}
+{{- $appKedaActive := and (not $.Values.app.disableAutoscaler) $.Values.keda.enabled $.Values.app.keda.enabled }}
 # OneUptime app Deployment
 apiVersion: apps/v1
 kind: Deployment
@@ -17,18 +24,16 @@ spec:
   selector:
     matchLabels:
       app: {{ printf "%s-%s" $.Release.Name "app"  }}
-  {{- if not (and $.Values.keda.enabled $.Values.app.keda.enabled) }}
-  {{- if and $.Values.app (hasKey $.Values.app "replicaCount") (ne $.Values.app.replicaCount nil) }}
-  replicas: {{ $.Values.app.replicaCount }}
-  {{- else }}
-  {{- if or (not (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.app.autoscaling)) "true")) ($.Values.app.disableAutoscaler) }}
-  replicas: {{ $.Values.deployment.replicaCount }}
-  {{- end }}
-  {{- end }}
+  {{- if not (or $appHpaActive $appKedaActive) }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "app" "Configured" $.Values.app.replicaCount "StockDefault" 1 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection "ExtraEnv" $appExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name "app"  }}
         {{- if $.Values.deployment.includeTimestampLabel }}
@@ -36,6 +41,7 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.app.terminationGracePeriodSeconds "Default" ($.Values.deployment.terminationGracePeriodSeconds | default 60)) }}
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}
@@ -66,14 +72,19 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.app.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- with (default $.Values.extraVolumes $.Values.app.extraVolumes) }}
+      {{- if $appExtraVolumes }}
       volumes:
-        {{- toYaml . | nindent 8 }}
+        {{- $appExtraVolumes | nindent 8 }}
       {{- end }}
+      initContainers:
+        # The app connects to PostgreSQL as it starts: wait for it here rather
+        # than exit and restart while it starts
+        # (oneuptime.postgres.runtimeWaitInitContainer).
+        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "app" "SecurityContext" ($.Values.app.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "app"  }}
-          # Liveness probe
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.app.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:
@@ -81,6 +92,7 @@ spec:
               path: /status/live
               port: {{ $.Values.app.ports.http }}
             periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
             failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
           {{- end }}
           {{- if $.Values.livenessProbe.enabled }}
@@ -92,9 +104,10 @@ spec:
             periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
             initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.readinessProbe.enabled }}
-          # Readyness Probe
+          # Readiness Probe
           readinessProbe:
             httpGet:
               path: /status/ready
@@ -102,6 +115,7 @@ spec:
             periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
             initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
           {{- if $.Values.app.containerSecurityContext }}
           securityContext:
@@ -114,12 +128,20 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "app")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" ($.Values.app.databaseMaxOpenConnections | default $.Values.deployment.databaseMaxOpenConnections)) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.app.databaseMaxOpenConnections))) | nindent 12 }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" true) | nindent 12 }}
             {{- end }}
             - name: PORT
               value: {{ $.Values.app.ports.http | quote }}
+            {{- if and $.Values.app.role (ne (toString $.Values.app.role) "all") }}
+            - name: APP_ROLE
+              value: {{ include "oneuptime.envValue" $.Values.app.role }}
+            {{- end }}
+            {{- if $.Values.app.enabledFeatures }}
+            - name: ENABLED_FEATURES
+              value: {{ include "oneuptime.envValue" $.Values.app.enabledFeatures }}
+            {{- end }}
             - name: SMS_HIGH_RISK_COST_IN_CENTS
               value: {{ $.Values.billing.smsHighRiskValueInCents | quote }}
             - name: CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE
@@ -140,6 +162,25 @@ spec:
             # while worker.enabled is false (DISABLE_QUEUE_WORKERS).
             - name: AI_INVESTIGATION_CONCURRENCY
               value: {{ $.Values.app.aiInvestigationConcurrency | default 10 | squote }}
+            {{- if $.Values.app.databaseMaxQueueJobConnections }}
+            # Postgres connections this pod's queue jobs hold at once (while
+            # worker.enabled is false). Unset: the pool less a fifth kept for
+            # requests and less probe scheduling's share.
+            - name: DATABASE_MAX_QUEUE_JOB_CONNECTIONS
+              value: {{ $.Values.app.databaseMaxQueueJobConnections | squote }}
+            {{- end }}
+            {{- if $.Values.app.probeSchedulingMaxConcurrentRequests }}
+            # Probe scheduling requests this pod runs at once, shared fairly
+            # among the probes asking. Unset: a fifth of the Postgres pool.
+            - name: PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS
+              value: {{ $.Values.app.probeSchedulingMaxConcurrentRequests | squote }}
+            {{- end }}
+            {{- if $.Values.app.probeSchedulingMaxConcurrentMonitorTestRequests }}
+            # Test Monitor runs this pod hands to probes at once, in a lane of
+            # their own. Unset: 2.
+            - name: PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS
+              value: {{ $.Values.app.probeSchedulingMaxConcurrentMonitorTestRequests | squote }}
+            {{- end }}
             {{- if $.Values.app.networkDevicePollFetchLimit }}
             # How many NetworkDevice SNMP walks one probe is handed per fetch,
             # and so the ceiling on how fast that probe's fleet can be polled
@@ -175,16 +216,18 @@ spec:
             # When the dedicated worker deployment is enabled, the app stops
             # consuming BullMQ queues so heavy background/telemetry processing
             # can't stall API requests on the shared event loop. Flips
-            # atomically with worker.enabled — never leaves jobs un-consumed.
+            # atomically with worker.enabled (or scale profile) — never leaves
+            # jobs un-consumed.
             - name: DISABLE_QUEUE_WORKERS
-              value: {{ $.Values.worker.enabled | default false | quote }}
+              value: {{ ternary "true" "false" $workerEnabled | quote }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
-            {{- with (default $.Values.extraEnv $.Values.app.extraEnv) }}
-            {{- toYaml . | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.app.nodeMaxHeapMb "Resources" $appEffResources) | nindent 12 }}
+            {{- if $appExtraEnv }}
+            {{- $appExtraEnv | nindent 12 }}
             {{- end }}
-          {{- with (default $.Values.extraVolumeMounts $.Values.app.extraVolumeMounts) }}
+          {{- if $appExtraVolumeMounts }}
           volumeMounts:
-            {{- toYaml . | nindent 12 }}
+            {{- $appExtraVolumeMounts | nindent 12 }}
           {{- end }}
           ports:
             - containerPort: {{ $.Values.app.ports.http }}
@@ -196,9 +239,9 @@ spec:
             - containerPort: {{ $.Values.app.ports.mqtt | default 1883 }}
               protocol: TCP
               name: mqtt
-          {{- if $.Values.app.resources }}
+          {{- if $appEffResources }}
           resources:
-            {{- toYaml $.Values.app.resources | nindent 12 }}
+            {{- toYaml $appEffResources | nindent 12 }}
           {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 

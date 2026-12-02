@@ -35,7 +35,7 @@ flowchart TB
 
 ### 复制密钥
 
-密钥的页面随即打开。从 **API 密钥详情** 卡片中复制 **API 密钥**，并且不要把它写进代码：
+OneUptime 只在 **复制你的 API 密钥** 对话框中显示一次密钥：请在点击 **完成** 之前复制它，因为之后没有任何页面会再显示它。不要把它写进代码：
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -89,11 +89,13 @@ OneUptime 仪表板中的每个资源在侧边菜单中都有一个 **开发者*
 | `Includes` | `value` 中的任意一个值 |
 | `IsNull`、`NotNull` | 没有值，或有任意值 |
 
-资源所指定记录的字段在其关系下筛选：`"user": { "name": { "_type": "Search", "value": "ada" } }` 会找出其用户名称包含“ada”的团队成员。按某个字段筛选需要读取该字段的权限，经由关系时与在资源本身上一样：对你无权读取的字段进行筛选会被拒绝，返回指明该字段的 `422`。
+资源所指定记录的字段在其关系下筛选：`"user": { "name": { "_type": "Search", "value": "ada" } }` 会找出其用户名称包含“ada”的团队成员。按某个字段筛选需要读取该字段的权限，经由关系时与在资源本身上一样：对你无权读取的字段进行筛选会被拒绝，返回指明该字段的 `422`。经由关系时，只有本人可以读取的字段，例如用户的时区或其通知方式和值班日志，无论用于筛选还是排序，对所有人都会被拒绝，因为关系可以指定任何人的记录。
 
 有所有者的资源——监视器、事件、值班策略以及其他任何有用户和团队所有者的资源——也可以在 `owners` 下按所有者筛选：`"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` 会找出由这些用户和团队中任意一个或多个拥有的记录。`match` 不设置时为 `AnyOf`：`NoneOf` 找出不归其中任何一个所有的记录，包括没有所有者的记录；`AnyOwner` 和 `NoOwner` 不指定任何人，分别找出有所有者和没有所有者的记录。团队的成员不是团队所拥有内容的所有者。一个筛选条件合计最多指定 1,000 个用户和团队；没有所有者的资源会以 `400` 拒绝该筛选，没有读取所有者的权限而按所有者筛选会被拒绝，返回 `422`。
 
-`select` 指明要返回的字段，`_id` 总会返回。`sort` 按 `ASC` 或 `DESC` 排序；不指定时，最新的记录排在最前。除非设置 `limit`，列表返回 10 条记录，最多可达 10,000 条；`skip` 会先跳过这么多条：不断按 `limit` 增加 `skip`，直到取到 `count` 条为止。在列表请求中加上 `?output-type=csv` 即可得到 CSV 而不是 JSON。
+`select` 指明要返回的字段，`_id` 总会返回。`sort` 按 `ASC` 或 `DESC` 排序；不指定时，最新的记录排在最前。除非设置 `limit`，列表返回 10 条记录，最多可达 10,000 条；`skip` 会先跳过这么多条：不断按 `limit` 增加 `skip`，直到取到 `count` 条为止。列表很长时，统计每一条匹配的记录需要时间：加上 `countUpTo`，例如 `10000`，统计就停在这里；如果本页的末尾更远，就停在本页末尾。匹配的记录更多时，`count` 是统计停下的数目，应答还会带上 `"isCountCapped": true`：设为 `"countUpTo": 1` 时，它表示本页之后是否还有记录。在列表请求中加上 `?output-type=csv` 即可得到 CSV 而不是 JSON。
+
+字段的排序还可以指定该字段没有值的记录放在哪里：`{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` 把最新的放在最前，把没有值的放在最后，而 `FIRST` 把它们放在最前。指向一条记录的关系按其所指定记录的某个字段排序：`{ "incidentSeverity": { "order": "ASC" } }` 按严重程度的顺序列出事件。只给出方向的关系，如 `{ "incidentSeverity": "DESC" }`，会被拒绝，返回指明可改用哪个字段排序的 `400`；指向多条记录的关系也是如此，例如事件的 `labels`：每个事件都有一个它们的列表，而列表没有一个可用来给事件排序的值。按某个字段排序同样需要读取该字段的权限，经由关系时与在资源本身上一样：按你无权读取的字段排序会被拒绝，返回 `422`。
 
 例如，名称包含“checkout”、自 2026 年初以来创建的监视器，最新的排在最前：
 
@@ -128,6 +130,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 | `400` | 请求有误：API 密钥无效、某个值不被允许、某个字段无法写入、它指定的某条记录不属于你，或者它一次更改多个项目。消息会说明哪里出错。 | [请求所指定的记录](#请求所指定的记录) |
 | `402` | 项目的套餐不包含请求所使用的功能。消息会指明套餐。 | [你的套餐不包含的功能](#你的套餐不包含的功能) |
 | `404` | 记录不存在、位于另一个项目中，或是你无权读取的记录：每种情况的响应都相同。 | [更改或删除你无权读取的记录](#更改或删除你无权读取的记录) |
+| `413` | 请求体超过了 OneUptime 在该请求中接受的上限：大多数请求为 1 MB，最多 100,000 个 JSON 值；发送文件、仪表板或状态页的请求为 50 MB。消息会说明上限。在你自己运行的服务器上，`REQUEST_BODY_MAX_BYTES` 和 `REQUEST_BODY_MAX_JSON_VALUES` 可以提高大多数请求的上限。 | [请求和响应](#请求和响应) |
 | `422` | 你无权这样做：API 密钥没有这类记录的权限，你可以读取该记录但不能更改它，或者某个权限的标签排除了它。消息会说明原因。 | [更改或删除你无权读取的记录](#更改或删除你无权读取的记录) |
 | `500` | 服务器上出现了故障。当新记录的所有者无法写入时，该记录会被再次移除，以便可以重试创建。 | [请求所指定的记录](#请求所指定的记录) |
 
@@ -158,7 +161,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 
 低于 **Growth** 时，**项目设置** > **高级** > **API 密钥** 会列出项目仍有的密钥并说明它们已停止工作，因此在任何套餐上都可以删除（吊销）其中任何一个。创建或更改密钥需要 **Growth**。**项目设置** > **账单和发票** > **账单** 会针对你可以选择的每个套餐，说明较低套餐会停止多少个 API 密钥、限制多少个 SCIM 连接，以及项目的套餐已停止了什么；当套餐变更使它们停止时，项目所有者会收到一封电子邮件。在此机制开始时项目就已低于这些套餐的所有者，会收到一封电子邮件，说明哪些已停止以及如何重新启用。
 
-只有项目的 API 密钥和 SCIM 连接受影响。人员不受影响：登录仪表板以及通过登录连接的 MCP 客户端照常工作。遥测摄取密钥、探针密钥和代理密钥不是 API 密钥，会继续工作。自托管安装没有套餐，因此对它们没有任何变化。
+只有项目的 API 密钥和 SCIM 连接受影响。人员不受影响：登录仪表板以及通过登录连接的 MCP 客户端照常工作。遥测摄取密钥、探测器密钥和代理密钥不是 API 密钥，会继续工作。自托管安装没有套餐，因此对它们没有任何变化。
 
 ## 指定和写入记录
 
@@ -168,7 +171,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 
 ### 请求所指定的记录
 
-许多资源会指定其他记录：监视器指定其标签和探针，状态页面订阅者指定其状态页面，网络设备指定其站点，事件成员指定事件和角色。以下每条规则对 API、Terraform 和工作流同样适用：
+许多资源会指定其他记录：监视器指定其标签和探测器，状态页面订阅者指定其状态页面，网络设备指定其站点，事件成员指定事件和角色。以下每条规则对 API、Terraform 和工作流同样适用：
 
 | 当请求 | 它必须 | 否则 |
 | --- | --- | --- |
@@ -188,11 +191,11 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 This network device references records that are not in this project: Network Site "…". Please pick values from this project and try again.
 ```
 
-人员按成员资格检查：不是项目成员的人也会以同样方式被拒绝。每个项目都能使用的全局探针被视为属于你的项目。更改资源时只检查更改所添加的 ID，因此指定了某个后来已不存在的东西的资源仍然可以保存。
+人员按成员资格检查：不是项目成员的人也会以同样方式被拒绝。每个项目都能使用的全局探测器被视为属于你的项目。更改资源时只检查更改所添加的 ID，因此指定了某个后来已不存在的东西的资源仍然可以保存。
 
 #### 通过另一条记录读取的记录
 
-通过另一条记录读取的记录——事件或警报的备注和状态时间线，状态页面的公告、域名和分组——也必须按照读取它时所遵循的规则，指定一条你可以读取的记录：一个事件，如果位于你读取事件的权限所能触及的标签或所有者之外，或带有读取事件的阻止所移除的标签，或被标记为私有而你既不直接也不通过团队位于其所有者之中（项目所有者和管理员可以看到每个私有的事件、警报和片段），都会以同样的 `400` 被拒绝，并且不会写入任何内容。公告所指定的每个状态页面都必须是你可以读取的，而读取状态页面的权限只能触及其中一部分的密钥，必须至少指定一个。创建这类记录的权限需要一项读取其所属记录的权限；没有时，创建会被拒绝，并返回一个指明能让它通过的权限的 `422`：
+通过另一条记录读取的记录——事件或警报的备注和状态时间线，状态页面的公告、域名和分组——也必须按照读取它时所遵循的规则，指定一条你可以读取的记录：一个事件，如果位于你读取事件的权限所能触及的标签或所有者之外，或带有读取事件的阻止所移除的标签，或被标记为私有而你既不直接也不通过团队位于其所有者之中（项目所有者和项目管理员可以看到每个私有的事件、警报和片段），都会以同样的 `400` 被拒绝，并且不会写入任何内容。公告所指定的每个状态页面都必须是你可以读取的，而读取状态页面的权限只能触及其中一部分的密钥，必须至少指定一个。创建这类记录的权限需要一项读取其所属记录的权限；没有时，创建会被拒绝，并返回一个指明能让它通过的权限的 `422`：
 
 ```text
 You do not have permissions to create Incident Internal Note. It is read through its Incident, and you need one of these permissions to read Incidents: …
@@ -206,9 +209,9 @@ You do not have permissions to create Incident Internal Note. It is read through
 
 #### 写入所列出或指定的记录
 
-创建或更改所列出的记录——事件的监视器和值班策略、警报的服务、计划维护活动的状态页面、规则的运行手册——在你有读取该类记录的权限时遵循该权限，并且无论如何都遵循对其读取设置的带标签的阻止：超出范围的记录会以同样的 `400` 被拒绝。更改只检查它添加到列表中的记录，因此列表中已有的记录会保留。
+创建或更改所列出的记录——事件的监视器和值班策略、警报的服务、维护事件的状态页面、规则的运行手册——在你有读取该类记录的权限时遵循该权限，并且无论如何都遵循对其读取设置的带标签的阻止：超出范围的记录会以同样的 `400` 被拒绝。更改只检查它添加到列表中的记录，因此列表中已有的记录会保留。
 
-创建或更改在专门字段中指定的那一条记录——警报的监视器、状态页面资源所显示的监视器、成本预算的服务、运行手册运行所关联的事件——无论用它的哪个名称，都遵循同样的规则：超出你读取该类记录权限的记录，或带有读取阻止所移除的标签的记录，会以同样的 `400` 被拒绝。更改只在指定了与字段已有记录不同的记录时才检查它。OneUptime 的全局探针和 AI 代理供每个项目使用，对每个项目保持开放。模板替你填入的记录在填入后、保存任何内容之前也以同样方式检查：事件模板向由它声明的事件添加的监视器、状态页面和值班策略，必须是你可以读取的，就像是你亲自选择的一样。
+创建或更改在专门字段中指定的那一条记录——警报的监视器、状态页面资源所显示的监视器、成本预算的服务、运行手册运行所关联的事件——无论用它的哪个名称，都遵循同样的规则：超出你读取该类记录权限的记录，或带有读取阻止所移除的标签的记录，会以同样的 `400` 被拒绝。更改只在指定了与字段已有记录不同的记录时才检查它。OneUptime 的全局探测器和 AI 代理供每个项目使用，对每个项目保持开放。模板替你填入的记录在填入后、保存任何内容之前也以同样方式检查：事件模板向由它声明的事件添加的监视器、状态页面和值班策略，必须是你可以读取的，就像是你亲自选择的一样。
 
 #### 保存凭据的设置
 
@@ -244,15 +247,83 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 两个名称以同样方式检查。关于你所指定记录的规则，无论你用哪个名称发送都适用：状态页面分组的父分组必须位于同一个状态页面上，一个状态页面最多有三个页眉链接，分组名称在其状态页面上必须唯一。
 
+#### 其他记录已在使用的名称
+
+团队、标签、值班策略和值班计划在项目中各自拥有独一无二的名称，不区分大小写和空格：`Primary`、` primary` 和 `PRIMARY` 是同一个名称。以同类其他记录已有的名称创建记录，或通过更新重命名为这样的名称，都会被拒绝，并返回一个说明此情况的 `400`：
+
+```text
+There is already an on-call policy called Primary in this project. Pick another name.
+```
+
+许多其他类型也各自拥有独一无二的名称，例如事件严重程度、监视器状态、状态页面和工作流，无论是创建还是重命名，它们都会以同样的方式拒绝已被占用的名称：
+
+```text
+Incident Severity with the same name already exists.
+```
+
+除消息外，每个这类拒绝还包含一个 `refusalCode`，说明是什么占用了该名称。请凭这个代码识别拒绝，而不是凭措辞可能改变的句子：
+
+- `"refusalCode": "name_taken"`：一条正在使用的记录占用了该名称。由于没有写入任何内容，一旦这条记录让出该名称，就可以再次发送同一请求：Terraform 提供程序会在最多 30 秒内再次请求。
+- `"refusalCode": "name_taken_by_archived"`：只有一条已归档的记录占用了该名称。请取消归档这条记录，或另选一个名称：再次发送请求无济于事，Terraform 提供程序也不会再次发送。
+
+每个这类拒绝还包含 `takenById`，即占用该名称的记录的 ID，前提是你的密钥可以读取该记录，这样程序就可以直接打开该记录，或将其导入 Terraform，而不必去查找它。对于你的密钥无法读取的记录，拒绝只会说明该名称已被占用。
+
+以任意大小写再次发送记录自身名称的更新不算重命名，因此此前同名的记录仍然可以修改，也可以重命名以区分开来，但绝不能改成其他记录的名称。对于团队、标签、值班策略和值班计划，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）会回答哪些记录同名：`{"groups": [["<id>", "<id>"]]}`，每个分组是名称读起来相同的记录中你的密钥可以读取的那些记录的 ID。已归档的标签和值班策略不计在内。
+
+要求名称唯一的项目（新项目默认如此）会以相同的代码对你命名的大多数其他类型执行同样的规则，包括监视器、监视器组、探测器、模板、API 密钥和管道。项目的 `requireUniqueNames` 说明是否如此，项目所有者或项目管理员可以在仪表板的项目设置中更改它：
+
+```text
+Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
+```
+
+在项目要求名称唯一之前就已同名的记录会保留名称，直到被重命名；一次更新也不能为多条同类记录设置同一个名称。`GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` 会在你发送之前回答名称是否已被占用，`GET /api/unique-names/duplicates` 按类型列出项目中被多次使用的名称。`GET /api/shared-names/Monitor`（或该设置涵盖的任何其他类型的表名）会像仪表板中的列表标记它们那样，回答该类型的哪些记录同名：`{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`，每个分组是你的密钥可以读取的两条或更多记录，并附有每条记录的创建时间。已归档的记录与正在使用的记录分开分组。
+
+#### 其他记录已在使用的值
+
+一些不是名称的值也各自只属于一条记录，其中包括状态页面、仪表板或表单的域名、项目域名、主机或 Kubernetes 集群的标识符以及 API 密钥的权限。创建记录，或更改其中某个值的更新，如果使用了其他记录已有的值，就会被拒绝，并返回一个说明这一点的 `400`：
+
+```text
+Status Page Domain with the same fullDomain already exists.
+```
+
+除消息外，这类拒绝还包含一个 `refusalCode`，说明是什么占用了该值，以及一个 `field`，指明值被占用的字段，例如 `"field": "fullDomain"`。由多个字段共同组成的值不带 `field`。请凭这个代码识别拒绝，而不是凭措辞可能改变的句子：
+
+- `"refusalCode": "value_taken"`：一条正在使用的记录占用了该值。由于没有写入任何内容，一旦这条记录让出该值，就可以再次发送同一请求：Terraform 提供程序会在最多 30 秒内再次请求。
+- `"refusalCode": "value_taken_by_archived"`：只有一条已归档的记录占用了该值。请取消归档这条记录，或另选一个值：再次发送请求无济于事，Terraform 提供程序也不会再次发送。
+
+以任意大小写再次发送记录自身值的更新不算更改，因此此前共用一个值的记录仍然可以修改，也可以改成各不相同的值。
+
 ### 开关
 
-开或关的字段——`isEnabled`、`isVisibleOnStatusPage`、`isArchived` 以及其他所有 `true` 或 `false` 字段——接受 `true` 或 `false`。数据库会读作其中之一的文本和数字会被当作该值接受，对 API、Terraform 和工作流都一样：`"true"`、`"yes"`、`"on"`、`"1"` 和 `1` 是 `true`，`"false"`、`"no"`、`"off"`、`"0"` 和 `0` 是 `false`，不区分大小写。OneUptime 对该记录所做的一切也都把它当作该值处理：以 `"isVisibleOnStatusPage": "true"` 发送的计划维护活动会在状态页面上显示其图片，而 `"isEnabled": "false"` 会像 `false` 一样在低于套餐时关闭资源。任何其他值，例如 `"maybe"`、`""` 或 `2`，都会被拒绝，并返回一个指明字段的 `400`：
+开或关的字段——`isEnabled`、`isVisibleOnStatusPage`、`isArchived` 以及其他所有 `true` 或 `false` 字段——接受 `true` 或 `false`。数据库会读作其中之一的文本和数字会被当作该值接受，对 API、Terraform 和工作流都一样：`"true"`、`"yes"`、`"on"`、`"1"` 和 `1` 是 `true`，`"false"`、`"no"`、`"off"`、`"0"` 和 `0` 是 `false`，不区分大小写。OneUptime 对该记录所做的一切也都把它当作该值处理：以 `"isVisibleOnStatusPage": "true"` 发送的维护事件会在状态页面上显示其图片，而 `"isEnabled": "false"` 会像 `false` 一样在低于套餐时关闭资源。任何其他值，例如 `"maybe"`、`""` 或 `2`，都会被拒绝，并返回一个指明字段的 `400`：
 
 ```text
 isVisibleOnStatusPage must be true or false.
 ```
 
-以记录现有的值写入的更新不会改变任何东西：它不会启动记录的 **On Update** 工作流，不会发送实时更新，也不会添加审计日志条目。写在 `false` 上的 `false` 算作相同的值，写在 `false` 上的 `"false"`、以文本写入的数字、以另一种格式写入的同一时刻，以及以任意顺序写入的相同标签也都一样。当更新更改了一些值、又把另一些值按原样写回时，其审计日志条目只列出更改了的值，工作流的 **Fields to watch** 也只会收到这些值。
+以记录现有的值写入的更新不会改变任何东西：它不会启动记录的 **On Update** 工作流，不会发送实时更新，也不会添加审计日志条目。写在 `false` 上的 `false` 算作相同的值，写在 `false` 上的 `"false"`、以文本写入的数字、以另一种格式写入的同一时刻，以及以任意顺序写入的相同标签也都一样。当更新更改了一些值、又把另一些值按原样写回时，其审计日志条目只列出更改了的值，工作流的 **要关注的字段** 也只会收到这些值。
+
+### 以 JSON 编写的值
+
+有些字段保存具有自身结构的 JSON 值，例如值班计划中层的 `rotation` 和 `restrictionTimes`；API 参考在其数据类型中列出了每种结构。OneUptime 只读取该结构中的键，因此一个值如果漏掉了说明其含义的键、用别的拼写写了该键，或给了 OneUptime 不认识的值，就会被拒绝并返回指明该键的 `400`，而不是被保存为一个毫无作用的值：
+
+```text
+restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
+```
+
+改名的键仍会按旧名读取：层的限制类型写在 `restrictionType` 下，或写在其旧拼写 `restictionType` 下，响应中两者都有。旧拼写在响应中已弃用：响应会一直带有它，直到 2027 年 6 月 1 日当天或之后发布的第一个主要版本。写入时始终会读取它。
+
+值也必须与其所述相符。层的每周时段在其指定的星期几值班，因此按计划的时区，其 `startTime` 和 `endTime` 必须分别落在 `startDay` 和 `endDay` 上。日期落在其他日子的时段会被拒绝，返回的 `400` 会指明该时段，并给出可改为发送的、落在指定那天的时间：
+
+```text
+restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+值班规则的 `workingHours` 和监视器条件的 `activeHours` 保存的是形状相同的每周时段，同样必须与其指定的日子相符：按规则的 `workingHoursTimezone`，或按条件的 `activeHoursTimezone` 判断。条件的拒绝信息会先指明该条件。规则的拒绝信息如下：
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
 
 ### 项目的购买渠道
 
@@ -268,6 +339,40 @@ OneUptime 根据请求本身记录是谁创建了记录——以及是谁归档�
 
 API 参考将这些字段标记为只读。请求在其他更改之外为其中某个字段发送的值会被忽略，因此其余更改可以通过；除此之外什么都不发送的更新会被拒绝，并返回一条指明这些字段的消息。OneUptime 代表某人自行创建的记录——从 Slack 或 Microsoft Teams 发布的备注、通过邀请创建的账户——会指明那个人。
 
+### 只有 OneUptime 才会写入的字段
+
+有些字段只由 OneUptime 写入：遥测监视器上次运行和下次运行的时间、代理上次报告的内容、SLA 的截止时间、SCIM 客户端密钥失效的时间。API 参考将它们标记为只读，并且不把它们放入创建和更新的请求体。发送其中某个字段的创建（例如复制一条你读取的记录时就会这样）会去掉该字段后通过，新记录得到 OneUptime 的值。发送其中某个字段的更新会被拒绝，响应会指明它发送的每一个此类字段：
+
+```text
+User is not allowed to update on telemetryMonitorLastMonitorAt column of Monitor. No permission allows it: the column is changed by the server, not by a request.
+```
+
+更新时请不要发送这些字段。少数由人更改的字段各有专门的请求：轮换 SCIM 客户端密钥会设置它失效的时间，`POST /api/host/:id/try-collector-config-again` 会把在主机上失败的收集器配置再次发送给该主机。你和 OneUptime 都会更改的字段，例如记录的 `labels`（标签规则会向其中添加标签），仍由你像以前一样设置。
+
+省略了字段的创建会在响应的 `X-OneUptime-Fields-Left-Out` 标头中指明这些字段，字段之间用逗号分隔；没有省略任何内容的响应没有这个标头。CLI 会在一条提示中输出这些字段，MCP 服务器的响应会在 `fieldsLeftOut` 中列出它们，Terraform 提供程序会在一条警告中显示它们。
+
+### 向列表添加条目和移除条目
+
+更改可以向列表添加记录，或移除其中一些，而无需发送整个列表：`addToList` 和 `removeFromList` 按列表指明要添加和要移除的 ID。更改没有指明的每个条目都会保留，包括其他人或标签规则在同一时刻添加的条目：
+
+```json
+{
+  "data": { "name": "Checkout API" },
+  "addToList": { "labels": ["<label-id>"] },
+  "removeFromList": { "labels": ["<other-label-id>"] }
+}
+```
+
+把它发送到 `PUT /api/monitor/<id>`，会重命名该监视器，为它添加一个标签并移除另一个标签。如果更改只添加和移除条目，请省略 `data`。条目是记录的 ID，或带有其 `_id` 的对象，与 `data` 中相同；添加列表中已有的条目，或移除列表中没有的条目，不会更改任何内容。
+
+更改可以指明的列表，就是完整的 API 参考在该资源的 `PUT` 请求下 `addToList` 中列出的列表。以这种方式进行的更改，会按上面的规则，像它留下的整个列表那样接受检查：你更改该列表的权限、它添加的每条记录都是你项目中你可以读取的记录，以及限于标签的权限所保留的标签。同时在 `data` 中整体发送、又在 `addToList` 或 `removeFromList` 中发送的列表，会以 `400` 被拒绝：
+
+```text
+labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList.
+```
+
+Terraform 和 Crossplane 提供程序就是这样更改记录的标签的，因此规则在它们运行期间添加的标签会保留：请参阅[标签和 OneUptime 也会添加的其他列表](/docs/terraform/complete-guide#标签和-oneuptime-也会添加的其他列表)。
+
 ## 状态和片段
 
 ### 新记录的初始状态
@@ -276,7 +381,7 @@ API 参考将这些字段标记为只读。请求在其他更改之外为其中�
 
 ### 更改记录的状态
 
-记录的状态通过其状态时间线中的一行来更改——`POST /api/incident-state-timeline`、`/api/alert-state-timeline`、`/api/incident-episode-state-timeline`、`/api/alert-episode-state-timeline` 或 `/api/scheduled-maintenance-state-timeline`——或者通过写入其当前状态（`currentIncidentStateId`、`currentAlertStateId`、`currentScheduledMaintenanceStateId` 或关系）的更新来更改，后者会记录同样的一行。无论哪种方式，都由一条规则约束状态转换，对片段和对事件、警报或计划维护活动都一样：在你项目的顺序中早于记录当前状态的状态，会在保存任何内容之前被拒绝，记录已处于的状态也一样：
+记录的状态通过其状态时间线中的一行来更改——`POST /api/incident-state-timeline`、`/api/alert-state-timeline`、`/api/incident-episode-state-timeline`、`/api/alert-episode-state-timeline` 或 `/api/scheduled-maintenance-state-timeline`——或者通过写入其当前状态（`currentIncidentStateId`、`currentAlertStateId`、`currentScheduledMaintenanceStateId` 或关系）的更新来更改，后者会记录同样的一行。无论哪种方式，都由一条规则约束状态转换，对片段和对事件、警报或维护事件都一样：在你项目的顺序中早于记录当前状态的状态，会在保存任何内容之前被拒绝，记录已处于的状态也一样：
 
 ```text
 Episode cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.
@@ -332,6 +437,44 @@ Incident not found.
 
 它过去会返回 `200` 和空的响应体。列表（`get-list`）和计数仍然以 `200` 和你可以读取的记录作出响应，没有时则为空。Terraform 提供程序会把刷新时的 `404` 当作已不存在的资源，并将其从 state 中移除，因此下一次 plan 会重新创建它：请给它所使用的 API 密钥授予读取它所管理的每个资源的权限和标签。MCP 工具对 `404` 的响应是一个指向相应列表工具的错误，而 CLI 会以代码 `3` 退出。
 
+### 记录的 Markdown 中的图片
+
+粘贴到 Markdown 中的图片，例如事件描述、Markdown 自定义字段或备注中的截图，是一个私有文件。它的地址（`/file/image/access-token/...`）只对已登录项目、且能读取显示它的某条记录的人或添加它的人打开，所以 API 密钥改为通过显示它的记录来读取：
+
+```bash
+curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
+  -H "ApiKey: $ONEUPTIME_API_KEY"
+```
+
+记录以该密钥的身份读取，和 `get-item` 的读取方式相同：密钥需要读取它的权限，以及它的标签。响应包含记录的 Markdown 显示的每张图片，按显示顺序排列：它的 `name`、`mimeType`、`sizeInBytes`、`base64` 格式的数据、用于邮件内嵌附件的 `contentId`、Markdown 显示它时用的 `urls`，以及它所在的 `fields`。`leftOut` 下是 Markdown 显示但没有交出的文件，每个都带有 `reason`：
+
+```json
+{
+  "files": [
+    {
+      "name": "screenshot.png",
+      "mimeType": "image/png",
+      "sizeInBytes": 48213,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "contentId": "image-3f9a1c0d5e7b2a4c6d8e0f12",
+      "urls": ["https://oneuptime.com/file/image/access-token/9e1c..."],
+      "fields": ["description"]
+    }
+  ],
+  "leftOut": [
+    {
+      "name": "diagram.svg",
+      "urls": ["https://oneuptime.com/file/image/access-token/4b7d..."],
+      "fields": ["description"],
+      "reason": "NotAPicture",
+      "message": "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out."
+    }
+  ]
+}
+```
+
+只交出上传到记录自身所在项目的图片，最多 20 张、总共 10 MB，并且从不交出 SVG。每种带 Markdown 的记录都有同样的请求，例如 `/api/incident-public-note/<id>/markdown-files` 或 `/api/alert/<id>/markdown-files`。不存在的记录，或密钥无权读取的记录，会像 `get-item` 一样返回 `404`；密钥完全不能读取该类记录时返回 `422`。工作流用 [从 Markdown 获取文件](/docs/workflows/components#get-files-from-markdown) 读取同样的图片，并用 [从记录获取附件](/docs/workflows/components#get-attachments-from-record) 读取记录所含的文件，例如备注的附件和它的文件类型自定义字段。
+
 ## 完整的端点参考
 
 每个资源、端点和字段都列在 [OneUptime API 参考](/reference) 中。它提供多种语言：语言根据你的浏览器选择，你也可以随时用页面顶部的选择器切换。
@@ -339,15 +482,15 @@ Incident not found.
 ## 故障排查
 
 :::details 每个请求都返回 400 Invalid API Key
-`ApiKey` 标头为空、不是密钥，或指定了已过期或已重置的密钥。请从 **项目设置 → 高级 → API 密钥** 下该密钥的页面重新复制密钥，那里也有它的 **过期** 日期。
+`ApiKey` 标头为空、不是密钥，或指定了已过期或已重置的密钥。请在 **项目设置 → 高级 → API 密钥** 下按密钥的结尾字符找到它，并查看它的 **过期** 日期。你已不再持有的密钥无法再次显示：请在它的页面上重置它，以获得一个新密钥。
 :::
 
 :::details 每个请求都返回 402 Payment Required
 在 OneUptime Cloud 上，只有当项目处于 **Growth** 或更高套餐时，API 密钥才能工作。密钥会保留，项目回到该套餐后会原样重新工作：请参阅 [低于其套餐时的 API 密钥和 SCIM](#低于其套餐时的-api-密钥和-scim)。
 :::
 
-:::details 每个请求都返回 422 You do not have permissions
-该 API 密钥没有这类记录的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：在 **项目设置 → 高级 → API 密钥** 中打开它，然后点击 **添加角色** 或 **添加权限**。消息会列出能让请求通过的权限。
+:::details 每个请求都返回 422 You do not have permission
+该 API 密钥没有这类记录的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：在 **项目设置 → 高级 → API 密钥** 中打开它，然后点击 **添加角色** 或 **添加权限**。消息会列出能让请求通过的权限，以及谁可以授予其中一项。
 :::
 
 :::details 我在仪表板中能看到的记录返回 404

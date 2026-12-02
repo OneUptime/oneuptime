@@ -12,6 +12,7 @@ import useSubscriberAudience, {
   SubscriberAudienceRequest,
   SubscriberAudienceState,
 } from "./useSubscriberAudience";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * "Will notify: Site 03 (up to 41 email), Site 07 (up to 18 email)".
@@ -52,6 +53,12 @@ export interface ComponentProps {
    * again, where who it reaches - no one included - is the question.
    */
   saysWhenNobodyIsNotified?: boolean | undefined;
+  /*
+   * The form above it says why nothing will be sent (the public note
+   * composer): leave out a hidden incident and pages that all send nothing
+   * (SubscriberAudienceText's isNothingSentSaidAbove).
+   */
+  isNothingSentSaidAbove?: boolean | undefined;
   className?: string | undefined;
   dataTestId?: string | undefined;
 }
@@ -119,7 +126,11 @@ const SubscriberAudienceSummary: FunctionComponent<ComponentProps> = (
         className={`${containerClass} border-gray-200 bg-gray-50 text-gray-600`}
       >
         <p>{translate(IncidentStatusPageScopeCopy.audienceError)}</p>
-        {error ? <p className="mt-0.5 text-xs text-gray-500">{error}</p> : null}
+        {error ? (
+          <p className="mt-0.5 text-xs text-gray-500">
+            <ErrorInSentence message={error} showWhereToLook={true} />
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -128,6 +139,7 @@ const SubscriberAudienceSummary: FunctionComponent<ComponentProps> = (
     audience: audience,
     translate: translate,
     saysWhenNobodyIsNotified: props.saysWhenNobodyIsNotified,
+    isNothingSentSaidAbove: props.isNothingSentSaidAbove,
   });
 
   if (!view) {

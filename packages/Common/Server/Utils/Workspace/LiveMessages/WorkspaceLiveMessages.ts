@@ -10,6 +10,7 @@ import WorkspaceMessagePayload, {
   WorkspaceMessageBlock,
 } from "../../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
+import { NotificationRuleUpdateKind } from "../../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import Semaphore, { SemaphoreMutex } from "../../../Infrastructure/Semaphore";
 import WorkspaceLiveMessageService from "../../../Services/WorkspaceLiveMessageService";
 import WorkspaceNotificationRuleService, {
@@ -19,6 +20,10 @@ import WorkspaceProjectAuthTokenService from "../../../Services/WorkspaceProject
 import logger, { LogAttributes } from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceUtil from "../Workspace";
+import WorkspaceInlineImages from "../WorkspaceInlineImages";
+import WorkspaceStoredValue, {
+  WORKSPACE_STORED_ID_MAX_LENGTH,
+} from "../WorkspaceStoredValue";
 import WorkspaceBase, {
   WorkspaceSendMessageResponse,
   WorkspaceThread,
@@ -60,6 +65,14 @@ export default class WorkspaceLiveMessages {
 
   // How long one holder may keep a message's key, and wait for it.
   public static readonly LOCK_TIMEOUT_IN_MS: number = 30_000;
+
+  /*
+   * The most blocks a message goes out with as one post in both chats: a
+   * Microsoft Teams card carries 40, a Slack message 50. A longer one is
+   * sent as several posts, and only the last one's id comes back, so it is
+   * not kept: an edit would put the whole message in that last post.
+   */
+  public static readonly MAX_BLOCKS_IN_ONE_POST: number = 40;
 
   // The tail of the work waiting for each key in this process.
   private static localHolds: Map<string, Promise<void>> = new Map<
@@ -143,6 +156,10 @@ export default class WorkspaceLiveMessages {
    * rules name - in every workspace the project is connected to, and keeps
    * each post. A place it cannot be posted in is logged in Notification Logs
    * and left out.
+   *
+   * A message that says which updates it is (updateKinds: an on-call
+   * policy's run is Paging) is posted only where a rule wants one of them
+   * (NotificationRuleUpdates).
    */
   @CaptureSpan()
   public static async postEverywhere(data: {
@@ -153,6 +170,7 @@ export default class WorkspaceLiveMessages {
     // What its notification shows (WorkspaceMessagePayload.text).
     text?: string | undefined;
     messageData?: WorkspaceLiveMessageData | undefined;
+    updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
   }): Promise<Array<WorkspaceLiveMessage>> {
     const kept: Array<WorkspaceLiveMessage> = [];
 
@@ -168,6 +186,7 @@ export default class WorkspaceLiveMessages {
             projectId: data.projectId,
             notificationFor: data.notificationFor,
             workspaceType: workspaceType,
+            updateKinds: data.updateKinds,
           });
       } catch (err) {
         logger.error(
@@ -254,6 +273,19 @@ export default class WorkspaceLiveMessages {
 
     const isChat: boolean = Boolean(data.destination.chatIds?.length);
 
+    const teamId: string | undefined =
+      data.destination.teamId || thread.channel.teamId;
+
+    if (
+      !this.canKeepPlace({
+        projectId: data.projectId,
+        channelId: thread.channel.id,
+        teamId: teamId,
+      })
+    ) {
+      return null;
+    }
+
     const keptMessage: WorkspaceLiveMessage = new WorkspaceLiveMessage();
     keptMessage.projectId = data.projectId;
     keptMessage.workspaceType = data.destination.workspaceType;
@@ -261,21 +293,19 @@ export default class WorkspaceLiveMessages {
     keptMessage.destinationType = isChat
       ? WorkspaceLiveMessageDestinationType.Chat
       : WorkspaceLiveMessageDestinationType.Channel;
-    keptMessage.channelId = thread.channel.id.substring(0, 100);
-    keptMessage.channelName = (thread.channel.name || "").substring(0, 100);
-
-    const teamId: string | undefined =
-      data.destination.teamId || thread.channel.teamId;
+    keptMessage.channelId = thread.channel.id;
+    keptMessage.channelName =
+      WorkspaceStoredValue.channelName(thread.channel.name) || "";
 
     if (teamId) {
-      keptMessage.teamId = teamId.substring(0, 100);
+      keptMessage.teamId = teamId;
     }
 
     /*
      * Kept even without an id (Microsoft Teams can answer a send without
      * one): it cannot be edited then, but it is not posted a second time.
      */
-    keptMessage.messageId = (thread.threadId || "").substring(0, 100);
+    keptMessage.messageId = WorkspaceStoredValue.id(thread.threadId) || "";
     keptMessage.contentHash = this.getContentHash(
       data.destination.messageBlocks,
     );
@@ -301,6 +331,107 @@ export default class WorkspaceLiveMessages {
       } as LogAttributes);
       return null;
     }
+  }
+
+  /*
+   * Keeps messages a send already posted - a record's feed entry with blocks
+   * appended to it (a fix's changes and buttons), posted wherever the
+   * record's messages go - so a later change edits each where it is. Each
+   * response answers the payload at its place; every thread it names is one
+   * post. Its lead blocks (the entry's own) are kept with it, so an edit
+   * rewrites only what follows them. Answers what was kept; a post with no
+   * place to edit is not.
+   */
+  @CaptureSpan()
+  public static async keepPosts(data: {
+    projectId: ObjectID;
+    messageKey: string;
+    payloads: Array<WorkspaceMessagePayload>;
+    responses: Array<WorkspaceSendMessageResponse>;
+    leadBlocksByWorkspaceType: Map<WorkspaceType, Array<WorkspaceMessageBlock>>;
+  }): Promise<Array<WorkspaceLiveMessage>> {
+    const kept: Array<WorkspaceLiveMessage> = [];
+
+    for (let index: number = 0; index < data.payloads.length; index++) {
+      const payload: WorkspaceMessagePayload = data.payloads[index]!;
+      const response: WorkspaceSendMessageResponse | undefined =
+        data.responses[index];
+
+      if (!response || response.workspaceType !== payload.workspaceType) {
+        continue;
+      }
+
+      if (
+        WorkspaceInlineImages.splitMessageBlocks(payload.messageBlocks).length >
+        WorkspaceLiveMessages.MAX_BLOCKS_IN_ONE_POST
+      ) {
+        continue;
+      }
+
+      for (const thread of response.threads) {
+        if (!thread.channel?.id || !thread.threadId) {
+          continue;
+        }
+
+        const teamId: string | undefined =
+          payload.teamId || thread.channel.teamId;
+
+        // A post whose id cannot be kept whole has no place to edit either.
+        if (
+          !WorkspaceStoredValue.isStorableId(thread.threadId) ||
+          !this.canKeepPlace({
+            projectId: data.projectId,
+            channelId: thread.channel.id,
+            teamId: teamId,
+          })
+        ) {
+          continue;
+        }
+
+        const keptMessage: WorkspaceLiveMessage = new WorkspaceLiveMessage();
+        keptMessage.projectId = data.projectId;
+        keptMessage.workspaceType = payload.workspaceType;
+        keptMessage.messageKey = data.messageKey;
+        keptMessage.destinationType = (payload.chatIds || []).includes(
+          thread.channel.id,
+        )
+          ? WorkspaceLiveMessageDestinationType.Chat
+          : WorkspaceLiveMessageDestinationType.Channel;
+        keptMessage.channelId = thread.channel.id;
+        keptMessage.channelName =
+          WorkspaceStoredValue.channelName(thread.channel.name) || "";
+
+        if (teamId) {
+          keptMessage.teamId = teamId;
+        }
+
+        keptMessage.messageId = thread.threadId;
+        keptMessage.contentHash = this.getContentHash(payload.messageBlocks);
+        keptMessage.messageData = {
+          leadBlocks:
+            data.leadBlocksByWorkspaceType.get(payload.workspaceType) || [],
+        };
+
+        try {
+          kept.push(
+            await WorkspaceLiveMessageService.create({
+              data: keptMessage,
+              props: { isRoot: true },
+            }),
+          );
+        } catch (err) {
+          logger.error(
+            "A workspace message was posted, but OneUptime could not remember it to update it later.",
+            { projectId: data.projectId.toString() } as LogAttributes,
+          );
+          logger.error(err, {
+            projectId: data.projectId.toString(),
+          } as LogAttributes);
+        }
+      }
+    }
+
+    return kept;
   }
 
   /*
@@ -366,8 +497,31 @@ export default class WorkspaceLiveMessages {
       return WorkspaceLiveMessageEdit.Failed;
     }
 
+    /*
+     * A direct message kept with the workspace it was sent through is
+     * edited only through the project's connection to that same workspace:
+     * never with the token of another the project was connected to since.
+     */
+    const sentThrough: string | undefined =
+      keptMessage.messageData?.workspaceProjectId;
+
+    if (sentThrough && projectAuth.workspaceProjectId !== sentThrough) {
+      logger.debug(
+        `The project is connected to another ${workspaceType} workspace than the one a kept message was sent through: it was not updated.`,
+        logAttributes,
+      );
+      await this.rememberOnly(
+        keptMessage,
+        data.rememberIfNotEdited ? data.messageData : undefined,
+        messageDataChanged,
+      );
+      return WorkspaceLiveMessageEdit.Failed;
+    }
+
     const isChat: boolean =
       keptMessage.destinationType === WorkspaceLiveMessageDestinationType.Chat;
+    // A Microsoft Teams personal chat the bot opened itself: where it is.
+    const serviceUrl: string | undefined = keptMessage.messageData?.serviceUrl;
 
     const workspaceUtil: typeof WorkspaceBase =
       WorkspaceUtil.getWorkspaceTypeUtil(workspaceType);
@@ -380,17 +534,32 @@ export default class WorkspaceLiveMessages {
           channelId: keptMessage.channelId!,
           teamId: keptMessage.teamId || undefined,
           isChat: isChat,
+          ...(serviceUrl ? { serviceUrl: serviceUrl } : {}),
         },
         messageId: keptMessage.messageId!,
         messageBlocks: data.messageBlocks,
         text: data.text,
       });
     } catch (err) {
-      if (!workspaceUtil.isMessageGoneError(err)) {
-        logger.error(
-          `Could not update a ${workspaceType} message in place: ${WorkspaceBase.getSendErrorMessage(err)}`,
-          logAttributes,
-        );
+      /*
+       * A direct message somebody deleted is theirs to delete: it is never
+       * posted again where nobody asked for it.
+       */
+      const isGone: boolean = workspaceUtil.isMessageGoneError(err);
+
+      if (!isGone || keptMessage.messageData?.directMessageUserId) {
+        if (isGone) {
+          logger.debug(
+            `A kept ${workspaceType} direct message was deleted; it is not posted again.`,
+            logAttributes,
+          );
+        } else {
+          logger.error(
+            `Could not update a ${workspaceType} message in place: ${WorkspaceBase.getSendErrorMessage(err)}`,
+            logAttributes,
+          );
+        }
+
         await this.rememberOnly(
           keptMessage,
           data.rememberIfNotEdited ? data.messageData : undefined,
@@ -433,7 +602,7 @@ export default class WorkspaceLiveMessages {
       }
 
       await this.saveKept(keptMessage, {
-        messageId: (thread.threadId || "").substring(0, 100),
+        messageId: WorkspaceStoredValue.id(thread.threadId) || "",
         contentHash: contentHash,
         ...(data.messageData ? { messageData: data.messageData } : {}),
       });
@@ -447,6 +616,35 @@ export default class WorkspaceLiveMessages {
     });
 
     return WorkspaceLiveMessageEdit.Updated;
+  }
+
+  /*
+   * Whether a message's place - its channel or chat, and its team - can be
+   * kept as the workspace names it, whole (WorkspaceStoredValue). A place
+   * cut to fit is another place: a Microsoft Teams personal chat's id cut to
+   * 100 characters was no chat, and every edit and repost there failed
+   * (issue #9284). A message whose place cannot be kept whole is not kept,
+   * and says so in the log: the next change about it posts a new message
+   * instead, as for any message OneUptime does not remember.
+   */
+  public static canKeepPlace(data: {
+    projectId: ObjectID;
+    channelId: string;
+    teamId?: string | undefined;
+  }): boolean {
+    if (
+      WorkspaceStoredValue.isStorableId(data.channelId) &&
+      (!data.teamId || WorkspaceStoredValue.isStorableId(data.teamId))
+    ) {
+      return true;
+    }
+
+    logger.error(
+      `A workspace message's channel or team id is longer than OneUptime can keep whole (channel id: ${data.channelId.length} characters, team id: ${data.teamId?.length || 0}, at most ${WORKSPACE_STORED_ID_MAX_LENGTH}), so the message is not updated in place.`,
+      { projectId: data.projectId.toString() } as LogAttributes,
+    );
+
+    return false;
   }
 
   // The workspaces the project is connected to, Slack first.

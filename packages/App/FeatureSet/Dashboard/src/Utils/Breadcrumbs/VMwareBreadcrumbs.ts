@@ -94,7 +94,7 @@ export function getVMwareBreadcrumbs(path: string): Array<Link> | undefined {
       "VMware",
       "View vCenter",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.VMWARE_VCENTER_VIEW_AI_AGENT, [
       "Project",
@@ -192,6 +192,18 @@ export function getVMwareBreadcrumbs(path: string): Array<Link> | undefined {
       "VMware",
       "Settings",
       "Label Rules",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.VMWARE_SETTINGS_RULES_AUDIT_LOGS, [
+      "Project",
+      "VMware",
+      "Settings",
+      "Rule Audit Logs",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.VMWARE_SETTINGS_HEALTH_RULES, [
+      "Project",
+      "VMware",
+      "Settings",
+      "Health Rules",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.VMWARE_SETTINGS_LABEL_RULE_VIEW, [
       "Project",

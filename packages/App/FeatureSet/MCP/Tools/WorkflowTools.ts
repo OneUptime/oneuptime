@@ -14,14 +14,32 @@ import {
 } from "./ToolAnnotations";
 import ModelType from "../Types/ModelType";
 import OneUptimeApiService from "../Services/OneUptimeApiService";
+import { requireString, requireUuid } from "./ToolArguments";
+import {
+  MOVE_IN_LIST_TOOL_NAME,
+  getMoveInListToolDefinition,
+  moveInList,
+} from "./MoveInList";
+import {
+  SETUP_TOOL_DEFINITIONS,
+  handleSetupTool,
+  isSetupTool,
+} from "./SetupTools";
+import {
+  DATA_SECURITY_TOOL_DEFINITIONS,
+  DataSecurityToolDefinition,
+  handleDataSecurityTool,
+  isDataSecurityTool,
+} from "./DataSecurityTools";
 import McpCredentialUtil, {
   McpCredential,
   McpCredentialInput,
   McpCredentialType,
 } from "../Types/McpCredential";
-import ObjectID from "Common/Types/ObjectID";
 import { JSONObject, JSONArray } from "Common/Types/JSON";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { DATA_OBSERVABILITY_API_ROUTES } from "Common/Types/DataObservability/DataObservabilityApiTypes";
+import { readDataLineageDepth } from "Common/Types/DataObservability/DataTableLineage";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { StateListType } from "Common/Utils/StateOrder";
 
@@ -33,6 +51,23 @@ interface WorkflowToolDefinition {
   description: string;
   inputSchema: JSONSchema;
   readOnly: boolean;
+  /*
+   * What it writes is published, as a write to one of
+   * ToolAnnotations' PUBLISHED_TABLE_NAMES is: an incident's new state, or
+   * a public note, shown on the status page and sent to its subscribers.
+   */
+  published?: boolean;
+  /*
+   * It emails addresses outside the project, as invite_people's
+   * invitations do (#10041): open-world, as a published write is.
+   */
+  mailsOutsideProject?: boolean;
+  /*
+   * It points OneUptime at an address outside it, as create_monitor does:
+   * set_up_website_monitoring's monitor checks the address it is given.
+   * Open-world, as a published write is.
+   */
+  pointsOutside?: boolean;
 }
 
 const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
@@ -54,6 +89,7 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
       additionalProperties: false,
     },
     readOnly: false,
+    published: true,
   },
   {
     name: "resolve_incident",
@@ -73,6 +109,7 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
       additionalProperties: false,
     },
     readOnly: false,
+    published: true,
   },
   {
     name: "acknowledge_alert",
@@ -116,7 +153,7 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
     name: "add_incident_note",
     title: "Add Incident Note",
     description:
-      "Add a note to an incident. Internal notes are visible to your team only; public notes are posted to the status page for subscribers/customers. Markdown is supported.",
+      "Add a note to an incident. Only the people who can see the incident in OneUptime can read an internal note; public notes are posted to the status page for subscribers/customers. Markdown is supported.",
     inputSchema: {
       type: "object",
       properties: {
@@ -132,7 +169,7 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
           type: "string",
           enum: ["internal", "public"],
           description:
-            "Where the note is visible: 'internal' (team only, default) or 'public' (posted to the status page).",
+            "Where the note is visible: 'internal' (only the people who can see the incident, default) or 'public' (posted to the status page).",
           default: "internal",
         },
       },
@@ -140,12 +177,14 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
       additionalProperties: false,
     },
     readOnly: false,
+    // A public note is; an internal one is not, but the tool can post either.
+    published: true,
   },
   {
     name: "add_alert_note",
     title: "Add Alert Note",
     description:
-      "Add an internal note to an alert, visible to your team. Markdown is supported.",
+      "Add an internal note to an alert. Only the people who can see the alert in OneUptime can read it. Markdown is supported.",
     inputSchema: {
       type: "object",
       properties: {
@@ -183,6 +222,30 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
     readOnly: true,
   },
   {
+    name: "get_data_table_lineage",
+    title: "Get Data Table Lineage",
+    description:
+      "What a table Data Observability watches is built from and what is built from it, before you change it or trust its data: the tables upstream and downstream, several steps each way, that are late, dropped, have open alerts, or whose pipeline failed its last run - nearest first, with how many steps away and the tables between - then the rest, the pipelines that load the upstream tables from outside with their latest run, and the BI dashboards built on it. Pass table: its schema.table key (public.orders), its name alone (orders), or its ID; and depth: the steps each way, 1 to 5 (default 3). A name several databases share answers with each match. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        table: {
+          type: "string",
+          description:
+            "The table: its schema.table key (public.orders), its name alone (orders), or its ID.",
+        },
+        depth: {
+          type: "number",
+          description:
+            "How many steps each way (default 3, max 5). Ask with more when the answer says the lineage goes on.",
+        },
+      },
+      required: ["table"],
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
     name: "oneuptime_whoami",
     title: "Who Am I",
     description:
@@ -194,13 +257,68 @@ const WORKFLOW_TOOL_DEFINITIONS: WorkflowToolDefinition[] = [
     },
     readOnly: true,
   },
+  {
+    name: "get_setup_health",
+    title: "Get Setup Health",
+    description:
+      "Check what is misconfigured or missing in this project (monitors with no on-call policy, unverified notification methods, disconnected probes, status pages without monitors) and the recommended fix for each finding. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        refresh: {
+          type: "boolean",
+          description:
+            "Recompute findings instead of returning cached results.",
+        },
+      },
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
 ];
+
+/*
+ * Every workflow tool: the ones above, the move of a row of an ordered
+ * list (MoveInList), whose resources are read off the models - so built the
+ * first time it is asked for, once the models are there to read - and Ask
+ * AI's setup actions, one call each (SetupTools, #7241).
+ */
+let workflowToolDefinitions: Array<WorkflowToolDefinition> | null = null;
+
+function getWorkflowToolDefinitions(): Array<WorkflowToolDefinition> {
+  if (!workflowToolDefinitions) {
+    workflowToolDefinitions = [
+      ...WORKFLOW_TOOL_DEFINITIONS,
+      getMoveInListToolDefinition(),
+      ...SETUP_TOOL_DEFINITIONS,
+      /*
+       * Ask AI's Data Security actions and their two reads (#10378, #10889):
+       * one that changes a store in its cloud, or opens a pull request,
+       * reaches outside the project.
+       */
+      ...DATA_SECURITY_TOOL_DEFINITIONS.map(
+        (definition: DataSecurityToolDefinition): WorkflowToolDefinition => {
+          return {
+            name: definition.name,
+            title: definition.title,
+            description: definition.description,
+            inputSchema: definition.inputSchema,
+            readOnly: definition.readOnly,
+            pointsOutside: definition.reachesOutside === true,
+          };
+        },
+      ),
+    ];
+  }
+
+  return workflowToolDefinitions;
+}
 
 /**
  * Generate workflow tools
  */
 export function generateWorkflowTools(): McpToolInfo[] {
-  return WORKFLOW_TOOL_DEFINITIONS.map(
+  return getWorkflowToolDefinitions().map(
     (definition: WorkflowToolDefinition): McpToolInfo => {
       return {
         name: definition.name,
@@ -209,7 +327,12 @@ export function generateWorkflowTools(): McpToolInfo[] {
         inputSchema: definition.inputSchema,
         annotations: definition.readOnly
           ? readOnlyToolAnnotations()
-          : writeToolAnnotations(),
+          : writeToolAnnotations({
+              openWorld:
+                definition.published === true ||
+                definition.mailsOutsideProject === true ||
+                definition.pointsOutside === true,
+            }),
         modelName: "Workflow",
         operation: definition.readOnly
           ? OneUptimeOperation.Read
@@ -228,7 +351,7 @@ export function generateWorkflowTools(): McpToolInfo[] {
  * Check if a tool is a workflow tool (requires an API key or a sign-in)
  */
 export function isWorkflowTool(toolName: string): boolean {
-  return WORKFLOW_TOOL_DEFINITIONS.some(
+  return getWorkflowToolDefinitions().some(
     (definition: WorkflowToolDefinition) => {
       return definition.name === toolName;
     },
@@ -240,7 +363,7 @@ export function isWorkflowTool(toolName: string): boolean {
  * client that signed in read-only may not do.
  */
 export function isReadOnlyWorkflowTool(toolName: string): boolean {
-  return WORKFLOW_TOOL_DEFINITIONS.some(
+  return getWorkflowToolDefinitions().some(
     (definition: WorkflowToolDefinition) => {
       return definition.name === toolName && definition.readOnly;
     },
@@ -292,32 +415,25 @@ export async function handleWorkflowTool(
       return addAlertNote(args, credential);
     case "get_data_table_freshness":
       return getDataTableFreshness(args, credential);
+    case "get_data_table_lineage":
+      return getDataTableLineage(args, credential);
     case "oneuptime_whoami":
       return whoami(credential);
+    case "get_setup_health":
+      return getSetupHealth(args, credential);
+    case MOVE_IN_LIST_TOOL_NAME:
+      return moveInList(args, credential);
     default:
+      if (isSetupTool(toolName)) {
+        return handleSetupTool(toolName, args, credential);
+      }
+
+      if (isDataSecurityTool(toolName)) {
+        return handleDataSecurityTool(toolName, args, credential);
+      }
+
       throw new Error(`Unknown workflow tool: ${toolName}`);
   }
-}
-
-function requireUuid(args: Record<string, unknown>, key: string): string {
-  const value: unknown = args[key];
-  if (typeof value !== "string" || !value) {
-    throw new Error(`'${key}' is required.`);
-  }
-  if (!ObjectID.isValidUUID(value)) {
-    throw new Error(
-      `'${key}' must be a UUID like "550e8400-e29b-41d4-a716-446655440000". Use the corresponding list tool to find valid IDs.`,
-    );
-  }
-  return value;
-}
-
-function requireString(args: Record<string, unknown>, key: string): string {
-  const value: unknown = args[key];
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`'${key}' is required.`);
-  }
-  return value;
 }
 
 /**
@@ -568,7 +684,7 @@ async function addIncidentNote(
     message:
       visibility === "public"
         ? "Public note posted — it is visible on the status page."
-        : "Internal note added — visible to your team only.",
+        : "Internal note added — only the people who can see the incident can read it.",
   } as JSONObject;
 }
 
@@ -635,6 +751,66 @@ async function getDataTableFreshness(
               return String((row as JSONObject)["answer"] || "");
             })
             .join("\n"),
+  } as JSONObject;
+}
+
+/**
+ * What a watched table is built from and what is built from it, from Data
+ * Observability's own route (/api/data-observability/tables/lineage/answer),
+ * read as the caller: one answer per table the name matches, each told in
+ * lines an agent can quote - problems first.
+ *
+ * The lineage is the message. Each match is listed by its ID, name and
+ * database only, to ask about one of them again: the route's own structure
+ * of the lineage tells the same tables again, at twice the length, and an
+ * MCP client reads every byte of a result into its model's context.
+ */
+async function getDataTableLineage(
+  args: Record<string, unknown>,
+  credential: McpCredentialInput,
+): Promise<JSONObject> {
+  const table: string = requireString(args, "table");
+  const depth: number = readDataLineageDepth(args["depth"]);
+
+  const response: unknown = await OneUptimeApiService.makeAuthenticatedApiCall({
+    method: "POST",
+    path: `/api${DATA_OBSERVABILITY_API_ROUTES.tableLineageAnswer}`,
+    body: { table, depth } as JSONObject,
+    credential,
+  });
+  const tables: Array<JSONObject> = (
+    ((response as JSONObject | null)?.["tables"] as JSONArray | undefined) || []
+  ).map((row: unknown): JSONObject => {
+    return (row as JSONObject | null) || {};
+  });
+  const answers: Array<string> = tables.map((row: JSONObject): string => {
+    return String(row["answer"] || "");
+  });
+
+  return {
+    success: true,
+    operation: "get_data_table_lineage",
+    table,
+    depth,
+    matches: tables.length,
+    tables: tables.map((row: JSONObject): JSONObject => {
+      return {
+        dataAssetId: (row["dataAssetId"] as string | undefined) || null,
+        name: (row["name"] as string | undefined) || null,
+        database: (row["database"] as string | undefined) || null,
+      };
+    }),
+    message:
+      tables.length === 0
+        ? `No table Data Observability watches is called "${table}".`
+        : [
+            ...(tables.length > 1
+              ? [
+                  `${tables.length} watched tables are called "${table}". The lineage of each:`,
+                ]
+              : []),
+            ...answers,
+          ].join("\n\n"),
   } as JSONObject;
 }
 
@@ -708,5 +884,30 @@ async function whoami(input: McpCredentialInput): Promise<JSONObject> {
       projects.length > 0
         ? "These are the project(s) your API key can access. projectId is inferred automatically on create operations."
         : "No project visible to this API key — it may lack read permission on Project.",
+  } as JSONObject;
+}
+
+/**
+ * Fetch the project's Setup Health findings (misconfigurations and recommended
+ * fixes) via GET /api/setup-health.
+ */
+async function getSetupHealth(
+  args: Record<string, unknown>,
+  credential: McpCredentialInput,
+): Promise<JSONObject> {
+  const refresh: boolean = args["refresh"] === true;
+
+  const response: unknown = await OneUptimeApiService.makeAuthenticatedApiCall({
+    method: "GET",
+    path: "/api/setup-health",
+    ...(refresh ? { params: { refresh: "true" } } : {}),
+    credential,
+    toolName: "get_setup_health",
+  });
+
+  return {
+    success: true,
+    operation: "get_setup_health",
+    data: response as JSONObject,
   } as JSONObject;
 }

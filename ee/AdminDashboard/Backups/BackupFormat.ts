@@ -25,10 +25,22 @@ import {
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import {
+  DurationTextUnit,
+  ReaderDateTimeFormat,
+  formatDurationUnit,
+  formatRelativeAmount,
+  formatUnitAmount,
+  getDateTimeFormat,
+  getHourOption,
+  RelativeDateUnit,
+  writeStandAloneDayName,
+} from "Common/Types/DateLanguage";
+import {
   FeedClock,
   formatFeedTimeAgo,
   getFeedLocale,
 } from "Common/UI/Components/Feed/FeedTime";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -41,30 +53,9 @@ import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 /*
  * The parts of Intl the page uses beyond ES2017's library, which ee
  * compiles against; every browser the Admin Dashboard supports has them.
+ * A size, a duration and a time to come are DateLanguage's, each number
+ * held to its unit by a no-break space (#8456).
  */
-interface UnitNumberFormat {
-  format: (value: number) => string;
-}
-
-type UnitNumberFormatConstructor = new (
-  locale: string,
-  options: {
-    style: "unit";
-    unit: string;
-    unitDisplay: "short" | "long";
-    maximumFractionDigits?: number;
-  },
-) => UnitNumberFormat;
-
-interface RelativeTimeFormatter {
-  format: (value: number, unit: string) => string;
-}
-
-type RelativeTimeFormatConstructor = new (
-  locale: string,
-  options: { numeric: "always"; style: "long" },
-) => RelativeTimeFormatter;
-
 interface ListFormatter {
   format: (items: Array<string>) => string;
 }
@@ -110,19 +101,15 @@ export function formatBackupSize(bytes: number, language: string): string {
 
   const digits: number = unit === "byte" || amount >= 10 ? 0 : 1;
 
-  try {
-    const NumberFormat: UnitNumberFormatConstructor =
-      Intl.NumberFormat as unknown as UnitNumberFormatConstructor;
-
-    return new NumberFormat(getFeedLocale(language), {
-      style: "unit",
-      unit,
+  return (
+    formatUnitAmount({
+      value: amount,
+      unit: unit,
+      locale: getFeedLocale(language),
       unitDisplay: "short",
       maximumFractionDigits: digits,
-    }).format(amount);
-  } catch {
-    return `${amount.toFixed(digits)} ${ENGLISH_BYTE_SYMBOLS[unit] || "B"}`;
-  }
+    }) || `${amount.toFixed(digits)} ${ENGLISH_BYTE_SYMBOLS[unit] || "B"}`
+  );
 }
 
 const ENGLISH_DURATION_UNITS: Record<string, [string, string]> = {
@@ -138,7 +125,7 @@ const ENGLISH_DURATION_UNITS: Record<string, [string, string]> = {
  */
 export function formatBackupDuration(ms: number, language: string): string {
   const seconds: number = Math.max(1, Math.round((ms || 0) / 1000));
-  let unit: string = "second";
+  let unit: DurationTextUnit = "second";
   let count: number = seconds;
 
   if (seconds >= 86400) {
@@ -152,22 +139,25 @@ export function formatBackupDuration(ms: number, language: string): string {
     count = Math.round(seconds / 60);
   }
 
-  try {
-    const NumberFormat: UnitNumberFormatConstructor =
-      Intl.NumberFormat as unknown as UnitNumberFormatConstructor;
+  const written: string | null = formatDurationUnit({
+    part: { count: count, unit: unit },
+    locale: getFeedLocale(language),
+    unitDisplay: "long",
+  });
 
-    return new NumberFormat(getFeedLocale(language), {
-      style: "unit",
-      unit,
-      unitDisplay: "long",
-    }).format(count);
-  } catch {
-    const names: [string, string] = ENGLISH_DURATION_UNITS[unit]!;
-    return `${count} ${count === 1 ? names[0] : names[1]}`;
+  if (written) {
+    return written;
   }
+
+  const names: [string, string] = ENGLISH_DURATION_UNITS[unit]!;
+  return `${count}${NO_BREAK_SPACE}${count === 1 ? names[0] : names[1]}`;
 }
 
-// "Oct 24, 2026, 2:00 AM" in the reader's zone and language.
+/*
+ * "Oct 24, 2026, 2:00 AM" in the reader's zone and language; "24. Okt.
+ * 2026, 02:00" on a 24-hour clock, its zero kept as every other date on
+ * the page keeps it (getHourOption, issue #7649).
+ */
 export function formatBackupDateTime(date: Date, clock: FeedClock): string {
   const value: Date = new Date(date);
 
@@ -175,19 +165,23 @@ export function formatBackupDateTime(date: Date, clock: FeedClock): string {
     return "";
   }
 
-  try {
-    return new Intl.DateTimeFormat(getFeedLocale(clock.language), {
+  // The wall clock from OneUptime's own zone data, as every date (#10038).
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getFeedLocale(clock.language),
+    timezones: [clock.timezone],
+    options: {
       year: "numeric",
       month: "short",
       day: "numeric",
-      hour: "numeric",
+      hour: getHourOption(clock.use12HourClock),
       minute: "2-digit",
       hour12: clock.use12HourClock,
-      timeZone: clock.timezone,
-    }).format(value);
-  } catch {
-    return value.toISOString().slice(0, 16).replace("T", " ");
-  }
+    },
+  });
+
+  return format
+    ? format.format(value)
+    : value.toISOString().slice(0, 16).replace("T", " ");
 }
 
 // "3 hours ago".
@@ -204,7 +198,7 @@ export function formatBackupTimeUntil(date: Date, clock: FeedClock): string {
     return "";
   }
 
-  let unit: string = "minute";
+  let unit: RelativeDateUnit = "minute";
   let count: number = Math.max(1, Math.round(seconds / 60));
 
   if (seconds >= 86400 * 1.5) {
@@ -215,38 +209,36 @@ export function formatBackupTimeUntil(date: Date, clock: FeedClock): string {
     count = Math.max(1, Math.round(seconds / 3600));
   }
 
-  try {
-    const RelativeTimeFormat: RelativeTimeFormatConstructor | undefined = (
-      Intl as unknown as {
-        RelativeTimeFormat?: RelativeTimeFormatConstructor | undefined;
-      }
-    ).RelativeTimeFormat;
+  const until: string | null = formatRelativeAmount({
+    count: count,
+    unit: unit,
+    isFuture: true,
+    locale: getFeedLocale(clock.language),
+  });
 
-    if (RelativeTimeFormat) {
-      return new RelativeTimeFormat(getFeedLocale(clock.language), {
-        numeric: "always",
-        style: "long",
-      }).format(count, unit);
-    }
-  } catch {
-    // English below.
+  if (until) {
+    return until;
   }
 
   const names: [string, string] = ENGLISH_DURATION_UNITS[unit]!;
-  return `in ${count} ${count === 1 ? names[0] : names[1]}`;
+  return `in ${count}${NO_BREAK_SPACE}${count === 1 ? names[0] : names[1]}`;
 }
 
-// Sunday (0) to Saturday (6), in the reader's language.
+/*
+ * Sunday (0) to Saturday (6), in the reader's language, as an item of the
+ * schedule's day menu: "Domingo" in Spanish, "søndag" in Danish, as CLDR
+ * has each language write a day in a menu (#7660).
+ */
 export function getWeekdayName(dayOfWeek: number, language: string): string {
   // 2023-01-01 was a Sunday.
   const date: Date = new Date(Date.UTC(2023, 0, 1 + (dayOfWeek % 7), 12));
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getFeedLocale(language),
+    timezones: ["UTC"],
+    options: { weekday: "long" },
+  });
 
-  try {
-    return new Intl.DateTimeFormat(getFeedLocale(language), {
-      weekday: "long",
-      timeZone: "UTC",
-    }).format(date);
-  } catch {
+  if (!format) {
     return [
       "Sunday",
       "Monday",
@@ -257,6 +249,12 @@ export function getWeekdayName(dayOfWeek: number, language: string): string {
       "Saturday",
     ][dayOfWeek % 7]!;
   }
+
+  return writeStandAloneDayName({
+    name: format.format(date),
+    language: language,
+    context: "menu",
+  });
 }
 
 /*
@@ -277,34 +275,49 @@ export function getLocalTimeOfUtcHour(data: {
     ),
   );
 
-  try {
-    return new Intl.DateTimeFormat(getFeedLocale(data.clock.language), {
-      hour: "numeric",
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+    locale: getFeedLocale(data.clock.language),
+    timezones: [data.clock.timezone],
+    options: {
+      hour: getHourOption(data.clock.use12HourClock),
       minute: "2-digit",
       hour12: data.clock.use12HourClock,
-      timeZone: data.clock.timezone,
-    }).format(date);
-  } catch {
-    return formatBackupTimeOfDay({ hours: data.hour, minutes: 0 });
-  }
+    },
+  });
+
+  return format
+    ? format.format(date)
+    : formatBackupTimeOfDay({ hours: data.hour, minutes: 0 });
 }
 
-// Whether the reader's clock reads as UTC's now (London in winter, a server in UTC).
+/*
+ * Whether the reader's clock reads as UTC's now (London in winter, a server
+ * in UTC), from OneUptime's own zone data (#10038).
+ */
 export function isClockOnUtc(clock: FeedClock): boolean {
-  const read: (timeZone: string) => string = (timeZone: string): string => {
-    return new Intl.DateTimeFormat("en-GB", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-      timeZone,
-    }).format(clock.now);
+  const read: (timeZone: string) => string | null = (
+    timeZone: string,
+  ): string | null => {
+    const format: ReaderDateTimeFormat | null = getDateTimeFormat({
+      locale: "en-GB",
+      timezones: [timeZone],
+      options: {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      },
+    });
+
+    return format ? format.format(clock.now) : null;
   };
 
   try {
-    return read(clock.timezone) === read("UTC");
+    const local: string | null = read(clock.timezone);
+
+    return local !== null && local === read("UTC");
   } catch {
     return false;
   }

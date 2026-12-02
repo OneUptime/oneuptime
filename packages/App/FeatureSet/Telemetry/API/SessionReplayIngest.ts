@@ -4,9 +4,13 @@ import TelemetryIngest, {
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import TelemetryIngestionKeyGuard, {
+  MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
   TelemetryIngestionKeyRefusal,
+  TelemetryIngestionKeyRefusalReason,
+  isMobileKeyPinnedToApp,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyGuard";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
+import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -45,6 +49,7 @@ import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTr
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
 import { JSONObject } from "Common/Types/JSON";
+import { readSessionReplayFrustrationSignalsConfig } from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import {
   SESSION_REPLAY_DEBUG,
   SESSION_REPLAY_ENABLED_BY_DEFAULT,
@@ -54,10 +59,13 @@ import {
 } from "../Config";
 import {
   ARTIFACT_CONTENT_TYPE,
+  IMMUTABLE_RECORDER_CACHE_CONTROL,
   LOADER_CACHE_CONTROL,
   RECORDER_CACHE_CONTROL,
   getArtifactFilePath,
+  getImmutableRecorderPath,
   getLatestRecorderPath,
+  getRecorderContentHash,
   getRecorderIntegrity,
   getRecorderVersion,
 } from "../../BrowserRecorder/Manifest";
@@ -112,9 +120,11 @@ const router: ExpressRouter = Express.getRouter();
  */
 
 /*
- * Ingest metric for the replay signal. A local copy rather than a shared
- * helper because the one in OTelIngest.ts is keyed to a closed union of the
- * four OTel signals and is not exported.
+ * Ingest metric for the replay signal. A local copy rather than the shared
+ * ingestMetricsMiddleware (Middleware/IngestRequestMetrics) the OTLP routes
+ * and the compatible endpoints use: a replay's outcomes are its own - 202
+ * accepted, 204 refused with the gate's reason - which their reading of
+ * 2xx, 4xx and 5xx would lose.
  */
 type ReplayMetricsMiddleware = (
   req: ExpressRequest,
@@ -139,9 +149,12 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
   }
 
   if (payloadBytes > 0) {
-    AppMetrics.getIngestPayloadBytes().record(payloadBytes, {
+    const payloadAttributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
-    });
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
+    };
+    AppMetrics.getIngestPayloadBytes().record(payloadBytes, payloadAttributes);
+    AppMetrics.getIngestBytesCounter().add(payloadBytes, payloadAttributes);
   }
 
   let recorded: boolean = false;
@@ -153,7 +166,10 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
     recorded = true;
 
     const elapsedNs: bigint = process.hrtime.bigint() - startNs;
-    const statusCode: number = res.statusCode || 0;
+    const headersSent: boolean | undefined = (
+      res as ExpressResponse & { headersSent?: boolean }
+    ).headersSent;
+    const statusCode: number = headersSent === false ? 0 : res.statusCode || 0;
 
     /*
      * 204 is counted as "refused" rather than "accepted": it means we chose
@@ -167,12 +183,13 @@ const replayIngestMetricsMiddleware: ReplayMetricsMiddleware = (
           ? "refused"
           : statusCode >= 400 && statusCode < 500
             ? "rejected"
-            : statusCode >= 500
+            : statusCode >= 500 || statusCode === 0
               ? "error"
               : "other";
 
     const attributes: Record<string, string> = {
       "telemetry.signal": "session-replay",
+      "telemetry.surface": TelemetryIngestSurface.SessionReplay,
       outcome,
     };
 
@@ -771,8 +788,9 @@ router.post(
           projectId: projectId,
           appIdentifier: appIdentifier,
           /*
-           * The outer Browser-key guard already chose this identity and
-           * authorized it. Native replay stores a normalized app:// value
+           * The outer public-key guard already chose this identity and
+           * authorized it (a Browser key against its origins, a Mobile key
+           * for its own app). Native replay stores a normalized app:// value
            * here; web and Server-key requests retain their real Origin.
            * Re-reading only the raw header would make the two allowlists
            * disagree and refuse every authorized mobile chunk.
@@ -1003,6 +1021,11 @@ router.get(
         longTaskBudgetMs: 0,
         slowRequestBudgetMs: 0,
         isTargeted: false,
+        /*
+         * The built-in rules, so the field is always there; a recorder told
+         * to stop records nothing for them to apply to.
+         */
+        frustrationSignals: readSessionReplayFrustrationSignalsConfig(null),
         recordCanvas: false,
         captureUserIdentity: false,
         respectDoNotTrack: true,
@@ -1158,6 +1181,38 @@ router.get(
         longTaskBudgetMs: policy.longTaskBudgetMs,
         slowRequestBudgetMs: policy.slowRequestBudgetMs,
         isTargeted: await resolveIsTargeted(req, projectId, appIdentifier),
+        /*
+         * What counts as frustration in this application (its Frustration
+         * Signals page): the browser and the React Native recorders detect
+         * against these and send counts and markers. A recorder applies
+         * them from its next page load or app start, which is what the page
+         * says: changes apply to sessions recorded from now on.
+         */
+        frustrationSignals: policy.frustrationSignals,
+        /*
+         * Events from every session, sampled or not (issue #6444). The
+         * traits are named only when identity is captured: without it no
+         * reference, and so no trait, may leave the page.
+         */
+        productAnalytics: {
+          enabled: policy.isProductAnalyticsEnabled,
+          userPropertyKeys: policy.captureUserIdentity
+            ? policy.productAnalyticsUserPropertyKeys
+            : [],
+        },
+        /*
+         * Which pages a recording may hold (issue #7502), always sent, the
+         * empty lists too. The browser recorder pauses on a page they keep
+         * out, before the page is drawn, and names it nowhere. The React
+         * Native recorder records screens, not pages, and ignores them.
+         */
+        pageRules: policy.pageRules,
+        /*
+         * Readable event properties (issue #7501): the keys whose short
+         * token values stay as written under every masking mode. Empty
+         * unless the application listed some.
+         */
+        readableEventPropertyKeys: policy.readableEventPropertyKeys,
         recordCanvas: policy.recordCanvas,
         captureUserIdentity: policy.captureUserIdentity,
         /*
@@ -1192,6 +1247,16 @@ router.get(
       if (recorderIntegrity) {
         (config as unknown as Record<string, unknown>)["recorderIntegrity"] =
           recorderIntegrity;
+      }
+
+      const recorderArtifactHash: string | null =
+        recorderKind === "dom" && typeof getRecorderContentHash === "function"
+          ? getRecorderContentHash()
+          : null;
+
+      if (recorderArtifactHash) {
+        (config as unknown as Record<string, unknown>)["recorderArtifactHash"] =
+          recorderArtifactHash;
       }
 
       /*
@@ -1294,8 +1359,9 @@ router.get(
        * guard applies, evaluated against the session-replay surface so the
        * probe and the chunk endpoint can never disagree about the same key.
        *
-       * Session replay IS one of the surfaces a browser key may write to, so
-       * this rejects a browser key only if that ever stops being true. It is
+       * Session replay IS one of the surfaces a browser key may write to,
+       * and a mobile key too for its own app (issue #10540, checked below),
+       * so this rejects either only if that ever stops being true. It is
        * written as the shared check rather than an inline isEnabled/expiresAt
        * pair precisely so that change lands here for free.
        */
@@ -1324,6 +1390,36 @@ router.get(
       const projectId: ObjectID = keyPolicy.projectId;
 
       const appIdentifier: string = readAppIdentifier(req);
+
+      /*
+       * A Mobile key records only the app it is pinned to (issue #10540):
+       * named another, every chunk would be refused, so the probe says so
+       * too, with the guard's own reason and sentence. Without an app
+       * identifier there is nothing to compare, as for the policy below.
+       */
+      if (
+        keyPolicy.keyType === TelemetryIngestionKeyType.Mobile &&
+        appIdentifier &&
+        !isMobileKeyPinnedToApp({
+          pinnedServiceName: keyPolicy.pinnedServiceName,
+          appIdentifier: appIdentifier,
+        })
+      ) {
+        Response.sendJsonObjectResponse(
+          req,
+          res,
+          {
+            tokenProvided: true,
+            valid: false,
+            keyType: keyPolicy.keyType,
+            reason:
+              TelemetryIngestionKeyRefusalReason.SurfaceNotAllowedForMobileKey,
+            message: MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+          },
+          { statusCode: new StatusCode(401) },
+        );
+        return;
+      }
 
       /*
        * When an app identifier is supplied we also report whether replay is
@@ -1366,7 +1462,8 @@ router.get(
         sessionReplayDisabledDetail: sessionReplayDisabledDetail,
         isIngestEnabledOnThisInstance: SESSION_REPLAY_INGEST_ENABLED,
         /*
-         * A recorder snippet is meant to carry a Browser key, so unlike
+         * A recorder snippet is meant to carry a Browser key, and a React
+         * Native app's its Mobile key (issue #10540), so unlike
          * /otlp/v1/validate this is reported without editorialising - a
          * Server key here still works and is not a misconfiguration, it just
          * gives up the origin binding that makes a published key safe. The
@@ -1459,6 +1556,33 @@ router.get(
     }
 
     sendArtifact(res, filePath, LOADER_CACHE_CONTROL);
+  },
+);
+
+/*
+ * The content-hashed immutable recorder artifact. Because the hash is derived
+ * from the SHA-384 digest of recorder.js, browsers and CDNs can cache it for a
+ * year (`public, max-age=31536000, immutable`) without risking an SRI mismatch
+ * across deploys. Requests for an unknown or stale hash return 404 (no-store).
+ */
+router.get(
+  "/session-replay/latest/recorder.:hash.js",
+  (req: ExpressRequest, res: ExpressResponse): void => {
+    const hash: string =
+      typeof req.params?.["hash"] === "string" ? req.params["hash"] : "";
+
+    const filePath: string | null =
+      typeof getImmutableRecorderPath === "function"
+        ? getImmutableRecorderPath(hash)
+        : null;
+
+    if (!filePath) {
+      res.setHeader("Cache-Control", RECORDER_CACHE_CONTROL);
+      res.status(404).end();
+      return;
+    }
+
+    sendArtifact(res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
   },
 );
 

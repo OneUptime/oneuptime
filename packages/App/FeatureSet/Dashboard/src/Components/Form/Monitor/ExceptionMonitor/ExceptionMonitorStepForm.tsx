@@ -1,8 +1,10 @@
+import {
+  TELEMETRY_SERVICE_PICKER,
+  INFRASTRUCTURE_ENTITY_PICKER,
+} from "../TelemetryScopePickers";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
-import Service from "Common/Models/DatabaseModels/Service";
-import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -53,16 +55,16 @@ export interface ComponentProps {
   onMonitorStepExceptionMonitorChanged: (
     monitorStepExceptionMonitor: MonitorStepExceptionMonitor,
   ) => void;
-  telemetryServices: Array<Service>;
-  telemetryEntities?: Array<InventoryItem> | undefined;
 }
 
 type ExceptionMonitorFormValues = {
   message: string;
   exceptionTypesInput: string;
+  excludedExceptionTypesInput: string;
   environmentsInput: string;
   telemetryServiceIds: Array<string>;
   entityKeys: Array<string>;
+  unhandledOnly: boolean;
   includeResolved: boolean;
   includeArchived: boolean;
   lastXSecondsOfExceptions: number;
@@ -113,9 +115,14 @@ const toFormValues: ToFormValuesFunction = (
   return {
     message: monitor.message || "",
     exceptionTypesInput: monitor.exceptionTypes.join(", "),
+    excludedExceptionTypesInput:
+      MonitorStepExceptionMonitorUtil.normalizeExceptionTypes(
+        monitor.excludedExceptionTypes,
+      ).join(", "),
     environmentsInput: MonitorStepExceptionMonitorUtil.normalizeEnvironments(
       monitor.environments,
     ).join(", "),
+    unhandledOnly: MonitorStepExceptionMonitorUtil.isUnhandledOnly(monitor),
     telemetryServiceIds: monitor.telemetryServiceIds.map(
       (id: ObjectID): string => {
         return id.toString();
@@ -137,7 +144,17 @@ type ToMonitorConfigFunction = (
 const toMonitorConfig: ToMonitorConfigFunction = (
   values: ExceptionMonitorFormValues,
 ) => {
+  const excludedExceptionTypes: Array<string> =
+    MonitorStepExceptionMonitorUtil.normalizeExceptionTypes(
+      parseCommaSeparatedList(values.excludedExceptionTypesInput),
+    );
+
   return {
+    // Left out unless set, as a step saved before they existed is.
+    ...(excludedExceptionTypes.length > 0
+      ? { excludedExceptionTypes: excludedExceptionTypes }
+      : {}),
+    ...(values.unhandledOnly ? { unhandledOnly: true } : {}),
     telemetryServiceIds: values.telemetryServiceIds
       .filter((id: string): boolean => {
         return Boolean(id);
@@ -474,15 +491,8 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
               telemetryServiceIds: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: props.telemetryServices.map(
-              (service: Service): { label: string; value: string } => {
-                return {
-                  label: service.name || "Untitled Service",
-                  value: service.id?.toString() || "",
-                };
-              },
-            ),
-            title: "Filter by Telemetry Service",
+            dropdownModal: TELEMETRY_SERVICE_PICKER,
+            title: "Filter by Service",
             description:
               "Only exceptions from these services. Empty: every service.",
             hideOptionalLabel: true,
@@ -493,21 +503,39 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
               entityKeys: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: (props.telemetryEntities || []).map(
-              (telemetryEntity: InventoryItem) => {
-                return {
-                  label: `${
-                    telemetryEntity.displayName ||
-                    telemetryEntity.entityKey ||
-                    ""
-                  } (${telemetryEntity.entityType || ""})`,
-                  value: telemetryEntity.entityKey || "",
-                };
-              },
-            ),
+            dropdownModal: INFRASTRUCTURE_ENTITY_PICKER,
             title: "Filter by Infrastructure Entity",
             description:
               "Only exceptions from these hosts, clusters or other infrastructure. Empty: all of it.",
+            hideOptionalLabel: true,
+            collapsibleSection: MORE_EXCEPTION_FILTERS,
+          },
+          /*
+           * Unhandled only, and the types to leave out (#9713): how a mobile
+           * app's App Crashes counts a crash and never an ANR or a hang.
+           * Folded with the other filters, whose header names each as a
+           * chip once it is set.
+           */
+          {
+            field: {
+              unhandledOnly: true,
+            },
+            fieldType: FormFieldSchemaType.Checkbox,
+            title: "Only Unhandled Exceptions",
+            description:
+              "Count only the exceptions nothing caught, such as a crash. Off: handled ones too.",
+            hideOptionalLabel: true,
+            collapsibleSection: MORE_EXCEPTION_FILTERS,
+          },
+          {
+            field: {
+              excludedExceptionTypesInput: true,
+            },
+            fieldType: FormFieldSchemaType.Text,
+            title: "Leave Out Exception Types",
+            description:
+              "Exceptions of these types are not counted, separated by commas. Empty: none is left out.",
+            placeholder: "ANR, Hang",
             hideOptionalLabel: true,
             collapsibleSection: MORE_EXCEPTION_FILTERS,
           },
@@ -551,9 +579,19 @@ const ExceptionMonitorStepForm: FunctionComponent<ComponentProps> = (
           <></>
         ) : (
           <div className="mt-2">
+            {/*
+             * The list on its own, framed, as Matching logs and Matching
+             * spans are: the fold already names it, so a card round it
+             * only said "Matching exceptions" a second time - and in the
+             * criteria step that card was drawn as a section of the step,
+             * a rule and a title inside "Exceptions to watch". A preview
+             * never reads or writes the page's address: a Time filter
+             * restored from it would replace the monitor's own filters.
+             */}
             <ExceptionInstanceTable
-              title="Matching exceptions"
-              description="Exceptions matching the current monitor filters."
+              isMinimalTable={true}
+              disableUrlState={true}
+              noItemsMessage="No exceptions match these filters right now."
               query={previewQuery}
             />
           </div>

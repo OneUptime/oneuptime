@@ -26,7 +26,7 @@ flowchart TB
 
 - Um aplicativo web cujo código você possa alterar e implantar de novo, com as dependências instaladas pelo npm.
 - As origens de onde suas páginas são servidas, por exemplo `https://app.example.com`. Uma chave Browser só aceita requisições das origens que você lista nela.
-- Uma função que possa criar chaves de ingestão: proprietários e administradores do projeto podem, assim como qualquer pessoa com a permissão **Create Telemetry Ingestion Key**.
+- Uma função que possa criar chaves de ingestão: Proprietários do projeto e Administradores do projeto podem, assim como qualquer pessoa com a permissão Create Ingestion Key.
 
 ## Configurar
 
@@ -38,9 +38,9 @@ flowchart TB
 3. Clique em **Criar chave de ingestão** e escolha **Navegador** como **Tipo de chave**.
 4. Na etapa **Configurações do navegador**, liste suas origens em **Origens permitidas** como um array JSON, por exemplo `["https://app.example.com"]`, e crie a chave. No plano gratuito do OneUptime Cloud, uma última etapa **Cobrança** mostra antes o preço da telemetria.
 
-![A página de chaves de ingestão de telemetria nas configurações do projeto](/docs/static/images/TelemetryIngestionKeys.png)
+![A lista "Chaves de ingestão", com "Criar chave de ingestão" destacado](screen:ingestion-keys)
 
-A nova chave abre em uma página própria. Copie a **Chave secreta** dela: é o token que o SDK envia como `x-oneuptime-token`.
+A nova chave abre em uma página própria. Copie a **Chave secreta** dela: é o token que o SDK envia como `x-oneuptime-token`. Uma chave Browser foi feita para ser pública: só funciona a partir das origens que você lista, só envia telemetria do navegador e reproduções de sessão, e tem um limite de requisições. Nunca coloque uma chave Servidor em uma página.
 
 ![A página de uma chave de ingestão de telemetria, com a chave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
 
@@ -62,7 +62,7 @@ npm install @opentelemetry/api \
 
 ### Criar o arquivo de telemetria
 
-Crie `src/telemetry.ts`. `browserDetector` adiciona os atributos `browser.*` que classificam a telemetria como RUM, e `service.name` dá nome à aplicação.
+Crie `src/telemetry.ts`. `browserDetector` adiciona os atributos `browser.*` que a página **Clientes** lista, e `service.name` dá nome à aplicação: tudo o que uma chave Browser envia é arquivado sob ela como RUM.
 
 ```ts title="src/telemetry.ts"
 import {
@@ -88,8 +88,8 @@ const ONEUPTIME_URL = "https://oneuptime.com";
 const ONEUPTIME_TOKEN = "YOUR_TELEMETRY_INGESTION_TOKEN";
 
 /*
- * browserDetector supplies the browser.* attributes. Without them this
- * telemetry is classified as a backend Service, not a RUM application.
+ * browserDetector supplies the browser.* attributes the Clients page
+ * lists. A Browser key files everything it sends as browser RUM.
  * The attributes set last win, so service.name here overrides the
  * "unknown_service" that defaultResource() provides.
  */
@@ -165,12 +165,12 @@ Tudo o que está no snippet vai para os seus visitantes, então qualquer pessoa 
 | Configuração | O que faz |
 | --- | --- |
 | **Origens permitidas** | As requisições só são aceitas destas origens, cada uma com seu esquema e a porta, se houver. Um host pode começar com um único curinga `*.`: `https://*.example.com` abrange todos os subdomínios de `example.com`, mas não o próprio `example.com`. |
-| **Requests Per Minute Limit** | Um único teto para todos os visitantes que usam a chave: 6000 requisições por minuto, a menos que você defina o seu. |
-| **Nome do serviço fixado** | Força `service.name` em tudo o que a chave grava, para que uma cópia não possa fazer a telemetria dela passar por um dos seus serviços de backend. |
+| **Limite de solicitações por minuto** | Um único teto para todos os visitantes que usam a chave: 6000 requisições por minuto, a menos que você defina o seu. |
+| **Nome do serviço fixado** | Força `service.name` em tudo o que a chave grava, para que uma cópia só possa gravar nessa única aplicação. |
 | **Expira em** | Depois desta data, a chave deixa de ser aceita. |
 | **Habilitado** | Desligue para interromper na hora uma chave vazada. |
 
-Uma chave Browser grava traços, registros e métricas OTLP, além de reproduções de sessão; todas as outras vias de ingestão a recusam. Essas configurações são alteradas na página da própria chave. O tipo de chave não pode ser mudado depois que a chave é criada.
+Uma chave Browser grava traços, registros e métricas OTLP, reproduções de sessão e eventos de um [SDK do Sentry no navegador](/docs/telemetry/compatible-endpoints#sdks-do-sentry); todas as outras vias de ingestão a recusam. Tudo o que ela grava é arquivado como RUM de navegador, nunca como um host, um cluster ou um serviço de backend: do recurso, ela só mantém o que uma página diz sobre si mesma, como os atributos `service.*`, `browser.*` e `user_agent.*` e os rótulos `oneuptime.label.*`. Essas configurações são alteradas na página da própria chave. O tipo de chave não pode ser mudado depois que a chave é criada.
 
 > [!WARNING]
 > Nunca coloque uma chave **Servidor** em uma página. Uma chave Servidor grava qualquer tipo de telemetria de qualquer lugar, sem verificar a origem, então qualquer pessoa que leia a sua página poderia gravar no seu projeto.
@@ -179,7 +179,7 @@ Uma chave Browser grava traços, registros e métricas OTLP, além de reproduç�
 
 `browserDetector` lê a [API UA Client Hints](https://wicg.github.io/ua-client-hints/), que só os navegadores Chromium têm. No Safari e no Firefox, ele define `browser.language` e `user_agent.original`, mas não `browser.platform`, `browser.brands` nem `browser.mobile`.
 
-Isso ainda basta para classificar a telemetria como RUM, porque `browser.language` sozinho marca um lote como RUM de navegador. A página **Clientes**, porém, lista as plataformas a partir de `browser.platform`, então visitas pelo Safari e pelo Firefox não acrescentam nenhuma linha ali.
+Com uma chave Browser, a telemetria é arquivada como RUM de qualquer forma, e com qualquer outra chave `browser.language` sozinho marca um lote como RUM de navegador. A página **Clientes**, porém, lista as plataformas a partir de `browser.platform`, então visitas pelo Safari e pelo Firefox não acrescentam nenhuma linha ali.
 
 Para dispensar o detector, ou para dar uma plataforma a todo navegador, defina os atributos você mesmo:
 
@@ -402,7 +402,22 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-Monte-os com o mesmo objeto `resource`. Um pipeline de registros ou de métricas cujo recurso não tenha `browser.*` é arquivado como um serviço de backend separado.
+Monte-os com o mesmo objeto `resource`, para que os registros e métricas deles sejam arquivados sob a mesma aplicação.
+
+Um pipeline de registros envia só as entradas que o seu código escreve, então escreva uma onde quer que aconteça algo que valha a pena saber:
+
+```ts
+import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+
+const logger = logs.getLogger("app");
+
+logger.emit({
+  severityNumber: SeverityNumber.WARN,
+  severityText: "WARN",
+  body: "Payment was declined",
+  attributes: { "checkout.step": "payment" },
+});
+```
 
 ## Referência de endpoints
 
@@ -437,7 +452,7 @@ Abra as ferramentas de desenvolvedor do navegador, vá para a aba Rede e filtre 
 :::
 
 :::details O aplicativo aparece em Serviços em vez de Monitoramento de Usuários Reais
-O recurso não tem nenhum atributo `browser.*`, então a telemetria foi arquivada como serviço de backend. Adicione o `browserDetector` ou defina os atributos como em [Definir `browser.*` sem o detector](#definir-browser-sem-o-detector).
+A telemetria foi enviada com uma chave que não é Browser, e o recurso dela não tem nenhum atributo `browser.*`, então ela foi arquivada como serviço de backend. Envie com uma chave Browser, que arquiva tudo o que envia como RUM, ou adicione o `browserDetector` ou defina os atributos como em [Definir `browser.*` sem o detector](#definir-browser-sem-o-detector).
 
 Confira o que você envia na aba Rede, no payload da requisição: `resourceSpans[0].resource.attributes` é a lista que decide. O serviço já criado não vira uma aplicação RUM, então exclua-o em **Produtos → Serviços** quando a telemetria RUM chegar.
 :::

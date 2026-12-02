@@ -56,6 +56,14 @@
    * not load this file.
    */
   --ou-modal-scroll-shadow: rgb(15 23 42 / 35%);
+  /*
+   * Shared motion tokens: fast initial response with a quiet exponential
+   * deceleration and zero overshoot.
+   */
+  --ou-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ou-duration-fast: 140ms;
+  --ou-duration-normal: 180ms;
+  --ou-duration-slow: 220ms;
 }
 
 html.dark {
@@ -203,7 +211,8 @@ html.dark :is(.bg-gray-300, .bg-slate-300) {
 }
 
 /* Light-theme primary controls use gray-900, which otherwise merges into the canvas. */
-html.dark .bg-gray-900.text-white {
+html.dark .bg-gray-900.text-white,
+html.dark [class~="focus:bg-gray-900"]:focus {
   background-color: var(--ou-surface-quaternary);
 }
 
@@ -431,13 +440,19 @@ html.dark .border-gray-400 {
   border-color: #64748b !important;
 }
 
+/* Active underline indicator in neutral nav bars (e.g. Status Page tabs). */
+html.dark .border-gray-900 {
+  border-color: var(--ou-text-primary) !important;
+}
+
 html.dark :is(
     [class~="hover:border-gray-200"],
     [class~="hover:border-gray-300"],
     [class~="hover:border-gray-400"],
     [class~="hover:border-slate-300"]
   ):hover,
-html.dark [class~="focus-within:border-gray-300"]:focus-within {
+html.dark [class~="focus-within:border-gray-300"]:focus-within,
+html.dark [class~="focus:border-gray-500"]:focus {
   border-color: #64748b !important;
 }
 
@@ -525,6 +540,15 @@ html.dark :is(
     [class~="focus-visible:ring-gray-300"]
   ):focus-visible {
   --tw-ring-color: #64748b;
+}
+
+html.dark [class~="focus:ring-gray-500"]:focus,
+html.dark [class~="focus-visible:ring-gray-500"]:focus-visible {
+  --tw-ring-color: #94a3b8;
+}
+
+html.dark [class~="focus-visible:outline-gray-500"]:focus-visible {
+  outline-color: #94a3b8 !important;
 }
 
 html.dark [class~="focus:ring-gray-900"]:focus,
@@ -755,6 +779,11 @@ html.dark [data-ou-pill-dot] {
   background-color: var(--ou-pill-dark-dot) !important;
 }
 
+/* A Paused pill's hollow dot: the ring alone, in the dark theme's shade. */
+html.dark [data-ou-pill-hollow-dot] {
+  box-shadow: inset 0 0 0 0.125em var(--ou-pill-dark-dot) !important;
+}
+
 /* Semantic light surfaces retain hue without becoming luminous cards. */
 html.dark :is(
     .bg-red-50,
@@ -793,6 +822,7 @@ html.dark :is(.bg-green-50, .bg-green-100, [class~="bg-green-50/50"]) {
 html.dark :is(
     .bg-emerald-50,
     .bg-emerald-100,
+    [class~="bg-emerald-50/40"],
     [class~="bg-emerald-50/60"],
     [class~="bg-emerald-50/70"]
   ) {
@@ -1130,6 +1160,14 @@ html.dark .group:hover :is(
   background-color: rgb(49 46 129 / 48%) !important;
 }
 
+/*
+ * A green row deepens on hover as an indigo one does: someone added to an
+ * on-call layer, New until the page is saved (LayerUser).
+ */
+html.dark [class~="hover:bg-emerald-50/70"]:hover {
+  background-color: rgb(6 78 59 / 48%) !important;
+}
+
 html.dark :is(
     [class*="hover:bg-red-50"],
     [class~="hover:bg-red-100"],
@@ -1142,7 +1180,8 @@ html.dark :is(
     [class~="hover:bg-blue-50"],
     [class~="hover:bg-blue-100"],
     [class~="hover:bg-rose-50"],
-    [class~="hover:bg-rose-100"]
+    [class~="hover:bg-rose-100"],
+    [class~="hover:bg-violet-100"]
   ):hover,
 html.dark [class~="focus-visible:bg-red-50"]:focus-visible {
   background-color: var(--ou-surface-tertiary) !important;
@@ -1188,6 +1227,15 @@ html.dark [class*="hover:text-rose-"]:hover {
 html.dark [class*="focus:ring-indigo-"]:focus,
 html.dark [class*="focus-visible:ring-indigo-"]:focus-visible {
   --tw-ring-color: rgb(129 140 248 / 55%) !important;
+}
+
+/*
+ * A thin ring a control shows under the pointer - the incident header's
+ * commander, whose name hands the role on (#10195) - as ring-indigo-300
+ * is drawn on a dark card.
+ */
+html.dark [class~="hover:ring-indigo-300"]:hover {
+  --tw-ring-color: rgb(129 140 248 / 35%) !important;
 }
 
 html.dark [class*="focus:ring-red-"]:focus,
@@ -1747,7 +1795,7 @@ html.dark .rbc-overlay .rbc-overlay-header {
  * theme's faint ones.
  */
 html.dark .oneuptime-calendar .rbc-time-content > * + * > * {
-  border-left-color: var(--ou-border-subtle) !important;
+  border-inline-start-color: var(--ou-border-subtle) !important;
 }
 
 html.dark .oneuptime-calendar .rbc-day-slot .rbc-time-slot {
@@ -1947,28 +1995,159 @@ html.dark .ou-google-sign-in:hover {
  * keyframes were duplicated into every EJS config. Plain CSS in this one
  * shared stylesheet sidesteps that entirely.
  *
- * ou-animate-pop-in exists for surfaces that MOUNT already open (react-select
- * portals its menu fully formed), where a transition has no closed state to
- * start from. It is an animation, so it ends by reverting to the element's
- * own style — no transform lingers to become a containing block for
- * position:fixed descendants. Surfaces that control their own mount use the
- * Modal hasEntered transition pattern instead.
+ * Every entrance class below is a one-shot animation without fill-mode
+ * `forwards`, ending at `transform: none`: once finished, the element reverts
+ * to its own resting style so no transform lingers to become a containing
+ * block for position:fixed descendants. All motion is gated strictly on
+ * `prefers-reduced-motion: no-preference`.
+ *
+ * - ou-animate-pop-in: direction-neutral surface entrance (react-select menus,
+ *   toasts) where a transition has no closed state to start from.
+ * - ou-animate-menu-in / ou-animate-menu-up-in: menus anchored below or above
+ *   their trigger (header dropdowns, project picker, mobile nav, table menus).
+ * - ou-animate-fade-in: opacity-only cross-fade for page containers and data
+ *   swaps where even a brief transform could trap an unportalled modal.
+ * - ou-animate-panel-in: subtle 3px vertical settle for revealed panels (tab
+ *   switches, accordions, expanded product categories, async cards).
+ * - ou-animate-toast-in: bottom-corner notice entrance (NewVersionNotice).
+ * - ou-status-ring: calm radar ring for live incidents on Home's health card.
+ * - ou-pressable: whisper-subtle tactile press on enabled boxed buttons (zero
+ *   transform at rest).
+ * - ou-dashboard-widget: refined elevation and drag-lift transitions for
+ *   custom dashboard widget cards.
  */
 @keyframes ou-pop-in {
   from {
     opacity: 0;
-    transform: scale(0.98);
+    transform: scale(0.985);
   }
 
   to {
     opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-menu-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ou-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-status-ring {
+  0% {
+    opacity: 0.38;
     transform: scale(1);
+  }
+
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ou-animate-pop-in {
-    animation: ou-pop-in 120ms ease-out;
+    animation: ou-pop-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-in {
+    animation: ou-menu-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-menu-up-in {
+    animation: ou-menu-up-in var(--ou-duration-fast) var(--ou-ease-out);
+  }
+
+  .ou-animate-fade-in {
+    animation: ou-fade-in var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-animate-panel-in {
+    animation: ou-panel-in var(--ou-duration-normal) var(--ou-ease-out);
+  }
+
+  .ou-animate-toast-in {
+    animation: ou-toast-in var(--ou-duration-slow) var(--ou-ease-out);
+  }
+
+  .ou-status-ring {
+    animation: ou-status-ring 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ou-pressable {
+    transition-property: color, background-color, border-color,
+      text-decoration-color, fill, stroke, box-shadow, transform;
+    transition-duration: var(--ou-duration-fast);
+    transition-timing-function: var(--ou-ease-out);
+  }
+
+  .ou-pressable:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .ou-dashboard-widget {
+    transition:
+      transform var(--ou-duration-fast) var(--ou-ease-out),
+      box-shadow var(--ou-duration-normal) var(--ou-ease-out),
+      border-color var(--ou-duration-normal) ease-out;
+  }
+
+  .ou-dashboard-widget-active {
+    transition: transform var(--ou-duration-fast) var(--ou-ease-out);
   }
 }
 
@@ -2026,6 +2205,64 @@ html.dark [data-page-anchor-landed] {
 }
 
 html.dark [data-page-anchor-focused]:focus-visible {
+  outline-color: #818cf8;
+}
+
+/*
+ * The dashboard widget a link opened the board at (?widget=, #10084,
+ * UI/Utils/DashboardWidgetLanding): a ring in the product's indigo around
+ * its card, held for a moment and then faded over
+ * DASHBOARD_WIDGET_LANDED_IN_MS, so the eye finds the widget a warning
+ * named among the others on the board. A ring, not the tint a setting
+ * gets: the card's own ground would hide a tint behind it. It follows the
+ * card's corners (rounded-xl) and stays inside the board's gap (10px)
+ * between two widgets. A reader who asks for less motion gets the ring
+ * held still until the mark goes. Where it lands under the sticky header
+ * when it is taller than the window, as a place a link lands on does.
+ */
+@keyframes ou-dashboard-widget-landed {
+  0%,
+  45% {
+    outline-color: var(--ou-dashboard-widget-landed-ring);
+  }
+
+  100% {
+    outline-color: transparent;
+  }
+}
+
+[data-dashboard-widget-landed] {
+  --ou-dashboard-widget-landed-ring: #6366f1;
+
+  border-radius: 0.75rem;
+  outline: 3px solid var(--ou-dashboard-widget-landed-ring);
+  outline-offset: 2px;
+  scroll-margin-top: calc(var(--app-header-height, 0px) + 1.5rem);
+  scroll-margin-bottom: 1.5rem;
+}
+
+html.dark [data-dashboard-widget-landed] {
+  --ou-dashboard-widget-landed-ring: #818cf8;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-dashboard-widget-landed] {
+    animation: ou-dashboard-widget-landed 3.2s ease-out forwards;
+  }
+}
+
+/*
+ * The focus the landing gives the widget, after a link followed with the
+ * keyboard: the same ring, kept while it holds the focus - outside the
+ * card, round its corners, where a place's ring is drawn inside its edge.
+ */
+[data-dashboard-widget-box][data-page-anchor-focused]:focus-visible {
+  border-radius: 0.75rem;
+  outline: 3px solid #6366f1;
+  outline-offset: 2px;
+}
+
+html.dark [data-dashboard-widget-box][data-page-anchor-focused]:focus-visible {
   outline-color: #818cf8;
 }
 
@@ -2089,6 +2326,51 @@ html.dark [data-row-arrived] {
 
   div[data-row-arrived] {
     box-shadow: inset 0 0 0 100vmax var(--ou-row-arrived-tint);
+  }
+}
+
+/*
+ * The cards a lineage diagram just drew where it is (Dashboard:
+ * DataObservability/LineageGraph, data-lineage-drawn): a card's count of
+ * tables not drawn, pressed, draws the next of them beside the cards
+ * already there. Each card drawn is tinted as a row a live list read in
+ * is, and the tint fades to the card's own colour (no "to" frame), so the
+ * eye finds them among the cards they were drawn beside; a reader who
+ * asks for less motion gets the tint held still until the next count is
+ * pressed. The card's colour is its own inline style, which only an
+ * animation or an !important rule is drawn over.
+ */
+@keyframes ou-lineage-drawn {
+  from {
+    background-color: var(--ou-lineage-drawn-tint);
+  }
+}
+
+[data-lineage-drawn] {
+  --ou-lineage-drawn-tint: color-mix(
+    in srgb,
+    rgb(99 102 241) 12%,
+    var(--ou-surface-primary)
+  );
+}
+
+html.dark [data-lineage-drawn] {
+  --ou-lineage-drawn-tint: color-mix(
+    in srgb,
+    rgb(129 140 248) 18%,
+    var(--ou-surface-primary)
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-lineage-drawn] {
+    animation: ou-lineage-drawn 2.4s ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-lineage-drawn] {
+    background-color: var(--ou-lineage-drawn-tint) !important;
   }
 }
 
@@ -2251,6 +2533,23 @@ html:lang(ko) {
 }
 
 /*
+ * A Persian numbered list counts in Persian digits: ۱. ۲. ۳. A page writes
+ * its numbers in the reader's digits (translator.formatNumber), but a list
+ * the browser numbers (Tailwind's list-decimal, the Markdown viewer's and
+ * the editor's numbered lists) counted 1. 2. 3. in Latin ones whatever the
+ * page's language, beside Persian words and figures (issue #7258). The
+ * persian counter style is the browser's own (Chrome, Firefox, Safari).
+ * Arabic keeps decimal: an Arabic page writes Latin digits by choice
+ * (LATIN_DIGIT_LANGUAGES in Common/Types/DateLanguage). Only a list that
+ * is numbered: an <ol> drawn without markers (a breadcrumb, Tailwind's
+ * list-none) is left as it is.
+ */
+html:lang(fa) .list-decimal,
+html:lang(fa) .oneuptime-wysiwyg ol {
+  list-style-type: persian;
+}
+
+/*
  * Right to left. A Persian page sets <html dir="rtl"> (Common/UI/Utils/
  * PageLanguage) and Tailwind's left and right follow it (Common/UI/Styles/
  * TailwindReadingDirection.js). Code reads left to right on every page: a
@@ -2275,6 +2574,19 @@ pre:dir(rtl) {
 }
 
 /*
+ * A time axis's label is a phrase of the page's own language, though: a
+ * Persian "۳۱ اکتبر، ۲۳:۰۰" laid out left to right put the day at the far
+ * end of the hour ("۳۱ ۲۳:۰۰ اکتبر،"), so it read "October, 23:00 31". Each
+ * label along the time axis reads the way its own words do (plaintext, as
+ * a canvas node's lines do), centred on its tick as before; an English or
+ * German label reads left to right as it always has. The value axis keeps
+ * its labels' end anchors, which a label read right to left would turn.
+ */
+.recharts-surface:dir(rtl) .recharts-xAxis-tick-labels .recharts-cartesian-axis-tick-value {
+  unicode-bidi: plaintext;
+}
+
+/*
  * A React Flow canvas - a workflow, the service map, the topology, Correlate
  * - is laid out left to right in every language (React Flow's own
  * .react-flow { direction: ltr }): a node's place is its x and y, and its
@@ -2292,7 +2604,13 @@ pre:dir(rtl) {
  * that way.
  *
  * The panels over the canvas - its controls, a legend, a toolbar - are the
- * page's own words, and read the page's way.
+ * page's own words, and read the page's way. They are the page's chrome,
+ * not the drawing, so they also sit on the page's sides: React Flow places
+ * a panel on a physical side (its zoom buttons at the bottom left, a
+ * minimap at the bottom right), and on a page read right to left each is
+ * mirrored - the zoom buttons at the bottom right, where a line starts, as
+ * every page's start-side chrome is. One rule for every canvas: a canvas
+ * names the side a page read left to right puts its panel on.
  */
 .react-flow__node:dir(rtl),
 .react-flow__node:dir(rtl) :not([dir], .react-flow__node [dir] *),
@@ -2302,6 +2620,16 @@ pre:dir(rtl) {
 
 .react-flow__panel:dir(rtl) {
   direction: rtl;
+}
+
+.react-flow__panel.left:dir(rtl) {
+  left: auto;
+  right: 0;
+}
+
+.react-flow__panel.right:dir(rtl) {
+  right: auto;
+  left: 0;
 }
 
 :is(code, kbd, samp):dir(rtl) {

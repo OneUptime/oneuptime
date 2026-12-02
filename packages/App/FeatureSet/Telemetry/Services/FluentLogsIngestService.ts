@@ -5,13 +5,18 @@ import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
+  headerValueToString,
 } from "Common/Server/Utils/Express";
+import { isTextContentType } from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import Response from "Common/Server/Utils/Response";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import LogSeverity from "Common/Types/Log/LogSeverity";
+import LogSeverity, {
+  logSeverityFromNumber,
+  logSeverityNumberFromText,
+} from "Common/Types/Log/LogSeverity";
 import { resolveTelemetryRetentionInDays } from "Common/Types/Telemetry/TelemetryRetentionConfig";
 import TelemetryUtil, {
   AttributeType,
@@ -34,11 +39,23 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import SecurityAddressVaultWriter, {
+  SecurityAddressVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
+import SecurityUserVaultWriter, {
+  SecurityUserVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserVaultWriter";
 import { TELEMETRY_LOG_FLUSH_BATCH_SIZE } from "../Config";
 import TelemetryFanInWriter, {
   FanInSubmitResult,
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import FluentRecordTimeUtil, {
+  FluentRecordTime,
+} from "../Utils/FluentRecordTime";
+import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import { measureTelemetryIngestRequest } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 
 class FluentLogStorageFlushError extends Error {
   public constructor(error: unknown) {
@@ -90,27 +107,6 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
     "spanid",
   ];
 
-  // Severity text to OTel severity mapping
-  private static readonly SEVERITY_TEXT_MAP: Dictionary<{
-    number: number;
-    text: LogSeverity;
-  }> = {
-    trace: { number: 1, text: LogSeverity.Trace },
-    debug: { number: 5, text: LogSeverity.Debug },
-    info: { number: 9, text: LogSeverity.Information },
-    information: { number: 9, text: LogSeverity.Information },
-    informational: { number: 9, text: LogSeverity.Information },
-    notice: { number: 9, text: LogSeverity.Information },
-    warn: { number: 13, text: LogSeverity.Warning },
-    warning: { number: 13, text: LogSeverity.Warning },
-    error: { number: 17, text: LogSeverity.Error },
-    err: { number: 17, text: LogSeverity.Error },
-    critical: { number: 21, text: LogSeverity.Fatal },
-    fatal: { number: 23, text: LogSeverity.Fatal },
-    emergency: { number: 23, text: LogSeverity.Fatal },
-    emerg: { number: 23, text: LogSeverity.Fatal },
-  };
-
   // Fields that are extracted separately and should not be duplicated as attributes
   private static readonly EXCLUDED_ATTRIBUTE_FIELDS: Set<string> = new Set([
     "message",
@@ -146,25 +142,90 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
         );
       }
 
-      req.body = req.body?.toJSON ? req.body.toJSON() : req.body;
+      /*
+       * The size the worker shares the batch out at over its teams' and
+       * labels' budgets and the usage metrics (#10102): what the request
+       * path counted, read before the body is reshaped below. Only for a
+       * project that needs it; two set lookups for any other.
+       */
+      const ingestBytes: number | undefined =
+        await TelemetryIngestAttribution.getRequestBytesToShare({
+          projectId: (req as TelemetryRequest).projectId,
+          charge: (req as TelemetryRequest).telemetryIngestionBudgetCharge,
+          measure: () => {
+            return measureTelemetryIngestRequest({
+              req: req,
+              surface: TelemetryIngestSurface.Fluent,
+            });
+          },
+        });
 
-      const entries: Array<JSONObject> = this.normalizeLogEntries(req.body);
+      /*
+       * A text body - plain lines, gzip-compressed or not - is its bytes:
+       * read as its lines (normalizeLogEntries). Newline-delimited JSON
+       * comes as the values of its lines, read by the route (#10769). A
+       * Buffer never goes through toJSON - { type: "Buffer", data: [...] },
+       * stored as one log of its bytes as numbers.
+       */
+      if (
+        req.body?.toJSON &&
+        !Buffer.isBuffer(req.body) &&
+        !(req.body instanceof Uint8Array)
+      ) {
+        req.body = req.body.toJSON();
+      }
+
+      /*
+       * A body of a type the route reads none of - Fluent Bit's default,
+       * msgpack - holds no records: left unread, it is an empty object, and
+       * it was stored as one log of "{}", answered 200, the records lost;
+       * gzip-compressed, its bytes were stored as lines of binary. A body
+       * kept as its bytes is read as its lines only when it is text.
+       */
+      const isBytes: boolean =
+        Buffer.isBuffer(req.body) || req.body instanceof Uint8Array;
+      const entries: Array<JSONObject> =
+        isBytes &&
+        !isTextContentType(headerValueToString(req.headers["content-type"]))
+          ? []
+          : this.normalizeLogEntries(req.body);
 
       if (entries.length === 0) {
         throw new BadRequestException(
-          "No fluent log entries found in request.",
+          "The request holds no log records OneUptime reads. Send them as JSON, newline-delimited JSON or lines of text: set Fluent Bit's format to json_lines or json.",
         );
+      }
+
+      if (ingestBytes !== undefined) {
+        (req as TelemetryRequest).telemetryIngestBytes = ingestBytes;
       }
 
       req.body = {
         entries,
       } satisfies JSONObject;
 
-      Response.sendEmptySuccessResponse(req, res);
+      /*
+       * Acknowledge only after queue admission, as the OTLP endpoints do.
+       * This answered 200 first and queued after, so a batch the queue then
+       * refused was lost behind a success: Fluentd drops a chunk it was
+       * answered 200 for, and it retries a 503. The queue service logs the
+       * failure; the sender is told nothing of the backend or its payload.
+       */
+      try {
+        await FluentLogsQueueService.addFluentLogIngestJob(
+          req as TelemetryRequest,
+        );
+      } catch {
+        return Response.sendCustomResponse(
+          req,
+          res,
+          503,
+          { message: "Telemetry queue unavailable. Please retry." },
+          {},
+        );
+      }
 
-      await FluentLogsQueueService.addFluentLogIngestJob(
-        req as TelemetryRequest,
-      );
+      Response.sendEmptySuccessResponse(req, res);
 
       return;
     } catch (error) {
@@ -215,6 +276,31 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
           projectId,
         });
 
+      /*
+       * Whose logs these are (TelemetryIngestAttribution, #10102): every
+       * entry is the one service's, so it is offered once with all of
+       * them. A used-up budget of its team or a label drops the batch, as
+       * it drops an OTLP resource's records; it is counted all the same.
+       */
+      const attribution: TelemetryIngestAttribution | null =
+        (req as TelemetryRequest).telemetryIngestAttribution || null;
+
+      if (
+        attribution &&
+        !(await attribution.admitResource({
+          primaryEntityId: serviceMetadata.primaryEntityId,
+          primaryEntityType: serviceMetadata.primaryEntityType,
+          name: serviceName,
+          records: entries.length,
+        }))
+      ) {
+        await attribution.settle();
+        logger.debug(
+          `Fluent logs ingest: dropped ${entries.length} entries for project ${projectId.toString()}: a team or label budget of ${serviceName} is used up.`,
+        );
+        return;
+      }
+
       const baseAttributes: Dictionary<AttributeType | Array<AttributeType>> =
         TelemetryUtil.getAttributesForServiceIdAndServiceName({
           serviceId: serviceMetadata.primaryEntityId,
@@ -248,23 +334,61 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
         logger.error(loadError);
       }
 
+      /*
+       * The addresses this batch's IP Address Hash rules hide, kept for
+       * Security Events' address vault when Security Events reads the
+       * project's logs (#10395), and written after the batch's logs.
+       */
+      const addressVault: SecurityAddressVaultBatch | null =
+        await SecurityAddressVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        });
+
+      /*
+       * The users this batch's Hash rules hide where Security Events reads a
+       * user, kept for its user vault when Security Events reads the
+       * project's logs (#10632): null - and nothing kept - otherwise. Written
+       * after the batch's logs, never awaited, as the address vault is.
+       */
+      const userVault: SecurityUserVaultBatch | null =
+        await SecurityUserVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        });
+
       const dbLogs: Array<JSONObject> = [];
       let processed: number = 0;
-      let entryCounter: number = 0;
+      /*
+       * Handed back by the time the work took, not every so many entries,
+       * so a large batch doesn't starve the health probes: an entry's work
+       * grows with what it carries - a record can be a map of thousands of
+       * values, each read by every scrub rule (Common/Server/Utils/EventLoop.ts).
+       */
+      const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
 
       for (const entry of entries) {
         try {
-          // Yield periodically so a large batch doesn't starve the health probes.
-          if (entryCounter % 500 === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
-          entryCounter++;
           const ingestionDate: Date = OneUptimeDate.getCurrentDate();
           const ingestionDateTime: string =
             OneUptimeDate.toClickhouseDateTime(ingestionDate);
-          const timeUnixNano: string = Math.trunc(
-            OneUptimeDate.toUnixNano(ingestionDate),
-          ).toString();
+          /*
+           * When the log happened: the record's own time, else the time
+           * Fluentd gave the event (the guide's fluentd_time), else now
+           * (FluentRecordTime, issue #8010). Fluentd's HTTP output sends
+           * only the record, so before every log was stored at the time it
+           * was processed here: a backlog, or a batch sent again after an
+           * outage, all at the time it arrived.
+           */
+          const recordTime: FluentRecordTime = FluentRecordTimeUtil.read(
+            entry,
+            ingestionDate,
+          );
 
           const body: string = this.extractBodyFromEntry(entry);
           const severityInfo: { number: number; text: LogSeverity } =
@@ -276,7 +400,7 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
 
           const entryAttributes: Dictionary<
             AttributeType | Array<AttributeType>
-          > = this.buildFluentAttributes(entry);
+          > = this.buildFluentAttributes(entry, recordTime.field);
 
           const attributes: Dictionary<AttributeType | Array<AttributeType>> = {
             ...baseAttributes,
@@ -291,7 +415,7 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
             projectConfig: serviceMetadata.projectRetentionConfig,
             projectRetentionInDays: serviceMetadata.projectRetentionInDays,
           });
-          const retentionDate: Date = OneUptimeDate.addRemoveDays(
+          const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
             ingestionDate,
             retentionDays,
           );
@@ -305,8 +429,11 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
             entityKeys: serviceMetadata.entityKeys || [],
             // serviceEntityKey from the resolved service; '' for the rest.
             ...getScalarEntityKeyColumns(serviceMetadata),
-            time: OneUptimeDate.toClickhouseDateTime64(ingestionDate),
-            timeUnixNano,
+            time: OneUptimeDate.toClickhouseDateTime64(
+              recordTime.timeDate,
+              recordTime.timeUnixNano,
+            ),
+            timeUnixNano: recordTime.timeUnixNano,
             severityNumber: severityInfo.number,
             severityText: severityInfo.text,
             attributes,
@@ -331,7 +458,12 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
           }
 
           if (loadedScrubRules.length > 0) {
-            logRow = LogScrubRuleService.scrubLog(logRow, loadedScrubRules);
+            logRow = LogScrubRuleService.scrubLog(
+              logRow,
+              loadedScrubRules,
+              addressVault,
+              { hashedUsers: userVault },
+            );
           }
 
           if (loadedPipelines.length > 0) {
@@ -354,6 +486,9 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
         }
       }
 
+      // The batch's attribution, counted in one round trip (#10102).
+      await attribution?.settle();
+
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 
       /*
@@ -364,6 +499,10 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
        * re-processes the payload.
        */
       await Promise.all(pendingAcks);
+
+      // The logs are stored: their hashed addresses and users go to the vaults, on their own.
+      addressVault?.write();
+      userVault?.write();
 
       if (processed === 0) {
         logger.warn("Fluent logs ingest: no valid entries processed");
@@ -493,6 +632,14 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
         return this.normalizeLogEntries(obj["entries"]);
       }
 
+      /*
+       * A record with no field says nothing: no log. It is also what an
+       * unread body is left as (see ingestFluentLogs).
+       */
+      if (Object.keys(obj).length === 0) {
+        return [];
+      }
+
       // This object IS a log entry - preserve it with all its fields
       return [obj];
     }
@@ -538,15 +685,19 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
       return { number: 0, text: LogSeverity.Unspecified };
     }
 
-    const normalized: string = severityValue.toLowerCase().trim();
-    const mapped: { number: number; text: LogSeverity } | undefined =
-      this.SEVERITY_TEXT_MAP[normalized];
+    /*
+     * The level word, as every log ingest reads one: the same table OTLP
+     * reads a record's severityText with (LOG_SEVERITY_NUMBER_BY_TEXT,
+     * issue #8425), so `{"level": "critical"}` is stored the same way
+     * whether Fluent Bit or an OTLP exporter sent it. Any other value -
+     * a number included - is Unspecified.
+     */
+    const severityNumber: number = logSeverityNumberFromText(severityValue);
 
-    if (mapped) {
-      return mapped;
-    }
-
-    return { number: 0, text: LogSeverity.Unspecified };
+    return {
+      number: severityNumber,
+      text: logSeverityFromNumber(severityNumber),
+    };
   }
 
   private static extractStringField(
@@ -570,13 +721,19 @@ export default class FluentLogsIngestService extends OtelIngestBaseService {
     return undefined;
   }
 
+  /*
+   * Every field but the ones read as the log's body, severity, trace and
+   * span, and the one its time was read from (`timeField`): a time field
+   * that held no time stays an attribute, as every time field did before.
+   */
   private static buildFluentAttributes(
     entry: JSONObject,
+    timeField: string | null = null,
   ): Dictionary<AttributeType | Array<AttributeType>> {
     const attributes: Dictionary<AttributeType | Array<AttributeType>> = {};
 
     for (const [key, value] of Object.entries(entry)) {
-      if (this.EXCLUDED_ATTRIBUTE_FIELDS.has(key)) {
+      if (this.EXCLUDED_ATTRIBUTE_FIELDS.has(key) || key === timeField) {
         continue;
       }
 

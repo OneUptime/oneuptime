@@ -35,7 +35,7 @@ Abra **Configurações do projeto → Avançado → Chaves de API** e clique em 
 
 ### Copiar a chave
 
-A página da chave se abre. Copie a **Chave de API** do cartão **Detalhes da chave de API** e mantenha-a fora do seu código:
+O OneUptime mostra a chave uma única vez, na caixa de diálogo **Copie sua chave de API**: copie-a antes de clicar em **Concluído**, pois nenhuma página a mostra de novo. Mantenha-a fora do seu código:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -89,11 +89,13 @@ Uma lista ou uma contagem recebe uma `query`. Um campo com um valor corresponde 
 | `Includes` | Qualquer um dos valores em `value` |
 | `IsNull`, `NotNull` | Nenhum valor, ou qualquer valor |
 
-Um campo de um registro que o recurso cita é filtrado sob a sua relação: `"user": { "name": { "_type": "Search", "value": "ada" } }` encontra os membros da equipe cujo usuário tem um nome que contém “ada”. Filtrar por um campo exige permissão para lê-lo, por uma relação como no próprio recurso: um filtro em um campo que você não pode ler é recusado com um `422` que cita o campo.
+Um campo de um registro que o recurso cita é filtrado sob a sua relação: `"user": { "name": { "_type": "Search", "value": "ada" } }` encontra os membros da equipe cujo usuário tem um nome que contém “ada”. Filtrar por um campo exige permissão para lê-lo, por uma relação como no próprio recurso: um filtro em um campo que você não pode ler é recusado com um `422` que cita o campo. Por uma relação, um campo que só a própria pessoa pode ler, como o fuso horário de um usuário ou os métodos de notificação e os registros de plantão dele, é recusado para todos, tanto em um filtro quanto em uma ordenação, porque a relação pode citar o registro de qualquer pessoa.
 
 Um recurso com proprietários - um monitor, um incidente, uma política de plantão e qualquer outro com proprietários usuários e equipes - também é filtrado por quem o possui, sob `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` encontra os registros dos quais uma ou mais dessas pessoas e equipes são proprietárias. `match` é `AnyOf`, a menos que você o defina: `NoneOf` encontra os registros dos quais nenhuma delas é proprietária, incluindo os registros sem proprietários, e `AnyOwner` e `NoOwner` encontram os registros com algum proprietário ou sem nenhum, sem citar ninguém. Os membros de uma equipe não são proprietários do que a equipe possui. Um filtro cita no máximo 1.000 pessoas e equipes no total, um recurso sem proprietários o recusa com um `400`, e filtrar por proprietários sem permissão para lê-los é recusado com um `422`.
 
-`select` cita os campos a devolver, e `_id` sempre volta. `sort` os ordena, `ASC` ou `DESC`; sem ordenação, os mais recentes vêm primeiro. Uma lista devolve 10 registros, a menos que você defina `limit`, até 10.000, e `skip` pula essa quantidade antes: continue aumentando `skip` por `limit` até ter `count` deles. Adicione `?output-type=csv` a uma requisição de lista para receber CSV em vez de JSON.
+`select` cita os campos a devolver, e `_id` sempre volta. `sort` os ordena, `ASC` ou `DESC`; sem ordenação, os mais recentes vêm primeiro. Uma lista devolve 10 registros, a menos que você defina `limit`, até 10.000, e `skip` pula essa quantidade antes: continue aumentando `skip` por `limit` até ter `count` deles. Em uma lista longa, contar cada correspondência leva tempo: adicione `countUpTo`, por exemplo `10000`, e a contagem para ali, ou no fim da página, se ele estiver mais adiante. Quando mais registros correspondem, `count` é onde ela parou e a resposta também traz `"isCountCapped": true`: com `"countUpTo": 1`, isso diz se há mais registros depois da página. Adicione `?output-type=csv` a uma requisição de lista para receber CSV em vez de JSON.
+
+A ordem de um campo também pode dizer para onde vão os registros sem valor nele: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` coloca os mais recentes primeiro e os que não têm nenhum por último, e `FIRST` os coloca primeiro. Uma relação com um registro ordena por um campo do registro que ela cita: `{ "incidentSeverity": { "order": "ASC" } }` lista os incidentes na ordem das suas gravidades. Uma relação que recebe só uma direção, como em `{ "incidentSeverity": "DESC" }`, é recusada com um `400` que cita um campo pelo qual ordenar em vez disso, e o mesmo acontece com uma relação com muitos registros, como as `labels` de um incidente: cada incidente tem uma lista delas, e uma lista não tem um único valor pelo qual pôr os incidentes em ordem. Ordenar por um campo também exige permissão para lê-lo, por uma relação como no próprio recurso: uma ordenação por um campo que você não pode ler é recusada com um `422`.
 
 Por exemplo, os monitores cujo nome contém “checkout”, criados desde o início de 2026, os mais recentes primeiro:
 
@@ -128,6 +130,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 | `400` | A requisição está errada: a chave de API é inválida, um valor não é permitido, um campo não pode ser gravado, um registro citado não é seu, ou ela altera vários projetos de uma vez. A mensagem diz o que está errado. | [Os registros que uma requisição cita](#os-registros-que-uma-requisição-cita) |
 | `402` | O plano do projeto não inclui o que a requisição usa. A mensagem cita o plano. | [Recursos que o seu plano não inclui](#recursos-que-o-seu-plano-não-inclui) |
 | `404` | O registro não existe, está em outro projeto ou é um que você não pode ler: a mesma resposta em cada caso. | [Alterar ou excluir um registro que você não pode ler](#alterar-ou-excluir-um-registro-que-você-não-pode-ler) |
+| `413` | O corpo é maior do que o OneUptime aceita na requisição: 1 MB com no máximo 100.000 valores JSON na maioria das requisições, e 50 MB em uma que envia um arquivo, um painel ou uma página de status. A mensagem diz o limite. Em um servidor que você mesmo opera, `REQUEST_BODY_MAX_BYTES` e `REQUEST_BODY_MAX_JSON_VALUES` aumentam o limite da maioria das requisições. | [Requisições e respostas](#requisições-e-respostas) |
 | `422` | Você não pode fazer isso: a chave de API não tem permissão para esse tipo de registro, você pode ler o registro mas não alterá-lo, ou os rótulos de uma permissão o deixam de fora. A mensagem diz por quê. | [Alterar ou excluir um registro que você não pode ler](#alterar-ou-excluir-um-registro-que-você-não-pode-ler) |
 | `500` | Algo falhou no servidor. Quando o proprietário de um novo registro não pode ser gravado, o registro é removido de novo, então a criação pode ser tentada outra vez. | [Os registros que uma requisição cita](#os-registros-que-uma-requisição-cita) |
 
@@ -156,7 +159,7 @@ No OneUptime Cloud, as chaves de API de um projeto só funcionam enquanto o proj
 
 Nada é excluído ou desativado. As chaves e as conexões são mantidas e voltam a funcionar por completo, como estão, assim que o projeto volta ao plano: nenhuma chave nova para criar, nada para configurar de novo no seu provedor de identidade. Uma mudança de plano entra em vigor em até um minuto.
 
-Abaixo do **Growth**, **Configurações do projeto** > **Avançado** > **Chaves de API** lista as chaves que o projeto ainda tem e diz que elas pararam, então qualquer uma delas pode ser excluída (revogada) em qualquer plano. Criar ou alterar chaves exige o **Growth**. **Configurações do projeto** > **Cobrança e faturas** > **Cobrança** informa quantas chaves de API um plano inferior para e quantas conexões SCIM ele limita, em cada plano que você pode escolher, e o que o plano do projeto parou; os proprietários do projeto recebem um e-mail quando uma mudança de plano as para. Os proprietários de projetos que já estavam abaixo desses planos quando isso começou recebem um único e-mail dizendo o que parou e como reativar.
+Abaixo do **Growth**, **Configurações do projeto** > **Avançado** > **Chaves de API** lista as chaves que o projeto ainda tem e diz que elas pararam, então qualquer uma delas pode ser excluída (revogada) em qualquer plano. Criar ou alterar chaves exige o **Growth**. **Configurações do projeto** > **Cobrança e faturas** > **Cobrança** informa quantas chaves de API um plano inferior para e quantas conexões SCIM ele limita, em cada plano que você pode escolher, e o que o plano do projeto parou; os Proprietários do projeto recebem um e-mail quando uma mudança de plano as para. Os proprietários de projetos que já estavam abaixo desses planos quando isso começou recebem um único e-mail dizendo o que parou e como reativar.
 
 Só as chaves de API e as conexões SCIM de um projeto são afetadas. As pessoas não: entrar no painel, e os clientes MCP conectados por login, funcionam como antes. Chaves de ingestão de telemetria, chaves de sonda e chaves de agente não são chaves de API e continuam funcionando. As instalações auto-hospedadas não têm planos, então nada muda para elas.
 
@@ -192,7 +195,7 @@ As pessoas são verificadas pela participação: alguém que não é membro do p
 
 #### Registros lidos por meio de outro
 
-Um registro lido por meio de outro - as notas e a linha do tempo de estados de um incidente ou de um alerta, os anúncios, domínios e grupos de uma página de status - também precisa citar um que você pode ler, pela regra que a leitura dele segue: um incidente fora dos rótulos ou proprietários que a sua permissão de ler incidentes alcança, com um rótulo que um bloqueio de leitura de incidentes retira, ou marcado como privado sem que você esteja entre os seus proprietários, diretamente ou por uma equipe (os proprietários e administradores do projeto veem todo incidente, alerta e episódio privado), é recusado com o mesmo `400`, e nada é gravado. Cada página de status que um anúncio cita precisa ser uma que você pode ler, e uma chave cuja permissão de ler páginas de status alcança só algumas precisa citar pelo menos uma. Uma permissão para criar um registro assim exige uma para ler o registro sob o qual ele é criado; sem ela, a criação é recusada com um `422` que cita as permissões que a permitiriam:
+Um registro lido por meio de outro - as notas e a linha do tempo de estados de um incidente ou de um alerta, os anúncios, domínios e grupos de uma página de status - também precisa citar um que você pode ler, pela regra que a leitura dele segue: um incidente fora dos rótulos ou proprietários que a sua permissão de ler incidentes alcança, com um rótulo que um bloqueio de leitura de incidentes retira, ou marcado como privado sem que você esteja entre os seus proprietários, diretamente ou por uma equipe (os Proprietários do projeto e Administradores do projeto veem todo incidente, alerta e episódio privado), é recusado com o mesmo `400`, e nada é gravado. Cada página de status que um anúncio cita precisa ser uma que você pode ler, e uma chave cuja permissão de ler páginas de status alcança só algumas precisa citar pelo menos uma. Uma permissão para criar um registro assim exige uma para ler o registro sob o qual ele é criado; sem ela, a criação é recusada com um `422` que cita as permissões que a permitiriam:
 
 ```text
 You do not have permissions to create Incident Internal Note. It is read through its Incident, and you need one of these permissions to read Incidents: …
@@ -206,7 +209,7 @@ Os proprietários de um recurso - os registros de proprietários usuários e equ
 
 #### Registros que uma gravação lista ou cita
 
-Os registros que uma criação ou alteração lista - os monitores e as políticas de plantão de um incidente, os serviços de um alerta, as páginas de status de um evento de manutenção programada, os runbooks de uma regra - respeitam a sua permissão de ler esse tipo de registro quando você tem uma, e em todo caso um bloqueio com rótulos sobre a leitura dele: um que fique de fora é recusado com o mesmo `400`. Uma alteração só verifica os registros que acrescenta a uma lista, então os que a lista já contém permanecem.
+Os registros que uma criação ou alteração lista - os monitores e as políticas de plantão de um incidente, os serviços de um alerta, as páginas de status de um evento de manutenção, os runbooks de uma regra - respeitam a sua permissão de ler esse tipo de registro quando você tem uma, e em todo caso um bloqueio com rótulos sobre a leitura dele: um que fique de fora é recusado com o mesmo `400`. Uma alteração só verifica os registros que acrescenta a uma lista, então os que a lista já contém permanecem.
 
 O único registro que uma criação ou alteração cita em um campo próprio - o monitor de um alerta, o monitor que um recurso de página de status mostra, o serviço de um orçamento de custos, o incidente a que uma execução de runbook está ligada - segue a mesma regra, com qualquer um dos seus dois nomes: um fora da sua permissão de ler esse tipo de registro, ou com um rótulo que um bloqueio de leitura retira, é recusado com o mesmo `400`. Uma alteração só o verifica quando cita um registro diferente do que o campo já contém. As sondas globais e os agentes de IA do OneUptime, que qualquer projeto pode usar, continuam abertos a todos os projetos. Os registros que um modelo preenche para você são verificados da mesma forma depois de preenchidos, antes de qualquer coisa ser salva: os monitores, as páginas de status e as políticas de plantão que um modelo de incidente acrescenta a um incidente declarado a partir dele precisam ser registros que você pode ler, como se você os tivesse escolhido.
 
@@ -244,15 +247,83 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 Os dois nomes são verificados da mesma forma. As regras sobre o registro que você cita valem com qualquer nome que você usar: o grupo pai de um grupo de página de status precisa estar na mesma página de status, uma página de status aceita no máximo três links de cabeçalho, e o nome de um grupo precisa ser único na sua página de status.
 
+#### Nomes que outro registro já tem
+
+Cada equipe, rótulo, política de plantão e agendamento de plantão tem um nome só seu em um projeto, sem diferenciar maiúsculas de minúsculas nem espaços: `Primary`, ` primary` e `PRIMARY` são um só nome. Uma criação, ou uma atualização que renomeia um deles, para um nome que outro do mesmo tipo já tem é recusada com um `400` que diz isso:
+
+```text
+There is already an on-call policy called Primary in this project. Pick another name.
+```
+
+Muitos outros tipos também têm um nome só seu, como severidades de incidentes, status de monitor, páginas de status e workflows, e recusam um nome já usado da mesma forma, tanto ao criar quanto ao renomear:
+
+```text
+Incident Severity with the same name already exists.
+```
+
+Ao lado da mensagem, cada recusa desse tipo traz um `refusalCode` que diz o que tem o nome. Reconheça a recusa por esse código, não pela frase, que pode ser reescrita:
+
+- `"refusalCode": "name_taken"`: um registro em serviço tem o nome. Nada foi gravado, então a mesma requisição pode ser enviada de novo assim que esse registro liberar o nome: o provider do Terraform tenta de novo por até 30 segundos.
+- `"refusalCode": "name_taken_by_archived"`: só um registro arquivado tem o nome. Desarquive esse registro ou escolha outro nome: enviar a requisição de novo não adianta, e o provider do Terraform não faz isso.
+
+Cada recusa desse tipo também traz `takenById`, o ID do registro que tem o nome, quando sua chave pode lê-lo, para que um programa possa abrir esse registro, ou importá-lo para o Terraform, em vez de procurá-lo. Se sua chave não puder ler o registro, a recusa diz apenas que o nome já está em uso.
+
+Uma atualização que envia de novo o próprio nome de um registro, em maiúsculas ou minúsculas, não é uma renomeação, então registros que compartilhavam um nome antes ainda podem ser alterados, e renomeados para se diferenciarem, mas nunca para o nome de outro registro. Para equipes, rótulos, políticas de plantão e agendamentos de plantão, `GET /api/shared-names/team` (ou `label`, `on-call-policy`, `on-call-schedule`) responde quais compartilham um nome: `{"groups": [["<id>", "<id>"]]}`, cada grupo com os IDs, que a sua chave pode ler, dos registros cujos nomes se leem igual. Rótulos e políticas de plantão arquivados ficam de fora.
+
+Um projeto que exige nomes únicos, como faz um projeto novo, aplica a mesma regra à maioria dos outros tipos que você nomeia, entre eles monitores, grupos de monitores, sondas, modelos, chaves de API e pipelines, com os mesmos códigos. O `requireUniqueNames` do projeto diz se ele faz isso, e um Proprietário do projeto ou um Administrador do projeto o muda nas configurações do projeto, no painel:
+
+```text
+Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
+```
+
+Registros que compartilhavam um nome antes de o projeto exigir nomes únicos o mantêm até serem renomeados, e uma só atualização não pode dar o mesmo nome a vários registros do mesmo tipo. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` responde se um nome está em uso antes de você enviá-lo, e `GET /api/unique-names/duplicates` lista os nomes que o projeto tem mais de uma vez, tipo por tipo. `GET /api/shared-names/Monitor`, ou o nome da tabela de qualquer outro tipo que a configuração abrange, responde quais dos seus registros compartilham um nome, como as listas do painel os marcam: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, cada grupo com dois ou mais registros que sua chave pode ler, com o momento em que cada um foi criado. Registros arquivados são agrupados à parte dos registros em serviço.
+
+#### Valores que outro registro já tem
+
+Alguns valores que não são um nome também pertencem a um só registro cada: o domínio de uma página de status, de um painel ou de um formulário, um domínio do projeto, o identificador de um host ou de um cluster Kubernetes e a permissão de uma chave de API, entre outros. Uma criação, ou uma atualização que muda um deles, para um valor que outro registro já tem é recusada com um `400` que diz isso:
+
+```text
+Status Page Domain with the same fullDomain already exists.
+```
+
+Ao lado da mensagem, a recusa traz um `refusalCode` que diz o que tem o valor, e um `field` que nomeia o campo cujo valor já é usado, como `"field": "fullDomain"`. Um valor de vários campos juntos vem sem `field`. Reconheça a recusa pelo código, não pela frase, que pode ser reescrita:
+
+- `"refusalCode": "value_taken"`: um registro em serviço tem o valor. Nada foi gravado, então a mesma requisição pode ser enviada de novo assim que esse registro liberar o valor: o provider do Terraform tenta de novo por até 30 segundos.
+- `"refusalCode": "value_taken_by_archived"`: só um registro arquivado tem o valor. Desarquive esse registro ou escolha outro valor: enviar a requisição de novo não adianta, e o provider do Terraform não faz isso.
+
+Uma atualização que envia de novo o próprio valor de um registro, em maiúsculas ou minúsculas, não é uma alteração, então registros que compartilhavam um valor antes ainda podem ser alterados, e receber valores diferentes.
+
 ### Chaves liga/desliga
 
-Um campo que está ligado ou desligado - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` e qualquer outro campo `true` ou `false` - recebe `true` ou `false`. Texto e números que o banco de dados lê como um deles são tomados como esse valor, da mesma forma para a API, o Terraform e os workflows: `"true"`, `"yes"`, `"on"`, `"1"` e `1` são `true`, e `"false"`, `"no"`, `"off"`, `"0"` e `0` são `false`, em maiúsculas ou minúsculas. Tudo o que o OneUptime faz com o registro também o trata como esse valor: um evento de manutenção programada enviado com `"isVisibleOnStatusPage": "true"` mostra as suas imagens na página de status, e `"isEnabled": "false"` desativa um recurso abaixo do seu plano como `false` faz. Qualquer outro valor, como `"maybe"`, `""` ou `2`, é recusado com um `400` que cita o campo:
+Um campo que está ligado ou desligado - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` e qualquer outro campo `true` ou `false` - recebe `true` ou `false`. Texto e números que o banco de dados lê como um deles são tomados como esse valor, da mesma forma para a API, o Terraform e os workflows: `"true"`, `"yes"`, `"on"`, `"1"` e `1` são `true`, e `"false"`, `"no"`, `"off"`, `"0"` e `0` são `false`, em maiúsculas ou minúsculas. Tudo o que o OneUptime faz com o registro também o trata como esse valor: um evento de manutenção enviado com `"isVisibleOnStatusPage": "true"` mostra as suas imagens na página de status, e `"isEnabled": "false"` desativa um recurso abaixo do seu plano como `false` faz. Qualquer outro valor, como `"maybe"`, `""` ou `2`, é recusado com um `400` que cita o campo:
 
 ```text
 isVisibleOnStatusPage must be true or false.
 ```
 
-Uma atualização que grava os valores de um registro como eles já estão não muda nada: não inicia os workflows **On Update** do registro, não envia atualizações ao vivo nem adiciona uma entrada ao registro de auditoria. `false` gravado sobre `false` conta como o mesmo valor, assim como `"false"` gravado sobre `false`, um número escrito como texto, um horário escrito como o mesmo instante em outro formato e rótulos escritos como os mesmos rótulos em qualquer ordem. Quando uma atualização altera alguns valores e grava outros de volta como estão, a sua entrada no registro de auditoria lista só os valores que mudaram, e o **Fields to watch** de um workflow só ouve esses.
+Uma atualização que grava os valores de um registro como eles já estão não muda nada: não inicia os workflows **On Update** do registro, não envia atualizações ao vivo nem adiciona uma entrada ao registro de auditoria. `false` gravado sobre `false` conta como o mesmo valor, assim como `"false"` gravado sobre `false`, um número escrito como texto, um horário escrito como o mesmo instante em outro formato e rótulos escritos como os mesmos rótulos em qualquer ordem. Quando uma atualização altera alguns valores e grava outros de volta como estão, a sua entrada no registro de auditoria lista só os valores que mudaram, e o **Campos a observar** de um workflow só ouve esses.
+
+### Valores escritos como JSON
+
+Alguns campos guardam um valor JSON com uma forma própria, como `rotation` e `restrictionTimes` de uma camada de um agendamento de plantão; a referência da API mostra cada forma entre os seus tipos de dados. O OneUptime lê apenas as chaves dessa forma, então um valor que omite a chave que diz o que ele significa, escreve essa chave de outra maneira ou dá a ela um valor que o OneUptime não conhece é recusado com um `400` que nomeia a chave, em vez de ser salvo como um valor que não faz nada:
+
+```text
+restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
+```
+
+Uma chave que é renomeada continua sendo lida pelo nome antigo: o tipo de restrição de uma camada é escrito em `restrictionType`, ou na grafia antiga `restictionType`, e uma resposta traz as duas. A grafia antiga está obsoleta nas respostas: elas a trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois. As escritas sempre a leem.
+
+Um valor também tem de corresponder ao que diz. A janela semanal de uma camada fica de plantão nos dias que nomeia, então seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela datada em outros dias é recusada com um `400` que nomeia a janela e dá um horário no dia nomeado para enviar no lugar:
+
+```text
+restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+O `workingHours` de uma regra de plantão e o `activeHours` de um critério de monitor guardam janelas semanais com o mesmo formato, e têm de corresponder aos seus dias da mesma maneira: no `workingHoursTimezone` da regra, ou no `activeHoursTimezone` do critério. A recusa de um critério nomeia primeiro o critério. A de uma regra diz:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
 
 ### Onde um projeto foi comprado
 
@@ -268,6 +339,40 @@ O OneUptime registra quem criou um registro — e quem o arquivou, resolveu, rec
 
 A referência da API marca esses campos como somente leitura. Um valor que uma requisição envia para um deles junto com outras alterações é ignorado, então o resto da alteração passa; uma atualização que não envia mais nada é recusada com uma mensagem que cita os campos. Os registros que o próprio OneUptime cria em nome de alguém — uma nota publicada pelo Slack ou pelo Microsoft Teams, uma conta criada por um convite — citam essa pessoa.
 
+### Campos que só o OneUptime escreve
+
+Alguns campos só o OneUptime escreve: quando um monitor de telemetria foi executado pela última vez e quando será executado da próxima vez, o que um agente informou por último, os prazos de um SLA, quando um segredo do cliente SCIM deixa de funcionar. A referência da API os marca como somente leitura e os deixa fora dos corpos de criação e de atualização. Uma criação que envie um deles, como faz a cópia de um registro que você leu, passa sem ele, e o novo registro recebe o valor do OneUptime. Uma atualização que envie um deles é recusada, e a resposta cita cada um desses campos que ela enviou:
+
+```text
+User is not allowed to update on telemetryMonitorLastMonitorAt column of Monitor. No permission allows it: the column is changed by the server, not by a request.
+```
+
+Deixe esses campos fora de uma atualização. Os poucos que uma pessoa altera têm uma requisição própria: trocar um segredo do cliente SCIM define quando ele deixa de funcionar, e `POST /api/host/:id/try-collector-config-again` envia de novo a um host a configuração do coletor que falhou nele. Um campo que você e o OneUptime alteram, como as `labels` de um registro, às quais as regras de rótulos acrescentam outros rótulos, você continua definindo como antes.
+
+Uma criação que deixou um campo de fora o nomeia no cabeçalho `X-OneUptime-Fields-Left-Out` da resposta, com os campos separados por vírgulas; uma resposta sem nada deixado de fora não tem esse cabeçalho. A CLI mostra os campos em uma nota, a resposta do servidor MCP os lista em `fieldsLeftOut`, e o provider do Terraform os mostra em um aviso.
+
+### Adicionar entradas a uma lista e retirá-las
+
+Uma alteração pode adicionar registros a uma lista, ou retirar alguns, sem enviar a lista inteira: `addToList` e `removeFromList` citam os IDs a adicionar e a retirar, lista por lista. Toda entrada que a alteração não cita permanece, inclusive uma que outra pessoa ou uma regra de rótulos adicione no mesmo momento:
+
+```json
+{
+  "data": { "name": "Checkout API" },
+  "addToList": { "labels": ["<label-id>"] },
+  "removeFromList": { "labels": ["<other-label-id>"] }
+}
+```
+
+Enviado para `PUT /api/monitor/<id>`, isto renomeia o monitor, adiciona um rótulo a ele e retira outro. Deixe `data` de fora quando a alteração só adiciona e retira entradas. Uma entrada é o ID do registro, ou um objeto com o seu `_id`, como em `data`, e adicionar uma entrada que a lista já tem, ou retirar uma que ela não tem, não altera nada.
+
+As listas que uma alteração pode citar são as que a referência completa da API lista em `addToList` para a requisição `PUT` do recurso. Uma alteração feita assim é verificada como seria a lista inteira que ela deixa, pelas regras acima: a sua permissão de alterar a lista, cada registro que ela adiciona ser um do seu projeto que você pode ler, e os rótulos que uma permissão restrita a rótulos mantém. Uma lista enviada inteira, em `data`, e também em `addToList` ou `removeFromList` é recusada com um `400`:
+
+```text
+labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList.
+```
+
+Os providers do Terraform e do Crossplane alteram assim os rótulos de um registro, de modo que um rótulo que uma regra adiciona enquanto eles rodam permanece: veja [Rótulos e outras listas às quais o OneUptime também adiciona](/docs/terraform/complete-guide#rótulos-e-outras-listas-às-quais-o-oneuptime-também-adiciona).
+
 ## Estados e episódios
 
 ### O estado em que um novo registro começa
@@ -276,7 +381,7 @@ Um incidente, um alerta, um episódio de incidente e um episódio de alerta pode
 
 ### Mudar o estado de um registro
 
-O estado de um registro muda por uma linha da sua linha do tempo de estados - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` ou `/api/scheduled-maintenance-state-timeline` - ou por uma atualização que grava o seu estado atual (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, ou a relação), que registra a mesma linha. De qualquer jeito, uma regra rege a mudança, para um episódio como para um incidente, um alerta ou um evento de manutenção programada: um estado anterior, na ordem do seu projeto, ao estado atual do registro é recusado antes que qualquer coisa seja salva, assim como o estado em que ele já está:
+O estado de um registro muda por uma linha da sua linha do tempo de estados - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` ou `/api/scheduled-maintenance-state-timeline` - ou por uma atualização que grava o seu estado atual (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, ou a relação), que registra a mesma linha. De qualquer jeito, uma regra rege a mudança, para um episódio como para um incidente, um alerta ou um evento de manutenção: um estado anterior, na ordem do seu projeto, ao estado atual do registro é recusado antes que qualquer coisa seja salva, assim como o estado em que ele já está:
 
 ```text
 Episode cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.
@@ -332,6 +437,44 @@ Incident not found.
 
 Antes respondia `200` com um corpo vazio. Uma lista (`get-list`) e uma contagem continuam respondendo `200` com os registros que você pode ler, nenhum quando não há. O provedor do Terraform interpreta um `404` na atualização do estado como um recurso que já não existe e o remove do state, então o próximo plan o cria de novo: dê à chave de API que ele usa as permissões, e os rótulos, para ler cada recurso que ele gerencia. As ferramentas MCP respondem a um `404` com um erro que aponta para a ferramenta de lista correspondente, e a CLI sai com o código `3`.
 
+### Imagens no Markdown de um registro
+
+Uma imagem colada no Markdown, como uma captura de tela na descrição de um incidente, num campo personalizado de Markdown ou numa nota, é um arquivo privado. O endereço dela (`/file/image/access-token/...`) só a abre para uma pessoa conectada ao projeto que pode ler um registro que a mostra, ou que a adicionou, por isso uma chave de API a lê pelo registro que a mostra:
+
+```bash
+curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
+  -H "ApiKey: $ONEUPTIME_API_KEY"
+```
+
+O registro é lido como a chave, como `get-item` o lê: a chave precisa da permissão para lê-lo, e dos seus rótulos. A resposta contém cada imagem que o Markdown do registro mostra, na ordem em que as mostra: o seu `name`, `mimeType`, `sizeInBytes`, os dados em `base64`, um `contentId` para um anexo incorporado num e-mail, as `urls` pelas quais o Markdown a mostra e os `fields` em que está. Em `leftOut` ficam os arquivos que o Markdown mostra e que não são entregues, cada um com um `reason`:
+
+```json
+{
+  "files": [
+    {
+      "name": "screenshot.png",
+      "mimeType": "image/png",
+      "sizeInBytes": 48213,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "contentId": "image-3f9a1c0d5e7b2a4c6d8e0f12",
+      "urls": ["https://oneuptime.com/file/image/access-token/9e1c..."],
+      "fields": ["description"]
+    }
+  ],
+  "leftOut": [
+    {
+      "name": "diagram.svg",
+      "urls": ["https://oneuptime.com/file/image/access-token/4b7d..."],
+      "fields": ["description"],
+      "reason": "NotAPicture",
+      "message": "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out."
+    }
+  ]
+}
+```
+
+Só são entregues imagens enviadas para o projeto do próprio registro, até 20 e 10 MB no total, e nunca um SVG. Todo tipo de registro com Markdown tem a mesma requisição, como `/api/incident-public-note/<id>/markdown-files` ou `/api/alert/<id>/markdown-files`. Um registro que não existe, ou que a chave não pode ler, responde `404`, como `get-item` faz, e `422` quando a chave não pode ler aquele tipo de registro de forma alguma. Um fluxo de trabalho lê as mesmas imagens com [Obter arquivos do Markdown](/docs/workflows/components#get-files-from-markdown), e os arquivos que um registro contém, como os anexos de uma nota e os seus campos personalizados de arquivo, com [Obter anexos do registro](/docs/workflows/components#get-attachments-from-record).
+
 ## A referência completa de endpoints
 
 Cada recurso, endpoint e campo está na [referência da API OneUptime](/reference). Ela está disponível em vários idiomas: o seu idioma vem do seu navegador, e você pode trocá-lo a qualquer momento com o seletor no topo da página.
@@ -339,15 +482,15 @@ Cada recurso, endpoint e campo está na [referência da API OneUptime](/referenc
 ## Solução de problemas
 
 :::details Toda requisição responde 400 Invalid API Key
-O cabeçalho `ApiKey` está vazio, não é uma chave ou cita uma chave que expirou ou foi redefinida. Copie a chave de novo da página dela em **Configurações do projeto → Avançado → Chaves de API**, onde também fica a data em **Expira**.
+O cabeçalho `ApiKey` está vazio, não é uma chave ou cita uma chave que expirou ou foi redefinida. Encontre a chave em **Configurações do projeto → Avançado → Chaves de API** pelo jeito como ela termina, e confira a data dela em **Expira**. Uma chave que você não tem mais não pode ser mostrada de novo: redefina-a na página dela para obter uma nova.
 :::
 
 :::details Toda requisição responde 402 Payment Required
 No OneUptime Cloud, as chaves de API só funcionam enquanto o projeto está no plano **Growth** ou superior. As chaves são mantidas e voltam a funcionar como estão assim que o projeto volta ao plano: veja [Chaves de API e SCIM abaixo do plano](#chaves-de-api-e-scim-abaixo-do-plano).
 :::
 
-:::details Toda requisição responde 422 You do not have permissions
-A chave de API não tem permissão para esse tipo de registro. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: abra-a em **Configurações do projeto → Avançado → Chaves de API** e clique em **Adicionar função** ou **Adicionar permissão**. A mensagem cita as permissões que deixariam a requisição passar.
+:::details Toda requisição responde 422 You do not have permission
+A chave de API não tem permissão para esse tipo de registro. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: abra-a em **Configurações do projeto → Avançado → Chaves de API** e clique em **Adicionar função** ou **Adicionar permissão**. A mensagem cita as permissões que deixariam a requisição passar e quem pode conceder uma.
 :::
 
 :::details Um registro que vejo no painel responde 404

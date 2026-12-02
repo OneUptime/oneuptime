@@ -54,6 +54,7 @@ import {
   expect,
   test,
 } from "@jest/globals";
+import PrivateRecordWriteCheck from "../../../Server/Utils/Permission/PrivateRecordWriteCheck";
 
 /*
  * ---------------------------------------------------------------------------
@@ -358,6 +359,8 @@ function clusterRoundRow(
     projectId: PROJECT_ID,
     incidentId: INCIDENT_ID,
     status: AutoRemediationSuggestionStatus.Suggested,
+    // The row's version, which every write moves on.
+    version: 1,
     suggestionType: AutoRemediationSuggestionType.CommandPlan,
     commandPlan: { commands } as JSONObject,
     verificationWindowMinutes: 15,
@@ -415,6 +418,15 @@ function agentStatus(
     ...overrides,
   };
 }
+
+/*
+ * The fixes here are for incidents and alerts that are not private, or that
+ * the person reaches: what a fix's buttons ask of a private record's owning
+ * teams (#8913) is RemediationPrivateRecord's own suite.
+ */
+beforeEach(() => {
+  jest.spyOn(PrivateRecordWriteCheck, "reaches").mockResolvedValue(true);
+});
 
 describe("POST /auto-remediation/approve — cluster rounds and the Kubernetes AI agent", () => {
   let suggestionFindSpy: jest.SpyInstance;
@@ -526,7 +538,7 @@ describe("POST /auto-remediation/approve — cluster rounds and the Kubernetes A
   }
 
   describe("the project switch, for every lane", () => {
-    test("the project is read as root, by the suggestion's project, for Enable AI alone", async () => {
+    test("the project is read as root, by the suggestion's project, for Enable AI and the two-approvals rule alone", async () => {
       await callApprove();
 
       expect(projectFindSpy).toHaveBeenCalledTimes(1);
@@ -540,8 +552,16 @@ describe("POST /auto-remediation/approve — cluster rounds and the Kubernetes A
         props: { isRoot?: boolean };
       };
       expect(args.id.toString()).toBe(PROJECT_ID.toString());
-      // Exactly: the retired switches are never asked for.
-      expect(args.select).toEqual({ _id: true, enableAi: true });
+      /*
+       * Exactly: Enable AI, and whether two people approve a riskier fix
+       * (RemediationApproval reads the rule as the fix is approved). The
+       * retired switches are never asked for.
+       */
+      expect(args.select).toEqual({
+        _id: true,
+        enableAi: true,
+        requireTwoApprovalsForRiskierFixes: true,
+      });
       expect(args.props.isRoot).toBe(true);
     });
 

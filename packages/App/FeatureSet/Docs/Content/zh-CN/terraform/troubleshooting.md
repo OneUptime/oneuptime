@@ -14,14 +14,18 @@
 | 消息或现象 | 怎么做 |
 | --- | --- |
 | `Missing API Key` | 为提供程序提供密钥：参阅 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
-| `Invalid API Key` | 重新复制密钥，或创建一个新密钥：参阅 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
+| `Invalid API Key` | 检查密钥，或重置它以获得一个新密钥：参阅 [`Missing API Key` 或 `Invalid API Key`](#missing-api-key-或-invalid-api-key) |
 | `ProjectId required` | 使用项目的 API 密钥，而不是主密钥：参阅 [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | 为密钥授予消息中提到的权限：参阅[密钥缺少权限](#密钥缺少权限) |
+| `You do not have permission to create monitors` | 为密钥授予消息中提到的权限：参阅[密钥缺少权限](#密钥缺少权限) |
 | `API keys need the Growth plan` | 把项目改回 Growth 套餐：参阅[需要付款](#需要付款) |
 | 针对单个资源或单项设置的 `402` | 升级套餐，或把该设置保留为默认值：参阅[需要付款](#需要付款) |
 | `This project has been blocked` | 请主管理员解除对项目的封禁：参阅[被封禁的项目](#被封禁的项目) |
 | `references records that are not in this project` | 使用你自己项目中记录的 ID：参阅[来自其他项目的 ID](#来自其他项目的-id) |
 | 数据源返回的 `Not Found` 或 `Ambiguous Match` | 修正查找的参数：参阅[找不到或找到多个结果的查找](#找不到或找到多个结果的查找) |
+| `and the project requires unique names` | 改用同类其他记录都没有的名称，先重命名另一条记录，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
+| `There is already a team called`（标签、值班策略、值班计划） | 改用同类其他记录都没有的名称，或先重命名另一个：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
+| `with the same name already exists` | 改用同类其他记录都没有的名称，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
+| 域名或主机名的 `already exists` | 改用其他记录都没有的值，或导入占用该值的记录：参阅[其他记录已在使用的域名和标识符](#其他记录已在使用的域名和标识符) |
 | `Cannot import non-existent remote object` | 检查 ID 和密钥的权限：参阅[导入资源](/docs/terraform/importing-resources#故障排除) |
 | `Provider produced inconsistent result after apply` | 升级提供程序：参阅[apply 之后结果不一致](#apply-之后结果不一致) |
 | 计划创建了一个你没有添加的资源 | 密钥已无法读取它，OneUptime 回答了 `404`：先恢复密钥的读取权限，再用 `terraform import` 导入该资源：参阅[资源离开 state，下一次 apply 又创建了它](#资源离开-state下一次-apply-又创建了它) |
@@ -33,6 +37,7 @@
 | `Not an ID` | 引用记录，而不是写它的名称：参阅[该写 ID 的地方写了名称](#该写-id-的地方写了名称) |
 | `.tf` 文件中有来自仪表板的 JSON | 把它写成 HCL：参阅[来自仪表板的 JSON](#来自仪表板的-json) |
 | `no available releases match the given constraints` | 使用版本范围，而不是单个确切版本：参阅[从未发布过的版本](#从未发布过的版本) |
+| `checksum list has unexpected SHA-256 hash` | 使用该提供程序的其他版本：参阅[校验和不匹配的版本](#校验和不匹配的版本) |
 | `x509: certificate signed by unknown authority` | 信任你的证书颁发机构：参阅[证书](#证书) |
 | `invalid character '<' looking for beginning of value` | 让 `oneuptime_url` 指向 OneUptime 本身：参阅[返回网页而不是 API](#返回网页而不是-api) |
 | `connection refused` 或 `Client.Timeout exceeded` | 检查地址、网络和代理：参阅[连接失败](#连接失败) |
@@ -60,7 +65,7 @@ flowchart TB
 
 `Missing API Key` 会让提供程序在发出任何请求之前就停止：提供程序块中的 `api_key` 和环境变量 `ONEUPTIME_API_KEY` 都没有设置。请在你运行 Terraform 的 shell 中导出该变量，或通过标记为 `sensitive` 的变量传入密钥。
 
-`Invalid API Key` 是 OneUptime 对它不认识的密钥的回答：密钥输入有误、已过期或已删除，或者属于另一个 OneUptime，而不是 `oneuptime_url` 指向的那个。请从 **项目设置 → 高级 → API 密钥** 下的密钥页面重新复制密钥，或创建一个新密钥。
+`Invalid API Key` 是 OneUptime 对它不认识的密钥的回答：密钥输入有误、已过期或已删除，或者属于另一个 OneUptime，而不是 `oneuptime_url` 指向的那个。请将它与 **项目设置 → 高级 → API 密钥** 下密钥页面上显示的结尾字符核对，或在那里重置它以获得一个新密钥。
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ flowchart TB
 
 ### 密钥缺少权限
 
-`You do not have permissions to create Monitor` 及类似消息会随状态 `422` 返回：密钥不能对该类记录执行此操作。消息会列出允许此操作的权限。请在 **项目设置 → 高级 → API 密钥** 下打开密钥的页面，为它授予其中一个权限，或授予 **项目管理员**。导入只需要读取权限。
+`You do not have permission to create monitors` 及类似消息会随状态 `422` 返回：密钥不能对该类记录执行此操作。消息会列出允许此操作的权限。请在 **项目设置 → 高级 → API 密钥** 下打开密钥的页面，为它授予其中一个权限，或授予 **项目管理员**。导入只需要读取权限。
 
 ### 需要付款
 
@@ -103,6 +108,26 @@ This network device references records that are not in this project: Network Sit
 
 数据源要么恰好找到一条记录，要么让计划停止。`Not Found` 表示没有记录具有该 `id`，或者没有记录与你设置的参数匹配；`Ambiguous Match` 表示有多条记录匹配。请修正参数，设置更多参数把查找范围缩小到一条，或按 `id` 查找记录。[读取已有的内容](/docs/terraform/complete-guide#读取已有的内容)中列出了规则。
 
+### 其他记录已在使用的名称
+
+团队、标签、值班策略和值班计划在项目中各自拥有独一无二的名称，不区分大小写和空格，许多其他类型也是如此，例如事件严重程度、监视器状态和状态页。创建或重命名时使用同类其他记录已有的名称，会得到 `400`，例如 `There is already an on-call policy called Primary in this project. Pick another name.` 或 `Incident Severity with the same name already exists.` 此前就同名的记录会保留名称，仪表板中团队、标签、值班策略和值班计划的列表会标记它们。
+
+要求名称唯一的项目（新项目默认如此，见**项目设置 → 基础 → 项目 → 名称唯一**）会对监视器、模板、API 密钥以及你命名的大多数其他类型执行同样的规则：`Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` 在项目提出这一要求之前就已同名的记录会保留名称，直到被重命名：那张卡片会列出它们，它们自己的列表也会标记它们。
+
+Terraform 会并行执行同一次 apply 中的更改，因此如果创建或重命名时使用的名称正被另一个资源在同一次 apply 中通过重命名或删除让出，在那个资源仍占用该名称时可能会被拒绝。此时提供程序会在最多 30 秒内再次请求，因此重命名链（例如 A 改为 B，同时 B 改为 C）可以在一次 apply 中完成，接手被该 apply 删除的资源名称的资源也是如此。互换（A 改为 B、B 改为 A），或任何最终回到起点的重命名链，则永远无法完成，配置之外的记录占用的名称也是如此，例如 OneUptime 随项目创建的严重程度：30 秒后 apply 会失败，并显示 `The name was still taken after asking again for 30 seconds.` 请给资源起一个没有人使用的名称，或用 `terraform import` 导入占用该名称的记录。如果你的 API 密钥可以读取该记录，错误会指出该记录并给出要运行的命令，例如 `terraform import oneuptime_monitor.<name> <id>`：导入 apply 正在创建的资源；如果 apply 是在重命名资源，则导入一个单独的资源。如果是互换，请先把其中一个重命名为没有人使用的名称，应用，然后再完成其余更改。
+
+已归档的记录会保留其名称，apply 对正在使用的记录所做的任何操作都不会让出该名称。创建或重命名为该名称会立即失败，并说明在哪里取消归档该记录：请取消归档，或另选一个名称。
+
+如果使用较旧的提供程序或较旧的 OneUptime，第一次拒绝就会让 apply 失败：请再次应用，或在接收名称的资源上添加一个指向让出名称的资源的 `depends_on`。
+
+### 其他记录已在使用的域名和标识符
+
+状态页面、仪表板或表单的域名、项目域名以及主机或 Kubernetes 集群的标识符也各自只属于一条记录，不区分大小写。创建或更改为其他记录已有的值时会返回 `400`，例如 `Status Page Domain with the same fullDomain already exists.`
+
+这里提供程序同样会在最多 30 秒内再次请求，因此在同一次 apply 中把一个域名从一个资源移到另一个资源（删除一个并同时创建另一个）可以在一次 apply 中完成。两个值的互换永远无法完成，配置之外的记录占用的值也是如此：30 秒后 apply 会失败，并显示 `The value was still taken after asking again for 30 seconds.` 请给资源一个没有人使用的值，或用 `terraform import` 导入占用该值的记录。如果是互换，请先给其中一个设置临时值，应用，然后再完成其余更改。
+
+只有已归档的记录占用的值，例如已归档主机的主机名，会立即失败，并说明该怎么做：请取消归档这条记录，或另选一个值。
+
 ## 无法稳定的计划
 
 ### apply 之后结果不一致
@@ -131,9 +156,13 @@ This network device references records that are not in this project: Network Sit
 
 ### 会移动的优先级或顺序
 
-监视器状态、事件和告警的状态与严重程度，以及你在仪表板中排序的其他列表，每个编号只保存一次。其他项都没有的编号会按所写保留。已被其他项占用的编号会被接管，挡在中间的项会像在仪表板中拖动时那样依次后移一位。因此，配置了相同编号的两项会在每次 apply 时互换位置。
+你在仪表板中排序的每个列表都会保留每个资源被赋予的编号：监视器状态（`priority`）、事件和警报的状态与严重程度、自定义字段、日志管道和丢弃过滤器（`sort_order`）、状态页的分组和资源、升级规则、排班的层级等等。设置一个编号只会放置该资源，不会移动其他任何资源，因此为整个列表编号的配置，例如在 `local.severities` 的 `for_each` 上使用 `order = index(local.severities, each.key) + 1`，无论 provider 的写入以什么顺序到达，都会完全按所写的样子应用，下一次 plan 为空。
 
-请为每一项分配各自的编号，并在编号之间留出间隔，例如 `101`、`102` 和 `103`；Terraform 管理的项请在 Terraform 中调整顺序，而不是在仪表板中拖动。
+- 请为每个资源分配各自的编号：编号相同的两个资源都会保留该编号并排在一起，但它们的先后不由你决定。
+- 创建时没有编号的资源会排到其列表末尾。不过，新的事件或警报状态会放在解决状态的正上方，新的监视器状态会放在离线状态的正上方。
+- 删除资源会在编号中留下空缺，但这不会改变任何东西：列表依据的是编号，而不是计数。
+- 在 OneUptime 仪表板中拖动资源，会从顶部重新为其整个列表编号，下一次 plan 会把这显示为变更。Terraform 管理的资源请在 Terraform 中排序。
+- 内置状态会保持各自的顺序：会让其中两个处于同一编号或打乱它们顺序的更改会被拒绝，并说明原因。当某次 apply 让内置状态越过彼此的旧编号时，它的某个写入可能先到达并遇到这个拒绝；再运行一次 apply 即可完成。
 
 ### 只读属性
 
@@ -158,7 +187,7 @@ moved {
 
 ### 步骤 ID 出现之前创建的监视器
 
-监视器步骤中的 ID（每个步骤、条件以及事件和告警模板的 ID）由服务器分配。旧版 OneUptime 只给条件分配 ID，而且每次写入都分配一组新的，所以通过 API 写入的监视器（提供程序创建的每个监视器都是如此）在保存时步骤没有 ID。探针仍然会检查它，它的状态也仍然会变化，但监视器页面找不到它的检查，它的事件无法自动解决，而每次更改 `monitor_steps` 的 `terraform apply` 都会让未关闭的事件与其条件脱钩。
+监视器步骤中的 ID（每个步骤、条件以及事件和警报模板的 ID）由服务器分配。旧版 OneUptime 只给条件分配 ID，而且每次写入都分配一组新的，所以通过 API 写入的监视器（提供程序创建的每个监视器都是如此）在保存时步骤没有 ID。探测器仍然会检查它，它的状态也仍然会变化，但监视器页面找不到它的检查，它的事件无法自动解决，而每次更改 `monitor_steps` 的 `terraform apply` 都会让未关闭的事件与其条件脱钩。
 
 当前的 OneUptime 会在创建时为每一项分配 ID，在每次 apply 时保留它们，并在升级时为现有监视器补上缺失的 ID。你的配置无需任何更改：仍然没有需要写的 ID。旧行为遗留下来的未关闭事件，只要打开它的条件仍然存在，就会在监视器下一次恢复时关闭；条件已被之前的 apply 替换的事件，需要手动解决一次。
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 在自托管 OneUptime 上，请把范围的上限设为你的 OneUptime 版本，如[自托管设置](/docs/terraform/self-hosted#选择提供程序版本)所示。[注册表使用](/docs/terraform/registry#版本如何编号)解释了版本的编号方式。
+
+### 校验和不匹配的版本
+
+`checksum list has unexpected SHA-256 hash` 表示该发布为这个版本提供的文件，并不是版本发布时注册表读取的那些文件。注册表会保留它当时读取的校验和，`init` 会用这些校验和核对每一次下载。14.3.0、16.0.0、17.0.0、17.1.0 和 17.2.0 的文件，以及 11.x 到 14.0.x 中一些较旧版本的文件，在注册表读取之后又被构建并上传了一次，所以 `init` 在每个平台上都会拒绝这些版本，Terraform 和 OpenTofu 都一样。锁文件也绕不过去：`init` 会在读取锁文件之前，先把注册表的校验和与该发布的校验和进行比较。
+
+请使用其他版本：17.3.0 或更新的版本，或者 15.0.0。允许更新版本的范围会通过 `terraform init -upgrade` 选中它。这样的版本重新发布时，会作为下一个补丁版本发布，例如 17.2.0 对应 17.2.1，里面是同一个提供程序，允许该补丁的范围会选中它。
+
+要在使用某个版本之前检查它，请参阅[验证某个版本的校验和](/docs/terraform/registry#验证某个版本的校验和)。
 
 ## 连接自托管 OneUptime
 

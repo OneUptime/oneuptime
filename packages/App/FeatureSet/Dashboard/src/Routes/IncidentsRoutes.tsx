@@ -41,6 +41,7 @@ import IncidentInternalNote from "../Pages/Incidents/View/InternalNote";
 import IncidentPublicNote from "../Pages/Incidents/View/PublicNote";
 import UnresolvedIncidents from "../Pages/Incidents/Unresolved";
 import IncidentPostmortems from "../Pages/Incidents/Postmortems";
+import IncidentActionItems from "../Pages/Incidents/ActionItems";
 import IncidentViewCustomFields from "../Pages/Incidents/View/CustomFields";
 import IncidentViewOwner from "../Pages/Incidents/View/Owners";
 
@@ -58,25 +59,16 @@ import IncidentCreate from "../Pages/Incidents/Create";
 import RemountOnAddressChange from "../Components/CreateFromRecord/RemountOnAddressChange";
 
 // Settings Pages
-import IncidentSettingsState from "../Pages/Incidents/Settings/IncidentState";
-
-import IncidentSettingsSeverity from "../Pages/Incidents/Settings/IncidentSeverity";
-
-import IncidentSettingsTemplates from "../Pages/Incidents/Settings/IncidentTemplates";
+import IncidentRulesHub from "../Pages/Incidents/Settings/IncidentRulesHub";
+import IncidentLifecycleSettings from "../Pages/Incidents/Settings/IncidentLifecycleSettings";
+import IncidentTemplatesAndNotesSettings from "../Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings";
+import IncidentFieldsAndWorkflowSettings from "../Pages/Incidents/Settings/IncidentFieldsAndWorkflowSettings";
 
 import IncidentSettingsTemplatesView from "../Pages/Incidents/Settings/IncidentTemplatesView";
 
-import IncidentSettingsNoteTemplates from "../Pages/Incidents/Settings/IncidentNoteTemplates";
-
 import IncidentSettingsNoteTemplatesView from "../Pages/Incidents/Settings/IncidentNoteTemplateView";
 
-import IncidentSettingsPostmortemTemplates from "../Pages/Incidents/Settings/IncidentPostmortemTemplates";
-
 import IncidentSettingsPostmortemTemplatesView from "../Pages/Incidents/Settings/IncidentPostmortemTemplateView";
-
-import IncidentSettingsPostmortemStatuses from "../Pages/Incidents/Settings/IncidentPostmortemStatuses";
-
-import IncidentSettingsCustomFields from "../Pages/Incidents/Settings/IncidentCustomFields";
 
 import IncidentSettingsGroupingRules from "../Pages/Incidents/Settings/IncidentGroupingRules";
 
@@ -93,21 +85,15 @@ import IncidentSettingsSlaRules from "../Pages/Incidents/Settings/IncidentSlaRul
 
 import IncidentSettingsReminderRules from "../Pages/Incidents/Settings/IncidentReminderRules";
 
-import IncidentSettingsRoles from "../Pages/Incidents/Settings/IncidentRoles";
-
-import IncidentSettingsMeasurements from "../Pages/Incidents/Settings/IncidentMeasurements";
-
-import IncidentSettingsLinkedAlerts from "../Pages/Incidents/Settings/IncidentLinkedAlertsSettings";
-
-import IncidentSettingsEpisodeMembership from "../Pages/Incidents/Settings/IncidentEpisodeMembershipSettings";
-
 import IncidentSettingsNumbering from "../Pages/Incidents/Settings/IncidentNumbering";
+import IncidentSettingsRetention from "../Pages/Incidents/Settings/IncidentRetentionSettings";
 import MovedNumberPrefixPageRedirect from "../Components/NumberPrefix/MovedNumberPrefixPageRedirect";
 import {
   MORE_SETTINGS_PATH,
   NUMBER_PREFIX_PATH,
 } from "../Components/NumberPrefix/NumberPrefixSettings";
 import IncidentSettingsAI from "../Pages/Incidents/Settings/IncidentAISettings";
+import IncidentRulesAuditLogs from "../Pages/Incidents/Settings/IncidentRulesAuditLogs";
 import IncidentAIInsights from "../Pages/Incidents/AI/Insights";
 import IncidentAILogs from "../Pages/Incidents/AI/Logs";
 
@@ -300,6 +286,16 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={IncidentsRoutePath[PageMap.INCIDENT_ACTION_ITEMS] || ""}
+          element={
+            <IncidentActionItems
+              {...props}
+              pageRoute={RouteMap[PageMap.INCIDENT_ACTION_ITEMS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
           path={
             IncidentsRoutePath[PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK] ||
             ""
@@ -379,11 +375,72 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
 
         {/* Settings Routes */}
         <PageRoute
+          path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ALL_RULES] || ""}
+          element={
+            <IncidentRulesHub
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_ALL_RULES] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_LIFECYCLE] || ""}
+          element={
+            <IncidentLifecycleSettings
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_LIFECYCLE] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            IncidentsRoutePath[
+              PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES
+            ] || ""
+          }
+          element={
+            <IncidentTemplatesAndNotesSettings
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            IncidentsRoutePath[
+              PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW
+            ] || ""
+          }
+          element={
+            <IncidentFieldsAndWorkflowSettings
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_STATE] || ""}
           element={
-            <IncidentSettingsState
+            <IncidentLifecycleSettings
               {...props}
               pageRoute={RouteMap[PageMap.INCIDENTS_SETTINGS_STATE] as Route}
+              initialTabName="Incident State"
             />
           }
         />
@@ -391,9 +448,10 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_SEVERITY] || ""}
           element={
-            <IncidentSettingsSeverity
+            <IncidentLifecycleSettings
               {...props}
               pageRoute={RouteMap[PageMap.INCIDENTS_SETTINGS_SEVERITY] as Route}
+              initialTabName="Incident Severity"
             />
           }
         />
@@ -401,11 +459,12 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_TEMPLATES] || ""}
           element={
-            <IncidentSettingsTemplates
+            <IncidentTemplatesAndNotesSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route
               }
+              initialTabName="Incident Templates"
             />
           }
         />
@@ -429,11 +488,12 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES] || ""
           }
           element={
-            <IncidentSettingsNoteTemplates
+            <IncidentTemplatesAndNotesSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES] as Route
               }
+              initialTabName="Note Templates"
             />
           }
         />
@@ -463,13 +523,14 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             ] || ""
           }
           element={
-            <IncidentSettingsPostmortemTemplates
+            <IncidentTemplatesAndNotesSettings
               {...props}
               pageRoute={
                 RouteMap[
                   PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES
                 ] as Route
               }
+              initialTabName="Postmortem Templates"
             />
           }
         />
@@ -499,13 +560,14 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             ] || ""
           }
           element={
-            <IncidentSettingsPostmortemStatuses
+            <IncidentTemplatesAndNotesSettings
               {...props}
               pageRoute={
                 RouteMap[
                   PageMap.INCIDENTS_SETTINGS_POSTMORTEM_STATUSES
                 ] as Route
               }
+              initialTabName="Postmortem Statuses"
             />
           }
         />
@@ -515,11 +577,12 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_CUSTOM_FIELDS] || ""
           }
           element={
-            <IncidentSettingsCustomFields
+            <IncidentFieldsAndWorkflowSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_CUSTOM_FIELDS] as Route
               }
+              initialTabName="Custom Fields"
             />
           }
         />
@@ -732,11 +795,27 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={
+            IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] ||
+            ""
+          }
+          element={
+            <IncidentRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ROLES] || ""}
           element={
-            <IncidentSettingsRoles
+            <IncidentFieldsAndWorkflowSettings
               {...props}
               pageRoute={RouteMap[PageMap.INCIDENTS_SETTINGS_ROLES] as Route}
+              initialTabName="Incident Roles"
             />
           }
         />
@@ -746,11 +825,12 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_MEASUREMENTS] || ""
           }
           element={
-            <IncidentSettingsMeasurements
+            <IncidentFieldsAndWorkflowSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_MEASUREMENTS] as Route
               }
+              initialTabName="Measurements"
             />
           }
         />
@@ -760,11 +840,50 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS] || ""
           }
           element={
-            <IncidentSettingsLinkedAlerts
+            <IncidentFieldsAndWorkflowSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS] as Route
               }
+              initialTabName="Linked Alerts"
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            IncidentsRoutePath[
+              PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
+            ] || ""
+          }
+          element={
+            <IncidentTemplatesAndNotesSettings
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
+                ] as Route
+              }
+              initialTabName="Public Note Approval"
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            IncidentsRoutePath[
+              PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS
+            ] || ""
+          }
+          element={
+            <IncidentTemplatesAndNotesSettings
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS
+                ] as Route
+              }
+              initialTabName="Subscriber Notifications"
             />
           }
         />
@@ -775,11 +894,27 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
             ""
           }
           element={
-            <IncidentSettingsEpisodeMembership
+            <IncidentFieldsAndWorkflowSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP] as Route
               }
+              initialTabName="Episode Membership"
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] || ""
+          }
+          element={
+            <IncidentFieldsAndWorkflowSettings
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] as Route
+              }
+              initialTabName="On-Call Policy"
             />
           }
         />
@@ -791,6 +926,18 @@ const IncidentsRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.INCIDENTS_SETTINGS_NUMBERING] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_RETENTION] || ""}
+          element={
+            <IncidentSettingsRetention
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.INCIDENTS_SETTINGS_RETENTION] as Route
               }
             />
           }

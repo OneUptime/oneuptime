@@ -3,7 +3,7 @@
 Envie os problemas do [Zabbix](https://www.zabbix.com) para o OneUptime, para que cada problema vire um incidente que chama a sua equipe de plantão e seja resolvido quando o Zabbix se recuperar. Modelos de workflow prontos mantêm os dois lados em sincronia: o que as pessoas fazem no Zabbix é anotado no incidente, e confirmar ou resolver o incidente confirma ou fecha o problema no Zabbix. O Zabbix envia cada problema por um tipo de mídia webhook, então não há nada a instalar em nenhum dos lados.
 
 :::cards
-- [Escolher como o OneUptime recebe os problemas](#escolher-como-o-oneuptime-recebe-os-problemas): Modelos de workflow ou um monitor Incoming Request.
+- [Escolher como o OneUptime recebe os problemas](#escolher-como-o-oneuptime-recebe-os-problemas): Modelos de workflow ou um monitor de requisições recebidas.
 - [Começar pelos modelos](#começar-pelos-modelos): Seis modelos, o que fazem e o que pedem.
 - [Configurar o Zabbix](#configurar-o-zabbix): Um tipo de mídia, um usuário e uma ação.
 - [Solução de problemas](#solução-de-problemas): Quando os problemas não chegam ou os incidentes ficam abertos.
@@ -37,7 +37,7 @@ Configure o OneUptime primeiro: ele fornece a URL para a qual o Zabbix envia.
 | Forma | Use quando |
 | --- | --- |
 | Os modelos de workflow (recomendados) | Você quer cada problema como um incidente ou um alerta na gravidade do Zabbix, com o plantão chamado para High e Disaster, resolvido na recuperação, com o que as pessoas fazem no Zabbix anotado nele, e o Zabbix confirmado ou fechado a partir do OneUptime. |
-| Um monitor Incoming Request | Você quer incidentes sem um workflow, em qualquer plano, e um monitor cujo status acompanha o Zabbix. Nada volta para o Zabbix. |
+| Um monitor de requisições recebidas | Você quer incidentes sem um workflow, em qualquer plano, e um monitor cujo status acompanha o Zabbix. Nada volta para o Zabbix. |
 
 Os dois recebem o mesmo JSON do mesmo tipo de mídia, então você pode começar com um e trocar depois mudando uma única URL no Zabbix.
 
@@ -60,14 +60,14 @@ Comece por **Declare an incident for each Zabbix problem**, ou por **Create an a
 
 ### O que os modelos pedem
 
-- **Zabbix URL**: o endereço em que você abre o Zabbix, como `https://zabbix.example.com`, ou `https://example.com/zabbix` quando o Zabbix roda sob um caminho. Os links para um problema vão para lá, e os modelos que chamam o Zabbix enviam as requisições para o `api_jsonrpc.php` dele. O campo recusa o endereço de uma página dentro do Zabbix.
+- **URL do Zabbix**: o endereço em que você abre o Zabbix, como `https://zabbix.example.com`, ou `https://example.com/zabbix` quando o Zabbix roda sob um caminho. Os links para um problema vão para lá, e os modelos que chamam o Zabbix enviam as requisições para o `api_jsonrpc.php` dele. O campo recusa o endereço de uma página dentro do Zabbix.
 - **Zabbix API Token**: um token de API do usuário do Zabbix com o qual o workflow age. [Criar o token de API](#criar-o-token-de-api) mostra como. Ele é salvo como variável secreta e só é enviado ao Zabbix: no cabeçalho `Authorization`, ou no corpo da requisição no Zabbix 6.0.
 
 ### Receber problemas com o modelo
 
 :::steps
 1. Vá para **Fluxos de trabalho** e clique em **Criar fluxo de trabalho**. Em **Ou começar a partir de um modelo**, escolha **Zabbix** na lista de categorias, clique em **Declare an incident for each Zabbix problem** e depois em **Usar este modelo**.
-2. Preencha **Zabbix URL**. Em **Who to page for High and Disaster problems**, escolha as políticas de plantão a acionar, ou nenhuma para não acionar ninguém, e clique em **Criar fluxo de trabalho**. O workflow abre no **Construtor**, desativado.
+2. Preencha **URL do Zabbix**. Em **Who to page for High and Disaster problems**, escolha as políticas de plantão a acionar, ou nenhuma para não acionar ninguém, e clique em **Criar fluxo de trabalho**. O workflow abre no **Construtor**, desativado.
 3. Clique no gatilho **Webhook**, depois em **Copiar URL**, e guarde a URL para o Zabbix.
 4. Ative **Habilitado** no topo do **Construtor**. Um workflow desativado responde ao Zabbix com `400`.
 :::
@@ -76,7 +76,7 @@ Depois [configure o Zabbix](#configurar-o-zabbix) para enviar os problemas dele 
 
 ### O que o workflow faz
 
-Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` lê o `event` que o tipo de mídia envia, e **Incident From Another Tool**, ou **Alert From Another Tool** no modelo de alertas, faz o que ele significa, pelo ID de evento do problema:
+Depois do gatilho **Webhook**, a etapa **Verificar com JavaScript** `read-event-1` lê o `event` que o tipo de mídia envia, e **Incidente de outra ferramenta**, ou **Alerta de outra ferramenta** no modelo de alertas, faz o que ele significa, pelo ID de evento do problema:
 
 | Evento | O que o workflow faz |
 | --- | --- |
@@ -84,7 +84,7 @@ Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` 
 | `recovery` | Resolve o incidente do problema, a menos que ele já esteja resolvido. O motivo fica na linha do tempo dele. |
 | `update` | Adiciona ao incidente, como nota privada, o que foi feito no Zabbix: quem fez, o que fez e o que escreveu. Quando a atualização confirmou o problema, também confirma o incidente, o que faz o plantão parar de escalá-lo. |
 
-Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **No**, e as **Etapas** da execução dizem por quê. Uma etapa que falha faz a execução falhar, e a entrada dela em **Etapas** diz por quê.
+Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **Não**, e as **Etapas** da execução dizem por quê. Uma etapa que falha faz a execução falhar, e a entrada dela em **Etapas** diz por quê.
 
 ### Gravidades
 
@@ -102,13 +102,13 @@ Em um projeto novo, o modelo mapeia as seis gravidades do Zabbix nestas gravidad
 Com gravidades próprias, Disaster e High vão para a sua mais grave, Average e Warning para a do meio, e Information e Not classified para a sua menos grave. O Zabbix numera as gravidades de 0 (Not classified) a 5 (Disaster), e o modelo lê o número, então renomear uma gravidade no Zabbix não muda nada.
 
 - Para mapear uma gravidade para uma das suas pelo nome, edite `SEVERITY_BY_NAME` na etapa `read-event-1`, como `{ 2: 'Minor Incident' }` para Warning.
-- Para chamar o plantão também para problemas Average, defina **Compare with** da etapa `if-page-1` **If / Else** como `3`.
+- Para chamar o plantão também para problemas Average, defina **Comparar com** da etapa `if-page-1` **Se / Senão** como `3`.
 
 ### Enviar confirmações e notas de volta ao Zabbix
 
 :::steps
 1. [Crie o token de API](#criar-o-token-de-api).
-2. Crie um workflow a partir de **Acknowledge or close the Zabbix problem with the incident**. Preencha **Zabbix URL** e **Zabbix API Token**, clique em **Criar fluxo de trabalho** e ative **Habilitado**.
+2. Crie um workflow a partir de **Acknowledge or close the Zabbix problem with the incident**. Preencha **URL do Zabbix** e **Zabbix API Token**, clique em **Criar fluxo de trabalho** e ative **Habilitado**.
 3. Se você também quer as notas no Zabbix, faça o mesmo com **Copy incident private notes to the Zabbix problem**.
 :::
 
@@ -126,16 +126,16 @@ O modelo de estado pergunta primeiro ao Zabbix sobre o problema, então um probl
 
 ### No Zabbix 6.0
 
-O Zabbix 6.0 lê o token de API do corpo da requisição, não do cabeçalho `Authorization`. Na etapa **Update Zabbix Problem** de cada modelo que chama o Zabbix, ative **Zabbix 6.0**, em **Mais campos**. O Zabbix 7.2 e posteriores recusam um token no corpo, então desative-o de novo quando atualizar.
+O Zabbix 6.0 lê o token de API do corpo da requisição, não do cabeçalho `Authorization`. Na etapa **Atualizar problema do Zabbix** de cada modelo que chama o Zabbix, ative **Zabbix 6.0**, em **Mais campos**. O Zabbix 7.2 e posteriores recusam um token no corpo, então desative-o de novo quando atualizar.
 
 ## Receber problemas com um monitor
 
-Um [monitor Incoming Request](/docs/monitor/incoming-request-monitor) fornece uma URL, e os critérios dele decidem o que cada requisição faz.
+Um [monitor de requisições recebidas](/docs/monitor/incoming-request-monitor) fornece uma URL, e os critérios dele decidem o que cada requisição faz.
 
 :::steps
 ### Criar o monitor
 
-Vá para **Monitores** e clique em **Criar monitor**. Escolha **Incoming Request** em **Tipo de monitor**, dê o nome `Zabbix` e clique em **Próximo**.
+Vá para **Monitores** e clique em **Criar monitor**. Escolha **Requisição recebida** em **Tipo de monitor**, dê o nome `Zabbix` e clique em **Próximo**.
 
 ### Declarar um incidente para cada problema
 
@@ -148,13 +148,13 @@ Na etapa **Critérios**, abra o primeiro critério, o que marca o monitor como o
 
 ### Abrir um incidente por problema
 
-No mesmo critério, abra **Configurações** e ative **Group incidents and alerts by a payload field**. Preencha como abaixo, para que cada problema tenha o seu próprio incidente e a recuperação dele o resolva:
+No mesmo critério, abra **Configurações** e ative **Agrupar incidentes e alertas por um campo da carga útil**. Preencha como abaixo, para que cada problema tenha o seu próprio incidente e a recuperação dele o resolva:
 
 | Campo | Valor |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.event_id` |
-| **Field that signals recovery** | `requestBody.status` |
-| **Value that means recovered** | `0` |
+| **Abrir um incidente separado para cada…** | `requestBody.event_id` |
+| **Campo que sinaliza a recuperação** | `requestBody.status` |
+| **Valor que significa recuperado** | `0` |
 
 ### Colocar o monitor online de novo
 
@@ -293,7 +293,7 @@ Para enviar alguns problemas ao modelo de incidentes e outros ao modelo de alert
 ## Testar
 
 1. No Zabbix, abra **Alerts → Media types** e clique em **Test** ao lado de `OneUptime`. Informe a URL que você copiou e valores de exemplo como `event_id` `12345`, `event_name` `Test problem`, `host` `web-1`, `event_nseverity` `4` e `event_value` `1`. Clique em **Test**: o Zabbix mostra a resposta do script, `OK`, ou o erro que ele lançou.
-2. No OneUptime, abra **Registros → Execuções** do workflow e confira a execução, ou abra o monitor e verifique se um incidente foi aberto.
+2. No OneUptime, abra **Execuções** do workflow e confira a execução, ou abra o monitor e verifique se um incidente foi aberto.
 3. Teste de novo com `event_value` `0` e o mesmo `event_id`. O incidente é resolvido.
 
 Depois deixe um trigger real disparar, por exemplo baixando um limite por um momento, e veja o problema chegar. Para testar uma atualização, confirme o problema no Zabbix com uma mensagem: o incidente recebe uma nota privada e é confirmado.
@@ -320,12 +320,12 @@ Abra o tipo de mídia e use **Test**: o Zabbix mostra o resultado do script ou o
 
 :::details Os incidentes abrem, mas nunca são resolvidos
 - A ação precisa de **Recovery operations**, ou o Zabbix nunca envia a recuperação.
-- Com o modelo, abra **Registros → Execuções** do workflow e a execução da recuperação: a última etapa dela diz por quê. Uma recuperação de um problema que não abriu nenhum incidente não muda nada.
-- Com o monitor, o incidente do critério precisa de **Resolver incidente automaticamente**, em **Mais campos**. **Field that signals recovery** deve ser `requestBody.status`, e **Value that means recovered** exatamente `0`.
+- Com o modelo, abra **Execuções** do workflow e a execução da recuperação: a última etapa dela diz por quê. Uma recuperação de um problema que não abriu nenhum incidente não muda nada.
+- Com o monitor, o incidente do critério precisa de **Resolver incidente automaticamente**, em **Mais campos**. **Campo que sinaliza a recuperação** deve ser `requestBody.status`, e **Valor que significa recuperado** exatamente `0`.
 :::
 
 :::details O problema do Zabbix não é confirmado nem fechado
-Abra a execução do modelo de estado em **Registros → Execuções**: a última etapa dela diz o que o Zabbix respondeu.
+Abra a execução do modelo de estado em **Execuções**: a última etapa dela diz o que o Zabbix respondeu.
 
 - `Not authorized`: o token de API está errado, expirado ou desativado, ou o Zabbix é anterior ao 6.4 (veja [No Zabbix 6.0](#no-zabbix-60)).
 - `Cannot close problem: trigger does not allow manual closing`: ative **Allow manual close** no trigger. O modelo já confirma esses problemas em vez de fechá-los.
@@ -334,7 +334,7 @@ Abra a execução do modelo de estado em **Registros → Execuções**: a últim
 :::
 
 :::details O incidente mostra uma referência em vez de um valor
-Uma referência a um campo que a requisição não tem fica como foi escrita, com chaves e tudo, em vez de ser esvaziada. Verifique se o Zabbix envia `Content-Type: application/json` e se os nomes de campo que você usa (`name`, `host`, `severity`, `status`, `event_id`) correspondem ao payload do script. Para um workflow, abra a execução em **Registros → Execuções** e compare com o que o gatilho recebeu. Veja [Armadilhas](/docs/workflows/variables#armadilhas).
+Uma referência a um campo que a requisição não tem fica como foi escrita, com chaves e tudo, em vez de ser esvaziada. Verifique se o Zabbix envia `Content-Type: application/json` e se os nomes de campo que você usa (`name`, `host`, `severity`, `status`, `event_id`) correspondem ao payload do script. Para um workflow, abra a execução em **Execuções** e compare com o que o gatilho recebeu. Veja [Armadilhas](/docs/workflows/variables#armadilhas).
 :::
 
 :::details Cada problema chega duas vezes
@@ -344,7 +344,7 @@ Provavelmente a ação tem duas operações que enviam ao mesmo usuário, como u
 ## Segurança
 
 - **Trate a URL como uma senha.** Quem a tiver pode abrir incidentes. Se ela vazar, redefina-a: **Redefinir URL** no gatilho **Webhook** do workflow, ou **Redefinir chave secreta de requisição recebida** na página **Configurações** do monitor. Depois atualize **Send to** na mídia do usuário do Zabbix.
-- **Os links vão para o seu Zabbix.** O modelo aponta um problema no site que o **Zabbix URL** dele nomeia, diga o que disser uma requisição, e escreve o que o Zabbix enviou como texto.
+- **Os links vão para o seu Zabbix.** O modelo aponta um problema no site que o **URL do Zabbix** dele nomeia, diga o que disser uma requisição, e escreve o que o Zabbix enviou como texto.
 - **Limite o token de API ao que o workflow faz.** Ele é uma variável secreta, ocultada nos logs de execução e enviada só ao Zabbix, no cabeçalho `Authorization`, a menos que **Zabbix 6.0** esteja ativado. Dê ao usuário dele uma função sem nada além das ações acima, e exclua o token em **Users → API tokens** se ele vazar.
 - **Envie só o que precisa de um incidente.** Use as condições da ação, ou as gravidades da mídia do usuário, para deixar no Zabbix os problemas de baixa gravidade.
 - **Auto-hospedado?** Deixe o seu servidor Zabbix alcançar o seu OneUptime por HTTPS através do firewall. Para chamar um Zabbix em uma rede privada, o workflow precisa de [acesso de rede de saída](/docs/workflows/configuration#acesso-de-rede-para-fora).

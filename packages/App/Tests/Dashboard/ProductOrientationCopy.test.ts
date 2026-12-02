@@ -4,8 +4,9 @@ import path from "path";
 
 /*
  * The copy that orients a new user in a very large product: what each item in
- * the Products menu is for, what each core list page holds, the Home
- * "How OneUptime works" strip and the Getting Started checklist.
+ * the Products menu is for, what each core list page holds, the "How
+ * OneUptime works" dialog, and the Getting Started checklist with the line
+ * under its steps that opens that dialog (#8995).
  *
  * Copy fails quietly. A locale missing a key shows English (or a raw key) to
  * that user, a rewritten English string silently orphans its translations,
@@ -25,6 +26,33 @@ const DASHBOARD_SRC: string = path.join(
   "src",
 );
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
+
+/*
+ * The words a language writes as English writes them, on purpose: Danish
+ * and Norwegian "Start" (the next quickstart step's button) is the right
+ * word, recorded on the language's same-as-English list
+ * (i18n/Progress/<code>.json) or the global one (i18n/SameAsEnglish.json),
+ * as the Dashboard's locale guard reads them.
+ */
+const I18N_DIR: string = path.join(DASHBOARD_SRC, "..", "i18n");
+
+const readSameAsEnglish: (code: string) => Set<string> = (
+  code: string,
+): Set<string> => {
+  const global: Array<string> = JSON.parse(
+    fs.readFileSync(path.join(I18N_DIR, "SameAsEnglish.json"), "utf8"),
+  ) as Array<string>;
+  const progressPath: string = path.join(I18N_DIR, "Progress", `${code}.json`);
+  const progress: { sameAsEnglish?: Array<string> } = fs.existsSync(
+    progressPath,
+  )
+    ? (JSON.parse(fs.readFileSync(progressPath, "utf8")) as {
+        sameAsEnglish?: Array<string>;
+      })
+    : {};
+
+  return new Set<string>([...global, ...(progress.sameAsEnglish || [])]);
+};
 
 type Locale = Record<string, unknown>;
 
@@ -87,6 +115,8 @@ const LITERAL_PATTERNS: Array<RegExp> = [
   new RegExp(`\\btitle=${STRING_LITERAL}`, "g"),
   new RegExp(`\\bdescription=${STRING_LITERAL}`, "g"),
   new RegExp(`HOW_IT_WORKS_\\w+: string =\\s*${STRING_LITERAL}`, "g"),
+  // The Welcome checklist's catalog marks its words for translation (#6803).
+  new RegExp(`\\btranslationKey\\(\\s*${STRING_LITERAL}`, "g"),
 ];
 
 const uiLiterals: (source: string) => Array<string> = (
@@ -121,6 +151,9 @@ const NAV_DESCRIPTION_KEYS: Array<string> = [
 const COGNATE_KEYS: Array<string> = [
   "navbar.categories.infrastructure",
   "help.documentation",
+  "help.quickstart",
+  "help.glossary",
+  "help.howOneUptimeWorks",
 ];
 
 // The core list pages and the file holding each one's card description.
@@ -149,8 +182,8 @@ const cardDescription: (source: string) => string = (
 };
 
 describe("the locale files", () => {
-  test("all 17 are present", () => {
-    expect(localeFiles).toHaveLength(17);
+  test("all 18 are present", () => {
+    expect(localeFiles).toHaveLength(18);
   });
 
   test("the navbar and help sections have the same keys in the same order everywhere", () => {
@@ -297,7 +330,11 @@ describe("core list pages explain what they hold", () => {
 describe("Home orientation copy", () => {
   const FILES: Array<Array<string>> = [
     ["Components", "Home", "HowOneUptimeWorks.tsx"],
+    // How OneUptime works, the dialog Help, Home and Search open (#8891).
+    ["Components", "Home", "HowOneUptimeWorksDialog.tsx"],
+    ["Components", "Home", "HowOneUptimeWorksOverview.tsx"],
     ["Components", "Home", "GettingStarted.tsx"],
+    ["Components", "Home", "WelcomeChecklist", "WelcomeChecklistCatalog.ts"],
   ];
 
   const literals: Array<string> = FILES.flatMap(
@@ -310,16 +347,55 @@ describe("Home orientation copy", () => {
     expect(literals).toEqual(
       expect.arrayContaining([
         "How OneUptime works",
-        "Incidents & Alerts",
-        "Pages the right person, and escalates if nobody answers.",
         "Welcome to OneUptime 👋",
-        "Dismiss",
+        "Hide",
         "steps completed",
         "Create your first monitor",
-        "Page the right person when an incident or alert opens. Until then, the project's owners get an email.",
+        "Page the right person when an incident or alert opens. Done when a test page is acknowledged. Until then, the Project Owners get an email.",
+        "What do you want to do first?",
+        "Know when my website or API is down",
+        "Back to setup",
+        // The dialog's overview: its line, its first section and its steps.
+        "Everything OneUptime does, and how it fits together.",
+        "How it fits together",
+        "Detect",
+        "Respond",
+        "Communicate",
+        "Improve",
+        "Open an incident when users are affected, or an alert for your team, and page whoever is on call.",
+        "The servers, containers, clusters, storage and networks you run yourself.",
+        "Next: {{section}}",
+        "Products",
       ]),
     );
-    expect(literals.length).toBeGreaterThanOrEqual(23);
+    expect(literals.length).toBeGreaterThanOrEqual(70);
+  });
+
+  test("the checklist tells no story of its own: its strip's words are gone, and it opens the dialog", () => {
+    /*
+     * The checklist drew four numbered products, what fed them and a
+     * footnote, beside the dialog's four steps: two shapes of one story.
+     */
+    for (const strip of [
+      "Incidents & Alerts",
+      "Pages the right person, and escalates if nobody answers.",
+      "That is the core. Logs, metrics, traces, infrastructure and everything else are optional — find them under Products when you need them.",
+    ]) {
+      expect(literals).not.toContain(strip);
+    }
+
+    const checklist: string = readSource(
+      "Components",
+      "Home",
+      "GettingStarted.tsx",
+    );
+    expect(checklist).toContain(
+      "openHowOneUptimeWorks(HowOneUptimeWorksOpenedFrom.WelcomeChecklist);",
+    );
+    expect(checklist).toContain(
+      "translator.translateText(HOW_ONEUPTIME_WORKS_DESCRIPTION)",
+    );
+    expect(checklist).not.toContain("<HowOneUptimeWorks ");
   });
 
   test("every English literal is a key in en.json that maps to itself", () => {
@@ -329,28 +405,25 @@ describe("Home orientation copy", () => {
   });
 
   test.each(nonEnglish)("%s translates every Home literal", (code: string) => {
+    const sameAsEnglish: Set<string> = readSameAsEnglish(code);
+
     for (const literal of literals) {
       const value: unknown = locales[code]![literal];
       expect([literal, typeof value]).toEqual([literal, "string"]);
-      expect([literal, value]).not.toEqual([literal, literal]);
+
+      if (!sameAsEnglish.has(literal)) {
+        expect([literal, value]).not.toEqual([literal, literal]);
+      }
     }
   });
 
-  test.each(nonEnglish)(
-    "%s footnote names the Products menu by its translated label",
-    (code: string) => {
-      /*
-       * The footnote sends users to "Products"; in each language that has to
-       * be the word on the actual button, or they will not find it.
-       */
-      const footnote: string = locales[code]![
-        "That is the core. Logs, metrics, traces, infrastructure and everything else are optional — find them under Products when you need them."
-      ] as string;
-      const productsLabel: string = locales[code]!["Products"] as string;
-      expect(typeof productsLabel).toBe("string");
-      expect(footnote).toContain(productsLabel);
-    },
-  );
+  test("a literal a language writes as English is on that language's list, and nowhere else", () => {
+    // Danish and Norwegian say "Start" for Start; German says "Starten".
+    expect(readSameAsEnglish("da").has("Start")).toBe(true);
+    expect(readSameAsEnglish("no").has("Start")).toBe(true);
+    expect(readSameAsEnglish("de").has("Start")).toBe(false);
+    expect(locales["de"]!["Start"]).not.toBe("Start");
+  });
 });
 
 describe("Help menu", () => {
@@ -360,21 +433,89 @@ describe("Help menu", () => {
   );
 
   test("links to this instance's docs, not a hard-coded public URL", () => {
-    expect(source).toContain('import{DOCS_URL}from"Common/UI/Config";');
-    expect(source).toContain("url={URL.fromString(DOCS_URL.toString())}");
+    expect(source).toMatch(
+      /import\{[^}]*\bDOCS_URL\b[^}]*\}from"Common\/UI\/Config";/,
+    );
+    expect(source).toMatch(
+      /import\{[^}]*\bAPI_DOCS_URL\b[^}]*\}from"Common\/UI\/Config";/,
+    );
+    /*
+     * Help's entries are one list (useHelpEntries, #6816) that the header's
+     * menu and the phone's menu both draw, each entry by its url:
+     * Documentation is this instance's DOCS_URL, API Reference is this
+     * instance's API_DOCS_URL, and Quickstart, the Glossary and Which One Do I
+     * Use? are pages under DOCS_URL, in the reader's language.
+     */
+    expect(source).toMatch(
+      /id:"documentation",[^}]*url:URL\.fromString\(DOCS_URL\.toString\(\)\)/,
+    );
+    expect(source).toMatch(/id:"api-reference",[^}]*url:API_DOCS_URL/);
+    expect(source).toMatch(
+      /id:"quickstart",[^}]*url:URL\.fromString\(getDocsPageUrl\(QUICKSTART_DOCS_PAGE,language\)\)/,
+    );
+    expect(source).toMatch(
+      /id:"glossary",[^}]*url:URL\.fromString\(getDocsPageUrl\(GLOSSARY_INDEX_DOCS_PAGE,language\)\)/,
+    );
+    expect(source).toMatch(
+      /id:"which-one",[^}]*url:URL\.fromString\(getDocsPageUrl\(WHICH_ONE_DOCS_PAGE,language\)\)/,
+    );
+    expect(source).toContain("url={entry.url}");
     expect(source).not.toContain("oneuptime.com/docs");
+
+    // getDocsPageUrl puts the page under DOCS_URL too.
+    const glossary: string = fs
+      .readFileSync(
+        path.join(
+          __dirname,
+          "..",
+          "..",
+          "..",
+          "Common",
+          "UI",
+          "Utils",
+          "Glossary.ts",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, "");
+
+    expect(glossary).toContain('import{DOCS_URL}from"../Config";');
+    expect(glossary).toContain(
+      'return`${DOCS_URL.toString()}${docsPath.replace(/^\\/docs/,"")}`;',
+    );
+    expect(glossary).toContain(
+      "returntoDocsUrl(getDocsPagePath(page,language));",
+    );
+    expect(glossary).not.toContain("oneuptime.com/docs");
   });
 
-  test("the Documentation entry comes before every other entry", () => {
-    const docs: number = source.indexOf('t("help.documentation"');
-    expect(docs).toBeGreaterThan(-1);
+  test("the ways to learn come first: Quickstart, How OneUptime works, Glossary, Documentation", () => {
+    const learn: Array<number> = [
+      't("help.quickstart"',
+      't("help.howOneUptimeWorks"',
+      't("help.glossary"',
+      't("help.documentation"',
+    ].map((call: string): number => {
+      return source.indexOf(call);
+    });
+
+    for (const index of learn) {
+      expect(index).toBeGreaterThan(-1);
+    }
+    expect(
+      [...learn].sort((a: number, b: number): number => {
+        return a - b;
+      }),
+    ).toEqual(learn);
+
+    const lastLearn: number = learn[learn.length - 1]!;
     for (const other of [
       't("keyboardShortcuts.title"',
       't("help.supportEmail")',
       't("help.chatSlack")',
       't("help.requestDemo")',
     ]) {
-      expect(source.indexOf(other)).toBeGreaterThan(docs);
+      expect(source.indexOf(other)).toBeGreaterThan(lastLearn);
     }
   });
 });

@@ -87,6 +87,7 @@ import { MicrosoftTeamsHomeActionType } from "../../../../Server/Utils/Workspace
 import MicrosoftTeamsPage from "../../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsPage";
 import { WORKSPACE_HOME_TEXT } from "../../../../Server/Utils/Workspace/WorkspaceHome";
 import logger from "../../../../Server/Utils/Logger";
+import { everyServerProductIsOn } from "../../TestingUtils/ServerProductsOn";
 import OnCallDutyPolicySchedule from "../../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import User from "../../../../Models/DatabaseModels/User";
 import WorkspaceProjectAuthToken from "../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
@@ -411,6 +412,8 @@ beforeEach(() => {
   connector.posts.splice(0);
   connector.updates.splice(0);
   projectId = ObjectID.generate();
+  // A command asks what the server has switched off: every product is on.
+  everyServerProductIsOn();
 
   (MicrosoftTeamsUtil as unknown as CachedAdapterSlot).cachedAdapter =
     new CloudAdapter(new ConfigurationBotFrameworkAuthentication({}));
@@ -684,7 +687,8 @@ describe("incident and maintenance: the forms, with the title as typed", () => {
     ["create incident Checkout is down", "declare an incident", "incident"],
     [
       "maintenance Database upgrade",
-      "create a scheduled maintenance event",
+      // A maintenance event, as the model has named it since #6817.
+      "create a maintenance event",
       "maintenance",
     ],
   ])(
@@ -826,7 +830,7 @@ describe("oncall: who is on call right now, as a card that reads each moment in 
     const delivery: Delivery = await deliver(message("oncall"));
 
     expect(answerOf(delivery.posts[0])).toBe(
-      "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.",
+      "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.",
     );
     expect(findBy).not.toHaveBeenCalled();
   });
@@ -1057,7 +1061,7 @@ describe("the 'show' lists: read as the member who typed them, never as OneUptim
     const delivery: Delivery = await deliver(message("active incidents"));
 
     expect(answerOf(delivery.posts[0])).toBe(
-      "Your OneUptime account is not a member of this project. Ask a project admin to invite you, then try again.",
+      "Your OneUptime account is not a member of this project. Ask a Project Admin to invite you, then try again.",
     );
     expect(findBy).not.toHaveBeenCalled();
   });
@@ -1077,7 +1081,7 @@ describe("the 'show' lists: read as the member who typed them, never as OneUptim
     const delivery: Delivery = await deliver(message("show active incidents"));
 
     expect(answerOf(delivery.posts[0])).toBe(
-      "You do not have permission to see the incidents in this project. Ask a project admin for access to them.",
+      "You do not have permission to see the incidents in this project. Ask a Project Admin for access to them.",
     );
   });
 
@@ -1525,7 +1529,7 @@ describe("the welcome when the app is added", () => {
     const delivery: Delivery = await deliver(botAdded("groupChat"));
 
     expect(texts(delivery.posts[0])[1]).toBe(
-      "To get started, a project admin connects your organization in OneUptime, under **Project Settings → Workspace → Microsoft Teams**.",
+      "To get started, a Project Admin connects your organization in OneUptime, under **Project Settings → Workspace → Microsoft Teams**.",
     );
     expect(cardOf(delivery.posts[0])["actions"]).toEqual([
       {

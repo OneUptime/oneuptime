@@ -1,4 +1,6 @@
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -30,6 +32,8 @@ import {
 } from "../../Pages/OpenStack/Utils/OpenStackServices";
 import { OPENSTACK_QUIET_LABEL } from "./OpenStackStatus";
 import OpenStackStatusCell from "./OpenStackStatusCell";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatDurationInUnit } from "../../Utils/Milliseconds";
 
 /*
  * One OpenStack service in one region, in its own words: the API from Keystone's catalog
@@ -140,7 +144,7 @@ export const OpenStackWorkerRow: FunctionComponent<WorkerRowProps> = (
             </bdi>
             {zone ? (
               <>
-                {" · "}
+                <InlineSeparator />
                 <bdi>{zone}</bdi>
               </>
             ) : (
@@ -227,12 +231,13 @@ const OpenStackServiceGroupCard: FunctionComponent<ComponentProps> = (
               <bdi>{getOpenStackServiceTitle(group.service)}</bdi>
             </span>
             {props.backendName ? (
-              <span
-                data-testid="openstack-service-group-backend"
-                className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700"
-              >
-                <bdi>{props.backendName}</bdi>
-              </span>
+              <Pill
+                text={props.backendName}
+                isUserContent={true}
+                tone={PillTone.Neutral}
+                isDotHidden={true}
+                dataTestId="openstack-service-group-backend"
+              />
             ) : (
               <></>
             )}
@@ -271,9 +276,13 @@ const OpenStackServiceGroupCard: FunctionComponent<ComponentProps> = (
                 >
                   {seconds !== null
                     ? translator.translateTemplate("Collected in {{seconds}}", {
-                        seconds: `${translator.formatNumber(
-                          Math.round(seconds * 100) / 100,
-                        )} s`,
+                        // "1.25 s", "۱٫۲۵ ثانیه" (issue #8348).
+                        seconds: formatDurationInUnit(
+                          translator,
+                          seconds,
+                          "second",
+                          { decimals: 2, dropTrailingZeros: true },
+                        ),
                       })
                     : ""}
                 </div>

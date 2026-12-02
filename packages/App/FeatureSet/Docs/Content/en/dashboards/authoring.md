@@ -11,7 +11,7 @@ To create a dashboard, open **Products → Dashboards** and click **Create Dashb
 
 ## Before you begin
 
-Project owners and admins can create and edit every dashboard. Anyone else needs a team permission: `CreateDashboard` to create dashboards, and `EditDashboard` to change them. Project members and viewers can read dashboards without either. Someone who may not edit a dashboard still opens its **⋯** menu, where **Edit Dashboard** is locked and says which permission it needs.
+Project Owners and Project Admins can create and edit every dashboard. Anyone else needs a team permission: `CreateDashboard` to create dashboards, and `EditDashboard` to change them. Project Members and Viewers can read dashboards without either. Someone who may not edit a dashboard still opens its **⋯** menu, where **Edit Dashboard** is locked and says which permission it needs.
 
 ## Create a dashboard
 
@@ -37,11 +37,13 @@ The templates, by the category the picker lists them under:
 
 | Category | Templates |
 | --- | --- |
-| Monitoring & APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Monitoring & APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incident Response | Incident Dashboard, Alert Dashboard |
-| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructure | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Recommended** holds Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard and Metrics Dashboard. A template is a starting point, not a link: once the dashboard is created, change it as you like. Nothing updates it from the template later.
+
+Each infrastructure template shows only its own kind of resource, through its variable's [Resource Type](/docs/dashboards/variables#telemetry-attribute): a Docker Swarm Dashboard in a project with no swarm stays empty, and says so, rather than showing the containers and logs of everything else.
 
 ## Edit and save
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Your changes are yours alone until you save them. Nothing is saved while you edit, so other people keep seeing the dashboard as it was.
+Your changes are yours alone until you save them. Nothing is saved while you edit, so other people keep seeing the dashboard as it was. Once you change something, the toolbar says **Unsaved changes** where it said **Editing**.
 
 - **Save Changes** saves the widgets, their places and sizes, the variables, and the default time range and auto-refresh, all at once, and goes back to view mode. If the save is refused, for example because you lost the permission meanwhile, you stay in edit mode with your changes and the reason above the grid.
-- **Cancel** asks first, because it throws your changes away: **Discard Changes** goes back to the dashboard as it was saved, and **Keep Editing** returns to your work.
+- **Cancel** goes back to view mode. If you changed something, it asks first, because it throws your changes away: **Discard Changes** goes back to the dashboard as it was saved, and **Keep Editing** returns to your work.
+
+Leaving the dashboard with unsaved changes asks first too. A link in the side menu, the breadcrumbs or the top bar, or your browser's back and forward buttons, open **Leave without saving?** with three choices: **Save Changes** saves the dashboard and then goes on to the page you were opening, **Keep Editing** stays on the dashboard with your changes, and **Discard Changes** goes on without saving. If the save is refused, you stay on the dashboard, and the question says why. Closing or reloading the tab asks with your browser's own dialog. A dashboard you opened for editing and did not change asks nothing, and neither does one you just saved.
 
 While you edit, auto-refresh pauses, and a zoomed time range goes back to the range you picked.
 
@@ -76,7 +80,7 @@ Click it. The widget lands at the first free spot on the grid that fits it, and 
 
 ### Set what it shows
 
-The settings dialog shows a **Live Preview** of the widget above its settings, and the preview follows every change you make. Choose what the widget reads (a metric query, a filter, a text) and how it looks, then click **Done**.
+The settings dialog shows a **Live Preview** of the widget above its settings, and the preview follows every change you make. Choose what the widget reads (a metric query, a filter, a text) and how it looks, then click **Apply** to keep your changes or **Cancel** to discard edits to that widget.
 
 ### Put it in place
 
@@ -132,7 +136,13 @@ Zooming works in View mode only; in Edit mode dragging moves and resizes widgets
 
 ## Full screen
 
-**⋯ → Full Screen** shows the dashboard's widgets on the whole screen, for a wall display or a meeting. Press Esc to leave it.
+Full screen shows the dashboard alone, on the whole screen: its toolbar and its widgets, with no top bar, side menu or breadcrumbs around them. Everything works as it does on the dashboard's page, and for the same people: editing, adding and removing widgets, the time range, auto-refresh and variables.
+
+- **Full Screen**, the square button at the end of the dashboard's toolbar, or **⋯ → Full Screen**, shows the dashboard full screen. Your browser goes full screen too, where it allows it.
+- **Open in New Tab**, in the dashboard's **⋯** menu or in a row's **⋯** menu on the **Dashboards** list, opens the dashboard full screen in a tab of its own. In that tab, **Fill the Screen** puts your browser in full screen too.
+- **Exit Full Screen**, or Esc, goes back to the dashboard's page, and out of your browser's full screen too. After **Fill the Screen**, the first Esc leaves only your browser's full screen.
+
+A dashboard shown full screen has its own address, which ends in `?view=full-screen`: bookmark it, or open it on a wall screen, and the dashboard opens full screen. To show several dashboards one after another on a screen, use a [playlist](/docs/dashboards/playlists).
 
 ## Tips for dashboards that age well
 

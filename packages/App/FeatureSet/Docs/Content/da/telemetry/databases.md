@@ -19,7 +19,7 @@ De fleste databaser dukker op af sig selv. OneUptime samler hver database fra op
 | **Applikationsspor** | Instrumenterede applikationer (OpenTelemetry) | Forespørgsler fra applikationer: kaldrate, fejl, latenstid og de tjenester, der kalder den |
 | **Kubernetes** | [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) | Hvor den kører: pods, CPU og hukommelse samt podsenes logs |
 | **Docker / Podman** | [Docker-agenten](/docs/telemetry/docker-host) eller [Podman-agenten](/docs/telemetry/podman-host) | Hvor den kører: containerne, deres CPU og hukommelse samt deres logs |
-| **Database Agent** (en OpenTelemetry Collector) | [Database Agent](#database-agent) eller din egen collector | **Engine metrics**: forbindelser, gennemløb, cache-hitrate, låse, replikeringsforsinkelse, hukommelse, i det omfang motoren har dem (se [Hvad der indsamles](#hvad-der-indsamles)), plus valgfrie forespørgselsprøver, topforespørgsler og motorens logfil |
+| **Database Agent** (en OpenTelemetry Collector) | [Database Agent](#database-agent) eller din egen collector | **Motormetrikker**: forbindelser, gennemløb, cache-hitrate, låse, replikeringsforsinkelse, hukommelse, i det omfang motoren har dem (se [Hvad der indsamles](#hvad-der-indsamles)), plus valgfrie forespørgselsprøver, topforespørgsler og motorens logfil |
 
 ```mermaid title="Fire kilder, én databaseside"
 flowchart LR
@@ -31,7 +31,7 @@ flowchart LR
 
 Motormetrikker kommer altid kun fra en collector, der taler med selve databasen (eller, for en administreret clouddatabase, med udbyderens overvågnings-API). Traces og containerinventarer fortæller OneUptime, at en database findes, og hvordan den bruges, men ikke hvordan den har det indvendig; statussen **Motormetrikker** på hver database viser, om den del er forbundet.
 
-Du kan også tilføje en database manuelt: **Databaser → Opret Database** med dens motor, adresse og port. For et sundhedstjek fra en probe, der slet ikke kræver nogen agent, se [Databasetilstands-monitor](/docs/monitor/database-health-monitor).
+Du kan også tilføje en database manuelt: **Databaser → Opret Database** med dens motor, adresse og port. For et sundhedstjek fra en sonde, der slet ikke kræver nogen agent, se [Databasetilstands-monitor](/docs/monitor/database-health-monitor).
 
 ## Understøttede databaser
 
@@ -39,9 +39,9 @@ OneUptime kender motorerne nedenfor ved navn: den normaliserer det, instrumenter
 
 En **familie** er den motor, som en fork eller en protokolkompatibel motor nås igennem: klientbiblioteker kan ikke skelne MariaDB fra MySQL eller Valkey fra Redis, så et span siger `mysql` eller `redis`, mens et containerimage, et Helm-chart eller Database Agent nævner forken. Begge lander på den samme database, og databasen viser den mere specifikke motor, så snart dens containerimage, eller en kilde mindst lige så stærk som den bag dens nuværende motor, nævner den (se [Hvilken motor en database viser](#hvilken-motor-en-database-viser)).
 
-**Oprettet fra traces** angiver, om klientspans alene opretter en database med den motor (se [Fra applikationstraces](#fra-applikationstraces)): en administreret tjeneste, der nås via udbyderens delte API-vært, og en motor, der kører inde i din applikations proces, gør det aldrig. **Engine metrics** angiver, hvor motorens egne sundhedsmetrikker kommer fra: en konfiguration til Database Agent, en collector-contrib-receiver, du føjer til din egen collector, motorens eget Prometheus-endpoint (`:port/path`, scrapet med collectorens `prometheus`-receiver), cloududbyderens overvågnings-API eller intet indbygget. Fanen **Dokumentation** på hver database gør det til en færdig collectorkonfiguration til den database.
+**Oprettet fra traces** angiver, om klientspans alene opretter en database med den motor (se [Fra applikationstraces](#fra-applikationstraces)): en administreret tjeneste, der nås via udbyderens delte API-vært, og en motor, der kører inde i din applikations proces, gør det aldrig. **Motormetrikker** angiver, hvor motorens egne sundhedsmetrikker kommer fra: en konfiguration til Database Agent, en collector-contrib-receiver, du føjer til din egen collector, motorens eget Prometheus-endpoint (`:port/path`, scrapet med collectorens `prometheus`-receiver), cloududbyderens overvågnings-API eller intet indbygget. Fanen **Dokumentation** på hver database gør det til en færdig collectorkonfiguration til den database.
 
-| Motor | `db.system.name` | Standardport | Familie | Oprettet fra traces | Engine metrics |
+| Motor | `db.system.name` | Standardport | Familie | Oprettet fra traces | Motormetrikker |
 | --- | --- | --- | --- | --- | --- |
 | Actian Ingres | `actian.ingres` | — | — | Ja | Intet indbygget |
 | Actian Zen (Pervasive PSQL) | `pervasive` | 1583 | — | Ja | Intet indbygget |
@@ -180,7 +180,7 @@ Hvert 5. minut klassificeres containerne på hver forbundet Docker- eller Podman
 
 Agenten sender de etiketter med hver containers metrikker, når dens `otel-collector-config.yaml` kopierer dem (`container_labels_to_metric_labels`). En ældre Docker- eller Podman-agent gør det ikke: opdatér den, ellers er hver container sin egen database, også Testcontainers-kørsler og engangskørsler.
 
-I modsætning til Kubernetes læses en containers kommandolinje aldrig (agenterne sender den ikke, da den kan indeholde hemmeligheder), så en langvarig klient- eller fejlfindingscontainer fra et databaseimage (`sleep infinity`, en `psql`- eller `redis-cli`-løkke) bliver en database, når den har kørt i 10 minutter. Arkivér den for at afvise den: en database, som en person har arkiveret, forbliver arkiveret. Lader du den være, bliver den [arkiveret automatisk](#livscyklus-arkivering-og-opbevaring) 7 dage efter, at containeren stopper.
+I modsætning til Kubernetes læses en containers kommandolinje aldrig (agenterne sender den ikke, da den kan indeholde hemmeligheder), så en langvarig klient- eller fejlfindingscontainer fra et databaseimage (`sleep infinity`, en `psql`- eller `redis-cli`-løkke) bliver en database, når den har kørt i 10 minutter. Arkiver den for at afvise den: en database, som en person har arkiveret, forbliver arkiveret. Lader du den være, bliver den [arkiveret automatisk](#livscyklus-arkivering-og-opbevaring) 7 dage efter, at containeren stopper.
 
 Containernavne opløses kun inden for ét Docker-netværk, så disse databaser får **ingen** endpoints automatisk; deres side viser containernes egne metrikker og logs. For at knytte de forespørgsler, dine applikationer sender, til databasen skal du tilføje den adresse, de bruger, på fanen [Endpoints](#endpoints-og-reglen-om-én-ejer).
 
@@ -211,7 +211,7 @@ OneUptime Database Agent er en forudkonfigureret OpenTelemetry Collector til **P
 
 **Én agent overvåger én databaseserver.** Identiteten sættes på alt, hvad agenten sender, så kør én agent (én installationsmappe) pr. server og én pr. replika, hvis du vil have replikaer på deres egne sider.
 
-Agenten ligger i [mappen DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent): `docker-compose.yml`, én collectorkonfiguration pr. receiver (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` og en systemd-unit. En fork eller en kompatibel erstatning kører sin families konfiguration og rapporterer sit eget navn: `DATABASE_SYSTEM=mariadb` kører `configs/mysql.yaml`, og databasen vises som MariaDB.
+Agenten ligger i [mappen DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent): `docker-compose.yml`, én collectorkonfiguration pr. receiver (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` og en systemd-unit. En fork eller en kompatibel erstatning kører sin families konfiguration og rapporterer sit eget navn: `DATABASE_SYSTEM=mariadb` kører `configs/mysql.yaml`, og databasen vises som MariaDB.
 
 ### Før du begynder
 
@@ -330,7 +330,7 @@ Opret en `.env`-fil ved siden af dem (`chmod 600 .env`; den indeholder en adgang
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Efter den første indsamling vises databasen under **Databaser**, eller, hvis On
 | Variabel | Påkrævet | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | URL'en til din OneUptime-instans (for eksempel `https://oneuptime.com` eller din selvhostede vært) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Indtagelsesnøglen fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler** |
 | `DATABASE_SYSTEM` | Ja | Motoren, sat som `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` eller `memcached`. `install.sh` accepterer de sædvanlige stavemåder og henter den tilsvarende konfiguration |
 | `DATABASE_ENDPOINT` | Ja | `host:port`, som agenten forbinder til. Brug `host.docker.internal:<port>`, når agenten kører på databasemaskinen (se [Fejlfinding](#fejlfinding), hvis det afvises). For Elasticsearch / OpenSearch en URL: `http://host:9200`, eller `https://` til TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | Værten fra `DATABASE_ENDPOINT` for sig selv; SQL Server-receiveren tager vært og port hver for sig. `install.sh` skriver den |
@@ -397,7 +397,7 @@ Efter den første indsamling vises databasen under **Databaser**, eller, hvis On
 | Elasticsearch / OpenSearch | `elasticsearch`: klyngens sundhed, shards og ventende opgaver, dokumenter pr. node, operationer og deres tid, trådpuljer, caches, disk, JVM-heap og GC, størrelser og operationer pr. indeks | `jvm.memory.heap.utilization`, `elasticsearch.process.cpu.usage`, `elasticsearch.node.operations.current` | — |
 | Memcached | `memcached`: forbindelser, kommandoer, hits og misses, evictions, elementer, bytes, netværk, tråde, CPU (alle slået til som standard) | — | — |
 
-PostgreSQL-receiverens feature gate `postgresqlreceiver.preciselagmetrics`, der er slået til som standard, registrerer replikeringsforsinkelsen i tid som `postgresql.wal.delay` i stedet for `postgresql.wal.lag`, og den metrik er slået fra upstream; derfor slår agenten den til. Hver konfiguration angiver yderligere valgfrie metrikker i en kommentar; slå dem til på samme måde. Sektionen **Engine metrics** på en databases oversigt viser et udvalgt sæt for hver motor i denne tabel (for Elasticsearch / OpenSearch klyngens sundhed, noder, ikke-tildelte shards, ventende opgaver, JVM-heap, ledig disk, søgninger og indeksering; for Memcached forbindelser, hukommelse, elementer, get-hits og -misses, kommandoer og evictions), og fanen **Metrikker** har det hele. Dér viser en metrik, som oversigten viser, oversigtens værdi (dens serier kombineret på samme måde, en tæller som rate pr. sekund) med en billedtekst, der siger hvordan (_sum af serier_, _pr. sekund, alle serier_); hver anden række viser gennemsnittet af sine serier, og det gør hver række også, mens du filtrerer listen efter en attribut. MariaDB rapporterer `mysql.buffer_pool.limit` som buffer poolens antal sider i stedet for de bytes, receiveren angiver, så på en MariaDB-database læses den række og dens graf i sider. MariaDB har ingen `Innodb_rows_*`-statustællere, så receiveren sender ingen `mysql.row_operations` for den, og en MariaDB-oversigt har ingen graf **Rækkeoperationer**; **Handler-operationer** viser dens rækkelæsninger og -skrivninger.
+PostgreSQL-receiverens feature gate `postgresqlreceiver.preciselagmetrics`, der er slået til som standard, registrerer replikeringsforsinkelsen i tid som `postgresql.wal.delay` i stedet for `postgresql.wal.lag`, og den metrik er slået fra upstream; derfor slår agenten den til. Hver konfiguration angiver yderligere valgfrie metrikker i en kommentar; slå dem til på samme måde. Sektionen **Motormetrikker** på en databases oversigt viser et udvalgt sæt for hver motor i denne tabel (for Elasticsearch / OpenSearch klyngens sundhed, noder, ikke-tildelte shards, ventende opgaver, JVM-heap, ledig disk, søgninger og indeksering; for Memcached forbindelser, hukommelse, elementer, get-hits og -misses, kommandoer og evictions), og fanen **Metrikker** har det hele. Dér viser en metrik, som oversigten viser, oversigtens værdi (dens serier kombineret på samme måde, en tæller som rate pr. sekund) med en billedtekst, der siger hvordan (_sum af serier_, _pr. sekund, alle serier_); hver anden række viser gennemsnittet af sine serier, og det gør hver række også, mens du filtrerer listen efter en attribut. MariaDB rapporterer `mysql.buffer_pool.limit` som buffer poolens antal sider i stedet for de bytes, receiveren angiver, så på en MariaDB-database læses den række og dens graf i sider. MariaDB har ingen `Innodb_rows_*`-statustællere, så receiveren sender ingen `mysql.row_operations` for den, og en MariaDB-oversigt har ingen graf **Rækkeoperationer**; **Handler-operationer** viser dens rækkelæsninger og -skrivninger.
 
 PostgreSQL-konfigurationen stiller også selv serveren fire spørgsmål med collectorens `sqlquery`-receiver med samme interval: hvor længe den har kørt (`postgresql.uptime`, fra `pg_postmaster_start_time()`), alderen på dens ældste transaktions-id (`postgresql.xid.oldest_age`, den største `age(datfrozenxid)` i `pg_database`), hvor længe dens ældste åbne transaktion har været åben (`postgresql.transaction.longest_duration`), og hvor mange sessioner der venter på en lås (`postgresql.sessions.waiting_on_lock`), de to sidste fra `pg_stat_activity`. `postgresql`-receiveren rapporterer ingen af dem, og det er dem, der viser en genstart, en transaktion, der er blevet stående åben, en kø af låseventende og et nærmende wraparound af transaktions-id'erne: PostgreSQL holder op med at tage imod skrivninger nær en alder på 2,1 milliarder, så dens tilstand bør ses efter fra 1 milliard og er kritisk fra 1,5 milliarder. `pg_monitor` dækker dem. Forespørgslen forbinder med `DATABASE_TLS_SSLMODE` og kan ikke logge ind med en adgangskode, der indeholder et mellemrum (den sender det som `+`), hvilket `install.sh` advarer om. Med din egen collector skal du kopiere receiveren `sqlquery/oneuptime` fra `configs/postgresql.yaml` ind i dens `metrics`-pipeline.
 
@@ -454,8 +454,19 @@ Dens egne variabler, i samme `.env` (compose-filen sender dem kun til AI-agenten
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Et PEM-CA-bundt, monteret i containeren (se de udkommenterede `volumes` for `oneuptime-database-ai-agent`), som serverens certifikat verificeres mod, når `DATABASE_TLS_INSECURE=false` |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | collectorens identitet | Registrerer AI-agenten som en anden database end collectorens: dens id i OneUptime eller `<engine>\|<address>:<port>`. Lad den være tom |
 | `LOG_LEVEL` | `info` | AI-agentens logniveau: `debug`, `info`, `warn` eller `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lader agenten læse serverens databaser for Dataobservabilitet; alt andet lader det være slået fra |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | overvågningsloginnet | Det login, Dataobservabilitet læser kataloget med. Skrives, som det er: dets `$` fordobles ikke |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | Det logins adgangskode; sæt den i enkelte anførselstegn |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` kører intet datatjek: kun kataloget |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | katalogloginnet | Det login, datatjek læser rækker med |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | Det logins adgangskode; sæt den i enkelte anførselstegn |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` kører tjek af typen Brugerdefineret SQL og Fejlende rækker |
 
 Hvad den må køre, hvordan rettelser fungerer, og hvordan du fejlfinder den: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#databaseservere).
+
+### Dataobservabilitet via samme agent
+
+Den samme agent kan læse serverens PostgreSQL-, MySQL- og MariaDB-databaser for [Dataobservabilitet](/docs/data-observability/index): deres tabeller og kolonner, friskhed og volumen, skemaændringer og de tjek, du opsætter. Den læser skrivebeskyttet, med logins fra sit eget miljø og sætninger, den selv bygger, og sender ingen række og intet login tilbage. Den er slået fra, indtil du sætter `ONEUPTIME_DATA_OBSERVABILITY=true` i samme `.env`. [Forbind en database](/docs/data-observability/connect#via-en-database-agent) forklarer, hvordan du vælger agenten, og hvilke logins du skal give den.
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ Læg konfigurationen til din motor i et ConfigMap og hemmelighederne i et Secret
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ En receivers dokumentation angiver, hvad den kan rapportere, ikke hvad der ankom
 En monitor, du selv bygger, knytter sine alarmer og hændelser til en database, når den nævner databasen:
 
 - **Via id.** En **Metrikker**-monitor over en motormetrik, eller en **Protokoller**-monitor over dens forespørgselshændelser og logfil, der filtrerer på `oneuptime.database.server.id`, id'et på databasens fane **Dokumentation**. For at holde øje med mange databaser med én monitor skal du i stedet gruppere forespørgslen efter `oneuptime.database.server.id`: hver serie knyttes så til sin egen database og dæmpes kun af den databases planlagte vedligeholdelse.
-- **Via endpoint.** Monitorer for **Database Health** og **SQL Query** knyttes til den database, hvis endpoints omfatter den vært og port, de forbinder til (for en navngiven SQL Server-instans `host\instance`, dens vært og instans: driveren ignorerer porten for en navngiven instans og spørger SQL Browser om instansens egen), og det samme gør metrik- og **Spor**-monitorer, der filtrerer på `server.address`, med `server.port` eller ellers standardporten for den motor, som et filter på `db.system.name` eller en receivermetrik (`postgresql.backends`) nævner. En traces-monitor på de mislykkede kald til `orders-db.example.com` hører til den database. Adressen læses på samme måde som et spans, så et filter på `k8s.namespace.name` eller `k8s.cluster.name` ved siden af et klyngelokalt navn fuldender og kvalificerer det; en probe bærer ingen klynge, så den matcher kun et navn, der opløses inden for én klynge, så længe databasen også har det ukvalificeret (et projekt med én Kubernetes-klynge).
+- **Via endpoint.** Monitorer for **Databasesundhed** og **SQL-forespørgsel** knyttes til den database, hvis endpoints omfatter den vært og port, de forbinder til (for en navngiven SQL Server-instans `host\instance`, dens vært og instans: driveren ignorerer porten for en navngiven instans og spørger SQL Browser om instansens egen), og det samme gør metrik- og **Spor**-monitorer, der filtrerer på `server.address`, med `server.port` eller ellers standardporten for den motor, som et filter på `db.system.name` eller en receivermetrik (`postgresql.backends`) nævner. En traces-monitor på de mislykkede kald til `orders-db.example.com` hører til den database. Adressen læses på samme måde som et spans, så et filter på `k8s.namespace.name` eller `k8s.cluster.name` ved siden af et klyngelokalt navn fuldender og kvalificerer det; en sonde bærer ingen klynge, så den matcher kun et navn, der opløses inden for én klynge, så længe databasen også har det ukvalificeret (et projekt med én Kubernetes-klynge).
 
 Den hurtigste måde at bygge en på er fra selve grafen: en graf, der er åbnet fra databasens fane **Metrikker**, har **Opret monitor**, som åbner en ny metrikmonitor over den metrik (med grafens aggregering, attributfiltre og tidsinterval), filtreret på databasens `oneuptime.database.server.id`, så den hører til databasen fra starten. En udvalgt gauge, som grafen lægger sammen på tværs af serier (forbindelser pr. database, én agent pr. medlem af replica settet), bliver til en monitor, der alarmerer på hver serie (en monitor kan ikke lægge serier sammen), og en, hvis graf viser det højeste eller laveste af sine serier, læses med Max eller Min; en linje under knappen siger det. Knappen er deaktiveret og siger hvorfor for en kumulativ tæller (grafen viser dens rate, og en monitor har ingen rate) og for en metrik, der ikke bærer databasens id: `db.client.*`-metrikker fra de applikationer, der kalder den, eller CPU og hukommelse for de pods og containere, den kører som. Byg dem i stedet fra metrik-explorer.
 
@@ -682,13 +693,13 @@ Angiv kun de tællere, du alarmerer på: fra da af viser databasens grafer de me
 
 SQL Servers `sqlserver.*.rate`-metrikker (batchanmodninger, kompileringer, låseventetider, deadlocks) er forklædte tællere: via agentens direkte forbindelse bærer de tællerens total siden serverens start i stedet for en rate pr. sekund (kun Windows-ydelsestællere rapporterer raten), og `cumulativetodelta` lader dem være, fordi receiveren rapporterer dem som gauges. Alarmér i stedet på SQL Servers øjebliksværdier: blokerede sessioner, ventende hukommelsestildelinger, page life expectancy, buffercache-hitrate.
 
-For en probe, der tjekker en database uden nogen agent, se [Databasetilstands-monitor](/docs/monitor/database-health-monitor).
+For en sonde, der tjekker en database uden nogen agent, se [Databasetilstands-monitor](/docs/monitor/database-health-monitor).
 
 ## Livscyklus, arkivering og opbevaring
 
 - **Sidst set** opdateres af alle kilder, og mærket i en databases overskrift læser det: _Set for nylig_, så længe en kilde har set databasen inden for de seneste 30 minutter, _Ikke set for nylig_ derefter og _Aldrig set_, før nogen kilde har set den. Det siger intet om motormetrikker, som har deres egen status.
 - **Motormetrikker** viser _Forbundet_, så længe collectordata bliver ved med at komme, _Afbrudt_, når en collector, der har rapporteret, stopper i 15 minutter, og _Ikke forbundet_, når ingen Database Agent eller collector nogensinde har rapporteret. De 15 minutter er et minimum: OneUptime registrerer kun en collectors heartbeat cirka hvert 5. minut, mens data flyder, så den venter 7 minutter oveni, regnet fra det senest registrerede heartbeat, og tjekker hvert 5. minut; en collector, der stopper, viser _Afbrudt_ mellem 15 og cirka 27 minutter efter sit sidste datapunkt. Listens filter **Motormetrikker** tilbyder alle tre.
-- **Arkivér for at afvise.** At slette en fundet database fjerner den kun, indtil en kilde ser den igen: det næste span eller den næste pod bringer den tilbage som en ny database. For at afvise en for altid skal du **arkivere** den: en arkiveret database beholder sine endpoints, så alt, der matcher dem, forbliver knyttet til den arkiverede database i stedet for at oprette en ny.
+- **Arkiver for at afvise.** At slette en fundet database fjerner den kun, indtil en kilde ser den igen: det næste span eller den næste pod bringer den tilbage som en ny database. For at afvise en for altid skal du **arkivere** den: en arkiveret database beholder sine endpoints, så alt, der matcher dem, forbliver knyttet til den arkiverede database i stedet for at oprette en ny.
 - **Databaser oprettet til en klients port.** En database, som applikationstraces oprettede for en port fra 32768 og op (bortset fra dens motors standardport), slettes, ikke arkiveres, hvis ingen har investeret i den, omdøbt den, beskrevet den eller arkiveret eller gendannet den. Registreringen opretter dem ikke længere (se [Én database pr. forbindelse](#én-database-pr-forbindelse-hver-på-sin-egen-høje-port)), og en slettet kommer ikke tilbage.
 - **Automatisk arkivering.** En fundet database, som ingen kilde har set i 7 dage, arkiveres automatisk, medmindre nogen har investeret i den: etiketter eller ejere, som en person har tilføjet, en hændelse, alarm eller planlagt vedligeholdelse, et endpoint, som en person har tilføjet, eller en opbevaringsindstilling. Etiketter og ejere, som etiket- eller ejerregler eller `oneuptime.label.*`-attributter har tilknyttet af sig selv, tæller ikke (ellers ville en generel regel beholde hver database for evigt), før en person gemmer dem på databasen. Databaser i en Kubernetes-klynge eller på en Docker- eller Podman-vært, der selv er blevet stille, arkiveres ikke, mens den er tavs: en database tæller kun som uset, når den holdt op med at blive set et godt stykke tid før sin klynge eller vært.
 - **Gendannelse.** En automatisk arkiveret database gendannes automatisk, så snart en kilde ser den igen, undtagen databasen for en Kubernetes-, Docker- eller Podman-workload, som kun dens workload eller en collector bringer tilbage: applikationstraces, der stadig nævner dens Service, gendanner den ikke og tæller ikke som at se den (dens **Sidst set** flytter sig ikke). Databaser, du har oprettet, og databaser, som en person har arkiveret, arkiveres eller gendannes aldrig af registreringen. En database, som en person gendanner, forbliver gendannet i 30 dage (eller arkivvinduet, hvis det er længere), selv om intet ser den; fra dens næste observation gælder 7-dagesreglen igen.
@@ -703,7 +714,7 @@ Selvhostede installationer kan justere registreringen med disse miljøvariabler 
 | `DATABASE_SERVER_MIN_CALLS` | `10` | De forespørgsler, et endpoint skal have inden for det 15-minutters vindue, hver 10-minutters kørsel ser på, før traces opretter en database til det (forbindelsesspans som `pg.connect` tæller ikke) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, ikke-arkiverede fundne databaser, et projekt kan have, før traces, Kubernetes, Docker, Podman og collectorer holder op med at oprette nye. Kun databaser, der er oprettet manuelt, er undtaget; `0` slår automatisk oprettelse fra |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dage uden observation, før en urørt fundet database arkiveres (mindst 1) |
-| `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutters stilhed fra collectoren, før Engine metrics viser Afbrudt (mindst 10): mindst så længe efter de sidste data og op til cirka 12 minutter mere (se [Livscyklus](#livscyklus-arkivering-og-opbevaring)) |
+| `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutters stilhed fra collectoren, før Motormetrikker viser Afbrudt (mindst 10): mindst så længe efter de sidste data og op til cirka 12 minutter mere (se [Livscyklus](#livscyklus-arkivering-og-opbevaring)) |
 
 ## Fejlfinding
 
@@ -714,7 +725,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/troubleshoot.sh -o troub
 bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-database-agent
 ```
 
-Det tjekker containeren, identiteten i `.env`, databasens TCP-tilgængelighed fra agentens eget netværk, login-, rettigheds- og TLS-fejl i collectorens log (og navngiver enhver anden receiverfejl, det finder dér) og indtagelsesnøglen. Nøgletjekket er vigtigt: OneUptimes OTLP-endpoints afviser en forkert nøgle med `401` (`422` for en deaktiveret nøgle eller en browsernøgle), og collectoren kasserer hvert batch, den ikke kan levere, og logger én linje `Exporting failed` pr. batch, som er let at overse i receiverens output. Scriptet kalder `GET <url>/otlp/v1/validate`, som svarer `200` eller `401` direkte. Det kører sine prober fra et fastlåst curl-image og giver det nøglen via stdin, aldrig på en kommandolinje.
+Det tjekker containeren, identiteten i `.env`, databasens TCP-tilgængelighed fra agentens eget netværk, login-, rettigheds- og TLS-fejl i collectorens log (og navngiver enhver anden receiverfejl, det finder dér) og indtagelsesnøglen. Nøgletjekket er vigtigt: OneUptimes OTLP-endpoints afviser en forkert nøgle med `401` (`422` for en deaktiveret nøgle eller en browsernøgle), og collectoren kasserer hvert batch, den ikke kan levere, og logger én linje `Exporting failed` pr. batch, som er let at overse i receiverens output. Scriptet kalder `GET <url>/otlp/v1/validate`, som svarer `200` eller `401` direkte. Det kører sine tjek fra et fastlåst curl-image og giver det nøglen via stdin, aldrig på en kommandolinje.
 
 ### Agenten kører, men der vises ingen database
 
@@ -769,7 +780,7 @@ Klyngen skal være forbundet (med Kubernetes-agenten kørende), og en af databas
 
 Spannene mangler `db.system.name` / `db.system` eller `server.address`, eller de bruger en adresse, der ikke er et af databasens endpoints: sammenlign fanen **Endepunkter** med `server.address` på et span i explorer **Spor**, og tilføj det manglende alias.
 
-### Engine metrics viser Afbrudt eller Ikke forbundet
+### Motormetrikker viser Afbrudt eller Ikke forbundet
 
 _Ikke forbundet_: ingen Database Agent eller collector har nogensinde rapporteret for denne database; installér agenten fra dens fane **Dokumentation**. _Afbrudt_: en har rapporteret og har ikke sendt noget i mindst 15 minutter (se [Livscyklus](#livscyklus-arkivering-og-opbevaring)); kør [diagnosescriptet](#kør-først-diagnosescriptet), hvor den kører. Anbefalede monitorer vises på fanen **Anbefalinger**, når motorreceiverens egne metrikker er ankommet.
 
@@ -785,7 +796,7 @@ Monitoren nævner ikke databasen. Filtrér eller gruppér en metrik- eller logmo
 
 :::cards
 - [Metrik-monitor](/docs/monitor/metrics-monitor): Alarmér på en databases motormetrikker, filtreret på dens `oneuptime.database.server.id`.
-- [Databasetilstands-monitor](/docs/monitor/database-health-monitor): Tjek PostgreSQL, MySQL eller SQL Server fra en probe, uden agent.
+- [Databasetilstands-monitor](/docs/monitor/database-health-monitor): Tjek PostgreSQL, MySQL eller SQL Server fra en sonde, uden agent.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Instrumentér dine applikationer, så deres databasekald fylder **Forespørgsler fra applikationer**.
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Hvad database-AI-agenten må køre, og hvordan rettelser fungerer.
 :::

@@ -26,7 +26,7 @@ flowchart TB
 
 ## Antes de começar
 
-- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários e administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
+- **Um projeto do OneUptime e o direito de criar o que você traz.** Proprietários do projeto e Administradores do projeto podem trazer tudo. Outros papéis também podem executar uma importação e trazer os tipos de registro que podem criar. O resto aparece como não trazido, com o motivo.
 - **Um token de API do Grafana OnCall.** Use um token de API do OnCall, não o token de uma conta de serviço do Grafana. A importação nunca grava no Grafana OnCall. Exclua o token quando a importação terminar.
 - **A URL da API do OnCall.** As configurações do OnCall a mostram ao lado dos tokens de API. No Grafana Cloud ela se parece com `https://oncall-prod-us-central-0.grafana.net/oncall`. Na sua própria instalação, é o endereço do seu motor do OnCall.
 
@@ -56,9 +56,9 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | No Grafana OnCall | No OneUptime | Como |
 | --- | --- | --- |
 | Usuários | Membros do projeto | Associados pelo endereço de e-mail. Quem ainda não está no projeto é convidado para a equipe que você escolher. |
-| Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. |
-| Agendamentos | Agendamentos de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma passagem de turno e os mesmos horários de plantão, no fuso horário do agendamento, pertencente à equipe do agendamento. Uma rotação em uma camada superior continua tendo prioridade sobre as de baixo. |
-| Cadeias de escalonamento | Políticas de plantão | As etapas que notificam pessoas, uma equipe ou quem está de plantão em um agendamento viram regras de escalonamento, e uma etapa de espera vira a espera antes da próxima regra. Uma etapa que repete a cadeia vira as repetições da política. |
+| Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. Se duas equipes têm o mesmo nome, o segundo item vem com um número, por exemplo `Platform 2`, e o relatório diz o nome com que foi criado. |
+| Agendamentos | Agendamentos de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma passagem de turno e os mesmos horários de plantão, no fuso horário do agendamento, pertencente à equipe do agendamento. Uma rotação em uma camada superior continua tendo prioridade sobre as de baixo. Se dois agendamentos têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
+| Cadeias de escalonamento | Políticas de plantão | As etapas que notificam pessoas, uma equipe ou quem está de plantão em um agendamento viram regras de escalonamento, e uma etapa de espera vira a espera antes da próxima regra. Uma etapa que repete a cadeia vira as repetições da política. Se duas cadeias de escalonamento têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
 
 Rotações da mesma camada que estão de plantão ao mesmo tempo, e uma rotação que coloca várias pessoas de plantão juntas, viram, cada uma, um agendamento do OneUptime, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles.
 
@@ -77,7 +77,7 @@ Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 eq
 
 No OneUptime Cloud, registros que o seu plano não inclui aparecem como não trazidos, com o plano de que precisam.
 
-Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários e administradores do projeto veem o progresso e o relatório de cada importação.
+Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pode marcar itens e iniciá-la. Proprietários do projeto e Administradores do projeto veem o progresso e o relatório de cada importação.
 
 ## Conclua a troca
 
@@ -87,6 +87,9 @@ Abra cada agendamento em **Plantão** > **Agendamentos de plantão** e confira q
 
 ### Garanta que todos possam ser acionados
 As pessoas convidadas aceitam o convite e depois adicionam um número de telefone, um endereço de e-mail ou o aplicativo móvel para serem acionadas. **Plantão** > **Prontidão** mostra quem ainda não pode ser alcançado.
+
+### Enviar uma chamada de teste
+No relatório, selecione **Testar esta política** para acionar uma vez uma política que você trouxe, sem um incidente: cada mensagem diz TESTE. Se houver várias políticas, escolha uma primeiro.
 
 ### Continue seus números de incidente
 Se a sua equipe se refere aos incidentes pelo número, faça os do OneUptime começarem depois do seu último no Grafana OnCall: em **Incidentes** > **Configurações** > **Numeração**, defina **Próximo número de incidente** no cartão **Próximo número** como o número seguinte. Assim um número nunca indica dois incidentes diferentes.

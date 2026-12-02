@@ -1,11 +1,15 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatTilesSkeleton from "Common/UI/Components/Skeleton/StatTilesSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import Host from "Common/Models/DatabaseModels/Host";
 import Card from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import Route from "Common/Types/API/Route";
@@ -49,7 +53,7 @@ import {
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
 import { HOST_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/HostMetricDescriptions";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -81,6 +85,9 @@ import {
   translatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import HostServiceMonitorsCard from "../../../Components/Host/HostServiceMonitorsCard";
+import { HostServiceKind } from "../../../Utils/HostServiceMonitorPrefill";
 
 interface ServiceSample {
   time: Date;
@@ -139,8 +146,11 @@ interface StatTileProps {
   title: string;
   icon: IconProp;
   iconColor: keyof typeof colorClasses;
-  value: string | ReactElement;
+  // No reading is no value: the tile draws the figure's quiet dash (#8264).
+  value?: string | ReactElement | null | undefined;
   sublabel?: string | undefined;
+  // The sublabel is in the reader's words already: drawn as given.
+  isSublabelTranslated?: boolean | undefined;
   percent?: number | null | undefined;
   barClassName?: string | undefined;
   // What the tile shows, in an (i) tooltip beside the title.
@@ -162,11 +172,13 @@ const StatTile: FunctionComponent<StatTileProps> = (
   return (
     <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       <div className="flex items-center justify-between mb-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {translator.translateText(props.title)}
-          </span>
-          <InfoTooltip label={props.title} text={props.description} />
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={translator.translateText(props.title) || props.title}
+            label={props.title}
+            description={props.description}
+          />
         </div>
         <div
           className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -175,14 +187,16 @@ const StatTile: FunctionComponent<StatTileProps> = (
         </div>
       </div>
       <div className="text-2xl font-semibold text-gray-900 leading-none">
-        {props.value}
+        {getFigure(props.value)}
       </div>
       {props.sublabel ? (
         <div className="mt-1 text-xs text-gray-500">
-          {translator.translateText(props.sublabel)}
+          {props.isSublabelTranslated
+            ? props.sublabel
+            : translator.translateText(props.sublabel)}
         </div>
       ) : (
-        <div className="mt-1 text-xs text-gray-400">&nbsp;</div>
+        <div className="mt-1 text-xs text-gray-500">&nbsp;</div>
       )}
       {props.percent !== undefined && props.percent !== null && (
         <div className="mt-3 w-full bg-gray-100 rounded-full h-1.5">
@@ -653,16 +667,13 @@ const HostServiceView: FunctionComponent<
                     idx: number,
                   ): ReactElement => {
                     return (
-                      <span
+                      <Pill
                         key={`chip-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        <Icon
-                          icon={chip.icon}
-                          className="h-3 w-3 text-gray-500"
-                        />
-                        <span className="font-medium">{chip.label}</span>
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                      />
                     );
                   },
                 )}
@@ -678,7 +689,7 @@ const HostServiceView: FunctionComponent<
     if (isInitialLoading) {
       return (
         <div className="mb-6">
-          <PageLoader isVisible={true} />
+          <StatTilesSkeleton kind="golden" />
         </div>
       );
     }
@@ -718,13 +729,22 @@ const HostServiceView: FunctionComponent<
                 })
               : "no samples in range"
           }
+          // When it was read, worded here. Else English, looked up by the tile.
+          isSublabelTranslated={Boolean(identity.latestSampleAt)}
         />
         <StatTile
           title="Availability"
           description={HOST_METRIC_DESCRIPTIONS.serviceAvailability}
           icon={IconProp.ChartBar}
           iconColor="blue"
-          value={availability === null ? "—" : `${availability.toFixed(1)}%`}
+          value={
+            availability === null
+              ? undefined
+              : formatReaderFigure(availability, {
+                  decimals: 1,
+                  isPercent: true,
+                })
+          }
           sublabel={
             truncatedFrom
               ? translator.translatePlural(
@@ -734,7 +754,7 @@ const HostServiceView: FunctionComponent<
                       "running in {{active}} of {{count}} samples (capped)",
                   },
                   samples.length,
-                  { active: runningCount },
+                  { active: translator.formatNumber(runningCount) },
                 )
               : translator.translatePlural(
                   {
@@ -742,9 +762,11 @@ const HostServiceView: FunctionComponent<
                     other: "running in {{active}} of {{count}} samples",
                   },
                   samples.length,
-                  { active: runningCount },
+                  { active: translator.formatNumber(runningCount) },
                 )
           }
+          // A count of samples, worded here.
+          isSublabelTranslated={true}
           percent={availability}
           barClassName={
             availability === null
@@ -776,6 +798,8 @@ const HostServiceView: FunctionComponent<
                 )
               : "in selected range"
           }
+          // Since when, worded here. Else English, looked up by the tile.
+          isSublabelTranslated={Boolean(truncatedFrom)}
         />
       </div>
     );
@@ -850,14 +874,17 @@ const HostServiceView: FunctionComponent<
       <div className="group/zoomhint mb-6">
         <div className="mb-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1">
-              <h2 className="text-sm font-semibold text-gray-900">
-                {translator.translateText("Status timeline")}
+            <div className="flex min-w-0">
+              <h2 className="min-w-0 text-sm font-semibold text-gray-900">
+                <WordsWithInfoTooltip
+                  text={
+                    translator.translateText("Status timeline") ||
+                    "Status timeline"
+                  }
+                  label="Status timeline"
+                  description={HOST_METRIC_DESCRIPTIONS.serviceStatusTimeline}
+                />
               </h2>
-              <InfoTooltip
-                label="Status timeline"
-                text={HOST_METRIC_DESCRIPTIONS.serviceStatusTimeline}
-              />
             </div>
             <TimeRangeZoomHint revealOnHover={true} />
           </div>
@@ -909,9 +936,9 @@ const HostServiceView: FunctionComponent<
     const isListCapped: boolean = transitions.length > MAX_TRANSITIONS_SHOWN;
     const listValues: TemplateValues = {
       date: cappedSince,
-      limit: SAMPLE_FETCH_LIMIT,
-      shown: MAX_TRANSITIONS_SHOWN,
-      total: transitions.length,
+      limit: translator.formatNumber(SAMPLE_FETCH_LIMIT),
+      shown: translator.formatNumber(MAX_TRANSITIONS_SHOWN),
+      total: translator.formatNumber(transitions.length),
     };
     let transitionsDescription: string = "";
 
@@ -971,7 +998,7 @@ const HostServiceView: FunctionComponent<
                       />
                       <StatusPill code={transition.toCode} />
                     </span>
-                    <span className="ml-auto text-xs text-gray-400">
+                    <span className="ml-auto text-xs text-gray-500">
                       {OneUptimeDate.fromNow(transition.time)}
                     </span>
                   </div>
@@ -1007,7 +1034,7 @@ const HostServiceView: FunctionComponent<
   };
 
   if (isInitialLoading && !host) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error && !host) {
@@ -1020,10 +1047,31 @@ const HostServiceView: FunctionComponent<
    * double-click on it, or Reset zoom beside the hero's picker, puts the
    * range from before the zoom back.
    */
+  /*
+   * Issue #10296: under its status, the monitors that watch this service on
+   * this host, and Create Monitor - a Host monitor of this service, filled
+   * in, that opens an incident when it stops running.
+   */
+  const renderMonitors: () => ReactElement = (): ReactElement => {
+    if (!host?.hostIdentifier) {
+      return <Fragment />;
+    }
+
+    return (
+      <HostServiceMonitorsCard
+        kind={HostServiceKind.WindowsService}
+        serviceName={serviceName}
+        hostId={modelId}
+        hostIdentifier={host.hostIdentifier}
+      />
+    );
+  };
+
   return (
     <TimeRangeZoomScope timeRange={timeRange} onTimeRangeChange={setTimeRange}>
       {renderHero()}
       {renderSummaryTiles()}
+      {renderMonitors()}
       {renderStatusChart()}
       {renderTransitions()}
       {renderNoDataNote()}

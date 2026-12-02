@@ -1,0 +1,775 @@
+# twilio: the server's own Twilio account, set in the values instead of in
+# Admin Dashboard > Settings > Call and SMS (#7515), so a new cluster comes up
+# sending SMS and making calls with nothing to click. So:
+#   - with twilio.accountSid empty nothing is rendered: the account saved in
+#     the Admin Dashboard is the one that sends, as before, and no
+#     GLOBAL_TWILIO_ variable an operator sets with extraEnv is hidden
+#     (HelmChart/Tests/suites/twilio-environment.sh renders the whole chart
+#     to hold that byte for byte, and to check that no workload was missed);
+#   - with it set, every workload that runs the server's env helper
+#     (oneuptime.env.runtime) gets all six GLOBAL_TWILIO_ variables, which
+#     packages/Common/Types/CallAndSMS/ServerTwilioEnvironment.ts reads;
+#   - the auth token comes from twilio.authToken, or from the Secret
+#     twilio.existingSecret names - under authToken unless authTokenKey
+#     names another key - and then never as a plain value too;
+#   - a block nothing would read, an account without its token, and a token
+#     given both ways are refused, each saying what to change;
+#   - twilio.callVoice, the voice the server's calls speak with (#11064), is
+#     a setting of its own: GLOBAL_TWILIO_CALL_VOICE whenever it is set, with
+#     the account or without it, never counted among the values nothing
+#     reads, and only one of the voices OneUptime offers;
+#   - so is twilio.letProjectsChooseCallVoice, whether each project chooses
+#     its own call voice (#11462): GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+#     whenever it is true or false - false included - and nothing else.
+suite: Twilio account from the values
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  # ---------------------------------------------------------------------------
+  # app
+  # ---------------------------------------------------------------------------
+  - it: app renders no GLOBAL_TWILIO_ variable while twilio.accountSid is empty
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts: &noTwilioAsserts
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_ACCOUNT_SID")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_AUTH_TOKEN")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_USED_FOR")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_SMS_PHONE_NUMBERS")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_CALL_VOICE")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")]
+
+  - it: app treats an account SID of spaces as empty, and a Secret key name alone as nothing set
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: "   "
+        existingSecret:
+          authTokenKey: twilio-token
+    asserts: *noTwilioAsserts
+
+  - it: app renders nothing for twilio set to null, as helm upgrade --reuse-values from an older release has it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio: null
+    asserts: *noTwilioAsserts
+
+  - it: app gets the whole account from the values
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &fullAccount
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        authToken: "twilio auth: token #1"
+        usedFor: calls-and-sms
+        primaryPhoneNumber: "+14155550100"
+        secondaryPhoneNumbers: "+441234567890,+461234567890"
+        smsPhoneNumbers: "+14155550199"
+    asserts: &fullAccountAsserts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+            value: AC00000000000000000000000000000001
+      # Written quoted: the ': ' and the ' #' reach the app as they are.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+            value: "twilio auth: token #1"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_USED_FOR
+            value: calls-and-sms
+      # A string, with its +: never read as a number.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER
+            value: "+14155550100"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS
+            value: "+441234567890,+461234567890"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_SMS_PHONE_NUMBERS
+            value: "+14155550199"
+      # Each once.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+          any: true
+          count: 1
+
+  - it: app leaves the values it is not given empty, for the app to read as unset
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        authToken: twilio-auth-token
+        usedFor: sms-only
+        smsPhoneNumbers: "+14155550199"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_USED_FOR
+            value: sms-only
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER
+            value: null
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS
+            value: null
+
+  - it: app drops the whitespace around a value, as a token read from a file with its final newline has it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: " AC00000000000000000000000000000001\n"
+        authToken: "twilio-auth-token\n"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+            value: AC00000000000000000000000000000001
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+            value: twilio-auth-token
+
+  - it: app reads the auth token from the operator's Secret, and never as a plain value too
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &existingSecret
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        primaryPhoneNumber: "+14155550100"
+        existingSecret:
+          name: oneuptime-twilio
+    asserts: &existingSecretAsserts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-twilio
+                key: authToken
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+          any: true
+          count: 1
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_AUTH_TOKEN")].value
+      # The rest of the account stays in the values: none of it is secret.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+            value: AC00000000000000000000000000000001
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER
+            value: "+14155550100"
+
+  - it: app reads the key twilio.existingSecret.authTokenKey names
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        existingSecret:
+          name: oneuptime-twilio
+          authTokenKey: twilio-auth-token
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_AUTH_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-twilio
+                key: twilio-auth-token
+
+  - it: app reads the key authToken when twilio.existingSecret.authTokenKey is left empty
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        primaryPhoneNumber: "+14155550100"
+        existingSecret:
+          name: oneuptime-twilio
+          authTokenKey: ""
+    asserts: *existingSecretAsserts
+
+  # A render stops at the first template that fails, and helm-unittest
+  # reports the error of that template only. So each refusal leaves the app
+  # the only workload rendering oneuptime.env.runtime (nginx and the migrate
+  # Job render it by default); HelmChart/Tests/suites/twilio-environment.sh
+  # checks that helm template refuses the whole release.
+  - it: app refuses twilio values without twilio.accountSid, naming them
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        usedFor: sms-only
+        smsPhoneNumbers: "+14155550199"
+        existingSecret:
+          name: oneuptime-twilio
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "twilio.accountSid is empty, so OneUptime reads none of the other twilio values, and these are set: twilio.usedFor, twilio.smsPhoneNumbers, twilio.existingSecret.name. Set twilio.accountSid to send through that Twilio account, or clear them to set the account up in the Admin Dashboard."
+
+  - it: app refuses an auth token without twilio.accountSid, without printing it
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        authToken: twilio-auth-token
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "twilio.accountSid is empty, so OneUptime reads none of the other twilio values, and these are set: twilio.authToken. Set twilio.accountSid to send through that Twilio account, or clear them to set the account up in the Admin Dashboard."
+
+  - it: app refuses an account without its auth token
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        primaryPhoneNumber: "+14155550100"
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "twilio.accountSid is set, but twilio.authToken and twilio.existingSecret.name are empty: Twilio refuses the account without its auth token. Set twilio.authToken, or name the Secret that holds it in twilio.existingSecret.name."
+
+  - it: app refuses authToken and existingSecret together, and says which to clear
+    templates:
+      - templates/app.yaml
+    set:
+      twilio: &bothSet
+        accountSid: AC00000000000000000000000000000001
+        authToken: twilio-auth-token
+        existingSecret:
+          name: oneuptime-twilio
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts: &bothSetAsserts
+      - failedTemplate:
+          errorMessage: 'twilio.authToken and twilio.existingSecret.name are both set. Set one of them: to read the Twilio auth token from the Secret oneuptime-twilio, clear authToken (--set twilio.authToken="").'
+
+  # ---------------------------------------------------------------------------
+  # twilio.callVoice: the voice the server's calls speak with (#11064)
+  # ---------------------------------------------------------------------------
+  - it: app renders no GLOBAL_TWILIO_CALL_VOICE for an account without a voice
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: *fullAccount
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_CALL_VOICE")]
+
+  - it: app gets the call voice beside the account
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        authToken: twilio-auth-token
+        primaryPhoneNumber: "+14155550100"
+        callVoice: Polly.Joanna-Neural
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_CALL_VOICE
+            value: Polly.Joanna-Neural
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_CALL_VOICE
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+            value: AC00000000000000000000000000000001
+
+  - it: app gets the call voice without the account, and none of the account's variables
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &voiceOnly
+      twilio:
+        callVoice: Google.en-US-Neural2-J
+    asserts: &voiceOnlyAsserts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_CALL_VOICE
+            value: Google.en-US-Neural2-J
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_ACCOUNT_SID")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_AUTH_TOKEN")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_USED_FOR")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")]
+
+  - it: app renders nothing for a call voice left empty
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        callVoice: ""
+    asserts: *noTwilioAsserts
+
+  - it: app does not count the call voice among the values nothing reads without an account SID
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        usedFor: sms-only
+        callVoice: Polly.Amy-Neural
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "twilio.accountSid is empty, so OneUptime reads none of the other twilio values, and these are set: twilio.usedFor. Set twilio.accountSid to send through that Twilio account, or clear them to set the account up in the Admin Dashboard."
+
+  - it: refuses a voice OneUptime does not offer
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        callVoice: Polly.Joanna
+    asserts: &refusesCallVoice
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/twilio/callVoice': value must be one of <nil>, '', 'Polly.Joanna-Neural', 'Polly.Matthew-Neural', 'Polly.Amy-Neural', 'Polly.Brian-Neural', 'Google.en-US-Neural2-F', 'Google.en-US-Neural2-J'
+
+  - it: refuses a voice written in another case
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        callVoice: polly.joanna-neural
+    asserts: *refusesCallVoice
+
+  - it: refuses a Basic voice
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        callVoice: alice
+    asserts: *refusesCallVoice
+
+  - it: refuses a voice of another language, which calls choose themselves
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        callVoice: Polly.Vicki-Neural
+    asserts: *refusesCallVoice
+
+  # ---------------------------------------------------------------------------
+  # twilio.letProjectsChooseCallVoice: whether projects choose their call voice (#11462)
+  # ---------------------------------------------------------------------------
+  - it: app renders no GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE for an account without it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: *fullAccount
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")]
+
+  - it: app gets true beside the account, once
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        accountSid: AC00000000000000000000000000000001
+        authToken: twilio-auth-token
+        primaryPhoneNumber: "+14155550100"
+        letProjectsChooseCallVoice: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_ACCOUNT_SID
+            value: AC00000000000000000000000000000001
+
+  - it: app gets false too - as much the switch as true, never dropped as empty
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &switchOffOnly
+      twilio:
+        letProjectsChooseCallVoice: false
+    asserts: &switchOffOnlyAsserts
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+            value: "false"
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_ACCOUNT_SID")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_AUTH_TOKEN")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_CALL_VOICE")]
+
+  - it: app gets the switch without the account, beside the call voice, and none of the account's variables
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        callVoice: Polly.Brian-Neural
+        letProjectsChooseCallVoice: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_CALL_VOICE
+            value: Polly.Brian-Neural
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_ACCOUNT_SID")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "GLOBAL_TWILIO_USED_FOR")]
+
+  - it: app takes "true" and "false" quoted, as a values file may write them
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        letProjectsChooseCallVoice: "false"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE
+            value: "false"
+
+  - it: app renders nothing for the switch left empty
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        letProjectsChooseCallVoice: ""
+    asserts: *noTwilioAsserts
+
+  - it: app renders nothing for the switch set to null
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      twilio:
+        letProjectsChooseCallVoice: null
+    asserts: *noTwilioAsserts
+
+  - it: app does not count the switch among the values nothing reads without an account SID
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        usedFor: sms-only
+        letProjectsChooseCallVoice: true
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "twilio.accountSid is empty, so OneUptime reads none of the other twilio values, and these are set: twilio.usedFor. Set twilio.accountSid to send through that Twilio account, or clear them to set the account up in the Admin Dashboard."
+
+  - it: refuses a switch that is neither true nor false
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        letProjectsChooseCallVoice: "yes"
+    asserts: &refusesSwitch
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/twilio/letProjectsChooseCallVoice': value must be one of <nil>, '', true, false, 'true', 'false'
+
+  - it: refuses true in another case, which the server would read, at install
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        letProjectsChooseCallVoice: "TRUE"
+    asserts: *refusesSwitch
+
+  - it: refuses a number
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        letProjectsChooseCallVoice: 1
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/twilio/letProjectsChooseCallVoice': got number, want null or boolean or string
+
+  - it: refuses a list
+    templates:
+      - templates/app.yaml
+    set:
+      twilio:
+        letProjectsChooseCallVoice:
+          - true
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/twilio/letProjectsChooseCallVoice': got array, want null or boolean or string
+
+  # ---------------------------------------------------------------------------
+  # worker: it sends what the queues hold, so it reads the same account
+  # ---------------------------------------------------------------------------
+  - it: worker renders no GLOBAL_TWILIO_ variable while twilio.accountSid is empty
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker:
+        enabled: true
+    asserts: *noTwilioAsserts
+
+  - it: worker gets the whole account from the values
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *fullAccount
+      worker:
+        enabled: true
+    asserts: *fullAccountAsserts
+
+  - it: worker gets the call voice without the account
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *voiceOnly
+      worker:
+        enabled: true
+    asserts: *voiceOnlyAsserts
+
+  - it: worker gets the switch without the account, false included
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *switchOffOnly
+      worker:
+        enabled: true
+    asserts: *switchOffOnlyAsserts
+
+  - it: worker reads the auth token from the operator's Secret, and never as a plain value too
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      <<: *existingSecret
+      worker:
+        enabled: true
+    asserts: *existingSecretAsserts
+
+  - it: worker refuses authToken and existingSecret together
+    templates:
+      - templates/worker.yaml
+    set:
+      twilio: *bothSet
+      worker:
+        enabled: true
+      app:
+        enabled: false
+      nginx:
+        enabled: false
+      migrate:
+        enabled: false
+    asserts: *bothSetAsserts
+
+  # ---------------------------------------------------------------------------
+  # the migrate Job: it runs the data migrations, which read the account too
+  # ---------------------------------------------------------------------------
+  - it: the migrate Job gets the whole account from the values
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set: *fullAccount
+    asserts: *fullAccountAsserts
+
+  - it: the migrate Job reads the auth token from the operator's Secret
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set: *existingSecret
+    asserts: *existingSecretAsserts
+
+  - it: the migrate Job gets the call voice without the account
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set: *voiceOnly
+    asserts: *voiceOnlyAsserts
+
+  - it: the migrate Job gets the switch without the account, false included
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set: *switchOffOnly
+    asserts: *switchOffOnlyAsserts

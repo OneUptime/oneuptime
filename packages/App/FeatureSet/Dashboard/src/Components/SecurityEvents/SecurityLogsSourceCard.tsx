@@ -37,8 +37,17 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import RefusedTelemetryLines from "./RefusedTelemetry/RefusedTelemetryLines";
+import { readSourceRefusedTelemetry } from "./RefusedTelemetry/RefusedTelemetryModel";
+import { getRecentRefusedTelemetry } from "Common/Utils/SecurityEvent/RefusedTelemetry";
 
 export const SECURITY_LOGS_SOURCE_CARD_ID: string = "security-logs-source";
+
+export const SECURITY_LOGS_SOURCE_REFUSED_TEST_ID: string =
+  "security-logs-source-refused";
 
 export const SECURITY_LOG_FORMAT_ICONS: Record<SecurityLogFormat, IconProp> = {
   [SecurityLogFormat.SshSignIn]: IconProp.Terminal,
@@ -48,6 +57,7 @@ export const SECURITY_LOG_FORMAT_ICONS: Record<SecurityLogFormat, IconProp> = {
   [SecurityLogFormat.AwsCloudTrail]: IconProp.Cloud,
   [SecurityLogFormat.GoogleCloudAudit]: IconProp.DocumentMagnifyingGlass,
   [SecurityLogFormat.AzureActivity]: IconProp.Identification,
+  [SecurityLogFormat.AzureResourceLogs]: IconProp.Database,
   [SecurityLogFormat.OpenStackAudit]: IconProp.Cloud,
   [SecurityLogFormat.Cef]: IconProp.ShieldExclamation,
   [SecurityLogFormat.Leef]: IconProp.ShieldCheck,
@@ -437,6 +447,8 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
             value={isSwitchOn}
             disabled={isLoading || isSaving || !gate.isAllowed}
             tooltip={gate.isAllowed ? undefined : gate.disabledReason}
+            // The permission check words its reason in the reader's language.
+            isTooltipTranslated={true}
             dataTestId="security-logs-source-toggle"
             onChange={(value: boolean) => {
               void flip(value);
@@ -460,7 +472,7 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
             className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700"
             data-testid="security-logs-source-error"
           >
-            {error}
+            <ErrorInSentence message={error} showWhereToLook={true} />
           </p>
         ) : (
           <></>
@@ -482,9 +494,10 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
             className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800"
             data-testid="security-logs-source-last-error"
           >
-            {translator.translateTemplate("The last check failed: {{error}}", {
-              error: source.lastError,
-            })}
+            <ErrorSentence
+              template="The last check failed: {{error}}"
+              error={source.lastError}
+            />
           </p>
         ) : (
           <></>
@@ -507,6 +520,26 @@ const SecurityLogsSourceCard: FunctionComponent = (): ReactElement => {
               },
             )}
           </p>
+        ) : (
+          <></>
+        )}
+
+        {/*
+         * What an ingestion budget or rate refused of the logs in the last
+         * day (#10431): the check never saw them.
+         */}
+        {isOn ? (
+          <RefusedTelemetryLines
+            refusals={getRecentRefusedTelemetry({
+              refusals: readSourceRefusedTelemetry({
+                lastScanResult: source?.lastScanResult,
+              }),
+              now: OneUptimeDate.getCurrentDate(),
+            })}
+            showsSource={false}
+            showsOpenBudgets={true}
+            dataTestId={SECURITY_LOGS_SOURCE_REFUSED_TEST_ID}
+          />
         ) : (
           <></>
         )}

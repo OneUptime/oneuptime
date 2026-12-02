@@ -1,6 +1,6 @@
 # Monitorsteg
 
-`monitor_steps` är det attribut i `oneuptime_monitor` som säger vad en monitor kontrollerar och hur varje resultat bedöms: adressen som ska kontrolleras, begäran som ska skickas och de kriterier som gör ett resultat till en monitorstatus, en incident eller ett larm. Den här sidan förklarar varje del av det.
+`monitor_steps` är det attribut i `oneuptime_monitor` som säger vad en monitor kontrollerar och hur varje resultat bedöms: adressen som ska kontrolleras, begäran som ska skickas och de kriterier som gör ett resultat till en monitorstatus, en incident eller ett larm. Den här sidan förklarar varje del av det. Dashboarden visar ett stegs kriterier på monitorns sida **Kriterier**, som [Kriterier och statusar](/docs/monitor/criteria-and-statuses) beskriver.
 
 :::cards
 - [Så bedöms en kontroll](#så-bedöms-en-kontroll): Kriterierna i ordning, och det första som stämmer.
@@ -11,7 +11,7 @@
 
 ## Så bedöms en kontroll
 
-Varje kontroll ger ett resultat: svaret från en probe, returvärdet från ett skript eller den telemetri som kontrollen läser. Stegets kriterier bedömer det sedan i sin ordning. Det första kriterium vars filter stämmer avgör vad som händer: det kan ändra monitorns status, öppna incidenter och öppna larm. Kriterierna efter det tittas inte på för den kontrollen.
+Varje kontroll ger ett resultat: svaret från en sond, returvärdet från ett skript eller den telemetri som kontrollen läser. Stegets kriterier bedömer det sedan i sin ordning. Det första kriterium vars filter stämmer avgör vad som händer: det kan ändra monitorns status, öppna incidenter och öppna larm. Kriterierna efter det tittas inte på för den kontrollen, om det inte ändrar någon status (`change_monitor_status` av): då bedöms kriterierna efter det som ändrar statusen bara för statusen, och det första av dem som stämmer sätter den. Om inget gör det går monitorn till sin standardstatus.
 
 ```mermaid title="Så bedöms varje kontroll"
 flowchart TB
@@ -26,7 +26,7 @@ Ordningen på kriterierna spelar alltså roll: lägg de kriterier som larmar fö
 
 ## Skriv stegen
 
-`monitor_steps` är en lista med typade objekt som skrivs direkt i HCL. Det finns ingen `jsonencode()`, inget `{_type, value}`-omslag, ingen camelCase-nyckel och inget ID att skriva: providern gör om din HCL till API:ets format, och servern ger varje steg, kriterium, incidentmall och larmmall dess ID. Den behåller de ID:na vid varje apply genom att matcha varje kriterium och mall mot den som de ersätter, efter namn och annars efter position, så att proberesultat stannar hos sitt steg och incidenter fortsätter att peka på de kriterier som utlöste dem.
+`monitor_steps` är en lista med typade objekt som skrivs direkt i HCL. Det finns ingen `jsonencode()`, inget `{_type, value}`-omslag, ingen camelCase-nyckel och inget ID att skriva: providern gör om din HCL till API:ets format, och servern ger varje steg, kriterium, incidentmall och larmmall dess ID. Den behåller de ID:na vid varje apply genom att matcha varje kriterium och mall mot den som de ersätter, efter namn och annars efter position, så att sondresultat stannar hos sitt steg och incidenter fortsätter att peka på de kriterier som utlöste dem.
 
 ```mermaid title="Delarna i monitor_steps"
 flowchart TB
@@ -165,22 +165,24 @@ Varje element i `monitor_steps` är en sak att kontrollera:
 | `request_type` | string | Webbplats, API | HTTP-metoden: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` eller `PATCH`. Servern använder `GET` när den inte är angiven. |
 | `request_headers` | map(string) | Webbplats, API | Headrar som ska skickas: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | Begärans body, som text. |
+| `request_body_format` | string | API | Hur `request_body` skickas: `json`, standard, för vilket JSON-värde som helst; `text` för en kropp som skickas exakt som den är skriven, till exempel XML eller formulärfält. |
 | `do_not_follow_redirects` | bool | Webbplats, API | Stanna vid det första svaret i stället för att följa omdirigeringar. |
 | `allow_self_signed_certificates` | bool | Webbplats, API | Godta ett självsignerat TLS-certifikat. |
 | `tls_client_certificate` | string | Webbplats, API | Ett klientcertifikat för ömsesidig TLS: PEM, eller en hänvisning `{{monitorSecrets.name}}`. |
 | `tls_client_key` | string (känslig) | Webbplats, API | Klientcertifikatets privata nyckel. Ange den tillsammans med certifikatet. |
 | `tls_client_key_passphrase` | string (känslig) | Webbplats, API | Den privata nyckelns lösenfras. |
-| `request_timeout_in_ms` | number | Kontroller som en probe gör | Hur länge ett försök får ta, i millisekunder. Proben sänker allt över 60000 till 60000. |
-| `retry_count` | number | Kontroller som en probe gör | Nya försök efter ett misslyckat första försök: `0` kontrollerar en gång, `3` upp till fyra gånger. Proben sänker allt över 3 till 3. |
-| `custom_code` | string | Custom JavaScript Code, Synthetic | Skriptet som steget kör. |
+| `request_timeout_in_ms` | number | Kontroller som en sond gör | Hur länge ett försök får ta, i millisekunder. Sonden sänker allt över 60000 till 60000. |
+| `retry_count` | number | Kontroller som en sond gör | Nya försök efter ett misslyckat första försök: `0` kontrollerar en gång, `3` upp till fyra gånger. Sonden sänker allt över 3 till 3. |
+| `custom_code` | string | Anpassad JavaScript-kod, Synthetic | Skriptet som steget kör. |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` och `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` och `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | Nya försök när skriptet misslyckas: `0` kör det en gång. |
+| `do_not_sync_fields` | list(string) | Monitormallar | Fälten som varje monitor som skapats från mallen behåller som sina egna när mallen synkroniserar sina steg till den, till exempel `monitorDestination` eller `dnsMonitor.queryName`: de som kortet **Inställningar för mallsynkronisering** listar. |
 | `criteria` | list (obligatorisk) | Alla | Hur varje resultat bedöms: se [Attribut för ett kriterium](#attribut-för-ett-kriterium). |
 
 ### Inställningar för varje monitortyp
 
-Monitortyper med mer att ange än en adress har sina inställningar (en loggfråga, en databasanslutning, ett kluster att bevaka) i ett eget attribut, som rå JSON skriven med `jsonencode()`: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` och `probe_status_monitor`.
+Monitortyper med mer att ange än en adress har sina inställningar (en loggfråga, en databasanslutning, ett kluster att bevaka) i ett eget attribut, som rå JSON skriven med `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` och `probe_status_monitor`.
 
 Deras JSON är densamma som instrumentpanelens, med nycklar i camelCase. Ett ID i den skrivs som API:et skriver det: `{ _type = "ObjectID", value = "..." }`. En Logs-monitor som räknar fel från en tjänst:
 
@@ -237,6 +239,10 @@ Grupperade metrikmonitorer är det enda undantaget. När en metrikmonitors fråg
 | `description` | string | Beskrivningen som instrumentpanelen visar. |
 | `filter_condition` | string (obligatorisk) | `All`: varje filter måste stämma. `Any`: ett räcker. |
 | `filters` | list (obligatorisk) | Villkoren, minst ett: se [Filterreferens](#filterreferens). |
+| `recovery_filters` | list | Filter som de i `filters` som måste matcha innan kriteriet slutar verka, i stället för så snart dess `filters` slutar matcha. |
+| `recovery_filter_condition` | string | Hur `recovery_filters` kombineras: `All` (standard) eller `Any`. |
+| `active_hours` | object | Bedöm kriteriet bara under dessa `days` (måndag är `0`, söndag `6`), från `from` till `to` (`"08:00"`); utanför dem hoppas det över som ett inaktiverat kriterium. |
+| `active_hours_timezone` | string | Tidszonen som `active_hours` läses i, till exempel `Europe/Oslo`. Ange den tillsammans med `active_hours`. |
 | `change_monitor_status` | bool | Om en träff ändrar monitorns status. |
 | `monitor_status_id` | string | ID:t för den `oneuptime_monitor_status` som ska bytas till. Ange det när `change_monitor_status` är `true`. |
 | `create_incidents` | bool | Om en träff öppnar incidenter. |
@@ -249,7 +255,7 @@ Grupperade metrikmonitorer är det enda undantaget. När en metrikmonitors fråg
 
 ### Incidenter och larm
 
-Ett element i `incidents` tar `title` och `description` (båda obligatoriska), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` och `is_private`. Ett element i `alerts` tar samma, med `alert_severity_id` och `auto_resolve_alert`, och utan `show_incident_on_status_page`.
+Ett element i `incidents` tar `title` och `description` (båda obligatoriska), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` och `is_private`. Ett element i `alerts` tar samma, med `alert_severity_id` och `auto_resolve_alert`, och utan `show_incident_on_status_page` och `incident_member_roles`. `incident_member_roles` ger personer en roll i varje incident som kriteriet öppnar, till exempel som incidentledare: en `{ role_id, user_id }` per person och roll.
 
 Det här kriteriet markerar monitorn som offline, öppnar en incident som larmar jourpolicyn och löser den när webbplatsen är tillbaka:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### När det återställs och när det bedöms
+
+Det här kriteriet bedömer webbplatsen bara under kontorstid i Oslo, måndag till fredag, och håller den offline tills den har svarat vid varje kontroll i 10 minuter:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## Filterreferens
 
 Ett filter har `check_on` (vad det tittar på), `filter_type` (hur det jämför) och `value` (vad det jämför med, som en sträng; utelämna det för sant-eller-falskt-kontroller som `True` och `False`).
 
-Ett filter kan också bedöma ett tidsfönster i stället för den senaste kontrollen: ange `evaluate_over_time = true`, fönstrets längd i `evaluate_over_time_minutes` och i `evaluate_over_time_type` hur fönstret läses: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` eller `Any Value`.
+Ett filter kan också bedöma ett tidsfönster i stället för den senaste kontrollen: ange `evaluate_over_time = true`, fönstrets längd i `evaluate_over_time_minutes` och i `evaluate_over_time_type` hur fönstret läses: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` eller `Previous Check`. `Percentile` jämför percentilen i `evaluate_over_time_percentile` med filtrets värde (95 om den inte anges). `Count`, `Percentage` och `Status Changes` räknar per sond fönstrets kontroller som uppfyllde villkoret, deras andel i procent, eller hur ofta de växlade mellan att uppfylla det och inte, och jämför talet med `evaluate_over_time_count_value` som `evaluate_over_time_count_filter_type` anger (`Greater Than` 0 om den inte anges).
 
 `All Values` betyder att varje kontroll i fönstret bröt mot regeln, så det stämmer först när fönstret är täckt av data: en monitor som just har skapats väntar på att fönstret fylls i stället för att stämma vid sin första kontroll. Ge den ett fönster på minst dubbla monitorns `monitoring_interval`; annars rymmer fönstret en kontroll, och "alla värden" betyder samma sak som "vilket värde som helst". `Any Value` stämmer med avsikt vid en kontroll som bryter mot regeln.
 
 `evaluate_over_time_no_data_policy` säger vad filtret gör medan fönstret inte rymmer tillräckligt med data: `Ignore` (standard) stämmer inte, `Trigger` behandlar de saknade data som felet, så som ett heartbeat gör, och `Treat As Zero` jämför fönstret som en enda nolla.
+
+`Previous Check` jämför varje kontroll med samma sonds föregående kontroll, gjord högst `evaluate_over_time_minutes` före den. Ett uppmätt värde tar inget `value`: `filter_type` jämför det med det föregående värdet förskjutet med `evaluate_over_time_change_value`, uppåt vid `Greater Than` och nedåt vid `Less Than`, som ett `Amount` i kontrollens egen enhet eller en `Percentage` av det föregående värdet, som `evaluate_over_time_change_type` anger (`Amount` 0 om den inte anges: varje ökning eller minskning). Ett filter som är sant eller falskt matchar vid den kontroll som började uppfylla villkoret. Utan någon föregående kontroll avgör `evaluate_over_time_no_data_policy`.
+
+Det här kriteriet öppnar ett larm när en kontroll tar mer än dubbelt så lång tid som den före:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### Vad ett filter kan kontrollera
 
@@ -302,7 +380,7 @@ De `check_on`-värden som varje monitortyp använder mest. Instrumentpanelens kr
 | Webbplats / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Port | `Is Online`, `Response Time (in ms)` (instrumentpanelens totala anslutningstid), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-certifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-certifikat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | Inkommande förfrågan | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Inkommande e-post | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (med `disk_path`), `Server Process Name` |
@@ -401,7 +479,15 @@ En kontroll som inte stämmer med något kriterium sätter monitorn i dess stand
 
 ## En monitor utan steg
 
-`monitor_steps` är valfritt, men en monitor som skapas utan det har inga kriterier att bedöma ett resultat efter: prober hoppar över en monitor utan steg, och den stannar i den status som den startade i. Din state håller attributet tomt, och planen förblir ren. En manuell monitor behöver aldrig steg: du sätter dess status själv. Alla andra typer behöver minst ett steg för att kontrollera något.
+`monitor_steps` är valfritt, men en monitor som skapas utan det har inga kriterier att bedöma ett resultat efter: sonder hoppar över en monitor utan steg, och den stannar i den status som den startade i. Din state håller attributet tomt, och planen förblir ren. En manuell monitor behöver aldrig steg: du sätter dess status själv. Alla andra typer behöver minst ett steg för att kontrollera något.
+
+## Vad en apply behåller
+
+En apply som ändrar `monitor_steps` skickar hela stegen, och OneUptime ersätter stegen den har med dem. En inställning som din konfiguration kan skriva och utelämnar tas bort, som planen visar. Två sorters inställningar behålls i stället så som OneUptime har dem, eftersom ingen plan kan visa dem. Applyn läser först stegen som OneUptime har, och misslyckas utan att skriva något om den inte kan.
+
+En inställning som providern inte har något attribut för, till exempel den `snmpMonitor` som steg av den utfasade SNMP-monitortypen fortfarande har, eller en som en nyare OneUptime har och som din version av providern inte känner till ännu, stannar på sitt steg, kriterium, sin incident eller sitt larm. Var och en paras ihop så som OneUptime parar ihop dem för att behålla deras ID:n: ett steg efter position, ett kriterium efter namn och en incident eller ett larm efter titel, annars efter position. När din konfiguration tar bort det steget, kriteriet, den incidenten eller det larmet följer inställningen med.
+
+En inställning som du skriver med `jsonencode()`, till exempel `dns_monitor`, `incident_grouping` eller ett filters `metric_monitor_options`, jämförs efter det den skriver. OneUptime kan ha mer i den, ett eget standardvärde eller en nyckel som satts i instrumentpanelen: det är ingen ändring, och en apply behåller det. En nyckel som du tar bort ur `jsonencode()` tas bort. I en lista behålls det OneUptime har utöver, element för element, så länge listan har lika många element som OneUptimes.
 
 ## Överföringsformatet
 

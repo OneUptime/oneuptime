@@ -27,6 +27,7 @@ import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * How wide the two free-text cells of the connected clients table may grow.
@@ -151,6 +152,10 @@ const McpServerPage: FunctionComponent<PageComponentProps> = (
             title: "Client",
             type: FieldType.Element,
             contentClassName: CLIENT_CELL_WIDTH_CLASS_NAME,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: McpOAuthGrant): string | undefined => {
+              return item.name || "MCP Client";
+            },
             getElement: (item: McpOAuthGrant): ReactElement => {
               const clientHost: string | null = getMcpClientHost(item.clientId);
               const clientName: string = item.name || "MCP Client";
@@ -190,7 +195,7 @@ const McpServerPage: FunctionComponent<PageComponentProps> = (
             contentClassName: CONNECTED_BY_CELL_WIDTH_CLASS_NAME,
             getElement: (item: McpOAuthGrant): ReactElement => {
               if (!item.user) {
-                return <p>-</p>;
+                return <TableEmptyValue />;
               }
 
               const user: User = item.user as User;

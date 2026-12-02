@@ -1,10 +1,9 @@
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import RowActions from "../ActionButton/RowActions";
-import { ButtonStyleType } from "../Button/Button";
+import RowActionsStore from "../ActionButton/RowActionsStore";
 import CheckboxElement from "../Checkbox/Checkbox";
 import ColorInput from "../ColorViewer/ColorViewer";
 import Icon, { ThickProp } from "../Icon/Icon";
-import ConfirmModal from "../Modal/ConfirmModal";
 import FieldType from "../Types/FieldType";
 import Column from "./Types/Column";
 import {
@@ -30,34 +29,55 @@ import {
   TABLE_MOBILE_ROW_CLASS_NAME,
   TABLE_MOBILE_SELECTED_ROW_CLASS_NAME,
   TABLE_ROW_CLASS_NAME,
+  TABLE_CARD_ROW_NOTE_CLASS_NAME,
+  TABLE_ROW_LIT_CLASS_NAME,
+  TABLE_ROW_NOTE_CELL_CLASS_NAME,
+  TABLE_ROW_NOTE_TEST_ID,
   TABLE_ROW_RULE_CLASS_NAME,
   TABLE_SELECT_CELL_CLASS_NAME,
   TABLE_SELECTED_ROW_CLASS_NAME,
   TABLE_STICKY_END_BODY_CELL_CLASS_NAME,
   TABLE_STUCK_END_CELL_CLASS_NAME,
+  TABLE_WRAP_CELL_OTHER_WAY_LINE_CLASS_NAME,
   getTableCellPaddingClassName,
 } from "./TableLayout";
 import { TABLE_STICKY_END_ATTRIBUTE } from "./TableStickyEndFocus";
-import TableEmptyValue, { isDashPlaceholder } from "./TableEmptyValue";
+import TableEmptyValue, {
+  getTableNoValue,
+  isDashPlaceholder,
+  isEmptyValueElement,
+} from "./TableEmptyValue";
 import { showFullValueWhenCutShort } from "./FullValueTitle";
 import Columns from "./Types/Columns";
 import Color from "../../../Types/Color";
 import TableDate from "./TableDate";
 import TableFoldedValues, {
+  isEmptyFoldedContent,
   TableFoldedMainLayout,
   TableFoldedValue,
 } from "./TableFoldedValues";
 import { getColumnsFoldedInto } from "./FoldedColumns";
+import { getElementLineText } from "./ColumnLineText";
 import GenericObject from "../../../Types/GenericObject";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
 import useTranslator from "../../Utils/UseTranslator";
 import { Translator } from "../../Utils/TranslateTemplate";
 import {
+  CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME,
   getLineDirection,
   LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
+  LINE_OR_CLAMPED_LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
 } from "../../Utils/LineDirection";
-import { ReadingDirection } from "../../../Types/ReadingDirection";
+import {
+  getReadingDirection,
+  ReadingDirection,
+} from "../../../Types/ReadingDirection";
+import {
+  getPhoneNumberDirection,
+  getPhoneNumbersOfValue,
+  getPhoneNumberValueText,
+} from "../../../Types/PhoneNumberDirection";
 import React, { ReactElement, useState } from "react";
 import useIsBelowWidth, {
   PHONE_BELOW_WIDTH_IN_PX,
@@ -69,6 +89,8 @@ import type {
 import { DragAndDropLibrary } from "../DragAndDrop/DragAndDropLoader";
 import LongTextViewer from "../LongText/LongTextViewer";
 import IsolatedText from "../IsolatedText/IsolatedText";
+import PhoneNumberText from "../PhoneNumber/PhoneNumberText";
+import PhoneNumberTextList from "../PhoneNumber/PhoneNumberTextList";
 import InfoTooltip from "../Tooltip/InfoTooltip";
 import DragHandle from "./DragHandle";
 
@@ -90,6 +112,11 @@ const COLUMN_TYPES_NOT_DRAWN_AS_TEXT: ReadonlyArray<FieldType> = [
 export interface ComponentProps<T extends GenericObject> {
   item: T;
   rowProps?: React.HTMLAttributes<HTMLElement> | undefined;
+  /*
+   * A line about the row across its whole width (Table's getRowNote): its
+   * own <tr> under the row's cells, or the card's line above its buttons.
+   */
+  rowNote?: ReactElement | null | undefined;
   columns: Columns<T>;
   actionButtons?: Array<ActionButtonSchema<T>> | undefined;
   enableDragAndDrop?: boolean | undefined;
@@ -183,11 +210,26 @@ export interface ComponentProps<T extends GenericObject> {
    * or the window.
    */
   isPhone?: boolean | undefined;
+
+  /*
+   * The row's key in its table (TableBody's getRowKey), and where the table
+   * keeps what the row's actions have open - a question, an error, the ⋯
+   * menu (RowActionsStore): a change of how the table fits draws the row
+   * again, as a card or as a row, and they stay open.
+   */
+  rowKey?: string | undefined;
+  rowActionsStore?: RowActionsStore<T> | undefined;
 }
 
 type TableRowFunction = <T extends GenericObject>(
   props: ComponentProps<T>,
 ) => ReactElement;
+
+// The (i) beside a value whose column explains it (Column.tooltipText).
+export const TABLE_CELL_HELP_TEST_ID: string = "table-cell-help";
+
+// Beside a cell's value, on its line.
+export const TABLE_CELL_HELP_CLASS_NAME: string = "ms-1 align-middle";
 
 const TableRow: TableRowFunction = <T extends GenericObject>(
   props: ComponentProps<T>,
@@ -202,7 +244,35 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
     }, obj);
   };
 
-  const [tooltipModalText, setTooltipModalText] = useState<string>("");
+  /*
+   * A column's help for this row's value (tooltipText): an (i) beside the
+   * value, which Tab reaches and whose words show on focus and hover and
+   * close with Escape (InfoTooltip). It used to open a dialog on a click
+   * anywhere on the cell, which no keyboard could reach and no screen reader
+   * knew was there (#9223).
+   */
+  const getCellHelp: (
+    column: Column<T>,
+    className: string,
+  ) => ReactElement | null = (
+    column: Column<T>,
+    className: string,
+  ): ReactElement | null => {
+    const help: string = column.tooltipText?.(props.item)?.trim() || "";
+
+    if (!help) {
+      return null;
+    }
+
+    return (
+      <InfoTooltip
+        label={column.title}
+        text={help}
+        className={className}
+        dataTestId={TABLE_CELL_HELP_TEST_ID}
+      />
+    );
+  };
 
   /*
    * On a phone a row is a card that labels each value with its column's
@@ -240,6 +310,23 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
    * explicit false locks the box.
    */
   const isItemSelectable: boolean = props.isItemSelectable !== false;
+
+  /*
+   * A row with a note is two <tr>s that read as one: both are lit while
+   * the pointer is on either, as a row alone is lit under it.
+   */
+  const rowNote: ReactElement | null = props.rowNote || null;
+  const [isNoteRowLit, setIsNoteRowLit] = useState<boolean>(false);
+  const noteRowHover: React.HTMLAttributes<HTMLElement> = rowNote
+    ? {
+        onMouseEnter: (): void => {
+          setIsNoteRowLit(true);
+        },
+        onMouseLeave: (): void => {
+          setIsNoteRowLit(false);
+        },
+      }
+    : {};
 
   /*
    * A row that opens its record on a click (its page hands it an onClick)
@@ -298,39 +385,40 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
   };
 
   /*
-   * A cell's value, read off the row the way its column says. Undefined for
-   * a column with nothing to draw (no key); an empty value is the quiet dash
-   * (TableEmptyValue), or the column's own words when it has some.
+   * A cell's value, read off the row the way its column says. Null for a
+   * column with nothing to draw (no element and no key); an empty value is
+   * the quiet dash (TableEmptyValue), or the column's own words when it has
+   * some.
+   *
+   * A column that draws its own element draws it, with a key or without:
+   * the key names the field a plain value is read from (and sorts by), and
+   * an element reads the whole row. Asked for a key first, the Admin
+   * Dashboard's Feedback page, whose columns had none, drew every answer as
+   * an empty row under "Showing 1 of 1 answer" (#7457).
    */
   const getColumnContent: (column: Column<T>) => React.ReactNode = (
     column: Column<T>,
   ): React.ReactNode => {
-    if (!column.key) {
-      return null;
-    }
-
     if (column.getElement) {
       const element: ReactElement = column.getElement(props.item);
 
       return isDashPlaceholder(element) ? <TableEmptyValue /> : element;
     }
 
+    if (!column.key) {
+      return null;
+    }
+
     const value: unknown = props.item[column.key];
 
     /*
      * A missing value: the column's own words in the grey an absent value
-     * is drawn in, or a dash.
+     * is drawn in, or the quiet dash - also for a column whose words are
+     * only a dash ("-"), which drew a darker hyphen of its own beside the
+     * dash of every other empty cell (getTableNoValue, #7264).
      */
     const getNoValue: () => ReactElement = (): ReactElement => {
-      if (column.noValueMessage) {
-        return (
-          <span className="text-gray-500">
-            {translateString(column.noValueMessage) ?? column.noValueMessage}
-          </span>
-        );
-      }
-
-      return <TableEmptyValue />;
+      return getTableNoValue(column.noValueMessage);
     };
 
     switch (column.type) {
@@ -348,12 +436,23 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
         ) : (
           getNoValue()
         );
+      /*
+       * No amount, no share: "0 USD", "0%" - or the column's own words for
+       * that, drawn as every other empty value is. An amount is held to its
+       * unit by a no-break space (#8826).
+       */
       case FieldType.USDCents:
         return value
-          ? ((value as number) || 0) / 100 + " USD"
-          : column.noValueMessage || "0 USD";
+          ? ((value as number) || 0) / 100 + "\u00A0USD"
+          : column.noValueMessage
+            ? getNoValue()
+            : "0\u00A0USD";
       case FieldType.Percent:
-        return value ? value + "%" : column.noValueMessage || "0%";
+        return value
+          ? value + "%"
+          : column.noValueMessage
+            ? getNoValue()
+            : "0%";
       case FieldType.Color:
         return value ? <ColorInput value={value as Color} /> : getNoValue();
       case FieldType.LongText:
@@ -379,6 +478,26 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
         ) : (
           <TableEmptyValue screenReaderText="No" />
         );
+      case FieldType.Phone: {
+        /*
+         * A phone number reads +447700900123 in every language: printed as
+         * it is, an Arabic table put its "+" at the end (PhoneNumberText).
+         * A list of them typed as one value is each of its numbers so.
+         */
+        const phoneNumbers: Array<string> = getPhoneNumbersOfValue(
+          getNestedValue(props.item, String(column.key)),
+        );
+
+        if (phoneNumbers.length > 1) {
+          return <PhoneNumberTextList phoneNumbers={phoneNumbers} />;
+        }
+
+        return phoneNumbers[0] ? (
+          <PhoneNumberText phoneNumber={phoneNumbers[0]} />
+        ) : (
+          getNoValue()
+        );
+      }
       default: {
         const text: string | undefined = getPlainCellText(column);
 
@@ -425,32 +544,84 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
   );
 
   /*
-   * The way a cell's line reads when it is not the page's way: a plain
-   * value in the other script - an English summary on a Persian page - is
-   * cut short at its own end, not at its start (LineDirection). A cell
-   * with columns folded under it keeps the page's way: its folded lines
-   * are the page's words.
+   * The way a column's own value reads when it is not the page's way: a
+   * plain value in the other script - an English summary on a Persian page
+   * - is cut short at its own end, not at its start (LineDirection). So is
+   * an element whose column names the words it draws (getLineText), or
+   * that draws a record's name or title (ColumnLineText: an incident's
+   * title drawn as a link).
    */
-  const getCellLineDirection: (
+  const getValueLineDirection: (
     column: Column<T>,
   ) => ReadingDirection | undefined = (
     column: Column<T>,
   ): ReadingDirection | undefined => {
-    const text: string | undefined = getPlainCellText(column);
+    /*
+     * A phone number's line reads left to right on a page read from the
+     * right, though it has no letter to say so (getPhoneNumberDirection):
+     * cut short, it keeps its "+44" and loses its last digits, and it still
+     * starts where the column's other values do. A cell that draws more
+     * than the number (an icon beside it) leaves its line the page's.
+     */
+    if (column.type === FieldType.Phone && column.key && !column.getElement) {
+      const phoneNumber: string = getPhoneNumberValueText(
+        getNestedValue(props.item, String(column.key)),
+      );
+      const direction: ReadingDirection = getPhoneNumberDirection(phoneNumber);
 
-    if (!text) {
-      return undefined;
+      return phoneNumber &&
+        direction !== getReadingDirection(translator.language)
+        ? direction
+        : undefined;
     }
 
-    const foldedHere: Columns<T> = getColumnsFoldedInto<T>({
+    const text: string | undefined = column.getElement
+      ? getElementLineText<T>(column, props.item)
+      : getPlainCellText(column);
+
+    return text ? getLineDirection(text, translator.language) : undefined;
+  };
+
+  /*
+   * The values of the columns folded into a cell (Column.foldInto) that have
+   * something to say, each on a line of its own under the cell's value
+   * (TableFoldedValues). A folded column with no value draws no line.
+   */
+  const getFoldedValuesOf: (column: Column<T>) => Array<TableFoldedValue> = (
+    column: Column<T>,
+  ): Array<TableFoldedValue> => {
+    return getColumnsFoldedInto<T>({
       column: column,
       drawnColumns: renderedColumns,
       foldedColumns: foldedColumns,
-    });
+    })
+      .map((folded: Column<T>): TableFoldedValue => {
+        return {
+          title: folded.title,
+          content: getColumnContent(folded),
+          isTitleShown: folded.showTitleWhenFolded,
+        };
+      })
+      .filter((value: TableFoldedValue): boolean => {
+        return !isEmptyFoldedContent(value.content);
+      });
+  };
 
-    return foldedHere.length > 0
-      ? undefined
-      : getLineDirection(text, translator.language);
+  /*
+   * The way a cell's line reads: its value's (getValueLineDirection). A
+   * cell with values folded under it keeps the page's way - its folded
+   * lines are the page's words - and its value's own line reads its way
+   * there instead (TableFoldedValues' mainDirection): an incident's English
+   * title over its labels and owners on an Arabic page.
+   */
+  const getCellLineDirection: (
+    column: Column<T>,
+    foldedValues: Array<TableFoldedValue>,
+  ) => ReadingDirection | undefined = (
+    column: Column<T>,
+    foldedValues: Array<TableFoldedValue>,
+  ): ReadingDirection | undefined => {
+    return foldedValues.length > 0 ? undefined : getValueLineDirection(column);
   };
 
   /*
@@ -465,26 +636,43 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
   };
 
   /*
+   * What the table keeps the row's actions' open question, error and ⋯
+   * menu under (RowActionsStore): the row's key and its Actions column's,
+   * the same whether the row is drawn as a row or as a card.
+   */
+  const getRowActionsKey: (
+    column: Column<T>,
+    index: number,
+  ) => string | undefined = (
+    column: Column<T>,
+    index: number,
+  ): string | undefined => {
+    return props.rowKey === undefined
+      ? undefined
+      : `${props.rowKey}/${getCellKey(column, index)}`;
+  };
+
+  /*
    * A cell's value, with the values of the columns folded into it on lines
    * of their own under it (TableFoldedValues).
    */
-  const getCellContent: (column: Column<T>) => React.ReactNode = (
+  const getCellContent: (
     column: Column<T>,
+    foldedValues: Array<TableFoldedValue>,
+  ) => React.ReactNode = (
+    column: Column<T>,
+    foldedValues: Array<TableFoldedValue>,
   ): React.ReactNode => {
     const content: React.ReactNode = getColumnContent(column);
-    const foldedHere: Columns<T> = getColumnsFoldedInto<T>({
-      column: column,
-      drawnColumns: renderedColumns,
-      foldedColumns: foldedColumns,
-    });
 
-    if (foldedHere.length === 0) {
+    if (foldedValues.length === 0) {
       return content;
     }
 
     return (
       <TableFoldedValues
         main={content}
+        mainDirection={getValueLineDirection(column)}
         mainLayout={
           VALUE_KINDS_KEPT_WHOLE.includes(column.type)
             ? TableFoldedMainLayout.Whole
@@ -492,13 +680,7 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
               ? TableFoldedMainLayout.Wrap
               : TableFoldedMainLayout.Line
         }
-        folded={foldedHere.map((folded: Column<T>): TableFoldedValue => {
-          return {
-            title: folded.title,
-            content: getColumnContent(folded),
-            isTitleShown: folded.showTitleWhenFolded,
-          };
-        })}
+        folded={foldedValues}
       />
     );
   };
@@ -575,21 +757,42 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                       : null;
 
                     return (
-                      <div
-                        key={getCellKey(column, i)}
-                        className={`flex flex-wrap items-center gap-2 pt-1 ${TABLE_CARD_WIDE_FIELD_CLASS_NAME}`}
-                      >
-                        {customAction}
-                        <RowActions<T>
-                          item={props.item}
-                          actionButtons={props.actionButtons}
-                          isMobile={true}
-                          className="justify-start"
-                          itemLabel={props.itemLabel}
-                        />
-                      </div>
+                      <React.Fragment key={getCellKey(column, i)}>
+                        {/*
+                         * The row's note, across the card, above its
+                         * buttons: what the buttons act on is read first.
+                         */}
+                        {rowNote ? (
+                          <div
+                            className={TABLE_CARD_ROW_NOTE_CLASS_NAME}
+                            data-testid={TABLE_ROW_NOTE_TEST_ID}
+                          >
+                            {rowNote}
+                          </div>
+                        ) : (
+                          <></>
+                        )}
+                        <div
+                          className={`flex flex-wrap items-center gap-2 pt-1 ${TABLE_CARD_WIDE_FIELD_CLASS_NAME}`}
+                        >
+                          {customAction}
+                          <RowActions<T>
+                            item={props.item}
+                            actionButtons={props.actionButtons}
+                            isMobile={true}
+                            className="justify-start"
+                            itemLabel={props.itemLabel}
+                            store={props.rowActionsStore}
+                            rowKey={getRowActionsKey(column, i)}
+                          />
+                        </div>
+                      </React.Fragment>
                     );
                   }
+
+                  // The values folded under this field's own (Column.foldInto).
+                  const foldedValues: Array<TableFoldedValue> =
+                    getFoldedValuesOf(column);
 
                   /*
                    * A plain yes/no field says nothing when it is no, as the
@@ -603,16 +806,19 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                     column.type === FieldType.Boolean &&
                     !column.getElement
                       ? props.item[column.key]
-                        ? getCellContent(column)
+                        ? getCellContent(column, foldedValues)
                         : null
-                      : getCellContent(column);
+                      : getCellContent(column, foldedValues);
 
-                  // A card leaves out the fields that have nothing to say.
+                  /*
+                   * A card leaves out the fields that have nothing to say -
+                   * the quiet dash too when a page wrapped it in an element
+                   * of its own (isEmptyValueElement).
+                   */
                   if (
                     !value ||
                     (typeof value === "string" && value.trim() === "") ||
-                    (React.isValidElement(value) &&
-                      value.type === TableEmptyValue)
+                    isEmptyValueElement(value)
                   ) {
                     return null;
                   }
@@ -634,6 +840,28 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                   const isCardTitleHidden: boolean =
                     i === 0 || Boolean(column.hideTitleOnMobile);
 
+                  /*
+                   * A value that reads the other way from the page - an
+                   * English title on an Arabic page - reads its own way in
+                   * a card as it does in a table's cell
+                   * (getCellLineDirection): a card wraps it, and in the
+                   * page's way its lines lined up on the right and its
+                   * full stop came first. As wide as its words, it still
+                   * starts where the card's other values do, each of its
+                   * lines from its own start
+                   * (CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME). A
+                   * column that draws more than the value's words (a logo
+                   * beside a name, a line of the page's under it) keeps the
+                   * card's way, and sets its name apart itself.
+                   */
+                  const lineDirection: ReadingDirection | undefined =
+                    getCellLineDirection(column, foldedValues);
+
+                  const valueClassName: string =
+                    i === 0
+                      ? `${TABLE_MOBILE_FIELD_VALUE_CLASS_NAME} font-medium`
+                      : TABLE_MOBILE_FIELD_VALUE_CLASS_NAME;
+
                   return (
                     <div
                       key={getCellKey(column, i)}
@@ -642,11 +870,6 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                           ? `${TABLE_MOBILE_FIELD_CLASS_NAME} ${TABLE_CARD_WIDE_FIELD_CLASS_NAME}`
                           : TABLE_MOBILE_FIELD_CLASS_NAME
                       }
-                      onClick={() => {
-                        if (column.tooltipText) {
-                          setTooltipModalText(column.tooltipText(props.item));
-                        }
-                      }}
                     >
                       <dt
                         className={
@@ -677,30 +900,38 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                       </dt>
                       <dd
                         className={
-                          i === 0
-                            ? `${TABLE_MOBILE_FIELD_VALUE_CLASS_NAME} font-medium`
-                            : TABLE_MOBILE_FIELD_VALUE_CLASS_NAME
+                          lineDirection
+                            ? `${valueClassName} ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                            : valueClassName
                         }
+                        dir={lineDirection}
                       >
                         {value}
+                        {getCellHelp(column, TABLE_CELL_HELP_CLASS_NAME)}
                       </dd>
                     </div>
                   );
                 })}
+                {/*
+                 * A card with no buttons ends on the row's note, across
+                 * the card.
+                 */}
+                {rowNote &&
+                !renderedColumns.some((column: Column<T>): boolean => {
+                  return column.type === FieldType.Actions;
+                }) ? (
+                  <div
+                    className={TABLE_CARD_ROW_NOTE_CLASS_NAME}
+                    data-testid={TABLE_ROW_NOTE_TEST_ID}
+                  >
+                    {rowNote}
+                  </div>
+                ) : (
+                  <></>
+                )}
               </dl>
             </div>
           </div>
-          {tooltipModalText && (
-            <ConfirmModal
-              title={`Help`}
-              description={`${tooltipModalText}`}
-              submitButtonText={"Close"}
-              onSubmit={() => {
-                setTooltipModalText("");
-              }}
-              submitButtonType={ButtonStyleType.NORMAL}
-            />
-          )}
         </>
       );
     }
@@ -742,9 +973,17 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
     const leadingCellCount: number =
       (props.enableDragAndDrop ? 1 : 0) + (props.isBulkActionsEnabled ? 1 : 0);
 
-    const ruleClassName: string = props.isLastRow
-      ? ""
-      : ` ${TABLE_ROW_RULE_CLASS_NAME}`;
+    /*
+     * A row with a note draws no hairline under its cells: its note, right
+     * under them, takes the row's.
+     */
+    const isRuledBelowCells: boolean = !props.isLastRow && !rowNote;
+    const ruleClassName: string = isRuledBelowCells
+      ? ` ${TABLE_ROW_RULE_CLASS_NAME}`
+      : "";
+    const rowClassName: string = props.isItemSelected
+      ? TABLE_SELECTED_ROW_CLASS_NAME
+      : TABLE_ROW_CLASS_NAME;
 
     // Desktop view: render as table row
     return (
@@ -752,13 +991,15 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
         <tr
           {...props.rowProps}
           {...provided?.draggableProps}
+          {...noteRowHover}
           style={rowStyle}
           ref={provided?.innerRef}
           data-selected={props.isItemSelected ? "true" : undefined}
           className={[
-            props.isItemSelected
-              ? TABLE_SELECTED_ROW_CLASS_NAME
-              : TABLE_ROW_CLASS_NAME,
+            rowClassName,
+            isNoteRowLit && !props.isItemSelected
+              ? TABLE_ROW_LIT_CLASS_NAME
+              : "",
             isClickable ? TABLE_CLICKABLE_ROW_CLASS_NAME : "",
             snapshot?.isDragging ? draggingClassName : "",
             props.rowProps?.className || "",
@@ -804,7 +1045,8 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                 column: column,
                 isLastRenderedColumn: i === renderedColumns.length - 1,
                 isFirstRenderedCell: leadingCellCount === 0 && i === 0,
-                isLastRow: props.isLastRow,
+                // No hairline between a row and its note (isRuledBelowCells).
+                isLastRow: !isRuledBelowCells,
                 isPrimaryColumn: i === 0,
               });
 
@@ -821,15 +1063,21 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                   }`
                 : "";
 
+              // The values folded under this cell's own (Column.foldInto).
+              const foldedValues: Array<TableFoldedValue> = isActions
+                ? []
+                : getFoldedValuesOf(column);
+
               /*
-               * An Actions column with a key and an element of its own draws
-               * that element before the row's buttons.
+               * An Actions column with an element of its own draws that
+               * element before the row's buttons, with a key or without, as
+               * a phone's card does (getColumnContent, #7457).
                */
               const columnContent: React.ReactNode = isActions
-                ? column.key && column.getElement
+                ? column.getElement
                   ? column.getElement(props.item)
                   : null
-                : getCellContent(column);
+                : getCellContent(column, foldedValues);
 
               /*
                * The column's own classes, plus the width cap - which has to
@@ -848,7 +1096,23 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                */
               const lineDirection: ReadingDirection | undefined = isActions
                 ? undefined
-                : getCellLineDirection(column);
+                : getCellLineDirection(column, foldedValues);
+
+              /*
+               * A column of prose (wrapContent) wraps its value rather than
+               * cut it short, and aligned to its end, as a one-line value
+               * is, every wrapped line of an English description on an
+               * Arabic page lined up on the right, ragged where it starts.
+               * Its box keeps the page's way and its width (its cap, its
+               * floor); the value reads its own way in a box inside it
+               * (TABLE_WRAP_CELL_OTHER_WAY_LINE_CLASS_NAME), as wide as its
+               * words, at the page's start, each line from its own start.
+               */
+              const isWrappedOtherWay: boolean = Boolean(
+                lineDirection && column.wrapContent,
+              );
+              const boxLineDirection: ReadingDirection | undefined =
+                isWrappedOtherWay ? undefined : lineDirection;
 
               return (
                 <td
@@ -862,25 +1126,31 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                     ? { [TABLE_STICKY_END_ATTRIBUTE]: "true" }
                     : {})}
                   style={getLockedCellStyle()}
-                  onClick={() => {
-                    if (column.tooltipText) {
-                      setTooltipModalText(column.tooltipText(props.item));
-                    }
-                  }}
-                  data-row-click-ignore={
-                    column.tooltipText ? "true" : undefined
-                  }
                 >
                   {!isActions &&
                     columnContent !== null &&
                     columnContent !== undefined && (
                       <div
                         className={
-                          lineDirection
-                            ? `${contentWrapperClassName} ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                          boxLineDirection
+                            ? `${contentWrapperClassName} ${
+                                /*
+                                 * The row's name, and any other value that
+                                 * gives way before the rows scroll sideways,
+                                 * may be cut short to their first line
+                                 * (line-clamp), whose "..." an end-aligned
+                                 * box drew past its edge: an English alert
+                                 * title on an Arabic page read "High Node
+                                 * Memo." with one dot of three.
+                                 */
+                                isFillingNameColumn<T>(column, i === 0) ||
+                                isGivingValueColumn<T>(column, i === 0)
+                                  ? LINE_OR_CLAMPED_LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME
+                                  : LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME
+                              }`
                             : contentWrapperClassName
                         }
-                        dir={lineDirection}
+                        dir={boxLineDirection}
                         /*
                          * The row's name, which may use the room of a table
                          * that fits (useTableScrollState's
@@ -907,7 +1177,19 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                             : showFullValueWhenCutShort
                         }
                       >
-                        {columnContent}
+                        {isWrappedOtherWay ? (
+                          <div
+                            dir={lineDirection}
+                            className={
+                              TABLE_WRAP_CELL_OTHER_WAY_LINE_CLASS_NAME
+                            }
+                          >
+                            {columnContent}
+                          </div>
+                        ) : (
+                          columnContent
+                        )}
+                        {getCellHelp(column, TABLE_CELL_HELP_CLASS_NAME)}
                       </div>
                     )}
                   {isActions && (
@@ -926,6 +1208,8 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
                         actionButtons={props.actionButtons}
                         isMobile={isMobileView}
                         itemLabel={props.itemLabel}
+                        store={props.rowActionsStore}
+                        rowKey={getRowActionsKey(column, i)}
                       />
                     </div>
                   )}
@@ -941,16 +1225,52 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
             />
           )}
         </tr>
-        {tooltipModalText && (
-          <ConfirmModal
-            title={`Help`}
-            description={`${tooltipModalText}`}
-            submitButtonText={"Close"}
-            onSubmit={() => {
-              setTooltipModalText("");
-            }}
-            submitButtonType={ButtonStyleType.NORMAL}
-          />
+        {/*
+         * The row's note, across every cell the row draws, starting where
+         * its first value does, with the row's hairline under it. Not while
+         * the row is lifted by a drag: it moves alone.
+         */}
+        {rowNote && !snapshot?.isDragging ? (
+          <tr
+            {...noteRowHover}
+            data-selected={props.isItemSelected ? "true" : undefined}
+            className={[
+              rowClassName,
+              isNoteRowLit && !props.isItemSelected
+                ? TABLE_ROW_LIT_CLASS_NAME
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          >
+            {/* Under the grip and the select box: nothing, as they draw no value. */}
+            {leadingCellCount > 0 ? (
+              <td
+                colSpan={leadingCellCount}
+                className={props.isLastRow ? "" : TABLE_ROW_RULE_CLASS_NAME}
+              />
+            ) : (
+              <></>
+            )}
+            <td
+              colSpan={renderedColumns.length + (props.hasEndFiller ? 1 : 0)}
+              data-testid={TABLE_ROW_NOTE_TEST_ID}
+              className={[
+                TABLE_ROW_NOTE_CELL_CLASS_NAME,
+                getTableCellPaddingClassName({
+                  isFirst: leadingCellCount === 0,
+                  isLast: true,
+                }),
+                props.isLastRow ? "" : TABLE_ROW_RULE_CLASS_NAME,
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {rowNote}
+            </td>
+          </tr>
+        ) : (
+          <></>
         )}
       </>
     );

@@ -23,7 +23,7 @@ Jede Minute fragt OneUptime jede aktivierte Verbindung ab, deren Abfrageinterval
 
 ## Bevor Sie beginnen
 
-- In OneUptime die Rolle Project Owner, Project Admin oder Security Admin. Security Member und Security Viewer sehen Verbindungen und ihren Laufverlauf, können sie aber nicht ändern.
+- In OneUptime die Rolle Projektinhaber, Projektadministrator oder Sicherheits-Administrator. Sicherheits-Mitglied und Sicherheits-Betrachter sehen Verbindungen und ihren Laufverlauf, können sie aber nicht ändern.
 - Ein Super-Administrator von Google Workspace, um die domainweite Delegierung zu erlauben, und ein Administrator, als der das Dienstkonto handelt, mit der Berechtigung Reports. Ein Super-Administrator hat sie.
 - Ein Google Cloud-Projekt, in dem Sie ein Dienstkonto anlegen und die Admin SDK API einschalten können.
 - Für die Drive-Aktivität eine Edition mit dem Audit-Protokoll von Drive, etwa Business Standard, Business Plus, Enterprise oder Education.
@@ -45,10 +45,11 @@ Die Verbindung meldet sich mit dem Schlüssel eines Dienstkontos und der [domain
 1. Öffnen Sie in der [Google Admin-Konsole](https://admin.google.com) als Super-Administrator **Security → Access and data control → API controls → Manage domain-wide delegation** und wählen Sie **Add new**.
 2. Geben Sie die **Unique ID** des Dienstkontos als **Client ID** ein und `https://www.googleapis.com/auth/admin.reports.audit.readonly` als **OAuth scope**. Wählen Sie **Authorize**. Google kann einige Minuten brauchen, um sie anzuwenden.
 3. Damit Playbooks Benutzer sperren, entsperren und abmelden können (siehe [Eindämmung](/docs/telemetry/security-cases#eindämmung)), fügen Sie den Bereichen desselben Clients `https://www.googleapis.com/auth/admin.directory.user` und `https://www.googleapis.com/auth/admin.directory.user.security` hinzu, durch Kommas getrennt. Der Administrator, als der die Verbindung handelt, muss dann einer sein, der diese Benutzer verwaltet.
+4. Damit ein [Sicherheitsfall](/docs/telemetry/security-cases#wie-oneuptime-einen-schritt-prüft) prüfen kann, ob ein Konto, das ein Angriff einer Gruppe hinzugefügt hat, wieder aus ihr entfernt wurde, fügen Sie `https://www.googleapis.com/auth/admin.directory.group.member.readonly` auf dieselbe Weise hinzu. Dieser Bereich liest die Mitglieder einer Gruppe und sonst nichts, für einen Administrator, der Gruppen lesen darf. Ohne ihn nennt der Fall jede solche Änderung, damit Sie sie bestätigen, und sagt, welchen Bereich Sie hinzufügen müssen, mit einem Link zum Formular dieser Verbindung unter **Sicherheitsereignisse → Verbindungen** für jemanden, der sie ändern darf. **Verbindung testen** sagt unter **Read groups for security cases**, ob der Bereich vorhanden ist, bevor ein Fall ihn braucht.
 
 ### Die Verbindung in OneUptime hinzufügen
 
-Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen** (`/dashboard/{projectId}/security-events/connections`), klicken Sie auf **Verbindung hinzufügen**, wählen Sie **Google Workspace** unter **Identität** und klicken Sie auf **Weiter**. Geben Sie die **Administrator email** ein, klicken Sie auf **Weiter** und fügen Sie den Inhalt der Schlüsseldatei in **JSON des Dienstkontos** ein. Schalten Sie im Schritt **Abfrage** **Drive-Aktivität** ein, um auch Drive zu lesen.
+Öffnen Sie **Produkte → Sicherheitsereignisse → Verbindungen** (`/dashboard/{projectId}/security-events/connections`), klicken Sie auf **Verbindung hinzufügen**, wählen Sie **Google Workspace** unter **Identität** und klicken Sie auf **Weiter**. Geben Sie die **Administrator-E-Mail** ein, klicken Sie auf **Weiter** und fügen Sie den Inhalt der Schlüsseldatei in **JSON des Dienstkontos** ein. Schalten Sie im Schritt **Abfrage** **Drive-Aktivität** ein, um auch Drive zu lesen.
 
 ### Vor dem Speichern testen
 
@@ -57,7 +58,7 @@ Klicken Sie unter **Vor dem Speichern testen** auf **Diese Einstellungen testen*
 
 | Einstellung | Was Sie eintragen |
 | --- | --- |
-| **Administrator email** | Die Adresse des Administrators, als der das Dienstkonto handelt, etwa `admin@example.com`. Er muss die Berechtigung Reports haben. |
+| **Administrator-E-Mail** | Die Adresse des Administrators, als der das Dienstkonto handelt, etwa `admin@example.com`. Er muss die Berechtigung Reports haben. |
 | **Drive-Aktivität** | Optional, standardmäßig aus. Eingeschaltet liest jede Abfrage auch das Teilen und Herunterladen in Drive. |
 | **JSON des Dienstkontos** | Die ganze Schlüsseldatei, die `client_email` und `private_key` enthält. Sie wird verschlüsselt, nie von der API zurückgegeben und nie wieder angezeigt. Ersetzen Sie sie mit **Anmeldedaten aktualisieren** an der Verbindung. |
 
@@ -103,7 +104,7 @@ Ein anderes **Abfrageintervall (Minuten)** ändert nichts davon: Es entscheidet,
 Klicken Sie an einer Verbindung auf **Diagnose**, um ihre letzten Läufe zu sehen und von Hand mit ihr zu arbeiten. Wer die Verbindung ändern darf, kann diese starten; wer sie sehen darf, kann den Verlauf lesen.
 
 - **Jetzt ausführen** startet sofort eine Abfrage, mit dem üblichen Cursor, auch wenn die Verbindung nicht **Aktiviert** ist.
-- **Preview audit events** liest einen Zeitraum von bis zu 7 Tagen und importiert nichts.
+- **Vorschau der Audit-Ereignisse** liest einen Zeitraum von bis zu 7 Tagen und importiert nichts.
 - **Diesen Zeitraum importieren** importiert nach Ihrer Bestätigung einen Zeitraum von bis zu 7 Tagen, ohne den Cursor zu verschieben. Bereits importierte Aktivitäten werden übersprungen. Google bewahrt Audit-Protokolle 6 Monate lang auf.
 - **Diagnosen kopieren** an einem Lauf kopiert seinen Bericht für den Support. Er enthält nie Anmeldedaten.
 
@@ -117,6 +118,7 @@ Klicken Sie an einer Verbindung auf **Diagnose**, um ihre letzten Läufe zu sehe
 | **Authenticate with Google** | Google lässt das Dienstkonto als den Administrator handeln: Die domainweite Delegierung ist eingerichtet. |
 | **Read the audit logs** | Die Anmelde- und Admin-Protokolle der letzten 24 Stunden lassen sich lesen. |
 | **Read Drive activity** | Nur mit eingeschalteter Option: Das Protokoll von Drive lässt sich lesen. |
+| **Read groups for security cases** | Google lässt das Dienstkonto mit `https://www.googleapis.com/auth/admin.directory.group.member.readonly` als den Administrator die Mitglieder einer Gruppe lesen: Damit prüft ein Sicherheitsfall eine Änderung an einer Gruppe. Ohne den Bereich ist es eine Warnung, die den hinzuzufügenden Bereich nennt, da das Abfragen auch ohne ihn funktioniert. |
 | **Activities available to import** | Wie viele Anmelde- und Admin-Aktivitäten die letzten 24 Stunden enthalten, je höchstens 1.000, `1000+` heißt also mehr. Keine ist eine Warnung. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Die Seite von OneUptime selbst: Ein Prozess nimmt die Aufträge der Worker-Warteschlange an, der Abfrageauftrag läuft jede Minute, und der Speicher der Sicherheitsereignisse antwortet. |
 | **Geplante Abfrage** | Für eine gespeicherte Verbindung: Das Abfragen ist eingeschaltet, kein Lauf wartet festgefahren auf einen Worker, und die Abfragen laufen pünktlich. |
@@ -129,7 +131,7 @@ Der **Letzter Fehler** der Verbindung bewahrt die vollständige Fehlermeldung, m
 
 :::details Letzter Fehler sagt `token request failed`
 - `unauthorized_client`: Das Dienstkonto hat keine domainweite Delegierung für den Bereich. Fügen Sie seine **Unique ID** mit `https://www.googleapis.com/auth/admin.reports.audit.readonly` unter **Manage domain-wide delegation** hinzu.
-- `invalid_grant` mit `Invalid email or User ID`: Die **Administrator email** ist kein Benutzer dieses Google Workspace.
+- `invalid_grant` mit `Invalid email or User ID`: Die **Administrator-E-Mail** ist kein Benutzer dieses Google Workspace.
 - `invalid_grant` mit `Invalid JWT Signature`: Der Schlüssel wurde gelöscht oder deaktiviert. Legen Sie einen neuen Schlüssel an und speichern Sie ihn mit **Anmeldedaten aktualisieren**.
 :::
 

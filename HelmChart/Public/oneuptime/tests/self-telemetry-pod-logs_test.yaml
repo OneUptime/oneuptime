@@ -1,0 +1,350 @@
+# OneUptime's own pods opt out of the Kubernetes agent's pod logs while they
+# export their telemetry.
+#
+# With openTelemetryExporter's endpoint and headers set, Telemetry.init sends
+# every line OneUptime logs over OTLP, with its trace, project and request, at
+# its own severity, and the same line goes to stdout. The OneUptime Kubernetes
+# agent collected that stdout copy too: without the trace, under the
+# Deployment's name, every stderr line an ERROR (customers' errors, which
+# OneUptime logs at WARN, included), and OneUptime made a second exception
+# from every error with a stack trace. So the pods that run OneUptime's code
+# carry oneuptime.com/pod-logs: "false", which the agent's node collector and
+# log tailer skip (the agent chart's tests/pod-logs-opt-out_test.yaml).
+#
+# Only while the pod really exports its logs: the endpoint set and a header to
+# send - openTelemetryExporter.headers, or OTEL_EXPORTER_OTLP_HEADERS or
+# OTEL_EXPORTER_OTLP_LOGS_HEADERS in its extraEnv, as Telemetry.init reads them
+# (with none, it exports nothing) - the service's disableTelemetryCollection
+# not true, and skipAgentPodLogs not false.
+# Otherwise the annotation would hide logs that go nowhere else. The ingress
+# (nginx) never exports, so it never carries it.
+suite: OneUptime's own pods skip the agent's pod logs while they export
+release:
+  name: oneuptime
+  namespace: oneuptime
+set:
+  openTelemetryExporter:
+    endpoint: https://oneuptime-test.example.com/otlp
+    headers: x-oneuptime-token=telemetry-key
+tests:
+  - it: annotates the app's pods
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates the worker's pods
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates the telemetry writer's pods
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates the home pods
+    templates:
+      - templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      home.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates a probe's pods
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates the global runner's pods
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      globalRunner.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: annotates the test server's pods
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: never annotates the ingress, which exports nothing
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates nothing without an exporter
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        endpoint: null
+        headers: null
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates nothing with an endpoint but no headers, which exports nothing
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        headers: null
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates nothing with headers but no endpoint, which exports nothing
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        endpoint: null
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates nothing when the agent should collect these logs too
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.skipAgentPodLogs: false
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates no probe either when the agent should collect these logs too
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter.skipAgentPodLogs: false
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: annotates as before on an upgrade whose values predate skipAgentPodLogs
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      openTelemetryExporter.skipAgentPodLogs: null
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: leaves a service whose telemetry is turned off to the agent
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.disableTelemetryCollection: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  # Two probes: each probe renders several documents under its name, and only
+  # its Deployment has a pod template, so the pod template label selects it
+  # (helm-unittest v0.5.1, which CI pins, has no documentSelector.matchMany).
+  - it: leaves a probe whose telemetry is turned off to the agent
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-quiet
+    set:
+      probes:
+        quiet:
+          name: Quiet Probe
+          disableTelemetryCollection: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: still annotates the other probes then
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: spec.template.metadata.labels.app
+      value: oneuptime-probe-one
+    set:
+      probes:
+        quiet:
+          name: Quiet Probe
+          disableTelemetryCollection: true
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: leaves the test server to the agent when its telemetry is turned off
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+      testServer.disableTelemetryCollection: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: counts a header the pods read from a Secret through extraEnv
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        headers: null
+      extraEnv:
+        - name: OTEL_EXPORTER_OTLP_HEADERS
+          valueFrom:
+            secretKeyRef:
+              name: oneuptime-telemetry
+              key: headers
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: counts the logs exporter's own header in a service's extraEnv
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      openTelemetryExporter:
+        headers: null
+      worker.extraEnv:
+        - name: OTEL_EXPORTER_OTLP_LOGS_HEADERS
+          value: x-oneuptime-token=telemetry-key
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"
+
+  - it: does not count a header only traces are sent with, since logs are not exported
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        headers: null
+      extraEnv:
+        - name: OTEL_EXPORTER_OTLP_TRACES_HEADERS
+          value: x-oneuptime-token=telemetry-key
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: does not count an empty header variable
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      openTelemetryExporter:
+        headers: null
+      extraEnv:
+        - name: OTEL_EXPORTER_OTLP_HEADERS
+          value: ""
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations
+
+  - it: counts an extraEnv header on the test server too
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+      openTelemetryExporter:
+        headers: null
+      testServer.extraEnv:
+        - name: OTEL_EXPORTER_OTLP_HEADERS
+          value: x-oneuptime-token=telemetry-key
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["oneuptime.com/pod-logs"]
+          value: "false"

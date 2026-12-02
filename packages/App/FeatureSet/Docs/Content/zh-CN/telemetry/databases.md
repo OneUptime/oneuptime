@@ -211,7 +211,7 @@ OneUptime Database Agent 是一个预先配置好的 OpenTelemetry Collector，�
 
 **一个代理监控一台数据库服务器。** 代理发送的所有内容都会打上身份标识，因此每台服务器运行一个代理（一个安装目录）；如果希望副本有自己的页面，就为每个副本各运行一个。
 
-代理位于 [DatabaseAgent 目录](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent)：`docker-compose.yml`、每个接收器一份 Collector 配置（`configs/postgresql.yaml`、`configs/mysql.yaml`、`configs/sqlserver.yaml`、`configs/oracledb.yaml`、`configs/redis.yaml`、`configs/mongodb.yaml`、`configs/elasticsearch.yaml`、`configs/memcached.yaml`）、`install.sh`、`troubleshoot.sh` 和一个 systemd 单元。分支或兼容替代品运行其系列的配置，并报告自己的名称：`DATABASE_SYSTEM=mariadb` 运行 `configs/mysql.yaml`，数据库显示为 MariaDB。
+代理位于 [DatabaseAgent 目录](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent)：`docker-compose.yml`、每个接收器一份 Collector 配置（`configs/postgresql.yaml`、`configs/mysql.yaml`、`configs/sqlserver.yaml`、`configs/oracledb.yaml`、`configs/redis.yaml`、`configs/mongodb.yaml`、`configs/elasticsearch.yaml`、`configs/memcached.yaml`）、`install.sh`、`troubleshoot.sh` 和一个 systemd 单元。分支或兼容替代品运行其系列的配置，并报告自己的名称：`DATABASE_SYSTEM=mariadb` 运行 `configs/mysql.yaml`，数据库显示为 MariaDB。
 
 ### 开始之前
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime 实例 URL（例如 `https://oneuptime.com` 或你的自托管主机） |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥 |
 | `DATABASE_SYSTEM` | 是 | 引擎，标记为 `db.system.name`：`postgresql`、`mysql`、`mariadb`、`redis`、`valkey`、`keydb`、`dragonfly`、`mongodb`、`microsoft.sql_server`、`oracle.db`、`elasticsearch`、`opensearch` 或 `memcached`。`install.sh` 接受常见写法并下载对应的配置 |
 | `DATABASE_ENDPOINT` | 是 | 代理连接的 `host:port`。代理运行在数据库所在机器上时，使用 `host.docker.internal:<port>`（如果被拒绝，见 [故障排除](#故障排查)）。对于 Elasticsearch / OpenSearch 是一个 URL：`http://host:9200`，TLS 用 `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | 单独的 `DATABASE_ENDPOINT` 主机部分；SQL Server 接收器分别接收主机和端口。由 `install.sh` 写入 |
@@ -454,8 +454,19 @@ Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，�
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 挂载到容器中的 PEM CA 证书包（见 `oneuptime-database-ai-agent` 中被注释掉的 `volumes`），在 `DATABASE_TLS_INSECURE=false` 时用于验证服务器证书 |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector 的身份标识 | 将 AI 代理注册为与 Collector 不同的数据库：它在 OneUptime 中的 id，或 `<engine>\|<address>:<port>`。请留空 |
 | `LOG_LEVEL` | `info` | AI 代理的日志级别：`debug`、`info`、`warn` 或 `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` 允许代理为数据可观测性读取此服务器的数据库；其他任何值都使其保持关闭 |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | 监控登录账号 | 数据可观测性读取目录所用的登录账号。按原样写入：其中的 `$` 不需要写成两个 |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | 该登录账号的密码；请用单引号括起 |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` 不运行任何数据检查：只读取目录 |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | 目录登录账号 | 数据检查读取行所用的登录账号 |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | 该登录账号的密码；请用单引号括起 |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` 运行自定义 SQL 和失败的行检查 |
 
 它可以运行什么、修复如何工作以及如何排查它的问题：[Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#数据库服务器)。
+
+### 通过同一个代理使用数据可观测性
+
+同一个代理还可以为 [数据可观测性](/docs/data-observability/index) 读取此服务器上的 PostgreSQL、MySQL 和 MariaDB 数据库：它们的表和列、新鲜度和数据量、架构变更，以及你设置的检查。它以只读方式读取，使用其自身环境中的登录账号和自行构建的语句，不会返回任何行或登录账号。在你于同一个 `.env` 中设置 `ONEUPTIME_DATA_OBSERVABILITY=true` 之前，它保持关闭。[连接数据库](/docs/data-observability/connect#通过-database-agent) 说明了如何选择代理以及要给它哪些登录账号。
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ Database Agent 的 `docker-compose.yml` 还会运行 **数据库 AI 代理**，�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -591,7 +602,7 @@ processors:
 
 ## 端点和唯一所有者规则
 
-端点是数据库在其上应答的 `host:port`。数据库的 **端点** 选项卡会列出它们：主端点（创建数据库所依据的端点，无法移除）以及所有别名。所有指明端点的东西（span、`db.client.*` 指标、接收器批次、Database Health 或 SQL Query 监视器）都会归属到拥有该端点的数据库，因此正是端点把追踪、Kubernetes、引擎指标和警报联系到同一个页面上。
+端点是数据库在其上应答的 `host:port`。数据库的 **端点** 选项卡会列出它们：主端点（创建数据库所依据的端点，无法移除）以及所有别名。所有指明端点的东西（span、`db.client.*` 指标、接收器批次、数据库健康状况 或 SQL 查询 监视器）都会归属到拥有该端点的数据库，因此正是端点把追踪、Kubernetes、引擎指标和警报联系到同一个页面上。
 
 - **唯一所有者。** 一个端点在一个项目中最多属于一个数据库。添加另一个数据库已拥有的别名会被拒绝，如果你能看到那个数据库，还会显示它的名称。
 - **添加或移除别名属于编辑。** 这需要编辑该数据库的权限（按标签或所有者限定范围的编辑权限只覆盖它所能触及的数据库），而且主端点永远无法移除。以这种方式添加或移除的每个别名都会记录到数据库的 **动态** 中，注明端点和修改者；发现过程自身的端点变更则不会记录。
@@ -653,7 +664,7 @@ processors:
 你自己创建的监视器在指明数据库时，会把其警报和事件关联到该数据库：
 
 - **按 id。** 针对引擎指标的 **指标** 监视器，或针对其查询事件和日志文件的 **日志** 监视器，按 `oneuptime.database.server.id`（数据库 **文档** 选项卡上的 id）过滤。要用一个监视器监控多个数据库，请改为按 `oneuptime.database.server.id` 对查询分组：这样每个序列都会关联到它自己的数据库，并且只会被该数据库的计划维护静默。
-- **按端点。** **Database Health** 和 **SQL Query** 监视器会关联到端点包含它们所连接的主机和端口的数据库（对于 SQL Server 命名实例 `host\instance`，是它的主机和实例：驱动程序会忽略命名实例的端口，并向 SQL Browser 查询实例自己的端口），按 `server.address` 过滤的指标监视器和 **追踪** 监视器也是如此：结合 `server.port`，否则使用 `db.system.name` 过滤条件或接收器指标（`postgresql.backends`）所指明的引擎的默认端口。针对发往 `orders-db.example.com` 的失败调用的追踪监视器属于该数据库。地址的解读方式与 span 的地址相同，因此集群本地名称旁边的 `k8s.namespace.name` 或 `k8s.cluster.name` 过滤条件会补全并限定它；探测器不带集群，因此只有当数据库同时拥有该名称的未限定形式时（只有一个 Kubernetes 集群的项目），它才会匹配只在一个集群内解析的名称。
+- **按端点。** **数据库健康状况** 和 **SQL 查询** 监视器会关联到端点包含它们所连接的主机和端口的数据库（对于 SQL Server 命名实例 `host\instance`，是它的主机和实例：驱动程序会忽略命名实例的端口，并向 SQL Browser 查询实例自己的端口），按 `server.address` 过滤的指标监视器和 **追踪** 监视器也是如此：结合 `server.port`，否则使用 `db.system.name` 过滤条件或接收器指标（`postgresql.backends`）所指明的引擎的默认端口。针对发往 `orders-db.example.com` 的失败调用的追踪监视器属于该数据库。地址的解读方式与 span 的地址相同，因此集群本地名称旁边的 `k8s.namespace.name` 或 `k8s.cluster.name` 过滤条件会补全并限定它；探测器不带集群，因此只有当数据库同时拥有该名称的未限定形式时（只有一个 Kubernetes 集群的项目），它才会匹配只在一个集群内解析的名称。
 
 最快的创建方式是直接从图表创建：从数据库的 **指标** 选项卡打开的图表带有 **创建监视器**，它会针对该指标打开一个新的指标监视器（沿用图表的聚合方式、属性过滤条件和时间范围），并按数据库的 `oneuptime.database.server.id` 过滤，因此它从一开始就属于该数据库。图表跨序列求和的精选仪表（每个数据库的连接数、每个副本集成员一个代理）会成为按每个序列发出警报的监视器（监视器无法把序列相加），而图表显示其序列最大值或最小值的仪表则用 Max 或 Min 读取；按钮下方的一行文字会说明这一点。对于累积计数器（图表显示其速率，而监视器没有速率）以及不带数据库 id 的指标（调用它的应用发出的 `db.client.*` 指标，或它所运行的 Pod 和容器的 CPU 和内存），该按钮会被禁用并说明原因。这些请改为在指标浏览器中创建。
 
@@ -779,7 +790,7 @@ _未连接_：从未有 Database Agent 或 Collector 为该数据库报告过数
 
 ### 监视器的警报没有显示在数据库上
 
-该监视器没有指明数据库。请按 `oneuptime.database.server.id` 过滤或分组指标或日志监视器，或者检查 Database Health、SQL Query、指标或追踪监视器所指明的主机和端口，是否与 **端点** 选项卡列出的完全一致，是数据库的端点之一（见 [你自己创建的监视器](#你自己创建的监视器)）。
+该监视器没有指明数据库。请按 `oneuptime.database.server.id` 过滤或分组指标或日志监视器，或者检查 数据库健康状况、SQL 查询、指标或追踪监视器所指明的主机和端口，是否与 **端点** 选项卡列出的完全一致，是数据库的端点之一（见 [你自己创建的监视器](#你自己创建的监视器)）。
 
 ## 后续步骤
 

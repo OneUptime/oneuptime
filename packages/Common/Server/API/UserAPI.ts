@@ -17,6 +17,7 @@ import MasterAdminAuthorization from "../Middleware/MasterAdminAuthorization";
 import TeamMemberService from "../Services/TeamMemberService";
 import UserAuthenticationStatus from "../../Types/UserAuthenticationStatus";
 import UserService, {
+  BulkUserProfileImportResult,
   Service as UserServiceType,
 } from "../Services/UserService";
 import CommonAPI from "./CommonAPI";
@@ -25,11 +26,36 @@ import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
+  OneUptimeRequest,
 } from "../Utils/Express";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import Response from "../Utils/Response";
 import FileOwnership from "../Utils/File/FileOwnership";
 import BaseAPI from "./BaseAPI";
+import UserMiddleware, {
+  RequestSession,
+} from "../Middleware/UserAuthorization";
+import SsoManagedSignIn from "../Utils/SsoManagedSignIn";
+import LocalSignInClearing from "../Utils/LocalSignInClearing";
+import PendingInviteeProfiles from "../Utils/TeamMember/PendingInviteeProfiles";
+import JSONWebTokenData from "../../Types/JsonWebTokenData";
+import {
+  CLEAR_LOCAL_SIGN_IN_ACTION,
+  ClearLocalSignInAnswer,
+} from "../../Types/SSO/LocalSignInClearing";
+import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
+import { SignInManagement } from "../../Types/SSO/SsoManagedSignIn";
+import { TwoFactorAuthSetup } from "../../Types/TwoFactorAuthSetup";
+import Reauthentication, {
+  ReauthenticationSession,
+} from "../Utils/Reauthentication/Reauthentication";
+import {
+  REAUTHENTICATION_FIELDS,
+  ReauthenticationStatus,
+  ReauthenticationWebAuthnKind,
+  reauthenticationStatusToJSON,
+} from "../../Types/Accounts/Reauthentication";
+import IdentityRateLimit from "../Middleware/IdentityRateLimit";
 
 const BLANK_PROFILE_PICTURE_PATH: string =
   "/usr/src/Common/UI/Images/users/blank-profile.svg";
@@ -37,6 +63,252 @@ const BLANK_PROFILE_PICTURE_PATH: string =
 export default class UserAPI extends BaseAPI<User, UserServiceType> {
   public constructor() {
     super(User, UserService);
+
+    /*
+     * Whether the signed-in person's organization manages how they sign in
+     * (Types/SSO/SsoManagedSignIn, #9688, #9763), for User Profile: while it
+     * does, the profile has no Security section and names the SSO providers
+     * instead; while only some of their projects do, it names the others,
+     * which keep their settings theirs. The caller's own answer only - there
+     * is no user id to name, so there is none to substitute - and nothing
+     * secret in it: the providers' names are what the sign-in pages show
+     * anyone, and the projects are the caller's own.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/sign-in-management`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID = UserAPI.getCurrentUserId(req);
+
+          const answer: SignInManagement =
+            await SsoManagedSignIn.getSignInManagement(userId);
+
+          // It changes the moment a master admin flips the requirement.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(req, res, {
+            isManagedBySso: answer.isManagedBySso,
+            ssoProviderNames: answer.ssoProviderNames,
+            localSignInProjectNames: answer.localSignInProjectNames,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * Where the signed-in person stands on two factor authentication
+     * (Types/TwoFactorAuthSetup, #9666): whether it is on, and how many
+     * second steps are set up behind it, counted as the checks that refuse
+     * turning it on with none, or removing the last one, count them. The
+     * profile reads it to offer what those checks allow, and to say "Setup
+     * needed" rather than "Enabled" over nothing. The caller's own answer
+     * only, as above.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/two-factor-auth-status`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID = UserAPI.getCurrentUserId(req);
+
+          const setup: TwoFactorAuthSetup =
+            await UserService.getTwoFactorAuthSetup(userId);
+
+          // A stale "Not enabled" after turning it on reads as a button that did nothing.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(req, res, {
+            status: setup.status,
+            verifiedMethodCount: setup.verifiedMethodCount,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * CONFIRM IT'S YOU (#10155, Types/Accounts/Reauthentication).
+     *
+     * A change to how its person signs in - a new password or address, a
+     * passkey, a key or an authenticator app added or removed, unused
+     * backup codes replaced, two-factor authentication turned off - waits
+     * until the session asking for it has confirmed it's its person's
+     * (Utils/Reauthentication). These three routes are how it does:
+     *
+     *   - GET: where the session stands - confirmed until when, and what the
+     *     account confirms with - for the Dashboard's prompt. Nothing secret
+     *     in it: what the account has set up, which its own pages list;
+     *   - POST: a confirmation - the password, with the second step while
+     *     two-factor authentication is on, or a passkey - checked as a
+     *     sign-in checks it, rate limited, and counted for the session: too
+     *     many wrong ones sign that session out, never anybody else;
+     *   - POST webauthn-options: the options for a key's prompt, for the
+     *     session's account and kept for the session.
+     *
+     * The caller's own session only, from its access token: there is no
+     * user id or session id to name, so there is none to substitute. An API
+     * key, an MCP client and a workflow have no session, and are refused.
+     * The body - a password, a code - is never logged.
+     */
+    this.router.get(
+      `${new this.entityType().getCrudApiPath()?.toString()}/reauthentication`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const session: ReauthenticationSession =
+            Reauthentication.getSessionOf(
+              await CommonAPI.getDatabaseCommonInteractionProps(req),
+            );
+
+          const status: ReauthenticationStatus =
+            await Reauthentication.getStatus(session);
+
+          // A confirmation runs out: a stale "confirmed" would ask nothing and fail.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            reauthenticationStatusToJSON(status) as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/reauthentication`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const session: ReauthenticationSession =
+            Reauthentication.getSessionOf(props);
+
+          const body: JSONObject = UserAPI.getBodyObject(req);
+
+          const answer: { confirmedUntil: Date } =
+            await Reauthentication.confirm({
+              session: session,
+              proof: {
+                password: UserAPI.getBodyText(
+                  body,
+                  REAUTHENTICATION_FIELDS.password,
+                ),
+                code: UserAPI.getBodyText(body, REAUTHENTICATION_FIELDS.code),
+                backupCode: UserAPI.getBodyText(
+                  body,
+                  REAUTHENTICATION_FIELDS.backupCode,
+                ),
+                securityKeyCredential:
+                  body[REAUTHENTICATION_FIELDS.securityKeyCredential] ||
+                  undefined,
+                passkeyCredential:
+                  body[REAUTHENTICATION_FIELDS.passkeyCredential] || undefined,
+              },
+              clientIp: IdentityRateLimit.resolveClientIp(req),
+              requestOrigin: props.requestOrigin,
+            });
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(req, res, {
+            confirmedUntil: answer.confirmedUntil.toISOString(),
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/reauthentication/webauthn-options`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const session: ReauthenticationSession =
+            Reauthentication.getSessionOf(
+              await CommonAPI.getDatabaseCommonInteractionProps(req),
+            );
+
+          const answer: { options: unknown } =
+            await Reauthentication.getWebAuthnOptions({
+              session: session,
+              kind: UserAPI.getBodyObject(req)[
+                REAUTHENTICATION_FIELDS.webAuthnKind
+              ] as ReauthenticationWebAuthnKind,
+              clientIp: IdentityRateLimit.resolveClientIp(req),
+            });
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(req, res, {
+            options: answer.options as JSONObject,
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * Bulk-updates (and optionally creates) user profiles from a CSV uploaded
+     * in Admin Dashboard > Users. Master-admin session only: every modified
+     * existing user is emailed with the fields changed, and phone numbers
+     * entered here are tracked as admin-added and never marked verified.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/bulk-update-profiles`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const body: JSONObject = UserAPI.getBodyObject(req);
+          const csvText: string | undefined = UserAPI.getBodyText(
+            body,
+            "csvText",
+          );
+
+          if (!csvText || !csvText.trim()) {
+            throw new BadDataException("CSV content is required.");
+          }
+
+          const createMissingUsers: boolean =
+            body["createMissingUsers"] === true;
+
+          const actorUserId: ObjectID =
+            await UserAPI.getMasterAdminSessionUserId(req);
+
+          const result: BulkUserProfileImportResult =
+            await UserService.bulkUpdateOrCreateProfiles({
+              csvText: csvText,
+              createMissingUsers: createMissingUsers,
+              actorUserId: actorUserId,
+            });
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
 
     /*
      * Every project one user belongs to, one row per project, for the Admin
@@ -281,6 +553,8 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
             throw new BadDataException("Password is required");
           }
 
+          await UserAPI.assertMasterAdminConfirmed(req);
+
           await UserService.setPassword({
             userId: userId,
             password: password,
@@ -300,6 +574,9 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
      * possession of the user's credentials, which is the better default when
      * the point is simply to get somebody back into a locked-out account. The
      * link is the same one /forgot-password sends, redeemed by the same page.
+     * A user with no password yet - one a master admin has just created
+     * (Users > Create User, #9139) - is sent a link to set their first one
+     * instead (Types/Accounts/SetPasswordLink).
      */
     this.router.post(
       `${new this.entityType().getCrudApiPath()?.toString()}/:userId/send-password-reset-link`,
@@ -319,6 +596,39 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
            */
           return Response.sendJsonObjectResponse(req, res, {
             email: email.toString(),
+          });
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * A link to set their first password, for the master admin to send the
+     * user themselves: Create User's way out when the email with it could
+     * not be sent (#9139). Session-only, like every write here, and refused
+     * for an account that has a password (UserService.getSetPasswordLink).
+     * The link is a bearer credential until it is spent, so it goes in the
+     * response body only, and is never logged.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:userId/set-password-link`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID = UserAPI.getUserIdFromParams(req);
+
+          // The link signs its holder in to the account: theirs to confirm.
+          await UserAPI.assertMasterAdminConfirmed(req);
+
+          const setPasswordLink: { link: string; email: Email } =
+            await UserService.getSetPasswordLink({
+              userId: userId,
+            });
+
+          return Response.sendJsonObjectResponse(req, res, {
+            link: setPasswordLink.link,
+            email: setPasswordLink.email.toString(),
           });
         } catch (err) {
           return next(err);
@@ -365,6 +675,15 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
             );
           }
 
+          /*
+           * Stopping the requirement takes a step out of someone's sign-in,
+           * and waits for a confirmation (#10216); requiring it only adds
+           * one, and asks nothing.
+           */
+          if (!isRequired) {
+            await UserAPI.assertMasterAdminConfirmed(req);
+          }
+
           await UserService.setTwoFactorAuthRequired({
             userId: userId,
             isRequired: isRequired,
@@ -403,11 +722,69 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
         try {
           const userId: ObjectID = UserAPI.getUserIdFromParams(req);
 
+          await UserAPI.assertMasterAdminConfirmed(req);
+
           await UserService.resetTwoFactorAuth({
             userId: userId,
           });
 
           return Response.sendEmptySuccessResponse(req, res);
+        } catch (err) {
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * Clear one person's sign-in settings (#9762, Types/SSO/
+     * LocalSignInClearing): their password and its links, passkeys and
+     * security keys, authenticator apps, backup codes and two-factor
+     * authentication, with their sessions not signed in with SSO. It cannot
+     * be undone, and the Authentication page asks first.
+     *
+     * Session-only middleware, like every write here: a leaked static key
+     * that could strip people's sign-in would be a lockout of everyone. The
+     * master admin is the session's own person, never one named in the
+     * body; their own account is refused (LocalSignInClearing says why), and
+     * another master admin's only with `isMasterAdminConfirmed: true` - the
+     * dialog sends it only after naming them as one. Type-checked, so a
+     * string "true" confirms nothing.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/:userId/${CLEAR_LOCAL_SIGN_IN_ACTION}`,
+      MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const userId: ObjectID = UserAPI.getUserIdFromParams(req);
+          const clearedByUserId: ObjectID =
+            await UserAPI.getMasterAdminSessionUserId(req);
+
+          const isMasterAdminConfirmed: unknown =
+            req.body?.["isMasterAdminConfirmed"];
+
+          if (
+            isMasterAdminConfirmed !== undefined &&
+            typeof isMasterAdminConfirmed !== "boolean"
+          ) {
+            throw new BadDataException(
+              "Say whether you confirm clearing a master admin's sign-in settings with true or false (isMasterAdminConfirmed).",
+            );
+          }
+
+          await UserAPI.assertMasterAdminConfirmed(req);
+
+          const answer: ClearLocalSignInAnswer =
+            await LocalSignInClearing.clearForPerson({
+              userId: userId,
+              clearedByUserId: clearedByUserId,
+              isMasterAdminConfirmed: isMasterAdminConfirmed === true,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
         } catch (err) {
           return next(err);
         }
@@ -432,6 +809,30 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
         }
 
         try {
+          /*
+           * A person's picture is shown to those who know them: themselves,
+           * a master admin, and the people of a project they have joined -
+           * never to a project that has only invited them, nor to anyone
+           * holding their id (#9823, PendingInviteeProfiles.maySeePicture).
+           * Everyone else gets the blank picture a person with none has.
+           */
+          const reader: JSONWebTokenData | null =
+            await UserMiddleware.getSessionUser(req);
+
+          if (
+            !(await PendingInviteeProfiles.maySeePicture({
+              personUserId: userId,
+              reader: reader
+                ? {
+                    userId: reader.userId,
+                    isMasterAdmin: reader.isMasterAdmin === true,
+                  }
+                : null,
+            }))
+          ) {
+            return this.sendBlankProfile(req, res);
+          }
+
           const profilePictureSelect: {
             profilePictureFile: {
               _id: boolean;
@@ -496,6 +897,89 @@ export default class UserAPI extends BaseAPI<User, UserServiceType> {
    * the value flows into a query, and a malformed id should fail as bad input
    * rather than reach the database layer.
    */
+  /*
+   * The signed-in person, as the validated access token names them
+   * (UserMiddleware.getUserMiddleware): never an id from the request.
+   */
+  private static getCurrentUserId(req: ExpressRequest): ObjectID {
+    const userId: ObjectID | undefined = (req as OneUptimeRequest)
+      .userAuthorization?.userId;
+
+    if (!userId) {
+      throw new NotAuthenticatedException(
+        "Sign in to see how you sign in to OneUptime.",
+      );
+    }
+
+    return userId;
+  }
+
+  // A request's JSON body, or an empty one: whatever the caller sent.
+  private static getBodyObject(req: ExpressRequest): JSONObject {
+    const body: unknown = req.body;
+
+    return body && typeof body === "object" && !Array.isArray(body)
+      ? (body as JSONObject)
+      : {};
+  }
+
+  // A text field of a body, or undefined when it is not one.
+  private static getBodyText(
+    body: JSONObject,
+    field: string,
+  ): string | undefined {
+    const value: unknown = body[field];
+
+    return typeof value === "string" ? value : undefined;
+  }
+
+  /*
+   * A MASTER ADMIN'S CHANGE TO HOW SOMEONE SIGNS IN WAITS UNTIL THEIR
+   * SESSION CONFIRMS IT'S THEM (#10216, Utils/Reauthentication).
+   *
+   * Set Password, a link to set a first password, resetting two-factor
+   * authentication, no longer requiring it and clearing someone's sign-in
+   * settings each hand an account to whoever asks, or take a step out of
+   * its sign-in. Whoever held a master admin's session - a laptop left
+   * unlocked, a stolen cookie - could do any of them to anyone on the
+   * server without their password. Now each is refused until the master
+   * admin's own session has confirmed it's theirs, with their own password
+   * and second step or their passkey, and goes through once it has: the
+   * Admin Dashboard asks, and sends it again (Common/UI/Utils/
+   * Reauthentication). Asked once the request is known to be well formed,
+   * before anything is read, written or sent.
+   *
+   * These routes take a master admin's session only, never the master API
+   * key (MasterAdminAuthorization), and the check refuses a request with no
+   * session in any case.
+   */
+  private static async assertMasterAdminConfirmed(
+    req: ExpressRequest,
+  ): Promise<void> {
+    await MasterAdminAuthorization.assertSessionConfirmed(req);
+  }
+
+  /*
+   * The master admin a master-admin route was asked by, as their session
+   * names them (UserMiddleware.readRequestSession, as MasterAdminAuthorization
+   * read it before the handler, which sets no userAuthorization for the
+   * handler to read): never an id from the request.
+   */
+  private static async getMasterAdminSessionUserId(
+    req: ExpressRequest,
+  ): Promise<ObjectID> {
+    const session: RequestSession =
+      await UserMiddleware.readRequestSession(req);
+
+    if (session.kind !== "user" || !session.session.userId) {
+      throw new NotAuthenticatedException(
+        "Sign in as a master admin to clear someone's sign-in settings.",
+      );
+    }
+
+    return new ObjectID(session.session.userId.toString());
+  }
+
   private static getUserIdFromParams(req: ExpressRequest): ObjectID {
     const userIdParam: string = ((req.params["userId"] as string) || "").trim();
 

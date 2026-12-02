@@ -31,22 +31,30 @@ const PROJECT_SERVICE: string = fs.readFileSync(
   "utf8",
 );
 
-// The text of every BadDataException ProjectService throws with a literal.
+/*
+ * The text of every BadDataException ProjectService throws with a literal:
+ * a NameTakenException is one too (#10065), the refusal of a taken name,
+ * with the code a program tells it by beside its sentence.
+ */
 function thrownMessages(): Array<string> {
   const messages: Array<string> = [];
-  const marker: string = "new BadDataException(";
-  let at: number = PROJECT_SERVICE.indexOf(marker);
 
-  while (at !== -1) {
-    const rest: string = PROJECT_SERVICE.slice(at + marker.length).trimStart();
-    const quote: string = rest[0] || "";
+  for (const marker of ["new BadDataException(", "new NameTakenException("]) {
+    let at: number = PROJECT_SERVICE.indexOf(marker);
 
-    if (quote === '"' || quote === "`") {
-      const end: number = rest.indexOf(quote, 1);
-      messages.push(rest.slice(1, end));
+    while (at !== -1) {
+      const rest: string = PROJECT_SERVICE.slice(
+        at + marker.length,
+      ).trimStart();
+      const quote: string = rest[0] || "";
+
+      if (quote === '"' || quote === "`") {
+        const end: number = rest.indexOf(quote, 1);
+        messages.push(rest.slice(1, end));
+      }
+
+      at = PROJECT_SERVICE.indexOf(marker, at + marker.length);
     }
-
-    at = PROJECT_SERVICE.indexOf(marker, at + marker.length);
   }
 
   return messages;
@@ -58,6 +66,10 @@ describe("the promo code's answers", () => {
     "This promocode has already been used.",
     "This promocode is assigned to a different user and cannot be used.",
     "Promocode is not valid for this plan. Please select the Growth plan.",
+    // Reworded to say what to do next (#6836), and still the field's.
+    "This promo code is not valid. Check it for typos, or leave Promo Code empty to create the project without it.",
+    "This promo code has already been used. Leave Promo Code empty to create the project without it.",
+    "This promo code belongs to another account. Leave Promo Code empty to create the project without it.",
   ];
 
   test.each(promoAnswers)("%p is the promo code's", (message: string) => {
@@ -94,9 +106,15 @@ describe("the name's answer", () => {
   });
 
   test("ProjectService still says it in those words", () => {
+    // Reworded to say what to do next (#6836): still "same name".
     expect(thrownMessages()).toContain(
-      "Project with the same name already exists",
+      "You already have a project with the same name. Choose another name.",
     );
+    expect(
+      isProjectNameServerError(
+        "You already have a project with the same name. Choose another name.",
+      ),
+    ).toBe(true);
   });
 });
 

@@ -25,7 +25,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
+- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en Projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
 - **Een alleen-lezen REST-API-sleutel van PagerDuty.** Beheerders en accounteigenaren in PagerDuty kunnen er een maken. De import schrijft nooit naar PagerDuty, dus de sleutel heeft alleen leestoegang nodig.
 - **Uw PagerDuty-regio.** Als u zich aanmeldt op een adres dat eindigt op `eu.pagerduty.com`, staat uw account in Europa. Anders staat het in de Verenigde Staten.
 
@@ -55,9 +55,9 @@ Het rapport telt wat is aangemaakt, uitgenodigd en niet overgenomen, en toont el
 | In PagerDuty | In OneUptime | Hoe |
 | --- | --- | --- |
 | Gebruikers | Projectleden | Gekoppeld op e-mailadres. Wie nog niet in het project zit, wordt uitgenodigd voor het team dat u kiest. |
-| Teams | Teams | Aangemaakt met hun leden. Een team waarvan het project de naam al heeft, wordt gebruikt zoals het is, en de leden blijven ongewijzigd. |
-| Schema's | Bereikbaarheidsschema's | Elke laag wordt een laag met dezelfde personen, hetzelfde begin, dezelfde beurtlengte en dezelfde beperkingen, in de tijdzone van het schema, met het team van het schema als eigenaar. De lagen houden hun volgorde, dus een hogere laag gaat nog steeds voor de lagen eronder. |
-| Escalatiebeleid | Bereikbaarheidsbeleid | Elke escalatieregel wordt een escalatieregel die dezelfde schema's en gebruikers oproept en na dezelfde vertraging escaleert. De herhalingen van het beleid worden de herhalingen van het bereikbaarheidsbeleid. |
+| Teams | Teams | Aangemaakt met hun leden. Een team waarvan het project de naam al heeft, wordt gebruikt zoals het is, en de leden blijven ongewijzigd. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Platform 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
+| Schema's | Bereikbaarheidsschema's | Elke laag wordt een laag met dezelfde personen, hetzelfde begin, dezelfde beurtlengte en dezelfde beperkingen, in de tijdzone van het schema, met het team van het schema als eigenaar. De lagen houden hun volgorde, dus een hogere laag gaat nog steeds voor de lagen eronder. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
+| Escalatiebeleid | Bereikbaarheidsbeleid | Elke escalatieregel wordt een escalatieregel die dezelfde schema's en gebruikers oproept en na dezelfde vertraging escaleert. De herhalingen van het beleid worden de herhalingen van het bereikbaarheidsbeleid. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
 | Services | Services | Aangemaakt in de servicecatalogus, met hun team als eigenaar. Een service die in PagerDuty is uitgeschakeld, is aan het begin niet aangevinkt. |
 
 Een PagerDuty-schema blijft één OneUptime-schema: de lagen gaan voor elkaar zoals in PagerDuty. Een laag waarvan de beurten geen hele aantallen uren duren, wordt overgenomen met beurten afgerond op het uur, en het voorbeeld zegt dat.
@@ -77,16 +77,19 @@ Eén import maakt hooguit 2.000 records aan: hooguit 500 personen, 200 teams, 20
 
 In OneUptime Cloud worden records die uw abonnement niet bevat, getoond als niet overgenomen, met het abonnement dat ze nodig hebben.
 
-Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en projectbeheerders zien de voortgang en het rapport van elke import.
+Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en Projectbeheerders zien de voortgang en het rapport van elke import.
 
 ## Rond de overstap af
 
 :::steps
 ### Controleer de bereikbaarheidsschema's
-Open elk schema onder **Bereikbaarheidsdienst** > **Bereikbaarheidsschema's** en controleer wie nu dienst heeft en wie daarna.
+Open elk schema onder **Bereikbaarheid** > **Bereikbaarheidsschema's** en controleer wie nu dienst heeft en wie daarna.
 
 ### Zorg dat iedereen kan worden opgeroepen
-Uitgenodigde personen accepteren hun uitnodiging en voegen dan een telefoonnummer, een e-mailadres of de mobiele app toe om op te worden opgeroepen. **Bereikbaarheidsdienst** > **Gereedheid** laat zien wie nog niet bereikbaar is.
+Uitgenodigde personen accepteren hun uitnodiging en voegen dan een telefoonnummer, een e-mailadres of de mobiele app toe om op te worden opgeroepen. **Bereikbaarheid** > **Gereedheid** laat zien wie nog niet bereikbaar is.
+
+### Een testoproep sturen
+Kies in het rapport **Dit beleid testen** om een overgenomen beleid één keer op te roepen, zonder incident: elk bericht zegt TEST. Bij meer dan één beleid kiest u er eerst een.
 
 ### Zet uw incidentnummers voort
 Als uw team incidenten bij nummer noemt, laat die van OneUptime dan beginnen na uw laatste in PagerDuty: stel onder **Incidenten** > **Instellingen** > **Nummering** op de kaart **Volgend nummer** het **Volgend incidentnummer** in op het nummer daarna. Een nummer staat dan nooit voor twee verschillende incidenten.

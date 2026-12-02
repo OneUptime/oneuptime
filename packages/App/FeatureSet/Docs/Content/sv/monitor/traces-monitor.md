@@ -32,7 +32,7 @@ Varje minut räknar OneUptime de spans som matchar monitorns filter och startade
 :::steps
 ### Börja en ny monitor
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Eller filtrera i spårningsutforskaren de spans du vill få veta om och klicka på **Skapa monitor** (klockan) i dess verktygsfält: den nya monitorn bevakar från början utforskarens tjänster, statusar, spannamn och attribut.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Eller filtrera i spårningsutforskaren de spans du vill få veta om och klicka på **Skapa monitor** (klockan) i dess verktygsfält: den nya monitorn bevakar från början utforskarens tjänster, statusar, spannamn och attribut. En tjänsts flik **Spår** har samma knapp, och dess monitor bevakar den tjänsten.
 
 ### Välj Traces
 
@@ -48,7 +48,7 @@ I **Spans att bevaka** anger du **Span-status** och **Spannamnet innehåller**. 
 
 ### Begränsa dem (valfritt)
 
-Öppna **Fler fält** för att filtrera efter telemetritjänst, infrastrukturentitet eller attribut.
+Öppna **Fler fält** för att filtrera efter telemetritjänst, infrastrukturentitet eller attribut, för att bara räkna de spans som tog minst en viss tid, eller för att utlösa ett larm per värde av ett attribut med **Gruppera efter attribut**.
 
 ### Säg när det ska larmas
 
@@ -73,11 +73,13 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | **Span-status** | Spans med någon av de valda statusarna: **Ej angiven**, **Ok** eller **Fel**. | Tomt: alla statusar |
 | **Spannamnet innehåller** | Spans vars namn innehåller denna text, utan skillnad på versaler och gemener. | Tomt: alla spans |
 | **Tidsfönster** (i **När det ska larmas**) | Spans som startade de senaste 5 sekunderna upp till de senaste 24 timmarna. | **Senaste 5 minuterna** |
-| **Filtrera efter telemetritjänst** (under **Fler fält**) | Spans från någon av de valda tjänsterna. | Tomt: alla tjänster |
+| **Filtrera efter tjänst** (under **Fler fält**) | Spans från någon av de valda tjänsterna. | Tomt: alla tjänster |
 | **Filtrera efter infrastrukturenhet** (under **Fler fält**) | Spans från någon av de valda värdarna, poddarna, containrarna och andra entiteterna. | Tomt: alla entiteter |
 | **Filtrera efter attribut** (under **Fler fält**) | Spans vars attribut uppfyller alla villkor. Varje villkor har en egen operator, som "är lika med" eller "innehåller". | Tomt: inga villkor |
+| **Tar minst (ms)** (under **Fler fält**) | Spans som tog så här lång tid eller längre, i millisekunder, till exempel 5000 för en kallstart på fem sekunder. | Tomt: valfri varaktighet |
+| **Gruppera efter attribut** (under **Fler fält**) | Inget filter: ett antal, och ett larm eller en incident, per kombination av de här attributens värden. Se [Ett larm per grupp](#ett-larm-per-grupp). | Tomt: alla matchande spans räknas tillsammans |
 
-Alla filter som du anger måste matcha för att en span ska räknas.
+Alla filter som du anger måste matcha för att en span ska räknas. De spans som ligger bakom ett larm eller en incident som monitorn öppnar listas med samma filter, med **Tar minst (ms)** inräknat som ett filter på **Varaktighet**, så det är de spans som den räknade.
 
 ### Span-statuskoder
 
@@ -99,9 +101,17 @@ Om du vill att lyckade förfrågningar ska visas som OK, lägger du till en spå
 
 Varje statusändring registreras med sin orsak på monitorns **Statustidslinje**.
 
+## Ett larm per grupp
+
+Med **Gruppera efter attribut** angivet räknar monitorn de matchande spansen per kombination av attributens värden, och varje grupp utlöser sitt eget larm eller sin egen incident och löser det på egen hand. En mobilapps rekommendation **Device Stopped Reporting** grupperar efter `resource.app.installation.id`, en grupp per installation av appen.
+
+En enhet som slutar skicka spans lämnar ingen span i fönstret att bilda en grupp av. Därför räknar en grupperad monitor vars regel kan matcha när det inte finns några spans, till exempel **Färre än** `1`, också som 0 varje grupp som skickade spans veckan före fönstret men inga i det. En grupp som har varit tyst längre än den veckan faller bort, och dess larm löses.
+
+När ingen av grupperna skickar en span har hela appen tystnat, inte en enhet: ingen grupp larmar, och de öppna larmen förblir öppna tills det kommer spans. En ogrupperad monitor, till exempel **App Stopped Reporting**, larmar om det. Högst 100 grupper bedöms i en kontroll, de tysta först.
+
 ## Kriterier
 
-En spårningsmonitors kriterier har en enda **Filtertyp**: **Span Count**, antalet spans som matchade i fönstret. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och, för ett tröskelvillkor, ett **Värde**.
+En spårningsmonitors kriterier har en enda **Filtertyp**: **Antal spans**, antalet spans som matchade i fönstret. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och, för ett tröskelvillkor, ett **Värde**.
 
 | Filtervillkor | Matchar när antalet spans är… |
 | --- | --- |
@@ -110,9 +120,9 @@ En spårningsmonitors kriterier har en enda **Filtertyp**: **Span Count**, antal
 | **Mindre än** | under värdet |
 | **Mindre än eller lika med** | lika med värdet eller lägre |
 | **Lika med** | exakt värdet |
-| **Anomalously High** | över det förväntade intervallet för den här timmen i veckan |
-| **Anomalously Low** | under det intervallet |
-| **Anomalous** | utanför det intervallet, åt vilket håll som helst |
+| **Onormalt hög** | över det förväntade intervallet för den här timmen i veckan |
+| **Onormalt låg** | under det intervallet |
+| **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 
 Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen omfattar bara monitorns tjänster och spannstatusar: dess filter på spannamn och attribut ingår inte. Minuter utan spann räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll spann, och bara med minst 20, 10 eller 5 spann vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första spann löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
 
@@ -127,8 +137,8 @@ En spårningsmonitor som skapats via API:et eller Terraform utan kriterier börj
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Span Count** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … is online | **Span Count** **Större än** `0` | Markerar monitorn som online |
+| Check if … is offline | **Antal spans** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Check if … is online | **Antal spans** **Större än** `0` | Markerar monitorn som online |
 
 ## Genomgånget exempel: misslyckade checkout-förfrågningar
 
@@ -154,7 +164,7 @@ Med 30 misslyckade förfrågningar matchar regeln och incidenten deklareras. Nä
 ## Felsökning
 
 :::details Monitorn räknar inga spans för min slutpunkt
-**Spannamnet innehåller** jämförs med spanens namn, och instrumentering namnger ofta server-spans efter routen (`POST /api/checkout`) eller bara efter metoden (`GET`). Leta upp det exakta namnet i spårningsutforskaren. Öppna sedan monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Edit Monitoring Criteria**: **Matchande spans** visar vad filtren matchar just nu.
+**Spannamnet innehåller** jämförs med spanens namn, och instrumentering namnger ofta server-spans efter routen (`POST /api/checkout`) eller bara efter metoden (`GET`). Leta upp det exakta namnet i spårningsutforskaren. Öppna sedan monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Redigera kriterier**: **Matchande spans** visar vad filtren matchar just nu.
 :::
 
 :::details Lyckade förfrågningar räknas inte när jag filtrerar på Ok

@@ -237,13 +237,13 @@ function anonymous(): DatabaseCommonInteractionProps {
 // Everybody who might try to write a link through the API.
 const WRITERS: Array<[string, () => DatabaseCommonInteractionProps]> = [
   [
-    "a project owner",
+    "a Project Owner",
     (): DatabaseCommonInteractionProps => {
       return caller([Permission.ProjectOwner]);
     },
   ],
   [
-    "a project admin",
+    "a Project Admin",
     (): DatabaseCommonInteractionProps => {
       return caller([Permission.ProjectAdmin]);
     },
@@ -508,7 +508,7 @@ describe("nobody connects a Slack or Microsoft Teams account through the API", (
     });
 
     expect(error?.message).toBe(
-      "create on Workspace User Auth Token is not allowed.",
+      "Workspace User Auth Token records cannot be created through the Dashboard or the API: OneUptime keeps them itself.",
     );
   });
 
@@ -774,12 +774,13 @@ describe("a Slack account is looked for among Slack links only", () => {
     const context: { userId?: ObjectID | undefined } | undefined = await (
       SlackAPI as unknown as {
         resolveSlackAiOpsContext: (data: {
-          slackTeamId: string;
+          // Where it was asked (SlackRequestWorkspace).
+          slackWorkspace: { teamId: string };
           slackUserId: string;
         }) => Promise<{ userId?: ObjectID | undefined } | undefined>;
       }
     ).resolveSlackAiOpsContext({
-      slackTeamId: SLACK_TEAM_ID,
+      slackWorkspace: { teamId: SLACK_TEAM_ID },
       slackUserId: COLLEAGUE_SLACK_ID,
     });
 
@@ -796,12 +797,13 @@ describe("a Slack account is looked for among Slack links only", () => {
     const context: { userId?: ObjectID | undefined } | undefined = await (
       SlackAPI as unknown as {
         resolveSlackAiOpsContext: (data: {
-          slackTeamId: string;
+          // Where it was asked (SlackRequestWorkspace).
+          slackWorkspace: { teamId: string };
           slackUserId: string;
         }) => Promise<{ userId?: ObjectID | undefined } | undefined>;
       }
     ).resolveSlackAiOpsContext({
-      slackTeamId: SLACK_TEAM_ID,
+      slackWorkspace: { teamId: SLACK_TEAM_ID },
       slackUserId: SIGNED_IN_SLACK_ID,
     });
 
@@ -1170,12 +1172,13 @@ describe("a link a person typed in, while it is still there, is nobody's account
     const context: { userId?: ObjectID | undefined } | undefined = await (
       SlackAPI as unknown as {
         resolveSlackAiOpsContext: (data: {
-          slackTeamId: string;
+          // Where it was asked (SlackRequestWorkspace).
+          slackWorkspace: { teamId: string };
           slackUserId: string;
         }) => Promise<{ userId?: ObjectID | undefined } | undefined>;
       }
     ).resolveSlackAiOpsContext({
-      slackTeamId: SLACK_TEAM_ID,
+      slackWorkspace: { teamId: SLACK_TEAM_ID },
       slackUserId: SIGNED_IN_SLACK_ID,
     });
 

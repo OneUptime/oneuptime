@@ -16,6 +16,13 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import { aiActionSentence } from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_RECORD_TABLE_LINES,
+  AI_READ_RECORD_TABLE_TITLES,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationSentence, countFigure } from "./ReadTableWords";
 
 /*
  * Derived from the model ACL so the tool gate can never drift from RBAC.
@@ -47,14 +54,14 @@ function joinNames(items: Array<{ name?: string }> | undefined): string {
 export const QueryScheduledMaintenanceTool: ObservabilityTool = {
   name: "query_scheduled_maintenance",
   description:
-    "Query scheduled maintenance events (planned maintenance windows) in this project — past, ongoing and upcoming. Returns events whose window overlaps the requested range, with their state, window and affected monitors. Pass scheduledMaintenanceId to get full details of one event. Use the event's window to judge whether telemetry changes were expected maintenance rather than a real problem.",
+    "Query maintenance events (planned maintenance windows) in this project — past, ongoing and upcoming. Returns events whose window overlaps the requested range, with their state, window and affected monitors. Pass scheduledMaintenanceId to get full details of one event. Use the event's window to judge whether telemetry changes were expected maintenance rather than a real problem.",
   inputSchema: {
     type: "object",
     properties: {
       scheduledMaintenanceId: {
         type: "string",
         description:
-          "Get one scheduled maintenance event by its ID (includes description and affected monitors).",
+          "Get one maintenance event by its ID (includes description and affected monitors).",
       },
       pastDays: {
         type: "number",
@@ -138,11 +145,15 @@ export const QueryScheduledMaintenanceTool: ObservabilityTool = {
       return {
         dataForLlm: serialized.text,
         rowCount: serialized.rowCount,
-        citationLabel: `Scheduled maintenance ${
-          event?.scheduledMaintenanceNumber
+        /*
+         * One record is a maintenance event (#6817), by its number: in the
+         * reader's language (issues #7977, #7980).
+         */
+        ...citationSentence(AI_READ_CITATIONS.maintenanceEvent, {
+          number: event?.scheduledMaintenanceNumber
             ? `#${event.scheduledMaintenanceNumber}`
-            : scheduledMaintenanceId.toString()
-        }`,
+            : scheduledMaintenanceId.toString(),
+        }),
         citationTarget: {
           type: AIChatCitationTargetType.ScheduledMaintenanceView,
           params: {
@@ -154,8 +165,16 @@ export const QueryScheduledMaintenanceTool: ObservabilityTool = {
         widget:
           rows.length > 0
             ? WidgetBuilder.table({
-                title:
-                  `Scheduled maintenance #${event?.scheduledMaintenanceNumber ?? ""}`.trim(),
+                words: {
+                  title: aiActionSentence(
+                    AI_READ_RECORD_TABLE_TITLES.maintenanceEvent,
+                    {
+                      number: event?.scheduledMaintenanceNumber
+                        ? `#${event.scheduledMaintenanceNumber}`
+                        : scheduledMaintenanceId.toString(),
+                    },
+                  ),
+                },
                 columns: [
                   {
                     key: "title",
@@ -212,8 +231,14 @@ export const QueryScheduledMaintenanceTool: ObservabilityTool = {
     });
 
     const now: Date = OneUptimeDate.getCurrentDate();
-    const windowStart: Date = OneUptimeDate.addRemoveDays(now, -1 * pastDays);
-    const windowEnd: Date = OneUptimeDate.addRemoveDays(now, upcomingDays);
+    const windowStart: Date = OneUptimeDate.addRemoveDurationInDays(
+      now,
+      -1 * pastDays,
+    );
+    const windowEnd: Date = OneUptimeDate.addRemoveDurationInDays(
+      now,
+      upcomingDays,
+    );
 
     // Overlap: the event's window intersects [windowStart, windowEnd].
     const events: Array<ScheduledMaintenance> =
@@ -263,7 +288,12 @@ export const QueryScheduledMaintenanceTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Scheduled maintenance, -${pastDays}d/+${upcomingDays}d (${serialized.rowCount} found)`,
+      // In the reader's language (issues #7977, #7980).
+      ...citationSentence(AI_READ_CITATIONS.scheduledMaintenance, {
+        past: countFigure(pastDays),
+        upcoming: countFigure(upcomingDays),
+        count: countFigure(serialized.rowCount),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.ScheduledMaintenanceEvents,
       },
@@ -272,8 +302,19 @@ export const QueryScheduledMaintenanceTool: ObservabilityTool = {
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Scheduled maintenance (${rows.length})`,
-              description: `Windows overlapping the last ${pastDays}d and next ${upcomingDays}d`,
+              words: {
+                title: aiActionSentence(
+                  AI_READ_RECORD_TABLE_TITLES.scheduledMaintenance,
+                  { count: countFigure(rows.length) },
+                ),
+                description: aiActionSentence(
+                  AI_READ_RECORD_TABLE_LINES.maintenanceWindows,
+                  {
+                    past: countFigure(pastDays),
+                    upcoming: countFigure(upcomingDays),
+                  },
+                ),
+              },
               columns: [
                 {
                   key: "scheduledMaintenanceNumber",

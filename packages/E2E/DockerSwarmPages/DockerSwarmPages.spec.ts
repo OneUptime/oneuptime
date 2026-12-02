@@ -3,6 +3,10 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { dropdownControlOf } from "../SuiteHelpers/Dropdowns";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A Docker Swarm cluster's pages on a phone, in a browser, against the
@@ -15,11 +19,11 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * behind. So, read the way a person reads them: the Metrics tab's rows at a
  * phone's width, beside the side menu at a 768px window and at a laptop's;
  * a task's page with its long Container ID; the Overview's agent chip with
- * the files before the fix (0.161.0), the files this release ships
- * (0.161.3) and no version at all, the sign's dialog with both ways to
- * upgrade; the Overview's own name on a phone; dark and German. The fixture
- * records every read, so the tests check that nothing it does not model was
- * asked for.
+ * the files before the fix (0.161.0), the files this release ships and no
+ * version at all, the sign's dialog with both ways to upgrade; the
+ * Overview's own name on a phone; dark and German. The fixture records
+ * every read, so the tests check that nothing it does not model was asked
+ * for.
  *
  * And what the swarm's rules say (DockerSwarmHealth), on a swarm in trouble
  * (?swarm=trouble): the Overview's health and Needs attention, the Nodes,
@@ -49,8 +53,19 @@ const METRIC_NAMES: Array<string> = [
   "container.network.io.usage.rx_bytes",
 ];
 
-// The agent files this release ships, and the ones before the CPU fix.
-const AGENT_FILES_VERSION: string = "0.161.3";
+/*
+ * The agent files this release ships - the version the agent's compose file
+ * reports, APP_VERSION's default - and the ones before the CPU fix.
+ */
+const AGENT_FILES_VERSION: string = fs
+  .readFileSync(
+    path.resolve(
+      __dirname,
+      "../../../agents/DockerSwarmAgent/docker-compose.yml",
+    ),
+    "utf8",
+  )
+  .match(/APP_VERSION=\$\{APP_VERSION:-([^}]+)\}/)![1]!;
 const OLD_AGENT_VERSION: string = "0.161.0";
 const OUTDATED_NAME: string = `Agent ${OLD_AGENT_VERSION} is outdated. A newer agent is available: ${AGENT_FILES_VERSION}. Show how to upgrade.`;
 
@@ -207,8 +222,10 @@ async function expectRowsStacked(page: Page): Promise<void> {
     expect(await isCut(name)).toBe(false);
 
     // The value and its sparkline on a line of their own, under the name.
-    const nameBox: Box = await boxOf(name);
-    const valueBox: Box = await boxOf(value);
+    const [nameBox, valueBox] = (await boxesInOneFrame([name, value])) as [
+      FrameBox,
+      FrameBox,
+    ];
     expect(valueBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height);
 
     // Inside the row.
@@ -282,8 +299,10 @@ test.describe("the Swarm's Metrics tab, every metric's name in full", () => {
       await expect(name).toHaveText(METRIC_NAMES[index]!);
       expect(await isCut(name)).toBe(false);
 
-      const nameBox: Box = await boxOf(name);
-      const valueBox: Box = await boxOf(value);
+      const [nameBox, valueBox] = (await boxesInOneFrame([name, value])) as [
+        FrameBox,
+        FrameBox,
+      ];
 
       // Side by side: the value starts right of the name, on its line.
       expect(valueBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
@@ -587,7 +606,7 @@ test.describe("the Swarm agent's version on the Overview", () => {
     await expect(sign).toBeFocused();
   });
 
-  test("the files this release ships (0.161.3): the plain chip, no sign", async ({
+  test("the files this release ships: the plain chip, no sign", async ({
     page,
   }: {
     page: Page;
@@ -806,12 +825,10 @@ test.describe("the Overview's pills", () => {
     }
 
     // The connection pill first, then what it says about the health.
-    const connection: Box = await boxOf(
+    const [connection, health] = (await boxesInOneFrame([
       identity.getByText("Disconnected", { exact: true }),
-    );
-    const health: Box = await boxOf(
       identity.getByText("Health Unknown", { exact: true }),
-    );
+    ])) as [FrameBox, FrameBox];
     expect(connection.x).toBeLessThan(health.x);
   });
 
@@ -854,7 +871,9 @@ test.describe("the Overview's name on a phone", () => {
     const topRow: Locator = page.getByTestId("resource-hero-top-row");
     return {
       name: topRow.getByRole("heading", { name: CLUSTER_NAME }),
-      refresh: topRow.getByRole("combobox", { name: "Auto-refresh" }),
+      refresh: dropdownControlOf(
+        topRow.getByRole("combobox", { name: "Auto-refresh" }),
+      ),
     };
   }
 
@@ -876,8 +895,10 @@ test.describe("the Overview's name on a phone", () => {
         .getByText("The production swarm in Frankfurt.");
       expect(await isCut(description)).toBe(false);
 
-      const nameBox: Box = await boxOf(name);
-      const refreshBox: Box = await boxOf(refresh);
+      const [nameBox, refreshBox] = (await boxesInOneFrame([
+        name,
+        refresh,
+      ])) as [FrameBox, FrameBox];
       expect(refreshBox.y).toBeGreaterThan(nameBox.y + nameBox.height);
       await expectNoSidewaysScroll(page);
     }
@@ -895,8 +916,10 @@ test.describe("the Overview's name on a phone", () => {
     await openOverview(page);
 
     const { name, refresh } = await heroParts(page);
-    const nameBox: Box = await boxOf(name);
-    const refreshBox: Box = await boxOf(refresh);
+    const [nameBox, refreshBox] = (await boxesInOneFrame([name, refresh])) as [
+      FrameBox,
+      FrameBox,
+    ];
 
     expect(refreshBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
     expect(refreshBox.y).toBeLessThan(nameBox.y + nameBox.height);
@@ -928,7 +951,7 @@ test.describe("the Overview's name on a phone", () => {
  * ---------------------------------------------------------------------------
  */
 
-// A hovered point's time, as the row writes it: "Oct 26 2026, 14:37 GMT".
+// A hovered point's time, as the row writes it: "Oct 26, 2026, 14:37 GMT".
 const TIME_OF_DAY: RegExp = /\d{2}:\d{2}/;
 
 // A task's image, exactly.
@@ -1084,13 +1107,11 @@ test.describe("the Metrics tab: names break after their dots, sparklines line up
 
       for (let index: number = 0; index < METRIC_NAMES.length; index++) {
         const row: Locator = rows.nth(index);
-        const name: Box = await boxOf(row.getByTestId("metric-row-name"));
-        const sparkline: Box = await boxOf(
+        const [name, sparkline, value] = (await boxesInOneFrame([
+          row.getByTestId("metric-row-name"),
           row.getByTestId("metric-row-sparkline"),
-        );
-        const value: Box = await boxOf(
           row.getByTestId("metric-row-value-text"),
-        );
+        ])) as [FrameBox, FrameBox, FrameBox];
 
         // The sparkline first, where the name starts; the value after it.
         expect(Math.abs(sparkline.x - name.x)).toBeLessThanOrEqual(1);
@@ -1163,10 +1184,10 @@ test.describe("the Metrics tab: names break after their dots, sparklines line up
 
     for (let index: number = 0; index < METRIC_NAMES.length; index++) {
       const row: Locator = rows.nth(index);
-      const sparkline: Box = await boxOf(
+      const [sparkline, value] = (await boxesInOneFrame([
         row.getByTestId("metric-row-sparkline"),
-      );
-      const value: Box = await boxOf(row.getByTestId("metric-row-value-text"));
+        row.getByTestId("metric-row-value-text"),
+      ])) as [FrameBox, FrameBox];
 
       expect(value.x + value.width).toBeLessThanOrEqual(sparkline.x + 0.5);
       sparklineLefts.push(Math.round(sparkline.x));
@@ -1251,9 +1272,11 @@ test.describe("the Overview hero's description", () => {
       "The production swarm in Frankfurt:",
     );
 
-    const nameBox: Box = await boxOf(name);
-    const controlsBox: Box = await boxOf(controls);
-    const descriptionBox: Box = await boxOf(description);
+    const [nameBox, controlsBox, descriptionBox] = (await boxesInOneFrame([
+      name,
+      controls,
+      description,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // Beside the name, on its line - not pushed under it by the description.
     expect(controlsBox.x).toBeGreaterThan(nameBox.x + nameBox.width);
@@ -1286,16 +1309,20 @@ test.describe("the Overview hero's description", () => {
       await openOverview(page, "description=long");
 
       const { topRow, name, description, controls } = await heroParts(page);
-      const rowBox: Box = await boxOf(topRow);
-      const controlsBox: Box = await boxOf(controls);
-      const descriptionBox: Box = await boxOf(description);
+      const [rowBox, controlsBox, descriptionBox] = (await boxesInOneFrame([
+        topRow,
+        controls,
+        description,
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(controlsBox.y).toBeGreaterThanOrEqual(
         descriptionBox.y + descriptionBox.height,
       );
       // At the row's end, as a card's header keeps its buttons.
       const refresh: Box = await boxOf(
-        controls.getByRole("combobox", { name: "Auto-refresh" }),
+        dropdownControlOf(
+          controls.getByRole("combobox", { name: "Auto-refresh" }),
+        ),
       );
       expect(
         rowBox.x + rowBox.width - (refresh.x + refresh.width),
@@ -1349,13 +1376,13 @@ test.describe("the Overview hero's description", () => {
     await openOverview(page, "dir=rtl");
 
     const { topRow, controls, description } = await heroParts(page);
-    const rowBox: Box = await boxOf(topRow);
-    const refresh: Box = await boxOf(
+    const [rowBox, refresh, select] = (await boxesInOneFrame([
+      topRow,
       controls.getByRole("button", { name: "Refresh" }),
-    );
-    const select: Box = await boxOf(
-      controls.getByRole("combobox", { name: "Auto-refresh" }),
-    );
+      dropdownControlOf(
+        controls.getByRole("combobox", { name: "Auto-refresh" }),
+      ),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     // The row's end is its left: the controls run to it, as they run right.
     expect(Math.min(refresh.x, select.x) - rowBox.x).toBeLessThanOrEqual(1);
@@ -1754,7 +1781,7 @@ test.describe("the lists say what the Overview says", () => {
     await page.goto(withQuery(`${CLUSTER_PATH}/tasks`, `${TROUBLE}&lang=fa`));
     const memory: Locator = page
       .locator("bdi")
-      .filter({ hasText: /^471 MiB$/ })
+      .filter({ hasText: new RegExp(`^471${NO_BREAK_SPACE}MiB$`) })
       .first();
     await expect(memory).toBeVisible();
     expect(
@@ -1924,4 +1951,20 @@ test.describe("a task near its memory limit", () => {
     await expectNoSidewaysScroll(page);
     await screenshot(page, "docker-swarm-task-trouble-phone");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? CLUSTER_PATH
+      : `${CLUSTER_PATH}?lang=${language}`;
+  },
 });

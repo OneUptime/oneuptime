@@ -1,10 +1,10 @@
 # Docker Swarm-agent
 
-OneUptimes Docker Swarm-agent overvåker en Docker Swarm-klynge: nodene, tjenestene, oppgavene, stackene, overlay-nettverkene, secrets, configs og volumene, pluss metrikkene og loggene til hver container. Du kjører den med Docker Compose på en manager-node i swarmen, og klyngen vises i OneUptime med alt dette. [Docker Swarm-overvåkere](/docs/monitor/docker-swarm-monitor) varsler ut fra det som kommer inn.
+OneUptimes Docker Swarm-agent overvåker en Docker Swarm-klynge: nodene, tjenestene, oppgavene, stackene, overlay-nettverkene, secrets, configs og volumene, pluss målingene og loggene til hver container. Du kjører den med Docker Compose på en manager-node i swarmen, og klyngen vises i OneUptime med alt dette. [Docker Swarm-monitorer](/docs/monitor/docker-swarm-monitor) varsler ut fra det som kommer inn.
 
 :::cards
 - [Installer agenten](#installer-agenten): Installasjonsskriptet eller Docker Compose, på en manager-node.
-- [Hva agenten samler inn](#hva-agenten-samler-inn): Inventaret, klyngens tellinger, og containermetrikker og -logger.
+- [Hva agenten samler inn](#hva-agenten-samler-inn): Inventaret, klyngens tellinger, og containermålinger og -logger.
 - [AI-agent](#ai-agent): La OneUptime AI lese swarmen mens den undersøker.
 - [Feilsøking](#feilsøking): Et diagnoseskript, og de vanlige problemene.
 :::
@@ -13,8 +13,8 @@ OneUptimes Docker Swarm-agent overvåker en Docker Swarm-klynge: nodene, tjenest
 
 Agenten er tre containere, alle definert i én `docker-compose.yml`:
 
-1. **Collector**: en OpenTelemetry Collector som leser `docker_stats` for metrikkene til hver container, følger containernes loggfiler og følger filen med inventar-snapshotet. Den stempler alt med navnet på klyngen din (`docker.swarm.cluster.name`), og metrikkene til hver oppgave med oppgavens tjeneste og node, og sender det til OneUptime over OTLP.
-2. **Inventar-poller**: en liten sidecar med `curl` og `jq` som hvert 5. minutt går gjennom API-et til swarm-manageren (`/nodes`, `/services`, `/tasks`, `/networks`, `/secrets`, `/configs`, `/volumes`) og finner stackene ut fra tjenesteetiketten `com.docker.stack.namespace`. Den skriver én JSON-linje per objekt, som collectoren videresender. Hvert minutt leser den også om hver node er klar, og hvor mange replikaer hver tjeneste vil ha og kjører, og skriver det som metrikker (fra versjon 0.161.3 av agentens filer).
+1. **Collector**: en OpenTelemetry Collector som leser `docker_stats` for målingene til hver container, følger containernes loggfiler og følger filen med inventar-snapshotet. Den stempler alt med navnet på klyngen din (`docker.swarm.cluster.name`), og målingene til hver oppgave med oppgavens tjeneste og node, og sender det til OneUptime over OTLP.
+2. **Inventar-poller**: en liten sidecar med `curl` og `jq` som hvert 5. minutt går gjennom API-et til swarm-manageren (`/nodes`, `/services`, `/tasks`, `/networks`, `/secrets`, `/configs`, `/volumes`) og finner stackene ut fra tjenesteetiketten `com.docker.stack.namespace`. Den skriver én JSON-linje per objekt, som collectoren videresender. Hvert minutt leser den også om hver node er klar, og hvor mange replikaer hver tjeneste vil ha og kjører, og skriver det som målinger (fra versjon 0.161.3 av agentens filer).
 3. **AI-agent**: `oneuptime-docker-swarm-ai-agent`, som kjører `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne klyngen. Den er skrivebeskyttet med mindre du tillater rettinger (se [AI-agent](#ai-agent)).
 
 ```mermaid title="Tre containere på en manager-node"
@@ -40,7 +40,7 @@ Klyngen registrerer seg med de første dataene sine, under klyngenavnet du konfi
 
 ### Hvor du kjører agenten
 
-Kjør den på en manager-node. Collectoren rapporterer containerne på noden den kjører på, så for containermetrikker fra alle noder må du kjøre collectoren på hver node, alle med samme `DOCKER_SWARM_CLUSTER_NAME`; inventar-polleren og AI-agenten trenger bare å kjøre på én manager. `install.sh` utelater AI-agenten på en node som ikke er manager (og fjerner en den installerte der tidligere). En AI-agent som likevel startes på en worker, registrerer seg aldri for klyngen: den venter til noden er manager, så den kan ikke fortrenge managerens AI-agent. Ruller du ut agenten som en swarm-stack i stedet for med Compose? Hold inventar-polleren og AI-agenten på managere med begrensningen `node.role == manager`.
+Kjør den på en manager-node. Collectoren rapporterer containerne på noden den kjører på, så for containermålinger fra alle noder må du kjøre collectoren på hver node, alle med samme `DOCKER_SWARM_CLUSTER_NAME`; inventar-polleren og AI-agenten trenger bare å kjøre på én manager. `install.sh` utelater AI-agenten på en node som ikke er manager (og fjerner en den installerte der tidligere). En AI-agent som likevel startes på en worker, registrerer seg aldri for klyngen: den venter til noden er manager, så den kan ikke fortrenge managerens AI-agent. Ruller du ut agenten som en swarm-stack i stedet for med Compose? Hold inventar-polleren og AI-agenten på managere med begrensningen `node.role == manager`.
 
 ## Installer agenten
 
@@ -73,11 +73,11 @@ Opprett en `.env`-fil ved siden av dem. Den inneholder inntaksnøkkelen, så hol
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
-Legg til nodens navn i den. Collectoren stempler det på nodens containermetrikker:
+Legg til nodens navn i den. Collectoren stempler det på nodens containermålinger:
 
 ```bash
 echo "DOCKER_SWARM_NODE_NAME=$(docker info --format '{{.Name}}')" >> .env
@@ -111,11 +111,12 @@ Installasjonsskriptet skriver de fire første til `/opt/oneuptime-docker-swarm-a
 | Variabel | Påkrevd | Beskrivelse |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Ja | OneUptime-URL-en din, for eksempel `https://oneuptime.com` eller den selvhostede instansen din. Bruk `http://` og porten hvis instansen bare bruker HTTP. |
-| `ONEUPTIME_SERVICE_TOKEN` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
+| `ONEUPTIME_INGESTION_KEY` | Ja | Inntaksnøkkelen fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. |
 | `DOCKER_SWARM_CLUSTER_NAME` | Nei | Klyngens navn i OneUptime, og nøkkelen som dataene fra hver node samles under: stemplet på alt som ressursattributtet `docker.swarm.cluster.name`. Hold det stabilt: å endre det senere registrerer en ny klynge. Standard er `docker-swarm`. |
-| `DOCKER_SWARM_NODE_NAME` | Nei | Nodens navn, stemplet på metrikkene og loggene til containerne dens som ressursattributtet `docker.swarm.node.name`, som en [Docker Swarm-overvåker](/docs/monitor/docker-swarm-monitor#monitorinnstillinger) filtrerer på. Installasjonsskriptet setter det til nodens vertsnavn, slik `docker node ls` viser det. Tom: ingen nodenavn stemples. |
+| `DOCKER_SWARM_NODE_NAME` | Nei | Nodens navn, stemplet på målingene og loggene til containerne dens som ressursattributtet `docker.swarm.node.name`, som en [Docker Swarm-overvåker](/docs/monitor/docker-swarm-monitor#monitorinnstillinger) filtrerer på. Installasjonsskriptet setter det til nodens vertsnavn, slik `docker node ls` viser det. Tom: ingen nodenavn stemples. |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | Nei | Hvor ofte inventar-polleren tar et snapshot, i sekunder. Standard er `300`. |
 | `DOCKER_API_VERSION` | Nei | Docker Engine-API-versjonen collectoren og inventar-polleren snakker. Tom som standard: de bruker daemonens egen, så enhver Docker Engine fra 20.10 og nyere fungerer. Sett den bare for å feste en versjon (se [Feilsøking](#feilsøking)). AI-agenten forhandler den med mindre du angir en. |
+| `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5` | Nei | Dine egne collector-operatorer, én per variabel som JSON, for et loggformat agenten ikke leser. Se [Lese ditt eget loggformat](#lese-ditt-eget-loggformat). |
 
 AI-agentens egne innstillinger står under [AI-agent](#ai-agent).
 
@@ -125,11 +126,11 @@ AI-agentens egne innstillinger står under [AI-agent](#ai-agent).
 | --- | --- | --- |
 | Nodene, tjenestene, oppgavene, stackene, nettverkene, secrets, configs og volumene | Inventar-polleren, fra API-et til swarm-manageren | Klyngens lister og detaljsider |
 | Klyngetellinger (klare noder, kjørende oppgaver, tjenester, stacker, …) | Det samme snapshotet | Tellebrikkene i oversikten og merkene i sidemenyen |
-| Om hver node er klar, og replikaene til hver tjeneste, hvert minutt | Inventar-polleren, som metrikkene `docker.swarm.node.ready`, `docker.swarm.service.replicas.desired` og `docker.swarm.service.replicas.running` | Varslene Node Not Ready og Service Replicas Mismatch, og siden **Målinger** |
+| Om hver node er klar, og replikaene til hver tjeneste, hvert minutt | Inventar-polleren, som målingene `docker.swarm.node.ready`, `docker.swarm.service.replicas.desired` og `docker.swarm.service.replicas.running` | Varslene Node Not Ready og Service Replicas Mismatch, og siden **Målinger** |
 | Containerens CPU, minne, antall prosesser og oppetid | Mottakeren `docker_stats` | Siden **Målinger** |
 | Containerens stdout- og stderr-logger | Mottakeren `filelog` | Siden **Logger** |
 
-Metrikkene til hver oppgave bærer containerens identitet, som mottakeren `docker_stats` legger til (`container.name`, `container.image.name`, `container.id` og `container.runtime=docker`), tjenesten og nodens ID, som collectoren kopierer fra etikettene Swarm setter på oppgaven (`docker.swarm.service.name` og `docker.swarm.node.id`), og nodens navn fra `DOCKER_SWARM_NODE_NAME` (`docker.swarm.node.name`). [Docker Swarm-overvåkere](/docs/monitor/docker-swarm-monitor#monitorinnstillinger) filtrerer på dem.
+Målingene til hver oppgave bærer containerens identitet, som mottakeren `docker_stats` legger til (`container.name`, `container.image.name`, `container.id` og `container.runtime=docker`), tjenesten og nodens ID, som collectoren kopierer fra etikettene Swarm setter på oppgaven (`docker.swarm.service.name` og `docker.swarm.node.id`), og nodens navn fra `DOCKER_SWARM_NODE_NAME` (`docker.swarm.node.name`). [Docker Swarm-monitorer](/docs/monitor/docker-swarm-monitor#monitorinnstillinger) filtrerer på dem.
 
 ### Slik skiller den seg fra Docker-agenten
 
@@ -162,6 +163,23 @@ processors:
 
 Collectoren leser konfigurasjonen bare når den starter: Kjør `docker compose restart oneuptime-docker-swarm-agent`. Klyngen viser deretter etikettene `team:platform` og `env:production`. Etiketter sammenlignes uten hensyn til store og små bokstaver, så en eksisterende etikett `Production` gjenbrukes i stedet for å dupliseres, og agenten fjerner aldri en etikett som noen har lagt til i OneUptime.
 
+## Lese ditt eget loggformat
+
+Agenten leser nivåene i formatene de fleste programmer skriver. For et format den ikke leser, for eksempel et internt, kan du gi den opptil fem egne collector-operatorer, hver som JSON i `ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5`. De kjører på hver logglinje fra en container etter at agenten har lest containeren og strømmen dens, og før den leser nivået til linjen. For å sette nivået til en linje skriver du det til `attributes.severity_text` som et ord agenten leser, for eksempel `ERROR`, `warn` eller `critical`, og sender linjen videre til `severity-router`, agentens første trinn. En operator som setter alvorlighetsgraden selv, for eksempel en `severity_parser`, blir overskrevet: agenten leser nivået til hver linje etter operatorene dine.
+
+For linjer som `<<E>> payment failed`, der bokstaven er nivået, kjører du installasjonsskriptet med operatoren satt:
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+sh install.sh
+```
+
+Skriptet skriver hver operator inn i `.env` i enkle anførselstegn, og sjekker dem med collectorens egen `validate` før det erstatter den `.env` du har. Hvis collectoren avviser dem, stopper skriptet med meldingen fra collectoren, og agenten fortsetter å kjøre på det den hadde. En operator som står i `.env`, blir værende der når du kjører skriptet på nytt uten den; en som inneholder et enkelt anførselstegn, avvises, siden `.env` ikke kan holde på den.
+
+Med Docker Compose legger du dem i `.env` ved siden av `docker-compose.yml`, hver verdi i enkle anførselstegn, og kjører `docker compose up -d`. Tjenesten `oneuptime-docker-swarm-agent-config-check` kjører den samme sjekken først, og agenten starter bare hvis den består.
+
+[Kubernetes-agent](/docs/telemetry/kubernetes-agent#lese-ditt-eget-loggformat) forklarer operatorene i eksempelet, som Kubernetes-agenten også tar imot.
+
 ## Kjør som en systemd-tjeneste
 
 For å starte agenten sammen med noden og starte den på nytt når den feiler, installer systemd-enheten dens. Den forutsetter at agenten ligger i `/opt/oneuptime-docker-swarm-agent`, der installasjonsskriptet legger den:
@@ -183,7 +201,7 @@ curl -fsSL https://oneuptime.com/install/docker-swarm-agent -o install.sh
 sh install.sh
 ```
 
-Skriptet skriver `.env` på nytt ut fra svarene dine. Det beholder bare AI-agentens mållister og hva AI kan gjøre (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`): Legg til igjen eventuelle variabler du satte selv, som `DOCKER_API_VERSION`. Har du slått på AI-rettinger? Kjør det som `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` for å beholde dem på. Utelot du AI-agenten? Send `--no-ai-agent` igjen.
+Skriptet skriver `.env` på nytt ut fra svarene dine. Det beholder bare AI-agentens mållister, hva AI kan gjøre (`ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`) og loggoperatorene dine (`ONEUPTIME_LOG_OPERATOR_1` til `ONEUPTIME_LOG_OPERATOR_5`): Legg til igjen eventuelle variabler du satte selv, som `DOCKER_API_VERSION`. Har du slått på AI-rettinger? Kjør det som `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` for å beholde dem på. Utelot du AI-agenten? Send `--no-ai-agent` igjen.
 
 Med Docker Compose laster du ned de tre filene på nytt i agentens mappe (og gjør deretter eventuelle endringer du hadde gjort i `docker-compose.yml`, på nytt), og så henter du images og starter på nytt:
 
@@ -203,7 +221,7 @@ docker compose down
 
 ## AI-agent
 
-Swarmens `docker-compose.yml` (og `install.sh`) kjører også **Docker Swarm-AI-agenten**: en tredje container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne klyngen — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — og, bare hvis du tillater det, bruker rettinger som en rullerende omstart av en navngitt tjeneste. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_SERVICE_TOKEN` og `DOCKER_SWARM_CLUSTER_NAME` som collectoren, så den betjener nettopp denne klyngen, og den vises på klyngens side **KI → AI-agent** i OneUptime.
+Swarmens `docker-compose.yml` (og `install.sh`) kjører også **Docker Swarm-AI-agenten**: en tredje container, `oneuptime-docker-swarm-ai-agent` (image `oneuptime/resource-ai-agent:release`), som kjører de skrivebeskyttede `docker`-kommandoene OneUptime AI ber om mens den undersøker en hendelse eller et varsel på denne klyngen — `docker node ls`, `docker service ps web --no-trunc`, `docker service logs --tail 200 web` — og, bare hvis du tillater det, bruker rettinger som en rullerende omstart av en navngitt tjeneste. Den leser de samme `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY` og `DOCKER_SWARM_CLUSTER_NAME` som collectoren, så den betjener nettopp denne klyngen, og den vises på klyngens side **KI → AI-agent** i OneUptime.
 
 - **AI-undersøkelser er på som standard.** Så snart agenten kobler seg til, undersøker OneUptime AI hendelser og varsler på denne klyngen med den, og klyngens **Oversikt** viser agentens status. For å stoppe, sett `ONEUPTIME_AI_INVESTIGATION=false` der agenten kjører (**Endre** under **Hva AI kan gjøre** på AI-agentsiden viser hvordan), eller utelat agenten.
 - I likhet med inventar-polleren **må den kjøre på en manager-node**: Kommandoer for noder, tjenester og oppgaver finnes bare på managere. På en worker kjører den ingenting og registrerer seg ikke for klyngen før noden er manager (`/status` sier hvorfor). Kjør én per klynge.
@@ -216,7 +234,7 @@ Hva den kan kjøre, hvordan rettinger fungerer og hvordan du feilsøker den: [In
 ## Feilsøking
 
 :::details Kjør diagnoseskriptet først
-Agenten leveres med et skript, [`troubleshoot.sh`](https://oneuptime.com/install/docker-swarm-agent/troubleshoot.sh), som sjekker hele kjeden: containerne, at inventar-polleren kjører på en manager (`docker node ls`), snapshot-filen, klyngenavnet som er stemplet på alt, tokenets form, collectorens egne metrikker, og om OneUptime godtar inntaksnøkkelen. Den siste sjekken betyr mest. OneUptime avviser en dårlig nøkkel med `401` (`422` for en deaktivert nøkkel eller en nettlesernøkkel), og collectoren logger det som én `Exporting failed`-linje per batch, som er lett å overse. Skriptet spør `GET <url>/otlp/v1/validate` for et direkte `200` (gyldig) eller `401` (ugyldig). Kjør det på manager-noden:
+Agenten leveres med et skript, [`troubleshoot.sh`](https://oneuptime.com/install/docker-swarm-agent/troubleshoot.sh), som sjekker hele kjeden: containerne, at inventar-polleren kjører på en manager (`docker node ls`), snapshot-filen, klyngenavnet som er stemplet på alt, tokenets form, collectorens egne målinger, og om OneUptime godtar inntaksnøkkelen. Den siste sjekken betyr mest. OneUptime avviser en dårlig nøkkel med `401` (`422` for en deaktivert nøkkel eller en nettlesernøkkel), og collectoren logger det som én `Exporting failed`-linje per batch, som er lett å overse. Skriptet spør `GET <url>/otlp/v1/validate` for et direkte `200` (gyldig) eller `401` (ugyldig). Kjør det på manager-noden:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/docker-swarm-agent/troubleshoot.sh -o troubleshoot.sh
@@ -225,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details Klyngen vises aldri
-Kjør diagnoseskriptet først. Ellers leser du collectorens logger (`docker compose logs oneuptime-docker-swarm-agent`), sjekker at `ONEUPTIME_SERVICE_TOKEN` og `ONEUPTIME_URL` i `.env` stemmer, og at noden når OneUptime-URL-en din.
+Kjør diagnoseskriptet først. Ellers leser du collectorens logger (`docker compose logs oneuptime-docker-swarm-agent`), sjekker at `ONEUPTIME_INGESTION_KEY` og `ONEUPTIME_URL` i `.env` stemmer, og at noden når OneUptime-URL-en din.
 :::
 
 :::details Det vises ikke noe inventar
@@ -271,7 +289,7 @@ Agentfiler eldre enn versjon 0.161.3 startet hvert snapshot med de samme bytene,
 ## Neste trinn
 
 :::cards
-- [Docker Swarm-overvåking](/docs/monitor/docker-swarm-monitor): Varsle om noder, tjenester, oppgaver og containere.
+- [Docker Swarm-monitor](/docs/monitor/docker-swarm-monitor): Varsle om noder, tjenester, oppgaver og containere.
 - [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Hva Docker Swarm-AI-agenten kan kjøre, og hvordan rettinger fungerer.
 - [Docker-agent](/docs/telemetry/docker-host): Overvåk heller én enkelt Docker-vert.
 :::

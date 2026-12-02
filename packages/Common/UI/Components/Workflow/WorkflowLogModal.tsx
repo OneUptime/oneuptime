@@ -36,6 +36,7 @@ import {
 } from "./StepTracePresentation";
 import WorkflowRunExportActions from "./WorkflowRunExportActions";
 import { WorkflowTestRunNote } from "./WorkflowTestRun";
+import { WorkflowRunRanAsNote } from "./WorkflowRunRanAs";
 import { WorkflowRunDetails, hasWorkflowRunContent } from "./WorkflowRunExport";
 import {
   WorkflowStepTrace,
@@ -54,6 +55,8 @@ export interface ComponentProps {
   stepTrace: WorkflowStepTrace;
   onClose: () => void;
   title?: string | undefined;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   description?: string | undefined;
   /**
    * A line about the run itself — "Run running…", "Run finished successfully".
@@ -137,6 +140,7 @@ const WorkflowLogModal: FunctionComponent<ComponentProps> = (
   return (
     <Modal
       title={props.title || "Workflow Run"}
+      isTitleTranslated={Boolean(props.title) && props.isTitleTranslated}
       description={props.description}
       isLoading={false}
       modalWidth={ModalWidth.Large}
@@ -211,9 +215,20 @@ const WorkflowLogModal: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
+        {/* What it ran as, when more than Default, and whose permissions (#9695). */}
+        {props.run?.ranAs ? (
+          <div className="mt-2">
+            <WorkflowRunRanAsNote ranAs={props.run.ranAs} />
+          </div>
+        ) : (
+          <></>
+        )}
+
         <Tabs
+          label="Workflow Logs"
           tabs={tabs}
           initialTabName={props.initialTabName}
+          urlParamKey={false}
           onTabChange={() => {
             // Nothing to do — the modal shows both tabs from data it already has.
           }}

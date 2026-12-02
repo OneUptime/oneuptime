@@ -3,7 +3,7 @@
 Skicka larm från [Datadog](https://www.datadoghq.com)-monitorer till OneUptime, så att vart och ett blir en incident eller ett larm, larmar ditt jourteam när det är brådskande och löses när Datadog-monitorn har återhämtat sig. Datadog skickar sina larm genom sin [Webhooks-integration](https://docs.datadoghq.com/integrations/webhooks/), så det finns inget att installera på någon av sidorna.
 
 :::cards
-- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En arbetsflödesmall eller en Incoming Request-monitor.
+- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En arbetsflödesmall eller en monitor för inkommande förfrågningar.
 - [Börja från mallen](#börja-från-mallen): Välj vem som ska larmas, kopiera URL:en och se vad varje larm gör.
 - [Ta emot larm med en monitor](#ta-emot-larm-med-en-monitor): En incident per larm, löst vid återhämtning.
 - [Konfigurera Datadog](#konfigurera-datadog): En webhook och de monitorer som aviserar den.
@@ -36,7 +36,7 @@ Konfigurera OneUptime först: det ger dig den URL som Datadog skickar till.
 | Väg | Använd den när |
 | --- | --- |
 | Arbetsflödesmallen (rekommenderas) | Du vill ha varje larm som en incident eller ett larm med en allvarlighetsgrad som följer monitorns prioritet, med jouren larmad för P1 och P2, med varningar noterade på den och löst vid återhämtning. Det finns inget att bygga. |
-| En Incoming Request-monitor | Du vill ha incidenter utan ett arbetsflöde, på vilken plan som helst, och en monitor vars status följer Datadog. |
+| En monitor för inkommande förfrågningar | Du vill ha incidenter utan ett arbetsflöde, på vilken plan som helst, och en monitor vars status följer Datadog. |
 
 Båda får samma JSON från samma webhook, så du kan börja med det ena och byta senare genom att ändra en URL i Datadog.
 
@@ -55,7 +55,7 @@ Sedan [konfigurerar du Datadog](#konfigurera-datadog) att skicka sina larm till 
 
 ### Vad arbetsflödet gör
 
-Efter utlösaren **Webhook** läser steget **Check With JavaScript** `read-event-1` den `transition` som Datadog skickar, och **Incident From Another Tool**, eller **Alert From Another Tool** i larmmallen, gör det den betyder, utifrån larmets cykelnyckel. Datadog behåller nyckeln från det att ett larm utlöses tills det återhämtar sig, och nästa gång det utlöses är nyckeln ny, så varje gång får en egen incident. Incidenten behåller nyckeln i sitt anpassade fält `datadogAlertCycleKey`.
+Efter utlösaren **Webhook** läser steget **Kontrollera med JavaScript** `read-event-1` den `transition` som Datadog skickar, och **Incident från ett annat verktyg**, eller **Larm från ett annat verktyg** i larmmallen, gör det den betyder, utifrån larmets cykelnyckel. Datadog behåller nyckeln från det att ett larm utlöses tills det återhämtar sig, och nästa gång det utlöses är nyckeln ny, så varje gång får en egen incident. Incidenten behåller nyckeln i sitt anpassade fält `datadogAlertCycleKey`.
 
 | Transition | Vad arbetsflödet gör |
 | --- | --- |
@@ -64,7 +64,7 @@ Efter utlösaren **Webhook** läser steget **Check With JavaScript** `read-event
 | `Warn`, `Re-Warn`, `No Data`, `Re-No Data` | Lägger till en privat anteckning på larmets incident, som säger vilket tillstånd monitorn har nu. |
 | `Renotify` | Ingenting: larmet är fortfarande öppet. |
 
-En varning eller en återhämtning för ett larm utan incident ändrar ingenting. Allt annat, till exempel en begäran från ett annat verktyg, lämnas orört: `read-event-1` tar **No**, och körningens **Steg** säger varför. Inget går tillbaka till Datadog: det löser sina egna larm när signalen återhämtar sig, och det är det som löser incidenten.
+En varning eller en återhämtning för ett larm utan incident ändrar ingenting. Allt annat, till exempel en begäran från ett annat verktyg, lämnas orört: `read-event-1` tar **Nej**, och körningens **Steg** säger varför. Inget går tillbaka till Datadog: det löser sina egna larm när signalen återhämtar sig, och det är det som löser incidenten.
 
 ### Prioriteter och larmning
 
@@ -82,16 +82,16 @@ En ny incident larmar de jourpolicyer du valde när dess monitor är P1 eller P2
 Med egna allvarlighetsgrader går P1, P2 och ingen prioritet till din allvarligaste, P3 till den mittersta, och P4 och P5 till din minst allvarliga.
 
 - För att koppla en prioritet till en av dina efter namn, redigera `SEVERITY_BY_NAME` i steget `read-event-1`, till exempel `{ P3: 'Minor Incident' }`.
-- För att larma även för P3, ställ in **Compare with** i steget `if-page-1` **If / Else** på `3`.
+- För att larma även för P3, ställ in **Jämför med** i steget `if-page-1` **Om / Annars** på `3`.
 
 ## Ta emot larm med en monitor
 
-En [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje larm gör.
+En [monitor för inkommande förfrågningar](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje larm gör.
 
 :::steps
 ### Skapa monitorn
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Request** under **Monitortyp**, ge den namnet `Datadog` och klicka på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Inkommande begäran** under **Monitortyp**, ge den namnet `Datadog` och klicka på **Nästa**.
 
 ### Deklarera en incident för varje larm
 
@@ -105,13 +105,13 @@ Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Reques
 
 ### Öppna en incident per larm
 
-Öppna **Inställningar** i samma kriterium och slå på **Group incidents and alerts by a payload field**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
+Öppna **Inställningar** i samma kriterium och slå på **Gruppera incidenter och larm efter ett fält i nyttolasten**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
 
 | Fält | Värde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alert_key` |
-| **Field that signals recovery** | `requestBody.transition` |
-| **Value that means recovered** | `Recovered` |
+| **Öppna en separat incident för varje…** | `requestBody.alert_key` |
+| **Fält som signalerar återhämtning** | `requestBody.transition` |
+| **Värde som betyder återhämtad** | `Recovered` |
 
 ### Få monitorn online igen
 
@@ -200,7 +200,7 @@ curl -X POST "<url>" \
 
 Med mallen öppnas en incident med titeln `Datadog: High CPU`, och de jourpolicyer du valde larmas. Med monitorn öppnas en incident med titeln `[Triggered] High CPU`. Skicka samma begäran med `transition` inställd på `Recovered`, så löses incidenten.
 
-Testa sedan från Datadog: öppna en monitor som nämner webhooken, klicka på **Test Notifications** och skicka dess avisering **Alert**. För att se att den kom fram öppnar du arbetsflödets **Loggar → Körningar**, eller OneUptime-monitorns tidslinje.
+Testa sedan från Datadog: öppna en monitor som nämner webhooken, klicka på **Test Notifications** och skicka dess avisering **Alert**. För att se att den kom fram öppnar du arbetsflödets **Körningar**, eller OneUptime-monitorns tidslinje.
 
 ## Felsökning
 
@@ -211,7 +211,7 @@ Testa sedan från Datadog: öppna en monitor som nämner webhooken, klicka på *
 :::
 
 :::details Arbetsflödet körs, men öppnar ingenting
-Öppna körningen i **Loggar → Körningar**. Posten `read-event-1` under dess **Steg** säger varför den tog **No**.
+Öppna körningen i **Körningar**. Posten `read-event-1` under dess **Steg** säger varför den tog **Nej**.
 
 - `Datadog named no alert cycle key`: lägg till `"alert_cycle_key": "$ALERT_CYCLE_KEY"` i webhookens nyttolast i Datadog.
 - `Datadog named no transition`: lägg till `"transition": "$ALERT_TRANSITION"` i webhookens nyttolast i Datadog.
@@ -225,14 +225,14 @@ Testa sedan från Datadog: öppna en monitor som nämner webhooken, klicka på *
 
 :::details Incidenter skapas men löses aldrig
 - Datadog-monitorn måste också avisera webhooken om sina återhämtningar. Ett meddelande som nämner webhooken bara för larm, inuti ett villkor, skickar ingen återhämtning.
-- Med mallen: öppna återhämtningens körning i **Loggar → Körningar**: dess sista steg säger varför. Återhämtningens `alert_cycle_key` måste vara larmets, så behåll `$ALERT_CYCLE_KEY` som den är i nyttolasten.
+- Med mallen: öppna återhämtningens körning i **Körningar**: dess sista steg säger varför. Återhämtningens `alert_cycle_key` måste vara larmets, så behåll `$ALERT_CYCLE_KEY` som den är i nyttolasten.
 - Med monitorn behöver kriteriets incident **Lös incident automatiskt**, under **Fler fält**.
-- **Value that means recovered** måste vara exakt `Recovered`. Jämförelsen är skiftlägeskänslig.
+- **Värde som betyder återhämtad** måste vara exakt `Recovered`. Jämförelsen är skiftlägeskänslig.
 - Återhämtningens `alert_key` måste vara larmets: behåll `$ALERT_ID $ALERT_SCOPE` som det står i nyttolasten.
 :::
 
 :::details Ett fält visar namnet på en variabel, eller ingenting
-Datadog fyller bara i de variabler som gäller för händelsen. Skicka en testavisering och titta sedan på vad som kom fram: i monitorns tidslinje, eller för ett arbetsflöde i **Loggar → Körningar**.
+Datadog fyller bara i de variabler som gäller för händelsen. Skicka en testavisering och titta sedan på vad som kom fram: i monitorns tidslinje, eller för ett arbetsflöde i **Körningar**.
 :::
 
 :::details Alla larm från en monitor slås ihop till en incident

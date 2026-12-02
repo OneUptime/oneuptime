@@ -7,7 +7,7 @@ It reads status pages made with OneUptime too, resource by resource, and tells p
 :::cards
 - [Create the monitor](#creating-an-external-status-page-monitor): Paste a status page URL and pick what to watch.
 - [Choose components](#components): Watch only the components you depend on.
-- [Criteria](#monitoring-criteria): What counts as down, out of the box.
+- [Criteria](#criteria): What counts as down, out of the box.
 - [OneUptime status pages](#oneuptime-status-pages): Another project's resources, and its maintenance.
 - [Popular status pages](#popular-status-page-urls): URLs for the services most teams depend on.
 :::
@@ -123,7 +123,7 @@ When a component group is set, the **active incident count** and **overall statu
 
 Component group filtering is supported for **Atlassian Statuspage**, **incident.io** and **OneUptime Status Page** providers. RSS and Atom feeds do not expose component groups.
 
-## Monitoring Criteria
+## Criteria
 
 You can configure criteria to decide when the external service is considered online or offline, based on:
 
@@ -168,8 +168,11 @@ A component's status is the value its status on the page stands for, so the Comp
 | A status named `Maintenance` | `under_maintenance` |
 | Any other status | `degraded_performance` |
 | A status the page hides, with **Show current status** off | `unknown` |
+| A resource the page shows as **Not monitored**, its monitoring turned off | `unknown` |
 
-While a scheduled maintenance event in progress affects a resource, because it names one of the resource's monitors or a monitor in its monitor group, the component is `under_maintenance`, whatever status its monitors are in: a monitor is not checked while an event holds it. An event still to come, or over, changes nothing. The page's active incidents count for the resources they affect.
+A resource the page shows as **Not monitored** is one nothing checks, so it counts toward no overall status, as on the page's own banner. When none of the components the monitor watches is monitored, and none has an incident open, the overall status is `unknown`.
+
+While a maintenance event in progress affects a resource, because it names one of the resource's monitors or a monitor in its monitor group, the component is `under_maintenance`, whatever status its monitors are in: a monitor is not checked while an event holds it. An event still to come, or over, changes nothing. The page's active incidents count for the resources they affect.
 
 The [default criteria](#default-criteria) never take maintenance for an outage: the monitor stays online through the other project's planned work.
 

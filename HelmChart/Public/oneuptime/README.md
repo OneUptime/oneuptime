@@ -21,6 +21,10 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    host: oneuptime.example.com
    ```
 
+   An IPv6 address goes in brackets, and in quotes so YAML reads it as text:
+   `host: "[2001:db8::1]"`. The chart refuses a host OneUptime cannot be
+   opened at, such as `oneuptime,example.com`, and says what to set.
+
    Keep `httpProtocol: http`, the chart's default, until people reach
    OneUptime over HTTPS, then set `httpProtocol: https`. The chart uses your
    cluster's default storage class; set `global.storageClass` only when it
@@ -37,8 +41,40 @@ on a status page. This Helm chart runs all of OneUptime on Kubernetes.
    running, and sign up. The first account becomes the admin of this
    OneUptime.
 
+4. **Finish setting up the server** at `/admin/setup`: email, then SMS and
+   calls, each with a test. Until then OneUptime cannot email or page anyone.
+   The [Self-Hosting Guide](https://oneuptime.com/docs/installation/self-hosting-guide)
+   walks every step, from here to a test page. Or set them in your values:
+   `email`, and `twilio` for SMS and calls, with `twilio.callVoice` for the
+   voice calls speak with and `twilio.letProjectsChooseCallVoice` to let each
+   project choose its own (see
+   [SMS and calls](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#sms-and-calls-twilio)).
+
 That's the whole happy path. For details, prerequisites, and upgrades, see the
-[Installation guide](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/installation.md).
+[Installation guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md).
+
+## Sizing with One Flag (`scale:`)
+
+To size OneUptime for production without hand-tuning dozens of values, pass a
+single `scale` profile (`small`, `medium`, `large`, or `petabyte`):
+
+```console
+helm upgrade --install my-oneuptime oneuptime/oneuptime \
+  --set host=oneuptime.example.com \
+  --set httpProtocol=https \
+  --set scale=medium
+```
+
+| Profile | Target Footprint | What it turns on automatically |
+|---|---|---|
+| `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker` + `telemetryWriter`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. |
+| `medium` | ~16+ vCPU / 32+ GiB RAM | HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
+| `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
+| `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with Altinity ClickHouse + S3 cold tiering + CloudNativePG HA). |
+
+Every explicit value in your `values.yaml` or `--set` flags always overrides the
+profile. Leave `scale` empty (`""`, the default) for the stock single-replica
+defaults.
 
 ## Documentation
 
@@ -46,19 +82,19 @@ The docs are split into focused guides:
 
 | Guide | What's inside |
 |-------|---------------|
-| [Installation & Upgrades](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/installation.md) | Prerequisites, install, upgrade, and uninstall. |
-| [Configuration reference](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md) | Every `values.yaml` setting, grouped by topic. |
-| [Databases](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/databases.md) | PostgreSQL, Valkey, and ClickHouse — built-in, external, and HA operators. |
-| [Local AI with vLLM](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/ai-vllm.md) | Run local LLMs in-cluster for OneUptime's AI features. |
-| [Custom domains](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/custom-domains.md) | Custom status page domains and Let's Encrypt. |
-| [Production checklist](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/production-checklist.md) | Harden your install for production. |
-| [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
-| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, breaking changes, and chart dependencies. |
+| [Installation & Upgrades](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) | Prerequisites, install, upgrade, and uninstall. |
+| [Configuration reference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md) | Every `values.yaml` setting, grouped by topic. |
+| [Databases](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md) | PostgreSQL, Valkey, and ClickHouse — built-in, external, and HA operators. |
+| [Local AI with vLLM](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) | Run local LLMs in-cluster for OneUptime's AI features. |
+| [Custom domains](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/custom-domains.md) | Custom status page domains and Let's Encrypt. |
+| [Production checklist](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/production-checklist.md) | What every install needs before real traffic, then high availability and scaling when you need them. |
+| [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
+| [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, breaking changes, and chart dependencies. |
 
 ### Database migration runbooks
 
-- [PostgreSQL: Standalone → CloudNativePG operator](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)
-- [ClickHouse: Standalone → Altinity operator](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)
+- [PostgreSQL: Standalone → CloudNativePG operator](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)
+- [ClickHouse: Standalone → Altinity operator](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)
 
 ## Community vs. Enterprise
 
@@ -68,7 +104,7 @@ The docs are split into focused guides:
 | Enterprise Edition | Regulated industries, teams with strict compliance    | Everything in the Community Edition plus the enterprise features (SCIM, audit logs, team compliance, instance health dashboards), licensed under the OneUptime Enterprise License; custom features and roadmap input; a dedicated engineer with 1-hour priority phone support; custom data residency and retention; private cloud or SaaS with annual invoicing. | Valid license |
 
 Select the edition with `image.type` (`community-edition` or
-`enterprise-edition`) — see the [Configuration reference](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#images).
+`enterprise-edition`) — see the [Configuration reference](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#images).
 `enterprise-edition` runs the Enterprise Edition images: the same tags with an
 `enterprise-` prefix. Production use of the Enterprise Edition requires a
 subscription under the OneUptime Enterprise License. An install with no
@@ -77,8 +113,8 @@ license, or one holding a license whose expiry was never recorded, runs as a
 license expires), until a license is activated, SCIM and audit logging stop:
 your identity provider's SCIM requests are refused and audit logging stops
 recording. Enterprise configuration becomes read-only and the enterprise admin
-dashboards are locked too. Single sign-on (SAML, OIDC and "Require SSO for
-login") is part of both editions and does not depend on the license.
+dashboards are locked too. Single sign-on (SAML, OIDC and "Require SSO to
+sign in") is part of both editions and does not depend on the license.
 Everything resumes, without a restart, as soon as a license is activated, and
 core monitoring is never affected.
 
@@ -88,7 +124,7 @@ core monitoring is never affected.
 helm uninstall my-oneuptime
 ```
 
-See [Installation & Upgrades](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/installation.md#uninstalling) for caveats
+See [Installation & Upgrades](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md#uninstalling) for caveats
 (especially if you enabled a bundled database operator).
 
 ## Contributing

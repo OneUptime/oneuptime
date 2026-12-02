@@ -1,4 +1,5 @@
 import LayersPreview from "./LayersPreview";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   SCHEDULE_FINAL_SCHEDULE_DESCRIPTION,
   SCHEDULE_FINAL_SCHEDULE_TITLE,
@@ -17,8 +18,9 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -59,7 +61,8 @@ const Layers: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     //fetch layers.
     fetchLayers().catch((err: Error) => {
-      setError(err.message);
+      // Never a TypeError's words: what failed and what to do (#6836).
+      setError(API.getFriendlyMessage(err));
     });
   }, []);
 
@@ -161,7 +164,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   };
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <ChartSkeleton hasLegend={false} />;
   }
 
   if (error) {
@@ -184,13 +187,9 @@ const Layers: FunctionComponent<ComponentProps> = (
               title={ScheduleNoLayersCopy.title}
               description={ScheduleNoLayersCopy.description}
               icon={IconProp.SquareStack}
-              paddingClassName="py-8"
+              size={EmptyStateSize.Inline}
               footer={
-                /*
-                 * Button keeps a dialog footer's left margin (md:ml-3), which
-                 * would push it off the centre here, so its wrapper clears it.
-                 */
-                <div className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+                <div>
                   <Button
                     title={ScheduleNoLayersCopy.button}
                     icon={IconProp.SquareStack}

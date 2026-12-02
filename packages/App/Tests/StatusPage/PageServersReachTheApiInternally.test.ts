@@ -83,6 +83,20 @@ const savedEnvironment: Record<string, string | undefined> = {};
 // The page's theme as its row holds it: its owner changes it between requests.
 let storedTheme: string = "System";
 
+/*
+ * The owner turning the page's theme, as the dashboard does: a write of the
+ * page, which the status page API's copies of the page (StatusPageReadCache)
+ * hear of at once, as DatabaseService tells them after every update.
+ */
+let ownerChangesTheme: (theme: string) => Promise<void> = async (
+  theme: string,
+): Promise<void> => {
+  storedTheme = theme;
+};
+
+// Forgets everything the status page API kept of the page, between tests.
+let forgetWhatThePageKept: () => void = (): void => {};
+
 // The paths the App's API was asked for, at its internal address.
 const apiRequests: Array<string> = [];
 
@@ -150,6 +164,8 @@ const buildAppApi: () => Promise<http.RequestListener> =
       await import("Common/Server/Utils/Express");
     const StatusPageAPI: typeof import("Common/Server/API/StatusPageAPI").default =
       (await import("Common/Server/API/StatusPageAPI")).default;
+    const DashboardAPI: typeof import("Common/Server/API/DashboardAPI").default =
+      (await import("Common/Server/API/DashboardAPI")).default;
     const StatusPageService: typeof import("Common/Server/Services/StatusPageService").default =
       (await import("Common/Server/Services/StatusPageService")).default;
     const StatusPageDomainService: typeof import("Common/Server/Services/StatusPageDomainService").default =
@@ -158,6 +174,14 @@ const buildAppApi: () => Promise<http.RequestListener> =
       (await import("Common/Server/Services/ProjectService")).default;
     const DashboardDomainService: typeof import("Common/Server/Services/DashboardDomainService").default =
       (await import("Common/Server/Services/DashboardDomainService")).default;
+    const FormDomainService: typeof import("Common/Server/Services/FormDomainService").default =
+      (await import("Common/Server/Services/FormDomainService")).default;
+    const CustomDomainResolutionCache: typeof import("Common/Server/Utils/CustomDomain/CustomDomainResolutionCache").default =
+      (
+        await import(
+          "Common/Server/Utils/CustomDomain/CustomDomainResolutionCache"
+        )
+      ).default;
     const StatusPage: typeof import("Common/Models/DatabaseModels/StatusPage").default =
       (await import("Common/Models/DatabaseModels/StatusPage")).default;
     const StatusPageDomain: typeof import("Common/Models/DatabaseModels/StatusPageDomain").default =
@@ -165,6 +189,24 @@ const buildAppApi: () => Promise<http.RequestListener> =
     const ObjectID: typeof import("Common/Types/ObjectID").default = (
       await import("Common/Types/ObjectID")
     ).default;
+    const StatusPageOverviewCache: typeof import("Common/Server/Utils/StatusPage/StatusPageOverviewCache").default =
+      (await import("Common/Server/Utils/StatusPage/StatusPageOverviewCache"))
+        .default;
+
+    ownerChangesTheme = async (theme: string): Promise<void> => {
+      storedTheme = theme;
+
+      await StatusPageOverviewCache.afterUpdate({
+        tableName: "StatusPage",
+        rows: [{ projectId: PROJECT_ID }],
+        written: { theme: theme },
+      });
+    };
+
+    forgetWhatThePageKept = (): void => {
+      StatusPageAPI.clearOverviewResponseCache();
+      CustomDomainResolutionCache.clear();
+    };
 
     jest.spyOn(StatusPageService, "findOneBy").mockImplementation((async () => {
       const statusPage: InstanceType<typeof StatusPage> = new StatusPage();
@@ -203,10 +245,28 @@ const buildAppApi: () => Promise<http.RequestListener> =
         return domain;
       }) as never);
 
-    // A host that is not OneUptime's own is first asked after as a public dashboard's.
+    // A host that is not OneUptime's own is first asked after as a public dashboard's or form's.
     jest
       .spyOn(DashboardDomainService, "findOneBy")
       .mockResolvedValue(null as never);
+    jest.spyOn(FormDomainService, "findOneBy").mockResolvedValue(null as never);
+
+    jest
+      .spyOn(DashboardAPI, "getSeoByIdOrDomain")
+      .mockImplementation(async (dashboardIdOrDomain: string) => {
+        if (dashboardIdOrDomain !== DASHBOARD_ID) {
+          return { status: "not_found" as const };
+        }
+        return {
+          status: "ok" as const,
+          data: {
+            _id: DASHBOARD_ID,
+            title: DASHBOARD_TITLE,
+            description: "How Acme's services are doing.",
+          },
+          isOpenToEveryone: true,
+        };
+      });
 
     const app: ReturnType<typeof ExpressUtil.createExpressApp> =
       ExpressUtil.createExpressApp();
@@ -291,6 +351,7 @@ afterAll(async () => {
 beforeEach(() => {
   storedTheme = "System";
   apiRequests.length = 0;
+  forgetWhatThePageKept();
 });
 
 // What the page server handed index.ejs.
@@ -316,10 +377,11 @@ const onItsOwnUrl: () => ExpressRequest = (): ExpressRequest => {
 };
 
 describe("a status page's HTML, where the App cannot reach its public address", () => {
-  it("is sent as a page that follows each visitor's device, from the App's API at its internal address", async () => {
+  it("is sent as a page that follows each visitor's device, directly in-process with zero HTTP self-loopback", async () => {
     const res: FakeResponse = await servers.combined.statusPage(onItsOwnUrl());
 
-    expect(apiRequests).toEqual([`/api/status-page/seo/${PAGE_ID}`]);
+    // Combined App container resolves SEO in-process without HTTP self-loopback.
+    expect(apiRequests).toEqual([]);
     expect(res.statusCode).toBe(200);
 
     const variables: JSONObject = variablesOf(res);
@@ -338,7 +400,7 @@ describe("a status page's HTML, where the App cannot reach its public address", 
   it("is sent dark on the next request once its owner turns it Dark: nothing on the way keeps the old theme", async () => {
     await servers.combined.statusPage(onItsOwnUrl());
 
-    storedTheme = "Dark";
+    await ownerChangesTheme("Dark");
 
     const html: string = htmlOf(
       await servers.combined.statusPage(onItsOwnUrl()),
@@ -348,23 +410,20 @@ describe("a status page's HTML, where the App cannot reach its public address", 
     expect(html).toContain('class="dark"');
     expect(html).toContain('<meta name="color-scheme" content="dark" />');
     expect(html).toContain('<meta name="theme-color" content="#0f172a" />');
-    expect(apiRequests).toEqual([
-      `/api/status-page/seo/${PAGE_ID}`,
-      `/api/status-page/seo/${PAGE_ID}`,
-    ]);
+    expect(apiRequests).toEqual([]);
   });
 
-  it("is sent in its theme on its custom domain", async () => {
+  it("is sent in its theme on its custom domain, directly in-process", async () => {
     const res: FakeResponse = await servers.combined.customDomain(
       pageRequest({ host: DOMAIN, path: "/" }),
     );
 
-    expect(apiRequests).toEqual([`/api/status-page/seo/${DOMAIN}`]);
+    expect(apiRequests).toEqual([]);
     expect(variablesOf(res)["statusPageTheme"]).toEqual(themeHeadOf("System"));
     expect(htmlOf(res)).toContain('data-status-page-theme="system"');
   });
 
-  it("is sent in its theme by the standalone status-page container", async () => {
+  it("is sent in its theme by the standalone status-page container over internal HTTP", async () => {
     const res: FakeResponse =
       await servers.standalone.statusPage(onItsOwnUrl());
 
@@ -375,8 +434,21 @@ describe("a status page's HTML, where the App cannot reach its public address", 
 });
 
 describe("a public dashboard's HTML, where the App cannot reach its public address", () => {
-  it("is sent with the dashboard's own title, from the App's API at its internal address", async () => {
+  it("is sent with the dashboard's own title, directly in-process with zero HTTP self-loopback", async () => {
     const res: FakeResponse = await servers.combined.publicDashboard(
+      pageRequest({
+        host: "localhost",
+        path: `/public-dashboard/${DASHBOARD_ID}`,
+      }),
+    );
+
+    expect(apiRequests).toEqual([]);
+    expect(res.statusCode).toBe(200);
+    expect(variablesOf(res)["title"]).toBe(DASHBOARD_TITLE);
+  });
+
+  it("is sent with the dashboard's own title by the standalone public-dashboard container over internal HTTP", async () => {
+    const res: FakeResponse = await servers.standalone.publicDashboard(
       pageRequest({
         host: "localhost",
         path: `/public-dashboard/${DASHBOARD_ID}`,

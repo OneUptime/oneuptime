@@ -2,6 +2,9 @@
 
 Een API-monitor roept volgens een schema een HTTP-endpoint aan, met de methode, de headers en de body die u kiest, en controleert wat er terugkomt: de statuscode, de reactietijd, de headers en de body. Gebruik hem voor REST-, JSON- en GraphQL-endpoints, gezondheidscontroles en elke aanroep waarvan uw gebruikers afhankelijk zijn.
 
+> [!TIP]
+> Nieuw hier? Volg eerst de handleiding: [Weten wanneer uw website of API uitvalt](/docs/guides/website-down).
+
 :::cards
 - [De monitor maken](#een-api-monitor-maken): Zes stappen in het dashboard.
 - [Configuratieopties](#configuratieopties): Methode, headers, body, omleidingen, certificaten, time-outs en nieuwe pogingen.
@@ -25,11 +28,13 @@ sequenceDiagram
     O->>O: De criteria controleren,<br/>van boven naar beneden
 ```
 
+De sonde controleert het certificaat van de API zoals een browser dat doet, ook of de uitgever het heeft ingetrokken. Een ingetrokken certificaat laat de controle mislukken zoals een verlopen certificaat: de monitor gaat offline en de oorzaak van de fout zegt dat het certificaat is ingetrokken. **Zelfondertekende certificaten toestaan** zet deze controles uit voor de eigen hostnaam van de monitor.
+
 Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en kan uw API dus niet als offline markeren.
 
 ## Voordat u begint
 
-- **Een rol die monitoren mag maken**: Project Owner, Project Admin, Project Member, Monitor Admin of Monitor Member, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitoren mag maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die de API kan bereiken.** De standaardsondes van uw project worden voor elke nieuwe monitor gekozen. Staat er een firewall voor de API, sta dan de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) toe. Een API in een privénetwerk heeft een [aangepaste sonde](/docs/probe/custom-probe) in dat netwerk nodig, die privéadressen mag bereiken: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
 - **Inloggegevens als monitorgeheimen.** Heeft de API een sleutel of token nodig, bewaar die dan eerst als [monitorgeheim](/docs/monitor/monitor-secrets), zodat de monitor er alleen een verwijzing naar bevat.
 
@@ -40,21 +45,21 @@ Een sonde die haar eigen netwerkverbinding kwijt is, meldt geen resultaat, en ka
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies onder **Monitortype** het type **API**.
 
-### Hem een naam geven
-
-Vul een **Naam** in, zoals `Orders API`, en klik dan op **Volgende**.
-
 ### De aanvraag invullen
 
-Vul onder **API-URL** de volledige URL van het endpoint in, zoals `https://api.example.com/health`. Kies het **API-verzoektype** (**GET**, tenzij u het wijzigt). Om headers of een body toe te voegen, opent u **Meer velden** en vult u **Aanvraagheaders** en **Aanvraagtekst (in JSON)** in.
+Vul onder **API-URL** de volledige URL van het endpoint in, zoals `https://api.example.com/health`.
+
+### Hem een naam geven
+
+De **Naam** wordt ingevuld met wat u invulde, zoals `api.example.com/health`. Houd die of vul uw eigen naam in, zoals `Orders API`, en klik dan op **Volgende**.
 
 ### Hem testen
 
-Klik op **Monitor testen**, kies een sonde onder **Selecteer sonde** en klik op **Test uitvoeren**. **Testresultaat van monitor** toont wat de API antwoordde.
+Kies onder **Monitordoel** het **API-verzoektype** (**GET**, tenzij u het wijzigt). Om headers of een body toe te voegen, opent u **Meer velden** en vult u **Aanvraagheaders** en **Verzoeklichaam** in. Klik op **Monitor testen**: de test begint op een sonde die de monitor controleert. Kies desgewenst een andere onder **Selecteer sonde** en klik dan op **Test uitvoeren**. **Testresultaat van monitor** toont wat de API antwoordde. Het zegt ook aan welk criterium het antwoord voldoet en wat er zou volgen: de status, het incident of de waarschuwing, en wie bericht krijgt.
 
 ### De criteria nakijken
 
-**Monitorcriteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de API niet of met een fout antwoordt, online bij elke status `2xx` of `3xx`. Om ook te controleren wat de API teruggeeft, voegt u een filter toe en klikt u dan op **Volgende**.
+**Criteria** begint met de [standaardcriteria](#standaardcriteria): offline wanneer de API niet of met een fout antwoordt, online bij elke status `2xx` of `3xx`. Om ook te controleren wat de API teruggeeft, voegt u een filter toe en klikt u dan op **Volgende**.
 
 ### Sondes kiezen en maken
 
@@ -65,7 +70,7 @@ Houd of wijzig de **Sondes** en het **Bewakingsinterval** (het begint bij **Elke
 
 ### API-URL
 
-Het endpoint dat wordt aangeroepen, als volledige URL met schema, zoals `https://api.example.com/v1/health`. U kunt een [monitorgeheim](/docs/monitor/monitor-secrets) in de URL zetten als `{{monitorSecrets.NAME}}`.
+Het endpoint dat wordt aangeroepen, als volledige URL met schema, zoals `https://api.example.com/v1/health`. U kunt een [monitorgeheim](/docs/monitor/monitor-secrets) in de URL zetten als `{{monitorSecrets.NAME}}`. De fout van een mislukte controle noemt de URL alleen met schema, host en poort, zoals `https://api.example.com`, dus het geheim wordt nooit getoond.
 
 ### Dynamische URL-plaatshouders
 
@@ -101,15 +106,16 @@ Deze instellingen zijn ingeklapt onder **Meer velden**. De ingeklapte kop noemt 
 
 | Veld | Standaard | Wat het doet |
 | --- | --- | --- |
-| **Aanvraagheaders** | Geen | Headers die worden verzonden, als paren van naam en waarde. Klik voor elke header op **Request Header toevoegen**. |
-| **Aanvraagtekst (in JSON)** | Geen | Een JSON-object dat als body wordt verzonden, meestal met **POST**, **PUT** of **PATCH**. Het moet geldige JSON zijn. |
+| **Aanvraagheaders** | Geen | Headers die worden verzonden, als paren van naam en waarde. Klik voor elke header op **Aanvraagheader toevoegen**. |
+| **Formaat van het verzoeklichaam** | **JSON** | Hoe de body wordt gelezen. **JSON** neemt elke JSON-waarde, zoals een object, een array, een tekenreeks of een getal. **Tekst** neemt al het andere, zoals XML voor een SOAP-endpoint, platte tekst of formuliervelden geschreven als `a=1&b=2`, en wordt nooit als JSON gelezen. |
+| **Verzoeklichaam** | Geen | De body die wordt verzonden, meestal met **POST**, **PUT** of **PATCH**. Hij wordt precies zo verzonden als u hem schrijft: in de vorm **JSON** als `application/json`, in de vorm **Tekst** als `text/plain`, tenzij u een `Content-Type` instelt bij **Aanvraagheaders**. Met `application/x-www-form-urlencoded` of `multipart/form-data` wordt een object in de vorm **JSON** als formuliervelden verzonden. |
 | **Omleidingen niet volgen** | Uit | Het eerste antwoord beoordelen in plaats van omleidingen te volgen. Zie [hieronder](#omleidingen-niet-volgen). |
 | **Zelfondertekende certificaten toestaan** | Uit | De validatie van het TLS-certificaat overslaan voor de eigen hostnaam van de monitor. |
 | **Clientcertificaat gebruiken (mTLS)** | Uit | Een clientcertificaat en een privésleutel aanbieden. Zie [Clientcertificaat (mTLS)](#clientcertificaat-mtls). |
 | **Aanvraagtime-out (seconden)** | `60` | Hoe lang er op elke poging wordt gewacht. Het maximum is 60 seconden. |
 | **Nieuwe pogingen bij mislukking** | Standaard van de sonde, meestal `3` | Hoe vaak een mislukte poging opnieuw wordt geprobeerd. Het maximum is 3. Zie [Nieuwe pogingen en time-outs](#nieuwe-pogingen-en-time-outs). |
 
-Aanvraagheaders en de aanvraagbody kunnen [monitorgeheimen](/docs/monitor/monitor-secrets) gebruiken, bijvoorbeeld een header `Authorization` met de waarde `Bearer {{monitorSecrets.ApiKey}}`.
+Aanvraagheaders en de aanvraagbody kunnen [monitorgeheimen](/docs/monitor/monitor-secrets) gebruiken, bijvoorbeeld een header `Authorization` met de waarde `Bearer {{monitorSecrets.ApiKey}}`. In een body in de vorm **JSON** wordt een geheim tussen aanhalingstekens, zoals in `{"password": "{{monitorSecrets.Password}}"}`, ge-escapet voor zijn tekenreeks, zodat een waarde met een `"`, een `\` of een regeleinde één tekenreeks blijft. Een geheim buiten aanhalingstekens, zoals in `[{{monitorSecrets.Ids}}]`, wordt ingevuld zoals het is, net als elk geheim in een body in de vorm **Tekst**.
 
 #### Omleidingen niet volgen
 
@@ -154,14 +160,14 @@ Criteria bepalen wanneer de API als online, verminderd of offline telt, en of da
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
-| **Is Online** | **Waar**, **Onwaar** | Of de API überhaupt antwoordde, ongeacht de statuscode. |
+| **Is online** | **Waar**, **Onwaar** | Of de API überhaupt antwoordde, ongeacht de statuscode. |
 | **Reactiestatuscode** | **Gelijk aan**, **Niet gelijk aan**, **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De HTTP-statuscode. |
 | **Reactietijd (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Hoe lang de aanvraag duurde, omleidingen inbegrepen. |
 | **Antwoordlichaam** | **Bevat**, **Bevat niet** | Tekst in de body van het antwoord. De vergelijking is hoofdlettergevoelig. |
-| **Response Header** | **Bevat**, **Bevat niet** | Of het antwoord een header met deze naam heeft. Vul de naam in kleine letters in, zoals `x-request-id`. |
-| **Response Header Value** | **Bevat**, **Bevat niet** | Of een header precies deze waarde heeft, vergeleken in kleine letters, zoals `application/json`. |
-| **JavaScript Expression** | **Evaluates To True** | Een expressie over het antwoord. Zie [JavaScript-expressies](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Waar**, **Onwaar** | Of de aanvraag bij elke poging een time-out bereikte. |
+| **Reactieheader** | **Bevat**, **Bevat niet** | Of het antwoord een header met deze naam heeft. Vul de naam in kleine letters in, zoals `x-request-id`. |
+| **Waarde van reactieheader** | **Bevat**, **Bevat niet** | Of een header precies deze waarde heeft, vergeleken in kleine letters, zoals `application/json`. |
+| **JavaScript-expressie** | **Resulteert in waar** | Een expressie over het antwoord. Zie [JavaScript-expressies](/docs/monitor/javascript-expression). |
+| **Time-out van aanvraag** | **Waar**, **Onwaar** | Of de aanvraag bij elke poging een time-out bereikte. |
 
 Een JSON-antwoord wordt in zijn compacte vorm gecontroleerd, zonder spaties tussen sleutels en waarden. Om `"status": "ok"` te vinden met **Antwoordlichaam**, vult u `"status":"ok"` in.
 
@@ -176,9 +182,9 @@ Een nieuwe API-monitor begint met twee criteria, zodat hij werkt zonder dat u ie
 - **Offline** — de API antwoordt niet, of antwoordt met een statuscode van `400` of hoger (of lager dan `200`). De monitor wordt als **Offline** gemarkeerd en er wordt een incident gemaakt. Het incident lost zichzelf op wanneer de API terug is.
 - **Bereikbaar** — de API antwoordt met een willekeurige statuscode `2xx` of `3xx`, zoals `200`, `201`, `202` of `204`. De monitor wordt als **Operationeel** gemarkeerd.
 
-In de lijst met criteria zijn ze naar de monitor genoemd: _Check if (name) is offline_ en _Check if (name) is online_.
+In de lijst met criteria zijn ze naar de monitor genoemd: "Controleer of _monitornaam_ offline is" en "Controleer of _monitornaam_ online is".
 
-Een endpoint dat `201 Created` of `204 No Content` antwoordt, telt dus als bereikbaar. Betekent voor u maar één statuscode gezond, wijzig dan beide criteria op de pagina **Configuratie → Criteria** van de monitor: bijvoorbeeld **Reactiestatuscode** / **Gelijk aan** / `200` in het online-criterium en **Niet gelijk aan** / `200` in het offline-criterium, in plaats van de twee statuscodefilters die elk heeft. Om ook te controleren wat de API teruggeeft, voegt u een filter **Antwoordlichaam** of **JavaScript Expression** toe aan het offline-criterium.
+Een endpoint dat `201 Created` of `204 No Content` antwoordt, telt dus als bereikbaar. Betekent voor u maar één statuscode gezond, wijzig dan beide criteria op de pagina **Configuratie → Criteria** van de monitor: bijvoorbeeld **Reactiestatuscode** / **Gelijk aan** / `200` in het online-criterium en **Niet gelijk aan** / `200` in het offline-criterium, in plaats van de twee statuscodefilters die elk heeft. Om ook te controleren wat de API teruggeeft, voegt u een filter **Antwoordlichaam** of **JavaScript-expressie** toe aan het offline-criterium.
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt.
 
@@ -188,17 +194,19 @@ Monitoren die zijn gemaakt voordat OneUptime deze standaarden wijzigde, houden d
 
 ### Over een periode evalueren
 
-**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is Online**, **Reactiestatuscode**, **Reactietijd (in ms)**, **Antwoordlichaam**, **Response Header**, **Response Header Value**, **JavaScript Expression** en **Is Request Timeout**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 tot 60 minuten, onder **Voor de laatste (in minuten)**.
+**Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Reactiestatuscode**, **Reactietijd (in ms)**, **Antwoordlichaam**, **Reactieheader**, **Waarde van reactieheader**, **JavaScript-expressie** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
 
 | Aggregatie | Komt overeen wanneer |
 | --- | --- |
-| **Gemiddelde**, **Som**, **Maximum Value**, **Minimum Value** | Dat getal, over het venster, aan de voorwaarde voldoet. Alleen numerieke filters. |
-| **All Values** | Elke controle in het venster aan de voorwaarde voldoet. |
-| **Any Value** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Gemiddelde**, **Som**, **Maximale waarde**, **Minimale waarde**, **Percentiel** | Dat getal, over het venster, aan de voorwaarde voldoet, zoals de p95-reactietijd. Alleen numerieke filters. |
+| **Alle waarden** | Elke controle in het venster aan de voorwaarde voldoet. |
+| **Willekeurige waarde** | Minstens één controle in het venster aan de voorwaarde voldoet. |
+| **Aantal**, **Percentage**, **Statuswijzigingen** | Hoeveel controles aan de voorwaarde voldeden, hun aandeel, of hoe vaak ze wisselden tussen wel en niet voldoen, wordt vergeleken met het getal dat eronder is ingesteld. |
+| **Vorige controle** | Deze controle, vergeleken met de vorige controle van de sonde zoals ingesteld onder **Verschil met de vorige controle**: bijvoorbeeld een reactietijd die meer dan 50% hoger ligt. Een filter dat waar of onwaar is, voldoet bij de controle die aan de voorwaarde begon te voldoen. |
 
-**All Values** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Any Value** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
+De optie **Alle waarden** komt pas overeen wanneer het venster echt met gegevens gevuld is. Een monitor die net is gemaakt, of een waarvan de controles niet meer werden vastgelegd, heeft niet genoeg geschiedenis om iets over de laatste N minuten te zeggen, dus het criterium wacht in plaats van overeen te komen op de ene meting die het heeft. **Willekeurige waarde** is de instelling voor "laat het me weten zodra één controle de grens overschrijdt" en slaat nog steeds meteen aan.
 
-Een body, een header, een headerwaarde of een expressie is geen getal dat OneUptime vastlegt. Voor die filters en voor **Is Request Timeout** legt OneUptime daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **All Values** of **Any Value**. Zo doorstaat een monitor een herstart. Een app die opstart, antwoordt misschien met `200` en een tijdelijke pagina zoals `Application starting...`; met **All Values** zet een filter **Antwoordlichaam** dat naar de titel van de app zoekt de monitor pas offline als de tijdelijke pagina het hele venster heeft geduurd.
+Een body, een header, een headerwaarde of een expressie is geen getal dat OneUptime vastlegt. Voor die filters en voor **Time-out van aanvraag** legt OneUptime daarom vast of het filter bij elke controle overeenkwam, en beoordeelt het venster aan de hand daarvan met **Alle waarden** of **Willekeurige waarde**. Of het telt dat met **Aantal**, **Percentage** of **Statuswijzigingen**. Zo doorstaat een monitor een herstart. Een app die opstart, antwoordt misschien met `200` en een tijdelijke pagina zoals `Application starting...`; met **Alle waarden** zet een filter **Antwoordlichaam** dat naar de titel van de app zoekt de monitor pas offline als de tijdelijke pagina het hele venster heeft geduurd. Met **Vorige controle** voldoet het filter bij de controle waarbij het begon te voldoen.
 
 Maak het venster langer dan het monitoringinterval, zodat het meerdere controles bevat: een monitor die elke 5 minuten wordt gecontroleerd, heeft in elk venster van 5 minuten maar één controle.
 
@@ -216,10 +224,10 @@ Maak het venster langer dan het monitoringinterval, zodat het meerdere controles
 | --- | --- | --- | --- |
 | De API als verminderd markeren wanneer hij traag is | **Reactietijd (in ms)** | **Groter dan** | `1000` |
 | Offline wanneer de gezondheidscontrole een probleem meldt | **Antwoordlichaam** | **Bevat niet** | `"status":"ok"` |
-| Hetzelfde, gelezen uit de geparste JSON | **JavaScript Expression** | **Evaluates To True** | `"{{responseBody.status}}" !== "ok"` |
+| Hetzelfde, gelezen uit de geparste JSON | **JavaScript-expressie** | **Resulteert in waar** | `"{{responseBody.status}}" !== "ok"` |
 | Alleen `201` accepteren van een `POST` | **Reactiestatuscode** | **Gelijk aan** | `201` |
 
-Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde periode** aan voor het filter op de antwoordbody en kies **All Values** over 15 minuten.
+Zet om een herstart te doorstaan **Evalueer deze criteria over een bepaalde periode** aan voor het filter op de antwoordbody en kies **Alle waarden** over 15 minuten.
 
 ## Problemen oplossen
 
@@ -237,6 +245,14 @@ De API leidde een aanvraag met een body, of met een andere methode dan `GET` of 
 
 :::details De controle mislukt met "Remote response exceeded the allowed size."
 De sonde leest hoogstens 512 KiB van een antwoord, en dit antwoord is groter. Roep een endpoint aan dat minder teruggeeft, bijvoorbeeld met een kleinere paginagrootte.
+:::
+
+:::details De controle mislukt met "De body van het verzoek is geen geldige JSON, dus het verzoek is niet verstuurd."
+De body is geen JSON zodra de [monitorgeheimen](/docs/monitor/monitor-secrets) erin zijn ingevuld, dus de sonde heeft het verzoek niet verstuurd. Corrigeer de body bij **Meer velden**, of de waarde van een geheim buiten aanhalingstekens erin, dat wordt ingevuld zoals het is. Om een body te versturen die geen JSON is, zoals XML of formuliervelden, zet u **Formaat van het verzoeklichaam** op **Tekst**.
+:::
+
+:::details De controle meldt dat de sonde te oud is om de body te versturen
+De body van de monitor is een JSON-array, één waarde of **Tekst**, en de aangepaste sonde die hem controleert, draait een oudere release, die alleen een JSON-object verstuurt, dus de controle is niet op die sonde uitgevoerd. Het formulier van de monitor en de pagina van de sonde noemen zo'n sonde. [Werk de sonde bij](/docs/probe/custom-probe#een-sonde-bijwerken) naar de nieuwste release of controleer de monitor vanaf een andere sonde.
 :::
 
 ## Volgende stappen

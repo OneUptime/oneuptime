@@ -48,7 +48,7 @@ Gebruik de manier waarop uw account zich aanmeldt:
 - **Sign in with SSO**, als uw organisatie single sign-on gebruikt. Kies uw provider, of voer uw zakelijke e-mailadres in en tik op **Continue**. Een beveiligde browser opent, en u bent terug in de app zodra u bent aangemeld.
 - **Sign in with a passkey**, zodra u er een in het dashboard hebt toegevoegd: zie [Een passkey toevoegen](/docs/introduction/your-account#een-passkey-toevoegen). Een browservenster opent om hem te bevestigen en brengt u daarna terug.
 
-Met tweestapsverificatie aan voert u de zescijferige code uit uw authenticator-app in, of een van uw back-upcodes. Een beveiligingssleutel kan in de app niet worden gebruikt. Vereist uw beheerder tweestapsverificatie en hebt u die nog niet ingesteld, dan stelt de app eerst samen met u een authenticator-app in.
+Met tweefactorauthenticatie aan voert u de zescijferige code uit uw authenticator-app in, of een van uw back-upcodes. Een beveiligingssleutel kan in de app niet worden gebruikt. Vereist uw beheerder tweefactorauthenticatie en hebt u die nog niet ingesteld, dan stelt de app eerst samen met u een authenticator-app in.
 
 ### Meldingen toestaan
 Wanneer iOS vraagt of OneUptime On-Call u berichtgeving mag sturen, tikt u op **Sta toe**.
@@ -57,6 +57,8 @@ De app registreert de iPhone of iPad daarna in elk van uw projecten. Elk project
 :::
 
 De app toont één project tegelijk: tik bovenaan een scherm op de naam van het project om te wisselen. Een project dat single sign-on vereist, staat onder **Settings → Manage Projects** als **SSO Required** tot u daar op **Authenticate with SSO** tikt.
+
+Bij een nieuwe installatie opent de app daarna één keer **Get Ready for On-Call**: drie stappen zodat een oproep het apparaat bereikt, ook 's nachts in de stille modus. Sta berichtgeving toe, tik op **Turn On Critical Alerts**, daarna op **Send Test Page**, en bevestig de testoproep vanuit de melding. **Not Now** sluit het scherm, en **Settings → Get Ready for On-Call** opent het op elk moment opnieuw. Moeten kritieke meldingen in de iOS-instellingen worden toegestaan, dan worden ze ingeschakeld zodra u terugkeert naar de app.
 
 ## Controleren dat oproepen het apparaat bereiken
 
@@ -68,7 +70,7 @@ Open in het dashboard **Gebruikersinstellingen → Meldingsmethoden** en het tab
 Klik op **Testmelding** in de rij van het apparaat. Er komt een melding op het apparaat; tik erop om de app te openen.
 :::
 
-Uw bereikbaarheidsregels bepalen welke oproepen naar het apparaat gaan, en hoe snel: zie **Gebruikersinstellingen → Bereikbaarheidsregels**. Een nieuw apparaat krijgt dezelfde standaardregels als elke andere methode die u toevoegt.
+Uw bereikbaarheidsregels bepalen welke oproepen naar het apparaat gaan, en hoe snel: zie **Gebruikersinstellingen → Hoe ik bereikbaar ben**. Een nieuw apparaat krijgt dezelfde standaardregels als elke andere methode die u toevoegt.
 
 ## Door de stille modus heen klinken
 
@@ -114,12 +116,12 @@ Zonder kritieke meldingen kunnen een Focus of een samenvatting oproepen tegenhou
 
 ## De app vergrendelen
 
-Schakel in de app onder **Settings** de schakelaar **Biometrics Login** in, en de app vraagt bij elke start om Face ID, Touch ID of uw toegangscode. De schakelaar verschijnt zodra Face ID of Touch ID op het apparaat is ingesteld. **Appearance**, op hetzelfde scherm, kiest het lichte of donkere uiterlijk, of volgt het apparaat.
+Schakel in de app onder **Settings** de schakelaar **Biometric Unlock** in, en de app vraagt bij elke start om Face ID, Touch ID of uw toegangscode. De schakelaar verschijnt zodra Face ID of Touch ID op het apparaat is ingesteld. **Appearance**, op hetzelfde scherm, kiest het lichte of donkere uiterlijk, of volgt het apparaat.
 
 ## Bijwerken, afmelden of de app verwijderen
 
 - **Bijwerken.** De App Store werkt de app bij; u kunt hem ook bijwerken via uw account in de App Store. De versie van de app staat onderaan het scherm **Settings**.
-- **Afmelden.** **Settings → Log Out** meldt u af en haalt het apparaat in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt het terug met de standaardregels.
+- **Afmelden.** **Settings → Sign Out** meldt u af en haalt het apparaat in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt het terug met de standaardregels.
 - **Verwijderen.** Houd het pictogram van de app ingedrukt en tik op **Verwijder app** en daarna op **Verwijder app** om te bevestigen. Was u nog aangemeld, dan blijft het apparaat in uw lijst tot een push ernaar mislukt: OneUptime markeert het dan als **Ontvangt geen meldingen**. Installeert u de app opnieuw en meldt u zich aan, dan komt die vermelding meestal terug, met zijn regels; gebruikt u het apparaat niet meer, verwijder de vermelding dan met **Verwijderen**.
 
 ## Probleemoplossing
@@ -132,7 +134,7 @@ De app kon `https://<your-oneuptime>/api/status` niet bereiken. Controleer het a
 - Controleer of **Sta berichtgeving toe** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of geen Focus oproepen tegenhoudt.
 - Controleer of het apparaat onder **Pushmeldingen** staat in **Gebruikersinstellingen → Meldingsmethoden**, en stuur het een **Testmelding**.
 - Is het apparaat gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld. Die registreert het apparaat opnieuw; zie [Wanneer een telefoon zich opnieuw moet registreren](/docs/mobile-desktop-apps/faq-troubleshooting#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
-- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Bereikbaarheidsregels**.
+- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 - Controleer bij een zelf gehost OneUptime of uw server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).
 :::
 
@@ -144,7 +146,7 @@ Schakel eerst in de app **Critical On-Call Alerts** in: iOS voegt zijn schakelaa
 Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er ontbreekt. Controleer of **Kritieke meldingen** aanstaat onder **Instellingen → Berichtgeving → OneUptime On-Call**, en of het volume op het scherm **Alarm sound** van de app niet laag staat.
 :::
 
-:::details Geen schakelaar Biometrics Login
+:::details Geen schakelaar Biometric Unlock
 De schakelaar verschijnt zodra Face ID of Touch ID is ingesteld onder **Instellingen → Face ID en toegangscode** of **Instellingen → Touch ID en toegangscode**.
 :::
 

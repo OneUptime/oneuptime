@@ -29,6 +29,8 @@ import Link from "../../Link/Link";
 import OneUptimeDate from "../../../../Types/Date";
 import { getTextReadingDirectionByMostLetters } from "../../../../Types/ReadingDirection";
 import SeverityBadge from "./SeverityBadge";
+import CopyLogLineLinkButton from "./CopyLogLineLinkButton";
+import IsolatedText from "../../IsolatedText/IsolatedText";
 import { JSONObject } from "../../../../Types/JSON";
 import API from "../../../Utils/API/API";
 import ModelAPI from "../../../Utils/ModelAPI/ModelAPI";
@@ -42,15 +44,18 @@ import { APP_API_URL } from "../../../Config";
 import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
 import ObjectID from "../../../../Types/ObjectID";
+import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import {
   DEFAULT_TELEMETRY_ENTITY_LABEL,
   TelemetryEntityNameMap,
 } from "../../../Utils/Telemetry/TelemetryEntityNames";
 import {
   getLogEntityDisplay,
+  getLogEntityType,
   LogEntityDisplay,
   LogsResourceEntityMaps,
 } from "../LogsEntityNames";
+import EmptyValue from "../../Detail/EmptyValue";
 
 type LogDetailTab = "details" | "context";
 
@@ -71,6 +76,9 @@ export interface LogDetailsPanelProps {
    */
   resourceEntityMaps?: LogsResourceEntityMaps | undefined;
   onClose?: () => void;
+  getEntityRoute?:
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined;
   getTraceRoute?:
     | ((traceId: string, log: Log) => Route | URL | undefined)
     | undefined;
@@ -111,6 +119,13 @@ export interface LogDetailsPanelProps {
    * was written in, is part of. Rendering nothing is fine.
    */
   renderExtraSection?: ((log: Log) => ReactNode) | undefined;
+  /*
+   * The link that opens this very line (#9794), as the app builds it: the
+   * Logs page naming the line by its id and when it was written. Given, the
+   * header has Copy Link (CopyLogLineLinkButton); none for a line the link
+   * cannot name.
+   */
+  getLogLink?: ((log: Log) => string | null | undefined) | undefined;
 }
 
 interface AttributeEntry {
@@ -177,6 +192,13 @@ function parseContextRow(row: JSONObject): ContextLog {
 
 // Whole-trace context is one bounded fetch, not a paginated view.
 const TRACE_CONTEXT_LIMIT: number = 100;
+
+// An attribute's key, in the list: two fifths of a phone's line, 14rem from sm up.
+export const LOG_ATTRIBUTE_KEY_CLASS_NAME: string =
+  "w-2/5 flex-none truncate font-mono text-[12px] text-gray-500 sm:w-56";
+
+// An attribute's key or value, in its isolate: in the code font of its row.
+export const LOG_ATTRIBUTE_TEXT_CLASS_NAME: string = "font-mono";
 
 function toContextLog(log: Log): ContextLog {
   return {
@@ -275,6 +297,20 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
     resourceMaps: props.resourceEntityMaps,
     entityNameMap: props.entityNameMap,
   });
+  const resolvedEntityType: ServiceType | undefined = getLogEntityType({
+    primaryEntityId,
+    primaryEntityType: props.log.primaryEntityType,
+    serviceMap: props.serviceMap,
+    resourceMaps: props.resourceEntityMaps,
+    entityNameMap: props.entityNameMap,
+  });
+  const entityRoute: Route | URL | undefined = useMemo(() => {
+    if (!props.getEntityRoute) {
+      return undefined;
+    }
+
+    return props.getEntityRoute(props.log, resolvedEntityType);
+  }, [props.getEntityRoute, props.log, resolvedEntityType]);
   const serviceName: string = entityDisplay.name || "Unknown service";
   const serviceColor: string = entityDisplay.color || "#64748b";
   /*
@@ -320,6 +356,11 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
 
   const traceId: string = props.log.traceId?.toString() || "";
   const spanId: string = props.log.spanId?.toString() || "";
+
+  // The link to this very line, when the app can build one.
+  const logLink: string = useMemo(() => {
+    return props.getLogLink?.(props.log) || "";
+  }, [props.getLogLink, props.log]);
 
   const traceRoute: Route | URL | undefined = useMemo(() => {
     if (!traceId || !props.getTraceRoute) {
@@ -632,12 +673,14 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
         key={ctxLog.id || ctxLog.time}
         className={`flex items-start gap-3 px-3 py-2 ${rowClass}`}
       >
-        <span className="flex-none whitespace-nowrap font-mono text-[11px] text-gray-400">
-          {ctxLog.time
-            ? OneUptimeDate.getDateAsUserFriendlyFormattedString(
-                OneUptimeDate.fromString(ctxLog.time),
-              )
-            : "-"}
+        <span className="flex-none whitespace-nowrap font-mono text-xs text-gray-500">
+          {ctxLog.time ? (
+            OneUptimeDate.getDateAsUserFriendlyFormattedString(
+              OneUptimeDate.fromString(ctxLog.time),
+            )
+          ) : (
+            <EmptyValue />
+          )}
         </span>
         <SeverityBadge severity={ctxLog.severity} />
         {/*
@@ -651,7 +694,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
             undefined
           }
         >
-          {ctxLog.body.slice(0, 200) || "-"}
+          {ctxLog.body.slice(0, 200) || <EmptyValue isSmall={true} />}
         </span>
       </div>
     );
@@ -671,7 +714,17 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="text-lg font-semibold text-gray-900">
-                {serviceName}
+                {entityRoute ? (
+                  <Link
+                    to={entityRoute}
+                    className="hover:text-indigo-600 hover:underline"
+                    dataTestId="log-details-entity-link"
+                  >
+                    {serviceName}
+                  </Link>
+                ) : (
+                  serviceName
+                )}
               </h3>
               <SeverityBadge severity={props.log.severityText} />
             </div>
@@ -708,15 +761,23 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
           </div>
         </div>
 
-        {props.onClose && (
-          <button
-            type="button"
-            onClick={props.onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-gray-50 text-gray-400 transition-colors hover:border-gray-300 hover:text-gray-600"
-            title={translator.translateText("Close details")}
-          >
-            <Icon icon={IconProp.Close} className="h-4 w-4" />
-          </button>
+        {logLink || props.onClose ? (
+          <div className="flex flex-none items-center gap-2">
+            {/* A link to this very line, to send or keep (#9794). */}
+            {logLink ? <CopyLogLineLinkButton link={logLink} /> : <></>}
+            {props.onClose && (
+              <button
+                type="button"
+                onClick={props.onClose}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-gray-50 text-gray-400 transition-colors hover:border-gray-300 hover:text-gray-600"
+                title={translator.translateText("Close details")}
+              >
+                <Icon icon={IconProp.Close} className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <></>
         )}
       </div>
 
@@ -748,7 +809,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
       {activeTab === "details" && (
         <div className="mt-4 space-y-5 text-sm text-gray-700">
           <section className="space-y-3">
-            <header className="flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-400">
+            <header className="flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-500">
               <span>{translator.translateText("Log Body")}</span>
               <CopyTextButton
                 textToBeCopied={bodyDetails.raw}
@@ -777,7 +838,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                     undefined
                   }
                 >
-                  {bodyDetails.pretty || "-"}
+                  {bodyDetails.pretty || <EmptyValue />}
                 </p>
               )}
             </div>
@@ -787,7 +848,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
             <section className="grid gap-4 md:grid-cols-2">
               {traceId && (
                 <div className={`rounded-lg border ${surfaceCardClass} p-4`}>
-                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-400">
+                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-500">
                     <span>{translator.translateText("Trace ID")}</span>
                     <CopyTextButton
                       textToBeCopied={traceId}
@@ -806,6 +867,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                           "View trace {{id}}",
                           { id: traceId },
                         )}
+                        isTitleTranslated={true}
                       >
                         {traceId}
                       </Link>
@@ -829,7 +891,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
 
               {spanId && (
                 <div className={`rounded-lg border ${surfaceCardClass} p-4`}>
-                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-400">
+                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-500">
                     <span>{translator.translateText("Span ID")}</span>
                     <CopyTextButton
                       textToBeCopied={spanId}
@@ -848,6 +910,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                           "View span {{id}}",
                           { id: spanId },
                         )}
+                        isTitleTranslated={true}
                       >
                         {spanId}
                       </Link>
@@ -871,7 +934,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
 
               {sessionId && (
                 <div className={`rounded-lg border ${surfaceCardClass} p-4`}>
-                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-400">
+                  <div className="mb-2 flex items-center justify-between text-[11px] uppercase tracking-wide text-gray-500">
                     <span>{translator.translateText("Session")}</span>
                     <CopyTextButton
                       textToBeCopied={sessionId}
@@ -890,6 +953,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                           "View session replay {{id}}",
                           { id: sessionId },
                         )}
+                        isTitleTranslated={true}
                       >
                         {sessionId}
                       </Link>
@@ -918,9 +982,9 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
           {attributeEntries.length > 0 && (
             <section className="space-y-3">
               <header className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-gray-400">
+                <span className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-gray-500">
                   {translator.translateText("Attributes")}
-                  <span className="rounded-full bg-gray-100 px-1.5 py-px text-[10px] font-medium normal-case tracking-normal tabular-nums text-gray-500">
+                  <span className="rounded-full bg-gray-100 px-1.5 py-px text-xs font-medium normal-case tracking-normal tabular-nums text-gray-500">
                     {attributeEntries.length}
                   </span>
                 </span>
@@ -954,18 +1018,39 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
                           key={entry.key}
                           className="group flex items-start gap-3 px-3 py-2 hover:bg-white"
                         >
+                          {/*
+                           * The key takes 14rem where there is room for it,
+                           * and two fifths of a phone's line: at 14rem on a
+                           * 390px phone, a value had a letter's width and
+                           * ran down the row a letter a line.
+                           */}
+                          {/*
+                           * Each read the way it is written (IsolatedText):
+                           * on a Persian page "/api/users" put its first
+                           * slash at its end ("api/users/"). The isolate
+                           * names its font itself, as the page's
+                           * `* { font-family }` would set it to Inter.
+                           */}
                           <span
-                            className="w-56 flex-none truncate font-mono text-[12px] text-gray-500"
+                            className={LOG_ATTRIBUTE_KEY_CLASS_NAME}
                             title={entry.key}
                           >
-                            {entry.key}
+                            <IsolatedText
+                              text={entry.key}
+                              className={LOG_ATTRIBUTE_TEXT_CLASS_NAME}
+                            />
                           </span>
                           <span
                             className="min-w-0 flex-1 break-all font-mono text-[12px] text-gray-800"
                             title={entry.value}
                           >
-                            {entry.value || (
-                              <span className="italic text-gray-400">
+                            {entry.value ? (
+                              <IsolatedText
+                                text={entry.value}
+                                className={LOG_ATTRIBUTE_TEXT_CLASS_NAME}
+                              />
+                            ) : (
+                              <span className="italic text-gray-500">
                                 {translator.translateText("empty")}
                               </span>
                             )}
@@ -1049,7 +1134,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
             </div>
           )}
           {contextLoading && (
-            <div className="flex items-center justify-center py-8 text-xs text-gray-400">
+            <div className="flex items-center justify-center py-8 text-xs text-gray-500">
               {translator.translateText("Loading surrounding logs...")}
             </div>
           )}
@@ -1061,7 +1146,7 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
           {!contextLoading && !contextError && contextLoaded && (
             <div className="divide-y divide-gray-100 rounded-lg border border-gray-200">
               {contextBefore.length === 0 && contextAfter.length === 0 && (
-                <div className="px-3 py-6 text-center text-xs text-gray-400">
+                <div className="px-3 py-6 text-center text-xs text-gray-500">
                   {translator.translateText(
                     contextScope === "trace"
                       ? "No other logs found for this trace."

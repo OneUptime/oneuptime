@@ -13,6 +13,10 @@ import useResourceOwners, {
 } from "../../Components/ResourceOwners/useResourceOwners";
 import { FilterOperator } from "../../Components/ResourceOwners/FilterChipDropdown";
 import IconProp from "Common/Types/Icon/IconProp";
+import Icon from "Common/UI/Components/Icon/Icon";
+import HostOperatingSystem, {
+  ANDROID_HOST_OS_TYPE,
+} from "Common/Utils/Host/HostOperatingSystem";
 import React, {
   Fragment,
   FunctionComponent,
@@ -28,7 +32,7 @@ import useBulkArchiveActions from "Common/UI/Components/BulkUpdate/BulkArchiveAc
 import FieldType from "Common/UI/Components/Types/FieldType";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -38,6 +42,8 @@ import {
 } from "../../Components/Infrastructure/FirstRecordWatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AddHostModal from "../../Components/HostCollector/AddHostModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import HOST_SHOWCASE from "../../Components/Host/HostShowcase";
 import HostCollectorStatePill from "../../Components/HostCollector/HostCollectorStatePill";
@@ -60,6 +66,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { HOST_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/HostMetricDescriptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 /*
  * The config a host runs, under its collector's state: as wide as the
@@ -147,12 +154,12 @@ export const IpAddressCell: FunctionComponent<{ ipString: string }> = (props: {
   const restListId: string = `host-ip-addresses-${useId()}`;
 
   if (!props.ipString) {
-    return <span className="text-sm text-gray-400">—</span>;
+    return <TableEmptyValue />;
   }
 
   const ips: Array<string> = parseIpString(props.ipString);
   if (ips.length === 0) {
-    return <span className="text-sm text-gray-400">—</span>;
+    return <TableEmptyValue />;
   }
 
   const sorted: Array<string> = [...ips].sort(
@@ -272,6 +279,8 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
         { value: "darwin", label: "macOS" },
         { value: "windows", label: "Windows" },
         { value: "freebsd", label: "FreeBSD" },
+        // The devices the Android agent reports: their kernel is Linux, their OS Android (#9804).
+        { value: ANDROID_HOST_OS_TYPE, label: "Android" },
       ],
       toQueryValue: (
         values: Array<string>,
@@ -319,7 +328,7 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
   });
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (firstRecordWatch.error) {
@@ -349,9 +358,15 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * with failed units or a config that did not start (HostHealth).
        */}
       {(firstRecordWatch.count ?? 0) > 0 ? (
-        <HostFleetAttentionCard
-          refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
-        />
+        <Fragment>
+          <HostFleetAttentionCard
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+          <FleetBaselineAlertsBanner
+            resourceType={MonitorRecommendationResourceType.Host}
+            refreshToken={`${firstRecordWatch.refreshToken}-${connectedCount}`}
+          />
+        </Fragment>
       ) : (
         <></>
       )}
@@ -402,7 +417,6 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           cpuCores: true,
           totalMemoryBytes: true,
           processCount: true,
-          containerRuntime: true,
           lastSeenAt: true,
           createdAt: true,
           collectorInstanceUid: true,
@@ -461,13 +475,6 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
           },
           {
             field: {
-              containerRuntime: true,
-            },
-            title: "Container Runtime",
-            type: FieldType.Text,
-          },
-          {
-            field: {
               hostIpAddresses: true,
             },
             title: "IP Address",
@@ -489,6 +496,8 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
             title: "Name",
             type: FieldType.Element,
             contentClassName: HOSTS_NAME_CELL_WIDTH_CLASS_NAME,
+            // Each of its lines already reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: Host): ReactElement => {
               const id: string = (item.hostIdentifier as string) || "";
               const name: string = (item.name as string) || "";
@@ -501,8 +510,13 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   modelId: new ObjectID(item._id as string),
                 },
               );
+              // "Android", "Linux", "macOS": the OS as people write it, with Android's mark (#9804).
               const osLabel: string =
-                osType || translator.translateText("unknown") || "unknown";
+                HostOperatingSystem.getLabel(osType) ||
+                translator.translateText("unknown") ||
+                "unknown";
+              const osIcon: IconProp | undefined =
+                HostOperatingSystem.getIcon(osType);
               /*
                * Its name, its host name where that is another, and what it
                * runs: the OS and architecture a column of their own held.
@@ -538,7 +552,11 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       to={route}
                       className="text-sm font-medium text-gray-900 hover:underline"
                     >
-                      {name ? <BreakableName text={name} /> : "—"}
+                      {name ? (
+                        <BreakableName text={name} />
+                      ) : (
+                        <TableEmptyValue />
+                      )}
                     </AppLink>
                   </div>
                   {showId && (
@@ -557,11 +575,20 @@ const Hosts: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       className={osLine.className}
                       data-testid="host-os"
                     >
-                      <span className="capitalize">{osLabel}</span>
+                      {osIcon ? (
+                        <Icon
+                          icon={osIcon}
+                          className="me-1 inline h-3.5 w-3.5 align-[-2px] text-gray-500"
+                          data-testid="host-os-icon"
+                        />
+                      ) : (
+                        <></>
+                      )}
+                      <span>{osLabel}</span>
                       {arch ? (
                         <>
                           {" "}
-                          <span className="font-mono text-gray-400">
+                          <span className="font-mono text-gray-500">
                             {arch}
                           </span>
                         </>

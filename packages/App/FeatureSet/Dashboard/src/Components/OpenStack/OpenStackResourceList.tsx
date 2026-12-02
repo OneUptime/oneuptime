@@ -17,6 +17,11 @@ import Column from "Common/UI/Components/ModelTable/Column";
 import Columns from "Common/UI/Components/ModelTable/Columns";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import StorageUsageBar from "Common/UI/Components/StorageUsage/StorageUsageBar";
+import {
+  StorageUsage,
+  formatStorageUsedPercent,
+} from "Common/Utils/Storage/StorageUsage";
 import {
   translateTemplate,
   translateText,
@@ -35,12 +40,17 @@ import {
   RESOURCE_COLUMN_TONE_CLASS_NAMES,
   ResourceColumnTone,
 } from "../Infrastructure/ResourceTable";
-import { formatBytes } from "../TelemetryResource/telemetryFormat";
 import {
   countOpenStackRows,
   fetchOpenStackApiStates,
   fetchOpenStackNames,
 } from "../../Pages/OpenStack/Utils/OpenStackPartData";
+import {
+  formatOpenStackBytes,
+  formatOpenStackChartBytes,
+  formatOpenStackCount,
+  formatOpenStackPercent,
+} from "../../Pages/OpenStack/Utils/OpenStackFigures";
 import {
   OPENSTACK_SERVICE_OF_KIND,
   OpenStackAllocationKey,
@@ -87,6 +97,7 @@ import {
   getOpenStackPartRoutes,
 } from "./Part/OpenStackPartRoutes";
 import useIsOpenStackProbeCollected from "./Part/UseIsOpenStackProbeCollected";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Every inventory list of an OpenStack cloud. A cloud can hold hundreds of
@@ -219,7 +230,45 @@ function toWordOptions(words: ReadonlyArray<string>): Array<DropdownOption> {
 }
 
 function getFactCellText(value: string): ReactElement {
-  return value ? <bdi>{value}</bdi> : <span className="text-gray-400">-</span>;
+  return value ? <bdi>{value}</bdi> : <TableEmptyValue />;
+}
+
+/*
+ * What is promised out of what can be, in a cell. One value on its own reads
+ * its own way ("۶٫۰ TiB", getFactCellText). A pair is a sentence: it reads
+ * the page's way with each value set apart, so a Persian cell draws "۴۸۰ GiB
+ * از ۱٫۰ TiB" from the right with each number before its unit. In a bdi the
+ * pair would take the direction of its first size's unit, and a Persian
+ * reader would read it backwards (issue #7191).
+ */
+function getAmountCell(data: {
+  taken: number | null | undefined;
+  capacity: number | null | undefined;
+  format: (value: number) => string;
+  // After the pair, in the same line: " (۱۹%)".
+  after?: string | undefined;
+}): ReactElement {
+  const isPair: boolean =
+    data.taken !== null &&
+    data.taken !== undefined &&
+    data.capacity !== null &&
+    data.capacity !== undefined;
+  const text: string = formatOpenStackAmount({
+    taken: data.taken,
+    capacity: data.capacity,
+    format: data.format,
+    setsValuesApart: isPair,
+  });
+
+  if (!text) {
+    return getFactCellText("");
+  }
+
+  return isPair ? (
+    <span data-testid="openstack-amount-cell">{`${text}${data.after || ""}`}</span>
+  ) : (
+    getFactCellText(`${text}${data.after || ""}`)
+  );
 }
 
 /*
@@ -348,27 +397,34 @@ export function getOpenStackAllocationColumn(data: {
         return getFactCellText("");
       }
       const percent: string =
-        line.percent === null ? "" : ` (${Math.round(line.percent)}%)`;
+        line.percent === null
+          ? ""
+          : ` (${formatOpenStackPercent(line.percent)})`;
       const ratio: string = formatOpenStackAllocationRatio(line.ratio);
       return (
         <div className="flex flex-col">
           <span
             className={
               line.isLastKnown
-                ? "text-gray-400"
+                ? "text-gray-500"
                 : line.isOverLine
                   ? RESOURCE_COLUMN_TONE_CLASS_NAMES.warning
                   : undefined
             }
           >
-            <bdi>{`${text}${percent}`}</bdi>
+            {getAmountCell({
+              taken: line.taken,
+              capacity: line.capacity,
+              format: data.format,
+              after: percent,
+            })}
           </span>
           {line.isLastKnown ? (
             <span className="text-xs text-gray-500">
               {translateText("last known")}
             </span>
           ) : ratio ? (
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-gray-500">
               {translateTemplate("ratio {{ratio}}", { ratio })}
             </span>
           ) : (
@@ -381,10 +437,16 @@ export function getOpenStackAllocationColumn(data: {
   };
 }
 
+/*
+ * setsValuesApart: the pair is drawn on the page and nowhere else, so each
+ * value is set apart from its words (SentenceOptions): "۴۸۰ GiB" reads with
+ * its number first in a Persian sentence. Never for what is exported.
+ */
 export function formatOpenStackAmount(data: {
   taken: number | null | undefined;
   capacity: number | null | undefined;
   format: (value: number) => string;
+  setsValuesApart?: boolean | undefined;
 }): string {
   const taken: string =
     data.taken === null || data.taken === undefined
@@ -396,21 +458,25 @@ export function formatOpenStackAmount(data: {
       : data.format(data.capacity);
 
   if (taken && capacity) {
-    return translateTemplate("{{used}} of {{total}}", {
-      used: taken,
-      total: capacity,
-    });
+    return translateTemplate(
+      "{{used}} of {{total}}",
+      {
+        used: taken,
+        total: capacity,
+      },
+      { setsValuesApart: Boolean(data.setsValuesApart) },
+    );
   }
   return taken || capacity;
 }
 
-export function formatOpenStackBytes(bytes: number): string {
-  return formatBytes(bytes);
-}
-
-export function formatOpenStackCount(count: number): string {
-  return Number.isInteger(count) ? String(count) : count.toFixed(1);
-}
+// Where they have always been read from; written in OpenStackFigures (React-free).
+export {
+  formatOpenStackBytes,
+  formatOpenStackChartBytes,
+  formatOpenStackCount,
+  formatOpenStackPercent,
+};
 
 // "12 of 64": what is promised, and what can be. Its title says "allocated".
 export function getOpenStackAmountColumn(data: {
@@ -444,15 +510,63 @@ export function getOpenStackAmountColumn(data: {
     },
     getElement: (row: OpenStackResource): ReactElement => {
       const tone: ResourceColumnTone | undefined = data.getTone?.(row);
+      const cell: ReactElement = getAmountCell({
+        taken: row[data.field],
+        capacity: row[data.capacityField],
+        format: data.format,
+      });
       return tone ? (
-        <span className={RESOURCE_COLUMN_TONE_CLASS_NAMES[tone]}>
-          {getFactCellText(getText(row))}
-        </span>
+        <span className={RESOURCE_COLUMN_TONE_CLASS_NAMES[tone]}>{cell}</span>
       ) : (
-        getFactCellText(getText(row))
+        cell
       );
     },
     getExportValue: getText,
+  };
+}
+
+/*
+ * How full a store on the row is - a Cinder pool, a database's volume - as
+ * the shared storage bar draws it (#9647): a bar that turns amber and red at
+ * the rules' lines, its percent, and the amount used under it. A row that
+ * reports nothing says why in words (noUsageText), never 0%.
+ */
+export function getOpenStackStorageUsageColumn(data: {
+  id: string;
+  title: string;
+  // Sorted by, and what tells the list the column has a value.
+  field: "diskAllocatedBytes" | "diskCapacityBytes";
+  getUsage: (row: OpenStackResource) => StorageUsage | null;
+  // English, looked up where it is drawn.
+  noUsageText?: string | undefined;
+  description?: string | undefined;
+  hideOnMobile?: boolean | undefined;
+}): OpenStackListColumn {
+  return {
+    id: data.id,
+    field: { [data.field]: true },
+    title: data.title,
+    type: FieldType.Element,
+    hideOnMobile: data.hideOnMobile,
+    headerTooltip: data.description,
+    hasValue: (row: OpenStackResource): boolean => {
+      return Boolean(data.getUsage(row));
+    },
+    getElement: (row: OpenStackResource): ReactElement => {
+      return (
+        <StorageUsageBar
+          usage={data.getUsage(row)}
+          noUsageText={data.noUsageText}
+          formatAmount={(amount: number): string => {
+            return formatOpenStackBytes(amount);
+          }}
+        />
+      );
+    },
+    getExportValue: (row: OpenStackResource): string => {
+      const usage: StorageUsage | null = data.getUsage(row);
+      return usage ? formatStorageUsedPercent(usage, "en") : "";
+    },
   };
 }
 
@@ -1123,6 +1237,10 @@ const OpenStackResourceList: FunctionComponent<ComponentProps> = (
         type: FieldType.Element,
         // Whatever else a viewer hides, a row stays nameable.
         isNotCustomizable: true,
+        // The words it shows, which are not the field as stored.
+        getLineText: (row: OpenStackResource): string | undefined => {
+          return getName(row);
+        },
         getElement: (row: OpenStackResource): ReactElement => {
           return (
             <span className="text-sm font-medium text-gray-900">

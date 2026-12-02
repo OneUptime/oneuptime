@@ -22,6 +22,18 @@ const mockForgetAccountStanding: jest.Mock = jest.fn();
 const mockForgetTeamIdsForUser: jest.Mock = jest.fn();
 const mockForgetProjectSignInRules: jest.Mock = jest.fn();
 const mockForgetInstanceSignInRules: jest.Mock = jest.fn();
+const mockForgetMasterApiKeyConfig: jest.Mock = jest.fn();
+
+jest.mock("../../../../Server/Middleware/ProjectAuthorization", () => {
+  return {
+    __esModule: true,
+    default: {
+      forgetMasterApiKeyConfig: (...args: Array<unknown>): unknown => {
+        return mockForgetMasterApiKeyConfig(...args);
+      },
+    },
+  };
+});
 
 jest.mock("../../../../Server/Services/UserService", () => {
   return {
@@ -474,6 +486,21 @@ describe("RealtimeAccessChanges", () => {
       expect(asked).toEqual([PROJECT, undefined]);
       expect(mockForgetProjectSignInRules).toHaveBeenCalledTimes(1);
       expect(mockForgetInstanceSignInRules).toHaveBeenCalledTimes(1);
+    });
+
+    test("MasterApiKeyChanged forgets cached master API key config on receiving servers", async () => {
+      mockForgetMasterApiKeyConfig.mockClear();
+      await RealtimeAccessChanges.listen();
+
+      client.subscriber.deliver(
+        RealtimeAccessChanges.CHANNEL,
+        JSON.stringify({
+          origin: "another-server",
+          change: { kind: RealtimeAccessChangeKind.MasterApiKeyChanged },
+        }),
+      );
+
+      expect(mockForgetMasterApiKeyConfig).toHaveBeenCalledTimes(1);
     });
 
     test("other channels, and messages that are not changes, are ignored", async () => {

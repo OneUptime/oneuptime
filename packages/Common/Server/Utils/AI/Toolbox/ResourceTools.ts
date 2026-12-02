@@ -7,6 +7,7 @@ import DockerSwarmCluster from "../../../../Models/DatabaseModels/DockerSwarmClu
 import ProxmoxCluster from "../../../../Models/DatabaseModels/ProxmoxCluster";
 import OpenStackCloud from "../../../../Models/DatabaseModels/OpenStackCloud";
 import VMwareVCenter from "../../../../Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "../../../../Models/DatabaseModels/XcpNgPool";
 import CephCluster from "../../../../Models/DatabaseModels/CephCluster";
 import StorageArray from "../../../../Models/DatabaseModels/StorageArray";
 import ServerlessFunction from "../../../../Models/DatabaseModels/ServerlessFunction";
@@ -30,6 +31,7 @@ import {
 import AggregatedResult from "../../../../Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "../../../../Types/BaseDatabase/AggregatedModel";
 import AggregationInterval from "../../../../Types/BaseDatabase/AggregationInterval";
+import AggregationIntervalUtil from "../../../../Types/BaseDatabase/AggregationIntervalUtil";
 import AggregationType from "../../../../Types/BaseDatabase/AggregationType";
 import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
@@ -44,6 +46,7 @@ import {
   keyForProxmoxCluster,
   keyForOpenStackCloud,
   keyForVMwareVCenter,
+  keyForXcpNgPool,
   keyForCephCluster,
   keyForStorageArray,
 } from "../../../../Utils/Telemetry/EntityKey";
@@ -55,9 +58,18 @@ import DockerSwarmClusterService from "../../../Services/DockerSwarmClusterServi
 import ProxmoxClusterService from "../../../Services/ProxmoxClusterService";
 import OpenStackCloudService from "../../../Services/OpenStackCloudService";
 import VMwareVCenterService from "../../../Services/VMwareVCenterService";
+import XcpNgPoolService from "../../../Services/XcpNgPoolService";
 import CephClusterService from "../../../Services/CephClusterService";
 import StorageArrayService from "../../../Services/StorageArrayService";
 import ServerlessFunctionService from "../../../Services/ServerlessFunctionService";
+import {
+  SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES,
+  SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_LABEL,
+  SERVERLESS_FUNCTION_RECEIVING_DATA_LABEL,
+  SERVERLESS_FUNCTION_WAITING_FOR_DATA_LABEL,
+  getServerlessFunctionStatus,
+  getServerlessFunctionStatusWords,
+} from "../../../../Types/Serverless/ServerlessFunctionStatus";
 import CloudResourceService from "../../../Services/CloudResourceService";
 import { CloudResourceKind } from "../../../../Types/Cloud/CloudResourceKind";
 import IoTFleetService from "../../../Services/IoTFleetService";
@@ -90,6 +102,22 @@ import {
 } from "./ToolTypes";
 import WidgetBuilder from "./WidgetBuilder";
 import {
+  AI_READ_CARD_NAME,
+  AIActionSentence,
+  AIActionTerm,
+  aiActionSentence,
+  aiActionTerm,
+} from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_WIDGET_TITLES,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
+import { citationOf, windowSentence, windowValues } from "./ReadTableWords";
+import {
+  CloudResourceMetricReadAggregation,
+  chooseCloudResourceMetricAggregation,
+} from "./CloudResourceMetricAggregation";
+import {
   METRIC_ATTRIBUTE_SCHEMA_PROPERTIES,
   MetricReadPlan,
   chooseTrendInterval,
@@ -101,6 +129,7 @@ import {
 import GroupedMetricSeries, {
   GroupedMetricRead,
   MetricSeries,
+  describeBucketCalendar,
 } from "./GroupedMetricSeries";
 
 export type ResourceSignal = "metrics" | "logs" | "traces";
@@ -124,6 +153,18 @@ interface ResourceDescriptor {
     projectId: ObjectID;
     id: ObjectID;
   }) => Promise<Array<ResourceEntityScope>>;
+  /*
+   * For a resource that is quiet whenever it is not used (a serverless
+   * function sends data only while it runs): its status in the
+   * Dashboard's words, on each row in place of the stored
+   * otelCollectorStatus, and what the words mean, added to the note. Read
+   * raw, "disconnected" had the model tell people a function nothing had
+   * invoked had lost its connection (issue #6269).
+   */
+  status?: {
+    of: (record: JSONObject) => string;
+    meaning: string;
+  };
 }
 
 /*
@@ -260,6 +301,31 @@ const RESOURCE_DESCRIPTORS: Record<AIResourceType, ResourceDescriptor> = {
     attributeKey: "resource.vmware.vcenter.name",
     keyFor: keyForVMwareVCenter,
   },
+  /*
+   * A pool's telemetry carries its XAPI UUID (xcp_ng.pool.id), never its
+   * name, so it is read by poolIdentifier.
+   */
+  [AIResourceType.XcpNgPool]: {
+    model: XcpNgPool,
+    findBy: (data: FindBy<BaseModel>) => {
+      return XcpNgPoolService.findBy(data as never);
+    },
+    fields: [
+      "poolIdentifier",
+      "xenOrchestraName",
+      "hostCount",
+      "runningHostCount",
+      "disabledHostCount",
+      "vmCount",
+      "runningVmCount",
+      "storageRepositoryCount",
+      "storageCapacityBytes",
+      "storageUsedBytes",
+    ],
+    identifier: "poolIdentifier",
+    attributeKey: "resource.xcp_ng.pool.id",
+    keyFor: keyForXcpNgPool,
+  },
   [AIResourceType.CephCluster]: {
     model: CephCluster,
     findBy: (data: FindBy<BaseModel>) => {
@@ -304,6 +370,19 @@ const RESOURCE_DESCRIPTORS: Record<AIResourceType, ResourceDescriptor> = {
     model: ServerlessFunction,
     findBy: (data: FindBy<BaseModel>) => {
       return ServerlessFunctionService.findBy(data as never);
+    },
+    status: {
+      of: (record: JSONObject): string => {
+        return getServerlessFunctionStatusWords(
+          getServerlessFunctionStatus({
+            otelCollectorStatus: record["otelCollectorStatus"] as
+              | string
+              | undefined,
+            lastSeenAt: record["lastSeenAt"] as Date | string | undefined,
+          }),
+        ).label;
+      },
+      meaning: `A function's status is one of: ${SERVERLESS_FUNCTION_RECEIVING_DATA_LABEL} (data arrived in the last ${SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES} minutes); ${SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_LABEL} (nothing for ${SERVERLESS_FUNCTION_NO_RECENT_INVOCATIONS_AFTER_MINUTES} minutes: a function sends data only while it runs, so this is normal when nothing has invoked it, and is not a fault or a broken connection on its own); ${SERVERLESS_FUNCTION_WAITING_FOR_DATA_LABEL} (nothing has ever arrived).`,
     },
     fields: [
       "functionIdentifier",
@@ -463,9 +542,57 @@ const RESOURCE_SCHEMA_PROPERTIES: JSONObject = {
   },
 };
 
+/*
+ * What a read of one kind of resource, or of one resource's telemetry, is
+ * named by under Sources, in the reader's language (issue #8311): the kind
+ * as the telemetry pages name it, the signal, and the window as moments.
+ */
+function resourceSignalLabel(data: {
+  type: AIResourceType;
+  signal: ResourceSignal;
+  groupBy?: string | undefined;
+  startTime: Date;
+  endTime: Date;
+}): AIActionSentence {
+  // As the telemetry pages name it, cased as they case it.
+  const kind: AIActionTerm = aiActionTerm(
+    getAIResourceDefinition(data.type).label,
+  );
+  const window: ReturnType<typeof windowValues> = windowValues(
+    data.startTime,
+    data.endTime,
+  );
+
+  if (data.signal === "logs") {
+    return aiActionSentence(AI_TOOL_CITATIONS.resourceLogs, {
+      kind,
+      ...window,
+    });
+  }
+
+  if (data.signal === "traces") {
+    return aiActionSentence(AI_TOOL_CITATIONS.resourceTraces, {
+      kind,
+      ...window,
+    });
+  }
+
+  return data.groupBy
+    ? aiActionSentence(AI_TOOL_CITATIONS.resourceMetricsBy, {
+        kind,
+        groupBy: data.groupBy,
+        ...window,
+      })
+    : aiActionSentence(AI_TOOL_CITATIONS.resourceMetrics, {
+        kind,
+        ...window,
+      });
+}
+
 function resultForRows(data: {
   rows: Array<JSONObject>;
-  label: string;
+  // In the reader's language (issue #8311); its English is the chip's label.
+  label: AIActionSentence;
   target: AIChatCitationTarget;
   note: string;
   truncated?: boolean;
@@ -477,7 +604,7 @@ function resultForRows(data: {
   return {
     dataForLlm: `${serialized.text || "No matching data."}\n${data.note}`,
     rowCount: serialized.rowCount,
-    citationLabel: data.label,
+    ...citationOf(data.label),
     citationTarget: data.target,
     redactionCount: serialized.redactionCount,
     isTruncated: serialized.isTruncated || Boolean(data.truncated),
@@ -566,25 +693,38 @@ export const QueryTelemetryResourcesTool: ObservabilityTool = {
           }),
       props: ctx.props,
     });
+    const status: ResourceDescriptor["status"] =
+      RESOURCE_DESCRIPTORS[type].status;
     const rows: Array<JSONObject> = models.map(
       (model: BaseModel): JSONObject => {
         const row: JSONObject = { resourceType: type };
         const record: JSONObject = model as unknown as JSONObject;
         for (const field of fields) {
+          // Its words say it instead; the stored value is still read for them.
+          if (status && field === "otelCollectorStatus") {
+            continue;
+          }
           // Reading own selected fields preserves real zero/false, unlike getColumnValue.
           row[field === "_id" ? "resourceId" : field] =
             record[field] ?? "unknown";
+        }
+        if (status) {
+          row["status"] = status.of(record);
         }
         return row;
       },
     );
     return resultForRows({
       rows,
-      label: getAIResourceDefinition(type).pluralLabel,
+      // The kind's plural, as the telemetry pages name it (issue #8311).
+      label: aiActionSentence(AI_READ_CARD_NAME, {
+        name: aiActionTerm(getAIResourceDefinition(type).pluralLabel),
+      }),
       target: resourceTarget(type, id),
       truncated: !id && rows.length >= limit,
       note:
         "Inventory snapshots are as of lastSeenAt; missing values are unknown. Collector connection is not workload health. Results are limited to resources you can read." +
+        (status ? ` ${status.meaning}` : "") +
         (!id && rows.length >= limit
           ? " Result limit reached; paginate before making fleet-wide claims."
           : ""),
@@ -847,7 +987,7 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
           "P99",
         ],
         description:
-          "Metric aggregation (defaultAvg); counter sums are exported values, not derived rates.",
+          "Metric aggregation (default Avg, or Sum for a cloud resource's metric that adds up across its parts: a Service Bus or Event Hubs namespace's queues); counter sums are exported values, not derived rates.",
       },
       mode: {
         type: "string",
@@ -926,15 +1066,25 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
     });
     const target: AIChatCitationTarget = resourceTarget(type, id);
     const window: string = `${startTime.toISOString()} – ${endTime.toISOString()}`;
-    const label: string = `${getAIResourceDefinition(type).label} ${signal}, ${window}`;
+    const label: AIActionSentence = resourceSignalLabel({
+      type,
+      signal,
+      startTime,
+      endTime,
+    });
     const note: string = `${scope.note} Requested window: ${window}.`;
     if (signal === "metrics") {
       const name: string | undefined = ToolArgs.getString(args, "metricName");
-      const aggregation: string =
-        ToolArgs.getString(args, "aggregationType") || "Avg";
+      const requestedAggregation: string | undefined = ToolArgs.getString(
+        args,
+        "aggregationType",
+      );
       const mode: string = ToolArgs.getString(args, "mode") || "trend";
       if (
-        !Object.values(AggregationType).includes(aggregation as AggregationType)
+        requestedAggregation &&
+        !Object.values(AggregationType).includes(
+          requestedAggregation as AggregationType,
+        )
       ) {
         throw new BadDataException("Invalid aggregationType.");
       }
@@ -963,6 +1113,26 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
         !name || mode === "summary"
           ? AggregationInterval.Total
           : chooseTrendInterval(startTime, endTime);
+      /*
+       * Where the model names none: the average, or the Sum a cloud
+       * resource's own number is where its metric arrives once per part of
+       * it (a Service Bus namespace's, once per queue), as its Metrics tab
+       * reads it - at this read's intervals.
+       */
+      const resourceAggregation: CloudResourceMetricReadAggregation = name
+        ? chooseCloudResourceMetricAggregation({
+            requested: requestedAggregation as AggregationType | undefined,
+            metricName: name,
+            attributes,
+            aggregationInterval: interval,
+          })
+        : {
+            aggregationType:
+              (requestedAggregation as AggregationType | undefined) ||
+              AggregationType.Avg,
+            explanation: "",
+          };
+      const aggregation: string = resourceAggregation.aggregationType;
       const query: JSONObject = {
         projectId: ctx.projectId,
         time: new InBetween(startTime, endTime),
@@ -984,6 +1154,8 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
           startTime,
           endTime,
           props: ctx.props,
+          // Days at the asker's midnight, as the chat draws them (#7922).
+          timezone: ctx.readerTimezone,
         });
         // The keys the series differ in: "state", not "state, cpu.mode".
         const by: string = GroupedMetricSeries.getShownGroupBy(
@@ -994,7 +1166,13 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
           rows: read.series.map((series: MetricSeries): JSONObject => {
             return GroupedMetricSeries.toLlmRow(series);
           }),
-          label: `${getAIResourceDefinition(type).label} ${signal} by ${by}, ${window}`,
+          label: resourceSignalLabel({
+            type,
+            signal,
+            groupBy: by,
+            startTime,
+            endTime,
+          }),
           target,
           truncated: read.isTruncated,
           widget:
@@ -1004,24 +1182,49 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
                    * For people: what was read and over which window. The
                    * scope note is the model's; it stays in the result.
                    */
-                  title: `${aggregation} of ${name} by ${by}`,
-                  description: window,
+                  words: {
+                    title: aiActionSentence(AI_READ_WIDGET_TITLES.metricBy, {
+                      aggregation: aggregation,
+                      metric: name,
+                      groupBy: by,
+                    }),
+                    description: windowSentence(startTime, endTime),
+                  },
                   series: GroupedMetricSeries.toWidgetSeries(
                     read.series,
                     plan.groupBy,
                   ),
                   link: target,
+                  // The days the read was cut in, to be drawn in (#8206).
+                  bucketTimezone:
+                    AggregationIntervalUtil.getCalendarBucketTimezone({
+                      startDate: startTime,
+                      endDate: endTime,
+                      aggregationInterval: interval,
+                      timezone: ctx.readerTimezone,
+                    }),
                 })
               : undefined,
           note: [
             note,
             `Metric ${aggregation}; ${mode}.`,
+            resourceAggregation.explanation,
             planNote,
             GroupedMetricSeries.describeRead({
               read,
               groupBy: plan.groupBy,
               interval,
               startTime,
+            }),
+            // The zone the read asked its buckets to follow, as it asked it.
+            describeBucketCalendar({
+              interval,
+              timezone: AggregationIntervalUtil.getTimezoneForWindow({
+                startDate: startTime,
+                endDate: endTime,
+                aggregationInterval: interval,
+                timezone: ctx.readerTimezone,
+              }),
             }),
             "Counter Sum is a sum of exported samples, not a rate or increase.",
           ]
@@ -1034,20 +1237,30 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
       ) => Promise<AggregatedResult> = async (
         aggregationType: AggregationType,
       ): Promise<AggregatedResult> => {
-        return MetricService.aggregateBy({
-          query: query as never,
-          aggregateColumnName: "value",
-          aggregationTimestampColumnName: "time",
-          aggregationType,
-          aggregationInterval: interval,
-          startTimestamp: startTime,
-          endTimestamp: endTime,
-          ...(!name ? { groupBy: { name: true } } : {}),
-          sort: { time: SortOrder.Ascending } as never,
-          limit: name ? 50 : limit,
-          skip: 0,
-          props: ctx.props,
-        });
+        /*
+         * A trend's day buckets start at the asker's midnight, where the
+         * chat's chart starts their days (#7922); a summary is one Total
+         * bucket, and finer buckets are the same in every zone.
+         */
+        return MetricService.aggregateBy(
+          AggregationIntervalUtil.withTimezone(
+            {
+              query: query as never,
+              aggregateColumnName: "value",
+              aggregationTimestampColumnName: "time",
+              aggregationType,
+              aggregationInterval: interval,
+              startTimestamp: startTime,
+              endTimestamp: endTime,
+              ...(!name ? { groupBy: { name: true } } : {}),
+              sort: { time: SortOrder.Ascending } as never,
+              limit: name ? 50 : limit,
+              skip: 0,
+              props: ctx.props,
+            },
+            ctx.readerTimezone,
+          ),
+        );
       };
       const result: AggregatedResult = await aggregate(
         name ? (aggregation as AggregationType) : AggregationType.Count,
@@ -1094,9 +1307,14 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
       const widget: AIChatWidget | undefined =
         name && mode === "trend" && rows.length > 0
           ? WidgetBuilder.timeSeries({
-              // Titled and dated like the grouped chart above.
-              title: `${aggregation} of ${name}`,
-              description: window,
+              // Titled and dated like the grouped chart above (issue #8312).
+              words: {
+                title: aiActionSentence(AI_READ_WIDGET_TITLES.metric, {
+                  aggregation: aggregation,
+                  metric: name,
+                }),
+                description: windowSentence(startTime, endTime),
+              },
               series: [
                 {
                   name,
@@ -1109,18 +1327,39 @@ export const QueryResourceTelemetryTool: ObservabilityTool = {
                 },
               ],
               link: target,
+              // The days the read was cut in, to be drawn in (#8206).
+              bucketTimezone: AggregationIntervalUtil.getCalendarBucketTimezone(
+                {
+                  startDate: startTime,
+                  endDate: endTime,
+                  aggregationInterval: interval,
+                  timezone: ctx.readerTimezone,
+                },
+              ),
             })
           : undefined;
       const truncated: boolean = Boolean(
         result.truncated || counts.truncated || (!name && rows.length >= limit),
       );
+      // What a day bucket of the trend is, in the zone the read asked in.
+      const bucketNote: string = name
+        ? describeBucketCalendar({
+            interval,
+            timezone: AggregationIntervalUtil.getTimezoneForWindow({
+              startDate: startTime,
+              endDate: endTime,
+              aggregationInterval: interval,
+              timezone: ctx.readerTimezone,
+            }),
+          })
+        : "";
       return resultForRows({
         rows,
         label,
         target,
         widget,
         truncated,
-        note: `${note} ${name ? `Metric ${aggregation}; ${mode}; interval ${interval}. Counter Sum is a sum of exported samples, not a rate or increase.${planNote ? ` ${planNote}` : ""}` : "Names are observed in this resource/window; an empty result does not prove that the resource exports no metrics."}${truncated ? " Result limit reached or query truncated; do not treat this as complete." : ""}`,
+        note: `${note} ${name ? `Metric ${aggregation}; ${mode}; interval ${interval}.${resourceAggregation.explanation ? ` ${resourceAggregation.explanation}` : ""} Counter Sum is a sum of exported samples, not a rate or increase.${planNote ? ` ${planNote}` : ""}${bucketNote ? ` ${bucketNote}` : ""}` : "Names are observed in this resource/window; an empty result does not prove that the resource exports no metrics."}${truncated ? " Result limit reached or query truncated; do not treat this as complete." : ""}`,
       });
     }
     /*

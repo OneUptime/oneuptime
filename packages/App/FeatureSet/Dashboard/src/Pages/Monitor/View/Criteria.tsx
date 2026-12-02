@@ -1,13 +1,19 @@
 import MonitorStepsForm from "../../../Components/Form/Monitor/MonitorSteps";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
 import MonitorStepsViewer from "../../../Components/Monitor/MonitorSteps/MonitorSteps";
+import VMwareLegacySwapMonitorNotice from "../../../Components/Monitor/VMwareLegacySwapMonitorNotice";
+import MonitorWhoIsToldCard, {
+  WhoIsToldPlace,
+} from "../../../Components/Monitor/Overview/MonitorWhoIsToldCard";
 import PageComponentProps from "../../PageComponentProps";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import MonitorStepsType from "Common/Types/Monitor/MonitorSteps";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
@@ -31,7 +37,9 @@ import React, {
 } from "react";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import { useAsyncEffect } from "use-async-effect";
-import MonitorTestForm from "../../../Components/Form/Monitor/MonitorTest";
+import MonitorTestForm, {
+  getCheckingProbeIds,
+} from "../../../Components/Form/Monitor/MonitorTest";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import ProbeUtil from "../../../Utils/Probe";
 import Button, {
@@ -55,6 +63,13 @@ const MonitorCriteria: FunctionComponent<
   const [error, setError] = useState<string>("");
 
   const [probes, setProbes] = useState<Array<Probe>>([]);
+
+  /*
+   * The probes that check this monitor, switched on, oldest first: Test
+   * Monitor starts on the first of them rather than on an empty picker
+   * (#7985).
+   */
+  const [monitorProbeIds, setMonitorProbeIds] = useState<Array<string>>([]);
 
   const fetchItem: PromiseVoidFunction = async (): Promise<void> => {
     // get item.
@@ -88,6 +103,18 @@ const MonitorCriteria: FunctionComponent<
 
       setProbes(probes);
 
+      /*
+       * The probes this monitor is checked from, which Test Monitor starts
+       * on: read only for a monitor probes check, the one Test Monitor
+       * shows for.
+       */
+      setMonitorProbeIds(
+        item.monitorType &&
+          MonitorTypeHelper.isProbableMonitor(item.monitorType)
+          ? await getCheckingProbeIds(modelId)
+          : [],
+      );
+
       setMonitorType(item.monitorType);
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -105,6 +132,9 @@ const MonitorCriteria: FunctionComponent<
     MonitorStepsType | undefined
   >(undefined);
 
+  // How many times the criteria were saved here: When this goes down reads again.
+  const [savedCount, setSavedCount] = useState<number>(0);
+
   useAsyncEffect(async () => {
     // fetch the model
     await fetchItem();
@@ -112,7 +142,7 @@ const MonitorCriteria: FunctionComponent<
 
   const getPageContent: GetReactElementFunction = (): ReactElement => {
     if (!monitorType || isLoading) {
-      return <ComponentLoader />;
+      return <PageSkeleton />;
     }
 
     if (error) {
@@ -141,11 +171,7 @@ const MonitorCriteria: FunctionComponent<
             </>
           }
           footer={
-            /*
-             * The wrapper takes off the dialog-footer margin Button
-             * carries from md, which set it off centre.
-             */
-            <div className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+            <div>
               <Button
                 title="Go to Overview"
                 icon={IconProp.Info}
@@ -167,11 +193,54 @@ const MonitorCriteria: FunctionComponent<
     }
 
     return (
+      <Fragment>
+        {/*
+         * A VMware monitor made to fire on any swapped memory (#11468): what
+         * it fires on, and the update, which these criteria then show.
+         */}
+        {monitorType === MonitorType.VMware ? (
+          <VMwareLegacySwapMonitorNotice
+            monitorId={modelId}
+            refreshToggle={savedCount.toString()}
+            onUpdated={() => {
+              fetchItem().catch(() => {
+                // fetchItem says its own failures.
+              });
+              setSavedCount((count: number): number => {
+                return count + 1;
+              });
+            }}
+          />
+        ) : (
+          <></>
+        )}
+        {getCriteriaCard()}
+        {/*
+         * Who the criteria tell, under them (#7055): the overview's card,
+         * read again once they are saved.
+         */}
+        <div className="mt-5">
+          <MonitorWhoIsToldCard
+            monitorId={modelId}
+            refreshToken={savedCount}
+            place={WhoIsToldPlace.MonitorCriteria}
+          />
+        </div>
+      </Fragment>
+    );
+  };
+
+  const getCriteriaCard: GetReactElementFunction = (): ReactElement => {
+    if (!monitorType) {
+      return <></>;
+    }
+
+    return (
       <CardModelDetail
-        name="Monitoring Criteria"
-        editButtonText="Edit Monitoring Criteria"
+        name="Criteria"
+        editButtonText="Edit Criteria"
         cardProps={{
-          title: "Monitoring Criteria",
+          title: "Criteria",
           description:
             "The conditions that decide this monitor's status, and the incidents and alerts it creates.",
           rightElement: monitorSteps ? (
@@ -181,6 +250,7 @@ const MonitorCriteria: FunctionComponent<
               monitorSteps={monitorSteps}
               monitorType={monitorType}
               probes={probes}
+              preferredProbeIds={monitorProbeIds}
             />
           ) : (
             <></>
@@ -217,6 +287,7 @@ const MonitorCriteria: FunctionComponent<
                   monitorType={monitorType || MonitorType.Manual}
                   monitorId={modelId}
                   monitorName={monitorName}
+                  testProbeIds={monitorProbeIds}
                 />
               );
             },
@@ -224,6 +295,9 @@ const MonitorCriteria: FunctionComponent<
         ]}
         onSaveSuccess={async (item: Monitor) => {
           setMonitorSteps(item.monitorSteps);
+          setSavedCount((count: number): number => {
+            return count + 1;
+          });
         }}
         modelDetailProps={{
           showDetailsInNumberOfColumns: 1,

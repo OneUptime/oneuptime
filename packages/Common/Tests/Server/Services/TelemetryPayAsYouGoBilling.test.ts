@@ -36,6 +36,7 @@ import {
   readsOfRowsCallerMayWrite,
   stubRowsCallerMayWriteLikeFindBy,
 } from "../TestingUtils/RowsCallerMayWrite";
+import { EventEmitter } from "events";
 
 jest.mock("../../../Server/EnvironmentConfig", () => {
   return {
@@ -46,6 +47,20 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     IsBillingEnabled: true,
   };
 });
+
+/*
+ * A response as the ingest guard reads it. The guard marks a key used once
+ * the route has answered with a success (issue #8021); answer() is the route
+ * answering, as its res.end() comes to.
+ */
+class RouteResponse extends EventEmitter {
+  public statusCode: number = 200;
+
+  public answer(statusCode: number): void {
+    this.statusCode = statusCode;
+    this.emit("finish");
+  }
+}
 
 type KeyHooks = {
   onBeforeCreate: (input: CreateBy<TelemetryIngestionKey>) => Promise<unknown>;
@@ -147,13 +162,30 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+/*
+ * What each key type must carry to be created at all, so the billing check
+ * is what decides: a Browser key's origins, a Mobile key's pinned app
+ * (issue #6457).
+ */
+function setUpAsTheKeyTypeNeeds(
+  input: CreateBy<TelemetryIngestionKey>,
+  keyType: TelemetryIngestionKeyType,
+): void {
+  if (keyType === TelemetryIngestionKeyType.Mobile) {
+    input.data.pinnedServiceName = "storefront-mobile";
+    return;
+  }
+
+  input.data.allowedOrigins = ["https://example.com"];
+}
+
 describe("telemetry key creation and enablement payment admission", () => {
   test.each(Object.values(TelemetryIngestionKeyType))(
     "requires payment setup to create a %s key",
     async (keyType: TelemetryIngestionKeyType) => {
       const input: CreateBy<TelemetryIngestionKey> = createInput();
       input.data.keyType = keyType;
-      input.data.allowedOrigins = ["https://example.com"];
+      setUpAsTheKeyTypeNeeds(input, keyType);
       await expect(hooks.onBeforeCreate(input)).rejects.toBeInstanceOf(
         PaymentRequiredException,
       );
@@ -273,7 +305,7 @@ describe("telemetry key creation and enablement payment admission", () => {
 describe("existing key payment admission", () => {
   test("rejects existing enabled keys before returning their policy or project", async () => {
     const existingKey: TelemetryIngestionKey = key();
-    jest.spyOn(service, "findOneBy").mockResolvedValue(existingKey);
+    jest.spyOn(service, "findOneByPresentedKey").mockResolvedValue(existingKey);
     await expect(
       service.getPolicyFromSecretKey(existingKey.secretKey!.toString()),
     ).rejects.toBeInstanceOf(PaymentRequiredException);
@@ -284,7 +316,7 @@ describe("existing key payment admission", () => {
 
   test("checks cached keys again so removing payment setup cannot leave an admitted key indefinitely", async () => {
     const existingKey: TelemetryIngestionKey = key();
-    jest.spyOn(service, "findOneBy").mockResolvedValue(existingKey);
+    jest.spyOn(service, "findOneByPresentedKey").mockResolvedValue(existingKey);
     jest
       .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
       .mockResolvedValue(true);
@@ -297,13 +329,13 @@ describe("existing key payment admission", () => {
     await expect(
       service.getPolicyFromSecretKey(existingKey.secretKey!.toString()),
     ).rejects.toBeInstanceOf(PaymentRequiredException);
-    expect(service.findOneBy).toHaveBeenCalledTimes(1);
+    expect(service.findOneByPresentedKey).toHaveBeenCalledTimes(1);
     expect(PayAsYouGoBillingService.canUsePayAsYouGo).toHaveBeenCalledTimes(2);
   });
 
   test("starts accepting an existing key after payment setup succeeds", async () => {
     const existingKey: TelemetryIngestionKey = key();
-    jest.spyOn(service, "findOneBy").mockResolvedValue(existingKey);
+    jest.spyOn(service, "findOneByPresentedKey").mockResolvedValue(existingKey);
     await expect(
       service.getPolicyFromSecretKey(existingKey.secretKey!.toString()),
     ).rejects.toBeInstanceOf(PaymentRequiredException);
@@ -313,14 +345,16 @@ describe("existing key payment admission", () => {
     await expect(
       service.getPolicyFromSecretKey(existingKey.secretKey!.toString()),
     ).resolves.toMatchObject({ projectId });
-    expect(service.findOneBy).toHaveBeenCalledTimes(1);
+    expect(service.findOneByPresentedKey).toHaveBeenCalledTimes(1);
   });
 
   test.each([{ isEnabled: false }, { expiresAt: new Date(0) }])(
     "retains diagnostic policy resolution for unusable keys %j",
     async (state: Partial<TelemetryIngestionKey>) => {
       const existingKey: TelemetryIngestionKey = Object.assign(key(), state);
-      jest.spyOn(service, "findOneBy").mockResolvedValue(existingKey);
+      jest
+        .spyOn(service, "findOneByPresentedKey")
+        .mockResolvedValue(existingKey);
       await expect(
         service.getPolicyFromSecretKey(existingKey.secretKey!.toString()),
       ).resolves.toMatchObject({ projectId });
@@ -329,7 +363,7 @@ describe("existing key payment admission", () => {
   );
 
   test("does not consult billing when no key resolves", async () => {
-    jest.spyOn(service, "findOneBy").mockResolvedValue(null);
+    jest.spyOn(service, "findOneByPresentedKey").mockResolvedValue(null);
     await expect(
       service.getPolicyFromSecretKey(ObjectID.generate().toString()),
     ).resolves.toBeNull();
@@ -378,16 +412,20 @@ describe("HTTP telemetry admission integrates key resolution and billing", () =>
     const request: ExpressRequest = {
       headers: { "x-oneuptime-token": existingKey.secretKey!.toString() },
     } as unknown as ExpressRequest;
+    const response: RouteResponse = new RouteResponse();
     const next: NextFunction = jest.fn() as unknown as NextFunction;
     await TelemetryIngest.isAuthorizedServiceMiddleware(
       request,
-      {} as ExpressResponse,
+      response as unknown as ExpressResponse,
       next as NextFunction,
     );
     expect(next).toHaveBeenCalledWith();
     expect((request as TelemetryRequest).projectId.toString()).toBe(
       otherProjectId.toString(),
     );
+    // Marked used once the handler has taken the data (issue #8021).
+    expect(TelemetryIngestionKeyService.markUsed).not.toHaveBeenCalled();
+    response.answer(200);
     expect(TelemetryIngestionKeyService.markUsed).toHaveBeenCalledTimes(1);
   });
 });
@@ -402,7 +440,7 @@ describe("telemetry operations use the stored subscription plan for payment elig
           useRealPaymentEligibility(plan);
           const input: CreateBy<TelemetryIngestionKey> = createInput();
           input.data.keyType = keyType;
-          input.data.allowedOrigins = ["https://example.com"];
+          setUpAsTheKeyTypeNeeds(input, keyType);
 
           await expect(hooks.onBeforeCreate(input)).resolves.toBeDefined();
 
@@ -465,13 +503,16 @@ describe("telemetry operations use the stored subscription plan for payment elig
         const request: ExpressRequest = {
           headers: { "x-oneuptime-token": existingKey.secretKey!.toString() },
         } as unknown as ExpressRequest;
+        const response: RouteResponse = new RouteResponse();
         const next: NextFunction = jest.fn() as unknown as NextFunction;
 
         await TelemetryIngest.forSurface(surface)(
           request,
-          {} as ExpressResponse,
+          response as unknown as ExpressResponse,
           next,
         );
+        // The handler takes the data, if it was handed any (issue #8021).
+        response.answer(200);
 
         expect(next).toHaveBeenCalledTimes(1);
         if (plan === PlanType.Free) {

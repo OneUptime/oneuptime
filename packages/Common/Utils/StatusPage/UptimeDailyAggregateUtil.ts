@@ -1,5 +1,8 @@
 import ObjectID from "../../Types/ObjectID";
 import { JSONArray, JSONObject } from "../../Types/JSON";
+import MonitorPausedBy, {
+  MonitorPausedByUtil,
+} from "../../Types/Monitor/MonitorPausedBy";
 import {
   MonitorUptimeDailyAggregate,
   UptimeDailyAggregate,
@@ -49,22 +52,7 @@ export default class UptimeDailyAggregateUtil {
         (monitor: MonitorUptimeDailyAggregate): JSONObject => {
           return {
             monitorId: monitor.monitorId.toString(),
-            buckets: monitor.buckets.map((bucket: UptimeDayBucket) => {
-              return {
-                bucketStart: bucket.bucketStart.toISOString(),
-                bucketEnd: bucket.bucketEnd.toISOString(),
-                daySeconds: bucket.daySeconds,
-                coveredSeconds: bucket.coveredSeconds,
-                statusDurations: bucket.statusDurations.map(
-                  (duration: UptimeStatusDuration) => {
-                    return {
-                      monitorStatusId: duration.monitorStatusId.toString(),
-                      seconds: duration.seconds,
-                    };
-                  },
-                ),
-              };
-            }),
+            buckets: UptimeDailyAggregateUtil.bucketsToJSON(monitor.buckets),
           };
         },
       ) as JSONArray,
@@ -74,6 +62,133 @@ export default class UptimeDailyAggregateUtil {
         : null,
       timezone: UptimeDailyAggregateUtil.getTimezone(aggregate),
     };
+  }
+
+  /*
+   * Day buckets in the wire format: ISO strings and id strings. A monitor
+   * group's buckets (MonitorGroupUptimeDailyAggregateUtil) are written the
+   * same way, so both read back through bucketsFromJSON.
+   */
+  public static bucketsToJSON(buckets: Array<UptimeDayBucket>): JSONArray {
+    return buckets.map((bucket: UptimeDayBucket): JSONObject => {
+      const json: JSONObject = {
+        bucketStart: bucket.bucketStart.toISOString(),
+        bucketEnd: bucket.bucketEnd.toISOString(),
+        daySeconds: bucket.daySeconds,
+        coveredSeconds: bucket.coveredSeconds,
+        statusDurations: bucket.statusDurations.map(
+          (duration: UptimeStatusDuration): JSONObject => {
+            return {
+              monitorStatusId: duration.monitorStatusId.toString(),
+              seconds: duration.seconds,
+            };
+          },
+        ),
+      };
+
+      /*
+       * Written only for a day monitoring was off in, so the payload of a
+       * page whose monitors were on every day stays as small as it was.
+       */
+      if (bucket.monitoringOffSeconds && bucket.monitoringOffSeconds > 0) {
+        json["monitoringOffSeconds"] = bucket.monitoringOffSeconds;
+      }
+
+      // And, of it, the time a pause left out, with what paused it (#11433).
+      if (bucket.pausedSeconds && bucket.pausedSeconds > 0 && bucket.pausedBy) {
+        json["pausedSeconds"] = bucket.pausedSeconds;
+        json["pausedBy"] = bucket.pausedBy;
+      }
+
+      return json;
+    });
+  }
+
+  /*
+   * Day buckets from the wire format. Total: anything that is not a list
+   * reads as no buckets, and a bucket with a date it cannot read, or a
+   * duration with no status, is skipped.
+   */
+  public static bucketsFromJSON(rawBuckets: unknown): Array<UptimeDayBucket> {
+    const buckets: Array<UptimeDayBucket> = [];
+
+    if (!Array.isArray(rawBuckets)) {
+      return buckets;
+    }
+
+    for (const rawBucket of rawBuckets) {
+      if (!rawBucket || typeof rawBucket !== "object") {
+        continue;
+      }
+
+      const bucket: JSONObject = rawBucket as JSONObject;
+
+      const bucketStart: Date = new Date(bucket["bucketStart"] as string);
+      const bucketEnd: Date = new Date(bucket["bucketEnd"] as string);
+
+      if (
+        Number.isNaN(bucketStart.getTime()) ||
+        Number.isNaN(bucketEnd.getTime())
+      ) {
+        continue;
+      }
+
+      const rawDurations: unknown = bucket["statusDurations"];
+      const statusDurations: Array<UptimeStatusDuration> = [];
+
+      if (Array.isArray(rawDurations)) {
+        for (const rawDuration of rawDurations) {
+          const duration: JSONObject = (rawDuration || {}) as JSONObject;
+          const statusId: unknown = duration["monitorStatusId"];
+
+          if (typeof statusId !== "string" || !statusId) {
+            continue;
+          }
+
+          statusDurations.push({
+            monitorStatusId: new ObjectID(statusId),
+            seconds: Number(duration["seconds"]) || 0,
+          });
+        }
+      }
+
+      const parsed: UptimeDayBucket = {
+        bucketStart: bucketStart,
+        bucketEnd: bucketEnd,
+        daySeconds: Number(bucket["daySeconds"]) || 0,
+        coveredSeconds: Number(bucket["coveredSeconds"]) || 0,
+        statusDurations: statusDurations,
+      };
+
+      // A day monitoring was off in (issue #7112); absent reads as none.
+      const monitoringOffSeconds: number =
+        Number(bucket["monitoringOffSeconds"]) || 0;
+
+      if (monitoringOffSeconds > 0) {
+        parsed.monitoringOffSeconds = monitoringOffSeconds;
+
+        /*
+         * Of it, the time a pause left out (#11433): never more than the
+         * time off it is part of, and only with what paused it.
+         */
+        const pausedSeconds: number = Math.min(
+          Number(bucket["pausedSeconds"]) || 0,
+          monitoringOffSeconds,
+        );
+        const pausedBy: MonitorPausedBy | null = MonitorPausedByUtil.fromValue(
+          bucket["pausedBy"],
+        );
+
+        if (pausedSeconds > 0 && pausedBy) {
+          parsed.pausedSeconds = pausedSeconds;
+          parsed.pausedBy = pausedBy;
+        }
+      }
+
+      buckets.push(parsed);
+    }
+
+    return buckets;
   }
 
   /**
@@ -142,55 +257,9 @@ export default class UptimeDailyAggregateUtil {
         continue;
       }
 
-      const rawBuckets: unknown = monitor["buckets"];
-      const buckets: Array<UptimeDayBucket> = [];
-
-      if (Array.isArray(rawBuckets)) {
-        for (const rawBucket of rawBuckets) {
-          const bucket: JSONObject = rawBucket as JSONObject;
-
-          const bucketStart: Date = new Date(bucket["bucketStart"] as string);
-          const bucketEnd: Date = new Date(bucket["bucketEnd"] as string);
-
-          if (
-            Number.isNaN(bucketStart.getTime()) ||
-            Number.isNaN(bucketEnd.getTime())
-          ) {
-            continue;
-          }
-
-          const rawDurations: unknown = bucket["statusDurations"];
-          const statusDurations: Array<UptimeStatusDuration> = [];
-
-          if (Array.isArray(rawDurations)) {
-            for (const rawDuration of rawDurations) {
-              const duration: JSONObject = rawDuration as JSONObject;
-              const statusId: unknown = duration["monitorStatusId"];
-
-              if (typeof statusId !== "string" || !statusId) {
-                continue;
-              }
-
-              statusDurations.push({
-                monitorStatusId: new ObjectID(statusId),
-                seconds: Number(duration["seconds"]) || 0,
-              });
-            }
-          }
-
-          buckets.push({
-            bucketStart: bucketStart,
-            bucketEnd: bucketEnd,
-            daySeconds: Number(bucket["daySeconds"]) || 0,
-            coveredSeconds: Number(bucket["coveredSeconds"]) || 0,
-            statusDurations: statusDurations,
-          });
-        }
-      }
-
       monitors.push({
         monitorId: new ObjectID(monitorId),
-        buckets: buckets,
+        buckets: UptimeDailyAggregateUtil.bucketsFromJSON(monitor["buckets"]),
       });
     }
 

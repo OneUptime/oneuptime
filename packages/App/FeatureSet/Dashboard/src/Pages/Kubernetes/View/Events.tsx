@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import {
   KubernetesEventsPage,
   fetchKubernetesEvents,
@@ -27,7 +28,6 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import RangeStartAndEndDateView from "Common/UI/Components/Date/RangeStartAndEndDateView";
 import Dropdown, {
   DropdownOption,
@@ -58,6 +58,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * A CLUSTER'S EVENTS PAGE.
@@ -430,7 +431,7 @@ const KubernetesClusterEvents: FunctionComponent<
         buttons={getTableHeaderButtons(cardButtons)}
         headerLayout="toolbar"
       >
-        {!loaded && isLoading ? <ComponentLoader /> : <></>}
+        {!loaded && isLoading ? <TableSkeleton /> : <></>}
 
         {!loaded && !isLoading && error ? (
           <TableEmptyState
@@ -462,10 +463,10 @@ const KubernetesClusterEvents: FunctionComponent<
               className="h-4 w-4 shrink-0 text-red-500"
             />
             <span>
-              {translator.translateTemplate(
-                "Couldn't refresh — showing previously loaded data. {{error}}",
-                { error: error },
-              )}
+              <ErrorSentence
+                template="Couldn't refresh — showing previously loaded data. {{error}}"
+                error={error}
+              />
             </span>
           </div>
         ) : (

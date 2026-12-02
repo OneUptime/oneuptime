@@ -11,10 +11,15 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import IncomingCallStatus from "Common/Types/IncomingCall/IncomingCallStatus";
 import { Green, Red, Yellow, Grey } from "Common/Types/BrandColors";
 import UserElement from "../../../Components/User/User";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatCompactDuration } from "../../../Utils/Milliseconds";
 
 const IncomingCallPolicyLogViewPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const incomingCallLogId: ObjectID = Navigation.getLastParamAsObjectID();
 
   const getStatusPill: (status?: IncomingCallStatus) => ReactElement = (
@@ -67,7 +72,7 @@ const IncomingCallPolicyLogViewPage: FunctionComponent<
           description:
             "View the timeline of dial attempts for this incoming call.",
         }}
-        noItemsMessage={"No dial attempts found for this call."}
+        noItemsMessage={"No dial attempts for this call."}
         showRefreshButton={true}
         selectMoreFields={{
           statusMessage: true,
@@ -87,7 +92,7 @@ const IncomingCallPolicyLogViewPage: FunctionComponent<
               if (item.user) {
                 return <UserElement user={item.user} />;
               }
-              return <span className="text-gray-400">-</span>;
+              return <TableEmptyValue />;
             },
           },
           {
@@ -132,13 +137,14 @@ const IncomingCallPolicyLogViewPage: FunctionComponent<
                   item.dialDurationInSeconds / 60,
                 );
                 const seconds: number = item.dialDurationInSeconds % 60;
+                // "2m 5s", in the reader's units and digits (#8455).
                 return (
                   <span>
-                    {minutes}m {seconds}s
+                    {formatCompactDuration(translator, { minutes, seconds })}
                   </span>
                 );
               }
-              return <span>-</span>;
+              return <TableEmptyValue />;
             },
           },
           {

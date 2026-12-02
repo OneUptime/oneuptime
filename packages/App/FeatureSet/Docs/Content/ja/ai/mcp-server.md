@@ -41,7 +41,7 @@ flowchart TB
 - **定期メンテナンス**: メンテナンスイベントを作成・管理します。
 - **テレメトリ**: ログ、メトリクス、トレース、例外、モニターログ、セキュリティイベントなどを照会します(読み取り専用)。
 
-52 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が、公開ステータスページのツールにだけ `openWorldHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。
+66 種類のレコードについて作成・取得・一覧・更新・削除・件数のツールがあり、9 種類のテレメトリについて一覧と件数のツールがあり、インシデント対応用のツールもあります。インシデントとアラートの関連付けのように、作成後に変更できるフィールドがない種類のレコードには、更新ツールはありません。読み取り専用のツールには `readOnlyHint` が、何かを変更するすべてのツールには `destructiveHint` が付くため、クライアントは読み取り専用の呼び出しを自分で実行し、何かを変更する前にはあなたに確認できます。`openWorldHint` は、プロジェクトの外に届くツールに付きます。公開ステータスページのツール、ステータスページに表示されてその購読者に送られる変更（たとえば新しいインシデント、その状態の変更、公開メモ）、まだプロジェクトにいなくてもよい人にメールで送られる招待、そしてモニター、データストア、BI ツールを作成または変更するツールです。作成や変更のあと、OneUptime は指定されたアドレスにアクセスします。失敗したツール呼び出しは、MCP プロトコルのエラーではなく、`statusCode`、詳細、提案を含むツールの結果(`isError: true`)として返るため、エージェントは失敗を読んで自分で修正できます。 既定では `tools/list` は厳選された `core` ツールセット（60 個未満）を返すため、IDE クライアントのツール上限内に収まります。表示するツールグループを選ぶには `?toolsets=core,incidents,monitors,telemetry` または `?toolsets=all` を付けてください。日付と色のフィールドは型付きオブジェクトに加えて、通常の ISO-8601 文字列（`"2026-07-04T00:00:00Z"`）と 16 進カラー（`"#ff0000"`）も受け付けます。
 
 ## 始める前に
 
@@ -88,7 +88,7 @@ Claude で **Customize → Connectors** を開き、**Add custom connector** を
 
 MCP の認可に対応したほかのクライアントも同じように動作します。アドレスを渡せば、残りはすべて自分で見つけます。プロトコルについては [サインイン(OAuth 2.1)](#サインインoauth-21) を参照してください。
 
-ダッシュボードにも、インスタンスのアドレスが入った状態でこの手順があります: **プロジェクト設定 → AI → MCP サーバー**。また、どのリソース(モニター、インシデント、ステータスページなど)からでも、サイドメニューの **開発者** を開いて **AI アシスタント** を選べます。このページでは、リソースとその ID を含むプロンプトも提案されるので、アシスタントがすぐにリソースを見つけられます。ワークフローのように MCP サーバーにまだツールがないリソースについては、コマンドを実行できるアシスタントが代わりに REST API で操作する方法がページに表示されます。
+ダッシュボードにも、インスタンスのアドレスが入った状態でこの手順があります: **プロジェクト設定 → AI → MCP サーバー**。また、どのリソース(モニター、インシデント、ステータスページなど)からでも、サイドメニューの **開発者** を開いて **AI アシスタント** を選べます。このページでは、リソースとその ID を含むプロンプトも提案されるので、アシスタントがすぐにリソースを見つけられます。モニターグループのように MCP サーバーにまだツールがないリソースについては、コマンドを実行できるアシスタントが代わりに REST API で操作する方法がページに表示されます。
 
 ## OneUptime でサインインする
 
@@ -113,7 +113,7 @@ MCP の認可に対応したほかのクライアントも同じように動作�
 
 ### 接続したクライアントを管理する
 
-サインインで接続したクライアントはすべて、**プロジェクト設定 → AI → MCP サーバー** の **接続済みの MCP クライアント** に、接続した人、できること、最後に使われた日時とともに一覧表示されます。自分が接続したクライアントが表示され、プロジェクトのオーナーと管理者には全員のクライアントが表示されます。
+サインインで接続したクライアントはすべて、**プロジェクト設定 → AI → MCP サーバー** の **接続済みの MCP クライアント** に、接続した人、できること、最後に使われた日時とともに一覧表示されます。自分が接続したクライアントが表示され、プロジェクト所有者とプロジェクト管理者には全員のクライアントが表示されます。
 
 クライアントをサインアウトさせるには **切断** をクリックします。すぐに動作しなくなります。
 
@@ -144,7 +144,7 @@ Enterprise Edition では、接続したクライアントが行った変更は�
 
 ### キーをコピーする
 
-**API キーを作成** をクリックすると、キーのページが開きます。そこからキーをコピーします。
+**API キーを作成** をクリックします。OneUptime はキーを一度だけ **API キーをコピー** ダイアログに表示します。**完了** を押す前にコピーしてください。
 :::
 
 API キーは一つのプロジェクトに属します。MCP サーバーはキーからプロジェクトを特定するため、作成ツールに `projectId` 引数は不要です。
@@ -251,9 +251,11 @@ API キーもサインインもなしで、クライアントは公開ツール�
 - **`oneuptime_help`**: OneUptime の MCP ツールについてのヘルプとガイダンス
 - **`oneuptime_list_resources`**: リソースと、それぞれでできること
 - **`oneuptime_describe_resource`**: リソースのフィールドと、それらで絞り込み、並べ替え、選択する方法
+- **`search_docs`**: OneUptime の組み込みドキュメントを検索
+- **`read_docs`**: ドキュメントページを完全な Markdown で取得
 - **`get_public_status_page_overview`**: 公開ステータスページの概要
 - **`get_public_status_page_incidents`**: 公開ステータスページのインシデント
-- **`get_public_status_page_scheduled_maintenance`**: その定期メンテナンスイベント
+- **`get_public_status_page_scheduled_maintenance`**: そのメンテナンスイベント
 - **`get_public_status_page_announcements`**: そのお知らせ
 
 公開ステータスページのツールは、ステータスページの ID(UUID)かドメイン名を受け取ります。これらだけを使うには、アドレスだけで、認証情報なしで接続します:
@@ -269,7 +271,7 @@ API キーもサインインもなしで、クライアントは公開ツール�
 }
 ```
 
-ステータスページのオーナーは、そのページの MCP アクセスをオフにできます。ステータスページのサイドメニューの **AI** セクションで **MCP** を開き、**MCP サーバーを有効化** をオフにします。スイッチは切り替えた時点で保存されます。MCP アクセスは既定でオンです。オフの間、四つの `get_public_status_page_*` ツールはそのステータスページについてエラーを返します。ステータスページのウェブサイト、RSS フィード、公開 JSON API には影響がなく、サインインが必要なステータスページのツール(`get_status_page`、`list_status_pages` など)は、そのページのプロジェクトでは引き続き動作します。
+ステータスページのオーナーは、そのページの MCP アクセスをオフにできます。ステータスページのサイドメニューの **詳細** セクションで **共有とレポート** を開き、**MCP** タブを開いて **MCP サーバーを有効化** をオフにします。スイッチは切り替えた時点で保存されます。MCP アクセスは既定でオンです。オフの間、四つの `get_public_status_page_*` ツールはそのステータスページについてエラーを返します。ステータスページのウェブサイト、RSS フィード、公開 JSON API には影響がなく、サインインが必要なステータスページのツール(`get_status_page`、`list_status_pages` など)は、そのページのプロジェクトでは引き続き動作します。
 
 ### サインイン(OAuth 2.1)
 
@@ -330,14 +332,59 @@ curl https://oneuptime.com/mcp/tools
 
 - **`acknowledge_incident`** / **`resolve_incident`**: ダッシュボードのボタンと同じように、インシデントをプロジェクトの Acknowledged または Resolved の状態にします
 - **`acknowledge_alert`** / **`resolve_alert`**: アラートについて同じことを行います
-- **`add_incident_note`**: `visibility: "internal"`(チームのみ、既定)または `visibility: "public"`(ステータスページに投稿)でインシデントにメモを追加します。Markdown に対応しています
+- **`add_incident_note`**: `visibility: "internal"`(インシデントを閲覧できる人のみ、既定)または `visibility: "public"`(ステータスページに投稿)でインシデントにメモを追加します。Markdown に対応しています
 - **`add_alert_note`**: アラートに内部メモを追加します
 
 典型的な流れ: `list_incidents` → `acknowledge_incident` → `list_logs` で調査 → `add_incident_note`(公開) → `resolve_incident`。
 
 **`oneuptime_whoami`** ツールは、認証情報が属するプロジェクト(その ID と名前)を返します。サインインしたクライアントの場合は、誰としてサインインしているか、変更を加えられるかどうかも示します。エージェントが状況を把握するための最初の呼び出しに適しており、作成ツールは `projectId` を認証情報から取るため、エージェントがプロジェクト ID を渡す必要はありません。
 
+**`get_setup_health`** ツールはプロジェクト内の設定ミスや不足（オンコールポリシーのないモニター、未検証の通知方法、切断されたプローブ、モニターのないステータスページなど）を確認し、各検出項目の推奨修正方法を返します。変更は行いません。
+
 **`get_data_table_freshness`** ツールは、Data Observability が監視しているテーブルのデータをエージェントが使う前に、そのテーブルが新しいかどうかを伝えます。テーブル自身のリズムに対して新しいか遅れているか、最後に変更された時刻、未解決のアラート、そのテーブルに書き込む各パイプラインの最新の実行結果です。`table` には `schema.table`、テーブル名のみ、または ID を渡します。何も変更しません。
+
+**`get_data_table_lineage`** ツールは、エージェントがテーブルを変更したりそのデータを信頼したりする前に、Data Observability が監視しているテーブルが何から作られ、そこから何が作られているかを伝えます。遅れている、削除された、未解決のアラートがある、またはパイプラインが最後の実行に失敗した上流と下流のテーブルを近い順に、それぞれ何ステップ離れているかとともに示し、続いて残りのテーブル、外部からソースを読み込むパイプライン、その上に作られた BI ダッシュボードを示します。各方向に 3 ステップ、`depth` で最大 5 ステップたどります。`table` は `get_data_table_freshness` と同じように渡します。何も変更しません。
+
+**`oneuptime_move_in_list`** ツールは、ダッシュボードでドラッグするのと同じように、インシデントの重大度、インシデントの状態、モニターのステータスなど、順序のあるリストの行を別の行の位置へ移動します。間にある行は 1 つずつずれ、番号が変わった行をそれぞれ返します。`resource`（`Incident Severity` など）、行の `id`、そして位置を取る相手の行の ID である `placeOfId` を渡します。行の番号をその `update_` ツールで書き込むと、その行だけが置かれ、すでにその番号を持つ行の隣に並びます。
+
+## 設定のためのツール
+
+サーバーには AI に質問の設定アクションもあり、それぞれ 1 回の呼び出しで済みます。レコードを 1 件ずつ作るのではなく、設定したいものを設定します。どれも、同じ回答に対して AI に質問とガイド付きセットアップが作るのと同じレコードを、同じチェックのうえで作成します。
+
+- **`set_up_website_monitoring`**: アドレスの Web サイトまたは API のモニター。アドレスが応答しないかエラーを返すとインシデントを開きます。あなたが所有者になり、すでにモニターがチェックしているアドレスには 2 つ目を作りません
+- **`set_up_service_monitor`**: テレメトリを送信するサービスに対して、テレメトリのガイド付きセットアップが推奨するモニターの 1 つ。失敗したリクエスト、遅いリクエスト、処理されなかった例外、エラーログの急増を監視します。チーム向けのアラートを開き、サービスにすでにあるモニターは 2 つ目を作りません
+- **`set_up_paging`**: まだ誰も呼び出していないプロジェクトで、最初のオンコールポリシー。新しいインシデントやアラートのたびに、あなたと、あなたが指定した人やチームを呼び出します
+- **`add_to_on_call_policy`**: プロジェクトにあるオンコールポリシーへのメンバーやチームの追加。いずれかのレベルに追加するか、誰も確認しないときに呼び出す新しいレベルとして追加します。そのレベルですでに呼び出されている人は二重に追加しません。まだ参加していない招待済みの人は、招待されたアドレスで追加し、参加後に呼び出します。プロジェクトへの招待がないアドレスは追加しません
+- **`invite_people`**: メールでのプロジェクトへの招待。それぞれにあなたの名前で招待メールが届き、すでにプロジェクトにいるアドレスは再び招待しません。参加するまでは呼び出さず、`add_to_on_call_policy` でそれより前にアドレスでオンコールポリシーに追加できます
+- **`set_how_to_reach_me`**: 呼び出しがあなたに届く方法。たとえば、すぐに SMS、5 分後に電話です。私への連絡方法の設定を置き換え、確認済みの方法だけを使います
+- **`publish_status_page`**: 指定したモニターを表示する公開ステータスページ
+- **`add_monitors_to_status_page`**: プロジェクトにあるステータスページへのモニターの追加
+- **`who_is_told`**: モニターがダウンしたときに誰に知らせるか、また誰かに届かなくなる原因。何も変更しません
+
+これらは OAuth でサインインしたあなたとして動作するため、プロジェクトの API キーでは何かを作成する 8 つを使えません。クライアントはそれぞれの前にあなたに確認し、その回答で何が作成されたかを伝えます。権限、アドレス、プランの空きなど足りないものは、何かを作成する前に伝えられます。
+
+## データセキュリティのツール
+
+サーバーには [AI に質問 のデータセキュリティ操作](/docs/data-security/integrations#ai-に質問) もあり、それぞれ 1 回の呼び出しで使えます。どれも同じチェックの後、データセキュリティのボタンと同じ変更を、あなたとして、あなたの権限で行います。
+
+- **`query_data_security_proposals`**: OneUptime AI が提案し、人を待っているもの。リスクの高いものから順に並びます。`which: "data-types"` を指定すると、見つけたもののスキャンがまだ探していないデータタイプを返します。それぞれの名前、カテゴリー、機密度、証明方法、含まれるデータストアとフィールドで、値は含みません。何も変更しません
+- **`draft_data_security_rule`**: 「EU の個人データは EU 内にとどめる」のような文章から作成したデータ所在地・所有者・ラベルのルールと、今日一致するデータストア。何も変更しません
+- **`scrub_data_security_finding`**: テレメトリ内の検出事項に **スクラブ**
+- **`judge_data_security_finding`**: **確認**、または理由を添えて **機密ではない**、類似する検出事項にも同じ判断
+- **`change_data_security_issue`**: **再オープン**、**割り当て**、**リスクを受容**、または **問題ではない**
+- **`set_data_store_owners`**: データストアの所有者の追加または削除
+- **`save_data_security_rule`**: `draft_data_security_rule` が作成したルール
+- **`respond_on_data_store`**: **パブリックアクセスをブロック** など、データストアのクラウド接続を通じた対応操作
+- **`fix_data_security_issue_with_ai`**: **AI で修正**、誰かがレビューしてマージするプルリクエスト
+- **`decide_data_security_proposal`**: 提案を **承認** または **非表示**
+
+AI に質問 は、このうちいくつかの前に、何が変わるか、何が動作しなくなるか、何にコストがかかるかを示すカードで、すべてのモードで人に確認します。データストアへの対応、**機密ではない**、**リスクを受容**、**問題ではない**、データストアの所有者の変更、ルールの保存、提案の判断、何かが読んでいるスクラブ、そして重大な問題で誰かを呼び出すプロジェクトでの **確認** です。このサーバーはそのカードを表示できないため、これらを拒否し、理由と変更を行う OneUptime のページを示します。カードなしで実行されることはありません。
+
+作成・更新・削除のツールにも、OAuth でサインインしたクライアントか API キーかを問わず、権限にかかわらず同じことが当てはまります。これらの変更のいずれかを行う書き込みは、同じ文言で拒否され、同じページが示されます。`update_data_security_issue` は `status` を `Accepted` や `Not an issue` に設定せず、`update_data_store_finding` は `isSuppressed` をオンにせず、重大な問題で誰かを呼び出すプロジェクトでは `isConfirmed` もオンにしません。`create_residency_rule` はルールを保存しません。また、OneUptime AI がそのルールにかかわらず先に人に確認する変更も行いません。対象は、`disabledDataTypeIds` でオフにしたデータタイプ、`scanExclusions` でデータストアのスキャンから除外した場所、そして誰の承認もなく脅威を封じ込める、またはデータストアに対応するセキュリティプレイブックのステップです。また、`update_label` は、`Production` や `env: prod` など本番を示すラベルの名前を本番を示さない名前に変えず、`delete_label` もそのようなラベルを削除しません。このようなラベルは、付いているクラウドリソースを時間外スケジュールや確認なしで実行する AI ルールから守り、拒否の際には変更を行う **プロジェクト設定 → 基本 → ラベル** が示されます。
+
+それ以外の書き込みはこれまでどおり行われます。たとえば、問題の再オープン・割り当て・解決、検出事項を再び機密とすること、ルールの名前の変更やオフへの切り替え、データタイプを再びオンにすること、その他のラベルの名前の変更や削除です。`oneuptime_describe_resource` はリソースのどの書き込みが拒否されるかを示し、エージェントには、拒否された書き込みを再試行せず、別の方法でも行わないよう伝えられます。
+
+それ以外は OAuth でサインインしたあなたとして動作します。プロジェクトの API キーはこれらを使えず、何も変更しない 2 つだけを使います。セルフホストのサーバーでは、`MCP_READ_ONLY=true` で何も変更しないツールだけが残り、`MCP_ALLOW_DESTRUCTIVE=false` ではデータストアの所有者の削除が拒否されます。削除すると所有者が消えるためです。
 
 ## テレメトリを照会する
 
@@ -358,6 +405,8 @@ curl https://oneuptime.com/mcp/tools
 演算子は `EqualTo`、`NotEqual`、`IsNull`、`NotNull`、`EqualToOrNull`、`GreaterThan`、`LessThan`、`GreaterThanOrEqual`、`LessThanOrEqual`、`InBetween`、`Search`、`Includes` です。並べ替えの値は `"ASC"` か `"DESC"` です。
 
 `list_` と `count_` のツールはどのフィールドでも受け付けるため、ツールの一覧はクライアントが一度に読み込める大きさに収まります。リソースのフィールド、それぞれの意味、使える演算子を知るには、エージェントがリソースかそのツールのひとつ(`Incident` や `list_incidents` など)を指定して `oneuptime_describe_resource` を呼び出します。
+
+インシデント、モニター、その他あらゆる種類のレコードの、ほかの `list_` ツールは、API と同じように並べ替えます。フィールドには方向を指定するか、値のないレコードを末尾に置くには `{ "direction": "DESC", "nulls": "LAST" }` を指定します。1 件のレコードへのリレーションは、`{ "incidentSeverity": { "order": "ASC" } }` のように、それが指すレコードのフィールドで並べ替えます。`oneuptime_describe_resource` はそうしたリレーションそれぞれに `sort` の印を付け、並べ替えに使えるフィールドを `sortBy` の下に示します。
 
 ## フィールドの選択とページング
 
@@ -412,7 +461,7 @@ curl https://oneuptime.com/mcp/tools
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ curl https://oneuptime.com/mcp/tools
 | エージェントがすること | **アクセス** で選ぶもの |
 | --- | --- |
 | 読み取るだけ | **閲覧者**、またはキーのページで読み取り権限を追加 |
-| 作成・更新・削除も行う | **プロジェクト管理者**、またはキーのページで Project Admin のロールを追加 |
+| 作成・更新・削除も行う | **プロジェクト管理者**、またはキーのページでプロジェクト管理者のロールを追加 |
 
 各キーには必要最小限の権限を与え、キーを定期的にローテーションし、環境ごとに別のキーを使い、各キーが何をしているかを OneUptime で確認してください。
 
@@ -478,15 +527,18 @@ MCP サーバーはステートレスで、セッション ID の発行も追跡
 | 分野 | 作成・取得・一覧・更新・削除・件数のツールがあるレコード |
 | --- | --- |
 | 監視 | Monitor, Monitor Status, Monitor Status Event |
-| インシデント | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| インシデント | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | アラート | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | ステータスページ | Status Page, Status Page Announcement |
-| 定期メンテナンス | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| チームとオンコール | Team, On-Call Policy |
+| 定期メンテナンス | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| チームとオンコール | Team, On-Call Policy, On-Call Schedule |
 | ラベル | Label |
+| サービス・SLO・ホスト | Service, Service Level Objective, Host |
+| ワークフローとランブック | Workflow, Runbook |
 | セキュリティ | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| データセキュリティ | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| データセキュリティ | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | データオブザーバビリティ | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| クラウド | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | 分野 | 一覧と件数のツールだけがあるテレメトリ |
 | --- | --- |
@@ -494,7 +546,7 @@ MCP サーバーはステートレスで、セッション ID の発行も追跡
 | セキュリティ | Security Event, Threat Intel Indicator |
 | 変更とコスト | Change Event, Kubernetes Cost Allocation |
 
-ツールの名前はスネークケースです: `create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident`、`count_incidents`。テレメトリなら `list_logs` や `count_spans` です。
+ツールの名前はスネークケースです: `create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident`、`count_incidents`。テレメトリなら `list_logs` や `count_spans` です。`create_incident` と `create_alert` は `ownerUsers` と `ownerTeams` も受け取ります。最初からレコードを所有するユーザーとチームの ID で、彼らには作成されたことが知らされます。
 
 ## 次のステップ
 

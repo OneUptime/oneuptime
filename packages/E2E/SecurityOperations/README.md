@@ -92,8 +92,11 @@ Stubbed:
 - `POST /security-case-priority/:id/usage` and `/security-case-status/:id/usage`, which the
   Archive and Delete dialogs ask first, answer what uses the value as the server counts it: the
   cases that have it, and for a priority the playbooks that run from it.
-- A case's Story and Impact: `POST /security-case-context/story` and `/impact` answer as the
-  server would (`Fixture/CaseContextFixture.js`), around the case's window, from its own rows (its
+- A case's Story, Impact and Why This Case Was Opened: `POST /security-case-context/story`,
+  `/impact` and `/matches` answer as the server would (`Fixture/CaseContextFixture.js`); `/matches`
+  explains the case's detections with their rules and the events naming each one's group in the
+  windows it fired in (the spray's failed sign-ins, and the success after them). Story and Impact
+  read around the case's window, from its own rows (its
   detections, playbook runs, notes and milestones), the records Connected Signals lists for it and
   the security events naming each open case's entities - the spray's 412 failed Okta sign-ins and
   the success among them, build-runner-07's lookups of the known-bad domain, the PowerShell under
@@ -102,6 +105,27 @@ Stubbed:
   build-runner-07 is on the service map and on the Engineering Tools status page, web-03's Checkout
   API on Acme Commerce Status. Those two status pages and two runbooks are rows of their own, for a
   playbook step to pick.
+- Today's telemetry ingestion budgets (`GET /telemetry-ingestion-budget/project`), which the
+  layout reads for its banner: the project sets no budget, so every signal answers without one, as
+  the server answers then, and the banner stays away (`Fixture/IngestionBudgetFixture.js`).
+- What a case's Response Plan reads besides its rows, as the server would answer it:
+  `POST /security-block/for-values` (#10346), what the blocklist's destinations can hold - none,
+  or with `?blocklist=test` the test destination, which holds every kind of value at the edge - and
+  the blocks in force on the case's values, with where each holds; `/security-block/repeat-offenders`
+  (#10354), none, as nothing was blocked before a case opened; and
+  `/security-event/attack-campaigns/of-case-address` (#10354), each address's campaign as the
+  address alone, the month's events holding no web requests. No pull request is linked to a
+  case's Fix step.
+- The case's OneUptime AI card's log, `POST /security-case/:id/ai-response` (#10352): the project
+  does not let OneUptime AI work its cases, so nothing of it is on a case, and Respond with AI says
+  why it would not start.
+- The name check a form asks as a name is typed, `GET /unique-names/check` (#10761) - a hunt
+  saved from the Events search, Create Watchlist, a note template's Create: no other record has the
+  name (`SuiteHelpers/UniqueNameAnswers.js`).
+- Which records of a list share a name, `GET /shared-names/<Table>` (#11021), which every list of
+  a kind a project can require unique names for asks with every read of its rows - hunts,
+  playbooks, threat intel feeds, note templates: answered from the fixture's own tables as the
+  server finds them (`SuiteHelpers/SharedNameAnswers.js`).
 - Realtime: nothing pushes changes.
 - The menu's other pages (Events, Correlate, Connections, Setup Guide) render a small stub page,
   inside the real layout and its side menu.
@@ -111,25 +135,26 @@ history is laid out from it with a seeded generator, so every run draws the same
 
 ## Scenarios
 
-| Parameter     | Values                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `?theme=`     | `dark` adds `html.dark` (done in `server.js`, before the bundle runs)                                                                                                                                                                                                                                                                                                                                                              |
-| `?empty=`     | `1`: a project that has set nothing up - no cases, detections, playbooks or rules                                                                                                                                                                                                                                                                                                                                                  |
-| `?quiet=`     | `1`: a project that has set Security up (a connection, its logs, rules, playbooks) and that nothing has happened to: no cases, detections or runs; `risk`: the same, but its rules' alerts scored its entities, so the Overview shows Riskiest Entities alone                                                                                                                                                                      |
-| `?role=`      | `owner` (default) or `viewer`: Security Viewer only, so it reads but cannot decide a held step                                                                                                                                                                                                                                                                                                                                     |
-| `?lists=`     | `all`: the project reads every free list already, so Threat Intel shows no Free Lists card                                                                                                                                                                                                                                                                                                                                         |
-| `?realtime=`  | `1`: one of the team's own rules, Break-glass account signed in, runs in real time: its Status and Interval say Real time                                                                                                                                                                                                                                                                                                          |
-| `?branching=` | `1`: Contain Risky Sign-ins, a playbook that branches on what threat intel finds, and its two runs on CASE-139: one that found nothing, so its Entra ID and Google Workspace steps were skipped (each says what it waits on) and tasks were added, and one that disabled and suspended the user, with Enable and Unsuspend on the run card                                                                                         |
-| `?ai=`        | `off`: the project's Enable AI is off, so no AI card, AI Verdict, Draft with AI or AI trigger is drawn, and AI Settings says AI is off                                                                                                                                                                                                                                                                                             |
-| `?sources=`   | `silent`: the sources sent their last security event three days ago and nothing since (the Overview's top says when, and the Sources cell says it in amber)                                                                                                                                                                                                                                                                        |
-| `?fail=`      | `status` or `overview`: the Overview's set-up figures, or its overview, cannot be read the first time (a 500); Try again reads them again and they answer                                                                                                                                                                                                                                                                          |
-| `?values=`    | `custom`: the project made its case statuses and priorities its own - Triage after New, a retired (archived) Escalated after Investigating, Eradicating after Contained, Closed - Duplicate after Closed, and Emergency above Critical; CASE-142 sits in Eradicating, CASE-138 in Triage and CASE-139 in Escalated                                                                                                                 |
-| `?setup=`     | Turn on recommended that cannot do everything: `partly` (the first click leaves Password spraying and Enrich New Cases undone, the Rule Library's first Add of Password spraying fails, and the Playbooks page's first template is refused by the role; the next click, Add or pick does them) or `fail` (the first click cannot reach the server; the next one turns everything on)                                               |
-| `?refuse=`    | case numbers, comma separated (`138`): the server refuses every change to those cases, as a role scoped to labels the reader lacks does, so Bulk Actions names the cases it could not change and why                                                                                                                                                                                                                               |
-| `?triage=`    | the case AI card's other states: `failed` (CASE-141's only triage stopped with an error), `provider`, `credits` or `limit` (no LLM provider, no AI credits, the daily AI limit: nothing can be triaged), `injection` (CASE-137's data held text written to steer an AI; its benign read set aside for Inconclusive), `retry` (CASE-142's latest triage stopped; the read before it stays) and `auto-off` (Triage new cases is off) |
-| `?lang=`      | `de`, `es`, `fr`, `it`, `pt`, `nl`, `ru`, `ja` or `fa` (right to left): the Dashboard's words and its times ("vor 9 Minuten") in that language; the case lists are measured in the widest of them                                                                                                                                                                                                                                  |
-| `?team=`      | `long`: the SOC team is "Security Operations Center - Tier 2 Escalations (EMEA)", wherever a list or a picker names it                                                                                                                                                                                                                                                                                                             |
-| `?casesetup=` | `none`: the busy month with no case custom fields and no note templates yet; `fail`: the first read of the case fields, and the first of the note templates, fails (a 500), and the next answers (`Fixture/CaseSetupFixture.js`)                                                                                                                                                                                                   |
+| Parameter     | Values                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `?theme=`     | `dark` adds `html.dark` (done in `server.js`, before the bundle runs)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `?empty=`     | `1`: a project that has set nothing up - no cases, detections, playbooks or rules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `?quiet=`     | `1`: a project that has set Security up (a connection, its logs, rules, playbooks) and that nothing has happened to: no cases, detections or runs; `risk`: the same, but its rules' alerts scored its entities, so the Overview shows Riskiest Entities alone                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `?role=`      | `owner` (default) or `viewer`: Security Viewer only, so it reads but cannot decide a held step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `?lists=`     | `all`: the project reads every free list already, so Threat Intel shows no Free Lists card                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `?realtime=`  | `1`: two of the team's own rules run in real time - Break-glass account signed in, on each event, and Failed sign-ins from one address, five in a 10-minute window: their Status says Real time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `?stopping=`  | `1`: Stop When Nothing Is Known, a playbook whose Stop step waits on two lookups (all of them) and whose last step waits on either (any one), and its run on CASE-139 that stopped at step 3: the steps after it say where the run stopped                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `?branching=` | `1`: Contain Risky Sign-ins, a playbook that branches on what threat intel finds, and its two runs on CASE-139: one that found nothing, so its Entra ID and Google Workspace steps were skipped (each says what it waits on) and tasks were added, and one that disabled and suspended the user, with Enable and Unsuspend on the run card                                                                                                                                                                                                                                                                                                                                                                              |
+| `?ai=`        | `off`: the project's Enable AI is off, so no AI card, AI Verdict, Draft with AI or AI trigger is drawn, and AI Settings says AI is off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `?sources=`   | `silent`: the sources sent their last security event three days ago and nothing since (the Overview's top says when, and the Sources cell says it in amber)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `?fail=`      | `status` or `overview`: the Overview's set-up figures, or its overview, cannot be read the first time (a 500); Try again reads them again and they answer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `?values=`    | `custom`: the project made its case statuses and priorities its own - Triage after New, a retired (archived) Escalated after Investigating, Eradicating after Contained, Closed - Duplicate after Closed, and Emergency above Critical; CASE-142 sits in Eradicating, CASE-138 in Triage and CASE-139 in Escalated                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `?setup=`     | Turn on recommended that cannot do everything: `partly` (the first click leaves Password spraying and Enrich New Cases undone, the Rule Library's first Add of Password spraying fails, and the Playbooks page's first template is refused by the role; the next click, Add or pick does them) or `fail` (the first click cannot reach the server; the next one turns everything on)                                                                                                                                                                                                                                                                                                                                    |
+| `?refuse=`    | case numbers, comma separated (`138`): the server refuses every change to those cases, as a role scoped to labels the reader lacks does, so Bulk Actions names the cases it could not change and why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `?triage=`    | the case AI card's other states: `failed` (CASE-141's only triage stopped with an error), `provider`, `credits` or `limit` (no LLM provider, no AI credits, the daily AI limit: nothing can be triaged), `injection` (CASE-137's data held text written to steer an AI; its benign read set aside for Inconclusive), `retry` (CASE-142's latest triage stopped; the read before it stays) and `auto-off` (Triage new cases is off)                                                                                                                                                                                                                                                                                      |
+| `?lang=`      | `de`, `es`, `fr`, `it`, `pt`, `nl`, `ru`, `ja` or `fa` (right to left): the Dashboard's words and its times ("vor 9 Minuten") in that language; the case lists are measured in the widest of them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `?team=`      | `long`: the SOC team is "Security Operations Center - Tier 2 Escalations (EMEA)", wherever a list or a picker names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `?casesetup=` | `none`: the busy month with no case custom fields and no note templates yet; `fail`: the first read of the case fields, and the first of the note templates, fails (a 500), and the next answers; `fail-with-reference`: the same, with a reference; `fail-twice`: their first two reads fail; `notes-fail-with-reference`, `notes-fail-twice`: a case's notes; `notes-more-fail`: Load more's; `notes-more-pages`: CASE-142's notes in three pages, every read answering; `note-post-fail`: the first note posted on a case fails, with a reference, and the next is saved; `notes-sort-held`: CASE-142's notes in two pages, the sort's first read held until the spec lets it answer (`Fixture/CaseSetupFixture.js`) |
 
 ## What the fixture records
 
@@ -438,8 +463,10 @@ ClickHouse matches the search the page compiles.
 kept as it was, one the case keeps already left alone. CASE-138 keeps one of the PowerShell events,
 found by the first hunt. The project's Slack page holds two rules (`WorkspaceNotificationRule`, in
 `Fixture.js` beside the connected Slack): New cases to #soc under Security Case Rules, and
-PowerShell finds to #threat-hunting under Hunt Rules (Security Hunt Name contains PowerShell);
-`GET /workspace-notification-rule/number-prefixes` answers no prefixes.
+PowerShell finds to #threat-hunting under Hunt Rules (Security Hunt Name contains PowerShell),
+neither owned by a team (`WorkspaceNotificationRuleOwningTeam` holds no rows);
+`GET /workspace-notification-rule/number-prefixes` answers no prefixes, and `GET /slack/workspaces`
+answers as for one workspace, not a whole Enterprise organization, so the rules pick no workspace.
 
 | Parameter | Values                                     |
 | --------- | ------------------------------------------ |
@@ -448,8 +475,8 @@ PowerShell finds to #threat-hunting under Hunt Rules (Security Hunt Name contain
 `Hunts.spec.ts` covers: the list under Events, its entry lit, each hunt with its search, schedule,
 who it tells and what its last run found; at phone width, each hunt's schedule and last find under
 its name, in red when its run failed; the empty list and its way to Events; the Events toolbar's
-Hunts list, which opens a hunt, opens on the screen beside the side menu at 768 (left to right and
-right to left, each schedule under its name), and its save locked with why while nothing is
+Hunts list, which opens a hunt, opens whole on the page's body beside the side menu at 768 (left to
+right and right to left, each schedule under its name), and its save locked with why while nothing is
 searched; Save as Hunt saving a scheduled hunt that tells its saver, and its page opening; a hunt's
 page on its search with Show them; a changed search saved from the notice over it, which names the
 search the hunt keeps and starts the hunt's schedule again, and Discard Changes opening the hunt's
@@ -487,7 +514,9 @@ rule's id, as the server stores the relation the form's dropdown sends. `POST
 /detection-rule/retrohunt` answers what the server's statement would: by default, for the week
 (fewer firings over a day, more over a month), 42 firings for three addresses, with what the
 rule's active exceptions kept out; a correlation's YAML as a correlation, each group with what
-happened.
+happened. Every matching event names an address, so `POST /detection-rule/uncounted` (#10547),
+what each rule Detection Rules lists could not count in the last day, answers that none left one
+out.
 
 | Parameter     | Values                                                                                                                                                                                                     |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -602,9 +631,18 @@ INC-48213; two note templates, Containment checklist and Shift hand-over; and nu
 `CASE-` in front, the next number one past the highest case's (`GET /project/:id/numbering`). A new
 project (`?empty=1`) has no fields and no templates. `?casesetup=none` is the busy month with no case
 fields and no templates yet, and `?casesetup=fail` fails the first read of the case fields, and the
-first of the note templates (a 500); the next read answers. Turn on recommended turns on the project's
-traces, network flows and session replays beside its logs, as SecuritySetup does in OneUptime
-Community (no audit log), so the pipeline counts 4 sources after it.
+first of the note templates (a 500); the next read answers. `fail-with-reference` answers each
+failure as a server that could not explain it does, with its reference, and `fail-twice` fails the
+first two reads. `notes-fail-with-reference` and `notes-fail-twice` fail the first read, or the
+first two, of a case's notes the same way, and read the case setup as ever. `notes-more-fail` gives
+the spray case 26 older notes - more than a page of its notes feed - and fails Load more's first
+read the same way; the next answers. `notes-more-pages` gives it 58, three pages, and every read
+answers. `note-post-fail` fails the first note posted on a case the same way, with its reference;
+the next post is saved. `notes-sort-held` gives the spray case 26 older notes, as `notes-more-fail`
+does, and holds the first read of a case's notes oldest first - the sort's - until the spec lets it
+answer (`window.__securityOperationsFixture.releaseHeldNotesRead()`). Turn on recommended
+turns on the project's traces, network flows and session replays beside its logs, as SecuritySetup
+does in OneUptime Community (no audit log), so the pipeline counts 4 sources after it.
 
 `CaseSetup.spec.ts` covers: Custom Fields, Note Templates and Numbering under Settings, after Case
 Statuses, each its own page with its entry lit and its trail; the fields' list; the case's
@@ -622,11 +660,45 @@ and tab name it, and its Edit dialogs say Edit Note Template; with no case field
 card, and the Templates menu offers Create a template; failed reads (`?casesetup=fail`) say why and
 read again with Try again, on the case's page, both settings lists and the Templates menu; on a phone
 the case's card rule meets its edges and its fields start under its title, in both themes; and the
-Overview card in German and the Templates menu in Persian read in that language. Its
+Overview card in German and the Templates menu in Persian read in that language. A case's notes
+feed whose notes did not load (`?casesetup=notes-fail-with-reference`, #7570) says why, what to do
+and its reference under its own heading, in English and Persian at 1280 and 390, with the
+reference's row centred and nothing scrolling sideways, and Try again reads the notes; pressed from
+the keyboard (`notes-fail-twice`), Try again keeps the focus - on Try again after another failure,
+then just before the notes. A Load more that fails (`?casesetup=notes-more-fail`, #7620) says what
+failed, then why, what to do and its reference, over the notes, in English and Persian at 1280
+and 390, with nothing scrolling sideways; dismissed from the keyboard, its banner leaves the focus
+on Load more, whose next press reads the notes. A list's Try again pressed from the keyboard
+(`fail-twice` on the Custom Fields list, #7621) keeps the focus - on Try again after another
+failure, then on the list, just before its rows, with no ring around it; once the focus moves on,
+the list is not focusable, and a click on its words leaves the focus with the page. Its
 screenshots are named `case-custom-fields-*`, `case-custom-fields-settings-*`,
-`case-note-templates-*`, `case-note-template-*`, `case-numbering-*`,
-`case-overview-custom-fields-390-*` and `cases-business-unit-column-1280-light`, beside the other
-screenshots (below).
+`case-note-templates-*`, `case-note-template-*`, `case-notes-fail-*`, `case-notes-more-fail-*`,
+`case-numbering-*`, `case-overview-custom-fields-390-*` and
+`cases-business-unit-column-1280-light`, beside the other screenshots (below).
+
+After a Load more that failed (`notes-more-fail`, #7646), Load more pressed again brings the notes
+and takes the banner away, and a focus on the banner stays in the feed rather than falling to the
+page; on a Persian page, the count by a case's notes heading is in Persian digits, as the count
+over its notes is.
+
+Pressed from the keyboard (`notes-more-fail`, #7706), Load more keeps the focus in the feed while
+it reads, with the page left where it was; its failure gives the focus to the banner, in view and
+with no ring around it, whose Dismiss gives it back to Load more; after the last page the first
+note that page brought has it (#7793) - never the page itself. With pages left
+(`notes-more-pages`), the focus goes back to Load more once the next page is drawn, with the page
+left on the notes that came; after the third page the first of its notes has the focus, ringed,
+with the page left where it was, and the next Tab goes into that note, not back to the first of the
+60 (`case-notes-last-page-focus-*`, in both themes at 1280 and 390). Pressed again while it was out
+of sight, Load more's last page brings its first note just into the window, so the focus is never
+hidden. The feed is focusable only while it holds the focus: a click on a note's words leaves the
+focus with the page, and the next Tab goes on from that note.
+
+A sort pressed just before Load more (`notes-sort-held`, #7707) is never dropped: while the sort's
+notes are on their way, Load more is locked - faded, with the not-allowed cursor, in both themes -
+and reads nothing when pressed; once they are in, it goes on from them, in their order. A focus on
+Load more as the sort locks it waits in the feed - never on the page - and is back on Load more
+once the notes are in (`case-notes-sort-held-1280-*`).
 
 ## Run it
 

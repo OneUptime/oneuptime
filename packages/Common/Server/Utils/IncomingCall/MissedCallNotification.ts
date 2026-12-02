@@ -11,7 +11,6 @@ import NotificationSettingEventType from "../../../Types/NotificationSetting/Not
 import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
 import { SMSMessage } from "../../../Types/SMS/SMS";
 import Timezone from "../../../Types/Timezone";
-import { WhatsAppMessagePayload } from "../../../Types/WhatsApp/WhatsAppMessage";
 import PushNotificationUtil from "../PushNotificationUtil";
 
 /*
@@ -51,12 +50,18 @@ export interface MissedCall {
   incomingCallLogViewLink: string;
 }
 
+/*
+ * No WhatsApp message: WhatsApp delivers only Meta-approved templates and
+ * none is approved for a missed call (Types/WhatsApp/WhatsAppEventTemplates),
+ * so none is handed over and sendUserNotification skips the channel. The
+ * plain body this used to hand over was refused by the notification
+ * service, a failed WhatsApp log each time, and reached nobody (#9715).
+ */
 export interface MissedCallNotificationContent {
   emailEnvelope: EmailEnvelope;
   smsMessage: SMSMessage;
   callRequestMessage: CallRequestMessage;
   pushNotificationMessage: PushNotificationMessage;
-  whatsAppMessage: WhatsAppMessagePayload;
 }
 
 export default class MissedCallNotification {
@@ -212,6 +217,8 @@ export default class MissedCallNotification {
     isOwner: boolean;
     // The recipient's, for the call time. Undefined shows the usual zones.
     timezone?: Timezone | undefined;
+    // The recipient's 12- or 24-hour clock (Types/UserClock), for the same.
+    clockFormat?: string | null | undefined;
   }): MissedCallNotificationContent {
     const call: MissedCall = data.call;
     const callerLabel: string = MissedCallNotification.getCallerLabel(call);
@@ -240,6 +247,7 @@ export default class MissedCallNotification {
         ? OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: call.startedAt,
             timezones: data.timezone ? [data.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(data),
           })
         : "",
       hasAttempts: attemptsShown.length > 0 ? "true" : "false",
@@ -303,21 +311,11 @@ export default class MissedCallNotification {
         requireInteraction: false,
       });
 
-    /*
-     * No WhatsApp template is registered for this event, and
-     * createWhatsAppMessageFromTemplate throws without one. A plain body is
-     * sent instead, as the SLO notifications do.
-     */
-    const whatsAppMessage: WhatsAppMessagePayload = {
-      body: smsMessage.message,
-    };
-
     return {
       emailEnvelope,
       smsMessage,
       callRequestMessage,
       pushNotificationMessage,
-      whatsAppMessage,
     };
   }
 }

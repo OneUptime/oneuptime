@@ -43,6 +43,9 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
   const SUBSCRIPTION_ID: string = "sub_seats_123";
   const ITEM_ID: string = "si_seats_123";
 
+  // The plan price OneUptime put on the item: the project's paymentProviderPlanId.
+  const PLAN_PRICE_ID: string = "price_growth_monthly";
+
   type UnixTimestampFunction = (days: number) => number;
 
   // getSomeDaysAfter goes through PositiveNumber, so it cannot count backwards.
@@ -67,6 +70,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
       getStripeSubscription({
         id: SUBSCRIPTION_ID,
         itemId: ITEM_ID,
+        priceId: PLAN_PRICE_ID,
         status: options.status,
         trialEnd: options.trialEnd,
         quantity: options.quantity,
@@ -152,7 +156,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 1,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("none");
       expectNothingInvoiced();
@@ -165,7 +169,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 1,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(onlyUpdate().items).toEqual([{ id: ITEM_ID, quantity: 2 }]);
     });
@@ -182,7 +186,11 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
           quantity: seats - 1,
         });
 
-        await billingService.changeQuantity(SUBSCRIPTION_ID, seats);
+        await billingService.changeQuantity(
+          SUBSCRIPTION_ID,
+          seats,
+          PLAN_PRICE_ID,
+        );
       }
 
       expect(updateCalls()).toHaveLength(5);
@@ -204,7 +212,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 4,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate()).toEqual(
         expect.objectContaining({
@@ -223,7 +231,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 2,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("none");
       expectNothingInvoiced();
@@ -232,7 +240,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should treat a trialing status as a trial even with no trial_end on it", async () => {
       givenSubscription({ status: "trialing", trialEnd: null, quantity: 2 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("none");
     });
@@ -248,7 +256,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 2,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("none");
     });
@@ -264,7 +272,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 1,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(onlyUpdate()).not.toHaveProperty("trial_end");
       expect(onlyUpdate()).not.toHaveProperty("billing_cycle_anchor");
@@ -275,7 +283,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should prorate an added seat and invoice it straight away", async () => {
       givenSubscription({ status: "active", trialEnd: null, quantity: 1 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(onlyUpdate()).toEqual({
         items: [{ id: ITEM_ID, quantity: 2 }],
@@ -291,7 +299,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 3,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 4);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 4, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("always_invoice");
     });
@@ -299,7 +307,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should invoice the credit for a removed seat straight away", async () => {
       givenSubscription({ status: "active", trialEnd: null, quantity: 5 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 4);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 4, PLAN_PRICE_ID);
 
       expect(onlyUpdate()).toEqual({
         items: [{ id: ITEM_ID, quantity: 4 }],
@@ -310,7 +318,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should invoice a past_due subscription's added seat straight away", async () => {
       givenSubscription({ status: "past_due", trialEnd: null, quantity: 2 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate().proration_behavior).toBe("always_invoice");
     });
@@ -325,7 +333,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
        */
       givenSubscription({ status: "active", trialEnd: null, quantity: 1 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(1);
       expect(mockStripe.subscriptionItems.update).not.toHaveBeenCalled();
@@ -339,7 +347,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
        */
       givenSubscription({ status: "active", trialEnd: null, quantity: 1 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       const items: Array<Stripe.SubscriptionUpdateParams.Item> =
         onlyUpdate().items || [];
@@ -352,7 +360,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should read the subscription it changes", async () => {
       givenSubscription({ status: "active", trialEnd: null, quantity: 1 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith(
         SUBSCRIPTION_ID,
@@ -368,7 +376,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         quantity: 3,
       });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
       expectNothingInvoiced();
@@ -381,7 +389,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
        */
       givenSubscription({ status: "active", trialEnd: null, quantity: 3 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
       expectNothingInvoiced();
@@ -391,7 +399,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
       // Unknown is not the same as equal: the count has to be applied.
       givenSubscription({ status: "active", trialEnd: null });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 3);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 3, PLAN_PRICE_ID);
 
       expect(onlyUpdate().items).toEqual([{ id: ITEM_ID, quantity: 3 }]);
     });
@@ -399,7 +407,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
     it("should not touch a canceled subscription", async () => {
       givenSubscription({ status: "canceled", trialEnd: null, quantity: 1 });
 
-      await billingService.changeQuantity(SUBSCRIPTION_ID, 2);
+      await billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID);
 
       expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
       expectNothingInvoiced();
@@ -412,7 +420,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         getJestMockFunction().mockResolvedValue(null);
 
       await expect(
-        billingService.changeQuantity(SUBSCRIPTION_ID, 2),
+        billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID),
       ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_NOT_FOUND);
 
       expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
@@ -430,7 +438,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
         );
 
       await expect(
-        billingService.changeQuantity(SUBSCRIPTION_ID, 2),
+        billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID),
       ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_ITEM_NOT_FOUND);
 
       expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
@@ -451,7 +459,7 @@ describe("StripeBillingProvider.changeQuantity - seats during and after a trial"
       );
 
       await expect(
-        billingService.changeQuantity(SUBSCRIPTION_ID, 2),
+        billingService.changeQuantity(SUBSCRIPTION_ID, 2, PLAN_PRICE_ID),
       ).rejects.toThrow("Stripe is unavailable");
     });
   });

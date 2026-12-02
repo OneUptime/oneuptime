@@ -14,6 +14,7 @@ import {
   HUNTS_TEST_IDS,
 } from "../../SecurityEvents/Hunts/HuntsCopy";
 import { getHuntViewRoute } from "../../SecurityEvents/Hunts/HuntsModel";
+import { EVENT_PANEL_NOTE } from "../Matches/SecurityCaseMatchesCopy";
 import SecurityCaseEvidence from "Common/Models/DatabaseModels/SecurityCaseEvidence";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -27,6 +28,7 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   item: SecurityCaseEvidence;
@@ -106,7 +108,8 @@ export const SECURITY_CASE_EVENT_EVIDENCE_META_PART_CLASS_NAME: string =
  * A security event kept on the case reads the same way, with a bookmark:
  * what it said, then when it happened, how severe it was, its kind and
  * where it came from, and the hunt that found it - a link to the hunt -
- * as it was named when the event was kept.
+ * or the detection on the case it was matched by (#9622), as each was
+ * named when the event was kept.
  */
 const SecurityCaseEvidenceCell: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -173,7 +176,7 @@ const SecurityCaseEvidenceCell: FunctionComponent<ComponentProps> = (
             eventMetaParts.map((part: string, index: number): ReactElement => {
               return (
                 <React.Fragment key={`${index}-${part}`}>
-                  {index > 0 ? " · " : ""}
+                  {index > 0 ? <InlineSeparator /> : null}
                   <IsolatedText
                     text={part}
                     className={
@@ -207,6 +210,25 @@ const SecurityCaseEvidenceCell: FunctionComponent<ComponentProps> = (
                 </Link>
               ) : (
                 <IsolatedText text={event.hunt.name} />
+              ),
+            }}
+          />
+        </span>
+      ) : (
+        <></>
+      )}
+      {event?.detection ? (
+        <span
+          className="mt-0.5 ps-6 text-xs text-gray-500"
+          data-testid={SECURITY_CASE_EVIDENCE_TEST_IDS.eventDetection}
+        >
+          <TranslatedSentence
+            template={EVENT_PANEL_NOTE}
+            slots={{
+              detection: (
+                <span className="font-medium text-gray-700">
+                  <IsolatedText text={event.detection.name} />
+                </span>
               ),
             }}
           />

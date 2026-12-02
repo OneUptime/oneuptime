@@ -12,7 +12,6 @@ import {
   MAX_TRACE_PERFORMANCE_FIX_REPOSITORIES,
   NO_TRACE_PERFORMANCE_FIX_SUGGESTION,
   PICK_A_REPOSITORY_FOR_THE_FIX_MESSAGE,
-  PICKED_REPOSITORY_NOT_CONNECTED_MESSAGE,
   TRACE_NOT_WORTH_FIXING_MESSAGE,
   TracePerformanceFixOffer,
   TracePerformanceFixSuggestion,
@@ -28,6 +27,7 @@ import {
   parseTracePerformanceFixSuggestion,
   tracePerformanceFixSuggestionToJSON,
 } from "../../../Utils/Suggestions/TracePerformanceFixSuggestion";
+import { PICKED_REPOSITORY_NOT_CONNECTED_MESSAGE } from "../../../Utils/Suggestions/CodeFixRepositoryPick";
 import SpanTreeAnalyzer from "../../../Utils/Traces/SpanTreeAnalyzer";
 import {
   FAST_CLEAN_REQUEST,
@@ -655,6 +655,34 @@ describe("the wire format the trace page reads", () => {
       ).toEqual(done);
     },
   );
+
+  /*
+   * A fix in a task the reader may not read (FinishedFixOutcome.Hidden):
+   * done, with no run to link to - and none read off the wire.
+   */
+  test("a fix hidden from the reader carries no run, through JSON, whatever the wire says", () => {
+    const hidden: TracePerformanceFixSuggestion = {
+      ...suggestion,
+      offer: SuggestionOffer.Done,
+      fixOutcome: FinishedFixOutcome.Hidden,
+      aiRunId: null,
+    };
+
+    expect(
+      parseTracePerformanceFixSuggestion(
+        JSON.parse(
+          JSON.stringify(tracePerformanceFixSuggestionToJSON(hidden)),
+        ) as JSONObject,
+      ),
+    ).toEqual(hidden);
+
+    expect(
+      parseTracePerformanceFixSuggestion({
+        ...(tracePerformanceFixSuggestionToJSON(hidden) as JSONObject),
+        aiRunId: "70000000-0000-4000-8000-000000000010",
+      }),
+    ).toEqual(hidden);
+  });
 
   test.each([
     ["the AI credits are used up", NO_CREDITS],

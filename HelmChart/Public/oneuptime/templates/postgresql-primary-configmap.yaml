@@ -12,5 +12,5 @@ metadata:
     appname: oneuptime
 data:
   postgresql.conf: |
-{{ .Values.postgresql.primary.configuration | indent 4 }}
+{{ include "oneuptime.postgresql.configuration" . | indent 4 }}
 {{- end }}

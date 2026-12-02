@@ -3,6 +3,8 @@ import useTranslateValue from "../../Utils/Translation";
 import TableColumnsToCsv from "../../Utils/TableColumnsToCsv";
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import { ActionMenuGroup } from "../ActionButton/ActionMenuGroup";
+import RowActionDialogs from "../ActionButton/RowActionDialogs";
+import RowActionsStore from "../ActionButton/RowActionsStore";
 import { ButtonStyleType } from "../Button/Button";
 import BulkUpdateForm, {
   BulkActionButtonSchema,
@@ -15,6 +17,7 @@ import TableEmptyState, {
 } from "./TableEmptyState";
 import { EmptyMessageParts, getEmptyTableTitle } from "./EmptyTableMessage";
 import {
+  TABLE_RETRY_BUTTON_TEST_ID,
   getFilteredEmptyStateProps,
   getLoadErrorStateProps,
   getMessageEmptyStateParts,
@@ -53,6 +56,7 @@ import {
   getTableFooterClassName,
 } from "./TableLayout";
 import useTableScrollState, {
+  TABLE_SETTLING_ATTRIBUTE,
   TableCannotFit,
   TableScrollState,
   TableScrollStateHold,
@@ -60,7 +64,11 @@ import useTableScrollState, {
 } from "./useTableScrollState";
 import { revealFromStickyEnd } from "./TableStickyEndFocus";
 import { DrawnTableColumns, getDrawnTableColumns } from "./FoldedColumns";
-import { TABLE_NARROW_BELOW_WIDTH_IN_PX, TableFitStep } from "./TableFit";
+import {
+  TABLE_NARROW_BELOW_WIDTH_IN_PX,
+  TableFitStep,
+  isTableSkeletonDrawnAsCards,
+} from "./TableFit";
 import useTableFit, { UseTableFitResult } from "./useTableFit";
 import useTableBoxWidth, { TableBoxWidth } from "./useTableBoxWidth";
 import useIsBelowWidth, {
@@ -105,6 +113,17 @@ import {
   useDragAndDrop,
 } from "../DragAndDrop/DragAndDropLoader";
 
+/*
+ * How a table's rows are drawn while they settle (useTableScrollState's
+ * isSettling): see-through at once - no fade out, which would show the rows
+ * as they came for its length - and out of the pointer's way.
+ */
+export const TABLE_SETTLING_STYLE: React.CSSProperties = {
+  opacity: 0,
+  transition: "none",
+  pointerEvents: "none",
+};
+
 export interface BulkActionProps<T extends GenericObject> {
   buttons: Array<BulkActionButtonSchema<T>>;
   /*
@@ -125,6 +144,13 @@ export interface ComponentProps<T extends GenericObject> {
   data: Array<T>;
   /** Optional row attributes and navigation, shared by desktop and mobile rows. */
   getRowProps?: ((item: T) => React.HTMLAttributes<HTMLElement>) | undefined;
+  /*
+   * A line about a row drawn across its whole width, under its cells -
+   * on a phone, in its card above its buttons - or null for none: a
+   * sentence a column is too narrow to hold, such as OneUptime AI's
+   * verdict on a finding (TableRow, TABLE_ROW_NOTE_CELL_CLASS_NAME).
+   */
+  getRowNote?: ((item: T) => ReactElement | null) | undefined;
   id: string;
   columns: Columns<T>;
   className?: string;
@@ -138,6 +164,11 @@ export interface ComponentProps<T extends GenericObject> {
    * bound and pagination switches to a prev/next-only UI.
    */
   hasMore?: boolean | undefined;
+  /*
+   * Optional. Forwarded to Pagination: the count stopped at a cap, and
+   * totalItemsCount is that cap ("of 10,000+").
+   */
+  isCountCapped?: boolean | undefined;
   /** Page sizes offered by the shared ModelTable-style footer. */
   itemsOnPageOptions?: Array<number> | undefined;
   /** Optional stable id for consumers that need to target this footer. */
@@ -327,6 +358,16 @@ const Table: TableFunction = <T extends GenericObject>(
   // The box the rows scroll sideways in, when they are wider than it.
   const scrollBoxRef: React.RefObject<HTMLDivElement> =
     useRef<HTMLDivElement>(null);
+  // The whole table, and the failed load's block with its Try again.
+  const regionRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const loadErrorRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  /*
+   * Whether the table holds the focus for Try again (tryAgain): only then
+   * is it focusable, and drawn without a ring.
+   */
+  const [isHoldingFocus, setIsHoldingFocus] = useState<boolean>(false);
   const [dragColumnWidths, setDragColumnWidths] =
     useState<Array<number> | null>(null);
   /*
@@ -337,6 +378,18 @@ const Table: TableFunction = <T extends GenericObject>(
     Boolean(props.enableDragAndDrop),
   );
   const [bulkSelectedItems, setBulkSelectedItems] = useState<Array<T>>([]);
+
+  /*
+   * What the rows' actions have open - an action's question, an error, the
+   * ⋯ menu - kept here by each row's key rather than by the rows
+   * (RowActionsStore), and the dialogs drawn here, outside them
+   * (RowActionDialogs): the table draws every row again when it changes how
+   * it fits - a phone turned sideways, a window resized across 768px - and
+   * a question a row kept itself was gone without an answer (#9513).
+   */
+  const [rowActionsStore] = useState<RowActionsStore<T>>(() => {
+    return new RowActionsStore<T>();
+  });
 
   /*
    * Where the band over a phone's cards draws the Bulk Actions line
@@ -401,6 +454,23 @@ const Table: TableFunction = <T extends GenericObject>(
   // Each row a card of its column names over their values.
   const isMobile: boolean = fit.step === TableFitStep.Cards;
   const isFolded: boolean = fit.step !== TableFitStep.Rows;
+
+  /*
+   * What is drawn: cards where the rows are cards, and - while the first
+   * page loads, in a box too narrow for rows that has not measured any yet -
+   * placeholders shaped as cards (TableFit's isTableSkeletonDrawnAsCards):
+   * on a first visit at a tablet's width the placeholders were rows, then
+   * the list turned into cards once its first rows were measured.
+   */
+  const isFirstPageLoading: boolean =
+    props.isLoading && props.data.length === 0;
+  const isDrawnAsCards: boolean =
+    isMobile ||
+    (isFirstPageLoading &&
+      isTableSkeletonDrawnAsCards({
+        step: fit.step,
+        boxWidth: boxWidth,
+      }));
 
   useEffect(() => {
     if (props.bulkSelectedItems) {
@@ -553,7 +623,7 @@ const Table: TableFunction = <T extends GenericObject>(
   const densityOwnerId: string = `${columnWidthsScope}-density`;
 
   useLayoutEffect(() => {
-    if (!setCardMenuItem || isMobile) {
+    if (!setCardMenuItem || isDrawnAsCards) {
       return undefined;
     }
 
@@ -581,7 +651,7 @@ const Table: TableFunction = <T extends GenericObject>(
     return () => {
       setCardMenuItem(densityOwnerId, null);
     };
-  }, [setCardMenuItem, isMobile, density, densityOwnerId]);
+  }, [setCardMenuItem, isDrawnAsCards, density, densityOwnerId]);
 
   /*
    * The rule for the column being dragged, written straight onto the page
@@ -644,7 +714,7 @@ const Table: TableFunction = <T extends GenericObject>(
      * without what the last reading wrote on them (a name set free): they
      * are read again in that same commit, before the page is painted.
      */
-    watch: [isMobile, props.data, drawnColumns.length, dragAndDrop],
+    watch: [isDrawnAsCards, props.data, drawnColumns.length, dragAndDrop],
     hold: scrollStateHold,
     // Too wide even given way: folded, then as cards (TableFit).
     onCannotFit: onCannotFit,
@@ -755,6 +825,24 @@ const Table: TableFunction = <T extends GenericObject>(
     });
   };
 
+  /*
+   * The sized columns' rules changed while no edge is dragged - Reset
+   * column widths, a column given back with Delete: the table measures
+   * itself again at once, before the page is painted (SizedColumnsStyle's
+   * onRulesChange), rather than on the next frame. Its values were held at
+   * the widths the last measuring gave them; drawn so for a frame, a table
+   * whose columns were reset ran past its card before it fitted it again.
+   * A drag's own end measures again once the width it kept is drawn
+   * (onColumnResizeEnd).
+   */
+  const onSizedColumnsRulesChange: () => void = (): void => {
+    if (scrollStateHold.isHeldRef.current) {
+      return;
+    }
+
+    scrollStateHold.remeasureRef.current?.();
+  };
+
   // The rows scroll by the box's class now: the drag's own scroll is let go.
   useLayoutEffect(() => {
     if (scrollState.isOverflowing && !scrollStateHold.isHeldRef.current) {
@@ -787,6 +875,74 @@ const Table: TableFunction = <T extends GenericObject>(
    * ones, on a refetch that failed) give way to it.
    */
   const isLoadError: boolean = !props.isLoading && Boolean(props.error);
+
+  /*
+   * Try again gives way to the loading rows, which hold nothing to focus: a
+   * focus left on it fell to the page, and the next Tab started again from
+   * the top of the page. The table holds it instead while the rows load
+   * again - once they are drawn, the next Tab reaches the first control in
+   * the table - and hands it back to Try again if they fail once more
+   * (below). A focus that was not on the failed load's block is left where
+   * it is. Not moved into view: the table is where the reader already is.
+   *
+   * The table is focusable only while it holds the focus (isHoldingFocus).
+   * Focusable for good, it would take every click on its rows' words, and
+   * in Chromium the next Tab would then start over at its top rather than
+   * after what was clicked.
+   */
+  const tryAgain: () => void = (): void => {
+    const region: HTMLDivElement | null = regionRef.current;
+    const failure: HTMLDivElement | null = loadErrorRef.current;
+
+    if (region && failure && failure.contains(document.activeElement)) {
+      // Focusable at once: the focus moves before Try again is taken away.
+      region.tabIndex = -1;
+      region.focus({ preventScroll: true });
+      setIsHoldingFocus(true);
+    }
+
+    props.onRefreshClick?.();
+  };
+
+  /*
+   * The focus moved on from the table, which is not focusable again until
+   * the next Try again. A window that loses the focus keeps the table as
+   * its focused element, to give the focus back to when it is in front
+   * again: the table stays focusable then.
+   */
+  const onRegionBlur: (event: React.FocusEvent<HTMLDivElement>) => void = (
+    event: React.FocusEvent<HTMLDivElement>,
+  ): void => {
+    const region: HTMLDivElement = event.currentTarget;
+
+    if (event.target === region && document.activeElement !== region) {
+      setIsHoldingFocus(false);
+    }
+  };
+
+  /*
+   * The rows failed to load once more while the table held the focus: it
+   * goes back to Try again - not to the copy button of the reference the
+   * explanation above it may hold - so trying once more is one key away. A
+   * layout effect, so it runs as the failure is drawn: a passive one can
+   * wait for the next task on a busy page, and run only after the next
+   * press of Try again has given the focus to the table - then it would
+   * put the focus on the Try again that press was taking away, and the
+   * focus would fall to the page.
+   */
+  useLayoutEffect(() => {
+    const region: HTMLDivElement | null = regionRef.current;
+
+    if (!isLoadError || !region || document.activeElement !== region) {
+      return;
+    }
+
+    loadErrorRef.current
+      ?.querySelector<HTMLElement>(
+        `[data-testid="${TABLE_RETRY_BUTTON_TEST_ID}"]`,
+      )
+      ?.focus();
+  }, [isLoadError]);
 
   /*
    * Nothing to page through: the empty state already says there is nothing,
@@ -912,6 +1068,7 @@ const Table: TableFunction = <T extends GenericObject>(
   const getLoadErrorElement: GetReactElementFunction = (): ReactElement => {
     return (
       <div
+        ref={loadErrorRef}
         className={stateBlockClassName}
         data-testid={`${props.id}-load-error`}
       >
@@ -919,7 +1076,7 @@ const Table: TableFunction = <T extends GenericObject>(
           {...getLoadErrorStateProps({
             pluralLabel: props.pluralLabel,
             error: props.error,
-            onRetry: props.onRefreshClick,
+            onRetry: props.onRefreshClick ? tryAgain : undefined,
             translate: translate,
             translator: translator,
           })}
@@ -929,14 +1086,14 @@ const Table: TableFunction = <T extends GenericObject>(
   };
 
   const getTablebody: GetReactElementFunction = (): ReactElement => {
-    if (props.isLoading && props.data.length === 0) {
+    if (isFirstPageLoading) {
       return (
         <TableSkeletonRows
           columns={drawnColumns}
           enableDragAndDrop={props.enableDragAndDrop}
           isBulkActionsEnabled={isBulkActionsEnabled}
           itemsOnPage={props.itemsOnPage}
-          isMobile={isMobile}
+          isMobile={isDrawnAsCards}
           isPhone={isPhone}
           isOverflowing={scrollState.isOverflowing}
           hasEndFiller={hasEndFiller}
@@ -963,6 +1120,7 @@ const Table: TableFunction = <T extends GenericObject>(
         id={`${props.id}-body`}
         data={props.data}
         getRowProps={props.getRowProps}
+        getRowNote={props.getRowNote}
         columns={drawnColumns}
         areColumnsFolded={areColumnsFolded}
         columnsInView={columnsInView}
@@ -1014,6 +1172,7 @@ const Table: TableFunction = <T extends GenericObject>(
         bulkItemToString={props.bulkItemToString}
         isMobile={isMobile}
         isPhone={isPhone}
+        rowActionsStore={rowActionsStore}
       />
     );
 
@@ -1125,7 +1284,21 @@ const Table: TableFunction = <T extends GenericObject>(
   };
 
   return (
-    <div className={props.className}>
+    /*
+     * While it holds the focus for Try again (tryAgain), focusable and
+     * without a ring - Chromium would draw its own round the whole table.
+     * Its class is the page's own the rest of the time.
+     */
+    <div
+      ref={regionRef}
+      className={
+        isHoldingFocus
+          ? [props.className, "focus:outline-none"].filter(Boolean).join(" ")
+          : props.className
+      }
+      tabIndex={isHoldingFocus ? -1 : undefined}
+      onBlur={onRegionBlur}
+    >
       <FilterViewer
         id={`${props.id}-filter`}
         showFilterModal={props.showFilterModal || false}
@@ -1226,15 +1399,31 @@ const Table: TableFunction = <T extends GenericObject>(
          * the <table> because a <div> cannot legally wrap a <tbody> inside
          * one.
          */}
+        {/*
+         * Not shown while its rows settle: drawn before the page had their
+         * rules or its fonts, they are measured again a frame later and
+         * fold, become cards or scroll then (useTableScrollState's
+         * isSettling) - shown already fitted, fading in, rather than
+         * running past the card first. Hidden by its own style, not a
+         * class: the rule of a class the page has not used yet is written
+         * only after the commit that draws it. See-through, with no fade
+         * out and no pointer (TABLE_SETTLING_STYLE): its rows and their
+         * words are where they are, for the measuring and for anything that
+         * reads them, for the frame or two they settle in.
+         */}
         <div
           data-testid="table-content"
+          {...(scrollState.isSettling
+            ? { [TABLE_SETTLING_ATTRIBUTE]: "true" }
+            : {})}
+          style={scrollState.isSettling ? TABLE_SETTLING_STYLE : undefined}
           className={
             isRefetchingWithData
               ? "opacity-60 pointer-events-none transition-opacity duration-150"
               : "transition-opacity duration-150"
           }
         >
-          {isMobile ? (
+          {isDrawnAsCards ? (
             /*
              * Cards: each row a card of its column names over their
              * values, under a band that does what the header row does -
@@ -1275,6 +1464,7 @@ const Table: TableFunction = <T extends GenericObject>(
                     store={columnWidths.store}
                     scope={columnWidthsScope}
                     columns={resizableColumns}
+                    onRulesChange={onSizedColumnsRulesChange}
                   />
                   <style
                     ref={dragStyleRef}
@@ -1358,6 +1548,7 @@ const Table: TableFunction = <T extends GenericObject>(
             currentPageNumber={props.currentPageNumber}
             totalItemsCount={props.totalItemsCount}
             hasMore={props.hasMore}
+            isCountCapped={props.isCountCapped}
             itemsOnCurrentPage={props.data.length}
             itemsOnPage={props.itemsOnPage}
             itemsOnPageOptions={props.itemsOnPageOptions}
@@ -1370,6 +1561,11 @@ const Table: TableFunction = <T extends GenericObject>(
           />
         )}
       </div>
+      {/*
+       * The rows' dialogs, over the page: drawn here, whatever the rows are
+       * drawn as - rows or cards, or not at all while they load again.
+       */}
+      <RowActionDialogs<T> store={rowActionsStore} />
     </div>
   );
 };

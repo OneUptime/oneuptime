@@ -22,6 +22,7 @@ import OneUptimeApiService, {
   OneUptimeApiError,
 } from "../Services/OneUptimeApiService";
 import { LIST_DEFAULT_LIMIT } from "../Config/ServerConfig";
+import { isDocsTool, handleDocsTool } from "../Tools/DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
   isHelperTool,
@@ -32,7 +33,17 @@ import {
   isPublicStatusPageTool,
   handlePublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
-import { isWorkflowTool, handleWorkflowTool } from "../Tools/WorkflowTools";
+import {
+  generateWorkflowTools,
+  isWorkflowTool,
+  handleWorkflowTool,
+} from "../Tools/WorkflowTools";
+import {
+  applyWritePolicy,
+  getServerWritePolicy,
+  getWritePolicyRefusal,
+  WritePolicy,
+} from "../Tools/ToolGenerator";
 import { sanitizeToolName } from "../Tools/SchemaConverter";
 import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
 import McpCredentialUtil, {
@@ -40,7 +51,23 @@ import McpCredentialUtil, {
   McpCredentialInput,
 } from "../Types/McpCredential";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import {
+  ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
+  ASKS_IN_EVERY_MODE_SUGGESTION,
+} from "Common/Types/AI/AIDataSecurityActions";
+import FieldsLeftOut from "Common/Types/API/FieldsLeftOut";
+import Headers from "Common/Types/API/Headers";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import {
+  DeleteChoice,
+  DeleteChoiceError,
+  DeleteChoiceWay,
+  getDeleteChoiceWays,
+  isRefusedForDeleteChoices,
+  readDeleteChoices,
+} from "Common/Utils/DeveloperDocs/DeleteChoices";
 
 /*
  * Result shape for MCP tools/call responses. The index signature keeps the
@@ -76,10 +103,13 @@ export function registerToolHandlers(
   mcpServer: McpServer,
   tools: McpToolInfo[],
   credential: McpCredentialInput,
+  listedTools?: McpToolInfo[] | undefined,
 ): void {
+  const toolsForListing: McpToolInfo[] = listedTools ?? tools;
+
   // Register list tools handler
   mcpServer.server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return handleListTools(tools);
+    return handleListTools(toolsForListing);
   });
 
   // Register call tool handler
@@ -90,7 +120,9 @@ export function registerToolHandlers(
     },
   );
 
-  logger.debug(`Registered handlers for ${tools.length} tools`);
+  logger.debug(
+    `Registered handlers for ${tools.length} callable tools (${toolsForListing.length} listed)`,
+  );
 }
 
 /**
@@ -177,10 +209,12 @@ function buildErrorResult(
     if (error.details !== undefined && error.details !== null) {
       payload["details"] = error.details as JSONValue;
     }
-    payload["suggestion"] = getSuggestionForStatusCode(
-      error.statusCode,
-      McpCredentialUtil.isOAuth(credential),
-    );
+    payload["suggestion"] =
+      suggestion ||
+      getSuggestionForStatusCode(
+        error.statusCode,
+        McpCredentialUtil.isOAuth(credential),
+      );
   } else {
     payload["suggestion"] =
       suggestion ||
@@ -198,6 +232,108 @@ function buildErrorResult(
     isError: true,
   };
   return result;
+}
+
+/*
+ * What to try next when a delete was refused for what it says besides the
+ * record (Common/Utils/DeveloperDocs/DeleteChoices.ts, #9949): a choice the
+ * call gave that the server would refuse (a DeleteChoiceError, before any
+ * request), or none where OneUptime needs one - the API's refusal names what
+ * depends on the record, and the choice as the API takes it
+ * (miscDataProps.workflowsRunAs), which no tool input is called. Says how in
+ * the tool's own inputs, and to ask the user: the choice changes what
+ * depends on the record, so an agent never picks it alone. Undefined for
+ * any other error, which the default suggestion covers.
+ */
+export function getDeleteChoicesSuggestion(data: {
+  tool: McpToolInfo | undefined;
+  args: Record<string, unknown>;
+  error: unknown;
+}): string | undefined {
+  const tool: McpToolInfo | undefined = data.tool;
+
+  if (
+    !tool ||
+    tool.operation !== OneUptimeOperation.Delete ||
+    getDeleteChoiceWays(tool.tableName).length === 0
+  ) {
+    return undefined;
+  }
+
+  if (data.error instanceof DeleteChoiceError) {
+    return `Nothing was deleted. Fix what the error names and call ${tool.name} again, with what the user chose: ask them if they have not said.`;
+  }
+
+  if (
+    !(data.error instanceof OneUptimeApiError) ||
+    !isRefusedForDeleteChoices({
+      tableName: tool.tableName,
+      refusal: data.error.message,
+      sent: sentDeleteChoices(tool.tableName, data.args),
+    })
+  ) {
+    return undefined;
+  }
+
+  const ways: Array<string> = getDeleteChoiceWays(tool.tableName).map(
+    (way: DeleteChoiceWay): string => {
+      const withIt: Array<string> = way.with.map(
+        (companion: DeleteChoice): string => {
+          return companion.relatedTableName
+            ? `${companion.key} set to an ID`
+            : companion.key;
+        },
+      );
+
+      return `${way.key} set to "${way.value}"${withIt.length > 0 ? ` and ${withIt.join(" and ")}` : ""}`;
+    },
+  );
+
+  return `Nothing was deleted: the error names what depends on it. Ask the user which they want, then call ${tool.name} again with ${ways.join(", or with ")}. Do not choose for them.`;
+}
+
+/*
+ * What to try next when a change was refused because OneUptime asks a
+ * person before it in every mode: a Data Security action the API refused
+ * (#10378), or a record's write this server refused before sending it,
+ * since it makes the same change (Tools/AlwaysAskWrites, #11177). Not
+ * again, and not another way - the person makes it in OneUptime, on the
+ * page the refusal names. Undefined for every other error.
+ *
+ * The API's refusal reaches here inside the words every failed request is
+ * wrapped in - "API request failed: 403 - " and then the API's message
+ * (OneUptimeApiService) - so the refusal is read after them, never only at
+ * the very start, where it never is for an action the API refused.
+ */
+const API_FAILURE_WRAPPER: RegExp = /^API request failed: \d+ - /;
+
+export function getAsksAPersonSuggestion(error: unknown): string | undefined {
+  const message: string = error instanceof Error ? error.message : "";
+
+  return message
+    .replace(API_FAILURE_WRAPPER, "")
+    .startsWith(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX)
+    ? ASKS_IN_EVERY_MODE_SUGGESTION
+    : undefined;
+}
+
+// What a delete's inputs said besides the record: {} when nothing, or what could not be read.
+function sentDeleteChoices(
+  tableName: string,
+  args: Record<string, unknown>,
+): JSONObject {
+  try {
+    return readDeleteChoices({
+      tableName,
+      given: args,
+      deletedId: typeof args["id"] === "string" ? args["id"] : undefined,
+      nameOf: (key: string): string => {
+        return key;
+      },
+    });
+  } catch {
+    return {};
+  }
 }
 
 /*
@@ -224,11 +360,11 @@ function getSuggestionForStatusCode(
      * subscription, or a balance to add. Retrying cannot help.
      */
     case 402:
-      return "The project's billing does not allow this, and the error says why: a plan the project is not on, an unpaid subscription, or a balance to add. Do not retry: ask a project owner to resolve it in Project Settings > Billing and Invoices > Billing.";
+      return "The project's billing does not allow this, and the error says why: a plan the project is not on, an unpaid subscription, or a balance to add. Do not retry: ask a Project Owner to resolve it in Project Settings > Billing and Invoices > Billing.";
     case 403:
       return isOAuth
-        ? "The signed-in user lacks permission for this operation in this project. Ask a project admin to grant their team the relevant permission."
-        : "The API key lacks permission for this operation. Ask a project admin to grant the relevant permission to the key.";
+        ? "The signed-in user lacks permission for this operation in this project. Ask a Project Admin to grant their team the relevant permission."
+        : "The API key lacks permission for this operation. Ask a Project Admin to grant the relevant permission to the key.";
     case 404:
       return "The resource was not found. Use the corresponding list tool to find valid IDs.";
     case 429:
@@ -242,6 +378,84 @@ function getSuggestionForStatusCode(
  * Handle tool call request
  */
 async function handleCallTool(
+  request: CallToolRequest,
+  tools: McpToolInfo[],
+  credential: McpCredential,
+): Promise<ToolCallResult> {
+  const { name } = request.params;
+  const startNs: bigint = process.hrtime.bigint();
+  const isKnownTool: boolean =
+    isHelperTool(name) ||
+    isPublicStatusPageTool(name) ||
+    isDocsTool(name) ||
+    isWorkflowTool(name) ||
+    tools.some((t: McpToolInfo): boolean => {
+      return t.name === name;
+    });
+  const metricToolName: string = isKnownTool ? name : "unknown";
+
+  const recordToolMetric: (outcome: "success" | "error" | "refused") => void = (
+    outcome: "success" | "error" | "refused",
+  ): void => {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+      const attrs: Record<string, string> = {
+        "mcp.tool.name": metricToolName,
+        outcome,
+      };
+      if (typeof AppMetrics.getMcpToolCallCounter === "function") {
+        AppMetrics.getMcpToolCallCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getMcpToolCallDuration === "function") {
+        AppMetrics.getMcpToolCallDuration().record(
+          Number(process.hrtime.bigint() - startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never disrupt MCP tool execution.
+    }
+  };
+
+  return Telemetry.startActiveSpan<Promise<ToolCallResult>>({
+    name: `mcp.tool ${metricToolName}`,
+    options: {
+      attributes: {
+        "mcp.tool.name": metricToolName,
+      },
+    },
+    fn: async (span: Span): Promise<ToolCallResult> => {
+      try {
+        const result: ToolCallResult = await executeCallTool(
+          request,
+          tools,
+          credential,
+        );
+        const outcome: "success" | "refused" = result.isError
+          ? "refused"
+          : "success";
+        recordToolMetric(outcome);
+        span.setAttribute("mcp.tool.outcome", outcome);
+        span.setStatus({ code: SpanStatusCode.OK });
+        return result;
+      } catch (err) {
+        recordToolMetric("error");
+        span.setAttribute("mcp.tool.outcome", "error");
+        Telemetry.recordExceptionOnSpan({ span, exception: err });
+        throw err;
+      } finally {
+        Telemetry.endSpan(span);
+      }
+    },
+  });
+}
+
+async function executeCallTool(
   request: CallToolRequest,
   tools: McpToolInfo[],
   credential: McpCredential,
@@ -284,6 +498,7 @@ async function handleCallTool(
           return (
             !isHelperTool(t.name) &&
             !isPublicStatusPageTool(t.name) &&
+            !isDocsTool(t.name) &&
             !isWorkflowTool(t.name)
           );
         }),
@@ -298,8 +513,52 @@ async function handleCallTool(
       return textToToolResult(responseText);
     }
 
-    // Workflow tools (acknowledge/resolve/notes/whoami) require an API key or a sign-in
+    // Check if this is a built-in docs search/read tool (doesn't require API key)
+    if (isDocsTool(name)) {
+      logger.debug(`Executing docs tool: ${name}`);
+      const responseText: string = await handleDocsTool(name, args);
+      return textToToolResult(responseText);
+    }
+
+    // Workflow tools (acknowledge/resolve/notes/whoami/setup/data-security) require an API key or a sign-in
     if (isWorkflowTool(name)) {
+      /*
+       * A workflow tool is found by its name in every definition there is,
+       * so one the server's write policy took off the list (MCP_READ_ONLY,
+       * MCP_ALLOW_DESTRUCTIVE) — or one excluded by an explicit `?toolsets=`
+       * filter — must not run when a client calls it by name.
+       */
+      if (
+        !tools.some((offered: McpToolInfo): boolean => {
+          return offered.name === name;
+        })
+      ) {
+        const policy: WritePolicy = getServerWritePolicy();
+        const wfTool: McpToolInfo | undefined = generateWorkflowTools().find(
+          (candidate: McpToolInfo): boolean => {
+            return candidate.name === name;
+          },
+        );
+        const removedByWritePolicy: boolean =
+          wfTool !== undefined &&
+          applyWritePolicy([wfTool], policy).length === 0;
+
+        if (removedByWritePolicy) {
+          return buildErrorResult(
+            name,
+            new Error(getWritePolicyRefusal(policy)),
+            credential,
+            // Nothing is wrong with the arguments, so the default would mislead.
+            "Do not retry this tool: it is turned off on this server. The tools it lists still work.",
+          );
+        }
+
+        throw new McpError(
+          ErrorCode.MethodNotFound,
+          `Tool '${name}' is not enabled in the requested toolsets. Connect with ?toolsets=all or include the toolset for this tool.`,
+        );
+      }
+
       logger.debug(`Executing workflow tool: ${name}`);
       if (!McpCredentialUtil.isPresent(credential)) {
         return buildErrorResult(
@@ -361,6 +620,9 @@ async function handleCallTool(
       }
     }
 
+    // What a create left out because only OneUptime writes it (#10136).
+    let fieldsLeftOut: Array<string> = [];
+
     // Execute the OneUptime operation with this request's credential
     const result: unknown = await OneUptimeApiService.executeOperation(
       tool.tableName,
@@ -369,6 +631,10 @@ async function handleCallTool(
       tool.apiPath || "",
       args as OneUptimeToolCallArgs,
       credential,
+      (headers: Headers): void => {
+        fieldsLeftOut = FieldsLeftOut.fromHeaders(headers);
+      },
+      tool.name,
     );
 
     // Format the response
@@ -376,6 +642,7 @@ async function handleCallTool(
       tool,
       result,
       args as OneUptimeToolCallArgs,
+      fieldsLeftOut,
     );
 
     return toToolResult(envelope);
@@ -388,7 +655,25 @@ async function handleCallTool(
     }
 
     // Execution errors are returned in-band so the agent can self-correct
-    return buildErrorResult(name, error, credential);
+    return buildErrorResult(
+      name,
+      error,
+      credential,
+      /*
+       * A Data Security action that asks a person in every mode, refused
+       * here (#10378): never retried, and the person sent to OneUptime.
+       * A delete refused for what it says besides the record says how in
+       * its inputs.
+       */
+      getAsksAPersonSuggestion(error) ||
+        getDeleteChoicesSuggestion({
+          tool: tools.find((each: McpToolInfo): boolean => {
+            return each.name === name;
+          }),
+          args,
+          error,
+        }),
+    );
   }
 }
 
@@ -399,6 +684,8 @@ export function formatToolResponse(
   tool: McpToolInfo,
   result: unknown,
   args: OneUptimeToolCallArgs,
+  // What a create left out because only OneUptime writes it (#10136).
+  fieldsLeftOut: Array<string> = [],
 ): JSONObject {
   const operation: OneUptimeOperation = tool.operation;
   const modelName: string = tool.singularName;
@@ -406,7 +693,7 @@ export function formatToolResponse(
 
   switch (operation) {
     case OneUptimeOperation.Create:
-      return formatCreateResponse(modelName, result);
+      return formatCreateResponse(modelName, result, fieldsLeftOut);
 
     case OneUptimeOperation.Read:
       return formatReadResponse(tool, result, args.id);
@@ -432,12 +719,28 @@ export function formatToolResponse(
   }
 }
 
-function formatCreateResponse(modelName: string, result: unknown): JSONObject {
+/*
+ * A create that left out a field only OneUptime writes - as a copy of a
+ * record read before carries one - says so (#10136): the fields, and a note
+ * in its message, so an agent that copied a record knows the new one has
+ * OneUptime's values of them. A create that left nothing out answers as it
+ * always did.
+ */
+function formatCreateResponse(
+  modelName: string,
+  result: unknown,
+  fieldsLeftOut: Array<string> = [],
+): JSONObject {
+  const note: string | null = FieldsLeftOut.getNote(fieldsLeftOut);
+
   return {
     success: true,
     operation: "create",
     resourceType: modelName,
-    message: `Successfully created ${modelName}`,
+    message: note
+      ? `Successfully created ${modelName}. ${note}`
+      : `Successfully created ${modelName}`,
+    ...(note ? { fieldsLeftOut: fieldsLeftOut } : {}),
     data: result as JSONValue,
   } as JSONObject;
 }
@@ -465,7 +768,7 @@ function formatReadResponse(
     resourceType: modelName,
     resourceId: id ?? null,
     error: `${modelName} not found with ID: ${id}`,
-    suggestion: `Use list_${sanitizeToolName(tool.pluralName)} to find valid IDs`,
+    suggestion: `Use list_${sanitizeToolName(tool.apiPluralName || tool.pluralName)} to find valid IDs`,
   } as JSONObject;
 }
 
@@ -538,7 +841,7 @@ function formatUpdateResponse(
     resourceType: tool.singularName,
     resourceId: id ?? null,
     message: `Successfully updated ${tool.singularName} (ID: ${id}).`,
-    note: `Use get_${sanitizeToolName(tool.singularName)} with this id to see the updated record.`,
+    note: `Use get_${sanitizeToolName(tool.apiSingularName || tool.singularName)} with this id to see the updated record.`,
   } as JSONObject;
 }
 

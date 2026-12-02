@@ -1,8 +1,28 @@
 import {
+  UserOverrideFormTeamLimit,
   getUserOverrideFormFields,
+  getUserOverrideFormTeamLimitKey,
   prepareUserOverrideForCreate,
   readUserOverridePeople,
 } from "../UserOverrides/UserOverrideForm";
+import {
+  UserOverrideTeamLimit,
+  getUserOverrideTeamHint,
+  getUserOverrideTeamLimit,
+} from "../UserOverrides/UserOverrideTeamLimit";
+import useUserOverrideTeamPeople, {
+  UserOverrideTeamPeople,
+} from "../UserOverrides/UseUserOverrideTeamPeople";
+import { ModelAction } from "Common/UI/Utils/PermissionGate";
+import {
+  UserOverrideEditTarget,
+  toUserOverrideEditTarget,
+} from "../UserOverrides/UserOverrideFormModal";
+import {
+  getUserOverrideOverlapKey,
+  getUserOverrideSkipCandidates,
+} from "../UserOverrides/UserOverrideOverlapCheck";
+import UserOverrideOverlapNotice from "../UserOverrides/UserOverrideOverlapNotice";
 import {
   UserOverridePolicy,
   addUserOverrideOnPolicies,
@@ -11,6 +31,7 @@ import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDut
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
 import { CategoryCheckboxOption } from "Common/UI/Components/CategoryCheckbox/CategoryCheckboxTypes";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -20,6 +41,19 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
+import { useSharedNameFacts } from "Common/UI/Utils/SharedNameFactsReads";
+import {
+  SharedNameFacts,
+  SharedNameMark,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "Common/UI/Utils/SharedNameOptions";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+} from "Common/UI/Components/Dropdown/SharedNameOptionLines";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -44,9 +78,9 @@ import React, {
  *
  * The override applies to every on-call policy (none is named): somebody on
  * holiday is away from all of them. It is listed with the others under
- * On-Call Duty > Advanced > User Overrides, where it can be deleted to bring
- * them back early. Advanced is a folded section of that menu, so the way
- * there names it. So it takes a permission to add overrides over the whole
+ * On-Call > Schedules > User Overrides, where it can be deleted to bring
+ * them back early. The way there names the section it is in, as a menu
+ * path does (#9701 moved it there from the folded Advanced section). So it takes a permission to add overrides over the whole
  * project (GlobalUserOverrideLock).
  *
  * A reader whose permission covers only some policies is handed the
@@ -63,6 +97,14 @@ import React, {
  * somebody the form will not skip. The description says only what the
  * fields do not: how far it reaches, what happens when it ends, and how to
  * end it early. It is true whoever covers.
+ *
+ * Under Ends it says, as the times are picked, what they overlap (issue
+ * #7898), as Add User Override does (UserOverrideOverlapNotice): another
+ * override of the same person in the same scope - global, or on a policy
+ * it is added on - holds the form back, with "Edit that override", which
+ * the page opens in this dialog's place (onEditOverride); a global skip
+ * under a policy's own override is said plainly. Added on several policies,
+ * each is asked about, and a conflict names its policy.
  */
 
 export interface ComponentProps {
@@ -84,6 +126,11 @@ export interface ComponentProps {
   onClose: () => void;
   // Saved: the page reads the overrides again.
   onSkipped: () => void;
+  /*
+   * "Edit that override" under Ends, on a conflict: the page opens that
+   * override's Edit in this dialog's place. Left out, it is not offered.
+   */
+  onEditOverride?: ((target: UserOverrideEditTarget) => void) | undefined;
 }
 
 // The form value that holds the policies ticked under "On-call policies".
@@ -171,6 +218,34 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
   const policies: Array<UserOverridePolicy> = props.policies || [];
 
   /*
+   * Policies named alike before names were held to one policy each
+   * (#10314): each wears its list's pill, and what sets it apart under its
+   * name - read on their own, since the policies come by their names alone.
+   */
+  const policyFacts: Map<string, SharedNameFacts> = useSharedNameFacts(
+    OnCallDutyPolicy,
+    policies,
+  );
+  const policyMarks: Map<string, SharedNameMark> = getSharedNameMarks(
+    policies.map((policy: UserOverridePolicy) => {
+      return {
+        value: policy.id,
+        label: policy.name,
+        sharedName: policyFacts.get(policy.id) || {
+          kind: SharedNameKind.OnCallPolicy,
+        },
+      };
+    }),
+    translator,
+  );
+  // What the fields are rebuilt for once what sets each twin apart is read.
+  const policyMarksSignature: string = Array.from(policyMarks.entries())
+    .map(([id, mark]: [string, SharedNameMark]): string => {
+      return `${id}:${mark.detail || ""}`;
+    })
+    .join("|");
+
+  /*
    * The policies a save has added the skip on so far. A save that fails
    * part way says why in place of the form; closed then, the page reads
    * the overrides again, so the ones added show.
@@ -179,12 +254,115 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
     new Set<string>(),
   );
 
+  /*
+   * What each question asked under Ends found (issue #7898): whether the
+   * skip, on each policy it is added on, overlaps an override it may not.
+   * Ends is checked against it when the form is sent.
+   */
+  const knownConflicts: MutableRefObject<Map<string, boolean>> = useRef<
+    Map<string, boolean>
+  >(new Map<string, boolean>());
+
+  // The latest callback, for the fields made once per person.
+  const onEditOverrideRef: MutableRefObject<ComponentProps["onEditOverride"]> =
+    useRef<ComponentProps["onEditOverride"]>(props.onEditOverride);
+  onEditOverrideRef.current = props.onEditOverride;
+
+  /*
+   * For a reader who manages the user overrides of their own team's people
+   * only (issue #9733): the pickers offer those people, saying why, and
+   * somebody outside them - the person whose row it was opened from - is
+   * said under "Who is away?" before anything is sent (UserOverrideTeamLimit).
+   */
+  const teamLimit: UserOverrideTeamLimit | null = getUserOverrideTeamLimit({
+    action: ModelAction.Create,
+    isGlobal: policies.length === 0,
+  });
+
+  const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
+    teamIds: teamLimit ? teamLimit.teamIds : null,
+    withMembers: true,
+  });
+
+  const formTeamLimit: UserOverrideFormTeamLimit | undefined = teamLimit
+    ? {
+        teamIds: teamLimit.teamIds,
+        hint: teamPeople.teamNames
+          ? getUserOverrideTeamHint({
+              translator: translator,
+              teamNames: teamPeople.teamNames,
+            })
+          : null,
+        memberIds: teamPeople.memberIds,
+      }
+    : undefined;
+
+  // What the fields are rebuilt for when the team limit is known.
+  const teamLimitSignature: string =
+    getUserOverrideFormTeamLimitKey(formTeamLimit);
+
   const formFields: Array<ModelField<OnCallDutyPolicyUserOverride>> =
     useMemo((): Array<ModelField<OnCallDutyPolicyUserOverride>> => {
+      // The overrides the values would add: one, global, or one per policy.
+      const candidatesOf: (values: unknown) => Array<UserOverrideTimes> = (
+        values: unknown,
+      ): Array<UserOverrideTimes> => {
+        return getUserOverrideSkipCandidates({
+          values: values,
+          onCallDutyPolicyIds: getPickedSkipPolicies({
+            values,
+            policies,
+          }).map((policy: UserOverridePolicy): string => {
+            return policy.id;
+          }),
+        });
+      };
+
       const fields: Array<ModelField<OnCallDutyPolicyUserOverride>> =
         getUserOverrideFormFields<OnCallDutyPolicyUserOverride>({
           currentUserId: currentUserId,
           awayUserId: props.userId,
+          teamLimit: formTeamLimit,
+          /*
+           * Under Ends, as Add User Override says it: what the times picked
+           * overlap, as soon as they are picked - a conflict holds the form
+           * back, with Edit that override; a global skip under a policy's
+           * own override is said plainly.
+           */
+          isKnownOverlap: (values: unknown): boolean => {
+            return candidatesOf(values).some(
+              (candidate: UserOverrideTimes): boolean => {
+                return Boolean(
+                  knownConflicts.current.get(
+                    getUserOverrideOverlapKey(candidate),
+                  ),
+                );
+              },
+            );
+          },
+          getEndsFooter: (values: unknown, error?: string): ReactElement => {
+            return (
+              <UserOverrideOverlapNotice
+                candidates={candidatesOf(values)}
+                fieldError={error}
+                onChecked={(key: string, isConflict: boolean) => {
+                  knownConflicts.current.set(key, isConflict);
+                }}
+                onEditOverride={
+                  onEditOverrideRef.current
+                    ? (other: OnCallDutyPolicyUserOverride) => {
+                        const target: UserOverrideEditTarget | null =
+                          toUserOverrideEditTarget(other);
+
+                        if (target) {
+                          onEditOverrideRef.current?.(target);
+                        }
+                      }
+                    : undefined
+                }
+              />
+            );
+          },
         });
 
       // One policy is named in the description; there is nothing to pick.
@@ -207,9 +385,26 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
           // A policy's name is the project's own: shown as written.
           options: policies.map(
             (policy: UserOverridePolicy): CategoryCheckboxOption => {
+              const mark: SharedNameMark | undefined = policyMarks.get(
+                getSharedNameOptionKey(policy.id),
+              );
+
               return {
                 value: policy.id,
-                label: <span>{policy.name}</span>,
+                label: mark ? (
+                  <span className="inline-flex flex-col">
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <span>{policy.name}</span>
+                      <SharedNamePill mark={mark} />
+                    </span>
+                    <SharedNameDetail
+                      mark={mark}
+                      className="text-xs font-normal text-gray-500"
+                    />
+                  </span>
+                ) : (
+                  <span>{policy.name}</span>
+                ),
               };
             },
           ),
@@ -222,7 +417,13 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
       });
 
       return fields;
-    }, [currentUserId, props.userId, props.policies]);
+    }, [
+      currentUserId,
+      props.userId,
+      props.policies,
+      teamLimitSignature,
+      policyMarksSignature,
+    ]);
 
   const skippedName: string | null = getSkippedPersonName({
     awayUserId,
@@ -244,7 +445,7 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
    * policies ticked below.
    */
   let description: string = translationKey(
-    "This applies to every on-call policy. To end it early, delete it under On-Call Duty > Advanced > User Overrides.",
+    "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
   );
 
   if (policies.length === 1) {
@@ -260,7 +461,8 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
 
   return (
     <ModelFormModal<OnCallDutyPolicyUserOverride>
-      title={skipText || "Skip until…"}
+      title={skipText || (translator.translateText("Skip until…") as string)}
+      isTitleTranslated={true}
       name="Skip in the rotation"
       description={description}
       modelType={OnCallDutyPolicyUserOverride}

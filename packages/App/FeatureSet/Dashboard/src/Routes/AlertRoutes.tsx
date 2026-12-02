@@ -48,15 +48,11 @@ import AlertViewRemediation from "../Pages/Alerts/View/Remediation";
 import AlertDescription from "../Pages/Alerts/View/Description";
 
 // Settings Pages
-import AlertSettingsState from "../Pages/Alerts/Settings/AlertState";
-
-import AlertSettingsSeverity from "../Pages/Alerts/Settings/AlertSeverity";
-
-import AlertSettingsNoteTemplates from "../Pages/Alerts/Settings/AlertNoteTemplates";
+import AlertRulesHub from "../Pages/Alerts/Settings/AlertRulesHub";
+import AlertLifecycleSettings from "../Pages/Alerts/Settings/AlertLifecycleSettings";
+import AlertTemplatesAndFieldsSettings from "../Pages/Alerts/Settings/AlertTemplatesAndFieldsSettings";
 
 import AlertSettingsNoteTemplatesView from "../Pages/Alerts/Settings/AlertNoteTemplateDetail";
-
-import AlertSettingsCustomFields from "../Pages/Alerts/Settings/AlertCustomFields";
 
 import AlertSettingsGroupingRules from "../Pages/Alerts/Settings/AlertGroupingRules";
 
@@ -68,16 +64,14 @@ import AlertSettingsOwnerRules from "../Pages/Alerts/Settings/AlertOwnerRules";
 import AlertSettingsRunbookRules from "../Pages/Alerts/Settings/AlertRunbookRules";
 
 import AlertSettingsReminderRules from "../Pages/Alerts/Settings/AlertReminderRules";
+import AlertRulesAuditLogs from "../Pages/Alerts/Settings/AlertRulesAuditLogs";
 
 import AlertSettingsPrivacyRules from "../Pages/Alerts/Settings/AlertPrivacyRules";
 
 import AlertSettingsLabelRules from "../Pages/Alerts/Settings/AlertLabelRules";
 
-import AlertSettingsMeasurements from "../Pages/Alerts/Settings/AlertMeasurements";
-
-import AlertSettingsEpisodeMembership from "../Pages/Alerts/Settings/AlertEpisodeMembershipSettings";
-
 import AlertSettingsNumbering from "../Pages/Alerts/Settings/AlertNumbering";
+import AlertSettingsRetention from "../Pages/Alerts/Settings/AlertRetentionSettings";
 import MovedNumberPrefixPageRedirect from "../Components/NumberPrefix/MovedNumberPrefixPageRedirect";
 import {
   MORE_SETTINGS_PATH,
@@ -305,11 +299,46 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
 
         {/* Settings Routes */}
         <PageRoute
+          path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_ALL_RULES] || ""}
+          element={
+            <AlertRulesHub
+              {...props}
+              pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_ALL_RULES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_LIFECYCLE] || ""}
+          element={
+            <AlertLifecycleSettings
+              {...props}
+              pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_LIFECYCLE] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            AlertsRoutePath[PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS] || ""
+          }
+          element={
+            <AlertTemplatesAndFieldsSettings
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_STATE] || ""}
           element={
-            <AlertSettingsState
+            <AlertLifecycleSettings
               {...props}
               pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_STATE] as Route}
+              initialTabName="Alert State"
             />
           }
         />
@@ -317,9 +346,10 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_SEVERITY] || ""}
           element={
-            <AlertSettingsSeverity
+            <AlertLifecycleSettings
               {...props}
               pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_SEVERITY] as Route}
+              initialTabName="Alert Severity"
             />
           }
         />
@@ -327,11 +357,12 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES] || ""}
           element={
-            <AlertSettingsNoteTemplates
+            <AlertTemplatesAndFieldsSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES] as Route
               }
+              initialTabName="Note Templates"
             />
           }
         />
@@ -353,11 +384,12 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_CUSTOM_FIELDS] || ""}
           element={
-            <AlertSettingsCustomFields
+            <AlertTemplatesAndFieldsSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.ALERTS_SETTINGS_CUSTOM_FIELDS] as Route
               }
+              initialTabName="Custom Fields"
             />
           }
         />
@@ -462,6 +494,18 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         />
 
         <PageRoute
+          path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS] || ""}
+          element={
+            <AlertRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_PRIVACY_RULES] || ""}
           element={
             <AlertSettingsPrivacyRules
@@ -547,11 +591,12 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_MEASUREMENTS] || ""}
           element={
-            <AlertSettingsMeasurements
+            <AlertTemplatesAndFieldsSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.ALERTS_SETTINGS_MEASUREMENTS] as Route
               }
+              initialTabName="Measurements"
             />
           }
         />
@@ -561,11 +606,12 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
             AlertsRoutePath[PageMap.ALERTS_SETTINGS_EPISODE_MEMBERSHIP] || ""
           }
           element={
-            <AlertSettingsEpisodeMembership
+            <AlertTemplatesAndFieldsSettings
               {...props}
               pageRoute={
                 RouteMap[PageMap.ALERTS_SETTINGS_EPISODE_MEMBERSHIP] as Route
               }
+              initialTabName="Episode Membership"
             />
           }
         />
@@ -576,6 +622,16 @@ const AlertsRoutes: FunctionComponent<ComponentProps> = (
             <AlertSettingsNumbering
               {...props}
               pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_NUMBERING] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={AlertsRoutePath[PageMap.ALERTS_SETTINGS_RETENTION] || ""}
+          element={
+            <AlertSettingsRetention
+              {...props}
+              pageRoute={RouteMap[PageMap.ALERTS_SETTINGS_RETENTION] as Route}
             />
           }
         />

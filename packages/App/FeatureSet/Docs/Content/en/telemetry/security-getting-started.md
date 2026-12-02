@@ -50,6 +50,8 @@ flowchart LR
 
 At the top of **Overview**, under what needs someone, each part shows its figures: the sources and their events in the last 24 hours, the rules that are on, the open cases and the playbooks that respond. A part that is not set up says so, and opens the page where you set it up.
 
+Under them, **Overview** names each recommended rule your project does not have yet, with what it catches and **Turn On**, which adds it as the Rule Library does. A rule that becomes recommended later shows there too. A project that had every other recommended rule on got **Sensitive file served** turned on when it upgraded, and **Overview** says so for a month, with **Turn Off**.
+
 ## Find security events in your logs
 
 **Your logs**, at the top of **Connections**, needs nothing installed. With **Find security events in your logs** on, OneUptime reads the project's new logs every minute and turns the lines it recognizes into security events:
@@ -62,6 +64,7 @@ At the top of **Overview**, under what needs someone, each part shows its figure
 | AWS CloudTrail | Console sign-ins, changes made in your AWS accounts and calls AWS refused |
 | Google Cloud audit logs | Changes made in your Google Cloud projects, calls Google refused, and Google Workspace sign-ins shared with Google Cloud |
 | Azure activity and Entra ID logs | Changes made in your Azure subscriptions, Defender for Cloud alerts, and Microsoft Entra ID sign-ins and directory changes |
+| Azure Key Vault, Storage and SQL logs | Key vault secrets read and changed, storage requests refused, anonymous or changing data with a SAS, and Azure SQL sign-ins, refusals and permission changes |
 | OpenStack audit trail | Failed sign-ins, role grants and changes in Keystone, what the audit filter saw of each API, security groups opened to the world and images made public |
 | CEF | Threats, blocked connections and sign-ins from firewalls, IDS, WAFs and other security products that send Common Event Format |
 | LEEF | The same from products that send Log Event Extended Format, as many do for IBM QRadar |
@@ -69,9 +72,11 @@ At the top of **Overview**, under what needs someone, each part shows its figure
 | Fortinet FortiGate | IPS and antivirus findings, denied traffic, VPN and administrator sign-ins, and configuration changes from FortiGate's own syslog |
 | Cisco ASA | Denied connections, threat detection and IPS findings, VPN and administrator sign-ins, and commands from Cisco ASA and Firepower Threat Defense |
 | Kubernetes audit logs | Changes to the cluster, shells opened in pods, secrets read and refused requests |
-| Web attacks | Requests in a web server's access log that try SQL injection, path traversal or Log4Shell |
+| Web attacks | Requests in a web server's access log that try SQL injection, path traversal or Log4Shell, requests for sensitive files such as `/.env` or `/.git/config` that your site refused or does not have, and a file that holds secrets your site served |
 
 Your logs stay as they are. Only the lines that matter for security become events: never every page a web server served, or every read of an API.
+
+A file that holds secrets your site served, such as `/.env`, is a leak, and the Rule Library's **Sensitive file served** opens a Critical case on it. A single-page app's own page for a path it does not have never is. See [A sensitive file your site served](/docs/telemetry/security-events#a-sensitive-file-your-site-served).
 
 A threat a security product writes in your logs, such as a CEF or LEEF finding or a FortiGate IPS finding, opens a case as a connected product's alert does. **Open cases from**, on **Your logs**, says from which severity: **High and above** unless you choose another, or **Never**.
 

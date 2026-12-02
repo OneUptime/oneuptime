@@ -7,7 +7,7 @@ import {
   CapturedStatement,
   SUBSCRIPTION_COLUMNS,
   SubscriptionColumn,
-  captureClaimStatements,
+  captureClaimQueries,
   claimAdmitsProject,
   expectPlaceholdersMatchParameters,
   getBoundStatusList,
@@ -61,8 +61,12 @@ type ProjectStatuses = {
   paymentProviderMeteredSubscriptionStatus: string | null;
 };
 
+/*
+ * The claim is ONE statement (issue #7194): `claimedRows` is what it
+ * answers, the devices it claimed.
+ */
 async function captureClaim(
-  selectRows: Array<Record<string, unknown>> = [],
+  claimedRows: Array<Record<string, unknown>> = [],
   limit: number = 25,
 ): Promise<{
   statements: Array<CapturedStatement>;
@@ -70,9 +74,9 @@ async function captureClaim(
   claimed: Array<ObjectID>;
 }> {
   const service: NetworkDeviceServiceType = new NetworkDeviceServiceType();
-  const statements: Array<CapturedStatement> = captureClaimStatements(
+  const statements: Array<CapturedStatement> = captureClaimQueries(
     service,
-    selectRows,
+    claimedRows,
   );
 
   const claimed: Array<ObjectID> = await service.claimDevicesForPolling({
@@ -225,16 +229,23 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
   });
 
   describe("the statement itself", () => {
-    test("binds probeId, now, limit and the active statuses, in that order", async () => {
+    test("binds probeId, now, limit, the active statuses and the minute the next polls count from, in that order", async () => {
       const { select } = await captureClaim([], 7);
 
-      expect(select.parameters).toHaveLength(4);
+      expect(select.parameters).toHaveLength(5);
       expect(select.parameters[0]).toBe(PROBE_ID.toString());
       expect(select.parameters[1]).toBeInstanceOf(Date);
       expect(select.parameters[2]).toBe(7);
       expect(select.parameters[3]).toEqual(
         SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
       );
+      // The whole minute nearest the claim (OneUptime issue #9499).
+      expect(select.parameters[4]).toEqual(
+        NetworkDeviceServiceType.getPollScheduleStart(
+          select.parameters[1] as Date,
+        ),
+      );
+      expect((select.parameters[4] as Date).getTime() % 60000).toBe(0);
     });
 
     test("uses every bound parameter and no unbound placeholder", async () => {
@@ -292,38 +303,45 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
       expect(sql).toContain('AND p."deletedAt" IS NULL');
       expect(sql).toContain('ORDER BY nd."nextPollAt" ASC');
       expect(sql).toContain("LIMIT $3");
-      expect(sql).toContain("FOR UPDATE OF nd SKIP LOCKED");
+      expect(sql).toContain("FOR NO KEY UPDATE OF nd SKIP LOCKED");
     });
   });
 
   describe("after rows are claimed", () => {
-    test("returns nothing and runs no update when nothing is due", async () => {
+    /*
+     * The claim, then the set-aside of the due devices nothing may poll
+     * (setAsideUnpollable) - which never claims anything itself.
+     */
+    test("returns nothing when nothing is due, and still sets aside what nothing may poll", async () => {
       const { statements, claimed } = await captureClaim([]);
 
-      expect(statements).toHaveLength(1);
+      expect(statements).toHaveLength(2);
+      expect(normalizeSql(statements[1]!.sql)).toContain('"unpollable"');
       expect(claimed).toEqual([]);
     });
 
-    test("claims the selected rows and the update's own numbering still lines up", async () => {
+    test("claims and advances the due devices in the same one statement", async () => {
       const firstId: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
       const secondId: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
       const { statements, claimed } = await captureClaim([
-        { _id: firstId, pollingIntervalInMinutes: 10 },
-        { _id: secondId, pollingIntervalInMinutes: null },
+        { _id: firstId },
+        { _id: secondId },
       ]);
 
+      /*
+       * The claim and the advance are one statement: nothing comes back to
+       * Node between the two. The set-aside after it is a statement of its
+       * own, which claims nothing.
+       */
       expect(statements).toHaveLength(2);
 
-      const update: CapturedStatement = statements[1]!;
+      const sql: string = normalizeSql(statements[0]!.sql);
 
-      expect(normalizeSql(update.sql)).toContain('UPDATE "NetworkDevice"');
-      // (id, nextPollAt) per row, then the ids again for the IN list.
-      expect(update.parameters).toHaveLength(6);
-      expect(update.parameters).not.toContainEqual(
-        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
-      );
-      expectPlaceholdersMatchParameters(update);
+      expect(sql).toContain('UPDATE "NetworkDevice" AS device');
+      expect(sql).toContain('RETURNING device."_id"');
+      expect(sql).toContain('SELECT "_id" FROM "claimed"');
+      expectPlaceholdersMatchParameters(statements[0]!);
 
       expect(
         claimed.map((id: ObjectID) => {

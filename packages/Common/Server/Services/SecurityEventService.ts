@@ -8,15 +8,23 @@ import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  keptOutList,
+} from "../Utils/AnalyticsDatabase/Statement";
 import {
   TimeoutOverflowMode,
   getQuerySettings,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import {
+  SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+  SECURITY_LOG_FUNCTION_ATTRIBUTE,
   SECURITY_LOG_RESOURCE_ID_ATTRIBUTE,
   SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
+  SecurityLogOwner,
 } from "../../Types/SecurityCase/SecurityConnection";
+import { SECURITY_EVENT_SCOPE_MAX_ATTRIBUTE_VALUES } from "../../Types/SecurityEvent/SecurityEventScope";
 import { SECURITY_FINDINGS_CATEGORY_UID } from "../../Types/SecurityEvent/Destinations/SecurityEventDestinationScope";
 import { SECURITY_EVENT_RECORD_COLUMNS } from "../../Utils/SecurityEvent/Destinations/SecurityEventRecord";
 import TelemetryReadScopeUtil, {
@@ -31,17 +39,42 @@ import {
   SecurityAttackCampaign,
   readSecurityAttackCampaign,
 } from "../../Types/SecurityEvent/SecurityAttackCampaign";
+import { SECURITY_ATTACK_NETWORK_ADDRESSES_MAX } from "../../Types/SecurityEvent/SecurityAttackNetwork";
+import {
+  SECURITY_CAMPAIGN_OF_ADDRESS_TARGETS,
+  SECURITY_CAMPAIGN_OF_ADDRESS_USER_AGENTS,
+  SecurityCampaignOfAddressRead,
+  SecurityCampaignOfAddressRow,
+} from "../../Types/SecurityEvent/SecurityCampaignContainment";
+import { CLOUDFLARE_ATTRIBUTES } from "../../Utils/SecurityEvent/Connectors/CloudflareNormalizer";
 import { WEB_ATTACK_KIND_ATTRIBUTE } from "../../Utils/SecurityEvent/LogParsers/WebAttackLogParser";
+import { CLIENT_ADDRESS_HIDDEN_BY_SCRUB_RULE } from "../../Utils/SecurityEvent/ScrubbedAddress";
 import { assertDetectionReadFits } from "../Utils/SecurityEvent/Watchlists/SecurityWatchlistMatch";
 import SecurityWatchlistQueryBinder from "../Utils/SecurityEvent/Watchlists/SecurityWatchlistQueryBinder";
 import AggregateBy from "../Types/AnalyticsDatabase/AggregateBy";
 import CountBy from "../Types/AnalyticsDatabase/CountBy";
 import ExistsBy from "../Types/AnalyticsDatabase/ExistsBy";
 import FindBy from "../Types/AnalyticsDatabase/FindBy";
-import { OnFind } from "../Types/AnalyticsDatabase/Hooks";
+import { OnCreate, OnFind } from "../Types/AnalyticsDatabase/Hooks";
 import Query from "../Types/AnalyticsDatabase/Query";
 import AggregatedResult from "../../Types/BaseDatabase/AggregatedResult";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import CreateBy from "../Types/AnalyticsDatabase/CreateBy";
+import Dictionary from "../../Types/Dictionary";
+import { AttributeType } from "../Utils/Telemetry/Telemetry";
+import { copyOwnValues } from "../../Utils/LookupTable";
+import {
+  foldResourceIdObservables,
+  readSecurityEventLogOwners,
+  readSecurityLogOwners,
+} from "../../Utils/SecurityCase/SecurityConnectionMatch";
+import { foldCloudResourceAttribute } from "../Utils/SecurityEvent/SecurityEventRow";
+import {
+  DetectionArrivalRead,
+  detectionArrivedBefore,
+  detectionArrivedBy,
+  isDetectionArrivalCandidate,
+} from "../Utils/SecurityEvent/DetectionArrivalRead";
 
 export interface DetectionMatchGroup {
   groupValue: string;
@@ -66,7 +99,31 @@ export interface DetectionMatchGroup {
    * by the rule's Group By Field instead.
    */
   groupFields?: Array<{ field: string; value: string }> | undefined;
+  /*
+   * When the earliest of the group's matches happened. A scheduled run of a
+   * rule that fires on each match judges what arrived since the last run,
+   * whenever it happened, and says it covers events from here.
+   */
+  firstSeenAt?: Date | undefined;
 }
+
+/*
+ * What a run of a rule judges, by when it arrived, and the condition a
+ * scheduled run and a scheduled hunt both read it with: kept in
+ * DetectionArrivalRead, where the statement generator reads them too, and
+ * re-exported here for the reads below and everything that imports them.
+ */
+export type {
+  DetectionArrivalColumnRef,
+  DetectionArrivalRead,
+  DetectionRunArrival,
+  DetectionWriteArrival,
+} from "../Utils/SecurityEvent/DetectionArrivalRead";
+export {
+  detectionArrivedBefore,
+  detectionArrivedBy,
+  isDetectionArrivalCandidate,
+} from "../Utils/SecurityEvent/DetectionArrivalRead";
 
 export interface FindDetectionMatchesData {
   projectId: ObjectID;
@@ -74,9 +131,50 @@ export interface FindDetectionMatchesData {
   endTime: Date;
   whereFragment: Statement;
   groupByExpression: Statement | null;
+  /*
+   * Whether an event has a value for the field the rule groups by
+   * (buildSigmaFieldHasValue): a rule that counts per value leaves out the
+   * events that have none, so they never add up as one value (#10415).
+   */
+  groupHasValueExpression?: Statement | null | undefined;
   distinctCountExpression: Statement | null;
   minMatchCount: number;
   maxGroups: number;
+  // A window of a rule that counts, as the events it judges found it.
+  arrival?: DetectionArrivalRead | undefined;
+  // Read when each group's earliest match happened (DetectionMatchGroup.firstSeenAt).
+  readFirstSeen?: boolean | undefined;
+}
+
+/*
+ * The windows of a rule's interval that hold an event a scheduled run
+ * judges (DetectionRunArrival), and when the first of the window's arrived:
+ * the windows a run of a rule that counts reads.
+ */
+export interface DetectionArrivalWindow {
+  // Where the window starts, on the clock (getRealTimeCountWindow).
+  windowStart: Date;
+  // When the earliest of its events the run judges arrived.
+  firstArrivedAt: Date;
+}
+
+export interface FindDetectionArrivalWindowsData {
+  projectId: ObjectID;
+  // Exclusive.
+  arrivedAfter: Date;
+  // Inclusive.
+  arrivedUntil: Date;
+  /*
+   * When the events may have happened. The table is sorted by the time
+   * events happened, so this is what keeps the read to the recent parts of
+   * it; createdAt's own index skips the rest of those.
+   */
+  happenedAfter: Date;
+  happenedBefore: Date;
+  // The rule's condition, with its exceptions.
+  whereFragment: Statement;
+  windowInMinutes: number;
+  limit: number;
 }
 
 /*
@@ -154,6 +252,26 @@ export interface SecurityEventLogResource {
 
 // The most values one activity lookup reads.
 export const OBSERVABLE_ACTIVITY_MAX_VALUES: number = 50;
+
+/*
+ * The texts of an array a grouped read returned, each once and exactly as
+ * stored - a later read matches them as written - blank ones left out.
+ */
+function readStringArray(value: unknown): Array<string> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const texts: Array<string> = [];
+
+  for (const item of value) {
+    if (typeof item === "string" && item.trim() && !texts.includes(item)) {
+      texts.push(item);
+    }
+  }
+
+  return texts;
+}
 
 function readDate(value: unknown): Date | null {
   if (value === null || value === undefined || value === "") {
@@ -279,6 +397,42 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     });
   }
 
+  /*
+   * An event created through the API keeps a cloud resource's ID as every
+   * writer's row does (SecurityEventRow, #10034): an Azure resource ID by
+   * its key, in lower case, among its observables and as the cloud resource
+   * its log line was of - the spelling a resource's page searches for. Only
+   * the event's own values change; nothing is written.
+   */
+  protected override async onBeforeCreate(
+    createBy: CreateBy<SecurityEvent>,
+  ): Promise<OnCreate<SecurityEvent>> {
+    const onCreate: OnCreate<SecurityEvent> = await super.onBeforeCreate(
+      createBy,
+    );
+    const event: SecurityEvent = onCreate.createBy.data;
+
+    if (Array.isArray(event.observables)) {
+      event.observables = foldResourceIdObservables(event.observables);
+    }
+
+    if (
+      event.attributes &&
+      typeof event.attributes === "object" &&
+      !Array.isArray(event.attributes)
+    ) {
+      const attributes: Dictionary<AttributeType | Array<AttributeType>> =
+        copyOwnValues<AttributeType | Array<AttributeType>>(
+          event.attributes as Dictionary<AttributeType | Array<AttributeType>>,
+        );
+
+      foldCloudResourceAttribute(attributes);
+      event.attributes = attributes as JSONObject;
+    }
+
+    return onCreate;
+  }
+
   // Its resource's retention for security events, as on ingest.
   protected override async getRetentionDateOnCreate(
     securityEvent: SecurityEvent,
@@ -374,6 +528,13 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
    * that carry no username. The threshold is enforced in HAVING so the
    * maxGroups LIMIT keeps only qualifying groups instead of letting
    * noisy-but-under-threshold groups crowd out real ones.
+   *
+   * A rule that counts per value - a group field, and a threshold above
+   * one or a distinct count - leaves out the events with no value for its
+   * group field (groupHasValueExpression, #10415), in the read and in the
+   * groups an arrival names: every failed sign-in with no address is no
+   * "one IP address". One that fires on each event keeps them, in a group
+   * of their own, as before.
    */
   public async findDetectionMatches(
     data: FindDetectionMatchesData,
@@ -403,8 +564,37 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       statement.append("0");
     }
 
+    statement.append(" AS distinctCount");
+
+    const arrival: DetectionArrivalRead | undefined = data.arrival;
+
+    if (arrival) {
+      // What had come in before the events judged, and their own matches.
+      statement.append(", countIf(");
+      statement.append(detectionArrivedBefore(arrival));
+      statement.append(") AS matchCountBefore, ");
+
+      if (data.distinctCountExpression) {
+        statement.append("uniqExactIf(nullIf(");
+        statement.append(data.distinctCountExpression);
+        statement.append(", ''), ");
+        statement.append(detectionArrivedBefore(arrival));
+        statement.append(")");
+      } else {
+        statement.append("0");
+      }
+
+      statement.append(" AS distinctCountBefore, countIf(");
+      statement.append(isDetectionArrivalCandidate(arrival));
+      statement.append(") AS candidateMatches");
+    }
+
+    if (data.readFirstSeen) {
+      statement.append(", min(time) AS firstSeenAt");
+    }
+
     statement.append(
-      ` AS distinctCount, any(message) AS sampleMessage, arrayDistinct(arrayFlatten(groupArray(20)(observables))) AS sampleObservables FROM ${databaseName}.${this.model.tableName} WHERE `,
+      `, any(message) AS sampleMessage, arrayDistinct(arrayFlatten(groupArray(20)(observables))) AS sampleObservables FROM ${databaseName}.${this.model.tableName} WHERE `,
     );
 
     statement.append(
@@ -421,7 +611,62 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     );
 
     statement.append(data.whereFragment);
-    statement.append(") GROUP BY groupValue");
+    statement.append(")");
+
+    const minMatchCount: number = Math.max(1, data.minMatchCount);
+    const leavesOutNoValue: boolean = Boolean(
+      data.groupByExpression &&
+        data.groupHasValueExpression &&
+        (data.distinctCountExpression || minMatchCount > 1),
+    );
+
+    // Events with no value for the group field are no value to count.
+    if (leavesOutNoValue) {
+      statement.append(" AND (");
+      statement.append(data.groupHasValueExpression!);
+      statement.append(")");
+    }
+
+    if (arrival) {
+      // The window as it stood when the events judged came in.
+      statement.append(" AND ");
+      statement.append(detectionArrivedBy(arrival));
+
+      // Only the groups the events judged name: read where they happened.
+      if (data.groupByExpression) {
+        statement.append(" AND ");
+        statement.append(data.groupByExpression);
+        statement.append(" IN (SELECT ");
+        statement.append(data.groupByExpression);
+        statement.append(
+          ` FROM ${databaseName}.${this.model.tableName} WHERE `,
+        );
+        statement.append(
+          SQL`projectId = ${{
+            type: TableColumnType.ObjectID,
+            value: data.projectId,
+          }} AND time >= ${{
+            type: TableColumnType.DateTime64,
+            value: arrival.candidateStartTime,
+          }} AND time < ${{
+            type: TableColumnType.DateTime64,
+            value: arrival.candidateEndTime,
+          }} AND `,
+        );
+        statement.append(isDetectionArrivalCandidate(arrival));
+
+        // Nor are the groups of events that have none of the field.
+        if (leavesOutNoValue) {
+          statement.append(" AND (");
+          statement.append(data.groupHasValueExpression!);
+          statement.append(")");
+        }
+
+        statement.append(")");
+      }
+    }
+
+    statement.append(" GROUP BY groupValue");
 
     /*
      * The effective count — what the rule's threshold means — is the
@@ -433,9 +678,29 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     const effectiveCountColumn: string = data.distinctCountExpression
       ? "distinctCount"
       : "matchCount";
-    const minMatchCount: number = Math.max(1, data.minMatchCount);
 
-    if (data.distinctCountExpression || minMatchCount > 1) {
+    if (arrival) {
+      /*
+       * A group the events judged brought to the threshold: one of them
+       * matched, and what came in before them had not reached the count.
+       */
+      statement.append(
+        ` HAVING candidateMatches > 0 AND ${effectiveCountColumn} >= `,
+      );
+      statement.append(
+        SQL`${{
+          type: TableColumnType.Number,
+          value: minMatchCount,
+        }}`,
+      );
+      statement.append(` AND ${effectiveCountColumn}Before < `);
+      statement.append(
+        SQL`${{
+          type: TableColumnType.Number,
+          value: minMatchCount,
+        }}`,
+      );
+    } else if (data.distinctCountExpression || minMatchCount > 1) {
       statement.append(` HAVING ${effectiveCountColumn} >= `);
       statement.append(
         SQL`${{
@@ -464,6 +729,10 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     }>();
 
     return (response.data || []).map((row: JSONObject): DetectionMatchGroup => {
+      const firstSeenAt: Date | null = data.readFirstSeen
+        ? readDate(row["firstSeenAt"])
+        : null;
+
       return {
         groupValue: String(row["groupValue"] ?? ""),
         matchCount: Number(row["matchCount"] || 0),
@@ -476,8 +745,94 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
               },
             )
           : [],
+        ...(firstSeenAt ? { firstSeenAt } : {}),
       };
     });
+  }
+
+  /*
+   * The windows of a rule's interval that hold an event a scheduled run
+   * judges - one that arrived in the run and meets the rule's condition -
+   * with when the first of each window's arrived, earliest first: what a
+   * run of a rule that counts reads (DetectionRuleEvaluator). Windows are
+   * cut on the clock from the Unix epoch, as getRealTimeCountWindow cuts
+   * them, so the window a scheduled run reads is the one a real-time run
+   * would.
+   */
+  public async findDetectionArrivalWindows(
+    data: FindDetectionArrivalWindowsData,
+  ): Promise<Array<DetectionArrivalWindow>> {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+    const windowInSeconds: number =
+      Math.max(1, Math.floor(data.windowInMinutes)) * 60;
+
+    const statement: Statement = SQL`SELECT intDiv(toUnixTimestamp(time), ${{
+      type: TableColumnType.Number,
+      value: windowInSeconds,
+    }}) AS windowIndex, min(createdAt) AS firstArrivedAt FROM `;
+    statement.append(`${databaseName}.${this.model.tableName} WHERE `);
+    statement.append(
+      SQL`projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND time >= ${{
+        type: TableColumnType.DateTime64,
+        value: data.happenedAfter,
+      }} AND time < ${{
+        type: TableColumnType.DateTime64,
+        value: data.happenedBefore,
+      }} AND `,
+    );
+    statement.append(
+      isDetectionArrivalCandidate({
+        kind: "run",
+        arrivedAfter: data.arrivedAfter,
+        arrivedUntil: data.arrivedUntil,
+        candidateStartTime: data.happenedAfter,
+        candidateEndTime: data.happenedBefore,
+      }),
+    );
+    statement.append(" AND (");
+    statement.append(data.whereFragment);
+    statement.append(
+      SQL`) GROUP BY windowIndex ORDER BY firstArrivedAt ASC, windowIndex ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)),
+      }}`,
+    );
+    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
+
+    // A rule's watchlists travel with the read: refused here when one request cannot carry them.
+    assertDetectionReadFits(statement);
+
+    const result: Results = await this.executeQuery(statement);
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    const windows: Array<DetectionArrivalWindow> = [];
+    const rows: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+
+    for (const row of rows) {
+      const windowIndex: number = Number(row["windowIndex"]);
+      const firstArrivedAt: Date | null = readDate(row["firstArrivedAt"]);
+
+      if (!Number.isFinite(windowIndex) || !firstArrivedAt) {
+        continue;
+      }
+
+      windows.push({
+        windowStart: new Date(windowIndex * windowInSeconds * 1000),
+        firstArrivedAt,
+      });
+    }
+
+    return windows;
   }
 
   /*
@@ -579,6 +934,8 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
    * how far they got, what kinds of attack, which tools, which requests.
    * Worst first - the furthest any request got, then the most requests -
    * and at most `limit + 1` rows, so the caller can tell there were more.
+   * The row of requests with no address counts those whose address a scrub
+   * rule hid (#10397), so it can say why it names none.
    */
   public async findAttackCampaigns(data: {
     projectId: ObjectID;
@@ -587,6 +944,11 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     limit: number;
     // The sources the reader may read; none: every one (findObservableActivity).
     serviceFilter?: TelemetryServiceFilter | undefined;
+    /*
+     * The most rows a read may ask for: the page's 100 by address, or the
+     * addresses grouped by network (#10354), which reads more of them.
+     */
+    maxLimit?: number | undefined;
   }): Promise<Array<SecurityAttackCampaign>> {
     if (!this.database) {
       this.useDefaultDatabase();
@@ -596,7 +958,16 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       this.database!.getDatasourceOptions().database!;
     const limit: number = Math.max(
       1,
-      Math.min(SECURITY_ATTACK_CAMPAIGNS_MAX, Math.trunc(data.limit)),
+      Math.min(
+        Math.max(
+          SECURITY_ATTACK_CAMPAIGNS_MAX,
+          Math.min(
+            data.maxLimit || SECURITY_ATTACK_CAMPAIGNS_MAX,
+            SECURITY_ATTACK_NETWORK_ADDRESSES_MAX,
+          ),
+        ),
+        Math.trunc(data.limit),
+      ),
     );
 
     const statement: Statement = SQL`SELECT principalIp AS sourceIp, count() AS requestCount, countIf(requestOutcome = ${{
@@ -629,7 +1000,25 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
     }}]) AS attackKinds, groupUniqArray(3)(attributes[${{
       type: TableColumnType.Text,
       value: SECURITY_REQUEST_ATTRIBUTES.userAgent,
-    }}]) AS userAgents, uniq(targetResource) AS targetCount, groupUniqArray(3)(substring(targetResource, 1, 300)) AS sampleTargets, min(time) AS firstSeen, max(time) AS lastSeen FROM `;
+    }}]) AS userAgents, uniq(targetResource) AS targetCount, groupUniqArray(3)(substring(targetResource, 1, 300)) AS sampleTargets, min(time) AS firstSeen, max(time) AS lastSeen, countIf(principalIp = '' AND attributes[${{
+      type: TableColumnType.Text,
+      value: SECURITY_REQUEST_ATTRIBUTES.clientAddressHidden,
+    }}] = ${{
+      type: TableColumnType.Text,
+      value: CLIENT_ADDRESS_HIDDEN_BY_SCRUB_RULE,
+    }}) AS hiddenAddressCount, anyIf(attributes[${{
+      type: TableColumnType.Text,
+      value: CLOUDFLARE_ATTRIBUTES.asn,
+    }}], attributes[${{
+      type: TableColumnType.Text,
+      value: CLOUDFLARE_ATTRIBUTES.asn,
+    }}] != '') AS asn, anyIf(attributes[${{
+      type: TableColumnType.Text,
+      value: CLOUDFLARE_ATTRIBUTES.asnName,
+    }}], attributes[${{
+      type: TableColumnType.Text,
+      value: CLOUDFLARE_ATTRIBUTES.asnName,
+    }}] != '') AS asnName FROM `;
     statement.append(`${databaseName}.${this.model.tableName}`);
     statement.append(
       SQL` WHERE projectId = ${{
@@ -675,19 +1064,174 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
   }
 
   /*
+   * THE CAMPAIGN OF ONE ADDRESS (#10354): the other addresses whose web
+   * attacks over the window share its tools and its targets - a request of
+   * theirs carried one of the address's user agents, exactly, to one of
+   * the requests it sent - the most requests first, at most `limit`. What
+   * a case about the address offers to block as a whole. Nothing when the
+   * address's own requests named no user agent or no target: OneUptime
+   * then cannot say what the campaign is. Every value is a bound parameter.
+   */
+  public async findCampaignOfAddress(data: {
+    projectId: ObjectID;
+    // The address's spellings, as events may hold it (getSecurityAddressSpellings).
+    spellings: Array<string>;
+    startTime: Date;
+    endTime: Date;
+    limit: number;
+    serviceFilter?: TelemetryServiceFilter | undefined;
+  }): Promise<SecurityCampaignOfAddressRead> {
+    const spellings: Array<string> = Array.from(
+      new Set(
+        data.spellings
+          .map((spelling: string): string => {
+            return spelling.trim();
+          })
+          .filter(Boolean),
+      ),
+    );
+
+    if (spellings.length === 0) {
+      return { userAgents: [], targetCount: 0, addresses: [] };
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+    const userAgent: Statement = SQL`attributes[${{
+      type: TableColumnType.Text,
+      value: SECURITY_REQUEST_ATTRIBUTES.userAgent,
+    }}]`;
+    const inWindow: (statement: Statement) => void = (
+      statement: Statement,
+    ): void => {
+      statement.append(
+        SQL` WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND time >= ${{
+          type: TableColumnType.DateTime64,
+          value: data.startTime,
+        }} AND time <= ${{
+          type: TableColumnType.DateTime64,
+          value: data.endTime,
+        }} AND classUid = ${{
+          type: TableColumnType.Number,
+          value: HTTP_ACTIVITY_CLASS_UID,
+        }}`,
+      );
+    };
+
+    // What the address sent: its tools and its requests.
+    const own: Statement = SQL`SELECT groupUniqArrayIf(${{
+      type: TableColumnType.Number,
+      value: SECURITY_CAMPAIGN_OF_ADDRESS_USER_AGENTS,
+    }})(`;
+    own.append(userAgent);
+    own.append(", ");
+    own.append(userAgent);
+    own.append(
+      SQL` != '') AS userAgents, groupUniqArrayIf(${{
+        type: TableColumnType.Number,
+        value: SECURITY_CAMPAIGN_OF_ADDRESS_TARGETS,
+      }})(substring(targetResource, 1, 300), targetResource != '') AS targets FROM `,
+    );
+    own.append(`${databaseName}.${this.model.tableName}`);
+    inWindow(own);
+    own.append(SQL` AND principalIp IN ${keptOutList(spellings)}`);
+    TelemetryReadScopeUtil.appendServiceFilter(own, data.serviceFilter || {});
+    own.append(getQuerySettings({ maxExecutionTimeInSeconds: 30 }));
+
+    const ownRows: Array<JSONObject> = await this.readRows(own);
+    const userAgents: Array<string> = readStringArray(
+      ownRows[0]?.["userAgents"],
+    );
+    const targets: Array<string> = readStringArray(ownRows[0]?.["targets"]);
+
+    if (userAgents.length === 0 || targets.length === 0) {
+      return { userAgents, targetCount: targets.length, addresses: [] };
+    }
+
+    // The other addresses that sent one of those requests with one of those tools.
+    const others: Statement = SQL`SELECT principalIp AS sourceIp, count() AS requestCount, uniq(targetResource) AS sharedTargetCount, max(time) AS lastSeen FROM `;
+    others.append(`${databaseName}.${this.model.tableName}`);
+    inWindow(others);
+    others.append(
+      SQL` AND principalIp != '' AND principalIp NOT IN ${keptOutList(spellings)} AND `,
+    );
+    others.append(userAgent);
+    others.append(
+      SQL` IN ${{
+        type: TableColumnType.ArrayText,
+        value: userAgents,
+      }} AND substring(targetResource, 1, 300) IN ${{
+        type: TableColumnType.ArrayText,
+        value: targets,
+      }}`,
+    );
+    TelemetryReadScopeUtil.appendServiceFilter(
+      others,
+      data.serviceFilter || {},
+    );
+    others.append(
+      SQL` GROUP BY sourceIp ORDER BY requestCount DESC, sourceIp ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.trunc(data.limit)) + 1,
+      }}`,
+    );
+    others.append(getQuerySettings({ maxExecutionTimeInSeconds: 30 }));
+
+    return {
+      userAgents,
+      targetCount: targets.length,
+      addresses: (await this.readRows(others)).map(
+        (row: JSONObject): SecurityCampaignOfAddressRow => {
+          return {
+            address: String(row["sourceIp"] ?? ""),
+            requestCount: Number(row["requestCount"] || 0),
+            sharedTargetCount: Number(row["sharedTargetCount"] || 0),
+            lastSeen: readDate(row["lastSeen"])?.toISOString() || "",
+          };
+        },
+      ),
+    };
+  }
+
+  private async readRows(statement: Statement): Promise<Array<JSONObject>> {
+    const result: Results = await this.executeQuery(statement);
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return (response.data || []) as Array<JSONObject>;
+  }
+
+  /*
    * How many events named any of these values, or were read from this
    * record's logs, over a window: a resource page's Security card. The
    * values are matched as stored, in the spellings given (the caller passes
    * the usual casings - getObservableSearchValues), so the bloom index on
    * the observables narrows the scan; the log record by the attribute "Your
    * logs" events carry, which only they have, so its keys' index skips the
-   * rest.
+   * rest. A network device's own logs are told by the attribute ingest
+   * writes on every line it matched to it (`networkDevice.id`, carried onto
+   * each event read from one), the same way.
    */
   public async countEventsNaming(data: {
     projectId: ObjectID;
     values: Array<string>;
     // The record's id, matched against the log resource of "Your logs" events.
     logResourceId?: ObjectID | undefined;
+    /*
+     * The attribute the events read from the record's own logs carry, and
+     * the values it takes for the record: a network device's
+     * `networkDevice.id`, a cloud resource's ID in the spellings events
+     * keep it in (#10034).
+     */
+    attribute?: { key: string; values: Array<string> } | undefined;
     startTime: Date;
     endTime: Date;
     // The sources the reader may read; none: every one (findObservableActivity).
@@ -705,7 +1249,19 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       ),
     ).slice(0, OBSERVABLE_ACTIVITY_MAX_VALUES);
 
-    if (values.length === 0 && !data.logResourceId) {
+    const attributeValues: Array<string> = Array.from(
+      new Set(
+        (data.attribute?.values || []).filter((value: string): boolean => {
+          return typeof value === "string" && value.length > 0;
+        }),
+      ),
+    ).slice(0, SECURITY_EVENT_SCOPE_MAX_ATTRIBUTE_VALUES);
+    const attribute: { key: string; values: Array<string> } | null =
+      data.attribute && data.attribute.key && attributeValues.length > 0
+        ? { key: data.attribute.key, values: attributeValues }
+        : null;
+
+    if (values.length === 0 && !data.logResourceId && !attribute) {
       return {
         eventCount: 0,
         findingCount: 0,
@@ -761,6 +1317,36 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
           type: TableColumnType.Text,
           value: data.logResourceId.toString(),
         }})`,
+      );
+    }
+
+    if (attribute) {
+      if (values.length > 0 || data.logResourceId) {
+        statement.append(" OR ");
+      }
+
+      statement.append(
+        attribute.values.length === 1
+          ? SQL`(has(attributeKeys, ${{
+              type: TableColumnType.Text,
+              value: attribute.key,
+            }}) AND attributes[${{
+              type: TableColumnType.Text,
+              value: attribute.key,
+            }}] = ${{
+              type: TableColumnType.Text,
+              value: attribute.values[0]!,
+            }})`
+          : SQL`(has(attributeKeys, ${{
+              type: TableColumnType.Text,
+              value: attribute.key,
+            }}) AND has(${{
+              type: TableColumnType.ArrayText,
+              value: attribute.values,
+            }}, attributes[${{
+              type: TableColumnType.Text,
+              value: attribute.key,
+            }}]))`,
       );
     }
 
@@ -878,6 +1464,111 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       .filter((resource: SecurityEventLogResource): boolean => {
         return Boolean(resource.type) && ObjectID.isValidUUID(resource.id);
       });
+  }
+
+  /*
+   * The cloud resources and serverless functions whose own log lines or
+   * spans the events naming these values were read from (#10033), the most
+   * named first: the ID a cloud account's stream stamped on the line, the
+   * faas.name it carried (Types/SecurityCase/SecurityConnection
+   * SecurityLogOwner). A case's connection to the very database or function
+   * whose logs it was found in, whatever service they were filed under. The
+   * observables' bloom index narrows the read, and the attribute keys' the
+   * events that carry either.
+   */
+  public async findLogOwnersNaming(data: {
+    projectId: ObjectID;
+    values: Array<string>;
+    startTime: Date;
+    endTime: Date;
+    limit: number;
+    // The sources the reader may read; none: every one (findObservableActivity).
+    serviceFilter?: TelemetryServiceFilter | undefined;
+  }): Promise<Array<SecurityLogOwner>> {
+    const values: Array<string> = Array.from(
+      new Set(
+        data.values
+          .map((value: string): string => {
+            return value.trim();
+          })
+          .filter((value: string): boolean => {
+            return value.length > 0;
+          }),
+      ),
+    ).slice(0, OBSERVABLE_ACTIVITY_MAX_VALUES);
+
+    if (values.length === 0) {
+      return [];
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = SQL`SELECT attributes[${{
+      type: TableColumnType.Text,
+      value: SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+    }}] AS cloudResourceId, attributes[${{
+      type: TableColumnType.Text,
+      value: SECURITY_LOG_FUNCTION_ATTRIBUTE,
+    }}] AS functionName, count() AS eventCount FROM `;
+    statement.append(`${databaseName}.${this.model.tableName}`);
+    statement.append(
+      SQL` WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND time >= ${{
+        type: TableColumnType.DateTime64,
+        value: data.startTime,
+      }} AND time <= ${{
+        type: TableColumnType.DateTime64,
+        value: data.endTime,
+      }} AND hasAny(observables, ${{
+        type: TableColumnType.ArrayText,
+        value: values,
+      }}) AND (has(attributeKeys, ${{
+        type: TableColumnType.Text,
+        value: SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE,
+      }}) OR has(attributeKeys, ${{
+        type: TableColumnType.Text,
+        value: SECURITY_LOG_FUNCTION_ATTRIBUTE,
+      }}))`,
+    );
+    TelemetryReadScopeUtil.appendServiceFilter(
+      statement,
+      data.serviceFilter || {},
+    );
+    statement.append(
+      SQL` GROUP BY cloudResourceId, functionName ORDER BY eventCount DESC, cloudResourceId ASC, functionName ASC LIMIT ${{
+        type: TableColumnType.Number,
+        value: Math.max(1, Math.min(100, Math.trunc(data.limit))),
+      }}`,
+    );
+    statement.append(getQuerySettings(SECURITY_CONNECTION_READ_TIME_LIMIT));
+
+    const result: Results = await this.executeQuery(statement);
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const owners: Array<SecurityLogOwner> = [];
+    const rows: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+
+    for (const row of rows) {
+      owners.push(
+        ...readSecurityEventLogOwners({
+          [SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE]: String(
+            row["cloudResourceId"] ?? "",
+          ),
+          [SECURITY_LOG_FUNCTION_ATTRIBUTE]: String(row["functionName"] ?? ""),
+        }),
+      );
+    }
+
+    // Each once, the most named first.
+    return readSecurityLogOwners(owners);
   }
 
   /*

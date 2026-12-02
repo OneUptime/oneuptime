@@ -18,7 +18,7 @@ import {
  * nothing of it stubbed but the table, which is held in memory, and the
  * probe and the file store around it.
  *
- * A customer's every capture was refused, the project owner's included:
+ * A customer's every capture was refused, the Project Owner's included:
  * "User is not allowed to create on fileId column of Packet Capture". The
  * create hook stamped fileId null, DatabaseService checks the record as the
  * hooks leave it against the caller's create permission, and nobody may
@@ -28,7 +28,9 @@ import {
  * name (probe/packet-capture.md, Permissions):
  *
  *   - Start Packet Capture starts captures: Project Owner and Admin, and
- *     whoever is given it - a member's team, a project API key.
+ *     whoever is given it - a member's team, a project API key - and
+ *     Network Admin, Network's level that does what Project Admin does
+ *     (Types/PacketCapture/PacketCapturePermissions, #10289).
  *   - Delete Packet Capture deletes a capture, and its file with it.
  *   - Read Packet Capture lists them: who started what, where and when -
  *     never the file, which only Download hands out.
@@ -156,8 +158,8 @@ const CUSTOMER_START: {
 
 // Who may start a capture, as the docs name them.
 const STARTERS: Array<[string, Array<Permission>]> = [
-  ["a project owner", [Permission.ProjectOwner]],
-  ["a project admin", [Permission.ProjectAdmin]],
+  ["a Project Owner", [Permission.ProjectOwner]],
+  ["a Project Admin", [Permission.ProjectAdmin]],
   [
     "a member whose team was given Start Packet Capture",
     [Permission.ProjectMember, Permission.CreatePacketCapture],
@@ -188,8 +190,8 @@ const NOT_STARTERS: Array<[string, Array<Permission>]> = [
 ];
 
 const DELETERS: Array<[string, Array<Permission>]> = [
-  ["a project owner", [Permission.ProjectOwner]],
-  ["a project admin", [Permission.ProjectAdmin]],
+  ["a Project Owner", [Permission.ProjectOwner]],
+  ["a Project Admin", [Permission.ProjectAdmin]],
   [
     "a member whose team was given Delete Packet Capture",
     [Permission.ProjectMember, Permission.DeletePacketCapture],
@@ -210,8 +212,8 @@ const NOT_DELETERS: Array<[string, Array<Permission>]> = [
 ];
 
 const READERS: Array<[string, Array<Permission>]> = [
-  ["a project owner", [Permission.ProjectOwner]],
-  ["a project admin", [Permission.ProjectAdmin]],
+  ["a Project Owner", [Permission.ProjectOwner]],
+  ["a Project Admin", [Permission.ProjectAdmin]],
   ["a project member", [Permission.ProjectMember]],
   ["a viewer", [Permission.Viewer]],
 ];
@@ -298,14 +300,17 @@ async function callRoute(
     body: data.body || {},
   } as unknown as ExpressRequest;
   const next: MockedFn = jest.fn();
+  /*
+   * The answer's headers are set on it: a create that left out a field only
+   * OneUptime writes names it in one (Types/API/FieldsLeftOut, #10136).
+   */
+  const res: ExpressResponse = {
+    setHeader: jest.fn(),
+  } as unknown as ExpressResponse;
 
   await mockRouter
     .match(method, route)
-    .handlerFunction(
-      req,
-      {} as ExpressResponse,
-      next as unknown as NextFunction,
-    );
+    .handlerFunction(req, res, next as unknown as NextFunction);
 
   return { error: next.mock.calls[0]?.[0] as Error | undefined };
 }
@@ -476,7 +481,7 @@ describe("Start Packet Capture: POST /packet-capture with the body the dashboard
       expect(error).toBeInstanceOf(NotAuthorizedException);
       expect(error).not.toBeInstanceOf(ColumnWriteRefusedException);
       expect(error!.message).toBe(
-        "You do not have permissions to create Packet Capture. You need one of these permissions: Project Owner, Project Admin, Start Packet Capture",
+        "You do not have permission to create packet captures. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Start Packet Capture, Network Admin.",
       );
       expect(storedCaptures()).toHaveLength(0);
     },
@@ -697,7 +702,7 @@ describe("edit: PUT /packet-capture/:id", () => {
   });
 
   test.each([
-    ["a project owner", [Permission.ProjectOwner]],
+    ["a Project Owner", [Permission.ProjectOwner]],
     [
       "a member who may start captures",
       [Permission.ProjectMember, Permission.CreatePacketCapture],

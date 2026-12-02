@@ -1,4 +1,5 @@
 // First: REGISTER_PROBE_KEY is read once, when EnvironmentConfig is first imported.
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import { UPGRADE_SUITE_REGISTER_PROBE_KEY } from "./Helpers/ShippedKeyUpgradeRegisterKey";
 import ProbeRegisterAPI from "../../FeatureSet/Telemetry/API/ProbeIngest/Register";
 import ProbeIngestAPI from "../../FeatureSet/Telemetry/API/ProbeIngest/Probe";
@@ -18,9 +19,11 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import Encryption from "Common/Server/Utils/Encryption";
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import URL from "Common/Types/API/URL";
+import OneUptimeDate from "Common/Types/Date";
 import Exception from "Common/Types/Exception/Exception";
 import { JSONObject } from "Common/Types/JSON";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -307,9 +310,15 @@ describePostgres(
       return id;
     }
 
-    // A monitor of the project, assigned to the probe as it was before the upgrade.
+    /*
+     * A monitor of the project, assigned to the probe as it was before the
+     * upgrade: due from its creation, as MonitorProbeService creates every
+     * monitor probe (onBeforeCreate). Only a legacy row has no nextPingAt,
+     * and a claim hands that out one claim later (MonitorProbeClaimPostgres).
+     */
     async function assignMonitorTo(probeId: ObjectID): Promise<ObjectID> {
       const monitorId: ObjectID = ObjectID.generate();
+      const createdAt: Date = OneUptimeDate.getCurrentDate();
       await database.query(
         `INSERT INTO "${schema}"."Monitor" ("_id", "projectId", "name", "slug", "monitorType", "monitorSteps", "monitoringInterval")
         VALUES ($1, $2, 'Public API', $3, 'API', $4::jsonb, '* * * * *')`,
@@ -321,13 +330,14 @@ describePostgres(
         ],
       );
       await database.query(
-        `INSERT INTO "${schema}"."MonitorProbe" ("_id", "projectId", "monitorId", "probeId", "isEnabled")
-        VALUES ($1, $2, $3, $4, true)`,
+        `INSERT INTO "${schema}"."MonitorProbe" ("_id", "projectId", "monitorId", "probeId", "isEnabled", "nextPingAt", "lastPingAt")
+        VALUES ($1, $2, $3, $4, true, $5, $5)`,
         [
           ObjectID.generate().toString(),
           projectId.toString(),
           monitorId.toString(),
           probeId.toString(),
+          createdAt,
         ],
       );
       return monitorId;
@@ -400,10 +410,16 @@ describePostgres(
       expect(listed.status).toBe(200);
       expect(idsIn(listed)).toEqual([monitorId.toString()]);
 
-      // Still one bundled probe, now under its new key.
-      expect(await probeRows()).toEqual([
-        { _id: probe1.toString(), key: newKey, name: "Probe-1" },
-      ]);
+      // Still one bundled probe, now under its new key, kept encrypted (#9012).
+      const rows: Array<{ _id: string; key: string; name: string }> =
+        await probeRows();
+
+      expect(rows).toHaveLength(1);
+      expect(Encryption.looksEncrypted(rows[0]!.key)).toBe(true);
+      expect({
+        ...rows[0]!,
+        key: await Encryption.decrypt(rows[0]!.key),
+      }).toEqual({ _id: probe1.toString(), key: newKey, name: "Probe-1" });
     });
 
     test("the shipped key the probe ran on is refused from then on, before and after the upgrade", async () => {
@@ -418,7 +434,7 @@ describePostgres(
         PROBE_1_PLACEHOLDER,
       );
       expect(before.status).toBe(400);
-      expect(before.body["message"]).toBe("Invalid Probe ID or Probe Key");
+      expect(before.body["message"]).toBe(ProbeConnectionRefusals.wrongIdOrKey);
 
       await register({ probeKey: generatedKey(), probeName: "Probe-1" });
 

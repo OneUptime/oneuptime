@@ -288,10 +288,16 @@ Después, un archivo `.env`:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` lista todas las regiones, entre corchetes, y `COMPOSE_PROFILES` inicia el exporter incluido y el [agente de IA](#agente-de-ia). Ambos archivos contienen secretos. El exporter se ejecuta como uid 65532 y debe ser la única cuenta que pueda leer `clouds.yaml`. Inicia el agente:
@@ -359,7 +365,7 @@ El script de instalación las escribe en `/opt/oneuptime-openstack-agent/.env`; 
 | Variable | Obligatoria | Descripción |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sí | La URL de tu OneUptime, como `https://oneuptime.com` o tu instancia autoalojada. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
+| `ONEUPTIME_INGESTION_KEY` | Sí | La clave de ingesta de **Ajustes del proyecto → Telemetría y APM → Claves de ingesta**. |
 | `OPENSTACK_CLOUD_NAME` | Sí | El nombre de la nube en OneUptime, asignado a cada métrica como el atributo de recurso `openstack.cloud.name`. Mantenlo estable: cambiarlo registra una nube nueva. Por defecto es `openstack`. |
 | `OPENSTACK_AUTH_URL` | Exporter incluido | Una respuesta al script de instalación: la URL de autenticación de Keystone. Se añade `/v3` si falta. |
 | `OPENSTACK_EXPORTER_CLOUDS` | Sí | Las regiones, entre corchetes, como `[RegionOne,RegionTwo]`, cada una con el nombre de una entrada de `clouds.yaml`. Por defecto es `[RegionOne]`. |
@@ -380,6 +386,12 @@ El script de instalación las escribe en `/opt/oneuptime-openstack-agent/.env`; 
 | `OPENSTACK_AGENT_SERVICES` | No | Qué servicios lee este agente, para [compartir una nube entre agentes](/docs/telemetry/openstack-very-large-clouds#compartir-una-nube-entre-recopiladores), como `compute\|placement`. Por defecto, todos. |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | No | Lo que el collector puede mantener en memoria. La recopilación de una nube muy grande requiere más que el valor por defecto de `512`. |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | No | `openstack_database_exporter`, para [la ruta de la base de datos](/docs/telemetry/openstack-very-large-clouds#la-vía-de-la-base-de-datos): `[openstack-database-exporter:9180]`. Por defecto, ninguno. Los demás ajustes de esa ruta se listan allí. |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del collector. Por defecto es `oneuptime-openstack-agent`. El agente de una segunda nube en la misma máquina necesita nombres propios: consulta [Supervisar varias nubes](#supervisar-varias-nubes). El script de instalación nombra los contenedores de un agente nuevo según su carpeta, salvo que los establezcas tú, y los conserva cuando vuelves a ejecutar el script. |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | No | El nombre del contenedor del exporter incluido. Por defecto es `oneuptime-openstack-exporter` y, para un segundo agente, un nombre junto al de su collector, como `oneuptime-openstack-exporter-cloud2`. |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | No | El nombre del contenedor del exporter de cuotas. Por defecto es `oneuptime-openstack-quota-exporter` y, para un segundo agente, un nombre junto al de su collector, como `oneuptime-openstack-quota-exporter-cloud2`. |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | No | El nombre del contenedor del exporter de base de datos. Por defecto es `oneuptime-openstack-database-exporter` y, para un segundo agente, un nombre junto al de su collector, como `oneuptime-openstack-database-exporter-cloud2`. |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | No | El nombre del contenedor del exporter del estado de los workers. Por defecto es `oneuptime-openstack-worker-state-exporter` y, para un segundo agente, un nombre junto al de su collector, como `oneuptime-openstack-worker-state-exporter-cloud2`. |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | No | El nombre del contenedor del agente de IA. Por defecto es `oneuptime-openstack-ai-agent` y, para un segundo agente, un nombre junto al de su collector, como `oneuptime-openstack-ai-agent-cloud2`. |
 
 El script de instalación también lee la credencial del entorno, para saltarse sus preguntas: `OPENSTACK_APPLICATION_CREDENTIAL_ID` y `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`, o `OPENSTACK_USERNAME`, `OPENSTACK_PASSWORD`, `OPENSTACK_PROJECT_NAME`, `OPENSTACK_USER_DOMAIN_NAME` y `OPENSTACK_PROJECT_DOMAIN_NAME`. Tienen nombres propios en lugar de los `OS_*` que define un archivo openrc, de modo que el openrc de un admin que se ha cargado nunca se convierte en la credencial del agente sin que nadie lo decida. Una credencial de aplicación es mejor que un usuario y una contraseña: se puede limitar a lectura y puede caducar.
 
@@ -499,7 +511,7 @@ Tres problemas abiertos en upstream condicionan todo esto, y el proyecto tambié
 
 ## Bare metal
 
-Si tu nube ejecuta Ironic, obtiene una sección **Bare Metal** con todos los nodos que Ironic muestra a la credencial: en qué punto de la máquina de estados de Ironic está, su energía, si alguien lo puso en mantenimiento y por qué, su clase de recurso y cuándo vio Ironic por última vez que se movía. Una nube sin Ironic no tiene esa sección, ni alertas al respecto, ni una sola línea en ninguna página.
+Si tu nube ejecuta Ironic, su sección **Cómputo** obtiene una página **Bare Metal** con todos los nodos que Ironic muestra a la credencial: en qué punto de la máquina de estados de Ironic está, su energía, si alguien lo puso en mantenimiento y por qué, su clase de recurso y cuándo vio Ironic por última vez que se movía. Una nube sin Ironic no tiene esa página, ni alertas al respecto, ni una sola línea en ninguna página.
 
 Un nodo no es un hipervisor, aunque Nova y Placement lo listen como tal con su UUID, así que no se cuenta como un lugar donde ejecutar una máquina virtual. Cuántos nodos de cada clase de recurso podrían alojar una instancia aparece en la página Bare metal, para los nodos que Ironic muestra a esta credencial, y en la página [Capacidad](#capacidad), para todos los nodos que tiene Placement.
 
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-Sin argumento, el script examina la máquina y pregunta si no puede decidirlo. Pide tu URL de OneUptime, la clave de ingesta, el nombre de la nube, que debe ser el nombre que la nube tiene en OneUptime, y la región a la que sirve esta máquina. Cada respuesta también funciona como variable de entorno, así que una ejecución en toda una flota no pregunta nada: `ONEUPTIME_URL`, `ONEUPTIME_TELEMETRY_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` y `OPENSTACK_LOGS_PROFILE`. Ejecutarlo de nuevo es la actualización, y conserva todas las respuestas.
+Sin argumento, el script examina la máquina y pregunta si no puede decidirlo. Pide tu URL de OneUptime, la clave de ingesta, el nombre de la nube, que debe ser el nombre que la nube tiene en OneUptime, y la región a la que sirve esta máquina. Cada respuesta también funciona como variable de entorno, así que una ejecución en toda una flota no pregunta nada: `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `OPENSTACK_CLOUD_NAME`, `OPENSTACK_REGION_NAME`, `OPENSTACK_NODE_NAME` y `OPENSTACK_LOGS_PROFILE`. Ejecutarlo de nuevo es la actualización, y conserva todas las respuestas.
 
 | Variable | Para qué sirve |
 | --- | --- |
@@ -1025,6 +1037,7 @@ Sin argumento, el script examina la máquina y pregunta si no puede decidirlo. P
 | `OPENSTACK_LOGS_DIRECTORY` | Dónde están los registros de Kolla-Ansible, si no están en su volumen Docker habitual |
 | `OPENSTACK_LOGS_TIMEZONE` | La zona en la que oslo.log escribe sus horas. Por defecto es `UTC` |
 | `OPENSTACK_LOGS_UNITS` | Las unidades del journal que se leen, entre corchetes. Por defecto, las de todos los servicios de OpenStack |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | El nombre del contenedor del collector, con Docker. Por defecto es `oneuptime-openstack-logs`. Volver a ejecutar el script lo conserva |
 
 El perfil de archivos lee los servicios de OpenStack por nombre, así que RabbitMQ, MariaDB, HAProxy y libvirt de la misma carpeta se dejan en paz. Un collector reiniciado más tarde continúa desde la línea a la que había llegado.
 
@@ -1069,7 +1082,7 @@ Una nube escribe muchísimo que nadie lee. La primera vez que llegan los registr
 | **OpenStack: health checks** | Un balanceador de carga preguntando a cada API por `/` o `/healthcheck`: una línea cada pocos segundos, por API, por controlador | Con una comprobación cada 2 segundos, 43.200 líneas al día por cada API en cada controlador. Con los 220 a 490 bytes que tenían estas líneas en nuestras nubes de prueba, son de 10 a 21 MB al día. Es aritmética a partir del tamaño de una línea: nuestras nubes de prueba no tienen balanceador de carga | Nada que lea una persona. La misma línea de una persona tiene el mismo aspecto |
 | **OpenStack: routine notifications** | `metrics.update`, y todo `*.exists` y `*.usage`. Consulta [Eventos del ciclo de vida](#eventos-del-ciclo-de-vida) | Sin medir: nuestras grabaciones son demasiado cortas para contener muchas. Crece con el número de instancias | Nada que diga que algo cambió. Desactiva esto para conservar todas las notificaciones |
 
-Estos filtros solo coinciden con lo que OneUptime leyó de los registros de una nube, así que no se toca nada más de un proyecto.
+Estos filtros solo coinciden con lo que OneUptime leyó de los registros de una nube, así que no se toca nada más de un proyecto. Tal como OneUptime los creó, conservan cada línea que lee [Eventos de seguridad](/docs/telemetry/security-events): un inicio de sesión, un ataque en una solicitud, un registro de auditoría. Cambia uno y descartará lo que coincida, como un filtro tuyo.
 
 ### Secretos en los registros
 
@@ -1530,11 +1543,13 @@ openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
 
+Archivar la nube no desactiva nada de esto. Una nube archivada solo se oculta de las listas: se sigue recopilando, y sus comprobaciones de API y la comprobación del ciclo de vida siguen ejecutándose. Desactiva una comprobación para detenerla.
+
 ## Agente de IA
 
 El `docker-compose.yml` del agente también ejecuta el **Agente de IA de OpenStack**, `oneuptime-openstack-ai-agent` (imagen `oneuptime/resource-ai-agent:release`). Mientras la IA de OneUptime investiga un incidente o una alerta de esta nube, ejecuta con él comandos `openstack` de solo lectura — `openstack compute service list --host compute-01`, `openstack server list --all-projects --limit 50 --host compute-01`, `openstack server event list ID`, `openstack network agent list`, `openstack volume service list` — y cita lo que ejecutó. No hay un binario `openstack` en el agente ni un shell: cada comando se convierte en un `GET` al servicio que lo responde, con la propia credencial del agente. El agente se registra con el mismo `OPENSTACK_CLOUD_NAME` que informa el collector, así que sirve a esta nube.
 
-- **Las investigaciones de IA están activadas por defecto.** Una vez que el agente se conecta, la IA de OneUptime investiga con él los incidentes y alertas de esta nube, y la **Vista general** de la nube muestra el estado del agente. Para detenerlo, define `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente. **IA → Agente de IA** tiene el estado del agente, **Probar conexión**, **Restablecer agente** y las instrucciones de instalación, **IA → Análisis** lo que ha hecho, e **IA → Registros** los comandos que ejecutó.
+- **Las investigaciones de IA están activadas por defecto.** Una vez que el agente se conecta, la IA de OneUptime investiga con él los incidentes y alertas de esta nube, y la **Vista general** de la nube muestra el estado del agente. Para detenerlo, define `ONEUPTIME_AI_INVESTIGATION=false` donde se ejecuta el agente. **IA → Agente de IA** tiene el estado del agente, **Probar conexión**, **Restablecer agente** y las instrucciones de instalación, **IA → Hallazgos** lo que ha hecho, e **IA → Registros** los comandos que ejecutó.
 - **Lee, hasta que digas otra cosa.** Las correcciones están desactivadas hasta que las actives dos veces, y usan una credencial propia: consulta [Correcciones](#correcciones). Los usuarios, credenciales y asignaciones de roles de Keystone, las consolas, lo que imprimió un invitado y los secretos de Barbican le están vedados, para leerlos o para cambiarlos.
 - **La credencial es el límite estricto.** Usa la credencial de `clouds.yaml` que lee el exporter, así que ve lo que le permite ver el nivel que elegiste en [Elige cuánto ve el agente](#elige-cuánto-ve-el-agente). Si creaste esa credencial con reglas de acceso, crea una nueva a partir de las [reglas](https://oneuptime.com/install/openstack-agent/access/application-credential-access-rules.json) actuales: han ganado algunas rutas `GET` para el agente (las acciones de una instancia, una red, subred, router, IP flotante, puerto o imagen), y las antiguas siguen funcionando para todo lo demás. Para usar una credencial propia, define `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_ID`, `ONEUPTIME_AI_OPENSTACK_APPLICATION_CREDENTIAL_SECRET` y `OPENSTACK_AUTH_URL`, y `OPENSTACK_AI_CLOUDS_FILE=/dev/null` si no hay un `clouds.yaml` junto al agente, como con tu propio exporter.
 - **Los secretos quedan fuera.** El `user_data` de una instancia, su contraseña de admin, el `direct_url` de una imagen y el `provider_auth` de un volumen, y los secretos genéricos que enmascara todo agente de IA, se eliminan de la salida antes de que llegue al modelo o a un registro.
@@ -1641,7 +1656,21 @@ La página **Agente de IA** de la nube ofrece un runbook para cada uno de estos,
 
 ### Correcciones desde un workflow
 
-Un workflow puede empezar desde una alerta de OpenStack y proponer una corrección: el paso **Propose an OpenStack fix** toma la alerta o el incidente, y el comando. Pasa por la misma política, el mismo alcance de escritura y la misma lectura de lo que toca un cambio que una corrección que propone la IA de OneUptime, no necesita ningún modelo de IA, y una persona lo aprueba en la alerta. Un workflow no puede hacer el cambio por sí mismo ni aprobar lo que propone, sea cual sea el modo de corrección de la nube. La plantilla **Propose taking a failing OpenStack compute service out of scheduling** es un lugar donde empezar.
+Un workflow puede empezar desde una alerta de OpenStack y proponer una corrección: el paso **Proponer una corrección de OpenStack** toma la alerta o el incidente, y el comando. Pasa por la misma política, el mismo alcance de escritura y la misma lectura de lo que toca un cambio que una corrección que propone la IA de OneUptime, no necesita ningún modelo de IA, y una persona lo aprueba en la alerta. Un workflow no puede hacer el cambio por sí mismo ni aprobar lo que propone, sea cual sea el modo de corrección de la nube. La plantilla **Propose taking a failing OpenStack compute service out of scheduling** es un lugar donde empezar.
+
+## Supervisar varias nubes
+
+Un agente lee una nube. Para supervisar varias desde la misma máquina, instala cada agente en su propia carpeta, con su propio `.env` y sus propios nombres de contenedor, ya que dos contenedores no pueden compartir nombre:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+El script nombra los contenedores del agente según la carpeta: `oneuptime-openstack-agent-cloud2`, `oneuptime-openstack-exporter-cloud2`, `oneuptime-openstack-quota-exporter-cloud2`, `oneuptime-openstack-database-exporter-cloud2`, `oneuptime-openstack-worker-state-exporter-cloud2` y `oneuptime-openstack-ai-agent-cloud2`. Para elegirlos tú, establece `OPENSTACK_AGENT_CONTAINER_NAME`, y los demás de la tabla anterior, al ejecutarlo. Guarda los nombres en el `.env` de ese agente, así que volver a ejecutar el script para actualizar el agente los conserva, y un agente cuyo `container_name` editaste alguna vez en `docker-compose.yml` conserva ese nombre. Da a cada carpeta un nombre propio: Docker Compose nombra un proyecto solo según su carpeta, así que el script rechaza una carpeta que se llame como otra que ya ejecuta un agente en otro lugar. Con Docker Compose, establece en su lugar los nombres en el `.env` de cada agente.
+
+Los nombres se aplican con Docker: una instalación sin Docker no ejecuta ningún contenedor. Los collectors de registros y de trazas leen sus propios nombres de `.env` de la misma forma: `OPENSTACK_LOGS_CONTAINER_NAME` y `OPENSTACK_TRACES_CONTAINER_NAME`.
+
+La unidad de systemd supone `/opt/oneuptime-openstack-agent`: para otra carpeta, guárdala con otro nombre, como `oneuptime-openstack-agent-cloud2.service`, y cambia su `WorkingDirectory`. Pasa la carpeta al script de diagnóstico con `-d`.
 
 ## Ejecutar como servicio de systemd
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 El agente informa de la versión de sus archivos como su **Versión del agente**: la versión del collector que fijan, con el último número aumentado cada vez que los archivos cambian sobre ese collector. Cuando es anterior a la que fija esta versión de OneUptime, aparece una señal de aviso a su lado. Selecciónala para ver estos comandos.
 
-La imagen del collector está fijada en `docker-compose.yml` y su configuración es un archivo junto a él, así que hacer solo un pull no hace avanzar el agente. Ejecuta `install.sh` otra vez, con `sudo` si instalaste sin Docker: reutiliza todos los valores de tu `.env` existente y la credencial de `clouds.yaml` (no se vuelve a preguntar nada), comprueba la credencial con Keystone, actualiza los archivos del agente (un archivo que editaste se conserva como `<file>.bak.<timestamp>`), descarga las imágenes y recrea el agente para que el collector lea su nueva configuración.
+La imagen del collector está fijada en `docker-compose.yml` y su configuración es un archivo junto a él, así que hacer solo un pull no hace avanzar el agente. Ejecuta `install.sh` otra vez, con `sudo` si instalaste sin Docker: reutiliza todos los valores de tu `.env` existente y la credencial de `clouds.yaml` (no se vuelve a preguntar nada), comprueba la credencial con Keystone, actualiza los archivos del agente (un archivo que editaste se conserva como `<file>.bak.<timestamp>`), descarga las imágenes y recrea el agente para que el collector lea su nueva configuración. Un agente instalado fuera de `/opt/oneuptime-openstack-agent` necesita su carpeta, `INSTALL_DIR=<folder> bash install.sh`, y conserva sus nombres de contenedor.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ Las imágenes están fijadas en `docker-compose.yml`, así que lo que replicas e
 
 | Imagen | De dónde viene | Para qué |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | El collector. Siempre, y los perfiles de [registros](#registros-de-servicios) y [trazas](#trazar-solicitudes-a-través-del-plano-de-control) ejecutan el mismo |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | El collector. Siempre, y los perfiles de [registros](#registros-de-servicios) y [trazas](#trazar-solicitudes-a-través-del-plano-de-control) ejecutan el mismo |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | El exporter incluido, y el que lee las cuotas de proyecto. No hace falta si [ejecutas tu propio exporter](#instala-e-inicia-el-agente) |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | El [agente de IA](#agente-de-ia). No hace falta si quitas su servicio de `docker-compose.yml`. La etiqueta `release` se mueve con cada versión de OneUptime, así que cópiala otra vez cuando actualices |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | Solo la [ruta de la base de datos](/docs/telemetry/openstack-very-large-clouds#la-vía-de-la-base-de-datos) |
@@ -1720,7 +1749,7 @@ Las imágenes están fijadas en `docker-compose.yml`, así que lo que replicas e
 Las dos que nombran un digest se copian por digest, así que un espejo que conserva el digest contiene los mismos bytes. En una máquina que llega a internet y a tu registro, `crane copy` lo conserva (`skopeo copy --all --preserve-digests` también). O guárdalas en un archivo con `docker save`, llévalo al otro lado y cárgalo con `docker load` en la máquina del agente.
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```

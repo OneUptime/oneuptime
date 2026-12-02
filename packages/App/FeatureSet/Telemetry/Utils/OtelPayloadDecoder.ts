@@ -8,6 +8,7 @@ import InventoryItem, {
   ResourceEntityRef,
 } from "Common/Server/Utils/Telemetry/TelemetryEntity";
 import TelemetryBodyStore from "./TelemetryBodyStore";
+import OtlpWireDecoder from "./OtlpWireDecoder";
 
 /*
  * Shared OTel protobuf decoders. We previously decoded payloads inside
@@ -112,9 +113,10 @@ const zstdDecompressAsync:
  * and gzip on OTLP protobuf runs about 5-15x, so a legitimate batch fits
  * under this. A hostile one reaches four figures of amplification and would
  * otherwise take the pod out. OTLP/gRPC exports never reach this inflate:
- * grpc-js decodes those messages itself, bounded by the server's 50 MB
- * `grpc.max_receive_message_length`, and TelemetryQueueService stores the
- * decoded object as uncompressed JSON.
+ * grpc-js decompresses any transport-level grpc-encoding frame itself,
+ * bounded by the server's 50 MB `grpc.max_receive_message_length`, and
+ * TelemetryQueueService stores the raw protobuf bytes with `bodyEncoding:
+ * "none"`.
  *
  * The same ceiling bounds the OUTPUT of every content coding the decoder
  * accepts (gzip, deflate, zstd). `maxOutputLength` is honoured because these
@@ -148,6 +150,40 @@ export const MAX_DECOMPRESSED_OTLP_BODY_BYTES: number = 64 * 1024 * 1024;
  * 200, like a gzip batch over the output ceiling.
  */
 export const MAX_ZSTD_WINDOW_LOG: number = 24;
+
+export interface OtelDecodedPayload {
+  body: JSONObject;
+  // The body's size with its content coding undone.
+  decodedBytes: number | null;
+}
+
+/*
+ * A queued batch whose body was gone when its worker came to it: the body's
+ * TTL in Valkey ran out while the job waited (TelemetryBodyStore). Nothing of
+ * the batch can be stored. It used to decode as an empty body, and the job
+ * then completed as if the batch had been stored - a 2xx'd batch dropped
+ * without a trace. Now the job fails for good, saying so, and the loss is
+ * recorded for the monitors (ProcessTelemetry).
+ */
+export class TelemetryBodyMissingError extends Error {
+  public readonly bodyKey: string;
+
+  public constructor(bodyKey: string) {
+    super(
+      `The queued telemetry body ${bodyKey} was gone when its worker came to it (its time to live in Valkey ran out while the job waited). The batch cannot be stored.`,
+    );
+    this.name = "TelemetryBodyMissingError";
+    this.bodyKey = bodyKey;
+  }
+}
+
+// Whether `err` is a TelemetryBodyMissingError (by name, across module copies).
+export function isTelemetryBodyMissing(err: unknown): boolean {
+  return (
+    err instanceof TelemetryBodyMissingError ||
+    (err as { name?: unknown } | null)?.name === "TelemetryBodyMissingError"
+  );
+}
 
 export enum OtelPayloadFormat {
   Protobuf = "protobuf",
@@ -245,11 +281,10 @@ export default class OtelPayloadDecoder {
    * `bodyKey` written at enqueue time — see TelemetryQueueService
    * for the producer side. We READ but do NOT delete here; the worker
    * deletes the body only after the job succeeds (so a transient-failure
-   * retry can re-read it). If the body is missing (the TTL elapsed before
-   * the worker got to it) we return an empty object: the downstream
-   * consumer treats an empty `resourceLogs` / `resourceSpans`
-   * / `resourceMetrics` as "nothing to ingest" and skips the
-   * batch, which is the correct behaviour for a lost body.
+   * retry can re-read it). A body that is missing (its TTL elapsed before
+   * the worker got to it) throws TelemetryBodyMissingError: the batch is
+   * lost, and saying so is the worker's job - decoding it as an empty body
+   * let the job complete as if it had been stored.
    */
   public static async decodeFromQueue(input: {
     productType: ProductType;
@@ -257,6 +292,25 @@ export default class OtelPayloadDecoder {
     encoding: OtelPayloadEncoding;
     bodyKey: string;
   }): Promise<JSONObject> {
+    const decoded: OtelDecodedPayload =
+      await OtelPayloadDecoder.decodeFromQueueMeasured(input);
+
+    return decoded.body;
+  }
+
+  /*
+   * decodeFromQueue, with the size of the body once its content coding is
+   * undone: what an ingestion budget counts, so the worker can settle a
+   * compressed body that was counted on arrival at an estimate
+   * (TelemetryIngestionBudget.reconcile). A body that is gone (its TTL
+   * elapsed) throws TelemetryBodyMissingError, as decodeFromQueue does.
+   */
+  public static async decodeFromQueueMeasured(input: {
+    productType: ProductType;
+    format: OtelPayloadFormat;
+    encoding: OtelPayloadEncoding;
+    bodyKey: string;
+  }): Promise<OtelDecodedPayload> {
     if (!input.bodyKey) {
       throw new Error("OtelPayloadDecoder: bodyKey is required");
     }
@@ -265,14 +319,32 @@ export default class OtelPayloadDecoder {
       input.bodyKey,
     );
     if (!stored) {
-      // Body expired (TTL) before the worker got to it — nothing to decode.
-      return {} as JSONObject;
+      // Body expired (TTL) before the worker got to it: the batch is lost.
+      throw new TelemetryBodyMissingError(input.bodyKey);
     }
 
     const raw: Buffer = await OtelPayloadDecoder.decompress(
       stored,
       input.encoding,
     );
+
+    return {
+      body: OtelPayloadDecoder.parseDecompressed({
+        raw: raw,
+        format: input.format,
+        productType: input.productType,
+      }),
+      decodedBytes: raw.length,
+    };
+  }
+
+  // Parse a body whose content coding is undone: JSON, or the signal's protobuf.
+  private static parseDecompressed(input: {
+    raw: Buffer;
+    format: OtelPayloadFormat;
+    productType: ProductType;
+  }): JSONObject {
+    const raw: Buffer = input.raw;
 
     if (input.format === OtelPayloadFormat.Json) {
       return JSON.parse(raw.toString("utf-8")) as JSONObject;
@@ -288,23 +360,17 @@ export default class OtelPayloadDecoder {
     }
 
     /*
-     * Mirror the previous middleware behavior: decode the protobuf
-     * message and then `.toJSON()` it into a plain JS object that
-     * downstream code already consumes (resourceSpans / resourceLogs
-     * / resourceMetrics / resourceProfiles).
-     *
-     * The Buffer is handed to `decode` as-is: protobufjs' `Reader.create`
-     * has a dedicated Buffer fast path (BufferReader), so copying the
-     * payload into a fresh Uint8Array first would only add an extra
-     * full-payload allocation + memcpy per job. The `as unknown as`
-     * cast is type-level only — Buffer IS a Uint8Array at runtime, but
-     * our pinned @types/node predates TypeScript 5.7's generic typed
-     * arrays and no longer structurally satisfies the lib `Uint8Array`.
+     * The plain object `protoType.decode(raw).toJSON()` gives - what the
+     * ingest services read (resourceSpans / resourceLogs / resourceMetrics
+     * / resourceProfiles) - read in one pass, without protobufjs' message
+     * objects, long.js and toObject (OtlpWireDecoder). The Buffer is handed
+     * over as-is: protobufjs' Reader has a Buffer fast path, so copying the
+     * payload into a fresh Uint8Array would only add an allocation and a
+     * memcpy. The `as unknown as` cast is type-level only - Buffer IS a
+     * Uint8Array at runtime, but our pinned @types/node predates TypeScript
+     * 5.7's generic typed arrays.
      */
-    const message: protobuf.Message<Record<string, unknown>> = protoType.decode(
-      raw as unknown as Uint8Array,
-    );
-    return message.toJSON() as JSONObject;
+    return OtlpWireDecoder.decode(protoType, raw as unknown as Uint8Array);
   }
 
   /*
@@ -422,18 +488,10 @@ export default class OtelPayloadDecoder {
    * decodeFromQueue). Throws on bytes that are not that.
    */
   public static decodeDelimitedMetrics(raw: Buffer): Array<JSONObject> {
-    const reader: protobuf.Reader = protobuf.Reader.create(
+    return OtlpWireDecoder.decodeAllDelimited(
+      MetricsData,
       raw as unknown as Uint8Array,
     );
-    const messages: Array<JSONObject> = [];
-
-    while (reader.pos < reader.len) {
-      const message: protobuf.Message<Record<string, unknown>> =
-        MetricsData.decodeDelimited(reader);
-      messages.push(message.toJSON() as JSONObject);
-    }
-
-    return messages;
   }
 
   public static formatFromContentType(

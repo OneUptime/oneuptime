@@ -797,7 +797,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   "/product/data-observability": {
     title: "Data Observability | Freshness & Lineage | OneUptime",
     description:
-      "Know your data is fresh before anyone asks: table freshness, volume and schema changes for PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks and Athena, with checks, lineage, pipelines and data products. Open source.",
+      "Know your data is fresh before anyone asks: table freshness, volume and schema changes for PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena and Dataverse, with checks, lineage, pipelines and data products. Open source.",
     canonicalPath: "/product/data-observability",
     twitterCard: "summary_large_image",
     pageType: "product",
@@ -813,7 +813,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
       description:
         "Watch the tables your company relies on: freshness learned from each table's own rhythm, volume and schema changes, checks and reconciliations, lineage from pipelines and query history, and data products with freshness SLAs.",
       features: [
-        "PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks and Athena",
+        "PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena and Dataverse",
         "Table health reads the catalog - a check brings back only its number by default",
         "Freshness learned from each table's own rhythm",
         "Volume, schema change and unused table detection",
@@ -1081,23 +1081,23 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Web, Cloud",
       description:
-        "SIEM and SOAR as part of the same platform as your observability data. Security events arrive through one authenticated ingest endpoint (OCSF, Google SecOps UDM, SecOps detection alerts, and generic security JSON), ten managed connectors, or the logs you already send; every event is normalized to OCSF and stored in the same data lake as your logs, metrics, and traces. Sigma detection rules and Sigma correlations, a library of ready-made rules, threat intel from free blocklists, STIX/TAXII feeds and Google SecOps, and Security Events monitors find threats. Security Cases group detections by the user, host, or IP address they are about and are closed with a verdict; OneUptime AI triages each new case read-only, citing its evidence and suggesting a priority and a playbook, and playbooks enrich, notify, page on-call, declare incidents, or contain through Okta, Microsoft Entra ID, Google Workspace, CrowdStrike Falcon, and Microsoft Defender, with approval before each containment step by default. What OneUptime finds can be sent on to Google SecOps, Splunk, Microsoft Sentinel, or Elastic Security.",
+        "SIEM and SOAR as part of the same platform as your observability data. Security events arrive through one authenticated ingest endpoint (OCSF, Google SecOps UDM, SecOps detection alerts, and generic security JSON), twelve managed connectors, or the logs you already send; every event is normalized to OCSF and stored in the same data lake as your logs, metrics, and traces. Sigma detection rules and Sigma correlations, a library of ready-made rules, threat intel from free blocklists, STIX/TAXII feeds, Google SecOps and CrowdSec, and Security Events monitors find threats. Security Cases group detections by the user, host, or IP address they are about and are closed with a verdict; OneUptime AI triages each new case read-only, citing its evidence and suggesting a priority and a playbook, and playbooks enrich, notify, page on-call, declare incidents, or contain through Okta, Microsoft Entra ID, Google Workspace, CrowdStrike Falcon, Microsoft Defender, and the destinations of your blocklist, with approval before each containment step by default. What OneUptime finds can be sent on to Google SecOps, Splunk, Microsoft Sentinel, or Elastic Security.",
       features: [
         "Single ingest endpoint for security events",
         "OCSF normalization across four source dialects, detected per event",
         "Full source payload kept as flattened attributes",
-        "Managed connectors for Google SecOps, Microsoft Sentinel, Microsoft Defender XDR, CrowdStrike Falcon, Splunk, Elastic Security, AWS Security Hub, Okta, Microsoft Entra ID with the Microsoft 365 audit log, and Google Workspace",
+        "Managed connectors for Google SecOps, Microsoft Sentinel, Microsoft Defender XDR, CrowdStrike Falcon, Splunk, Elastic Security, AWS Security Hub, Okta, Microsoft Entra ID with the Microsoft 365 audit log, Google Workspace, Cloudflare, and CrowdSec",
         "Security events found in your logs: SSH, sudo, Windows events, AWS CloudTrail, Google Cloud audit logs, Azure activity and Entra ID logs, CEF, LEEF, Kubernetes audit and web attacks",
         "Sigma detection rules evaluated on a schedule",
-        "Rule Library of 82 ready-made Sigma rules, 25 of them recommended",
+        "Rule Library of 97 ready-made Sigma rules, 27 of them recommended",
         "Sigma correlations: event counts, distinct values, events together, sequences and first seen",
         "Group By, Distinct Count and Match Count Threshold per rule",
         "MITRE ATT&CK coverage of your enabled rules",
-        "Threat intel from free blocklists in one click, STIX/TAXII feeds and Google SecOps indicator matches, with IOC enrichment",
+        "Threat intel from free blocklists in one click, STIX/TAXII feeds, Google SecOps indicator matches and CrowdSec decisions, with IOC enrichment",
         "Security Cases that group detections by user, host or IP address",
         "Case verdicts, and mean time to acknowledge, contain and close",
-        "Playbooks with 25 actions, run as a case opens, as detections join it, when AI triage reads it as Likely Malicious, or by hand",
-        "Containment through Okta, Microsoft Entra ID, Google Workspace, CrowdStrike Falcon and Microsoft Defender, with per-step approval",
+        "Playbooks with 38 actions, run as a case opens, as detections join it, when AI triage reads it as Likely Malicious, or by hand",
+        "Containment through Okta, Microsoft Entra ID, Google Workspace, CrowdStrike Falcon, Microsoft Defender and the destinations of your blocklist, with per-step approval",
         "Deduplicated alerts and optional incidents, or an incident declared from a case",
         "Detection findings written back as searchable events",
         "Security Events monitors over a sliding window",
@@ -1114,7 +1114,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   },
 
   "/product/services": {
-    title: "Service Catalog | Own & Monitor Every Service | OneUptime",
+    title: "Services | Own & Monitor Every Service | OneUptime",
     description:
       "A single catalog of every service you run. Assign owners, group by labels, and connect each service to its logs, traces, metrics, and incidents. Open source.",
     canonicalPath: "/product/services",
@@ -1126,7 +1126,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
       { name: "Services", url: "/product/services" },
     ],
     softwareApplication: {
-      name: "OneUptime Service Catalog",
+      name: "OneUptime Services",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Web, Cloud",
       description:
@@ -1217,7 +1217,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   },
 
   "/product/profiles": {
-    title: "Continuous Profiling | CPU & Memory Profiling | OneUptime",
+    title: "Profiles | Continuous CPU & Memory Profiling | OneUptime",
     description:
       "Continuous profiling for production applications. CPU, memory, and allocation profiling with flamegraphs, function-level analysis, and diff comparison. OpenTelemetry native. Open source.",
     canonicalPath: "/product/profiles",
@@ -1229,7 +1229,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
       { name: "Profiles", url: "/product/profiles" },
     ],
     softwareApplication: {
-      name: "OneUptime Continuous Profiling",
+      name: "OneUptime Profiles",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Web, Cloud",
       description:
@@ -1446,6 +1446,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
         "Multi-account and multi-region rollups",
         "Linked incidents and alerts",
         "Resource saturation alerting",
+        "Recommended monitors, added to a resource or a whole type at once",
         "Each resource's health from its key metrics",
         "Costs from AWS Cost Explorer, Azure Cost Management and Google Cloud billing",
         "Rightsizing and savings from each cloud's own recommender",
@@ -1533,7 +1534,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   "/pricing": {
     title: "Pricing: Free Plan, Paid Plans From $22/User | OneUptime",
     description:
-      "OneUptime pricing: start free with no credit card, paid plans from $22 per user per month, and telemetry at $0.10 per GB ingested. Compare every plan.",
+      "OneUptime pricing: sign up free with no card, active monitors at $1 a month, paid plans from $22 per user per month, telemetry at $0.10 per GB ingested.",
     canonicalPath: "/pricing",
     twitterCard: "summary_large_image",
     pageType: "pricing",

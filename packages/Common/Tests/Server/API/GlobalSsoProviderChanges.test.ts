@@ -45,6 +45,7 @@ import ObjectID from "../../../Types/ObjectID";
 import UserType from "../../../Types/UserType";
 import { mockRouter } from "./Helpers";
 import { getJestSpyOn } from "../../Spy";
+import { withoutLastModifiedStamp } from "../TestingUtils/LastModifiedStamp";
 import { rowMatchesWhere } from "../TestingUtils/InMemoryRepository";
 import {
   COMMIT_STATEMENT,
@@ -59,6 +60,18 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { confirmEverySession } from "../TestingUtils/ReauthenticationConfirmed";
+
+/*
+ * A change to the server's own single sign-on waits until the session confirms it's its
+ * person's (Confirm It's You, #10216): every session here has confirmed.
+ * The check itself, through the same hooks and routes, is pinned by
+ * Tests/Server/Services/AdminReauthenticationGates.test.ts and
+ * Tests/Server/API/AdminReauthenticationRoutes.test.ts.
+ */
+beforeEach(() => {
+  confirmEverySession();
+});
 
 jest.mock("../../../Server/Utils/Express", () => {
   return {
@@ -96,7 +109,7 @@ jest.mock("../../../Server/Utils/Response", () => {
  *     restricted provider, turning an attachment off, moving it or removing
  *     it are refused when they would leave one with no provider, and the
  *     refusal names the projects, or counts them;
- *   - turning the server's Require SSO for Login on needs a provider for
+ *   - turning the server's Require SSO to Sign In on needs a provider for
  *     every project that does not require SSO itself;
  *   - the check and the write hold the lock on the server's sign-in rules,
  *     taken once every other check has passed, kept while the check runs,
@@ -278,7 +291,9 @@ const stubTable: (
 
       const written: Record<string, unknown> = {};
 
-      for (const [column, value] of Object.entries(set)) {
+      for (const [column, value] of Object.entries(
+        withoutLastModifiedStamp(set),
+      )) {
         if (column !== "version") {
           written[column] = toStored(value);
         }
@@ -903,7 +918,7 @@ afterEach(() => {
 });
 
 const NO_PROVIDER_FOR_ACME: string =
-  'This change would leave the project "Acme" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO for Login there.';
+  'This change would leave the project "Acme" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO to Sign In there.';
 
 describe.each([
   ["SAML", SAML],
@@ -1217,7 +1232,7 @@ describe.each([
       ownSaml = [{ id: ACME_SAML, projectId: ACME, isEnabled: true }];
 
       await expect(updateProvider(kind, { isEnabled: false })).resolves.toBe(
-        'The project "Acme" requires sign-in with this SSO provider. Require another provider there, or turn off Require SSO for Login, first, so people can still sign in.',
+        'The project "Acme" requires sign-in with this SSO provider. Require another provider there, or turn off Require SSO to Sign In, first, so people can still sign in.',
       );
     });
 
@@ -1228,7 +1243,7 @@ describe.each([
       ];
 
       await expect(updateProvider(kind, { isEnabled: false })).resolves.toBe(
-        'The project "Acme" requires sign-in with this SSO provider. Require another provider there, or turn off Require SSO for Login, first, so people can still sign in. This change would leave the project "Beta" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO for Login there.',
+        'The project "Acme" requires sign-in with this SSO provider. Require another provider there, or turn off Require SSO to Sign In, first, so people can still sign in. This change would leave the project "Beta" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO to Sign In there.',
       );
     });
 
@@ -1257,7 +1272,7 @@ describe.each([
       }
 
       await expect(updateProvider(kind, { isEnabled: false })).resolves.toBe(
-        'This change would leave 12 projects ("Project 1", "Project 2", "Project 3" and 9 more) with no SSO provider people can sign in with, and they require SSO. Turn on another SSO provider for them first, or turn off Require SSO for Login there.',
+        'This change would leave 12 projects ("Project 1", "Project 2", "Project 3" and 9 more) with no SSO provider people can sign in with, and they require SSO. Turn on another SSO provider for them first, or turn off Require SSO to Sign In there.',
       );
     });
 
@@ -2421,7 +2436,7 @@ describe.each([
   });
 });
 
-describe("the server's Require SSO for Login", () => {
+describe("the server's Require SSO to Sign In", () => {
   beforeEach(() => {
     projects = [
       project(ACME, "Acme", { requireSsoForLogin: false }),

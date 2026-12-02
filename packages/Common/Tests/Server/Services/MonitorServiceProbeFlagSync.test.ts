@@ -1,7 +1,7 @@
 /*
  * https://github.com/OneUptime/oneuptime/issues/2486
  *
- * A monitor carries two probe flags that drive the "Probes Not Enabled" and
+ * A monitor carries two probe flags that drive the "No Probe Enabled" and
  * "Probe Disconnected" banners and the owner notifications behind them:
  *
  *   - isNoProbeEnabledOnThisMonitor: no MonitorProbe row of the monitor is
@@ -1282,7 +1282,7 @@ describe("MonitorService probe flags", () => {
       },
     );
 
-    it("falls back to the project owners when the monitor has no owners", async () => {
+    it("falls back to the Project Owners when the monitor has no owners", async () => {
       ownersToReturn = [];
 
       await MonitorService.notifyOwnersProbesDisconnected({

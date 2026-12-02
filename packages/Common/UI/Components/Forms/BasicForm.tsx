@@ -1,4 +1,6 @@
+import readAsWritten from "../IsolatedText/ReadAsWritten";
 import API from "../../Utils/API/API";
+import FormRefusals, { FormRefusalKind } from "../../Utils/FormRefusals";
 import UiAnalytics from "../../Utils/Analytics";
 import DropdownUtil from "../../Utils/Dropdown";
 import ModelAPI from "../../Utils/ModelAPI/ModelAPI";
@@ -21,6 +23,9 @@ import {
 } from "../Dropdown/Dropdown";
 import { getDropdownChange } from "../Dropdown/DropdownChange";
 import ErrorMessage from "../ErrorMessage/ErrorMessage";
+import ErrorExplanation, {
+  isUnexplainedErrorMessage,
+} from "../ErrorMessage/ErrorExplanation";
 import CollapsibleFormSection from "./CollapsibleFormSection";
 import FormField from "./Fields/FormField";
 import { loadFormFieldControls } from "./Fields/FormFieldControls";
@@ -126,10 +131,9 @@ export interface BasicFormHandle {
    */
   goToNextStep: () => void;
   /*
-   * The form's action, which a stepped form offers on its last step only
-   * (Utils/SteppedFormFooter.ts): validates every step and submits. A field
-   * that fails sends the user to the first step it is on, with its error
-   * showing. On a form without steps it validates the form and submits.
+   * The form's action: validates every step and submits. A field that fails
+   * sends the user to the first step it is on, with its error showing. On a
+   * form without steps it validates the form and submits.
    */
   submitAllSteps: () => void;
 }
@@ -160,13 +164,25 @@ export interface BaseComponentProps<T> {
   disableAutofocus?: undefined | boolean;
   hideSubmitButton?: undefined | boolean;
   error?: string | undefined;
+  /*
+   * What the form was doing, in the reader's language - "The monitor was
+   * not saved." - said first when the error is one nobody explained
+   * (ErrorExplanation).
+   */
+  whatFailed?: string | undefined;
   onFormStepChange?: undefined | ((stepId: string) => void);
   /*
    * Whether the step on screen is the last one. A host that draws its own
-   * buttons (hideSubmitButton) offers the form's action there only, and a
-   * plain Next on every other step (Utils/SteppedFormFooter.ts).
+   * buttons (hideSubmitButton) offers the form's action on the last step only,
+   * and a plain Next on every other step (Utils/SteppedFormFooter.ts).
    */
   onIsLastFormStep?: undefined | ((isLastFormStep: boolean) => void);
+  /*
+   * Reported when the reader modifies a field value (true) or after a save
+   * completes cleanly (false). Modal hosts use this to confirm before
+   * discarding unsaved edits.
+   */
+  onDirtyChange?: undefined | ((isDirty: boolean) => void);
   onFormValidationErrorChanged?: ((hasError: boolean) => void) | undefined;
   showSubmitButtonOnlyIfSomethingChanged?: boolean | undefined;
   summary?: FormSummaryConfig | undefined;
@@ -245,6 +261,39 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
      * change the reader would lose to a reload.
      */
     const hasReaderActed: MutableRefObject<boolean> = useRef<boolean>(false);
+
+    const isDirtyRef: MutableRefObject<boolean> = useRef<boolean>(false);
+    const onDirtyChangeRef: MutableRefObject<
+      ((isDirty: boolean) => void) | undefined
+    > = useRef<((isDirty: boolean) => void) | undefined>(props.onDirtyChange);
+    onDirtyChangeRef.current = props.onDirtyChange;
+
+    const setDirtyState: (nextDirty: boolean) => void = (
+      nextDirty: boolean,
+    ): void => {
+      if (isDirtyRef.current === nextDirty) {
+        return;
+      }
+
+      isDirtyRef.current = nextDirty;
+      onDirtyChangeRef.current?.(nextDirty);
+    };
+
+    /*
+     * When the form unmounts while its host modal stays open (for example when
+     * BasicFormModal swaps the form out for a loading skeleton or ModelFormModal
+     * replaces it with a load error), its unsaved edits are gone; clear dirty
+     * state so the host modal does not prompt to discard changes from an
+     * unmounted form.
+     */
+    useEffect(() => {
+      return () => {
+        if (isDirtyRef.current) {
+          isDirtyRef.current = false;
+          onDirtyChangeRef.current?.(false);
+        }
+      };
+    }, []);
 
     const noteReaderActed: () => void = (): void => {
       hasReaderActed.current = true;
@@ -350,8 +399,17 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     }, [props.values]);
 
     useEffect(() => {
-      if (formSteps && formSteps.length > 0 && formSteps[0]) {
-        setCurrentFormStepId(formSteps[0].id);
+      /*
+       * The form opens on the first step its values show. A first step its
+       * showIf hides (the Connection step of a product whose settings all
+       * come after its credentials, edited) is skipped, as Next and the
+       * progress list skip it, rather than opened empty.
+       */
+      const firstStep: FormStep<T> | undefined =
+        getVisibleFormSteps()?.[0] || formSteps?.[0];
+
+      if (firstStep) {
+        setCurrentFormStepId(firstStep.id);
       }
     }, []);
 
@@ -432,7 +490,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
     const actionText: string = props.submitButtonText || "Submit";
 
-    const submitButtonText: string = translateString(actionText) ?? actionText;
+    const submitButtonText: string = translateString(actionText) as string;
 
     const nextButtonText: string =
       translateString(NEXT_BUTTON_TEXT) ?? NEXT_BUTTON_TEXT;
@@ -589,6 +647,34 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       field: Field<T>,
     ): boolean => {
       return field.defaultValue !== undefined && field.defaultValue !== null;
+    };
+
+    /*
+     * Whether a field the record holds nothing for (null, or text of only
+     * spaces) starts on its default: only where it says its default stands
+     * in for nothing (startsOnDefaultWhenEmpty), and only while it is shown
+     * - a hidden field is sent as it was, so an untouched form saves the
+     * record as it holds it (a Microsoft Graph server keeps its empty
+     * port). A fresh server's SMTP From Name is "", not null (#8183).
+     */
+    type StartsOnDefaultForEmptyFunction = (
+      field: Field<T>,
+      values: FormValues<T>,
+    ) => boolean;
+
+    const startsOnDefaultForEmpty: StartsOnDefaultForEmptyFunction = (
+      field: Field<T>,
+      values: FormValues<T>,
+    ): boolean => {
+      const held: unknown = (values as any)[field.name!];
+      const holdsNothing: boolean =
+        held === null || (typeof held === "string" && held.trim() === "");
+
+      if (!field.startsOnDefaultWhenEmpty || !holdsNothing) {
+        return false;
+      }
+
+      return !field.showIf || field.showIf(values);
     };
 
     /*
@@ -853,6 +939,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
        */
       if (hasReaderActed.current && !Object.is(previousValue, value)) {
         UnsavedChanges.noteChange(formRootRef.current);
+        setDirtyState(true);
       }
 
       // What the server said of the field was said of what it held before.
@@ -1030,6 +1117,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         UnsavedChanges.markSaved(formRootRef.current);
         // Saved: what the form is handed next is not the reader's yet.
         hasReaderActed.current = false;
+        setDirtyState(false);
       });
     };
 
@@ -1051,10 +1139,18 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         refCurrentValue.current,
       );
 
-      isSubmitting.current = true;
+      /*
+       * Only a submit locks out initial-value seeding: clicking Next walks
+       * to another step and must not stop defaults on later steps from
+       * filling in if Next is pressed before the initial effect has run.
+       */
+      if (data.submitOnLastStep) {
+        isSubmitting.current = true;
+      }
 
       if (Object.keys(validationErrors).length > 0) {
         // errors on form, do not submit.
+        FormRefusals.report(FormRefusalKind.Invalid);
         return;
       }
 
@@ -1141,6 +1237,8 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         return;
       }
 
+      FormRefusals.report(FormRefusalKind.Invalid);
+
       // Show every failing field's error, on whichever step it is.
       const touchedFields: Dictionary<boolean> = {};
 
@@ -1201,8 +1299,15 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
         for (const field of formFields) {
           const fieldName: string = field.name!;
+          const isEmptyStandingInForDefault: boolean = startsOnDefaultForEmpty(
+            field,
+            filledIn,
+          );
 
-          if ((filledIn as any)[fieldName] !== undefined) {
+          if (
+            (filledIn as any)[fieldName] !== undefined &&
+            !isEmptyStandingInForDefault
+          ) {
             continue;
           }
 
@@ -1331,11 +1436,16 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
         /*
          * A field the form does not start with a value for starts on its
-         * default - 0 and false included (hasDefaultValue).
+         * default - 0 and false included (hasDefaultValue). So does one
+         * whose record holds nothing (null or blank text), where the field
+         * says its default stands in for nothing (startsOnDefaultWhenEmpty):
+         * the server's SMTP port, empty on a fresh server, starts on 587,
+         * and its blank From Name on the product's name.
          */
         if (
           hasDefaultValue(field) &&
-          (values as any)[fieldName] === undefined
+          ((values as any)[fieldName] === undefined ||
+            startsOnDefaultForEmpty(field, values))
         ) {
           (values as any)[fieldName] = field.defaultValue;
         }
@@ -1363,12 +1473,6 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
     const primaryButtonStyle: React.CSSProperties = {};
 
     if (props.maxPrimaryButtonWidth) {
-      /*
-       * Clears the start margin Button keeps from md up (md:ml-3 - the
-       * start of the line, the right on a page that reads right to left:
-       * Common/UI/Styles/TailwindReadingDirection.js).
-       */
-      primaryButtonStyle.marginInlineStart = "0px";
       primaryButtonStyle.width = "100%";
     }
 
@@ -1398,6 +1502,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         >
           <Button
             title={nextButtonText}
+            isTitleTranslated={true}
             dataTestId={FORM_NEXT_BUTTON_TEST_ID}
             id={`${props.id}-next-button`}
             onClick={() => {
@@ -1431,6 +1536,8 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         onPointerDownCapture={noteReaderActed}
         onKeyDownCapture={noteReaderActed}
         onClickCapture={noteReaderActed}
+        onInputCapture={noteReaderActed}
+        onChangeCapture={noteReaderActed}
       >
         <div className="col-lg-1">
           <div>
@@ -1443,7 +1550,10 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
             {Boolean(props.description) && (
               <div className="text-sm text-gray-500 mb-5">
                 {typeof props.description === "string"
-                  ? translateString(props.description) ?? props.description
+                  ? readAsWritten(
+                      translateString(props.description) ?? props.description,
+                      translator.language,
+                    )
                   : props.description}
               </div>
             )}
@@ -1477,22 +1587,45 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                       className="ml-auto text-right text-sm text-gray-500 lg:hidden"
                       role="status"
                     >
+                      {/*
+                       * Counted in the reader's digits, as every other count
+                       * on the page: "مرحله ۱ از ۲" in Persian, Latin digits
+                       * in Arabic and every other language (#7933). A plain
+                       * number went into the sentence as String() wrote it.
+                       */}
                       {translator.translateTemplate(
                         "Step {{current}} of {{total}}",
                         {
-                          current: activeStepIndex + 1,
-                          total: formSteps?.length || 0,
+                          current: translator.formatNumber(activeStepIndex + 1),
+                          total: translator.formatNumber(
+                            formSteps?.length || 0,
+                          ),
                         },
                       )}
                       <span className="block font-medium text-gray-900">
-                        {translateString(activeStep.title) ?? activeStep.title}
+                        {activeStep.isTitleProductName
+                          ? activeStep.title
+                          : translateString(activeStep.title) ??
+                            activeStep.title}
                       </span>
                     </p>
                   </div>
                 )}
                 {props.error && !serverErrorFieldName && (
                   <div className="mb-3">
-                    <Alert title={props.error} type={AlertType.DANGER} />
+                    <Alert
+                      title={
+                        isUnexplainedErrorMessage(props.error) ? (
+                          <ErrorExplanation
+                            message={props.error}
+                            whatFailed={props.whatFailed}
+                          />
+                        ) : (
+                          props.error
+                        )
+                      }
+                      type={AlertType.DANGER}
+                    />
                   </div>
                 )}
 
@@ -1675,6 +1808,9 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               summary={section.getSummary?.(
                                 refCurrentValue.current,
                               )}
+                              summaryElement={section.getSummaryElement?.(
+                                refCurrentValue.current,
+                              )}
                               /*
                                * What the folded header lists: the fields on
                                * screen, the set ones with what they are set
@@ -1717,6 +1853,16 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               formValues={refCurrentValue.current}
                               formFields={formFields}
                               formSteps={formSteps || undefined}
+                              setFieldValue={(
+                                field: Field<T>,
+                                value: JSONValue,
+                              ): void => {
+                                setFieldValueFromFooter(
+                                  field,
+                                  getFieldName(field),
+                                  value,
+                                );
+                              }}
                             />
                           ) : (
                             /*
@@ -1743,7 +1889,11 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                   })()}
                 </div>
 
-                <div className="flex w-full justify-end">
+                {/*
+                 * The footer spaces its buttons: a Button has no margin of
+                 * its own (#9128).
+                 */}
+                <div className="flex w-full justify-end gap-3">
                   {nextButtonElement}
                   {showSubmitButton && footer.showActionButton && (
                     <div
@@ -1754,6 +1904,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                     >
                       <Button
                         title={submitButtonText}
+                        isTitleTranslated={true}
                         dataTestId={props.submitButtonText!}
                         onClick={() => {
                           // Checks every step, and opens one with a problem.
@@ -1771,12 +1922,15 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                     </div>
                   )}
                   {props.onCancel && (
-                    <div>
+                    // Level with the submit button beside it.
+                    <div className="mt-3">
                       <Button
                         title={
-                          translateString(props.cancelButtonText || "Cancel") ??
-                          (props.cancelButtonText || "Cancel")
+                          translateString(
+                            props.cancelButtonText || "Cancel",
+                          ) as string
                         }
+                        isTitleTranslated={true}
                         type={ButtonTypes.Button}
                         id={`${props.id}-cancel-button`}
                         disabled={

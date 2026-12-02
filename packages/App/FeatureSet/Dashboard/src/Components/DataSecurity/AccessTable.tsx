@@ -31,10 +31,13 @@ import Filter from "Common/UI/Components/ModelFilter/Filter";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import PermissionGate from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { isDataSensitivity } from "Common/Types/DataSecurity/DataSensitivity";
 
 /*
  * WHO AND WHAT CAN REACH A DATA STORE.
@@ -86,6 +89,12 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+  // Whether the reader may read the store's sensitivity through the access.
+  const showsStoreSensitivity: boolean = PermissionGate.canReadThroughRelation(
+    new DataStore(),
+    "sensitivity",
+  );
 
   const query: Query<DataStoreAccess> = {
     ...(projectId ? { projectId: projectId } : {}),
@@ -215,10 +224,12 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
           getElement: (access: DataStoreAccess): ReactElement => {
             return (
               <span className="whitespace-nowrap text-sm text-gray-700">
-                {access.principalType
-                  ? translator.translateText(access.principalType) ||
-                    access.principalType
-                  : "-"}
+                {access.principalType ? (
+                  translator.translateText(access.principalType) ||
+                  access.principalType
+                ) : (
+                  <TableEmptyValue />
+                )}
               </span>
             );
           },
@@ -230,7 +241,7 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
           disableSort: true,
           getElement: (access: DataStoreAccess): ReactElement => {
             if (!access.accessLevel) {
-              return <span className="text-sm text-gray-400">-</span>;
+              return <TableEmptyValue />;
             }
 
             return (
@@ -268,7 +279,7 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
             const storeId: string = access.dataStoreId?.toString() || "";
 
             if (!storeId) {
-              return <span className="text-sm text-gray-400">-</span>;
+              return <TableEmptyValue />;
             }
 
             return (
@@ -291,20 +302,41 @@ const AccessTable: FunctionComponent<AccessTableProps> = (
             );
           },
         },
-        {
-          field: { dataStore: { sensitivity: true } },
-          title: "Store Sensitivity",
-          type: FieldType.Element,
-          disableSort: true,
-          getExportValue: (access: DataStoreAccess): string => {
-            return access.dataStore?.sensitivity || "";
-          },
-          getElement: (access: DataStoreAccess): ReactElement => {
-            return (
-              <SensitivityPill sensitivity={access.dataStore?.sensitivity} />
-            );
-          },
-        },
+        /*
+         * Only for who may read the store's sensitivity: a relation reads it
+         * for the store's own readers alone (#10281), so a custom role that
+         * reads accesses and not stores is shown the list without it - one
+         * column the server would not read for them refused the whole list.
+         */
+        ...(showsStoreSensitivity
+          ? [
+              {
+                field: { dataStore: { sensitivity: true } },
+                title: "Store Sensitivity",
+                type: FieldType.Element,
+                disableSort: true,
+                getExportValue: (access: DataStoreAccess): string => {
+                  return access.dataStore?.sensitivity || "";
+                },
+                getElement: (access: DataStoreAccess): ReactElement => {
+                  /*
+                   * Only a sensitivity read is drawn: one left out of a
+                   * store the reader's labels, owners or blocks do not let
+                   * them read it on (#10472) is no "Public".
+                   */
+                  if (!isDataSensitivity(access.dataStore?.sensitivity)) {
+                    return <TableEmptyValue />;
+                  }
+
+                  return (
+                    <SensitivityPill
+                      sensitivity={access.dataStore?.sensitivity}
+                    />
+                  );
+                },
+              },
+            ]
+          : []),
         {
           field: { lastUsedAt: true },
           title: "Last Used",

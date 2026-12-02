@@ -24,8 +24,10 @@ Comece pela pergunta que o bloco precisa responder:
 | O que está acontecendo agora? | **Fluxo de registros**, **Lista de traços**, **Lista de incidentes** ou **Lista de alertas** |
 | Todos os nossos sites estão no ar? | **Lista de monitores** |
 | Estamos mantendo a confiabilidade que prometemos? | **SLO** ou **Lista de SLOs** |
+| As pessoas chegam ao fim de um fluxo, e voltam? | **Funil** ou **Retenção de usuários** |
 | Em que estado estão nossos clusters e hosts? | Um widget do grupo Infraestrutura |
 | Onde no mundo está a nossa rede, e o que está fora do ar? | **Mapa de rede** |
+| Quanto custam as nossas nuvens, e qual equipe gasta? | **Custo de nuvem** |
 | Um título, uma nota, a hora em outro escritório? | **Texto** ou **Relógio** |
 | Dados guardados fora do OneUptime? | Um widget do grupo Fontes de dados externas |
 | Algo que nenhum widget cobre? | **HTML**, depois de ter certeza de que nenhum outro widget faz isso |
@@ -48,25 +50,29 @@ Estes quatro widgets leem uma consulta de métricas, montada como o explorador d
 
 ### Gráfico
 
-Uma série temporal de uma ou mais consultas de métricas no intervalo de tempo do painel. **Chart Type** a desenha como gráfico de linhas, de barras, de áreas, de áreas empilhadas ou de pizza. **Additional Queries** sobrepõe mais métricas nos mesmos eixos, e **Formulas** as combina com `+`, `-`, `*`, `/`, `%`, `^` e parênteses, como em `(1 - a) * 100`. As configurações de exibição de cada consulta adicionam uma legenda e uma unidade, uma cor, linhas de aviso e críticas, e uma taxa por segundo para contadores que só crescem.
+Uma série temporal de uma ou mais consultas de métricas no intervalo de tempo do painel. **Tipo de gráfico** a desenha como gráfico de linhas, de barras, de áreas, de áreas empilhadas ou de pizza. **Adicionar consulta** adiciona outra consulta de métricas, e **Adicionar fórmula** uma fórmula para combiná-las com `+`, `-`, `*`, `/`, `%`, `^` e parênteses, como em `(1 - a) * 100`. As **Configurações de exibição** de cada consulta adicionam uma legenda e uma unidade, uma cor, linhas de aviso e críticas, e uma taxa por segundo para contadores que só crescem.
+
+Cada consulta desenha seu próprio gráfico, um abaixo do outro no widget. Para desenhar uma consulta no gráfico da consulta anterior em vez disso, como mais linhas nos mesmos eixos, ative **Sobrepor à consulta anterior** nas **Configurações de exibição** dela: por exemplo, `mem_used` e `mem_total` em um só gráfico. Toda consulta depois da primeira tem essa chave, e cada consulta com ela ativada entra no mesmo gráfico, então três ou mais consultas podem compartilhar um. Desative-a para a consulta voltar a ter seu próprio gráfico.
+
+Um gráfico sobreposto pega o título, o tipo de gráfico e o eixo de valores da esquerda da sua primeira consulta, então uma consulta nele é lida na unidade dessa consulta quando possível. Uma consulta em outra unidade do mesmo tipo é desenhada na unidade do gráfico, como megabytes em um gráfico em gigabytes, ou segundos em um gráfico em milissegundos. Uma consulta em uma unidade de outro tipo, como bytes em um gráfico em porcentagem, é desenhada em um segundo eixo de valores à direita do gráfico, na sua própria unidade, e a chave diz isso. A legenda abaixo do gráfico nomeia a unidade de cada eixo e o eixo em que cada série é desenhada. Só um terceiro tipo de unidade não se encaixa em nenhum dos eixos: ele é desenhado em uma escala própria, sem eixo, e o gráfico e a chave dizem isso. Leia os valores dele na legenda e na dica, ou dê a essa consulta seu próprio gráfico para lê-la em um eixo.
 
 Use-o quando a forma da linha conta a história: latência, erros, vazão ou tamanho de uma fila.
 
 ### Valor
 
-Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Trend Direction**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Warning Threshold** deixa o fundo amarelo e **Critical Threshold** vermelho quando o valor os atinge.
+Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Direção da tendência**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Limite de aviso** deixa o fundo amarelo e **Limite crítico** vermelho quando o valor os atinge.
 
 Use-o quando um número responde à pergunta: a taxa de erros, a latência P95 ou as requisições atendidas hoje.
 
 ### Medidor
 
-Um mostrador entre um mínimo e um máximo, 0 e 100 se você não os definir, com uma zona amarela a partir de **Warning Threshold** e uma zona vermelha a partir de **Critical Threshold**.
+Um mostrador entre um mínimo e um máximo, 0 e 100 se você não os definir, com uma zona amarela a partir de **Limite de aviso** e uma zona vermelha a partir de **Limite crítico**.
 
 Use-o quando o valor vive numa faixa conhecida: uso de CPU ou de disco em porcentagem, ou a capacidade de uma fila.
 
 ### Tabela
 
-Valores de métricas como linhas. **Group By Attributes** dá uma linha por valor, como uma por `host.name`; sem isso, cada linha é um intervalo de tempo. **Metrics & Columns** define as colunas: métricas, e fórmulas sobre elas, como a disponibilidade em porcentagem. Quando você agrupa, **Reduce across time** transforma a série de cada linha em um único valor: o último valor, a média, a soma, o mínimo ou o máximo.
+Valores de métricas como linhas. **Agrupar por atributos** dá uma linha por valor, como uma por `host.name`; sem isso, cada linha é um intervalo de tempo. **Métricas e colunas** define as colunas: métricas, e fórmulas sobre elas, como a disponibilidade em porcentagem. Quando você agrupa, **Reduzir ao longo do tempo** transforma a série de cada linha em um único valor: o último valor, a média, a soma, o mínimo ou o máximo.
 
 Ative **Colorir por limites** em uma coluna para colorir seus valores: um valor que atinge o **Limite de aviso** fica âmbar, com um triângulo, e um que atinge o **Limite crítico** fica vermelho e em negrito, com um círculo. Uma coluna de porcentagem começa em 80 e 90. Para uma coluna em que os valores baixos são o problema, como o espaço livre em disco, escolha **Menor é pior** em **Direção**.
 
@@ -119,11 +125,11 @@ O widget recarrega sempre que o painel é atualizado, então um widget que busca
 
 #### Permissões
 
-**Run JavaScript** (ligado por padrão) executa o seu script. Desligue-o para renderizar só a marcação e os estilos: o script fica então totalmente fora do widget, em vez de apenas bloqueado.
+**Executar JavaScript** (ligado por padrão) executa o seu script. Desligue-o para renderizar só a marcação e os estilos: o script fica então totalmente fora do widget, em vez de apenas bloqueado.
 
-**Open links in a new tab** (ligado por padrão) permite que os links e `window.open` abram uma aba do navegador. Os links sempre abrem numa nova aba; o widget nunca consegue fazer o próprio painel navegar.
+**Abrir links em uma nova aba** (ligado por padrão) permite que os links e `window.open` abram uma aba do navegador. Os links sempre abrem numa nova aba; o widget nunca consegue fazer o próprio painel navegar.
 
-**Allow forms to submit** (desligado por padrão) permite que um `<form>` dentro do widget seja enviado.
+**Permitir o envio de formulários** (desligado por padrão) permite que um `<form>` dentro do widget seja enviado.
 
 Quem pode editar o painel decide o que este widget executa, e todos que veem o painel o executam: num painel público, isso inclui visitantes anônimos. Trate o acesso de edição a um painel com um widget HTML como trataria o acesso a qualquer outro código que você publica.
 
@@ -145,8 +151,8 @@ Os widgets de traces contam só os spans raiz, como faz o explorador de traces, 
 
 | Widget | O que mostra | Filtros |
 | --- | --- | --- |
-| **Lista de incidentes** | Incidentes com o estado e a severidade deles. | Não resolvidos, reconhecidos ou resolvidos; severidade, estado, monitores e rótulos. |
-| **Lista de alertas** | Alertas com o estado e a severidade deles. | Não resolvidos, reconhecidos ou resolvidos; severidade, estado, monitores e rótulos. |
+| **Lista de incidentes** | Incidentes com o estado e a severidade deles. | Não resolvidos, confirmados ou resolvidos; severidade, estado, monitores e rótulos. |
+| **Lista de alertas** | Alertas com o estado e a severidade deles. | Não resolvidos, confirmados ou resolvidos; severidade, estado, monitores e rótulos. |
 | **Lista de monitores** | Monitores com o status atual deles. | Operacionais ou não, status, tipo de monitor e rótulos, ou uma **Variável de rótulo** que as pessoas escolhem na barra de ferramentas. |
 
 Como a maioria dos widgets de lista, estes três podem desenhar uma colmeia de células coloridas por status em vez de uma tabela: escolha isso em **Modo de visualização**. Eles mostram o estado atual, seja qual for o intervalo de tempo do painel.
@@ -159,7 +165,7 @@ Um único objetivo de nível de serviço, desenhado como um único número ou co
 
 **Configurações**: qual SLO, ou o SLO escolhido numa variável do painel; qual dos seus três números (SLI, Error Budget Remaining ou Burn Rate); a exibição Tile ou Gráfico; e um título opcional.
 
-- **Tile** mostra o número atual, mais uma segunda linha quando houver: a meta abaixo do SLI, os minutos restantes abaixo do orçamento de erros. Uma etiqueta de status colore o conjunto.
+- **Bloco** mostra o número atual, mais uma segunda linha quando houver: a meta abaixo do SLI, os minutos restantes abaixo do orçamento de erros. Uma etiqueta de status colore o conjunto.
 - **Gráfico** desenha o mesmo número ao longo do intervalo de tempo do painel, com a meta marcada como uma linha tracejada na série do SLI. O histórico é gravado a cada poucos minutos pelo worker de avaliação, então um SLO recém-criado aparece vazio no gráfico até ser avaliado pela primeira vez.
 
 Use-o quando o painel responde a "estamos cumprindo o que prometemos?" e não a "o que está acontecendo agora?".
@@ -170,23 +176,34 @@ O widget SLO funciona em [painéis públicos](/docs/dashboards/sharing). O que �
 
 Cada SLO com o status, o SLI, o orçamento de erros e a taxa de consumo, começando pelo que tem menos orçamento restante. Filtre-a por status ou rótulos, ou por uma **Variável de rótulo** que as pessoas escolhem na barra de ferramentas. [Métricas e painéis de SLO](/docs/slo/metrics) mostra os dois widgets de SLO em ação.
 
+## Análise de produto
+
+| Widget | O que mostra |
+| --- | --- |
+| **Funil** | Um funil salvo na página **Funis** de uma aplicação RUM: das pessoas que fizeram a primeira etapa no intervalo de tempo do painel, quantas seguiram para cada etapa seguinte. |
+| **Retenção de usuários** | Uma tabela de retenção salva na sua página **Retenção de usuários**: pessoas agrupadas por quando fizeram pela primeira vez o evento inicial, e a fatia de cada grupo que voltou em cada período depois, com **Todas as coortes** acima. |
+
+Salve primeiro o funil ou a tabela de retenção na sua página (veja [Funis e tabelas de retenção salvos](/docs/rum/product-analytics#funis-e-tabelas-de-retenção-salvos)) e depois escolha-o nas configurações do widget. O widget usa o nome dele como título, a menos que você dê um, e o lê de novo a cada atualização, então uma mudança salva na página aparece no painel. **Abrir em Funis** ou **Abrir em Retenção de usuários** o abre na sua página, no intervalo de tempo do painel. Vê-lo exige o mesmo que ver a página. Um painel público mostra apenas o título: os números dele contam os usuários finais da sua aplicação. Um widget estreito demais para todos os períodos da tabela mostra os primeiros que cabem e informa abaixo da tabela quantos mais existem; essa linha também abre a tabela na sua página.
+
 ## Infraestrutura
 
 Cada um destes widgets lista os recursos que um agente ou um coletor informa ao OneUptime. Restrinja-os por cluster, host ou namespace nos filtros, e mostre-os como lista ou como colmeia.
 
 | Grupo | Widgets | Alimentado por |
 | --- | --- | --- |
-| **Hosts** | **Hosts**, com o status de conexão, o sistema operacional, a CPU e a memória | Qualquer coletor OpenTelemetry que envie `host.name` |
+| **Hosts** | **Hosts**, com o status de conexão, o sistema operacional, a CPU e a memória | O coletor em cada host: veja [O que conta como host](/docs/telemetry/hosts#o-que-conta-como-host) |
 | **Kubernetes** | **Pods**, **Nós**, **Namespaces**, **Implantações**, **StatefulSets**, **DaemonSets**, **Tarefas**, **CronJobs** | O [Agente Kubernetes](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Hosts**, **Contêineres**, **Imagens**, **Redes**, **Volumes** | O agente Docker |
 | **Docker Swarm** | **Nós**, **Serviços** | O agente Docker Swarm |
 | **Podman** | **Hosts**, **Contêineres**, **Imagens**, **Redes**, **Volumes** | O agente Podman |
 | **Proxmox** | **Nós**, **Convidados** | O agente Proxmox |
 | **VMware** | **Hosts**, **Máquinas virtuais** | O agente VMware, ou um vCenter que você conecte |
+| **XCP-ng** | **Hosts**, **VMs** | O agente XCP-ng |
 | **Ceph** | **OSDs**, como uma parede colorida por estado, e **Pools** | O agente Ceph |
 | **Arrays de armazenamento** | **Volumes**, e **Hardware** como uma parede colorida por status | O agente de arrays de armazenamento |
+| **Custos de nuvem** | **Custo de nuvem**, um total, um detalhamento ou uma tendência dos gastos | Os custos que as suas [contas de nuvem](/docs/telemetry/cloud-accounts) informam |
 
-Use-os para ter uma página que mistura o estado da sua infraestrutura com a telemetria das cargas de trabalho que rodam nela.
+Use-os para ter uma página que mistura o estado da sua infraestrutura com a telemetria das cargas de trabalho que rodam nela. O widget Custo de nuvem não é uma lista: veja [Custos de nuvem](#custos-de-nuvem).
 
 ### Network Map
 
@@ -199,6 +216,19 @@ Acima do mapa ele mostra quantos sites estão fora do ar, porque um ponto vermel
 **Configurações**: título, visualização em mapa ou em lista, número máximo de sites desenhados, se os nomes dos sites são impressos, e filtros por tipo de site e por status. Os nomes dos sites somem automaticamente quando o mapa fica cheio demais para serem lidos; a dica de ferramenta continua nomeando cada marcador.
 
 Um site só aparece se tiver coordenadas. Adicione a latitude e a longitude no site (ou importe-as de um CSV) para fixá-lo.
+
+## Custos de nuvem
+
+### Custo de nuvem
+
+Quanto as suas nuvens custam, ao lado dos serviços que gastam, para o intervalo de tempo do painel. Ele lê os mesmos números que **Nuvem → Gastos → Custos** e a página de um grupo de custos, nos mesmos dias.
+
+- **Cobre**: todas as contas, uma **Conta**, um **Grupo de custos** ou uma **Visão de custos**. Escolha a conta, o grupo ou a visão na configuração abaixo.
+- **Mostrar**: um total em relação ao período anterior, um detalhamento das suas maiores partes ou uma tendência dos gastos de cada dia.
+- **Detalhar por**: serviços, regiões, contas ou recursos. O detalhamento de uma visão de custos lista seus grupos, e o que nenhum grupo assume.
+- **Base de custo**: faturado, amortizado ou líquido. Vazia, é a do projeto, com a qual Custos abre.
+
+Os números estão na moeda em que a maioria das suas contas é faturada. Vê-lo exige o mesmo que ver Custos: cada pessoa vê o que pode ler. Um painel público mostra só o título. Veja [Custos e economias de nuvem](/docs/telemetry/cloud-costs#relatórios-e-exportações) para os relatórios e as exportações dos mesmos números.
 
 ## Fontes de dados externas
 
@@ -235,8 +265,8 @@ Pela API e pelo Terraform, a ordem é o `arguments.sort` do widget: uma coluna e
 
 Um [painel público](/docs/dashboards/sharing) desenha a maioria dos widgets para os visitantes, e cada um mostra só o que foi configurado para mostrar. Alguns não podem ser mostrados sem uma sessão conectada:
 
-- **Gráfico de registros**, **Gráfico de traços**, **Tabela de traços**, **Eventos de segurança** e **Fluxo de eventos de segurança** dizem, no lugar deles, que não estão disponíveis em painéis públicos.
-- Os widgets de Fontes de dados externas ficam totalmente fora de um painel público, porque as configurações deles são a própria consulta.
+- **Gráfico de registros**, **Gráfico de traços**, **Tabela de traços**, **Eventos de segurança**, **Fluxo de eventos de segurança**, **Funil**, **Retenção de usuários** e **Custo de nuvem** dizem, no lugar deles, que não estão disponíveis em painéis públicos.
+- Os widgets de Fontes de dados externas mostram os dados quando leem **Métricas deste projeto (PromQL)**, nunca as consultas. Um widget de fonte de dados externa fica totalmente fora de um painel público.
 
 ## Quando um widget não pode ser mostrado
 

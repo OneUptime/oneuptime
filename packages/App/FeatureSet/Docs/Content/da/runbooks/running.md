@@ -39,9 +39,9 @@ En ny kørsel er **Planlagt**, indtil en Worker tager den og markerer den som **
 
 Der er fem måder, en runbook-udførelse oprettes på:
 
-1. **Automatisk via en regel**: en [runbook-regel](/docs/runbooks/rules) starter den, når en matchende hændelse, advarsel eller planlagt vedligeholdelsesbegivenhed oprettes. En AI-regel kan også starte en; se [AI SRE](/docs/ai/ai-sre).
-2. **Manuelt fra en begivenhed**: klik på **Kør runbook** på en hændelse, advarsel eller planlagt vedligeholdelsesbegivenhed. Udførelsen knyttes til den begivenhed.
-3. **Manuelt fra runbookets side**: klik på **Kør nu** på et runbooks side **Oversigt**. Kørslen knyttes ikke til nogen hændelse, advarsel eller planlagt vedligeholdelsesbegivenhed.
+1. **Automatisk via en regel**: en [runbook-regel](/docs/runbooks/rules) starter den, når en matchende hændelse, advarsel eller vedligeholdelseshændelse oprettes. En AI-regel kan også starte en; se [AI SRE](/docs/ai/ai-sre).
+2. **Manuelt fra en begivenhed**: klik på **Kør runbook** på en hændelse, advarsel eller vedligeholdelseshændelse. Udførelsen knyttes til den begivenhed.
+3. **Manuelt fra runbookets side**: klik på **Kør nu** på et runbooks side **Oversigt**. Kørslen knyttes ikke til nogen hændelse, advarsel eller vedligeholdelseshændelse.
 4. **Efter en tidsplan**: runbookets tidsplan starter den på faste tidspunkter. Se [Kør efter en tidsplan](/docs/runbooks/triggers#kør-efter-en-tidsplan).
 5. **Fra et andet værktøj**: en `POST` til runbookets webhook-URL starter den med de værdier, kaldet sender. Se [Kald webhooken](/docs/runbooks/triggers#kald-webhooken).
 
@@ -49,7 +49,7 @@ Sådan starter du en manuelt:
 
 :::tabs
 @tab Fra en begivenhed
-1. Åbn hændelsen, advarslen eller den planlagte vedligeholdelsesbegivenhed, og gå til dens side **Runbooks**.
+1. Åbn hændelsen, advarslen eller vedligeholdelseshændelsen, og gå til dens side **Runbooks**.
 2. Klik på **Kør runbook**. Dialogen **Kør en runbook** viser projektets runbooks, der er slået til.
 3. Klik på **Kør** ud for runbooket. Kørslen vises på begivenhedens liste: klik på **Vis** for at åbne den.
 @tab Fra runbooket
@@ -58,7 +58,7 @@ Sådan starter du en manuelt:
 3. Udførelsessiden åbner.
 :::
 
-At starte en kørsel kræver Project Owner, Project Admin, Project Member, Runbook Admin eller Runbook Member eller tilladelsen **Create Runbook Execution**. Runbook Viewer og Viewer ser **Kør nu** låst med begrundelsen. Se [Tilladelser](/docs/runbooks/configuration#tilladelser).
+At starte en kørsel kræver Projektejer, Projektadministrator, Projektmedlem, Runbook-administrator eller Runbook-medlem eller tilladelsen **Create Runbook Execution**. Runbook-seer og Seer ser **Kør nu** låst med begrundelsen. Se [Tilladelser](/docs/runbooks/configuration#tilladelser).
 
 ## Udførelsesvisningen
 
@@ -88,6 +88,8 @@ Mens kørslen holder pause, kan du også springe et senere automatiseret trin ov
 | Ethvert trin, mens trin kører | Nej | Nej |
 
 At fuldføre, godkende, springe over og annullere kræver de samme roller som at starte en kørsel eller tilladelsen **Edit Runbook Execution**.
+
+Runbookens side **Auditlogs** viser, hvem der startede hver kørsel, hvem der godkendte, fuldførte eller sprang hvert af dens trin over, og hvem der annullerede den. Et trin står som det, der blev gjort ved det, for eksempel `Approved "Restart the API" (step 3)`, og aldrig med det, trinnet skrev ud, eller den note, der blev efterladt med det.
 
 ## Flet manuelle og automatiserede trin
 
@@ -119,14 +121,14 @@ En udførelse er en engangs, uforanderlig post. Klik på **Kør igen** på en af
 
 | Hvor | Hvad den viser |
 | --- | --- |
-| Et runbooks **Protokoller → Udførelser** | Alle kørsler af det runbook med filtre for status og startdato og en kolonne **Udløst af**. |
+| Et runbooks **Avanceret → Udførelser** | Alle kørsler af det runbook med filtre for status og startdato og en kolonne **Udløst af**. |
 | **Runbooks → Udførelser** | Alle kørsler af alle runbooks i projektet. |
 | Siden **Runbooks** for en hændelse, advarsel eller begivenhed | De kørsler, der er knyttet til den. Begivenhedens oversigt viser dem også, så snart der er nogen. |
 
 ## Fejlfinding
 
 :::details Run Now er låst
-Din rolle læser runbooks, men kører dem ikke: knappen siger "Du har ikke tilladelse til at starte runbook-kørsler i dette projekt." Bed om Runbook Member eller om tilladelsen **Create Runbook Execution**.
+Din rolle læser runbooks, men kører dem ikke: knappen siger "Du har ikke tilladelse til at starte runbook-kørsler i dette projekt." Bed om Runbook-medlem eller om tilladelsen **Create Runbook Execution**.
 :::
 
 :::details Start af en kørsel fejler med "Runbook is disabled" eller "Runbook has no steps to run"

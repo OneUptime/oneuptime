@@ -32,7 +32,7 @@ Chaque minute, OneUptime compte les spans qui correspondent aux filtres du monit
 :::steps
 ### Commencer un nouveau moniteur
 
-Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Ou bien, dans l'explorateur de traces, filtrez les spans dont vous voulez être informé et cliquez sur **Créer un moniteur** (la cloche) dans sa barre d'outils : le nouveau moniteur surveille d'emblée les services, les statuts, le nom de span et les attributs de l'explorateur.
+Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Ou bien, dans l'explorateur de traces, filtrez les spans dont vous voulez être informé et cliquez sur **Créer un moniteur** (la cloche) dans sa barre d'outils : le nouveau moniteur surveille d'emblée les services, les statuts, le nom de span et les attributs de l'explorateur. L'onglet **Traces** d'un service a le même bouton, et son moniteur surveille ce service.
 
 ### Choisir Traces
 
@@ -48,7 +48,7 @@ Dans **Spans à surveiller**, renseignez **Statut du span** et **Le nom du span 
 
 ### Affiner (facultatif)
 
-Ouvrez **Plus de champs** pour filtrer par service de télémétrie, entité d'infrastructure ou attribut.
+Ouvrez **Plus de champs** pour filtrer par service de télémétrie, entité d'infrastructure ou attribut, pour ne compter que les spans qui ont duré au moins un temps donné, ou pour lever une alerte par valeur d'un attribut avec **Regrouper par attributs**.
 
 ### Dire quand alerter
 
@@ -73,11 +73,13 @@ Cliquez sur **Créer un moniteur**. Le moniteur s'ouvre sur sa page **Vue d'ense
 | **Statut du span** | Les spans ayant l'un des statuts choisis : **Non défini**, **Ok** ou **Erreur**. | Vide : tous les statuts |
 | **Le nom du span contient** | Les spans dont le nom contient ce texte, sans tenir compte de la casse. | Vide : tous les spans |
 | **Fenêtre de temps** (dans **Quand alerter**) | Les spans commencés dans les 5 dernières secondes jusqu'aux 24 dernières heures. | **Dernières 5 minutes** |
-| **Filtrer par service de télémétrie** (sous **Plus de champs**) | Les spans de l'un des services choisis. | Vide : tous les services |
+| **Filtrer par service** (sous **Plus de champs**) | Les spans de l'un des services choisis. | Vide : tous les services |
 | **Filtrer par entité d'infrastructure** (sous **Plus de champs**) | Les spans de l'un des hôtes, pods, conteneurs et autres entités choisis. | Vide : toutes les entités |
 | **Filtrer par attributs** (sous **Plus de champs**) | Les spans dont les attributs remplissent chaque condition. Chaque condition a son propre opérateur, comme « égal à » ou « contient ». | Vide : aucune condition |
+| **Dure au moins (ms)** (sous **Plus de champs**) | Les spans d'une durée égale ou supérieure à cette valeur, en millisecondes, comme 5000 pour un démarrage à froid de cinq secondes. | Vide : toute durée |
+| **Regrouper par attributs** (sous **Plus de champs**) | Pas un filtre : un décompte, et une alerte ou un incident, par combinaison des valeurs de ces attributs. Voir [Une alerte par groupe](#une-alerte-par-groupe). | Vide : tous les spans correspondants comptent ensemble |
 
-Tous les filtres que vous définissez doivent correspondre pour qu'un span soit compté.
+Tous les filtres que vous définissez doivent correspondre pour qu'un span soit compté. Les spans à l'origine d'une alerte ou d'un incident ouvert par le moniteur sont listés avec les mêmes filtres, **Dure au moins (ms)** compris, sous la forme d'un filtre **Durée** : ce sont donc bien les spans qu'il a comptés.
 
 ### Codes de statut de span
 
@@ -99,9 +101,17 @@ Si vous souhaitez que les requêtes réussies s'affichent comme OK, ajoutez un p
 
 Chaque changement de statut est enregistré, avec sa raison, dans la **Chronologie de statut** du moniteur.
 
+## Une alerte par groupe
+
+Quand **Regrouper par attributs** est défini, le moniteur compte les spans correspondants par combinaison des valeurs des attributs, et chaque groupe lève sa propre alerte ou son propre incident et le résout de son côté. La recommandation **Device Stopped Reporting** d'une application mobile regroupe par `resource.app.installation.id`, soit un groupe par installation de l'application.
+
+Un appareil qui cesse d'envoyer des spans ne laisse dans la fenêtre aucun span dont faire un groupe. Un moniteur regroupé dont la règle peut correspondre en l'absence de span, comme **Moins de** `1`, compte donc aussi pour 0 chaque groupe qui a envoyé des spans dans la semaine précédant la fenêtre et aucun dans celle-ci. Un groupe silencieux depuis plus longtemps que cette semaine disparaît, et son alerte se résout.
+
+Quand aucun des groupes n'envoie de span, c'est toute l'application qui s'est tue, pas un appareil : aucun groupe n'alerte, et les alertes ouvertes restent ouvertes jusqu'à l'arrivée de spans. Un moniteur non regroupé, comme **App Stopped Reporting**, alerte dans ce cas. Au plus 100 groupes sont évalués à chaque vérification, les silencieux en premier.
+
 ## Critères
 
-Les critères d'un moniteur de traces ont un seul **Type de filtre** : **Span Count**, le nombre de spans qui ont correspondu dans la fenêtre. **Quand alerter** configure un critère, dont la **Condition** est **Plus de**, **Au moins**, **Moins de**, **Au plus**, **Exactement**, **Anormalement haut**, **Anormalement bas** ou **Anormalement haut ou bas**. Pour plusieurs critères, ou un critère avec plus d'un filtre, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Condition de filtre** et, pour une condition de seuil, une **Valeur**.
+Les critères d'un moniteur de traces ont un seul **Type de filtre** : **Nombre de spans**, le nombre de spans qui ont correspondu dans la fenêtre. **Quand alerter** configure un critère, dont la **Condition** est **Plus de**, **Au moins**, **Moins de**, **Au plus**, **Exactement**, **Anormalement haut**, **Anormalement bas** ou **Anormalement haut ou bas**. Pour plusieurs critères, ou un critère avec plus d'un filtre, cliquez sur **Modifier en critères personnalisés** sous **Plus de champs** dans **Ce qui se passe** : chaque critère y a une **Condition de filtre** et, pour une condition de seuil, une **Valeur**.
 
 | Condition de filtre | Correspond quand le nombre de spans est… |
 | --- | --- |
@@ -110,9 +120,9 @@ Les critères d'un moniteur de traces ont un seul **Type de filtre** : **Span Co
 | **Inférieur à** | en dessous de la valeur |
 | **Inférieur ou égal à** | égal ou inférieur à la valeur |
 | **Égal à** | exactement la valeur |
-| **Anomalously High** | au-dessus de la plage attendue pour cette heure de la semaine |
-| **Anomalously Low** | en dessous de cette plage |
-| **Anomalous** | hors de cette plage, dans un sens ou dans l'autre |
+| **Anormalement élevé** | au-dessus de la plage attendue pour cette heure de la semaine |
+| **Anormalement bas** | en dessous de cette plage |
+| **Anormal** | hors de cette plage, dans un sens ou dans l'autre |
 
 Les conditions d'anomalie ne prennent pas de **Valeur**. Choisissez une **Sensibilité** – Faible, Moyen (la valeur par défaut) ou Élevé – et, dans les critères personnalisés, une **Fenêtre de référence** de 14 (la valeur par défaut), 28, 60 ou 90 jours. OneUptime convertit le décompte en taux par minute et le compare à des fenêtres de même durée autour de la même heure des semaines précédentes, aussi loin que remonte la **Fenêtre de référence** ; ce qui se passe maintenant n'entre jamais dans cette comparaison. La référence ne couvre que les services et les statuts de span du moniteur : ses filtres de nom de span et d'attributs n'en font pas partie. Les minutes sans spans comptent aussi : un service souvent silencieux ne passe donc pas pour anormalement bas parce qu'il se tait. Une fenêtre ne passe pour anormalement haute que face aux fenêtres qui contenaient des spans, et seulement avec au moins 20, 10 ou 5 spans en sensibilité Faible, Moyen ou Élevé, de sorte que ni la rafale habituelle d'une tâche ni les premiers spans d'un service silencieux ne le déclenchent. Tant que les services du moniteur n'ont pas deux semaines d'historique, le critère est encore en apprentissage et ne se déclenche pas.
 
@@ -127,8 +137,8 @@ Un moniteur de traces créé via l'API ou Terraform sans critères commence avec
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
-| Check if … is offline | **Span Count** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … is online | **Span Count** **Supérieur à** `0` | Passe le moniteur en ligne |
+| Check if … is offline | **Nombre de spans** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Check if … is online | **Nombre de spans** **Supérieur à** `0` | Passe le moniteur en ligne |
 
 ## Exemple : des requêtes de checkout en échec
 
@@ -154,7 +164,7 @@ Avec 30 requêtes en échec, la règle correspond et l'incident est déclaré. U
 ## Dépannage
 
 :::details Le moniteur ne compte aucun span pour mon endpoint
-**Le nom du span contient** est comparé au nom du span, et l'instrumentation nomme souvent les spans serveur d'après la route (`POST /api/checkout`) ou seulement la méthode (`GET`). Trouvez le nom exact dans l'explorateur de traces. Ouvrez ensuite la page **Critères** du moniteur (sous **Configuration**) et cliquez sur **Modifier les critères de surveillance** : **Spans correspondants** montre ce que les filtres sélectionnent en ce moment.
+**Le nom du span contient** est comparé au nom du span, et l'instrumentation nomme souvent les spans serveur d'après la route (`POST /api/checkout`) ou seulement la méthode (`GET`). Trouvez le nom exact dans l'explorateur de traces. Ouvrez ensuite la page **Critères** du moniteur (sous **Configuration**) et cliquez sur **Modifier les critères** : **Spans correspondants** montre ce que les filtres sélectionnent en ce moment.
 :::
 
 :::details Les requêtes réussies ne sont pas comptées quand je filtre sur Ok

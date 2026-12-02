@@ -10,7 +10,12 @@ import {
   PROJECT_SETTINGS,
   SERVER_MESSAGES,
 } from "./AdministrationDocsPages";
-import { readPage } from "./DocsContentSupport";
+import {
+  DocsHeading,
+  DocsLink,
+  readPage,
+  scanMarkdown,
+} from "./DocsContentSupport";
 import {
   MenuSection,
   PACKAGES_DIR,
@@ -30,9 +35,11 @@ import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import Errors from "Common/Server/Utils/Errors";
 import { PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE } from "Common/Server/Services/PayAsYouGoBillingService";
 import PublicMessageRateLimit, {
+  INVITATION_NOT_NOW_MESSAGE,
   PublicMessageChannel,
   TeamMessageKind,
 } from "Common/Server/Utils/RateLimit/PublicMessageRateLimit";
+import { REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE } from "Common/Types/ServerSending/ServerSendingWords";
 import AllModelTypes from "Common/Models/DatabaseModels/Index";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
@@ -47,6 +54,12 @@ import {
 import LlmProvider from "Common/Models/DatabaseModels/LlmProvider";
 import McpOAuthGrant from "Common/Models/DatabaseModels/McpOAuthGrant";
 import Project from "Common/Models/DatabaseModels/Project";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Incident from "Common/Models/DatabaseModels/Incident";
+import { getNameKey, getNumberedName } from "Common/Types/Database/UniqueName";
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
+import { getUniqueNameWhenRequiredColumn } from "Common/Types/Database/UniqueNameWhenRequired";
+import { getProjectNameRule } from "Common/Types/Database/ProjectNameRule";
 import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import ProjectOidc from "Common/Models/DatabaseModels/ProjectOidc";
 import ProjectSCIM from "Common/Models/DatabaseModels/ProjectSCIM";
@@ -57,6 +70,36 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import TeamPermission from "Common/Models/DatabaseModels/TeamPermission";
 import AuditLog from "Common/Models/AnalyticsModels/AuditLog";
 import AuditLogAction from "Common/Types/AuditLog/AuditLogAction";
+import { AUDIT_LOG_ACTION_LABELS } from "Common/Types/AuditLog/AuditLogActionLabel";
+import {
+  AUDIT_LOG_SESSION_RESOURCE_TYPE,
+  SESSION_AUDIT_LOG_ACTIONS,
+} from "Common/Types/AuditLog/AuditLogSessionEvent";
+import {
+  AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE,
+  FAILED_SIGN_IN_WINDOW_IN_MINUTES,
+  FAILED_SIGN_INS_RECORDED_PER_WINDOW,
+} from "Common/Types/AuditLog/AuditLogSignInFailure";
+import { AUDIT_LOG_STATUS_PAGE_SESSION_ROOT_RESOURCE_TYPE } from "Common/Types/AuditLog/AuditLogStatusPageSession";
+import {
+  ACTIVITY_REPORTED_WITHIN_IN_MINUTES,
+  DEFAULT_SESSION_IDLE_DAYS,
+  IDLE_TIMEOUT_SWEEP_MARGIN_IN_MINUTES,
+  REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
+} from "Common/Types/UserSession/SessionLength";
+import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
+import {
+  AUDIT_LOG_EXEMPTION_KINDS,
+  AUDIT_LOG_EXEMPT_TABLES,
+  AuditLogExemptionKind,
+} from "Common/Types/AuditLog/AuditLogCoverage";
+import {
+  AUDIT_LOG_DEFAULT_RETENTION_IN_DAYS,
+  AUDIT_LOG_MAX_RETENTION_IN_DAYS,
+  AUDIT_LOG_MIN_RETENTION_IN_DAYS,
+  AUDIT_LOG_RETENTION_ERROR,
+  getAuditLogRetentionError,
+} from "Common/Types/AuditLog/AuditLogRetention";
 import {
   ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
   SESSION_REPLAY_PRICE_IN_USD_PER_GB,
@@ -82,6 +125,7 @@ import {
 } from "Common/Types/Team/DefaultInviteTeamRule";
 import {
   PAYMENT_METHOD_ADD_PERMISSIONS,
+  PROJECT_CHANGE_PLAN_PERMISSIONS,
   PROJECT_BILLING_CONTACT_UPDATE_PERMISSIONS,
   PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
   PROJECT_INVOICE_DOWNLOAD_PERMISSIONS,
@@ -133,7 +177,7 @@ const HEADING_LEVEL: RegExp = /^(#+) /;
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 const INLINE_CODE: RegExp = /`([^`\n]+)`/g;
 const NAVBAR_CATEGORY: RegExp = /category: (\w+)Category/;
-const SPLICE_OFFSET: RegExp = /sections\.splice\((-?\d+), 0,/;
+const BILLING_BEFORE_SECURITY: RegExp = /section\.title === "Security"/;
 const MIN_LENGTH: RegExp = /minLength:\s*(\d+)/;
 const MIN_VALUE: RegExp = /minValue:\s*(\d+)/;
 const MAX_VALUE: RegExp = /maxValue:\s*(\d+)/;
@@ -145,12 +189,124 @@ const TITLE_PROPERTY: RegExp = /title: "([^"]+)"/g;
 const TAB_NAME: RegExp = /name: "([^"]+)"/g;
 const CACHE_TTL: RegExp =
   /PROJECT_SETTINGS_CACHE_TTL_MS: number = (\d+) \* 1000;/;
-const RETENTION_CLAMP: RegExp =
-  /Math\.max\(1, Math\.min\(retentionInDays \|\| (\d+), (\d+)\)\)/;
 const UP_TO_DAYS: RegExp = /up to (\d+) days/;
 
 function english(page: string): string {
   return readPage("en", page);
+}
+
+/*
+ * Where a self-hosted server's email is set up: the SMTP page's Open the
+ * form step, whose Self-hosted instance tab opens the Admin Dashboard's
+ * email settings.
+ */
+const SMTP_PAGE: string = "emails/smtp";
+const SMTP_FORM_LINK: string = "/docs/emails/smtp#open-the-form";
+
+/*
+ * What Inviting People says Invite does on a self-hosted server that cannot
+ * send email yet (#6971): the last paragraph of the Send the invitation
+ * step, and of the troubleshooting answer for an invitation email that did
+ * not arrive. AdministrationDocsTranslations holds every language to them.
+ */
+const NO_EMAIL_STEP: string =
+  "On a self-hosted server that cannot send email yet, no email goes out, and they show as **Invited**. A master admin sees **Send them their invitation link** first: copy the link, send it to them yourself, then click **Done**. Anyone else asks the server's admin to [set up email](/docs/emails/smtp#open-the-form). Email set up later does not send the invitations made before it: they get in with their invitation link, or by signing up with the address you invited.";
+const NO_EMAIL_ANSWER: string =
+  "On a self-hosted server that cannot send email yet, signing up cannot email them a new link either: it tells them to ask for their invitation link. Once the server's admin has [set up email](/docs/emails/smtp#open-the-form), signing up works as above. Until then, a master admin can send them a new link, which works once, only for that address, for 7 days: on **Users**, open the person's row menu, **⋯**, and click **Get Invitation Link**.";
+
+/*
+ * Where the answer for an invitation email that did not arrive says to see
+ * whether it went out (#7169): the project's notification logs, and on a
+ * self-hosted server the server's own email log (#6878).
+ */
+const EMAIL_PROVIDERS_PAGE: string = "emails/email-providers";
+const EMAIL_LOG_LINK: string =
+  "/docs/emails/email-providers#see-what-the-server-sent";
+const WENT_OUT_ANSWER: string =
+  "To see whether it went out, open the **Email** tab of the project's **Notification Logs**: each invitation's row says whether it was sent, and why not. On a self-hosted server, a master admin also finds every email the server failed to send in its [email log](/docs/emails/email-providers#see-what-the-server-sent).";
+
+/*
+ * What the answer for a person who shows Email Not Sent says (#9511): what
+ * it means, where its reason comes from, and what to do, as the pill does.
+ */
+const EMAIL_NOT_SENT_ANSWER: string =
+  "The mail service refused their latest invitation email, so nothing reached them. Point at **Email Not Sent**, or tap it, to see why, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then, once email works, open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. On a self-hosted server, the server's admin can send them their invitation link instead: a master admin clicks **Get Invitation Link** in the same menu.";
+
+/*
+ * What Accept an invitation says of the sign-up page an invitation opens
+ * (#7471), and of the link handed out where no email went (#7169).
+ */
+const SIGN_UP_JOINS: string =
+  "**Create Your Account** opens the sign-up page with their address and the name you typed filled in, and says which project invited them and who. Signing up there joins the project, with nothing more to accept. **Sign In with SSO** opens the same page, offering single sign-on instead of a password: signing in there with one of the project's identity providers joins the project.";
+const NO_EMAIL_ACCEPT: string =
+  "On a self-hosted server that cannot send email yet, nobody is emailed: the invitation link they are sent instead opens the same sign-up page, or the sign-in page for someone who already has an account.";
+
+// What Remove someone from the project says of a reader who reaches only some teams (#6599).
+const REMOVAL_LOCK: string =
+  "If your role removes people only from some teams, such as the ones you own, **Remove from Project** is locked for someone who is also in a team you can't remove them from, and names the teams that keep them in the project, the ones you may see. Removing several people at once leaves them out, and says so.";
+
+const WHITESPACE_RUN: RegExp = /\s+/g;
+const PARAGRAPH_BREAK: RegExp = /\n[ \t]*\n/;
+const REGISTRATION_TOKEN_DAYS: RegExp =
+  /REGISTRATION_TOKEN_EXPIRY_IN_DAYS: number = (\d+);/;
+
+// Source with every run of whitespace made one space, so a match spans lines.
+function collapsed(source: string): string {
+  return source.replace(WHITESPACE_RUN, " ");
+}
+
+/*
+ * The body of a :::steps step, under its "### <title>" heading, up to the
+ * next step or the end of the steps (or of a block inside it). Empty when
+ * the page has no such step, which every test that reads it then fails on.
+ */
+function stepText(markdown: string, title: string): string {
+  const lines: Array<string> = markdown.split("\n");
+  const start: number = lines.indexOf(`### ${title}`);
+
+  if (start === -1) {
+    return "";
+  }
+
+  const rest: Array<string> = lines.slice(start + 1);
+  const end: number = rest.findIndex((line: string): boolean => {
+    return line === ":::" || line.startsWith("### ");
+  });
+
+  return (end === -1 ? rest : rest.slice(0, end)).join("\n").trim();
+}
+
+// The answer of a :::details block with this summary, or empty when there is none.
+function detailsText(markdown: string, summary: string): string {
+  const lines: Array<string> = markdown.split("\n");
+  const start: number = lines.indexOf(`:::details ${summary}`);
+
+  if (start === -1) {
+    return "";
+  }
+
+  const rest: Array<string> = lines.slice(start + 1);
+
+  return rest.slice(0, rest.indexOf(":::")).join("\n").trim();
+}
+
+// The paragraphs of a piece of markdown, in order.
+function paragraphs(markdown: string): Array<string> {
+  return markdown
+    .split(PARAGRAPH_BREAK)
+    .map((paragraph: string): string => {
+      return paragraph.trim();
+    })
+    .filter((paragraph: string): boolean => {
+      return paragraph.length > 0;
+    });
+}
+
+// Every link a piece of markdown makes, in order.
+function linkTargets(markdown: string): Array<string> {
+  return scanMarkdown(markdown).links.map((link: DocsLink): string => {
+    return link.target;
+  });
 }
 
 // A file of any package, as text.
@@ -335,13 +491,20 @@ function sorted(permissions: ReadonlyArray<Permission>): Array<Permission> {
 function drawnProjectSettingsSections(): Array<MenuSection> {
   const source: string = readDashboardSource("Pages/Settings/SideMenu.tsx");
   const sections: Array<MenuSection> = menuSections(source);
-  const offset: number = capturedNumber(source, SPLICE_OFFSET);
+  expect(source).toMatch(BILLING_BEFORE_SECURITY);
   const billing: MenuSection = sections.pop() as MenuSection;
 
-  // Written last in the source, inserted as the menu inserts it.
+  // Written last in the source, inserted right before Security.
   expect(billing.title).toBe("Billing and Invoices");
 
-  sections.splice(sections.length + offset, 0, billing);
+  const securityIndex: number = sections.findIndex(
+    (section: MenuSection): boolean => {
+      return section.title === "Security";
+    },
+  );
+  expect(securityIndex).toBeGreaterThanOrEqual(0);
+
+  sections.splice(securityIndex, 0, billing);
 
   return sections;
 }
@@ -460,17 +623,32 @@ describe("Inviting People", () => {
     );
   });
 
-  it("asks for a Name only for an address no account uses yet", () => {
+  /*
+   * #9745: the dialog no longer asks the server whether an address has an
+   * account; it offers an optional Name for any address typed, and the
+   * server uses it only for an account nobody has signed up to yet.
+   */
+  it("asks for an optional Name for any address typed, never only for one no account uses", () => {
     const nameField: string = between(
       users,
       'title: "Name"',
       "},\n              {",
     );
 
-    expect(nameField).toContain("isEmailRegistered === false");
+    expect(nameField).toContain("shouldAskForInviteeName");
+    expect(nameField).toContain("description: INVITEE_NAME_DESCRIPTION");
     expect(nameField).toContain("required: false");
+    expect(nameField).not.toContain("isEmailRegistered");
     expect(page).toContain(
-      "If no OneUptime account uses it yet, the dialog also asks for a **Name**",
+      "For an address you type, the dialog also asks for a **Name**, which is optional: if they have no OneUptime account yet, it is set up with that name.",
+    );
+    expect(page).not.toContain("If no OneUptime account uses it yet");
+  });
+
+  // #9744: anyone who may invite, once a master admin allows it.
+  it("says who else is offered the server's other accounts on a self-hosted server", () => {
+    expect(page).toContain(
+      "marked **Not in this project yet**, and so is anyone who may invite people, once a master admin allows it in the Admin Dashboard.",
     );
   });
 
@@ -568,20 +746,234 @@ describe("Inviting People", () => {
     );
   });
 
-  it("names the invitation email's subjects and buttons", () => {
+  it("names the invitation email's subjects and buttons, and says it names who invited them", () => {
     const service: string = readCommonSource(
       "Server/Services/TeamMemberService.ts",
+    );
+    const inviter: string = readCommonSource(
+      "Server/Utils/TeamMember/InvitationInviter.ts",
+    );
+    // The subject's words, in the invitee's language (#9897).
+    const words: string = readCommonSource(
+      "Types/Team/InvitationEmailWords.ts",
     );
     const template: string = readPackageFile(
       "App/FeatureSet/Notification/Templates/InviteMember.hbs",
     );
 
-    expect(service).toContain('"You have been invited to " + project.name');
-    expect(service).toContain('"You have been added to " + project.name');
-    expect(template).toContain('buttonText="Create Your Account"');
-    expect(template).toContain('buttonText=(concat "Sign In to " (brandName))');
+    // The subject says who invited them, or what it always said (#7471).
+    expect(service).toContain("subject: InvitationInviterUtil.getSubject({");
+    expect(inviter).toContain(
+      "return getInvitationSubject(getServerTranslator(data.language), {",
+    );
+    expect(words).toContain(
+      'translationKey("You have been invited to {{project}}")',
+    );
+    expect(words).toContain(
+      'translationKey("You have been added to {{project}}")',
+    );
+    expect(words).toContain(
+      'translationKey("{{inviter}} invited you to {{project}}")',
+    );
+    // The first line names them too.
+    expect(template).toContain(
+      '(tt "{{inviter}} invited you to join {{project}} on {{product}}.',
+    );
+    expect(template).toContain(
+      "inviter=inviterLabel project=projectName product=(brandName)",
+    );
+    expect(template).toContain('buttonText=(t "Create Your Account")');
+    expect(template).toContain(
+      'buttonText=(tt "Sign In to {{product}}" product=(brandName))',
+    );
+    expect(section(page, "## Accept an invitation")).toContain(
+      "The invitation email names the project and who invited them. Its button is **Create Your Account** for someone who has no OneUptime account yet, and **Sign In to OneUptime** for someone who has one.",
+    );
+  });
+
+  /*
+   * The sign-up page an invitation opens (#7471): it fills in what the
+   * invitation knows, says which project and who, and signing up there
+   * joins - the server accepts that project's invitation once the token
+   * has claimed the account. And where no email went (#7169), the link
+   * handed out instead opens the same pages.
+   */
+  it("says the sign-up page an invitation opens names the project and who invited them, fills in the name, and joins", () => {
+    const register: string = collapsed(
+      readPackageFile("App/FeatureSet/Accounts/src/Pages/Register.tsx"),
+    );
+    const authentication: string = collapsed(
+      readPackageFile("App/FeatureSet/Identity/API/Authentication.ts"),
+    );
+    const signUpInvitation: string = collapsed(
+      readPackageFile("App/FeatureSet/Identity/Utils/SignUpInvitation.ts"),
+    );
+    const accept: Array<string> = paragraphs(
+      section(page, "## Accept an invitation"),
+    );
+
+    // The page draws the invitation, fills in the name, and names the project in the sign-up.
+    expect(register).toContain(
+      "<InvitedSignUpHeader invitation={invitation} />",
+    );
+    expect(register).toContain(
+      'return current["name"] ? current : { ...current, name: name };',
+    );
+    expect(register).toContain(
+      "miscDataProps[SIGN_UP_INVITATION_PROJECT_KEY] = invitation.projectId;",
+    );
+    /*
+     * The server accepts it once the token has claimed the account
+     * (claimInvitedAccount, where sign-up claims an invited account, #9816).
+     */
+    expect(authentication).toContain(
+      "await SignUpInvitationUtil.acceptForClaimedAccount({ userId: account.id!, projectId: miscDataProps[SIGN_UP_INVITATION_PROJECT_KEY], });",
+    );
+    expect(signUpInvitation).toContain(
+      "hasAcceptedInvitation: true, invitationAcceptedAt: OneUptimeDate.getCurrentDate(),",
+    );
+
+    expect(accept[1]).toBe(SIGN_UP_JOINS);
+    expect(boldNames(SIGN_UP_JOINS)).toEqual([
+      "Create Your Account",
+      "Sign In with SSO",
+    ]);
+  });
+
+  /*
+   * #9819: someone whose sign-in SSO will manage once they join - the
+   * project manages its people's sign-in with SSO and so does every other
+   * project they are in, or the whole server requires SSO - is invited to
+   * sign in with SSO, never to choose a password: the email's button, and
+   * the page it opens, which offers the project's providers. Signing in
+   * through one of them accepts the invitation.
+   */
+  it("says an invitation for someone SSO will sign in offers SSO, and that signing in with it joins", () => {
+    const template: string = readPackageFile(
+      "App/FeatureSet/Notification/Templates/InviteMember.hbs",
+    );
+    const service: string = collapsed(
+      readCommonSource("Server/Services/TeamMemberService.ts"),
+    );
+    const rule: string = collapsed(
+      readCommonSource("Server/Utils/SsoManagedSignIn.ts"),
+    );
+    const register: string = collapsed(
+      readPackageFile("App/FeatureSet/Accounts/src/Pages/Register.tsx"),
+    );
+    const gate: string = collapsed(
+      readPackageFile("App/FeatureSet/Identity/Utils/ProjectSsoSignInGate.ts"),
+    );
+    const accept: Array<string> = paragraphs(
+      section(page, "## Accept an invitation"),
+    );
+
+    // The email: its own words and button, by the managed sign-in rule.
+    expect(template).toContain('{{#ifCond isSsoSignIn "true"}}');
+    expect(template).toContain('buttonText=(t "Sign In with SSO")');
+    expect(service).toContain(
+      "return await SsoManagedSignIn.getManagedByOnceIn({",
+    );
+    expect(rule).toContain("public static async getManagedByOnceIn(data: {");
+    // The page: the project's providers, and no password - with the link, as #9898's proof of the mailbox.
+    expect(register).toContain(
+      "if (invitation?.ssoSignIn) { return <InvitedSsoSignIn invitation={invitation} link={invitationLink} />; }",
+    );
+    // Signing in through the project's SSO accepts the invitation.
+    expect(gate).toContain(
+      "hasAcceptedInvitation: false, }, data: { hasAcceptedInvitation: true, invitationAcceptedAt: OneUptimeDate.getCurrentDate(), },",
+    );
+
+    expect(accept[0]).toContain(
+      "or because the whole server requires SSO, the email says so instead, and its button is **Sign In with SSO**.",
+    );
+  });
+
+  /*
+   * #9823: until someone accepts, the project sees what it invited - the
+   * address, and the name typed for them - never their account's own name
+   * or picture, wherever it reads them. #9826: the Admin Dashboard's
+   * invitation forms draw the Dashboard's email box.
+   */
+  it("says the project knows someone only invited by the name typed for them, and that the Admin Dashboard suggests people too", () => {
+    const database: string = collapsed(
+      readCommonSource("Server/Services/DatabaseService.ts"),
+    );
+    const withheld: string = collapsed(
+      readCommonSource("Server/Utils/TeamMember/PendingInviteeProfiles.ts"),
+    );
+    const adminUsers: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Projects/View/Users.tsx",
+    );
+    const adminTeam: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Projects/View/TeamView.tsx",
+    );
+
+    expect(database).toContain(
+      "await PendingInviteeProfiles.withholdFromRows({",
+    );
+    expect(withheld).toContain(
+      '"name", "profilePictureId", "twoFactorAuthEnabled",',
+    );
+    expect(withheld).toContain(
+      'data.person["name"] = profile.inviteeName ? new Name(profile.inviteeName) : undefined;',
+    );
+    for (const adminPage of [adminUsers, adminTeam]) {
+      expect(adminPage).toContain(
+        'from "Common/UI/Components/InviteeEmailField/InviteeEmailFormField";',
+      );
+    }
+
     expect(page).toContain(
-      "Its button is **Create Your Account** for someone who has no OneUptime account yet, and **Sign In to OneUptime** for someone who has one.",
+      "Until they accept, the project shows them by that name, or by their address alone, never by the name or picture of their own account. The Admin Dashboard's invitation forms suggest people in the same way.",
+    );
+    expect(page).toContain(
+      "| **User** | Their name and email address. Until they accept, the name you typed for them, if any. |",
+    );
+  });
+
+  it("says the link handed out where no email went opens the same sign-up page, or the sign-in page for an account", () => {
+    const invitationLink: string = collapsed(
+      readCommonSource("Server/Utils/InvitationLink.ts"),
+    );
+    const accept: Array<string> = paragraphs(
+      section(page, "## Accept an invitation"),
+    );
+
+    // An account with a password is sent the sign-in page; one without, the sign-up link.
+    expect(invitationLink).toContain(
+      "if (user.password) { return { link: await InvitationLink.getSignInLink(),",
+    );
+    expect(invitationLink).toContain(
+      "await UserRegistrationToken.generateRegistrationLink({ userId: user.id, email: user.email, });",
+    );
+    // The sign-up link is the one the email's Create Your Account carries.
+    expect(
+      collapsed(readCommonSource("Server/Services/TeamMemberService.ts")),
+    ).toContain("await UserRegistrationToken.generateRegistrationLink({");
+
+    expect(accept[2]).toBe(NO_EMAIL_ACCEPT);
+    // Then the two places for everyone who signs in.
+    expect(accept[3]).toBe(
+      "Someone who signs in, or signs up another way, accepts in one of two places:",
+    );
+  });
+
+  it("says email set up later sends no invitation made before it: an invitation is emailed when it is made", () => {
+    const service: string = readCommonSource(
+      "Server/Services/TeamMemberService.ts",
+    );
+    const onCreate: string = between(
+      service,
+      "protected override async onBeforeCreate(",
+      "protected override async onBeforeUpdate(",
+    );
+
+    // The one InviteMember email, sent as the membership is made.
+    expect(service.split("EmailTemplateType.InviteMember").length - 1).toBe(1);
+    expect(onCreate).toContain("templateType: EmailTemplateType.InviteMember,");
+    expect(NO_EMAIL_STEP).toContain(
+      "Email set up later does not send the invitations made before it: they get in with their invitation link, or by signing up with the address you invited.",
     );
   });
 
@@ -653,9 +1045,23 @@ describe("Inviting People", () => {
   it("quotes the refusals as the server words them", () => {
     const refusals: string = section(page, "## Troubleshooting");
 
-    expect(refusals).toContain(
-      `:::details "${Errors.TeamMemberService.ALREADY_INVITED}"`,
+    // Someone in the team already, by its first sentence (#7271).
+    const alreadyInvited: string =
+      "This person has already been invited to this team, or is a member of it";
+
+    expect(
+      Errors.TeamMemberService.ALREADY_INVITED.startsWith(`${alreadyInvited}.`),
+    ).toBe(true);
+    expect(refusals).toContain(`:::details "${alreadyInvited}"`);
+    // What to do next, as the message says it: Resend Invitation.
+    expect(Errors.TeamMemberService.ALREADY_INVITED).toContain(
+      "Resend Invitation",
     );
+    const alreadyInvitedAnswer: string = refusals
+      .slice(refusals.indexOf(`:::details "${alreadyInvited}"`))
+      .split("\n:::")[0] as string;
+
+    expect(alreadyInvitedAnswer).toContain("**Resend Invitation**");
     expect(
       Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN.startsWith(
         "You have reached the user limit for the free plan",
@@ -663,6 +1069,20 @@ describe("Inviting People", () => {
     ).toBe(true);
     expect(refusals).toContain(
       ':::details "You have reached the user limit for the free plan"',
+    );
+
+    // Remove from Project's refusal, by its first sentence (#6599).
+    const someTeamsOnly: string =
+      "You can remove this person from only some of their teams, so you can't remove them from the project";
+
+    expect(
+      Errors.TeamMemberService.REMOVE_FROM_SOME_TEAMS_ONLY.startsWith(
+        `${someTeamsOnly}.`,
+      ),
+    ).toBe(true);
+    expect(refusals).toContain(`:::details "${someTeamsOnly}"`);
+    expect(detailsText(page, `"${someTeamsOnly}"`)).toBe(
+      "Your role removes people only from some of the project's teams, such as the ones you own, and this person is in others too. Remove them from your own teams on their **Teams** page, or ask a Project Owner or Project Admin to remove them from the project.",
     );
 
     // The Free plan holds one person.
@@ -717,6 +1137,264 @@ describe("Inviting People", () => {
     );
   });
 
+  /*
+   * A self-hosted server that cannot send email yet still creates every
+   * invitation (#6825, #6877): nobody is emailed, the person shows as
+   * Invited, and a master admin is handed the link the email would have
+   * carried. The page says so where an inviter reads what Invite does - the
+   * last step - and where they look when the email never came (#6971).
+   */
+  describe("on a self-hosted server that cannot send email yet", () => {
+    const step: string = stepText(page, "Send the invitation");
+    const answer: string = detailsText(
+      page,
+      "The invitation email did not arrive, or its link expired",
+    );
+    const invitationLink: string = collapsed(
+      readCommonSource("UI/Components/InvitationLink/InvitationLinkModal.tsx"),
+    );
+    const serverEmail: string = collapsed(
+      readDashboardSource("Utils/ServerEmail.ts"),
+    );
+    const usersPage: string = collapsed(users);
+    const pendingPill: string = collapsed(
+      readDashboardSource("Components/User/PendingInvitationPill.tsx"),
+    );
+
+    it("ends the Send the invitation step with what Invite does there, in a paragraph of its own", () => {
+      expect(paragraphs(step)).toEqual([
+        "Click **Invite**. OneUptime emails the invitation and opens the person's page. They show as **Invitation Sent** until they accept.",
+        NO_EMAIL_STEP,
+      ]);
+      // The pill, the dialog's title and its button, as the Dashboard draws them.
+      expect(boldNames(NO_EMAIL_STEP)).toEqual([
+        "Invited",
+        "Send them their invitation link",
+        "Done",
+      ]);
+    });
+
+    it("shows the person as Invited, the pill the Users list draws while the server cannot send email", () => {
+      // The Users list draws a pending person's pill with PendingInvitationPill (#9511).
+      expect(usersPage).toContain(
+        "if (!item.hasAcceptedInvitation) { return ( <PendingInvitationPill serverEmail={serverEmail} notSent={invitationEmailsNotSent.getNotSent(item)} /> ); }",
+      );
+      expect(pendingPill).toContain(
+        "if (cannotSendEmail(props.serverEmail)) { return ( <Pill text={SERVER_EMAIL_COPY.invitedPill} color={Yellow} dataTestId={PENDING_INVITATION_PILL_TEST_ID} /> ); }",
+      );
+      expect(pendingPill).toContain(
+        'if (!props.notSent) { return ( <Pill text="Invitation Sent" color={Yellow} dataTestId={PENDING_INVITATION_PILL_TEST_ID} /> ); }',
+      );
+      expect(serverEmail).toContain(
+        "invitedPill: INVITATION_LINK_COPY.invitedPill,",
+      );
+      expect(invitationLink).toContain(
+        'invitedPill: translationKey("Invited"),',
+      );
+      // Only once the server is known not to send email: null while it is read.
+      expect(serverEmail).toContain(
+        "return serverEmail.canSendEmail === false;",
+      );
+      expect(NO_EMAIL_STEP).toContain(
+        "On a self-hosted server that cannot send email yet, no email goes out, and they show as **Invited**.",
+      );
+    });
+
+    it("hands a master admin the invitation link dialog after Invite, and opens the person's page on Done", () => {
+      // After Invite: a master admin gets the dialog; anyone else the person's page.
+      expect(usersPage).toContain(
+        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: new Route(viewPageRoute), isEmailNotSent: false, }); } else { Navigation.navigate(new Route(viewPageRoute)); }",
+      );
+      // Done closes the dialog and goes on to the person's page.
+      expect(usersPage).toContain(
+        "const viewPageRoute: Route | null = invitationLinkFor.viewPageRoute; setInvitationLinkFor(null); if (viewPageRoute) { Navigation.navigate(viewPageRoute); }",
+      );
+
+      // The dialog: its title, the link with its copy button, and Done.
+      expect(invitationLink).toContain(
+        'title: translationKey("Send them their invitation link"),',
+      );
+      expect(invitationLink).toContain('done: translationKey("Done"),');
+      expect(invitationLink).toContain("title={INVITATION_LINK_COPY.title}");
+      expect(invitationLink).toContain(
+        "submitButtonText={INVITATION_LINK_COPY.done}",
+      );
+      expect(invitationLink).toContain(
+        "<CopyTextButton textToBeCopied={invitation.link}",
+      );
+      expect(invitationLink).toContain("Copy this link and send it yourself.");
+
+      expect(NO_EMAIL_STEP).toContain(
+        "A master admin sees **Send them their invitation link** first: copy the link, send it to them yourself, then click **Done**.",
+      );
+    });
+
+    it("sends anyone else to the server's admin, as the invite dialog's Email field does", () => {
+      expect(usersPage).toContain(
+        'description: cannotSendEmail(serverEmail) ? serverEmail.isMasterAdmin ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin : SERVER_EMAIL_COPY.inviteEmailDescription : "We email them an invitation to the team you pick.",',
+      );
+      expect(serverEmail).toContain(
+        "inviteEmailDescription: translationKey( \"This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
+      );
+      expect(NO_EMAIL_STEP).toContain(
+        `Anyone else asks the server's admin to [set up email](${SMTP_FORM_LINK}).`,
+      );
+    });
+
+    it("links where a self-hosted server's email is set up: the SMTP page's Open the form step, on its Self-hosted instance tab", () => {
+      expect(linkTargets(NO_EMAIL_STEP)).toEqual([SMTP_FORM_LINK]);
+      expect(linkTargets(NO_EMAIL_ANSWER)).toEqual([SMTP_FORM_LINK]);
+
+      const smtp: string = english(SMTP_PAGE);
+      const formStep: DocsHeading | undefined = scanMarkdown(
+        smtp,
+      ).headings.find((heading: DocsHeading): boolean => {
+        return heading.text === "Open the form";
+      });
+
+      expect(`/docs/${SMTP_PAGE}#${formStep?.slug}`).toBe(SMTP_FORM_LINK);
+
+      const form: string = stepText(smtp, "Open the form");
+      const selfHosted: string = form.slice(
+        form.indexOf("@tab Self-hosted instance\n"),
+      );
+
+      expect(form).toContain("@tab Self-hosted instance\n");
+      expect(selfHosted).toContain(
+        "In the Admin Dashboard, open **Settings**, then **Notifications > Emails** in the side menu",
+      );
+    });
+
+    it("ends the troubleshooting answer for a missing invitation email with what happens without email, in a paragraph of its own", () => {
+      expect(paragraphs(answer)).toEqual([
+        "The invitation does not depend on the email. Ask them to sign up with the address you invited: OneUptime emails that address a new link to finish creating the account. Someone who already has an account signs in and finds the invitation waiting.",
+        WENT_OUT_ANSWER,
+        NO_EMAIL_ANSWER,
+      ]);
+      // The list, its row menu and the action, as the Dashboard draws them.
+      expect(boldNames(NO_EMAIL_ANSWER)).toEqual([
+        "Users",
+        "⋯",
+        "Get Invitation Link",
+      ]);
+    });
+
+    it("says signing up cannot email a new link there, and tells them to ask for their invitation link", () => {
+      /*
+       * A server that cannot send email cannot prove an address either, so
+       * its sign-ups go through signUpWithoutProvingTheAddress (#9816),
+       * which answers an invitation nobody has claimed.
+       */
+      const authentication: string = collapsed(
+        readPackageFile("App/FeatureSet/Identity/API/Authentication.ts"),
+      );
+      const withoutProof: string = authentication.slice(
+        authentication.indexOf("const signUpWithoutProvingTheAddress"),
+      );
+      const refusal: number = withoutProof.indexOf(
+        "if (await ServerSendingStatus.isEmailKnownNotSetUp()) { return Response.sendErrorResponse( req, res, new BadDataException(REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE), ); }",
+      );
+
+      // Refused before the new link would be emailed.
+      expect(refusal).toBeGreaterThan(-1);
+      expect(refusal).toBeLessThan(
+        withoutProof.indexOf(
+          "AuthenticationEmail.sendCompleteRegistrationEmail({",
+        ),
+      );
+      expect(REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE).toContain(
+        "so it cannot email you a link to finish signing up. Ask the person who invited you for your invitation link",
+      );
+      expect(NO_EMAIL_ANSWER).toContain(
+        "On a self-hosted server that cannot send email yet, signing up cannot email them a new link either: it tells them to ask for their invitation link.",
+      );
+      expect(NO_EMAIL_ANSWER).toContain(
+        `Once the server's admin has [set up email](${SMTP_FORM_LINK}), signing up works as above.`,
+      );
+    });
+
+    /*
+     * A pending person invited by somebody else, or whose link ran out, has
+     * their link one click away for a master admin (#7168): it was only ever
+     * shown after the master admin's own Invite, and a pending person cannot
+     * be invited to the same team twice.
+     */
+    it("gets a new link from Get Invitation Link in the person's row menu on Users, for a master admin", () => {
+      const route: string = between(
+        collapsed(readCommonSource("Server/API/TeamMemberAPI.ts")),
+        "/invitation-link`",
+        "/remove-user-from-project`",
+      );
+
+      /*
+       * The Users list offers it on a pending row, to a master admin, on a
+       * server that cannot send email - or whose latest invitation email
+       * was not sent (#9511) - beside Resend Invitation (#9519), and, for
+       * an owner, a member's Clear Sign-In Settings (#9993).
+       */
+      expect(usersPage).toContain(
+        "actionButtons={[ getInvitationLinkRowAction<TeamMember>({ isAvailable: canGetInvitationLinks(serverEmail), isNotSignedUp: membersNotSignedUp.isNotSignedUp, isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail) ? (item: TeamMember): boolean => { return Boolean(invitationEmailsNotSent.getNotSent(item)); } : undefined, onOpen: (teamMemberId: ObjectID, item: TeamMember) => { setInvitationLinkFor({ teamMemberId: teamMemberId, viewPageRoute: null, isEmailNotSent: !cannotSendEmail(serverEmail) && Boolean(invitationEmailsNotSent.getNotSent(item)), }); }, }), getResendInvitationRowAction<TeamMember>({ isAvailable: canResendInvitations(serverEmail), getRequestHeaders: () => { return ModelAPI.getCommonHeaders(); }, }), getClearMemberSavedSignInSettingsRowAction({ savedSignInSettings: savedSignInSettings, }), ]}",
+      );
+      expect(serverEmail).toContain(
+        "return cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin;",
+      );
+      expect(invitationLink).toContain(
+        'getLink: translationKey("Get Invitation Link"),',
+      );
+      expect(invitationLink).toContain("title: INVITATION_LINK_COPY.getLink,");
+      /*
+       * On a pending row - or a member's whose person has not signed up yet
+       * (#8191), whom the same link lets in.
+       */
+      expect(invitationLink).toContain(
+        "if (!item.id) { return false; } if (item.hasAcceptedInvitation) { return data.isAvailable && Boolean(data.isNotSignedUp?.(item)); } return data.isAvailable || Boolean(data.isEmailNotSent?.(item));",
+      );
+      // In the row menu: the row's button is View, which ModelTable puts first.
+      expect(invitationLink).not.toContain("ActionButtonPlacement.Primary");
+      // The dialog it opens reads a fresh link, which only a master admin is handed.
+      expect(invitationLink).toContain(
+        "fetchInvitationLink(props.teamMemberId)",
+      );
+      expect(route).toContain(
+        "MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,",
+      );
+
+      expect(NO_EMAIL_ANSWER).toContain(
+        "Until then, a master admin can send them a new link,",
+      );
+      expect(NO_EMAIL_ANSWER).toContain(
+        "on **Users**, open the person's row menu, **⋯**, and click **Get Invitation Link**.",
+      );
+    });
+
+    it("says how long the link works: once, only for that address, for the registration token's days", () => {
+      const token: string = readCommonSource(
+        "Server/Utils/UserRegistrationToken.ts",
+      );
+      // The lifetime is a file of its own, outside the services' cycle (#11566).
+      const days: number = capturedNumber(
+        readCommonSource("Server/Utils/UserRegistrationTokenExpiry.ts"),
+        REGISTRATION_TOKEN_DAYS,
+      );
+
+      expect(days).toBe(7);
+      // The link a master admin is handed is minted as the email's is.
+      expect(readCommonSource("Server/Utils/InvitationLink.ts")).toContain(
+        "await UserRegistrationToken.generateRegistrationLink({",
+      );
+      // Spent the first time it is used.
+      expect(collapsed(token)).toContain(
+        "The delete is what makes it single-use",
+      );
+      expect(invitationLink).toContain(
+        `It works once, only for this address, for ${days} days.`,
+      );
+      expect(NO_EMAIL_ANSWER).toContain(
+        `which works once, only for that address, for ${days} days:`,
+      );
+    });
+  });
+
   it("names the Users list's columns, statuses and filters", () => {
     for (const title of [
       'title: "User"',
@@ -726,7 +1404,52 @@ describe("Inviting People", () => {
       expect(users).toContain(title);
     }
 
-    expect(users).toContain('<Pill text="Invitation Sent" color={Yellow} />');
+    /*
+     * Someone who has not accepted yet is Invitation Sent, or Invited on a
+     * server that cannot send email, where no invitation email went out
+     * (#6877), or Email Not Sent when the mail service refused their latest
+     * invitation email (#9511): one pill, PendingInvitationPill, drawn for
+     * a pending row.
+     */
+    const pending: string = between(
+      users,
+      "if (!item.hasAcceptedInvitation) {",
+      "/>",
+    ).replace(/\s+/g, " ");
+    const pill: string = readDashboardSource(
+      "Components/User/PendingInvitationPill.tsx",
+    ).replace(/\s+/g, " ");
+
+    expect(pending).toContain(
+      "<PendingInvitationPill serverEmail={serverEmail} notSent={invitationEmailsNotSent.getNotSent(item)}",
+    );
+    expect(pill).toContain(
+      "if (cannotSendEmail(props.serverEmail)) { return ( <Pill text={SERVER_EMAIL_COPY.invitedPill}",
+    );
+    expect(pill).toContain(
+      'if (!props.notSent) { return ( <Pill text="Invitation Sent"',
+    );
+    // Email Not Sent: one pill, which the Admin Dashboard draws too (#9518).
+    expect(pill).toContain("<InvitationEmailNotSentPill");
+    expect(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    ).toContain("text={INVITATION_EMAIL_NOT_SENT_COPY.pill}");
+    expect(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    ).toContain('pill: translationKey("Email Not Sent"),');
+    expect(readDashboardSource("Utils/ServerEmail.ts")).toContain(
+      "emailNotSentPill: INVITATION_EMAIL_NOT_SENT_COPY.pill,",
+    );
+    expect(readDashboardSource("Utils/ServerEmail.ts")).toContain(
+      "invitedPill: INVITATION_LINK_COPY.invitedPill,",
+    );
+    expect(
+      readCommonSource("UI/Components/InvitationLink/InvitationLinkModal.tsx"),
+    ).toContain('invitedPill: translationKey("Invited"),');
     expect(users).toContain('<Pill text="Member" color={Green} />');
     expect(users).toContain('other: "{{count}} Invitations Pending"');
 
@@ -735,14 +1458,121 @@ describe("Inviting People", () => {
     }
 
     const list: string = section(page, "## See who is in the project");
+    const columns: Array<Array<string>> = tableRows(list, "Column");
 
     expect(
-      tableRows(list, "Column").map((row: Array<string>): string => {
+      columns.map((row: Array<string>): string => {
         return row[0] as string;
       }),
     ).toEqual(["**User**", "**Teams**", "**Status**"]);
+    /*
+     * The Status column's four pills: when a pending person is Email Not
+     * Sent, and when Invited.
+     */
+    expect(boldNames(columns[2]?.[1] as string)).toEqual([
+      "Member",
+      "Invitation Sent",
+      "Email Not Sent",
+      "Invited",
+    ]);
+    expect(columns[2]?.[1]).toContain(
+      "**Invitation Sent** until then, or **Email Not Sent** when the mail service refused their latest invitation email.",
+    );
+    expect(columns[2]?.[1]).toContain(
+      "On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out.",
+    );
     expect(list).toContain(
       "Filter the list by **User**, **Status** or **Team**.",
+    );
+  });
+
+  /*
+   * A pending person whose latest invitation email the mail service refused
+   * says Email Not Sent (#9511). The answer for it says what that means,
+   * where its reason comes from and what to do, as the pill and its row do.
+   */
+  it("answers Email Not Sent as the pill says it: why, in the Email Logs' words, and what to do", () => {
+    const answer: string = detailsText(page, "A person shows Email Not Sent");
+    // The pill the Dashboard and the Admin Dashboard draw alike (#9518).
+    const pill: string = collapsed(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    );
+    const serverEmail: string = collapsed(
+      readDashboardSource("Utils/ServerEmail.ts"),
+    );
+    const reader: string = collapsed(
+      readCommonSource("Server/Utils/TeamMember/InvitationEmailsNotSent.ts"),
+    );
+    const modal: string = collapsed(
+      readCommonSource("UI/Components/InvitationLink/InvitationLinkModal.tsx"),
+    );
+    const resend: string = collapsed(
+      readCommonSource("UI/Components/InvitationLink/ResendInvitation.ts"),
+    );
+
+    expect(answer).toBe(EMAIL_NOT_SENT_ANSWER);
+    expect(boldNames(answer)).toEqual([
+      "Email Not Sent",
+      "Email",
+      "Notification Logs",
+      "Users",
+      "⋯",
+      "Resend Invitation",
+      "Invitation Sent",
+      "Get Invitation Link",
+    ]);
+
+    // Resend Invitation (#9519): the row action, on a pending row, in the row's menu.
+    expect(resend).toContain('action: translationKey("Resend Invitation"),');
+    expect(resend).toContain("title: RESEND_INVITATION_COPY.action,");
+    expect(resend).toContain(
+      "return ( data.isAvailable && Boolean(item.id) && !item.hasAcceptedInvitation );",
+    );
+    expect(resend).not.toContain("ActionButtonPlacement.Primary");
+    // The row reads its status again once it went: Invitation Sent.
+    expect(resend).toContain("context?.refresh();");
+    expect(collapsed(users)).toContain(
+      "getResendInvitationRowAction<TeamMember>({",
+    );
+    expect(
+      collapsed(readCommonSource("Server/API/TeamMemberAPI.ts")),
+    ).toContain("/:id${RESEND_INVITATION_ROUTE_END}`");
+
+    // The person's latest invitation email decides, and it was refused.
+    expect(reader).toContain(
+      "templateType: QueryHelper.equalToOrNull(EmailTemplateType.InviteMember),",
+    );
+    expect(reader).toContain(
+      "if (row.status !== MailStatus.Error) { continue; }",
+    );
+
+    // Pointed at or tapped, the pill says why, as the Email Logs table words it.
+    expect(pill).toContain("<ExplainedPill");
+    expect(readCommonSource("UI/Components/Pill/ExplainedPill.tsx")).toContain(
+      "isShownOnPress={true}",
+    );
+    expect(pill).toContain("getEmailLogReason(");
+    expect(
+      readDashboardSource("Components/NotificationLogs/EmailLogsTable.tsx"),
+    ).toContain("getEmailLogReason(");
+
+    // What to do, as the pill tells anybody who is not a master admin: Resend Invitation.
+    expect(serverEmail).toContain(
+      '"Once email works, use Resend Invitation, or ask your server\'s admin for their invitation link."',
+    );
+    expect(serverEmail).toContain(
+      '"Check their email address, then use Resend Invitation."',
+    );
+    expect(serverEmail).not.toContain("remove them and invite them again");
+
+    // A master admin's Get Invitation Link, on that row.
+    expect(serverEmail).toContain(
+      "canGetLinksOfInvitationsNotSent: ( serverEmail: ServerEmail, ) => boolean = (serverEmail: ServerEmail): boolean => { return serverEmail.isMasterAdmin; };",
+    );
+    expect(modal).toContain(
+      "return data.isAvailable || Boolean(data.isEmailNotSent?.(item));",
     );
   });
 
@@ -758,7 +1588,7 @@ describe("Inviting People", () => {
     expect(pages).toEqual([
       "**Profile**",
       "**Teams**",
-      "**Readiness**, **Notification Methods**, **On-Call Rules**",
+      "**Readiness**, **Notification Methods**, **How to Reach Me**",
       "**Custom Fields**",
       "**Remove from Project**",
     ]);
@@ -768,7 +1598,7 @@ describe("Inviting People", () => {
       'title: "Teams"',
       'title: "Readiness"',
       'title: "Notification Methods"',
-      'title: "On-Call Rules"',
+      'title: "How to Reach Me"',
       'title: "Custom Fields"',
       'title: "Remove from Project"',
     ]) {
@@ -828,16 +1658,97 @@ describe("Inviting People", () => {
     expect(users).toContain(
       '"Each selected user will be removed from every team in this project and lose access to it immediately."',
     );
+    // Remove Team Members too (#6561); scoped to Owned, it removes someone from the project only when it reaches every team of theirs.
     expect(sorted(new TeamMember().getDeletePermissions())).toEqual(
       sorted([
         Permission.ProjectOwner,
         Permission.ProjectAdmin,
         Permission.DeleteProjectTeam,
+        Permission.RemoveProjectTeamMembers,
       ]),
     );
     expect(section(page, "## Remove someone from the project")).toContain(
       "open the person's row menu, **⋯**, and click **Remove from Project**",
     );
+  });
+
+  /*
+   * Someone whose role removes people only from the teams they own cannot
+   * take a person off a team they do not (#6599): Remove from Project is
+   * locked for them, naming the teams that keep the person - the ones the
+   * reader may read - on the row, in Bulk Actions and on the person's page.
+   */
+  it("says Remove from Project is locked for someone a role reaching only some teams cannot take off every team, naming the teams it may see", () => {
+    const removalReach: string = collapsed(
+      readDashboardSource("Utils/ProjectRemovalReach.ts"),
+    );
+    const personPage: string = collapsed(
+      readDashboardSource("Components/User/RemoveUserFromProject.tsx"),
+    );
+    const route: string = collapsed(
+      readCommonSource("Server/API/TeamMemberAPI.ts"),
+    );
+
+    // The row's lock, which a bulk removal checks too.
+    expect(users).toContain(
+      "getDeleteDisabledReason={removalReach.getDeleteDisabledReason}",
+    );
+    expect(users).toContain("<ProjectRemovalBulkDetails");
+    // Asked only of a reader who may remove people, but not across the whole project.
+    expect(removalReach).toContain(
+      "GrantablePermission.canCurrentUserActOnWholeProject([ ...PROJECT_REMOVAL_PERMISSIONS, ])",
+    );
+    // The person's page locks it too.
+    expect(personPage).toContain("disabled: Boolean(lockReason),");
+    // Teams are named only for a reader who may read them.
+    expect(route).toContain("await ReadableTeamNames.read({");
+
+    const paragraphsOfSection: Array<string> = paragraphs(
+      section(page, "## Remove someone from the project"),
+    );
+
+    expect(paragraphsOfSection[1]).toBe(REMOVAL_LOCK);
+    expect(boldNames(REMOVAL_LOCK)).toEqual(["Remove from Project"]);
+  });
+
+  it("says where to see whether an invitation email went out: the project's notification logs, and the server's email log", () => {
+    const sideMenu: string = readDashboardSource("Pages/Settings/SideMenu.tsx");
+    const tabs: string = readDashboardSource(
+      "Components/NotificationLogs/NotificationLogsTabs.tsx",
+    );
+    const providers: string = english(EMAIL_PROVIDERS_PAGE);
+    const logHeading: DocsHeading | undefined = scanMarkdown(
+      providers,
+    ).headings.find((heading: DocsHeading): boolean => {
+      return heading.text === "See what the server sent";
+    });
+
+    /*
+     * The invitation email is the project's, so its log row is too - sent
+     * once the membership is made, after the request (#10180), and again by
+     * Resend Invitation (#9519).
+     */
+    expect(
+      collapsed(readCommonSource("Server/Services/TeamMemberService.ts")),
+    ).toContain(
+      "await MailService.sendMail(invitationEmail, { projectId: data.projectId, userId: invitation.user.id!, });",
+    );
+    expect(
+      collapsed(readCommonSource("Server/Services/TeamMemberService.ts")),
+    ).toContain(
+      "await MailService.sendMail(invitationEmail, { projectId: projectId, userId: user.id, timeoutInMs: RESEND_INVITATION_SEND_TIMEOUT_IN_MS, });",
+    );
+    expect(sideMenu).toContain('title: "Notification Logs"');
+    expect(tabs).toContain('name: "Email"');
+    // And a failed one is in the server's own email log, for a master admin.
+    expect(`/docs/${EMAIL_PROVIDERS_PAGE}#${logHeading?.slug}`).toBe(
+      EMAIL_LOG_LINK,
+    );
+    expect(section(providers, "## See what the server sent")).toContain(
+      "and every email it failed to send, a project's too",
+    );
+    expect(linkTargets(WENT_OUT_ANSWER)).toEqual([EMAIL_LOG_LINK]);
+    expect(boldNames(WENT_OUT_ANSWER)).toEqual(["Email", "Notification Logs"]);
   });
 });
 
@@ -975,6 +1886,143 @@ describe("Project Settings", () => {
     expect(page).toContain("Project Owners and Project Admins change it.");
   });
 
+  /*
+   * #10761: Unique Names, on Project Settings > Project. The page names the
+   * card and its switch as they are drawn, says who flips it, that it is on
+   * in a new project and off in one that existed, that it refuses nothing
+   * that exists, and how a name OneUptime picks is numbered - each as the
+   * product does it.
+   */
+  it("names Unique Names as its card draws it, who may flip it, and when it is on, as the product does", () => {
+    const copy: string = readDashboardSource(
+      "Components/Project/RequireUniqueNamesCopy.ts",
+    );
+    const unique: string = section(page, "## Unique names");
+
+    expect(copy).toContain('cardTitle: translationKey("Unique Names")');
+    expect(copy).toContain(
+      'switchTitle: translationKey("Require Unique Names")',
+    );
+    expect(unique).toContain(
+      "**Unique Names**, on **Project Settings → Basic → Project**, decides whether two records of one kind may share a name in the project.",
+    );
+    expect(unique).toContain("While **Require Unique Names** is on");
+    expect(readDashboardSource("Pages/Settings/ProjectSettings.tsx")).toContain(
+      "<RequireUniqueNamesCard",
+    );
+    expect(page).toContain(
+      "**Project Settings → Basic → Project** holds the project's cards: **Project Details**, **Unique Names** and, on OneUptime Cloud, **Customer Support Access**.",
+    );
+
+    // Who flips it.
+    expect(
+      sorted(
+        new Project().getColumnAccessControlFor("requireUniqueNames")?.update ||
+          [],
+      ),
+    ).toEqual(sorted([Permission.ProjectOwner, Permission.ProjectAdmin]));
+    expect(unique).toContain("Project Owners and Project Admins change it.");
+
+    // On in a new project; off in one that existed.
+    expect(
+      new Project().getTableColumnMetadata("requireUniqueNames").defaultValue,
+    ).toBe(false);
+    const projectService: string = readCommonSource(
+      "Server/Services/ProjectService.ts",
+    );
+    expect(projectService).toContain(
+      "this.applyNewProjectNameDefaults(data.data);",
+    );
+    expect(projectService).toContain("data.requireUniqueNames = true;");
+    expect(unique).toContain("It is on in a new project.");
+    expect(unique).toContain(
+      "A project that existed before it came keeps it off",
+    );
+
+    // Case and spacing aside: the two names the page says are one.
+    expect(getNameKey("API Health Check")).toBe(getNameKey("api health check"));
+    expect(unique).toContain(
+      "`API Health Check` and `api health check` are one name",
+    );
+
+    // A name OneUptime picks is numbered, as the page writes it.
+    expect(getNumberedName({ name: "API Health Check", number: 2 })).toBe(
+      "API Health Check 2",
+    );
+    expect(unique).toContain(
+      "it adds a number instead of refusing it: `API Health Check 2`.",
+    );
+
+    // Events and records are left out; a monitor is held.
+    expect(getUniqueNameWhenRequiredColumn(Monitor)).toBe("name");
+    expect(getProjectNameRule(new Incident())).toBeNull();
+    expect(unique).toContain(
+      "incidents, alerts, episodes, maintenance events and status page announcements",
+    );
+
+    // Reached from the cards, the side menu's table and Troubleshooting.
+    expect(page).toContain(
+      "- [Unique names](#unique-names): Whether two records of one kind may share a name.",
+    );
+    expect(page).toContain(
+      ":::details A name is refused because the project requires unique names",
+    );
+  });
+
+  /*
+   * #11020 and #11021: the card links an OpenStack budget to its cloud's
+   * Spend page and a workspace summary to its Summary tab, and says AI
+   * agents have no page; every list of a kind the setting holds marks its
+   * twins, with the day each was made - each as the product does it.
+   */
+  it("says where the card opens a budget and a summary, that AI agents have none, and that every list marks its twins, as the product does", () => {
+    const unique: string = section(page, "## Unique names");
+    const recordPages: string = readDashboardSource(
+      "Components/UniqueNames/RecordPages.ts",
+    );
+    const words: string = readCommonSource(
+      "UI/Components/ModelTable/TwinMarkWords.ts",
+    );
+
+    // A budget opens on its cloud's Spend page.
+    expect(recordPages).toContain(
+      "return { page: PageMap.OPENSTACK_CLOUD_VIEW_SPEND, modelId: cloudId };",
+    );
+    expect(readDashboardSource("Pages/OpenStack/View/Spend.tsx")).toContain(
+      "<OpenStackBudgetsCard",
+    );
+    expect(unique).toContain(
+      "An OpenStack budget opens on its cloud's **Spend** page",
+    );
+
+    // A summary on the Summary tab of its workspace's page.
+    expect(
+      readDashboardSource("Components/Workspace/WorkspaceSummaryTab.ts"),
+    ).toContain('WORKSPACE_SUMMARY_TAB_NAME: string = "Summary"');
+    expect(unique).toContain(
+      "a workspace summary on the **Summary** tab of its Slack, Microsoft Teams or Mattermost page",
+    );
+
+    // AI agents have no page, and the card says so.
+    expect(recordPages).toContain(
+      "AIAgent: { noPage: AI_AGENTS_HAVE_NO_PAGE }",
+    );
+    expect(unique).toContain(
+      "AI agents have no page in the dashboard, so the card names them without a link and says so.",
+    );
+
+    // Every list marks its twins, keyed off the decorator, with the day each was made.
+    expect(words).toContain('"Same name as another {{kind}}"');
+    expect(
+      readCommonSource("UI/Components/ModelTable/BaseModelTable.tsx"),
+    ).toContain("const twinMarks: TwinMarks = useTwinMarks({");
+    expect(unique).toContain(
+      "Each kind's own list marks those records too, with **Same name as another monitor**",
+    );
+    expect(unique).toContain("and the day each was made");
+    expect(unique).toContain("A list marks only the records you can open.");
+  });
+
   it("names the label form's fields, and the plan labels need", () => {
     const labels: string = readDashboardSource("Pages/Settings/Labels.tsx");
 
@@ -1077,7 +2125,26 @@ describe("Project Settings", () => {
       },
     );
 
+    /*
+     * The Call and Push tabs are named by keys that name their meaning, a
+     * phone call and a push notification (#11418), which English reads as
+     * the bare word.
+     */
     expect(names).toEqual([
+      "Email",
+      "SMS",
+      "WhatsApp",
+      "Telegram",
+      "Webhook",
+      "Call (phone call)",
+      "Push (push notification)",
+      "Workspace",
+    ]);
+    expect(
+      names.map((name: string): string => {
+        return withMeaningKeyAsItsWord(name);
+      }),
+    ).toEqual([
       "Email",
       "SMS",
       "WhatsApp",
@@ -1103,8 +2170,13 @@ describe("Project Settings", () => {
       new Project().getTableColumnMetadata("isFeatureFlagMonitorGroupsEnabled")
         .defaultValue,
     ).toBe(false);
-    expect(section(page, "## Feature flags")).toContain(
-      "Today it holds **Monitor Groups**, off in a new project",
+    // Feature Flags' one switch is on Products, under Monitors (#7324).
+    expect(page).not.toContain("## Feature flags");
+    expect(section(page, "## Products")).toContain(
+      "Under **Monitors**, the **Monitor Groups** switch adds Monitor Groups to the Monitors menu. It is off in a new project and saves when you flip it, and turning it off deletes no group.",
+    );
+    expect(section(page, "## Products")).toContain(
+      "Changing it takes the Project Owner role, or a custom role with the Edit Project or Manage Billing permission.",
     );
   });
 
@@ -1339,7 +2411,6 @@ describe("Billing & Usage", () => {
     expect(billingPage).toContain('title: "Add Payment Method"');
     expect(billingPage).toContain("submitButtonText={`Save payment method`}");
     expect(billingPage).toContain('title: "Set as Default"');
-    expect(billingPage).toContain('title: "Re-sync Autopay"');
     expect(billingPage).toContain(
       "A payment method you add becomes the default. Adding a payment method enables paid usage. It does not upgrade your subscription plan.",
     );
@@ -1371,7 +2442,6 @@ describe("Billing & Usage", () => {
       "Add Payment Method",
       "Save payment method",
       "Set as Default",
-      "Re-sync Autopay",
     ]) {
       expect(boldNames(methods)).toContain(label);
     }
@@ -1486,7 +2556,7 @@ describe("Billing & Usage", () => {
     expect([...rows].sort()).toEqual([...drawn].sort());
   });
 
-  it("names the balances' recharge, its bounds and Auto Recharge's defaults", () => {
+  it("names adding to the balances, its bounds and Auto Recharge's defaults", () => {
     for (const api of [
       "Server/API/NotificationAPI.ts",
       "Server/API/AIBillingAPI.ts",
@@ -1506,18 +2576,28 @@ describe("Billing & Usage", () => {
     const settings: string = readDashboardSource(
       "Pages/Settings/NotificationSettings.tsx",
     );
+    /*
+     * Up to its amount field's type, after its bounds: the dialog's
+     * description is an element, whose closing </> holds a "/>".
+     */
     const dialog: string = between(
       settings,
-      'title={"Recharge Balance"}',
-      "/>",
+      "title={ADD_TO_BALANCE_TITLE}",
+      "fieldType: FormFieldSchemaType.Number",
     );
 
-    expect(dialog).toContain('submitButtonText={"Recharge"}');
+    // One verb from the card's button to the dialog's own (#7475).
+    expect(dialog).toContain("submitButtonText={ADD_TO_BALANCE_TITLE}");
     expect(capturedNumber(dialog, MIN_VALUE)).toBe(20);
     expect(capturedNumber(dialog, MAX_VALUE)).toBe(1000);
     expect(
       readDashboardSource("Components/ProjectBalance/ProjectBalanceAccess.ts"),
-    ).toContain('title: "Recharge Balance"');
+    ).toContain("title: ADD_TO_BALANCE_TITLE,");
+    expect(
+      readDashboardSource("Components/ProjectBalance/ProjectBalanceCopy.ts"),
+    ).toContain(
+      'ADD_TO_BALANCE_TITLE: string = translationKey("Add to Balance");',
+    );
     /*
      * Both balances draw one Auto Recharge card (Components/ProjectBalance/
      * AutoRechargeCard), its switch named as the guide names it.
@@ -1578,9 +2658,11 @@ describe("Billing & Usage", () => {
       "await ProjectService.changePlan(",
     );
 
-    expect(changePlan).toContain(
-      "[Permission.ProjectOwner, Permission.ManageProjectBilling],",
-    );
+    expect(changePlan).toContain("PROJECT_CHANGE_PLAN_PERMISSIONS,");
+    expect([...PROJECT_CHANGE_PLAN_PERMISSIONS]).toEqual([
+      Permission.ProjectOwner,
+      Permission.ManageProjectBilling,
+    ]);
 
     const expected: Array<ReadonlyArray<Permission>> = [
       PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
@@ -1721,18 +2803,40 @@ describe("Billing & Usage", () => {
     );
   });
 
-  it("sends a plan's cancellation to the Danger Zone, as the Billing page does", () => {
-    const cancel: string = between(
-      billingPage,
-      "If you would like to cancel the plan, you need to delete the project.",
-      "/>",
+  it("cancels a plan by moving it to Free, as the Billing page's Cancel Plan card does", () => {
+    const cancelCard: string = readDashboardSource(
+      "Components/Billing/CancelPlanCard.tsx",
     );
+    const cancel: string = section(page, "## Cancel the plan");
 
-    expect(cancel).toContain(
-      "If you would like to cancel the plan, you need to delete the project.",
+    // The card's buttons are the ones the docs name.
+    expect(cancelCard).toContain(
+      'switchButton: translationKey("Switch to Free Plan")',
     );
-    expect(cancel).toContain("PageMap.SETTINGS_DANGERZONE");
-    expect(section(page, "## Cancel the plan")).toContain(
+    expect(cancelCard).toContain(
+      'contactSupportButton: translationKey("Contact Support")',
+    );
+    expect(cancelCard).toContain(
+      'SUPPORT_EMAIL: string = "support@oneuptime.com"',
+    );
+    expect(boldNames(cancel)).toEqual(
+      expect.arrayContaining([
+        "Cancel Plan",
+        "Switch to Free Plan",
+        "Contact Support",
+        "Manage Billing",
+      ]),
+    );
+    expect(cancel).toContain("support@oneuptime.com");
+
+    // It never sends anybody to delete the project to stop paying.
+    expect(billingPage).not.toContain("PageMap.SETTINGS_DANGERZONE");
+    expect(cancelCard).not.toContain("SETTINGS_DANGERZONE");
+    expect(cancelCard).toContain(
+      "Usage is still billed as you go on the Free plan",
+    );
+    expect(cancel).toContain("Usage is still billed.");
+    expect(cancel).toContain(
       "(/docs/configuration/project-settings#delete-the-project)",
     );
   });
@@ -1862,38 +2966,169 @@ describe("Audit Logs", () => {
     ).toBe(false);
   });
 
-  it("lists every record the audit log covers, by the resource type it files it under", () => {
-    const rows: Array<Array<string>> = tableRows(
-      section(page, "## What is recorded"),
-      "Resource",
+  /*
+   * Every project-scoped model is audited unless it is exempt
+   * (Common/Types/AuditLog/AuditLogCoverage), so the page says so and lists
+   * what is not recorded by the kinds of record the exemptions name, in
+   * their order and with their titles.
+   */
+  it("says everything people change is recorded, and names what is not by the kinds the coverage exempts", () => {
+    const recorded: string = section(page, "## What is recorded");
+    const rows: Array<Array<string>> = tableRows(recorded, "Not recorded");
+
+    expect(
+      rows.map((row: Array<string>): string => {
+        return row[0] as string;
+      }),
+    ).toEqual(
+      Object.values(AuditLogExemptionKind).map(
+        (kind: AuditLogExemptionKind): string => {
+          return AUDIT_LOG_EXEMPTION_KINDS[kind].title;
+        },
+      ),
     );
-    const documented: Array<string> = rows.flatMap(
-      (row: Array<string>): Array<string> => {
-        return inlineCodes(row[1] as string);
-      },
+
+    // Every exemption is of a kind the table names.
+    for (const kind of Object.values(AUDIT_LOG_EXEMPT_TABLES)) {
+      expect(Object.values(AuditLogExemptionKind)).toContain(kind);
+    }
+
+    expect(recorded).toContain(
+      "Everything people create, change or delete in a project is recorded:",
     );
+
+    // The resource types it gives as examples are what entries carry.
     const audited: Array<string> = auditedModels().map(
       (model: BaseModel): string => {
         return model.singularName as string;
       },
     );
+    const examples: Array<string> = inlineCodes(
+      recorded.split("\n").find((line: string): boolean => {
+        return line.startsWith("Everything people create");
+      }) as string,
+    );
 
-    expect([...documented].sort()).toEqual([...new Set(audited)].sort());
-    expect(documented.length).toBe(new Set(documented).size);
+    expect(examples).toEqual(["Monitor", "Workflow", "Queue"]);
+
+    for (const example of examples) {
+      expect(audited).toContain(example);
+    }
+
+    // Hundreds of models: the page names kinds, not each one.
+    expect(audited.length).toBeGreaterThan(400);
   });
 
-  it("says who is on a team, and a team's own permissions, are not recorded", () => {
-    expect(isAudited(TeamMember)).toBe(false);
-    expect(isAudited(TeamPermission)).toBe(false);
+  it("says who is on a team, and a team's permissions, are recorded", () => {
+    expect(isAudited(TeamMember)).toBe(true);
+    expect(isAudited(TeamPermission)).toBe(true);
     expect(isAudited(Team)).toBe(true);
     expect(section(page, "## What is recorded")).toContain(
-      "Other records are not in the audit log, such as who is on a team, or a permission added to a team on its own.",
+      "teams and who is on them",
     );
   });
 
-  it("names the actions an entry can record, a download included", () => {
+  it("says what entries leave out: what only OneUptime writes, and a workflow's typed values and canvas moves", () => {
+    const recorded: string = section(page, "## What is recorded");
+
+    expect(recorded).toContain(
+      "Fields only OneUptime writes, such as when a host was last seen, are left out of every entry",
+    );
+    expect(recorded).toContain(
+      "naming a step's settings but never what was typed into them, and moving a step on the canvas is not recorded.",
+    );
+  });
+
+  /*
+   * Issue #6276: what OneUptime writes because someone asked it to - a
+   * merge of exceptions, a webhook URL reset - is written round
+   * DatabaseService's hooks, and records its entry itself, as that person's,
+   * naming the columns the defaults otherwise leave out.
+   */
+  it("says a field OneUptime writes because someone asked it to is recorded as their change", () => {
+    expect(section(page, "## What is recorded")).toContain(
+      "When OneUptime writes one because someone asked it to, such as merging an exception into another or resetting a webhook URL, the entry records it as their change.",
+    );
+
+    for (const [source, column] of [
+      [
+        readCommonSource("Server/Utils/Telemetry/TelemetryExceptionMerge.ts"),
+        "mergedIntoTelemetryExceptionId",
+      ],
+      [
+        readPackageFile("App/FeatureSet/Runbook/API/RunbookWebhook.ts"),
+        "webhookSecretKey",
+      ],
+    ] as Array<[string, string]>) {
+      expect(source).toContain("AuditLogService.recordUpdate({");
+      expect(source).toContain(`includeColumns: ["${column}"]`);
+    }
+  });
+
+  /*
+   * Issues #6300, #6323, #6324: what a rule changes when someone runs it is
+   * their change - every rule's Run now hands who ran it to its engine, and
+   * the engine writes with RuleRunWriteProps - and what a rule does by
+   * itself is OneUptime's own. HookFreeWritesAreRecorded holds the engines
+   * to it; this holds the page to the same list of rules.
+   */
+  it("says what a rule changes when someone runs it is their change, and what a rule does by itself OneUptime's own", () => {
+    const recorded: string = section(page, "## What is recorded");
+
+    expect(recorded).toContain(
+      "- What a rule changes when someone runs it: the labels and owners it adds, the records a privacy rule makes private, the devices a site assignment rule moves, the devices and monitors an auto import rule creates, and what a status page or SLO monitor rule changes on its page or SLO.",
+    );
+    expect(recorded).toContain(
+      "What a rule does by itself is OneUptime's own change, recorded with **Store System Events** on: the labels and owners a rule adds as a record is created, and a record it makes private then; the devices and monitors an auto import rule creates from new scan results; and what a status page or SLO monitor rule changes when a rule, a monitor or a label is saved.",
+    );
+
+    // Root as the person who ran it, and OneUptime's own with nobody named.
+    expect(
+      readCommonSource("Server/Utils/Rules/RuleRun/RuleApplication.ts"),
+    ).toContain(
+      "return props ? OnBehalfOfProps.get(props) : { isRoot: true };",
+    );
+
+    // The engines the page names write a Run now's changes as that person.
+    for (const engine of [
+      "Server/Services/NetworkDeviceAutoImportRuleEngineService.ts",
+      "Server/Services/StatusPageMonitorRuleEngineService.ts",
+      "Server/Services/ServiceLevelObjectiveMonitorRuleEngineService.ts",
+      "Server/Services/NetworkDeviceService.ts",
+    ]) {
+      expect([engine, readCommonSource(engine)]).toEqual([
+        engine,
+        expect.stringContaining("RuleRunWriteProps.get(data.props)"),
+      ]);
+    }
+
+    /*
+     * And the routes and the runner hand who ran it on, every one of them
+     * (HookFreeWritesAreRecorded reads each call).
+     */
+    expect(readPackageFile("App/FeatureSet/BaseAPI/API/RuleRun.ts")).toContain(
+      "// What the run changes is theirs in the audit log.\n            props: props,",
+    );
+    expect(
+      readCommonSource("Server/Utils/Rules/RuleRun/RuleRunner.ts"),
+    ).toContain(
+      "statusPageMonitorRuleId: data.ruleId,\n        props: data.props,",
+    );
+  });
+
+  it("names the actions an entry can record, a download and a person's sessions included", () => {
     expect(Object.values(AuditLogAction).sort()).toEqual(
-      ["Create", "Update", "Delete", "Download"].sort(),
+      [
+        "Create",
+        "Update",
+        "Delete",
+        "Download",
+        "SignIn",
+        "SignInFailed",
+        "SignOut",
+        "SessionTimeout",
+        "SessionRevoked",
+      ].sort(),
     );
     expect(readCommonSource("Server/API/PacketCaptureAPI.ts")).toContain(
       "AuditLogService.recordDownload({",
@@ -1906,12 +3141,211 @@ describe("Audit Logs", () => {
       return row[0] === "**Action**";
     })?.[1] as string;
 
-    expect(inlineCodes(actions)).toEqual([
-      "Create",
-      "Update",
-      "Delete",
-      "Download",
-    ]);
+    // As the table draws them: an action by its words ("Sign In").
+    expect(inlineCodes(actions)).toEqual(
+      Object.values(AuditLogAction).map((action: AuditLogAction): string => {
+        return AUDIT_LOG_ACTION_LABELS[action];
+      }),
+    );
+  });
+
+  /*
+   * Issue #6762: every sign-in and every session's end is in the audit log
+   * of each project its person is a member of, as theirs, whether or not the
+   * project stores system events. The page names each session action as the
+   * table draws it, and what the product does: the session service records
+   * a sign-in as it makes the session and an end as a revocation writes it,
+   * every revocation names its cause, and a sweep ends what ran out.
+   */
+  it("says sign-ins and sessions are recorded, in every project of the person's, as the product records them", () => {
+    const sessions: string = section(page, "## Sign-ins and sessions");
+    const rows: Array<Array<string>> = tableRows(sessions, "Action");
+
+    expect(
+      rows.map((row: Array<string>): string => {
+        return inlineCodes(row[0] as string)[0] as string;
+      }),
+    ).toEqual(
+      SESSION_AUDIT_LOG_ACTIONS.map((action: AuditLogAction): string => {
+        return AUDIT_LOG_ACTION_LABELS[action];
+      }),
+    );
+    expect(sessions).toContain(
+      "A sign-in is to OneUptime, not to one project, so every project the person is a member of records it.",
+    );
+    expect(sessions).toContain(
+      "Sign-ins and sessions are recorded whether or not the project stores system events.",
+    );
+    expect(sessions).toContain(
+      `or ${DEFAULT_SESSION_IDLE_DAYS} days without use.`,
+    );
+    expect(sessions).toContain(
+      "A project's own SSO provider is named only in that project's audit log.",
+    );
+    expect(AUDIT_LOG_SESSION_RESOURCE_TYPE).toBe("User Session");
+
+    const sessionService: string = readCommonSource(
+      "Server/Services/UserSessionService.ts",
+    );
+
+    // A sign-in as the session is made, an end as a revocation writes it.
+    expect(sessionService).toContain(
+      "await AuditLogService.recordSessionEvents([",
+    );
+    expect(sessionService).toContain("Service.toSignInEvent({");
+    expect(sessionService).toContain(
+      "protected override async onBeforeUpdate(",
+    );
+    expect(sessionService).toContain("await this.recordSessionEnds({");
+    expect(sessionService).toContain("public async endSessionsThatRanOut(");
+  });
+
+  /*
+   * Issue #6788: a failed sign-in on an existing account is in its person's
+   * projects' audit logs, about the attempt, with the account as its actor,
+   * never with what was typed, recorded after the sign-in page has
+   * answered, and held to so many an hour for an account. The page says
+   * each, by the numbers the bound keeps.
+   */
+  it("says failed sign-ins are recorded, how many, and that the sign-in page answers as before", () => {
+    const sessions: string = section(page, "## Sign-ins and sessions");
+    const bound: string = readCommonSource(
+      "Server/Utils/AuditLog/FailedSignInAuditLog.ts",
+    );
+    const authentication: string = fs.readFileSync(
+      path.join(
+        PACKAGES_DIR,
+        "App",
+        "FeatureSet",
+        "Identity",
+        "API",
+        "Authentication.ts",
+      ),
+      "utf8",
+    );
+
+    expect(FAILED_SIGN_INS_RECORDED_PER_WINDOW).toBe(10);
+    expect(FAILED_SIGN_IN_WINDOW_IN_MINUTES).toBe(60);
+    expect(AUDIT_LOG_SIGN_IN_ATTEMPT_RESOURCE_TYPE).toBe("Sign-In Attempt");
+    expect(sessions).toContain(
+      "| `Sign-In Failed` | Someone tries to sign in to an existing account and fails: a wrong password, authenticator code, backup code or security key, a blocked or unverified account, or a single sign-on OneUptime refused. |",
+    );
+    expect(sessions).toContain(
+      "A `Sign-In Failed` entry is about the attempt, named by the device it came from. Its **Actor** is the account the attempt was made on: whoever made it did not prove they are that person.",
+    );
+    expect(sessions).toContain(
+      "An attempt on an email address that no account has is not recorded, and recording an attempt changes neither what the sign-in page answers nor how fast.",
+    );
+    expect(sessions).toContain(
+      `So that a flood of attempts cannot fill the audit log, the first ${FAILED_SIGN_INS_RECORDED_PER_WINDOW} failed attempts on an account in an hour are recorded one by one. The rest are counted, and the account's next entry says how many attempts it stands for and when the first of them was made.`,
+    );
+
+    // After the answer, never awaited by the route: a timer, then the count.
+    expect(bound).toContain("setTimeout((): void => {");
+    expect(bound).toContain("await FailedSignInAuditLog.countAttempt({");
+    expect(authentication).toContain(
+      "recordFailedSignIn(SignInFailureReason.WrongPassword);",
+    );
+    expect(authentication).not.toContain("await FailedSignInAuditLog");
+  });
+
+  /*
+   * Issue #6790: a private status page's readers' sign-ins, sign-outs and
+   * revoked sessions are in the status page's project, and on its own
+   * Audit Logs page: each entry rolls up to the status page.
+   */
+  it("says a private status page's readers' sessions are recorded, in the status page's project", () => {
+    const sessions: string = section(page, "## Sign-ins and sessions");
+    const readerSessions: string = readCommonSource(
+      "Server/Services/StatusPagePrivateUserSessionService.ts",
+    );
+
+    expect(AUDIT_LOG_STATUS_PAGE_SESSION_ROOT_RESOURCE_TYPE).toBe(
+      "Status Page",
+    );
+    expect(sessions).toContain(
+      "The readers of a private status page are recorded too, in the status page's project only: each sign-in with a password, a sign-in link or the status page's single sign-on, each sign-out, and each session OneUptime ends because the reader's password changed or the status page no longer accepts how it signed in. Their entries are also on the status page's own **Audit Logs** page.",
+    );
+    expect(readerSessions).toContain(
+      "await AuditLogService.recordStatusPageSessionEvents(events);",
+    );
+    expect(readerSessions).toContain(
+      "protected override async onBeforeUpdate(",
+    );
+
+    // No longer listed as working state the audit log leaves out.
+    expect(section(page, "## What is recorded")).not.toContain(
+      "Status page readers' sessions",
+    );
+  });
+
+  /*
+   * Issue #8188: an idle timeout was recorded only when the browser came
+   * back, and for one that never did, 30 days later as "Not used for 30
+   * days". The five-minute sweep records it once the idle timeout and the
+   * margin have passed with nothing heard of the browser, so the page says
+   * within how long: the margin and one sweep.
+   *
+   * Issue #8458: the mobile app after 1.6.0 renews while in use and says so
+   * with every renewal (reportsActivityWhileInUse), so its sessions are
+   * swept the same way; 1.6.0, the latest store release when it changed
+   * (packages/MobileApp/app.json), and earlier say nothing, and theirs are
+   * still recorded when the app next reaches OneUptime.
+   */
+  it("says how soon an idle timeout is recorded, as the sweep's margin and its schedule make it", () => {
+    const sessions: string = section(page, "## Sign-ins and sessions");
+    const sweepEveryMinutes: number = 5;
+
+    expect(EVERY_FIVE_MINUTE).toBe(`*/${sweepEveryMinutes} * * * *`);
+    expect(sessions).toContain(
+      `An idle timeout in the browser, or in a version of the mobile app newer than 1.6.0, is recorded within ${
+        IDLE_TIMEOUT_SWEEP_MARGIN_IN_MINUTES + sweepEveryMinutes
+      } minutes of running out, whether or not the person comes back. In version 1.6.0 and earlier of the mobile app, it is recorded the next time the app reaches OneUptime.`,
+    );
+    expect(sessions).not.toContain("from a tab left open");
+
+    // What makes it so: every renewal of the app says it renews while in use.
+    const mobileClient: string = fs.readFileSync(
+      path.join(PACKAGES_DIR, "MobileApp", "src", "api", "client.ts"),
+      "utf8",
+    );
+    const mobileActivity: string = fs.readFileSync(
+      path.join(PACKAGES_DIR, "MobileApp", "src", "auth", "userActivity.ts"),
+      "utf8",
+    );
+
+    expect(mobileClient).toContain(
+      "[REPORTS_ACTIVITY_WHILE_IN_USE_FIELD]: true,",
+    );
+    expect(mobileActivity).toContain(
+      `export const REPORTS_ACTIVITY_WHILE_IN_USE_FIELD: string =\n  "${REPORTS_ACTIVITY_WHILE_IN_USE_FIELD}";`,
+    );
+    expect(mobileActivity).toContain(
+      `export const ACTIVITY_REPORT_INTERVAL_MS: number = ${ACTIVITY_REPORTED_WITHIN_IN_MINUTES} * 60 * 1000;`,
+    );
+
+    expect(readCommonSource("Server/Services/UserSessionService.ts")).toContain(
+      "ended += await this.endSessionsPastIdleTimeout(condition);",
+    );
+
+    /*
+     * The sweep is the Enterprise Edition's audit log job. Core CI runs
+     * without ee/: its schedule is held to the page wherever ee/ is present.
+     */
+    if (fs.existsSync(EE_DIR)) {
+      const sweepJob: string = fs.readFileSync(
+        path.join(
+          EE_DIR,
+          "Server",
+          "AuditLog",
+          "Jobs",
+          "EndSessionsThatRanOut.ts",
+        ),
+        "utf8",
+      );
+
+      expect(sweepJob).toContain("schedule: EVERY_FIVE_MINUTE,");
+    }
   });
 
   it("says an administrator's changes to someone else's notification setup are recorded", () => {
@@ -1923,14 +3357,62 @@ describe("Audit Logs", () => {
     }
 
     expect(section(page, "## What is recorded")).toContain(
-      "An administrator adding or removing a notification method or a personal on-call rule on someone else's account is recorded too, without the address or number itself.",
+      "An administrator adding or removing a notification method or a rule in How to Reach Me on someone else's account is recorded too, without the address or number itself.",
     );
+  });
+
+  /*
+   * #6383: the form checked 7 to 180 days, and nothing on the server did,
+   * so the API stored -3. The server refuses what the rule cannot save now,
+   * on create and update (ProjectService.applyAuditLogRetentionRules).
+   */
+  it("states the retention's range, and that the API holds a retention to it", () => {
+    const rows: Array<Array<string>> = tableRows(
+      section(page, "## Turn on audit logging"),
+      "Setting",
+    );
+
+    expect(
+      rows.find((row: Array<string>): boolean => {
+        return row[0] === "**Retention (days)**";
+      }),
+    ).toEqual([
+      "**Retention (days)**",
+      String(AUDIT_LOG_DEFAULT_RETENTION_IN_DAYS),
+      `How many days each entry is kept: from ${AUDIT_LOG_MIN_RETENTION_IN_DAYS} to ${AUDIT_LOG_MAX_RETENTION_IN_DAYS}.`,
+    ]);
+    expect(section(page, "## How long entries are kept")).toContain(
+      `Through the API too, a retention is a whole number of days from ${AUDIT_LOG_MIN_RETENTION_IN_DAYS} to ${AUDIT_LOG_MAX_RETENTION_IN_DAYS}: any other value is refused.`,
+    );
+
+    for (const refused of [
+      AUDIT_LOG_MIN_RETENTION_IN_DAYS - 1,
+      AUDIT_LOG_MAX_RETENTION_IN_DAYS + 1,
+      AUDIT_LOG_MIN_RETENTION_IN_DAYS + 0.5,
+      -3,
+    ]) {
+      expect(getAuditLogRetentionError(refused)).toBe(
+        AUDIT_LOG_RETENTION_ERROR,
+      );
+    }
+
+    const projectService: string = readCommonSource(
+      "Server/Services/ProjectService.ts",
+    );
+
+    expect(
+      projectService.split("this.applyAuditLogRetentionRules(").length - 1,
+    ).toBe(2);
   });
 
   it("says the audit log can be read through the API, by the permission that reads it", () => {
     expect(new AuditLog().crudApiPath?.toString()).toBe("/audit-log");
+    // Its CRUD and aggregate reads, and the names its changes dialog reads (#10470).
     expect(readPackageFile("App/FeatureSet/BaseAPI/Index.ts")).toContain(
-      "new BaseAnalyticsAPI<AuditLog, AuditLogServiceType>(",
+      "new AuditLogAPI(AuditLogService)",
+    );
+    expect(readPackageFile("Common/Server/API/AuditLogAPI.ts")).toContain(
+      "extends BaseAnalyticsAPI<",
     );
     expect(section(page, "## How long entries are kept")).toContain(
       "read them through the API with an API key that holds **Read Audit Log**",
@@ -1951,6 +3433,42 @@ describe("Audit Logs", () => {
     expect(section(page, "## Read the audit log")).toContain(
       "Monitors, incidents, alerts, status pages, SLOs and many other resources also have an **Audit Logs** page of their own",
     );
+  });
+
+  it("says a related record in a change reads by its current name, with its ID, or as hidden or deleted (#10470)", () => {
+    const lookup: string = readPackageFile(
+      "Common/Server/Utils/AuditLog/AuditLogRelatedNames.ts",
+    );
+
+    // Read now, with the reader's permissions, and in the three states the page names.
+    expect(readPackageFile("Common/Server/API/AuditLogAPI.ts")).toContain(
+      "/:id/related-record-names",
+    );
+    // The entry is read with the reader's own read of the audit log.
+    expect(lookup).toContain("data.service || AuditLogService");
+    expect(lookup).toContain(").findOneById({");
+    expect(
+      readPackageFile("Common/Utils/AuditLog/AuditLogRelatedRecords.ts"),
+    ).toContain(
+      'Named = "Named",\n  Deleted = "Deleted",\n  Hidden = "Hidden",',
+    );
+    expect(section(page, "## Read the audit log")).toContain(
+      "A field that points to another resource, such as a monitor's status, shows that resource's current name, with its ID under it. A resource you may not read shows **Name hidden**, and one deleted since shows **Deleted**.",
+    );
+
+    // Core CI runs without ee/: the words are held to the dialog wherever ee/ is present.
+    if (!fs.existsSync(EE_DIR)) {
+      return;
+    }
+
+    const dialog: string = fs.readFileSync(
+      path.join(EE_DIR, "Dashboard/AuditLogs/AuditLogRelatedRecordValue.tsx"),
+      "utf8",
+    );
+
+    expect(dialog).toContain('deleted: translationKey("Deleted")');
+    expect(dialog).toContain('nameHidden: translationKey("Name hidden")');
+    expect(dialog).toContain('data-testid="audit-log-related-record-id"');
   });
 
   it("names the Enterprise Edition's audit log table, settings form and recorder as they are, where ee/ is checked out", () => {
@@ -1975,8 +3493,9 @@ describe("Audit Logs", () => {
       "},\n          },",
     );
 
-    expect(capturedNumber(retention, MIN_VALUE)).toBe(7);
-    expect(capturedNumber(retention, MAX_VALUE)).toBe(180);
+    // The form's bounds are the rule's (Common/Types/AuditLog/AuditLogRetention).
+    expect(retention).toContain("minValue: AUDIT_LOG_MIN_RETENTION_IN_DAYS,");
+    expect(retention).toContain("maxValue: AUDIT_LOG_MAX_RETENTION_IN_DAYS,");
 
     const table: string = read("Dashboard/AuditLogs/AuditLogsTable.tsx");
     const columns: string = between(
@@ -2002,10 +3521,16 @@ describe("Audit Logs", () => {
       "Resource Name",
       "Action",
       "User Email",
+      // What a workflow's step ran as, and whose permissions (#9766).
+      "Workflow Ran As",
+      "Workflow Permissions Given By",
       "Time",
     ]);
     expect(section(page, "## Read the audit log")).toContain(
-      "Filter by **Resource Type**, **Resource Name**, **Action**, **User Email** or **Time**.",
+      "Filter by **Resource Type**, **Resource Name**, **Action**, **User Email**, **Workflow Ran As**, **Workflow Permissions Given By** or **Time**.",
+    );
+    expect(section(page, "## Read the audit log")).toContain(
+      "A workflow's change says what it ran as and with whose permissions.",
     );
     expect(table).toContain("sortOrder={SortOrder.Descending}");
     // A change OneUptime made by itself is drawn as System.
@@ -2021,10 +3546,18 @@ describe("Audit Logs", () => {
       "A change to these settings applies within a minute.",
     );
 
-    // Kept for the project's retention, at most 180 days, 7 unless set.
-    const clamp: RegExpExecArray | null = RETENTION_CLAMP.exec(recorder);
-
-    expect(clamp?.slice(1)).toEqual(["7", "180"]);
+    /*
+     * Kept for the project's retention, from 7 to 180 days, 7 unless set:
+     * read, and stamped on each entry, by the rule a failing export reckons
+     * with too (#6383).
+     */
+    expect(recorder).toContain("readAuditLogRetentionInDays(");
+    expect(recorder).toContain("return getAuditLogRetentionDate({");
+    expect([
+      AUDIT_LOG_DEFAULT_RETENTION_IN_DAYS,
+      AUDIT_LOG_MIN_RETENTION_IN_DAYS,
+      AUDIT_LOG_MAX_RETENTION_IN_DAYS,
+    ]).toEqual([7, 7, 180]);
 
     // Recording on the Cloud: the Enterprise plan; self-hosted: the license.
     expect(recorder).toContain(
@@ -2126,12 +3659,16 @@ describe("every page", () => {
       const sent: Array<string> = [
         Errors.TeamMemberService.ALREADY_INVITED,
         Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN,
+        // Remove from Project refused for a role that reaches only some teams (#6599).
+        Errors.TeamMemberService.REMOVE_FROM_SOME_TEAMS_ONLY,
         PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
         // An invitation refused for its address (PublicMessageRateLimit).
         PublicMessageRateLimit.getTeamRefusalMessage({
           kind: TeamMessageKind.Invitation,
           channel: PublicMessageChannel.Email,
         }),
+        // ...or past the cap on every project's invitations to it (#10179).
+        INVITATION_NOT_NOW_MESSAGE,
       ];
 
       for (const message of SERVER_MESSAGES[entry.page] || []) {

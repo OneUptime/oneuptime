@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein schreibgeschützter REST-API-Schlüssel von PagerDuty.** Admins und Kontoinhaber in PagerDuty können einen erstellen. Der Import schreibt nie in PagerDuty, daher braucht der Schlüssel nur Lesezugriff.
 - **Ihre PagerDuty-Region.** Wenn Sie sich unter einer Adresse anmelden, die auf `eu.pagerduty.com` endet, liegt Ihr Konto in Europa. Andernfalls liegt es in den Vereinigten Staaten.
 
@@ -55,17 +55,17 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | In PagerDuty | In OneUptime | Wie |
 | --- | --- | --- |
 | Users | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. |
-| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. |
-| Schedules | Bereitschaftspläne | Jede Ebene wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Schichtlänge und denselben Beschränkungen, in der Zeitzone des Plans und im Besitz des Teams des Plans. Die Ebenen behalten ihre Reihenfolge, sodass eine höhere Ebene weiterhin Vorrang vor den Ebenen darunter hat. |
-| Escalation Policies | Bereitschaftsrichtlinien | Jede Eskalationsregel wird zu einer Eskalationsregel, die dieselben Pläne und Benutzer alarmiert und nach derselben Verzögerung eskaliert. Die Wiederholungen der Richtlinie werden zu den Wiederholungen der Richtlinie in OneUptime. |
+| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Schedules | Bereitschaftspläne | Jede Ebene wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Schichtlänge und denselben Beschränkungen, in der Zeitzone des Plans und im Besitz des Teams des Plans. Die Ebenen behalten ihre Reihenfolge, sodass eine höhere Ebene weiterhin Vorrang vor den Ebenen darunter hat. Haben zwei Schedules denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalation Policies | Bereitschaftsrichtlinien | Jede Eskalationsregel wird zu einer Eskalationsregel, die dieselben Pläne und Benutzer alarmiert und nach derselben Verzögerung eskaliert. Die Wiederholungen der Richtlinie werden zu den Wiederholungen der Richtlinie in OneUptime. Haben zwei Escalation Policies denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 | Services | Dienste | Werden im Dienstkatalog erstellt und gehören ihrem Team. Ein in PagerDuty ausgeschalteter Dienst ist anfangs nicht ausgewählt. |
 
 Ein PagerDuty-Plan bleibt ein OneUptime-Plan: Seine Ebenen haben Vorrang voreinander, so wie in PagerDuty. Eine Ebene, deren Schichten keine ganzen Stunden lang sind, wird mit auf die Stunde gerundeten Schichten übernommen, und die Vorschau sagt das.
 
 ## Was nicht übernommen wird
 
-- **Vorfälle, Alarme und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
-- **Integrationen, Event Orchestrations, Incident Workflows und Statusseiten.** Richten Sie stattdessen Ihre Monitore und Alarmquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Vorfälle, Warnungen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
+- **Integrationen, Event Orchestrations, Incident Workflows und Statusseiten.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Plan-Überschreibungen und bereits beendete Ebenen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
 - **Schichtbasierte Pläne.** Der Import liest die Pläne mit Ebenen von PagerDuty, nicht die neueren schichtbasierten Pläne (shift-based schedules). Wenn Ihr Konto welche hat, sagt die Vorschau das ganz oben, und eine Eskalationsregel, die einen davon alarmiert, wird ohne ihn übernommen. Legen Sie sie in OneUptime an.
 - **Die Benachrichtigungsregeln der einzelnen Personen.** Personen wählen in ihren eigenen **Benutzereinstellungen**, wie sie alarmiert werden, sobald sie ihre Einladung annehmen.
@@ -77,22 +77,25 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 500 Personen, 200 T
 
 In OneUptime Cloud werden Datensätze, die Ihr Tarif nicht enthält, als nicht übernommen angezeigt, mit dem Tarif, den sie brauchen.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
 :::steps
 ### Die Bereitschaftspläne prüfen
-Öffnen Sie jeden Plan unter **Bereitschaftsdienst** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
+Öffnen Sie jeden Plan unter **Bereitschaft** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
 
 ### Sicherstellen, dass alle alarmiert werden können
-Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaftsdienst** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaft** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+
+### Test-Alarmierung senden
+Wählen Sie im Bericht **Diese Richtlinie testen**, um eine übernommene Richtlinie einmal ohne Vorfall zu alarmieren: Jede Nachricht sagt TEST. Bei mehreren Richtlinien wählen Sie zuerst eine aus.
 
 ### Ihre Vorfallnummern fortsetzen
 Wenn Ihr Team Vorfälle bei ihrer Nummer nennt, lassen Sie die Nummern von OneUptime nach Ihrer letzten in PagerDuty beginnen: Setzen Sie unter **Vorfälle** > **Einstellungen** > **Nummerierung** auf der Karte **Nächste Nummer** die **Nächste Vorfallnummer** auf die Nummer danach. Eine Nummer bezeichnet dann nie zwei verschiedene Vorfälle.
 
-### Alarme an OneUptime senden
-Richten Sie Ihre Monitore und die Tools, die Alarme auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
+### Warnungen an OneUptime senden
+Richten Sie Ihre Monitore und die Tools, die Warnungen auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
 
 ### Die Alarmierung in PagerDuty ausschalten
 Sobald OneUptime die richtigen Personen alarmiert, schalten Sie die Benachrichtigungen in PagerDuty aus, damit niemand doppelt alarmiert wird.

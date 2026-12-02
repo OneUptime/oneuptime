@@ -36,7 +36,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- Ein OneUptime-Projekt, in dem Sie Ingestion-Schlüssel erstellen dürfen: Projektbesitzer und -administratoren dürfen das, ebenso alle mit der Berechtigung **Create Telemetry Ingestion Key**.
+- Ein OneUptime-Projekt, in dem Sie Ingestion-Schlüssel erstellen dürfen: Projektinhaber und Projektadministratoren dürfen das, ebenso alle mit der Berechtigung Create Ingestion Key.
 - Eine Anwendung, der Sie ein OpenTelemetry-SDK hinzufügen können, oder einen OpenTelemetry Collector.
 - Ausgehendes HTTPS (Port 443) von Ihrer Anwendung oder Ihrem Collector zu `oneuptime.com` oder zu Ihrem eigenen OneUptime-Host.
 
@@ -50,13 +50,13 @@ flowchart TB
 
 1. Gehen Sie zu **Produkte → Projekteinstellungen**.
 2. Öffnen Sie im Seitenmenü **Telemetrie & APM** und wählen Sie **Ingestion-Schlüssel**.
-3. Klicken Sie auf **Aufnahmeschlüssel erstellen**. Der Dialog füllt einen Namen aus und wählt den Schlüsseltyp **Server**, mit dem eine Anwendung oder ein Collector sendet. Benennen Sie ihn bei Bedarf um und klicken Sie dann auf **Aufnahmeschlüssel erstellen**.
+3. Klicken Sie auf **Ingestion-Schlüssel erstellen**. Der Dialog füllt einen Namen aus und wählt den Schlüsseltyp **Server**, mit dem eine Anwendung oder ein Collector sendet. Benennen Sie ihn bei Bedarf um und klicken Sie dann auf **Ingestion-Schlüssel erstellen**.
 
-![Die Seite Telemetrie-Aufnahmeschlüssel in den Projekteinstellungen](/docs/static/images/TelemetryIngestionKeys.png)
+![Die Liste „Ingestion-Schlüssel“, „Ingestion-Schlüssel erstellen“ ist markiert](screen:ingestion-keys)
 
 Der neue Schlüssel öffnet sich auf einer eigenen Seite. Kopieren Sie seinen **Geheimer Schlüssel** — das ist das Token, das Sie als `x-oneuptime-token` senden.
 
-![Die Seite eines Telemetrie-Aufnahmeschlüssels mit seinem geheimen Schlüssel](/docs/static/images/TelemetryIngestionKeyView.png)
+![Die Seite eines Telemetrie-Ingestion-Schlüssels mit seinem geheimen Schlüssel](/docs/static/images/TelemetryIngestionKeyView.png)
 
 ### Die OpenTelemetry-Umgebungsvariablen setzen
 
@@ -89,9 +89,9 @@ Sie nutzen ein Framework? Die [Integrationsanleitungen](https://oneuptime.com/in
 Installieren Sie das SDK, die automatischen Instrumentierungen und die OTLP/HTTP-Exporter:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Erstellen Sie das SDK in einer eigenen Datei:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Sie exportieren bereits an einen anderen Anbieter? Fügen Sie den `otlphttp`-Exp
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Profile | `https://oneuptime.com/otlp/v1/profiles` |
 
-Für kontinuierliches Profiling senden die meisten Profiler stattdessen an den Pyroscope-kompatiblen Endpunkt — siehe [Kontinuierliches Profiling](/docs/telemetry/profiles). Ein Collector, der OTLP-Profile exportiert, muss `profiles_endpoint` des Exporters auf `https://oneuptime.com/otlp/v1/profiles` setzen, denn standardmäßig sendet er Profile an einen Entwicklungspfad, den OneUptime nicht bedient.
+Für kontinuierliches Profiling senden die meisten Profiler stattdessen an den Pyroscope-kompatiblen Endpunkt — siehe [Profile](/docs/telemetry/profiles). Ein Collector, der OTLP-Profile exportiert, muss `profiles_endpoint` des Exporters auf `https://oneuptime.com/otlp/v1/profiles` setzen, denn standardmäßig sendet er Profile an einen Entwicklungspfad, den OneUptime nicht bedient.
 
 ### OTLP über gRPC
 
@@ -387,7 +389,7 @@ OneUptime antwortet auf einen Export, sobald die Daten in der Warteschlange steh
 | `413` | — | Die Anfrage überschreitet die Größengrenze. | Senden Sie kleinere Batches. |
 | `415` | — | Nicht unterstütztes `Content-Encoding`. | Verwenden Sie `gzip`, `deflate` oder `zstd` oder keine Komprimierung. |
 | `422` | `PERMISSION_DENIED` | Der Schlüssel ist deaktiviert, oder es ist ein Browser-Schlüssel, der außerhalb seiner zulässigen Ursprünge verwendet wird. | Aktivieren Sie den Schlüssel wieder, oder senden Sie mit einem Server-Schlüssel. |
-| `429` | — | Das **Limit für Anfragen pro Minute** des Schlüssels ist erreicht. | Zunächst nichts: Exporter versuchen es nach der `Retry-After`-Zeit erneut. Erhöhen Sie das Limit, wenn es öfter vorkommt. |
+| `429` | `RESOURCE_EXHAUSTED` | Das **Limit für Anfragen pro Minute** des Schlüssels ist erreicht. | Zunächst nichts: Exporter versuchen es nach der `Retry-After`-Zeit erneut. Erhöhen Sie das Limit, wenn es öfter vorkommt. |
 | `503` | `UNAVAILABLE` | OneUptime startet gerade, oder die Ingest-Warteschlange ist nicht verfügbar. | Nichts: OTLP-Exporter wiederholen `503` von selbst. |
 
 `401`, `402`, `413`, `415` und `422` sind für OTLP-Exporter dauerhafte Fehler: Der Exporter verwirft den Batch und protokolliert den Fehler, statt es erneut zu versuchen.

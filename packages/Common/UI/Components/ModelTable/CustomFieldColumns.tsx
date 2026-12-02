@@ -2,6 +2,8 @@ import Column from "./Column";
 import Columns from "./Columns";
 import FieldType from "../Types/FieldType";
 import DropdownValueBadge from "../Dropdown/DropdownValueBadge";
+import Pill from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
@@ -21,6 +23,7 @@ import {
 } from "../CustomFields/CustomFieldFormFields";
 import CustomFieldFileList from "../CustomFields/CustomFieldFileList";
 import TableDate from "../Table/TableDate";
+import { getTableNoValue } from "../Table/TableEmptyValue";
 import {
   CustomFieldFile,
   formatCustomFieldFileNames,
@@ -219,11 +222,13 @@ export const renderCustomFieldValue: RenderCustomFieldValueFunction = (data: {
   noValueMessage?: string | undefined;
 }): ReactElement => {
   const { value, definition } = data;
-  const noValueMessage: string = data.noValueMessage ?? "-";
 
-  const empty: ReactElement = (
-    <span className="text-gray-400">{noValueMessage}</span>
-  );
+  /*
+   * A field nobody filled in is the quiet dash every empty cell is - a "-"
+   * of its own was a hyphen beside it, with nothing for a screen reader to
+   * hear - or the column's own words (getTableNoValue).
+   */
+  const empty: ReactElement = getTableNoValue(data.noValueMessage);
 
   if (value === undefined || value === null || value === "") {
     return empty;
@@ -252,15 +257,10 @@ export const renderCustomFieldValue: RenderCustomFieldValueFunction = (data: {
     const isTrue: boolean = value === true || value === "true";
 
     return (
-      <span
-        className={
-          isTrue
-            ? "inline-flex items-center px-2 py-1 rounded-md bg-green-50 text-green-700 text-xs font-medium ring-1 ring-inset ring-green-600/20"
-            : "inline-flex items-center px-2 py-1 rounded-md bg-gray-50 text-gray-600 text-xs font-medium ring-1 ring-inset ring-gray-500/10"
-        }
-      >
-        {translateText(isTrue ? "Yes" : "No")}
-      </span>
+      <Pill
+        text={isTrue ? "Yes" : "No"}
+        tone={isTrue ? PillTone.Success : PillTone.Neutral}
+      />
     );
   }
 

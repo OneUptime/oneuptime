@@ -96,11 +96,28 @@ const KNOWN_FILES: Record<string, KnownFile> = {
   },
   "Common/Server/Utils/Monitor/NetworkInventoryUtil.ts": {
     role: "store",
-    why: "writes the snapshot the walk hands it",
+    why: "hands the snapshot the walk gives it to the poll's verdict statement",
+  },
+  /*
+   * Since issue #7393 the snapshot rides in the poll's one compare-and-set
+   * statement with the verdict: it writes the column, and reads no row.
+   */
+  "Common/Server/Services/NetworkDeviceService.ts": {
+    role: "store",
+    why: "writes the snapshot with the poll's verdict (writePollVerdict)",
   },
   "Common/Models/DatabaseModels/NetworkDevice.ts": {
     role: "other",
     why: "the column itself",
+  },
+  /*
+   * The audit log covers network devices (issue #6187), and leaves the
+   * columns a walk reports out of their entries: it names the column, and
+   * reads no stored row.
+   */
+  "Common/Types/AuditLog/AuditLogCoverage.ts": {
+    role: "other",
+    why: "names the column among what agents report, which audit log entries leave out",
   },
   "Common/Server/Infrastructure/Postgres/SchemaMigrations/1799660000000-AddSnmpTablesToNetworkDevices.ts":
     {

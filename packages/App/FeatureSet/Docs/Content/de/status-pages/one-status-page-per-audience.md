@@ -74,7 +74,7 @@ Fügen Sie den gemeinsamen Monitor jeder Seite als Ressource hinzu (siehe [Statu
 
 ### Nur auf diese Seite beschränkte Vorfälle anzeigen einschalten
 
-Schalten Sie es auf jeder dieser Seiten ein. Es steht in der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Erweiterte Einstellungen**, unter **Vorfälle anzeigen**, und speichert in dem Moment, in dem Sie es umlegen. Ab dann erreicht nichts mehr eine Standortseite, solange niemand sie wählt.
+Schalten Sie es auf jeder dieser Seiten ein. Es steht in der Karte **Was Ihre Statusseite zeigt** unter **Statusseiten → Ihre Seite → Erweitert → Einstellungen**, unter **Vorfälle anzeigen**, und speichert in dem Moment, in dem Sie es umlegen. Ab dann erreicht nichts mehr eine Standortseite, solange niemand sie wählt.
 
 ### Die Abonnenten jeder Zielgruppe hinzufügen
 
@@ -206,7 +206,7 @@ Die ganze Liste zu leeren ist etwas anderes, als Seiten zu entfernen: Der Vorfal
 
 Eine Statusseite zu löschen entfernt sie aus jedem Vorfall, der auf sie beschränkt war. Ein Vorfall, dessen gewählte Seiten alle gelöscht wurden, bleibt beschränkt, auf nichts: Er ist auf jeder Statusseite ausgeblendet, statt auf jeder Seite zu erscheinen, die seine Monitore auflistet. Die Karte **Statusseiten-Umfang** sagt das. Wählen Sie andere Seiten oder leeren Sie die Liste, um ihn wieder zu zeigen.
 
-Vorfallvorlagen funktionieren genauso. Eine Vorlage, deren Seiten alle gelöscht wurden, bleibt beschränkt: Ein Vorfall, den ein [Formular](/docs/forms/on-submit#die-vorfallsvorlage) oder der Schritt **Create One Incident** eines Workflows daraus meldet, ist auf jeder Statusseite ausgeblendet, die Karte **Statusseiten-Umfang** der Vorlage warnt Sie, und **Vorfall melden** beginnt ohne gewählte Seite und bittet Sie, die Seiten zu wählen, für die der Vorfall gedacht ist. Wählen Sie andere Seiten an der Vorlage, oder speichern Sie ihre Liste leer, um die daraus gemeldeten Vorfälle nicht mehr zu beschränken.
+Vorfallvorlagen funktionieren genauso. Eine Vorlage, deren Seiten alle gelöscht wurden, bleibt beschränkt: Ein Vorfall, den ein [Formular](/docs/forms/on-submit#die-vorfallsvorlage) oder der Schritt **Vorfall erstellen (einzeln)** eines Workflows daraus meldet, ist auf jeder Statusseite ausgeblendet, die Karte **Statusseiten-Umfang** der Vorlage warnt Sie, und **Vorfall melden** beginnt ohne gewählte Seite und bittet Sie, die Seiten zu wählen, für die der Vorfall gedacht ist. Wählen Sie andere Seiten an der Vorlage, oder speichern Sie ihre Liste leer, um die daraus gemeldeten Vorfälle nicht mehr zu beschränken.
 
 ## Eine E-Mail pro Person
 
@@ -227,7 +227,7 @@ Jede Seite, die der Vorfall erreicht, bekommt dieselben Werte: Sie gehören zum 
 
 ## Wie sich das von geplanter Wartung unterscheidet
 
-Geplante Wartungsereignisse haben auch eine Liste **Statusseiten**, aber sie funktioniert anders:
+Wartungsereignisse haben auch eine Liste **Statusseiten**, aber sie funktioniert anders:
 
 - **Geplante Wartung ersetzt.** Das Ereignis erscheint genau auf den Seiten in seiner Liste, ob sie seine Monitore auflisten oder nicht.
 - **Ein Vorfall grenzt ein.** Seine Liste wählt nur unter den Seiten, die seine Monitore schon auflisten. Eine Seite zu wählen, die keinen davon auflistet, bewirkt nichts, und das Formular sagt das. Setzen Sie den Monitor zuerst auf diese Seite.

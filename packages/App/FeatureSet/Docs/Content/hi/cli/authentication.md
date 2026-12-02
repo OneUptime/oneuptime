@@ -20,14 +20,16 @@ OneUptime Cloud पर, API कुंजियाँ तभी तक काम 
 `oneuptime login` एक API कुंजी और आपके OneUptime का पता कॉन्टेक्स्ट के रूप में सहेजता है, और उसे मौजूदा कॉन्टेक्स्ट बनाता है:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | आर्ग्युमेंट या विकल्प | यह क्या है |
 | --- | --- |
-| `<api-key>` | आपके प्रोजेक्ट की एक API कुंजी |
-| `<instance-url>` | आपके OneUptime का पता: `https://oneuptime.com`, या आपके अपने सर्वर का, जैसे `https://oneuptime.example.com` |
+| `[api-key]` | आपके प्रोजेक्ट की एक API कुंजी (सुरक्षित प्रॉम्प्ट के लिए छोड़ दें, `--api-key-stdin` उपयोग करें या `ONEUPTIME_API_KEY` सेट करें) |
+| `[instance-url]` | आपके OneUptime का पता: `https://oneuptime.com`, या आपके अपने सर्वर का, जैसे `https://oneuptime.example.com` |
 | `--context-name <name>` | वह नाम जिससे कॉन्टेक्स्ट सहेजा जाता है। डिफ़ॉल्ट: `default` |
+| `--api-key-stdin` | स्टैंडर्ड इनपुट से API कुंजी पढ़ें |
+| `--skip-verify` | OneUptime के विरुद्ध सत्यापित किए बिना क्रेडेंशियल सहेजें |
 
 उदाहरण के लिए, `production` नाम का एक कॉन्टेक्स्ट:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 यह `Logged in successfully. Context "production" is now active.` जवाब देता है। पते के अंत का स्लैश हटा दिया जाता है, और उसी नाम से फिर लॉग इन करने पर वह कॉन्टेक्स्ट बदल जाता है।
 
 > [!NOTE]
-> `login` कुंजी को OneUptime से पूछे बिना सहेजता है। OneUptime उसे स्वीकार करता है, यह देखने के लिए `oneuptime whoami --check` चलाएँ।
+> `login` सहेजने से पहले OneUptime पर कुंजी की जाँच करता है, जब तक कि `--skip-verify` न दिया जाए। टर्मिनल में छिपे हुए प्रॉम्प्ट पर दर्ज करने के लिए `[api-key]` छोड़ दें, या `--api-key-stdin` के साथ पाइप करें।
 
 ## कॉन्टेक्स्ट
 
@@ -199,7 +201,7 @@ oneuptime whoami --check
 :::
 
 :::details "API error (400): Invalid API Key" संदेश
-कुंजी OneUptime की API कुंजी नहीं है, उसकी अवधि समाप्त हो गई है, या उसे रीसेट किया गया था। उसे **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में उसके पेज से फिर कॉपी करें, जहाँ उसकी **समाप्त होता है** वाली तारीख भी है, और उसी कॉन्टेक्स्ट नाम से फिर लॉग इन करें। कमांड कोड `2` के साथ बाहर निकलती है।
+कुंजी OneUptime की API कुंजी नहीं है, उसकी अवधि समाप्त हो गई है, या उसे रीसेट किया गया था। **प्रोजेक्ट सेटिंग्स → उन्नत → API कुंजियाँ** में उसे इस से पहचानें कि वह किन अक्षरों पर खत्म होती है, और उसकी **समाप्त होता है** वाली तारीख जाँचें। जो कुंजी अब आपके पास नहीं है, उसे फिर से नहीं दिखाया जा सकता: उसे उसके पेज पर रीसेट करें, और नई कुंजी के साथ उसी कॉन्टेक्स्ट नाम से फिर लॉग इन करें। कमांड कोड `2` के साथ बाहर निकलती है।
 :::
 
 :::details "API error (402): API keys need the Growth plan" संदेश

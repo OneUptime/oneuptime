@@ -10,6 +10,7 @@ import {
   TableColumnMetadata,
 } from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import { JSONValue } from "../../Types/JSON";
 import Permission from "../../Types/Permission";
 import {
@@ -20,6 +21,13 @@ import {
   PersonColumnKind,
 } from "./PeopleByEmail";
 import { isSecretFieldName } from "./TerraformValues";
+import { getApiSingularName } from "../ModelApiName";
+import {
+  DeleteChoice,
+  DeleteChoicesOfTable,
+  getDeleteChoiceFieldName,
+  getDeleteChoices,
+} from "./DeleteChoices";
 
 /*
  * What the OneUptime Terraform provider makes of a model, worked out in the
@@ -34,7 +42,8 @@ import { isSecretFieldName } from "./TerraformValues";
  *   - the resource is `oneuptime_<singular name in snake_case>`, and exists
  *     when the model is documented, has an API, and can be created over it;
  *   - a column is an attribute when it is in the create or update schema:
- *     documented, not computed, not a relation object, and with create (or
+ *     documented, not computed, not one only OneUptime keeps
+ *     (ServerOwned.Always), not a relation object, and with create (or
  *     update) permissions;
  *   - its Terraform type follows its column type (strings, numbers, booleans,
  *     RFC3339 timestamps, sets of ids, JSON strings, typed monitor steps);
@@ -44,7 +53,10 @@ import { isSecretFieldName } from "./TerraformValues";
  *     them by email address instead (user_email beside user_id), and then
  *     neither one is required on its own; what someone else decides
  *     (whether an invitation was accepted, whether an owner was told) is
- *     no attribute (PeopleByEmail.ts).
+ *     no attribute (PeopleByEmail.ts);
+ *   - what a resource's delete takes besides the record is an optional
+ *     attribute named for the delete (workflows_run_as_on_delete), which no
+ *     create or update sends (DeleteChoices.ts).
  *
  * Common/Tests/Utils/DeveloperDocs/TerraformProviderSchemaContract.test.ts
  * runs the real spec through the real provider parser and holds this file to
@@ -96,11 +108,35 @@ export interface TerraformAttributeDescriptor {
   secretKind?: TerraformSecretKind | undefined;
   /*
    * Set by the server as the resource runs (its current status, when it was
-   * last seen, when its postmortem was posted). Writing the value it has now
+   * last seen, when its postmortem was posted), or changed by it too (the
+   * labels a rule adds, ServerOwned.Shared). Writing the value it has now
    * into a configuration would make Terraform put it back every time the
    * server moves it on, so generated configuration leaves these out.
    */
   isServerManaged: boolean;
+  /*
+   * A value people set and OneUptime changes too (ServerOwned.Shared): the
+   * labels a label rule adds, an exception OneUptime resolves. Left out of a
+   * configuration it keeps OneUptime's value, even with a default; written
+   * in one, Terraform holds the record to it.
+   */
+  isChangedByOneUptimeToo: boolean;
+  /*
+   * Of those, a list of related records people and OneUptime both add to
+   * (ServerOwned.Shared on an EntityArray: a record's labels, an incident's
+   * on-call policies). The Terraform provider holds a configuration's list
+   * to the entries it declares (its entries.go, #10134): an entry OneUptime
+   * adds stays, so a configuration written from a record can list every
+   * entry the record has without taking off one a rule adds later.
+   */
+  isHeldEntryByEntry: boolean;
+  /*
+   * A value a create may give and OneUptime keeps from then on
+   * (ServerOwned.AfterCreate): the status a monitor starts in. The provider
+   * sends it to create the record only, and never replaces the record for
+   * it, though no update writes it.
+   */
+  startsAtCreate: boolean;
   /*
    * The model the column points at: for a set of ids (`labels`), the model
    * of its records; for an id (`incidentSeverityId`), the model of the
@@ -114,8 +150,9 @@ export interface TerraformAttributeDescriptor {
   readPermissions: Array<Permission>;
   /*
    * Named like one of Terraform's own meta-arguments (`provider`, `count`),
-   * which a resource block reads as the meta-argument: the attribute exists
-   * in the provider but cannot be set from a configuration.
+   * which a resource block reads as the meta-argument: the provider exposes
+   * the attribute with `_value` added instead (provider_value), and
+   * configuration sets it by that name (getTerraformProviderAttributeName).
    */
   isReservedName: boolean;
   /*
@@ -143,11 +180,22 @@ export interface TerraformPersonEmail {
  * requires is given by user ID or by email address, so neither attribute
  * is required on its own - the API reference still badges the column
  * Required (getColumnsRequiredOnCreate), as the API requires it.
+ *
+ * A permission (a team's, an API key's, a custom role's) is required by the
+ * API too, and optional in the provider all the same: the spec documented
+ * it as an object that a create could leave out until #10300, so the
+ * provider has always had it optional, and a configuration or a Crossplane
+ * manifest that takes over a row by its ID without saying its permission
+ * keeps the row's (OpenAPIParser.generateResourceSchema).
  */
 export function isRequiredInTerraform(
   descriptor: TerraformAttributeDescriptor,
 ): boolean {
-  return descriptor.isRequired && !descriptor.personEmail;
+  return (
+    descriptor.isRequired &&
+    !descriptor.personEmail &&
+    descriptor.columnType !== TableColumnType.Permission
+  );
 }
 
 /*
@@ -163,6 +211,20 @@ export const TERRAFORM_RESOURCE_META_ARGUMENTS: ReadonlyArray<string> = [
   "provisioner",
   "connection",
 ];
+
+/*
+ * The name an attribute has in the provider: one named like a meta-argument
+ * is exposed with `_value` added (the generator's
+ * StringUtils.toTerraformAttributeName), so a cloud account's `provider` is
+ * set as `provider_value = "aws"`. Every other attribute keeps its name.
+ */
+export function getTerraformProviderAttributeName(
+  attributeName: string,
+): string {
+  return TERRAFORM_RESOURCE_META_ARGUMENTS.includes(attributeName)
+    ? `${attributeName}_value`
+    : attributeName;
+}
 
 // Never part of a create or update schema (ModelSchema.getCreateModelSchema).
 const AUTO_GENERATED_COLUMNS: ReadonlyArray<string> = [
@@ -182,7 +244,6 @@ const AUTO_GENERATED_COLUMNS: ReadonlyArray<string> = [
 const SYSTEM_COLUMNS: ReadonlyArray<string> = [
   "projectId",
   "createdByUserId",
-  "deletedByUserId",
   "slug",
   "isOwnerNotifiedOfResourceCreation",
 ];
@@ -198,42 +259,22 @@ const SERVER_MANAGED_COLUMN_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 /*
- * Server-managed columns no name rule catches, by table. Add one here when a
- * new model has a field the server keeps moving: a column listed here is
- * still an attribute of the resource, it is only left out of the
- * configuration the dashboard writes. A column nobody may write is no
- * attribute at all and needs no entry: an incident's or alert's episode
- * (incidentEpisodeId, alertEpisodeId), which OneUptime sets from the
- * episode's members, is one.
+ * Columns the dashboard leaves out of the configuration it writes though no
+ * name rule catches them and OneUptime does not keep them, by table. A
+ * column OneUptime keeps says so on its model instead
+ * (TableColumnMetadata.serverOwned, #9985): one only OneUptime writes - a
+ * telemetry monitor's evaluation times, an episode's number, what
+ * discovery named a device - is no attribute at all, and one a create may
+ * start - a monitor's status - is server-managed by that alone. A column
+ * nobody may write is no attribute either and needs no entry: an incident's
+ * or alert's episode (incidentEpisodeId, alertEpisodeId), which OneUptime
+ * sets from the episode's members, is one.
  */
 export const SERVER_MANAGED_COLUMNS_BY_TABLE: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
-  Monitor: [
-    "incomingRequestMonitorHeartbeatCheckedAt",
-    "telemetryMonitorNextMonitorAt",
-    "telemetryMonitorLastMonitorAt",
-    "serverMonitorRequestReceivedAt",
-    "incomingMonitorRequest",
-    "serverMonitorResponse",
-  ],
   Incident: ["postmortemPostedAt"],
   Alert: ["monitorStatusWhenThisAlertWasCreatedId"],
-  IncidentEpisode: ["resolvedAt", "episodeNumber", "groupingKey"],
-  AlertEpisode: [
-    "resolvedAt",
-    "episodeNumber",
-    "groupingKey",
-    "alertGroupingRuleId",
-  ],
-  StatusPage: ["sendNextReportBy"],
-  InventoryItem: ["firstSeenAt"],
-  NetworkDevice: [
-    "isMacAddressLearned",
-    "discoveredName",
-    "discoveredNameSource",
-    "discoveredDetails",
-  ],
 };
 
 /*
@@ -363,9 +404,10 @@ export function getTerraformTypeName(
   }
 
   const model: DatabaseBaseModel = new modelType();
+  // By the name the API keeps: a model renamed on screen keeps its resource.
   const name: string = getClientResourceName(
     model.tableName || "",
-    model.singularName || model.tableName || "",
+    getApiSingularName(model),
   );
 
   return `oneuptime_${toTerraformTypeSnakeCase(name)}`;
@@ -389,7 +431,6 @@ function getKindForColumn(column: TableColumnMetadata): TerraformValueKind {
     case TableColumnType.Array:
       return TerraformValueKind.StringSet;
     case TableColumnType.JSON:
-    case TableColumnType.Permission:
       return TerraformValueKind.Json;
     case TableColumnType.MonitorSteps:
       return TerraformValueKind.MonitorSteps;
@@ -397,6 +438,11 @@ function getKindForColumn(column: TableColumnMetadata): TerraformValueKind {
     case TableColumnType.Buffer:
     case TableColumnType.Entity:
       return TerraformValueKind.Unsupported;
+    /*
+     * Text, and the values written as text: a permission's key, such as
+     * IncidentMember, among them, as the spec documents it since #10300
+     * (ModelSchema.getPermissionOpenApi).
+     */
     case TableColumnType.ObjectID:
     case TableColumnType.ShortText:
     case TableColumnType.LongText:
@@ -423,6 +469,7 @@ function getKindForColumn(column: TableColumnMetadata): TerraformValueKind {
     case TableColumnType.CustomFieldType:
     case TableColumnType.HashedString:
     case TableColumnType.Password:
+    case TableColumnType.Permission:
       return TerraformValueKind.String;
     default:
       return TerraformValueKind.Unsupported;
@@ -463,8 +510,21 @@ function getSecretKind(
 export function isServerManagedColumn(
   tableName: string,
   columnName: string,
+  column?: TableColumnMetadata,
 ): boolean {
   if (SYSTEM_COLUMNS.includes(columnName)) {
+    return true;
+  }
+
+  /*
+   * The model says OneUptime keeps it, or changes it too
+   * (TableColumnMetadata.serverOwned, any kind): a configuration written with
+   * the value it has now would put that value back whenever OneUptime moves
+   * it - a label a rule added, an exception OneUptime resolved (#10052).
+   * Left out, the provider keeps OneUptime's value, even where the attribute
+   * has a default.
+   */
+  if (column?.serverOwned) {
     return true;
   }
 
@@ -502,7 +562,8 @@ function isColumnInWriteSchema(data: {
     return false;
   }
 
-  if (column.computed) {
+  // What only OneUptime writes (ModelSchema.isWrittenOnlyByOneUptime).
+  if (column.computed || column.serverOwned === ServerOwned.Always) {
     return false;
   }
 
@@ -539,7 +600,6 @@ function isColumnInWriteSchema(data: {
  */
 const COLUMN_TYPES_WITH_ANY_SCHEMA: ReadonlyArray<TableColumnType> = [
   TableColumnType.JSON,
-  TableColumnType.Permission,
   TableColumnType.File,
   TableColumnType.Buffer,
 ];
@@ -656,7 +716,12 @@ export function getTerraformAttributes(
       inUpdateSchema,
       isRequired: inCreateSchema && isColumnRequiredOnCreate(column),
       secretKind: getSecretKind(columnName, column),
-      isServerManaged: isServerManagedColumn(tableName, columnName),
+      isServerManaged: isServerManagedColumn(tableName, columnName, column),
+      isChangedByOneUptimeToo: column.serverOwned === ServerOwned.Shared,
+      isHeldEntryByEntry:
+        column.serverOwned === ServerOwned.Shared &&
+        column.type === TableColumnType.EntityArray,
+      startsAtCreate: column.serverOwned === ServerOwned.AfterCreate,
       readPermissions: accessControl?.read || [],
       isReservedName: TERRAFORM_RESOURCE_META_ARGUMENTS.includes(
         toTerraformSnakeCase(columnName),
@@ -771,6 +836,49 @@ export function getTerraformAttribute(
   return getTerraformAttributes(modelType).find(
     (descriptor: TerraformAttributeDescriptor): boolean => {
       return descriptor.columnName === columnName;
+    },
+  );
+}
+
+/*
+ * What the resource's delete takes besides the record (DeleteChoices.ts,
+ * #9832): an optional string attribute named for the delete each -
+ * `workflows_run_as_on_delete` on `oneuptime_custom_role` - which no
+ * create or update sends and no read sets. They are no column, so they are
+ * not among getTerraformAttributes': generated configuration never writes
+ * one, as a record's state says nothing of its delete. Empty for a model
+ * the provider cannot delete.
+ */
+export interface TerraformDeleteChoiceAttribute {
+  // workflows_run_as_on_delete.
+  attributeName: string;
+  // Its key in the delete's miscDataProps: workflowsRunAs.
+  key: string;
+  // The values it takes; none for the ID of a record.
+  values?: ReadonlyArray<string> | undefined;
+}
+
+export function getTerraformDeleteChoiceAttributes(
+  modelType: DatabaseBaseModelType,
+): Array<TerraformDeleteChoiceAttribute> {
+  const model: DatabaseBaseModel = new modelType();
+  const choices: DeleteChoicesOfTable | null = getDeleteChoices(
+    model.tableName,
+  );
+
+  if (!choices || !getTerraformModelOperations(modelType).canDelete) {
+    return [];
+  }
+
+  return choices.choices.map(
+    (choice: DeleteChoice): TerraformDeleteChoiceAttribute => {
+      return {
+        attributeName: toTerraformSnakeCase(
+          getDeleteChoiceFieldName(choice.key),
+        ),
+        key: choice.key,
+        values: choice.values,
+      };
     },
   );
 }

@@ -9,6 +9,7 @@ import WorkingHours, {
   SimpleWorkingHours,
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
+import { writeStandAloneDayName } from "Common/Types/DateLanguage";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -18,7 +19,11 @@ import React, {
   useId,
   useState,
 } from "react";
-import RestrictionTimesFieldElement from "../OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement";
+import RestrictionTimesFieldElement, {
+  WINDOW_TO_CHECK_NOTE_CLASS_NAME,
+  getWindowToCheckNote,
+} from "../OnCallPolicy/OnCallScheduleLayer/RestrictionTimesFieldElement";
+import { WindowToCheck } from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
 import {
   WORKING_HOURS_DAY_NAMES,
   WORKING_HOURS_DAY_SHORT_NAMES,
@@ -60,7 +65,20 @@ export const WORKING_HOURS_TIMEZONE_NOTE: string = translationKey(
 export const ADD_WORKING_HOURS_TITLE: string =
   translationKey("Add Working Hours");
 
+/*
+ * Under hours with a window whose times fall on other days than it names
+ * (#11522), which the upgrade left as it is: it is on the days shown, and
+ * a save that leaves it as it is keeps it there. Picking days, or any
+ * time, saves every window on the days picked. An on-call rule's and a
+ * criteria's alike, so it names neither.
+ */
+export const WORKING_HOURS_WINDOW_TO_CHECK_NOTE: string = translationKey(
+  "Saved as {{startDay}} to {{endDay}}, but on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save.",
+);
+
 export const WORKING_HOURS_PICKER_TEST_ID: string = "working-hours-picker";
+export const WORKING_HOURS_WINDOW_TO_CHECK_TEST_ID: string =
+  "working-hours-window-to-check";
 
 const WEEKDAYS: Array<number> = [0, 1, 2, 3, 4];
 const EVERY_DAY: Array<number> = [0, 1, 2, 3, 4, 5, 6];
@@ -113,12 +131,12 @@ export const readSimpleWorkingHours: (
 
   const hours: RestrictionTimes | null = WorkingHours.toRestrictionTimes(value);
 
-  if (!hours || hours.restictionType === RestrictionType.None) {
+  if (!hours || hours.restrictionType === RestrictionType.None) {
     return { ...DEFAULT_SIMPLE_WORKING_HOURS };
   }
 
   if (
-    hours.restictionType !== RestrictionType.Weekly ||
+    hours.restrictionType !== RestrictionType.Weekly ||
     WorkingHours.getSpans({ hours: hours, timezone: zone }).length > 0
   ) {
     return null;
@@ -233,9 +251,33 @@ const WorkingHoursPicker: FunctionComponent<ComponentProps> = (
         hidesNoRestrictions={true}
         timezoneNoteTemplate={WORKING_HOURS_TIMEZONE_NOTE}
         addWindowTitle={ADD_WORKING_HOURS_TITLE}
+        marksWindowsToCheck={true}
+        windowToCheckNoteTemplate={WORKING_HOURS_WINDOW_TO_CHECK_NOTE}
       />
     );
   }
+
+  /*
+   * The windows saved on other days than they are on, said once each: the
+   * day buttons show the days they are on.
+   */
+  const windowToCheckNotes: Array<string> = props.timezone
+    ? Array.from(
+        new Set<string>(
+          WorkingHours.getWindowsToCheck({
+            hours: props.value,
+            timezone: props.timezone,
+          }).map((window: WindowToCheck): string => {
+            return getWindowToCheckNote({
+              translator: translator,
+              window: window,
+              timezone: props.timezone!,
+              template: WORKING_HOURS_WINDOW_TO_CHECK_NOTE,
+            });
+          }),
+        ),
+      )
+    : [];
 
   const change: (patch: Partial<SimpleWorkingHours>) => void = (
     patch: Partial<SimpleWorkingHours>,
@@ -265,7 +307,7 @@ const WorkingHoursPicker: FunctionComponent<ComponentProps> = (
   const errorLine: ReactElement = (
     <FieldError
       message={props.error || ""}
-      className="mt-1.5 text-sm text-red-400"
+      className="mt-1.5 text-sm"
       announce="none"
     />
   );
@@ -359,9 +401,23 @@ const WorkingHoursPicker: FunctionComponent<ComponentProps> = (
         <div className="grid grid-cols-7 gap-1">
           {EVERY_DAY.map((day: number) => {
             const isPicked: boolean = draft.days.includes(day);
-            const dayName: string = translator.translateText(
-              WORKING_HOURS_DAY_NAMES[day]!,
-            )!;
+            /*
+             * A day's name on a button stands alone: "Lunes" in Spanish,
+             * "mandag" in Danish, as CLDR has each language write it
+             * (#7660) - the button, its aria-label and its title alike.
+             */
+            const dayName: string = writeStandAloneDayName({
+              name: translator.translateText(WORKING_HOURS_DAY_NAMES[day]!)!,
+              language: translator.language,
+              context: "standAlone",
+            });
+            const shortDayName: string = writeStandAloneDayName({
+              name: translator.translateText(
+                WORKING_HOURS_DAY_SHORT_NAMES[day]!,
+              )!,
+              language: translator.language,
+              context: "standAlone",
+            });
 
             return (
               <button
@@ -381,7 +437,7 @@ const WorkingHoursPicker: FunctionComponent<ComponentProps> = (
                   toggleDay(day);
                 }}
               >
-                {translator.translateText(WORKING_HOURS_DAY_SHORT_NAMES[day]!)}
+                {shortDayName}
               </button>
             );
           })}
@@ -397,6 +453,17 @@ const WorkingHoursPicker: FunctionComponent<ComponentProps> = (
         })}
       </div>
       {props.error && !isDaysProblem ? errorLine : <></>}
+      {windowToCheckNotes.map((note: string) => {
+        return (
+          <p
+            key={note}
+            className={WINDOW_TO_CHECK_NOTE_CLASS_NAME}
+            data-testid={WORKING_HOURS_WINDOW_TO_CHECK_TEST_ID}
+          >
+            {note}
+          </p>
+        );
+      })}
     </div>
   );
 };

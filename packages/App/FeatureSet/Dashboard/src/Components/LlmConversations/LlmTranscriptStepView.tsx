@@ -1,5 +1,7 @@
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import OneUptimeDate from "Common/Types/Date";
 import Route from "Common/Types/API/Route";
@@ -15,11 +17,16 @@ import {
   LlmEvaluationResult,
 } from "Common/Types/Telemetry/LlmAnswerIssue";
 import { LlmCallKind } from "Common/Types/Telemetry/LlmCallKind";
+import { getLlmProviderTitle } from "Common/Types/Telemetry/LlmProviders";
+import { isLlmCallNameHidden } from "Common/Utils/Telemetry/LlmCallIdentity";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import AppLink from "../AppLink/AppLink";
 import LlmIssueBadge from "./LlmIssueBadge";
-import { LLM_ACTIVITY_LABELS } from "./LlmConversationCopy";
+import {
+  LLM_ACTIVITY_LABELS,
+  LLM_SILENT_ANSWER_NOT_SHOWN,
+} from "./LlmConversationCopy";
 import {
   collapseLlmWhitespace,
   compactLlmArguments,
@@ -29,6 +36,8 @@ import {
   prettyLlmJson,
   truncateLlmText,
 } from "./LlmConversationFormat";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 /*
  * One moment of a conversation, drawn the way a chat reads:
@@ -60,12 +69,21 @@ export interface ComponentProps {
   step: LlmTranscriptStep;
   // The step the replay is on: drawn with a ring.
   isCurrent: boolean;
-  // The person who wrote the user messages ("" when unknown).
+  /*
+   * The person who wrote the user messages ("" when unknown). One a scrub
+   * rule hid is "User" too: never "[REDACTED]", a mask or a token (#10631).
+   */
   personLabel: string;
   // Where "Open this call in Traces" goes.
   traceRoute: Route;
   // Where "How to record prompts and answers" goes.
   setupRoute: Route;
+  /*
+   * The conversation's GenAI log events were not read (the reader may not
+   * read the app's logs, or the read failed): an answer without content
+   * says it is not shown, rather than that it was not recorded.
+   */
+  isContentHidden?: boolean | undefined;
   // Replay the conversation from this message (the time's button).
   onReplayFromHere?: (() => void) | undefined;
 }
@@ -168,7 +186,7 @@ export const LlmStepTime: FunctionComponent<{
   if (!props.onReplayFromHere) {
     return (
       <span
-        className="text-xs text-gray-400"
+        className="text-xs text-gray-500"
         data-testid="llm-step-time"
         title={fullDate}
       >
@@ -180,7 +198,7 @@ export const LlmStepTime: FunctionComponent<{
   return (
     <button
       type="button"
-      className="rounded text-xs text-gray-400 hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      className="rounded text-xs text-gray-500 hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
       data-testid="llm-step-time"
       title={
         translator.translateTemplate("Replay from here ({{date}})", {
@@ -218,20 +236,20 @@ const MediaList: FunctionComponent<{
               : IconProp.File;
 
         return (
-          <div
+          <Pill
             key={index}
-            className="inline-flex max-w-full items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600"
-            data-testid="llm-step-media"
-          >
-            <Icon icon={icon} className="h-3 w-3 flex-shrink-0" />
-            <div className="truncate">
-              {part.uri
+            dataTestId="llm-step-media"
+            text={
+              part.uri
                 ? truncateLlmText(part.uri, 60)
                 : translator.translateTemplate("Attached {{modality}}", {
                     modality: part.modality || "file",
-                  })}
-            </div>
-          </div>
+                  })
+            }
+            isUserContent={true}
+            tone={PillTone.Neutral}
+            icon={icon}
+          />
         );
       })}
     </div>
@@ -282,7 +300,7 @@ const AnswerMeta: FunctionComponent<{
             <React.Fragment key={index}>
               {index > 0 ? (
                 <span className="text-gray-300" aria-hidden="true">
-                  ·
+                  <InlineSeparator markOnly />
                 </span>
               ) : (
                 <></>
@@ -324,7 +342,7 @@ const AnswerMeta: FunctionComponent<{
                   {translator.translateText("Provider")}
                 </dt>
                 <dd className="font-medium text-gray-800">
-                  {step.call.provider}
+                  {getLlmProviderTitle(step.call.provider)}
                 </dd>
               </div>
             ) : (
@@ -336,9 +354,9 @@ const AnswerMeta: FunctionComponent<{
                   {translator.translateText("Tokens in / out")}
                 </dt>
                 <dd className="font-medium text-gray-800">
-                  {`${(Number(step.call.inputTokens) || 0).toLocaleString()} / ${(
+                  {`${(Number(step.call.inputTokens) || 0).toLocaleString(getReaderNumberLocale())} / ${(
                     Number(step.call.outputTokens) || 0
-                  ).toLocaleString()}`}
+                  ).toLocaleString(getReaderNumberLocale())}`}
                 </dd>
               </div>
             ) : (
@@ -597,7 +615,9 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
           <div className="flex min-w-0 max-w-[92%] flex-col items-end sm:max-w-[80%] lg:max-w-3xl">
             <div className="mb-1 flex items-center gap-2 text-xs text-gray-500">
               <span className="font-medium text-gray-700">
-                {props.personLabel || translator.translateText("User")}
+                {props.personLabel && !isLlmCallNameHidden(props.personLabel)
+                  ? props.personLabel
+                  : translator.translateText("User")}
               </span>
               <LlmStepTime
                 atMs={step.atMs}
@@ -776,22 +796,29 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
           >
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm text-gray-600">
-                {translator.translateText(
-                  "The AI answered. What it said was not recorded.",
-                )}
+                {props.isContentHidden
+                  ? translator.translateText(LLM_SILENT_ANSWER_NOT_SHOWN)
+                  : translator.translateText(
+                      "The AI answered. What it said was not recorded.",
+                    )}
               </div>
               <LlmStepTime
                 atMs={step.atMs}
                 onReplayFromHere={props.onReplayFromHere}
               />
             </div>
-            <AppLink
-              to={props.setupRoute}
-              className="mt-1 inline-block text-xs font-medium text-indigo-600 hover:text-indigo-700"
-            >
-              {translator.translateText("How to record prompts and answers") ||
-                ""}
-            </AppLink>
+            {props.isContentHidden ? (
+              <></>
+            ) : (
+              <AppLink
+                to={props.setupRoute}
+                className="mt-1 inline-block text-xs font-medium text-indigo-600 hover:text-indigo-700"
+              >
+                {translator.translateText(
+                  "How to record prompts and answers",
+                ) || ""}
+              </AppLink>
+            )}
             <AnswerMeta step={step} traceRoute={props.traceRoute} />
           </div>
         </div>

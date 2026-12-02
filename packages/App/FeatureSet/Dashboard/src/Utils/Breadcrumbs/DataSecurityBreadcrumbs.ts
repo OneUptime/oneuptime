@@ -102,6 +102,26 @@ export function getDataSecurityBreadcrumbs(
       "View Data Store",
       "Settings",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT,
+      [
+        "Project",
+        "Data Security",
+        "Data Stores",
+        "View Data Store",
+        "Impact Assessment",
+      ],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS,
+      [
+        "Project",
+        "Data Security",
+        "Data Stores",
+        "View Data Store",
+        "Audit Logs",
+      ],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_STORE_VIEW_DELETE, [
       "Project",
       "Data Security",
@@ -133,6 +153,10 @@ export function getDataSecurityBreadcrumbs(
       "View Issue",
       "Timeline",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS,
+      ["Project", "Data Security", "Issues", "View Issue", "Audit Logs"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_ISSUE_VIEW_DELETE, [
       "Project",
       "Data Security",
@@ -165,6 +189,24 @@ export function getDataSecurityBreadcrumbs(
       "Data Security",
       "Compliance",
     ]),
+    // The record of processing's drafts and a framework's evidence (#10375).
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_REVIEW_DRAFTS, [
+      "Project",
+      "Data Security",
+      "Compliance",
+      "Review Drafts",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_AUDIT_EVIDENCE, [
+      "Project",
+      "Data Security",
+      "Compliance",
+      "Audit Evidence",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_AI, [
+      "Project",
+      "Data Security",
+      "AI",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_SCANS, [
       "Project",
       "Data Security",
@@ -193,6 +235,12 @@ export function getDataSecurityBreadcrumbs(
       "Data Security",
       "Settings",
       "Scan Settings",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.DATA_SECURITY_SETTINGS_AI, [
+      "Project",
+      "Data Security",
+      "Settings",
+      "OneUptime AI",
     ]),
     /*
      * The rules live under settings/ in the address, so their trail goes

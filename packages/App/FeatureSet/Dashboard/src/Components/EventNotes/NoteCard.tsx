@@ -3,6 +3,8 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
@@ -11,12 +13,13 @@ import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import API from "Common/UI/Utils/API/API";
 import Clipboard from "Common/UI/Utils/Clipboard";
 import useTranslateValue from "Common/UI/Utils/Translation";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatList, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import {
   NOTE_ADDED_BY,
+  NoteActionFailedCopy,
   NoteAuthor,
   NoteNotificationSummary,
   NoteRecord,
@@ -38,6 +41,33 @@ import NoteComposer, { NoteComposerValues, NotifyOption } from "./NoteComposer";
 import NoteNotificationBadge, {
   NoteResendConfirmation,
 } from "./NoteNotificationBadge";
+import { PublicNoteApprovalState } from "Common/Types/StatusPage/PublicNoteApproval";
+import NoteApprovalPanel from "./PublicNoteApproval/NoteApprovalPanel";
+import {
+  PublicNoteApprovalBadge,
+  PublicNoteApprovalCopy,
+  PublicNoteApprovalNoteSummary,
+  getApprovalBadge,
+  isNotePublished,
+} from "./PublicNoteApproval/PublicNoteApprovalUtil";
+
+/*
+ * A public note's approval (Common/Types/StatusPage/PublicNoteApproval):
+ * where it stands, and what the reader can do about it.
+ */
+export interface NoteCardApproval {
+  state: PublicNoteApprovalState;
+  summary?: PublicNoteApprovalNoteSummary | undefined;
+  // The project asks for this kind of note to be approved now.
+  isRequired: boolean;
+  // An edit of this note waits for approval: it is published, and approval is asked for.
+  isEditHeld: boolean;
+  canEdit: boolean;
+  onApprove: () => Promise<void>;
+  onReject: (reason: string) => Promise<void>;
+  onResubmit: () => Promise<void>;
+  onWithdrawEdit: () => Promise<void>;
+}
 
 /*
  * How an edit or delete affordance is offered: `isShown: false` hides it (the
@@ -75,6 +105,8 @@ export interface ComponentProps {
   postedNotificationResendConfirmation?: NoteResendConfirmation | undefined;
   isPostedAtEditable: boolean;
   updateNotifyOption?: NotifyOption | undefined;
+  // A public note's approval, where its project can ask for one.
+  approval?: NoteCardApproval | undefined;
 }
 
 const NoteCard: FunctionComponent<ComponentProps> = (
@@ -110,10 +142,24 @@ const NoteCard: FunctionComponent<ComponentProps> = (
     "idle",
   );
 
+  const approvalState: PublicNoteApprovalState =
+    props.approval?.state || PublicNoteApprovalState.Published;
+  const hasWaitingEdit: boolean =
+    approvalState === PublicNoteApprovalState.EditWaitingForApproval ||
+    approvalState === PublicNoteApprovalState.EditRejected;
+  // Waiting, or rejected: on no status page, and told to no subscriber yet.
+  const isPublished: boolean = isNotePublished(approvalState);
+  const approvalBadge: PublicNoteApprovalBadge | null = props.approval
+    ? getApprovalBadge(approvalState, props.approval.summary)
+    : null;
+
   const startEdit: () => void = (): void => {
     setEditError("");
     setEditValues({
-      note: props.note.note || "",
+      // An edit waiting for approval is what is edited, not the note as published.
+      note:
+        (hasWaitingEdit ? props.note.pendingNote : undefined) ??
+        (props.note.note || ""),
       attachments: (props.note.attachments || []).map((file: FileModel) => {
         const stripped: FileModel = new FileModel();
         stripped._id = (file._id || file.id?.toString()) as string;
@@ -182,7 +228,7 @@ const NoteCard: FunctionComponent<ComponentProps> = (
   };
 
   const postedSummary: NoteNotificationSummary | null =
-    props.visibility === "public"
+    props.visibility === "public" && isPublished
       ? getPostedNotificationSummary(
           props.note.subscriberNotificationStatusOnNoteCreated,
           props.note.subscriberNotificationStatusMessage,
@@ -195,7 +241,7 @@ const NoteCard: FunctionComponent<ComponentProps> = (
       : null;
 
   const updateSummary: NoteNotificationSummary | null =
-    props.visibility === "public"
+    props.visibility === "public" && isPublished
       ? getUpdateNotificationSummary(
           props.note.subscriberNotificationStatusOnNoteUpdated,
           props.note.subscriberNotificationStatusMessageOnNoteUpdated,
@@ -211,9 +257,12 @@ const NoteCard: FunctionComponent<ComponentProps> = (
       <MoreMenuItem
         key="edit"
         icon={IconProp.Pencil}
+        // In the reader's words already: drawn as given (#8067).
         text={tx("Edit note")}
+        isUserContent={true}
         isDisabled={props.editGate.isDisabled}
         tooltip={props.editGate.tooltip}
+        isTooltipUserContent={true}
         onClick={startEdit}
       />,
     );
@@ -231,6 +280,7 @@ const NoteCard: FunctionComponent<ComponentProps> = (
               ? tx("Copy failed")
               : tx("Copy note ID")
         }
+        isUserContent={true}
         onClick={() => {
           copyId();
         }}
@@ -244,10 +294,12 @@ const NoteCard: FunctionComponent<ComponentProps> = (
         key="delete"
         icon={IconProp.Trash}
         text={tx("Delete note")}
+        isUserContent={true}
         className="text-red-600"
         iconClassName="text-red-500"
         isDisabled={props.deleteGate.isDisabled}
         tooltip={props.deleteGate.tooltip}
+        isTooltipUserContent={true}
         onClick={() => {
           setDeleteError("");
           setIsDeleteConfirmOpen(true);
@@ -278,15 +330,28 @@ const NoteCard: FunctionComponent<ComponentProps> = (
         />
       </div>
 
+      {/*
+       * Focusable from script alone, for a moment: the first note of the
+       * feed's last page takes the focus from Load more (EventNotes'
+       * holdFocusOnNote), ringed when the keyboard brought it there.
+       */}
       <article
-        className={`min-w-0 flex-1 rounded-lg border bg-white ${
+        className={`min-w-0 flex-1 rounded-lg border bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
           isEditingThis
             ? "border-transparent"
             : "border-gray-200 shadow-[0_1px_2px_rgba(16,24,40,0.04)]"
         }`}
-        aria-label={`${authorName}, ${
-          timestamp ? getNoteFullTimeLabel(timestamp) : ""
-        }`}
+        /*
+         * Who wrote it and when, joined as the reader's language joins two
+         * parts ("، " in Persian, "、" in Japanese); a note with no time is
+         * named by its author alone, not with a comma left hanging.
+         */
+        aria-label={formatList(
+          timestamp
+            ? [authorName, getNoteFullTimeLabel(timestamp)]
+            : [authorName],
+          translator,
+        )}
       >
         {isEditingThis ? (
           <NoteComposer
@@ -296,13 +361,35 @@ const NoteCard: FunctionComponent<ComponentProps> = (
             values={editValues!}
             onChange={setEditValues}
             editorKey={`edit-${noteId}`}
-            isAttachmentsEnabled={Boolean(props.attachmentApiPath)}
+            isAttachmentsEnabled={
+              Boolean(props.attachmentApiPath) && !props.approval?.isEditHeld
+            }
             notifyOption={props.updateNotifyOption}
             isPostedAtEditable={props.isPostedAtEditable}
             isSubmitting={isSaving}
             error={editError}
+            errorWhatFailed={
+              props.approval?.isEditHeld
+                ? PublicNoteApprovalCopy.editSendFailed
+                : NoteActionFailedCopy.edit
+            }
             isAutoFocused={true}
-            submitLabel={tx("Save changes")}
+            notice={
+              props.approval?.isEditHeld ? (
+                <p data-testid="note-edit-approval-notice">
+                  {tx(PublicNoteApprovalCopy.editNotice)}
+                  {props.attachmentApiPath &&
+                  (props.note.attachments || []).length > 0
+                    ? ` ${tx(PublicNoteApprovalCopy.editFilesLocked)}`
+                    : ""}
+                </p>
+              ) : undefined
+            }
+            submitLabel={
+              props.approval?.isEditHeld
+                ? tx(PublicNoteApprovalCopy.editSubmit)
+                : tx("Save changes")
+            }
             dataTestId="note-edit-composer"
             onSubmit={() => {
               saveEdit();
@@ -334,25 +421,21 @@ const NoteCard: FunctionComponent<ComponentProps> = (
                     className="whitespace-nowrap text-sm text-gray-500"
                     data-testid="note-time"
                   >
-                    {getNoteTimeLabel(timestamp, props.now)}
+                    {getNoteTimeLabel(timestamp, props.now, translator)}
                   </time>
                 </Tooltip>
               )}
               {source && (
-                <span
-                  className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 text-xs font-medium text-gray-600"
-                  data-testid="note-source"
-                >
-                  <Icon
-                    icon={
-                      source.workspaceType === WorkspaceType.MicrosoftTeams
-                        ? IconProp.MicrosoftTeams
-                        : IconProp.Slack
-                    }
-                    className="h-3 w-3"
-                  />
-                  {tx(source.label)}
-                </span>
+                <Pill
+                  dataTestId="note-source"
+                  text={source.label}
+                  tone={PillTone.Neutral}
+                  icon={
+                    source.workspaceType === WorkspaceType.MicrosoftTeams
+                      ? IconProp.MicrosoftTeams
+                      : IconProp.Slack
+                  }
+                />
               )}
               {author.savedByName && (
                 <span
@@ -366,6 +449,26 @@ const NoteCard: FunctionComponent<ComponentProps> = (
               )}
 
               <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                {approvalBadge && (
+                  <Pill
+                    dataTestId="note-approval-badge"
+                    text={approvalBadge.label}
+                    tone={
+                      approvalBadge.tone === "rejected"
+                        ? PillTone.Danger
+                        : approvalBadge.tone === "approved"
+                          ? PillTone.Success
+                          : PillTone.Warning
+                    }
+                    icon={
+                      approvalBadge.tone === "rejected"
+                        ? IconProp.XCircle
+                        : approvalBadge.tone === "approved"
+                          ? IconProp.ShieldCheck
+                          : IconProp.Clock
+                    }
+                  />
+                )}
                 {postedSummary && (
                   <NoteNotificationBadge
                     summary={postedSummary}
@@ -393,7 +496,7 @@ const NoteCard: FunctionComponent<ComponentProps> = (
                  */
                 <div className="absolute right-2 top-1.5">
                   <MoreMenu
-                    ariaLabel={tx("Note actions")}
+                    ariaLabel="Note actions"
                     dataTestId="note-actions"
                     elementToBeShownInsteadOfButton={
                       <Icon
@@ -427,6 +530,22 @@ const NoteCard: FunctionComponent<ComponentProps> = (
                   />
                 </div>
               )}
+
+            {props.approval && (
+              <NoteApprovalPanel
+                state={approvalState}
+                summary={props.approval.summary}
+                pendingNote={
+                  hasWaitingEdit ? props.note.pendingNote || "" : undefined
+                }
+                isRequired={props.approval.isRequired}
+                canEdit={props.approval.canEdit}
+                onApprove={props.approval.onApprove}
+                onReject={props.approval.onReject}
+                onResubmit={props.approval.onResubmit}
+                onWithdrawEdit={props.approval.onWithdrawEdit}
+              />
+            )}
           </>
         )}
       </article>
@@ -434,12 +553,14 @@ const NoteCard: FunctionComponent<ComponentProps> = (
       {isDeleteConfirmOpen && (
         <ConfirmModal
           title={tx(props.copy.deleteTitle)}
+          isTitleTranslated={true}
           description={tx(props.copy.deleteDescription)}
           submitButtonText={tx("Delete note")}
           submitButtonType={ButtonStyleType.DANGER}
           closeButtonText={tx("Keep note")}
           isLoading={isDeleting}
           error={deleteError || undefined}
+          errorWhatFailed={tx(NoteActionFailedCopy.delete)}
           onClose={() => {
             setIsDeleteConfirmOpen(false);
           }}

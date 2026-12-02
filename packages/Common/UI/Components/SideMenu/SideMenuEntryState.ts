@@ -146,6 +146,11 @@ export interface SideMenuEntryLink {
    * role's page for Roles, one run's page for a runbook's Executions.
    */
   activeRoute?: MenuEntryRoute | undefined;
+  /*
+   * Additional routes that also light this entry (e.g. legacy tab deep-link
+   * URLs preserved under a consolidated tabbed settings page).
+   */
+  activeRoutes?: Array<MenuEntryRoute> | undefined;
 }
 
 /*
@@ -162,11 +167,24 @@ export interface SideMenuEntryLink {
 export function getSideMenuEntryCurrent(
   entry: SideMenuEntryLink,
 ): LinkAriaCurrent | undefined {
-  if (!Navigation.isOnThisPage(entry.activeRoute || entry.link.to)) {
+  const matchesPrimary: boolean = Navigation.isOnThisPage(
+    entry.activeRoute || entry.link.to,
+  );
+  const matchesExtra: boolean = Boolean(
+    !matchesPrimary &&
+      entry.activeRoutes?.some((route: MenuEntryRoute): boolean => {
+        return Navigation.isOnThisPage(route);
+      }),
+  );
+
+  if (!matchesPrimary && !matchesExtra) {
     return undefined;
   }
 
-  if (!entry.activeRoute || entry.activeRoute === entry.link.to) {
+  if (
+    matchesPrimary &&
+    (!entry.activeRoute || entry.activeRoute === entry.link.to)
+  ) {
     return "page";
   }
 

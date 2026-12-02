@@ -27,12 +27,14 @@ import useOpenStackRead, {
   OpenStackRead,
 } from "../../../Components/OpenStack/Part/UseOpenStackRead";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
 } from "../../../Components/ResourcePart/ResourcePartDetailsCard";
-import { ResourcePartBadge } from "../../../Components/ResourcePart/ResourcePartTypes";
-import { getOpenStackAttentionItems } from "../Utils/OpenStackHealth";
+import {
+  ResourcePartAttention,
+  ResourcePartBadge,
+} from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getOpenStackPartAttention } from "../Utils/OpenStackPartAttention";
 import {
   fetchOpenStackBlastRadius,
   fetchOpenStackNames,
@@ -47,6 +49,7 @@ import {
   getOpenStackFact,
   getOpenStackFactText,
 } from "../Utils/OpenStackResourceUtils";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * One volume: its status in Cinder's word, how long it has been there, what holds it and
@@ -58,10 +61,16 @@ const POOL_NOT_COLLECTED: string = translationKey(
   "Not collected: the agent's exporter doesn't say which pool a volume is on, and Cinder only tells a probe when its credential is an admin's. openstack volume show has it, for a credential that can read it.",
 );
 
-const VolumeOverview: FunctionComponent<{
+interface VolumeOverviewProps {
   part: OpenStackPart;
   row: OpenStackResource;
-}> = (props: { part: OpenStackPart; row: OpenStackResource }): ReactElement => {
+  // What needs attention on it, read once for its card and its hero.
+  attention: ResourcePartAttention;
+}
+
+const VolumeOverview: FunctionComponent<VolumeOverviewProps> = (
+  props: VolumeOverviewProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const { part, row } = props;
   const now: Date = OneUptimeDate.getCurrentDate();
@@ -90,12 +99,6 @@ const VolumeOverview: FunctionComponent<{
         ).belongsTo || []
       );
     }, [part.externalId, part.refreshToken]);
-
-  const attention: Array<ResourceAttentionItem> = getOpenStackAttentionItems({
-    rows: [row],
-    now,
-    routeFor: part.routes.routeFor,
-  });
 
   const explanation: string | null = getOpenStackPartExplanation(row, now);
   const timeInState: string = getOpenStackTimeInState(row, now);
@@ -229,12 +232,9 @@ const VolumeOverview: FunctionComponent<{
 
       <NeedsAttentionCard
         testId="openstack-volume-attention"
-        items={attention}
-        current={{
-          key: `${OpenStackResourceKind.Volume}/${part.externalId}`,
-          label: translationKey("This volume"),
-        }}
-        description="What about this volume is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -248,7 +248,7 @@ const VolumeOverview: FunctionComponent<{
           value={
             row.diskCapacityBytes === undefined ||
             row.diskCapacityBytes === null
-              ? "—"
+              ? undefined
               : formatOpenStackBytes(row.diskCapacityBytes)
           }
           description="What this volume holds room for, as Cinder reports it."
@@ -257,7 +257,7 @@ const VolumeOverview: FunctionComponent<{
           title="In state for"
           icon={IconProp.Clock}
           iconColor="slate"
-          value={timeInState || "—"}
+          value={timeInState}
           description="How long since OneUptime saw this volume's status change. One already in this state when OneUptime first saw it counts from then."
         />
       </div>
@@ -290,6 +290,7 @@ const VolumeOverview: FunctionComponent<{
 const OpenStackCloudVolumeDetail: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const part: OpenStackPart = useOpenStackPart(OpenStackResourceKind.Volume);
   const row: OpenStackResource | null = part.row;
 
@@ -306,12 +307,23 @@ const OpenStackCloudVolumeDetail: FunctionComponent<
     }
   }
 
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getOpenStackPartAttention({
+    kind: OpenStackResourceKind.Volume,
+    externalId: part.externalId,
+    row: part.row,
+    now: OneUptimeDate.getCurrentDate(),
+    routeFor: part.routes.routeFor,
+  });
+
   return (
     <OpenStackPartPage
       part={part}
-      hero={{ badges }}
+      hero={{ badges, attention }}
       overview={(overviewRow: OpenStackResource): ReactElement => {
-        return <VolumeOverview part={part} row={overviewRow} />;
+        return (
+          <VolumeOverview part={part} row={overviewRow} attention={attention} />
+        );
       }}
       tabs={(): Array<Tab> => {
         return [
@@ -323,18 +335,22 @@ const OpenStackCloudVolumeDetail: FunctionComponent<
                 description="What this volume has held room for, over the selected time range. It moves when it is extended."
               >
                 <ResourceMetricsTab
-                  queryConfigs={[
-                    getOpenStackMetricQuery({
-                      part,
-                      variable: "volume_size",
-                      title: "Volume size",
-                      description: "This volume's size, as Cinder reports it.",
-                      metricName: "openstack_cinder_volume_gb",
-                      legend: "Size",
-                      legendUnit: "GiB",
-                      attributes: { id: part.externalId },
-                    }),
-                  ]}
+                  queryConfigs={chartWordsInReadersLanguage(
+                    [
+                      getOpenStackMetricQuery({
+                        part,
+                        variable: "volume_size",
+                        title: "Volume size",
+                        description:
+                          "This volume's size, as Cinder reports it.",
+                        metricName: "openstack_cinder_volume_gb",
+                        legend: "Size",
+                        legendUnit: "GiB",
+                        attributes: { id: part.externalId },
+                      }),
+                    ],
+                    translator,
+                  )}
                 />
               </Card>
             ),

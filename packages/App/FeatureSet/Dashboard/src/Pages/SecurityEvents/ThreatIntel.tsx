@@ -13,6 +13,7 @@ import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventC
 import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import ThreatIntelFeedType, {
   THREAT_INTEL_LIST_MIN_POLL_INTERVAL_IN_MINUTES,
+  readThreatIntelFeedType,
 } from "Common/Types/SecurityEvent/ThreatIntelFeedType";
 import {
   THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
@@ -28,13 +29,17 @@ import {
   THREAT_INTEL_MATCH_WORDING,
   getSecurityMatchActionFields,
   getSecurityMatchFindingField,
+  getListSignInChoices,
   getTaxiiSignInChoices,
 } from "../../Components/SecurityEvents/SecurityMatchActionFields";
 import {
+  LIST_SIGN_IN_CLEAR_DESCRIPTION,
+  LIST_SIGN_IN_FIELD_KEY,
   TAXII_SIGN_IN_CLEAR_DESCRIPTION,
   TAXII_SIGN_IN_FIELD_KEY,
   TAXII_SIGN_IN_FIELD_TITLE,
   TaxiiSignIn,
+  getListSignIn,
   getTaxiiSignIn,
 } from "../../Components/SecurityEvents/SecurityMatchRaises";
 import {
@@ -70,11 +75,12 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import SecurityEventsHowItWorksCard from "../../Components/SecurityEvents/HowItWorks/SecurityEventsHowItWorksCard";
 import ThreatIntelRecommendedLists from "../../Components/SecurityEvents/ThreatIntelRecommendedLists";
 import {
   THREAT_INTEL_FEED_TYPE_TEXTS,
+  getPollIntervalAfterSourceChange,
   getThreatIntelFeedSource,
   getThreatIntelSourceChoices,
 } from "../../Components/SecurityEvents/ThreatIntelSourcesCopy";
@@ -87,6 +93,7 @@ import SecurityListNameCell, {
 } from "../../Components/SecurityEvents/SecurityListNameCell";
 import { guideToMarkdown } from "../../Components/SecurityEvents/HowItWorks/SecurityEventsGuide";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 /*
  * The description, the poll interval, the confidence floor and the
@@ -101,6 +108,74 @@ const advancedSection: FormFieldCollapsibleSection<ThreatIntelFeed> =
  */
 const listAdvancedSection: FormFieldCollapsibleSection<ThreatIntelFeed> =
   getAdvancedFormSection<ThreatIntelFeed>();
+
+// A CrowdSec feed's own More fields: how sure its decisions are, as a list's.
+const crowdSecAdvancedSection: FormFieldCollapsibleSection<ThreatIntelFeed> =
+  getAdvancedFormSection<ThreatIntelFeed>();
+
+/*
+ * The sign-in a new feed's form picked, of its own source: a TAXII
+ * server's (none, a token, a username and password) or a list's (none, or
+ * a username and password, #11158). Null where the form asks none.
+ */
+function getFeedSignIn(
+  values: FormValues<ThreatIntelFeed>,
+): TaxiiSignIn | null {
+  const source: ThreatIntelFeedType = getThreatIntelFeedSource(values);
+
+  if (source === ThreatIntelFeedType.Taxii) {
+    return getTaxiiSignIn(values);
+  }
+
+  if (source === ThreatIntelFeedType.List) {
+    return getListSignIn(values);
+  }
+
+  return null;
+}
+
+function isListFeed(
+  feed: ThreatIntelFeed | FormValues<ThreatIntelFeed>,
+): boolean {
+  return getThreatIntelFeedSource(feed) === ThreatIntelFeedType.List;
+}
+
+function isCrowdSecFeed(
+  feed: ThreatIntelFeed | FormValues<ThreatIntelFeed>,
+): boolean {
+  return getThreatIntelFeedSource(feed) === ThreatIntelFeedType.CrowdSec;
+}
+
+/*
+ * A new feed keeps only the secrets its sign-in uses. A token or password
+ * typed for one answer, or one source, stays in the form when the reader
+ * moves on: saved, it would sign in where they chose not to - sent with
+ * every download of a list that asks none (#11158). A CrowdSec feed's one
+ * secret is its bouncer's key (#11521).
+ */
+function keepChosenSecrets(
+  feed: ThreatIntelFeed,
+  formValues: FormValues<ThreatIntelFeed>,
+): ThreatIntelFeed {
+  if (isCrowdSecFeed(formValues)) {
+    delete feed.basicAuthUsername;
+    delete feed.basicAuthPassword;
+    return feed;
+  }
+
+  const signIn: TaxiiSignIn | null = getFeedSignIn(formValues);
+
+  if (signIn !== TaxiiSignIn.ApiToken) {
+    delete feed.apiToken;
+  }
+
+  if (signIn !== TaxiiSignIn.BasicAuth) {
+    delete feed.basicAuthUsername;
+    delete feed.basicAuthPassword;
+  }
+
+  return feed;
+}
 
 const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
@@ -149,7 +224,10 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="Security Events"
+      />
     );
   }
 
@@ -206,7 +284,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
         cardProps={{
           title: "Threat Intel Feeds",
           description:
-            "Where your indicators come from: lists of indicators, TAXII 2.1 collections and Google SecOps. Matching events get threat.* attributes, and a match opens a case, as a detection rule does.",
+            "Where your indicators come from: lists, TAXII 2.1 collections, Google SecOps and CrowdSec's decisions. Matching events get threat.* attributes, and a match opens a case.",
         }}
         /*
          * A project with no feed has Free Lists right above: the empty table
@@ -214,7 +292,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
          */
         emptyState={{
           description:
-            "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection or Google SecOps.",
+            "Add a free list above in one click, or create a feed that reads your own list, a TAXII collection, Google SecOps or CrowdSec.",
         }}
         onFetchSuccess={(_feeds: Array<ThreatIntelFeed>, total: number) => {
           // The first read decides the card; a search or filter after it does not.
@@ -237,6 +315,16 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
         onBeforeUpdate={async (item: ThreatIntelFeed) => {
           delete item.feedType;
           return item;
+        }}
+        onBeforeCreate={async (
+          item: ThreatIntelFeed,
+          _miscDataProps: JSONObject,
+          formValues: JSONObject,
+        ) => {
+          return keepChosenSecrets(
+            item,
+            formValues as FormValues<ThreatIntelFeed>,
+          );
         }}
         helpContent={{
           title: ThreatIntelGuide.guideTitle,
@@ -300,20 +388,31 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
               );
             },
           },
+          // A CrowdSec feed's Local API and bouncer key, as a bouncer reads it (#11521).
+          {
+            title: "CrowdSec",
+            id: "crowdsec",
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+          },
           {
             title: TAXII_SIGN_IN_FIELD_TITLE,
             id: "sign-in",
             /*
-             * A new TAXII feed's question. An existing feed changes its
-             * secrets with Update Credentials, so its Edit form walks this
-             * step only to show the username it signs in with, when it has
-             * one.
+             * A new TAXII or list feed's question (a list behind a sign-in,
+             * #11158). An existing feed changes its secrets with Update
+             * Credentials, so its Edit form walks this step only to show
+             * the username it signs in with, when it has one.
              */
             showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              const source: ThreatIntelFeedType =
+                getThreatIntelFeedSource(values);
+
               return (
-                getThreatIntelFeedSource(values) ===
-                  ThreatIntelFeedType.Taxii &&
-                (getTaxiiSignIn(values) !== null ||
+                (source === ThreatIntelFeedType.Taxii ||
+                  source === ThreatIntelFeedType.List) &&
+                (getFeedSignIn(values) !== null ||
                   Boolean(values.basicAuthUsername))
               );
             },
@@ -335,6 +434,26 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             doNotShowWhenEditing: true,
             defaultValue: ThreatIntelFeedType.List,
             dataTestId: "threat-intel-feed-source",
+            // A CrowdSec feed starts on its own poll interval, as long as nobody typed one.
+            onChange: (
+              value: unknown,
+              currentValues: FormValues<ThreatIntelFeed>,
+              setNewFormValues: (values: FormValues<ThreatIntelFeed>) => void,
+            ): void => {
+              const interval: number | null = getPollIntervalAfterSourceChange({
+                from: getThreatIntelFeedSource(currentValues),
+                to: readThreatIntelFeedType(value),
+                interval: currentValues.pollIntervalInMinutes,
+              });
+
+              setNewFormValues({
+                ...currentValues,
+                feedType: value,
+                ...(interval !== null
+                  ? { pollIntervalInMinutes: interval }
+                  : {}),
+              } as FormValues<ThreatIntelFeed>);
+            },
           },
           {
             field: {
@@ -384,7 +503,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             title: "Poll Interval (Minutes)",
             stepId: "source",
             description:
-              "How often the source is read for new indicators. Default 60; a list is read every 15 minutes at most.",
+              "How often the source is read for new indicators. Default 60, 5 for CrowdSec; a list is read every 15 minutes at most.",
             fieldType: FormFieldSchemaType.Number,
             required: true,
             placeholder: "e.g. 60",
@@ -434,11 +553,9 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
               minValue: THREAT_INTEL_MINIMUM_CONFIDENCE_MIN,
               maxValue: THREAT_INTEL_MINIMUM_CONFIDENCE_MAX,
             },
-            // A list's indicators all have the list's confidence.
+            // A list's indicators all have the list's confidence, and a CrowdSec feed's the feed's.
             showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return (
-                getThreatIntelFeedSource(values) !== ThreatIntelFeedType.List
-              );
+              return !isListFeed(values) && !isCrowdSecFeed(values);
             },
             collapsibleSection: advancedSection,
           },
@@ -449,7 +566,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             title: "List URL",
             stepId: "list",
             description:
-              "An https address that downloads a list: one IP address, domain, URL or file hash a line.",
+              "An https address that downloads a list: one IP address or range, domain, URL or file hash a line.",
             fieldType: FormFieldSchemaType.URL,
             required: (values: FormValues<ThreatIntelFeed>): boolean => {
               return (
@@ -566,6 +683,69 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             },
           },
           /*
+           * A CrowdSec feed (#11521) reads its Local API as a bouncer does:
+           * the address a bouncer's api_url names and a key of a bouncer of
+           * its own. The same columns a TAXII feed keeps its root and token
+           * in, asked in CrowdSec's words; each field is shown for its own
+           * source alone.
+           */
+          {
+            field: {
+              apiRootUrl: true,
+            },
+            title: "Local API URL",
+            stepId: "crowdsec",
+            description:
+              "Where OneUptime reaches CrowdSec's Local API, as a bouncer's api_url. Use https wherever it crosses a network.",
+            fieldType: FormFieldSchemaType.URL,
+            required: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+            placeholder: "http://127.0.0.1:8080",
+            disableSpellCheck: true,
+          },
+          {
+            field: {
+              apiToken: true,
+            },
+            title: "Bouncer API Key",
+            stepId: "crowdsec",
+            description:
+              "What sudo cscli bouncers add oneuptime-threat-intel prints: a bouncer of OneUptime's own. It is never shown again.",
+            fieldType: FormFieldSchemaType.Password,
+            required: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+            // Never read back: Update Credentials replaces it.
+            doNotShowWhenEditing: true,
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+          },
+          {
+            field: {
+              indicatorConfidence: true,
+            },
+            title: "Confidence",
+            stepId: "crowdsec",
+            description:
+              "How sure CrowdSec's decisions are, 1 to 100. A match is Critical at 90, High at 70, Medium at 40, Low below. Empty is Medium.",
+            fieldType: FormFieldSchemaType.Number,
+            required: false,
+            placeholder: "e.g. 70",
+            validation: {
+              minValue: 1,
+              maxValue: 100,
+            },
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return isCrowdSecFeed(values);
+            },
+            collapsibleSection: crowdSecAdvancedSection,
+          },
+          /*
            * How OneUptime signs in: one choice where a token, a username and
            * a password were asked at once. A new feed's only: stored
            * secrets are never read back, so an existing feed changes them
@@ -586,6 +766,37 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             doNotShowWhenEditing: true,
             defaultValue: TaxiiSignIn.Anonymous,
             dataTestId: "taxii-sign-in",
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return (
+                getThreatIntelFeedSource(values) === ThreatIntelFeedType.Taxii
+              );
+            },
+          },
+          /*
+           * A list's: none, or a username and password - CrowdSec's
+           * blocklist integrations ask for one (#11158). A list takes no
+           * bearer token.
+           */
+          {
+            overrideField: {
+              basicAuthUsername: true,
+            },
+            overrideFieldKey: LIST_SIGN_IN_FIELD_KEY,
+            formOnly: true,
+            title: TAXII_SIGN_IN_FIELD_TITLE,
+            stepId: "sign-in",
+            fieldType: FormFieldSchemaType.RadioButton,
+            radioButtonOptions: getListSignInChoices(),
+            required: true,
+            hideColumnDescription: true,
+            doNotShowWhenEditing: true,
+            defaultValue: TaxiiSignIn.Anonymous,
+            dataTestId: "list-sign-in",
+            showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
+              return (
+                getThreatIntelFeedSource(values) === ThreatIntelFeedType.List
+              );
+            },
           },
           {
             field: {
@@ -596,8 +807,13 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             description:
               "A bearer token for collections that need one. It is never shown again; use Update Credentials to replace it.",
             fieldType: FormFieldSchemaType.Password,
+            /*
+             * A TAXII collection's alone: the token answer outlives a change
+             * of source in the form, and a list or a CrowdSec feed asks
+             * nothing of it.
+             */
             required: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return getTaxiiSignIn(values) === TaxiiSignIn.ApiToken;
+              return getFeedSignIn(values) === TaxiiSignIn.ApiToken;
             },
             /*
              * The column has ColumnAccessControl read: [], so an edit form
@@ -606,7 +822,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
              */
             doNotShowWhenEditing: true,
             showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return getTaxiiSignIn(values) === TaxiiSignIn.ApiToken;
+              return getFeedSignIn(values) === TaxiiSignIn.ApiToken;
             },
           },
           {
@@ -617,7 +833,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             stepId: "sign-in",
             fieldType: FormFieldSchemaType.Text,
             required: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return getTaxiiSignIn(values) === TaxiiSignIn.BasicAuth;
+              return getFeedSignIn(values) === TaxiiSignIn.BasicAuth;
             },
             /*
              * The column's sentence says to leave it empty for anonymous or
@@ -631,7 +847,7 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
              * feed's only).
              */
             showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
-              const signIn: TaxiiSignIn | null = getTaxiiSignIn(values);
+              const signIn: TaxiiSignIn | null = getFeedSignIn(values);
 
               return signIn === null
                 ? Boolean(values.basicAuthUsername)
@@ -648,11 +864,11 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
               "Encrypted at rest and never returned by the API — use the row's Update Credentials action to rotate it later.",
             fieldType: FormFieldSchemaType.Password,
             required: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return getTaxiiSignIn(values) === TaxiiSignIn.BasicAuth;
+              return getFeedSignIn(values) === TaxiiSignIn.BasicAuth;
             },
             doNotShowWhenEditing: true,
             showIf: (values: FormValues<ThreatIntelFeed>): boolean => {
-              return getTaxiiSignIn(values) === TaxiiSignIn.BasicAuth;
+              return getFeedSignIn(values) === TaxiiSignIn.BasicAuth;
             },
           },
           ...getSecurityMatchActionFields<ThreatIntelFeed>(
@@ -714,10 +930,17 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
              * alone.
              */
             placement: ActionButtonPlacement.MoreMenu,
-            // Only a TAXII feed signs in: a list is public, Google SecOps signs in with its connection.
+            /*
+             * A TAXII feed and a list sign in - a list behind a sign-in,
+             * such as a CrowdSec blocklist integration (#11158) - and a
+             * CrowdSec feed reads with its bouncer's key (#11521); Google
+             * SecOps signs in with its connection.
+             */
             isVisible: (item: ThreatIntelFeed): boolean => {
               return (
-                getThreatIntelFeedSource(item) === ThreatIntelFeedType.Taxii
+                getThreatIntelFeedSource(item) === ThreatIntelFeedType.Taxii ||
+                isListFeed(item) ||
+                isCrowdSecFeed(item)
               );
             },
             disabled: !updateGate.isAllowed,
@@ -771,6 +994,8 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             wrapContent: true,
             wrapMaxWidthClassName:
               SECURITY_LIST_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
+            // Each of its lines already reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: ThreatIntelFeed): ReactElement => {
               return (
                 <SecurityListNameCell
@@ -853,7 +1078,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             },
             title: "Last Poll Summary",
             type: FieldType.Text,
-            noValueMessage: "-",
             /*
              * Under the feed's status, where the list does not fit its card
              * (TableFit): in German at 1280px, beside the side menu, it ran
@@ -875,7 +1099,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             },
             title: "Interval (Minutes)",
             type: FieldType.Number,
-            noValueMessage: "-",
             isHiddenByDefault: true,
           },
           {
@@ -884,7 +1107,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             },
             title: "Last Error",
             type: FieldType.LongText,
-            noValueMessage: "-",
             wrapContent: true,
             isHiddenByDefault: true,
           },
@@ -903,7 +1125,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             },
             title: "Last Match Error",
             type: FieldType.LongText,
-            noValueMessage: "-",
             wrapContent: true,
             isHiddenByDefault: true,
           },
@@ -999,7 +1220,13 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
                 Number.isFinite(validUntilMillis) &&
                 validUntilMillis <= Date.now()
               ) {
-                return <Pill color={Yellow} text="Expired" />;
+                /*
+                 * An indicator's own Expired (MeaningKeys): worded to
+                 * agree with its Active and Revoked, as a token's is not.
+                 */
+                return (
+                  <Pill color={Yellow} text="Expired (threat indicator)" />
+                );
               }
 
               return <Pill color={Green} text="Active" />;
@@ -1014,7 +1241,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             field: { confidence: true },
             title: "Confidence",
             type: FieldType.Number,
-            noValueMessage: "-",
             /*
              * STIX's 0 is "not specified", and an unscored indicator matches
              * as Medium: "Not scored", as the threat levels name it, not a
@@ -1034,7 +1260,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             field: { validFrom: true },
             title: "Valid From",
             type: FieldType.DateTime,
-            noValueMessage: "-",
             isHiddenByDefault: true,
           },
           /*
@@ -1046,7 +1271,6 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
             field: { validUntil: true },
             title: "Valid Until",
             type: FieldType.DateTime,
-            noValueMessage: "-",
             getElement: (item: ThreatIntelIndicator): ReactElement => {
               return <IndicatorValidUntilCell validUntil={item.validUntil} />;
             },
@@ -1081,7 +1305,12 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
 
               let update: JSONObject | null = null;
 
-              if (mode === "api-token" && data["apiToken"]) {
+              if (isCrowdSecFeed(currentlyEditingItem)) {
+                // A bouncer's new key: its next poll reads every decision again (ThreatIntelFeedService).
+                update = data["apiToken"]
+                  ? { apiToken: data["apiToken"] }
+                  : null;
+              } else if (mode === "api-token" && data["apiToken"]) {
                 update = {
                   apiToken: data["apiToken"],
                   basicAuthUsername: null,
@@ -1120,67 +1349,87 @@ const ThreatIntelPage: FunctionComponent<PageComponentProps> = (
           }}
           formProps={{
             initialValues: {},
-            fields: [
-              /*
-               * The answers a new feed's Sign-in offers, in the same words;
-               * here No sign-in clears what is stored.
-               */
-              {
-                field: {
-                  authenticationMode: true,
-                },
-                title: TAXII_SIGN_IN_FIELD_TITLE,
-                description:
-                  "How OneUptime signs in to the TAXII server. Changing it clears the secret of the other kind.",
-                fieldType: FormFieldSchemaType.RadioButton,
-                radioButtonOptions: getTaxiiSignInChoices({
-                  anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION,
-                }),
-                required: true,
-              },
-              {
-                field: {
-                  apiToken: true,
-                },
-                title: "API Token",
-                description:
-                  "The new bearer token. Encrypted at rest and never returned by the API — once saved it cannot be retrieved.",
-                fieldType: FormFieldSchemaType.Password,
-                required: true,
-                placeholder: "Paste the new token",
-                showIf: (values: FormValues<JSONObject>): boolean => {
-                  return values["authenticationMode"] === "api-token";
-                },
-              },
-              {
-                field: {
-                  basicAuthUsername: true,
-                },
-                title: "Basic Auth Username",
-                description:
-                  "Leave empty to keep the currently stored username.",
-                fieldType: FormFieldSchemaType.Text,
-                required: false,
-                placeholder: "Leave empty to keep the current username",
-                showIf: (values: FormValues<JSONObject>): boolean => {
-                  return values["authenticationMode"] === "basic-auth";
-                },
-              },
-              {
-                field: {
-                  basicAuthPassword: true,
-                },
-                title: "Basic Auth Password",
-                description:
-                  "The new basic-auth password. Encrypted at rest and never returned by the API.",
-                fieldType: FormFieldSchemaType.Password,
-                required: true,
-                placeholder: "Enter the new password",
-                showIf: (values: FormValues<JSONObject>): boolean => {
-                  return values["authenticationMode"] === "basic-auth";
-                },
-              },
-            ],
+            fields: isCrowdSecFeed(currentlyEditingItem)
+              ? [
+                  {
+                    field: {
+                      apiToken: true,
+                    },
+                    title: "Bouncer API Key",
+                    description:
+                      "A new bouncer's key. Encrypted at rest and never returned by the API: the feed then reads every decision again.",
+                    fieldType: FormFieldSchemaType.Password,
+                    required: true,
+                    placeholder: "Paste the new key",
+                  },
+                ]
+              : [
+                  /*
+                   * The answers a new feed's Sign-in offers, in the same words;
+                   * here No sign-in clears what is stored.
+                   */
+                  {
+                    field: {
+                      authenticationMode: true,
+                    },
+                    title: TAXII_SIGN_IN_FIELD_TITLE,
+                    description: isListFeed(currentlyEditingItem)
+                      ? "How OneUptime signs in to download the list. No sign-in clears what is stored."
+                      : "How OneUptime signs in to the TAXII server. Changing it clears the secret of the other kind.",
+                    fieldType: FormFieldSchemaType.RadioButton,
+                    // A list takes no bearer token (#11158).
+                    radioButtonOptions: isListFeed(currentlyEditingItem)
+                      ? getListSignInChoices({
+                          anonymousDescription: LIST_SIGN_IN_CLEAR_DESCRIPTION,
+                        })
+                      : getTaxiiSignInChoices({
+                          anonymousDescription: TAXII_SIGN_IN_CLEAR_DESCRIPTION,
+                        }),
+                    required: true,
+                  },
+                  {
+                    field: {
+                      apiToken: true,
+                    },
+                    title: "API Token",
+                    description:
+                      "The new bearer token. Encrypted at rest and never returned by the API — once saved it cannot be retrieved.",
+                    fieldType: FormFieldSchemaType.Password,
+                    required: true,
+                    placeholder: "Paste the new token",
+                    showIf: (values: FormValues<JSONObject>): boolean => {
+                      return values["authenticationMode"] === "api-token";
+                    },
+                  },
+                  {
+                    field: {
+                      basicAuthUsername: true,
+                    },
+                    title: "Basic Auth Username",
+                    description:
+                      "Leave empty to keep the currently stored username.",
+                    fieldType: FormFieldSchemaType.Text,
+                    required: false,
+                    placeholder: "Leave empty to keep the current username",
+                    showIf: (values: FormValues<JSONObject>): boolean => {
+                      return values["authenticationMode"] === "basic-auth";
+                    },
+                  },
+                  {
+                    field: {
+                      basicAuthPassword: true,
+                    },
+                    title: "Basic Auth Password",
+                    description:
+                      "The new basic-auth password. Encrypted at rest and never returned by the API.",
+                    fieldType: FormFieldSchemaType.Password,
+                    required: true,
+                    placeholder: "Enter the new password",
+                    showIf: (values: FormValues<JSONObject>): boolean => {
+                      return values["authenticationMode"] === "basic-auth";
+                    },
+                  },
+                ],
           }}
         />
       )}

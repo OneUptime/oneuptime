@@ -505,6 +505,8 @@ const OTHER_PROBE_ID: ObjectID = new ObjectID(
 interface ReconcileWrite {
   id: string;
   data: Record<string, unknown>;
+  // Whether the write moved the row's version on (DiscoveryScan's claim holds to it).
+  moveVersionOn?: boolean | undefined;
 }
 
 interface StoredScanOverrides {
@@ -701,15 +703,21 @@ beforeEach(() => {
         updateColumnsByIdWithoutHooks: (input: {
           id: ObjectID;
           data: Record<string, unknown>;
+          moveVersionOn?: boolean | undefined;
         }) => Promise<void>;
       },
       "updateColumnsByIdWithoutHooks",
     )
     .mockImplementation(
-      async (input: { id: ObjectID; data: Record<string, unknown> }) => {
+      async (input: {
+        id: ObjectID;
+        data: Record<string, unknown>;
+        moveVersionOn?: boolean | undefined;
+      }) => {
         reconcileWrites.push({
           id: input.id.toString(),
           data: input.data,
+          moveVersionOn: input.moveVersionOn,
         });
       },
     );
@@ -929,6 +937,12 @@ describe("NetworkDeviceDiscoveryScanService: editing a scan's settings", () => {
        * list renders this in the cell where those results used to be.
        */
       statusMessage: expect.stringContaining("queued to run again"),
+      /*
+       * The run now queued is the settings change's, not a Run Again's
+       * (issue #10334): the row stops naming who asked for the last one.
+       */
+      runRequestedAt: null,
+      runRequestedByUserId: null,
     });
   });
 
@@ -1530,6 +1544,12 @@ describe("NetworkDeviceDiscoveryScanService: when the next run is due", () => {
      */
     for (const write of writes) {
       expect(Object.keys(write.data)).toEqual(["snmpConfigs"]);
+      /*
+       * And it moves the version on: a probe's claim holds itself to the
+       * version it read, the list being kept encrypted (#9014), so a claim
+       * read between the save and this rebuild must not stand.
+       */
+      expect(write.moveVersionOn).toBe(true);
     }
   });
 
@@ -1558,6 +1578,8 @@ describe("NetworkDeviceDiscoveryScanService: when the next run is due", () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]!.data["status"]).toBe("Pending");
     expect(writes[0]!.data["nextScanAt"]).toBeNull();
+    // No credential list rebuilt: the version is the save's own.
+    expect(writes[0]!.moveVersionOn).toBe(false);
   });
 });
 
@@ -2851,6 +2873,8 @@ describe("NetworkDeviceDiscoveryScanService: the credential list retires a run l
       scannedHostCount: null,
       respondedHostCount: null,
       autoImportProcessedAt: null,
+      runRequestedAt: null,
+      runRequestedByUserId: null,
     });
   });
 
@@ -3112,6 +3136,8 @@ describe("NetworkDeviceDiscoveryScanService: turning SNMP off on a scan that has
       scannedHostCount: null,
       respondedHostCount: null,
       autoImportProcessedAt: null,
+      runRequestedAt: null,
+      runRequestedByUserId: null,
     });
   });
 

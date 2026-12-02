@@ -25,7 +25,7 @@ flowchart TB
 
 ## Voordat u begint
 
-- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
+- **Een OneUptime-project en het recht om aan te maken wat u overneemt.** Projecteigenaren en Projectbeheerders kunnen alles overnemen. Andere rollen kunnen ook een import uitvoeren en de soorten records overnemen die ze mogen aanmaken. De rest wordt getoond als niet overgenomen, met de reden.
 - **Een UptimeRobot-API-sleutel.** De Read-only API key is genoeg: de import schrijft nooit naar UptimeRobot. De Main API key werkt ook, maar een sleutel voor één monitor leest alleen die monitor.
 - **Een betaalmethode, in OneUptime Cloud.** Monitoren die controles uitvoeren, worden naar gebruik gefactureerd, ook met het Free-abonnement. Voeg er daarom vóór de import een toe onder **Projectinstellingen** > **Facturering en facturen** > **Facturering**. Zonder betaalmethode worden die monitoren getoond als niet overgenomen.
 
@@ -57,7 +57,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 | Monitors | Monitoren | Elke monitor wordt een monitor van hetzelfde soort, met hetzelfde adres, interval en dezelfde time-out, en dezelfde statuscodes die als beschikbaar gelden. |
 | Public status pages | Statuspagina's | Elke pagina toont dezelfde monitoren: de monitoren die ze noemt, die met haar tags, of allemaal, met beschikbaarheid en geschiedenisbalken zoals ze die toonde. Een pagina met een wachtwoord wordt privé overgenomen. |
 
-- **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een JSON-body sturen. Een trefwoordmonitor valt uit als zijn trefwoord verschijnt of ontbreekt, zoals in UptimeRobot, en zoekt het exact, inclusief hoofdletters.
+- **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een body sturen. Een trefwoordmonitor valt uit als zijn trefwoord verschijnt of ontbreekt, zoals in UptimeRobot, en zoekt het exact, inclusief hoofdletters.
 - **Ping- en poortmonitoren** worden ping- en poortmonitoren.
 - **Heartbeatmonitoren** worden inkomende-verzoekmonitoren, die uitvallen als er gedurende het interval en de respijtperiode geen verzoek is gekomen. Elk heeft een nieuw adres in OneUptime.
 - **DNS- en API-monitoren** worden DNS- en API-monitoren.
@@ -82,7 +82,7 @@ Eén import maakt hooguit 2.000 records aan: hooguit 1.000 monitoren en 50 statu
 
 In OneUptime Cloud hebben monitoren die controles uitvoeren een betaalmethode nodig, en wat niet meer in uw abonnement past, wordt getoond als niet overgenomen, met wat het nodig heeft.
 
-Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en projectbeheerders zien de voortgang en het rapport van elke import.
+Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, kan items aanvinken en de import starten. Projecteigenaren en Projectbeheerders zien de voortgang en het rapport van elke import.
 
 ## Rond de overstap af
 
@@ -91,10 +91,10 @@ Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, ka
 Open elke monitor onder **Monitoren** en controleer de eerste resultaten. Een heartbeatmonitor heeft een nieuw adres: laat de taak die hem aanroept daarnaar wijzen.
 
 ### Kies wie er bericht krijgt
-Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheidsdienst** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
+Voeg eigenaren toe aan uw monitoren, of bereikbaarheidsbeleid onder **Bereikbaarheid** > **Bereikbaarheidsbeleid** aan de incidenten die ze openen, zodat de juiste mensen het horen als er iets uitvalt.
 
 ### Laat het adres van uw statuspagina naar OneUptime wijzen
-Open de pagina onder **Statuspagina's**, voeg uw domein toe onder **Aangepaste domeinen** en wijzig daarna het DNS-record. Uw bezoekers en abonnees komen dan op de nieuwe pagina.
+Open de pagina onder **Statuspagina's**, voeg uw domein toe onder **Aangepaste domeinen** en wijzig daarna het DNS-record. Uw bezoekers en abonnees komen dan op de nieuwe pagina. Tot die tijd toont het rapport waar elke overgenomen pagina live staat op OneUptime, met **Link kopiëren**.
 
 ### Schakel de controles in UptimeRobot uit
 Zodra OneUptime hetzelfde controleert, pauzeert u de controles in UptimeRobot, zodat niemand twee keer bericht krijgt.

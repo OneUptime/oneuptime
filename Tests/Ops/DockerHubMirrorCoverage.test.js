@@ -19,7 +19,7 @@
  * answers for a tag with whatever image it holds under that tag, and the
  * daemon takes that answer without asking Docker Hub. The e2e jobs of
  * test-release.yaml and release.yml pull OneUptime's own images from Docker
- * Hub under tags every master push or release pushes again
+ * Hub under tags every main push or release pushes again
  * (oneuptime/app:enterprise-<version>-test, ...): through a mirror holding an
  * older image under the same tag, they would test that older image and pass.
  *
@@ -63,16 +63,30 @@ const MIRRORED_JOBS = {
   "test.common.yaml: test": "test-setup.sh",
   "test.ee.yaml: test": "test-setup.sh",
   "test.app.yaml: test": "test-setup.sh",
+  // The older ClickHouse versions the security scans' reads run against (#10571).
+  "test.app.yaml: clickhouse-versions": "clickhouse/clickhouse-server:",
   // Seeds public.ecr.aws's node image, from Docker Hub when ECR will not
   // serve it; the collector, OBI and VMware install tests pull after it.
   "test.ops.yaml: test": "warm_base_images.sh",
   // The same warm-up, then `npm run dev` brings up postgres, valkey and
   // clickhouse (app and ingress are built from source).
   "terraform-provider-e2e.yml: terraform-e2e-tests": "warm_base_images.sh",
+  // The same warm-up and stack, then kind's node image and the registry the
+  // Crossplane provider's package is installed from (packages/E2E/Crossplane).
+  "crossplane-provider.yml: crossplane-e2e": "warm_base_images.sh",
+  // The same warm-up, then the ingress image's base stage is built FROM
+  // nginx (NginxImageTestsInCi.test.js).
+  "test.nginx.yaml: image": "warm_base_images.sh",
   // The same warm-up, then the App image it builds is started with the
   // postgres, valkey and clickhouse docker-compose.yml runs
   // (AppImageRuntime.test.js).
   "build.yml: docker-build-app": "warm_base_images.sh",
+  // Built for the Vulnerability gate: the ingress image FROM nginx, and the
+  // Docker and Podman agents FROM the OpenTelemetry collector, all on Docker
+  // Hub. The warm-up is the first step that can pull.
+  "build.yml: docker-build-nginx": "warm_base_images.sh",
+  "build.yml: docker-build-docker-agent": "warm_base_images.sh",
+  "build.yml: docker-build-podman-agent": "warm_base_images.sh",
   // Pulls the release the Iron Bank project pins, by digest, then Grype,
   // Trivy, ClamAV and the datastores AppImageRuntime.test.js starts.
   "iron-bank.yml: preflight": "fetch_resources.sh",

@@ -1,12 +1,20 @@
 import Button, { ButtonStyleType } from "../Button/Button";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import { isShortTitleInName } from "../Button/ShortButtonWords";
 import { CardButtonSchema } from "../Card/Card";
 import CardMoreMenu from "../Card/CardMoreMenu";
 import Icon from "../Icon/Icon";
 import MoreMenuItem from "../MoreMenu/MoreMenuItem";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import IconProp from "../../../Types/Icon/IconProp";
 import useTranslateValue from "../../Utils/Translation";
-import { translationKey } from "../../Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "../../Utils/TranslateTemplate";
+import useTranslator from "../../Utils/UseTranslator";
 import useIsBelowWidth, {
   PHONE_BELOW_WIDTH_IN_PX,
 } from "../../Utils/UseIsBelowWidth";
@@ -86,7 +94,7 @@ export const TABLE_HEADER_FOLDED_BUTTONS_CLASS_NAME: string =
  * phone the search stopped 12px short of the card's edge.
  */
 export const TABLE_HEADER_BUTTONS_BOX_CLASS_NAME: string =
-  "flex items-center transition-all duration-300 ease-out [&_button]:md:ml-0 empty:hidden";
+  "flex items-center transition-all duration-300 ease-out empty:hidden";
 
 /*
  * The same buttons, unfolded. On a phone they wrap onto a second line, at
@@ -96,15 +104,22 @@ export const TABLE_HEADER_BUTTONS_BOX_CLASS_NAME: string =
  * button broke their words ("Create / On-Call / Schedule" stood three
  * lines tall), and in German "Gespeicherte Ansichten" ran past the card's
  * left edge.
+ *
+ * And no wider than the row (min-w-0): the box was as wide as its widest
+ * item's one line, so a time range picker holding a custom range that
+ * names its years ("Nov 12, 2025, 9:49 AM – Nov 12, 2026, 9:49 AM") ran
+ * 49px past the card's left edge at 390px instead of cutting the range
+ * short, as the picker does in a row that lets it. An item no row can
+ * shrink keeps its width, as before.
  */
 export const TABLE_HEADER_BUTTONS_CLASS_NAME: string =
-  "max-w-[600px] gap-3 opacity-100 max-md:flex-wrap max-md:justify-end max-md:[&>button]:w-auto max-md:[&>*>button]:w-auto";
+  "min-w-0 max-w-[900px] gap-3 opacity-100 max-md:flex-wrap max-md:justify-end max-md:[&>button]:w-auto max-md:[&>*>button]:w-auto";
 
 /*
  * The main button and the ⋯, one item of that row
  * (renderTableHeaderMainAndMore): where the row wraps they move to the
  * next line together. A main button too long to share its line with the ⋯
- * - "Create Scheduled Maintenance Event" on a 390px phone - says its short
+ * - "Create Maintenance Event" on a 390px phone - says its short
  * words there (CardButtonSchema.phoneTitle, "Create"); one without them
  * breaks its words beside it. As two items of the row, the ⋯ wrapped onto
  * a line of its own under a main button that filled the line. Each as
@@ -114,13 +129,16 @@ export const TABLE_HEADER_MAIN_AND_MORE_CLASS_NAME: string =
   "flex items-center gap-3 max-md:[&>button]:w-auto max-md:[&>*>button]:w-auto";
 
 /*
- * Every control in the row is one height: 42px on a phone and 38px from md
- * up, the height of a card's buttons (Button's normal size) and of the ⋯
+ * Every control in the row is one height: 38px at every width, the height
+ * of a card's buttons (Button's normal size) and of the ⋯
  * (CARD_MORE_MENU_TRIGGER_CLASS_NAME). A picker drawn beside them - a time
  * range - takes this box so it does not sit a size smaller than its
- * neighbours.
+ * neighbours. It was 42px on a phone, the height a button stood there in
+ * its larger words, until every button became one frame in text-sm
+ * (#9128): a phone's search and ⋯ then stood 4px taller than the Create
+ * beside them.
  */
-export const TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME: string = "py-2.5 md:py-2";
+export const TABLE_HEADER_CONTROL_HEIGHT_CLASS_NAME: string = "py-2";
 
 /*
  * The "/" key hint in a table's search, folded and opened. Its own line is
@@ -247,7 +265,7 @@ export function splitTableHeaderButtons(
 /*
  * The main button, as the header draws it. On a phone it says its short
  * words when it has them (CardButtonSchema.phoneTitle): beside the ⋯
- * there, "Create Scheduled Maintenance Event" broke onto two lines and
+ * there, "Create Maintenance Event" broke onto two lines and
  * stood twice as tall as the ⋯. Named by its whole title, which holds the
  * short words (ShortButtonWords), so a voice command and a screen reader
  * still find it by what it does; from md up it says the whole title.
@@ -542,6 +560,96 @@ export const TableHeaderSearchSlot: FunctionComponent<
         {props.children}
       </div>
     </div>
+  );
+};
+
+export const TABLE_HEADER_FILTERS_APPLIED: PluralTemplate = {
+  one: "Filter: {{count}} applied",
+  other: "Filter: {{count}} applied",
+};
+
+export interface TableHeaderFilterButtonProps {
+  activeCount: number;
+  onClick: () => void;
+  isOpen?: boolean | undefined;
+  isLoading?: boolean | undefined;
+  dataTestId?: string | undefined;
+}
+
+/*
+ * First-class Filter button on the primary table toolbar beside Search.
+ * Shares the exact 38px frame and focus ring with Saved Views and Create,
+ * and shows an active filter count badge whenever filters are applied.
+ */
+export const TableHeaderFilterButton: FunctionComponent<
+  TableHeaderFilterButtonProps
+> = (props: TableHeaderFilterButtonProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const filterText: string = translator.translateText("Filter") || "Filter";
+  const hasActiveFilters: boolean = props.activeCount > 0;
+  const accessibleLabel: string = hasActiveFilters
+    ? translator.translatePlural(
+        TABLE_HEADER_FILTERS_APPLIED,
+        props.activeCount,
+      )
+    : filterText;
+
+  const restingToneClassName: string = hasActiveFilters
+    ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+    : "border-gray-200 bg-white text-gray-700";
+
+  const hoverToneClassName: string = hasActiveFilters
+    ? "hover:border-indigo-300 hover:bg-indigo-100"
+    : "hover:border-gray-300 hover:bg-gray-50";
+
+  const stateClassName: string = getHandDrawnButtonStateClassName({
+    isBusy: props.isLoading,
+    hoverClassName: hoverToneClassName,
+  });
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (props.isLoading) {
+          return;
+        }
+        props.onClick();
+      }}
+      disabled={props.isLoading}
+      aria-label={accessibleLabel}
+      aria-expanded={props.isOpen}
+      title={accessibleLabel}
+      data-filters-applied={hasActiveFilters ? "true" : undefined}
+      data-testid={props.dataTestId || "model-table-filter-button"}
+      className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 ${
+        props.isLoading ? "" : "cursor-pointer"
+      } ${restingToneClassName} ${stateClassName}`}
+    >
+      <Icon
+        icon={IconProp.Filter}
+        className={`h-4 w-4 flex-none ${
+          hasActiveFilters ? "text-indigo-500" : "text-gray-400"
+        }`}
+      />
+      <span className="whitespace-nowrap">{filterText}</span>
+      {hasActiveFilters && (
+        <span data-testid="model-table-filter-count" aria-hidden="true">
+          <Pill
+            isDotHidden={true}
+            tone={PillTone.Info}
+            size={PillSize.Normal}
+            text={translator.formatNumber(props.activeCount)}
+            isUserContent={true}
+            style={{
+              padding: "1px 6px",
+              fontSize: "12px",
+              lineHeight: "16px",
+            }}
+          />
+        </span>
+      )}
+    </button>
   );
 };
 

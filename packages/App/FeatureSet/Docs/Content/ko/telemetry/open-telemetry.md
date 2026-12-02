@@ -36,7 +36,7 @@ flowchart TB
 
 ## 시작하기 전에
 
-- 수집 키를 만들 수 있는 OneUptime 프로젝트. 프로젝트 소유자와 관리자, 그리고 **Create Telemetry Ingestion Key** 권한이 있는 사람은 누구나 만들 수 있습니다.
+- 수집 키를 만들 수 있는 OneUptime 프로젝트. 프로젝트 소유자와 프로젝트 관리자, 그리고 Create Ingestion Key 권한이 있는 사람은 누구나 만들 수 있습니다.
 - OpenTelemetry SDK를 추가할 수 있는 애플리케이션 또는 OpenTelemetry Collector.
 - 애플리케이션이나 Collector에서 `oneuptime.com` 또는 자체 OneUptime 호스트로 나가는 HTTPS(포트 443).
 
@@ -52,7 +52,7 @@ flowchart TB
 2. 사이드 메뉴에서 **텔레메트리 및 APM**을 열고 **수집 키**를 선택합니다.
 3. **수집 키 생성**을 클릭합니다. 대화 상자가 이름을 채우고, 애플리케이션이나 Collector가 데이터를 보낼 때 쓰는 키 유형인 **서버**를 선택합니다. 원하면 이름을 바꾼 다음 **수집 키 생성**을 클릭합니다.
 
-![프로젝트 설정의 텔레메트리 수집 키 페이지](/docs/static/images/TelemetryIngestionKeys.png)
+![‘수집 키’ 목록, ‘수집 키 생성’ 강조 표시됨](screen:ingestion-keys)
 
 새 키는 자체 페이지에서 열립니다. 키의 **시크릿 키**를 복사하세요. 이것이 `x-oneuptime-token`으로 보내는 토큰입니다.
 
@@ -89,9 +89,9 @@ export OTEL_SERVICE_NAME="my-service"
 SDK, 자동 계측, OTLP/HTTP 익스포터를 설치합니다.
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 SDK를 별도 파일에서 만듭니다.
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -373,7 +375,7 @@ OneUptime은 웹 앱과 같은 호스트의 포트 443에서 TLS로 OTLP/gRPC를
 
 자체 호스팅 환경에서는 gRPC가 HTTPS로만 OneUptime에 도달합니다. 암호화되지 않은 HTTP(h2c) 연결은 거부됩니다. 인스턴스를 일반 HTTP로 제공한다면 OTLP/HTTP를 사용하세요.
 
-키 설정 중 두 가지는 OTLP/HTTP에만 적용됩니다. **Requests Per Minute Limit**와 **고정된 서비스 이름**입니다. gRPC로 보낸 데이터는 보낼 때의 `service.name`을 그대로 유지하며, 한도에도 집계되지 않습니다.
+키 설정 중 두 가지는 OTLP/HTTP에만 적용됩니다. **분당 요청 한도**와 **고정된 서비스 이름**입니다. gRPC로 보낸 데이터는 보낼 때의 `service.name`을 그대로 유지하며, 한도에도 집계되지 않습니다.
 
 ### 응답
 
@@ -387,7 +389,7 @@ OneUptime은 데이터가 대기열에 들어가는 즉시 내보내기에 응�
 | `413` | — | 요청이 크기 한도를 넘었습니다. | 더 작은 배치로 보내세요. |
 | `415` | — | 지원하지 않는 `Content-Encoding`입니다. | `gzip`, `deflate`, `zstd` 중 하나를 쓰거나 압축하지 마세요. |
 | `422` | `PERMISSION_DENIED` | 키가 비활성화되었거나, 허용된 출처 밖에서 사용된 브라우저 키입니다. | 키를 다시 활성화하거나 서버 키로 보내세요. |
-| `429` | — | 키의 **Requests Per Minute Limit**에 도달했습니다. | 처음에는 아무것도 하지 않아도 됩니다. 익스포터가 `Retry-After` 시간 뒤에 다시 시도합니다. 계속 발생하면 한도를 높이세요. |
+| `429` | `RESOURCE_EXHAUSTED` | 키의 **분당 요청 한도**에 도달했습니다. | 처음에는 아무것도 하지 않아도 됩니다. 익스포터가 `Retry-After` 시간 뒤에 다시 시도합니다. 계속 발생하면 한도를 높이세요. |
 | `503` | `UNAVAILABLE` | OneUptime이 시작 중이거나 수집 대기열을 사용할 수 없습니다. | 없음. OTLP 익스포터가 `503`을 스스로 다시 시도합니다. |
 
 `401`, `402`, `413`, `415`, `422`는 OTLP 익스포터에게 영구적인 오류입니다. 익스포터는 다시 시도하지 않고 배치를 버린 뒤 오류를 로그에 남깁니다.
@@ -407,8 +409,8 @@ OneUptime이 재시작하거나 업그레이드되는 동안에는 준비될 때
 | **고정된 서비스 이름** | 설정하면, 이 키로 OTLP/HTTP를 통해 보낸 모든 데이터의 `service.name`을 대체합니다. |
 | **활성화됨** | 끄면 키를 삭제하지 않고도 그 키로 보낸 데이터를 즉시 받지 않습니다. |
 | **만료 시각** | 이 날짜 이후에는 키가 거부됩니다. 비워 두면 만료되지 않습니다. |
-| **Requests Per Minute Limit** | 이 키를 쓰는 모든 클라이언트를 합쳐 분당 받아들이는 OTLP/HTTP 요청의 최대 수입니다. 비워 두면 서버 키는 제한이 없고, 브라우저 키는 6,000입니다. |
-| **Last Used At** | 이 키로 마지막으로 데이터를 받아들인 시각입니다. 안전하게 교체하거나 삭제할 수 있는 키를 찾을 때 사용합니다. |
+| **분당 요청 한도** | 이 키를 쓰는 모든 클라이언트를 합쳐 분당 받아들이는 OTLP/HTTP 요청의 최대 수입니다. 비워 두면 서버 키는 제한이 없고, 브라우저 키는 6,000입니다. |
+| **마지막 사용 시각** | 이 키로 마지막으로 데이터를 받아들인 시각입니다. 안전하게 교체하거나 삭제할 수 있는 키를 찾을 때 사용합니다. |
 
 키 페이지의 **비밀 키 재설정**은 시크릿을 교체합니다. 이전 시크릿으로 보내는 모든 애플리케이션과 Collector는 업데이트할 때까지 거부됩니다. 브라우저 키, 키를 안전하게 교체하는 방법, 각 거부의 의미는 [수집 키](/docs/telemetry/ingestion-keys)를 참고하세요.
 
@@ -470,6 +472,6 @@ SDK가 HTTP 엔드포인트나 `localhost`로 gRPC 내보내기를 하고 있을
 :::cards
 - [검색 구문](/docs/telemetry/search-syntax): 탐색기에서 로그, 트레이스, 메트릭, 예외를 필터링합니다.
 - [로그 파이프라인](/docs/telemetry/log-pipelines): 로그가 들어올 때 파싱하고 보강합니다.
-- [로그 모니터](/docs/monitor/logs-monitor): 일치하는 로그가 나타나면 알림을 보냅니다.
+- [로그 모니터](/docs/monitor/logs-monitor): 일치하는 로그가 나타나면 경고를 보냅니다.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Collector로 호스트 메트릭과 로그 파일을 수집합니다.
 :::

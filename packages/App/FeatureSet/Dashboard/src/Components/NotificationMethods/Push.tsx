@@ -6,7 +6,6 @@ import { Blue500, Red500 } from "Common/Types/BrandColors";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
-import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import { isExpoPushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
@@ -17,12 +16,14 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { TableEmptyStateActionStyle } from "Common/UI/Components/Table/TableEmptyState";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import { APP_API_URL, VAPID_PUBLIC_KEY } from "Common/UI/Config";
+import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import User from "Common/UI/Utils/User";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import Toast from "Common/UI/Utils/Toast";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
+import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, { ReactElement, useRef, useState } from "react";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -30,23 +31,18 @@ import {
   useNotificationMethodDeleteGuard,
 } from "./NotificationMethod";
 import {
-  BROWSER_PUSH_PROBLEM_MESSAGES,
   BrowserPushError,
   BrowserPushProblem,
-  DASHBOARD_SERVICE_WORKER_URL,
-  askForNotificationPermission,
-  getBrowserPushProblem,
+  getBrowserPushProblemMessage,
   getDefaultDeviceName,
-  getPushSubscription,
-  getServiceWorkerRegistration,
   getThisBrowserDeviceId,
   readBrowserIdentity,
-  readBrowserPushEnvironment,
-  replacePushSubscription,
-  sendPushConfigurationToServiceWorker,
-  setThisBrowserDeviceId,
-  waitForActiveServiceWorker,
 } from "./BrowserPushRegistration";
+import {
+  RegisteredBrowser,
+  getProblemBeforeAsking,
+  registerThisBrowserForPush,
+} from "./RegisterThisBrowser";
 import {
   CriticalAlertDeviceState,
   PUSH_DEVICE_PLATFORM_LABELS,
@@ -60,11 +56,11 @@ import PushDeviceCriticalAlertStatus from "./PushDeviceCriticalAlertStatus";
 import PushDeviceCriticalAlertSteps, {
   CriticalAlertTestDidNotRingHint,
 } from "./PushDeviceCriticalAlertSteps";
-
-interface RegisteredBrowser {
-  deviceId: string;
-  alreadyRegistered: boolean;
-}
+import {
+  MobileAppOffer,
+  getMobileAppOffer,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { useHelpAndSupport } from "Common/UI/Utils/HelpAndSupport";
 
 /*
  * A device's Critical Alerts cell in a CSV export: the words the cell shows,
@@ -166,68 +162,17 @@ export function canOfferCriticalAlertStepsAfterTest(
   );
 }
 
-const SUBSCRIPTION_NOT_RENEWED_MESSAGE: string =
-  "This browser's push subscription could not be renewed. Reload the page and register this browser again.";
-
-/*
- * Replaces a subscription the push service no longer accepts
- * (replacePushSubscription), and has the devices registered with it carry the
- * new one: what the service worker reports when the browser replaces a
- * subscription itself (sw.js.template). The error to show, or null.
- */
-async function renewGoneSubscription(data: {
-  registration: ServiceWorkerRegistration;
-  subscription: PushSubscription;
-}): Promise<string | null> {
-  const goneDeviceToken: string = JSON.stringify(data.subscription);
-
-  const subscription: PushSubscription = await replacePushSubscription({
-    pushManager: data.registration.pushManager,
-    subscription: data.subscription,
-    vapidPublicKey: VAPID_PUBLIC_KEY,
-  });
-
-  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-    await API.post<JSONObject>({
-      url: URL.fromString(APP_API_URL.toString()).addRoute(
-        "/user-push/subscription-change",
-      ),
-      data: {
-        oldDeviceToken: goneDeviceToken,
-        newDeviceToken: JSON.stringify(subscription),
-      },
-    });
-
-  if (response.isFailure()) {
-    return API.getFriendlyMessage(response);
-  }
-
-  // No device took the new subscription: the one found still receives nothing.
-  if (
-    !((response as HTTPResponse<JSONObject>).data["devicesUpdated"] as number)
-  ) {
-    return SUBSCRIPTION_NOT_RENEWED_MESSAGE;
-  }
-
-  return null;
-}
-
-/*
- * What stops this browser from being registered, known before anything is
- * asked of the person: a server without push keys, an insecure page, a
- * browser without push, an iPhone that has not added OneUptime to its Home
- * Screen. Permission is asked for, and answered, on Register Device.
- */
-function getProblemBeforeAsking(): BrowserPushProblem | null {
-  return getBrowserPushProblem({
-    environment: readBrowserPushEnvironment(window),
-    vapidPublicKey: VAPID_PUBLIC_KEY,
-  });
-}
-
 const Push: () => JSX.Element = (): ReactElement => {
   const projectId: string | undefined =
     ProjectUtil.getCurrentProjectId()?.toString();
+
+  /*
+   * How the server offers the mobile app (Admin Dashboard > Settings > Help
+   * and Support, #10866): OneUptime's stores, a page of its own, or not at
+   * all - then the card offers no way to it.
+   */
+  const mobileAppOffer: MobileAppOffer | null =
+    getMobileAppOffer(useHelpAndSupport());
 
   const [showRegisterDeviceModal, setShowRegisterDeviceModal] =
     useState<boolean>(false);
@@ -291,6 +236,31 @@ const Push: () => JSX.Element = (): ReactElement => {
 
   const translator: Translator = useTranslator();
 
+  /*
+   * What a test that went out says. A phone with critical alerts off is
+   * told how to turn them on, and a phone sent a critical alert where to
+   * look if it did not ring through: those stay a dialog, with something to
+   * act on. Any other device - a browser - is told in the corner: it was a
+   * dialog whose one button only closed it (#9120).
+   */
+  const sayTestSent: (device: ShownPushDevice) => void = (
+    device: ShownPushDevice,
+  ): void => {
+    if (
+      canOfferCriticalAlertStepsAfterTest(device) ||
+      canOfferDidNotRingHintAfterTest(device)
+    ) {
+      setTestedDevice(device);
+      return;
+    }
+
+    Toast.success(
+      translator.translateText("Test Notification Sent") ||
+        "Test Notification Sent",
+      { description: getTestNotificationSentDescription(translator, device) },
+    );
+  };
+
   const toShownDevice: (item: UserPush) => ShownPushDevice = (
     item: UserPush,
   ): ShownPushDevice => {
@@ -322,7 +292,11 @@ const Push: () => JSX.Element = (): ReactElement => {
   const openRegisterDeviceModal: () => void = (): void => {
     const problem: BrowserPushProblem | null = getProblemBeforeAsking();
 
-    setError(problem ? BROWSER_PUSH_PROBLEM_MESSAGES[problem] : "");
+    setError(
+      problem
+        ? getBrowserPushProblemMessage(problem, mobileAppOffer !== null)
+        : "",
+    );
     setShowRegisterDeviceModal(true);
   };
 
@@ -344,95 +318,31 @@ const Push: () => JSX.Element = (): ReactElement => {
     const problem: BrowserPushProblem | null = getProblemBeforeAsking();
 
     if (problem) {
-      setError(BROWSER_PUSH_PROBLEM_MESSAGES[problem]);
+      setError(getBrowserPushProblemMessage(problem, mobileAppOffer !== null));
       return;
     }
 
     setIsLoading(true);
 
     try {
-      // First, while this is still the person's click: browsers only prompt then.
-      await askForNotificationPermission(window.Notification);
-
-      const registration: ServiceWorkerRegistration =
-        await getServiceWorkerRegistration(
-          window.navigator.serviceWorker,
-          DASHBOARD_SERVICE_WORKER_URL,
-        );
-
-      await waitForActiveServiceWorker(registration);
-
-      const subscription: PushSubscription = await getPushSubscription({
-        pushManager: registration.pushManager,
-        vapidPublicKey: VAPID_PUBLIC_KEY,
+      // Straight from the click: browsers only prompt then.
+      const registered: RegisteredBrowser = await registerThisBrowserForPush({
+        projectId: ProjectUtil.getCurrentProjectId()!.toString(),
+        deviceName: name,
       });
 
-      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-        await API.post<JSONObject>({
-          url: URL.fromString(APP_API_URL.toString()).addRoute(
-            "/user-push/register",
-          ),
-          data: {
-            // A string: the ObjectID itself is written as { _type, value }.
-            projectId: ProjectUtil.getCurrentProjectId()!.toString(),
-            deviceToken: JSON.stringify(subscription),
-            deviceType: PushDeviceType.Web,
-            deviceName: name,
-          },
-        });
-
-      if (response.isFailure()) {
-        setError(API.getFriendlyMessage(response));
-        return;
-      }
-
-      const result: JSONObject = (response as HTTPResponse<JSONObject>).data;
-      const deviceId: string = result["deviceId"]
-        ? result["deviceId"].toString()
-        : "";
-      let alreadyRegistered: boolean = result["alreadyRegistered"] === true;
-
-      /*
-       * Registered already, but the device no longer receives notifications:
-       * the push service stopped accepting the subscription this browser
-       * still holds. Registering it again as it is would change nothing.
-       */
-      if (alreadyRegistered && result["isVerified"] === false) {
-        const renewalError: string | null = await renewGoneSubscription({
-          registration: registration,
-          subscription: subscription,
-        });
-
-        if (renewalError) {
-          setError(renewalError);
-          return;
-        }
-
-        alreadyRegistered = false;
-      }
-
-      // So the worker can renew the subscription when the browser replaces it.
-      sendPushConfigurationToServiceWorker({
-        registration: registration,
-        vapidPublicKey: VAPID_PUBLIC_KEY,
-      });
-
-      if (deviceId) {
-        setThisBrowserDeviceId({ projectId: projectId, deviceId: deviceId });
-        setThisBrowserDeviceIdInState(deviceId);
+      if (registered.deviceId) {
+        setThisBrowserDeviceIdInState(registered.deviceId);
       }
 
       setShowRegisterDeviceModal(false);
       setTestNotificationError("");
-      setRegisteredBrowser({
-        deviceId: deviceId,
-        alreadyRegistered: alreadyRegistered,
-      });
+      setRegisteredBrowser(registered);
       setRefreshToggle(ObjectID.generate().toString());
     } catch (err: unknown) {
       setError(
         err instanceof BrowserPushError
-          ? err.message
+          ? getBrowserPushProblemMessage(err.problem, mobileAppOffer !== null)
           : API.getFriendlyMessage(err),
       );
     } finally {
@@ -497,7 +407,7 @@ const Push: () => JSX.Element = (): ReactElement => {
       }
 
       setRegisteredBrowser(null);
-      setTestedDevice({
+      sayTestSent({
         deviceName: deviceName,
         platform: PushDevicePlatform.Browser,
         isCriticalAlertEnabled: false,
@@ -581,7 +491,7 @@ const Push: () => JSX.Element = (): ReactElement => {
                 answer: result.isCriticalAlert,
               });
 
-              setTestedDevice({
+              sayTestSent({
                 ...listed,
                 isCriticalAlertEnabled: isCriticalAlert,
               });
@@ -604,8 +514,13 @@ const Push: () => JSX.Element = (): ReactElement => {
         isCreateable={false} // We use custom registration flow
         cardProps={{
           title: "Push Notification Devices",
-          description:
-            "Phones signed in to the OneUptime On-Call app, and browsers you register here, get push notifications for this project.",
+          /*
+           * Where the server's admins took the mobile app away (Help and
+           * Support, #10866), the card names browsers only.
+           */
+          description: mobileAppOffer
+            ? "Phones signed in to the OneUptime On-Call app, and browsers you register here, get push notifications for this project."
+            : "Browsers you register here get push notifications for this project.",
           buttons: [
             {
               title: "Register Device",
@@ -626,17 +541,20 @@ const Push: () => JSX.Element = (): ReactElement => {
         emptyState={{
           title: "No devices yet",
           icon: IconProp.DevicePhoneMobile,
-          actions: [
-            {
-              title: "Get the mobile app",
-              icon: IconProp.DevicePhoneMobile,
-              style: TableEmptyStateActionStyle.Link,
-              dataTestId: "push-devices-empty-get-app",
-              onClick: () => {
-                showGetTheAppSteps();
-              },
-            },
-          ],
+          // No way to an app the server's admins took away (#10866).
+          actions: mobileAppOffer
+            ? [
+                {
+                  title: "Get the mobile app",
+                  icon: IconProp.DevicePhoneMobile,
+                  style: TableEmptyStateActionStyle.Link,
+                  dataTestId: "push-devices-empty-get-app",
+                  onClick: () => {
+                    showGetTheAppSteps();
+                  },
+                },
+              ]
+            : [],
         }}
         formFields={[]} // No manual form fields since we auto-detect everything
         showRefreshButton={true}
@@ -767,10 +685,15 @@ const Push: () => JSX.Element = (): ReactElement => {
               const state: CriticalAlertDeviceState =
                 getCriticalAlertDeviceState(item);
 
+              /*
+               * A browser's way to critical alerts is the app on a phone:
+               * not offered where the server's admins took it away (#10866).
+               */
               const canShowSteps: boolean =
                 state === CriticalAlertDeviceState.Off ||
                 (state === CriticalAlertDeviceState.NotAvailable &&
-                  !isPhoneListedRef.current);
+                  !isPhoneListedRef.current &&
+                  mobileAppOffer !== null);
 
               return (
                 <PushDeviceCriticalAlertStatus
@@ -846,6 +769,15 @@ const Push: () => JSX.Element = (): ReactElement => {
           closeButtonText="Close"
           isLoading={isSendingTestNotification}
           error={testNotificationError || undefined}
+          /*
+           * What failed is the Send Test Notification the person pressed, as its
+           * button names it: the title names no action (#7680).
+           */
+          errorWhatFailed={getDialogWhatFailed(
+            translator,
+            translator.translateText("Send Test Notification") ||
+              "Send Test Notification",
+          )}
           onClose={() => {
             setRegisteredBrowser(null);
             setTestNotificationError("");
@@ -862,8 +794,8 @@ const Push: () => JSX.Element = (): ReactElement => {
        * A phone with critical alerts off is told to turn them on, so the
        * dialog leads there - to that phone's steps - rather than leaving the
        * advice with nowhere to go. A phone sent a critical test is told where
-       * to look if it did not ring through. Any other device's dialog only
-       * closes.
+       * to look if it did not ring through. Any other device is told in a
+       * toast (sayTestSent).
        */}
       {testedDevice ? (
         <ConfirmModal

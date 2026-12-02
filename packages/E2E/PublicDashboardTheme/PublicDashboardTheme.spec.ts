@@ -7,6 +7,7 @@ import {
   TestInfo,
 } from "@playwright/test";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * A public dashboard's theme, in a real browser, on the real public
@@ -370,7 +371,36 @@ const lightBoxes: (page: Page) => Promise<Array<string>> = async (
 const lowContrastTexts: (page: Page) => Promise<Array<string>> = async (
   page: Page,
 ): Promise<Array<string>> => {
-  return page.evaluate((): Array<string> => {
+  return page.evaluate(async (): Promise<Array<string>> => {
+    /*
+     * Read once no colour is changing, as the visitor reads the page. Its
+     * styles are made in the browser, by the Tailwind script, a moment after
+     * the elements they style, and a Button fades its colours in
+     * (transition-colors, 150 ms). So a button drawn before its styles
+     * arrived fades from the colour it inherited to its own: in the light
+     * theme, from black to its white, through greys too faint on its indigo.
+     * The wait and the reading are one script, so no fade can start between
+     * them.
+     */
+    const isFading: () => boolean = (): boolean => {
+      return document.getAnimations().some((animation: Animation): boolean => {
+        const timing: ComputedEffectTiming | undefined =
+          animation.effect?.getComputedTiming();
+
+        return (
+          animation.playState === "running" && timing?.iterations !== Infinity
+        );
+      });
+    };
+
+    while (isFading()) {
+      await new Promise<void>((resolve: () => void) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+    }
+
     const RGB: RegExp =
       /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/;
     const parse: (value: string) => Array<number> | null = (
@@ -1528,7 +1558,10 @@ test.describe("the page at a phone's width", () => {
     /*
      * Each chart's plot: the tallest surface a chart widget - the widgets
      * that offer "Drag to zoom" - draws its series on. A value's sparkline
-     * is a surface too, and short on purpose.
+     * is a surface too, and short on purpose. A phone never shows the hint
+     * (7c7d1c2dcb5: no finger drags), so a chart widget is found by the
+     * hint it holds, not by its words: a widget's own, or the shared one a
+     * metric chart's title row draws.
      */
     const plotHeights: Array<number> = await page.evaluate(
       (): Array<number> => {
@@ -1538,7 +1571,11 @@ test.describe("the page at a phone's width", () => {
           ),
         )
           .filter((widget: HTMLElement): boolean => {
-            return widget.innerText.indexOf("Drag to zoom") >= 0;
+            return (
+              widget.querySelector(
+                '[data-testid="dashboard-widget-zoom-hint"], [data-testid="time-range-zoom-hint"]',
+              ) !== null
+            );
           })
           .map((widget: HTMLElement): number => {
             return Math.max(
@@ -1685,11 +1722,10 @@ test.describe("the page at a phone's width", () => {
 
     expect(clipped).toEqual({ width: false, height: false });
 
-    const titleBox: { y: number; height: number } =
-      (await title.boundingBox())!;
-    const toolbarBox: { y: number } = (await page
-      .getByTestId("public-dashboard-toolbar")
-      .boundingBox())!;
+    const [titleBox, toolbarBox] = (await boxesInOneFrame([
+      title,
+      page.getByTestId("public-dashboard-toolbar"),
+    ])) as [FrameBox, FrameBox];
 
     expect(toolbarBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   });
@@ -1701,12 +1737,10 @@ test.describe("the page at a phone's width", () => {
 
     await openDashboard(page, "light");
 
-    const titleBox: { y: number; height: number } = (await page
-      .getByRole("heading", { level: 1, name: "Acme Production" })
-      .boundingBox())!;
-    const toolbarBox: { y: number; height: number } = (await page
-      .getByTestId("public-dashboard-toolbar")
-      .boundingBox())!;
+    const [titleBox, toolbarBox] = (await boxesInOneFrame([
+      page.getByRole("heading", { level: 1, name: "Acme Production" }),
+      page.getByTestId("public-dashboard-toolbar"),
+    ])) as [FrameBox, FrameBox];
 
     // The toolbar's middle is level with the title's row.
     const toolbarMiddle: number = toolbarBox.y + toolbarBox.height / 2;

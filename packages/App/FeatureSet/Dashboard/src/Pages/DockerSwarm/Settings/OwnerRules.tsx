@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getOwnerRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,29 +12,14 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DockerSwarmClusterOwnerRule from "Common/Models/DatabaseModels/DockerSwarmClusterOwnerRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
-const dockerSwarmClusterOwnerDocumentation: string = `
-### How Docker Swarm Cluster Owner Rules Work
-
-Docker Swarm Cluster Owner Rules add owner users and teams to a Docker Swarm cluster automatically when it matches your criteria — without anyone having to remember to assign owners.
-
-### Match Criteria
-
-A rule matches a Docker Swarm cluster only when **all** specified criteria pass. Empty criteria are skipped.
-
-- **Docker Swarm Cluster Labels** — any-of (M2M)
-- **Name / Description Pattern** — case-insensitive regex
-
-### Action
-
-When a rule matches, every user and team listed on the rule is added as an owner. Already-assigned owners are not duplicated. If \`Notify Owners\` is enabled (default), added owners are notified. Multiple matching rules all fire — the union of their owners ends up assigned.
-`;
+const dockerSwarmClusterOwnerDocumentation: string = getOwnerRuleHelpMarkdown({
+  nouns: { singular: "Docker Swarm cluster", plural: "Docker Swarm clusters" },
+});
 
 const DockerSwarmClusterOwnerRulesPage: FunctionComponent<
   RuleSettingsPageProps
@@ -97,11 +84,7 @@ const DockerSwarmClusterOwnerRulesPage: FunctionComponent<
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: DockerSwarmClusterOwnerRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

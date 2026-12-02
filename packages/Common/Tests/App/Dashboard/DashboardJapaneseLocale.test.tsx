@@ -38,6 +38,7 @@ import {
   goTo,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
 
 /*
  * The Dashboard in Japanese, read from the real locale files.
@@ -78,7 +79,7 @@ const PRODUCTS_MENU_JAPANESE: Array<[string, string]> = [
   ["navbar.items.securityEventsTitle", "セキュリティイベント"],
   [
     "navbar.items.securityEventsDescription",
-    "オブザーバビリティデータと相関付けた SIEM シグナル。",
+    "セキュリティイベントから脅威を検出し、ケースとして対応して、レスポンスを自動化します。",
   ],
   ["navbar.items.networkTitle", "ネットワーク"],
   [
@@ -139,7 +140,7 @@ const MODEL_NAMES_JAPANESE: Array<[string, string]> = [
     "ステータスページの履歴チャートのバーの色",
   ],
   ["Log Drop Filter", "ログ破棄フィルター"],
-  ["Telemetry Ingestion Key", "テレメトリ取り込みキー"],
+  ["Ingestion Key", "取り込みキー"],
   ["Workspace User Auth Token", "ワークスペースのユーザー認証トークン"],
 ];
 
@@ -264,6 +265,13 @@ afterAll(() => {
   setViewportWidth(ORIGINAL_WIDTH);
 });
 
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests are about its words, so that read is
+ * left unanswered: refused at once, and the menu lists every product.
+ */
+refuseRequestsTo(["/project-products"]);
+
 describe("the products menu in Japanese", () => {
   test("names and describes the products in Japanese", () => {
     render(withJapanese(<DashboardNavbar show={true} />));
@@ -304,7 +312,7 @@ describe("the products menu in Japanese", () => {
     expect(within(menu).queryByText("Security Events")).toBeNull();
     expect(
       within(menu).queryByText(
-        "SIEM signals correlated with your observability data.",
+        "Detect threats in your security events, work them as cases, and automate your response.",
       ),
     ).toBeNull();
     expect(
@@ -388,13 +396,13 @@ describe("counts in Japanese", () => {
         { one: "{{count}} minute", other: "{{count}} minutes" },
         1,
       ),
-    ).toBe("1 分");
+    ).toBe("1\u00A0分");
     expect(
       translator.translatePlural(
         { one: "{{count}} minute", other: "{{count}} minutes" },
         1500,
       ),
-    ).toBe("1,500 分");
+    ).toBe("1,500\u00A0分");
   });
 });
 

@@ -22,6 +22,12 @@ export function getUsersBreadcrumbs(path: string): Array<Link> | undefined {
       "View User",
       "Teams",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS, [
+      "Project",
+      "Users",
+      "View User",
+      "Effective Permissions",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_VIEW_NOTIFICATION_RULES, [
       "Project",
       "Users",
@@ -44,7 +50,7 @@ export function getUsersBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Users",
       "View User",
-      "On-Call Rules",
+      "How to Reach Me",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.USER_VIEW_CUSTOM_FIELDS, [
       "Project",

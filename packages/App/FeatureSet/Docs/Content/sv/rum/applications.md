@@ -1,6 +1,6 @@
 # Hantera applikationer
 
-OneUptime skapar en RUM-applikation första gången telemetrin från din app kommer in. Den här sidan täcker det du hanterar därifrån: applikationens namn, etiketter och ägare, hur länge dess data lagras, arkivering, vem som kan se den och aviseringar.
+OneUptime skapar en RUM-applikation första gången telemetrin från din app kommer in. Den här sidan täcker det du hanterar därifrån: applikationens namn, etiketter och ägare, hur länge dess data lagras, arkivering, vem som kan se den och larm.
 
 :::cards
 - [Så skapas en applikation](#så-skapas-en-applikation): Känns igen på sitt `service.name` och skapas med sin första batch.
@@ -23,7 +23,7 @@ flowchart TB
 ```
 
 - `service.name` är applikationens identitet och jämförs utan skillnad på stora och små bokstäver: `Storefront-Web` och `storefront-web` är en enda applikation.
-- Ett nytt `service.name` startar en ny applikation. Den gamla behåller sin historik och går över till **Frånkopplad**, den nya börjar tom, och de två slås aldrig ihop.
+- Ett nytt `service.name` startar en ny applikation. Den gamla behåller sin historik och visar **Ingen trafik nyligen** när dess data upphör, den nya börjar tom, och de två slås aldrig ihop.
 - Använd ett `service.name` per app, inte ett per miljö. Skilj miljöer åt med en etikett som `oneuptime.label.env=production`, så att de delar en applikation och en historik.
 
 ### Byt namn på en applikation
@@ -52,13 +52,19 @@ Sedan öppnas dess installationsguide av sig själv, med appnamnet som kodsnutte
 
 Om projektet redan har en applikation med det `service.name`, upptäckt, tillagd tidigare eller arkiverad, säger formuläret det i stället för att skapa en till.
 
-## Anslutningsstatus
+## Status
 
-En applikation visar **Ansluten** medan telemetri kommer in och **Frånkopplad** efter 15 minuter utan någon. Både OpenTelemetry-telemetri och trafik från sessionsuppspelning räknas.
+En applikations **Status** säger om dess data kommer in, och när du håller muspekaren över den, vad den betyder. Både OpenTelemetry-telemetri och trafik från sessionsuppspelning räknas.
+
+| Status | Vad det betyder |
+| --- | --- |
+| **Tar emot data** | Telemetri har kommit in under de senaste 15 minuterna. |
+| **Ingen trafik nyligen** | Telemetri har kommit in tidigare, men ingen under de senaste 15 minuterna. En app skickar bara data medan folk använder den, så det här är normalt när ingen gör det, till exempel på natten. |
+| **Väntar på data** | Inget har kommit in ännu: applikationen lades till för hand, och dess app har inte skickat något. Dess **Översikt** visar hur du konfigurerar den. |
 
 **Senast sedd** uppdateras med några minuters mellanrum i stället för vid varje batch, så den kan ligga upp till ungefär fem minuter efter den verkliga trafiken, och de 15 minuterna ger utrymme för det. Tid då OneUptime självt låg nere eller höll på att hinna ikapp sin intagningskö räknas inte.
 
-**Frånkopplad** är inte ett fel i sig: ett internt verktyg utan besökare på natten är verkligen frånkopplat. Om folk använder appen kan du läsa [RUM-felsökning](/docs/rum/troubleshooting).
+**Ingen trafik nyligen** är inget fel. Om folk använder appen just nu visar applikationens **Översikt** vad du ska kontrollera, och [RUM-felsökning](/docs/rum/troubleshooting) går igenom varje kontroll.
 
 ## Etiketter
 
@@ -139,7 +145,7 @@ För att radera en persons data i stället för en hel applikation skickar du in
 
 ## Behörigheter
 
-Alla med projektets Viewer-roll kan se RUM-applikationer och deras telemetri. Sessionsuppspelning hålls utanför den rollen med avsikt: att lista inspelningar, titta på en och läsa vem som tittade på den är separata behörigheter. Projektägare och administratörer har alla. Behörighetsväljarna visar varje behörighet med dess titel, här visad i kursiv stil.
+Alla med projektets Tittare-roll kan se RUM-applikationer och deras telemetri. Sessionsuppspelning hålls utanför den rollen med avsikt: att lista inspelningar, titta på en och läsa vem som tittade på den är separata behörigheter. Projektägare och Projektadministratörer har alla. Behörighetsväljarna visar varje behörighet med dess titel, här visad i kursiv stil.
 
 | Behörighet | Låter en medlem |
 | --- | --- |
@@ -155,21 +161,23 @@ Alla med projektets Viewer-roll kan se RUM-applikationer och deras telemetri. Se
 
 En användbar uppdelning: ge en supporttekniker `ReadRumApplication` och `ReadRumSessionReplay`. Hen kan då se vilka sessioner som hade fel utan att se någons skärm eller veta vem användaren var. Ge `ReadRumSessionReplayPayload` bara till de personer som behöver det; medlemmar med `ReadRumSessionReplayAudit` ser då varje visning på applikationens sida **Åtkomstlogg för uppspelningar**. [Vem kan titta på en inspelning](/docs/telemetry/session-replay#vem-kan-titta-på-en-inspelning) visar vad varje behörighet låser upp i sessionslistan och spelaren.
 
-## Aviseringar på RUM-data
+## Larm på RUM-data
 
-RUM-telemetri är vanliga loggar, mätvärden och spår, så det finns ingen separat RUM-övervakning: de vanliga övervakningarna fungerar med den. Det snabbaste sättet att komma igång är applikationens sida **Rekommendationer**, som erbjuder övervakningar som redan är avgränsade till applikationen:
+RUM-telemetri är vanliga loggar, mätvärden och spår, så det finns ingen separat RUM-övervakning: de vanliga övervakningarna fungerar med den. Det snabbaste sättet att komma igång är applikationens sida **Rekommendationer**, som erbjuder övervakningar som redan är avgränsade till applikationen, de som passar en webbapp eller en mobilapp:
 
 | Grupp | Rekommendationer |
 | --- | --- |
-| Core Web Vitals | Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint och Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
-| Fel | Failed User Operations och Unhandled Browser Exceptions. |
-| Sessionsuppspelning | De fyra [aviseringarna för lagringsbudgeten](/docs/telemetry/session-replay#aviseringar-för-lagringsbudgeten), som varnar innan projektets dagliga gräns eller applikationens månadsbudget är förbrukad. De erbjuds så snart applikationen har spelat in en uppspelning, och månadsparet när den också har en månadsbudget. |
+| Core Web Vitals | För en webbapp: Poor Largest Contentful Paint, Poor Interaction to Next Paint, Poor Cumulative Layout Shift, Slow First Contentful Paint och Slow Time to First Byte. Se [Core Web Vitals](/docs/rum/web-vitals). |
+| Fel | App Crashes och App Not Responding (ANR) för en mobilapp, och deras frekvenser, App Crash Rate och App ANR Rate, för en app med hundratals sessioner i timmen, och Daily Crash Rate och Daily ANR Rate, andelen av en dags installationer som kraschade eller frös; Failed User Operations för båda, och Unhandled Browser Exceptions för en webbapp. |
+| Prestanda | För en mobilapp: Slow Cold Start, när en kallstart tar 5 sekunder eller mer, vilket Android vitals räknar som överdrivet, och Frozen Frames, när en bildruta tar längre än 700 ms att rita. |
+| Tillgänglighet | För en mobilapp: App Stopped Reporting, när appen inte skickar några spans på 30 minuter, och Device Stopped Reporting, när en av dess enheter inte skickar några på en timme efter att ha skickat några den senaste veckan. |
+| Sessionsuppspelning | De fyra [larmen för lagringsbudgeten](/docs/telemetry/session-replay#larm-för-lagringsbudgeten), som varnar innan projektets dagliga gräns eller applikationens månadsbudget är förbrukad. De erbjuds så snart applikationen har spelat in en uppspelning, och månadsparet när den också har en månadsbudget. |
 
 För att skapa en egen övervakning väljer du den som läser signalen:
 
 - [Metrikövervakning](/docs/monitor/metrics-monitor): en Core Web Vital, eller något annat mätvärde som din app skickar.
-- [Spårningsövervakning](/docs/monitor/traces-monitor): felfrekvens eller latens på klientsidan.
-- [Loggövervakning](/docs/monitor/logs-monitor): ett mönster i webbläsarloggar.
+- [Spårningsövervakning](/docs/monitor/traces-monitor): felfrekvens eller latens på klientsidan, eller appstarter som är långsammare än en varaktighet du anger.
+- [Loggövervakning](/docs/monitor/logs-monitor): ett mönster i webbläsarloggar, eller en mobilapps händelser `app.crash`, `device.anr` och `app.jank`.
 - [Undantagsövervakning](/docs/monitor/exceptions-monitor): nya eller snabbt ökande undantag på klientsidan.
 
 Avgränsa övervakningen du skapar till applikationen, så att en backend-tjänst med en liknande signatur inte utlöser den.
@@ -180,5 +188,5 @@ Avgränsa övervakningen du skapar till applikationen, så att en backend-tjäns
 - [Sessionsuppspelning](/docs/telemetry/session-replay): Spela in vad användarna såg, med egen policy och lagring.
 - [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules): De två regelformulären, steg för steg.
 - [Köra regler på befintliga resurser](/docs/configuration/run-rules-now): Tillämpa en ny regel på de applikationer du redan har.
-- [RUM-felsökning](/docs/rum/troubleshooting): När en applikation saknas, är tom eller visar Frånkopplad.
+- [RUM-felsökning](/docs/rum/troubleshooting): När en applikation saknas eller är tom, eller inte har någon trafik nyligen medan folk använder den.
 :::

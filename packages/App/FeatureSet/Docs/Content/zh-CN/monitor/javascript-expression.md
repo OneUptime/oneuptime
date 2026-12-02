@@ -1,6 +1,6 @@
 # JavaScript 表达式
 
-**JavaScript Expression** 条件筛选器用一行 JavaScript 而不是固定的比较来判断监视器的条件是否满足。当内置筛选器无法表达条件时使用它——例如 JSON 响应深处的某个字段、两个值之间的比较，或用 `&&` 和 `||` 组合的多项检查。
+**JavaScript 表达式** 条件筛选器用一行 JavaScript 而不是固定的比较来判断监视器的条件是否满足。当内置筛选器无法表达条件时使用它——例如 JSON 响应深处的某个字段、两个值之间的比较，或用 `&&` 和 `||` 组合的多项检查。
 
 :::cards
 - [工作原理](#工作原理): 先填入占位符，再运行表达式。
@@ -24,16 +24,16 @@ flowchart TB
 
 由于占位符以文本形式替换，`{{responseBody.item}}` 会变成原始值。字符串必须用引号括起来才是 JavaScript 字符串；数字或布尔值则不需要——参见 [引号规则](#引号规则)。表达式在 OneUptime 服务器上的隔离沙箱中运行。
 
-## 添加 JavaScript Expression 筛选器
+## 添加 JavaScript 表达式筛选器
 
 :::steps
 ### 打开条件
 
-在监视器上打开 **配置 → 标准** 并点击 **编辑监控条件**，或者使用 **创建监视器** 的 **标准** 步骤。在您要修改的条件中操作，或者点击 **添加条件** 新建一个。
+在监视器上打开 **配置 → 标准** 并点击 **编辑条件**，或者使用 **创建监视器** 的 **标准** 步骤。在您要修改的条件中操作，或者点击 **添加条件** 新建一个。
 
 ### 添加筛选器
 
-在 **过滤器** 下点击 **添加过滤器**，将其 **过滤器类型** 设为 **JavaScript Expression**。**过滤条件** 为 **Evaluates To True**。
+在 **过滤器** 下点击 **添加过滤器**，将其 **过滤器类型** 设为 **JavaScript 表达式**。**过滤条件** 为 **计算结果为真**。
 
 ### 编写表达式
 
@@ -46,7 +46,7 @@ flowchart TB
 
 ## 各监视器类型的变量
 
-JavaScript 表达式适用于 Website、API、Incoming Request、Incoming Email、SQL Query 和 Database Health 监视器。
+JavaScript 表达式适用于 Website、API、传入请求、传入邮件、SQL 查询 和 数据库健康状况 监视器。
 
 ### 网站和 API 监视器
 
@@ -163,7 +163,7 @@ JavaScript 表达式适用于 Website、API、Incoming Request、Incoming Email�
 ## 后续步骤
 
 :::cards
-- [事件与告警模板](/docs/monitor/incident-alert-templating): 在事件标题和描述中使用相同的占位符。
+- [事件与警报模板](/docs/monitor/incident-alert-templating): 在事件标题和描述中使用相同的占位符。
 - [API 监控](/docs/monitor/api-monitor): 检查 HTTP 端点及其响应。
 - [入站请求监控](/docs/monitor/incoming-request-monitor): 评估其他系统发送给您的请求。
 :::

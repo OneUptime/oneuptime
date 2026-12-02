@@ -34,7 +34,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import getLabelsFormField from "../../Utils/Form/LabelsFormField";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useFirstRecordWatch, {
   FirstRecordWatch,
 } from "../../Components/Infrastructure/UseFirstRecordWatch";
@@ -55,6 +55,9 @@ import useShowcaseCreateForm, {
 } from "../../Components/ResourceShowcase/UseShowcaseCreateForm";
 import DATABASE_SHOWCASE from "../../Components/DatabaseServer/DatabaseShowcase";
 import DatabaseAddedModal from "../../Components/DatabaseServer/DatabaseAddedModal";
+import FleetBaselineAlertsBanner from "../../Components/Recommendations/FleetBaselineAlertsBanner";
+import FleetAlertPolicyBuilder from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import DatabaseServerSummaryStrip from "../../Components/DatabaseServer/DatabaseServerSummaryStrip";
 import DatabaseRunsOnLink from "../../Components/DatabaseServer/DatabaseRunsOnLink";
 import DatabaseLastSeenCell from "../../Components/DatabaseServer/DatabaseLastSeenCell";
@@ -67,7 +70,7 @@ import {
 } from "./Utils/DatabaseHealthPresentation";
 import useDatabaseWideTable from "./Utils/useDatabaseWideTable";
 import OneUptimeDate from "Common/Types/Date";
-import { computeDatabaseServerIdsForEngineMetricsStatuses } from "./Utils/DatabaseEngineMetricsFilter";
+import { buildDatabaseEngineMetricsStatusFilter } from "./Utils/DatabaseEngineMetricsFilter";
 import { isDatabaseFleetSummaryStale } from "./Utils/DatabaseServerSummary";
 import {
   DATABASE_SERVER_ADDRESS_DESCRIPTION,
@@ -140,6 +143,10 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
     id: ObjectID;
     name: string;
   } | null>(null);
+  // First supported engine seen in the table, for project-level fleet baseline alerts (#11672).
+  const [detectedEngine, setDetectedEngine] = useState<string | undefined>(
+    undefined,
+  );
   // When the strip last counted; it counts when it mounts with the page.
   const summaryRefreshedAtRef: React.MutableRefObject<number> = useRef<number>(
     Date.now(),
@@ -235,7 +242,8 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * connected (none ever did). The last two differ by collectorLastSeenAt,
        * not by the status column — a never-connected row stores no status
        * (NULL), and one written before the column's default was dropped
-       * reads "disconnected" — so the chip resolves row ids.
+       * reads "disconnected" — so each status is a group of conditions on
+       * both, which the server answers in the list's own query (#11211).
        */
       key: "otelCollectorStatus",
       label: "Engine Metrics",
@@ -243,15 +251,7 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
       isMultiSelect: true,
       options: engineMetricsStatusOptions,
       supportedOperators: ["is", "is_not"],
-      computeMatchingResourceIds: (
-        projectId: ObjectID,
-        values: Array<string>,
-      ): Promise<Array<string>> => {
-        return computeDatabaseServerIdsForEngineMetricsStatuses(
-          projectId,
-          values,
-        );
-      },
+      toFilterGroups: buildDatabaseEngineMetricsStatusFilter,
     },
   ];
 
@@ -283,7 +283,7 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
   }
 
   if (firstRecordWatch.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   // Every row's readings are judged against one moment (DatabaseHealth).
@@ -298,9 +298,23 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
        * whose engine metrics stopped (DatabaseHealth).
        */}
       {(firstRecordWatch.count ?? 0) > 0 ? (
-        <DatabaseFleetAttentionCard
-          refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
-        />
+        <Fragment>
+          <DatabaseFleetAttentionCard
+            refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
+          />
+          {detectedEngine ? (
+            <FleetBaselineAlertsBanner
+              resourceType={MonitorRecommendationResourceType.DatabaseServer}
+              resourceContext={{
+                databaseEngine: detectedEngine,
+                databaseEngineMetricsReported: true,
+              }}
+              refreshToken={`${firstRecordWatch.refreshToken}-${summaryRefreshToken}`}
+            />
+          ) : (
+            <></>
+          )}
+        </Fragment>
       ) : (
         <></>
       )}
@@ -333,6 +347,24 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
         }}
         onFetchSuccess={(data: Array<DatabaseServer>) => {
           onResourcesFetched(data);
+          const supportedEngine: string | undefined = data.find(
+            (row: DatabaseServer): boolean => {
+              return Boolean(
+                row.dbSystem &&
+                  FleetAlertPolicyBuilder.getBaselineRecommendations({
+                    resourceType:
+                      MonitorRecommendationResourceType.DatabaseServer,
+                    context: {
+                      databaseEngine: row.dbSystem,
+                      databaseEngineMetricsReported: true,
+                    },
+                  }).length > 0,
+              );
+            },
+          )?.dbSystem;
+          if (supportedEngine && supportedEngine !== detectedEngine) {
+            setDetectedEngine(supportedEngine);
+          }
           if (
             isDatabaseFleetSummaryStale({
               lastRefreshedAt: summaryRefreshedAtRef.current,
@@ -545,7 +577,7 @@ const Databases: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     to={route}
                     className="text-sm font-medium text-gray-900 break-words hover:underline"
                   >
-                    {(item.name as string) || "—"}
+                    {(item.name as string) || <TableEmptyValue />}
                   </AppLink>
                   {/*
                    * One line, cut with an ellipsis (full on hover): wrapped

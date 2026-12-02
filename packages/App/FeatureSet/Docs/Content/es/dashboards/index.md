@@ -1,6 +1,6 @@
 # Visión general de los paneles
 
-Un panel es una página de widgets que tú mismo organizas: gráficos de tus métricas, registros y trazas, listas de incidentes, alertas y monitores, tus SLO y tu infraestructura, e incluso datos de sistemas ajenos a OneUptime. Crea uno para la pantalla de guardia, la revisión matinal de un equipo o una página para tus clientes, y compártelo con tu proyecto o con cualquiera que tenga el enlace.
+Un panel es una página de widgets que tú mismo organizas: gráficos de tus métricas, registros y trazas, listas de incidentes, alertas y monitores, tus SLO y tu infraestructura, e incluso datos de sistemas ajenos a OneUptime. Crea uno para la pantalla de guardia, la revisión matinal de un equipo o una página para tus clientes, y compártelo con tu proyecto o con cualquiera que tenga el enlace. Para elegir entre un panel, un panel público y una página de estado, consulta [¿Cuál uso?](/docs/introduction/which-one#panel-panel-público-o-página-de-estado).
 
 :::cards
 - [Cómo funciona un panel](#cómo-funciona-un-panel): De dónde vienen sus datos y quién lo ve.
@@ -59,12 +59,14 @@ Al abrir un panel, su propio menú lateral tiene estas páginas. Todas las secci
 | **Panel** | El propio panel. Léelo, o edítalo desde su menú **⋯**. |
 | **Vista general** | Su nombre, su descripción y sus etiquetas. |
 | **Uso compartido** | Quién puede verlo, su enlace público y una lista de IP permitidas en Más ajustes. |
-| **Propietarios** | Los usuarios y equipos a los que pertenece. |
 | **Marca** | Título de la página, descripción, logotipo, tema y favicon del panel público. |
 | **Dominios personalizados** | Alojar el panel público en tu propio dominio. |
+| **Usuarios privados** | Las personas que pueden iniciar sesión en el enlace público, cuando solo quienes inician sesión pueden verlo. |
+| **Inicio de sesión único** | Los proveedores SAML y OpenID Connect con los que inician sesión, y **Requerir SSO para iniciar sesión**. |
 | **Ajustes** | Duplicar, exportar o archivar el panel. |
+| **Propietarios** | Los usuarios y equipos a los que pertenece. |
 | **Registros de auditoría** | Cada cambio hecho en el panel, y quién lo hizo. |
-| **Eliminar** | Eliminar el panel para siempre. |
+| **Eliminar panel** | Eliminar el panel para siempre. |
 
 ## Crear tu primer panel
 
@@ -103,4 +105,5 @@ El objetivo: una página para el servicio de checkout, con su latencia, su tasa 
 - [Widgets del panel](/docs/dashboards/widgets): Cada widget, y cuál elegir.
 - [Variables y filtros del panel](/docs/dashboards/variables): Un panel para cada servicio, host o cliente.
 - [Compartir y paneles públicos](/docs/dashboards/sharing): Enlaces públicos, contraseñas, listas de IP permitidas y dominios personalizados.
+- [Importar desde Grafana y Datadog](/docs/dashboards/import): Trae un panel, o las reglas de alerta, que creaste en Grafana o Datadog.
 :::

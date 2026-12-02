@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#in-every-language
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -61,7 +62,6 @@ const SHARED_FILES: ReadonlyArray<string> = [
   "Components/Service/ServiceElement.tsx",
   "Components/Span/SpanStatusElement.tsx",
   "Components/Telemetry/TelemetrySavedViewsControl.tsx",
-  "Components/TelemetryService/TelemetryServiceElement.tsx",
 ];
 
 const TRACE_DETAIL_FOLDER: string = "Components/Traces/TraceDetail/";

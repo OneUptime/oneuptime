@@ -1,4 +1,5 @@
 import Project from "./Project";
+import SecurityAutomaticResponsePolicy from "./SecurityAutomaticResponsePolicy";
 import SecurityCase from "./SecurityCase";
 import SecurityPlaybook from "./SecurityPlaybook";
 import User from "./User";
@@ -14,6 +15,7 @@ import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -75,6 +77,14 @@ const engineColumnAccess: {
   read: readPermissions,
   update: [],
 };
+
+/*
+ * What a relation reads of a run - its case and playbook, its name, what
+ * started it, its status and times - follows the run's own read
+ * (RelationReaders.ColumnReaders). A block names the run that made it
+ * (#10338), and every reader of the block reads that relation, so a custom
+ * role that reads blocks is told which run it was and nothing of the run.
+ */
 
 @EnableDocumentation()
 @EnableAuditLog({
@@ -198,6 +208,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Security Case ID",
     description: "ID of the case the playbook runs on.",
   })
@@ -244,6 +255,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Security Playbook ID",
     description: "ID of the playbook being run.",
   })
@@ -259,6 +271,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.ShortText,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Playbook Name",
     description:
       "The playbook's name when the run started, kept if the playbook is renamed or deleted.",
@@ -276,9 +289,10 @@ export default class SecurityPlaybookRun extends BaseModel {
     allowedValues: Object.values(SecurityPlaybookTrigger),
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Trigger",
     description:
-      "What started the run: Case Opened, Detection Added, or Manual for a person.",
+      "What started the run: Case Opened, Detection Added, Manual for a person, or Automatic Response for an automatic response policy's block.",
   })
   @Column({
     nullable: true,
@@ -324,6 +338,53 @@ export default class SecurityPlaybookRun extends BaseModel {
   })
   public triggeredByUserId?: ObjectID = undefined;
 
+  /*
+   * The automatic response policy that started the run (#10350): its block
+   * is a one-step run of the engine, as a person's block from a case is,
+   * with nobody's approval to wait for because the project turned the
+   * policy on.
+   */
+  @ColumnAccessControl(engineColumnAccess)
+  @TableColumn({
+    manyToOneRelationColumn: "securityAutomaticResponsePolicyId",
+    computed: true,
+    type: TableColumnType.Entity,
+    modelType: SecurityAutomaticResponsePolicy,
+    title: "Automatic Response Policy",
+    description:
+      "The automatic response policy that started the run, for a block a policy made.",
+  })
+  @ManyToOne(
+    () => {
+      return SecurityAutomaticResponsePolicy;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "securityAutomaticResponsePolicyId" })
+  public securityAutomaticResponsePolicy?: SecurityAutomaticResponsePolicy =
+    undefined;
+
+  @ColumnAccessControl(engineColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Automatic Response Policy ID",
+    description: "ID of the automatic response policy that started the run.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public securityAutomaticResponsePolicyId?: ObjectID = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: readPermissions,
@@ -334,6 +395,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     allowedValues: Object.values(SecurityPlaybookRunStatus),
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Status",
     description:
       "Queued, Running, Waiting for Approval, Succeeded, Failed or Cancelled. Set it to Cancelled to stop a run that has not finished.",
@@ -413,6 +475,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Started At",
     description: "When the run started its first step.",
   })
@@ -427,6 +490,7 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Completed At",
     description: "When the run finished, failed or was cancelled.",
   })
@@ -491,47 +555,4 @@ export default class SecurityPlaybookRun extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Unused: runs are not deleted.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "Unused: runs are not deleted.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

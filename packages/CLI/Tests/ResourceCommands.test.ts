@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { ResourceInfo } from "../Types/CLITypes";
 import { buildProgram } from "../Program";
 import * as ConfigManager from "../Core/ConfigManager";
+import * as InteractivePrompt from "../Utils/InteractivePrompt";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -396,6 +397,73 @@ describe("ResourceCommands", () => {
         }
       });
 
+      /*
+       * A create leaves out what only OneUptime writes - as a copy of a
+       * record read before carries it - and names it in its answer's
+       * X-OneUptime-Fields-Left-Out header (#10136): the CLI says so on
+       * standard error, and prints the record alone on standard output.
+       */
+      it("says which fields the create left out, on standard error, and prints only the record", async () => {
+        const errorSpy: jest.SpyInstance = jest
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        mockExecuteApiRequest.mockImplementation(
+          async (opts: ApiRequestOptions): Promise<unknown> => {
+            opts.onAnswerHeaders?.({
+              "content-type": "application/json",
+              "x-oneuptime-fields-left-out": "createdByUserId, lastRollupAt",
+            });
+            return { _id: "new-123", name: "Copied" };
+          },
+        );
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "create",
+          "--data",
+          '{"name":"Copied","createdByUserId":"u1","lastRollupAt":"2026-11-19T10:00:00.000Z"}',
+        ]);
+
+        expect(process.exit).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "OneUptime left out createdByUserId and lastRollupAt: only OneUptime writes them, so the new record has OneUptime's values.",
+          ),
+        );
+        for (const call of consoleLogSpy.mock.calls) {
+          expect(String(call[0])).not.toContain("OneUptime left out");
+        }
+      });
+
+      it("says nothing more when the create left nothing out", async () => {
+        const errorSpy: jest.SpyInstance = jest
+          .spyOn(console, "error")
+          .mockImplementation(() => {});
+        mockExecuteApiRequest.mockImplementation(
+          async (opts: ApiRequestOptions): Promise<unknown> => {
+            opts.onAnswerHeaders?.({ "content-type": "application/json" });
+            return { _id: "new-123" };
+          },
+        );
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "create",
+          "--data",
+          '{"name":"New Incident"}',
+        ]);
+
+        for (const call of errorSpy.mock.calls) {
+          expect(String(call[0])).not.toContain("OneUptime left out");
+        }
+      });
+
       it("should error when neither --data nor --file is provided", async () => {
         const program: Command = createProgramWithResources();
         await program.parseAsync(["node", "test", "incident", "create"]);
@@ -459,7 +527,67 @@ describe("ResourceCommands", () => {
     });
 
     describe("delete subcommand", () => {
-      it("should call API with delete operation and id", async () => {
+      it("should call API with delete operation and id when --force is passed", async () => {
+        mockExecuteApiRequest.mockResolvedValue({});
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "--force",
+        ]);
+
+        expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
+        const opts: ApiRequestOptions = mockExecuteApiRequest.mock.calls[0][0];
+        expect(opts.operation).toBe("delete");
+        expect(opts.id).toBe("abc-123");
+      });
+
+      it("should accept -y / --yes as an alias for --force", async () => {
+        mockExecuteApiRequest.mockResolvedValue({});
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "-y",
+        ]);
+
+        expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
+        expect(mockExecuteApiRequest.mock.calls[0][0].operation).toBe("delete");
+      });
+
+      it("refuses destructive delete in non-interactive mode without --force or --yes", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(process.exit).toHaveBeenCalledWith(1);
+      });
+
+      it("prompts interactively and deletes when confirmed", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        const confirmSpy: jest.SpyInstance = jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(true);
         mockExecuteApiRequest.mockResolvedValue({});
 
         const program: Command = createProgramWithResources();
@@ -471,10 +599,57 @@ describe("ResourceCommands", () => {
           "abc-123",
         ]);
 
+        expect(confirmSpy).toHaveBeenCalledWith(
+          "Delete Incident abc-123? This cannot be undone.",
+        );
         expect(mockExecuteApiRequest).toHaveBeenCalledTimes(1);
-        const opts: ApiRequestOptions = mockExecuteApiRequest.mock.calls[0][0];
-        expect(opts.operation).toBe("delete");
-        expect(opts.id).toBe("abc-123");
+      });
+
+      it("cancels cleanly without calling the API when interactive confirmation is declined", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(process.exit).not.toHaveBeenCalled();
+      });
+
+      it("returns cancelled JSON when interactive confirmation is declined with --json", async () => {
+        jest
+          .spyOn(InteractivePrompt, "isInteractiveTerminal")
+          .mockReturnValue(true);
+        jest
+          .spyOn(InteractivePrompt, "confirmAction")
+          .mockResolvedValueOnce(false);
+
+        const program: Command = createProgramWithResources();
+        await program.parseAsync([
+          "node",
+          "test",
+          "incident",
+          "delete",
+          "abc-123",
+          "--json",
+        ]);
+
+        expect(mockExecuteApiRequest).not.toHaveBeenCalled();
+        expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual({
+          _id: "abc-123",
+          deleted: false,
+          cancelled: true,
+        });
       });
 
       it("should handle API errors", async () => {
@@ -487,6 +662,7 @@ describe("ResourceCommands", () => {
           "incident",
           "delete",
           "abc-123",
+          "--force",
         ]);
 
         expect(process.exit).toHaveBeenCalled();

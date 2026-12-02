@@ -58,7 +58,7 @@ Gebruik de manier waarop uw account zich aanmeldt:
 - **Sign in with SSO**, als uw organisatie single sign-on gebruikt. Kies uw provider, of voer uw zakelijke e-mailadres in en tik op **Continue**. Een beveiligde browser opent, en u bent terug in de app zodra u bent aangemeld.
 - **Sign in with a passkey**, zodra u er een in het dashboard hebt toegevoegd: zie [Een passkey toevoegen](/docs/introduction/your-account#een-passkey-toevoegen). Uw browser opent om hem te bevestigen en brengt u daarna terug.
 
-Met tweestapsverificatie aan voert u de zescijferige code uit uw authenticator-app in, of een van uw back-upcodes. Een beveiligingssleutel kan in de app niet worden gebruikt. Vereist uw beheerder tweestapsverificatie en hebt u die nog niet ingesteld, dan stelt de app eerst samen met u een authenticator-app in.
+Met tweefactorauthenticatie aan voert u de zescijferige code uit uw authenticator-app in, of een van uw back-upcodes. Een beveiligingssleutel kan in de app niet worden gebruikt. Vereist uw beheerder tweefactorauthenticatie en hebt u die nog niet ingesteld, dan stelt de app eerst samen met u een authenticator-app in.
 
 ### Meldingen toestaan
 Wanneer Android vraagt of OneUptime On-Call meldingen mag sturen, tikt u op **Toestaan**. Android 13 en nieuwer vragen het; oudere versies staan ze toe zolang u ze niet uitschakelt.
@@ -67,6 +67,8 @@ De app registreert de telefoon daarna in elk van uw projecten. Elk project toont
 :::
 
 De app toont één project tegelijk: tik bovenaan een scherm op de naam van het project om te wisselen. Een project dat single sign-on vereist, staat onder **Settings → Manage Projects** als **SSO Required** tot u daar op **Authenticate with SSO** tikt.
+
+Bij een nieuwe installatie opent de app daarna één keer **Get Ready for On-Call**: drie stappen zodat een oproep de telefoon bereikt, ook 's nachts met Niet storen aan. Sta meldingen toe, tik op **Turn On Critical Alerts**, daarna op **Send Test Page**, en bevestig de testoproep vanuit de melding. **Not Now** sluit het scherm, en **Settings → Get Ready for On-Call** opent het op elk moment opnieuw. Moet toegang tot Niet storen in de Android-instellingen worden toegestaan, dan worden kritieke meldingen ingeschakeld zodra u terugkeert naar de app.
 
 ## Controleren dat oproepen de telefoon bereiken
 
@@ -78,7 +80,7 @@ Open in het dashboard **Gebruikersinstellingen → Meldingsmethoden** en het tab
 Klik op **Testmelding** in de rij van de telefoon. Er komt een melding op de telefoon; tik erop om de app te openen.
 :::
 
-Uw bereikbaarheidsregels bepalen welke oproepen naar de telefoon gaan, en hoe snel: zie **Gebruikersinstellingen → Bereikbaarheidsregels**. Een nieuwe telefoon krijgt dezelfde standaardregels als elke andere methode die u toevoegt.
+Uw bereikbaarheidsregels bepalen welke oproepen naar de telefoon gaan, en hoe snel: zie **Gebruikersinstellingen → Hoe ik bereikbaar ben**. Een nieuwe telefoon krijgt dezelfde standaardregels als elke andere methode die u toevoegt.
 
 ## Door de stille modus heen klinken
 
@@ -121,12 +123,12 @@ OneUptime stuurt dienstoproepen met hoge prioriteit, die Android ook bezorgt aan
 
 ## De app vergrendelen
 
-Schakel in de app onder **Settings** de schakelaar **Biometrics Login** in, en de app vraagt bij elke start om uw vingerafdruk, uw gezicht of de schermvergrendeling van de telefoon. De schakelaar verschijnt zodra de telefoon ontgrendelen met vingerafdruk of gezicht heeft ingesteld. **Appearance**, op hetzelfde scherm, kiest het lichte of donkere uiterlijk, of volgt de telefoon.
+Schakel in de app onder **Settings** de schakelaar **Biometric Unlock** in, en de app vraagt bij elke start om uw vingerafdruk, uw gezicht of de schermvergrendeling van de telefoon. De schakelaar verschijnt zodra de telefoon ontgrendelen met vingerafdruk of gezicht heeft ingesteld. **Appearance**, op hetzelfde scherm, kiest het lichte of donkere uiterlijk, of volgt de telefoon.
 
 ## Bijwerken, afmelden of verwijderen
 
 - **Bijwerken.** Google Play werkt de app bij. Installeer bij de APK de nieuwste eroverheen. De versie van de app staat onderaan het scherm **Settings**.
-- **Afmelden.** **Settings → Log Out** meldt u af en haalt de telefoon in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt hij terug met de standaardregels.
+- **Afmelden.** **Settings → Sign Out** meldt u af en haalt de telefoon in elk project uit uw pushapparaten, samen met zijn bereikbaarheidsregels. Meldt u zich weer aan, dan komt hij terug met de standaardregels.
 - **Verwijderen.** Verwijder de app zoals elke andere. Was u nog aangemeld, dan blijft de telefoon in uw lijst tot een push ernaar mislukt: OneUptime markeert hem dan als **Ontvangt geen meldingen**. Verwijder die vermelding met **Verwijderen**: installeert u de app opnieuw en meldt u zich aan, dan wordt de telefoon als nieuwe vermelding toegevoegd, met de standaardregels.
 
 ## Probleemoplossing
@@ -139,7 +141,7 @@ De app kon `https://<your-oneuptime>/api/status` niet bereiken. Controleer het a
 - Controleer in de Android-instellingen of meldingen voor de app aanstaan, en of Niet storen uit is of kritieke meldingen aan zijn.
 - Controleer of de telefoon onder **Pushmeldingen** staat in **Gebruikersinstellingen → Meldingsmethoden**, en stuur hem een **Testmelding**.
 - Is de telefoon gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld. Die registreert de telefoon opnieuw; zie [Wanneer een telefoon zich opnieuw moet registreren](/docs/mobile-desktop-apps/faq-troubleshooting#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
-- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Bereikbaarheidsregels**.
+- Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 - Controleer bij een zelf gehost OneUptime of uw server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).
 :::
 
@@ -151,7 +153,7 @@ Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat
 OneUptime On-Call staat al op de telefoon vanuit een andere bron, zoals Google Play, en Android installeert de ene niet over de andere. Verwijder de app, installeer de APK en meld u opnieuw aan.
 :::
 
-:::details Geen schakelaar Biometrics Login
+:::details Geen schakelaar Biometric Unlock
 De schakelaar verschijnt zodra ontgrendelen met vingerafdruk of gezicht is ingesteld in de Android-instellingen.
 :::
 

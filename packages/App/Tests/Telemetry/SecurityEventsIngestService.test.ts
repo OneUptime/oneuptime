@@ -104,6 +104,11 @@ import SecurityEventService from "Common/Server/Services/SecurityEventService";
 import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import SecurityEventsIngestService from "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService";
 import SecurityEventsQueueService from "../../FeatureSet/Telemetry/Services/Queue/SecurityEventsQueueService";
+import SecurityEventConnection from "Common/Models/DatabaseModels/SecurityEventConnection";
+import PushedConnectionAlerts from "Common/Server/Utils/SecurityEvent/Connectors/PushedConnectionAlerts";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import SecurityEventConnectorProvider from "Common/Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
+import NormalizedSecurityEvent from "Common/Types/SecurityEvent/NormalizedSecurityEvent";
 
 type MockedFn = jest.Mock;
 
@@ -278,6 +283,21 @@ describe("SecurityEventsIngestService.extractEventsFromBody — accepted body sh
     expect(extractEvents("just a string")).toEqual([]);
     expect(extractEvents(42)).toEqual([]);
   });
+
+  /*
+   * #10795: the route hands on a gzip body of no JSON type, and protobuf,
+   * as their bytes. Their numbered keys made them one event of the bytes,
+   * stored as { type: "Buffer", data: [...] }, behind a 200.
+   */
+  test("bytes hold no events: a Buffer or a Uint8Array, as a gzip body of no JSON type and protobuf arrive", () => {
+    const lines: Buffer = Buffer.from(
+      `${JSON.stringify({ message: "one", src_ip: "192.0.2.1" })}\n`,
+    );
+
+    expect(extractEvents(lines)).toEqual([]);
+    expect(extractEvents(new Uint8Array(lines))).toEqual([]);
+    expect(extractEvents(Buffer.alloc(0))).toEqual([]);
+  });
 });
 
 describe("SecurityEventsIngestService.ingestSecurityEvents — HTTP handler", () => {
@@ -331,6 +351,37 @@ describe("SecurityEventsIngestService.ingestSecurityEvents — HTTP handler", ()
     expect((nextMock.mock.calls[0]![0] as BadRequestException).message).toMatch(
       /No security events found/,
     );
+    expect(getSendEmptySuccessMock()).not.toHaveBeenCalled();
+    expect(addJobSpy).not.toHaveBeenCalled();
+  });
+
+  test("a body of bytes fails with BadRequestException, as one with no events, before anything is sent or enqueued", async () => {
+    for (const body of [
+      Buffer.from("op=login acct=root res=failed\n"),
+      new Uint8Array([0x0a, 0x10, 0x01]),
+    ]) {
+      nextMock.mockClear();
+
+      const req: ExpressRequest = makeIngestRequest({
+        projectId: PROJECT_ID,
+        body: body,
+      });
+
+      await SecurityEventsIngestService.ingestSecurityEvents(
+        req,
+        res,
+        nextMock as unknown as NextFunction,
+      );
+
+      expect(nextMock).toHaveBeenCalledTimes(1);
+      expect(nextMock.mock.calls[0]![0]).toBeInstanceOf(BadRequestException);
+      expect(
+        (nextMock.mock.calls[0]![0] as BadRequestException).message,
+      ).toMatch(/No security events found/);
+      // Left as it arrived: nothing made of it.
+      expect(req.body).toBe(body);
+    }
+
     expect(getSendEmptySuccessMock()).not.toHaveBeenCalled();
     expect(addJobSpy).not.toHaveBeenCalled();
   });
@@ -545,5 +596,319 @@ describe("SecurityEventsIngestService.processSecurityEventsFromQueue — queue w
     ).rejects.toThrow(
       /Failed to flush security events to ClickHouse: clickhouse down/,
     );
+  });
+});
+
+/*
+ * Alerts a product sends through its connection (#11158): CrowdSec's
+ * notification plugin names the connection in the address it posts to
+ * (?connection=<id>), or in a header. The handler refuses, before anything
+ * is queued, a connection this project has none of, and hands the worker
+ * the connection with CrowdSec's format; the worker keeps the alerts
+ * through the connection (PushedConnectionAlerts), and as plain events
+ * when the connection was deleted in between.
+ */
+describe("SecurityEventsIngestService — alerts sent through a connection (#11158)", () => {
+  const CONNECTION_ID: string = "cccccccc-cccc-4ccc-8ccc-000000000001";
+  let addJobSpy: jest.SpyInstance;
+  let findConnectionSpy: jest.SpyInstance;
+  let receiveSpy: jest.SpyInstance;
+  let nextMock: MockedFn;
+  const res: ExpressResponse = {} as unknown as ExpressResponse;
+
+  // What CrowdSec's http plugin posts: a list of its alerts.
+  function crowdsecAlert(): JSONObject {
+    return {
+      uuid: "5d6c1f7a-2b3e-4c8d-9e0f-1a2b3c4d5e6f",
+      scenario: "crowdsecurity/ssh-bf",
+      scenario_hash:
+        "4441dcff07020f6690d998b7101e642359ba405c2abb83565bbbdcee36de280f",
+      scenario_version: "0.1",
+      message:
+        "Ip 192.0.2.7 performed 'crowdsecurity/ssh-bf' (6 events over 2s)",
+      events_count: 6,
+      capacity: 5,
+      leakspeed: "10s",
+      start_at: EVENT_TIME_ISO,
+      stop_at: EVENT_TIME_ISO,
+      source: { ip: "192.0.2.7", scope: "Ip", value: "192.0.2.7" },
+      decisions: [
+        {
+          duration: "4h",
+          origin: "crowdsec",
+          scenario: "crowdsecurity/ssh-bf",
+          scope: "Ip",
+          type: "ban",
+          value: "192.0.2.7",
+        },
+      ],
+      events: [],
+    };
+  }
+
+  function crowdsecConnection(): SecurityEventConnection {
+    const connection: SecurityEventConnection = new SecurityEventConnection();
+    connection._id = CONNECTION_ID;
+    connection.projectId = PROJECT_ID;
+    connection.provider = SecurityEventConnectorProvider.CrowdSec;
+    connection.isEnabled = true;
+    return connection;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    PushedConnectionAlerts.clearCache();
+    addJobSpy = jest
+      .spyOn(SecurityEventsQueueService, "addSecurityEventsIngestJob")
+      .mockResolvedValue(undefined);
+    findConnectionSpy = jest
+      .spyOn(PushedConnectionAlerts, "findConnection")
+      .mockResolvedValue(crowdsecConnection());
+    receiveSpy = jest
+      .spyOn(PushedConnectionAlerts, "receive")
+      .mockResolvedValue({
+        received: 1,
+        duplicates: 0,
+        stored: 1,
+        detections: 1,
+        casesOpened: 1,
+      });
+    nextMock = jest.fn();
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(FROZEN_NOW);
+    jest
+      .spyOn(OTelIngestService, "telemetryServiceFromName")
+      .mockResolvedValue(SERVICE_METADATA);
+    jest
+      .spyOn(TelemetryFanInWriter, "submit")
+      .mockResolvedValue({ flushed: Promise.resolve() });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("?connection= names the connection: the worker is handed it, with CrowdSec's format, and the 200 goes out", async () => {
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: [crowdsecAlert()],
+      query: { connection: CONNECTION_ID },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(nextMock).not.toHaveBeenCalled();
+    expect(findConnectionSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      connectionId: CONNECTION_ID,
+    });
+    expect(req.body).toEqual({
+      events: [crowdsecAlert()],
+      format: "crowdsec",
+      connectionId: CONNECTION_ID,
+    });
+    expect(getSendEmptySuccessMock()).toHaveBeenCalledWith(req, res);
+    expect(addJobSpy).toHaveBeenCalledWith(req);
+  });
+
+  test("the x-oneuptime-security-connection header names it as well", async () => {
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: [crowdsecAlert()],
+      headers: { "x-oneuptime-security-connection": CONNECTION_ID },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(findConnectionSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      connectionId: CONNECTION_ID,
+    });
+    expect((req.body as JSONObject)["connectionId"]).toBe(CONNECTION_ID);
+  });
+
+  test("a format the address names wins over the connection's own", async () => {
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: [crowdsecAlert()],
+      query: { connection: CONNECTION_ID, format: "generic" },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect((req.body as JSONObject)["format"]).toBe("generic");
+  });
+
+  test("a connection this project has none of is refused, with what to do, before anything is queued", async () => {
+    findConnectionSpy.mockRejectedValue(
+      new BadDataException(
+        "This project has no connection of that ID that receives alerts. Copy the address from the connection's Send alerts, under Security Events > Connections.",
+      ),
+    );
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: [crowdsecAlert()],
+      query: { connection: CONNECTION_ID },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(nextMock).toHaveBeenCalledTimes(1);
+    expect(nextMock.mock.calls[0]![0]).toBeInstanceOf(BadDataException);
+    expect(getSendEmptySuccessMock()).not.toHaveBeenCalled();
+    expect(addJobSpy).not.toHaveBeenCalled();
+  });
+
+  test("no connection named: the alerts are plain events, and no connection is looked up", async () => {
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: [crowdsecAlert()],
+      query: { format: "crowdsec" },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(findConnectionSpy).not.toHaveBeenCalled();
+    expect(req.body).toEqual({ events: [crowdsecAlert()], format: "crowdsec" });
+  });
+
+  test("the worker keeps a connection's alerts through it, read as CrowdSec's", async () => {
+    await SecurityEventsIngestService.processSecurityEventsFromQueue(
+      makeQueueRequest({
+        events: [crowdsecAlert()],
+        format: "crowdsec",
+        connectionId: CONNECTION_ID,
+      }),
+    );
+
+    expect(receiveSpy).toHaveBeenCalledTimes(1);
+
+    const handed: {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    } = receiveSpy.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    };
+
+    expect(handed.projectId).toBe(PROJECT_ID);
+    expect(handed.connection.id?.toString()).toBe(CONNECTION_ID);
+    expect(
+      handed.events.map((event: NormalizedSecurityEvent): string => {
+        return event.eventUid;
+      }),
+    ).toEqual(["crowdsec:5d6c1f7a-2b3e-4c8d-9e0f-1a2b3c4d5e6f"]);
+    expect(handed.events[0]!.classUid).toBe(2004);
+    // Kept through the connection, not written a second time here.
+    expect(getSubmitMock()).not.toHaveBeenCalled();
+  });
+
+  test("a connection deleted since the request was taken: the alerts are kept as events", async () => {
+    findConnectionSpy.mockRejectedValue(
+      new BadDataException("This project has no connection of that ID."),
+    );
+
+    await SecurityEventsIngestService.processSecurityEventsFromQueue(
+      makeQueueRequest({
+        events: [crowdsecAlert()],
+        format: "crowdsec",
+        connectionId: CONNECTION_ID,
+      }),
+    );
+
+    expect(receiveSpy).not.toHaveBeenCalled();
+    expect(getSubmitMock()).toHaveBeenCalledTimes(1);
+    expect(getSubmittedRows()[0]!["eventUid"]).toBe(
+      "crowdsec:5d6c1f7a-2b3e-4c8d-9e0f-1a2b3c4d5e6f",
+    );
+  });
+
+  test("?connection= for a NeuVector connection defaults the format to neuvector and hands normalized events to PushedConnectionAlerts", async () => {
+    const neuVectorConn: SecurityEventConnection =
+      new SecurityEventConnection();
+    neuVectorConn._id = CONNECTION_ID;
+    neuVectorConn.projectId = PROJECT_ID;
+    neuVectorConn.provider = SecurityEventConnectorProvider.NeuVector;
+    neuVectorConn.isEnabled = true;
+    findConnectionSpy.mockResolvedValue(neuVectorConn);
+
+    const payload: JSONObject = {
+      cluster: "prod-eu-1",
+      name: "Container.Suspicious.Process",
+      level: "Critical",
+      reported_at: EVENT_TIME_ISO,
+      host_name: "worker-01",
+      workload_id: "wl-001",
+      workload_name: "checkout-7d9f",
+      workload_domain: "payments",
+      proc_name: "nc",
+      message: "Reverse shell detected",
+    };
+
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: payload,
+      query: { connection: CONNECTION_ID },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(nextMock).not.toHaveBeenCalled();
+    expect(req.body).toEqual({
+      events: [payload],
+      format: "neuvector",
+      connectionId: CONNECTION_ID,
+    });
+    expect(getSendEmptySuccessMock()).toHaveBeenCalledWith(req, res);
+
+    await SecurityEventsIngestService.processSecurityEventsFromQueue(
+      makeQueueRequest({
+        events: [payload],
+        format: "neuvector",
+        connectionId: CONNECTION_ID,
+      }),
+    );
+
+    expect(receiveSpy).toHaveBeenCalledTimes(1);
+    const handed: {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    } = receiveSpy.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    };
+    expect(handed.connection.provider).toBe(
+      SecurityEventConnectorProvider.NeuVector,
+    );
+    expect(handed.events).toHaveLength(1);
+    expect(handed.events[0]!.classUid).toBe(2004);
+    expect(handed.events[0]!.principalHost).toBe("worker-01");
   });
 });

@@ -1,5 +1,9 @@
 import { SessionRotationReason } from "../../Utils/Rum/SessionIdentity";
 import { isSessionReplayStringMap } from "../../Utils/Rum/SessionReplayStringMap";
+import {
+  SessionReplayCustomSignalTrigger,
+  isSessionReplayCustomSignalTrigger,
+} from "./SessionReplayFrustrationSignals";
 
 /*
  * The rrweb type-5 custom events the recorder embeds in the payload
@@ -63,6 +67,12 @@ export interface SessionReplayCustomEventTagMap {
   readonly IdlePaused: "oneuptime.idle-paused";
   /* Input came back after an idle pause; capture resumed on a snapshot. */
   readonly IdleResumed: "oneuptime.idle-resumed";
+  /*
+   * One of the application's own signals happened (a click on an element,
+   * a page, a track() event or an error it named on its Frustration
+   * Signals page). Capped per chunk.
+   */
+  readonly CustomSignal: "oneuptime.signal";
 }
 
 export const SessionReplayCustomEventTag: SessionReplayCustomEventTagMap = {
@@ -83,6 +93,7 @@ export const SessionReplayCustomEventTag: SessionReplayCustomEventTagMap = {
   Tags: "oneuptime.tags",
   IdlePaused: "oneuptime.idle-paused",
   IdleResumed: "oneuptime.idle-resumed",
+  CustomSignal: "oneuptime.signal",
 };
 
 export type SessionReplayCustomEventTagValue =
@@ -112,7 +123,10 @@ export interface SessionReplayConsolePayload {
 
 export interface SessionReplayNetworkPayload {
   method: string;
-  /* Scrubbed: origin + path, no query, no fragment. */
+  /*
+   * Scrubbed: origin + path, no query, and no fragment but a hash
+   * router's route (UrlScrubber.scrub).
+   */
   url: string;
   /* 0 when the request never completed. */
   status: number;
@@ -356,6 +370,23 @@ export interface SessionReplayCustomDroppedPayload {
 }
 
 /*
+ * A signal of the application's own. Carries the signal's NAME, which the
+ * application chose, and never what it matched: not the error's text, not
+ * the page's address, not the element's content. isFrustration is whether
+ * it counted as frustration when it happened, so a later change to the
+ * signal does not rewrite what this recording says.
+ */
+export interface SessionReplayCustomSignalPayload {
+  name: string;
+  trigger: SessionReplayCustomSignalTrigger;
+  isFrustration: boolean;
+  atUnixMs: number;
+  /* Present for click signals. Viewport coordinates, never content. */
+  x?: number;
+  y?: number;
+}
+
+/*
  * Deliberately carries NO reference and NO traits: those ride on the chunk
  * meta under the identity ACL. The event only marks the moment identify()
  * was called so the rail can show "user identified here".
@@ -371,6 +402,12 @@ export interface SessionReplayTagsPayload {
 /* ---- Payloads introduced with the idle pause. ---- */
 
 /*
+ * Why capture paused, when it was not because nobody touched the page:
+ * "page", the page asked (OneUptimeReplay.pause(), issue #6834).
+ */
+export type SessionReplayPauseReason = "page";
+
+/*
  * The last thing in the stream before an idle pause. Nothing is recorded
  * between this and the next IdleResumed of the same tab - no DOM, no
  * requests, no console, no errors - so the player treats that stretch as
@@ -381,6 +418,13 @@ export interface SessionReplayIdlePausedPayload {
   idleSinceUnixMs: number;
   /* When capture stopped. */
   pausedAtUnixMs: number;
+  /*
+   * "page" when the page itself paused recording (OneUptimeReplay.pause(),
+   * issue #6834), where idleSinceUnixMs is the moment it asked. Absent for
+   * a pause because nobody touched the page, which is every pause an older
+   * recorder made.
+   */
+  reason?: SessionReplayPauseReason;
 }
 
 /*
@@ -392,6 +436,15 @@ export interface SessionReplayIdlePausedPayload {
 export interface SessionReplayIdleResumedPayload {
   pausedAtUnixMs: number;
   resumedAtUnixMs: number;
+  /*
+   * The reason the pause this ends gave on its IdlePaused marker, so the
+   * player can say whose pause it was from this marker alone (issue
+   * #7498): "page" when the page had paused recording. Absent after an
+   * idle pause, and on every resume a recorder from before the field
+   * wrote; the player then takes the reason from the paused marker with
+   * the same pausedAtUnixMs, once it has read it.
+   */
+  reason?: SessionReplayPauseReason;
 }
 
 /* ---- Type guards. Minimum required fields only; the rest is optional. ---- */
@@ -635,6 +688,19 @@ export function isSessionReplayCustomDroppedPayload(
   return isRecord(value) && isFiniteNumber(value["count"]);
 }
 
+export function isSessionReplayCustomSignalPayload(
+  value: unknown,
+): value is SessionReplayCustomSignalPayload {
+  return (
+    isRecord(value) &&
+    typeof value["name"] === "string" &&
+    value["name"].length > 0 &&
+    isSessionReplayCustomSignalTrigger(value["trigger"]) &&
+    typeof value["isFrustration"] === "boolean" &&
+    isFiniteNumber(value["atUnixMs"])
+  );
+}
+
 export function isSessionReplayIdentifyPayload(
   value: unknown,
 ): value is SessionReplayIdentifyPayload {
@@ -670,4 +736,18 @@ export function isSessionReplayIdleResumedPayload(
     isFiniteNumber(value["resumedAtUnixMs"]) &&
     value["resumedAtUnixMs"] >= value["pausedAtUnixMs"]
   );
+}
+
+/*
+ * The reason an idle-pause marker's payload gives, either edge: "page", or
+ * undefined for an idle pause, for a recorder from before the field, and
+ * for any value this player does not know (a newer recorder's), which it
+ * reads as the pause it has always drawn. Read apart from the guards
+ * above, so a marker whose stamps are malformed still says whose pause it
+ * was.
+ */
+export function readSessionReplayPauseReason(
+  value: unknown,
+): SessionReplayPauseReason | undefined {
+  return isRecord(value) && value["reason"] === "page" ? "page" : undefined;
 }

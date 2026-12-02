@@ -1,11 +1,12 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import ProxmoxResource from "Common/Models/DatabaseModels/ProxmoxResource";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { getRouteToPageAnchor } from "Common/UI/Utils/PageAnchor";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -16,6 +17,16 @@ import {
   summarizeProxmoxBackups,
 } from "../../Pages/Proxmox/Utils/ProxmoxPartFacts";
 import { PROXMOX_NOTIFICATIONS_STEP_ANCHOR } from "../../Pages/Proxmox/Utils/DocumentationMarkdown";
+import {
+  ProxmoxProblem,
+  ProxmoxRouteFor,
+  getProxmoxProblemItems,
+} from "../../Pages/Proxmox/Utils/ProxmoxHealth";
+import { METRIC_STALE_MS } from "../../Pages/Proxmox/Utils/ProxmoxResourceUtils";
+import { ResourceAttentionItem } from "../ResourcePart/ResourceAttention";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../ResourcePart/ResourceAttentionPill";
 
 /*
  * A cluster's backups on its Overview: how each guest's last backup went
@@ -39,6 +50,12 @@ export interface ComponentProps {
   setupRoute: Route;
   guestsRoute: Route;
   now: Date;
+  /*
+   * Each guest's own page, for the guests a count of what is wrong opens
+   * ("Last backup failed 2", "In no backup job 3"); without it they are
+   * listed, a step from nowhere.
+   */
+  routeFor?: ProxmoxRouteFor | undefined;
 }
 
 type StatTone = "positive" | "danger" | "warning" | "neutral";
@@ -53,9 +70,12 @@ const STAT_TONE_CLASS_NAMES: Record<StatTone, string> = {
 interface Stat {
   key: string;
   label: string;
-  value: string;
+  // None, and it draws the quiet dash (#8262).
+  value?: string | undefined;
   tone: StatTone;
   description: string;
+  // A count of what is wrong opens which guests, and why (#9594).
+  problem?: ResourceAttentionPillProps | undefined;
 }
 
 const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
@@ -79,6 +99,39 @@ const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
     return translator.formatNumber(count);
   };
 
+  /*
+   * The guests a count of what is wrong is about, with why and which node
+   * each is on - by the rules Needs attention lists them by.
+   */
+  const guestsOf: (problem: ProxmoxProblem) => Array<ResourceAttentionItem> = (
+    problem: ProxmoxProblem,
+  ): Array<ResourceAttentionItem> => {
+    return getProxmoxProblemItems({
+      rows: props.rows,
+      problem: problem,
+      routeFor:
+        props.routeFor ||
+        ((): undefined => {
+          return undefined;
+        }),
+      now: props.now,
+      staleMs: METRIC_STALE_MS,
+    });
+  };
+
+  // "3 guests", which opens them: the figure above says how many.
+  const guestsWords: (count: number) => string = (count: number): string => {
+    return translator.translatePlural(
+      { one: "{{count}} guest", other: "{{count}} guests" },
+      count,
+    );
+  };
+
+  const failedGuests: Array<ResourceAttentionItem> =
+    summary.failed > 0 ? guestsOf({ kind: "backupFailed" }) : [];
+  const guestsNotInJob: Array<ResourceAttentionItem> =
+    summary.notInJob > 0 ? guestsOf({ kind: "noBackupJob" }) : [];
+
   const stats: Array<Stat> = [];
 
   if (hasResults || hasNotifications) {
@@ -96,6 +149,28 @@ const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
         value: formatCount(summary.failed),
         tone: summary.failed > 0 ? "danger" : "neutral",
         description: PROXMOX_METRIC_DESCRIPTIONS.backupsLastFailed,
+        problem:
+          failedGuests.length > 0
+            ? {
+                testId: "proxmox-backups-card-failed-guests",
+                label: guestsWords(failedGuests.length),
+                tone: "danger",
+                hint: "Show which guests and why",
+                dialog: {
+                  title: translator.translatePlural(
+                    {
+                      one: "Last backup failed for {{count}} guest",
+                      other: "Last backup failed for {{count}} guests",
+                    },
+                    failedGuests.length,
+                  ),
+                  description: PROXMOX_METRIC_DESCRIPTIONS.backupsLastFailed,
+                  items: failedGuests,
+                  emptyMessage: "No guest's last backup failed now.",
+                  showKind: false,
+                },
+              }
+            : undefined,
       },
     );
   }
@@ -103,9 +178,31 @@ const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
   stats.push({
     key: "not-in-job",
     label: "In no backup job",
-    value: summary.coverageKnown > 0 ? formatCount(summary.notInJob) : "—",
+    value:
+      summary.coverageKnown > 0 ? formatCount(summary.notInJob) : undefined,
     tone: summary.notInJob > 0 ? "warning" : "neutral",
     description: PROXMOX_METRIC_DESCRIPTIONS.backupsNotInJob,
+    problem:
+      guestsNotInJob.length > 0
+        ? {
+            testId: "proxmox-backups-card-guests-not-in-job",
+            label: guestsWords(guestsNotInJob.length),
+            tone: "warning",
+            hint: "Show which guests and why",
+            dialog: {
+              title: translator.translatePlural(
+                {
+                  one: "{{count}} guest in no backup job",
+                  other: "{{count}} guests in no backup job",
+                },
+                guestsNotInJob.length,
+              ),
+              items: guestsNotInJob,
+              emptyMessage: "Every guest is in a backup job now.",
+              showKind: false,
+            },
+          }
+        : undefined,
   });
 
   if (hasResults) {
@@ -118,7 +215,7 @@ const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
             now: props.now,
             language: translator.language,
           })
-        : "—",
+        : undefined,
       tone: "neutral",
       description: PROXMOX_METRIC_DESCRIPTIONS.backupsNewest,
     });
@@ -154,15 +251,33 @@ const ProxmoxBackupsCard: FunctionComponent<ComponentProps> = (
                   data-key={stat.key}
                   className="min-w-0 rounded-lg border border-gray-200 p-3"
                 >
-                  <dt className="flex items-center gap-1 text-xs font-medium text-gray-500">
-                    <span>{tx(stat.label)}</span>
-                    <InfoTooltip label={stat.label} text={stat.description} />
+                  {/*
+                   * The (i) after the label's last word, on the line it
+                   * ends on (issue #7348).
+                   */}
+                  <dt className="text-xs font-medium text-gray-500">
+                    <WordsWithInfoTooltip
+                      text={tx(stat.label)}
+                      label={stat.label}
+                      description={stat.description}
+                    />
                   </dt>
                   <dd
                     className={`mt-1 text-xl font-semibold tabular-nums ${STAT_TONE_CLASS_NAMES[stat.tone]}`}
                   >
-                    {stat.value}
+                    {getFigure(stat.value)}
                   </dd>
+                  {/*
+                   * The guests it counts, a press away: which, and why.
+                   * Beside the (i), never inside it.
+                   */}
+                  {stat.problem ? (
+                    <dd className="mt-2">
+                      <ResourceAttentionPill {...stat.problem} />
+                    </dd>
+                  ) : (
+                    <></>
+                  )}
                 </div>
               );
             })}

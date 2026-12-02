@@ -44,8 +44,9 @@
  *    names the file that starts or loads it as an --entry-loader, whose
  *    computed loads and starts are then let through. An entry loader has to
  *    be a file the walk read that still loads or starts something by a
- *    computed name. The App's two (its Enterprise loader, and the external
- *    calendar's worker) are pinned here as they read today.
+ *    computed name. The App's three (its Enterprise loader, and what starts
+ *    the external calendar's worker and the names-and-addresses model's) are
+ *    pinned here as they read today.
  *  - The prune: only dependencies the walk never reached leave package.json,
  *    every other field stays, then `npm prune --omit=dev --offline` runs in
  *    the package, and it fails if npm removed anything the walk reached.
@@ -57,11 +58,13 @@
  *    checkout, and for the sidecar Ops Config Test's ingress-prune job, which
  *    installs them and sets RUN_REAL_SIDECAR_PRUNE_TESTS=1 so its walk fails
  *    rather than skips without them; the image build itself is the check
- *    everywhere else): the sidecar's and the Runner's walks read their files
- *    without a computed import, the App's finds computed loads and starts
- *    only in its two entry loaders, each reaches what it runs on and none of
- *    the Dashboard's packages, and every package any of them finds missing
- *    is one of the optional ones below.
+ *    everywhere else): the Runner's walk reads its files without a computed
+ *    import; the sidecar's and the App's find computed loads and starts only
+ *    in their entry loaders - for the sidecar, the one that starts the
+ *    names-and-addresses model's worker, which it reaches through Common's
+ *    DatabaseService - and reach ONNX Runtime only through that worker; each
+ *    reaches what it runs on and none of the Dashboard's packages, and every
+ *    package any of them finds missing is one of the optional ones below.
  *
  * ContainerImageHardening.test.js holds the Nginx, Runner and App Dockerfiles'
  * stages to the script (where it runs, and that only what it leaves ships),
@@ -867,6 +870,111 @@ describe("the walk, with require.resolve()", () => {
   });
 });
 
+/*
+ * sharp loads its native binary with require(`../src/build/Release/sharp-${
+ * platform}-${version}.node`), from a folder its prebuilt packages leave
+ * empty. esbuild makes such a template a file pattern, and a pattern that
+ * matches no file failed the whole walk, the App image's build with it. The
+ * walk now reads that package file's such require()s as computed loads - npm
+ * keeps the package's own dependencies (its prebuilt binaries) - and goes on
+ * through the rest of the file. The program's own computed loads still stop
+ * it.
+ */
+describe("the walk, with a package's computed file loads", () => {
+  function programWithNativePackage(extraFiles = {}) {
+    const root = temporaryDirectory("prune-native-");
+    writeTree(root, {
+      "app/Index.ts":
+        'import native from "native-lib";\nexport default native;\n',
+      "node_modules/native-lib/package.json": packageJson("native-lib", {
+        main: "dist/index.cjs",
+      }),
+      "node_modules/native-lib/dist/index.cjs": [
+        "const platform = process.platform;",
+        "let binding = null;",
+        "try {",
+        "  binding = require(`../build/Release/native-${platform}.node`);",
+        "} catch (error) {",
+        "  binding = null;",
+        "}",
+        'const helper = require("helper-dep");',
+        "module.exports = { binding, helper };",
+        "",
+      ].join("\n"),
+      "node_modules/helper-dep/package.json": packageJson("helper-dep"),
+      "node_modules/helper-dep/index.js": "module.exports = 1;\n",
+      ...extraFiles,
+    });
+    return root;
+  }
+
+  test("a package's template require() that matches no file is read as a computed load, and the walk goes on through that file", async () => {
+    const root = programWithNativePackage();
+    const walk = await walkImports({
+      entry: path.join(root, "app", "Index.ts"),
+      esbuild,
+    });
+
+    expect(relativeTo(root, walk.reached)).toEqual([
+      "node_modules/helper-dep",
+      "node_modules/native-lib",
+    ]);
+    expect(
+      walk.packageComputedLoads.map((file) => {
+        return path.relative(root, file);
+      }),
+    ).toEqual(["node_modules/native-lib/dist/index.cjs"]);
+    // The file on disk is read, never changed.
+    expect(
+      fs.readFileSync(
+        path.join(root, "node_modules", "native-lib", "dist", "index.cjs"),
+        "utf8",
+      ),
+    ).toContain("require(`../build/Release/native-${platform}.node`)");
+  });
+
+  test("a package's template require() that matches files is walked into them, as before", async () => {
+    const root = programWithNativePackage({
+      "app/Index.ts": 'import parts from "parts-lib";\nexport default parts;\n',
+      "node_modules/parts-lib/package.json": packageJson("parts-lib"),
+      "node_modules/parts-lib/index.js": [
+        'const name = process.env.PART || "a";',
+        "module.exports = require(`./parts/part-${name}.js`);",
+        "",
+      ].join("\n"),
+      "node_modules/parts-lib/parts/part-a.js":
+        'module.exports = require("other-dep");\n',
+      "node_modules/other-dep/package.json": packageJson("other-dep"),
+      "node_modules/other-dep/index.js": "module.exports = 2;\n",
+    });
+    const walk = await walkImports({
+      entry: path.join(root, "app", "Index.ts"),
+      esbuild,
+    });
+
+    expect(relativeTo(root, walk.reached)).toEqual([
+      "node_modules/other-dep",
+      "node_modules/parts-lib",
+    ]);
+    expect(walk.packageComputedLoads).toEqual([]);
+  });
+
+  test("the program's own template require() that matches no file still stops the walk", async () => {
+    // JavaScript, as the walk would read a package file: only where it is decides.
+    const root = programWithNativePackage({
+      "app/Index.js": [
+        "const name = process.platform;",
+        "module.exports = require(`./plugins/${name}.js`);",
+        "",
+      ].join("\n"),
+    });
+
+    await expect(
+      walkImports({ entry: path.join(root, "app", "Index.js"), esbuild }),
+    ).rejects.toThrow("Could not resolve");
+  });
+});
+
 describe("computed imports", () => {
   function computed(source, file = "Own.ts") {
     return computedImportsIn({ file, source, typescript });
@@ -1191,7 +1299,6 @@ describe("pruneUnreachablePackages", () => {
         gamma: "1.0.0",
         lazy: "1.0.0",
       },
-      devDependencies: { jest: "^30.0.0" },
     });
     expect(npm.calls).toEqual([
       {
@@ -1787,16 +1894,54 @@ describe("the App's entry loaders", () => {
     });
   }
 
-  test("the Enterprise loader requires ee/'s entry file, and nothing else, by a computed name", () => {
+  test("the Enterprise loader resolves and requires ee/'s entry file, and nothing else, by a computed name", () => {
     expect(computedIn("packages/App/Utils/EnterpriseLoader.ts")).toEqual([
+      "require.resolve(entry)",
       "require(entryFile)",
     ]);
     const source = fs.readFileSync(
       path.join(REPO_ROOT, "packages/App/Utils/EnterpriseLoader.ts"),
       "utf8",
     );
-    // The file it requires is one of ee/'s two entry candidates.
-    expect(source).toContain('path.join("Server", "Index.ts")');
+    /*
+     * Both name ee/'s entry, Server/Index, in one of the directories it
+     * searches: resolved as every module is (Index.js, compiled, in an image;
+     * Index.ts from the sources), and required only when it resolved to
+     * exactly that file.
+     */
+    expect(source).toContain(
+      'const ENTRY_FILE: string = path.join("Server", "Index");',
+    );
+    expect(source).toContain(
+      "const entry: string = path.join(directory, ENTRY_FILE);",
+    );
+    expect(source).toContain(
+      "if (entryFile !== `${entry}.js` && entryFile !== `${entry}.ts`) {",
+    );
+  });
+
+  test("the names-and-addresses model starts its worker's file, and nothing else, beside the App", () => {
+    expect(
+      computedIn(
+        "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts",
+      ),
+    ).toEqual(["new Worker("]);
+    const source = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts",
+      ),
+      "utf8",
+    );
+    expect(source).toContain('"NameAddressModelWorker.cjs"');
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs",
+        ),
+      ),
+    ).toBe(true);
   });
 
   test("the external calendar starts its worker's file, and nothing else, beside the App", () => {
@@ -2029,6 +2174,117 @@ describe("with real npm", () => {
       "supports-color": "7.2.0",
     });
   }, 120000);
+
+  /*
+   * i18next@27 declares typescript as an optional peerDependency while Common
+   * lists typescript in devDependencies, so npm marks it `devOptional: true`
+   * and `npm prune --omit=dev` (and even `--omit=peer`) keeps it while
+   * devDependencies remains in package.json. Dropping devDependencies before
+   * pruning removes unreached optional peers while keeping optionalDependencies,
+   * required peerDependencies, and any devDependency the program actually reaches.
+   */
+  test("removes a devDependency that a kept package also lists as an optional peerDependency, while keeping optionalDependencies, required peers, and reached devDependencies", async () => {
+    const root = temporaryDirectory("prune-npm-optional-peer-");
+    fs.mkdirSync(path.join(root, "tarballs"));
+    const tarballs = {
+      fakeTs: pack(root, "fake-ts", {
+        "package.json": packageJson("fake-ts", {
+          version: "5.9.3",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'fake-ts';\n",
+      }),
+      reqPeer: pack(root, "req-peer", {
+        "package.json": packageJson("req-peer", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'req-peer';\n",
+      }),
+      optDep: pack(root, "opt-dep", {
+        "package.json": packageJson("opt-dep", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'opt-dep';\n",
+      }),
+      reachedDev: pack(root, "reached-dev", {
+        "package.json": packageJson("reached-dev", {
+          version: "1.0.0",
+          main: "index.js",
+        }),
+        "index.js": "module.exports = 'reached-dev';\n",
+      }),
+    };
+    tarballs.host = pack(root, "host", {
+      "package.json": packageJson("host", {
+        main: "index.js",
+        optionalDependencies: { "opt-dep": `file:${tarballs.optDep}` },
+        peerDependencies: { "fake-ts": "^5", "req-peer": "^1" },
+        peerDependenciesMeta: { "fake-ts": { optional: true } },
+      }),
+      "index.js": "module.exports = 'host';\n",
+    });
+
+    const program = path.join(root, "program");
+    writeTree(program, {
+      "package.json": {
+        ...packageJson("program"),
+        dependencies: {
+          host: `file:${tarballs.host}`,
+        },
+        devDependencies: {
+          "fake-ts": `file:${tarballs.fakeTs}`,
+          "req-peer": `file:${tarballs.reqPeer}`,
+          "reached-dev": `file:${tarballs.reachedDev}`,
+        },
+      },
+      "Index.ts":
+        'import host from "host";\nimport reachedDev from "reached-dev";\nexport default [host, reachedDev];\n',
+    });
+    npm(
+      [
+        "install",
+        "--package-lock-only",
+        "--offline",
+        "--no-audit",
+        "--no-fund",
+      ],
+      program,
+    );
+    npm(["ci", "--offline", "--no-audit", "--no-fund"], program);
+    for (const name of [
+      "host",
+      "opt-dep",
+      "req-peer",
+      "fake-ts",
+      "reached-dev",
+    ]) {
+      expect(fs.existsSync(path.join(program, "node_modules", name))).toBe(
+        true,
+      );
+    }
+
+    await pruneUnreachablePackages({
+      entry: path.join(program, "Index.ts"),
+      packageDirectory: program,
+      esbuild,
+      typescript,
+      log: () => {},
+    });
+
+    const left = fs
+      .readdirSync(path.join(program, "node_modules"))
+      .filter((name) => {
+        return !name.startsWith(".");
+      })
+      .sort();
+    expect(left).toEqual(["host", "opt-dep", "reached-dev", "req-peer"]);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(program, "package.json"), "utf8"))
+        .devDependencies,
+    ).toBeUndefined();
+  }, 120000);
 });
 
 /*
@@ -2161,21 +2417,68 @@ const OPTIONAL_MISSING = new Set([
   "utf-8-validate",
 ]);
 
+/*
+ * sharp, which makes a status page's logo into one an email can carry, tries
+ * its prebuilt binary for each platform in turn (@img/sharp-<platform>), and
+ * its libvips headers for a build from source (@img/sharp-libvips-dev):
+ * npm installs only the binary of the platform it installs on.
+ */
+const OPTIONAL_MISSING_PREFIXES = ["@img/sharp-"];
+
+function isOptionalMissing(specifier) {
+  return (
+    OPTIONAL_MISSING.has(specifier) ||
+    OPTIONAL_MISSING_PREFIXES.some((prefix) => {
+      return specifier.startsWith(prefix);
+    })
+  );
+}
+
+/*
+ * Data Security's names-and-addresses model, whose worker thread alone
+ * requires ONNX Runtime. Both the sidecar and the App reach the code that
+ * starts it (through Common's DatabaseService, for the sidecar), so both
+ * images walk the worker as an entry, with its starter as an entry loader.
+ */
+const MODEL_DIRECTORY = path.join(
+  REPO_ROOT,
+  "packages",
+  "Common",
+  "Server",
+  "Utils",
+  "DataSecurity",
+  "Model",
+);
+const MODEL_WORKER = path.join(MODEL_DIRECTORY, "NameAddressModelWorker.cjs");
+const MODEL_THREAD = path.join(MODEL_DIRECTORY, "NameAddressModelThread.ts");
+
+/*
+ * The real sidecar, as the ingress image walks it
+ * (packages/Nginx/Dockerfile.tpl): its entry and the model's worker, with the
+ * model's thread as its one entry loader.
+ */
+const SIDECAR_ENTRY_LOADERS = [MODEL_THREAD];
+
 (SIDECAR_INSTALLED || REAL_SIDECAR_REQUIRED ? describe : describe.skip)(
   "the real certificate sidecar",
   () => {
     let walk;
+    let alone;
     const common = path.join(REPO_ROOT, "packages", "Common");
 
     beforeAll(async () => {
-      walk = await walkImports({ entry: SIDECAR_ENTRY, esbuild });
+      walk = await walkImports({
+        entries: [SIDECAR_ENTRY, MODEL_WORKER],
+        esbuild,
+      });
+      alone = await walkImports({ entry: SIDECAR_ENTRY, esbuild });
     }, 120000);
 
-    // The top-level packages of Common the walk reached, by name.
-    function reachedNames() {
+    // The top-level packages of Common a walk reached, by name.
+    function reachedNames(of = walk) {
       const nodeModules = path.join(common, "node_modules");
       return new Set(
-        [...walk.reached]
+        [...of.reached]
           .map((directory) => {
             return path.relative(nodeModules, directory).split(path.sep);
           })
@@ -2188,11 +2491,34 @@ const OPTIONAL_MISSING = new Set([
       );
     }
 
-    test("loads nothing by a computed name", () => {
+    test("loads and starts code by a computed name only in its entry loader, the names-and-addresses model's thread", () => {
       expect(walk.ownFiles.length).toBeGreaterThan(1000);
-      expect(findComputedImports({ files: walk.ownFiles, typescript })).toEqual(
-        [],
+      const computed = findComputedImports({
+        files: walk.ownFiles,
+        typescript,
+      });
+      expect(
+        [
+          ...new Set(
+            computed.map((item) => {
+              return item.file;
+            }),
+          ),
+        ].sort(),
+      ).toEqual(
+        SIDECAR_ENTRY_LOADERS.map((file) => {
+          return fs.realpathSync(file);
+        }).sort(),
       );
+      for (const loader of SIDECAR_ENTRY_LOADERS) {
+        expect(walk.ownFiles).toContain(fs.realpathSync(loader));
+        expect(alone.ownFiles).toContain(fs.realpathSync(loader));
+      }
+    });
+
+    test("reaches onnxruntime-web only through the names-and-addresses model's worker, which is why the worker is an entry", () => {
+      expect(reachedNames(alone).has("onnxruntime-web")).toBe(false);
+      expect(reachedNames(walk).has("onnxruntime-web")).toBe(true);
     });
 
     test("reaches what the sidecar runs on", () => {
@@ -2241,7 +2567,7 @@ const OPTIONAL_MISSING = new Set([
           }),
         ),
       ].filter((specifier) => {
-        return !OPTIONAL_MISSING.has(specifier);
+        return !isOptionalMissing(specifier);
       });
       expect(missing).toEqual([]);
     });
@@ -2280,7 +2606,7 @@ function missingBeyondTheOptional(walk) {
       }),
     ),
   ].filter((specifier) => {
-    return !OPTIONAL_MISSING.has(specifier);
+    return !isOptionalMissing(specifier);
   });
 }
 
@@ -2388,6 +2714,7 @@ const CALENDAR_WORKER = path.join(
 const APP_ENTRY_LOADERS = [
   path.join(REPO_ROOT, "packages", "App", "Utils", "EnterpriseLoader.ts"),
   path.join(CALENDAR_DIRECTORY, "ExternalCalendarExpansion.ts"),
+  MODEL_THREAD,
 ];
 const APP_INSTALLED =
   COMMON_INSTALLED &&
@@ -2401,7 +2728,7 @@ const APP_INSTALLED =
 
   beforeAll(async () => {
     walk = await walkImports({
-      entries: [APP_ENTRY, CALENDAR_WORKER],
+      entries: [APP_ENTRY, CALENDAR_WORKER, MODEL_WORKER],
       esbuild,
     });
     alone = await walkImports({ entry: APP_ENTRY, esbuild });
@@ -2430,6 +2757,11 @@ const APP_INSTALLED =
   test("reaches ical.js only through the external calendar's worker, which is why the worker is an entry", () => {
     expect(reachedCommonNames(alone).has("ical.js")).toBe(false);
     expect(reachedCommonNames(walk).has("ical.js")).toBe(true);
+  });
+
+  test("reaches onnxruntime-web only through the names-and-addresses model's worker, which is why the worker is an entry", () => {
+    expect(reachedCommonNames(alone).has("onnxruntime-web")).toBe(false);
+    expect(reachedCommonNames(walk).has("onnxruntime-web")).toBe(true);
   });
 
   test("reaches what the App runs on", () => {

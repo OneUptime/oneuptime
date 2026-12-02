@@ -6,19 +6,21 @@ Hjem er den første side, du ser i et projekt. Den viser med et blik, om noget h
 - [Hvad Hjem viser](#hvad-hjem-viser): Om noget er galt, hvad der har brug for dig, hvad projektet rummer, og alle produkter.
 - [Find rundt](#find-rundt): Menuen Produkter og bjælkerne øverst på hver side.
 - [Søg](#søg-efter-en-side-en-indstilling-eller-en-handling): Find enhver side, indstilling eller handling ved at skrive dens navn.
-- [Tastaturgenveje](#tastaturgenveje): Gå til Hjem, Overvågninger eller Hændelser med to taster.
+- [Tastaturgenveje](#tastaturgenveje): Gå til Hjem, Monitorer eller Hændelser med to taster.
 :::
 
 ## Hvad Hjem viser
 
-Åbn **Hjem** i bjælken øverst, eller tryk `g` og derefter `h` hvor som helst. Hjem er oversigten over dit projekt. Fra top til bund viser den:
+Åbn **Hjem** i bjælken øverst, eller tryk `g` og derefter `h` hvor som helst. Hjem er oversigten over dit projekt, én side uden sidemenu. Fra top til bund viser den:
 
 1. Et søgefelt med **Erklær hændelse** og **Opret** ved siden af.
 2. Én linje, der siger, om noget er galt, over fem tal, der tæller det, der kræver opmærksomhed.
-3. **Velkommen til OneUptime 👋**, en tjekliste til et nyt projekt, indtil den er gennemført.
+3. **Velkommen til OneUptime 👋**, en tjekliste til et nyt projekt, indtil den er gennemført, og derefter **Mere at sætte op**, så længe der er noget tilbage.
 4. **Kræver opmærksomhed**, hvert problem, der er åbent lige nu, ved navn.
 5. **Dit projekt**, hvad projektet består af, og **Kommende vedligeholdelse**, når der er planlagt noget.
 6. **Udforsk OneUptime**, alle produkter, én kategori ad gangen.
+
+Mens et nyt projekts tjekliste **Velkommen til OneUptime 👋** vises, er den hele Hjem: det første, du ser, er det, du skal gøre først. En åben hændelse, eller andet der kræver nogen, vises stadig over den. Skjul tjeklisten, eller gør den færdig, så kommer resten af Hjem tilbage.
 
 ### Søg og opret
 
@@ -32,55 +34,82 @@ Linjen øverst nævner det mest presserende, der er åbent, i en tilsvarende far
 | --- | --- |
 | En hændelse er åben | Hvor mange hændelser der er aktive, med rødt |
 | Ingen hændelse er åben, men der er åbne advarsler, monitorer, der ikke er i drift, eller SLO'er i fare | Hvor mange problemer der kræver opmærksomhed, med ravgult |
-| Intet er galt, og en vedligeholdelse er i gang | Hvor mange vedligeholdelser der er i gang |
+| Intet er galt, og en vedligeholdelse er i gang | Hvor mange vedligeholdelseshændelser der er i gang |
 | Monitorer kører, og intet er åbent | **Alle systemer er i drift** |
 | Projektet har ingen monitorer endnu | **Der overvåges ikke noget endnu** |
 
-Ved siden af siger Hjem, hvornår den sidst læste projektet, og **Opdater** læser det igen. Når du vender tilbage til en fane med Hjem efter et minut eller mere, opdaterer den sig selv.
+Ved siden af siger Hjem, hvornår den sidst læste projektet, og **Opdater** læser det igen. Hjem følger også med, når det, den tæller, ændrer sig: når en hændelse, en advarsel, en monitor, en vedligeholdelseshændelse eller et SLO oprettes, ændres eller slettes, følger linjen, tallene, **Kræver opmærksomhed** og **Kommende vedligeholdelse** med inden for få sekunder, uden at du skal genindlæse. Når du vender tilbage til en fane med Hjem efter et minut eller mere, opdaterer den sig selv.
 
-Så længe intet overvåges endnu, slutter linjen med knappen **Opret din første overvågning**, som åbner formularen, der opretter en monitor. Kun personer, der har lov til at oprette monitorer, ser den.
+Så længe intet overvåges endnu, slutter linjen med knappen **Opret din første monitor**, som åbner den guidede opsætning **Vide, når mit website eller API er nede**, medmindre tjeklisten under den allerede tilbyder det trin. Kun personer, der har lov til at oprette monitorer, ser den.
 
 ### De fem tal
 
-Hvert tal tæller noget, siger, om det kræver din opmærksomhed, og åbner listen bag det.
+Hvert tal tæller noget, siger, om det kræver din opmærksomhed, og åbner listen bag det i det produkt, den hører til.
 
-| Tal | Hvad det tæller | Når tallet er nul |
-| --- | --- | --- |
-| **Aktive hændelser** | Hændelser, der ikke er løst | **Alt er i orden** |
-| **Aktive advarsler** | Advarsler, der ikke er løst | **Alt er i orden** |
-| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer tæller ikke med. | **Alle i drift** |
-| **Igangværende vedligeholdelse** | Planlagte vedligeholdelser, der er i gang | **Ingen i gang** |
-| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **Budgetterne er sunde** |
+| Tal | Hvad det tæller | Når tallet er nul | Åbner |
+| --- | --- | --- | --- |
+| **Aktive hændelser** | Hændelser, der ikke er løst | **Alt er i orden** | **Hændelser → Aktive hændelser** |
+| **Aktive advarsler** | Advarsler, der ikke er løst | **Alt er i orden** | **Advarsler → Aktive advarsler** |
+| **Ikke-operationelle monitorer** | Monitorer, hvis status ikke er en driftsstatus. Arkiverede monitorer, og monitorer med overvågning slået fra, tæller ikke med. | **Alle i drift** | **Monitorer → Ikke operationel** |
+| **Igangværende vedligeholdelse** | Vedligeholdelseshændelser, der er i gang | **Ingen i gang** | **Planlagt vedligeholdelse → Igangværende vedligeholdelseshændelser** |
+| **SLO'er i fare** | Aktive SLO'er, der er i fare eller har brugt deres fejlbudget op | **Budgetterne er sunde** | **SLOs** |
 
-Et tal over nul viser **Kræver opmærksomhed**, eller **I gang** og **Budgettet bruges op** for vedligeholdelse og SLO'er. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
+Et tal over nul viser **Kræver opmærksomhed**, eller **I gang** og **Budgettet bruges op** for vedligeholdelse og SLO'er. Så længe en SLO er i fare, åbner **SLO'er i fare** listen **SLOs** filtreret til netop dem. Et projekt uden monitorer ser **Ingen monitorer endnu**, og et uden SLO'er ser **Ingen SLO'er endnu**: et tomt projekt er ikke det samme som et sundt. De to åbner så listerne **Monitorer** og **SLOs**, hvor du opretter en.
 
 ### Velkomsttjeklisten
 
-Tjeklisten fører dig gennem de fire ting, et projekt har brug for, før det er nyttigt. Hvert trin åbner den side, hvor du gør det, og krydser sig selv af, når projektet har det, trinnet beder om.
+Første gang en Projektejer eller Projektadministrator åbner Hjem i et nyt projekt, hilser kortet på dem med fornavn og spørger **Hvad vil du gøre først?** Vælg et eller flere mål, fx **Vide, når mit website eller API er nede**, og klik på **Fortsæt**: tjeklisten indeholder så de trin, som målene kræver. Mens du vælger, fortæller den, hvor mange trin det er, og cirka hvor lang tid de tager. **Jeg kigger bare** fører dig i stedet direkte til resten af Hjem og efterlader en linje, så du kan vise tjeklisten igen. For at svare igen senere skal du klikke på **Skift** i tjeklisten. Et projekt, der allerede bruger monitorer, telemetri eller vagter, bliver ikke spurgt.
+
+Hvert trin krydser sig selv af, når tingen virker, ikke når en post findes, og alle, der sætter projektet op, ser den samme liste på alle enheder:
 
 | Trin | Gennemført, når | Åbner |
 | --- | --- | --- |
-| **Opret din første overvågning** | Projektet har en monitor. | Formularen **Opret monitor**, eller listen **Monitorer** for den, der ikke må oprette monitorer. |
-| **Udgiv en statusside** | Projektet har en statusside. | **Statussider** |
-| **Inviter dit team** | Andre end dig er i projektet eller inviteret til det. | **Brugere** |
-| **Opsæt en vagtpolitik** | Projektet har en vagtpolitik. | **Vagtordning** |
+| **Importér fra dit nuværende værktøj** | En import fra et andet værktøj er gennemført. | **Importér fra et andet værktøj** |
+| **Opret din første monitor** | Den første kontrol kommer ind. | Den guidede opsætning **Vide, når mit website eller API er nede**, eller listen **Monitorer** for den, der ikke må oprette monitorer. |
+| **Forbind en server eller en klynge** | De første metrikker kommer ind. | Den guidede opsætning **Forbind dine servere, Kubernetes eller cloud** |
+| **Send dine første logs, metrikker eller traces** | Projektets første logs, metrikker, traces, undtagelser eller profiler kommer ind. | Den guidede opsætning **Send protokoller, metrikker og spor, og få derefter advarsler** |
+| **Opsæt en vagtpolitik** | En testalarm bliver kvitteret, en alarm når nogen, eller en vagtregel eller en monitor kører en politik, der kan nå nogen. | Den guidede opsætning **Tilkalde den rette person, når noget går ned** |
+| **Udgiv en statusside** | En statusside viser en monitor. | Den guidede opsætning **Udgiv en statusside**, eller listen **Statussider** for den, der ikke må oprette statussider. |
+| **Inviter dit team** | Nogen accepterer din invitation. | **Brugere** |
 
-Under trinene viser **Sådan virker OneUptime** de fire kerneprodukter i den rækkefølge, et problem bevæger sig gennem dem: **Monitorer**, **Hændelser og advarsler**, **Vagtordning** og **Statussider**. Klik på et for at åbne det.
+Det trin, du skal tage først, er markeret med **Næste trin**. På OneUptime Clouds Free-abonnement, der har én person, siger **Inviter dit team**, at det kræver Growth-abonnementet, og åbner **Fakturering**. På en selvhostet server, der endnu ikke er sat op, ser dens administratorer i stedet serverens eget kort over tjeklisten med **Afslut opsætningen**, som åbner administrationsdashboardet.
 
-```mermaid title="Hvornår velkomsttjeklisten forsvinder"
+Hvert trin fortæller, cirka hvor lang tid det tager, tjeklisten, cirka hvor meget tid der er tilbage, og det næste trin har sin egen knap **Start**.
+
+Et trin, hvis post findes, men endnu ikke virker, siger under sig hvorfor med ordene fra **Opsætningens tilstand**: en statusside, der ikke viser nogen monitor, en monitor, som intet tjekker, en vagtpolitik, som intet kører, eller som ikke når nogen, en invitation, som ingen har accepteret. Trinnet åbner så den side, der løser det, og når det er det næste, nævner dets knap løsningen, fx **Tilføj monitorer**.
+
+Når **Opsæt en vagtpolitik** er krydset af, og så længe kun e-mail kan tilkalde dig, bliver **Få kald via SMS eller telefonopkald** stående under det: Linket åbner den guidede opsætning **Tilkalde den rette person, når noget går ned**, så du kan tilføje din telefon eller mobilappen. Kun personer, der må oprette vagtpolitikker, ser det.
+
+En guidet opsætning klarer hele opgaven på én side, et trin ad gangen, og slutter med, hvad den har sat op, og hvad du kan gøre bagefter. Søg efter dens navn for at åbne den igen senere.
+
+Ved siden af sine trin viser en guidet opsætning, hvad den sætter op, sat flueben ved efterhånden, og fortæller, cirka hvor lang tid den tager.
+
+Under trinene åbner en linje **Sådan virker OneUptime**: alt, hvad OneUptime gør, og hvordan det hænger sammen.
+
+```mermaid title="Hvornår velkomsttjeklisten vises"
 flowchart TB
-    open["Hjem åbner"] --> dismissed{"Lukket i denne<br/>browser?"}
-    dismissed -->|"Nej"| done{"Alle fire trin<br/>gennemført?"}
-    dismissed -->|"Ja"| hidden["Ingen tjekliste"]
-    done -->|"Ja"| hidden
-    done -->|"Nej"| shown["Tjeklisten med de<br/>resterende trin"]
+    open["Hjem åbner"] --> answered{"Mål valgt<br/>eller sprunget over?"}
+    answered -->|"Nej"| question["Hvad vil du<br/>gøre først?"]
+    answered -->|"Ja"| hidden{"Skjult<br/>af dig?"}
+    hidden -->|"Ja"| line["En linje til at<br/>vise den igen"]
+    hidden -->|"Nej"| done{"Alle trin<br/>færdige?"}
+    done -->|"Ja"| gone["Mere at sætte op,<br/>så længe noget er tilbage"]
+    done -->|"Nej"| shown["Tjeklisten med<br/>de resterende trin"]
 ```
 
-Tjeklisten forsvinder, når alle fire trin er gennemført. Klik på **Skjul** for at skjule den før. Det huskes i denne browser for dette projekt; alt, hvad trinene åbner, ligger stadig i menuen **Produkter**.
+Tjeklisten forsvinder for alle, når hvert trin er færdigt. For at skjule den før, skal du klikke på **Skjul**: den er så kun skjult for dig, på alle enheder, og en linje bliver stående med **Vis den** og **Sådan virker OneUptime**. Folk, der er inviteret til projektet som medlemmer, ser ikke tjeklisten. **Sådan virker OneUptime** er stadig ét klik væk i alle projekter: åbn det fra **Hjælp** eller med knappen ved siden af **Udforsk OneUptime**.
+
+Når tjeklisten er gennemført, tager **Mere at sætte op** dens plads under overskriften som et kort blandt de andre: de grundlæggende trin, dine mål ikke bragte med, fx en statusside og dit team, hvert indtil det virker, med **Få kald via SMS eller telefonopkald** først, så længe kun e-mail kan tilkalde dig. Dens **Skjul** skjuler den for dig uden at efterlade en linje.
+
+**Sådan virker OneUptime** åbner med **Sådan hænger det sammen**: de fire trin, et problem går igennem, **Opdage**, **Reagere**, **Kommunikere** og **Forbedre**, hver med de produkter, der klarer det. Derefter kommer kategorierne i menuen **Produkter**, hver med sine produkter og hvad hvert produkt er til: vælg en, eller gå videre med piletasterne eller **Næste**. Klik på et produkt for at åbne det. Produkter, som dit projekt skjuler, er udeladt.
 
 ### Kræver opmærksomhed
 
-**Kræver opmærksomhed** viser ved navn det, tallene tæller: de åbne hændelser, de åbne advarsler, de monitorer, der ikke er i drift, SLO'erne i fare og de igangværende vedligeholdelser, det mest presserende først. Hver række viser sin alvor eller status, siger, hvornår en hændelse eller advarsel begyndte, og hvornår vedligeholdelsen slutter, og åbner posten. Hver slags viser op til fem, med **Vis alle** for resten. Når intet er åbent, står der **Intet kræver din opmærksomhed**.
+**Kræver opmærksomhed** viser ved navn det, tallene tæller: de åbne hændelser, de åbne advarsler, de monitorer, der ikke er i drift, SLO'erne i fare og de igangværende vedligeholdelser, det mest presserende først. Hver række viser sin alvor eller status, siger, hvornår en hændelse eller advarsel begyndte, og hvornår vedligeholdelsen slutter, og åbner posten. Hver slags viser op til fem, med **Vis alle** for resten, som åbner den samme liste som dens tal. Når intet er åbent, står der **Intet kræver din opmærksomhed**.
+
+### Opsætningens tilstand
+
+Når noget i projektets opsætning ville forhindre, at folk får besked, slutter **Kræver opmærksomhed** med **Opsætning**: hvor mange ting der bør ses på. Den åbner **Opsætningens tilstand**, som begynder med én linje i farven på det alvorligste fund: hvor mange problemer der ville forhindre, at folk får besked, hvor mange ting der er værd at rette, eller **Intet at rette**. Under den viser siden, hvad der er sat forkert op, det værste først, under **Tilkald når ikke frem**, **Værd at rette** og **Forslag**: en monitor, der ikke tilkalder nogen, en vagtpolitik, som intet kører, en person, der ikke kan tilkaldes, SMS slået fra, en vagttidsplan uden nogen på vagt, en statusside, der ikke viser nogen monitor, et brugerdefineret domæne, hvis SSL-certifikat ikke kunne udstedes, en indtagelsesnøgle, som der aldrig er kommet data ind med. Hvert fund siger med én sætning, hvad der er galt, med navnene på jeres monitorer, politikker og personer med fed skrift, de monitorer eller politikker, fundet rammer, efter **Berører**, og lige under det knappen, der åbner rettelsen. To kan rettes lige der, når en dialog har sagt præcis, hvad der ændres: **Slå SMS til** (eller telefonopkald, WhatsApp eller Telegram) for dem, der må slå det til, og **Opret vagtregel**, som tilkalder den vagtpolitik, du vælger, for en monitor, der ikke tilkaldte nogen. En monitors fund er de brud, som dens kort **Når den går ned** nævner, og en vagtpolitik, som intet kører, eller et brugerdefineret domæne, der ikke åbner sin statusside, siger det også øverst på politikkens eller statussidens egen side. Hver ejer, som e-mailen om oprettelsen ifølge kortet aldrig når, er også et fund, der er værd at rette, med den samme side til at rette det. Et fund, som jeres team bevidst lader være, kan skjules med en begrundelse, for alle, og gendannes fra **Afvist**. Søg finder siden som **Opsætningens tilstand**, og Spørg AI svarer på "er min opsætning i orden?" ud fra den.
 
 ### Dit projekt
 
@@ -90,30 +119,19 @@ Tjeklisten forsvinder, når alle fire trin er gennemført. Klik på **Skjul** fo
 
 ### Udforsk OneUptime
 
-**Udforsk OneUptime** viser produkterne i menuen **Produkter** én kategori ad gangen, begyndende med det grundlæggende. Hvert produkt siger, hvad det er til, og åbnes, når du klikker på det.
-
-### Hjems sidemenu
-
-Hjem har ikke selv en sidemenu: siden viser allerede alt, hvad menuen ville vise. Listerne, den åbner, deler en sidemenu, som viser hver liste med dens antal og fører tilbage til Hjem fra **Oversigt**:
-
-| Afsnit | Sider |
-| --- | --- |
-| **Hjem** | **Oversigt** |
-| **Hændelser** | **Aktive hændelser** og **Aktive episoder** |
-| **Advarsler** | **Aktive advarsler** og **Aktive episoder** |
-| **Monitorer** | **Ikke operationel** |
-| **Planlagte begivenheder** | **Igangværende** |
-
-En episode samler relaterede hændelser eller advarsler, så du arbejder med dem som én. Se [Grundbegreber](/docs/introduction/core-concepts#hændelser-og-advarsler).
+**Udforsk OneUptime** viser produkterne i menuen **Produkter** én kategori ad gangen, begyndende med det grundlæggende. Hvert produkt siger, hvad det er til, og åbnes, når du klikker på det. De produkter, dit projekt skjuler, ligger under den sidste fane, **Flere produkter**, med en note om, at de stadig virker.
 
 ## Find rundt
 
-Alt i OneUptime ligger under **Produkter** i topbjælken. Menuen viser sine grupper som rækkerne i én liste og åbner altid med den første af dem, det grundlæggende, foldet ud: Overvågninger, Hændelser, Advarsler, Vagtordning, Statussider, Planlagt vedligeholdelse og SLOs. Hver anden gruppe (Observabilitet, Sikkerhed, AI, Kode, Ressourcer, Infrastruktur, Cloud, Dashboards og automatisering og Indstillinger) er foldet sammen til en række i den samme liste. Hver række nævner gruppens produkter og siger, hvor mange der er. Klik på en række for at folde den ud eller sammen, eller gå til den med piletasterne og tryk på **Enter**.
+Alt i OneUptime ligger under **Produkter** i topbjælken. Menuen viser sine grupper som rækkerne i én liste og åbner altid med den første af dem, det grundlæggende, foldet ud: Monitorer, Hændelser, Advarsler, Vagt, Statussider, Planlagt vedligeholdelse og SLOs. Hver anden gruppe (Observabilitet, Sikkerhed, AI og kode, Ressourcer, Infrastruktur, Cloud, Dashboards og automatisering og Indstillinger) er foldet sammen til en række i den samme liste. Hver række nævner gruppens produkter og siger, hvor mange der er. Klik på en række for at folde den ud eller sammen, eller gå til den med piletasterne og tryk på **Enter**.
 
 - **Søgning finder alt.** Skriv i menuens søgefelt for at finde ethvert produkt på navn, på hvad det gør, eller på et velkendt ord som `k8s` eller `RUM`. Søgningen kigger også i de sammenfoldede grupper.
 - **Du starter, hvor du er.** Gruppen for den side, du er på, folder sig selv ud, og de produkter, du har åbnet for nylig, står øverst.
 - **Dine valg bliver.** Menuen husker i din browser, hvilke af de andre grupper du har foldet ud eller sammen. Det grundlæggende er foldet ud igen, hver gang du åbner menuen, også selvom du foldede det sammen.
 - **På en telefon** viser menuknappen produkterne på samme måde: det grundlæggende foldet ud øverst og hver anden gruppe som én række, der åbner med et tryk.
+- **Produkter, projektet ikke bruger.** En Projektejer eller Projektadministrator kan skjule dem under **Projektindstillinger → Grundlæggende → Produkter**. Et skjult produkt flytter ned under **Flere produkter**, menuens sidste række: Søgning finder det stadig, dets sider virker fortsat, og dets data bliver ved med at komme. Når et af dem begynder at modtage data, siger Hjem det til dem, der kan vise det igen.
+- **Fastgør.** Hold et produkt i den øverste bjælke ved siden af **Hjem** og **Produkter**: tryk på nålen på dets kort i menuen, eller på **Fastgør** ved siden af dets sides titel. Du kan fastgøre fem, og de følger dig til alle browsere. På en telefon kommer dine fastgjorte produkter først i menuen.
+- **Hvad der er i brug.** I hver gruppe undtagen det grundlæggende og indstillingerne kommer de produkter, dit projekt bruger, først, og et, du endnu ikke har sat op, siger **Ikke sat op**. I OneUptime Cloud nævner et produkt, som dit abonnement ikke omfatter, det abonnement, der omfatter det.
 
 ### Bjælkerne øverst
 
@@ -125,29 +143,37 @@ To bjælker løber hen over toppen af hver side.
 | Øverst til højre | **Søg** og **Spørg AI**, notifikationsklokken med det, der kræver dig nu (aktive hændelser og advarsler, de vagtpolitikker, du har vagt i, ventende invitationer), **Hjælp**, og dit billede, som åbner menuen for din [konto](/docs/introduction/your-account). |
 | Under dem | **Hjem** og **Produkter** til venstre, **Brugerindstillinger** til højre: hvordan OneUptime kontakter dig i dette projekt. |
 
-**Hjælp** åbner denne dokumentation (**Dokumentation**) og listen **Keyboard shortcuts** og tilbyder support via e-mail og på Slack. På en smal skærm, som på en telefon, er **Søg**, **Spørg AI** og **Hjælp** udeladt for at spare plads; klokken og dit billede bliver.
+**Hjælp** starter med det, der hjælper dig med at lære: **Hurtigstart**, **Sådan virker OneUptime**, **Ordliste** og denne dokumentation (**Dokumentation**). Under dem ligger listen **Tastaturgenveje** og support via e-mail og på Slack. På en tablet eller i et smalt vindue er **Spørg AI** udeladt for at spare plads: den findes blandt handlingerne i **Søg**. På en telefon flytter **Søg** og **Hjælp** øverst i menuknappens liste, **Hjælp** lige under **Søg**; klokken og dit billede bliver.
+
+Et ord med en prikket linje under, som **Sonder** i formularen til en ny monitor, fortæller, hvad det betyder, når du peger på det, tabber til det eller trykker på det. Dets **Læs mere** åbner ordet i [Ordliste](/docs/introduction/glossary).
 
 ### Sider og lister
 
 Over hver sides titel viser et spor som *Projekt › Docker › Indstillinger › Ejerregler*, hvor siden ligger. Hvert trin før det sidste åbner sin side.
 
-- **Lister holder sig selv opdaterede.** Når en hændelse eller advarsel oprettes, kvitteres eller løses et sted, viser listerne over hændelser, advarsler og episoder det inden for få sekunder, uden at du skal genindlæse. Mens du er midt i noget på en liste, for eksempel med rækker markeret eller en dialog åben, venter den og indhenter det, når du er færdig.
+- **Lister holder sig selv opdaterede.** Når en hændelse, en advarsel, en monitor eller en vedligeholdelseshændelse oprettes, ændres eller slettes et sted, viser listerne over hændelser, advarsler, episoder, monitorer og vedligeholdelseshændelser det inden for få sekunder, uden at du skal genindlæse, og det samme gør tallene ved siden af dem i sidemenuerne. Klokkens tal og listerne **Aktive hændelser**, **Aktive advarsler**, **Aktive hændelsesepisoder** og **Aktive advarselsepisoder** følger alle de projekter, du er med i, ikke kun det, der er åbent. Mens du er midt i noget på en liste, for eksempel med rækker markeret eller en dialog åben, venter den og indhenter det, når du er færdig.
 - **På en telefon foldes filterchipsene væk** bag **Filter**, så listen starter længere oppe. De chips, du har sat, bliver i syne sammen med **Ryd alt**. Tryk på **Filter** for at se alle chips, og igen for at folde dem væk.
-- **En hændelses sider starter med dens nummer.** Overskriften, dens trin i sporet og browserfanen viser `INC-42 Checkout is down`, og det gør de dialoger, der nævner den, også, så hændelser med samme titel kan kendes fra hinanden. Advarsler, planlagte vedligeholdelsesbegivenheder og episoder gør det samme.
+- **Kolonner**, i menuen **⋯** på en liste, vælger, hvilke kolonner listen viser og i hvilken rækkefølge, og husker dem for dig i denne browser. En Projektejer eller en Projektadministrator kan også sætte flueben ved **Vis disse kolonner for alle i dette projekt** der: alle, der ikke har valgt deres egne kolonner til listen, ser dem, og **Nulstil til projektets standard** sætter dine egne tilbage til dem.
+- **Kompakte rækker**, i samme menu, gør rækkerne i alle lister lavere, så en lang liste viser omkring en femtedel flere af dem. Valget huskes i denne browser.
+- **På en telefon, eller i et kort, der er for smalt til sine rækker, vises en liste som kort, ét pr. række.** Båndet over dem siger, hvilken rækkefølge de står i, for eksempel **Sorteret efter Navn**: tryk på det for at vælge den kolonne, der sorteres efter, og **Stigende** eller **Faldende**.
+- **En hændelses sider starter med dens nummer.** Overskriften, dens trin i sporet og browserfanen viser `INC-42 Checkout is down`, og det gør de dialoger, der nævner den, også, så hændelser med samme titel kan kendes fra hinanden. Advarsler, vedligeholdelseshændelser og episoder gør det samme.
 
 ## Søg efter en side, en indstilling eller en handling
 
 Tryk på **Cmd+K** (Mac) eller **Ctrl+K** (Windows og Linux), eller klik på søgeikonet i topbjælken, og begynd at skrive. Søgningen finder:
 
-- **Hver side i menuerne**, under det navn, menuen giver den: API-nøgler, Farezone, Vagtplaner, Hændelsesalvor, dine egne Notifikationsmetoder. Hvert resultat siger, hvor det ligger, for eksempel *Projektindstillinger › Avanceret*, så sider med samme navn (Brugerdefinerede felter under Hændelser, Advarsler og Monitorer) er lette at skelne.
-- **Indstillingerne på en side**, under det navn, deres kort eller kontakt viser: *Kræv SSO til login* finder SSO, og *Notifikationskanaler* finder Notifikationsindstillinger. Skriv navnet på engelsk eller på dit eget sprog.
-- **Handlinger**, efter hvad du vil gøre: Erklær hændelse, Opret monitor eller Delete Project, som åbner Farezone. En handling, der ændrer noget, tilbydes kun til dem, der må udføre den.
+- **Hver side i menuerne**, under det navn, menuen giver den: API-nøgler, Slet projekt, Vagtplaner, Hændelsesalvor, dine egne Notifikationsmetoder. Hvert resultat siger, hvor det ligger, for eksempel *Projektindstillinger › Avanceret*, så sider med samme navn (Brugerdefinerede felter under Hændelser, Advarsler og Monitorer) er lette at skelne.
+- **Indstillingerne på en side**, under det navn, deres kort eller kontakt viser: *Kræv SSO for at logge ind* finder SSO, og *Brugerdefinerede SMTP-konfigurationer* finder Notifikationskanaler. Skriv navnet på engelsk eller på dit eget sprog.
+- **Handlinger**, efter hvad du vil gøre: Erklær hændelse, Opret monitor eller Delete Project, som åbner Farezone. Opret statusside, Opret vagtpolitik, Opret vagtplan, Opret dashboard, Opret arbejdsgang og Inviter bruger åbner formularen på deres liste. En handling, der ændrer noget, tilbydes kun til dem, der må udføre den.
 - **Dine monitorer, hændelser, advarsler, statussider og vagtpolitikker**, efter navn, og hændelser og advarsler også efter nummer, for eksempel `INC-42`. Hvert resultat for en hændelse eller advarsel starter med dens nummer, så to med samme titel kan kendes fra hinanden.
+- **Personerne i dit projekt**, efter navn eller e-mail, under Brugere: hver åbner personens side. Du finder de personer, som siden Brugere viser dig.
+- **En posts egne sider**: på en statusside åbner *sso* dens side Single sign-on. Alle andre steder tilføjer du postens navn eller dens type: *status page sso*, eller *acme subscribers* for abonnenterne på en statusside, der hedder Acme. Kun poster, du kan se, bliver tilbudt, og en side, der har skiftet navn, findes stadig under sit gamle navn, fx *advanced settings*.
+- **Dokumentationen**, i en gruppe *Dokumentation* under alt det andet: de sider og afsnit, hvis ord passer til det, du skriver, på dit sprog, også med en tastefejl. Hver åbner i en ny fane, så du beholder din plads.
 
 Søgningen læser det, du skriver, som du mener det:
 
 - Store og små bogstaver, accenter, mellemrum og bindestreger er ligegyldige: *on-call*, *on call* og *oncall* finder de samme sider, og ordene kan stå i vilkårlig rækkefølge.
-- Den kender andre ord for mange sider, på engelsk: *pager* eller *escalation* for Vagtpolitikker, *rota* for Vagtplaner, *2fa* for totrinsgodkendelse, *delete project* for Farezone.
+- Den kender andre ord for mange sider, på engelsk: *pager* eller *escalation* for Vagtpolitikker, *rota* for Vagtplaner, *2fa* for tofaktorgodkendelse, *remove project* for Slet projekt.
 - Tilføj produktets navn for at indsnævre en søgning: *incident custom fields* finder siden Brugerdefinerede felter under Hændelser.
 - En lille tastefejl, som *incidnet*, finder stadig det, du mente, når intet passer præcist.
 
@@ -155,7 +181,7 @@ Med et tomt søgefelt viser søgningen de sider, du har åbnet for nylig, handli
 
 ## Tastaturgenveje
 
-Tryk på `?` hvor som helst i dashboardet for at se alle genveje, eller åbn **Hjælp** og vælg **Keyboard shortcuts**. På en Mac er `Mod` Command-tasten; på Windows og Linux er det Ctrl.
+Tryk på `?` hvor som helst i dashboardet for at se alle genveje, eller åbn **Hjælp** og vælg **Tastaturgenveje**. På en Mac er `Mod` Command-tasten; på Windows og Linux er det Ctrl.
 
 | Taster | Hvad de gør |
 | --- | --- |
@@ -172,10 +198,10 @@ Tryk på `g` og derefter et bogstav for at gå direkte til et produkt. Tryk bogs
 | Taster | Går til |
 | --- | --- |
 | `g` derefter `h` | Hjem |
-| `g` derefter `m` | Overvågninger |
+| `g` derefter `m` | Monitorer |
 | `g` derefter `i` | Hændelser |
 | `g` derefter `a` | Advarsler |
-| `g` derefter `o` | Vagtordning |
+| `g` derefter `o` | Vagt |
 | `g` derefter `s` | Statussider |
 | `g` derefter `e` | Planlagt vedligeholdelse |
 | `g` derefter `d` | Dashboards |

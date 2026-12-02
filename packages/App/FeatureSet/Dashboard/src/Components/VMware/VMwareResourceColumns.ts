@@ -9,8 +9,22 @@ import {
 import { ResourcePartStatus } from "../ResourcePart/ResourcePartTypes";
 import { ResourceAttentionText } from "../ResourcePart/ResourceAttention";
 import {
+  DEFAULT_VMWARE_HEALTH_RULES,
+  KIBIBYTE,
+  VMwareHealthRules,
+  isPastVMwareHealthThreshold,
+} from "Common/Types/VMware/VMwareHealthRules";
+import {
+  VMwareHealthRulePart,
+  getVMwareHealthRulesForPart,
+  isVMwareHealthRuleBook,
+} from "Common/Types/VMware/VMwareHealthRuleOverrides";
+import {
   VMWARE_HOST_SATURATION_PERCENT,
   VMwareAssessment,
+  VMwareHealthRulesInput,
+  getVMwareRulesOf,
+  getVMwareThresholdLine,
   assessVMwareClusterWithHosts,
   assessVMwareHost,
   assessVMwareResourcePool,
@@ -26,10 +40,8 @@ import {
 } from "../../Pages/VMware/Utils/VMwareHealth";
 import {
   VMwareClusterUsage,
-  VMwareUsageTone,
   getVMwareClusterUsage,
   getVMwareCpuReadyPercentTone,
-  getVMwareDatastoreFullTone,
 } from "../../Pages/VMware/Utils/VMwarePartFacts";
 import { toInfrastructureResource } from "../../Pages/VMware/Utils/VMwareResourceUtils";
 
@@ -50,12 +62,62 @@ export interface VMwareListContext {
   datacenters: Array<VMwareResource>;
   hosts: Array<VMwareResource>;
   now: Date;
+  /*
+   * The project's health rules (VMware > Settings > Health Rules) and their
+   * overrides (#11469): each row is judged, and its bars drawn, by its own.
+   */
+  rules?: VMwareHealthRulesInput | undefined;
 }
 
 // The lines a host's and a VM's CPU and memory bars change colour at.
 export const VMWARE_USAGE_BAR_THRESHOLDS: ResourceMetricThresholds = {
   warning: VMWARE_HOST_SATURATION_PERCENT,
 };
+
+/*
+ * The same lines at the rules: a CPU bar turns amber where a busy host's CPU
+ * is a finding, a memory bar where its memory is. Handed the book, the
+ * project's own; a row draws its part's (getVMwareRowBarThresholds).
+ */
+export function getVMwareUsageBarThresholds(
+  rules: VMwareHealthRulesInput | undefined,
+): { cpu: ResourceMetricThresholds; memory: ResourceMetricThresholds } {
+  const resolved: VMwareHealthRules = !rules
+    ? DEFAULT_VMWARE_HEALTH_RULES
+    : isVMwareHealthRuleBook(rules)
+      ? rules.project
+      : rules;
+  return {
+    cpu: { warning: getVMwareThresholdLine(resolved.hostCpuWarningPercent) },
+    memory: {
+      warning: getVMwareThresholdLine(resolved.hostMemoryWarningPercent),
+    },
+  };
+}
+
+// A row's own bar lines: its part's rules, its vCenter's, cluster's or host's (#11469).
+function getVMwareRowBarThresholds(
+  row: VMwareResource,
+  context: VMwareListContext,
+): { cpu: ResourceMetricThresholds; memory: ResourceMetricThresholds } {
+  return getVMwareUsageBarThresholds(getVMwareRulesOf(context.rules, row));
+}
+
+// Where a list's row sits, for its part's rules (#11469).
+export function getVMwarePartOfResource(
+  resource: InfrastructureResource,
+): VMwareHealthRulePart {
+  const attributes: Record<string, string> = resource.additionalAttributes;
+  return {
+    vmwareVCenterId: attributes["vmwareVCenterId"] || null,
+    kind: attributes["kind"] || null,
+    externalId: attributes["externalId"] || null,
+    name: resource.name,
+    datacenterName: attributes["datacenterName"] || null,
+    clusterName: attributes["clusterName"] || null,
+    hostName: attributes["hostName"] || null,
+  };
+}
 
 function toReasons(
   reasons: Array<ResourceAttentionText>,
@@ -109,7 +171,10 @@ export function toVMwareListResource(
        */
       const isRunning: boolean = isVMwareHostRunning(state);
       const shown: InfrastructureResource = isRunning
-        ? resource
+        ? {
+            ...resource,
+            metricThresholds: getVMwareRowBarThresholds(row, context),
+          }
         : { ...resource, cpuUtilization: null, memoryUsageBytes: null };
       return withStatus(
         shown,
@@ -117,12 +182,14 @@ export function toVMwareListResource(
           host: row,
           datacenter: datacenter,
           now: context.now,
+          rules: context.rules,
         }),
         isRunning
           ? assessVMwareHost({
               host: row,
               datacenter: datacenter,
               now: context.now,
+              rules: context.rules,
             })
           : null,
       );
@@ -137,11 +204,13 @@ export function toVMwareListResource(
         now: Date;
         hosts: Array<VMwareResource>;
         datacenters: Array<VMwareResource>;
+        rules: VMwareHealthRulesInput | undefined;
       } = {
         vm: row,
         now: context.now,
         hosts: context.hosts,
         datacenters: context.datacenters,
+        rules: context.rules,
       };
       const shown: InfrastructureResource = isVMwareVirtualMachineDisconnected(
         vmContext,
@@ -156,7 +225,10 @@ export function toVMwareListResource(
               cpuReadinessPercent: "",
             },
           }
-        : resource;
+        : {
+            ...resource,
+            metricThresholds: getVMwareRowBarThresholds(row, context),
+          };
       return withStatus(
         shown,
         getVMwareVirtualMachineStatus(vmContext),
@@ -180,6 +252,7 @@ export function toVMwareListResource(
           cpuUtilization: usage.cpuPercent,
           memoryUsageBytes: usage.memoryUsedBytes,
           memoryLimitBytes: usage.memoryEffectiveBytes,
+          metricThresholds: getVMwareRowBarThresholds(row, context),
         },
         getVMwareClusterStatus({
           cluster: row,
@@ -199,6 +272,7 @@ export function toVMwareListResource(
       const assessment: VMwareAssessment = assessVMwareResourcePool({
         pool: row,
         now: context.now,
+        rules: context.rules,
       });
       return {
         ...resource,
@@ -219,37 +293,18 @@ export function toVMwareListResources(
   });
 }
 
-// A datastore's Used cell: red past 90% full, amber past 80%, as its alerts.
-export function getVMwareDatastoreUsedTone(
-  resource: InfrastructureResource,
-): ResourceColumnTone | undefined {
-  const reported: number | null = toVMwareNumber(
-    resource.additionalAttributes["diskPercent"],
-  );
-  const used: number | null = toVMwareNumber(
-    resource.additionalAttributes["diskBytes"],
-  );
-  const total: number | null = toVMwareNumber(
-    resource.additionalAttributes["maxDiskBytes"],
-  );
-  const percent: number | null =
-    reported !== null
-      ? reported
-      : used !== null && total !== null && total > 0
-        ? (used / total) * 100
-        : null;
-  const tone: VMwareUsageTone = getVMwareDatastoreFullTone(percent);
-  return tone === "positive" ? undefined : tone;
-}
-
-// A VM's CPU Ready cell: amber past 10%, as its alert and Needs attention.
+// A VM's CPU Ready cell: amber past its rule (10%), as Needs attention.
 export function getVMwareCpuReadyTone(
   resource: InfrastructureResource,
+  rules?: VMwareHealthRulesInput | undefined,
 ): ResourceColumnTone | undefined {
   const ready: number | null = toVMwareNumber(
     resource.additionalAttributes["cpuReadinessPercent"],
   );
-  return getVMwareCpuReadyPercentTone(ready) === "warning"
+  return getVMwareCpuReadyPercentTone(
+    ready,
+    getVMwareHealthRulesForPart(rules, getVMwarePartOfResource(resource)),
+  ) === "warning"
     ? "warning"
     : undefined;
 }
@@ -269,12 +324,26 @@ export function getVMwareClusterHostsTone(
     : undefined;
 }
 
-// A resource pool's Ballooned / Swapped cell: amber once the host swaps it.
+/*
+ * A resource pool's Ballooned / Swapped cell: amber while the host swaps the
+ * pool's memory out, past its rule - not for memory left in the swap file
+ * from earlier (#11157).
+ */
 export function getVMwareResourcePoolMemoryTone(
   resource: InfrastructureResource,
+  rules?: VMwareHealthRulesInput | undefined,
 ): ResourceColumnTone | undefined {
-  const swapped: number | null = toVMwareNumber(
-    resource.additionalAttributes["memorySwappedBytes"],
+  const threshold: number | null = getVMwareHealthRulesForPart(
+    rules,
+    getVMwarePartOfResource(resource),
+  ).resourcePoolSwapOutWarningKibPerSecond;
+  const swapOut: number | null = toVMwareNumber(
+    resource.additionalAttributes["memorySwapOutBytesPerSecond"],
   );
-  return swapped !== null && swapped > 0 ? "warning" : undefined;
+  return isPastVMwareHealthThreshold(
+    swapOut,
+    threshold === null ? null : threshold * KIBIBYTE,
+  )
+    ? "warning"
+    : undefined;
 }

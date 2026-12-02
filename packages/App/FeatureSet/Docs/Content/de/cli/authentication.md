@@ -11,7 +11,7 @@ Jede Anfrage, die die CLI sendet, trägt einen API-Schlüssel Ihres Projekts. Sp
 
 ## Bevor Sie beginnen
 
-Sie brauchen einen API-Schlüssel Ihres Projekts. Legen Sie einen unter **Projekteinstellungen → Erweitert → API-Schlüssel** mit **API-Schlüssel erstellen** an und geben Sie ihm den Zugriff, den Ihre Befehle brauchen: siehe [Einen API-Schlüssel anlegen](/docs/api-reference/api-reference#einen-api-schlüssel-anlegen). Ein Schlüssel tut, was seine Berechtigungen erlauben: Ein Schlüssel, der Datensätze nur lesen darf, kann sie auflisten und lesen, aber nicht ändern.
+Sie brauchen einen API-Schlüssel Ihres Projekts. Legen Sie einen unter **Projekteinstellungen → Erweitert → API-Schlüssel** mit **API-Schlüssel erstellen** an und geben Sie ihm den Zugriff, den Ihre Befehle brauchen: siehe [Einen API-Schlüssel erstellen](/docs/api-reference/api-reference#einen-api-schlüssel-erstellen). Ein Schlüssel tut, was seine Berechtigungen erlauben: Ein Schlüssel, der Datensätze nur lesen darf, kann sie auflisten und lesen, aber nicht ändern.
 
 In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tarif **Growth** oder höher ist. Darunter antwortet jeder Befehl mit `API error (402)` und einer Meldung, die den Tarif nennt, bis das Projekt hochgestuft wird; dann funktioniert derselbe Schlüssel wieder. Siehe [API-Schlüssel und SCIM unterhalb ihres Tarifs](/docs/api-reference/api-reference#api-schlüssel-und-scim-unterhalb-ihres-tarifs).
 
@@ -20,14 +20,16 @@ In OneUptime Cloud funktionieren API-Schlüssel nur, solange das Projekt im Tari
 `oneuptime login` speichert einen API-Schlüssel und die Adresse Ihrer OneUptime-Instanz als Kontext und macht ihn zum aktuellen Kontext:
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument oder Option | Was es ist |
 | --- | --- |
-| `<api-key>` | Ein API-Schlüssel Ihres Projekts |
-| `<instance-url>` | Die Adresse Ihrer OneUptime-Instanz: `https://oneuptime.com` oder die Ihres eigenen Servers, etwa `https://oneuptime.example.com` |
+| `[api-key]` | Ein API-Schlüssel Ihres Projekts (weglassen für sichere Eingabeaufforderung, `--api-key-stdin` verwenden oder `ONEUPTIME_API_KEY` setzen) |
+| `[instance-url]` | Die Adresse Ihrer OneUptime-Instanz: `https://oneuptime.com` oder die Ihres eigenen Servers, etwa `https://oneuptime.example.com` |
 | `--context-name <name>` | Der Name, unter dem der Kontext gespeichert wird. Standard: `default` |
+| `--api-key-stdin` | Den API-Schlüssel aus der Standardeingabe lesen |
+| `--skip-verify` | Zugangsdaten ohne Überprüfung gegen OneUptime speichern |
 
 Zum Beispiel ein Kontext namens `production`:
 
@@ -38,7 +40,7 @@ oneuptime login <api-key> https://oneuptime.com --context-name production
 Sie antwortet `Logged in successfully. Context "production" is now active.` Ein Schrägstrich am Ende der Adresse wird entfernt, und eine erneute Anmeldung unter demselben Namen ersetzt diesen Kontext.
 
 > [!NOTE]
-> `login` speichert den Schlüssel, ohne OneUptime danach zu fragen. Führen Sie `oneuptime whoami --check` aus, um zu sehen, dass OneUptime ihn annimmt.
+> `login` prüft den Schlüssel gegen OneUptime, bevor er gespeichert wird, sofern `--skip-verify` nicht angegeben ist. Lassen Sie `[api-key]` in einem Terminal weg, um ihn verdeckt einzugeben, oder übergeben Sie ihn per `--api-key-stdin`.
 
 ## Kontexte
 
@@ -199,7 +201,7 @@ Ausgabeformate und Listengrößen werden hier nicht gespeichert: Geben Sie `-o` 
 :::
 
 :::details Meldung „API error (400): Invalid API Key“
-Der Schlüssel ist kein API-Schlüssel von OneUptime, ist abgelaufen oder wurde zurückgesetzt. Kopieren Sie ihn erneut von seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel**, wo auch sein Datum unter **Läuft ab** steht, und melden Sie sich unter demselben Kontextnamen erneut an. Der Befehl endet mit dem Code `2`.
+Der Schlüssel ist kein API-Schlüssel von OneUptime, ist abgelaufen oder wurde zurückgesetzt. Suchen Sie ihn unter **Projekteinstellungen → Erweitert → API-Schlüssel** daran, wie er endet, und prüfen Sie sein Datum unter **Läuft ab**. Ein Schlüssel, den Sie nicht mehr haben, kann nicht erneut angezeigt werden: Setzen Sie ihn auf seiner Seite zurück, und melden Sie sich mit dem neuen unter demselben Kontextnamen erneut an. Der Befehl endet mit dem Code `2`.
 :::
 
 :::details Meldung „API error (402): API keys need the Growth plan“

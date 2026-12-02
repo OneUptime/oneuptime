@@ -1,7 +1,9 @@
 import APIRequestCriteria from "../../../../../Server/Utils/Monitor/Criteria/APIRequestCriteria";
-import MetricService from "../../../../../Server/Services/MetricService";
-import FindBy from "../../../../../Server/Types/AnalyticsDatabase/FindBy";
+import MetricService, {
+  MonitorWindowAggregate,
+} from "../../../../../Server/Services/MetricService";
 import Metric from "../../../../../Models/AnalyticsModels/Metric";
+import { aggregateSamplesInMemory } from "./MonitorWindowAggregateTestHelper";
 import {
   CheckOn,
   CriteriaFilter,
@@ -91,10 +93,16 @@ describe("APIRequestCriteria evaluate over time", () => {
     windowSamples = [];
 
     jest
-      .spyOn(MetricService, "findBy")
-      .mockImplementation((_findBy: FindBy<Metric>): Promise<Array<Metric>> => {
-        return Promise.resolve(windowSamples);
-      });
+      .spyOn(MetricService, "aggregateMonitorWindow")
+      .mockImplementation(
+        (
+          input: Parameters<typeof MetricService.aggregateMonitorWindow>[0],
+        ): Promise<MonitorWindowAggregate> => {
+          return Promise.resolve(
+            aggregateSamplesInMemory(windowSamples, input),
+          );
+        },
+      );
   });
 
   afterEach(() => {
@@ -417,7 +425,7 @@ describe("APIRequestCriteria evaluate over time", () => {
 
       const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
         MetricService,
-        "findBy",
+        "aggregateMonitorWindow",
       );
 
       const result: string | null = await evaluate({
@@ -435,11 +443,10 @@ describe("APIRequestCriteria evaluate over time", () => {
         dataToProcess: buildResponse({ responseTimeInMs: 9000 }),
       });
 
-      const query: Record<string, unknown> = (
-        findBySpy.mock.calls[0]![0] as { query: Record<string, unknown> }
-      ).query;
+      const read: { attributes?: Record<string, unknown> } = findBySpy.mock
+        .calls[0]![0] as { attributes?: Record<string, unknown> };
 
-      expect(query["attributes"]).toBeUndefined();
+      expect(read.attributes).toEqual({});
       expect(result).not.toBeNull();
     });
   });
@@ -464,7 +471,7 @@ describe("APIRequestCriteria evaluate over time", () => {
     test("the metric store is never read for them", async () => {
       const findBySpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
         MetricService,
-        "findBy",
+        "aggregateMonitorWindow",
       );
 
       await evaluate({

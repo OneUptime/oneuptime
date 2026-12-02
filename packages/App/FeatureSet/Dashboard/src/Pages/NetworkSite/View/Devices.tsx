@@ -6,6 +6,7 @@ import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDe
 import { NETWORK_SITE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkSiteMetricDescriptions";
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
+  DEVICE_BOUND_MONITOR_SELECT,
   DEVICE_STATUS_SELECT,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
@@ -17,6 +18,7 @@ import DeviceStatusUtil, {
   PROBE_POLLED_UP_TOOLTIP,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
+  getBoundMonitorNotCheckedQualifier,
   getStaleTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
@@ -36,6 +38,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Every device assigned to this site — same status language as the main
@@ -69,6 +72,12 @@ const NetworkSiteDevices: FunctionComponent<
             "Network devices assigned to this site, directly or by an assignment rule.",
         }}
         noItemsMessage="No devices at this site yet. Assign them on a device's Overview page, or with assignment rules by subnet or hostname."
+        // A link made when the Vendor filter read `vendor` still filters (#9363).
+        renamedFilterKeys={{ vendor: "manufacturer" }}
+        /*
+         * The same filters as the Devices list's (issue #9304), so a site's
+         * devices narrow the way every network list does.
+         */
         filters={[
           {
             field: {
@@ -79,7 +88,18 @@ const NetworkSiteDevices: FunctionComponent<
           },
           {
             field: {
-              vendor: true,
+              hostname: true,
+            },
+            title: "Hostname",
+            type: FieldType.Text,
+          },
+          {
+            /*
+             * The maker the Vendor column shows (issue #9363), which the
+             * server keeps on each device - the one the Devices list shows.
+             */
+            field: {
+              manufacturer: true,
             },
             title: "Vendor",
             type: FieldType.Text,
@@ -90,6 +110,8 @@ const NetworkSiteDevices: FunctionComponent<
           interfacesDown: true,
           // For the "No monitor" qualifier beside a monitor-backed Pending.
           monitorId: true,
+          // For the "Monitoring off" and "Monitor archived" qualifiers.
+          ...DEVICE_BOUND_MONITOR_SELECT,
         }}
         columns={[
           {
@@ -115,6 +137,17 @@ const NetworkSiteDevices: FunctionComponent<
                * have is how a real ping outage gets missed.
                */
               const isMonitorBacked: boolean = reachability.isMonitorBacked;
+
+              /*
+               * Bound to a monitor that is not checked - monitoring off, or
+               * archived: Pending, as the monitor gives no verdict (issue
+               * #6965), with a qualifier that says why.
+               */
+              const notCheckedQualifier: {
+                text: string;
+                tooltip: string;
+                pendingTooltip: string;
+              } | null = getBoundMonitorNotCheckedQualifier(item);
 
               let verdictPill: ReactElement;
 
@@ -153,9 +186,11 @@ const NetworkSiteDevices: FunctionComponent<
                     tooltip={
                       isMonitorBacked && isUnboundMonitorBackedDevice(item)
                         ? UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP
-                        : isMonitorBacked
-                          ? BOUND_MONITOR_PENDING_TOOLTIP
-                          : NEVER_POLLED_PENDING_TOOLTIP
+                        : notCheckedQualifier
+                          ? notCheckedQualifier.pendingTooltip
+                          : isMonitorBacked
+                            ? BOUND_MONITOR_PENDING_TOOLTIP
+                            : NEVER_POLLED_PENDING_TOOLTIP
                     }
                   />
                 );
@@ -179,6 +214,21 @@ const NetworkSiteDevices: FunctionComponent<
                     color={Gray500}
                     size={PillSize.Small}
                     tooltip={NO_MONITOR_QUALIFIER.tooltip}
+                  />,
+                );
+              }
+
+              if (
+                notCheckedQualifier &&
+                reachability.status === NetworkDeviceStatus.Pending
+              ) {
+                qualifierPills.push(
+                  <Pill
+                    key="monitor-not-checked"
+                    text={notCheckedQualifier.text}
+                    color={Gray500}
+                    size={PillSize.Small}
+                    tooltip={notCheckedQualifier.tooltip}
                   />,
                 );
               }
@@ -249,7 +299,7 @@ const NetworkSiteDevices: FunctionComponent<
                   to={route}
                   className="text-sm font-medium text-gray-900 hover:underline"
                 >
-                  {(item.name as string) || "—"}
+                  {(item.name as string) || <TableEmptyValue />}
                 </AppLink>
               );
             },
@@ -263,9 +313,18 @@ const NetworkSiteDevices: FunctionComponent<
             hideOnMobile: true,
           },
           {
+            /*
+             * Who made the device, as the Devices list, its page and its
+             * Inventory item name it (issue #9363): the maker the server
+             * keeps on it, from its vendor, its SNMP identity, its controller
+             * and the Discovered Devices list. The `vendor` column alone was
+             * empty for every device only discovery named a maker for.
+             */
             field: {
-              vendor: true,
+              manufacturer: true,
             },
+            // Its identity as it was, for the viewer's Customize Columns choices.
+            id: "vendor",
             title: "Vendor",
             type: FieldType.Text,
             hideOnMobile: true,
@@ -293,21 +352,18 @@ const NetworkSiteDevices: FunctionComponent<
                 )
               ) {
                 return (
-                  <span
-                    className="text-sm text-gray-400"
+                  <TableEmptyValue
                     title={translator.translateText(
                       "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
                     )}
-                  >
-                    —
-                  </span>
+                  />
                 );
               }
 
               if (hasNoSnmpInventory(item)) {
                 return (
                   <span
-                    className="text-sm text-gray-400"
+                    className="text-sm text-gray-500"
                     title={NO_SNMP_INTERFACES_LABEL.tooltip}
                   >
                     {NO_SNMP_INTERFACES_LABEL.text}
@@ -317,14 +373,11 @@ const NetworkSiteDevices: FunctionComponent<
 
               if (!item.lastPolledAt) {
                 return (
-                  <span
-                    className="text-sm text-gray-400"
+                  <TableEmptyValue
                     title={translator.translateText(
                       "Interfaces are collected by the first successful SNMP walk. This device has not been polled yet.",
                     )}
-                  >
-                    —
-                  </span>
+                  />
                 );
               }
 
@@ -350,7 +403,7 @@ const NetworkSiteDevices: FunctionComponent<
             getElement: (item: NetworkDevice): ReactElement => {
               if (!item.lastSeenAt) {
                 return (
-                  <span className="text-sm text-gray-400">
+                  <span className="text-sm text-gray-500">
                     {translator.translateText("Never")}
                   </span>
                 );

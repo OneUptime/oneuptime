@@ -17,24 +17,40 @@ missing (helm, helm-unittest, kubectl, kind), and gives the cluster-backed
 suites one shared KinD cluster that it deletes at the end. A failing suite does
 not stop the others, so one run tells you everything that is broken.
 
-When helm-unittest is missing, the harness installs it without
-`helm plugin install`, whose install hook downloads the plugin from GitHub's
-release CDN with no retry (that remains the fallback on a platform with no
-pin). It takes the release tarball whose sha256 is pinned in
-[`Tests/lib/harness.sh`](Tests/lib/harness.sh), keeps it in
-`${XDG_CACHE_HOME:-~/.cache}/oneuptime/helm-unittest` (or
-`HELM_UNITTEST_CACHE_DIR`), and unpacks it into helm's plugin directory, so
-only the first run downloads anything; CI keeps that directory in the Actions
-cache. To bump `HELM_UNITTEST_VERSION`, add the new version's digests to
-`harness_unittest_sha256` in the same change — the helm-test job fails until
-you do, and so does the unit suite anywhere it has to install the plugin.
+The suites run the helm-unittest version pinned in
+[`Tests/lib/harness.sh`](Tests/lib/harness.sh), and only that one: what an
+assertion checks differs between versions (0.5.1 ignored `errorPattern`, and
+could not check a `values.schema.json` refusal's message at all). The harness
+installs it without `helm plugin install`, whose install hook downloads the
+plugin from GitHub's release CDN with no retry (that remains the fallback on a
+platform with no pin). It takes the release tarball whose sha256 is pinned in
+the harness, keeps it in `${XDG_CACHE_HOME:-~/.cache}/oneuptime/helm-unittest`
+(or `HELM_UNITTEST_CACHE_DIR`), and unpacks it into a plugin directory of its
+own there, so only the first run downloads anything and a helm-unittest you
+installed yourself is never used or touched; CI keeps that directory in the
+Actions cache. It runs with `--strict`, so a misspelt key in a suite or a test
+fails the run. To bump `HELM_UNITTEST_VERSION`, add the new version's digests
+to `harness_unittest_sha256` in the same change — the helm-test job fails
+until you do, and so does the unit suite anywhere it has to install the
+plugin — and check the keys each assertion reads in
+[`Tests/Ops/HelmUnittestAssertions.test.js`](../Tests/Ops/HelmUnittestAssertions.test.js),
+which fails until it is told about the new version.
+
+A test that expects the render to fail holds the whole message with
+`failedTemplate: errorMessage:`, a `values.schema.json` refusal's too (Helm's
+message, every line of it). Never `errorPattern`, which passes for any message
+that merely contains it, and never a bare `failedTemplate: {}`, which passes
+for any failure at all; `HelmUnittestAssertions.test.js` refuses both.
 
 | Suite               | Needs a cluster | What it covers                                                                       |
 | ------------------- | --------------- | ------------------------------------------------------------------------------------ |
 | `lint`              | no              | `helm lint` over the `oneuptime` and `kubernetes-agent` charts                        |
-| `unit`              | no              | the helm-unittest suites in [`Public/oneuptime/tests`](Public/oneuptime/tests)        |
+| `unit`              | no              | the helm-unittest suites in [`Public/oneuptime/tests`](Public/oneuptime/tests) and [`Public/kubernetes-agent/tests`](Public/kubernetes-agent/tests) |
+| `assertions-can-fail` | no            | the pinned helm-unittest fails a wrong `errorMessage` and a wrong `errorPattern`, for a template's `fail` and a schema refusal alike, and `--strict` refuses a misspelt key; and with a wrong message planted in every refusal of both charts' suites, each test that holds one fails, and no other; and every negated assertion (`notExists`, `notContains`, `not: true` and the rest), which helm-unittest passes on a template that renders nothing, has a document to check: with a probe put before each one in a copy of each chart, every test still passes |
 | `extra-values`      | no              | `extraEnv`/`extraVolumes`/`extraVolumeMounts` reach every workload the chart renders, and no more |
 | `vapid-existing-secret` | no          | with `vapid.existingSecret`, every workload given the VAPID private key reads it from that Secret and none as a plain value; without it the render does not change |
+| `twilio-environment` | no             | with `twilio.accountSid`, every workload that runs the server's code gets the server's Twilio account as the `GLOBAL_TWILIO_` variables, its auth token from the values or from `twilio.existingSecret` and never both; without it the render does not change; a block nothing would read, an account without its token and a wrong shape are refused |
+| `email-environment` | no              | with `email.serverType`, every workload that runs the server's code gets the server's email settings as the `GLOBAL_EMAIL_` variables the app reads, the one password or key they read from the values or from `email.existingSecret` and never both; without it the render does not change; a block nothing would read, settings without the password or key they read, a Secret nothing reads and a wrong shape are refused |
 | `air-gapped`        | no              | the air-gapped installs the website shows ([`Tests/air-gapped-values.yaml`](Tests/air-gapped-values.yaml), and [`Tests/kubernetes-agent-air-gapped-values.yaml`](Tests/kubernetes-agent-air-gapped-values.yaml) for the agent chart): every image from the customer's registry, the pull secret on every pod the chart defines, the update check and the daily check-in off, no public nameserver for a probe, and probes and webhooks allowed to reach private addresses; without `imagePullSecrets` the chart writes none |
 | `iron-bank`         | no              | the install that runs OneUptime from Iron Bank ([`IronBank/values.yaml`](../IronBank/values.yaml)): every image from Registry1, the pull secret on every pod, each datastore as its image's user |
 | `marketplace`       | no              | the AWS, Microsoft and Google Cloud Marketplace editions [`Marketplace/build.py`](Marketplace/build.py) makes of the chart, and the Kubernetes agent's Amazon EKS add-on: its unit tests, then each edition rendered and checked the way that marketplace checks it at submission |
@@ -42,6 +58,7 @@ you do, and so does the unit suite anywhere it has to install the plugin.
 | `keda-bootstrap`    | yes             | the KEDA CRD bootstrap and the `keda.install` / `keda.enabled` split, against a real API server |
 | `gitops-revert`     | yes (opt-in)    | Argo CD, Flux and Helm against the kubectl fixes OneUptime AI makes: which fixes each one puts back to what git (or the chart) declares, and how fast, and the ownership markers OneUptime reads to tell (`packages/Common/Utils/AiRemediation/GitOpsOwnership.ts`) |
 | `iron-bank-install` | yes (opt-in)    | installs the chart with those values and checks that it works on Iron Bank's datastores; needs a Registry1 account, and runs in the Iron Bank Preflight workflow |
+| `cost-engine-metrics` | yes (opt-in)  | Kubecost 2, Kubecost 3 and OpenCost from their own charts: what each of their Services answers at `/metrics` and `/model/metrics`, where this checkout's cost agent says each one's price metrics are when `cost.engine.url` names it (`/scrape-targets`, behind the Service the agent chart renders), that the cost-engine job the agent chart renders scrapes price series from each in the collector it pins, and, from the chart's own default install beside them, the prices of the engine its agent reads rather than the bundled OpenCost's; the Prometheus each engine reads, which the agent finds for memory peaks, and the peaks it reads there (Kubecost 3 reads none); where each engine's prices come from, Kubecost 3's included; and a shipment reaching a stand-in for OneUptime with its peaks; needs Docker, node and npm, pulls about 2.5 GB of images, and waits for Kubecost 3 to collect the cluster (about twenty minutes) |
 
 Run one suite, or keep the cluster around to poke at a failure:
 
@@ -50,8 +67,9 @@ bash HelmChart/Tests/run.sh lint unit
 KEEP_CLUSTER=true bash HelmChart/Tests/run.sh secrets-lifecycle
 ```
 
-`npm run test-helm-chart` still runs just the helm-unittest suites — they need
-no cluster and no Docker, so they are the quick loop while editing templates.
+`npm run test-helm-chart` runs just the `unit` suite, on the pinned
+helm-unittest — it needs no cluster and no Docker, so it is the quick loop
+while editing templates.
 The cluster-backed suites exist because those unit tests render without an API
 server. `secrets-lifecycle` needs one because `lookup` always comes back empty
 without it, so only the "regenerate" leg of `templates/secrets.yaml` is

@@ -157,9 +157,13 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
     default: (props: Record<string, unknown>): ReactElement => {
       recordProps(`CardModelDetail:${props["name"] as string}`, props);
 
-      return React.createElement("div", {
-        "data-testid": `stub-card-${props["name"] as string}`,
-      });
+      return React.createElement(
+        "div",
+        {
+          "data-testid": `stub-card-${props["name"] as string}`,
+        },
+        props["children"] as ReactNode,
+      );
     },
   };
 });
@@ -232,6 +236,21 @@ jest.mock(
     return stubModule("MonitorSummary");
   },
 );
+/*
+ * A form submission's follow-up, which reads its own route
+ * (FormFollowUpRecordCard.test.tsx draws it): nothing on these records.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FollowUp/FormFollowUpRecordCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/EntityRunbooks",
   () => {
@@ -266,12 +285,6 @@ jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryCompanionSignalTabs",
   () => {
     return stubModule("Telemetry");
-  },
-);
-jest.mock(
-  "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetrySnapshotWindowAlert",
-  () => {
-    return stubModule("SnapshotWindow");
   },
 );
 jest.mock(
@@ -674,7 +687,7 @@ const INCIDENT_CASE: PageCase = {
   detailsCardName: "Incident Details",
   // When it was declared, and by whom, are the stat bar's Declared tile.
   expectedDetailTitles: [
-    "On-Call Duty Policies",
+    "On-Call Policies",
     "Subscriber Notification Status",
     // The status pages the incident is limited to, read only.
     "Status Page Scope",
@@ -682,16 +695,10 @@ const INCIDENT_CASE: PageCase = {
     "Incident Number",
     "Incident ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Incident Details",
     "stub-Measurements",
@@ -763,21 +770,15 @@ const ALERT_CASE: PageCase = {
     "Created At",
     "Monitor",
     "Episode",
-    "On-Call Duty Policies",
+    "On-Call Policies",
     "Labels",
     "Alert Number",
     "Alert ID",
   ],
-  leftColumnOrder: [
-    "stub-WhatHappened",
-    "stub-InvestigationPanel",
-    "stub-MonitorSummary",
-    "stub-SeriesResource",
-    "stub-Runbooks",
-    "stub-Feed",
-  ],
+  leftColumnOrder: ["stub-WhatHappened", "stub-Feed"],
   rightColumnOrder: [
     "stub-card-Affected Resources",
+    "stub-SeriesResource",
     "stub-VideoCall",
     "stub-card-Alert Details",
     "stub-Measurements",
@@ -4104,6 +4105,7 @@ describe("alert-only behaviour", () => {
         "proxmoxClusters",
         "openStackClouds",
         "vmwareVCenters",
+        "xcpNgPools",
         "cephClusters",
         "storageArrays",
         "dockerSwarmClusters",

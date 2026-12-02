@@ -47,14 +47,14 @@ flowchart TB
 ## 開始之前
 
 - 正在進入 OneUptime 的日誌，透過 [OpenTelemetry](/docs/telemetry/open-telemetry)、[syslog](/docs/telemetry/syslog)、[Fluentd](/docs/telemetry/fluentd) 或探測器傳送。
-- 變更管道的權限。專案擁有者與管理員擁有此權限；其他人需要 **Create Log Pipeline** 與 **Create Log Pipeline Processor** 權限。
+- 變更管道的權限。專案擁有者與專案管理員擁有此權限；其他人需要 **Create Log Pipeline** 與 **Create Log Pipeline Processor** 權限。
 
 ## 建立管道
 
 :::steps
 ### 新增管道
 
-前往 **日誌 → 設定 → 管道**，點選 **建立日誌 管道**。為它設定 **名稱**，例如 *剖析防火牆日誌*，然後建立。管道的頁面隨即開啟。
+前往 **日誌 → 設定 → 管道**，點選 **建立日誌管道**。為它設定 **名稱**，例如 *剖析防火牆日誌*，然後建立。管道的頁面隨即開啟。
 
 ### 選擇適用的日誌
 
@@ -201,7 +201,7 @@ date=2024-01-01 time=10:00:00 devname="FG100" logid="0100032001" type="event" su
 
 ## 類別處理器
 
-依序評估規則清單，並把第一個篩選器符合的規則名稱儲存到目標屬性中，讓你可以一次搜尋所有 "Payment Error" 日誌。設定 **目標屬性**（預設為 `category`），然後新增 **類別規則**：每條規則包含一個 **Category name** 與 **When logs match** 下的條件。第一個符合的規則生效；不符合任何規則的日誌會保持不變。在網路設備的日誌上，一條以事件形式命名的規則（`ups.on_battery`），放在目標屬性 `event.name` 下，會使該日誌成為[網路事件](/docs/monitor/network-events#你自己的事件)。
+依序評估規則清單，並把第一個篩選器符合的規則名稱儲存到目標屬性中，讓你可以一次搜尋所有 "Payment Error" 日誌。設定 **目標屬性**（預設為 `category`），然後新增 **類別規則**：每條規則包含一個 **類別名稱** 與 **When logs match** 下的條件。第一個符合的規則生效；不符合任何規則的日誌會保持不變。在網路設備的日誌上，一條以事件形式命名的規則（`ups.on_battery`），放在目標屬性 `event.name` 下，會使該日誌成為[網路事件](/docs/monitor/network-events#你自己的事件)。
 
 ## 後續步驟
 

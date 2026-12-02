@@ -19,6 +19,7 @@ import {
 import Icon, { SizeProp } from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Modal, { ModalWidth } from "../../Modal/Modal";
+import DictionaryFilterSentence from "../../Dictionary/DictionaryFilterSentence";
 import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import {
@@ -26,7 +27,32 @@ import {
   LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME,
 } from "../../../Utils/LineDirection";
 import { ReadingDirection } from "../../../../Types/ReadingDirection";
+import TimeRangeZoomHint from "../TimeRangeZoom/TimeRangeZoomHint";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+
+/*
+ * A CHART'S TITLE ROW: the title, its (i) and explorer icons, then the zoom
+ * hint. The title is the one thing the row must say. The title and its
+ * icons are one group that never wraps (the title is cut at its end only
+ * when it is wider than the whole row), and the row wraps: when the hint
+ * does not fit beside the title it goes on a line of its own under it,
+ * kept to the row's end. It never takes the title's room, as it did when
+ * the two shared one line and only the title could shrink (#8048).
+ */
+export const CHART_TITLE_ROW_TEST_ID: string = "chart-title-row";
+export const CHART_TITLE_ROW_CLASS_NAME: string =
+  "flex flex-wrap items-center gap-x-3";
+export const CHART_TITLE_GROUP_CLASS_NAME: string =
+  "flex min-w-0 max-w-full items-center";
+export const CHART_TITLE_ROW_HINT_CLASS_NAME: string =
+  "ml-auto max-w-full truncate";
+
+/*
+ * A chart's card, and the box its plot is drawn in, when the charts are
+ * drawn as cards (not hideCard): a reader's measure of how tall a chart is.
+ */
+export const CHART_CARD_TEST_ID: string = "chart-group-card";
+export const CHART_CARD_PLOT_TEST_ID: string = "chart-group-card-plot";
 
 export enum ChartType {
   LINE = "line",
@@ -37,7 +63,12 @@ export enum ChartType {
 export interface ChartMetricInfo {
   metricName: string;
   aggregationType: string;
-  attributes?: Dictionary<string> | undefined;
+  /*
+   * The query's attribute filters as they are stored - a bare value for
+   * equality, an operator's value otherwise - each said as one sentence
+   * in the reader's language (DictionaryFilterSentence).
+   */
+  attributes?: Dictionary<unknown> | undefined;
   groupByAttribute?: string | undefined;
   unit?: string | undefined;
 }
@@ -88,6 +119,13 @@ export interface ComponentProps {
    * the x-axis out of view. Only read when hideCard is set.
    */
   minPlotHeight?: boolean | undefined;
+  /*
+   * Compact spacing for fixed-height hosts (such as dashboard widgets) that
+   * already provide their own card padding and title header. Removes nested
+   * outer padding and tightens vertical gaps so the plot receives the height
+   * instead of chrome. Only read when hideCard is set.
+   */
+  isCompact?: boolean | undefined;
 }
 
 const ChartGroup: FunctionComponent<ComponentProps> = (
@@ -194,17 +232,20 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
     }
 
     /*
-     * The way back out is only worth naming while there is something to
-     * reset — a reset handler is supplied exactly then.
+     * The shared hint, as every chart card draws it: never on a phone,
+     * where no finger drags or double-clicks. On a wider card it is the
+     * row's last item and gives way to the title: when the two do not fit
+     * side by side it goes under the title (the row wraps), rather than
+     * cut the title to a few letters (#8048). The way back out is named
+     * while there is something to reset (a reset handler is supplied
+     * exactly then), with the drag, since the chart can be dragged again.
      */
-    const canReset: boolean = Boolean(zoom.onTimeRangeReset);
-
     return (
-      <span className="ml-auto shrink-0 whitespace-nowrap text-[10px] text-gray-400">
-        {translator.translateText(
-          canReset ? "Drag to zoom · double-click to reset" : "Drag to zoom",
-        )}
-      </span>
+      <TimeRangeZoomHint
+        zoom={zoom}
+        namesDragWhileZoomed={true}
+        className={CHART_TITLE_ROW_HINT_CLASS_NAME}
+      />
     );
   };
 
@@ -265,7 +306,7 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const attributes: Dictionary<string> =
+    const attributes: Dictionary<unknown> =
       metricInfoModalChart.attributes || {};
     const attributeKeys: Array<string> = Object.keys(attributes);
 
@@ -336,13 +377,17 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                       <div className="space-y-1.5">
                         {attributeKeys.map((key: string) => {
                           return (
-                            <div key={key} className="flex items-center gap-2">
-                              <span className="inline-flex items-center rounded bg-gray-200 px-2 py-0.5 text-xs font-mono text-gray-700">
-                                {key}
-                              </span>
-                              <span className="text-xs text-gray-900 font-mono">
-                                {attributes[key]}
-                              </span>
+                            <div
+                              key={key}
+                              className="text-xs leading-6 text-gray-500"
+                            >
+                              <DictionaryFilterSentence
+                                attributeKey={key}
+                                value={attributes[key]}
+                                keyClassName="inline-block rounded bg-gray-200 px-2 font-mono text-gray-700"
+                                valueClassName="font-mono text-gray-900"
+                                dataTestId="metric-info-attribute"
+                              />
                             </div>
                           );
                         })}
@@ -385,30 +430,48 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
 
   // When hideCard is true, render charts in a clean vertical stack with dividers
   if (props.hideCard) {
+    const isCompact: boolean = Boolean(props.isCompact);
+    const flexShrinkClass: string = props.minPlotHeight ? "" : " min-h-0";
+
     return (
       <>
         {renderMetricInfoModal()}
-        <div className="space-y-3 flex-col flex flex-1 w-full">
+        <div
+          className={`${isCompact ? "space-y-1.5" : "space-y-3"} flex-col flex flex-1 w-full${flexShrinkClass}`}
+        >
           {props.charts.map((chart: Chart, index: number) => {
             return (
               <div
                 key={index}
-                className={`bg-white ${props.chartCssClass || ""} flex-1 flex-col flex w-full`}
+                className={`bg-white ${props.chartCssClass || ""} flex-1 flex-col flex w-full${flexShrinkClass}`}
               >
-                <div className="px-5 pt-4 pb-4 flex flex-col flex-1">
-                  <div className="mb-3 pb-3 border-b border-gray-100">
-                    <div className="flex items-center">
-                      <h3
-                        className={`min-w-0 truncate text-sm font-semibold text-gray-800 tracking-tight${
-                          lineOf(chart.title).alignment
-                        }`}
-                        dir={lineOf(chart.title).dir}
-                        title={chart.title}
-                      >
-                        {chart.title}
-                      </h3>
-                      {getInfoIcon(chart)}
-                      {getExplorerIcon(chart)}
+                <div
+                  className={`${isCompact ? "px-1 py-0" : "px-5 pt-4 pb-4"} flex flex-col flex-1${flexShrinkClass}`}
+                >
+                  <div
+                    className={
+                      isCompact ? "mb-1" : "mb-3 pb-3 border-b border-gray-100"
+                    }
+                  >
+                    <div
+                      data-testid={CHART_TITLE_ROW_TEST_ID}
+                      className={CHART_TITLE_ROW_CLASS_NAME}
+                    >
+                      <div className={CHART_TITLE_GROUP_CLASS_NAME}>
+                        <h3
+                          className={`min-w-0 truncate ${
+                            isCompact
+                              ? "text-xs font-medium text-gray-500"
+                              : "text-sm font-semibold text-gray-800 tracking-tight"
+                          }${lineOf(chart.title).alignment}`}
+                          dir={lineOf(chart.title).dir}
+                          title={chart.title}
+                        >
+                          {chart.title}
+                        </h3>
+                        {getInfoIcon(chart)}
+                        {getExplorerIcon(chart)}
+                      </div>
                       {getDragToZoomHint(chart)}
                     </div>
                     {chart.description && (
@@ -436,7 +499,9 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                     {getChartContent(chart, index)}
                   </div>
                   {chart.seriesControls ? (
-                    <div className="mt-3">{chart.seriesControls}</div>
+                    <div className={isCompact ? "mt-1" : "mt-3"}>
+                      {chart.seriesControls}
+                    </div>
                   ) : null}
                 </div>
               </div>
@@ -459,24 +524,33 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
           return (
             <div
               key={index}
+              data-testid={CHART_CARD_TEST_ID}
               className={`flex flex-col rounded-lg border border-gray-200 bg-white shadow-sm ${props.chartCssClass || ""}`}
             >
               {/* Header strip — title, meta icons, the always-visible zoom hint */}
               <div className="border-b border-gray-100 px-4 py-2.5">
-                <div className="flex items-center">
-                  <h2
-                    data-testid="card-details-heading"
-                    id="card-details-heading"
-                    className={`min-w-0 truncate text-sm font-semibold leading-6 text-gray-900${
-                      lineOf(chart.title).alignment
-                    }`}
-                    dir={lineOf(chart.title).dir}
-                    title={chart.title}
-                  >
-                    {chart.title}
-                  </h2>
-                  {getInfoIcon(chart)}
-                  {getExplorerIcon(chart)}
+                <div
+                  data-testid={CHART_TITLE_ROW_TEST_ID}
+                  className={CHART_TITLE_ROW_CLASS_NAME}
+                >
+                  <div className={CHART_TITLE_GROUP_CLASS_NAME}>
+                    {/*
+                     * No id: it was a card's, the same on every chart, and
+                     * repeated on every page with two charts.
+                     */}
+                    <h2
+                      data-testid="card-details-heading"
+                      className={`min-w-0 truncate text-sm font-semibold leading-6 text-gray-900${
+                        lineOf(chart.title).alignment
+                      }`}
+                      dir={lineOf(chart.title).dir}
+                      title={chart.title}
+                    >
+                      {chart.title}
+                    </h2>
+                    {getInfoIcon(chart)}
+                    {getExplorerIcon(chart)}
+                  </div>
                   {getDragToZoomHint(chart)}
                 </div>
                 {chart.description && (
@@ -492,7 +566,10 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
                   </p>
                 )}
               </div>
-              <div className="flex-1 flex flex-col min-h-80 px-4 pt-3 pb-2">
+              <div
+                data-testid={CHART_CARD_PLOT_TEST_ID}
+                className="flex-1 flex flex-col min-h-80 px-4 pt-3 pb-2"
+              >
                 {getChartContent(chart, index)}
               </div>
               {chart.seriesControls ? (

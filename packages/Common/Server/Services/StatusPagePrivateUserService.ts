@@ -1,3 +1,4 @@
+import { PROJECT_SMTP_CONFIG_SEND_SELECT } from "../Utils/Mail/ProjectSmtpConfigSelect";
 import crypto from "crypto";
 import DatabaseConfig from "../DatabaseConfig";
 import { EncryptionSecret } from "../EnvironmentConfig";
@@ -6,6 +7,7 @@ import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import logger from "../Utils/Logger";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import NewPasswordRule from "../Utils/NewPasswordRule";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectReferencesService from "./ProjectReferencesService";
 import MailService from "./MailService";
@@ -24,6 +26,7 @@ import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
 import StatusPage from "../../Models/DatabaseModels/StatusPage";
 import Model from "../../Models/DatabaseModels/StatusPagePrivateUser";
+import { STATUS_PAGE_SESSION_PASSWORD_CHANGED_REASON } from "../../Types/AuditLog/AuditLogStatusPageSession";
 import StatusPageEmailLogo, {
   STATUS_PAGE_EMAIL_LOGO_SELECT,
 } from "../Utils/StatusPage/StatusPageEmailLogo";
@@ -31,8 +34,17 @@ import PublicMessageRateLimit, {
   PublicMessageSendPermit,
   TeamMessageKind,
 } from "../Utils/RateLimit/PublicMessageRateLimit";
+import InvitationEmailWindow, {
+  InvitationEmailWindowClaim,
+} from "../Utils/TeamMember/InvitationEmailWindow";
 import Exception from "../../Types/Exception/Exception";
 import { StatementContext } from "../Utils/Database/StatementOutcome";
+import PrivateUserEmailAddressChangedNotice from "../Utils/StatusPage/PrivateUserEmailAddressChangedNotice";
+import { EMAIL_ADDRESS_CHANGED_BY_KEY } from "../../Types/Accounts/EmailAddressChangedEmail";
+import {
+  getPrivateUserEmailAddressChanger,
+  PrivateUserEmailAddressChangedBy,
+} from "../../Types/StatusPage/PrivateUserEmailAddressChangedEmail";
 import { IsNull, MoreThan, UpdateResult } from "typeorm";
 
 // The status page's two names, ID column first: a write may use either.
@@ -45,8 +57,20 @@ const STATUS_PAGE_KEYS: Array<string> = ["statusPageId", "statusPage"];
  */
 interface PrivateUserCreateCarryForward {
   invitationPermit: PublicMessageSendPermit | null;
+  // The status page's hourly email window for this address (#10259).
+  invitationWindow: InvitationEmailWindowClaim | null;
   // Set as onCreateSuccess starts: from then on the email may have gone out.
   isSending: boolean;
+}
+
+/*
+ * A private user whose address an update changes, as onBeforeUpdate read
+ * them: the address they had is told once the update is through (#10156).
+ */
+interface PrivateUserAddressChange {
+  privateUserId: ObjectID;
+  statusPageId: ObjectID;
+  previousEmail: Email;
 }
 
 export class Service extends ProjectReferencesService<Model> {
@@ -59,6 +83,9 @@ export class Service extends ProjectReferencesService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    // The one password rule, for a password a new private user starts with.
+    NewPasswordRule.assertMet(createBy.data.password);
 
     /*
      * The status page under either of its names, kept in the ID column for
@@ -95,6 +122,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     const carryForward: PrivateUserCreateCarryForward = {
       invitationPermit: null,
+      invitationWindow: null,
       isSending: false,
     };
 
@@ -108,13 +136,15 @@ export class Service extends ProjectReferencesService<Model> {
    * A private user the team adds - on the dashboard, with an API key, by a
    * workflow or by SCIM - is emailed an invitation to the status page, from
    * this installation's mail server unless the page has its own. Each
-   * invited address is counted (PublicMessageRateLimit.assertTeamMaySend,
-   * with the invitations to projects), so one address is sent a bounded
-   * number of invitations an hour, whichever project sends them: past its
-   * limit the create is refused with 429, before anything is written. The team is never counted, so adding many readers
-   * at once goes on. Only an invitation that is sent counts: a user who
-   * signs in with SSO, or one of a page that takes only SSO, is sent none
-   * (onCreateSuccess).
+   * invited address is counted in the page's project, with the project's
+   * own invitations (PublicMessageRateLimit.assertTeamMaySend, #10179), so
+   * the project sends one address a bounded number of invitations an hour:
+   * past its limit the create is refused with 429, before anything is
+   * written - and past the cap on every project's invitations to the
+   * address together, with a 503 that names nobody else's. The team is
+   * never counted, so adding many readers at once goes on. Only an
+   * invitation that is sent counts: a user who signs in with SSO, or one of
+   * a page that takes only SSO, is sent none (onCreateSuccess).
    */
   @CaptureSpan()
   protected override async onCreatePermitted(
@@ -141,6 +171,7 @@ export class Service extends ProjectReferencesService<Model> {
       id: statusPageId,
       select: {
         _id: true,
+        projectId: true,
         requireSsoForLogin: true,
       },
       props: {
@@ -149,20 +180,43 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    if (!statusPage || statusPage.requireSsoForLogin) {
+    if (!statusPage || statusPage.requireSsoForLogin || !statusPage.projectId) {
       return;
     }
 
-    carryForward.invitationPermit =
-      await PublicMessageRateLimit.assertTeamMaySend({
-        kind: TeamMessageKind.Invitation,
-        contacts: [PublicMessageRateLimit.forEmail(user.email)],
+    /*
+     * One invitation email per status page and address per hour (#10259): a
+     * SCIM create-delete-create loop creates the private user each time, but
+     * emails them only once per window. Within the window nothing is sent, so
+     * nothing is counted against the project's hourly limit.
+     */
+    const invitationWindow: InvitationEmailWindowClaim =
+      await InvitationEmailWindow.claimForStatusPage({
+        statusPageId: statusPageId,
+        email: user.email,
       });
+    carryForward.invitationWindow = invitationWindow;
+
+    if (!invitationWindow.isClaimed) {
+      return;
+    }
+
+    try {
+      carryForward.invitationPermit =
+        await PublicMessageRateLimit.assertTeamMaySend({
+          kind: TeamMessageKind.Invitation,
+          projectId: statusPage.projectId,
+          contacts: [PublicMessageRateLimit.forEmail(user.email)],
+        });
+    } catch (err) {
+      await invitationWindow.release();
+      throw err;
+    }
   }
 
   /*
    * A create that failed before onCreateSuccess began sent no invitation:
-   * the address gets its count back.
+   * the address gets its count back and the window closes.
    */
   @CaptureSpan()
   protected override async onCreateError(
@@ -176,8 +230,14 @@ export class Service extends ProjectReferencesService<Model> {
         | null
         | undefined;
 
-    if (carryForward?.invitationPermit && !carryForward.isSending) {
-      await carryForward.invitationPermit.giveBack();
+    if (carryForward && !carryForward.isSending) {
+      if (carryForward.invitationPermit) {
+        await carryForward.invitationPermit.giveBack();
+      }
+
+      if (carryForward.invitationWindow) {
+        await carryForward.invitationWindow.release();
+      }
     }
 
     return await super.onCreateError(error, onCreate, failedStatement);
@@ -215,6 +275,15 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnUpdate<Model>> {
     await super.onBeforeUpdate(updateBy);
 
+    /*
+     * The one password rule, for a new password however it came: the status
+     * page's reset link or the API (Utils/NewPasswordRule).
+     */
+    NewPasswordRule.assertMet(updateBy.data.password);
+
+    // The users whose address this write changes, for the email to the old one (#10156).
+    const addressesChanging: Array<PrivateUserAddressChange> = [];
+
     if (updateBy.data.email) {
       const newEmail: string = (updateBy.data.email as Email)
         .toString()
@@ -224,6 +293,7 @@ export class Service extends ProjectReferencesService<Model> {
         await this.findRowsAndHoldUpdateToThem(updateBy, {
           _id: true,
           email: true,
+          statusPageId: true,
         });
 
       for (const user of existingUsers) {
@@ -241,6 +311,14 @@ export class Service extends ProjectReferencesService<Model> {
 
         if (currentEmail === newEmail) {
           continue;
+        }
+
+        if (user.email && user.statusPageId) {
+          addressesChanging.push({
+            privateUserId: user.id,
+            statusPageId: user.statusPageId,
+            previousEmail: user.email,
+          });
         }
 
         await this.updateOneById({
@@ -261,7 +339,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     return {
       updateBy: updateBy,
-      carryForward: null,
+      carryForward: addressesChanging,
     };
   }
 
@@ -325,12 +403,80 @@ export class Service extends ProjectReferencesService<Model> {
       for (const userId of updatedItemIds) {
         await StatusPagePrivateUserSessionService.revokeAllSessionsByPrivateUserId(
           userId,
-          { reason: "Password changed" },
+          { reason: STATUS_PAGE_SESSION_PASSWORD_CHANGED_REASON },
         );
       }
     }
 
+    if (onUpdate.updateBy.data.email) {
+      this.tellPreviousAddressesOfChange(onUpdate, updatedItemIds);
+    }
+
     return onUpdate;
+  }
+
+  /*
+   * EVERY ADDRESS A PRIVATE USER LEAVES IS TOLD (#10156).
+   *
+   * A private user whose address this write changed is emailed at the
+   * address they had (Utils/StatusPage/PrivateUserEmailAddressChangedNotice):
+   * that it changed, to which address (masked), when, and who changed it by
+   * role - the status page's team, or its identity provider through SCIM
+   * (which names itself in miscDataProps; honoured on a root write only,
+   * getPrivateUserEmailAddressChanger). Once per user the write reached
+   * whose address it changed, as onBeforeUpdate read them: a write of the
+   * address a user already has - SCIM sends it again with every push -
+   * sends nothing.
+   *
+   * Never awaited: the answer does not wait on an email, and the sender
+   * never throws. A write made with `ignoreHooks: true` skips this, as it
+   * skips the links the change ends (onBeforeUpdate).
+   */
+  private tellPreviousAddressesOfChange(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): void {
+    const changes: Array<PrivateUserAddressChange> = Array.isArray(
+      onUpdate.carryForward,
+    )
+      ? (onUpdate.carryForward as Array<PrivateUserAddressChange>)
+      : [];
+
+    if (changes.length === 0) {
+      return;
+    }
+
+    const newEmail: Email = new Email(String(onUpdate.updateBy.data.email));
+    const written: Set<string> = new Set<string>(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      }),
+    );
+    const changedBy: PrivateUserEmailAddressChangedBy =
+      getPrivateUserEmailAddressChanger({
+        isRoot: onUpdate.updateBy.props.isRoot === true,
+        namedChanger:
+          onUpdate.updateBy.miscDataProps?.[EMAIL_ADDRESS_CHANGED_BY_KEY],
+      });
+
+    for (const change of changes) {
+      if (
+        !written.has(change.privateUserId.toString().toLowerCase()) ||
+        change.previousEmail.toString().toLowerCase() ===
+          newEmail.toString().toLowerCase()
+      ) {
+        continue;
+      }
+
+      void PrivateUserEmailAddressChangedNotice.send({
+        privateUserId: change.privateUserId,
+        statusPageId: change.statusPageId,
+        previousEmail: change.previousEmail,
+        newEmail: newEmail,
+        changedBy: changedBy,
+        at: OneUptimeDate.getCurrentDate(),
+      });
+    }
   }
 
   @CaptureSpan()
@@ -350,6 +496,17 @@ export class Service extends ProjectReferencesService<Model> {
       return createdItem;
     }
 
+    /*
+     * Already emailed for this status page within the window (#10259): keep
+     * the newly created private user without sending another welcome email.
+     */
+    if (
+      carryForward?.invitationWindow &&
+      !carryForward.invitationWindow.isClaimed
+    ) {
+      return createdItem;
+    }
+
     const statusPage: StatusPage | null = await StatusPageService.findOneById({
       id: createdItem.statusPageId!,
       props: {
@@ -363,23 +520,7 @@ export class Service extends ProjectReferencesService<Model> {
         ...STATUS_PAGE_EMAIL_LOGO_SELECT,
         projectId: true,
         requireSsoForLogin: true,
-        smtpConfig: {
-          _id: true,
-          transportType: true,
-          hostname: true,
-          port: true,
-          username: true,
-          password: true,
-          fromEmail: true,
-          fromName: true,
-          secure: true,
-          authType: true,
-          clientId: true,
-          clientSecret: true,
-          tokenUrl: true,
-          scope: true,
-          oauthProviderType: true,
-        },
+        smtpConfig: PROJECT_SMTP_CONFIG_SEND_SELECT,
       },
     });
 

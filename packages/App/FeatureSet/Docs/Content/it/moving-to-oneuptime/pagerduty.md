@@ -25,7 +25,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un progetto OneUptime e il diritto di creare ciò che importi.** I proprietari e gli amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
+- **Un progetto OneUptime e il diritto di creare ciò che importi.** I Proprietari del progetto e gli Amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
 - **Una chiave API REST di PagerDuty di sola lettura.** Gli amministratori e i proprietari dell'account PagerDuty possono crearne una. L'importazione non scrive mai in PagerDuty, quindi alla chiave basta l'accesso in lettura.
 - **La tua regione di PagerDuty.** Se accedi a un indirizzo che termina con `eu.pagerduty.com`, il tuo account è in Europa. Altrimenti è negli Stati Uniti.
 
@@ -55,9 +55,9 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | In PagerDuty | In OneUptime | Come |
 | --- | --- | --- |
 | Utenti | Membri del progetto | Abbinati per indirizzo email. Chi non è ancora nel progetto viene invitato nel team che scegli. |
-| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. |
-| Pianificazioni | Pianificazioni di reperibilità | Ogni livello diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e le stesse restrizioni, nel fuso orario della pianificazione, di proprietà del team della pianificazione. I livelli mantengono il loro ordine, quindi un livello superiore continua a prevalere su quelli sottostanti. |
-| Policy di escalation | Policy di reperibilità | Ogni regola di escalation diventa una regola di escalation che avvisa le stesse pianificazioni e gli stessi utenti, ed esegue l'escalation dopo lo stesso ritardo. Le ripetizioni della policy diventano le ripetizioni della policy di reperibilità. |
+| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. Se due team hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Platform 2`, e il report indica il nome con cui è stato creato. |
+| Pianificazioni | Pianificazioni di reperibilità | Ogni livello diventa un livello con le stesse persone, lo stesso inizio, la stessa durata del turno e le stesse restrizioni, nel fuso orario della pianificazione, di proprietà del team della pianificazione. I livelli mantengono il loro ordine, quindi un livello superiore continua a prevalere su quelli sottostanti. Se due pianificazioni hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
+| Policy di escalation | Policy di reperibilità | Ogni regola di escalation diventa una regola di escalation che avvisa le stesse pianificazioni e gli stessi utenti, ed esegue l'escalation dopo lo stesso ritardo. Le ripetizioni della policy diventano le ripetizioni della policy di reperibilità. Se due policy di escalation hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
 | Servizi | Servizi | Creati nel catalogo servizi, di proprietà del loro team. Un servizio disattivato in PagerDuty parte deselezionato. |
 
 Una pianificazione di PagerDuty resta una sola pianificazione di OneUptime: i suoi livelli prevalgono l'uno sull'altro come in PagerDuty. Un livello i cui turni non durano un numero intero di ore viene importato con i turni arrotondati all'ora, e l'anteprima lo segnala.
@@ -77,7 +77,7 @@ Un'importazione crea al massimo 2.000 record: al massimo 500 persone, 200 team, 
 
 Su OneUptime Cloud, i record che il tuo piano non include vengono mostrati come non importati, con il piano che richiedono.
 
-Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I proprietari e gli amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
+Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I Proprietari del progetto e gli Amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
 
 ## Completa il passaggio
 
@@ -87,6 +87,9 @@ Apri ogni pianificazione in **Reperibilità** > **Pianificazioni di reperibilit�
 
 ### Assicurati che tutti possano essere avvisati
 Le persone invitate accettano l'invito, poi aggiungono un numero di telefono, un indirizzo email o l'app mobile su cui essere avvisate. **Reperibilità** > **Prontezza** mostra chi non è ancora raggiungibile.
+
+### Invia una chiamata di test
+Nel report, seleziona **Testa questa policy** per avvisare una volta una policy importata, senza un incidente: ogni messaggio dice TEST. Se le policy sono più di una, scegline prima una.
 
 ### Prosegui la numerazione dei tuoi incidenti
 Se il tuo team indica gli incidenti per numero, fai partire quelli di OneUptime dopo il tuo ultimo in PagerDuty: in **Incidenti** > **Impostazioni** > **Numerazione**, imposta **Numero successivo dell'incidente** nella scheda **Numero successivo** al numero successivo. Così un numero non indica mai due incidenti diversi.

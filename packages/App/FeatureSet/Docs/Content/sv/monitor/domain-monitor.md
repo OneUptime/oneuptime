@@ -11,11 +11,11 @@ En domänmonitor läser din domäns registreringspost enligt ett schema för att
 
 ## Så fungerar det
 
-Vid varje kontroll slår en sond upp domänens registreringspost via RDAP eller WHOIS, beroende på **Lookup Method**, och normaliserar det den hittar: utgångsdatumet, registraren, namnservrarna och statuskoderna. Ett uppslag som misslyckas görs om, upp till det antal återförsök du anger. Sedan kör OneUptime posten genom monitorns kriterier.
+Vid varje kontroll slår en sond upp domänens registreringspost via RDAP eller WHOIS, beroende på **Uppslagsmetod**, och normaliserar det den hittar: utgångsdatumet, registraren, namnservrarna och statuskoderna. Ett uppslag som misslyckas görs om, upp till det antal återförsök du anger. Sedan kör OneUptime posten genom monitorns kriterier.
 
 ```mermaid title="Så läser ett uppslag registreringen"
 flowchart TB
-    method{"Lookup Method"} -->|"Auto eller RDAP"| rdap["Fråga toppdomänens<br/>RDAP-server"]
+    method{"Uppslagsmetod"} -->|"Auto eller RDAP"| rdap["Fråga toppdomänens<br/>RDAP-server"]
     method -->|"WHOIS"| whois["Fråga toppdomänens<br/>WHOIS-server"]
     rdap -->|"Post hittad"| record["Registreringspost"]
     rdap -->|"Ingen RDAP eller ett fel,<br/>med Auto"| whois
@@ -32,7 +32,7 @@ Internationaliserade domännamn godtas i båda formerna: `münchen.de` konverter
 
 ## Innan du börjar
 
-- **En roll som kan skapa monitorer**: Project Owner, Project Admin, Project Member, Monitor Admin eller Monitor Member, eller en anpassad roll med behörigheten Create Monitor.
+- **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
 - **Utgående åtkomst från sonden** till registren. Projektets standardsonder väljs för varje ny monitor; en [anpassad sond](/docs/probe/custom-probe) behöver nå:
 
 | Mål | Protokoll | Används för |
@@ -56,15 +56,15 @@ Ange ett **Namn**, som `example.com registration`, och klicka sedan på **Nästa
 
 ### Ange domänen
 
-Ange **Domännamn**, som `example.com`. Låt **Lookup Method** stå på **Auto** om du inte har skäl att göra annat (se [Uppslagsmetoder](#uppslagsmetoder)).
+Ange **Domännamn**, som `example.com`. Låt **Uppslagsmetod** stå på **Auto** om du inte har skäl att göra annat (se [Uppslagsmetoder](#uppslagsmetoder)).
 
 ### Testa den
 
-Klicka på **Testa monitor**, välj en sond under **Välj sond** och klicka på **Kör test**. **Resultat av övervakningstest** visar registreringsposten som sonden läste, och om RDAP eller WHOIS svarade.
+Klicka på **Testa monitor**: testet börjar på en sond som kontrollerar monitorn. Välj en annan under **Välj sond** om du vill, och klicka sedan på **Kör test**. **Resultat av övervakningstest** visar registreringsposten som sonden läste, och om RDAP eller WHOIS svarade. Det säger också vilket kriterium svaret uppfyller och vad som skulle följa: statusen, incidenten eller larmet, och vem som får besked.
 
 ### Gå igenom kriterierna
 
-**Monitorkriterier** börjar med [standardkriterierna](#standardkriterier): offline när registreringen har gått ut eller inte kan läsas, ett larm när den går ut om 30 dagar eller mindre. Ändra dem vid behov och klicka sedan på **Nästa**.
+**Kriterier** börjar med [standardkriterierna](#standardkriterier): offline när registreringen har gått ut eller inte kan läsas, ett larm när den går ut om 30 dagar eller mindre. Ändra dem vid behov och klicka sedan på **Nästa**.
 
 ### Välj sonder och skapa
 
@@ -76,7 +76,7 @@ Behåll eller ändra **Sonder** och **Övervakningsintervall** (det börjar på 
 | Fält | Standard | Vad du anger |
 | --- | --- | --- |
 | **Domännamn** | Inget | Den registrerade domänen, som `example.com`. En inklistrad adress fungerar också: `https://example.com/pricing` läses som `example.com`. |
-| **Lookup Method** | **Auto** | **Auto**, **RDAP** eller **WHOIS**. Se [Uppslagsmetoder](#uppslagsmetoder). |
+| **Uppslagsmetod** | **Auto** | **Auto**, **RDAP** eller **WHOIS**. Se [Uppslagsmetoder](#uppslagsmetoder). |
 | **Timeout (ms)** (under **Fler fält**) | `10000` | Hur länge det väntas på varje registreringsuppslag, i millisekunder. |
 | **Återförsök** (under **Fler fält**) | `3` | Återförsök efter att det första försöket har misslyckats. `0` betyder ett enda försök. |
 
@@ -104,15 +104,15 @@ Kriterier avgör när domänen räknas som i ordning eller trasig, och om det de
 
 | Filter | Villkor | Vad det kontrollerar |
 | --- | --- | --- |
-| **Is Online** | **Sant**, **Falskt** | Om själva registreringsuppslaget lyckades. |
-| **Is Request Timeout** | **Sant**, **Falskt** | Om uppslaget nådde tidsgränsen vid varje försök. |
-| **Domain Expires In Days** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Dagar tills registreringen går ut, avrundat uppåt till en hel dag. |
-| **Domain Is Expired** | **Sant**, **Falskt** | Om utgångsdatumet har passerat. |
-| **Domain Registrar** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Registrarens namn. |
-| **Domain Name Server** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Domänens namnservrar. Matchar när någon av dem matchar. |
-| **Domain Status Code** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Domänens EPP-statuskoder. Matchar när någon av dem matchar. |
+| **Är online** | **Sant**, **Falskt** | Om själva registreringsuppslaget lyckades. |
+| **Är begärandetimeout** | **Sant**, **Falskt** | Om uppslaget nådde tidsgränsen vid varje försök. |
+| **Dagar tills domänen löper ut** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** | Dagar tills registreringen går ut, avrundat uppåt till en hel dag. |
+| **Domänen har löpt ut** | **Sant**, **Falskt** | Om utgångsdatumet har passerat. |
+| **Domänregistrar** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Registrarens namn. |
+| **Domänens namnserver** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Domänens namnservrar. Matchar när någon av dem matchar. |
+| **Domänens statuskod** | **Innehåller**, **Innehåller inte**, **Börjar med**, **Slutar med**, **Lika med**, **Inte lika med** | Domänens EPP-statuskoder. Matchar när någon av dem matchar. |
 
-Statuskoder normaliseras till sina EPP-namn (`clientTransferProhibited`) oavsett vilket protokoll som svarade, så ett kriterium fortsätter att matcha när **Auto** växlar mellan RDAP och WHOIS. Registrarers _namn_ är det som den svarande tjänsten publicerar och kan skilja sig något mellan de två protokollen, så välj hellre **Innehåller** än **Lika med** för ett kriterium med **Domain Registrar**.
+Statuskoder normaliseras till sina EPP-namn (`clientTransferProhibited`) oavsett vilket protokoll som svarade, så ett kriterium fortsätter att matcha när **Auto** växlar mellan RDAP och WHOIS. Registrarers _namn_ är det som den svarande tjänsten publicerar och kan skilja sig något mellan de två protokollen, så välj hellre **Innehåller** än **Lika med** för ett kriterium med **Domänregistrar**.
 
 Datum normaliseras till ISO 8601. Ett datum som ett register publicerar i en form som inte kan tolkas utelämnas i stället för att sparas, så att ett utgångskriterium inte kan avgöra och inte matchar, i stället för att i tysthet svara "inte utgången" för alltid.
 
@@ -122,22 +122,22 @@ Med två eller fler filter avgör **Matchningsvillkor** om **Alla** måste match
 
 En ny domänmonitor börjar med tre kriterier, så den varnar dig innan en registrering går ut utan några inställningar alls:
 
-1. **Domänkontrollen misslyckades** — registreringen har gått ut, eller dess registreringsdata kunde inte läsas. Monitorn markeras som **Offline** och en incident med namnet "_monitor name_ domain check failed" skapas. Incidenten löser sig själv när registreringen kan läsas och är aktuell igen.
-2. **Domänen går snart ut** — registreringen har inte gått ut men går ut om 30 dagar eller mindre. Ett **larm** med namnet "_monitor name_ domain expires soon" skapas.
+1. **Domänkontrollen misslyckades** — registreringen har gått ut, eller dess registreringsdata kunde inte läsas. Monitorn markeras som **Offline** och en incident med namnet "Domänkontrollen för _monitornamn_ misslyckades" skapas. Incidenten löser sig själv när registreringen kan läsas och är aktuell igen.
+2. **Domänen går snart ut** — registreringen har inte gått ut men går ut om 30 dagar eller mindre. Ett **larm** med namnet "Domänen _monitornamn_ löper snart ut" skapas.
 3. **Domänen har inte gått ut** — monitorn markeras som **Fungerar**.
 
 Varningen "går snart ut" är ett larm, inte en incident: det visas inte på dina statussidor, det kallar inte in någon om du inte lägger till en jourpolicy på det, och det ändrar inte monitorns status. Det använder projektets andra larmallvarlighetsgrad, **Låg** i ett nytt projekt. När förnyelsen syns i registreringsposten löser larmet sig själv. Ett register som inte publicerar något utgångsdatum ger inte varningen något att gå på, så den förblir tyst.
 
 Kriterier kontrolleras uppifrån och ned, och det första som matchar avgör vad som händer. Därför ligger "går snart ut" ovanför "har inte gått ut": en domän som håller på att gå ut har ännu inte gått ut, så den skulle matcha båda.
 
-För att bli varnad tidigare ändrar du värdet för filtret **Domain Expires In Days** i kriteriet "går snart ut", till exempel till `60`. För att i stället kalla in någon öppnar du kriteriets **Åtgärder**: slå på **När filter matchar, deklarera en incident.**, eller behåll larmet och lägg till en jourpolicy på det under **Jourpolicyer**.
+För att bli varnad tidigare ändrar du värdet för filtret **Dagar tills domänen löper ut** i kriteriet "går snart ut", till exempel till `60`. För att i stället kalla in någon öppnar du kriteriets **Åtgärder**: slå på **När filter matchar, deklarera en incident.**, eller behåll larmet och lägg till en jourpolicy på det under **Jourpolicyer**.
 
 :::details Lägg till varningen på en monitor som skapades innan den fanns
 Monitorer som skapades innan OneUptime lade till den här varningen har inget kriterium "går snart ut". Så här lägger du till det:
 
-1. Öppna **Konfiguration → Kriterier** på monitorn och klicka på **Redigera Övervakningskriterier**.
-2. Klicka på **Lägg till kriterier**. Sätt dess filter till **Domain Is Expired** / **Falskt**, klicka på **Lägg till filter** och sätt det andra till **Domain Expires In Days** / **Mindre än eller lika med** / `30`. Låt **Matchningsvillkor** stå på **Alla** (det visas under filtren så snart det finns två).
-3. Slå på **När filter matchar, skapa ett larm.** under **Åtgärder** och låt **När filter matchar, ändra övervakarstatus.** vara avstängt, så att det skapar ett larm och inte ändrar monitorns status.
+1. Öppna **Konfiguration → Kriterier** på monitorn och klicka på **Redigera kriterier**.
+2. Klicka på **Lägg till kriterier**. Sätt dess filter till **Domänen har löpt ut** / **Falskt**, klicka på **Lägg till filter** och sätt det andra till **Dagar tills domänen löper ut** / **Mindre än eller lika med** / `30`. Låt **Matchningsvillkor** stå på **Alla** (det visas under filtren så snart det finns två).
+3. Slå på **När filter matchar, skapa ett larm.** under **Åtgärder** och låt **När filter matchar, ändra monitorstatus.** vara avstängt, så att det skapar ett larm och inte ändrar monitorns status.
 4. Dra det nya kriteriet ovanför kriteriet som markerar monitorn som online och spara sedan.
 :::
 
@@ -145,29 +145,29 @@ Monitorer som skapades innan OneUptime lade till den här varningen har inget kr
 
 | Mål | Filter | Villkor | Värde |
 | --- | --- | --- | --- |
-| Larma när domänen går ut inom 30 dagar (ett standardkriterium) | **Domain Expires In Days** | **Mindre än eller lika med** | `30` |
-| Offline när domänen har gått ut | **Domain Is Expired** | **Sant** | — |
-| Offline när registreringen inte kan läsas | **Is Online** | **Falskt** | — |
-| Larma när namnservrarna ändras | **Domain Name Server** | **Innehåller inte** | `ns1.example.com` |
-| Larma när domänen är upplåst för överföring | **Domain Status Code** | **Innehåller inte** | `clientTransferProhibited` |
+| Larma när domänen går ut inom 30 dagar (ett standardkriterium) | **Dagar tills domänen löper ut** | **Mindre än eller lika med** | `30` |
+| Offline när domänen har gått ut | **Domänen har löpt ut** | **Sant** | — |
+| Offline när registreringen inte kan läsas | **Är online** | **Falskt** | — |
+| Larma när namnservrarna ändras | **Domänens namnserver** | **Innehåller inte** | `ns1.example.com` |
+| Larma när domänen är upplåst för överföring | **Domänens statuskod** | **Innehåller inte** | `clientTransferProhibited` |
 
-**Domain Name Server** och **Domain Status Code** matchar när _något_ enskilt värde matchar, så **Innehåller inte** matchar så snart en namnserver, eller en statuskod, inte innehåller texten.
+**Domänens namnserver** och **Domänens statuskod** matchar när _något_ enskilt värde matchar, så **Innehåller inte** matchar så snart en namnserver, eller en statuskod, inte innehåller texten.
 
 ## Bästa praxis
 
 1. **Ge dig själv tid att förnya** — Standardvarningen kommer 30 dagar före utgång. Om förnyelsen kräver godkännanden eller en betalning som tar längre tid, höj den till 60 dagar.
-2. **Täck misslyckade uppslag** — Ta med ett filter **Is Online** / **Falskt** i ditt offline-kriterium, så att en registrering som inte kan läsas inte misstas för en frisk. Nya monitorer har det i sina standardkriterier; en monitor som skapades innan det lades till behöver få det tillagt för hand. För att klara en WHOIS-server som då och då begränsar sonden kryssar du i **Utvärdera dessa kriterier över en tidsperiod** under det filtret och väljer **All Values**: domänen går då offline först när varje uppslag i fönstret har misslyckats.
+2. **Täck misslyckade uppslag** — Ta med ett filter **Är online** / **Falskt** i ditt offline-kriterium, så att en registrering som inte kan läsas inte misstas för en frisk. Nya monitorer har det i sina standardkriterier; en monitor som skapades innan det lades till behöver få det tillagt för hand. För att klara en WHOIS-server som då och då begränsar sonden kryssar du i **Utvärdera dessa kriterier över en tidsperiod** under det filtret och väljer **Alla värden**: domänen går då offline först när varje uppslag i fönstret har misslyckats.
 3. **Övervaka alla viktiga domäner** — Ta med primära domäner, separat registrerade underdomäner och alla domäner som används för e-post eller API:er.
-4. **Håll koll på registrarbyten** — Lägg till ett kriterium med **Domain Registrar** / **Innehåller inte** / namnet på din registrar, för att fånga en obehörig överföring.
+4. **Håll koll på registrarbyten** — Lägg till ett kriterium med **Domänregistrar** / **Innehåller inte** / namnet på din registrar, för att fånga en obehörig överföring.
 
 ## Felsökning
 
 :::details WHOIS-servern "answered without any registration data"
-Toppdomänens WHOIS-värd är nedlagd, begränsar sonden eller är tillfälligt trasig. En nedlagd värd, som den som fortfarande är kopplad till Identity Digitals toppdomäner, svarar `TLD is not supported.` varje gång. Om felet kvarstår med **Lookup Method** på **WHOIS** byter du till **Auto**, så att sonden läser toppdomänens RDAP-tjänst där det finns en.
+Toppdomänens WHOIS-värd är nedlagd, begränsar sonden eller är tillfälligt trasig. En nedlagd värd, som den som fortfarande är kopplad till Identity Digitals toppdomäner, svarar `TLD is not supported.` varje gång. Om felet kvarstår med **Uppslagsmetod** på **WHOIS** byter du till **Auto**, så att sonden läser toppdomänens RDAP-tjänst där det finns en.
 :::
 
 :::details Kontrollen misslyckas med "No RDAP service is published"
-Monitorn använder **RDAP**, och toppdomänen publicerar ingen RDAP-tjänst, vilket många ccTLD:er inte gör. Byt **Lookup Method** till **Auto**, som faller tillbaka på WHOIS.
+Monitorn använder **RDAP**, och toppdomänen publicerar ingen RDAP-tjänst, vilket många ccTLD:er inte gör. Byt **Uppslagsmetod** till **Auto**, som faller tillbaka på WHOIS.
 :::
 
 :::details Domänen rapporteras som inte registrerad
@@ -179,7 +179,7 @@ RDAP går via sondens proxyinställningar, WHOIS gör det inte. Tillåt utgåend
 :::
 
 :::details Utgångsdatumet är tomt, och utgångskriterierna utlöses aldrig
-Registret publicerar inget utgångsdatum, eller ett i en form som inte kan tolkas. Utgångskriterier kan inte avgöra något utan ett datum, så de förblir tysta. **Is Online** berättar fortfarande om posten kan läsas.
+Registret publicerar inget utgångsdatum, eller ett i en form som inte kan tolkas. Utgångskriterier kan inte avgöra något utan ett datum, så de förblir tysta. **Är online** berättar fortfarande om posten kan läsas.
 :::
 
 ## Nästa steg

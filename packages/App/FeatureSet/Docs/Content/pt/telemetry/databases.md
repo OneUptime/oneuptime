@@ -211,7 +211,7 @@ O Database Agent do OneUptime é um OpenTelemetry Collector pré-configurado par
 
 **Um agente monitora um servidor de banco de dados.** A identidade é marcada em tudo o que o agente envia, então execute um agente (um diretório de instalação) por servidor, e um por réplica se quiser as réplicas em páginas próprias.
 
-O agente fica no [diretório DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent): `docker-compose.yml`, uma configuração de coletor por receptor (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` e uma unidade do systemd. Um fork ou substituto compatível executa a configuração da família dele e informa o próprio nome: `DATABASE_SYSTEM=mariadb` executa `configs/mysql.yaml`, e o banco de dados aparece como MariaDB.
+O agente fica no [diretório DatabaseAgent](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent): `docker-compose.yml`, uma configuração de coletor por receptor (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` e uma unidade do systemd. Um fork ou substituto compatível executa a configuração da família dele e informa o próprio nome: `DATABASE_SYSTEM=mariadb` executa `configs/mysql.yaml`, e o banco de dados aparece como MariaDB.
 
 ### Antes de começar
 
@@ -330,7 +330,7 @@ Crie um arquivo `.env` ao lado deles (`chmod 600 .env`; ele contém uma senha):
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ Depois da primeira coleta, o banco de dados aparece em **Bancos de dados** ou, s
 | Variável | Obrigatória | Descrição |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sim | A URL da sua instância do OneUptime (por exemplo `https://oneuptime.com` ou o seu host auto-hospedado) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão** |
+| `ONEUPTIME_INGESTION_KEY` | Sim | A chave de ingestão de **Configurações do projeto → Telemetria e APM → Chaves de ingestão** |
 | `DATABASE_SYSTEM` | Sim | O mecanismo, marcado como `db.system.name`: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` ou `memcached`. O `install.sh` aceita as grafias comuns e baixa a configuração correspondente |
 | `DATABASE_ENDPOINT` | Sim | `host:port` ao qual o agente se conecta. Use `host.docker.internal:<port>` quando o agente roda na máquina do banco de dados (veja [Solução de problemas](#solução-de-problemas) se isso for recusado). Para Elasticsearch / OpenSearch, uma URL: `http://host:9200`, ou `https://` para TLS |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | O host de `DATABASE_ENDPOINT` sozinho; o receptor do SQL Server recebe host e porta separados. O `install.sh` o grava |
@@ -454,8 +454,19 @@ As variáveis próprias dele, no mesmo `.env` (o arquivo compose as passa só pa
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Um pacote de CA em PEM, montado no contêiner (veja os `volumes` comentados de `oneuptime-database-ai-agent`), para verificar o certificado do servidor quando `DATABASE_TLS_INSECURE=false` |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | a identidade do coletor | Registra o agente de IA como um banco de dados diferente do do coletor: o id dele no OneUptime ou `<engine>\|<address>:<port>`. Deixe vazio |
 | `LOG_LEVEL` | `info` | O nível de log do agente de IA: `debug`, `info`, `warn` ou `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` permite que o agente leia os bancos de dados deste servidor para a Observabilidade de dados; qualquer outro valor deixa isso desativado |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | o login de monitoramento | O login com o qual a Observabilidade de dados lê o catálogo. Escrito como é: os `$` dele não são duplicados |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | A senha desse login; coloque-a entre aspas simples |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` não executa nenhuma verificação de dados: só o catálogo |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | o login do catálogo | O login com o qual as verificações de dados leem linhas |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | A senha desse login; coloque-a entre aspas simples |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` executa as verificações SQL personalizado e Linhas com falha |
 
 O que ele pode executar, como as correções funcionam e como solucionar problemas: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#servidores-de-banco-de-dados).
+
+### Observabilidade de dados pelo mesmo agente
+
+O mesmo agente pode ler os bancos de dados PostgreSQL, MySQL e MariaDB deste servidor para a [Observabilidade de dados](/docs/data-observability/index): as tabelas e colunas deles, freshness e volume, alterações de esquema e as verificações que você configurar. Ele lê em modo somente leitura, com logins do próprio ambiente e instruções que ele mesmo monta, e não devolve nenhuma linha nem nenhum login. Ele fica desativado até você definir `ONEUPTIME_DATA_OBSERVABILITY=true` no mesmo `.env`. [Conectar um banco de dados](/docs/data-observability/connect#por-meio-de-um-database-agent) explica como escolher o agente e quais logins dar a ele.
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ Coloque a configuração do seu mecanismo em um ConfigMap e os segredos em um Se
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ A documentação de um receptor lista o que ele pode informar, não o que chega 
 Um monitor que você cria liga os alertas e incidentes dele a um banco de dados quando nomeia o banco de dados:
 
 - **Pelo id.** Um monitor de **Métricas** sobre uma métrica do mecanismo, ou um monitor de **Registros** sobre os eventos de consulta e o arquivo de log dele, que filtra por `oneuptime.database.server.id`, o id da guia **Documentação** do banco de dados. Para acompanhar muitos bancos de dados com um único monitor, agrupe a consulta por `oneuptime.database.server.id`: cada série então se liga ao próprio banco de dados e só é silenciada pela manutenção programada desse banco de dados.
-- **Pelo endpoint.** Os monitores de **Database Health** e de **SQL Query** se ligam ao banco de dados cujos endpoints incluem o host e a porta aos quais eles se conectam (para uma instância nomeada do SQL Server, `host\instance`, o host e a instância dela: o driver ignora a porta em uma instância nomeada e pergunta ao SQL Browser a da instância), e o mesmo fazem os monitores de métricas e de **Traços** que filtram `server.address`, com `server.port` ou, senão, a porta padrão do mecanismo que um filtro de `db.system.name` ou uma métrica de receptor (`postgresql.backends`) nomeia. Um monitor de traces sobre as chamadas com falha para `orders-db.example.com` é desse banco de dados. O endereço é lido como o de um span, então um filtro de `k8s.namespace.name` ou `k8s.cluster.name` ao lado de um nome local do cluster o completa e o qualifica; uma sonda não carrega cluster, então só corresponde a um nome que resolve apenas dentro de um cluster enquanto o banco de dados também o tiver não qualificado (um projeto com um único cluster Kubernetes).
+- **Pelo endpoint.** Os monitores de **Integridade do banco de dados** e de **Consulta SQL** se ligam ao banco de dados cujos endpoints incluem o host e a porta aos quais eles se conectam (para uma instância nomeada do SQL Server, `host\instance`, o host e a instância dela: o driver ignora a porta em uma instância nomeada e pergunta ao SQL Browser a da instância), e o mesmo fazem os monitores de métricas e de **Traços** que filtram `server.address`, com `server.port` ou, senão, a porta padrão do mecanismo que um filtro de `db.system.name` ou uma métrica de receptor (`postgresql.backends`) nomeia. Um monitor de traces sobre as chamadas com falha para `orders-db.example.com` é desse banco de dados. O endereço é lido como o de um span, então um filtro de `k8s.namespace.name` ou `k8s.cluster.name` ao lado de um nome local do cluster o completa e o qualifica; uma sonda não carrega cluster, então só corresponde a um nome que resolve apenas dentro de um cluster enquanto o banco de dados também o tiver não qualificado (um projeto com um único cluster Kubernetes).
 
 O jeito mais rápido de criar um é a partir do próprio gráfico: um gráfico aberto pela guia **Métricas** do banco de dados tem **Criar monitor**, que abre um novo monitor de métricas sobre essa métrica (com a agregação, os filtros de atributos e o intervalo de tempo do gráfico) filtrado pelo `oneuptime.database.server.id` do banco de dados, então ele pertence ao banco de dados desde o início. Um gauge selecionado que o gráfico soma entre séries (conexões por banco de dados, um agente por membro do replica set) vira um monitor que alerta sobre cada série (um monitor não consegue somar séries), e um cujo gráfico mostra o máximo ou o mínimo das séries é lido com Max ou Min; uma linha abaixo do botão indica isso. O botão fica desativado, e diz por quê, para um contador cumulativo (o gráfico mostra a taxa dele, e um monitor não tem taxa) e para uma métrica que não traz o id do banco de dados: as métricas `db.client.*` das aplicações que o chamam, ou a CPU e a memória dos pods e contêineres em que ele roda. Crie esses pelo explorador de métricas.
 

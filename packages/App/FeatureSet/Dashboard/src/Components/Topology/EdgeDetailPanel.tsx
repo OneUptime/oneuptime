@@ -7,8 +7,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import SideOver, { SideOverSize } from "Common/UI/Components/SideOver/SideOver";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import ChartGroup, {
@@ -50,13 +50,18 @@ import OneUptimeDate from "Common/Types/Date";
 import EntityType from "Common/Types/Telemetry/EntityType";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  composedValue,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import { withTranslatedSeriesNames } from "Common/UI/Components/Charts/Utils/SeriesNames";
 import ObjectID from "Common/Types/ObjectID";
 import Route from "Common/Types/API/Route";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import { TopologyEntity, TopologyRelationship } from "./TopologyData";
+import { joinWithArrowsOn } from "Common/Types/DirectionArrow";
 import { getChartGridStepSeconds } from "../NetworkDevice/ChartGridStep";
 import {
   HEALTH_COLORS,
@@ -66,6 +71,7 @@ import {
   formatErrorRate,
   healthForErrorRate,
 } from "./TopologyMeta";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Drill-down for one Service Map edge. The edge row itself only stores the
@@ -118,6 +124,13 @@ interface TimeseriesResult {
  * server time (UTC in our deployments); normalize to ISO-UTC so the Date
  * doesn't get reinterpreted in the viewer's local timezone.
  */
+/*
+ * A link to one end's traces, named with the service where the reader's
+ * language puts it: Japanese names it first ("{{name}} のトレース"). It read
+ * "Traces for" and then the name in every language (#8290).
+ */
+export const TRACES_FOR_SERVICE: string = translationKey("Traces for {{name}}");
+
 const NAIVE_DATETIME_REGEX: RegExp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
 function parseBucketStart(value: string): Date {
@@ -474,8 +487,8 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
     return [
       {
         id: "edge-calls",
-        title: translateString("Calls and errors") || "Calls and errors",
-        description: `${fromName} → ${toName}`,
+        title: translateString("Calls and errors") || "",
+        description: joinWithArrowsOn([fromName, toName], translator.language),
         type: ChartType.LINE,
         props: {
           data: withTranslatedSeriesNames(callSeries, translator),
@@ -485,7 +498,8 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
             options: {
               type: YAxisType.Number,
               formatter: (value: number) => {
-                return `${Math.round(value)}`;
+                // In the reader's digits, as the time axis under it (#8349).
+                return translator.formatNumber(Math.round(value));
               },
               precision: YAxisPrecision.NoDecimals,
               min: 0,
@@ -499,10 +513,8 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
       },
       {
         id: "edge-latency",
-        title: translateString("Average latency") || "Average latency",
-        description:
-          translateString("How long the callee took to answer") ||
-          "How long the callee took to answer",
+        title: translateString("Average latency") || "",
+        description: translateString("How long the callee took to answer"),
         type: ChartType.LINE,
         props: {
           data: withTranslatedSeriesNames(latencySeries, translator),
@@ -512,7 +524,7 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
             options: {
               type: YAxisType.Number,
               formatter: (value: number) => {
-                return formatDurationMs(value);
+                return formatDurationMs(value, translator);
               },
               precision: YAxisPrecision.NoDecimals,
               min: 0,
@@ -539,12 +551,13 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
 
   return (
     <SideOver
-      title={`${fromName} → ${toName}`}
+      title={joinWithArrowsOn([fromName, toName], translator.language)}
       description={
         translateString(
           historyAvailable ? "Service dependency" : "Dependency",
         ) || ""
       }
+      isDescriptionTranslated={true}
       onClose={props.onClose}
       size={SideOverSize.Medium}
     >
@@ -561,12 +574,28 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
               </h3>
               <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-600">
                 <span>
-                  {formatCallRate(rel.callCount!, props.metricsWindowSeconds)}
+                  {formatCallRate(
+                    rel.callCount!,
+                    props.metricsWindowSeconds,
+                    translator,
+                  )}
                 </span>
                 <span style={{ color: healthColor }}>
-                  {formatErrorRate(rel.callCount, rel.errorCount)} errors
+                  {translator.translateTemplate("{{rate}} errors", {
+                    rate: formatErrorRate(
+                      rel.callCount,
+                      rel.errorCount,
+                      translator,
+                    ),
+                  })}
                 </span>
-                <span>avg {formatDurationMs(rel.avgDurationMs)}</span>
+                <span>
+                  {translator.translateTemplate("avg {{duration}}", {
+                    duration: composedValue((sentence: Translator): string => {
+                      return formatDurationMs(rel.avgDurationMs, sentence);
+                    }),
+                  })}
+                </span>
               </div>
             </div>
           ) : (
@@ -599,7 +628,7 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                 data-testid="edge-history-header"
               >
                 <h3 className="text-sm font-semibold text-gray-900">
-                  {translateString("History") || "History"}
+                  {translateString("History")}
                 </h3>
                 <div className="flex items-center gap-2">
                   {loaded && isLoading ? (
@@ -611,7 +640,7 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                         icon={IconProp.Refresh}
                         className="h-3 w-3 animate-spin text-gray-400"
                       />
-                      {translateString("Refreshing") || "Refreshing"}
+                      {translateString("Refreshing")}
                     </span>
                   ) : (
                     <></>
@@ -649,7 +678,7 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                       {translateString(
                         "Couldn't refresh — showing previously loaded data.",
                       ) || ""}{" "}
-                      {error}
+                      <ErrorInSentence message={error} />
                     </span>
                   </div>
                 ) : (
@@ -658,7 +687,7 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
 
                 {!loaded ? (
                   isLoading ? (
-                    <ComponentLoader />
+                    <DetailListSkeleton fields={3} columns={1} />
                   ) : error ? (
                     <ErrorMessage message={error} />
                   ) : (
@@ -699,7 +728,9 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
           )}
 
           <div>
-            <h3 className="text-sm font-semibold text-gray-900">Open</h3>
+            <h3 className="text-sm font-semibold text-gray-900">
+              {translator.translateText("Open")}
+            </h3>
             <ul className="mt-2 space-y-2 text-sm">
               {loaded?.result.callerServiceId && (
                 <li>
@@ -710,7 +741,9 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                     )}
                     className="font-medium text-indigo-600 hover:text-indigo-800"
                   >
-                    {translateString("Traces for") || ""} {fromName}
+                    {translator.translateTemplate(TRACES_FOR_SERVICE, {
+                      name: fromName,
+                    })}
                   </Link>
                 </li>
               )}
@@ -723,7 +756,9 @@ const EdgeDetailPanel: FunctionComponent<ComponentProps> = (
                     )}
                     className="font-medium text-indigo-600 hover:text-indigo-800"
                   >
-                    {translateString("Traces for") || ""} {toName}
+                    {translator.translateTemplate(TRACES_FOR_SERVICE, {
+                      name: toName,
+                    })}
                   </Link>
                 </li>
               )}

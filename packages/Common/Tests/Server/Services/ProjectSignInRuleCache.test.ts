@@ -23,7 +23,8 @@ import CookieUtil from "../../../Server/Utils/Cookie";
 import { ExpressRequest } from "../../../Server/Utils/Express";
 import logger from "../../../Server/Utils/Logger";
 import User from "../../../Models/DatabaseModels/User";
-import BadDataException from "../../../Types/Exception/BadDataException";
+import ProjectGoneException from "../../../Types/Exception/ProjectGoneException";
+import { getProjectGoneMessage } from "../../../Types/Billing/ProjectBillingRefusals";
 import SsoAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
 import Email from "../../../Types/Email";
 import Name from "../../../Types/Name";
@@ -388,13 +389,17 @@ describe("a project's sign-in rule, as a server keeps it", () => {
   test("a project that does not exist throws, and is not kept: asked again, it is looked for again", async () => {
     const missing: ObjectID = new ObjectID(id(99));
 
+    /*
+     * Refused as a project that is gone, by its type (the middleware tells
+     * it by that, #11704), in the words a person reads.
+     */
     for (let attempt: number = 0; attempt < 2; attempt++) {
       await expect(
         ProjectService.getRequireSsoForLogin(missing),
-      ).rejects.toThrow(new BadDataException("Project not found"));
+      ).rejects.toThrow(ProjectGoneException);
       await expect(
         ProjectService.getRequireSsoWithSsoProviderId(missing),
-      ).rejects.toThrow(new BadDataException("Project not found"));
+      ).rejects.toThrow(getProjectGoneMessage(missing.toString()));
     }
 
     expect(rowReads.get(id(99).toLowerCase())).toBe(4);
@@ -475,7 +480,7 @@ describe("a project's sign-in rule, as a server keeps it", () => {
     await expect(pinnedProviderOf(ACME)).resolves.toBe(ACME_SAML);
     expect(rowReads.get(ACME)).toBe(1);
 
-    // Acme's owner turns Require SSO for Login off; the announcement names Acme as the database does.
+    // Acme's owner turns Require SSO to Sign In off; the announcement names Acme as the database does.
     projects.get(ACME)!["requireSsoForLogin"] = false;
     ProjectService.forgetSignInRules(new ObjectID(ACME));
 
@@ -503,7 +508,7 @@ describe("a project's sign-in rule, as a server keeps it", () => {
       return rowReads.get(BETA) === 1;
     });
 
-    // Meanwhile Beta's owner turns Require SSO for Login on, and every server forgets Beta's rule.
+    // Meanwhile Beta's owner turns Require SSO to Sign In on, and every server forgets Beta's rule.
     projects.get(BETA)!["requireSsoForLogin"] = true;
     ProjectService.forgetSignInRules(new ObjectID(BETA));
 
@@ -564,7 +569,7 @@ describe("an update of another project leaves this project's pinned provider in 
       data: { requireSsoWithSsoProviderId: null },
     },
     {
-      name: "Beta's owner turns Require SSO for Login on",
+      name: "Beta's owner turns Require SSO to Sign In on",
       projectId: BETA,
       data: { requireSsoForLogin: true },
     },

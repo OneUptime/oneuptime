@@ -1,6 +1,6 @@
 # Présentation des tableaux de bord
 
-Un tableau de bord est une page de widgets que vous disposez vous-même : des graphiques de vos métriques, journaux et traces, des listes d'incidents, d'alertes et de moniteurs, vos SLO et votre infrastructure, et même des données de systèmes extérieurs à OneUptime. Créez-en un pour l'écran d'astreinte, le point du matin d'une équipe ou une page pour vos clients, et partagez-le avec votre projet ou avec toute personne qui a le lien.
+Un tableau de bord est une page de widgets que vous disposez vous-même : des graphiques de vos métriques, journaux et traces, des listes d'incidents, d'alertes et de moniteurs, vos SLO et votre infrastructure, et même des données de systèmes extérieurs à OneUptime. Créez-en un pour l'écran d'astreinte, le point du matin d'une équipe ou une page pour vos clients, et partagez-le avec votre projet ou avec toute personne qui a le lien. Pour choisir entre un tableau de bord, un tableau de bord public et une page de statut, consultez [Lequel choisir ?](/docs/introduction/which-one#tableau-de-bord-tableau-de-bord-public-ou-page-de-statut).
 
 :::cards
 - [Fonctionnement d'un tableau de bord](#fonctionnement-dun-tableau-de-bord): D'où viennent ses données et qui le voit.
@@ -59,12 +59,14 @@ Ouvrez un tableau de bord : son propre menu latéral contient ces pages. Chaque 
 | **Tableau de bord** | Le tableau de bord lui-même. Lisez-le, ou modifiez-le depuis son menu **⋯**. |
 | **Vue d'ensemble** | Son nom, sa description et ses étiquettes. |
 | **Partage** | Qui peut le voir, son lien public, et une liste d'autorisation IP sous Plus de paramètres. |
-| **Propriétaires** | Les utilisateurs et équipes à qui il appartient. |
 | **Image de marque** | Titre de page, description, logo, thème et favicon du tableau de bord public. |
 | **Domaines personnalisés** | Héberger le tableau de bord public sur votre propre domaine. |
+| **Utilisateurs privés** | Les personnes qui peuvent se connecter au lien public, quand seules les personnes qui se connectent peuvent le voir. |
+| **Authentification unique** | Les fournisseurs SAML et OpenID Connect avec lesquels elles se connectent, et **Exiger le SSO pour la connexion**. |
 | **Paramètres** | Dupliquer, exporter ou archiver le tableau de bord. |
+| **Propriétaires** | Les utilisateurs et équipes à qui il appartient. |
 | **Journaux d'audit** | Chaque modification apportée au tableau de bord, et qui l'a faite. |
-| **Supprimer** | Supprimer définitivement le tableau de bord. |
+| **Supprimer le tableau de bord** | Supprimer définitivement le tableau de bord. |
 
 ## Créer votre premier tableau de bord
 
@@ -94,7 +96,7 @@ L'objectif : une page pour le service checkout, avec sa latence, son taux d'erre
 - **Les moniteurs et la télémétrie** sont l'origine des données. Chaque métrique, journal et trace que vous envoyez peut figurer sur un widget.
 - **Les incidents et les alertes** apparaissent dans les widgets **Liste des incidents** et **Liste des alertes**. Un tableau de bord ne fait que les afficher : vous les traitez sur leurs propres pages.
 - **Les pages de statut** indiquent à vos clients si votre service fonctionne. Les tableaux de bord montrent en détail comment il se comporte. Les deux fonctionnent côte à côte.
-- **Les workflows** agissent sur ce qui se passe. Les tableaux de bord sont l'endroit où vous le lisez.
+- **Les flux de travail** agissent sur ce qui se passe. Les tableaux de bord sont l'endroit où vous le lisez.
 
 ## Prochaines étapes
 
@@ -103,4 +105,5 @@ L'objectif : une page pour le service checkout, avec sa latence, son taux d'erre
 - [Widgets de tableau de bord](/docs/dashboards/widgets): Chaque widget, et lequel choisir.
 - [Variables et filtres de tableau de bord](/docs/dashboards/variables): Un tableau de bord pour chaque service, hôte ou client.
 - [Partage et tableaux de bord publics](/docs/dashboards/sharing): Liens publics, mots de passe, listes d'autorisation IP et domaines personnalisés.
+- [Importer depuis Grafana et Datadog](/docs/dashboards/import): Reprendre un tableau de bord, ou les règles d'alerte, créés dans Grafana ou Datadog.
 :::

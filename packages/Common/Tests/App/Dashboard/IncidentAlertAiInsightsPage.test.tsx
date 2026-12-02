@@ -643,7 +643,7 @@ describe.each(
         expect(
           linksIn(within(item).getByTestId("ai-insights-next-step-link")),
         ).toEqual([
-          `Configure an AI provider → ${pathOf(PageMap.SETTINGS_AI_LLM_PROVIDERS)}`,
+          `Set up an LLM provider → ${pathOf(PageMap.SETTINGS_AI_LLM_PROVIDERS)}`,
         ]);
       });
 
@@ -713,9 +713,7 @@ describe.each(
         ).not.toBeInTheDocument();
         expect(
           within(turnedOff).getByTestId("ai-insights-who-can-act"),
-        ).toHaveTextContent(
-          "A project administrator can review these settings.",
-        );
+        ).toHaveTextContent("A Project Admin can review these settings.");
 
         expect(unchecked).toHaveTextContent(
           "The daily AI token limit could not be checked.",
@@ -753,7 +751,7 @@ describe.each(
         ).toBeNull();
         expect(
           getInsightNote(skipped("no_investigation_rule_matched"), routes),
-        ).toBe("A project administrator can review these settings.");
+        ).toBe("A Project Admin can review these settings.");
 
         // A record created already resolved: no setting would have changed it.
         expect(
@@ -985,9 +983,16 @@ describe.each(
           `${product.coverageStat}12 of 20Created in the last 30 days`,
         );
         expect(stat("fixes")).toHaveTextContent("Fixes52 verified");
-        expect(stat("commands")).toHaveTextContent(
-          "Commands302 failed, 1 never ran",
-        );
+        expect(stat("commands")).toHaveTextContent(/^Commands30/);
+        // How many failed opens which (#9749); the ones never run say so.
+        expect(
+          within(stat("commands")).getByTestId("ai-insights-failed-commands"),
+        ).toHaveTextContent("2 failed");
+        expect(
+          within(stat("commands")).getByTestId(
+            "ai-insights-commands-never-ran",
+          ),
+        ).toHaveTextContent("1 never ran");
 
         // A day of the window per bar.
         expect(screen.getAllByTestId("ai-insights-trend-day")).toHaveLength(30);
@@ -1011,7 +1016,7 @@ describe.each(
           }),
         ).toEqual([
           [
-            "2 investigations failed or timed out in the last 30 days.Open AI Logs",
+            "2 investigations failed or timed out in the last 30\u00A0days.Open AI Logs",
             `Open AI Logs → ${logsHref}`,
           ],
           [

@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import Project from "./Project";
@@ -18,6 +20,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import DataBiTool from "../../Types/DataObservability/DataBiTool";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONArray, JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
@@ -28,8 +31,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * Metabase, Superset, Tableau, Looker or Power BI, with credentials that
  * may read its dashboards and what they query. Every hour OneUptime reads
  * the tool's dashboards and the tables behind each (DataBiSync), so a late
- * or broken table's alert lists the dashboards people open on it. The
- * credentials are encrypted at rest and never returned by the API.
+ * or broken table's alert lists the dashboards people open on it - and, for
+ * Power BI, how often each is viewed and when its data last refreshed. A
+ * Power BI tool can also alert on its datasets' failed refreshes, through a
+ * monitor OneUptime keeps for it (DataBiRefreshAlerts). The credentials are
+ * encrypted at rest and never returned by the API.
  */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
@@ -145,6 +151,18 @@ const hiddenColumnAccess: {
   delete: deletePermissions,
 })
 @CrudApiEndpoint(new Route("/data-bi-connection"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_DATABICONNECTION_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "DataBiConnection",
 })
@@ -199,6 +217,7 @@ export default class DataBiConnection extends BaseModel {
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
+  @UniqueNameWhenRequired()
   @TableColumn({
     type: TableColumnType.ShortText,
     required: true,
@@ -329,6 +348,136 @@ export default class DataBiConnection extends BaseModel {
   })
   public matchedTableCount?: number = undefined;
 
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Table Matching",
+    description:
+      "Why the last read's dashboards are, or are not, tied to watched tables: the tables they read and how many matched, the data sources behind them and whether OneUptime watches each, and what keeps the rest from matching, such as a Power BI tenant setting that is off.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public lineageSummary?: JSONObject = undefined;
+
+  /*
+   * What a read keeps so the next one reads less (DataBiSync): for Power BI,
+   * each workspace's last scan, when the tenant was last scanned whole, the
+   * dataflows' definitions and the exports spent of Power BI's hourly limit,
+   * and each Dataverse environment's entity set names. Never shown: it holds
+   * only names Power BI and Dataverse returned, and nothing that gets in.
+   */
+  @ColumnAccessControl(hiddenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Read State",
+    description:
+      "What the last read kept so the next one reads less: for Power BI, each workspace's last scan, the dataflows' definitions and when the tenant was last scanned whole.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public readState?: JSONObject = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    required: false,
+    title: "Last Warning",
+    description:
+      "What the last read could not read while it read the dashboards - views or refreshes - and why; empty when it read everything.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public lastSyncWarning?: string = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Views Read From",
+    description:
+      "The start of the hours of the tool's activity log read so far (Power BI): its dashboards' views are counted from them.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public usageReadFrom?: Date = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "Views Read Until",
+    description:
+      "The end of the hours of the tool's activity log read so far (Power BI): the next read goes on from here.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public usageReadUntil?: Date = undefined;
+
+  @ColumnAccessControl(editableColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    required: false,
+    title: "Alert on Failed Refreshes",
+    description:
+      "Whether OneUptime keeps a monitor that opens an alert for each dataset whose refresh failed (Power BI), resolved once a later refresh completes.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public alertOnFailedRefreshes?: boolean = undefined;
+
+  /*
+   * An id, not a relation: the monitor is found by it and checked to be
+   * there (DataBiRefreshAlerts), and removed with the tool
+   * (DataBiConnectionService).
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    computed: true,
+    title: "Refresh Monitor ID",
+    description:
+      "ID of the Metrics monitor that alerts on the tool's failed refreshes.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public refreshMonitorId?: ObjectID = undefined;
+
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    computed: true,
+    title: "Failed Refreshes",
+    description:
+      "The datasets whose last refresh failed or was cancelled (Power BI), each with its error, until a later refresh completes - and for an hour after that, marked recovered.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public failedRefreshes?: JSONArray = undefined;
+
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
     manyToOneRelationColumn: "createdByUserId",
@@ -365,42 +514,4 @@ export default class DataBiConnection extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl(hiddenColumnAccess)
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl(hiddenColumnAccess)
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

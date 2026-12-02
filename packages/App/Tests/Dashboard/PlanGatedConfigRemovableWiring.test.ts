@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * Configuration a lower plan cannot use can still be seen, switched off and
@@ -18,7 +19,7 @@ import path from "path";
  *     EnterprisePluginPage's belowPlan): the providers and connections the
  *     project still has, which keep signing people in and provisioning them
  *     (IdentityPlanLeftovers). A status page that still requires SSO gets
- *     its "Require SSO for Login" switch there too.
+ *     its "Require SSO to Sign In" switch there too.
  *   - Settings > API Keys, On-Call Duty > Schedules and every product's
  *     Slack and Microsoft Teams page, below Growth: a plan note
  *     (PlanLeftoverPage) with the keys, schedules, rules and summaries the
@@ -45,24 +46,7 @@ const DASHBOARD_SRC: string = path.join(
 const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Written once, in Components/Billing/PlanLeftoverCopy.ts.
 const NEW_SENTENCES: Array<string> = [
@@ -208,7 +192,7 @@ describe("the Scale pages draw what is left under their upsell", () => {
    * One switch for the page, above both kinds of provider: turning the last
    * provider of either kind off while SSO is required leaves no way in.
    */
-  test("Settings > SSO keeps the project's Require SSO for Login leftover too, once, above both kinds of provider", () => {
+  test("Settings > SSO keeps the project's Require SSO to Sign In leftover too, once, above both kinds of provider", () => {
     const page: string = readDashboard("Pages/Settings/SSO.tsx");
 
     expect(page).toContain(
@@ -253,7 +237,7 @@ describe("the Scale pages draw what is left under their upsell", () => {
     },
   );
 
-  test("a status page's SAML and OIDC leftovers start with its Require SSO for Login switch", () => {
+  test("a status page's SAML and OIDC leftovers start with its Require SSO to Sign In switch", () => {
     const source: string = readDashboard(
       "Components/Billing/IdentityPlanLeftovers.tsx",
     );
@@ -270,7 +254,7 @@ describe("the Scale pages draw what is left under their upsell", () => {
    * The project's OIDC providers are on Settings > SSO, under the switch
    * the page draws once: their leftover draws no second one.
    */
-  test("the project's OIDC leftovers leave Require SSO for Login to the page they are on", () => {
+  test("the project's OIDC leftovers leave Require SSO to Sign In to the page they are on", () => {
     const source: string = readDashboard(
       "Components/Billing/IdentityPlanLeftovers.tsx",
     );
@@ -387,6 +371,8 @@ describe("the Growth pages become the plan note below the plan", () => {
     ["Monitor", ["Monitor"], []],
     // The rules that post security cases, and the rules that post what hunts find.
     ["SecurityEvents", ["SecurityCase", "SecurityHunt"], []],
+    // The rules that post SLOs' error budget policy changes.
+    ["Slo", ["ServiceLevelObjective"], []],
   ] as Array<[string, Array<string>, Array<string>]>) {
     for (const workspace of ["Slack", "MicrosoftTeams"]) {
       WORKSPACE_PAGES.push([
@@ -472,6 +458,12 @@ describe("what is left is only ever drawn below the plan", () => {
     expect(drawnIn).toEqual([
       "Components/Billing/AuditLogExportPlanLeftovers.tsx",
       "Components/Billing/IdentityPlanLeftovers.tsx",
+      /*
+       * The single sign-on providers a Scale trial left on a dashboard or a
+       * form that asks its visitors to sign in (#10250, #10249), under the
+       * Single Sign-On page's upsell.
+       */
+      "Components/PrivateAccess/SingleSignOnProviders.tsx",
       "Components/Workspace/WorkspacePlanLeftoverGate.tsx",
       "Pages/OnCallDuty/OnCallDutySchedules.tsx",
       "Pages/Settings/APIKeys.tsx",

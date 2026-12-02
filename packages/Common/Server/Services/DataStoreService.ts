@@ -27,18 +27,41 @@ import DataSecurityIssueStatus from "../../Types/DataSecurity/DataSecurityIssueS
 import { Blue500, Gray500, Yellow500 } from "../../Types/BrandColors";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
-import { JSONObject } from "../../Types/JSON";
+import { JSONObject, JSONValue } from "../../Types/JSON";
+import {
+  RecordField,
+  RecordFieldValue,
+  readWrittenRecordValue,
+} from "../../Types/DataSecurity/RecordOfProcessing";
 import ObjectID from "../../Types/ObjectID";
 import { isDataSensitivity } from "../../Types/DataSecurity/DataSensitivity";
 import DataStoreEnvironment, {
   ALL_DATA_STORE_ENVIRONMENTS,
 } from "../../Types/DataSecurity/DataStoreEnvironment";
 import {
+  DataStoreKind,
   DataStoreKindInfo,
   DataStoreProvider,
   getDataStoreKindInfo,
+  isSearchEngineDataStoreKind,
 } from "../../Types/DataSecurity/DataStoreKind";
+import {
+  DataStoreExposure,
+  DataStorePostureFacts,
+  getDataStoreExposure,
+} from "../../Types/DataSecurity/DataStorePosture";
+import { DATA_OBSERVABILITY_KINDS } from "../Utils/DataObservability/DataObservabilityEngines";
+import {
+  readSearchConnection,
+  SEARCH_CONNECTION_EXAMPLE,
+  SearchConnectionError,
+} from "../Utils/DataSecurity/Content/SearchStoreConnection";
 import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import {
+  getMakeDueNowParameters,
+  getMakeDueNowStatement,
+} from "../Utils/Probe/ClaimSetAside";
 
 /*
  * Data stores: most are discovered and written by OneUptime alone
@@ -66,9 +89,39 @@ interface DeletedStores {
   openIssues: Array<DataSecurityIssue>;
 }
 
-// The engines a worker can sample, by the scheme of their connection strings.
-const SCANNABLE_CONNECTION_STRING: RegExp =
-  /^(postgres|postgresql|mysql|mariadb|mssql|sqlserver):\/\//i;
+/*
+ * The databases Data Security samples with a driver, by the scheme of
+ * their connection strings: each kind's own, so a MySQL string saved on a
+ * PostgreSQL store is refused now rather than failing every scan later.
+ */
+const DATABASE_CONNECTION_SCHEMES: Readonly<
+  Partial<Record<string, { scheme: RegExp; refusal: string }>>
+> = {
+  [DataStoreKind.PostgreSql]: {
+    scheme: /^(postgres|postgresql):\/\//i,
+    refusal:
+      "Enter a PostgreSQL connection string, such as postgresql://reader:password@db.internal:5432/app.",
+  },
+  [DataStoreKind.MySql]: {
+    scheme: /^(mysql|mariadb):\/\//i,
+    refusal:
+      "Enter a MySQL or MariaDB connection string, such as mysql://reader:password@db.internal:3306/app.",
+  },
+  [DataStoreKind.SqlServer]: {
+    scheme: /^(mssql|sqlserver):\/\//i,
+    refusal:
+      "Enter a SQL Server connection string, such as mssql://reader:password@db.internal:1433/app.",
+  },
+};
+
+// The two names a store's scan probe is written by (RelationIdUtil).
+const SCAN_PROBE_KEYS: Array<string> = ["scanProbeId", "scanProbe"];
+
+// When a probe next collects a store's tables, and next scans its content.
+export const PROBE_STORE_DUE_COLUMNS: ReadonlyArray<string> = [
+  "nextTableHealthCollectionAt",
+  "nextContentScanAt",
+];
 
 // What a person may set about a store that changes what its checks say.
 const PEOPLE_SET_COLUMNS_THAT_DECIDE_CHECKS: ReadonlyArray<string> = [
@@ -98,6 +151,37 @@ export class Service extends ProjectReferencesService<Model> {
     return value;
   }
 
+  /*
+   * The legal basis and the people a person writes into the store's record
+   * (#10375), as the record reads them: one of the six bases, the listed
+   * categories of people each once - or nothing, to empty the field.
+   */
+  public static readRecordColumns(data: JSONObject): void {
+    const columns: Array<[string, RecordField]> = [
+      ["legalBasis", RecordField.LegalBasis],
+      ["dataSubjects", RecordField.People],
+    ];
+
+    for (const [column, field] of columns) {
+      if (data[column] === undefined) {
+        continue;
+      }
+
+      const read:
+        | { isRead: true; value: RecordFieldValue | null }
+        | { isRead: false; refusal: string } = readWrittenRecordValue(
+        field,
+        data[column],
+      );
+
+      if (!read.isRead) {
+        throw new BadDataException(read.refusal);
+      }
+
+      data[column] = read.value as JSONValue;
+    }
+  }
+
   public static readSensitivityOverride(value: unknown): string | null {
     if (value === null || value === undefined || value === "") {
       return null;
@@ -113,11 +197,23 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * A database a person adds is scanned with a read-only connection string
-   * for one of the engines the scanners read; anything else is refused now
-   * rather than failing every scan later.
+   * A store a person adds is scanned with a read-only connection string
+   * its kind's sampler reads: a database's by its engine's scheme, a search
+   * cluster's by its address (SearchStoreConnection, #11140). Anything else
+   * is refused now rather than failing every scan later, and so is a
+   * connection string for a kind nothing in OneUptime reads one for: it
+   * would be saved and never used. The warehouses and databases only Data
+   * Observability reads take theirs as its engine reads them, checked when
+   * it connects.
+   *
+   * OneUptime's own writes - Data Observability connecting a store it
+   * found - are trimmed and kept: its engines say what they read.
    */
-  public static readConnectionString(value: unknown): string | null {
+  public static readConnectionString(
+    value: unknown,
+    kind?: string | null | undefined,
+    props?: { isRoot?: boolean | undefined } | undefined,
+  ): string | null {
     if (value === null || value === undefined || value === "") {
       return null;
     }
@@ -128,13 +224,51 @@ export class Service extends ProjectReferencesService<Model> {
 
     const trimmed: string = value.trim();
 
-    if (!SCANNABLE_CONNECTION_STRING.test(trimmed)) {
-      throw new BadDataException(
-        "Enter a PostgreSQL, MySQL or SQL Server connection string, such as postgresql://reader:password@db.internal:5432/app.",
-      );
+    if (!trimmed) {
+      return null;
     }
 
-    return trimmed;
+    if (props?.isRoot) {
+      return trimmed;
+    }
+
+    const database: { scheme: RegExp; refusal: string } | undefined = kind
+      ? DATABASE_CONNECTION_SCHEMES[kind]
+      : undefined;
+
+    if (database) {
+      if (!database.scheme.test(trimmed)) {
+        throw new BadDataException(database.refusal);
+      }
+
+      return trimmed;
+    }
+
+    if (isSearchEngineDataStoreKind(kind)) {
+      try {
+        readSearchConnection(trimmed);
+      } catch (error) {
+        throw new BadDataException(
+          error instanceof SearchConnectionError
+            ? error.message
+            : `Enter the cluster's address with a read-only user, such as ${SEARCH_CONNECTION_EXAMPLE}.`,
+        );
+      }
+
+      return trimmed;
+    }
+
+    if (kind && DATA_OBSERVABILITY_KINDS.includes(kind as DataStoreKind)) {
+      return trimmed;
+    }
+
+    const info: DataStoreKindInfo | undefined = getDataStoreKindInfo(kind);
+
+    throw new BadDataException(
+      `OneUptime cannot sample ${
+        info ? `a ${info.kind} store's` : "this kind of store's"
+      } content yet, so it takes no connection string. Leave it empty: the store is still tracked.`,
+    );
   }
 
   @CaptureSpan()
@@ -142,6 +276,22 @@ export class Service extends ProjectReferencesService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
+
+    /*
+     * What a new store's exposure is before anything reads it (#11140):
+     * Not checked yet, or Can't be checked for a kind nothing reads -
+     * never the Unknown of a read that could not tell. A store found with
+     * its configuration is worked out from it; one declared keeps its own.
+     */
+    if (
+      !createBy.data.exposure ||
+      createBy.data.exposure === DataStoreExposure.Unknown
+    ) {
+      createBy.data.exposure = getDataStoreExposure(
+        createBy.data.posture as DataStorePostureFacts | undefined,
+        createBy.data.kind,
+      );
+    }
 
     if (createBy.props.isRoot) {
       return { createBy: createBy, carryForward: undefined };
@@ -156,9 +306,22 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException("Choose what kind of store it is.");
     }
 
+    /*
+     * Security Events, Network Flows and the address vault are OneUptime's
+     * own, declared for every project that has one (DeclaredDataStores,
+     * #10398): one added by hand would be a second, with nothing in it.
+     */
+    if (info.isDeclared) {
+      throw new BadDataException(
+        `OneUptime adds the ${info.kind} store itself, once your project has such data.`,
+      );
+    }
+
     if (!createBy.data.name?.trim()) {
       throw new BadDataException("Give the store a name.");
     }
+
+    Service.readRecordColumns(createBy.data as unknown as JSONObject);
 
     const now: Date = OneUptimeDate.getCurrentDate();
 
@@ -181,6 +344,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     const connectionString: string | null = Service.readConnectionString(
       createBy.data.connectionString,
+      info.kind,
     );
 
     if (connectionString) {
@@ -231,9 +395,140 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
       await queueDataSecurityEvaluation(createdItem.projectId);
+
+      /*
+       * A store a probe scans is due for both at once: the probe's claims
+       * read only rows with a due time (Utils/Probe/ClaimSetAside), and a
+       * new store with none would wait for a set-aside to give it one. Its
+       * own try: the store is saved already.
+       */
+      if (
+        RelationIdUtil.readConsistent(
+          createdItem as unknown as Record<string, unknown>,
+          SCAN_PROBE_KEYS,
+          "Scan From Probe",
+        )
+      ) {
+        try {
+          await this.makeDueNow({
+            dataStoreIds: [createdItem.id],
+            dueColumns: [...PROBE_STORE_DUE_COLUMNS],
+          });
+        } catch (error) {
+          logger.error(
+            `DataStoreService.onCreateSuccess: could not make a new probe store due: ${error}`,
+          );
+        }
+      }
     }
 
     return createdItem;
+  }
+
+  /*
+   * Which of a probe store's collections an update may make claimable again,
+   * as the due columns to make due now: the probe claims set a store aside
+   * for up to a quarter of an hour at a time while nothing may collect or
+   * scan it (Utils/Probe/ClaimSetAside), and turning it back on must not
+   * wait for that. Table health watched again, content scanning turned back
+   * on, the store unarchived, or given a probe or the variable its probe
+   * reads. A project served again is picked up when its stores next come
+   * due.
+   */
+  public static getDueColumnsMadeClaimable(data: unknown): Array<string> {
+    if (!data || typeof data !== "object") {
+      return [];
+    }
+
+    const written: Record<string, unknown> = data as Record<string, unknown>;
+    const dataKeys: Array<string> = Object.keys(written);
+
+    const isEitherMadeClaimable: boolean =
+      written["isArchived"] === false ||
+      (dataKeys.includes("probeConnectionVariable") &&
+        Boolean(written["probeConnectionVariable"])) ||
+      (RelationIdUtil.isWritten(dataKeys, SCAN_PROBE_KEYS) &&
+        RelationIdUtil.readConsistent(
+          written,
+          SCAN_PROBE_KEYS,
+          "Scan From Probe",
+        ) !== null);
+
+    return PROBE_STORE_DUE_COLUMNS.filter((column: string): boolean => {
+      return (
+        isEitherMadeClaimable ||
+        (column === "nextTableHealthCollectionAt" &&
+          written["isTableHealthEnabled"] === true) ||
+        (column === "nextContentScanAt" &&
+          written["isContentScanEnabled"] === true)
+      );
+    });
+  }
+
+  /*
+   * Makes these probe stores due now in the columns named, unless they are
+   * due already (Utils/Probe/ClaimSetAside, getMakeDueNowStatement): LEAST
+   * keeps an earlier due time and every store named is matched, so one a
+   * claim is setting aside at this moment is waited for and moved back. A
+   * store no probe scans is left as it is: its schedule is the workers'.
+   */
+  @CaptureSpan()
+  public async makeDueNow(data: {
+    dataStoreIds: Array<ObjectID>;
+    dueColumns: Array<string>;
+  }): Promise<void> {
+    await this.makeProbeStoresDueNow({
+      ids: data.dataStoreIds,
+      idColumn: "_id",
+      dueColumns: data.dueColumns,
+    });
+  }
+
+  /*
+   * The same for every probe store of these projects: for a project that
+   * turns content scanning back on (DataSecuritySettingService).
+   */
+  @CaptureSpan()
+  public async makeDueNowForProjects(data: {
+    projectIds: Array<ObjectID>;
+    dueColumns: Array<string>;
+  }): Promise<void> {
+    await this.makeProbeStoresDueNow({
+      ids: data.projectIds,
+      idColumn: "projectId",
+      dueColumns: data.dueColumns,
+    });
+  }
+
+  private async makeProbeStoresDueNow(data: {
+    ids: Array<ObjectID>;
+    idColumn: "_id" | "projectId";
+    dueColumns: Array<string>;
+  }): Promise<void> {
+    const dueColumns: Array<string> = data.dueColumns.filter(
+      (column: string): boolean => {
+        return PROBE_STORE_DUE_COLUMNS.includes(column);
+      },
+    );
+
+    const parameters: Array<unknown> | null = getMakeDueNowParameters({
+      ids: data.ids,
+      currentDate: OneUptimeDate.getCurrentDate(),
+    });
+
+    if (!parameters || dueColumns.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      getMakeDueNowStatement({
+        table: "DataStore",
+        dueColumns: dueColumns,
+        idColumn: data.idColumn,
+        where: `"scanProbeId" IS NOT NULL`,
+      }),
+      parameters,
+    );
   }
 
   @CaptureSpan()
@@ -243,6 +538,8 @@ export class Service extends ProjectReferencesService<Model> {
     await super.onBeforeUpdate(updateBy);
 
     const data: JSONObject = updateBy.data as unknown as JSONObject;
+
+    Service.readRecordColumns(data);
 
     if (data["environment"] !== undefined) {
       data["environment"] = Service.readEnvironment(data["environment"]);
@@ -254,10 +551,40 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    if (data["connectionString"] !== undefined) {
-      data["connectionString"] = Service.readConnectionString(
-        data["connectionString"],
-      );
+    /*
+     * A person's connection string is one Data Security can sample with,
+     * read for the kind of each store it is saved on (#11140): a search
+     * cluster's address on a PostgreSQL store is refused like any other.
+     * OneUptime's own writes are Data Observability's (DataObservabilityAPI):
+     * Snowflake's, BigQuery's or Databricks' JSON, a ClickHouse or MongoDB
+     * URL - read by its workers, never sampled by Data Security, and refused
+     * here before, so connecting a known Snowflake store failed.
+     */
+    let rowsOfConnection: Array<Model> | null = null;
+
+    if (data["connectionString"] !== undefined && !updateBy.props.isRoot) {
+      rowsOfConnection = await this.findRowsAndHoldUpdateToThem(updateBy, {
+        _id: true,
+        projectId: true,
+        kind: true,
+      });
+
+      let connectionString: string | null = null;
+
+      for (const row of rowsOfConnection) {
+        connectionString = Service.readConnectionString(
+          data["connectionString"],
+          row.kind,
+        );
+      }
+
+      // Held to no row, the update writes nothing: the text is only trimmed.
+      data["connectionString"] =
+        rowsOfConnection.length > 0
+          ? connectionString
+          : Service.readConnectionString(data["connectionString"], undefined, {
+              isRoot: true,
+            });
     }
 
     if (data["watchedPaths"] !== undefined) {
@@ -285,10 +612,12 @@ export class Service extends ProjectReferencesService<Model> {
       return { updateBy, carryForward: [] };
     }
 
-    const rows: Array<Model> = await this.findRowsAndHoldUpdateToThem(
-      updateBy,
-      { _id: true, projectId: true },
-    );
+    const rows: Array<Model> =
+      rowsOfConnection ||
+      (await this.findRowsAndHoldUpdateToThem(updateBy, {
+        _id: true,
+        projectId: true,
+      }));
 
     return {
       updateBy,
@@ -437,6 +766,28 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    /*
+     * A write that may make a probe store collectable or scannable again
+     * makes it due now (getDueColumnsMadeClaimable). Its own try: the store
+     * is saved already.
+     */
+    const dueColumns: Array<string> = Service.getDueColumnsMadeClaimable(
+      onUpdate.updateBy.data,
+    );
+
+    if (updatedItemIds.length > 0 && dueColumns.length > 0) {
+      try {
+        await this.makeDueNow({
+          dataStoreIds: updatedItemIds,
+          dueColumns: dueColumns,
+        });
+      } catch (error) {
+        logger.error(
+          `DataStoreService.onUpdateSuccess: could not make probe stores due after a write that can make them claimable; their probe picks them up within a quarter of an hour: ${error}`,
+        );
+      }
+    }
+
     const projectIds: Array<ObjectID> =
       (onUpdate.carryForward as Array<ObjectID> | undefined) || [];
     const seen: Set<string> = new Set();
@@ -546,6 +897,10 @@ export class Service extends ProjectReferencesService<Model> {
       case "Service map":
         gone = mdText`🗄️ ${link} is no longer seen in any service's traces, so it was archived.`;
         break;
+      // A store OneUptime declares (DeclaredDataStores): its data is gone.
+      case "OneUptime":
+        gone = mdText`🗄️ ${link} no longer holds any of this project's data, so it was archived.`;
+        break;
       default:
         gone = mdText`🗄️ ${link} is no longer listed by its source, so it was archived.`;
     }
@@ -607,6 +962,23 @@ export class Service extends ProjectReferencesService<Model> {
 
     return URL.fromString(dashboardUrl.toString()).addRoute(
       `/${projectId.toString()}/data-security/stores/${dataStoreId.toString()}`,
+    );
+  }
+
+  /*
+   * The store's page in Data Observability, where a database it watches is
+   * read: for a link while Data Security, whose page the store's owners are
+   * on, is switched off on the server.
+   */
+  @CaptureSpan()
+  public async getDataObservabilityDatabaseLinkInDashboard(
+    projectId: ObjectID,
+    dataStoreId: ObjectID,
+  ): Promise<URL> {
+    const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+
+    return URL.fromString(dashboardUrl.toString()).addRoute(
+      `/${projectId.toString()}/data-observability/stores/${dataStoreId.toString()}`,
     );
   }
 

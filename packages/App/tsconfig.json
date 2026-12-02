@@ -25,7 +25,8 @@
     // "disableReferencedProjectLoad": true,             /* Reduce the number of projects loaded automatically by TypeScript. */
 
     /* Language and Environment */
-    "target": "es2017" /* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */,
+    // ES2018 or later, below ES2022: a spread then keeps a key named __proto__ (Common/Tests/Dependencies/TypeScriptTargets.test.ts).
+    "target": "es2018" /* Set the JavaScript language version for emitted JavaScript and include compatible library declarations. */,
     // "lib": [],                                        /* Specify a set of bundled library declaration files that describe the target runtime environment. */
     "jsx": "react" /* Specify what JSX code is generated. */,
     "experimentalDecorators": true /* Enable experimental support for TC39 stage 2 draft decorators. */,
@@ -134,6 +135,16 @@
     "skipLibCheck": true /* Skip type checking all .d.ts files. */,
     "resolveJsonModule": true
   },
+  /*
+   * Everything below, but what "exclude" leaves out - and the Admin
+   * Dashboard's standalone server, Serve.ts: it gates the page with the
+   * server's master admin check, so it is checked here, where the server
+   * is, and not in the Admin Dashboard's own program, which would otherwise
+   * take in most of the server for it (#11572). ("files" is listed despite
+   * "exclude"; with it, "include" must say what was the default.)
+   */
+  "include": ["**/*"],
+  "files": ["FeatureSet/AdminDashboard/Serve.ts"],
   "exclude": [
     "FeatureSet/Accounts",
     "FeatureSet/Dashboard",
@@ -148,6 +159,12 @@
     // React Native publishes ambient platform globals that conflict with the
     // Node.js services compiled by App. The recorder is a standalone package
     // with its own strict tsconfig and dedicated compile workflow.
-    "FeatureSet/MobileRecorder"
+    "FeatureSet/MobileRecorder",
+    // The App's tests are type-checked as programs of their own
+    // (tsconfig.tests.json, in the parts scripts/compile-tests.js runs;
+    // `npm run compile` runs both). Sources and tests as one program
+    // outgrew the compile's 8 GiB heap on 2026-11-15 (16,441 files, about
+    // 9.7 GB, #8503); the sources alone use about 5.4 GB.
+    "Tests"
   ]
 }

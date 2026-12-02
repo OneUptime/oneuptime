@@ -1,4 +1,5 @@
 import AppLink from "../AppLink/AppLink";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import SecurityCaseApi, {
   SecurityConnectionsRequest,
 } from "../SecurityCase/SecurityCaseApi";
@@ -82,14 +83,18 @@ import {
   SecurityEntityType,
 } from "Common/Types/SecurityCase/SecurityEntity";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import API from "Common/UI/Utils/API/API";
 import { Translator, composedValue } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { getChangeTitleForReader } from "Common/Utils/Telemetry/CloudChangeTitle";
+import {
+  getChangeTitleDirection,
+  getChangeTitleForReader,
+} from "Common/Utils/Telemetry/CloudChangeTitle";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -176,13 +181,20 @@ function readColor(value: string | undefined): Color {
   return value ? new Color(value) : Gray500;
 }
 
-// One open incident, alert or monitor on a record: its number and title, opening it, and where it stands.
+/*
+ * One open incident, alert or monitor on a record: its number and title,
+ * opening it, and where it stands - its state, from `stateList`, whose
+ * default names are looked up and the project's own drawn as written
+ * (Common/Utils/DefaultRecordNames).
+ */
 const FactRecordItem: FunctionComponent<{
   item: SecurityConnectionRecordJson;
   route: Route | null;
+  stateList?: StateListType | undefined;
 }> = (props: {
   item: SecurityConnectionRecordJson;
   route: Route | null;
+  stateList?: StateListType | undefined;
 }): ReactElement => {
   const item: SecurityConnectionRecordJson = props.item;
   const text: ReactElement = (
@@ -213,6 +225,7 @@ const FactRecordItem: FunctionComponent<{
       {item.stateName ? (
         <Pill
           text={item.stateName}
+          isUserContent={isRecordNameAsWritten(props.stateList, item.stateName)}
           color={readColor(item.stateColor)}
           size={PillSize.Small}
         />
@@ -354,9 +367,12 @@ const MoreItems: FunctionComponent<{ count: number }> = (props: {
 const FactRecordList: FunctionComponent<{
   list: SecurityConnectionRecordListJson;
   getRoute: (id: string) => Route | null;
+  // The list the records' states are of: incident states for incidents.
+  stateList?: StateListType | undefined;
 }> = (props: {
   list: SecurityConnectionRecordListJson;
   getRoute: (id: string) => Route | null;
+  stateList?: StateListType | undefined;
 }): ReactElement => {
   return (
     <ul className="space-y-1">
@@ -367,6 +383,7 @@ const FactRecordList: FunctionComponent<{
               key={item.id}
               item={item}
               route={props.getRoute(item.id)}
+              stateList={props.stateList}
             />
           );
         },
@@ -491,6 +508,10 @@ const ConnectedRecord: FunctionComponent<{
               <span data-testid={SECURITY_CONNECTIONS_TEST_IDS.monitorStatus}>
                 <Pill
                   text={resource.status.name}
+                  isUserContent={isRecordNameAsWritten(
+                    StateListType.MonitorStatus,
+                    resource.status.name,
+                  )}
                   color={readColor(resource.status.color)}
                   size={PillSize.Small}
                 />
@@ -516,12 +537,20 @@ const ConnectedRecord: FunctionComponent<{
               className="mt-0.5 text-sm text-gray-600 text-pretty [overflow-wrap:anywhere]"
               data-testid={SECURITY_CONNECTIONS_TEST_IDS.recordReason}
             >
+              {/*
+               * Drawn and nothing else, so its values are set apart: in a
+               * Persian sentence what the case named and what the record
+               * holds - an address, a URL, a host - are each an isolate,
+               * read left to right in one piece, its punctuation at its
+               * own ends.
+               */}
               {translator.translateTemplate(
                 getConnectionReasonTemplate({ kind: resource.kind, match }),
                 {
                   value: match.entityValue,
                   matched: match.matchedValue,
                 },
+                { setsValuesApart: true },
               )}
             </p>
           ) : (
@@ -594,6 +623,7 @@ const ConnectedRecord: FunctionComponent<{
                     <FactRecordList
                       list={incidents}
                       getRoute={getIncidentRoute}
+                      stateList={StateListType.IncidentState}
                     />
                   </FactRow>
                 ) : (
@@ -608,7 +638,11 @@ const ConnectedRecord: FunctionComponent<{
                     )}
                     labelClassName="text-amber-700"
                   >
-                    <FactRecordList list={alerts} getRoute={getAlertRoute} />
+                    <FactRecordList
+                      list={alerts}
+                      getRoute={getAlertRoute}
+                      stateList={StateListType.AlertState}
+                    />
                   </FactRow>
                 ) : (
                   <></>
@@ -625,6 +659,7 @@ const ConnectedRecord: FunctionComponent<{
                     <FactRecordList
                       list={monitors}
                       getRoute={getMonitorRoute}
+                      stateList={StateListType.MonitorStatus}
                     />
                   </FactRow>
                 ) : (
@@ -667,12 +702,28 @@ const ConnectedRecord: FunctionComponent<{
                               <span
                                 className={CONNECTED_CHANGE_TITLE_CLASS_NAME}
                               >
-                                <bdi>
+                                {/*
+                                 * Set apart, each title its own way: one
+                                 * worded in the reader's language reads
+                                 * theirs - a Persian health event right to
+                                 * left, though it starts with "AWS
+                                 * Health:" - a deploy's or a pipeline's
+                                 * title its own (getChangeTitleDirection).
+                                 */}
+                                <bdi
+                                  dir={getChangeTitleDirection({
+                                    facts: change.cloudChange,
+                                    health: change.cloudHealth,
+                                    translator,
+                                  })}
+                                >
                                   {getChangeTitleForReader({
                                     title: change.title,
                                     eventType: change.eventType,
                                     facts: change.cloudChange,
+                                    health: change.cloudHealth,
                                     translator,
+                                    options: { setsValuesApart: true },
                                   })}
                                 </bdi>
                               </span>
@@ -837,7 +888,7 @@ const ConnectedSignals: FunctionComponent<ComponentProps> = (
       </div>
     );
   } else if (!connections) {
-    body = <ComponentLoader />;
+    body = <CardListSkeleton />;
   } else {
     const notFound: Array<SecurityEntity> = connections.unmatched;
     const state: ConnectedSignalsState = getConnectedSignalsState(connections);

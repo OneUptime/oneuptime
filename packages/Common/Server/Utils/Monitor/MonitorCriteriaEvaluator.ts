@@ -1,6 +1,10 @@
 import logger, { LogAttributes } from "../Logger";
+import LazyPlatformResourceBreakdownLoader from "./LazyPlatformResourceBreakdownLoader";
 import LogAggregationService from "../../Services/LogAggregationService";
 import VMUtil from "../VM/VMAPI";
+import JavaScriptExpressionValues from "./JavaScriptExpressionValues";
+import MonitorRecordEvidence from "./MonitorRecordEvidence";
+import MonitorEvidenceRedaction from "./MonitorEvidenceRedaction";
 import APIRequestCriteria from "./Criteria/APIRequestCriteria";
 import CustomCodeMonitoringCriteria from "./Criteria/CustomCodeMonitorCriteria";
 import IncomingEmailCriteria from "./Criteria/IncomingEmailCriteria";
@@ -11,8 +15,20 @@ import IncomingRequestIncidentGrouping, {
 import { IOT_DEVICE_ID_ATTRIBUTE_KEY } from "./IoTDeviceAbsenceSeries";
 import PerEntityCriteriaFanOut, {
   FanOutEntity,
+  MaxEntitiesPerCriteria,
 } from "./PerEntityCriteriaFanOut";
+import GroupedMonitorRecovery, {
+  GroupedCriteriaRole,
+  GroupedRecoveryJudgement,
+  RecoveryCriteriaCheck,
+  SeriesBehindStatusReader,
+  WholeMonitorRecoveryJudgement,
+} from "./GroupedMonitorRecovery";
+import SeriesLabelDisplay from "../../../Types/Monitor/SeriesContext/SeriesLabelDisplay";
+import MetricSeriesFingerprint from "../../../Utils/Metrics/MetricSeriesFingerprint";
+import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
 import LogGroupCriteriaFanOut from "./LogGroupCriteriaFanOut";
+import TraceGroupCriteriaFanOut from "./TraceGroupCriteriaFanOut";
 import SSLMonitorCriteria from "./Criteria/SSLMonitorCriteria";
 import CriteriaFilterMatchHistory, {
   CriteriaFilterCheck,
@@ -21,7 +37,23 @@ import CriteriaFilterMatchHistory, {
   MatchHistoryJudgement,
 } from "./Criteria/CriteriaFilterMatchHistory";
 import CompareCriteria from "./Criteria/CompareCriteria";
+import CheckWindowCounts, {
+  CheckWindowCountReads,
+  CheckWindowJudgement,
+  CheckWindowSource,
+} from "./Criteria/CheckWindowCounts";
+import PreviousCheckComparison, {
+  PreviousCheckReads,
+} from "./Criteria/PreviousCheckComparison";
+import { OverTimeWindowReads } from "./Criteria/EvaluateOverTime";
+import DnsAnswerFingerprint from "./DnsAnswerFingerprint";
 import ServerMonitorCriteria from "./Criteria/ServerMonitorCriteria";
+import ServerMonitorResponse from "../../../Types/Monitor/ServerMonitor/ServerMonitorResponse";
+import CriteriaRecovery, {
+  CriteriaHeldText,
+  CriteriaHold,
+} from "./CriteriaRecovery";
+import CriteriaActiveHours from "./CriteriaActiveHours";
 import SyntheticMonitoringCriteria from "./Criteria/SyntheticMonitor";
 import LogMonitorCriteria from "./Criteria/LogMonitorCriteria";
 import SecurityEventsMonitorCriteria from "./Criteria/SecurityEventsMonitorCriteria";
@@ -29,6 +61,7 @@ import LlmMonitorCriteria from "./Criteria/LlmMonitorCriteria";
 import MetricMonitorCriteria, {
   IsCriteriaInEffect,
   MetricSeriesEvaluationResult,
+  MetricSeriesEvaluations,
 } from "./Criteria/MetricMonitorCriteria";
 import CriteriaInEffect from "./CriteriaInEffect";
 import GroupedSeriesGone, {
@@ -50,7 +83,10 @@ import SqlMonitorCriteria from "./Criteria/SqlMonitorCriteria";
 import DatabaseMonitorCriteria from "./Criteria/DatabaseMonitorCriteria";
 import ExternalStatusPageMonitorCriteria from "./Criteria/ExternalStatusPageMonitorCriteria";
 import ProbeStatusMonitorCriteria from "./Criteria/ProbeStatusMonitorCriteria";
-import MonitorCriteriaMessageBuilder from "./MonitorCriteriaMessageBuilder";
+import MonitorCriteriaMessageBuilder, {
+  CriteriaFilterText,
+} from "./MonitorCriteriaMessageBuilder";
+import EvaluationSentenceMemo from "./EvaluationSentenceMemo";
 import MonitorCriteriaDataExtractor from "./MonitorCriteriaDataExtractor";
 import MonitorCriteriaMessageFormatter from "./MonitorCriteriaMessageFormatter";
 import AffectedResourceList, {
@@ -66,30 +102,37 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorCriteria from "../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
+import MonitorStepSeries, {
+  MonitorStepSeriesScope,
+} from "../../../Types/Monitor/MonitorStepSeries";
+import MonitorStepMetricMonitor, {
+  MonitorStepMetricMonitorUtil,
+} from "../../../Types/Monitor/MonitorStepMetricMonitor";
 import { MonitorStepLogMonitorUtil } from "../../../Types/Monitor/MonitorStepLogMonitor";
+import { MonitorStepTraceMonitorUtil } from "../../../Types/Monitor/MonitorStepTraceMonitor";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import MonitorEvaluationSummary, {
   MonitorEvaluationCriteriaResult,
+  MonitorEvaluationCriteriaSkipCause,
   MonitorEvaluationEvent,
   MonitorEvaluationFilterResult,
+  MonitorEvaluationSeries,
 } from "../../../Types/Monitor/MonitorEvaluationSummary";
+import MonitorSeriesTable from "./MonitorSeriesTable";
 import ProbeApiIngestResponse, {
   MatchedCriteriaResult,
   PerSeriesCriteriaMatch,
+  SeriesKeepingStatus,
 } from "../../../Types/Probe/ProbeApiIngestResponse";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
 import RequestFailedDetails from "../../../Types/Probe/RequestFailedDetails";
-import IncomingMonitorRequest from "../../../Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
-import SqlMonitorResponse from "../../../Types/Monitor/SqlMonitor/SqlMonitorResponse";
-import DatabaseMonitorResponse, {
-  DatabaseMetricGroupStatus,
-} from "../../../Types/Monitor/DatabaseMonitor/DatabaseMonitorResponse";
 import MonitorType, {
   MonitorTypeHelper,
 } from "../../../Types/Monitor/MonitorType";
 import {
   CheckOn,
   CriteriaFilter,
+  CriteriaFilterUtil,
   FilterType,
 } from "../../../Types/Monitor/CriteriaFilter";
 import OneUptimeDate from "../../../Types/Date";
@@ -100,6 +143,12 @@ import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData"
 import MetricFormulaConfigData from "../../../Types/Metrics/MetricFormulaConfigData";
 import MetricsViewConfig from "../../../Types/Metrics/MetricsViewConfig";
 import MetricExplorerUrl from "../../../Utils/Metrics/MetricExplorerUrl";
+import MetricQueryServices from "../../../Utils/Metrics/MetricQueryServices";
+import MetricTelemetrySnapshot from "../../../Utils/Monitor/MetricTelemetrySnapshot";
+import MonitorResourceSignalScope, {
+  ResourceSignal,
+  ResourceSignalScope,
+} from "../../../Utils/Monitor/MonitorResourceSignalScope";
 import {
   CrossSignalQueryParams,
   TelemetryCrossSignalScope,
@@ -107,7 +156,6 @@ import {
   toTracesExplorerQueryParams,
 } from "../../../Utils/Telemetry/CrossSignalScope";
 import ObjectID from "../../../Types/ObjectID";
-import Typeof from "../../../Types/Typeof";
 import ReturnResult from "../../../Types/IsolatedVM/ReturnResult";
 import URL from "../../../Types/API/URL";
 import IP from "../../../Types/IP/IP";
@@ -128,10 +176,14 @@ import MetricMonitorResponse, {
   CephResourceBreakdown,
   StorageArrayAffectedResource,
   StorageArrayResourceBreakdown,
+  XcpNgAffectedResource,
+  XcpNgResourceBreakdown,
   DockerSwarmAffectedResource,
   DockerSwarmResourceBreakdown,
 } from "../../../Types/Monitor/MetricMonitor/MetricMonitorResponse";
-import MetricSeriesResult from "../../../Types/Monitor/MetricMonitor/MetricSeriesResult";
+import MetricSeriesResult, {
+  SeriesLabelAttributes,
+} from "../../../Types/Monitor/MetricMonitor/MetricSeriesResult";
 import MetricCriteriaContext, {
   MetricBreachingSample,
   MetricComponent,
@@ -153,6 +205,11 @@ import MonitorStepStorageArrayMonitor, {
   StorageArrayResourceFilters,
 } from "../../../Types/Monitor/MonitorStepStorageArrayMonitor";
 import MonitorStepDockerSwarmMonitor from "../../../Types/Monitor/MonitorStepDockerSwarmMonitor";
+import MonitorStepXcpNgMonitor, {
+  XcpNgResourceFilters,
+} from "../../../Types/Monitor/MonitorStepXcpNgMonitor";
+import { getXcpNgMetricByMetricName } from "../../../Types/Monitor/XcpNgMetricCatalog";
+import { XcpNgScope } from "../../../Types/XcpNg/XcpNgTelemetry";
 import MetricValueFormatter from "../../../Utils/Monitor/MetricValueFormatter";
 import { getKubernetesMetricByMetricName } from "../../../Types/Monitor/KubernetesMetricCatalog";
 import { getProxmoxMetricByMetricName } from "../../../Types/Monitor/ProxmoxMetricCatalog";
@@ -160,10 +217,11 @@ import { getOpenStackMetricByMetricName } from "../../../Types/Monitor/OpenStack
 import { getVMwareMetricByMetricName } from "../../../Types/Monitor/VMwareMetricCatalog";
 import { getCephMetricByMetricName } from "../../../Types/Monitor/CephMetricCatalog";
 import { getStorageArrayMetric } from "../../../Types/Monitor/StorageArrayMetricCatalog";
-import StorageArrayResourceKind, {
-  StorageArrayResourceKindUtil,
-} from "../../../Types/StorageArray/StorageArrayResourceKind";
-import { StorageSystemUtil } from "../../../Types/StorageArray/StorageSystem";
+import StorageArrayResourceKind from "../../../Types/StorageArray/StorageArrayResourceKind";
+import StorageArrayResourceKindUtil from "../../../Types/StorageArray/StorageArrayResourceKindUtil";
+import { withMeaningKeyAsItsWord } from "../../../Types/MeaningKeys";
+import StorageArrayPlatformRegistry from "../../../Types/StorageArray/StorageArrayPlatformRegistry";
+import StorageSystemUtil from "../../../Types/StorageArray/StorageSystemUtil";
 import { getDockerSwarmMetricByMetricName } from "../../../Types/Monitor/DockerSwarmMetricCatalog";
 import PlatformMetricUnitUtil from "../../../Utils/Monitor/PlatformMetricUnitUtil";
 import MetricUnitUtil from "../../../Utils/MetricUnitUtil";
@@ -175,15 +233,22 @@ import PlatformResourceIdentity, {
   OpenStackResourceIdentity,
   StorageArrayResourceIdentity,
   VMwareResourceIdentity,
+  XcpNgResourceIdentity,
 } from "../../../Utils/Monitor/PlatformResourceIdentity";
 import MetricAliasData from "../../../Types/Metrics/MetricAliasData";
 import MetricFormulaEvaluator from "../../../Utils/Metrics/MetricFormulaEvaluator";
+import {
+  copyOwnValues,
+  readOwnValue,
+  writeOwnValue,
+} from "../../../Utils/LookupTable";
 
 import FeedMarkdown, {
   MarkdownText,
   mdText,
   MarkdownValue,
 } from "../../../Utils/Markdown/FeedMarkdown";
+import TelemetryJudgedWindow from "../../../Utils/Monitor/TelemetryJudgedWindow";
 /**
  * A cross-signal deep link into a telemetry explorer, plus the scope
  * fields that could not be carried into that explorer's URL grammar
@@ -192,6 +257,12 @@ import FeedMarkdown, {
 export interface TelemetryExplorerDeepLink {
   url: string;
   dropped: Array<string>;
+  /*
+   * The attributes the link filters by, when it says them: a PromQL
+   * series' links filter by the attributes its labels came from, which are
+   * named otherwise than the labels the series is shown by (#10559).
+   */
+  scopedBy?: Dictionary<string> | undefined;
 }
 
 /**
@@ -229,8 +300,80 @@ interface AffectedResourceBreachPredicate {
 interface MatchHistoryContext {
   checks: Map<string, CriteriaFilterCheck>;
   checkAt: Date;
+  /*
+   * When the check's rows were written, or began to be: a comparison with
+   * the previous check reads the newest row before it (#10821). A check
+   * that just arrived has its series written before it is judged, so this
+   * is before checkAt; a stored check was stamped before its rows were.
+   */
+  checkWrittenAt: Date;
   isStoredCheck: boolean;
   reads: CriteriaFilterMatchHistoryReads;
+}
+
+/*
+ * What the grouped recovery rule (GroupedMonitorRecovery) left of a grouped
+ * check's matches.
+ */
+interface GroupedRecoveryOutcome {
+  // The matches that stand, in criteria order: each acts on its series.
+  matchedCriteria: Array<MatchedCriteriaResult>;
+  /*
+   * The first of them that changes the status, which sets it (#11238).
+   * Undefined when none does: whatever else matched, the status then goes
+   * where a check that matched nothing takes it.
+   */
+  statusMatch: MatchedCriteriaResult | undefined;
+  /*
+   * The series behind the status that met no recovery criteria yet: with no
+   * match left that changes the status, they keep the monitor's status.
+   */
+  seriesKeepingStatus: Array<SeriesKeepingStatus>;
+  // What is behind the status after the check; undefined: nothing to write.
+  seriesBehindStatus: Array<string> | undefined;
+}
+
+/*
+ * The criteria that sets a monitor's status on a check, with the root cause
+ * of its own match (#11238): the first match among the criteria that change
+ * the status.
+ */
+interface StatusMatch {
+  criteriaId: string;
+  rootCause: string;
+}
+
+/*
+ * Why an ungrouped monitor's criteria was not judged once an earlier one
+ * matched: the status was decided by the first match, or by a criteria
+ * judged after a first match that changes no status, or the status is not
+ * decided yet and this criteria changes none, so it has nothing to decide.
+ */
+type NotEvaluatedAfterMatchCause = Extract<
+  MonitorEvaluationCriteriaSkipCause,
+  "earlier-criterion-matched" | "status-already-set" | "changes-no-status"
+>;
+
+const NOT_EVALUATED_AFTER_MATCH_REASONS: Readonly<
+  Record<NotEvaluatedAfterMatchCause, string>
+> = {
+  "earlier-criterion-matched":
+    "An earlier criterion already matched. Criteria are evaluated in order " +
+    "for this monitor, so evaluation stopped at the first match.",
+  "status-already-set":
+    "An earlier criterion already matched and set the monitor's status. " +
+    "Criteria are evaluated in order for this monitor, so evaluation " +
+    "stopped at the first match that changes the status.",
+  "changes-no-status":
+    "An earlier criterion already matched, and this one changes no status, " +
+    "so it was not evaluated. After the first match, only the criteria " +
+    "that change the status are evaluated, until one of them matches.",
+};
+
+// A series a grouped check read, as a sentence names it.
+interface SeriesOfCheck {
+  labels: JSONObject;
+  context?: JSONObject | undefined;
 }
 
 /*
@@ -243,7 +386,8 @@ type PlatformName =
   | "vmware"
   | "dockerSwarm"
   | "ceph"
-  | "storageArray";
+  | "storageArray"
+  | "xcpNg";
 
 interface CriteriaMetricTargetComponent {
   alias: string;
@@ -326,6 +470,13 @@ export default class MonitorCriteriaEvaluator {
      */
     recordMatchHistory?: boolean | undefined;
     /*
+     * For a check that has just arrived: when MonitorResource began writing
+     * its series, before it judges it. A filter that compares the check with
+     * the previous one reads the newest row before this (#10821), so the
+     * check's own rows are never its previous check. Now, when not passed.
+     */
+    checkWrittenAt?: Date | undefined;
+    /*
      * The match history reads of the probe result being handled, shared by
      * its own evaluation and the probe agreement pass so each filter's
      * history is read once (CriteriaFilterMatchHistoryReads). Made here when
@@ -342,6 +493,13 @@ export default class MonitorCriteriaEvaluator {
      * counts as open.
      */
     criteriaInEffect?: CriteriaInEffect | undefined;
+    /*
+     * The series behind a grouped monitor's status before this check, which
+     * its recovery criteria wait for (GroupedMonitorRecovery). MonitorResource
+     * hands the ones it keeps (SeriesBehindStatus); without them none is
+     * known, and a recovery criteria matches on any series, as before.
+     */
+    seriesBehindStatus?: SeriesBehindStatusReader | undefined;
   }): Promise<ProbeApiIngestResponse> {
     const criteria: MonitorCriteria | undefined =
       input.monitorStep.data?.monitorCriteria;
@@ -371,20 +529,25 @@ export default class MonitorCriteriaEvaluator {
      * A stored check read back for probe agreement writes nothing, so it is
      * judged only for the filters the criteria below actually reach.
      */
+    const checkAt: Date = input.recordMatchHistory
+      ? OneUptimeDate.getCurrentDate()
+      : MonitorCriteriaEvaluator.getStoredCheckTime(input.dataToProcess);
+
     const matchHistory: MatchHistoryContext = input.recordMatchHistory
       ? await MonitorCriteriaEvaluator.judgeMatchHistoryFilters({
           dataToProcess: input.dataToProcess,
           monitorStep: input.monitorStep,
           monitor: input.monitor,
           probeApiIngestResponse: input.probeApiIngestResponse,
-          checkAt: OneUptimeDate.getCurrentDate(),
+          checkAt: checkAt,
+          checkWrittenAt: input.checkWrittenAt || checkAt,
           reads: matchHistoryReads,
         })
       : {
           checks: new Map<string, CriteriaFilterCheck>(),
-          checkAt: MonitorCriteriaEvaluator.getStoredCheckTime(
-            input.dataToProcess,
-          ),
+          checkAt: checkAt,
+          // Stamped as it was stored, before its rows were written.
+          checkWrittenAt: checkAt,
           isStoredCheck: true,
           reads: matchHistoryReads,
         };
@@ -428,21 +591,77 @@ export default class MonitorCriteriaEvaluator {
     const matchedCriteria: Array<MatchedCriteriaResult> = [];
     const evaluatedCriteriaIds: Array<string> = [];
 
+    // Each criteria's row of the summary, for the grouped recovery rule.
+    const criteriaResultsById: Map<string, MonitorEvaluationCriteriaResult> =
+      new Map<string, MonitorEvaluationCriteriaResult>();
+
+    /*
+     * What each metric filter judged every series to be on this check: the
+     * criteria's verdict and the series it matched read the same judgement
+     * (MetricSeriesEvaluations, #10108).
+     */
+    const seriesEvaluations: MetricSeriesEvaluations = new Map();
+
+    /*
+     * The series that met the recovery condition of a criteria that held
+     * them, on this check (#10355): let go of by the grouped recovery rule.
+     */
+    const recoveredSeries: Set<string> = new Set<string>();
+
+    /*
+     * The criteria that sets an ungrouped monitor's status on this check:
+     * the first match among the criteria that change the status (#11238).
+     * A grouped monitor picks it from its matches once every criteria is
+     * judged, below.
+     */
+    let statusMatch: StatusMatch | undefined = undefined;
+
+    /*
+     * Whether an ungrouped monitor's evaluation goes on past its first match
+     * for the status: that match changes no status, and a criteria after it
+     * does. Otherwise it stops at the first match, as it always has, and the
+     * criteria after it are said to be passed over for that.
+     */
+    let isJudgingPastFirstMatch: boolean = false;
+
     for (const criteriaInstance of criteria.data.monitorCriteriaInstanceArray) {
       /*
-       * Ungrouped monitors keep the historical semantics exactly: the
-       * first criteria that matches wins and nothing after it is even
-       * looked at. Grouped monitors evaluate every criteria, because
+       * Ungrouped monitors: the first criteria that matches acts on the
+       * check - it opens and resolves the incidents and alerts, as it
+       * always has - and nothing after it is looked at once the status is
+       * decided too. Grouped monitors evaluate every criteria, because
        * different series can legitimately sit in different bands at the
        * same time (host A critical, host B warning) and stopping at the
        * first match silently drops every other band.
+       *
+       * A first match that changes no status - an alert-only criteria -
+       * decides no status (#11238): it used to leave the monitor in
+       * whatever status an earlier check set, for as long as it kept
+       * matching. The criteria after it that change the status are judged
+       * for the status alone, in their order, until one matches; the ones
+       * that change none have nothing to decide and are not judged.
        */
       if (matchedCriteria.length > 0 && !fanOutAcrossCriteria) {
-        MonitorCriteriaEvaluator.pushNotEvaluatedCriteriaResult({
-          criteriaInstance,
-          evaluationSummary: input.evaluationSummary,
-        });
-        continue;
+        const changesMonitorStatus: boolean =
+          MonitorCriteriaInstance.changesMonitorStatus(criteriaInstance.data);
+
+        if (statusMatch || !changesMonitorStatus) {
+          MonitorCriteriaEvaluator.pushNotEvaluatedCriteriaResult({
+            criteriaInstance,
+            evaluationSummary: input.evaluationSummary,
+            /*
+             * Once the status is decided the evaluation stops, as it
+             * always has. Before, only a criteria that changes no status
+             * is passed over, while the ones that change it are judged.
+             */
+            skipCause: !isJudgingPastFirstMatch
+              ? "earlier-criterion-matched"
+              : statusMatch
+                ? "status-already-set"
+                : "changes-no-status",
+          });
+          continue;
+        }
       }
 
       /*
@@ -470,6 +689,30 @@ export default class MonitorCriteriaEvaluator {
         continue;
       }
 
+      /*
+       * A criteria judged only on some days and at some times (#10355) is
+       * skipped outside them, as a criteria that is off is: it matches
+       * nothing, so what it opened resolves as when it stops matching.
+       */
+      if (!CriteriaActiveHours.isActive({ criteria: criteriaInstance.data })) {
+        const skipReason: string =
+          "This criteria is judged only during its active hours, and this check was outside them.";
+
+        input.evaluationSummary.criteriaResults.push({
+          criteriaId: criteriaInstance.data?.id,
+          criteriaName: criteriaInstance.data?.name,
+          filterCondition:
+            criteriaInstance.data?.filterCondition || FilterCondition.All,
+          met: false,
+          message: skipReason,
+          filters: [],
+          skipped: true,
+          skipReason: skipReason,
+          skipCause: "outside-active-hours",
+        });
+        continue;
+      }
+
       const criteriaResult: MonitorEvaluationCriteriaResult = {
         criteriaId: criteriaInstance.data?.id,
         criteriaName: criteriaInstance.data?.name,
@@ -482,7 +725,14 @@ export default class MonitorCriteriaEvaluator {
 
       input.evaluationSummary.criteriaResults.push(criteriaResult);
 
-      const rootCause: string | null =
+      if (criteriaInstance.data?.id) {
+        criteriaResultsById.set(
+          criteriaInstance.data.id.toString(),
+          criteriaResult,
+        );
+      }
+
+      let rootCause: string | null =
         await MonitorCriteriaEvaluator.processMonitorCriteriaInstance({
           dataToProcess: input.dataToProcess,
           monitorStep: input.monitorStep,
@@ -492,7 +742,50 @@ export default class MonitorCriteriaEvaluator {
           criteriaResult: criteriaResult,
           matchHistory: matchHistory,
           criteriaInEffect: criteriaInEffect,
+          seriesEvaluations: seriesEvaluations,
         });
+
+      /*
+       * A criteria with a recovery condition of its own (#10355) that has
+       * acted keeps acting until that condition is met, even on a check its
+       * filters no longer match: the whole monitor, or each series of a
+       * grouped one that it still holds (CriteriaRecovery).
+       */
+      let heldPerSeriesMatches: Array<PerSeriesCriteriaMatch> | undefined =
+        undefined;
+
+      if (MonitorCriteriaInstance.hasRecoveryCondition(criteriaInstance.data)) {
+        const hold: CriteriaHold =
+          await MonitorCriteriaEvaluator.holdUntilRecovered({
+            dataToProcess: input.dataToProcess,
+            monitorStep: input.monitorStep,
+            monitor: input.monitor,
+            probeApiIngestResponse: input.probeApiIngestResponse,
+            criteriaInstance: criteriaInstance,
+            criteriaResult: criteriaResult,
+            isMet: Boolean(rootCause),
+            isPerSeries:
+              fanOutAcrossCriteria &&
+              !PerEntityCriteriaFanOut.judgesWholeMonitor({
+                monitorType: input.monitor.monitorType,
+                criteriaInstance: criteriaInstance,
+              }),
+            matchHistory: matchHistory,
+            criteriaInEffect: criteriaInEffect,
+            seriesEvaluations: seriesEvaluations,
+            seriesBehindStatus: input.seriesBehindStatus,
+          });
+
+        for (const fingerprint of hold.recoveredSeries) {
+          recoveredSeries.add(fingerprint);
+        }
+
+        heldPerSeriesMatches = hold.perSeriesMatches;
+
+        if (!rootCause && hold.rootCause) {
+          rootCause = hold.rootCause;
+        }
+      }
 
       if (!criteriaResult.message) {
         criteriaResult.message = criteriaResult.met
@@ -519,6 +812,15 @@ export default class MonitorCriteriaEvaluator {
       }
 
       /*
+       * Judged after an ungrouped monitor's first match, which changes no
+       * status: this criteria sets the status and acts on nothing else. The
+       * first match opens and resolves the check's incidents and alerts, as
+       * it always has, so this one has no series or payload values to name.
+       */
+      const isJudgedForStatusOnly: boolean =
+        matchedCriteria.length > 0 && !fanOutAcrossCriteria;
+
+      /*
        * An Incoming Request criteria groups by a payload field on its own:
        * whether this one acts once per value, once for the whole monitor or
        * opens nothing new is decided from its own grouping and this request
@@ -529,7 +831,8 @@ export default class MonitorCriteriaEvaluator {
       const incomingRequestGrouping:
         | IncomingRequestGroupingDecision
         | undefined =
-        input.monitor.monitorType === MonitorType.IncomingRequest
+        input.monitor.monitorType === MonitorType.IncomingRequest &&
+        !isJudgedForStatusOnly
           ? IncomingRequestIncidentGrouping.decideForMatchedCriteria({
               dataToProcess: input.dataToProcess,
               criteriaInstance: criteriaInstance,
@@ -571,15 +874,18 @@ export default class MonitorCriteriaEvaluator {
       const perSeriesMatches: Array<PerSeriesCriteriaMatch> =
         incomingRequestGrouping
           ? incomingRequestGrouping.perKeyMatches || []
-          : judgesWholeMonitor
+          : judgesWholeMonitor || isJudgedForStatusOnly
             ? []
-            : await MonitorCriteriaEvaluator.collectPerSeriesMatches({
+            : heldPerSeriesMatches ||
+              (await MonitorCriteriaEvaluator.collectPerSeriesMatches({
                 dataToProcess: input.dataToProcess,
                 monitor: input.monitor,
                 monitorStep: input.monitorStep,
                 criteriaInstance,
                 criteriaInEffect: criteriaInEffect,
-              });
+                seriesEvaluations: seriesEvaluations,
+                matchHistory: matchHistory,
+              }));
 
       /*
        * A grouped monitor whose scalar verdict says "met" but which
@@ -708,10 +1014,25 @@ ${incomingRequestGrouping.rootCauseNote}
       }
 
       /*
+       * The window of telemetry a telemetry check judged (#11248): the one
+       * it was due to, however late it ran, so its logs, metrics or spans
+       * are found where the check found them.
+       */
+      const judgedWindow: string | null = TelemetryJudgedWindow.describe(
+        input.evaluationSummary.judgedWindow,
+      );
+
+      if (judgedWindow) {
+        renderedRootCause = mdText`${renderedRootCause}
+**Window Judged**: ${judgedWindow}
+`;
+      }
+
+      /*
        * What this criteria acts on. One that judges the whole monitor on a
        * monitor that alerts per entity acts on the whole monitor as one
        * entity of its own, with the criteria's root cause; the rest act on
-       * the series they matched.
+       * the series they matched, each saying the window judged too.
        */
       const criteriaMatches: Array<PerSeriesCriteriaMatch> =
         judgesWholeMonitor && criteriaInstance.data?.id
@@ -721,16 +1042,72 @@ ${incomingRequestGrouping.rootCauseNote}
                 rootCause: renderedRootCause.toString(),
               }),
             ]
-          : perSeriesMatches;
+          : judgedWindow
+            ? perSeriesMatches.map(
+                (match: PerSeriesCriteriaMatch): PerSeriesCriteriaMatch => {
+                  return {
+                    ...match,
+                    rootCause:
+                      mdText`${FeedMarkdown.asMarkdown(match.rootCause)}
+
+**Window Judged**: ${judgedWindow}`.toString(),
+                  };
+                },
+              )
+            : perSeriesMatches;
 
       /*
-       * The monitor has exactly one status, and the FIRST matching
-       * criteria owns it — unchanged from before this became a list.
-       * `perSeriesMatches` likewise keeps pointing at the first match so
+       * A criteria judged for the status alone sets it, and the evaluation
+       * stops: it is no match of the check's - it opens and resolves
+       * nothing, so it leaves the first match's incidents and alerts as
+       * they are.
+       */
+      if (isJudgedForStatusOnly) {
+        if (criteriaInstance.data?.id) {
+          statusMatch = {
+            criteriaId: criteriaInstance.data.id.toString(),
+            rootCause: renderedRootCause.toString(),
+          };
+        }
+
+        continue;
+      }
+
+      /*
+       * The monitor has exactly one status, and the first matching
+       * criteria that changes it owns it (statusMatch, #11238): the FIRST
+       * matching criteria itself whenever it changes the status, as it
+       * always did. `perSeriesMatches` keeps pointing at the first match so
        * any reader that only knows the scalar fields still behaves the
        * way it always did.
+       *
+       * A grouped monitor picks its first match once every criteria is
+       * judged, below: a recovery criteria that waits for the series behind
+       * the monitor's status is no match (GroupedMonitorRecovery).
        */
-      if (isFirstMatch) {
+      if (isFirstMatch && !fanOutAcrossCriteria) {
+        if (
+          criteriaInstance.data?.id &&
+          MonitorCriteriaInstance.changesMonitorStatus(criteriaInstance.data)
+        ) {
+          statusMatch = {
+            criteriaId: criteriaInstance.data.id.toString(),
+            rootCause: renderedRootCause.toString(),
+          };
+        } else {
+          const criteriaInstances: Array<MonitorCriteriaInstance> =
+            criteria.data.monitorCriteriaInstanceArray;
+
+          isJudgingPastFirstMatch = criteriaInstances
+            .slice(criteriaInstances.indexOf(criteriaInstance) + 1)
+            .some((laterCriteria: MonitorCriteriaInstance): boolean => {
+              return (
+                laterCriteria.data?.isEnabled !== false &&
+                MonitorCriteriaInstance.changesMonitorStatus(laterCriteria.data)
+              );
+            });
+        }
+
         input.probeApiIngestResponse.criteriaMetId = criteriaInstance.data?.id;
         input.probeApiIngestResponse.rootCause = renderedRootCause.toString();
 
@@ -770,8 +1147,122 @@ ${incomingRequestGrouping.rootCauseNote}
      * single-criteria path it has always taken.
      */
     if (fanOutAcrossCriteria) {
-      input.probeApiIngestResponse.matchedCriteria = matchedCriteria;
+      /*
+       * Every criteria is judged: now a recovery criteria that waits for the
+       * series behind the monitor's status is set aside, and the first match
+       * that stands among the criteria that change the status sets it
+       * (GroupedMonitorRecovery, #11238).
+       */
+      const recovery: GroupedRecoveryOutcome =
+        await MonitorCriteriaEvaluator.applyGroupedRecoveryRule({
+          dataToProcess: input.dataToProcess,
+          monitor: input.monitor,
+          criteriaInstances: criteria.data.monitorCriteriaInstanceArray,
+          matchedCriteria: matchedCriteria,
+          criteriaResultsById: criteriaResultsById,
+          evaluationSummary: input.evaluationSummary,
+          seriesBehindStatus: input.seriesBehindStatus,
+          recoveredSeries: recoveredSeries,
+        });
+
+      const firstMatch: MatchedCriteriaResult | undefined =
+        recovery.matchedCriteria[0];
+
+      if (firstMatch) {
+        input.probeApiIngestResponse.criteriaMetId = firstMatch.criteriaId;
+        input.probeApiIngestResponse.rootCause = firstMatch.rootCause;
+
+        /*
+         * A per-series monitor always publishes an array, even an empty
+         * one: a defined array is what tells the creators "per-series mode
+         * — dedupe on (criteria, series)" instead of silently degrading to
+         * one alert for the whole monitor.
+         */
+        input.probeApiIngestResponse.perSeriesMatches =
+          firstMatch.perSeriesMatches;
+      }
+
+      if (recovery.statusMatch) {
+        input.probeApiIngestResponse.statusCriteriaId =
+          recovery.statusMatch.criteriaId;
+        input.probeApiIngestResponse.statusRootCause =
+          recovery.statusMatch.rootCause;
+      } else if (recovery.seriesKeepingStatus.length > 0) {
+        input.probeApiIngestResponse.seriesKeepingStatus =
+          recovery.seriesKeepingStatus;
+      }
+
+      if (recovery.seriesBehindStatus) {
+        input.probeApiIngestResponse.seriesBehindStatus =
+          recovery.seriesBehindStatus;
+      }
+
+      /*
+       * Each series the check read, for the Series card on the monitor's
+       * Overview (#10062): the criteria it met - a recovery criteria that
+       * waits included, which the series itself met - and whether it keeps
+       * the status.
+       */
+      const seriesTable: MonitorEvaluationSeries | undefined =
+        MonitorSeriesTable.build({
+          monitorType: input.monitor.monitorType,
+          monitorStep: input.monitorStep,
+          dataToProcess: input.dataToProcess,
+          criteriaInstances: criteria.data.monitorCriteriaInstanceArray,
+          defaultMonitorStatusId:
+            input.monitor.monitorSteps?.data?.defaultMonitorStatusId,
+          matchedCriteria: matchedCriteria,
+          seriesKeepingStatus: new Set<string>(
+            recovery.seriesKeepingStatus.map(
+              (series: SeriesKeepingStatus): string => {
+                return series.fingerprint;
+              },
+            ),
+          ),
+        });
+
+      if (seriesTable) {
+        input.evaluationSummary.series = seriesTable;
+      }
+
+      input.probeApiIngestResponse.matchedCriteria = recovery.matchedCriteria;
       input.probeApiIngestResponse.evaluatedCriteriaIds = evaluatedCriteriaIds;
+    }
+
+    /*
+     * An ungrouped monitor's status is set by the first match that changes
+     * it - the first match itself, unless that one changes none (#11238).
+     */
+    if (!fanOutAcrossCriteria && statusMatch) {
+      input.probeApiIngestResponse.statusCriteriaId = statusMatch.criteriaId;
+      input.probeApiIngestResponse.statusRootCause = statusMatch.rootCause;
+    }
+
+    /*
+     * A monitor that judges no series on its own, on a check no criteria
+     * that changes the status matched (#10743, #11238): its status set by a
+     * problem criteria holds until a recovery criteria of the step brings it
+     * back, as a grouped monitor's does
+     * (GroupedMonitorRecovery.judgeWholeMonitor) - whatever matched that
+     * changes no status. A recovery criteria outside its active hours cannot
+     * bring it back now, so it is not waited for.
+     *
+     * Said whatever this check matched: it reads only the monitor's statuses
+     * and its criteria, and the probes can agree that no criteria matched a
+     * check this probe's check matched one on. MonitorResource reads it only
+     * when no criteria that changes the status is to set it.
+     */
+    if (!fanOutAcrossCriteria) {
+      const statusKeptForRecoveryCriteriaIds: Array<string> | undefined =
+        MonitorCriteriaEvaluator.getStatusKeptForRecoveryCriteriaIds({
+          monitor: input.monitor,
+          monitorStep: input.monitorStep,
+        });
+
+      if (statusKeptForRecoveryCriteriaIds) {
+        input.probeApiIngestResponse.statusKeptForRecoveryCriteriaIds =
+          statusKeptForRecoveryCriteriaIds;
+      }
     }
 
     /*
@@ -786,6 +1277,7 @@ ${incomingRequestGrouping.rootCauseNote}
           (input.dataToProcess as ProbeMonitorResponse).projectId,
         monitorId: input.monitor.id || input.dataToProcess.monitorId,
         probeId: (input.dataToProcess as ProbeMonitorResponse).probeId,
+        monitorStepId: input.monitorStep.id,
         checks: Array.from(matchHistory.checks.values()),
       });
     }
@@ -825,11 +1317,13 @@ ${incomingRequestGrouping.rootCauseNote}
     monitor: Monitor;
     probeApiIngestResponse: ProbeApiIngestResponse;
     checkAt: Date;
+    checkWrittenAt: Date;
     reads: CriteriaFilterMatchHistoryReads;
   }): Promise<MatchHistoryContext> {
     const context: MatchHistoryContext = {
       checks: new Map<string, CriteriaFilterCheck>(),
       checkAt: input.checkAt,
+      checkWrittenAt: input.checkWrittenAt,
       isStoredCheck: false,
       reads: input.reads,
     };
@@ -934,6 +1428,469 @@ ${incomingRequestGrouping.rootCauseNote}
     });
   }
 
+  /*
+   * A criteria with a recovery condition of its own (#10355): whether it
+   * still acts on this check, though its filters may no longer match.
+   *
+   * It does while it is in effect - it set the monitor's status, or an
+   * incident or alert it opened is still open (CriteriaInEffect) - and its
+   * recovery condition is not met. On a monitor that judges each series on
+   * its own it does so series by series: each series it has an incident or
+   * alert open for, or that is behind a status it set, and that the check
+   * read, is held until it meets the recovery condition. The series that
+   * met it are handed back, for the grouped recovery rule to let go of.
+   *
+   * Its row of the summary says what happened: held, with the recovery
+   * filters' findings, or recovered.
+   */
+  private static async holdUntilRecovered(input: {
+    dataToProcess: DataToProcess;
+    monitorStep: MonitorStep;
+    monitor: Monitor;
+    probeApiIngestResponse: ProbeApiIngestResponse;
+    criteriaInstance: MonitorCriteriaInstance;
+    criteriaResult: MonitorEvaluationCriteriaResult;
+    // Whether the criteria's own filters matched this check.
+    isMet: boolean;
+    // Judged series by series: a grouped monitor's criteria that names some.
+    isPerSeries: boolean;
+    matchHistory: MatchHistoryContext;
+    criteriaInEffect: CriteriaInEffect;
+    seriesEvaluations: MetricSeriesEvaluations;
+    seriesBehindStatus: SeriesBehindStatusReader | undefined;
+  }): Promise<CriteriaHold> {
+    const recoveryCriteria: MonitorCriteriaInstance =
+      CriteriaRecovery.toRecoveryCriteria(input.criteriaInstance);
+
+    if (!input.isPerSeries) {
+      if (input.isMet) {
+        return { rootCause: null, recoveredSeries: [] };
+      }
+
+      const isInEffect: boolean = await input.criteriaInEffect.isInEffect({
+        criteriaInstance: input.criteriaInstance,
+        seriesFingerprint: undefined,
+      });
+
+      if (!isInEffect) {
+        return { rootCause: null, recoveredSeries: [] };
+      }
+
+      const recoveryResult: MonitorEvaluationCriteriaResult =
+        CriteriaRecovery.newRecoveryResult(input.criteriaInstance);
+
+      const recoveryRootCause: string | null =
+        await MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet({
+          dataToProcess: input.dataToProcess,
+          monitorStep: input.monitorStep,
+          monitor: input.monitor,
+          probeApiIngestResponse: input.probeApiIngestResponse,
+          criteriaInstance: recoveryCriteria,
+          criteriaResult: recoveryResult,
+          matchHistory: input.matchHistory,
+          criteriaInEffect: input.criteriaInEffect,
+          seriesEvaluations: input.seriesEvaluations,
+        });
+
+      if (recoveryRootCause) {
+        input.criteriaResult.message = CriteriaRecovery.describeRecovered({
+          recoveryResult: recoveryResult,
+        });
+
+        return { rootCause: null, recoveredSeries: [] };
+      }
+
+      const held: CriteriaHeldText = CriteriaRecovery.describeHeld({
+        recoveryResult: recoveryResult,
+      });
+
+      input.criteriaResult.met = true;
+      input.criteriaResult.message = held.message;
+
+      return { rootCause: held.rootCause, recoveredSeries: [] };
+    }
+
+    /*
+     * Series by series: the series its own filters matched, then each one
+     * it still holds.
+     */
+    const triggered: Array<PerSeriesCriteriaMatch> = input.isMet
+      ? await MonitorCriteriaEvaluator.collectPerSeriesMatches({
+          dataToProcess: input.dataToProcess,
+          monitor: input.monitor,
+          monitorStep: input.monitorStep,
+          criteriaInstance: input.criteriaInstance,
+          criteriaInEffect: input.criteriaInEffect,
+          seriesEvaluations: input.seriesEvaluations,
+          matchHistory: input.matchHistory,
+        })
+      : [];
+
+    const triggeredFingerprints: Set<string> = new Set<string>(
+      triggered.map((series: PerSeriesCriteriaMatch): string => {
+        return series.fingerprint;
+      }),
+    );
+
+    const judged: Map<string, SeriesOfCheck> =
+      MonitorCriteriaEvaluator.getSeriesJudgedBy({
+        monitor: input.monitor,
+        dataToProcess: input.dataToProcess,
+        criteriaInstance: input.criteriaInstance,
+      });
+
+    /*
+     * A status it set is behind the series it put there - known only while
+     * the monitor has that status, and only on a step whose recovery rule
+     * keeps them (SeriesBehindStatus).
+     */
+    const criteria: MonitorCriteriaInstance["data"] =
+      input.criteriaInstance.data;
+
+    const hasItsStatus: boolean =
+      Boolean(criteria?.changeMonitorStatus) &&
+      Boolean(criteria?.monitorStatusId) &&
+      input.monitor.currentMonitorStatusId?.toString() ===
+        criteria?.monitorStatusId?.toString();
+
+    const behindStatus: ReadonlySet<string> =
+      hasItsStatus && input.seriesBehindStatus
+        ? await input.seriesBehindStatus.getSeries()
+        : new Set<string>();
+
+    const inEffect: Array<string> = [];
+
+    for (const fingerprint of judged.keys()) {
+      if (triggeredFingerprints.has(fingerprint)) {
+        continue;
+      }
+
+      if (
+        behindStatus.has(fingerprint) ||
+        (MonitorCriteriaInstance.opensRecords(criteria!) &&
+          (await input.criteriaInEffect.isInEffect({
+            criteriaInstance: input.criteriaInstance,
+            seriesFingerprint: fingerprint,
+          })))
+      ) {
+        inEffect.push(fingerprint);
+      }
+    }
+
+    if (inEffect.length === 0) {
+      return {
+        rootCause: null,
+        perSeriesMatches: triggered,
+        recoveredSeries: [],
+      };
+    }
+
+    /*
+     * The recovery condition, judged for every series its filters read:
+     * the series a held one is, met it or not. When its filters name no
+     * series of their own, the check's verdict on them holds for every one.
+     */
+    const recoveryResult: MonitorEvaluationCriteriaResult =
+      CriteriaRecovery.newRecoveryResult(input.criteriaInstance);
+
+    const recoveryRootCause: string | null =
+      await MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet({
+        dataToProcess: input.dataToProcess,
+        monitorStep: input.monitorStep,
+        monitor: input.monitor,
+        probeApiIngestResponse: input.probeApiIngestResponse,
+        criteriaInstance: recoveryCriteria,
+        criteriaResult: recoveryResult,
+        matchHistory: input.matchHistory,
+        criteriaInEffect: input.criteriaInEffect,
+        seriesEvaluations: input.seriesEvaluations,
+      });
+
+    const recoveryJudged: Map<string, SeriesOfCheck> =
+      MonitorCriteriaEvaluator.getSeriesJudgedBy({
+        monitor: input.monitor,
+        dataToProcess: input.dataToProcess,
+        criteriaInstance: recoveryCriteria,
+      });
+
+    const recoveredPerSeries: Set<string> = new Set<string>(
+      (recoveryRootCause
+        ? await MonitorCriteriaEvaluator.collectPerSeriesMatches({
+            dataToProcess: input.dataToProcess,
+            monitor: input.monitor,
+            monitorStep: input.monitorStep,
+            criteriaInstance: recoveryCriteria,
+            criteriaInEffect: input.criteriaInEffect,
+            seriesEvaluations: input.seriesEvaluations,
+            matchHistory: input.matchHistory,
+          })
+        : []
+      ).map((series: PerSeriesCriteriaMatch): string => {
+        return series.fingerprint;
+      }),
+    );
+
+    const held: Array<PerSeriesCriteriaMatch> = [];
+    const recovered: Array<string> = [];
+
+    const heldText: CriteriaHeldText = CriteriaRecovery.describeHeld({
+      recoveryResult: recoveryResult,
+    });
+
+    for (const fingerprint of inEffect) {
+      const isRecovered: boolean = recoveryJudged.has(fingerprint)
+        ? recoveredPerSeries.has(fingerprint)
+        : Boolean(recoveryRootCause);
+
+      if (isRecovered) {
+        recovered.push(fingerprint);
+        continue;
+      }
+
+      const series: SeriesOfCheck | undefined = judged.get(fingerprint);
+
+      held.push({
+        criteriaMetId: criteria!.id.toString(),
+        fingerprint: fingerprint,
+        labels: series?.labels || {},
+        ...(series?.context ? { context: series.context } : {}),
+        rootCause: heldText.rootCause,
+      });
+    }
+
+    if (held.length > 0 && !input.isMet) {
+      input.criteriaResult.met = true;
+      input.criteriaResult.message = CriteriaRecovery.describeHeldSeries({
+        heldCount: held.length,
+        recoveryResult: recoveryResult,
+      });
+    }
+
+    return {
+      rootCause: held.length > 0 ? heldText.rootCause : null,
+      perSeriesMatches: [...triggered, ...held],
+      recoveredSeries: recovered,
+    };
+  }
+
+  /*
+   * A filter that counts its window's checks (CheckWindowCounts): this
+   * check's match of it, when the filter keeps a match history whose row
+   * this check has not written yet, and the window read with everything
+   * else judged for this probe result.
+   */
+  private static async judgeFilterOverCountedChecks(input: {
+    dataToProcess: DataToProcess;
+    monitorStep: MonitorStep;
+    monitor: Monitor;
+    probeApiIngestResponse: ProbeApiIngestResponse;
+    criteriaFilter: CriteriaFilter;
+    matchHistory?: MatchHistoryContext | undefined;
+  }): Promise<CheckWindowJudgement> {
+    const stepScope: MonitorStepSeriesScope =
+      MonitorCriteriaEvaluator.getStepScope(input);
+
+    const source: CheckWindowSource | null = CheckWindowCounts.getSource({
+      criteriaFilter: input.criteriaFilter,
+      monitorType: input.monitor.monitorType,
+      monitorStepId: input.monitorStep.id,
+      stepScope: stepScope,
+    });
+
+    const checkAt: Date =
+      input.matchHistory?.checkAt || OneUptimeDate.getCurrentDate();
+
+    let check: CriteriaFilterCheck = {
+      filterKey: "",
+      matched: false,
+      at: checkAt,
+    };
+
+    if (source?.isMatchHistory) {
+      const filterKey: string = CriteriaFilterMatchHistory.getFilterKey({
+        monitorStepId: input.monitorStep.id,
+        criteriaFilter: input.criteriaFilter,
+      });
+
+      check = input.matchHistory?.checks.get(filterKey) || {
+        filterKey: filterKey,
+        matched: await MonitorCriteriaEvaluator.isFilterMetOnThisCheck({
+          dataToProcess: input.dataToProcess,
+          monitorStep: input.monitorStep,
+          monitor: input.monitor,
+          probeApiIngestResponse: input.probeApiIngestResponse,
+          criteriaFilter: input.criteriaFilter,
+        }),
+        at: checkAt,
+      };
+    }
+
+    // A disk's usage is counted per disk: every disk the report has, for "*".
+    const diskPaths: Array<string> | undefined =
+      input.monitor.monitorType === MonitorType.Server &&
+      input.criteriaFilter.checkOn === CheckOn.DiskUsagePercent
+        ? ServerMonitorCriteria.getAgentDiskPaths({
+            serverResponse: input.dataToProcess as ServerMonitorResponse,
+            diskPath: input.criteriaFilter.serverMonitorOptions?.diskPath,
+          })
+        : undefined;
+
+    return CheckWindowCounts.judgeFilter({
+      projectId:
+        input.monitor.projectId ||
+        (input.dataToProcess as ProbeMonitorResponse).projectId,
+      monitorId: input.monitor.id || input.dataToProcess.monitorId,
+      monitorStepId: input.monitorStep.id,
+      stepScope: stepScope,
+      monitorType: input.monitor.monitorType,
+      probeId: (input.dataToProcess as ProbeMonitorResponse).probeId,
+      criteriaFilter: input.criteriaFilter,
+      check: check,
+      isStoredCheck: input.matchHistory?.isStoredCheck,
+      monitoringInterval: input.monitor.monitoringInterval,
+      diskPaths: diskPaths,
+      reads: input.matchHistory
+        ? CheckWindowCountReads.forMatchHistoryReads(input.matchHistory.reads)
+        : undefined,
+    });
+  }
+
+  /*
+   * A filter that compares this check with the previous one
+   * (PreviousCheckComparison, #10821): the previous check read with
+   * everything else judged for this probe result, a measured value judged
+   * on this check against a threshold made from it, and a yes or no check's
+   * result on this check - from the match history's context when the check
+   * just arrived and keeps one.
+   */
+  private static async judgeFilterAgainstPreviousCheck(input: {
+    dataToProcess: DataToProcess;
+    monitorStep: MonitorStep;
+    monitor: Monitor;
+    probeApiIngestResponse: ProbeApiIngestResponse;
+    criteriaFilter: CriteriaFilter;
+    matchHistory?: MatchHistoryContext | undefined;
+  }): Promise<CheckWindowJudgement> {
+    // A disk's usage is compared per disk: every disk the report has, for "*".
+    const diskPaths: Array<string> | undefined =
+      input.monitor.monitorType === MonitorType.Server &&
+      input.criteriaFilter.checkOn === CheckOn.DiskUsagePercent
+        ? ServerMonitorCriteria.getAgentDiskPaths({
+            serverResponse: input.dataToProcess as ServerMonitorResponse,
+            diskPath: input.criteriaFilter.serverMonitorOptions?.diskPath,
+          })
+        : undefined;
+
+    const filterKey: string = CriteriaFilterMatchHistory.getFilterKey({
+      monitorStepId: input.monitorStep.id,
+      criteriaFilter: input.criteriaFilter,
+    });
+
+    return PreviousCheckComparison.judgeFilter({
+      projectId:
+        input.monitor.projectId ||
+        (input.dataToProcess as ProbeMonitorResponse).projectId,
+      monitorId: input.monitor.id || input.dataToProcess.monitorId,
+      monitorStepId: input.monitorStep.id,
+      stepScope: MonitorCriteriaEvaluator.getStepScope(input),
+      monitorType: input.monitor.monitorType,
+      probeId: (input.dataToProcess as ProbeMonitorResponse).probeId,
+      criteriaFilter: input.criteriaFilter,
+      checkWrittenAt:
+        input.matchHistory?.checkWrittenAt || OneUptimeDate.getCurrentDate(),
+      diskPaths: diskPaths,
+      reads: input.matchHistory
+        ? PreviousCheckReads.forMatchHistoryReads(input.matchHistory.reads)
+        : undefined,
+      // A DNS answer is compared as one, by its fingerprint (#10905).
+      dnsAnswer: CriteriaFilterUtil.isComparedOnlyWithPreviousCheck(
+        input.criteriaFilter.checkOn,
+      )
+        ? DnsAnswerFingerprint.read(
+            (input.dataToProcess as ProbeMonitorResponse).dnsResponse,
+          )
+        : undefined,
+      isMetOnThisCheck: async (): Promise<boolean> => {
+        const check: CriteriaFilterCheck | undefined =
+          input.matchHistory?.checks.get(filterKey);
+
+        if (check) {
+          return check.matched;
+        }
+
+        return await MonitorCriteriaEvaluator.isFilterMetOnThisCheck({
+          dataToProcess: input.dataToProcess,
+          monitorStep: input.monitorStep,
+          monitor: input.monitor,
+          probeApiIngestResponse: input.probeApiIngestResponse,
+          criteriaFilter: input.criteriaFilter,
+        });
+      },
+      judgeThisCheck: (
+        thisCheckFilter: CriteriaFilter,
+      ): Promise<string | null> => {
+        return MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFilterMet({
+          dataToProcess: input.dataToProcess,
+          monitorStep: input.monitorStep,
+          monitor: input.monitor,
+          probeApiIngestResponse: input.probeApiIngestResponse,
+          criteriaFilter: thisCheckFilter,
+        });
+      },
+    });
+  }
+
+  /*
+   * The rows of a series a window of this step reads (MonitorStepSeries,
+   * #10906): the step's own, and on a monitor with one step the rows written
+   * before rows named their step. Every window of a step - counted, compared
+   * with the previous check, or read whole - reads these alone.
+   */
+  private static getStepScope(input: {
+    monitor: Monitor;
+    monitorStep: MonitorStep;
+  }): MonitorStepSeriesScope {
+    return MonitorStepSeries.getScope({
+      monitorStepId: input.monitorStep.id,
+      monitorSteps: input.monitor.monitorSteps,
+    });
+  }
+
+  /*
+   * A monitor that judges no series on its own, on a check no criteria that
+   * changes the status matched (#10743): the recovery criteria its status
+   * waits for, when a problem criteria set the status it has and its step
+   * has one to bring it back - else undefined, and the monitor goes to its
+   * default status. Read off the monitor's statuses, the step's criteria
+   * and the clock alone (a recovery criteria outside its active hours is not
+   * waited for), so it is the same for every probe's check, and it is said
+   * whatever this check matched: the probes can agree on a verdict this
+   * probe's check did not reach.
+   */
+  public static getStatusKeptForRecoveryCriteriaIds(input: {
+    monitor: Monitor;
+    monitorStep: MonitorStep;
+  }): Array<string> | undefined {
+    const wholeMonitor: WholeMonitorRecoveryJudgement =
+      GroupedMonitorRecovery.judgeWholeMonitor({
+        criteriaInstances: (
+          input.monitorStep.data?.monitorCriteria?.data
+            ?.monitorCriteriaInstanceArray || []
+        ).filter((criteriaInstance: MonitorCriteriaInstance): boolean => {
+          return CriteriaActiveHours.isActive({
+            criteria: criteriaInstance.data,
+          });
+        }),
+        defaultMonitorStatusId:
+          input.monitor.monitorSteps?.data?.defaultMonitorStatusId,
+        currentMonitorStatusId: input.monitor.currentMonitorStatusId,
+      });
+
+    return wholeMonitor.isStatusKept
+      ? wholeMonitor.recoveryCriteriaIds
+      : undefined;
+  }
+
   /**
    * Does this monitor raise one alert/incident per series rather than
    * one for the whole monitor?
@@ -968,8 +1925,12 @@ ${incomingRequestGrouping.rootCauseNote}
       return false;
     }
 
+    /*
+     * Grouped by attributes, or written in PromQL, every series of whose
+     * expression is its own (issue #7712).
+     */
     if (MonitorTypeHelper.isMetricBackedMonitor(monitorType)) {
-      return MonitorStep.getGroupByAttributeKeys(input.monitorStep).length > 0;
+      return MonitorStep.isJudgedPerSeries(input.monitorStep);
     }
 
     // A Logs monitor's Group By, the log-count counterpart of the above.
@@ -977,6 +1938,15 @@ ${incomingRequestGrouping.rootCauseNote}
       return (
         MonitorStepLogMonitorUtil.getGroupByAttributes(
           input.monitorStep.data?.logMonitor,
+        ).length > 0
+      );
+    }
+
+    // And a Traces monitor's, the span-count one (#9711).
+    if (monitorType === MonitorType.Traces) {
+      return (
+        MonitorStepTraceMonitorUtil.getGroupByAttributes(
+          input.monitorStep.data?.traceMonitor,
         ).length > 0
       );
     }
@@ -1011,10 +1981,10 @@ ${incomingRequestGrouping.rootCauseNote}
   private static pushNotEvaluatedCriteriaResult(input: {
     criteriaInstance: MonitorCriteriaInstance;
     evaluationSummary: MonitorEvaluationSummary;
+    skipCause: NotEvaluatedAfterMatchCause;
   }): void {
     const skipReason: string =
-      "An earlier criterion already matched. Criteria are evaluated in order " +
-      "for this monitor, so evaluation stopped at the first match.";
+      NOT_EVALUATED_AFTER_MATCH_REASONS[input.skipCause];
 
     input.evaluationSummary.criteriaResults.push({
       criteriaId: input.criteriaInstance.data?.id,
@@ -1026,8 +1996,479 @@ ${incomingRequestGrouping.rootCauseNote}
       filters: [],
       skipped: true,
       skipReason: skipReason,
-      skipCause: "earlier-criterion-matched",
+      skipCause: input.skipCause,
     });
+  }
+
+  /**
+   * The grouped recovery rule (GroupedMonitorRecovery), once every criteria
+   * of a grouped check is judged. A recovery criteria that matched - one
+   * series meeting it is enough for a grouped criteria - but that a series
+   * behind the monitor's status has not met is no match: its row of the
+   * summary says which series it waits for. Returns the matches that stand,
+   * the series that keep the status when none does, and what is behind the
+   * status after this check.
+   *
+   * Costs nothing on a step with no recovery criteria judged per series, and
+   * reads what is behind the status only while the monitor is not at its
+   * default status: at its default status nothing is.
+   */
+  private static async applyGroupedRecoveryRule(input: {
+    dataToProcess: DataToProcess;
+    monitor: Monitor;
+    criteriaInstances: Array<MonitorCriteriaInstance>;
+    matchedCriteria: Array<MatchedCriteriaResult>;
+    criteriaResultsById: Map<string, MonitorEvaluationCriteriaResult>;
+    evaluationSummary: MonitorEvaluationSummary;
+    seriesBehindStatus: SeriesBehindStatusReader | undefined;
+    // Series that met their own criteria's recovery condition (#10355).
+    recoveredSeries?: ReadonlySet<string> | undefined;
+  }): Promise<GroupedRecoveryOutcome> {
+    const defaultMonitorStatusId: ObjectID | undefined =
+      input.monitor.monitorSteps?.data?.defaultMonitorStatusId;
+
+    const getRole: (
+      criteriaInstance: MonitorCriteriaInstance | undefined,
+    ) => GroupedCriteriaRole = (
+      criteriaInstance: MonitorCriteriaInstance | undefined,
+    ): GroupedCriteriaRole => {
+      return criteriaInstance
+        ? GroupedMonitorRecovery.getRole({
+            criteriaInstance: criteriaInstance,
+            defaultMonitorStatusId: defaultMonitorStatusId,
+          })
+        : GroupedCriteriaRole.Other;
+    };
+
+    const criteriaById: Map<string, MonitorCriteriaInstance> = new Map<
+      string,
+      MonitorCriteriaInstance
+    >();
+
+    for (const criteriaInstance of input.criteriaInstances) {
+      if (criteriaInstance.data?.id) {
+        criteriaById.set(criteriaInstance.data.id.toString(), criteriaInstance);
+      }
+    }
+
+    /*
+     * The match that sets the status: the first, among those that stand,
+     * that changes it (#11238). A criteria that changes no status - an
+     * alert per port, a warning - acts on its series and decides nothing.
+     */
+    const getStatusMatch: (
+      matches: Array<MatchedCriteriaResult>,
+    ) => MatchedCriteriaResult | undefined = (
+      matches: Array<MatchedCriteriaResult>,
+    ): MatchedCriteriaResult | undefined => {
+      return matches.find((matched: MatchedCriteriaResult): boolean => {
+        return MonitorCriteriaInstance.changesMonitorStatus(
+          criteriaById.get(matched.criteriaId)?.data,
+        );
+      });
+    };
+
+    const recoveryCriteria: Array<MonitorCriteriaInstance> =
+      input.criteriaInstances.filter(
+        (criteriaInstance: MonitorCriteriaInstance): boolean => {
+          return (
+            Boolean(criteriaInstance.data?.id) &&
+            getRole(criteriaInstance) === GroupedCriteriaRole.Recovery &&
+            MonitorCriteriaEvaluator.isJudgedPerSeries({
+              monitorType: input.monitor.monitorType,
+              criteriaInstance: criteriaInstance,
+            })
+          );
+        },
+      );
+
+    if (recoveryCriteria.length === 0) {
+      return {
+        matchedCriteria: input.matchedCriteria,
+        statusMatch: getStatusMatch(input.matchedCriteria),
+        seriesKeepingStatus: [],
+        seriesBehindStatus: undefined,
+      };
+    }
+
+    // The series a problem criteria matched on this check.
+    const problemSeries: Set<string> = new Set<string>();
+
+    for (const matched of input.matchedCriteria) {
+      if (
+        getRole(criteriaById.get(matched.criteriaId)) !==
+        GroupedCriteriaRole.Problem
+      ) {
+        continue;
+      }
+
+      for (const series of matched.perSeriesMatches) {
+        if (GroupedMonitorRecovery.isSeries(series.fingerprint)) {
+          problemSeries.add(series.fingerprint);
+        }
+      }
+    }
+
+    const currentMonitorStatusId: ObjectID | undefined =
+      input.monitor.currentMonitorStatusId;
+
+    const isBehindStatusRead: boolean =
+      Boolean(input.seriesBehindStatus) &&
+      Boolean(currentMonitorStatusId) &&
+      currentMonitorStatusId!.toString() !== defaultMonitorStatusId?.toString();
+
+    const before: ReadonlySet<string> = isBehindStatusRead
+      ? await input.seriesBehindStatus!.getSeries()
+      : new Set<string>();
+
+    // The series the check read, to name the ones a criteria waits for.
+    const seriesOfCheck: Map<string, SeriesOfCheck> = new Map<
+      string,
+      SeriesOfCheck
+    >();
+
+    const checks: Array<RecoveryCriteriaCheck> = recoveryCriteria.map(
+      (criteriaInstance: MonitorCriteriaInstance): RecoveryCriteriaCheck => {
+        const criteriaId: string = criteriaInstance.data!.id.toString();
+
+        const judged: Map<string, SeriesOfCheck> =
+          MonitorCriteriaEvaluator.getSeriesJudgedBy({
+            monitor: input.monitor,
+            dataToProcess: input.dataToProcess,
+            criteriaInstance: criteriaInstance,
+          });
+
+        for (const [fingerprint, series] of judged) {
+          seriesOfCheck.set(fingerprint, series);
+        }
+
+        const matched: MatchedCriteriaResult | undefined =
+          input.matchedCriteria.find(
+            (candidate: MatchedCriteriaResult): boolean => {
+              return candidate.criteriaId === criteriaId;
+            },
+          );
+
+        return {
+          criteriaId: criteriaId,
+          judgedSeries: new Set<string>(judged.keys()),
+          metSeries: new Set<string>(
+            (matched?.perSeriesMatches || []).map(
+              (series: PerSeriesCriteriaMatch): string => {
+                return series.fingerprint;
+              },
+            ),
+          ),
+        };
+      },
+    );
+
+    const judgement: GroupedRecoveryJudgement = GroupedMonitorRecovery.judge({
+      seriesBehindStatus: before,
+      problemSeries: problemSeries,
+      recoveryCriteria: checks,
+      recoveredSeries: input.recoveredSeries,
+    });
+
+    const standing: Array<MatchedCriteriaResult> = input.matchedCriteria.filter(
+      (matched: MatchedCriteriaResult): boolean => {
+        const waitingFor: Array<string> | undefined = judgement.waitingFor.get(
+          matched.criteriaId,
+        );
+
+        if (!waitingFor) {
+          return true;
+        }
+
+        MonitorCriteriaEvaluator.recordRecoveryWaiting({
+          criteriaResult: input.criteriaResultsById.get(matched.criteriaId),
+          criteriaId: matched.criteriaId,
+          waitingFor: waitingFor,
+          seriesOfCheck: seriesOfCheck,
+          evaluationSummary: input.evaluationSummary,
+        });
+
+        return false;
+      },
+    );
+
+    const statusMatch: MatchedCriteriaResult | undefined =
+      getStatusMatch(standing);
+
+    /*
+     * A recovery criteria that stands and comes first among those that set
+     * the status puts the monitor back on its default status: nothing is
+     * behind it any more, but a series that still meets a problem criteria
+     * further down. An alert-only criteria above it sets nothing (#11238).
+     */
+    const isBackOnDefaultStatus: boolean =
+      Boolean(statusMatch) &&
+      getRole(criteriaById.get(statusMatch!.criteriaId)) ===
+        GroupedCriteriaRole.Recovery;
+
+    const seriesBehindStatus: Array<string> = isBackOnDefaultStatus
+      ? Array.from(problemSeries).sort()
+      : judgement.seriesBehindStatus;
+
+    return {
+      matchedCriteria: standing,
+      statusMatch: statusMatch,
+      /*
+       * With no match that sets the status, the series behind it that met
+       * no recovery criteria keep it - whatever matched that changes none.
+       */
+      seriesKeepingStatus: !statusMatch
+        ? judgement.seriesKeepingStatus.map(
+            (fingerprint: string): SeriesKeepingStatus => {
+              const series: SeriesOfCheck | undefined =
+                seriesOfCheck.get(fingerprint);
+
+              return {
+                fingerprint: fingerprint,
+                labels: series?.labels || {},
+                ...(series?.context ? { context: series.context } : {}),
+              };
+            },
+          )
+        : [],
+      /*
+       * Written whenever it was read - an empty list deletes it - and at the
+       * default status only once a problem criteria put a series behind it.
+       */
+      seriesBehindStatus:
+        isBehindStatusRead || seriesBehindStatus.length > 0
+          ? seriesBehindStatus
+          : undefined,
+    };
+  }
+
+  /*
+   * A recovery criteria that waits for the series behind the monitor's
+   * status: its row of the summary says it is not met, and which series it
+   * waits for, as the evaluation log shows it.
+   */
+  private static recordRecoveryWaiting(input: {
+    criteriaResult: MonitorEvaluationCriteriaResult | undefined;
+    criteriaId: string;
+    waitingFor: Array<string>;
+    seriesOfCheck: Map<string, SeriesOfCheck>;
+    evaluationSummary: MonitorEvaluationSummary;
+  }): void {
+    const message: string = MonitorCriteriaEvaluator.describeRecoveryWaiting({
+      waitingFor: input.waitingFor,
+      seriesOfCheck: input.seriesOfCheck,
+    });
+
+    if (input.criteriaResult) {
+      input.criteriaResult.met = false;
+      input.criteriaResult.message = message;
+    }
+
+    input.evaluationSummary.events.push({
+      type: "criteria-not-met",
+      title: `Criteria not met: ${input.criteriaResult?.criteriaName || "Unnamed criteria"}`,
+      message: message,
+      relatedCriteriaId: input.criteriaId,
+      at: OneUptimeDate.getCurrentDate(),
+    });
+  }
+
+  // How many waiting series a criteria's message names before "and N more".
+  private static readonly WAITING_SERIES_NAMED: number = 3;
+
+  /*
+   * "Criteria was not met: Mount: /data | Device: /dev/sdb met a criteria
+   * that changed the monitor's status and has not met this one since. ..."
+   */
+  public static describeRecoveryWaiting(input: {
+    waitingFor: Array<string>;
+    seriesOfCheck: Map<string, SeriesOfCheck>;
+  }): string {
+    const names: Array<string> = input.waitingFor
+      .slice(0, MonitorCriteriaEvaluator.WAITING_SERIES_NAMED)
+      .map((fingerprint: string): string => {
+        const series: SeriesOfCheck | undefined =
+          input.seriesOfCheck.get(fingerprint);
+
+        return (
+          (series
+            ? SeriesLabelDisplay.buildInlineSummary(series.labels, {
+                context: series.context,
+              })
+            : "") || fingerprint
+        );
+      });
+
+    const unnamed: number = input.waitingFor.length - names.length;
+
+    const named: string =
+      unnamed > 0
+        ? `${names.join("; ")} and ${unnamed} more`
+        : names.join("; ");
+
+    const why: string =
+      "A grouped monitor comes back only once every such series meets this " +
+      "criteria, whatever the other series do, so it keeps its status meanwhile.";
+
+    if (input.waitingFor.length === 1) {
+      return (
+        `Criteria was not met: ${named} met a criteria that changed the ` +
+        `monitor's status and has not met this one since. ${why}`
+      );
+    }
+
+    return (
+      `Criteria was not met: ${input.waitingFor.length} series met a criteria ` +
+      `that changed the monitor's status and have not met this one since ` +
+      `(${named}). ${why}`
+    );
+  }
+
+  /*
+   * Whether a criteria of a grouped monitor is judged series by series, so
+   * that it can wait for some of them: not one that judges the whole monitor
+   * (PerEntityCriteriaFanOut.judgesWholeMonitor), and on a metric monitor
+   * only one with a metric filter, which is what a series is judged on.
+   */
+  private static isJudgedPerSeries(input: {
+    monitorType: MonitorType | undefined;
+    criteriaInstance: MonitorCriteriaInstance;
+  }): boolean {
+    if (
+      input.monitorType === MonitorType.Server ||
+      input.monitorType === MonitorType.NetworkDevice
+    ) {
+      return !PerEntityCriteriaFanOut.judgesWholeMonitor({
+        monitorType: input.monitorType,
+        criteriaInstance: input.criteriaInstance,
+      });
+    }
+
+    if (
+      input.monitorType === MonitorType.Logs ||
+      input.monitorType === MonitorType.Traces
+    ) {
+      return true;
+    }
+
+    if (!MonitorTypeHelper.isMetricBackedMonitor(input.monitorType)) {
+      return false;
+    }
+
+    return (input.criteriaInstance.data?.filters || []).some(
+      (filter: CriteriaFilter): boolean => {
+        return filter.checkOn === CheckOn.MetricValue;
+      },
+    );
+  }
+
+  /*
+   * The series a criteria of a grouped check is judged on, by fingerprint:
+   * the disks, ports, rows or groups it fans out over (as many as
+   * collectPerSeriesMatches judges), or a metric check's series that have
+   * data in the window. A series that has none is not judged, so it lets go
+   * of the status as a series that is gone does.
+   */
+  private static getSeriesJudgedBy(input: {
+    monitor: Monitor;
+    dataToProcess: DataToProcess;
+    criteriaInstance: MonitorCriteriaInstance;
+  }): Map<string, SeriesOfCheck> {
+    const judged: Map<string, SeriesOfCheck> = new Map<string, SeriesOfCheck>();
+
+    const entities: Array<FanOutEntity> | null =
+      MonitorCriteriaEvaluator.getFanOutEntities(input);
+
+    if (entities) {
+      for (const entity of entities.slice(0, MaxEntitiesPerCriteria)) {
+        judged.set(MetricSeriesFingerprint.computeFingerprint(entity.labels), {
+          labels: entity.labels,
+          context: entity.context,
+        });
+      }
+
+      return judged;
+    }
+
+    if (!MonitorTypeHelper.isMetricBackedMonitor(input.monitor.monitorType)) {
+      return judged;
+    }
+
+    const seriesBreakdown: Array<MetricSeriesResult> =
+      (input.dataToProcess as MetricMonitorResponse).seriesBreakdown || [];
+
+    for (const series of seriesBreakdown) {
+      if (!series?.fingerprint) {
+        continue;
+      }
+
+      const hasData: boolean = (series.aggregatedResults || []).some(
+        (result: AggregatedResult): boolean => {
+          return Array.isArray(result?.data) && result.data.length > 0;
+        },
+      );
+
+      if (hasData) {
+        judged.set(series.fingerprint, { labels: series.labels || {} });
+      }
+    }
+
+    return judged;
+  }
+
+  /*
+   * The disks, ports, table rows or groups a grouped criteria fans out over:
+   * a grouped Logs or Traces monitor's groups, a Server monitor's disks, a
+   * Network Device monitor's ports and rows. Null for a monitor whose series
+   * are a metric check's (seriesBreakdown).
+   */
+  private static getFanOutEntities(input: {
+    monitor: Monitor;
+    dataToProcess: DataToProcess;
+    criteriaInstance: MonitorCriteriaInstance;
+  }): Array<FanOutEntity> | null {
+    if (input.monitor.monitorType === MonitorType.Logs) {
+      return LogGroupCriteriaFanOut.getGroupEntities({
+        dataToProcess: input.dataToProcess,
+      });
+    }
+
+    if (
+      input.monitor.monitorType === MonitorType.Traces &&
+      TraceGroupCriteriaFanOut.isGroupedResponse(input.dataToProcess)
+    ) {
+      return TraceGroupCriteriaFanOut.getGroupEntities({
+        dataToProcess: input.dataToProcess,
+      });
+    }
+
+    if (input.monitor.monitorType === MonitorType.Server) {
+      return PerEntityCriteriaFanOut.getServerDiskEntities({
+        dataToProcess: input.dataToProcess,
+        criteriaInstance: input.criteriaInstance,
+      });
+    }
+
+    /*
+     * A Network Device criteria can address ports and table rows; each
+     * entity narrows only the filters that address its own kind, so a
+     * criteria mixing a "*" port filter and a "*" table filter fans out
+     * over both.
+     */
+    if (input.monitor.monitorType === MonitorType.NetworkDevice) {
+      return [
+        ...PerEntityCriteriaFanOut.getSnmpInterfaceEntities({
+          dataToProcess: input.dataToProcess,
+          criteriaInstance: input.criteriaInstance,
+        }),
+        ...PerEntityCriteriaFanOut.getSnmpTableRowEntities({
+          dataToProcess: input.dataToProcess,
+          criteriaInstance: input.criteriaInstance,
+        }),
+      ];
+    }
+
+    return null;
   }
 
   /**
@@ -1045,6 +2486,13 @@ ${incomingRequestGrouping.rootCauseNote}
     monitorStep: MonitorStep;
     criteriaInstance: MonitorCriteriaInstance;
     criteriaInEffect?: CriteriaInEffect | undefined;
+    // What the criteria's verdict judged every series to be, read again here.
+    seriesEvaluations?: MetricSeriesEvaluations | undefined;
+    /*
+     * The reads of the probe result being handled, so a disk's counted
+     * window is read with the rest (CheckWindowCounts).
+     */
+    matchHistory?: MatchHistoryContext | undefined;
   }): Promise<Array<PerSeriesCriteriaMatch>> {
     /*
      * Incoming Request / webhook monitors are not read here: their
@@ -1057,20 +2505,39 @@ ${incomingRequestGrouping.rootCauseNote}
      * A grouped Logs monitor: one count per combination of its group-by
      * attributes' values. Each group is judged on its own count, so every
      * tunnel (or user, or interface) that breaches raises its own alert,
-     * through the same fan-out the disks and interfaces below use.
+     * through the same fan-out the disks and interfaces use. A grouped
+     * Traces monitor (#9711) the same way: one span count per group - per
+     * install of a mobile app - each judged on its own, a quiet one counted
+     * as 0 (TraceGroupAbsence).
+     *
+     * Server and SNMP monitors observe several independent entities in a
+     * single check - every mounted filesystem, every port on a switch -
+     * but their criteria address one at a time. When a criteria opts in
+     * with the "*" wildcard, it is evaluated once per entity so a second
+     * full disk or a second dead port raises its own alert instead of
+     * being swallowed by the first one's.
      */
-    if (input.monitor.monitorType === MonitorType.Logs) {
+    const entities: Array<FanOutEntity> | null =
+      MonitorCriteriaEvaluator.getFanOutEntities({
+        monitor: input.monitor,
+        dataToProcess: input.dataToProcess,
+        criteriaInstance: input.criteriaInstance,
+      });
+
+    if (entities) {
       return PerEntityCriteriaFanOut.collectMatches({
         criteriaInstance: input.criteriaInstance,
-        entities: LogGroupCriteriaFanOut.getGroupEntities({
-          dataToProcess: input.dataToProcess,
-        }),
+        entities: entities,
         monitorId: input.monitor.id?.toString(),
         evaluateNarrowedCriteria: (
           narrowedCriteriaInstance: MonitorCriteriaInstance,
           entity: FanOutEntity,
         ): Promise<string | null> => {
           return MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet({
+            /*
+             * A group is judged on its own slice of the data; a disk or a
+             * port is narrowed through its filters, on the check itself.
+             */
             dataToProcess: entity.dataToProcess || input.dataToProcess,
             monitorStep: input.monitorStep,
             monitor: input.monitor,
@@ -1079,77 +2546,7 @@ ${incomingRequestGrouping.rootCauseNote}
               rootCause: null,
             },
             criteriaInstance: narrowedCriteriaInstance,
-            /*
-             * A throwaway result, as for disks below: the per-group pass
-             * must not overwrite the summary row the whole-criteria
-             * evaluation already wrote.
-             */
-            criteriaResult: {
-              criteriaId: narrowedCriteriaInstance.data?.id,
-              criteriaName: narrowedCriteriaInstance.data?.name,
-              filterCondition:
-                narrowedCriteriaInstance.data?.filterCondition ||
-                FilterCondition.All,
-              met: false,
-              message: "",
-              filters: [],
-            },
-          });
-        },
-      });
-    }
-
-    /*
-     * Server and SNMP monitors observe several independent entities in a
-     * single check — every mounted filesystem, every port on a switch —
-     * but their criteria address one at a time. When a criteria opts in
-     * with the "*" wildcard, evaluate it once per entity so a second
-     * full disk or a second dead port raises its own alert instead of
-     * being swallowed by the first one's.
-     */
-    if (
-      input.monitor.monitorType === MonitorType.Server ||
-      input.monitor.monitorType === MonitorType.NetworkDevice
-    ) {
-      /*
-       * A Network Device criteria can address ports and table rows; each
-       * entity narrows only the filters that address its own kind, so a
-       * criteria mixing a "*" port filter and a "*" table filter fans out
-       * over both.
-       */
-      const entities: Array<FanOutEntity> =
-        input.monitor.monitorType === MonitorType.Server
-          ? PerEntityCriteriaFanOut.getServerDiskEntities({
-              dataToProcess: input.dataToProcess,
-              criteriaInstance: input.criteriaInstance,
-            })
-          : [
-              ...PerEntityCriteriaFanOut.getSnmpInterfaceEntities({
-                dataToProcess: input.dataToProcess,
-                criteriaInstance: input.criteriaInstance,
-              }),
-              ...PerEntityCriteriaFanOut.getSnmpTableRowEntities({
-                dataToProcess: input.dataToProcess,
-                criteriaInstance: input.criteriaInstance,
-              }),
-            ];
-
-      return PerEntityCriteriaFanOut.collectMatches({
-        criteriaInstance: input.criteriaInstance,
-        entities: entities,
-        monitorId: input.monitor.id?.toString(),
-        evaluateNarrowedCriteria: (
-          narrowedCriteriaInstance: MonitorCriteriaInstance,
-        ): Promise<string | null> => {
-          return MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet({
-            dataToProcess: input.dataToProcess,
-            monitorStep: input.monitorStep,
-            monitor: input.monitor,
-            probeApiIngestResponse: {
-              monitorId: input.dataToProcess.monitorId,
-              rootCause: null,
-            },
-            criteriaInstance: narrowedCriteriaInstance,
+            matchHistory: input.matchHistory,
             /*
              * A throwaway result: the per-entity pass must not overwrite
              * the summary row the whole-criteria evaluation already
@@ -1188,6 +2585,21 @@ ${incomingRequestGrouping.rootCauseNote}
     const criteriaId: string | undefined = input.criteriaInstance.data?.id;
     if (!criteriaId) {
       return [];
+    }
+
+    // What the worker says each PromQL series' labels came from (#10559).
+    const labelAttributesByFingerprint: Map<string, unknown> = new Map<
+      string,
+      unknown
+    >();
+
+    for (const series of seriesBreakdown) {
+      if (series?.fingerprint && series.labelAttributes) {
+        labelAttributesByFingerprint.set(
+          series.fingerprint,
+          series.labelAttributes,
+        );
+      }
     }
 
     const filterCondition: FilterCondition =
@@ -1233,6 +2645,7 @@ ${incomingRequestGrouping.rootCauseNote}
             criteriaInEffect: input.criteriaInEffect,
             criteriaInstance: input.criteriaInstance,
           }),
+          evaluations: input.seriesEvaluations,
         });
 
       for (const evaluation of evaluations) {
@@ -1301,10 +2714,23 @@ ${incomingRequestGrouping.rootCauseNote}
         },
       );
 
+      /*
+       * A PromQL series is named by its labels, which spell its attributes
+       * the way PromQL does; what it is about - its host, its service - is
+       * read from the attributes they came from (#10559).
+       */
+      const labelAttributes: SeriesLabelAttributes | null =
+        MonitorCriteriaEvaluator.readSeriesLabelAttributes(
+          labelAttributesByFingerprint.get(fingerprint),
+        );
+
       matches.push({
         criteriaMetId: criteriaId,
         fingerprint,
         labels: entry.labels,
+        ...(labelAttributes
+          ? { attributes: labelAttributes.attributes as JSONObject }
+          : {}),
         rootCause: FeedMarkdown.join(rootCauseLines, "\n").toString(),
         metricContext: matched[0]?.context,
         metricContexts: matched.map((r: MetricSeriesEvaluationResult) => {
@@ -1325,6 +2751,7 @@ ${incomingRequestGrouping.rootCauseNote}
     criteriaResult: MonitorEvaluationCriteriaResult;
     matchHistory?: MatchHistoryContext | undefined;
     criteriaInEffect?: CriteriaInEffect | undefined;
+    seriesEvaluations?: MetricSeriesEvaluations | undefined;
   }): Promise<string | null> {
     return MonitorCriteriaEvaluator.isMonitorInstanceCriteriaFiltersMet({
       dataToProcess: input.dataToProcess,
@@ -1335,6 +2762,7 @@ ${incomingRequestGrouping.rootCauseNote}
       criteriaResult: input.criteriaResult,
       matchHistory: input.matchHistory,
       criteriaInEffect: input.criteriaInEffect,
+      seriesEvaluations: input.seriesEvaluations,
     });
   }
 
@@ -1372,11 +2800,13 @@ ${incomingRequestGrouping.rootCauseNote}
     criteriaResult: MonitorEvaluationCriteriaResult;
     /*
      * This check's results for the filters that keep a match history, from
-     * processMonitorStep. Absent on the per-series and per-entity passes,
-     * whose monitor types keep none.
+     * processMonitorStep. The per-entity pass hands it on too, for the reads
+     * a counted window shares; its monitor types keep no match history.
      */
     matchHistory?: MatchHistoryContext | undefined;
     criteriaInEffect?: CriteriaInEffect | undefined;
+    // Each metric filter's judgement of every series, for the whole check.
+    seriesEvaluations?: MetricSeriesEvaluations | undefined;
   }): Promise<string | null> {
     const filterCondition: FilterCondition =
       input.criteriaInstance.data?.filterCondition || FilterCondition.All;
@@ -1395,7 +2825,54 @@ ${incomingRequestGrouping.rootCauseNote}
       let rootCause: string | null = null;
       let matchHistoryMessage: string | null = null;
 
+      /*
+       * A filter that compares this check with the previous one (#10821)
+       * reads the previous check from the same record a count reads, and
+       * says what it was compared with whether or not it is met.
+       */
       if (
+        CriteriaFilterUtil.isComparedWithPreviousCheck(
+          criteriaFilter,
+          input.monitor.monitorType,
+        )
+      ) {
+        const judgement: CheckWindowJudgement =
+          await MonitorCriteriaEvaluator.judgeFilterAgainstPreviousCheck({
+            dataToProcess: input.dataToProcess,
+            monitorStep: input.monitorStep,
+            monitor: input.monitor,
+            probeApiIngestResponse: input.probeApiIngestResponse,
+            criteriaFilter: criteriaFilter,
+            matchHistory: input.matchHistory,
+          });
+
+        rootCause = judgement.rootCause;
+        matchHistoryMessage = judgement.message;
+      } else if (
+        /*
+         * A filter that counts its window's checks (#10355) - how many
+         * matched, their share, how often it changed - is judged from them,
+         * whatever records them: a series or a match history. What the
+         * window came to is its message either way.
+         */
+        CriteriaFilterUtil.isCountedOverChecks(
+          criteriaFilter,
+          input.monitor.monitorType,
+        )
+      ) {
+        const judgement: CheckWindowJudgement =
+          await MonitorCriteriaEvaluator.judgeFilterOverCountedChecks({
+            dataToProcess: input.dataToProcess,
+            monitorStep: input.monitorStep,
+            monitor: input.monitor,
+            probeApiIngestResponse: input.probeApiIngestResponse,
+            criteriaFilter: criteriaFilter,
+            matchHistory: input.matchHistory,
+          });
+
+        rootCause = judgement.rootCause;
+        matchHistoryMessage = judgement.message;
+      } else if (
         CriteriaFilterMatchHistory.isJudgedFromHistory({
           criteriaFilter: criteriaFilter,
           monitorType: input.monitor.monitorType,
@@ -1423,21 +2900,42 @@ ${incomingRequestGrouping.rootCauseNote}
             criteriaInstance: input.criteriaInstance,
             criteriaFilter: criteriaFilter,
             criteriaInEffect: input.criteriaInEffect,
+            seriesEvaluations: input.seriesEvaluations,
+            /*
+             * Read once for the probe result: this check's evaluation, every
+             * filter on the same window, and the probe agreement pass.
+             */
+            windowReads: input.matchHistory
+              ? OverTimeWindowReads.forMatchHistoryReads(
+                  input.matchHistory.reads,
+                )
+              : undefined,
           });
       }
 
       const didMeetCriteria: boolean = Boolean(rootCause);
 
-      const filterMessage: string =
-        matchHistoryMessage ||
-        MonitorCriteriaMessageBuilder.buildCriteriaFilterMessage({
-          monitor: input.monitor,
-          criteriaFilter: criteriaFilter,
-          dataToProcess: input.dataToProcess,
-          monitorStep: input.monitorStep,
-          didMeetCriteria: didMeetCriteria,
-          matchMessage: rootCause,
-        });
+      /*
+       * The message, and the sentence it was filled from when the check
+       * wrote it from one: the Dashboard words the sentence in each
+       * reader's language (EvaluationSentence), and shows the English of
+       * any other message as stored.
+       */
+      const filterText: CriteriaFilterText = matchHistoryMessage
+        ? {
+            message: matchHistoryMessage,
+            sentence: EvaluationSentenceMemo.find(matchHistoryMessage),
+          }
+        : MonitorCriteriaMessageBuilder.buildCriteriaFilterText({
+            monitor: input.monitor,
+            criteriaFilter: criteriaFilter,
+            dataToProcess: input.dataToProcess,
+            monitorStep: input.monitorStep,
+            didMeetCriteria: didMeetCriteria,
+            matchMessage: rootCause,
+          });
+
+      const filterMessage: string = filterText.message;
 
       const filterSummary: MonitorEvaluationFilterResult = {
         checkOn: criteriaFilter.checkOn,
@@ -1446,6 +2944,10 @@ ${incomingRequestGrouping.rootCauseNote}
         met: didMeetCriteria,
         message: filterMessage,
       };
+
+      if (filterText.sentence) {
+        filterSummary.messageSentence = filterText.sentence;
+      }
 
       input.criteriaResult.filters.push(filterSummary);
 
@@ -1525,105 +3027,38 @@ ${incomingRequestGrouping.rootCauseNote}
     criteriaInstance?: MonitorCriteriaInstance | undefined;
     criteriaFilter: CriteriaFilter;
     criteriaInEffect?: CriteriaInEffect | undefined;
+    seriesEvaluations?: MetricSeriesEvaluations | undefined;
+    /*
+     * The over-time windows read for the probe result being judged
+     * (OverTimeWindowReads): each read once, for its own evaluation and the
+     * probe agreement pass alike.
+     */
+    windowReads?: OverTimeWindowReads | undefined;
   }): Promise<string | null> {
+    /*
+     * The rows of a series this step's over-time windows read (#10906): its
+     * own checks, never another step's.
+     */
+    const stepScope: MonitorStepSeriesScope =
+      MonitorCriteriaEvaluator.getStepScope(input);
+
     if (input.criteriaFilter.checkOn === CheckOn.JavaScriptExpression) {
-      let storageMap: JSONObject = {};
+      /*
+       * What the expression can name, per monitor type - the same map the
+       * evaluation details read its references from.
+       */
+      const storageMap: JSONObject = JavaScriptExpressionValues.getStorageMap({
+        monitorType: input.monitor.monitorType,
+        dataToProcess: input.dataToProcess,
+        projectId: input.monitor.projectId?.toString(),
+      });
 
-      if (
-        input.monitor.monitorType === MonitorType.API ||
-        input.monitor.monitorType === MonitorType.Website
-      ) {
-        let responseBody: JSONObject | null = null;
-        try {
-          responseBody = JSON.parse(
-            ((input.dataToProcess as ProbeMonitorResponse)
-              .responseBody as string) || "{}",
-          );
-        } catch (err) {
-          logger.error(err, {
-            projectId: input.monitor.projectId?.toString(),
-          });
-          responseBody = (input.dataToProcess as ProbeMonitorResponse)
-            .responseBody as JSONObject;
-        }
-
-        if (
-          typeof responseBody === Typeof.String &&
-          responseBody?.toString() === ""
-        ) {
-          responseBody = {};
-        }
-
-        storageMap = {
-          responseBody: responseBody,
-          responseHeaders: (input.dataToProcess as ProbeMonitorResponse)
-            .responseHeaders,
-          responseStatusCode: (input.dataToProcess as ProbeMonitorResponse)
-            .responseCode,
-          responseTimeInMs: (input.dataToProcess as ProbeMonitorResponse)
-            .responseTimeInMs,
-          isOnline: (input.dataToProcess as ProbeMonitorResponse).isOnline,
-        };
-      }
-
-      if (input.monitor.monitorType === MonitorType.IncomingRequest) {
-        storageMap = {
-          requestBody: (input.dataToProcess as IncomingMonitorRequest)
-            .requestBody,
-          requestHeaders: (input.dataToProcess as IncomingMonitorRequest)
-            .requestHeaders,
-        };
-      }
-
-      if (input.monitor.monitorType === MonitorType.SQLQuery) {
-        const sqlResponse: SqlMonitorResponse | undefined = (
-          input.dataToProcess as ProbeMonitorResponse
-        ).sqlQueryMonitorResponse;
-
-        storageMap = {
-          rowCount: sqlResponse?.rowCount,
-          scalarValue: sqlResponse?.scalarValue,
-          firstRow: sqlResponse?.firstRow,
-          executionTimeInMs: sqlResponse?.responseTimeInMs,
-          queryError: sqlResponse?.queryError,
-          isOnline: (input.dataToProcess as ProbeMonitorResponse).isOnline,
-        };
-      }
-
-      if (input.monitor.monitorType === MonitorType.Database) {
-        const databaseResponse: DatabaseMonitorResponse | undefined = (
-          input.dataToProcess as ProbeMonitorResponse
-        ).databaseMonitorResponse;
-
-        /*
-         * metrics is exposed raw, keyed by series name, so an expression can
-         * read any of the catalog's series without a variable per metric:
-         * {{metrics['oneuptime.monitor.database.connections.used.percent']}} > 90
-         *
-         * Connection details are deliberately absent - host, username and
-         * password never travel into an expression sandbox.
-         */
-        storageMap = {
-          isOnline: (input.dataToProcess as ProbeMonitorResponse).isOnline,
-          engineVersion: databaseResponse?.engineVersion,
-          connectionError: databaseResponse?.connectionError,
-          collectedGroups: databaseResponse?.collectedGroups,
-          unavailableGroups: (databaseResponse?.unavailableGroups || []).map(
-            (status: DatabaseMetricGroupStatus): JSONObject => {
-              return {
-                group: status.group,
-                reason: status.reason,
-                message: status.message,
-                remediation: status.remediation,
-              };
-            },
-          ),
-          metrics: databaseResponse?.metrics,
-        };
-      }
-
-      let expression: string = input.criteriaFilter.value as string;
-      expression = VMUtil.replaceValueInPlace(storageMap, expression, false);
+      const writtenExpression: string = input.criteriaFilter.value as string;
+      const expression: string = VMUtil.replaceValueInPlace(
+        storageMap,
+        writtenExpression,
+        false,
+      );
 
       const code: string = `return Boolean(${expression});`;
       let result: ReturnResult | null = null;
@@ -1654,8 +3089,20 @@ ${incomingRequestGrouping.rootCauseNote}
         return null;
       }
 
+      /*
+       * Said as it was written, with what its references held beside it:
+       * the expression with the response's values written into it could
+       * carry a whole response body into the root cause, which goes to
+       * email and chat.
+       */
       if (result && result.returnValue) {
-        return `JavaScript Expression - ${expression} - evaluated to true.`;
+        return JavaScriptExpressionValues.describeMetExpression({
+          expression: writtenExpression,
+          storageMap: storageMap,
+          includeValues: MonitorRecordEvidence.keepsResponseContent(
+            input.monitor,
+          ),
+        });
       }
 
       return null;
@@ -1673,6 +3120,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (apiRequestCriteriaResult) {
@@ -1719,6 +3168,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (incomingRequestResult) {
@@ -1744,6 +3195,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (sslMonitorResult) {
@@ -1757,6 +3210,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (serverMonitorResult) {
@@ -1811,6 +3266,7 @@ ${incomingRequestGrouping.rootCauseNote}
             criteriaInEffect: input.criteriaInEffect,
             criteriaInstance: input.criteriaInstance,
           }),
+          evaluations: input.seriesEvaluations,
         });
 
       if (metricMonitorResult) {
@@ -1861,6 +3317,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (snmpMonitorResult) {
@@ -1874,6 +3332,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (dnsMonitorResult) {
@@ -1887,6 +3347,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (domainMonitorResult) {
@@ -1912,6 +3374,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (ntpMonitorResult) {
@@ -1937,6 +3401,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (databaseMonitorResult) {
@@ -1951,6 +3417,8 @@ ${incomingRequestGrouping.rootCauseNote}
             dataToProcess: input.dataToProcess,
             criteriaFilter: input.criteriaFilter,
             monitoringInterval: input.monitor.monitoringInterval,
+            stepScope: stepScope,
+            windowReads: input.windowReads,
           },
         );
 
@@ -1965,6 +3433,8 @@ ${incomingRequestGrouping.rootCauseNote}
           dataToProcess: input.dataToProcess,
           criteriaFilter: input.criteriaFilter,
           monitoringInterval: input.monitor.monitoringInterval,
+          stepScope: stepScope,
+          windowReads: input.windowReads,
         });
 
       if (probeStatusResult) {
@@ -1986,6 +3456,29 @@ ${incomingRequestGrouping.rootCauseNote}
      */
     perSeriesMatches?: Array<PerSeriesCriteriaMatch> | undefined;
   }): Promise<MarkdownText | null> {
+    /*
+     * Lazy platform affected-resource raw scan (#11746): platform monitors
+     * defer `scanAffectedResources` until a breaching criteria actually needs
+     * incident/alert or non-default-status root cause decoration, avoiding raw
+     * ClickHouse scans on healthy checks.
+     */
+    const defaultStatusId: string | undefined =
+      input.monitor.monitorSteps?.data?.defaultMonitorStatusId?.toString();
+    const isBreachNeedingBreakdown: boolean = Boolean(
+      input.criteriaInstance?.data?.createIncidents ||
+        input.criteriaInstance?.data?.createAlerts ||
+        (input.criteriaInstance?.data?.changeMonitorStatus &&
+          input.criteriaInstance.data.monitorStatusId &&
+          input.criteriaInstance.data.monitorStatusId.toString() !==
+            defaultStatusId),
+    );
+
+    if (isBreachNeedingBreakdown) {
+      await LazyPlatformResourceBreakdownLoader.ensureLoaded(
+        input.dataToProcess,
+      );
+    }
+
     // Handle Kubernetes monitors with rich resource context
     if (input.monitor.monitorType === MonitorType.Kubernetes) {
       return await MonitorCriteriaEvaluator.buildKubernetesRootCauseContext(
@@ -2042,6 +3535,11 @@ ${incomingRequestGrouping.rootCauseNote}
       return MonitorCriteriaEvaluator.buildStorageArrayRootCauseContext(input);
     }
 
+    // Handle XCP-ng monitors with pool resource context
+    if (input.monitor.monitorType === MonitorType.XcpNg) {
+      return MonitorCriteriaEvaluator.buildXcpNgRootCauseContext(input);
+    }
+
     // Handle generic Metric monitors with metric identity + breaching series
     if (
       input.monitor.monitorType === MonitorType.Metrics &&
@@ -2051,6 +3549,9 @@ ${incomingRequestGrouping.rootCauseNote}
         criteriaInstance: input.criteriaInstance,
         monitor: input.monitor,
         monitorStep: input.monitorStep,
+        metricResponse: MonitorCriteriaDataExtractor.getMetricMonitorResponse(
+          input.dataToProcess,
+        ),
       });
     }
 
@@ -2241,6 +3742,12 @@ ${incomingRequestGrouping.rootCauseNote}
     criteriaInstance: MonitorCriteriaInstance;
     monitor: Monitor;
     monitorStep?: MonitorStep | undefined;
+    /*
+     * What the worker read, when it says: each query's attribute filters as
+     * it read them, and the services it read them for. The links open what
+     * the check read (#10451).
+     */
+    metricResponse?: MetricMonitorResponse | null | undefined;
   }): MarkdownText | null {
     const ctx: MetricCriteriaContext | undefined =
       MonitorCriteriaEvaluator.getMetricCriteriaContext(input.criteriaInstance);
@@ -2383,6 +3890,7 @@ ${incomingRequestGrouping.rootCauseNote}
         monitor: input.monitor,
         ctx,
         monitorStep: input.monitorStep,
+        metricResponse: input.metricResponse,
       });
 
     if (deepLink) {
@@ -2400,12 +3908,13 @@ ${incomingRequestGrouping.rootCauseNote}
         monitor: input.monitor,
         ctx,
         monitorStep: input.monitorStep,
+        metricResponse: input.metricResponse,
       });
 
     if (logsLink) {
       sections.push(
-        mdText`\n\n[Open logs in dashboard](${logsLink.url})${MonitorCriteriaEvaluator.formatScopeDroppedHint(
-          logsLink.dropped,
+        mdText`\n\n[Open logs in dashboard](${logsLink.url})${MonitorCriteriaEvaluator.formatScopeHint(
+          logsLink,
         )}`,
       );
     }
@@ -2415,12 +3924,13 @@ ${incomingRequestGrouping.rootCauseNote}
         monitor: input.monitor,
         ctx,
         monitorStep: input.monitorStep,
+        metricResponse: input.metricResponse,
       });
 
     if (tracesLink) {
       sections.push(
-        mdText`\n\n[Open traces in dashboard](${tracesLink.url})${MonitorCriteriaEvaluator.formatScopeDroppedHint(
-          tracesLink.dropped,
+        mdText`\n\n[Open traces in dashboard](${tracesLink.url})${MonitorCriteriaEvaluator.formatScopeHint(
+          tracesLink,
         )}`,
       );
     }
@@ -2471,6 +3981,14 @@ ${incomingRequestGrouping.rootCauseNote}
   }): Record<string, unknown> {
     const flattened: Record<string, unknown> = {};
 
+    /*
+     * The first value of each key is kept, read from what was flattened
+     * itself: a series may be grouped by an attribute named constructor or
+     * toString, and a plain read of `flattened` found the method every
+     * object inherits there, so the label was never printed - the one line
+     * that says which series breached left its group-by value out. Written
+     * as own keys, so a label named __proto__ is printed too.
+     */
     for (const key of Object.keys(input.attributes)) {
       const value: unknown = input.attributes[key];
 
@@ -2480,19 +3998,19 @@ ${incomingRequestGrouping.rootCauseNote}
 
           if (
             input.seriesLabelKeys.has(nestedKey) &&
-            flattened[nestedKey] === undefined &&
+            readOwnValue(flattened, nestedKey) === undefined &&
             nestedValue !== undefined &&
             nestedValue !== null &&
             typeof nestedValue !== "object"
           ) {
-            flattened[nestedKey] = nestedValue;
+            writeOwnValue(flattened, nestedKey, nestedValue);
           }
         }
         continue;
       }
 
-      if (flattened[key] === undefined) {
-        flattened[key] = value;
+      if (readOwnValue(flattened, key) === undefined) {
+        writeOwnValue(flattened, key, value);
       }
     }
 
@@ -2610,7 +4128,11 @@ ${incomingRequestGrouping.rootCauseNote}
          * RootCauseList.code keeps whatever they contain inside the span.
          */
         for (const k of attrKeys) {
-          const v: unknown = sampleAttributes.get(s)?.[k];
+          /*
+           * This sample's own value: a key another sample has (constructor,
+           * toString) is one this sample may lack.
+           */
+          const v: unknown = readOwnValue(sampleAttributes.get(s), k);
 
           if (v === undefined || v === null) {
             continue;
@@ -2773,10 +4295,79 @@ ${incomingRequestGrouping.rootCauseNote}
     return `${input.breachingCount} sample${input.breachingCount === 1 ? "" : "s"} breached the threshold.`;
   }
 
+  /*
+   * What the monitor added to each query it read, lined up with the
+   * queries it read (MetricTelemetrySnapshot.getQueryScopes): the host a
+   * Host monitor reads, a Docker or Podman monitor's host, runtime and
+   * container filters, an IoT monitor's fleet and device filters. Null
+   * when the worker's response does not say what it read each query with.
+   */
+  private static getQueryReadScopes(
+    metricResponse: MetricMonitorResponse | null | undefined,
+  ): Array<Dictionary<unknown> | null> | null {
+    return MetricTelemetrySnapshot.getQueryScopes({
+      queryConfigs: metricResponse?.metricViewConfig?.queryConfigs,
+      queryAttributes: metricResponse?.queryAttributes,
+    });
+  }
+
+  /*
+   * The query a criteria compared, among the ones the worker read: the one
+   * its alias names, else the first, as MetricMonitorCriteria falls back
+   * to it. -1 for a formula, which compared every query.
+   */
+  private static getComparedQueryIndex(input: {
+    ctx: MetricCriteriaContext;
+    queryConfigs: Array<MetricQueryConfigData>;
+  }): number {
+    if (input.ctx.isFormula) {
+      return -1;
+    }
+
+    const index: number = input.queryConfigs.findIndex(
+      (queryConfig: MetricQueryConfigData): boolean => {
+        return queryConfig?.metricAliasData?.metricVariable === input.ctx.alias;
+      },
+    );
+
+    return index >= 0 ? index : 0;
+  }
+
+  /*
+   * What the worker read the compared query with - every query's, for a
+   * formula - as it says (MetricMonitorResponse.queryAttributes): its own
+   * filters and the ones the monitor added. Empty when it does not say.
+   */
+  private static getComparedQueryReads(input: {
+    ctx: MetricCriteriaContext;
+    metricResponse: MetricMonitorResponse | null | undefined;
+  }): Array<Dictionary<unknown> | undefined> {
+    const queryConfigs: Array<MetricQueryConfigData> | undefined =
+      input.metricResponse?.metricViewConfig?.queryConfigs;
+    const reads: Array<Dictionary<unknown> | undefined> | undefined =
+      input.metricResponse?.queryAttributes;
+
+    if (
+      !Array.isArray(queryConfigs) ||
+      !Array.isArray(reads) ||
+      reads.length !== queryConfigs.length
+    ) {
+      return [];
+    }
+
+    const index: number = MonitorCriteriaEvaluator.getComparedQueryIndex({
+      ctx: input.ctx,
+      queryConfigs: queryConfigs,
+    });
+
+    return index >= 0 ? [reads[index]] : [...reads];
+  }
+
   private static buildMetricExplorerDeepLink(input: {
     monitor: Monitor;
     ctx: MetricCriteriaContext;
     monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
   }): string | null {
     const projectId: string | undefined = input.monitor.projectId?.toString();
 
@@ -2785,25 +4376,78 @@ ${incomingRequestGrouping.rootCauseNote}
     }
 
     /*
+     * A Metrics monitor written in PromQL compares its expression, which its
+     * context names as the metric (getPromQLViewConfig): opened as a metric,
+     * the explorer charted nothing. The expression opens on the PromQL page,
+     * which reads it from `query`.
+     */
+    const metricMonitor: MonitorStepMetricMonitor | undefined =
+      input.monitorStep?.data?.metricMonitor;
+
+    if (MonitorStepMetricMonitorUtil.isPromQL(metricMonitor)) {
+      const expression: string =
+        MonitorStepMetricMonitorUtil.getPromQLQuery(metricMonitor);
+
+      if (!expression) {
+        return null;
+      }
+
+      const promQLParams: URLSearchParams = new URLSearchParams();
+      promQLParams.set("query", expression);
+
+      return `${DashboardClientUrl.toString()}/${projectId}/metrics/promql?${promQLParams.toString()}`;
+    }
+
+    /*
+     * The query as the worker read it (#10451): its own filters, and what
+     * the monitor narrowed it to beside them - the host of a Host monitor,
+     * a Docker or Podman monitor's host and container filters, an IoT
+     * monitor's fleet. Linked with its own filters alone, a Host monitor's
+     * metric was charted for every host in the project.
+     */
+    const readScopes: Array<Dictionary<unknown> | null> | null =
+      MonitorCriteriaEvaluator.getQueryReadScopes(input.metricResponse);
+
+    const comparedReadScope: Dictionary<unknown> =
+      (readScopes &&
+        readScopes[
+          MonitorCriteriaEvaluator.getComparedQueryIndex({
+            ctx: input.ctx,
+            queryConfigs:
+              input.metricResponse?.metricViewConfig?.queryConfigs || [],
+          })
+        ]) ||
+      {};
+
+    // And for the services a Metrics monitor reads every query for (#6266).
+    const serviceIds: Array<string> = MetricQueryServices.normalize(
+      input.metricResponse?.queryServiceIds,
+    );
+
+    /*
      * The explorer URL schema (metricQueries/startTime/endTime params)
      * is owned by MetricExplorerUrl — the same module the explorer uses
      * for its own URL round-trip — so this deep link can never drift
      * from what the explorer parses.
      */
     let queryConfigs: Array<MetricQueryConfigData> = [
-      {
-        metricQueryData: {
-          filterData: {
-            metricName: input.ctx.metricName,
-            attributes: MetricExplorerUrl.sanitizeAttributes(
-              input.ctx.filterAttributes,
-            ),
-            ...(input.ctx.aggregationType
-              ? { aggegationType: input.ctx.aggregationType }
-              : {}),
+      MetricQueryServices.withServiceIds(
+        {
+          metricQueryData: {
+            filterData: {
+              metricName: input.ctx.metricName,
+              attributes: MetricExplorerUrl.sanitizeAttributes({
+                ...(input.ctx.filterAttributes || {}),
+                ...comparedReadScope,
+              }),
+              ...(input.ctx.aggregationType
+                ? { aggegationType: input.ctx.aggregationType }
+                : {}),
+            },
           },
         },
-      },
+        serviceIds,
+      ),
     ];
     let formulaConfigs: Array<MetricFormulaConfigData> = [];
 
@@ -2831,6 +4475,19 @@ ${incomingRequestGrouping.rootCauseNote}
 
       queryConfigs = metricViewConfig.queryConfigs || [];
       formulaConfigs = metricViewConfig.formulaConfigs || [];
+
+      // Each query as the worker read it, as above.
+      if (readScopes && readScopes.length === queryConfigs.length) {
+        queryConfigs = MetricTelemetrySnapshot.applyScopes({
+          queryConfigs: queryConfigs,
+          scopes: readScopes,
+        });
+      }
+
+      queryConfigs = MetricTelemetrySnapshot.applyServices({
+        queryConfigs: queryConfigs,
+        serviceIds: serviceIds,
+      });
     }
 
     const breachWindow: { startTime: Date; endTime: Date } =
@@ -2877,25 +4534,154 @@ ${incomingRequestGrouping.rootCauseNote}
   }
 
   /*
+   * A Host, Docker, Podman or IoT Device monitor's logs or traces: its
+   * resource's, as its own Logs and Traces pages read them, from what the
+   * check read (MonitorResourceSignalScope, #10451). Null for any other
+   * monitor, whose links carry the metric's own attributes.
+   */
+  private static getResourceSignalScope(input: {
+    monitor: Monitor;
+    ctx: MetricCriteriaContext;
+    monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
+    signal: ResourceSignal;
+  }): ResourceSignalScope | null {
+    return MonitorResourceSignalScope.getScope({
+      monitorType: input.monitor.monitorType,
+      monitorStep: input.monitorStep,
+      signal: input.signal,
+      queryAttributes: input.ctx.filterAttributes,
+      seriesLabels: input.ctx.seriesLabels,
+      readAttributes: MonitorCriteriaEvaluator.getComparedQueryReads({
+        ctx: input.ctx,
+        metricResponse: input.metricResponse,
+      }),
+    });
+  }
+
+  /*
+   * A Metrics monitor written in PromQL: the breaching series' labels read
+   * back to the attributes they came from (#10559). Its labels are PromQL's
+   * names for them - `resource_host_name` for the resource's
+   * `resource.host.name`, `job` made from its service - and a link that
+   * asked logs and spans for the labels found none. The worker says, for
+   * each series it judged, which attributes its labels came from
+   * (MetricSeriesResult.labelAttributes, PromQLLabelOrigins); a label it
+   * read back to no one attribute - one the expression made, `le`,
+   * `quantile`, the metric's name - is left out, and so is every label of a
+   * series it did not say that for. Null for any other step.
+   */
+  private static getPromQLSeriesScope(input: {
+    ctx: MetricCriteriaContext;
+    monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
+  }): SeriesLabelAttributes | null {
+    if (
+      !MonitorStepMetricMonitorUtil.isPromQL(
+        input.monitorStep?.data?.metricMonitor,
+      )
+    ) {
+      return null;
+    }
+
+    const fingerprint: string | undefined = input.ctx.seriesFingerprint;
+
+    const series: MetricSeriesResult | undefined = fingerprint
+      ? (input.metricResponse?.seriesBreakdown || []).find(
+          (candidate: MetricSeriesResult): boolean => {
+            return candidate?.fingerprint === fingerprint;
+          },
+        )
+      : undefined;
+
+    const known: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.readSeriesLabelAttributes(
+        series?.labelAttributes,
+      );
+
+    if (known) {
+      return known;
+    }
+
+    // Not read back: no label of the series is an attribute's key.
+    return {
+      attributes: {},
+      notCarried: Object.keys(input.ctx.seriesLabels || {})
+        .filter((label: string): boolean => {
+          const value: unknown = readOwnValue(input.ctx.seriesLabels, label);
+          return value !== null && value !== undefined && value !== "";
+        })
+        .sort(),
+    };
+  }
+
+  // A series' label attributes as the worker writes them, or null for anything else.
+  private static readSeriesLabelAttributes(
+    value: unknown,
+  ): SeriesLabelAttributes | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+
+    const attributes: unknown = (value as SeriesLabelAttributes).attributes;
+    const notCarried: unknown = (value as SeriesLabelAttributes).notCarried;
+
+    if (
+      !attributes ||
+      typeof attributes !== "object" ||
+      Array.isArray(attributes) ||
+      !Array.isArray(notCarried)
+    ) {
+      return null;
+    }
+
+    const read: Dictionary<string> = {};
+
+    for (const key of Object.keys(attributes)) {
+      const attributeValue: unknown = readOwnValue(
+        attributes as Dictionary<unknown>,
+        key,
+      );
+
+      if (typeof attributeValue === "string" && attributeValue.length > 0) {
+        writeOwnValue(read, key, attributeValue);
+      }
+    }
+
+    return {
+      attributes: read,
+      notCarried: notCarried.filter((label: unknown): label is string => {
+        return typeof label === "string" && label.length > 0;
+      }),
+    };
+  }
+
+  /*
    * The slice of telemetry a metric breach describes, in cross-signal
    * terms: the breach window, the criteria's metric attribute filters
    * (overlaid with the per-series labels when per-series alerting
    * identified a specific series), and the monitor step's telemetry
-   * service scope when one is configured.
+   * service scope when one is configured. A resource monitor's is its
+   * resource instead (resourceScope): a host metric's own attributes - a
+   * service's `name`, a CPU's `state` - are on no log line or span. A
+   * PromQL series' is the attributes its labels came from (promQLScope).
    */
   private static buildMetricBreachTelemetryScope(input: {
     ctx: MetricCriteriaContext;
     monitorStep?: MonitorStep | undefined;
+    resourceScope?: ResourceSignalScope | null | undefined;
+    promQLScope?: SeriesLabelAttributes | null | undefined;
   }): TelemetryCrossSignalScope {
     const breachWindow: { startTime: Date; endTime: Date } =
       MonitorCriteriaEvaluator.getMetricBreachExplorerWindow(input.ctx);
 
     const attributes: Dictionary<string> = {};
 
-    const attributeSources: Array<JSONObject> = [
-      input.ctx.filterAttributes || {},
-      input.ctx.seriesLabels || {},
-    ];
+    const attributeSources: Array<JSONObject> = input.resourceScope
+      ? [input.resourceScope.attributes]
+      : input.promQLScope
+        ? [input.promQLScope.attributes]
+        : [input.ctx.filterAttributes || {}, input.ctx.seriesLabels || {}];
 
     for (const source of attributeSources) {
       for (const key of Object.keys(source)) {
@@ -2906,7 +4692,8 @@ ${incomingRequestGrouping.rootCauseNote}
           typeof value === "number" ||
           typeof value === "boolean"
         ) {
-          attributes[key] = String(value);
+          // As an own key: a series label may be named __proto__.
+          writeOwnValue(attributes, key, String(value));
         }
       }
     }
@@ -2929,6 +4716,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitor: Monitor;
     ctx: MetricCriteriaContext;
     monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
   }): TelemetryExplorerDeepLink | null {
     const projectId: string | undefined = input.monitor.projectId?.toString();
 
@@ -2936,10 +4724,21 @@ ${incomingRequestGrouping.rootCauseNote}
       return null;
     }
 
+    const resourceScope: ResourceSignalScope | null =
+      MonitorCriteriaEvaluator.getResourceSignalScope({
+        ...input,
+        signal: ResourceSignal.Logs,
+      });
+
+    const promQLScope: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.getPromQLSeriesScope(input);
+
     const scope: TelemetryCrossSignalScope =
       MonitorCriteriaEvaluator.buildMetricBreachTelemetryScope({
         ctx: input.ctx,
         monitorStep: input.monitorStep,
+        resourceScope: resourceScope,
+        promQLScope: promQLScope,
       });
 
     /*
@@ -2958,7 +4757,18 @@ ${incomingRequestGrouping.rootCauseNote}
 
     return {
       url: `${DashboardClientUrl.toString()}/${projectId}/logs?${params.toString()}`,
-      dropped: queryParams.dropped,
+      /*
+       * And the container or device the logs cannot be narrowed to, or the
+       * PromQL series' labels no attribute is behind.
+       */
+      dropped: [
+        ...queryParams.dropped,
+        ...(resourceScope?.notCarried || []),
+        ...(promQLScope?.notCarried || []),
+      ],
+      ...(promQLScope
+        ? { scopedBy: copyOwnValues<string>(scope.attributes) }
+        : {}),
     };
   }
 
@@ -2966,6 +4776,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitor: Monitor;
     ctx: MetricCriteriaContext;
     monitorStep?: MonitorStep | undefined;
+    metricResponse?: MetricMonitorResponse | null | undefined;
   }): TelemetryExplorerDeepLink | null {
     const projectId: string | undefined = input.monitor.projectId?.toString();
 
@@ -2973,12 +4784,28 @@ ${incomingRequestGrouping.rootCauseNote}
       return null;
     }
 
+    const resourceScope: ResourceSignalScope | null =
+      MonitorCriteriaEvaluator.getResourceSignalScope({
+        ...input,
+        signal: ResourceSignal.Traces,
+      });
+
+    const promQLScope: SeriesLabelAttributes | null =
+      MonitorCriteriaEvaluator.getPromQLSeriesScope(input);
+
     const scope: TelemetryCrossSignalScope =
       MonitorCriteriaEvaluator.buildMetricBreachTelemetryScope({
         ctx: input.ctx,
         monitorStep: input.monitorStep,
+        resourceScope: resourceScope,
+        promQLScope: promQLScope,
       });
 
+    /*
+     * Each attribute an `@key:value` token: the traces search reads one as
+     * the attribute, so a series' `name` attribute never filters the span's
+     * own name, which is `name:` with no `@`.
+     */
     const queryParams: CrossSignalQueryParams =
       toTracesExplorerQueryParams(scope);
 
@@ -2990,7 +4817,18 @@ ${incomingRequestGrouping.rootCauseNote}
 
     return {
       url: `${DashboardClientUrl.toString()}/${projectId}/traces?${params.toString()}`,
-      dropped: queryParams.dropped,
+      /*
+       * And the container or device the spans cannot be narrowed to, or the
+       * PromQL series' labels no attribute is behind.
+       */
+      dropped: [
+        ...queryParams.dropped,
+        ...(resourceScope?.notCarried || []),
+        ...(promQLScope?.notCarried || []),
+      ],
+      ...(promQLScope
+        ? { scopedBy: copyOwnValues<string>(scope.attributes) }
+        : {}),
     };
   }
 
@@ -3021,6 +4859,47 @@ ${incomingRequestGrouping.rootCauseNote}
     }
 
     return mdText` _(scope partially carried — not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
+  }
+
+  /*
+   * What a link says after it: what it could not carry, and - for a link
+   * that says what it filters by, a PromQL series' (#10559) - the
+   * attributes it filters by too, since the series is shown by labels
+   * named otherwise: "(scoped by `resource.host.name` = `web-01`; not
+   * applied: `le`)".
+   */
+  private static formatScopeHint(
+    link: TelemetryExplorerDeepLink,
+  ): MarkdownText {
+    if (!link.scopedBy) {
+      return MonitorCriteriaEvaluator.formatScopeDroppedHint(link.dropped);
+    }
+
+    const scopedBy: Dictionary<string> = link.scopedBy;
+
+    const filters: Array<MarkdownText> = Object.keys(scopedBy).map(
+      (key: string): MarkdownText => {
+        return mdText`${RootCauseList.code(key)} = ${RootCauseList.code(readOwnValue(scopedBy, key))}`;
+      },
+    );
+
+    const dropped: Array<MarkdownText> = Array.from(
+      new Set<string>(link.dropped),
+    ).map((name: string): MarkdownText => {
+      return RootCauseList.code(name);
+    });
+
+    if (filters.length === 0) {
+      return dropped.length === 0
+        ? FeedMarkdown.empty()
+        : mdText` _(scope partially carried — not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
+    }
+
+    const scoped: MarkdownText = mdText`scoped by ${FeedMarkdown.join(filters, ", ")}`;
+
+    return dropped.length === 0
+      ? mdText` _(${scoped})_`
+      : mdText` _(${scoped}; not applied: ${FeedMarkdown.join(dropped, ", ")})_`;
   }
 
   /**
@@ -3120,6 +4999,8 @@ ${incomingRequestGrouping.rootCauseNote}
       case "storageArray":
         return getStorageArrayMetric(input.metricName, input.attributes)
           ?.friendlyName;
+      case "xcpNg":
+        return getXcpNgMetricByMetricName(input.metricName)?.friendlyName;
       default:
         return undefined;
     }
@@ -4168,10 +6049,21 @@ ${incomingRequestGrouping.rootCauseNote}
       return null;
     }
 
+    const seriesLabelsForCluster: JSONObject | undefined =
+      MonitorCriteriaEvaluator.getMetricCriteriaContext(
+        input.criteriaInstance,
+      )?.seriesLabels;
+    const seriesClusterName: string = String(
+      seriesLabelsForCluster?.["resource.k8s.cluster.name"] ||
+        seriesLabelsForCluster?.["k8s.cluster.name"] ||
+        "",
+    ).trim();
+
     const clusterName: string =
       breakdown?.clusterName ||
       input.monitorStep.data?.kubernetesMonitor?.clusterIdentifier ||
-      "Unknown";
+      seriesClusterName ||
+      "All clusters";
 
     /*
      * The metric the analysis below reasons about: the criteria's own
@@ -4480,6 +6372,9 @@ ${incomingRequestGrouping.rootCauseNote}
    *
    * `identityLines` is null when the step carries no config for the
    * monitor type; the metric details are still rendered from the context.
+   *
+   * `dataToProcess` is what the worker read: its links open the metric as
+   * it was read, and the resource's own logs and traces (#10451).
    */
   private static buildTelemetryResourceRootCauseContext(input: {
     heading: string;
@@ -4487,6 +6382,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitor: Monitor;
     monitorStep: MonitorStep;
     criteriaInstance?: MonitorCriteriaInstance | undefined;
+    dataToProcess?: DataToProcess | undefined;
   }): MarkdownText | null {
     const sections: Array<MarkdownText> = [];
 
@@ -4513,6 +6409,11 @@ ${incomingRequestGrouping.rootCauseNote}
           criteriaInstance: input.criteriaInstance,
           monitor: input.monitor,
           monitorStep: input.monitorStep,
+          metricResponse: input.dataToProcess
+            ? MonitorCriteriaDataExtractor.getMetricMonitorResponse(
+                input.dataToProcess,
+              )
+            : null,
         })
       : null;
 
@@ -4529,6 +6430,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitorStep: MonitorStep;
     monitor: Monitor;
     criteriaInstance?: MonitorCriteriaInstance | undefined;
+    dataToProcess?: DataToProcess | undefined;
   }): MarkdownText | null {
     // Docker host context
     const dockerMonitor: MonitorStepDockerMonitor | undefined =
@@ -4537,8 +6439,19 @@ ${incomingRequestGrouping.rootCauseNote}
     let hostDetails: Array<MarkdownText> | null = null;
 
     if (dockerMonitor) {
+      const seriesLabels: JSONObject | undefined =
+        MonitorCriteriaEvaluator.getMetricCriteriaContext(
+          input.criteriaInstance,
+        )?.seriesLabels;
+      const seriesHost: string = String(
+        seriesLabels?.["oneuptime.docker.host.name"] ||
+          seriesLabels?.["resource.host.name"] ||
+          seriesLabels?.["host.name"] ||
+          "",
+      ).trim();
+
       hostDetails = [
-        mdText`- Host: ${dockerMonitor.hostIdentifier || "Unknown"}`,
+        mdText`- Host: ${dockerMonitor.hostIdentifier || seriesHost || "All Docker hosts"}`,
       ];
 
       if (dockerMonitor.containerFilters?.containerName) {
@@ -4560,6 +6473,7 @@ ${incomingRequestGrouping.rootCauseNote}
       monitor: input.monitor,
       monitorStep: input.monitorStep,
       criteriaInstance: input.criteriaInstance,
+      dataToProcess: input.dataToProcess,
     });
   }
 
@@ -4567,19 +6481,33 @@ ${incomingRequestGrouping.rootCauseNote}
     monitorStep: MonitorStep;
     monitor: Monitor;
     criteriaInstance?: MonitorCriteriaInstance | undefined;
+    dataToProcess?: DataToProcess | undefined;
   }): MarkdownText | null {
     // Host context
     const hostMonitor: MonitorStepHostMonitor | undefined =
       input.monitorStep.data?.hostMonitor;
+    const seriesLabels: JSONObject | undefined =
+      MonitorCriteriaEvaluator.getMetricCriteriaContext(
+        input.criteriaInstance,
+      )?.seriesLabels;
+    const seriesHost: string = String(
+      seriesLabels?.["resource.host.name"] ||
+        seriesLabels?.["host.name"] ||
+        seriesLabels?.["oneuptime.host.name"] ||
+        "",
+    ).trim();
 
     return MonitorCriteriaEvaluator.buildTelemetryResourceRootCauseContext({
       heading: "Host Details",
       identityLines: hostMonitor
-        ? [mdText`- Host: ${hostMonitor.hostIdentifier || "Unknown"}`]
+        ? [
+            mdText`- Host: ${hostMonitor.hostIdentifier || seriesHost || "All hosts"}`,
+          ]
         : null,
       monitor: input.monitor,
       monitorStep: input.monitorStep,
       criteriaInstance: input.criteriaInstance,
+      dataToProcess: input.dataToProcess,
     });
   }
 
@@ -4587,6 +6515,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitorStep: MonitorStep;
     monitor: Monitor;
     criteriaInstance?: MonitorCriteriaInstance | undefined;
+    dataToProcess?: DataToProcess | undefined;
   }): MarkdownText | null {
     // Podman host context
     const podmanMonitor: MonitorStepPodmanMonitor | undefined =
@@ -4595,8 +6524,19 @@ ${incomingRequestGrouping.rootCauseNote}
     let hostDetails: Array<MarkdownText> | null = null;
 
     if (podmanMonitor) {
+      const seriesLabels: JSONObject | undefined =
+        MonitorCriteriaEvaluator.getMetricCriteriaContext(
+          input.criteriaInstance,
+        )?.seriesLabels;
+      const seriesHost: string = String(
+        seriesLabels?.["oneuptime.podman.host.name"] ||
+          seriesLabels?.["resource.host.name"] ||
+          seriesLabels?.["host.name"] ||
+          "",
+      ).trim();
+
       hostDetails = [
-        mdText`- Host: ${podmanMonitor.hostIdentifier || "Unknown"}`,
+        mdText`- Host: ${podmanMonitor.hostIdentifier || seriesHost || "All Podman hosts"}`,
       ];
 
       if (podmanMonitor.containerFilters?.containerName) {
@@ -4618,6 +6558,7 @@ ${incomingRequestGrouping.rootCauseNote}
       monitor: input.monitor,
       monitorStep: input.monitorStep,
       criteriaInstance: input.criteriaInstance,
+      dataToProcess: input.dataToProcess,
     });
   }
 
@@ -4625,6 +6566,7 @@ ${incomingRequestGrouping.rootCauseNote}
     monitorStep: MonitorStep;
     monitor: Monitor;
     criteriaInstance?: MonitorCriteriaInstance | undefined;
+    dataToProcess?: DataToProcess | undefined;
   }): MarkdownText | null {
     // IoT fleet / device context
     const iotMonitor: MonitorStepIoTMonitor | undefined =
@@ -4683,6 +6625,7 @@ ${incomingRequestGrouping.rootCauseNote}
       monitor: input.monitor,
       monitorStep: input.monitorStep,
       criteriaInstance: input.criteriaInstance,
+      dataToProcess: input.dataToProcess,
     });
   }
 
@@ -6251,39 +8194,20 @@ ${incomingRequestGrouping.rootCauseNote}
 
   /*
    * The kind of object the `name` label of a storage array metric names,
-   * from the metric's family: purefa_volume_* series name volumes,
-   * purefb_file_systems_* file systems, and so on. Null for a family whose
-   * `name` is no inventory object (purefa_volume_group_* names a volume
-   * group) or that OneUptime does not know.
+   * from the metric's family on its platform
+   * (StorageArrayPlatform.metricFamilies): a volume family's series name
+   * volumes, a file system family's file systems, and so on. Null for a
+   * family whose `name` is no inventory object (a volume group) or that
+   * no platform describes.
    */
   private static getStorageArrayObjectKind(
     metricName: string,
+    storageSystem?: string | null | undefined,
   ): StorageArrayResourceKind | null {
-    if (metricName.startsWith("purefa_volume_group_")) {
-      return null;
-    }
-
-    const families: Array<[string, StorageArrayResourceKind]> = [
-      ["purefa_volume_", StorageArrayResourceKind.Volume],
-      ["purefa_host_", StorageArrayResourceKind.Host],
-      ["purefa_pod_", StorageArrayResourceKind.Pod],
-      ["purefa_hw_controller_", StorageArrayResourceKind.Controller],
-      ["purefa_hw_", StorageArrayResourceKind.Hardware],
-      ["purefa_drive_", StorageArrayResourceKind.Drive],
-      ["purefa_network_interface_", StorageArrayResourceKind.NetworkInterface],
-      ["purefa_directory_", StorageArrayResourceKind.Directory],
-      ["purefb_file_systems_", StorageArrayResourceKind.FileSystem],
-      ["purefb_buckets_", StorageArrayResourceKind.Bucket],
-      ["purefb_hardware_", StorageArrayResourceKind.Hardware],
-    ];
-
-    for (const [prefix, kind] of families) {
-      if (metricName.startsWith(prefix)) {
-        return kind;
-      }
-    }
-
-    return null;
+    return StorageArrayPlatformRegistry.getObjectKindForMetricName(
+      metricName,
+      storageSystem,
+    ) as StorageArrayResourceKind | null;
   }
 
   /*
@@ -6330,8 +8254,14 @@ ${incomingRequestGrouping.rootCauseNote}
       );
       name = AffectedResourceList.code(resource.hostName);
     } else if (resource.objectName) {
+      /*
+       * A kind's word, as English reads it: an ONTAP aggregate's label is a
+       * key that names its meaning (Common/Types/MeaningKeys).
+       */
       kind = objectKind
-        ? StorageArrayResourceKindUtil.getSingularLabel(objectKind)
+        ? withMeaningKeyAsItsWord(
+            StorageArrayResourceKindUtil.getSingularLabel(objectKind),
+          )
         : "Object";
       name = AffectedResourceList.code(resource.objectName);
     }
@@ -6463,9 +8393,9 @@ ${incomingRequestGrouping.rootCauseNote}
 
     /*
      * Keep the rows that satisfy the criteria that just matched, worst
-     * first, top 10 — NOT simply the non-zero rows. A FlashBlade component
-     * that stops reporting healthy fires on purefb_hardware_health `< 1`,
-     * so its zero rows are the whole point of the incident.
+     * first, top 10 — NOT simply the non-zero rows. A component whose
+     * health series reads 1 while healthy fires on `< 1` (a FlashBlade's
+     * hardware), so its zero rows are the whole point of the incident.
      */
     const rows: Array<
       PlatformAffectedRow<StorageArrayResourceIdentity>
@@ -6497,7 +8427,7 @@ ${incomingRequestGrouping.rootCauseNote}
 
     /*
      * Skip the list when no row carries any object label (array-wide
-     * series like purefa_array_space_utilization) — it would add nothing.
+     * series like the array's capacity used) — it would add nothing.
      */
     const hasIdentity: boolean = (rows || []).some(
       (row: PlatformAffectedRow<StorageArrayResourceIdentity>) => {
@@ -6548,6 +8478,310 @@ ${incomingRequestGrouping.rootCauseNote}
                           MonitorCriteriaEvaluator.renderAffectedRowValue(row),
                       },
                     );
+              },
+            ),
+        }),
+      );
+      renderedBreakdownList = true;
+    }
+
+    // Metric results summary (fallback context when no list rendered)
+    if (
+      !renderedBreakdownList &&
+      metricResponse.metricResult &&
+      metricResponse.metricResult.length > 0
+    ) {
+      const resultDetails: Array<MarkdownText> = [];
+
+      for (const result of metricResponse.metricResult) {
+        if (result.data && result.data.length > 0) {
+          resultDetails.push(
+            mdText`- ${result.data.length} metric data point(s) returned`,
+          );
+        }
+      }
+
+      if (resultDetails.length > 0) {
+        sections.push(
+          mdText`\n\n**Metric Summary**\n${FeedMarkdown.join(resultDetails, "\n")}`,
+        );
+      }
+    }
+
+    return sections.length > 0 ? FeedMarkdown.join(sections, "\n") : null;
+  }
+
+  /*
+   * What kind of an XCP-ng pool's object a row is, from the `xcp_ng.scope`
+   * ingest stamps on each of its datapoints, and the name label of that
+   * kind.
+   */
+  private static getXcpNgObjectKind(resource: XcpNgResourceIdentity): {
+    kind: string;
+    name: string | undefined;
+  } {
+    switch (resource.scope) {
+      case XcpNgScope.Host:
+        return { kind: "Host", name: resource.hostName };
+      case XcpNgScope.VM:
+        return { kind: "VM", name: resource.vmName };
+      case XcpNgScope.StorageRepository:
+        return {
+          kind: "Storage Repository",
+          name: resource.storageRepositoryName,
+        };
+      case XcpNgScope.VDI:
+        return { kind: "Virtual Disk", name: resource.vdiName };
+      case XcpNgScope.Xostor:
+        return { kind: "XOSTOR", name: resource.storageRepositoryName };
+      case XcpNgScope.Pool:
+        return { kind: "Pool", name: undefined };
+      default:
+        break;
+    }
+
+    // A monitor grouped by Xen Orchestra's labels names no scope.
+    if (resource.vdiName) {
+      return { kind: "Virtual Disk", name: resource.vdiName };
+    }
+
+    if (resource.vmName) {
+      return { kind: "VM", name: resource.vmName };
+    }
+
+    if (resource.storageRepositoryName) {
+      return {
+        kind: "Storage Repository",
+        name: resource.storageRepositoryName,
+      };
+    }
+
+    if (resource.hostName) {
+      return { kind: "Host", name: resource.hostName };
+    }
+
+    return { kind: "Object", name: undefined };
+  }
+
+  /*
+   * One object of an XCP-ng pool as an "Affected Resources" list item:
+   * what it is (a host, a VM, a storage repository, a virtual disk), its
+   * name next to its UUID, and where it sits.
+   */
+  private static getXcpNgAffectedResourceEntry(input: {
+    resource: XcpNgResourceIdentity;
+    poolIdentifier: string;
+    value: MarkdownValue;
+  }): AffectedResourceListEntry {
+    const resource: XcpNgResourceIdentity = input.resource;
+    const object: { kind: string; name: string | undefined } =
+      MonitorCriteriaEvaluator.getXcpNgObjectKind(resource);
+
+    let kind: string = object.kind;
+    let name: MarkdownText =
+      resource.scope === XcpNgScope.Pool
+        ? FeedMarkdown.empty()
+        : AffectedResourceList.codeWithId({
+            name: object.name,
+            id: resource.objectId,
+          });
+
+    if (name.isEmpty()) {
+      // Nothing narrower than the pool: a series for all of it.
+      kind = "Pool";
+      name = AffectedResourceList.code(input.poolIdentifier);
+    }
+
+    const details: Array<AffectedResourceListDetail> = [];
+
+    // Where a VM runs, and what a virtual disk belongs to.
+    if (resource.hostName && kind !== "Host" && kind !== "Pool") {
+      details.push({
+        label: "Host",
+        value: AffectedResourceList.code(resource.hostName),
+      });
+    }
+
+    if (resource.vmName && kind !== "VM" && kind !== "Pool") {
+      details.push({
+        label: "VM",
+        value: AffectedResourceList.code(resource.vmName),
+      });
+    }
+
+    if (
+      resource.storageRepositoryName &&
+      kind !== "Storage Repository" &&
+      kind !== "XOSTOR" &&
+      kind !== "Pool"
+    ) {
+      details.push({
+        label: "Storage Repository",
+        value: AffectedResourceList.code(resource.storageRepositoryName),
+      });
+    }
+
+    return {
+      kind: kind,
+      name: name,
+      value: input.value,
+      details: details,
+    };
+  }
+
+  private static buildXcpNgRootCauseContext(input: {
+    dataToProcess: DataToProcess;
+    monitorStep: MonitorStep;
+    monitor: Monitor;
+    criteriaInstance?: MonitorCriteriaInstance | undefined;
+    perSeriesMatches?: Array<PerSeriesCriteriaMatch> | undefined;
+  }): MarkdownText | null {
+    const metricResponse: MetricMonitorResponse =
+      input.dataToProcess as MetricMonitorResponse;
+
+    // XCP-ng pool context
+    const xcpNgMonitor: MonitorStepXcpNgMonitor | undefined =
+      input.monitorStep.data?.xcpNgMonitor;
+
+    const target: CriteriaMetricTarget | null =
+      MonitorCriteriaEvaluator.resolveCriteriaMetricTarget({
+        criteriaInstance: input.criteriaInstance,
+        monitorStep: input.monitorStep,
+        metricResponse: metricResponse,
+      });
+
+    const breakdown: XcpNgResourceBreakdown | undefined =
+      MonitorCriteriaEvaluator.selectPlatformBreakdown({
+        breakdowns: metricResponse.xcpNgResourceBreakdowns,
+        target: target,
+      });
+
+    const poolIdentifier: string =
+      breakdown?.poolIdentifier ||
+      (typeof xcpNgMonitor?.poolIdentifier === "string"
+        ? xcpNgMonitor.poolIdentifier.trim()
+        : "") ||
+      "Unknown";
+
+    const sections: Array<MarkdownText> = [];
+
+    if (xcpNgMonitor || breakdown) {
+      const poolDetails: Array<MarkdownText> = [];
+      poolDetails.push(mdText`- Pool: ${poolIdentifier}`);
+      poolDetails.push(
+        ...MonitorCriteriaEvaluator.describeCriteriaMetric({
+          platform: "xcpNg",
+          target: target,
+          breakdown: breakdown,
+          fallbackMetricName: xcpNgMonitor?.metricViewConfig?.queryConfigs?.[0]
+            ?.metricQueryData?.filterData?.metricName as string | undefined,
+        }),
+      );
+
+      const filterLabels: Record<keyof XcpNgResourceFilters, string> = {
+        scope: "Scope Filter",
+        xcpNgId: "Object Filter",
+        hostName: "Host Filter",
+      };
+
+      for (const filterKey of Object.keys(filterLabels) as Array<
+        keyof XcpNgResourceFilters
+      >) {
+        const filterValue: unknown = xcpNgMonitor?.resourceFilters?.[filterKey];
+
+        if (typeof filterValue === "string" && filterValue.trim()) {
+          // A filter is text the monitor's author typed.
+          poolDetails.push(
+            mdText`- ${filterLabels[filterKey]}: ${filterValue.trim()}`,
+          );
+        }
+      }
+
+      poolDetails.push(
+        ...MonitorCriteriaEvaluator.describeDataLag(target?.dataLagMs),
+      );
+
+      sections.push(
+        mdText`**XCP-ng Pool Details**\n${FeedMarkdown.join(poolDetails, "\n")}`,
+      );
+    }
+
+    // Affected resources: a ranked list of the pool's hosts, VMs and SRs
+    let renderedBreakdownList: boolean = false;
+
+    /*
+     * The objects the matched criteria breached, worst first, top 10 - not
+     * simply the non-zero rows. Host Offline fires on
+     * `xcp_ng.host.running < 1`, so the zero rows ARE the halted hosts.
+     */
+    const rows: Array<PlatformAffectedRow<XcpNgResourceIdentity>> | null =
+      MonitorCriteriaEvaluator.getPlatformAffectedRows<
+        XcpNgResourceIdentity,
+        XcpNgAffectedResource
+      >({
+        platform: "xcpNg",
+        perSeriesMatches: input.perSeriesMatches,
+        namesObject: (identity: XcpNgResourceIdentity): boolean => {
+          return Boolean(
+            identity.objectId ||
+              identity.hostName ||
+              identity.vmName ||
+              identity.storageRepositoryName ||
+              identity.vdiName,
+          );
+        },
+        metricResponse: metricResponse,
+        monitorStep: input.monitorStep,
+        target: target,
+        breakdown: breakdown,
+        breach: MonitorCriteriaEvaluator.getAffectedResourceBreachPredicate({
+          criteriaInstance: input.criteriaInstance,
+        }),
+        toIdentity: PlatformResourceIdentity.xcpNg,
+        withContext: PlatformResourceIdentity.withXcpNgContext,
+      });
+
+    /*
+     * Skip the list when no row names an object (pool-wide series such as
+     * xcp_pool_connected) - it would add nothing.
+     */
+    const hasIdentity: boolean = (rows || []).some(
+      (row: PlatformAffectedRow<XcpNgResourceIdentity>) => {
+        return Boolean(
+          row.seriesLabels ||
+            row.identity.objectId ||
+            row.identity.hostName ||
+            row.identity.vmName ||
+            row.identity.storageRepositoryName ||
+            row.identity.vdiName,
+        );
+      },
+    );
+
+    if (rows && rows.length > 0 && hasIdentity) {
+      sections.push(
+        AffectedResourceList.render({
+          heading: "Affected Resources",
+          overflowNoun: "affected resources",
+          totalCount: rows.length,
+          entries: rows
+            .slice(0, AffectedResourceList.MAX_ENTRIES)
+            .map(
+              (
+                row: PlatformAffectedRow<XcpNgResourceIdentity>,
+              ): AffectedResourceListEntry => {
+                return row.seriesLabels
+                  ? MonitorCriteriaEvaluator.getSeriesLabelEntry({
+                      labels: row.seriesLabels,
+                      value:
+                        MonitorCriteriaEvaluator.renderAffectedRowValue(row),
+                    })
+                  : MonitorCriteriaEvaluator.getXcpNgAffectedResourceEntry({
+                      resource: row.identity,
+                      poolIdentifier: poolIdentifier,
+                      value:
+                        MonitorCriteriaEvaluator.renderAffectedRowValue(row),
+                    });
               },
             ),
         }),
@@ -6872,23 +9106,34 @@ ${incomingRequestGrouping.rootCauseNote}
     return FeedMarkdown.join(lines, "\n");
   }
 
+  /*
+   * Where the check went, as a root cause - sent to email and chat - may say
+   * it: the step's destination as it was configured, {{monitorSecrets.*}}
+   * references as written, before the address the probe echoed back with
+   * the secrets filled in; a password or a secret query value in it masked.
+   */
   private static getMonitorDestinationString(input: {
     monitorStep: MonitorStep;
     probeResponse: ProbeMonitorResponse | null;
   }): string | null {
-    if (input.probeResponse?.monitorDestination) {
-      return MonitorCriteriaEvaluator.stringifyValue(
-        input.probeResponse.monitorDestination,
-      );
+    const destination: string | null = input.monitorStep.data
+      ?.monitorDestination
+      ? MonitorCriteriaEvaluator.stringifyValue(
+          input.monitorStep.data.monitorDestination,
+        )
+      : input.probeResponse?.monitorDestination
+        ? MonitorCriteriaEvaluator.stringifyValue(
+            input.probeResponse.monitorDestination,
+          )
+        : null;
+
+    if (!destination) {
+      return null;
     }
 
-    if (input.monitorStep.data?.monitorDestination) {
-      return MonitorCriteriaEvaluator.stringifyValue(
-        input.monitorStep.data.monitorDestination,
-      );
-    }
-
-    return null;
+    return destination.indexOf("://") === -1
+      ? destination
+      : MonitorEvidenceRedaction.redactUrl(destination);
   }
 
   // The lines an answering NTP server adds to a root cause's response snapshot.
@@ -6976,7 +9221,13 @@ ${incomingRequestGrouping.rootCauseNote}
     return null;
   }
 
-  private static formatMilliseconds(value?: number): string | null {
+  /*
+   * A response time as the root cause's Response Snapshot writes it: "411.0
+   * ms", "12.35 ms". The root cause's wording reads it back in the reader's
+   * digits only when it is exactly this (RootCauseFacts), so the two change
+   * together.
+   */
+  public static formatMilliseconds(value?: number): string | null {
     if (value === undefined || value === null || isNaN(value)) {
       return null;
     }

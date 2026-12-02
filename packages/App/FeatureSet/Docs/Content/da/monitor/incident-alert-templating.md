@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### Åbn monitorens kriterier
 
-Gå til **Monitorer**, åbn monitoren, og klik på **Kriterier** i dens sidemenu. Klik på **Rediger Overvågningskriterier**.
+Gå til **Monitorer**, åbn monitoren, og klik på **Kriterier** i dens sidemenu. Klik på **Rediger kriterier**.
 
 ### Slå hændelsen eller advarslen til
 
@@ -92,7 +92,7 @@ En værdi kan have enhver størrelse - en svartekst eller en log på mange megab
 
 - **E-mail**: hver beskrivelse, note eller grundårsag bærer op til cirka 256 KB af e-mailens tekst, og noten i slutningen af en længere tekst linker til hændelsen eller advarslen. En hel e-mail - teksten og skærmbillederne - holder sig under 3 MB, hvilket enhver mailserver og Microsoft Graph accepterer: et skærmbillede, der ikke kan være ved siden af teksten, udelades, med en note i stedet.
 - **Hændelsens eller advarslens side** viser det hele. En beskrivelse på over 128 KB, som ville tage lang tid at layoute, vises som ren tekst, linje for linje.
-- **Slack** bærer højst det, Slack viser af en besked (cirka 30.000 tegn). **Microsoft Teams** bærer cirka 40.000 tegn i en besked fra OneUptime-appen og cirka 12.000 via en indgående webhook (abonnenter på statussider, workflows) - målt, når beskeden sendes, så en tabel tæller som den HTML, den bliver til.
+- **Slack** bærer højst det, Slack viser af en besked (cirka 30.000 tegn). **Microsoft Teams** bærer cirka 40.000 tegn i en besked fra OneUptime-appen og cirka 12.000 via en indgående webhook (abonnenter på statussider, arbejdsgange) - målt, når beskeden sendes, så en tabel tæller som den HTML, den bliver til.
 - **SMS, telefonopkald, push-notifikationer, WhatsApp og Telegram** bærer det, deres udbydere tager imod: se [Sådan kalder niveauerne folk op](/docs/on-call/escalation-rules#sådan-tilkalder-niveauerne-folk).
 
 Hver kanal gengiver teksten på en tid, der vokser med længden. En del, der ville tage en renderer langt længere tid - en linje på over 64 KB, et langt afsnit af rene linjer, et afsnit fuld af `*`, `_` eller `[`, der aldrig lukkes, citater eller lister indlejret mere end seksten niveauer, og på hændelsens eller advarslens side en tabel eller liste på mere end tusind linjer - læses som ren tekst, hvor den står, og resten af beskrivelsen gengives som normalt.
@@ -196,7 +196,7 @@ Disse beskriver den serie, som en grupperet monitor åbnede hændelsen for: en p
 | `requestMethod` | HTTP-metoden, som `POST`. | `string` |
 | `incomingRequestReceivedAt` | Hvornår anmodningen blev modtaget, som et ISO 8601-tidsstempel. | `string` |
 
-Når kriteriet har **Group incidents and alerts by a payload field** slået til, er grupperingsnøglen også en variabel, opkaldt efter det **sidste segment** af grupperingsstien: gruppering efter `requestBody.alerts[*].labels.alertname` giver `{{alertname}}`, og gruppering efter `requestBody.alerts[*].fingerprint` giver `{{fingerprint}}`. Hele `requestBody` findes stadig ved siden af.
+Når kriteriet har **Gruppér hændelser og advarsler efter et felt i payloaden** slået til, er grupperingsnøglen også en variabel, opkaldt efter det **sidste segment** af grupperingsstien: gruppering efter `requestBody.alerts[*].labels.alertname` giver `{{alertname}}`, og gruppering efter `requestBody.alerts[*].fingerprint` giver `{{fingerprint}}`. Hele `requestBody` findes stadig ved siden af.
 
 > [!NOTE]
 > `[*]` virker kun i felterne for grupperingsstien. I en skabelon læser den intet, så pladsholderen bliver stående, som den er skrevet. `{{requestBody.alerts[0].annotations.summary}}` læser altid den første advarsel i payloaden, ikke den, hændelsen blev åbnet for: brug grupperingsvariablen og payloadens fælles felter, som `commonLabels` og `commonAnnotations`. Se [Indgående anmodning-monitor](/docs/monitor/incoming-request-monitor).
@@ -226,10 +226,10 @@ I en titel afkortes hver af dem til én linje på højst 150 tegn. Beskrivelser 
 
 | Variabel | Hvad den indeholder | Type |
 | --- | --- | --- |
-| `isOnline` | Om tidsserveren svarede på probens anmodning. | `boolean` |
+| `isOnline` | Om tidsserveren svarede på sondens anmodning. | `boolean` |
 | `isSynchronized` | Om den svarede med stratum 1 til 15, uden leap-alarmen og med rigtige tidsstempler. | `boolean` |
 | `stratum` | Det stratum, serveren rapporterede: 1 for en primær server, 16 når den ikke er synkroniseret, 0 for en kiss-o'-death. | `number` |
-| `clockOffsetInMs` | Hvor langt serverens ur er fra probens, i millisekunder. Positiv betyder, at serveren er foran. | `number` |
+| `clockOffsetInMs` | Hvor langt serverens ur er fra sondens, i millisekunder. Positiv betyder, at serveren er foran. | `number` |
 | `referenceId` | Hvad serveren synkroniserer med: en kilde som `GPS` på stratum 1, eller adressen på dens upstream-server. | `string` |
 | `leapIndicator` | 0 til 2, når alt er i orden, 3 når serveren siger, at dens ur ikke er synkroniseret. | `number` |
 | `kissCode` | Med stratum 0 den firebogstavskode, serveren sendte i stedet for tiden, som `RATE`. | `string` |
@@ -367,7 +367,7 @@ Skærmbilledet vises så på hændelsens eller advarslens side, på de statussid
 - Upload til Slack kræver appens tilladelse `files:write`. Hvis dit arbejdsområde forbandt Slack, før OneUptime bad om den, så forbind Slack igen under **Projektindstillinger → Arbejdsområde → Slack** (på en selvhostet server skal du først føje tilladelsen til din Slack-app - se [Slack-integration](/docs/self-hosted/slack-integration#billeder-i-beskeder)).
 - Et skærmbillede, som en chat ikke kan vise - et WebP, et over de grænser, et som Slack eller Teams afviser, eller ethvert skærmbillede i en besked sendt via en indgående webhook - vises som sin alt-tekst, eller "[image]", når det ikke har en, så giv hvert billede en alt-tekst. Billedets base64 når aldrig chatten.
 - Kun et billede, du skriver i skabelonen, vises. Et billede i en værdi, som den overvågede side eller det overvågede script rapporterede - en fejlmeddelelse, en loglinje - vises stadig som tekst (se [Værdier i beskrivelser og afhjælpningsnoter](#værdier-i-beskrivelser-og-afhjælpningsnoter)).
-- OneUptime AI læser teksten omkring et skærmbillede, ikke skærmbilledet. Det, en undersøgelse, en udkastet postmortem eller note, et runbooks AI-trin eller et workflows AI-trin giver modellen, har en kort note i billedets sted, som `[image omitted: PNG, 340 KB]`: en model læser tekst, ikke billeder, og et skærmbilledes base64 ville være hundredtusindvis af tokens ved hvert kald. Undersøgelsens aktivitet fortæller, hvad der blev udeladt.
+- OneUptime AI læser teksten omkring et skærmbillede, ikke skærmbilledet. Det, en undersøgelse, en udkastet postmortem eller note, et runbooks AI-trin eller en arbejdsgangs AI-trin giver modellen, har en kort note i billedets sted, som `[image omitted: PNG, 340 KB]`: en model læser tekst, ikke billeder, og et skærmbilledes base64 ville være hundredtusindvis af tokens ved hvert kald. Undersøgelsens aktivitet fortæller, hvad der blev udeladt.
 
 For at vise skærmbilledet af hver fejlet kørsel sætter du billedet i en løkke. Her gemmer scriptet hvert skærmbillede som `screenshots["failure"]`:
 
@@ -416,6 +416,11 @@ For at vise skærmbilledet af hver fejlet kørsel sætter du billedet i en løkk
 | `trapOid` | Trappens OID. Kun når en SNMP-trap udløste tjekket. | `string` |
 | `trapSourceIp` | Den adresse, trappen kom fra. Kun når en SNMP-trap udløste tjekket. | `string` |
 | `trapVarbinds` | Trappens varbinds, hver som `{oid, value}`. Kun når en SNMP-trap udløste tjekket. | `Array<Object>` |
+| `trapInterface` | Det interface, trappen handler om: navnet, trappen har med, ellers det, enhedens seneste walk registrerede for dets indeks. Kun når en SNMP-trap udløste tjekket. | `string` |
+| `trapAlarmCounter` | Ved en RMON-alarmtrap (en MDS-port-monitor-alarm) tælleren, der krydsede sin tærskel. Tom for enhver anden trap. | `string` |
+| `trapAlarmDirection` | Ved en RMON-alarmtrap `rising` eller `falling`. Tom for enhver anden trap. | `string` |
+| `trapAlarmValue` | Ved en RMON-alarmtrap tællerens værdi, da den krydsede sin tærskel. Tom for enhver anden trap. | `string` |
+| `trapAlarmThreshold` | Ved en RMON-alarmtrap den tærskel, tælleren krydsede. Tom for enhver anden trap. | `string` |
 
 En netværksenhed pinges ved hver polling og gennemgås kun via SNMP, når den har legitimationsoplysninger, så **`isOnline` er den eneste variabel ovenfor, som en enhed med kun ping udfylder**: alle de andre kommer fra SNMP-gennemgangen og bliver stående, som de er skrevet, uden den. Begynd med `{{isOnline}}` og enhedens navn i skabeloner, der kan blive brugt til enheder uden legitimationsoplysninger. Se [Netværksenheds-monitor](/docs/monitor/network-device-monitor#hvad-en-polling-faktisk-gør) for, hvad hver slags polling indsamler.
 
@@ -423,7 +428,7 @@ En netværksenhed pinges ved hver polling og gennemgås kun via SNMP, når den h
 
 | Variabel | Hvad den indeholder | Type |
 | --- | --- | --- |
-| `isOnline` | Om proben kunne forbinde og køre basisforespørgslen. Manglende metrikker gør den aldrig falsk. | `boolean` |
+| `isOnline` | Om sonden kunne forbinde og køre basisforespørgslen. Manglende metrikker gør den aldrig falsk. | `boolean` |
 | `responseTimeInMs` | Tiden til at forbinde og køre basisforespørgslen, i millisekunder. | `number` |
 | `failureCause` | Hvorfor tjekket fejlede, når det gjorde. | `string` |
 | `connectionError` | Forbindelsesfejlen, uden legitimationsoplysninger eller forbindelsesstrengen. | `string` |
@@ -452,17 +457,17 @@ Serienavnene i `metrics` indeholder punktummer, som `oneuptime.monitor.database.
 
 ### Metrik- og infrastruktur-monitorer
 
-Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, Ceph-, Storage Array- og IoT Device-monitorer har én variabel for sig selv:
+Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, XCP-ng-, Ceph-, Lagerarray- og IoT-enhed-monitorer har én variabel for sig selv:
 
 | Variabel | Hvad den indeholder | Type |
 | --- | --- | --- |
 | `metricName` | Navnet på den metrik, monitorens første forespørgsel læser, som `container.cpu.time`. | `string` |
 
-Grupperede har de også værdien af hver attribut i **Gruppér efter** samt `seriesLabels`: se [Værdier fra en grupperet monitor](#værdier-fra-en-grupperet-monitor). IoT Device-monitorens skabeloner grupperer efter enhed, så en monitor, der er lavet ud fra en af dem, har også `{{device.id}}`.
+Grupperede har de også værdien af hver attribut i **Gruppér efter** samt `seriesLabels`: se [Værdier fra en grupperet monitor](#værdier-fra-en-grupperet-monitor). IoT-enhed-monitorens skabeloner grupperer efter enhed, så en monitor, der er lavet ud fra en af dem, har også `{{device.id}}`.
 
 ### Andre monitortyper
 
-Logs-, Traces-, Exceptions-, Security Events-, AI / LLM- og SQL Query-monitorer har ingen variabler for sig selv. Brug [variablerne, som alle monitorer har](#variabler-som-alle-monitorer-har), og på en grupperet Logs-monitor [gruppeværdierne](#værdier-fra-en-grupperet-monitor).
+Logs-, Traces-, Exceptions-, Sikkerhedshændelser-, AI / LLM- og SQL-forespørgsel-monitorer har ingen variabler for sig selv. Brug [variablerne, som alle monitorer har](#variabler-som-alle-monitorer-har), og på en grupperet Logs-monitor [gruppeværdierne](#værdier-fra-en-grupperet-monitor).
 
 ## Eksempler
 

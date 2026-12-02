@@ -1,4 +1,5 @@
 import GlobalCache from "../../Infrastructure/GlobalCache";
+import Redis, { ClientType } from "../../Infrastructure/Redis";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import logger from "../Logger";
@@ -88,6 +89,34 @@ export default class IncomingRequestReceivedAtStore {
   }
 
   /*
+   * Ingest edge: whether a trusted caller has registered this secret key -
+   * that is, whether it is a real monitor's key the worker or the cron saw
+   * in the last day. The endpoint looks a key up in Postgres only when it is
+   * (IncomingRequestSecretGate), so a flood of made-up keys costs it no
+   * database read. False when Redis cannot say; never throws.
+   */
+  @CaptureSpan()
+  public static async isTracked(
+    secretKey: string | ObjectID | null | undefined,
+  ): Promise<boolean> {
+    const key: string | null = this.getKey(secretKey);
+
+    if (!key) {
+      return false;
+    }
+
+    try {
+      return (await GlobalCache.getString(this.NAMESPACE, key)) !== null;
+    } catch (err) {
+      logger.debug(
+        "Could not read whether an incoming request monitor's key is tracked.",
+      );
+      logger.debug(err);
+      return false;
+    }
+  }
+
+  /*
    * Ingest worker and heartbeat cron: create or advance the marker with
    * receivedAt and return the latest receipt OneUptime knows of for this
    * secret key - never earlier than receivedAt. Falls back to receivedAt when
@@ -133,6 +162,107 @@ export default class IncomingRequestReceivedAtStore {
       logger.error(err);
       return receivedAt;
     }
+  }
+
+  /*
+   * Pipelined batch version of `track` for heartbeat sweeps: creates or
+   * advances every monitor's arrival marker in a single Redis pipeline round
+   * trip instead of N sequential EVAL calls (#11746). Falls back per-item to
+   * each monitor's stored `receivedAt` when Redis is disconnected or errors.
+   */
+  @CaptureSpan()
+  public static async trackBatch(
+    items: Array<{
+      secretKey: string | ObjectID | null | undefined;
+      receivedAt: Date;
+    }>,
+  ): Promise<Array<Date>> {
+    if (items.length === 0) {
+      return [];
+    }
+
+    const fallback: Array<Date> = items.map(
+      (item: { receivedAt: Date }): Date => {
+        const ms: number | null = this.toEpochMs(item.receivedAt);
+        return ms !== null ? new Date(ms) : item.receivedAt;
+      },
+    );
+
+    const client: ClientType | null = Redis.getClient();
+    if (!client || !Redis.isConnected()) {
+      return fallback;
+    }
+
+    const script: string =
+      "local stored = redis.call('GET', KEYS[1]) " +
+      "if not stored and ARGV[3] == '1' then return false end " +
+      "local current = stored and tonumber(stored) " +
+      "if not current or tonumber(ARGV[1]) > current then " +
+      "redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) " +
+      "return ARGV[1] end " +
+      "redis.call('EXPIRE', KEYS[1], ARGV[2]) " +
+      "return stored";
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+    const pipelineIndices: Array<{ index: number; receivedAtInMs: number }> =
+      [];
+    const ttlStr: string = String(this.EXPIRES_IN_SECONDS);
+
+    for (let i: number = 0; i < items.length; i++) {
+      const item: {
+        secretKey: string | ObjectID | null | undefined;
+        receivedAt: Date;
+      } = items[i]!;
+      const receivedAtInMs: number | null = this.toEpochMs(item.receivedAt);
+      const key: string | null = this.getKey(item.secretKey);
+
+      if (receivedAtInMs === null || !key) {
+        continue;
+      }
+
+      pipeline.eval(
+        script,
+        1,
+        `${this.NAMESPACE}-${key}`,
+        String(receivedAtInMs),
+        ttlStr,
+        "0",
+      );
+      pipelineIndices.push({ index: i, receivedAtInMs: receivedAtInMs });
+    }
+
+    if (pipelineIndices.length === 0) {
+      return fallback;
+    }
+
+    try {
+      const results: Array<[Error | null, unknown]> | null =
+        await pipeline.exec();
+
+      if (!results) {
+        return fallback;
+      }
+
+      for (let p: number = 0; p < pipelineIndices.length; p++) {
+        const entry: { index: number; receivedAtInMs: number } =
+          pipelineIndices[p]!;
+        const tuple: [Error | null, unknown] | undefined = results[p];
+        if (!tuple || tuple[0]) {
+          continue;
+        }
+        const latestInMs: number = Number(tuple[1]);
+        if (Number.isFinite(latestInMs) && latestInMs > entry.receivedAtInMs) {
+          fallback[entry.index] = new Date(latestInMs);
+        }
+      }
+    } catch (err) {
+      logger.error(
+        "Could not batch-read incoming request arrival markers. Falling back to stored times.",
+      );
+      logger.error(err);
+    }
+
+    return fallback;
   }
 
   /*

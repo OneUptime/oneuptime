@@ -150,7 +150,13 @@ describe("MonitorCriteria", () => {
       },
     );
 
-    test("only SSL Certificate and Domain monitors start with an expiry warning", () => {
+    /*
+     * A warning: an alert that changes no status and opens no incident.
+     * SSL Certificate and Domain monitors warn that something expires
+     * soon; a Probe Status monitor warns that a probe it watches is
+     * behind (#9501).
+     */
+    test("only SSL Certificate, Domain and Probe Status monitors start with a warning", () => {
       const withWarning: Array<MonitorType> = (
         Object.values(MonitorType) as Array<MonitorType>
       ).filter((monitorType: MonitorType) => {
@@ -169,7 +175,11 @@ describe("MonitorCriteria", () => {
       });
 
       expect(withWarning.sort()).toEqual(
-        [MonitorType.Domain, MonitorType.SSLCertificate].sort(),
+        [
+          MonitorType.Domain,
+          MonitorType.SSLCertificate,
+          MonitorType.ProbeStatus,
+        ].sort(),
       );
     });
 
@@ -206,7 +216,7 @@ describe("MonitorCriteria", () => {
       criteria.data = undefined;
       expect(
         MonitorCriteria.getValidationError(criteria, MonitorType.Ping),
-      ).toBe("Monitor Criteria is required");
+      ).toBe("Criteria are required");
     });
 
     test("errors when the instance array is empty", () => {
@@ -214,7 +224,7 @@ describe("MonitorCriteria", () => {
       criteria.data = { monitorCriteriaInstanceArray: [] };
       expect(
         MonitorCriteria.getValidationError(criteria, MonitorType.Ping),
-      ).toBe("Monitor Criteria is required");
+      ).toBe("Criteria are required");
     });
 
     test("propagates a validation error from a contained instance", () => {

@@ -5,6 +5,7 @@ import OpenTelemetryAPI, {
   SpanStatusCode,
   Tracer,
 } from "@opentelemetry/api";
+import AppMetrics from "./AppMetrics";
 import Telemetry from "../Telemetry";
 
 /*
@@ -93,6 +94,8 @@ export interface DatabaseCall {
   queryText?: string | undefined;
   // The number of commands in a pipeline or transaction sent as one.
   batchSize?: number | undefined;
+  // Pool role when distinct pools exist (e.g. primary/replica, read/ingest/migration).
+  poolRole?: string | undefined;
 }
 
 export interface StatementSummary {
@@ -118,6 +121,86 @@ export function isTracingDatabaseCalls(): boolean {
     OpenTelemetryAPI.trace.getSpan(OpenTelemetryAPI.context.active()) !==
     undefined
   );
+}
+
+/*
+ * Whether datastore client metrics should be emitted. Independent of trace
+ * export so deployments exporting metrics without traces still see datastore
+ * latency, throughput, and errors.
+ */
+export function isMeasuringDatabaseCalls(): boolean {
+  return (
+    typeof Telemetry.isMetricsEnabled === "function" &&
+    Telemetry.isMetricsEnabled()
+  );
+}
+
+export function recordDatabaseCallMetrics(data: {
+  system: DatabaseSystemName;
+  operation: string | null;
+  poolRole?: string | undefined;
+  durationMs: number;
+  error?: unknown;
+}): void {
+  if (!isMeasuringDatabaseCalls()) {
+    return;
+  }
+
+  try {
+    const operation: string = data.operation || "UNKNOWN";
+    const poolRole: string =
+      data.poolRole ||
+      (data.system === DatabaseSystemName.Postgres ? "primary" : "default");
+    const outcome: "success" | "error" =
+      data.error !== undefined ? "error" : "success";
+    const attributes: Attributes = {
+      "db.system.name": data.system,
+      "db.operation.name": operation,
+      "db.pool.role": poolRole,
+      outcome,
+    };
+
+    if (typeof AppMetrics.getDbOperationCounter === "function") {
+      AppMetrics.getDbOperationCounter().add(1, attributes);
+    }
+
+    if (typeof AppMetrics.getDbOperationDuration === "function") {
+      AppMetrics.getDbOperationDuration().record(
+        Math.max(0, data.durationMs),
+        attributes,
+      );
+    }
+
+    if (data.error !== undefined) {
+      const described: DatabaseErrorDescription = describeDatabaseError(
+        data.system,
+        data.error,
+      );
+
+      if (typeof AppMetrics.getDbErrorCounter === "function") {
+        AppMetrics.getDbErrorCounter().add(1, {
+          "db.system.name": data.system,
+          "db.operation.name": operation,
+          "db.pool.role": poolRole,
+          "error.type": described.type,
+        });
+      }
+
+      if (
+        data.system === DatabaseSystemName.Postgres &&
+        (described.statusCode === "55P03" ||
+          described.statusCode === "40P01") &&
+        typeof AppMetrics.getDbLockContentionCounter === "function"
+      ) {
+        AppMetrics.getDbLockContentionCounter().add(1, {
+          "db.system.name": DatabaseSystemName.Postgres,
+          "db.response.status_code": described.statusCode,
+        });
+      }
+    }
+  } catch {
+    // Metrics must never break datastore calls.
+  }
 }
 
 function getTracer(): Tracer {
@@ -160,6 +243,10 @@ export function startDatabaseClientSpan(call: DatabaseCall): Span {
 
   if (call.batchSize !== undefined && call.batchSize > 1) {
     attributes["db.operation.batch.size"] = call.batchSize;
+  }
+
+  if (call.poolRole) {
+    attributes["db.pool.role"] = call.poolRole;
   }
 
   if (call.server.address) {
@@ -211,7 +298,8 @@ export function endDatabaseClientSpan(
 }
 
 /*
- * Run a promise-returning call inside a span when one is due. The caller
+ * Run a promise-returning call inside a span when one is due, and emit
+ * datastore operation metrics whenever metrics export is enabled. The caller
  * gets a promise that settles as the call's did, so an error it never
  * handles is still reported as unhandled.
  */
@@ -219,7 +307,10 @@ export function traceDatabaseCall<T>(
   describe: () => DatabaseCall,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (!isTracingDatabaseCalls()) {
+  const shouldTrace: boolean = isTracingDatabaseCalls();
+  const shouldMeasure: boolean = isMeasuringDatabaseCalls();
+
+  if (!shouldTrace && !shouldMeasure) {
     return run();
   }
 
@@ -232,24 +323,43 @@ export function traceDatabaseCall<T>(
     return run();
   }
 
-  const span: Span = startDatabaseClientSpan(call);
+  const startNs: bigint = shouldMeasure ? process.hrtime.bigint() : BigInt(0);
+  const span: Span | null = shouldTrace ? startDatabaseClientSpan(call) : null;
+
+  const finish: (error?: unknown) => void = (error?: unknown): void => {
+    if (span) {
+      endDatabaseClientSpan(span, call.system, error);
+    }
+
+    if (shouldMeasure) {
+      const durationMs: number =
+        Number(process.hrtime.bigint() - startNs) / 1e6;
+      recordDatabaseCallMetrics({
+        system: call.system,
+        operation: call.operation,
+        poolRole: call.poolRole,
+        durationMs,
+        error,
+      });
+    }
+  };
 
   let result: Promise<T>;
 
   try {
     result = run();
   } catch (error) {
-    endDatabaseClientSpan(span, call.system, error);
+    finish(error);
     throw error;
   }
 
   return Promise.resolve(result).then(
     (value: T) => {
-      endDatabaseClientSpan(span, call.system);
+      finish();
       return value;
     },
     (error: unknown) => {
-      endDatabaseClientSpan(span, call.system, error);
+      finish(error);
       throw error;
     },
   );
@@ -274,11 +384,11 @@ export function formatQueryText(text: string): string {
  * A statement's operation ("SELECT", "INSERT", "START TRANSACTION") and the
  * table it reads or writes, for the span's name. Read with a single pass of
  * index arithmetic over at most MAX_SUMMARY_SCAN_LENGTH characters - never a
- * regular expression, since statements can be megabytes long (AGENTS.md,
- * "Megabyte-long values"). Strings, quoted identifiers, comments and
- * parenthesised subqueries are stepped over, so the table is the statement's
- * own: `SELECT (SELECT 1 FROM "A") FROM "B"` reads B. Anything it cannot read
- * is null, never an error.
+ * regular expression, since statements can be megabytes long
+ * (Docs/notifications/README.md, "Megabyte-long values"). Strings, quoted
+ * identifiers, comments and parenthesised subqueries are stepped over, so the
+ * table is the statement's own: `SELECT (SELECT 1 FROM "A") FROM "B"` reads B.
+ * Anything it cannot read is null, never an error.
  */
 export function summarizeStatement(text: string): StatementSummary {
   if (typeof text !== "string" || text.length === 0) {
@@ -303,6 +413,23 @@ export function summarizeStatement(text: string): StatementSummary {
     if (secondWord && secondWord.toUpperCase() === "TRANSACTION") {
       operation = "START TRANSACTION";
     }
+  } else if (operation === "WITH") {
+    /*
+     * A common table expression (`WITH cte AS (...) SELECT/INSERT/UPDATE/DELETE ...`)
+     * puts the real operation and target table after the CTE definitions.
+     * Every CTE body is parenthesized, so the first top-level DML keyword
+     * gives the main statement's operation.
+     */
+    const mainOperation: string | null = scanner.findFirstTopLevelKeyword([
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "DELETE",
+      "MERGE",
+    ]);
+    if (mainOperation) {
+      operation = mainOperation;
+    }
   }
 
   let collection: string | null = null;
@@ -311,7 +438,7 @@ export function summarizeStatement(text: string): StatementSummary {
     collection = scanner.findTopLevelKeyword("FROM")
       ? scanner.readIdentifier()
       : null;
-  } else if (operation === "INSERT") {
+  } else if (operation === "INSERT" || operation === "MERGE") {
     collection = scanner.findTopLevelKeyword("INTO")
       ? scanner.readIdentifier()
       : null;
@@ -567,6 +694,57 @@ class StatementScanner {
     }
 
     return this.position > start ? this.text.slice(start, this.position) : null;
+  }
+
+  /*
+   * Move just past the first occurrence of any keyword in `keywords` that is a
+   * word of the statement itself (not inside a string, quoted identifier,
+   * comment or parentheses). Returns the matched keyword (upper-case), or null.
+   */
+  public findFirstTopLevelKeyword(
+    keywords: ReadonlyArray<string>,
+  ): string | null {
+    let depth: number = 0;
+
+    while (this.position < this.end) {
+      const character: number = this.text.charCodeAt(this.position);
+
+      if (
+        character === SINGLE_QUOTE ||
+        character === DOUBLE_QUOTE ||
+        character === BACKTICK
+      ) {
+        this.skipQuoted(character);
+      } else if (this.skipComment()) {
+        continue;
+      } else if (character === OPEN_PARENTHESIS) {
+        depth++;
+        this.position++;
+      } else if (character === CLOSE_PARENTHESIS) {
+        depth = Math.max(0, depth - 1);
+        this.position++;
+      } else if (isIdentifierCharacter(character)) {
+        const start: number = this.position;
+        while (
+          this.position < this.end &&
+          isIdentifierCharacter(this.text.charCodeAt(this.position))
+        ) {
+          this.position++;
+        }
+        if (depth === 0) {
+          const word: string = this.text
+            .slice(start, this.position)
+            .toUpperCase();
+          if (keywords.includes(word)) {
+            return word;
+          }
+        }
+      } else {
+        this.position++;
+      }
+    }
+
+    return null;
   }
 
   /*

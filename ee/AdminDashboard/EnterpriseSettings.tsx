@@ -27,12 +27,16 @@ type SettingsArea = Pick<
   AdminDashboardEnterprisePlugins,
   | "SettingsPages"
   | "SettingsSideMenuItems"
+  | "SettingsAuthSideMenuItems"
   | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems"
 >;
 
 type SettingsSideMenuItemsKey =
   | "SettingsSideMenuItems"
-  | "SettingsNotificationSideMenuItems";
+  | "SettingsAuthSideMenuItems"
+  | "SettingsNotificationSideMenuItems"
+  | "SettingsServerSideMenuItems";
 
 export const ENTERPRISE_SETTINGS_AREAS: ReadonlyArray<SettingsArea> = [
   LicensePlugins,
@@ -75,7 +79,17 @@ export const EnterpriseSettingsSideMenuItems: FunctionComponent =
     return renderSideMenuItems("SettingsSideMenuItems");
   };
 
+export const EnterpriseSettingsAuthSideMenuItems: FunctionComponent =
+  (): ReactElement => {
+    return renderSideMenuItems("SettingsAuthSideMenuItems");
+  };
+
 export const EnterpriseSettingsNotificationSideMenuItems: FunctionComponent =
   (): ReactElement => {
     return renderSideMenuItems("SettingsNotificationSideMenuItems");
+  };
+
+export const EnterpriseSettingsServerSideMenuItems: FunctionComponent =
+  (): ReactElement => {
+    return renderSideMenuItems("SettingsServerSideMenuItems");
   };

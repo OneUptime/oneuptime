@@ -8,7 +8,11 @@ import {
   readPage,
   scanMarkdown,
 } from "./DocsContentSupport";
-import { dashboardLocale, isDashboardLabel } from "./DocsDashboardLabels";
+import {
+  dashboardLocale,
+  isDashboardLabel,
+  readAsTheDocsWriteIt,
+} from "./DocsDashboardLabels";
 import {
   CARD_LINE,
   anchorProblems,
@@ -26,11 +30,13 @@ import {
   toLatinDigits,
 } from "./DocsTranslationChecks";
 import Form from "Common/Models/DatabaseModels/Form";
+import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import MonitorLabelRule from "Common/Models/DatabaseModels/MonitorLabelRule";
 import ProjectSmtpConfig from "Common/Models/DatabaseModels/ProjectSmtpConfig";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import { PermissionHelper } from "Common/Types/Permission";
+import { isRightToLeftLanguage } from "Common/Types/ReadingDirection";
 import {
   DEFAULT_LANGUAGE,
   createTranslator,
@@ -46,9 +52,12 @@ import {
   OWNER_RULE_ADDS_NOTHING_MESSAGE,
 } from "Common/Utils/Rules/RuleAction";
 import { describe, expect, it } from "@jest/globals";
+import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
+import ComponentMetadata from "Common/Types/Workflow/Component";
 import fs from "fs";
 import path from "path";
 import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
+import { drawnStepName } from "./DocsWorkflowStepNames";
 
 /*
  * Docs overhaul task 14: Label and Owner Rules, Import and Export Label
@@ -72,7 +81,8 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *     one bold span ("Monitors → Settings → Label Rules") is drawn segment
  *     by segment, in one span or one span a segment, joined by the English
  *     arrow or by ">" (Persian writes ">", which right-to-left text mirrors;
- *     "→" it would not).
+ *     "→" it would not, so in one span Persian writes "←" beside a Persian
+ *     segment, #7611).
  *   - The Admin Dashboard, where a self-hosted installation sets its own
  *     mail server: its top bar, side menu and Email page cards use keys of
  *     their own, and its form fields are looked up whole in its locale
@@ -173,13 +183,15 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Edit Form Domain",
     "Delete Form Domain",
     "Read Form Domain",
+    /*
+     * The permissions that may create each target, which setting up a form
+     * for it also takes (#10760, #10943), as the role pickers name them.
+     */
+    "Create Incident",
+    "Create Alert",
+    "Create Scheduled Maintenance",
     // The group the generated Permission Reference heads them with.
     "Form",
-    // Workflow components, which the workflow builder names in English.
-    "On Create Form",
-    "On Update Form",
-    "On Create Incident",
-    "On Create Scheduled Maintenance Event",
     // The questions an upgraded incident form got, stored with these labels.
     "Your Name",
     "Your Email",
@@ -211,12 +223,17 @@ const MODEL_CREATE_BUTTONS: Record<string, Array<string>> = {
 
 const CREATE_PREFIX: string = "Create ";
 
-// Workflow components a model gets, named after it.
+/*
+ * Workflow components a model gets, named after it: the builder draws each
+ * as the sentence it was built from, in the reader's words (#8642), and the
+ * page names it so (drawnStepName, #8708).
+ */
 const WORKFLOW_COMPONENTS: Array<string> = [
   "On Create Form",
   "On Update Form",
   "On Create Incident",
-  "On Create Scheduled Maintenance Event",
+  "On Create Alert",
+  "On Create Maintenance Event",
 ];
 
 // Labels a form's default questions are stored with (FormField.ts).
@@ -369,7 +386,7 @@ const PROSE: Record<string, Array<string>> = {
   [FORMS]: [
     // What a submission creates, said in the lead's own sentence.
     "incident",
-    "scheduled maintenance event",
+    "maintenance event",
   ],
   [SMTP]: [
     // The authentication methods, said in the lead's list.
@@ -409,6 +426,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Grant the least privilege.",
     "Monitor usage.",
     "Store secrets securely.",
+    // The paragraph on managing SMTP configs with Terraform (#7737).
+    "Terraform.",
   ],
   [FORMS]: [
     "A product of its own",
@@ -425,15 +444,21 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A plan that includes forms.",
     "Permission to create forms.",
     "For an incident form, a severity.",
+    "For an alert form, a severity.",
+    "Setting up a form takes permission to create what it creates.",
   ],
 };
 
 /*
- * Bold leads that read the same in every language: a symbol, and a
- * protocol's name. Every other lead and prose word is the page's own
+ * Bold leads that read the same in every language: a symbol, a protocol's
+ * name and a tool's. Every other lead and prose word is the page's own
  * English, which a translation translates.
  */
-const LEADS_THE_SAME_IN_EVERY_LANGUAGE: Array<string> = ["⋯", "OAuth 2.0"];
+const LEADS_THE_SAME_IN_EVERY_LANGUAGE: Array<string> = [
+  "⋯",
+  "OAuth 2.0",
+  "Terraform.",
+];
 
 /*
  * What the server answers in English, whatever the reader's language, which
@@ -450,12 +475,17 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
     `| ${CREATOR_TEAM_OWNER_RULE_ADDS_NOTHING_MESSAGE} |`,
   ],
   [SMTP]: [
-    ':::details "Cannot send email. Please check your SMTP config."',
-    ':::details "Cannot send email with OAuth authentication"',
-    ':::details "Microsoft Graph send failed"',
+    ':::details "The SMTP server did not take the test email."',
+    ':::details "The OAuth sign-in to the mail server failed, so the test email was not sent."',
+    ':::details "Microsoft Graph did not take the test email."',
     ':::details "SMTP server host … could not be reached"',
   ],
-  [FORMS]: ['"You can upload files only to a project you are a member of."'],
+  [FORMS]: [
+    '"You can upload files only to a project you are a member of."',
+    '"Only people who may create incidents can set up a form that creates them."',
+    '"Only people who may create alerts can set up a form that creates them."',
+    '"Only people who may create maintenance events can set up a form that creates them."',
+  ],
 };
 
 /*
@@ -605,15 +635,20 @@ function adminLabel(language: string, english: string): string {
   return typeof value === "string" && value.trim() ? value : english;
 }
 
-// The Dashboard's own translator, as it runs in this language.
+/*
+ * The Dashboard's own translator, as it runs in this language, what it
+ * draws read as the page writes it (asTheDocsWriteIt).
+ */
 function dashboardTranslator(language: string): Translator {
   const locale: Record<string, unknown> = dashboardLocale(language);
 
-  return createTranslator((text: string): string | undefined => {
-    const value: unknown = locale[text];
+  return readAsTheDocsWriteIt(
+    createTranslator((text: string): string | undefined => {
+      const value: unknown = locale[text];
 
-    return typeof value === "string" ? value : undefined;
-  }, language);
+      return typeof value === "string" ? value : undefined;
+    }, language),
+  );
 }
 
 /*
@@ -702,15 +737,21 @@ function drawnSegments(
 
 /*
  * A path drawn in a translation: its segments in order, in one bold span or
- * one span a segment, joined by "→" or ">".
+ * one span a segment, joined by "→" or ">", and in a language read from the
+ * right by "←" as well, which a Persian page writes beside a Persian
+ * segment (#7611).
  */
-function pathPattern(segments: Array<string>): RegExp {
+function pathPattern(language: string, segments: Array<string>): RegExp {
+  const arrow: string = isRightToLeftLanguage(language)
+    ? "(?:→|←|>)"
+    : "(?:→|>)";
+
   return new RegExp(
     `\\*\\*${segments
       .map((segment: string): string => {
         return escapeRegExp(segment);
       })
-      .join("(?:\\*\\* | )(?:→|>)(?: \\*\\*| )")}\\*\\*`,
+      .join(`(?:\\*\\* | )${arrow}(?: \\*\\*| )`)}\\*\\*`,
   );
 }
 
@@ -930,7 +971,6 @@ describe("the lists this test keeps", () => {
             PLANS.includes(name) ||
             isPermissionTitleKeptInEnglish(name) ||
             name === "Form" ||
-            WORKFLOW_COMPONENTS.includes(name) ||
             STORED_QUESTION_LABELS.includes(name) ||
             LEGACY_NAMES.includes(name) ||
             OPTION_VALUES.includes(name) ||
@@ -991,16 +1031,28 @@ describe("the lists this test keeps", () => {
      * builder names them: after the model's singular name
      * (Common/Types/Workflow/Components/BaseModel.ts). The page named the
      * maintenance trigger "On Create Scheduled Maintenance", which the
-     * builder has never listed: it is "... Scheduled Maintenance Event".
+     * builder has never listed: it is "... Maintenance Event".
      */
-    const builder: string = fs.readFileSync(
-      path.join(PACKAGES_DIR, "Common/Types/Workflow/Components/BaseModel.ts"),
-      "utf8",
-    );
+    // Asked of the builder itself: a step's title is filled in from a template.
+    for (const created of [
+      new Incident(),
+      new Alert(),
+      new ScheduledMaintenance(),
+    ]) {
+      expect(
+        BaseModelComponent.getComponents(created).map(
+          (component: ComponentMetadata): string => {
+            return component.title;
+          },
+        ),
+      ).toContain(`On Create ${created.singularName}`);
+    }
 
-    expect(builder).toContain("title: `On Create ${model.singularName}`,");
-
-    for (const created of [new Incident(), new ScheduledMaintenance()]) {
+    for (const created of [
+      new Incident(),
+      new Alert(),
+      new ScheduledMaintenance(),
+    ]) {
       expect(created.enableWorkflowOn).toEqual(
         expect.objectContaining({ create: true }),
       );
@@ -1013,10 +1065,11 @@ describe("the lists this test keeps", () => {
       `On Create ${form.singularName}`,
       `On Update ${form.singularName}`,
       `On Create ${new Incident().singularName}`,
+      `On Create ${new Alert().singularName}`,
       `On Create ${new ScheduledMaintenance().singularName}`,
     ]);
 
-    // Every language names them as the builder does, in English, in bold.
+    // Every language names them as its builder draws them, in bold.
     for (const lang of SUPPORTED_DOCS_LANGUAGE_CODES) {
       const spans: Array<string> = boldSpans(readPage(lang, FORMS));
 
@@ -1024,8 +1077,16 @@ describe("the lists this test keeps", () => {
         expect({ lang, component, named: true }).toEqual({
           lang,
           component,
-          named: spans.includes(component),
+          named: spans.includes(drawnStepName(lang, component)),
         });
+
+        if (drawnStepName(lang, component) !== component) {
+          expect({ lang, component, english: false }).toEqual({
+            lang,
+            component,
+            english: spans.includes(component),
+          });
+        }
       }
 
       expect({ lang, stale: false }).toEqual({
@@ -1156,6 +1217,7 @@ describe("the lists this test keeps", () => {
         ...notDashboardLabels(page),
         ...listed(KEPT_IN_ENGLISH, page),
         ...listed(PROSE_LEADS, page),
+        ...(page === FORMS ? WORKFLOW_COMPONENTS : []),
       ];
       const unlisted: Array<string> = boldLabels(englishPage(page)).filter(
         (span: string): boolean => {
@@ -1416,7 +1478,7 @@ describe.each(LANGUAGES)("%s translation", (language: string) => {
           return drawnSegments(language, entry.page, english);
         })
         .filter((segments: Array<string>): boolean => {
-          return !pathPattern(segments).test(translated);
+          return !pathPattern(language, segments).test(translated);
         })
         .map((segments: Array<string>): string => {
           return segments.join(" > ");
@@ -1532,20 +1594,29 @@ describe.each(LANGUAGES)("%s translation", (language: string) => {
  */
 describe("the helpers, on these pages' shapes", () => {
   it("draw a path in one span or a span a segment, joined by → or >", () => {
-    const pattern: RegExp = pathPattern(["Überwachung", "Einstellungen"]);
+    const pattern: RegExp = pathPattern("de", ["Überwachung", "Einstellungen"]);
 
     expect(pattern.test("**Überwachung → Einstellungen**")).toBe(true);
     expect(pattern.test("**Überwachung** > **Einstellungen**")).toBe(true);
     expect(pattern.test("**Überwachung** → **Einstellungen**")).toBe(true);
     expect(pattern.test("**Einstellungen → Überwachung**")).toBe(false);
     expect(pattern.test("**Überwachung**, **Einstellungen**")).toBe(false);
+    // A page read from the left writes no "←" (#7611).
+    expect(pattern.test("**Überwachung ← Einstellungen**")).toBe(false);
+
+    // A Persian page writes "←" beside a Persian segment, or ">".
+    const persian: RegExp = pathPattern("fa", ["مانیتورها", "تنظیمات"]);
+
+    expect(persian.test("**مانیتورها ← تنظیمات**")).toBe(true);
+    expect(persian.test("**مانیتورها** > **تنظیمات**")).toBe(true);
+    expect(persian.test("**تنظیمات ← مانیتورها**")).toBe(false);
   });
 
   it("draw a table's create button from the template where the phrase has no wording, and a plain button as its locale has it", () => {
     // Italian has no wording for "Create SMTP Config": the template is filled.
     expect(dashboardLocale("it")["Create SMTP Config"]).toBeUndefined();
     expect(drawnLabel("it", SMTP, "Create SMTP Config")).toBe(
-      "Crea: SMTP Configurazione",
+      "Crea: Configurazione SMTP",
     );
     // A whole phrase the locale words is taken as it is.
     expect(drawnLabel("de", FORMS, "Create Form")).toBe("Formular erstellen");
@@ -1585,7 +1656,8 @@ describe("the helpers, on these pages' shapes", () => {
 
     expect(pluralButton("en", button)).toBe("Import 2 rules");
     expect(pluralButton("ja", button)).toBe("2 件のルールをインポート");
-    expect(toLatinDigits(pluralButton("fa", button))).toBe("Import 2 rules");
+    expect(pluralButton("fa", button)).toBe("وارد کردن ۲ قاعده");
+    expect(toLatinDigits(pluralButton("fa", button))).toBe("وارد کردن 2 قاعده");
   });
 
   it("name a rule that only inherits in the creator's language, and in English where the sentence is", () => {

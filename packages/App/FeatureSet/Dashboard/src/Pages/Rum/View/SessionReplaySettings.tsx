@@ -9,6 +9,9 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { translationKey } from "Common/Types/Translator";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
+import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { Green, Red, Yellow } from "Common/Types/BrandColors";
@@ -35,7 +38,7 @@ import {
 } from "../../../Components/SessionReplay/SessionReplayPolicyChoices";
 import {
   formatSessionReplayRetention,
-  SESSION_REPLAY_RETENTION_OPTIONS,
+  getSessionReplayRetentionOptions,
 } from "../../../Components/SessionReplay/SessionReplayRetention";
 import useSessionReplayHealth, {
   SESSION_REPLAY_HEALTH_POLL_SLOW_MS,
@@ -49,7 +52,12 @@ import React, {
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatMilliseconds } from "../../../Utils/Milliseconds";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * THE settings page for one application's session replay.
@@ -70,7 +78,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
  * switch is on unless someone turned it off (Project.isSessionReplayAllowed
  * defaults to true), and when it is off the health card says "Session replay
  * is switched off for this project" with a "Turn it on" action - the
- * disabled-project diagnosis in Common/Utils/Rum/SessionReplayHealth.ts. A
+ * disabled-project diagnosis in Common/Utils/SessionReplay/SessionReplayHealth.ts. A
  * blue "Recording must also be allowed for the project" banner used to sit
  * here on every visit, saying so in the case nothing was wrong.
  *
@@ -81,6 +89,37 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /* The in-page anchor the privacy summary's "Change" links jump to. */
 export const REPLAY_POLICY_ANCHOR_ID: string = "replay-policy";
+
+/*
+ * Which pages are recorded (#7502) and which event properties stay
+ * readable (#7501): privacy settings most applications never touch, so
+ * they wait folded at the end of the Masking step, the line naming them
+ * and what each is set to.
+ */
+const pageAndPropertyRules: FormFieldCollapsibleSection<RumApplication> =
+  getAdvancedFormSection<RumApplication>();
+
+/*
+ * Their names, here and in the server's refusals alike
+ * (SessionReplayPolicyValidation): a refusal names the setting the person
+ * sees on this page.
+ */
+export const SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE: string = translationKey(
+  "Record only these pages",
+);
+export const SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE: string = translationKey(
+  "Never record these pages",
+);
+export const SESSION_REPLAY_READABLE_EVENT_PROPERTIES_TITLE: string =
+  translationKey("Readable event properties");
+
+/*
+ * What the read view's helpers say without a translator: English, word for
+ * word, as a test reads them. The page hands its reader's translator in.
+ */
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE, {
+  drawsOnPage: true,
+});
 
 /*
  * settings-setup-4: the pill used to say "On" from the application's own
@@ -153,7 +192,8 @@ export function EffectiveRecordingStatePill(props: {
 
 function Chips(props: {
   values: Array<string> | undefined;
-  emptyCopy: string;
+  // Already in the reader's language.
+  emptyCopy: string | undefined;
 }): ReactElement {
   const values: Array<string> = (props.values ?? []).filter(
     (value: string): boolean => {
@@ -181,8 +221,14 @@ function Chips(props: {
   );
 }
 
-function describeBudgetMs(value: number | undefined): string {
-  return value && value > 0 ? `${value} ms` : "Off";
+// A performance budget, in the reader's language: "4000 ms", or "Off".
+function describeBudgetMs(
+  value: number | undefined,
+  translator: Translator,
+): string {
+  return value && value > 0
+    ? formatMilliseconds(translator, value)
+    : translator.translateText("Off") || "Off";
 }
 
 export const SAME_ORIGIN_TRACE_PROPAGATION_TITLE: string =
@@ -191,13 +237,21 @@ export const SAME_ORIGIN_TRACE_PROPAGATION_TITLE: string =
 /*
  * The column is NOT NULL DEFAULT true, and the gate reads anything but an
  * explicit false as on, so an unset value is described as the "on" it is.
+ * In the reader's language when the page hands its translator in.
  */
 export function describeSameOriginTracePropagation(
   value: boolean | null | undefined,
+  translator: Translator = ENGLISH,
 ): string {
+  const translateLine: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
+
   return value === false
-    ? "Off: nothing is added to requests to your own origin"
-    : "On: requests to your own origin carry a traceparent and this session's id";
+    ? translateLine("Off: nothing is added to requests to your own origin")
+    : translateLine(
+        "On: requests to your own origin carry a traceparent and this session's id",
+      );
 }
 
 const RumApplicationSessionReplaySettings: FunctionComponent<
@@ -441,6 +495,39 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
               description:
                 "Store canvas frames too. Costly, and the player shows a notice instead of replaying them.",
             },
+            {
+              field: { sessionReplayRecordOnlyPages: true },
+              title: SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE,
+              stepId: "privacy",
+              fieldType: FormFieldSchemaType.JSON,
+              required: false,
+              placeholder: '["/checkout*", "/cart"]',
+              description:
+                "A JSON array of page paths to record, * for any characters. Empty records every page; any other page is not recorded.",
+              collapsibleSection: pageAndPropertyRules,
+            },
+            {
+              field: { sessionReplayNeverRecordPages: true },
+              title: SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE,
+              stepId: "privacy",
+              fieldType: FormFieldSchemaType.JSON,
+              required: false,
+              placeholder: '["/admin*", "/account*"]',
+              description:
+                "A JSON array of page paths never recorded, even if listed above. Their content and address stay out of every recording.",
+              collapsibleSection: pageAndPropertyRules,
+            },
+            {
+              field: { sessionReplayReadableEventProperties: true },
+              title: SESSION_REPLAY_READABLE_EVENT_PROPERTIES_TITLE,
+              stepId: "privacy",
+              fieldType: FormFieldSchemaType.JSON,
+              required: false,
+              placeholder: '["plan", "step"]',
+              description:
+                "Event property keys whose short values your code chooses, kept readable under Mask all text. Any other value stays masked.",
+              collapsibleSection: pageAndPropertyRules,
+            },
 
             {
               field: { sessionReplayLcpBudgetMs: true },
@@ -500,7 +587,7 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
               title: "Retention",
               stepId: "limits",
               fieldType: FormFieldSchemaType.Dropdown,
-              dropdownOptions: SESSION_REPLAY_RETENTION_OPTIONS,
+              dropdownOptions: getSessionReplayRetentionOptions(translator),
               required: true,
               description:
                 "How long recordings and their session rows are kept, 7 days by default. A session's logs, spans and exceptions follow the telemetry retention.",
@@ -553,11 +640,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                        * The words Edit Policy's choices use, in the reader's
                        * language like those choices.
                        */}
-                      {translator.translateText(
-                        labelEnum(
-                          CAPTURE_TRIGGER_LABELS,
-                          item.sessionReplayCaptureTrigger ?? "",
-                        ),
+                      {labelEnum(
+                        CAPTURE_TRIGGER_LABELS,
+                        item.sessionReplayCaptureTrigger ?? "",
+                        translator,
                       )}
                     </span>
                   );
@@ -625,7 +711,9 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                   return (
                     <Chips
                       values={item.sessionReplayIgnoreErrorPatterns}
-                      emptyCopy="None: every uncaught error can trigger an upload"
+                      emptyCopy={translator.translateText(
+                        "None: every uncaught error can trigger an upload",
+                      )}
                     />
                   );
                 },
@@ -674,11 +762,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                 getElement: (item: RumApplication): ReactElement => {
                   return (
                     <span className="text-sm text-gray-900">
-                      {translator.translateText(
-                        labelEnum(
-                          CONSENT_MODE_LABELS,
-                          item.sessionReplayConsentMode ?? "",
-                        ),
+                      {labelEnum(
+                        CONSENT_MODE_LABELS,
+                        item.sessionReplayConsentMode ?? "",
+                        translator,
                       )}
                     </span>
                   );
@@ -692,7 +779,9 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                   return (
                     <Chips
                       values={item.sessionReplayMaskSelectors}
-                      emptyCopy="None beyond the masking mode"
+                      emptyCopy={translator.translateText(
+                        "None beyond the masking mode",
+                      )}
                     />
                   );
                 },
@@ -705,7 +794,52 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                   return (
                     <Chips
                       values={item.sessionReplayBlockSelectors}
-                      emptyCopy="None: every element is recorded (subject to masking)"
+                      emptyCopy={translator.translateText(
+                        "None: every element is recorded (subject to masking)",
+                      )}
+                    />
+                  );
+                },
+              },
+              {
+                field: { sessionReplayRecordOnlyPages: true },
+                title: SESSION_REPLAY_RECORD_ONLY_PAGES_TITLE,
+                fieldType: FieldType.Element,
+                getElement: (item: RumApplication): ReactElement => {
+                  return (
+                    <Chips
+                      values={item.sessionReplayRecordOnlyPages}
+                      emptyCopy={translator.translateText("Every page")}
+                    />
+                  );
+                },
+              },
+              {
+                field: { sessionReplayNeverRecordPages: true },
+                title: SESSION_REPLAY_NEVER_RECORD_PAGES_TITLE,
+                fieldType: FieldType.Element,
+                getElement: (item: RumApplication): ReactElement => {
+                  return (
+                    <Chips
+                      values={item.sessionReplayNeverRecordPages}
+                      emptyCopy={translator.translateText(
+                        "None: no page is kept out",
+                      )}
+                    />
+                  );
+                },
+              },
+              {
+                field: { sessionReplayReadableEventProperties: true },
+                title: SESSION_REPLAY_READABLE_EVENT_PROPERTIES_TITLE,
+                fieldType: FieldType.Element,
+                getElement: (item: RumApplication): ReactElement => {
+                  return (
+                    <Chips
+                      values={item.sessionReplayReadableEventProperties}
+                      emptyCopy={translator.translateText(
+                        "None: under Mask all text, every event property value is masked",
+                      )}
                     />
                   );
                 },
@@ -732,7 +866,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                 getElement: (item: RumApplication): ReactElement => {
                   return (
                     <span className="text-sm text-gray-900">
-                      {describeBudgetMs(item.sessionReplayLcpBudgetMs)}
+                      {describeBudgetMs(
+                        item.sessionReplayLcpBudgetMs,
+                        translator,
+                      )}
                     </span>
                   );
                 },
@@ -744,7 +881,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                 getElement: (item: RumApplication): ReactElement => {
                   return (
                     <span className="text-sm text-gray-900">
-                      {describeBudgetMs(item.sessionReplayLongTaskBudgetMs)}
+                      {describeBudgetMs(
+                        item.sessionReplayLongTaskBudgetMs,
+                        translator,
+                      )}
                     </span>
                   );
                 },
@@ -756,7 +896,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                 getElement: (item: RumApplication): ReactElement => {
                   return (
                     <span className="text-sm text-gray-900">
-                      {describeBudgetMs(item.sessionReplaySlowRequestBudgetMs)}
+                      {describeBudgetMs(
+                        item.sessionReplaySlowRequestBudgetMs,
+                        translator,
+                      )}
                     </span>
                   );
                 },
@@ -770,6 +913,7 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                     <span className="text-sm text-gray-900">
                       {describeSameOriginTracePropagation(
                         item.sessionReplaySameOriginTracePropagation,
+                        translator,
                       )}
                     </span>
                   );
@@ -783,7 +927,9 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                   return (
                     <Chips
                       values={item.sessionReplayTracePropagationOrigins}
-                      emptyCopy="None: no cross-origin request gets a traceparent"
+                      emptyCopy={translator.translateText(
+                        "None: no cross-origin request gets a traceparent",
+                      )}
                     />
                   );
                 },
@@ -798,7 +944,7 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
 
                   return (
                     <span className="text-sm text-gray-900">
-                      {formatSessionReplayRetention(days)}
+                      {formatSessionReplayRetention(days, translator)}
                     </span>
                   );
                 },
@@ -814,7 +960,9 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                   return (
                     <span className="text-sm text-gray-900">
                       {gb && gb > 0
-                        ? `${gb} GB`
+                        ? translator.translateTemplate("{{gigabytes}} GB", {
+                            gigabytes: gb,
+                          })
                         : translator.translateText("No ceiling (0 or blank)")}
                     </span>
                   );
@@ -838,6 +986,10 @@ const RumApplicationSessionReplaySettings: FunctionComponent<
                 retentionInDays: application.sessionReplayRetentionInDays,
                 maskSelectors: application.sessionReplayMaskSelectors,
                 blockSelectors: application.sessionReplayBlockSelectors,
+                recordOnlyPages: application.sessionReplayRecordOnlyPages,
+                neverRecordPages: application.sessionReplayNeverRecordPages,
+                readableEventProperties:
+                  application.sessionReplayReadableEventProperties,
                 recordCanvas: application.sessionReplayRecordCanvas,
                 sameOriginTracePropagation:
                   application.sessionReplaySameOriginTracePropagation,

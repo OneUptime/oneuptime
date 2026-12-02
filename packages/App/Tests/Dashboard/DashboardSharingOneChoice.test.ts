@@ -12,6 +12,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * Who can view a dashboard is one choice, on its Sharing page: only people
@@ -49,24 +50,7 @@ const PUBLIC_DASHBOARD_SRC: string = path.join(
 const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Source with comments dropped and whitespace collapsed.
 function readSource(file: string): string {
@@ -308,7 +292,7 @@ describe("the dashboard's menu, breadcrumbs and ⋯ menu", () => {
 
     const basic: string = menu.slice(
       menu.indexOf('<SideMenuSection title="Basic">'),
-      menu.indexOf('<SideMenuSection title="Owners">'),
+      menu.indexOf('<SideMenuSection title="Public Link"'),
     );
 
     const titles: Array<string> = Array.from(
@@ -389,9 +373,13 @@ describe("translations", () => {
 
   const english: Record<string, unknown> = readLocale("en");
 
-  // Words some languages write as English does ("Password" in Italian).
+  /*
+   * Words some languages write as English does: "Password" in Italian, and
+   * "Single Sign-On" in German, Italian and Dutch.
+   */
   const SAME_AS_ENGLISH_SOMEWHERE: Array<string> = [
     DashboardSharingCopy.passwordFieldTitle,
+    DashboardSharingCopy.singleSignOn,
   ];
 
   test("the strings are all there to check", () => {

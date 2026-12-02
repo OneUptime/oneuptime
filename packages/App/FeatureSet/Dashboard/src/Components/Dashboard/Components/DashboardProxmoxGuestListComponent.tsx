@@ -3,6 +3,7 @@ import DashboardProxmoxGuestListComponent from "Common/Types/Dashboard/Dashboard
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -26,6 +27,8 @@ import {
   translateTemplate,
   translateText,
 } from "Common/UI/Utils/TranslateTemplate";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardProxmoxGuestListComponent;
@@ -145,11 +148,7 @@ function getGuestStatus(r: ProxmoxResource): {
 }
 
 function getGuestDisplayName(r: ProxmoxResource): string {
-  return (
-    (r.name as string) ||
-    (r.externalId as string) ||
-    (translateText("Unnamed") as string)
-  );
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
 function renderGuestRow(r: ProxmoxResource): ReactElement {
@@ -157,7 +156,7 @@ function renderGuestRow(r: ProxmoxResource): ReactElement {
   const name: string = getGuestDisplayName(r);
   const status: { text: string; dot: string; textColor: string } =
     getGuestStatus(r);
-  const clusterName: string = (r.proxmoxCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.proxmoxCluster?.name as string;
   const route: Route | undefined = getGuestRoute(r);
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -177,12 +176,21 @@ function renderGuestRow(r: ProxmoxResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
       <td className="px-3 py-2 text-xs text-gray-500">
-        {r.vmid !== undefined && r.vmid !== null ? String(r.vmid) : "—"}
+        {r.vmid !== undefined && r.vmid !== null ? (
+          String(r.vmid)
+        ) : (
+          <TableEmptyValue isSmall={true} />
+        )}
       </td>
       <td className="px-3 py-2 text-xs text-gray-500 uppercase">
-        {(r.guestType as string) || "—"}
+        {(r.guestType as string) || <TableEmptyValue isSmall={true} />}
       </td>
       <td className="px-3 py-2">
         <span
@@ -196,12 +204,14 @@ function renderGuestRow(r: ProxmoxResource): ReactElement {
           <span style={{ color: status.textColor }}>{status.text}</span>
         </span>
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {(r.parentNodeName as string) || "—"}
-      </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {clusterName}
-      </td>
+      <ResourceListNameCell
+        name={r.parentNodeName as string}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
+      <ResourceListNameCell
+        name={clusterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -211,7 +221,7 @@ function buildGuestTile(r: ProxmoxResource): HoneycombTile {
   const name: string = getGuestDisplayName(r);
   const status: { text: string; dot: string; textColor: string } =
     getGuestStatus(r);
-  const clusterName: string = (r.proxmoxCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.proxmoxCluster?.name as string;
 
   return {
     id: id || name,
@@ -223,10 +233,13 @@ function buildGuestTile(r: ProxmoxResource): HoneycombTile {
       details: [
         {
           label: "VMID",
-          value: r.vmid !== undefined && r.vmid !== null ? String(r.vmid) : "—",
+          value:
+            r.vmid !== undefined && r.vmid !== null
+              ? String(r.vmid)
+              : undefined,
         },
-        { label: "Type", value: (r.guestType as string) || "—" },
-        { label: "Node", value: (r.parentNodeName as string) || "—" },
+        { label: "Type", value: r.guestType as string },
+        { label: "Node", value: r.parentNodeName as string },
         { label: "Cluster", value: clusterName },
       ],
     },
@@ -268,7 +281,10 @@ const DashboardProxmoxGuestListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="proxmox-resource"
       title={args.title}
-      pluralLabel="guests"
+      countLabel={{
+        one: "{{count}} guest",
+        other: "{{count}} guests",
+      }}
       emptyMessage="No Proxmox guests found"
       emptyIcon={IconProp.Cube}
       columns={COLUMNS}

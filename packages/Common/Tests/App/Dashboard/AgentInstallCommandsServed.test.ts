@@ -35,6 +35,11 @@ import {
   StorageArrayPlatform,
   getStorageArraySetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/Utils/DocumentationMarkdown";
+import {
+  XCP_NG_CONNECT_METHODS,
+  XcpNgConnectMethod,
+  getXcpNgSetupGuide,
+} from "../../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/Utils/DocumentationMarkdown";
 import { getDatabaseAgentSetupGuide } from "../../../../App/FeatureSet/Dashboard/src/Pages/Database/Utils/DocumentationMarkdown";
 import {
   DATABASE_AGENT_ENGINES,
@@ -264,6 +269,21 @@ function everyCommand(oneuptimeUrl: string): Array<Commands> {
           apiKey: KEY,
           hasApiKey: true,
           platform,
+        }),
+      ),
+    );
+  }
+
+  for (const method of keysOf<XcpNgConnectMethod>(XCP_NG_CONNECT_METHODS)) {
+    all.push(
+      guideCommands(
+        `XCP-ng guide (${method})`,
+        oneuptimeUrl,
+        getXcpNgSetupGuide({
+          oneuptimeUrl,
+          apiKey: KEY,
+          hasApiKey: true,
+          method,
         }),
       ),
     );
@@ -821,13 +841,18 @@ describe("the served list covers every agent the Dashboard installs with a scrip
          * image bundle's script is no agent: it carries a release into a
          * network with no internet, on a machine that may have no
          * OneUptime yet, so the docs' Air-Gapped Installation page hands it
-         * out (from OneUptime Cloud), never a Dashboard guide.
+         * out (from OneUptime Cloud), never a Dashboard guide. The Custom
+         * Probe and Self-Hosted Runner install scripts are standalone
+         * self-hosted installers served for docs/CLI setup rather than from
+         * a Dashboard agent setup guide.
          */
         return ![
           InstallScriptName.KubernetesAgent,
           InstallScriptName.DockerAgent,
           InstallScriptName.PodmanAgent,
           InstallScriptName.AirGapped,
+          InstallScriptName.Probe,
+          InstallScriptName.Runner,
         ].includes(entry.name);
       })
         .map((entry: InstallScriptEntry): string => {

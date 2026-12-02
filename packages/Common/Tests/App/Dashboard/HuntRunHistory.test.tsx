@@ -34,6 +34,23 @@ import {
 } from "../../../Types/SecurityEvent/SecurityHunt";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import OneUptimeDate from "../../../Types/Date";
+import { openDropdown } from "../../DropdownPicks";
+
+/*
+ * The rows-per-page picker is the shared Dropdown (#9310): its combobox,
+ * inside the box "pagination-items-on-page-select" names (hidden: a locked
+ * react-select is left out of jsdom's accessibility tree, though its
+ * combobox is still there, disabled).
+ */
+const rowsPerPage: (container?: HTMLElement) => HTMLElement = (
+  container?: HTMLElement,
+): HTMLElement => {
+  return within(
+    within(container || document.body).getByTestId(
+      "pagination-items-on-page-select",
+    ),
+  ).getByRole("combobox", { hidden: true });
+};
 
 /*
  * A HUNT'S RUN HISTORY (HuntRunHistory), beside its page: every scheduled
@@ -108,6 +125,14 @@ beforeEach(() => {
   jest.spyOn(ModelAPI, "getList").mockImplementation((async (
     options: Record<string, unknown>,
   ) => {
+    /*
+     * The panel also reads what Security Events' sources kept of refused
+     * telemetry (#10431): none here, and not a read of the runs.
+     */
+    if (options["modelType"] !== SecurityHuntRun) {
+      return { data: [], count: 0, skip: 0, limit: 1 };
+    }
+
     reads.push(options);
 
     if (readFailure) {
@@ -279,7 +304,8 @@ describe("a hunt's Run History", () => {
       FOUND.windowStartAt!.toISOString(),
       FOUND.windowEndAt!.toISOString(),
     ]);
-    expect(runRow(FOUND)).toHaveTextContent(/Searched .+ to .+/);
+    // The events that arrived then, whenever they happened (#10488).
+    expect(runRow(FOUND)).toHaveTextContent(/Searched what arrived .+ to .+/);
   });
 
   test("writes each moment as every list writes a date: short, and whole under the pointer", async () => {
@@ -374,8 +400,14 @@ describe("a hunt's Run History", () => {
 
     expect(sizes.length).toBeGreaterThan(0);
 
+    /*
+     * The history is a side-over: what is outside it is hidden from the
+     * accessibility tree, and the picker's menu is drawn over the page.
+     */
+    openDropdown(rowsPerPage(sizes[0]!.parentElement!));
+
     await act(async () => {
-      fireEvent.change(sizes[0]!, { target: { value: "25" } });
+      fireEvent.click(screen.getByRole("option", { name: "25", hidden: true }));
     });
 
     await waitFor(() => {

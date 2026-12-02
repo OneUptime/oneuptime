@@ -24,7 +24,7 @@ flowchart TB
 - Vertretungen werden berücksichtigt. Wenn jemand für Sie einspringt, wandert der Termin zu dieser Person (`(covering for <Name>)` wird angehängt) und bleibt in Ihrer Kalender-App derselbe Termin, sodass er an Ort und Stelle aktualisiert statt dupliziert wird. Eine teilweise Vertretung teilt die Schicht in aneinander anschließende Termine.
 - Standardmäßig zwei Tage Rückschau und 90 Tage Vorschau. Sie können das auf 60 Tage zurück und 180 Tage voraus ausweiten; ein Feed, der 5.000 Termine überschreiten würde, wird gekürzt und weist in seiner Kalenderbeschreibung darauf hin.
 - Termine sind als frei markiert (`TRANSP:TRANSPARENT`), ein abonnierter Feed blockiert also nie Ihre Verfügbarkeit, und nichts ist als privat markiert, sodass ein geteilter Teamkalender allen, die ihn sehen, die Titel zeigt.
-- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Profil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Zeitplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
+- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Benutzerprofil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Zeitplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
 
 Feste Zuweisungen — ein Benutzer oder ein Team, das direkt in einer Regel einer Eskalationsrichtlinie steht — haben keinen Anfang und kein Ende und erscheinen in keinem Feed. In OneUptime Cloud folgen Feeds demselben Tarif wie Bereitschaftspläne (Growth); ein Projekt unterhalb dieses Tarifs erhält einen leeren Kalender statt eines Fehlers.
 
@@ -32,9 +32,9 @@ Feste Zuweisungen — ein Benutzer oder ein Team, das direkt in einer Regel eine
 
 | Link | Wer ihn erstellt | Was er enthält | Wo |
 | --- | --- | --- | --- |
-| **Persönlicher Feed** | Jeder Benutzer, einer pro Projekt | Ihre Schichten in allen Plänen des Projekts, plus die Schichten, in denen Sie jemanden vertreten (optional) | **Benutzereinstellungen** > **Kalender** > **Kalender-Feed** |
+| **Persönlicher Feed** | Jeder Benutzer, einer pro Projekt | Ihre Schichten in allen Plänen des Projekts, plus die Schichten, in denen Sie jemanden vertreten (optional) | **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** |
 | **Plan-Feed** | Jeder, der den Plan bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in einem Plan, optional mit Terminen für Abdeckungslücken | Die Seite des Plans, Karte **Diesen Dienstplan abonnieren** |
-| **Projekt-Feed** | Jeder, der Bereitschaftspläne bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in allen Plänen des Projekts, optional mit Terminen für Abdeckungslücken | **Bereitschaftsdienst** > **Kalender-Feeds** |
+| **Projekt-Feed** | Jeder, der Bereitschaftspläne bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in allen Plänen des Projekts, optional mit Terminen für Abdeckungslücken | **Bereitschaft** > **Kalender-Feeds** |
 
 Die Links sehen so aus:
 
@@ -54,7 +54,7 @@ Persönliche Feeds gelten pro Projekt: Ein zweites Projekt bekommt einen zweiten
 :::steps
 ### Ihren Kalender-Feed öffnen
 
-Öffnen Sie **Benutzereinstellungen** > **Kalender** > **Kalender-Feed** in dem Projekt, dessen Schichten Sie möchten. **Kalender** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
+Öffnen Sie **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** in dem Projekt, dessen Schichten Sie möchten. **Profil und Kalender** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
 
 ### Den Link erzeugen
 
@@ -184,7 +184,7 @@ Feed-URLs leiten nie um. Sie antworten mit `200` auf jedem Schema, das OneUptime
 Kalender-Apps liefern keine Alarme aus abonnierten Feeds — Google verwirft sie, Apple entfernt sie standardmäßig, Outlook flacht sie ab —, deshalb sendet OneUptime eigene.
 
 :::steps
-1. Öffnen Sie **Benutzereinstellungen** > **Kalender** > **Kalender-Feed**.
+1. Öffnen Sie **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed**.
 2. Wählen Sie auf der Karte **Vor Schichten erinnern** Vorlaufzeiten: **1 Woche**, **1 Tag**, **1 Stunde**, **15 Min.** oder, mit **Benutzerdefiniert**, einen eigenen Wert zwischen 15 Minuten und 14 Tagen. Sie können mehrere gleichzeitig wählen.
 3. Wählen Sie, wie Erinnerungen Sie erreichen, unter **Bevor meine Bereitschaftsschicht beginnt** in **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft). E-Mail und Push sind standardmäßig an.
 :::
@@ -206,7 +206,7 @@ Auf der Seite eines Plans hat die Karte **Diesen Dienstplan abonnieren** zwei H�
 
 ### Projekt-Feed
 
-**Bereitschaftsdienst** > **Kalender-Feeds** enthält die Karte **Alle Schichten in diesem Projekt (geteilter Link)** — einen geteilten Link über alle Pläne des Projekts — mit denselben Aktionen zum Veröffentlichen, Neuerzeugen und Deaktivieren, und einen Link zu Ihrer persönlichen Feed-Seite.
+**Bereitschaft** > **Kalender-Feeds** enthält die Karte **Alle Schichten in diesem Projekt (geteilter Link)** — einen geteilten Link über alle Pläne des Projekts — mit denselben Aktionen zum Veröffentlichen, Neuerzeugen und Deaktivieren, und einen Link zu Ihrer persönlichen Feed-Seite.
 
 ### Einstellungen geteilter Links
 
@@ -233,7 +233,7 @@ Wenn eine Person ihr letztes Team in einem Projekt verlässt, entfernt OneUptime
 
 ## Planung, nicht Prüfung
 
-Der Feed zeigt die Rotation, **wie sie jetzt eingerichtet ist**, auch für vergangene Tage: Eine nachträglich eingetragene Vertretung schreibt die Vergangenheit im Kalender um. Für tatsächlich geleistete Bereitschaftsstunden, Fairness-Prüfungen und Vergütung verwenden Sie **Bereitschaftsdienst** > **Berichte** > **Bereitschaftszeit des Benutzers**, das aus dem entsteht, was der Pager tatsächlich getan hat. Siehe [Bereitschaftszeit des Benutzers](/docs/on-call/readiness#bereitschaftszeit-des-benutzers).
+Der Feed zeigt die Rotation, **wie sie jetzt eingerichtet ist**, auch für vergangene Tage: Eine nachträglich eingetragene Vertretung schreibt die Vergangenheit im Kalender um. Für tatsächlich geleistete Bereitschaftsstunden, Fairness-Prüfungen und Vergütung verwenden Sie **Bereitschaft** > **Berichte** > **Bereitschaftszeit des Benutzers**, das aus dem entsteht, was der Pager tatsächlich getan hat. Siehe [Bereitschaftszeit des Benutzers](/docs/on-call/readiness#bereitschaftszeit-des-benutzers).
 
 ## Sicherheit
 
@@ -246,7 +246,7 @@ Der Feed zeigt die Rotation, **wie sie jetzt eingerichtet ist**, auch für verga
 Der eigene Nginx von OneUptime hält Feed-Anfragen aus seinen Protokollen heraus:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Ein Token landet also nie neben einer Client-Adresse in einer Protokolldatei; di
 
 ## Konfiguration bei Selbst-Hosting
 
-Nichts muss eingeschaltet werden: Feeds funktionieren auf jeder Installation. Vier Umgebungsvariablen steuern sie, gesetzt in `config.env` bei Docker Compose oder unter `onCallCalendarFeed` in den Helm-Werten (siehe die [Konfigurationsreferenz](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) des Charts):
+Nichts muss eingeschaltet werden: Feeds funktionieren auf jeder Installation. Vier Umgebungsvariablen steuern sie, gesetzt in `config.env` bei Docker Compose oder unter `onCallCalendarFeed` in den Helm-Werten (siehe die [Konfigurationsreferenz](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) des Charts):
 
 | Variable | Helm-Wert | Standard | Wirkung |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Nichts muss eingeschaltet werden: Feeds funktionieren auf jeder Installation. Vi
 Ebenfalls relevant:
 
 - **`HOST` und `HTTP_PROTOCOL`** bilden die Links. Ist `HOST` leer oder `localhost` oder `HTTP_PROTOCOL` gleich `http`, zeigt die Feed-Seite eine Warnung, und die Links funktionieren von außen nicht. Ist `HOST` eine private Adresse — `10.x`, `172.16–31.x`, `192.168.x`, ein Name ohne Punkt wie ein Containername oder ein Name unter `.internal`, `.local`, `.lan` und ähnlichen —, sagt die Seite, dass Google Kalender und Outlook im Web den Link nicht erreichen können; Apps auf einem Computer im selben Netzwerk können es weiterhin.
-- **`TRUSTED_PROXY_HOPS`** bestimmt, welche Adresse die Begrenzung pro Adresse zählt. Der Standard `1` ist für die Standard-Layouts von Docker Compose und Helm richtig; zählen Sie für jeden eigenen Proxy — CDN, WAF oder Load Balancer —, der an `X-Forwarded-For` anhängt, eins hinzu, sonst sieht jeder Kalender-Client wie dieselbe Adresse aus und alle teilen sich ein Budget. Siehe [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in der Chart-Dokumentation.
+- **`TRUSTED_PROXY_HOPS`** bestimmt, welche Adresse die Begrenzung pro Adresse zählt. Der Standard `1` ist für die Standard-Layouts von Docker Compose und Helm richtig; zählen Sie für jeden eigenen Proxy — CDN, WAF oder Load Balancer —, der an `X-Forwarded-For` anhängt, eins hinzu, sonst sieht jeder Kalender-Client wie dieselbe Adresse aus und alle teilen sich ein Budget. Siehe [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) in der Chart-Dokumentation.
 - **Redis** trägt die Caches und die Ratenbegrenzung. Beide degradieren sanft: Ohne Redis werden Feeds weiterhin gerendert, nur langsamer, und die Begrenzung lässt Anfragen durch.
 - Im geteilten Modus des Helm-Charts (`worker.enabled: true`) werden Feeds auf der API-Ebene gerendert; dimensionieren Sie diese Ebene für einen Schwung Kalender-Clients, die zur vollen Stunde abrufen.
 - Die oben gezeigte Ausnahme vom Nginx-Zugriffsprotokoll ist Teil des mitgelieferten `packages/Nginx/default.conf.template`; behalten Sie sie bei, wenn Sie die Vorlage anpassen.
@@ -327,7 +327,7 @@ Diese Apps prüfen TLS auf dem Gerät. Importieren Sie Ihre interne CA in den Ve
 :::
 
 :::details Die Zeiten sind falsch
-Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Zeitplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Profil**). Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, und der Termin weist darauf hin.
+Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Zeitplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Benutzerprofil**). Ein Plan ohne Zeitzone wird in der Zeitzone des Servers berechnet, und der Termin weist darauf hin.
 :::
 
 :::details Der Feed sagt, er wurde gekürzt

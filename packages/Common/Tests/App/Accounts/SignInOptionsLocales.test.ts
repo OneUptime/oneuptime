@@ -18,7 +18,7 @@ import path from "path";
  *    language, as Google's sign-in branding asks;
  *  - "Sign in with password", the single sign-on page's way back, names the
  *    password the way the sign-in form's Password field does;
- *  - a status page's "Log in with SSO" is the title of the page it opens;
+ *  - a status page's "Sign in with SSO" is the title of the page it opens;
  *  - the link wordings they replace are gone, and every key is one a page
  *    reads.
  */
@@ -53,6 +53,7 @@ const LANGUAGES: Array<string> = [
   "zh-TW",
   "hi",
   "fa",
+  "ar",
 ];
 
 // Where a language's label for the password inflects the field's word.
@@ -168,12 +169,14 @@ const ACCOUNTS_KEYS: Array<string> = [
   "common.or",
   "common.continueWithGoogle",
   "login.signInWithSso",
+  // The fold that holds single sign-on, a sign-in link and a passkey (#9023).
+  "login.moreWaysToSignIn",
   "sso.signInWithPassword",
 ];
 
 const STATUS_PAGE_KEYS: Array<string> = [
   "accounts.login.or",
-  "accounts.login.logInWithSso",
+  "accounts.login.signInWithSso",
 ];
 
 describe("The other ways to sign in, in every language", () => {
@@ -404,10 +407,10 @@ describe("The other ways to sign in, in every language", () => {
   });
 
   test.each(LANGUAGES)(
-    "%s: a status page's 'Log in with SSO' is the title of the page it opens",
+    "%s: a status page's 'Sign in with SSO' is the title of the page it opens",
     (language: string) => {
       const locale: Json = statusPage(language);
-      const label: string = text(locale, "accounts.login.logInWithSso");
+      const label: string = text(locale, "accounts.login.signInWithSso");
 
       expect(label).toBe(text(locale, "accounts.sso.title"));
       expect(label).toContain("SSO");
@@ -442,10 +445,31 @@ describe("English Accounts says 'sign in', one way", () => {
   // "Login", "Log in", "log-in", "login to": the word for the action, not "Sign in".
   const OTHER_WORD_FOR_SIGNING_IN: RegExp = /\blog[\s-]?in\b/i;
 
+  /*
+   * Another screen's switch, quoted by its name: the edition badge's
+   * Community comparison, on the sign-in page since #6470, names the
+   * Dashboard's "Require SSO to Sign In" switch, which is not a word of
+   * Accounts' for signing in.
+   */
+  const QUOTED_SWITCHES_OF_OTHER_SCREENS: Array<string> = [
+    '"Require SSO to sign in"',
+  ];
+
+  const withoutQuotedSwitches: (value: string) => string = (
+    value: string,
+  ): string => {
+    return QUOTED_SWITCHES_OF_OTHER_SCREENS.reduce(
+      (text: string, quoted: string): string => {
+        return text.split(quoted).join("");
+      },
+      value,
+    );
+  };
+
   test("no English string calls signing in 'Login' or 'Log in'", () => {
     const offenders: Array<string> = strings(accounts("en"))
       .filter(([, value]: [string, string]): boolean => {
-        return OTHER_WORD_FOR_SIGNING_IN.test(value);
+        return OTHER_WORD_FOR_SIGNING_IN.test(withoutQuotedSwitches(value));
       })
       .map(([key, value]: [string, string]): string => {
         return `${key}: ${value}`;
@@ -461,6 +485,26 @@ describe("English Accounts says 'sign in', one way", () => {
     for (const sample of ["Sign in", "Logging", "blogin", "logins"]) {
       expect(OTHER_WORD_FOR_SIGNING_IN.test(sample)).toBe(false);
     }
+  });
+
+  test("only the quoted switch is set aside, not a login beside it (positive control)", () => {
+    const quoting: string = strings(accounts("en"))
+      .map(([, value]: [string, string]): string => {
+        return value;
+      })
+      .find((value: string): boolean => {
+        return value.includes(QUOTED_SWITCHES_OF_OTHER_SCREENS[0]!);
+      })!;
+
+    expect(quoting).toBeDefined();
+    expect(OTHER_WORD_FOR_SIGNING_IN.test(withoutQuotedSwitches(quoting))).toBe(
+      false,
+    );
+    expect(
+      OTHER_WORD_FOR_SIGNING_IN.test(
+        withoutQuotedSwitches(`${quoting} Login to continue.`),
+      ),
+    ).toBe(true);
   });
 
   test("the page's own buttons and the way back say what the options say", () => {
@@ -517,7 +561,7 @@ describe("The pages read these words, and draw these buttons", () => {
     expect(login).toContain('t("common.continueWithGoogle")');
     expect(register).toContain('t("common.continueWithGoogle")');
     expect(statusPageLogin).toContain('t("accounts.login.or")');
-    expect(statusPageLogin).toContain('t("accounts.login.logInWithSso")');
+    expect(statusPageLogin).toContain('t("accounts.login.signInWithSso")');
   });
 
   test("no source file reads a retired link wording", () => {
@@ -559,13 +603,16 @@ describe("The pages read these words, and draw these buttons", () => {
     expect(singleSignOn).toContain('to={new Route("/accounts/login")}');
     // Continue with Google: the shared box, in Google's colours.
     expect(google).toContain("className={SIGN_IN_OPTION_GOOGLE_CLASS}");
-    // Continue with Google, then Sign up with Microsoft, sit under the divider.
+    // Continue with Google, then Sign up with Microsoft, sit above the divider and email form.
     expect(register.indexOf("<LabelledDivider")).toBeGreaterThan(-1);
-    expect(register.indexOf("<LabelledDivider")).toBeLessThan(
-      register.indexOf("<GoogleSignInButton"),
-    );
     expect(register.indexOf("<GoogleSignInButton")).toBeLessThan(
       register.indexOf("<MicrosoftSignInButton"),
+    );
+    expect(register.indexOf("<MicrosoftSignInButton")).toBeLessThan(
+      register.indexOf("<LabelledDivider"),
+    );
+    expect(register.indexOf("<LabelledDivider")).toBeLessThan(
+      register.indexOf("<ModelForm"),
     );
     // A status page's single sign-on.
     expect(statusPageLogin).toContain("<LabelledDivider");

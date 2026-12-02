@@ -176,7 +176,7 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   },
   { option: "ebpf.trackRequestHeaders", page: "on", chart: true },
   { option: "ebpf.logToTraceCorrelation", page: "`false`", chart: false },
-  { option: "ebpf.enabled", page: "`true`", chart: true },
+  { option: "ebpf.enabled", page: "`false`", chart: false },
   { option: "ebpf.image.tag", page: "`v0.14.0`", chart: "v0.14.0" },
   { option: "ebpf.autoTargetExe", page: "`*`", chart: "*" },
   { option: "ebpf.logLevel", page: "`info`", chart: "info" },
@@ -199,7 +199,8 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "csi.enabled", page: "off", chart: false },
   { option: "coreDns.enabled", page: "off", chart: false },
   { option: "controlPlane.enabled", page: "off", chart: false },
-  { option: "cost.enabled", page: "off", chart: false },
+  // Off by default for a lightweight install; opt in with cost.enabled=auto or profile=full.
+  { option: "cost.enabled", page: "`false`", chart: false },
   { option: "preset", page: "(empty: `standard`)", chart: "" },
   { option: "oneuptime.labels", page: "`{}`", chart: {} },
   { option: "filters.logs.minSeverity", page: '`""`', chart: "" },
@@ -209,7 +210,7 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "logs.mode", page: "(from `preset`)", chart: "" },
   { option: "logs.windowsPods.enabled", page: "`false`", chart: false },
   { option: "logs.api.replicas", page: "`1`", chart: 1 },
-  { option: "aiAgent.enabled", page: "`true`", chart: true },
+  { option: "aiAgent.enabled", page: "`false`", chart: false },
 ];
 
 describe("Kubernetes Agent (Helm install), against the chart", () => {
@@ -330,9 +331,10 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
 
   /*
    * The rows used to promise a "PVC Low Disk Space" monitor and CPU and
-   * memory "saturation monitors" that read 0 for a pod without limits. No
-   * template reads the volume metrics, and kubeletstats emits no limit or
-   * request utilization at all where there is nothing to divide by.
+   * memory "saturation monitors" that read 0 for a pod without limits.
+   * kubeletstats emits no limit or request utilization at all where there is
+   * nothing to divide by. The volume metrics are read by the template that
+   * exists, PVC Almost Full, and by the claims pages (#9539).
    */
   it("promises only the templates that exist, and no series where kubeletstats emits none", () => {
     const names: Array<string> = getAllKubernetesAlertTemplates().map(
@@ -342,6 +344,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
     );
 
     expect(names).not.toContain("PVC Low Disk Space");
+    expect(names).toContain("PVC Almost Full");
     expect(names).toEqual(
       expect.arrayContaining([
         "Pod CPU Saturating Container Limit",
@@ -352,7 +355,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       "which the Pod CPU and Pod Memory Saturating Container Limit templates read. A container with no limit (or request) gets none of these series, and a pod only when every container in it has one.",
     );
     expect(rowsFor("kubeletstats.volumeMetrics.enabled")[0]![2]).toContain(
-      "for charts and metric monitors of your own: no built-in template reads them.",
+      "named by its claim: the used, free and capacity on the Persistent Volume Claims pages, and what the PVC Almost Full template reads.",
     );
     expect(english).not.toContain("PVC Low Disk Space monitor");
     expect(english).not.toContain("Always 0");
@@ -515,7 +518,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
         'define "kubernetes-agent.privilegedPodsAllowed" -}}\n{{- $preset := default "" .Values.preset -}}\n{{- if or (eq $preset "gke-autopilot") (eq $preset "eks-fargate") (eq $preset "openshift-restricted") -}}\nfalse',
       );
       expect(helpers).toContain(
-        '{{- if and ((.Values.ebpf | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
+        '{{- if and (or ((.Values.ebpf | default dict).enabled) (eq (default "" .Values.profile) "full")) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
       );
       expect(helpers).toContain(
         '{{- if and ((.Values.profiling | default dict).enabled) (eq (include "kubernetes-agent.privilegedPodsAllowed" .) "true") -}}',
@@ -602,7 +605,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
     const valuesText: string = chartFile("values.yaml");
 
     expect(valuesText).toContain(
-      "Telemetry ingestion key from OneUptime (Project Settings > Telemetry &\n  # APM > Ingestion Keys). The agent sends it as the x-oneuptime-token",
+      "Telemetry ingestion key from OneUptime (Project Settings > Telemetry &\n  # APM > Ingestion Keys). Preferred alias for apiKey — the agent sends it as\n  # the x-oneuptime-token",
     );
     expect(english).toContain(
       "Create one in OneUptime under **Project Settings → Telemetry & APM → Ingestion Keys**. The agent sends it as the `x-oneuptime-token` header, so a project API key does not work here.",
@@ -731,15 +734,22 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       expect(onByDefault).toEqual({
         "Cluster collector": "Yes",
         "Node collector": "Yes",
-        "eBPF instrumentation (OBI)": "Yes",
-        "Kubernetes AI agent": "Yes",
+        "eBPF instrumentation (OBI)": "No",
+        "Kubernetes AI agent": "No",
+        "Cost engine and poller":
+          "No (when turned on, runs except with the `gke-autopilot` and `eks-fargate` presets)",
         "Log tailer":
           "With the `gke-autopilot`, `eks-fargate` and `openshift-restricted` presets",
         "eBPF profiler": "No",
         "kube-state-metrics": "No",
       });
-      expect(valueAt("ebpf.enabled")).toBe(true);
-      expect(valueAt("aiAgent.enabled")).toBe(true);
+      expect(valueAt("ebpf.enabled")).toBe(false);
+      expect(valueAt("aiAgent.enabled")).toBe(false);
+      // Off by default; opt in with cost.enabled=auto or profile=full.
+      expect(valueAt("cost.enabled")).toBe(false);
+      expect(chartFile("templates/_helpers.tpl")).toContain(
+        '{{- ternary "false" "true" (or (eq $preset "gke-autopilot") (eq $preset "eks-fargate")) -}}',
+      );
       expect(valueAt("profiling.enabled")).toBe(false);
       expect(valueAt("kubeStateMetrics.enabled")).toBe(false);
 
@@ -751,6 +761,9 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
         "deployment-logs-api.yaml",
         "daemonset-profiling.yaml",
         "kube-state-metrics.yaml",
+        "deployment-cost-agent.yaml",
+        "opencost.yaml",
+        "prometheus-cost.yaml",
       ]) {
         expect(fs.existsSync(path.join(CHART_DIR, "templates", template))).toBe(
           true,

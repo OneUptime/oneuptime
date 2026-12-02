@@ -23,7 +23,7 @@ Ogni minuto, OneUptime interroga ogni connessione abilitata il cui intervallo di
 
 ## Prima di iniziare
 
-- In OneUptime, il ruolo Project Owner, Project Admin o Security Admin. I ruoli Security Member e Security Viewer vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
+- In OneUptime, il ruolo Proprietario del progetto, Amministratore del progetto o Amministratore della sicurezza. I ruoli Membro della sicurezza e Visualizzatore della sicurezza vedono le connessioni e la cronologia delle loro esecuzioni, ma non possono modificarle.
 - Un super amministratore di Google Workspace, per consentire la delega a livello di dominio, e un amministratore che l'account di servizio impersona, con il privilegio Reports. Un super amministratore ce l'ha.
 - Un progetto Google Cloud in cui puoi creare un account di servizio e attivare la Admin SDK API.
 - Per l'attività di Drive, un'edizione con il log di audit di Drive, come Business Standard, Business Plus, Enterprise o Education.
@@ -45,10 +45,11 @@ La connessione accede con la chiave di un account di servizio e la [delega a liv
 1. Nella [Console di amministrazione Google](https://admin.google.com), come super amministratore, apri **Security → Access and data control → API controls → Manage domain-wide delegation** e seleziona **Add new**.
 2. Inserisci il **Unique ID** dell'account di servizio come **Client ID**, e `https://www.googleapis.com/auth/admin.reports.audit.readonly` come **OAuth scope**. Seleziona **Authorize**. Google può impiegare qualche minuto per applicarlo.
 3. Perché i playbook possano sospendere, riattivare e disconnettere utenti (vedi [Contenimento](/docs/telemetry/security-cases#contenimento)), aggiungi `https://www.googleapis.com/auth/admin.directory.user` e `https://www.googleapis.com/auth/admin.directory.user.security` agli ambiti dello stesso client, separati da virgole. L'amministratore che la connessione impersona deve allora gestire quegli utenti.
+4. Perché un [caso di sicurezza](/docs/telemetry/security-cases#come-oneuptime-controlla-un-passaggio) possa controllare che un account aggiunto a un gruppo da un attacco ne sia stato tolto, aggiungi `https://www.googleapis.com/auth/admin.directory.group.member.readonly` allo stesso modo. Questo ambito legge solo i membri di un gruppo, per un amministratore che può leggere i gruppi. Senza di esso, il caso nomina ciascuna di queste modifiche perché tu la confermi, e dice quale ambito aggiungere, con un link al modulo di questa connessione in **Eventi di sicurezza → Connessioni** per chi può modificarla. **Testa la connessione** dice, in **Read groups for security cases**, se l'ambito c'è, prima che un caso ne abbia bisogno.
 
 ### Aggiungere la connessione in OneUptime
 
-Apri **Prodotti → Eventi di sicurezza → Connessioni** (`/dashboard/{projectId}/security-events/connections`), fai clic su **Aggiungi connessione**, scegli **Google Workspace** in **Identità** e fai clic su **Avanti**. Inserisci l'**Administrator email**, fai clic su **Avanti** e incolla il contenuto del file della chiave in **JSON dell'account di servizio**. Nel passaggio **Interrogazione**, attiva **Attività di Drive** per leggere anche Drive.
+Apri **Prodotti → Eventi di sicurezza → Connessioni** (`/dashboard/{projectId}/security-events/connections`), fai clic su **Aggiungi connessione**, scegli **Google Workspace** in **Identità** e fai clic su **Avanti**. Inserisci l'**Email dell'amministratore**, fai clic su **Avanti** e incolla il contenuto del file della chiave in **JSON dell'account di servizio**. Nel passaggio **Interrogazione**, attiva **Attività di Drive** per leggere anche Drive.
 
 ### Provarla prima di salvare
 
@@ -57,7 +58,7 @@ Fai clic su **Prova queste impostazioni** in **Testa prima di salvare**. Il test
 
 | Impostazione | Cosa inserire |
 | --- | --- |
-| **Administrator email** | L'indirizzo dell'amministratore che l'account di servizio impersona, per esempio `admin@example.com`. Deve avere il privilegio Reports. |
+| **Email dell'amministratore** | L'indirizzo dell'amministratore che l'account di servizio impersona, per esempio `admin@example.com`. Deve avere il privilegio Reports. |
 | **Attività di Drive** | Facoltativa, disattivata per impostazione predefinita. Se attiva, ogni interrogazione legge anche le condivisioni e i download di Drive. |
 | **JSON dell'account di servizio** | L'intero file della chiave, che contiene `client_email` e `private_key`. È cifrato, mai restituito dall'API e mai più mostrato. Sostituiscilo con **Aggiorna le credenziali** sulla connessione. |
 
@@ -94,7 +95,7 @@ Ogni log ha un budget proprio, in pagine da 1.000 attività: 10 per gli accessi,
 
 1. **Restringere.** L'interrogazione successiva legge una finestra lunga la metà, dallo stesso punto di partenza, e continua a dimezzarla finché una finestra non viene letta per intero, fino a un minuto. L'avviso dell'esecuzione lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` Le attività già importate dalla finestra più lunga vengono saltate come duplicati.
 2. **Tornare a crescere.** Dopo che una finestra è stata letta per intero, il cursore passa alla sua fine, e la finestra successiva è di nuovo lunga il doppio, fino a 24 ore.
-3. **Superare un singolo minuto.** Se anche un solo minuto contiene più di quanto un'interrogazione possa leggere, il polling lo supera, così le attività più recenti continuano ad arrivare. L'esecuzione resta **Parziale**, e **Ultimo errore** riporta `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importa quel minuto con **Import this time range** per recuperare ciò che un'esecuzione può leggere.
+3. **Superare un singolo minuto.** Se anche un solo minuto contiene più di quanto un'interrogazione possa leggere, il polling lo supera, così le attività più recenti continuano ad arrivare. L'esecuzione resta **Parziale**, e **Ultimo errore** riporta `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importa quel minuto con **Importa questo intervallo di tempo** per recuperare ciò che un'esecuzione può leggere.
 
 Cambiare l'**Intervallo di interrogazione (minuti)** non cambia nulla di tutto questo: decide quanto spesso parte un'interrogazione, non dove inizia la sua finestra.
 
@@ -103,9 +104,9 @@ Cambiare l'**Intervallo di interrogazione (minuti)** non cambia nulla di tutto q
 Fai clic su **Diagnostica** su una connessione per vederne le esecuzioni recenti e lavorarci a mano. Chi può modificare la connessione può avviare queste azioni; chi può vederla può leggerne la cronologia.
 
 - **Esegui ora** avvia subito un'interrogazione, con il cursore abituale, anche quando la connessione non è **Abilitato**.
-- **Preview audit events** legge un intervallo di tempo fino a 7 giorni e non importa nulla.
-- **Import this time range** importa un intervallo fino a 7 giorni, dopo la tua conferma, senza spostare il cursore. Le attività già importate vengono saltate. Google conserva 6 mesi di log di audit.
-- **Copy diagnostics** su un'esecuzione copia il suo rapporto per il supporto. Non contiene mai credenziali.
+- **Anteprima dei eventi di audit** legge un intervallo di tempo fino a 7 giorni e non importa nulla.
+- **Importa questo intervallo di tempo** importa un intervallo fino a 7 giorni, dopo la tua conferma, senza spostare il cursore. Le attività già importate vengono saltate. Google conserva 6 mesi di log di audit.
+- **Copia diagnostica** su un'esecuzione copia il suo rapporto per il supporto. Non contiene mai credenziali.
 
 ## Testare la connessione
 
@@ -117,9 +118,10 @@ Fai clic su **Diagnostica** su una connessione per vederne le esecuzioni recenti
 | **Authenticate with Google** | Google consente all'account di servizio di agire come l'amministratore: la delega a livello di dominio è configurata. |
 | **Read the audit logs** | I log degli accessi e di amministrazione delle ultime 24 ore si possono leggere. |
 | **Read Drive activity** | Solo con l'opzione attiva: il log di Drive si può leggere. |
+| **Read groups for security cases** | Google consente all'account di servizio di leggere i membri di un gruppo come l'amministratore, con `https://www.googleapis.com/auth/admin.directory.group.member.readonly`: è con questo che un caso di sicurezza controlla una modifica di un gruppo. Senza l'ambito è un avviso che nomina l'ambito da aggiungere, perché il polling funziona anche senza. |
 | **Activities available to import** | Quante attività di accesso e di amministrazione contengono le ultime 24 ore, al massimo 1.000 ciascuna, quindi `1000+` significa di più. Nessuna è un avviso. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, il job di polling gira ogni minuto e l'archivio degli eventi di sicurezza risponde. |
-| **Scheduled polling** | Per una connessione salvata: il polling è attivo, nessuna esecuzione è bloccata in attesa di un worker e le interrogazioni girano in orario. |
+| **Interrogazione pianificata** | Per una connessione salvata: il polling è attivo, nessuna esecuzione è bloccata in attesa di un worker e le interrogazioni girano in orario. |
 
 Ogni richiesta di un test ha una scadenza di 20 secondi. Un test non importa mai nulla e non sposta mai il cursore, e ogni controllo fallito dice cosa cambiare.
 
@@ -129,7 +131,7 @@ L'**Ultimo errore** della connessione conserva il messaggio di errore completo, 
 
 :::details Ultimo errore dice `token request failed`
 - `unauthorized_client`: l'account di servizio non ha la delega a livello di dominio per l'ambito. Aggiungi il suo **Unique ID** con `https://www.googleapis.com/auth/admin.reports.audit.readonly` in **Manage domain-wide delegation**.
-- `invalid_grant` con `Invalid email or User ID`: l'**Administrator email** non è un utente di questo Google Workspace.
+- `invalid_grant` con `Invalid email or User ID`: l'**Email dell'amministratore** non è un utente di questo Google Workspace.
 - `invalid_grant` con `Invalid JWT Signature`: la chiave è stata eliminata o disattivata. Crea una nuova chiave e salvala con **Aggiorna le credenziali**.
 :::
 

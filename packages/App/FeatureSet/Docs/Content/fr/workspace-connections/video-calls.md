@@ -70,21 +70,23 @@ Chaque réunion est créée au nom du compte avec lequel vous vous connectez, qu
 
 Une connexion faite en se connectant garde les paramètres qui décident qui attend : **Who can join** pour Google Meet et **Who skips the lobby** pour Microsoft Teams. Modifiez-les avec **Modifier** sur la ligne de la connexion.
 
-Une connexion Zoom faite avant que OneUptime lise les transcriptions des appels lance les appels comme avant, mais ne peut lire leurs transcriptions qu'après une nouvelle connexion : **Reconnect** sur sa ligne demande à Zoom les autorisations de transcription.
+Une connexion Zoom faite avant que OneUptime lise les transcriptions des appels ne peut pas les lire. Une fois l'app Zoom de OneUptime mise à jour pour les lire, Zoom cesse d'accepter une telle connexion 90 jours plus tard, et elle ne lance plus d'appels. Dès lors, OneUptime vous demande de la reconnecter : **Reconnecter** sur sa ligne demande à Zoom les autorisations de transcription.
 
-Une connexion Microsoft Teams faite pendant que l'option **Enregistrer et transcrire les appels d'incident** était désactivée lance les appels comme avant, sans les enregistrer. Une fois l'option activée, **Reconnect** sur sa ligne demande aussi à Microsoft les autorisations de calendrier et de transcription.
+Une connexion Microsoft Teams faite pendant que l'option **Enregistrer et transcrire les appels d'incident** était désactivée lance les appels comme avant, sans les enregistrer. Une fois l'option activée, **Reconnecter** sur sa ligne demande aussi à Microsoft les autorisations de calendrier et de transcription.
 
 ### Rester connecté
 
-OneUptime conserve le jeton d'actualisation de la connexion, chiffré, et l'actualise au moins une fois par semaine, si bien qu'il n'expire jamais faute d'usage, aussi longtemps que le projet reste sans incident. Si la connexion cesse de fonctionner (le compte a retiré OneUptime, a été supprimé ou suspendu, ou la politique de votre organisation demande une nouvelle connexion), la ligne de la connexion affiche **Ne fonctionne pas** avec la raison, le jour où OneUptime le remarque, pas au prochain incident. **Reconnect** sur la ligne la reconnecte.
+OneUptime conserve le jeton d'actualisation de la connexion, chiffré, et l'actualise au moins une fois par semaine, si bien qu'il n'expire jamais faute d'usage, aussi longtemps que le projet reste sans incident. Si la connexion cesse de fonctionner (le compte a retiré OneUptime, a été supprimé ou suspendu, ou la politique de votre organisation demande une nouvelle connexion), la ligne de la connexion affiche **Ne fonctionne pas** avec la raison, le jour où OneUptime le remarque, pas au prochain incident. **Reconnecter** sur la ligne la reconnecte.
 
 Les connexions établies avec le même compte partagent une seule connexion, dans tous les projets : Zoom ne garde qu'une connexion par compte, donc connecter à nouveau le même utilisateur Zoom la remplace pour toutes.
 
 ### Reconnecter et supprimer
 
-**Reconnect** sur la ligne d'une connexion la reconnecte, avec le même compte ou un autre. Utilisez-le après que le compte a retiré OneUptime, ou pour déplacer les réunions d'incident vers un autre compte.
+**Reconnecter** sur la ligne d'une connexion la reconnecte, avec le même compte ou un autre. Utilisez-le après que le compte a retiré OneUptime, ou pour déplacer les réunions d'incident vers un autre compte.
 
 Supprimer une connexion retire l'accès de OneUptime chez Zoom et Google dès qu'aucune autre connexion n'utilise cette connexion de compte. Pour Microsoft, retirez OneUptime dans **My Apps** (myapps.microsoft.com) du compte. Retirer OneUptime de votre compte Zoom dans le Zoom App Marketplace supprime sa connexion de toutes les connexions établies avec ce compte, et elles affichent **Ne fonctionne pas** jusqu'à leur reconnexion.
+
+Retirer OneUptime de votre compte Zoom supprime aussi, en quelques minutes, les transcriptions d'appel que OneUptime a lues grâce à sa connexion, et ce que l'IA de OneUptime y a lu : de leurs appels, des fils des incidents et des messages que OneUptime a publiés dans les canaux Slack, Microsoft Teams et Mattermost des incidents. Le fil de chaque incident l'indique, et une transcription ajoutée par quelqu'un reste. Supprimer une connexion conserve les appels qu'elle a lancés, avec leurs transcriptions, et retirer OneUptime d'un compte Google ou Microsoft aussi. **Supprimer la transcription** sur un appel supprime sa transcription et ce que l'IA de OneUptime y a lu aux mêmes endroits. Si OneUptime ne peut plus supprimer un message, parce que son espace de travail a été déconnecté ou que l'application a été retirée du canal, il indique où le message reste. Une cause racine ou un post-mortem que quelqu'un a rédigé à partir de l'appel reste. Supprimer un incident supprime ses appels et leurs transcriptions.
 
 ### Si Microsoft demande un administrateur
 
@@ -98,7 +100,7 @@ Pour vous connecter avec une identité de service plutôt qu'avec la connexion d
 
 La carte **Appel vidéo** de la page d'un incident ou d'une alerte propose **Démarrer l'appel** (ou **En démarrer un autre** dès qu'il y en a un). Choisissez l'une des connexions du projet, le huddle du canal Slack de l'incident, ou collez votre propre lien de réunion. L'appel est publié dans les canaux et le fil de l'incident comme celui qu'une règle lance.
 
-**Supprimer** sur la carte retire un appel de la page de l'incident. La réunion elle-même n'est pas supprimée, et toute personne ayant le lien peut encore la rejoindre.
+**Supprimer** sur la carte retire un appel de la page de l'incident, avec sa transcription et ce que l'IA de OneUptime y a lu. La réunion elle-même n'est pas supprimée, et toute personne ayant le lien peut encore la rejoindre.
 
 Lancer et retirer des appels demande l'autorisation de travailler sur les incidents (ou les alertes) : **Propriétaire du projet**, **Administrateur du projet**, **Membre du projet**, **Administrateur des incidents** ou **Membre des incidents**, ou **Create Incident Video Call** et **Delete Incident Video Call** dans un rôle personnalisé. Toute personne qui peut lire l'incident voit ses appels.
 
@@ -133,13 +135,13 @@ Pour que personne n'ait à penser à enregistrer un appel ou à récupérer sa t
 
 L'option est désactivée par défaut, car elle enregistre des personnes : tous les participants à ces appels voient qu'ils sont enregistrés ou transcrits, alors vérifiez que votre organisation l'autorise. Zoom ne garde une transcription que si le compte enregistre dans le cloud avec la transcription audio activée, et Google Meet seulement sur une édition de Google Workspace qui propose les transcriptions. Les huddles Slack et les liens de réunion ne sont pas enregistrés, pas plus que les appels des alertes : ajoutez leurs transcriptions à la main.
 
-Microsoft ne laisse les applications lire que les transcriptions des réunions Teams inscrites dans un calendrier : OneUptime place donc chaque réunion d'incident dans le calendrier de son organisateur et active l'enregistrement et la transcription automatiques dans les options de la réunion. Pour cela, la connexion a besoin de deux autorisations Microsoft Graph de plus, `Calendars.ReadWrite` et `OnlineMeetingTranscript.Read.All` : ajoutez-les à votre enregistrement d'application (voir [Microsoft Teams](#microsoft-teams)), ou utilisez **Reconnect** sur une connexion faite en se connectant. La stratégie de réunion Teams de l'organisateur doit autoriser l'enregistrement dans le cloud, la transcription et l'enregistrement automatique, et votre organisation ne doit pas avoir désactivé l'accès des applications aux transcriptions. Un appel que OneUptime ne peut pas placer dans le calendrier démarre quand même, sans enregistrement, et sa carte **Appel vidéo** indique pourquoi.
+Microsoft ne laisse les applications lire que les transcriptions des réunions Teams inscrites dans un calendrier : OneUptime place donc chaque réunion d'incident dans le calendrier de son organisateur et active l'enregistrement et la transcription automatiques dans les options de la réunion. Pour cela, la connexion a besoin de deux autorisations Microsoft Graph de plus, `Calendars.ReadWrite` et `OnlineMeetingTranscript.Read.All` : ajoutez-les à votre enregistrement d'application (voir [Microsoft Teams](#microsoft-teams)), ou utilisez **Reconnecter** sur une connexion faite en se connectant. La stratégie de réunion Teams de l'organisateur doit autoriser l'enregistrement dans le cloud, la transcription et l'enregistrement automatique, et votre organisation ne doit pas avoir désactivé l'accès des applications aux transcriptions. Un appel que OneUptime ne peut pas placer dans le calendrier démarre quand même, sans enregistrement, et sa carte **Appel vidéo** indique pourquoi.
 
 ### Ce que garde chaque fournisseur
 
 | Appel | Comment il obtient sa transcription | Ce qu'il lui faut |
 | --- | --- | --- |
-| Zoom | **Récupérer depuis Zoom** | Une réunion enregistrée dans le cloud avec sa transcription audio activée, ou avec le résumé de réunion d'AI Companion activé. La connexion a besoin des scopes de transcription (voir [Zoom](#zoom)), et une connexion faite avant eux a besoin de **Reconnect**. Zoom prépare une transcription après la réunion, généralement en moins de deux fois sa durée. |
+| Zoom | **Récupérer depuis Zoom** | Une réunion enregistrée dans le cloud avec sa transcription audio activée, ou avec le résumé de réunion d'AI Companion activé. La connexion a besoin des scopes de transcription (voir [Zoom](#zoom)), et une connexion faite avant eux a besoin de **Reconnecter**. Zoom prépare une transcription après la réunion, généralement en moins de deux fois sa durée. |
 | Google Meet | **Récupérer depuis Google Meet** | Les transcriptions activées pendant l'appel, sur une édition de Google Workspace qui les propose. Rien d'autre à configurer : OneUptime lit les transcriptions des réunions qu'il a créées. Google garde une transcription lisible par les applications pendant 30 jours. |
 | Microsoft Teams | **Récupérer depuis Microsoft Teams** | Une réunion que OneUptime a lancée pendant que [chaque appel est enregistré et transcrit](#enregistrer-et-transcrire-chaque-appel) : Microsoft ne laisse les applications lire que les transcriptions des réunions inscrites dans un calendrier, et garde une réunion pendant 60 jours. Pour toute autre réunion Teams, **Ajouter la transcription** : dans Teams, ouvrez le récapitulatif de la réunion, puis sa transcription, et téléchargez-la en fichier `.vtt`. |
 | Lien de réunion ou huddle Slack | **Ajouter la transcription** | La transcription que gardent l'outil de réunion ou les notes du huddle. |
@@ -150,7 +152,7 @@ Récupérer, ajouter, remplacer et supprimer une transcription, la faire relire 
 
 ### Ce que lit l'IA de OneUptime
 
-Lire une transcription est un travail d'IA comme une investigation : il ne s'exécute que lorsque l'IA est activée pour le projet, et compte dans l'utilisation d'IA et les limites quotidiennes du projet (voir [Maîtrise des coûts](/docs/ai/ai-sre#maîtrise-des-coûts)). Une longue transcription est lue par parties. Quand l'IA est désactivée, la transcription est conservée et la carte indique qu'elle n'a pas été lue. Supprimer une transcription supprime ce que l'IA de OneUptime y a lu, et conserve la cause racine de l'incident. Un brouillon de post-mortem par l'IA lit aussi ce qui s'est dit pendant les appels de l'incident (voir [Post-mortems](/docs/incidents/postmortems)).
+Lire une transcription est un travail d'IA comme une investigation : il ne s'exécute que lorsque l'IA est activée pour le projet, et compte dans l'utilisation d'IA et les limites quotidiennes du projet (voir [Maîtrise des coûts](/docs/ai/ai-sre#maîtrise-des-coûts)). Une longue transcription est lue par parties. Quand l'IA est désactivée, la transcription est conservée et la carte indique qu'elle n'a pas été lue. Supprimer une transcription supprime ce que l'IA de OneUptime y a lu, de l'appel, du fil de l'incident et de ses canaux, et conserve la cause racine de l'incident. Un brouillon de post-mortem par l'IA lit aussi ce qui s'est dit pendant les appels de l'incident (voir [Post-mortems](/docs/incidents/postmortems)).
 
 ## Fournisseurs
 
@@ -289,7 +291,7 @@ Le fournisseur a refusé, et le fil donne sa raison. Lancez en attendant un appe
 :::
 
 :::details Une connexion affiche Ne fonctionne pas
-Sa connexion de compte a cessé de fonctionner : le compte a retiré OneUptime, a été supprimé ou suspendu, ou doit se reconnecter. Cliquez sur **Reconnect** sur sa ligne. D'ici là, les appels qu'elle devrait lancer ne peuvent pas démarrer.
+Sa connexion de compte a cessé de fonctionner : le compte a retiré OneUptime, a été supprimé ou suspendu, ou doit se reconnecter. Cliquez sur **Reconnecter** sur sa ligne. D'ici là, les appels qu'elle devrait lancer ne peuvent pas démarrer.
 :::
 
 :::details Des personnes attendent dans une salle d'attente
@@ -305,11 +307,11 @@ Une fois l'appel terminé, OneUptime la demande à Zoom, à Google Meet ou à Mi
 :::
 
 :::details Un appel Microsoft Teams n'a pas été enregistré
-OneUptime n'a pas pu placer la réunion dans le calendrier de son organisateur : il a donc lancé l'appel de la manière habituelle, sans enregistrement, et la carte **Appel vidéo** indique pourquoi. Le plus souvent, il manque à la connexion `Calendars.ReadWrite` ou `OnlineMeetingTranscript.Read.All` : ajoutez-les à l'enregistrement d'application et accordez le consentement administrateur, ou utilisez **Reconnect** sur une connexion faite en se connectant. Les appels lancés ensuite sont enregistrés.
+OneUptime n'a pas pu placer la réunion dans le calendrier de son organisateur : il a donc lancé l'appel de la manière habituelle, sans enregistrement, et la carte **Appel vidéo** indique pourquoi. Le plus souvent, il manque à la connexion `Calendars.ReadWrite` ou `OnlineMeetingTranscript.Read.All` : ajoutez-les à l'enregistrement d'application et accordez le consentement administrateur, ou utilisez **Reconnecter** sur une connexion faite en se connectant. Les appels lancés ensuite sont enregistrés.
 :::
 
 :::details L'IA de OneUptime n'a pas pu lire une transcription
-La carte indique pourquoi : l'IA est désactivée pour le projet, le projet a atteint une limite quotidienne d'IA, ou le fournisseur d'IA a refusé. Une fois le problème réglé, **Réessayer** sur la carte la relit.
+La carte indique pourquoi : l'IA est désactivée pour le projet, le projet a atteint une limite quotidienne d'IA, ou le [fournisseur LLM](/docs/ai/llm-provider) du projet a refusé. Une fois le problème réglé, **Réessayer** sur la carte la relit.
 :::
 
 ## Étapes suivantes

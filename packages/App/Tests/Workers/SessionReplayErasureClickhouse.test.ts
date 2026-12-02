@@ -19,6 +19,8 @@ import LogService from "Common/Server/Services/LogService";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
+import RumProductAnalyticsSessionService from "Common/Server/Services/RumProductAnalyticsSessionService";
+import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAnalyticsEventService";
 import RumSessionPinService from "Common/Server/Services/RumSessionPinService";
 import {
   afterAll,
@@ -50,7 +52,9 @@ import {
  * over several parameters. The ALTER itself is ON CLUSTER and needs a
  * Keeper and a cluster definition a disposable server does not have; that
  * part, with the max_query_size the queued DDL needs, was checked against
- * a keeper-backed 24.8 and 26.7 by hand.
+ * a keeper-backed 24.8 and 26.7 by hand. Product analytics' deletes run ON
+ * CLUSTER against one in RumProductAnalyticsErasureKeeperClickhouse.test.ts,
+ * an opt-in suite with the cluster it needs in Fixtures/ClickhouseKeeperCluster.
  *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server,
  * credentials in the URL:
@@ -490,6 +494,7 @@ integration(
 
     test("eraseSessionBatch submits trace-id deletes for exactly the owned traces, after one lookup", async () => {
       const submitted: Array<{ table: string; traceIds: Array<string> }> = [];
+      const sessionDeletes: Array<string> = [];
       const order: Array<string> = [];
       const realLookup: typeof SpanService.executeQuery =
         SpanService.executeQuery.bind(SpanService);
@@ -508,6 +513,27 @@ integration(
         },
       } as never);
 
+      /*
+       * Product analytics' counts before its deletes (issue #6628). This
+       * suite has none of its tables; the Keeper-backed suite
+       * (RumProductAnalyticsErasureKeeperClickhouse) runs them for real.
+       */
+      for (const service of [
+        RumProductAnalyticsSessionService,
+        RumProductAnalyticsEventService,
+      ]) {
+        jest
+          .spyOn(
+            service as unknown as { executeQuery: () => Promise<unknown> },
+            "executeQuery",
+          )
+          .mockResolvedValue({
+            json: (): Promise<{ data: Array<JSONObject> }> => {
+              return Promise.resolve({ data: [{ paRows: 0 }] });
+            },
+          } as never);
+      }
+
       /* The deletes are ON CLUSTER; capture them instead of running them. */
       for (const service of [
         RumSessionChunkService,
@@ -515,6 +541,8 @@ integration(
         LogService,
         SpanService,
         ExceptionInstanceService,
+        RumProductAnalyticsSessionService,
+        RumProductAnalyticsEventService,
       ]) {
         jest
           .spyOn(
@@ -525,6 +553,10 @@ integration(
           )
           .mockImplementation(((statement: Statement): Promise<unknown> => {
             order.push("delete");
+
+            if (statement.query.includes("sessionId IN")) {
+              sessionDeletes.push(service.model.tableName);
+            }
 
             if (statement.query.includes("traceId IN")) {
               submitted.push({
@@ -585,6 +617,25 @@ integration(
           return entry.table === AnalyticsTableName.Log;
         }).length,
       ).toBe(Math.ceil(expectedOwned.length / MAX_TRACE_IDS_PER_MUTATION));
+
+      /*
+       * Product analytics keeps two tables of a session: its summary and
+       * the events it sent. Both are erased by session id, before the
+       * header a retry finds the batch by.
+       */
+      expect(
+        sessionDeletes.filter((table: string): boolean => {
+          return (
+            table === AnalyticsTableName.RumProductAnalyticsSession ||
+            table === AnalyticsTableName.RumProductAnalyticsEvent ||
+            table === AnalyticsTableName.RumSession
+          );
+        }),
+      ).toEqual([
+        AnalyticsTableName.RumProductAnalyticsSession,
+        AnalyticsTableName.RumProductAnalyticsEvent,
+        AnalyticsTableName.RumSession,
+      ]);
     });
 
     test("a full mutation's WHERE clause is accepted over HTTP and matches exactly its ids in its project", async () => {

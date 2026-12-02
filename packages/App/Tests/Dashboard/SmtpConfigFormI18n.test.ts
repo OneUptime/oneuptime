@@ -13,6 +13,18 @@ import path from "path";
  * English for everyone. This pins the strings the change added, translated,
  * in all seventeen locales of both apps, and that the old form's words for
  * the TLS switch and the From Email are drawn no more.
+ *
+ * A project's config can also send through a provider's HTTP API (Amazon
+ * SES, SendGrid, Mailgun, Postmark, Resend): the provider is picked from a
+ * card each, and its key asked on a step of its own. The instance's
+ * provider cards in the Admin Dashboard ask the same fields, so those
+ * strings are pinned in both apps, worded alike.
+ *
+ * The instance's Amazon SES card also asks how the server signs in: with an
+ * access key, or with the IAM role AWS gives the server itself (#7000). A
+ * project's config always signs in with a key, so those strings are the
+ * Admin Dashboard's alone. So are the card's words for which AWS identity
+ * the server signs in as (#7380).
  */
 
 const APP_ROOT: string = path.join(__dirname, "..", "..");
@@ -91,14 +103,166 @@ const ADMIN_ALSO: Array<string> = [
   "Username and Password",
 ];
 
-// Labels that read the same in some languages ("Server" in German).
-const MAY_READ_AS_ENGLISH: Array<string> = ["Server"];
+/*
+ * The provider strings both apps draw: a project's provider cards and
+ * steps, and the instance's provider cards, from the same builder.
+ */
+const PROVIDER_STRINGS: Array<string> = [
+  // The provider cards' titles and lines.
+  "Provider",
+  "SMTP Server",
+  "Send through Amazon Simple Email Service with an IAM access key or an IAM role in your AWS account.",
+  "Send through Mailgun's API with an API key and a sending domain.",
+  "Send through Postmark's API with a server API token.",
+  "Send through Resend's API with an API key.",
+  // Each provider's fields, and what each is for.
+  "Access Key ID",
+  "Secret Access Key",
+  "Region",
+  "API Key",
+  "Domain",
+  "Server API Token",
+  "The access key ID of an IAM user allowed to send with Amazon SES (ses:SendEmail).",
+  "The secret that goes with the access key ID. It is stored encrypted.",
+  "The AWS Region your sender's identity is verified in, such as us-east-1 or eu-west-1.",
+  "An API key from your Mailgun account, or a sending key made for this domain. It is stored encrypted.",
+  "The sending domain, as Mailgun lists it under Sending > Domains.",
+  "The region the domain was created in.",
+  "US",
+  "EU",
+  "Sent through api.mailgun.net.",
+  "Sent through api.eu.mailgun.net.",
+  "The API token of the Postmark server that sends, from the server's API Tokens tab. It is stored encrypted.",
+  "A Resend API key with sending access, from API Keys in Resend. It is stored encrypted.",
+  // A provider's sender.
+  "The address your emails come from. Your mail server or provider must allow sending from it, such as an address or domain verified there.",
+];
+
+/*
+ * The provider strings only a project's form draws: its OAuth step, what
+ * the provider cards are for, and SendGrid, whose instance card is its own.
+ */
+const PROJECT_PROVIDER_STRINGS: Array<string> = [
+  "OAuth",
+  "How OneUptime sends this project's email.",
+  "Send through SendGrid's API with an API key.",
+  "A SendGrid API key with the Mail Send permission, from SendGrid's Settings > API Keys. It is stored encrypted.",
+  // Amazon SES's IAM role in the project's own AWS account (#7378).
+  "IAM Role in Your AWS Account",
+  "Create a role in your AWS account that may send with Amazon SES and trusts OneUptime. No key is stored.",
+  "Role ARN",
+  "The ARN of the IAM role OneUptime signs in to. Create it with the trust policy below.",
+];
+
+/*
+ * What the Dashboard draws under an Amazon SES config's Role ARN (#7378):
+ * how to make the role, folded, and why it cannot be shown. Drawn by the
+ * panel the page hands the builder (AmazonSesRoleSetupPanel), not the
+ * builder itself.
+ */
+const ROLE_SETUP_STRINGS: Array<string> = [
+  "Set Up the Role in AWS",
+  "External ID",
+  "Trust Policy",
+  "Create the role with this trust policy, then allow it ses:SendEmail on your sender's identity.",
+  "OneUptime could not read the role's setup from the server. Open the form again to try again.",
+  "Read the guide",
+];
+
+const ROLE_SETUP_FILE: string = path.join(
+  DASHBOARD_SRC,
+  "Components",
+  "CustomSMTP",
+  "AmazonSesRoleSetupPanel.tsx",
+);
+
+/*
+ * The strings only the instance's Amazon SES card draws: how it signs in,
+ * its two answers, and the provider card's line that names the role.
+ */
+const ADMIN_PROVIDER_STRINGS: Array<string> = [
+  "How OneUptime signs in to Amazon SES.",
+  "Access Key",
+  "An IAM user's access key ID and secret access key, stored encrypted.",
+  "This Server's IAM Role",
+  "The role AWS gives this server on Amazon EKS, ECS or EC2. No key is stored, and its credentials renew on their own.",
+  "Send through Amazon SES with an access key or this server's IAM role.",
+];
+
+/*
+ * What the instance's Amazon SES card says of the identity the server
+ * signs in as, in role mode (#7380): its row, where the credentials came
+ * from, and why it cannot sign in. Drawn by the card's own row
+ * (ServerAwsIdentityLine), not the builder: the Admin Dashboard's alone.
+ */
+const ADMIN_IDENTITY_STRINGS: Array<string> = [
+  "Signs In As",
+  "Check again",
+  "Couldn't ask the server which AWS identity it signs in as. {{error}}",
+  "This server cannot sign in to AWS. {{error}}",
+  "A test email shows whether it may send.",
+  "From AWS_ACCESS_KEY_ID in the server's environment.",
+  "From the server's AWS profile.",
+  "From IAM roles for service accounts.",
+  "From EKS Pod Identity.",
+  "From the ECS task role.",
+  "From the container credentials endpoint.",
+  "From the EC2 instance profile.",
+];
+
+const IDENTITY_FILES: ReadonlyArray<string> = [
+  path.join(
+    ADMIN_SRC,
+    "Pages",
+    "Settings",
+    "Email",
+    "ServerAwsIdentityLine.tsx",
+  ),
+  path.join(
+    ADMIN_SRC,
+    "Pages",
+    "Settings",
+    "Email",
+    "EmailProviderSettingsCard.tsx",
+  ),
+];
+
+const DASHBOARD_STRINGS: Array<string> = [
+  ...NEW_STRINGS,
+  ...PROVIDER_STRINGS,
+  ...PROJECT_PROVIDER_STRINGS,
+  ...ROLE_SETUP_STRINGS,
+];
+
+const ADMIN_STRINGS: Array<string> = [
+  ...NEW_STRINGS,
+  ...ADMIN_ALSO,
+  ...PROVIDER_STRINGS,
+];
+
+/*
+ * Labels that read the same in some languages: "Server" in German, "Region"
+ * in the Scandinavian languages and German, "Provider" in Dutch and Italian;
+ * OAuth, and Mailgun's two regions, US and EU, everywhere.
+ */
+const MAY_READ_AS_ENGLISH: Array<string> = [
+  "Server",
+  "Region",
+  "Provider",
+  "OAuth",
+  "US",
+  "EU",
+];
 
 /*
  * The old form's words for what changed. Their keys stay in the locale
- * files, as retired keys do, but nothing draws them.
+ * files, as retired keys do, but nothing draws them. ("SMTP Server", the
+ * old form's step, is drawn again: it is the provider card of a mail
+ * server now, and its translations name a mail server.)
  */
 const RETIRED_STRINGS: Array<string> = [
+  // Amazon SES's card, before a project's config could sign in with a role (#7378).
+  "Send through Amazon Simple Email Service with an IAM access key.",
   "Use SSL / TLS",
   "Enable secure email communication. Recommended for most providers.",
   "If you use port 465, please enable this. Do not enable this if you use port 587.",
@@ -111,7 +275,6 @@ const RETIRED_STRINGS: Array<string> = [
   "Email From",
   "Username / Email",
   "OAuth Settings",
-  "SMTP Server",
   // The descriptions that named every answer, before the answers said it.
   "SMTP works with most mail servers. Pick Microsoft Graph if your Microsoft 365 tenant has SMTP AUTH turned off.",
   "Select the authentication method. Use OAuth for providers like Microsoft 365, Google Workspace, etc.",
@@ -206,19 +369,47 @@ const DASHBOARD_FILES: Array<string> = localeFiles(DASHBOARD_LOCALES);
 const ADMIN_FILES: Array<string> = localeFiles(ADMIN_LOCALES);
 
 describe("the mail server forms' strings", () => {
-  test("seventeen locales of each app are checked", () => {
-    expect(DASHBOARD_FILES).toHaveLength(17);
+  test("eighteen locales of each app are checked", () => {
+    expect(DASHBOARD_FILES).toHaveLength(18);
     expect(ADMIN_FILES).toEqual(DASHBOARD_FILES);
   });
 
   test("each new string is the builder's, written whole", () => {
-    const unused: Array<string> = [...NEW_STRINGS, ...ADMIN_ALSO].filter(
-      (text: string): boolean => {
-        return !BUILDER.includes(`"${text}"`);
-      },
-    );
+    const unused: Array<string> = [
+      ...NEW_STRINGS,
+      ...ADMIN_ALSO,
+      ...PROVIDER_STRINGS,
+      ...PROJECT_PROVIDER_STRINGS,
+      ...ADMIN_PROVIDER_STRINGS,
+    ].filter((text: string): boolean => {
+      return !BUILDER.includes(`"${text}"`);
+    });
 
     expect(unused).toEqual([]);
+  });
+
+  test("the Amazon SES role's setup panel draws each of its strings, written whole", () => {
+    const panel: string = stripComments(
+      fs.readFileSync(ROLE_SETUP_FILE, "utf8"),
+    );
+
+    expect(
+      ROLE_SETUP_STRINGS.filter((text: string): boolean => {
+        return !panel.includes(`"${text}"`);
+      }),
+    ).toEqual([]);
+  });
+
+  test("the Amazon SES card's identity row draws each of its strings, written whole", () => {
+    const drawn: string = IDENTITY_FILES.map((file: string): string => {
+      return fs.readFileSync(file, "utf8");
+    }).join("\n");
+
+    expect(
+      ADMIN_IDENTITY_STRINGS.filter((text: string): boolean => {
+        return !drawn.includes(`"${text}"`);
+      }),
+    ).toEqual([]);
   });
 
   test("none of the old form's words for what changed is drawn any more", () => {
@@ -233,8 +424,15 @@ describe("the mail server forms' strings", () => {
 
   test("English carries every new string as itself, in both apps", () => {
     for (const [directory, strings] of [
-      [DASHBOARD_LOCALES, NEW_STRINGS],
-      [ADMIN_LOCALES, [...NEW_STRINGS, ...ADMIN_ALSO]],
+      [DASHBOARD_LOCALES, DASHBOARD_STRINGS],
+      [
+        ADMIN_LOCALES,
+        [
+          ...ADMIN_STRINGS,
+          ...ADMIN_PROVIDER_STRINGS,
+          ...ADMIN_IDENTITY_STRINGS,
+        ],
+      ],
     ] as Array<[string, Array<string>]>) {
       const english: Locale = readLocale(directory, "en.json");
 
@@ -254,7 +452,7 @@ describe("the mail server forms' strings", () => {
     const locale: Locale = readLocale(DASHBOARD_LOCALES, file);
 
     expect(
-      NEW_STRINGS.flatMap((text: string): Array<string> => {
+      DASHBOARD_STRINGS.flatMap((text: string): Array<string> => {
         return findProblems(text, locale[text]);
       }),
     ).toEqual([]);
@@ -271,16 +469,80 @@ describe("the mail server forms' strings", () => {
       const dashboard: Locale = readLocale(DASHBOARD_LOCALES, file);
 
       expect(
-        [...NEW_STRINGS, ...ADMIN_ALSO].flatMap(
-          (text: string): Array<string> => {
-            return findProblems(text, admin[text]);
-          },
-        ),
+        ADMIN_STRINGS.flatMap((text: string): Array<string> => {
+          return findProblems(text, admin[text]);
+        }),
       ).toEqual([]);
 
       // One wording per language, whichever app draws the form.
       expect(
-        [...NEW_STRINGS, ...ADMIN_ALSO].filter((text: string): boolean => {
+        ADMIN_STRINGS.filter((text: string): boolean => {
+          return admin[text] !== dashboard[text];
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test.each(
+    ADMIN_FILES.filter((file: string) => {
+      return file !== "en.json";
+    }),
+  )(
+    "the Admin Dashboard's %s translates how the server signs in to Amazon SES",
+    (file: string) => {
+      const admin: Locale = readLocale(ADMIN_LOCALES, file);
+
+      expect(
+        ADMIN_PROVIDER_STRINGS.flatMap((text: string): Array<string> => {
+          return findProblems(text, admin[text]);
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test.each(
+    ADMIN_FILES.filter((file: string) => {
+      return file !== "en.json";
+    }),
+  )(
+    "the Admin Dashboard's %s translates which AWS identity the server signs in as",
+    (file: string) => {
+      const admin: Locale = readLocale(ADMIN_LOCALES, file);
+
+      expect(
+        ADMIN_IDENTITY_STRINGS.flatMap((text: string): Array<string> => {
+          return findProblems(text, admin[text]);
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  /*
+   * npm run i18n:extract reads Common's UI for the Dashboard too, so the
+   * instance's Amazon SES strings are in its files as well, and the
+   * GlobalConfig column's title with them. Worded as the Admin Dashboard
+   * words them, never left as the English the extractor put there.
+   */
+  test.each(
+    DASHBOARD_FILES.filter((file: string) => {
+      return file !== "en.json";
+    }),
+  )(
+    "the Dashboard's %s words how the server signs in to Amazon SES as the Admin Dashboard does",
+    (file: string) => {
+      const admin: Locale = readLocale(ADMIN_LOCALES, file);
+      const dashboard: Locale = readLocale(DASHBOARD_LOCALES, file);
+
+      expect(
+        [...ADMIN_PROVIDER_STRINGS, "Amazon SES Authentication Type"].flatMap(
+          (text: string): Array<string> => {
+            return findProblems(text, dashboard[text]);
+          },
+        ),
+      ).toEqual([]);
+
+      expect(
+        ADMIN_PROVIDER_STRINGS.filter((text: string): boolean => {
           return admin[text] !== dashboard[text];
         }),
       ).toEqual([]);

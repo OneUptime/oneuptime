@@ -41,7 +41,7 @@ Project SCIM allows identity providers to manage team members within OneUptime p
 
 ### Setting Up Project SCIM
 
-Only a project owner can add or change a project's SCIM connection, or see or reset its bearer token: through SCIM, your identity provider can add people to any team in the project.
+Only a Project Owner can add or change a project's SCIM connection, or reset its bearer token: through SCIM, your identity provider can add people to any team in the project. Nobody can read a bearer token back, a Project Owner included: OneUptime keeps only its hash.
 :::steps
 1. **Navigate to Project Settings**
 
@@ -52,16 +52,16 @@ Only a project owner can add or change a project's SCIM connection, or see or re
 
    - Enter a **Name**. **Default Teams** starts on your project's members team: new users are added to these teams
    - Under **More fields**, **Auto Provision Users** (add users when they're assigned in your IdP) and **Auto Deprovision Users** (remove users when they're unassigned in your IdP) are on, and **Enable Push Groups** is off. Change them there if you need to
-   - Save. The dialog with the **SCIM Base URL** and **Bearer Token** for your IdP configuration opens straight away
+   - Save. OneUptime shows the connection's **Bearer Token** once: copy it before you click **Done**, since OneUptime keeps only its hash and no page shows it again. The dialog with the **SCIM Base URL** for your IdP configuration opens next
 
 3. **Configure Your Identity Provider**
 
    - Use the **SCIM Base URL** from the dialog. On OneUptime Cloud it is `https://oneuptime.com/identity/scim/v2/<scim-id>`; a self-hosted installation shows its own host
-   - Configure bearer token authentication with the **Bearer Token** from the dialog. If your identity provider asks for OAuth 2.0 client credentials instead, use the [OAuth 2.0 client credentials](#oauth-20-client-credentials) from the same dialog
+   - Configure bearer token authentication with the **Bearer Token** you copied. If your identity provider asks for OAuth 2.0 client credentials instead, use the [OAuth 2.0 client credentials](#oauth-20-client-credentials) from the dialog with the **SCIM Base URL**
    - Map user attributes (email is required). [Set up your identity provider](#set-up-your-identity-provider) has the details for Microsoft Entra ID and Okta
 :::
 
-To see the URLs again, select **View SCIM URLs** on the connection's row. **Reset Bearer Token** replaces the token; update your identity provider with the new one.
+To see the URLs again, select **View SCIM URLs** on the connection's row. The bearer token is not shown again: if you no longer have it, or it has leaked, **Reset Bearer Token** makes a new one, shown once the same way, and the old one stops working at once. Update your identity provider with the new one.
 
 ### How a project user is provisioned
 
@@ -70,13 +70,13 @@ sequenceDiagram
     participant IdP as Identity provider
     participant O as OneUptime
     IdP->>O: Create the user, when you assign them
-    Note over O: Added to the default teams.<br/>On OneUptime Cloud, an existing<br/>account is invited instead
+    Note over O: Added to the default teams.<br/>On OneUptime Cloud, anyone not<br/>in the project yet is invited instead
     IdP->>O: Update the user, when their profile changes
     IdP->>O: Delete or deactivate, when you unassign them
     Note over O: Removed from the default teams
 ```
 
-A person who already had a OneUptime account joins once they accept the invitation on OneUptime Cloud (see the [FAQ](#frequently-asked-questions)). Access granted through teams outside the connection's default teams is not touched.
+On OneUptime Cloud, someone who is not in your project yet joins once they accept the invitation, whether SCIM made their OneUptime account or they already had one (see the [FAQ](#frequently-asked-questions)). Access granted through teams outside the connection's default teams is not touched.
 
 ### OAuth 2.0 client credentials
 
@@ -88,7 +88,7 @@ Some identity providers do not keep a bearer token, and ask for OAuth 2.0 client
 
 Your identity provider sends the client ID and secret to the token endpoint, and gets an access token that works for an hour. The connection's bearer token keeps working beside it.
 
-To replace a secret, click **Make New Client Secret**. The secret before it keeps working until it expires or you click **Delete Previous Secret**, so your identity provider can be given the new one with no gap in provisioning: delete the old one once it uses the new one. A secret that expires or is deleted ends the access tokens issued with it, at once. The people who may change a connection's bearer token may make and delete its secrets: a project owner, or for a status page, whoever may edit its single sign-on.
+To replace a secret, click **Make New Client Secret**. The secret before it keeps working until it expires or you click **Delete Previous Secret**, so your identity provider can be given the new one with no gap in provisioning: delete the old one once it uses the new one. A secret that expires or is deleted ends the access tokens issued with it, at once. The people who may change a connection's bearer token may make and delete its secrets: a Project Owner, or for a status page, whoever may edit its single sign-on.
 
 ## SCIM for Status Pages
 
@@ -100,21 +100,21 @@ Status Page SCIM allows identity providers to provision and deprovision Status P
 1. **Navigate to Status Page Settings**
 
    - Open **Status Pages** and select your status page
-   - Navigate to **Security** > **SCIM**
+   - Navigate to **Advanced** > **Access & Security** and open the **SCIM** tab
 
 2. **Configure SCIM Settings**
 
    - Enter a **Name**. Under **More fields**, **Auto Provision Users** (add private users when they're assigned in your IdP) and **Auto Deprovision Users** (delete private users when they're unassigned in your IdP) are on. Change them there if you need to
-   - Save. The dialog with the **SCIM Base URL** and **Bearer Token** for your IdP configuration opens straight away
+   - Save. OneUptime shows the connection's **Bearer Token** once: copy it before you click **Done**, since OneUptime keeps only its hash and no page shows it again. The dialog with the **SCIM Base URL** for your IdP configuration opens next
 
 3. **Configure Your Identity Provider**
 
    - Use the **SCIM Base URL** from the dialog. On OneUptime Cloud it is `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>`
-   - Configure bearer token authentication with the provided token, or use the [OAuth 2.0 client credentials](#oauth-20-client-credentials) from the same dialog
+   - Configure bearer token authentication with the **Bearer Token** you copied, or use the [OAuth 2.0 client credentials](#oauth-20-client-credentials) from the dialog with the **SCIM Base URL**
    - Map user attributes (email is required)
 :::
 
-To see the URLs again, select **Show SCIM Endpoint URLs** on the connection's row.
+To see the URLs again, select **Show SCIM Endpoint URLs** on the connection's row. If you no longer have the bearer token, **Reset Bearer Token** makes a new one, shown once.
 
 Status Page SCIM supports Users only. It does not support Groups or group provisioning.
 
@@ -159,7 +159,7 @@ The OneUptime app in the Microsoft Entra application gallery is for single sign-
    - **Auto Provision Users** and **Auto Deprovision Users**: on, under **More fields**
    - **Enable Push Groups**: under **More fields**; turn it on if you want to manage team membership via Entra ID groups
 6. Save the configuration
-7. Copy the **SCIM Base URL** and **Bearer Token** from the dialog that opens - you'll need these for Entra ID
+7. Copy the **Bearer Token** OneUptime shows once, then the **SCIM Base URL** from the dialog that opens after it - you'll need these for Entra ID
 
 #### Create an enterprise application in Entra ID
 
@@ -237,7 +237,7 @@ On OneUptime Cloud, if the Okta Integration Network lists OneUptime, add it from
    - **Auto Provision Users** and **Auto Deprovision Users**: on, under **More fields**
    - **Enable Push Groups**: under **More fields**; turn it on if you want to manage team membership via Okta groups
 6. Save the configuration
-7. Copy the **SCIM Base URL** and **Bearer Token** from the dialog that opens - you'll need these for Okta
+7. Copy the **Bearer Token** OneUptime shows once, then the **SCIM Base URL** from the dialog that opens after it - you'll need these for Okta
 
 #### Create or open the Okta application
 
@@ -339,7 +339,7 @@ What `/ServiceProviderConfig` reports:
 | ETag | No |
 | Authentication | HTTP Bearer token, or an OAuth 2.0 access token |
 
-A group your identity provider creates becomes a team of the same name in the project; a team that already has that name is used instead of a new one.
+A group your identity provider creates becomes a team of the same name in the project. A team whose name reads the same, whatever its case or spacing, is used instead of a new one, and takes the group's spelling, unless an identity provider already holds that team as another of its groups: two groups whose names differ only in case or spacing, which Microsoft Entra ID allows, each get a team of their own, and are never made one. Owners and Admin, which cannot be renamed, are used only by their exact name. A group renamed in your identity provider renames its own team, even to a name another team has.
 
 :::details SCIM user schema
 ```json
@@ -394,7 +394,7 @@ On OneUptime Cloud, SCIM provisioning works fully only while the project is on *
 
 Nothing is deleted. Upgrade to **Scale** and the connections work fully again as they are, with the same bearer token and nothing to set up again in your identity provider; a plan change takes effect within a minute. Identity providers keep calling on their own schedule: Okta lists the refusals among its provisioning errors, and Entra ID shows them in its provisioning logs and may quarantine a job that keeps failing, which slows its syncs - removals too - to about once a day. Restart provisioning there after you upgrade, so the people added meanwhile are provisioned.
 
-Below **Scale**, **Project Settings** > **Security** > **SCIM**, and a status page's **SCIM** page, list the connections under the plan's upsell (**SCIM connections still set up**) and say they only remove people. Delete a connection to remove it. Adding a connection, changing one or replacing its bearer token needs **Scale**. The list does not show bearer tokens, and only project owners can read a token, on every plan.
+Below **Scale**, **Project Settings** > **Security** > **SCIM**, and a status page's **SCIM** page, list the connections under the plan's upsell (**SCIM connections still set up**) and say they only remove people. Delete a connection to remove it. Adding a connection, changing one or replacing its bearer token needs **Scale**. The list does not show bearer tokens: OneUptime keeps only a hash of each, on every plan.
 
 ## Troubleshooting
 
@@ -437,20 +437,24 @@ Deprovisioning can be requested by a DELETE request or by setting `active` to `f
 Yes, SCIM and SSO are independent features. You can use SCIM for user provisioning while allowing users to log in with their OneUptime passwords or any other authentication method.
 :::
 
+:::details Where can I see a connection's bearer token again?
+Nowhere: OneUptime keeps only a hash of it, so neither the dashboard nor the API can show it again, to a Project Owner or anyone else. It is shown once, when the connection is added or its token is reset. If you no longer have it, select **Reset Bearer Token**: the new token is shown once, and the old one stops working at once, so give your identity provider the new one. Through the API, the create's answer holds the token once, a write of `bearerToken` replaces it, and no read returns it.
+:::
+
 :::details How do I handle users who already exist in OneUptime?
 When SCIM tries to create a user who already exists (matching by email), OneUptime does not create a duplicate user. What happens next depends on where OneUptime runs:
 
 - **Self-hosted**: the existing user is added to the configured default teams (or to the group's team, with Push Groups) straight away.
-- **OneUptime Cloud**: a OneUptime account belongs to the person, not to any one project, so SCIM cannot make somebody a member of your project on its own say-so. The existing user is **invited** to the teams instead, and receives the usual invitation email. They join when they accept the invitations from **Project Invitations** in OneUptime, or when they confirm your project's single sign-on from the email OneUptime sends at their first SSO sign-in. Until then they are listed as pending. The same applies when a group adds an existing user who is not yet a member of your project.
+- **OneUptime Cloud**: a OneUptime account belongs to the person, not to any one project, so SCIM cannot make somebody a member of your project on its own say-so. The existing user is **invited** to the teams instead, and receives the usual invitation email, as a user SCIM creates is. They join when they accept the invitations from **Project Invitations** in OneUptime, or when they confirm your project's single sign-on from the email OneUptime sends at their first SSO sign-in. Until then they are listed as pending, by the name your identity provider sent, so your project's list of users reads the same whether or not someone already had a OneUptime account. The same applies when a group adds someone who is not yet a member of your project.
 
-Users SCIM creates itself and users who are members of your project are added straight away everywhere. Confirming your project's SSO makes someone a member, so they are added straight away too; someone who has since left your project is invited again.
+Users who are members of your project are added straight away everywhere, and on a self-hosted installation so are the users SCIM creates itself. Confirming your project's SSO makes someone a member, so they are added straight away too; someone who has since left your project is invited again.
 :::
 
 :::details Can SCIM change a user's email address or name?
 A OneUptime account's email address is how that person signs in, to every project they belong to, and where their password reset links go. So:
 
 - **OneUptime Cloud**: SCIM never changes an email address. A request that would change one still succeeds: the connection keeps the address your identity provider sent, and answers with it, while the account keeps the address it signs in with. The connection's SCIM logs say the change was not applied. Ask the user to change their address from their own OneUptime profile.
-- **Self-hosted**: SCIM changes the email address only of a user who has joined this project, belongs to no other project, and is not a OneUptime administrator. For anyone else, the connection keeps the new address and the account its own, as on OneUptime Cloud.
+- **Self-hosted**: SCIM changes the email address only of a user who has joined this project, belongs to no other project, and is not a OneUptime administrator. For anyone else, the connection keeps the new address and the account its own, as on OneUptime Cloud. The same goes for an address another OneUptime account already signs in with.
 
 Names follow the same rule everywhere: SCIM updates the name only of a user who has joined this project, belongs to no other project, and is not a OneUptime administrator. For anyone else the name is left as it is and the rest of the request still succeeds.
 :::

@@ -19,10 +19,11 @@ Abre **Mantenimiento programado** desde el menú **Productos** de la barra super
 | **Reglas de runbook** | Inicia runbooks para los eventos que coinciden.                  |
 | **Reglas de etiquetas** | Añade etiquetas a los eventos que coinciden.                   |
 | **Reglas de recordatorio** | Recuerda a los propietarios a intervalos hasta que un evento se completa. |
+| **Registros de auditoría** | Muestra quién creó, cambió o eliminó cualquiera de estas reglas, y cuándo. |
 
-La sección **Ajustes** contiene **Estado del evento**, tratado en [Estados del mantenimiento](/docs/scheduled-maintenance/states), **Plantillas de eventos**, tratado en [Plantillas y eventos recurrentes](/docs/scheduled-maintenance/templates), y después **Plantillas de notas**, **Campos personalizados**, **Mediciones**, **Ajustes del calendario** y **Numeración**. **Ajustes del calendario** se trata en [Calendario de mantenimiento](/docs/scheduled-maintenance/calendar#calendarios-externos), y el resto más abajo.
+La sección **Ajustes** contiene **Estado del mantenimiento**, tratado en [Estados del mantenimiento](/docs/scheduled-maintenance/states), **Plantillas de mantenimiento**, tratado en [Plantillas y eventos recurrentes](/docs/scheduled-maintenance/templates), y después **Plantillas de notas**, **Aprobación de notas públicas**, **Campos personalizados**, **Mediciones**, **Ajustes del calendario** y **Numeración**. **Ajustes del calendario** se trata en [Calendario de mantenimiento](/docs/scheduled-maintenance/calendar#calendarios-externos), y el resto más abajo.
 
-La sección **Espacio de trabajo** contiene las reglas de Slack y Microsoft Teams que publican eventos en canales. Consulta [Slack](/docs/workspace-connections/slack#reglas-de-notificación) y [Microsoft Teams](/docs/workspace-connections/microsoft-teams#reglas-de-notificación).
+La sección **Espacio de trabajo** contiene las reglas de Slack y Microsoft Teams que publican eventos en canales: cada evento cuando se crea, y después sus cambios de estado, notas, propietarios añadidos y quitados, y recordatorios, según lo que cada regla elija en su paso **Actualizaciones**. Consulta [Slack](/docs/workspace-connections/slack#reglas-de-notificación) y [Microsoft Teams](/docs/workspace-connections/microsoft-teams#reglas-de-notificación).
 
 ## Las reglas por las que pasa un evento nuevo
 
@@ -39,18 +40,18 @@ Las reglas se diferencian en cómo resuelven varias coincidencias:
 - **Reglas del propietario**, **Reglas de etiquetas** y **Reglas de runbook** actúan todas cuando coinciden. Los propietarios y las etiquetas que añaden varias reglas se añaden una sola vez.
 - **Reglas de recordatorio** se comprueban de arriba abajo en su lista, y gana la primera que coincide. Arrastra una regla para cambiar su lugar; una regla nueva va al final.
 
-Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra para cada regla un **Habilitado** verde o un **Deshabilitado** rojo. Las reglas del propietario, de etiquetas y de runbook actúan sobre los eventos creados después de guardarlas. Para aplicar una regla del propietario o de etiquetas a los eventos que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now).
+Una regla nueva empieza habilitada; desactiva **Habilitado** en su formulario de edición para pausarla, y la lista muestra para cada regla un **Habilitado** verde o un **Deshabilitado** gris. Las reglas del propietario, de etiquetas y de runbook actúan sobre los eventos creados después de guardarlas. Para aplicar una regla del propietario o de etiquetas a los eventos que ya tienes, usa **Ejecutar ahora**: consulta [Ejecutar reglas sobre recursos existentes](/docs/configuration/run-rules-now).
 
 ## Reglas del propietario y de etiquetas
 
 Las **Reglas del propietario** añaden usuarios y equipos propietarios a los eventos nuevos que coinciden, y las **Reglas de etiquetas** añaden etiquetas. Crear una lleva dos pasos: **Coincidencia**, las condiciones, y luego **Propietarios** o **Etiquetas**, lo que añade la regla.
 
-| Condición                                                       | Coincide con                                                               |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Monitores**, **Etiquetas del evento**, **Etiquetas del monitor** | Eventos con cualquiera de los monitores o etiquetas que elijas.         |
-| **Título del evento**, **Descripción del evento**, **Nombre del monitor**, **Descripción del monitor** | Un patrón, como expresión regular, sin distinguir mayúsculas y minúsculas. |
+En el paso **Coincidencia**, **Se aplica a** empieza en **Todos los eventos de mantenimiento**: la regla actúa sobre cada evento nuevo. Para acotarla, elige **Solo los eventos de mantenimiento que cumplen las condiciones**, rellena la condición que se abre y haz clic en **Añadir condición** por cada una de las demás. Con dos o más condiciones, elige **Coincidir con todas**, donde deben cumplirse todas, o **Coincidir con cualquiera**, donde basta con una.
 
-Una regla solo coincide cuando se cumple cada condición que rellenas; una condición vacía se omite.
+| Condición                                                       | Compara con                                                                |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Monitores**, **Etiquetas del evento**, **Etiquetas del monitor** | **Tiene alguno de**, **Tiene todos los** o **No tiene ninguno de** los monitores o etiquetas que elijas. |
+| **Título del evento**, **Descripción del evento**, **Nombre del monitor**, **Descripción del monitor** | **Contiene**, **No contiene**, **Es igual a**, **No es igual a**, **Empieza por**, **Termina en**, sin distinguir mayúsculas, o **Coincide con el patrón** y **No coincide con el patrón**, para una expresión regular o un comodín `*`. |
 
 - **Una regla puede heredar.** Plegados en **Heredar propietarios** o **Heredar etiquetas**, seis interruptores transmiten los propietarios o las etiquetas de los monitores, hosts, clústeres de Kubernetes, hosts de Docker, hosts de Podman y servicios del evento.
 - **Una regla nueva tiene que añadir algo**: elige al menos un propietario o una etiqueta, o activa un interruptor.
@@ -69,7 +70,7 @@ Las **Reglas de runbook** inician un runbook cuando coincide un evento nuevo, co
 :::steps
 ### Elegir sobre qué eventos recordar
 
-Haz clic en **Crear Regla de recordatorio de mantenimiento programado**. En **Coincidencia**, deja marcado **Todos los eventos de mantenimiento programado** para recordar todos los eventos, o elige **Solo los eventos de mantenimiento programado que cumplen las condiciones** y luego las **Etiquetas** a las que se aplica.
+Haz clic en **Crear Regla de recordatorio de mantenimiento programado**. En **Coincidencia**, deja marcado **Todos los eventos de mantenimiento** para recordar todos los eventos, o elige **Solo los eventos de mantenimiento que cumplen las condiciones** y luego las **Etiquetas** a las que se aplica.
 
 ### Fijar el intervalo
 
@@ -92,7 +93,11 @@ Estos recordatorios son para tu equipo. Los recordatorios que reciben los suscri
 
 ### Plantillas de notas
 
-**Mantenimiento programado → Ajustes → Plantillas de notas** guarda textos listos para las actualizaciones de mantenimiento. La tarjeta **Plantillas de notas públicas o privadas para eventos de mantenimiento programado** los lista; **Crear Plantilla de nota de mantenimiento programado** pide un **Nombre de la plantilla**, una **Descripción de la plantilla** y la **Nota**. Se ofrece una plantilla cuando alguien escribe una nota pública o privada en un evento y cuando cambia su estado, y su texto se puede editar antes de publicarlo. A diferencia de las plantillas de notas de incidentes, las plantillas de notas de mantenimiento no rellenan variables.
+**Mantenimiento programado → Ajustes → Plantillas de notas** guarda textos listos para las actualizaciones de mantenimiento. La tarjeta **Plantillas de notas públicas o privadas para eventos de mantenimiento** los lista; **Crear Plantilla de nota de mantenimiento programado** pide un **Nombre de la plantilla**, una **Descripción de la plantilla** y la **Nota**. Se ofrece una plantilla cuando alguien escribe una nota pública o privada en un evento y cuando cambia su estado, y su texto se puede editar antes de publicarlo. A diferencia de las plantillas de notas de incidentes, las plantillas de notas de mantenimiento no rellenan variables.
+
+### Aprobación de notas públicas
+
+**Mantenimiento programado → Ajustes → Aprobación de notas públicas** hace que las notas públicas de los eventos de mantenimiento se aprueben antes de publicarse. Funciona como la página de los incidentes, con su propio interruptor y sus propios pasos: activa **Exigir aprobación antes de publicar las notas públicas** y elige quién aprueba en **Quién aprueba**. Así, las notas de mantenimiento pueden necesitar aprobación mientras las de incidentes no, o aprobarlas otras personas. Solo **Propietario del proyecto** y **Administrador del proyecto** pueden cambiarla. Consulta [Aprobación de notas públicas](/docs/incidents/settings#aprobación-de-notas-públicas) para los pasos, y [Aprobación de notas públicas](/docs/incidents/notes-owners-and-feed#aprobación-de-notas-públicas) para lo que hace una nota mientras espera.
 
 ### Campos personalizados
 
@@ -113,7 +118,7 @@ La tarjeta **Próximo número** de debajo fija el número que recibe el próximo
 
 ## Flujos de trabajo
 
-Cada modelo de mantenimiento tiene disparadores y acciones de flujo de trabajo con su nombre: **On Create Scheduled Maintenance Event**, **On Update Scheduled Maintenance Event**, **On Create or Update Scheduled Maintenance Event** y **On Delete Scheduled Maintenance Event**, lo mismo para **Scheduled Maintenance State Timeline** y los demás, y acciones como **Create One Scheduled Maintenance Event** y **Update One Scheduled Maintenance Event**. Las definiciones de campos personalizados y los valores de las mediciones son las excepciones: no tienen pasos de flujo de trabajo. Consulta [Visión general de los flujos de trabajo](/docs/workflows/index).
+Cada modelo de mantenimiento tiene disparadores y acciones de flujo de trabajo con su nombre: **Al crear Evento de mantenimiento**, **Al actualizar Evento de mantenimiento**, **Al crear o actualizar Evento de mantenimiento** y **Al eliminar Evento de mantenimiento**, lo mismo para **Scheduled Maintenance State Timeline** y los demás, y acciones como **Crear Evento de mantenimiento (individual)** y **Actualizar Evento de mantenimiento (individual)**. Las definiciones de campos personalizados y los valores de las mediciones son las excepciones: no tienen pasos de flujo de trabajo. Consulta [Visión general de los flujos de trabajo](/docs/workflows/index).
 
 ## Quién puede cambiarlos
 
@@ -128,7 +133,7 @@ Las reglas, los campos personalizados y las mediciones requieren **Propietario d
 ## Solución de problemas
 
 :::details Una regla del propietario no añadió a nadie a un evento nuevo
-Abre la regla y revisa sus condiciones: cada condición que rellenaste debe cumplirse. Un patrón de título es una expresión regular, así que `db upgrade` no coincide con «DB-Upgrade»; escribe `db.upgrade`. Además, una regla solo actúa sobre los eventos creados después de guardarla: usa **Ejecutar ahora** para los que ya tienes.
+Abre la regla y revisa sus condiciones: con **Coincidir con todas**, deben cumplirse todas. El texto se compara tal como está escrito, salvo por las mayúsculas, así que **Contiene** `db upgrade` no coincide con «DB-Upgrade»; elige **Coincide con el patrón** y escribe `db.upgrade`. Además, una regla solo actúa sobre los eventos creados después de guardarla: usa **Ejecutar ahora** para los que ya tienes.
 :::
 
 :::details Los propietarios no recibieron ningún recordatorio
@@ -138,8 +143,8 @@ Comprueba que una regla de recordatorio coincide con las etiquetas del evento, q
 ## Próximos pasos
 
 :::cards
-- [Estados del mantenimiento](/docs/scheduled-maintenance/states): La página Estado del evento, y qué hace cada estado.
-- [Plantillas y eventos recurrentes](/docs/scheduled-maintenance/templates): La página Plantillas de eventos, en detalle.
+- [Estados del mantenimiento](/docs/scheduled-maintenance/states): La página Estado del mantenimiento, y qué hace cada estado.
+- [Plantillas y eventos recurrentes](/docs/scheduled-maintenance/templates): La página Plantillas de mantenimiento, en detalle.
 - [Reglas de etiquetas y propietarios](/docs/configuration/label-and-owner-rules): El formulario de regla, paso a paso.
 - [Ajustes de notificaciones](/docs/notifications/notification-settings): Cómo elige cada propietario lo que le llega.
 :::

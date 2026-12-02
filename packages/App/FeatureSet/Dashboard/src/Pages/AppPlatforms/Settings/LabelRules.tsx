@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,7 +12,6 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import CloudResourceLabelRule from "Common/Models/DatabaseModels/CloudResourceLabelRule";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
@@ -25,8 +26,8 @@ import {
 } from "../../../Components/Cloud/CloudRuleKind";
 import { RuleWording } from "Common/UI/Components/RuleRun/RuleView";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 // App Platforms' rules, and those made for both products before they split.
 const cloudResourceKind: EqualToOrNull<string> = getCloudRuleListKind(
@@ -42,6 +43,10 @@ const RULE_WORDING: RuleWording<CloudResourceLabelRule> =
  * rule made here is for environments only (CloudRuleKind); Cloud has its
  * own for the resources of its accounts.
  */
+const labelRuleDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "cloud environment", plural: "cloud environments" },
+});
+
 const AppPlatformsLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
 ): ReactElement => {
@@ -78,6 +83,12 @@ const AppPlatformsLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
         description:
           "Auto-attach labels when matching environments are created.",
       }}
+      helpContent={{
+        title: "How Cloud Environment Label Rules Work",
+        description:
+          "Match cloud environments and attach labels automatically.",
+        markdown: labelRuleDocumentation,
+      }}
       /*
        * App Platforms' rules are for environments; Cloud has its own for the
        * resources of its accounts. A rule from before the two products
@@ -106,6 +117,8 @@ const AppPlatformsLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           field: { name: true },
           title: "Name",
           type: FieldType.Element,
+          // The page's words beside the name: only the name reads its own way.
+          getLineText: drawsItsOwnLines,
           getElement: (item: CloudResourceLabelRule): ReactElement => {
             return (
               <CloudRuleName rule={item} kind={CloudResourceKind.Environment} />
@@ -122,11 +135,7 @@ const AppPlatformsLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: CloudResourceLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

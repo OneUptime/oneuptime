@@ -107,9 +107,9 @@ describe("the English status pages guide", () => {
     );
   });
 
-  it("describes Require SSO for Login as a switch that asks first", () => {
+  it("describes Require SSO to Sign In as a switch that asks first", () => {
     expect(section).toContain(
-      "the **SSO Settings** card holds the **Require SSO for Login** switch (`requireSsoForLogin`, off by default), which saves the moment you flip it.",
+      "the **SSO Settings** card holds the **Require SSO to Sign In** switch (`requireSsoForLogin`, off by default), which saves the moment you flip it.",
     );
     expect(section).toContain(
       "from then on private users can't sign in with an email and password",
@@ -136,15 +136,15 @@ describe("the English status pages guide", () => {
     );
   });
 
-  it("maps the Security section with Access first", () => {
+  it("maps Access & Security first under Advanced", () => {
     const row: string | undefined = page
       .split("\n")
       .find((line: string): boolean => {
-        return line.startsWith("| **Security** ");
+        return line.startsWith("| **Advanced** ");
       });
 
     expect(row).toContain(
-      "**Access** (who can see the page), **Private Users**, **SSO**, **OIDC**, **SCIM**.",
+      "**Access & Security** (who can see the page, private users, SAML and OIDC single sign-on, and SCIM)",
     );
   });
 

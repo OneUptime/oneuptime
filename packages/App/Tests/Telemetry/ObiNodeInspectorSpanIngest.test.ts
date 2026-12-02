@@ -726,7 +726,7 @@ describe("the drop sits before the evaluation row", () => {
       source.indexOf("LlmSpanUtil.extract("),
     );
     expect(source.indexOf(drop)).toBeLessThan(
-      source.indexOf("this.buildSpanEvaluationRow({"),
+      source.indexOf("this.buildSpanRow({"),
     );
   });
 });

@@ -78,14 +78,19 @@ describe("correlation-11: the sessions tile names the range it counted and carri
     expect(tile).toContain("PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY");
   });
 
-  test("the range helpers write the explorer grammar (range, start, end) and lower-case the preset", () => {
+  test("the range helpers write the explorer grammar (range, start, end) and name the range as the picker does", () => {
     const describe: string = helperBlock(
       "export function describeTimeRangeForTile",
       "\n}\n",
     );
 
-    expect(describe).toContain('"custom range"');
-    expect(describe).toContain(".toLowerCase()");
+    /*
+     * The picker's own label, in the reader's language (#10552): never the
+     * lowercased TimeRange value, nor "custom range", which no locale words.
+     */
+    expect(describe).toContain("return getTimeRangeButtonLabel(timeRange);");
+    expect(describe).not.toContain('"custom range"');
+    expect(describe).not.toContain(".toLowerCase()");
 
     const ranged: string = helperBlock(
       "export function buildRangedListRoute",
@@ -110,7 +115,7 @@ describe("correlation-12: a refresh keeps stale tiles on screen", () => {
   test("loading flags are set only when the loader is asked to show loading", () => {
     const loader: string = block(
       "const loadTelemetry:",
-      "[modelIdString, timeRangeKey],",
+      "[modelIdString, timeRangeKey, isMobileApp, loadMobileSignals],",
     );
     const guarded: string = loader.slice(
       loader.indexOf("if (showLoading) {"),
@@ -365,7 +370,7 @@ describe("the overview carries one line of recording health", () => {
         return file.endsWith(".json") && file !== "en.json";
       });
 
-    expect(others).toHaveLength(16);
+    expect(others).toHaveLength(17);
     const untranslated: Array<string> = [];
     for (const words of sayable) {
       expect({ words, english: english[words] }).toEqual({

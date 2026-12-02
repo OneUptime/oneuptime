@@ -8,7 +8,7 @@ import {
   SESSION_REPLAY_REFUSAL_ALERT_THRESHOLD,
   SESSION_REPLAY_STALE_CHUNK_MS,
   diagnoseRecordingHealth,
-} from "Common/Utils/Rum/SessionReplayHealth";
+} from "Common/Utils/SessionReplay/SessionReplayHealth";
 import {
   HealthCounterBreakdown,
   RecordingPipelineStage,
@@ -575,7 +575,7 @@ describe("buildUsageMeter", () => {
     for (const limit of [null, 0, -1]) {
       expect(buildUsageMeter(3 * MB, limit)).toEqual({
         kind: "unlimited",
-        usedCopy: "3 MB",
+        usedCopy: "3\u00A0MB",
       });
     }
   });
@@ -585,8 +585,8 @@ describe("buildUsageMeter", () => {
 
     expect(meter).toEqual({
       kind: "limited",
-      usedCopy: "512 MB",
-      limitCopy: "2 GB",
+      usedCopy: "512\u00A0MB",
+      limitCopy: "2\u00A0GB",
       percent: 25,
       tone: "ok",
     });
@@ -607,7 +607,7 @@ describe("buildUsageMeter", () => {
 
     expect(at.kind === "limited" && at.tone).toBe("error");
     expect(over.kind === "limited" && over.percent).toBe(100);
-    expect(over.kind === "limited" && over.usedCopy).toBe("3 GB");
+    expect(over.kind === "limited" && over.usedCopy).toBe("3\u00A0GB");
   });
 
   test("a tiny amount rounds to 0% rather than claiming a share it does not have", () => {
@@ -617,15 +617,21 @@ describe("buildUsageMeter", () => {
   });
 });
 
+/*
+ * The whole phrase the header draws after "Updated 12s ago ·", one key per
+ * cadence (RecordingHealthModelInLocale.test.ts reads it in a locale).
+ */
 describe("describePollInterval", () => {
   test("names the cadence the page refreshes at", () => {
-    expect(describePollInterval(60 * 1000)).toBe("every minute");
-    expect(describePollInterval(10 * 1000)).toBe("every 10s");
-    expect(describePollInterval(5 * 60 * 1000)).toBe("every 5m");
+    expect(describePollInterval(60 * 1000)).toBe("refreshes every minute");
+    expect(describePollInterval(10 * 1000)).toBe("refreshes every 10s");
+    expect(describePollInterval(5 * 60 * 1000)).toBe("refreshes every 5m");
   });
 
-  test("a non-positive or non-finite interval is 'manually'", () => {
-    expect(describePollInterval(0)).toBe("manually");
-    expect(describePollInterval(Number.POSITIVE_INFINITY)).toBe("manually");
+  test("a non-positive or non-finite interval is 'refreshes manually'", () => {
+    expect(describePollInterval(0)).toBe("refreshes manually");
+    expect(describePollInterval(Number.POSITIVE_INFINITY)).toBe(
+      "refreshes manually",
+    );
   });
 });

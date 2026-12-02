@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Une clé API Opsgenie avec les droits Read et Configuration access.** Configuration access permet à une clé de lire les utilisateurs, équipes, plannings et escalades. L'import n'écrit jamais dans Opsgenie.
 - **Votre région Opsgenie.** Si vous vous connectez sur `app.eu.opsgenie.com`, votre compte est en Europe. Sinon, il est aux États-Unis.
 
@@ -55,9 +55,9 @@ Le rapport compte ce qui a été créé, invité et non importé, et liste chaqu
 | Dans Opsgenie | Dans OneUptime | Comment |
 | --- | --- | --- |
 | Utilisateurs | Membres du projet | Rapprochés par adresse e-mail. Toute personne qui n'est pas encore dans le projet est invitée dans l'équipe que vous choisissez. Les utilisateurs bloqués ne sont pas importés. |
-| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. |
-| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même durée de tour et la même restriction horaire, dans le fuseau horaire du planning, détenue par l'équipe du planning. |
-| Escalades | Politiques d'astreinte | Chaque règle devient une règle d'escalade qui alerte le même planning, utilisateur ou équipe. Les règles ayant le même délai alertent ensemble, et l'attente avant la règle d'escalade suivante est la différence entre les délais. Les répétitions de l'escalade deviennent celles de la politique. |
+| Équipes | Équipes | Créées avec leurs membres. Une équipe dont le projet a déjà le nom est utilisée telle quelle, et ses membres ne sont pas modifiés. Si deux équipes portent le même nom, le second élément est importé avec un numéro, par exemple `Platform 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Plannings | Plannings d'astreinte | Chaque rotation devient une couche avec les mêmes personnes, le même début, la même durée de tour et la même restriction horaire, dans le fuseau horaire du planning, détenue par l'équipe du planning. Si deux plannings portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
+| Escalades | Politiques d'astreinte | Chaque règle devient une règle d'escalade qui alerte le même planning, utilisateur ou équipe. Les règles ayant le même délai alertent ensemble, et l'attente avant la règle d'escalade suivante est la différence entre les délais. Les répétitions de l'escalade deviennent celles de la politique. Si deux escalades portent le même nom, le second élément est importé avec un numéro, par exemple `Primary 2`, et le rapport indique le nom sous lequel il a été créé. |
 | Services | Services | Créés dans le catalogue de services, détenus par leur équipe. |
 
 Un planning dont les rotations mettent deux personnes d'astreinte en même temps devient un planning OneUptime par rotation, car un planning OneUptime n'a qu'une personne d'astreinte à la fois. Chaque politique d'astreinte qui alertait le planning les alerte tous.
@@ -76,7 +76,7 @@ Un import crée au plus 2 000 enregistrements : au plus 500 personnes, 200 équi
 
 Sur OneUptime Cloud, les enregistrements que votre offre n'inclut pas sont affichés comme non importés, avec l'offre nécessaire.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -86,6 +86,9 @@ Ouvrez chaque planning sous **Astreinte** > **Plannings d'astreinte** et vérifi
 
 ### S'assurer que chacun peut être alerté
 Les personnes invitées acceptent leur invitation, puis ajoutent un numéro de téléphone, une adresse e-mail ou l'application mobile sur lesquels être alertées. **Astreinte** > **Disponibilité** montre qui ne peut pas encore être joint.
+
+### Envoyer un appel de test
+Dans le rapport, sélectionnez **Tester cette politique** pour alerter une fois une politique importée, sans incident : chaque message indique TEST. S'il y a plusieurs politiques, choisissez-en d'abord une.
 
 ### Poursuivre vos numéros d'incident
 Si votre équipe désigne les incidents par leur numéro, faites commencer ceux de OneUptime après votre dernier dans Opsgenie : sous **Incidents** > **Paramètres** > **Numérotation**, réglez **Prochain numéro d'incident** sur la carte **Prochain numéro** au numéro qui le suit. Un numéro ne désigne alors jamais deux incidents différents.

@@ -14,6 +14,7 @@ const InventoryItemTraces: FunctionComponent<
       render={(signal: InventorySignalRenderProps): ReactElement => {
         return (
           <TracesViewer
+            offersCreateMonitor={true}
             entityKeysFilter={[signal.entityKey]}
             entityKeyDisplays={signal.entityKeyDisplays}
             /*

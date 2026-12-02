@@ -10,6 +10,7 @@ import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTim
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import CurrentlyActiveIndicator from "Common/UI/Components/StateTimeline/CurrentlyActiveIndicator";
+import MonitoringOffIndicator from "Common/UI/Components/StateTimeline/MonitoringOffIndicator";
 import MonitorStatusHistoryUtil, {
   MonitorStatusChangeRow,
 } from "Common/Utils/Monitor/MonitorStatusHistoryUtil";
@@ -17,6 +18,9 @@ import React, { FunctionComponent, ReactElement } from "react";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   monitorId: ObjectID;
@@ -29,7 +33,9 @@ export interface ComponentProps {
  * long each lasted. Only the newest open row is ongoing - marked "Currently
  * Active", as on the full status timeline, with a duration that keeps
  * counting: an older row the reconciler has not closed yet is capped at the
- * start of the next one.
+ * start of the next one. A status held with monitoring off is marked
+ * Monitoring Off, as on the timeline: turning monitoring off or on starts a
+ * row of the same status, which would otherwise read as the status twice.
  */
 const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -94,10 +100,10 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
       if (props.statusRows.status === "error") {
         return (
           <p className="text-sm text-red-700">
-            {translator.translateTemplate(
-              "Couldn't load status history. {{error}}",
-              { error: props.statusRows.error || "" },
-            )}
+            <ErrorSentence
+              template="Couldn't load status history. {{error}}"
+              error={props.statusRows.error || ""}
+            />
           </p>
         );
       }
@@ -138,8 +144,17 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
                   <div className="flex flex-wrap items-center gap-2">
                     <MonitorStatusDot color={row.statusColor} />
                     <span className="text-sm font-medium text-gray-900">
-                      {row.statusName}
+                      {translateRecordName(
+                        translator,
+                        StateListType.MonitorStatus,
+                        row.statusName,
+                      )}
                     </span>
+                    {row.isMonitoringOff ? (
+                      <MonitoringOffIndicator pausedBy={row.pausedBy} />
+                    ) : (
+                      <></>
+                    )}
                     {row.isOngoing ? <CurrentlyActiveIndicator /> : <></>}
                   </div>
                   <p className="mt-0.5 text-xs text-gray-500">
@@ -152,10 +167,10 @@ const MonitorStatusChangesCard: FunctionComponent<ComponentProps> = (
         )}
         {props.statusRows.refreshError ? (
           <p className="mt-2 text-xs text-gray-500">
-            {translator.translateTemplate(
-              "Couldn't refresh status history. {{error}}",
-              { error: props.statusRows.refreshError || "" },
-            )}
+            <ErrorSentence
+              template="Couldn't refresh status history. {{error}}"
+              error={props.statusRows.refreshError || ""}
+            />
           </p>
         ) : (
           <></>

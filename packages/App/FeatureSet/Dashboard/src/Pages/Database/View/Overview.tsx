@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import DatabasePerspectiveBar from "../../../Components/DatabaseCrossLinks/DatabasePerspectiveBar";
 import DatabaseServerTablesCard from "../../../Components/DataObservability/DatabaseServerTablesCard";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -23,7 +24,7 @@ import React, {
 } from "react";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import OneUptimeDate from "Common/Types/Date";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
@@ -44,6 +45,12 @@ import ResourceOverview, {
   ResourceOverviewTile,
 } from "../../../Components/TelemetryResource/ResourceOverview";
 import ChartCard from "../../../Components/TelemetryResource/ChartCard";
+import {
+  getCountedSpansRoute,
+  getFailedSpansRoute,
+} from "../../../Components/TelemetryResource/FailedSpansRoute";
+import { TraceSpanType } from "Common/Types/Telemetry/TraceSpanType";
+import { SpanKind } from "Common/Models/AnalyticsModels/Span";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import DatabaseServerUnscopedBanner from "../../../Components/DatabaseServer/DatabaseServerUnscopedBanner";
@@ -91,6 +98,8 @@ import {
   DatabaseLivenessStatus,
   DatabaseRuntimePlatform,
   formatDatabaseCount,
+  formatDatabaseErrorRate,
+  formatDatabaseLatencyMs,
   getDatabaseEngineLabel,
   getDatabaseEngineMetricsStatus,
   getDatabaseEngineMetricsStatusLabel,
@@ -126,29 +135,14 @@ import RecommendationFilterUtil, {
 } from "../../../Components/Recommendations/RecommendationFilterUtil";
 import {
   getDatabaseHealthPill,
+  getDatabaseHealthPillWithReasons,
   getDatabaseOwnAttentionItems,
 } from "../Utils/DatabaseHealthPresentation";
+import { ResourceAttentionItem } from "../../../Components/ResourcePart/ResourceAttention";
 
 const DEFAULT_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
 };
-
-function formatErrorRate(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) {
-    return "—";
-  }
-  return `${value.toFixed(1)}%`;
-}
-
-function formatMs(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) {
-    return "—";
-  }
-  if (value < 1000) {
-    return `${value.toFixed(value < 10 ? 1 : 0)} ms`;
-  }
-  return `${(value / 1000).toFixed(2)} s`;
-}
 
 /*
  * A database's Overview, in three sections:
@@ -523,7 +517,7 @@ const DatabaseServerOverview: FunctionComponent<
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -634,17 +628,23 @@ const DatabaseServerOverview: FunctionComponent<
   const tiles: Array<ResourceOverviewTile> = [
     {
       title: "Queries",
-      value: hasQueries ? formatDatabaseCount(m.total) : "—",
+      value: hasQueries ? formatDatabaseCount(m.total, translator) : undefined,
       icon: IconProp.Workflow,
       iconColor: "sky",
       loading: telemetryLoading,
       sublabel: "from applications, selected range",
-      to: populate(PageMap.DATABASE_SERVER_VIEW_TRACES),
+      // The queries it counts: your applications' client calls to it.
+      to: getCountedSpansRoute({
+        tracesRoute: populate(PageMap.DATABASE_SERVER_VIEW_TRACES),
+        timeRange: timeRange,
+        spanType: TraceSpanType.All,
+        kind: SpanKind.Client,
+      }),
       description: DATABASE_METRIC_DESCRIPTIONS.queries,
     },
     {
       title: "Error rate",
-      value: formatErrorRate(m.errorRatePercent),
+      value: formatDatabaseErrorRate(m.errorRatePercent, translator),
       icon: IconProp.Alert,
       iconColor: "rose",
       loading: telemetryLoading,
@@ -655,17 +655,26 @@ const DatabaseServerOverview: FunctionComponent<
               other: "{{count}} failed queries",
             },
             m.errors,
-            { count: formatDatabaseCount(m.errors) },
+            { count: formatDatabaseCount(m.errors, translator) },
           )
         : undefined,
       percent: m.errorRatePercent,
       higherIsBetter: false,
       thresholds: { warn: 1, danger: 5 },
+      // The queries it counts that failed, while it counted any.
+      to: hasQueries
+        ? getFailedSpansRoute({
+            tracesRoute: populate(PageMap.DATABASE_SERVER_VIEW_TRACES),
+            timeRange: timeRange,
+            spanType: TraceSpanType.All,
+            kind: SpanKind.Client,
+          })
+        : undefined,
       description: DATABASE_METRIC_DESCRIPTIONS.errorRate,
     },
     {
       title: "p95 query latency",
-      value: formatMs(m.p95DurationMs),
+      value: formatDatabaseLatencyMs(m.p95DurationMs, translator),
       icon: IconProp.Clock,
       iconColor: "emerald",
       loading: telemetryLoading,
@@ -675,8 +684,8 @@ const DatabaseServerOverview: FunctionComponent<
     {
       title: "Calling services",
       value: telemetryLoading
-        ? "—"
-        : formatDatabaseCount(callingServices.total),
+        ? undefined
+        : formatDatabaseCount(callingServices.total, translator),
       icon: IconProp.SquareStack,
       iconColor: "violet",
       loading: telemetryLoading,
@@ -717,7 +726,7 @@ const DatabaseServerOverview: FunctionComponent<
         syncId={`database-${modelId.toString()}`}
         yLegend="ms"
         yFormatter={(value: number): string => {
-          return formatMs(value);
+          return formatDatabaseLatencyMs(value, translator);
         }}
         loading={telemetryLoading && m.p95Series.length === 0}
       />
@@ -786,6 +795,19 @@ const DatabaseServerOverview: FunctionComponent<
     },
   ];
 
+  /*
+   * What on it needs someone: its Needs attention card's rows, and what its
+   * health pill opens when it is Degraded or Unhealthy - one list, so the
+   * two never disagree.
+   */
+  const attentionItems: Array<ResourceAttentionItem> =
+    getDatabaseOwnAttentionItems({
+      assessment: assessment,
+      translator: translator,
+      metricsRoute: populate(PageMap.DATABASE_SERVER_VIEW_METRICS),
+      documentationRoute: populate(PageMap.DATABASE_SERVER_VIEW_DOCUMENTATION),
+    });
+
   return (
     /*
      * One zoom for the whole page (issue #4105): a drag on any chart - the
@@ -796,6 +818,17 @@ const DatabaseServerOverview: FunctionComponent<
      * render after ResourceOverview too, so they zoom and reset with it.
      */
     <TimeRangeZoomScope timeRange={timeRange} onTimeRangeChange={setTimeRange}>
+      <DatabasePerspectiveBar
+        className="mb-4"
+        source={{
+          active: "performance",
+          databaseServerId: modelId,
+          name: r.name || "",
+          dbSystem: r.dbSystem,
+          serverAddress: r.serverAddress,
+          endpoints,
+        }}
+      />
       {!isScoped || isIdOnly ? (
         <div className="mb-6">
           <DatabaseServerUnscopedBanner
@@ -816,7 +849,10 @@ const DatabaseServerOverview: FunctionComponent<
         statusLabel={getDatabaseLivenessLabel(liveness)}
         statusTone={getDatabaseLivenessTone(liveness)}
         statusDescription={DATABASE_LIVENESS_DESCRIPTION}
-        health={getDatabaseHealthPill(assessment)}
+        health={getDatabaseHealthPillWithReasons(
+          getDatabaseHealthPill(assessment),
+          attentionItems,
+        )}
         needsAttention={
           /*
            * What on it needs someone, the most urgent first, before any
@@ -825,14 +861,7 @@ const DatabaseServerOverview: FunctionComponent<
            */
           <NeedsAttentionCard
             testId="database-needs-attention"
-            items={getDatabaseOwnAttentionItems({
-              assessment: assessment,
-              translator: translator,
-              metricsRoute: populate(PageMap.DATABASE_SERVER_VIEW_METRICS),
-              documentationRoute: populate(
-                PageMap.DATABASE_SERVER_VIEW_DOCUMENTATION,
-              ),
-            })}
+            items={attentionItems}
             showKind={false}
           />
         }
@@ -865,6 +894,7 @@ const DatabaseServerOverview: FunctionComponent<
           "Its engine and endpoints, where OneUptime found it, and its engine metrics.",
         )}
         recordId={modelId.toString()}
+        recordModelType={DatabaseServer}
         labels={r.labels}
         settingsRoute={populate(PageMap.DATABASE_SERVER_VIEW_SETTINGS)}
       />

@@ -4,7 +4,7 @@ OneUptime은 프라이빗, 루프백 또는 링크 로컬 범위로 확인되는
 
 > Webhook URL resolves to a private, loopback, or link-local address and is not allowed
 
-이 기본값은 누구나 가입할 수 있고 웹후크 대상이 신뢰할 수 없는 입력인 호스팅 제품에는 올바릅니다. 하지만 자체 호스팅 인스턴스에서는 아주 평범한 일, 즉 자체 네트워크에만 있는 자체 호스팅 Mattermost, Jira 또는 티켓 시스템에 알림을 보내는 일을 방해합니다.
+이 기본값은 누구나 가입할 수 있고 웹후크 대상이 신뢰할 수 없는 입력인 호스팅 제품에는 올바릅니다. 하지만 자체 호스팅 인스턴스에서는 아주 평범한 일, 즉 자체 네트워크에만 있는 자체 호스팅 Mattermost, Jira 또는 티켓 시스템에 경고를 보내는 일을 방해합니다.
 
 이 페이지에서는 이를 의도적으로, 좁은 범위로 허용하는 방법을 설명합니다. 세 개의 스위치가 이를 결정하며, 각 스위치는 자기 종류의 연결을 맡고 서로 다른 머신에서 구성됩니다.
 
@@ -12,7 +12,7 @@ OneUptime은 프라이빗, 루프백 또는 링크 로컬 범위로 확인되는
 | --- | --- | --- |
 | 워크플로, 프로젝트 웹후크, 온콜 사용자 웹후크 | **API 서버**의 환경 | 프라이빗 주소 거부 |
 | 데이터 소스, LLM 공급자, SMTP 서버, OIDC 검색 및 기타 연결 | **API 서버**의 환경 | 프라이빗 주소 허용 |
-| API, Website, External Status Page, Custom JavaScript Code **모니터** | **프로브** 자체의 환경 | 프라이빗 주소 거부 |
+| API, Website, 외부 상태 페이지, 사용자 지정 JavaScript 코드 **모니터** | **프로브** 자체의 환경 | 프라이빗 주소 거부 |
 
 ```mermaid title="세 개의 스위치, 각각 자기 종류의 연결을 담당"
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"기본값은 꺼짐"| Private
 ```
 
-Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 데이터베이스 상태, Synthetic, Network Path 같은 네트워크 기반 모니터 유형은 자체 전송 방식을 사용합니다. 이 페이지의 설정은 임의의 응답 내용을 프로젝트에 돌려주는 HTTP 전송, 즉 API, Website, External Status Page, Custom JavaScript Code 모니터를 관리합니다.
+Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 데이터베이스 상태, Synthetic, Network Path 같은 네트워크 기반 모니터 유형은 자체 전송 방식을 사용합니다. 이 페이지의 설정은 임의의 응답 내용을 프로젝트에 돌려주는 HTTP 전송, 즉 API, Website, 외부 상태 페이지, 사용자 지정 JavaScript 코드 모니터를 관리합니다.
 
 :::cards
 - [웹후크와 워크플로](#웹후크와-워크플로): 웹후크가 네트워크 안으로 요청을 보낼 수 있게 합니다.
@@ -50,7 +50,7 @@ Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 
 
 클라우드 메타데이터 엔드포인트 `169.254.169.254`가 금지 단계에 있는 데에는 이유가 있습니다. 클라우드 VM에서 이 엔드포인트는 머신에서 HTTP 요청을 보낼 수 있는 모든 것에 인스턴스의 IAM 자격 증명을 건네주므로, 어떤 일괄 설정으로도 절대 열리지 않습니다.
 
-내부에 IPv4 대상을 담은 IPv6 표기(IPv4 매핑 (`::ffff:10.0.0.5`), NAT64, 6to4, Teredo)는 실제로 도달하는 IPv4 주소를 기준으로 분류되므로, 이를 이용해 프라이빗 단계 허용을 우회하여 금지된 주소를 몰래 들여올 수 없습니다.
+내부에 IPv4 대상을 담은 IPv6 표기(IPv4 매핑 (`::ffff:10.0.0.5`), IPv4 호환 (`::10.0.0.5`), NAT64, 6to4, Teredo)는 어떻게 표기되든 실제로 도달하는 IPv4 주소를 기준으로 분류되므로, 이를 이용해 프라이빗 단계 허용을 우회하여 금지된 주소를 몰래 들여올 수 없습니다.
 
 ## 웹후크와 워크플로
 
@@ -59,10 +59,11 @@ Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 
 - 워크플로 **API** 구성 요소(GET / POST / PUT / PATCH / DELETE)
 - 워크플로 **Mattermost** 구성 요소
 - 워크플로 **Custom JavaScript** 구성 요소가 보내는 HTTP 요청
-- 프로젝트 웹후크 알림(인시던트, 알림, 모니터, 온콜, 예약된 유지 관리, 상태 페이지 이벤트)
+- 프로젝트 웹후크 알림(인시던트, 알림, 모니터, 온콜, 예정된 유지 관리, 상태 페이지 이벤트)
 - 온콜 **사용자 웹후크**
+- 팀이 대시보드에서, API 키로 또는 워크플로로 추가하는 상태 페이지 웹후크 구독자
 
-적용 범위에 포함되지 **않으며** 앞으로도 포함되지 않을 대상은 **상태 페이지 구독자 웹후크**입니다. 공개 상태 페이지의 방문자라면 누구나 이를 등록할 수 있으므로, 이 대상을 완화하면 인터넷의 누구든 서버가 프라이빗 네트워크 안으로 POST 요청을 보내게 할 수 있습니다. 이는 구성할 수 없습니다.
+적용 범위에 포함되지 **않으며** 앞으로도 포함되지 않을 대상은 **상태 페이지에서 가입하는 웹후크 구독자**입니다. 공개 상태 페이지의 방문자라면 누구나 이런 구독자를 등록할 수 있으므로, 이 대상을 완화하면 인터넷의 누구든 서버가 프라이빗 네트워크 안으로 POST 요청을 보내게 할 수 있습니다. 이런 구독자의 웹후크는 팀의 누군가가 편집한 뒤에도 공개 주소로만 전송됩니다. 이는 구성할 수 없습니다.
 
 웹후크가 아닌 아웃바운드 연결(외부 데이터 소스, LLM 공급자, SMTP 서버(프로젝트의 SMTP 설정과 워크플로 **Email** 구성 요소), SMTP OAuth 토큰 엔드포인트, OIDC 검색, 런북 HTTP 단계)은 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`로 별도로 관리되며, 자체 호스팅 설치에서는 이미 프라이빗 범위를 허용합니다. [기타 아웃바운드 연결](#기타-아웃바운드-연결)을 참조하세요.
 
@@ -141,9 +142,11 @@ Docker Compose에서는 `config.env`에 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=fal
 
 이 설정이 켜져 있으면 거부된 호스트 이름은 무엇으로 확인되었는지 밝히지 않고 보고됩니다. 예를 들면 _"LLM provider host ollama.internal could not be reached."_ 와 같습니다. 전혀 확인되지 않는 이름도 같은 메시지를 받으므로, 프로젝트 멤버는 이 필드를 이용해 어떤 내부 이름이 존재하는지 알아낼 수 없습니다. IP로 입력한 주소는 여전히 이유와 함께 표시됩니다. 예를 들면 _"LLM provider host 10.0.4.12 is not allowed: private network address."_ 와 같습니다. `LOG_LEVEL=DEBUG`에서는 앱이 거부된 각 이름이 확인된 주소를 로그에 기록합니다.
 
+아웃바운드 프록시 뒤에서는 HTTP로 하는 연결이 웹후크처럼 프록시를 거칩니다. HTTP로 읽는 데이터 소스와 보안 이벤트 연결, 위협 인텔리전스 피드, LLM 공급자, OAuth 토큰 URL, OIDC Single Sign-On, 외부 캘린더, MCP 서버, 백업, 사용자 지정 도메인 확인, 런북 HTTP 단계, Grafana OnCall 가져오기는 주소로 지정했든 호스트 이름으로 지정했든 `HTTPS_PROXY`, `HTTP_PROXY` 또는 `ALL_PROXY`에 설정된 프록시를 사용합니다. URL에서 예약된 문자(`@`, `:`, `%` 등)가 들어 있는 사용자 이름이나 비밀번호는 비밀번호 `p@ss`를 `http://user:p%40ss@proxy.internal:3128`처럼 쓰듯 퍼센트 인코딩해서 쓰며, OneUptime은 디코딩한 값으로 로그인합니다. OneUptime은 여전히 주소를 먼저 확인하고 리디렉션을 따르지 않지만, 이름을 조회하고 연결하는 것은 프록시이므로 링크 로컬 대상, 특히 `169.254.169.254`는 프록시에서 직접 거부하세요. 서버가 함께 일하는 서비스로 보내는 서버 자체의 요청도 프록시를 거칩니다. Amazon SES, Mailgun, Postmark, Resend, SendGrid, Microsoft Graph를 통한 이메일, Twilio를 통한 SMS와 전화, 모바일 앱과 브라우저로 보내는 푸시 알림, Google 및 Microsoft 로그인, Zoom, Google Meet, Microsoft Teams 회의, Google SecOps, 클라우드 마켓플레이스, 서버 자체의 AWS 역할을 위한 AWS STS가 그렇습니다. Microsoft Teams 봇도 프록시를 거칩니다. Teams에서 오는 각 메시지를 확인하는 데 쓰는 키를 가져올 때, Microsoft에서 토큰을 받을 때, 그리고 답장을 보낼 때입니다. 프록시가 요청을 거부하면 오류에 그 사실이 프록시의 응답(사용자 이름과 비밀번호를 받아들이지 않았으면 `407`)과 함께 나오며, 프록시의 이름은 절대 나오지 않습니다. `NO_PROXY`에 있는 호스트는 직접 연결되며, OneUptime이 주소를 확인하는 연결이라면 확인한 주소로 연결됩니다. 내부 호스트는 이름, `.corp.example` 같은 접미사, `10.0.0.0/8` 같은 주소 범위로 그곳에 나열하세요. Twilio 자체 클라이언트는 `HTTP_PROXY`만 읽었습니다. 설정된 프록시가 그것 하나뿐이면 SMS와 전화는 계속 그 프록시를 거치고, 서버는 다른 HTTPS 요청이 직접 나간다는 사실을 한 번만 로그에 남깁니다. 서버에 자체 AWS 자격 증명을 주는 EC2 인스턴스 메타데이터 서비스와 ECS 및 EKS Pod Identity 에이전트는 이 머신에만 응답하므로 항상 직접 요청합니다. 데이터베이스 및 SMTP 연결과 Git 서버는 항상 프록시 없이 직접 연결합니다.
+
 ## 프로브와 모니터
 
-영향을 받는 모니터 유형은 **API**, **웹사이트**, **External Status Page**, **Custom JavaScript Code**의 네 가지입니다. 기본 프로브에서 이들은 공개 HTTP(S) 대상에는 접근할 수 있지만 프라이빗 주소 공간은 거부합니다. API, Website, External Status Page 모니터는 연결마다 DNS 결과를 검증하고 고정하며, 리디렉션마다 다시 검증합니다. Custom JavaScript Code는 샌드박스 브리지에서 같은 주소 정책을 적용합니다.
+영향을 받는 모니터 유형은 **API**, **웹사이트**, **외부 상태 페이지**, **사용자 지정 JavaScript 코드**의 네 가지입니다. 기본 프로브에서 이들은 공개 HTTP(S) 대상에는 접근할 수 있지만 프라이빗 주소 공간은 거부합니다. API, Website, 외부 상태 페이지 모니터는 연결마다 DNS 결과를 검증하고 고정하며, 리디렉션마다 다시 검증합니다. 사용자 지정 JavaScript 코드는 샌드박스 브리지에서 같은 주소 정책을 적용합니다.
 
 스위치는 API 서버의 환경이 아니라 **프로브 프로세스가 자체 환경에서** 읽으며, 모든 프로브가 이를 읽습니다. Docker Compose에 번들로 포함된 프로브, Helm 차트가 배포하는 프로브, 그리고 직접 실행하는 모든 [사용자 지정 프로브](/docs/probe/custom-probe)가 그렇습니다. 프로브를 배포하는 사람이 그 환경을 관리하며, 그 프로브가 어떤 네트워크를 볼 수 있는지 아는 당사자입니다. 사용자 지정 프로브는 보통 다른 머신이고, 다른 사람이 운영하는 경우가 많으며, API 서버의 구성을 절대 읽지 않습니다.
 
@@ -182,11 +185,12 @@ probes:
 워크플로나 모니터를 다시 실행하세요. 여전히 거부된다면 오류 메시지가 어떤 관문이 닫혀 있는지 알려 줍니다.
 
 - _"...points to a private network address and is not allowed. Self-hosted instances can allow this by setting `ALLOW_PRIVATE_NETWORK_WEBHOOKS`..."_ — API 서버 설정이 빠져 있습니다.
+- _"...is not allowed. This subscriber signed up on the status page, so its webhook must be on the public internet."_ 또는 상태 페이지 자체에서는 _"...is not allowed. Use a webhook URL on the public internet."_ — 이 웹후크는 상태 페이지에서 가입한 구독자의 것이며, 어떤 설정도 이를 적용 범위에 포함하지 않습니다. 대신 팀이 대시보드에서, API 키로 또는 워크플로로 이를 웹후크 구독자로 추가하게 하세요.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — 프라이빗(사용자 지정) 프로브가 모니터를 실행했고, 그 프로브의 스위치가 꺼져 있습니다. 이 설정은 API 서버가 아니라 프로브에 한다는 점에 유의하세요.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 번들(글로벌) 프로브가 모니터를 실행했고, 그 프로브의 스위치가 꺼져 있습니다. 인스턴스의 모든 프로젝트가 그 네트워크에 접근해도 된다면 위에서 설명한 대로 그 프로브에서 켜세요. 그렇지 않다면 모니터에서 프라이빗 프로브를 선택하세요.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 환경에 `BILLING_ENABLED=true`가 있는 글로벌 프로브가 모니터를 실행했습니다. 그곳에서 자동 등록된 글로벌 프로브는 스위치가 무엇이든 공개 전용으로 남습니다. 대상 네트워크 안에 프라이빗 프로브를 배포하고 모니터에서 그 프로브를 선택하세요.
-- _"Monitor target host ... could not be reached."_ — 대상이 **호스트 이름**인 API, Website 또는 External Status Page 모니터는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 보고하므로, 모니터로 어떤 내부 이름이 존재하는지 알아낼 수 없습니다. 함께 표시되는 오류 세부 정보는 어느 경우든 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`를 언급하며, 어느 경우에 해당하는지는 말하지 않습니다. 이름이 프라이빗 주소를 가리킨다면 프로브의 시작 로그에서 프라이빗 네트워크 정책을 확인하세요. 꺼져 있다면 해결 방법은 위의 메시지와 같습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 거부된 각 이름의 정확한 이유도 로그에 기록합니다.
-- _"Request URL could not be reached."_ — **Custom JavaScript Code** 모니터에도 같은 규칙이 적용됩니다. **호스트 이름**을 요청하는 스크립트는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 받습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 정확한 이유를 로그에 기록합니다.
+- _"Monitor target host ... could not be reached."_ — 대상이 **호스트 이름**인 API, Website 또는 외부 상태 페이지 모니터는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 보고하므로, 모니터로 어떤 내부 이름이 존재하는지 알아낼 수 없습니다. 함께 표시되는 오류 세부 정보는 어느 경우든 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`를 언급하며, 어느 경우에 해당하는지는 말하지 않습니다. 이름이 프라이빗 주소를 가리킨다면 프로브의 시작 로그에서 프라이빗 네트워크 정책을 확인하세요. 꺼져 있다면 해결 방법은 위의 메시지와 같습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 거부된 각 이름의 정확한 이유도 로그에 기록합니다.
+- _"Request URL could not be reached."_ — **사용자 지정 JavaScript 코드** 모니터에도 같은 규칙이 적용됩니다. **호스트 이름**을 요청하는 스크립트는 이름이 거부된 주소로 확인될 때와 DNS가 실패할 때 모두 이 메시지를 받습니다. `LOG_LEVEL=DEBUG`에서는 프로브가 정확한 이유를 로그에 기록합니다.
 - _"Webhook URL could not be reached."_ 또는 워크플로에서는 _"Request URL could not be reached."_ — 인스턴스가 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`(또는 `BILLING_ENABLED=true`)로 실행되므로 거부된 **호스트 이름**은 설명되지 않습니다. 거부된 주소로 확인되었거나 전혀 확인되지 않았거나 둘 중 하나입니다. `LOG_LEVEL=DEBUG`에서는 app 또는 worker가 어느 쪽인지와 그 주소를 로그에 기록합니다.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 대상이 금지 단계에 있습니다. 웹후크라면, 정말 필요한 경우 `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`에 정확한 호스트나 CIDR을 지정하세요. 모니터에는 예외가 없습니다.
 - _"...hostname could not be resolved via DNS."_ — 컨테이너가 이름을 확인할 수 없습니다. 컨테이너가 대상과 네트워크를 공유하는지 확인하세요.
@@ -196,9 +200,11 @@ probes:
 이를 여는 것은 OneUptime 인스턴스가 접근하도록 만들 수 있는 범위를 실제로 바꾸는 일이므로, 신중하게 결정할 가치가 있습니다.
 
 - **일괄 불리언보다 허용 목록을 우선하세요.** `mattermost.internal`을 지정하는 것은 모든 RFC-1918 주소를 여는 것보다 훨씬 작은 권한입니다.
-- **워크플로나 API, Website, External Status Page, Custom JavaScript Code 모니터를 작성할 수 있는 사람은 누구나 허용한 모든 것에 접근할 수 있습니다.** 해당 프로젝트의 멤버십을 그에 맞게 다루세요.
+- **워크플로나 API, Website, External Status Page, Custom JavaScript Code 모니터를 작성하거나 상태 페이지 구독자를 추가할 수 있는 사람은 누구나 허용한 모든 것에 접근할 수 있습니다.** 해당 프로젝트의 멤버십을 그에 맞게 다루세요.
 - **응답 본문이 돌아옵니다.** 워크플로 API 구성 요소는 상태, 헤더, 본문을 워크플로 로그로 돌려주므로, 허용된 호스트는 쓰기뿐 아니라 읽기도 가능합니다.
 - **웹후크 요청에서는 리디렉션을 절대 따르지 않습니다.** 따라서 허용된 공개 호스트가 두 번째 홉에서 서버를 내부 호스트로 튕겨 보낼 수 없습니다.
+- **OneUptime은 확인한 주소로 연결합니다.** 웹후크의 호스트 이름은 URL을 확인할 때 한 번만 조회되며, 요청은 그 조회에서 승인된 주소로 갑니다. 따라서 잠시 뒤 다른 답을 내놓는 이름(DNS 리바인딩)이 연결을 가져가는 일은 없습니다. TLS는 여전히 URL의 이름으로 인증서를 검증합니다.
+- **아웃바운드 프록시를 거치면 프록시가 연결합니다.** API 서버가 `HTTPS_PROXY`, `HTTP_PROXY` 또는 `ALL_PROXY`에 설정된 프록시로 보내는 경우(`NO_PROXY`의 호스트 제외) 웹후크는 계속 그 프록시를 거칩니다. OneUptime은 여전히 주소를 먼저 확인하고 리디렉션을 따르지 않지만, 이름을 조회하고 연결하는 것은 프록시입니다. 사설 및 링크 로컬 대상, 특히 `169.254.169.254`는 프록시에서 직접 거부하세요.
 - **가능하면 인스턴스 전체가 아니라 프로브 단위로 범위를 정하세요.** 하나의 네트워크 안에 배포한 프로브는 API 서버의 송신 트래픽을 여는 것보다 좁은 권한입니다.
 
 ## 다음 단계

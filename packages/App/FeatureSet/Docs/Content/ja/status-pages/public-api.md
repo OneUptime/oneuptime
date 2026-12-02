@@ -1,6 +1,6 @@
 # 公開 API
 
-すべてのステータスページは、読み取り専用の小さな JSON エンドポイント群に応答します。概要、サマリー、稼働率、インシデント、エピソード、計画メンテナンスのイベント、お知らせです。これらはステータスページ自体が読み込むエンドポイントなので、訪問者が見るものとまったく同じものを返し、公開ページなら API キーは不要です。自分のアプリ、チャットボット、壁掛けディスプレイにステータスを表示するのに使えます。
+すべてのステータスページは、読み取り専用の小さな JSON エンドポイント群に応答します。概要、サマリー、稼働率、インシデント、エピソード、メンテナンスイベント、お知らせです。これらはステータスページ自体が読み込むエンドポイントなので、訪問者が見るものとまったく同じものを返し、公開ページなら API キーは不要です。自分のアプリ、チャットボット、壁掛けディスプレイにステータスを表示するのに使えます。
 
 :::cards
 - [エンドポイント](#エンドポイント): ページが表示するものごとに 1 つのエンドポイント。
@@ -50,29 +50,33 @@ flowchart TB
 
 | エンドポイント | メソッド | 返すもの |
 | -------- | ------- | ------- |
-| `/overview/{statusPageIdOrDomain}` | `GET`、`POST` | 概要に表示されるすべて: 全体のステータス、リソースとグループ、進行中のインシデントとエピソード、計画メンテナンス、表示中のお知らせ、稼働率バーの元データ。 |
+| `/overview/{statusPageIdOrDomain}` | `GET`、`POST` | 概要に表示されるすべて: 全体のステータス、リソースとグループ、進行中のインシデントとエピソード、定期メンテナンス、表示中のお知らせ、稼働率バーの元データ。 |
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | ページの要点です。全体のステータス、各リソースのステータスと進行中のメンテナンスの影響を受けているかどうか、アクティブなインシデント、進行中と予定のメンテナンス。 |
 | `/uptime/{statusPageId}` | `POST` | 指定期間の、リソースごととグループごとの稼働率。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるインシデントと、その公開メモと状態の変化。 |
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 1 件のインシデント。 |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | ページが一覧に載せるインシデントのエピソード。 |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 1 件のエピソード。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せる計画メンテナンスのイベントと、その公開メモと状態の変化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 1 件の計画メンテナンスのイベント。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるメンテナンスイベントと、その公開メモと状態の変化。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 1 件のメンテナンスイベント。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるお知らせ。 |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 1 件のお知らせ。 |
 
 エンドポイントは、**ステータスページに表示する内容** カードにあるページ自身の設定に従います ([ページに表示する内容を選ぶ](/docs/status-pages/index#ページに表示する内容を選ぶ) を参照)。
 
 - オフにした一覧は、そのエンドポイントを拒否します。たとえば `Incidents are not enabled on this status page.` が返されます。
-- 各一覧は、その **過去 … 日間を表示** の設定 (既定は 14) の分だけさかのぼります。インシデントの一覧には、まだ解決していないすべてのインシデントも含まれ、計画メンテナンスの一覧には、これから始まるイベントと進行中のイベントがすべて含まれます。
+- 各一覧は、その **過去 … 日間を表示** の設定 (既定は 14) の分だけさかのぼります。インシデントの一覧には、まだ解決していないすべてのインシデントも含まれ、定期メンテナンスの一覧には、これから始まるイベントと進行中のイベントがすべて含まれます。
 - ID を指定すると、インシデント、エピソード、イベント、お知らせは古さに関係なく返されるので、古いものへのリンクも使い続けられます。ページにまったく表示されないもの (たとえばページにないモニターのインシデント) は空の一覧として返り、エピソードの場合は `404` になります。
 
 **ページが返すインシデント。** インシデントのエンドポイントは、ページのモニターのインシデントから、ほかのステータスページに限定されたものを除き、さらにページがそのページに限定されたインシデントだけを表示する設定なら、このページに限定されていないインシデントもすべて除いたものを返します ([対象者ごとのステータス ページ](/docs/status-pages/one-status-page-per-audience) を参照)。インシデントがどのページに限定されているかは、応答には一切含まれません。
 
+**ページによるインシデントの並べ方。** 概要と、インシデントおよびエピソードの一覧は、ページのモードを `incidentListMode` で示します: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、またはどちらも表示しないページの概要では `None` です。ページがインシデントとエピソードの両方を表示している間は、`episodes` と `activeEpisodes` の各エピソードに `incidents` が付きます。そのエピソードのインシデントのうちページが表示するものが新しい順に並び、それぞれに `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState`、`monitors` が付きます。このとき、ID で読み取ったインシデントには `partOfEpisodes` が付きます。そのインシデントが含まれる各エピソードで、それぞれ `_id` と `title` を持ちます。エピソードごとにまとめる場合、つまり **インシデントをエピソードごとにまとめて表示** がオンの場合は、ページはエピソードを 1 枚のカードとして描いてそのインシデントをインシデントのカードから外し、該当するインシデントが 1 つもないエピソードは一覧から除かれます。それでも `incidents` と `activeIncidents` にはページが表示するすべてのインシデントが含まれるので、エピソードを無視するクライアントも取りこぼしません。インシデントやエピソードが `monitors` を示すときは、どこでもページ自身のモニターだけです。
+
 ## 概要を読む
 
 概要は、ページ全体を 1 回で取得するリクエストです。ステータスページが描画するのと同じデータで、古くても 15 秒前のものです。
+
+稼働率バーの日は、タイムゾーンを指定しない限り UTC の日です。`GET` に `?timezone=Asia/Shanghai` を付けるか、`POST` の本文として `{"timezone": "Asia/Shanghai"}` を送ると、ステータスページが訪問者ごとに求めるのと同じように、`uptimeDailyAggregate` と `monitorGroupUptimeDailyAggregate` がそのタイムゾーンの日で区切られます。サーバーが知らないタイムゾーンは UTC になり、どちらも区切りに使ったタイムゾーンを `timezone` で示します。
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-全体のステータスは、ページ上のモニターとモニターグループの現在のステータスのうち最も悪いもの、つまり優先度が最も高いものです。モニターのステータスは次のようになります。
+全体のステータスは、ページ上のモニターとモニターグループの現在のステータスのうち最も悪いもの、つまり優先度が最も高いものです。ページが **未監視** と表示するリソース (`notMonitoredResourceIds` に並ぶもの) は含まれません。モニターのステータスは次のようになります。
 
 ```json
 {
@@ -127,23 +131,27 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 
 | キー | 内容 |
 | --- | ------------- |
-| `overallStatus` | ページ全体のステータス。上と同じモニターのステータスで、ページに何もない場合は、プロジェクトで優先度が最も低いステータス。 |
+| `overallStatus` | ページ全体のステータス。上と同じモニターのステータスで、ページに何もない場合は、プロジェクトで優先度が最も低いステータス。リソースがすべて **未監視** のページでは `null`。 |
 | `statusPage` | ページの公開設定: タイトル、説明、ブランディング、表示する内容。 |
 | `statusPageResources` | 各リソース: 表示名、説明、グループ、モニターまたはモニターグループ、表示オプション。 |
 | `resourceGroups` | グループ。入れ子のグループには `parentStatusPageGroupId` が付きます。 |
 | `monitorStatuses` | プロジェクトのすべてのモニターのステータス。優先度の低いものから高いものの順。 |
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | ページ上の各モニターグループの現在のステータスと、そのグループ内のモニター。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `notMonitoredResourceIds` | ページが **未監視** と表示するリソースの ID。監視がオフのモニターや、すべてのモニターで監視がオフのモニターグループです。`notMonitoredYetResourceIds` のリソースもここに含まれます。どのステータスも左右せず、そのようなグループは `monitorGroupCurrentStatuses` に含まれません。 |
+| `notMonitoredYetResourceIds` | ページが **まだ監視されていません** と表示するリソースの ID。まだ何にもチェックされておらず、どのモニターも最初に置かれる稼働中のステータスのままのモニターや、どのモニターもまだチェックされていないモニターグループです。 |
+| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | ページが表示する未解決のインシデント、その公開メモと状態の変化、そしてプロジェクトのインシデントの状態。 |
 | `timelineIncidents` | 稼働率バーの期間内のインシデント (解決済みを含む)。バーのツールチップ用です。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | インシデントのエピソードについての同じもの。 |
-| `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | これから始まる、または進行中の計画メンテナンスのイベントと、その公開メモと状態の変化。 |
-| `timelineScheduledMaintenanceEvents` | 稼働率バーの期間内の、開始済みの計画メンテナンスのイベント (進行中または終了済み)。バーのツールチップと各日のダイアログ用です。ページが表示し、そのモニターのいずれかを含むイベントだけで、それぞれページのモニターだけが付きます。 |
+| `timelineEpisodes` | エピソードは表示するがインシデントは表示しないページで、稼働率バーのツールチップと各日のダイアログが代わりに一覧するもの: バーの期間内のインシデントが属する各エピソードで、そのインシデントのうちページが単独でも表示するものそれぞれについて、`declaredAt` とページの `monitors` だけが付きます。ほかのページではすべて空です。 |
+| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | インシデントのエピソードについての同じもの。各エピソードには `monitors` (表示されるインシデントがあるページのモニター) が付き、ページがインシデントも表示している間は `incidents` も付きます。 |
+| `incidentListMode` | ページがインシデントとエピソードをどう並べるか: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、`None` のいずれか。 |
+| `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | これから始まる、または進行中のメンテナンスイベントと、その公開メモと状態の変化。 |
+| `timelineScheduledMaintenanceEvents` | 稼働率バーの期間内の、開始済みのメンテナンスイベント (進行中または終了済み)。バーのツールチップと各日のダイアログ用です。ページが表示し、そのモニターのいずれかを含むイベントだけで、それぞれページのモニターだけが付きます。 |
 | `activeAnnouncements` | いま表示中のお知らせ: 開始済みで、まだ終了していないもの。 |
 
 ## サマリーを読む
 
-サマリーは、監視ツールがページに求めるものだけに絞った概要です。各リソースのステータスと、進行中の計画メンテナンスのイベントがそのリソースに影響しているかどうかを返します。ページが表示する履歴がどれだけ多くても小さいままで、別の OneUptime の [外部ステータスページモニター](/docs/monitor/external-status-page-monitor#oneuptime-のステータスページ) が読み取るのもこのサマリーです。概要と同じキャッシュから、同じアクセスルールの後で返されます。
+サマリーは、監視ツールがページに求めるものだけに絞った概要です。各リソースのステータスと、進行中のメンテナンスイベントがそのリソースに影響しているかどうかを返します。ページが表示する履歴がどれだけ多くても小さいままで、別の OneUptime の [外部ステータスページモニター](/docs/monitor/external-status-page-monitor#oneuptime-のステータスページ) が読み取るのもこのサマリーです。概要と同じキャッシュから、同じアクセスルールの後で返されます。
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 
 | キー | サマリーの内容 |
 | --- | -------------- |
-| `overallStatus` | バナーが示すとおりのページ全体のステータス: `name`、`color`、`isOperational`。 |
-| `resources` | ページが表示する各リソース (ページの順): ページ上の `name`、上位のグループを含む `groupName`、`currentStatus`、`isUnderMaintenance`。 |
-| `activeIncidents` | ページが表示する未解決のインシデント。それぞれ、影響するリソースの `affectedResourceIds` が付きます。 |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | 進行中の計画メンテナンスのイベントと、これから始まるイベント。それぞれに `affectedResourceIds` が付きます。 |
+| `overallStatus` | バナーが示すとおりのページ全体のステータス: `name`、`color`、`isOperational`。ページのすべてのリソースが **未監視** の場合は `null`。 |
+| `resources` | ページが表示する各リソース (ページの順): ページ上の `name`、上位のグループを含む `groupName`、`currentStatus`、`isMonitored`、`isUnderMaintenance`。 |
+| `activeIncidents` | ページが表示する未解決のインシデント。それぞれ、影響するリソースの `affectedResourceIds` が付きます。エピソードは表示するがインシデントは表示しないページでは、そのページの進行中のエピソードで、概要ではこれが進行中のインシデントとして一覧されます。 |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | 進行中のメンテナンスイベントと、これから始まるイベント。それぞれに `affectedResourceIds` が付きます。 |
 
-ページがリソースの `currentStatus` を表示しない場合、その値は `null` です。 `isUnderMaintenance` は、進行中のイベントがリソースのモニターか、そのモニターグループ内のモニターを指定している間、それらのモニターのステータスにかかわらず `true` です。
+ページがリソースの `currentStatus` を表示しない場合、その値は `null` です。`isMonitored` が `false` の場合も同じです。そのリソースは、モニターの監視がオフか、モニターグループのすべてのモニターで監視がオフのため何にもチェックされず、ページには **未監視** と表示されます。まだ何にもチェックされていないリソースも同じで、ページには **まだ監視されていません** と表示されます。 `isUnderMaintenance` は、進行中のイベントがリソースのモニターか、そのモニターグループ内のモニターを指定している間、それらのモニターのステータスにかかわらず `true` です。
 
 ## 期間を指定した稼働率
 
@@ -276,7 +285,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ for group in uptime["groupUptimes"]:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ for group in uptime["groupUptimes"]:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,6 +337,7 @@ for group in uptime["groupUptimes"]:
 | `groupUptimes` | グループごとに 1 件。グループの `uptimePercent` と `currentStatus` は、入れ子のグループを含め、その下のすべてのリソースを対象にします。グループの `statusPageResourceUptimes` は、そのグループの直下にあるリソースだけを列挙します。ツリーは `parentStatusPageGroupId` で組み立て直します。 |
 | `uptimePercent` | リソースまたはグループ自身の精度で丸めた値。リソースやグループが稼働率を表示しない場合は `null`。 |
 | `currentStatus` | リソースやグループが現在のステータスを表示しない場合は `null`。 |
+| `isMonitored` | ページがリソースを **未監視** と表示する場合、またグループの場合はその下のすべてのリソースがそうである場合に `false`。そのとき `currentStatus` は `null`。 |
 
 モニターのステータスが、ページの **ダウンタイムとしてカウント** のステータスのいずれかである時間は、ダウンタイムとして数えられます。
 
@@ -338,7 +351,7 @@ for group in uptime["groupUptimes"]:
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | エンドポイント | 応答のキー |
 | -------- | -------------------- |
-| インシデント | `incidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates`、`statusPageResources`、`monitorsInGroup` |
-| エピソード | `episodes`、`episodePublicNotes`、`episodeStateTimelines`、`incidentStates`、`statusPageResources`、`monitorsInGroup` |
-| 計画メンテナンスのイベント | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates`、`statusPageResources`、`monitorsInGroup` |
+| インシデント | `incidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates`、`statusPageResources`、`monitorsInGroup`、`incidentListMode` |
+| エピソード | `episodes`、`episodePublicNotes`、`episodeStateTimelines`、`incidentStates`、`statusPageResources`、`monitorsInGroup`、`incidentListMode` |
+| メンテナンスイベント | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates`、`statusPageResources`、`monitorsInGroup` |
 | お知らせ | `announcements`、`statusPageResources`、`monitorsInGroup` |
 
 単一項目のリクエストは同じキーで応答し、その 1 件のレコードが入ります。
@@ -398,9 +411,9 @@ for incident in incidents:
 
 ## ステータスページを読むほかの方法
 
-- **RSS。** すべてのステータスページは `/rss` を提供します。インシデント、お知らせ、計画メンテナンスのイベントのフィードで、どの項目もページと同じ日付が付きます。[埋め込みバッジと RSS フィード](/docs/status-pages/index#埋め込みバッジと-rss-フィード) を参照してください。
+- **RSS。** すべてのステータスページは `/rss` を提供します。インシデントとエピソード、お知らせ、メンテナンスイベントのフィードで、どの項目もページと同じ日付が付き、インシデントはページと同じように並びます。[埋め込みバッジと RSS フィード](/docs/status-pages/index#埋め込みバッジと-rss-フィード) を参照してください。
 - **llms.txt。** `/rss` と並んで、すべてのステータスページが `/llms.txt` を提供します。AI エージェントに RSS フィードと概要の JSON の場所を示すものです。
-- **MCP。** AI エージェントは、OneUptime の MCP サーバー (`https://oneuptime.com/mcp`) を通じて、API キーなしでページを読めます。ページの ID またはドメインを `statusPageIdOrDomain` として渡します。既定でオンになっており、ページのサイドメニューの **AI → MCP** にある **MCP サーバーを有効化** でオフにできます。[MCP サーバー](/docs/ai/mcp-server) を参照してください。
+- **MCP。** AI エージェントは、OneUptime の MCP サーバー (`https://oneuptime.com/mcp`) を通じて、API キーなしでページを読めます。ページの ID またはドメインを `statusPageIdOrDomain` として渡します。既定でオンになっており、ページのサイドメニューの **詳細 → 共有とレポート**（**MCP** タブ） にある **MCP サーバーを有効化** でオフにできます。[MCP サーバー](/docs/ai/mcp-server) を参照してください。
 - **REST API。** ステータスページ、リソース、購読者、お知らせを作成または変更するには、API キーを使って [OneUptime API](/docs/api-reference/api-reference) を使用します。
 
 ## 次のステップ

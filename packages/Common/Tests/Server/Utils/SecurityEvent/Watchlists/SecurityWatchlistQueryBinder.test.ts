@@ -28,6 +28,7 @@ import {
   getMissingSecurityWatchlistsMessage,
 } from "../../../../../Types/SecurityEvent/SecurityWatchlist";
 import { getJestSpyOn } from "../../../../Spy";
+import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
@@ -129,9 +130,9 @@ describe("a list read and in place", () => {
     } as never);
 
     expect(statement.query).toBe(
-      "AND (lowerUTF8({p0:Identifier}) IN {p1:Array(String)})",
+      "AND (lowerUTF8({p0:Identifier}) IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)'))))",
     );
-    expect(Object.values(statement.query_params)).toEqual([
+    expect(readStatementValues(statement)).toEqual([
       "principalUser",
       ["alice"],
     ]);
@@ -143,7 +144,7 @@ describe("a list read and in place", () => {
     } as never);
 
     expect(statement.query).toBe(
-      "AND NOT (lowerUTF8({p0:Identifier}) IN {p1:Array(String)})",
+      "AND NOT (lowerUTF8({p0:Identifier}) IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)'))))",
     );
   });
 
@@ -153,12 +154,9 @@ describe("a list read and in place", () => {
     } as never);
 
     expect(statement.query).toBe(
-      "AND (arrayExists(__watchlist_element -> lowerUTF8(__watchlist_element) IN {p0:Array(String)}, {p1:Identifier}))",
+      "AND (arrayExists(__watchlist_element -> lowerUTF8(__watchlist_element) IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))), {p1:Identifier}))",
     );
-    expect(Object.values(statement.query_params)).toEqual([
-      ["alice"],
-      "observables",
-    ]);
+    expect(readStatementValues(statement)).toEqual([["alice"], "observables"]);
   });
 
   test("on a source attribute: the attribute's value, its key bound", () => {
@@ -171,9 +169,7 @@ describe("a list read and in place", () => {
     );
     expect(statement.query_params["p0"]).toBe("attributes");
     expect(statement.query_params["p1"]).toBe("src.ip");
-    expect(Object.values(statement.query_params)).toContainEqual([
-      "203.0.113.7",
-    ]);
+    expect(readStatementValues(statement)).toContainEqual(["203.0.113.7"]);
   });
 
   test("beside the read's other filters, each on its own", () => {
@@ -391,7 +387,7 @@ describe("SecurityWatchlistQueryBinder.bind", () => {
         props: PERSON,
       }),
     ).rejects.toThrow(
-      /^This search reads more watchlist values than one read can send to the database: about [\d,]+ KB, where [\d,]+ KB fit\./,
+      /^This search reads more watchlist values than one read can send to the database: about [\d,]+\u00A0KB, where [\d,]+\u00A0KB fit\./,
     );
     expect(MAX_WATCHLIST_SEARCH_PARAMETER_BYTES).toBeGreaterThan(0);
   });

@@ -17,6 +17,8 @@ import ScheduledMaintenanceStateTimelineService from "Common/Server/Services/Sch
 import SmsService from "Common/Server/Services/SmsService";
 import AffectedStatusPageResources from "Common/Server/Utils/StatusPage/AffectedStatusPageResources";
 import BlockedProjectStatusPages from "Common/Server/Utils/StatusPage/BlockedProjectStatusPages";
+import SubscriberNotificationFanOut from "Common/Server/Utils/StatusPage/SubscriberNotificationFanOut";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import StatusPageService, {
   Service as StatusPageServiceType,
 } from "Common/Server/Services/StatusPageService";
@@ -56,6 +58,8 @@ import ScheduledMaintenancePublication, {
   ScheduledMaintenancePublicationState,
 } from "Common/Types/ScheduledMaintenance/ScheduledMaintenancePublication";
 import SubscriberLanguage from "Common/Server/Utils/StatusPage/SubscriberLanguage";
+import SubscriberTemplateValues from "Common/Server/Utils/StatusPage/SubscriberTemplateValues";
+import { StateListType } from "Common/Utils/StateOrder";
 import SubscriberMessageText, {
   SubscriberChatText,
 } from "Common/Server/Utils/StatusPage/SubscriberMessageText";
@@ -85,7 +89,7 @@ const STATE_CHANGE_TEXT: {
 RunCron(
   "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     const host: Hostname = await DatabaseConfig.getHost();
     const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
 
@@ -303,7 +307,13 @@ RunCron(
           event.description || "",
         );
 
-        let notificationSentToAtLeastOneSubscriber: boolean = false;
+        const notificationState: {
+          sentToAtLeastOneSubscriber: boolean;
+          stoppedAtDeadline: boolean;
+        } = {
+          sentToAtLeastOneSubscriber: false,
+          stoppedAtDeadline: false,
+        };
 
         for (const statuspage of statusPages) {
           if (!statuspage.id) {
@@ -321,15 +331,6 @@ RunCron(
           if (!statuspage.showScheduledMaintenanceEventsOnStatusPage) {
             continue; // Do not send notification to subscribers if scheduledMaintenances are not visible on status page.
           }
-
-          const subscribers: Array<StatusPageSubscriber> =
-            await StatusPageSubscriberService.getSubscribersByStatusPage(
-              statuspage.id!,
-              {
-                isRoot: true,
-                ignoreHooks: true,
-              },
-            );
 
           const statusPageURL: string =
             await StatusPageService.getStatusPageURL(statuspage.id);
@@ -418,15 +419,19 @@ RunCron(
            * moved to. {{scheduledAt}} is not advertised but has always been
            * passed, so templates that use it keep working.
            */
-          const templateVariables: Record<string, string> = {
-            statusPageName: statusPageName,
-            statusPageUrl: statusPageURL,
-            detailsUrl: scheduledEventDetailsUrl,
-            scheduledMaintenanceTitle: event.title || "",
-            scheduledMaintenanceState:
-              scheduledEventStateTimeline.scheduledMaintenanceState?.name || "",
-            scheduledAt: scheduledAtString,
-          };
+          const templateVariables: Record<string, string> =
+            SubscriberTemplateValues.inPageLanguage(statuspage, {
+              statusPageName: statusPageName,
+              statusPageUrl: statusPageURL,
+              detailsUrl: scheduledEventDetailsUrl,
+              scheduledMaintenanceTitle: event.title || "",
+              // A default state name, and the date, in the page's language.
+              scheduledMaintenanceState: SubscriberTemplateValues.stateName(
+                StateListType.ScheduledMaintenanceState,
+                scheduledEventStateTimeline.scheduledMaintenanceState?.name,
+              ),
+              scheduledAt: SubscriberTemplateValues.date(event.startsAt),
+            });
 
           /*
            * Custom templates get each value in the format their channel
@@ -476,356 +481,416 @@ RunCron(
           const stateName: string =
             scheduledEventStateTimeline.scheduledMaintenanceState?.name || "";
 
-          // Send email to Email subscribers.
+          // Send notifications to subscribers in keyset-paginated batches at bounded concurrency.
+          const fanOutResult: {
+            processedCount: number;
+            stoppedAtDeadline: boolean;
+          } = await SubscriberNotificationFanOut.forEachSubscriberPaginated({
+            statusPageId: statuspage.id!,
+            deadline: deadline,
+            cursorKey: `sm-timeline:${scheduledEventStateTimeline.id?.toString() || ""}:${statuspage.id!.toString()}`,
+            handler: async (
+              subscriber: StatusPageSubscriber,
+            ): Promise<void> => {
+              if (!subscriber._id) {
+                return;
+              }
 
-          for (const subscriber of subscribers) {
-            if (!subscriber._id) {
-              continue;
-            }
+              const shouldNotifySubscriber: boolean =
+                StatusPageSubscriberService.shouldSendNotification({
+                  subscriber: subscriber,
+                  statusPageResources:
+                    statusPageToResources[statuspage._id!] || [],
+                  statusPage: statuspage,
+                  eventType: StatusPageEventType.ScheduledEvent,
+                });
 
-            const shouldNotifySubscriber: boolean =
-              StatusPageSubscriberService.shouldSendNotification({
+              if (!shouldNotifySubscriber) {
+                return;
+              }
+
+              notificationState.sentToAtLeastOneSubscriber = true;
+              const deliveries: Array<Promise<unknown>> = [];
+
+              const unsubscribeUrl: string =
+                StatusPageSubscriberService.getUnsubscribeLink(
+                  URL.fromString(statusPageURL),
+                  subscriber,
+                ).toString();
+
+              /*
+               * The language this subscriber's messages are written in: their
+               * own, else the page's (SubscriberLanguage).
+               */
+              const language: string = SubscriberLanguage.getLanguage({
                 subscriber: subscriber,
-                statusPageResources:
-                  statusPageToResources[statuspage._id!] || [],
                 statusPage: statuspage,
-                eventType: StatusPageEventType.ScheduledEvent,
               });
 
-            if (!shouldNotifySubscriber) {
-              continue;
-            }
-
-            notificationSentToAtLeastOneSubscriber = true;
-
-            const unsubscribeUrl: string =
-              StatusPageSubscriberService.getUnsubscribeLink(
-                URL.fromString(statusPageURL),
-                subscriber,
-              ).toString();
-
-            /*
-             * The language this subscriber's messages are written in: their
-             * own, else the page's (SubscriberLanguage).
-             */
-            const language: string = SubscriberLanguage.getLanguage({
-              subscriber: subscriber,
-              statusPage: statuspage,
-            });
-
-            /*
-             * The default Slack and Teams message, in the subscriber's
-             * language: Teams' with its lines one under the other.
-             */
-            const getChatMessage: (lineBreak: string) => string = (
-              lineBreak: string,
-            ): string => {
-              return writeInLanguage(
-                language,
-                (translator: Translator): string => {
-                  return [
-                    mdText`## ${translator.translateTemplate(STATE_CHANGE_TEXT.chatHeading, { statusPageName: statusPageName })}`.toString(),
-                    SubscriberMessageText.chatLine(
-                      translator,
-                      STATE_CHANGE_TEXT.chatEvent,
-                      event.title || "",
-                    ).toString(),
-                    SubscriberMessageText.chatLine(
-                      translator,
-                      STATE_CHANGE_TEXT.chatStateChangedTo,
-                      SubscriberMessageText.nameInLanguage(
+              /*
+               * The default Slack and Teams message, in the subscriber's
+               * language: Teams' with its lines one under the other.
+               */
+              const getChatMessage: (lineBreak: string) => string = (
+                lineBreak: string,
+              ): string => {
+                return writeInLanguage(
+                  language,
+                  (translator: Translator): string => {
+                    return [
+                      mdText`## ${translator.translateTemplate(STATE_CHANGE_TEXT.chatHeading, { statusPageName: statusPageName })}`.toString(),
+                      SubscriberMessageText.chatLine(
                         translator,
-                        stateName,
-                      ),
-                    ).toString(),
-                    SubscriberMessageText.chatLine(
-                      translator,
-                      SubscriberChatText.resourcesAffected,
-                      resourcesAffectedPlainText,
-                    ).toString(),
-                    SubscriberMessageText.chatLinks(translator, {
-                      statusPageUrl: statusPageURL,
-                      unsubscribeUrl: unsubscribeUrl,
-                    }).toString(),
-                  ].join(lineBreak);
-                },
-              );
-            };
-
-            // Add unsubscribeUrl to template variables for this subscriber
-            const subscriberEmailBodyTemplateVariables: SubscriberNotificationEmailBodyTemplateVariables =
-              {
-                ...emailBodyTemplateVariables,
-                unsubscribeUrl: unsubscribeUrl,
+                        STATE_CHANGE_TEXT.chatEvent,
+                        event.title || "",
+                      ).toString(),
+                      SubscriberMessageText.chatLine(
+                        translator,
+                        STATE_CHANGE_TEXT.chatStateChangedTo,
+                        SubscriberMessageText.nameInLanguage(
+                          translator,
+                          StateListType.ScheduledMaintenanceState,
+                          stateName,
+                        ),
+                      ).toString(),
+                      SubscriberMessageText.chatLine(
+                        translator,
+                        SubscriberChatText.resourcesAffected,
+                        resourcesAffectedPlainText,
+                      ).toString(),
+                      SubscriberMessageText.chatLinks(translator, {
+                        statusPageUrl: statusPageURL,
+                        unsubscribeUrl: unsubscribeUrl,
+                      }).toString(),
+                    ].join(lineBreak);
+                  },
+                );
               };
-            const subscriberPlainTextTemplateVariables: Record<string, string> =
-              {
+
+              // Add unsubscribeUrl to template variables for this subscriber
+              const subscriberEmailBodyTemplateVariables: SubscriberNotificationEmailBodyTemplateVariables =
+                {
+                  ...emailBodyTemplateVariables,
+                  unsubscribeUrl: unsubscribeUrl,
+                };
+              const subscriberPlainTextTemplateVariables: Record<
+                string,
+                string
+              > = {
                 ...plainTextTemplateVariables,
                 unsubscribeUrl: unsubscribeUrl,
               };
-            const subscriberMarkdownTemplateVariables: Record<string, string> =
-              {
+              const subscriberMarkdownTemplateVariables: Record<
+                string,
+                string
+              > = {
                 ...markdownTemplateVariables,
                 unsubscribeUrl: unsubscribeUrl,
               };
 
-            if (subscriber.subscriberPhone) {
-              let smsMessage: string;
-              if (smsTemplate?.templateBody && statuspage.callSmsConfig) {
-                // Use custom template only when custom Twilio is configured
-                smsMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    smsTemplate.templateBody,
-                    subscriberPlainTextTemplateVariables,
+              if (subscriber.subscriberPhone) {
+                let smsMessage: string;
+                if (smsTemplate?.templateBody && statuspage.callSmsConfig) {
+                  // Use custom template only when custom Twilio is configured
+                  smsMessage =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      smsTemplate.templateBody,
+                      subscriberPlainTextTemplateVariables,
+                    );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  smsMessage = writeInLanguage(
+                    language,
+                    (translator: Translator): string => {
+                      return SubscriberMessageText.smsWithLinks(translator, {
+                        sentences: [
+                          translator.translateTemplate(
+                            StateChangeNoteText.scheduledMaintenanceSmsHeadline,
+                            {
+                              title: event.title || "",
+                              statusPageName: statusPageName,
+                              state: SubscriberMessageText.stateName(
+                                StateListType.ScheduledMaintenanceState,
+                                stateName,
+                              ),
+                            },
+                          ),
+                        ],
+                        detailsUrl: scheduledEventDetailsUrl,
+                        unsubscribeUrl: unsubscribeUrl,
+                      });
+                    },
                   );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                smsMessage = writeInLanguage(
-                  language,
-                  (translator: Translator): string => {
-                    return SubscriberMessageText.smsWithLinks(translator, {
-                      sentences: [
-                        translator.translateTemplate(
-                          StateChangeNoteText.scheduledMaintenanceSmsHeadline,
-                          {
-                            title: event.title || "",
-                            statusPageName: statusPageName,
-                            state: SubscriberMessageText.stateName(stateName),
-                          },
-                        ),
-                      ],
-                      detailsUrl: scheduledEventDetailsUrl,
-                      unsubscribeUrl: unsubscribeUrl,
-                    });
-                  },
+                }
+
+                const sms: SMS = {
+                  message: smsMessage,
+                  to: subscriber.subscriberPhone,
+                };
+
+                // send sms here.
+                deliveries.push(
+                  SmsService.sendSms(sms, {
+                    projectId: statuspage.projectId,
+                    customTwilioConfig:
+                      ProjectCallSMSConfigService.toTwilioConfig(
+                        statuspage.callSmsConfig,
+                      ),
+                    statusPageId: statuspage.id!,
+                    scheduledMaintenanceId: event.id!,
+                  }).catch((err: Error) => {
+                    /*
+                     * Delivery to a channel the SUBSCRIBER chose: their mailbox, their
+                     * phone, their Slack/Teams webhook, their HTTP endpoint. A bounce, a
+                     * 404 on a deleted webhook or an unreachable host is their side of the
+                     * wire, not a OneUptime defect — and one status page can fan out to
+                     * thousands of subscribers, so leaving these at ERROR buries real
+                     * failures under a single tenant's dead webhook.
+                     */
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
                 );
               }
 
-              const sms: SMS = {
-                message: smsMessage,
-                to: subscriber.subscriberPhone,
-              };
-
-              // send sms here.
-              SmsService.sendSms(sms, {
-                projectId: statuspage.projectId,
-                customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
-                  statuspage.callSmsConfig,
-                ),
-                statusPageId: statuspage.id!,
-                scheduledMaintenanceId: event.id!,
-              }).catch((err: Error) => {
-                /*
-                 * Delivery to a channel the SUBSCRIBER chose: their mailbox, their
-                 * phone, their Slack/Teams webhook, their HTTP endpoint. A bounce, a
-                 * 404 on a deleted webhook or an unreachable host is their side of the
-                 * wire, not a OneUptime defect — and one status page can fan out to
-                 * thousands of subscribers, so leaving these at ERROR buries real
-                 * failures under a single tenant's dead webhook.
-                 */
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.slackIncomingWebhookUrl) {
-              let markdownMessage: string;
-              if (slackTemplate?.templateBody) {
-                // Use custom template
-                markdownMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    slackTemplate.templateBody,
-                    subscriberMarkdownTemplateVariables,
-                  );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                markdownMessage = getChatMessage("\n\n");
-              }
-
-              // send Slack notification with markdown conversion
-              SlackUtil.sendMessageToChannelViaIncomingWebhook({
-                url: subscriber.slackIncomingWebhookUrl,
-                text: SlackUtil.convertMarkdownToSlackRichText(markdownMessage),
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.microsoftTeamsIncomingWebhookUrl) {
-              let markdownMessage: string;
-              if (teamsTemplate?.templateBody) {
-                // Use custom template
-                markdownMessage =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                    teamsTemplate.templateBody,
-                    subscriberMarkdownTemplateVariables,
-                  );
-              } else {
-                // OneUptime's own words, in the subscriber's language.
-                markdownMessage = getChatMessage("\n");
-              }
-
-              // send Teams notification
-              MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook({
-                url: subscriber.microsoftTeamsIncomingWebhookUrl,
-                text: markdownMessage,
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.subscriberWebhook) {
-              StatusPageSubscriberWebhookUtil.sendWebhookNotification({
-                webhookUrl: subscriber.subscriberWebhook,
-                payload: {
-                  eventType: "ScheduledMaintenanceStateChanged",
-                  statusPageId: statuspage.id!.toString(),
-                  statusPageName: statusPageName,
-                  statusPageUrl: statusPageURL,
-                  unsubscribeUrl: unsubscribeUrl,
-                  data: {
-                    scheduledMaintenanceId: event.id?.toString() || "",
-                    scheduledMaintenanceTitle: event.title || "",
-                    // As written, like the maintenance note webhook.
-                    scheduledMaintenanceDescription: event.description || "",
-                    scheduledMaintenanceState:
-                      scheduledEventStateTimeline.scheduledMaintenanceState
-                        ?.name || "",
-                    resourcesAffected: resourcesAffectedPlainText,
-                    detailsUrl: scheduledEventDetailsUrl,
-                  },
-                },
-              }).catch((err: Error) => {
-                logger.error(err, EXTERNAL_FAULT);
-              });
-            }
-
-            if (subscriber.subscriberEmail) {
-              // send email here.
-
-              if (emailTemplate?.templateBody && statuspage.smtpConfig) {
-                // Use custom template with BlankTemplate only when custom SMTP is configured
-                const compiledBody: string =
-                  StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
-                    emailTemplate.templateBody,
-                    subscriberEmailBodyTemplateVariables,
-                  );
-                const compiledSubject: string = emailTemplate.emailSubject
-                  ? StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
-                      emailTemplate.emailSubject,
-                      subscriberPlainTextTemplateVariables,
-                    )
-                  : writeInLanguage(
-                      language,
-                      (translator: Translator): string => {
-                        return StateChangeNoteMessage.getScheduledMaintenanceCustomTemplateEmailSubject(
-                          {
-                            stateName: stateName,
-                            eventTitle: event.title || "",
-                            translator: translator,
-                          },
-                        );
-                      },
+              if (subscriber.slackIncomingWebhookUrl) {
+                let markdownMessage: string;
+                if (slackTemplate?.templateBody) {
+                  // Use custom template
+                  markdownMessage =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      slackTemplate.templateBody,
+                      subscriberMarkdownTemplateVariables,
                     );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  markdownMessage = getChatMessage("\n\n");
+                }
 
-                MailService.sendMail(
-                  {
-                    toEmail: subscriber.subscriberEmail,
-                    templateType: EmailTemplateType.BlankTemplate,
-                    vars: {
-                      body: compiledBody,
-                    },
-                    subject: compiledSubject,
-                    isSubjectLiteral: true,
-                  },
-                  {
-                    mailServer: ProjectSmtpConfigService.toEmailServer(
-                      statuspage.smtpConfig,
+                // send Slack notification with markdown conversion
+                deliveries.push(
+                  SlackUtil.sendMessageToChannelViaIncomingWebhook({
+                    url: subscriber.slackIncomingWebhookUrl,
+                    text: SlackUtil.convertMarkdownToSlackRichText(
+                      markdownMessage,
                     ),
-                    projectId: statuspage.projectId,
-                    statusPageId: statuspage.id!,
-                    scheduledMaintenanceId: event.id!,
-                  },
-                ).catch((err: Error) => {
-                  logger.error(err, EXTERNAL_FAULT);
-                });
-              } else {
-                // Use default hard-coded template
-                MailService.sendMail(
-                  {
-                    toEmail: subscriber.subscriberEmail,
-                    templateType:
-                      EmailTemplateType.SubscriberScheduledMaintenanceEventStateChanged,
-                    vars: {
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
+              }
+
+              if (subscriber.microsoftTeamsIncomingWebhookUrl) {
+                let markdownMessage: string;
+                if (teamsTemplate?.templateBody) {
+                  // Use custom template
+                  markdownMessage =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                      teamsTemplate.templateBody,
+                      subscriberMarkdownTemplateVariables,
+                    );
+                } else {
+                  // OneUptime's own words, in the subscriber's language.
+                  markdownMessage = getChatMessage("\n");
+                }
+
+                // send Teams notification
+                deliveries.push(
+                  MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook({
+                    url: subscriber.microsoftTeamsIncomingWebhookUrl,
+                    text: markdownMessage,
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
+              }
+
+              if (subscriber.subscriberWebhook) {
+                deliveries.push(
+                  StatusPageSubscriberWebhookUtil.sendWebhookNotification({
+                    webhookUrl: subscriber.subscriberWebhook,
+                    isAddedByTeam: subscriber.isAddedByTeam,
+                    payload: {
+                      eventType: "ScheduledMaintenanceStateChanged",
+                      statusPageId: statuspage.id!.toString(),
                       statusPageName: statusPageName,
                       statusPageUrl: statusPageURL,
-                      detailsUrl: scheduledEventDetailsUrl,
-                      logoUrl: StatusPageEmailLogo.getLogoUrl({
-                        statusPage: statuspage,
-                        host: host,
-                        httpProtocol: httpProtocol,
-                      }),
-                      isPublicStatusPage: statuspage.isPublicStatusPage
-                        ? "true"
-                        : "false",
-                      resourcesAffected: resourcesAffectedString,
-                      // OneUptime's default name, in the subscriber's language.
-                      eventState: writeInLanguage(
+                      unsubscribeUrl: unsubscribeUrl,
+                      data: {
+                        scheduledMaintenanceId: event.id?.toString() || "",
+                        scheduledMaintenanceTitle: event.title || "",
+                        // As written, like the maintenance note webhook.
+                        scheduledMaintenanceDescription:
+                          event.description || "",
+                        scheduledMaintenanceState:
+                          scheduledEventStateTimeline.scheduledMaintenanceState
+                            ?.name || "",
+                        resourcesAffected: resourcesAffectedPlainText,
+                        detailsUrl: scheduledEventDetailsUrl,
+                      },
+                    },
+                  }).catch((err: Error) => {
+                    logger.error(err, EXTERNAL_FAULT);
+                  }),
+                );
+              }
+
+              if (subscriber.subscriberEmail) {
+                // send email here.
+
+                if (emailTemplate?.templateBody && statuspage.smtpConfig) {
+                  // Use custom template with BlankTemplate only when custom SMTP is configured
+                  const compiledBody: string =
+                    StatusPageSubscriberNotificationTemplateServiceClass.compileEmailBodyTemplate(
+                      emailTemplate.templateBody,
+                      subscriberEmailBodyTemplateVariables,
+                    );
+                  const compiledSubject: string = emailTemplate.emailSubject
+                    ? StatusPageSubscriberNotificationTemplateServiceClass.compileTemplate(
+                        emailTemplate.emailSubject,
+                        subscriberPlainTextTemplateVariables,
+                      )
+                    : writeInLanguage(
                         language,
                         (translator: Translator): string => {
-                          return SubscriberMessageText.nameInLanguage(
-                            translator,
-                            stateName,
+                          return StateChangeNoteMessage.getScheduledMaintenanceCustomTemplateEmailSubject(
+                            {
+                              stateName: stateName,
+                              eventTitle: event.title || "",
+                              translator: translator,
+                            },
                           );
                         },
-                      ),
-                      ...EmailColorUtil.getTemplateVariables(
-                        "eventState",
-                        scheduledEventStateTimeline.scheduledMaintenanceState
-                          ?.color,
-                      ),
-                      scheduledAt: scheduledAtString,
-                      eventTitle: event.title || "",
-                      unsubscribeUrl: unsubscribeUrl,
-                      subscriberEmailNotificationFooterText:
-                        StatusPageServiceType.getSubscriberEmailFooterText(
-                          statuspage,
-                        ),
-                    },
-                    subject: writeInLanguage(
-                      language,
-                      (translator: Translator): string => {
-                        return StateChangeNoteMessage.getScheduledMaintenanceEmailSubject(
-                          {
-                            stateName: stateName,
-                            eventTitle: event.title || "",
-                            translator: translator,
-                          },
-                        );
+                      );
+
+                  deliveries.push(
+                    MailService.sendMail(
+                      {
+                        toEmail: subscriber.subscriberEmail,
+                        templateType: EmailTemplateType.BlankTemplate,
+                        vars: {
+                          body: compiledBody,
+                        },
+                        subject: compiledSubject,
+                        isSubjectLiteral: true,
                       },
-                    ),
-                    isSubjectLiteral: true,
-                    // The template's own words, in the subscriber's language.
-                    ...(language !== DEFAULT_READER_LANGUAGE
-                      ? { language: language }
-                      : {}),
-                  },
-                  {
-                    mailServer: ProjectSmtpConfigService.toEmailServer(
-                      statuspage.smtpConfig,
-                    ),
-                    projectId: statuspage.projectId,
-                    statusPageId: statuspage.id!,
-                    scheduledMaintenanceId: event.id!,
-                  },
-                ).catch((err: Error) => {
-                  logger.error(err, EXTERNAL_FAULT);
-                });
+                      {
+                        mailServer: ProjectSmtpConfigService.toEmailServer(
+                          statuspage.smtpConfig,
+                        ),
+                        projectId: statuspage.projectId,
+                        statusPageId: statuspage.id!,
+                        scheduledMaintenanceId: event.id!,
+                      },
+                    ).catch((err: Error) => {
+                      logger.error(err, EXTERNAL_FAULT);
+                    }),
+                  );
+                } else {
+                  // Use default hard-coded template
+                  deliveries.push(
+                    MailService.sendMail(
+                      {
+                        toEmail: subscriber.subscriberEmail,
+                        templateType:
+                          EmailTemplateType.SubscriberScheduledMaintenanceEventStateChanged,
+                        vars: {
+                          statusPageName: statusPageName,
+                          statusPageUrl: statusPageURL,
+                          detailsUrl: scheduledEventDetailsUrl,
+                          logoUrl: StatusPageEmailLogo.getLogoUrl({
+                            statusPage: statuspage,
+                            host: host,
+                            httpProtocol: httpProtocol,
+                          }),
+                          isPublicStatusPage: statuspage.isPublicStatusPage
+                            ? "true"
+                            : "false",
+                          resourcesAffected: resourcesAffectedString,
+                          // OneUptime's default name, in the subscriber's language.
+                          eventState: writeInLanguage(
+                            language,
+                            (translator: Translator): string => {
+                              return SubscriberMessageText.nameInLanguage(
+                                translator,
+                                StateListType.ScheduledMaintenanceState,
+                                stateName,
+                              );
+                            },
+                          ),
+                          ...EmailColorUtil.getTemplateVariables(
+                            "eventState",
+                            scheduledEventStateTimeline
+                              .scheduledMaintenanceState?.color,
+                          ),
+                          scheduledAt: scheduledAtString,
+                          eventTitle: event.title || "",
+                          unsubscribeUrl: unsubscribeUrl,
+                          subscriberEmailNotificationFooterText:
+                            StatusPageServiceType.getSubscriberEmailFooterText(
+                              statuspage,
+                            ),
+                        },
+                        subject: writeInLanguage(
+                          language,
+                          (translator: Translator): string => {
+                            return StateChangeNoteMessage.getScheduledMaintenanceEmailSubject(
+                              {
+                                stateName: stateName,
+                                eventTitle: event.title || "",
+                                translator: translator,
+                              },
+                            );
+                          },
+                        ),
+                        isSubjectLiteral: true,
+                        // The template's own words, in the subscriber's language.
+                        ...(language !== DEFAULT_READER_LANGUAGE
+                          ? { language: language }
+                          : {}),
+                      },
+                      {
+                        mailServer: ProjectSmtpConfigService.toEmailServer(
+                          statuspage.smtpConfig,
+                        ),
+                        projectId: statuspage.projectId,
+                        statusPageId: statuspage.id!,
+                        scheduledMaintenanceId: event.id!,
+                      },
+                    ).catch((err: Error) => {
+                      logger.error(err, EXTERNAL_FAULT);
+                    }),
+                  );
+                }
               }
-            }
+
+              await Promise.all(deliveries);
+            },
+          });
+
+          if (fanOutResult.stoppedAtDeadline) {
+            notificationState.stoppedAtDeadline = true;
+            break;
           }
         }
 
-        if (notificationSentToAtLeastOneSubscriber) {
+        if (notificationState.stoppedAtDeadline) {
+          await ScheduledMaintenanceStateTimelineService.updateOneById({
+            id: scheduledEventStateTimeline.id!,
+            data: {
+              subscriberNotificationStatus:
+                StatusPageSubscriberNotificationStatus.Pending,
+              subscriberNotificationStatusMessage:
+                "Subscriber notification fan-out paused at job deadline and will resume from checkpoint on the next run.",
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+          break;
+        }
+
+        if (notificationState.sentToAtLeastOneSubscriber) {
           const scheduledMaintenanceNumber: string =
             event.scheduledMaintenanceNumberWithPrefix ||
             event.scheduledMaintenanceNumber?.toString() ||
@@ -853,7 +918,7 @@ RunCron(
           );
         } else {
           logger.debug(
-            `No subscribers were notified for scheduled maintenance state change. All status pages either hide scheduled maintenance events or had no matching subscribers.`,
+            `No subscribers were notified for scheduled maintenance state change. All status pages either hide maintenance events or had no matching subscribers.`,
           );
 
           const scheduledMaintenanceNumber: string =
@@ -873,7 +938,7 @@ RunCron(
               feedInfoInMarkdown:
                 mdText`📧 **No notification sent to subscribers** for the state change of [Scheduled Maintenance ${scheduledMaintenanceNumber}](${(await ScheduledMaintenanceService.getScheduledMaintenanceLinkInDashboard(projectId, scheduledMaintenanceId)).toString()}) to **${scheduledEventStateTimeline.scheduledMaintenanceState.name}**`.toString(),
               moreInformationInMarkdown:
-                "Subscriber notifications were skipped because all associated status pages either do not send notifications to their subscribers, hide scheduled maintenance events, or had no matching subscribers.",
+                "Subscriber notifications were skipped because all associated status pages either do not send notifications to their subscribers, hide maintenance events, or had no matching subscribers.",
               workspaceNotification: {
                 sendWorkspaceNotification: false,
               },

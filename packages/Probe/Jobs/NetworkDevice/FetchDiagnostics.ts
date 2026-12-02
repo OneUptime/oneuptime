@@ -1,5 +1,11 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_10S_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import ServerBusy from "../../Utils/ServerBusy";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import NetworkPathMonitor, {
   NetworkPathMonitorOptions,
 } from "../../Utils/Monitors/MonitorTypes/NetworkPathMonitor";
@@ -55,6 +61,9 @@ import logger from "Common/Server/Utils/Logger";
  */
 export const DIAGNOSTIC_CONCURRENCY: number = 5;
 
+// The work the list hands out, as a busy answer names it (ServerBusy).
+const DIAGNOSTICS_WORK: string = "network device diagnostics";
+
 /*
  * Single-flight guard for the LIST FETCH only. node-cron fires every tick
  * regardless of whether the previous one finished, so a fetch stuck on an
@@ -78,8 +87,20 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_TEN_SECONDS,
       runOnStartup: true,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:NetworkDeviceDiagnostics",
+        PROBE_CRON_JITTER_10S_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(
+          ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+        )
+      ) {
+        return;
+      }
+
       if (isDiagnosticFetchInProgress) {
         logger.debug(
           "Previous network device diagnostic fetch is still in flight. Skipping this tick.",
@@ -88,6 +109,9 @@ const InitJob: VoidFunction = (): void => {
       }
 
       isDiagnosticFetchInProgress = true;
+      ProbePendingWorkGate.markPolled(
+        ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+      );
 
       let jobs: Array<NetworkDeviceDiagnosticJob> = [];
 
@@ -119,6 +143,11 @@ const InitJob: VoidFunction = (): void => {
 export async function fetchDiagnosticList(): Promise<
   Array<NetworkDeviceDiagnosticJob>
 > {
+  // The server asked this probe to wait (ServerBusy): it asks later.
+  if (ServerBusy.isBackingOff(DIAGNOSTICS_WORK)) {
+    return [];
+  }
+
   const listUrl: URL = URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
     "/probe/network-device-diagnostic/list",
   );
@@ -135,6 +164,16 @@ export async function fetchDiagnosticList(): Promise<
         headers: {},
         options: ProbeAPIRequest.getDefaultRequestOptions(listUrl),
       });
+
+    /*
+     * Too busy to hand out diagnostics now (issue #8051): nothing was
+     * claimed, they stay Pending, and this probe asks again once the
+     * server's Retry-After has passed. Not a failed request.
+     */
+    if (ServerBusy.isBusyAnswer(result)) {
+      ServerBusy.note(DIAGNOSTICS_WORK, result);
+      return [];
+    }
 
     /*
      * API.fetch RETURNS an HTTPErrorResponse for a 4xx/5xx — it only throws

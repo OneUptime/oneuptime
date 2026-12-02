@@ -1,3 +1,4 @@
+import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import PageComponentProps from "../PageComponentProps";
 import ServiceMapGraph from "../../Components/Topology/ServiceMapGraph";
@@ -23,8 +24,13 @@ import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/compo
 import RangeStartAndEndDateTime from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import { writeReaderTimeOfDay } from "Common/UI/Utils/ReaderMoments";
+import TelemetryFirstRunShowcase from "../../Components/ProductOnboarding/TelemetryFirstRunShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 /*
  * Service Map and Infrastructure each load their own view-shaped payload
@@ -53,11 +59,23 @@ const TAB_NAMES: Array<TopologyView> = [
   "Network",
 ];
 
+/*
+ * Each view's name on its tab, in the reader's language. TAB_NAMES are the
+ * views' own names, which the code and the link use; looked up as they
+ * were, "Service Map" had no translation and was the one English tab in
+ * every language.
+ */
+export const TOPOLOGY_VIEW_LABELS: Record<TopologyView, string> = {
+  "Service Map": translationKey("Service Map"),
+  Infrastructure: translationKey("Infrastructure"),
+  Network: translationKey("Network"),
+};
+
 type TelemetryView = Exclude<TopologyView, "Network">;
 
-const LOADING_LABELS: Record<TelemetryView, string> = {
-  "Service Map": "Loading service map…",
-  Infrastructure: "Loading infrastructure…",
+export const TOPOLOGY_LOADING_LABELS: Record<TelemetryView, string> = {
+  "Service Map": translationKey("Loading service map…"),
+  Infrastructure: translationKey("Loading infrastructure…"),
 };
 
 function readInitialTab(): TopologyView {
@@ -73,6 +91,7 @@ const TopologyPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
 
   const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>({
     range: TimeRange.PAST_ONE_DAY,
@@ -153,25 +172,23 @@ const TopologyPage: FunctionComponent<
         >
           <ErrorMessage message={error.message} />
           {error.isOutdated ? (
-            <button
-              type="button"
-              className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            <Button
+              title="Reload page"
+              buttonStyle={ButtonStyleType.PRIMARY}
+              className="mt-4"
               onClick={() => {
                 Navigation.reload();
               }}
-            >
-              {translateString("Reload page")}
-            </button>
+            />
           ) : (
-            <button
-              type="button"
-              className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+            <Button
+              title="Try again"
+              buttonStyle={ButtonStyleType.PRIMARY}
+              className="mt-4"
               onClick={() => {
                 topology.retry(view);
               }}
-            >
-              {translateString("Try again")}
-            </button>
+            />
           )}
         </div>
       );
@@ -184,7 +201,8 @@ const TopologyPage: FunctionComponent<
       >
         <CompactLoader />
         <p className="text-sm text-gray-500">
-          {translateString(LOADING_LABELS[view]) || LOADING_LABELS[view]}
+          {translateString(TOPOLOGY_LOADING_LABELS[view]) ||
+            TOPOLOGY_LOADING_LABELS[view]}
         </p>
       </div>
     );
@@ -316,6 +334,8 @@ const TopologyPage: FunctionComponent<
 
   return (
     <div className="space-y-5">
+      {/* Until the project's first telemetry: what Topology draws, and its setup guide. */}
+      <TelemetryFirstRunShowcase product={ProductKey.Topology} />
       <nav
         role="tablist"
         aria-label={translateString("Topology views")}
@@ -325,13 +345,16 @@ const TopologyPage: FunctionComponent<
           const selected: boolean = activeTabName === tabName;
           const info: { icon: IconProp; description: string } =
             viewDescriptions[tabName];
+          const label: string =
+            translateString(TOPOLOGY_VIEW_LABELS[tabName]) ||
+            TOPOLOGY_VIEW_LABELS[tabName];
           return (
             <button
               type="button"
               key={tabName}
               id={`topology-view-${index}`}
               role="tab"
-              aria-label={translateString(tabName) || tabName}
+              aria-label={label}
               aria-selected={selected}
               aria-controls="topology-view-panel"
               tabIndex={selected ? 0 : -1}
@@ -352,7 +375,7 @@ const TopologyPage: FunctionComponent<
                 <span
                   className={`block text-sm font-semibold ${selected ? "text-indigo-900" : "text-gray-800"}`}
                 >
-                  {translateString(tabName)}
+                  {label}
                 </span>
                 <span
                   aria-hidden={true}
@@ -416,7 +439,9 @@ const TopologyPage: FunctionComponent<
               aria-label={translateString("Refresh topology")}
               title={
                 activeTab?.loadedAt
-                  ? `${translateString("Last refreshed")}: ${activeTab.loadedAt.toLocaleTimeString()}`
+                  ? translator.translateTemplate("Last refreshed: {{time}}", {
+                      time: writeReaderTimeOfDay(activeTab.loadedAt),
+                    })
                   : undefined
               }
               disabled={isActiveTabLoading}
@@ -447,11 +472,20 @@ const TopologyPage: FunctionComponent<
                   key={isConnections ? "connections" : "resources"}
                 >
                   <span className="font-semibold">
-                    {`${truncation.shown.toLocaleString()} ${translateString("of")} ${truncation.total.toLocaleString()} ${
+                    {/*
+                     * One sentence, its counts in the reader's digits:
+                     * "已显示 61,234 个资源中的 50,000 个。" puts the total
+                     * first (#8076).
+                     */}
+                    {translator.translateTemplate(
                       isConnections
-                        ? translateString("connections shown.")
-                        : translateString("resources shown.")
-                    }`}
+                        ? "{{shown}} of {{total}} connections shown."
+                        : "{{shown}} of {{total}} resources shown.",
+                      {
+                        shown: translator.formatNumber(truncation.shown),
+                        total: translator.formatNumber(truncation.total),
+                      },
+                    )}
                   </span>{" "}
                 </React.Fragment>
               );

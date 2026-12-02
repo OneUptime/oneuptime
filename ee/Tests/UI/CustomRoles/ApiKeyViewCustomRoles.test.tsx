@@ -223,8 +223,6 @@ import PermissionGate from "Common/UI/Utils/PermissionGate";
 import TableFilterUrlState from "Common/UI/Utils/TableFilterUrlState";
 import { getJestSpyOn } from "Common/Tests/Spy";
 
-jest.setTimeout(30000);
-
 const PROJECT_ID: string = "0f000000-0000-4000-8000-000000000001";
 const KEY_ID: string = "0f000000-0000-4000-8000-000000000002";
 const RESPONDER_ID: string = "0f000000-0000-4000-8000-0000000000a1";
@@ -298,7 +296,8 @@ function apiKey(): ApiKey {
   key._id = KEY_ID;
   key.name = "Deploy bot";
   key.expiresAt = OneUptimeDate.getSomeDaysAfter(365);
-  key.apiKey = new ObjectID("0f000000-0000-4000-8000-0000000000aa");
+  // How the key ends: the key itself is stored as its hash (#8902).
+  key.apiKeyHint = "00aa";
   return key;
 }
 
@@ -791,7 +790,12 @@ describe("an API key's custom roles", () => {
     await renderPage();
     await customRolesCard();
 
-    const ownRows: Array<any> = listCallsFor(ApiKeyPermission);
+    const ownRows: Array<any> = listCallsFor(ApiKeyPermission).filter(
+      (call: any): boolean => {
+        // ApiKeyProductAccess reads all product-level rows (including role copies) to show effective access.
+        return !call.query?.permission;
+      },
+    );
     expect(ownRows.length).toBeGreaterThan(0);
 
     for (const call of ownRows) {

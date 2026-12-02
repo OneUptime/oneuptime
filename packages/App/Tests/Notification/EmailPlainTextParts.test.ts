@@ -88,9 +88,15 @@ jest.mock("../../FeatureSet/Notification/Config", () => {
   };
 });
 
+/*
+ * OneUptime Cloud (billing on): its emails end with OneUptime's support, as
+ * the invitation's text below does. A self-hosted server's name its admin
+ * instead (SelfHostedEmailHelpLine).
+ */
 jest.mock("Common/Server/EnvironmentConfig", () => {
   return {
     IsDevelopment: false,
+    IsBillingEnabled: true,
     Host: "oneuptime.example.test",
     HttpProtocol: "https://",
   };
@@ -275,6 +281,9 @@ const invitation: () => EmailMessage = (): EmailMessage => {
       isInvitationAccepted: "false",
       isNewUser: "false",
       projectName: "Production",
+      // Who invited them, named in the first line (#7471).
+      inviterLabel: "Ada Walker (ada@example.test)",
+      inviterName: "Ada Walker",
       registerLink: `https://${INSTALL_HOST}/accounts/register`,
       signInLink: `https://${INSTALL_HOST}/accounts`,
     } as EmailMessage["vars"],
@@ -500,14 +509,12 @@ const INVITATION_TEXT: string = [
   "",
   "You're Invited to Production",
   "",
-  "You've been invited to join a project on OneUptime. Sign in to view and manage your invitations.",
+  "Ada Walker (ada@example.test) invited you to join Production on OneUptime. Sign in to view and manage your invitations.",
   "",
   `Sign In to OneUptime (https://${INSTALL_HOST}/accounts)`,
   "",
   "Or copy and paste this link into your browser:",
   `https://${INSTALL_HOST}/accounts`,
-  "",
-  "If you don't have an account yet, you'll be redirected to create one first.",
   "",
   "Need help? Contact support (support@oneuptime.com)",
   "",
@@ -758,10 +765,10 @@ describe("as sent: the HTML, and the same email as text beside it", () => {
         "Here are the details:",
         "",
         "Incident Title: Checkout API is down",
-        "Resolution Deadline: Oct 26 2026, 11:59 AM GMT",
+        "Resolution Deadline: Oct 26, 2026, 11:59 AM GMT",
         "SLA Rule: P1 customer SLA",
         "Current State: Investigating",
-        "Open For: 2 hours, 30 minutes",
+        "Open For: 2\u00A0hours, 30\u00A0minutes",
         "Severity: Critical",
         "Project: Acme Prod",
         "",

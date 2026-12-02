@@ -98,6 +98,23 @@ jest.mock("../../../UI/Utils/Project", () => {
 
 import HostProcesses from "../../../../App/FeatureSet/Dashboard/src/Pages/Host/View/Processes";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import { chooseDropdownOption } from "../../DropdownPicks";
+
+/*
+ * The rows-per-page picker is the shared Dropdown (#9310): its combobox,
+ * inside the box "pagination-items-on-page-select" names (hidden: a locked
+ * react-select is left out of jsdom's accessibility tree, though its
+ * combobox is still there, disabled).
+ */
+const rowsPerPage: (container?: HTMLElement) => HTMLElement = (
+  container?: HTMLElement,
+): HTMLElement => {
+  return within(
+    within(container || document.body).getByTestId(
+      "pagination-items-on-page-select",
+    ),
+  ).getByRole("combobox", { hidden: true });
+};
 
 // The Host pages read their ids from the route, not from these props.
 const PAGE_PROPS: PageComponentProps = {} as PageComponentProps;
@@ -543,6 +560,66 @@ describe("sorting the Processes list", () => {
   });
 });
 
+/*
+ * The Memory column writes a size as the process's own page does (the host
+ * pages' formatHostBytes): "100 MiB", "1.6 GiB", and a count of bytes whole
+ * - never "512.0 B" or "100.0 MiB" (issue #7417).
+ */
+describe("the Memory column", () => {
+  // Each row's size, by PID.
+  function sizesByPid(): Record<string, string> {
+    const headers: Array<HTMLElement> = screen.getAllByRole("columnheader");
+    const memoryColumn: number = headers.findIndex(
+      (cell: HTMLElement): boolean => {
+        return (cell.textContent || "").trim() === "Memory";
+      },
+    );
+    expect(memoryColumn).toBeGreaterThan(-1);
+
+    const sizes: Record<string, string> = {};
+    const body: HTMLElement | null = document.getElementById(
+      "host-processes-table-body",
+    );
+
+    for (const row of Array.from(body?.querySelectorAll("tr") || [])) {
+      const cells: NodeListOf<HTMLTableCellElement> =
+        row.querySelectorAll("td");
+      const pid: string = (cells[1]?.textContent || "").trim();
+      const size: Element | null | undefined =
+        cells[memoryColumn]?.querySelector(".font-mono.text-sm");
+
+      sizes[pid] = (size?.textContent || "").trim();
+    }
+
+    return sizes;
+  }
+
+  test("writes each size as the process's own page does, plain bytes whole", async () => {
+    serve([
+      ...PROCESSES,
+      {
+        pid: 31,
+        exe: "kthreadd",
+        owner: "root",
+        command: "[kthreadd]",
+        cpu: null,
+        memoryBytes: 512,
+      },
+    ]);
+    await renderPage();
+
+    expect(sizesByPid()).toEqual({
+      "4321": "2.0\u00A0GiB",
+      "784": "4.0\u00A0GiB",
+      "99": "100\u00A0MiB",
+      "8404": "1.6\u00A0GiB",
+      "10040": "8.0\u00A0MiB",
+      "600": "3.0\u00A0MiB",
+      "31": "512\u00A0B",
+    });
+  });
+});
+
 describe("paging through the Processes list", () => {
   const MANY: Array<FakeProcess> = Array.from(
     { length: 30 },
@@ -575,9 +652,7 @@ describe("paging through the Processes list", () => {
     serve(MANY);
     await renderPage();
 
-    fireEvent.change(screen.getByTestId("pagination-items-on-page-select"), {
-      target: { value: "50" },
-    });
+    chooseDropdownOption(rowsPerPage(), "50");
     await settle();
 
     expect(visiblePids()).toHaveLength(30);

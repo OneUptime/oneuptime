@@ -40,7 +40,7 @@ Integrationen är för OneUptime Cloud (`oneuptime.com`). En självhostad OneUpt
 
 ### Välj en plan
 
-Välj **Gratis**, **Growth** eller **Scale**. Planerna är OneUptimes egna, till priserna på [oneuptime.com/pricing](https://oneuptime.com/pricing).
+Välj **Free**, **Growth** eller **Scale**. Planerna är OneUptimes egna, till priserna på [oneuptime.com/pricing](https://oneuptime.com/pricing).
 
 ### Namnge resursen och välj dess inställningar
 
@@ -148,7 +148,7 @@ Finns det redan ett OneUptime-konto med den e-postadressen är det det kontot so
 
 | | Så fungerar det |
 | --- | --- |
-| Planer | **Gratis**, **Growth** och **Scale**, till priserna på oneuptime.com: planens pris per användare, aktiva monitorer för $1 per monitor och månad, och telemetri per GB. |
+| Planer | **Free**, **Growth** och **Scale**, till priserna på oneuptime.com: planens pris per användare, aktiva monitorer för $1 per monitor och månad, och telemetri per GB. |
 | Var du betalar | På din Vercel-faktura, en gång i månaden, för varje resurs. Vercel visar månadens användning hittills på resursen, uppdaterad varje timme. |
 | Provperioder | Ingen debitering medan planens provperiod pågår: varken för användarna, monitorerna eller telemetrin. |
 | Byta plan | I Vercel, på resursen, eller i OneUptime under **Projektinställningar → Fakturering och fakturor → Fakturering**. En ändring på det ena stället gäller båda. |
@@ -188,7 +188,7 @@ Samma anpassade drain fungerar på OneUptime Cloud, med `oneuptime.com` som vär
 Vercel visar OneUptimes svar på drainens leveranser:
 
 - `403` med `x-vercel-signature` i meddelandet: Vercel signerade inte leveransen med nyckeln som Vercel skickar. För en anpassad drain kontrollerar du dess `x-oneuptime-token`-header och sätter dess signeringshemlighet till samma nyckel.
-- `401`: OneUptime känner inte till något projekt med nyckeln som drainen skickar: den har tagits bort, eller skrivits fel på båda ställena. Använd en nyckel från **Projektinställningar → Telemetri och APM → Intagningsnycklar**.
+- `401`: OneUptime känner inte till något projekt med nyckeln som drainen skickar: den har tagits bort, eller skrivits fel. Använd en nyckel från **Projektinställningar → Telemetri och APM → Intagningsnycklar**.
 - `422`: nyckeln har stängts av. Slå på den igen på samma sida, eller använd en annan.
 :::
 

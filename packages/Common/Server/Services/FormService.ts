@@ -17,6 +17,8 @@ import {
   FORM_BRANDING_IMAGES,
   FormBrandingImageDefinition,
   getFormBrandingImageProblem,
+  getPublicFormBranding,
+  PublicFormBranding,
 } from "../../Types/Form/FormBranding";
 import ForbiddenException from "../../Types/Exception/ForbiddenException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
@@ -41,6 +43,7 @@ import {
 } from "../../Types/Form/FormFileAnswer";
 import MimeType from "../../Types/File/MimeType";
 import QueryHelper from "../Types/Database/QueryHelper";
+import Select from "../Types/Database/Select";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import {
   BuiltPublicForm,
@@ -59,6 +62,7 @@ import {
   PublicForm,
   PublicFormField,
   PublicFormFieldType,
+  PublicFormSubmissionFollowUp,
   PublicFormSubmissionRequest,
   PublicFormSubmissionResult,
   readFormSubmissionTemplateId,
@@ -75,7 +79,11 @@ import {
   FormTargetOptionsSource,
   getFormTargetField,
 } from "../../Types/Form/FormTargetCatalog";
-import { validateFormTargetSettings } from "../../Types/Form/FormTargetSettings";
+import {
+  FormTargetSettings,
+  readFormTargetSettings,
+  validateFormTargetSettings,
+} from "../../Types/Form/FormTargetSettings";
 import {
   FormTemplate,
   readFormTemplates,
@@ -110,9 +118,33 @@ import {
   getFormTargetHandler,
 } from "../Utils/Form/FormTargets";
 import logger, { LogAttributes } from "../Utils/Logger";
+import MalwareScanner, {
+  ScannedFile,
+} from "../Utils/MalwareScan/MalwareScanner";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
+import UsableCustomDomain from "../Utils/CustomDomain/UsableCustomDomain";
+import { FormSessionReader } from "./FormPrivateUserSessionService";
+import FormDomain from "../../Models/DatabaseModels/FormDomain";
+import FormPrivateUserSession from "../../Models/DatabaseModels/FormPrivateUserSession";
+import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
+import {
+  FORM_SIGN_IN_REQUIRED_MESSAGE,
+  FormSignInState,
+} from "../../Types/Form/FormPrivateUserSignIn";
+
 import FeedMarkdown from "../../Utils/Markdown/FeedMarkdown";
+import FormFollowUp from "../Utils/Form/FormFollowUp";
+import FormWorkflowTrigger from "../Utils/Form/FormWorkflowTrigger";
+import SafeWebhookRequest from "../Utils/SafeWebhookRequest";
+import Alert from "../../Models/DatabaseModels/Alert";
+import { DatabaseBaseModelType } from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import Incident from "../../Models/DatabaseModels/Incident";
+import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenance";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import DatabaseRequestType from "../Types/BaseDatabase/DatabaseRequestType";
+import TablePermission from "../Types/Database/Permissions/TablePermission";
+import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 /*
  * What a form may hold, and what its public page does. The public page that
  * submits a form - and whatever each submission creates - trust everything
@@ -137,7 +169,9 @@ import FeedMarkdown from "../../Utils/Markdown/FeedMarkdown";
  *     project, of a type the public page draws and small (FormBranding);
  *   - every record its settings and questions name - a severity, monitors
  *     offered to choose from, a custom field, an owner - belongs to its own
- *     project, because every submission is created in that project with them.
+ *     project, because every submission is created in that project with them;
+ *   - a form is set up only by someone who may create the kind of record it
+ *     creates (assertMaySetUpTarget, #10760, #10943).
  *
  * The public routes themselves live in FormAPI, and are thin: what a visitor
  * is told about a form and what a submission turns into are decided here,
@@ -149,7 +183,35 @@ export const FORM_SHARE_KEY_MESSAGE: string =
   "Share Key must be a UUID, such as the one the dashboard's Reset Link generates.";
 
 export const FORM_TARGET_TYPE_MESSAGE: string =
-  "Creates must be Incident or ScheduledMaintenance.";
+  "Creates must be Incident, Alert or ScheduledMaintenance.";
+
+/*
+ * Said before the permission refusal itself, which names the permissions
+ * that would allow it (TablePermission): a form lets anyone with its link
+ * create records in the project - and so notify their owners and page their
+ * on-call - so setting one up takes what creating that kind of record takes.
+ */
+export const FORM_INCIDENT_PERMISSION_MESSAGE: string =
+  "Only people who may create incidents can set up a form that creates them.";
+
+export const FORM_ALERT_PERMISSION_MESSAGE: string =
+  "Only people who may create alerts can set up a form that creates them.";
+
+export const FORM_SCHEDULED_MAINTENANCE_PERMISSION_MESSAGE: string =
+  "Only people who may create maintenance events can set up a form that creates them.";
+
+/*
+ * The record each target creates whose create permission setting a form
+ * up for it takes (assertMaySetUpTarget, #10760, #10943).
+ */
+const TARGET_CREATE_PERMISSION_MODELS: Record<
+  FormTargetType,
+  DatabaseBaseModelType
+> = {
+  [FormTargetType.Incident]: Incident,
+  [FormTargetType.Alert]: Alert,
+  [FormTargetType.ScheduledMaintenance]: ScheduledMaintenance,
+};
 
 /*
  * The one answer a public request gets for every form it may not use: a
@@ -177,6 +239,17 @@ export const FORM_NETWORK_NOT_ALLOWED_MESSAGE: string =
 interface StoredSubmissionFiles {
   answers: ValidatedFormAnswers;
   files: Array<CustomFieldFile>;
+}
+
+/*
+ * One file a stranger sent, to store (storeFormFiles): the question - or
+ * the reply box's field - it was sent for, as the refusal names it, the
+ * file, and what the caller groups it by.
+ */
+export interface FormFileToStore {
+  label: string;
+  file: FormFileAnswer;
+  key?: string | undefined;
 }
 
 /*
@@ -293,6 +366,9 @@ export class Service extends DatabaseService<Model> {
     );
     createBy.data.targetType = targetType;
 
+    // Creating a form is setting it up: only by who may create its target.
+    this.assertMaySetUpTarget({ targetType, props: createBy.props });
+
     /*
      * A form created without questions starts with the target's own - a
      * title, a description, every field the target cannot do without, and
@@ -329,6 +405,7 @@ export class Service extends DatabaseService<Model> {
         targetType,
         fields: createBy.data.fields,
         settings: createBy.data.targetSettings,
+        storedSettings: undefined,
         storedFields: undefined,
         checkFields: true,
         checkSettings: true,
@@ -368,6 +445,17 @@ export class Service extends DatabaseService<Model> {
 
     if (has("targetType") && !isFormTargetType(data["targetType"])) {
       throw new BadDataException(FORM_TARGET_TYPE_MESSAGE);
+    }
+
+    /*
+     * Changing what a form creates is setting it up for that target: refused
+     * before anything is read for someone who may not create it.
+     */
+    if (has("targetType")) {
+      this.assertMaySetUpTarget({
+        targetType: data["targetType"] as FormTargetType,
+        props: updateBy.props,
+      });
     }
 
     if (has("templates")) {
@@ -473,6 +561,15 @@ export class Service extends DatabaseService<Model> {
         ? (data["targetType"] as FormTargetType)
         : readFormTargetType(form.targetType);
 
+      /*
+       * Its questions, settings and templates are how it sets its records
+       * up - which severity, monitor, owners, what the submitter may pick -
+       * so changing them takes what creating that kind of record takes, as
+       * setting the form up did. Its name, its link, its switch and its look
+       * are the form's own, and take the Form permissions alone.
+       */
+      this.assertMaySetUpTarget({ targetType, props: updateBy.props });
+
       const fields: unknown = changesQuestions
         ? data["fields"] === null
           ? []
@@ -505,6 +602,11 @@ export class Service extends DatabaseService<Model> {
           targetType,
           fields: changesQuestions || changesTarget ? fields : undefined,
           settings: changesSettings || changesTarget ? settings : undefined,
+          /*
+           * What the form held, on an update that keeps its target: a
+           * record it held and that is gone since is not refused again.
+           */
+          storedSettings: changesTarget ? undefined : form.targetSettings,
           storedFields: changesTarget ? undefined : form.fields,
           checkFields: changesQuestions || changesTarget,
           checkSettings: changesSettings || changesTarget,
@@ -525,6 +627,65 @@ export class Service extends DatabaseService<Model> {
     return { updateBy, carryForward: null };
   }
 
+  /*
+   * Only people who may create what a form creates can set the form up for
+   * it (TARGET_CREATE_PERMISSION_MODELS, #10760, #10943): every form lets
+   * anyone with its link create that kind of record in the project, so
+   * creating one, turning a form into one, or changing how one makes its
+   * records takes the permission creating that record takes - the table's
+   * own check, blocks included, as the API would ask it of the caller's own
+   * create. OneUptime itself and a master admin may.
+   */
+  private assertMaySetUpTarget(data: {
+    targetType: FormTargetType;
+    props: DatabaseCommonInteractionProps;
+  }): void {
+    const modelType: DatabaseBaseModelType =
+      TARGET_CREATE_PERMISSION_MODELS[data.targetType];
+
+    if (data.props.isRoot || data.props.isMasterAdmin) {
+      return;
+    }
+
+    try {
+      TablePermission.checkTableLevelPermissions(
+        modelType,
+        data.props,
+        DatabaseRequestType.Create,
+      );
+      TablePermission.checkTableLevelBlockPermissions(
+        modelType,
+        data.props,
+        DatabaseRequestType.Create,
+      );
+    } catch (err) {
+      if (err instanceof NotAuthorizedException) {
+        /*
+         * Each target's refusal, written out so it reads as the two sentences
+         * it is (ErrorMessagesGuard); FormService.test holds each to its
+         * exported constant.
+         */
+        switch (data.targetType) {
+          case FormTargetType.Incident:
+            throw new NotAuthorizedException(
+              `Only people who may create incidents can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.ScheduledMaintenance:
+            throw new NotAuthorizedException(
+              `Only people who may create maintenance events can set up a form that creates them. ${err.message}`,
+            );
+          case FormTargetType.Alert:
+          default:
+            throw new NotAuthorizedException(
+              `Only people who may create alerts can set up a form that creates them. ${err.message}`,
+            );
+        }
+      }
+
+      throw err;
+    }
+  }
+
   /**
    * What the public page shows for the form a link names: its questions, in
    * the safe subset buildPublicForm builds question by question - never the
@@ -537,18 +698,29 @@ export class Service extends DatabaseService<Model> {
    *
    * clientIp is the trusted client address (resolveClientIp), or undefined
    * when there is none; a form with an IP allowlist refuses the latter.
+   * formSession reads the visitor's session of a form that asks its
+   * visitors to sign in (#10249) - from the form's own cookie, and nothing
+   * else of who is calling: without one of its private users', such a form
+   * is not shown.
    */
   @CaptureSpan()
   public async getPublicForm(data: {
     shareKey: string | undefined;
     clientIp: string | undefined;
+    formSession?: FormSessionReader | undefined;
   }): Promise<PublicForm> {
     const form: Model = await this.getFormForPublicRequest({
       shareKey: data.shareKey,
       clientIp: data.clientIp,
       includeBranding: true,
+      formSession: data.formSession,
     });
     const built: BuiltPublicForm = await this.buildPublicFormFor(form);
+
+    // Its page offers My requests while its follow-ups are on.
+    if (form.enableFollowUps === true) {
+      built.form.isFollowUpOn = true;
+    }
 
     return built.form;
   }
@@ -569,10 +741,12 @@ export class Service extends DatabaseService<Model> {
   public async getPublicFormOnCustomDomain(data: {
     hostname: string | null;
     clientIp: string | undefined;
+    formSession?: FormSessionReader | undefined;
   }): Promise<PublicForm> {
     return await this.getPublicForm({
       shareKey: await this.getShareKeyOnCustomDomain(data.hostname),
       clientIp: data.clientIp,
+      formSession: data.formSession,
     });
   }
 
@@ -589,23 +763,26 @@ export class Service extends DatabaseService<Model> {
     request: PublicFormSubmissionRequest;
     clientIp: string | undefined;
     captchaRemoteIp?: string | undefined;
+    formSession?: FormSessionReader | undefined;
   }): Promise<PublicFormSubmissionResult> {
     return await this.submitPublicForm({
       shareKey: await this.getShareKeyOnCustomDomain(data.hostname),
       request: data.request,
       clientIp: data.clientIp,
       captchaRemoteIp: data.captchaRemoteIp,
+      formSession: data.formSession,
     });
   }
 
   /**
    * The name of the form a visit to its own domain opens, for the title of
    * the page the App serves there (FeatureSet/Frontend) - the name the page
-   * shows once it has read the form - or null when the visitor would not be
-   * shown the form: no form has the domain, the form is off or below its
-   * plan, or the visitor's network is outside its IP allowlist. Read with
-   * every check the form's own read makes, so the title never names a form
-   * the page then refuses. Never throws.
+   * shows once it has read the form, or on its sign-in page (#10249) - or
+   * null when the visitor would not be shown the form: no form has the
+   * domain, the form is off or below its plan, or the visitor's network is
+   * outside its IP allowlist. Read with every check the form's own read
+   * makes before its sign-in, so the title never names a form the page then
+   * refuses - and from the form's access columns alone. Never throws.
    */
   @CaptureSpan()
   public async getFormNameOnCustomDomain(data: {
@@ -613,7 +790,7 @@ export class Service extends DatabaseService<Model> {
     clientIp: string | undefined;
   }): Promise<string | null> {
     try {
-      const form: Model = await this.getFormForPublicRequest({
+      const form: Model = await this.getFormAccessForPublicRequest({
         shareKey: await this.getShareKeyOnCustomDomain(data.hostname),
         clientIp: data.clientIp,
       });
@@ -653,8 +830,10 @@ export class Service extends DatabaseService<Model> {
    * for the questions the page asks.
    *
    * In order, each step refusing before the next one costs anything: the
-   * same checks as getPublicForm (link, form on, plan, network), then the
-   * instance captcha when it is on, then the answers against the form's
+   * same checks as getPublicForm (link, form on, plan, network, and on a
+   * form that asks its visitors to sign in, its private user's session -
+   * #10249), then the instance captcha when it is on, then the answers
+   * against the form's
    * questions (validateFormSubmission) and the length of the title as it
    * will be stored, then the target's own refusals (the target handler's
    * prepare: a form left with no severity, a window that ends before it
@@ -680,10 +859,16 @@ export class Service extends DatabaseService<Model> {
     clientIp: string | undefined;
     // The address hCaptcha is told the token was solved from.
     captchaRemoteIp?: string | undefined;
+    /*
+     * The session of a form that asks its visitors to sign in (#10249):
+     * without one of its private users', such a form takes nothing.
+     */
+    formSession?: FormSessionReader | undefined;
   }): Promise<PublicFormSubmissionResult> {
     const form: Model = await this.getFormForPublicRequest({
       shareKey: data.shareKey,
       clientIp: data.clientIp,
+      formSession: data.formSession,
     });
 
     if (CaptchaUtil.isCaptchaEnabled()) {
@@ -795,7 +980,7 @@ export class Service extends DatabaseService<Model> {
       );
       logger.error(err, this.getLogAttributes(form));
 
-      await this.deleteSubmissionFiles({ form: form, files: stored.files });
+      await this.deleteStoredFormFiles({ form: form, files: stored.files });
 
       throw new ServerException(FORM_SUBMIT_FAILED_MESSAGE);
     }
@@ -803,7 +988,7 @@ export class Service extends DatabaseService<Model> {
     const sorted: SortedFormAnswers =
       FormTargetHelpers.sortAnswers(safeContext);
 
-    await this.recordSubmission({
+    const submissionId: ObjectID | null = await this.recordSubmission({
       form,
       created,
       context: safeContext,
@@ -818,6 +1003,14 @@ export class Service extends DatabaseService<Model> {
       templateName: template?.name,
     });
 
+    await this.runPostSubmissionAutomations({
+      form,
+      created,
+      sorted,
+      submissionId,
+      answers: safeContext.answers,
+    });
+
     const result: PublicFormSubmissionResult = {};
 
     if (created.reference) {
@@ -828,7 +1021,204 @@ export class Service extends DatabaseService<Model> {
       result.successMessage = form.successMessage;
     }
 
+    /*
+     * On a form with follow-ups on, the submitter follows what they sent
+     * (Utils/Form/FormFollowUp): emailed a link to it, and told on the
+     * thank-you screen where to open it. Attempted like the note, never
+     * thrown: the record exists, and the submitter must not send it again.
+     */
+    if (submissionId && form.enableFollowUps) {
+      const followUp: PublicFormSubmissionFollowUp | undefined =
+        await FormFollowUp.startAfterSubmission({
+          form: form,
+          submissionId: submissionId,
+          title: created.title,
+          reference: created.reference,
+          submitterName: sorted.submitterName,
+          submitterEmail: sorted.submitterEmail,
+          signedInEmail: form.requireSignIn
+            ? await this.findSignedInEmail({
+                form: form,
+                formSession: data.formSession,
+              })
+            : null,
+        });
+
+      if (followUp) {
+        result.followUp = followUp;
+      }
+    }
+
     return result;
+  }
+
+  /*
+   * Best-effort post-submission automations configured on Form.targetSettings:
+   * an optional POST webhook URL (SSRF-protected via SafeWebhookRequest) and/or
+   * triggering a project workflow. Failures are logged and never fail the
+   * user's submission since the record has already been created.
+   */
+  private async runPostSubmissionAutomations(data: {
+    form: Model;
+    created: FormSubmissionCreated;
+    sorted: SortedFormAnswers;
+    submissionId: ObjectID | null;
+    answers: ValidatedFormAnswers;
+  }): Promise<void> {
+    const targetType: FormTargetType = readFormTargetType(data.form.targetType);
+    const settings: FormTargetSettings = readFormTargetSettings({
+      targetType,
+      value: data.form.targetSettings,
+    });
+
+    const webhookUrl: string | undefined = settings.webhookUrl;
+    const triggerWorkflowId: string | undefined = settings.triggerWorkflowId;
+
+    if (!webhookUrl && !triggerWorkflowId) {
+      return;
+    }
+
+    const payload: JSONObject = {
+      formId: data.form.id?.toString() || "",
+      formName: data.form.name || "",
+      targetType,
+      submissionId: data.submissionId?.toString() || "",
+      createdRecordId: data.created.id?.toString() || "",
+      reference: data.created.reference || "",
+      title: data.created.title || "",
+      submitterName: data.sorted.submitterName || "",
+      submitterEmail: data.sorted.submitterEmail || "",
+      answers: data.answers,
+    };
+
+    if (webhookUrl) {
+      try {
+        await SafeWebhookRequest.post(webhookUrl, payload, {
+          timeout: 10000,
+          totalTimeoutInMs: 15000,
+          retries: 1,
+          exponentialBackoff: true,
+          retryOnlyOnRetryableErrors: true,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission webhook failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+
+    if (triggerWorkflowId && data.form.projectId) {
+      try {
+        await FormWorkflowTrigger.trigger({
+          projectId: data.form.projectId,
+          workflowId: new ObjectID(triggerWorkflowId),
+          payload,
+        });
+      } catch (err: unknown) {
+        logger.error(
+          `FormService: post-submission workflow trigger failed for form ${data.form.id?.toString()}.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+  }
+
+  /**
+   * The form a follow-up route names (Utils/Form/FormFollowUp), by its
+   * link's key, held to every check a visit to the form is before its
+   * sign-in: on, on its plan, inside the visitor's network. With what the
+   * follow-up routes read of it: its project and name, whether it asks its
+   * visitors to sign in and how, its follow-ups switch, and its branding.
+   * The sign-in is the follow-up's own to check: the session also says who
+   * the visitor is.
+   */
+  @CaptureSpan()
+  public async getFormForFollowUp(data: {
+    shareKey: string | undefined;
+    clientIp: string | undefined;
+  }): Promise<Model> {
+    return await this.assertPubliclyReachable({
+      form: await this.findFormByShareKey({
+        shareKey: data.shareKey,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          isEnabled: true,
+          ipWhitelist: true,
+          requireSignIn: true,
+          requireSsoForLogin: true,
+          enableFollowUps: true,
+          logoAltText: true,
+          logoFile: {
+            file: true,
+            fileType: true,
+            projectId: true,
+          },
+          faviconFile: {
+            file: true,
+            fileType: true,
+            projectId: true,
+          },
+        },
+      }),
+      clientIp: data.clientIp,
+    });
+  }
+
+  /*
+   * The key of the form a custom domain answers with, for a follow-up route
+   * on that domain - or the one answer every unavailable form gets.
+   */
+  @CaptureSpan()
+  public async getShareKeyForCustomDomain(
+    hostname: string | null,
+  ): Promise<string> {
+    return await this.getShareKeyOnCustomDomain(hostname);
+  }
+
+  /*
+   * The address of the private user signed in to a form that asks its
+   * visitors to sign in, through the session reader its route handed over -
+   * or null when nobody is.
+   */
+  @CaptureSpan()
+  public async findSignedInEmail(data: {
+    form: Model;
+    formSession: FormSessionReader | undefined;
+  }): Promise<string | null> {
+    if (!data.form.requireSignIn) {
+      return null;
+    }
+
+    const session: FormPrivateUserSession | null =
+      await this.findSignedInSession({
+        formSession: data.formSession,
+        form: data.form,
+        withEmail: true,
+      });
+
+    const email: string = (
+      session?.formPrivateUser?.email?.toString() || ""
+    ).trim();
+
+    return email ? email.toLowerCase() : null;
+  }
+
+  /*
+   * The logo, its alt text and the favicon the form's follow-up pages show,
+   * from a form read with them (getFormForFollowUp) - only files of the
+   * form's own project, as the form's own page shows them.
+   */
+  public getFollowUpBranding(form: Model): PublicFormBranding {
+    return getPublicFormBranding({
+      logoFile: this.getOwnBrandingFile(form, form.logoFile),
+      logoAltText: form.logoAltText,
+      faviconFile: this.getOwnBrandingFile(form, form.faviconFile),
+    });
   }
 
   /*
@@ -862,91 +1252,136 @@ export class Service extends DatabaseService<Model> {
       return { answers: data.answers, files: [] };
     }
 
-    const decoded: Map<
-      string,
-      Array<{ file: FormFileAnswer; bytes: Buffer }>
-    > = new Map();
-    let totalBytes: number = 0;
+    const entries: Array<FormFileToStore> = [];
 
     for (const field of fileFields) {
-      const files: Array<{ file: FormFileAnswer; bytes: Buffer }> = [];
-
       for (const file of getFormFileAnswerFiles(data.answers[field.id])) {
-        const bytes: Uint8Array | null = decodeBase64(
-          file.data,
-          FORM_FILE_MAX_SIZE_IN_BYTES,
+        entries.push({ label: field.label, file: file, key: field.id });
+      }
+    }
+
+    const stored: Array<CustomFieldFile> = await this.storeFormFiles({
+      form: data.form,
+      shareKey: data.shareKey,
+      files: entries,
+      context: "a public form's submission",
+    });
+
+    const answers: ValidatedFormAnswers = { ...data.answers };
+
+    for (const field of fileFields) {
+      const fieldFiles: Array<CustomFieldFile> = stored.filter(
+        (_file: CustomFieldFile, index: number): boolean => {
+          return entries[index]!.key === field.id;
+        },
+      );
+
+      Object.defineProperty(answers, field.id, {
+        value: (field.type === PublicFormFieldType.MultipleFiles
+          ? fieldFiles
+          : fieldFiles[0] || null) as unknown as JSONValue,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    return { answers: answers, files: stored };
+  }
+
+  /**
+   * Files a stranger sent through a form - a submission's, or a follow-up
+   * message's (Utils/Form/FormFollowUp) - stored, in the order given:
+   * decoded again from the base64 the answer check read, scanned for malware
+   * when the installation scans files (MalwareScanner, #6118: a file ClamAV
+   * flags is refused, saying which, 400; ClamAV not answering is a 503),
+   * counted against the form's hourly allowance of files
+   * (FormFileAllowance.reserve: a 429 or a 503) - nothing stored until all
+   * of that passed - then written as File rows of the form's project,
+   * private and uploaded by nobody. A file that cannot be stored refuses the
+   * request (500) and takes the ones stored before it away.
+   */
+  @CaptureSpan()
+  public async storeFormFiles(data: {
+    form: Model;
+    shareKey: string | undefined;
+    files: Array<FormFileToStore>;
+    // What sent them, for the scanner's log.
+    context: string;
+  }): Promise<Array<CustomFieldFile>> {
+    if (data.files.length === 0) {
+      return [];
+    }
+
+    const decoded: Array<{ file: FormFileAnswer; bytes: Buffer }> = [];
+    let totalBytes: number = 0;
+
+    for (const entry of data.files) {
+      const bytes: Uint8Array | null = decodeBase64(
+        entry.file.data,
+        FORM_FILE_MAX_SIZE_IN_BYTES,
+      );
+
+      // The answer check read every one of them already.
+      if (!bytes) {
+        throw new BadDataException(
+          `${entry.label} takes a file chosen on the form, with its name, its type and its contents.`,
         );
-
-        // validateFormSubmission read every one of them already.
-        if (!bytes) {
-          throw new BadDataException(
-            `${field.label} takes a file chosen on the form, with its name, its type and its contents.`,
-          );
-        }
-
-        totalBytes += bytes.length;
-        files.push({ file: file, bytes: Buffer.from(bytes) });
       }
 
-      decoded.set(field.id, files);
+      totalBytes += bytes.length;
+      decoded.push({ file: entry.file, bytes: Buffer.from(bytes) });
     }
+
+    await MalwareScanner.assertClean({
+      files: decoded.map(
+        (entry: { file: FormFileAnswer; bytes: Buffer }): ScannedFile => {
+          return { name: entry.file.name, bytes: entry.bytes };
+        },
+      ),
+      context: data.context,
+      logAttributes: this.getLogAttributes(data.form),
+    });
 
     await FormFileAllowance.reserve({
       shareKey: data.shareKey,
       bytes: totalBytes,
     });
 
-    const answers: ValidatedFormAnswers = { ...data.answers };
     const storedFiles: Array<CustomFieldFile> = [];
 
     try {
-      for (const field of fileFields) {
-        const fieldFiles: Array<CustomFieldFile> = [];
+      for (const entry of decoded) {
+        const file: File = new File();
+        file.name = entry.file.name;
+        file.fileType = entry.file.fileType as MimeType;
+        file.file = entry.bytes;
+        // OneUptime's own write says what it means: private.
+        file.isPublic = false;
 
-        for (const entry of decoded.get(field.id) || []) {
-          const file: File = new File();
-          file.name = entry.file.name;
-          file.fileType = entry.file.fileType as MimeType;
-          file.file = entry.bytes;
-          // OneUptime's own write says what it means: private.
-          file.isPublic = false;
+        const created: File = await FileService.create({
+          data: file,
+          props: {
+            isRoot: true,
+            tenantId: data.form.projectId!,
+          },
+        });
 
-          const created: File = await FileService.create({
-            data: file,
-            props: {
-              isRoot: true,
-              tenantId: data.form.projectId!,
-            },
-          });
-
-          const storedFile: CustomFieldFile = {
-            fileId: created.id!.toString().toLowerCase(),
-            name: entry.file.name,
-            fileType: entry.file.fileType,
-            size: entry.bytes.length,
-          };
-
-          storedFiles.push(storedFile);
-          fieldFiles.push(storedFile);
-        }
-
-        Object.defineProperty(answers, field.id, {
-          value: (field.type === PublicFormFieldType.MultipleFiles
-            ? fieldFiles
-            : fieldFiles[0] || null) as unknown as JSONValue,
-          enumerable: true,
-          writable: true,
-          configurable: true,
+        storedFiles.push({
+          fileId: created.id!.toString().toLowerCase(),
+          name: entry.file.name,
+          fileType: entry.file.fileType,
+          size: entry.bytes.length,
         });
       }
     } catch (err) {
       logger.error(
-        `FormService: form ${data.form.id?.toString()} could not store a submission's files.`,
+        `FormService: form ${data.form.id?.toString()} could not store the files of ${data.context}.`,
         this.getLogAttributes(data.form),
       );
       logger.error(err, this.getLogAttributes(data.form));
 
-      await this.deleteSubmissionFiles({
+      await this.deleteStoredFormFiles({
         form: data.form,
         files: storedFiles,
       });
@@ -954,11 +1389,16 @@ export class Service extends DatabaseService<Model> {
       throw new ServerException(FORM_SUBMIT_FAILED_MESSAGE);
     }
 
-    return { answers: answers, files: storedFiles };
+    return storedFiles;
   }
 
-  // A refused submission's stored files, taken away again. Best-effort.
-  private async deleteSubmissionFiles(data: {
+  /*
+   * Stored files of a request that did not go through - a refused
+   * submission's, a follow-up message that could not be kept - taken away
+   * again. Best-effort.
+   */
+  @CaptureSpan()
+  public async deleteStoredFormFiles(data: {
     form: Model;
     files: Array<CustomFieldFile>;
   }): Promise<void> {
@@ -981,7 +1421,7 @@ export class Service extends DatabaseService<Model> {
       });
     } catch (err) {
       logger.error(
-        `FormService: could not take away the files of a refused submission to form ${data.form.id?.toString()}.`,
+        `FormService: could not take away the stored files of a request to form ${data.form.id?.toString()} that did not go through.`,
         this.getLogAttributes(data.form),
       );
       logger.error(err, this.getLogAttributes(data.form));
@@ -1258,10 +1698,14 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * The form a public request names, once the request has passed every
-   * check that comes before learning anything about it. Checked in this
-   * order, each needing the one before: the link has a share key's shape
-   * (so junk never reaches Postgres), a form holds that key, the form is on,
-   * its project's plan includes forms, and the visitor's network is allowed.
+   * check that comes before learning anything about it: the link has a
+   * share key's shape, a form holds that key, the form is on, its
+   * project's plan includes forms, and the visitor's network is allowed -
+   * and, on a form that asks its visitors to sign in (#10249), the visitor
+   * holds a live session of one of the form's private users (formSession):
+   * anyone else is answered FORM_SIGN_IN_REQUIRED_MESSAGE, and nothing the
+   * form asks or does is used. Without a reader, the answer is the same.
+   * The form is read in the one lookup.
    *
    * includeBranding reads the form's logo and favicon - the images
    * themselves and the project each was uploaded in, through the form's own
@@ -1272,7 +1716,96 @@ export class Service extends DatabaseService<Model> {
     shareKey: string | undefined;
     clientIp: string | undefined;
     includeBranding?: boolean | undefined;
+    formSession?: FormSessionReader | undefined;
   }): Promise<Model> {
+    // In the one lookup: nothing of it is used before every check below.
+    const form: Model = await this.assertPubliclyReachable({
+      form: await this.findFormByShareKey({
+        shareKey: data.shareKey,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          description: true,
+          isEnabled: true,
+          targetType: true,
+          fields: true,
+          targetSettings: true,
+          templates: true,
+          successMessage: true,
+          enableFollowUps: true,
+          ipWhitelist: true,
+          requireSignIn: true,
+          requireSsoForLogin: true,
+          ...(data.includeBranding
+            ? {
+                logoAltText: true,
+                logoFile: {
+                  file: true,
+                  fileType: true,
+                  projectId: true,
+                },
+                faviconFile: {
+                  file: true,
+                  fileType: true,
+                  projectId: true,
+                },
+              }
+            : {}),
+        },
+      }),
+      clientIp: data.clientIp,
+    });
+
+    if (
+      form.requireSignIn &&
+      !(await this.findSignedInSession({
+        formSession: data.formSession,
+        form: form,
+      }))
+    ) {
+      throw new NotAuthenticatedException(FORM_SIGN_IN_REQUIRED_MESSAGE);
+    }
+
+    return form;
+  }
+
+  /*
+   * Who may reach the form a public request names (#10249), for the routes
+   * that come before the form itself - its sign-in state and its page's
+   * title - with every check a visit makes but its sign-in. Returns the
+   * form's access columns only: its id, project and name, its allowlist,
+   * and whether - and how - it asks its visitors to sign in.
+   */
+  private async getFormAccessForPublicRequest(data: {
+    shareKey: string | undefined;
+    clientIp: string | undefined;
+  }): Promise<Model> {
+    return await this.assertPubliclyReachable({
+      form: await this.findFormByShareKey({
+        shareKey: data.shareKey,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          isEnabled: true,
+          ipWhitelist: true,
+          requireSignIn: true,
+          requireSsoForLogin: true,
+        },
+      }),
+      clientIp: data.clientIp,
+    });
+  }
+
+  /*
+   * The form a link's share key names, or null - a value with no share
+   * key's shape is never looked up, so junk never reaches Postgres.
+   */
+  private async findFormByShareKey(data: {
+    shareKey: string | undefined;
+    select: Select<Model>;
+  }): Promise<Model | null> {
     const shareKey: string =
       typeof data.shareKey === "string"
         ? data.shareKey.trim().toLowerCase()
@@ -1282,42 +1815,27 @@ export class Service extends DatabaseService<Model> {
       throw new NotFoundException(FORM_NOT_AVAILABLE_MESSAGE);
     }
 
-    const form: Model | null = await this.findOneBy({
+    return await this.findOneBy({
       query: {
         shareKey: new ObjectID(shareKey),
       },
-      select: {
-        _id: true,
-        projectId: true,
-        name: true,
-        description: true,
-        isEnabled: true,
-        targetType: true,
-        fields: true,
-        targetSettings: true,
-        templates: true,
-        successMessage: true,
-        ipWhitelist: true,
-        ...(data.includeBranding
-          ? {
-              logoAltText: true,
-              logoFile: {
-                file: true,
-                fileType: true,
-                projectId: true,
-              },
-              faviconFile: {
-                file: true,
-                fileType: true,
-                projectId: true,
-              },
-            }
-          : {}),
-      },
+      select: data.select,
       props: {
         isRoot: true,
       },
     });
+  }
+
+  /*
+   * The checks every public request is held to, after its form is read:
+   * the form is on, its project's plan includes forms, and the visitor's
+   * network is allowed. Returns the form, or throws the answer.
+   */
+  private async assertPubliclyReachable(data: {
+    form: Model | null;
+    clientIp: string | undefined;
+  }): Promise<Model> {
+    const form: Model | null = data.form;
 
     // Only a form that is switched on. A missing or null switch is off.
     if (!form || !form.id || !form.projectId || form.isEnabled !== true) {
@@ -1347,21 +1865,196 @@ export class Service extends DatabaseService<Model> {
     return form;
   }
 
-  // The record the dashboard lists under the form's Submissions.
+  /*
+   * The live session of one of this form's private users the visitor
+   * holds, or null - read only for a form that asks its visitors to sign
+   * in, through the reader its route handed over: the form's own cookie
+   * (FormPrivateUserSessionService.getSessionReader), and nothing else of
+   * who is calling.
+   */
+  private async findSignedInSession(data: {
+    formSession: FormSessionReader | undefined;
+    form: Model;
+    withEmail?: boolean | undefined;
+  }): Promise<FormPrivateUserSession | null> {
+    if (!data.formSession || !data.form.id) {
+      return null;
+    }
+
+    return await data.formSession({
+      formId: data.form.id,
+      requireSsoForLogin: data.form.requireSsoForLogin,
+      withEmail: data.withEmail,
+    });
+  }
+
+  /**
+   * What a form's page reads before anything else (#10249): whether the
+   * form asks its visitors to sign in - and only when it does, its id, which
+   * the sign-in routes take, its name, for the sign-in page's title, and the
+   * address of the private user signed in on this host, if one is. Held to
+   * every check a visit is (getFormAccessForPublicRequest): a form that is
+   * off, below its plan or outside the visitor's network answers here as
+   * it does everywhere else. Nothing else of the form.
+   */
+  @CaptureSpan()
+  public async getSignInState(data: {
+    shareKey: string | undefined;
+    clientIp: string | undefined;
+    formSession: FormSessionReader;
+  }): Promise<FormSignInState> {
+    const access: Model = await this.getFormAccessForPublicRequest({
+      shareKey: data.shareKey,
+      clientIp: data.clientIp,
+    });
+
+    if (!access.requireSignIn) {
+      return { requireSignIn: false };
+    }
+
+    const session: FormPrivateUserSession | null =
+      await this.findSignedInSession({
+        formSession: data.formSession,
+        form: access,
+        withEmail: true,
+      });
+
+    const signedInEmail: string | undefined = session?.formPrivateUser?.email
+      ?.toString()
+      .trim();
+
+    return {
+      requireSignIn: true,
+      formId: access.id!.toString(),
+      name: (access.name || "").trim() || undefined,
+      signedInAs: signedInEmail || null,
+    };
+  }
+
+  // The sign-in state of the form a custom domain answers with (getSignInState).
+  @CaptureSpan()
+  public async getSignInStateOnCustomDomain(data: {
+    hostname: string | null;
+    clientIp: string | undefined;
+    formSession: FormSessionReader;
+  }): Promise<FormSignInState> {
+    return await this.getSignInState({
+      shareKey: await this.getShareKeyOnCustomDomain(data.hostname),
+      clientIp: data.clientIp,
+      formSession: data.formSession,
+    });
+  }
+
+  /**
+   * The form a sign-in to its public link is for (#10249), by its id - the
+   * id the sign-in routes take - held to every check a visit is: on, on its
+   * plan, inside its IP allowlist, and asking its visitors to sign in. Its
+   * access columns only. Throws the answer a visit would get, or - for a
+   * form that does not ask anybody to sign in - BadData with
+   * `notAskedMessage`.
+   */
+  @CaptureSpan()
+  public async getFormForSignIn(data: {
+    formId: ObjectID;
+    clientIp: string | undefined;
+    notAskedMessage: string;
+  }): Promise<Model> {
+    const form: Model = await this.assertPubliclyReachable({
+      form: await this.findOneById({
+        id: data.formId,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          isEnabled: true,
+          ipWhitelist: true,
+          requireSignIn: true,
+          requireSsoForLogin: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+      clientIp: data.clientIp,
+    });
+
+    if (!form.requireSignIn) {
+      throw new BadDataException(data.notAskedMessage);
+    }
+
+    return form;
+  }
+
+  /*
+   * The form's public link (#10249): its custom domain's address when it
+   * has a usable one (Utils/CustomDomain/UsableCustomDomain - the rule a
+   * status page's and a dashboard's links follow), else
+   * /accounts/form/<share key> on OneUptime's own. Where a private user's
+   * emails send them, and where single sign-on sends them back.
+   */
+  @CaptureSpan()
+  public async getPublicFormUrl(formId: ObjectID): Promise<string> {
+    const form: Model | null = await this.findOneById({
+      id: formId,
+      select: {
+        _id: true,
+        shareKey: true,
+      },
+      props: {
+        isRoot: true,
+        ignoreHooks: true,
+      },
+    });
+
+    const domains: Array<FormDomain> = await FormDomainService.findBy({
+      query: {
+        formId: formId,
+      },
+      select: {
+        fullDomain: true,
+        isSslProvisioned: true,
+        isCustomCertificate: true,
+        isCnameVerified: true,
+      },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: {
+        isRoot: true,
+        ignoreHooks: true,
+      },
+    });
+
+    return await UsableCustomDomain.getAddress({
+      domains: domains,
+      fallbackPath: `/accounts/form/${form?.shareKey?.toString() || ""}`,
+    });
+  }
+
+  /*
+   * The record the dashboard lists under the form's Submissions. Its id, or
+   * null when it could not be kept - the submission stands without it, but
+   * nobody can follow it.
+   */
   private async recordSubmission(data: {
     form: Model;
     created: FormSubmissionCreated;
     context: FormSubmissionContext;
     sorted: SortedFormAnswers;
-  }): Promise<void> {
+  }): Promise<ObjectID | null> {
     try {
       const submission: FormSubmission = new FormSubmission();
       submission.projectId = data.form.projectId!;
       submission.formId = data.form.id!;
       submission.targetType = readFormTargetType(data.form.targetType);
 
+      if (data.created.title) {
+        submission.title = data.created.title;
+      }
+
       if (submission.targetType === FormTargetType.ScheduledMaintenance) {
         submission.scheduledMaintenanceId = data.created.id;
+      } else if (submission.targetType === FormTargetType.Alert) {
+        submission.alertId = data.created.id;
       } else {
         submission.incidentId = data.created.id;
       }
@@ -1381,12 +2074,14 @@ export class Service extends DatabaseService<Model> {
         submission.submitterEmail = new Email(data.sorted.submitterEmail);
       }
 
-      await FormSubmissionService.create({
+      const recorded: FormSubmission = await FormSubmissionService.create({
         data: submission,
         props: {
           isRoot: true,
         },
       });
+
+      return recorded.id || null;
     } catch (err) {
       this.logFailureAfterCreate({
         form: data.form,
@@ -1394,6 +2089,8 @@ export class Service extends DatabaseService<Model> {
         step: "record the submission for",
         error: err,
       });
+
+      return null;
     }
   }
 
@@ -1472,6 +2169,8 @@ export class Service extends DatabaseService<Model> {
     targetType: FormTargetType;
     fields: unknown;
     settings: unknown;
+    // What the form held before an update of the same target.
+    storedSettings?: unknown;
     storedFields: unknown;
     checkFields: boolean;
     checkSettings: boolean;
@@ -1482,6 +2181,8 @@ export class Service extends DatabaseService<Model> {
       await handler.validateReferences({
         projectId: data.projectId,
         settings: data.settings as JSONObject,
+        storedSettings:
+          (data.storedSettings as JSONObject | undefined) || undefined,
       });
     }
 

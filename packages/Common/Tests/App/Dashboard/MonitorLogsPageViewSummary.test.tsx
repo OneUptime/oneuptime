@@ -21,6 +21,7 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * Monitoring Logs > View Summary, on the real page (Pages/Monitor/View/Logs)
@@ -179,6 +180,7 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import Navigation from "../../../UI/Utils/Navigation";
 import TableColumnsToCsv from "../../../UI/Utils/TableColumnsToCsv";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const MONITOR_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -190,6 +192,9 @@ const NO_EMAIL_MESSAGE: string =
   "No summary available. Looks like no email has been received yet.";
 
 const PASSCODE: string = "482913";
+
+const SKIPPED_OVER_LIMIT: string =
+  "More requests were waiting to be evaluated than this monitor keeps, so the oldest of them were skipped. An incident or alert a skipped request would have opened or resolved may be missing or still open.";
 
 const pageProps: PageComponentProps = {
   pageRoute: new Route("/logs"),
@@ -395,6 +400,69 @@ function cellsOfColumn(title: string): Array<HTMLElement> {
         .querySelectorAll("td")
         .item(column) as HTMLElement;
     });
+}
+
+// Selects every row and exports them, as a person does: Bulk Actions > Export CSV.
+async function exportCsv(): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all items" }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByText("Bulk Actions"));
+  });
+  await waitFor(() => {
+    expect(screen.queryByText("Export CSV")).not.toBeNull();
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByText("Export CSV"));
+  });
+}
+
+// An exported CSV's rows, each a list of its cells, quotes undone (RFC 4180).
+function parseCsv(csv: string): Array<Array<string>> {
+  return csv.split("\r\n").map((line: string): Array<string> => {
+    const cells: Array<string> = [];
+    let cell: string = "";
+    let isQuoted: boolean = false;
+
+    for (let index: number = 0; index < line.length; index++) {
+      const character: string = line[index]!;
+
+      if (isQuoted) {
+        if (character === '"' && line[index + 1] === '"') {
+          cell += '"';
+          index++;
+        } else if (character === '"') {
+          isQuoted = false;
+        } else {
+          cell += character;
+        }
+      } else if (character === '"') {
+        isQuoted = true;
+      } else if (character === ",") {
+        cells.push(cell);
+        cell = "";
+      } else {
+        cell += character;
+      }
+    }
+
+    cells.push(cell);
+
+    return cells;
+  });
+}
+
+// Each exported row's cell under `title`, in the table's order.
+function csvColumn(csv: string, title: string): Array<string> {
+  const [header, ...rows] = parseCsv(csv);
+  const column: number = header!.indexOf(title);
+
+  expect(column).toBeGreaterThanOrEqual(0);
+
+  return rows.map((row: Array<string>): string => {
+    return row[column] || "";
+  });
 }
 
 // The value an InfoCard in `container` shows under `title`.
@@ -752,6 +820,71 @@ describe("Monitoring Logs on a probe monitor", () => {
       within(modal).getByText("Email Body Has No Error"),
     ).toBeInTheDocument();
   });
+
+  /*
+   * The Probe, Attempts and Evaluation Outcome columns are backed by the
+   * whole logBody, and none said what to export, so each wrote the check
+   * result's JSON into its cell. Each now writes what its cell says.
+   */
+  test("exports the probe, the attempts, the check's time and its outcome as their words, not the log body", async () => {
+    const downloads: Array<{ csv: string; filename: string }> = [];
+
+    jest
+      .spyOn(TableColumnsToCsv, "downloadCsv")
+      .mockImplementation((data: { csv: string; filename: string }): void => {
+        downloads.push(data);
+      });
+
+    await renderLogsPage({
+      monitorType: MonitorType.Website,
+      rows: [
+        logRow({
+          id: "b0000000-0000-4000-8000-000000000004",
+          time: "2026-09-30T09:15:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            monitorStepId: new ObjectID(MONITOR_STEP_ID),
+            probeId: new ObjectID(PROBE_VIRGINIA),
+            isOnline: false,
+            responseCode: 503,
+            responseTimeInMs: 240,
+            totalAttempts: 3,
+            monitoredAt: at("2026-09-30T09:15:00.000Z"),
+            evaluationSummary: {
+              ...EVALUATION_SUMMARY,
+              durationInMs: 7_000,
+              intervalInMs: 60_000,
+            },
+          },
+        }),
+        ...ROWS,
+      ],
+    });
+
+    await exportCsv();
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+
+    const csv: string = downloads[0]!.csv;
+
+    expect(csvColumn(csv, "Probe")).toEqual([
+      "N. Virginia",
+      "N. Virginia",
+      "Frankfurt",
+    ]);
+    expect(csvColumn(csv, "Attempts")).toEqual(["3 attempts", "", ""]);
+    expect(csvColumn(csv, "Check Duration")).toEqual(["7 s (slow)", "", ""]);
+    expect(csvColumn(csv, "Evaluation Outcome")).toEqual([
+      "Criteria met: Email Body Has No Error",
+      "Criteria met: Email Body Has No Error",
+      "Criteria met: Email Body Has No Error",
+    ]);
+    expect(csv).not.toContain("probeId");
+    expect(csv).not.toContain("responseCode");
+    expect(csv).not.toContain("evaluationSummary");
+  });
 });
 
 describe("Monitoring Logs on the other push monitors", () => {
@@ -783,6 +916,73 @@ describe("Monitoring Logs on the other push monitors", () => {
     expect(infoCardValue(modal, "Request Method")).toBe("POST");
   });
 
+  /*
+   * A grouped monitor's evaluation that says requests before it were
+   * skipped (#10582) says it as a warning, with where to look (#10653).
+   */
+  test("View Summary says requests skipped before a check as a warning, with links to the monitor's incidents and alerts", async () => {
+    const navigate: SpyInstance<typeof Navigation.navigate> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {});
+
+    await renderLogsPage({
+      monitorType: MonitorType.IncomingRequest,
+      rows: [
+        logRow({
+          id: "c0000000-0000-4000-8000-000000000002",
+          time: "2026-11-24T09:00:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            incomingRequestReceivedAt: at("2026-11-24T09:00:00.000Z"),
+            checkedAt: at("2026-11-24T09:00:00.000Z"),
+            requestMethod: "POST",
+            requestHeaders: { "content-type": "application/json" },
+            evaluationSummary: {
+              ...EVALUATION_SUMMARY,
+              events: [
+                {
+                  type: "requests-skipped",
+                  title: "Requests not evaluated: 250",
+                  titleSentence: {
+                    template: "Requests not evaluated: {{skipped}}",
+                    values: { skipped: 250 },
+                  },
+                  message: SKIPPED_OVER_LIMIT,
+                  messageSentence: { template: SKIPPED_OVER_LIMIT },
+                  at: at("2026-11-24T09:00:00.000Z"),
+                },
+              ],
+            },
+          },
+        }),
+      ],
+    });
+
+    const modal: HTMLElement = openSummary(0);
+    const warning: HTMLElement = within(modal).getByTestId("requests-skipped");
+
+    expect(warning).toHaveTextContent("Requests not evaluated: 250");
+    expect(warning).toHaveTextContent(SKIPPED_OVER_LIMIT);
+    expect(within(modal).queryByText("Actions")).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(warning).getByRole("button", { name: "View Incidents" }),
+    );
+    fireEvent.click(
+      within(warning).getByRole("button", { name: "View Alerts" }),
+    );
+
+    expect(
+      navigate.mock.calls.map((call: Array<unknown>): string => {
+        return String(call[0]);
+      }),
+    ).toEqual([
+      expect.stringMatching(new RegExp(`/monitors/${MONITOR_ID}/incidents$`)),
+      expect.stringMatching(new RegExp(`/monitors/${MONITOR_ID}/alerts$`)),
+    ]);
+  });
+
   test("shows a server report in View Summary", async () => {
     await renderLogsPage({
       monitorType: MonitorType.Server,
@@ -805,5 +1005,529 @@ describe("Monitoring Logs on the other push monitors", () => {
     const modal: HTMLElement = openSummary(0);
 
     expect(infoCardValue(modal, "Hostname")).toBe("orders-db-01");
+  });
+});
+
+/*
+ * MONITORING LOGS ON EVERY MONITOR BUT A MANUAL ONE (issue #6639).
+ *
+ * The telemetry worker's checks were always logged, but a Metrics, Logs or
+ * Kubernetes monitor had no Monitoring Logs page to read them on. Its rows
+ * now say what each check saw - the logs or spans its criteria counted, the
+ * data a metric check read, or that it read none - and View Summary shows
+ * when the check ran, what it saw and how the criteria judged it, with no
+ * "Next Check At" a check that has run cannot have.
+ */
+describe("Monitoring Logs on a telemetry monitor", () => {
+  const METRIC_EVALUATION: MonitorEvaluationSummary = {
+    evaluatedAt: at("2026-11-10T09:12:00.000Z"),
+    criteriaResults: [
+      {
+        criteriaId: "criteria-high-cpu",
+        criteriaName: "High CPU",
+        filterCondition: FilterCondition.Any,
+        met: true,
+        message: "CPU recorded latest 92.00% (expected above 80%).",
+        filters: [],
+      },
+    ],
+    events: [],
+  };
+
+  function points(count: number): Array<JSONObject> {
+    const data: Array<JSONObject> = [];
+    for (let index: number = 0; index < count; index++) {
+      data.push({
+        timestamp: at("2026-11-10T09:10:00.000Z"),
+        value: 90 + index,
+      } as unknown as JSONObject);
+    }
+    return data;
+  }
+
+  function metricRow(data: {
+    id: string;
+    time: string;
+    pointsPerQuery: Array<number>;
+    evaluationSummary?: MonitorEvaluationSummary | undefined;
+  }): JSONObject {
+    return logRow({
+      id: data.id,
+      time: data.time,
+      body: {
+        projectId: new ObjectID(PROJECT_ID),
+        monitorId: new ObjectID(MONITOR_ID),
+        startAndEndDate: {
+          startValue: at("2026-11-10T09:07:00.000Z"),
+          endValue: at(data.time),
+        },
+        metricResult: data.pointsPerQuery.map((count: number): JSONObject => {
+          return { data: points(count) } as unknown as JSONObject;
+        }),
+        metricViewConfig: { queryConfigs: [], formulaConfigs: [] },
+        evaluationSummary: data.evaluationSummary || METRIC_EVALUATION,
+      },
+    });
+  }
+
+  const METRIC_ROWS: Array<JSONObject> = [
+    metricRow({
+      id: "e0000000-0000-4000-8000-000000000003",
+      time: "2026-11-10T09:12:00.000Z",
+      pointsPerQuery: [5, 3],
+    }),
+    // The metric stopped arriving: the check read nothing.
+    metricRow({
+      id: "e0000000-0000-4000-8000-000000000002",
+      time: "2026-11-10T09:11:00.000Z",
+      pointsPerQuery: [0, 0],
+      evaluationSummary: {
+        ...METRIC_EVALUATION,
+        criteriaResults: [
+          {
+            ...METRIC_EVALUATION.criteriaResults[0]!,
+            met: false,
+            message: "No data points in the window.",
+          },
+        ],
+      },
+    }),
+    metricRow({
+      id: "e0000000-0000-4000-8000-000000000001",
+      time: "2026-11-10T09:10:00.000Z",
+      pointsPerQuery: [1],
+    }),
+  ];
+
+  function logsRow(data: {
+    id: string;
+    time: string;
+    logCount: number;
+  }): JSONObject {
+    return logRow({
+      id: data.id,
+      time: data.time,
+      body: {
+        projectId: new ObjectID(PROJECT_ID),
+        monitorId: new ObjectID(MONITOR_ID),
+        logCount: data.logCount,
+        logQuery: { severityText: "ERROR" },
+        evaluationSummary: EVALUATION_SUMMARY,
+      },
+    });
+  }
+
+  function textsOfColumn(title: string): Array<string> {
+    return cellsOfColumn(title).map((cell: HTMLElement): string => {
+      return cell.textContent || "";
+    });
+  }
+
+  test("a Metrics monitor's rows say how much data each check read", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    const headers: Array<string> = columnHeaderTexts();
+
+    // When it ran, what it saw, then how the criteria judged it.
+    expect(headers.indexOf("Monitored At")).toBeLessThan(
+      headers.indexOf("Observed"),
+    );
+    expect(headers.indexOf("Observed")).toBeLessThan(
+      headers.indexOf("Evaluation Outcome"),
+    );
+    expect(textsOfColumn("Observed")).toEqual([
+      "8 data points",
+      "No data",
+      "1 data point",
+    ]);
+  });
+
+  test("shows each check's recorded duration and marks slow checks by their recorded interval", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: [
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000004",
+          time: "2026-11-10T09:13:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: {
+            ...METRIC_EVALUATION,
+            durationInMs: 25_000,
+            intervalInMs: 60_000,
+          },
+        }),
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000003",
+          time: "2026-11-10T09:12:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: {
+            ...METRIC_EVALUATION,
+            durationInMs: 25_000,
+            intervalInMs: 300_000,
+          },
+        }),
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000002",
+          time: "2026-11-10T09:11:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: { ...METRIC_EVALUATION, durationInMs: 0 },
+        }),
+        METRIC_ROWS[2]!,
+      ],
+    });
+
+    expect(textsOfColumn("Check Duration")).toEqual([
+      "25\u00A0s (slow)",
+      "25\u00A0s",
+      "0\u00A0ms",
+      QUIET_DASH_TEXT,
+    ]);
+
+    const cells: Array<HTMLElement> = cellsOfColumn("Check Duration");
+    expect(
+      within(cells[0]!).getByTestId("monitor-log-slow-check"),
+    ).toHaveAttribute("data-tone", "warning");
+    expect(
+      within(cells[1]!).queryByTestId("monitor-log-slow-check"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(openSummary(0)).getByTestId("slow-evaluation"),
+    ).toBeInTheDocument();
+  });
+
+  test("an entry logged before evaluation summaries reads the quiet dash, as one logged before its time was kept", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: [
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000006",
+          time: "2026-11-10T09:15:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: { ...METRIC_EVALUATION, durationInMs: 1_200 },
+        }),
+        // Before #10809: a summary, without its time.
+        METRIC_ROWS[2]!,
+        // Before evaluation summaries at all.
+        logRow({
+          id: "e0000000-0000-4000-8000-000000000005",
+          time: "2026-11-10T09:05:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            metricResult: [{ data: points(2) } as unknown as JSONObject],
+            metricViewConfig: { queryConfigs: [], formulaConfigs: [] },
+          },
+        }),
+      ],
+    });
+
+    expect(textsOfColumn("Check Duration")).toEqual([
+      "1.2\u00A0s",
+      QUIET_DASH_TEXT,
+      QUIET_DASH_TEXT,
+    ]);
+    expect(
+      screen.queryByTestId("monitor-log-slow-check"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a slow check's mark is the summary's: amber, with its clock", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: [
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000007",
+          time: "2026-11-10T09:16:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: {
+            ...METRIC_EVALUATION,
+            durationInMs: 48_000,
+            intervalInMs: 60_000,
+            seriesJudged: 16_250,
+          },
+        }),
+      ],
+    });
+
+    const mark: HTMLElement = screen.getByTestId("monitor-log-slow-check");
+
+    expect(mark).toHaveAttribute("data-tone", "warning");
+    expect(mark.textContent).toBe("48\u00A0s (slow)");
+    expect(within(mark).queryByTestId("pill-dot")).not.toBeInTheDocument();
+    expect(mark.querySelector("svg")).not.toBeNull();
+  });
+
+  test("exports each check's time as its cell says it", async () => {
+    const downloads: Array<{ csv: string; filename: string }> = [];
+
+    jest
+      .spyOn(TableColumnsToCsv, "downloadCsv")
+      .mockImplementation((data: { csv: string; filename: string }): void => {
+        downloads.push(data);
+      });
+
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: [
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000009",
+          time: "2026-11-10T09:18:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: {
+            ...METRIC_EVALUATION,
+            durationInMs: 25_000,
+            intervalInMs: 60_000,
+          },
+        }),
+        metricRow({
+          id: "e0000000-0000-4000-8000-000000000008",
+          time: "2026-11-10T09:17:00.000Z",
+          pointsPerQuery: [1],
+          evaluationSummary: { ...METRIC_EVALUATION, durationInMs: 820 },
+        }),
+        METRIC_ROWS[2]!,
+      ],
+    });
+
+    await exportCsv();
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+
+    const csv: string = downloads[0]!.csv;
+
+    expect(csvColumn(csv, "Check Duration")).toEqual([
+      "25 s (slow)",
+      "820 ms",
+      "",
+    ]);
+    // The outcome as words, never the log body behind every column.
+    expect(csvColumn(csv, "Evaluation Outcome")).toEqual([
+      "Criteria met: High CPU",
+      "Criteria met: High CPU",
+      "Criteria met: High CPU",
+    ]);
+    expect(csv).not.toContain("evaluationSummary");
+    expect(csv).not.toContain("metricResult");
+  });
+
+  test("a check that read nothing stands out as No data", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    const cells: Array<HTMLElement> = cellsOfColumn("Observed");
+
+    expect(
+      within(cells[1]!).getByTestId("monitor-log-no-data"),
+    ).toHaveTextContent("No data");
+    expect(
+      within(cells[0]!).queryByTestId("monitor-log-no-data"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a telemetry monitor has none of a probe's or an email's columns", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    const headers: Array<string> = columnHeaderTexts();
+
+    expect(headers).not.toContain("Probe");
+    expect(headers).not.toContain("Attempts");
+    expect(headers).not.toContain("Email");
+    // It never asks for the probes: no probe checks it.
+    expect(getAllProbesMock).not.toHaveBeenCalled();
+  });
+
+  test("the evaluation outcome reads the same as on every other monitor", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    expect(textsOfColumn("Evaluation Outcome")).toEqual([
+      "Criteria met: High CPU",
+      "No criteria met",
+      "Criteria met: High CPU",
+    ]);
+  });
+
+  test("View Summary shows when the check ran, what it saw and how it was judged", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    const modal: HTMLElement = openSummary(0);
+
+    expect(infoCardValue(modal, "Monitored At")).toBe(
+      OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+        at("2026-11-10T09:12:00.000Z"),
+      ),
+    );
+    expect(infoCardValue(modal, "Observed")).toBe("8 data points");
+    // A check that has run has no next one.
+    expect(within(modal).queryByText("Next Check At")).not.toBeInTheDocument();
+    // How the criteria judged it.
+    expect(within(modal).getByText("High CPU")).toBeInTheDocument();
+
+    closeSummary(modal);
+
+    const noData: HTMLElement = openSummary(1);
+
+    expect(infoCardValue(noData, "Observed")).toBe("No data");
+  });
+
+  test("a Logs monitor's rows say how many logs each check counted", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Logs,
+      rows: [
+        logsRow({
+          id: "f0000000-0000-4000-8000-000000000003",
+          time: "2026-11-10T09:12:00.000Z",
+          logCount: 412,
+        }),
+        logsRow({
+          id: "f0000000-0000-4000-8000-000000000002",
+          time: "2026-11-10T09:11:00.000Z",
+          logCount: 1,
+        }),
+        // A service that stopped logging: a count of 0, said as one.
+        logsRow({
+          id: "f0000000-0000-4000-8000-000000000001",
+          time: "2026-11-10T09:10:00.000Z",
+          logCount: 0,
+        }),
+      ],
+    });
+
+    expect(textsOfColumn("Observed")).toEqual(["412 logs", "1 log", "0 logs"]);
+
+    const modal: HTMLElement = openSummary(0);
+
+    expect(infoCardValue(modal, "Observed")).toBe("412 logs");
+    expect(within(modal).queryByText("Next Check At")).not.toBeInTheDocument();
+  });
+
+  test("a grouped Kubernetes monitor's rows count the series that reported", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Kubernetes,
+      rows: [
+        logRow({
+          id: "f1000000-0000-4000-8000-000000000001",
+          time: "2026-11-10T09:12:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            metricResult: [{ data: points(6) }],
+            metricViewConfig: { queryConfigs: [], formulaConfigs: [] },
+            seriesBreakdown: [
+              {
+                fingerprint: "pod=api-1",
+                labels: { "k8s.pod.name": "api-1" },
+                aggregatedResults: [{ data: points(3) }],
+              },
+              {
+                fingerprint: "pod=api-2",
+                labels: { "k8s.pod.name": "api-2" },
+                aggregatedResults: [{ data: points(3) }],
+              },
+            ],
+            evaluationSummary: METRIC_EVALUATION,
+          },
+        }),
+      ],
+    });
+
+    expect(textsOfColumn("Observed")).toEqual(["2 series"]);
+  });
+
+  test("a row whose check cannot be read shows a dash, not a count of 0", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Traces,
+      rows: [
+        logRow({
+          id: "f2000000-0000-4000-8000-000000000001",
+          time: "2026-11-10T09:12:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            evaluationSummary: EVALUATION_SUMMARY,
+          },
+        }),
+      ],
+    });
+
+    expect(textsOfColumn("Observed")).toEqual([QUIET_DASH_TEXT]);
+  });
+
+  test("exports the Observed column as its words, not the log body behind it", async () => {
+    const downloads: Array<{ csv: string; filename: string }> = [];
+
+    jest
+      .spyOn(TableColumnsToCsv, "downloadCsv")
+      .mockImplementation((data: { csv: string; filename: string }): void => {
+        downloads.push(data);
+      });
+
+    await renderLogsPage({
+      monitorType: MonitorType.Metrics,
+      rows: METRIC_ROWS,
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select all items" }),
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Bulk Actions"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Export CSV")).not.toBeNull();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Export CSV"));
+    });
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+
+    const csv: string = downloads[0]!.csv;
+
+    expect(csv.split("\r\n")[0]).toContain("Observed");
+    expect(csv).toContain("8 data points");
+    expect(csv).toContain("No data");
+    expect(csv).toContain("1 data point");
+  });
+
+  test("a probe monitor gets no Observed column", async () => {
+    await renderLogsPage({
+      monitorType: MonitorType.Website,
+      rows: [
+        logRow({
+          id: "f3000000-0000-4000-8000-000000000001",
+          time: "2026-11-10T09:12:00.000Z",
+          body: {
+            projectId: new ObjectID(PROJECT_ID),
+            monitorId: new ObjectID(MONITOR_ID),
+            monitorStepId: new ObjectID(MONITOR_STEP_ID),
+            probeId: new ObjectID(PROBE_FRANKFURT),
+            isOnline: true,
+            responseCode: 200,
+            monitoredAt: at("2026-11-10T09:12:00.000Z"),
+            evaluationSummary: EVALUATION_SUMMARY,
+          },
+        }),
+      ],
+    });
+
+    expect(columnHeaderTexts()).not.toContain("Observed");
   });
 });

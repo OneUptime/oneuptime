@@ -1,7 +1,8 @@
 import ProjectElement from "../../Components/Project/Project";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import PageComponentProps from "../PageComponentProps";
+import { CrossProjectPageProps } from "../../Types/CrossProjectPageProps";
+import { getLiveProjectObjectIds } from "../../Utils/LiveProjects";
 import Route from "Common/Types/API/Route";
 import { Black } from "Common/Types/BrandColors";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
@@ -9,6 +10,8 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
 import Page from "Common/UI/Components/Page/Page";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import ModelAPI, {
   ListResult,
@@ -21,10 +24,11 @@ import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
-const ActiveIncidentEpisodes: FunctionComponent<
-  PageComponentProps
-> = (): ReactElement => {
+const ActiveIncidentEpisodes: FunctionComponent<CrossProjectPageProps> = (
+  props: CrossProjectPageProps,
+): ReactElement => {
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<IncidentEpisode>({ modelType: IncidentEpisode });
 
@@ -68,6 +72,11 @@ const ActiveIncidentEpisodes: FunctionComponent<
             isMultiTenantRequest: true,
           } as RequestOptions
         }
+        /*
+         * The incident episodes of every project are listed, so a change in any of
+         * them reads the page again - not only one in the open project.
+         */
+        liveProjectIds={getLiveProjectObjectIds(props.projects)}
         selectMoreFields={{
           projectId: true,
           episodeNumberWithPrefix: true,
@@ -138,6 +147,8 @@ const ActiveIncidentEpisodes: FunctionComponent<
                 return {
                   label: project.name || "",
                   value: project._id || "",
+                  // A project's name is its owner's, drawn as written.
+                  isUserContent: true,
                 };
               });
             },
@@ -189,7 +200,7 @@ const ActiveIncidentEpisodes: FunctionComponent<
             type: FieldType.Text,
             getElement: (item: IncidentEpisode): ReactElement => {
               if (!item.episodeNumber) {
-                return <>-</>;
+                return <TableEmptyValue />;
               }
               return (
                 <>{item.episodeNumberWithPrefix || `#${item.episodeNumber}`}</>
@@ -218,6 +229,10 @@ const ActiveIncidentEpisodes: FunctionComponent<
                   <Pill
                     color={item.currentIncidentState.color || Black}
                     text={item.currentIncidentState.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentState,
+                      item.currentIncidentState.name,
+                    )}
                   />
                 );
               }
@@ -241,6 +256,10 @@ const ActiveIncidentEpisodes: FunctionComponent<
                   <Pill
                     color={item.incidentSeverity.color || Black}
                     text={item.incidentSeverity.name || "Unknown"}
+                    isUserContent={isRecordNameAsWritten(
+                      StateListType.IncidentSeverity,
+                      item.incidentSeverity.name,
+                    )}
                   />
                 );
               }

@@ -65,9 +65,8 @@ import AIFeaturesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Settings
 import SettingsLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Settings/Layout";
 import InvestigationRunDetails from "../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationReport/InvestigationRunDetails";
 import ChatActivityFeed from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ChatActivityFeed";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 import AIRunEvent from "Common/Models/DatabaseModels/AIRunEvent";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "Common/Models/DatabaseModels/Project";
@@ -427,20 +426,25 @@ function liveEvent(sequence, eventType, extra = {}) {
 }
 
 /*
- * A live run's steps after the AI context line: one search of the logs at a
- * time, each a call to the model and a tool call, as a run's are.
+ * A live run's steps after the AI context line: a search of the logs, the
+ * metrics or the traces at a time, each a call to the model and a tool
+ * call, as a run's are. The feed draws the tool call alone (the model call
+ * that chose it answered), and folds the same search done three times in
+ * a row into one row (issue #6437): the tools take turns, so each step is
+ * a row of its own.
  */
+const LIVE_STEP_TOOLS = ["search_logs", "query_metrics", "query_traces"];
+
 function liveStep(index) {
   const sequence = 100 + index * 4;
+  const toolName = LIVE_STEP_TOOLS[index % LIVE_STEP_TOOLS.length];
 
   return [
     liveEvent(sequence, AIRunEventType.LlmCallStarted),
     liveEvent(sequence + 1, AIRunEventType.LlmCallCompleted),
-    liveEvent(sequence + 2, AIRunEventType.ToolCallStarted, {
-      toolName: "search_logs",
-    }),
+    liveEvent(sequence + 2, AIRunEventType.ToolCallStarted, { toolName }),
     liveEvent(sequence + 3, AIRunEventType.ToolCallCompleted, {
-      toolName: "search_logs",
+      toolName,
       resultSummary: { rowCount: 10 + index, durationInMs: 200 + index },
     }),
   ];
@@ -453,15 +457,33 @@ function liveStep(index) {
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German, Persian and Japanese are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-    ja: { translation: JA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,

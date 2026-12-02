@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#steps
 import { describe, expect, test } from "@jest/globals";
 import path from "path";
 import {
@@ -7,6 +8,7 @@ import {
 import {
   FormFacts,
   FormFieldFacts,
+  FormStepFacts,
   FormStepProblem,
   LONG_FORM_FIELD_LIMIT,
   MIN_SCANNED_FORMS,
@@ -89,6 +91,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "One question, what this maintenance affects, asked per kind of resource: every field is an optional picker, and one of them only shows with a monitor picked.",
   },
+  {
+    file: `${DASHBOARD}/Pages/Incidents/View/Index.tsx`,
+    form: "CardModelDetail: Affected Resources",
+    reason:
+      "One question, what this incident affects, asked as Declare Incident asks it: two optional pickers, the monitors and everything else. The status the monitors change to and whether their checks pause (#11141) belong to the monitors, right under them, and show only once a monitor is picked, so an incident with none is two rows.",
+  },
   ...["#1", "#2", "#3", "#4"].map((form: string): ListedForm => {
     return {
       file: `${DASHBOARD}/Components/OpenStack/Checks/OpenStackCheckFormModals.tsx`,
@@ -137,10 +145,16 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       "Create On-Call Policy is three rows - Name, Who gets paged first? and the folded description and labels - and a fourth only for a project's first policy: the switch 'Page this policy for every new incident and alert', without which that policy pages nobody (EveryNewEventRules). A step of its own for one switch would make the first policy the longest to create; OnCallPolicyCreateFormGuard pins the shape.",
   },
   {
-    file: `${DASHBOARD}/Components/OnCallPolicy/OnCallScheduleLayer/LayerConfigForm.tsx`,
-    form: "ModelForm: Layer Configuration",
+    file: `${DASHBOARD}/Pages/OnCallDuty/IncomingCallPolicy/Settings.tsx`,
+    form: "CardModelDetail: Incoming Call Policy > Messages",
     reason:
-      "Not a dialog: the inline editor at the bottom of an expanded layer card, already split into three titled sections (Layer details, Rotation schedule, Active hours) with one Save, under the rotation preview it updates.",
+      "Three short voice messages (greeting, no answer, no one available) edited together, with the optional greeting language folded under Advanced (defaults to English). A step for the single folded language dropdown would split one message-editing dialog behind a Next.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/VMware/Settings/HealthRules.tsx`,
+    form: "CardModelDetail: vmware-health-rules-vm-swapping",
+    reason:
+      "Three related VM memory swapping thresholds (Swapping Out, Reading Back, Swapped Earlier) edited together, with the evaluation duration (For At Least) folded below them like the sibling health rule cards on this page.",
   },
   {
     file: `${DASHBOARD}/Components/Workspace/NotificationRuleForm/NotificationRuleForm.tsx`,
@@ -155,10 +169,26 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       "Never more than three fields at once: the authentication mode, then either the API token or the basic auth username and password - the two are alternatives.",
   },
   {
+    file: `${DASHBOARD}/Pages/DataObservability/View/Settings.tsx`,
+    form: "BasicFormModal: Data Observability > Change Connection",
+    reason:
+      "Never more than three fields at once: who connects, then only that way's fields - a connection string, or a probe and the variable on it that holds one, or a Database Agent and the database on its server. The three ways are alternatives, and Connect a Database asks the same question on its Connection step; a step here would put a Next between choosing a way and the one field it needs.",
+  },
+  {
     file: `${DASHBOARD}/Pages/SecurityEvents/WatchlistView.tsx`,
     form: "CardModelDetail: Security Events > Watchlist",
     reason:
       "A list's Edit asks for what the list is, and only that: its name, then the feed it follows or the address it is read from with how often - alternatives, by where its values come from, never both - with its description folded under More fields. A list kept by hand edits two rows, one that follows a feed three, one read from an address four: its address and how often it is read are one decision, which a step between them would split.",
+  },
+  /*
+   * One dialog blocks each of the Blocklist's kinds (#10346): its name ends
+   * in the kind, so it is counted by its place in the file.
+   */
+  {
+    file: `${DASHBOARD}/Components/SecurityEvents/Blocklist/BlockAddressModal.tsx`,
+    form: "BasicFormModal #1",
+    reason:
+      "Blocking an address, a domain or URL, or a file's hash, often one attacking right now: what to block, for how long (24 hours for an address, 7 days for a domain or URL, 30 days for a file, unless someone picks another length) and why (optional), then one folded More fields header with what most blocks never change - for an address Challenge instead of Block and blocking it on every machine too, for a file whether to quarantine it, and a Security Admin's block kept until lifted, which takes the length away. Three questions in view, one of them answered and one optional; a step would put a Next between the value and Block. SecurityBlocklistPage pins the shape.",
   },
   /*
    * The maintainer, on the Create Custom Field form: "The only thing I
@@ -180,6 +210,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
   ].map(([file, form, reason]: Array<string>): ListedForm => {
     return { file: file!, form: form!, reason: reason! };
   }),
+  {
+    file: `${DASHBOARD}/Pages/Monitor/View/Slos.tsx`,
+    form: "ModelTable: Monitor > SLOs",
+    reason:
+      "Create on a monitor's SLOs tab (getMonitorSloCreateFormFields) keeps only the SLOs page's Objective step: name and target on screen, and the description, at-risk threshold, window and labels folded under Advanced. What It Measures is this monitor's uptime, so that step's fields are filtered out; the scan counts the whole getSloFormFields list it filters. Common's MonitorLogsAndSlosEmptyStates pins the shape.",
+  },
   {
     file: `${DASHBOARD}/Components/NotificationRule/OnCallRulesTable.tsx`,
     form: "ModelTable: notification-rules",
@@ -219,7 +255,7 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     file: `${DASHBOARD}/Components/StatusPage/BulkAddStatusPageMonitorsModal.tsx`,
     form: "BasicForm: Status Page > Add Multiple Monitors",
     reason:
-      "Adding several monitors to a status page: the monitors, then the folded Advanced options. 'Keep this group in sync' shows only after monitors are picked by label and never on a grid group, and the row and column only on a grid group, where they are the one cell every picked monitor goes in - so it is never more than four rows, and usually two.",
+      "Adding several monitors (or, on its other picker, monitor groups) to a status page: the monitors, then the folded Advanced options. 'Keep this group in sync' shows only after monitors are picked by label and never on a grid group or for monitor groups, and the row and column only on a grid group, where they are the one cell every picked monitor goes in - so it is never more than four rows, and usually two.",
   },
   /*
    * Small wizards whose steps did not earn their place: each split a short
@@ -242,17 +278,18 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/Users.tsx",
     form: "ModelFormModal: Invite New User",
     reason:
-      "Inviting someone to a project, one page as the Dashboard's Invite User is: the email, the name only when the address has no account yet, the team - its members team to start with, named in the team's description - and the master admin's auto-accept box, as on the Admin Dashboard's other add-to-project forms. Three rows for a known address. As two steps (User, Team) Invite could be pressed on the first without ever seeing which team the invitation was for.",
+      "Inviting someone to a project, one page as the Dashboard's Invite User is: the email, which suggests people as it is typed, the name once a whole address is typed and nobody was picked from the suggestions, the team - its members team to start with, named in the team's description - and the master admin's auto-accept box, as on the Admin Dashboard's other add-to-project forms. Three rows for a person picked. As two steps (User, Team) Invite could be pressed on the first without ever seeing which team the invitation was for.",
   },
   /*
    * "Adding an on-call override asks who is away and who covers, in plain
-   * words, starting now" (UserOverrideFormGuard).
+   * words, starting now" (UserOverrideFormGuard). The same dialog edits one
+   * (issue #7631), from every list of overrides.
    */
   {
-    file: `${DASHBOARD}/Components/OnCallPolicy/UserOverrides/UserOverrideTable.tsx`,
-    form: "ModelTable: On-Call Policy > User Overrides",
+    file: `${DASHBOARD}/Components/OnCallPolicy/UserOverrides/UserOverrideFormModal.tsx`,
+    form: "ModelFormModal: On-Call Policy > User Overrides",
     reason:
-      "Adding a user override: who is away (you, to start with), who covers, when it starts (now) and when it ends - four short rows, two of them filled in. They are read back together before saving, so nobody books an override the wrong way round or for the wrong week. As two steps (Users, Time Window) the end only came after a Next, a page away from who it was for.",
+      "Adding or editing a user override: who is away (you, to start with), who covers, when it starts (now) and when it ends - four short rows, two of them filled in. They are read back together before saving, so nobody books an override the wrong way round or for the wrong week, and what the times picked overlap is said under Ends as they are picked. As two steps (Users, Time Window) the end only came after a Next, a page away from who it was for.",
   },
   /*
    * "Skip until..." on a person in a schedule layer opens the same form
@@ -283,7 +320,7 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
       file: file!,
       form: form!,
       reason:
-        "A log or trace scrub rule: what it scrubs (the pattern type), the name - filled in from the type - and one folded Advanced header that says what the defaults do (the description, the action, the fields and Enabled, at the server's defaults). The fourth row, Custom Regex Pattern, appears only under a Custom Regex type, right below the type it belongs to. It walked Basic Info, Pattern Configuration and Scrub Settings, which asked for a name before anyone had said what the rule was for.",
+        "A log or trace scrub rule: what it scrubs (the pattern type), the name - filled in from the type - and one folded Advanced header that says what the defaults do (the description, the action, the fields, the one service it is for and Enabled, at the server's defaults). The fourth row, Custom Regex Pattern, appears only under a Custom Regex type, right below the type it belongs to. It walked Basic Info, Pattern Configuration and Scrub Settings, which asked for a name before anyone had said what the rule was for.",
     };
   }),
   /*
@@ -318,6 +355,40 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "The edit dialog of a shared calendar link's settings card, one page as the personal link's is: two switches and two day counts that the card lists, plus the minimum gap, which shows only while coverage gaps are switched on. Someone who opens Edit came to change one of them; as three steps (one of them a single switch) they first had to find which.",
   },
+  /*
+   * #6749: Slack installed for a whole Enterprise organization asks which
+   * workspace a user group is in.
+   */
+  {
+    file: `${DASHBOARD}/Components/OnCallPolicy/UserGroups/ConnectUserGroupModal.tsx`,
+    form: "BasicFormModal: Connect on-call user group",
+    reason:
+      "Connecting a user group to a schedule is one pick from a list. The Slack workspace picker shows only for Slack installed for a whole Enterprise organization and added to two or more of its workspaces, and it starts on the default one. A new group's name and handle show only under Create a new user group, filled in from the schedule's name. All four show together only in that case, each already filled in. A step for a workspace already picked would only add a Next before the groups it lists.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/Global/UserProfile/Index.tsx`,
+    form: "CardModelDetail: User Profile > Basic Info",
+    reason:
+      "The edit dialog of a person's own Basic Info card, one page: the email, the name, the time zone, the time format and the language the card lists - five short fields, three of them pickers. Someone who opens Edit User came to change one of them; as steps they would first have to find which, and the time zone, the time format and the language, read together on the card, would sit apart.",
+  },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/Index.tsx",
+    form: "ModelTable: Users",
+    reason:
+      "Create User asks for Full Name and Email, with optional Password, Phone Number, Timezone and Language folded under More fields (or Password open when the server cannot send email). Three short fields plus one optional fold fit cleanly on one page without a wizard.",
+  },
+  {
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Users/View/Index.tsx",
+    form: "CardModelDetail: User",
+    reason:
+      "Edit User shows Name, Email and Email Verified, with optional Phone Number, Timezone and Language folded under More fields. Someone opening Edit User is editing one profile card and should not click Next to reach a single folded section.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/Users/Index.tsx`,
+    form: "ModelFormModal: Invite New User",
+    reason:
+      "Invite New User asks for Email, Name and Team, with an optional On-Call Phone Number folded under More fields for admins who can manage notification methods. Splitting a three-field invite dialog across steps would slow down every teammate invite.",
+  },
 ];
 
 /*
@@ -326,6 +397,12 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
  * live instead.
  */
 export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
+  {
+    file: `${DASHBOARD}/Components/BulkRelation/useBulkRelationActions.tsx`,
+    form: "BasicFormModal #1",
+    reason:
+      "Set Site, Set Device Role, Set Parent Site and Set Default Probe in a list's Bulk Actions: one pick, and for Set Parent Site a Site Type only when some selected site has none (getMoreFields, useBulkParentSiteActions). One or two fields on one page.",
+  },
   ...[
     `${DASHBOARD}/Pages/Logs/Settings/DropFilterView.tsx`,
     `${DASHBOARD}/Pages/Traces/Settings/DropFilterView.tsx`,
@@ -344,6 +421,12 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
       "A public form whose questions are the customer's own design in Forms (an incident report or a maintenance request: title, description, their custom fields, the submitter's details, a CAPTCHA). Someone reporting an outage fills it in one go, in two columns on a wide screen; a Next before the submitter's details and the CAPTCHA would only slow that down.",
   },
   {
+    file: "packages/App/FeatureSet/Accounts/src/Components/FormFollowUp/FormFollowUpView.tsx",
+    form: "BasicForm: form-request-reply",
+    reason:
+      "The reply box under a request's conversation, built by the public form's own builder from the questions the server checks a reply with (getFormFollowUpReplyFields, buildPublicFormFields): a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
+  },
+  {
     file: `${DASHBOARD}/Components/FormBuilder/Builder/FormPreviewModal.tsx`,
     form: "BasicForm: form-preview-form",
     reason:
@@ -360,6 +443,12 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     form: "BasicForm #1",
     reason:
       "A dashboard widget's settings, built from the widget's own argument list and already drawn as one small form per argument section in the side panel, not as one long dialog.",
+  },
+  {
+    file: `${DASHBOARD}/Components/StatusPage/StatusPageResourcePanel.tsx`,
+    form: "ModelFormModal: Status Page > Resources",
+    reason:
+      "Add Monitor and Edit resource on Status Page > Resources, both built by getStatusPageResourceFormFields (StatusPageResourceFormFields.tsx, whose shape StatusPageResourceFormsGuard pins): the monitor or monitor group, its display name and description, a grid group's row and column, then the display options folded under More fields. One short page with the options closed; a Next between picking the monitor and naming it would only slow down the add an operator repeats most.",
   },
   {
     file: `${DASHBOARD}/Components/NumberPrefix/NumberPrefixCard.tsx`,
@@ -381,9 +470,21 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
   },
   {
     file: `${DASHBOARD}/Pages/Slo/View/Settings.tsx`,
+    form: "CardModelDetail: SLO What It Measures",
+    reason:
+      "Picks the create form's SLI type, services and latency threshold fields by column (pickSloFormFields): three fields, and the last two show only for a request SLO.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/Slo/View/Settings.tsx`,
     form: "CardModelDetail: SLO Objective",
     reason:
       "Picks the create form's target and at-risk threshold fields by column (pickSloFormFields): two fields.",
+  },
+  {
+    file: `${DASHBOARD}/Pages/Slo/View/ErrorBudgetPolicy.tsx`,
+    form: "ModelTable: SLO > Error Budget Policy",
+    reason:
+      "A tier's own fields - Name, Budget Left Threshold (%), What We Do and the Freeze Deployments switch, with Enabled on the Edit form - then one folded Alerts and incidents card for everything else. The card's fields come from the SLO record output helpers the burn rate rule form uses too (SloRecordOutputForm), which place each field by an argument, so they are not counted here. A tier is written in one sitting, and the card only opens to make the tier page someone: both of its switches start off. App's SloErrorBudgetPolicyTierForm test pins the shape.",
   },
   {
     file: `${DASHBOARD}/Pages/Slo/View/Settings.tsx`,
@@ -409,6 +510,36 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     reason:
       "The arguments a workflow's manual trigger declares, built from its metadata: one question per argument the workflow author added.",
   },
+  /*
+   * The Admin Dashboard's ingestion budgets, the instance's defaults and a
+   * project's own: IngestionBudgetFormFields builds one field per signal
+   * from TELEMETRY_INGESTION_BUDGET_SIGNALS.
+   */
+  ...[
+    [
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/IngestionBudgets/Index.tsx",
+      "Default Daily Ingestion Budgets",
+    ],
+    [
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/IngestionBudgets/Index.tsx",
+      "Default Ingestion Rate Limits",
+    ],
+    [
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/IngestionBudgets.tsx",
+      "Project Daily Ingestion Budgets",
+    ],
+    [
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Projects/View/IngestionBudgets.tsx",
+      "Project Ingestion Rate Limits",
+    ],
+  ].map(([file, name]: Array<string>): ListedForm => {
+    return {
+      file: file!,
+      form: `CardModelDetail: ${name}`,
+      reason:
+        "One question asked per telemetry signal, in the order the Usage page lists them: how many GB a day (or MB a second) each may send. Every field is an optional number in the same unit - empty is no limit for the instance, the instance's default for a project - so the five read as one table of limits; a step per signal would split it.",
+    };
+  }),
 ];
 
 /*
@@ -1384,10 +1515,13 @@ describe("the project's forms", () => {
   );
 
   /*
-   * SLO create: the name and the target open, everything with a default
-   * folded under one Advanced section - three rows, no steps.
+   * SLO create: what the SLO measures first - the SLI type, and for a
+   * request SLO its services and for a latency one its threshold - then the
+   * name and the target open, everything with a default folded under one
+   * Advanced section. Two steps of three rows each: the services and the
+   * threshold show only for the answers that use them, but are counted.
    */
-  test("include SLO create: the name and the target, the rest folded under Advanced", () => {
+  test("include SLO create: what it measures, then the name and the target, the rest folded under Advanced", () => {
     const found: Array<FormFacts> = forms.filter((form: FormFacts): boolean => {
       return (
         form.file === `${DASHBOARD}/Pages/Slo/Slos.tsx` &&
@@ -1399,18 +1533,67 @@ describe("the project's forms", () => {
 
     const sloForm: FormFacts = found[0]!;
 
-    expect(sloForm.hasSteps).toBe(false);
+    expect(sloForm.hasSteps).toBe(true);
     expect(sloForm.uncountableReasons).toEqual([]);
-    expect(countFormRows(sloForm)).toBe(3);
+    expect(
+      (sloForm.steps || []).map((step: FormStepFacts): string | null => {
+        return step.id;
+      }),
+      // A Metric SLO's metric has a step of its own (#8445).
+    ).toEqual(["measures", "metric", "objective"]);
+    expect(countFormRows(sloForm)).toBe(14);
+
+    /*
+     * What it measures, with optional inline monitors for monitor uptime SLOs
+     * and a request SLO's optional filter (#8444), then the objective (with
+     * optional on-call policies). A Metric SLO's metric (#8445) is the five
+     * rows more: getSloMetricFields builds them with the step it is handed,
+     * which this scan reads as none, so it counts them in the form, not on a
+     * step - App/Tests/Dashboard/SloCreateForm counts that step from the
+     * fields.
+     */
+    for (const [stepId, rows] of [
+      ["measures", 5],
+      ["metric", 0],
+      ["objective", 4],
+    ] as Array<[string, number]>) {
+      expect({
+        step: stepId,
+        rows: countFieldRows(
+          sloForm.fields.filter((candidate: FormFieldFacts): boolean => {
+            return candidate.stepId === stepId;
+          }),
+        ),
+      }).toEqual({ step: stepId, rows: rows });
+    }
+
     expect(
       sloForm.fields
         .filter((candidate: FormFieldFacts): boolean => {
-          return candidate.collapsibleSection === undefined;
+          return candidate.stepId === "measures";
         })
         .map((candidate: FormFieldFacts): string => {
           return candidate.key;
         }),
-    ).toEqual(["name", "targetPercentage"]);
+    ).toEqual([
+      "sliType",
+      "monitors",
+      "services",
+      "latencyThresholdInMilliseconds",
+      "requestFilter",
+    ]);
+    expect(
+      sloForm.fields
+        .filter((candidate: FormFieldFacts): boolean => {
+          return (
+            candidate.stepId === "objective" &&
+            candidate.collapsibleSection === undefined
+          );
+        })
+        .map((candidate: FormFieldFacts): string => {
+          return candidate.key;
+        }),
+    ).toEqual(["name", "targetPercentage", "onCallDutyPolicies"]);
     expect(
       sloForm.fields
         .filter((candidate: FormFieldFacts): boolean => {

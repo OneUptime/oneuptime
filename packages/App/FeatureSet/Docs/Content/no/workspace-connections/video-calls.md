@@ -44,7 +44,7 @@ En samtale startes én gang per hendelse for hvert sted en samtale holdes. Regle
 
 Å opprette en hendelse venter aldri på en leverandør av videosamtaler. Samtalen startes etter at hendelsen er opprettet, så en treg eller feilende leverandør forsinker aldri hendelsen eller vakttilkallingene.
 
-Hvis leverandøren avviser (en utløpt hemmelighet, en manglende tillatelse, en slettet vert), sier hendelsens feed at regelens samtale ikke kunne startes, med leverandørens begrunnelse, så responders vet at de skal starte en fra hendelsens side. Regelens kjøring vises i workspacets varsellogger som **Start videosamtale**, og tilkoblingens rad i **Prosjektinnstillinger** > **Arbeidsområde** > **Videosamtaler** viser feilen til en samtale starter igjen.
+Hvis leverandøren avviser (en utløpt hemmelighet, en manglende tillatelse, en slettet vert), sier hendelsens feed at regelens samtale ikke kunne startes, med leverandørens begrunnelse, så responders vet at de skal starte en fra hendelsens side. Regelens kjøring vises i workspacets varslingslogger som **Start videosamtale**, og tilkoblingens rad i **Prosjektinnstillinger** > **Arbeidsområde** > **Videosamtaler** viser feilen til en samtale starter igjen.
 
 ### Private hendelser
 
@@ -70,21 +70,23 @@ Hvert møte opprettes som kontoen du logger på med, som er vert for det. Logg p
 
 En tilkobling som er laget ved å logge på, har fortsatt innstillingene som bestemmer hvem som venter: **Who can join** for Google Meet og **Who skips the lobby** for Microsoft Teams. Endre dem med **Rediger** i tilkoblingens rad.
 
-En Zoom-tilkobling som ble logget inn før OneUptime leste transkripsjoner av samtaler, starter samtaler som før, men kan ikke lese transkripsjonene deres før den logges inn på nytt: **Reconnect** på raden ber Zoom om tillatelsene til transkripsjoner.
+En Zoom-tilkobling som ble logget inn før OneUptime leste transkripsjoner av samtaler, kan ikke lese dem. Når OneUptimes Zoom-app er oppdatert til å lese dem, slutter Zoom å godta innloggingen til en slik tilkobling 90 dager senere, og den slutter å starte samtaler. Fra da av ber OneUptime deg logge den inn på nytt: **Koble til på nytt** på raden ber Zoom om tillatelsene til transkripsjoner.
 
-En Microsoft Teams-tilkobling som ble logget inn mens **Ta opp og transkriber hendelsessamtaler** var slått av, starter samtaler som før, uten opptak. Når innstillingen er slått på, ber **Reconnect** på raden Microsoft også om tillatelsene til kalender og transkripsjoner.
+En Microsoft Teams-tilkobling som ble logget inn mens **Ta opp og transkriber hendelsessamtaler** var slått av, starter samtaler som før, uten opptak. Når innstillingen er slått på, ber **Koble til på nytt** på raden Microsoft også om tillatelsene til kalender og transkripsjoner.
 
 ### Forbli pålogget
 
-OneUptime lagrer påloggingens oppdateringstoken, kryptert, og fornyer det minst én gang i uken, så det aldri utløper på grunn av manglende bruk, uansett hvor lenge prosjektet går uten en hendelse. Hvis påloggingen slutter å fungere (kontoen fjernet OneUptime, ble slettet eller suspendert, eller organisasjonens policy ber den logge på igjen), viser tilkoblingens rad **Fungerer ikke** med begrunnelsen den dagen OneUptime oppdager det, ikke ved neste hendelse. **Reconnect** i raden logger på igjen.
+OneUptime lagrer påloggingens oppdateringstoken, kryptert, og fornyer det minst én gang i uken, så det aldri utløper på grunn av manglende bruk, uansett hvor lenge prosjektet går uten en hendelse. Hvis påloggingen slutter å fungere (kontoen fjernet OneUptime, ble slettet eller suspendert, eller organisasjonens policy ber den logge på igjen), viser tilkoblingens rad **Fungerer ikke** med begrunnelsen den dagen OneUptime oppdager det, ikke ved neste hendelse. **Koble til på nytt** i raden logger på igjen.
 
 Tilkoblinger som er pålogget som samme konto, deler én pålogging, i alle prosjekter: Zoom beholder bare én pålogging per konto, så å koble til den samme Zoom-brukeren igjen erstatter den for alle.
 
 ### Koble til på nytt og fjerne
 
-**Reconnect** i en tilkoblings rad logger på igjen, som samme konto eller en annen. Bruk den etter at kontoen har fjernet OneUptime, eller for å flytte hendelsesmøter til en annen konto.
+**Koble til på nytt** i en tilkoblings rad logger på igjen, som samme konto eller en annen. Bruk den etter at kontoen har fjernet OneUptime, eller for å flytte hendelsesmøter til en annen konto.
 
 Å slette en tilkobling trekker tilbake OneUptimes tilgang hos Zoom og Google så snart ingen annen tilkobling bruker påloggingen. For Microsoft fjerner du OneUptime under kontoens **My Apps** (myapps.microsoft.com). Å fjerne OneUptime fra Zoom-kontoen din i Zoom App Marketplace sletter påloggingen fra alle tilkoblinger som er pålogget som den kontoen, og de viser **Fungerer ikke** til de kobles til på nytt.
+
+Å fjerne OneUptime fra Zoom-kontoen din sletter også i løpet av få minutter samtaletranskripsjonene OneUptime leste via påloggingen, og det OneUptime AI leste i dem: fra samtalene, fra hendelsenes feeder og fra meldingene OneUptime publiserte i hendelsenes Slack-, Microsoft Teams- og Mattermost-kanaler. Feeden til hver hendelse sier det, og en transkripsjon noen har lagt til, blir værende. Å slette en tilkobling beholder samtalene den startet, med transkripsjonene deres, og det samme gjør det å fjerne OneUptime fra en Google- eller Microsoft-konto. **Fjern transkripsjon** på en samtale sletter transkripsjonen og det OneUptime AI leste i den, fra de samme stedene. Hvis OneUptime ikke lenger kan slette en melding der, fordi arbeidsområdet ble koblet fra eller appen ble fjernet fra kanalen, sier den hvor meldingen blir værende. En rotårsak eller en etteranalyse som noen skrev ut fra samtalen, blir værende. Å slette en hendelse sletter samtalene og transkripsjonene deres.
 
 ### Hvis Microsoft ber om en administrator
 
@@ -98,7 +100,7 @@ For å koble til med en tjenesteidentitet i stedet for en persons pålogging —
 
 Kortet **Video Call** på siden til en hendelse eller et varsel har **Start call** (eller **Start another** når det finnes én). Velg en av prosjektets tilkoblinger, huddlen i hendelsens Slack-kanal, eller lim inn en egen møtelenke. Samtalen publiseres i hendelsens kanaler og feed, slik som en samtale en regel starter.
 
-**Fjern** på kortet tar en samtale av hendelsens side. Selve møtet slettes ikke, og alle med lenken kan fortsatt bli med.
+**Fjern** på kortet tar en samtale av hendelsens side, med transkripsjonen og det OneUptime AI leste i den. Selve møtet slettes ikke, og alle med lenken kan fortsatt bli med.
 
 Å starte og fjerne samtaler krever tillatelse til å jobbe med hendelser (eller varsler): **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Hendelsesadministrator** eller **Hendelsesmedlem**, eller **Create Incident Video Call** og **Delete Incident Video Call** i en egendefinert rolle. Alle som kan lese hendelsen, ser samtalene.
 
@@ -133,13 +135,13 @@ For at ingen skal måtte huske å ta opp en samtale eller hente transkripsjonen,
 
 Innstillingen er slått av som standard, fordi den tar opp mennesker: alle i disse samtalene ser at de blir tatt opp eller transkribert, så sjekk at organisasjonen deres tillater det. Zoom tar bare vare på en transkripsjon når kontoen tar opp i skyen med lydtranskripsjon slått på, og Google Meet bare i en Google Workspace-utgave som har transkripsjoner. Slack-huddles og møtelenker tas ikke opp, og det gjør heller ikke samtaler for varsler: legg til transkripsjonene deres manuelt.
 
-Microsoft lar apper lese transkripsjoner bare fra Teams-møter som står i en kalender, så OneUptime legger hvert hendelsesmøte i organisatorens kalender og slår på automatisk opptak og transkripsjon i møtealternativene. Til det trenger tilkoblingen to Microsoft Graph-tillatelser til, `Calendars.ReadWrite` og `OnlineMeetingTranscript.Read.All`: legg dem til i appregistreringen deres (se [Microsoft Teams](#microsoft-teams)), eller bruk **Reconnect** på en tilkobling som er laget ved å logge på. Organisatorens Teams-møtepolicy må tillate skyopptak, transkripsjon og automatisk opptak, og organisasjonen deres må ikke ha slått av tilgangen apper har til transkripsjoner. En samtale OneUptime ikke kan legge i kalenderen, starter likevel, uten opptak, og kortet **Video Call** sier hvorfor.
+Microsoft lar apper lese transkripsjoner bare fra Teams-møter som står i en kalender, så OneUptime legger hvert hendelsesmøte i organisatorens kalender og slår på automatisk opptak og transkripsjon i møtealternativene. Til det trenger tilkoblingen to Microsoft Graph-tillatelser til, `Calendars.ReadWrite` og `OnlineMeetingTranscript.Read.All`: legg dem til i appregistreringen deres (se [Microsoft Teams](#microsoft-teams)), eller bruk **Koble til på nytt** på en tilkobling som er laget ved å logge på. Organisatorens Teams-møtepolicy må tillate skyopptak, transkripsjon og automatisk opptak, og organisasjonen deres må ikke ha slått av tilgangen apper har til transkripsjoner. En samtale OneUptime ikke kan legge i kalenderen, starter likevel, uten opptak, og kortet **Video Call** sier hvorfor.
 
 ### Hva hver leverandør tar vare på
 
 | Samtale | Hvordan den får transkripsjonen sin | Hva den trenger |
 | --- | --- | --- |
-| Zoom | **Hent fra Zoom** | Et møte tatt opp i skyen med lydtranskripsjon slått på, eller med AI Companions møtesammendrag slått på. Tilkoblingen trenger scopene for transkripsjoner (se [Zoom](#zoom)), og en som ble logget inn før dem, trenger **Reconnect**. Zoom lager en transkripsjon etter møtet, vanligvis innen dobbelt så lang tid som møtet varte. |
+| Zoom | **Hent fra Zoom** | Et møte tatt opp i skyen med lydtranskripsjon slått på, eller med AI Companions møtesammendrag slått på. Tilkoblingen trenger scopene for transkripsjoner (se [Zoom](#zoom)), og en som ble logget inn før dem, trenger **Koble til på nytt**. Zoom lager en transkripsjon etter møtet, vanligvis innen dobbelt så lang tid som møtet varte. |
 | Google Meet | **Hent fra Google Meet** | Transkripsjoner slått på i samtalen, i en Google Workspace-utgave som har dem. Ingenting annet å sette opp: OneUptime leser transkripsjonene av møtene den opprettet. Google tar vare på en transkripsjon som apper kan lese, i 30 dager. |
 | Microsoft Teams | **Hent fra Microsoft Teams** | Et møte OneUptime startet mens [hver samtale tas opp og transkriberes](#ta-opp-og-transkribere-hver-samtale): Microsoft lar apper lese transkripsjoner bare fra møter som står i en kalender, og tar vare på et møte i 60 dager. For alle andre Teams-møter **Legg til transkripsjon**: i Teams åpner du møtets sammendrag, deretter transkripsjonen, og laster den ned som en `.vtt`-fil. |
 | Møtelenke eller Slack-huddle | **Legg til transkripsjon** | Transkripsjonen møteverktøyet, eller notatene fra huddlen, tar vare på. |
@@ -150,7 +152,7 @@ Microsoft lar apper lese transkripsjoner bare fra Teams-møter som står i en ka
 
 ### Hva OneUptime AI leser
 
-Å lese en transkripsjon er AI-arbeid som en undersøkelse: Det kjører bare mens AI er slått på for prosjektet, og teller med i prosjektets AI-bruk og daglige grenser (se [Kostnadskontroll](/docs/ai/ai-sre#kostnadskontroll)). En lang transkripsjon leses i deler. Når AI er slått av, beholdes transkripsjonen, og kortet sier at den ikke ble lest. Å fjerne en transkripsjon fjerner det OneUptime AI leste i den, og beholder hendelsens rotårsak. Et AI-utkast til etteranalyse leser også hva som ble sagt i hendelsens samtaler (se [Etteranalyser](/docs/incidents/postmortems)).
+Å lese en transkripsjon er AI-arbeid som en undersøkelse: Det kjører bare mens AI er slått på for prosjektet, og teller med i prosjektets AI-bruk og daglige grenser (se [Kostnadskontroll](/docs/ai/ai-sre#kostnadskontroll)). En lang transkripsjon leses i deler. Når AI er slått av, beholdes transkripsjonen, og kortet sier at den ikke ble lest. Å fjerne en transkripsjon fjerner det OneUptime AI leste i den, fra samtalen, hendelsens feed og kanalene, og beholder hendelsens rotårsak. Et AI-utkast til etteranalyse leser også hva som ble sagt i hendelsens samtaler (se [Etteranalyser](/docs/incidents/postmortems)).
 
 ## Leverandører
 
@@ -281,7 +283,7 @@ Klient-ID-ene er offentlige: de sendes til dashbordet så det vet hvilke leveran
 ## Feilsøking
 
 :::details Ingen samtale ble startet for en hendelse
-Sjekk at regelen passet på hendelsen (**Testregel**), at trinnet **Video Call** er slått på, og at hendelsen ble opprettet som pågående: en hendelse som opprettes allerede løst, får ingen samtale. En regel som allerede startet en samtale for hendelsen med den tilkoblingen, starter ikke en til.
+Sjekk at regelen passet på hendelsen (**Test regel**), at trinnet **Video Call** er slått på, og at hendelsen ble opprettet som pågående: en hendelse som opprettes allerede løst, får ingen samtale. En regel som allerede startet en samtale for hendelsen med den tilkoblingen, starter ikke en til.
 :::
 
 :::details Feeden sier at samtalen ikke kunne startes
@@ -289,7 +291,7 @@ Leverandøren avviste, og feeden gir begrunnelsen. Start en samtale fra hendelse
 :::
 
 :::details En tilkobling viser Fungerer ikke
-Påloggingen sluttet å fungere: kontoen fjernet OneUptime, ble slettet eller suspendert, eller må logge på igjen. Klikk på **Reconnect** i raden. Inntil da kan samtalene den skulle starte, ikke starte.
+Påloggingen sluttet å fungere: kontoen fjernet OneUptime, ble slettet eller suspendert, eller må logge på igjen. Klikk på **Koble til på nytt** i raden. Inntil da kan samtalene den skulle starte, ikke starte.
 :::
 
 :::details Folk venter i en lobby eller et venterom
@@ -305,11 +307,11 @@ Når samtalen er over, spør OneUptime Zoom, Google Meet eller Microsoft Teams e
 :::
 
 :::details En Microsoft Teams-samtale ble ikke tatt opp
-OneUptime kunne ikke legge møtet i organisatorens kalender, så den startet samtalen på vanlig måte, uten opptak, og kortet **Video Call** sier hvorfor. Som regel mangler tilkoblingen `Calendars.ReadWrite` eller `OnlineMeetingTranscript.Read.All`: legg dem til i appregistreringen og gi administratorsamtykke, eller bruk **Reconnect** på en tilkobling som er laget ved å logge på. Samtaler som startes etter det, blir tatt opp.
+OneUptime kunne ikke legge møtet i organisatorens kalender, så den startet samtalen på vanlig måte, uten opptak, og kortet **Video Call** sier hvorfor. Som regel mangler tilkoblingen `Calendars.ReadWrite` eller `OnlineMeetingTranscript.Read.All`: legg dem til i appregistreringen og gi administratorsamtykke, eller bruk **Koble til på nytt** på en tilkobling som er laget ved å logge på. Samtaler som startes etter det, blir tatt opp.
 :::
 
 :::details OneUptime AI kunne ikke lese en transkripsjon
-Kortet sier hvorfor: AI er slått av for prosjektet, prosjektet har nådd en daglig AI-grense, eller AI-leverandøren avviste. Når det er fikset, leser **Prøv igjen** på kortet den på nytt.
+Kortet sier hvorfor: AI er slått av for prosjektet, prosjektet har nådd en daglig AI-grense, eller prosjektets [LLM-leverandør](/docs/ai/llm-provider) avviste. Når det er fikset, leser **Prøv igjen** på kortet den på nytt.
 :::
 
 ## Neste steg

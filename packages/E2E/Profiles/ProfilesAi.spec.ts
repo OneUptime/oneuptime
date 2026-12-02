@@ -115,7 +115,7 @@ async function inBothThemes(
 }
 
 /*
- * The page's own title ("Profiler — AI settings"), and the side menu's AI
+ * The page's own title ("Profiles — AI settings"), and the side menu's AI
  * section, open on its own pages.
  */
 async function expectAiSection(
@@ -132,7 +132,7 @@ async function expectAiSection(
 
   const menu: Locator = page.locator("nav").filter({ hasText: "Insights" });
 
-  for (const title of ["Insights", "Logs", "Settings"]) {
+  for (const title of ["Insights", "Activity", "Settings"]) {
     await expect(menu.getByRole("link", { name: title }).first()).toBeVisible();
   }
 }
@@ -178,7 +178,7 @@ test.describe("Profiler → AI → Settings", () => {
         );
 
         await expect(advanced).toContainText("AI rules");
-        await expectAiSection(page, testInfo, "Profiler — AI settings");
+        await expectAiSection(page, testInfo, "Profiles — AI settings");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -462,7 +462,7 @@ test.describe("Profiler → AI → Insights", () => {
           expect(isCut).toBe(false);
         }
 
-        await expectAiSection(page, testInfo, "Profiler — AI insights");
+        await expectAiSection(page, testInfo, "Profiles — AI insights");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -485,7 +485,7 @@ test.describe("Profiler → AI → Insights", () => {
    * squeezed the search to its icon and ran the last select past the bar:
    * the selects now go under the search where they do not fit.
    */
-  test("at a small laptop's width the search keeps room to type, and no select runs past the bar", async ({
+  test("at a small laptop's width the search keeps room to type, and no picker runs past the bar", async ({
     page,
   }: {
     page: Page;
@@ -511,7 +511,7 @@ test.describe("Profiler → AI → Insights", () => {
           let bar: Element | null = element;
 
           // The bar: the rounded box that holds the search and the selects.
-          while (bar && !bar.querySelector("select")) {
+          while (bar && !bar.querySelector(".ou-select__control")) {
             bar = bar.parentElement;
           }
 
@@ -523,9 +523,9 @@ test.describe("Profiler → AI → Insights", () => {
 
           return Math.max(
             0,
-            ...Array.from(bar.querySelectorAll("select")).map(
-              (select: Element): number => {
-                return select.getBoundingClientRect().right - right;
+            ...Array.from(bar.querySelectorAll(".ou-select__control")).map(
+              (picker: Element): number => {
+                return picker.getBoundingClientRect().right - right;
               },
             ),
           );
@@ -587,7 +587,7 @@ test.describe("Profiler → AI → Insights", () => {
     ).toHaveAttribute("aria-checked", "false", { timeout: 60000 });
   });
 
-  test("a finding with no fix yet: its evidence, Open in Profiler, and Fix with AI naming the finding", async ({
+  test("a finding with no fix yet: its evidence, Open in Profiles, and Fix with AI naming the finding", async ({
     page,
   }: {
     page: Page;
@@ -600,7 +600,7 @@ test.describe("Profiler → AI → Insights", () => {
           timeout: 60000,
         });
         await expect(
-          page.getByRole("button", { name: "Open in Profiler" }),
+          page.getByRole("button", { name: "Open in Profiles" }),
         ).toBeVisible();
         await expect(page.getByText("22,200 of 65,400 samples")).toBeVisible();
 
@@ -625,7 +625,7 @@ test.describe("Profiler → AI → Insights", () => {
     } else {
       await expect(
         page
-          .getByRole("navigation", { name: "Main navigation" })
+          .getByRole("navigation", { name: "Pages in this section" })
           .getByRole("link", { name: "Insights" }),
       ).toHaveClass(/bg-indigo-50/);
     }
@@ -715,9 +715,9 @@ test.describe("Profiler → AI → Insights", () => {
   }, testInfo: TestInfo) => {
     await page.goto(`${AI}/insights/${GREW_INSIGHT}`);
 
-    await expect(
-      page.getByText("View the fix task and pull request"),
-    ).toBeVisible({ timeout: 60000 });
+    await expect(page.getByTestId("ai-insight-fix-view-task")).toBeVisible({
+      timeout: 60000,
+    });
     await expect(page.getByTestId("profiles-fix")).toHaveCount(0);
 
     if (isPhone(testInfo)) {
@@ -764,7 +764,7 @@ test.describe("Profiler → AI → Logs", () => {
           automatic.getByTestId("telemetry-ai-log-verdict"),
         ).toHaveCount(0);
 
-        await expectAiSection(page, testInfo, "Profiler — AI logs");
+        await expectAiSection(page, testInfo, "Profiles — AI logs");
 
         if (isPhone(testInfo)) {
           await expectNoSidewaysScroll(page);
@@ -814,7 +814,7 @@ test.describe("Profiler → AI → Logs", () => {
 
     await page.goto(`${AI}/logs?aiLogs=fail`);
     await expect(
-      page.getByText("Could not load the AI logs", { exact: false }),
+      page.getByText("Could not load the AI activity", { exact: false }),
     ).toBeVisible({ timeout: 60000 });
   });
 });

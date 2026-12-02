@@ -15,7 +15,8 @@ import * as React from "react";
  * sections - Overview, Security Cases, Events, Detections, Playbooks, AI,
  * Workspace, Connections and Settings (the project's own Case Priorities,
  * the Response Targets each sets, Case Statuses, the Custom Fields and Note
- * Templates of its cases, their Numbering, and Risk Scoring) - each holding its
+ * Templates of its cases, their Numbering, Risk Scoring, and Erasure
+ * Requests) - each holding its
  * pages, every page an entry of its own. "Can we create side menu sections instead and have different
  * pages for these things?" (the maintainer, of the tabs each page carried
  * and the views along the top of the case queue).
@@ -156,6 +157,12 @@ const EXPECTED: Array<[string, Array<[string, string]>]> = [
       ["Playbooks", PageMap.SECURITY_PLAYBOOKS],
       ["Approvals", PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL],
       ["Playbook Runs", PageMap.SECURITY_PLAYBOOK_RUNS],
+      // The policies that challenge or block as a detection is made (#10350).
+      ["Automatic Response", PageMap.SECURITY_AUTOMATIC_RESPONSE],
+      // What the project blocks, beside what no block may touch.
+      ["Blocklist", PageMap.SECURITY_BLOCKLIST],
+      // The secret URLs firewalls read the blocklist from (#10345).
+      ["Blocklist Feeds", PageMap.SECURITY_BLOCKLIST_FEEDS],
       ["Protected Entities", PageMap.SECURITY_PROTECTED_ENTITIES],
     ],
   ],
@@ -190,6 +197,8 @@ const EXPECTED: Array<[string, Array<[string, string]>]> = [
       ["Note Templates", PageMap.SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATES],
       ["Numbering", PageMap.SECURITY_EVENTS_SETTINGS_NUMBERING],
       ["Risk Scoring", PageMap.SECURITY_EVENTS_SETTINGS_RISK_SCORING],
+      // A person erased from Security Events on request (#10908).
+      ["Erasure Requests", PageMap.SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS],
     ],
   ],
 ];
@@ -345,7 +354,7 @@ describe("Security Events side menu", () => {
     expect(new Set(drawings).size).toBe(drawings.length);
   });
 
-  test("on the overview, folds Detections, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
+  test("on the overview, folds Detections, Playbooks, AI, Workspace, Connections and Settings and keeps the everyday sections open", async () => {
     await renderSecurityMenu();
 
     expect(
@@ -357,7 +366,7 @@ describe("Security Events side menu", () => {
       ["Security Cases", true],
       ["Events", true],
       ["Detections", false],
-      ["Playbooks", true],
+      ["Playbooks", false],
       ["AI", false],
       ["Workspace", false],
       ["Connections", false],
@@ -368,6 +377,7 @@ describe("Security Events side menu", () => {
       "opacity-0",
       "invisible",
     );
+    expect(sectionBody("Playbooks")).toHaveClass("invisible");
     expect(sectionBody("AI")).toHaveClass("invisible");
     expect(sectionBody("Workspace")).toHaveClass("invisible");
     expect(sectionBody("Connections")).toHaveClass("invisible");
@@ -434,6 +444,20 @@ describe("Security Events side menu", () => {
     expect(entryAnchor("Events", "Hunts").getAttribute("href")).toBe(
       routeFor(PageMap.SECURITY_EVENTS_HUNTS),
     );
+  });
+
+  test("on a blocklist feed's page, lights Blocklist Feeds, the list it opens from", async () => {
+    goTo(
+      `/dashboard/${PROJECT_ID}/security-events/blocklist/feeds/3c000000-0000-4000-8000-000000000001`,
+    );
+    await renderSecurityMenu();
+
+    expect(activeLinkTitles()).toEqual(["Blocklist Feeds"]);
+    expect(isExpanded("Playbooks")).toBe(true);
+    // The entry still opens the list, not the feed.
+    expect(
+      entryAnchor("Playbooks", "Blocklist Feeds").getAttribute("href"),
+    ).toBe(routeFor(PageMap.SECURITY_BLOCKLIST_FEEDS));
   });
 
   test("lights nothing on a case's own page: it opens outside the menu", async () => {

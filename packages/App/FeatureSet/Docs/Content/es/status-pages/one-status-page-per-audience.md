@@ -74,7 +74,7 @@ Añade el monitor compartido a cada página como recurso (consulta [Recursos y g
 
 ### Activar Mostrar solo incidentes limitados a esta página
 
-Actívalo en cada una de esas páginas. Está en la tarjeta **Lo que muestra tu página de estado** de **Páginas de estado → tu página → Avanzado → Ajustes avanzados**, debajo de **Mostrar incidentes**, y se guarda en cuanto lo cambias. A partir de entonces, nada llega a la página de una sede salvo que alguien la elija.
+Actívalo en cada una de esas páginas. Está en la tarjeta **Lo que muestra tu página de estado** de **Páginas de estado → tu página → Avanzado → Ajustes**, debajo de **Mostrar incidentes**, y se guarda en cuanto lo cambias. A partir de entonces, nada llega a la página de una sede salvo que alguien la elija.
 
 ### Añadir los suscriptores de cada audiencia
 
@@ -206,7 +206,7 @@ Vaciar toda la lista es distinto de quitar páginas: el incidente deja entonces 
 
 Eliminar una página de estado la quita de todos los incidentes que estaban limitados a ella. Un incidente cuyas páginas elegidas se han eliminado todas sigue limitado, a nada: está oculto en todas las páginas de estado en lugar de mostrarse en todas las páginas que incluyen sus monitores. La tarjeta **Alcance de páginas de estado** lo indica. Elige otras páginas, o vacía la lista, para volver a mostrarlo.
 
-Las plantillas de incidente funcionan igual. Una plantilla cuyas páginas se han eliminado todas sigue limitada: un incidente que declara a partir de ella un [formulario](/docs/forms/on-submit#la-plantilla-de-incidente) o el paso **Create One Incident** de un flujo de trabajo queda oculto en todas las páginas de estado, la tarjeta **Alcance de páginas de estado** de la plantilla te avisa, y **Declarar incidente** empieza sin ninguna página elegida y te pide que elijas las páginas para las que es el incidente. Elige otras páginas en la plantilla, o guarda su lista vacía para dejar de limitar los incidentes declarados a partir de ella.
+Las plantillas de incidente funcionan igual. Una plantilla cuyas páginas se han eliminado todas sigue limitada: un incidente que declara a partir de ella un [formulario](/docs/forms/on-submit#la-plantilla-de-incidente) o el paso **Crear Incidente (individual)** de un flujo de trabajo queda oculto en todas las páginas de estado, la tarjeta **Alcance de páginas de estado** de la plantilla te avisa, y **Declarar incidente** empieza sin ninguna página elegida y te pide que elijas las páginas para las que es el incidente. Elige otras páginas en la plantilla, o guarda su lista vacía para dejar de limitar los incidentes declarados a partir de ella.
 
 ## Un correo por persona
 
@@ -227,7 +227,7 @@ Todas las páginas a las que llega el incidente reciben los mismos valores: pert
 
 ## En qué se diferencia del mantenimiento programado
 
-Los eventos de mantenimiento programado también tienen una lista **Páginas de estado**, pero funciona de otra manera:
+Los eventos de mantenimiento también tienen una lista **Páginas de estado**, pero funciona de otra manera:
 
 - **El mantenimiento programado sustituye.** El evento se muestra exactamente en las páginas de su lista, incluyan o no sus monitores.
 - **Un incidente reduce.** Su lista solo elige entre las páginas que ya incluyen sus monitores. Elegir una página que no incluye ninguno de ellos no hace nada, y el formulario lo dice. Pon primero el monitor en esa página.

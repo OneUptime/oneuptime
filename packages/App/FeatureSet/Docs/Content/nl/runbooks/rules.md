@@ -1,10 +1,10 @@
 # Runbook-regels
 
-Runbook-regels starten runbooks automatisch wanneer een **incident**, een **waarschuwing** of een **gepland onderhoudsevenement** ontstaat, zodat niemand er midden in een storing aan hoeft te denken om ze te starten. Elk product heeft een eigen regelpagina, in het menu **Regels**:
+Runbook-regels starten runbooks automatisch wanneer een **incident**, een **waarschuwing** of een **onderhoudsgebeurtenis** ontstaat, zodat niemand er midden in een storing aan hoeft te denken om ze te starten. Elk product heeft een eigen regelpagina, in het menu **Regels**:
 
 - Incidenten → Regels → **Runbook-regels**
 - Waarschuwingen → Regels → **Runbook-regels**
-- Geplande onderhoud → Regels → **Runbook-regels**
+- Gepland onderhoud → Regels → **Runbook-regels**
 
 Alle drie de pagina's bewerken hetzelfde soort regel, gefilterd op de regels van dat product.
 
@@ -35,21 +35,21 @@ Wanneer een regel afgaat, gebeurt voor elk runbook dat hij noemt het volgende:
 1. Het runbook wordt geladen.
 2. De stappen worden als **momentopname** op een nieuwe runbook-uitvoering gekopieerd.
 3. De uitvoering wordt in de wachtrij van de runbook-worker gezet.
-4. De uitvoering wordt gekoppeld aan de bronentiteit: ze verschijnt op de pagina **Runbooks** van het incident, de waarschuwing of het geplande onderhoudsevenement en in de lijst **Uitvoeringen** van het runbook.
+4. De uitvoering wordt gekoppeld aan de bronentiteit: ze verschijnt op de pagina **Runbooks** van het incident, de waarschuwing of de onderhoudsgebeurtenis en in de lijst **Uitvoeringen** van het runbook.
 
 Elke uitvoering, door een regel gestart of niet, ziet u onder **Runbooks → Uitvoeringen**, gefilterd op status, runbook of startdatum.
 
 ## Voordat u begint
 
 - **Een runbook dat kan lopen.** Het heeft minstens één stap nodig en **Dit runbook uitvoeren** aan, op de pagina **Instellingen** ervan. Zie [Een runbook schrijven](/docs/runbooks/authoring).
-- **De machtiging om regels te beheren.** Project Owner, Project Admin en Runbook Admin maken runbook-regels, net als iedereen met de machtiging **Create Runbook Rule**.
+- **De machtiging om regels te beheren.** Projecteigenaar, Projectbeheerder en Runbookbeheerder maken runbook-regels, net als iedereen met de machtiging **Create Runbook Rule**.
 
 ## Een runbook-regel maken
 
 :::steps
 ### Runbook-regels openen
 
-Open in **Incidenten**, **Waarschuwingen** of **Geplande onderhoud** de pagina **Regels → Runbook-regels** en klik op **Runbook Rule aanmaken**.
+Open in **Incidenten**, **Waarschuwingen** of **Gepland onderhoud** de pagina **Regels → Runbook-regels** en klik op **Runbookregel aanmaken**.
 
 ### Voorwaarden toevoegen
 
@@ -57,7 +57,7 @@ Onder **Overeenkomst** begint **Geldt voor** bij elk nieuw evenement van deze so
 
 ### De runbooks kiezen
 
-Kies onder **Runbooks** een of meer **Te starten runbooks**. De **Naam** van de regel volgt ze, zoals "Database failover starten", totdat je zelf een naam typt, en een **Beschrijving** wacht onder **Meer velden**. Klik op **Runbook Rule aanmaken**. De regel is actief zodra hij is gemaakt en verschijnt in de lijst met de status **Ingeschakeld**.
+Kies onder **Runbooks** een of meer **Te starten runbooks**. De **Naam** van de regel volgt ze, zoals "Database failover starten", totdat je zelf een naam typt, en een **Beschrijving** wacht onder **Meer velden**. Klik op **Runbookregel aanmaken**. De regel is actief zodra hij is gemaakt en verschijnt in de lijst met de status **Ingeschakeld**.
 :::
 
 ## Opbouw van een regel
@@ -72,12 +72,12 @@ Kies onder **Runbooks** een of meer **Te starten runbooks**. De **Naam** van de 
 
 ## Voorwaarden
 
-Elke voorwaarde vergelijkt één eigenschap van het incident, de waarschuwing of het geplande onderhoudsevenement met een waarde die u opgeeft. Een runbook-regel biedt dezelfde criteria als de andere regels van haar product: een runbook-regel voor incidenten matcht op hetzelfde als een privacy- of dienstregel voor incidenten.
+Elke voorwaarde vergelijkt één eigenschap van het incident, de waarschuwing of de onderhoudsgebeurtenis met een waarde die u opgeeft. Een runbook-regel biedt dezelfde criteria als de andere regels van haar product: een runbook-regel voor incidenten matcht op hetzelfde als een privacy- of dienstregel voor incidenten.
 
 | Criterium | Wat het controleert |
 | --- | --- |
-| **Monitoren** | De monitoren die het incident of het geplande onderhoudsevenement raakt, of de monitor die de waarschuwing gaf. |
-| **Incident Ernsten** / **Waarschuwing Ernsten** | De ernst van het incident of de waarschuwing. Geplande onderhoudsevenementen hebben geen ernst, dus hun regels bieden die niet aan. |
+| **Monitoren** | De monitoren die het incident of de onderhoudsgebeurtenis raakt, of de monitor die de waarschuwing gaf. |
+| **Ernstniveaus van incidenten** / **Ernstniveaus van waarschuwingen** | De ernst van het incident of de waarschuwing. Onderhoudsgebeurtenissen hebben geen ernst, dus hun regels bieden die niet aan. |
 | **Incident-labels** / **Waarschuwingslabels** / **Gebeurtenislabels** | De labels van het incident, de waarschuwing of het evenement zelf, inclusief de labels die labelregels bij het aanmaken toevoegden. |
 | **Monitorlabels** | De labels van de monitoren. Geef uw monitoren het label `production` of `staging` om een runbook voor één omgeving uit te voeren. |
 | **Incidenttitel** / **Waarschuwingstitel** / **Gebeurtenistitel** | De titel. |
@@ -98,7 +98,7 @@ Kies bij twee of meer voorwaarden **Voldoet aan alle** (elke voorwaarde moet waa
 - Monitorvoorwaarden worden per monitor gecontroleerd. Met **Voldoet aan alle** hebben "**Monitornaam** bevat `api`" en "**Monitorlabels** heeft een van _Production_" één monitor nodig die aan beide voldoet, niet één monitor per voorwaarde.
 - Runbook-regels lopen na de labelregels, dus een label dat een labelregel aan een nieuw incident, een nieuwe waarschuwing of een nieuw evenement hangt, kan een runbook starten.
 - Een incident of waarschuwing dat al opgelost wordt aangemaakt, start geen runbook: het was voorbij voordat het werd vastgelegd. Zie [Al bevestigd of opgelost gemeld](/docs/incidents/declaring-incidents#al-bevestigd-of-opgelost-gemeld).
-- Een voorwaarde op de ernst van een ander product — **Waarschuwing Ernsten** in een incidentregel, bijvoorbeeld — kan nooit waar zijn, dus de API weigert die op te slaan.
+- Een voorwaarde op de ernst van een ander product — **Ernstniveaus van waarschuwingen** in een incidentregel, bijvoorbeeld — kan nooit waar zijn, dus de API weigert die op te slaan.
 - Regels worden één keer geëvalueerd, wanneer het evenement ontstaat. De titel, ernst of labels van een incident later bewerken, laat de regels niet opnieuw afgaan.
 
 ## Voorbeelden
@@ -165,7 +165,7 @@ Regels zien het evenement zoals het werd aangemaakt, met de labels die labelrege
 :::
 
 :::details De API weigert een regel met "can only be used by"
-Een ernstcriterium hoort bij één product. **Waarschuwing Ernsten** in een incidentregel, of **Incident Ernsten** in een waarschuwingsregel, zou nooit kunnen matchen, dus de regel wordt geweigerd met een melding als "Alert Severities can only be used by alert runbook rules." Verwijder die voorwaarde. Het dashboard biedt alleen de eigen criteria van elk product aan.
+Een ernstcriterium hoort bij één product. **Ernstniveaus van waarschuwingen** in een incidentregel, of **Ernstniveaus van incidenten** in een waarschuwingsregel, zou nooit kunnen matchen, dus de regel wordt geweigerd met een melding als "Alert Severities can only be used by alert runbook rules." Verwijder die voorwaarde. Het dashboard biedt alleen de eigen criteria van elk product aan.
 :::
 
 ## Volgende stappen

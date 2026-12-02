@@ -1,13 +1,21 @@
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
+import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import {
   SendGridConfig,
   getEmailServerType,
+  getGlobalEmailProviderServer,
   getGlobalSMTPConfig,
   getSendgridConfig,
 } from "../Config";
+import FileAttachments from "./MailProviders/FileAttachments";
 import InlineImageAttachments from "./MailProviders/InlineImageAttachments";
 import InlineImageRefusal from "./MailProviders/InlineImageRefusal";
 import MicrosoftGraphMailProvider from "./MailProviders/MicrosoftGraphMailProvider";
 import SendGridMailProvider from "./MailProviders/SendGridMailProvider";
+import AmazonSesMailProvider from "./MailProviders/AmazonSesMailProvider";
+import MailgunMailProvider from "./MailProviders/MailgunMailProvider";
+import PostmarkMailProvider from "./MailProviders/PostmarkMailProvider";
+import ResendMailProvider from "./MailProviders/ResendMailProvider";
 import SMTPOAuthService from "./SMTPOAuthService";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
@@ -15,9 +23,19 @@ import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import Email from "Common/Types/Email";
 import EmailMessage, { EmailEnvelope } from "Common/Types/Email/EmailMessage";
+import {
+  getCcAddresses,
+  getReplyToAddress,
+} from "Common/Types/Email/EmailRecipients";
 import EmailServer from "Common/Types/Email/EmailServer";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
-import MailTransportType from "Common/Types/Email/MailTransportType";
+import MailTransportType, {
+  isApiKeyMailTransport,
+  toMailTransportType,
+} from "Common/Types/Email/MailTransportType";
+import { isMailgunDomain } from "Common/Types/Email/MailgunDomain";
+import { toMailgunRegion } from "Common/Types/Email/MailgunRegion";
+import { isAwsRegion } from "Common/Types/Cloud/AwsRegionCode";
 import OAuthProviderType from "Common/Types/Email/OAuthProviderType";
 import SMTPAuthenticationType from "Common/Types/Email/SMTPAuthenticationType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -26,10 +44,9 @@ import MailStatus from "Common/Types/Mail/MailStatus";
 import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
-import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import EmailLogService from "Common/Server/Services/EmailLogService";
-import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
+import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import DataSourceEgressGuard, {
   ResolvedAddress,
@@ -50,8 +67,19 @@ import EmailSize, {
   EmailWithinLimit,
   MAX_EMAIL_BYTES,
 } from "Common/Server/Utils/Mail/EmailSize";
-import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryProvider,
+  NotificationDispatch,
+  NotificationProviderConfig,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import ServerEmailLogRecorder from "Common/Server/Utils/ServerSending/ServerEmailLogRecorder";
+import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import EmailSendFailure from "Common/Types/Email/EmailSendFailure";
+import { SERVER_EMAIL_NOT_SET_UP_MESSAGE } from "Common/Types/ServerSending/ServerSendingWords";
 import EmailLog from "Common/Models/DatabaseModels/EmailLog";
+import ColumnLength from "Common/Types/Database/ColumnLength";
 import { EmailServerType } from "Common/Models/DatabaseModels/GlobalConfig";
 import { createHash } from "crypto";
 import fsp from "fs/promises";
@@ -72,6 +100,11 @@ import {
   withBrandedSubject,
 } from "../Utils/EmailBranding";
 import {
+  SERVER_KIND_VARIABLE_NAMES,
+  getCurrentEmailServerKindVariables,
+  isCurrentServerSelfHosted,
+} from "../Utils/EmailServerKind";
+import {
   EMAIL_SENT_STATUS_MESSAGE,
   getSentWithoutImagesStatusMessage,
   toEmailStatusMessage,
@@ -88,6 +121,12 @@ export interface RenderedEmail {
   body: string;
 }
 
+/*
+ * Reads the server's own support address, or null where it has none
+ * (MailService.nameServerSupportAddressWith, #10941).
+ */
+export type ServerSupportEmailReader = () => Promise<string | null>;
+
 interface PooledTransporter {
   transporter: Transporter<SMTPSentMessageInfo>;
   lastUsedAt: number; // Unix timestamp in milliseconds
@@ -98,6 +137,17 @@ interface PooledTransporter {
    * idle clock are per-server questions and ask through this.
    */
   connectionKey: string;
+  /*
+   * For OAuth transporters pooled by (poolKey, tokenHash), record the base
+   * poolKey so a rotated access token immediately evicts & closes the stale
+   * transporter for that same config.
+   */
+  oauthPoolKey?: string | undefined;
+}
+
+interface ValidatedHostCacheEntry {
+  addresses: Array<ResolvedAddress>;
+  expiresAt: number;
 }
 
 /*
@@ -107,7 +157,15 @@ interface PooledTransporter {
 export class TransporterPool {
   private static pools: Map<string, PooledTransporter> = new Map();
   private static semaphore: Map<string, number> = new Map();
+  private static semaphoreWaiters: Map<string, Array<() => void>> = new Map();
+  private static validatedHostCache: OldestKeyMap<
+    string,
+    ValidatedHostCacheEntry
+  > = new OldestKeyMap();
   private static readonly MAX_CONCURRENT_CONNECTIONS = 100;
+  private static readonly DEFAULT_MAX_POOLS: number = 500;
+  private static readonly DNS_VALIDATION_CACHE_TTL_MS: number = 60 * 1000;
+  private static readonly MAX_DNS_CACHE_ENTRIES: number = 1000;
 
   /*
    * A pooled transporter that nothing has used for this long is closed and
@@ -117,6 +175,95 @@ export class TransporterPool {
    * the life of the process.
    */
   private static readonly IDLE_TTL_MS: number = 10 * 60 * 1000;
+
+  private static getMaxPools(): number {
+    const raw: string | undefined = process.env["SMTP_MAX_TRANSPORTER_POOLS"];
+
+    if (raw) {
+      const parsed: number = Number.parseInt(raw, 10);
+
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    }
+
+    return this.DEFAULT_MAX_POOLS;
+  }
+
+  public static getPoolSize(): number {
+    return this.pools.size;
+  }
+
+  private static touchPoolEntry(key: string, pooled: PooledTransporter): void {
+    pooled.lastUsedAt = Date.now();
+    // Re-insert so Map iteration order stays strict LRU (oldest first).
+    this.pools.delete(key);
+    this.pools.set(key, pooled);
+  }
+
+  private static evictLruIfFull(): void {
+    const maxPools: number = this.getMaxPools();
+
+    if (this.pools.size < maxPools) {
+      return;
+    }
+
+    for (const [key, pooled] of this.pools) {
+      if (this.pools.size < maxPools) {
+        break;
+      }
+
+      if ((this.semaphore.get(pooled.connectionKey) || 0) > 0) {
+        continue;
+      }
+
+      this.pools.delete(key);
+      pooled.transporter.close();
+    }
+  }
+
+  private static getCachedValidatedAddresses(
+    hostname: string,
+  ): Array<ResolvedAddress> | null {
+    const key: string = hostname.trim().toLowerCase();
+    const cached: ValidatedHostCacheEntry | undefined =
+      this.validatedHostCache.get(key);
+
+    if (!cached) {
+      return null;
+    }
+
+    if (Date.now() >= cached.expiresAt) {
+      this.validatedHostCache.delete(key);
+      return null;
+    }
+
+    return cached.addresses;
+  }
+
+  private static setCachedValidatedAddresses(
+    hostname: string,
+    addresses: Array<ResolvedAddress>,
+  ): void {
+    const key: string = hostname.trim().toLowerCase();
+
+    if (
+      !this.validatedHostCache.has(key) &&
+      this.validatedHostCache.size >= this.MAX_DNS_CACHE_ENTRIES
+    ) {
+      const oldestKey: string | undefined = this.validatedHostCache.oldestKey();
+
+      if (oldestKey !== undefined) {
+        this.validatedHostCache.delete(oldestKey);
+      }
+    }
+
+    this.validatedHostCache.delete(key);
+    this.validatedHostCache.set(key, {
+      addresses: addresses,
+      expiresAt: Date.now() + this.DNS_VALIDATION_CACHE_TTL_MS,
+    });
+  }
 
   private static resolveConnectionSettings(emailServer: EmailServer): {
     portNumber: number;
@@ -378,51 +525,184 @@ export class TransporterPool {
     emailServer: EmailServer,
     options: { timeout?: number | undefined },
   ): Promise<Transporter<SMTPSentMessageInfo>> {
+    this.evictIdleTransporters();
+
+    const poolKey: string = this.getPoolKey(emailServer, options);
+
+    /*
+     * For OAuth, pool transporters keyed by (poolKey, sha256(accessToken)) so
+     * concurrent/sequential sends during a token's lifetime reuse the
+     * transporter instead of leaking unclosed nodemailer instances per email,
+     * while a rotated token immediately closes and replaces the prior entry.
+     */
+    if (emailServer.authType === SMTPAuthenticationType.OAuth) {
+      return await this.getOrCreateOAuthTransporter(
+        emailServer,
+        options,
+        poolKey,
+      );
+    }
+
+    let pooled: PooledTransporter | undefined = this.pools.get(poolKey);
+
+    if (pooled) {
+      /*
+       * Reusing an existing pooled transporter: skip redundant per-email DNS
+       * lookups within the DNS validation TTL window (60s). Every NEW TCP
+       * socket opened by nodemailer still calls validateMailServerHost directly
+       * inside getSocket (uncached), preserving full DNS-rebinding protection.
+       */
+      if (emailServer.id && emailServer.host) {
+        const cachedAddresses: Array<ResolvedAddress> | null =
+          this.getCachedValidatedAddresses(emailServer.host.hostname);
+
+        if (!cachedAddresses) {
+          const freshAddresses: Array<ResolvedAddress> | null =
+            await this.assertMailServerHostIsAllowed(emailServer);
+
+          if (freshAddresses) {
+            this.setCachedValidatedAddresses(
+              emailServer.host.hostname,
+              freshAddresses,
+            );
+          }
+        }
+      }
+
+      this.touchPoolEntry(poolKey, pooled);
+
+      return pooled.transporter;
+    }
+
     const validatedAddresses: Array<ResolvedAddress> | null =
       await this.assertMailServerHostIsAllowed(emailServer);
 
-    this.evictIdleTransporters();
-
-    /*
-     * For OAuth, we need to create a new transporter each time to get fresh tokens
-     * The access token has a limited lifetime and needs to be refreshed
-     */
-    if (emailServer.authType === SMTPAuthenticationType.OAuth) {
-      return await this.createOAuthTransporter(
-        emailServer,
-        options,
+    if (validatedAddresses && emailServer.host) {
+      this.setCachedValidatedAddresses(
+        emailServer.host.hostname,
         validatedAddresses,
       );
     }
 
-    const key: string = this.getPoolKey(emailServer, options);
+    this.evictLruIfFull();
 
-    let pooled: PooledTransporter | undefined = this.pools.get(key);
-
-    /*
-     * A pool hit ignores the addresses just validated. That is safe because
-     * the hit only hands back sockets already open to an address that was
-     * validated when it was dialed, and the transporter's getSocket validates
-     * again before any new one (see createPinnedSocketProvider). The check
-     * above still refuses the send outright once the host resolves somewhere
-     * it may not go.
-     */
-    if (!pooled) {
-      pooled = {
-        transporter: this.createTransporter(
-          emailServer,
-          options,
-          validatedAddresses,
-        ),
-        lastUsedAt: Date.now(),
-        connectionKey: this.getConnectionKey(emailServer),
-      };
-      this.pools.set(key, pooled);
-    }
-
-    pooled.lastUsedAt = Date.now();
+    pooled = {
+      transporter: this.createTransporter(
+        emailServer,
+        options,
+        validatedAddresses,
+      ),
+      lastUsedAt: Date.now(),
+      connectionKey: this.getConnectionKey(emailServer),
+    };
+    this.pools.set(poolKey, pooled);
 
     return pooled.transporter;
+  }
+
+  private static async getOrCreateOAuthTransporter(
+    emailServer: EmailServer,
+    options: { timeout?: number | undefined },
+    poolKey: string,
+  ): Promise<Transporter<SMTPSentMessageInfo>> {
+    if (
+      !emailServer.clientId ||
+      !emailServer.clientSecret ||
+      !emailServer.tokenUrl ||
+      !emailServer.scope
+    ) {
+      // Fields the tenant left blank in SMTP settings, not a defect.
+      throw new BadDataException(
+        "OAuth configuration is incomplete. Please provide Client ID, Client Secret, Token URL, and Scope.",
+      ).asUserError();
+    }
+
+    if (!emailServer.username) {
+      // Field the tenant left blank in SMTP settings, not a defect.
+      throw new BadDataException(
+        "Username (email address) is required for OAuth authentication.",
+      ).asUserError();
+    }
+
+    const accessToken: string = await SMTPOAuthService.getAccessToken({
+      configId: emailServer.id ? emailServer.id.toString() : undefined,
+      clientId: emailServer.clientId,
+      clientSecret: emailServer.clientSecret,
+      tokenUrl: emailServer.tokenUrl,
+      scope: emailServer.scope,
+      username: emailServer.username, // Required for JWT Bearer (user to impersonate)
+      providerType:
+        emailServer.oauthProviderType || OAuthProviderType.ClientCredentials,
+    });
+
+    const oauthCacheKey: string = createHash("sha256")
+      .update(JSON.stringify([poolKey, accessToken]))
+      .digest("hex");
+
+    const existing: PooledTransporter | undefined =
+      this.pools.get(oauthCacheKey);
+
+    if (existing) {
+      if (emailServer.id && emailServer.host) {
+        const cachedAddresses: Array<ResolvedAddress> | null =
+          this.getCachedValidatedAddresses(emailServer.host.hostname);
+
+        if (!cachedAddresses) {
+          const freshAddresses: Array<ResolvedAddress> | null =
+            await this.assertMailServerHostIsAllowed(emailServer);
+
+          if (freshAddresses) {
+            this.setCachedValidatedAddresses(
+              emailServer.host.hostname,
+              freshAddresses,
+            );
+          }
+        }
+      }
+
+      this.touchPoolEntry(oauthCacheKey, existing);
+      return existing.transporter;
+    }
+
+    const validatedAddresses: Array<ResolvedAddress> | null =
+      await this.assertMailServerHostIsAllowed(emailServer);
+
+    if (validatedAddresses && emailServer.host) {
+      this.setCachedValidatedAddresses(
+        emailServer.host.hostname,
+        validatedAddresses,
+      );
+    }
+
+    // Close any superseded OAuth transporter for this same config before creating the new one.
+    for (const [entryKey, entry] of this.pools) {
+      if (
+        entry.oauthPoolKey === poolKey &&
+        (this.semaphore.get(entry.connectionKey) || 0) === 0
+      ) {
+        this.pools.delete(entryKey);
+        entry.transporter.close();
+      }
+    }
+
+    this.evictLruIfFull();
+
+    const transporter: Transporter<SMTPSentMessageInfo> =
+      this.createOAuthTransporterWithToken(
+        emailServer,
+        options,
+        validatedAddresses,
+        accessToken,
+      );
+
+    this.pools.set(oauthCacheKey, {
+      transporter: transporter,
+      lastUsedAt: Date.now(),
+      connectionKey: this.getConnectionKey(emailServer),
+      oauthPoolKey: poolKey,
+    });
+
+    return transporter;
   }
 
   /*
@@ -452,11 +732,12 @@ export class TransporterPool {
     };
   }
 
-  private static async createOAuthTransporter(
+  private static createOAuthTransporterWithToken(
     emailServer: EmailServer,
     options: { timeout?: number | undefined },
     validatedAddresses: Array<ResolvedAddress> | null,
-  ): Promise<Transporter<SMTPSentMessageInfo>> {
+    accessToken: string,
+  ): Transporter<SMTPSentMessageInfo> {
     const { portNumber, wantsSecureConnection, secureConnection, requireTLS } =
       this.resolveConnectionSettings(emailServer);
 
@@ -467,40 +748,6 @@ export class TransporterPool {
         rejectUnauthorized: false,
       };
     }
-
-    if (
-      !emailServer.clientId ||
-      !emailServer.clientSecret ||
-      !emailServer.tokenUrl ||
-      !emailServer.scope
-    ) {
-      // Fields the tenant left blank in SMTP settings, not a defect.
-      throw new BadDataException(
-        "OAuth configuration is incomplete. Please provide Client ID, Client Secret, Token URL, and Scope.",
-      ).asUserError();
-    }
-
-    if (!emailServer.username) {
-      // Field the tenant left blank in SMTP settings, not a defect.
-      throw new BadDataException(
-        "Username (email address) is required for OAuth authentication.",
-      ).asUserError();
-    }
-
-    /*
-     * Get the access token using the generic OAuth service
-     * Provider type determines which grant flow to use (Client Credentials vs JWT Bearer)
-     */
-    const accessToken: string = await SMTPOAuthService.getAccessToken({
-      configId: emailServer.id ? emailServer.id.toString() : undefined,
-      clientId: emailServer.clientId,
-      clientSecret: emailServer.clientSecret,
-      tokenUrl: emailServer.tokenUrl,
-      scope: emailServer.scope,
-      username: emailServer.username, // Required for JWT Bearer (user to impersonate)
-      providerType:
-        emailServer.oauthProviderType || OAuthProviderType.ClientCredentials,
-    });
 
     logger.debug("Creating OAuth transporter for SMTP");
     logger.debug(`OAuth token obtained for user: ${emailServer.username}`);
@@ -581,18 +828,39 @@ export class TransporterPool {
     emailServer: EmailServer,
   ): Promise<void> {
     const key: string = this.getConnectionKey(emailServer);
+    const active: number = this.semaphore.get(key) || 0;
 
-    while ((this.semaphore.get(key) || 0) >= this.MAX_CONCURRENT_CONNECTIONS) {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(resolve, 100);
-      });
+    if (active < this.MAX_CONCURRENT_CONNECTIONS) {
+      this.semaphore.set(key, active + 1);
+      return;
     }
 
-    this.semaphore.set(key, (this.semaphore.get(key) || 0) + 1);
+    // Event-driven FIFO queue: wakes immediately on releaseConnection with zero 100ms polling.
+    await new Promise<void>((resolve: () => void) => {
+      const queue: Array<() => void> = this.semaphoreWaiters.get(key) || [];
+      queue.push(resolve);
+      this.semaphoreWaiters.set(key, queue);
+    });
   }
 
   public static releaseConnection(emailServer: EmailServer): void {
     const key: string = this.getConnectionKey(emailServer);
+    const queue: Array<() => void> | undefined = this.semaphoreWaiters.get(key);
+
+    if (queue && queue.length > 0) {
+      const nextWaiter: (() => void) | undefined = queue.shift();
+
+      if (queue.length === 0) {
+        this.semaphoreWaiters.delete(key);
+      }
+
+      if (nextWaiter) {
+        // Transfer the active semaphore slot directly to the next queued waiter.
+        nextWaiter();
+        return;
+      }
+    }
+
     const next: number = Math.max(0, (this.semaphore.get(key) || 0) - 1);
 
     /*
@@ -633,6 +901,8 @@ export class TransporterPool {
     await Promise.all(closePromises);
     this.pools.clear();
     this.semaphore.clear();
+    this.semaphoreWaiters.clear();
+    this.validatedHostCache.clear();
   }
 }
 
@@ -642,9 +912,9 @@ export default class MailService {
      * SMTP_TRANSPORT_TYPE is optional. Absent → 'SMTP' (back-compat: existing
      * callers that don't send this key get identical behavior to before).
      */
-    const transportType: MailTransportType =
-      (obj["SMTP_TRANSPORT_TYPE"] as MailTransportType) ||
-      MailTransportType.SMTP;
+    const transportType: MailTransportType = toMailTransportType(
+      obj["SMTP_TRANSPORT_TYPE"],
+    );
 
     /*
      * Every branch below reports a field the operator did not fill in (or
@@ -671,15 +941,18 @@ export default class MailService {
     }
 
     /*
-     * Host/port/username are SMTP-only. Microsoft Graph posts to graph.microsoft.com
+     * A provider with an HTTP API of its own needs its own key alone: no
+     * host, port, sign-in or OAuth app.
+     */
+    if (isApiKeyMailTransport(transportType)) {
+      return this.isApiProviderConfigValid(obj, transportType);
+    }
+
+    /*
+     * Host/port are SMTP-only. Microsoft Graph posts to graph.microsoft.com
      * directly and uses OAuth credentials, not SMTP AUTH.
      */
     if (transportType === MailTransportType.SMTP) {
-      if (!obj["SMTP_USERNAME"]) {
-        logger.error("SMTP_USERNAME env var not found", EXTERNAL_FAULT);
-        return false;
-      }
-
       if (!obj["SMTP_PORT"]) {
         logger.error("SMTP_PORT env var not found", EXTERNAL_FAULT);
         return false;
@@ -716,6 +989,21 @@ export default class MailService {
         ? SMTPAuthenticationType.OAuth
         : (obj["SMTP_AUTH_TYPE"] as SMTPAuthenticationType) ||
           SMTPAuthenticationType.UsernamePassword;
+
+    /*
+     * The username is who an SMTP server is signed in to as: with a
+     * password, or the mailbox OAuth signs in as. A relay that needs no
+     * sign-in has none - ProjectSmtpConfigService.toEmailServer hands it on
+     * without one - and Microsoft Graph sends as the From Email (#7833).
+     */
+    if (
+      transportType === MailTransportType.SMTP &&
+      authType !== SMTPAuthenticationType.None &&
+      !obj["SMTP_USERNAME"]
+    ) {
+      logger.error("SMTP_USERNAME env var not found", EXTERNAL_FAULT);
+      return false;
+    }
 
     if (authType === SMTPAuthenticationType.UsernamePassword) {
       if (!obj["SMTP_PASSWORD"]) {
@@ -756,15 +1044,122 @@ export default class MailService {
     return true;
   }
 
+  /*
+   * The keys each HTTP API provider is sent with, as
+   * Common/Server/Services/MailService writes them: an AWS access key and
+   * Region for Amazon SES, an API key for the others, and Mailgun's sending
+   * domain. Each refusal is stamped external, as above: it names a field the
+   * tenant left blank.
+   */
+  private static isApiProviderConfigValid(
+    obj: JSONObject,
+    transportType: MailTransportType,
+  ): boolean {
+    if (transportType === MailTransportType.AmazonSES) {
+      /*
+       * A project's config signs in with an access key, or with an IAM role
+       * in its own AWS account (#7378): the role's ARN, with the config and
+       * its project - the external id is derived from that project alone.
+       */
+      const signsInWithRole: boolean = Boolean(obj["SMTP_AWS_ROLE_ARN"]);
+
+      for (const key of signsInWithRole
+        ? [
+            "SMTP_AWS_ROLE_ARN",
+            "SMTP_AWS_ROLE_PROJECT_ID",
+            "SMTP_ID",
+            "SMTP_AWS_REGION",
+          ]
+        : [
+            "SMTP_AWS_ACCESS_KEY_ID",
+            "SMTP_AWS_SECRET_ACCESS_KEY",
+            "SMTP_AWS_REGION",
+          ]) {
+        if (!obj[key]) {
+          logger.error(`${key} not found for Amazon SES`, EXTERNAL_FAULT);
+          return false;
+        }
+      }
+
+      if (!isAwsRegion(String(obj["SMTP_AWS_REGION"]))) {
+        logger.error(
+          "SMTP_AWS_REGION is not an AWS Region code such as us-east-1",
+          EXTERNAL_FAULT,
+        );
+        return false;
+      }
+
+      return true;
+    }
+
+    if (!obj["SMTP_API_KEY"]) {
+      logger.error(
+        `SMTP_API_KEY not found for ${transportType}`,
+        EXTERNAL_FAULT,
+      );
+      return false;
+    }
+
+    if (
+      transportType === MailTransportType.Mailgun &&
+      !isMailgunDomain(obj["SMTP_MAILGUN_DOMAIN"])
+    ) {
+      logger.error(
+        "SMTP_MAILGUN_DOMAIN not found, or not a domain, for Mailgun",
+        EXTERNAL_FAULT,
+      );
+      return false;
+    }
+
+    return true;
+  }
+
   public static getEmailServer(obj: JSONObject): EmailServer {
     if (!this.isSMTPConfigValid(obj)) {
       // isSMTPConfigValid has already logged which field is wrong.
       throw new BadDataException("SMTP Config is not valid").asUserError();
     }
 
-    const transportType: MailTransportType =
-      (obj["SMTP_TRANSPORT_TYPE"] as MailTransportType) ||
-      MailTransportType.SMTP;
+    const transportType: MailTransportType = toMailTransportType(
+      obj["SMTP_TRANSPORT_TYPE"],
+    );
+
+    // An HTTP API provider is sent with its own key, and nothing else.
+    if (isApiKeyMailTransport(transportType)) {
+      return {
+        id:
+          obj && obj["SMTP_ID"]
+            ? new ObjectID(obj["SMTP_ID"].toString())
+            : undefined,
+        transportType: transportType,
+        username: undefined,
+        password: undefined,
+        fromEmail: new Email(obj["SMTP_EMAIL"]?.toString() as string),
+        fromName: obj["SMTP_FROM_NAME"]?.toString() as string,
+        apiKey: obj["SMTP_API_KEY"]?.toString() || undefined,
+        awsAccessKeyId: obj["SMTP_AWS_ACCESS_KEY_ID"]?.toString() || undefined,
+        awsSecretAccessKey:
+          obj["SMTP_AWS_SECRET_ACCESS_KEY"]?.toString() || undefined,
+        awsRegion:
+          obj["SMTP_AWS_REGION"]?.toString().trim().toLowerCase() || undefined,
+        // A project's Amazon SES role: read for Amazon SES alone.
+        awsRoleArn:
+          transportType === MailTransportType.AmazonSES
+            ? obj["SMTP_AWS_ROLE_ARN"]?.toString().trim() || undefined
+            : undefined,
+        awsRoleProjectId:
+          transportType === MailTransportType.AmazonSES
+            ? obj["SMTP_AWS_ROLE_PROJECT_ID"]?.toString().trim() || undefined
+            : undefined,
+        mailgunDomain:
+          obj["SMTP_MAILGUN_DOMAIN"]?.toString().trim().toLowerCase() ||
+          undefined,
+        mailgunRegion:
+          transportType === MailTransportType.Mailgun
+            ? toMailgunRegion(obj["SMTP_MAILGUN_REGION"])
+            : undefined,
+      };
+    }
 
     const authType: SMTPAuthenticationType =
       transportType === MailTransportType.MicrosoftGraph
@@ -802,6 +1197,35 @@ export default class MailService {
     };
   }
 
+  /*
+   * The transport an Email Server Type sends through when it is a provider
+   * with an HTTP API of its own: Amazon SES, Mailgun, Postmark or Resend.
+   * Null for Custom SMTP and SendGrid, which have paths of their own, and
+   * for anything that is not an Email Server Type.
+   */
+  public static getGlobalProviderTransport(
+    emailServerType: unknown,
+  ): MailTransportType | null {
+    if (typeof emailServerType !== "string" || !emailServerType) {
+      return null;
+    }
+
+    const providers: Array<[EmailServerType, MailTransportType]> = [
+      [EmailServerType.AmazonSES, MailTransportType.AmazonSES],
+      [EmailServerType.Mailgun, MailTransportType.Mailgun],
+      [EmailServerType.Postmark, MailTransportType.Postmark],
+      [EmailServerType.Resend, MailTransportType.Resend],
+    ];
+
+    for (const [serverType, transport] of providers) {
+      if (serverType && serverType === emailServerType) {
+        return transport;
+      }
+    }
+
+    return null;
+  }
+
   public static async getGlobalFromEmail(): Promise<Email> {
     const emailServer: EmailServer | null = await this.getGlobalSmtpSettings();
 
@@ -817,20 +1241,53 @@ export default class MailService {
     return await getGlobalSMTPConfig();
   }
 
+  /*
+   * The server's own mail server or provider, as its settings name it - or,
+   * while they are missing or left incomplete, the refusal everyone reads
+   * (SERVER_EMAIL_NOT_SET_UP_MESSAGE): the project owner in the Email Log,
+   * whoever waits on the on-call log, and the caller. What exactly is
+   * missing goes to the server's log, and to its admin in the Admin
+   * Dashboard (ServerChannelSetup).
+   */
+  private static async getServerEmailServer(
+    read: () => Promise<EmailServer | null>,
+  ): Promise<EmailServer> {
+    let emailServer: EmailServer | null = null;
+
+    try {
+      emailServer = await read();
+    } catch (err) {
+      // A setting left blank. Anything else - the database - is not that.
+      if (!(err instanceof BadDataException)) {
+        throw err;
+      }
+
+      logger.warn(
+        `This server's email settings are incomplete: ${(err as Error)?.message || err}`,
+      );
+    }
+
+    if (!emailServer) {
+      throw new BadDataException(SERVER_EMAIL_NOT_SET_UP_MESSAGE).asUserError();
+    }
+
+    return emailServer;
+  }
+
+  /*
+   * Written only while the page's timeline entry still says Sending
+   * (OnCallNotificationStatus): the person may have acknowledged the page,
+   * or escalated it, meanwhile - from another of its messages.
+   */
   private static async updateUserNotificationLogTimelineAsSent(
     timelineId: ObjectID,
     statusMessage: string,
   ): Promise<void> {
     if (timelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        data: {
-          status: UserNotificationStatus.Sent,
-          statusMessage: statusMessage,
-        },
-        id: timelineId,
-        props: {
-          isRoot: true,
-        },
+      await recordSendResult({
+        userOnCallLogTimelineId: timelineId,
+        isSent: true,
+        statusMessage: statusMessage,
       });
     }
   }
@@ -926,6 +1383,44 @@ export default class MailService {
   }
 
   /*
+   * Where render() reads the server's own support address (#10941, Admin
+   * Dashboard > Settings > Help and Support > Support Email), for an
+   * account email to name it: set by the notification service when it
+   * starts (Notification/Index.ts), for the same reason as the logos'
+   * reader. Unset, or answering null, an email says what it always did.
+   */
+  private static serverSupportEmailReader: ServerSupportEmailReader | null =
+    null;
+
+  public static nameServerSupportAddressWith(
+    reader: ServerSupportEmailReader | null,
+  ): void {
+    this.serverSupportEmailReader = reader;
+  }
+
+  /*
+   * The server's own support address, on a self-hosted server that set one:
+   * never read on OneUptime Cloud, whose emails name OneUptime's support.
+   * An email is never held up by it: a read that fails names no address,
+   * and the email says what it always did.
+   */
+  private static async readServerSupportEmail(): Promise<string | null> {
+    if (!this.serverSupportEmailReader || !isCurrentServerSelfHosted()) {
+      return null;
+    }
+
+    try {
+      return (await this.serverSupportEmailReader()) || null;
+    } catch (err) {
+      logger.warn(
+        "Could not read this server's own support address; the email names its admin instead.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  }
+
+  /*
    * The logo an image's address shows, as the email carries it inside
    * itself: the installation's own (EmailBranding), or a status page's -
    * or null, and the image keeps its address.
@@ -933,7 +1428,8 @@ export default class MailService {
   private static async readCarriedLogo(
     address: string,
   ): Promise<CarriedLogo | null> {
-    const productLogo: CarriedLogo | null = getCarriedProductLogo(address);
+    const productLogo: CarriedLogo | null =
+      await getCarriedProductLogo(address);
 
     if (productLogo) {
       return productLogo;
@@ -979,6 +1475,20 @@ export default class MailService {
     }
 
     Object.assign(vars, brandVariables);
+
+    /*
+     * Whether this is a self-hosted server, whose people ask its admin for
+     * help, not OneUptime's support (EmailServerKind.ts, #8190). Reserved
+     * like the brand's.
+     */
+    for (const name of SERVER_KIND_VARIABLE_NAMES) {
+      delete vars[name];
+    }
+
+    Object.assign(
+      vars,
+      getCurrentEmailServerKindVariables(await this.readServerSupportEmail()),
+    );
 
     /*
      * The language the email's own words are in, and the way it reads
@@ -1044,20 +1554,57 @@ export default class MailService {
     const inlineImages: Array<EmailInlineImage> = options.inlineImages || [];
 
     /*
-     * Dispatch on transport type. HTTP-API transports (Microsoft Graph today,
-     * Gmail/SES tomorrow) bypass nodemailer and the SMTP connection pool — they
-     * are stateless HTTP and have their own auth/retry concerns.
+     * Dispatch on transport type. HTTP-API transports (Microsoft Graph,
+     * Amazon SES, SendGrid, Mailgun, Postmark, Resend) bypass nodemailer and
+     * the SMTP connection pool — they are stateless HTTPS, and each provider
+     * owns its retries (honouring the provider's Retry-After), its deadline
+     * (the caller's timeout, for every try together) and a gate of the
+     * config's own (HttpMailApi). No second retry loop is wrapped around
+     * them here: it would multiply attempts and ignore Retry-After.
      */
-    if (
-      options.emailServer.transportType === MailTransportType.MicrosoftGraph
-    ) {
-      await this.transportViaMicrosoftGraph(
-        mail,
-        options.emailServer,
-        options.timeout,
-        inlineImages,
-      );
-      return;
+    switch (toMailTransportType(options.emailServer.transportType)) {
+      case MailTransportType.MicrosoftGraph:
+        await this.transportViaMicrosoftGraph(
+          mail,
+          options.emailServer,
+          options.timeout,
+          inlineImages,
+        );
+        return;
+      case MailTransportType.AmazonSES:
+        await new AmazonSesMailProvider().send(mail, options.emailServer, {
+          timeoutMs: options.timeout,
+          inlineImages: inlineImages,
+        });
+        return;
+      case MailTransportType.Mailgun:
+        await new MailgunMailProvider().send(mail, options.emailServer, {
+          timeoutMs: options.timeout,
+          inlineImages: inlineImages,
+        });
+        return;
+      case MailTransportType.Postmark:
+        await new PostmarkMailProvider().send(mail, options.emailServer, {
+          timeoutMs: options.timeout,
+          inlineImages: inlineImages,
+        });
+        return;
+      case MailTransportType.Resend:
+        await new ResendMailProvider().send(mail, options.emailServer, {
+          timeoutMs: options.timeout,
+          inlineImages: inlineImages,
+        });
+        return;
+      case MailTransportType.SendGrid:
+        await this.transportViaProjectSendGrid(
+          mail,
+          options.emailServer,
+          options.timeout,
+          inlineImages,
+        );
+        return;
+      default:
+        break;
     }
 
     const mailer: Transporter<SMTPSentMessageInfo> = await this.createMailer(
@@ -1077,6 +1624,14 @@ export default class MailService {
      */
     const text: string = EmailPlainText.fromHtml(mail.body);
 
+    /*
+     * Who is copied and where a reply goes (Give Feedback, #8893), as every
+     * transport reads them (EmailRecipients). nodemailer sends to the Cc
+     * addresses too, and writes both headers.
+     */
+    const ccAddresses: Array<string> = getCcAddresses(mail);
+    const replyToAddress: string | null = getReplyToAddress(mail);
+
     // Acquire connection slot to prevent overwhelming the server
     await TransporterPool.acquireConnection(options.emailServer);
 
@@ -1087,15 +1642,24 @@ export default class MailService {
             await mailer.sendMail({
               from: `${options.emailServer.fromName.toString()} <${options.emailServer.fromEmail.toString()}>`,
               to: mail.toEmail.toString(),
+              ...(ccAddresses.length > 0 ? { cc: ccAddresses } : {}),
+              ...(replyToAddress ? { replyTo: replyToAddress } : {}),
               subject: mail.subject,
               text: text,
               html: mail.body,
               /*
                * An attachment with a cid is "related" to the HTML: nodemailer
-               * sends both in one multipart/related part.
+               * sends both in one multipart/related part. The files the email
+               * carries (a cost report's CSV, FileAttachments) have none, and
+               * go as attachments of their own.
                */
-              ...(inlineImages.length > 0
-                ? { attachments: InlineImageAttachments.forSmtp(inlineImages) }
+              ...(inlineImages.length > 0 || FileAttachments.of(mail).length > 0
+                ? {
+                    attachments: [
+                      ...InlineImageAttachments.forSmtp(inlineImages),
+                      ...FileAttachments.forSmtp(FileAttachments.of(mail)),
+                    ],
+                  }
                 : {}),
             });
 
@@ -1148,6 +1712,35 @@ export default class MailService {
       // Always release the connection slot
       TransporterPool.releaseConnection(options.emailServer);
     }
+  }
+
+  /*
+   * A project's SendGrid config: its own client, never the shared one the
+   * server's own SendGrid settings use (SendGridMailProvider).
+   */
+  private static async transportViaProjectSendGrid(
+    mail: EmailMessage,
+    emailServer: EmailServer,
+    timeout: number | undefined,
+    inlineImages: Array<EmailInlineImage>,
+  ): Promise<void> {
+    if (!emailServer.apiKey) {
+      throw new BadDataException("SendGrid needs an API Key.").asUserError();
+    }
+
+    await new SendGridMailProvider().sendWithOwnClient(
+      mail,
+      {
+        apiKey: emailServer.apiKey,
+        fromEmail: emailServer.fromEmail,
+        fromName: emailServer.fromName,
+      },
+      {
+        timeoutMs: timeout,
+        inlineImages: inlineImages,
+        configId: emailServer.id?.toString(),
+      },
+    );
   }
 
   private static async transportViaMicrosoftGraph(
@@ -1256,6 +1849,7 @@ export default class MailService {
         );
   }
 
+  @CaptureSpan()
   public static async send(
     mail: EmailMessage,
     options?:
@@ -1280,43 +1874,34 @@ export default class MailService {
         }
       | undefined,
   ): Promise<void> {
-    const startNs: bigint = process.hrtime.bigint();
-    let outcome: "success" | "failure" = "success";
+    // How it went, for the platform's operator (NotificationDeliveryMetrics).
+    await NotificationDeliveryMetrics.measureDispatch(
+      {
+        channel: NotificationDeliveryChannel.Email,
+        isOnCallPage: Boolean(options?.userOnCallLogTimelineId),
+      },
+      async (dispatch: NotificationDispatch): Promise<void> => {
+        /*
+         * One message goes to one mailbox. An address read back from a row
+         * stored before every address was held to one mailbox can still hold a
+         * list or a display name (Email keeps such a value readable but marks
+         * it); it is refused here rather than handed to a transport, which
+         * would deliver to every address in it.
+         */
+        if (!Email.isValid(mail.toEmail.toString())) {
+          throw new BadDataException(
+            `Email ${mail.toEmail.toString()} is not in valid format.`,
+          );
+        }
 
-    try {
-      /*
-       * One message goes to one mailbox. An address read back from a row
-       * stored before every address was held to one mailbox can still hold a
-       * list or a display name (Email keeps such a value readable but marks
-       * it); it is refused here rather than handed to a transport, which
-       * would deliver to every address in it.
-       */
-      if (!Email.isValid(mail.toEmail.toString())) {
-        throw new BadDataException(
-          `Email ${mail.toEmail.toString()} is not in valid format.`,
-        );
-      }
-
-      await this.sendInternal(mail, options);
-    } catch (err) {
-      outcome = "failure";
-      throw err;
-    } finally {
-      const elapsedNs: bigint = process.hrtime.bigint() - startNs;
-      const durationMs: number = Number(elapsedNs) / 1e6;
-      const attributes: Record<string, string> = {
-        "notification.channel": "email",
-        outcome,
-      };
-
-      AppMetrics.getNotificationCounter().add(1, attributes);
-      AppMetrics.getNotificationDuration().record(durationMs, attributes);
-    }
+        await this.sendInternal(mail, options, dispatch);
+      },
+    );
   }
 
   private static async sendInternal(
     mail: EmailMessage,
-    options?:
+    options:
       | {
           projectId?: ObjectID | undefined;
           emailServer?: EmailServer | undefined;
@@ -1337,8 +1922,60 @@ export default class MailService {
           teamId?: ObjectID | undefined;
         }
       | undefined,
+    dispatch: NotificationDispatch,
   ): Promise<void> {
     let emailLog: EmailLog | undefined = undefined;
+
+    /*
+     * A mail server the caller handed over is a project's own (its SMTP
+     * config, a status page's); the server's own settings are filled in
+     * below when there is none.
+     */
+    const providerConfig: NotificationProviderConfig = options?.emailServer
+      ? NotificationProviderConfig.Project
+      : NotificationProviderConfig.Global;
+
+    /*
+     * Set once the email is handed to a mail server or provider: a failure
+     * after this is the mail service's, before it the settings' or
+     * OneUptime's own (rendering the template).
+     */
+    let hasReachedMailService: boolean = false;
+
+    /*
+     * The address it is sent from, once known: what tells an Amazon SES
+     * "not verified" about the sender apart from one about the recipient
+     * (EmailSendFailure).
+     */
+    let sentFrom: string | undefined = undefined;
+
+    /*
+     * The server's own email log (#6878): every email through the server's
+     * own settings that belongs to no project, and every one of a project's
+     * those settings failed to send - who to, its subject or template, and
+     * how it went. Never the message (ServerEmailLogRecorder). The subject
+     * is the one sent, once it is rendered.
+     */
+    const projectIdForServerEmailLog: ObjectID | undefined = options?.projectId;
+    let subjectForServerEmailLog: string = mail.subject;
+
+    const recordInServerEmailLog: (
+      isSent: boolean,
+      statusMessage: string,
+    ) => Promise<void> = async (
+      isSent: boolean,
+      statusMessage: string,
+    ): Promise<void> => {
+      await ServerEmailLogRecorder.record({
+        isServerSettings: providerConfig === NotificationProviderConfig.Global,
+        toEmail: mail.toEmail,
+        subject: subjectForServerEmailLog,
+        templateType: mail.templateType,
+        projectId: projectIdForServerEmailLog,
+        isSent: isSent,
+        statusMessage: statusMessage,
+      });
+    };
 
     if (options && options.projectId) {
       emailLog = new EmailLog();
@@ -1351,10 +1988,29 @@ export default class MailService {
        * readable by project members who may not touch subscribers, so it
        * keeps the link with its token redacted (see
        * StatusPageSubscriberUnsubscribe.redactCredentials).
+       *
+       * And the subject the sender gave for the log, when it gave one
+       * (EmailEnvelope.projectLogSubject): an invitation written in the
+       * invitee's own language is logged in the inviter's, so the log does
+       * not say which addresses had an account, nor what they read (#9897).
+       * The server's own email log keeps the subject sent.
        */
       emailLog.subject = StatusPageSubscriberUnsubscribe.redactCredentials(
-        mail.subject,
+        MailService.getProjectLogSubject(mail),
       );
+
+      /*
+       * Which of OneUptime's emails it was, as the server's email log keeps
+       * it (ServerEmailLogWriter): the Users list finds a person's
+       * invitation emails by it, to say when the latest was not sent
+       * (#9511).
+       */
+      if (mail.templateType) {
+        emailLog.templateType = mail.templateType.slice(
+          0,
+          ColumnLength.ShortText,
+        );
+      }
 
       if (options.emailServer?.id) {
         emailLog.projectSmtpConfigId = options.emailServer?.id;
@@ -1435,8 +2091,9 @@ export default class MailService {
       /*
        * A logo an operator uploaded - the installation's own, a status
        * page's - that the email shows by its address goes inside the email
-       * in its place, when every mail client can draw it and it is small
-       * enough (EmailCarriedLogos); any other stays its address.
+       * in its place (EmailCarriedLogos), made into an image every mail
+       * client draws, sized for the header, when it is not one already
+       * (EmailLogoImage); a logo that cannot be made stays its address.
        */
       const carried: EmailWithCarriedLogos = await EmailCarriedLogos.carry(
         rendered.body,
@@ -1474,84 +2131,38 @@ export default class MailService {
           )
         : attached.html;
       mail.subject = rendered.subject;
+      subjectForServerEmailLog = rendered.subject;
 
       if (
         (!options || !options.emailServer) &&
         emailServerType === EmailServerType.Sendgrid
       ) {
+        dispatch.setProvider(
+          NotificationDeliveryProvider.SendGrid,
+          NotificationProviderConfig.Global,
+        );
+
         const sendgridConfig: SendGridConfig | null = await getSendgridConfig();
 
-        if (!sendgridConfig) {
-          if (emailLog) {
-            emailLog.status = MailStatus.Error;
-            emailLog.statusMessage =
-              "Email is configured to use Sendgrid, but Sendgrid Settings is not configured.";
-
-            await EmailLogService.create({
-              data: emailLog,
-              props: {
-                isRoot: true,
-              },
-            });
-          }
-
-          throw new BadDataException("Sendgrid Config not found").asUserError();
-        }
-
-        if (!sendgridConfig.apiKey) {
-          if (emailLog) {
-            emailLog.status = MailStatus.Error;
-            emailLog.statusMessage =
-              "Email is configured to use Sendgrid, but Sendgrid API key is not configured.";
-
-            await EmailLogService.create({
-              data: emailLog,
-              props: {
-                isRoot: true,
-              },
-            });
-          }
+        /*
+         * SendGrid picked, and its key, sender or name left blank: nothing
+         * can go out. The Email Log row a project's owners read, the on-call
+         * log and the error all say so in their words (catch, below) - the
+         * server's admin reads what is missing in the Admin Dashboard
+         * (ServerChannelSetup).
+         */
+        if (
+          !sendgridConfig ||
+          !sendgridConfig.apiKey ||
+          !sendgridConfig.fromEmail ||
+          !sendgridConfig.fromName
+        ) {
+          logger.warn(
+            "Email is set to go out through SendGrid, but its API key, From Email or From Name is not set in the Admin Dashboard.",
+          );
 
           throw new BadDataException(
-            "Sendgrid API key not configured",
-          ).asUserError();
-        }
-
-        if (!sendgridConfig.fromEmail) {
-          if (emailLog) {
-            emailLog.status = MailStatus.Error;
-            emailLog.statusMessage =
-              "Email is configured to use Sendgrid, but Sendgrid From Email is not configured.";
-
-            await EmailLogService.create({
-              data: emailLog,
-              props: {
-                isRoot: true,
-              },
-            });
-          }
-
-          throw new BadDataException(
-            "Sendgrid From Email not configured",
-          ).asUserError();
-        }
-
-        if (!sendgridConfig.fromName) {
-          if (emailLog) {
-            emailLog.status = MailStatus.Error;
-            emailLog.statusMessage =
-              "Email is configured to use Sendgrid, but Sendgrid From Name is not configured.";
-
-            await EmailLogService.create({
-              data: emailLog,
-              props: {
-                isRoot: true,
-              },
-            });
-          }
-
-          throw new BadDataException(
-            "Sendgrid From Name not configured",
+            SERVER_EMAIL_NOT_SET_UP_MESSAGE,
           ).asUserError();
         }
 
@@ -1559,7 +2170,11 @@ export default class MailService {
           emailLog.fromEmail = sendgridConfig.fromEmail;
         }
 
+        sentFrom = sendgridConfig.fromEmail.toString();
+
         const config: SendGridConfig = sendgridConfig;
+
+        hasReachedMailService = true;
 
         const imagesRefused: Error | null = await this.sendEvenWithoutImages({
           mail: mail,
@@ -1576,6 +2191,19 @@ export default class MailService {
           },
         });
 
+        dispatch.markSucceeded();
+
+        // The server's own email went out (ServerSendingStatus).
+        await ServerSendingOutcomes.recordSucceeded(
+          ServerSendingChannel.Email,
+          mail.toEmail.toString(),
+        );
+
+        await recordInServerEmailLog(
+          true,
+          this.getSentStatusMessage(imagesRefused),
+        );
+
         await this.recordSent({
           emailLog: emailLog,
           userOnCallLogTimelineId: options?.userOnCallLogTimelineId,
@@ -1583,6 +2211,26 @@ export default class MailService {
         });
 
         return;
+      }
+
+      /*
+       * The server's own settings for a provider with an HTTP API of its own
+       * (Email Server Type: Amazon SES, Mailgun, Postmark or Resend): sent as
+       * a project's config of that provider is, below. Settings left
+       * incomplete refuse the email with the field to fill in, and its
+       * Email Log row says so.
+       */
+      const globalProviderTransport: MailTransportType | null =
+        this.getGlobalProviderTransport(emailServerType);
+
+      if ((!options || !options.emailServer) && globalProviderTransport) {
+        if (!options) {
+          options = {};
+        }
+
+        options.emailServer = await this.getServerEmailServer(async () => {
+          return await getGlobalEmailProviderServer(globalProviderTransport);
+        });
       }
 
       if (
@@ -1593,35 +2241,18 @@ export default class MailService {
           options = {};
         }
 
-        const globalEmailServer: EmailServer | null =
-          await this.getGlobalSmtpSettings();
-
-        if (!globalEmailServer) {
-          if (emailLog) {
-            emailLog.status = MailStatus.Error;
-            emailLog.statusMessage =
-              "Email is configured to use SMTP, but SMTP settings are not configured.";
-
-            await EmailLogService.create({
-              data: emailLog,
-              props: {
-                isRoot: true,
-              },
-            });
-          }
-
-          /*
-           * The tenant picked SMTP as their email provider and then never
-           * filled the settings in. The EmailLog row above already tells them
-           * so; the outer catch re-logs this exception, and the authoritative
-           * tag is what keeps that log line out of the Issues list.
-           */
-          throw new BadDataException(
-            "Global SMTP Config not found",
-          ).asUserError();
-        }
-
-        options.emailServer = globalEmailServer;
+        /*
+         * The server's Custom SMTP settings, which nobody may have filled in
+         * yet: a fresh self-hosted server has no mail server. The catch
+         * below writes the Email Log row in a project owner's words, and the
+         * authoritative tag on the error keeps its log line out of the
+         * Issues list.
+         */
+        options.emailServer = await this.getServerEmailServer(
+          async (): Promise<EmailServer | null> => {
+            return await this.getGlobalSmtpSettings();
+          },
+        );
       }
 
       if (options && options.emailServer && emailLog) {
@@ -1633,15 +2264,31 @@ export default class MailService {
       }
 
       const emailServer: EmailServer = options.emailServer;
+
+      sentFrom = emailServer.fromEmail?.toString();
       const projectId: ObjectID | undefined = options.projectId;
       const timeout: number | undefined = options.timeout;
+
+      dispatch.setProvider(
+        NotificationDeliveryMetrics.getMailProvider(
+          toMailTransportType(emailServer.transportType),
+        ),
+        providerConfig,
+      );
+
+      hasReachedMailService = true;
 
       const imagesRefused: Error | null = await this.sendEvenWithoutImages({
         mail: mail,
         envelope: envelope,
         inlineImages: inlineImages,
+        /*
+         * An SMTP server's limits are the tenant's; what an HTTP API refuses
+         * of the attachments OneUptime writes is OneUptime's to fix.
+         */
         isServiceExternal:
-          emailServer.transportType !== MailTransportType.MicrosoftGraph,
+          toMailTransportType(emailServer.transportType) ===
+          MailTransportType.SMTP,
         send: async (
           message: EmailMessage,
           images: Array<EmailInlineImage>,
@@ -1654,6 +2301,21 @@ export default class MailService {
           });
         },
       });
+
+      dispatch.markSucceeded();
+
+      // The server's own email went out (ServerSendingStatus).
+      if (providerConfig === NotificationProviderConfig.Global) {
+        await ServerSendingOutcomes.recordSucceeded(
+          ServerSendingChannel.Email,
+          mail.toEmail.toString(),
+        );
+      }
+
+      await recordInServerEmailLog(
+        true,
+        this.getSentStatusMessage(imagesRefused),
+      );
 
       await this.recordSent({
         emailLog: emailLog,
@@ -1680,19 +2342,51 @@ export default class MailService {
        */
       const statusMessage: string = toEmailStatusMessage(message);
 
+      /*
+       * The server's own mail server or provider refused it, or was not
+       * reached: the server's email is failing (ServerSendingStatus), and
+       * its admin is told. Never for a project's own mail server, whose
+       * failures are the project's, nor for an email that never got that
+       * far - settings left blank are "not set up", read from the settings.
+       */
+      if (
+        hasReachedMailService &&
+        providerConfig === NotificationProviderConfig.Global
+      ) {
+        /*
+         * Whose problem it is (#9217): one recipient's - an address that
+         * does not exist, one an Amazon SES sandbox has not verified - is
+         * kept with that recipient, and the server's email is not said to
+         * fail for it; the settings', the connection's or the sender's is.
+         */
+        const recipient: string = mail.toEmail.toString();
+
+        await ServerSendingOutcomes.recordFailed(
+          ServerSendingChannel.Email,
+          statusMessage,
+          {
+            scope: EmailSendFailure.classify(
+              EmailSendFailure.readError(err, {
+                fromEmail: sentFrom,
+                toEmail: recipient,
+              }),
+            ),
+            recipient: recipient,
+          },
+        );
+      }
+
       logger.error(err);
+      // Over Sending only, as the email that went is (recordSendResult).
       if (options?.userOnCallLogTimelineId) {
-        await UserOnCallLogTimelineService.updateOneById({
-          data: {
-            status: UserNotificationStatus.Error,
-            statusMessage: statusMessage,
-          },
-          id: options.userOnCallLogTimelineId,
-          props: {
-            isRoot: true,
-          },
+        await recordSendResult({
+          userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+          isSent: false,
+          statusMessage: statusMessage,
         });
       }
+
+      await recordInServerEmailLog(false, statusMessage);
 
       if (emailLog) {
         emailLog.status = MailStatus.Error;
@@ -1711,6 +2405,26 @@ export default class MailService {
   }
 
   /*
+   * The subject a project's email log keeps of an email (before its
+   * credentials are redacted): the one its sender gave for the log
+   * (EmailEnvelope.projectLogSubject, #9897), else the one sent.
+   */
+  public static getProjectLogSubject(mail: EmailEnvelope): string {
+    const projectLogSubject: string | undefined = mail.projectLogSubject;
+
+    return typeof projectLogSubject === "string" && projectLogSubject.trim()
+      ? projectLogSubject
+      : mail.subject;
+  }
+
+  // What an email that went says of itself, with or without its images.
+  private static getSentStatusMessage(imagesRefused: Error | null): string {
+    return imagesRefused
+      ? getSentWithoutImagesStatusMessage(imagesRefused.message)
+      : EMAIL_SENT_STATUS_MESSAGE;
+  }
+
+  /*
    * An email that went: its Email Log row and its on-call timeline entry say
    * so - and, when it went without its images, that it did and why.
    */
@@ -1719,9 +2433,7 @@ export default class MailService {
     userOnCallLogTimelineId: ObjectID | undefined;
     imagesRefused: Error | null;
   }): Promise<void> {
-    const statusMessage: string = data.imagesRefused
-      ? getSentWithoutImagesStatusMessage(data.imagesRefused.message)
-      : EMAIL_SENT_STATUS_MESSAGE;
+    const statusMessage: string = this.getSentStatusMessage(data.imagesRefused);
 
     if (data.emailLog) {
       data.emailLog.status = MailStatus.Success;

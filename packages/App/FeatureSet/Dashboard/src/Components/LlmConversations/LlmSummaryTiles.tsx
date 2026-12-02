@@ -1,8 +1,11 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import Route from "Common/Types/API/Route";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IconProp from "Common/Types/Icon/IconProp";
 import { LlmConversationSummary } from "Common/Types/Telemetry/LlmConversationApi";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { composedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   formatLlmCost,
@@ -28,8 +31,31 @@ export interface ComponentProps {
 
 export interface LlmTileProps {
   label: string;
-  value: string;
+  /*
+   * The figure. One the tile does not have - a total no provider reported -
+   * is no value: the tile draws the figure's quiet dash (EmptyFigure, #8264).
+   */
+  value?: string | null | undefined;
   hint?: string | undefined;
+  /*
+   * The hint wraps onto more lines instead of being cut short: for a hint
+   * whose last words carry its meaning ("From AI calls and usage metrics"
+   * on a phone).
+   */
+  wrapHint?: boolean | undefined;
+  /*
+   * Where the hint leads: the AI calls an error rate counted that failed
+   * (#9750). The hint is a link of its own, never the whole tile, so the
+   * tile is no control around another; leave out onClick with it.
+   */
+  hintRoute?: Route | undefined;
+  /*
+   * What the hint's link opens, in English: its tooltip and its name,
+   * looked up by the link - unless isHintRouteTitleTranslated says it is in
+   * the reader's words already (a sentence built around a value).
+   */
+  hintRouteTitle?: string | undefined;
+  isHintRouteTitleTranslated?: boolean | undefined;
   icon: IconProp;
   iconClassName: string;
   iconTileClassName: string;
@@ -56,7 +82,11 @@ export const LlmTile: FunctionComponent<LlmTileProps> = (
         <Icon icon={props.icon} className={`h-5 w-5 ${props.iconClassName}`} />
       </div>
       <div className="min-w-0">
-        <div className="truncate text-xs font-medium text-gray-500">
+        {/*
+         * A label wraps rather than being cut short: some languages' words
+         * for a tile ("AI calls" in Persian) outgrow a phone's half width.
+         */}
+        <div className="break-words text-xs font-medium text-gray-500">
           {translator.translateText(props.label)}
         </div>
         {props.isLoading ? (
@@ -66,12 +96,37 @@ export const LlmTile: FunctionComponent<LlmTileProps> = (
             className="mt-0.5 truncate text-xl font-semibold text-gray-900"
             data-testid={`${props.dataTestId}-value`}
           >
-            {props.value}
+            {getFigure(props.value)}
           </div>
         )}
-        {props.hint && !props.isLoading ? (
+        {props.hint && !props.isLoading && props.hintRoute ? (
           <div
-            className="mt-0.5 truncate text-xs text-gray-500"
+            className={`mt-0.5 text-xs ${
+              props.wrapHint ? "break-words" : "truncate"
+            }`}
+          >
+            <Link
+              to={props.hintRoute}
+              dataTestId={`${props.dataTestId}-hint`}
+              // Looked up by the link, in the reader's language, once.
+              title={props.hintRouteTitle}
+              isTitleTranslated={props.isHintRouteTitleTranslated}
+              className="inline-flex items-center gap-0.5 rounded font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11"
+            >
+              <>
+                {props.hint}
+                <Icon
+                  icon={IconProp.ChevronRight}
+                  className="h-3 w-3 flex-none"
+                />
+              </>
+            </Link>
+          </div>
+        ) : props.hint && !props.isLoading ? (
+          <div
+            className={`mt-0.5 text-xs text-gray-500 ${
+              props.wrapHint ? "break-words" : "truncate"
+            }`}
             data-testid={`${props.dataTestId}-hint`}
           >
             {props.hint}
@@ -189,13 +244,15 @@ const LlmSummaryTiles: FunctionComponent<ComponentProps> = (
         label="Typical answer time"
         value={
           summary && summary.medianAnswerMs !== null
-            ? formatLlmDuration(summary.medianAnswerMs)
-            : "—"
+            ? formatLlmDuration(summary.medianAnswerMs, translator)
+            : undefined
         }
         hint={
           summary && summary.p95AnswerMs !== null
             ? translator.translateTemplate("Slowest 5%: {{duration}}", {
-                duration: formatLlmDuration(summary.p95AnswerMs),
+                duration: composedValue((sentence: Translator): string => {
+                  return formatLlmDuration(summary.p95AnswerMs!, sentence);
+                }),
               })
             : undefined
         }

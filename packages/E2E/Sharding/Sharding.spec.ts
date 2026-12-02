@@ -35,9 +35,10 @@ const PROJECTS: Array<string> = ["chromium", "firefox"];
 
 /*
  * The shard counts .github/workflows/test-release.yaml and release.yml run
- * the suite with: four for the SaaS stack, three for the self-hosted one.
+ * the suite with: four for test-release.yaml's SaaS stack, five for
+ * release.yml's SaaS stack, and three for the self-hosted stacks.
  */
-const WORKFLOW_SHARD_TOTALS: Array<number> = [3, 4];
+const WORKFLOW_SHARD_TOTALS: Array<number> = [3, 4, 5];
 
 function item(file: string, project: string, weight: number): ShardItem {
   return { file, project, weight };

@@ -1,4 +1,4 @@
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, ReactElement, useRef } from "react";
 import { Translator } from "../../../Utils/TranslateTemplate";
 import useTranslator from "../../../Utils/UseTranslator";
 import LiveLogsToggle from "./LiveLogsToggle";
@@ -8,6 +8,8 @@ import SavedViewsDropdown from "./SavedViewsDropdown";
 import KeyboardShortcutsHelp from "./KeyboardShortcutsHelp";
 import Icon from "../../Icon/Icon";
 import IconProp from "../../../../Types/Icon/IconProp";
+import MoreMenu from "../../MoreMenu/MoreMenu";
+import MoreMenuItem from "../../MoreMenu/MoreMenuItem";
 import Tooltip from "../../Tooltip/Tooltip";
 import {
   LiveLogsOptions,
@@ -20,6 +22,7 @@ import RangeStartAndEndDateTime from "../../../../Types/Time/RangeStartAndEndDat
 import { ResultTotal } from "../../../Utils/Telemetry/ResultTotal";
 import TelemetryResultTotal from "../../TelemetryViewer/components/TelemetryResultTotal";
 import useComponentOutsideClick from "../../../Types/UseComponentOutsideClick";
+import LayeredPopover from "../../Tooltip/LayeredPopover";
 
 export interface LogsViewerToolbarProps {
   resultCount: number;
@@ -49,6 +52,9 @@ export interface LogsViewerToolbarProps {
   showResetZoom?: boolean | undefined;
   onCreateSavedView?: (() => void) | undefined;
   savedViews?: Array<LogsSavedViewOption> | undefined;
+  // Every saved view the host has, and its search of them (#10646).
+  savedViewCount?: number | undefined;
+  onSavedViewSearch?: ((text: string) => void) | undefined;
   selectedSavedViewId?: string | null | undefined;
   onSavedViewSelect?: ((viewId: string) => void) | undefined;
   onClearSavedView?: (() => void) | undefined;
@@ -67,6 +73,10 @@ export interface LogsViewerToolbarProps {
   onShowDocumentation?: (() => void) | undefined;
   // "Create monitor": a monitor watching what the view shows.
   onCreateMonitor?: (() => void) | undefined;
+  // "Add to dashboard": pins a LogChart widget for the active filters.
+  onAddToDashboard?: (() => void) | undefined;
+  // "Declare incident": opens Declare Incident with this view's scope.
+  onDeclareIncident?: (() => void) | undefined;
   signalPivotActions?: Array<LogsSignalPivotAction> | undefined;
   /*
    * The phone-only "Filters" toggle for the facet sidebar. Below md the
@@ -84,14 +94,31 @@ export const LOGS_VIEWER_FILTERS_TOGGLE_TEST_ID: string =
   "logs-viewer-filters-toggle";
 export const LOGS_VIEWER_EXPORT_MENU_TEST_ID: string =
   "logs-viewer-export-menu";
+export const LOGS_VIEWER_DISPLAY_CONTROLS_TEST_ID: string =
+  "logs-viewer-display-controls";
 
 /*
- * Create monitor's words: on a phone, where the toolbar wraps, and on a
- * toolbar 77rem wide or more (the toolbar is the container); between the
- * two the bell alone, so the row fits on one line.
+ * The toolbar's row: the view's controls (List and Analytics, the related
+ * signals, saved views, the count) and the display controls (columns,
+ * Create monitor, export, the time range, Live). They share the row while
+ * it has room for both; past that the display controls take a row of their
+ * own, whole - at 1280px beside a service's side menu, at 1024 and 768 -
+ * where each group used to break into ragged lines of its own. So no button
+ * gives up its words for room (#9455): Create monitor was a bare bell from
+ * md up until the toolbar was 77rem wide.
  */
-export const LOGS_VIEWER_CREATE_MONITOR_LABEL_CLASS_NAME: string =
-  "md:hidden [@container(min-width:77rem)]:inline";
+export const LOGS_VIEWER_TOOLBAR_CLASS_NAME: string =
+  "relative flex flex-wrap items-center justify-between gap-3";
+
+/*
+ * The display controls: at the end of whichever row they are on from md up,
+ * and start-aligned below md, on a row of their own under the view's
+ * controls. No wider than the toolbar (min-w-0 max-w-full), so the time
+ * range picker in it cuts a long custom range short instead of running past
+ * the card.
+ */
+export const LOGS_VIEWER_DISPLAY_CONTROLS_CLASS_NAME: string =
+  "flex min-w-0 max-w-full flex-wrap items-center justify-start gap-2 md:ms-auto md:justify-end";
 
 const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
   props: LogsViewerToolbarProps,
@@ -112,18 +139,26 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
     setIsComponentVisible: setIsExportOpen,
   } = useComponentOutsideClick(false);
 
+  // What the Export menu and the keyboard shortcuts open from.
+  const exportButtonRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const shortcutsButtonRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+
   const showExport: boolean = Boolean(props.onExportCSV || props.onExportJSON);
 
   return (
     /*
      * Below md the two groups wrap onto their own rows instead of sharing
-     * one: side by side they squeezed each other on a phone. Wrapping moves
-     * the triggers, so there every popover in the row spans the row (its
-     * positioning context) rather than hanging off its trigger. From md up it
-     * is the single unwrapped row it always was, popovers included.
+     * one: side by side they squeezed each other on a phone. Every popover
+     * of the row - Columns, Export, the shortcuts, the time range, saved
+     * views - is drawn over the page from its trigger (LayeredPopover), not
+     * inside the row: under a list with no filter bar the row is inside the
+     * list's card, which cut off whatever ran past its foot (#9859). It
+     * stays inside the window's sides on a phone.
      */
     <div
-      className={`relative flex flex-wrap items-center justify-between gap-3 [container-type:inline-size] md:flex-nowrap ${props.className || ""}`}
+      className={`${LOGS_VIEWER_TOOLBAR_CLASS_NAME} ${props.className || ""}`}
       data-testid={LOGS_VIEWER_TOOLBAR_TEST_ID}
     >
       {/* Left group: View management + stats */}
@@ -238,6 +273,8 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
             onEdit={props.onEditSavedView}
             onDelete={props.onDeleteSavedView}
             onUpdateCurrent={props.onUpdateCurrentSavedView}
+            totalCount={props.savedViewCount}
+            onSearchTextChange={props.onSavedViewSearch}
           />
         )}
 
@@ -266,7 +303,7 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
               </span>
             )}
             {hasPaginationSummary && (
-              <span className="whitespace-nowrap text-gray-400">
+              <span className="whitespace-nowrap text-gray-500">
                 {hasPageCount
                   ? translator.translateTemplate(
                       "Page {{current}} of {{total}}",
@@ -284,11 +321,11 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
         )}
       </div>
 
-      {/*
-       * Right group: Display controls. Start-aligned below md, where it sits
-       * on its own row under the left group.
-       */}
-      <div className="flex flex-wrap items-center justify-start gap-2 md:justify-end">
+      {/* Right group: Display controls. */}
+      <div
+        className={LOGS_VIEWER_DISPLAY_CONTROLS_CLASS_NAME}
+        data-testid={LOGS_VIEWER_DISPLAY_CONTROLS_TEST_ID}
+      >
         {props.availableColumns &&
           props.selectedColumns &&
           props.onSelectedColumnsChange && (
@@ -300,35 +337,62 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
           )}
 
         {props.onCreateMonitor && (
-          <Tooltip
-            text={translator.translateText(
-              "Create monitor: get alerted about logs like these.",
-            )}
-          >
+          <Tooltip text="Create monitor: get alerted about logs like these.">
             {/*
-             * Its words show where the row has room for them: on a phone,
-             * where the toolbar wraps onto rows of its own, and on a toolbar
-             * of 77rem and more. Between the two the bell alone keeps the
-             * row on one line - with the words, a 1280px window pushed Live
-             * and the result count onto a second row. The button is named
-             * Create monitor either way.
+             * Its words show at every width: a bell alone, named only by
+             * this tooltip, was found by hovering (#9455). Where the row has
+             * no room for them, the display controls take a row of their
+             * own (LOGS_VIEWER_TOOLBAR_CLASS_NAME).
              */}
             <button
               type="button"
-              aria-label={translator.translateText("Create monitor")}
               className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
               onClick={props.onCreateMonitor}
               data-testid="logs-create-monitor"
             >
               <Icon icon={IconProp.Bell} className="h-3.5 w-3.5" />
-              <span
-                className={LOGS_VIEWER_CREATE_MONITOR_LABEL_CLASS_NAME}
-                data-testid="logs-create-monitor-label"
-              >
+              <span data-testid="logs-create-monitor-label">
                 {translator.translateText("Create monitor")}
               </span>
             </button>
           </Tooltip>
+        )}
+
+        {(props.onAddToDashboard || props.onDeclareIncident) && (
+          <MoreMenu
+            ariaLabel="More actions"
+            dataTestId="logs-more-actions"
+            elementToBeShownInsteadOfButton={
+              <Icon
+                icon={IconProp.EllipsisHorizontal}
+                className="h-3.5 w-3.5"
+              />
+            }
+            triggerClassName="inline-flex items-center justify-center rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+          >
+            {props.onAddToDashboard ? (
+              <MoreMenuItem
+                text="Add to dashboard"
+                icon={IconProp.ChartPie}
+                tooltip="Add this telemetry view as a widget on a dashboard."
+                dataTestId="logs-add-to-dashboard"
+                onClick={props.onAddToDashboard}
+              />
+            ) : (
+              <></>
+            )}
+            {props.onDeclareIncident ? (
+              <MoreMenuItem
+                text="Declare incident"
+                icon={IconProp.Alert}
+                tooltip="Declare an incident with this view's context pre-filled."
+                dataTestId="logs-declare-incident"
+                onClick={props.onDeclareIncident}
+              />
+            ) : (
+              <></>
+            )}
+          </MoreMenu>
         )}
 
         {props.onShowDocumentation && (
@@ -356,8 +420,9 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
         )}
 
         {props.onToggleKeyboardShortcuts && (
-          <div className="md:relative">
+          <div>
             <button
+              ref={shortcutsButtonRef}
               type="button"
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium shadow-sm transition-colors ${
                 props.showKeyboardShortcuts
@@ -366,13 +431,15 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
               }`}
               onClick={props.onToggleKeyboardShortcuts}
               title={translator.translateText("Keyboard shortcuts (?)")}
+              aria-expanded={Boolean(props.showKeyboardShortcuts)}
             >
-              <kbd className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded border border-current px-0.5 font-mono text-[10px] font-semibold leading-none">
+              <kbd className="inline-flex h-4 min-w-[1rem] items-center justify-center rounded border border-current px-0.5 font-mono text-xs font-semibold leading-none">
                 ?
               </kbd>
             </button>
             {props.showKeyboardShortcuts && (
               <KeyboardShortcutsHelp
+                anchorRef={shortcutsButtonRef}
                 onClose={props.onToggleKeyboardShortcuts}
               />
             )}
@@ -380,10 +447,12 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
         )}
 
         {showExport && (
-          <div className="md:relative" ref={exportDropdownRef}>
+          <div ref={exportDropdownRef}>
             <button
+              ref={exportButtonRef}
               type="button"
               className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50"
+              aria-expanded={isExportOpen}
               onClick={() => {
                 setIsExportOpen(!isExportOpen);
               }}
@@ -417,35 +486,44 @@ const LogsViewerToolbar: FunctionComponent<LogsViewerToolbarProps> = (
               </svg>
             </button>
             {isExportOpen && (
-              <div
-                className="absolute left-0 right-0 z-20 mt-1 rounded-md border border-gray-200 bg-white py-1 shadow-lg md:left-auto md:w-40"
-                data-testid={LOGS_VIEWER_EXPORT_MENU_TEST_ID}
+              <LayeredPopover
+                anchorRef={exportButtonRef}
+                ownerRef={exportDropdownRef}
+                align="end"
+                onClose={() => {
+                  setIsExportOpen(false);
+                }}
               >
-                {props.onExportCSV && (
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    onClick={() => {
-                      setIsExportOpen(false);
-                      props.onExportCSV!();
-                    }}
-                  >
-                    {translator.translateText("Export as CSV")}
-                  </button>
-                )}
-                {props.onExportJSON && (
-                  <button
-                    type="button"
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    onClick={() => {
-                      setIsExportOpen(false);
-                      props.onExportJSON!();
-                    }}
-                  >
-                    {translator.translateText("Export as JSON")}
-                  </button>
-                )}
-              </div>
+                <div
+                  className="w-40 max-w-[calc(100vw-1rem)] rounded-md border border-gray-200 bg-white py-1 shadow-lg"
+                  data-testid={LOGS_VIEWER_EXPORT_MENU_TEST_ID}
+                >
+                  {props.onExportCSV && (
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs text-gray-700 hover:bg-gray-50"
+                      onClick={() => {
+                        setIsExportOpen(false);
+                        props.onExportCSV!();
+                      }}
+                    >
+                      {translator.translateText("Export as CSV")}
+                    </button>
+                  )}
+                  {props.onExportJSON && (
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-start text-xs text-gray-700 hover:bg-gray-50"
+                      onClick={() => {
+                        setIsExportOpen(false);
+                        props.onExportJSON!();
+                      }}
+                    >
+                      {translator.translateText("Export as JSON")}
+                    </button>
+                  )}
+                </div>
+              </LayeredPopover>
             )}
           </div>
         )}

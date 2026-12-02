@@ -35,7 +35,7 @@ Alle API-forespørsler autentiseres med en API-nøkkel. En nøkkel hører til et
 
 ### Kopier nøkkelen
 
-Nøkkelens side åpnes. Kopier **API-nøkkel** fra kortet **API-nøkkeldetaljer**, og hold den unna koden din:
+OneUptime viser nøkkelen én gang, i dialogen **Kopier API-nøkkelen din**: kopier den før du trykker på **Ferdig**, for ingen side viser den igjen. Hold den unna koden din:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -89,11 +89,13 @@ En liste eller en telling tar en `query`. Et felt med en verdi matcher den verdi
 | `Includes` | En av verdiene i `value` |
 | `IsNull`, `NotNull` | Ingen verdi, eller en hvilken som helst verdi |
 
-Et felt i en post som ressursen nevner, filtreres under relasjonen: `"user": { "name": { "_type": "Search", "value": "ada" } }` finner teammedlemmene der brukerens navn inneholder «ada». Å filtrere på et felt krever tillatelse til å lese det, gjennom en relasjon som på selve ressursen: et filter på et felt du ikke har lov til å lese, avvises med en `422` som nevner feltet.
+Et felt i en post som ressursen nevner, filtreres under relasjonen: `"user": { "name": { "_type": "Search", "value": "ada" } }` finner teammedlemmene der brukerens navn inneholder «ada». Å filtrere på et felt krever tillatelse til å lese det, gjennom en relasjon som på selve ressursen: et filter på et felt du ikke har lov til å lese, avvises med en `422` som nevner feltet. Gjennom en relasjon avvises et felt som bare personen selv har lov til å lese, for eksempel en brukers tidssone eller vedkommendes varslingsmetoder og vaktlogger, for alle, både i et filter og i en sortering, fordi relasjonen kan nevne posten til hvem som helst.
 
 En ressurs med eiere - en monitor, en hendelse, en vaktpolicy og enhver annen med bruker- og teameiere - filtreres også etter hvem som eier den, under `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` finner postene som én eller flere av de personene og teamene eier. `match` er `AnyOf` med mindre du setter den: `NoneOf` finner postene som ingen av dem eier, også poster uten eiere, og `AnyOwner` og `NoOwner` finner postene med en eier eller uten, uten å nevne noen. Medlemmene i et team er ikke eiere av det teamet eier. Ett filter nevner høyst 1 000 personer og team til sammen, en ressurs uten eiere avviser det med en `400`, og å filtrere etter eiere uten tillatelse til å lese dem avvises med en `422`.
 
-`select` nevner feltene som skal returneres, og `_id` kommer alltid med. `sort` ordner dem, `ASC` eller `DESC`; uten sortering kommer de nyeste først. En liste returnerer 10 poster med mindre du setter `limit`, opptil 10 000, og `skip` hopper først over så mange: fortsett å øke `skip` med `limit` til du har `count` av dem. Legg til `?output-type=csv` i en listeforespørsel for å få CSV i stedet for JSON.
+`select` nevner feltene som skal returneres, og `_id` kommer alltid med. `sort` ordner dem, `ASC` eller `DESC`; uten sortering kommer de nyeste først. En liste returnerer 10 poster med mindre du setter `limit`, opptil 10 000, og `skip` hopper først over så mange: fortsett å øke `skip` med `limit` til du har `count` av dem. På en lang liste tar det tid å telle hvert treff: legg til `countUpTo`, for eksempel `10000`, så stopper tellingen der, eller ved slutten av siden hvis den ligger lenger ut. Når flere poster treffer, er `count` der tellingen stoppet, og svaret har også `"isCountCapped": true`: med `"countUpTo": 1` sier det om det kommer flere poster etter siden. Legg til `?output-type=csv` i en listeforespørsel for å få CSV i stedet for JSON.
+
+Rekkefølgen til et felt kan også si hvor postene uten en verdi i det havner: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` setter de nyeste først og dem uten verdi sist, og `FIRST` setter dem først. En relasjon til én post sorterer etter et felt i posten den nevner: `{ "incidentSeverity": { "order": "ASC" } }` viser hendelser i rekkefølgen til alvorlighetsgradene deres. En relasjon som bare får en retning, som i `{ "incidentSeverity": "DESC" }`, avvises med en `400` som i stedet nevner et felt å sortere etter, og det samme gjør en relasjon til mange poster, som `labels` for en hendelse: hver hendelse har en liste av dem, og en liste har ikke én verdi å sette hendelser i rekkefølge etter. Å sortere etter et felt krever også tillatelse til å lese det, gjennom en relasjon som på selve ressursen: en sortering etter et felt du ikke har lov til å lese, avvises med en `422`.
 
 For eksempel monitorene der navnet inneholder «checkout», opprettet siden starten av 2026, de nyeste først:
 
@@ -128,6 +130,7 @@ Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUI
 | `400` | Forespørselen er feil: API-nøkkelen er ugyldig, en verdi er ikke tillatt, et felt kan ikke skrives, en nevnt post er ikke din, eller den endrer flere prosjekter samtidig. Meldingen sier hva som er galt. | [Poster en forespørsel nevner](#poster-en-forespørsel-nevner) |
 | `402` | Prosjektets abonnement inneholder ikke det forespørselen bruker. Meldingen nevner abonnementet. | [Funksjoner abonnementet ditt ikke inneholder](#funksjoner-abonnementet-ditt-ikke-inneholder) |
 | `404` | Posten finnes ikke, ligger i et annet prosjekt eller er en du ikke får lese: samme svar i hvert tilfelle. | [Endre eller slette en post du ikke får lese](#endre-eller-slette-en-post-du-ikke-får-lese) |
+| `413` | Teksten er større enn det OneUptime tar imot i forespørselen: 1 MB med høyst 100 000 JSON-verdier i de fleste forespørsler, og 50 MB i en som sender en fil, et dashbord eller en statusside. Meldingen sier grensen. På en server du driver selv, hever `REQUEST_BODY_MAX_BYTES` og `REQUEST_BODY_MAX_JSON_VALUES` grensen for de fleste forespørsler. | [Forespørsler og svar](#forespørsler-og-svar) |
 | `422` | Du får ikke gjøre dette: API-nøkkelen har ingen tillatelse for denne typen post, du får lese posten, men ikke endre den, eller etikettene til en tillatelse utelukker den. Meldingen sier hvorfor. | [Endre eller slette en post du ikke får lese](#endre-eller-slette-en-post-du-ikke-får-lese) |
 | `500` | Noe feilet på serveren. Når eieren av en ny post ikke kan skrives, fjernes posten igjen, så opprettelsen kan prøves på nytt. | [Poster en forespørsel nevner](#poster-en-forespørsel-nevner) |
 
@@ -156,9 +159,9 @@ I OneUptime Cloud fungerer et prosjekts API-nøkler bare mens prosjektet er på 
 
 Ingenting slettes eller slås av. Nøklene og tilkoblingene beholdes, og de fungerer fullt ut igjen, slik de er, så snart prosjektet er tilbake på abonnementet: ingen nye nøkler å lage, ingenting å sette opp igjen i identitetsleverandøren. En abonnementsendring trer i kraft innen et minutt.
 
-Under **Growth** viser **Prosjektinnstillinger** > **Avansert** > **API-nøkler** nøklene prosjektet fortsatt har, og sier at de har stoppet, så hvem som helst av dem kan slettes (tilbakekalles) på alle abonnementer. Å opprette eller endre nøkler krever **Growth**. **Prosjektinnstillinger** > **Fakturering og fakturaer** > **Fakturering** oppgir hvor mange API-nøkler et lavere abonnement stopper og hvor mange SCIM-tilkoblinger det begrenser, på hvert abonnement du kan velge, og hva prosjektets abonnement har stoppet; prosjektets eiere får en e-post når en abonnementsendring stopper dem. Eierne av prosjekter som allerede lå under disse abonnementene da dette begynte, får én e-post som sier hva som har stoppet, og hvordan det slås på igjen.
+Under **Growth** viser **Prosjektinnstillinger** > **Avansert** > **API-nøkler** nøklene prosjektet fortsatt har, og sier at de har stoppet, så hvem som helst av dem kan slettes (tilbakekalles) på alle abonnementer. Å opprette eller endre nøkler krever **Growth**. **Prosjektinnstillinger** > **Fakturering og fakturaer** > **Fakturering** oppgir hvor mange API-nøkler et lavere abonnement stopper og hvor mange SCIM-tilkoblinger det begrenser, på hvert abonnement du kan velge, og hva prosjektets abonnement har stoppet; Prosjekteiere får en e-post når en abonnementsendring stopper dem. Eierne av prosjekter som allerede lå under disse abonnementene da dette begynte, får én e-post som sier hva som har stoppet, og hvordan det slås på igjen.
 
-Bare et prosjekts API-nøkler og SCIM-tilkoblinger berøres. Personer berøres ikke: innlogging i dashbordet, og MCP-klienter som er koblet til ved innlogging, fungerer som før. Inntaksnøkler for telemetri, probenøkler og agentnøkler er ikke API-nøkler og fortsetter å fungere. Selvdriftede installasjoner har ingen abonnementer, så for dem endres ingenting.
+Bare et prosjekts API-nøkler og SCIM-tilkoblinger berøres. Personer berøres ikke: innlogging i dashbordet, og MCP-klienter som er koblet til ved innlogging, fungerer som før. Inntaksnøkler for telemetri, sondenøkler og agentnøkler er ikke API-nøkler og fortsetter å fungere. Selvdriftede installasjoner har ingen abonnementer, så for dem endres ingenting.
 
 ## Navngi og skrive poster
 
@@ -168,7 +171,7 @@ Forespørsler som leser, endrer eller sletter én ressurs, nevner den med ID-en,
 
 ### Poster en forespørsel nevner
 
-Mange ressurser nevner andre poster: en monitor etikettene og probene sine, en abonnent på en statusside statussiden sin, en nettverksenhet stedet sitt, et medlem av en hendelse hendelsen og rollen. Hver regel nedenfor gjelder likt for API-et, Terraform og arbeidsflyter:
+Mange ressurser nevner andre poster: en monitor etikettene og sondene sine, en abonnent på en statusside statussiden sin, en nettverksenhet stedet sitt, et medlem av en hendelse hendelsen og rollen. Hver regel nedenfor gjelder likt for API-et, Terraform og arbeidsflyter:
 
 | Når en forespørsel | må den | Ellers |
 | --- | --- | --- |
@@ -188,11 +191,11 @@ Hver ID du sender for en post som en ressurs nevner, må være en post i prosjek
 This network device references records that are not in this project: Network Site "…". Please pick values from this project and try again.
 ```
 
-Personer kontrolleres ut fra medlemskap: en som ikke er medlem av prosjektet, avvises på samme måte. En global probe, som alle prosjekter kan bruke, regnes som prosjektets. En endring av en ressurs kontrollerer bare ID-ene endringen legger til, så en ressurs som nevner noe som senere har forsvunnet, kan fortsatt lagres.
+Personer kontrolleres ut fra medlemskap: en som ikke er medlem av prosjektet, avvises på samme måte. En global sonde, som alle prosjekter kan bruke, regnes som prosjektets. En endring av en ressurs kontrollerer bare ID-ene endringen legger til, så en ressurs som nevner noe som senere har forsvunnet, kan fortsatt lagres.
 
 #### Poster som leses via en annen
 
-En post som leses via en annen - notatene og tilstandstidslinjen til en hendelse eller et varsel, kunngjøringene, domenene og gruppene til en statusside - må også nevne en du får lese, etter regelen lesingen av den følger: en hendelse utenfor etikettene eller eierne tillatelsen din til å lese hendelser når, med en etikett som en blokkering av lesing av hendelser fjerner, eller merket som privat uten at du er blant eierne, direkte eller via et team (prosjekteiere og -administratorer ser hver privat hendelse, hvert private varsel og hver private episode), avvises med samme `400`, og ingenting skrives. Hver statusside en kunngjøring nevner, må være en du får lese, og en nøkkel der tillatelsen til å lese statussider bare når noen av dem, må nevne minst én. En tillatelse til å opprette en slik post krever en tillatelse til å lese posten den opprettes under; uten den avvises opprettelsen med en `422` som nevner tillatelsene som ville sluppet den gjennom:
+En post som leses via en annen - notatene og tilstandstidslinjen til en hendelse eller et varsel, kunngjøringene, domenene og gruppene til en statusside - må også nevne en du får lese, etter regelen lesingen av den følger: en hendelse utenfor etikettene eller eierne tillatelsen din til å lese hendelser når, med en etikett som en blokkering av lesing av hendelser fjerner, eller merket som privat uten at du er blant eierne, direkte eller via et team (Prosjekteiere og Prosjektadministratorer ser hver privat hendelse, hvert private varsel og hver private episode), avvises med samme `400`, og ingenting skrives. Hver statusside en kunngjøring nevner, må være en du får lese, og en nøkkel der tillatelsen til å lese statussider bare når noen av dem, må nevne minst én. En tillatelse til å opprette en slik post krever en tillatelse til å lese posten den opprettes under; uten den avvises opprettelsen med en `422` som nevner tillatelsene som ville sluppet den gjennom:
 
 ```text
 You do not have permissions to create Incident Internal Note. It is read through its Incident, and you need one of these permissions to read Incidents: …
@@ -206,9 +209,9 @@ Eierne av en ressurs - bruker- og teameierpostene for en monitor, en vaktpolicy,
 
 #### Poster en skriving lister opp eller nevner
 
-Postene en opprettelse eller endring lister opp - en hendelses monitorer og vaktpolicyer, et varsels tjenester, statussidene til en planlagt vedlikeholdshendelse, en regels runbooks - holder seg til tillatelsen din til å lese den typen post når du har en, og i alle tilfeller til en blokkering med etiketter av lesingen: en post utenfor dem avvises med samme `400`. En endring kontrollerer bare postene den legger til i en liste, så de som listen allerede har, blir værende.
+Postene en opprettelse eller endring lister opp - en hendelses monitorer og vaktpolicyer, et varsels tjenester, statussidene til en vedlikeholdshendelse, en regels runbooks - holder seg til tillatelsen din til å lese den typen post når du har en, og i alle tilfeller til en blokkering med etiketter av lesingen: en post utenfor dem avvises med samme `400`. En endring kontrollerer bare postene den legger til i en liste, så de som listen allerede har, blir værende.
 
-Den ene posten en opprettelse eller endring nevner i et eget felt - et varsels monitor, monitoren en statussideressurs viser, et kostnadsbudsjetts tjeneste, hendelsen en runbook-kjøring er knyttet til - følger samme regel, under begge navnene sine: en post utenfor tillatelsen din til å lese den typen post, eller med en etikett som en blokkering av lesingen fjerner, avvises med samme `400`. En endring kontrollerer den bare når den nevner en annen post enn den feltet allerede har. OneUptimes globale prober og AI-agenter, som alle prosjekter kan bruke, er fortsatt åpne for alle prosjekter. Postene en mal fyller ut for deg, kontrolleres på samme måte når de er fylt ut, før noe lagres: monitorene, statussidene og vaktpolicyene en hendelsesmal legger til en hendelse som erklæres fra den, må være poster du får lese, som om du hadde valgt dem selv.
+Den ene posten en opprettelse eller endring nevner i et eget felt - et varsels monitor, monitoren en statussideressurs viser, et kostnadsbudsjetts tjeneste, hendelsen en runbook-kjøring er knyttet til - følger samme regel, under begge navnene sine: en post utenfor tillatelsen din til å lese den typen post, eller med en etikett som en blokkering av lesingen fjerner, avvises med samme `400`. En endring kontrollerer den bare når den nevner en annen post enn den feltet allerede har. OneUptimes globale sonder og AI-agenter, som alle prosjekter kan bruke, er fortsatt åpne for alle prosjekter. Postene en mal fyller ut for deg, kontrolleres på samme måte når de er fylt ut, før noe lagres: monitorene, statussidene og vaktpolicyene en hendelsesmal legger til en hendelse som erklæres fra den, må være poster du får lese, som om du hadde valgt dem selv.
 
 #### Innstillinger som inneholder legitimasjon
 
@@ -244,15 +247,83 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 Begge navnene kontrolleres på samme måte. Reglene for posten du nevner, gjelder uansett hvilket navn du sender den under: den overordnede gruppen til en statussidegruppe må ligge på samme statusside, en statusside tar høyst tre headerlenker, og navnet på en gruppe må være unikt på statussiden.
 
+#### Navn som en annen post allerede har
+
+Team, etiketter, vaktpolicyer og vaktplaner har hvert sitt eget navn i et prosjekt, uavhengig av store og små bokstaver og mellomrom: `Primary`, ` primary` og `PRIMARY` er ett navn. En oppretting, eller en oppdatering som gir en av dem nytt navn, til et navn som en annen av samme slag har, avvises med en `400` som sier det:
+
+```text
+There is already an on-call policy called Primary in this project. Pick another name.
+```
+
+Mange andre slag har også et eget navn, for eksempel alvorlighetsgrader for hendelser, monitorstatuser, statussider og arbeidsflyter, og avviser et navn som er tatt, på samme måte, både ved oppretting og ved navnebytte:
+
+```text
+Incident Severity with the same name already exists.
+```
+
+I tillegg til meldingen inneholder hvert slikt avslag en `refusalCode` som sier hva som har navnet. Kjenn igjen avslaget på den koden, ikke på setningen, som kan bli omformulert:
+
+- `"refusalCode": "name_taken"`: en post i drift har det. Ingenting ble skrevet, så den samme forespørselen kan sendes på nytt så snart den posten gir fra seg navnet: Terraform-provideren spør på nytt i opptil 30 sekunder.
+- `"refusalCode": "name_taken_by_archived"`: bare en arkivert post har det. Fjern den posten fra arkivet, eller velg et annet navn: å sende forespørselen på nytt hjelper ikke, og Terraform-provideren gjør det ikke.
+
+Hvert slikt avslag har også `takenById`, ID-en til posten som har navnet, når nøkkelen din kan lese den, slik at et program kan åpne den posten, eller importere den til Terraform, i stedet for å lete etter den. Om en post nøkkelen din ikke kan lese, sier avslaget bare at navnet er tatt.
+
+En oppdatering som sender en posts eget navn på nytt, med store eller små bokstaver, er ikke et navnebytte, så poster som delte et navn før, kan fortsatt endres og få hvert sitt navn, men aldri navnet til en annen post. For team, etiketter, vaktpolicyer og vaktplaner svarer `GET /api/shared-names/team` (eller `label`, `on-call-policy`, `on-call-schedule`) på hvilke som deler et navn: `{"groups": [["<id>", "<id>"]]}`, der hver gruppe er ID-ene nøkkelen din kan lese, for postene med navn som leses likt. Arkiverte etiketter og vaktpolicyer er utelatt.
+
+Et prosjekt som krever unike navn, slik et nytt prosjekt gjør, holder de fleste andre slag du gir navn til samme regel, blant dem monitorer, monitorgrupper, sonder, maler, API-nøkler og pipelines, med de samme kodene. Prosjektets `requireUniqueNames` sier om det gjør det, og en Prosjekteier eller Prosjektadministrator endrer det under prosjektinnstillingene i dashbordet:
+
+```text
+Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.
+```
+
+Poster som delte et navn før prosjektet krevde unike navn, beholder det til de får nytt navn, og én oppdatering kan ikke gi flere poster av samme slag samme navn. `GET /api/unique-names/check?tableName=Monitor&name=API%20Health%20Check` svarer på om et navn er tatt før du sender det, og `GET /api/unique-names/duplicates` viser navnene prosjektet har mer enn én gang, slag for slag. `GET /api/shared-names/Monitor`, eller tabellnavnet til et hvilket som helst annet slag innstillingen gjelder for, svarer på hvilke av postene som deler et navn, slik dashbordets lister merker dem: `{"groups": [["<id>", "<id>"]], "createdAt": {"<id>": "<date>"}}`, der hver gruppe er to eller flere poster nøkkelen din kan lese, med når hver ble laget. Arkiverte poster grupperes for seg, atskilt fra postene i drift.
+
+#### Verdier som en annen post allerede har
+
+Også noen verdier som ikke er et navn, hører til én post hver: domenet til en statusside, et dashbord eller et skjema, et prosjektdomene, identifikatoren til en vert eller en Kubernetes-klynge og tillatelsen til en API-nøkkel, blant andre. En oppretting, eller en oppdatering som endrer en av dem, til en verdi som en annen post har, avvises med en `400` som sier det:
+
+```text
+Status Page Domain with the same fullDomain already exists.
+```
+
+I tillegg til meldingen inneholder avslaget en `refusalCode` som sier hva som har verdien, og et `field` som navngir feltet med verdien som er tatt, for eksempel `"field": "fullDomain"`. En verdi av flere felt sammen kommer uten `field`. Kjenn igjen avslaget på koden, ikke på setningen, som kan bli omformulert:
+
+- `"refusalCode": "value_taken"`: en post i drift har den. Ingenting ble skrevet, så den samme forespørselen kan sendes på nytt så snart den posten gir fra seg verdien: Terraform-provideren spør på nytt i opptil 30 sekunder.
+- `"refusalCode": "value_taken_by_archived"`: bare en arkivert post har den. Fjern den posten fra arkivet, eller velg en annen verdi: å sende forespørselen på nytt hjelper ikke, og Terraform-provideren gjør det ikke.
+
+En oppdatering som sender en posts egen verdi på nytt, med store eller små bokstaver, er ingen endring, så poster som delte en verdi før, kan fortsatt endres og få hver sin verdi.
+
 ### Brytere
 
-Et felt som er på eller av - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` og alle andre `true`- eller `false`-felt - tar `true` eller `false`. Tekst og tall som databasen leser som en av dem, tas som den verdien, på samme måte for API-et, Terraform og arbeidsflyter: `"true"`, `"yes"`, `"on"`, `"1"` og `1` er `true`, og `"false"`, `"no"`, `"off"`, `"0"` og `0` er `false`, uansett store og små bokstaver. Alt OneUptime gjør med posten, behandler den også som den verdien: en planlagt vedlikeholdshendelse som sendes med `"isVisibleOnStatusPage": "true"`, viser bildene sine på statussiden, og `"isEnabled": "false"` slår av en ressurs under abonnementet slik `false` gjør. Enhver annen verdi, som `"maybe"`, `""` eller `2`, avvises med en `400` som nevner feltet:
+Et felt som er på eller av - `isEnabled`, `isVisibleOnStatusPage`, `isArchived` og alle andre `true`- eller `false`-felt - tar `true` eller `false`. Tekst og tall som databasen leser som en av dem, tas som den verdien, på samme måte for API-et, Terraform og arbeidsflyter: `"true"`, `"yes"`, `"on"`, `"1"` og `1` er `true`, og `"false"`, `"no"`, `"off"`, `"0"` og `0` er `false`, uansett store og små bokstaver. Alt OneUptime gjør med posten, behandler den også som den verdien: en vedlikeholdshendelse som sendes med `"isVisibleOnStatusPage": "true"`, viser bildene sine på statussiden, og `"isEnabled": "false"` slår av en ressurs under abonnementet slik `false` gjør. Enhver annen verdi, som `"maybe"`, `""` eller `2`, avvises med en `400` som nevner feltet:
 
 ```text
 isVisibleOnStatusPage must be true or false.
 ```
 
-En oppdatering som skriver en posts verdier slik de allerede er, endrer ingenting: den starter ikke postens **On Update**-arbeidsflyter, sender ikke liveoppdateringer og legger ikke til en oppføring i revisjonsloggen. `false` skrevet over `false` regnes som samme verdi, og det samme gjør `"false"` skrevet over `false`, et tall skrevet som tekst, et tidspunkt skrevet som samme øyeblikk i et annet format og etiketter skrevet som de samme etikettene i vilkårlig rekkefølge. Når en oppdatering endrer noen verdier og skriver andre tilbake slik de er, viser revisjonsloggoppføringen bare verdiene som ble endret, og en arbeidsflyts **Fields to watch** hører bare dem.
+En oppdatering som skriver en posts verdier slik de allerede er, endrer ingenting: den starter ikke postens **On Update**-arbeidsflyter, sender ikke liveoppdateringer og legger ikke til en oppføring i revisjonsloggen. `false` skrevet over `false` regnes som samme verdi, og det samme gjør `"false"` skrevet over `false`, et tall skrevet som tekst, et tidspunkt skrevet som samme øyeblikk i et annet format og etiketter skrevet som de samme etikettene i vilkårlig rekkefølge. Når en oppdatering endrer noen verdier og skriver andre tilbake slik de er, viser revisjonsloggoppføringen bare verdiene som ble endret, og en arbeidsflyts **Felt som overvåkes** hører bare dem.
+
+### Verdier skrevet som JSON
+
+Noen felt inneholder en JSON-verdi med sin egen form, for eksempel `rotation` og `restrictionTimes` for et lag i en vaktplan; API-referansen viser hver form under datatypene sine. OneUptime leser bare nøklene i den formen, så en verdi som utelater nøkkelen som sier hva den betyr, staver den nøkkelen på en annen måte eller gir den en verdi OneUptime ikke kjenner, avvises med en `400` som nevner nøkkelen, i stedet for å lagres som en verdi som ikke gjør noe:
+
+```text
+restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
+```
+
+En nøkkel som får nytt navn, leses fortsatt under det gamle navnet: begrensningstypen til et lag skrives under `restrictionType`, eller under den eldre stavemåten `restictionType`, og et svar har begge. Den eldre stavemåten er foreldet i svar: de har den til den første hovedversjonen som utgis 1. juni 2027 eller senere. Skrivinger leser den alltid.
+
+En verdi blir også tatt på ordet. Det ukentlige tidsrommet til et lag har vakt de dagene det nevner, så `startTime` og `endTime` må falle på `startDay` og `endDay` i vaktplanens tidssone. Et tidsrom datert på andre dager avvises med en `400` som nevner tidsrommet og gir et tidspunkt på den nevnte dagen som kan sendes i stedet:
+
+```text
+restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
+
+`workingHours` til en vaktregel og `activeHours` til et monitorkriterium inneholder ukentlige tidsrom av samme form og bindes til dagene sine på samme måte: i regelens `workingHoursTimezone` eller kriteriets `activeHoursTimezone`. Et kriteriums avvisning nevner kriteriet først. En regels lyder:
+
+```text
+workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
+```
 
 ### Hvor et prosjekt ble kjøpt
 
@@ -268,6 +339,40 @@ OneUptime registrerer hvem som opprettet en post — og hvem som arkiverte den, 
 
 API-referansen merker disse feltene som skrivebeskyttede. En verdi en forespørsel sender for et av dem ved siden av andre endringer, ignoreres, så resten av endringen går gjennom; en oppdatering som ikke sender noe annet, avvises med en melding som nevner feltene. Poster som OneUptime selv oppretter på vegne av noen — et notat som er sendt fra Slack eller Microsoft Teams, en konto som er opprettet via en invitasjon — nevner den personen.
 
+### Felt som bare OneUptime skriver
+
+Noen felt skrives av OneUptime alene: når en telemetrimonitor sist kjørte og neste gang skal kjøre, hva en agent sist rapporterte, fristene til en SLA, når en SCIM-klienthemmelighet slutter å virke. API-referansen merker dem som skrivebeskyttede og utelater dem fra bodyen ved opprettelse og oppdatering. En opprettelse som sender et av dem, slik en kopi av en post du har lest gjør, går gjennom uten feltet, og den nye posten får OneUptimes verdi. En oppdatering som sender et av dem, avvises, og svaret nevner hvert slikt felt den sendte:
+
+```text
+User is not allowed to update on telemetryMonitorLastMonitorAt column of Monitor. No permission allows it: the column is changed by the server, not by a request.
+```
+
+Utelat disse feltene fra en oppdatering. De få som en person endrer, har en egen forespørsel: å bytte ut en SCIM-klienthemmelighet setter når den slutter å virke, og `POST /api/host/:id/try-collector-config-again` sender innsamlerkonfigurasjonen som mislyktes på en vert, til verten på nytt. Et felt som både du og OneUptime endrer, for eksempel `labels` for en post, der etikettregler legger til etiketter, setter du som før.
+
+En opprettelse som utelot et felt, nevner det i svarets header `X-OneUptime-Fields-Left-Out`, med feltene skilt med komma; et svar der ingenting er utelatt, har ingen slik header. CLI-en skriver feltene i en merknad, svaret fra MCP-serveren lister dem i `fieldsLeftOut`, og Terraform-provideren viser dem i en advarsel.
+
+### Legge til elementer i en liste og fjerne dem
+
+En endring kan legge til poster i en liste, eller fjerne noen, uten å sende hele listen: `addToList` og `removeFromList` nevner ID-ene som skal legges til og fjernes, liste for liste. Hvert element endringen ikke nevner, blir værende, også et som noen andre eller en etikettregel legger til i samme øyeblikk:
+
+```json
+{
+  "data": { "name": "Checkout API" },
+  "addToList": { "labels": ["<label-id>"] },
+  "removeFromList": { "labels": ["<other-label-id>"] }
+}
+```
+
+Sendt til `PUT /api/monitor/<id>` gir dette monitoren nytt navn, legger til én etikett og fjerner en annen. Utelat `data` når endringen bare legger til og fjerner elementer. Et element er postens ID, eller et objekt med dens `_id`, som i `data`, og å legge til et element listen allerede har, eller fjerne et den ikke har, endrer ingenting.
+
+Listene en endring kan nevne, er de som den fullstendige API-referansen lister under `addToList` for ressursens `PUT`-forespørsel. En endring gjort på denne måten kontrolleres slik hele listen den etterlater, ville blitt det, etter reglene ovenfor: tillatelsen din til å endre listen, at hver post den legger til, er en av prosjektets poster som du kan lese, og etikettene en tillatelse begrenset til etiketter holder på. En liste som sendes både hel, i `data`, og i `addToList` eller `removeFromList`, avvises med en `400`:
+
+```text
+labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList.
+```
+
+Terraform- og Crossplane-providerne endrer etikettene til en post på denne måten, så en etikett en regel legger til mens de kjører, blir værende: se [Etiketter og andre lister som OneUptime også legger til i](/docs/terraform/complete-guide#etiketter-og-andre-lister-som-oneuptime-også-legger-til-i).
+
 ## Tilstander og episoder
 
 ### Tilstanden en ny post starter i
@@ -276,7 +381,7 @@ En hendelse, et varsel, en hendelsesepisode og en varselsepisode kan opprettes i
 
 ### Endre en posts tilstand
 
-En posts tilstand endres med en rad i tilstandstidslinjen - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` eller `/api/scheduled-maintenance-state-timeline` - eller med en oppdatering som skriver den gjeldende tilstanden (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, eller relasjonen), som registrerer samme rad. Uansett gjelder én regel for overgangen, for en episode som for en hendelse, et varsel eller en planlagt vedlikeholdshendelse: en tilstand som ligger før postens gjeldende tilstand i prosjektets rekkefølge, avvises før noe lagres, og det samme gjør tilstanden den allerede er i:
+En posts tilstand endres med en rad i tilstandstidslinjen - `POST /api/incident-state-timeline`, `/api/alert-state-timeline`, `/api/incident-episode-state-timeline`, `/api/alert-episode-state-timeline` eller `/api/scheduled-maintenance-state-timeline` - eller med en oppdatering som skriver den gjeldende tilstanden (`currentIncidentStateId`, `currentAlertStateId`, `currentScheduledMaintenanceStateId`, eller relasjonen), som registrerer samme rad. Uansett gjelder én regel for overgangen, for en episode som for en hendelse, et varsel eller en vedlikeholdshendelse: en tilstand som ligger før postens gjeldende tilstand i prosjektets rekkefølge, avvises før noe lagres, og det samme gjør tilstanden den allerede er i:
 
 ```text
 Episode cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states.
@@ -332,6 +437,44 @@ Incident not found.
 
 Tidligere svarte den `200` med en tom body. En liste (`get-list`) og en telling svarer fortsatt `200` med postene du får lese, ingen når det ikke finnes noen. Terraform-leverandøren leser en `404` ved oppdatering som en ressurs som er borte, og fjerner den fra state, så neste plan oppretter den på nytt: gi API-nøkkelen den bruker tillatelsene, og etikettene, til å lese hver ressurs den styrer. MCP-verktøyene svarer på en `404` med en feil som peker på det tilsvarende listeverktøyet, og CLI-en avslutter med koden `3`.
 
+### Bilder i en posts Markdown
+
+Et bilde som er limt inn i Markdown, som et skjermbilde i beskrivelsen av en hendelse, et egendefinert Markdown-felt eller et notat, er en privat fil. Adressen (`/file/image/access-token/...`) åpner det bare for en person som er logget inn i prosjektet og har lov til å lese en post som viser det, eller som la det til, så en API-nøkkel leser det i stedet gjennom posten som viser det:
+
+```bash
+curl 'https://oneuptime.com/api/incident/<incident ID>/markdown-files' \
+  -H "ApiKey: $ONEUPTIME_API_KEY"
+```
+
+Posten leses som nøkkelen, slik `get-item` leser den: Nøkkelen trenger tillatelse til å lese den og etikettene dens. Svaret inneholder hvert bilde postens Markdown viser, i den rekkefølgen den viser dem: `name`, `mimeType`, `sizeInBytes`, dataene i `base64`, en `contentId` for et innebygd e-postvedlegg, `urls` Markdown viser det med og `fields` det står i. Under `leftOut` står filene Markdown viser som ikke gis ut, hver med en `reason`:
+
+```json
+{
+  "files": [
+    {
+      "name": "screenshot.png",
+      "mimeType": "image/png",
+      "sizeInBytes": 48213,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "contentId": "image-3f9a1c0d5e7b2a4c6d8e0f12",
+      "urls": ["https://oneuptime.com/file/image/access-token/9e1c..."],
+      "fields": ["description"]
+    }
+  ],
+  "leftOut": [
+    {
+      "name": "diagram.svg",
+      "urls": ["https://oneuptime.com/file/image/access-token/4b7d..."],
+      "fields": ["description"],
+      "reason": "NotAPicture",
+      "message": "Only pictures such as PNG, JPEG, GIF and WebP are handed out. An SVG can carry script, so it is left out."
+    }
+  ]
+}
+```
+
+Bare bilder som er lastet opp til postens eget prosjekt, gis ut, opptil 20 og 10 MB totalt, og aldri en SVG. Hver slags post med Markdown har den samme forespørselen, som `/api/incident-public-note/<id>/markdown-files` eller `/api/alert/<id>/markdown-files`. En post som ikke finnes, eller som nøkkelen ikke har lov til å lese, svarer `404` slik `get-item` gjør, og `422` når nøkkelen ikke har lov til å lese den slags post i det hele tatt. En arbeidsflyt leser de samme bildene med [Hent filer fra Markdown](/docs/workflows/components#get-files-from-markdown), og filene en post inneholder, som vedleggene til et notat og dens egendefinerte filfelt, med [Hent vedlegg fra post](/docs/workflows/components#get-attachments-from-record).
+
 ## Den fullstendige endepunktreferansen
 
 Hver ressurs, hvert endepunkt og hvert felt står i [OneUptime API-referansen](/reference). Den finnes på flere språk: språket ditt hentes fra nettleseren, og du kan bytte når som helst med velgeren øverst på siden.
@@ -339,15 +482,15 @@ Hver ressurs, hvert endepunkt og hvert felt står i [OneUptime API-referansen](/
 ## Feilsøking
 
 :::details Hver forespørsel svarer 400 Invalid API Key
-Headeren `ApiKey` er tom, er ikke en nøkkel, eller nevner en nøkkel som har utløpt eller er tilbakestilt. Kopier nøkkelen på nytt fra siden dens under **Prosjektinnstillinger → Avansert → API-nøkler**, der datoen under **Utløper** også står.
+Headeren `ApiKey` er tom, er ikke en nøkkel, eller nevner en nøkkel som har utløpt eller er tilbakestilt. Finn nøkkelen under **Prosjektinnstillinger → Avansert → API-nøkler** på hvordan den slutter, og sjekk datoen under **Utløper**. En nøkkel du ikke lenger har, kan ikke vises igjen: tilbakestill den på siden dens for å få en ny.
 :::
 
 :::details Hver forespørsel svarer 402 Payment Required
 I OneUptime Cloud fungerer API-nøkler bare mens prosjektet er på abonnementet **Growth** eller høyere. Nøklene beholdes og fungerer igjen slik de er så snart prosjektet er tilbake på abonnementet: se [API-nøkler og SCIM under abonnementet sitt](#api-nøkler-og-scim-under-abonnementet-sitt).
 :::
 
-:::details Hver forespørsel svarer 422 You do not have permissions
-API-nøkkelen har ingen tillatelse for den typen post. En nøkkel opprettet med **Velg tillatelser senere** kan ingenting før den får en: åpne den under **Prosjektinnstillinger → Avansert → API-nøkler**, og klikk deretter på **Legg til rolle** eller **Legg til tillatelse**. Meldingen nevner tillatelsene som ville sluppet forespørselen gjennom.
+:::details Hver forespørsel svarer 422 You do not have permission
+API-nøkkelen har ingen tillatelse for den typen post. En nøkkel opprettet med **Velg tillatelser senere** kan ingenting før den får en: åpne den under **Prosjektinnstillinger → Avansert → API-nøkler**, og klikk deretter på **Legg til rolle** eller **Legg til tillatelse**. Meldingen nevner tillatelsene som ville sluppet forespørselen gjennom, og hvem som kan gi en.
 :::
 
 :::details En post jeg ser i dashbordet, svarer 404

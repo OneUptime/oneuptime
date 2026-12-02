@@ -85,7 +85,7 @@ provider "oneuptime" {
 
 این صفحه‌ها هرگز رازها را نشان نمی‌دهند. وقتی پیکربندی به یک راز نیاز دارد (برای نمونه سرآیند `Authorization` یک مانیتور)، آن را از یک متغیر Terraform که با `sensitive` علامت خورده است می‌خواند. رازهایی که لازم ندارد کنار گذاشته می‌شوند، و Terraform آن‌ها را همان‌طور که در OneUptime هستند رها می‌کند.
 
-همین بخش یک صفحهٔ **API** با دستورهای `curl` برای منبع دارد، یک صفحهٔ **CLI** با همان درخواست‌ها به‌صورت دستورهای `oneuptime`، و یک صفحهٔ **دستیارهای هوش مصنوعی** که Claude، GitHub Copilot یا Cursor را به [سرور MCP](/docs/ai/mcp-server) وصل می‌کند.
+همین بخش یک صفحهٔ **Crossplane** دارد که منبع را به‌صورت مانیفستی برای [ارائه‌دهندهٔ Crossplane](/docs/crossplane/index) نشان می‌دهد، یک صفحهٔ **API** با دستورهای `curl` برای منبع، یک صفحهٔ **CLI** با همان درخواست‌ها به‌صورت دستورهای `oneuptime`، و یک صفحهٔ **دستیارهای هوش مصنوعی** که Claude، GitHub Copilot یا Cursor را به [سرور MCP](/docs/ai/mcp-server) وصل می‌کند.
 
 ## چه چیزهایی را می‌توانید مدیریت کنید
 
@@ -104,7 +104,7 @@ provider "oneuptime" {
 | `oneuptime_on_call_policy`, `oneuptime_escalation_rule` | یک سیاست آنکال، و قواعدی که به ترتیب فرامی‌خواند |
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | حادثه‌ها، شدت‌هایشان و وضعیت‌هایشان |
 | `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | هشدارها، شدت‌هایشان و وضعیت‌هایشان |
-| `oneuptime_scheduled_maintenance_event` | یک بازهٔ نگهداری زمان‌بندی‌شده |
+| `oneuptime_scheduled_maintenance_event` | یک بازهٔ تعمیر و نگهداری زمان‌بندی‌شده |
 | `oneuptime_probe` | پراب خودتان، که از شبکهٔ شما بررسی می‌کند |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs) هر منبع را با همهٔ ویژگی‌هایش فهرست می‌کند.

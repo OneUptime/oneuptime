@@ -327,7 +327,8 @@ export default class AutoRemediationSuggestion extends BaseModel {
     type: TableColumnType.Entity,
     modelType: Incident,
     title: "Incident",
-    description: "The incident this suggestion remediates.",
+    description:
+      "The incident this suggestion remediates. Deleting the incident deletes the suggestion.",
   })
   @ManyToOne(
     () => {
@@ -336,7 +337,7 @@ export default class AutoRemediationSuggestion extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
+      onDelete: "CASCADE",
       orphanedRowAction: "nullify",
     },
   )
@@ -381,7 +382,8 @@ export default class AutoRemediationSuggestion extends BaseModel {
     type: TableColumnType.Entity,
     modelType: Alert,
     title: "Alert",
-    description: "The alert this suggestion remediates.",
+    description:
+      "The alert this suggestion remediates. Deleting the alert deletes the suggestion.",
   })
   @ManyToOne(
     () => {
@@ -390,7 +392,7 @@ export default class AutoRemediationSuggestion extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
+      onDelete: "CASCADE",
       orphanedRowAction: "nullify",
     },
   )
@@ -497,6 +499,69 @@ export default class AutoRemediationSuggestion extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public runbookNameSnapshot?: string = undefined;
+
+  /*
+   * The runbook a verified fix was saved as (issue #6801): written by
+   * OneUptime from the commands the fix ran, turned off until someone
+   * reviews it (VerifiedFixRunbook). Set once, by Save as Runbook on the
+   * fix; cleared when that runbook is deleted, so the fix can be saved
+   * again.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "savedAsRunbookId",
+    type: TableColumnType.Entity,
+    modelType: Runbook,
+    title: "Saved As Runbook",
+    description:
+      "The runbook this fix was saved as once it was verified: written from the commands that ran, and off until someone reviews it.",
+  })
+  @ManyToOne(
+    () => {
+      return Runbook;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "savedAsRunbookId" })
+  public savedAsRunbook?: Runbook = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    canReadOnRelationQuery: true,
+    title: "Saved As Runbook ID",
+    description:
+      "ID of the runbook this fix was saved as. Empty until someone saves the verified fix as a runbook.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public savedAsRunbookId?: ObjectID = undefined;
 
   /*
    * How the proposed runbook went the last times OneUptime AI ran it as a
@@ -833,6 +898,146 @@ export default class AutoRemediationSuggestion extends BaseModel {
   })
   public approvedFrom?: AutoRemediationApprovalSource = undefined;
 
+  /*
+   * The first of two approvals (Project.requireTwoApprovalsForRiskierFixes):
+   * a fix that holds a riskier change, in a project that asks two people to
+   * approve one, waits after its first approval - who gave it, when, and
+   * where - for a second from someone else, which runs it and is recorded
+   * as approvedBy*. Empty for every fix one approval runs, and for one
+   * nobody has approved yet (RemediationApproval).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "firstApprovedByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+    title: "First Approved by User",
+    description:
+      "Who gave the first of the two approvals a riskier fix needs, where the project asks two people to approve one.",
+  })
+  @ManyToOne(
+    () => {
+      return User;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "firstApprovedByUserId" })
+  public firstApprovedByUser?: User = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "First Approved by User ID",
+    description:
+      "ID of the user who gave the first of the two approvals a riskier fix needs.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public firstApprovedByUserId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    required: false,
+    title: "First Approved At",
+    description:
+      "When the first of the two approvals a riskier fix needs was given.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public firstApprovedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(AutoRemediationApprovalSource),
+    title: "First Approved From",
+    description:
+      "Where the first of two approvals was given: Dashboard (the AI card), Slack or MicrosoftTeams.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public firstApprovedFrom?: AutoRemediationApprovalSource = undefined;
+
+  /*
+   * What the first of two approvals approved: the fix's fingerprint then
+   * (Types/AutoRemediation/RemediationPlanFingerprint). The second approval
+   * runs the fix only while it still runs exactly that - a first approval
+   * given to what the fix no longer runs counts for nothing, and the next
+   * press is the first approval of the fix as it is now. Empty for a fix
+   * nobody approved first, and for a first approval given before it was
+   * kept (which counts for nothing either).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "First Approved Plan Fingerprint",
+    description:
+      "The fingerprint of what the first of two approvals approved: a second approval runs the fix only while it still runs exactly that.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public firstApprovedPlanFingerprint?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
@@ -1042,49 +1247,4 @@ export default class AutoRemediationSuggestion extends BaseModel {
     default: false,
   })
   public autoResolveOnRecovery?: boolean = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description: "User ID who deleted this object.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

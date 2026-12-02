@@ -1,0 +1,359 @@
+# Releasing OneUptime
+
+How a OneUptime release is cut, made green and shipped - for the people and the
+agents who do it. Releases run as a loop: as soon as one is out, the next one is
+cut from `main`, once `main` has pull requests the last one did not ship.
+
+The other release guides cover one part each:
+[the mobile apps](packages/MobileApp/RELEASING.md),
+[the infrastructure agent's package managers](agents/InfrastructureAgent/RELEASING.md),
+[Slack](packages/Common/Server/Utils/Workspace/Slack/RELEASING.md) and
+[Microsoft Teams](packages/Common/Server/Utils/Workspace/MicrosoftTeams/RELEASING.md),
+[the GitHub Apps](packages/Common/Server/Utils/CodeRepository/GitHub/RELEASING.md),
+[the cloud marketplaces](packages/Common/Server/Utils/Marketplace/RELEASING.md) and
+[self-hosted marketplace editions](packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md).
+Release notes are written from pull request titles; AGENTS.md's "Release notes"
+section says how to title a change.
+
+## What a release is
+
+- `VERSION` holds the version (`14.0.106`). Every internal `package.json` and the
+  `package-lock.json` beside it carry the same version;
+  `node Scripts/Install/SyncPackageVersions.js` writes them and
+  `node Scripts/Install/SyncPackageVersions.js --check` (run by the commit hook
+  and by the release run) fails on any drift.
+- Please mention all the PR's you're including in the release in the Release PR. 
+- A push to the `release` branch starts the release run,
+  `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
+  Container Registry"). It refuses a version that already has a GitHub release.
+- The run builds and pushes every image (Docker Hub and GHCR), runs the release
+  E2E suites (SaaS, self-hosted, enterprise) against those images, checks that
+  the docs' screenshots still show the pages they picture (`docs-screens`, the
+  Docs Screenshots workflow), publishes the npm packages and the Terraform
+  provider, then:
+  - `push-release-tags` ("Push release tags before GitHub release") moves the
+    images' `release` tags,
+  - `helm-chart-deploy` publishes both Helm charts,
+  - `draft-github-release` writes the notes (`Scripts/Release/GenerateReleaseNotes.js`)
+    and `finalize-github-release` ("Publish GitHub release") publishes the
+    GitHub release with its assets,
+  - then the MCP Registry, the coding-agent plugin and the infrastructure
+    agent's apt/yum, Homebrew and winget packages.
+- A run takes 8 to 10 hours: its jobs queue behind the organization's
+  concurrent-job limit.
+- OneUptime has released when the GitHub release for the version is published
+  (`gh release view 14.0.106`), the run's `push-release-tags`,
+  `helm-chart-deploy` and `finalize-github-release` jobs succeeded, and every
+  other job either succeeded or failed for a reason written down (see "When the
+  release run fails").
+
+`release` only ever moves by merging a release branch into it.
+
+## The release loop
+
+The example is 14.0.106; use the next patch version after the latest GitHub
+release (`gh release list --limit 1`).
+
+
+### Decide on the release version
+
+- **Major** - only when the release ships a new product: a new entry in the
+  products menu, with a new key in `packages/Common/Types/Product/ProductKey.ts`.
+  Then give the upgrading guide (`installation/upgrading.md`) its section for
+  the new major version, in every docs language.
+- **Minor** - new features, or breaking changes, and no new product. A breaking
+  change alone never makes a major version: its title's `!` lists it under
+  "Breaking changes" in the release notes, so its title says what anyone who
+  upgrades must do.
+- **Patch** - only fixes.
+
+### 1. Cut the release branch from `main`
+
+```bash
+git fetch origin main
+git checkout -b release-14.0.106 origin/main
+```
+
+Name it `release-<version>`. (`release/<version>` cannot exist beside the
+`release` branch: git keeps `release` as a file where `release/` would be a
+folder.)
+
+### 2. Bump the version
+
+```bash
+echo 14.0.106 > VERSION
+node Scripts/Install/SyncPackageVersions.js
+git add -A VERSION '*package.json' '*package-lock.json'
+git commit -m "chore: bump version to 14.0.106"
+```
+
+The commit is `VERSION` and the package.json / package-lock.json pairs, about 55
+files, nothing else.
+
+### 3. Push it and open the release pull request into `release`
+
+```bash
+git push origin release-14.0.106
+gh pr create --base release --head release-14.0.106 --title "Release 14.0.106"
+```
+
+Every workflow that runs on `pull_request` runs on it - Compile, Common Jobs,
+Common Test, App Test (with its Dashboard Offline UI groups), Enterprise Edition
+Test, Postgres Schema Drift, Ops Config Test, the Terraform workflows, Build, the
+agents' tests, the OpenStack and eBPF E2E suites and the rest - on the merge of
+the branch into `release`, which is exactly the tree the release run will build.
+Its checks are the release's gate. In the description, say what the release is
+(`main` at which commit), and keep a list of the fixes made in the branch.
+
+Keep the title starting with "Release": the release notes leave a pull request
+into `release` with such a title out (`RELEASE_GATE_TITLE` in
+`Scripts/Release/GenerateReleaseNotes.js`) and list each fix made in the branch
+as a commit of its own, under its title's type and area.
+
+The docs screenshot check is not one of those checks: it runs in the release
+run, and a stale screenshot holds the release there. Run it on the branch as
+well, so a stale one is found before the merge:
+
+```bash
+gh workflow run docs-screens.yml --ref release-14.0.106
+```
+
+The Data Security AI eval runs on the release pull request only when the
+release changes one of Data Security's AI prompts. Run it on the branch every
+time, so each of Data Security's AI features is measured on its fixed cases
+before it ships (Docs/ai/evals.md):
+
+```bash
+gh workflow run data-security-ai-eval.yml --ref release-14.0.106
+```
+
+Its job fails when a feature scores under its threshold
+(`DATA_SECURITY_EVAL_THRESHOLDS`). Fix the prompt in the release branch; when
+the run says the model had an off night rather than a broken prompt, run it
+again with more runs a case (`-f repeat=3`).
+
+### 4. Give the release the runners
+
+```bash
+bash Scripts/Release/PrioritizeReleaseRuns.sh release-14.0.106
+```
+
+Leave it running (in its own terminal, or in the background with its output in a
+log) until the release has shipped. Once a minute it cancels every queued or
+running workflow run whose branch is neither `release-14.0.106` nor `release`:
+pushes to `main`, other pull requests, scheduled runs. The organization's
+concurrent-job limit is shared, and other pull requests' checks, `main`'s test
+images (`test-release.yaml`) and the nightly runs would otherwise keep the
+release's own jobs queued for hours. (`main` no longer runs every pull request
+check again on each merge: those run nightly on `main` instead,
+`Tests/Ops/PullRequestChecksNotOnPush.test.js`.) Cancelled runs can be re-run
+once the release is out; nobody waits on `main`'s CI while a release is in
+flight. It leaves the scheduled scans of what has already shipped alone (the
+Vulnerability Re-scan and Dependency Audit's weekly run, `KEPT_SCHEDULED_SCANS`
+in the script): each is one short job, and with a release most days, cancelling
+them hid every vulnerability published that week.
+
+### 5. Fix every red check in the release branch
+
+Each failure is fixed in `release-14.0.106` itself, at its root cause, and pushed
+there as soon as it is verified locally - do not wait for CI between fixes; every
+push restarts the pull request's checks with all fixes so far.
+
+- Read a failure with `gh run view --job <job id> --log-failed` (save it to a
+  file and grep it - they run to hundreds of thousands of lines).
+- Find the commit that broke it (`git log -S`, `git log -p -- <file>`,
+  `git blame`) and what it meant to do. Usually a change was right and a test,
+  fixture, guard, translation or doc was not updated with it; sometimes the change
+  itself is wrong. Fix whichever side is wrong.
+- Never skip, delete, `.skip` or loosen a test, raise a limit or a timeout to get
+  past it. A test changes only when it is out of date with an intended change,
+  and then it checks the new behaviour.
+- Commit each fix on its own, titled as a release-note line
+  (`test(terraform): ...`, `fix(ci): ...`, `fix(incidents): ...`), then
+  `git fetch origin release-14.0.106 && git rebase origin/release-14.0.106 && git push origin HEAD:release-14.0.106`.
+- When many checks are red, split them by area (compile, lint, Postgres suites,
+  Common Test, App Test, the browser suites, ...) between people or agents, each
+  in a worktree of their own, all pushing to the release branch. Run single test
+  files locally, not whole folders.
+- `Build / Vulnerability gate` is red when an image the release would ship has a
+  critical, high or known exploited vulnerability that a newer version fixes.
+  Its run summary names each thing to upgrade, the vulnerabilities and fixed
+  versions, and the Dockerfile lines that pin it. Upgrade it in the release
+  branch (and what the Ops tests keep in step with it, such as `IronBank/` and
+  `.oss-scanner/`). When no release of it has the fix yet, accept it in
+  `Scripts/Security/image-vulnerability-exceptions.json` with a reason, an
+  `expires` date at most 90 days ahead, and the issue that tracks it; the
+  header of `Scripts/Security/ImageVulnerabilities.js` says how. A finding
+  with no fix yet never fails the gate.
+- After every push to the release branch, merge the branch into `main`:
+
+  ```bash
+  bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
+  ```
+
+  It computes the merge without a checkout, pushes "Merge release-14.0.106 into
+  main", and does nothing when `main` already has the branch. So `main` gets each
+  fix as soon as it exists, and the pull requests merged into `main` meanwhile
+  are built on them. On a conflict it pushes nothing and prints the files: merge
+  those by hand, keeping both sides' intent. The merges only go this way - the
+  release branch never takes `main`'s new commits; whatever `main` merges after
+  the cut waits for the next release.
+
+### 6. Merge the release pull request when every check is green
+
+```bash
+gh pr checks <number>          # every check passed or skipped
+gh pr merge <number> --merge   # --admin if the code-owner review is still missing
+```
+
+Merge it with a merge commit (not squash, not rebase): the merge's push to
+`release` starts the release run.
+
+### 7. Merge the release branch into `main` right away
+
+As soon as the pull request is merged - not once the release run has finished -
+merge the branch into `main` one last time:
+
+```bash
+bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
+```
+
+GitHub deletes the branch when its pull request merges, so the script finds the
+branch's last head where `release` holds it - the second parent of `release`'s
+merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106" - and
+merges that, saying so (#10981). When the branch's name was merged more than
+once, it takes the latest merge. It refuses, and pushes nothing, a branch that
+is neither on GitHub nor merged into `release`: check the name with
+`git ls-remote --heads origin 'release-*'`.
+
+After the merges of step 5 this is usually only the last fixes, or nothing. Then
+`main` has the version bump and every fix the release ships, and the next
+release branch starts from them.
+
+### 8. Follow the release run until OneUptime has released
+
+```bash
+gh run list --workflow release.yml --branch release --limit 1
+gh run watch <run id>
+gh release view 14.0.106
+```
+
+Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
+"What a release is" above holds.
+
+#### When the release run fails
+
+- A job that failed for a transient reason (a registry timeout, a runner lost):
+  `gh run rerun <run id> --failed`.
+- A failure in the code, before anything was published: fix it in the release
+  branch, as in step 5 (which merges it into `main` too), and merge the branch
+  into `release` again. The version has no GitHub release yet, so the new run
+  goes ahead. If the first run published the Terraform provider, the new run
+  leaves it as it is: a published provider release is never changed, since the
+  registries keep the checksums of what they first read
+  ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
+  So it does the Helm charts and the Crossplane package (#11506):
+  `helm-chart-deploy` packages only the chart versions `OneUptime/helm-chart`
+  lacks, and pushes nothing when it has both, and `publish-crossplane-provider`
+  pushes `provider-oneuptime:v<version>` only to a registry that lacks it,
+  copying it there from the other registry when that one has it. Flux, Argo CD
+  and Crossplane keep a chart or package by its version, so a change to either
+  ships with the next version.
+- A Terraform provider version that `terraform init` refuses with "checksum
+  list has unexpected SHA-256 hash": publish its provider again as the next
+  patch version, with **Republish a Terraform provider version**
+  (`gh workflow run terraform-provider-republish.yml -f from=17.1.0 -f version=17.1.1`).
+- `check-terraform-provider-registries` failed: what a registry read for the
+  provider version just published is not what its release serves, or
+  registry.terraform.io did not list it within half an hour. Its log says which,
+  platform by platform. A version the registry does not list: resync the
+  provider on its settings page at registry.terraform.io, which re-creates the
+  webhook. Checksums that differ: the release's assets changed after the
+  registry read them, which no registry mends; publish the provider again as the
+  next patch version, as above
+  ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
+- Never re-run a release run from before 17.3.0: a re-run runs its own commit's
+  scripts, and before 17.3.0 the provider's publish script uploaded a rebuild
+  over a published release, which is how 14.3.0 to 17.2.0 broke (#11016).
+- A job re-run after the GitHub release was published changes nothing on the
+  release (#11466). A new run for the version, and "Re-run all jobs", stop at
+  `read-version`, which refuses a published version. But re-running one job
+  re-runs every job after it too, and so do `--failed` re-runs:
+  `infrastructure-agent-build`, `draft-github-release` and
+  `finalize-github-release` can run again against the published release. Then
+  `draft-github-release` warns that it is published and makes no draft, and
+  `finalize-github-release` attaches nothing and checks that the
+  infrastructure agent the run built is the one published: the checksums file,
+  every file it lists, and the MSIs and their SBOMs, byte for byte (#11504). A
+  second build of the same commit is the same bytes, so it is, and the
+  `publish-infrastructure-agent-*` jobs go on and publish only what apt, yum,
+  Homebrew and winget lack. When the files differ, `finalize-github-release`
+  fails, and nothing is published anywhere else with checksums the release
+  does not hold. The MSIs are built with the runner's wixl: a re-run on a
+  runner image with another one makes other MSIs, and the check names them.
+  `helm-chart-deploy` and `publish-crossplane-provider` run again too, and keep
+  the charts and the package published, as above (#11506).
+- Never re-run a job of a release run of 18.0.0 or earlier once its version
+  is published: that run's own `draft-github-release` turns the published
+  release back into a draft, and its `finalize-github-release` uploads the
+  run's build over the release's files, whose SHA-256s the package managers
+  recorded. A run whose `draft-github-release` has the step "Look for this
+  version's published release" is safe to re-run.
+- `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
+  no longer shows its page, and `push-release-tags` waits for it. Its log names
+  the shots. That is a failure in the code: draw them again in the release
+  branch with `cd packages/E2E && npm run docs-screens` (it needs no server),
+  and commit the pictures and fingerprints it changes.
+- A failure after the GitHub release was published, in a job that only publishes
+  elsewhere (a package manager): re-run it once its cause is fixed, or fix it in
+  the next release. `Publish the infrastructure agent to winget` depends on
+  Microsoft's review of the pull request it opens: see
+  [agents/InfrastructureAgent/RELEASING.md](agents/InfrastructureAgent/RELEASING.md).
+- `publish-android-to-play-store` and `publish-ios-to-app-store` are skipped
+  unless the run is dispatched with them turned on:
+  [packages/MobileApp/RELEASING.md](packages/MobileApp/RELEASING.md).
+- `Publish the Android agent to Google Play` is skipped, with a notice naming
+  what is missing, until its repository secrets are set; once they are, it
+  uploads a draft to the internal track for a maintainer to roll out:
+  [agents/AndroidAgent/RELEASING.md](agents/AndroidAgent/RELEASING.md).
+- `Publish the Crossplane provider to the Upbound Marketplace` is skipped, with
+  a notice naming what is missing, until its repository secrets are set; once
+  they are, it copies the package GHCR has to the Upbound Marketplace and signs
+  it. Nothing waits for it, so when it fails the release is out anyway: re-run
+  it once its cause is fixed
+  ([Scripts/CrossplaneProvider/RELEASING.md](Scripts/CrossplaneProvider/RELEASING.md)).
+
+### 9. Start the next release - if `main` has something new
+
+Once OneUptime has released, see whether any pull request has merged into `main`
+since the release was cut:
+
+```bash
+git fetch origin main release
+git log --oneline --no-merges origin/release..origin/main
+```
+
+These are the commits on `main` that `release` does not have; the merges of the
+release branch into `main` add nothing of their own, so they are not listed.
+
+- Something listed: go back to step 1 with the next patch version, cut from
+  `main` as it is now, and restart `PrioritizeReleaseRuns.sh` with the new
+  branch's name.
+- Nothing listed: there is nothing to release. Stop `PrioritizeReleaseRuns.sh`,
+  so `main` and pull requests get their CI again, and check again later; cut the
+  next release when something has merged.
+
+## Vulnerabilities found after a release
+
+Most vulnerabilities are published after the release that ships them. Every
+night the Vulnerability Re-scan (`.github/workflows/vulnerability-rescan.yml`)
+scans the latest release's own SBOMs with that night's vulnerability database
+and keeps one issue, labelled `security`, per thing to upgrade (a base image, a
+binary, a package) that has a critical, high or known exploited vulnerability
+with a fix. Each issue says which images ship it, each vulnerability and its
+fixed versions, the lines that pin it, and how to check the fix, so a person or
+an agent can pick it up like any bug: the fix goes into `main` and ships with
+the next release, and the issue closes itself once a release no longer ships
+what it names. Closing one as not planned stops it being opened again; an entry
+in `Scripts/Security/image-vulnerability-exceptions.json` that names an issue
+keeps the run from opening another for what it accepts.

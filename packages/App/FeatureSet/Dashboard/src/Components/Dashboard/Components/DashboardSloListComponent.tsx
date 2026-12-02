@@ -1,4 +1,5 @@
 import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -11,6 +12,7 @@ import DashboardSloListComponent from "Common/Types/Dashboard/DashboardComponent
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
@@ -77,6 +79,9 @@ export const SLO_LIST_WIDGET_SELECT: Select<ServiceLevelObjective> = {
   currentBurnRate: true,
   sloStatus: true,
   isEnabled: true,
+  // A request SLO's budget line is in requests (#8441).
+  sliType: true,
+  errorBudgetRemainingEvents: true,
 };
 
 const COLUMNS: Array<ResourceListColumn> = [
@@ -103,8 +108,6 @@ const BURN_RATE_TONE_CLASS_NAME: Record<SloBurnRateTone, string> = {
   [SloBurnRateTone.Elevated]: "text-amber-700 font-semibold",
   [SloBurnRateTone.Critical]: "text-red-600 font-semibold",
 };
-
-const MISSING_VALUE: string = "—";
 
 type GetSloRouteFunction = (sloId: string) => Route | undefined;
 
@@ -307,7 +310,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
   const summaryElement: ReactElement | undefined =
     slos.length > 0 ? (
       <div
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-500"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500"
         data-testid="slo-list-summary"
       >
         {summary.map((entry: SloStatusSummaryEntry): ReactElement => {
@@ -320,13 +323,16 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 className="inline-block w-2 h-2 rounded-full"
                 style={{ backgroundColor: entry.color.toString() }}
               ></span>
-              <span className="font-semibold text-gray-700">{entry.count}</span>
+              {/* "۲" on a Persian page, as the figures in the rows. */}
+              <span className="font-semibold text-gray-700">
+                {translator.formatNumber(entry.count)}
+              </span>
               <span>{translator.translateText(entry.label)}</span>
             </span>
           );
         })}
         {isCapped ? (
-          <span className="text-gray-400">
+          <span className="text-gray-500">
             {isMostUrgentFirst
               ? translator.translatePlural(
                   {
@@ -354,7 +360,8 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
       const sloId: string = slo._id?.toString() || "";
       const name: string =
         slo.name || (translator.translateText("Unnamed SLO") as string);
-      const display: SloListRowDisplay = getSloListRowDisplay(slo);
+      // The figures as the reader's language writes them: "99,874 %".
+      const display: SloListRowDisplay = getSloListRowDisplay(slo, translator);
 
       return {
         id: sloId || name,
@@ -364,9 +371,9 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
         tooltip: {
           title: name,
           details: [
-            { label: "SLI", value: display.sli || MISSING_VALUE },
-            { label: "Error budget", value: display.budget || MISSING_VALUE },
-            { label: "Burn rate", value: display.burnRate || MISSING_VALUE },
+            { label: "SLI", value: display.sli },
+            { label: "Error budget", value: display.budget },
+            { label: "Burn rate", value: display.burnRate },
           ],
         },
       };
@@ -378,7 +385,11 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
       const sloId: string = slo._id?.toString() || "";
       const name: string =
         slo.name || (translator.translateText("Unnamed SLO") as string);
-      const display: SloListRowDisplay = getSloListRowDisplay(slo);
+      /*
+       * The figures, the target line ("Ziel 99,9 %") and the budget line in
+       * the reader's language.
+       */
+      const display: SloListRowDisplay = getSloListRowDisplay(slo, translator);
       const route: Route | undefined = getSloRoute(sloId);
       const statusColor: string = display.statusColor.toString();
 
@@ -388,7 +399,15 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
           className="hover:bg-gray-50/50 transition-colors duration-100 group"
           data-testid="slo-list-row"
         >
-          <td className="px-3 py-2 text-xs text-gray-700 truncate max-w-0">
+          {/*
+           * Cut short at its own end: an English name on an Arabic page
+           * loses its end ("Checkout availab..."), not its start.
+           */}
+          <ResourceListNameCell
+            name={name}
+            className="px-3 py-2 text-xs text-gray-700 truncate max-w-0"
+            dataTestId="slo-list-name"
+          >
             {route ? (
               <AppLink
                 to={route}
@@ -399,7 +418,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
             ) : (
               <span title={name}>{name}</span>
             )}
-          </td>
+          </ResourceListNameCell>
           <td className="px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap">
               <span
@@ -411,16 +430,16 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                * lighter shade of it that reads on the dark card.
                */}
               <span {...getStatusTextProps(statusColor)}>
-                {display.statusText}
+                {translator.translateText(display.statusText)}
               </span>
             </span>
           </td>
           <td className="px-3 py-2 text-right">
             <div className="text-xs font-medium text-gray-900 tabular-nums">
-              {display.sli || MISSING_VALUE}
+              {getValueOrQuietDash(display.sli, { isSmall: true })}
             </div>
             {display.target ? (
-              <div className="text-[10px] text-gray-400 tabular-nums whitespace-nowrap">
+              <div className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
                 {display.target}
               </div>
             ) : (
@@ -457,11 +476,11 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 )}
               </div>
               <span className="text-xs font-medium text-gray-900 tabular-nums w-14 text-right">
-                {display.budget || MISSING_VALUE}
+                {getValueOrQuietDash(display.budget, { isSmall: true })}
               </span>
             </div>
             {display.budgetTime ? (
-              <div className="text-[10px] text-gray-400 tabular-nums mt-0.5 whitespace-nowrap">
+              <div className="text-xs text-gray-500 tabular-nums mt-0.5 whitespace-nowrap">
                 {display.budgetTime}
               </div>
             ) : (
@@ -473,7 +492,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
               BURN_RATE_TONE_CLASS_NAME[display.burnRateTone]
             }`}
           >
-            {display.burnRate || MISSING_VALUE}
+            {getValueOrQuietDash(display.burnRate, { isSmall: true })}
           </td>
         </tr>
       );
@@ -492,7 +511,10 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
         props.component.arguments.title,
         props.variables,
       )}
-      pluralLabel={slos.length === 1 ? "SLO" : "SLOs"}
+      countLabel={{
+        one: "{{count}} SLO",
+        other: "{{count}} SLOs",
+      }}
       columns={COLUMNS}
       count={slos.length}
       isLoading={isLoading}

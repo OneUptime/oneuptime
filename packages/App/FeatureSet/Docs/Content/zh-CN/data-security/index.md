@@ -6,7 +6,7 @@
 
 :::cards
 - [我们的敏感数据在哪里？](/docs/data-security/data-types): 143 种数据类型，从卡号、国民身份证号到 API 密钥，可在存储桶、表和遥测中找到。
-- [它是否暴露？](/docs/data-security/checks-and-issues): 对每个数据存储的 34 项检查：公开访问、加密、备份、日志记录、密钥和副本。
+- [它是否暴露？](/docs/data-security/checks-and-issues): 对每个数据存储的 35 项检查：公开访问、加密、备份、日志记录、密钥和副本。
 - [谁可以访问它，它又流向哪里？](/docs/data-security/flows-access-residency): 可以访问每个数据存储的每个身份（风险最高的排在前面）、哪些服务使用它，以及它的数据会到达哪些 AI 提供商和主机。
 - [它是否符合我们的规则？](/docs/data-security/compliance): 数据驻留规则，以及根据扫描结果评分的九个合规框架。
 :::
@@ -33,18 +33,18 @@ flowchart TB
 
 ## 有何不同
 
-- **你的遥测也是数据存储。** 每个服务的日志、追踪、异常、会话回放和 AI 对话都会像存储桶一样每小时检查一次。日志行中的电子邮件地址就是一个发现，而 **清除** 会从此在摄取时对它脱敏。请参阅 [遥测中的敏感数据](/docs/data-security/telemetry)。
+- **你的遥测也是数据存储。** 每个服务的日志、追踪、指标、异常、会话回放和 AI 对话都会像存储桶一样每小时检查一次。日志行中的电子邮件地址就是一个发现，而 **清除** 会从此在摄取时对它脱敏。请参阅 [遥测中的敏感数据](/docs/data-security/telemetry)。
 - **数据流来自真实流量。** 服务地图说明哪个服务使用哪个数据库，AI 调用会写明它们访问的提供商，生产数据的副本则通过比较指纹找出。请参阅 [数据流、访问与数据驻留](/docs/data-security/flows-access-residency)。
 - **从两边读取访问权限。** 数据安全会读取每个数据存储自身的设置允许谁进入，在 AWS 上还会读取每个角色和每个用户通过其 IAM 策略可以访问什么，以及各自上次使用的时间。**访问** 按可能造成的危害对每个身份排序，90 天未使用却仍能访问敏感数据的权限会成为一个问题。请参阅 [谁可以访问数据存储](/docs/data-security/flows-access-residency#谁可以访问数据存储)。
 - **证据始终经过脱敏。** 一个发现只保留计数和最多三个脱敏样本，例如 `j***@e******.com`，这些样本在任何内容离开扫描器之前就已在扫描器内部完成脱敏。关闭样本后，它只保留计数。
 - **扫描器是开源的。** 每种数据类型的模式、校验和、上下文词和测试值都在 OneUptime 的源代码中，所以你可以准确读到是什么构成了一个发现。同一份代码运行在 OneUptime 的工作进程上、探测器上，以及 **测试** 框中。
 - **它与 OneUptime 的其他部分协同工作。** 严重级别的问题会针对该数据存储打开一个安全案例，这样 [安全运营](/docs/telemetry/security-cases) 就会像处理任何其他威胁一样处理它，而且任何安全案例都会显示其用户和角色可以访问的敏感数据。它可以触发警报来呼叫值班人员，还会给数据存储的所有者发送电子邮件。请参阅 [数据安全集成](/docs/data-security/integrations)。
-- **OneUptime AI 帮助修复。** **用 AI 解释** 会告诉数据存储的所有者哪里不对，以及如何在他们的云上修复，**用 AI 修复** 会在你的基础设施代码中打开一个拉取请求，OneUptime AI 还会推测没有任何检测器能归类的字段里存放的是什么，供人确认。
+- **OneUptime AI 帮助修复。** **分析问题** 会说明问题是否真实存在、它让什么面临风险、修复会破坏什么，以及最短修复路径，**用 AI 修复** 会在你的基础设施代码中打开一个拉取请求，OneUptime AI 还会推测没有任何检测器能归类的字段里存放的是什么，供人确认。它永远不会收到你的数据：参见 [数据安全中的 OneUptime AI](/docs/data-security/ai)。
 
 ## 开始之前
 
-- **能够设置它的角色。** Project Owner、Project Admin 和 Security Admin 可以更改数据安全的设置。Security Member 处理问题并扫描数据存储，Security Viewer 读取它的发现。除非其团队被授予相应权限，否则其他角色什么都看不到：哪些存储桶保存着卡号，恰恰是攻击者想知道的。请参阅 [角色](/docs/permissions/reference#角色)。
-- **一个可供读取的云账户，或一个数据库。** 数据安全通过 [云连接](/docs/telemetry/cloud-accounts) 读取云账户，并通过只读连接字符串读取你运行的数据库。遥测无需任何设置：它每小时都会被扫描。
+- **能够设置它的角色。** 项目所有者、项目管理员和安全管理员可以更改数据安全的设置。安全成员处理问题并扫描数据存储，安全查看者读取它的发现。除非其团队被授予相应权限，否则其他角色什么都看不到：哪些存储桶保存着卡号，恰恰是攻击者想知道的。请参阅 [角色](/docs/permissions/reference#角色)。
+- **一个可供读取的云账户，或一个你运行的数据存储。** 数据安全通过 [云连接](/docs/telemetry/cloud-accounts) 读取云账户，并通过只读连接字符串读取你运行的数据库或搜索集群。遥测无需任何设置：它每小时都会被扫描。
 
 ## 快速入门
 
@@ -69,10 +69,10 @@ flowchart TB
 | AWS | AWS S3 Bucket、AWS RDS Instance、AWS Aurora Cluster、AWS RDS Snapshot、AWS DynamoDB Table、AWS Redshift Cluster、AWS DocumentDB Cluster、AWS OpenSearch Domain、AWS ElastiCache Cluster、AWS EFS File System、Amazon Athena | AWS S3 Bucket |
 | Azure | Azure Storage Account、Azure SQL Database、Azure Cosmos DB Account、Azure PostgreSQL Server、Azure MySQL Server | Azure Storage Account |
 | Google Cloud | Google Cloud Storage Bucket、Google Cloud SQL Instance、Google BigQuery Dataset、Google Firestore Database、Google Spanner Instance、Google Bigtable Instance | Google Cloud Storage Bucket、Google BigQuery Dataset |
-| 你运行的数据库 | PostgreSQL、MySQL、MongoDB、SQL Server、Oracle、Redis、Elasticsearch、Snowflake、ClickHouse、Databricks | PostgreSQL、MySQL |
-| OneUptime | 日志、追踪、异常、会话回放、AI 对话 | 日志、追踪、异常、会话回放、AI 对话 |
+| 你运行的数据存储 | PostgreSQL、MySQL、MongoDB、SQL Server、Oracle、Redis、Elasticsearch、OpenSearch、Snowflake、ClickHouse、Databricks、Microsoft Dataverse | PostgreSQL、MySQL、SQL Server、Elasticsearch、OpenSearch |
+| OneUptime | 日志、追踪、异常、会话回放、AI 对话、指标、安全事件、Network Flows、安全地址保管库、安全用户保管库 | 日志、追踪、异常、会话回放、AI 对话、指标 |
 
-每个数据存储都会接受适用于其类型的检查。无法对内容抽样的数据存储仍会被检查：公开的存储桶或未加密的数据库，无论其中保存着什么，都是隐患。
+每个数据存储都会根据 OneUptime 能从中读取到的内容，接受适用于其类型的检查。云账户中的数据存储从其所在云自身的设置中读取，因此无论能否对其内容抽样都会被检查：公开的存储桶或未加密的数据库，无论其中保存着什么，都是隐患。你运行的数据存储没有可供 OneUptime 读取的此类设置：对于 Elasticsearch 或 OpenSearch 集群，每次内容扫描时都会在其自身地址上询问它是否无需凭据即可应答，而其他类型如何被访问则不会检查（参见 [OneUptime 对你运行的数据存储检查的内容](/docs/data-security/setup#oneuptime-对你运行的数据存储检查的内容)）。每个数据存储的 **设置** 会在 **OneUptime 检查的内容** 下说明对它检查哪些内容、不检查哪些内容。安全事件、Network Flows 和安全地址保管库是 OneUptime 为你的安全保留的自有数据存储：它们是声明的，从不扫描，也从不检查（参见 [OneUptime 为你的安全保留的数据存储](/docs/data-security/compliance#oneuptime-为你的安全保留的数据存储)）。
 
 一旦来源不再列出某个数据存储，它就会连同其历史记录一起被归档，其未解决的问题也会被解决：数据安全菜单末尾的 **已归档的数据存储** 会保留它。如果来源再次列出它，它会自行恢复，检查仍然失败的问题会再次打开。
 
@@ -86,9 +86,10 @@ flowchart TB
 | 读取云连接的配置 | 每天一次；CloudTrail 记录到 AWS 数据存储的访问、加密、备份或共享发生更改后，还会在一小时内读取 |
 | 对数据存储的内容抽样 | 每 24 小时一次，或按 **扫描间隔（小时）** 设置的频率 |
 | 对每个服务的遥测抽样 | 每小时一次，抽取最近一小时的遥测 |
+| 询问你运行的搜索集群是否无需凭据即可应答 | 随其每次内容扫描 |
 | 重新检查每个数据存储 | 每次读取和扫描之后、你更改了检查所依赖的任何内容之后，以及每天一次 |
 
-数据存储上的 **立即扫描** 会立即对其内容抽样，**立即检查** 会重新读取其配置。
+数据存储上的 **立即扫描** 会立即对其内容抽样，并再次询问你运行的搜索集群是否无需凭据即可应答。**立即检查** 会重新读取云账户中数据存储的配置，并重新运行该数据存储的检查。
 
 ## 后续步骤
 

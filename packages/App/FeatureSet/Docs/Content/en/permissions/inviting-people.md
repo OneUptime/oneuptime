@@ -43,7 +43,7 @@ Click **Invite User**. The **Invite New User** dialog opens.
 
 ### Enter their email address
 
-Type their address in **Email**. If no OneUptime account uses it yet, the dialog also asks for a **Name**, which their new account starts with.
+Type their address in **Email**. As you type, **Email** suggests the project's people by name or address, and says who is **Invited** and who is **Already in this team**: click one to fill in their address. On a self-hosted server, a master admin is also offered the server's other accounts, marked **Not in this project yet**, and so is anyone who may invite people, once a master admin allows it in the Admin Dashboard. For an address you type, the dialog also asks for a **Name**, which is optional: if they have no OneUptime account yet, it is set up with that name. Until they accept, the project shows them by that name, or by their address alone, never by the name or picture of their own account. The Admin Dashboard's invitation forms suggest people in the same way.
 
 ### Pick their team
 
@@ -52,6 +52,8 @@ Type their address in **Email**. If no OneUptime account uses it yet, the dialog
 ### Send the invitation
 
 Click **Invite**. OneUptime emails the invitation and opens the person's page. They show as **Invitation Sent** until they accept.
+
+On a self-hosted server that cannot send email yet, no email goes out, and they show as **Invited**. A master admin sees **Send them their invitation link** first: copy the link, send it to them yourself, then click **Done**. Anyone else asks the server's admin to [set up email](/docs/emails/smtp#open-the-form). Email set up later does not send the invitations made before it: they get in with their invitation link, or by signing up with the address you invited.
 :::
 
 > [!TIP]
@@ -59,7 +61,13 @@ Click **Invite**. OneUptime emails the invitation and opens the person's page. T
 
 ## Accept an invitation
 
-The invitation email names the project. Its button is **Create Your Account** for someone who has no OneUptime account yet, and **Sign In to OneUptime** for someone who has one. Once signed in, they accept in one of two places:
+The invitation email names the project and who invited them. Its button is **Create Your Account** for someone who has no OneUptime account yet, and **Sign In to OneUptime** for someone who has one. If SSO will manage their sign-in, because the project manages its people's sign-in with SSO and so does every other project they are in, or because the whole server requires SSO, the email says so instead, and its button is **Sign In with SSO**.
+
+**Create Your Account** opens the sign-up page with their address and the name you typed filled in, and says which project invited them and who. Signing up there joins the project, with nothing more to accept. **Sign In with SSO** opens the same page, offering single sign-on instead of a password: signing in there with one of the project's identity providers joins the project.
+
+On a self-hosted server that cannot send email yet, nobody is emailed: the invitation link they are sent instead opens the same sign-up page, or the sign-in page for someone who already has an account.
+
+Someone who signs in, or signs up another way, accepts in one of two places:
 
 | Where they are | What they see | What they click |
 | --- | --- | --- |
@@ -74,9 +82,9 @@ Accepting puts them in the project straight away, with their team's permissions 
 
 | Column | What it shows |
 | --- | --- |
-| **User** | Their name and email address. |
+| **User** | Their name and email address. Until they accept, the name you typed for them, if any. |
 | **Teams** | Every team of the project they are in, or invited to. |
-| **Status** | **Member** once they have joined, with a count of any invitations to other teams they have not accepted yet. **Invitation Sent** until then. |
+| **Status** | **Member** once they have joined, with a count of any invitations to other teams they have not accepted yet. **Invitation Sent** until then, or **Email Not Sent** when the mail service refused their latest invitation email. On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out. |
 
 Filter the list by **User**, **Status** or **Team**. Click a row to open the person's page:
 
@@ -84,7 +92,7 @@ Filter the list by **User**, **Status** or **Team**. Click a row to open the per
 | --- | --- |
 | **Profile** | Their name, email address, picture and user ID. |
 | **Teams** | The teams they are in. Add or remove a team here. |
-| **Readiness**, **Notification Methods**, **On-Call Rules** | Whether they can be paged, and how. Shown to Project Owners, Project Admins, the person themselves, and anyone who may read people's notification rules. See [Readiness & Reports](/docs/on-call/readiness). |
+| **Readiness**, **Notification Methods**, **How to Reach Me** | Whether they can be paged, and how. Shown to Project Owners, Project Admins, the person themselves, and anyone who may read people's notification rules. See [Readiness & Reports](/docs/on-call/readiness). |
 | **Custom Fields** | The project's custom fields for people, when it has any. |
 | **Remove from Project** | Take them out of the project. |
 
@@ -99,6 +107,8 @@ On **Users**, click the person, then **Teams**.
 
 Click **Invite**, pick the **Team**, and click **Invite** in the dialog. A member is on the new team at once. Someone who has not joined yet gets one more invitation, and accepting either one accepts both.
 
+Your project emails someone one invitation an hour at most. An invitation within an hour of the last email, to another team or after you removed them, is made, but no second email goes out until they accept or decline one. **Resend Invitation** in their row menu on **Users** still sends one.
+
 ### Take them off a team
 
 Click **Remove** on the team's row. If it is the last team they have joined, removing it takes them out of the project, and the dialog says so before anything changes.
@@ -110,18 +120,20 @@ The Owners team always keeps at least one member who has joined, so a project ne
 
 On **Users**, open the person's row menu, **⋯**, and click **Remove from Project**. Or open the person and choose **Remove from Project** in their side menu. To remove several people at once, select their rows and delete the selection: each of them is removed the same way.
 
+If your role removes people only from some teams, such as the ones you own, **Remove from Project** is locked for someone who is also in a team you can't remove them from, and names the teams that keep them in the project, the ones you may see. Removing several people at once leaves them out, and says so.
+
 Removing someone takes them off every team of the project. They lose access at once, even while signed in, are taken off its on-call schedules and escalation rules, and stop getting its notifications. Their OneUptime account is not deleted, and you can invite them again. [Users, Teams & Permissions](/docs/permissions/index#users) lists everything that leaving a project takes with it.
 
 ## Other ways people join
 
 - **Single sign-on.** Someone who signs in with the project's identity provider for the first time joins the teams the provider names. See [Roles and teams for SSO users](/docs/identity/sso#roles-and-teams-for-sso-users).
 - **SCIM.** Your identity provider creates people and adds them to the connection's default teams. See [SCIM](/docs/identity/scim#how-a-project-user-is-provisioned).
-- **The Admin Dashboard.** On a self-hosted installation, a master admin can add someone to a project and accept the invitation for them. See [Users, Teams & Permissions](/docs/permissions/index#users).
+- **The Admin Dashboard.** On a self-hosted installation, a master admin can add someone to a project and accept the invitation for them. See [Users, Teams & Permissions](/docs/permissions/index#users). A master admin can also create someone's account under **Users** with **Create User**: they enter a name and an email, and OneUptime emails that address a link to choose a password, which works once, for 7 days. To set the password for them instead, they open **More fields**. If the email is not sent, they are shown the link to send themselves.
 
 ## Troubleshooting
 
-:::details "This user has already been invited to this team"
-They are on that team already, as a member or with an invitation they have not accepted. Open them on **Users** to see their teams, or invite them to another team.
+:::details "This person has already been invited to this team, or is a member of it"
+They are on that team already, as a member or with an invitation they have not accepted. Open them on **Users** to see their teams, or invite them to another team. If they have not joined yet, **Resend Invitation** in their row menu sends their invitation email again.
 :::
 
 :::details "You have reached the user limit for the free plan"
@@ -129,11 +141,27 @@ On OneUptime Cloud, a project on the Free plan has room for one person. Change t
 :::
 
 :::details "Too many invitations were sent to this email address in the last hour"
-One address can be sent 10 invitations an hour, to projects and private status pages together, whoever sends them. Wait an hour, then invite them again.
+Your project can send one address 10 invitations an hour, to its teams and its private status pages together. Other projects' invitations do not count. Wait an hour, then invite them again.
+:::
+
+:::details "This invitation cannot be sent right now"
+OneUptime sends one address no more than 50 invitations an hour from all projects together, and this one would go past that. Nothing was created. Try again in an hour.
+:::
+
+:::details "You can remove this person from only some of their teams, so you can't remove them from the project"
+Your role removes people only from some of the project's teams, such as the ones you own, and this person is in others too. Remove them from your own teams on their **Teams** page, or ask a Project Owner or Project Admin to remove them from the project.
 :::
 
 :::details The invitation email did not arrive, or its link expired
 The invitation does not depend on the email. Ask them to sign up with the address you invited: OneUptime emails that address a new link to finish creating the account. Someone who already has an account signs in and finds the invitation waiting.
+
+To see whether it went out, open the **Email** tab of the project's **Notification Logs**: each invitation's row says whether it was sent, and why not. On a self-hosted server, a master admin also finds every email the server failed to send in its [email log](/docs/emails/email-providers#see-what-the-server-sent).
+
+On a self-hosted server that cannot send email yet, signing up cannot email them a new link either: it tells them to ask for their invitation link. Once the server's admin has [set up email](/docs/emails/smtp#open-the-form), signing up works as above. Until then, a master admin can send them a new link, which works once, only for that address, for 7 days: on **Users**, open the person's row menu, **⋯**, and click **Get Invitation Link**.
+:::
+
+:::details A person shows Email Not Sent
+The mail service refused their latest invitation email, so nothing reached them. Point at **Email Not Sent**, or tap it, to see why, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then, once email works, open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. On a self-hosted server, the server's admin can send them their invitation link instead: a master admin clicks **Get Invitation Link** in the same menu.
 :::
 
 :::details Invite User says users are managed by SCIM Push Groups

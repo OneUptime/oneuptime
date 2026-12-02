@@ -39,6 +39,38 @@ import {
 import { POSTMORTEM_RULE_TEMPLATES_TITLE } from "../../../FeatureSet/Dashboard/src/Components/AISettings/PostmortemRulesCopy";
 import { StatusPageDisplaySettingsCopy } from "../../../FeatureSet/Dashboard/src/Components/StatusPage/StatusPageDisplaySettingsCopy";
 import MonitorGroupMonitorsCopy from "../../../FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupMonitorsCopy";
+import MonitorGroupMonitoringCopy from "../../../FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupMonitoringCopy";
+import MonitoringSwitchCopy from "../../../FeatureSet/Dashboard/src/Components/Monitor/MonitoringSwitchCopy";
+import {
+  EVALUATION_DETAILS_HEADING,
+  EVALUATION_FACT_LABELS,
+  FILTER_FACT_LABELS,
+  SHOW_EVALUATION_DETAILS,
+  getShownFilters,
+  hasDetailsToShow,
+} from "../../../FeatureSet/Dashboard/src/Components/EventView/EventEvaluationDetailsCopy";
+import {
+  REQUEST_CONTENT_SWITCH_COPY,
+  RESPONSE_CONTENT_MONITOR_TYPES,
+  RESPONSE_CONTENT_SWITCH_COLUMN,
+  RESPONSE_CONTENT_SWITCH_COPY,
+} from "../../../FeatureSet/Dashboard/src/Components/Monitor/ResponseContentSwitchCopy";
+import JavaScriptExpressionValues from "Common/Server/Utils/Monitor/JavaScriptExpressionValues";
+import MonitorEvidenceRedaction from "Common/Server/Utils/Monitor/MonitorEvidenceRedaction";
+import MonitorQuotedValue from "Common/Server/Utils/Monitor/MonitorQuotedValue";
+import MonitorRecordEvidence from "Common/Server/Utils/Monitor/MonitorRecordEvidence";
+import ResponseExcerpt, {
+  MatchExcerptResult,
+  ResponseText,
+} from "Common/Server/Utils/Monitor/ResponseExcerpt";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
+import { JSONObject } from "Common/Types/JSON";
+import {
+  MonitorEvaluationDetailsVersion,
+  MonitorEvaluationExcerpt,
+  MonitorEvaluationFieldValue,
+  MonitorEvaluationFilterDetails,
+} from "Common/Types/Monitor/MonitorEvaluationDetails";
 import SubscriberNotificationResendCopy from "../../../FeatureSet/Dashboard/src/Components/StatusPageSubscribers/SubscriberNotificationResendCopy";
 import Alert from "Common/Models/DatabaseModels/Alert";
 import Incident from "Common/Models/DatabaseModels/Incident";
@@ -102,8 +134,11 @@ import PostmortemStatusUtil, {
   DefaultPostmortemStatus,
   PostmortemProgress,
 } from "Common/Utils/Incident/PostmortemStatus";
-import ArchivedMonitorResources from "Common/Utils/StatusPage/ArchivedMonitorResources";
+import FrozenMonitorResources from "Common/Utils/StatusPage/FrozenMonitorResources";
+import MonitorGroupMonitoring from "Common/Utils/Monitor/MonitorGroupMonitoring";
+import NotOperationalMonitorQuery from "Common/Utils/Monitor/NotOperationalMonitorQuery";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import UptimeUtil from "Common/Utils/Uptime/UptimeUtil";
 import {
   STATE_LISTS,
   StateListRow,
@@ -120,7 +155,7 @@ import path from "path";
  * Docs overhaul task 36 added three pages the docs never had, and each one
  * names a great deal of the product:
  *
- *   - Monitor Criteria & Statuses: how criteria judge a check (top to
+ *   - Criteria & Statuses: how criteria judge a check (top to
  *     bottom, the first match decides, the default status when none does),
  *     what a criteria holds, when its incidents and alerts open and close,
  *     the criteria editor, and the project's monitor statuses - seeded,
@@ -470,6 +505,9 @@ const MONITOR_INCIDENT: string = readCommonSource(
 const MONITOR_ALERT: string = readCommonSource(
   "Server/Utils/Monitor/MonitorAlert.ts",
 );
+const MONITOR_LOG_UTIL: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorLogUtil.ts",
+);
 const CRITERIA_INSTANCE_FORM: string = readDashboardSource(
   "Components/Form/Monitor/MonitorCriteriaInstance.tsx",
 );
@@ -530,6 +568,24 @@ const EPISODE_MENU: string = readDashboardSource(
 const SUMMARY_CARD: string = readDashboardSource(
   "Components/Monitor/SummaryView/Summary.tsx",
 );
+const WHAT_HAPPENED_CARD: string = readDashboardSource(
+  "Components/EventView/EventWhatHappenedCard.tsx",
+);
+const EVALUATION_DETAILS_SECTION: string = readDashboardSource(
+  "Components/EventView/EventEvaluationDetails.tsx",
+);
+const INCIDENT_VIEW_PAGE: string = readDashboardSource(
+  "Pages/Incidents/View/Index.tsx",
+);
+const ALERT_VIEW_PAGE: string = readDashboardSource(
+  "Pages/Alerts/View/Index.tsx",
+);
+const MONITOR_SETTINGS_PAGE: string = readDashboardSource(
+  "Pages/Monitor/View/Settings.tsx",
+);
+const EVALUATION_DETAILS_BUILDER: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorEvaluationDetailsBuilder.ts",
+);
 const GROUPS_PAGE: string = readDashboardSource(
   "Pages/MonitorGroup/MonitorGroups.tsx",
 );
@@ -546,6 +602,19 @@ const GROUP_CURRENT_STATUS: string = readDashboardSource(
 const NO_MONITORS_STATUS: string = readDashboardSource(
   "Components/MonitorGroup/NoMonitorsStatus.tsx",
 );
+// The Overview's Monitoring card, and the Disabled it and the list draw (#6401).
+const GROUP_MONITORING_CARD: string = readDashboardSource(
+  "Components/MonitorGroup/MonitorGroupMonitoringCard.tsx",
+);
+const GROUP_DISABLED_STATUS: string = readDashboardSource(
+  "Components/MonitorGroup/MonitorGroupDisabledStatus.tsx",
+);
+// The status page's own words for its overview, in English (#6478).
+const STATUS_PAGE_ENGLISH_OVERVIEW: Record<string, unknown> = (
+  JSON.parse(
+    readPackageFile("App/FeatureSet/StatusPage/src/Locales/en.json"),
+  ) as Record<string, Record<string, unknown>>
+)["overview"] as Record<string, unknown>;
 const GROUP_MENU: string = readDashboardSource(
   "Pages/MonitorGroup/View/SideMenu.tsx",
 );
@@ -560,6 +629,9 @@ const STATUS_PAGE_RESOURCE_FIELDS: string = readDashboardSource(
 );
 const STATUS_PAGE_RESOURCE_PANEL: string = readDashboardSource(
   "Components/StatusPage/StatusPageResourcePanel.tsx",
+);
+const STATUS_PAGE_RESOURCE_TARGET_SWITCH: string = readDashboardSource(
+  "Components/StatusPage/StatusPageResourceTargetSwitch.tsx",
 );
 const POSTMORTEM_PAGE: string = readDashboardSource(
   "Pages/Incidents/View/Postmortem.tsx",
@@ -649,6 +721,9 @@ const PROJECT_SERVICE: string = readCommonSource(
 const MONITOR_SERVICE: string = readCommonSource(
   "Server/Services/MonitorService.ts",
 );
+const MONITOR_CRITERIA_REPLACED: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorCriteriaReplaced.ts",
+);
 const MONITOR_STATUS_SERVICE: string = readCommonSource(
   "Server/Services/MonitorStatusService.ts",
 );
@@ -660,6 +735,10 @@ const MONITOR_GROUP_SERVICE: string = readCommonSource(
 );
 const MONITOR_GROUP_RESOURCE_SERVICE: string = readCommonSource(
   "Server/Services/MonitorGroupResourceService.ts",
+);
+// What turning a monitor's monitoring off resolves (#6400).
+const MONITOR_TURNED_OFF: string = readCommonSource(
+  "Server/Utils/Monitor/MonitorTurnedOff.ts",
 );
 const STATUS_PAGE_SERVICE: string = readCommonSource(
   "Server/Services/StatusPageService.ts",
@@ -692,7 +771,7 @@ const STATUS_CHANGE_NOTIFICATION_JOB: string = readWorkerSource(
   "MonitorOwners/SendStatusChangeNotification.ts",
 );
 
-// ---- Monitor Criteria & Statuses: how criteria decide --------------------------------
+// ---- Criteria & Statuses: how criteria decide --------------------------------
 
 describe("how criteria decide", () => {
   const criteriaPage: string = english(CRITERIA_AND_STATUSES);
@@ -702,25 +781,38 @@ describe("how criteria decide", () => {
     "if (fanOutAcrossCriteria) {",
   );
 
-  it("judges the criteria from the top of the list down, and none after the first match", () => {
+  it("judges the criteria from the top of the list down: the first match acts, and none after it once the status is decided", () => {
     expect(loop).toContain(
       "if (matchedCriteria.length > 0 && !fanOutAcrossCriteria) {",
     );
     expect(loop).toContain(
       "MonitorCriteriaEvaluator.pushNotEvaluatedCriteriaResult({",
     );
-    expect(criteriaPage).toContain(
-      "Each time a monitor is checked, its criteria judge the result from the top of the list down. The first criteria whose filters match decides what happens, and the criteria below it are not looked at for that check.",
+    // The first match is what acts: the incidents and alerts of the check.
+    expect(loop).toContain(
+      "input.probeApiIngestResponse.criteriaMetId = criteriaInstance.data?.id;",
     );
     expect(criteriaPage).toContain(
-      "- [How criteria decide](#how-criteria-decide): Top to bottom, and the first match wins.",
+      "Each time a monitor is checked, its criteria judge the result from the top of the list down. The first criteria whose filters match decides what happens: it declares its incidents, creates its alerts and, when it is set to, changes the monitor's status. The criteria below it are looked at only when it changes no status, and then only for the status.",
+    );
+    expect(criteriaPage).toContain(
+      "- [How criteria decide](#how-criteria-decide): Top to bottom: the first match acts, and the first that changes the status sets it.",
     );
   });
 
-  it("lets a criteria that matches decide the check whether or not it changes the status", () => {
-    // A match is a match: nothing in the loop asks whether it changes the status.
-    expect(loop).not.toContain("changeMonitorStatus");
+  it("lets only a criteria that changes the status decide it: the criteria after a first match that changes none are judged for it (#11238)", () => {
+    // Whether a criteria changes the status is asked of each one past the first match.
+    expect(loop).toContain(
+      "MonitorCriteriaInstance.changesMonitorStatus(criteriaInstance.data);",
+    );
+    expect(loop).toContain("if (isJudgedForStatusOnly) {");
+    expect(loop).toContain("statusMatch = {");
     expect(loop).toContain("matchedCriteria.push({");
+    expect(
+      readCommonSource("Types/Monitor/MonitorCriteriaInstance.ts"),
+    ).toContain(
+      "return Boolean(criteria?.changeMonitorStatus && criteria.monitorStatusId);",
+    );
 
     // The warning a certificate monitor starts with changes no status, above the online one.
     const certificate: Array<MonitorCriteriaInstance> = defaultCriteria(
@@ -729,8 +821,15 @@ describe("how criteria decide", () => {
 
     expect(certificate[1]?.data?.changeMonitorStatus).toBe(false);
     expect(certificate[1]?.data?.createAlerts).toBe(true);
+    expect(
+      MonitorCriteriaInstance.changesMonitorStatus(certificate[2]?.data),
+    ).toBe(true);
     expect(criteriaPage).toContain(
-      "A criteria that matches but changes no status still decides the check: the monitor keeps the status it has, and the criteria below it wait for the next check.",
+      "A criteria that matches but changes no status, such as a warning that only creates an alert, decides no status. Its alert opens and resolves as any criteria's does, and the criteria below it that change the status are judged for the status alone, in their order: the first of them that matches sets the status, and opens nothing on that check.",
+    );
+    // What changed for monitors made before, said plainly.
+    expect(criteriaPage).toContain(
+      "> A criteria that matched first and changed no status used to leave the monitor in the status it had, for as long as it kept matching:",
     );
   });
 
@@ -739,7 +838,11 @@ describe("how criteria decide", () => {
       "No criteria met. Change to default status.",
     );
     expect(MONITOR_RESOURCE).toContain(
-      "monitorStatusTimeline.monitorStatusId =\n            monitorSteps.data.defaultMonitorStatusId!;",
+      "monitorStatusTimeline.monitorStatusId = input.defaultMonitorStatusId;",
+    );
+    // And when only criteria that change no status matched (#11238).
+    expect(MONITOR_RESOURCE).toContain(
+      "because: DefaultStatusBecause.NoStatusCriteriaMet,",
     );
     expect(MONITOR_RESOURCE).toContain(
       "monitorStatusTimeline.isOwnerNotified = true; // no need to notify owner as this is default status.",
@@ -747,11 +850,18 @@ describe("how criteria decide", () => {
     // The owners' job sends only rows nobody has been told about.
     expect(STATUS_CHANGE_NOTIFICATION_JOB).toContain("isOwnerNotified: false,");
     expect(MONITOR_STEPS_FORM).toContain('title="Default Monitor Status"');
+    /*
+     * Unless the recovery margin keeps its status (#10743): a criteria that
+     * brings it back has yet to match.
+     */
     expect(criteriaPage).toContain(
-      "When none matches, the monitor goes to its **Default Monitor Status**.",
+      "When none matches, the monitor goes to its **Default Monitor Status**, unless a criteria that brings it back has yet to match: see [When a criteria recovers](#when-a-criteria-recovers).",
+    );
+    expect(MONITOR_RESOURCE).toContain(
+      "!response.criteriaMetId &&\n        !isSnmpTrapEvent &&\n        (response.statusKeptForRecoveryCriteriaIds || []).length > 0 &&",
     );
     expect(criteriaPage).toContain(
-      "The **Default Monitor Status** applies only when no criteria matches.",
+      "When none of them matches, the monitor goes to its **Default Monitor Status**, as when no criteria matches.",
     );
     expect(criteriaPage).toContain(
       "A monitor that goes back to its **Default Monitor Status** because no criteria matched notifies nobody.",
@@ -859,8 +969,26 @@ describe("how criteria decide", () => {
       "\n  }\n",
     );
 
+    /*
+     * A metric-backed step is judged series by series when it is grouped
+     * by attributes or written in PromQL, every series of whose expression
+     * is its own (#7712): MonitorStepPromQL.test.ts holds both answers.
+     */
     expect(perSeries).toContain(
-      "MonitorStep.getGroupByAttributeKeys(input.monitorStep).length > 0",
+      "return MonitorStep.isJudgedPerSeries(input.monitorStep);",
+    );
+
+    const judgedPerSeries: string = between(
+      readCommonSource("Types/Monitor/MonitorStep.ts"),
+      "public static isJudgedPerSeries(",
+      "\n  }\n",
+    );
+
+    expect(judgedPerSeries).toContain(
+      "MonitorStepMetricMonitorUtil.isPromQL(monitorStep?.data?.metricMonitor)",
+    );
+    expect(judgedPerSeries).toContain(
+      "MonitorStep.getGroupByAttributeKeys(monitorStep).length > 0",
     );
     expect(perSeries).toContain(
       "MonitorStepLogMonitorUtil.getGroupByAttributes(",
@@ -886,7 +1014,161 @@ describe("how criteria decide", () => {
       "> A monitor that raises one incident or alert per host, container, disk or interface judges every criteria on each check, so two hosts can match two different criteria at once.",
     );
     expect(criteriaPage).toContain(
-      "That is a monitor whose query has a **Group By**, such as a Metrics or Logs monitor, or a criteria that names `*` for every disk or interface. An Incoming Request monitor that groups incidents by a payload field still stops at the first match.",
+      "That is a monitor whose query has a **Group By**, such as a Metrics or Logs monitor, or a criteria that names `*` for every disk or interface. So is a Metrics monitor that watches a PromQL expression: each series the expression returns is judged on its own. An Incoming Request monitor that groups incidents by a payload field still stops at the first match.",
+    );
+  });
+
+  /*
+   * Judging a window of checks, when a criteria recovers and when it is
+   * judged (#10355, #10743): the page says what the code does.
+   */
+  it("counts the window's checks per probe, in the database, and matches a growing count early", () => {
+    const counts: string = readCommonSource(
+      "Server/Utils/Monitor/Criteria/CheckWindowCounts.ts",
+    );
+
+    // One group a probe: a monitor checked from three probes counts each.
+    expect(counts).toContain("groupByAttributeKeys: [PROBE_ID_ATTRIBUTE]");
+    // More checks only add to a count or a number of changes.
+    expect(counts).toContain(
+      "data.type === EvaluateOverTimeType.Count ||\n      data.type === EvaluateOverTimeType.StatusChanges;",
+    );
+    expect(counts).toContain(
+      "(comparison.filterType === FilterType.GreaterThan ||\n        comparison.filterType === FilterType.GreaterThanOrEqualTo)",
+    );
+
+    // Windows of 2 minutes to 24 hours in the form.
+    const minutes: string = between(
+      readCommonSource("Types/Monitor/CriteriaFilter.ts"),
+      "export enum EvaluateOverTimeMinutes {",
+      "\n}\n",
+    );
+    expect(minutes).toContain('TwoMinutes = "2"');
+    expect(minutes).toContain('TwentyFourHours = "1440"');
+
+    // A Server monitor's Is Online is not counted.
+    expect(readCommonSource("Types/Monitor/CriteriaFilter.ts")).toContain(
+      "if (monitorType === MonitorType.Server && checkOn === CheckOn.IsOnline) {\n      return false;\n    }",
+    );
+
+    expect(criteriaPage).toContain(
+      "- **Each probe on its own.** **Count**, **Percentage** and **Status Changes** count the checks of the probe that made the check",
+    );
+    expect(criteriaPage).toContain(
+      "**Count** and **Status Changes** match early when they are already past **Greater Than** or **Greater Than Or Equal To**, since more checks only add to them; anything else waits for a full window.",
+    );
+    expect(criteriaPage).toContain("from 2 minutes to 24 hours");
+    expect(criteriaPage).toContain(
+      "A Server monitor's **Is Online** is not counted",
+    );
+  });
+
+  it("keeps a criteria with a recovery condition in effect until it is met, and an ungrouped monitor's status inside the margin", () => {
+    const evaluator: string = readCommonSource(
+      "Server/Utils/Monitor/MonitorCriteriaEvaluator.ts",
+    );
+
+    // In effect: its status, or an incident or alert it opened.
+    expect(evaluator).toContain(
+      "const isInEffect: boolean = await input.criteriaInEffect.isInEffect({",
+    );
+    /*
+     * The margin, for a monitor that judges no series on its own (#10743):
+     * judged on every check, and read when no criteria that changes the
+     * status matched (#11238).
+     */
+    expect(evaluator).toContain("GroupedMonitorRecovery.judgeWholeMonitor({");
+    expect(evaluator).toContain(
+      "MonitorCriteriaEvaluator.getStatusKeptForRecoveryCriteriaIds({",
+    );
+    expect(
+      readCommonSource("Server/Utils/Monitor/MonitorResource.ts"),
+    ).toContain(
+      "const recoveryCriteriaIds: Array<string> =\n      input.response.statusKeptForRecoveryCriteriaIds || [];",
+    );
+    expect(criteriaPage).toContain(
+      "When no criteria that changes the status matches, a monitor that a criteria moved off its **Default Monitor Status** keeps the status it has",
+    );
+
+    const wholeMonitor: string = between(
+      readCommonSource("Server/Utils/Monitor/GroupedMonitorRecovery.ts"),
+      "public static judgeWholeMonitor(input: {",
+      "\n  }\n",
+    );
+
+    // Kept for a problem criteria without a recovery condition of its own.
+    expect(wholeMonitor).toContain(
+      "!MonitorCriteriaInstance.hasRecoveryCondition(criteriaInstance.data)",
+    );
+    expect(wholeMonitor).toContain("recoveryCriteriaIds.length === 0");
+
+    expect(criteriaPage).toContain(
+      "**Recover only when a condition of its own is met** keeps the criteria in effect after its filters stop matching, until the filters under **Recover When** match.",
+    );
+    expect(criteriaPage).toContain(
+      "so at 89% the monitor stays where it is. Its incidents and alerts still resolve when their own criteria stops matching.",
+    );
+  });
+
+  it("skips a criteria outside its active hours, read on its time zone's clock", () => {
+    const evaluator: string = readCommonSource(
+      "Server/Utils/Monitor/MonitorCriteriaEvaluator.ts",
+    );
+
+    expect(evaluator).toContain(
+      "if (!CriteriaActiveHours.isActive({ criteria: criteriaInstance.data })) {",
+    );
+    expect(evaluator).toContain('skipCause: "outside-active-hours",');
+    expect(
+      readCommonSource("Server/Utils/Monitor/CriteriaActiveHours.ts"),
+    ).toContain("return WorkingHours.isWithin({");
+
+    expect(criteriaPage).toContain(
+      "Outside those hours the criteria is skipped as a disabled criteria is: it matches nothing, so what it opened resolves",
+    );
+  });
+
+  it("brings a grouped monitor back only once the hosts behind its status meet the criteria that brings it back (#10061)", () => {
+    const recovery: string = readCommonSource(
+      "Server/Utils/Monitor/GroupedMonitorRecovery.ts",
+    );
+
+    // "Only brings it back": the default status, and nothing opened.
+    const getRole: string = between(
+      recovery,
+      "public static getRole(input: {",
+      "\n  }\n",
+    );
+
+    expect(getRole).toContain("criteria.isEnabled === false");
+    expect(getRole).toContain(
+      "return MonitorCriteriaInstance.opensRecords(criteria)",
+    );
+    expect(getRole).toContain(": GroupedCriteriaRole.Recovery;");
+
+    /*
+     * It waits for the series behind the status, not for every series, nor
+     * for one its own criteria's recovery condition let go (#10355).
+     */
+    expect(recovery).toContain(
+      "behind.has(fingerprint) &&\n          !recovery.metSeries.has(fingerprint) &&\n          // Its own criteria's recovery condition let it go already.\n          !input.recoveredSeries?.has(fingerprint)",
+    );
+
+    // The first match after it, and the status kept while one waits.
+    expect(EVALUATOR).toContain(
+      "await MonitorCriteriaEvaluator.applyGroupedRecoveryRule({",
+    );
+    expect(
+      readCommonSource("Server/Utils/Monitor/MonitorResource.ts"),
+    ).toContain("await MonitorResourceUtil.keepStatusForSeriesBehindIt({");
+
+    // The status from the first match that stands among those that change it (#11238).
+    expect(EVALUATOR).toContain(
+      "statusMatch: getStatusMatch(input.matchedCriteria),",
+    );
+
+    expect(criteriaPage).toContain(
+      "> Such a monitor still has one status, set by the first criteria that matches among those that change the status. A criteria that only brings it back to its **Default Monitor Status**, opening no incident or alert, waits for the hosts that met a criteria setting another status: it matches once each of them meets it, whatever the other hosts do. Until then the monitor keeps its status, even when no criteria that changes the status matches, while each host's incidents and alerts still resolve on their own.",
     );
   });
 });
@@ -897,18 +1179,20 @@ describe("what a criteria holds", () => {
   const criteriaPage: string = english(CRITERIA_AND_STATUSES);
   const parts: string = section(criteriaPage, "## What a criteria holds");
 
-  it("is a name and three sections, each folding to a one-line summary, as the parts table lists them", () => {
+  it("is a name and three sections, with Settings folding to a one-line summary, as the parts table lists them", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain('title={"Criteria Name"}');
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      '? "Alert Rules"\n            : "Filters"',
+      'data-criteria-section-title={isMetricOnly ? "Alert Rules" : "Filters"}',
     );
-    expect(CRITERIA_INSTANCE_FORM).toContain('title="Actions"');
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'data-criteria-section-title="Actions"',
+    );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Settings"');
-    // Each section shows a summary in its header, so it reads folded.
+    // Condition and Actions stay open in a 2-part flow; Settings folds with its status badge.
     expect(CRITERIA_INSTANCE_FORM.split("<CollapsibleSection").length - 1).toBe(
-      3,
+      1,
     );
-    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(3);
+    expect(CRITERIA_INSTANCE_FORM.split("badge={").length - 1).toBe(1);
     expect(firstColumn(parts)).toEqual([
       "**Criteria Name**",
       "**Filters**",
@@ -980,16 +1264,28 @@ describe("what a criteria holds", () => {
     );
   });
 
-  it("calls the filters Alert Rules on Kubernetes and Metrics monitors only", () => {
+  it("calls the filters Alert Rules on metric-backed monitors such as Kubernetes and Metrics", () => {
     expect(CRITERIA_INSTANCE_FORM).toContain(
-      'props.monitorType === MonitorType.Kubernetes ||\n          props.monitorType === MonitorType.Metrics\n            ? "Alert Rules"',
+      "const isMetricOnly: boolean = CriteriaFilterUtil.isMetricOnlyMonitorType(",
+    );
+    expect(CRITERIA_INSTANCE_FORM).toContain(
+      'isMetricOnly ? "Alert Rules" : "Filters"',
+    );
+    expect(
+      MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Kubernetes),
+    ).toBe(true);
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Metrics)).toBe(
+      true,
+    );
+    expect(MonitorTypeHelper.isMetricBackedMonitor(MonitorType.Website)).toBe(
+      false,
     );
     expect(parts).toContain(
       "| **Filters** | What the check must show, as one or more filters. Kubernetes and Metrics monitors call them **Alert Rules**. |",
     );
   });
 
-  it("keeps the switch, the description and, on Incoming Request monitors only, grouping under Settings", () => {
+  it("keeps the switch, the description, when it recovers and when it is judged and, on Incoming Request monitors only, grouping under Settings", () => {
     const settings: string = between(
       CRITERIA_INSTANCE_FORM,
       'title="Settings"',
@@ -998,11 +1294,34 @@ describe("what a criteria holds", () => {
 
     expect(settings).toContain('title="Enable this criteria"');
     expect(settings).toContain('title={"Description"}');
+    // Its recovery condition and its active hours (#10355), off until needed.
+    expect(settings).toContain("<CriteriaRecoveryAndActiveHours");
     expect(settings).toContain(
       'props.monitorType === MonitorType.IncomingRequest && (\n            <div className="mt-6 border-t border-gray-100 pt-4">\n              <Toggle\n                value={showIncidentGrouping}\n                title="Group incidents and alerts by a payload field"',
     );
+
+    const recoveryAndActiveHours: string = readDashboardSource(
+      "Components/Form/Monitor/CriteriaRecoveryAndActiveHours.tsx",
+    );
+
+    expect(recoveryAndActiveHours).toContain(
+      'export const RECOVERY_TOGGLE_TITLE: string = translationKey(\n  "Recover only when a condition of its own is met",\n);',
+    );
+    expect(recoveryAndActiveHours).toContain(
+      'export const ACTIVE_HOURS_TOGGLE_TITLE: string = translationKey(\n  "Judge this criteria only on certain days and times",\n);',
+    );
+    expect(recoveryAndActiveHours).toContain(
+      "value={hasRecoveryCondition}\n          title={RECOVERY_TOGGLE_TITLE}",
+    );
+    expect(recoveryAndActiveHours).toContain(
+      "value={hasActiveHours}\n          title={ACTIVE_HOURS_TOGGLE_TITLE}",
+    );
+
     expect(parts).toContain(
-      "| **Settings** | **Enable this criteria**, an optional **Description** and, on Incoming Request monitors, **Group incidents and alerts by a payload field**. |",
+      "| **Settings** | **Enable this criteria**, an optional **Description**, when it recovers and when it is judged and, on Incoming Request monitors, **Group incidents and alerts by a payload field**. |",
+    );
+    expect(criteriaPage).toContain(
+      "**Recover only when a condition of its own is met** and **Judge this criteria only on certain days and times** are off for a new criteria.",
     );
   });
 });
@@ -1055,8 +1374,10 @@ describe("a criteria's filters", () => {
 
     expect(isFilterConditionNeeded(one)).toBe(false);
     expect(isFilterConditionNeeded([...one, ...one])).toBe(true);
-    expect(CRITERIA_INSTANCE_FORM).toContain(
-      "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+    expect(compact(CRITERIA_INSTANCE_FORM)).toContain(
+      compact(
+        "{isFilterConditionNeeded(monitorCriteriaInstance?.data?.filters) && (",
+      ),
     );
     expect(CRITERIA_INSTANCE_FORM).toContain('title="Match Condition"');
     expect(new MonitorCriteriaInstance().data?.filterCondition).toBe(
@@ -1242,17 +1563,28 @@ describe("when a criteria's incidents and alerts open and close", () => {
   );
 
   it("opens one at a time per criteria, per host or value when grouped", () => {
+    /*
+     * A criteria's open incidents, kept by their series and looked up for
+     * each series the criteria matched (#10108): another criteria's, or
+     * another series', never stops one opening.
+     */
     expect(MONITOR_INCIDENT).toContain(
-      "(incident.createdCriteriaId || undefined) ===\n                  (input.criteriaInstance.data?.id?.toString() || undefined) &&",
+      "if ((incident.createdCriteriaId || undefined) !== criteriaId) {",
     );
     expect(MONITOR_INCIDENT).toContain(
-      "(incident.seriesFingerprint || undefined) === seriesFingerprint",
+      "const seriesKey: string | undefined =\n        incident.seriesFingerprint || undefined;",
+    );
+    expect(MONITOR_INCIDENT).toContain(
+      "openIncidentsBySeries.get(seriesFingerprint)",
     );
     expect(MONITOR_INCIDENT).toContain(
       '"Skipped creating a new incident because an active incident exists for this criteria."',
     );
     expect(MONITOR_ALERT).toContain(
       "(alert.createdCriteriaId || undefined) ===",
+    );
+    expect(MONITOR_ALERT).toContain(
+      "openAlertsBySeries.get(seriesFingerprint)",
     );
     expect(MONITOR_ALERT).toContain(
       '"Skipped creating a new alert because an active alert exists for this criteria."',
@@ -1339,7 +1671,7 @@ describe("when a criteria's incidents and alerts open and close", () => {
     );
   });
 
-  it("leaves an incident whose criteria was deleted for someone to resolve", () => {
+  it("resolves an incident whose criteria is deleted as the change is saved, and leaves one stranded earlier for someone to resolve", () => {
     // The auto-resolve rules are read from the criteria the monitor has now.
     expect(MONITOR_RESOURCE).toContain(
       'for (const criteriaInstance of criteriaInstances) {\n        criteriaInstanceMap[criteriaInstance.data?.id || ""] = criteriaInstance;',
@@ -1347,8 +1679,29 @@ describe("when a criteria's incidents and alerts open and close", () => {
     expect(MONITOR_INCIDENT).toContain(
       "if (!autoResolveTemplates || autoResolveTemplates.length === 0) {\n      return false;\n    }",
     );
+    /*
+     * So no check resolves it once its criteria is gone: the write that
+     * takes the criteria away resolves it instead (#11453) - an edit, a
+     * template's sync, the API and Terraform alike, one place for all.
+     */
+    expect(MONITOR_SERVICE).toContain(
+      "if (criteriaChange && updatedItemIds.length > 0) {\n      await this.resolveWhatTheWriteTookOff({",
+    );
+    /*
+     * And so does one that keeps the criteria but takes the incident out of
+     * it (#11540): what it opened is resolved by the same write.
+     */
+    expect(MONITOR_CRITERIA_REPLACED).toContain(
+      "MonitorAutoResolveTemplates.ofTemplatesRemoved({",
+    );
     expect(criteriaPage).toContain(
-      "An incident from a criteria you have since deleted is not resolved by the monitor: resolve it by hand.",
+      "Deleting an incident's criteria, or syncing a template that no longer has it, resolves the incident when it was set to resolve on its own, and so does taking the incident out of a criteria you keep, through the API, Terraform or a template's sync. One left open by such a change in an earlier version of OneUptime, or set to be resolved by hand, you resolve yourself.",
+    );
+    expect(criteriaPage).toContain(
+      "An open incident or alert whose criteria you deleted is resolved as you save, when it was set to resolve on its own",
+    );
+    expect(criteriaPage).not.toContain(
+      "An incident from a criteria you have since deleted is not resolved by the monitor",
     );
   });
 
@@ -1415,8 +1768,17 @@ describe("when a criteria's incidents and alerts open and close", () => {
   });
 
   it("does not check a monitor while a maintenance event it is on is in progress", () => {
+    /*
+     * The probes' claim hands out only the monitor probes its one rule
+     * (MonitorProbeService.getProbeableSql) says may be probed, and the
+     * maintenance pause flag is in it: the rows its one statement takes
+     * (#10819) are read under that rule.
+     */
     expect(MONITOR_PROBE_SERVICE).toContain(
-      'AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false',
+      '            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    );
+    expect(MONITOR_PROBE_SERVICE).toContain(
+      '`m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false`,',
     );
     expect(MONITOR_RESOURCE).toContain(
       "if (monitor.disableActiveMonitoringBecauseOfScheduledMaintenanceEvent) {",
@@ -1432,6 +1794,370 @@ describe("when a criteria's incidents and alerts open and close", () => {
     expect(MONITOR_INCIDENT).toContain('type: "incident-skipped",');
     expect(lifecycle).toContain(
       "To see how a check was judged, open the monitor's **Overview**: the **Monitor Summary** card shows which criteria matched and what each one did, including an incident it skipped because one was already open.",
+    );
+  });
+});
+
+// ---- What an incident or alert keeps of the check -------------------------------------------
+
+describe("what an incident or alert keeps of the check", () => {
+  const kept: string = section(
+    english(CRITERIA_AND_STATUSES),
+    "## What an incident or alert keeps of the check",
+  );
+  const REDACTED: string = MonitorEvidenceRedaction.REDACTED;
+
+  it("is kept on the incident or the alert itself, which only OneUptime writes: one opened by hand has none", () => {
+    for (const model of [new Incident(), new Alert()]) {
+      const access: ColumnAccessControl | null =
+        model.getColumnAccessControlFor("evaluationDetails");
+
+      expect(access?.create).toEqual([]);
+      expect(access?.update).toEqual([]);
+      expect((access?.read || []).length).toBeGreaterThan(0);
+    }
+
+    // The monitor's incident and alert creators write it, from the check.
+    expect(MONITOR_INCIDENT).toContain("evaluationDetails");
+    expect(MONITOR_ALERT).toContain("evaluationDetails");
+    expect(kept).toContain(
+      "An incident or an alert a monitor opens keeps the check that opened it, so you can see why long after the monitor's own logs are gone.",
+    );
+    expect(kept).toContain(
+      "An incident or alert opened by hand, or before evaluation details were kept, has none.",
+    );
+  });
+
+  it("shows Evaluation details under the root cause: the criteria and what each filter that matched found, the rest and the check itself behind Show details", () => {
+    expect(EVALUATION_DETAILS_HEADING).toBe("Evaluation details");
+    expect(SHOW_EVALUATION_DETAILS).toBe("Show details");
+    expect([
+      EVALUATION_FACT_LABELS.request,
+      EVALUATION_FACT_LABELS.checked,
+      EVALUATION_FACT_LABELS.probe,
+      EVALUATION_FACT_LABELS.statusCode,
+      EVALUATION_FACT_LABELS.responseTime,
+    ]).toEqual(["Request", "Checked", "Probe", "Status code", "Response time"]);
+
+    const matched: MonitorEvaluationFilterDetails = {
+      checkOn: CheckOn.ResponseStatusCode,
+      filterType: FilterType.GreaterThan,
+      value: 499,
+      met: true,
+      message: "Response Status Code was 503, above the 499 threshold.",
+      actual: "503",
+    };
+    const notMatched: MonitorEvaluationFilterDetails = {
+      checkOn: CheckOn.ResponseTime,
+      filterType: FilterType.GreaterThan,
+      value: 5000,
+      met: false,
+      message: "Response Time (in ms) was 120 ms.",
+    };
+
+    // Folded: the filters that matched. Show details adds the others.
+    expect(getShownFilters([notMatched, matched], false)).toEqual([matched]);
+    expect(getShownFilters([notMatched, matched], true)).toEqual([
+      matched,
+      notMatched,
+    ]);
+
+    // The check itself - the request, when, the probe, what came back - opens with them.
+    expect(EVALUATION_DETAILS_SECTION).toContain(
+      "<CheckFacts details={details} isOpen={isShowingDetails} />",
+    );
+    expect(
+      hasDetailsToShow({
+        version: MonitorEvaluationDetailsVersion,
+        monitorType: MonitorType.API,
+        evaluatedAt: new Date("2026-11-08T10:04:12.000Z"),
+        filterCondition: FilterCondition.All,
+        filters: [matched],
+        request: { method: "GET", url: "https://api.example.com/health" },
+        response: { statusCode: 503, responseTimeInMs: 1234 },
+      }),
+    ).toBe(true);
+
+    // Under the root cause of the What happened card, on both pages.
+    const rootCause: number = WHAT_HAPPENED_CARD.indexOf(
+      'translator.translateText("Root cause")',
+    );
+
+    expect(rootCause).toBeGreaterThan(0);
+    expect(
+      WHAT_HAPPENED_CARD.indexOf("<EventEvaluationDetails"),
+    ).toBeGreaterThan(rootCause);
+
+    for (const page of [INCIDENT_VIEW_PAGE, ALERT_VIEW_PAGE]) {
+      expect(page).toContain("evaluationDetails: true,");
+      expect(page).toContain("evaluationDetails={");
+    }
+
+    expect(kept).toContain(
+      "Under its root cause, **Evaluation details** names the criteria that matched and, for each filter that matched, what the check found. **Show details** adds the rest of the evidence, the filters that did not match, and the check itself: the request, when it ran, from which probe and what came back. What a filter found can be:",
+    );
+  });
+
+  it("names where a Response Body filter matched, with a short excerpt around the match, marked, never the whole body", () => {
+    const body: string = JSON.stringify({
+      padding: "x".repeat(5000),
+      checks: [
+        { name: "database", status: "ok" },
+        { name: "cache", status: "down: connection refused" },
+      ],
+    });
+    const response: ResponseText = ResponseExcerpt.readText(
+      body,
+    ) as ResponseText;
+    const found: MatchExcerptResult = ResponseExcerpt.aroundMatch({
+      response: response,
+      needle: "down",
+    }) as MatchExcerptResult;
+    const excerpt: MonitorEvaluationExcerpt =
+      found.excerpt as MonitorEvaluationExcerpt;
+    const excerptText: string = `${excerpt.before}${excerpt.match}${excerpt.after}`;
+
+    expect(found.path).toBe("checks[1].status");
+    expect(excerpt.match).toBe("down");
+    expect(excerpt.isCutAtStart).toBe(true);
+    expect(excerptText.length).toBeLessThan(body.length / 4);
+
+    // The section names the place and marks the match.
+    expect(FILTER_FACT_LABELS.field).toBe("Found at");
+    expect(FILTER_FACT_LABELS.excerpt).toBe("Excerpt");
+    expect(EVALUATION_DETAILS_SECTION).toContain(
+      'data-testid="evaluation-excerpt-match"',
+    );
+
+    expect(CheckOn.ResponseBody).toBe("Response Body");
+    expect(CheckOn.ResponseHeaderValue).toBe("Response Header Value");
+    expect(kept).toContain(
+      "- **The field.** Where a **Response Body** filter matched in a JSON body, such as `checks[1].status`, or the header a **Response Header Value** filter matched.",
+    );
+    expect(kept).toContain(
+      "- **An excerpt.** A short piece of the response around the match, with the match marked: never the whole body.",
+    );
+  });
+
+  it("lists what each value a JavaScript Expression reads held when it ran", () => {
+    const values: Array<MonitorEvaluationFieldValue> =
+      JavaScriptExpressionValues.readReferences({
+        expression: "{{responseBody.status}} === 'down'",
+        storageMap: { responseBody: { status: "down" } },
+      }).values;
+
+    // The section writes each one as "path = value".
+    expect(EVALUATION_DETAILS_SECTION).toContain('{" = "}');
+    expect(
+      values.map((value: MonitorEvaluationFieldValue): string => {
+        return `${value.path} = ${value.value}`;
+      }),
+    ).toEqual(['responseBody.status = "down"']);
+    expect(FILTER_FACT_LABELS.values).toBe("Values");
+
+    expect(CheckOn.JavaScriptExpression).toBe("JavaScript Expression");
+    expect(kept).toContain(
+      '- **The values.** What each value a **JavaScript Expression** reads held when it ran, such as `responseBody.status = "down"`.',
+    );
+  });
+
+  it("masks secrets and personal data first: by a header's or a field's name, and text shaped like one", () => {
+    expect(
+      MonitorEvidenceRedaction.redactHeaders({
+        Authorization: "Bearer 8f2b1c9d0e7a",
+        Cookie: "sid=42",
+        "Set-Cookie": "sid=42; HttpOnly",
+        "Content-Type": "application/json",
+      }),
+    ).toEqual({
+      Authorization: REDACTED,
+      Cookie: REDACTED,
+      "Set-Cookie": REDACTED,
+      "Content-Type": "application/json",
+    });
+
+    // Values no text rule would catch: the names alone mask them.
+    expect(
+      MonitorEvidenceRedaction.redactJson({
+        password: "hunter2",
+        token: "t-1",
+        api_key: "k-1",
+        session: "s-1",
+        email: "ana.lopez",
+        status: "down",
+      }),
+    ).toEqual({
+      password: REDACTED,
+      token: REDACTED,
+      api_key: REDACTED,
+      session: REDACTED,
+      email: REDACTED,
+      status: "down",
+    });
+
+    const jwt: string =
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+
+    for (const secret of [
+      "Bearer 8f2b1c9d0e7a5b3c",
+      jwt,
+      "4111111111111111",
+      "ana@example.com",
+    ]) {
+      const text: string = MonitorEvidenceRedaction.redactText(
+        `checkout failed for ${secret} at step 2`,
+      );
+
+      expect({ secret, kept: text.includes(secret) }).toEqual({
+        secret,
+        kept: false,
+      });
+    }
+
+    // Ids and times are the evidence, and stay.
+    expect(
+      MonitorEvidenceRedaction.redactText("order 1700000000000 failed"),
+    ).toBe("order 1700000000000 failed");
+
+    expect(kept).toContain(
+      "Secrets and personal data are masked before anything is kept: headers such as `Authorization`, `Cookie` and `Set-Cookie`, fields whose names say `password`, `token`, `key`, `session` or `email`, and text that looks like a bearer token, a JWT, a card number or an email address.",
+    );
+  });
+
+  it("masks the monitor's Monitoring Logs, and a value a root cause quotes, the same way", () => {
+    // The monitor's logs: each check, by the name and the text rules.
+    expect(MONITOR_MENU).toContain('title: "Monitoring Logs"');
+    expect(MONITOR_LOG_UTIL).toContain(
+      "const logBody: JSONObject = MonitorRecordEvidence.redactCheck({",
+    );
+
+    const logged: JSONObject = MonitorRecordEvidence.redactCheck({
+      check: {
+        responseCode: 500,
+        responseHeaders: { authorization: "Basic YWxhZGRpbjpvcGVu" },
+        responseBody: { status: "down", email: "ana.lopez" },
+        failureCause: "checkout failed for ana@example.com",
+      },
+      keepResponseContent: true,
+    });
+
+    expect(logged).toEqual({
+      responseCode: 500,
+      responseHeaders: { authorization: REDACTED },
+      responseBody: { status: "down", email: REDACTED },
+      failureCause: `checkout failed for ${REDACTED}`,
+    });
+
+    // A root cause's quote of a value the check carried.
+    expect(
+      MonitorQuotedValue.quote(
+        "checkout failed for ana@example.com\nretry with password=hunter2",
+      ),
+    ).toBe(`checkout failed for ${REDACTED} retry with password=${REDACTED}`);
+
+    expect(kept).toContain(
+      "The monitor's **Monitoring Logs**, and any value a root cause quotes, are masked the same way.",
+    );
+  });
+
+  it("keeps the URL as the monitor was set up: a secret's name, never its value, and no secret query value", () => {
+    expect(
+      MonitorEvidenceRedaction.redactUrl(
+        "https://api.example.com/v1/{{monitorSecrets.TENANT}}/health?api_key=abc123&page=2",
+      ),
+    ).toBe(
+      `https://api.example.com/v1/{{monitorSecrets.TENANT}}/health?api_key=${REDACTED}&page=2`,
+    );
+
+    // The details read the step as configured, not what the probe was handed.
+    expect(EVALUATION_DETAILS_BUILDER).toContain(
+      "MonitorRecordEvidence.getStepDestination(input.monitorStep)",
+    );
+    expect(kept).toContain(
+      "The request's URL is the one the monitor was set up with, so `{{monitorSecrets.NAME}}` stays a name, and a secret query value is masked.",
+    );
+  });
+
+  it("keeps no part of the response for a Website or API monitor set not to, on its Advanced → Settings page; an Incoming Request monitor has the same switch for requests", () => {
+    expect(RESPONSE_CONTENT_MONITOR_TYPES).toEqual([
+      MonitorType.Website,
+      MonitorType.API,
+      MonitorType.IncomingRequest,
+    ]);
+    expect(RESPONSE_CONTENT_SWITCH_COPY.cardTitle).toBe("Response content");
+    expect(RESPONSE_CONTENT_SWITCH_COPY.switchTitle).toBe(
+      "Keep response content",
+    );
+    expect(RESPONSE_CONTENT_SWITCH_COPY.offDescription).toBe(
+      "Monitoring logs, incidents and alerts keep no part of the response: only which filters matched, the status code and the response time.",
+    );
+    expect(REQUEST_CONTENT_SWITCH_COPY.cardTitle).toBe("Request content");
+    expect(REQUEST_CONTENT_SWITCH_COPY.switchTitle).toBe(
+      "Keep request content",
+    );
+
+    // On to start: a monitor keeps its response content until it is told not to.
+    expect(
+      new Monitor().getTableColumnMetadata(RESPONSE_CONTENT_SWITCH_COLUMN)
+        .defaultValue,
+    ).toBe(true);
+
+    // The card is on the monitor's Settings page, in its menu's Advanced section.
+    expect(MONITOR_SETTINGS_PAGE).toContain("<ResponseContentCard");
+    expect(between(MONITOR_MENU, "const advancedItems", "];")).toContain(
+      'title: "Settings"',
+    );
+    expect(compact(MONITOR_MENU)).toContain(
+      compact('title: "Advanced", items: advancedItems,'),
+    );
+
+    // What it changes is what a record keeps when it is opened.
+    expect(MONITOR_INCIDENT).toContain(
+      "keepResponseContent: MonitorRecordEvidence.keepsResponseContent(",
+    );
+    expect(MONITOR_ALERT).toContain(
+      "keepResponseContent: MonitorRecordEvidence.keepsResponseContent(",
+    );
+
+    // And what the monitor's logs keep of each check it runs: off, no body and no headers.
+    expect(MONITOR_LOG_UTIL).toContain(
+      "keepResponseContent: data.keepResponseContent,",
+    );
+    expect(compact(MONITOR_RESOURCE)).toContain(
+      compact(
+        "keepResponseContent: MonitorRecordEvidence.keepsResponseContent(monitor),",
+      ),
+    );
+    expect(
+      MonitorRecordEvidence.redactCheck({
+        check: {
+          responseCode: 503,
+          responseTimeInMs: 840,
+          responseHeaders: { "content-type": "application/json" },
+          responseBody: '{"status":"down"}',
+        },
+        keepResponseContent: false,
+      }),
+    ).toEqual({
+      responseCode: 503,
+      responseTimeInMs: 840,
+      isResponseContentOmitted: true,
+    });
+
+    expect(kept).toContain(
+      "> When a Website or API monitor's responses are sensitive in themselves, turn off **Keep response content** in the **Response content** card on its **Advanced → Settings** page. Its monitoring logs, incidents and alerts then keep which filters matched, the status code and the response time, and no part of the response. An Incoming Request monitor has the same switch for the requests it receives: **Keep request content**, in the **Request content** card. The switch applies to the checks that run, and the incidents and alerts that open, after you change it.",
+    );
+  });
+
+  it("is named on the incident's and the alert's Overview, which link here", () => {
+    const link: string =
+      "See [What an incident or alert keeps of the check](/docs/monitor/criteria-and-statuses#what-an-incident-or-alert-keeps-of-the-check).";
+
+    expect(english("incidents/index")).toContain(
+      `When a monitor declared the incident, **Evaluation details** under its root cause names the filters that matched and what each found, and **Show details** adds an excerpt of the response and the check itself. ${link}`,
+    );
+    expect(english("alerts/index")).toContain(
+      `When a monitor created the alert, **Evaluation details** under its root cause names the filters that matched and what each found, and **Show details** adds an excerpt of the response and the check itself. ${link}`,
     );
   });
 });
@@ -1455,15 +2181,13 @@ describe("changing a monitor's criteria", () => {
     expect(startsCollapsed(MONITOR_MENU, "Configuration")).toBe(true);
     expect(startsCollapsed(MONITOR_MENU, "Overview")).toBe(false);
     expect(steps).toContain(
-      "Go to **Monitors** and open the monitor. Expand **Configuration** in its side menu and click **Criteria**. The **Monitoring Criteria** card shows each criteria, what it checks and what it does.",
+      "Go to **Monitors** and open the monitor. Expand **Configuration** in its side menu and click **Criteria**. The **Criteria** card shows each criteria, what it checks and what it does.",
     );
   });
 
-  it("edits on the Monitoring Criteria card, every criteria open", () => {
-    expect(CRITERIA_PAGE).toContain('title: "Monitoring Criteria",');
-    expect(CRITERIA_PAGE).toContain(
-      'editButtonText="Edit Monitoring Criteria"',
-    );
+  it("edits on the Criteria card, every criteria open", () => {
+    expect(CRITERIA_PAGE).toContain('title: "Criteria",');
+    expect(CRITERIA_PAGE).toContain('editButtonText="Edit Criteria"');
     // Only Create Monitor folds a new monitor's criteria to their headers.
     expect(CRITERIA_PAGE).not.toContain("foldDefaultCriteria");
     expect(readDashboardSource("Pages/Monitor/Create.tsx")).toContain(
@@ -1472,7 +2196,7 @@ describe("changing a monitor's criteria", () => {
     expect(CRITERIA_LIST_FORM).toContain(
       "if (!props.foldDefaultCriteria) {\n      return false;\n    }",
     );
-    expect(steps).toContain("### Click Edit Monitoring Criteria");
+    expect(steps).toContain("### Click Edit Criteria");
     expect(steps).toContain("The editor shows every criteria open.");
   });
 
@@ -1540,7 +2264,8 @@ describe("changing a monitor's criteria", () => {
     );
     expect(MONITOR_TEST_FORM).toContain("if (!isProbeable || !canRunTest) {");
     for (const label of [
-      'title="Test Monitor"',
+      'title={props.buttonTitle || "Test Monitor"}',
+      'title={"Test Monitor"}',
       'submitButtonText="Run Test"',
       'title: "Select Probe",',
       'title="Monitor Test Result"',
@@ -1551,8 +2276,19 @@ describe("changing a monitor's criteria", () => {
       });
     }
 
+    /*
+     * The test starts on a probe that checks the monitor (#7985), and its
+     * result says which criteria the answer matches and what would follow
+     * (#7074).
+     */
+    expect(CRITERIA_PAGE).toContain("preferredProbeIds={monitorProbeIds}");
+    expect(MONITOR_TEST_FORM).toContain(
+      "initialValues: startingProbeId ? { probe: startingProbeId } : {},",
+    );
+    expect(MONITOR_TEST_FORM).toContain("<MonitorTestVerdict");
+
     expect(steps).toContain(
-      "On a monitor that probes check, click **Test Monitor** on the card, pick a probe under **Select Probe** and click **Run Test**. **Monitor Test Result** shows what the check found.",
+      "On a monitor that probes check, click **Test Monitor** on the card: the test starts on a probe the monitor is checked from. Pick another under **Select Probe** if you like, then click **Run Test**. **Monitor Test Result** shows what the check found. It also says which criteria the answer matches and what would follow: the status, the incident or alert, and who is told.",
     );
   });
 
@@ -1747,16 +2483,67 @@ describe("where a monitor's status counts", () => {
     const attention: string = between(
       MONITORS_MENU_SOURCE,
       'title: "Not Operational",',
-      'title: "Disabled",',
+      'title: "Probes Disconnected",',
     );
 
     expect(sectionByTitle(monitors, "Attention Required").items).toContain(
       "Not Operational",
     );
     expect(attention).toContain("badgeType: BadgeType.DANGER,");
-    expect(attention).toContain("isOperationalState: false,");
+    expect(attention).toContain(
+      "...NotOperationalMonitorQuery.getQuery(props.project?._id),",
+    );
+    expect(NotOperationalMonitorQuery.getQuery().currentMonitorStatus).toEqual({
+      isOperationalState: false,
+    });
     expect(rows[0]).toContain(
       "**Not Operational** lists the monitors in any status but the operational one, with a red count beside it.",
+    );
+  });
+
+  it("leaves monitors with monitoring turned off out of Not Operational, for Disabled to list, in grey beside All Monitors (#6400, #9126)", () => {
+    const monitors: Array<MenuSection> = menuSections(MONITORS_MENU_SOURCE, {
+      "...(workspaceSection ? [workspaceSection] : [])": workspaceSection(),
+      "addDeveloperSideMenuSection(sections": developerSection(),
+    });
+    const disabled: string = between(
+      MONITORS_MENU_SOURCE,
+      'title: "Disabled",',
+      'title: "Attention Required",',
+    );
+
+    expect(NotOperationalMonitorQuery.getQuery()).toEqual({
+      isArchived: false,
+      disableActiveMonitoring: false,
+      currentMonitorStatus: { isOperationalState: false },
+    });
+    expect(sectionByTitle(monitors, "Monitors").items).toContain("Disabled");
+    expect(sectionByTitle(monitors, "Attention Required").items).not.toContain(
+      "Disabled",
+    );
+    expect(disabled).toContain("disableActiveMonitoring: true,");
+    expect(disabled).toContain("badgeType: BadgeType.PAUSED,");
+    expect(rows[0]).toContain(
+      "Monitors with monitoring turned off are left out: nothing checks them, and **Disabled** lists them.",
+    );
+    expect(rows[0]).toContain(
+      "**Disabled** sits under **All Monitors** in the side menu, with a grey count: turning monitoring off is a choice, not a fault.",
+    );
+  });
+
+  it("names the monitors no probe checks as the menu does (#9126)", () => {
+    const monitors: Array<MenuSection> = menuSections(MONITORS_MENU_SOURCE, {
+      "...(workspaceSection ? [workspaceSection] : [])": workspaceSection(),
+      "addDeveloperSideMenuSection(sections": developerSection(),
+    });
+
+    expect(sectionByTitle(monitors, "Attention Required").items).toEqual([
+      "Not Operational",
+      "Probes Disconnected",
+      "No Probe Enabled",
+    ]);
+    expect(rows[0]).toContain(
+      "Beside **Not Operational**, under **Attention Required**, **Probes Disconnected** lists the monitors whose enabled probes are all disconnected, and **No Probe Enabled** the monitors no enabled probe checks: their probes are all disabled, or they have none.",
     );
   });
 
@@ -2023,11 +2810,16 @@ describe("a monitor group's status", () => {
   });
 
   it("leaves archived monitors out, so a group of none or only archived ones is operational", () => {
-    expect(status).toContain(
-      "ArchivedMonitorResources.withoutArchivedMonitors(",
-    );
+    expect(status).toContain("FrozenMonitorResources.withoutFrozenMonitors(");
     expect(
-      ArchivedMonitorResources.withoutArchivedMonitors([
+      FrozenMonitorResources.withoutArchivedMonitors([
+        { monitor: { isArchived: true } },
+        { monitor: { isArchived: false } },
+        { monitor: {} },
+      ]),
+    ).toHaveLength(2);
+    expect(
+      FrozenMonitorResources.withoutFrozenMonitors([
         { monitor: { isArchived: true } },
         { monitor: { isArchived: false } },
         { monitor: {} },
@@ -2041,6 +2833,166 @@ describe("a monitor group's status", () => {
     );
   });
 
+  /*
+   * Issue #8960, documented in #9032: a member's time before its first
+   * check is in neither the group's bars nor its uptime. Both are read
+   * from the statement every status page reads a group's days from, which
+   * reads its rows through the first-check cut; and the Dashboard's group
+   * page reads them through the uptime summary route, which measures every
+   * status change (#6886) rather than the newest 10,000 rows.
+   */
+  it("leaves each monitor's time before its first check out of the group's bars and uptime, on the Dashboard as on a status page (#8960)", () => {
+    const timelineService: string = compact(
+      readCommonSource("Server/Services/MonitorStatusTimelineService.ts"),
+    );
+    const summary: string = between(
+      MONITOR_GROUP_SERVICE,
+      "public async getUptimeSummary(",
+      "\n  }\n",
+    );
+
+    expect(summary).toContain("getMonitorGroupDailyUptimeAggregate(");
+    expect(timelineService).toContain(
+      compact(
+        '${Service.getTimelineSourceCtes({ monitorIds: "$2::uuid[]", migrationComplete: data.migrationComplete, })}',
+      ),
+    );
+    expect(timelineService).toContain(
+      compact("public static getFirstCheckCutSql("),
+    );
+    expect(GROUP_OVERVIEW_PAGE).toContain("fetchMonitorGroupUptimeSummary(");
+
+    expect(groupsPage).toContain(
+      "A monitor's time before its first check is not in them: until something has checked a monitor, its status is only the operational one every monitor is created in, so the group's bars and uptime leave that time out. The Dashboard measures them from every status change of the group's monitors, however many there are, as a status page does.",
+    );
+  });
+
+  /*
+   * Issue #6478: a monitor whose monitoring is off holds the status its last
+   * check saw. The group's status, and its batched twin a status page reads,
+   * leave it out, so one monitor left Offline does not hold the group
+   * Offline. The timeline the group's uptime and Uptime Graph are drawn from
+   * keeps it (#6987): its rows up to when its monitoring was turned off
+   * count, and the rows from then on mark monitoring off (isMonitoringOff,
+   * #6480), which uptime leaves out.
+   */
+  it("leaves monitors with monitoring off out of its status, and of its uptime and Uptime Graph from when it was turned off (#6478, #6987)", () => {
+    const timeline: string = between(
+      MONITOR_GROUP_SERVICE,
+      "public async getStatusTimeline(",
+      "\n  }\n",
+    );
+    const batched: string = between(
+      MONITOR_GROUP_SERVICE,
+      "public async getCurrentStatusesForMonitorGroups(",
+      "\n  }\n",
+    );
+
+    for (const source of [status, batched]) {
+      expect(source).toContain("FrozenMonitorResources.withoutFrozenMonitors(");
+    }
+    // Each status read carries the switch the monitor is left out by.
+    expect(status).toContain("...MONITORING_OFF_SELECT,");
+    expect(
+      FrozenMonitorResources.withoutFrozenMonitors([
+        { monitor: { disableActiveMonitoring: true } },
+        { monitor: { disableActiveMonitoring: false } },
+        { monitor: { isArchived: true, disableActiveMonitoring: false } },
+        { monitor: {} },
+      ]),
+    ).toEqual([
+      { monitor: { disableActiveMonitoring: false } },
+      { monitor: {} },
+    ]);
+
+    // The timeline keeps every monitor but an archived one, and its switch rows.
+    expect(timeline).toContain(
+      "FrozenMonitorResources.withoutArchivedMonitors(",
+    );
+    expect(timeline).not.toContain("withoutFrozenMonitors");
+    expect(timeline).toContain("isMonitoringOff: true,");
+
+    /*
+     * A monitor Offline for a day, then turned off: the day counts, the
+     * time since does not. Measured over the time it was monitored.
+     */
+    const monitorId: ObjectID = ObjectID.generate();
+    const offline: MonitorStatus = new MonitorStatus();
+    offline._id = ObjectID.generate().toString();
+    offline.name = "Offline";
+    offline.priority = 3;
+    const now: number = Date.now();
+    const DAY_MS: number = 24 * 60 * 60 * 1000;
+    const row: (data: {
+      startsAt: number;
+      endsAt?: number | undefined;
+      status: MonitorStatus;
+      isMonitoringOff?: boolean | undefined;
+    }) => MonitorStatusTimeline = (data: {
+      startsAt: number;
+      endsAt?: number | undefined;
+      status: MonitorStatus;
+      isMonitoringOff?: boolean | undefined;
+    }): MonitorStatusTimeline => {
+      const item: MonitorStatusTimeline = new MonitorStatusTimeline();
+      item.monitorId = monitorId;
+      item.monitorStatus = data.status;
+      item.startsAt = new Date(data.startsAt);
+      if (data.endsAt !== undefined) {
+        item.endsAt = new Date(data.endsAt);
+      }
+      item.isMonitoringOff = data.isMonitoringOff === true;
+      return item;
+    };
+    const operational: MonitorStatus = new MonitorStatus();
+    operational._id = ObjectID.generate().toString();
+    operational.name = "Operational";
+    operational.priority = 1;
+    const rows: Array<MonitorStatusTimeline> = [
+      row({
+        startsAt: now - 10 * DAY_MS,
+        endsAt: now - 9 * DAY_MS,
+        status: offline,
+      }),
+      row({
+        startsAt: now - 9 * DAY_MS,
+        endsAt: now - 3 * DAY_MS,
+        status: operational,
+      }),
+      row({
+        startsAt: now - 3 * DAY_MS,
+        status: operational,
+        isMonitoringOff: true,
+      }),
+    ];
+    const totals: {
+      totalDowntimeInSeconds: number;
+      totalSecondsInTimePeriod: number;
+    } = UptimeUtil.getTotalDowntimeInSeconds(rows, [offline], {
+      startDate: new Date(now - 10 * DAY_MS),
+      endDate: new Date(now),
+    });
+    expect(Math.round(totals.totalDowntimeInSeconds)).toBe(24 * 60 * 60);
+    // Seven days were monitored: the three since monitoring went off are not.
+    expect(Math.round(totals.totalSecondsInTimePeriod / 3600)).toBe(7 * 24);
+
+    // The percentage, of the monitored time only, and none when none was.
+    const percent: string = between(
+      GROUP_OVERVIEW_PAGE,
+      "const getUptimePercent",
+      "const getCurrentStatusBubble",
+    );
+    expect(percent).toContain(
+      "UptimeUtil.calculateUptimePercentageOfMonitoredTime(",
+    );
+    expect(percent).toContain("if (uptimePercent === null) {");
+    expect(GROUP_OVERVIEW_PAGE).toContain('title="Uptime Graph"');
+
+    expect(groupsPage).toContain(
+      "- **Monitors with monitoring off do not count.** Nothing checks a monitor whose monitoring is turned off, so its status is only what its last check saw. The group leaves it out of its status: a monitor left **Offline** when its monitoring was turned off does not make the group **Offline**. The group's uptime and **Uptime Graph** keep the monitor's history up to when its monitoring was turned off, and leave out the time after, on the Dashboard and on status pages alike. Turned back on, the monitor counts again from that moment.",
+    );
+  });
+
   it("says No monitors yet in the Dashboard for a group with no monitors at all, on its Overview and in the list", () => {
     expect(MonitorGroupMonitorsCopy.emptyGroupStatus).toBe("No monitors yet");
     // Both count the group's rows - archived monitors included - and draw it.
@@ -2051,6 +3003,57 @@ describe("a monitor group's status", () => {
     expect(NO_MONITORS_STATUS).toContain(
       "translator.translateText(MonitorGroupMonitorsCopy.emptyGroupStatus)",
     );
+  });
+
+  it("says Disabled in the Dashboard for a group whose monitors all have monitoring off, on its Overview and in the list (#6401)", () => {
+    expect(MonitorGroupMonitoringCopy.disabledStatus).toBe("Disabled");
+    // The status bubble translates its own text, as the Monitors list's does.
+    expect(GROUP_DISABLED_STATUS).toContain(
+      "text={MonitorGroupMonitoringCopy.disabledStatus}",
+    );
+
+    for (const source of [GROUP_OVERVIEW_PAGE, GROUP_CURRENT_STATUS]) {
+      expect(source).toContain(
+        "MonitorGroupMonitoring.isMonitoringOffForEveryMonitor(",
+      );
+      expect(source).toContain("return <MonitorGroupDisabledStatus />;");
+    }
+
+    // Every monitor that counts - none archived - has monitoring off.
+    expect(
+      MonitorGroupMonitoring.isMonitoringOffForEveryMonitor({
+        monitorCount: 2,
+        monitoringOffCount: 2,
+      }),
+    ).toBe(true);
+    expect(
+      MonitorGroupMonitoring.isMonitoringOffForEveryMonitor({
+        monitorCount: 2,
+        monitoringOffCount: 1,
+      }),
+    ).toBe(false);
+    expect(
+      MonitorGroupMonitoring.isMonitoringOffForEveryMonitor({
+        monitorCount: 0,
+        monitoringOffCount: 0,
+      }),
+    ).toBe(false);
+    expect(groupsPage).toContain(
+      "- **Monitoring off shows Disabled.** When monitoring is turned off for every monitor in a group, nothing checks them, so the Dashboard shows **Disabled** in place of the group's status, and its **Uptime Graph** and uptime end where monitoring was turned off for the last of them. A status page shows the group as **Not monitored**. Each day all of them stay off, both draw that day's bar as monitoring off, not as a day with no data.",
+    );
+    // A status page draws such a group in the words the Dashboard has for it.
+    expect(STATUS_PAGE_ENGLISH_OVERVIEW["notMonitored"]).toBe("Not monitored");
+    expect(
+      FrozenMonitorResources.getNotMonitoredResourceIds({
+        statusPageResources: [{ _id: "group-row", monitorGroupId: "group" }],
+        monitorGroupResources: {
+          group: [
+            { monitor: { disableActiveMonitoring: true } },
+            { monitor: { disableActiveMonitoring: true } },
+          ],
+        },
+      }),
+    ).toEqual(["group-row"]);
   });
 
   it("is not a status page group", () => {
@@ -2132,17 +3135,17 @@ describe("turning monitor groups on", () => {
   const groupsPage: string = english(MONITOR_GROUPS);
   const turningOn: string = section(groupsPage, "## Turn on monitor groups");
 
-  it("is a switch on Feature Flags, under Project Settings' Advanced section, which starts folded", () => {
+  it("is a switch on Products, under Monitors, in Project Settings' Basic section, which starts open (#7324)", () => {
     const settings: Array<MenuSection> = menuSections(SETTINGS_MENU);
 
-    expect(sectionByTitle(settings, "Advanced").items).toContain(
+    expect(sectionByTitle(settings, "Basic").items).toContain("Products");
+    expect(sectionByTitle(settings, "Advanced").items).not.toContain(
       "Feature Flags",
     );
-    expect(startsCollapsed(SETTINGS_MENU, "Advanced")).toBe(true);
-    expect(MonitorGroupsSwitchCopy.cardTitle).toBe("Feature Flags");
+    expect(startsCollapsed(SETTINGS_MENU, "Basic")).toBe(false);
     expect(MonitorGroupsSwitchCopy.switchTitle).toBe("Monitor Groups");
     expect(turningOn).toContain(
-      "Go to **Project Settings → Advanced → Feature Flags**. **Advanced** starts collapsed in the side menu: expand it first.",
+      "### Open Products\n\nGo to **Project Settings → Basic → Products**.\n",
     );
   });
 
@@ -2154,7 +3157,7 @@ describe("turning monitor groups on", () => {
       'title: project?.isFeatureFlagMonitorGroupsEnabled\n              ? "Resources"\n              : "Monitors",',
     );
     expect(turningOn).toContain(
-      "Flip the **Monitor Groups** switch. It saves at once: **Monitor Groups** appears in the **Monitors** side menu, and each status page's **Monitors** item is renamed **Resources**, where you can add a group.",
+      "Flip the **Monitor Groups** switch, under **Monitors**. It saves at once: **Monitor Groups** appears in the **Monitors** side menu, and each status page's **Monitors** item is renamed **Resources**, where you can add a group.",
     );
   });
 
@@ -2239,8 +3242,13 @@ describe("creating a monitor group", () => {
   it("shows the group's status now and over the last 90 days, one bar per day", () => {
     expect(GROUP_OVERVIEW_PAGE).toContain('title: "Current Status",');
     expect(GROUP_OVERVIEW_PAGE).toContain('title="Uptime Graph"');
+    /*
+     * The graph's description, as it reads while every monitor of the group
+     * is checked; with monitoring off for some or all of them it says so
+     * instead (#6478).
+     */
     expect(GROUP_OVERVIEW_PAGE).toContain(
-      'description="This group\'s status over the last 90 days, one bar per day."',
+      ': "This group\'s status over the last 90 days, one bar per day."',
     );
     expect(GROUP_OVERVIEW_PAGE).toContain(
       "startDate={OneUptimeDate.getSomeDaysAgo(90)}",
@@ -2297,13 +3305,15 @@ describe("a monitor group's pages", () => {
     );
   });
 
-  it("show the group's details and its uptime over the last 90 days on Overview", () => {
+  it("show the group's details, its Monitoring and its uptime over the last 90 days on Overview", () => {
     expect(GROUP_OVERVIEW_PAGE).toContain('title: "Monitor Group Details",');
     expect(GROUP_OVERVIEW_PAGE).toContain(
       "startDate: OneUptimeDate.getSomeDaysAgo(90),",
     );
+    expect(GROUP_OVERVIEW_PAGE).toContain("<MonitorGroupMonitoringCard");
+    expect(MonitorGroupMonitoringCopy.cardTitle).toBe("Monitoring");
     expect(pages).toContain(
-      "| **Overview** | **Monitor Group Details**, **Current Status**, and **Uptime Graph** with the group's uptime percentage over the last 90 days. A group with no monitors offers **Add Monitors** in place of the graph. |",
+      "| **Overview** | **Monitor Group Details**, **Current Status**, **Monitoring**, and **Uptime Graph** with the group's uptime percentage over the last 90 days. A group with no monitors offers **Add Monitors** in place of the graph. |",
     );
     expect(GROUP_OVERVIEW_PAGE).toContain(
       "title={MonitorGroupMonitorsCopy.emptyGroupCardTitle}",
@@ -2331,6 +3341,85 @@ describe("a monitor group's pages", () => {
   });
 });
 
+describe("turning monitoring off for a whole group (#6401)", () => {
+  const groupsPage: string = english(MONITOR_GROUPS);
+  const turning: string = section(
+    groupsPage,
+    "## Turn monitoring off for a whole group",
+  );
+  const setMonitoring: string = between(
+    MONITOR_GROUP_SERVICE,
+    "public async setMonitoringForMonitorsInGroup(",
+    "\n  }\n",
+  );
+
+  it("is the Monitoring card on the group's Overview, for every monitor in it", () => {
+    expect(GROUP_OVERVIEW_PAGE).toContain("<MonitorGroupMonitoringCard");
+    expect(MonitorGroupMonitoringCopy.cardTitle).toBe("Monitoring");
+    expect(MonitorGroupMonitoringCopy.cardDescription).toBe(
+      "Turn monitoring off or on for every monitor in this group at once.",
+    );
+    expect(turning).toContain(
+      "The **Monitoring** card on a group's **Overview** turns monitoring off, or back on, for every monitor in the group at once.",
+    );
+  });
+
+  it("asks before turning it off, and turns it back on at once", () => {
+    expect(MonitorGroupMonitoringCopy.turnOffButton).toBe(
+      "Turn monitoring off",
+    );
+    expect(MonitorGroupMonitoringCopy.turnOnButton).toBe("Turn monitoring on");
+    // Off opens the dialog; on saves.
+    expect(GROUP_MONITORING_CARD).toContain("setIsConfirmingOff(true);");
+    expect(GROUP_MONITORING_CARD).toContain("void turn(true);");
+    expect(GROUP_MONITORING_CARD).toContain("<ConfirmModal");
+    expect(turning).toContain(
+      "- **Turn monitoring off** asks first. Nothing then checks the group's monitors until monitoring is turned back on, so they open no incidents or alerts, and the group shows **Disabled** in place of its status.",
+    );
+    expect(turning).toContain(
+      "- **Turn monitoring on** saves at once. Each monitor's next check sets its status again.",
+    );
+  });
+
+  it("resolves only what each monitor's auto-resolve would have, in the save hook every way of turning it off goes through", () => {
+    expect(MONITOR_SERVICE).toContain(
+      "await MonitorTurnedOff.resolveWhatItWouldHaveResolved({",
+    );
+    expect(MONITOR_TURNED_OFF).toContain(
+      "return MonitorIncident.isAutoResolveConfiguredForIncident({",
+    );
+    expect(MONITOR_TURNED_OFF).toContain(
+      "return MonitorAlert.isAutoResolveConfiguredForAlert({",
+    );
+    // A monitor's own switch is the same column, saved the same way.
+    expect(MonitoringSwitchCopy.cardTitle).toBe("Monitoring");
+    expect(MONITOR_SETTINGS_PAGE).toContain(
+      "<MonitoringCard monitorId={modelId} />",
+    );
+    expect(setMonitoring).toContain("await MonitorService.updateBy({");
+    expect(turning).toContain(
+      "Turning monitoring off also resolves the monitors' open incidents and alerts that are set to auto-resolve, as each monitor would have on recovery. Incidents and alerts declared by hand, or whose criteria do not auto-resolve, stay open. Turning off one monitor's monitoring, on its **Settings** page, does the same.",
+    );
+  });
+
+  it("changes the monitors, not the group: archived ones are left alone, and the card counts a mix", () => {
+    // The group keeps no switch of its own.
+    expect(new MonitorGroup().getTableColumns().columns).not.toContain(
+      "disableActiveMonitoring",
+    );
+    expect(setMonitoring).toContain("isArchived: false,");
+    expect(setMonitoring).toContain(
+      "disableActiveMonitoring: !disableActiveMonitoring,",
+    );
+    expect(MonitorGroupMonitoringCopy.mixedLine).toBe(
+      "Monitoring is off for {{off}} of {{total}} monitors in this group.",
+    );
+    expect(turning).toContain(
+      "The card changes the monitors, not the group: each monitor's own **Monitoring** card shows the change, and a monitor added to the group later keeps its own setting. Archived monitors are left as they are. While only some of the monitors have monitoring off, the card says how many and offers both buttons.",
+    );
+  });
+});
+
 describe("a monitor group on a status page", () => {
   const groupsPage: string = english(MONITOR_GROUPS);
   const showing: string = section(
@@ -2339,16 +3428,18 @@ describe("a monitor group on a status page", () => {
   );
 
   it("is added from the page's Resources with Add Monitor, switched to a group while the switch is on", () => {
+    // The link under the picker, drawn only while the switch is on.
     const footer: string = between(
-      STATUS_PAGE_RESOURCES_PAGE,
-      "const getFooterForMonitor: GetFooterForMonitorFunction = (): ReactElement => {",
-      "\n  };\n",
+      STATUS_PAGE_RESOURCE_PANEL,
+      "targetFooterElement: props.isMonitorGroupsFeatureEnabled ? (",
+      ") : undefined,",
     );
 
-    expect(footer).toContain(
-      "if (!props.currentProject?.isFeatureFlagMonitorGroupsEnabled) {\n      return <></>;\n    }",
+    expect(footer).toContain("<StatusPageResourceTargetSwitch");
+    expect(STATUS_PAGE_RESOURCES_PAGE).toContain(
+      "isMonitorGroupsFeatureEnabled={Boolean(\n          props.currentProject?.isFeatureFlagMonitorGroupsEnabled,\n        )}",
     );
-    expect(footer).toContain(
+    expect(STATUS_PAGE_RESOURCE_TARGET_SWITCH).toContain(
       'translator.translateText("Add a Monitor Group instead.")',
     );
     expect(STATUS_PAGE_RESOURCE_PANEL).toContain('title="Add Monitor"');
@@ -2364,12 +3455,87 @@ describe("a monitor group on a status page", () => {
     );
   });
 
+  /*
+   * Edit resource opens on what the row shows, and its link swaps the
+   * picker for that dialog alone (#6540, #6559): the words come from the
+   * switch the Edit form draws, and saving clears what the row showed.
+   */
+  it("points a monitor's row at a group, and back, from Edit resource", () => {
+    expect(STATUS_PAGE_RESOURCE_PANEL).toContain('title="Edit resource"');
+    expect(STATUS_PAGE_RESOURCE_PANEL).toContain(
+      "targetType: getStatusPageResourceTargetType(statusPageResource),",
+    );
+    expect(STATUS_PAGE_RESOURCE_TARGET_SWITCH).toContain(
+      'translator.translateText("Show a Monitor instead.")',
+    );
+    expect(STATUS_PAGE_RESOURCE_TARGET_SWITCH).toContain(
+      'translator.translateText("Show a Monitor Group instead.")',
+    );
+    expect(STATUS_PAGE_RESOURCE_SERVICE).toContain(
+      "RelationIdUtil.stamp(updateData, MONITOR_GROUP_KEYS, null);",
+    );
+    expect(STATUS_PAGE_RESOURCE_SERVICE).toContain(
+      "RelationIdUtil.stamp(updateData, MONITOR_KEYS, null);",
+    );
+    expect(showing).toContain(
+      "A row that shows a monitor can show a group instead: open its **Edit resource**, the pencil on the row, and click **Show a Monitor Group instead.** under the dropdown. On a group's row, **Edit resource** opens with the group picked, and **Show a Monitor instead.** points the row at a monitor. Saving clears what the row showed before: a row shows one monitor or one monitor group, never both.",
+    );
+  });
+
   it("names the row after the group until you type a name of your own", () => {
     expect(fieldObject(STATUS_PAGE_RESOURCE_FIELDS, "Display Name")).toContain(
       "The name visitors see on the status page. It follows what you pick above until you type a name of your own.",
     );
     expect(showing).toContain(
       "Pick the group. **Display Name**, the name visitors read, fills in with the group's name until you type one of your own.",
+    );
+  });
+
+  it("shows the status of the group's monitors that are checked, and Not monitored when none is (#6478)", () => {
+    const groupStatuses: string = between(
+      STATUS_PAGE_SERVICE,
+      "public async getMonitorGroupCurrentStatuses(",
+      "\n  }\n",
+    );
+
+    /*
+     * The status the group has everywhere else: the worst among its checked
+     * monitors (getCurrentStatusesForMonitorGroups leaves the frozen ones
+     * out), and none when every one of them is off.
+     */
+    expect(groupStatuses).toContain(
+      "MonitorGroupService.getCurrentStatusesForMonitorGroups({",
+    );
+    expect(groupStatuses).toContain(
+      "FrozenMonitorResources.withoutNotMonitoredMonitorGroups({",
+    );
+    expect(
+      between(
+        MONITOR_GROUP_SERVICE,
+        "public async getCurrentStatusesForMonitorGroups(",
+        "\n  }\n",
+      ),
+    ).toContain("FrozenMonitorResources.withoutFrozenMonitors(");
+    expect(
+      FrozenMonitorResources.getNotMonitoredResourceIds({
+        statusPageResources: [
+          { _id: "every-monitor-off", monitorGroupId: "a" },
+          { _id: "one-monitor-on", monitorGroupId: "b" },
+        ],
+        monitorGroupResources: {
+          a: [
+            { monitor: { disableActiveMonitoring: true } },
+            { monitor: { disableActiveMonitoring: true } },
+          ],
+          b: [
+            { monitor: { disableActiveMonitoring: true } },
+            { monitor: { disableActiveMonitoring: false } },
+          ],
+        },
+      }),
+    ).toEqual(["every-monitor-off"]);
+    expect(groupsPage).toContain(
+      "- **Its status.** It is the group's: the worst among its monitors whose monitoring is on. When monitoring is off for every one of them, the row shows **Not monitored** and counts toward neither the heading above it nor the page's overall status.",
     );
   });
 
@@ -2687,8 +3853,13 @@ describe("starting a postmortem from a template or an AI draft", () => {
       new IncidentPostmortemTemplate();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Templates",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Templates"');
     expect(template.getCreateBillingPlan()).toBe(PlanType.Growth);
     expect(starting).toContain(
       `You make them under **Incidents → Settings → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the ${PlanType.Growth} plan.`,
@@ -3366,7 +4537,7 @@ describe("postmortems of episodes", () => {
     );
   });
 
-  it("leave alerts and scheduled maintenance events with no postmortem", () => {
+  it("leave alerts and maintenance events with no postmortem", () => {
     expect(new Alert().getTableColumns().columns).not.toContain(
       "postmortemNote",
     );
@@ -3374,7 +4545,7 @@ describe("postmortems of episodes", () => {
       "postmortemNote",
     );
     expect(episodes).toContain(
-      "Alerts and scheduled maintenance events have no postmortem.",
+      "Alerts and maintenance events have no postmortem.",
     );
   });
 });
@@ -3713,8 +4884,13 @@ describe("where each postmortem stands", () => {
     const status: IncidentPostmortemStatus = new IncidentPostmortemStatus();
 
     expect(sectionByTitle(incidents, "Settings").items).toContain(
-      "Postmortem Statuses",
+      "Templates & Notes",
     );
+    expect(
+      readDashboardSource(
+        "Pages/Incidents/Settings/IncidentTemplatesAndNotesSettings.tsx",
+      ),
+    ).toContain('name: "Postmortem Statuses"');
     expect(status.singularName).toBe("Postmortem Status");
     expect(
       STATE_SETTINGS_COPY[StateListType.IncidentPostmortemStatus]

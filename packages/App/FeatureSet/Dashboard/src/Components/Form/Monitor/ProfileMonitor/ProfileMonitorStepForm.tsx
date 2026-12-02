@@ -1,9 +1,11 @@
+import {
+  TELEMETRY_SERVICE_PICKER,
+  INFRASTRUCTURE_ENTITY_PICKER,
+} from "../TelemetryScopePickers";
 import MonitorStepProfileMonitor, {
   MonitorStepProfileMonitorUtil,
   PROFILE_MONITOR_FUNCTION_MAX_LENGTH,
 } from "Common/Types/Monitor/MonitorStepProfileMonitor";
-import Service from "Common/Models/DatabaseModels/Service";
-import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -14,8 +16,8 @@ import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
-import HorizontalRule from "Common/UI/Components/HorizontalRule/HorizontalRule";
+import Card from "Common/UI/Components/Card/Card";
+import CardFormSections from "Common/UI/Components/Card/CardFormSections";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import URL from "Common/Types/API/URL";
@@ -49,6 +51,7 @@ import {
   PROFILE_MONITOR_PREVIEW_SHARE,
   PROFILE_MONITOR_PREVIEW_TITLE,
 } from "./ProfileMonitorCopy";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * A PROFILES MONITOR'S SETTINGS, AND WHAT IT WOULD READ NOW.
@@ -68,8 +71,6 @@ export interface ComponentProps {
   onMonitorStepProfileMonitorChanged: (
     monitorStepProfileMonitor: MonitorStepProfileMonitor,
   ) => void;
-  telemetryServices: Array<Service>;
-  telemetryEntities?: Array<InventoryItem> | undefined;
 }
 
 // The kind field's value for every kind of profile (no type filter).
@@ -327,7 +328,7 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
           className="text-sm text-red-700"
           data-testid="profile-monitor-preview-error"
         >
-          {previewError}
+          <ErrorInSentence message={previewError} showWhereToLook={true} />
         </p>
       );
     }
@@ -397,7 +398,7 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
             fieldType: FormFieldSchemaType.Text,
             title: "Function",
             description:
-              "Its name, or part of its file or package path, as the Profiler shows it.",
+              "Its name, or part of its file or package path, as shown in Profiles.",
             placeholder: "parseOrder",
             hideOptionalLabel: true,
           },
@@ -429,15 +430,8 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
               telemetryServiceIds: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: props.telemetryServices.map(
-              (service: Service): { label: string; value: string } => {
-                return {
-                  label: service.name || "Untitled Service",
-                  value: service.id?.toString() || "",
-                };
-              },
-            ),
-            title: "Filter by Telemetry Service",
+            dropdownModal: TELEMETRY_SERVICE_PICKER,
+            title: "Filter by Service",
             description: "Select telemetry services to scope this monitor.",
             hideOptionalLabel: true,
             collapsibleSection: MORE_PROFILE_FILTERS,
@@ -447,18 +441,7 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
               entityKeys: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: (props.telemetryEntities || []).map(
-              (telemetryEntity: InventoryItem) => {
-                return {
-                  label: `${
-                    telemetryEntity.displayName ||
-                    telemetryEntity.entityKey ||
-                    ""
-                  } (${telemetryEntity.entityType || ""})`,
-                  value: telemetryEntity.entityKey || "",
-                };
-              },
-            ),
+            dropdownModal: INFRASTRUCTURE_ENTITY_PICKER,
             title: "Filter by Infrastructure Entity",
             description: "Scope to specific infrastructure entities (optional)",
             hideOptionalLabel: true,
@@ -467,16 +450,24 @@ const ProfileMonitorStepForm: FunctionComponent<ComponentProps> = (
         ]}
       />
 
-      <div>
-        <HorizontalRule />
-        <FieldLabelElement
+      {/*
+       * What the monitor reads now is a section of the step of its own, as
+       * Criteria is (CardFormSections): a rule above it and a
+       * section's title. It was a rule and a larger, lighter heading of its
+       * own inside the configuration section, which read as a step above
+       * the sections round it.
+       */}
+      <CardFormSections
+        className="mt-6"
+        dataTestId="profile-monitor-preview-section"
+      >
+        <Card
           title={PROFILE_MONITOR_PREVIEW_TITLE}
           description={PROFILE_MONITOR_PREVIEW_DESCRIPTION}
-          hideOptionalLabel={true}
-          isHeading={true}
-        />
-        <div className="mt-4 mb-5">{renderPreview()}</div>
-      </div>
+        >
+          {renderPreview()}
+        </Card>
+      </CardFormSections>
     </div>
   );
 };

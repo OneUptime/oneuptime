@@ -58,6 +58,7 @@ JavaScript、Bash、SSH 和 kubectl 步骤 **从不在 OneUptime Worker 上运�
 | 每个步骤的输出 | **50 KB** 。更长的输出会被截断并加上标记。 | 每个自动步骤 |
 | 执行超时 | 默认 **30 秒** | JavaScript、Bash、SSH 和 kubectl 步骤 |
 | 请求超时 | 默认 **30 秒** | HTTP request 步骤 |
+| 每个请求的响应 | **10 MB** 。更大的响应不会被读取，步骤会失败。 | HTTP request 步骤 |
 | 领取超时 | 默认 **2 分钟** ：Worker 等待所选 Runner 领取作业、超过即判定失败的时长 | JavaScript、Bash、SSH 和 kubectl 步骤 |
 | 超时范围 | **1 秒到 1 小时** | 每个超时 |
 | 等待人员 | 无限制 | Manual 步骤和审批 |
@@ -86,7 +87,7 @@ Runbook 变量不在 `RunbookAdmin` 的范围内，该角色只读取变量，�
 
 ## 队列与 Worker
 
-Runbook 执行在 `Runbook` BullMQ 队列上运行。每个 Worker 进程最多同时运行 25 个执行；这个数字固定在代码中，不通过环境变量设置。
+运行手册执行在 `Runbook` BullMQ 队列上运行。每个 Worker 进程默认同时运行最多 25 个执行；设置 `RUNBOOK_CONCURRENCY` 可调高或调低该数量。
 
 通过 API 勾选手动步骤后，执行会重新入队，从下一个步骤继续。它以 `Scheduled` 状态等待，直到 Worker 再次领取，队列中的执行永远不会因为等待而失败。
 

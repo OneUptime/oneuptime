@@ -1,13 +1,13 @@
 import DatabaseService from "./DatabaseService";
 import AIRunService from "./AIRunService";
-import AIRunEventService from "./AIRunEventService";
+import AIRunEventService, { LatestRunEvents } from "./AIRunEventService";
 import AIInsight from "../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../Models/DatabaseModels/AIRun";
 import AIRunEvent from "../../Models/DatabaseModels/AIRunEvent";
 import ObjectID from "../../Types/ObjectID";
 import OneUptimeDate from "../../Types/Date";
-import SortOrder from "../../Types/BaseDatabase/SortOrder";
-import BadDataException from "../../Types/Exception/BadDataException";
+import AiRunRefusalException from "../../Types/Exception/AiRunRefusalException";
+import { AiRunRefusalCode } from "../../Types/AI/AiRunRefusal";
 import AIInsightStatus, {
   AIInsightStatusHelper,
 } from "../../Types/AI/AIInsightStatus";
@@ -21,6 +21,14 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
  * bounds pathological rows.
  */
 export const MAX_TRIAGE_RUN_EVENTS: number = 500;
+
+// An insight's triage run and its newest events, for its card.
+export interface TriageRunWithEvents {
+  run: AIRun | null;
+  events: Array<AIRunEvent>;
+  // Whether the run had events before the newest MAX_TRIAGE_RUN_EVENTS.
+  hasEarlierEvents: boolean;
+}
 
 export class Service extends DatabaseService<AIInsight> {
   public constructor() {
@@ -78,7 +86,7 @@ export class Service extends DatabaseService<AIInsight> {
     });
 
     if (!insight || !insight.id) {
-      throw new BadDataException("AI insight not found.");
+      throw new AiRunRefusalException(AiRunRefusalCode.InsightNotFound);
     }
 
     let nextStatus: AIInsightStatus | null = null;
@@ -138,7 +146,7 @@ export class Service extends DatabaseService<AIInsight> {
     });
 
     if (!insight || !insight.id) {
-      throw new BadDataException("AI insight not found.");
+      throw new AiRunRefusalException(AiRunRefusalCode.InsightNotFound);
     }
 
     if (
@@ -187,7 +195,7 @@ export class Service extends DatabaseService<AIInsight> {
     });
 
     if (!insight || !insight.id) {
-      throw new BadDataException("AI insight not found.");
+      throw new AiRunRefusalException(AiRunRefusalCode.InsightNotFound);
     }
 
     /*
@@ -196,15 +204,16 @@ export class Service extends DatabaseService<AIInsight> {
      * re-file cooldown is keyed on the current terminal status, so the flip
      * would silently trade a dismissal's 7-day quiet for a resolve's 24-hour
      * one and let a finding a human called noise come back. The dashboard
-     * hides both actions on terminal insights; this closes the API path.
+     * hides both actions on terminal insights; this closes the API path -
+     * and a page left open while someone closed the insight elsewhere
+     * says why in the reader's language (#8052).
      */
-    if (
-      insight.status &&
-      AIInsightStatusHelper.isTerminalStatus(insight.status)
-    ) {
-      throw new BadDataException(
-        `This AI insight is already ${insight.status.toLowerCase()} and cannot be resolved again.`,
-      );
+    if (insight.status === AIInsightStatus.Resolved) {
+      throw new AiRunRefusalException(AiRunRefusalCode.InsightAlreadyResolved);
+    }
+
+    if (insight.status === AIInsightStatus.Dismissed) {
+      throw new AiRunRefusalException(AiRunRefusalCode.InsightAlreadyDismissed);
     }
 
     await this.updateOneById({
@@ -240,7 +249,7 @@ export class Service extends DatabaseService<AIInsight> {
   @CaptureSpan()
   public async getLatestTriageRunWithEvents(data: {
     insightId: ObjectID;
-  }): Promise<{ run: AIRun | null; events: Array<AIRunEvent> }> {
+  }): Promise<TriageRunWithEvents> {
     const insight: AIInsight | null = await this.findOneById({
       id: data.insightId,
       select: { _id: true, triageAiRunId: true },
@@ -248,7 +257,7 @@ export class Service extends DatabaseService<AIInsight> {
     });
 
     if (!insight || !insight.triageAiRunId) {
-      return { run: null, events: [] };
+      return { run: null, events: [], hasEarlierEvents: false };
     }
 
     const run: AIRun | null = await AIRunService.findOneById({
@@ -263,31 +272,42 @@ export class Service extends DatabaseService<AIInsight> {
         toolCallCount: true,
         totalTokens: true,
         createdAt: true,
+        // When a run waiting between attempts tries again (issue #6438).
+        retryAt: true,
       },
       props: { isRoot: true },
     });
 
     if (!run || !run.id) {
-      return { run: null, events: [] };
+      return { run: null, events: [], hasEarlierEvents: false };
     }
 
-    const events: Array<AIRunEvent> = await AIRunEventService.findBy({
-      query: { aiRunId: run.id },
-      select: {
-        _id: true,
-        sequence: true,
-        eventType: true,
-        toolName: true,
-        resultSummary: true,
-        createdAt: true,
-      },
-      sort: { sequence: SortOrder.Ascending },
-      limit: MAX_TRIAGE_RUN_EVENTS,
-      skip: 0,
-      props: { isRoot: true },
-    });
+    /*
+     * The newest events, in order: a long run's latest steps - and how it
+     * ended - are what its card must show. Reading the oldest ones left
+     * the end of a run past the cap out, and its last steps open forever
+     * (issue #6437). And whether earlier ones were left out, which the
+     * card says (issue #6489).
+     */
+    const latest: LatestRunEvents =
+      await AIRunEventService.findLatestEventsOfRun({
+        aiRunId: run.id,
+        select: {
+          _id: true,
+          sequence: true,
+          eventType: true,
+          toolName: true,
+          resultSummary: true,
+          createdAt: true,
+        },
+        limit: MAX_TRIAGE_RUN_EVENTS,
+      });
 
-    return { run, events };
+    return {
+      run,
+      events: latest.events,
+      hasEarlierEvents: latest.hasEarlierEvents,
+    };
   }
 }
 

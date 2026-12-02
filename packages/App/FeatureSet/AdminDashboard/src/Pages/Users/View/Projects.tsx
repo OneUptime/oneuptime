@@ -28,6 +28,22 @@ import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { UserProjectRow } from "Common/UI/Utils/ModelAPI/UserProjectsModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
+import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
+import InvitationLinkModal, {
+  INVITATION_LINK_COPY,
+  getInvitationLinkRowAction,
+} from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  MembersNotSignedUp,
+  useMembersNotSignedUp,
+} from "Common/UI/Components/InvitationLink/MembersNotSignedUp";
+import {
+  InvitationEmailsNotSent,
+  useInvitationEmailsNotSent,
+} from "Common/UI/Components/InvitationLink/InvitationEmailsNotSent";
+import { getResendInvitationRowAction } from "Common/UI/Components/InvitationLink/ResendInvitation";
+import PendingInvitationPill from "../../../Components/User/PendingInvitationPill";
+import { translateText } from "Common/UI/Utils/TranslateTemplate";
 import React, {
   Fragment,
   FunctionComponent,
@@ -35,6 +51,7 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Everything this user belongs to, across every project on the instance.
@@ -57,6 +74,56 @@ const UserProjects: FunctionComponent = (): ReactElement => {
 
   const [showAddToProjectModal, setShowAddToProjectModal] =
     useState<boolean>(false);
+
+  /*
+   * A server that cannot send email sent no invitation (#6825): a pending
+   * team membership's row offers its invitation link, to send by hand
+   * (#7168).
+   */
+  const cannotSendEmail: boolean = useServerCanSendEmail() === false;
+
+  /*
+   * A member whose invitation was accepted for them before they had an
+   * account still has to sign up (#8191): their row says so, and offers
+   * their link.
+   */
+  const membersNotSignedUp: MembersNotSignedUp =
+    useMembersNotSignedUp(cannotSendEmail);
+  const [invitationLinkFor, setInvitationLinkFor] = useState<{
+    teamMemberId: ObjectID;
+    // Their latest invitation email was not sent, on a server that sends email.
+    isEmailNotSent: boolean;
+  } | null>(null);
+
+  /*
+   * A project this user is invited to and whose latest invitation email
+   * the mail service refused says Email Not Sent, not Invitation Sent
+   * (#9518), on both tables: read from each project's Email Logs, a page of
+   * each table at a time. Its rows offer the link, and Resend Invitation
+   * (#9519).
+   */
+  const projectsNotSent: InvitationEmailsNotSent = useInvitationEmailsNotSent(
+    !cannotSendEmail,
+    { isAcrossProjects: true },
+  );
+  const membershipsNotSent: InvitationEmailsNotSent =
+    useInvitationEmailsNotSent(!cannotSendEmail, { isAcrossProjects: true });
+
+  // A pending row's Get Invitation Link, with whether its email was not sent.
+  type OpenInvitationLinkFunction = (
+    teamMemberId: ObjectID,
+    isEmailNotSent: boolean,
+  ) => void;
+
+  const openInvitationLink: OpenInvitationLinkFunction = (
+    teamMemberId: ObjectID,
+    isEmailNotSent: boolean,
+  ): void => {
+    setInvitationLinkFor({
+      teamMemberId: teamMemberId,
+      isEmailNotSent: !cannotSendEmail && isEmailNotSent,
+    });
+  };
 
   /*
    * Both tables read the same memberships, so any write to one has to refresh
@@ -85,10 +152,25 @@ const UserProjects: FunctionComponent = (): ReactElement => {
     return (
       <div className="flex flex-wrap gap-1">
         {teams.map((team: Team, index: number) => {
+          const name: string = team.name?.toString() || "";
+
+          // A team with no name: the quiet dash, not a pill holding a hyphen.
+          if (!name) {
+            return (
+              <TableEmptyValue key={team._id?.toString() || index.toString()} />
+            );
+          }
+
           return (
             <Pill
               key={team._id?.toString() || index.toString()}
-              text={team.name?.toString() || "-"}
+              text={name}
+              /*
+               * Looked up, as before: whether the teams every project starts
+               * with (Owners, Admin, Members) read in the reader's language
+               * is still to be decided (#7786).
+               */
+              isUserContent={false}
               color={Green}
             />
           );
@@ -104,17 +186,21 @@ const UserProjects: FunctionComponent = (): ReactElement => {
       modelType={User}
       modelAPI={AdminModelAPI}
       title={t("pages.userProjects.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.users"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.USERS] as Route),
         },
         {
           title: t("breadcrumbs.user"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_VIEW] as Route,
             {
@@ -124,6 +210,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
         },
         {
           title: t("breadcrumbs.userProjects"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.USER_PROJECTS] as Route,
             {
@@ -157,6 +244,32 @@ const UserProjects: FunctionComponent = (): ReactElement => {
           onItemDeleted={() => {
             refreshTables();
           }}
+          /*
+           * A project whose latest invitation email was not sent (#9518):
+           * its link, and Resend Invitation (#9519). A server that cannot
+           * send email hands the links out on the memberships' rows below.
+           */
+          actionButtons={[
+            getInvitationLinkRowAction<TeamMember>({
+              isAvailable: false,
+              isEmailNotSent: (item: TeamMember): boolean => {
+                return Boolean(projectsNotSent.getNotSent(item));
+              },
+              onOpen: (teamMemberId: ObjectID, item: TeamMember) => {
+                openInvitationLink(
+                  teamMemberId,
+                  Boolean(projectsNotSent.getNotSent(item)),
+                );
+              },
+            }),
+            getResendInvitationRowAction<TeamMember>({
+              isAvailable: !cannotSendEmail,
+              onSent: () => {
+                refreshTables();
+              },
+            }),
+          ]}
+          onFetchSuccess={projectsNotSent.onFetchSuccess}
           cardProps={{
             title: t("pages.userProjects.cardTitle"),
             description: t("pages.userProjects.cardDescription"),
@@ -227,13 +340,13 @@ const UserProjects: FunctionComponent = (): ReactElement => {
               disableSort: true,
               getElement: (item: TeamMember): ReactElement => {
                 if (!item.project) {
-                  return <p>-</p>;
+                  return <TableEmptyValue />;
                 }
 
                 return (
                   <div>
                     <p className="font-medium">
-                      {item.project.name?.toString() || "-"}
+                      {item.project.name?.toString() || <TableEmptyValue />}
                     </p>
                     <p className="text-xs text-gray-500">
                       {item.projectId?.toString() ||
@@ -283,11 +396,12 @@ const UserProjects: FunctionComponent = (): ReactElement => {
               type: FieldType.Element,
               disableSort: true,
               getElement: (item: TeamMember): ReactElement => {
+                // Invited, Email Not Sent (#9518) or Invitation Sent.
                 if (!item.hasAcceptedInvitation) {
                   return (
-                    <Pill
-                      text={t("pages.userProjects.statusInvited")}
-                      color={Yellow}
+                    <PendingInvitationPill
+                      cannotSendEmail={cannotSendEmail}
+                      notSent={projectsNotSent.getNotSent(item)}
                     />
                   );
                 }
@@ -305,6 +419,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                   <div className="flex space-x-2">
                     <Pill
                       text={t("pages.userProjects.statusMember")}
+                      isUserContent={true}
                       color={Green}
                     />
                     {pendingTeamCount > 0 && (
@@ -312,6 +427,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                         text={t("pages.userProjects.pendingInvitations", {
                           pending: pendingTeamCount,
                         })}
+                        isUserContent={true}
                         color={Yellow}
                       />
                     )}
@@ -344,6 +460,36 @@ const UserProjects: FunctionComponent = (): ReactElement => {
           isEditable={false}
           isCreateable={false}
           isViewable={false}
+          // Whose invitation email a pending row asks about, and in which project (#9518).
+          selectMoreFields={{
+            userId: true,
+            projectId: true,
+          }}
+          actionButtons={[
+            getInvitationLinkRowAction<TeamMember>({
+              isAvailable: cannotSendEmail,
+              isNotSignedUp: membersNotSignedUp.isNotSignedUp,
+              isEmailNotSent: (item: TeamMember): boolean => {
+                return Boolean(membershipsNotSent.getNotSent(item));
+              },
+              onOpen: (teamMemberId: ObjectID, item: TeamMember) => {
+                openInvitationLink(
+                  teamMemberId,
+                  Boolean(membershipsNotSent.getNotSent(item)),
+                );
+              },
+            }),
+            getResendInvitationRowAction<TeamMember>({
+              isAvailable: !cannotSendEmail,
+              onSent: () => {
+                refreshTables();
+              },
+            }),
+          ]}
+          onFetchSuccess={(rows: Array<TeamMember>) => {
+            membersNotSignedUp.onFetchSuccess(rows);
+            membershipsNotSent.onFetchSuccess(rows);
+          }}
           refreshToggle={refreshToggle}
           onItemDeleted={() => {
             refreshTables();
@@ -390,7 +536,9 @@ const UserProjects: FunctionComponent = (): ReactElement => {
               title: t("pages.userProjects.columnProject"),
               type: FieldType.Element,
               getElement: (item: TeamMember): ReactElement => {
-                return <p>{item.project?.name?.toString() || "-"}</p>;
+                return (
+                  <p>{item.project?.name?.toString() || <TableEmptyValue />}</p>
+                );
               },
             },
             {
@@ -402,7 +550,9 @@ const UserProjects: FunctionComponent = (): ReactElement => {
               title: t("pages.userProjects.columnTeam"),
               type: FieldType.Element,
               getElement: (item: TeamMember): ReactElement => {
-                return <p>{item.team?.name?.toString() || "-"}</p>;
+                return (
+                  <p>{item.team?.name?.toString() || <TableEmptyValue />}</p>
+                );
               },
             },
             {
@@ -414,17 +564,27 @@ const UserProjects: FunctionComponent = (): ReactElement => {
               getElement: (item: TeamMember): ReactElement => {
                 if (item.hasAcceptedInvitation) {
                   return (
-                    <Pill
-                      text={t("pages.userProjects.statusMember")}
-                      color={Green}
-                    />
+                    <div className="flex space-x-2">
+                      <Pill
+                        text={t("pages.userProjects.statusMember")}
+                        isUserContent={true}
+                        color={Green}
+                      />
+                      {membersNotSignedUp.isNotSignedUp(item) && (
+                        <Pill
+                          text={INVITATION_LINK_COPY.notSignedUpPill}
+                          color={Yellow}
+                        />
+                      )}
+                    </div>
                   );
                 }
 
+                // Invited, Email Not Sent (#9518) or Invitation Sent.
                 return (
-                  <Pill
-                    text={t("pages.userProjects.statusInvited")}
-                    color={Yellow}
+                  <PendingInvitationPill
+                    cannotSendEmail={cannotSendEmail}
+                    notSent={membershipsNotSent.getNotSent(item)}
                   />
                 );
               },
@@ -440,12 +600,23 @@ const UserProjects: FunctionComponent = (): ReactElement => {
           ]}
         />
 
+        {invitationLinkFor && (
+          <InvitationLinkModal
+            teamMemberId={invitationLinkFor.teamMemberId}
+            isEmailNotSent={invitationLinkFor.isEmailNotSent}
+            onClose={() => {
+              setInvitationLinkFor(null);
+            }}
+          />
+        )}
+
         {showAddToProjectModal && (
           <ModelFormModal<TeamMember>
             modelType={TeamMember}
             modelAPI={AdminModelAPI}
             name="Add User to Project"
             title={t("pages.userProjects.addToProjectTitle")}
+            isTitleTranslated={true}
             description={t("pages.userProjects.addToProjectDescription")}
             onClose={() => {
               setShowAddToProjectModal(false);
@@ -462,11 +633,15 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                 item.projectId?.toString() || item.project?._id?.toString();
 
               if (!projectId) {
-                throw new BadDataException("Please select a project.");
+                throw new BadDataException(
+                  translateText("Please select a project.") as string,
+                );
               }
 
               if (!item.teamId && !item.team?._id) {
-                throw new BadDataException("Please select a team.");
+                throw new BadDataException(
+                  translateText("Please select a team.") as string,
+                );
               }
 
               item.userId = modelId;
@@ -474,9 +649,17 @@ const UserProjects: FunctionComponent = (): ReactElement => {
 
               return Promise.resolve(item);
             }}
-            onSuccess={() => {
+            onSuccess={(teamMember: TeamMember) => {
               setShowAddToProjectModal(false);
               refreshTables();
+
+              // No email went out: the link to send (#8192).
+              if (cannotSendEmail && teamMember?.id) {
+                setInvitationLinkFor({
+                  teamMemberId: teamMember.id,
+                  isEmailNotSent: false,
+                });
+              }
             }}
             formProps={{
               name: "Add User to Project",
@@ -498,13 +681,21 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                   },
                   required: true,
                   placeholder: t("pages.userProjects.fieldProjectPlaceholder"),
+                  isPlaceholderTranslated: true,
                 },
                 {
                   field: {
                     team: true,
                   },
                   title: t("pages.userProjects.fieldTeam"),
-                  description: t("pages.userProjects.fieldTeamDescription"),
+                  /*
+                   * A server that cannot send email says so, as every other
+                   * invite form does (#8192): nobody is emailed, and the link
+                   * is handed over once they are added.
+                   */
+                  description: cannotSendEmail
+                    ? INVITATION_LINK_COPY.inviteDescriptionForAdmin
+                    : t("pages.userProjects.fieldTeamDescription"),
                   /*
                    * A custom element rather than `fetchDropdownOptions`: the
                    * teams to offer depend on the project picked above it, and
@@ -531,6 +722,7 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                         placeholder={t(
                           "pages.userProjects.fieldTeamPlaceholder",
                         )}
+                        isPlaceholderTranslated={true}
                         noProjectMessage={t(
                           "pages.userProjects.selectProjectFirst",
                         )}

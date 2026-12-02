@@ -25,7 +25,10 @@ import { ModelSchema } from "../../Utils/Schema/ModelSchema";
  *     every create (it would put every new row at that number);
  *   - writable by whoever can create and edit the row, because dragging a
  *     row is an edit of its order column;
- *   - scoped by columns that exist, so "its list" means something.
+ *   - scoped by columns that exist, so "its list" means something: the id
+ *     of the parent whose rows the list is, or a short text of a few
+ *     allowed values that splits a project's rows into lists of their own
+ *     (ListOrderMaintainer reads an id as an ObjectID, the text as it is).
  *
  * And the set itself is pinned: a list that gains or loses the decorator is
  * a change somebody should notice.
@@ -106,6 +109,12 @@ const EXPECTED: Record<string, ListOrderSettings> = {
     scopeColumns: ["projectId"],
     sortOrder: SortOrder.Descending,
   },
+  // The first rule from the top that names a device wins: the highest number.
+  NetworkDeviceNamingRule: {
+    column: "priority",
+    scopeColumns: ["projectId"],
+    sortOrder: SortOrder.Descending,
+  },
   /*
    * A project's Collector Configs: a host runs the first config in the list
    * that applies to it (HostCollectorConfigResolution), so their order is
@@ -182,6 +191,15 @@ const EXPECTED: Record<string, ListOrderSettings> = {
     sortOrder: SortOrder.Ascending,
   },
   /*
+   * The steps a public note goes through before it is published, in order:
+   * an incident's notes and a scheduled maintenance's each have their own.
+   */
+  PublicNoteApprovalStep: {
+    column: "order",
+    scopeColumns: ["projectId", "eventType"],
+    sortOrder: SortOrder.Ascending,
+  },
+  /*
    * A project's states, severities and monitor statuses. Their order means
    * something on top (Common/Utils/StateOrder): incidents only ever move
    * down their states, the worst status wins, severities are ranked.
@@ -237,6 +255,16 @@ const EXPECTED: Record<string, ListOrderSettings> = {
   SecurityCasePriority: {
     column: "order",
     scopeColumns: ["projectId"],
+    sortOrder: SortOrder.Ascending,
+  },
+  /*
+   * A cost view's groups (#11006): a cost falls into the first group whose
+   * rules match it, so where a group sits is whose a cost is. Each view
+   * has its own list.
+   */
+  CloudCostGroup: {
+    column: "order",
+    scopeColumns: ["cloudCostViewId"],
     sortOrder: SortOrder.Ascending,
   },
 };
@@ -341,6 +369,23 @@ describe("drag-ordered lists (@ListOrderColumn)", () => {
       );
     });
 
+    /*
+     * The description is what the API Reference, the Terraform registry
+     * pages and the MCP tools say the number does: a write places its row
+     * and moves no other (issue #9609), never that the rows in the way
+     * step aside.
+     */
+    test("its order column says a number written places the row and moves no other", () => {
+      const description: string = column.description || "";
+
+      expect(description).toMatch(/places (it|the \w+|this rule) there/);
+      expect(description).toMatch(/moves no other/);
+      expect(description).toContain("at one number are read the older first");
+      expect(description).not.toMatch(
+        /in the way|shift by one|one place along|takes? (its|that) place/,
+      );
+    });
+
     test("whoever can edit a row can move it", () => {
       const access: ColumnAccessControl | null =
         model.getColumnAccessControlFor(settings.column);
@@ -353,9 +398,25 @@ describe("drag-ordered lists (@ListOrderColumn)", () => {
       expect(settings.scopeColumns.length).toBeGreaterThan(0);
 
       for (const scopeColumn of settings.scopeColumns) {
-        expect(model.getTableColumnMetadata(scopeColumn)?.type).toBe(
-          TableColumnType.ObjectID,
-        );
+        const metadata: TableColumnMetadata | undefined =
+          model.getTableColumnMetadata(scopeColumn);
+
+        if (metadata?.type === TableColumnType.ObjectID) {
+          continue;
+        }
+
+        // Not an id: a short text, one of a few values, always set.
+        expect({
+          scopeColumn: scopeColumn,
+          type: metadata?.type,
+          hasAllowedValues: (metadata?.allowedValues || []).length > 0,
+          required: metadata?.required,
+        }).toEqual({
+          scopeColumn: scopeColumn,
+          type: TableColumnType.ShortText,
+          hasAllowedValues: true,
+          required: true,
+        });
       }
     });
   });

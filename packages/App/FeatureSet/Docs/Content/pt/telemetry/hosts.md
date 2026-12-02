@@ -79,6 +79,16 @@ Cada instância do OneUptime fornece os próprios instaladores, então uma inst�
 A última etapa da caixa de diálogo informa quando o host se conecta, com um link para ele. Na lista, ele aparece como **Iniciando** até chegarem as primeiras métricas, geralmente em até um minuto, e depois com a integridade dele, **Íntegro** quando nada nele precisa de atenção, e o coletor **Em execução**. A página **Topologia** do host desenha em um único mapa o que roda nele, o que o chama e o que ele chama: veja [Topologia](/docs/telemetry/topology#abrir-o-mapa-próprio-de-um-recurso).
 :::
 
+## O que conta como host
+
+A lista **Hosts** mostra as máquinas que enviam a própria telemetria a partir de um coletor na máquina. Outra telemetria também nomeia uma máquina em `host.name`, mas nunca adiciona um host:
+
+- a de um host Docker ou Podman, que traz `container.runtime`: ela fica em **Docker** ou **Podman**;
+- a de um cluster, nó ou pod do Kubernetes, que traz `k8s.cluster.name`, `k8s.node.name` ou `k8s.pod.name`: ela fica em **Kubernetes**;
+- a do próprio contêiner, que traz `container.id`, e a de uma aplicação, que traz `telemetry.sdk.name`: ela fica no serviço da aplicação.
+
+Versões anteriores adicionavam algumas dessas máquinas como hosts: hosts Docker e Podman, nós e pods do Kubernetes, e um host para cada pod de um app que exporta direto para o OneUptime, mais um a cada rollout. A atualização os arquivou, cada um com uma entrada no feed dele que diz por quê. Ela manteve cada host que você mesmo adicionou, cada host cujo coletor o OneUptime gerencia e cada host que enviou as leituras próprias de um host. Os arquivados ficam em **Avançado → Arquivado** na lista **Hosts**, onde **Desarquivar** traz um de volta.
+
 ## Ver quais hosts requerem atenção
 
 A lista **Hosts** começa com **Requer atenção**: cada host que está quebrado ou precisa de atenção, o mais urgente primeiro, cada um com o motivo e um passo até a página dele. Um host que parou de reportar diz quando reportou pela última vez. Quando nada requer atenção, não há cartão.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Crie uma configuração do coletor
 
-Abra **Produtos → Infraestrutura → Hosts → Configurações do coletor** e selecione **Criar: Configuração do coletor**. Dê a ela um nome, o sistema dos hosts aos quais ela se destina e, para alcançar apenas alguns deles, os rótulos deles. A configuração começa como o padrão do OneUptime para esse sistema.
+Abra **Produtos → Infraestrutura → Hosts → Configuração → Configurações do coletor** e selecione **Criar: Configuração do coletor**. Dê a ela um nome, o sistema dos hosts aos quais ela se destina e, para alcançar apenas alguns deles, os rótulos deles. A configuração começa como o padrão do OneUptime para esse sistema.
 
 ### Edite o config.yaml dela
 
-Na página da configuração, selecione **Editar configuração**, mude o YAML e salve. O OneUptime o verifica primeiro e recusa, explicando o motivo, uma configuração que não pode enviar: veja [O que uma configuração pode fazer](#o-que-uma-configuração-pode-fazer).
+Na página da configuração, selecione **Editar configuração**, mude o YAML e salve. O OneUptime o verifica primeiro e recusa, explicando o motivo, uma configuração que não pode enviar: veja [O que uma configuração pode fazer](#o-que-uma-configuração-pode-fazer). Em uma configuração Linux, mantenha os `operators` do receiver `journald`: eles arquivam cada linha do journal sob a sua unidade systemd, e a página de uma unidade que falhou diz por eles por que ela falhou. Uma configuração escrita sem eles pode copiá-los de **Ver configuração** no padrão Linux.
 
 ### Acompanhe a chegada aos hosts
 
-Cada alteração salva é uma nova versão, e os hosts aos quais ela se aplica a recebem em até um minuto. A lista **Hosts** da configuração mostra cada host, o estado do coletor dele e a versão que ele executa.
+Cada alteração salva é uma nova versão, e os hosts aos quais ela se aplica a recebem em até um minuto. A aba **Hosts** da configuração mostra cada host, o estado do coletor dele e a versão que ele executa.
 :::
 
-Um host executa a primeira configuração da lista que se aplica a ele: arraste as linhas em **Configurações do coletor** para mudar a ordem. Coloque primeiro as configurações mais específicas, como uma para servidores web com `env:production`, e as amplas, como uma para todos os hosts Linux, depois delas. O cartão **Padrões do OneUptime** abaixo da lista mostra o que um host executa quando nenhuma configuração se aplica.
+Um host executa a primeira configuração da lista que se aplica a ele: arraste as linhas em **Configurações do coletor** para mudar a ordem. Coloque primeiro as configurações mais específicas, como uma para servidores web com `env:production`, e as amplas, como uma para todos os hosts Linux, depois delas. Cada linha diz quantos hosts executam a configuração e em quantos ela falhou. O cartão **Padrões do OneUptime** abaixo da lista mostra o que um host executa quando nenhuma configuração se aplica, e quantos hosts o executam. Para mudar isso em um sistema, selecione **Ver configuração** no padrão dele e depois **Criar uma configuração a partir dele**.
 
 ### Versões e restauração
 
-A lista **Versões** de uma configuração guarda cada alteração salva, a mais recente primeiro, com quem salvou e quando. Selecione **Ver** para ler uma versão e **Restaurar** para enviá-la de novo aos hosts: ela é salva como uma nova versão que diz qual restaurou, então a lista sempre mostra o que cada host recebeu.
+A aba **Versões** de uma configuração guarda cada alteração salva, a mais recente primeiro, com quem salvou e quando. Selecione **Ver** para ler uma versão e **Restaurar** para enviá-la de novo aos hosts: ela é salva como uma nova versão que diz qual restaurou, então a lista sempre mostra o que cada host recebeu.
 
 ### Escolha uma configuração para um único host
 
@@ -205,7 +215,7 @@ Execute o comando de novo para mudar qualquer uma destas opções, ou para passa
 | `--key KEY` | `-Key KEY` | Uma chave de ingestão de telemetria do seu projeto. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Rotula o host. Repita a opção para mais rótulos; no Windows, liste-os separados por vírgulas. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Dá ao coletor uma variável de ambiente, para configurações que leem `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | A versão do coletor a instalar, 0.161.0 por padrão. |
+| `--version VERSION` | `-Version VERSION` | A versão do coletor a instalar, 0.165.0 por padrão. |
 | `--download-url URL` | `-DownloadUrl URL` | Baixa as versões de um espelho com a mesma estrutura de pastas do GitHub. |
 | `--proxy URL` | `-Proxy URL` | Envia os downloads e todo o tráfego do coletor por um proxy HTTP. |
 | `--replace-existing` | `-ReplaceExisting` | Para e desativa um coletor instalado manualmente. |
@@ -234,6 +244,10 @@ O host continua no OneUptime com o histórico: arquive-o ou exclua-o na lista **
 
 :::details O comando diz que o OneUptime recusou a chave
 HTTP `401`: a chave está errada, expirou ou foi excluída. HTTP `422`: ela está desativada, é uma chave de navegador ou está fixada a um único serviço. Escolha uma chave de servidor ativa em **Adicionar host** e execute o comando de novo: ele substitui a chave no host.
+:::
+
+:::details O comando diz que o OneUptime não foi encontrado
+HTTP `404`: o endereço em que o coletor pede a configuração dele, a URL do seu OneUptime seguida de `/telemetry/opamp/v1`, não chega ao OneUptime. Verifique se `--url` (`-Url` no Windows) é o endereço em que você abre o OneUptime, sem nada depois. Se houver um proxy ou balanceador de carga seu na frente do OneUptime, faça com que ele envie `/telemetry/opamp/v1` ao OneUptime, como envia `/otlp`. O coletor continua perguntando a cada 30 segundos, então o host se conecta assim que o endereço funcionar.
 :::
 
 :::details O host não aparece

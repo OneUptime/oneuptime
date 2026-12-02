@@ -102,13 +102,22 @@ const isCommentLine = (line) => {
   return trimmed.startsWith("#") || trimmed.startsWith("//");
 };
 
-// The KEY of a KEY=value line (surrounding whitespace ignored), or null.
+/*
+ * The KEY of a KEY=value line, or null, as WithConfig.sh reads it for
+ * Compose: the whitespace around it dropped, and an "export " before it
+ * too. Read without the export, `export HOST=...` was a setting Compose
+ * got and every check of npm start missed, and npm run update appended the
+ * template's HOST after it, which then won (MergeEnvTemplate.js).
+ */
 const assignedKeyOf = (line) => {
   if (isCommentLine(line) || !line.includes("=")) {
     return null;
   }
 
-  return line.split("=")[0].trim();
+  return line
+    .split("=")[0]
+    .trim()
+    .replace(/^export[ \t]+/, "");
 };
 
 // The value of a KEY=value line, without surrounding whitespace or quotes.
@@ -197,23 +206,96 @@ const datastorePasswordDecisions = (settings) => {
   });
 };
 
+const LETS_ENCRYPT_ACCOUNT_KEY_SETTING = "LETS_ENCRYPT_ACCOUNT_KEY";
+const PROVISION_SSL_SETTING = "PROVISION_SSL";
+
 // 256 bits from the CSPRNG, as 64 lowercase hex characters.
 const generateSecret = () => {
   return crypto.randomBytes(32).toString("hex");
 };
 
 /*
+ * An ACME account key for Let's Encrypt: an RSA-2048 PKCS#8 PEM private key,
+ * base64-encoded so it fits on one line in config.env — the exact format
+ * GreenlockUtil.orderAndStoreCertificate decodes for acme-client.
+ */
+const generateLetsEncryptAccountKey = () => {
+  const pair = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: {
+      type: "pkcs8",
+      format: "pem",
+    },
+    publicKeyEncoding: {
+      type: "spki",
+      format: "pem",
+    },
+  });
+
+  return Buffer.from(pair.privateKey, "utf8").toString("base64");
+};
+
+/*
+ * Whether `value` is a base64-encoded PEM private key (as acme-client expects
+ * in LETS_ENCRYPT_ACCOUNT_KEY) and not a shipped placeholder.
+ */
+const isValidLetsEncryptAccountKey = (value) => {
+  const trimmed = String(value || "").trim();
+
+  if (!trimmed || isPlaceholderValue(trimmed)) {
+    return false;
+  }
+
+  // Must look like base64 (no PEM headers raw on disk, no whitespace inside).
+  if (!/^[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return false;
+  }
+
+  let decoded;
+
+  try {
+    decoded = Buffer.from(trimmed, "base64").toString("utf8");
+  } catch (_error) {
+    return false;
+  }
+
+  const normalized = decoded.replace(/\\n/g, "\n");
+
+  return (
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(normalized) &&
+    /-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(normalized)
+  );
+};
+
+/*
  * Pure: config.env's contents in, the contents with every listed secret that
  * still holds a placeholder set to a random value out, plus the names it set
  * and the datastore passwords it left for the operator (a placeholder for a
- * datastore OneUptime does not run). A name assigned more than once gets one
- * value, and so do all the names of one datastore's password, so whichever
- * line the shell reads last, the containers agree. Everything else -
- * comments, other settings, a value an operator chose, a blank value, line
- * endings - is returned exactly as it came, so a second run changes nothing.
+ * datastore OneUptime does not run). When PROVISION_SSL=true and
+ * LETS_ENCRYPT_ACCOUNT_KEY is empty or a placeholder, a valid base64-encoded
+ * RSA-2048 PEM ACME account key is also generated and saved. A name assigned
+ * more than once gets one value, and so do all the names of one datastore's
+ * password, so whichever line the shell reads last, the containers agree.
+ * Everything else - comments, other settings, a value an operator chose, a
+ * blank value, line endings - is returned exactly as it came, so a second run
+ * changes nothing.
  */
-const replacePlaceholderSecrets = (contents, makeSecret = generateSecret) => {
-  const decisions = datastorePasswordDecisions(readSettings(contents));
+const replacePlaceholderSecrets = (
+  contents,
+  makeSecret = generateSecret,
+  makeLetsEncryptKey = generateLetsEncryptAccountKey,
+) => {
+  const settings = readSettings(contents);
+  const decisions = datastorePasswordDecisions(settings);
+  const provisionSsl =
+    String(settings.get(PROVISION_SSL_SETTING) || "")
+      .trim()
+      .toLowerCase() === "true";
+  const currentAcmeKey = String(
+    settings.get(LETS_ENCRYPT_ACCOUNT_KEY_SETTING) || "",
+  ).trim();
+  const needsLetsEncryptKey =
+    provisionSsl && (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
 
   // Each setting this run may set, with the group whose one value it takes.
   const groupOf = {};
@@ -233,16 +315,41 @@ const replacePlaceholderSecrets = (contents, makeSecret = generateSecret) => {
   const lines = contents.split("\n");
   const newValues = {};
   const replaced = [];
+  let sawLetsEncryptKeyLine = false;
+  let generatedLetsEncryptKey = null;
 
   const replacedLines = lines.map((line) => {
     const key = assignedKeyOf(line);
 
-    if (!key || !groupOf[key]) {
+    if (!key) {
       return line;
     }
 
     const lineEnding = line.endsWith("\r") ? "\r" : "";
     const body = lineEnding ? line.slice(0, -1) : line;
+
+    if (key === LETS_ENCRYPT_ACCOUNT_KEY_SETTING && needsLetsEncryptKey) {
+      sawLetsEncryptKeyLine = true;
+      const value = unquotedValueOf(body);
+
+      if (!value || isPlaceholderValue(value)) {
+        if (!generatedLetsEncryptKey) {
+          generatedLetsEncryptKey = makeLetsEncryptKey();
+        }
+
+        if (!replaced.includes(LETS_ENCRYPT_ACCOUNT_KEY_SETTING)) {
+          replaced.push(LETS_ENCRYPT_ACCOUNT_KEY_SETTING);
+        }
+
+        return `${body.slice(0, body.indexOf("=") + 1)}${generatedLetsEncryptKey}${lineEnding}`;
+      }
+
+      return line;
+    }
+
+    if (!groupOf[key]) {
+      return line;
+    }
 
     if (!isPlaceholderValue(unquotedValueOf(body))) {
       return line;
@@ -260,6 +367,24 @@ const replacePlaceholderSecrets = (contents, makeSecret = generateSecret) => {
 
     return `${body.slice(0, body.indexOf("=") + 1)}${newValues[group]}${lineEnding}`;
   });
+
+  if (needsLetsEncryptKey && !sawLetsEncryptKeyLine) {
+    generatedLetsEncryptKey = generatedLetsEncryptKey || makeLetsEncryptKey();
+    replaced.push(LETS_ENCRYPT_ACCOUNT_KEY_SETTING);
+    const hasTrailingNewline = contents.endsWith("\n");
+    const eol = contents.includes("\r\n") ? "\r\n" : "\n";
+    const assignment = `${LETS_ENCRYPT_ACCOUNT_KEY_SETTING}=${generatedLetsEncryptKey}`;
+
+    if (hasTrailingNewline) {
+      replacedLines.splice(
+        replacedLines.length - 1,
+        0,
+        eol === "\r\n" ? `${assignment}\r` : assignment,
+      );
+    } else {
+      replacedLines.push(eol === "\r\n" ? `${assignment}\r` : assignment);
+    }
+  }
 
   const leftForOperator = decisions
     .filter(({ decision }) => {
@@ -407,9 +532,14 @@ if (require.main === module) {
 module.exports = {
   GENERATED_SECRETS,
   BUNDLED_DATASTORE_PASSWORDS,
+  LETS_ENCRYPT_ACCOUNT_KEY_SETTING,
+  PROVISION_SSL_SETTING,
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isValidLetsEncryptAccountKey,
+  generateLetsEncryptAccountKey,
+  assignedKeyOf,
   readSettings,
   datastorePasswordDecisions,
   replacePlaceholderSecrets,

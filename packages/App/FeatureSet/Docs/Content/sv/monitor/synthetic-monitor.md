@@ -48,7 +48,7 @@ Webbläsarna är Chromium och Firefox.
 :::steps
 ### Starta en ny monitor
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **Synthetic Monitor** under **Syntetisk övervakning**, eller skriver `playwright` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Under **Monitortyp** klickar du på **Fler monitortyper** och väljer **Syntetisk monitor** under **Syntetisk övervakning**, eller skriver `playwright` i sökrutan. Ange ett **Namn** och klicka sedan på **Nästa**.
 
 ### Lägg till skriptet
 
@@ -128,7 +128,7 @@ Data som returneras från skriptet serialiseras till JSON innan de lagras: i van
 
 ### Larma på returnerade data
 
-Det som skriptet returnerar som `data` är monitorns **Result Value**, som ett kriterium kan jämföra. När `data` är ett objekt eller en matris fyller du i **Fältsökväg (valfritt)** på Result Value-filtret för att jämföra ett fält — till exempel `status`, `timings.loadTime` eller `errors[0].message`. Filtret kontrolleras mot data från varje webbläsare och skärmstorlek som monitorn körs på, och matchar när någon av dem gör det. Se [Larma på returnerade data](/docs/monitor/custom-code-monitor#larma-på-returnerade-data) för hur sökvägar och villkor fungerar.
+Det som skriptet returnerar som `data` är monitorns **Resultatvärde**, som ett kriterium kan jämföra. När `data` är ett objekt eller en matris fyller du i **Fältsökväg (valfritt)** på Resultatvärde-filtret för att jämföra ett fält — till exempel `status`, `timings.loadTime` eller `errors[0].message`. Filtret kontrolleras mot data från varje webbläsare och skärmstorlek som monitorn körs på, och matchar när någon av dem gör det. Se [Larma på returnerade data](/docs/monitor/custom-code-monitor#larma-på-returnerade-data) för hur sökvägar och villkor fungerar.
 
 ## Skärmbilder
 
@@ -156,8 +156,15 @@ return {
 
 En körning sparar upp till 20 skärmbilder, var och en upp till 10 MB och 50 MB totalt. En skärmbild kan också visas i den incident eller det larm som en misslyckad körning öppnar — på dess sida och i e-postmeddelandena om den — genom att du placerar den i monitorns beskrivning för incidenter eller larm. Se [Visa en skärmbild](/docs/monitor/incident-alert-templating#visa-en-skärmbild).
 
+När en körning får timeout tar sonden också en skärmbild av varje sida som skriptet fortfarande har öppen, så att du kan se var det stannade. Skärmbilden av den första sidan heter `timed-out-page`, och de andras `timed-out-page-2`, `timed-out-page-3` och så vidare, i den ordning sidorna öppnades. Monitorns sammanfattning visar dem som ”Sida när skriptet fick timeout” och ”Sida 2 när skriptet fick timeout”, och beskrivningen av en incident eller ett larm kan visa dem som vilken annan skärmbild som helst. De räknas in i gränserna ovan, efter skriptets egna skärmbilder.
+
+En kontrolls skärmbilder sparas i monitorns egna loggar, inte i en incidents eller ett larms loggar och inte i en monitors statusändringar: de sparar resten av kontrollen, och varje körning vars skärmbilder utelämnades säger det (`areScreenshotsOmitted`). Skärmbilder som redan har sparats där rensas efter uppgraderingen av ett jobb som körs varje timme, lite i taget, tills inga finns kvar.
+
+> [!NOTE]
+> På en egen installation återanvänder PostgreSQL utrymmet som de rensade skärmbilderna lämnar, men lämnar inte tillbaka det till disken. För att krympa databasen när de är rensade kör du `VACUUM FULL` på de största tabellerna i ett underhållsfönster, eftersom det låser varje tabell medan det skriver om den, eller använder `pg_repack`, som inte gör det.
+
 :::details Returnera skärmbilder (äldre sätt)
-För bakåtkompatibilitet kan du också returnera skärmbilder från skriptet som en del av returvärdet. Skärmbilder som returneras på det här sättet sparas **bara** när skriptet slutförs normalt — de går förlorade om skriptet kastar ett fel. Föredra sidokanalmönstret ovan när du vill ha bevis på fel.
+För bakåtkompatibilitet kan du också returnera skärmbilder från skriptet som en del av returvärdet. Skärmbilder som returneras på det här sättet sparas **bara** när skriptet slutförs normalt — de går förlorade om skriptet kastar ett fel eller får timeout. Föredra sidokanalmönstret ovan när du vill ha bevis på fel.
 
 ```javascript
 // Legacy pattern — screenshots only captured on successful return.
@@ -185,6 +192,8 @@ const verbose = {{monitorSecrets.Verbose}};
 ```
 
 Se [Övervakningshemligheter](/docs/monitor/monitor-secrets) för att skapa en hemlighet och välja vilka monitorer som kan använda den.
+
+En engångskodshemlighet innehåller en webbplats inställningsnyckel för tvåfaktorsautentisering i stället för ett värde. Dess `{{monitorSecrets.NAME}}` är den kod som gäller när skriptet startar, och `await oneuptime.getTotpCode("NAME")` genererar en ny kod när skriptet ber om den, vilket passar en inloggning som ber om koden först några sidor in. Se [Logga in med en engångskod](/docs/monitor/monitor-secrets#logga-in-med-en-engångskod).
 
 ## Anpassade mätvärden
 
@@ -232,10 +241,10 @@ En körning kan samla in högst 100 mätvärden, bara med numeriska värden, och
 | Filtertyp | Vad den kontrollerar |
 | --- | --- |
 | **Fel** | Felet som en körning kastade, om något. |
-| **Result Value** | `data` som en körning returnerade. |
+| **Resultatvärde** | `data` som en körning returnerade. |
 | **Körningstid (i ms)** | Hur lång tid en körning tog. |
 | **Webbläsartyp** | Webbläsaren som en körning använde: **Lika med** eller **Inte lika med**. |
-| **Screen Size** | Skärmstorleken som en körning använde: **Lika med** eller **Inte lika med**. |
+| **Skärmstorlek** | Skärmstorleken som en körning använde: **Lika med** eller **Inte lika med**. |
 
 Varje filter kontrolleras mot varje körning och matchar när någon enda körning matchar det. Filtren kontrolleras var för sig, inte körning för körning: **Fel** Är inte tom tillsammans med **Webbläsartyp** Lika med `Firefox` matchar när någon körning misslyckades och en av körningarna använde Firefox — inte bara när Firefox-körningen misslyckades. Om du vill följa en webbläsare för sig ger du den en egen monitor.
 
@@ -253,6 +262,7 @@ I incident- och larmmallar finns varje körning i `{{syntheticResponses}}`: se [
 | `crypto` | En implementering i en webbläsar-worker av SHA-256-hashar, HMAC-SHA-256, `randomBytes`, `randomInt` och `randomUUID`. |
 | `console` | `console.log`, `info`, `warn` och `error`. Meddelandena sparas med varje körning. |
 | `oneuptime.captureMetric` | Samlar in ett anpassat mätvärde. Se [Anpassade mätvärden](#anpassade-mätvärden). |
+| `oneuptime.getTotpCode` | Genererar den aktuella koden för en engångskodshemlighet: `await oneuptime.getTotpCode("NAME")`. Se [Använda övervakningshemligheter](#använda-övervakningshemligheter). |
 | `http` | En buffrad kompatibilitetsfasad enbart för klienter, som stöder `request`, `get` och `Agent`. |
 | `https` | HTTPS-motsvarigheten till fasaden `http`, som bara är för klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Och deras `clear`-funktioner. |
@@ -284,7 +294,7 @@ Händelselyssnare kan inte korsa isoleringsgränsen. Använd `page.waitForEvent(
 :::
 
 :::details Körningen når sin tidsgräns
-Vänta på specifika element med `page.waitForSelector(...)` och en `timeout` som är kortare än skriptets egen gräns, så att körningen misslyckas på det steg som är långsamt, med ett tydligt fel.
+**Visa fler detaljer** i monitorns sammanfattning visar ”Sida när skriptet fick timeout”: sidan som skriptet var på när tiden tog slut. Vänta på specifika element med `page.waitForSelector(...)` och en `timeout` som är kortare än skriptets egen gräns, så att körningen misslyckas på det steg som är långsamt, med ett tydligt fel.
 :::
 
 :::details En självhostad sond säger att webbläsarens körbara fil inte hittades

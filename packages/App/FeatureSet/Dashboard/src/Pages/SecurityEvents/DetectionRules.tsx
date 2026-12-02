@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -16,9 +17,17 @@ import {
 } from "Common/Types/SecurityEvent/DetectionFindingConstants";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
+  CustomElementProps,
   FieldFooterProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
+import DetectionRuleResponseStepsField from "../../Components/SecurityEvents/ResponseSteps/DetectionRuleResponseStepsField";
+import {
+  RESPONSE_STEPS_DESCRIPTION,
+  RESPONSE_STEPS_TITLE,
+} from "../../Components/SecurityEvents/ResponseSteps/DetectionRuleResponseStepsCopy";
+import { getResponseStepsFoldedCount } from "../../Components/SecurityEvents/ResponseSteps/DetectionRuleResponseStepsModel";
+import { DetectionRuleResponseStep } from "Common/Types/SecurityEvent/DetectionRuleResponseSteps";
 import DetectionRuleAiDraft from "../../Components/SecurityEvents/DetectionRuleAiDraft";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import {
@@ -43,6 +52,7 @@ import {
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { ActionButtonPlacement } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import IconProp from "Common/Types/Icon/IconProp";
+import Icon from "Common/UI/Components/Icon/Icon";
 import Route from "Common/Types/API/Route";
 import Navigation from "Common/UI/Utils/Navigation";
 import { VoidFunction } from "Common/Types/FunctionTypes";
@@ -54,7 +64,7 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ResellerPlanNotice from "../../Components/Billing/ResellerPlanNotice";
 import SecurityEventsHowItWorksCard from "../../Components/SecurityEvents/HowItWorks/SecurityEventsHowItWorksCard";
 import DetectionRuleSummary, {
   DetectionRuleTypeLabel,
@@ -65,6 +75,7 @@ import {
 } from "../../Components/SecurityEvents/DetectionRuleShape";
 import {
   RealTimeFormValues,
+  countsInWindows as countsInWindowsValues,
   getRealTimeFormProblem,
   runsInRealTime as runsInRealTimeValues,
 } from "../../Components/SecurityEvents/DetectionRuleRealTime";
@@ -89,8 +100,21 @@ import SecurityListNameCell, {
 } from "../../Components/SecurityEvents/SecurityListNameCell";
 import DetectionRuleRetrohuntInForm from "../../Components/SecurityEvents/Retrohunt/DetectionRuleRetrohuntInForm";
 import DetectionRuleWatchlists from "../../Components/SecurityEvents/Watchlists/DetectionRuleWatchlists";
+import DetectionRuleRetentionWarning from "../../Components/SecurityEvents/Retention/DetectionRuleRetentionWarning";
 import DetectionRuleRetrohuntModal from "../../Components/SecurityEvents/Retrohunt/DetectionRuleRetrohuntModal";
 import { RUN_ON_PAST_EVENTS } from "../../Components/SecurityEvents/Retrohunt/RetrohuntCopy";
+import SecurityEventsLateArrivalsNotice from "../../Components/SecurityEvents/LateArrivals/LateArrivalsNotice";
+import DetectionRuleUncountedModal from "../../Components/SecurityEvents/Uncounted/DetectionRuleUncountedModal";
+import {
+  UncountedRowLine,
+  getUncountedRowLine,
+} from "../../Components/SecurityEvents/Uncounted/DetectionRuleUncountedModel";
+import { UNCOUNTED_TEST_IDS } from "../../Components/SecurityEvents/Uncounted/DetectionRuleUncountedCopy";
+import useDetectionRulesUncounted from "../../Components/SecurityEvents/Uncounted/useDetectionRulesUncounted";
+import {
+  DetectionRuleUncounted,
+  didRuleCountNothing,
+} from "Common/Types/SecurityEvent/DetectionRuleUncounted";
 import AddRuleExceptionModal from "../../Components/SecurityEvents/RuleExceptions/AddRuleExceptionModal";
 import {
   ACTIVE_EXCEPTION_COUNT,
@@ -108,6 +132,11 @@ import Link from "Common/UI/Components/Link/Link";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * How often a new rule runs, as the form starts it: the
@@ -128,15 +157,29 @@ export const DETECTION_RULE_YAML_TOOLS_TEST_ID: string =
   "detection-rule-yaml-tools";
 
 /*
- * The description, the detection finding and how matches are counted:
- * folded under More fields on their steps.
+ * The description, the detection finding, how matches are counted and the
+ * rule's own response steps: folded under More fields on their steps.
  */
 const advancedSection: FormFieldCollapsibleSection<DetectionRule> =
   getAdvancedFormSection<DetectionRule>();
 
-// Whether the form's rule checks each event as it arrives (a switch Postgres may hand back as "true").
+// Whether the form's rule checks events as they arrive (a switch Postgres may hand back as "true").
 export function runsInRealTime(values: FormValues<DetectionRule>): boolean {
   return runsInRealTimeValues(values as unknown as RealTimeFormValues);
+}
+
+/*
+ * Whether the rule's interval matters: on its schedule it always does, and
+ * in real time for a rule that counts - a threshold above 1, a distinct
+ * count, a correlation - which fires at most once in each window this long.
+ */
+export function usesEvaluationInterval(
+  values: FormValues<DetectionRule>,
+): boolean {
+  return (
+    !runsInRealTime(values) ||
+    countsInWindowsValues(values as unknown as RealTimeFormValues)
+  );
 }
 
 /*
@@ -190,6 +233,20 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
   const exceptionCounts: ActiveRuleExceptionCounts =
     useActiveRuleExceptionCounts(ProjectUtil.getCurrentProjectId());
 
+  /*
+   * What each rule the table lists could not count in the last day
+   * (#10547): read for the rules on the page, once each page, so a rule
+   * that cannot count says so where its name is.
+   */
+  const [listedRuleIds, setListedRuleIds] = useState<Array<string>>([]);
+  const uncountedByRule: Map<string, DetectionRuleUncounted> =
+    useDetectionRulesUncounted(listedRuleIds);
+
+  // The rule whose line about what it could not count is open, from its row.
+  const [uncountedRule, setUncountedRule] = useState<DetectionRule | null>(
+    null,
+  );
+
   // The rule whose Run on Past Events or Add Exception is open, from its row.
   const [retrohuntRule, setRetrohuntRule] = useState<DetectionRule | null>(
     null,
@@ -208,7 +265,10 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
 
   if (disableTelemetryForThisProject) {
     return (
-      <ErrorMessage message="Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project." />
+      <ResellerPlanNotice
+        project={props.currentProject}
+        product="Security Events"
+      />
     );
   }
 
@@ -245,6 +305,12 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
         listItemCount={ruleCount}
       />
 
+      {/*
+       * Events that arrived more than a day after they happened, which no
+       * rule's run checked (#10491): shown only when some did, last week.
+       */}
+      <SecurityEventsLateArrivalsNotice />
+
       <ModelTable<DetectionRule>
         modelType={DetectionRule}
         query={{
@@ -259,6 +325,7 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
         }}
         isEditable={true}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={false}
         createEditModalWidth={ModalWidth.Large}
         sortBy="name"
@@ -273,11 +340,20 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
           description: DetectionRulesGuide.guideDescription,
           markdown: guideToMarkdown(DetectionRulesGuide),
         }}
-        onFetchSuccess={(_rules: Array<DetectionRule>, total: number) => {
+        onFetchSuccess={(rules: Array<DetectionRule>, total: number) => {
           // The first read decides the card; a search or filter after it does not.
           setRuleCount((count: number | null): number => {
             return count === null ? total : count;
           });
+
+          // The rules on the page, for what each could not count (#10547).
+          setListedRuleIds(
+            rules
+              .map((rule: DetectionRule): string => {
+                return rule._id?.toString() || "";
+              })
+              .filter(Boolean),
+          );
         }}
         /*
          * A project with no rule is one click from the ready-made ones: the
@@ -409,6 +485,12 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
                     <></>
                   )}
                   {/*
+                   * A window longer than the project keeps its security
+                   * events (#10432), said before the rule is saved: what it
+                   * sees, what it needs kept, and where that is changed.
+                   */}
+                  <DetectionRuleRetentionWarning shape={shape} />
+                  {/*
                    * The watchlists the rule reads, as it is typed: each with
                    * what it holds, or a name the project has no list of.
                    */}
@@ -500,24 +582,20 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
           ),
           {
             /*
-             * A rule that fires on one event can check each event as it
-             * arrives (Types/SecurityEvent/RealTimeDetection). Turned on
-             * for a rule that cannot, the switch says why and what to
-             * change, before the rule is saved - as the server would
-             * refuse it. A correlation reads events together, so it is not
-             * offered - unless the rule runs in real time already, so the
-             * switch that has to go off can.
+             * Any rule but one with a regular expression can check events
+             * as they arrive (Types/SecurityEvent/RealTimeDetection): one
+             * that fires on one event, one that counts and a correlation
+             * alike. Turned on for a rule that cannot, the switch says why
+             * and what to change, before the rule is saved - as the server
+             * would refuse it.
              */
             field: {
               isRealTime: true,
             },
-            showIf: (values: FormValues<DetectionRule>): boolean => {
-              return countsByFormFields(values) || runsInRealTime(values);
-            },
             title: "Run in Real Time",
             stepId: "on-match",
             description:
-              "Check each event as it arrives, within seconds. For a rule that fires on one event: threshold 1, no distinct count field, no regular expression.",
+              "Check events as they arrive, within seconds, instead of every interval. Not for a rule with a regular expression (|re).",
             fieldType: FormFieldSchemaType.Toggle,
             required: false,
             collapsibleSection: advancedSection,
@@ -534,13 +612,16 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
             field: {
               evaluationIntervalInMinutes: true,
             },
-            // A real-time rule runs on no interval.
-            showIf: (values: FormValues<DetectionRule>): boolean => {
-              return !runsInRealTime(values);
-            },
+            /*
+             * A real-time rule that fires on each event runs on no
+             * interval; one that counts fires at most once in each window
+             * of it.
+             */
+            showIf: usesEvaluationInterval,
             title: "Evaluation Interval (Minutes)",
             stepId: "on-match",
-            description: "How often this rule is evaluated, in minutes.",
+            description:
+              "How often the rule runs, in minutes. In real time, a rule that counts reads windows this long and fires at most once in each.",
             fieldType: FormFieldSchemaType.Number,
             required: true,
             placeholder: "e.g. 5",
@@ -631,6 +712,50 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
               maxValue: ENTITY_RISK_POINTS_MAX,
             },
             collapsibleSection: advancedSection,
+          },
+          {
+            /*
+             * What to do when the rule opens a case (#9621): steps the
+             * case's Response Plan shows ahead of its general ones, each
+             * under the part the author picks. A rule from the library
+             * shows the steps it comes with until one is changed.
+             */
+            field: {
+              responseSteps: true,
+            },
+            title: RESPONSE_STEPS_TITLE,
+            stepId: "on-match",
+            description: RESPONSE_STEPS_DESCRIPTION,
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: false,
+            collapsibleSection: advancedSection,
+            // Folded, how many steps the rule carries of its own.
+            getFoldedValue: (
+              values: FormValues<DetectionRule>,
+            ): string | null => {
+              const count: number | null = getResponseStepsFoldedCount(
+                values.responseSteps,
+              );
+
+              return count === null ? null : translator.formatNumber(count);
+            },
+            getCustomElement: (
+              values: FormValues<DetectionRule>,
+              elementProps: CustomElementProps,
+            ): ReactElement => {
+              return (
+                <DetectionRuleResponseStepsField
+                  value={values.responseSteps}
+                  sigmaRuleYaml={values.sigmaRuleYaml}
+                  error={elementProps.error}
+                  ariaLabelledby={elementProps.ariaLabelledby}
+                  ariaDescribedby={elementProps.ariaDescribedby}
+                  onChange={(steps: Array<DetectionRuleResponseStep>) => {
+                    elementProps.onChange?.(steps);
+                  }}
+                />
+              );
+            },
           },
         ]}
         showRefreshButton={true}
@@ -747,6 +872,9 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
           isEnabled: true,
           // A real-time rule's Status and Interval say so.
           isRealTime: true,
+          // ...and whether a real-time rule counts in windows of its interval.
+          matchCountThreshold: true,
+          distinctCountField: true,
         }}
         columns={[
           /*
@@ -763,30 +891,67 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
             wrapContent: true,
             wrapMaxWidthClassName:
               SECURITY_LIST_NAME_COLUMN_MAX_WIDTH_CLASS_NAME,
+            // Each of its lines already reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: DetectionRule): ReactElement => {
-              const count: number =
-                exceptionCounts.counts.get(item._id?.toString() || "") || 0;
+              const id: string = item._id?.toString() || "";
+              const count: number = exceptionCounts.counts.get(id) || 0;
+              const uncounted: DetectionRuleUncounted | undefined =
+                uncountedByRule.get(id);
+              const uncountedLine: UncountedRowLine | null = uncounted
+                ? getUncountedRowLine(uncounted)
+                : null;
+
+              /*
+               * The count opens what it counts: the list of the rule's
+               * exceptions, as View Exceptions in its menu does.
+               */
+              const exceptionsLink: ReactElement | null =
+                count > 0 ? (
+                  <Link
+                    to={getRuleExceptionsRoute(id || undefined)}
+                    className="rounded hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    {translator.translatePlural(ACTIVE_EXCEPTION_COUNT, count)}
+                  </Link>
+                ) : null;
+
+              /*
+               * What it could not count in the last day (#10547), opening
+               * why: in amber, as something to look at, never red - the
+               * rule runs.
+               */
+              const uncountedButton: ReactElement | null = uncountedLine ? (
+                <button
+                  type="button"
+                  className="inline-flex items-start gap-1 rounded text-start font-medium text-amber-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  data-testid={UNCOUNTED_TEST_IDS.rowLine}
+                  onClick={() => {
+                    setUncountedRule(item);
+                  }}
+                >
+                  <Icon
+                    icon={IconProp.Alert}
+                    className="mt-0.5 h-3.5 w-3.5 flex-shrink-0"
+                  />
+                  <span>
+                    {translator.translatePlural(
+                      uncountedLine.template,
+                      uncountedLine.count,
+                    )}
+                  </span>
+                </button>
+              ) : null;
 
               return (
                 <SecurityListNameCell
                   name={item.name || ""}
-                  /*
-                   * The count opens what it counts: the list of the
-                   * rule's exceptions, as View Exceptions in its menu does.
-                   */
                   detail={
-                    count > 0 ? (
-                      <Link
-                        to={getRuleExceptionsRoute(
-                          item._id?.toString() || undefined,
-                        )}
-                        className="rounded hover:text-indigo-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                      >
-                        {translator.translatePlural(
-                          ACTIVE_EXCEPTION_COUNT,
-                          count,
-                        )}
-                      </Link>
+                    exceptionsLink || uncountedButton ? (
+                      <span className="flex flex-col items-start gap-0.5">
+                        {exceptionsLink}
+                        {uncountedButton}
+                      </span>
                     ) : undefined
                   }
                   detailTestId={RULE_EXCEPTIONS_TEST_IDS.ruleCount}
@@ -812,7 +977,7 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
                   dataTestId="detection-rule-type"
                 />
               ) : (
-                <span className="text-gray-500">-</span>
+                <TableEmptyValue />
               );
             },
           },
@@ -829,8 +994,17 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
              * Last Error, which the table selects even while it is hidden.
              */
             getElement: (item: DetectionRule): ReactElement => {
-              const status: SecurityDetectionStatus =
-                getDetectionRuleStatus(item);
+              const uncounted: DetectionRuleUncounted | undefined =
+                uncountedByRule.get(item._id?.toString() || "");
+              const status: SecurityDetectionStatus = getDetectionRuleStatus(
+                item,
+                {
+                  // It could count none of what it matched: it cannot fire (#10547).
+                  countsNothing: uncounted
+                    ? didRuleCountNothing(uncounted)
+                    : false,
+                },
+              );
 
               return (
                 <Pill
@@ -881,24 +1055,39 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
             title: "Interval (Minutes)",
             type: FieldType.Element,
             isHiddenByDefault: true,
-            // A real-time rule runs on no interval: it says so instead.
+            /*
+             * A real-time rule that fires on each event runs on no
+             * interval: it says so instead. One that counts says both: the
+             * windows it counts in are its interval.
+             */
             getElement: (item: DetectionRule): ReactElement => {
+              const interval: string =
+                item.evaluationIntervalInMinutes !== undefined &&
+                item.evaluationIntervalInMinutes !== null
+                  ? translator.formatNumber(item.evaluationIntervalInMinutes)
+                  : EMPTY_VALUE_MARK;
+
               if (item.isRealTime) {
+                const countsInWindows: boolean = countsInWindowsValues(
+                  item as unknown as RealTimeFormValues,
+                );
+
                 return (
                   <span className="text-gray-700">
+                    {countsInWindows ? (
+                      <span data-testid="detection-rule-interval">
+                        {getValueOrQuietDash(interval)}
+                        <InlineSeparator />
+                      </span>
+                    ) : (
+                      <></>
+                    )}
                     {translator.translateText("Real time")}
                   </span>
                 );
               }
 
-              return (
-                <span>
-                  {item.evaluationIntervalInMinutes !== undefined &&
-                  item.evaluationIntervalInMinutes !== null
-                    ? translator.formatNumber(item.evaluationIntervalInMinutes)
-                    : "-"}
-                </span>
-              );
+              return <span>{getValueOrQuietDash(interval)}</span>;
             },
           },
           {
@@ -907,7 +1096,6 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
             },
             title: "Last Error",
             type: FieldType.LongText,
-            noValueMessage: "-",
             wrapContent: true,
             isHiddenByDefault: true,
           },
@@ -922,6 +1110,23 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
           ruleName={retrohuntRule.name || ""}
           onClose={() => {
             setRetrohuntRule(null);
+          }}
+        />
+      ) : (
+        <></>
+      )}
+
+      {uncountedRule &&
+      uncountedByRule.get(uncountedRule._id?.toString() || "") ? (
+        <DetectionRuleUncountedModal
+          ruleName={uncountedRule.name || ""}
+          uncounted={uncountedByRule.get(uncountedRule._id?.toString() || "")!}
+          onClose={() => {
+            setUncountedRule(null);
+          }}
+          onRunOnPastEvents={() => {
+            setRetrohuntRule(uncountedRule);
+            setUncountedRule(null);
           }}
         />
       ) : (

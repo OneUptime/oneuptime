@@ -1,8 +1,11 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import DatabaseConfig from "../DatabaseConfig";
 import { InboundEmailDomain, IsBillingEnabled } from "../EnvironmentConfig";
-import { UpdateResult } from "typeorm";
+import { Repository, UpdateResult } from "typeorm";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
+import PartialEntity from "../../Types/Database/PartialEntity";
 import { ActiveMonitoringMeteredPlan } from "../Types/Billing/MeteredPlan/AllMeteredPlans";
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
@@ -16,7 +19,9 @@ import MonitorLabelRuleEngineService from "./MonitorLabelRuleEngineService";
 import MonitorOwnerRuleEngineService from "./MonitorOwnerRuleEngineService";
 import MonitorOwnerTeamService from "./MonitorOwnerTeamService";
 import MonitorOwnerUserService from "./MonitorOwnerUserService";
-import MonitorProbeService from "./MonitorProbeService";
+import MonitorProbeService, {
+  Service as MonitorProbeServiceClass,
+} from "./MonitorProbeService";
 import MonitorStatusService from "./MonitorStatusService";
 import ServiceLevelObjectiveMonitorRuleEngineService from "./ServiceLevelObjectiveMonitorRuleEngineService";
 import StatusPageMonitorRuleEngineService from "./StatusPageMonitorRuleEngineService";
@@ -38,7 +43,10 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
+import MonitorStepLimit from "../../Types/Monitor/MonitorStepLimit";
 import MonitoringIntervalValidator from "../Utils/Monitor/MonitoringIntervalValidator";
+import MonitorEvaluationConfigCache from "../Utils/Monitor/MonitorEvaluationConfigCache";
+import TelemetryMonitorSchedule from "../Utils/Monitor/TelemetryMonitorSchedule";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import MonitorType, {
   MonitorTypeHelper,
@@ -86,6 +94,13 @@ import WorkspaceNotificationRuleService, {
   WorkspaceChannelsCreated,
 } from "./WorkspaceNotificationRuleService";
 import ChannelMembersNotAddedNotice from "../Utils/Workspace/LiveMessages/ChannelMembersNotAddedNotice";
+import WorkspaceCreatedMessageFirst from "../Utils/Workspace/WorkspaceCreatedMessageFirst";
+import WorkspaceRuleOwnersOnCreate from "../Utils/Workspace/WorkspaceRuleOwnersOnCreate";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Utils/Notification/CreatedNotificationHold";
+import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
+import OneUptimeDate from "../../Types/Date";
 import MonitorStepsProjectValidator from "../Utils/Monitor/MonitorStepsProjectValidator";
 import { UnreadableParentException } from "../Utils/Database/ProjectScopedReferenceRefusal";
 import ProjectScopedReferenceValidator, {
@@ -100,6 +115,7 @@ import MonitorFeedService from "./MonitorFeedService";
 import { MonitorFeedEventType } from "../../Models/DatabaseModels/MonitorFeed";
 import { Gray500, Green500 } from "../../Types/BrandColors";
 import logger, { LogAttributes } from "../Utils/Logger";
+import { MONITOR_PAUSE_FLAGS_SELECT } from "../../Utils/Monitor/MonitorPauseState";
 import ProductAnalytics from "../Utils/ProductAnalytics";
 import PushNotificationUtil from "../Utils/PushNotificationUtil";
 import ExceptionMessages from "../../Types/Exception/ExceptionMessages";
@@ -108,19 +124,48 @@ import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 import MonitorTemplateService from "./MonitorTemplateService";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import ServerSetColumns from "../Utils/Database/ServerSetColumns";
 import {
   getAffectedResourceColumns,
   getAffectedResourceRelations,
 } from "../Utils/Database/AffectedResourceRelations";
-import OwnerRuleAssignment from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleAssignment, {
+  OwnersAdded,
+} from "../Utils/Rules/OwnerRuleAssignment";
 import HostAddressUtil from "../../Utils/HostAddressUtil";
 import DeviceMonitorTemplateUtil from "../../Utils/Monitor/DeviceMonitorTemplateUtil";
+import MonitorTemplateChangeProvenance, {
+  TemplateChangeProvenancePatch,
+} from "../../Utils/Monitor/MonitorTemplateChangeProvenance";
+import {
+  DEVICE_HAS_HIDDEN_MONITOR_OF_TEMPLATE_REFUSAL,
+  getDeviceHasMonitorOfTemplateRefusal,
+} from "../../Utils/Monitor/MonitorTemplateLinkRefusal";
+import MonitorDeviceLink, {
+  MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN,
+} from "../Utils/NetworkDevice/MonitorDeviceLink";
+import NetworkDeviceTieSource, {
+  readNetworkDeviceTieSource,
+} from "../../Types/NetworkDevice/NetworkDeviceTieSource";
 import IncomingEmailMonitorAddress from "../../Utils/Monitor/IncomingEmailMonitorAddress";
 import MonitorStepsIdentityUtil from "../../Utils/Monitor/MonitorStepsIdentityUtil";
+import MetricQueryCloudAggregation from "../../Utils/Metrics/MetricQueryCloudAggregation";
 import InfrastructureResourceBinding from "../Utils/Monitor/InfrastructureResourceBinding";
 import OpenStackMonitorDependencies from "../Utils/OpenStack/OpenStackMonitorDependencies";
+import MonitorFirstMeasured from "../Utils/Monitor/MonitorFirstMeasured";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
+import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
 import ProbeStatusMonitorEvaluator from "../Utils/Monitor/ProbeStatusMonitorEvaluator";
+import MonitorTurnedOff from "../Utils/Monitor/MonitorTurnedOff";
+import MonitorCriteriaReplaced, {
+  WrittenMonitorTemplate,
+} from "../Utils/Monitor/MonitorCriteriaReplaced";
+import MonitorAutoResolveTemplates from "../../Utils/Monitor/MonitorAutoResolveTemplates";
+import MonitorIncidentPause from "../Utils/Monitor/MonitorIncidentPause";
+import LatestIncomingRequest, {
+  ReadersCopyRewrite,
+} from "../Utils/Monitor/LatestIncomingRequest";
 import ProbeMonitorsNotification, {
   ProbeAffectedMonitor,
   ProbeMonitorsNotificationContent,
@@ -153,6 +198,22 @@ const AUTO_PROVISIONED_NETWORK_DEVICE_KEYS: Array<string> = [
   "autoProvisionedNetworkDevice",
 ];
 
+// The network device a person's monitor checks (issue #9545), by both names.
+const NETWORK_DEVICE_KEYS: Array<string> = ["networkDeviceId", "networkDevice"];
+
+/*
+ * The creates and updates whose Network Device OneUptime's address rule set
+ * (MonitorDeviceLink): a new monitor tied to the device its probes see at
+ * the address it checks, or a tie that followed the address (issue #9904).
+ * Every other write of Network Device is recorded as a person's
+ * (recordNetworkDeviceTieSource). Held weakly, by the write itself, from
+ * the hook that decides to the one that records it.
+ */
+type NetworkDeviceWrite = CreateBy<Model> | UpdateBy<Model>;
+
+const WRITES_TIED_BY_ADDRESS: WeakSet<NetworkDeviceWrite> =
+  new WeakSet<NetworkDeviceWrite>();
+
 /*
  * A global or shared probe can be attached to thousands of monitors. Work
  * that fans out per monitor (flag syncs, owner lookups) runs in batches of
@@ -180,10 +241,45 @@ export interface MonitorProbeFlagChanges {
  * What onBeforeUpdate hands to onUpdateSuccess: the name, the description
  * and the labels each monitor the update matches held before the write,
  * of those the update writes, keyed by monitor id
- * (recordStoredValuesBeforeUpdate).
+ * (recordStoredValuesBeforeUpdate), and the monitors whose monitoring the
+ * update turns off - those that had it on - or back on - those that had it
+ * off (findMonitorIdsSwitched).
  */
 type MonitorUpdateCarryForward = {
-  valuesBeforeUpdate: Dictionary<EventValuesBeforeUpdate>;
+  valuesBeforeUpdate?: Dictionary<EventValuesBeforeUpdate> | undefined;
+  monitorIdsTurnedOff?: Array<string> | undefined;
+  monitorIdsTurnedOn?: Array<string> | undefined;
+  /*
+   * A write of steps: what it wrote, and the criteria each monitor it
+   * writes held before - only those with a criteria that resolves its own
+   * records - for what the write takes off them (MonitorCriteriaReplaced,
+   * #11453).
+   */
+  criteriaChange?: MonitorCriteriaChangeCarry | undefined;
+};
+
+// What a write of steps hands onUpdateSuccess, read before the write.
+type MonitorCriteriaChangeCarry = {
+  stepsWritten: MonitorSteps | null;
+  writtenTemplate: WrittenMonitorTemplate;
+  // By monitor id: its name, its steps and its template before the write.
+  before: Dictionary<{
+    name: string;
+    monitorSteps: MonitorSteps | null;
+    monitorTemplateId: string | null;
+  }>;
+};
+
+// What onBeforeCreate hands to onCreateSuccess.
+type MonitorCreateCarryForward = {
+  /*
+   * The moment the monitor's create began, taken before it is written - so
+   * before anything about it can be. Its "Monitor Created" entry is filed
+   * at it, whenever the step that writes it runs: the first line of its
+   * feed, ahead of its first status and its owners, which its create now
+   * writes first (#11188).
+   */
+  feedStartsAt: Date;
 };
 
 export class Service extends ProjectReferencesService<Model> {
@@ -256,6 +352,61 @@ export class Service extends ProjectReferencesService<Model> {
         "Monitor template type must match the monitor type.",
       );
     }
+  }
+
+  /*
+   * A monitor made for a network device moves to a template only when the
+   * device has no other monitor made for it linked to that template: Monitor's
+   * unique (device, template) index would refuse the write with a database
+   * error (issues #11260, #11266). The other monitor is named when the caller
+   * may read it, so they can find it and keep the one they want; read as
+   * OneUptime first, as the index sees every row.
+   */
+  private async assertDeviceHasNoMonitorOfTemplate(data: {
+    projectId: ObjectID | undefined;
+    networkDeviceId: ObjectID;
+    monitorTemplateId: ObjectID;
+    monitorId: ObjectID | null;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    const query: Query<Model> = {
+      ...(data.projectId ? { projectId: data.projectId } : {}),
+      autoProvisionedNetworkDeviceId: data.networkDeviceId,
+      monitorTemplateId: data.monitorTemplateId,
+      ...(data.monitorId
+        ? { _id: QueryHelper.notEquals(data.monitorId.toString()) }
+        : {}),
+    } as Query<Model>;
+
+    const other: Model | null = await this.findOneBy({
+      query: query,
+      select: { _id: true },
+      props: { isRoot: true },
+    });
+
+    if (!other || !other.id) {
+      return;
+    }
+
+    let otherName: string = "";
+
+    try {
+      const readable: Model | null = await this.findOneBy({
+        query: { _id: other.id.toString() },
+        select: { _id: true, name: true },
+        props: data.props,
+      });
+
+      otherName = readable?.name?.trim() || "";
+    } catch {
+      // Not the caller's to read: refused without its name, below.
+    }
+
+    throw new BadDataException(
+      otherName
+        ? getDeviceHasMonitorOfTemplateRefusal(otherName)
+        : DEVICE_HAS_HIDDEN_MONITOR_OF_TEMPLATE_REFUSAL,
+    );
   }
 
   public getMonitorDestinationInfo(monitor: Model): MonitorDestinationInfo {
@@ -676,8 +827,13 @@ export class Service extends ProjectReferencesService<Model> {
   @CaptureSpan()
   protected override async onDeleteSuccess(
     onDelete: OnDelete<Model>,
-    _itemIdsBeforeDelete: ObjectID[],
+    itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<Model>> {
+    if (itemIdsBeforeDelete.length > 0) {
+      await MonitorEvaluationConfigCache.invalidateMonitors(
+        itemIdsBeforeDelete,
+      );
+    }
     /*
      * The monitor has already been deleted from the database at this point.
      * Any failure in the post-delete side effects below (e.g. billing
@@ -824,6 +980,14 @@ export class Service extends ProjectReferencesService<Model> {
 
     const isMonitorStepsWritten: boolean =
       updateDataKeys.includes("monitorSteps");
+
+    // Each step is a check a probe runs and reports (MonitorStepLimit).
+    if (isMonitorStepsWritten) {
+      MonitorStepLimit.assertWithinLimit(
+        updateBy.data.monitorSteps as MonitorSteps | JSONObject | undefined,
+      );
+    }
+
     const isMonitorTypeWritten: boolean =
       updateDataKeys.includes("monitorType");
     /*
@@ -839,6 +1003,9 @@ export class Service extends ProjectReferencesService<Model> {
       updateDataKeys,
       MONITOR_TEMPLATE_RELATION_KEYS,
     );
+
+    // A write of steps: what each monitor's criteria were before it.
+    let criteriaChange: MonitorCriteriaChangeCarry | null = null;
 
     if (
       isMonitorStepsWritten ||
@@ -856,10 +1023,12 @@ export class Service extends ProjectReferencesService<Model> {
         updateBy,
         {
           projectId: true,
+          name: true,
           monitorType: true,
           monitorSteps: true,
           monitorTemplateId: true,
           autoProvisionedNetworkDeviceId: true,
+          networkDeviceId: true,
         },
       );
 
@@ -915,8 +1084,36 @@ export class Service extends ProjectReferencesService<Model> {
           });
         }
 
+        // As on create: a Metrics query sent without an aggregation.
+        MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
+          writtenMonitorSteps,
+        );
+
         (updateBy.data as unknown as Record<string, unknown>)["monitorSteps"] =
           writtenMonitorSteps;
+      }
+
+      /*
+       * What each monitor's criteria were before a write of its steps, for
+       * what the write takes off it (MonitorCriteriaReplaced, #11453): the
+       * incidents and alerts a criteria opened and would have resolved on
+       * its own are resolved once it is gone, whoever took it off - a
+       * template's sync, a link, an unlink, a person's edit, the API,
+       * Terraform. Only a monitor with such a criteria is kept.
+       */
+      if (isMonitorStepsWritten) {
+        criteriaChange = this.getCriteriaChangeCarry({
+          monitors: monitors,
+          stepsWritten: updateBy.data.monitorSteps as
+            | MonitorSteps
+            | JSONObject
+            | null
+            | undefined,
+          writtenTemplate: {
+            isWritten: isMonitorTemplateWritten,
+            id: writtenMonitorTemplateId,
+          },
+        });
       }
 
       for (const monitor of monitors) {
@@ -939,6 +1136,39 @@ export class Service extends ProjectReferencesService<Model> {
         }
 
         if (isMonitorStepsWritten) {
+          /*
+           * A value no check reads - a rolling time or a filter's condition
+           * that means none - in the steps this write leaves, under the
+           * type it leaves (MonitorStepsValuesUtil). Steps stored that way
+           * before are refused too once they are written: their checks read
+           * nothing, which no write should keep.
+           */
+          MonitorStepsValuesUtil.assertValuesReadable({
+            monitorType:
+              (isMonitorTypeWritten
+                ? (updateBy.data.monitorType as MonitorType | undefined)
+                : undefined) || monitor.monitorType,
+            monitorSteps: updateBy.data.monitorSteps as
+              | MonitorSteps
+              | JSONObject
+              | null
+              | undefined,
+          });
+
+          /*
+           * Each criteria's active hours on the days they name (#11522),
+           * against the windows this monitor and its template hold.
+           */
+          if (updateBy.data.monitorSteps) {
+            await this.holdActiveHoursToTheirDays({
+              monitorSteps: updateBy.data.monitorSteps as MonitorSteps,
+              storedMonitorSteps: monitor.monitorSteps,
+              monitorTemplateId: isMonitorTemplateWritten
+                ? writtenMonitorTemplateId
+                : monitor.monitorTemplateId,
+            });
+          }
+
           if (updateBy.data.monitorSteps) {
             await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject(
               {
@@ -958,9 +1188,10 @@ export class Service extends ProjectReferencesService<Model> {
 
           /*
            * A monitor made for a device stays one: a Network Device monitor
-           * keeps naming that device, and a Ping, IP, Port or NTP one made
-           * from a template by a discovery import (issue #5145) keeps
-           * checking an address in every step.
+           * keeps naming that device, a Ping, IP, Port or NTP one made from a
+           * template by a discovery import (issue #5145) keeps checking an
+           * address in every step, and a Website, API or SSL Certificate one
+           * (#9546) a URL with a host in every step.
            */
           if (monitor.autoProvisionedNetworkDeviceId) {
             DeviceMonitorTemplateUtil.assertProvenanceFits({
@@ -974,17 +1205,34 @@ export class Service extends ProjectReferencesService<Model> {
         }
 
         if (isMonitorTemplateWritten) {
-          if (monitor.autoProvisionedNetworkDeviceId) {
-            const storedTemplateId: string =
-              monitor.monitorTemplateId?.toString() || "";
-            const writtenTemplateId: string =
-              writtenMonitorTemplateId?.toString() || "";
-
-            if (storedTemplateId !== writtenTemplateId) {
-              throw new BadDataException(
-                "An auto-provisioned monitor cannot be relinked or unlinked from its template. Delete it and let the intended rule recreate it, or create a manual monitor instead.",
-              );
-            }
+          /*
+           * A monitor made for a network device moves to another template,
+           * or off its template, as any monitor does (issues #11260,
+           * #11266). It used to be refused: the import, the auto import rule
+           * or the alert policy that made it knew it only by its template,
+           * and would have made the old template's monitor for the device
+           * again, or a policy deleted this one. It keeps the template it
+           * was created from now (Monitor.createdFromMonitorTemplateId,
+           * written once the write is permitted: onUpdatePermitted), which
+           * every one of them reads. A device has one monitor from each
+           * template, though - Monitor's unique (device, template) index -
+           * so one it has already is named, rather than a database error.
+           */
+          if (
+            monitor.autoProvisionedNetworkDeviceId &&
+            writtenMonitorTemplateId &&
+            !MonitorTemplateChangeProvenance.isSameTemplate(
+              monitor.monitorTemplateId,
+              writtenMonitorTemplateId,
+            )
+          ) {
+            await this.assertDeviceHasNoMonitorOfTemplate({
+              projectId: monitor.projectId,
+              networkDeviceId: monitor.autoProvisionedNetworkDeviceId,
+              monitorTemplateId: writtenMonitorTemplateId,
+              monitorId: monitor.id,
+              props: updateBy.props,
+            });
           }
 
           if (writtenMonitorTemplateId) {
@@ -998,6 +1246,58 @@ export class Service extends ProjectReferencesService<Model> {
               props: updateBy.props,
             });
           }
+        }
+      }
+
+      /*
+       * A monitor tied to the device at the address it checked follows the
+       * address when its steps move to another (issue #9545): to the device
+       * its probes see at the new address (issue #9677), or to none. A tie
+       * the write names itself, or one a person made to a device at another
+       * address, stays as it is (MonitorDeviceLink.followAddressChange).
+       * One monitor's edit only - a form's - since each monitor would follow
+       * to its own device.
+       */
+      const onlyMonitor: Model | undefined =
+        monitors.length === 1 ? monitors[0] : undefined;
+
+      if (
+        isMonitorStepsWritten &&
+        onlyMonitor?.networkDeviceId &&
+        onlyMonitor.projectId &&
+        !onlyMonitor.autoProvisionedNetworkDeviceId &&
+        !RelationIdUtil.isWritten(updateDataKeys, NETWORK_DEVICE_KEYS)
+      ) {
+        const followed: ObjectID | null | undefined =
+          await MonitorDeviceLink.followAddressChange({
+            projectId: onlyMonitor.projectId,
+            monitorType:
+              (isMonitorTypeWritten
+                ? (updateBy.data.monitorType as MonitorType | undefined)
+                : undefined) || onlyMonitor.monitorType,
+            storedSteps: onlyMonitor.monitorSteps,
+            writtenSteps: updateBy.data.monitorSteps as
+              | MonitorSteps
+              | JSONObject
+              | null
+              | undefined,
+            linkedDeviceId: onlyMonitor.networkDeviceId,
+            getProbeIds: async (): Promise<Array<ObjectID>> => {
+              return await this.getProbeIdsOfMonitor({
+                projectId: onlyMonitor.projectId!,
+                monitorId: onlyMonitor.id,
+              });
+            },
+          });
+
+        if (followed !== undefined) {
+          RelationIdUtil.stamp(
+            updateBy.data as unknown as Record<string, unknown>,
+            NETWORK_DEVICE_KEYS,
+            followed,
+          );
+          // The rule's, not the person's: see recordNetworkDeviceTieSource.
+          WRITES_TIED_BY_ADDRESS.add(updateBy);
         }
       }
     }
@@ -1036,6 +1336,46 @@ export class Service extends ProjectReferencesService<Model> {
       payload: updateBy.data,
       getProjectIds: getProjectsToCheckIn,
     });
+
+    /*
+     * A person ties a monitor only to a network device they can see (issue
+     * #9545), as on create. Untying it (null) asks nothing.
+     */
+    if (RelationIdUtil.isWritten(updateDataKeys, NETWORK_DEVICE_KEYS)) {
+      const writtenNetworkDeviceId: ObjectID | null =
+        RelationIdUtil.readIntoIdColumn(
+          updateBy.data as unknown as Record<string, unknown>,
+          NETWORK_DEVICE_KEYS,
+          "Network Device",
+        );
+
+      if (writtenNetworkDeviceId) {
+        for (const projectId of await getProjectsToCheckIn()) {
+          await MonitorDeviceLink.assertPersonMayReadDevice({
+            networkDeviceId: writtenNetworkDeviceId,
+            projectId: projectId,
+            props: updateBy.props,
+          });
+        }
+
+        /*
+         * A monitor an import, an auto import rule or an alert policy made
+         * for a device is that device's already, by its provenance.
+         */
+        const tiedMonitors: Array<Model> =
+          await this.findRowsAndHoldUpdateToThem(updateBy, {
+            autoProvisionedNetworkDeviceId: true,
+          });
+
+        if (
+          tiedMonitors.some((monitor: Model): boolean => {
+            return Boolean(monitor.autoProvisionedNetworkDeviceId);
+          })
+        ) {
+          throw new BadDataException(MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN);
+        }
+      }
+    }
 
     if (
       updateBy.data.dependsOnMonitors !== undefined ||
@@ -1122,14 +1462,236 @@ export class Service extends ProjectReferencesService<Model> {
     const valuesBeforeUpdate: Dictionary<EventValuesBeforeUpdate> | null =
       await this.recordStoredValuesBeforeUpdate(updateBy);
 
+    /*
+     * Whose switch onUpdateSuccess marks on their status timelines, and
+     * whose open incidents and alerts it resolves (those turned off).
+     */
+    const switched: {
+      monitorIdsTurnedOff: Array<string>;
+      monitorIdsTurnedOn: Array<string>;
+    } = await this.findMonitorIdsSwitched(updateBy);
+
+    if (
+      !valuesBeforeUpdate &&
+      !criteriaChange &&
+      switched.monitorIdsTurnedOff.length === 0 &&
+      switched.monitorIdsTurnedOn.length === 0
+    ) {
+      return { updateBy, carryForward: null };
+    }
+
+    const carryForward: MonitorUpdateCarryForward = {};
+
+    if (valuesBeforeUpdate) {
+      carryForward.valuesBeforeUpdate = valuesBeforeUpdate;
+    }
+
+    if (criteriaChange) {
+      carryForward.criteriaChange = criteriaChange;
+    }
+
+    if (switched.monitorIdsTurnedOff.length > 0) {
+      carryForward.monitorIdsTurnedOff = switched.monitorIdsTurnedOff;
+    }
+
+    if (switched.monitorIdsTurnedOn.length > 0) {
+      carryForward.monitorIdsTurnedOn = switched.monitorIdsTurnedOn;
+    }
+
+    return { updateBy, carryForward: carryForward };
+  }
+
+  /*
+   * What a write of steps hands onUpdateSuccess (MonitorCriteriaReplaced,
+   * #11453): the steps it writes, the template it writes, and - for each
+   * monitor it writes that holds a criteria resolving its own incidents or
+   * alerts - its name, its steps and its template before the write. Null
+   * when no monitor it writes holds one: nothing it takes off could be
+   * left open then, and nothing is resolved or read after the write.
+   */
+  private getCriteriaChangeCarry(data: {
+    monitors: Array<Model>;
+    stepsWritten: MonitorSteps | JSONObject | null | undefined;
+    writtenTemplate: WrittenMonitorTemplate;
+  }): MonitorCriteriaChangeCarry | null {
+    const before: MonitorCriteriaChangeCarry["before"] = {};
+
+    for (const monitor of data.monitors) {
+      if (!monitor.id || !monitor.monitorSteps) {
+        continue;
+      }
+
+      const storedSteps: MonitorSteps = MonitorSteps.fromJSON(
+        monitor.monitorSteps as MonitorSteps | JSONObject,
+      );
+
+      if (
+        MonitorAutoResolveTemplates.isEmpty(
+          MonitorAutoResolveTemplates.fromMonitorSteps(storedSteps),
+        )
+      ) {
+        continue;
+      }
+
+      before[monitor.id.toString()] = {
+        name: monitor.name || "",
+        monitorSteps: storedSteps,
+        monitorTemplateId: monitor.monitorTemplateId?.toString() || null,
+      };
+    }
+
+    if (Object.keys(before).length === 0) {
+      return null;
+    }
+
     return {
-      updateBy,
-      carryForward: valuesBeforeUpdate
-        ? ({
-            valuesBeforeUpdate: valuesBeforeUpdate,
-          } as MonitorUpdateCarryForward)
+      stepsWritten: data.stepsWritten
+        ? MonitorSteps.fromJSON(data.stepsWritten as MonitorSteps | JSONObject)
         : null,
+      writtenTemplate: data.writtenTemplate,
+      before: before,
     };
+  }
+
+  /*
+   * Once a write of steps is written: what each monitor's old criteria
+   * opened and would have resolved on their own, resolved, with why
+   * (MonitorCriteriaReplaced.resolveAfterWrite) - and what the incident and
+   * alert templates the write took out of a criteria it kept opened
+   * (#11540). What a criteria the write keeps, by its id, still has goes on
+   * resolving its own records. Each monitor on its own, and a failure never
+   * fails the save. A template's name is read once.
+   */
+  private async resolveWhatTheWriteTookOff(data: {
+    criteriaChange: MonitorCriteriaChangeCarry;
+    updatedItemIds: Array<ObjectID>;
+    changedByUserId: ObjectID | null | undefined;
+  }): Promise<void> {
+    const templateNames: Map<string, Promise<string>> = new Map<
+      string,
+      Promise<string>
+    >();
+
+    const readTemplateName: (templateId: ObjectID) => Promise<string> = (
+      templateId: ObjectID,
+    ): Promise<string> => {
+      const key: string = templateId.toString();
+      let name: Promise<string> | undefined = templateNames.get(key);
+
+      if (!name) {
+        name = MonitorTemplateService.findOneById({
+          id: templateId,
+          select: { _id: true, templateName: true },
+          props: { isRoot: true },
+        })
+          .then((template: MonitorTemplate | null): string => {
+            return template?.templateName || "";
+          })
+          .catch((): string => {
+            return "";
+          });
+        templateNames.set(key, name);
+      }
+
+      return name;
+    };
+
+    for (const monitorId of data.updatedItemIds) {
+      const before:
+        | MonitorCriteriaChangeCarry["before"][keyof MonitorCriteriaChangeCarry["before"]]
+        | undefined = data.criteriaChange.before[monitorId.toString()];
+
+      if (!before) {
+        continue;
+      }
+
+      try {
+        const monitor: Model | null = await this.findOneById({
+          id: monitorId,
+          select: { _id: true, projectId: true },
+          props: { isRoot: true },
+        });
+
+        if (!monitor?.projectId) {
+          continue;
+        }
+
+        await MonitorCriteriaReplaced.resolveAfterWrite({
+          monitorId: monitorId,
+          projectId: monitor.projectId,
+          monitorName: before.name,
+          stepsBefore: before.monitorSteps,
+          stepsAfter: data.criteriaChange.stepsWritten,
+          templateIdBefore: before.monitorTemplateId,
+          writtenTemplate: data.criteriaChange.writtenTemplate,
+          changedByUserId: data.changedByUserId,
+          readTemplateName: readTemplateName,
+        });
+      } catch (error) {
+        logger.error(
+          "Resolving what a monitor's removed criteria left open failed in MonitorService.onUpdateSuccess",
+          {
+            monitorId: monitorId.toString(),
+          } as LogAttributes,
+        );
+        logger.error(error as Error);
+      }
+    }
+  }
+
+  /*
+   * The monitors whose monitoring this update turns off - those it writes
+   * disableActiveMonitoring: true to that do not hold it already - or back
+   * on - those it writes false to that hold true. Writing the switch back as
+   * it is - a form that sends every field, a bulk Disable over a selection
+   * that has some off already - turns nothing, so nothing is resolved or
+   * marked twice, or long after the fact.
+   *
+   * Read from the monitors the update writes (findRowsAndHoldUpdateToThem):
+   * for a teammate, the ones they may write, with the update held to them.
+   * Nothing is read for an update that leaves the switch alone.
+   */
+  private async findMonitorIdsSwitched(updateBy: UpdateBy<Model>): Promise<{
+    monitorIdsTurnedOff: Array<string>;
+    monitorIdsTurnedOn: Array<string>;
+  }> {
+    const switched: {
+      monitorIdsTurnedOff: Array<string>;
+      monitorIdsTurnedOn: Array<string>;
+    } = { monitorIdsTurnedOff: [], monitorIdsTurnedOn: [] };
+
+    const turnsOff: boolean = updateBy.data.disableActiveMonitoring === true;
+    const turnsOn: boolean = updateBy.data.disableActiveMonitoring === false;
+
+    if (!turnsOff && !turnsOn) {
+      return switched;
+    }
+
+    const monitors: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        disableActiveMonitoring: true,
+      },
+    );
+
+    for (const monitor of monitors) {
+      if (!monitor.id) {
+        continue;
+      }
+
+      const isOffNow: boolean = monitor.disableActiveMonitoring === true;
+
+      if (turnsOff && !isOffNow) {
+        switched.monitorIdsTurnedOff.push(monitor.id.toString());
+      }
+
+      if (turnsOn && isOffNow) {
+        switched.monitorIdsTurnedOn.push(monitor.id.toString());
+      }
+    }
+
+    return switched;
   }
 
   /*
@@ -1641,11 +2203,339 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * WHO SET NETWORK DEVICE, RECORDED WITH EVERY WRITE OF IT (issue #9904):
+   * Automatic when OneUptime's address rule set it (WRITES_TIED_BY_ADDRESS)
+   * or its own code says so (a root write naming the source itself: a tie
+   * that follows its monitor's probes, the backfill), and Person for any
+   * other write - a tie picked in the form, on the Details card or a
+   * device's Monitors card, or one taken off. OneUptime changes only its
+   * own ties when a monitor's probes change, so a person's choice stays as
+   * they made it.
+   *
+   * Written once the caller has passed every permission check: the column
+   * is OneUptime's alone, and set any earlier it would be held against the
+   * caller's column permissions (DatabaseService.onUpdatePermitted).
+   */
+  public static getNetworkDeviceTieSourceOfWrite(data: {
+    write: NetworkDeviceWrite;
+    payload: Record<string, unknown>;
+    props: DatabaseCommonInteractionProps;
+  }): NetworkDeviceTieSource {
+    if (WRITES_TIED_BY_ADDRESS.has(data.write)) {
+      return NetworkDeviceTieSource.Automatic;
+    }
+
+    const named: NetworkDeviceTieSource | null = readNetworkDeviceTieSource(
+      data.payload["networkDeviceTieSource"],
+    );
+
+    if (named && data.props.isRoot) {
+      return named;
+    }
+
+    return NetworkDeviceTieSource.Person;
+  }
+
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    await super.onCreatePermitted(onCreate);
+
+    const data: Model = onCreate.createBy.data;
+
+    /*
+     * The template a monitor is created from, kept when a person moves it to
+     * another or unlinks it (Monitor.createdFromMonitorTemplateId, issues
+     * #11260, #11266): what every import, auto import rule and alert policy
+     * that makes a device's monitor from a template reads. Under either of
+     * its names: onBeforeCreate refused two that disagree. A value only
+     * OneUptime's own create can have given is kept (a person's was taken
+     * out of the create before its hooks: ColumnsOnlyOneUptimeWrites).
+     */
+    const monitorTemplateId: ObjectID | null = RelationIdUtil.readConsistent(
+      data as unknown as Record<string, unknown>,
+      MONITOR_TEMPLATE_RELATION_KEYS,
+      "Monitor Template",
+    );
+
+    if (monitorTemplateId && !data.createdFromMonitorTemplateId) {
+      data.createdFromMonitorTemplateId = new ObjectID(
+        monitorTemplateId.toString(),
+      );
+    }
+
+    // Under either of its names: onBeforeCreate refused two that disagree.
+    if (
+      !RelationIdUtil.readConsistent(
+        data as unknown as Record<string, unknown>,
+        NETWORK_DEVICE_KEYS,
+        "Network Device",
+      )
+    ) {
+      return;
+    }
+
+    data.networkDeviceTieSource = Service.getNetworkDeviceTieSourceOfWrite({
+      write: onCreate.createBy,
+      payload: data as unknown as Record<string, unknown>,
+      props: onCreate.createBy.props,
+    });
+  }
+
+  @CaptureSpan()
+  protected override async onUpdatePermitted(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    await super.onUpdatePermitted(updateBy);
+
+    const updateDataKeys: Array<string> = Object.keys(updateBy.data || {});
+
+    if (
+      RelationIdUtil.isWritten(updateDataKeys, MONITOR_TEMPLATE_RELATION_KEYS)
+    ) {
+      await this.keepWhatTheTemplateChangeLeaves(updateBy);
+    }
+
+    if (!RelationIdUtil.isWritten(updateDataKeys, NETWORK_DEVICE_KEYS)) {
+      return;
+    }
+
+    const payload: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    payload["networkDeviceTieSource"] =
+      Service.getNetworkDeviceTieSourceOfWrite({
+        write: updateBy,
+        payload: payload,
+        props: updateBy.props,
+      });
+  }
+
+  /*
+   * A write that moves monitors to another template, or off their template,
+   * keeps what an import, an auto import rule and an alert policy read of
+   * them (MonitorTemplateChangeProvenance, issues #11260, #11266): the
+   * template each was created from, and - for a person's write - each lets
+   * go of its alert policy. Written once every check has passed, so a write
+   * that is refused keeps nothing, and in the same statement as the move
+   * when every monitor it writes keeps the same: that is every write of one
+   * monitor (the dashboard's, the API's, a bulk change's). A write of several
+   * monitors that keep different things has each kept by itself first, one
+   * statement per monitor, so no monitor is ever on its new template without
+   * them.
+   */
+  private async keepWhatTheTemplateChangeLeaves(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const writtenMonitorTemplateId: ObjectID | null =
+      RelationIdUtil.readConsistent(
+        updateBy.data as unknown as Record<string, unknown>,
+        MONITOR_TEMPLATE_RELATION_KEYS,
+        "Monitor Template",
+      );
+
+    const monitors: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        monitorTemplateId: true,
+        createdFromMonitorTemplateId: true,
+        networkAlertPolicyId: true,
+      },
+    );
+
+    const patches: Array<{
+      monitorId: ObjectID;
+      patch: TemplateChangeProvenancePatch;
+    }> = monitors.flatMap(
+      (
+        monitor: Model,
+      ): Array<{
+        monitorId: ObjectID;
+        patch: TemplateChangeProvenancePatch;
+      }> => {
+        if (!monitor.id) {
+          return [];
+        }
+
+        return [
+          {
+            monitorId: monitor.id,
+            patch: MonitorTemplateChangeProvenance.getPatch({
+              stored: monitor,
+              writtenMonitorTemplateId: writtenMonitorTemplateId,
+              isOneUptimesOwnWrite: Boolean(updateBy.props.isRoot),
+            }),
+          },
+        ];
+      },
+    );
+
+    if (
+      patches.every(
+        (entry: { patch: TemplateChangeProvenancePatch }): boolean => {
+          return MonitorTemplateChangeProvenance.isEmpty(entry.patch);
+        },
+      )
+    ) {
+      return;
+    }
+
+    const firstPatch: TemplateChangeProvenancePatch = patches[0]!.patch;
+
+    if (
+      patches.every(
+        (entry: { patch: TemplateChangeProvenancePatch }): boolean => {
+          return MonitorTemplateChangeProvenance.areEqual(
+            entry.patch,
+            firstPatch,
+          );
+        },
+      )
+    ) {
+      Object.assign(
+        updateBy.data as unknown as Record<string, unknown>,
+        firstPatch,
+      );
+      return;
+    }
+
+    for (const entry of patches) {
+      if (MonitorTemplateChangeProvenance.isEmpty(entry.patch)) {
+        continue;
+      }
+
+      await this.updateColumnsByIdWithoutHooks({
+        id: entry.monitorId,
+        data: entry.patch as PartialEntity<Model>,
+      });
+    }
+  }
+
+  /*
+   * Moves a telemetry monitor's next evaluation to its interval's next run,
+   * at its own moment of the interval (TelemetryMonitorSchedule): the time
+   * the telemetry scheduler would stamp had it queued the monitor just now.
+   * Returns that time, or null when nothing was moved:
+   *
+   *   - a monitor never scheduled stays due now, so a monitor whose
+   *     interval is set as it is made is still evaluated at once;
+   *   - one the scheduler stamped since `nextMonitorAt` was read keeps the
+   *     scheduler's stamp (compare-and-set on the time read).
+   *
+   * Scheduler bookkeeping, like the scheduler's own stamp: one statement,
+   * no hooks.
+   */
+  @CaptureSpan()
+  public async rescheduleTelemetryMonitor(data: {
+    monitorId: ObjectID;
+    monitoringInterval: string | null | undefined;
+    nextMonitorAt: Date | null | undefined;
+    now?: Date | undefined;
+  }): Promise<Date | null> {
+    if (!data.nextMonitorAt) {
+      return null;
+    }
+
+    const nextMonitorAt: Date = TelemetryMonitorSchedule.getNextRunAt({
+      monitorId: data.monitorId,
+      monitoringInterval: data.monitoringInterval,
+      after: data.now || OneUptimeDate.getCurrentDate(),
+    });
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: data.monitorId,
+      data: {
+        telemetryMonitorNextMonitorAt: nextMonitorAt,
+      } as PartialEntity<Model>,
+      expectedData: {
+        telemetryMonitorNextMonitorAt: data.nextMonitorAt,
+      } as PartialEntity<Model>,
+      skipUpdateDateColumn: true,
+    });
+
+    return nextMonitorAt;
+  }
+
+  @CaptureSpan()
+  public override async updateColumnsByIdWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData?: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+    moveVersionOn?: boolean;
+  }): Promise<void> {
+    await super.updateColumnsByIdWithoutHooks(input);
+
+    if (
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+  }
+
+  @CaptureSpan()
+  public override async compareAndSetColumnsByIdWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+  }): Promise<boolean> {
+    const updated: boolean = await super.compareAndSetColumnsByIdWithoutHooks(
+      input,
+    );
+
+    if (
+      updated &&
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+
+    return updated;
+  }
+
+  @CaptureSpan()
+  public override async updateColumnsByIdIfUnlockedWithoutHooks(input: {
+    id: ObjectID;
+    data: PartialEntity<Model>;
+    expectedData?: PartialEntity<Model>;
+    skipUpdateDateColumn?: boolean;
+  }): Promise<boolean> {
+    const updated: boolean =
+      await super.updateColumnsByIdIfUnlockedWithoutHooks(input);
+
+    if (
+      updated &&
+      input.data &&
+      MonitorEvaluationConfigCache.touchesCachedColumn(
+        input.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      await MonitorEvaluationConfigCache.invalidateMonitor(input.id);
+    }
+
+    return updated;
+  }
+
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
     updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    if (updatedItemIds.length > 0) {
+      await MonitorEvaluationConfigCache.invalidateMonitors(updatedItemIds);
+    }
     /*
      * The status the update wrote, under either of its names: onBeforeUpdate
      * refused two that disagree, so this reads one value.
@@ -1671,19 +2561,102 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
+    /*
+     * A pause lifted - switched back on, unarchived, its maintenance window
+     * over, its manual incident resolved: its probes are due now. While it
+     * could not be probed the claim set them aside for up to a quarter of
+     * an hour (MonitorProbeService.setAsideUnprobeable), and turning a
+     * monitor back on must not wait for that. Its own try, the house rule
+     * for this hook: the monitor is saved already.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      Service.liftsAPause(onUpdate.updateBy.data)
+    ) {
+      try {
+        await MonitorProbeService.makeDueNowForMonitors({
+          monitorIds: updatedItemIds,
+        });
+      } catch (error) {
+        logger.error(
+          "MonitorService.onUpdateSuccess: could not make the probes of monitors whose pause was lifted due now; the claim picks them up within a quarter of an hour.",
+        );
+        logger.error(error as Error);
+      }
+    }
+
     if (updatedItemIds.length > 0) {
-      for (const monitorId of updatedItemIds) {
-        const monitor: Model | null = await this.findOneById({
-          id: monitorId,
+      /*
+       * Batch-load all updated monitors in one query when updating multiple
+       * monitors instead of N+1 sequential findOneById() calls. Keep
+       * findOneById for the single-monitor path.
+       */
+      const monitorsById: Map<string, Model> = new Map<string, Model>();
+
+      if (updatedItemIds.length === 1) {
+        const singleMonitor: Model | null = await this.findOneById({
+          id: updatedItemIds[0]!,
           select: {
             projectId: true,
             name: true,
             monitorType: true,
+            monitoringInterval: true,
+            telemetryMonitorNextMonitorAt: true,
           },
           props: {
             isRoot: true,
           },
         });
+
+        if (singleMonitor) {
+          monitorsById.set(
+            updatedItemIds[0]!.toString().toLowerCase(),
+            singleMonitor,
+          );
+        }
+      } else {
+        for (
+          let start: number = 0;
+          start < updatedItemIds.length;
+          start += LIMIT_MAX
+        ) {
+          const idChunk: Array<ObjectID> = updatedItemIds.slice(
+            start,
+            start + LIMIT_MAX,
+          );
+          const batchMonitors: Array<Model> = await this.findBy({
+            query: {
+              _id: QueryHelper.any(idChunk),
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              name: true,
+              monitorType: true,
+              monitoringInterval: true,
+              telemetryMonitorNextMonitorAt: true,
+            },
+            limit: idChunk.length,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          for (const batchMonitor of batchMonitors) {
+            if (batchMonitor._id) {
+              monitorsById.set(
+                batchMonitor._id.toString().toLowerCase(),
+                batchMonitor,
+              );
+            }
+          }
+        }
+      }
+
+      for (const monitorId of updatedItemIds) {
+        const monitor: Model | null =
+          monitorsById.get(monitorId.toString().toLowerCase()) || null;
 
         const projectId: ObjectID = monitor!.projectId!;
         // The monitor's name, inside its link's own text.
@@ -1715,6 +2688,41 @@ export class Service extends ProjectReferencesService<Model> {
           await MonitorProbeService.updateNextPingAtForMonitor({
             monitorId: monitorId,
           });
+        }
+
+        /*
+         * A telemetry monitor given a new interval - or none, which is every
+         * minute - runs on it from now: its next evaluation is the new
+         * schedule's next run, at its own moment of the interval
+         * (TelemetryMonitorSchedule), not the one its old interval had it
+         * due at, which could be a day away. No evaluation is added: the
+         * next is moved. Its own try, the house rule for this hook: the
+         * monitor is saved already.
+         */
+        if (
+          Object.prototype.hasOwnProperty.call(
+            onUpdate.updateBy.data,
+            "monitoringInterval",
+          ) &&
+          monitor?.monitorType &&
+          MonitorTypeHelper.isTelemetryMonitor(monitor.monitorType)
+        ) {
+          try {
+            await this.rescheduleTelemetryMonitor({
+              monitorId: monitorId,
+              monitoringInterval: monitor.monitoringInterval,
+              nextMonitorAt: monitor.telemetryMonitorNextMonitorAt,
+            });
+          } catch (error) {
+            logger.error(
+              "MonitorService.onUpdateSuccess: could not move a telemetry monitor to its new interval; it is evaluated at the time its old interval had it due, and on the new one from then.",
+              {
+                projectId: projectId?.toString(),
+                monitorId: monitorId?.toString(),
+              } as LogAttributes,
+            );
+            logger.error(error as Error);
+          }
         }
 
         /*
@@ -1830,6 +2838,226 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
+    const monitorIdsTurnedOff: Set<string> = new Set<string>(
+      (onUpdate.carryForward as MonitorUpdateCarryForward | null | undefined)
+        ?.monitorIdsTurnedOff || [],
+    );
+    const monitorIdsTurnedOn: Set<string> = new Set<string>(
+      (onUpdate.carryForward as MonitorUpdateCarryForward | null | undefined)
+        ?.monitorIdsTurnedOn || [],
+    );
+
+    /*
+     * Monitoring turned off or back on: marked on each monitor's status
+     * timeline (MonitorStatusTimelineService.recordMonitoringSwitch, issue
+     * #6480), so uptime, status pages and SLOs leave out the time it is off
+     * instead of counting it as the status it was left at. First, so the
+     * status changes turning it off leads to - below - fall in the time it
+     * is off. Each monitor in a try/catch of its own, as a side effect never
+     * fails the save.
+     */
+    for (const monitorId of updatedItemIds) {
+      const isTurnedOff: boolean = monitorIdsTurnedOff.has(
+        monitorId.toString(),
+      );
+
+      if (!isTurnedOff && !monitorIdsTurnedOn.has(monitorId.toString())) {
+        continue;
+      }
+
+      try {
+        await MonitorStatusTimelineService.recordMonitoringSwitch({
+          monitorId: monitorId,
+          isMonitoringOff: isTurnedOff,
+          switchedByUserId: onUpdate.updateBy.props.userId,
+        });
+      } catch (error) {
+        logger.error(
+          "Marking a monitor's monitoring turned off or on on its status timeline failed in MonitorService.onUpdateSuccess",
+          {
+            monitorId: monitorId?.toString(),
+          } as LogAttributes,
+        );
+        logger.error(error as Error);
+      }
+    }
+
+    /*
+     * Criteria taken off a monitor: nothing can resolve what they opened
+     * once they are gone, so what they would have resolved on their own is
+     * resolved now, with why (MonitorCriteriaReplaced, #11453) - for every
+     * write of steps, a template's sync, a link or an unlink, a person's
+     * edit, the API and Terraform alike. Awaited, so the sync's summary
+     * counts them and a page that reloads after the save shows them
+     * resolved; before MonitorTurnedOff, which resolves what the criteria
+     * the write kept would have, when it turns monitoring off too.
+     */
+    const criteriaChange: MonitorCriteriaChangeCarry | undefined = (
+      onUpdate.carryForward as MonitorUpdateCarryForward | null | undefined
+    )?.criteriaChange;
+
+    if (criteriaChange && updatedItemIds.length > 0) {
+      await this.resolveWhatTheWriteTookOff({
+        criteriaChange: criteriaChange,
+        updatedItemIds: updatedItemIds,
+        changedByUserId: onUpdate.updateBy.props.userId,
+      });
+    }
+
+    /*
+     * Monitoring turned off: nothing checks these monitors any more, so the
+     * open incidents and alerts each would have resolved itself on recovery
+     * are resolved now (MonitorTurnedOff, issue #6400). Awaited, so a page
+     * that reloads after the switch shows them resolved; each monitor in a
+     * try/catch of its own, as a side effect never fails the save.
+     */
+    for (const monitorId of updatedItemIds) {
+      if (!monitorIdsTurnedOff.has(monitorId.toString())) {
+        continue;
+      }
+
+      try {
+        await MonitorTurnedOff.resolveWhatItWouldHaveResolved({
+          monitorId: monitorId,
+          turnedOffByUserId: onUpdate.updateBy.props.userId,
+        });
+      } catch (error) {
+        logger.error(
+          "Resolving what a monitor would have resolved after its monitoring was turned off failed in MonitorService.onUpdateSuccess",
+          {
+            monitorId: monitorId?.toString(),
+          } as LogAttributes,
+        );
+        logger.error(error as Error);
+      }
+    }
+
+    /*
+     * The network devices these monitors back are stamped again when the
+     * update turns monitoring off or on, or archives or unarchives them
+     * (issue #6965): a device takes no status from a monitor that is not
+     * checked, so its site's roll-up, the Network Map and the site's alerts
+     * stop counting the status the monitor was left at, and follow it again
+     * once it is checked. After MonitorTurnedOff, so what the devices end up
+     * with is the monitor as the save left it. Archiving reads no "before",
+     * so every monitor an archive write touched is re-stamped: a device that
+     * already agrees is not written again. Never fails the save.
+     */
+    const isArchiveWrite: boolean =
+      onUpdate.updateBy.data.isArchived !== undefined;
+
+    const monitorIdsWhoseDevicesToRestamp: Array<ObjectID> =
+      updatedItemIds.filter((monitorId: ObjectID): boolean => {
+        return (
+          isArchiveWrite ||
+          monitorIdsTurnedOff.has(monitorId.toString()) ||
+          monitorIdsTurnedOn.has(monitorId.toString())
+        );
+      });
+
+    if (monitorIdsWhoseDevicesToRestamp.length > 0) {
+      try {
+        await NetworkDeviceService.refreshStampsOfDevicesBoundToMonitors({
+          monitorIds: monitorIdsWhoseDevicesToRestamp,
+        });
+      } catch (error) {
+        logger.error(
+          "Stamping the network devices of monitors turned off, on, archived or unarchived again failed in MonitorService.onUpdateSuccess",
+          {
+            monitorIds: monitorIdsWhoseDevicesToRestamp
+              .map((monitorId: ObjectID): string => {
+                return monitorId.toString();
+              })
+              .join(","),
+          } as LogAttributes,
+        );
+        logger.error(error as Error);
+      }
+    }
+
+    /*
+     * Keep monitoring during incidents switched (issue #11141): the monitor
+     * is paused or resumed at once, as the open incidents declared by hand
+     * on it now say - turned on while one pauses it, its checks start again
+     * now, not once the incident is resolved. And monitoring turned back on:
+     * while such an incident pauses it with no status of its own, its time
+     * is still left out of uptime from here (MonitorIncidentPause). Either
+     * way it is put in the most severe status of what pauses it then, when
+     * it is not in it (#11432): turned on, an incident's status gives way to
+     * that of maintenance still holding the monitor. Each monitor on its
+     * own; a side effect never fails the save.
+     */
+    if (
+      onUpdate.updateBy.data.keepMonitoringDuringIncidents !== undefined ||
+      monitorIdsTurnedOn.size > 0
+    ) {
+      for (const monitorId of updatedItemIds) {
+        if (
+          onUpdate.updateBy.data.keepMonitoringDuringIncidents === undefined &&
+          !monitorIdsTurnedOn.has(monitorId.toString())
+        ) {
+          continue;
+        }
+
+        try {
+          const projectId: ObjectID | undefined =
+            (onUpdate.updateBy.props.tenantId as ObjectID | undefined) ||
+            (
+              await this.findOneById({
+                id: monitorId,
+                select: {
+                  projectId: true,
+                },
+                props: {
+                  isRoot: true,
+                },
+              })
+            )?.projectId;
+
+          if (!projectId) {
+            continue;
+          }
+
+          await MonitorIncidentPause.syncMonitors({
+            projectId: projectId,
+            monitorIds: [monitorId],
+            putInHeldStatus: true,
+          });
+        } catch (error) {
+          logger.error(
+            "Pausing or resuming a monitor for its incidents after Keep monitoring during incidents changed failed in MonitorService.onUpdateSuccess",
+            {
+              monitorId: monitorId?.toString(),
+            } as LogAttributes,
+          );
+          logger.error(error as Error);
+        }
+      }
+    }
+
+    /*
+     * Keep request content changed: an Incoming Request monitor's latest
+     * request, as people read it, is written again from the request as it
+     * came, so the switch covers it now and not from the next request on.
+     * Each monitor in a try/catch of its own, as a side effect never fails
+     * the save.
+     */
+    if (onUpdate.updateBy.data.keepResponseContent !== undefined) {
+      for (const monitorId of updatedItemIds) {
+        try {
+          await this.rewriteLatestIncomingRequestForReaders(monitorId);
+        } catch (error) {
+          logger.error(
+            "Writing the latest incoming request again after Keep request content changed failed in MonitorService.onUpdateSuccess",
+            {
+              monitorId: monitorId?.toString(),
+            } as LogAttributes,
+          );
+          logger.error(error as Error);
+        }
+      }
+    }
+
     /*
      * SLO monitor rules match on labels, type, name and description, so an edit to
      * any of those fields can pull this monitor into an SLO's error budget or
@@ -1899,6 +3127,76 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * An Incoming Request monitor's latest request, as people read it
+   * (Monitor.incomingMonitorRequest), written again from the request as it
+   * came by the monitor's switch as it stands now (LatestIncomingRequest):
+   * after the switch changed, and once for each monitor whose request was
+   * kept once only, before the two copies were split. One statement, and
+   * only while the monitor still holds what was read - a request that came
+   * in meanwhile wrote both copies itself. True when it wrote.
+   */
+  public async rewriteLatestIncomingRequestForReaders(
+    monitorId: ObjectID,
+  ): Promise<boolean> {
+    const monitor: Model | null = await this.findOneById({
+      id: monitorId,
+      select: {
+        keepResponseContent: true,
+        incomingMonitorRequest: true,
+        incomingMonitorRequestAsReceived: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!monitor) {
+      return false;
+    }
+
+    const rewrite: ReadersCopyRewrite | null =
+      LatestIncomingRequest.getReadersCopyRewrite(monitor);
+
+    if (!rewrite) {
+      return false;
+    }
+
+    return await this.compareAndSetColumnsByIdWithoutHooks({
+      id: monitorId,
+      // JSON columns: their deep partial type is too deep to check here.
+      data: rewrite.data as unknown as PartialEntity<Model>,
+      expectedData: rewrite.expectedData as unknown as PartialEntity<Model>,
+      /*
+       * A copy the server keeps, not an edit: the save that changed the
+       * switch moved updatedAt already.
+       */
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * Whether an update writes any of the four pause flags
+   * (MONITOR_PAUSE_FLAGS_SELECT) to false - switched back on, unarchived,
+   * out of maintenance, its manual incident resolved - so the monitor may
+   * be probed again, unless another flag still holds it. Writing a flag
+   * back as false where it already was counts too: its probes are then
+   * made due a little early, which costs one check.
+   */
+  public static liftsAPause(data: unknown): boolean {
+    if (!data || typeof data !== "object") {
+      return false;
+    }
+
+    const written: Record<string, unknown> = data as Record<string, unknown>;
+
+    return Object.keys(MONITOR_PAUSE_FLAGS_SELECT).some(
+      (flag: string): boolean => {
+        return written[flag] === false;
+      },
+    );
+  }
+
+  /*
    * The monitors that are checked: none of the four pause flags set (see
    * MonitorPauseState, which is the same rule for a monitor already read).
    * An archived monitor is out of service whatever its other flags say, so
@@ -1920,6 +3218,12 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
+    /*
+     * When the monitor's feed starts (MonitorCreateCarryForward): now,
+     * before the monitor is written and so before any entry about it can be.
+     */
+    const feedStartsAt: Date = OneUptimeDate.getCurrentDate();
+
     // The owners picked in the form are asked about now, before anything is saved.
     await OwnerRuleAssignment.checkOwnersPickedOnCreate({
       ownerUserService: MonitorOwnerUserService,
@@ -1935,6 +3239,9 @@ export class Service extends ProjectReferencesService<Model> {
       throw new BadDataException("Monitor type required to create monitor.");
     }
 
+    // Each step is a check a probe runs and reports (MonitorStepLimit).
+    MonitorStepLimit.assertWithinLimit(createBy.data.monitorSteps);
+
     if (!Object.values(MonitorType).includes(createBy.data.monitorType)) {
       throw new BadDataException(
         `Invalid monitor type "${
@@ -1949,6 +3256,16 @@ export class Service extends ProjectReferencesService<Model> {
 
     // A Synthetic step with no browser or no screen size would run nothing.
     SyntheticMonitorStepsUtil.assertRunsSomewhere({
+      monitorType: createBy.data.monitorType,
+      monitorSteps: createBy.data.monitorSteps,
+    });
+
+    /*
+     * Nor a value no check reads: a rolling time that means none reads a
+     * window of no length, and a filter condition that means none never
+     * matches (MonitorStepsValuesUtil).
+     */
+    MonitorStepsValuesUtil.assertValuesReadable({
       monitorType: createBy.data.monitorType,
       monitorSteps: createBy.data.monitorSteps,
     });
@@ -2068,6 +3385,59 @@ export class Service extends ProjectReferencesService<Model> {
       });
     }
 
+    /*
+     * The network device a person's monitor is of (issue #9545): the one
+     * the write names, which the person must be able to see - or, for a
+     * Ping, IP, Port, NTP, Website, API or SSL Certificate monitor, the
+     * device at the address it checks that its probes see: two sites can
+     * each have a 10.0.0.5 (issue #9677, MonitorDeviceLink). A monitor made
+     * for a device carries provenance instead, and is that device's
+     * already. The project check above has already held a named device to
+     * this project (ProjectReferencesService).
+     */
+    const networkDeviceId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
+      createBy.data as unknown as Record<string, unknown>,
+      NETWORK_DEVICE_KEYS,
+      "Network Device",
+    );
+
+    if (networkDeviceId) {
+      if (autoProvisionedNetworkDeviceId) {
+        throw new BadDataException(MONITOR_MADE_FOR_DEVICE_STAYS_ITS_OWN);
+      }
+
+      await MonitorDeviceLink.assertPersonMayReadDevice({
+        networkDeviceId: networkDeviceId,
+        projectId: createBy.props.tenantId,
+        props: createBy.props,
+      });
+    } else if (!autoProvisionedNetworkDeviceId) {
+      const projectId: ObjectID = createBy.props.tenantId;
+      const deviceAtAddress: ObjectID | null =
+        await MonitorDeviceLink.findDeviceOfNewMonitor({
+          projectId: projectId,
+          monitorType: createBy.data.monitorType,
+          monitorSteps: createBy.data.monitorSteps,
+          // The probes onCreateSuccess attaches, read only when it matters.
+          getProbeIds: async (): Promise<Array<ObjectID>> => {
+            return await this.getProbeIdsOfNewMonitor({
+              projectId: projectId,
+              miscDataProps: createBy.miscDataProps,
+            });
+          },
+        });
+
+      if (deviceAtAddress) {
+        RelationIdUtil.stamp(
+          createBy.data as unknown as Record<string, unknown>,
+          NETWORK_DEVICE_KEYS,
+          deviceAtAddress,
+        );
+        // The rule's, not the person's: see recordNetworkDeviceTieSource.
+        WRITES_TIED_BY_ADDRESS.add(createBy);
+      }
+    }
+
     await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject({
       monitorSteps: createBy.data.monitorSteps,
       projectId: createBy.props.tenantId,
@@ -2136,7 +3506,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!monitorStatus || !monitorStatus.id) {
       throw new BadDataException(
-        "Operational status not found for this project. Please add an operational status",
+        "This project has no monitor status marked as operational, so a new monitor has no status to start in. Add one under Monitors > Settings > Monitor Status, then create the monitor again.",
       );
     }
 
@@ -2174,9 +3544,57 @@ export class Service extends ProjectReferencesService<Model> {
           monitorSteps: createBy.data.monitorSteps as MonitorSteps,
         });
       }
+
+      /*
+       * A Metrics query sent without an aggregation (the API, Terraform)
+       * reads with the catalog's where its cloud resource adds the metric
+       * up: a namespace's messages, the total of its queues.
+       */
+      MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
+        createBy.data.monitorSteps as MonitorSteps,
+      );
+
+      // Each criteria's active hours on the days they name (#11522).
+      await this.holdActiveHoursToTheirDays({
+        monitorSteps: createBy.data.monitorSteps as MonitorSteps,
+        storedMonitorSteps: undefined,
+        monitorTemplateId: monitorTemplateId,
+      });
     }
 
-    return { createBy, carryForward: null };
+    const carryForward: MonitorCreateCarryForward = {
+      feedStartsAt: feedStartsAt,
+    };
+
+    return { createBy, carryForward: carryForward };
+  }
+
+  // When the monitor's feed starts, as onBeforeCreate handed it over.
+  private getFeedStartsAt(onCreate: OnCreate<Model>): Date | undefined {
+    const carryForward: Partial<MonitorCreateCarryForward> | null =
+      (onCreate.carryForward as Partial<MonitorCreateCarryForward> | null) ||
+      null;
+
+    return carryForward?.feedStartsAt instanceof Date
+      ? carryForward.feedStartsAt
+      : undefined;
+  }
+
+  /*
+   * A create: its creator is made an owner of the monitor as it returns
+   * (autoOwnerOnCreate), which its notification rules wait for a moment
+   * before they are matched (WorkspaceRuleOwnersOnCreate) - also when the
+   * create fails, which leaves nothing to wait for.
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Create);
+
+    try {
+      return await super.create(createBy);
+    } finally {
+      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Create);
+    }
   }
 
   /*
@@ -2192,6 +3610,45 @@ export class Service extends ProjectReferencesService<Model> {
     return await ActiveMonitorLimit.getCreateLimit({
       projectId: createBy.data.projectId || createBy.props.tenantId,
       monitorType: createBy.data.monitorType,
+    });
+  }
+
+  /*
+   * A CRITERIA'S ACTIVE HOURS ARE ON THE DAYS THEY NAME (#11522): in the
+   * steps a write leaves, each weekly window is held to its days in its
+   * criteria's zone (MonitorStepsActiveHoursDays) - refused with a 400 that
+   * names the criteria and the window when a time falls on another day, a
+   * day left out filled in. A window this monitor holds already, or the
+   * template it is made from or linked to - a save that leaves the hours as
+   * they are, a template's sync, a monitor made from a template - is not
+   * judged again: the template is read only for a window refused as sent.
+   */
+  private async holdActiveHoursToTheirDays(data: {
+    monitorSteps: MonitorSteps;
+    storedMonitorSteps: MonitorSteps | JSONObject | null | undefined;
+    monitorTemplateId: ObjectID | null | undefined;
+  }): Promise<void> {
+    const heldBefore: Array<MonitorSteps | JSONObject | null | undefined> = [
+      data.storedMonitorSteps,
+    ];
+
+    if (
+      data.monitorTemplateId &&
+      !MonitorStepsActiveHoursDays.isHeldAsSent(data.monitorSteps)
+    ) {
+      const template: MonitorTemplate | null =
+        await MonitorTemplateService.findOneById({
+          id: data.monitorTemplateId,
+          select: { monitorSteps: true },
+          props: { isRoot: true },
+        });
+
+      heldBefore.push(template?.monitorSteps);
+    }
+
+    MonitorStepsActiveHoursDays.holdToTheirDays({
+      monitorSteps: data.monitorSteps,
+      heldBefore: heldBefore,
     });
   }
 
@@ -2260,15 +3717,15 @@ export class Service extends ProjectReferencesService<Model> {
     createdItem: Model,
   ): Promise<Model> {
     if (!createdItem.projectId) {
-      throw new BadDataException("projectId is required");
+      throw new BadDataException("The monitor has no project.");
     }
 
     if (!createdItem.id) {
-      throw new BadDataException("id is required");
+      throw new BadDataException("The new monitor has no ID.");
     }
 
     if (!createdItem.currentMonitorStatusId) {
-      throw new BadDataException("currentMonitorStatusId is required");
+      throw new BadDataException("The new monitor has no status to start in.");
     }
 
     /*
@@ -2284,53 +3741,14 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    const monitor: Model | null = await this.findOneById({
-      id: createdItem.id,
-      select: {
-        projectId: true,
-        name: true,
-        description: true,
-        monitorType: true,
-        currentMonitorStatus: {
-          name: true,
-        },
-        labels: {
-          name: true,
-        },
-      },
-      props: {
-        isRoot: true,
-      },
+    // The project's first monitor, whoever made it (issue #6830).
+    ProjectMilestoneService.reachInBackground({
+      projectId: createdItem.projectId,
+      milestone: ActivationMilestone.FirstMonitorCreated,
     });
 
     const createdByUserId: ObjectID | undefined | null =
       createdItem.createdByUserId || createdItem.createdByUser?.id;
-
-    let feedInfoInMarkdown: string = mdText`#### 🌎 Monitor Created: 
-          
-**${createdItem.name?.trim() || "No name provided."}**:
-
-${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description provided.")}
-    
-`.toString();
-
-    if (monitor?.currentMonitorStatus?.name) {
-      feedInfoInMarkdown += mdText`➡️ **Monitor Status**: ${monitor.currentMonitorStatus.name} \n\n`;
-    }
-
-    if (monitor?.monitorType) {
-      feedInfoInMarkdown += mdText`⚙️ **Monitor Type**: ${monitor.monitorType} \n\n`;
-    }
-
-    if (monitor?.labels && monitor.labels.length > 0) {
-      feedInfoInMarkdown += `🏷️ **Labels**:\n`;
-
-      for (const label of monitor.labels) {
-        feedInfoInMarkdown += mdText`- ${label.name}\n`;
-      }
-
-      feedInfoInMarkdown += `\n\n`;
-    }
 
     /*
      * Probes are attached inline rather than on the detached chain below: the
@@ -2371,32 +3789,51 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       monitor: createdItem,
     });
 
-    // Execute operations sequentially with error handling (workspace first)
+    /*
+     * A manual monitor is measured from the start: nothing checks it, and
+     * its status is the one a person sets (Monitor.firstMeasuredAt). Every
+     * other monitor waits for its first result, which stamps it then. Never
+     * thrown: the monitor is created either way.
+     */
+    await MonitorFirstMeasured.stampManualMonitorOnCreate({
+      monitorId: createdItem.id,
+      monitorType: createdItem.monitorType,
+      createdAt: createdItem.createdAt,
+    });
+
+    /*
+     * When the monitor's feed starts (MonitorCreateCarryForward): its
+     * "Monitor Created" entry is filed at it, whenever the step below writes
+     * it.
+     */
+    const feedStartsAt: Date | undefined = this.getFeedStartsAt(onCreate);
+
+    /*
+     * The monitor's Slack, Microsoft Teams and Mattermost messages. Its rules
+     * are matched - its channels opened, its "Monitor Created" posted - once
+     * its owners and labels are in, so a rule that asks who owns it or how
+     * it is labelled matches it (#11188): the owners picked on its create
+     * form, its label rules' labels and its owner rules' owners, and its
+     * creator, made its owner as the create returns. Every other message
+     * about it - its first status, "Added team Platform to the Monitor as
+     * the owner", its first probe result - waits for "Monitor Created" until
+     * then, on every App server, and follows it in the order it was made
+     * (WorkspaceCreatedMessageFirst): its channels hear of the monitor first,
+     * then of what happened to it. Held since the monitor was written
+     * (DatabaseService.create, before even a creator whose role creates only
+     * what they own is made its owner, #11352): this chain takes the hold
+     * over here, and lets it go below.
+     */
+    await WorkspaceCreatedMessageFirst.hold({ monitorId: createdItem.id });
+
+    // Execute operations sequentially with error handling (owners and labels first)
     Promise.resolve()
       .then(async () => {
         try {
-          return await this.handleWorkspaceOperationsAsync({
-            projectId: createdItem.projectId!,
-            monitorId: createdItem.id!,
-            monitorName: createdItem.name!,
-            feedInfoInMarkdown,
-            createdByUserId,
-          });
-        } catch (error) {
-          logger.error(
-            "Workspace operations failed in MonitorService.onCreateSuccess",
-            {
-              projectId: createdItem.projectId?.toString(),
-              monitorId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          logger.error(error as Error);
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        try {
           /*
+           * Its first status, which its feed lists right under "Monitor
+           * Created", ahead of its owners; posted right after it.
+           *
            * The monitor's first status row is part of creating it, as an
            * incident's first state is: OneUptime writes it, for the person
            * who created the monitor (still its creator). Written as them, it
@@ -2449,6 +3886,12 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
         }
       })
       .then(async () => {
+        /*
+         * The owners picked on its create form, before its channels are
+         * opened and "Monitor Created" is posted: its rules match on them,
+         * and the channels' setup invites them. Their "owner added" messages
+         * wait for "Monitor Created".
+         */
         try {
           if (
             onCreate.createBy.miscDataProps &&
@@ -2483,7 +3926,9 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
         /*
          * Apply label rules first so rule-added labels are persisted before
          * owner rules run. Owner rules re-fetch labels from the DB, so this
-         * lets owner rules key on rule-added labels.
+         * lets owner rules key on rule-added labels - and before its
+         * channels are opened, so its notification rules match on them, and
+         * "Monitor Created" lists them.
          */
         try {
           await MonitorLabelRuleEngineService.applyRulesToMonitor(createdItem);
@@ -2515,6 +3960,60 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
           return Promise.resolve();
         }
         return Promise.resolve();
+      })
+      .then(async () => {
+        /*
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in. Its creator, made its
+         * owner as the create returns, and the owners the code that made it
+         * adds are waited for a moment, in a project with a rule that asks
+         * who owns a monitor (WorkspaceRuleOwnersOnCreate). Never throws.
+         */
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.Monitor,
+          recordId: createdItem.id!,
+        });
+      })
+      .then(async () => {
+        /*
+         * Its channels, "Monitor Created" - filed when its feed starts, and
+         * naming the labels its label rules attached - and who could not be
+         * added to the channels.
+         */
+        try {
+          return await this.handleWorkspaceOperationsAsync({
+            projectId: createdItem.projectId!,
+            monitorId: createdItem.id!,
+            monitorName: createdItem.name!,
+            feedInfoInMarkdown:
+              await this.getMonitorCreatedMarkdown(createdItem),
+            createdByUserId,
+            postedAt: feedStartsAt,
+          });
+        } catch (error) {
+          logger.error(
+            "Workspace operations failed in MonitorService.onCreateSuccess",
+            {
+              projectId: createdItem.projectId?.toString(),
+              monitorId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+          logger.error(error as Error);
+          return Promise.resolve();
+        }
+      })
+      .then(async () => {
+        /*
+         * Then what waited for "Monitor Created", in the order it was made:
+         * its first status, the owners added above, and anything else
+         * posted about the monitor meanwhile, on any App server - its first
+         * probe result, say. Never throws.
+         */
+        await WorkspaceCreatedMessageFirst.postHeld({
+          monitorId: createdItem.id!,
+        });
       })
       .then(async () => {
         /*
@@ -2614,11 +4113,81 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
             monitorId: createdItem.id?.toString(),
           } as LogAttributes,
         );
+
+        /*
+         * Maybe of "Monitor Created" too: what waited for it goes out now,
+         * rather than once its hold runs out. Never throws.
+         */
+        void WorkspaceCreatedMessageFirst.postHeld({
+          monitorId: createdItem.id!,
+        });
       });
 
     return createdItem;
   }
 
+  /*
+   * What "Monitor Created" says: the monitor's name and description, and
+   * its status, type and labels as they are now - read once its label rules
+   * have attached theirs, so it names those too.
+   */
+  @CaptureSpan()
+  private async getMonitorCreatedMarkdown(createdItem: Model): Promise<string> {
+    const monitor: Model | null = await this.findOneById({
+      id: createdItem.id!,
+      select: {
+        projectId: true,
+        name: true,
+        description: true,
+        monitorType: true,
+        currentMonitorStatus: {
+          name: true,
+        },
+        labels: {
+          name: true,
+        },
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let feedInfoInMarkdown: string = mdText`#### 🌎 Monitor Created: 
+          
+**${createdItem.name?.trim() || "No name provided."}**:
+
+${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description provided.")}
+    
+`.toString();
+
+    if (monitor?.currentMonitorStatus?.name) {
+      feedInfoInMarkdown += mdText`➡️ **Monitor Status**: ${monitor.currentMonitorStatus.name} \n\n`;
+    }
+
+    if (monitor?.monitorType) {
+      feedInfoInMarkdown += mdText`⚙️ **Monitor Type**: ${monitor.monitorType} \n\n`;
+    }
+
+    if (monitor?.labels && monitor.labels.length > 0) {
+      feedInfoInMarkdown += `🏷️ **Labels**:\n`;
+
+      for (const label of monitor.labels) {
+        feedInfoInMarkdown += mdText`- ${label.name}\n`;
+      }
+
+      feedInfoInMarkdown += `\n\n`;
+    }
+
+    return feedInfoInMarkdown;
+  }
+
+  /*
+   * The monitor's channels, its "Monitor Created" entry - posted to them as
+   * the message that announces it, ahead of the messages its create held
+   * back until it (WorkspaceCreatedMessageFirst), and filed at `postedAt`
+   * when given, when its feed starts - and the note under it of who could
+   * not be added to them.
+   */
   @CaptureSpan()
   private async handleWorkspaceOperationsAsync(data: {
     projectId: ObjectID;
@@ -2626,6 +4195,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     monitorName: string;
     feedInfoInMarkdown: string;
     createdByUserId: ObjectID | undefined | null;
+    postedAt?: Date | undefined;
   }): Promise<void> {
     // send message to workspaces - slack, teams, etc.
     const workspaceResult: WorkspaceChannelsCreated | null =
@@ -2655,9 +4225,11 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       displayColor: Green500,
       feedInfoInMarkdown: data.feedInfoInMarkdown,
       userId: data.createdByUserId || undefined,
+      ...(data.postedAt ? { postedAt: data.postedAt } : {}),
       workspaceNotification: {
         appendMessageBlocks: monitorCreateMessageBlocks,
         sendWorkspaceNotification: true,
+        announcesRecord: true,
       },
     });
 
@@ -2683,7 +4255,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
   @CaptureSpan()
   public async findOwners(monitorId: ObjectID): Promise<Array<User>> {
     if (!monitorId) {
-      throw new BadDataException("monitorId is required");
+      throw new BadDataException("No monitor was named.");
     }
 
     const ownerUsers: Array<MonitorOwnerUser> =
@@ -2699,6 +4271,7 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           } as Select<User>,
         },
         props: {
@@ -2781,9 +4354,12 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
      * new resource (OwnerRuleAssignment.createOwner).
      */
     onCreatorsBehalf: boolean = false,
-  ): Promise<void> {
-    // Owners already on the monitor are skipped, not added a second time.
-    await OwnerRuleAssignment.addOwners({
+  ): Promise<OwnersAdded> {
+    /*
+     * Owners already on the monitor are skipped, not added a second time.
+     * Resolves to the owners added, and the ones skipped and why (#9933).
+     */
+    return await OwnerRuleAssignment.addOwners({
       ownerUserService: MonitorOwnerUserService,
       ownerTeamService: MonitorOwnerTeamService,
       resourceIdColumn: "monitorId",
@@ -2849,11 +4425,11 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     selectedProbeIds: Array<ObjectID> | undefined;
   }): Promise<void> {
     if (!data.projectId) {
-      throw new BadDataException("projectId is required");
+      throw new BadDataException("The monitor has no project.");
     }
 
     if (!data.monitorId) {
-      throw new BadDataException("monitorId is required");
+      throw new BadDataException("No monitor was named.");
     }
 
     if (data.selectedProbeIds === undefined) {
@@ -2895,11 +4471,79 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     });
   }
 
+  /*
+   * The probes a monitor being created will run on, as onCreateSuccess
+   * attaches them (addProbesToMonitor): the ones the person picked that the
+   * project may use, else the project's defaults. Read before the monitor
+   * exists, for the device it checks (issue #9677: which of two sites'
+   * 10.0.0.5 a monitor checks depends on where its probes are).
+   */
   @CaptureSpan()
-  public async addDefaultProbesToMonitor(
+  public async getProbeIdsOfNewMonitor(data: {
+    projectId: ObjectID;
+    miscDataProps: JSONObject | undefined;
+  }): Promise<Array<ObjectID>> {
+    const selectedProbeIds: Array<ObjectID> | undefined =
+      this.getSelectedProbeIdsFromMiscDataProps(data.miscDataProps);
+
+    const probes: Array<Probe> =
+      selectedProbeIds === undefined
+        ? await this.getDefaultProbesForNewMonitor(data.projectId)
+        : await ProbeService.getProbesAttachableToProject({
+            probeIds: selectedProbeIds,
+            projectId: data.projectId,
+          });
+
+    return probes
+      .map((probe: Probe): ObjectID | null => {
+        return probe.id;
+      })
+      .filter((probeId: ObjectID | null): probeId is ObjectID => {
+        return Boolean(probeId);
+      });
+  }
+
+  // The probes a monitor runs on now, enabled or not: where its checks look.
+  @CaptureSpan()
+  public async getProbeIdsOfMonitor(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID | null | undefined;
+  }): Promise<Array<ObjectID>> {
+    if (!data.monitorId) {
+      return [];
+    }
+
+    const monitorProbes: Array<MonitorProbe> = await MonitorProbeService.findBy(
+      {
+        query: {
+          projectId: data.projectId,
+          monitorId: data.monitorId,
+        },
+        select: { probeId: true },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: { isRoot: true },
+      },
+    );
+
+    return monitorProbes
+      .map((monitorProbe: MonitorProbe): ObjectID | undefined => {
+        return monitorProbe.probeId;
+      })
+      .filter((probeId: ObjectID | undefined): probeId is ObjectID => {
+        return Boolean(probeId);
+      });
+  }
+
+  /*
+   * The probes a new monitor gets when nobody picked any: the global probes
+   * that switch themselves on for new monitors (unless the project opted
+   * out of them), and the project's own that do.
+   */
+  @CaptureSpan()
+  public async getDefaultProbesForNewMonitor(
     projectId: ObjectID,
-    monitorId: ObjectID,
-  ): Promise<void> {
+  ): Promise<Array<Probe>> {
     // Fetch project to see if global probes should be added automatically.
     const project: Project | null = await ProjectService.findOneById({
       id: projectId,
@@ -2950,13 +4594,27 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       },
     });
 
+    return [...globalProbes, ...projectProbes];
+  }
+
+  @CaptureSpan()
+  public async addDefaultProbesToMonitor(
+    projectId: ObjectID,
+    monitorId: ObjectID,
+  ): Promise<void> {
     await this.createMonitorProbes({
       projectId: projectId,
       monitorId: monitorId,
-      probes: [...globalProbes, ...projectProbes],
+      probes: await this.getDefaultProbesForNewMonitor(projectId),
     });
   }
 
+  /*
+   * The probes a NEW monitor is created with (addProbesToMonitor): its tie
+   * to a network device was worked out from them already, so their creates
+   * do not work it out again. Probes added to a monitor that exists go
+   * through MonitorProbeService.create, which does.
+   */
   @CaptureSpan()
   public async createMonitorProbes(data: {
     projectId: ObjectID;
@@ -2980,6 +4638,13 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       createPromises.push(
         MonitorProbeService.create({
           data: monitorProbe,
+          /*
+           * Its monitor's tie was worked out from all of these probes
+           * (getProbeIdsOfNewMonitor): none asks again (issue #9904).
+           */
+          miscDataProps: {
+            [MonitorProbeServiceClass.CREATED_WITH_ITS_MONITOR]: true,
+          },
           props: {
             isRoot: true,
           },
@@ -3524,6 +5189,247 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
   }
 
   /*
+   * Chunk size for keyset-paginated set-based refreshProbeStatus batches
+   * (#11746). Keeps each UPDATE "Monitor" statement bounded while paginating
+   * cleanly past LIMIT_PER_PROJECT (10,000) to 1M+ monitors attached to a
+   * probe.
+   */
+  public static readonly REFRESH_PROBE_STATUS_BATCH_SIZE: number = 5000;
+
+  private getRawQueryRunner():
+    | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+    | null {
+    try {
+      const repo: Repository<Model> = this.getRepository();
+      if (repo?.manager && typeof repo.manager.query === "function") {
+        return repo.manager.query.bind(repo.manager);
+      }
+    } catch {
+      // Database not connected (e.g., unit tests stubbing MonitorProbeService.findBy).
+    }
+
+    return null;
+  }
+
+  /*
+   * Set-based SQL implementation of refreshProbeStatus (#11746):
+   *   1. Keyset-paginates ALL distinct monitorIds attached to `probeId` from
+   *      "MonitorProbe" in chunks of REFRESH_PROBE_STATUS_BATCH_SIZE (5,000),
+   *      eliminating the old LIMIT_PER_PROJECT (10,000) truncation bug.
+   *   2. For each chunk, executes ONE set-based UPDATE "Monitor" statement
+   *      re-deriving `isNoProbeEnabledOnThisMonitor` and
+   *      `isAllProbesDisconnectedFromThisMonitor` via EXISTS subqueries and
+   *      RETURNING only the rows whose boolean actually changed.
+   *   3. Invalidates MonitorEvaluationConfigCache for changed monitors.
+   *
+   * Matches syncMonitorProbeFlags semantics 1:1 (including probeable monitor
+   * types, quiet clear of isAllProbesDisconnectedFromThisMonitor when no
+   * enabled probes remain, and IsBillingEnabled ignoring global probes).
+   */
+  private async syncProbeMonitorsSetBased(data: {
+    probeId: ObjectID;
+    queryRunner: (sql: string, params?: Array<unknown>) => Promise<unknown>;
+  }): Promise<{
+    hasAnyMonitor: boolean;
+    monitorIdsUsingProbe: Set<string>;
+    allChanges: Array<MonitorProbeFlagChanges>;
+  }> {
+    const probableMonitorTypes: Array<string> = Object.values(
+      MonitorType,
+    ).filter((monitorType: MonitorType): boolean => {
+      return MonitorTypeHelper.isProbableMonitor(monitorType);
+    });
+
+    const monitorIdsUsingProbe: Set<string> = new Set<string>();
+    const allChanges: Array<MonitorProbeFlagChanges> = [];
+    let hasAnyMonitor: boolean = false;
+    let cursorMonitorId: string | null = null;
+    const batchSize: number = Service.REFRESH_PROBE_STATUS_BATCH_SIZE;
+
+    for (;;) {
+      const attachedRows: Array<{
+        monitorId: string;
+        isEnabled: boolean;
+      }> = (await data.queryRunner(
+        `SELECT mp."monitorId" AS "monitorId",
+                bool_or(COALESCE(mp."isEnabled", false)) AS "isEnabled"
+         FROM "MonitorProbe" mp
+         WHERE mp."probeId" = $1::uuid
+           AND mp."deletedAt" IS NULL
+           AND mp."monitorId" IS NOT NULL
+           AND ($2::uuid IS NULL OR mp."monitorId" > $2::uuid)
+         GROUP BY mp."monitorId"
+         ORDER BY mp."monitorId" ASC
+         LIMIT $3`,
+        [data.probeId.toString(), cursorMonitorId, batchSize],
+      )) as Array<{ monitorId: string; isEnabled: boolean }>;
+
+      if (!attachedRows || attachedRows.length === 0) {
+        break;
+      }
+
+      hasAnyMonitor = true;
+
+      const batchMonitorIds: Array<string> = [];
+      for (const row of attachedRows) {
+        if (!row.monitorId) {
+          continue;
+        }
+        batchMonitorIds.push(row.monitorId);
+        if (row.isEnabled) {
+          monitorIdsUsingProbe.add(row.monitorId);
+        }
+      }
+
+      cursorMonitorId = attachedRows[attachedRows.length - 1]!.monitorId;
+
+      if (batchMonitorIds.length > 0 && probableMonitorTypes.length > 0) {
+        const updatedRows: Array<{
+          monitorId: string;
+          oldNoProbe: boolean;
+          newNoProbe: boolean;
+          oldAllDisconnected: boolean;
+          newAllDisconnected: boolean;
+          hasEnabled: boolean;
+          skipGlobalDisconnected: boolean;
+        }> = (await data.queryRunner(
+          `WITH target AS (
+             SELECT m."_id" AS "monitorId",
+                    COALESCE(m."isNoProbeEnabledOnThisMonitor", false) AS "oldNoProbe",
+                    COALESCE(m."isAllProbesDisconnectedFromThisMonitor", false) AS "oldAllDisconnected",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                    ) AS "hasEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      INNER JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND p."isGlobalProbe" = true
+                    ) AS "hasGlobalEnabled",
+                    EXISTS (
+                      SELECT 1
+                      FROM "MonitorProbe" mp
+                      LEFT JOIN "Probe" p
+                        ON p."_id" = mp."probeId"
+                       AND p."deletedAt" IS NULL
+                      WHERE mp."monitorId" = m."_id"
+                        AND mp."deletedAt" IS NULL
+                        AND mp."isEnabled" = true
+                        AND COALESCE(p."connectionStatus", '') <> $4
+                    ) AS "hasNonDisconnectedEnabled"
+             FROM "Monitor" m
+             WHERE m."_id" = ANY($1::uuid[])
+               AND m."deletedAt" IS NULL
+               AND m."monitorType" = ANY($2::text[])
+           ),
+           calc AS (
+             SELECT "monitorId",
+                    "oldNoProbe",
+                    NOT "hasEnabled" AS "newNoProbe",
+                    "oldAllDisconnected",
+                    "hasEnabled",
+                    ($3::boolean AND "hasGlobalEnabled") AS "skipGlobalDisconnected",
+                    CASE
+                      WHEN NOT "hasEnabled" THEN false
+                      WHEN $3::boolean AND "hasGlobalEnabled" THEN "oldAllDisconnected"
+                      ELSE NOT "hasNonDisconnectedEnabled"
+                    END AS "newAllDisconnected"
+             FROM target
+           )
+           UPDATE "Monitor" AS m
+           SET "isNoProbeEnabledOnThisMonitor" = calc."newNoProbe",
+               "isAllProbesDisconnectedFromThisMonitor" = calc."newAllDisconnected",
+               "updatedAt" = CURRENT_TIMESTAMP
+           FROM calc
+           WHERE m."_id" = calc."monitorId"
+             AND (
+               calc."oldNoProbe" IS DISTINCT FROM calc."newNoProbe"
+               OR calc."oldAllDisconnected" IS DISTINCT FROM calc."newAllDisconnected"
+             )
+           RETURNING m."_id" AS "monitorId",
+                     calc."oldNoProbe" AS "oldNoProbe",
+                     calc."newNoProbe" AS "newNoProbe",
+                     calc."oldAllDisconnected" AS "oldAllDisconnected",
+                     calc."newAllDisconnected" AS "newAllDisconnected",
+                     calc."hasEnabled" AS "hasEnabled",
+                     calc."skipGlobalDisconnected" AS "skipGlobalDisconnected"`,
+          [
+            batchMonitorIds,
+            probableMonitorTypes,
+            Boolean(IsBillingEnabled),
+            ProbeConnectionStatus.Disconnected,
+          ],
+        )) as Array<{
+          monitorId: string;
+          oldNoProbe: boolean;
+          newNoProbe: boolean;
+          oldAllDisconnected: boolean;
+          newAllDisconnected: boolean;
+          hasEnabled: boolean;
+          skipGlobalDisconnected: boolean;
+        }>;
+
+        const changedMonitorIds: Array<ObjectID> = [];
+
+        for (const row of updatedRows || []) {
+          const monitorId: ObjectID = new ObjectID(row.monitorId);
+          changedMonitorIds.push(monitorId);
+
+          const changes: MonitorProbeFlagChanges = {
+            monitorId: monitorId,
+          };
+
+          if (Boolean(row.oldNoProbe) !== Boolean(row.newNoProbe)) {
+            changes.isNoProbeEnabledOnThisMonitor = Boolean(row.newNoProbe);
+          }
+
+          if (
+            Boolean(row.hasEnabled) &&
+            !row.skipGlobalDisconnected &&
+            Boolean(row.oldAllDisconnected) !== Boolean(row.newAllDisconnected)
+          ) {
+            changes.isAllProbesDisconnectedFromThisMonitor = Boolean(
+              row.newAllDisconnected,
+            );
+          }
+
+          if (
+            changes.isNoProbeEnabledOnThisMonitor !== undefined ||
+            changes.isAllProbesDisconnectedFromThisMonitor !== undefined
+          ) {
+            allChanges.push(changes);
+          }
+        }
+
+        if (changedMonitorIds.length > 0) {
+          await MonitorEvaluationConfigCache.invalidateMonitors(
+            changedMonitorIds,
+          );
+        }
+      }
+
+      if (attachedRows.length < batchSize) {
+        break;
+      }
+    }
+
+    return {
+      hasAnyMonitor: hasAnyMonitor,
+      monitorIdsUsingProbe: monitorIdsUsingProbe,
+      allChanges: allChanges,
+    };
+  }
+
+  /*
    * A probe connected or disconnected: re-derive the flags of every monitor
    * it checks, then announce the monitors it took down (or brought back) in
    * ONE message per person per project, instead of one message per monitor.
@@ -3537,115 +5443,139 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
    */
   @CaptureSpan()
   public async refreshProbeStatus(probeId: ObjectID): Promise<void> {
-    // get all the monitors for this probe.
+    const queryRunner:
+      | ((sql: string, params?: Array<unknown>) => Promise<unknown>)
+      | null = this.getRawQueryRunner();
 
-    const monitorProbes: Array<MonitorProbe> = await MonitorProbeService.findBy(
-      {
-        query: {
-          probeId: probeId,
-        },
+    let monitorIdsUsingProbe: Set<string>;
+    let allChanges: Array<MonitorProbeFlagChanges>;
+    let probe: Probe | null = null;
+
+    if (queryRunner) {
+      const setBasedResult: {
+        hasAnyMonitor: boolean;
+        monitorIdsUsingProbe: Set<string>;
+        allChanges: Array<MonitorProbeFlagChanges>;
+      } = await this.syncProbeMonitorsSetBased({
+        probeId: probeId,
+        queryRunner: queryRunner,
+      });
+
+      if (!setBasedResult.hasAnyMonitor) {
+        return;
+      }
+
+      monitorIdsUsingProbe = setBasedResult.monitorIdsUsingProbe;
+      allChanges = setBasedResult.allChanges;
+
+      if (allChanges.length === 0) {
+        return;
+      }
+
+      probe = await ProbeService.findOneById({
+        id: probeId,
         select: {
           _id: true,
-          monitorId: true,
-          isEnabled: true,
+          name: true,
+          connectionStatus: true,
         },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
         props: {
           isRoot: true,
         },
-      },
-    );
+      });
+    } else {
+      // Fallback when DB repository is unavailable (unit tests stubbing MonitorProbeService.findBy).
+      const monitorProbes: Array<MonitorProbe> =
+        await MonitorProbeService.findBy({
+          query: {
+            probeId: probeId,
+          },
+          select: {
+            _id: true,
+            monitorId: true,
+            isEnabled: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
 
-    if (monitorProbes.length === 0) {
-      return;
-    }
-
-    const probe: Probe | null = await ProbeService.findOneById({
-      id: probeId,
-      select: {
-        _id: true,
-        name: true,
-        connectionStatus: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    /*
-     * Each monitor appears at most once for a given probeId (composite
-     * unique on MonitorProbe); dedupe anyway so a monitor can never be
-     * listed, or announced, twice.
-     */
-    const monitorIds: Array<ObjectID> = [];
-    const seenMonitorIds: Set<string> = new Set();
-
-    /*
-     * Monitors that actually use this probe. A monitor whose row for it is
-     * disabled is still synced (its flag may be stale), but whatever moved
-     * its flag, it was not this probe.
-     */
-    const monitorIdsUsingProbe: Set<string> = new Set();
-
-    for (const monitorProbe of monitorProbes) {
-      if (!monitorProbe.monitorId) {
-        continue;
+      if (monitorProbes.length === 0) {
+        return;
       }
 
-      const key: string = monitorProbe.monitorId.toString();
+      probe = await ProbeService.findOneById({
+        id: probeId,
+        select: {
+          _id: true,
+          name: true,
+          connectionStatus: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
 
-      if (monitorProbe.isEnabled) {
-        monitorIdsUsingProbe.add(key);
+      const monitorIds: Array<ObjectID> = [];
+      const seenMonitorIds: Set<string> = new Set();
+      monitorIdsUsingProbe = new Set();
+
+      for (const monitorProbe of monitorProbes) {
+        if (!monitorProbe.monitorId) {
+          continue;
+        }
+
+        const key: string = monitorProbe.monitorId.toString();
+
+        if (monitorProbe.isEnabled) {
+          monitorIdsUsingProbe.add(key);
+        }
+
+        if (seenMonitorIds.has(key)) {
+          continue;
+        }
+
+        seenMonitorIds.add(key);
+        monitorIds.push(monitorProbe.monitorId);
       }
 
-      if (seenMonitorIds.has(key)) {
-        continue;
-      }
+      allChanges = [];
 
-      seenMonitorIds.add(key);
-      monitorIds.push(monitorProbe.monitorId);
-    }
-
-    /*
-     * Concurrent syncs operate on disjoint monitors and are safe in
-     * parallel, but run in bounded batches (see PROBE_FAN_OUT_CONCURRENCY).
-     * One monitor failing is logged and does not stop the others.
-     */
-    const allChanges: Array<MonitorProbeFlagChanges> = [];
-
-    for (
-      let i: number = 0;
-      i < monitorIds.length;
-      i += PROBE_FAN_OUT_CONCURRENCY
-    ) {
-      const batch: Array<ObjectID> = monitorIds.slice(
-        i,
-        i + PROBE_FAN_OUT_CONCURRENCY,
-      );
-
-      const batchChanges: Array<MonitorProbeFlagChanges | null> =
-        await Promise.all(
-          batch.map(
-            async (
-              monitorId: ObjectID,
-            ): Promise<MonitorProbeFlagChanges | null> => {
-              try {
-                return await this.syncMonitorProbeFlags(monitorId);
-              } catch (err) {
-                logger.error(
-                  `Error refreshing probe flags of monitor ${monitorId.toString()} after probe ${probeId.toString()} changed status`,
-                );
-                logger.error(err);
-                return null;
-              }
-            },
-          ),
+      for (
+        let i: number = 0;
+        i < monitorIds.length;
+        i += PROBE_FAN_OUT_CONCURRENCY
+      ) {
+        const batch: Array<ObjectID> = monitorIds.slice(
+          i,
+          i + PROBE_FAN_OUT_CONCURRENCY,
         );
 
-      for (const changes of batchChanges) {
-        if (changes) {
-          allChanges.push(changes);
+        const batchChanges: Array<MonitorProbeFlagChanges | null> =
+          await Promise.all(
+            batch.map(
+              async (
+                monitorId: ObjectID,
+              ): Promise<MonitorProbeFlagChanges | null> => {
+                try {
+                  return await this.syncMonitorProbeFlags(monitorId);
+                } catch (err) {
+                  logger.error(
+                    `Error refreshing probe flags of monitor ${monitorId.toString()} after probe ${probeId.toString()} changed status`,
+                  );
+                  logger.error(err);
+                  return null;
+                }
+              },
+            ),
+          );
+
+        for (const changes of batchChanges) {
+          if (changes) {
+            allChanges.push(changes);
+          }
         }
       }
     }
@@ -3992,11 +5922,19 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       statusTimeline.monitorId = monitorId;
       statusTimeline.monitorStatusId = monitorStatusId;
       statusTimeline.projectId = projectId;
-      statusTimeline.isOwnerNotified = !notifyOwners;
 
-      if (statusChangeLog) {
-        statusTimeline.statusChangeLog = statusChangeLog;
-      }
+      /*
+       * Whether the owners are told, and the evidence of the change, are
+       * OneUptime's to give, also when the row is written as the person
+       * whose incident changed the status (createStatusTimelineWithRetry):
+       * nobody may create either column, so the values are marked as
+       * OneUptime's on the row (ServerSetColumns).
+       */
+      ServerSetColumns.set(statusTimeline, {
+        isOwnerNotified: !notifyOwners,
+        statusChangeLog: statusChangeLog || undefined,
+      });
+
       if (rootCause) {
         statusTimeline.rootCause = rootCause;
       }

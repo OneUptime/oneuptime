@@ -1,7 +1,21 @@
 import PageMap from "../../Utils/PageMap";
+import {
+  LOG_ADDRESSES_SCRUBBED,
+  SCRUB_RULE_MASKS_THEM,
+  SCRUB_RULE_REDACTS_THEM,
+  TRACE_ADDRESSES_SCRUBBED,
+} from "../SecurityEvents/HiddenClientAddressCopy";
+import { HIDDEN_ADDRESS_RULES_PAGES } from "../SecurityEvents/HiddenClientAddressModel";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import {
+  ScrubbedAddressKind,
+  ScrubbedAddressSignal,
+  SecurityAddressScrubRule,
+  getScrubbedKindOfAction,
+  readSecurityAddressScrubRules,
+} from "Common/Utils/SecurityEvent/ScrubbedAddress";
 import {
   TURN_ON_RECOMMENDED_ACTIONS,
   TURN_ON_RECOMMENDED_PARTS,
@@ -13,6 +27,16 @@ import {
   TurnOnRecommendedResult,
 } from "Common/Types/SecurityEvent/TurnOnRecommended";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  RefusedTelemetry,
+  readRefusedTelemetryList,
+} from "Common/Utils/SecurityEvent/RefusedTelemetry";
+import { DetectionRuleLibraryEntry } from "Common/Types/SecurityEvent/DetectionRuleLibrary";
+import {
+  SecurityRuleAddedByOneUptime,
+  readRecommendedRulesNotAdded,
+  readRulesAddedByOneUptime,
+} from "Common/Utils/SecurityEvent/RecommendedDetectionRules";
 
 /*
  * How Security is set up in a project, as the Overview draws it: the
@@ -38,6 +62,29 @@ export interface SecuritySetupStatus {
   openCases: number;
   enabledPlaybooks: number;
   destinations: number;
+  /*
+   * The scrub rules that keep Security Events from naming the address an
+   * attack came from, of the logs and the traces it reads (#10397). Absent
+   * when there are none.
+   */
+  addressScrubRules?: Array<SecurityAddressScrubRule> | undefined;
+  /*
+   * What an ingestion budget or rate refused of the logs and traces it
+   * reads (#10431), each stretch that goes on or ended lately. Absent when
+   * nothing was.
+   */
+  refusedTelemetry?: Array<RefusedTelemetry> | undefined;
+  /*
+   * The recommended rules the project has no rule of yet (#11037), in the
+   * library's order: the Overview names each, with what it catches and
+   * Turn On. Absent when there are none, or the server could not tell.
+   */
+  recommendedRulesNotAdded?: Array<DetectionRuleLibraryEntry> | undefined;
+  /*
+   * The recommended rules OneUptime added itself, on upgrade, this last
+   * month, still on (#11037). Absent when there are none.
+   */
+  rulesAddedByOneUptime?: Array<SecurityRuleAddedByOneUptime> | undefined;
 }
 
 export type { TurnOnRecommendedProblem, TurnOnRecommendedResult };
@@ -72,7 +119,23 @@ function readText(value: JSONValue | undefined): string | null {
 export function parseSecuritySetupStatus(
   body: JSONObject,
 ): SecuritySetupStatus {
+  const addressScrubRules: Array<SecurityAddressScrubRule> =
+    readSecurityAddressScrubRules(body["addressScrubRules"]);
+  const refusedTelemetry: Array<RefusedTelemetry> = readRefusedTelemetryList(
+    body["refusedTelemetry"],
+  );
+  const recommendedRulesNotAdded: Array<DetectionRuleLibraryEntry> =
+    readRecommendedRulesNotAdded(body["recommendedRulesNotAdded"]);
+  const rulesAddedByOneUptime: Array<SecurityRuleAddedByOneUptime> =
+    readRulesAddedByOneUptime(body["rulesAddedByOneUptime"]);
+
   return {
+    ...(addressScrubRules.length > 0 ? { addressScrubRules } : {}),
+    ...(refusedTelemetry.length > 0 ? { refusedTelemetry } : {}),
+    ...(recommendedRulesNotAdded.length > 0
+      ? { recommendedRulesNotAdded }
+      : {}),
+    ...(rulesAddedByOneUptime.length > 0 ? { rulesAddedByOneUptime } : {}),
     connections: readNumber(body["connections"]),
     logsSourceEnabled: body["logsSourceEnabled"] === true,
     telemetrySourcesEnabled: readNumber(body["telemetrySourcesEnabled"]),
@@ -565,6 +628,58 @@ export function getSecurityPipelineStages(
       needsAttention: false,
     },
   ];
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * Scrub rules that hide attackers' addresses (#10397)
+ * ---------------------------------------------------------------------------
+ */
+
+// One line of the Overview's card: which kind of telemetry, which rule, and where it is changed.
+export interface SecurityAddressScrubItem {
+  signal: ScrubbedAddressSignal;
+  // The rule Hash Instead switches (#10396).
+  ruleId: string;
+  // What it means for Security Events, a translation key.
+  sentence: string;
+  // Which rule does it, a template with {{rule}}, and the rule's name as it was saved.
+  ruleSentence: string;
+  ruleName: string;
+  // The logs' or the traces' Scrub Rules, where the rule is.
+  rulesPage: PageMap;
+}
+
+/*
+ * What Security Events' setup says of the scrub rules that keep it from
+ * naming the address an attack came from: one line for the logs it reads,
+ * one for the traces, each with the rule that redacts or masks the
+ * addresses there, and Hash Instead (#10396) - the switch every such rule
+ * gets where it is.
+ */
+export function getSecurityAddressScrubItems(
+  status: SecuritySetupStatus,
+): Array<SecurityAddressScrubItem> {
+  const items: Array<SecurityAddressScrubItem> = [];
+
+  for (const rule of status.addressScrubRules || []) {
+    items.push({
+      signal: rule.signal,
+      ruleId: rule.ruleId,
+      sentence:
+        rule.signal === "trace"
+          ? TRACE_ADDRESSES_SCRUBBED
+          : LOG_ADDRESSES_SCRUBBED,
+      ruleSentence:
+        getScrubbedKindOfAction(rule.scrubAction) === ScrubbedAddressKind.Masked
+          ? SCRUB_RULE_MASKS_THEM
+          : SCRUB_RULE_REDACTS_THEM,
+      ruleName: rule.ruleName,
+      rulesPage: HIDDEN_ADDRESS_RULES_PAGES[rule.signal],
+    });
+  }
+
+  return items;
 }
 
 // How many sources feed Security: each connection, your logs, and each kind of your other OneUptime data.

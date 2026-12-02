@@ -1,10 +1,12 @@
 import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
+import ProjectService from "../../../Server/Services/ProjectService";
 import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import WorkspaceNotificationLogService from "../../../Server/Services/WorkspaceNotificationLogService";
 import UserOnCallLogTimelineService from "../../../Server/Services/UserOnCallLogTimelineService";
 import SlackUtil from "../../../Server/Utils/Workspace/Slack/Slack";
 import MicrosoftTeamsUtil from "../../../Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "../../../Server/Utils/Workspace/Mattermost/Mattermost";
+import { WorkspaceDirectMessageLocation } from "../../../Server/Utils/Workspace/WorkspaceBase";
 import logger from "../../../Server/Utils/Logger";
 import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -17,6 +19,11 @@ import {
   WorkspacePayloadMarkdown,
 } from "../../../Types/Workspace/WorkspaceMessagePayload";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
+import { ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE } from "../../../Server/Utils/OnCall/OnCallNotificationStatus";
+import { ON_CALL_PAGE_PASSED_ON_DELIVERY_MESSAGE } from "../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import OnCallTimelineRows, {
+  StoredOnCallNotification,
+} from "../TestingUtils/OnCallTimelineRows";
 import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
 
 /*
@@ -39,7 +46,11 @@ import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
  *      row is flipped to Sent on success and Error (with the send error's own
  *      message) on failure — mirroring what the Notification FeatureSet does
  *      for SMS/Call/Telegram, because the on-call timeline is the one surface
- *      a responder and an operator both read.
+ *      a responder and an operator both read. Flipped only while it still
+ *      says Sending, at the version read (OnCallNotificationStatus): the
+ *      person may have acknowledged or escalated the page meanwhile, from
+ *      another of its messages, and that answer stays (issue #7082). The
+ *      row is held in memory (OnCallTimelineRows).
  *
  *   4. FAILURE ISOLATION. A failed WORKSPACE LOG write must never turn a
  *      delivered page into a reported failure, and a failed send must still be
@@ -85,6 +96,11 @@ describe("WorkspaceUserNotificationService.sendDirectMessageToUser", () => {
   let mattermostSend: jest.SpyInstance;
   let createLog: jest.SpyInstance;
   let updateTimeline: jest.SpyInstance;
+  let timeline: OnCallTimelineRows;
+
+  function timelineRow(): StoredOnCallNotification {
+    return timeline.get(TIMELINE_ID)!;
+  }
 
   beforeEach(() => {
     jest.spyOn(logger, "error").mockImplementation((): void => {
@@ -111,9 +127,14 @@ describe("WorkspaceUserNotificationService.sendDirectMessageToUser", () => {
       .spyOn(WorkspaceNotificationLogService, "createWorkspaceLog")
       .mockResolvedValue({} as never);
 
-    updateTimeline = jest
-      .spyOn(UserOnCallLogTimelineService, "updateOneById")
-      .mockResolvedValue(undefined as never);
+    // The page's timeline row, as written when the page went out.
+    timeline = new OnCallTimelineRows();
+    timeline.add(TIMELINE_ID, UserNotificationStatus.Sending, {
+      statusMessage: "Sending Slack direct message.",
+    });
+    timeline.standIn(UserOnCallLogTimelineService);
+    updateTimeline =
+      UserOnCallLogTimelineService.updateOneBy as unknown as jest.SpyInstance;
   });
 
   afterEach(() => {
@@ -430,19 +451,125 @@ describe("WorkspaceUserNotificationService.sendDirectMessageToUser", () => {
       });
 
       expect(updateTimeline).toHaveBeenCalledTimes(1);
-      const arg: {
-        id: ObjectID;
-        data: { status: UserNotificationStatus; statusMessage: string };
-        props: { isRoot: boolean };
-      } = updateTimeline.mock.calls[0][0] as {
-        id: ObjectID;
-        data: { status: UserNotificationStatus; statusMessage: string };
-        props: { isRoot: boolean };
-      };
-      expect(arg.id.toString()).toBe(TIMELINE_ID.toString());
-      expect(arg.data.status).toBe(UserNotificationStatus.Sent);
-      expect(arg.data.statusMessage).toBe("Message sent on Slack.");
-      expect(arg.props.isRoot).toBe(true);
+      expect(updateTimeline).toHaveBeenCalledWith({
+        query: {
+          _id: TIMELINE_ID.toString(),
+          status: UserNotificationStatus.Sending,
+          version: 1,
+        },
+        data: {
+          status: UserNotificationStatus.Sent,
+          statusMessage: "Message sent on Slack.",
+        },
+        props: { isRoot: true },
+      });
+      expect(timelineRow()).toMatchObject({
+        status: UserNotificationStatus.Sent,
+        statusMessage: "Message sent on Slack.",
+      });
+    });
+
+    test.each([
+      [
+        UserNotificationStatus.Acknowledged,
+        ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+      ],
+      [
+        UserNotificationStatus.PassedOn,
+        ON_CALL_PAGE_PASSED_ON_DELIVERY_MESSAGE,
+      ],
+    ])(
+      "answered meanwhile from another of the page's messages (%s): the answer stays, sent or not",
+      async (status: UserNotificationStatus, statusMessage: string) => {
+        timelineRow().status = status;
+        timelineRow().statusMessage = statusMessage;
+
+        await WorkspaceUserNotificationService.sendDirectMessageToUser({
+          projectId: PROJECT_ID,
+          workspaceType: WorkspaceType.Slack,
+          workspaceUserId: SLACK_USER_ID,
+          messageBlocks: markdownBlocks(),
+          userOnCallLogTimelineId: TIMELINE_ID,
+        });
+
+        slackSend.mockRejectedValue(new Error("channel_not_found") as never);
+
+        await expect(
+          WorkspaceUserNotificationService.sendDirectMessageToUser({
+            projectId: PROJECT_ID,
+            workspaceType: WorkspaceType.Slack,
+            workspaceUserId: SLACK_USER_ID,
+            messageBlocks: markdownBlocks(),
+            userOnCallLogTimelineId: TIMELINE_ID,
+          }),
+        ).rejects.toThrow("channel_not_found");
+
+        expect(timelineRow()).toMatchObject({
+          status: status,
+          statusMessage: statusMessage,
+        });
+        expect(timeline.writes).toEqual([]);
+      },
+    );
+
+    test("acknowledged while the message was on its way: Sent is not written over it", async () => {
+      // Teams takes its time; the person acknowledges from the email meanwhile.
+      teamsSend.mockImplementation((async (): Promise<void> => {
+        timelineRow().status = UserNotificationStatus.Acknowledged;
+        timelineRow().statusMessage = ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE;
+        timelineRow().version++;
+      }) as never);
+
+      await WorkspaceUserNotificationService.sendDirectMessageToUser({
+        projectId: PROJECT_ID,
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        workspaceUserId: TEAMS_USER_ID,
+        messageBlocks: markdownBlocks(),
+        userOnCallLogTimelineId: TIMELINE_ID,
+      });
+
+      expect(timelineRow()).toMatchObject({
+        status: UserNotificationStatus.Acknowledged,
+        statusMessage: ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+      });
+      expect(timeline.writes).toEqual([]);
+    });
+
+    test("acknowledged between the timeline's read and its write: the acknowledgement stays", async () => {
+      timeline.whenRead((row: StoredOnCallNotification) => {
+        row.status = UserNotificationStatus.Acknowledged;
+        row.statusMessage = ON_CALL_NOTIFICATION_ACKNOWLEDGED_MESSAGE;
+      });
+
+      await WorkspaceUserNotificationService.sendDirectMessageToUser({
+        projectId: PROJECT_ID,
+        workspaceType: WorkspaceType.Mattermost,
+        workspaceUserId: MATTERMOST_USER_ID,
+        messageBlocks: markdownBlocks(),
+        userOnCallLogTimelineId: TIMELINE_ID,
+      });
+
+      expect(timelineRow().status).toBe(UserNotificationStatus.Acknowledged);
+      expect(timeline.writes).toEqual([]);
+    });
+
+    test("an error with no words of its own still says what failed", async () => {
+      slackSend.mockRejectedValue(new Error("") as never);
+
+      await expect(
+        WorkspaceUserNotificationService.sendDirectMessageToUser({
+          projectId: PROJECT_ID,
+          workspaceType: WorkspaceType.Slack,
+          workspaceUserId: SLACK_USER_ID,
+          messageBlocks: markdownBlocks(),
+          userOnCallLogTimelineId: TIMELINE_ID,
+        }),
+      ).rejects.toThrow();
+
+      expect(timelineRow()).toMatchObject({
+        status: UserNotificationStatus.Error,
+        statusMessage: "Failed to send Slack direct message.",
+      });
     });
 
     test("a failed send flips the timeline row to Error carrying the send error's own message", async () => {
@@ -651,5 +778,214 @@ describe("WorkspaceUserNotificationService.sendDirectMessageToUser", () => {
       expect(slackSend).not.toHaveBeenCalled();
       expect(teamsSend).not.toHaveBeenCalled();
     });
+  });
+});
+
+/*
+ * WHERE A DIRECT MESSAGE LANDED (#6317). Once a message is sent, whoever
+ * sent it can be told where it is - the direct message, the id the chat
+ * gave it, Teams' service, the workspace the project's connection sent it
+ * through - to keep it, and edit it later: a public note's approval
+ * message is replaced once the note is decided. Keeping it never fails, or
+ * changes, the send.
+ */
+describe("WorkspaceUserNotificationService.sendDirectMessageToUser - where the message landed", () => {
+  const SLACK_LANDED: { channelId: string; messageId: string } = {
+    channelId: "D0DIRECT",
+    messageId: "1760000000.000100",
+  };
+  const TEAMS_LANDED: {
+    channelId: string;
+    messageId: string;
+    serviceUrl: string;
+  } = {
+    channelId: "a:1personal-chat-the-bot-opened",
+    messageId: "1:activity-1",
+    serviceUrl: "https://smba.trafficmanager.net/teams/",
+  };
+  const MATTERMOST_LANDED: { channelId: string; messageId: string } = {
+    channelId: "d".repeat(26),
+    messageId: "p".repeat(26),
+  };
+
+  let createLog: jest.SpyInstance;
+  let updateTimeline: jest.SpyInstance;
+  let errorLog: jest.SpyInstance;
+
+  function connected(workspaceProjectId: string | undefined): void {
+    jest
+      .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuth")
+      .mockResolvedValue({
+        id: PROJECT_ID,
+        authToken: BOT_TOKEN,
+        workspaceProjectId: workspaceProjectId,
+      } as unknown as WorkspaceProjectAuthToken as never);
+  }
+
+  beforeEach(() => {
+    errorLog = jest.spyOn(logger, "error").mockImplementation((): void => {
+      return undefined;
+    });
+    // The project may send (BlockedProjectNotifications.getSilencedReason).
+    jest.spyOn(ProjectService, "isProjectBlocked").mockResolvedValue(false);
+    connected("T0TEAM");
+    jest
+      .spyOn(SlackUtil, "sendDirectMessageToUser")
+      .mockResolvedValue(SLACK_LANDED as never);
+    jest
+      .spyOn(MicrosoftTeamsUtil, "sendDirectMessageToUserAsBot")
+      .mockResolvedValue(TEAMS_LANDED as never);
+    jest
+      .spyOn(MattermostUtil, "sendDirectMessageToUser")
+      .mockResolvedValue(MATTERMOST_LANDED as never);
+    createLog = jest
+      .spyOn(WorkspaceNotificationLogService, "createWorkspaceLog")
+      .mockResolvedValue({} as never);
+    const timeline: OnCallTimelineRows = new OnCallTimelineRows();
+    timeline.add(TIMELINE_ID, UserNotificationStatus.Sending);
+    timeline.standIn(UserOnCallLogTimelineService);
+    updateTimeline =
+      UserOnCallLogTimelineService.updateOneBy as unknown as jest.SpyInstance;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    [WorkspaceType.Slack, SLACK_USER_ID, "T0TEAM", SLACK_LANDED],
+    [WorkspaceType.MicrosoftTeams, TEAMS_USER_ID, "tenant-xyz", TEAMS_LANDED],
+    [
+      WorkspaceType.Mattermost,
+      MATTERMOST_USER_ID,
+      "t".repeat(26),
+      MATTERMOST_LANDED,
+    ],
+  ] as Array<[WorkspaceType, string, string, WorkspaceDirectMessageLocation]>)(
+    "%s: told once, with where it landed and the workspace it was sent through",
+    async (
+      workspaceType: WorkspaceType,
+      workspaceUserId: string,
+      workspaceProjectId: string,
+      landed: WorkspaceDirectMessageLocation,
+    ) => {
+      connected(workspaceProjectId);
+      const onSent: jest.Mock = jest.fn(async (): Promise<void> => {
+        return undefined;
+      });
+
+      await WorkspaceUserNotificationService.sendDirectMessageToUser({
+        projectId: PROJECT_ID,
+        workspaceType: workspaceType,
+        workspaceUserId: workspaceUserId,
+        messageBlocks: markdownBlocks(),
+        onSent: onSent as never,
+      });
+
+      expect(onSent).toHaveBeenCalledTimes(1);
+      expect(onSent.mock.calls[0]![0]).toEqual({
+        ...landed,
+        workspaceType: workspaceType,
+        workspaceProjectId: workspaceProjectId,
+      });
+    },
+  );
+
+  test("a send that failed tells nobody, and its error is thrown as before", async () => {
+    jest
+      .spyOn(SlackUtil, "sendDirectMessageToUser")
+      .mockRejectedValue(new Error("channel_not_found") as never);
+    const onSent: jest.Mock = jest.fn();
+
+    await expect(
+      WorkspaceUserNotificationService.sendDirectMessageToUser({
+        projectId: PROJECT_ID,
+        workspaceType: WorkspaceType.Slack,
+        workspaceUserId: SLACK_USER_ID,
+        messageBlocks: markdownBlocks(),
+        onSent: onSent as never,
+      }),
+    ).rejects.toThrow("channel_not_found");
+
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  test("a chat that did not say where the message landed tells nobody", async () => {
+    jest
+      .spyOn(SlackUtil, "sendDirectMessageToUser")
+      .mockResolvedValue(null as never);
+    const onSent: jest.Mock = jest.fn();
+
+    await WorkspaceUserNotificationService.sendDirectMessageToUser({
+      projectId: PROJECT_ID,
+      workspaceType: WorkspaceType.Slack,
+      workspaceUserId: SLACK_USER_ID,
+      messageBlocks: markdownBlocks(),
+      onSent: onSent as never,
+    });
+
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  test("a connection that names no workspace tells nobody: the message could not be held to its workspace", async () => {
+    connected(undefined);
+    const onSent: jest.Mock = jest.fn();
+
+    await WorkspaceUserNotificationService.sendDirectMessageToUser({
+      projectId: PROJECT_ID,
+      workspaceType: WorkspaceType.Slack,
+      workspaceUserId: SLACK_USER_ID,
+      messageBlocks: markdownBlocks(),
+      onSent: onSent as never,
+    });
+
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
+  test("a failure to keep it is logged, and the send stands: logged as sent, its timeline row Sent, nothing thrown", async () => {
+    const onSent: jest.Mock = jest.fn(async (): Promise<void> => {
+      throw new Error("The table is not there.");
+    });
+
+    await WorkspaceUserNotificationService.sendDirectMessageToUser({
+      projectId: PROJECT_ID,
+      workspaceType: WorkspaceType.Slack,
+      workspaceUserId: SLACK_USER_ID,
+      messageBlocks: markdownBlocks(),
+      userOnCallLogTimelineId: TIMELINE_ID,
+      onSent: onSent as never,
+    });
+
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(
+      (createLog.mock.calls[0]![0] as { status: WorkspaceNotificationStatus })
+        .status,
+    ).toBe(WorkspaceNotificationStatus.Success);
+    expect(
+      (
+        updateTimeline.mock.calls[0]![0] as {
+          data: { status: UserNotificationStatus };
+        }
+      ).data.status,
+    ).toBe(UserNotificationStatus.Sent);
+    expect(
+      errorLog.mock.calls.some((call: Array<unknown>): boolean => {
+        return String(call[0]).includes(
+          "OneUptime could not keep where it landed",
+        );
+      }),
+    ).toBe(true);
+  });
+
+  test("without anybody to tell, a send is as it always was", async () => {
+    await WorkspaceUserNotificationService.sendDirectMessageToUser({
+      projectId: PROJECT_ID,
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      workspaceUserId: TEAMS_USER_ID,
+      messageBlocks: markdownBlocks(),
+    });
+
+    expect(createLog).toHaveBeenCalledTimes(1);
+    expect(errorLog).not.toHaveBeenCalled();
   });
 });

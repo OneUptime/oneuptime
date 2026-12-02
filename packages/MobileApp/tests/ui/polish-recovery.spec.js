@@ -1,5 +1,5 @@
 const { test, expect } = require("@playwright/test");
-const { installFixtures } = require("./fixtures");
+const { installFixtures, INBOX_TAB_NAME } = require("./fixtures");
 
 async function capture(page, name, testInfo) {
   await page.evaluate(() => document.fonts.ready);
@@ -21,7 +21,7 @@ for (const category of ["incidents", "alerts"]) {
       return route.fallback();
     });
     await page.goto("/");
-    await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+    await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
     await page.getByTestId(`inbox-category-${category}`).click();
     await expect(page.getByText(`Could not load ${resource} states. Retry to see which ${category} are active or resolved.`)).toBeVisible();
     await expect(page.getByRole("heading", { name: "Active", exact: true })).toHaveCount(0);
@@ -65,7 +65,7 @@ test("list totals include matching records beyond the first rendered batch", asy
     status: 200, contentType: "application/json", body: JSON.stringify({ data: incidents, count: 25 }),
   }));
   await page.goto("/");
-  await page.getByRole("tab", { name: "Inbox", exact: true }).click();
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
   await expect(page.getByText("25 results", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Active", exact: true }).locator("..")).toContainText("25");
   await page.getByPlaceholder("Search title or ID").fill("Database incident 24");

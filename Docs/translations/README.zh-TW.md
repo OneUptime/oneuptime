@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime 是一個開源的可觀測性平台。它檢查你的網站、API 和
 你可以使用 [OneUptime Cloud](https://oneuptime.com)，也可以在自己的伺服器上執行它。
 
 <p align="center">
-  <img alt="事件期間的 OneUptime：事件的時間軸、待命人員、狀態頁面和 OneUptime AI 的調查" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="事件期間的 OneUptime：需要關注的項目、OneUptime AI 找到的根本原因，以及它開啟的包含修正的拉取請求" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## 它能做什麼
@@ -47,19 +47,25 @@ OneUptime 是一個開源的可觀測性平台。它檢查你的網站、API 和
 - **[API、CLI 和 Terraform](https://oneuptime.com/docs/zh-TW/api-reference/api-reference)**：從你的指令碼和 CI 自動化 OneUptime，並以程式碼管理監測器、狀態頁面和待命。
 - **[MCP 伺服器](https://oneuptime.com/docs/zh-TW/ai/mcp-server)** (`https://oneuptime.com/mcp`)：連接 Claude、Cursor、搭配 GitHub Copilot 的 VS Code 或任何其他 Model Context Protocol（MCP）用戶端，然後請它調查事件、查詢日誌和追蹤、確認警示或設定監測器。
 
+逐步指南會帶你從頭到尾完成一項工作，無論是在 OneUptime Cloud 上還是在你自己的伺服器上：[在網站或 API 停擺時收到通知](https://oneuptime.com/docs/zh-TW/guides/website-down)、[透過電話、簡訊或推播接收呼叫](https://oneuptime.com/docs/zh-TW/guides/paging)和[發布狀態頁面](https://oneuptime.com/docs/zh-TW/guides/status-page)。
+
 其餘內容都在[文件](https://oneuptime.com/docs/zh-TW/introduction/getting-started)中。
 
 ## 開始使用
 
 ### OneUptime Cloud
 
-[註冊](https://oneuptime.com/accounts/register)並建立一個專案。免費方案不需要信用卡。
+[註冊](https://oneuptime.com/accounts/register)並建立一個專案。建立專案不需要信用卡。在 Free 方案中，檢查網站需要新增付款方式。
 
 ### 用 Docker Compose 自行託管
 
-你需要一台記憶體至少 8 GB 的 Linux 伺服器，並裝有 Docker、Docker Compose、Git 和 Node.js。
+你需要一台記憶體至少 8 GB 的 Linux 伺服器。在全新的 Ubuntu、Debian 或以 RHEL 為基礎的伺服器上，一個指令就能裝好缺少的 Docker、Git 和 Node.js，詢問大家將使用的位址，並啟動 OneUptime：
 
-在第 3 步之前，把 `config.env` 中的 `HOST` 設為大家連到 OneUptime 時使用的網域名稱或 IP 位址，不要加上 `http://`。只有在自己的電腦上試用 OneUptime 時才保留 `localhost`。
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+也可以一步步來，先裝好 Docker、Docker Compose、Git 和 Node.js。在第 3 步中，把 `<your-address>` 換成大家連到 OneUptime 時使用的網域名稱或 IP 位址，不要加上 `http://`：這就是 `config.env` 中的 `HOST`。只有在自己的電腦上試用 OneUptime 時才保留 `localhost`。
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start` 會先檢查伺服器，為 `config.env` 中的每個密鑰產生各自的隨機值，然後啟動 OneUptime。當 `npm start` 輸出 **OneUptime is up!** 後，開啟 `http://localhost` 或伺服器的位址並註冊。第一個帳號會成為這個執行個體的管理員。
 
-[Docker Compose 指南](https://oneuptime.com/docs/zh-TW/installation/docker-compose)介紹了伺服器規格、HTTPS、備份和更新。
+接著依照[自架部署指南](https://oneuptime.com/docs/zh-TW/installation/self-hosting-guide)完成 HTTPS、電子郵件和簡訊設定，直到 OneUptime 能向你傳送告警。[Docker Compose 指南](https://oneuptime.com/docs/zh-TW/installation/docker-compose)介紹了伺服器規格、備份和更新。
 
 ### 用 Helm 部署到 Kubernetes
 

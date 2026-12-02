@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
@@ -9,6 +10,7 @@ import ResourceRecordDetailsCard from "../../../Components/TelemetryResource/Res
 import AgentVersion from "../../../Components/AgentVersion/AgentVersion";
 import { AgentKind } from "../../../Components/AgentVersion/AgentKind";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import Link from "Common/UI/Components/Link/Link";
 import Card from "Common/UI/Components/Card/Card";
 import PageMap from "../../../Utils/PageMap";
@@ -31,12 +33,14 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import OneUptimeDate from "Common/Types/Date";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IconProp from "Common/Types/Icon/IconProp";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import Metric from "Common/Models/AnalyticsModels/Metric";
@@ -58,6 +62,7 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
@@ -75,10 +80,10 @@ import {
   RESOURCE_HERO_TOP_ROW_CLASS_NAME,
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
-import {
-  getResourceConnectionLabel,
-  getResourceHealthLabel,
-} from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import { getResourceConnectionLabel } from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import ResourceHealthPill, {
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
 import TelemetryTimeRangePicker from "Common/UI/Components/TelemetryViewer/components/TelemetryTimeRangePicker";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
@@ -87,6 +92,10 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import {
+  formatReaderFigure,
+  getDateDisplayLanguage,
+} from "Common/Types/DateLanguage";
 import {
   computeCounterRate,
   makeSeriesKeyFromAttributes,
@@ -105,17 +114,27 @@ import {
 import {
   PROXMOX_STORAGE_NEAR_FULL_PERCENT,
   ProxmoxPartKind,
+  ProxmoxProblem,
   getProxmoxAttentionItems,
   getProxmoxClusterHealth,
+  getProxmoxProblemItems,
   isProxmoxTemplate,
 } from "../Utils/ProxmoxHealth";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
 import {
   ProxmoxGuestSummary,
   summarizeProxmoxGuests,
 } from "../Utils/ProxmoxPartFacts";
 import {
+  ProxmoxClusterConnection,
+  getProxmoxClusterConnection,
+} from "../Utils/ProxmoxClusterConnection";
+import {
   ResourceAttentionItem,
   ResourceHealth,
+  getResourceAttentionTone,
 } from "../../../Components/ResourcePart/ResourceAttention";
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
 import ProxmoxNodesCard from "../../../Components/Proxmox/ProxmoxNodesCard";
@@ -127,7 +146,86 @@ import useResizableColumns, {
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  toLabelTerm,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatCompactDuration,
+  formatCompactDurationAgo,
+} from "../../../Utils/Milliseconds";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import EmptyValue, {
+  EMPTY_VALUE_MARK,
+} from "Common/UI/Components/Detail/EmptyValue";
+
+// What a Degraded or Unhealthy cluster's pill opens (ResourceHealthPill).
+export const PROXMOX_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this cluster is Degraded"),
+  unhealthyTitle: translationKey("Why this cluster is Unhealthy"),
+};
+
+/*
+ * What "8/10 guests running" and the Guests tile open while a guest that
+ * should run does not (#9729): which, and why - stopped though it starts
+ * on boot, or HA gave up on it - with its node and what holds it.
+ */
+export const PROXMOX_GUESTS_STOPPED: PluralTemplate = {
+  one: "{{count}} should be running",
+  other: "{{count}} should be running",
+};
+export const PROXMOX_GUESTS_STOPPED_TITLE: PluralTemplate = {
+  one: "{{count}} guest should be running",
+  other: "{{count}} guests should be running",
+};
+export const PROXMOX_GUESTS_HINT: string = translationKey(
+  "Show which guests and why",
+);
+export const PROXMOX_GUESTS_STOPPED_DESCRIPTION: string = translationKey(
+  "Guests that start on boot, or that HA keeps running, and are not running. A guest someone stopped and left off is not one.",
+);
+export const PROXMOX_NO_GUEST_STOPPED: string = translationKey(
+  "Every guest that should be running is running now.",
+);
+
+/*
+ * The pill after the guests count, or none while every guest that should
+ * run does: red while HA has given up on one, amber while they are only
+ * stopped.
+ */
+export function getProxmoxGuestsStoppedPill(data: {
+  testId: string;
+  items: Array<ResourceAttentionItem>;
+  translator: Translator;
+}): ResourceAttentionPillProps | undefined {
+  if (data.items.length === 0) {
+    return undefined;
+  }
+  return {
+    testId: data.testId,
+    label: data.translator.translatePlural(
+      PROXMOX_GUESTS_STOPPED,
+      data.items.length,
+    ),
+    tone: getResourceAttentionTone(data.items),
+    hint: PROXMOX_GUESTS_HINT,
+    dialog: {
+      title: data.translator.translatePlural(
+        PROXMOX_GUESTS_STOPPED_TITLE,
+        data.items.length,
+      ),
+      description: PROXMOX_GUESTS_STOPPED_DESCRIPTION,
+      items: data.items,
+      emptyMessage: PROXMOX_NO_GUEST_STOPPED,
+      // Every row is a guest.
+      showKind: false,
+    },
+  };
+}
 
 interface GoldenStats {
   cpuPercent: number | null;
@@ -195,7 +293,7 @@ const formatPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${value.toFixed(1)}%`;
 };
@@ -1140,6 +1238,7 @@ const ProxmoxClusterOverview: FunctionComponent<
           description: true,
           otelCollectorStatus: true,
           lastSeenAt: true,
+          agentLastSeenAt: true,
           pveVersion: true,
           agentVersion: true,
           nodeCount: true,
@@ -1236,7 +1335,7 @@ const ProxmoxClusterOverview: FunctionComponent<
   };
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1329,17 +1428,94 @@ const ProxmoxClusterOverview: FunctionComponent<
     ((cluster?.otelCollectorStatus as string) || "").toLowerCase(),
   );
 
-  const navigateToGuest: (externalId: string) => void = (
+  /*
+   * The parts each count of what is wrong is about - nodes offline, HA
+   * resources in error or fence - with why, while the agent reports: a
+   * disconnected cluster's last inventory is no longer the truth (#9594).
+   */
+  const problemItemsOf: (
+    problem: ProxmoxProblem,
+  ) => Array<ResourceAttentionItem> = (
+    problem: ProxmoxProblem,
+  ): Array<ResourceAttentionItem> => {
+    return inventory && isClusterConnected
+      ? getProxmoxProblemItems({
+          rows: inventory.rows,
+          problem: problem,
+          routeFor: getPartRoute,
+          now: OneUptimeDate.getCurrentDate(),
+          staleMs: METRIC_STALE_MS,
+          translator: translator,
+        })
+      : [];
+  };
+
+  const nodesOfflineItems: Array<ResourceAttentionItem> = problemItemsOf({
+    kind: "nodesOffline",
+  });
+  // The cluster's own row while it is not quorate: the reason it is red.
+  const quorumItems: Array<ResourceAttentionItem> =
+    isQuorate === false && isClusterConnected
+      ? attentionItems.filter((item: ResourceAttentionItem): boolean => {
+          return item.key === "cluster";
+        })
+      : [];
+
+  /*
+   * Nodes offline, and the cluster that lost quorum: what the hero's nodes
+   * count and the Node Availability tile open. "1 node offline", or "Not
+   * quorate" while every node is up.
+   */
+  const nodesProblem: ResourceAttentionPillProps | undefined = (():
+    | ResourceAttentionPillProps
+    | undefined => {
+    const items: Array<ResourceAttentionItem> = [
+      ...quorumItems,
+      ...nodesOfflineItems,
+    ];
+    if (items.length === 0) {
+      return undefined;
+    }
+    const words: string =
+      nodesOfflineItems.length > 0
+        ? translator.translatePlural(
+            { one: "{{count}} node offline", other: "{{count}} nodes offline" },
+            nodesOfflineItems.length,
+          )
+        : translator.translateText("Not quorate") || "Not quorate";
+    return {
+      testId: "proxmox-nodes-offline",
+      label: words,
+      tone: "danger",
+      hint: "Show which nodes and why",
+      dialog: {
+        title: words,
+        items: items,
+        emptyMessage: "Every node is online now.",
+        // A list of nodes only names no kind on each.
+        showKind: quorumItems.length > 0,
+      },
+    };
+  })();
+
+  /*
+   * Guests that should be running and are not: what the hero's guests count
+   * and the Guests tile open (#9729), while the agent reports.
+   */
+  const guestsStoppedItems: Array<ResourceAttentionItem> = problemItemsOf({
+    kind: "guestsStopped",
+  });
+
+  // A guest's own page: what its name and its tiles link to.
+  const getGuestRoute: (externalId: string) => Route = (
     externalId: string,
-  ): void => {
-    Navigation.navigate(
-      RouteUtil.populateRouteParams(
-        RouteMap[PageMap.PROXMOX_CLUSTER_VIEW_GUEST_DETAIL] as Route,
-        {
-          modelId: modelId,
-          subModelId: routeParamFromExternalId(externalId),
-        },
-      ),
+  ): Route => {
+    return RouteUtil.populateRouteParams(
+      RouteMap[PageMap.PROXMOX_CLUSTER_VIEW_GUEST_DETAIL] as Route,
+      {
+        modelId: modelId,
+        subModelId: routeParamFromExternalId(externalId),
+      },
     );
   };
 
@@ -1364,7 +1540,17 @@ const ProxmoxClusterOverview: FunctionComponent<
   };
 
   const renderHero: () => ReactElement = (): ReactElement => {
-    const status: string = (cluster.otelCollectorStatus as string) || "";
+    /*
+     * Connected while the cluster is read; "Can't read API" while its agent
+     * runs but cannot read the Proxmox VE API; "Waiting for data" before its
+     * first read; Disconnected once nothing arrives (issue #7439). "Last
+     * seen" is the cluster's last read, which the card under the hero dates
+     * the same way.
+     */
+    const connection: ProxmoxClusterConnection = getProxmoxClusterConnection({
+      cluster: cluster,
+      translator: translator,
+    });
     const lastSeenAt: Date | undefined = cluster.lastSeenAt;
     /*
      * One whole sentence either way: an English "never" in a translated
@@ -1376,51 +1562,19 @@ const ProxmoxClusterOverview: FunctionComponent<
         })
       : translator.translateText("Never seen") || "Never seen";
 
-    const isConnected: boolean =
-      status.toLowerCase() === "connected" || status.toLowerCase() === "active";
+    const isConnected: boolean = connection.isConnected;
 
     const displayName: string =
       (cluster.name as string | undefined) || "Untitled Proxmox cluster";
 
-    const connectionBadgeClass: string = isConnected
-      ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-      : "bg-amber-50 text-amber-700 ring-amber-200";
-    const connectionDotClass: string = isConnected
-      ? "bg-emerald-500"
-      : "bg-amber-500";
+    const connectionBadgeClass: string = connection.badgeClassName;
+    const connectionDotClass: string = connection.dotClassName;
     const connectionLabel: string = getResourceConnectionLabel({
       translator: translator,
       isConnected: isConnected,
-      status: status,
+      status: cluster.otelCollectorStatus as string | undefined,
+      connectionState: connection.state,
     });
-
-    /*
-     * Health is derived from the last inventory snapshot, which goes stale
-     * once the collector disconnects. Reporting "Healthy" next to a
-     * "Disconnected" badge is contradictory and misleading, so while the
-     * cluster is not connected the pill says "Health Unknown" (neutral grey),
-     * as a Ceph cluster's and a storage array's do, rather than the
-     * last-known live status.
-     */
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: clusterHealth,
-      isConnected: isConnected,
-    });
-    const healthBadgeClass: string = !isConnected
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !isConnected
-      ? "bg-gray-400"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-500"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
 
     /*
      * The count chips open their list: the Overview's one step to the
@@ -1431,12 +1585,17 @@ const ProxmoxClusterOverview: FunctionComponent<
       label: string;
       route?: Route | undefined;
       testId?: string | undefined;
+      // What is wrong among them, after the chip (#9594).
+      problem?: ResourceAttentionPillProps | undefined;
     }> = [];
     if (nodesTotal > 0) {
       specChips.push({
         icon: IconProp.ServerStack,
         route: nodesRoute,
         testId: "proxmox-hero-nodes",
+        problem: nodesProblem
+          ? { ...nodesProblem, testId: "proxmox-hero-nodes-offline" }
+          : undefined,
         label: translator.translatePlural(
           {
             one: "{{online}}/{{count}} node online",
@@ -1453,6 +1612,11 @@ const ProxmoxClusterOverview: FunctionComponent<
         icon: IconProp.Cube,
         route: guestsRoute,
         testId: "proxmox-hero-guests",
+        problem: getProxmoxGuestsStoppedPill({
+          testId: "proxmox-hero-guests-stopped",
+          items: guestsStoppedItems,
+          translator: translator,
+        }),
         label: inventory
           ? translator.translatePlural(
               {
@@ -1510,6 +1674,7 @@ const ProxmoxClusterOverview: FunctionComponent<
      * recovery, ...) = amber.
      */
     const haChips: Array<{
+      state: string;
       label: string;
       value: number;
       colorClass: string;
@@ -1527,6 +1692,7 @@ const ProxmoxClusterOverview: FunctionComponent<
           colorClass = "bg-gray-50 text-gray-700 ring-gray-200";
         }
         return {
+          state: state,
           label: translator.translateTemplate("HA {{state}}", { state: state }),
           value: count,
           colorClass,
@@ -1592,15 +1758,19 @@ const ProxmoxClusterOverview: FunctionComponent<
                       !inventoryError &&
                       (inventory?.rows.length ?? 0) > 0 && (
                         <span className="inline-flex items-center gap-1">
-                          <span
-                            data-testid="proxmox-hero-health"
-                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                            />
-                            {healthLabel}
-                          </span>
+                          {/*
+                           * Health Unknown in grey while the cluster is not
+                           * connected (its last inventory is stale);
+                           * Degraded or Unhealthy opens why
+                           * (ResourceHealthPill).
+                           */}
+                          <ResourceHealthPill
+                            health={clusterHealth}
+                            isConnected={isConnected}
+                            items={attentionItems}
+                            testId="proxmox-hero-health"
+                            words={PROXMOX_HEALTH_WORDS}
+                          />
                           <InfoTooltip
                             label="Cluster Health"
                             text={PROXMOX_METRIC_DESCRIPTIONS.clusterHealth}
@@ -1611,7 +1781,7 @@ const ProxmoxClusterOverview: FunctionComponent<
                   <ResourceHeroDescription
                     text={cluster.description as string | undefined}
                   />
-                  <div className="mt-1 text-xs text-gray-400">
+                  <div className="mt-1 text-xs text-gray-500">
                     {lastSeenText}
                   </div>
                 </div>
@@ -1633,6 +1803,7 @@ const ProxmoxClusterOverview: FunctionComponent<
                       label: string;
                       route?: Route | undefined;
                       testId?: string | undefined;
+                      problem?: ResourceAttentionPillProps | undefined;
                     },
                     idx: number,
                   ): ReactElement => {
@@ -1647,23 +1818,35 @@ const ProxmoxClusterOverview: FunctionComponent<
                     );
                     if (chip.route) {
                       return (
-                        <Link
-                          key={`spec-${idx}`}
-                          to={chip.route}
-                          dataTestId={chip.testId}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                        >
-                          {content}
-                        </Link>
+                        <React.Fragment key={`spec-${idx}`}>
+                          <Link
+                            to={chip.route}
+                            dataTestId={chip.testId}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          >
+                            {content}
+                          </Link>
+                          {/*
+                           * What is wrong among them: it opens which,
+                           * and why.
+                           */}
+                          {chip.problem ? (
+                            <ResourceAttentionPill {...chip.problem} />
+                          ) : (
+                            <></>
+                          )}
+                        </React.Fragment>
                       );
                     }
                     return (
-                      <span
+                      <Pill
                         key={`spec-${idx}`}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700"
-                      >
-                        {content}
-                      </span>
+                        text={chip.label}
+                        isUserContent={true}
+                        tone={PillTone.Neutral}
+                        icon={chip.icon}
+                        dataTestId={chip.testId}
+                      />
                     );
                   },
                 )}
@@ -1694,19 +1877,62 @@ const ProxmoxClusterOverview: FunctionComponent<
                 {haChips.map(
                   (
                     chip: {
+                      state: string;
                       label: string;
                       value: number;
                       colorClass: string;
                     },
                     idx: number,
                   ): ReactElement => {
+                    // In the reader's digits, as the chips above.
+                    const words: ReactElement = (
+                      <>
+                        <span className="font-semibold">
+                          {translator.formatNumber(chip.value)}
+                        </span>
+                        <span>{chip.label}</span>
+                      </>
+                    );
+                    /*
+                     * HA gave up on a resource, or cut a node off: the
+                     * count opens which, and why (#9594).
+                     */
+                    const items: Array<ResourceAttentionItem> =
+                      chip.state === "error" || chip.state === "fence"
+                        ? problemItemsOf({ kind: "haState", state: chip.state })
+                        : [];
+                    if (items.length > 0) {
+                      return (
+                        <ResourceAttentionPill
+                          key={`ha-${idx}`}
+                          testId="proxmox-hero-ha-problem"
+                          dataAttributes={{ "data-state": chip.state }}
+                          label={words}
+                          tone="danger"
+                          hint="Show why"
+                          dialog={{
+                            title: translator.translatePlural(
+                              {
+                                one: "{{count}} HA resource in {{state}}",
+                                other: "{{count}} HA resources in {{state}}",
+                              },
+                              items.length,
+                              { state: chip.state },
+                            ),
+                            description: PROXMOX_METRIC_DESCRIPTIONS.haStates,
+                            items: items,
+                            emptyMessage:
+                              "No HA resource is in this state now.",
+                          }}
+                        />
+                      );
+                    }
                     return (
                       <span
                         key={`ha-${idx}`}
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${chip.colorClass}`}
                       >
-                        <span className="font-semibold">{chip.value}</span>
-                        {chip.label}
+                        {words}
                       </span>
                     );
                   },
@@ -1784,7 +2010,10 @@ const ProxmoxClusterOverview: FunctionComponent<
           icon={IconProp.Heartbeat}
           iconColor="emerald"
           value={
-            nodeAvailabilityPct === null ? "—" : `${nodesOnline}/${nodesTotal}`
+            nodeAvailabilityPct === null
+              ? undefined
+              : // In the reader's digits, as the hero's chips write them.
+                `${translator.formatNumber(nodesOnline)}/${translator.formatNumber(nodesTotal)}`
           }
           sublabel={nodesSublabel}
           percent={nodeAvailabilityPct}
@@ -1799,6 +2028,8 @@ const ProxmoxClusterOverview: FunctionComponent<
           }
           higherIsBetter={true}
           description={PROXMOX_METRIC_DESCRIPTIONS.nodeAvailability}
+          // Which nodes are offline, and the quorum the cluster lost (#9594).
+          attention={nodesProblem}
         />
         <GoldenMetricTile
           title="CPU"
@@ -1849,19 +2080,27 @@ const ProxmoxClusterOverview: FunctionComponent<
           value={
             inventory && guestsTotal > 0
               ? `${guestsRunning}/${guestsTotal}`
-              : "—"
+              : undefined
           }
           sublabel={
             netTotal === null
               ? tx("running")
               : translator.translateTemplate("running · net {{throughput}}", {
-                  throughput: ValueFormatter.formatValue(netTotal, "By/s"),
+                  throughput: ValueFormatter.formatValue(netTotal, "By/s", {
+                    language: getDateDisplayLanguage(),
+                  }),
                 })
           }
           percent={inventory ? guestsRunningPct : null}
           thresholds={{ warn: 99, danger: 50 }}
           higherIsBetter={true}
           description={PROXMOX_METRIC_DESCRIPTIONS.guestsRunning}
+          // Which guests should be running and are not, and why (#9729).
+          attention={getProxmoxGuestsStoppedPill({
+            testId: "proxmox-tile-guests-stopped",
+            items: guestsStoppedItems,
+            translator: translator,
+          })}
         />
       </div>
     );
@@ -1894,11 +2133,14 @@ const ProxmoxClusterOverview: FunctionComponent<
      */
     const header: ReactElement = (
       <div className="flex items-center justify-between mb-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
-            {translator.translateText(params.title) || params.title}
-          </span>
-          <InfoTooltip label={params.title} text={params.description} />
+        {/* The (i) after the title's last word (#7348, #8044). */}
+        <div className="flex min-w-0">
+          <WordsWithInfoTooltip
+            className="min-w-0 text-xs font-medium text-gray-500 uppercase tracking-wider"
+            text={translator.translateText(params.title) || params.title}
+            label={params.title}
+            description={params.description}
+          />
         </div>
         <div
           className={`flex h-7 w-7 items-center justify-center rounded-md ${colors.bg} ring-1 ring-inset ${colors.ring}`}
@@ -1933,25 +2175,35 @@ const ProxmoxClusterOverview: FunctionComponent<
         min: 0,
         max: 100,
         formatter: (value: number): string => {
-          return `${Math.round(value)}%`;
+          return formatReaderFigure(Math.round(value), {
+            decimals: 0,
+            isPercent: true,
+          });
         },
         precision: YAxisPrecision.NoDecimals,
       },
     };
 
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
         {header}
-        <LineChartElement
-          data={withTranslatedSeriesNames(params.data, translator)}
-          xAxis={xAxis}
-          yAxis={yAxis}
-          curve={ChartCurve.MONOTONE}
-          sync={true}
-          syncid={`proxmox-overview-${modelId.toString()}`}
-          heightInPx={180}
-          showLegend={params.showLegend ?? false}
-        />
+        {/*
+         * At the foot of its card: a row of cards grows to its tallest - a
+         * legend on two lines, in German or on a phone - and the plots and
+         * time axes still line up under the hover line they share (#7125).
+         */}
+        <div className="mt-auto">
+          <LineChartElement
+            data={withTranslatedSeriesNames(params.data, translator)}
+            xAxis={xAxis}
+            yAxis={yAxis}
+            curve={ChartCurve.MONOTONE}
+            sync={true}
+            syncid={`proxmox-overview-${modelId.toString()}`}
+            heightInPx={180}
+            showLegend={params.showLegend ?? false}
+          />
+        </div>
       </div>
     );
   };
@@ -1968,8 +2220,11 @@ const ProxmoxClusterOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -1981,8 +2236,11 @@ const ProxmoxClusterOverview: FunctionComponent<
         min: 0,
         max: "auto",
         precision: YAxisPrecision.NoDecimals,
-        formatter: (value: number): string => {
-          return ValueFormatter.formatValue(value, "By/s");
+        formatter: (value: number, precision?: ValueAxisPrecision): string => {
+          return ValueFormatter.formatValue(value, "By/s", {
+            language: getDateDisplayLanguage(),
+            step: precision?.step,
+          });
         },
       },
     };
@@ -2059,33 +2317,45 @@ const ProxmoxClusterOverview: FunctionComponent<
 
     const nowSeconds: number = Date.now() / 1000;
 
+    // "4.2s", "3m 12s": in the reader's short units and digits (#8455).
     const formatDuration: (seconds: number | null) => string = (
       seconds: number | null,
     ): string => {
       if (seconds === null || !Number.isFinite(seconds) || seconds < 0) {
-        return "—";
+        return EMPTY_VALUE_MARK;
       }
       if (seconds < 60) {
-        return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+        return formatCompactDuration(
+          translator,
+          { seconds },
+          { decimals: seconds < 10 ? 1 : 0 },
+        );
       }
       const minutes: number = Math.floor(seconds / 60);
       const rest: number = Math.round(seconds % 60);
-      return `${minutes}m ${rest}s`;
+      return formatCompactDuration(translator, { minutes, seconds: rest });
     };
 
+    // "5m ago", "3h ago", "2d ago": in the reader's language (#8455).
     const formatAge: (ageSeconds: number) => string = (
       ageSeconds: number,
     ): string => {
       if (ageSeconds < 60) {
-        return "just now";
+        return translator.translateText("just now") || "just now";
       }
       if (ageSeconds < 60 * 60) {
-        return `${Math.floor(ageSeconds / 60)}m ago`;
+        return formatCompactDurationAgo(translator, {
+          minutes: Math.floor(ageSeconds / 60),
+        });
       }
       if (ageSeconds < 24 * 60 * 60) {
-        return `${Math.floor(ageSeconds / (60 * 60))}h ago`;
+        return formatCompactDurationAgo(translator, {
+          hours: Math.floor(ageSeconds / (60 * 60)),
+        });
       }
-      return `${Math.floor(ageSeconds / (24 * 60 * 60))}d ago`;
+      return formatCompactDurationAgo(translator, {
+        days: Math.floor(ageSeconds / (24 * 60 * 60)),
+      });
     };
 
     return (
@@ -2139,7 +2409,7 @@ const ProxmoxClusterOverview: FunctionComponent<
                     : null;
                 const ageClass: string =
                   ageSeconds === null
-                    ? "text-gray-400"
+                    ? "text-gray-500"
                     : ageSeconds > REPLICATION_SYNC_DANGER_SECONDS
                       ? "text-red-700 font-medium"
                       : ageSeconds > REPLICATION_SYNC_WARN_SECONDS
@@ -2159,33 +2429,35 @@ const ProxmoxClusterOverview: FunctionComponent<
                     </td>
                     <td className="px-4 py-2.5 text-sm">
                       {guest ? (
-                        <span
-                          className="cursor-pointer font-medium text-gray-900 hover:text-indigo-700 hover:underline"
-                          onClick={() => {
-                            navigateToGuest(guest.externalId);
-                          }}
+                        <Link
+                          className="rounded font-medium text-gray-900 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          to={getGuestRoute(guest.externalId)}
                         >
                           {guest.name}
-                        </span>
+                        </Link>
                       ) : (
                         <span className="text-gray-500">
-                          {job.guestVmid || "—"}
+                          {job.guestVmid || <TableEmptyValue />}
                         </span>
                       )}
                     </td>
                     <td className="px-4 py-2.5 text-sm text-gray-700">
-                      {job.source || "—"}
-                      <span className="text-gray-400"> → </span>
-                      {job.target || "—"}
+                      <bdi>{job.source || <TableEmptyValue />}</bdi>{" "}
+                      <DirectionArrow className="text-gray-400" />{" "}
+                      <bdi>{job.target || <TableEmptyValue />}</bdi>
                     </td>
                     <td className={`px-4 py-2.5 text-sm ${ageClass}`}>
-                      {ageSeconds === null ? "—" : formatAge(ageSeconds)}
+                      {ageSeconds === null ? (
+                        <TableEmptyValue />
+                      ) : (
+                        formatAge(ageSeconds)
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-sm text-gray-700">
-                      {formatDuration(job.durationSeconds)}
+                      {getValueOrQuietDash(formatDuration(job.durationSeconds))}
                     </td>
                     <td className={`px-4 py-2.5 text-sm ${failedClass}`}>
-                      {failed === null ? "—" : failed}
+                      {failed === null ? <TableEmptyValue /> : failed}
                     </td>
                   </tr>
                 );
@@ -2270,12 +2542,12 @@ const ProxmoxClusterOverview: FunctionComponent<
         title="Ceph Storage"
         description="This Proxmox cluster is linked to a Ceph cluster monitored by OneUptime. Ceph health does not affect the Proxmox health badge — it alerts separately."
       >
-        <div
-          onClick={() => {
-            Navigation.navigate(cephRoute);
-          }}
-          className="group flex cursor-pointer flex-col gap-4 rounded-xl border border-gray-200 p-4 transition-all duration-200 hover:border-indigo-300 hover:shadow-md sm:flex-row sm:items-center"
-        >
+        {/*
+         * The card is not one link: its capacity's (i) is a control of its
+         * own, and a control inside a link is two at once. The cluster's
+         * name is the link (#9222).
+         */}
+        <div className="flex flex-col gap-4 rounded-xl border border-gray-200 p-4 sm:flex-row sm:items-center">
           <div className="flex items-center gap-3 min-w-0 sm:w-1/3">
             <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-slate-100">
               <Icon
@@ -2283,15 +2555,28 @@ const ProxmoxClusterOverview: FunctionComponent<
                 className="h-5 w-5 text-slate-600"
               />
             </div>
-            <div className="min-w-0">
+            <Link
+              to={cephRoute}
+              dataTestId="proxmox-ceph-cluster-link"
+              className="group block min-w-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
               <div className="truncate text-sm font-medium text-gray-900 group-hover:text-indigo-700">
+                {/*
+                 * A cluster with no name is named by what it is, as a
+                 * label: "Ceph cluster" is a noun of sentences too, and
+                 * five languages word it for the middle of one ("clúster
+                 * de Ceph"); here it starts with a capital.
+                 */}
                 {linkedCephCluster.name ||
-                  translator.translateText("Ceph cluster")}
+                  toLabelTerm(
+                    translator.translateText("Ceph cluster") || "Ceph cluster",
+                    translator.language,
+                  )}
               </div>
               <div className="text-xs text-gray-500">
                 {translator.translateText("View Ceph cluster overview →")}
               </div>
-            </div>
+            </Link>
           </div>
           <div className="flex items-center gap-2 sm:w-1/6">
             <span
@@ -2303,17 +2588,20 @@ const ProxmoxClusterOverview: FunctionComponent<
           </div>
           <div className="flex-1">
             <div className="mb-1 flex items-center justify-between text-xs text-gray-500">
-              <span className="inline-flex items-center gap-1">
-                {translator.translateText("Capacity used")}
-                <InfoTooltip
-                  label="Capacity used"
-                  text={PROXMOX_METRIC_DESCRIPTIONS.cephCapacityUsed}
-                />
-              </span>
+              <WordsWithInfoTooltip
+                className="min-w-0"
+                text={
+                  translator.translateText("Capacity used") || "Capacity used"
+                }
+                label="Capacity used"
+                description={PROXMOX_METRIC_DESCRIPTIONS.cephCapacityUsed}
+              />
               <span className="font-medium text-gray-700">
-                {capacityPercent === null
-                  ? "—"
-                  : `${capacityPercent.toFixed(1)}%`}
+                {capacityPercent === null ? (
+                  <EmptyValue isSmall={true} />
+                ) : (
+                  `${capacityPercent.toFixed(1)}%`
+                )}
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-gray-200">
@@ -2341,7 +2629,7 @@ const ProxmoxClusterOverview: FunctionComponent<
   }): ReactElement => {
     if (params.rows.length === 0) {
       return (
-        <p className="text-gray-400 text-sm py-8 text-center">
+        <p className="text-gray-500 text-sm py-8 text-center">
           {translator.translateText("No usage data available.")}
         </p>
       );
@@ -2351,16 +2639,14 @@ const ProxmoxClusterOverview: FunctionComponent<
         {params.rows.map((row: TopGuestRow, index: number) => {
           const pct: number = Math.min(params.percentOf(row), 100);
           return (
-            <div
+            <Link
               key={row.externalId}
-              onClick={() => {
-                navigateToGuest(row.externalId);
-              }}
-              className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors"
+              to={getGuestRoute(row.externalId)}
+              className="group cursor-pointer rounded-lg p-3 hover:bg-gray-50 transition-colors block focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <div className="flex items-center justify-between mb-1.5">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="flex-shrink-0 text-xs font-medium text-gray-400 w-4">
+                  <span className="flex-shrink-0 text-xs font-medium text-gray-500 w-4">
                     {index + 1}.
                   </span>
                   <span className="text-sm font-medium text-gray-900 truncate group-hover:text-indigo-700">
@@ -2390,7 +2676,7 @@ const ProxmoxClusterOverview: FunctionComponent<
                   />
                 </div>
               </div>
-            </div>
+            </Link>
           );
         })}
       </div>
@@ -2404,7 +2690,7 @@ const ProxmoxClusterOverview: FunctionComponent<
         description="The guests using the most CPU and memory right now, each against what it was assigned."
       >
         {isInventoryLoading ? (
-          <ComponentLoader />
+          <TableSkeleton rows={5} columns={3} hasHeader={false} />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-0 lg:divide-x lg:divide-gray-100">
             <div className="p-5">
@@ -2416,15 +2702,15 @@ const ProxmoxClusterOverview: FunctionComponent<
                   />
                 </div>
                 <div>
-                  <div className="flex items-center gap-1">
-                    <h4 className="text-sm font-semibold text-gray-900">
-                      {translator.translateText("CPU Usage")}
-                    </h4>
-                    <InfoTooltip
+                  <h4 className="text-sm font-semibold text-gray-900">
+                    <WordsWithInfoTooltip
+                      text={
+                        translator.translateText("CPU Usage") || "CPU Usage"
+                      }
                       label="CPU Usage"
-                      text={PROXMOX_METRIC_DESCRIPTIONS.topGuestsByCpu}
+                      description={PROXMOX_METRIC_DESCRIPTIONS.topGuestsByCpu}
                     />
-                  </div>
+                  </h4>
                   <p className="text-xs text-gray-500">
                     {translator.translateText("Top 5 guests by CPU")}
                   </p>
@@ -2451,15 +2737,18 @@ const ProxmoxClusterOverview: FunctionComponent<
                   />
                 </div>
                 <div>
-                  <div className="flex items-center gap-1">
-                    <h4 className="text-sm font-semibold text-gray-900">
-                      {translator.translateText("Memory Usage")}
-                    </h4>
-                    <InfoTooltip
+                  <h4 className="text-sm font-semibold text-gray-900">
+                    <WordsWithInfoTooltip
+                      text={
+                        translator.translateText("Memory Usage") ||
+                        "Memory Usage"
+                      }
                       label="Memory Usage"
-                      text={PROXMOX_METRIC_DESCRIPTIONS.topGuestsByMemory}
+                      description={
+                        PROXMOX_METRIC_DESCRIPTIONS.topGuestsByMemory
+                      }
                     />
-                  </div>
+                  </h4>
                   <p className="text-xs text-gray-500">
                     {translator.translateText("Top 5 guests by memory")}
                   </p>
@@ -2507,6 +2796,7 @@ const ProxmoxClusterOverview: FunctionComponent<
       <ResourceConnectionGuideCard
         status={cluster.otelCollectorStatus as string | undefined}
         lastSeenAt={cluster.lastSeenAt}
+        agentLastSeenAt={cluster.agentLastSeenAt}
         guide={getProxmoxClusterConnectionGuide(
           (cluster.name as string | undefined) || "",
           getConfiguredOneUptimeUrl(),
@@ -2568,6 +2858,7 @@ const ProxmoxClusterOverview: FunctionComponent<
           )}
           guestsRoute={guestsRoute}
           now={OneUptimeDate.getCurrentDate()}
+          routeFor={getPartRoute}
         />
       )}
 

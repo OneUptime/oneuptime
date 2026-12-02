@@ -55,7 +55,7 @@ Después [configura Datadog](#configurar-datadog) para que envíe sus alertas a 
 
 ### Qué hace el flujo de trabajo
 
-Tras el disparador **Webhook**, el paso **Check With JavaScript** `read-event-1` lee el `transition` que envía Datadog, e **Incident From Another Tool**, o **Alert From Another Tool** en la plantilla de alertas, hace lo que significa, por la clave de ciclo de la alerta. Datadog guarda esa clave desde que una alerta se dispara hasta que se recupera, y la próxima vez que se dispara la clave es nueva, así que cada vez tiene su propio incidente. El incidente guarda la clave en su campo personalizado `datadogAlertCycleKey`.
+Tras el disparador **Webhook**, el paso **Comprobar con JavaScript** `read-event-1` lee el `transition` que envía Datadog, e **Incidente desde otra herramienta**, o **Alerta desde otra herramienta** en la plantilla de alertas, hace lo que significa, por la clave de ciclo de la alerta. Datadog guarda esa clave desde que una alerta se dispara hasta que se recupera, y la próxima vez que se dispara la clave es nueva, así que cada vez tiene su propio incidente. El incidente guarda la clave en su campo personalizado `datadogAlertCycleKey`.
 
 | Transición | Qué hace el flujo de trabajo |
 | --- | --- |
@@ -82,7 +82,7 @@ Un incidente nuevo avisa a las políticas de guardia que elegiste cuando su moni
 Con gravedades propias, P1, P2 y sin prioridad van a tu más grave, P3 a la del medio, y P4 y P5 a tu menos grave.
 
 - Para asignar una prioridad a una de las tuyas por su nombre, edita `SEVERITY_BY_NAME` en el paso `read-event-1`, como `{ P3: 'Minor Incident' }`.
-- Para avisar también con P3, pon **Compare with** del paso `if-page-1` **If / Else** a `3`.
+- Para avisar también con P3, pon **Comparar con** del paso `if-page-1` **Si / Si no** a `3`.
 
 ## Recibir alertas con un monitor
 
@@ -100,7 +100,7 @@ En el paso **Criterios**, abre el primer criterio, el que marca el monitor como 
 - **Título del incidente**: `{{requestBody.title}}`.
 - **Descripción del incidente**, en **Descripción**: `{{requestBody.body}}` y luego `Datadog: {{requestBody.link}}` en una línea propia.
 - **Gravedad**: la gravedad de incidente que deben tener estas alertas.
-- **Políticas de guardia**, en **De guardia**: las políticas a las que avisar.
+- **Políticas de guardia**, en **Guardia**: las políticas a las que avisar.
 - **Resolver incidente automáticamente**, en **Más campos**: déjalo activado, como viene. Sin él, las recuperaciones se ignoran y los incidentes siguen abiertos.
 
 ### Abrir un incidente por alerta
@@ -200,7 +200,7 @@ curl -X POST "<url>" \
 
 Con la plantilla, se abre un incidente titulado `Datadog: High CPU`, y se avisa a las políticas de guardia que elegiste. Con el monitor, se abre un incidente titulado `[Triggered] High CPU`. Envía la misma solicitud con `transition` en `Recovered` y el incidente se resuelve.
 
-Luego prueba desde Datadog: abre un monitor que mencione el webhook, haz clic en **Test Notifications** y envía su notificación **Alert**. Para ver que llegó, abre **Registros → Ejecuciones** del flujo de trabajo, o la línea de tiempo del monitor de OneUptime.
+Luego prueba desde Datadog: abre un monitor que mencione el webhook, haz clic en **Test Notifications** y envía su notificación **Alert**. Para ver que llegó, abre **Ejecuciones** del flujo de trabajo, o la línea de tiempo del monitor de OneUptime.
 
 ## Solución de problemas
 
@@ -211,7 +211,7 @@ Luego prueba desde Datadog: abre un monitor que mencione el webhook, haz clic en
 :::
 
 :::details El flujo de trabajo se ejecuta, pero no abre nada
-Abre la ejecución en **Registros → Ejecuciones**. La entrada `read-event-1` de sus **Pasos** dice por qué tomó **No**.
+Abre la ejecución en **Ejecuciones**. La entrada `read-event-1` de sus **Pasos** dice por qué tomó **No**.
 
 - `Datadog named no alert cycle key`: añade `"alert_cycle_key": "$ALERT_CYCLE_KEY"` a la carga útil del webhook en Datadog.
 - `Datadog named no transition`: añade `"transition": "$ALERT_TRANSITION"` a la carga útil del webhook en Datadog.
@@ -225,14 +225,14 @@ Abre la ejecución en **Registros → Ejecuciones**. La entrada `read-event-1` d
 
 :::details Los incidentes se abren pero nunca se resuelven
 - El monitor de Datadog también debe notificar al webhook sus recuperaciones. Un mensaje que menciona el webhook solo para las alertas, dentro de una condición, no envía ninguna recuperación.
-- Con la plantilla, abre la ejecución de la recuperación en **Registros → Ejecuciones**: su último paso dice por qué. El `alert_cycle_key` de la recuperación debe ser el de la alerta, así que deja `$ALERT_CYCLE_KEY` tal como está en la carga útil.
+- Con la plantilla, abre la ejecución de la recuperación en **Ejecuciones**: su último paso dice por qué. El `alert_cycle_key` de la recuperación debe ser el de la alerta, así que deja `$ALERT_CYCLE_KEY` tal como está en la carga útil.
 - Con el monitor, el incidente del criterio necesita **Resolver incidente automáticamente**, en **Más campos**.
 - **Valor que significa recuperado** debe ser exactamente `Recovered`. La comparación distingue mayúsculas y minúsculas.
 - El `alert_key` de la recuperación debe ser el de la alerta: deja `$ALERT_ID $ALERT_SCOPE` tal como está en la carga útil.
 :::
 
 :::details Un campo muestra el nombre de una variable, o nada
-Datadog solo rellena las variables que aplican al evento. Envía una notificación de prueba y mira lo que llegó: en la línea de tiempo del monitor, o para un flujo de trabajo en **Registros → Ejecuciones**.
+Datadog solo rellena las variables que aplican al evento. Envía una notificación de prueba y mira lo que llegó: en la línea de tiempo del monitor, o para un flujo de trabajo en **Ejecuciones**.
 :::
 
 :::details Todas las alertas de un monitor se juntan en un incidente

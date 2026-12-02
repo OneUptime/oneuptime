@@ -24,6 +24,7 @@ import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import {
   SecurityPlaybookActionDefinition,
+  SecurityPlaybookActionType,
   actsOnSecurityEntities,
   getSecurityPlaybookAction,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookAction";
@@ -32,6 +33,7 @@ import SecurityPlaybookRunStatus, {
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import {
   SecurityPlaybookStep,
+  StopRunConfig,
   doesStepNeedApproval,
   parseSecurityPlaybookSteps,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookStep";
@@ -46,15 +48,33 @@ import {
 import { evaluateSecurityPlaybookStepCondition } from "../../../Types/SecurityPlaybook/SecurityPlaybookStepCondition";
 import FeedMarkdown, {
   MarkdownText,
+  mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
 import {
+  aiStepRunFailedMarkdown,
+  aiStepRunMarkdown,
   approvalRequestedMarkdown,
+  oneStepRunFailedMarkdown,
+  oneStepRunMarkdown,
   playbookFailedMarkdown,
   playbookFinishedMarkdown,
   playbookInterruptedMarkdown,
   playbookStepMarkdown,
+  playbookStoppedMarkdown,
 } from "../../../Utils/SecurityCase/SecurityCaseMarkdown";
+import { readOneStepRun } from "../../../Types/SecurityPlaybook/SecurityPlaybookOneStepRun";
+import { isOneUptimeAiRun } from "../../../Types/SecurityPlaybook/SecurityPlaybookTrigger";
+import ProductBrandingText from "../ProductBrandingText";
+import SecurityCaseResponseAfterClose from "../AI/Security/Response/SecurityCaseResponseAfterClose";
+import SecurityCaseResponseNudge from "../AI/Security/Response/SecurityCaseResponseNudge";
 import PartialEntity from "../../../Types/Database/PartialEntity";
+import SecurityCaseStepChecks from "../SecurityCase/StepChecks/SecurityCaseStepChecks";
+import WorkspaceSecurityPlaybookApprovalMessages from "../Workspace/WorkspaceSecurityPlaybookApprovalMessages";
+import SecurityCaseAiHold from "../SecurityCase/SecurityCaseAiHold";
+import {
+  SecurityCaseAiHoldOutcome,
+  SecurityCaseAiHoldPageDecision,
+} from "../../../Types/SecurityCase/SecurityCaseAiHold";
 
 export const SECURITY_PLAYBOOK_RUN_JOB: string =
   "SecurityPlaybooks:RunPlaybook";
@@ -88,18 +108,28 @@ export function getStepTitle(step: SecurityPlaybookStep): string {
  * status it writes afterwards is a compare-and-set from Running, so a
  * cancellation is never written over.
  *
- * A step that waits on an earlier step's result (runIf) runs only when that
- * step ended with it, and is skipped before it does anything else - asks
- * for an approval, picks a target - saying which result it waited on
+ * A step that waits on earlier steps' results (runIf) runs only when they
+ * ended with them - all of them, or any one for a step that said any - and
+ * is skipped before it does anything else - asks for an approval, picks a
+ * target - saying which results it waited on
  * (evaluateSecurityPlaybookStepCondition). That is how a playbook branches:
  * contain only what threat intel knows is bad, and leave a task to check
  * the rest.
+ *
+ * A Stop step that runs ends the run there, as done: the steps after it are
+ * skipped, saying where it stopped, and the case is told why when the step
+ * says.
  *
  * A step marked "needs approval" - and every containment step a Security
  * Admin did not let run without it - stops the run in Waiting for Approval
  * before it does anything. Approving it (SecurityPlaybookRunAPI) records the
  * decision on the step and queues the run again, which carries on from that
  * step; rejecting it ends the run.
+ *
+ * A Page On-Call step of a run that started on its own waits while
+ * OneUptime AI responds first to the case (#10353): the run stops in
+ * Waiting for OneUptime AI until the hold ends, then pages - or skips the
+ * page, when the case was resolved with nobody alerted or a person took it.
  *
  * A step that acts on users or hosts picks its targets first, by the target
  * rule (SecurityPlaybookTargets), and keeps them on its result: the approver
@@ -166,6 +196,7 @@ export default class SecurityPlaybookEngine {
         _id: true,
         projectId: true,
         securityCaseId: true,
+        securityPlaybookId: true,
         playbookName: true,
         status: true,
         steps: true,
@@ -174,6 +205,9 @@ export default class SecurityPlaybookEngine {
         threatIntelMatched: true,
         startedAt: true,
         triggeredByUserId: true,
+        securityAutomaticResponsePolicyId: true,
+        trigger: true,
+        createdAt: true,
       },
       props: {
         isRoot: true,
@@ -270,6 +304,19 @@ export default class SecurityPlaybookEngine {
     const projectId: ObjectID = run.projectId;
     const securityCaseId: ObjectID = run.securityCaseId;
     const playbookName: string = run.playbookName || "Playbook";
+    /*
+     * A person's one-step run from a case (#10342) has no playbook: its
+     * timeline says what its step did, not that a playbook started and
+     * finished around it.
+     */
+    /*
+     * A run OneUptime AI started while working the case (#10352): one step,
+     * no playbook, as a person's one-step run - its timeline says what its
+     * step did, as OneUptime AI's.
+     */
+    const isOneUptimeAi: boolean = isOneUptimeAiRun(run);
+    const isOneStepRun: boolean = readOneStepRun(run) !== null || isOneUptimeAi;
+    const aiName: string = `${ProductBrandingText.getProductName()} AI`;
 
     if (!run.startedAt) {
       await SecurityPlaybookRunService.updateColumnsByIdWithoutHooks({
@@ -353,6 +400,89 @@ export default class SecurityPlaybookEngine {
         continue;
       }
 
+      // The run's own step: it ends the run here, as done.
+      if (step.action === SecurityPlaybookActionType.StopRun) {
+        await this.stopRun({
+          runId,
+          projectId,
+          securityCaseId,
+          playbookName,
+          step,
+          index,
+          steps,
+          results,
+          threatIntelMatched,
+        });
+        return;
+      }
+
+      /*
+       * A Page On-Call step while OneUptime AI responds first to the case
+       * (#10353, SecurityCaseAiHold): a run that started on its own waits,
+       * in Waiting for OneUptime AI, until the hold ends - then pages, or
+       * skips the page when the case was resolved with nobody alerted or a
+       * person took it.
+       */
+      if (step.action === SecurityPlaybookActionType.PageOnCall) {
+        const page: {
+          decision: SecurityCaseAiHoldPageDecision;
+          outcome: SecurityCaseAiHoldOutcome | null;
+        } = await SecurityCaseAiHold.getPageDecision({
+          projectId,
+          securityCaseId,
+          run,
+        });
+
+        if (page.decision === SecurityCaseAiHoldPageDecision.Wait) {
+          await this.waitForOneUptimeAi({
+            runId,
+            projectId,
+            securityCaseId,
+            playbookName,
+            stepNumber,
+            stepTitle,
+            index,
+            results,
+            threatIntelMatched,
+          });
+          return;
+        }
+
+        if (page.decision === SecurityCaseAiHoldPageDecision.Skip) {
+          const message: string = SecurityCaseAiHold.getPageSkippedMessage(
+            page.outcome,
+          );
+
+          results[index] = {
+            ...results[index]!,
+            status: SecurityPlaybookStepStatus.Skipped,
+            completedAt: OneUptimeDate.getCurrentDate().toISOString(),
+            message: clampStepResultText(message),
+          };
+
+          await this.saveProgress({
+            runId,
+            results,
+            currentStepIndex: index + 1,
+            threatIntelMatched,
+          });
+
+          await SecurityCaseFeedService.createSecurityCaseFeedItem({
+            projectId,
+            securityCaseId,
+            feedInfoInMarkdown: playbookStepMarkdown({
+              playbookName,
+              stepNumber,
+              stepTitle,
+              summary: mdText`${message}`,
+            }).toString(),
+            eventType: SecurityCaseFeedEventType.PlaybookStep,
+            displayColor: Indigo500,
+          });
+          continue;
+        }
+      }
+
       if (
         actsOnSecurityEntities(definition) &&
         !results[index]!.targets &&
@@ -419,8 +549,47 @@ export default class SecurityPlaybookEngine {
         }
       }
 
+      /*
+       * A block of an address the case's requests reached through a proxy
+       * the project does not vouch for (#11389) - one trusted only because
+       * it is private, which may be a TCP proxy that passed on what the
+       * client wrote - is never made with nobody's approval: unless the
+       * person who picked the address started this run themselves, it
+       * waits for one, and its targets say why.
+       */
+      let waitsForPerson: boolean = false;
+
       if (
-        doesStepNeedApproval(step) &&
+        step.action === SecurityPlaybookActionType.BlockAddress &&
+        results[index]!.targets &&
+        results[index]!.approval?.decision !==
+          SecurityPlaybookApprovalDecision.Approved
+      ) {
+        const marked: Array<SecurityPlaybookTarget> =
+          await SecurityPlaybookTargets.markUnvouchedAddresses({
+            projectId,
+            securityCaseId,
+            targets: results[index]!.targets!,
+          });
+        const isPersonsOwnPick: boolean =
+          isOneStepRun &&
+          !isOneUptimeAi &&
+          !run.securityAutomaticResponsePolicyId &&
+          Boolean(run.triggeredByUserId);
+
+        results[index] = { ...results[index]!, targets: marked };
+        waitsForPerson =
+          !isPersonsOwnPick &&
+          marked.some((target: SecurityPlaybookTarget): boolean => {
+            return (
+              target.state === SecurityPlaybookTargetState.Proposed &&
+              target.unvouchedProxy !== undefined
+            );
+          });
+      }
+
+      if (
+        (doesStepNeedApproval(step) || waitsForPerson) &&
         results[index]!.approval?.decision !==
           SecurityPlaybookApprovalDecision.Approved
       ) {
@@ -516,6 +685,10 @@ export default class SecurityPlaybookEngine {
           securityCase,
           triggeredByUserId: run.triggeredByUserId,
           targets: results[index]!.targets,
+          isOneStepRun,
+          automaticResponsePolicyId:
+            run.securityAutomaticResponsePolicyId || undefined,
+          isOneUptimeAi,
         });
       } catch (error) {
         outcome = {
@@ -552,16 +725,46 @@ export default class SecurityPlaybookEngine {
         threatIntelMatched,
       });
 
+      /*
+       * A step somebody approved: its approval message, in every channel
+       * and direct message it was sent to, says how the step went
+       * (WorkspaceSecurityPlaybookApprovalMessages).
+       */
+      if (results[index]!.approval) {
+        WorkspaceSecurityPlaybookApprovalMessages.refreshInBackground({
+          projectId,
+          runId,
+        });
+      }
+
+      /*
+       * A step that ran may have done one of the case's Response Plan steps
+       * - suspended the account, contained the host - or undone one:
+       * OneUptime checks them at once (#10340). A playbook's steps in a row
+       * are one check.
+       */
+      if (outcome.status !== SecurityPlaybookStepStatus.Skipped) {
+        await SecurityCaseStepChecks.requestCheck({
+          projectId,
+          securityCaseId,
+        });
+      }
+
       if (summaryText && !outcome.hasWrittenOwnFeed) {
         await SecurityCaseFeedService.createSecurityCaseFeedItem({
           projectId,
           securityCaseId,
-          feedInfoInMarkdown: playbookStepMarkdown({
-            playbookName,
-            stepNumber,
-            stepTitle,
-            summary: outcome.summary,
-          }).toString(),
+          feedInfoInMarkdown: (isOneUptimeAi
+            ? aiStepRunMarkdown({ aiName, summary: outcome.summary })
+            : isOneStepRun
+              ? oneStepRunMarkdown({ summary: outcome.summary })
+              : playbookStepMarkdown({
+                  playbookName,
+                  stepNumber,
+                  stepTitle,
+                  summary: outcome.summary,
+                })
+          ).toString(),
           moreInformationInMarkdown: outcome.detailsInMarkdown?.toString(),
           eventType:
             outcome.feedEventType || SecurityCaseFeedEventType.PlaybookStep,
@@ -580,14 +783,19 @@ export default class SecurityPlaybookEngine {
           runId,
           status: SecurityPlaybookRunStatus.Failed,
           errorMessage: `Step ${stepNumber} (${stepTitle}) failed: ${outcome.error || "no reason was given."}`,
+          aiCase: isOneUptimeAi ? { projectId, securityCaseId } : undefined,
           feed: {
             projectId,
             securityCaseId,
-            markdown: playbookFailedMarkdown({
-              playbookName,
-              stepNumber,
-              stepTitle,
-            }),
+            markdown: isOneUptimeAi
+              ? aiStepRunFailedMarkdown({ aiName, stepTitle })
+              : isOneStepRun
+                ? oneStepRunFailedMarkdown({ stepTitle })
+                : playbookFailedMarkdown({
+                    playbookName,
+                    stepNumber,
+                    stepTitle,
+                  }),
             detailsInMarkdown: outcome.error
               ? FeedMarkdown.multilineText(outcome.error)
               : undefined,
@@ -595,6 +803,16 @@ export default class SecurityPlaybookEngine {
         });
         return;
       }
+    }
+
+    // A one-step run's step said what it did: nothing finished around it.
+    if (isOneStepRun) {
+      await this.finishRun({
+        runId,
+        status: SecurityPlaybookRunStatus.Succeeded,
+        aiCase: isOneUptimeAi ? { projectId, securityCaseId } : undefined,
+      });
+      return;
     }
 
     const counts: { succeeded: number; skipped: number; failed: number } = {
@@ -628,6 +846,148 @@ export default class SecurityPlaybookEngine {
   }
 
   /*
+   * A Page On-Call step that waits while OneUptime AI responds first to the
+   * case (#10353): the step says so, and the run waits in Waiting for
+   * OneUptime AI from Running, as one waiting for approval does. The hold's
+   * end queues it again (SecurityCaseAiHold), and it carries on from this
+   * step. A hold that ended between reading it and the run waiting carries
+   * the run on at once.
+   */
+  private static async waitForOneUptimeAi(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    securityCaseId: ObjectID;
+    playbookName: string;
+    stepNumber: number;
+    stepTitle: string;
+    index: number;
+    results: Array<SecurityPlaybookStepResult>;
+    threatIntelMatched: boolean;
+  }): Promise<void> {
+    const { results } = data;
+
+    results[data.index] = {
+      ...results[data.index]!,
+      status: SecurityPlaybookStepStatus.WaitingForOneUptimeAi,
+    };
+
+    await this.saveProgress({
+      runId: data.runId,
+      results,
+      currentStepIndex: data.index,
+      threatIntelMatched: data.threatIntelMatched,
+    });
+
+    const isWaiting: boolean =
+      await SecurityPlaybookRunService.compareAndSetColumnsByIdWithoutHooks({
+        id: data.runId,
+        data: {
+          status: SecurityPlaybookRunStatus.WaitingForOneUptimeAi,
+        },
+        expectedData: {
+          status: SecurityPlaybookRunStatus.Running,
+        },
+      });
+
+    if (!isWaiting) {
+      return;
+    }
+
+    const aiName: string = `${ProductBrandingText.getProductName()} AI`;
+
+    await SecurityCaseFeedService.createSecurityCaseFeedItem({
+      projectId: data.projectId,
+      securityCaseId: data.securityCaseId,
+      feedInfoInMarkdown: playbookStepMarkdown({
+        playbookName: data.playbookName,
+        stepNumber: data.stepNumber,
+        stepTitle: data.stepTitle,
+        summary: mdText`waits while ${aiName} responds first. It pages if people are alerted, and is skipped if nobody has to be.`,
+      }).toString(),
+      eventType: SecurityCaseFeedEventType.PlaybookStep,
+      displayColor: Indigo500,
+    });
+
+    if (
+      !(await SecurityCaseAiHold.isHeld({
+        projectId: data.projectId,
+        securityCaseId: data.securityCaseId,
+      }))
+    ) {
+      await SecurityCaseAiHold.carryOnWaitingRuns({
+        projectId: data.projectId,
+        securityCaseId: data.securityCaseId,
+      });
+    }
+  }
+
+  /*
+   * A Stop step's turn: the step is done, the steps after it are skipped
+   * saying where the run stopped, and the run ends as done - told on the
+   * case with the step's reason, when it gives one.
+   */
+  private static async stopRun(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    securityCaseId: ObjectID;
+    playbookName: string;
+    step: SecurityPlaybookStep;
+    index: number;
+    steps: Array<SecurityPlaybookStep>;
+    results: Array<SecurityPlaybookStepResult>;
+    threatIntelMatched: boolean;
+  }): Promise<void> {
+    const { results } = data;
+    const now: string = OneUptimeDate.getCurrentDate().toISOString();
+    const stepNumber: number = data.index + 1;
+    const reason: string = (
+      (data.step.config as unknown as StopRunConfig).reason || ""
+    ).trim();
+
+    results[data.index] = {
+      ...results[data.index]!,
+      status: SecurityPlaybookStepStatus.Succeeded,
+      startedAt: now,
+      completedAt: now,
+      message: clampStepResultText(reason || undefined),
+    };
+
+    for (
+      let later: number = data.index + 1;
+      later < data.steps.length;
+      later++
+    ) {
+      results[later] = {
+        ...results[later]!,
+        status: SecurityPlaybookStepStatus.Skipped,
+        completedAt: now,
+        message: `Skipped: the run stopped at step ${stepNumber}.`,
+      };
+    }
+
+    await this.saveProgress({
+      runId: data.runId,
+      results,
+      currentStepIndex: data.steps.length,
+      threatIntelMatched: data.threatIntelMatched,
+    });
+
+    await this.finishRun({
+      runId: data.runId,
+      status: SecurityPlaybookRunStatus.Succeeded,
+      feed: {
+        projectId: data.projectId,
+        securityCaseId: data.securityCaseId,
+        markdown: playbookStoppedMarkdown({
+          playbookName: data.playbookName,
+          stepNumber,
+          reason: reason || undefined,
+        }),
+      },
+    });
+  }
+
+  /*
    * Ends a run that is Running: never one a person cancelled in the
    * meantime, which keeps its Cancelled.
    */
@@ -645,6 +1005,8 @@ export default class SecurityPlaybookEngine {
           detailsInMarkdown?: MarkdownText | undefined;
         }
       | undefined;
+    // A run OneUptime AI started while working this case (#10352).
+    aiCase?: { projectId: ObjectID; securityCaseId: ObjectID } | undefined;
   }): Promise<void> {
     const errorMessage: string | undefined = clampStepResultText(
       data.errorMessage || undefined,
@@ -666,6 +1028,19 @@ export default class SecurityPlaybookEngine {
           status: SecurityPlaybookRunStatus.Running,
         },
       });
+
+    /*
+     * One of OneUptime AI's own steps finished (#10352): it looks at the
+     * case again, and reads how the step went. A close of its own ended its
+     * work on the case, so what follows that close - its closing report, and
+     * for a false positive or a benign case the case's blocks lifted and its
+     * rule offered an exception - is carried out here, at once, with no look
+     * (#10847, SecurityCaseResponseAfterClose). Neither throws.
+     */
+    if (finished && data.aiCase) {
+      await SecurityCaseResponseNudge.lookNow(data.aiCase);
+      await SecurityCaseResponseAfterClose.followUp(data.aiCase);
+    }
 
     if (!finished || !data.feed) {
       return;

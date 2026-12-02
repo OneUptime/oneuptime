@@ -177,8 +177,13 @@ export class BillingService extends BaseService {
   public async changeQuantity(
     subscriptionId: string,
     quantity: number,
+    planPriceId: string,
   ): Promise<void> {
-    await this.getProviderOrThrow().changeQuantity(subscriptionId, quantity);
+    await this.getProviderOrThrow().changeQuantity(
+      subscriptionId,
+      quantity,
+      planPriceId,
+    );
   }
 
   @CaptureSpan()
@@ -239,6 +244,8 @@ export class BillingService extends BaseService {
     quantity: number;
     isYearly: boolean;
     endTrialAt?: Date | undefined;
+    // False only for a master admin's move: see BillingProvider.changePlan.
+    requirePaymentMethod?: boolean | undefined;
   }): Promise<{
     subscriptionId: string;
     meteredSubscriptionId: string;

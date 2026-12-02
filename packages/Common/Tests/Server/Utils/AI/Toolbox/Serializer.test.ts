@@ -128,12 +128,119 @@ describe("ToolResultSerializer.redact - credentials", () => {
   });
 });
 
+/*
+ * A secret in a percent-encoded URL (#11031): a redirect's token after an
+ * encoded "=", a password in an encoded query string. Each rule reads the
+ * text with its escapes read too, as Data Security's detectors do, and
+ * hides what it finds on the characters it is written with.
+ */
+describe("ToolResultSerializer.redact - credentials in a percent-encoded URL", () => {
+  // Made-up keys, put together where they are used.
+  const GITHUB_TOKEN: string = [
+    "ghp",
+    "Zx8Kq2Lm9Pw4Rt6Hy3Nc8Vb5Jm1Df7Gs0AeQ",
+  ].join("_");
+  const AWS_KEY: string = ["AKIA", "QH3ZK7MR2XWD5TPL"].join("");
+
+  test("a GitHub token after an encoded = is hidden, the URL around it kept", () => {
+    const text: string = `GET /login?next=https%3A%2F%2Fapp.example.com%2Fcb%3Ftoken%3D${GITHUB_TOKEN}&x=1`;
+
+    expect(redactionOf(text)).toBe(
+      "GET /login?next=https%3A%2F%2Fapp.example.com%2Fcb%3Ftoken%3D[redacted-github-token]&x=1",
+    );
+    expect(countOf(text)).toBe(1);
+  });
+
+  test("a token whose own characters are escaped is hidden whole", () => {
+    const text: string = `state=${GITHUB_TOKEN.replace(/_/g, "%5F")}&y=2`;
+
+    expect(redactionOf(text)).toBe("state=[redacted-github-token]&y=2");
+  });
+
+  test("an AWS key after an encoded = is hidden", () => {
+    expect(redactionOf(`GET /s3?key%3D${AWS_KEY}%26x%3D1`)).toBe(
+      "GET /s3?key%3D[redacted-aws-key]%26x%3D1",
+    );
+  });
+
+  test("a password in an encoded query string loses its value, and keeps its key", () => {
+    const out: string = redactionOf(
+      "GET /r?next=%2Flogin%3Fuser%3Dsvc%26password%3Dhunter2000",
+    );
+
+    expect(out).toBe(
+      "GET /r?next=%2Flogin%3Fuser%3Dsvc%26password%3D[redacted]",
+    );
+  });
+
+  test("a Bearer token in an encoded header is hidden as in one written plainly", () => {
+    const token: string = "abcdefghijklmnopqrstuvwxyz0123456789";
+    const plain: string = redactionOf(`Authorization: Bearer ${token}`);
+    const encoded: string = redactionOf(
+      `h=Authorization%3A%20Bearer%20${token}`,
+    );
+
+    expect(encoded).not.toContain(token);
+    expect(`h=${decodeURIComponent(encoded.slice(2))}`).toBe(`h=${plain}`);
+    // Out of an encoded header too, only the scheme's own word could go.
+    expect(redactionOf(`u=%2Fapi%3Fx%3D1%20Bearer%20${token}`)).toBe(
+      "u=%2Fapi%3Fx%3D1%20Bearer%20[redacted-token]",
+    );
+  });
+
+  test("what the text as written already hid is hidden once", () => {
+    const text: string = `a=${GITHUB_TOKEN} b%3D${GITHUB_TOKEN} password=hunter2000`;
+
+    expect(redactionOf(text)).toBe(
+      "a=[redacted-github-token] b%3D[redacted-github-token] password=[redacted]",
+    );
+    expect(countOf(text)).toBe(3);
+  });
+
+  test("a text of escapes without end is read in time in line with its length", () => {
+    const text: string = `${"%3D%26".repeat(60_000)}${GITHUB_TOKEN}`;
+    const timed: FastestRun<string> = fastestRun({
+      run: (): string => {
+        return redactionOf(text);
+      },
+      limitInMs: 2000,
+    });
+
+    expect(timed.inMs).toBeLessThan(2000);
+    expect(timed.result).toContain("[redacted-github-token]");
+  });
+});
+
 describe("ToolResultSerializer.redact - personal data", () => {
   test("an email address is removed", () => {
     const out: string = redactionOf("user alice@example.com signed in");
 
     expect(out).toContain("[redacted-email]");
     expect(out).not.toContain("alice@example.com");
+  });
+
+  test.each([
+    ["-alice@example.com", "-[redacted-email]"],
+    ["a-b@example.com", "[redacted-email]"],
+    ["_svc+ci@example.co.uk", "[redacted-email]"],
+    ["first.last@sub.example.org", "[redacted-email]"],
+  ])(
+    "an address that starts or holds a sign is still removed: %s",
+    (line: string, expected: string) => {
+      expect(redactionOf(line)).toBe(expected);
+    },
+  );
+
+  /*
+   * A traces search excludes an attribute with "-@": a request SLO's
+   * filter (#8444) reaches the assistant as it was written.
+   */
+  test.each([
+    "-@http.route:/health",
+    "@http.route:/checkout* -@http.route:/health",
+    "-@http.request.method:[GET, HEAD] -@k8s.pod.name:canary*",
+  ])("a search's excluded attribute is not an address: %s", (line: string) => {
+    expect(redactionOf(line)).toBe(line);
   });
 
   test("an IPv4 address is removed", () => {
@@ -146,6 +253,124 @@ describe("ToolResultSerializer.redact - personal data", () => {
     );
     expect(redactionOf("card 4111-1111-1111-1111")).toContain(
       "[redacted-card]",
+    );
+  });
+
+  /*
+   * #10935 and #10960: a model is shown no address Data Security calls one -
+   * in a percent-encoded URL, hidden as written and the rest of the URL
+   * kept, or in any script - and no grouped card in any script's digits.
+   */
+  test.each([
+    [
+      "GET /signup?email=jane.doe%40acmecorp.io HTTP/1.1",
+      "GET /signup?email=[redacted-email] HTTP/1.1",
+    ],
+    [
+      "next=%2Fsignup%3Femail%3Djane%2540acmecorp.io&tab=2",
+      "next=%2Fsignup%3Femail%3D[redacted-email]&tab=2",
+    ],
+    ["invite sent to 张伟@acmecorp.io", "invite sent to [redacted-email]"],
+    ["invite sent to josé@acmecorp.io", "invite sent to [redacted-email]"],
+    ["почта@пример.рф wrote", "[redacted-email] wrote"],
+    ["user@例え.jp wrote", "[redacted-email] wrote"],
+    ["邮箱jane@acmecorp.io已发送", "邮箱[redacted-email]已发送"],
+  ])(
+    "an address encoded or in any script is removed: %s",
+    (line: string, expected: string) => {
+      expect(redactionOf(line)).toBe(expected);
+      expect(countOf(line)).toBe(1);
+    },
+  );
+
+  test.each([
+    [
+      "カード番号：４１１１ １１１１ １１１１ １１１１",
+      "カード番号：[redacted-card]",
+    ],
+    ["شماره کارت ۴۱۱۱-۱۱۱۱-۱۱۱۱-۱۱۱۱", "شماره کارت [redacted-card]"],
+    ["card ４１１１ 1111 1111 1111 declined", "card [redacted-card] declined"],
+  ])(
+    "a grouped card in any script's digits is removed: %s",
+    (line: string, expected: string) => {
+      expect(redactionOf(line)).toBe(expected);
+    },
+  );
+
+  // #11199: in a URL a tool result holds, its groups apart by %20 or a form's "+".
+  test.each([
+    [
+      "GET /pay?card=4111%201111%201111%201111&step=2",
+      "GET /pay?card=[redacted-card]&step=2",
+    ],
+    [
+      "GET /pay?card=4111+1111+1111+1111&step=2",
+      "GET /pay?card=[redacted-card]&step=2",
+    ],
+    [
+      "GET /login?next=%2Fpay%3Fcard%3D4111%2B1111%2B1111%2B1111",
+      "GET /login?next=%2Fpay%3Fcard%3D[redacted-card]",
+    ],
+  ])(
+    "a grouped card in a URL is removed, the rest of it kept: %s",
+    (line: string, expected: string) => {
+      expect(redactionOf(line)).toBe(expected);
+    },
+  );
+
+  test("a sum of four numbers a form wrote that is no card's shape stays", () => {
+    expect(redactionOf("GET /calc?q=1234+5678")).toBe("GET /calc?q=1234+5678");
+  });
+
+  // #11115: typed wholly in fullwidth, as Japanese text writes one, its separators too.
+  test.each([
+    [
+      "its groups apart by fullwidth hyphens",
+      "カード ４１１１－１１１１－１１１１－１１１１ で決済",
+    ],
+    [
+      "its groups apart by ideographic spaces",
+      "カード ４１１１　１１１１　１１１１　１１１１ で決済",
+    ],
+    [
+      "its digits in ASCII, its hyphens in fullwidth",
+      "カード 4111－1111－1111－1111 で決済",
+    ],
+    [
+      "in a URL, each character's UTF-8 bytes escaped",
+      `GET /pay?card=${encodeURIComponent("４１１１－１１１１－１１１１－１１１１")} で決済`,
+    ],
+  ])(
+    "a grouped card typed in fullwidth is removed, the rest kept: %s",
+    (_label: string, line: string) => {
+      const out: string = redactionOf(line);
+
+      expect(
+        out.startsWith("カード ") || out.startsWith("GET /pay?card="),
+      ).toBe(true);
+      expect(out).toContain("[redacted-card]");
+      expect(out).not.toMatch(/[1１]{4}/);
+      expect(out.endsWith(" で決済")).toBe(true);
+      expect(countOf(line)).toBe(1);
+    },
+  );
+
+  test("fullwidth numbers that are no card's shape, and CJK prose, stay", () => {
+    for (const line of [
+      "注文番号 ４１１１－１１１１ を確認",
+      "（注）設定を確認してください。　以上",
+      "2026年11月27日（金）",
+    ]) {
+      expect(redactionOf(line)).toBe(line);
+    }
+  });
+
+  test('an excluded attribute keeps its "-@", encoded or not, and an ASCII address after a dash is found from its first letter', () => {
+    expect(redactionOf("-@http.route:/health")).toBe("-@http.route:/health");
+    expect(redactionOf("-alice@example.com")).toBe("-[redacted-email]");
+    // A bare span id of sixteen digits that is not a valid card, in any script, stays.
+    expect(redactionOf("span １２３４５６７８９０１２３４５６")).toBe(
+      "span １２３４５６７８９０１２３４５６",
     );
   });
 });
@@ -194,7 +419,7 @@ describe("ToolResultSerializer.redact - counting", () => {
   });
 
   test("matches from different rules add up", () => {
-    expect(countOf("a@b.com from 10.0.0.1")).toBe(2);
+    expect(countOf("a@b.com from 203.0.113.1")).toBe(2);
   });
 
   test("each private key block counts once, however many lines it spans", () => {

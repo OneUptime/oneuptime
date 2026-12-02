@@ -12,7 +12,8 @@
  * and no on-call rule - a project made a minute ago.
  *
  * Steered by the query string:
- *   - policies=one    the project has a policy already ("Platform on-call")
+ *   - policies=one    the project has a policy already ("Platform on-call"),
+ *                     which pages the Platform team first, then Grace Hopper
  *   - rules=incident  no policy yet, but an incident on-call rule
  *   - counts=fail     the project's counts fail, as an API outage would
  *   - counts=hold     the counts wait for window.__fixture.releaseCounts()
@@ -50,6 +51,10 @@ import IncidentOnCallRule from "Common/Models/DatabaseModels/IncidentOnCallRule"
 import Label from "Common/Models/DatabaseModels/Label";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyCustomField from "Common/Models/DatabaseModels/OnCallDutyPolicyCustomField";
+import OnCallDutyPolicyEscalationRule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
+import OnCallDutyPolicyEscalationRuleSchedule from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
+import OnCallDutyPolicyEscalationRuleTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
+import OnCallDutyPolicyEscalationRuleUser from "Common/Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicyOwnerTeam from "Common/Models/DatabaseModels/OnCallDutyPolicyOwnerTeam";
 import OnCallDutyPolicyOwnerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyOwnerUser";
 import OnCallDutyPolicySchedule from "Common/Models/DatabaseModels/OnCallDutyPolicySchedule";
@@ -60,6 +65,7 @@ import User from "Common/Models/DatabaseModels/User";
 import WorkspaceProjectAuthToken from "Common/Models/DatabaseModels/WorkspaceProjectAuthToken";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
@@ -71,8 +77,8 @@ import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000f1";
 const ADA_ID = "40000000-0000-4000-8000-0000000000f1";
@@ -173,19 +179,71 @@ function person(id, name, email) {
 const ada = person(ADA_ID, "Ada Lovelace", "ada@acme.example");
 const grace = person(GRACE_ID, "Grace Hopper", "grace@acme.example");
 
-const policies =
-  params.get("policies") === "one"
-    ? [
-        record(OnCallDutyPolicy, {
-          _id: "20000000-0000-4000-8000-0000000000f1",
-          projectId: new ObjectID(PROJECT_ID),
-          name: "Platform on-call",
-          description: "Pages the platform team, then its lead.",
-          isArchived: false,
-          labels: [],
+const hasPolicy = params.get("policies") === "one";
+const PLATFORM_POLICY_ID = "20000000-0000-4000-8000-0000000000f1";
+const PLATFORM_TEAM_RULE_ID = "60000000-0000-4000-8000-0000000000f1";
+const PLATFORM_LEAD_RULE_ID = "60000000-0000-4000-8000-0000000000f2";
+
+const policies = hasPolicy
+  ? [
+      record(OnCallDutyPolicy, {
+        _id: PLATFORM_POLICY_ID,
+        projectId: new ObjectID(PROJECT_ID),
+        name: "Platform on-call",
+        description: "Pages the platform team, then its lead.",
+        isArchived: false,
+        labels: [],
+      }),
+    ]
+  : [];
+
+/*
+ * Platform on-call's escalation rules, which the list's Paged First column
+ * reads (#9701): the Platform team first, then its lead, Grace Hopper.
+ */
+const escalationRules = hasPolicy
+  ? [
+      record(OnCallDutyPolicyEscalationRule, {
+        _id: PLATFORM_TEAM_RULE_ID,
+        projectId: new ObjectID(PROJECT_ID),
+        onCallDutyPolicyId: new ObjectID(PLATFORM_POLICY_ID),
+        name: "Platform team",
+        order: 1,
+      }),
+      record(OnCallDutyPolicyEscalationRule, {
+        _id: PLATFORM_LEAD_RULE_ID,
+        projectId: new ObjectID(PROJECT_ID),
+        onCallDutyPolicyId: new ObjectID(PLATFORM_POLICY_ID),
+        name: "Platform lead",
+        order: 2,
+      }),
+    ]
+  : [];
+
+const escalationRuleTeams = hasPolicy
+  ? [
+      record(OnCallDutyPolicyEscalationRuleTeam, {
+        _id: "61000000-0000-4000-8000-0000000000f1",
+        projectId: new ObjectID(PROJECT_ID),
+        onCallDutyPolicyEscalationRuleId: new ObjectID(PLATFORM_TEAM_RULE_ID),
+        team: record(Team, {
+          _id: "70000000-0000-4000-8000-0000000000f1",
+          name: "Platform",
         }),
-      ]
-    : [];
+      }),
+    ]
+  : [];
+
+const escalationRuleUsers = hasPolicy
+  ? [
+      record(OnCallDutyPolicyEscalationRuleUser, {
+        _id: "62000000-0000-4000-8000-0000000000f1",
+        projectId: new ObjectID(PROJECT_ID),
+        onCallDutyPolicyEscalationRuleId: new ObjectID(PLATFORM_LEAD_RULE_ID),
+        user: grace,
+      }),
+    ]
+  : [];
 
 const incidentRules =
   params.get("rules") === "incident"
@@ -208,6 +266,10 @@ const TABLES = {
   [tableName(IncidentOnCallRule)]: incidentRules,
   [tableName(AlertOnCallRule)]: [],
   [tableName(OnCallDutyPolicyCustomField)]: [],
+  [tableName(OnCallDutyPolicyEscalationRule)]: escalationRules,
+  [tableName(OnCallDutyPolicyEscalationRuleTeam)]: escalationRuleTeams,
+  [tableName(OnCallDutyPolicyEscalationRuleUser)]: escalationRuleUsers,
+  [tableName(OnCallDutyPolicyEscalationRuleSchedule)]: [],
   [tableName(OnCallDutyPolicyOwnerUser)]: [],
   [tableName(OnCallDutyPolicyOwnerTeam)]: [],
   [tableName(OnCallDutyPolicySchedule)]: [],
@@ -256,11 +318,33 @@ function copyOf(item, modelType) {
   return BaseModel.fromJSONObject(BaseModel.toJSON(item, modelType), modelType);
 }
 
+/*
+ * Whether a row is one a read asked for by ids (Includes): the escalation
+ * rules of the list's policies, the people and teams of their first rules.
+ */
+function isAskedFor(item, query) {
+  return Object.entries(query || {}).every(([column, value]) => {
+    if (!(value instanceof Includes)) {
+      return true;
+    }
+
+    const ids = value.values.map((id) => {
+      return String(id).toLowerCase();
+    });
+
+    return ids.includes(String(item[column]).toLowerCase());
+  });
+}
+
 ModelAPI.getList = async (options) => {
   const modelType = options.modelType;
-  const items = rowsOf(modelType, "getList").map((item) => {
-    return copyOf(item, modelType);
-  });
+  const items = rowsOf(modelType, "getList")
+    .filter((item) => {
+      return isAskedFor(item, options.query);
+    })
+    .map((item) => {
+      return copyOf(item, modelType);
+    });
   const skip = Number(options.skip || 0);
   const limit = Number(options.limit || 10);
 
@@ -333,14 +417,30 @@ API.post = async () => {
  */
 followLanguageForPage(i18next);
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -369,6 +469,14 @@ function PolicyEscalationRules() {
   return (
     <div data-testid="new-policy-escalation-rules">{parameters.modelId}</div>
   );
+}
+
+/*
+ * Where "Guided setup" leads (#7148): the on-call guided setup (the page
+ * itself is not here; Journeys/OnCallSetup draws it).
+ */
+function OnCallGuidedSetupOpened() {
+  return <div data-testid="on-call-guided-setup-opened" />;
 }
 
 const target = `/dashboard/${PROJECT_ID}/on-call-duty/policies`;
@@ -406,6 +514,10 @@ createRoot(document.getElementById("root")).render(
         <PageRoute
           path="/dashboard/:projectId/on-call-duty/policies/:modelId/escalation"
           element={<PolicyEscalationRules />}
+        />
+        <PageRoute
+          path="/dashboard/:projectId/on-call-duty/setup"
+          element={<OnCallGuidedSetupOpened />}
         />
       </PageRoute>
     </Routes>

@@ -186,6 +186,7 @@ export class IncomingCallMissedCallNotificationService extends BaseService {
             call: call,
             isOwner: isOwner,
             timezone: user.timezone,
+            clockFormat: user.clockFormat,
           });
 
         /*
@@ -207,7 +208,6 @@ export class IncomingCallMissedCallNotificationService extends BaseService {
           smsMessage: content.smsMessage,
           callRequestMessage: content.callRequestMessage,
           pushNotificationMessage: content.pushNotificationMessage,
-          whatsAppMessage: content.whatsAppMessage,
         });
       } catch (err: unknown) {
         logger.error(

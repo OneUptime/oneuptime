@@ -33,7 +33,7 @@ Un nome si usa una sola volta, senza distinzione tra maiuscole e minuscole, tra 
 
 ## Prima di iniziare
 
-- **Un ruolo che gestisce le variabili.** Project Owner e Project Admin, oppure il permesso **Create Runbook Variable**. Runbook Admin legge le variabili, per sceglierle nei passaggi che scrive, ma non le modifica.
+- **Un ruolo che gestisce le variabili.** Proprietario del progetto e Amministratore del progetto, oppure il permesso **Create Runbook Variable**. Amministratore dei runbook legge le variabili, per sceglierle nei passaggi che scrive, ma non le modifica. Un flusso di lavoro le modifica solo quando viene eseguito come Proprietario del progetto o come un ruolo personalizzato che ha questi permessi: vedi [Cosa possono fare i passaggi di un flusso di lavoro](/docs/workflows/configuration#cosa-possono-fare-i-passaggi-di-un-flusso-di-lavoro).
 - **Un piano che le includa.** Su OneUptime Cloud, le variabili dei runbook richiedono il piano **Growth** o superiore.
 
 ## Creare una variabile
@@ -56,7 +56,7 @@ Se una variabile è un segreto non si può cambiare in seguito. Eliminala invece
 
 ## I valori segreti sono di sola scrittura
 
-Il valore di un segreto è cifrato a riposo e l'API **non lo restituisce mai**: né alla dashboard, né a un workflow, né a un'esportazione. L'elenco mostra **Segreto** dove una variabile semplice mostra il suo valore, e la sua colonna **Agenti di runbook** dice quali Runner ricevono ogni segreto. Per cambiarlo, fai clic su **Sostituisci valore** nella sua riga: il nuovo valore viene cifrato, quello vecchio sparisce per sempre e i passaggi ricevono quello nuovo alla prossima esecuzione.
+Il valore di un segreto è cifrato a riposo e l'API **non lo restituisce mai**: né alla dashboard, né a un flusso di lavoro, né a un'esportazione. L'elenco mostra **Segreto** dove una variabile semplice mostra il suo valore, e la sua colonna **Agenti di runbook** dice quali Runner ricevono ogni segreto. Per cambiarlo, fai clic su **Sostituisci valore** nella sua riga: il nuovo valore viene cifrato, quello vecchio sparisce per sempre e i passaggi ricevono quello nuovo alla prossima esecuzione.
 
 Quando un passaggio stampa un segreto ricevuto, il Runner lo sostituisce con `[REDACTED]` prima che l'output lasci il suo host, e OneUptime lo fa di nuovo prima di salvare l'output. Anche una riga di una chiave privata, o il token di un kubeconfig, viene nascosta. Un segreto più corto di 4 caratteri non viene cercato.
 
@@ -72,16 +72,20 @@ curl -s -X POST \
   "https://api.cdn.example.com/v1/purge"
 ```
 @tab In una richiesta HTTP
-Scrivi il riferimento nell'URL, negli header o nel corpo di un [passaggio di richiesta HTTP](/docs/runbooks/authoring#http-request):
+Scrivi il riferimento nell'URL, negli header, nel corpo o nel **Certificato della CA** di un [passaggio di richiesta HTTP](/docs/runbooks/authoring#http-request):
 
 ```json
 { "Authorization": "Bearer {{global.variables.API_TOKEN}}" }
 ```
+
+In **Certificato della CA** il riferimento sta da solo, ad esempio `{{global.variables.INTERNAL_CA}}`, e la variabile contiene il certificato in PEM: ogni passaggio che la nomina si fida della stessa CA, e una nuova CA si imposta in un solo punto.
 @tab Accesso SSH
 Un [passaggio SSH](/docs/runbooks/authoring#ssh) sceglie in **Accedi con** la variabile segreta che contiene la sua chiave privata o la sua password, e in **Altri campi → Passphrase della chiave** la passphrase della sua chiave. Il valore indica se si tratta di una chiave o di una password.
 @tab Kubeconfig
 Un [passaggio kubectl](/docs/runbooks/authoring#kubectl) sceglie in **Kubeconfig** la variabile segreta che contiene il kubeconfig del cluster, oppure **L'accesso proprio del Runner** per usare quello del Runner.
 :::
+
+Un valore viene inserito esattamente come è scritto, dove si trova il riferimento, quindi chi può modificare una variabile modifica ciò che esegue ogni passaggio che la nomina. Dai i permessi che modificano le variabili solo alle persone a cui lasceresti scrivere quei passaggi. I valori provenienti dall'esterno di OneUptime, come ciò che invia una chiamata al webhook, raggiungono invece un passaggio Bash come variabili d'ambiente, mai come parte del suo script: vedi [Valori inviati da una chiamata al webhook](/docs/runbooks/triggers#valori-inviati-da-una-chiamata-al-webhook).
 
 Nella pagina **Passaggi** di un runbook, ogni script e ogni richiesta HTTP elencano in **Variabili — clicca per copiare** le variabili che il loro passaggio può usare, e l'editor segnala quando un passaggio nomina una variabile che non esiste, o un segreto che il suo Runner non può usare.
 

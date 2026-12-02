@@ -38,7 +38,7 @@ sequenceDiagram
 :::steps
 ### 新しいモニターを始める
 
-**モニター** に移動し、**モニターを作成** をクリックします。**モニターの種類** で **その他のモニターの種類** をクリックし、**シンセティック監視** の下の **Custom JavaScript Code** を選ぶか、検索ボックスに `script` と入力します。**名前** を入力し、**次へ** をクリックします。
+**モニター** に移動し、**モニターを作成** をクリックします。**モニターの種類** で **その他のモニターの種類** をクリックし、**シンセティック監視** の下の **カスタム JavaScript コード** を選ぶか、検索ボックスに `script` と入力します。**名前** を入力し、**次へ** をクリックします。
 
 ### スクリプトを追加する
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 引用符を含むシークレットの値は、それを囲む文字列を壊します。モニターが使えない参照は、書かれたままスクリプトに残ります。シークレットを作成し、使えるモニターを選ぶ方法は [モニター シークレット](/docs/monitor/monitor-secrets) を参照してください。
 
+ワンタイムコードのシークレットは、値ではなくサイトの 2 要素認証のセットアップキーを保持します。その `{{monitorSecrets.NAME}}` はスクリプトの開始時点のコードになり、`await oneuptime.getTotpCode("NAME")` はスクリプトが求めたときに新しいコードを作ります。[ワンタイムコードでサインインする](/docs/monitor/monitor-secrets#ワンタイムコードでサインインする) を参照してください。
+
 ## カスタムメトリクス
 
 `oneuptime.captureMetric()` 関数を使うと、スクリプトからカスタムメトリクスを記録できます。これらのメトリクスは OneUptime に保存され、Metric Explorer でダッシュボードのグラフにできます。
@@ -165,9 +167,9 @@ return {
 
 一部の属性名は OneUptime 自身のもので、スクリプトからは書き込めません。スクリプトがそれを設定すると、その属性は破棄され (メトリクス自体は記録されます)、キー名を示す警告が OneUptime のサーバーログに書き込まれます。対象は次のとおりです。
 
-- モニターの識別情報: `monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`isCustomMetric`。
+- モニターの識別情報: `monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`monitorStepId`、`isCustomMetric`。
 - `oneuptime.` と `resource.` の名前空間にあるすべて。これらには、OneUptime が取り込み時に付ける識別子が入ります。
-- リソースの識別属性: `service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`ceph.cluster.name`、`storage.array.name`、`docker.swarm.cluster.name`。
+- リソースの識別属性: `service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`xcp_ng.pool.id`、`ceph.cluster.name`、`storage.array.name`、`docker.swarm.cluster.name`。
 
 これらの名前は単なるラベルではありません。OneUptime はこれらを、データポイントがどのリソースに属するかの主張として読み取ります。`service.name: payments-api` を付けたメトリクスはそのサービスのメトリクスタブに表示され、後から `service.name` でグループ化したメトリクスモニターを作ると、そのアラートはそのサービスに関連付けられ、サービスのオーナーを呼び出し、そのサービスのメンテナンス期間中は鳴らなくなります。モニターをサービスやホストに関連付けたいときは、代わりにモニター自身のラベルを使ってください。
 
@@ -178,16 +180,16 @@ return {
 | フィルタータイプ | チェック内容 | フィルター条件 |
 | --- | --- | --- |
 | **エラー** | スクリプトが投げたエラー (ある場合)。 | 含む、含まない、等しい、等しくない、空である、空でない |
-| **Result Value** | スクリプトが返した `data`。数値なら数値として比較されます。 | 同じものに加えて、より大きい、より小さい、以上、以下、真、偽 |
+| **結果の値** | スクリプトが返した `data`。数値なら数値として比較されます。 | 同じものに加えて、より大きい、より小さい、以上、以下、真、偽 |
 | **実行時間（ms）** | スクリプトの実行時間。 | 数値の比較 |
 
 デフォルトの条件は、**エラー** が空ならモニターをオンラインにし、空でなければオフラインにします (スクリプトが再び成功すると自動的に解決するインシデント付き)。インシデントとアラートのテンプレートでは、実行内容を `{{result}}`、`{{scriptError}}`、`{{logMessages}}`、`{{executionTimeInMs}}` として使えます。[インシデント & アラート テンプレート](/docs/monitor/incident-alert-templating) を参照してください。
 
 ### 返されたデータでアラートを出す
 
-スクリプトが `data` として返したものがモニターの **Result Value** で、条件でこれを比較できます。たとえば _Result Value 等しい `UP`_ のように指定します。
+スクリプトが `data` として返したものがモニターの **結果の値** で、条件でこれを比較できます。たとえば _結果の値 等しい `UP`_ のように指定します。
 
-`data` がオブジェクトや配列の場合は、Result Value フィルターの **フィールドパス（任意）** を入力すると、値全体ではなく 1 つのフィールドを比較できます。入れ子のフィールドにはドットを、配列の要素には `[n]` を使います。
+`data` がオブジェクトや配列の場合は、「結果の値」フィルターの **フィールドパス（任意）** を入力すると、値全体ではなく 1 つのフィールドを比較できます。入れ子のフィールドにはドットを、配列の要素には `[n]` を使います。
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ return {
 | `http`、`https` | `axios` に渡すための `Agent` クラスだけです。たとえば `httpsAgent: new https.Agent({ rejectUnauthorized: false })` のように使います。`request` や `get` はありません。 |
 | `console.log` | デバッグ用にデータを記録します。あるのは `console.log` だけで、`console.error` などはありません。 |
 | `oneuptime.captureMetric` | カスタムメトリクスを記録します。[カスタムメトリクス](#カスタムメトリクス) を参照してください。 |
+| `oneuptime.getTotpCode` | ワンタイムコードのシークレットの現在のコードを作ります：`await oneuptime.getTotpCode("NAME")`。[モニター シークレットを使う](#モニター-シークレットを使う) を参照してください。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | スクリプト内で待機します。待機がスクリプトのタイムアウトを超えることはありません。 |
 
 ## 考慮事項

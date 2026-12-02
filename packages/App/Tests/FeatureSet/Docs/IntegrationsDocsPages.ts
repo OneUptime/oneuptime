@@ -9,6 +9,9 @@
  * other: importing a .test.ts file runs its tests.
  */
 
+import { DashboardTemplateLabel } from "./DocsDashboardLabels";
+import { translatableTerm } from "Common/Types/Translator";
+
 export interface IntegrationsDocsPageEntry {
   page: string;
   // The page's nav link, as the docs' English locale keys it.
@@ -44,6 +47,15 @@ export const OKTA: string = "integrations/okta";
 // The identity connections that followed: Entra ID and Google Workspace.
 export const ENTRA_ID: string = "integrations/microsoft-entra-id";
 export const GOOGLE_WORKSPACE: string = "integrations/google-workspace";
+
+// What Cloudflare's firewall did at the edge.
+export const CLOUDFLARE: string = "integrations/cloudflare";
+
+// The alerts CrowdSec sends, and the bans it holds for the blocklist (#11158).
+export const CROWDSEC: string = "integrations/crowdsec";
+
+// Runtime alerts, CVE scan reports and container quarantine for NeuVector (#11811).
+export const NEUVECTOR: string = "integrations/neuvector";
 
 // Task 28c: issues opened in GitHub and GitLab, and the chat steps.
 export const GITHUB: string = "integrations/github";
@@ -88,6 +100,9 @@ export const INTEGRATIONS_PAGES: ReadonlyArray<IntegrationsDocsPageEntry> = [
   { page: OKTA, navTitle: "Okta System Log" },
   { page: ENTRA_ID, navTitle: "Microsoft Entra ID" },
   { page: GOOGLE_WORKSPACE, navTitle: "Google Workspace" },
+  { page: CLOUDFLARE, navTitle: "Cloudflare" },
+  { page: CROWDSEC, navTitle: "CrowdSec" },
+  { page: NEUVECTOR, navTitle: "NeuVector" },
   { page: GITHUB, navTitle: "GitHub" },
   { page: GITLAB, navTitle: "GitLab" },
   { page: DISCORD, navTitle: "Discord" },
@@ -122,6 +137,9 @@ export const SECURITY_CONNECTION_PAGES: ReadonlyArray<string> = [
   OKTA,
   ENTRA_ID,
   GOOGLE_WORKSPACE,
+  CLOUDFLARE,
+  CROWDSEC,
+  NEUVECTOR,
 ];
 
 // The pages of a workflow that opens an issue for every incident.
@@ -133,10 +151,11 @@ export const CHAT_STEP_PAGES: ReadonlyArray<string> = [DISCORD, TELEGRAM];
 /*
  * What a workflow step defines itself, named on the page: a step's title,
  * its settings, its outputs and the values it returns, and the comparisons
- * an If / Else block offers. The canvas draws them as the step names them,
- * and the workflow pages keep them in English in every language
- * (WorkflowDocsTranslations), so these pages do too. The facts suite holds
- * each to the step catalog.
+ * an If / Else block offers. The facts suite holds each to the step
+ * catalog. The builder looks each up in the Dashboard's locale, so a
+ * translation names the ones a locale has a word for as its Dashboard
+ * draws them (#7511, isStepNameOnPage): every step's title since #8359, a
+ * record step's as the sentence it was built from (#8708).
  */
 const OUTBOUND_STEPS: ReadonlyArray<string> = [
   "On Create Incident",
@@ -373,7 +392,11 @@ export const TEMPLATE_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Create an alert for each Zabbix problem",
     // What the create wizard asks who to page by.
     "Who to page for High and Disaster problems",
-    "Zabbix URL",
+    /*
+     * Zabbix URL is not among them: the wizard's field label looks it up,
+     * and it is the Update Zabbix Problem step's setting too, worded in
+     * every language since #8359.
+     */
     "Zabbix API Token",
     "Acknowledge or close the Zabbix problem with the incident",
     "Copy incident private notes to the Zabbix problem",
@@ -413,6 +436,7 @@ export const TEMPLATE_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Case Link Column",
     "Customer for New Cases",
     "OneUptime URL",
+    "Configuration Item Column",
     "Create a Dynamics 365 case when an incident is declared",
     "Declare an incident when a Dynamics 365 case is created",
   ],
@@ -483,6 +507,8 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Allow manual close",
     "Problem update",
     "Update operations",
+    // The media type's Type, as Zabbix names it (DocsWorkflowStepNames).
+    "Webhook",
   ],
   [PAGERDUTY]: [
     "Integrations",
@@ -599,6 +625,11 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Alerting → Notification policies",
     "Max Alerts",
     "Test",
+    /*
+     * The contact point's integration, as Grafana names it: the first
+     * Webhook on the page (the others are OneUptime's trigger, drawn).
+     */
+    "Webhook",
   ],
   // Datadog's monitor states, and the fields of its Webhooks integration.
   [DATADOG]: [
@@ -625,6 +656,8 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Closed",
     "Activate workflow",
     "Send test notification",
+    // The destination's type, as New Relic names it (DocsWorkflowStepNames).
+    "Webhook",
   ],
   // A SOAR playbook's HTTP request action, Google Cloud and SecOps.
   [GOOGLE_SECOPS]: [
@@ -679,6 +712,12 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Value",
     "Secret ID",
     "Certificates & secrets",
+    // Blocking (#10346): the Defender API's permission, and the portal's switches it needs.
+    "API permissions → Add a permission → APIs my organization uses",
+    "Application permissions",
+    "Settings → Endpoints → Advanced features",
+    "Custom network indicators",
+    "Allow or block file",
   ],
   // The Falcon console.
   [CROWDSTRIKE]: [
@@ -689,6 +728,9 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "API clients and keys",
     "Endpoint security → Endpoint detections",
     "Next-Gen SIEM → Alerts",
+    // Blocking files (#10346): the API client's IOC Management scopes.
+    "IOC Management → Read",
+    "Write",
   ],
   // Splunk Web's token settings.
   [SPLUNK]: [
@@ -767,6 +809,15 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Manage domain-wide delegation",
     "Account → Admin roles",
   ],
+  // The Cloudflare dashboard's API token form.
+  [CLOUDFLARE]: [
+    "My Profile → API Tokens",
+    "Create Token",
+    "Create Custom Token",
+    "Permissions",
+    "Zone Resources",
+    "Continue to summary",
+  ],
   // A fine-grained token's permission, as GitHub's settings name it.
   [GITHUB]: ["Issues", "Read and write"],
   // A GitLab project's overview and settings.
@@ -783,50 +834,44 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
 
 /*
  * Bold names no Dashboard locale has as a label, kept as written in every
- * language: the ⋯ menu, a symbol everywhere; what the OAuth 2.0 variable's
- * card says once a token is fetched, drawn in English; and a custom
- * field's name, which is code. (The grant type, Client Credentials, is a
- * label of the SMTP form's OAuth answers now, and reads the same in every
- * language: i18n/SameAsEnglish.json.)
+ * language: the ⋯ menu, a symbol everywhere, and a custom field's name,
+ * which is code. (The grant type, Client Credentials, is a label of the
+ * SMTP form's OAuth answers now, and reads the same in every language:
+ * i18n/SameAsEnglish.json. What the OAuth 2.0 variable's card says once a
+ * token is fetched, Access Token Fetched, was drawn in English and kept
+ * here until c29ecc007f5 (#6868) gave it a key worded in every locale: each
+ * language's page names it as its Dashboard draws it.)
  */
 export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
   {
-    [DYNAMICS]: ["⋯", "Access Token Fetched", "`customFields.dynamicsCaseId`."],
     /*
-     * The criteria filter's conditions, drawn from the filter type's own
-     * text, misspelling included.
+     * (The Alertmanager watchdog's conditions, Recieved In Minutes and Not
+     * Recieved In Minutes, were kept too until 31eadaee92e gave them keys,
+     * worded in every language in f155e8e0998: the criteria form draws them
+     * translated, so the page names them as drawn.)
      */
-    [ALERTMANAGER]: ["Not Recieved In Minutes", "Recieved In Minutes"],
+    [DYNAMICS]: ["⋯", "`customFields.dynamicsCaseId`."],
     /*
      * What the Security Events connection pages name that no Dashboard
-     * locale words: the providers' titles, the connection form's settings
-     * and options from the connector catalog, the Health states, the checks
-     * a test reports, the counts of a run and a preview's button, all drawn
-     * in English. A version is a version. (Instance resource name and
-     * Service account JSON are labels now: the Send to your SIEM form draws
-     * them through the locales. So are Directory (tenant) ID, Application
-     * (client) ID, Subscription ID, the two Azure clouds, Access key ID and
-     * Secret access key, which the AI connections' form words in every
-     * language: the form draws a setting's title and options through the
-     * locales, so the Security Events form names them the same way. And
-     * Waiting for first poll is one too: a threat intel feed's Status words
-     * it in every language, and the Health pill looks its text up. So is
-     * Okta System Log, since the Rule Library's Data filter names the
-     * events a rule reads (#5233): it reads the same in every language, and
-     * the page names it as drawn.)
+     * locale words: the providers' titles and the checks a test reports,
+     * which the server names (#6701). A version is a version. (The Health
+     * states, Data to import and the run details' counts and fields are
+     * labels since #6658: the Dashboard draws them through the locales, so
+     * each language's page names them as drawn. Instance resource name,
+     * Service account JSON, Directory (tenant) ID, Application (client) ID,
+     * Subscription ID, the Azure clouds, Access key ID, Secret access key,
+     * Waiting for first poll and Okta System Log are labels too. Since #6700
+     * so is every setting the connector catalog names - Resource group,
+     * Workspace name, Falcon cloud, Splunk management URL, Authentication
+     * token, Kibana URL, Kibana space, Session token, Okta organization URL,
+     * API token, Event filter, Administrator email - which the connection
+     * form draws through the locales. And the labels the Dashboard builds
+     * from a sentence and a value - Preview detections, Returned by Google
+     * SecOps, Remove the stored Password - are TEMPLATE_LABELS since #6703:
+     * each language's page names them as its Dashboard fills them.)
      */
     [GOOGLE_SECOPS]: [
-      "Data to import",
-      "Last poll succeeded",
-      "Polling, no events imported yet",
-      "No records returned",
-      "Partial import",
-      "Catching up",
-      "Last poll failed",
-      "Poll overdue",
-      "Schedule paused",
       "Read late alerts by detection time",
-      "Already imported",
       "Authenticate with Google",
       "Read rule detections",
       "Read curated rule detections",
@@ -835,20 +880,10 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Background workers",
       "Poll scheduler",
       "Security event storage",
-      "Preview detections",
-      "Returned by Google SecOps",
-      "Imported into OneUptime",
-      "Time basis read",
-      "Returned by each pass",
-      "Creation lag",
       "13.0.0",
     ],
     [SENTINEL]: [
-      "Resource group",
       "Microsoft Sentinel",
-      "Workspace name",
-      "Catching up",
-      "Preview incidents",
       "Authenticate with Microsoft Entra",
       "Read incidents",
       "Incidents available to import",
@@ -858,41 +893,30 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     ],
     [DEFENDER]: [
       "Microsoft Defender XDR",
-      "Preview alerts",
       "Authenticate with Microsoft Entra",
       "Read alerts from Microsoft Graph",
       "Alerts available to import",
+      "Block with Microsoft Defender",
       "Background workers",
       "Poll scheduler",
       "Security event storage",
     ],
     [CROWDSTRIKE]: [
-      "Falcon cloud",
       "CrowdStrike Falcon",
       "US-1 (api.crowdstrike.com)",
       "US-2 (api.us-2.crowdstrike.com)",
       "EU-1 (api.eu-1.crowdstrike.com)",
       "US-GOV-1 (api.laggar.gcw.crowdstrike.com)",
-      "Preview alerts",
       "Authenticate with CrowdStrike Falcon",
       "Read alerts from the Falcon Alerts API",
       "Alerts available to import",
+      "Block with CrowdStrike Falcon",
       "Background workers",
       "Poll scheduler",
       "Security event storage",
     ],
-    /*
-     * The connection form's switch to remove a stored secret is drawn from
-     * the setting's title, in English like the setting itself.
-     */
     [SPLUNK]: [
       "Splunk Enterprise Security",
-      "Authentication token",
-      "Splunk management URL",
-      "Remove the stored Authentication token",
-      "Remove the stored Password",
-      "Catching up",
-      "Preview notable events",
       "Authenticate with Splunk",
       "Run the search on Splunk",
       "Notable events available to import",
@@ -902,10 +926,6 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     ],
     [ELASTIC]: [
       "Elastic Security",
-      "Kibana URL",
-      "Kibana space",
-      "Catching up",
-      "Preview alerts",
       "Authenticate with Kibana",
       "Read detection alerts",
       "Alerts available to import",
@@ -915,10 +935,6 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
     ],
     [AWS_SECURITY_HUB]: [
       "AWS Security Hub",
-      "Session token",
-      "Remove the stored Session token",
-      "Catching up",
-      "Preview findings",
       "Authenticate with AWS",
       "Read findings",
       "Findings available to import",
@@ -927,11 +943,6 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Security event storage",
     ],
     [OKTA]: [
-      "API token",
-      "Okta organization URL",
-      "Event filter",
-      "Catching up",
-      "Preview log events",
       "Authenticate with Okta",
       "Read System Log events",
       "Events available to import",
@@ -940,7 +951,6 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Security event storage",
     ],
     [ENTRA_ID]: [
-      "Preview records",
       "Authenticate with Microsoft Entra",
       "Read sign-ins",
       "Read directory changes",
@@ -953,21 +963,110 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Security event storage",
     ],
     [GOOGLE_WORKSPACE]: [
-      "Administrator email",
-      "Preview audit events",
       "Authenticate with Google",
       "Read the audit logs",
       "Read Drive activity",
+      // The scope security cases read groups with (#11552).
+      "Read groups for security cases",
       "Read late OAuth token activity",
       "Activities available to import",
       "Background workers",
       "Poll scheduler",
       "Security event storage",
     ],
+    [CLOUDFLARE]: [
+      "Cloudflare",
+      "Verify the API token",
+      "List the zones",
+      "Read firewall events",
+      "What each zone's plan gives",
+      "Firewall events available to import",
+      "Background workers",
+      "Poll scheduler",
+      "Security event storage",
+      // The checks blocking adds to a test (CloudflareBlocking.checkWriteAccess).
+      "How blocking is set up",
+      "Edit the lists",
+      "Edit custom rules in each zone",
+      "Edit IP Access Rules",
+      // Challenge This Network's permission, where every block takes a list (#10894).
+      "Challenge a network by its ASN",
+    ],
+    /*
+     * The checks CrowdSec's test reports, which the server names (#11158).
+     * (CrowdSec's own name was kept too until the threat intel feed's
+     * CrowdSec step gave it a key, the same in every language, #11521.)
+     */
+    [CROWDSEC]: [
+      "Reach CrowdSec's Local API",
+      "Sign in to the Local API",
+      "Read CrowdSec's allowlists",
+      "Block with CrowdSec",
+      "Background workers",
+      "Security event storage",
+      "Alerts received",
+    ],
+    // Server test check names and brand name kept as written (#11811).
+    [NEUVECTOR]: ["NeuVector", "Background workers"],
     // The button that inserts a value into a step's setting: a symbol.
     [DISCORD]: ["{ }"],
     [TELEGRAM]: ["{ }"],
   };
+
+/*
+ * Bold labels the Dashboard builds from a sentence and a value (#6703), by
+ * page: the diagnostics' Preview button names the records the connector
+ * imports, the run details name the provider a count was returned by, and
+ * the connection form's switch to remove a stored secret names the setting.
+ * No locale has the English label as a key, so each is named with the
+ * template and the values the Dashboard fills it with (drawnTemplateLabel),
+ * and each language's page quotes it as that language's Dashboard draws it.
+ */
+function preview(records: string): DashboardTemplateLabel {
+  return {
+    label: `Preview ${records}`,
+    template: "Preview {{records}}",
+    // connectorRecordsTerm: the records' name, cased as inside a sentence.
+    values: { records: translatableTerm(records, { inSentence: true }) },
+  };
+}
+
+function removeStored(field: string): DashboardTemplateLabel {
+  return {
+    label: `Remove the stored ${field}`,
+    template: "Remove the stored {{field}}",
+    // The setting's title, as the form names it.
+    values: { field: translatableTerm(field) },
+  };
+}
+
+export const TEMPLATE_LABELS: Readonly<
+  Record<string, ReadonlyArray<DashboardTemplateLabel>>
+> = {
+  [GOOGLE_SECOPS]: [
+    preview("detections"),
+    {
+      label: "Returned by Google SecOps",
+      template: "Returned by {{provider}}",
+      // The provider's title: a name, drawn as written.
+      values: { provider: "Google SecOps" },
+    },
+  ],
+  [SENTINEL]: [preview("incidents")],
+  [DEFENDER]: [preview("alerts")],
+  [CROWDSTRIKE]: [preview("alerts")],
+  [SPLUNK]: [
+    removeStored("Authentication token"),
+    removeStored("Password"),
+    preview("notable events"),
+  ],
+  [ELASTIC]: [preview("alerts")],
+  [AWS_SECURITY_HUB]: [removeStored("Session token"), preview("findings")],
+  [OKTA]: [preview("log events")],
+  [ENTRA_ID]: [preview("records")],
+  [GOOGLE_WORKSPACE]: [preview("audit events")],
+  [CLOUDFLARE]: [preview("firewall events")],
+};
 
 // The plans the pages name: the Dashboard shows a plan's name as written.
 export const PLAN_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
@@ -1257,6 +1356,25 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Grow back.",
     "Move past a single minute.",
   ],
+  [CLOUDFLARE]: [
+    "Events are read by when they happened at the edge.",
+    "The first poll looks back 24 hours",
+    "Every later poll starts 10 minutes before the saved cursor",
+    "A poll reads at most 24 hours past the cursor.",
+    "Zones are read in turn",
+    "Cloudflare's rate limits are kept.",
+    "A zone the token cannot read holds nothing up.",
+    "A failed run changes nothing.",
+    "Narrow.",
+    "Grow back.",
+    "Move past a single minute.",
+  ],
+  [NEUVECTOR]: [
+    "Containers and pods only:",
+    "Pod container resolution:",
+    "Ambiguity protection:",
+    "Protected Entities:",
+  ],
   [GITHUB]: ["GitHub Enterprise Server.", "Assign it.", "Only some incidents."],
   [GITLAB]: [
     "A GitLab of your own.",
@@ -1301,6 +1419,12 @@ export const GROUPING_VARIABLES: Readonly<
 export const OTHER_TOOL_VARIABLES: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
+  /*
+   * CrowdSec's notification template (#11158): Go's, rendering the alerts
+   * as JSON. CrowdSecDocsFacts holds it to the notification Send alerts
+   * hands out.
+   */
+  [CROWDSEC]: [".|toJson"],
   [NEW_RELIC]: [
     "json issueId",
     "json issuePageUrl",
@@ -1367,6 +1491,9 @@ export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "AWS Security Hub",
   "Okta System Log",
   "Okta",
+  "Cloudflare WAF",
+  "Cloudflare",
+  "NeuVector",
   "incident.io",
   "UptimeRobot",
   "Atlassian Statuspage",

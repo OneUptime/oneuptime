@@ -957,8 +957,9 @@ describe("ReplayRailDetail recorder notices", () => {
       }),
     );
 
+    // The count is written as the reader's language writes numbers.
     expect(
-      screen.getByText("seen 2400 times so far this session"),
+      screen.getByText("seen 2,400 times so far this session"),
     ).toBeInTheDocument();
   });
 
@@ -1073,6 +1074,87 @@ describe("ReplayRailDetail recording pauses", () => {
     expect(detail).not.toHaveTextContent("NaN");
     expect(detail).not.toHaveTextContent("undefined");
   });
+
+  /*
+   * Issue #7498: the page's own pause (OneUptimeReplay.pause()). Somebody
+   * may have used the page all along, on a part it does not record, so
+   * neither end may say nobody touched it or that input came back.
+   */
+  it("says the page paused recording, and that the visitor's input does not resume it", () => {
+    renderDetail(
+      fromTimelineEvent(
+        {
+          id: "rec:4:9",
+          kind: "idle-pause",
+          chunkIndex: 4,
+          offsetMs: 330_000,
+          idlePauseEdge: "paused",
+          idleSinceUnixMs: START_UNIX_MS + 330_000,
+          pausedAtUnixMs: START_UNIX_MS + 330_000,
+          pauseReason: "page",
+        },
+        { startTimeUnixMs: START_UNIX_MS },
+      ),
+    );
+
+    const detail: HTMLElement = screen.getByTestId("rail-detail");
+
+    expect(detail).toHaveTextContent(
+      "The page paused recording here. Nothing is recorded until the page resumes it, whatever the visitor does meanwhile.",
+    );
+    expect(detail).not.toHaveTextContent("Nobody touched the page");
+    expect(detail).not.toHaveTextContent("next input");
+  });
+
+  it("says the page resumed recording after how long, on a fresh snapshot, and that playback skips the pause", () => {
+    renderDetail(
+      fromTimelineEvent(
+        {
+          id: "rec:5:0",
+          kind: "idle-pause",
+          chunkIndex: 5,
+          offsetMs: 1_710_000,
+          idlePauseEdge: "resumed",
+          pausedAtUnixMs: START_UNIX_MS + 330_000,
+          resumedAtUnixMs: START_UNIX_MS + 1_710_000,
+          pausedAtOffsetMs: 330_000,
+          pauseReason: "page",
+        },
+        { startTimeUnixMs: START_UNIX_MS },
+      ),
+    );
+
+    const detail: HTMLElement = screen.getByTestId("rail-detail");
+
+    expect(detail).toHaveTextContent(
+      "The page resumed recording here after 23m, on a fresh snapshot of the page. Nothing was recorded during the pause, so playback skips it.",
+    );
+    expect(detail).not.toHaveTextContent("Input came back");
+  });
+
+  it("says the page resumed recording without a length when the stamps were missing", () => {
+    renderDetail(
+      fromTimelineEvent(
+        {
+          id: "rec:5:0",
+          kind: "idle-pause",
+          chunkIndex: 5,
+          offsetMs: 1_710_000,
+          idlePauseEdge: "resumed",
+          pauseReason: "page",
+        },
+        { startTimeUnixMs: START_UNIX_MS },
+      ),
+    );
+
+    const detail: HTMLElement = screen.getByTestId("rail-detail");
+
+    expect(detail).toHaveTextContent(
+      "The page resumed recording here, on a fresh snapshot of the page. Nothing was recorded during the pause, so playback skips it.",
+    );
+    expect(detail).not.toHaveTextContent("NaN");
+    expect(detail).not.toHaveTextContent("after");
+  });
 });
 
 describe("ReplayRailDetail performance wording", () => {
@@ -1157,8 +1239,8 @@ describe("ReplayRailDetail performance wording", () => {
     expect(screen.getByText("Pointer")).toBeInTheDocument();
     expect(screen.getByText("nav > a.product-link")).toBeInTheDocument();
     expect(screen.getByText("Input delay")).toBeInTheDocument();
-    expect(screen.getByText("Processing")).toBeInTheDocument();
-    expect(screen.getByText("Presentation")).toBeInTheDocument();
+    expect(screen.getByText("Processing time")).toBeInTheDocument();
+    expect(screen.getByText("Presentation delay")).toBeInTheDocument();
     expect(screen.getByText("305ms")).toBeInTheDocument();
   });
 
@@ -1203,7 +1285,7 @@ describe("ReplayRailDetail performance wording", () => {
         }),
       );
 
-      expect(screen.getByText("View")).toBeInTheDocument();
+      expect(screen.getByText("Navigation")).toBeInTheDocument();
       expect(screen.getByText(words)).toBeInTheDocument();
       expect(screen.queryByText(navigationType)).toBeNull();
 
@@ -1217,7 +1299,7 @@ describe("ReplayRailDetail performance wording", () => {
    * row that says nothing - and recordings from before #5181 never had
    * it, so a new recording of an ordinary page reads as an old one did.
    */
-  it("leaves the View row off an ordinary page load's FCP, LCP, TTFB and CLS", () => {
+  it("leaves the Navigation row off an ordinary page load's FCP, LCP, TTFB and CLS", () => {
     for (const metric of ["FCP", "LCP", "TTFB", "CLS"]) {
       renderDetail(
         performanceSignal({
@@ -1234,7 +1316,10 @@ describe("ReplayRailDetail performance wording", () => {
         }),
       );
 
-      expect([metric, screen.queryByText("View")]).toEqual([metric, null]);
+      expect([metric, screen.queryByText("Navigation")]).toEqual([
+        metric,
+        null,
+      ]);
       expect([metric, screen.queryByText("Page load")]).toEqual([metric, null]);
       expect(screen.getByText(metric)).toBeInTheDocument();
 
@@ -1255,8 +1340,8 @@ describe("ReplayRailDetail performance wording", () => {
 
     const onFirst: RenderResult = renderDetail(first, { signals: signals });
 
-    expect(screen.getByText("Updated")).toBeInTheDocument();
-    expect(screen.queryByText("Earlier")).toBeNull();
+    expect(screen.getByText("Later report")).toBeInTheDocument();
+    expect(screen.queryByText("Earlier report")).toBeNull();
     expect(screen.getByTestId("rail-vital-updated")).toHaveTextContent(
       "CLS 0.35 poor at 1:04.2",
     );
@@ -1271,8 +1356,8 @@ describe("ReplayRailDetail performance wording", () => {
 
     const onSecond: RenderResult = renderDetail(second, { signals: signals });
 
-    expect(screen.getByText("Earlier")).toBeInTheDocument();
-    expect(screen.queryByText("Updated")).toBeNull();
+    expect(screen.getByText("Earlier report")).toBeInTheDocument();
+    expect(screen.queryByText("Later report")).toBeNull();
     expect(screen.getByTestId("rail-vital-earlier")).toHaveTextContent(
       "CLS 0.02 good at 0:03.1",
     );
@@ -1287,8 +1372,8 @@ describe("ReplayRailDetail performance wording", () => {
 
     renderDetail(only, { signals: [only] });
 
-    expect(screen.queryByText("Earlier")).toBeNull();
-    expect(screen.queryByText("Updated")).toBeNull();
+    expect(screen.queryByText("Earlier report")).toBeNull();
+    expect(screen.queryByText("Later report")).toBeNull();
   });
 
   it("shows none of the INP rows for a recording that predates them", () => {
@@ -1306,7 +1391,7 @@ describe("ReplayRailDetail performance wording", () => {
       }),
     );
 
-    expect(screen.queryByText("View")).toBeNull();
+    expect(screen.queryByText("Navigation")).toBeNull();
     expect(screen.queryByText("Element")).toBeNull();
     expect(screen.queryByText("Input delay")).toBeNull();
   });

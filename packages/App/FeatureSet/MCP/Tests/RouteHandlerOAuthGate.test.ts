@@ -56,6 +56,7 @@ import OAuthTestHarness, {
 } from "./OAuth/Helpers/OAuthTestHarness";
 import * as MCPServer from "../Server/MCPServer";
 import OneUptimeApiService from "../Services/OneUptimeApiService";
+import { isDocsTool } from "../Tools/DocsTools";
 import { isHelperTool } from "../Tools/HelperTools";
 import * as PublicStatusPageTools from "../Tools/PublicStatusPageTools";
 import { generateAllTools } from "../Tools/ToolGenerator";
@@ -625,6 +626,7 @@ describe("the MCP endpoint's sign-in gate", () => {
     function isPublic(tool: McpToolInfo): boolean {
       return (
         isHelperTool(tool.name) ||
+        isDocsTool(tool.name) ||
         PublicStatusPageTools.isPublicStatusPageTool(tool.name)
       );
     }

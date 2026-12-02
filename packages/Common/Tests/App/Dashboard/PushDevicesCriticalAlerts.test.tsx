@@ -13,6 +13,7 @@ import {
   within,
 } from "@testing-library/react";
 import React from "react";
+import Toast from "../../../UI/Utils/Toast";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
@@ -101,6 +102,15 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
+import {
+  HelpChoice,
+  HelpItem,
+} from "../../../Types/HelpAndSupport/HelpAndSupport";
+import {
+  forgetHelpAndSupport,
+  helpAndSupportWith,
+  setSignedInHelpAndSupport,
+} from "../../Helpers/HelpAndSupportEnvironment";
 
 const USER_ID: string = "7f000000-0000-4000-8000-0000000000a1";
 const PROJECT_ID: string = "7f000000-0000-4000-8000-0000000000b1";
@@ -1157,6 +1167,33 @@ describe("a test notification says what it did on that device", () => {
     return await screen.findByTestId("confirm-modal-description");
   }
 
+  /*
+   * A browser's test: said in a toast (#9120), with no dialog to click
+   * away. Its title and words.
+   */
+  async function sendBrowserTest(
+    deviceName: string,
+  ): Promise<{ title: string; description: string }> {
+    Toast.dismissAll();
+
+    fireEvent.click(
+      within(await rowOf(deviceName)).getByRole("button", {
+        name: "Test Notification",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(Toast.getToasts()).toHaveLength(1);
+    });
+
+    expect(screen.queryByTestId("modal")).toBeNull();
+
+    return {
+      title: Toast.getToasts()[0]!.title,
+      description: String(Toast.getToasts()[0]!.description),
+    };
+  }
+
   // The dialog's buttons, as its footer draws them, left to right.
   function footerButtons(): Array<string> {
     return Array.from(
@@ -1260,11 +1297,10 @@ describe("a test notification says what it did on that device", () => {
       expect(screen.queryByTestId("modal")).toBeNull();
     });
 
-    await sendTestTo("Chrome on macOS");
+    // A browser's test is a toast, with nothing to ring through (#9120).
+    await sendBrowserTest("Chrome on macOS");
 
-    expect(
-      within(dialog()).queryByTestId("test-notification-did-not-ring"),
-    ).toBeNull();
+    expect(screen.queryByTestId("test-notification-did-not-ring")).toBeNull();
   });
 
   test("a phone with them off: the dialog that says to turn them on leads to how, for that phone", async () => {
@@ -1322,7 +1358,7 @@ describe("a test notification says what it did on that device", () => {
     });
   });
 
-  test("a phone with them on, or a browser: the dialog only closes", async () => {
+  test("a phone with them on: the dialog only closes; a browser: a toast, with nothing to close", async () => {
     render(<PushMethods />);
 
     await sendTestTo("Pixel 10");
@@ -1335,17 +1371,19 @@ describe("a test notification says what it did on that device", () => {
       expect(screen.queryByTestId("modal")).toBeNull();
     });
 
-    await sendTestTo("Chrome on macOS");
+    await sendBrowserTest("Chrome on macOS");
 
-    expect(footerButtons()).toEqual(["Close"]);
+    expect(screen.queryByTestId("modal")).toBeNull();
   });
 
   test("a browser: shown where the site may show notifications", async () => {
     render(<PushMethods />);
 
-    expect(await sendTestTo("Chrome on macOS")).toHaveTextContent(
-      "Sent to Chrome on macOS. If it doesn't appear, check that this site may show notifications in that browser, and that Do Not Disturb or Focus is off on the computer.",
-    );
+    expect(await sendBrowserTest("Chrome on macOS")).toEqual({
+      title: "Test Notification Sent",
+      description:
+        "Sent to Chrome on macOS. If it doesn't appear, check that this site may show notifications in that browser, and that Do Not Disturb or Focus is off on the computer.",
+    });
   });
 
   test("the test goes to the row's own device", async () => {
@@ -1386,19 +1424,20 @@ describe("a test notification says what it did on that device", () => {
       );
     });
 
+    Toast.dismissAll();
+
     fireEvent.click(
       within(screen.getByTestId("modal")).getByRole("button", {
         name: "Send Test Notification",
       }),
     );
 
+    // A toast, not a dialog to click away (#9120).
     await waitFor(() => {
-      expect(screen.getByTestId("modal-title")).toHaveTextContent(
-        "Test Notification Sent",
-      );
+      expect(Toast.getToasts()[0]?.title).toBe("Test Notification Sent");
     });
 
-    expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
+    expect(String(Toast.getToasts()[0]?.description)).toBe(
       "Sent to Chrome on Windows. If it doesn't appear, check that this site may show notifications in that browser, and that Do Not Disturb or Focus is off on the computer.",
     );
   });
@@ -1609,13 +1648,26 @@ describe("a test notification says what the server sent, not what the list showe
     await rowOf("Chrome on macOS");
     const readsBefore: number = deviceListReads().length;
 
-    const description: HTMLElement = await sendTestTo("Chrome on macOS");
+    Toast.dismissAll();
 
-    expect(description).toHaveTextContent(
+    fireEvent.click(
+      within(await rowOf("Chrome on macOS")).getByRole("button", {
+        name: "Test Notification",
+      }),
+    );
+
+    // A toast, not a dialog to click away (#9120).
+    await waitFor(() => {
+      expect(Toast.getToasts()).toHaveLength(1);
+    });
+
+    const description: string = String(Toast.getToasts()[0]!.description);
+
+    expect(description).toContain(
       "Sent to Chrome on macOS. If it doesn't appear, check that this site may show notifications in that browser",
     );
-    expect(description).not.toHaveTextContent("critical alert");
-    expect(footerButtons()).toEqual(["Close"]);
+    expect(description).not.toContain("critical alert");
+    expect(screen.queryByTestId("modal")).toBeNull();
     expect(deviceListReads().length).toBe(readsBefore);
   });
 
@@ -1644,5 +1696,132 @@ describe("a test notification says what the server sent, not what the list showe
      * available in browsers"); the (i) no longer says it again.
      */
     expect(screen.queryByText(/Browsers can't override/)).toBeNull();
+  });
+});
+
+/*
+ * A server whose admins took the mobile app away, or offer it from a page of
+ * their own (Admin Dashboard > Settings > Help and Support, #10866). The
+ * card then names browsers only and offers no way to an app, or sends a
+ * browser to that page instead of the stores.
+ */
+describe("the mobile app, as the server's admins offer it", () => {
+  afterEach(() => {
+    forgetHelpAndSupport();
+  });
+
+  const turnTheAppOff: () => void = (): void => {
+    setSignedInHelpAndSupport(
+      helpAndSupportWith({
+        [HelpItem.MobileApp]: { choice: HelpChoice.Hidden, value: null },
+      }),
+    );
+  };
+
+  test("turned off: the empty card names browsers only, and offers Register Device but no app", async () => {
+    turnTheAppOff();
+    devices = [];
+
+    render(<PushMethods />);
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Browsers you register here get push notifications for this project.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Phones signed in to the OneUptime On-Call app, and browsers you register here, get push notifications for this project.",
+      ),
+    ).toBeNull();
+    expect(screen.queryByTestId("push-devices-empty-get-app")).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: "Register Device" }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  test("turned off: a browser with no phone listed offers no way to an app", async () => {
+    turnTheAppOff();
+    devices = [CHROME()];
+
+    render(<PushMethods />);
+
+    const status: HTMLElement = await statusOf("Chrome on macOS");
+
+    expect(status).toHaveTextContent("Not available in browsers");
+    expect(
+      within(status).queryByTestId("critical-alert-steps-link"),
+    ).toBeNull();
+  });
+
+  test("turned off: a phone already listed keeps its steps to turn critical alerts on", async () => {
+    turnTheAppOff();
+
+    render(<PushMethods />);
+
+    const modal: HTMLElement = await openStepsFor("SM-S918B");
+
+    expect(stepsOf(modal).length).toBeGreaterThan(0);
+  });
+
+  test("from the server's own page: a browser's steps start there, named by its address, with no store", async () => {
+    setSignedInHelpAndSupport(
+      helpAndSupportWith({
+        [HelpItem.MobileApp]: {
+          choice: HelpChoice.Link,
+          value: "https://apps.example.com/oneuptime",
+        },
+      }),
+    );
+    devices = [CHROME()];
+
+    render(<PushMethods />);
+
+    fireEvent.click(
+      await within(await statusOf("Chrome on macOS")).findByTestId(
+        "critical-alert-steps-link",
+      ),
+    );
+
+    const modal: HTMLElement = await screen.findByTestId("modal");
+    const steps: Array<string> = stepsOf(modal);
+
+    expect(steps[0]).toBe(
+      "Get OneUptime On-Call for your phone from apps.example.com.",
+    );
+    expect(
+      within(modal).getByRole("link", { name: "apps.example.com" }),
+    ).toHaveAttribute("href", "https://apps.example.com/oneuptime");
+    expect(
+      within(modal).getByTestId("critical-alert-steps-own-page"),
+    ).toHaveAttribute("dir", "ltr");
+    expect(within(modal).queryByRole("link", { name: "App Store" })).toBeNull();
+    expect(
+      within(modal).queryByRole("link", { name: "Google Play" }),
+    ).toBeNull();
+    // The rest is the app's own, wherever it came from.
+    expect(steps).toHaveLength(3);
+    expect(steps[1]).toBe(
+      `Open it, connect to ${getMobileAppServerUrl()} and sign in. Allow notifications, and your phone shows up in this list.`,
+    );
+  });
+
+  test("from the server's own page: the empty card still offers the app, as before", async () => {
+    setSignedInHelpAndSupport(
+      helpAndSupportWith({
+        [HelpItem.MobileApp]: {
+          choice: HelpChoice.Link,
+          value: "https://apps.example.com/oneuptime",
+        },
+      }),
+    );
+    devices = [];
+
+    render(<PushMethods />);
+
+    expect(
+      await screen.findByTestId("push-devices-empty-get-app"),
+    ).toHaveTextContent("Get the mobile app");
   });
 });

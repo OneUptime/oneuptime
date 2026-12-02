@@ -52,6 +52,7 @@ import WorkspaceMemberActions, {
   WorkspaceEventType,
 } from "./WorkspaceMemberActions";
 import WorkspaceMessageTime from "./WorkspaceMessageTime";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
 
 /*
  * WHAT A BUTTON IN SLACK OR MICROSOFT TEAMS ANSWERS, IN THE SAME WORDS IN BOTH.
@@ -144,8 +145,8 @@ export default class WorkspaceActionAnswers {
 
   /*
    * What a press that OneUptime can finish asks to be connected for:
-   * "acknowledge this incident", "mark this scheduled maintenance event as
-   * ongoing". A pinned message names the message by how it was chosen in
+   * "acknowledge this incident", "mark this maintenance event as ongoing".
+   * A pinned message names the message by how it was chosen in
    * that chat - "save the message you pinned as a private note on this
    * incident" (WorkspaceNoteReactionUtil.getSavedMessageWords) - as the
    * prompt is not next to it.
@@ -186,6 +187,9 @@ export default class WorkspaceActionAnswers {
         })} as a ${
           data.noteSavedAs === WorkspaceNoteType.Private ? "private" : "public"
         } note on this ${noun}`;
+      // A public note's approval message (WorkspacePublicNoteApprovalActions).
+      case WorkspacePendingActionKind.ApprovePublicNote:
+        return "approve this public note";
     }
   }
 
@@ -454,8 +458,9 @@ export default class WorkspaceActionAnswers {
   /*
    * A late Acknowledge that answered the presser's page about the record
    * (getAlreadyAnswer): what the press did, then who is on the record -
-   * "**Simon Lee** acknowledged the incident at 6:07 PM." - or only when,
-   * or nothing more when that cannot be told.
+   * "**Simon Lee** acknowledged the incident at 6:07 PM.", "... the alert
+   * episode at ..." - or only when, or nothing more when that cannot be
+   * told.
    */
   private static getPageAcknowledgedAnswer(data: {
     event: WorkspaceEventRecord;
@@ -463,8 +468,7 @@ export default class WorkspaceActionAnswers {
     acknowledgedBy: string | null;
     acknowledgedAt: Date | undefined;
   }): WorkspaceAnswer {
-    const noun: string =
-      data.event.type === WorkspaceEventType.Alert ? "alert" : "incident";
+    const noun: string = WorkspaceMemberActions.getNoun(data.event.type);
     const answered: MarkdownText = mdText`✅ You acknowledged the page for ${this.getRecordMarkdown(data.record)}, so paging stopped.`;
     const text: string = `You acknowledged the page for ${data.record.label}, so paging stopped`;
 
@@ -601,6 +605,8 @@ export default class WorkspaceActionAnswers {
       case WorkspacePendingActionKind.SavePrivateNote:
       case WorkspacePendingActionKind.SavePublicNote:
         return "saves it";
+      case WorkspacePendingActionKind.ApprovePublicNote:
+        return "approves it";
     }
   }
 
@@ -619,6 +625,8 @@ export default class WorkspaceActionAnswers {
         return "saved the message as a private note on";
       case WorkspacePendingActionKind.SavePublicNote:
         return "saved the message as a public note on";
+      case WorkspacePendingActionKind.ApprovePublicNote:
+        return "approved a public note on";
     }
   }
 
@@ -915,7 +923,11 @@ export default class WorkspaceActionAnswers {
     return changes.length > 0 ? changes[changes.length - 1]! : null;
   }
 
-  // The person's name, else their email; null when neither can be read.
+  /*
+   * The person's name, else the part of their address before the "@", as
+   * every channel line names a member (FeedPersonName, #10669); null when
+   * neither can be read.
+   */
   private static async getUserName(userId: ObjectID): Promise<string | null> {
     try {
       const user: User | null = await UserService.findOneBy({
@@ -924,8 +936,10 @@ export default class WorkspaceActionAnswers {
         props: { isRoot: true },
       });
 
-      const name: string =
-        user?.name?.toString().trim() || user?.email?.toString().trim() || "";
+      const name: string = FeedPersonNameRule.getMemberName({
+        name: user?.name,
+        email: user?.email,
+      });
 
       return name || null;
     } catch (err) {

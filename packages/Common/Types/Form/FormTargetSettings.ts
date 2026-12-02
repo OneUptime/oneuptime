@@ -1,5 +1,7 @@
+import URL from "../API/URL";
 import ObjectID from "../ObjectID";
 import {
+  FORM_ALERT_TITLE_MAX_LENGTH,
   FORM_INCIDENT_TITLE_MAX_LENGTH,
   FORM_SCHEDULED_MAINTENANCE_TITLE_MAX_LENGTH,
 } from "./FormTargetCatalog";
@@ -9,8 +11,8 @@ import FormTargetType, { FORM_TARGET_TYPE_TEXT } from "./FormTargetType";
  * What a form's submissions start with, beyond the answers: Form.
  * targetSettings, the form's On Submit page. The default title when the form
  * does not ask for one, the severity when the submitter does not choose
- * one, an incident template, the owners to notify, monitors and labels to
- * attach every time, and so on.
+ * one, an incident template, the state an alert starts in, the owners to
+ * notify, monitors and labels to attach every time, and so on.
  *
  * One object for the form's current target, holding only that target's
  * settings. Ids are stored as lowercase uuids; whether each still names a
@@ -20,6 +22,8 @@ import FormTargetType, { FORM_TARGET_TYPE_TEXT } from "./FormTargetType";
  *
  * Pure, with no database or React imports.
  */
+
+const HTTP_URL_PREFIX_PATTERN: RegExp = /^https?:\/\//i;
 
 export interface IncidentFormTargetSettings {
   // The title when the form does not ask for one, or it is left empty.
@@ -38,6 +42,10 @@ export interface IncidentFormTargetSettings {
   // The incident's owners, told when it is declared.
   ownerUserIds?: Array<string> | undefined;
   ownerTeamIds?: Array<string> | undefined;
+  // Optional POST webhook URL called with the submission payload after creation.
+  webhookUrl?: string | undefined;
+  // Optional Workflow ID triggered with the submission payload after creation.
+  triggerWorkflowId?: string | undefined;
 }
 
 export interface ScheduledMaintenanceFormTargetSettings {
@@ -58,25 +66,74 @@ export interface ScheduledMaintenanceFormTargetSettings {
    * subscribers are told the event was scheduled.
    */
   notifySubscribers?: boolean | undefined;
+  webhookUrl?: string | undefined;
+  triggerWorkflowId?: string | undefined;
+}
+
+/*
+ * An alert form's (#10760). As an incident form's, without a template -
+ * alerts have none - and with the state an alert starts in: an alert that
+ * starts acknowledged pages nobody, so a form for reports that only need a
+ * look can say so.
+ */
+export interface AlertFormTargetSettings {
+  // The title when the form does not ask for one, or it is left empty.
+  defaultTitle?: string | undefined;
+  // The severity when the form does not ask for one, or it is left empty.
+  alertSeverityId?: string | undefined;
+  /*
+   * The state the alert starts in. Empty: the project's created state,
+   * where every new alert starts.
+   */
+  alertStateId?: string | undefined;
+  /*
+   * The alert's monitor when the form does not ask for one, or it is left
+   * empty. An alert is about one monitor.
+   */
+  monitorId?: string | undefined;
+  // Added to every alert, together with any the submitter chooses.
+  labelIds?: Array<string> | undefined;
+  onCallDutyPolicyIds?: Array<string> | undefined;
+  // The alert's owners, told when it is created.
+  ownerUserIds?: Array<string> | undefined;
+  ownerTeamIds?: Array<string> | undefined;
+  webhookUrl?: string | undefined;
+  triggerWorkflowId?: string | undefined;
 }
 
 export type FormTargetSettings =
   | IncidentFormTargetSettings
-  | ScheduledMaintenanceFormTargetSettings;
+  | ScheduledMaintenanceFormTargetSettings
+  | AlertFormTargetSettings;
 
 // The record kinds a setting can name, for the server's project check.
 export enum FormTargetSettingReferenceModel {
   IncidentSeverity = "IncidentSeverity",
   IncidentTemplate = "IncidentTemplate",
+  AlertSeverity = "AlertSeverity",
+  AlertState = "AlertState",
   Monitor = "Monitor",
   Label = "Label",
   OnCallDutyPolicy = "OnCallDutyPolicy",
   User = "User",
   Team = "Team",
   StatusPage = "StatusPage",
+  Workflow = "Workflow",
 }
 
-type SettingKind = "title" | "id" | "ids" | "boolean";
+type SettingKind = "title" | "id" | "ids" | "boolean" | "url";
+
+const WEBHOOK_URL_MAX_LENGTH: number = 2048;
+
+const AUTOMATION_SETTINGS: Array<SettingDefinition> = [
+  { key: "webhookUrl", title: "Webhook URL", kind: "url" },
+  {
+    key: "triggerWorkflowId",
+    title: "Trigger Workflow",
+    kind: "id",
+    model: FormTargetSettingReferenceModel.Workflow,
+  },
+];
 
 interface SettingDefinition {
   key: string;
@@ -172,15 +229,66 @@ const SCHEDULED_MAINTENANCE_SETTINGS: Array<SettingDefinition> = [
   },
 ];
 
+const ALERT_SETTINGS: Array<SettingDefinition> = [
+  { key: "defaultTitle", title: "Default Title", kind: "title" },
+  {
+    key: "alertSeverityId",
+    title: "Severity",
+    kind: "id",
+    model: FormTargetSettingReferenceModel.AlertSeverity,
+  },
+  {
+    key: "alertStateId",
+    title: "Initial State",
+    kind: "id",
+    model: FormTargetSettingReferenceModel.AlertState,
+  },
+  {
+    key: "monitorId",
+    title: "Monitor",
+    kind: "id",
+    model: FormTargetSettingReferenceModel.Monitor,
+  },
+  {
+    key: "labelIds",
+    title: "Labels",
+    kind: "ids",
+    model: FormTargetSettingReferenceModel.Label,
+  },
+  {
+    key: "onCallDutyPolicyIds",
+    title: "On-Call Policies",
+    kind: "ids",
+    model: FormTargetSettingReferenceModel.OnCallDutyPolicy,
+  },
+  {
+    key: "ownerUserIds",
+    title: "Owner Users",
+    kind: "ids",
+    model: FormTargetSettingReferenceModel.User,
+  },
+  {
+    key: "ownerTeamIds",
+    title: "Owner Teams",
+    kind: "ids",
+    model: FormTargetSettingReferenceModel.Team,
+  },
+];
+
 const SETTINGS_BY_TARGET: Record<FormTargetType, Array<SettingDefinition>> = {
-  [FormTargetType.Incident]: INCIDENT_SETTINGS,
-  [FormTargetType.ScheduledMaintenance]: SCHEDULED_MAINTENANCE_SETTINGS,
+  [FormTargetType.Incident]: [...INCIDENT_SETTINGS, ...AUTOMATION_SETTINGS],
+  [FormTargetType.ScheduledMaintenance]: [
+    ...SCHEDULED_MAINTENANCE_SETTINGS,
+    ...AUTOMATION_SETTINGS,
+  ],
+  [FormTargetType.Alert]: [...ALERT_SETTINGS, ...AUTOMATION_SETTINGS],
 };
 
 const TITLE_MAX_LENGTH: Record<FormTargetType, number> = {
   [FormTargetType.Incident]: FORM_INCIDENT_TITLE_MAX_LENGTH,
   [FormTargetType.ScheduledMaintenance]:
     FORM_SCHEDULED_MAINTENANCE_TITLE_MAX_LENGTH,
+  [FormTargetType.Alert]: FORM_ALERT_TITLE_MAX_LENGTH,
 };
 
 // The most records one list setting names.
@@ -274,6 +382,30 @@ export const readFormTargetSettings: ReadFormTargetSettingsFunction = (data: {
       case "boolean": {
         if (raw === true) {
           settings[definition.key] = true;
+        }
+        break;
+      }
+
+      case "url": {
+        const trimmed: string = typeof raw === "string" ? raw.trim() : "";
+
+        if (
+          trimmed &&
+          trimmed.length <= WEBHOOK_URL_MAX_LENGTH &&
+          HTTP_URL_PREFIX_PATTERN.test(trimmed)
+        ) {
+          try {
+            const parsed: URL = URL.fromString(trimmed);
+
+            if (
+              parsed.protocol === "http://" ||
+              parsed.protocol === "https://"
+            ) {
+              settings[definition.key] = trimmed;
+            }
+          } catch {
+            // Invalid stored URLs are ignored on read.
+          }
         }
         break;
       }
@@ -374,6 +506,39 @@ export const validateFormTargetSettings: ValidateFormTargetSettingsFunction =
             problems.push(`${definition.title} must be true or false.`);
           }
           break;
+
+        case "url":
+          if (typeof raw !== "string") {
+            problems.push(`${definition.title} must be a valid URL.`);
+          } else if (raw.trim() !== "") {
+            const trimmed: string = raw.trim();
+
+            if (trimmed.length > WEBHOOK_URL_MAX_LENGTH) {
+              problems.push(
+                `${definition.title} cannot be more than ${WEBHOOK_URL_MAX_LENGTH} characters.`,
+              );
+            } else if (!HTTP_URL_PREFIX_PATTERN.test(trimmed)) {
+              problems.push(
+                `${definition.title} must start with http:// or https://.`,
+              );
+            } else {
+              try {
+                const parsed: URL = URL.fromString(trimmed);
+
+                if (
+                  parsed.protocol !== "http://" &&
+                  parsed.protocol !== "https://"
+                ) {
+                  problems.push(
+                    `${definition.title} must start with http:// or https://.`,
+                  );
+                }
+              } catch {
+                problems.push(`${definition.title} must be a valid URL.`);
+              }
+            }
+          }
+          break;
       }
     }
 
@@ -432,6 +597,38 @@ export const getFormTargetSettingReferences: GetFormTargetSettingReferencesFunct
     }
 
     return references;
+  };
+
+// A setting that names records: its key, the kind it names, one or a list.
+export interface FormTargetSettingReferenceKey {
+  key: string;
+  model: FormTargetSettingReferenceModel;
+  kind: "id" | "ids";
+}
+
+export type GetFormTargetSettingReferenceKeysFunction = (
+  targetType: FormTargetType,
+) => Array<FormTargetSettingReferenceKey>;
+
+// The settings of a target that name records, in their order.
+export const getFormTargetSettingReferenceKeys: GetFormTargetSettingReferenceKeysFunction =
+  (targetType: FormTargetType): Array<FormTargetSettingReferenceKey> => {
+    const keys: Array<FormTargetSettingReferenceKey> = [];
+
+    for (const definition of SETTINGS_BY_TARGET[targetType] || []) {
+      if (
+        definition.model &&
+        (definition.kind === "id" || definition.kind === "ids")
+      ) {
+        keys.push({
+          key: definition.key,
+          model: definition.model,
+          kind: definition.kind,
+        });
+      }
+    }
+
+    return keys;
   };
 
 export type GetFormTargetSettingKeysFunction = (

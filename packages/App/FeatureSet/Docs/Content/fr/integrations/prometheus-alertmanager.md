@@ -3,7 +3,7 @@
 Envoyez les alertes de [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) à OneUptime, pour que chaque alerte qui se déclenche devienne un incident qui prévient votre équipe d'astreinte et soit résolu quand l'alerte se rétablit. Alertmanager envoie ses notifications à un récepteur webhook, il n'y a donc rien à installer d'un côté comme de l'autre.
 
 :::cards
-- [Choisir comment OneUptime reçoit les alertes](#choisir-comment-oneuptime-reçoit-les-alertes): Un moniteur de requêtes entrantes, ou un workflow à vous.
+- [Choisir comment OneUptime reçoit les alertes](#choisir-comment-oneuptime-reçoit-les-alertes): Un moniteur de requêtes entrantes, ou un flux de travail à vous.
 - [Recevoir les alertes avec un moniteur](#recevoir-les-alertes-avec-un-moniteur): Un incident par alerte, résolu au rétablissement.
 - [Configurer Alertmanager](#configurer-alertmanager): Un récepteur webhook, et la route qui l'utilise.
 - [Dépannage](#dépannage): Quand les alertes n'arrivent pas, ou que les incidents restent ouverts.
@@ -25,7 +25,7 @@ Prometheus évalue vos règles d'alerte et envoie les alertes qui se déclenchen
 ## Avant de commencer
 
 - Un Alertmanager dont vous pouvez modifier le `alertmanager.yml`, et qui peut joindre votre OneUptime en HTTPS.
-- Dans OneUptime, le droit de créer des moniteurs, ou des workflows si vous prenez cette voie.
+- Dans OneUptime, le droit de créer des moniteurs, ou des flux de travail si vous prenez cette voie.
 
 ## Choisir comment OneUptime reçoit les alertes
 
@@ -34,7 +34,7 @@ Configurez d'abord OneUptime : il vous donne l'URL à laquelle Alertmanager envo
 | Façon | Utilisez-la quand |
 | --- | --- |
 | Un moniteur de requêtes entrantes (recommandé) | Vous voulez que chaque alerte devienne un incident qui prévient l'astreinte et soit résolu quand l'alerte se rétablit. Il n'y a rien à construire. |
-| Un workflow avec un déclencheur Webhook | Il vous faut une logique propre : filtrer les alertes, les remanier ou appeler d'abord d'autres systèmes. Un workflow ouvre un incident par notification, pas par alerte, et ne le résout pas au rétablissement. |
+| Un flux de travail avec un déclencheur Webhook | Il vous faut une logique propre : filtrer les alertes, les remanier ou appeler d'abord d'autres systèmes. Un flux de travail ouvre un incident par notification, pas par alerte, et ne le résout pas au rétablissement. |
 
 Les deux reçoivent le même JSON du même récepteur, vous pouvez donc commencer par l'un et changer plus tard en modifiant une URL dans `alertmanager.yml`.
 
@@ -64,7 +64,7 @@ Dans le même critère, ouvrez **Paramètres** et activez **Regrouper les incide
 | --- | --- |
 | **Ouvrir un incident distinct pour chaque…** | `requestBody.alerts[*].fingerprint` |
 | **Champ qui signale le rétablissement** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Valeur qui signifie rétabli** | `resolved` |
 
 ### Remettre le moniteur en ligne
 
@@ -86,7 +86,7 @@ Une installation auto-hébergée a son propre hôte à la place de `oneuptime.co
 > [!WARNING]
 > Regroupez selon une valeur qui change d'une alerte à l'autre au sein d'une notification. Le `fingerprint` d'Alertmanager est un hachage de l'ensemble des labels d'une alerte, il change donc toujours. Un label du `group_by` de votre route ne change jamais : c'est lui qui met les alertes dans une seule notification. Regrouper selon `requestBody.alerts[*].labels.alertname` avec la route ci-dessous réunit toutes les alertes d'une notification en un seul incident, qui prend le statut de la première alerte.
 
-Sur un cloud OpenStack, liez aussi le moniteur au cloud. Les paramètres propres d'un moniteur Incoming Request ne nomment aucun cloud : ses incidents atteindraient donc **Incidents** sans atteindre le cloud. Ouvrez **Vue d'ensemble → Ressources liées** du moniteur et ajoutez le cloud OpenStack : chaque incident figure alors aussi sur la page **Incidents** de ce cloud. [OpenStack par outil de déploiement](/docs/telemetry/openstack-deployment-tools) donne le récepteur de chaque outil qui exécute un Alertmanager, à l'endroit où cet outil le lit.
+Sur un cloud OpenStack, liez aussi le moniteur au cloud. Les paramètres propres d'un moniteur de requêtes entrantes ne nomment aucun cloud : ses incidents atteindraient donc **Incidents** sans atteindre le cloud. Ouvrez **Vue d'ensemble → Ressources liées** du moniteur et ajoutez le cloud OpenStack : chaque incident figure alors aussi sur la page **Incidents** de ce cloud. [OpenStack par outil de déploiement](/docs/telemetry/openstack-deployment-tools) donne le récepteur de chaque outil qui exécute un Alertmanager, à l'endroit où cet outil le lit.
 
 ## Nommer les incidents
 
@@ -178,12 +178,12 @@ amtool alert add test_alert severity=warning \
   --alertmanager.url=http://localhost:9093
 ```
 
-## Recevoir les alertes avec un workflow
+## Recevoir les alertes avec un flux de travail
 
-Utilisez un [workflow](/docs/workflows/index) quand il vous faut vos propres étapes entre Alertmanager et l'incident.
+Utilisez un [flux de travail](/docs/workflows/index) quand il vous faut vos propres étapes entre Alertmanager et l'incident.
 
 :::steps
-### Créer le workflow
+### Créer le flux de travail
 
 Allez dans **Flux de travail**, cliquez sur **Créer un flux de travail**, puis sur **Partir de zéro**. Nommez-le `Alertmanager alerts` et cliquez sur **Créer un flux de travail**.
 
@@ -193,11 +193,11 @@ Cliquez sur le bloc en pointillés **Choisissez ce qui démarre ce flux de trava
 
 ### Vérifier que la notification se déclenche
 
-Cliquez sur **Ajouter un composant**, ajoutez un bloc **If / Else** et reliez-y le point **Out** du déclencheur. Réglez **Value to check** sur `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** sur **is equal to** et **Compare with** sur `firing`.
+Cliquez sur **Ajouter un composant**, ajoutez un bloc **Si / Sinon** et reliez-y le point **Out** du déclencheur. Réglez **Valeur à vérifier** sur `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparaison** sur **est égal à** et **Comparer avec** sur `firing`.
 
 ### Déclarer l'incident
 
-Ajoutez un bloc **Create One Incident** et reliez-y le côté **Yes** du bloc **If / Else**. Dans **Incident Template**, choisissez un modèle qui fixe la gravité et les politiques d'astreinte à prévenir (voir [Modèles d'incident](/docs/incidents/settings#modèles-dincident)). Dans **JSON Object**, indiquez ce qui vient d'Alertmanager :
+Ajoutez un bloc **Créer : Incident (un seul)** et reliez-y le côté **Oui** du bloc **Si / Sinon**. Dans **Modèle d'incident**, choisissez un modèle qui fixe la gravité et les politiques d'astreinte à prévenir (voir [Modèles d'incident](/docs/incidents/settings#modèles-dincident)). Dans **Objet JSON**, indiquez ce qui vient d'Alertmanager :
 
 ```json
 {
@@ -206,14 +206,14 @@ Ajoutez un bloc **Create One Incident** et reliez-y le côté **Yes** du bloc **
 }
 ```
 
-Sans modèle, **JSON Object** doit aussi contenir `incidentSeverityId`, l'ID de l'une des gravités d'incident du projet.
+Sans modèle, **Objet JSON** doit aussi contenir `incidentSeverityId`, l'ID de l'une des gravités d'incident du projet.
 
-### Activer le workflow
+### Activer le flux de travail
 
-Activez **Activé** en haut du **Constructeur**. Un workflow désactivé répond à Alertmanager par `400`.
+Activez **Activé** en haut du **Constructeur**. Un flux de travail désactivé répond à Alertmanager par `400`.
 :::
 
-Une exécution traite une notification, elle déclare donc un seul incident, quel que soit le nombre d'alertes de la notification. Une notification `resolved` prend le côté **No** du bloc **If / Else**, où rien n'est relié, l'exécution s'arrête donc là. Pour un incident par alerte, résolu au rétablissement, utilisez le moniteur.
+Une exécution traite une notification, elle déclare donc un seul incident, quel que soit le nombre d'alertes de la notification. Une notification `resolved` prend le côté **Non** du bloc **Si / Sinon**, où rien n'est relié, l'exécution s'arrête donc là. Pour un incident par alerte, résolu au rétablissement, utilisez le moniteur.
 
 ## Surveiller Alertmanager lui-même
 
@@ -222,7 +222,7 @@ Aucune des deux façons ne remarque quand Prometheus ou Alertmanager cesse de fo
 :::steps
 ### Créer le moniteur de surveillance
 
-Créez un second moniteur de requêtes entrantes, nommé `Alertmanager watchdog`. Réglez le filtre de son premier critère, celui qui marque le moniteur hors ligne, sur **Requête entrante**, **Not Recieved In Minutes**, `10`, et le filtre de son second critère sur **Requête entrante**, **Recieved In Minutes**, `10`. Le tableau de bord écrit les deux ainsi. Copiez l'**URL de heartbeat** du nouveau moniteur.
+Créez un second moniteur de requêtes entrantes, nommé `Alertmanager watchdog`. Réglez le filtre de son premier critère, celui qui marque le moniteur hors ligne, sur **Requête entrante**, **Non reçu dans le délai (minutes)**, `10`, et le filtre de son second critère sur **Requête entrante**, **Reçu dans le délai (minutes)**, `10`. Le tableau de bord écrit les deux ainsi. Copiez l'**URL de heartbeat** du nouveau moniteur.
 
 ### Y diriger l'alerte de surveillance
 
@@ -258,15 +258,15 @@ Quand l'alerte de surveillance n'est pas arrivée depuis dix minutes, le moniteu
 :::details Rien n'arrive dans OneUptime
 - Vérifiez dans le journal d'Alertmanager les erreurs de livraison au récepteur.
 - Le moniteur répond `200` immédiatement, avant de vérifier quoi que ce soit, même avec une clé secrète erronée. Consultez la chronologie du moniteur pour voir si les notifications arrivent.
-- Un workflow désactivé répond `400`. Activez **Activé** en haut de son **Constructeur**.
+- Un flux de travail désactivé répond `400`. Activez **Activé** en haut de son **Constructeur**.
 :::
 
 :::details Les incidents s'ouvrent mais ne sont jamais résolus
 - Vérifiez qu'aucun récepteur ne règle `send_resolved: false` : Alertmanager n'envoie alors jamais de rétablissement.
 - L'incident du critère a besoin de **Résoudre automatiquement l'incident**, sous **Plus de champs**.
-- **Champ qui signale le rétablissement** doit valoir `requestBody.alerts[*].status`, et **Value that means recovered** exactement `resolved`. La comparaison respecte la casse.
+- **Champ qui signale le rétablissement** doit valoir `requestBody.alerts[*].status`, et **Valeur qui signifie rétabli** exactement `resolved`. La comparaison respecte la casse.
 - Les alertes d'une notification au-delà de **Incidents max par requête** ne sont pas lues du tout, leurs rétablissements sont donc perdus aussi.
-- Un rétablissement sauté dans une rafale (voir ci-dessous) laisse son incident ouvert pour de bon : Alertmanager répète les alertes déclenchées, mais jamais un rétablissement. Résolvez un tel incident à la main.
+- Un rétablissement sauté parce que trop de notifications attendaient (voir ci-dessous) laisse son incident ouvert pour de bon : Alertmanager répète les alertes déclenchées, mais jamais un rétablissement. Résolvez un tel incident à la main.
 :::
 
 :::details Aucun incident ne s'ouvre
@@ -285,13 +285,13 @@ Une référence à un champ que la notification n'a pas est laissée telle qu'el
 Regroupez votre route selon moins de labels, ou augmentez `group_interval`, pour qu'Alertmanager envoie les alertes liées ensemble. Baisser **Incidents max par requête** limite les incidents d'une notification, mais les alertes au-delà de la limite ne sont pas lues, leurs rétablissements sont donc perdus aussi.
 :::
 
-:::details Des notifications sont sautées lors d'une rafale
-Quand une requête plus récente atteint un moniteur avant qu'une précédente soit évaluée, OneUptime n'évalue que la plus récente, pour qu'un seul expéditeur ne puisse pas submerger un moniteur. La dernière notification d'une rafale est toujours évaluée, mais une précédente sur d'autres alertes peut être sautée, car Alertmanager envoie chaque groupe à la même URL. Augmentez `group_wait` et `group_interval` pour espacer les notifications. Sur une installation auto-hébergée, réglez `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` dans l'environnement de l'application OneUptime pour évaluer chaque requête.
+:::details Une rafale de notifications
+Un moniteur dont le critère regroupe par un champ, comme ce guide le configure, évalue chaque notification qu'il reçoit, une à la fois et dans l'ordre d'arrivée : une rafale d'alertes déclenchées et résolues ouvre et résout donc l'incident de chaque alerte. Jusqu'à 1 000 notifications, ou 16 Mo, attendent d'être évaluées ; au-delà, les plus anciennes en attente sont sautées, et la carte **Résumé du moniteur** indique combien. Augmentez `group_wait` et `group_interval` pour envoyer moins de notifications, plus grandes. Un moniteur sans regroupement n'évalue que la plus récente notification qui l'attend.
 :::
 
 ## Sécurité
 
-- **Traitez l'URL comme un mot de passe.** Quiconque la possède peut ouvrir des incidents. Si elle fuit, réinitialisez-la : **Réinitialiser la clé secrète des requêtes entrantes** sur la page **Paramètres** du moniteur, ou **Réinitialiser l'URL** dans le déclencheur **Webhook** du workflow. Mettez ensuite à jour l'`url` du récepteur dans `alertmanager.yml`.
+- **Traitez l'URL comme un mot de passe.** Quiconque la possède peut ouvrir des incidents. Si elle fuit, réinitialisez-la : **Réinitialiser la clé secrète des requêtes entrantes** sur la page **Paramètres** du moniteur, ou **Réinitialiser l'URL** dans le déclencheur **Webhook** du flux de travail. Mettez ensuite à jour l'`url` du récepteur dans `alertmanager.yml`.
 - **Auto-hébergé ?** Laissez Alertmanager joindre votre OneUptime en HTTPS à travers votre pare-feu.
 
 ## Étapes suivantes

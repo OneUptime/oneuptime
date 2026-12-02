@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -9,6 +11,7 @@ import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -73,6 +76,18 @@ import FilterCondition from "../../Types/Filter/FilterCondition";
   readableBelowPlan: true,
 })
 @CrudApiEndpoint(new Route("/workspace-notification-summary"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_WORKSPACENOTIFICATIONSUMMARY_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "WorkspaceNotificationSummary",
 })
@@ -191,6 +206,7 @@ class WorkspaceNotificationSummary extends BaseModel {
       Permission.EditWorkspaceNotificationSummary,
     ],
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     title: "Summary Name",
     description: "Name of the Summary Rule",
@@ -587,7 +603,8 @@ class WorkspaceNotificationSummary extends BaseModel {
   })
   @TableColumn({
     title: "Team Name",
-    description: "Microsoft Teams team name (only for Microsoft Teams)",
+    description:
+      "The team the summary's channels are in: for Microsoft Teams, the team's id as picked from the connection's teams (a team's name, as summaries saved before held it, is matched too) - empty for the connection's only team; for Mattermost, the team's id - empty to look in the default team first, then in the bot's other teams. Not used for Slack.",
     required: false,
     unique: false,
     type: TableColumnType.LongText,
@@ -671,7 +688,8 @@ class WorkspaceNotificationSummary extends BaseModel {
   @TableColumn({
     type: TableColumnType.JSON,
     title: "Filters",
-    description: "Filter conditions for which items to include in the summary",
+    description:
+      "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.",
     required: false,
   })
   @Column({
@@ -755,6 +773,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.Date,
     title: "Next Send At",
     description: "When the next summary should be sent",
+    serverOwned: ServerOwned.Always,
   })
   @Index()
   @Column({
@@ -795,6 +814,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.Date,
     title: "Last Sent At",
     description: "When the last summary was sent",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Date,
@@ -933,98 +953,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.CreateWorkspaceNotificationSummary,
-    ],
-    read: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadWorkspaceNotificationSummary,
-    ],
-    update: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditWorkspaceNotificationSummary,
-    ],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.CreateWorkspaceNotificationSummary,
-    ],
-    read: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadWorkspaceNotificationSummary,
-    ],
-    update: [
-      Permission.ProjectAdmin,
-      Permission.ProjectOwner,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditWorkspaceNotificationSummary,
-    ],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }
 
 export default WorkspaceNotificationSummary;

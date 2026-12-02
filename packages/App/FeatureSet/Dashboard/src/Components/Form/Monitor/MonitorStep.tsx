@@ -1,7 +1,13 @@
 import MonitorCriteriaElement from "./MonitorCriteria";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
+import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
 import TelemetryRuleEditor from "./TelemetryRule/TelemetryRuleEditor";
 import TelemetryRuleRecipePicker from "./TelemetryRule/TelemetryRuleRecipePicker";
-import TelemetryAlertRuleUtil from "Common/Types/Monitor/TelemetryAlertRule";
+import TelemetryAlertRuleUtil, {
+  TelemetryAlertRule,
+} from "Common/Types/Monitor/TelemetryAlertRule";
+import { PromQLMonitorComparison } from "Common/Utils/PromQL/PromQLMonitorExpression";
 import MonitorStepMetricViewConfigUtil from "Common/Types/Monitor/MonitorStepMetricViewConfigUtil";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import {
@@ -34,7 +40,6 @@ import MonitorDestinationUtil, {
 } from "Common/Utils/Monitor/MonitorDestinationUtil";
 import Port from "Common/Types/Port";
 import ScreenSizeType from "Common/Types/ScreenSizeType";
-import ProjectUtil from "Common/UI/Utils/Project";
 import { ButtonSize } from "Common/UI/Components/Button/Button";
 import CheckBoxList, {
   CategoryCheckboxValue,
@@ -53,13 +58,20 @@ import DropdownUtil from "Common/UI/Utils/Dropdown";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
 import { FoldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
-import { getMonitorStepMoreFieldsItems } from "./MonitorMoreFields";
+import {
+  REQUEST_BODY_FORMAT_TITLES,
+  getMonitorStepMoreFieldsItems,
+} from "./MonitorMoreFields";
+import MonitorRequestBodyFormat, {
+  MonitorRequestBodyFormatUtil,
+} from "Common/Types/Monitor/MonitorRequestBodyFormat";
 import Card from "Common/UI/Components/Card/Card";
-import CardSectionsOnPhones from "Common/UI/Components/Card/CardSectionsOnPhones";
+import CardFormSections from "Common/UI/Components/Card/CardFormSections";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -73,16 +85,12 @@ import LlmMonitorStepForm from "./LlmMonitor/LlmMonitorStepForm";
 import MonitorStepLlmMonitor, {
   MonitorStepLlmMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepLlmMonitor";
-import Service from "Common/Models/DatabaseModels/Service";
-import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import API from "Common/UI/Utils/API/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import MonitorStepTraceMonitor, {
@@ -91,6 +99,9 @@ import MonitorStepTraceMonitor, {
 import CheckboxElement from "Common/UI/Components/Checkbox/Checkbox";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import MonitorTestForm from "./MonitorTest";
+import InsertMonitorSecretPicker, {
+  MonitorSecretSummary,
+} from "./InsertMonitorSecretPicker";
 import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import ObjectID from "Common/Types/ObjectID";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -127,6 +138,10 @@ import VMwareMonitorStepForm from "./VMwareMonitor/VMwareMonitorStepForm";
 import MonitorStepVMwareMonitor, {
   MonitorStepVMwareMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import XcpNgMonitorStepForm from "./XcpNgMonitor/XcpNgMonitorStepForm";
+import MonitorStepXcpNgMonitor, {
+  MonitorStepXcpNgMonitorUtil,
+} from "Common/Types/Monitor/MonitorStepXcpNgMonitor";
 import IoTMonitorStepForm from "./IoTMonitor/IoTMonitorStepForm";
 import MonitorStepIoTMonitor, {
   MonitorStepIoTMonitorUtil,
@@ -144,7 +159,7 @@ import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepStorageArrayMonitor";
 import Link from "Common/UI/Components/Link/Link";
-import TinyFormDocumentation from "Common/UI/Components/TinyFormDocumentation/TinyFormDocumentation";
+import MonitorAddressHelp from "./MonitorAddressHelp";
 import ExceptionMonitorStepForm from "./ExceptionMonitor/ExceptionMonitorStepForm";
 import ProfileMonitorStepForm from "./ProfileMonitor/ProfileMonitorStepForm";
 import MonitorStepProfileMonitor, {
@@ -160,6 +175,7 @@ import MonitorStepNetworkDeviceMonitor, {
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
 import SnmpOid from "Common/Types/Monitor/SnmpMonitor/SnmpOid";
+import SnmpVendorTemplateUtil from "Common/Types/Monitor/SnmpMonitor/SnmpVendorTemplate";
 import SnmpOidListUtil from "Common/Types/Monitor/SnmpMonitor/SnmpOidListUtil";
 import {
   NetworkDeviceCriteriaCatalogue,
@@ -201,11 +217,14 @@ import {
   PROBE_DEFAULT_RETRY_COUNT_LABEL,
 } from "../../../Utils/MonitorRetryHelpText";
 import SyntheticMonitorCopy from "../../../Utils/Form/Monitor/SyntheticMonitorCopy";
+import getRequestBodyFieldError from "../../../Utils/Form/Monitor/RequestBodyField";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
   getMonitorDestinationFieldCopy,
+  getMonitorTargetAddress,
+  MONITOR_TYPES_WITH_ADDRESS,
   MONITOR_PORT_FIELD_DESCRIPTION,
   MonitorDestinationFieldCopy,
   NTP_PORT_FIELD_DESCRIPTION,
@@ -240,8 +259,6 @@ export interface ComponentProps {
   monitorStatusDropdownOptions: Array<DropdownOption>;
   incidentSeverityDropdownOptions: Array<DropdownOption>;
   alertSeverityDropdownOptions: Array<DropdownOption>;
-  onCallPolicyDropdownOptions: Array<DropdownOption>;
-  labelDropdownOptions: Array<DropdownOption>;
   userDropdownOptions: Array<DropdownOption>;
   incidentRoleOptions?: Array<IncidentRoleOption> | undefined;
   value?: undefined | MonitorStep;
@@ -271,6 +288,19 @@ export interface ComponentProps {
   offerRecipes?: boolean | undefined;
   // Whether the form was sent with an error in these steps.
   showErrors?: boolean | undefined;
+  /*
+   * For Test Monitor: the probes that check this monitor, the likeliest
+   * first, which the test starts on (#7985), and the labels a monitor not
+   * created yet has, which who is told reads (#7074).
+   */
+  testProbeIds?: Array<string> | undefined;
+  monitorLabels?: Array<unknown> | undefined;
+  /*
+   * The address was asked on the form's first step, with the type
+   * (Create Monitor, #7463): the target says what it checks, and keeps
+   * only the type's other settings.
+   */
+  isAddressAskedFirst?: boolean | undefined;
 }
 
 /*
@@ -321,7 +351,15 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     setShowSyntheticMonitorAdvancedOptions,
   ] = useState<boolean>(false);
 
-  const [telemetryServices, setServices] = useState<Array<Service>>([]);
+  const [requestHeadersVersion, setRequestHeadersVersion] = useState<number>(0);
+
+  /*
+   * The address field's label names its box and its help describes it, so
+   * the box is read out as "Website URL" (or "Hostname", "Port"...), not as
+   * an unnamed text box, and found by its name.
+   */
+  const destinationFieldId: string = useId();
+  const destinationDescriptionId: string = `${destinationFieldId}-description`;
 
   const isRuleMonitorType: boolean = TelemetryAlertRuleUtil.isRuleMonitorType(
     props.monitorType,
@@ -396,9 +434,6 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
       return key + 1;
     });
   }, [ruleCriteriaId]);
-  const [telemetryEntities, setTelemetryEntities] = useState<
-    Array<InventoryItem>
-  >([]);
   const [attributeKeys, setAttributeKeys] = useState<Array<string>>([]);
   const [error, setError] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -447,83 +482,17 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     }
   };
 
-  const fetchServices: PromiseVoidFunction = async (): Promise<void> => {
-    const telemetryServicesResult: ListResult<Service> =
-      await ModelAPI.getList<Service>({
-        modelType: Service,
-        query: {
-          projectId: ProjectUtil.getCurrentProjectId()!,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-        },
-        sort: {
-          name: SortOrder.Ascending,
-        },
-      });
-
-    if (telemetryServicesResult instanceof HTTPErrorResponse) {
-      throw telemetryServicesResult;
-    }
-
-    setServices(telemetryServicesResult.data);
-  };
-
-  /*
-   * The inventory-item registry (host / pod / container / ...) backing
-   * the optional "scope to infrastructure entities" picker on the
-   * log/trace/metric/exception monitor step forms. The picker stores
-   * entityKey values which the criteria compile turns into
-   * hasAny(entityKeys, [...]).
-   */
-  const fetchTelemetryEntities: PromiseVoidFunction =
-    async (): Promise<void> => {
-      const telemetryEntitiesResult: ListResult<InventoryItem> =
-        await ModelAPI.getList<InventoryItem>({
-          modelType: InventoryItem,
-          query: {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            entityKey: true,
-            entityType: true,
-            displayName: true,
-          },
-          sort: {
-            displayName: SortOrder.Ascending,
-          },
-        });
-
-      if (telemetryEntitiesResult instanceof HTTPErrorResponse) {
-        throw telemetryEntitiesResult;
-      }
-
-      setTelemetryEntities(telemetryEntitiesResult.data);
-    };
-
   const fetchServicesAndAttributes: PromiseVoidFunction =
     async (): Promise<void> => {
       setIsLoading(true);
       setError("");
       try {
-        await fetchServices();
-
-        if (
-          props.monitorType === MonitorType.Logs ||
-          props.monitorType === MonitorType.Traces ||
-          props.monitorType === MonitorType.Metrics ||
-          props.monitorType === MonitorType.Exceptions ||
-          props.monitorType === MonitorType.Profiles
-        ) {
-          await fetchTelemetryEntities();
-        }
-
+        /*
+         * The services and inventory items a step filters on are searched
+         * on the server by their fields (TelemetryScopePickers, #10646):
+         * the project's first 10,000 of each were read here, and a pod
+         * past them could neither be picked nor kept.
+         */
         if (props.monitorType === MonitorType.Logs) {
           await fetchLogAttributes();
         }
@@ -568,6 +537,8 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
     useState<Array<string>>([]);
   const [networkDeviceTableCatalogue, setNetworkDeviceTableCatalogue] =
     useState<Array<NetworkDeviceTableCatalogueEntry>>([]);
+  const [networkDeviceVendorTemplateId, setNetworkDeviceVendorTemplateId] =
+    useState<string | undefined>(undefined);
 
   /*
    * The device the catalogue currently in state was fetched for, rather than
@@ -602,6 +573,9 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
         snmpOids: true,
         snmpTables: true,
         snmpTableSnapshot: true,
+        // What platform it is, for the alerts only that platform has.
+        sysObjectId: true,
+        sysDescr: true,
         oidTemplate: {
           name: true,
           oids: true,
@@ -714,6 +688,10 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
 
     return {
       tables: tables,
+      vendorTemplateId: SnmpVendorTemplateUtil.matchDevice({
+        sysObjectId: device?.sysObjectId || undefined,
+        sysDescr: device?.sysDescr || undefined,
+      })?.id,
       oids: effectiveOids.map(
         (entry: SnmpOid): NetworkDeviceOidCatalogueEntry => {
           const isFromTemplate: boolean = normalizedTemplateOids.has(entry.oid);
@@ -743,6 +721,7 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
 
           setNetworkDeviceOidCatalogue(catalogue.oids);
           setNetworkDeviceTableCatalogue(catalogue.tables);
+          setNetworkDeviceVendorTemplateId(catalogue.vendorTemplateId);
           setNetworkDeviceInterfaceNames(catalogue.interfaceNames);
           setLoadedCatalogueNetworkDeviceId(selectedNetworkDeviceId);
         })
@@ -849,21 +828,16 @@ return {
   const destinationFieldCopy: MonitorDestinationFieldCopy | null =
     getMonitorDestinationFieldCopy(props.monitorType);
 
-  const hasMonitorDestination: boolean =
-    props.monitorType === MonitorType.IP ||
-    props.monitorType === MonitorType.Ping ||
-    props.monitorType === MonitorType.Port ||
-    props.monitorType === MonitorType.Website ||
-    props.monitorType === MonitorType.API ||
-    props.monitorType === MonitorType.SSLCertificate ||
-    props.monitorType === MonitorType.NTP;
+  const hasMonitorDestination: boolean = MONITOR_TYPES_WITH_ADDRESS.includes(
+    props.monitorType,
+  );
 
   const isCodeMonitor: boolean =
     props.monitorType === MonitorType.CustomJavaScriptCode ||
     props.monitorType === MonitorType.SyntheticMonitor;
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <DetailListSkeleton fields={4} columns={1} />;
   }
 
   if (error) {
@@ -871,6 +845,32 @@ return {
   }
 
   const monitorStep: MonitorStep = props.value || new MonitorStep();
+
+  /*
+   * How an API monitor's body is sent (#10736): JSON, the default and
+   * first, or text sent exactly as written. The body's editor, its words
+   * and its check follow the format.
+   */
+  const requestBodyFormat: MonitorRequestBodyFormat =
+    MonitorRequestBodyFormatUtil.read(monitorStep.data?.requestBodyFormat);
+  const isTextRequestBody: boolean =
+    requestBodyFormat === MonitorRequestBodyFormat.Text;
+  const requestBodyFormatDropdownOptions: Array<DropdownOption> =
+    MonitorRequestBodyFormatUtil.ALL_FORMATS.map(
+      (format: MonitorRequestBodyFormat): DropdownOption => {
+        return { label: REQUEST_BODY_FORMAT_TITLES[format], value: format };
+      },
+    );
+
+  // A Metrics monitor's rule, when its criteria are one (TelemetryAlertRule).
+  const metricRule: TelemetryAlertRule | null =
+    props.monitorType === MonitorType.Metrics
+      ? TelemetryAlertRuleUtil.read({
+          monitorType: props.monitorType,
+          monitorStep,
+          defaultMonitorStatusId: props.defaultMonitorStatusId,
+        }).rule
+      : null;
 
   // The full criteria editor: every type's, and a telemetry rule's fallback.
   const criteriaElement: ReactElement = (
@@ -881,13 +881,15 @@ return {
       networkDeviceOidCatalogue={networkDeviceOidCatalogue}
       networkDeviceInterfaceNames={networkDeviceInterfaceNames}
       networkDeviceTableCatalogue={networkDeviceTableCatalogue}
+      networkDeviceVendorTemplateId={networkDeviceVendorTemplateId}
       isNetworkDeviceCatalogueLoaded={isNetworkDeviceCatalogueLoaded}
       offlineMonitorStatusId={props.offlineMonitorStatusId}
+      upMonitorStatusId={
+        props.defaultMonitorStatusId || props.onlineMonitorStatusId
+      }
       monitorStatusDropdownOptions={props.monitorStatusDropdownOptions}
       incidentSeverityDropdownOptions={props.incidentSeverityDropdownOptions}
       alertSeverityDropdownOptions={props.alertSeverityDropdownOptions}
-      onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-      labelDropdownOptions={props.labelDropdownOptions}
       userDropdownOptions={props.userDropdownOptions}
       incidentRoleOptions={props.incidentRoleOptions}
       value={monitorStep?.data?.monitorCriteria}
@@ -1005,12 +1007,12 @@ return {
   };
 
   /*
-   * The step's cards are drawn in the page's card or the edit dialog: on a
-   * phone they are its sections, a rule above each, rather than frames
-   * inside its frame (CardSectionsOnPhones, CriteriaEditorLayout).
+   * The step's cards are drawn in the page's card or the edit dialog: at
+   * every width they are its sections, a rule above each, rather than
+   * frames inside its frame (CardFormSections, CriteriaEditorLayout).
    */
   return (
-    <CardSectionsOnPhones className="mt-5 space-y-6">
+    <CardFormSections className="mt-5 space-y-6">
       <MonitorTemplateSyncFields
         monitorType={props.monitorType}
         value={monitorStep}
@@ -1055,157 +1057,121 @@ return {
       {hasMonitorDestination && (
         <Card title="Monitor Target">
           <div className="space-y-4">
-            <div>
-              <FieldLabelElement
-                title={destinationFieldCopy?.title || "URL"}
-                description={destinationFieldCopy?.description}
-                required={true}
-              />
-              <Input
-                initialValue={destinationInputValue}
-                placeholder={destinationFieldCopy?.placeholder}
-                disableSpellCheck={true}
-                onBlur={() => {
-                  setTouched({
-                    ...touched,
-                    destination: true,
-                  });
-
-                  const parsed: ParsedMonitorDestination =
-                    MonitorDestinationUtil.parse({
-                      value: destinationInputValue,
-                      monitorType: props.monitorType,
-                    });
-
-                  setErrors({
-                    ...errors,
-                    destination: parsed.error || "",
-                  });
-
-                  /*
-                   * Only a value that PARSED is echoed back into the field.
-                   * This used to rewrite the input from the step whenever the
-                   * step held anything at all, which put the previously saved
-                   * address back over what the operator had just typed and
-                   * cleared the error explaining why it had not been kept.
-                   */
-                  if (parsed.destination) {
-                    setDestinationInputValue(parsed.destination.toString());
-                  }
-                }}
-                error={
-                  touched["destination"] && errors["destination"]
-                    ? errors["destination"]
-                    : undefined
-                }
-                onChange={(value: string) => {
-                  const parsed: ParsedMonitorDestination =
-                    MonitorDestinationUtil.parse({
-                      value: value,
-                      monitorType: props.monitorType,
-                    });
-
-                  setErrors({
-                    ...errors,
-                    destination: parsed.error || "",
-                  });
-
-                  /*
-                   * The step is written on EVERY keystroke, including the
-                   * ones that do not parse, where it is cleared.
-                   *
-                   * It used to be written only when a value parsed, and never
-                   * cleared — so a step kept whatever last parsed while the
-                   * field showed something else entirely. Editing a monitor's
-                   * address left the OLD one saved, and half-typed IPv6 made
-                   * that routine: "2001:518:2800:9::" parses (it is a real
-                   * address) one keystroke before the operator finishes
-                   * typing "2001:518:2800:9::2".
-                   */
-                  monitorStep.setMonitorDestination(parsed.destination);
-
-                  setDestinationInputValue(value);
-                  if (props.onChange) {
-                    props.onChange(MonitorStep.clone(monitorStep));
-                  }
-                }}
-              />
-            </div>
-
-            {(props.monitorType === MonitorType.API ||
-              props.monitorType === MonitorType.Website) && (
-              <TinyFormDocumentation title="URL placeholder help">
-                <>
-                  <div>
-                    <TranslatedSentence
-                      template="{{placeholder}} — replaced with current Unix timestamp"
-                      slots={{
-                        placeholder: (
-                          <code className="bg-gray-100 px-1 rounded">
-                            {"{{timestamp}}"}
-                          </code>
-                        ),
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <TranslatedSentence
-                      template="{{placeholder}} — replaced with a random unique string"
-                      slots={{
-                        placeholder: (
-                          <code className="bg-gray-100 px-1 rounded">
-                            {"{{random}}"}
-                          </code>
-                        ),
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <TranslatedSentence
-                      template="Example: {{url}}"
-                      slots={{
-                        url: (
-                          <code className="bg-gray-100 px-1 rounded">
-                            {"https://example.com?cb={{timestamp}}"}
-                          </code>
-                        ),
-                      }}
-                    />
-                  </div>
-                  <div>
-                    {translator.translateText(
-                      "Useful for busting CDN or proxy caches on each check.",
-                    )}{" "}
-                    <Link
-                      className="underline"
-                      openInNewTab={true}
-                      to={URL.fromString(
-                        DOCS_URL.toString() +
-                          (props.monitorType === MonitorType.API
-                            ? "/monitor/api-monitor"
-                            : "/monitor/website-monitor"),
-                      )}
-                    >
-                      {translator.translateText("Learn more.")}
-                    </Link>
-                  </div>
-                </>
-              </TinyFormDocumentation>
+            {/*
+             * Asked with the type on Create Monitor's first step: here it
+             * is said, as the step checks it, beside the type's other
+             * settings.
+             */}
+            {props.isAddressAskedFirst ? (
+              <p
+                className="text-sm text-gray-700 [overflow-wrap:anywhere]"
+                data-testid="monitor-target-address"
+              >
+                <TranslatedSentence
+                  template="Checks {{address}}."
+                  slots={{
+                    address: (
+                      <span className="font-medium text-gray-900" dir="ltr">
+                        {getMonitorTargetAddress({
+                          monitorType: props.monitorType,
+                          destination:
+                            monitorStep.data?.monitorDestination?.toString() ||
+                            "",
+                          port: monitorStep.data?.monitorDestinationPort?.toString(),
+                        })}
+                      </span>
+                    ),
+                  }}
+                />
+              </p>
+            ) : (
+              <></>
             )}
-
-            {props.monitorType === MonitorType.Port && (
+            {props.isAddressAskedFirst ? (
+              <></>
+            ) : (
               <div>
                 <FieldLabelElement
-                  title={"Port"}
-                  description={MONITOR_PORT_FIELD_DESCRIPTION}
+                  title={destinationFieldCopy?.title || "URL"}
+                  description={destinationFieldCopy?.description}
+                  htmlFor={destinationFieldId}
+                  descriptionId={
+                    destinationFieldCopy?.description
+                      ? destinationDescriptionId
+                      : undefined
+                  }
                   required={true}
                 />
                 <Input
-                  initialValue={monitorStep?.data?.monitorDestinationPort?.toString()}
-                  placeholder="443"
+                  id={destinationFieldId}
+                  ariaDescribedby={
+                    destinationFieldCopy?.description
+                      ? destinationDescriptionId
+                      : undefined
+                  }
+                  initialValue={destinationInputValue}
+                  placeholder={destinationFieldCopy?.placeholder}
+                  disableSpellCheck={true}
+                  onBlur={() => {
+                    setTouched({
+                      ...touched,
+                      destination: true,
+                    });
+
+                    const parsed: ParsedMonitorDestination =
+                      MonitorDestinationUtil.parse({
+                        value: destinationInputValue,
+                        monitorType: props.monitorType,
+                      });
+
+                    setErrors({
+                      ...errors,
+                      destination: parsed.error || "",
+                    });
+
+                    /*
+                     * Only a value that PARSED is echoed back into the field.
+                     * This used to rewrite the input from the step whenever the
+                     * step held anything at all, which put the previously saved
+                     * address back over what the operator had just typed and
+                     * cleared the error explaining why it had not been kept.
+                     */
+                    if (parsed.destination) {
+                      setDestinationInputValue(parsed.destination.toString());
+                    }
+                  }}
+                  error={
+                    touched["destination"] && errors["destination"]
+                      ? errors["destination"]
+                      : undefined
+                  }
                   onChange={(value: string) => {
-                    const port: Port = new Port(value);
-                    monitorStep.setPort(port);
+                    const parsed: ParsedMonitorDestination =
+                      MonitorDestinationUtil.parse({
+                        value: value,
+                        monitorType: props.monitorType,
+                      });
+
+                    setErrors({
+                      ...errors,
+                      destination: parsed.error || "",
+                    });
+
+                    /*
+                     * The step is written on EVERY keystroke, including the
+                     * ones that do not parse, where it is cleared.
+                     *
+                     * It used to be written only when a value parsed, and never
+                     * cleared — so a step kept whatever last parsed while the
+                     * field showed something else entirely. Editing a monitor's
+                     * address left the OLD one saved, and half-typed IPv6 made
+                     * that routine: "2001:518:2800:9::" parses (it is a real
+                     * address) one keystroke before the operator finishes
+                     * typing "2001:518:2800:9::2".
+                     */
+                    monitorStep.setMonitorDestination(parsed.destination);
+
+                    setDestinationInputValue(value);
                     if (props.onChange) {
                       props.onChange(MonitorStep.clone(monitorStep));
                     }
@@ -1213,6 +1179,34 @@ return {
                 />
               </div>
             )}
+
+            {props.isAddressAskedFirst ? (
+              <></>
+            ) : (
+              <MonitorAddressHelp monitorType={props.monitorType} />
+            )}
+
+            {props.monitorType === MonitorType.Port &&
+              !props.isAddressAskedFirst && (
+                <div>
+                  <FieldLabelElement
+                    title={"Port"}
+                    description={MONITOR_PORT_FIELD_DESCRIPTION}
+                    required={true}
+                  />
+                  <Input
+                    initialValue={monitorStep?.data?.monitorDestinationPort?.toString()}
+                    placeholder="443"
+                    onChange={(value: string) => {
+                      const port: Port = new Port(value);
+                      monitorStep.setPort(port);
+                      if (props.onChange) {
+                        props.onChange(MonitorStep.clone(monitorStep));
+                      }
+                    }}
+                  />
+                </div>
+              )}
 
             {props.monitorType === MonitorType.API && (
               <div>
@@ -1273,27 +1267,60 @@ return {
               >
                 <div className="space-y-4">
                   <div>
-                    <FieldLabelElement
-                      title={"Request Headers"}
-                      description={
-                        <p>
-                          {translator.translateText("Sent with every request.")}{" "}
-                          <Link
-                            className="underline"
-                            openInNewTab={true}
-                            to={URL.fromString(
-                              DOCS_URL.toString() + "/monitor/monitor-secrets",
-                            )}
-                          >
+                    <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
+                      <FieldLabelElement
+                        title={"Request Headers"}
+                        description={
+                          <p>
                             {translator.translateText(
-                              "You can use secrets here.",
-                            )}
-                          </Link>
-                        </p>
-                      }
-                      required={false}
-                    />
+                              "Sent with every request.",
+                            )}{" "}
+                            <Link
+                              className="underline"
+                              openInNewTab={true}
+                              to={URL.fromString(
+                                DOCS_URL.toString() +
+                                  "/monitor/monitor-secrets",
+                              )}
+                            >
+                              {translator.translateText(
+                                "You can use secrets here.",
+                              )}
+                            </Link>
+                          </p>
+                        }
+                        required={false}
+                      />
+                      <InsertMonitorSecretPicker
+                        dataTestId="api-headers-insert-secret"
+                        onInsert={(
+                          reference: string,
+                          secret: MonitorSecretSummary,
+                        ) => {
+                          const existingHeaders: Dictionary<string> = {
+                            ...(monitorStep.data?.requestHeaders || {}),
+                          };
+                          const headerKey: string = existingHeaders[
+                            "Authorization"
+                          ]
+                            ? `X-${secret.name}`
+                            : "Authorization";
+                          existingHeaders[headerKey] =
+                            headerKey === "Authorization"
+                              ? `Bearer ${reference}`
+                              : reference;
+                          monitorStep.setRequestHeaders(existingHeaders);
+                          setRequestHeadersVersion((v: number) => {
+                            return v + 1;
+                          });
+                          if (props.onChange) {
+                            props.onChange(MonitorStep.clone(monitorStep));
+                          }
+                        }}
+                      />
+                    </div>
                     <DictionaryOfStrings
+                      key={requestHeadersVersion}
                       addButtonSuffix="Request Header"
                       keyPlaceholder={"Header Name"}
                       valuePlaceholder={"Header Value"}
@@ -1309,29 +1336,114 @@ return {
 
                   <div>
                     <FieldLabelElement
-                      title={"Request Body (in JSON)"}
+                      title={"Request Body Format"}
                       description={
-                        <p>
-                          {translator.translateText(
-                            "Sent with every request, as JSON.",
-                          )}{" "}
-                          <Link
-                            className="underline"
-                            openInNewTab={true}
-                            to={URL.fromString(
-                              DOCS_URL.toString() + "/monitor/monitor-secrets",
-                            )}
-                          >
-                            {translator.translateText(
-                              "You can use secrets here.",
-                            )}
-                          </Link>
-                        </p>
+                        "Whether the body is JSON, or text sent exactly as written, such as XML or form fields."
                       }
                       required={false}
                     />
+                    {/*
+                     * A body is always read in one format, JSON unless the
+                     * step says text, so there is nothing to clear.
+                     */}
+                    <Dropdown
+                      isClearable={false}
+                      ariaLabel="Request Body Format"
+                      dataTestId="request-body-format"
+                      initialValue={requestBodyFormatDropdownOptions.find(
+                        (option: DropdownOption) => {
+                          return option.value === requestBodyFormat;
+                        },
+                      )}
+                      options={requestBodyFormatDropdownOptions}
+                      onChange={(
+                        value: DropdownValue | Array<DropdownValue> | null,
+                      ) => {
+                        const format: MonitorRequestBodyFormat =
+                          MonitorRequestBodyFormatUtil.read(value?.toString());
+
+                        monitorStep.setRequestBodyFormat(format);
+
+                        // A text body is sent as written: no JSON to check.
+                        setErrors({
+                          ...errors,
+                          requestBody:
+                            getRequestBodyFieldError(
+                              monitorStep.data?.requestBody || "",
+                              translator,
+                              format,
+                            ) || "",
+                        });
+
+                        if (props.onChange) {
+                          props.onChange(MonitorStep.clone(monitorStep));
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
+                      <FieldLabelElement
+                        title={"Request Body"}
+                        description={
+                          <p>
+                            {isTextRequestBody
+                              ? translator.translateText(
+                                  "Sent with every request, exactly as written, as text/plain unless the headers name a Content-Type.",
+                                )
+                              : translator.translateText(
+                                  "Sent with every request, as JSON.",
+                                )}{" "}
+                            <Link
+                              className="underline"
+                              openInNewTab={true}
+                              to={URL.fromString(
+                                DOCS_URL.toString() +
+                                  "/monitor/monitor-secrets",
+                              )}
+                            >
+                              {translator.translateText(
+                                "You can use secrets here.",
+                              )}
+                            </Link>
+                          </p>
+                        }
+                        required={false}
+                      />
+                      <InsertMonitorSecretPicker
+                        dataTestId="api-body-insert-secret"
+                        onInsert={(reference: string) => {
+                          const current: string =
+                            monitorStep.data?.requestBody || "";
+                          const next: string = current
+                            ? `${current}\n${reference}`
+                            : reference;
+                          setErrors({
+                            ...errors,
+                            requestBody:
+                              getRequestBodyFieldError(
+                                next,
+                                translator,
+                                monitorStep.data?.requestBodyFormat,
+                              ) || "",
+                          });
+                          monitorStep.setRequestBody(next);
+                          if (props.onChange) {
+                            props.onChange(MonitorStep.clone(monitorStep));
+                          }
+                        }}
+                      />
+                    </div>
                     <CodeEditor
-                      type={CodeType.JSON}
+                      type={isTextRequestBody ? CodeType.Text : CodeType.JSON}
+                      /*
+                       * Judged as the probe reads a body: any JSON value,
+                       * or JSON5, its {{...}} placeholders standing for
+                       * their values (getRequestBodyFieldError). A text
+                       * body is never judged.
+                       */
+                      allowJSON5={!isTextRequestBody}
                       onBlur={() => {
                         setTouched({
                           ...touched,
@@ -1343,20 +1455,17 @@ return {
                           ? errors["requestBody"]
                           : undefined
                       }
-                      initialValue={monitorStep.data?.requestBody}
+                      value={monitorStep.data?.requestBody || ""}
                       onChange={(value: string) => {
-                        try {
-                          JSON.parse(value);
-                          setErrors({
-                            ...errors,
-                            requestBody: "",
-                          });
-                        } catch {
-                          setErrors({
-                            ...errors,
-                            requestBody: "Invalid JSON",
-                          });
-                        }
+                        setErrors({
+                          ...errors,
+                          requestBody:
+                            getRequestBodyFieldError(
+                              value,
+                              translator,
+                              monitorStep.data?.requestBodyFormat,
+                            ) || "",
+                        });
 
                         monitorStep.setRequestBody(value);
                         if (props.onChange) {
@@ -1817,8 +1926,6 @@ return {
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
             attributeKeys={attributeKeys}
-            telemetryServices={telemetryServices}
-            telemetryEntities={telemetryEntities}
           />
         </Card>
       )}
@@ -1826,6 +1933,7 @@ return {
       {props.monitorType === MonitorType.SecurityEvents && (
         <Card title="Security Events Monitor Configuration">
           <SecurityEventsMonitorStepForm
+            key={`security-events-${queryFormKey}-${monitorStep.data?.securityEventsMonitor?.lastXSecondsOfEvents || ""}`}
             monitorStepSecurityEventsMonitor={
               monitorStep.data?.securityEventsMonitor ||
               MonitorStepSecurityEventsMonitorUtil.getDefault()
@@ -1836,7 +1944,6 @@ return {
               monitorStep.setSecurityEventsMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
-            telemetryServices={telemetryServices}
           />
         </Card>
       )}
@@ -1847,6 +1954,7 @@ return {
           description="Pick the problems that count, and where to look. The criteria below decide how many bad answers are too many."
         >
           <LlmMonitorStepForm
+            key={`llm-${queryFormKey}-${monitorStep.data?.llmMonitor?.lastXSecondsOfCalls || ""}`}
             monitorStepLlmMonitor={
               monitorStep.data?.llmMonitor ||
               MonitorStepLlmMonitorUtil.getDefault()
@@ -1855,7 +1963,6 @@ return {
               monitorStep.setLlmMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
-            telemetryServices={telemetryServices}
           />
         </Card>
       )}
@@ -1866,13 +1973,7 @@ return {
           description="The metric this monitor reads, picked and narrowed down as in the Metrics explorer. The red line on its chart is the value the rule compares with."
         >
           <MetricMonitorStepForm
-            previewRule={
-              TelemetryAlertRuleUtil.read({
-                monitorType: props.monitorType,
-                monitorStep,
-                defaultMonitorStatusId: props.defaultMonitorStatusId,
-              }).rule
-            }
+            previewRule={metricRule}
             monitorStepMetricMonitor={
               monitorStep.data?.metricMonitor ||
               MonitorStepMetricMonitorUtil.getDefault()
@@ -1881,6 +1982,36 @@ return {
               monitorStep.setMetricMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
+            /*
+             * A PromQL expression that ends in a comparison hands it to the
+             * rule (issue #7712): the expression keeps what it compares,
+             * and When to alert compares every series' value with it.
+             */
+            onMoveComparisonToRule={
+              metricRule
+                ? (comparison: PromQLMonitorComparison) => {
+                    monitorStep.setMetricMonitor({
+                      ...(monitorStep.data?.metricMonitor ||
+                        MonitorStepMetricMonitorUtil.getDefault()),
+                      promQLQuery: comparison.expression,
+                    });
+
+                    props.onChange?.(
+                      TelemetryAlertRuleUtil.write({
+                        monitorType: props.monitorType,
+                        monitorStep: monitorStep,
+                        rule: {
+                          ...metricRule,
+                          filterType: comparison.filterType,
+                          threshold: comparison.threshold,
+                          // The expression's number is in its own unit.
+                          thresholdUnit: undefined,
+                        },
+                      }),
+                    );
+                  }
+                : undefined
+            }
           />
         </Card>
       )}
@@ -2073,6 +2204,33 @@ return {
         </Card>
       )}
 
+      {props.monitorType === MonitorType.XcpNg && (
+        <Card
+          title="XCP-ng Monitor Configuration"
+          description={INFRASTRUCTURE_MONITOR_CONFIGURATION_DESCRIPTION}
+        >
+          <XcpNgMonitorStepForm
+            monitorStepXcpNgMonitor={
+              monitorStep.data?.xcpNgMonitor ||
+              MonitorStepXcpNgMonitorUtil.getDefault()
+            }
+            onChange={(value: MonitorStepXcpNgMonitor) => {
+              monitorStep.setXcpNgMonitor(value);
+              props.onChange?.(MonitorStep.clone(monitorStep));
+            }}
+            onMonitorCriteriaChange={(criteria: MonitorCriteria) => {
+              monitorStep.setMonitorCriteria(criteria);
+              props.onChange?.(MonitorStep.clone(monitorStep));
+            }}
+            onlineMonitorStatusId={props.onlineMonitorStatusId}
+            offlineMonitorStatusId={props.offlineMonitorStatusId}
+            defaultIncidentSeverityId={props.defaultIncidentSeverityId}
+            defaultAlertSeverityId={props.defaultAlertSeverityId}
+            monitorName={props.monitorName}
+          />
+        </Card>
+      )}
+
       {props.monitorType === MonitorType.IoTDevice && (
         <Card
           title="IoT Monitor Configuration"
@@ -2207,8 +2365,6 @@ return {
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
             attributeKeys={attributeKeys}
-            telemetryServices={telemetryServices}
-            telemetryEntities={telemetryEntities}
           />
         </Card>
       )}
@@ -2224,8 +2380,6 @@ return {
               monitorStep.data?.exceptionMonitor ||
               MonitorStepExceptionMonitorUtil.getDefault()
             }
-            telemetryServices={telemetryServices}
-            telemetryEntities={telemetryEntities}
             onMonitorStepExceptionMonitorChanged={(
               value: MonitorStepExceptionMonitor,
             ) => {
@@ -2250,12 +2404,11 @@ return {
           description="Which profiles the monitor reads, and the function its Function Share criteria watch"
         >
           <ProfileMonitorStepForm
+            key={`profiles-${queryFormKey}-${monitorStep.data?.profileMonitor?.lastXSecondsOfProfiles || ""}`}
             monitorStepProfileMonitor={
               monitorStep.data?.profileMonitor ||
               MonitorStepProfileMonitorUtil.getDefault()
             }
-            telemetryServices={telemetryServices}
-            telemetryEntities={telemetryEntities}
             onMonitorStepProfileMonitorChanged={(
               value: MonitorStepProfileMonitor,
             ) => {
@@ -2331,6 +2484,22 @@ return {
               monitorStep.setDatabaseMonitor(value);
               props.onChange?.(MonitorStep.clone(monitorStep));
             }}
+            testConnectionElement={
+              props.probes.length > 0 ? (
+                <MonitorTestForm
+                  monitorId={props.monitorId}
+                  monitorSteps={props.allMonitorSteps}
+                  monitorType={props.monitorType}
+                  probes={props.probes}
+                  preferredProbeIds={props.testProbeIds}
+                  monitorName={props.monitorName}
+                  labels={props.monitorLabels}
+                  buttonSize={ButtonSize.Small}
+                  buttonTitle="Test Connection"
+                  dataTestId="database-test-connection-button"
+                />
+              ) : undefined
+            }
           />
         </Card>
       )}
@@ -2420,8 +2589,34 @@ return {
         >
           <div className="space-y-4">
             <div>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-gray-500">
+                  {props.monitorType === MonitorType.CustomJavaScriptCode
+                    ? translator.translateText(
+                        "Runs in a lightweight Node sandbox without a browser.",
+                      )
+                    : translator.translateText(
+                        "Runs in a real browser (Chromium or Firefox) via Playwright.",
+                      )}
+                </span>
+                <InsertMonitorSecretPicker
+                  mode="javascript"
+                  dataTestId="code-editor-insert-secret"
+                  onInsert={(reference: string) => {
+                    const current: string =
+                      monitorStep?.data?.customCode?.toString() || "";
+                    const next: string = current
+                      ? `${current}\n${reference}`
+                      : reference;
+                    monitorStep.setCustomCode(next);
+                    if (props.onChange) {
+                      props.onChange(MonitorStep.clone(monitorStep));
+                    }
+                  }}
+                />
+              </div>
               <CodeEditor
-                initialValue={monitorStep?.data?.customCode?.toString()}
+                value={monitorStep?.data?.customCode?.toString() || ""}
                 type={CodeType.JavaScript}
                 onChange={(value: string) => {
                   monitorStep.setCustomCode(value);
@@ -2564,6 +2759,9 @@ return {
             monitorSteps={props.allMonitorSteps}
             monitorType={props.monitorType}
             probes={props.probes}
+            preferredProbeIds={props.testProbeIds}
+            monitorName={props.monitorName}
+            labels={props.monitorLabels}
             buttonSize={ButtonSize.Normal}
           />
         </Card>
@@ -2590,8 +2788,6 @@ return {
             props.incidentSeverityDropdownOptions
           }
           alertSeverityDropdownOptions={props.alertSeverityDropdownOptions}
-          onCallPolicyDropdownOptions={props.onCallPolicyDropdownOptions}
-          labelDropdownOptions={props.labelDropdownOptions}
           userDropdownOptions={props.userDropdownOptions}
           incidentRoleOptions={props.incidentRoleOptions}
           seriesAttributeKeys={getRuleSeriesAttributeKeys(monitorStep)}
@@ -2603,13 +2799,20 @@ return {
         />
       ) : (
         <Card
-          title="Monitor Criteria"
+          title="Criteria"
+          titleGlossaryTerm={GlossaryTerm.Criteria}
           description="When this monitor changes status, declares an incident or creates an alert. They are checked from top to bottom, and the first one that matches decides."
+          rightElement={
+            <LearnMoreLink
+              docsPath="/docs/monitor/criteria-and-statuses"
+              dataTestId="monitor-criteria-learn-more"
+            />
+          }
         >
           {criteriaElement}
         </Card>
       )}
-    </CardSectionsOnPhones>
+    </CardFormSections>
   );
 };
 

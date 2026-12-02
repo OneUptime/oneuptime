@@ -22,10 +22,25 @@ import {
   MAX_CLOUD_POLL_INTERVAL_MS,
   arrow,
   boundsOf,
+  showCloudId,
   withArticle,
 } from "./CloudChange";
-import { AzureTokenProvider } from "./AzureIdentity";
-import { RESOURCE_AI_CLOUD_OPERATIONS_ENV } from "../../Common/Types/ResourceAiAgent/ResourceAiAccess";
+import RetryAfter from "../../Common/Utils/RetryAfter";
+import {
+  AzureManagedIdentityToken,
+  AzureTokenProvider,
+  requestAzureWriteToken,
+} from "./AzureIdentity";
+import {
+  AzureWriteIdentity,
+  describeAzureWriteIdentityElsewhere,
+  parseCloudAgentSettings,
+} from "./CloudSettings";
+import {
+  RESOURCE_AI_AZURE_WRITE_IDENTITY_ENV,
+  RESOURCE_AI_AZURE_WRITE_PRINCIPAL_ID_ENV,
+  RESOURCE_AI_CLOUD_OPERATIONS_ENV,
+} from "../../Common/Types/ResourceAiAgent/ResourceAiAccess";
 import {
   CloudParamValue,
   ParsedCloudCommand,
@@ -36,11 +51,20 @@ import {
  * resource, as the ONE Azure Resource Manager call it maps to, after the
  * reads that decide whether it may run and what it replaces. Every call
  * goes to https://management.azure.com{resource id}?api-version=… with a
- * fixed api-version per kind, signed with the managed identity's token
+ * fixed api-version per kind, signed with a managed identity's token
  * (AzureIdentity). A long-running operation (202 with Azure-AsyncOperation
  * or Location) is followed within the command's budget; one still running
  * then is reported as accepted and still running. Polling URLs are only
  * followed on management.azure.com: the token never goes anywhere else.
+ *
+ * Who it signs as: with ONEUPTIME_AI_AZURE_WRITE_IDENTITY set (the setup
+ * command sets it), a change - its reads and its call - runs as that
+ * write identity, with a token the agent asks for that one change; the
+ * agent's own identity only reads, and a dry run and Test connection read
+ * with it. Without it (an agent set up before), the agent's own identity
+ * makes the change, as it did then. A setting the agent cannot use refuses
+ * every change before this runs (CloudExecutor): the agent never falls
+ * back to its own identity for a change meant for the write identity.
  */
 
 export const ARM_ENDPOINT: string = "https://management.azure.com";
@@ -52,6 +76,7 @@ export const ARM_API_VERSIONS: Readonly<Record<string, string>> = {
   "app-service": "2023-12-01",
   "app-service-plan": "2023-12-01",
   "container-app": "2024-03-01",
+  "container-group": "2023-05-01",
   "virtual-machine": "2024-07-01",
   "vm-scale-set": "2024-07-01",
   "postgresql-flexible-server": "2022-12-01",
@@ -119,6 +144,21 @@ export function readVmPowerState(vm: Record<string, unknown> | null): string {
   }
 
   return "";
+}
+
+/*
+ * A container group's state from its instance view ("running", "stopped",
+ * "pending", ...), lowercased as a replaced value is.
+ */
+export function readContainerGroupState(
+  group: Record<string, unknown> | null,
+): string {
+  const view: Record<string, unknown> | null = readObject(
+    readObject(group, "properties"),
+    "instanceView",
+  );
+
+  return (readString(view, "state") || "").toLowerCase();
 }
 
 export class ArmClient {
@@ -259,6 +299,14 @@ export class ArmClient {
 
 export default class AzureCloud {
   private readonly tokens: AzureTokenProvider;
+  /*
+   * The write identity's object id, from the last token of it the agent
+   * was given (a change's, or Test connection's): what the Activity Log
+   * names as the caller of the agent's changes.
+   */
+  private writePrincipal: string | null = null;
+  // The object id a token named that its setting did not: said once.
+  private warnedWritePrincipal: string | null = null;
 
   public constructor(private readonly options: AzureCloudOptions) {
     this.tokens = new AzureTokenProvider(options.env, options.runtime.nowMs);
@@ -271,6 +319,64 @@ export default class AzureCloud {
   // The managed identity's object id, once a token was read (AzureTokenProvider.principalId).
   public principalId(): string | null {
     return this.tokens.principalId();
+  }
+
+  /*
+   * The write identity's object id: what Azure said in the last token of
+   * it the agent was given, else what its setup command read from Azure
+   * (ONEUPTIME_AI_AZURE_WRITE_PRINCIPAL_ID), so the posture names it from
+   * the start - before the first change or Test connection, and after a
+   * restart. Null when neither says.
+   */
+  public writePrincipalId(): string | null {
+    return this.writePrincipal || this.configuredWritePrincipalId();
+  }
+
+  // The object id its setup command passed, when it is one beside a write identity.
+  private configuredWritePrincipalId(): string | null {
+    return parseCloudAgentSettings(this.options.env, "azure")
+      .azureWritePrincipalId;
+  }
+
+  /*
+   * A token of the write identity, for one change or for Test connection
+   * to see it can be had: never kept, and its object id remembered.
+   */
+  private async signInAsWriteIdentity(
+    send: CloudSender,
+    identity: AzureWriteIdentity,
+  ): Promise<AzureManagedIdentityToken> {
+    const answer: AzureManagedIdentityToken = await requestAzureWriteToken({
+      send,
+      env: this.options.env,
+      now: this.options.runtime.nowMs(),
+      identity,
+    });
+
+    if (answer.principalId) {
+      /*
+       * Azure's token names the identity it was made for: when its setting
+       * says another object id, the token is right, and the agent says so
+       * once (for each object id a token names), so a setting typed by hand
+       * can be put right.
+       */
+      const configured: string | null = this.configuredWritePrincipalId();
+
+      if (
+        configured &&
+        configured !== answer.principalId &&
+        this.warnedWritePrincipal !== answer.principalId
+      ) {
+        this.warnedWritePrincipal = answer.principalId;
+        this.options.runtime.logger.warn(
+          `Azure's token of the write identity names object id ${answer.principalId}, but ${RESOURCE_AI_AZURE_WRITE_PRINCIPAL_ID_ENV} says ${configured}: the agent goes by what Azure says. Run the setup command again to set it right.`,
+        );
+      }
+
+      this.writePrincipal = answer.principalId;
+    }
+
+    return answer;
   }
 
   private async client(data: {
@@ -398,7 +504,89 @@ export default class AzureCloud {
         subscription.name ? ` (${subscription.name})` : ""
       }${subscription.state ? `, ${subscription.state}` : ""}`,
       `Signed in as: ${this.tokens.describeIdentity()}`,
+      await this.describeWriteIdentity(data.run, data.subscriptionId),
     ];
+  }
+
+  /*
+   * Test connection's line about the identity changes run as: none, one the
+   * agent will not use, or one it may - which only asking Azure for its
+   * token can tell, since nothing grants anything on it: whether it is
+   * attached where the agent runs. The token is used for nothing.
+   */
+  private async describeWriteIdentity(
+    run: CloudCommandRun,
+    subscriptionId: string,
+  ): Promise<string> {
+    const settings: CloudCommandRun["settings"] = run.settings;
+
+    if (settings.azureWriteIdentityProblem) {
+      run.writePath = { state: "unusable", problem: "unreadable-setting" };
+      return `Write identity: ${settings.azureWriteIdentityProblem}`;
+    }
+
+    const identity: AzureWriteIdentity | null = settings.azureWriteIdentity;
+
+    if (!identity) {
+      run.writePath = { state: "unset" };
+      return `Write identity: none (${RESOURCE_AI_AZURE_WRITE_IDENTITY_ENV} is not set): changes use the agent's own identity, with whatever it allows`;
+    }
+
+    const elsewhere: string | null = describeAzureWriteIdentityElsewhere({
+      identity,
+      subscriptionId,
+    });
+
+    if (elsewhere) {
+      run.writePath = { state: "unusable", problem: "another-account" };
+      return `Write identity: ${elsewhere}`;
+    }
+
+    /*
+     * By its name and resource group: the subscription is the line above's
+     * (another one's is refused just above), so the rest of its resource ID
+     * - some 170 characters - would only push the verdict out of sight.
+     * Lowercased as Azure reads it, which the output's redactor leaves be.
+     */
+    const shown: string = `${identity.name} (resource group ${showCloudId(
+      "azure",
+      identity.resourceGroup,
+    )})`;
+    let check: string;
+
+    try {
+      const answer: AzureManagedIdentityToken =
+        await this.signInAsWriteIdentity(run.send.bind(run), identity);
+      const own: string | null = this.tokens.principalId();
+      const configured: string | null = settings.azureWritePrincipalId;
+
+      check = `the agent can sign in as it${
+        answer.principalId ? `, as object id ${answer.principalId}` : ""
+      }`;
+
+      // A setting that names another object id: Azure's token is right.
+      if (
+        answer.principalId &&
+        configured &&
+        configured !== answer.principalId
+      ) {
+        check = `${check}; ${RESOURCE_AI_AZURE_WRITE_PRINCIPAL_ID_ENV} says ${configured}, which is not its object id, so the agent goes by what Azure says`;
+      }
+
+      // Where only the write identity is attached, the agent reads with it too.
+      if (answer.principalId && own && answer.principalId === own) {
+        check = `${check}, which is the agent's own identity as well: give the agent an identity of its own that only reads`;
+      }
+
+      run.writePath = { state: "usable" };
+    } catch (err: unknown) {
+      run.writePath = { state: "unusable", problem: "cannot-sign-in" };
+      check = `the agent can NOT sign in as it, so every change fails: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+    }
+
+    return `Write identity: ${shown}, which the agent signs in as for each change (${check})`;
   }
 
   public async change(data: {
@@ -412,21 +600,78 @@ export default class AzureCloud {
     const operation: string = command.operation.name;
     const kindName: string = run.kindName;
     const allPermissions: string = command.kindSpec.permissions.join(", ");
-    const client: ArmClient = await run.read(
-      "to sign the agent in (its managed identity)",
-      (): Promise<ArmClient> => {
-        return this.client({
-          send: run.send.bind(run),
-          describeMissingPermission: (permission: string): string => {
-            return `The agent's identity (${this.tokens.describeIdentity()}) lacks ${permission} on ${run.shownResourceId}: the setup command's role grants it when ${operation} is in ${RESOURCE_AI_CLOUD_OPERATIONS_ENV} (cloud ${operation} on ${withArticle(kindName)} needs ${allPermissions}).`;
-          },
-        });
-      },
-    );
+    const grantedWhen: string = `the setup command's role grants it when ${operation} is in ${RESOURCE_AI_CLOUD_OPERATIONS_ENV} (cloud ${operation} on ${withArticle(kindName)} needs ${allPermissions}).`;
+    /*
+     * A change runs as the write identity, with a token asked for it; a dry
+     * run reads as the agent's own identity, which can change nothing.
+     */
+    const writeIdentity: AzureWriteIdentity | null = run.dryRun
+      ? null
+      : run.settings.azureWriteIdentity;
+    let client: ArmClient;
+    let identity: string;
+
+    /*
+     * The executor refuses these before a change runs; here again, so a
+     * write identity the agent will not use can never become its own.
+     */
+    if (!run.dryRun && run.settings.azureWriteIdentityProblem) {
+      run.refuse(run.settings.azureWriteIdentityProblem);
+    }
+
+    const elsewhere: string | null = writeIdentity
+      ? describeAzureWriteIdentityElsewhere({
+          identity: writeIdentity,
+          subscriptionId: data.subscriptionId,
+        })
+      : null;
+
+    if (elsewhere) {
+      run.refuse(elsewhere);
+    }
+
+    if (writeIdentity) {
+      const send: CloudSender = run.send.bind(run);
+      /*
+       * "to sign in as": the output redactor reads "a token of ...: x" as
+       * a secret, and would hide the reason.
+       */
+      const write: AzureManagedIdentityToken = await run.read(
+        `to sign in as the write identity ${writeIdentity.name} for this change`,
+        (): Promise<AzureManagedIdentityToken> => {
+          return this.signInAsWriteIdentity(send, writeIdentity);
+        },
+      );
+
+      identity = `the write identity ${writeIdentity.name}, signed in for this change`;
+      client = new ArmClient({
+        send,
+        token: write.token,
+        userAgent: this.options.runtime.userAgent,
+        identityName: identity,
+        describeMissingPermission: (permission: string): string => {
+          return `The write identity ${writeIdentity.name} lacks ${permission} on ${run.shownResourceId}: ${grantedWhen}`;
+        },
+      });
+    } else {
+      identity = this.tokens.describeIdentity();
+      client = await run.read(
+        "to sign the agent in (its managed identity)",
+        (): Promise<ArmClient> => {
+          return this.client({
+            send: run.send.bind(run),
+            describeMissingPermission: (permission: string): string => {
+              return `The agent's identity (${this.tokens.describeIdentity()}) lacks ${permission} on ${run.shownResourceId}: ${grantedWhen}`;
+            },
+          });
+        },
+      );
+    }
+
     const change: AzureChange = new AzureChange(
       run,
       client,
-      this.tokens.describeIdentity(),
+      identity,
       data.subscriptionId,
       data.checkTarget,
     );
@@ -436,6 +681,10 @@ export default class AzureCloud {
         return change.restartAppService();
       case "restart-service/container-app":
         return change.restartContainerApp();
+      case "restart-service/container-group":
+      case "start-instance/container-group":
+      case "stop-instance/container-group":
+        return change.changeContainerGroup();
       case "start-instance/virtual-machine":
       case "stop-instance/virtual-machine":
       case "reboot-instance/virtual-machine":
@@ -529,18 +778,17 @@ class AzureChange {
       return "Azure accepted the change and carries it out in the background.";
     }
 
-    let interval: number = DEFAULT_CLOUD_POLL_INTERVAL_MS;
-    const retryAfter: number | null = readInteger(
-      answer.headers,
-      "retry-after",
-    );
-
-    if (retryAfter !== null) {
-      interval = Math.max(
-        1_000,
-        Math.min(MAX_CLOUD_POLL_INTERVAL_MS, retryAfter * 1000),
-      );
-    }
+    /*
+     * How often to look: Azure's Retry-After, as RFC 9110 writes it
+     * (Common's RetryAfter, copied into Common/) - whole seconds or an HTTP
+     * date - from a second to MAX_CLOUD_POLL_INTERVAL_MS. "-5" was read as a
+     * second, and a date as nothing.
+     */
+    const interval: number =
+      RetryAfter.msFromHeaders(answer.headers, {
+        nowMs: this.run.runtime.nowMs(),
+        maxMs: MAX_CLOUD_POLL_INTERVAL_MS,
+      }) ?? DEFAULT_CLOUD_POLL_INTERVAL_MS;
 
     for (let poll: number = 0; poll < MAX_CLOUD_POLLS; poll++) {
       if (!(await this.run.pause(interval))) {
@@ -894,6 +1142,65 @@ class AzureChange {
       lines: [
         `Container App ${this.name} (resource group ${this.group}): traffic ${arrow(current.name, targetName)} (100%).`,
         this.apiCall(`traffic ${targetName}=100`),
+        await this.follow(answer),
+      ],
+    };
+  }
+
+  // ---- Container Instances -----------------------------------------------------------------
+
+  /*
+   * A container group's containers, restarted in place, started or
+   * stopped: its own POST restart, start or stop (Azure pulls an image
+   * whose tag moved when it restarts or starts the group). A stopped group
+   * releases its compute and is no longer billed; starting it again is how
+   * stopping is undone, and the other way round.
+   */
+  public async changeContainerGroup(): Promise<CloudChangeOutcome> {
+    const operation: string = this.command.operation.name;
+    const group: ArmAnswer = await this.get(
+      `about the container group ${this.name} (Microsoft.ContainerInstance/containerGroups/read)`,
+      "Microsoft.ContainerInstance/containerGroups/read",
+    );
+
+    this.run.checkRequiredTag(readArmTags(group.json));
+
+    const state: string = readContainerGroupState(group.json);
+    const needs: string =
+      operation === "start-instance" ? "stopped" : "running";
+
+    if (state !== needs) {
+      this.run.refuse(
+        `the container group ${this.name} is ${state || "in an unknown state"}, and cloud ${operation} needs it ${needs}, so nothing was changed`,
+      );
+    }
+
+    const action: string =
+      operation === "start-instance"
+        ? "start"
+        : operation === "stop-instance"
+          ? "stop"
+          : "restart";
+    const answer: ArmAnswer = await this.change(
+      operation === "restart-service" ? {} : { state },
+      "POST",
+      `/${action}`,
+      `Microsoft.ContainerInstance/containerGroups/${action}/action`,
+    );
+
+    return {
+      lines: [
+        operation === "restart-service"
+          ? `Container group ${this.name} (resource group ${this.group}): restarting its containers in place. If the tag of an image it runs now points to a newer image, Azure pulls that one.`
+          : `Container group ${this.name} (resource group ${this.group}): ${arrow(
+              state,
+              operation === "start-instance" ? "running" : "stopped",
+            )}${
+              operation === "stop-instance"
+                ? " (stopped: its compute is released and no longer billed)"
+                : ""
+            }.`,
+        this.apiCall(`POST ${action}`),
         await this.follow(answer),
       ],
     };

@@ -1,6 +1,6 @@
 # Monitorstappen
 
-`monitor_steps` is het attribuut van `oneuptime_monitor` dat zegt wat een monitor controleert en hoe elk resultaat wordt beoordeeld: het adres om te controleren, het verzoek om te sturen en de criteria die van een resultaat een monitorstatus, een incident of een waarschuwing maken. Deze pagina legt elk onderdeel ervan uit.
+`monitor_steps` is het attribuut van `oneuptime_monitor` dat zegt wat een monitor controleert en hoe elk resultaat wordt beoordeeld: het adres om te controleren, het verzoek om te sturen en de criteria die van een resultaat een monitorstatus, een incident of een waarschuwing maken. Deze pagina legt elk onderdeel ervan uit. Het dashboard toont de criteria van een stap op de pagina **Criteria** van de monitor, zoals [Criteria en statussen](/docs/monitor/criteria-and-statuses) beschrijft.
 
 :::cards
 - [Hoe een controle wordt beoordeeld](#hoe-een-controle-wordt-beoordeeld): Criteria op volgorde, en het eerste dat overeenkomt.
@@ -11,7 +11,7 @@
 
 ## Hoe een controle wordt beoordeeld
 
-Elke controle geeft een resultaat: het antwoord van een probe, de returnwaarde van een script of de telemetrie die de controle leest. De criteria van de stap beoordelen het daarna op hun volgorde. Het eerste criterium waarvan de filters overeenkomen, bepaalt wat er gebeurt: het kan de status van de monitor wijzigen, incidenten openen en waarschuwingen openen. De criteria erna worden voor die controle niet bekeken.
+Elke controle geeft een resultaat: het antwoord van een sonde, de returnwaarde van een script of de telemetrie die de controle leest. De criteria van de stap beoordelen het daarna op hun volgorde. Het eerste criterium waarvan de filters overeenkomen, bepaalt wat er gebeurt: het kan de status van de monitor wijzigen, incidenten openen en waarschuwingen openen. De criteria erna worden voor die controle niet bekeken, tenzij het geen status wijzigt (`change_monitor_status` uit): dan worden de criteria erna die de status wijzigen alleen voor de status beoordeeld, en de eerste daarvan die overeenkomt, zet hem. Doet geen enkele dat, dan gaat de monitor naar zijn standaardstatus.
 
 ```mermaid title="Hoe elke controle wordt beoordeeld"
 flowchart TB
@@ -26,7 +26,7 @@ De volgorde van de criteria doet er dus toe: zet de criteria die alarm slaan bov
 
 ## De stappen schrijven
 
-`monitor_steps` is een lijst van getypeerde objecten die je rechtstreeks in HCL schrijft. Er is geen `jsonencode()`, geen `{_type, value}`-omhulsel, geen camelCase-sleutel en geen ID om te schrijven: de provider zet je HCL om in het formaat van de API, en de server geeft elke stap, elk criterium, elk incidentsjabloon en elk waarschuwingssjabloon zijn ID. Hij behoudt die ID's bij elke apply door elk criterium en sjabloon te koppelen aan het exemplaar dat het vervangt, op naam en anders op positie, zodat proberesultaten bij hun stap blijven en incidenten blijven verwijzen naar de criteria die ze hebben geopend.
+`monitor_steps` is een lijst van getypeerde objecten die je rechtstreeks in HCL schrijft. Er is geen `jsonencode()`, geen `{_type, value}`-omhulsel, geen camelCase-sleutel en geen ID om te schrijven: de provider zet je HCL om in het formaat van de API, en de server geeft elke stap, elk criterium, elk incidentsjabloon en elk waarschuwingssjabloon zijn ID. Hij behoudt die ID's bij elke apply door elk criterium en sjabloon te koppelen aan het exemplaar dat het vervangt, op naam en anders op positie, zodat sonderesultaten bij hun stap blijven en incidenten blijven verwijzen naar de criteria die ze hebben geopend.
 
 ```mermaid title="De onderdelen van monitor_steps"
 flowchart TB
@@ -165,22 +165,24 @@ Elk item van `monitor_steps` is één ding om te controleren:
 | `request_type` | string | Website, API | De HTTP-methode: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` of `PATCH`. De server gebruikt `GET` als hij niet is ingesteld. |
 | `request_headers` | map(string) | Website, API | Headers om mee te sturen: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | De body van het verzoek, als tekst. |
+| `request_body_format` | string | API | Hoe `request_body` wordt verzonden: `json`, de standaard, voor elke JSON-waarde; `text` voor een body die precies zo wordt verzonden als hij is geschreven, zoals XML of formuliervelden. |
 | `do_not_follow_redirects` | bool | Website, API | Stoppen bij het eerste antwoord in plaats van omleidingen te volgen. |
 | `allow_self_signed_certificates` | bool | Website, API | Een zelfondertekend TLS-certificaat accepteren. |
 | `tls_client_certificate` | string | Website, API | Een clientcertificaat voor wederzijdse TLS: PEM, of een verwijzing `{{monitorSecrets.name}}`. |
 | `tls_client_key` | string (gevoelig) | Website, API | De privésleutel van het clientcertificaat. Stel hem samen met het certificaat in. |
 | `tls_client_key_passphrase` | string (gevoelig) | Website, API | De wachtwoordzin van de privésleutel. |
-| `request_timeout_in_ms` | number | Controles die een probe uitvoert | Hoe lang één poging mag duren, in milliseconden. De probe verlaagt alles boven 60000 naar 60000. |
-| `retry_count` | number | Controles die een probe uitvoert | Nieuwe pogingen na een mislukte eerste poging: `0` controleert één keer, `3` tot vier keer. De probe verlaagt alles boven 3 naar 3. |
-| `custom_code` | string | Custom JavaScript Code, Synthetic | Het script dat de stap uitvoert. |
+| `request_timeout_in_ms` | number | Controles die een sonde uitvoert | Hoe lang één poging mag duren, in milliseconden. De sonde verlaagt alles boven 60000 naar 60000. |
+| `retry_count` | number | Controles die een sonde uitvoert | Nieuwe pogingen na een mislukte eerste poging: `0` controleert één keer, `3` tot vier keer. De sonde verlaagt alles boven 3 naar 3. |
+| `custom_code` | string | Aangepaste JavaScript-code, Synthetic | Het script dat de stap uitvoert. |
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` en `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` en `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | Nieuwe pogingen als het script mislukt: `0` voert het één keer uit. |
+| `do_not_sync_fields` | list(string) | Monitorsjablonen | De velden die elke monitor die van het sjabloon is gemaakt als zijn eigen houdt wanneer het sjabloon zijn stappen ernaar synchroniseert, zoals `monitorDestination` of `dnsMonitor.queryName`: die welke de kaart **Instellingen voor sjabloonsynchronisatie** ervan toont. |
 | `criteria` | list (verplicht) | Alle | Hoe elk resultaat wordt beoordeeld: zie [Attributen van een criterium](#attributen-van-een-criterium). |
 
 ### Instellingen per monitortype
 
-Monitortypen waarbij meer in te stellen is dan een adres, bewaren hun instellingen (een logquery, een databaseverbinding, een cluster om te bewaken) in een eigen attribuut, als ruwe JSON geschreven met `jsonencode()`: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` en `probe_status_monitor`.
+Monitortypen waarbij meer in te stellen is dan een adres, bewaren hun instellingen (een logquery, een databaseverbinding, een cluster om te bewaken) in een eigen attribuut, als ruwe JSON geschreven met `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` en `probe_status_monitor`.
 
 Hun JSON is dezelfde als die van het dashboard, met sleutels in camelCase. Een ID daarin schrijf je zoals de API hem schrijft: `{ _type = "ObjectID", value = "..." }`. Een Logs-monitor die de fouten van één service telt:
 
@@ -237,6 +239,10 @@ Gegroepeerde metriekmonitoren zijn de ene uitzondering. Als de query van een met
 | `description` | string | De beschrijving die het dashboard toont. |
 | `filter_condition` | string (verplicht) | `All`: elke filter moet overeenkomen. `Any`: één is genoeg. |
 | `filters` | list (verplicht) | De voorwaarden, minstens één: zie [Filterreferentie](#filterreferentie). |
+| `recovery_filters` | list | Filters zoals die van `filters` die moeten voldoen voordat het criterium ophoudt te werken, in plaats van zodra zijn `filters` niet meer voldoen. |
+| `recovery_filter_condition` | string | Hoe `recovery_filters` samengaan: `All` (de standaard) of `Any`. |
+| `active_hours` | object | Beoordeel het criterium alleen op deze `days` (maandag is `0`, zondag `6`), van `from` tot `to` (`"08:00"`); daarbuiten wordt het overgeslagen zoals een uitgeschakeld criterium. |
+| `active_hours_timezone` | string | De tijdzone waarin `active_hours` worden gelezen, zoals `Europe/Oslo`. Stel die in samen met `active_hours`. |
 | `change_monitor_status` | bool | Of een overeenkomst de status van de monitor wijzigt. |
 | `monitor_status_id` | string | De ID van de `oneuptime_monitor_status` waarnaar je wisselt. Stel hem in als `change_monitor_status` `true` is. |
 | `create_incidents` | bool | Of een overeenkomst incidenten opent. |
@@ -249,7 +255,7 @@ Gegroepeerde metriekmonitoren zijn de ene uitzondering. Als de query van een met
 
 ### Incidenten en waarschuwingen
 
-Een item van `incidents` accepteert `title` en `description` (beide verplicht), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` en `is_private`. Een item van `alerts` accepteert dezelfde, met `alert_severity_id` en `auto_resolve_alert`, en zonder `show_incident_on_status_page`.
+Een item van `incidents` accepteert `title` en `description` (beide verplicht), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` en `is_private`. Een item van `alerts` accepteert dezelfde, met `alert_severity_id` en `auto_resolve_alert`, en zonder `show_incident_on_status_page` en `incident_member_roles`. `incident_member_roles` geeft mensen een rol in elk incident dat de criteria openen, zoals incident commander: één `{ role_id, user_id }` per persoon en rol.
 
 Dit criterium zet de monitor op offline, opent een incident dat het bereikbaarheidsbeleid oproept, en lost het op als de site terug is:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### Wanneer het herstelt en wanneer het wordt beoordeeld
+
+Dit criterium beoordeelt de site alleen tijdens kantooruren in Oslo, van maandag tot en met vrijdag, en houdt die offline tot ze 10 minuten lang op elke controle heeft geantwoord:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## Filterreferentie
 
 Een filter heeft `check_on` (waar hij naar kijkt), `filter_type` (hoe hij vergelijkt) en `value` (waarmee hij vergelijkt, als string; laat het weg bij controles op waar of onwaar zoals `True` en `False`).
 
-Een filter kan ook een tijdvenster beoordelen in plaats van de laatste controle: stel `evaluate_over_time = true` in, de lengte van het venster in `evaluate_over_time_minutes`, en in `evaluate_over_time_type` hoe het venster wordt gelezen: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` of `Any Value`.
+Een filter kan ook een tijdvenster beoordelen in plaats van de laatste controle: stel `evaluate_over_time = true` in, de lengte van het venster in `evaluate_over_time_minutes`, en in `evaluate_over_time_type` hoe het venster wordt gelezen: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` of `Previous Check`. `Percentile` vergelijkt het percentiel uit `evaluate_over_time_percentile` met de waarde van het filter (95 als het niet is ingesteld). `Count`, `Percentage` en `Status Changes` tellen per sonde de controles van het venster die aan de voorwaarde voldeden, hun aandeel in procenten, of hoe vaak ze wisselden tussen wel en niet voldoen, en vergelijken dat getal met `evaluate_over_time_count_value` zoals `evaluate_over_time_count_filter_type` aangeeft (`Greater Than` 0 als het niet is ingesteld).
 
 `All Values` betekent dat elke controle in het venster de regel schond, dus het komt pas overeen als het venster met gegevens is gevuld: een monitor die net is aangemaakt, wacht tot zijn venster vol is in plaats van bij zijn eerste controle overeen te komen. Geef het een venster van minstens twee keer het `monitoring_interval` van de monitor; anders bevat het venster één controle, en betekent "alle waarden" hetzelfde als "een willekeurige waarde". `Any Value` komt bewust overeen bij één controle die de regel schendt.
 
 `evaluate_over_time_no_data_policy` zegt wat de filter doet zolang het venster niet genoeg gegevens bevat: `Ignore` (de standaard) komt niet overeen, `Trigger` behandelt de ontbrekende gegevens als de storing, zoals een heartbeat doet, en `Treat As Zero` vergelijkt het venster als één enkele nul.
+
+`Previous Check` vergelijkt elke controle met de vorige controle van dezelfde sonde, gedaan hoogstens `evaluate_over_time_minutes` ervoor. Een gemeten waarde neemt geen `value`: `filter_type` vergelijkt die met de vorige waarde, verschoven met `evaluate_over_time_change_value`, omhoog bij `Greater Than` en omlaag bij `Less Than`, als `Amount` in de eenheid van de controle of als `Percentage` van de vorige waarde, zoals `evaluate_over_time_change_type` aangeeft (`Amount` 0 als het niet is ingesteld: elke stijging of daling). Een filter dat waar of onwaar is, voldoet bij de controle die aan de voorwaarde begon te voldoen. Zonder vorige controle beslist `evaluate_over_time_no_data_policy`.
+
+Dit criterium opent een waarschuwing wanneer een controle meer dan twee keer zo lang duurt als de vorige:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### Wat een filter kan controleren
 
@@ -302,7 +380,7 @@ De `check_on`-waarden die elk monitortype het meest gebruikt. De criteria-editor
 | Website / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Poort | `Is Online`, `Response Time (in ms)` (de totale verbindingstijd van het dashboard), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL-certificaat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL-certificaat | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | Inkomend verzoek | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Inkomende e-mail | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (met `disk_path`), `Server Process Name` |
@@ -401,7 +479,15 @@ Een controle die met geen enkel criterium overeenkomt, zet de monitor in zijn st
 
 ## Een monitor zonder stappen
 
-`monitor_steps` is optioneel, maar een monitor die zonder wordt aangemaakt, heeft geen criteria om een resultaat mee te beoordelen: probes slaan een monitor zonder stappen over, en hij blijft in de status waarin hij begon. Je state houdt het attribuut leeg, en het plan blijft schoon. Een handmatige monitor heeft nooit stappen nodig: je stelt zijn status zelf in. Elk ander type heeft minstens één stap nodig om iets te controleren.
+`monitor_steps` is optioneel, maar een monitor die zonder wordt aangemaakt, heeft geen criteria om een resultaat mee te beoordelen: sondes slaan een monitor zonder stappen over, en hij blijft in de status waarin hij begon. Je state houdt het attribuut leeg, en het plan blijft schoon. Een handmatige monitor heeft nooit stappen nodig: je stelt zijn status zelf in. Elk ander type heeft minstens één stap nodig om iets te controleren.
+
+## Wat een apply houdt
+
+Een apply die `monitor_steps` wijzigt, stuurt de hele stappen, en OneUptime vervangt de stappen die het bewaart door die. Een instelling die je configuratie kan schrijven en weglaat, wordt verwijderd, zoals het plan toont. Twee soorten instellingen worden in plaats daarvan gehouden zoals OneUptime ze bewaart, omdat geen plan ze kan tonen. De apply leest eerst de stappen die OneUptime bewaart, en mislukt zonder iets te schrijven als dat niet lukt.
+
+Een instelling waarvoor de provider geen attribuut heeft, zoals de `snmpMonitor` die stappen van het uitgefaseerde SNMP-monitortype nog bewaren, of een die een nieuwere OneUptime heeft en die jouw versie van de provider nog niet kent, blijft op haar stap, criteria, incident of waarschuwing. Elke wordt gekoppeld zoals OneUptime ze koppelt om hun ID's te houden: een stap op zijn positie, criteria op hun naam en een incident of waarschuwing op de titel, anders op positie. Als je configuratie die stap, die criteria, dat incident of die waarschuwing weghaalt, gaat de instelling mee.
+
+Een instelling die je met `jsonencode()` schrijft, zoals `dns_monitor`, `incident_grouping` of de `metric_monitor_options` van een filter, wordt vergeleken op wat ze schrijft. OneUptime kan er meer in bewaren, een eigen standaardwaarde of een sleutel die in het dashboard is gezet: dat is geen wijziging, en een apply houdt het. Een sleutel die je uit de `jsonencode()` haalt, wordt verwijderd. In een lijst wordt wat OneUptime meer bewaart item voor item gehouden, zolang de lijst evenveel items heeft als die van OneUptime.
 
 ## Het transportformaat
 

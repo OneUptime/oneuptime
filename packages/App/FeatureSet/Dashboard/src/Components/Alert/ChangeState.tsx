@@ -15,6 +15,7 @@ import {
   withPrivateRecordGateOptions,
 } from "Common/UI/Utils/PrivateRecordScope";
 import AlertInternalNote from "Common/Models/DatabaseModels/AlertInternalNote";
+import Alert from "Common/Models/DatabaseModels/Alert";
 import React, {
   Fragment,
   FunctionComponent,
@@ -27,14 +28,19 @@ import React, {
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
+import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import AlertNoteTemplate from "Common/Models/DatabaseModels/AlertNoteTemplate";
-import { getStateChangeFormFields } from "../EventView/StateChangeFormFields";
+import {
+  getStateChangeFormFields,
+  getStateChangeRootCauseFields,
+} from "../EventView/StateChangeFormFields";
 import EventHeaderSkeleton from "../EventView/EventHeaderSkeleton";
 import {
   BulkStateChangeNoteType,
@@ -62,11 +68,11 @@ import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
-  translatableTerm,
-  TranslatableTerm,
+  TemplateValue,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   alertId: ObjectID;
@@ -102,6 +108,17 @@ export interface ComponentProps {
    * on screen while it reads.
    */
   refreshToken?: number | undefined;
+  /*
+   * Optional quick-note callback offered as an "Add note" action in the
+   * 1-click Acknowledge confirmation toast.
+   */
+  onPostUpdate?: (() => void) | undefined;
+  /*
+   * Optional override for clicking "View progress" / "View full report" in
+   * the AI investigation notice (e.g., to switch to the Telemetry & AI tab
+   * before scrolling to the panel).
+   */
+  onViewAIInvestigation?: (() => void) | undefined;
 }
 
 /*
@@ -142,6 +159,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(PRIVATE_RECORD_STATE_TIMELINE);
   const [showModal, setShowModal] = useState<boolean>(false);
+  const [isAcknowledging, setIsAcknowledging] = useState<boolean>(false);
 
   const [error, setError] = useState<string | undefined>(undefined);
   /*
@@ -477,6 +495,88 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     durationEndsAt = resolvedAt;
   }
 
+  /*
+   * Instant 1-click Acknowledge (#11674): at 3am, acknowledging an alert stops
+   * on-call paging immediately without a blocking modal. Resolve and other
+   * states keep the modal for resolution notes and root cause.
+   */
+  const acknowledgeImmediately: (
+    targetState: AlertState,
+  ) => Promise<void> = async (targetState: AlertState): Promise<void> => {
+    if (isAcknowledging || !targetState.id) {
+      return;
+    }
+
+    const projectId: ObjectID | undefined | null =
+      ProjectUtil.getCurrentProject()?.id;
+
+    if (!projectId) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge alert") as string) ||
+          "Could not acknowledge alert",
+        {
+          description: (
+            <ErrorLine
+              message={API.getFriendlyMessage(
+                new BadDataException("ProjectId not found."),
+              )}
+            />
+          ),
+        },
+      );
+      return;
+    }
+
+    setIsAcknowledging(true);
+
+    try {
+      const timeline: AlertStateTimeline = new AlertStateTimeline();
+      timeline.projectId = projectId;
+      timeline.alertId = props.alertId;
+      timeline.alertStateId = targetState.id;
+
+      await ModelAPI.create<AlertStateTimeline>({
+        model: timeline,
+        modelType: AlertStateTimeline,
+      });
+
+      try {
+        await fetchAlertStateTimelines();
+      } catch (err: unknown) {
+        setError(API.getFriendlyMessage(err as Exception));
+      }
+
+      props.onActionComplete();
+
+      Toast.success(
+        (translator.translateText("Alert acknowledged") as string) ||
+          "Alert acknowledged",
+        props.onPostUpdate
+          ? {
+              action: {
+                title:
+                  (translator.translateText("Add note") as string) ||
+                  "Add note",
+                onClick: props.onPostUpdate,
+              },
+            }
+          : undefined,
+      );
+    } catch (err: unknown) {
+      Toast.error(
+        (translator.translateText("Could not acknowledge alert") as string) ||
+          "Could not acknowledge alert",
+        {
+          description: (
+            <ErrorLine message={API.getFriendlyMessage(err as Exception)} />
+          ),
+        },
+      );
+    } finally {
+      setIsAcknowledging(false);
+    }
+  };
+
   const openModalForState: (stateId: string) => void = (
     stateId: string,
   ): void => {
@@ -485,6 +585,16 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         return state.id?.toString() === stateId;
       },
     );
+
+    if (
+      alertState &&
+      acknowledgedState?.id &&
+      alertState.id?.toString() === acknowledgedState.id.toString() &&
+      !isAcknowledged
+    ) {
+      void acknowledgeImmediately(alertState);
+      return;
+    }
 
     setSelectedAlertState(alertState);
     setShowModal(true);
@@ -524,16 +634,18 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
 
   /*
    * The modal looks its title, description and button text up; the ones
-   * that name the chosen state are filled in here, in the reader's language.
+   * that name the chosen state are filled in here, in the reader's language,
+   * the state's name read by its list (Common/Utils/DefaultRecordNames).
    */
-  const selectedStateName: TranslatableTerm = translatableTerm(
+  const selectedStateName: TemplateValue = recordNameInSentence(
+    StateListType.AlertState,
     selectedAlertState?.name || "",
   );
 
   const modalTitle: string = isAcknowledgeTarget
-    ? translationKey("Acknowledge Alert")
+    ? (translator.translateText("Acknowledge Alert") as string)
     : isResolveTarget
-      ? translationKey("Resolve Alert")
+      ? (translator.translateText("Resolve Alert") as string)
       : translator.translateTemplate("Mark Alert as {{state}}", {
           state: selectedStateName,
         });
@@ -607,6 +719,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         onActionClick={(stateId: string) => {
           openModalForState(stateId);
         }}
+        isDisabled={isAcknowledging}
         secondaryActions={secondaryActions}
         onStateSelect={(stateId: string) => {
           openModalForState(stateId);
@@ -622,7 +735,9 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
               status={props.aiInvestigationStatus!}
               summary={props.aiInvestigationSummary}
               verdict={props.aiInvestigationVerdict}
-              onViewProgress={scrollToAIInvestigationPanel}
+              onViewProgress={
+                props.onViewAIInvestigation || scrollToAIInvestigationPanel
+              }
             />
           ) : undefined
         }
@@ -633,6 +748,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
           modelType={AlertStateTimeline}
           name={"create-alert-state-timeline"}
           title={modalTitle}
+          isTitleTranslated={true}
           description={modalDescription}
           onClose={() => {
             setShowModal(false);
@@ -670,21 +786,36 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
             id: "create-alert-state-timeline",
             /*
              * Nothing else decides an alert's state change: just the private
-             * note, folded under "Add a private note"
-             * (EventView/StateChangeFormFields).
+             * note, folded under "Add a private note", and - when the change
+             * resolves the alert - its root cause, folded under "Add the
+             * root cause" (EventView/StateChangeFormFields, #7765).
              */
-            fields: getStateChangeFormFields<AlertStateTimeline>({
-              noteType: BulkStateChangeNoteType.Private,
-              noteDescription: translationKey(
-                "Add an optional private note about this state change. Only your team can see it.",
+            fields: [
+              ...getStateChangeFormFields<AlertStateTimeline>({
+                noteType: BulkStateChangeNoteType.Private,
+                noteDescription: translationKey(
+                  "Add an optional private note about this state change. Only people who can see this alert can read it.",
+                ),
+                noteTemplates: alertNoteTemplates.map(
+                  toBulkStateChangeNoteTemplate,
+                ),
+                // Offered only to someone who may post a private note.
+                noteModel: new AlertInternalNote(),
+                noteGateOptions: privateRecordOptions,
+              }),
+              // Offered only to someone who may edit the alert.
+              ...getStateChangeRootCauseFields<AlertStateTimeline>(
+                isResolveTarget
+                  ? {
+                      description: translationKey(
+                        "Why did this alert happen? It is saved as the alert's root cause, and OneUptime AI's investigation is graded against it.",
+                      ),
+                      recordModel: new Alert(),
+                      recordGateOptions: privateRecordOptions,
+                    }
+                  : undefined,
               ),
-              noteTemplates: alertNoteTemplates.map(
-                toBulkStateChangeNoteTemplate,
-              ),
-              // Offered only to someone who may post a private note.
-              noteModel: new AlertInternalNote(),
-              noteGateOptions: privateRecordOptions,
-            }),
+            ],
             formType: FormType.Create,
           }}
         />

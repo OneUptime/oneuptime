@@ -27,7 +27,21 @@ import {
   ToolExecutionResult,
 } from "./ToolTypes";
 import { translationKey } from "../../../../Types/Translator";
+import { aiActionSentence } from "../../../../Types/AI/AIActionWords";
+import {
+  AI_READ_CITATIONS,
+  AI_READ_TELEMETRY_TABLE_TITLES,
+  AI_READ_WIDGET_TITLES,
+} from "../../../../Types/AI/AIReadTableWords";
+import {
+  citationSentence,
+  countFigure,
+  windowSentence,
+  windowValues,
+} from "./ReadTableWords";
 import { readAttributeFilter } from "./MetricAttributeQuery";
+import HashedAddressSearch from "../../Telemetry/HashedAddressSearch";
+import { HashedAddressSignal } from "../../../../Types/Telemetry/HashedAddressSearch";
 
 // Keep pivoted histogram rows under the serializer's 50-row cap.
 const MAX_HISTOGRAM_BUCKETS: number = 48;
@@ -173,15 +187,23 @@ export const SearchLogsTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Logs ${startTime.toISOString()} – ${endTime.toISOString()} (${serialized.rowCount} shown)`,
+      // In the reader's language and time (issues #7979, #7980).
+      ...citationSentence(AI_READ_CITATIONS.logs, {
+        ...windowValues(startTime, endTime),
+        count: countFigure(serialized.rowCount),
+      }),
       citationTarget: logsLink,
       redactionCount: serialized.redactionCount,
       isTruncated: serialized.isTruncated,
       widget:
         rows.length > 0
           ? WidgetBuilder.table({
-              title: `Logs (${rows.length})`,
-              description: `${startTime.toISOString()} – ${endTime.toISOString()}`,
+              words: {
+                title: aiActionSentence(AI_READ_TELEMETRY_TABLE_TITLES.logs, {
+                  count: countFigure(rows.length),
+                }),
+                description: windowSentence(startTime, endTime),
+              },
               columns: [
                 { key: "time", title: translationKey("Time"), type: "date" },
                 {
@@ -266,6 +288,11 @@ export const LogHistogramTool: ObservabilityTool = {
       ctx.props,
     );
 
+    const bodySearchText: string | undefined = ToolArgs.getString(
+      args,
+      "bodySearchText",
+    );
+
     const buckets: Array<HistogramBucket> =
       await LogAggregationService.getHistogram({
         projectId: ctx.projectId,
@@ -273,7 +300,13 @@ export const LogHistogramTool: ObservabilityTool = {
         endTime: endTime,
         bucketSizeInMinutes: bucketSizeInMinutes,
         severityTexts: ToolArgs.getStringArray(args, "severityTexts"),
-        bodySearchText: ToolArgs.getString(args, "bodySearchText"),
+        bodySearchText: bodySearchText,
+        // An address searched for counts its hashed logs too, as search_logs finds them (#10418).
+        hashedAddresses: await HashedAddressSearch.getTokensForRequest({
+          projectId: ctx.projectId,
+          signal: HashedAddressSignal.Logs,
+          request: { bodySearchText },
+        }),
         ...ToolArgs.scopeServiceIds(scope, serviceId),
       });
 
@@ -336,7 +369,11 @@ export const LogHistogramTool: ObservabilityTool = {
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Log volume by severity, ${startTime.toISOString()} – ${endTime.toISOString()}`,
+      // In the reader's language and time (issue #7980).
+      ...citationSentence(
+        AI_READ_CITATIONS.logVolume,
+        windowValues(startTime, endTime),
+      ),
       citationTarget: {
         type: AIChatCitationTargetType.Logs,
       },
@@ -345,8 +382,11 @@ export const LogHistogramTool: ObservabilityTool = {
       widget:
         series.length > 0 && rows.length > 0
           ? WidgetBuilder.bars({
-              title: "Log volume by severity",
-              description: `${startTime.toISOString()} – ${endTime.toISOString()}`,
+              // In the reader's language and time (issue #8312).
+              words: {
+                title: aiActionSentence(AI_READ_WIDGET_TITLES.logVolume),
+                description: windowSentence(startTime, endTime),
+              },
               series: series,
               stacked: true,
               xIsTime: true,

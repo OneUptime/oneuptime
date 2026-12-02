@@ -246,9 +246,20 @@ describe("the builder loads the webhook secret key only for those who may see it
        */
       expect(getItemCall().select).toEqual({
         graph: true,
+        // Which graph the first save is made to (issue #6257): read by anyone who reads the graph.
+        graphRevision: true,
         name: true,
         isEnabled: true,
         isArchived: true,
+        // Who may change it and run it by hand (#9695): read by every reader.
+        runAs: true,
+        runAsCustomRoleId: true,
+        /*
+         * Its labels' ids (#11259): a key read only on the workflows carrying
+         * some labels is left out of the others, and is hidden there, not
+         * missing. Read by every reader.
+         */
+        labels: { _id: true },
         webhookSecretKey: true,
         incomingEmailSecretKey: true,
       });
@@ -276,9 +287,13 @@ describe("the builder loads the webhook secret key only for those who may see it
       // Not even `webhookSecretKey: false`: the column is never named.
       expect(Object.keys(getItemCall().select)).toEqual([
         "graph",
+        "graphRevision",
         "name",
         "isEnabled",
         "isArchived",
+        "runAs",
+        "runAsCustomRoleId",
+        "labels",
       ]);
       expect(canvas().webhookSecretKey).toBe("");
       expect(canvas().canSeeWebhookSecretKey).toBe(false);
@@ -295,9 +310,13 @@ describe("the builder loads the webhook secret key only for those who may see it
 
     expect(Object.keys(getItemCall().select)).toEqual([
       "graph",
+      "graphRevision",
       "name",
       "isEnabled",
       "isArchived",
+      "runAs",
+      "runAsCustomRoleId",
+      "labels",
     ]);
     expect(canvas().canSeeWebhookSecretKey).toBe(false);
   });

@@ -1,4 +1,5 @@
 import TeamsElement from "../Team/TeamsElement";
+import SsoProviderDomainsElement from "./SsoProviderDomainsElement";
 import { getSsoTeamsGrantNote } from "./SsoTeamsGrantNote";
 import ProjectSsoCopy from "./ProjectSsoCopy";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -15,6 +16,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import { HOST, HTTP_PROTOCOL, IDENTITY_URL } from "Common/UI/Config";
 import Navigation from "Common/UI/Utils/Navigation";
 import URL from "Common/Types/API/URL";
+import { getPostLogoutRedirectUri } from "Common/Types/SSO/IdentityProviderSignOut";
 import ProjectOIDC from "Common/Models/DatabaseModels/ProjectOidc";
 import React, {
   Fragment,
@@ -37,14 +39,15 @@ interface OidcConfigDialogTarget {
 /*
  * The project's OpenID Connect sign-on providers, on Project Settings >
  * Security > SSO under its SAML providers - one page for single sign-on,
- * with one test link and the Require SSO for Login switch, which counts an
+ * with one test link and the Require SSO to Sign In switch, which counts an
  * OIDC sign-in exactly as a SAML one. They had a page of their own
  * (Settings > OIDC), which told nobody that requiring SSO lived on the
  * other page; that address forwards to SSO now (MovedPagePaths).
  *
- * Adding one asks for its name, issuer, client ID and secret, and the teams
- * newcomers join (the members team to start with); everything else is
- * filled in under Advanced (Common/UI/Components/Sso/OidcProviderFormFields).
+ * Adding one asks for its name, issuer, client ID and secret, the teams
+ * newcomers join (the members team to start with) and the project's
+ * verified domains it serves at "Sign in with SSO" (#9824); everything else
+ * is filled in under Advanced (Common/UI/Components/Sso/OidcProviderFormFields).
  * Once it is saved, the dialog with the redirect URI to give the identity
  * provider opens straight away: that is the next thing to do.
  */
@@ -60,6 +63,11 @@ export interface ComponentProps {
    * the page's test link waits for a provider of either kind to try.
    */
   onProviderCountChange?: ((count: number) => void) | undefined;
+  /*
+   * After each load of the list: the page's notice reads again which
+   * providers "Sign in with SSO" finds by nobody's email (#9918).
+   */
+  onProviderListLoaded?: (() => void) | undefined;
 }
 
 const ProjectOidcProviders: FunctionComponent<ComponentProps> = (
@@ -109,11 +117,14 @@ const ProjectOidcProviders: FunctionComponent<ComponentProps> = (
           totalCount: number,
         ): void => {
           props.onProviderCountChange?.(totalCount);
+          props.onProviderListLoaded?.();
         }}
         viewPageRoute={Navigation.getCurrentRoute()}
         formFields={getOidcProviderFormFields<ProjectOIDC>({
           withTeams: true,
           getTeamsFooterElement: getSsoTeamsGrantNote,
+          withDomains: true,
+          withIdentityProviderSignOut: true,
         })}
         createInitialValues={createInitialValues}
         onCreateSuccess={(
@@ -192,6 +203,26 @@ const ProjectOidcProviders: FunctionComponent<ComponentProps> = (
             },
           },
           {
+            field: {
+              domains: {
+                _id: true,
+                domain: true,
+                isVerified: true,
+              },
+            },
+            /*
+             * The verified domains "Sign in with SSO" finds it by, or that it
+             * has none (#9918).
+             */
+            title: ProjectSsoCopy.domainsColumn,
+            type: FieldType.Text,
+            getElement: (item: ProjectOIDC): ReactElement => {
+              return (
+                <SsoProviderDomainsElement domains={item["domains"] || []} />
+              );
+            },
+          },
+          {
             field: { isEnabled: true },
             title: "Enabled",
             type: FieldType.Boolean,
@@ -221,11 +252,27 @@ const ProjectOidcProviders: FunctionComponent<ComponentProps> = (
                     label: "Identifier (audience):",
                     value: `${HTTP_PROTOCOL}${HOST}/${ProjectUtil.getCurrentProjectId()?.toString()}/${showOidcConfigId}`,
                   },
+                  {
+                    // Where the provider sends people once it has signed them out (#9535).
+                    label: "Sign-out Redirect URI:",
+                    value: getPostLogoutRedirectUri({
+                      httpProtocol: HTTP_PROTOCOL.toString(),
+                      host: HOST,
+                    }),
+                  },
                 ]}
               />
               <div className="text-sm text-gray-500">
                 {translator.translateText(
                   "Configure your identity provider to redirect to the URL above after authentication. The client must be permitted to use the authorization code flow with PKCE.",
+                )}
+              </div>
+              <div
+                className="text-sm text-gray-500"
+                data-testid="oidc-config-sign-out-note"
+              >
+                {translator.translateText(
+                  "If Sign Out of the Identity Provider Too is on, also register the sign-out redirect URI: the provider sends people there once it has signed them out.",
                 )}
               </div>
               {!oidcConfigTarget?.isEnabled && (

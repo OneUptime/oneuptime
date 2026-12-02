@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#cards-and-the-look-of-a-page
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -31,8 +32,15 @@ const ACCOUNTS: string = path.join(APP, "FeatureSet", "Accounts");
 const ACCOUNTS_SOURCE: string = path.join(ACCOUNTS, "src");
 const COMMON_UI: string = path.resolve(APP, "..", "Common", "UI");
 
-// The public form: its owner's page, drawn light.
-const ALWAYS_LIGHT_PAGES: ReadonlyArray<string> = ["Pages/Form.tsx"];
+/*
+ * The public form: its owner's page, drawn light - with the view of its
+ * follow-ups it draws in its own card in place of the form
+ * (Types/Form/FormFollowUp).
+ */
+const ALWAYS_LIGHT_PAGES: ReadonlyArray<string> = [
+  "Pages/Form.tsx",
+  "Components/FormFollowUp/FormFollowUpView.tsx",
+];
 
 // Shared pieces only the sign-in pages draw.
 const SIGN_IN_PIECES: ReadonlyArray<string> = [
@@ -41,6 +49,10 @@ const SIGN_IN_PIECES: ReadonlyArray<string> = [
   "Components/SignInOption/SignInOptionStyle.ts",
   "Components/SignInOption/SsoProviderOptions.tsx",
   "Components/ProductLogo/ProductLogo.tsx",
+  // The password rule's checklist: sign-up's and Reset Password's (#9123).
+  "Components/PasswordRequirements/PasswordRequirements.tsx",
+  // The frame every sign-in page is drawn in, a status page's too (#9132).
+  "Components/AuthPage/AuthPage.tsx",
 ];
 
 const BLOCK_COMMENT: RegExp = /\/\*[\s\S]*?\*\//g;
@@ -169,7 +181,12 @@ describe("the sign-in pages' colours", () => {
   test("finds colours to check: the guard reads the pages it means to", () => {
     const all: Set<string> = new Set<string>();
 
-    for (const file of ACCOUNTS_FILES) {
+    for (const file of [
+      ...ACCOUNTS_FILES,
+      ...SIGN_IN_PIECES.map((relative: string): string => {
+        return path.join(COMMON_UI, relative);
+      }),
+    ]) {
       for (const token of colourClassesInSource(file)) {
         all.add(token);
       }

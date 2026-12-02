@@ -1,3 +1,4 @@
+import { NotificationMethodChoice } from "./NotificationMethodChoice";
 import NotificationMethodView, {
   DeletionImpactModal,
 } from "../NotificationMethods/NotificationMethod";
@@ -14,6 +15,8 @@ import PushRepeatControl, {
   PUSH_REPEAT_DROPDOWN_OPTIONS,
 } from "./PushRepeatControl";
 import UserCall from "Common/Models/DatabaseModels/UserCall";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import UserEmail from "Common/Models/DatabaseModels/UserEmail";
 import UserNotificationRule from "Common/Models/DatabaseModels/UserNotificationRule";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
@@ -40,6 +43,7 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import { NO_NOTIFICATION_REPEAT } from "Common/Types/NotificationRule/NotificationRepeat";
+import { getPagingLadderCellKey } from "Common/Types/NotificationRule/PagingLadder";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import PushNotificationLevel from "Common/Types/NotificationRule/PushNotificationLevel";
 import ObjectID from "Common/Types/ObjectID";
@@ -54,7 +58,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -66,6 +70,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import User from "Common/UI/Utils/User";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { getDeleteWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   Fragment,
   FunctionComponent,
@@ -74,31 +79,6 @@ import React, {
   useState,
 } from "react";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-
-/*
- * One pickable notification method, described WITHOUT its underlying row.
- *
- * This is the whole of what the create form needs in order to point a rule at a
- * method: something to render, and the foreign key to submit. It deliberately
- * carries no address, no phone number, no webhook url and no device token —
- * `maskedIdentifier` is already masked by the only code that can mask it
- * (OnCallReadinessService), and nothing here can un-mask it.
- *
- * ReadinessMethodWire satisfies this shape apart from `methodId` being optional
- * there, which is the one difference worth having: a caller has to state that it
- * HAS an id before it can hand a method over, so a method the server could not
- * address is dropped at the call site rather than becoming a dropdown entry that
- * submits nothing and is refused.
- */
-export interface NotificationMethodChoice {
-  /* One of the eleven channel names: Email, SMS, Call, Push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost, Webhook, Custom Channel. */
-  methodType: string;
-  /* The method row's own id — UserSMS._id and so on — as a plain uuid string. */
-  methodId: string;
-  /* Already masked. "+1 ••• ••• 4821", never the number. */
-  maskedIdentifier: string;
-  isVerified: boolean;
-}
 
 /*
  * Which foreign key on UserNotificationRule each channel corresponds to.
@@ -203,10 +183,12 @@ const isSelectableMethod: IsSelectableMethod = (
 /* The supplied methods as dropdown entries, in the order they were given. */
 type GetSuppliedDropdownOptions = (
   methods: Array<NotificationMethodChoice>,
+  translator: Translator,
 ) => Array<DropdownOption>;
 
 const getSuppliedDropdownOptions: GetSuppliedDropdownOptions = (
   methods: Array<NotificationMethodChoice>,
+  translator: Translator,
 ): Array<DropdownOption> => {
   const options: Array<DropdownOption> = [];
 
@@ -218,13 +200,18 @@ const getSuppliedDropdownOptions: GetSuppliedDropdownOptions = (
     /*
      * The same `Channel: identifier` shape NotificationMethodUtil.getLabel
      * produces, so the two paths read identically - the only difference a
-     * viewer can see is that this one is masked.
+     * viewer can see is that this one is masked. In the reader's words:
+     * "Phone call", never the shared "Call" (#7178), drawn as the other
+     * path's are (TRANSLATED_LABEL_OPTION).
      */
     options.push({
-      label: method.maskedIdentifier
-        ? `${method.methodType}: ${method.maskedIdentifier}`
-        : method.methodType,
+      label: NotificationMethodUtil.getMethodLabel(
+        translator,
+        method.methodType,
+        method.maskedIdentifier,
+      ),
       value: method.methodId,
+      ...NotificationMethodUtil.TRANSLATED_LABEL_OPTION,
     });
   }
 
@@ -297,11 +284,13 @@ const UNRESOLVED_METHOD_LABEL: string = translationKey(
 type GetSuppliedMethodLabel = (
   methods: Array<NotificationMethodChoice>,
   rule: UserNotificationRule,
+  translator: Translator,
 ) => string;
 
 const getSuppliedMethodLabel: GetSuppliedMethodLabel = (
   methods: Array<NotificationMethodChoice>,
   rule: UserNotificationRule,
+  translator: Translator,
 ): string => {
   for (const channel of METHOD_CHANNELS) {
     const rawValue: unknown = (rule as unknown as Record<string, unknown>)[
@@ -331,7 +320,11 @@ const getSuppliedMethodLabel: GetSuppliedMethodLabel = (
     );
 
     if (method && method.maskedIdentifier) {
-      return `${method.methodType}: ${method.maskedIdentifier}`;
+      return NotificationMethodUtil.getMethodLabel(
+        translator,
+        method.methodType,
+        method.maskedIdentifier,
+      );
     }
 
     /*
@@ -341,7 +334,10 @@ const getSuppliedMethodLabel: GetSuppliedMethodLabel = (
      * device is meant to ring without saying which account it is.
      */
     if (method) {
-      return channel.methodType;
+      return NotificationMethodUtil.getMethodName(
+        translator,
+        channel.methodType,
+      );
     }
 
     return UNRESOLVED_METHOD_LABEL;
@@ -467,7 +463,25 @@ export interface ComponentProps {
   onBehalfOfName?: string | undefined;
 
   noItemsMessage?: string | undefined;
+
+  /*
+   * The cards that differ from the person's ladder (How to Reach Me), by
+   * getPagingLadderCellKey: each is marked on its title, beside its
+   * severity. Left out, no card is marked.
+   */
+  differingCellKeys?: ReadonlySet<string> | undefined;
+
+  /*
+   * Called once a rule on any card was added, changed or removed, so the
+   * ladder above the cards reads them again.
+   */
+  onRulesChanged?: (() => void) | undefined;
 }
+
+// The mark on a card that differs from the person's ladder.
+export const DIFFERS_FROM_LADDER_TAG: string = translationKey(
+  "Differs from the ladder",
+);
 
 /*
  * What a severity with no rule says on your own page: the card's title and
@@ -508,7 +522,11 @@ const OPT_OUT_LABEL: string = translationKey(
  */
 const SeverityCardTitle: FunctionComponent<{
   severity: OnCallRuleSeverity;
-}> = (props: { severity: OnCallRuleSeverity }): ReactElement => {
+  differsFromLadder?: boolean | undefined;
+}> = (props: {
+  severity: OnCallRuleSeverity;
+  differsFromLadder?: boolean | undefined;
+}): ReactElement => {
   const color: string | undefined = props.severity.color?.toString();
 
   return (
@@ -528,6 +546,18 @@ const SeverityCardTitle: FunctionComponent<{
       <IsolatedText text={props.severity.name || ""} />
       {/* Nobody picks it again; the rules it has still notify. */}
       {isArchivedValue(props.severity) ? <ArchivedTag /> : <></>}
+      {/* How to Reach Me: this card pages otherwise than the ladder. */}
+      {props.differsFromLadder ? (
+        <Pill
+          dataTestId="on-call-rules-differs-tag"
+          text={DIFFERS_FROM_LADDER_TAG}
+          tone={PillTone.Warning}
+          isDotHidden={true}
+          className="flex-none"
+        />
+      ) : (
+        <></>
+      )}
     </span>
   );
 };
@@ -640,25 +670,29 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
 
   const notificationMethodsDropdownOptions: Array<DropdownOption> =
     isViewerTheOwner
-      ? NotificationMethodUtil.getDropdownOptions({
-          userCalls: userCalls,
-          userEmails: userEmails,
-          userSMSs: userSMSs,
-          userPush: offeredUserPush,
-          userWhatsApps: userWhatsApps,
-          userTelegrams: userTelegrams,
-          userSlacks: userSlacks,
-          userMicrosoftTeamsAccounts: userMicrosoftTeamsAccounts,
-          userMattermostAccounts: userMattermostAccounts,
-          userWebhooks: userWebhooks,
-          customNotificationChannels: customNotificationChannels,
-        })
+      ? NotificationMethodUtil.getDropdownOptions(
+          {
+            userCalls: userCalls,
+            userEmails: userEmails,
+            userSMSs: userSMSs,
+            userPush: offeredUserPush,
+            userWhatsApps: userWhatsApps,
+            userTelegrams: userTelegrams,
+            userSlacks: userSlacks,
+            userMicrosoftTeamsAccounts: userMicrosoftTeamsAccounts,
+            userMattermostAccounts: userMattermostAccounts,
+            userWebhooks: userWebhooks,
+            customNotificationChannels: customNotificationChannels,
+          },
+          translator,
+        )
       : getSuppliedDropdownOptions(
           (props.notificationMethods || []).filter(
             (method: NotificationMethodChoice): boolean => {
               return !isPushTurnedOff || method.methodType !== "Push";
             },
           ),
+          translator,
         );
 
   /*
@@ -864,6 +898,7 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
        * row on screen.
        */
       setRefreshToggle(OneUptimeDate.getCurrentDate().toString());
+      props.onRulesChanged?.();
     } catch (err) {
       setDeleteError(API.getFriendlyMessage(err));
     }
@@ -1019,6 +1054,8 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
       id: rule.id,
       data: data,
     });
+
+    props.onRulesChanged?.();
   };
 
   /*
@@ -1131,6 +1168,7 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
     const suppliedLabel: string = getSuppliedMethodLabel(
       props.notificationMethods || [],
       item,
+      translator,
     );
 
     /*
@@ -1274,6 +1312,16 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
 
           return Promise.resolve(model);
         }}
+        onCreateSuccess={(
+          item: UserNotificationRule,
+        ): Promise<UserNotificationRule> => {
+          // Added or edited: the ladder above reads the cards again.
+          props.onRulesChanged?.();
+          return Promise.resolve(item);
+        }}
+        onItemDeleted={() => {
+          props.onRulesChanged?.();
+        }}
         sortOrder={SortOrder.Ascending}
         sortBy="notifyAfterMinutes"
         createVerb={"Add"}
@@ -1312,7 +1360,20 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
          */
         isCreateable={isEditable && !isArchivedValue(severity)}
         cardProps={{
-          title: <SeverityCardTitle severity={severity} />,
+          title: (
+            <SeverityCardTitle
+              severity={severity}
+              differsFromLadder={Boolean(
+                severity.id &&
+                  props.differingCellKeys?.has(
+                    getPagingLadderCellKey({
+                      ruleType: props.ruleType,
+                      severityId: severity.id.toString(),
+                    }),
+                  ),
+              )}
+            />
+          ),
           /*
            * An archived one says what its rules still do, and - where they
            * can be changed - why it has no Add. A view that changes nothing
@@ -1865,7 +1926,7 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
   }, [targetUserId?.toString(), props.severityModelType]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -1925,6 +1986,8 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title="Error"
           description={deleteError}
+          // "The notification rule was not deleted.", where nobody said why (#7680).
+          errorWhatFailed={getDeleteWhatFailed(translator, "Notification Rule")}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {

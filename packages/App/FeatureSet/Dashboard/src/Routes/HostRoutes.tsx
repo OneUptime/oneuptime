@@ -15,6 +15,7 @@ import HostCollectorConfigs from "../Pages/Host/CollectorConfigs";
 import HostCollectorConfigView from "../Pages/Host/CollectorConfigView";
 import HostSettingsOwnerRules from "../Pages/Host/Settings/OwnerRules";
 import HostSettingsLabelRules from "../Pages/Host/Settings/LabelRules";
+import HostRulesAuditLogs from "../Pages/Host/Settings/RulesAuditLogs";
 import HostOverview from "../Pages/Host/View/Overview";
 import HostMetrics from "../Pages/Host/View/Metrics";
 import HostRecommendations from "../Pages/Host/View/Recommendations";
@@ -28,6 +29,7 @@ import HostServiceView from "../Pages/Host/View/ServiceView";
 import HostSystemdUnits from "../Pages/Host/View/SystemdUnits";
 import HostSystemdUnitView from "../Pages/Host/View/SystemdUnitView";
 import HostLogs from "../Pages/Host/View/Logs";
+import HostSecurityEvents from "../Pages/Host/View/SecurityEvents";
 import HostTraces from "../Pages/Host/View/Traces";
 import HostProfiles from "../Pages/Host/View/Profiles";
 import HostIncidents from "../Pages/Host/View/Incidents";
@@ -93,6 +95,18 @@ const HostRoutes: FunctionComponent<ComponentProps> = (
             <HostSettingsLabelRules
               {...props}
               pageRoute={RouteMap[PageMap.HOST_SETTINGS_LABEL_RULES] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={HostRoutePath[PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS] || ""}
+          element={
+            <HostRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS] as Route
+              }
             />
           }
         />
@@ -288,6 +302,16 @@ const HostRoutes: FunctionComponent<ComponentProps> = (
             <HostLogs
               {...props}
               pageRoute={RouteMap[PageMap.HOST_VIEW_LOGS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(PageMap.HOST_VIEW_SECURITY_EVENTS)}
+          element={
+            <HostSecurityEvents
+              {...props}
+              pageRoute={RouteMap[PageMap.HOST_VIEW_SECURITY_EVENTS] as Route}
             />
           }
         />

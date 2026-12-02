@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 
 /*
  * An ESXi host's page inside its vCenter (Pages/VMware/View/HostDetail),
@@ -542,6 +543,19 @@ beforeEach(() => {
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
+  /*
+   * The host alerts card asks the server which of its recommended alerts a
+   * monitor covers (#11074): none does yet. The server refuses a role that
+   * may not read monitors, as MonitorAPI does.
+   */
+  serveCoverageFrom(() => {
+    if (mockDeniedModels.includes("Monitor")) {
+      throw new Error(
+        "You do not have permission to read this project's monitors.",
+      );
+    }
+    return [];
+  });
   openHostPage();
 });
 
@@ -628,11 +642,31 @@ describe("the hero says which host this is and whether vCenter still reports it"
     const status: HTMLElement = screen.getByTestId("vmware-host-hero-status");
     expect(status).toHaveTextContent("Not responding");
     expect(status).toHaveAttribute("data-tone", "danger");
-    // What it means, for a pointer and a screen reader.
-    expect(status).toHaveAttribute(
-      "title",
-      "vCenter has lost contact with this host: it crashed, lost power or its management network, or was disconnected.",
+    // What it means, read after the word for a screen reader.
+    expect(status).toHaveTextContent(
+      "Not responding vCenter has lost contact with this host: it crashed, lost power or its management network, or was disconnected.",
     );
+    /*
+     * Pressed, it opens why (#9594): what Needs attention lists, the host
+     * itself as This host, with no step to the page the reader is on.
+     */
+    expect(status.tagName).toBe("BUTTON");
+    expect(status).toHaveAttribute("title", "Show why");
+    fireEvent.click(status);
+    const own: HTMLElement = screen.getAllByTestId(
+      "vmware-host-hero-status-dialog-item",
+    )[0]!;
+    expect(own).toHaveAttribute("data-current", "true");
+    expect(
+      within(own).getByTestId("vmware-host-hero-status-dialog-name"),
+    ).toHaveTextContent("This host");
+    expect(
+      within(own).getByTestId("vmware-host-hero-status-dialog-reason"),
+    ).toHaveTextContent("Not responding");
+    expect(
+      within(own).queryByTestId("vmware-host-hero-status-dialog-view"),
+    ).toBeNull();
+    fireEvent.click(screen.getByTestId("close-button"));
     // The 0% it reports is no reading: the tiles say a dash.
     expect(tile("CPU")).toHaveTextContent("—");
     expect(tile("Memory")).toHaveTextContent("—");
@@ -1019,13 +1053,15 @@ describe("the cards", () => {
     expect(
       within(rows[0]!).queryByTestId("vmware-host-busy-vm-cpu-ready"),
     ).toBeNull();
-    // 14.2% is past it: amber, as Needs attention's "CPU ready 14%" above it.
+    /*
+     * 14.2% is past it: amber, as Needs attention's "CPU ready 14%" above it
+     * - the shared Pill in its Warning tone, never Danger's red.
+     */
     const badge: HTMLElement = within(rows[1]!).getByTestId(
       "vmware-host-busy-vm-cpu-ready",
     );
     expect(badge).toHaveTextContent("CPU Ready 14.2%");
-    expect(badge.className).toContain("bg-amber-50");
-    expect(badge.className).not.toContain("bg-red-50");
+    expect(badge).toHaveAttribute("data-tone", "warning");
 
     const attentionRow: HTMLElement | undefined = within(
       screen.getByTestId("vmware-host-attention"),

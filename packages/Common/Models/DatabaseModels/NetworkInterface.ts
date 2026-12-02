@@ -514,7 +514,7 @@ export default class NetworkInterface extends BaseModel {
     canReadOnRelationQuery: true,
     title: "In Rate (Mbps)",
     description:
-      "Most recent inbound throughput in Mbps, computed from SNMP counters.",
+      "Inbound throughput in Mbps, computed from SNMP counters between two polls. Written again when it moves by a tenth or more (and by more than 1% of the link speed), and at least every 15 minutes.",
   })
   @Column({
     nullable: true,
@@ -543,7 +543,7 @@ export default class NetworkInterface extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Out Rate (Mbps)",
     description:
-      "Most recent outbound throughput in Mbps, computed from SNMP counters.",
+      "Outbound throughput in Mbps, computed from SNMP counters between two polls. Written again when it moves by a tenth or more (and by more than 1% of the link speed), and at least every 15 minutes.",
   })
   @Column({
     nullable: true,
@@ -572,7 +572,7 @@ export default class NetworkInterface extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Utilization Percent",
     description:
-      "Most recent utilization as a percent of interface speed (max of in/out).",
+      "Utilization as a percent of interface speed (max of in/out) between two polls. Written again when it moves by a tenth or more (and by more than a point), crosses 80%, and at least every 15 minutes.",
   })
   @Column({
     nullable: true,
@@ -601,7 +601,7 @@ export default class NetworkInterface extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Errors Per Second",
     description:
-      "Most recent error rate (in + out errors per second) computed from SNMP counters.",
+      "Error rate (in + out errors per second) computed from SNMP counters between two polls. Written again when errors start or stop, when it moves by a tenth or more, and at least every 15 minutes.",
   })
   @Column({
     nullable: true,
@@ -626,10 +626,71 @@ export default class NetworkInterface extends BaseModel {
   })
   @TableColumn({
     required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Fibre Channel Port Type",
+    description:
+      "What a Fibre Channel port is to the fabric, as the SAN switch reports it: E (an inter-switch link), F (a host or an array), N and the rest. Kept while the port is down.",
+    example: "E",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public fibreChannelPortType?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Down Reason",
+    description:
+      "Why the port is down, in the switch's own words: No light, SFP not present, Link failure or not-connected. Empty while it is up.",
+    example: "No light",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public downReason?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDevice,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Seen At",
-    description: "When this interface was last seen in an SNMP walk",
+    description:
+      "When an SNMP walk last saw this interface, to within 15 minutes: a walk that finds an interface unchanged writes it again only every 15 minutes.",
   })
   @Column({
     nullable: true,

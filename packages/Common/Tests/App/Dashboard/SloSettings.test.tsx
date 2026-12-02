@@ -31,6 +31,7 @@ import SloEvaluationSwitchCopy, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloEvaluationSwitchCopy";
 import { SLO_MULTI_MONITOR_MODE_DESCRIPTIONS } from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/SloSettingsFormFields";
 import { getSloBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Pages/Slo/Utils/Breadcrumbs";
+import UsedByApi from "../../../../App/FeatureSet/Dashboard/src/Components/UsedBy/UsedByApi";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap, {
   RouteUtil,
@@ -48,6 +49,12 @@ import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
+import {
+  UsedByRecordKind,
+  UsedByRelation,
+  UsedByRowKind,
+  UsedBySummary,
+} from "../../../Types/UsedBy/UsedBy";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -55,6 +62,16 @@ import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import User from "../../../UI/Utils/User";
 import { goTo, PROJECT_ID } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts). A Metric SLO's page reads
+ * the kind of its metric's newest point, to say when a gauge has no events
+ * to count (#10027): unread, it says nothing of it.
+ */
+refuseRequestsTo(["/monitor-status/get-list", "/metrics/get-list"]);
 
 jest.mock("react-i18next", () => {
   return {
@@ -87,6 +104,7 @@ const MODEL_ID: ObjectID = new ObjectID("33333333-0000-4000-8000-000000000002");
 const SETTINGS_PATH: string = `/dashboard/${PROJECT_ID}/slos/${MODEL_ID.toString()}/settings`;
 
 const CARD_TITLES_IN_ORDER: Array<string> = [
+  "What It Measures",
   "Objective",
   "Compliance Period",
   "Downtime Calculation",
@@ -94,6 +112,7 @@ const CARD_TITLES_IN_ORDER: Array<string> = [
 ];
 
 const DETAIL_IDS: Array<string> = [
+  "slo-settings-measures",
   "slo-settings-objective",
   "slo-settings-period",
   "slo-settings-downtime",
@@ -254,7 +273,7 @@ afterEach(() => {
 });
 
 describe("SLO Settings page", () => {
-  test("stacks the four settings cards, then the archive card", async () => {
+  test("stacks the five settings cards, then the archive card", async () => {
     openSettings();
 
     await findText("Archive SLO");
@@ -453,6 +472,26 @@ describe("SLO Settings page", () => {
     const navigate: ReturnType<typeof jest.spyOn> = jest
       .spyOn(Navigation, "navigate")
       .mockImplementation((): void => {});
+    /*
+     * What still uses the SLO, which its Archive dialog says (#7437): two
+     * burn-rate rules watch it.
+     */
+    const usedBy: UsedBySummary = {
+      recordKind: UsedByRecordKind.Slo,
+      recordId: MODEL_ID.toString(),
+      groups: [
+        {
+          relation: UsedByRelation.SloBurnRateRules,
+          rowKind: UsedByRowKind.SloBurnRateRule,
+          count: 2,
+          hiddenCount: 0,
+          rows: [],
+        },
+      ],
+    };
+    const getUsedBy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(UsedByApi, "getSummary")
+      .mockResolvedValue(usedBy);
 
     openSettings();
 
@@ -470,6 +509,18 @@ describe("SLO Settings page", () => {
     expect(
       within(dialog).getByTestId("confirm-modal-description"),
     ).toHaveTextContent(SLO_ARCHIVE_CONFIRM_MESSAGE);
+    // Read for this SLO when the dialog opens, and said in it.
+    expect(
+      await within(dialog).findByTestId(
+        "used-by-impact",
+        {},
+        { timeout: WAIT_TIMEOUT },
+      ),
+    ).toHaveTextContent("2 burn-rate rules watch this SLO.");
+    expect(getUsedBy).toHaveBeenCalledWith({
+      recordKind: UsedByRecordKind.Slo,
+      recordId: MODEL_ID,
+    });
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
 
@@ -1050,5 +1101,189 @@ describe("the Evaluation switch", () => {
       submitButtonText: SloEvaluationSwitchCopy.turnOffConfirmButton,
       submitButtonType: ButtonStyleType.DANGER,
     });
+  });
+});
+
+/*
+ * A request SLO's Settings: What It Measures names its SLI type, services
+ * and threshold; its error budget is in requests; and it has no downtime to
+ * calculate, so that card is not drawn at all.
+ */
+describe("SLO Settings page - a request SLO", () => {
+  const REQUEST_SLO: SloFields = {
+    sliType: SliType.RequestLatency,
+    latencyThresholdInMilliseconds: 300,
+    services: [
+      { _id: "6c000000-0000-4000-8000-000000000001", name: "checkout" },
+      { _id: "6c000000-0000-4000-8000-000000000002", name: "payments" },
+    ],
+  };
+
+  test("names what it measures: the SLI type, its services and its threshold", async () => {
+    serveSlo(REQUEST_SLO);
+    openSettings();
+
+    await findText("Request latency");
+    await findText("checkout");
+    await findText("payments");
+    await findText("300 ms");
+    await findText("A request served within this counts as fast enough.");
+  });
+
+  test("says its error budget in requests", async () => {
+    serveSlo(REQUEST_SLO);
+    openSettings();
+
+    await findText("0.1% of requests: 1 bad request in every 1,000");
+    await findText(
+      "The bad requests this objective allows before it is breached.",
+    );
+    expect(
+      screen.queryByText("43m 12s of downtime per 30-day window"),
+    ).toBeNull();
+  });
+
+  test("has no Downtime Calculation card", async () => {
+    serveSlo(REQUEST_SLO);
+    openSettings();
+
+    await findText("Archive SLO");
+    await findText("checkout");
+
+    const headings: Array<string> = Array.from(
+      document.querySelectorAll('[data-testid="card-details-heading"]'),
+    ).map((heading: Element): string => {
+      return heading.textContent?.trim() || "";
+    });
+
+    expect(headings).toEqual([
+      "What It Measures",
+      "Objective",
+      "Compliance Period",
+      "Evaluation",
+      "Archive SLO",
+    ]);
+  });
+
+  test("a request SLO with no services says so", async () => {
+    serveSlo({ ...REQUEST_SLO, services: [] });
+    openSettings();
+
+    await findText("No services chosen");
+  });
+
+  test("a Monitor Uptime SLO shows neither services nor a threshold", async () => {
+    openSettings();
+
+    await findText("Monitor uptime");
+    await findText("Downtime Calculation");
+    expect(screen.queryByText("No services chosen")).toBeNull();
+    expect(
+      screen.queryByText("A request served within this counts as fast enough."),
+    ).toBeNull();
+    // Nor a request filter (#8444).
+    expect(screen.queryByText("Every request of its services")).toBeNull();
+  });
+
+  // Which of the services' requests count (#8444).
+  test("names its request filter as written, and what it does", async () => {
+    serveSlo({
+      ...REQUEST_SLO,
+      requestFilter: "@http.route:/checkout* -@http.route:/health",
+    });
+    openSettings();
+
+    const code: HTMLElement = await screen.findByTestId(
+      "slo-settings-request-filter",
+    );
+
+    expect(code.tagName).toBe("CODE");
+    expect(code).toHaveTextContent(
+      "@http.route:/checkout* -@http.route:/health",
+    );
+    await findText("Only the requests that match this traces search count.");
+  });
+
+  test("with no request filter, says it counts every request of its services", async () => {
+    serveSlo(REQUEST_SLO);
+    openSettings();
+
+    await findText("Every request of its services");
+    expect(screen.queryByTestId("slo-settings-request-filter")).toBeNull();
+  });
+  /*
+   * A Metric SLO (#8445): its services, then its metric - the name, what
+   * makes an event good and which of its series count, each under the
+   * title the form asks it with, as written - and no downtime to calculate.
+   */
+  const METRIC_SLO: SloFields = {
+    sliType: SliType.Metric,
+    services: REQUEST_SLO["services"],
+    metricQueryConfig: {
+      metricName: "http.server.request.duration",
+      kind: "Histogram",
+      goodAtOrUnder: 0.3,
+      filter: "-@http.route:/health",
+    },
+  };
+
+  test("a Metric SLO names its metric, its value and its filter, in code", async () => {
+    serveSlo(METRIC_SLO);
+    openSettings();
+
+    const name: HTMLElement = await screen.findByTestId(
+      "slo-settings-metric-name",
+    );
+
+    expect(name.tagName).toBe("CODE");
+    expect(name).toHaveTextContent("http.server.request.duration");
+    expect(
+      screen.getByTestId("slo-settings-metric-goodAtOrUnder"),
+    ).toHaveTextContent("0.3");
+    expect(screen.getByTestId("slo-settings-metric-filter")).toHaveTextContent(
+      "-@http.route:/health",
+    );
+    await findText("Good At Or Under");
+    await findText("Metric Filter");
+    // Its services, as a request SLO's.
+    await findText("checkout");
+    // No request filter or downtime: those are a request's or a monitor's.
+    expect(screen.queryByText("Every request of its services")).toBeNull();
+    expect(screen.queryByText("Downtime Calculation")).toBeNull();
+  });
+
+  test("a Metric SLO's counter names its good condition", async () => {
+    serveSlo({
+      ...METRIC_SLO,
+      metricQueryConfig: {
+        metricName: "http_requests_total",
+        kind: "Counter",
+        goodFilter: "@http.response.status_code:<500",
+      },
+    });
+    openSettings();
+
+    expect(
+      await screen.findByTestId("slo-settings-metric-goodFilter"),
+    ).toHaveTextContent("@http.response.status_code:<500");
+    await findText("Good When");
+  });
+
+  test("a Metric SLO with no metric says so", async () => {
+    serveSlo({ ...METRIC_SLO, metricQueryConfig: null });
+    openSettings();
+
+    await findText("No metric chosen");
+    expect(screen.queryByTestId("slo-settings-metric")).toBeNull();
+  });
+
+  test("a Metric SLO's error budget is in events", async () => {
+    serveSlo({ ...METRIC_SLO, targetPercentage: 99.9 });
+    openSettings();
+
+    await findText("0.1% of events: 1 bad event in every 1,000");
+    await findText(
+      "The bad events this objective allows before it is breached.",
+    );
   });
 });

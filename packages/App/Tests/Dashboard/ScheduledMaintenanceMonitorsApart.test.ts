@@ -74,23 +74,20 @@ const EVENT_OTHER_TYPES: Array<string> = [
   "ProxmoxCluster",
   "OpenStackCloud",
   "VMwareVCenter",
+  "XcpNgPool",
   "CephCluster",
   "StorageArray",
   "DockerSwarmCluster",
   "IoTFleet",
   "DatabaseServer",
+  // A held cloud resource silences the monitors reading its metrics.
+  "CloudResource",
   "NetworkSite",
   "Service",
 ];
 
-// A template holds these five besides monitors.
-const TEMPLATE_OTHER_TYPES: Array<string> = [
-  "Host",
-  "KubernetesCluster",
-  "DockerHost",
-  "PodmanHost",
-  "Service",
-];
+// A template holds every non-monitor resource an event can affect.
+const TEMPLATE_OTHER_TYPES: Array<string> = [...EVENT_OTHER_TYPES];
 
 const TEMPLATE_STATUS_DESCRIPTION: string =
   "The status the event's monitors change to while it is ongoing, including monitors picked when it is scheduled.";
@@ -338,10 +335,24 @@ function resourceTypesOf(field: string, source: string): Array<string> {
 }
 
 // The order the form's keyed fields are written in.
+/*
+ * Where a field is asked: its own object, or - for the status pages, one
+ * field the event's forms and its templates' share (#9131) - the call that
+ * draws it.
+ */
+const SHARED_FIELD_CALLS: Record<string, string> = {
+  statusPages: "getMaintenanceStatusPagesFormField<ScheduledMaintenance>({",
+};
+
 function fieldOrder(source: string, keys: Array<string>): Array<string> {
   return keys
     .map((key: string): { key: string; at: number } => {
-      return { key: key, at: source.indexOf(`field: { ${key}: true, }`) };
+      const shared: string | undefined = SHARED_FIELD_CALLS[key];
+
+      return {
+        key: key,
+        at: source.indexOf(shared || `field: { ${key}: true, }`),
+      };
     })
     .filter((entry: { at: number }): boolean => {
       return entry.at >= 0;
@@ -471,11 +482,13 @@ describe.each(FORMS)("$label", (form: ScheduledMaintenanceForm) => {
       ProxmoxCluster: "proxmoxClusters",
       OpenStackCloud: "openStackClouds",
       VMwareVCenter: "vmwareVCenters",
+      XcpNgPool: "xcpNgPools",
       CephCluster: "cephClusters",
       StorageArray: "storageArrays",
       DockerSwarmCluster: "dockerSwarmClusters",
       IoTFleet: "iotFleets",
       DatabaseServer: "databaseServers",
+      CloudResource: "cloudResources",
       NetworkSite: "networkSites",
       Service: "services",
     };
@@ -669,10 +682,10 @@ describe("Create Scheduled Maintenance Event's Resources Affected step", () => {
     const rest: string = objectAround(source, "field: { hosts: true, }");
 
     expect(monitors).toContain(
-      '"No monitors affected by this scheduled maintenance event."',
+      '"No monitors affected by this maintenance event."',
     );
     expect(rest).toContain(
-      '"No other resources affected by this scheduled maintenance event."',
+      '"No other resources affected by this maintenance event."',
     );
     expect(source).not.toContain(
       '"No resources affected by this scheduled maintenance event."',
@@ -680,10 +693,21 @@ describe("Create Scheduled Maintenance Event's Resources Affected step", () => {
   });
 
   test("the status page suggestions still read the monitors the first picker writes", () => {
-    const pages: string = objectAround(source, "field: { statusPages: true, }");
+    // Create hands the shared field no record to read them from...
+    expect(source).toContain(
+      'getMaintenanceStatusPagesFormField<ScheduledMaintenance>({ stepId: "resources-affected", }),',
+    );
 
-    expect(pages).toContain(
-      "getStatusPageSuggestionsFooter<ScheduledMaintenance>({ eventType: StatusPageEventType.ScheduledEvent, })",
+    /*
+     * ...so its suggestions read the form's own monitors. (A form may hand
+     * the field a note to draw above them: the event's Edit, #9974.)
+     */
+    expect(
+      dense(
+        "Components/ScheduledMaintenance/MaintenanceStatusPagesFormField.tsx",
+      ),
+    ).toContain(
+      "getFooterElement: getStatusPageSuggestionsFooter<TEntity>({ eventType: StatusPageEventType.ScheduledEvent, monitorsOf: options.monitorsOf, getNote: options.getReachNote, }),",
     );
   });
 });
@@ -702,14 +726,14 @@ describe("the split's copy, in every language", () => {
     "Change Monitor Status to",
     "Search monitors...",
     "Search and attach the monitors affected by this scheduled maintenance.",
-    "Hosts, clusters, databases, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
+    "Hosts, clusters, databases, cloud resources, network sites and other resources this maintenance affects. A network site covers every site beneath it.",
     EVENT_STATUS_DESCRIPTION,
     STARTED_DESCRIPTION,
-    "No monitors affected by this scheduled maintenance event.",
-    "No other resources affected by this scheduled maintenance event.",
-    "Status of the monitors will not be changed when this scheduled maintenance event starts.",
+    "No monitors affected by this maintenance event.",
+    "No other resources affected by this maintenance event.",
+    "Status of the monitors will not be changed when this maintenance event starts.",
     "Search and attach the monitors that events created from this template should pre-populate.",
-    "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+    "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
     TEMPLATE_STATUS_DESCRIPTION,
   ];
 
@@ -729,7 +753,7 @@ describe("the split's copy, in every language", () => {
     });
 
   test("every language is checked", () => {
-    expect(LOCALES).toHaveLength(16);
+    expect(LOCALES).toHaveLength(17);
   });
 
   test("each string is a key of its own in English", () => {

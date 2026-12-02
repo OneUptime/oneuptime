@@ -2,7 +2,9 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import Page from "Common/UI/Components/Page/Page";
 import React, { FunctionComponent, ReactElement } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,32 +28,44 @@ const EnterpriseLicensesUnavailable: FunctionComponent<ComponentProps> = (
   return (
     <Page
       title={t("pages.enterpriseLicenses.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
         },
         {
           title: t("breadcrumbs.enterpriseLicenses"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             RouteMap[PageMap.ENTERPRISE_LICENSES] as Route,
           ),
         },
       ]}
     >
+      {/*
+       * In the reader's language, as the page's title is: handed over in
+       * English, the notice stayed English under a translated title in
+       * every language (#7962).
+       */}
       {props.isBillingEnabled ? (
         <EmptyState
+          size={EmptyStateSize.Page}
           id="enterprise-licenses-not-available"
           icon={IconProp.Lock}
-          title="Requires the OneUptime Enterprise Edition"
-          description="License management is part of the OneUptime Enterprise Edition. Deploy the Enterprise Edition image to issue and track licenses."
+          title={t("pages.enterpriseLicenses.enterpriseEditionRequiredTitle")}
+          description={t(
+            "pages.enterpriseLicenses.enterpriseEditionRequiredDescription",
+          )}
         />
       ) : (
         <EmptyState
+          size={EmptyStateSize.Page}
           id="enterprise-licenses-not-available"
           icon={IconProp.Lock}
-          title="Only available on OneUptime Cloud"
-          description="Enterprise licenses are issued and tracked on the hosted oneuptime.com, where billing is enabled. This self-hosted instance does not manage licenses."
+          title={t("pages.enterpriseLicenses.cloudOnlyTitle")}
+          description={t("pages.enterpriseLicenses.cloudOnlyDescription")}
         />
       )}
     </Page>

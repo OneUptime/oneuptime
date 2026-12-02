@@ -18,6 +18,7 @@ import {
   SEEDED_TEXT,
 } from "./AlertDocsPages";
 import { readPage } from "./DocsContentSupport";
+import { GETTING_STARTED_PLACES, exploreCardLines } from "./GettingStartedPage";
 import {
   MenuSection,
   developerSection,
@@ -34,13 +35,18 @@ import {
 } from "./DocsDashboardMenus";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import {
+  DEFAULT_MINIMUM_COUNT,
   GROUPING_MODE_OPTIONS,
   GROUPING_RULE_COPY,
   GROUPING_RULE_TEMPLATES,
+  GROUPING_SUMMARY_COPY,
   GroupingRuleKind,
   DEFAULT_TIME_WINDOW_MINUTES,
   GroupingModeOption,
   GroupingRuleTemplate,
+  MAX_MINIMUM_COUNT,
+  MINIMUM_COUNT_FIELD_NAMES,
+  MIN_MINIMUM_COUNT,
 } from "../../../FeatureSet/Dashboard/src/Utils/GroupingRule/GroupingRuleSetup";
 import { STATE_SETTINGS_COPY } from "../../../FeatureSet/Dashboard/src/Components/StateSettings/StateSettingsCopy";
 import {
@@ -51,9 +57,21 @@ import { NUMBER_PREFIX_COLUMNS } from "Common/Utils/Project/NumberPrefix";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { STATE_LISTS, StateListType } from "Common/Utils/StateOrder";
+import Alert from "Common/Models/DatabaseModels/Alert";
+import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
+import ComponentMetadata from "Common/Types/Workflow/Component";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+
+// The workflow steps the builder makes for an alert, titled as it draws them.
+function alertStepTitles(): Array<string> {
+  return BaseModelComponent.getComponents(new Alert()).map(
+    (component: ComponentMetadata): string => {
+      return component.title;
+    },
+  );
+}
 
 /*
  * Docs overhaul task 32: the Alerts pages - the overview, alert states and
@@ -307,15 +325,12 @@ describe("the Alerts group in the docs", () => {
       "en",
       "introduction/getting-started",
     );
-    const incidentResponse: string = section(
+    // Explore the docs folds each sidebar section since #6822.
+    const cards: Array<string> = exploreCardLines(
       gettingStarted,
-      "### Incident Response",
+      GETTING_STARTED_PLACES.explore,
+      "Incident Response",
     );
-    const cards: Array<string> = incidentResponse
-      .split("\n")
-      .filter((line: string): boolean => {
-        return line.startsWith("- [");
-      });
     const incidentsCard: number = cards.findIndex((line: string): boolean => {
       return line.includes("(/docs/incidents/index)");
     });
@@ -584,16 +599,22 @@ describe("the alert page's menu table is the alert's own menu", () => {
   );
 
   it("reads the menu, with the Developer section where the menu adds it", () => {
-    // The incident page's sections, in the incident page's order.
+    /*
+     * The incident page's sections, in the incident page's order, less
+     * Notes: its one entry, Private Notes, is now last in Investigation
+     * (#9216).
+     */
     expect(titlesOf(alertViewMenu())).toEqual([
       "Overview",
       "Investigation",
       "Team",
       "Notifications",
-      "Notes",
       "Developer",
       "Advanced",
     ]);
+    const investigation: Array<string> = alertViewMenu()[1]!.items;
+
+    expect(investigation[investigation.length - 1]).toBe("Private Notes");
   });
 
   it("has a row per section with its pages, in the menu's order", () => {
@@ -605,17 +626,15 @@ describe("the alert page's menu table is the alert's own menu", () => {
       "Pages/Alerts/View/SideMenu.tsx",
     );
 
+    // Notes is no longer a section of its own (#9216).
     expect(table).toContain(
-      "**Overview**, **Investigation**, **Team** and **Notes** are open; the other sections start folded until you click them.",
+      "**Overview**, **Investigation** and **Team** are open; the other sections start folded until you click them.",
     );
 
     for (const menuSection of alertViewMenu()) {
-      const open: boolean = [
-        "Overview",
-        "Investigation",
-        "Team",
-        "Notes",
-      ].includes(menuSection.title);
+      const open: boolean = ["Overview", "Investigation", "Team"].includes(
+        menuSection.title,
+      );
 
       expect({
         section: menuSection.title,
@@ -633,12 +652,24 @@ describe("the episode page's menu table is the episode's own menu", () => {
   );
 
   it("reads the menu, with the Developer section where the menu adds it", () => {
+    /*
+     * Team, Alerts and Notes, one entry each, joined Overview and
+     * Investigation (#9216).
+     */
+    expect(episodeViewMenu()).toEqual([
+      {
+        title: "Overview",
+        items: ["Overview", "State Timeline", "Member Alerts", "Owners"],
+      },
+      {
+        title: "Investigation",
+        items: ["Description", "Root Cause", "Remediation", "Private Notes"],
+      },
+      ...episodeViewMenu().slice(2),
+    ]);
     expect(titlesOf(episodeViewMenu())).toEqual([
       "Overview",
       "Investigation",
-      "Team",
-      "Alerts",
-      "Notes",
       "Developer",
       "Advanced",
     ]);
@@ -668,6 +699,71 @@ describe("the episode page's menu table is the episode's own menu", () => {
       }).toEqual({
         section: menuSection.title,
         folded: folded.includes(menuSection.title),
+      });
+    }
+  });
+});
+
+/*
+ * An episode's Root Cause page charts the metrics behind it (issue #6320):
+ * those of its first alert, as its Overview charts them, around the episode.
+ */
+describe("the episode's Root Cause page charts its first alert's metrics, as its Overview does", () => {
+  const table: string = section(
+    english(ALERT_EPISODES),
+    "## What each page of an episode shows",
+  );
+
+  it("says so, in the words the code holds it to", () => {
+    expect(table).toContain(
+      "The **Root Cause** page charts the metrics behind the episode beside its root cause: those of its first alert, the earliest created, as the telemetry card on its **Overview** charts them, around when the episode started and with its moments marked, so you can read them over any time range around it while you write down why it happened. When that alert kept no snapshot of a metric check (one created by hand on a metrics monitor, say), the page charts that monitor's metrics as the monitor reads them now, and says so.",
+    );
+
+    // The page shows the Root Cause card an alert's page shows...
+    expect(
+      readDashboardSource("Pages/Alerts/EpisodeView/RootCause.tsx"),
+    ).toContain(
+      "<AlertEpisodeRootCauseMetricChart alertEpisodeId={modelId} />",
+    );
+    const reader: string = readDashboardSource(
+      "Components/AlertEpisode/AlertEpisodeRootCauseMetricChart.tsx",
+    );
+    expect(reader).toContain("<EventRootCauseMetricChart");
+    expect(reader).toContain("subject: EventMetricSubject.AlertEpisode,");
+
+    // ...of its first alert, the earliest created, the one its Overview charts...
+    expect(reader).toContain("kind: ALERT_EPISODE_FIRST_MEMBER,");
+    expect(readDashboardSource("Pages/Alerts/EpisodeView/Index.tsx")).toContain(
+      "kind: ALERT_EPISODE_FIRST_MEMBER,",
+    );
+    expect(
+      readDashboardSource("Components/EpisodeView/EpisodeFirstMember.ts"),
+    ).toContain('startedAtField: "createdAt",');
+
+    // ...around when the episode started, with its own moments...
+    const metrics: string = readDashboardSource(
+      "Utils/EventRootCauseMetrics.ts",
+    );
+    expect(metrics).toContain("startedAt: asDate(input.episode?.createdAt),");
+    expect(
+      readDashboardSource("Components/Telemetry/EventRootCauseMetricChart.tsx"),
+    ).toContain("moments.times ||");
+
+    // ...and, with no snapshot, the monitor as it reads now, which it says.
+    expect(metrics).toContain("chartedFromMonitorNow: {");
+  });
+
+  it("names the pages as the episode's menu does", () => {
+    const pages: Array<string> = episodeViewMenu().flatMap(
+      (menuSection: MenuSection): Array<string> => {
+        return menuSection.items;
+      },
+    );
+
+    for (const page of ["Root Cause", "Overview"]) {
+      expect({ page, inMenu: pages.includes(page) }).toEqual({
+        page,
+        inMenu: true,
       });
     }
   });
@@ -722,7 +818,17 @@ describe("every menu path the alert pages give is in that menu", () => {
     expect(paths().length).toBeGreaterThan(20);
   });
 
-  it("resolves each one to a section and its page", () => {
+  it("resolves each one to a section and its page (or consolidated Settings tab)", () => {
+    const consolidatedAlertSettingsTabs: Array<string> = [
+      "Pages/Alerts/Settings/AlertLifecycleSettings.tsx",
+      "Pages/Alerts/Settings/AlertTemplatesAndFieldsSettings.tsx",
+    ].flatMap((file: string): Array<string> => {
+      return Array.from(
+        readDashboardSource(file).matchAll(/name:\s*"([^"]+)"/g),
+      ).map((match: RegExpMatchArray): string => {
+        return match[1] as string;
+      });
+    });
     const unresolved: Array<string> = [];
 
     for (const found of paths()) {
@@ -736,7 +842,11 @@ describe("every menu path the alert pages give is in that menu", () => {
         },
       );
       const resolves: boolean = asSection
-        ? rest.length === 1 || asSection.items.includes(rest[1] as string)
+        ? rest.length === 1 ||
+          asSection.items.includes(rest[1] as string) ||
+          (found.segments[0] === "Alerts" &&
+            asSection.title === "Settings" &&
+            consolidatedAlertSettingsTabs.includes(rest[1] as string))
         : rest.length === 1 &&
           sections.some((candidate: MenuSection): boolean => {
             return candidate.items.includes(rest[0] as string);
@@ -1075,16 +1185,30 @@ describe("where alerts come from", () => {
   });
 
   it("says a criteria keeps one open alert at a time, one per series, as the monitor's alerting dedupes", () => {
+    // Read with its whitespace collapsed: the rule, not how a line wraps.
     const monitorAlert: string = readCommonSource(
       "Server/Utils/Monitor/MonitorAlert.ts",
-    );
+    ).replace(/\s+/g, " ");
 
+    /*
+     * The criteria's open alerts are read once, each under its series
+     * (none: the whole monitor's), the first for each series kept (#10108,
+     * #10278); a series that has one open creates no other.
+     */
     expect(monitorAlert).toContain(
-      "(alert.createdCriteriaId || undefined) ===",
+      "const seriesKey: string | undefined = alert.seriesFingerprint || undefined;",
     );
     expect(monitorAlert).toContain(
-      "(alert.seriesFingerprint || undefined) === seriesFingerprint",
+      "(alert.createdCriteriaId || undefined) === criteriaId && !openAlertsBySeries.has(seriesKey)",
     );
+    expect(monitorAlert).toContain("openAlertsBySeries.set(seriesKey, alert);");
+    expect(monitorAlert).toContain(
+      "const alreadyOpenAlert: Alert | undefined = openAlertsBySeries.get(seriesFingerprint);",
+    );
+    expect(monitorAlert).toContain(
+      "const hasAlreadyOpenAlert: boolean = Boolean(alreadyOpenAlert);",
+    );
+    expect(monitorAlert).toContain("if (hasAlreadyOpenAlert) {");
     expect(sources).toContain(
       "A criteria keeps one open alert at a time, one per series on a monitor that groups by a field",
     );
@@ -1121,15 +1245,9 @@ describe("where alerts come from", () => {
     const alertModel: string = readCommonSource(
       "Models/DatabaseModels/Alert.ts",
     );
-    const workflowComponents: string = readCommonSource(
-      "Types/Workflow/Components/BaseModel.ts",
-    );
-
     expect(alertModel).toContain('@CrudApiEndpoint(new Route("/alert"))');
     expect(alertModel).toContain('singularName: "Alert"');
-    expect(workflowComponents).toContain(
-      "title: `Create One ${model.singularName}`",
-    );
+    expect(alertStepTitles()).toContain("Create One Alert");
     expect(sources).toContain(
       "`/api/alert`, the `oneuptime_alert` Terraform resource, and a workflow's **Create One Alert** step.",
     );
@@ -1294,10 +1412,10 @@ describe("what happens when an alert is created", () => {
       inOrder(
         positionsIn(steps, [
           "AlertPrivacyRuleEngineService.applyRulesToAlert",
-          "this.handleAlertWorkspaceOperationsAsync",
-          "this.createAlertFeedAsync",
           "AlertOwnerRuleEngineService.applyRulesToAlert",
           "AlertLabelRuleEngineService.applyRulesToAlert",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync",
           "AlertOnCallRuleEngineService.applyRulesToAlert",
           "RunbookRuleEngineService.applyRulesToAlert",
           "this.executeAlertOnCallDutyPoliciesAsync",
@@ -1314,8 +1432,8 @@ describe("what happens when an alert is created", () => {
       inOrder(
         positionsIn(list, [
           "**Privacy rules run first**",
-          "**The feed and your chat tools hear of it.**",
           "**Owners and labels are added**",
+          "**The feed and your chat tools hear of it.**",
           "**On-call rules add their policies**, then runbook rules",
           "**On-call policies run.**",
           "**Grouping rules put it into an episode**",
@@ -1323,6 +1441,40 @@ describe("what happens when an alert is created", () => {
         ]),
       ),
     ).toBe(true);
+  });
+
+  /*
+   * #11146: the rules are matched once the owners and labels are in - the
+   * creator's and the monitor's waited for - and whatever was said about the
+   * alert meanwhile is let go right after Alert Created, which is filed as
+   * the feed starts.
+   */
+  it("matches the chat rules on the owners and labels the alert was created with, and files Alert Created first", () => {
+    expect(
+      inOrder(
+        positionsIn(steps, [
+          "WorkspaceCreatedMessageFirst.hold({ alertId: createdItem.id });",
+          "AlertOwnerRuleEngineService.applyRulesToAlert",
+          "AlertLabelRuleEngineService.applyRulesToAlert",
+          "WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate",
+          "this.handleAlertWorkspaceOperationsAsync",
+          "this.createAlertFeedAsync(createdItem.id!, feedStartsAt)",
+          "await WorkspaceCreatedMessageFirst.postHeld",
+          "this.executeAlertOnCallDutyPoliciesAsync",
+        ]),
+      ),
+    ).toBe(true);
+
+    expect(service).toContain("announcesRecord: true,");
+    expect(list).toContain(
+      "An **Alert Created** entry is written to the **Alert Feed**, as its first entry,",
+    );
+    expect(list).toContain(
+      "The rules see the owners and labels the alert was created with, so a rule that asks who owns an alert, or how it is labelled, posts it too.",
+    );
+    expect(list).toContain(
+      "Whatever was said about the alert meanwhile, such as the owners just added, follows **Alert Created** in those channels.",
+    );
   });
 
   it("writes the Alert Created entry to the Alert Feed, and runs every policy at once, each settled on its own", () => {
@@ -1390,8 +1542,10 @@ describe("what happens when an alert is created", () => {
 
     expect(job).toContain("schedule: EVERY_MINUTE");
     expect(job).toContain("owners = await ProjectService.getOwners(");
+    // It waits a minute for the owners a script or a workflow adds (CreatedNotificationHold).
+    expect(job).toContain("await AlertService.findCreatedNotificationsDue(");
     expect(page).toContain(
-      "A background job tells the alert's owners within a minute",
+      "A background job tells the alert's owners about a minute after it is created, every owner it has by then",
     );
   });
 });
@@ -1477,14 +1631,71 @@ describe("responding to an alert", () => {
     );
   });
 
+  it("says the Root Cause page charts the metrics behind the alert, with the card an incident's Root Cause page shows", () => {
+    const pages: string = section(page, "## What each page of an alert shows");
+
+    expect(pages).toContain(
+      "- **Description**, **Root Cause**, **Remediation** — three markdown pages. The Root Cause page also charts the metrics behind the alert, as the Overview's telemetry card does, so you can read them over any time range around it while you write down why it happened. When the alert kept no snapshot of a metric check (one created by hand on a metrics monitor, say), it charts that monitor's metrics as the monitor reads them now, and says so.",
+    );
+
+    /*
+     * Three Markdown pages, as each draws its field. The Root Cause page
+     * draws its own with MonitorRootCauseValue, which words what a monitor
+     * wrote in the reader's language and shows it in the Markdown viewer.
+     */
+    for (const file of ["Description.tsx", "Remediation.tsx"]) {
+      expect(readDashboardSource(`Pages/Alerts/View/${file}`)).toContain(
+        "fieldType: FieldType.Markdown,",
+      );
+    }
+
+    const rootCausePage: string = readDashboardSource(
+      "Pages/Alerts/View/RootCause.tsx",
+    );
+
+    expect(rootCausePage).toContain("<MonitorRootCauseValue");
+    expect(rootCausePage).toContain("rootCause={item.rootCause}");
+    expect(
+      readDashboardSource("Components/EventView/MonitorRootCauseValue.tsx"),
+    ).toContain("<MarkdownViewer");
+
+    // The card an incident's Root Cause page shows, reading the alert...
+    expect(rootCausePage).toContain(
+      "<AlertRootCauseMetricChart alertId={modelId} />",
+    );
+    for (const card of [
+      "Components/Alert/AlertRootCauseMetricChart.tsx",
+      "Components/Incident/IncidentRootCauseMetricChart.tsx",
+    ]) {
+      expect(readDashboardSource(card)).toContain("<EventRootCauseMetricChart");
+    }
+
+    // ...which is the Overview's metric investigation, metrics only...
+    const rootCauseCard: string = readDashboardSource(
+      "Components/Telemetry/EventRootCauseMetricChart.tsx",
+    );
+    expect(rootCauseCard).toContain("<EventMetricInvestigationPanel");
+    expect(rootCauseCard).toContain("showsCompanionTabs={false}");
+
+    // ...and, with no snapshot, the monitor as it reads now, which it says.
+    expect(readDashboardSource("Utils/EventRootCauseMetrics.ts")).toContain(
+      "chartedFromMonitorNow: {",
+    );
+    expect(
+      readDashboardSource(
+        "Components/Telemetry/EventMetricInvestigationPanel.tsx",
+      ),
+    ).toContain('"Charted for what this monitor checks now."');
+  });
+
   it("says who a private alert is seen by, in the product's words", () => {
     const model: string = readCommonSource("Models/DatabaseModels/Alert.ts");
 
     expect(model).toContain(
-      "If true, this alert is only visible to its owners (users in 'owner users' and members of 'owner teams'), project admins, and project owners.",
+      "If true, this alert is only visible to its owners (users in 'owner users' and members of 'owner teams'), Project Admins, and Project Owners.",
     );
     expect(section(page, "## Private alerts")).toContain(
-      "A private alert is seen only by its owners, the owner users and the members of its owner teams, and by your project's admins and owners.",
+      "A private alert is seen only by its owners, the owner users and the members of its owner teams, and by Project Admins and Project Owners.",
     );
   });
 
@@ -1596,7 +1807,7 @@ describe("who hears about an alert", () => {
       readDashboardSource("Components/NotificationRule/OnCallRuleKinds.ts"),
     ).toContain('tabName: "Alerts",');
     expect(hears).toContain(
-      "under **User Settings → On-Call Rules**, on the **Alerts** tab.",
+      "under **User Settings → How to Reach Me**, on the **Alerts** tab.",
     );
     expect(hears).toContain(
       "under **User Settings → Notification Settings**, on the **Alerts** tab",
@@ -1619,7 +1830,7 @@ describe("who hears about an alert", () => {
     }
 
     expect(hears).toContain(
-      "An alert with no owners notifies the project's owners instead.",
+      "An alert with no owners notifies the Project Owners instead.",
     );
   });
 
@@ -1771,8 +1982,14 @@ describe("alert states and severities", () => {
       "Components/EventView/EventStateKinds.ts",
     );
 
-    expect(changeState).toContain('translationKey("Acknowledge Alert")');
-    expect(changeState).toContain('translationKey("Resolve Alert")');
+    // Looked up as written, by key or straight through the translator.
+    for (const title of ["Acknowledge Alert", "Resolve Alert"]) {
+      expect(changeState).toMatch(
+        new RegExp(
+          `(translationKey|translator\\.translateText)\\("${title}"\\)`,
+        ),
+      );
+    }
     expect(changeState).toContain(
       'translator.translateTemplate("Mark Alert as {{state}}", {',
     );
@@ -1937,7 +2154,7 @@ describe("alert episodes and grouping rules", () => {
   );
   const KIND: GroupingRuleKind = GroupingRuleKind.Alert;
 
-  it("lists the four templates with their names and time windows, in the order they are offered", () => {
+  it("lists the five templates with their names and time windows, in the order they are offered", () => {
     const rows: Array<Array<string>> = tableRows(
       section(page, "### Start from a template"),
     ).map(tableCells);
@@ -2008,7 +2225,7 @@ describe("alert episodes and grouping rules", () => {
     );
   });
 
-  it("names the Custom step's five switches as the form draws them, and the step after it", () => {
+  it("names the Custom step's six switches as the form draws them, and the step after it", () => {
     const own: string = section(page, "### Create your own");
     const switches: Array<string> = [
       "Group By Monitor",
@@ -2016,6 +2233,7 @@ describe("alert episodes and grouping rules", () => {
       "Group By Alert Title",
       "Group By Alert Labels",
       "Group By Monitor Labels",
+      "Group By Connected Services",
     ];
 
     expect(rulesPage).toContain(
@@ -2027,7 +2245,7 @@ describe("alert episodes and grouping rules", () => {
     }
 
     expect(own).toContain(
-      `adds a **Group By** step with five switches: ${switches
+      `adds a **Group By** step with six switches: ${switches
         .slice(0, -1)
         .map((title: string): string => {
           return `**${title}**`;
@@ -2063,10 +2281,11 @@ describe("alert episodes and grouping rules", () => {
     }
 
     expect(boldNames(table[0]?.[1] || "")).toEqual([
-      "On-Call Duty Policies",
+      "On-Call Policies",
       GROUPING_RULE_COPY.episodeOwnersTitle,
     ]);
     expect(boldNames(table[1]?.[1] || "")).toEqual([
+      GROUPING_RULE_COPY.minimumCountTitle[KIND],
       GROUPING_RULE_COPY.reopenWindowTitle,
       GROUPING_RULE_COPY.resolveDelayTitle,
       GROUPING_RULE_COPY.inactivityTimeoutTitle,
@@ -2149,6 +2368,81 @@ describe("alert episodes and grouping rules", () => {
     ).toBe(true);
   });
 
+  it("waits for more alerts only while the rule says so, asking how many as the form does", () => {
+    const waiting: string = section(
+      page,
+      "### Open an episode only for several alerts",
+    );
+    const model: string = readCommonSource(
+      "Models/DatabaseModels/AlertGroupingRule.ts",
+    );
+    const fields: { enabled: string; count: string } =
+      MINIMUM_COUNT_FIELD_NAMES[KIND];
+
+    expect(DEFAULT_MINIMUM_COUNT).toBe(3);
+    expect(MIN_MINIMUM_COUNT).toBe(2);
+    expect(MAX_MINIMUM_COUNT).toBe(100);
+    expect(waiting).toContain(
+      `**${GROUPING_RULE_COPY.minimumCountTitle[KIND]}**, under **Episode Lifecycle**, keeps a lone alert out of an episode. Turn it on and say how many: **${GROUPING_RULE_COPY.minimumCountSentence[
+        KIND
+      ].replace(
+        "{{count}}",
+        String(DEFAULT_MINIMUM_COUNT),
+      )}**, from ${MIN_MINIMUM_COUNT} to ${MAX_MINIMUM_COUNT}.`,
+    );
+    expect(waiting).toContain(
+      `The list's **Grouping** column says "${GROUPING_SUMMARY_COPY.opensOnceOngoing[
+        KIND
+      ].replace("{{count}}", String(DEFAULT_MINIMUM_COUNT))}".`,
+    );
+    expect(waiting).toContain(
+      `Through the API and Terraform it is \`${fields.enabled}\` and \`${fields.count}\`.`,
+    );
+    expect(model).toContain(`public ${fields.enabled}?: boolean`);
+    expect(model).toContain(`public ${fields.count}?: number`);
+    // Off on every rule until someone turns it on.
+    expect(model).toContain(
+      "default: false,\n  })\n  public enableMinimumAlertCount?: boolean",
+    );
+    expect(section(page, "## How grouping works")).toContain(
+      "- **Wait for more alerts** decides when a new episode opens. Off, as a new rule starts, the first matching alert opens one.",
+    );
+  });
+
+  it("counts only alerts still ongoing, and opens the episode with all of them after the reopen check", () => {
+    const waiting: string = section(
+      page,
+      "### Open an episode only for several alerts",
+    );
+
+    expect(engine).toContain(
+      "await AlertStateService.getUnresolvedAlertStateIds(projectId);",
+    );
+    expect(engine).toContain(
+      "currentAlertStateId: QueryHelper.any(unresolvedStateIds),",
+    );
+    expect(engine).toContain("alertEpisodeId: QueryHelper.isNull(),");
+    expect(
+      inOrder(
+        positionsIn(engine, [
+          "if (rule.enableReopenWindow) {",
+          "alertsWaiting = await this.findAlertsWaitingForEpisode({",
+          "const newEpisode: AlertEpisode | null = await this.createNewEpisode(",
+          "await this.addWaitingAlertsToNewEpisode({",
+        ]),
+      ),
+    ).toBe(true);
+    expect(waiting).toContain(
+      "**Only ongoing alerts count.** One resolved meanwhile is over, so a monitor that keeps failing and recovering never opens an episode by itself.",
+    );
+    expect(waiting).toContain(
+      `While **${GROUPING_RULE_COPY.timeWindowTitle[KIND]}** is on, the alerts must also have arrived within its window of each other.`,
+    );
+    expect(page).toContain(
+      "- **An alert waiting for more alerts** runs only its own policies too.",
+    );
+  });
+
   it("groups each alert once, right after its own on-call policies run", () => {
     const steps: string = onCreateSuccessSteps(
       readCommonSource("Server/Services/AlertService.ts"),
@@ -2206,12 +2500,18 @@ describe("alert episodes and grouping rules", () => {
       "App/FeatureSet/Workers/Jobs/AlertEpisode/AutoResolve.ts",
     );
 
+    // The rule's wait, as the episode jobs share it (EpisodeAutoResolve).
+    const engine: string = readPackageFile(
+      "App/FeatureSet/Workers/Utils/EpisodeAutoResolve.ts",
+    );
+
     expect(autoResolve).toContain("schedule: EVERY_MINUTE,");
     expect(autoResolve).toContain(
       "false, // Don't cascade to alerts - they're already resolved",
     );
-    expect(autoResolve).toContain(
-      "enableResolveDelay && resolveDelayMinutes > 0",
+    expect(autoResolve).toContain("kind: ALERT_EPISODE_AUTO_RESOLVE,");
+    expect(engine).toContain(
+      "data.rule?.enableResolveDelay && data.rule.resolveDelayMinutes > 0",
     );
     expect(page).toContain(
       "**It resolves itself** once every alert in it is resolved. **Wait before resolving an episode** holds it open for that many minutes first",
@@ -2274,7 +2574,7 @@ describe("alert episodes and grouping rules", () => {
       ),
     ).toBe(true);
     expect(page).toContain(
-      "**A new episode** runs the rule's **On-Call Duty Policies**, plus those of any matching rule on the **Episode Rules** tab of **Alerts → Rules → On-Call Rules**.",
+      "**A new episode** runs the rule's **On-Call Policies**, plus those of any matching rule on the **Episode Rules** tab of **Alerts → Rules → On-Call Rules**.",
     );
   });
 
@@ -2562,7 +2862,7 @@ describe("alert rules and settings", () => {
     );
     expect(form).toContain('{ title: "Match", id: "match-criteria" },');
     expect(form).toContain('{ title: "On-Call Policies", id: "on-call" },');
-    expect(form).toContain('title: "On-Call Duty Policies",');
+    expect(form).toContain('title: "On-Call Policies",');
     expect(form).toContain('allPicks: translationKey("Page {{policies}}"),');
     expect(form).toContain("doNotShowWhenCreating: true,");
     expect(
@@ -2573,7 +2873,7 @@ describe("alert rules and settings", () => {
       "Create Alert On-Call Rule",
       "Match",
       "On-Call Policies",
-      "On-Call Duty Policies",
+      "On-Call Policies",
       "Name",
       "Description",
       "More fields",
@@ -2883,20 +3183,15 @@ describe("alert rules and settings", () => {
       readCommonSource("Models/DatabaseModels/AlertCustomField.ts"),
     ).not.toContain("@EnableWorkflow(");
 
-    const components: string = readCommonSource(
-      "Types/Workflow/Components/BaseModel.ts",
-    );
-
     for (const verb of [
       "On Create",
       "On Update",
       "On Create or Update",
       "On Delete",
+      "Update One",
     ]) {
-      expect(components).toContain(`${verb} \${model.singularName}`);
+      expect(alertStepTitles()).toContain(`${verb} Alert`);
     }
-
-    expect(components).toContain("`Update One ${model.singularName}`");
     expect(section(page, "## Workflows")).toContain(
       "Alert custom field definitions are the one exception: they have no workflow triggers.",
     );

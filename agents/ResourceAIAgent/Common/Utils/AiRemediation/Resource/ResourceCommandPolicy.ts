@@ -49,6 +49,7 @@ import CephCommandPolicy from "./CephCommandPolicy";
 import DatabaseCommandPolicy from "./DatabaseCommandPolicy";
 import HostCommandPolicy from "./HostCommandPolicy";
 import OpenStackCommandPolicy from "./OpenStackCommandPolicy";
+import XcpNgCommandPolicy from "./XcpNgCommandPolicy";
 import {
   AwsCloudCommandPolicy,
   AzureCloudCommandPolicy,
@@ -105,6 +106,7 @@ const TOOL_POLICY_BY_TYPE: Readonly<
   [AiResourceType.AzureSubscription]: AzureCloudCommandPolicy,
   [AiResourceType.GoogleCloudProject]: GcpCloudCommandPolicy,
   [AiResourceType.OpenStackCloud]: OpenStackCommandPolicy,
+  [AiResourceType.XcpNgPool]: XcpNgCommandPolicy,
 };
 
 // Refuses everything, for a resource type this build does not know.
@@ -384,7 +386,7 @@ export default class ResourceCommandPolicy {
 
       return deniedResult(
         argv,
-        `"${program}" is not a program the ${info.agentDisplayName} runs: a command for a ${info.displayName} starts with ${programList}${
+        `"${program}" is not a program the ${info.agentDisplayName} runs: a command for this ${info.sentenceName} starts with ${programList}${
           program.includes("/")
             ? " (write the program name without a path)"
             : ""
@@ -731,7 +733,7 @@ export default class ResourceCommandPolicy {
 
     if (data.allowWrites !== true) {
       return `The ${agentName} for this ${
-        info ? info.displayName : "resource"
+        info ? info.sentenceName : "resource"
       } is read-only, so it refuses every change, including "${shown}". To let OneUptime AI change it, set ${RESOURCE_AI_ALLOW_WRITES_ENV}=true on the agent and restart it.`;
     }
 

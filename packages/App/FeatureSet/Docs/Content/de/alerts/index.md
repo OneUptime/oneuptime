@@ -1,6 +1,6 @@
 # Warnungen – Übersicht
 
-Eine Warnung macht Ihr Team auf ein Problem aufmerksam, das es sich ansehen sollte, bevor Ihre Nutzer es bemerken: eine Festplatte, die vollläuft, ein Zertifikat kurz vor dem Ablauf, eine steigende Fehlerrate. Sie kann die Bereitschaft alarmieren und ihre Eigentümer benachrichtigen, erscheint aber nie auf einer Statusseite und informiert nie Ihre Abonnenten. Diese Seite erklärt, woher Warnungen kommen, wo sie im Dashboard zu finden sind und wie Ihr Team sie bearbeitet.
+Eine Warnung macht Ihr Team auf ein Problem aufmerksam, das es sich ansehen sollte, bevor Ihre Nutzer es bemerken: eine Festplatte, die vollläuft, ein Zertifikat kurz vor dem Ablauf, eine steigende Fehlerrate. Sie kann die Bereitschaft alarmieren und ihre Eigentümer benachrichtigen, erscheint aber nie auf einer Statusseite und informiert nie Ihre Abonnenten. Diese Seite erklärt, woher Warnungen kommen, wo sie im Dashboard zu finden sind und wie Ihr Team sie bearbeitet. Nicht sicher, ob ein Problem eine Warnung oder ein Vorfall ist? [Was nehme ich wann?](/docs/introduction/which-one#vorfall-warnung-oder-eine-andere-art-von-problem) stellt beide nebeneinander.
 
 :::cards
 - [Warnungen und Vorfälle](#warnungen-und-vorfälle): Was ein Problem sein sollte, und wie beide zusammenhängen.
@@ -33,7 +33,7 @@ Beide halten ein Problem fest, und beide können die Bereitschaft alarmieren. De
 | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **Was es ist**               | Ein Problem, das sich Ihr Team ansehen sollte, bevor Nutzer betroffen sind | Ein Problem, das Ihre Nutzer betrifft, etwa ein Ausfall |
 | **Auf Statusseiten**         | Nie                                                    | Kann erscheinen und informiert Abonnenten         |
-| **Notizen**                  | Private Notizen, nur für Ihr Team                      | Öffentliche Notizen für Kunden und private Notizen |
+| **Notizen**                  | Private Notizen, nur für Personen, die die Warnung sehen können                      | Öffentliche Notizen für Kunden und private Notizen |
 | **Anfangsstatus**            | **Identifiziert**, **Bestätigt**, **Behoben**          | **Identifiziert**, **Bestätigt**, **Behoben**     |
 | **Anfangsschweregrade**      | **Hoch**, **Niedrig**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Nummern in einem neuen Projekt** | `ALT-42` und `AE-42` für Episoden                | `INC-42` und `IE-42` für Episoden                 |
@@ -48,7 +48,7 @@ Lösen Sie eine Warnung aus, wenn Ihr Team nachsehen sollte, bevor jemand außer
 - **Die Burn-Rate eines SLO.** Eine Burn-Rate-Regel kann eine Warnung erstellen, wenn ein SLO sein Fehlerbudget zu schnell verbraucht. Siehe [Burn-Rate-Warnungen und -Vorfälle](/docs/slo/burn-rate-alerts).
 - **Netzwerkstandorte und Sicherheitsereignisse.** Ein Netzwerkstandort, der bei schlechtem Zustand warnen soll, öffnet eine Warnung, sobald seine Zusammenfassung nicht mehr betriebsbereit ist, und auch Ihre Erkennungsregeln für Sicherheitsereignisse öffnen Warnungen. Siehe [Netzwerkstandorte (Integritätszusammenfassung & Verfügbarkeit)](/docs/monitor/network-sites) und [Sicherheitsereignisse (SIEM)](/docs/telemetry/security-events).
 - **Eine Alarmierung.** `/oneuptime page` in Slack oder Microsoft Teams, überall außer im eigenen Kanal eines Vorfalls oder einer Warnung, öffnet eine Warnung mit Ihrer Nachricht als Titel und alarmiert die Personen, die Sie nennen. Die Alarmierungsblöcke eines Workflows tun dasselbe mit dem Titel und der Nachricht, die Sie ihnen geben. Siehe [Jemanden aus Slack alarmieren](/docs/workspace-connections/slack#jemanden-aus-slack-alarmieren) und [Alarmierung](/docs/workflows/components#paging).
-- **Die API, Terraform und Workflows.** Warnungen sind eine gewöhnliche Ressource: `/api/alert`, die Terraform-Ressource `oneuptime_alert` und der Schritt **Create One Alert** eines Workflows.
+- **Die API, Terraform und Workflows.** Warnungen sind eine gewöhnliche Ressource: `/api/alert`, die Terraform-Ressource `oneuptime_alert` und der Schritt **Warnung erstellen (einzeln)** eines Workflows.
 
 ## Wo Warnungen im Dashboard zu finden sind
 
@@ -58,10 +58,10 @@ Lösen Sie eine Warnung aus, wenn Ihr Team nachsehen sollte, bevor jemand außer
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Warnungen** | **Alle Warnungen** und **Aktive Warnungen**, deren rotes Abzeichen die noch nicht behobenen Warnungen zählt.                |
 | **Episoden** | **Alle Episoden** und **Aktive Episoden**: zusammengehörige Warnungen, gebündelt zu einem Problem, an dem Sie arbeiten. |
-| **KI**        | **Einblicke**, **Protokolle** und **Einstellungen**: was OneUptime AI aus Ihren Warnungen gelernt hat, alles, was es getan hat, und was es darf. |
+| **KI**        | **Einblicke**, **Aktivität** und **Einstellungen**: was OneUptime AI aus Ihren Warnungen gelernt hat, alles, was es getan hat, und was es darf. |
 | **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**, je nachdem, was das Projekt verbunden hat, oder **Arbeitsbereich verbinden**, wenn es keines hat. |
-| **Regeln**    | **Gruppierungsregeln**, **Bereitschaftsregeln**, **Vorfallsregeln**, **Eigentümerregeln**, **Runbook-Regeln**, **Datenschutzregeln**, **Beschriftungsregeln**, **Erinnerungsregeln**. |
-| **Einstellungen** | **Warnungsstatus**, **Warnungsschweregrad**, **Notiz-Vorlagen**, **Benutzerdefinierte Felder**, **Messungen**, **Episodenzugehörigkeit**, **Nummerierung**. |
+| **Regeln** | **Alle Regeln**, **Gruppierungsregeln**, **Bereitschaftsregeln**, **Vorfallsregeln**, **Eigentümerregeln**, **Runbook-Regeln**, **Datenschutzregeln**, **Beschriftungsregeln**, **Erinnerungsregeln**, **Audit-Protokolle**. |
+| **Einstellungen** | **Status & Schweregrade**, **Vorlagen & Felder**, **Nummerierung**, **Datenaufbewahrung**. |
 
 **Warnungen** und **Episoden** sind geöffnet; **KI**, **Arbeitsbereich**, **Regeln**, **Einstellungen** und **Entwickler** sind zunächst eingeklappt, und ein Bereich öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. Die Konfiguration von Warnungen liegt hier, nicht in den **Projekteinstellungen**.
 
@@ -82,7 +82,7 @@ Füllen Sie den **Titel** aus und wählen Sie einen **Warnungsschweregrad**; bei
 
 ### Wählen, was sie betrifft und wer alarmiert wird
 
-Klicken Sie auf **Weiter**, um zu **Ressourcen & Bereitschaft** zu gelangen. Wählen Sie unter **Überwachung** den Monitor, um den es geht, und unter **Andere betroffene Ressourcen** alles Weitere, etwa Hosts, Netzwerkgeräte, Kubernetes-Cluster oder Dienste. Wählen Sie unter **Bereitschaftsrichtlinie** die Richtlinien, die beim Erstellen der Warnung laufen sollen.
+Klicken Sie auf **Weiter**, um zu **Ressourcen & Bereitschaft** zu gelangen. Wählen Sie unter **Monitor** den Monitor, um den es geht, und unter **Andere betroffene Ressourcen** alles Weitere, etwa Hosts, Netzwerkgeräte, Kubernetes-Cluster oder Dienste. Wählen Sie unter **Bereitschaftsrichtlinie** die Richtlinien, die beim Erstellen der Warnung laufen sollen.
 
 ### Sie erstellen
 
@@ -97,14 +97,16 @@ Sobald eine Warnung erstellt wird, arbeitet OneUptime diese Schritte in dieser R
 
 1. **Sie bekommt eine Nummer und einen Status.** Die Warnungsnummer stammt aus einem Zähler pro Projekt und wird mit Ihrem Präfix angezeigt (`ALT-42`). Die Warnung beginnt in Ihrem Erstellungsstatus, sofern das Formular, die API, ein Workflow oder KI fragen keinen anderen gewählt hat.
 2. **Datenschutzregeln laufen zuerst**, damit alles danach weiß, ob die Warnung privat ist.
-3. **Der Feed und Ihre Chat-Werkzeuge erfahren davon.** Ein Eintrag **Warnung erstellt** wird in den **Warnungs-Feed** geschrieben, und die Kanäle, die Ihre Slack- und Microsoft-Teams-Regeln nennen, werden informiert; eine Regel kann einen Kanal für die Warnung anlegen.
-4. **Eigentümer und Beschriftungen kommen hinzu**: die, die die Kriterien des Monitors oder die Anfrage nennen, dann die passender Eigentümer- und Beschriftungsregeln.
+3. **Eigentümer und Beschriftungen kommen hinzu**: die, die die Kriterien des Monitors oder die Anfrage nennen, dann die passender Eigentümer- und Beschriftungsregeln.
+4. **Der Feed und Ihre Chat-Werkzeuge erfahren davon.** Ein Eintrag **Warnung erstellt** wird als erster Eintrag in den **Warnungs-Feed** geschrieben, und die Kanäle, die Ihre Slack- und Microsoft-Teams-Regeln nennen, werden informiert; eine Regel kann einen Kanal für die Warnung anlegen. Die Regeln sehen die Eigentümer und Beschriftungen, mit denen die Warnung erstellt wurde, sodass auch eine Regel, die nach den Eigentümern oder Beschriftungen einer Warnung fragt, sie postet. Was in der Zwischenzeit über die Warnung gesagt wurde, etwa die gerade hinzugefügten Eigentümer, folgt in diesen Kanälen auf **Warnung erstellt**.
 5. **Bereitschaftsregeln fügen ihre Richtlinien hinzu**, dann starten Runbook-Regeln die passenden Runbooks.
 6. **Bereitschaftsrichtlinien laufen.** Jede Richtlinie der Warnung alarmiert ihre Personen gleichzeitig; scheitert eine, hält das die anderen nicht auf. Danach meldet die erste passende Vorfallsregel einen Vorfall aus der Warnung, sofort oder sobald ihre Wartezeit um ist.
 7. **Gruppierungsregeln fügen sie einer Episode hinzu**, wenn eine zutrifft. Siehe [Warnungsepisoden & Gruppierungsregeln](/docs/alerts/episodes).
 8. **Erinnerungen werden geplant**, wenn eine Erinnerungsregel zutrifft, und **OneUptime AI** untersucht die Warnung, wenn **Neue Warnungen untersuchen** unter **Warnungen → KI → Einstellungen** eingeschaltet ist, und behebt sie, wenn **Neue Warnungen automatisch beheben** eingeschaltet ist. Siehe [AI SRE](/docs/ai/ai-sre).
 
-Ein Hintergrundjob informiert die Eigentümer der Warnung innerhalb einer Minute, und der Workflow-Auslöser **On Create Alert** startet jeden Workflow, der darauf aufbaut.
+Ein Hintergrundjob informiert die Eigentümer der Warnung etwa eine Minute nach ihrer Erstellung, jeden Eigentümer, den sie bis dahin hat, und der Workflow-Auslöser **Bei Erstellung: Warnung** startet jeden Workflow, der darauf aufbaut.
+
+Um Personen und Teams schon beim Erstellen zu Eigentümern der Warnung zu machen, damit diese Benachrichtigung sie erreicht und nicht die Projektinhaber, übergeben Sie sie mit der Erstellung: über die API senden Sie ihre IDs in `miscDataProps`, als `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, mit `POST /api/alert`; in einem Workflow wählen Sie sie unter **Eigentümer-Benutzer** und **Eigentümer-Teams** von **Warnung erstellen (einzeln)**; über MCP geben Sie `ownerUsers` und `ownerTeams` an `create_alert`. Eine Anfrage, deren Aufrufer diese Eigentümer nicht hinzufügen darf, wird abgelehnt, bevor etwas gespeichert wird. Eigentümer, die eine eigene Anfrage nach der Erstellung hinzufügt, erfahren davon nur, wenn sie innerhalb dieser Minute hinzugefügt werden.
 
 ### Bereits bestätigt oder behoben erstellt
 
@@ -124,7 +126,7 @@ Ihre Regeln, ihre Eigentümer, ihr Feed und ihr erster Status passieren in beide
 - **Status ändern in**, im Menü **⋯** daneben, setzt sie in einen eigenen Status, etwa „In Untersuchung“.
 - **Vorfall melden** öffnet einen neuen Vorfall, vorausgefüllt aus der Warnung, wenn sich zeigt, dass das Problem Nutzer betrifft. Siehe [Verknüpfte Warnungen](/docs/incidents/linked-alerts).
 
-Ein Wechsel in einen anderen Status verlangt eine Bestätigung, mit einer optionalen privaten Notiz, eingeklappt unter **Private Notiz hinzufügen**. Was jeder Status bewirkt, steht unter [Warnungsstatus & Schweregrade](/docs/alerts/states-and-severities).
+Ein Wechsel in einen anderen Status verlangt eine Bestätigung, mit einer optionalen privaten Notiz, eingeklappt unter **Private Notiz hinzufügen**. Beim Beheben über den Kopfbereich ist außerdem **Grundursache hinzufügen** eingeklappt: warum es dazu kam – das wird die Grundursache der Warnung, an der die Untersuchung von OneUptime AI bewertet wird. Was jeder Status bewirkt, steht unter [Warnungsstatus & Schweregrade](/docs/alerts/states-and-severities).
 
 Während Sie daran arbeiten, halten Sie Erkenntnisse als **Private Notizen** fest, füllen ihre Seiten **Grundursache** und **Behebung** aus und fügen **Eigentümer** hinzu. Das Menü **Aktionen** des **Warnungs-Feed** startet außerdem ein Runbook mit **Runbook ausführen** oder alarmiert weitere Personen mit **Bereitschaftsdienst-Richtlinie ausführen**.
 
@@ -133,23 +135,23 @@ Während Sie daran arbeiten, halten Sie Erkenntnisse als **Private Notizen** fes
 | Bereich im Seitenmenü | Seiten                                                                                                     |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Übersicht** | **Übersicht** und **Zustands-Zeitachse** |
-| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Runbooks**, **Verknüpfte Vorfälle** |
+| **Untersuchung** | **Beschreibung**, **Grundursache**, **Behebung**, **Runbooks**, **Verknüpfte Vorfälle**, **Private Notizen** |
 | **Team** | **Bereitschaftsausführungen** und **Eigentümer**: wer für die Warnung alarmiert wurde und wem sie gehört |
-| **Benachrichtigungen**    | **Benachrichtigungsprotokolle** und **KI-Protokolle**: jede Nachricht über die Warnung, und alles, was die KI für sie getan hat |
-| **Notizen** | **Private Notizen**                                                                                          |
-| **Entwickler**    | **Terraform**, **API**, **CLI** und **KI-Assistenten**: die Warnung aus Code verwaltet                         |
+| **Benachrichtigungen**    | **Benachrichtigungsprotokolle** und **KI-Aktivität**: jede Nachricht über die Warnung, und alles, was die KI für sie getan hat |
+| **Entwickler**    | **Terraform**, **Crossplane**, **API**, **CLI** und **KI-Assistenten**: die Warnung aus Code verwaltet                         |
 | **Erweitert** | **Benutzerdefinierte Felder**, **Einstellungen**, **Audit-Protokolle**, **Warnung löschen** |
 
-**Übersicht**, **Untersuchung**, **Team** und **Notizen** sind geöffnet; die anderen Bereiche sind eingeklappt, bis Sie sie anklicken.
+**Übersicht**, **Untersuchung** und **Team** sind geöffnet; die anderen Bereiche sind eingeklappt, bis Sie sie anklicken.
 
-- **Übersicht** — die Kopfzeile nennt die **Eigentümer** der Warnung, Teams zuerst, neben ihrem Monitor und ihrer Episode. Die Kachel **Erstellt** zeigt, wann und wodurch sie entstand, zwei weitere, wie lange es bis zur Bestätigung und zur Behebung dauerte; wie lange sie schon dauert, steht als Erstes in der Kopfzeile. Die Karte **Hergang** steht oben auf der Seite – die Beschreibung der Warnung und ihre **Grundursache** –, dann die Karte **OneUptime AI**, mit **OneUptime AI fragen** an ihrem Ende, und der **Warnungs-Feed** hält alles fest, was mit der Warnung geschah. Daneben stehen die Karte **Betroffene Ressourcen**, die Karte **Warnungsdetails** und die Messungen der Warnung.
+- **Übersicht** — die Kopfzeile nennt die **Eigentümer** der Warnung, Teams zuerst, neben ihrem Monitor und ihrer Episode. Die Kachel **Erstellt** zeigt, wann und wodurch sie entstand, zwei weitere, wie lange es bis zur Bestätigung und zur Behebung dauerte; wie lange sie schon dauert, steht als Erstes in der Kopfzeile. Die Karte **Hergang** steht oben auf der Seite – die Beschreibung der Warnung und ihre **Grundursache** –, dann die Karte **OneUptime AI**, mit **OneUptime AI fragen** an ihrem Ende, und der **Warnungs-Feed** hält alles fest, was mit der Warnung geschah. Hat ein Monitor die Warnung erstellt, nennt der Abschnitt **Auswertungsdetails** unter ihrer Grundursache die Filter, die zutrafen, und was jeder gefunden hat, und **Details anzeigen** ergänzt einen Auszug der Antwort und die Prüfung selbst. Siehe [Was ein Vorfall oder eine Warnung von der Prüfung behält](/docs/monitor/criteria-and-statuses#was-ein-vorfall-oder-eine-warnung-von-der-prüfung-behält). Hat ein Metrik-Monitor die Warnung erstellt, zeigt ihre Telemetriekarte die Metriken, die der Monitor beobachtet hat, rund um den Beginn der Warnung, mit dem Wert, mit dem der Monitor sie verglichen hat, als Linie und den eigenen Momenten der Warnung markiert: Wählen Sie einen anderen Zeitraum, ziehen Sie über ein Diagramm, um hineinzuzoomen, oder ändern und ergänzen Sie Metriken direkt dort, und ihre anderen Tabs folgen demselben Zeitraum. Hat ein Protokoll-, Trace- oder Ausnahme-Monitor sie erstellt, listet die Karte, was die Abfrage des Monitors im ausgewerteten Fenster gefunden hat: Wählen Sie einen anderen Zeitraum rund um die Warnung oder einen eigenen, und jeder Tab folgt; ziehen Sie über das Volumendiagramm, um hineinzuzoomen, und **Zurücksetzen** kehrt zu dem zurück, was der Monitor gesehen hat. Daneben stehen die Karte **Betroffene Ressourcen**, die Karte **Warnungsdetails** und die Messungen der Warnung.
 - **Zustands-Zeitachse** — jeder Status, in dem die Warnung war, wann und wie lange. Siehe [Die Statuszeitachse](/docs/alerts/states-and-severities#die-statuszeitachse).
+- **Beschreibung**, **Grundursache**, **Behebung** — drei Markdown-Seiten. Die Seite Grundursache zeigt außerdem die Metriken hinter der Warnung, wie es die Telemetriekarte der Übersicht tut, sodass Sie sie über jeden Zeitraum rund um die Warnung lesen können, während Sie festhalten, warum sie ausgelöst wurde. Hat die Warnung keine Momentaufnahme einer Metrikprüfung behalten (etwa eine, die von Hand für einen Metrik-Monitor erstellt wurde), zeigt die Seite die Metriken dieses Monitors so, wie der Monitor sie jetzt liest, und sagt das.
 - **Verknüpfte Vorfälle** — die Vorfälle, zu denen diese Warnung gehört, mit **Vorfall verknüpfen** und **Vorfall melden**.
 - **Einstellungen** — **Wer diese Warnung sehen kann**, mit dem Schalter **Private Warnung**, und **Erinnerungen**, mit **Erinnerungen senden**. Jeder Schalter speichert, sobald Sie ihn umlegen.
 
 ## Private Warnungen
 
-Eine private Warnung sehen nur ihre Eigentümer, also die Eigentümer-Benutzer und die Mitglieder ihrer Eigentümer-Teams, sowie die Admins und Eigentümer Ihres Projekts. Niemand sonst im Projekt kann sie öffnen.
+Eine private Warnung sehen nur ihre Eigentümer, also die Eigentümer-Benutzer und die Mitglieder ihrer Eigentümer-Teams, sowie die Projektadministratoren und Projektinhaber. Niemand sonst im Projekt kann sie öffnen.
 
 Machen Sie eine Warnung privat mit **Private Warnung** unter **Weitere Felder** im Erstellformular oder in den Kriterien eines Monitors, mit **Warnungen → Regeln → Datenschutzregeln** oder später auf ihrer Seite **Einstellungen**, die **Diese Warnung privat machen?** fragt, bevor sie die Warnung verbirgt. Gehören Sie zu keiner dieser Personen, verlieren auch Sie den Zugriff.
 
@@ -157,9 +159,10 @@ Eine Episode, die eine private Warnung öffnet, ist nicht privat und zeigt desha
 
 ## Wer von einer Warnung erfährt
 
-- **Die Bereitschaft.** Die Bereitschaftsrichtlinien der Warnung alarmieren ihre Personen, jede so, wie sie es unter **Benutzereinstellungen → Bereitschaftsregeln** auf dem Tab **Warnungen** eingerichtet hat. Wer auf die Alarmierung antwortet, bestätigt die Warnung, und die Alarmierung endet.
-- **Ihre Eigentümer.** Per E-Mail, sofern sie unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Warnungen** keine anderen Kanäle gewählt haben: **Warnung erstellt**, **Warnungsstatus geändert** und **Warnungserinnerung** sind standardmäßig eingeschaltet, **Warnungsnotiz veröffentlicht** und **Als Eigentümer der Warnung hinzugefügt** sind aus, bis jemand sie einschaltet. Eine Warnung ohne Eigentümer benachrichtigt stattdessen die Eigentümer des Projekts.
+- **Die Bereitschaft.** Die Bereitschaftsrichtlinien der Warnung alarmieren ihre Personen, jede so, wie sie es unter **Benutzereinstellungen → Wie ich erreichbar bin** auf dem Tab **Warnungen** eingerichtet hat. Wer auf die Alarmierung antwortet, bestätigt die Warnung, und die Alarmierung endet.
+- **Ihre Eigentümer.** Per E-Mail, sofern sie unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Warnungen** keine anderen Kanäle gewählt haben: **Warnung erstellt**, **Warnungsstatus geändert** und **Warnungserinnerung** sind standardmäßig eingeschaltet, **Warnungsnotiz veröffentlicht** und **Als Eigentümer der Warnung hinzugefügt** sind aus, bis jemand sie einschaltet. Eine Warnung ohne Eigentümer benachrichtigt stattdessen die Projektinhaber. Wer vom Bereitschaftsalarm der Warnung schon erreicht wurde, wird nicht noch einmal benachrichtigt, dass sie erstellt wurde. Hält OneUptime an, während es eine Benachrichtigung sendet, bekommen die Personen, zu denen es noch nicht gekommen war, sie, sobald OneUptime wieder läuft, ein paar Minuten später, und niemand bekommt sie zweimal.
 - **Ihre Chat-Werkzeuge.** **Warnungen → Arbeitsbereich** enthält die Slack- und Microsoft-Teams-Regeln, die Warnungen und Episoden in Kanäle posten. Siehe [Slack](/docs/workspace-connections/slack) und [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **Wer benachrichtigt wurde.** Die **Übersicht** einer Warnung hat eine Karte **Wer benachrichtigt wurde**: wen OneUptime über die Warnung benachrichtigt hat, auf welchem Weg und was fehlgeschlagen ist, wie es geschah, eine Zeile je Person und Kanal, jede Alarmierung und Benachrichtigung unter **Details anzeigen**. Sie liest neu, solange die Warnung offen ist, und zeigt nur, was Sie ohnehin lesen können: Benachrichtigungen, die Sie nicht öffnen können, werden gezählt, nie genannt.
 
 ## Fehlerbehebung
 
@@ -172,7 +175,7 @@ Ein Kriterium hält jeweils eine offene Warnung. Bis diese behoben ist, fügt de
 :::
 
 :::details Eine Kollegin kann eine Warnung öffnen, die ich nicht finde
-Die Warnung ist wahrscheinlich privat. Bitten Sie einen Projekt-Admin, Sie als Eigentümer hinzuzufügen oder **Private Warnung** auf der Seite **Einstellungen** der Warnung auszuschalten.
+Die Warnung ist wahrscheinlich privat. Bitten Sie einen Projektadministrator, Sie als Eigentümer hinzuzufügen oder **Private Warnung** auf der Seite **Einstellungen** der Warnung auszuschalten.
 :::
 
 ## Nächste Schritte

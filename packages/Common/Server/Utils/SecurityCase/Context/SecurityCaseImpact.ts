@@ -20,6 +20,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import {
   SECURITY_CASE_IMPACT_DEPENDENCY_WINDOW_IN_DAYS,
   SecurityCaseDataAtRiskJson,
+  SecurityCaseEdgeJson,
   SECURITY_CASE_IMPACT_MAX_FLOW_ADDRESSES,
   SECURITY_CASE_IMPACT_MAX_FLOW_PEERS,
   SECURITY_CASE_IMPACT_MAX_OWNERS,
@@ -43,6 +44,12 @@ import {
   SecurityEntityType,
 } from "../../../../Types/SecurityCase/SecurityEntity";
 import SecurityEventRequestOutcome from "../../../../Types/SecurityEvent/SecurityEventRequestOutcome";
+import {
+  EDGE_ACTION_ATTRIBUTE,
+  EDGE_SAMPLE_INTERVAL_ATTRIBUTE,
+} from "../../../../Types/SecurityEvent/EdgeAction";
+import { HTTP_ACTIVITY_CLASS_UID } from "../../../../Types/SecurityEvent/SecurityAttackCampaign";
+import { foldEdgeActivityRows } from "../../../../Utils/SecurityCase/SecurityCaseEdgeFacts";
 import { TopologyEntityResponseJSON } from "../../../../Types/Topology/TopologyApi";
 import {
   ReachedRequest,
@@ -56,10 +63,15 @@ import {
   canonicalAddress,
   readRecordAddresses,
 } from "../../../../Utils/SecurityCase/SecurityConnectionMatch";
-import { readChangeEventFields } from "../../../../Utils/Telemetry/ChangeEventFields";
+import {
+  ChangeEventAttribute,
+  readChangeEventFields,
+} from "../../../../Utils/Telemetry/ChangeEventFields";
 import {
   CloudChangeTitleFacts,
+  CloudHealthTitleFacts,
   readCloudChangeTitleFacts,
+  readCloudHealthTitleFacts,
 } from "../../../../Utils/Telemetry/CloudChangeTitle";
 import ChangeEventService from "../../../Services/ChangeEventService";
 import CloudResourceOwnerTeamService from "../../../Services/CloudResourceOwnerTeamService";
@@ -94,7 +106,12 @@ import StatusPageResourceService from "../../../Services/StatusPageResourceServi
 import ModelPermission from "../../../Types/Database/Permissions/Index";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
-import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
+import {
+  SQL,
+  Statement,
+  StatementParameter,
+  keptOutList,
+} from "../../AnalyticsDatabase/Statement";
 import NetworkTrafficSummaryUtil from "../../NetworkFlow/NetworkTrafficSummary";
 import SecurityConnections, {
   FactRelation,
@@ -147,10 +164,23 @@ import SecurityCaseDataAtRisk from "./SecurityCaseDataAtRisk";
 export const IMPACT_CHANGE_LOOKBACK_IN_DAYS: number = 7;
 // The most changes read to find each record's last.
 export const IMPACT_MAX_CHANGES_READ: number = 200;
+
+/*
+ * A cloud resource's changes name it by an attribute, not as their primary
+ * record (CloudChangeRecorder), so they are read resource by resource, as
+ * its Changes page reads them: at most this many cloud resources, and
+ * IMPACT_MAX_CHANGES_READ changes each.
+ */
+export const IMPACT_MAX_CLOUD_RESOURCES_READ: number = 20;
 // The most monitors read to find the status pages showing them.
 export const IMPACT_MAX_MONITORS_READ: number = 100;
 // The most events read for requests from public addresses that reached the app.
 export const IMPACT_MAX_REACHED_REQUESTS: number = 50;
+/*
+ * The most groups read for what the edge did with the case's addresses: ten
+ * addresses, each by product, six edge actions and the app's four outcomes.
+ */
+export const IMPACT_MAX_EDGE_ROWS: number = 500;
 
 function recordKey(kind: SecurityConnectionKind, id: string): string {
   return `${kind}:${id}`;
@@ -256,9 +286,16 @@ export function buildFlowPeersStatement(data: {
   devices: TelemetryServiceFilter;
   limit: number;
 }): Statement {
-  const addresses: { type: TableColumnType; value: Array<string> } = {
+  /*
+   * The case's addresses are kept out of every record ClickHouse keeps
+   * (#11623): hex, decoded as the read runs where no index reads them,
+   * and a set built from a subquery where the bloom filters over srcIp and
+   * dstIp do - which prunes as the folded list did.
+   */
+  const addresses: StatementParameter = {
     type: TableColumnType.ArrayText,
     value: data.addresses,
+    keepOutOfPlan: true,
   };
 
   const statement: Statement = SQL`SELECT if(has(${addresses}, srcIp), srcIp, dstIp) AS caseAddress, if(has(${addresses}, srcIp), dstIp, srcIp) AS peerAddress, if(has(${addresses}, srcIp), 'out', 'in') AS direction, sum(octets) AS bytes, sum(packets) AS packets, max(flowStartAt) AS lastSeen FROM ${AnalyticsTableName.NetworkFlow} WHERE projectId = ${{
@@ -270,7 +307,7 @@ export function buildFlowPeersStatement(data: {
   }} AND flowStartAt < ${{
     type: TableColumnType.DateTime64,
     value: data.end,
-  }} AND (has(${addresses}, srcIp) OR has(${addresses}, dstIp))`;
+  }} AND (srcIp IN ${keptOutList(data.addresses)} OR dstIp IN ${keptOutList(data.addresses)})`;
 
   TelemetryReadScopeUtil.appendServiceFilter(
     statement,
@@ -311,10 +348,7 @@ export function buildReachedRequestsStatement(data: {
   }} AND time <= ${{
     type: TableColumnType.DateTime64,
     value: data.end,
-  }} AND principalIp IN (${{
-    type: TableColumnType.Text,
-    value: new Includes(data.addresses),
-  }}) AND requestOutcome IN (${{
+  }} AND principalIp IN ${keptOutList(data.addresses)} AND requestOutcome IN (${{
     type: TableColumnType.Text,
     value: new Includes([
       SecurityEventRequestOutcome.ReachedApp,
@@ -327,6 +361,59 @@ export function buildReachedRequestsStatement(data: {
 
   statement.append(
     SQL` GROUP BY principalIp, requestOutcome ORDER BY firstSeen ASC LIMIT ${{
+      type: TableColumnType.Number,
+      value: Math.max(1, Math.trunc(data.limit)),
+    }}`,
+  );
+  statement.append(getQuerySettings(SECURITY_CONNECTION_READ_TIME_LIMIT));
+
+  return statement;
+}
+
+/*
+ * The SQL that reads what the edge in front of the app did with the case's
+ * addresses, beside the requests OneUptime saw in the app itself: their web
+ * requests (OCSF HTTP Activity) in the case's window and the reader's
+ * sources, grouped by address, product, edge action (empty for the app's
+ * own requests) and how far each got, each group's requests the sum of its
+ * events' sample intervals. foldEdgeActivityRows makes the case's entries
+ * of it.
+ */
+export function buildEdgeActivityStatement(data: {
+  projectId: ObjectID;
+  addresses: Array<string>;
+  start: Date;
+  end: Date;
+  serviceFilter: TelemetryServiceFilter;
+  limit: number;
+}): Statement {
+  const statement: Statement = SQL`SELECT principalIp, vendorName, attributes[${{
+    type: TableColumnType.Text,
+    value: EDGE_ACTION_ATTRIBUTE,
+  }}] AS edgeAction, requestOutcome, sum(greatest(toUInt64(1), toUInt64OrZero(attributes[${{
+    type: TableColumnType.Text,
+    value: EDGE_SAMPLE_INTERVAL_ATTRIBUTE,
+  }}]))) AS requests, max(toUInt64OrZero(attributes[${{
+    type: TableColumnType.Text,
+    value: EDGE_SAMPLE_INTERVAL_ATTRIBUTE,
+  }}])) AS maxSampleInterval FROM ${AnalyticsTableName.SecurityEvent} WHERE projectId = ${{
+    type: TableColumnType.ObjectID,
+    value: data.projectId,
+  }} AND time >= ${{
+    type: TableColumnType.DateTime64,
+    value: data.start,
+  }} AND time <= ${{
+    type: TableColumnType.DateTime64,
+    value: data.end,
+  }} AND principalIp IN ${keptOutList(data.addresses)} AND classUid = ${{
+    type: TableColumnType.Number,
+    value: HTTP_ACTIVITY_CLASS_UID,
+  }}`;
+
+  TelemetryReadScopeUtil.appendServiceFilter(statement, data.serviceFilter);
+
+  statement.append(
+    SQL` GROUP BY principalIp, vendorName, edgeAction, requestOutcome ORDER BY principalIp ASC LIMIT ${{
       type: TableColumnType.Number,
       value: Math.max(1, Math.trunc(data.limit)),
     }}`,
@@ -414,6 +501,7 @@ export default class SecurityCaseImpact {
       reached,
       recordAddresses,
       dataAtRisk,
+      edge,
     ]: [
       Map<string, DependencyFacts> | null,
       Map<string, SecurityCaseImpactOwnersJson> | null,
@@ -423,6 +511,7 @@ export default class SecurityCaseImpact {
       Array<ReachedRequest> | null,
       Array<RecordAddress>,
       SecurityCaseDataAtRiskJson | null,
+      SecurityCaseEdgeJson | null,
     ] = await Promise.all([
       tracker.read(
         SecurityCaseImpactSource.Dependencies,
@@ -507,6 +596,19 @@ export default class SecurityCaseImpact {
           });
         },
       ),
+      addresses.length > 0
+        ? tracker.read(
+            SecurityCaseImpactSource.Events,
+            (): Promise<SecurityCaseEdgeJson> => {
+              return this.readEdgeActivity({
+                projectId: data.projectId,
+                addresses,
+                scope,
+                props: data.props,
+              });
+            },
+          )
+        : Promise.resolve({ addresses: [] }),
     ]);
 
     const records: Array<SecurityCaseImpactRecordJson> = resources.map(
@@ -555,6 +657,7 @@ export default class SecurityCaseImpact {
         recordAddresses,
       }),
       dataAtRisk,
+      edge,
       unreadableSources: tracker.getUnreadable(),
       failedSources: tracker.getFailed(),
     };
@@ -796,35 +899,86 @@ export default class SecurityCaseImpact {
       return changes;
     }
 
-    const rows: Array<ChangeEvent> = await ChangeEventService.findBy({
-      query: {
-        projectId: data.projectId,
-        time: new InBetween(
-          OneUptimeDate.addRemoveDays(
-            data.scope.window.start,
-            -IMPACT_CHANGE_LOOKBACK_IN_DAYS,
+    const time: InBetween<Date> = new InBetween(
+      OneUptimeDate.addRemoveDurationInDays(
+        data.scope.window.start,
+        -IMPACT_CHANGE_LOOKBACK_IN_DAYS,
+      ),
+      data.scope.window.end,
+    );
+    const select: JSONObject = {
+      _id: true,
+      time: true,
+      eventType: true,
+      title: true,
+      primaryEntityId: true,
+      attributes: true,
+    };
+    const cloudResourceIds: Array<string> = data.resources
+      .filter((resource: SecurityConnectedResourceJson): boolean => {
+        return (
+          resource.kind === SecurityConnectionKind.CloudResource &&
+          keyOfId.has(resource.id)
+        );
+      })
+      .map((resource: SecurityConnectedResourceJson): string => {
+        return resource.id;
+      })
+      .slice(0, IMPACT_MAX_CLOUD_RESOURCES_READ);
+
+    // The records' own changes, and each cloud resource's by the attribute that names it.
+    const reads: Array<Array<ChangeEvent>> = await Promise.all([
+      ChangeEventService.findBy({
+        query: {
+          projectId: data.projectId,
+          time,
+          primaryEntityId: QueryHelper.any(
+            Array.from(keyOfId.keys()).map((id: string): ObjectID => {
+              return new ObjectID(id);
+            }),
           ),
-          data.scope.window.end,
-        ),
-        primaryEntityId: QueryHelper.any(
-          Array.from(keyOfId.keys()).map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-        ),
-      } as never,
-      select: {
-        _id: true,
-        time: true,
-        eventType: true,
-        title: true,
-        primaryEntityId: true,
-        attributes: true,
-      } as never,
-      sort: { time: SortOrder.Descending } as never,
-      limit: IMPACT_MAX_CHANGES_READ,
-      skip: 0,
-      props: data.props,
-    });
+        } as never,
+        select: select as never,
+        sort: { time: SortOrder.Descending } as never,
+        limit: IMPACT_MAX_CHANGES_READ,
+        skip: 0,
+        props: data.props,
+      }),
+      ...cloudResourceIds.map((id: string): Promise<Array<ChangeEvent>> => {
+        return ChangeEventService.findBy({
+          query: {
+            projectId: data.projectId,
+            time,
+            attributes: { [ChangeEventAttribute.ResourceId]: id },
+          } as never,
+          select: select as never,
+          sort: { time: SortOrder.Descending } as never,
+          limit: IMPACT_MAX_CHANGES_READ,
+          skip: 0,
+          props: data.props,
+        });
+      }),
+    ]);
+
+    // Each change once, latest first, whichever read found it.
+    const seen: Set<string> = new Set();
+    const rows: Array<ChangeEvent> = reads
+      .flat()
+      .filter((row: ChangeEvent): boolean => {
+        const id: string = row._id?.toString() || "";
+
+        if (id && seen.has(id)) {
+          return false;
+        }
+
+        seen.add(id);
+        return true;
+      })
+      .sort((a: ChangeEvent, b: ChangeEvent): number => {
+        return (
+          new Date(b.time || 0).getTime() - new Date(a.time || 0).getTime()
+        );
+      });
 
     for (const row of rows) {
       if (!row.time) {
@@ -835,11 +989,17 @@ export default class SecurityCaseImpact {
         (row.attributes as Dictionary<unknown>) || {},
       ) as Dictionary<string | undefined>;
       const keys: Set<string> = new Set();
+      const stored: {
+        title: string | undefined;
+        attributes: Dictionary<unknown>;
+      } = {
+        title: row.title,
+        attributes: (row.attributes as Dictionary<unknown>) || {},
+      };
       const cloudChange: CloudChangeTitleFacts | null =
-        readCloudChangeTitleFacts({
-          title: row.title,
-          attributes: (row.attributes as Dictionary<unknown>) || {},
-        });
+        readCloudChangeTitleFacts(stored);
+      const cloudHealth: CloudHealthTitleFacts | null =
+        readCloudHealthTitleFacts(stored);
 
       for (const id of [
         row.primaryEntityId?.toString(),
@@ -862,8 +1022,9 @@ export default class SecurityCaseImpact {
           title: row.title || "",
           eventType: row.eventType || "change",
           ...(fields["version"] ? { version: fields["version"] } : {}),
-          // A cloud change's title is worded from these on the page.
+          // A cloud change's title, or a health event's, is worded from these on the page.
           ...(cloudChange ? { cloudChange } : {}),
+          ...(cloudHealth ? { cloudHealth } : {}),
         });
         changes.set(key, list);
       }
@@ -1091,6 +1252,45 @@ export default class SecurityCaseImpact {
       .filter((request: ReachedRequest | null): request is ReachedRequest => {
         return Boolean(request);
       });
+  }
+
+  /*
+   * What the edge in front of the app did with the case's addresses, beside
+   * what OneUptime saw reach the app: one grouped read, in the reader's
+   * sources (SecurityCaseEdgeFacts).
+   */
+  private static async readEdgeActivity(data: {
+    projectId: ObjectID;
+    addresses: Array<string>;
+    scope: SecurityCaseContextScope;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<SecurityCaseEdgeJson> {
+    const serviceFilter: TelemetryServiceFilter =
+      await TelemetryReadAccess.getServiceFilter({
+        modelType: SecurityEvent,
+        props: data.props,
+      });
+
+    const result: Awaited<
+      ReturnType<typeof SecurityEventService.executeQuery>
+    > = await SecurityEventService.executeQuery(
+      buildEdgeActivityStatement({
+        projectId: data.projectId,
+        addresses: data.addresses,
+        start: data.scope.window.start,
+        end: data.scope.window.end,
+        serviceFilter,
+        limit: IMPACT_MAX_EDGE_ROWS,
+      }),
+    );
+    const response: { data?: Array<JSONObject> } = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return foldEdgeActivityRows({
+      rows: response.data || [],
+      addresses: data.addresses,
+    });
   }
 
   /*

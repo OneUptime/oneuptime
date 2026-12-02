@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import { SESSION_REPLAY_ERASURE_JOB_NAME } from "../../Utils/SessionReplayErasureLock";
 import { getActiveSessionsKey, getEndedSessionsKey } from "./FinalizeSessions";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import {
@@ -11,6 +12,7 @@ import RumSessionErasureRequest, {
   RumSessionErasureRequestType,
 } from "Common/Models/DatabaseModels/RumSessionErasureRequest";
 import RumSessionErasureRequestService from "Common/Server/Services/RumSessionErasureRequestService";
+import { truncateLongText } from "Common/Server/Utils/Database/TruncateColumnValue";
 import RumSessionPinService from "Common/Server/Services/RumSessionPinService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -19,6 +21,18 @@ import LogService from "Common/Server/Services/LogService";
 import SpanService from "Common/Server/Services/SpanService";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
+import RumProductAnalyticsSessionService from "Common/Server/Services/RumProductAnalyticsSessionService";
+import RumProductAnalyticsUserService from "Common/Server/Services/RumProductAnalyticsUserService";
+import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAnalyticsEventService";
+import {
+  ProductAnalyticsErasureFilter,
+  buildProductAnalyticsBatchFilters,
+  buildProductAnalyticsCountStatement,
+  buildProductAnalyticsDeleteStatement,
+  buildProductAnalyticsErasureFilters,
+  buildProductAnalyticsSessionIdFilters,
+  buildProductAnalyticsUserSessionLookup,
+} from "Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure";
 import AnalyticsDatabaseService, {
   ClickhouseExecuteOptions,
   MigrationExecuteOptions,
@@ -123,10 +137,31 @@ import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
  *    behind would show a protected badge over a recording that no longer
  *    exists and keep the pin's reason and incident link as a record of
  *    the erased subject.
+ *
+ *  - Erasure removes PRODUCT ANALYTICS too (issue #6444). Its session
+ *    summaries go with each batch, by id, like everything else; but they
+ *    are kept for 13 months, longer than most recordings, so a subject the
+ *    headers no longer name can still be there. Once a request has found
+ *    and erased every recording it will, eraseProductAnalyticsSubject
+ *    removes what only product analytics still holds: a user's summaries
+ *    and monthly rows, an application's rows, a date range's summaries.
+ *
+ *    The request says how many of those rows it removed
+ *    (productAnalyticsRowsDeleted, issue #6628), counted under each
+ *    delete's own filter just before the delete is queued. The deletes of
+ *    one request never match the same rows (RumProductAnalyticsErasure
+ *    says how), and a user's sessions an earlier batch or pass already
+ *    erased - tombstoned - are deleted again but not counted again, so a
+ *    row counts once across the request's runs.
  * ------------------------------------------------------------------
  */
 
-const JOB_NAME: string = "Rum:ProcessSessionErasureRequests";
+/*
+ * The name its run lock is taken by, too: work that must not run beside an
+ * erasure - the product analytics backfill (#6624) - holds that lock
+ * (Utils/SessionReplayErasureLock).
+ */
+const JOB_NAME: string = SESSION_REPLAY_ERASURE_JOB_NAME;
 
 /*
  * Session ids per ALTER ... DELETE. One mutation per 1000 ids keeps each
@@ -282,6 +317,7 @@ const ERASURE_REQUEST_SELECT: Select<RumSessionErasureRequest> = {
   requestedAt: true,
   sessionsDeleted: true,
   chunksDeleted: true,
+  productAnalyticsRowsDeleted: true,
   attempts: true,
 };
 
@@ -1199,11 +1235,33 @@ async function purgeErasedSessionsFromSortedSet(data: {
   return removed;
 }
 
+/* What one batch removed, as the request counts it. */
+export interface SessionBatchErasureResult {
+  chunksDeleted: number;
+  /* Product analytics rows the batch's own deletes took (issue #6628). */
+  productAnalyticsRowsDeleted: number;
+}
+
+/*
+ * The request a batch was found for, as far as product analytics is
+ * concerned (buildProductAnalyticsBatchFilters): an application's batches
+ * leave its rows to the application-wide deletes, a date range's leave the
+ * summaries and the events inside the range to its range deletes. Left out,
+ * the batch takes its sessions' summaries and events by id, as an id list's
+ * and a user's batches do.
+ */
+export interface SessionBatchRequestScope {
+  requestType: RumSessionErasureRequestType;
+  startDate?: Date | undefined;
+  endDate?: Date | undefined;
+}
+
 export async function eraseSessionBatch(data: {
   databaseName: string;
   projectId: ObjectID;
   sessionIds: Array<string>;
-}): Promise<number> {
+  request?: SessionBatchRequestScope | undefined;
+}): Promise<SessionBatchErasureResult> {
   await writeErasureTombstones({
     projectId: data.projectId.toString(),
     sessionIds: data.sessionIds,
@@ -1304,6 +1362,31 @@ export async function eraseSessionBatch(data: {
     });
   }
 
+  /*
+   * Product analytics' summaries of these sessions - every row of each,
+   * the anonymous first one of a session somebody signed in during too -
+   * and the events those sessions sent (part two), as far as the request's
+   * own last deletes do not take them (buildProductAnalyticsBatchFilters).
+   * Each counted, then deleted. Before the header, which is how a retry
+   * finds this batch again.
+   */
+  const analyticsFilters: Array<ProductAnalyticsErasureFilter> =
+    buildProductAnalyticsBatchFilters({
+      projectId: data.projectId,
+      requestType:
+        data.request?.requestType || RumSessionErasureRequestType.BySessionId,
+      startDate: data.request?.startDate,
+      endDate: data.request?.endDate,
+      sessionIds: data.sessionIds,
+    });
+
+  const productAnalyticsRowsDeleted: number =
+    await eraseProductAnalyticsFilters({
+      databaseName: data.databaseName,
+      countFilters: analyticsFilters,
+      deleteFilters: analyticsFilters,
+    });
+
   /* The header, last of the ClickHouse deletes (see "Chunks first" above). */
   await eraseSessionRowsFromTable({
     service: RumSessionService,
@@ -1336,7 +1419,280 @@ export async function eraseSessionBatch(data: {
     );
   }
 
-  return chunksDeleted;
+  return {
+    chunksDeleted: chunksDeleted,
+    productAnalyticsRowsDeleted: productAnalyticsRowsDeleted,
+  };
+}
+
+export interface ProductAnalyticsErasureResult {
+  /* Deletes submitted on the product analytics tables. */
+  deletesSubmitted: number;
+  /* A user's sessions product analytics still held (ByIdentifiedUserKey). */
+  userSessionsFound: number;
+  /*
+   * True when the user's sessions filled the lookup's page, so more may
+   * remain and the request must come back next run.
+   */
+  moreMayRemain: boolean;
+  /*
+   * Rows the deletes are about to remove, each counted once across the
+   * request (issue #6628): the user's sessions an earlier batch or pass
+   * already erased are deleted again here but not counted again.
+   */
+  rowsDeleted: number;
+}
+
+/* The service whose table a product analytics filter reads. */
+function productAnalyticsServiceFor(
+  tableName: AnalyticsTableName,
+): AnalyticsDatabaseService<AnalyticsBaseModel> {
+  if (tableName === AnalyticsTableName.RumProductAnalyticsUser) {
+    return RumProductAnalyticsUserService;
+  }
+
+  if (tableName === AnalyticsTableName.RumProductAnalyticsEvent) {
+    return RumProductAnalyticsEventService;
+  }
+
+  return RumProductAnalyticsSessionService;
+}
+
+/*
+ * The rows a filter's delete is about to remove, across the cluster. A
+ * count is how the request shows that analytics data went with the
+ * recordings, so a count that fails fails the run like a failed delete:
+ * the request is retried rather than completed with a number that is not
+ * true.
+ */
+async function countProductAnalyticsRows(data: {
+  databaseName: string;
+  filter: ProductAnalyticsErasureFilter;
+}): Promise<number> {
+  const resultSet: ClickhouseJsonResultSet = (await productAnalyticsServiceFor(
+    data.filter.tableName,
+  ).executeQuery(
+    buildProductAnalyticsCountStatement({
+      databaseName: data.databaseName,
+      filter: data.filter,
+    }),
+  )) as unknown as ClickhouseJsonResultSet;
+
+  const parsed: { data: Array<JSONObject> } = await resultSet.json();
+  const value: number = Number((parsed.data || [])[0]?.["paRows"]);
+
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/*
+ * Count, then delete: every count first, then every delete, one after
+ * another like the batches' own. The counts read the rows before any of
+ * these deletes is queued; `countFilters` are the rows of `deleteFilters`
+ * that have not been counted before (the caller leaves out what an earlier
+ * delete of the request already took). Returns the rows counted. Exported
+ * for the Keeper-backed suite, which runs a batch's deletes ON CLUSTER.
+ */
+export async function eraseProductAnalyticsFilters(data: {
+  databaseName: string;
+  countFilters: Array<ProductAnalyticsErasureFilter>;
+  deleteFilters: Array<ProductAnalyticsErasureFilter>;
+}): Promise<number> {
+  let rows: number = 0;
+
+  for (const filter of data.countFilters) {
+    rows += await countProductAnalyticsRows({
+      databaseName: data.databaseName,
+      filter: filter,
+    });
+  }
+
+  for (const filter of data.deleteFilters) {
+    await productAnalyticsServiceFor(filter.tableName).execute(
+      buildProductAnalyticsDeleteStatement({
+        databaseName: data.databaseName,
+        filter: filter,
+      }),
+      MigrationExecuteOptions,
+    );
+  }
+
+  return rows;
+}
+
+async function readProductAnalyticsSessionIds(
+  statement: Statement,
+  service: AnalyticsDatabaseService<AnalyticsBaseModel> = RumProductAnalyticsSessionService,
+): Promise<Array<string>> {
+  const resultSet: ClickhouseJsonResultSet = (await service.executeQuery(
+    statement,
+  )) as unknown as ClickhouseJsonResultSet;
+
+  const parsed: { data: Array<JSONObject> } = await resultSet.json();
+
+  return (parsed.data || [])
+    .map((row: JSONObject): unknown => {
+      return row["paSessionId"];
+    })
+    .filter((sessionId: unknown): sessionId is string => {
+      return typeof sessionId === "string" && sessionId.length > 0;
+    });
+}
+
+/*
+ * What only product analytics still holds of a request's subject (see
+ * Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure): run
+ * once the request's recordings are all found and erased, so an id list
+ * (whose sessions the batches already took) needs nothing more.
+ *
+ * A user's sessions are looked up in product analytics itself - their
+ * headers may be long gone - and deleted by id, at most one run's cap of
+ * them a run; their monthly rows and the events that name them go by key
+ * on the pass that finds the last of their sessions. The lookup also sees
+ * sessions the batches just queued for deletion (a mutation lands later),
+ * which costs one repeated delete of them, never a missed one - and those
+ * are not counted again: a session a batch or an earlier pass erased is
+ * tombstoned, and a first attempt counts only the user's sessions that are
+ * not. A retry does not trust the tombstones, as resolveTargetSessionIds
+ * does not (the failed attempt may have written them and died before its
+ * deletes, and its counts were never kept), and leaves out only the
+ * sessions this run's batches erased. The sessions found are tombstoned
+ * before they are deleted, as the batches' are.
+ */
+export async function eraseProductAnalyticsSubject(data: {
+  databaseName: string;
+  request: RumSessionErasureRequest;
+  /* The sessions this run's batches erased, and counted. */
+  erasedThisRun?: Array<string> | undefined;
+}): Promise<ProductAnalyticsErasureResult> {
+  const request: RumSessionErasureRequest = data.request;
+  const projectId: ObjectID | undefined = request.projectId;
+  const requestType: RumSessionErasureRequestType | undefined =
+    request.requestType;
+
+  if (!projectId) {
+    throw new Error("Erasure request has no projectId");
+  }
+
+  if (!requestType) {
+    throw new Error("Erasure request has no request type");
+  }
+
+  if (requestType === RumSessionErasureRequestType.BySessionId) {
+    return {
+      deletesSubmitted: 0,
+      userSessionsFound: 0,
+      moreMayRemain: false,
+      rowsDeleted: 0,
+    };
+  }
+
+  let userSessionIds: Array<string> | undefined = undefined;
+  let lookupFilled: boolean = false;
+
+  if (requestType === RumSessionErasureRequestType.ByIdentifiedUserKey) {
+    /*
+     * The user's sessions in the session summaries (recorded ones) and in
+     * the events (every one), each lookup capped like a run's batch.
+     */
+    const [summarized, withEvents]: [Array<string>, Array<string>] =
+      await Promise.all([
+        readProductAnalyticsSessionIds(
+          buildProductAnalyticsUserSessionLookup({
+            databaseName: data.databaseName,
+            projectId: projectId,
+            identifiedUserKey: request.targetValue || "",
+            rumApplicationId: request.rumApplicationId,
+            limit: MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
+          }),
+        ),
+        readProductAnalyticsSessionIds(
+          buildProductAnalyticsUserSessionLookup({
+            databaseName: data.databaseName,
+            projectId: projectId,
+            identifiedUserKey: request.targetValue || "",
+            rumApplicationId: request.rumApplicationId,
+            limit: MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
+            tableName: AnalyticsTableName.RumProductAnalyticsEvent,
+          }),
+          RumProductAnalyticsEventService,
+        ),
+      ]);
+
+    lookupFilled =
+      summarized.length >= MAX_SESSION_IDS_PER_REQUEST_PER_RUN ||
+      withEvents.length >= MAX_SESSION_IDS_PER_REQUEST_PER_RUN;
+    userSessionIds = Array.from(
+      new Set<string>([...summarized, ...withEvents]),
+    );
+  }
+
+  const deleteFilters: Array<ProductAnalyticsErasureFilter> =
+    buildProductAnalyticsErasureFilters({
+      projectId: projectId,
+      requestType: requestType,
+      rumApplicationId: request.rumApplicationId,
+      targetValue: request.targetValue,
+      startDate: request.startDate,
+      endDate: request.endDate,
+      sessionIds: userSessionIds,
+      isFinalPass: !lookupFilled,
+    });
+
+  let countFilters: Array<ProductAnalyticsErasureFilter> = deleteFilters;
+
+  if (userSessionIds) {
+    /*
+     * Already erased, and counted, by whoever tombstoned them: a batch of
+     * this request, an earlier pass, or another request.
+     */
+    const alreadyErased: Set<string> =
+      (request.attempts || 0) > 0
+        ? new Set<string>(data.erasedThisRun || [])
+        : await readErasedSessionIds(projectId.toString());
+
+    countFilters = buildProductAnalyticsSessionIdFilters({
+      projectId: projectId,
+      rumApplicationId: request.rumApplicationId,
+      sessionIds: userSessionIds.filter((sessionId: string): boolean => {
+        return !alreadyErased.has(sessionId);
+      }),
+    });
+
+    /*
+     * The monthly rows are counted once, on the last pass, with their
+     * delete. The events that name the user by key are not: on the last
+     * pass every one of them belongs to a session the lookup found, whose
+     * events the deletes by id already count.
+     */
+    countFilters.push(
+      ...deleteFilters.filter(
+        (filter: ProductAnalyticsErasureFilter): boolean => {
+          return (
+            filter.tableName === AnalyticsTableName.RumProductAnalyticsUser
+          );
+        },
+      ),
+    );
+
+    /* Tombstoned before anything is deleted, as a batch's sessions are. */
+    await writeErasureTombstones({
+      projectId: projectId.toString(),
+      sessionIds: userSessionIds,
+    });
+  }
+
+  const rowsDeleted: number = await eraseProductAnalyticsFilters({
+    databaseName: data.databaseName,
+    countFilters: countFilters,
+    deleteFilters: deleteFilters,
+  });
+
+  return {
+    deletesSubmitted: deleteFilters.length,
+    userSessionsFound: userSessionIds ? userSessionIds.length : 0,
+    moreMayRemain: lookupFilled,
+    rowsDeleted: rowsDeleted,
+  };
 }
 
 export function chunkSessionIds(
@@ -1387,6 +1743,7 @@ export async function processErasureRequest(data: {
     }
 
     let chunksDeleted: number = 0;
+    let productAnalyticsRowsDeleted: number = 0;
 
     /*
      * Batches run one after another, never in parallel: one concurrent
@@ -1398,17 +1755,55 @@ export async function processErasureRequest(data: {
       sessionIds,
       MAX_SESSION_IDS_PER_MUTATION,
     )) {
-      chunksDeleted += await eraseSessionBatch({
+      const erased: SessionBatchErasureResult = await eraseSessionBatch({
         databaseName: data.databaseName,
         projectId: projectId,
         sessionIds: batch,
+        request: {
+          requestType:
+            request.requestType || RumSessionErasureRequestType.BySessionId,
+          startDate: request.startDate,
+          endDate: request.endDate,
+        },
       });
+
+      chunksDeleted += erased.chunksDeleted;
+      productAnalyticsRowsDeleted += erased.productAnalyticsRowsDeleted;
     }
 
+    /*
+     * What only product analytics still holds, once the recordings this
+     * request will find are all erased - not on a run that stops at the
+     * cap, whose next run would only submit the same deletes again.
+     */
+    const productAnalytics: ProductAnalyticsErasureResult | null =
+      targets.moreMayRemain
+        ? null
+        : await eraseProductAnalyticsSubject({
+            databaseName: data.databaseName,
+            request: request,
+            erasedThisRun: sessionIds,
+          });
+
+    if (productAnalytics && productAnalytics.deletesSubmitted > 0) {
+      logger.info(
+        `${JOB_NAME}: submitted ${productAnalytics.deletesSubmitted} product analytics delete(s), removing ${productAnalytics.rowsDeleted} row(s), for request ${requestId.toString()}${productAnalytics.userSessionsFound > 0 ? `, covering ${productAnalytics.userSessionsFound} of the user's session(s)` : ""}`,
+      );
+    }
+
+    productAnalyticsRowsDeleted += productAnalytics?.rowsDeleted || 0;
+
+    /*
+     * Each counter adds this run's to what earlier runs of the request
+     * kept. A run that fails keeps none of its own: its retry counts again
+     * what is still there to delete.
+     */
     const sessionsDeleted: number =
       (request.sessionsDeleted || 0) + sessionIds.length;
     const totalChunksDeleted: number =
       (request.chunksDeleted || 0) + chunksDeleted;
+    const totalProductAnalyticsRowsDeleted: number =
+      (request.productAnalyticsRowsDeleted || 0) + productAnalyticsRowsDeleted;
 
     /*
      * Hitting the per-run cap means more of this subject may remain, so
@@ -1422,13 +1817,14 @@ export async function processErasureRequest(data: {
      * directly. completedAt stays unset: a requeued request must not look
      * finished to the UI or to a compliance export.
      */
-    if (targets.moreMayRemain) {
+    if (targets.moreMayRemain || productAnalytics?.moreMayRemain) {
       await RumSessionErasureRequestService.updateOneById({
         id: requestId,
         data: {
           status: RumSessionErasureRequestStatus.Pending,
           sessionsDeleted: sessionsDeleted,
           chunksDeleted: totalChunksDeleted,
+          productAnalyticsRowsDeleted: totalProductAnalyticsRowsDeleted,
         },
         props: {
           isRoot: true,
@@ -1436,7 +1832,7 @@ export async function processErasureRequest(data: {
       });
 
       logger.info(
-        `${JOB_NAME}: erased ${sessionIds.length} session(s) and ${chunksDeleted} chunk row(s) for request ${requestId.toString()}; more remains, requeued for the next run`,
+        `${JOB_NAME}: erased ${sessionIds.length} session(s), ${chunksDeleted} chunk row(s) and ${productAnalyticsRowsDeleted} product analytics row(s) for request ${requestId.toString()}; more remains, requeued for the next run`,
       );
 
       return;
@@ -1446,17 +1842,27 @@ export async function processErasureRequest(data: {
       requestId: requestId,
       sessionsDeleted: sessionsDeleted,
       chunksDeleted: totalChunksDeleted,
+      productAnalyticsRowsDeleted: totalProductAnalyticsRowsDeleted,
     });
 
     logger.info(
-      `${JOB_NAME}: erased ${sessionIds.length} session(s) and ${chunksDeleted} chunk row(s) for request ${requestId.toString()}`,
+      `${JOB_NAME}: erased ${sessionIds.length} session(s), ${chunksDeleted} chunk row(s) and ${productAnalyticsRowsDeleted} product analytics row(s) for request ${requestId.toString()}`,
     );
   } catch (error) {
-    const failureReason: string = getErrorMessage(error);
+    /*
+     * Held to what the column takes (varchar(500)): the error is
+     * ClickHouse's or Postgres's own words, often longer. Unheld, the write
+     * below was refused inside this catch, the request stayed InProgress
+     * with its attempt never counted, and the stale reclaim ran it again as
+     * a first attempt - for ever, never Failed, no owner told. The log line
+     * keeps the whole error.
+     */
+    const errorText: string = getErrorMessage(error);
+    const failureReason: string = truncateLongText(errorText);
     const attempts: number = (request.attempts || 0) + 1;
 
     logger.error(
-      `${JOB_NAME}: erasure request ${requestId.toString()} failed (attempt ${attempts} of ${MAX_ERASURE_ATTEMPTS}): ${failureReason}`,
+      `${JOB_NAME}: erasure request ${requestId.toString()} failed (attempt ${attempts} of ${MAX_ERASURE_ATTEMPTS}): ${errorText}`,
     );
 
     /*
@@ -1513,7 +1919,7 @@ export async function processErasureRequest(data: {
         );
       } catch (mailError) {
         logger.error(
-          `${JOB_NAME}: could not notify project owners about failed erasure request ${requestId.toString()}: ${getErrorMessage(mailError)}`,
+          `${JOB_NAME}: could not notify Project Owners about failed erasure request ${requestId.toString()}: ${getErrorMessage(mailError)}`,
         );
       }
     }

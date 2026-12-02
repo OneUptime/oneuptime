@@ -5,7 +5,9 @@ import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/Da
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission from "../../../../../Types/Permission";
+import ConflictException from "../../../../../Types/Exception/ConflictException";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
+import logger from "../../../../../Server/Utils/Logger";
 import PaymentRequiredException from "../../../../../Types/Exception/PaymentRequiredException";
 import { AIToolRefusal } from "../../../../../Types/AI/AIChatTypes";
 
@@ -263,6 +265,34 @@ describe("AIToolbox contract", () => {
         "run_security_playbook",
         "start_investigation",
         "update_workflow",
+        /*
+         * Setting things up by conversation (#6829): asked for approval in
+         * every mode, Auto-run included.
+         */
+        "set_up_paging",
+        "set_up_website_monitoring",
+        "publish_status_page",
+        "add_monitors_to_status_page",
+        // #7242, #7244, #7454, #7243, #11669.
+        "invite_people",
+        "add_to_on_call_policy",
+        "apply_setup_health_fix",
+        "set_how_to_reach_me",
+        "set_up_monitor",
+        "set_up_service_monitor",
+        "set_up_slo",
+        /*
+         * Data Security's buttons, pressed as the person (#10378): some ask
+         * in every mode, Auto-run included (AIToolbox.asksInEveryMode).
+         */
+        "scrub_data_security_finding",
+        "judge_data_security_finding",
+        "change_data_security_issue",
+        "set_data_store_owners",
+        "save_data_security_rule",
+        "respond_on_data_store",
+        "fix_data_security_issue_with_ai",
+        "decide_data_security_proposal",
       ].sort(),
     );
   });
@@ -926,6 +956,37 @@ describe("AIToolbox.executeTool and the person a change is made as", () => {
       expect(outcome.textForLlm).not.toContain("Adjust the arguments");
     },
   );
+
+  test("a change made to a record that moved on before it ran is not done, saying what to do instead: no other arguments to try, no refusal, and no fault logged (issue #6274)", async () => {
+    const conflict: ConflictException = new ConflictException(
+      "This workflow was saved again after this change was proposed, and that save changed steps this change touches too. So this change was not made, and nothing was changed. Read the workflow again and propose the change again on the workflow as it is now.",
+    );
+    lookupBehaviour = async (): Promise<JSONObject> => {
+      throw conflict;
+    };
+    const errors: SpyInstance<typeof logger.error> = jest.spyOn(
+      logger,
+      "error",
+    );
+
+    const outcome: ToolCallOutcome = await AIToolbox.executeTool({
+      name: "lookup_context",
+      args: { type: "services" },
+      ctx: contextFor({ allow: [Permission.ProjectOwner] }),
+    });
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.errorMessage).toBe(conflict.message);
+    expect(outcome.textForLlm).toBe(`Not done: ${conflict.message}`);
+    expect(outcome.textForLlm).not.toContain("Adjust the arguments");
+    // Not a refusal: the model reads the record again and proposes once more.
+    expect(outcome.refusal).toBeUndefined();
+    expect(errors).not.toHaveBeenCalled();
+
+    lookupBehaviour = async (): Promise<JSONObject> => {
+      return {};
+    };
+  });
 });
 
 /*

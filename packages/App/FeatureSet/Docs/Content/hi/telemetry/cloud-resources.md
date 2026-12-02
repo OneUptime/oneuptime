@@ -1,6 +1,6 @@
 # क्लाउड संसाधन (IaaS और PaaS)
 
-**क्लाउड संसाधन** आपके AWS, Azure और Google Cloud खातों के IaaS और PaaS संसाधनों की सूची दिखाता है: वर्चुअल मशीनें, डिस्क, लोड बैलेंसर, बकेट, प्रबंधित डेटाबेस, कैश, कतारें, API गेटवे और बाकी सब। हर संसाधन का अपना पेज होता है, जिसमें उसका प्रकार, क्षेत्र और खाता, प्रदाता की दी हुई उसकी ID, प्रदाता द्वारा उसके बारे में प्रकाशित हर मेट्रिक, और OneUptime के किसी भी दूसरे संसाधन की तरह स्वामी और लेबल होते हैं। इन्हें **क्लाउड → सभी संसाधन** में देखें।
+**क्लाउड संसाधन** आपके AWS, Azure और Google Cloud खातों के IaaS और PaaS संसाधनों की सूची दिखाता है: वर्चुअल मशीनें, डिस्क, लोड बैलेंसर, बकेट, प्रबंधित डेटाबेस, कैश, क्यू, API गेटवे और बाकी सब। हर संसाधन का अपना पेज होता है, जिसमें उसका प्रकार, क्षेत्र और खाता, प्रदाता की दी हुई उसकी ID, प्रदाता द्वारा उसके बारे में प्रकाशित हर मेट्रिक, और OneUptime के किसी भी दूसरे संसाधन की तरह स्वामी और लेबल होते हैं। इन्हें **क्लाउड → सभी संसाधन** में देखें।
 
 > [!TIP]
 > कलेक्टर नहीं चलाना चाहते? **क्लाउड → कनेक्ट करें** में [क्लाउड खाता कनेक्ट करें](/docs/telemetry/cloud-accounts), और OneUptime ये मेट्रिक्स खुद पढ़ता है। AWS खाता Amazon Data Firehose के ज़रिए अपने [मेट्रिक्स और लॉग स्ट्रीम](/docs/telemetry/cloud-streaming) भी कर सकता है।
@@ -37,9 +37,9 @@ flowchart TB
 | ECS, Cloud Run, Container Apps, App Service, … पर कंटेनर | **ऐप प्लेटफ़ॉर्म → सभी परिवेश** | आपके वर्कलोड की अपनी टेलीमेट्री, उसके `cloud.platform` के अनुसार। देखें [क्लाउड परिवेश](/docs/telemetry/cloud-environments) |
 | प्रदाता द्वारा मॉनिटर किया गया कोई भी IaaS या PaaS संसाधन | **क्लाउड → सभी संसाधन** | प्रदाता का मॉनिटरिंग API, जिसे कलेक्टर पढ़ता है: यह पेज |
 | OpenTelemetry Collector वाली वर्चुअल मशीनें | **होस्ट** | होस्ट के अपने मेट्रिक्स और लॉग। देखें [होस्ट OpenTelemetry कलेक्टर](/docs/telemetry/host-otel-collector) |
-| आपके एप्लिकेशन जिन कतारों और टॉपिक का उपयोग करते हैं | **क्यू** | स्पैन, और वही क्लाउड मेट्रिक्स। देखें [कतारें](/docs/telemetry/queues) |
+| आपके एप्लिकेशन जिन क्यू और टॉपिक का उपयोग करते हैं | **क्यू** | स्पैन, और वही क्लाउड मेट्रिक्स। देखें [क्यू](/docs/telemetry/queues) |
 
-कोई संसाधन एक से ज़्यादा जगह दिख सकता है। कलेक्टर वाली वर्चुअल मशीन एक **होस्ट** है, और उसके प्लेटफ़ॉर्म मेट्रिक्स (हाइपरवाइज़र की नज़र से CPU क्रेडिट, डिस्क और नेटवर्क) उसे एक **क्लाउड संसाधन** भी बनाते हैं। कोई SQS कतार एक **Queue** भी है और एक **क्लाउड संसाधन** भी। हर दृश्य वही दिखाता है जो उसका स्रोत जानता है।
+कोई संसाधन एक से ज़्यादा जगह दिख सकता है। कलेक्टर वाली वर्चुअल मशीन एक **होस्ट** है, और उसके प्लेटफ़ॉर्म मेट्रिक्स (हाइपरवाइज़र की नज़र से CPU क्रेडिट, डिस्क और नेटवर्क) उसे एक **क्लाउड संसाधन** भी बनाते हैं। कोई SQS क्यू एक **क्यू** भी है और एक **क्लाउड संसाधन** भी। हर दृश्य वही दिखाता है जो उसका स्रोत जानता है।
 
 ## शुरू करने से पहले
 
@@ -459,6 +459,7 @@ docker run -d --name oneuptime-cloud-collector --restart unless-stopped \
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ CloudWatch मेट्रिक अपने संसाधन का ना�
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ CloudWatch मेट्रिक अपने संसाधन का ना�
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ stateDiagram-v2
 
 ## किसी संसाधन पर अलर्ट
 
+किसी [कनेक्ट किए गए खाते](/docs/telemetry/cloud-accounts) के संसाधन को उसके **सुझाव** टैब पर वे मॉनिटर दिए जाते हैं जो OneUptime उसके प्रकार के लिए सुझाता है, और हर एक एक ही चरण में बनता है। उसके द्वारा रिपोर्ट किए गए किसी और मेट्रिक पर अलर्ट के लिए:
+
 :::steps
 1. संसाधन और उसका **मेट्रिक्स** टैब खोलें, जो उसके बारे में प्रदाता द्वारा रिपोर्ट किया गया हर मेट्रिक दिखाता है।
 2. मेट्रिक्स एक्सप्लोरर में चार्ट देखने के लिए कोई मेट्रिक खोलें, जो पहले से उसी संसाधन पर फ़िल्टर होता है।
 3. **इस व्यू से मॉनिटर बनाएँ** पर क्लिक करें: मॉनिटर उस संसाधन के लिए उस मेट्रिक पर नज़र रखता है।
 :::
+
+Service Bus नेमस्पेस अपनी मेट्रिक्स हर क्यू और टॉपिक के लिए एक बार रिपोर्ट करता है, और Event Hubs नेमस्पेस हर इवेंट हब के लिए एक बार। जहाँ इन्हें जोड़ा जा सकता है, वहाँ नेमस्पेस के **मेट्रिक्स** टैब की पंक्ति उनका कुल योग दिखाती है और उसके नीचे **सीरीज़ का योग** लिखा होता है। उस पंक्ति से बना मॉनिटर भी यही कुल योग पढ़ता है, और API या Terraform से बिना एग्रीगेशन के बना मॉनिटर भी। बाकी पंक्तियाँ **सीरीज़ का औसत** दिखाती हैं, यानी औसत क्यू या इवेंट हब: लेटेंसी, और 3 घंटे से लंबी रेंज पर नेमस्पेस में रखी कोई मात्रा, जैसे प्रतीक्षा कर रहे संदेश।
+
+कनेक्शन किसी Container App के अनुरोध हर स्टेटस कोड श्रेणी के लिए एक बार पढ़ता है, ताकि उसके 5xx उत्तर अलग पहचाने जा सकें, और उसके अनुरोधों की पंक्ति उन्हें इसी तरह जोड़ती है: वह उनका कुल योग दिखाती है, और उस पंक्ति से बना मॉनिटर भी।
 
 > [!IMPORTANT]
 > क्लाउड मॉनिटरिंग हर संख्या उस समय के कुछ मिनट बाद प्रकाशित करती है जिसे वह मापती है: ऊपर की तरह पोल किए गए CloudWatch के लिए 10 से 20 मिनट, Azure Monitor और Cloud Monitoring के लिए कुछ मिनट। संख्या उसी समय के तहत सहेजी जाती है जिसे वह मापती है। इन मेट्रिक्स पर बने मॉनिटर को इस देरी से लंबी विंडो दें (CloudWatch के लिए 30 मिनट, बाकी के लिए 15), वरना उसे कोई डेटा नहीं दिखता और वह कभी ट्रिगर नहीं होता।
@@ -676,7 +685,7 @@ stateDiagram-v2
 
 :::cards
 - [क्लाउड परिवेश](/docs/telemetry/cloud-environments): ECS, Cloud Run और Container Apps पर आपके कंटेनर, उनकी अपनी टेलीमेट्री से।
-- [कतारें](/docs/telemetry/queues): SQS, Service Bus और Pub/Sub, उन्हीं क्लाउड मेट्रिक्स के साथ।
+- [क्यू](/docs/telemetry/queues): SQS, Service Bus और Pub/Sub, उन्हीं क्लाउड मेट्रिक्स के साथ।
 - [लेबल और स्वामी नियम](/docs/configuration/label-and-owner-rules): संसाधनों के खोजे जाने पर उन्हें लेबल दें और स्वामी असाइन करें।
 - [इन्वेंटरी](/docs/inventory/overview): हर होस्ट, डिवाइस और क्लाउड संसाधन एक सूची में।
 :::

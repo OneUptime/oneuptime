@@ -195,6 +195,7 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
    */
   [PROXMOX]: [
     "HA Resource in Error State",
+    "Cluster Stopped Reporting",
     "Guest Down",
     "Guest Not Backed Up",
     "Backup Running Too Long",
@@ -217,6 +218,11 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "Engine Metrics Stopped",
     "Galera Node Out of Sync",
   ],
+  /*
+   * The swapping alert templates that read OneUptime's swap rates
+   * (VMwareAlertTemplates, #11468), created with English names.
+   */
+  [VMWARE]: ["VM Memory Swapping", "Resource Pool Memory Swapping"],
   /*
    * Alert template names (OpenStackAlertTemplates and
    * OpenStackControlPlaneAlertTemplates), the log pipeline rules
@@ -267,7 +273,6 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "OpenStack application credential created",
     "OpenStack security group opened to the world",
     "OpenStack public image published",
-    "Propose an OpenStack fix",
     "Propose taking a failing OpenStack compute service out of scheduling",
     "Capacity Forecast Under 14 Days",
   ],
@@ -314,6 +319,32 @@ const OTHER_CONSOLES: Record<string, Array<string>> = {
     "Create User…",
     "Create API Token…",
     "Expires In",
+    /*
+     * ONTAP System Manager's, where the read-only REST role and user are
+     * made, and the CLI's login method (#11001).
+     */
+    "Roles",
+    "Add",
+    "REST API path",
+    "Read-Only",
+    "HTTP",
+    "Password",
+    "http",
+    // PowerStore Manager's roles for the agent's user (#11002).
+    "Storage Operator",
+    "Operator",
+    /*
+     * Unisphere for PowerMax's roles, collections and menus (#11004), which
+     * Dell draws in English.
+     */
+    "Monitor",
+    "PerfMonitor",
+    "Diagnostic",
+    "Real Time",
+    "Settings → Users and Groups",
+    "Settings → Performance → System Registrations",
+    // HPE Nimble UI's menu path for creating a read-only user (#11867).
+    "Administration → Security → Users",
   ],
   [SERVERLESS]: ["Key Vault Secrets User"],
   // A CloudWatch Metric Stream's output formats, and Azure's and Google Cloud's roles.
@@ -363,7 +394,24 @@ const NAMES: Record<string, Array<string>> = {
   [STORAGE_ARRAYS]: [
     "Pure Storage FlashArray",
     "Pure Storage FlashBlade",
+    "Dell PowerStore",
     "Everpure",
+    "NetApp ONTAP",
+    "Amazon FSx for NetApp ONTAP",
+    "SnapMirror",
+    "Dell PowerStore",
+    "Dell PowerMax",
+    "Dell PowerScale",
+    // HPE 3PAR / Primera / Alletra and Nimble platforms and their WSAPI / REST ports (#11857, #11867).
+    "HPE 3PAR / Primera / Alletra",
+    "HPE Alletra 6000 / Nimble",
+    "HPE Alletra 6000",
+    "HPE Alletra 5000",
+    "HPE Nimble Storage",
+    "HPE Alletra 6000 / 5000",
+    "443",
+    "8080",
+    "5392",
   ],
   [DATABASES]: [
     "PostgreSQL",
@@ -425,6 +473,12 @@ const PROSE: Record<string, Array<string>> = {
   [QUEUES]: ["destination", "namespace"],
   // The two concepts the page defines, "**Fleet**: a group of devices".
   [IOT]: ["Fleet", "Device"],
+  /*
+   * ONTAP's Aggregates tab, which the Dashboard draws with a key of its own
+   * (Aggregates (disk aggregates), #11001): the bare Aggregates is
+   * OpenStack's host aggregate in some languages.
+   */
+  [STORAGE_ARRAYS]: ["Aggregates"],
 };
 
 /*
@@ -432,7 +486,14 @@ const PROSE: Record<string, Array<string>> = {
  * labels nor shown in English, so a translation words them freely.
  */
 const PROSE_LEADS: Record<string, Array<string>> = {
-  [HOST]: ["AI investigations are on by default."],
+  [HOST]: [
+    "AI investigations are on by default.",
+    // On a cloud VM: what the resourcedetection/cloud step does (#11013).
+    "The host keeps its name.",
+    "Off a cloud it does nothing.",
+    "It reads no credentials.",
+    "A container may not reach it.",
+  ],
   [KUBERNETES]: [
     "AI investigations are on by default.",
     "If an admin will not add an SCC,",
@@ -455,6 +516,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A refusal that clears on its own",
     "A refusal that needs you",
     "eBPF span metrics have new names.",
+    // The upgrade note on the Compliance page's RBAC controls (#9879).
+    "The CIS Benchmark's RBAC controls need an upgraded agent.",
     "Self-hosted OneUptime: upgrade the OneUptime server first.",
     "The upgrade adds a pod that pulls `docker.io/oneuptime/kubernetes-ai-agent`.",
     "At the receiver",
@@ -636,14 +699,27 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "AI investigations are on by default.",
     "The vSphere role is the hard limit.",
     "not",
+    // A health rule's wait, the lead of its paragraph (#11469).
+    "For at least.",
   ],
   [STORAGE_ARRAYS]: [
+    // How often PowerStore is read (#11002) and what a PowerMax needs (#11004).
+    "A PowerStore every 5 minutes.",
+    "Unisphere for PowerMax 10.1 or later",
+    "A probe that reaches Unisphere on TCP 8443",
+    "A Unisphere user with the Monitor role",
+    "Only the arrays Unisphere manages itself.",
+    "Up to 5,000 storage groups and 10,000 volumes per array",
+    "Unisphere 10.1 and 10.2",
+    // The error a connection's page shows, quoted in the sentence's words.
+    "The server's certificate changed",
     "without an expiry",
     "Purity//FA 6.7.0 and later",
     "One scrape job per endpoint, each read as often as it is worth.",
     "Every job labels its series `scrape_endpoint: <endpoint>`.",
     "Per-volume and per-host latency keeps three dimensions.",
     "The API token is a Bearer token.",
+    "A PowerStore every 5 minutes.",
     "No `send_batch_max_size`.",
     "datapoint labels",
     // What the array's pages show, part by part.
@@ -652,9 +728,29 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Hosts.",
     "Pods.",
     "File systems.",
+    "An ONTAP cluster's own objects.",
+    "ONTAP: Harvest polls the cluster, the collector scrapes Harvest.",
+    // A PowerScale cluster, as the agent reads it (#11003).
+    "Every node is polled at its own address.",
+    "The cluster's own objects are read once, through the first node:",
+    "Readings OneFS gives as text or in other units",
+    "OneFS's events and its storage pools.",
+    // HPE 3PAR / Primera / Alletra (#11857) and HPE Alletra 6000 / Nimble (#11867).
+    "HPE 3PAR OS 3.2.2 or later, HPE Primera OS 4.x, or HPE Alletra 9000 OS 9.x",
+    "HPE Alletra 6000 and 5000",
+    "A probe that reaches the array's WSAPI port",
+    "A read-only user with the `browse` role",
+    "Every 5 or 10 minutes",
+    "Older 3PAR OS releases",
+    "Scale-out groups",
+    "group management IP",
   ],
+  /*
+   * (yes is a Dashboard label since #6369, a recorder decision's value on
+   * Session Replay's diagnostics, and every language bolds its own word for
+   * it in the identity table: checked as a label now, not listed here.)
+   */
   [SERVERLESS]: [
-    "yes",
     "Function App",
     "one Serverless Function per Function App",
     "C# in-process apps",
@@ -736,6 +832,13 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Pulsar's per-consumer series are left out of charts",
     "Azure Storage Queues have no per-queue metrics.",
     "RocketMQ's retry and system topics are not filtered out of broker metrics.",
+    /*
+     * The three things a namespace can send instead, which the Broker
+     * metrics card tells apart ("Broker health stays empty").
+     */
+    "Nothing from the namespace",
+    "Totals only",
+    "Other queues only",
   ],
 };
 
@@ -1147,6 +1250,12 @@ const LINKS_INTO_THESE_PAGES: ReadonlyArray<LinkIntoPage> = [
     from: "monitor/vmware-monitor",
     to: VMWARE,
     anchor: "verify-the-installation",
+  },
+  {
+    // What the VM Memory Swapping template's swapped memory is (#11157).
+    from: "monitor/vmware-monitor",
+    to: VMWARE,
+    anchor: "swapped-memory-is-not-swapping",
   },
   { from: "ai/infrastructure-ai-agents", to: DOCKER_SWARM, anchor: "ai-agent" },
   { from: "ai/infrastructure-ai-agents", to: VMWARE, anchor: "ai-agent" },

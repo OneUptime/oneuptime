@@ -1,4 +1,5 @@
 import SecurityEventService, {
+  DetectionArrivalWindow,
   DetectionMatchGroup,
   FindDetectionMatchesData,
 } from "../../../Server/Services/SecurityEventService";
@@ -36,7 +37,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  *   - projectId / time-window predicates and the maxGroups LIMIT stay
  *     bound parameters, whatever the threshold shape;
  *   - result rows map distinctCount (default 0 when the column is absent)
- *     without disturbing the existing field mapping.
+ *     without disturbing the existing field mapping;
+ *   - a window of a rule that counts in real time (`arrival`) reads the
+ *     window as one write found it - ids no later than its last - and
+ *     keeps a group only when the write brought it to the threshold.
  *
  * Every service boundary is stubbed: executeQuery captures the Statement,
  * and the database handle only supplies the schema name. No ClickHouse.
@@ -282,6 +286,244 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
     });
   });
 
+  describe("a window of a rule that counts in real time, as one write found it", () => {
+    const ARRIVAL: NonNullable<FindDetectionMatchesData["arrival"]> = {
+      candidateIds: [
+        "019a4f00-0001-7000-8000-000000000001",
+        "019a4f00-0002-7000-8000-000000000002",
+      ],
+      firstId: "019a4f00-0001-7000-8000-000000000001",
+      lastId: "019a4f00-0002-7000-8000-000000000002",
+      candidateStartTime: new Date("2026-08-25T10:00:59.000Z"),
+      candidateEndTime: new Date("2026-08-25T10:03:11.000Z"),
+    };
+
+    test("counts what had come in before the write beside the window, and keeps a group the write brought to the threshold", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({ minMatchCount: 5, arrival: ARRIVAL });
+
+      const statement: Statement = capturedStatement(spy);
+
+      expect(statement.query).toBe(
+        "SELECT '' AS groupValue, count() AS matchCount, 0 AS distinctCount, " +
+          "countIf(_id < {p0:String}) AS matchCountBefore, 0 AS distinctCountBefore, " +
+          "countIf(has({p1:Array(String)}, _id)) AS candidateMatches, " +
+          "any(message) AS sampleMessage, " +
+          "arrayDistinct(arrayFlatten(groupArray(20)(observables))) AS sampleObservables " +
+          `FROM ${DATABASE_NAME}.SecurityEventItemV1 ` +
+          "WHERE projectId = {p2:String} AND time >= {p3:DateTime64(9)} AND time < {p4:DateTime64(9)} " +
+          "AND (statusName = {p5:String}) AND _id <= {p6:String} " +
+          "GROUP BY groupValue HAVING candidateMatches > 0 AND matchCount >= {p7:Int32} AND matchCountBefore < {p8:Int32} " +
+          "ORDER BY matchCount DESC LIMIT {p9:Int32}" +
+          SETTINGS_SUFFIX,
+      );
+      expect(statement.query_params).toStrictEqual({
+        p0: ARRIVAL.firstId,
+        p1: ARRIVAL.candidateIds,
+        p2: PROJECT_ID.toString(),
+        p3: OneUptimeDate.toClickhouseDateTime64(START_TIME),
+        p4: OneUptimeDate.toClickhouseDateTime64(END_TIME),
+        p5: "Failure",
+        p6: ARRIVAL.lastId,
+        p7: 5,
+        p8: 5,
+        p9: MAX_GROUPS,
+      });
+    });
+
+    test("a distinct count counts the values that had come in before, and thresholds on them", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({
+        distinctCountExpression: buildFieldExpression("targetUser"),
+        minMatchCount: 3,
+        arrival: ARRIVAL,
+      });
+
+      const statement: Statement = capturedStatement(spy);
+
+      expect(statement.query).toContain(
+        "uniqExact(nullIf({p0:Identifier}, '')) AS distinctCount, countIf(_id < {p1:String}) AS matchCountBefore, uniqExactIf(nullIf({p2:Identifier}, ''), _id < {p3:String}) AS distinctCountBefore",
+      );
+      expect(statement.query).toContain(
+        "HAVING candidateMatches > 0 AND distinctCount >= {p10:Int32} AND distinctCountBefore < {p11:Int32}",
+      );
+      expect(statement.query_params["p10"]).toBe(3);
+      expect(statement.query_params["p11"]).toBe(3);
+    });
+
+    test("only the groups the write's events name, read where they happened", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({
+        groupByExpression: buildFieldExpression("principalIp"),
+        minMatchCount: 5,
+        arrival: ARRIVAL,
+      });
+
+      const statement: Statement = capturedStatement(spy);
+
+      expect(statement.query).toContain(
+        "AND _id <= {p7:String} AND {p8:Identifier} IN (SELECT {p9:Identifier} " +
+          `FROM ${DATABASE_NAME}.SecurityEventItemV1 ` +
+          "WHERE projectId = {p10:String} AND time >= {p11:DateTime64(9)} AND time < {p12:DateTime64(9)} AND has({p13:Array(String)}, _id)) GROUP BY groupValue",
+      );
+      expect(statement.query_params["p10"]).toBe(PROJECT_ID.toString());
+      expect(statement.query_params["p11"]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(ARRIVAL.candidateStartTime),
+      );
+      expect(statement.query_params["p12"]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(ARRIVAL.candidateEndTime),
+      );
+      expect(statement.query_params["p13"]).toEqual(ARRIVAL.candidateIds);
+    });
+
+    test("a rule at threshold 1 still waits for the write to bring it there", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({ minMatchCount: 1, arrival: ARRIVAL });
+
+      expect(capturedStatement(spy).query).toContain(
+        "HAVING candidateMatches > 0 AND matchCount >= {p7:Int32} AND matchCountBefore < {p8:Int32}",
+      );
+    });
+  });
+
+  /*
+   * #10337: a scheduled run of a rule that counts reads a window of its
+   * interval as it stood when the run's last event ARRIVED (createdAt), and
+   * keeps a group the run's arrivals brought to the threshold - whenever
+   * they happened, up to a day before they arrived.
+   */
+  describe("a window of a rule that counts, as what arrived in a scheduled run found it", () => {
+    const RUN: NonNullable<FindDetectionMatchesData["arrival"]> = {
+      kind: "run",
+      arrivedAfter: new Date("2026-08-25T10:07:00.000Z"),
+      arrivedUntil: new Date("2026-08-25T10:12:00.000Z"),
+      candidateStartTime: START_TIME,
+      candidateEndTime: END_TIME,
+    };
+
+    test("counts what had arrived by the last run, and keeps a group the run's arrivals brought to the threshold", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({ minMatchCount: 5, arrival: RUN });
+
+      const statement: Statement = capturedStatement(spy);
+
+      expect(statement.query).toBe(
+        "SELECT '' AS groupValue, count() AS matchCount, 0 AS distinctCount, " +
+          "countIf(createdAt <= {p0:DateTime}) AS matchCountBefore, 0 AS distinctCountBefore, " +
+          "countIf((createdAt > {p1:DateTime} AND createdAt <= {p2:DateTime} AND time >= createdAt - toIntervalSecond({p3:Int32}))) AS candidateMatches, " +
+          "any(message) AS sampleMessage, " +
+          "arrayDistinct(arrayFlatten(groupArray(20)(observables))) AS sampleObservables " +
+          `FROM ${DATABASE_NAME}.SecurityEventItemV1 ` +
+          "WHERE projectId = {p4:String} AND time >= {p5:DateTime64(9)} AND time < {p6:DateTime64(9)} " +
+          "AND (statusName = {p7:String}) AND createdAt <= {p8:DateTime} " +
+          "GROUP BY groupValue HAVING candidateMatches > 0 AND matchCount >= {p9:Int32} AND matchCountBefore < {p10:Int32} " +
+          "ORDER BY matchCount DESC LIMIT {p11:Int32}" +
+          SETTINGS_SUFFIX,
+      );
+      expect(statement.query_params).toStrictEqual({
+        p0: OneUptimeDate.toClickhouseDateTime(RUN.arrivedAfter),
+        p1: OneUptimeDate.toClickhouseDateTime(RUN.arrivedAfter),
+        p2: OneUptimeDate.toClickhouseDateTime(RUN.arrivedUntil),
+        // A day: an event later than that when it arrived is not judged.
+        p3: 24 * 60 * 60,
+        p4: PROJECT_ID.toString(),
+        p5: OneUptimeDate.toClickhouseDateTime64(START_TIME),
+        p6: OneUptimeDate.toClickhouseDateTime64(END_TIME),
+        p7: "Failure",
+        p8: OneUptimeDate.toClickhouseDateTime(RUN.arrivedUntil),
+        p9: 5,
+        p10: 5,
+        p11: MAX_GROUPS,
+      });
+    });
+
+    test("a distinct count counts the values that had arrived by the last run", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({
+        distinctCountExpression: buildFieldExpression("targetUser"),
+        minMatchCount: 3,
+        arrival: RUN,
+      });
+
+      expect(capturedStatement(spy).query).toContain(
+        "uniqExact(nullIf({p0:Identifier}, '')) AS distinctCount, countIf(createdAt <= {p1:DateTime}) AS matchCountBefore, uniqExactIf(nullIf({p2:Identifier}, ''), createdAt <= {p3:DateTime}) AS distinctCountBefore",
+      );
+      expect(capturedStatement(spy).query).toContain(
+        "HAVING candidateMatches > 0 AND distinctCount >= ",
+      );
+    });
+
+    test("only the groups the run's arrivals name, read in the window", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({
+        groupByExpression: buildFieldExpression("principalIp"),
+        minMatchCount: 5,
+        arrival: RUN,
+      });
+
+      const statement: Statement = capturedStatement(spy);
+
+      expect(statement.query).toContain(
+        "AND createdAt <= {p9:DateTime} AND {p10:Identifier} IN (SELECT {p11:Identifier} " +
+          `FROM ${DATABASE_NAME}.SecurityEventItemV1 ` +
+          "WHERE projectId = {p12:String} AND time >= {p13:DateTime64(9)} AND time < {p14:DateTime64(9)} AND (createdAt > {p15:DateTime} AND createdAt <= {p16:DateTime} AND time >= createdAt - toIntervalSecond({p17:Int32}))) GROUP BY groupValue",
+      );
+      expect(statement.query_params["p13"]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(RUN.candidateStartTime),
+      );
+      expect(statement.query_params["p14"]).toBe(
+        OneUptimeDate.toClickhouseDateTime64(RUN.candidateEndTime),
+      );
+    });
+  });
+
+  describe("when each group's earliest match happened", () => {
+    test("is read only when asked for, so every other read stays exactly as it was", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({ readFirstSeen: true });
+
+      expect(capturedStatement(spy).query).toContain(
+        "AS distinctCount, min(time) AS firstSeenAt, any(message) AS sampleMessage",
+      );
+
+      spy.mockClear();
+      await callFindDetectionMatches();
+
+      expect(capturedStatement(spy).query).not.toContain("firstSeenAt");
+    });
+
+    test("comes back as a date on each group, and is left off when it was not asked for", async () => {
+      stubExecuteQuery([
+        {
+          groupValue: "alice",
+          matchCount: "2",
+          sampleMessage: "m",
+          sampleObservables: [],
+          firstSeenAt: "2026-08-25 09:41:07.250000000",
+        },
+      ]);
+
+      const read: Array<DetectionMatchGroup> = await callFindDetectionMatches({
+        readFirstSeen: true,
+      });
+      const unread: Array<DetectionMatchGroup> =
+        await callFindDetectionMatches();
+
+      expect(read[0]!.firstSeenAt).toEqual(
+        new Date("2026-08-25T09:41:07.250Z"),
+      );
+      expect("firstSeenAt" in unread[0]!).toBe(false);
+    });
+  });
+
   describe("row mapping", () => {
     test("maps every column, parsing ClickHouse's stringly counts", async () => {
       /*
@@ -372,5 +614,115 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
 
       expect(groups).toStrictEqual([]);
     });
+  });
+});
+
+/*
+ * #10337: the first read of a scheduled run of a rule that counts - which
+ * windows of its interval hold an event the run judges, and when the first
+ * of each window's arrived - keeps to the run's arrivals and the day before
+ * them, and cuts windows on the clock as real time does.
+ */
+describe("SecurityEventService.findDetectionArrivalWindows", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const ARRIVED_AFTER: Date = new Date("2026-08-25T10:07:00.000Z");
+  const ARRIVED_UNTIL: Date = new Date("2026-08-25T10:12:00.000Z");
+  const HAPPENED_AFTER: Date = new Date("2026-08-24T10:07:00.000Z");
+  const HAPPENED_BEFORE: Date = new Date("2026-08-25T11:13:00.000Z");
+
+  async function readWindows(): Promise<Array<DetectionArrivalWindow>> {
+    return SecurityEventService.findDetectionArrivalWindows({
+      projectId: PROJECT_ID,
+      arrivedAfter: ARRIVED_AFTER,
+      arrivedUntil: ARRIVED_UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      happenedBefore: HAPPENED_BEFORE,
+      whereFragment: buildWhereFragment(),
+      windowInMinutes: 5,
+      limit: 13,
+    });
+  }
+
+  test("reads the windows that hold what arrived, earliest first arrival first", async () => {
+    const spy: Spy = stubExecuteQuery([]);
+
+    await readWindows();
+
+    const statement: Statement = capturedStatement(spy);
+
+    expect(statement.query).toBe(
+      "SELECT intDiv(toUnixTimestamp(time), {p0:Int32}) AS windowIndex, min(createdAt) AS firstArrivedAt " +
+        `FROM ${DATABASE_NAME}.SecurityEventItemV1 ` +
+        "WHERE projectId = {p1:String} AND time >= {p2:DateTime64(9)} AND time < {p3:DateTime64(9)} " +
+        "AND (createdAt > {p4:DateTime} AND createdAt <= {p5:DateTime} AND time >= createdAt - toIntervalSecond({p6:Int32})) " +
+        "AND (statusName = {p7:String}) " +
+        "GROUP BY windowIndex ORDER BY firstArrivedAt ASC, windowIndex ASC LIMIT {p8:Int32}" +
+        SETTINGS_SUFFIX,
+    );
+    expect(statement.query_params).toStrictEqual({
+      p0: 300,
+      p1: PROJECT_ID.toString(),
+      p2: OneUptimeDate.toClickhouseDateTime64(HAPPENED_AFTER),
+      p3: OneUptimeDate.toClickhouseDateTime64(HAPPENED_BEFORE),
+      p4: OneUptimeDate.toClickhouseDateTime(ARRIVED_AFTER),
+      p5: OneUptimeDate.toClickhouseDateTime(ARRIVED_UNTIL),
+      p6: 24 * 60 * 60,
+      p7: "Failure",
+      p8: 13,
+    });
+  });
+
+  test("each window starts on the clock, as real time cuts it, and arrives when its first event did", async () => {
+    stubExecuteQuery([
+      // 10:05 to 10:10: the 5,958,841st five minutes since the epoch.
+      { windowIndex: "5958841", firstArrivedAt: "2026-08-25 10:07:01" },
+      // A late event's window: 09:00 to 09:05.
+      { windowIndex: 5958828, firstArrivedAt: "2026-08-25 10:09:30" },
+    ]);
+
+    expect(await readWindows()).toEqual([
+      {
+        windowStart: new Date("2026-08-25T10:05:00.000Z"),
+        firstArrivedAt: new Date("2026-08-25T10:07:01.000Z"),
+      },
+      {
+        windowStart: new Date("2026-08-25T09:00:00.000Z"),
+        firstArrivedAt: new Date("2026-08-25T10:09:30.000Z"),
+      },
+    ]);
+  });
+
+  test("a row it cannot read is left out, and a response with no rows is none", async () => {
+    stubExecuteQuery([
+      { windowIndex: "not a number", firstArrivedAt: "2026-08-25 10:07:01" },
+      { windowIndex: "5911145", firstArrivedAt: "" },
+    ]);
+
+    expect(await readWindows()).toEqual([]);
+
+    jest.restoreAllMocks();
+    stubExecuteQuery(undefined);
+
+    expect(await readWindows()).toEqual([]);
+  });
+
+  test("an interval under a minute is a minute", async () => {
+    const spy: Spy = stubExecuteQuery([]);
+
+    await SecurityEventService.findDetectionArrivalWindows({
+      projectId: PROJECT_ID,
+      arrivedAfter: ARRIVED_AFTER,
+      arrivedUntil: ARRIVED_UNTIL,
+      happenedAfter: HAPPENED_AFTER,
+      happenedBefore: HAPPENED_BEFORE,
+      whereFragment: buildWhereFragment(),
+      windowInMinutes: 0,
+      limit: 13,
+    });
+
+    expect(capturedStatement(spy).query_params["p0"]).toBe(60);
   });
 });

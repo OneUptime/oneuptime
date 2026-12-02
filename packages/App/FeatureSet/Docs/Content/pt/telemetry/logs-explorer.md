@@ -36,8 +36,8 @@ O explorador tem cinco abas:
 
 ## Antes de começar
 
-- **Registros chegando.** Envie-os com [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) ou [Syslog](/docs/telemetry/syslog). A aba **Guia de configuração** mostra a configuração para a sua linguagem ou o seu coletor.
-- **Uma função que possa ler telemetria.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou uma função personalizada com a permissão Read Telemetry Service Log. O escopo dela decide de quem são os registros que você vê: veja [Telemetria](/docs/permissions/index#telemetria).
+- **Registros chegando.** Envie-os com [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) ou [Syslog](/docs/telemetry/syslog). A aba **Guia de configuração** mostra a configuração para a sua linguagem ou o seu coletor. Até chegarem os primeiros dados, esta página oferece **Configuração guiada**, que leva você dos seus primeiros registros, métricas e traços até os alertas sobre eles, ao lado de **Enviar seus primeiros registros**, o guia de configuração sozinho. Para verificar o endpoint e a sua chave antes de configurar um aplicativo, abra **Enviar um registro de teste** no primeiro passo do guia: ele envia um registro do serviço `oneuptime-test`, que você pode excluir depois.
+- **Uma função que possa ler telemetria.** Proprietário do projeto, Administrador do projeto, Membro do projeto, Visualizador, Administrador de telemetria, Membro de telemetria ou Visualizador de telemetria, ou uma função personalizada com a permissão Read Logs. O escopo dela decide de quem são os registros que você vê: veja [Telemetria](/docs/permissions/index#telemetria).
 
 ## Encontrar uma linha de registro
 
@@ -63,7 +63,7 @@ Clique em um valor da barra lateral **Filtros** para adicioná-lo como chip: uma
 Clique em uma linha. Os detalhes dela abrem ao lado da lista.
 :::
 
-Sua pesquisa, seus chips e o intervalo de tempo ficam no endereço da página, então uma atualização, um favorito ou um link compartilhado abre os mesmos registros.
+Sua pesquisa, seus chips e o intervalo de tempo ficam no endereço da página, então uma atualização, um favorito ou um link compartilhado abre os mesmos registros. Um link para uma única linha de log, como **Ver linha de log** em um evento de segurança, abre essa linha acima da lista, e você a lê com as suas próprias permissões. **Copiar link**, nos detalhes de uma linha, copia um link assim, com a lista de onde você o copiou abaixo dela, no mesmo intervalo de tempo. Cada linha da lista também tem **Copiar link**, ao lado da mensagem, para copiar o link de uma linha sem abri-la.
 
 ## Ler um registro
 
@@ -112,7 +112,9 @@ As visualizações salvas pertencem ao projeto, então todos nele veem as mesmas
 
 ## Transformar seus registros em gráficos
 
-Mude a lista para **Análises** para contar registros em vez de lê-los. Escolha uma série temporal, uma lista dos principais ou uma tabela; conte cada registro, ou os valores únicos de um campo; e agrupe por gravidade, serviço, traço, span ou qualquer atributo, e depois por um segundo campo. Uma lista dos principais ou uma tabela mostra os 5, 10, 25 ou 50 primeiros grupos.
+Mude a lista para **Análises** para mostrar os registros em gráficos em vez de lê-los. Escolha uma série temporal, uma lista dos principais ou uma tabela, e o que ela mede: cada registro contado, os valores únicos de um campo, ou a soma, a média, a mediana, o P90, o P95, o P99, o mínimo ou o máximo de um atributo numérico, como o P95 de `duration_ms`. Agrupe por gravidade, serviço, traço, span ou qualquer atributo, e depois por um segundo campo. Uma lista dos principais ou uma tabela mostra os 5, 10, 25 ou 50 primeiros grupos.
+
+Um atributo numérico só é lido onde seu valor é um número: um inteiro ou um decimal, com ou sem sinal, em notação científica ou não, como `42`, `-7`, `3.14` ou `1e3`. Um registro sem o atributo, ou com qualquer outra coisa nele, como `12ms` ou `n/a`, fica de fora em vez de ser lido como 0. Um percentil é calculado a partir de até 8.192 valores por ponto, então um ponto com mais registros tem uma estimativa próxima em vez do valor exato.
 
 Clique em **Lista** para voltar às próprias linhas.
 
@@ -141,7 +143,7 @@ O OneUptime registra três tipos de constatação:
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
-| **Log de erro** | Um serviço registrou uma mesma mensagem em Error ou Fatal 20 vezes ou mais na hora, uma mensagem com palavras próprias e sem exceção. Uma mensagem registrada com uma exceção, ou com um stack trace dentro, é acompanhada em [Rastreamento de exceções](/docs/telemetry/exceptions) em vez disso. | Corrige o motivo de o erro ser registrado, ou o registra no nível que ele merece. |
+| **Log de erro** | Um serviço registrou uma mesma mensagem em Error ou Fatal 20 vezes ou mais na hora, uma mensagem com palavras próprias e sem exceção. Uma mensagem registrada com uma exceção, ou com um stack trace dentro, é acompanhada em [Exceções](/docs/telemetry/exceptions) em vez disso. | Corrige o motivo de o erro ser registrado, ou o registra no nível que ele merece. |
 | **Logs ausentes** | Pelo menos 20 spans de uma operação falharam na hora, 5% ou mais deles, enquanto pelo menos 100 logs do serviço trazem um ID de traço, e nenhuma das 20 requisições com falha mais recentes da operação escreveu uma linha de log. Ou um serviço enviou 500 logs ou mais e 100 spans ou mais na hora, e menos de 1% dos seus logs trazem um ID de traço. | Registra a falha onde ela acontece, ou faz os logs do serviço trazerem o ID de traço. |
 | **Log ruidoso** | Uma mensagem registrada abaixo de Error é 25% ou mais das linhas de um serviço na hora, cerca de 10.000 linhas ou mais. | Registra a linha menos: em Debug, uma vez por lote ou nunca. |
 
@@ -170,7 +172,7 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 ### Ver o que ele fez
 
 - **Registros → IA → Insights** lista o que o OneUptime encontrou, cada constatação com suas evidências e **Abrir em Registros**, que abre as linhas de que ela trata, da hora em que foi encontrada, no **Visualizador**. Uma falha que não escreve nenhuma linha de log não tem linhas a abrir: **Abrir em Traços** abre os seus spans com falha em vez disso. Em um log de erro, **Criar monitor** configura um monitor de logs que conta as linhas da mensagem.
-- **Registros → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um. Uma investigação concluída também diz o que o OneUptime AI encontrou, como a causa de um erro fora do código, e é por isso que aquele log de erro não recebeu pull request por conta própria.
+- **Registros → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um. Uma investigação concluída também diz o que o OneUptime AI encontrou, como a causa de um erro fora do código, e é por isso que aquele log de erro não recebeu pull request por conta própria. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ## O que acontece com os registros quando chegam
@@ -192,6 +194,7 @@ Pressione `?` no Visualizador para vê-los.
 | --- | --- |
 | `j` / `k` | Ir para o registro seguinte ou anterior. |
 | Enter | Abrir ou fechar o registro selecionado. |
+| `l` | Copiar um link para o registro selecionado. |
 | Esc | Fechar o painel de detalhes. |
 | `/` | Ir para a caixa de pesquisa. |
 | ⌘ + Enter ou Ctrl + Enter | Aplicar a pesquisa. |

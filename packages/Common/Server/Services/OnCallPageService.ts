@@ -1,4 +1,9 @@
 import Alert from "../../Models/DatabaseModels/Alert";
+import OnCallPageAs from "../../Types/OnCallDutyPolicy/OnCallPageAs";
+import {
+  ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE,
+  isPageAsObservers,
+} from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import Incident from "../../Models/DatabaseModels/Incident";
@@ -49,9 +54,13 @@ import OnCallDutyPolicyExecutionLogService, {
   OnCallDirectPageRun,
 } from "./OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyScheduleService from "./OnCallDutyPolicyScheduleService";
+import OnCallRunPageMessage from "../Utils/OnCall/OnCallRunPageMessage";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import TeamService from "./TeamService";
 import UserService from "./UserService";
+import DatabaseService from "./DatabaseService";
+import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import PrivateRecordWriteCheck from "../Utils/Permission/PrivateRecordWriteCheck";
 
 /*
  * PAGING PEOPLE: THE ONE CALL.
@@ -155,6 +164,14 @@ export interface OnCallPageRequest {
   targets: OnCallPageTargets;
   about: OnCallPageAbout;
   /*
+   * What the people paged are asked to do (OnCallPageAs): respond, as every
+   * page always has, or only be kept informed - paged as observers
+   * (OnCallObserverPage), whose answer acknowledges nothing. Observers are
+   * paged about an incident or an alert that is there already: something
+   * new needs somebody to respond to it.
+   */
+  pageAs?: OnCallPageAs | undefined;
+  /*
    * Who asks, as any request of theirs is made: a person's props, an API
    * key's, a workflow step's (WorkflowPrincipal). Root for OneUptime itself.
    */
@@ -220,6 +237,11 @@ export interface OnCallPageResult {
   isAnyonePaged: boolean;
   // The direct page's run, when people, teams or schedules were named.
   directPageExecutionLogId: ObjectID | null;
+  /*
+   * Whether it paged its people as observers (OnCallObserverPage). Left
+   * out, it paged them to respond, as every page did before.
+   */
+  isObserverPage?: boolean | undefined;
   // The whole of it in a few sentences, ready to show or to post.
   summary: string;
 }
@@ -257,6 +279,15 @@ const MAX_NAMES_IN_SUMMARY: number = 5;
  */
 export const ON_CALL_DIRECT_PAGE_NOT_ALLOWED_MESSAGE: string =
   "Paging people, teams or on-call schedules directly takes access to every on-call policy of the project.";
+
+/*
+ * What "You do not have permission to ..." says of a page about a private
+ * incident or alert the caller's teams that own it may not page about
+ * (assertMayPageAbout).
+ */
+export function getPageAboutAction(recordNoun: string): string {
+  return `page anyone about this ${recordNoun}`;
+}
 
 export class Service {
   @CaptureSpan()
@@ -363,6 +394,13 @@ export class Service {
       ? ""
       : toOnCallPersonPageMessage(request.about.message);
 
+    /*
+     * Observers are kept informed about the record (OnCallObserverPage):
+     * every run the page starts pages its people as observers.
+     */
+    const isObserverPage: boolean =
+      !record.isNew && isPageAsObservers(request.pageAs);
+
     if (record.isNew) {
       // Named on the new alert, which starts them as it starts its own.
       for (const policy of targets.policies) {
@@ -380,6 +418,7 @@ export class Service {
             record: record,
             props: props,
             pageMessage: pageMessage,
+            isObserverPage: isObserverPage,
           });
 
           startedPolicies.push({
@@ -424,6 +463,7 @@ export class Service {
             workflowName: props.workflowName,
           },
           ...(pageMessage ? { pageMessage: pageMessage } : {}),
+          ...(isObserverPage ? { isObserverPage: true } : {}),
         });
 
       directPageExecutionLogId = run.executionLogId;
@@ -451,11 +491,13 @@ export class Service {
       notPaged: notPaged,
       isAnyonePaged: isAnyonePaged,
       directPageExecutionLogId: directPageExecutionLogId,
+      isObserverPage: isObserverPage,
       summary: this.getSummary({
         record: record,
         paged: paged,
         startedPolicies: startedPolicies,
         notPaged: notPaged,
+        isObserverPage: isObserverPage,
       }),
     };
   }
@@ -518,6 +560,11 @@ export class Service {
       throw new BadDataException(
         "A page about something new says what it is about in its alert's title. Leave the message out.",
       );
+    }
+
+    // Somebody has to respond to something new (OnCallObserverPage).
+    if (about.newAlert && isPageAsObservers(request.pageAs)) {
+      throw new BadDataException(ON_CALL_OBSERVERS_NEED_A_RECORD_MESSAGE);
     }
   }
 
@@ -893,6 +940,8 @@ export class Service {
               title: true,
               incidentNumber: true,
               incidentNumberWithPrefix: true,
+              // Whose permission pages about it. See assertMayPageAbout.
+              isPrivate: true,
             },
             props: props,
           })
@@ -903,6 +952,14 @@ export class Service {
           `Nobody was paged. No incident has the ID ${request.about.incidentId.toString()}.`,
         );
       }
+
+      await this.assertMayPageAbout({
+        props: props,
+        recordService:
+          IncidentService as unknown as DatabaseService<DatabaseBaseModel>,
+        record: incident,
+        noun: "incident",
+      });
 
       return {
         type: OnCallPageRecordType.Incident,
@@ -929,6 +986,8 @@ export class Service {
               title: true,
               alertNumber: true,
               alertNumberWithPrefix: true,
+              // Whose permission pages about it. See assertMayPageAbout.
+              isPrivate: true,
             },
             props: props,
           })
@@ -939,6 +998,14 @@ export class Service {
           `Nobody was paged. No alert has the ID ${request.about.alertId.toString()}.`,
         );
       }
+
+      await this.assertMayPageAbout({
+        props: props,
+        recordService:
+          AlertService as unknown as DatabaseService<DatabaseBaseModel>,
+        record: alert,
+        noun: "alert",
+      });
 
       return this.getAlertRecord({
         projectId: projectId,
@@ -951,6 +1018,42 @@ export class Service {
       request: request,
       newAlert: request.about.newAlert!,
       policies: data.policiesForNewAlert,
+    });
+  }
+
+  /*
+   * A PAGE ABOUT A PRIVATE INCIDENT OR ALERT, ONLY THROUGH ITS OWNERS (#8913).
+   * Paging about a record takes the permission to start an on-call run
+   * (OnCallDutyPolicyExecutionLog's create list); on a private one that
+   * permission counts only through the teams that own it, as a person named
+   * its owner, or as a Project Owner or Admin - as every change of a private
+   * record does (PrivateRecordPermission). Asked before anyone is paged: the
+   * policies a page starts are held to it as they are created, and its
+   * direct pages are started by OneUptime, so a member whose team that owns
+   * the incident may only view it is refused here, saying why, and nobody is
+   * paged. The record was read as the caller first, with whether it is
+   * private, so one they do not see was answered as missing, and one that
+   * is not private is asked nothing more. OneUptime's own pages are not
+   * asked.
+   */
+  private async assertMayPageAbout(data: {
+    props: DatabaseCommonInteractionProps;
+    recordService: DatabaseService<DatabaseBaseModel>;
+    record: DatabaseBaseModel;
+    noun: string;
+  }): Promise<void> {
+    if (data.props.isRoot || data.props.isMasterAdmin || !data.record.id) {
+      return;
+    }
+
+    await PrivateRecordWriteCheck.assertReaches({
+      modelType: OnCallDutyPolicyExecutionLog,
+      type: DatabaseRequestType.Create,
+      recordService: data.recordService,
+      recordId: data.record.id,
+      props: data.props,
+      action: getPageAboutAction(data.noun),
+      readRecord: data.record,
     });
   }
 
@@ -1241,12 +1344,18 @@ export class Service {
     props: DatabaseCommonInteractionProps;
     // What the person who paged wrote, kept on the run. Empty for none.
     pageMessage?: string | undefined;
+    // Pages its people as observers (OnCallObserverPage).
+    isObserverPage?: boolean | undefined;
   }): Promise<void> {
     const executionLog: OnCallDutyPolicyExecutionLog =
       new OnCallDutyPolicyExecutionLog();
 
     executionLog.projectId = data.projectId;
     executionLog.onCallDutyPolicyId = data.policy.id;
+
+    if (data.isObserverPage) {
+      executionLog.isObserverPage = true;
+    }
 
     if (data.record.type === OnCallPageRecordType.Incident) {
       executionLog.triggeredByIncidentId = data.record.id;
@@ -1258,19 +1367,33 @@ export class Service {
         UserNotificationEventType.AlertCreated;
     }
 
+    /*
+     * Created as the caller, with the message OneUptime writes on it as it
+     * is created (OnCallRunPageMessage): no caller may write the column,
+     * and the run pages its first level as it is created - so those
+     * notifications carry the message too.
+     */
     const created: OnCallDutyPolicyExecutionLog =
-      await OnCallDutyPolicyExecutionLogService.create({
-        data: executionLog,
-        props: data.props,
-      });
+      await OnCallRunPageMessage.startWith(
+        data.pageMessage,
+        (): Promise<OnCallDutyPolicyExecutionLog> => {
+          return OnCallDutyPolicyExecutionLogService.create({
+            data: executionLog,
+            props: data.props,
+          });
+        },
+      );
 
     /*
-     * The message is OneUptime's to write (no caller may), once the run is
-     * created as the caller: its chat message quotes it from the next time
-     * it is brought up to date - a moment after its first post at most.
-     * Never a reason the policy is not started.
+     * A run the message did not reach as it was created gets it now, as
+     * OneUptime: its chat message quotes it from the next time it is
+     * brought up to date. Never a reason the policy is not started.
      */
-    if (data.pageMessage && created.id) {
+    if (
+      data.pageMessage &&
+      created.id &&
+      created.pageMessage !== toOnCallPersonPageMessage(data.pageMessage)
+    ) {
       try {
         await OnCallDutyPolicyExecutionLogService.updateOneById({
           id: created.id,
@@ -1442,8 +1565,11 @@ export class Service {
     paged: Array<OnCallPagedPerson>;
     startedPolicies: Array<OnCallPageStartedPolicy>;
     notPaged: Array<string>;
+    // Paged as observers (OnCallObserverPage): kept informed.
+    isObserverPage?: boolean | undefined;
   }): string {
     const sentences: Array<string> = [];
+    const asObservers: string = data.isObserverPage ? " as observers" : "";
 
     if (data.paged.length > 0) {
       sentences.push(
@@ -1451,7 +1577,7 @@ export class Service {
           data.paged.map((person: OnCallPagedPerson): string => {
             return this.describePagedPerson(person);
           }),
-        )} about ${data.record.label}.`,
+        )}${asObservers} about ${data.record.label}.`,
       );
     }
 
@@ -1463,7 +1589,7 @@ export class Service {
               return policy.name;
             },
           ),
-        )} for ${data.record.label}.`,
+        )}${asObservers} for ${data.record.label}.`,
       );
     }
 

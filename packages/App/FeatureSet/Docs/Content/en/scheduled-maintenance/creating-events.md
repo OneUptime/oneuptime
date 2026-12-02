@@ -24,14 +24,14 @@ flowchart TB
 ## Before you begin
 
 - **Your role.** Creating an event takes **Project Owner**, **Project Admin**, **Project Member**, **Scheduled Maintenance Admin** or **Scheduled Maintenance Member**, or a custom role with **Create Scheduled Maintenance**.
-- **Your status pages.** To tell customers, you need a status page that shows scheduled maintenance events. See [Status Pages Overview](/docs/status-pages/index).
+- **Your status pages.** To tell customers, you need a status page that shows maintenance events. See [Status Pages Overview](/docs/status-pages/index).
 
 ## Create an event
 
 :::steps
 ### Open the form
 
-Go to **Scheduled Maintenance → All Events** and click **Create Scheduled Maintenance Event**. The form opens on its first step, **Event**.
+Go to **Scheduled Maintenance → All Maintenance Events** and click **Create Maintenance Event**. The form opens on its first step, **Maintenance Details**.
 
 ### Say what is happening and when
 
@@ -43,54 +43,54 @@ Click **Next** to reach **Resources Affected**. Pick the **Monitors** the work t
 
 ### Choose who hears about it
 
-Pick the status pages under **Show event on these status pages**. **Subscriber Notifications**, folded, says in one line when the event shows on them and who is told when; open it to pick **At a date and time** under **Publish on Status Pages**, or to change **When the event is scheduled**, **When the event starts**, **When the event ends** or **Reminders before the event**.
+Pick the status pages under **Show event on these status pages**. **Subscriber Notifications**, folded, says in one line when the event shows on them and who is told when; open it to pick **At a date and time** under **Publish on Status Pages**, or to change **When the event is scheduled**, **When the event starts**, **When the event ends** or **Reminders before the event**. The line follows the status pages picked: when none is picked, none of them shows maintenance events, or the ones that do send their subscribers nothing, it says so instead of saying who is told.
 
 ### Create it
 
-Click **Next** to see the review, check it, then click **Create Scheduled Maintenance Event**. The event's own page opens.
+Click **Next** to see the review, check it, then click **Create Maintenance Event**. The event's own page opens.
 :::
 
-Nothing is sent until you pick a status page: an event shown on no status page tells no subscriber.
+Nothing is sent until you pick a status page: an event shown on no status page tells no subscriber. Unlike an incident, an event never reaches the status pages that list its monitors by itself: with none picked, the field reads "Not shown on any status page", and the review warns "This event will not appear on any status page." with the suggested pages one click away.
 
 ## The form's fields
 
 | Field                                | Step               | Starts as                       | What it does                                                                     |
 | ------------------------------------ | ------------------ | ------------------------------- | -------------------------------------------------------------------------------- |
-| **Title**                            | **Event**          | Empty, and required             | Names the event everywhere, on your status pages too.                            |
-| **Description**                      | **Event**          | Empty                           | Explains the work to your customers, in Markdown.                                |
-| **Starts At**                        | **Event**          | The next full hour              | When the event starts, on its own.                                               |
-| **Ends At**                          | **Event**          | An hour after **Starts At**     | When the event ends, on its own. It has to come after **Starts At**.             |
-| **Owners**                           | **Event**          | Nobody                          | People and teams who own the event and are told about it.                        |
-| **Labels**                           | **Event**          | None                            | Labels that rules and filters can match on.                                      |
+| **Title**                            | **Maintenance Details** | Empty, and required             | Names the event everywhere, on your status pages too.                            |
+| **Description**                      | **Maintenance Details** | Empty                           | Explains the work to your customers, in Markdown.                                |
+| **Starts At**                        | **Maintenance Details** | The next full hour              | When the event starts, on its own.                                               |
+| **Ends At**                          | **Maintenance Details** | An hour after **Starts At**     | When the event ends, on its own. It has to come after **Starts At**.             |
+| **Owners**                           | **Maintenance Details** | Nobody                          | People and teams who own the event and are told about it.                        |
+| **Labels**                           | **Maintenance Details** | None                            | Labels that rules and filters can match on.                                      |
 | **Monitors**                         | **Resources Affected** | None                        | The monitors that are not checked while the event is in progress.               |
-| **Change Monitor Status to**         | **Resources Affected** | No change                   | The status those monitors show during the event. Asked once a monitor is picked. |
+| **Change Monitor Status to**         | **Resources Affected** | No change                   | The status those monitors show during the event, which their uptime counts. With none, they keep their status and their uptime leaves the time out. Asked once a monitor is picked. |
 | **Other Affected Resources**         | **Resources Affected** | None                        | Hosts, clusters, databases, network sites, services and more.                    |
-| **Show event on these status pages** | **Resources Affected** | None                        | The status pages that show the event and tell their subscribers.                 |
+| **Show event on these status pages** | **Resources Affected** | None                        | The only status pages that can show the event or tell their subscribers.         |
 | **Subscriber Notifications**         | **Resources Affected** | Published right away, all three moments on, no reminders | When the event shows on those pages, and when their subscribers are told. |
 
 Two things fill the form in for you as you go:
 
-- **Linked resources.** When you pick a monitor, the hosts, clusters, services and other resources it is linked to are added under **Other Affected Resources**, and a line under the field names them. Remove any you do not want. Cloud resources are not added: a maintenance event does not hold them.
-- **Suggested status pages.** Under **Show event on these status pages**, the pages that show your monitors are suggested: click a page's name to add it, or **Add all**. Nothing is picked for you. See [Scheduled maintenance events](/docs/status-pages/subscribers#scheduled-maintenance-events).
+- **Linked resources.** When you pick a monitor, the hosts, clusters, services and other resources it is linked to are added under **Other Affected Resources**, and a line under the field names them. Remove any you do not want. Cloud resources are added too: while the event is in progress, their monitors open no incident or alert.
+- **Suggested status pages.** Under **Show event on these status pages**, the pages that show your monitors are suggested: click a page's name to add it, or **Add all**. Nothing is picked for you. See [Maintenance events](/docs/status-pages/subscribers#maintenance-events).
 
 ## Start from a resource or a template
 
-On the **Scheduled Maintenance** tab of a host, a Kubernetes, Proxmox, Ceph or Docker Swarm cluster, a Docker or Podman host, a vCenter, an OpenStack cloud, a storage array, an IoT fleet, a database, a service or a network site, **Create Scheduled Maintenance Event** opens the same form with that resource already picked under **Other Affected Resources**, and the tab lists the events that affect it. An inventory item's tab picks the host, service or Kubernetes cluster the item points at.
+On the **Scheduled Maintenance** tab of a host, a Kubernetes, Proxmox, Ceph or Docker Swarm cluster, a Docker or Podman host, a vCenter, an XCP-ng pool, an OpenStack cloud, a storage array, an IoT fleet, a database, a cloud resource, a service or a network site, **Create Maintenance Event** opens the same form with that resource already picked under **Other Affected Resources**, and the tab lists the events that affect it. An inventory item's tab picks the linked resource the item points at — a service, host, Kubernetes, Proxmox, Ceph or Docker Swarm cluster, Docker or Podman host, vCenter, XCP-ng pool, OpenStack cloud, storage array, database or cloud resource.
 
 **Create from Template**, beside the create button, asks you to **Select Scheduled Maintenance Template**, then opens the form filled in from the template. See [Templates & Recurring Events](/docs/scheduled-maintenance/templates).
 
 ## What happens when you create it
 
-The moment you click **Create Scheduled Maintenance Event**, OneUptime works through these steps, in this order:
+The moment you click **Create Maintenance Event**, OneUptime works through these steps, in this order:
 
 1. **It gets a number and a state.** The number comes from a per-project counter, shown with your prefix (`SM-42`). The event starts in your scheduled state, whatever state a request names.
-2. **Your chat tools hear of it.** The Slack and Microsoft Teams rules under **Workspace** post it to their channels, and a rule can create a channel for the event. Its feed records that it was created.
-3. **Its state timeline starts.** The first row of its **State Timeline** is your scheduled state.
-4. **Owners and labels are added**: the ones you picked, then those of matching owner and label rules.
+2. **Its state timeline starts.** The first row of its **State Timeline** is your scheduled state.
+3. **Owners and labels are added**: the ones you picked, then those of matching owner and label rules.
+4. **Your chat tools hear of it.** The Slack and Microsoft Teams rules under **Workspace** post it to their channels, and a rule can create a channel for the event. Its feed records that it was created. The rules see the owners and labels the event was created with, so a rule that asks who owns an event, or how it is labelled, posts it too. Whatever was said about the event meanwhile, such as the owners just added, follows it in those channels.
 5. **Runbook rules start** the runbooks that match the event.
 6. **Reminders are scheduled**, when a reminder rule matches, for its owners.
 
-Within a minute of its publishing, which is right away unless you picked a **Publish At**, the subscribers of its status pages are told that it is scheduled, unless you turned **When the event is scheduled** off. The **On Create Scheduled Maintenance Event** workflow trigger starts any workflow built on it, and its owners hear of it if they turned that notification on: see [Notification Settings](/docs/notifications/notification-settings).
+Within a minute of its publishing, which is right away unless you picked a **Publish At**, the subscribers of its status pages are told that it is scheduled, unless you turned **When the event is scheduled** off. The **On Create Maintenance Event** workflow trigger starts any workflow built on it, and its owners hear of it if they turned that notification on: see [Notification Settings](/docs/notifications/notification-settings).
 
 ## Publish it later
 
@@ -104,8 +104,9 @@ Plan the work as early as you like, and keep it with your team until your custom
 | Its **Ends At**    | It ends                                                       | Over                 |
 
 - **Until then, subscribers hear nothing.** Reminders before the event, state changes and public notes are not sent to them while the event waits.
-- **Its page says so.** Its header says **Not on status pages yet**, with the time it shows from, and **Publish Now** publishes it at once, after asking. Its **Settings** say the same, and the list of events shows the time under its status pages.
+- **Its page says so.** Its header says **Not on status pages yet**, with the time it shows from, and **Publish Now** publishes it at once, after asking. When none of its status pages shows maintenance events, the header says that instead of the time. Its **Settings** say the same, and the list of events shows the time under its status pages.
 - **Change it, or publish right away.** Move the **Publish At** on the **Status Pages** step of its **Edit**, or pick **Right away**. Turn **Visible on Status Page** off in its **Settings** to keep it off its status pages whatever the time.
+- **What its status pages do.** On the same step, a note under the status pages says when the pages picked will show the event to nobody or tell nobody, and why, and a note under **Reminders before the event** says which reminders are not sent. The **Maintenance Details** card says it under **Shown on Status Pages** when none of them shows maintenance events.
 
 ## Change an event later
 
@@ -113,7 +114,7 @@ Everything on the form can be changed on the event's own pages, except the three
 
 | To change                                   | Go to                                                                          |
 | ------------------------------------------- | ------------------------------------------------------------------------------ |
-| The title, the window or the labels         | **Edit** on the **Maintenance Details** card of its **Overview**, step **Event** |
+| The title, the window or the labels         | **Edit** on the **Maintenance Details** card of its **Overview**, step **Maintenance Details** |
 | The status pages, when it is published, or the reminders | The same **Edit**, step **Status Pages**                           |
 | The monitors, their status or other resources | **Edit** on the **Affected Resources** card                                   |
 | The description                             | **Description** in its side menu                                               |
@@ -124,7 +125,7 @@ Everything on the form can be changed on the event's own pages, except the three
 ## Post notes as the work goes on
 
 - **Public Notes** are updates for your customers: they are shown on the event's status pages, and each one can notify their subscribers with **Notify status page subscribers**.
-- **Private Notes** are for your team only.
+- **Private Notes** can be read only by the people who can see the event.
 
 Write one on the event's **Public Notes** or **Private Notes** page, or from the **Actions** menu of the **Scheduled Maintenance Feed** with **Add Public Note** or **Add Private Note**. The same menu runs a runbook with **Execute Runbook**. A note template fills in text your team writes often: see [Maintenance Rules & Settings](/docs/scheduled-maintenance/settings#note-templates).
 
@@ -155,7 +156,7 @@ curl -X POST https://oneuptime.com/api/scheduled-maintenance \
 | `shouldStatusPageSubscribersBeNotifiedOnEventCreated` | The **When the event is scheduled** switch. The other two moments have their own fields. |
 | `publishOnStatusPageAt`                               | When the event is published on its status pages and its subscribers are told it is scheduled. Left out, right away. |
 
-The same event as code is the `oneuptime_scheduled_maintenance_event` Terraform resource: see [Examples](/docs/terraform/examples#scheduled-maintenance). A workflow creates one with its **Create One Scheduled Maintenance Event** step, and `/oneuptime maintenance` opens the form in Slack: see [Slack](/docs/workspace-connections/slack#creating-incidents-and-maintenance-from-slack).
+The same event as code is the `oneuptime_scheduled_maintenance_event` Terraform resource: see [Examples](/docs/terraform/examples#scheduled-maintenance). A workflow creates one with its **Create One Maintenance Event** step, and `/oneuptime maintenance` opens the form in Slack: see [Slack](/docs/workspace-connections/slack#creating-incidents-and-maintenance-from-slack).
 
 ## Troubleshooting
 
@@ -180,6 +181,6 @@ An event is published so your customers hear of the work before it starts. Pick 
 :::cards
 - [Maintenance States](/docs/scheduled-maintenance/states): What starts and ends an event, and how to move it by hand.
 - [Templates & Recurring Events](/docs/scheduled-maintenance/templates): Save the form's answers for next time.
-- [Subscribers & Announcements](/docs/status-pages/subscribers#scheduled-maintenance-events): Exactly who is told, and when.
+- [Subscribers & Announcements](/docs/status-pages/subscribers#maintenance-events): Exactly who is told, and when.
 - [Maintenance Rules & Settings](/docs/scheduled-maintenance/settings): Add owners, labels and reminders automatically.
 :::

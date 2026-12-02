@@ -1,5 +1,9 @@
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
-import NetworkDeviceService from "../../Services/NetworkDeviceService";
+import NetworkDeviceService, {
+  NetworkDeviceInterfaceCounts,
+  NetworkDevicePollDetails,
+  hasPollDetails,
+} from "../../Services/NetworkDeviceService";
 import NetworkEndpointService from "../../Services/NetworkEndpointService";
 import NetworkDeviceMacLearningUtil from "./NetworkDeviceMacLearningUtil";
 import NetworkInterfaceService, {
@@ -17,12 +21,14 @@ import EndpointAttachmentUtil, {
   EndpointAttachmentResult,
 } from "../../../Utils/Monitor/EndpointAttachmentUtil";
 import SnmpSystemInfo from "../../../Types/Monitor/SnmpMonitor/SnmpSystemInfo";
+import SnmpTrapReceiverUtil from "../../../Types/Probe/SnmpTrapReceiver";
 import SnmpEntityInfo from "../../../Types/Monitor/SnmpMonitor/SnmpEntityInfo";
 import SnmpVendorTemplateUtil, {
   SnmpVendorTemplate,
 } from "../../../Types/Monitor/SnmpMonitor/SnmpVendorTemplate";
 import ObjectID from "../../../Types/ObjectID";
 import OneUptimeDate from "../../../Types/Date";
+import { JSONObject } from "../../../Types/JSON";
 import { NetworkDeviceMonitoringMethodUtil } from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import {
   NetworkDeviceDiscoveredField,
@@ -38,8 +44,14 @@ import ProbeService from "../../Services/ProbeService";
 import IP from "../../../Types/IP/IP";
 import { pickDeviceOwnMac } from "../../../Utils/NetworkDevice/DeviceOwnMacUtil";
 import { isFirstPollSinceRefresh } from "../../../Utils/NetworkDevice/NetworkDeviceRefresh";
+import {
+  isNetworkDeviceManufacturerChangedByWalk,
+  isNetworkDeviceManufacturerInputWrite,
+} from "../../../Utils/NetworkDevice/NetworkDeviceStoredManufacturer";
 import { NetworkDevicePollMode } from "./NetworkDeviceHydrationUtil";
 import { mirrorInventoryRow } from "../Telemetry/InventoryEntityRegistry";
+import { isPostgresLockContentionError } from "../Database/PostgresLockContention";
+import stableStringify from "../../../Utils/StableStringify";
 import logger from "../Logger";
 
 /*
@@ -49,6 +61,49 @@ import logger from "../Logger";
  * one small write per device per hour rather than one per poll.
  */
 export const RESOLVED_ADDRESS_REFRESH_INTERVAL_IN_MS: number = 60 * 60 * 1000;
+
+/*
+ * The columns of a walk's device enrichment that are compared with what the
+ * device already holds before they are written
+ * (NetworkInventoryUtil.withoutUnchangedInventory): its system group, its
+ * last reboot, vendor, model, serial number, firmware and software, and its
+ * LLDP and CDP neighbours - what stays the same from one poll to the next.
+ * The vendor template's OIDs and tables are only ever written into an empty
+ * list. The SNMP table and transceiver snapshots carry readings that change
+ * on every poll, so they are not in the hooked write at all: they ride in
+ * the poll's verdict statement (NetworkDeviceService.writePollVerdict).
+ */
+export const INVENTORY_COMPARED_COLUMNS: Array<keyof NetworkDevice> = [
+  "sysDescr",
+  "sysName",
+  "sysObjectId",
+  "sysLocation",
+  "sysContact",
+  "snmpEngineId",
+  "lastRebootedAt",
+  "vendor",
+  "deviceModel",
+  "serialNumber",
+  "firmwareVersion",
+  "softwareVersion",
+  "lldpNeighbors",
+  "cdpNeighbors",
+];
+
+const INVENTORY_COMPARED_SELECT: Record<string, true> = Object.fromEntries(
+  INVENTORY_COMPARED_COLUMNS.map((column: keyof NetworkDevice) => {
+    return [column, true];
+  }),
+);
+
+/*
+ * How far a newly read last reboot may sit from the stored one and still be
+ * the same reboot. It is counted back from when the poll was received by the
+ * device's uptime, which was read during the walk, so it moves by however
+ * long each walk took - seconds, or a minute for a long one. A real reboot
+ * moves it by the whole time the device had been up.
+ */
+export const LAST_REBOOT_TOLERANCE_IN_MS: number = 5 * 60 * 1000;
 
 /*
  * What the device's probe resolved the DNS name it polls the device at to,
@@ -72,6 +127,64 @@ export interface NetworkDeviceDnsResolution {
  * registered device, credentials or not, and no Monitor is required.
  */
 export default class NetworkInventoryUtil {
+  /*
+   * The walk's device enrichment without what the device already holds:
+   * each INVENTORY_COMPARED_COLUMNS value is dropped when it equals the
+   * stored one - a list or an object by its content whatever order jsonb
+   * keeps its keys in (stableStringify), the last reboot within
+   * LAST_REBOOT_TOLERANCE_IN_MS. Every other column is kept as it is.
+   */
+  public static withoutUnchangedInventory(data: {
+    update: Record<string, unknown>;
+    stored: NetworkDevice;
+  }): Record<string, unknown> {
+    const changed: Record<string, unknown> = {};
+    const stored: Record<string, unknown> = data.stored as unknown as Record<
+      string,
+      unknown
+    >;
+
+    for (const [column, value] of Object.entries(data.update)) {
+      if (
+        INVENTORY_COMPARED_COLUMNS.includes(column as keyof NetworkDevice) &&
+        NetworkInventoryUtil.isSameInventoryValue({
+          column: column,
+          stored: stored[column],
+          value: value,
+        })
+      ) {
+        continue;
+      }
+
+      changed[column] = value;
+    }
+
+    return changed;
+  }
+
+  private static isSameInventoryValue(data: {
+    column: string;
+    stored: unknown;
+    value: unknown;
+  }): boolean {
+    if (data.stored === undefined || data.stored === null) {
+      return data.value === undefined || data.value === null;
+    }
+
+    if (data.column === "lastRebootedAt") {
+      const storedAt: number = new Date(data.stored as Date | string).getTime();
+      const newAt: number = new Date(data.value as Date | string).getTime();
+
+      return (
+        !isNaN(storedAt) &&
+        !isNaN(newAt) &&
+        Math.abs(storedAt - newAt) <= LAST_REBOOT_TOLERANCE_IN_MS
+      );
+    }
+
+    return stableStringify(data.stored) === stableStringify(data.value);
+  }
+
   public static async updateFromWalk(data: {
     projectId: ObjectID;
     deviceId: ObjectID;
@@ -101,12 +214,25 @@ export default class NetworkInventoryUtil {
      */
     transceiverSnapshot?: Array<NetworkDeviceTransceiver> | undefined;
     /*
+     * The rate baseline to keep for the next poll's interface and counter
+     * rates, when this poll replaces it (NetworkDeviceWalkUtil). Undefined
+     * leaves the stored one alone.
+     */
+    lastWalkLog?: JSONObject | undefined;
+    /*
      * The probe that polled, and - for a device polled at a DNS name - the
      * address its ping resolved the name to (issue #5185). Undefined from a
      * probe that predates reporting it.
      */
     probeId?: ObjectID | undefined;
     dnsResolution?: NetworkDeviceDnsResolution | undefined;
+    /*
+     * When OneUptime's ingest API received the poll, before the queue it
+     * waited in (NetworkDeviceWalkUtil passes the same receipt time its
+     * rates use). Undefined, or not a time: the poll is timed when it is
+     * processed, as a job queued before the stamp existed is.
+     */
+    receivedAt?: Date | undefined;
   }): Promise<void> {
     const deviceId: ObjectID = data.deviceId;
 
@@ -147,6 +273,17 @@ export default class NetworkInventoryUtil {
            */
           refreshRequestedAt: true,
           lastPolledAt: true,
+          /*
+           * When the walk last succeeded: a walk after a discovery scan makes
+           * the device's own SNMP identity the newer reading again, which
+           * can change the maker it is listed under (issue #9363).
+           */
+          lastSnmpSeenAt: true,
+          /*
+           * What the walk's device enrichment below would write, so only
+           * what changed is written (withoutUnchangedInventory).
+           */
+          ...INVENTORY_COMPARED_SELECT,
         },
         props: {
           isRoot: true,
@@ -215,7 +352,26 @@ export default class NetworkInventoryUtil {
     const arpEntries: Array<ArpEntry> | undefined = walk?.arpEntries;
     const fdbEntries: Array<FdbEntry> | undefined = walk?.fdbEntries;
 
-    const now: Date = OneUptimeDate.getCurrentDate();
+    /*
+     * Two times, for two questions (OneUptime issue #7389).
+     *
+     * `receivedAt` is when OneUptime's ingest API received the poll, which
+     * is when the device answered (or did not) to within the probe's own
+     * round trip. Everything the poll SAW is stamped with it: when the
+     * device and its interfaces and endpoints were last seen, the readAt of
+     * its own MAC and of its resolved address, and its last reboot. During a
+     * queue backlog a poll can wait many minutes for a worker. Stamped with
+     * the time it was processed instead, a device that stopped answering
+     * read as seen moments ago for as long as its older polls kept draining.
+     *
+     * `processedAt` is when this worker took the poll in. Only lastPolledAt
+     * keeps it (see NetworkDeviceService.writePollVerdict for why).
+     */
+    const processedAt: Date = OneUptimeDate.getCurrentDate();
+    const receivedAt: Date =
+      data.receivedAt && !isNaN(data.receivedAt.getTime())
+        ? data.receivedAt
+        : processedAt;
 
     /*
      * A poll where the probe could not reach the device (no ping answer AND
@@ -225,25 +381,22 @@ export default class NetworkInventoryUtil {
     const isDeviceReachable: boolean = data.isOnline !== false;
 
     try {
-      // --- Device enrichment + cached counts ---
-      const deviceUpdate: Record<string, unknown> = {};
-
       /*
-       * Three columns, three different questions, and the difference
-       * between them is the whole reason a reachable device used to show as
-       * down:
+       * --- The poll's verdict ---
+       * Five columns, and the difference between them is the whole reason
+       * a reachable device used to show as down:
        *
-       *   lastPolledAt - when we last ASKED. Always stamped, success or
-       *                  failure. Without it there is no way to tell a
-       *                  device that did not answer from one nothing got
-       *                  round to polling, which is what made a fleet
-       *                  bigger than one probe's claim rate read as a
-       *                  fleet-wide outage.
+       *   lastPolledAt - when OneUptime last took in a poll of the device.
+       *                  Always stamped, success or failure. Without it
+       *                  there is no way to tell a device that did not
+       *                  answer from one nothing got round to polling,
+       *                  which is what made a fleet bigger than one probe's
+       *                  claim rate read as a fleet-wide outage.
        *   isReachable  - what the answer WAS. This is what the device list,
        *                  the topology graph and the site rollup read.
-       *   lastSeenAt   - when the device last ANSWERED. Only moves on a
-       *                  successful walk, so it stays honest as "last
-       *                  contact" and never paints a dead device green.
+       *   lastSeenAt   - when the device last ANSWERED. Only moves when it
+       *                  answers, so it stays honest as "last contact" and
+       *                  never paints a dead device green.
        *
        * Under ping-first polling the three answer for the DEVICE - "did it
        * answer ping or SNMP" - which is what the status pill shows. The
@@ -261,23 +414,106 @@ export default class NetworkInventoryUtil {
        * stamps its walk verdict as the device verdict, so both columns
        * carry the same value for it - never NULL for a credentialed device.
        *
-       * None of the five is written for a monitor-backed device - see the
-       * guard above the try.
+       * The cached interface counts are health columns too (the device list
+       * and the site overview read interfacesDown). On a ping-only poll they
+       * go NULL rather than staying put: a device whose credentials were
+       * removed would otherwise keep showing the interface counts of its
+       * last walk indefinitely, and the list would read "3 interfaces down"
+       * on a device nothing is walking any more.
+       * A failed walk in snmp mode, by contrast, leaves them alone - the last
+       * good counts are the best estimate until the next good walk, exactly
+       * as the lastWalkLog baseline is kept across failed polls.
+       *
+       * Written first, on their own, by one statement that writes them only
+       * when the device holds no verdict from a poll received after this one
+       * (writePollVerdict). An older poll processed later - a retried job,
+       * or one that waited longer in the queue than the poll after it - used
+       * to put its answer back over the newer one's.
+       *
+       * The poll's details ride in the same statement (OneUptime issue
+       * #7393): the rate baseline, and the SNMP table and transceiver
+       * snapshots. Each was a write of the device row of its own - the
+       * baseline on every walk, the snapshots through the hooked write on
+       * every poll of a device with tables or optics - and now takes the
+       * verdict's guard as well, so an older poll's never land over a newer
+       * one's.
+       *
+       * None of the verdict is written for a monitor-backed device - see the
+       * guard above the try. Its bound monitor owns its health. The poll's
+       * details are inventory, so they are written for it all the same.
        */
-      if (!isMonitorBacked) {
-        deviceUpdate["lastPolledAt"] = now;
-        deviceUpdate["isReachable"] = isDeviceReachable;
+      let isNewestPoll: boolean = true;
 
-        if (isDeviceReachable) {
-          deviceUpdate["lastSeenAt"] = now;
+      const details: NetworkDevicePollDetails = {
+        lastWalkLog: data.lastWalkLog,
+        snmpTableSnapshot: data.snmpTableSnapshot,
+        transceiverSnapshot: data.transceiverSnapshot,
+      };
+
+      if (!isMonitorBacked || hasPollDetails(details)) {
+        let interfaceCounts: NetworkDeviceInterfaceCounts | null | undefined =
+          undefined;
+
+        if (pollMode === "ping") {
+          interfaceCounts = null;
+        } else if (walkedInterfaces.length > 0) {
+          interfaceCounts = {
+            total: walkedInterfaces.length,
+            up: walkedInterfaces.filter((walked: SnmpInterface) => {
+              return walked.isAdministrativelyUp && walked.isOperationallyUp;
+            }).length,
+            down: walkedInterfaces.filter((walked: SnmpInterface) => {
+              return walked.isAdministrativelyUp && !walked.isOperationallyUp;
+            }).length,
+          };
         }
 
-        deviceUpdate["isSnmpReachable"] = walkRan ? walkSucceeded : null;
+        try {
+          isNewestPoll = await NetworkDeviceService.writePollVerdict({
+            projectId: data.projectId,
+            deviceId: deviceId,
+            receivedAt: receivedAt,
+            processedAt: processedAt,
+            verdict: isMonitorBacked
+              ? null
+              : {
+                  isReachable: isDeviceReachable,
+                  isSnmpReachable: walkRan ? walkSucceeded : null,
+                  interfaceCounts: interfaceCounts,
+                },
+            details: details,
+          });
+        } catch (err) {
+          if (!isPostgresLockContentionError(err)) {
+            throw err;
+          }
 
-        if (walkSucceeded) {
-          deviceUpdate["lastSnmpSeenAt"] = now;
+          /*
+           * Another writer held the device past lock_timeout, or a
+           * deadlock. Whether this poll is the newest is then unknown, so
+           * its device details - its baseline and snapshots, which were in
+           * the statement, and its system group below - wait for the next
+           * poll too: its rates are then worked out over the longer window.
+           * Its interfaces and endpoints, below, are other tables, and are
+           * written as usual.
+           */
+          logger.warn(
+            `Network device ${deviceId.toString()}: the result of its poll received at ${OneUptimeDate.toString(receivedAt)} was left for its next poll, because another writer held the device past the lock timeout, or a deadlock (${
+              err instanceof Error ? err.message : String(err)
+            }).`,
+          );
+          isNewestPoll = false;
+        }
+
+        if (!isNewestPoll) {
+          logger.debug(
+            `Network device ${deviceId.toString()}: its poll received at ${OneUptimeDate.toString(receivedAt)} did not write the device's reachability or details. The device holds the result of a poll received later, was deleted meanwhile, or was held by another writer. Its interfaces and endpoints are still written where they are newer.`,
+          );
         }
       }
+
+      // --- Device enrichment ---
+      const deviceUpdate: Record<string, unknown> = {};
 
       if (systemInfo?.sysDescr) {
         deviceUpdate["sysDescr"] = systemInfo.sysDescr.substring(0, 500);
@@ -294,9 +530,31 @@ export default class NetworkInventoryUtil {
       if (systemInfo?.sysContact) {
         deviceUpdate["sysContact"] = systemInfo.sysContact.substring(0, 100);
       }
+
+      /*
+       * The agent's SNMPv3 engine ID: what the device's SNMPv3 traps are
+       * sent as, which tells it apart from devices that send traps from the
+       * same address (#11172). An SNMPv3 poll reads it from its own
+       * discovery, a v1 or v2c poll from the device's own agent, over its
+       * community or by SNMPv3 discovery at its polling address (#11405) -
+       * only ever its own poll, never a trap. Taken at every poll that read
+       * one, so a replaced device's new ID is taken at its next one; a poll
+       * that read none leaves the last one as it was.
+       */
+      const snmpEngineId: string | null =
+        SnmpTrapReceiverUtil.normalizeEngineId(systemInfo?.snmpEngineId);
+
+      if (snmpEngineId) {
+        deviceUpdate["snmpEngineId"] = snmpEngineId;
+      }
+      /*
+       * The uptime was read when the poll was, so it is counted back from
+       * the receipt time: timed from a late worker, every backlog moved the
+       * last reboot forward by the time the poll waited.
+       */
       if (systemInfo?.sysUpTimeSeconds !== undefined) {
         deviceUpdate["lastRebootedAt"] = new Date(
-          now.getTime() - systemInfo.sysUpTimeSeconds * 1000,
+          receivedAt.getTime() - systemInfo.sysUpTimeSeconds * 1000,
         );
       }
 
@@ -417,66 +675,41 @@ export default class NetworkInventoryUtil {
       }
 
       /*
-       * Inventory rather than health, like the neighbour snapshots: written
-       * for a monitor-backed device too. Already capped for storage by the
-       * walk processor.
-       */
-      if (data.snmpTableSnapshot !== undefined) {
-        deviceUpdate["snmpTableSnapshot"] = data.snmpTableSnapshot;
-      }
-
-      /*
-       * Inventory too - which optic sits in which port - so a monitor-backed
-       * device stores it like its tables.
-       */
-      if (data.transceiverSnapshot !== undefined) {
-        deviceUpdate["transceiverSnapshot"] = data.transceiverSnapshot;
-      }
-
-      /*
-       * The cached interface counts are health columns too (the device list
-       * and the site overview read interfacesDown), so a monitor-backed
-       * device keeps them out for the same reason as the poll columns.
+       * What the walk read about the device, through the hooked write: its
+       * hooks re-run the site-assignment rules on sysName and seed the
+       * vendor template's OIDs and tables. Empty on a ping-only poll and on
+       * a failed walk, which then cost no write at all.
        *
-       * On a ping-only poll they go NULL rather than staying put: a device
-       * whose credentials were removed would otherwise keep showing the
-       * interface counts of its last walk indefinitely, and the list would
-       * read "3 interfaces down" on a device nothing is walking any more.
-       * A failed walk in snmp mode, by contrast, leaves them alone - the
-       * last good counts are the best estimate until the next good walk,
-       * exactly as the lastWalkLog baseline is kept across failed polls.
+       * Only what changed. A device's system group, model, serial,
+       * firmware and neighbours are the same poll after poll, and this
+       * wrote all of them back on every one - a full hooked update of the
+       * product's most-written table (a read, the UPDATE, the hooks, a new
+       * row version and the neighbour lists rewritten out of line), one
+       * more writer queueing for the device's row lock beside the claim
+       * and the poll verdict. A walk that read nothing new now writes
+       * nothing here.
+       *
+       * Only from the newest poll. An older one - see isNewestPoll above -
+       * read the device before the poll whose result it already holds, so
+       * its system group and neighbours are older than what is stored, and
+       * would put the topology back to what it was.
+       *
+       * The SNMP table and transceiver snapshots are not here: they change
+       * on every poll, so they made this hooked write - a read of the row,
+       * the UPDATE and the hooks - one of every poll of a device with tables
+       * or optics. They ride in the verdict's statement instead (OneUptime
+       * issue #7393), and what is left here changes when the device does.
        */
-      if (!isMonitorBacked) {
-        if (pollMode === "ping") {
-          deviceUpdate["interfacesTotal"] = null;
-          deviceUpdate["interfacesUp"] = null;
-          deviceUpdate["interfacesDown"] = null;
-        } else if (walkedInterfaces.length > 0) {
-          deviceUpdate["interfacesTotal"] = walkedInterfaces.length;
-          deviceUpdate["interfacesUp"] = walkedInterfaces.filter(
-            (walked: SnmpInterface) => {
-              return walked.isAdministrativelyUp && walked.isOperationallyUp;
-            },
-          ).length;
-          deviceUpdate["interfacesDown"] = walkedInterfaces.filter(
-            (walked: SnmpInterface) => {
-              return walked.isAdministrativelyUp && !walked.isOperationallyUp;
-            },
-          ).length;
-        }
-      }
+      const changedInventory: Record<string, unknown> =
+        NetworkInventoryUtil.withoutUnchangedInventory({
+          update: deviceUpdate,
+          stored: ownedDevice,
+        });
 
-      /*
-       * Always non-empty for a probe-polled device: even a poll that
-       * reached nothing has to record that we tried, or the staleness
-       * backstop cannot tell a failing device from an unpolled one. Only
-       * the monitor-backed case above can leave it empty, and then there
-       * is genuinely nothing to write.
-       */
-      if (Object.keys(deviceUpdate).length > 0) {
+      if (isNewestPoll && Object.keys(changedInventory).length > 0) {
         await NetworkDeviceService.updateOneById({
           id: deviceId,
-          data: deviceUpdate as any,
+          data: changedInventory as any,
           props: {
             isRoot: true,
           },
@@ -484,13 +717,45 @@ export default class NetworkInventoryUtil {
       }
 
       /*
+       * The maker the lists file the device under (issue #9363). A walk
+       * that read a different SNMP identity was written just above, and
+       * that write works the maker out again by itself. One that read the
+       * same can still change it: its verdict moved lastSnmpSeenAt on, and
+       * after a discovery scan read the device, of the two readings the
+       * newer - now the walk's - is the one the maker is read off. Worked
+       * out here from what this poll read the device with, so only such a
+       * walk costs a read; never fatal.
+       */
+      if (
+        isNewestPoll &&
+        !isMonitorBacked &&
+        walkSucceeded &&
+        !isNetworkDeviceManufacturerInputWrite(Object.keys(changedInventory)) &&
+        isNetworkDeviceManufacturerChangedByWalk(ownedDevice, receivedAt)
+      ) {
+        try {
+          await NetworkDeviceService.refreshManufacturer({
+            deviceIds: [deviceId],
+          });
+        } catch (error) {
+          logger.error(
+            `Network device ${deviceId.toString()}: its maker was not worked out again after its walk: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+
+      /*
        * The first poll since someone asked to read the device again
        * (Refresh): its Inventory item is copied now rather than at the
        * mirror's next pass, so the item says what this poll read. Never
-       * fatal: the pass copies it within fifteen minutes regardless.
+       * fatal: the pass copies it within fifteen minutes regardless. Not
+       * an older poll: the newer one has answered the refresh already.
        */
       if (
         !isMonitorBacked &&
+        isNewestPoll &&
         isFirstPollSinceRefresh({
           refreshRequestedAt: ownedDevice.refreshRequestedAt,
           previousLastPolledAt: ownedDevice.lastPolledAt,
@@ -518,16 +783,22 @@ export default class NetworkInventoryUtil {
          * 101 statements for a 50-port switch, because _updateBy SELECTs
          * before every UPDATE — which is a hard wall once an operator raises
          * DEVICE_POLL_FETCH_LIMIT and the fleet actually polls on its
-         * configured interval. Interfaces that exist in inventory but were
-         * NOT in this walk are still left exactly as they were: nothing here
-         * deletes or ages them out.
+         * configured interval. A known interface is written only when it
+         * changed, a reading moved noticeably, or its fifteen-minute refresh
+         * came due (InterfaceInventoryUtil.needsWrite). Interfaces that
+         * exist in inventory but were NOT in this walk are still left
+         * exactly as they were: nothing here deletes or ages them out.
+         *
+         * Written after the poll's verdict on purpose: the verdict moves the
+         * device's lastSnmpSeenAt, which is how a walk processed later but
+         * received earlier knows to leave the rows this one confirmed.
          */
         const upsertResult: InterfaceWalkUpsertResult =
           await NetworkInterfaceService.upsertWalkedInterfaces({
             projectId: data.projectId,
             deviceId: deviceId,
             walkedInterfaces: walkedInterfaces,
-            now: now,
+            now: receivedAt,
           });
 
         const unmonitoredIndexes: Set<number> = new Set(
@@ -584,18 +855,31 @@ export default class NetworkInventoryUtil {
             }),
           });
 
+        /*
+         * Its own try/catch, so that a failure here does not also stop the
+         * ARP table's MAC learning below (OneUptime issue #7388). Another
+         * writer's row lock is no failure: the service leaves those rows
+         * for the next walk and writes the rest.
+         */
         if (
           endpointResult.attachments.length > 0 ||
           endpointResult.ipBindings.length > 0
         ) {
-          await NetworkEndpointService.upsertDiscoveredEndpoints({
-            projectId: data.projectId,
-            deviceId: deviceId,
-            deviceSiteId: ownedDevice.siteId,
-            attachments: endpointResult.attachments,
-            ipBindings: endpointResult.ipBindings,
-            now: now,
-          });
+          try {
+            await NetworkEndpointService.upsertDiscoveredEndpoints({
+              projectId: data.projectId,
+              deviceId: deviceId,
+              deviceSiteId: ownedDevice.siteId,
+              attachments: endpointResult.attachments,
+              ipBindings: endpointResult.ipBindings,
+              now: receivedAt,
+            });
+          } catch (err) {
+            logger.error(
+              `Failed to update the endpoint inventory from the walk of network device ${deviceId.toString()}:`,
+            );
+            logger.error(err);
+          }
         }
 
         /*
@@ -605,8 +889,8 @@ export default class NetworkInventoryUtil {
          * that the switches' forwarding tables can put on a port, but only
          * once something has said which MAC is theirs. Stamped on the
          * device, once, while its MAC column is empty. Its own try/catch:
-         * the endpoint inventory above is already written, and a failure
-         * here must not read as one there.
+         * a failure here must not read as one of the endpoint inventory
+         * above, which has its own.
          */
         if (endpointResult.ipBindings.length > 0) {
           try {
@@ -616,6 +900,8 @@ export default class NetworkInventoryUtil {
               observingDeviceName: ownedDevice.name,
               observingSiteId: ownedDevice.siteId,
               ipBindings: endpointResult.ipBindings,
+              // The table was read when the poll was received.
+              now: receivedAt,
             });
           } catch (err) {
             logger.error(
@@ -639,7 +925,7 @@ export default class NetworkInventoryUtil {
         device: ownedDevice,
         probeId: data.probeId,
         dnsResolution: data.dnsResolution,
-        now: now,
+        now: receivedAt,
       });
     } catch (err) {
       logger.error(
@@ -654,7 +940,7 @@ export default class NetworkInventoryUtil {
         device: ownedDevice,
         probeId: data.probeId,
         interfaces: walkedInterfaces,
-        now: now,
+        now: receivedAt,
       });
     } catch (err) {
       logger.error(
@@ -703,6 +989,16 @@ export default class NetworkInventoryUtil {
       return false;
     }
 
+    /*
+     * A reading taken after this poll's stands: an older poll processed
+     * later (OneUptime issue #7389) does not put its MAC back over it.
+     */
+    const recordedAt: number | undefined = getDiscoveredTime(recorded);
+
+    if (recordedAt !== undefined && recordedAt > data.now.getTime()) {
+      return false;
+    }
+
     const entry: NetworkDeviceDiscoveredValue | undefined =
       buildDiscoveredValue({
         field: NetworkDeviceDiscoveredField.OwnMacAddress,
@@ -718,7 +1014,12 @@ export default class NetworkInventoryUtil {
       return false;
     }
 
-    await NetworkDeviceService.mergeDiscoveredDetails({
+    /*
+     * Never waits for the device (skipLockedDevices): held by another
+     * writer, it is left as it is, and the next poll - reading the same MAC
+     * against the same old record - writes it then.
+     */
+    const written: number = await NetworkDeviceService.mergeDiscoveredDetails({
       projectId: data.projectId,
       patches: [
         {
@@ -726,9 +1027,10 @@ export default class NetworkInventoryUtil {
           set: { [NetworkDeviceDiscoveredField.OwnMacAddress]: entry },
         },
       ],
+      skipLockedDevices: true,
     });
 
-    return true;
+    return written > 0;
   }
 
   /*
@@ -783,6 +1085,14 @@ export default class NetworkInventoryUtil {
       ];
     const recordedAt: number | undefined = getDiscoveredTime(recorded);
 
+    /*
+     * A reading taken after this poll's stands: an older poll processed
+     * later (OneUptime issue #7389) does not put its address back over it.
+     */
+    if (recordedAt !== undefined && recordedAt > data.now.getTime()) {
+      return false;
+    }
+
     if (
       recorded &&
       recorded.value === address &&
@@ -828,7 +1138,12 @@ export default class NetworkInventoryUtil {
       return false;
     }
 
-    await NetworkDeviceService.mergeDiscoveredDetails({
+    /*
+     * Never waits for the device (skipLockedDevices): held by another
+     * writer, it is left as it is, and the next poll - finding the same
+     * stale record - writes it then.
+     */
+    const written: number = await NetworkDeviceService.mergeDiscoveredDetails({
       projectId: data.projectId,
       patches: [
         {
@@ -836,8 +1151,9 @@ export default class NetworkInventoryUtil {
           set: { [NetworkDeviceDiscoveredField.IpAddress]: entry },
         },
       ],
+      skipLockedDevices: true,
     });
 
-    return true;
+    return written > 0;
   }
 }

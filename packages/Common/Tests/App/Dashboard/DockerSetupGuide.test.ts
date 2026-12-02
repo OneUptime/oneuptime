@@ -31,6 +31,7 @@ import {
   getSetupGuideCodeBlocks,
   getSetupGuideMarkdown,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
+import { getSetupGuideTableVariables } from "../../Helpers/SetupGuideVariableTable";
 
 /*
  * The Docker agent guide asks how the agent is run — one `docker run`
@@ -295,7 +296,7 @@ describe.each(METHODS)("the %s guide", (method: DockerInstallMethod) => {
       return line.includes("ONEUPTIME_URL=");
     });
     const keyLines: Array<string> = lines.filter((line: string): boolean => {
-      return line.includes("ONEUPTIME_SERVICE_TOKEN=");
+      return line.includes("ONEUPTIME_INGESTION_KEY=");
     });
     expect(urlLines.length).toBeGreaterThan(0);
     expect(keyLines.length).toBeGreaterThan(0);
@@ -306,7 +307,7 @@ describe.each(METHODS)("the %s guide", (method: DockerInstallMethod) => {
     }
     for (const line of keyLines) {
       expect(line).toMatch(
-        new RegExp(`ONEUPTIME_SERVICE_TOKEN="?${escapeRegExp(KEY)}"?( \\\\)?$`),
+        new RegExp(`ONEUPTIME_INGESTION_KEY="?${escapeRegExp(KEY)}"?( \\\\)?$`),
       );
     }
     expect(markdown).not.toContain(SETUP_GUIDE_API_KEY_PLACEHOLDER);
@@ -323,7 +324,7 @@ describe.each(METHODS)("the %s guide", (method: DockerInstallMethod) => {
         }),
       );
       expect(install).toContain(`-e ONEUPTIME_URL="${URL}"`);
-      expect(install).toContain(`-e ONEUPTIME_SERVICE_TOKEN="${KEY}"`);
+      expect(install).toContain(`-e ONEUPTIME_INGESTION_KEY="${KEY}"`);
     } else {
       expect(install).toContain(
         getDockerComposeFile({
@@ -333,7 +334,7 @@ describe.each(METHODS)("the %s guide", (method: DockerInstallMethod) => {
         }),
       );
       expect(install).toContain(`- ONEUPTIME_URL=${URL}`);
-      expect(install).toContain(`- ONEUPTIME_SERVICE_TOKEN=${KEY}`);
+      expect(install).toContain(`- ONEUPTIME_INGESTION_KEY=${KEY}`);
       expect(guide.steps[1]!.markdown).toContain("docker compose up -d");
     }
   });
@@ -840,7 +841,7 @@ describe("the guide matches agents/DockerAgent", () => {
     }
     expect(service["environment"]).toEqual([
       `ONEUPTIME_URL=${URL}`,
-      `ONEUPTIME_SERVICE_TOKEN=${KEY}`,
+      `ONEUPTIME_INGESTION_KEY=${KEY}`,
       `DOCKER_HOST_NAME=${DOCKER_EXAMPLE_HOST_NAME}`,
     ]);
   });
@@ -850,11 +851,7 @@ describe("the guide matches agents/DockerAgent", () => {
       guideFor("docker-cli").advanced,
       "Environment variables",
     ).markdown;
-    const names: Array<string> = Array.from(
-      table.matchAll(/^\| `([A-Z_]+)` \|/gm),
-    ).map((match: RegExpMatchArray): string => {
-      return match[1]!;
-    });
+    const names: Array<string> = getSetupGuideTableVariables(table);
     expect(names).toEqual(envNamesOf(repoCollector));
   });
 

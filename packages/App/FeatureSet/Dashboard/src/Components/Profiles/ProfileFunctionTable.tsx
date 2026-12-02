@@ -1,4 +1,6 @@
+import { getShortProfileFunctionName } from "Common/Utils/Profiles/ProfileFunctionNames";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -13,7 +15,7 @@ import {
   formatProfileShare,
   formatProfileValue,
 } from "Common/Utils/Profiles/ProfileTypes";
-import ProfileUtil, { ModuleCategory } from "../../Utils/ProfileUtil";
+import ProfileUtil from "../../Utils/ProfileUtil";
 import {
   PROFILE_FUNCTION_ROWS,
   PROFILE_FUNCTION_ROWS_ALL,
@@ -42,6 +44,7 @@ import {
   TOTAL_EXPLAINED,
 } from "./ProfileCopy";
 import { ProfileSourceLink } from "./ProfilesApi";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * THE FUNCTIONS, RANKED, IN PLAIN WORDS.
@@ -99,14 +102,6 @@ export function findSourceLink(
     })
   );
 }
-
-const ORIGIN_TO_MODULE: Record<ProfileFrameOrigin, ModuleCategory> = {
-  [ProfileFrameOrigin.Own]: "own",
-  [ProfileFrameOrigin.Dependency]: "vendor",
-  [ProfileFrameOrigin.Runtime]: "runtime",
-  [ProfileFrameOrigin.Native]: "native",
-  [ProfileFrameOrigin.Unknown]: "unknown",
-};
 
 interface FrameRow {
   functionName: string;
@@ -252,7 +247,11 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
     row: FrameRow,
   ): ReactElement => {
     const style: { bg: string } = ProfileUtil.getModuleFrameStyle(
-      ORIGIN_TO_MODULE[getProfileOrigin(row)],
+      ProfileUtil.getModuleCategory(
+        row.fileName,
+        row.functionName,
+        row.frameType,
+      ),
       0.8,
     );
     const isHighlighted: boolean =
@@ -278,7 +277,8 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
             props.onOpenFunction(row);
           }}
         >
-          {row.functionName || translator.translateText("(anonymous)")}
+          {getShortProfileFunctionName(row.functionName) ||
+            translator.translateText("(anonymous)")}
         </button>
         <button
           type="button"
@@ -414,11 +414,9 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
             const isHeavier: boolean = points > 0;
             const beforeAfter: ReactElement = (
               <>
-                {formatProfileShare(before)}{" "}
-                <span className="text-gray-400" aria-hidden="true">
-                  →
-                </span>{" "}
-                {formatProfileShare(after)}
+                <bdi>{formatProfileShare(before)}</bdi>{" "}
+                <DirectionArrow className="text-gray-400" isDecorative={true} />{" "}
+                <bdi>{formatProfileShare(after)}</bdi>
               </>
             );
             const pointsText: string =
@@ -435,7 +433,7 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
                 className="flex items-start gap-3 px-5 py-3 md:px-6"
                 data-testid="profiles-function-row"
               >
-                <span className="mt-0.5 w-6 flex-none text-right font-mono text-xs text-gray-400">
+                <span className="mt-0.5 w-6 flex-none text-right font-mono text-xs text-gray-500">
                   {index + 1}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -548,7 +546,7 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
               className="flex items-start gap-3 px-5 py-3 md:px-6"
               data-testid="profiles-function-row"
             >
-              <span className="mt-0.5 w-6 flex-none text-right font-mono text-xs text-gray-400">
+              <span className="mt-0.5 w-6 flex-none text-right font-mono text-xs text-gray-500">
                 {index + 1}
               </span>
               <div className="min-w-0 flex-1">
@@ -622,7 +620,7 @@ const ProfileFunctionTable: FunctionComponent<ComponentProps> = (
                             {position === 0 ? (
                               <>
                                 {" "}
-                                ·{" "}
+                                <InlineSeparator markOnly />{" "}
                                 {formatProfileValue(
                                   isTotalView ? row.totalValue : row.selfValue,
                                   props.unit,

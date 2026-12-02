@@ -38,27 +38,14 @@ export const RESOURCE_AI_ACCESS_ADMIN_PERMISSIONS: Array<Permission> = [
 
 /*
  * How each resource type is named inside a sentence ("on this Docker host",
- * "on this database server"). AI_RESOURCE_TYPE_INFO's displayName starts
- * every name with a capital, which reads wrong mid-sentence for the two
- * types whose name is a common noun.
+ * "on this database server"): AI_RESOURCE_TYPE_INFO's sentenceName. Its
+ * displayName is a label, whose capital reads wrong mid-sentence for the
+ * two types whose name is a common noun. The AI Investigation card and the
+ * server's lines both name a kind by this word (#8133), and the Dashboard
+ * words each one in every language.
  */
-const RESOURCE_SENTENCE_NAMES: Readonly<Record<AiResourceType, string>> = {
-  [AiResourceType.DockerHost]: "Docker host",
-  [AiResourceType.PodmanHost]: "Podman host",
-  [AiResourceType.DockerSwarmCluster]: "Docker Swarm cluster",
-  [AiResourceType.ProxmoxCluster]: "Proxmox cluster",
-  [AiResourceType.VMwareVCenter]: "VMware vCenter",
-  [AiResourceType.CephCluster]: "Ceph cluster",
-  [AiResourceType.DatabaseServer]: "database server",
-  [AiResourceType.Host]: "host",
-  [AiResourceType.AwsAccount]: "AWS account",
-  [AiResourceType.AzureSubscription]: "Azure subscription",
-  [AiResourceType.GoogleCloudProject]: "Google Cloud project",
-  [AiResourceType.OpenStackCloud]: "OpenStack cloud",
-};
-
 export function getResourceSentenceName(resourceType: AiResourceType): string {
-  return RESOURCE_SENTENCE_NAMES[resourceType] || "resource";
+  return AI_RESOURCE_TYPE_INFO[resourceType]?.sentenceName || "resource";
 }
 
 // The name of the resource type's AI agent, for sentences ("the Docker AI agent").
@@ -107,6 +94,8 @@ export const RESOURCE_AI_ALLOWLIST_EXAMPLES: Readonly<
     "cloud reboot-instance //compute.googleapis.com/projects/my-project/zones/us-central1-a/instances/web-1",
   [AiResourceType.OpenStackCloud]:
     "openstack server reboot --hard 358ee736-ba74-40ba-a354-7ead413c5df6",
+  [AiResourceType.XcpNgPool]:
+    "xo-cli rest post vms/613f541c-4bed-fc77-7ca8-2db6b68f079c/actions/clean_reboot",
 };
 
 /*
@@ -138,6 +127,29 @@ export function getResourceAiAgentResetEditRefusal(
   return `You need permission to edit this ${getResourceSentenceName(
     resourceType,
   )} to reset its ${getResourceAgentName(resourceType)}.`;
+}
+
+/*
+ * Making a key for a cloud account's Cloud AI agent sets that agent up: it
+ * takes what resetting it takes - one of RESOURCE_AI_ACCESS_ADMIN_PERMISSIONS
+ * and an edit of the account itself.
+ */
+export function getCloudAiAgentKeyRefusal(
+  resourceType: AiResourceType,
+): string {
+  return `You need one of these permissions to set up this ${getResourceSentenceName(
+    resourceType,
+  )}'s ${getResourceAgentName(resourceType)}: ${PermissionHelper.getPermissionTitles(
+    RESOURCE_AI_ACCESS_ADMIN_PERMISSIONS,
+  ).join(", ")}.`;
+}
+
+export function getCloudAiAgentKeyEditRefusal(
+  resourceType: AiResourceType,
+): string {
+  return `You need permission to edit this ${getResourceSentenceName(
+    resourceType,
+  )} to set up its ${getResourceAgentName(resourceType)}.`;
 }
 
 // The refusal for a caller who may not reset the resource's AI agent.

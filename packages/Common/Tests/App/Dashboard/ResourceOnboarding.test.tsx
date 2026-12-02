@@ -38,6 +38,9 @@ import { MemoryRouter } from "react-router-dom";
  * that one's first data. A vCenter connected through a probe opens on its
  * page instead.
  *
+ * A telemetry guide's last step watches the key its snippets carry too: its
+ * first data finishes the step for telemetry that names no service.
+ *
  * Only the data boundary (ModelAPI) is replaced, by a project kept here.
  */
 
@@ -56,8 +59,10 @@ import AddResourceGuide, {
 import AddResourceModal from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOnboarding/AddResourceModal";
 import {
   RESOURCE_ADDED,
+  RESOURCE_CONNECTION_ALREADY_RECEIVING,
   RESOURCE_CONNECTION_POLL_INTERVAL_MS,
   RESOURCE_NAME_FIELD_HINT,
+  canOnlySpotNewService,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOnboarding/ResourceOnboarding";
 import KUBERNETES_CLUSTER_ONBOARDING from "../../../../App/FeatureSet/Dashboard/src/Components/Kubernetes/KubernetesClusterOnboarding";
 import SERVERLESS_FUNCTION_ONBOARDING from "../../../../App/FeatureSet/Dashboard/src/Components/Serverless/ServerlessFunctionOnboarding";
@@ -68,10 +73,12 @@ import MessageQueueAddedModal from "../../../../App/FeatureSet/Dashboard/src/Pag
 import RumApplicationAddedModal from "../../../../App/FeatureSet/Dashboard/src/Components/Rum/RumApplicationAddedModal";
 import ServiceAddedModal from "../../../../App/FeatureSet/Dashboard/src/Components/Service/ServiceAddedModal";
 import { SERVICE_NAME_HELP } from "../../../../App/FeatureSet/Dashboard/src/Components/Service/ServiceListCopy";
-import {
+import TelemetryDocumentation, {
   canCarryServiceName,
   withServiceName,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/Documentation";
+import ResourceConnectionWatch from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOnboarding/ResourceConnectionWatch";
+import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseServer from "../../../Models/DatabaseModels/DatabaseServer";
 import DatabaseServerEndpoint from "../../../Models/DatabaseModels/DatabaseServerEndpoint";
@@ -79,11 +86,14 @@ import DockerHost from "../../../Models/DatabaseModels/DockerHost";
 import IoTFleet from "../../../Models/DatabaseModels/IoTFleet";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import MessageQueue from "../../../Models/DatabaseModels/MessageQueue";
+import ProjectMilestone from "../../../Models/DatabaseModels/ProjectMilestone";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Service from "../../../Models/DatabaseModels/Service";
 import ServerlessFunction from "../../../Models/DatabaseModels/ServerlessFunction";
 import TelemetryIngestionKey from "../../../Models/DatabaseModels/TelemetryIngestionKey";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
+import Includes from "../../../Types/BaseDatabase/Includes";
+import ActivationMilestone from "../../../Types/Analytics/ActivationMilestone";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
 import Search from "../../../Types/BaseDatabase/Search";
@@ -176,6 +186,19 @@ function matches(row: Row, query: Record<string, unknown>): boolean {
 
     if (wanted instanceof GreaterThanOrEqual) {
       if (!(asTime(value) >= asTime(wanted.value))) {
+        return false;
+      }
+      continue;
+    }
+
+    if (wanted instanceof Includes) {
+      if (
+        !wanted.values
+          .map((item: unknown): string => {
+            return String(item);
+          })
+          .includes(String(value))
+      ) {
         return false;
       }
       continue;
@@ -350,7 +373,9 @@ describe("the Add guide's name", () => {
     expect(nameInput().value).toBe("my-cluster");
     expect(screen.getByText(RESOURCE_NAME_FIELD_HINT)).toBeInTheDocument();
     expect(pageText()).toContain('--set clusterName="my-cluster"');
-    expect(pageText()).toContain(`--set oneuptime.apiKey="${SERVER_KEY}"`);
+    expect(pageText()).toContain(
+      `--set oneuptime.ingestionKey="${SERVER_KEY}"`,
+    );
     // Known, so the guide says to keep it - not to replace an example.
     expect(pageText()).toContain(
       "keep `clusterName` exactly as it is, or the data registers as a new cluster",
@@ -1201,6 +1226,772 @@ describe("the guide that opens once Create Service has saved a service", () => {
     expect(screen.getByText(SERVICE_NAME_HELP)).toBeInTheDocument();
     expect(pageText()).not.toContain("Every snippet below already carries");
     expect(pageText()).toContain("serviceName: 'my-service'");
+  });
+});
+
+/*
+ * Telemetry that names no service registers none (#7754): FluentBit's logs
+ * as the guide configures them, OTLP without service.name (Fluentd's go to
+ * the server's own "Fluentd" service).
+ * So a telemetry guide's last step watches the key its snippets carry too,
+ * and the key's first data finishes it, with a link to the explorer. A key
+ * that was sending already cannot say whether the new shipper sent
+ * anything - ingest's stamp moves on its own - so that step waits for a
+ * service.
+ */
+describe("a telemetry guide's last step, for data that names no service", () => {
+  const PRODUCTION_KEY_ID: string = "40000000-0000-4000-8000-000000000001";
+  const STAGING_KEY_ID: string = "40000000-0000-4000-8000-000000000002";
+
+  function keyRow(id: string): Row {
+    return rowsOf(TelemetryIngestionKey).find((row: Row): boolean => {
+      return String(row["_id"]) === id;
+    })!;
+  }
+
+  // Ingest admitting a batch sent with the key stamps it (markUsed).
+  function sendWithKey(id: string): void {
+    keyRow(id)["lastUsedAt"] = new Date();
+  }
+
+  function keyChecks(): number {
+    return reads.filter(
+      (read: { table: string; query: Record<string, unknown> }): boolean => {
+        return (
+          read.table === "TelemetryIngestionKey" &&
+          read.query["_id"] !== undefined
+        );
+      },
+    ).length;
+  }
+
+  function serviceChecks(): number {
+    return reads.filter(
+      (read: { table: string; query: Record<string, unknown> }): boolean => {
+        return read.table === "Service";
+      },
+    ).length;
+  }
+
+  // Logs > Setup Guide, FluentBit picked: its file carries the picked key.
+  async function openLogsGuideForFluentBit(): Promise<HTMLElement> {
+    await show(<TelemetryDocumentation telemetryType="logs" />);
+    await act(async () => {
+      fireEvent.click(screen.getByText("FluentBit", { selector: "div" }));
+    });
+    await settle();
+
+    expect(pageText()).toContain("# fluent-bit.conf");
+    expect(pageText()).toContain(`x-oneuptime-token ${SERVER_KEY}`);
+
+    return screen.getByTestId("telemetry-documentation-first-data");
+  }
+
+  test("the Logs Setup Guide: FluentBit's first logs finish it, though they name no service, with a link to the explorer", async () => {
+    const step: HTMLElement = await openLogsGuideForFluentBit();
+
+    expect(
+      within(step).getByTestId("resource-connection-waiting"),
+    ).toHaveTextContent(
+      "Waiting for the first data. This step updates by itself.",
+    );
+
+    // FluentBit's first batch: the key is stamped, and no service registers.
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const done: HTMLElement = within(step).getByTestId(
+      "resource-connection-data-arrived",
+    );
+
+    expect(done).toHaveTextContent(
+      "The first data arrived with the key Production. It shows up within a minute or two.",
+    );
+    expect(
+      within(done).getByRole("link", { name: "View logs" }),
+    ).toHaveAttribute("href", `/dashboard/${PROJECT_ID.toString()}/logs`);
+    expect(rowsOf(Service)).toHaveLength(0);
+  });
+
+  test("a key that was sending already: its stamp moving on is not the new shipper's data, and a new service still finishes it", async () => {
+    // Stamped before the guide opened: something already sends with it.
+    keyRow(PRODUCTION_KEY_ID)["lastUsedAt"] = new Date();
+    await openLogsGuideForFluentBit();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    // Stamped again, for whatever sends with it.
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-waiting"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("resource-connection-data-arrived")).toBeNull();
+
+    arrive({
+      modelType: Service,
+      id: 20,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-connected"),
+    ).toHaveTextContent(
+      "checkout-api is connected. Its data arrives within a minute or two.",
+    );
+  });
+
+  test("a service that registers after the key's first data takes over, with its own link", async () => {
+    await openLogsGuideForFluentBit();
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-data-arrived"),
+    ).toBeInTheDocument();
+
+    // OTLP that names its service: the service registers a moment later.
+    arrive({
+      modelType: Service,
+      id: 21,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const done: HTMLElement = screen.getByTestId(
+      "resource-connection-connected",
+    );
+
+    expect(done).toHaveTextContent(
+      "checkout-api is connected. Its data arrives within a minute or two.",
+    );
+    expect(
+      within(done).getByRole("link", { name: "View logs" }),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/service/${idOf(21)}/logs`,
+    );
+    expect(screen.queryByTestId("resource-connection-data-arrived")).toBeNull();
+  });
+
+  test("stops asking about the key once its first data is in, and about services once one connects", async () => {
+    await openLogsGuideForFluentBit();
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const keyChecksThen: number = keyChecks();
+    const serviceChecksThen: number = serviceChecks();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 3);
+
+    expect(keyChecks()).toBe(keyChecksThen);
+    expect(serviceChecks()).toBe(serviceChecksThen + 3);
+
+    arrive({
+      modelType: Service,
+      id: 22,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const readsThen: number = reads.length;
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 3);
+
+    expect(reads.length).toBe(readsThen);
+  });
+
+  /*
+   * The reader can pick another key while the step waits. Each key's first
+   * look is its own: one that was sending already is not its first data,
+   * and going back to one keeps what it had sent when first looked at.
+   */
+  test("each key's first look is its own", async () => {
+    rowsOf(TelemetryIngestionKey).push({
+      _id: STAGING_KEY_ID,
+      name: "Staging",
+      secretKey: "acme-staging-key-0123456789",
+      keyType: TelemetryIngestionKeyType.Server,
+      lastUsedAt: new Date(),
+    });
+
+    const watch: (keyId: string) => ReactElement = (
+      keyId: string,
+    ): ReactElement => {
+      return (
+        <MemoryRouter>
+          <ResourceConnectionWatch
+            modelType={Service}
+            viewPage={PageMap.SERVICE_VIEW_LOGS}
+            viewText="View logs"
+            dataPage={PageMap.LOGS}
+            ingestionKey={Object.assign(
+              new TelemetryIngestionKey(),
+              keyRow(keyId),
+            )}
+          />
+        </MemoryRouter>
+      );
+    };
+
+    let rerender: (element: ReactElement) => void = (): void => {
+      return undefined;
+    };
+    await act(async () => {
+      rerender = render(watch(PRODUCTION_KEY_ID)).rerender;
+    });
+    await settle();
+
+    // Staging is picked: something already sends with it.
+    await act(async () => {
+      rerender(watch(STAGING_KEY_ID));
+    });
+    await settle();
+    sendWithKey(STAGING_KEY_ID);
+    // Meanwhile the shipper set up with Production sends its first data.
+    sendWithKey(PRODUCTION_KEY_ID);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-waiting"),
+    ).toBeInTheDocument();
+
+    // Back to Production: it had sent nothing when the step first looked.
+    await act(async () => {
+      rerender(watch(PRODUCTION_KEY_ID));
+    });
+    await settle();
+
+    expect(
+      screen.getByTestId("resource-connection-data-arrived"),
+    ).toHaveTextContent("The first data arrived with the key Production.");
+  });
+});
+
+/*
+ * #7888: a key something already sends with - traces, say - has a stamp
+ * that moves whatever a new shipper does, so its first data cannot finish
+ * the step. The project's first data of the guide's signal can: its mark,
+ * kept by the server once the data is stored, whichever key sent it and
+ * whether or not it names a service.
+ */
+describe("a telemetry guide's last step, for the project's first data of its signal", () => {
+  const PRODUCTION_KEY_ID: string = "40000000-0000-4000-8000-000000000001";
+
+  // The server keeps the project's first data of a kind once it is stored.
+  function keep(milestone: ActivationMilestone): void {
+    rowsOf(ProjectMilestone).push({
+      _id: `50000000-0000-4000-8000-${String(rowsOf(ProjectMilestone).length + 1).padStart(12, "0")}`,
+      milestone: milestone,
+      reachedAt: new Date(),
+    });
+  }
+
+  function markChecks(): Array<Record<string, unknown>> {
+    return reads
+      .filter(
+        (read: { table: string; query: Record<string, unknown> }): boolean => {
+          return read.table === "ProjectMilestone";
+        },
+      )
+      .map(
+        (read: {
+          table: string;
+          query: Record<string, unknown>;
+        }): Record<string, unknown> => {
+          return read.query;
+        },
+      );
+  }
+
+  // Logs > Setup Guide, with a key that already sends something.
+  async function openLogsGuide(): Promise<HTMLElement> {
+    rowsOf(TelemetryIngestionKey).find((row: Row): boolean => {
+      return String(row["_id"]) === PRODUCTION_KEY_ID;
+    })!["lastUsedAt"] = new Date();
+
+    await show(<TelemetryDocumentation telemetryType="logs" />);
+
+    return screen.getByTestId("telemetry-documentation-first-data");
+  }
+
+  test("a key that already sends: the project's first logs finish it, though no service registered, with the explorer's link", async () => {
+    const step: HTMLElement = await openLogsGuide();
+    // The first look notes the marks the project has: none of its logs.
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    keep(ActivationMilestone.FirstLogsReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const done: HTMLElement = within(step).getByTestId(
+      "resource-connection-data-arrived",
+    );
+
+    expect(done).toHaveTextContent("The first data arrived.");
+    expect(done).not.toHaveTextContent("with the key");
+    expect(
+      within(done).getByRole("link", { name: "View logs" }),
+    ).toHaveAttribute("href", `/dashboard/${PROJECT_ID.toString()}/logs`);
+    expect(rowsOf(Service)).toHaveLength(0);
+
+    // It asked for the logs guide's own mark, and no other.
+    for (const query of markChecks()) {
+      expect(query["milestone"]).toBeInstanceOf(Includes);
+      expect((query["milestone"] as Includes).values).toEqual([
+        ActivationMilestone.FirstLogsReceived,
+      ]);
+    }
+  });
+
+  test("first logs the project had before the step looked finish nothing", async () => {
+    keep(ActivationMilestone.FirstLogsReceived);
+    await openLogsGuide();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 3);
+
+    expect(
+      screen.getByTestId("resource-connection-waiting"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("resource-connection-data-arrived")).toBeNull();
+  });
+
+  /*
+   * #9456: the project has its logs, the key sends already, and a second
+   * shipper's logs name no service - FluentBit for another host. Neither the
+   * mark nor the key's first data is still to come, so nothing can tell its
+   * lines from the ones before them, and the step said "Waiting for the
+   * first data" for good while they were in the explorer. It says what it
+   * can still see, and links to where the rest shows.
+   */
+  describe("in a project that receives the guide's data already, on a key that sends already", () => {
+    test("says only a new service finishes it, and links to the explorer, where data that names none shows", async () => {
+      keep(ActivationMilestone.FirstLogsReceived);
+      const step: HTMLElement = await openLogsGuide();
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      const waiting: HTMLElement = within(step).getByTestId(
+        "resource-connection-waiting",
+      );
+
+      expect(
+        within(waiting).getByTestId("resource-connection-already-receiving"),
+      ).toHaveTextContent(RESOURCE_CONNECTION_ALREADY_RECEIVING);
+      expect(waiting).not.toHaveTextContent("Waiting for the first data");
+      expect(
+        within(waiting).getByRole("link", { name: "View logs" }),
+      ).toHaveAttribute("href", `/dashboard/${PROJECT_ID.toString()}/logs`);
+      // Still a step that waits: it updates by itself when a service reports.
+      expect(waiting).toHaveAttribute("role", "status");
+    });
+
+    test("a second shipper's lines finish nothing, and a new service still does, with its own link", async () => {
+      keep(ActivationMilestone.FirstLogsReceived);
+      await openLogsGuide();
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      // FluentBit's lines: the key is stamped again, and no service registers.
+      rowsOf(TelemetryIngestionKey).find((row: Row): boolean => {
+        return String(row["_id"]) === PRODUCTION_KEY_ID;
+      })!["lastUsedAt"] = new Date(Date.now() + 60000);
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+      expect(
+        screen.getByTestId("resource-connection-already-receiving"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("resource-connection-data-arrived"),
+      ).toBeNull();
+
+      arrive({
+        modelType: Service,
+        id: 21,
+        name: "billing-worker",
+        nameField: "name",
+      });
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-connected"),
+      ).toHaveTextContent(
+        "billing-worker is connected. Its data arrives within a minute or two.",
+      );
+      expect(
+        screen.queryByTestId("resource-connection-already-receiving"),
+      ).toBeNull();
+    });
+
+    test("a key that has sent nothing yet: its first data is still to come, so the step waits for it", async () => {
+      keep(ActivationMilestone.FirstLogsReceived);
+      await show(<TelemetryDocumentation telemetryType="logs" />);
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-waiting"),
+      ).toHaveTextContent(
+        "Waiting for the first data. This step updates by itself.",
+      );
+      expect(
+        screen.queryByTestId("resource-connection-already-receiving"),
+      ).toBeNull();
+
+      rowsOf(TelemetryIngestionKey).find((row: Row): boolean => {
+        return String(row["_id"]) === PRODUCTION_KEY_ID;
+      })!["lastUsedAt"] = new Date();
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-data-arrived"),
+      ).toHaveTextContent(
+        "The first data arrived with the key Production. It shows up within a minute or two.",
+      );
+    });
+
+    test("a project without the guide's first logs waits for them, whatever its key has sent", async () => {
+      keep(ActivationMilestone.FirstTracesReceived);
+      await openLogsGuide();
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+      expect(
+        screen.getByTestId("resource-connection-waiting"),
+      ).toHaveTextContent(
+        "Waiting for the first data. This step updates by itself.",
+      );
+    });
+  });
+
+  test("another signal's first data finishes nothing: the project's first traces are not the logs", async () => {
+    await openLogsGuide();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    keep(ActivationMilestone.FirstTracesReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+    expect(
+      screen.getByTestId("resource-connection-waiting"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("resource-connection-data-arrived")).toBeNull();
+  });
+
+  /*
+   * Ingest registers the service a batch names before it stores the batch,
+   * and only a stored batch keeps the mark: a service the data names is
+   * there by the time its mark is, and wins, with its own link.
+   */
+  test("a service the data names wins over the mark, with its own link", async () => {
+    await openLogsGuide();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    arrive({
+      modelType: Service,
+      id: 30,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    keep(ActivationMilestone.FirstLogsReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-connected"),
+    ).toHaveTextContent(
+      "checkout-api is connected. Its data arrives within a minute or two.",
+    );
+    expect(screen.queryByTestId("resource-connection-data-arrived")).toBeNull();
+  });
+
+  test("a service and its mark seen together: the page hears of the service alone, never of data without one", async () => {
+    let dataArrivals: number = 0;
+    let connections: number = 0;
+
+    await show(
+      <ResourceConnectionWatch
+        modelType={Service}
+        viewPage={PageMap.SERVICE_VIEW_LOGS}
+        viewText="View logs"
+        dataPage={PageMap.LOGS}
+        firstDataMilestones={[ActivationMilestone.FirstLogsReceived]}
+        onDataArrived={() => {
+          dataArrivals++;
+        }}
+        onConnected={() => {
+          connections++;
+        }}
+      />,
+    );
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    arrive({
+      modelType: Service,
+      id: 32,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    keep(ActivationMilestone.FirstLogsReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+    expect(connections).toBe(1);
+    expect(dataArrivals).toBe(0);
+  });
+
+  test("a service that registers after the mark still takes over", async () => {
+    await openLogsGuide();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    keep(ActivationMilestone.FirstLogsReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      screen.getByTestId("resource-connection-data-arrived"),
+    ).toBeInTheDocument();
+
+    arrive({
+      modelType: Service,
+      id: 31,
+      name: "checkout-api",
+      nameField: "name",
+    });
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    expect(
+      within(screen.getByTestId("resource-connection-connected")).getByRole(
+        "link",
+        { name: "View logs" },
+      ),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID.toString()}/service/${idOf(31)}/logs`,
+    );
+  });
+
+  test("once the mark is in, it is asked for no more; the services are, until one connects", async () => {
+    await openLogsGuide();
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+    keep(ActivationMilestone.FirstLogsReceived);
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+    const marksThen: number = markChecks().length;
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 3);
+
+    expect(markChecks()).toHaveLength(marksThen);
+  });
+
+  test("a guide that names no first data reads no mark: a resource's", async () => {
+    await show(
+      <AddResourceGuide onboarding={SERVERLESS_FUNCTION_ONBOARDING} />,
+    );
+    await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+    expect(markChecks()).toHaveLength(0);
+  });
+
+  describe("where only a service finishes it (the telemetry guided setup)", () => {
+    const watch: (onConnected?: () => void) => ReactElement = (
+      onConnected?: () => void,
+    ): ReactElement => {
+      return (
+        <ResourceConnectionWatch
+          modelType={Service}
+          viewPage={PageMap.SERVICE_VIEW}
+          viewText="View service"
+          isServiceRequired={true}
+          firstDataMilestones={[
+            ActivationMilestone.FirstTracesReceived,
+            ActivationMilestone.FirstMetricsReceived,
+            ActivationMilestone.FirstLogsReceived,
+          ]}
+          onConnected={onConnected}
+        />
+      );
+    };
+
+    test("data that names no service says so, and how to name one, and the step waits on", async () => {
+      let connections: number = 0;
+      await show(
+        watch(() => {
+          connections++;
+        }),
+      );
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      keep(ActivationMilestone.FirstMetricsReceived);
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      const waiting: HTMLElement = screen.getByTestId(
+        "resource-connection-waiting",
+      );
+      const note: HTMLElement = within(waiting).getByTestId(
+        "resource-connection-names-no-service",
+      );
+
+      expect(note).toHaveTextContent(
+        "Data arrived, but it names no service. Set service.name in your app to finish this step.",
+      );
+      // The attribute is code, as it is typed.
+      expect(within(note).getByText("service.name").tagName).toBe("CODE");
+      expect(
+        screen.queryByTestId("resource-connection-data-arrived"),
+      ).toBeNull();
+      expect(connections).toBe(0);
+
+      // The app is given a service.name: its service registers.
+      arrive({
+        modelType: Service,
+        id: 40,
+        name: "checkout-api",
+        nameField: "name",
+      });
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-connected"),
+      ).toHaveTextContent("checkout-api is connected.");
+      expect(connections).toBe(1);
+    });
+
+    test("data that names a service connects it, with nothing said of no service", async () => {
+      await show(watch());
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      arrive({
+        modelType: Service,
+        id: 41,
+        name: "checkout-api",
+        nameField: "name",
+      });
+      keep(ActivationMilestone.FirstTracesReceived);
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-connected"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("resource-connection-names-no-service"),
+      ).toBeNull();
+    });
+
+    test("a project that has every mark already keeps the setup's own line: a service is what it asks for anyway", async () => {
+      keep(ActivationMilestone.FirstTracesReceived);
+      keep(ActivationMilestone.FirstMetricsReceived);
+      keep(ActivationMilestone.FirstLogsReceived);
+      await show(watch());
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS * 2);
+
+      expect(
+        screen.getByTestId("resource-connection-waiting"),
+      ).toHaveTextContent(
+        "Waiting for the first data. This step updates by itself.",
+      );
+      expect(
+        screen.queryByTestId("resource-connection-already-receiving"),
+      ).toBeNull();
+    });
+
+    test("a read of the marks that fails says nothing, and the services are still checked", async () => {
+      jest.spyOn(ModelAPI, "getList").mockImplementation(((data: {
+        modelType: { new (): BaseModel };
+        query?: Record<string, unknown>;
+        limit?: number;
+      }): Promise<ListResult<BaseModel>> => {
+        if (data.modelType === ProjectMilestone) {
+          return Promise.reject(new Error("The API is down."));
+        }
+
+        const found: Array<BaseModel> = rowsOf(data.modelType)
+          .filter((row: Row): boolean => {
+            return matches(row, data.query || {});
+          })
+          .map((row: Row): BaseModel => {
+            return Object.assign(new data.modelType(), row);
+          });
+
+        return Promise.resolve({
+          data: found,
+          count: found.length,
+          skip: 0,
+          limit: data.limit || 10,
+        } as ListResult<BaseModel>);
+      }) as never);
+
+      await show(watch());
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+      keep(ActivationMilestone.FirstLogsReceived);
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.queryByTestId("resource-connection-names-no-service"),
+      ).toBeNull();
+
+      arrive({
+        modelType: Service,
+        id: 42,
+        name: "checkout-api",
+        nameField: "name",
+      });
+      await advance(RESOURCE_CONNECTION_POLL_INTERVAL_MS);
+
+      expect(
+        screen.getByTestId("resource-connection-connected"),
+      ).toBeInTheDocument();
+    });
+  });
+});
+
+describe("canOnlySpotNewService (#9456)", () => {
+  test("only once the project had every mark, and the key watched had sent, before the step looked", () => {
+    const sent: Date = new Date("2026-11-17T10:00:00.000Z");
+
+    expect(
+      canOnlySpotNewService({
+        hadEveryMarkAtFirstLook: true,
+        isWatchingKey: true,
+        keyLastUsedAtFirstLook: sent,
+      }),
+    ).toBe(true);
+    expect(
+      canOnlySpotNewService({
+        hadEveryMarkAtFirstLook: true,
+        isWatchingKey: true,
+        keyLastUsedAtFirstLook: sent.toISOString(),
+      }),
+    ).toBe(true);
+    // No key watched: only a mark could have told, and every mark is in.
+    expect(
+      canOnlySpotNewService({
+        hadEveryMarkAtFirstLook: true,
+        isWatchingKey: false,
+        keyLastUsedAtFirstLook: undefined,
+      }),
+    ).toBe(true);
+  });
+
+  test("a key that had sent nothing, or was not looked at yet, still has its first data to come", () => {
+    for (const keyLastUsedAtFirstLook of [null, undefined]) {
+      expect(
+        canOnlySpotNewService({
+          hadEveryMarkAtFirstLook: true,
+          isWatchingKey: true,
+          keyLastUsedAtFirstLook,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("a mark missing at the first look, or a look not made yet, is still to come", () => {
+    for (const hadEveryMarkAtFirstLook of [false, null]) {
+      expect(
+        canOnlySpotNewService({
+          hadEveryMarkAtFirstLook,
+          isWatchingKey: true,
+          keyLastUsedAtFirstLook: new Date(),
+        }),
+      ).toBe(false);
+      expect(
+        canOnlySpotNewService({
+          hadEveryMarkAtFirstLook,
+          isWatchingKey: false,
+          keyLastUsedAtFirstLook: undefined,
+        }),
+      ).toBe(false);
+    }
   });
 });
 

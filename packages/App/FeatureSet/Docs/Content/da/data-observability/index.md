@@ -1,6 +1,6 @@
 # Dataobservabilitet
 
-Dataobservabilitet holder øje med de tabeller, din virksomhed er afhængig af, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks og Athena, og fortæller dig, når deres data er forsinkede, mangler, er forkerte eller ødelagte, før de mennesker, der bruger dem, opdager det. Den lærer selv hver tabels rytme, læser hver databases katalog, så ingen værdi forlader den, og knytter hvert dataproblem til den pipelinekørsel, den udrulning eller den opstrøms tabel, der ligger bag.
+Dataobservabilitet holder øje med de tabeller, din virksomhed er afhængig af, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena og Microsoft Dataverse, og fortæller dig, når deres data er forsinkede, mangler, er forkerte eller ødelagte, før de mennesker, der bruger dem, opdager det. Den lærer selv hver tabels rytme, læser hver databases katalog, så ingen værdi forlader den, og knytter hvert dataproblem til den pipelinekørsel, den udrulning eller den opstrøms tabel, der ligger bag.
 
 Den besvarer fire spørgsmål:
 
@@ -37,7 +37,7 @@ flowchart TB
 - **Intet at konfigurere pr. tabel.** Rytmer, tidsplaner og sædvanlige kørselstider læres ud fra det, hver tabel og pipeline gør, og en monitor, der anbefales for en database, dækker hver tabel i den, også dem, der oprettes senere.
 - **Én advarsel pr. årsag.** En advarsel, hvis opstrøms tabel, pipeline eller database allerede har en åben advarsel, slutter sig til den advarsel som dens følge, allerede bekræftet, så en mislykket indlæsning kun tilkalder nogen én gang.
 - **Hver advarsel forklarer sig selv.** Den rangerer den sandsynlige årsag, siger, hvad der afhænger af tabellen, og hvem der ejer den, og lærer af det, du siger om den: marker en som **Ikke et problem**, og det samme forbliver stille næste gang.
-- **OneUptime AI kender dine data.** Undersøgelser af dataadvarsler tager udgangspunkt i tabellens skrivere, kørsler og opstrøms tabeller; i Spørg AI, Slack, Microsoft Teams og via AI-agenter kan du spørge, om en tabel er opdateret; og et tjek kan skrives ud fra en sætning. Se [OneUptime AI og API'et](/docs/data-observability/ai-and-api).
+- **OneUptime AI kender dine data.** Undersøgelser af dataadvarsler tager udgangspunkt i tabellens skrivere, kørsler og afstamning; i Spørg AI, Slack, Microsoft Teams og via AI-agenter kan du spørge, om en tabel er opdateret, og hvad den er bygget af; og et tjek kan skrives ud fra en sætning. Se [OneUptime AI og API'et](/docs/data-observability/ai-and-api).
 
 ## Før du begynder
 
@@ -49,16 +49,22 @@ flowchart TB
 :::steps
 ### Forbind en database
 
-Åbn **Dataobservabilitet**, gå til **Databaser**, og vælg **Forbind en database**. Vælg motoren, og angiv en skrivebeskyttet forbindelsesstreng eller navnet på den miljøvariabel, din sonde læser den fra. [Forbind en database](/docs/data-observability/connect) viser login for hver motor.
+Åbn **Dataobservabilitet**, og vælg **Forbind en database** på **Oversigt** eller på **Databaser**. Vælg motoren, og angiv en skrivebeskyttet forbindelsesstreng eller navnet på den miljøvariabel, din sonde læser den fra. [Forbind en database](/docs/data-observability/connect) viser login for hver motor.
 
-### Se dens tabeller
+### Slå dens anbefalede advarsler til
+
+En database, du forbinder, åbner på siden **Anbefalede advarsler**, for ingen hører om dens tabeller, før nogle af dem er slået til. Tilføj dem, du vil have: en tabel, der er forsinket, en, hvis rækker falder kraftigt eller er usædvanligt få, en, hvis kolonner ændrer sig, og en database, der holder op med at rapportere. Hver er en almindelig monitor: vagtordning, ejere, vedligeholdelsesvinduer og statussider fungerer som for enhver anden.
+
+### Læs oversigten
 
 Inden for fem minutter vises dens tabeller under **Tabeller**, hver med sine rækker, sin størrelse og tidspunktet for den seneste ændring. En tabels aktualitet kendes, når den har ændret sig to gange: **Frisk**, så længe den holder sin rytme, **Forsinket**, når den misser den.
 
-### Tilføj de anbefalede advarsler
-
-Vælg **Anbefalede advarsler** for databasen under **Databaser**, og tilføj dem, du vil have: en tabel, der er forsinket, en, hvis rækker falder kraftigt eller er usædvanligt få, en, hvis kolonner ændrer sig, og en database, der holder op med at rapportere. Hver er en almindelig monitor: vagtordning, ejere, vedligeholdelsesvinduer og statussider fungerer som for enhver anden.
+**Oversigt** viser derefter, hvad der kræver nogen nu, det værste først: en database, der ikke kunne læses, en pipelinekørsel, der fejlede eller er forsinket, et tjek, der fejler eller ikke kunne køre, en afstemning, der er skredet, og et dataprodukt eller en tabel, der er forsinket. Hvert punkt siger, hvem der ejer det, og om dets advarsel er åben, eller at ingen får besked, fordi dets database ikke har nogen advarsel slået til, og åbner den side, hvor det bliver rettet. Indtil projektet er sat op, viser **Oversigt** de trin, der mangler: advarsler på hver database, ejere til tabellerne, et tjek og dine pipelinekørsler. Tallet ved **Oversigt** i menuen tæller, hvad der kræver nogen, og **Problemer**, lige under, viser hvert enkelt, én side ad gangen, filtreret efter type, database, ejer (eller **Ingen ejer**) og om en advarsel er åben. Hvert tal på **Oversigt** åbner sin liste: **Kræver handling** åbner **Problemer**, **Forsinkede tabeller** åbner **Tabeller** med kun de forsinkede, og **Fejlende kontroller** åbner **Tjek** med kun dem, der fejler.
 :::
+
+## Hvor tingene er
+
+Menuen følger de spørgsmål, du stiller til dine data. Dens første sektion rummer siderne til hverdagsbrug: **Oversigt**, **Problemer**, **Tabeller**, **Pipelines**, **Skemaændringer**, **Databaser** og **Lagerstier**. **Kvalitet** rummer de regler, dataene skal overholde, **Tjek** og **Afstemninger**, og **Forbrug** hvem der er afhængige af dem, og hvad de koster: **Dataprodukter**, **BI-dashboards**, **Lagerforbrug** og **Ubrugte tabeller**. **Regler** (**Ejerregler** og **Etiketregler**), **Hjælp** og **Avanceret** (**Indstillinger** og **Slettede tabeller**) forbliver foldet sammen, indtil du åbner dem.
 
 ## Hvad det koster
 
@@ -74,5 +80,5 @@ En selvhostet OneUptime betaler ikke for tabeller.
 - [Kontroller og afstemninger](/docs/data-observability/checks): Regler for en tabels værdier, sammenligning af en tabel med dens kopi og dbt's tests.
 - [Afstamning og pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran og Airbyte og én advarsel pr. årsag.
 - [Dataprodukter](/docs/data-observability/data-products): Aktualitets-SLA'er for dem, der bruger data, på statussider og som SLO'er.
-- [OneUptime AI og API'et](/docs/data-observability/ai-and-api): Undersøgelser, et tjek ud fra en sætning, aktualitet for AI-agenter og hvert endpoint.
+- [OneUptime AI og API'et](/docs/data-observability/ai-and-api): Undersøgelser, et tjek ud fra en sætning, aktualitet og afstamning for AI-agenter og hvert endpoint.
 :::

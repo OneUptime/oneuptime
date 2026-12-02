@@ -24,7 +24,7 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
 
   return (
     <SideMenu>
-      <SideMenuSection title="Table">
+      <SideMenuSection title="Table (database object)">
         <SideMenuItem
           link={{
             title: "Overview",
@@ -83,7 +83,12 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Settings">
+      <SideMenuSection title="Advanced">
+        {/*
+         * Settings sits with the other pages that change the record. It
+         * was the only entry of a Settings section, under a heading of
+         * its own name (#9134).
+         */}
         <SideMenuItem
           link={{
             title: "Settings",
@@ -91,9 +96,13 @@ const TableViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Settings}
         />
-      </SideMenuSection>
-
-      <SideMenuSection title="Advanced">
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: routeOf(PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS),
+          }}
+          icon={IconProp.List}
+        />
         <SideMenuItem
           link={{
             title: "Delete Table",

@@ -6,7 +6,9 @@ import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import { JSONObject } from "Common/Types/JSON";
 import { RUNNER_FEATURES } from "Common/Types/Runbook/RunnerFeatures";
 import logger from "Common/Server/Utils/Logger";
+import OutboundProxyAgents from "Common/Server/Utils/OutboundProxyAgents";
 import { getSameServerRedirectCheck } from "Common/Utils/SameServerRedirect";
+import RetryAfter from "Common/Utils/RetryAfter";
 
 export type ClaimedJobStepType =
   | "Bash"
@@ -75,6 +77,14 @@ const http: AxiosInstance = axios.create({
 });
 
 /*
+ * Through the outbound proxy the Runner's environment names, or directly,
+ * as every request of the Runner goes (OutboundProxyAgents): never through
+ * a proxy axios reads itself, which sent the proxy's password
+ * percent-encoded (#10442).
+ */
+http.interceptors.request.use(OutboundProxyAgents.routeAxiosRequest);
+
+/*
  * Identity comes from RunnerIdentity, not the raw config: in
  * kubernetes-agent mode both the id and the key are issued by the server
  * during registration — so neither is known at module-load time.
@@ -97,6 +107,34 @@ export function isRetryableIngestStatus(statusCode: number): boolean {
   return statusCode >= 500 || statusCode === 408 || statusCode === 429;
 }
 
+// What a job's stop says when it gives no reason of its own.
+export const JOB_STOP_WITHOUT_REASON: string =
+  "OneUptime said to stop this step.";
+
+/*
+ * Why a job heartbeat that renewed the lease says to stop the job - its
+ * body is { status: "ok", stop: true, reason } - or null when it does not.
+ * Only a literal true stops; the reason is the server's words, trimmed and
+ * kept short, since the Runner reports it back as the step's error.
+ */
+export function readJobStopReason(body: unknown): string | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return null;
+  }
+
+  const answer: JSONObject = body as JSONObject;
+
+  if (answer["stop"] !== true) {
+    return null;
+  }
+
+  const reason: unknown = answer["reason"];
+
+  return typeof reason === "string" && reason.trim()
+    ? reason.trim().slice(0, 500)
+    : JOB_STOP_WITHOUT_REASON;
+}
+
 /*
  * A job heartbeat or result the server could not take right now (see
  * isRetryableIngestStatus). It may not have reached the server, so what it
@@ -106,16 +144,49 @@ export function isRetryableIngestStatus(statusCode: number): boolean {
  * request that got no answer at all (refused, reset, timed out); those mean
  * the same.
  */
+function parseRetryAfterFromResponse(res: AxiosResponse): number | null {
+  const bodyObj: JSONObject | null =
+    res.data && typeof res.data === "object" && !Array.isArray(res.data)
+      ? (res.data as JSONObject)
+      : null;
+
+  const fromBody: unknown = bodyObj ? bodyObj["retryAfterSeconds"] : null;
+
+  if (
+    typeof fromBody === "number" &&
+    Number.isFinite(fromBody) &&
+    fromBody > 0
+  ) {
+    return fromBody;
+  }
+
+  const headers: Record<string, unknown> | undefined = res.headers as
+    | Record<string, unknown>
+    | undefined;
+  const rawHeader: unknown =
+    headers?.["retry-after"] ?? headers?.["Retry-After"];
+  const headerStr: string | null =
+    typeof rawHeader === "string"
+      ? rawHeader
+      : Array.isArray(rawHeader) && typeof rawHeader[0] === "string"
+        ? rawHeader[0]
+        : null;
+
+  return RetryAfter.parseSeconds(headerStr) ?? null;
+}
+
 export class RunnerIngestUnavailableError extends Error {
   // A proxy's error page can be long; the message keeps the start of it.
   public static readonly MAX_BODY_CHARS: number = 300;
 
   public readonly statusCode: number;
+  public readonly retryAfterSeconds: number | null;
 
   public constructor(data: {
     request: string;
     statusCode: number;
     body: unknown;
+    retryAfterSeconds?: number | null | undefined;
   }) {
     const body: string = JSON.stringify(data.body ?? null) ?? "null";
 
@@ -128,6 +199,12 @@ export class RunnerIngestUnavailableError extends Error {
     );
     this.name = "RunnerIngestUnavailableError";
     this.statusCode = data.statusCode;
+    this.retryAfterSeconds =
+      typeof data.retryAfterSeconds === "number" &&
+      Number.isFinite(data.retryAfterSeconds) &&
+      data.retryAfterSeconds > 0
+        ? data.retryAfterSeconds
+        : null;
   }
 }
 
@@ -280,6 +357,15 @@ export default class AgentClient {
 
       return job;
     }
+    if (isRetryableIngestStatus(res.status)) {
+      throw new RunnerIngestUnavailableError({
+        request: "claim-next-job",
+        statusCode: res.status,
+        body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
+      });
+    }
+
     logger.error(
       `claim-next-job rejected (${res.status}): ${JSON.stringify(res.data)}`,
     );
@@ -317,12 +403,23 @@ export default class AgentClient {
    * isRetryableIngestStatus accepts); whether the lease was renewed is then
    * unknown.
    *
+   * A renewal may also say the job must stop ({ status: "ok", stop: true,
+   * reason }: OneUptime AI was turned off for the project after this Runner
+   * claimed the AI command). `onStop` is then told why, before this
+   * resolves true - the lease was still renewed. A server that predates the
+   * stop never says it.
+   *
    * `timeoutInMs` bounds this one request, for a caller that must not wait
    * the client's default 30 s on a server that does not answer.
    */
   public static async jobHeartbeat(
     jobId: string,
-    options?: { timeoutInMs?: number | undefined } | undefined,
+    options?:
+      | {
+          timeoutInMs?: number | undefined;
+          onStop?: ((reason: string) => void) | undefined;
+        }
+      | undefined,
   ): Promise<boolean> {
     const requestConfig: AxiosRequestConfig | undefined = options?.timeoutInMs
       ? { timeout: options.timeoutInMs }
@@ -335,6 +432,12 @@ export default class AgentClient {
     );
 
     if (res.status >= 200 && res.status < 300) {
+      const stopReason: string | null = readJobStopReason(res.data);
+
+      if (stopReason && options?.onStop) {
+        options.onStop(stopReason);
+      }
+
       return true;
     }
 
@@ -343,6 +446,7 @@ export default class AgentClient {
         request: `Job heartbeat for ${jobId}`,
         statusCode: res.status,
         body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
       });
     }
 
@@ -394,6 +498,7 @@ export default class AgentClient {
         request: `Result for job ${data.jobId}`,
         statusCode: res.status,
         body: res.data,
+        retryAfterSeconds: parseRetryAfterFromResponse(res),
       });
     }
 

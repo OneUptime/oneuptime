@@ -8,6 +8,13 @@ enum AnalyticsTableName {
    */
   SecurityEvent = "SecurityEventItemV1",
   /*
+   * Security events that arrived more than a day after they happened, which
+   * no detection rule's run judges (#10491): counted per project, source and
+   * day they arrived by a materialized view on SecurityEventItemV1, so
+   * Detection Rules can say so without reading the events.
+   */
+  SecurityEventLateArrival = "SecurityEventLateArrivalV1",
+  /*
    * Normalized IOC rows from STIX/TAXII threat-intel feeds. Keyed by
    * (projectId, feedId, indicatorValue, stixId) on ReplacingMergeTree so
    * a re-polled indicator upserts by its `version` (STIX modified
@@ -15,6 +22,30 @@ enum AnalyticsTableName {
    * indicators at valid_until.
    */
   ThreatIntelIndicator = "ThreatIntelIndicatorItemV1",
+  /*
+   * Security Events' address vault (#10395): the IP address behind each
+   * token an IP Address Hash scrub rule leaves in the logs and traces
+   * Security Events reads, kept 30 days after it was last seen, so a scan
+   * can name the address an attack came from. Read by Security Events'
+   * scans and nothing else: see Models/AnalyticsModels/SecurityAddressVault.
+   */
+  SecurityAddressVault = "SecurityAddressVaultV1",
+  /*
+   * Security Events' user vault (#10632): the user behind each token a Hash
+   * scrub rule leaves where Security Events reads a user - a span's
+   * enduser.id or user.id, an AI call's user, a log line's user such as a
+   * cloud audit log's principal - kept 30 days after it was last seen, so a
+   * scan can name the user a case is about. Read by Security Events' scans
+   * and nothing else: see Models/AnalyticsModels/SecurityUserVault.
+   */
+  SecurityUserVault = "SecurityUserVaultV1",
+  /*
+   * How many values each log or trace scrub rule changed, by service and
+   * service.version, an hour a row (#10366): what shows a rule that never
+   * fires, and what proves a leak stopped at its source (#10368). See
+   * Models/AnalyticsModels/ScrubRuleValueCount.
+   */
+  ScrubRuleValueCount = "ScrubRuleValueCountV1",
   /*
    * Deploy/config-change markers posted by CI/CD, rendered as dashed
    * vertical lines on metric charts. Peer of LogItemV3 in layout (tenant
@@ -105,6 +136,45 @@ enum AnalyticsTableName {
    */
   RumSession = "RumSessionV1",
   RumSessionChunk = "RumSessionChunkV1",
+  /*
+   * Product analytics (issue #6444), filled by materialized views on
+   * RumSessionV1 inserts and kept for a year and a month, apart from the
+   * recordings' own retention:
+   *
+   *  - RumProductAnalyticsSessionV1 is one row per session: its person,
+   *    device, browser, operating system, country, pages and length, never
+   *    its recording.
+   *  - RumProductAnalyticsUserV1 is one row per person per month: first
+   *    and last visit, sessions, device and country - never a name.
+   *
+   * Both are AggregatingMergeTree, so the provisional, finished and pinned
+   * writes of one session fold into one row (Types/Rum/ProductAnalytics.ts).
+   */
+  RumProductAnalyticsSession = "RumProductAnalyticsSessionV1",
+  RumProductAnalyticsUser = "RumProductAnalyticsUserV1",
+  /*
+   * Product analytics events (issue #6444, part two): one row per event the
+   * RUM recorders send from every session, recorded or not - a session
+   * starting, a page viewed, a track() call - kept for the same year and a
+   * month. A plain MergeTree written by the product analytics ingest worker.
+   */
+  RumProductAnalyticsEvent = "RumProductAnalyticsEventV1",
 }
+
+/*
+ * ClickHouse tables intentionally excluded from ClickHouse backups (#10506):
+ * Security Events' address vault and user vault retain re-identification
+ * mappings for 30 days only (and obey erasure requests), so backups never
+ * retain vault rows past 30 days or revive erased rows on restore. Both the
+ * local storage tables and their Distributed wrappers are excluded; restore
+ * and boot recreate them empty from their models
+ * (AnalyticsTableManagement.createTables).
+ */
+export const CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP: ReadonlyArray<string> = [
+  "SecurityAddressVaultV1Local",
+  "SecurityAddressVaultV1",
+  "SecurityUserVaultV1Local",
+  "SecurityUserVaultV1",
+];
 
 export default AnalyticsTableName;

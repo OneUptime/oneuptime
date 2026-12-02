@@ -91,6 +91,20 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.DocumentText,
         },
+        /*
+         * What the postmortems say the team will do, across every incident:
+         * who owns each and when it is due - the open ones, to see done
+         * (#6801).
+         */
+        {
+          link: {
+            title: "Action Items",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENT_ACTION_ITEMS] as Route,
+            ),
+          },
+          icon: IconProp.CheckCircle,
+        },
       ],
     },
     {
@@ -144,7 +158,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         },
         {
           link: {
-            title: "Logs",
+            title: "Activity",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_AI_LOGS] as Route,
             ),
@@ -172,6 +186,15 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       title: "Rules",
       defaultCollapsed: true,
       items: [
+        {
+          link: {
+            title: "All Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_ALL_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Play,
+        },
         {
           link: {
             title: "Grouping Rules",
@@ -244,122 +267,120 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           },
           icon: IconProp.Bell,
         },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] as Route,
+            ),
+          },
+          icon: IconProp.List,
+        },
       ],
     },
     {
       title: "Settings",
       defaultCollapsed: true,
       items: [
+        /*
+         * Consolidated tabbed Settings pages (#11674): every legacy route
+         * remains live as a tab deep link via activeRoutes below.
+         */
         {
           link: {
-            title: "Incident State",
+            title: "States & Severities",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_STATE] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_LIFECYCLE] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_STATE] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_SEVERITY] as Route,
+            ),
+          ],
           icon: IconProp.ArrowCircleRight,
         },
         {
           link: {
-            title: "Incident Severity",
+            title: "Templates & Notes",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.INCIDENTS_SETTINGS_SEVERITY] as Route,
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES] as Route,
             ),
           },
-          icon: IconProp.Alert,
-        },
-        {
-          link: {
-            title: "Incident Templates",
-            to: RouteUtil.populateRouteParams(
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES] as Route,
             ),
-          },
-          icon: IconProp.Template,
-        },
-        {
-          link: {
-            title: "Note Templates",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_TEMPLATES_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES] as Route,
             ),
-          },
-          icon: IconProp.Pencil,
-        },
-        {
-          link: {
-            title: "Postmortem Templates",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_NOTE_TEMPLATES_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES
               ] as Route,
             ),
-          },
-          icon: IconProp.Book,
-        },
-        // The statuses a postmortem moves through, beside its templates.
-        {
-          link: {
-            title: "Postmortem Statuses",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES_VIEW
+              ] as Route,
+            ),
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_POSTMORTEM_STATUSES] as Route,
             ),
-          },
-          icon: IconProp.ClipboardDocumentCheck,
+          ],
+          icon: IconProp.Template,
         },
         {
           link: {
-            title: "Custom Fields",
+            title: "Fields & Workflow",
             to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW] as Route,
+            ),
+          },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_CUSTOM_FIELDS] as Route,
             ),
-          },
-          icon: IconProp.TableCells,
-        },
-        {
-          link: {
-            title: "Incident Roles",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_ROLES] as Route,
             ),
-          },
-          icon: IconProp.User,
-        },
-        {
-          link: {
-            title: "Measurements",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_MEASUREMENTS] as Route,
             ),
-          },
-          icon: IconProp.Clock,
-        },
-        /*
-         * Whether an incident's linked alerts follow it when it is
-         * acknowledged or resolved. Its own page so it is findable by name.
-         */
-        {
-          link: {
-            title: "Linked Alerts",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS] as Route,
             ),
-          },
-          icon: IconProp.Link,
-        },
-        /*
-         * Whether an incident can be in only one episode. Its own page,
-         * findable by name like Linked Alerts - not "Episodes", the
-         * section above that lists them.
-         */
-        {
-          link: {
-            title: "Episode Membership",
-            to: RouteUtil.populateRouteParams(
+            RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP] as Route,
             ),
-          },
-          icon: IconProp.SquareStack3D,
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] as Route,
+            ),
+          ],
+          icon: IconProp.TableCells,
         },
         /*
          * How incident and episode numbers look (the INC- in INC-42) and
@@ -374,6 +395,19 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             ),
           },
           icon: IconProp.Hashtag,
+        },
+        /*
+         * How long a resolved incident is kept before it is deleted (issue
+         * #6903). Named as the telemetry page is, under Project Settings.
+         */
+        {
+          link: {
+            title: "Data Retention",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_RETENTION] as Route,
+            ),
+          },
+          icon: IconProp.Archive,
         },
       ],
     },

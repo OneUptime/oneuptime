@@ -33,11 +33,11 @@ Sinken samler logghendelser og sender dem i bakgrunnen. Hver navngitte egenskap 
 
 Gå til **Produkter → Prosjektinnstillinger**, åpne **Telemetri og APM** i sidemenyen, og velg **Inntaksnøkler**.
 
-![Siden med inntaksnøkler for telemetri i prosjektinnstillingene](/docs/static/images/TelemetryIngestionKeys.png)
+![Listen «Inntaksnøkler», med «Opprett inntaksnøkkel» uthevet](screen:ingestion-keys)
 
 ### Opprett en nøkkel
 
-Klikk på **Opprett ingestion-nøkkel**. Dialogen har allerede fylt inn navnet på nøkkelen og valgt **Server** – den typen nøkkel en applikasjon eller en collector sender med – så klikk på **Opprett ingestion-nøkkel** for å opprette den, eller gi den nytt navn først.
+Klikk på **Opprett inntaksnøkkel**. Dialogen har allerede fylt inn navnet på nøkkelen og valgt **Server** – den typen nøkkel en applikasjon eller en collector sender med – så klikk på **Opprett inntaksnøkkel** for å opprette den, eller gi den nytt navn først.
 
 ### Kopier hemmeligheten
 
@@ -250,7 +250,7 @@ OneUptime gjenkjenner disse attributtene og samler feilen i et issue under **Unn
 
 Er applikasjonen også instrumentert med OpenTelemetry .NET SDK for traces, får Serilog-hendelser som sendes innenfor et aktivt span, automatisk gjeldende `TraceId` og `SpanId` (det er en del av sinkens standard `IncludedData`). Da kan OneUptime koble en logglinje direkte til tracet den skjedde i, og du kan hoppe fra en logg til requesten rundt den og tilbake.
 
-Vil du også sende traces og metrikker, kan du se .NET-oppsettet i [hurtigstarten for OpenTelemetry](/docs/telemetry/open-telemetry#hurtigstart).
+Vil du også sende traces og målinger, kan du se .NET-oppsettet i [hurtigstarten for OpenTelemetry](/docs/telemetry/open-telemetry#hurtigstart).
 
 ## Feilsøking
 
@@ -283,8 +283,8 @@ Har du spørsmål eller trenger hjelp, kan du skrive til oss på support@oneupti
 ## Neste steg
 
 :::cards
-- [OpenTelemetry](/docs/telemetry/open-telemetry): Send også traces og metrikker fra .NET.
+- [OpenTelemetry](/docs/telemetry/open-telemetry): Send også traces og målinger fra .NET.
 - [Loggpipelines](/docs/telemetry/log-pipelines): Tolk og berik loggene når de kommer inn.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Varsle når samsvarende logger dukker opp.
+- [Logg-monitor](/docs/monitor/logs-monitor): Varsle når samsvarende logger dukker opp.
 - [Søkesyntaks](/docs/telemetry/search-syntax): Filtrer på Serilog-egenskapene dine.
 :::

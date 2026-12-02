@@ -1,5 +1,6 @@
 import ChangeEvent from "../../../../Models/AnalyticsModels/ChangeEvent";
 import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
+import DataSecurityIssuePullRequest from "../../../../Models/DatabaseModels/DataSecurityIssuePullRequest";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import TelemetryException from "../../../../Models/DatabaseModels/TelemetryException";
 import FixProductionBaseline from "../../../../Types/AI/FixProductionBaseline";
@@ -28,6 +29,7 @@ import {
 } from "../../../../Utils/Telemetry/ChangeEventFields";
 import { getOccurrenceFingerprintQuery } from "../../../../Types/Telemetry/ExceptionGroupFingerprints";
 import AIAgentTaskPullRequestService from "../../../Services/AIAgentTaskPullRequestService";
+import DataSecurityIssuePullRequestService from "../../../Services/DataSecurityIssuePullRequestService";
 import AIRunService from "../../../Services/AIRunService";
 import ChangeEventService from "../../../Services/ChangeEventService";
 import ExceptionInstanceService from "../../../Services/ExceptionInstanceService";
@@ -53,8 +55,10 @@ import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryT
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
+  CHECK_EVERY_MINUTES,
   FIX_PRODUCTION_THRESHOLDS,
   FixProductionVerdict,
   decideDeployWait,
@@ -65,7 +69,9 @@ import {
 } from "./FixProductionVerdict";
 import PerformanceFixWatch from "./PerformanceFixWatch";
 import RecurrenceFixWatch from "./RecurrenceFixWatch";
+import StoreConfigurationFixWatch from "./StoreConfigurationFixWatch";
 import TelemetryFixWatch from "./TelemetryFixWatch";
+import TelemetryLeakFixWatch from "./TelemetryLeakFixWatch";
 import OldestKeyMap from "../../../../Utils/OldestKeyMap";
 
 /*
@@ -91,7 +97,13 @@ import OldestKeyMap from "../../../../Utils/OldestKeyMap";
  *        - Recurrence: the incidents or alerts its monitor raises
  *          (RecurrenceFixWatch);
  *        - Telemetry: the spans, attributes and log text it adds
- *          (TelemetryFixWatch).
+ *          (TelemetryFixWatch);
+ *        - TelemetryLeak: a Data Security leak the code writes, in the new
+ *          version - its scrub rules' counter and its records
+ *          (TelemetryLeakFixWatch, #10368);
+ *        - StoreConfiguration: a store's configuration read again after a
+ *          fix in its infrastructure code merged - no deploy to wait for,
+ *          but an apply (StoreConfigurationFixWatch, #10368).
  *   3. Verified, Regressed or Unverifiable is final. A verified exception
  *      fix resolves the exception and a regressed one reopens it; each check
  *      does the same for what it watched (an insight, an incident).
@@ -152,6 +164,41 @@ const knownCompares: OldestKeyMap<string, string> = new OldestKeyMap<
   string
 >();
 
+// The checks run every CHECK_EVERY_MINUTES: the first of each hour.
+export function isFirstCheckOfTheHour(now: Date): boolean {
+  return now.getUTCMinutes() < CHECK_EVERY_MINUTES;
+}
+
+/*
+ * What a fix's deploy is found by: its project, the commit it merged as and
+ * its repository. A fix pull request OneUptime AI opened has them, and so
+ * does one a person linked to a security case (SecurityCasePullRequest,
+ * #10604), which is matched to its deploy the same way.
+ */
+export type FixCommitSource = Pick<
+  AIAgentTaskPullRequest,
+  | "projectId"
+  | "mergeCommitSha"
+  | "repoOrganizationName"
+  | "repoName"
+  | "codeRepository"
+>;
+
+/*
+ * A merged fix the production checks follow: one OneUptime AI opened
+ * (AIAgentTaskPullRequest), or one a person linked to a Data Security issue
+ * as its fix (DataSecurityIssuePullRequest, #10831) - the same columns,
+ * written by the same checks, each on its own table.
+ */
+export type FollowedFix = AIAgentTaskPullRequest | DataSecurityIssuePullRequest;
+
+// Whether a followed fix is a person's own pull request, linked to an issue.
+export function isLinkedFix(
+  fix: FollowedFix,
+): fix is DataSecurityIssuePullRequest {
+  return Boolean((fix as DataSecurityIssuePullRequest).dataSecurityIssueId);
+}
+
 // A recorded deploy that contains the fix.
 export interface FixDeploy {
   changeId: string;
@@ -192,7 +239,7 @@ export default class FixProductionVerifier {
       failedCompares: new Set<string>(),
     };
 
-    let fixes: Array<AIAgentTaskPullRequest> = [];
+    let fixes: Array<FollowedFix> = [];
 
     try {
       fixes = await AIAgentTaskPullRequestService.findBy({
@@ -216,6 +263,21 @@ export default class FixProductionVerifier {
       return;
     }
 
+    /*
+     * The pull requests people linked to Data Security issues as their
+     * fixes (#10831), followed with the same checks.
+     */
+    try {
+      fixes = [
+        ...fixes,
+        ...(await FixProductionVerifier.readLinkedFixesToVerify()),
+      ];
+    } catch (error) {
+      logger.error(
+        `Fix verification: could not read the linked fix pull requests to check: ${error}`,
+      );
+    }
+
     for (let index: number = 0; index < fixes.length; index++) {
       if (
         OneUptimeDate.getCurrentDate().getTime() - run.now.getTime() >=
@@ -227,7 +289,7 @@ export default class FixProductionVerifier {
         return;
       }
 
-      const fix: AIAgentTaskPullRequest = fixes[index]!;
+      const fix: FollowedFix = fixes[index]!;
 
       try {
         await FixProductionVerifier.verifyFix(fix, run);
@@ -237,15 +299,61 @@ export default class FixProductionVerifier {
         );
       }
     }
+
+    /*
+     * A verified fix of a telemetry leak is watched after, about hourly,
+     * for the leak coming back (#10368): with the time this run has left.
+     */
+    if (isFirstCheckOfTheHour(run.now)) {
+      await TelemetryLeakFixWatch.watchVerifiedFixes(run);
+    }
+  }
+
+  /*
+   * The merged pull requests people linked to Data Security issues whose
+   * production check is not decided yet (#10831), the longest-waiting
+   * first.
+   */
+  public static async readLinkedFixesToVerify(): Promise<
+    Array<DataSecurityIssuePullRequest>
+  > {
+    return await DataSecurityIssuePullRequestService.findBy({
+      query: {
+        pullRequestState: PullRequestState.Merged,
+        productionStatus: QueryHelper.any([
+          FixProductionStatus.AwaitingDeploy,
+          FixProductionStatus.Watching,
+        ]),
+      } as never,
+      select: FixProductionVerifier.linkedFixSelect(),
+      sort: { productionStatusAt: SortOrder.Ascending } as never,
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
   }
 
   // One fix's check, by what its recipe is watched for.
   public static async verifyFix(
-    fix: AIAgentTaskPullRequest,
+    fix: FollowedFix,
     run: VerifierRun,
   ): Promise<void> {
     const check: FixProductionCheck | undefined =
       FixProductionCheckHelper.fromDatabaseValue(fix.productionCheck);
+
+    // A person's own fix of an issue: a leak in code, or a store's configuration.
+    if (isLinkedFix(fix)) {
+      try {
+        await FixProductionVerifier.verifyLinkedFix(fix, run, check);
+      } finally {
+        /*
+         * What the check wrote - its deploy, its verdict - shows on the
+         * issue's page now, the issue resolved first (#11290).
+         */
+        await DataSecurityLinkedFixLive.announceIfWritten(fix);
+      }
+      return;
+    }
 
     switch (check) {
       case FixProductionCheck.Exception:
@@ -256,11 +364,34 @@ export default class FixProductionVerifier {
         return RecurrenceFixWatch.verify(fix, run);
       case FixProductionCheck.Telemetry:
         return TelemetryFixWatch.verify(fix, run);
+      case FixProductionCheck.TelemetryLeak:
+        return TelemetryLeakFixWatch.verify(fix, run);
+      case FixProductionCheck.StoreConfiguration:
+        return StoreConfigurationFixWatch.verify(fix, run);
       default:
         // A check a newer server wrote: left for that server.
         logger.debug(
           `Fix verification: fix pull request ${fix.id?.toString()} is watched with a check this server does not know (${String(fix.productionCheck)}).`,
         );
+    }
+  }
+
+  // A linked fix's check, by its recipe: a leak in code, or a store's configuration.
+  private static async verifyLinkedFix(
+    fix: DataSecurityIssuePullRequest,
+    run: VerifierRun,
+    check: FixProductionCheck | undefined,
+  ): Promise<void> {
+    switch (check) {
+      case FixProductionCheck.TelemetryLeak:
+        return TelemetryLeakFixWatch.verify(fix, run);
+      case FixProductionCheck.StoreConfiguration:
+        return StoreConfigurationFixWatch.verify(fix, run);
+      default:
+        logger.debug(
+          `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,
+        );
+        return;
     }
   }
 
@@ -320,7 +451,7 @@ export default class FixProductionVerifier {
         FixProductionVerifier.countOccurrences({
           exception,
           fingerprints,
-          start: OneUptimeDate.addRemoveDays(
+          start: OneUptimeDate.addRemoveDurationInDays(
             mergedAt,
             -FIX_PRODUCTION_THRESHOLDS.baselineDays,
           ),
@@ -352,10 +483,7 @@ export default class FixProductionVerifier {
   }
 
   // When the fix merged: GitHub's time, else when its watch started.
-  public static mergedAtOf(
-    fix: AIAgentTaskPullRequest,
-    run: VerifierRun,
-  ): Date {
+  public static mergedAtOf(fix: FollowedFix, run: VerifierRun): Date {
     return fix.mergedAt
       ? new Date(fix.mergedAt)
       : fix.productionStatusAt
@@ -371,13 +499,13 @@ export default class FixProductionVerifier {
    * Unverifiable on the way.
    */
   public static async awaitDeploy(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FollowedFix;
     run: VerifierRun;
     // The service whose deploys ship it; none reads every change of the project.
     serviceId?: ObjectID | undefined;
     mergedAt: Date;
   }): Promise<ShippedFix | null> {
-    const fix: AIAgentTaskPullRequest = data.fix;
+    const fix: FollowedFix = data.fix;
 
     if (
       fix.productionStatus === FixProductionStatus.Watching &&
@@ -518,16 +646,44 @@ export default class FixProductionVerifier {
 
   // What the check measured before the merge, kept for every later check.
   public static async saveBaseline(
-    fix: AIAgentTaskPullRequest,
+    fix: FollowedFix,
     baseline: FixProductionBaseline,
   ): Promise<void> {
-    await AIAgentTaskPullRequestService.updateOneById({
-      id: fix.id!,
-      data: { productionBaseline: baseline } as never,
-      props: { isRoot: true },
+    await FixProductionVerifier.writeFix(fix, {
+      productionBaseline: baseline,
     });
 
     fix.productionBaseline = baseline;
+  }
+
+  /*
+   * Writes a followed fix's production columns on its own table: OneUptime
+   * AI's pull request, or the link a person made (written as OneUptime's,
+   * without the hooks a person's change runs).
+   */
+  public static async writeFix(
+    fix: FollowedFix,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    if (isLinkedFix(fix)) {
+      await DataSecurityIssuePullRequestService.updateColumnsByIdWithoutHooks({
+        id: fix.id!,
+        data: data as never,
+      });
+
+      // Shown on the issue's page once the check holding it is done (#11290).
+      DataSecurityLinkedFixLive.noteProductionWrite({
+        fix,
+        columns: Object.keys(data),
+      });
+      return;
+    }
+
+    await AIAgentTaskPullRequestService.updateOneById({
+      id: fix.id!,
+      data: data as never,
+      props: { isRoot: true },
+    });
   }
 
   /*
@@ -537,7 +693,7 @@ export default class FixProductionVerifier {
    * the fix is settled Unverifiable instead of being retried for good.
    */
   public static async readOrSettle<T>(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FollowedFix;
     run: VerifierRun;
     isOver: boolean;
     // Why it cannot be told, when it is over.
@@ -567,7 +723,7 @@ export default class FixProductionVerifier {
    * project) recorded since the merge that contains the fix's commit.
    */
   public static async findDeployContainingFix(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FixCommitSource;
     // None reads every change of the project.
     serviceId?: ObjectID | undefined;
     mergedAt: Date;
@@ -859,7 +1015,7 @@ export default class FixProductionVerifier {
   }
 
   public static repositoryOf(
-    fix: AIAgentTaskPullRequest,
+    fix: FixCommitSource,
   ): GitHubRepositoryName | null {
     const owner: string | undefined =
       fix.repoOrganizationName || fix.codeRepository?.organizationName;
@@ -893,7 +1049,7 @@ export default class FixProductionVerifier {
 
   // The fix's own project, repository and commits: never shared between projects.
   private static compareKey(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FixCommitSource;
     repository: GitHubRepositoryName;
     fixCommitSha: string;
     deployCommitSha: string;
@@ -908,7 +1064,7 @@ export default class FixProductionVerifier {
    * the server down) is asked again next run.
    */
   private static async compare(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FixCommitSource;
     repository: GitHubRepositoryName;
     fixCommitSha: string;
     deployCommitSha: string;
@@ -970,7 +1126,7 @@ export default class FixProductionVerifier {
    * only a deploy of the fix's own commit counts there (deployContainsFix).
    */
   private static async compareOnCodeHost(data: {
-    fix: AIAgentTaskPullRequest;
+    fix: FixCommitSource;
     fixCommitSha: string;
     deployCommitSha: string;
     key: string;
@@ -1013,7 +1169,7 @@ export default class FixProductionVerifier {
 
   // The fix's repository's reader, read once a run.
   private static async readerFor(
-    fix: AIAgentTaskPullRequest,
+    fix: FixCommitSource,
     run: VerifierRun,
   ): Promise<CodeHostReader | null> {
     const repository: CodeRepository | undefined = fix.codeRepository;
@@ -1051,7 +1207,7 @@ export default class FixProductionVerifier {
    * commits (compares) and pull requests (a fix's diff).
    */
   public static async tokenFor(
-    fix: AIAgentTaskPullRequest,
+    fix: FixCommitSource,
     run: VerifierRun,
   ): Promise<string | null> {
     const installationId: string | undefined =
@@ -1096,7 +1252,7 @@ export default class FixProductionVerifier {
 
   // Records a verdict on the fix; the status time moves only when the status does.
   public static async settle(
-    fix: AIAgentTaskPullRequest,
+    fix: FollowedFix,
     run: VerifierRun,
     unfitVerdict: FixProductionVerdict,
     deploy?: {
@@ -1117,25 +1273,21 @@ export default class FixProductionVerifier {
       return;
     }
 
-    await AIAgentTaskPullRequestService.updateOneById({
-      id: fix.id!,
-      data: {
-        productionStatus: verdict.status,
-        productionSummary: verdict.summary,
-        ...(statusChanged ? { productionStatusAt: run.now } : {}),
-        ...(deploy
-          ? {
-              deployedAt: deploy.deployedAt,
-              ...(deploy.deployedVersion
-                ? { deployedVersion: deploy.deployedVersion }
-                : {}),
-              ...(deploy.deployedCommitSha
-                ? { deployedCommitSha: deploy.deployedCommitSha }
-                : {}),
-            }
-          : {}),
-      } as never,
-      props: { isRoot: true },
+    await FixProductionVerifier.writeFix(fix, {
+      productionStatus: verdict.status,
+      productionSummary: verdict.summary,
+      ...(statusChanged ? { productionStatusAt: run.now } : {}),
+      ...(deploy
+        ? {
+            deployedAt: deploy.deployedAt,
+            ...(deploy.deployedVersion
+              ? { deployedVersion: deploy.deployedVersion }
+              : {}),
+            ...(deploy.deployedCommitSha
+              ? { deployedCommitSha: deploy.deployedCommitSha }
+              : {}),
+          }
+        : {}),
     });
   }
 
@@ -1164,6 +1316,22 @@ export default class FixProductionVerifier {
         : { isResolved: false, regressedAt: now },
       props: { isRoot: true },
     });
+  }
+
+  // What a linked fix is followed with: fixSelect's columns, its issue and who linked it.
+  public static linkedFixSelect(): never {
+    const select: Record<string, unknown> = {
+      ...(FixProductionVerifier.fixSelect() as unknown as Record<
+        string,
+        unknown
+      >),
+      dataSecurityIssueId: true,
+      createdByUserId: true,
+    };
+
+    delete select["aiRunId"];
+
+    return select as never;
   }
 
   private static fixSelect(): never {

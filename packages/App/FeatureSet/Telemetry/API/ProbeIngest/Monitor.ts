@@ -1,6 +1,10 @@
+import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import ProbeSchedulingMiddleware from "../../Middleware/ProbeScheduling";
 import { ProbeExpressRequest } from "../../Types/Request";
 import MonitorUtil from "../../Utils/Monitor";
+import ProbeStepGate, { ItemForProbeKind } from "../../Utils/ProbeStepGate";
+import PROBE_STEP_NEEDS from "../../Utils/ProbeStepNeeds";
 import NetworkDeviceHydrationUtil from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
@@ -8,8 +12,12 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
-import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
-import Query from "Common/Server/Types/Database/Query";
+import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import MonitorProbeService, {
+  ClaimedMonitorProbe,
+} from "Common/Server/Services/MonitorProbeService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Express, {
   ExpressRequest,
@@ -22,36 +30,19 @@ import logger, {
 } from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
-import MonitorService from "Common/Server/Services/MonitorService";
-import ProjectService from "Common/Server/Services/ProjectService";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import MonitorTestService from "Common/Server/Services/MonitorTestService";
 import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
+import ClaimedMonitor from "Common/Server/Utils/Probe/ClaimedMonitor";
+import ProbePendingCount from "Common/Server/Utils/Probe/ProbePendingCount";
+import ProbePendingWorkCount from "../../Utils/ProbePendingWorkCount";
+import ProbeSchedulingLane from "Common/Server/Utils/Probe/ProbeSchedulingLane";
+import {
+  PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECONDS,
+  ProbeSchedulingBusyError,
+} from "Common/Server/Utils/Probe/ProbeSchedulingLimiter";
 
 const router: ExpressRouter = Express.getRouter();
-
-type GetMonitorFetchQueryFunction = (probeId: ObjectID) => Query<MonitorProbe>;
-
-const getMonitorFetchQuery: GetMonitorFetchQueryFunction = (
-  probeId: ObjectID,
-): Query<MonitorProbe> => {
-  const monitorFetchQuery: Query<MonitorProbe> = {
-    probeId: probeId,
-    isEnabled: true,
-    nextPingAt: QueryHelper.lessThanEqualToOrNull(
-      OneUptimeDate.getCurrentDate(),
-    ),
-    monitor: {
-      ...MonitorService.getEnabledMonitorQuery(),
-    },
-    project: {
-      ...ProjectService.getActiveProjectStatusQuery(),
-    },
-  };
-
-  return monitorFetchQuery;
-};
 
 /*
  * This API returns the count of monitors pending to be probed for the authenticated probe.
@@ -78,7 +69,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -93,26 +84,54 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
-      // Get count of monitors pending to be probed
-      const monitorProbesCount: PositiveNumber =
-        await MonitorProbeService.countBy({
-          query: getMonitorFetchQuery(probeId),
-          props: {
-            isRoot: true,
+      /*
+       * The monitors and network-device polls waiting for this probe, by each
+       * claim's own rule, up to PENDING_PROBE_WORK_COUNT_CAP - far more than
+       * autoscaling reads (ProbePendingWorkCount.countDueForProbe). Counted
+       * under the probe scheduling limit; while this server is too busy to
+       * count in time, the probe's last count, never 0 (ProbePendingCount).
+       */
+      let pendingCount: number;
+
+      try {
+        pendingCount = await ProbePendingCount.get(
+          probeId.toString(),
+          (): Promise<number> => {
+            return ProbePendingWorkCount.countDueForProbe({
+              probeId: probeId,
+              dueAt: OneUptimeDate.getCurrentDate(),
+            });
           },
-        });
+        );
+      } catch (err) {
+        if (err instanceof ProbeSchedulingBusyError) {
+          /*
+           * Busy, and no last count to give: an error, which the autoscaler
+           * reads as "no reading" and keeps the replicas it has, never a 0
+           * that would scale the probe down.
+           */
+          res.setHeader(
+            "Retry-After",
+            String(PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECONDS),
+          );
+          res.status(429).send({ message: err.message });
+          return;
+        }
+
+        throw err;
+      }
 
       logger.debug(
-        `Pending monitor count for probe ${probeId.toString()}: ${monitorProbesCount.toNumber()}`,
+        `Pending monitor count for probe ${probeId.toString()}: ${pendingCount}`,
         getLogAttributesFromRequest(req as any),
       );
 
       return Response.sendJsonObjectResponse(req, res, {
-        count: monitorProbesCount.toNumber(),
+        count: pendingCount,
       });
     } catch (err) {
       return next(err);
@@ -123,6 +142,23 @@ router.post(
 router.post(
   "/monitor/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  /*
+   * Under the probe scheduling limit, isolated in its own MonitorList lane
+   * so auxiliary feature polls can never starve core monitor check dispatch
+   * (#11745); a refused request claims nothing and is answered busy.
+   */
+  ProbeSchedulingMiddleware.limit(
+    (req: ExpressRequest, res: ExpressResponse): void => {
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        [],
+        new PositiveNumber(0),
+        Monitor,
+      );
+    },
+    { lane: ProbeSchedulingLane.MonitorList },
+  ),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -156,7 +192,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -171,7 +207,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -183,21 +219,27 @@ router.post(
       );
 
       /*
-       * Atomically claim monitors for this probe instance using FOR UPDATE SKIP LOCKED
-       * This prevents multiple instances of the same probe from picking up the same monitors
+       * Claim monitors for this probe instance: one statement that takes the
+       * oldest due ones nobody else holds (FOR NO KEY UPDATE SKIP LOCKED, see
+       * claimMonitorProbesForProbing). Instances of the same probe never
+       * pick up the same monitors, and claims made at once each get the
+       * next ones, never nothing (#10819). The same statement hands back
+       * each claimed monitor as the probe is handed it, oldest due first:
+       * the answer takes no second read (#11120). Each one's next check is
+       * written by the claim too.
        */
-      const claimedMonitorProbeIds: Array<ObjectID> =
+      const claimed: Array<ClaimedMonitorProbe> =
         await MonitorProbeService.claimMonitorProbesForProbing({
           probeId: probeId,
           limit: limit,
         });
 
       logger.debug(
-        `Claimed ${claimedMonitorProbeIds.length} monitor probes for probing`,
+        `Claimed ${claimed.length} monitor probes for probing`,
         getLogAttributesFromRequest(req as any),
       );
 
-      if (claimedMonitorProbeIds.length === 0) {
+      if (claimed.length === 0) {
         logger.debug(
           "No monitors to probe",
           getLogAttributesFromRequest(req as any),
@@ -211,47 +253,12 @@ router.post(
         );
       }
 
-      // Fetch the full monitor details for the claimed monitors
-      const monitorProbes: Array<MonitorProbe> =
-        await MonitorProbeService.findBy({
-          query: {
-            _id: QueryHelper.any(claimedMonitorProbeIds),
-          },
-          select: {
-            nextPingAt: true,
-            probeId: true,
-            monitorId: true,
-            monitor: {
-              monitorSteps: true,
-              monitorType: true,
-              monitoringInterval: true,
-              projectId: true,
-            },
-          },
-          limit: limit,
-          skip: 0,
-          props: {
-            isRoot: true,
-          },
-        });
-
-      logger.debug(
-        "Fetched monitor list",
-        getLogAttributesFromRequest(req as any),
-      );
-      logger.debug(monitorProbes, getLogAttributesFromRequest(req as any));
-
-      /*
-       * nextPingAt is now computed during claimMonitorProbesForProbing,
-       * so no second update is needed here.
-       */
-
-      const monitors: Array<Monitor> = monitorProbes
-        .map((monitorProbe: MonitorProbe) => {
-          return monitorProbe.monitor!;
+      const monitors: Array<Monitor> = claimed
+        .map((claimedMonitorProbe: ClaimedMonitorProbe): Monitor => {
+          return claimedMonitorProbe.monitor;
         })
-        .filter((monitor: Monitor) => {
-          return Boolean(monitor._id);
+        .filter((monitor: Monitor): boolean => {
+          return Boolean(monitor?._id);
         });
 
       /*
@@ -291,9 +298,11 @@ router.post(
       const secretsByMonitorId: Map<
         string,
         Array<MonitorSecret>
-      > = await MonitorUtil.loadMonitorSecretsForMonitors(
-        monitorIdsNeedingSecrets,
-      );
+      > = monitorIdsNeedingSecrets.length > 0
+        ? await MonitorUtil.loadMonitorSecretsForMonitors(
+            monitorIdsNeedingSecrets,
+          )
+        : new Map();
 
       const monitorIdsNeedingSecretsSet: Set<string> = new Set(
         monitorIdsNeedingSecrets.map((id: ObjectID) => {
@@ -304,29 +313,78 @@ router.post(
       let monitorsWithSecretPopulated: Array<Monitor> = [];
       const monitorWithSecretsPopulatePromises: Array<Promise<Monitor>> = [];
 
+      /*
+       * A probe that hides the values filled into a step in its own log is
+       * handed them beside the step (#10875); an older one is handed
+       * nothing more than it was.
+       */
+      const handSecretValuesToHide: boolean = ProbeStepGate.isDeclaredByRequest(
+        data,
+        ProbeCapability.HideSecretValuesInLogs,
+      );
+
       for (const monitor of monitors) {
         const monitorKey: string | undefined = monitor.id?.toString();
 
-        monitorWithSecretsPopulatePromises.push(
-          MonitorUtil.populateSecrets(
-            monitor,
-            monitorKey && monitorIdsNeedingSecretsSet.has(monitorKey)
-              ? secretsByMonitorId.get(monitorKey) || []
-              : undefined,
-          ),
-        );
+        if (monitorKey && monitorIdsNeedingSecretsSet.has(monitorKey)) {
+          monitorWithSecretsPopulatePromises.push(
+            MonitorUtil.populateSecrets(
+              monitor,
+              secretsByMonitorId.get(monitorKey) || [],
+              { handSecretValuesToHide: handSecretValuesToHide },
+            ),
+          );
+        } else {
+          /*
+           * Fast path: no step in this monitor references monitorSecrets.* or
+           * getTotpCode. Clear probe-only secret fields directly without
+           * running deep secret-population scans or DB lookups (#11745).
+           */
+          for (const step of monitor.monitorSteps?.data
+            ?.monitorStepsInstanceArray || []) {
+            if (step?.data) {
+              step.data.totpSecrets = undefined;
+              step.data.secretValuesToHide = undefined;
+            }
+          }
+
+          monitorWithSecretsPopulatePromises.push(Promise.resolve(monitor));
+        }
       }
 
       monitorsWithSecretPopulated = await Promise.all(
         monitorWithSecretsPopulatePromises,
       );
 
+      /*
+       * A step that needs a one-time code, or a request body only a newer
+       * probe sends, goes only to a probe that declares it can; an older
+       * custom probe's is failed, as its own result, with a sentence saying
+       * to update the probe (ProbeStepGate, #9759, #10737).
+       */
+      monitorsWithSecretPopulated =
+        await ProbeStepGate.keepStepsFromProbesTooOld({
+          items: monitorsWithSecretPopulated,
+          probeId: probeId,
+          requestBody: data,
+          kind: ItemForProbeKind.Monitor,
+          needs: PROBE_STEP_NEEDS,
+        });
+
+      /*
+       * Strip monitorCriteria (which probes never evaluate) while preserving
+       * compact precomputed `useHeadRequest` / `checkDnssec` flags (#11745).
+       */
+      for (const monitor of monitorsWithSecretPopulated) {
+        ClaimedMonitor.stripCriteriaForProbe(monitor);
+      }
+
+      /*
+       * A count, never the monitors: they now hold the secrets' values, which
+       * the logger's redaction (by field name) cannot all tell apart.
+       */
       logger.debug(
-        "Populated secrets",
-        getLogAttributesFromRequest(req as any),
-      );
-      logger.debug(
-        monitorsWithSecretPopulated,
+        `Populated secrets for ${monitorsWithSecretPopulated.length} monitors`,
         getLogAttributesFromRequest(req as any),
       );
 
@@ -350,6 +408,23 @@ router.post(
 router.post(
   "/monitor-test/list",
   ProbeAuthorization.isAuthorizedServiceMiddleware,
+  /*
+   * Under the probe scheduling limit, in the lane of its own Test Monitor
+   * runs have: someone is waiting for the answer, and it never waits behind
+   * the probe's monitor fetches (#10819).
+   */
+  ProbeSchedulingMiddleware.limit(
+    (req: ExpressRequest, res: ExpressResponse): void => {
+      return Response.sendEntityArrayResponse(
+        req,
+        res,
+        [],
+        new PositiveNumber(0),
+        MonitorTest,
+      );
+    },
+    { lane: ProbeSchedulingLane.MonitorTests },
+  ),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -383,7 +458,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -398,7 +473,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Probe not found"),
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
         );
       }
 
@@ -410,8 +485,9 @@ router.post(
       );
 
       /*
-       * Atomically claim monitor tests with FOR UPDATE SKIP LOCKED to prevent
-       * duplicate test execution across concurrent probe replicas.
+       * Claim monitor tests in one statement, FOR NO KEY UPDATE SKIP LOCKED,
+       * so concurrent probe replicas never run the same test
+       * (MonitorTestService.claimMonitorTestsForProbing).
        */
       const claimedMonitorTestIds: Array<ObjectID> =
         await MonitorTestService.claimMonitorTestsForProbing({
@@ -429,6 +505,11 @@ router.post(
           "No monitor tests to probe",
           getLogAttributesFromRequest(req as any),
         );
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.MonitorTests,
+          false,
+        ).catch(() => {});
         return Response.sendEntityArrayResponse(
           req,
           res,
@@ -437,6 +518,12 @@ router.post(
           MonitorTest,
         );
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.MonitorTests,
+        true,
+      ).catch(() => {});
 
       const monitorTests: Array<MonitorTest> = await MonitorTestService.findBy({
         query: {
@@ -483,9 +570,17 @@ router.post(
         Promise<MonitorTest>
       > = [];
 
+      // As for monitors: only to a probe that hides them (#10875).
+      const handSecretValuesToHide: boolean = ProbeStepGate.isDeclaredByRequest(
+        data,
+        ProbeCapability.HideSecretValuesInLogs,
+      );
+
       for (const monitorTest of monitorTests) {
         monitorTestsWithSecretsPopulatePromises.push(
-          MonitorUtil.populateSecretsOnMonitorTest(monitorTest),
+          MonitorUtil.populateSecretsOnMonitorTest(monitorTest, {
+            handSecretValuesToHide: handSecretValuesToHide,
+          }),
         );
       }
 
@@ -493,12 +588,19 @@ router.post(
         monitorTestsWithSecretsPopulatePromises,
       );
 
+      // As for monitors: a test's step a probe cannot run too (#9759, #10737).
+      monitorTestsWithSecretPopulated =
+        await ProbeStepGate.keepStepsFromProbesTooOld({
+          items: monitorTestsWithSecretPopulated,
+          probeId: probeId,
+          requestBody: data,
+          kind: ItemForProbeKind.MonitorTest,
+          needs: PROBE_STEP_NEEDS,
+        });
+
+      // A count, never the tests: they now hold the secrets' values.
       logger.debug(
-        "Populated secrets",
-        getLogAttributesFromRequest(req as any),
-      );
-      logger.debug(
-        monitorTestsWithSecretPopulated,
+        `Populated secrets for ${monitorTestsWithSecretPopulated.length} monitor tests`,
         getLogAttributesFromRequest(req as any),
       );
 

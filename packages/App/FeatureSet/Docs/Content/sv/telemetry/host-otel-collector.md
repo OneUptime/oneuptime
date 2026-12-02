@@ -37,6 +37,7 @@ flowchart TB
 | **Systemd-enheter** (Linux) | Receivern `systemd`. |
 | **Tjänster** (Windows) | Receivern `windows_service`. |
 | Inventarieposten | Processorn `resourcedetection`, plus [attributen du stämplar](#inventarieattribut-ip-mac-serienummer-tillverkare-modell-firmware). |
+| Moln-VM:en den är | Processorn `resourcedetection/cloud`: på en EC2-instans, en Compute Engine-VM eller en Azure-VM, vilket moln, konto, region och vilken instans den är. Se [På en moln-VM](#på-en-moln-vm). |
 | **Agentversion** | `oneuptime.agent.version` i processorn `resource`. |
 
 En värd registreras så snart en batch som har `host.name` också har `hostmetrics`- eller `process`-mätvärden, eller ett `os.type`-attribut. Processorn `resourcedetection` sätter alla dessa, och därför lägger varje konfiguration den först. `host.id` eller `host.arch` ensamma registrerar ingen värd, och telemetri med en Kubernetes-identitet (`k8s.cluster.name`, `k8s.node.name`, `k8s.pod.name`) arkiveras i stället under sitt kluster: övervaka Kubernetes-noder med [Kubernetes-agenten](/docs/telemetry/kubernetes-agent).
@@ -46,7 +47,7 @@ En värd registreras så snart en batch som har `host.name` också har `hostmetr
 - En intagningsnyckel. Skapa en under **Projektinställningar → Telemetri och APM → Intagningsnycklar** och kopiera värdet. Collectorn skickar den som huvudet `x-oneuptime-token`.
 - Administratörsrättigheter på maskinen: `sudo` på Linux och macOS, en PowerShell-prompt med förhöjda rättigheter på Windows.
 - Utgående HTTPS från maskinen till din OneUptime-URL.
-- Contrib-distributionen av collectorn, `otelcol-contrib`. Kärnbygget `otelcol` saknar de receivers och processorer som dessa konfigurationer använder. Receivern `systemd` (Linux) fungerar från v0.143.0 och receivern `windows_service` (Windows) från v0.155.0; kommandona nedan installerar v0.161.0, den utgåva som OneUptime låser.
+- Contrib-distributionen av collectorn, `otelcol-contrib`. Kärnbygget `otelcol` saknar de receivers och processorer som dessa konfigurationer använder. Receivern `systemd` (Linux) fungerar från v0.143.0 och receivern `windows_service` (Windows) från v0.155.0; kommandona nedan installerar v0.165.0, den utgåva som OneUptime låser.
 
 ## Installera collectorn
 
@@ -99,10 +100,69 @@ receivers:
           process.memory.utilization:
             enabled: true
 
-  # The systemd journal: every unit's logs, info and above.
+  # The systemd journal: every unit's logs, info and above. Each line is sent
+  # as its message, at its level, with the unit it is about and - for a unit
+  # that failed - systemd's own result and exit status, which the Systemd
+  # Units page reads why it failed from. The rest of an entry (its command
+  # line, user and group ids, cursor) stays on this host.
   journald:
-    directory: /var/log/journal
     priority: info
+    # A line holding a control character arrives as text, not as numbers.
+    convert_message_bytes: true
+    operators:
+      # What systemd itself says about a unit comes from PID 1, naming it in UNIT.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT != nil'
+        from: body.UNIT
+        to: attributes["systemd.unit.name"]
+      - type: move
+        if: 'attributes["systemd.unit.name"] == nil and body._SYSTEMD_UNIT != nil'
+        from: body._SYSTEMD_UNIT
+        to: attributes["systemd.unit.name"]
+      # Why a unit failed, in systemd's words: its result and how its process ended.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT_RESULT != nil'
+        from: body.UNIT_RESULT
+        to: attributes["systemd.unit.result"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_CODE != nil'
+        from: body.EXIT_CODE
+        to: attributes["systemd.unit.exit_code"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_STATUS != nil'
+        from: body.EXIT_STATUS
+        to: attributes["systemd.unit.exit_status"]
+      - type: move
+        if: 'body.SYSLOG_IDENTIFIER != nil'
+        from: body.SYSLOG_IDENTIFIER
+        to: attributes["syslog.identifier"]
+      - type: move
+        if: 'body._PID != nil'
+        from: body._PID
+        to: attributes["process.pid"]
+      # The journal's priority as the line's severity: syslog's levels.
+      - type: severity_parser
+        if: 'body.PRIORITY != nil'
+        parse_from: body.PRIORITY
+        preset: none
+        overwrite_text: true
+        mapping:
+          fatal: "0"
+          error3: "1"
+          error2: "2"
+          error: "3"
+          warn: "4"
+          info2: "5"
+          info: "6"
+          debug: "7"
+      # Nothing else of the entry leaves the host: the message is the line.
+      - type: retain
+        fields:
+          - body.MESSAGE
+      - type: move
+        from: body.MESSAGE
+        to: body
+        on_error: send_quiet
 
   # Powers the Systemd Units tab (otelcol-contrib v0.143.0+).
   systemd:
@@ -136,11 +196,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -154,11 +231,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -234,11 +311,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -252,11 +346,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -342,11 +436,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -360,19 +471,19 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-Varje konfiguration är den som instrumentpanelen skriver under **Produkter → Infrastruktur → Värdar → Dokumentation**, med en loggpipeline tillagd: processorerna är `resourcedetection`, `resource` och `batch`, och exportören är `otlphttp/oneuptime`. Den sätter ingen `service.name`, så värdens telemetri tillhör värden själv, arkiverad som `host/<hostname>`. Lägg bara till en `service.name` i processorn `resource` om du vill att den i stället arkiveras under en telemetritjänst med det namnet.
+Varje konfiguration är den som instrumentpanelen skriver under **Produkter → Infrastruktur → Värdar → Dokumentation**, med en loggpipeline tillagd: processorerna är `resourcedetection`, `resourcedetection/cloud`, `resource` och `batch`, och exportören är `otlphttp/oneuptime`. Den sätter ingen `service.name`, så värdens telemetri tillhör värden själv, arkiverad som `host/<hostname>`. Lägg bara till en `service.name` i processorn `resource` om du vill att den i stället arkiveras under en telemetritjänst med det namnet.
 
 ### Installera och starta collectorn
 
@@ -381,7 +492,7 @@ Varje konfiguration är den som instrumentpanelen skriver under **Produkter → 
 På Debian eller Ubuntu:
 
 ```bash
-VERSION=0.161.0                      # the release OneUptime pins
+VERSION=0.165.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -392,7 +503,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 På RHEL, CentOS, Fedora eller Amazon Linux:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -413,7 +524,7 @@ sudo systemctl status otelcol-contrib
 Den paketerade enheten kör collectorn som den oprivilegierade användaren `otelcol-contrib`. Gruppen `systemd-journal` låter den läsa journalen; för att följa filer i `/var/log` (läsbara för gruppen `adm` på Debian och Ubuntu) lägger du också till den gruppen. För att skraparen `process` ska se andra användares processer ger du den förmågan `CAP_SYS_PTRACE`.
 @tab macOS
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -458,7 +569,7 @@ Använd detta tarball-arkiv, inte Homebrew: Homebrew-formeln är kärnbygget, so
 Från en PowerShell-prompt med förhöjda rättigheter, i mappen som innehåller `config.yaml`, kör du hela det här blocket på en gång: varje rad beror på variablerna ovanför den.
 
 ```powershell
-$VERSION = "0.161.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -543,18 +654,20 @@ På en systemd-värd upprepar `/var/log/syslog` och `/var/log/messages` det som 
 
 ### systemd-journal
 
-På en systemd-värd läser receivern `journald` loggarna från alla enheter på ett ställe, med deras strukturerade fält. Linux-konfigurationen ovan läser dem alla från `info` och uppåt; begränsa den till vissa enheter:
+På en systemd-värd läser receivern `journald` loggarna från alla enheter på ett ställe. Linux-konfigurationen ovan läser dem alla från `info` och uppåt, och dess `operators` skickar varje post som sitt meddelande, på sin syslog-nivå, arkiverad under enheten den gäller (`systemd.unit.name`). För en enhet som misslyckades lägger de till systemds eget resultat och hur dess process slutade (`systemd.unit.result`, `systemd.unit.exit_code`, `systemd.unit.exit_status`), och utifrån dem säger värdens sida **Systemd-enheter** varför den misslyckades. Inget annat av en post lämnar maskinen: ingen kommandorad, användare eller markör.
+
+Behåll operatorerna när du ändrar receivern: utan dem kommer varje rad som hela journalposten i JSON, under ingen enhet, och sidan för en enhet som misslyckades kan inte säga varför den misslyckades. För att bara läsa vissa enheter listar du dem under `units`:
 
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       # Drop this list to ingest everything; restrict it to limit volume.
       - ssh.service
       - cron.service
       - nginx.service
     priority: info
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 Receivern kör `journalctl`, som alla systemd-värdar har, och collectorns användare måste vara med i gruppen `systemd-journal`.
@@ -587,7 +700,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 Receivern kom först i `otelcol-contrib` v0.142.0, och v0.143.0 är den första utgåvan som är värd att köra. Om du lägger till `systemd` i något äldre misslyckas starten med `'receivers' unknown type: "systemd"`; v0.142.0 ensam kallar sitt CPU-mätvärde `systemd.unit.cpu.time` och letar efter cgroup-statistik på varje enhet, vilket loggar ett skrapfel för varje enhet som inte är `.service`.
@@ -689,7 +802,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 Etiketter matchas utan hänsyn till skiftläge, så en befintlig `Production`-etikett återanvänds i stället för att dupliceras, och etiketter som lagts till i OneUptime tas aldrig bort av collectorn.
@@ -736,7 +849,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
 Lägg till `resource/oneuptime-hardware` i den processorlista du redan har i stället för att klistra in den här raden över den: tar du bort `resource` förlorar värden sin **Agentversion**. Behåll `resourcedetection` först i vilket fall som helst: det är den som kopplar batchen till värden.
@@ -852,7 +965,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.161.0 \
+  otel/opentelemetry-collector-contrib:0.165.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -863,7 +976,7 @@ docker run -d \
 Där paket inte är ett alternativ packar du upp den statiska binärfilen och ger den en egen systemd-enhet:
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -928,11 +1041,11 @@ Loggar är nästan alltid den största andelen, och collectorn läser bara det d
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       - ssh.service
       - nginx.service
     priority: warning # info and debug are dropped before export
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 - Begränsa den högvolymiga händelsekanalen `Security` till de händelse-ID:n du granskar med en `query:` (som i [Windows-händelseloggar](#windows-händelseloggar)), eller släpp kanalen.
@@ -1082,11 +1195,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resource, batch]
+      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resource, batch]
+      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1153,11 +1266,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -1171,14 +1301,23 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
 Lägg tillbaka en `logs`-pipeline, med en smal `filelog`- eller `journald`-receiver, när du behöver den.
 
 > [!CAUTION]
-> Var försiktig med vad du skär bort. En loggmonitor behöver att dess loggar kommer in, så att filtrera bort en allvarlighetsgrad eller en kanal tystar de monitorer som bevakar den, och Host-larmmallarna behöver `*.utilization`-mätvärdena. Trimma data som du inte agerar på, inte data som en monitor bevakar, och kontrollera minskningen under **Projektinställningar → Fakturering och fakturor → Användningshistorik** en dag eller två senare (användning räknas per dag) innan du drar i nästa spak.
+> Var försiktig med vad du skär bort. En loggmonitor behöver att dess loggar kommer in, så att filtrera bort en allvarlighetsgrad eller en kanal tystar de monitorer som bevakar den, och Host-larmmallarna behöver `*.utilization`-mätvärdena. Trimma data som du inte agerar på, inte data som en monitor bevakar, och kontrollera minskningen under **Projektinställningar → Telemetri och APM → Användning** en dag eller två senare (användning räknas per dag) innan du drar i nästa spak.
+
+## På en moln-VM
+
+Processorn `resourcedetection/cloud` frågar VM:ens egen metadatatjänst vilket moln, konto, region och vilken instans den är, och stämplar `cloud.provider`, `cloud.account.id`, `cloud.region` och `host.id`, satt till molnets eget instans-ID. OneUptime kopplar sedan värden till den VM som dess [molnanslutning](/docs/telemetry/cloud-accounts) listar, så att varje sida länkar till den andra, och bedömer VM:en utifrån minnet som värden läser: se [Storleksanpassning utifrån OneUptimes egna mätvärden](/docs/telemetry/cloud-costs#storleksanpassning-utifrån-oneuptimes-egna-mätvärden).
+
+- **Värden behåller sitt namn.** Varje molndetektors `host.name` är avstängt, så `host.name` förblir det som detektorn `system` stämplar, och värden behåller sin sida.
+- **Utanför ett moln gör den ingenting.** På en maskin utan moln hittar varje detektor ingen metadatatjänst och stämplar ingenting.
+- **Den läser inga autentiseringsuppgifter.** Den läser bara metadatatjänsten, som inte behöver några, och inga av VM:ens taggar eller etiketter.
+- **En container kanske inte når den.** En insamlare i en Docker-container på en EC2-instans når metadatatjänsten bara om instansen tillåter ett andra nätverkshopp (dess `HttpPutResponseHopLimit` är 2).
 
 ## Självhostad OneUptime och proxyservrar
 

@@ -2,6 +2,9 @@
 
 Eine Bereitschaftsrichtlinie alarmiert Personen in Stufen. Jede Eskalationsregel ist eine Stufe: wer alarmiert wird und wie lange auf eine Bestätigung gewartet wird, bevor die nächste Stufe alarmiert wird. Die Regeln einer Richtlinie stehen der Reihe nach auf ihrer Seite **Eskalationsregeln**.
 
+> [!TIP]
+> Neu hier? Folgen Sie zuerst der Anleitung: [Per Anruf, SMS oder Push alarmiert werden](/docs/guides/paging).
+
 ```mermaid title="Eine Bereitschaftsrichtlinie alarmiert Stufe für Stufe, bis jemand bestätigt"
 flowchart TB
     trigger["Vorfall oder Warnung"] --> level1["Level 1 alarmiert"]
@@ -29,7 +32,7 @@ flowchart TB
 Wenn Sie auf der Seite **Bereitschaftsrichtlinien** eine Bereitschaftsrichtlinie anlegen, fragt das Formular nach ihrem **Name** und **Wer wird zuerst alarmiert?**. Die Frage nutzt dieselbe Auswahl wie **Benachrichtigen**: Bereitschaftspläne, Teams und Personen, so viele Sie brauchen. Die Ausgewählten bilden die erste Eskalationsregel der Richtlinie, **Level 1**, die **30 Minuten** auf eine Bestätigung wartet, bevor die nächste Stufe alarmiert wird.
 
 :::steps
-1. Öffnen Sie **Bereitschaftsdienst** > **Bereitschaftsrichtlinien** und klicken Sie auf **Bereitschaftsrichtlinie erstellen**.
+1. Öffnen Sie **Bereitschaft** > **Bereitschaftsrichtlinien** und klicken Sie auf **Bereitschaftsrichtlinie erstellen**.
 2. Geben Sie einen **Name** ein.
 3. Klicken Sie unter **Wer wird zuerst alarmiert?** auf **Empfänger hinzufügen** und wählen Sie die Bereitschaftspläne, Teams und Personen, die zuerst alarmiert werden.
 4. Klicken Sie auf **Bereitschaftsrichtlinie erstellen**. Die neue Richtlinie öffnet sich danach auf ihrer Seite **Eskalationsregeln**, wo Sie weitere Stufen hinzufügen können.
@@ -42,7 +45,7 @@ Wenn Sie auf der Seite **Bereitschaftsrichtlinien** eine Bereitschaftsrichtlinie
 :::steps
 ### Die Eskalationsregeln der Richtlinie öffnen
 
-Öffnen Sie die Bereitschaftsrichtlinie, wählen Sie im Seitenmenü **Eskalationsregeln** und klicken Sie auf **Eskalationsregel hinzufügen**. Der Dialog ist eine kurze Seite.
+Öffnen Sie die Bereitschaftsrichtlinie, wählen Sie im Seitenmenü **Eskalationsregeln** und klicken Sie auf **Eskalationsregel hinzufügen**. Der Dialog ist eine kurze Seite. Er nennt die Stufe der Richtlinie, die die Regel hinzufügt.
 
 ### Wählen, wer benachrichtigt wird
 
@@ -58,6 +61,10 @@ Klicken Sie unter **Benachrichtigen** auf **Empfänger hinzufügen**, suchen Sie
 ### Festlegen, wie lange gewartet wird
 
 **Eskalieren nach (in Minuten)** ist die Wartezeit auf eine Bestätigung, bevor die nächste Stufe alarmiert wird. Der Wert beginnt bei **30 Minuten**; ändern Sie ihn so, wie es zur Stufe passt.
+
+![Der Dialog „Eskalationsregel hinzufügen“ einer Richtlinie mit einer Stufe, „Alarmiert nach (in Minuten)“ ist markiert](screen:escalation-rule-paged-after)
+
+Eine Regel, die nach der ersten hinzukommt, fragt stattdessen **Alarmiert nach (in Minuten)**: wie lange die Stufe davor auf eine Bestätigung wartet, bevor diese alarmiert wird. Der Wert beginnt bei der Wartezeit dieser Stufe und wird als ihre Wartezeit gespeichert; die neue Stufe selbst wartet 30 Minuten, bis Sie eine weitere nach ihr hinzufügen. Wer Regeln hinzufügen, aber nicht ändern darf, wird nach **Eskalieren nach (in Minuten)** gefragt, und der Dialog sagt, wann die neue Stufe alarmiert wird.
 
 ### Die Regel benennen, wenn Sie möchten
 
@@ -89,7 +96,7 @@ Die Übersicht oben auf der Seite **Eskalationsregeln** zeigt die ganze Leiter: 
 
 ### Wie jede Person erreicht wird
 
-Wie jede Person erreicht wird, die eine Stufe alarmiert, bestimmen ihre eigenen Bereitschaftsregeln: **Benutzereinstellungen** > **Bereitschaftsregeln**, mit je einem Tab für Vorfälle, Vorfallsepisoden, Warnungen und Warnungsepisoden und einer Karte pro Schweregrad, die zeigt, welche Benachrichtigungsmethode nach welcher Wartezeit verwendet wird. Projektadministratoren sehen und ändern die Regeln eines Mitglieds unter **Benutzer** > das Mitglied > **Bereitschaftsregeln**. Siehe [Persönliche Bereitschaftsregeln](/docs/notifications/on-call-rules).
+Wie jede Person erreicht wird, die eine Stufe alarmiert, bestimmen ihre eigenen Bereitschaftsregeln: **Benutzereinstellungen** > **Wie ich erreichbar bin**, mit je einem Tab für Vorfälle, Vorfallsepisoden, Warnungen und Warnungsepisoden und einer Karte pro Schweregrad, die zeigt, welche Benachrichtigungsmethode nach welcher Wartezeit verwendet wird. Projektadministratoren sehen und ändern die Regeln eines Mitglieds unter **Benutzer** > das Mitglied > **Wie ich erreichbar bin**. Siehe [Wie ich erreichbar bin](/docs/notifications/on-call-rules).
 
 ```mermaid title="Wen eine Stufe alarmiert und wie jede Person erreicht wird"
 flowchart TB
@@ -162,16 +169,18 @@ Eine nicht gesendete Alarmierung sagt unter **Bereitschaftsprotokolle** in den B
 - das Guthaben des Projekts konnte sie nicht bezahlen, und wer Guthaben aufladen kann;
 - der Kanal ist im Projekt ausgeschaltet, und wer ihn einschalten kann.
 
-Die Eigentümer des Projekts erhalten dazu einmal eine E-Mail, bis das Guthaben aufgeladen oder der Kanal wieder eingeschaltet ist.
+Die Projektinhaber erhalten dazu einmal eine E-Mail, bis das Guthaben aufgeladen oder der Kanal wieder eingeschaltet ist.
 
-In OneUptime Cloud wird jede SMS, jeder Anruf, jede WhatsApp- und Telegram-Nachricht vom Guthaben des Projekts unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungseinstellungen** bezahlt: Ihre genauen Kosten werden abgebucht, wenn der Anbieter sie annimmt, egal wie viele Nachrichten gleichzeitig hinausgehen.
+Eine Alarmierung, die den Benachrichtigungsdienst von OneUptime nicht erreichen konnte, sagt `Could not reach the Notification service to send this (ECONNREFUSED).`, mit dem Code des Netzwerkfehlers in den Klammern. Eine Alarmierung, deren Versand nie fertig wurde, etwa weil ein Server während des Versands neu gestartet ist, sagt `Sending did not finish within 15 minutes, so this notification may not have been sent.` Wird der Versand doch noch fertig, ersetzt sein Ergebnis diese Meldung.
+
+In OneUptime Cloud wird jede SMS, jeder Anruf, jede WhatsApp- und Telegram-Nachricht vom Guthaben des Projekts unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle** bezahlt: Ihre genauen Kosten werden abgebucht, wenn der Anbieter sie annimmt, egal wie viele Nachrichten gleichzeitig hinausgehen.
 
 - Ist dort **Automatisches Aufladen** eingeschaltet, lädt die Nachricht, die das Guthaben unter dem Schwellenwert vorfindet, zuerst den eingestellten Betrag auf und belastet die Karte des Projekts; Nachrichten, die es im selben Moment niedrig vorfinden, belasten die Karte nur einmal.
-- Schlägt diese Belastung fehl (es gibt keine Zahlungsmethode oder die Karte wurde abgelehnt), versucht es das automatische Aufladen eine Stunde später erneut, und **Benachrichtigungseinstellungen** zeigt das bis dahin oben an. Guthaben von Hand aufzuladen oder das automatische Aufladen erneut zu speichern, versucht es sofort.
+- Schlägt diese Belastung fehl (es gibt keine Zahlungsmethode oder die Karte wurde abgelehnt), versucht es das automatische Aufladen eine Stunde später erneut, und **Benachrichtigungskanäle** zeigt das bis dahin oben an. Guthaben von Hand aufzuladen oder das automatische Aufladen erneut zu speichern, versucht es sofort.
 - Alarmierungen gehen mit dem verbleibenden Guthaben weiter hinaus, solange das automatische Aufladen die Karte nicht belasten kann.
 
 > [!IMPORTANT]
-> SMS, Telefonanrufe, WhatsApp und Telegram sind in einem neuen Projekt ausgeschaltet: In OneUptime Cloud wird jede Nachricht vom Guthaben des Projekts bezahlt, und eine selbst gehostete Installation braucht zuerst ein Twilio-Konto, ein SMS- und Anruf-Gateway oder einen Telegram-Bot. Solange ein Kanal aus ist, kann niemand im Projekt eine Methode dafür hinzufügen. Nur ein Projekteigentümer oder jemand mit der Rolle **Abrechnungs-Administrator** oder der Berechtigung **Manage Billing** kann einen Kanal einschalten, in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungseinstellungen** — ein Projektadministrator kann es nicht. Alle anderen erfahren überall, wo ein Kanal aus ist, genau, wer ihn einschalten kann: über ihrer eigenen Liste der Methoden dafür, in ihrer Einrichtungs-Checkliste und in der Meldung, die sie bekommen, wenn etwas den Kanal braucht.
+> SMS, Telefonanrufe, WhatsApp und Telegram sind in einem neuen Projekt ausgeschaltet: In OneUptime Cloud wird jede Nachricht vom Guthaben des Projekts bezahlt, und eine selbst gehostete Installation braucht zuerst ein Twilio-Konto, ein SMS- und Anruf-Gateway oder einen Telegram-Bot. Solange ein Kanal aus ist, kann niemand im Projekt eine Methode dafür hinzufügen. Nur ein Projektinhaber oder jemand mit der Rolle **Abrechnungs-Administrator** oder der Berechtigung **Manage Billing** kann einen Kanal einschalten, in der Karte **Benachrichtigungskanäle** unter **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle** — ein Projektadministrator kann es nicht. Alle anderen erfahren überall, wo ein Kanal aus ist, genau, wer ihn einschalten kann: über ihrer eigenen Liste der Methoden dafür, in ihrer Einrichtungs-Checkliste und in der Meldung, die sie bekommen, wenn etwas den Kanal braucht.
 
 ## Zur nächsten Person in der Rotation eskalieren
 
@@ -185,7 +194,7 @@ Eine Stufe kann die nächste Person in der Rotation eines Bereitschaftsplans ala
 
 :::steps
 1. Stellen Sie sicher, dass die erste Stufe der Richtlinie, **Level 1**, den Bereitschaftsplan benachrichtigt.
-2. Klicken Sie auf **Eskalationsregel hinzufügen**, dann auf **Empfänger hinzufügen**, und wählen Sie denselben Plan unter **Nächste in der Rotation**. Legen Sie **Eskalieren nach (in Minuten)** fest und klicken Sie auf **Regel erstellen**.
+2. Klicken Sie auf **Eskalationsregel hinzufügen**, dann auf **Empfänger hinzufügen**, und wählen Sie denselben Plan unter **Nächste in der Rotation**. Legen Sie **Alarmiert nach (in Minuten)** fest und klicken Sie auf **Regel erstellen**.
 3. Fügen Sie eine weitere Stufe für das Team oder die Führungskraft hinzu, die als Nächstes Bescheid bekommen soll.
 :::
 
@@ -258,6 +267,7 @@ Eskalationsregeln sind die Ressource `/api/on-call-duty-policy-escalation-rule`;
 - `escalateAfterInMinutes` hat außerhalb des Dashboards keinen Standardwert. Eine ohne diesen Wert angelegte Regel wartet nicht: Die nächste Stufe wird alarmiert, sobald diese gelaufen ist. Setzen Sie ihn ausdrücklich — 30 ist der Vorschlag des Dashboards.
 - Eine Regel, die mit `onCallSchedules`, `teams` oder `users` (Listen von IDs) in ihren `miscDataProps` angelegt wird, bekommt diese Empfänger; so sendet sie auch die Auswahl **Benachrichtigen** des Dashboards. Eine Regel ohne diese Angaben alarmiert niemanden, bis Sie über die obigen Ressourcen Empfänger hinzufügen.
 - Eine Regel, die mit `nextInRotationSchedules` (einer Liste von Plan-IDs) in ihren `miscDataProps` angelegt wird, alarmiert die nächste Person in der Rotation jedes dieser Pläne. In der Ressource `-schedule` bewirkt eine Zeile, deren `pageNextInRotation` auf `true` steht, dasselbe; der Wert wird beim Anlegen der Zeile gesetzt.
+- Eine Regel alarmiert jede Person, jedes Team und jeden Plan einmal, und einen Plan einmal für jede Art, wie sie ihn alarmiert. Fügen Sie über die obigen Ressourcen oder Terraform einen Empfänger hinzu, den die Regel schon alarmiert, wird das mit einem Fehler abgewiesen, der den Empfänger und die Regel nennt, und nichts ändert sich. Eine ID, die zweimal in einer Liste in `miscDataProps` steht, wird einmal hinzugefügt.
 - Regeln, die nach ihrer Stufe heißen, werden umbenannt, wenn Sie Regeln im Dashboard verschieben oder löschen. Eine Änderung von `order` über die API oder Terraform ändert nur die Reihenfolge.
 - Wird eine Bereitschaftsrichtlinie über `/api/on-call-duty-policy` mit `onCallSchedules`, `teams` oder `users` (Listen von IDs) in ihren `miscDataProps` angelegt, bekommt sie wie im Dashboard ihre erste Eskalationsregel: **Level 1**, die diese alarmiert, mit einem `escalateAfterInMinutes` von 30. Jede ID muss zum Projekt gehören, und der Aufrufer muss Eskalationsregeln anlegen dürfen, sonst wird die Richtlinie nicht angelegt. Ohne diese Angaben hat die Richtlinie wie bisher keine Regeln; die Terraform-Ressource für Richtlinien sendet sie nicht.
 

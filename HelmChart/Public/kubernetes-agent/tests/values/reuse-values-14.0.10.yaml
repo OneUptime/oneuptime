@@ -14,10 +14,13 @@
 # this chart's (a key a later chart adds needs a null here too). The user's
 # own values (clusterName, oneuptime.*) are set by each test.
 chartDefaultsVersion: null
+profile: null
+aiAgent: null
 # 14.0.10 ran collector 0.96.0; a later chart moved the default.
 image:
   tag: "0.96.0"
 ebpf:
+  enabled: true
   image:
     tag: v0.9.0
   excludeExePaths: "*/sh,*/bash,*/dash,*/busybox,*/sleep,*/grep,*/awk,*/sed,*/ps,*/cat,*/find,*/runc,*/containerd*,*/dockerd,*/kubelet,*/kube-proxy,*/coredns,*/etcd,*/otelcol*,*/ebpf-instrument,*/obi,*/linkerd2-proxy,*/envoy,*/istio-pilot-agent,*/pilot-agent,*/cilium-agent,*/cilium-operator,*/cilium-envoy,*/calico-node,*/kube-router,*/firefox,*/firefox-bin,*/headless_shell,*/chrome,*/chromium,*/webkit,*/clickhouse"
@@ -31,3 +34,14 @@ ebpf:
   extraSpanAttributes: null
   nodejs: null
   routes: null
+# 14.0.10 did not read RBAC, service accounts or network policies (#9627).
+resourceSpecs:
+  compliance: null
+# 14.0.10 granted nodes/proxy on every cluster, and its cost Prometheus read
+# cAdvisor through the API server's node proxy (#9878).
+kubeletstats:
+  nodesProxy: null
+cost:
+  enabled: auto
+  prometheus:
+    nodesProxy: null

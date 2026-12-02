@@ -21,6 +21,8 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import logger from "../../../Server/Utils/Logger";
+import ServerProductRoutes from "../../../Server/Utils/ServerProducts/ServerProductRoutes";
+import { ProxmoxGuestPowerTaskReading } from "../../../Server/Utils/Telemetry/ProxmoxCephSnapshotScan";
 import {
   PROXMOX_MONITOR_WINDOW_MS,
   PROXMOX_NODE_SILENCE_MS,
@@ -152,6 +154,10 @@ import { DataSource } from "typeorm";
  *     whether or not it has been marked yet, and returns the pruned count;
  *     with silent-node detection off (PVE_NATIVE_NODE_SILENCE_DETECTION=
  *     false) it runs the plain two-parameter DELETE and the keep is off;
+ *     either way it never deletes a cluster's whole inventory at once
+ *     (issue #7439): while no live row of that cluster was seen at or after
+ *     the cutoff - another cluster's row, or a soft-deleted one, does not
+ *     count - nothing goes and no large-delete warning is logged;
  *   - removeOfflineNode deletes an Offline native-push Node row and nothing
  *     else - never a soft-deleted one - finds a node named past the column
  *     by its id clamped as bulkUpsert stored it, and says why it deleted
@@ -160,6 +166,13 @@ import { DataSource } from "typeorm";
  *     pre-migration row, left in place), "still-reporting" (a native node
  *     that is up or of unknown state);
  *   - getInventorySummary's online count follows the marks;
+ *   - recordGuestPowerTasks writes a stopped guest's last power task from
+ *     the task log by its id - never a node, another cluster's guest or
+ *     lastSeenAt - only moving forward, clears it on a reading with no
+ *     task, and drops a reading of a guest a scrape saw running after it
+ *     was taken; bulkUpsert clears it once a scrape as new as the reading
+ *     or newer sees the guest running, and never for a stopped scrape, an
+ *     older one or one that does not say (#10017);
  *   - timelines of a native-push cluster - a node dying, a OneUptime outage,
  *     a whole-cluster power cut, a node coming back, a node already down when
  *     the cluster moved from the agent to the native push (with and without a
@@ -1673,6 +1686,448 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
     });
   });
 
+  /*
+   * Who or what stopped a guest, from the cluster's task log (#10017): the
+   * Proxmox AI agent's readings (recordGuestPowerTasks), and the inventory
+   * upsert dropping a reading once a scrape newer than it sees the guest
+   * running (CLEAR_POWER_TASK_WHEN_SEEN_RUNNING).
+   */
+  describe("guests' last power tasks from the task log", () => {
+    interface PowerTaskRow {
+      lastPowerTaskType: string | null;
+      lastPowerTaskUser: string | null;
+      lastPowerTaskStatus: string | null;
+      lastPowerTaskAt: Date | null;
+      powerTaskReadAt: Date | null;
+      lastSeenAt: Date;
+      isUp: boolean | null;
+    }
+
+    const NO_POWER_TASK: Partial<PowerTaskRow> = {
+      lastPowerTaskType: null,
+      lastPowerTaskUser: null,
+      lastPowerTaskStatus: null,
+      lastPowerTaskAt: null,
+      powerTaskReadAt: null,
+    };
+
+    async function powerTaskOf(
+      kind: string,
+      externalId: string,
+      proxmoxClusterId: ObjectID = CLUSTER_ID,
+    ): Promise<PowerTaskRow> {
+      const rows: Array<PowerTaskRow> = await database.query(
+        `SELECT "lastPowerTaskType", "lastPowerTaskUser", "lastPowerTaskStatus",
+                "lastPowerTaskAt", "powerTaskReadAt", "lastSeenAt", "isUp"
+         FROM "${schema}"."${TABLE}"
+         WHERE "projectId" = $1 AND "proxmoxClusterId" = $2
+           AND "kind" = $3 AND "externalId" = $4`,
+        [PROJECT_ID.toString(), proxmoxClusterId.toString(), kind, externalId],
+      );
+      expect(rows).toHaveLength(1);
+      return rows[0]!;
+    }
+
+    async function recordPowerTasks(
+      readings: Array<ProxmoxGuestPowerTaskReading>,
+      proxmoxClusterId: ObjectID = CLUSTER_ID,
+    ): Promise<number> {
+      return ProxmoxResourceService.recordGuestPowerTasks({
+        projectId: PROJECT_ID,
+        proxmoxClusterId: proxmoxClusterId,
+        readings: readings,
+      });
+    }
+
+    // What the agent read of a guest's task log at readAt.
+    function reading(
+      externalId: string,
+      readAt: Date,
+      task: {
+        type: string;
+        user: string;
+        status: string;
+        at: Date;
+      } | null,
+    ): ProxmoxGuestPowerTaskReading {
+      return {
+        externalId: externalId,
+        type: task?.type ?? null,
+        user: task?.user ?? null,
+        status: task?.status ?? null,
+        node: task ? "pve1" : null,
+        at: task?.at ?? null,
+        readAt: readAt,
+      };
+    }
+
+    function stoppedGuest(
+      vmid: number,
+      lastSeenAt: Date,
+      overrides: Partial<ParsedProxmoxResource> = {},
+    ): ParsedProxmoxResource {
+      return guest(vmid, "pve1", {
+        isUp: false,
+        uptimeSeconds: 0,
+        lastSeenAt: lastSeenAt,
+        ...overrides,
+      });
+    }
+
+    test("the columns are nullable with no default, in the migrated table and the clone", async () => {
+      const expected: Record<string, string> = {
+        lastPowerTaskType: "character varying",
+        lastPowerTaskUser: "character varying",
+        lastPowerTaskStatus: "character varying",
+        lastPowerTaskAt: "timestamp with time zone",
+        powerTaskReadAt: "timestamp with time zone",
+      };
+      for (const tableSchema of ["public", schema]) {
+        const columns: Array<{
+          column_name: string;
+          data_type: string;
+          is_nullable: string;
+          column_default: string | null;
+          character_maximum_length: number | null;
+        }> = await database.query(
+          `SELECT column_name, data_type, is_nullable, column_default,
+                  character_maximum_length
+           FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = $2 AND column_name = ANY($3)`,
+          [tableSchema, TABLE, Object.keys(expected)],
+        );
+        expect(columns).toHaveLength(Object.keys(expected).length);
+        for (const column of columns) {
+          expect(column.data_type).toBe(expected[column.column_name]);
+          expect(column.is_nullable).toBe("YES");
+          expect(column.column_default).toBeNull();
+        }
+        // Proxmox's own error text is kept to 500 characters, the rest to 100.
+        expect(
+          columns
+            .filter((column: { character_maximum_length: number | null }) => {
+              return column.character_maximum_length !== null;
+            })
+            .map(
+              (column: {
+                column_name: string;
+                character_maximum_length: number | null;
+              }): [string, number | null] => {
+                return [column.column_name, column.character_maximum_length];
+              },
+            )
+            .sort(),
+        ).toEqual([
+          ["lastPowerTaskStatus", 500],
+          ["lastPowerTaskType", 100],
+          ["lastPowerTaskUser", 100],
+        ]);
+      }
+    });
+
+    test("writes each guest's last power task by its id, and nothing else: not lastSeenAt, not another cluster's guest, not a node", async () => {
+      const seenAt: Date = at(-2 * MINUTE_MS);
+      await upsert([
+        node("pve1", { lastSeenAt: seenAt }),
+        stoppedGuest(101, seenAt),
+        stoppedGuest(103, seenAt, { haState: "error" }),
+      ]);
+      await upsert([stoppedGuest(101, seenAt)], {
+        proxmoxClusterId: OTHER_CLUSTER_ID,
+      });
+
+      const readAt: Date = at(-MINUTE_MS);
+      const stoppedAt: Date = at(-2 * HOUR_MS);
+      const failedAt: Date = at(-10 * MINUTE_MS);
+      const written: number = await recordPowerTasks([
+        reading("qemu/101", readAt, {
+          type: "qmstop",
+          user: "alice@pve",
+          status: "OK",
+          at: stoppedAt,
+        }),
+        reading("qemu/103", readAt, {
+          type: "qmstart",
+          user: "root@pam",
+          status: "start failed: QEMU exited with code 1",
+          at: failedAt,
+        }),
+        // A guest with no row yet: skipped.
+        reading("qemu/555", readAt, {
+          type: "qmstop",
+          user: "alice@pve",
+          status: "OK",
+          at: stoppedAt,
+        }),
+        // A node has no task log of its own.
+        reading("node/pve1", readAt, {
+          type: "qmstop",
+          user: "alice@pve",
+          status: "OK",
+          at: stoppedAt,
+        }),
+      ]);
+
+      expect(written).toBe(2);
+      expect(await powerTaskOf("Guest", "qemu/101")).toEqual({
+        lastPowerTaskType: "qmstop",
+        lastPowerTaskUser: "alice@pve",
+        lastPowerTaskStatus: "OK",
+        lastPowerTaskAt: stoppedAt,
+        powerTaskReadAt: readAt,
+        // What the task log says is not the cluster being read.
+        lastSeenAt: seenAt,
+        isUp: false,
+      });
+      expect(await powerTaskOf("Guest", "qemu/103")).toMatchObject({
+        lastPowerTaskType: "qmstart",
+        lastPowerTaskUser: "root@pam",
+        lastPowerTaskStatus: "start failed: QEMU exited with code 1",
+        lastPowerTaskAt: failedAt,
+        powerTaskReadAt: readAt,
+      });
+      expect(
+        await powerTaskOf("Guest", "qemu/101", OTHER_CLUSTER_ID),
+      ).toMatchObject(NO_POWER_TASK);
+      expect(await powerTaskOf("Node", "node/pve1")).toMatchObject(
+        NO_POWER_TASK,
+      );
+    });
+
+    test("a newer reading replaces an older one, an older one changes nothing, and a reading with no task clears what an earlier one wrote", async () => {
+      await upsert([stoppedGuest(101, at(-10 * MINUTE_MS))]);
+      const first: Date = at(-6 * MINUTE_MS);
+      const second: Date = at(-MINUTE_MS);
+      const stop: {
+        type: string;
+        user: string;
+        status: string;
+        at: Date;
+      } = {
+        type: "qmshutdown",
+        user: "carol@pam",
+        status: "OK",
+        at: at(-3 * HOUR_MS),
+      };
+
+      expect(await recordPowerTasks([reading("qemu/101", first, stop)])).toBe(
+        1,
+      );
+      // A round read later, delivered first: the earlier one is not taken.
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", second, { ...stop, user: "dave@pve" }),
+        ]),
+      ).toBe(1);
+      expect(await recordPowerTasks([reading("qemu/101", first, stop)])).toBe(
+        0,
+      );
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject({
+        lastPowerTaskUser: "dave@pve",
+        powerTaskReadAt: second,
+      });
+
+      // The log no longer holds a start or stop of it: nothing is told.
+      expect(await recordPowerTasks([reading("qemu/101", NOW, null)])).toBe(1);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject({
+        lastPowerTaskType: null,
+        lastPowerTaskUser: null,
+        lastPowerTaskStatus: null,
+        lastPowerTaskAt: null,
+        powerTaskReadAt: NOW,
+      });
+    });
+
+    test("one call naming a guest twice keeps its newest reading", async () => {
+      await upsert([stoppedGuest(101, at(-10 * MINUTE_MS))]);
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", at(-MINUTE_MS), {
+            type: "qmstop",
+            user: "erin@pve",
+            status: "OK",
+            at: at(-HOUR_MS),
+          }),
+          reading("qemu/101", at(-5 * MINUTE_MS), {
+            type: "qmstop",
+            user: "frank@pve",
+            status: "OK",
+            at: at(-2 * HOUR_MS),
+          }),
+        ]),
+      ).toBe(1);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject({
+        lastPowerTaskUser: "erin@pve",
+        powerTaskReadAt: at(-MINUTE_MS),
+      });
+    });
+
+    test("a reading of a guest a scrape saw running after it was taken is dropped; one taken after the last scrape is written", async () => {
+      // Seen running a minute ago: a reading from before then is stale.
+      await upsert([guest(101, "pve1", { lastSeenAt: at(-MINUTE_MS) })]);
+      const stop: {
+        type: string;
+        user: string;
+        status: string;
+        at: Date;
+      } = {
+        type: "qmstop",
+        user: "alice@pve",
+        status: "OK",
+        at: at(-3 * HOUR_MS),
+      };
+      expect(
+        await recordPowerTasks([reading("qemu/101", at(-2 * MINUTE_MS), stop)]),
+      ).toBe(0);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject(
+        NO_POWER_TASK,
+      );
+
+      // Read after that scrape: it stopped since, and the reading says how.
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", at(-30 * SECOND_MS), stop),
+        ]),
+      ).toBe(1);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject({
+        lastPowerTaskType: "qmstop",
+        powerTaskReadAt: at(-30 * SECOND_MS),
+      });
+    });
+
+    test("bulkUpsert clears the reading once a scrape newer than it sees the guest running - never for a stopped scrape, an older one, or one that does not say", async () => {
+      const readAt: Date = at(-5 * MINUTE_MS);
+      await upsert([stoppedGuest(101, at(-6 * MINUTE_MS))]);
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", readAt, {
+            type: "qmstop",
+            user: "alice@pve",
+            status: "OK",
+            at: at(-3 * HOUR_MS),
+          }),
+        ]),
+      ).toBe(1);
+      const written: Partial<PowerTaskRow> = {
+        lastPowerTaskType: "qmstop",
+        lastPowerTaskUser: "alice@pve",
+        lastPowerTaskStatus: "OK",
+        lastPowerTaskAt: at(-3 * HOUR_MS),
+        powerTaskReadAt: readAt,
+      };
+
+      // A scrape from before the reading, delivered late, says it ran then.
+      await upsert([guest(101, "pve1", { lastSeenAt: at(-5.5 * MINUTE_MS) })]);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject(written);
+
+      // Still stopped, or a scrape that does not say whether it runs.
+      await upsert([stoppedGuest(101, at(-4 * MINUTE_MS))]);
+      await upsert([
+        guest(101, "pve1", { isUp: null, lastSeenAt: at(-3 * MINUTE_MS) }),
+      ]);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject(written);
+
+      // Running after the reading: what it said no longer holds.
+      await upsert([guest(101, "pve1", { lastSeenAt: at(-2 * MINUTE_MS) })]);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject({
+        ...NO_POWER_TASK,
+        isUp: true,
+        lastSeenAt: at(-2 * MINUTE_MS),
+      });
+    });
+
+    test("a scrape as new as the reading that sees the guest running clears it too", async () => {
+      await upsert([stoppedGuest(101, at(-6 * MINUTE_MS))]);
+      await recordPowerTasks([
+        reading("qemu/101", at(-5 * MINUTE_MS), {
+          type: "qmstop",
+          user: "alice@pve",
+          status: "OK",
+          at: at(-HOUR_MS),
+        }),
+      ]);
+      await upsert([guest(101, "pve1", { lastSeenAt: at(-5 * MINUTE_MS) })]);
+      expect(await powerTaskOf("Guest", "qemu/101")).toMatchObject(
+        NO_POWER_TASK,
+      );
+    });
+
+    test("an oversized status is clamped to its column, never failing the others", async () => {
+      await upsert([
+        stoppedGuest(101, at(-10 * MINUTE_MS)),
+        stoppedGuest(102, at(-10 * MINUTE_MS)),
+      ]);
+      const longStatus: string = `start failed: ${"x".repeat(900)}`;
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", at(-MINUTE_MS), {
+            type: "qmstart",
+            user: "root@pam",
+            status: longStatus,
+            at: at(-2 * MINUTE_MS),
+          }),
+          reading("qemu/102", at(-MINUTE_MS), {
+            type: "qmstop",
+            user: `${"u".repeat(150)}@pve`,
+            status: "OK",
+            at: at(-2 * MINUTE_MS),
+          }),
+        ]),
+      ).toBe(2);
+      expect(
+        (await powerTaskOf("Guest", "qemu/101")).lastPowerTaskStatus,
+      ).toHaveLength(500);
+      expect(
+        (await powerTaskOf("Guest", "qemu/102")).lastPowerTaskUser,
+      ).toHaveLength(100);
+    });
+
+    test("nothing to write - an empty list, or only readings with no time - runs no statement", async () => {
+      const query: jest.SpyInstance = jest.spyOn(database, "query");
+      expect(await recordPowerTasks([])).toBe(0);
+      expect(
+        await recordPowerTasks([
+          reading("qemu/101", new Date("not a date"), null),
+        ]),
+      ).toBe(0);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    test("the model reads the columns the service writes", async () => {
+      await upsert([stoppedGuest(101, at(-10 * MINUTE_MS))]);
+      await recordPowerTasks([
+        reading("qemu/101", at(-MINUTE_MS), {
+          type: "hastop",
+          user: "bob@pve",
+          status: "OK",
+          at: at(-30 * MINUTE_MS),
+        }),
+      ]);
+
+      const found: ProxmoxResource | null =
+        await ProxmoxResourceService.findOneBy({
+          query: { projectId: PROJECT_ID, externalId: "qemu/101" },
+          select: {
+            lastPowerTaskType: true,
+            lastPowerTaskUser: true,
+            lastPowerTaskStatus: true,
+            lastPowerTaskAt: true,
+            powerTaskReadAt: true,
+          },
+          props: { isRoot: true },
+        });
+      expect(found?.lastPowerTaskType).toBe("hastop");
+      expect(found?.lastPowerTaskUser).toBe("bob@pve");
+      expect(found?.lastPowerTaskStatus).toBe("OK");
+      expect(new Date(found!.lastPowerTaskAt!).getTime()).toBe(
+        at(-30 * MINUTE_MS).getTime(),
+      );
+      expect(new Date(found!.powerTaskReadAt!).getTime()).toBe(
+        at(-MINUTE_MS).getTime(),
+      );
+    });
+  });
+
   describe("the migrated table", () => {
     test("isNativePush is a nullable boolean with no default, and the clone carries the unique identity index", async () => {
       const columns: Array<{
@@ -2226,9 +2681,14 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
         expect(row.metricsUpdatedAt).toEqual(at(-16 * MINUTE_MS));
       });
 
-      // The driver's affected count survives a large delete.
+      /*
+       * The driver's affected count survives a large delete. The cluster is
+       * read just now (pve1), as a cluster being pruned is: the prune never
+       * deletes a cluster's whole inventory at once (issue #7439).
+       */
+      await upsert([node("pve1")], { isNativePush: false });
       expect(await prune()).toBe(count);
-      expect(await countRows()).toBe(0);
+      expect(externalIdsOf(await readRows())).toEqual(["node/pve1"]);
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining(`deleted ${count} stale rows`),
       );
@@ -3369,6 +3829,14 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
   describe("deleteStaleForCluster", () => {
     const stale: Date = at(-20 * MINUTE_MS);
 
+    /*
+     * The prune never deletes a cluster's whole inventory at once (issue
+     * #7439): while no row of the cluster was seen at or after the cutoff,
+     * nothing goes. So a test of what goes keeps the cluster read, as a
+     * cluster being pruned is - a node that pushed a minute ago, n-live - and
+     * the tests at the end pin the rule itself.
+     */
+
     // Every kind of row the prune decides on, 20 minutes stale or not.
     async function seedPruneCluster(): Promise<void> {
       await upsert(
@@ -3442,6 +3910,7 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       process.env["PVE_SILENT_NODE_RETENTION_HOURS"] = "24";
       await upsert(
         [
+          node("n-live", { lastSeenAt: at(-MINUTE_MS) }),
           node("n-23h", { lastSeenAt: at(-23 * HOUR_MS) }),
           node("n-25h", { lastSeenAt: at(-25 * HOUR_MS) }),
         ],
@@ -3449,13 +3918,17 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       );
 
       expect(await prune()).toBe(1);
-      expect(externalIdsOf(await readRows())).toEqual(["node/n-23h"]);
+      expect(externalIdsOf(await readRows())).toEqual([
+        "node/n-23h",
+        "node/n-live",
+      ]);
     });
 
     test("without now, the retention window is measured on the wall clock", async () => {
       const wallNow: number = Date.now();
       await upsert(
         [
+          node("n-live", { lastSeenAt: new Date(wallNow - MINUTE_MS) }),
           node("n-hour", { lastSeenAt: new Date(wallNow - HOUR_MS) }),
           node("n-8d", { lastSeenAt: new Date(wallNow - 8 * DAY_MS) }),
         ],
@@ -3468,7 +3941,10 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
           olderThan: new Date(wallNow - 15 * MINUTE_MS),
         }),
       ).toBe(1);
-      expect(externalIdsOf(await readRows())).toEqual(["node/n-hour"]);
+      expect(externalIdsOf(await readRows())).toEqual([
+        "node/n-hour",
+        "node/n-live",
+      ]);
     });
 
     test("a Node row the agent took over is pruned at the normal cutoff", async () => {
@@ -3478,9 +3954,13 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       await upsert([node("pve1", { lastSeenAt: at(-16 * MINUTE_MS) })], {
         isNativePush: false,
       });
+      // The agent's read since lists the cluster without pve1.
+      await upsert([node("pve2", { lastSeenAt: at(-MINUTE_MS) })], {
+        isNativePush: false,
+      });
 
       expect(await prune()).toBe(1);
-      expect(await countRows()).toBe(0);
+      expect(externalIdsOf(await readRows())).toEqual(["node/pve2"]);
     });
 
     /*
@@ -3491,9 +3971,13 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
      * so this also pins that the two-parameter statement gets two.
      */
     test("with PVE_NATIVE_NODE_SILENCE_DETECTION=false a native Node row goes at the normal cutoff; by default the same row is kept", async () => {
-      await upsert([node("n-silent", { lastSeenAt: stale })], {
-        isNativePush: true,
-      });
+      await upsert(
+        [
+          node("n-live", { lastSeenAt: at(-MINUTE_MS) }),
+          node("n-silent", { lastSeenAt: stale }),
+        ],
+        { isNativePush: true },
+      );
 
       expect(await prune()).toBe(0);
       expect(await nodeRow("n-silent")).toMatchObject({
@@ -3503,7 +3987,7 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
 
       process.env[DETECTION_ENV] = "false";
       expect(await prune()).toBe(1);
-      expect(await countRows()).toBe(0);
+      expect(externalIdsOf(await readRows())).toEqual(["node/n-live"]);
     });
 
     test("with detection off the keep is off for every native Node row - marked or not, within retention or not - and the cutoff is exclusive as before", async () => {
@@ -3548,15 +4032,120 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
     ])(
       'PVE_NATIVE_NODE_SILENCE_DETECTION="$value": only false turns the keep off (kept: $kept)',
       async (row: { value: string; kept: boolean }) => {
-        await upsert([node("n-silent", { lastSeenAt: stale })], {
-          isNativePush: true,
-        });
+        await upsert(
+          [
+            node("n-live", { lastSeenAt: at(-MINUTE_MS) }),
+            node("n-silent", { lastSeenAt: stale }),
+          ],
+          { isNativePush: true },
+        );
         process.env[DETECTION_ENV] = row.value;
 
         expect(await prune()).toBe(row.kept ? 0 : 1);
-        expect(await countRows()).toBe(row.kept ? 1 : 0);
+        expect(externalIdsOf(await readRows())).toEqual(
+          row.kept ? ["node/n-live", "node/n-silent"] : ["node/n-live"],
+        );
       },
     );
+
+    /*
+     * The rule itself (issue #7439). Every read of a cluster reports at
+     * least one node, so a cluster with no row seen at or after the cutoff
+     * has not lost every node: its reads stopped describing it - the agent
+     * cannot read the Proxmox VE API, ingest is behind, the agent's clock is
+     * - and nothing of it goes until a read refreshes a row. Both DELETEs
+     * end with the check: EXISTS a live row of the same cluster at or after
+     * the cutoff.
+     */
+    function staleInventory(): Array<ParsedProxmoxResource> {
+      // More rows than the large-delete warning's threshold (100).
+      return [
+        node("pve1", { lastSeenAt: stale }),
+        node("pve2", { isUp: false, uptimeSeconds: null, lastSeenAt: stale }),
+        ...Array.from(
+          { length: 120 },
+          (_: unknown, index: number): ParsedProxmoxResource => {
+            return guest(1000 + index, "pve1", { lastSeenAt: stale });
+          },
+        ),
+        storage("pve1", "local", { lastSeenAt: stale }),
+      ];
+    }
+
+    test.each<{ detection: string; value: string | undefined }>([
+      { detection: "on", value: undefined },
+      { detection: "switched off", value: "false" },
+    ])(
+      "with silent-node detection $detection, a cluster with no row at or after the cutoff keeps every row - nothing pruned, no large-delete warning - and once a read refreshes one, what it no longer reports goes",
+      async (row: { detection: string; value: string | undefined }) => {
+        if (row.value !== undefined) {
+          process.env[DETECTION_ENV] = row.value;
+        }
+        const inventory: Array<ParsedProxmoxResource> = staleInventory();
+        await upsert(inventory, { isNativePush: false });
+
+        expect(await prune()).toBe(0);
+        expect(await countRows()).toBe(inventory.length);
+        expect(warn).not.toHaveBeenCalledWith(
+          expect.stringContaining("stale rows"),
+        );
+
+        // The read comes back - through pve1 alone.
+        await upsert([node("pve1")], { isNativePush: false });
+        expect(await prune()).toBe(inventory.length - 1);
+        expect(externalIdsOf(await readRows())).toEqual(["node/pve1"]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`deleted ${inventory.length - 1} stale rows`),
+        );
+      },
+    );
+
+    test("another cluster's fresh rows do not count, not even rows of the same names in the same project", async () => {
+      const inventory: Array<ParsedProxmoxResource> = staleInventory();
+      await upsert(inventory, { isNativePush: false });
+      // Another cluster of the project, read just now.
+      await upsert(
+        inventory.map(
+          (resource: ParsedProxmoxResource): ParsedProxmoxResource => {
+            return { ...resource, lastSeenAt: NOW };
+          },
+        ),
+        { isNativePush: false, proxmoxClusterId: OTHER_CLUSTER_ID },
+      );
+
+      expect(await prune()).toBe(0);
+      expect(await readRows()).toHaveLength(inventory.length);
+      expect(await readRows(OTHER_CLUSTER_ID)).toHaveLength(inventory.length);
+    });
+
+    test("a soft-deleted row does not count, however fresh", async () => {
+      const inventory: Array<ParsedProxmoxResource> = staleInventory();
+      await upsert(inventory, { isNativePush: false });
+      await upsert([node("pve3")], { isNativePush: false });
+      await softDelete("Node", "node/pve3");
+
+      expect(await prune()).toBe(0);
+      expect(await countRows()).toBe(inventory.length + 1);
+    });
+
+    test("a row seen exactly at the cutoff counts - the DELETE keeps it too - and one a millisecond before it does not", async () => {
+      const cutoff: Date = ProxmoxResourceService.getStaleThresholdDate(NOW);
+      const inventory: Array<ParsedProxmoxResource> = staleInventory();
+      await upsert(inventory, { isNativePush: false });
+      await upsert(
+        [node("pve3", { lastSeenAt: new Date(cutoff.getTime() - 1) })],
+        { isNativePush: false },
+      );
+
+      expect(await prune({ olderThan: cutoff })).toBe(0);
+      expect(await countRows()).toBe(inventory.length + 1);
+
+      await upsert([node("pve3", { lastSeenAt: cutoff })], {
+        isNativePush: false,
+      });
+      expect(await prune({ olderThan: cutoff })).toBe(inventory.length);
+      expect(externalIdsOf(await readRows())).toEqual(["node/pve3"]);
+    });
   });
 
   describe("removeOfflineNode", () => {
@@ -4075,8 +4664,13 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
 
       // The agent's node: not removable here…
       expect(await removeNode("node/pve3")).toBe("not-native");
-      // …and pruned once the agent stops listing it; the adopted one is kept.
+      /*
+       * …and pruned once the agent stops listing it; the adopted one is kept
+       * by the native keep while its cluster is read (pve1's push there,
+       * just now - with no fresh row nothing is pruned at all, issue #7439).
+       */
       await upsertFrom(false, [node("pve1"), node("pve2")]);
+      await upsertFrom(true, [node("pve1")], OTHER_CLUSTER_ID);
       expect(await prune({ olderThan: at(-5 * MINUTE_MS) })).toBe(1);
       expect(externalIdsOf(await readRows())).toEqual([
         "node/pve1",
@@ -4129,6 +4723,13 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
         [node("pve3", { isUp: false, lastSeenAt: stale })],
         OTHER_CLUSTER_ID,
       );
+      /*
+       * Both clusters are read just now - pve2's first native push here, the
+       * agent there: the prune never deletes a cluster's whole inventory at
+       * once (issue #7439).
+       */
+      await upsertFrom(true, [node("pve2")]);
+      await upsertFrom(false, [node("pve2")], OTHER_CLUSTER_ID);
 
       // Not removable while it is the agent's.
       expect(await removeNode("node/pve3")).toBe("not-native");
@@ -4138,6 +4739,7 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       expect(await prune()).toBe(3);
       expect(externalIdsOf(await readRows())).toEqual([
         "node/pve1",
+        "node/pve2",
         "node/pve3",
       ]);
       expect(await nodeRow("pve3")).toMatchObject({
@@ -4148,18 +4750,22 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       });
       expect(rosterStatesOf(await roster())).toEqual([
         { nodeName: "pve1", isUp: true },
+        { nodeName: "pve2", isUp: true },
         { nodeName: "pve3", isUp: false },
       ]);
 
       // Not adopted: pruned at the same cutoff.
       expect(await prune({ proxmoxClusterId: OTHER_CLUSTER_ID })).toBe(1);
-      expect(await readRows(OTHER_CLUSTER_ID)).toEqual([]);
+      expect(externalIdsOf(await readRows(OTHER_CLUSTER_ID))).toEqual([
+        "node/pve2",
+      ]);
 
       // Adopted and Offline, it can be removed; its sibling that is up cannot.
       expect(await removeNode("node/pve1")).toBe("still-reporting");
       expect(await removeNode("node/pve3")).toBe("removed");
       expect(rosterStatesOf(await roster())).toEqual([
         { nodeName: "pve1", isUp: true },
+        { nodeName: "pve2", isUp: true },
       ]);
     });
   });
@@ -5525,9 +6131,10 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
    *
    * The security fix it pins: with a label-scoped edit grant the cluster
    * lookup is narrowed to the caller's permitted labels, and a cluster
-   * loaded through it comes back with those labels only - so a team block
+   * loaded through it came back with those labels only - so a team block
    * on another label of the cluster went unseen. The block check loads the
-   * cluster again as root, with every label.
+   * cluster again as root, with every label. Since #8113 the lookup itself
+   * loads every label the cluster carries, too.
    */
   describe("the remove-node route against real cluster and label rows", () => {
     const CLUSTER_NOT_FOUND_MESSAGE: string =
@@ -5710,9 +6317,13 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
         },
       );
       const stack: Array<{ handle: RouteHandler }> = layer?.route?.stack || [];
-      // UserMiddleware, then the route itself.
-      expect(stack).toHaveLength(2);
-      handler = stack[1]!.handle;
+      /*
+       * UserMiddleware, the refusal while Proxmox is switched off on the
+       * server (ServerProductRoutes), then the route itself.
+       */
+      expect(stack).toHaveLength(3);
+      expect(ServerProductRoutes.isRefusal(stack[1]!.handle)).toBe(true);
+      handler = stack[2]!.handle;
     });
 
     beforeEach(async () => {
@@ -5732,7 +6343,7 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
         );
     });
 
-    test("a label-scoped lookup loads only the permitted labels, so the block check is given every label - and a block on another label of the cluster refuses the removal", async () => {
+    test("a label-scoped lookup loads every label of the cluster, and the block check is given every label - and a block on another label of the cluster refuses the removal", async () => {
       const clusterId: ObjectID = await insertCluster([permitted, blocked]);
       await seedNodes(clusterId);
       props = labelScopedProps();
@@ -5756,15 +6367,18 @@ describePostgres("Proxmox inventory SQL against a migrated Postgres", () => {
       }
 
       /*
-       * Why the fix: a lookup scoped to the caller's permitted labels loads
-       * a cluster with those labels only, so a block check given that row
-       * never sees the others - the route loads the cluster as root and
-       * checks every label instead.
+       * Why the fix: a lookup scoped to the caller's permitted labels loaded
+       * a cluster with those labels only - they were a filter through its
+       * labels relation - so a block check given that row never saw the
+       * others, and the route loads the cluster as root and checks every
+       * label instead. Since #8113 the permitted labels are a condition on
+       * the cluster's own id (AccessControlPermission.addLabelIdsToQuery):
+       * the lookup loads every label the cluster carries, as root does.
        */
       const unblockedId: ObjectID = await insertCluster([permitted, other]);
-      expect(labelIdsOf(await findThroughScope(unblockedId))).toEqual([
-        permitted.toString(),
-      ]);
+      expect(labelIdsOf(await findThroughScope(unblockedId))).toEqual(
+        [permitted.toString(), other.toString()].sort(),
+      );
 
       /*
        * Since #4526 the scoped lookup also applies the team's blocks itself

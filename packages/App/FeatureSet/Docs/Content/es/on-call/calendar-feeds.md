@@ -24,7 +24,7 @@ flowchart TB
 - Se respetan las sustituciones. Cuando alguien te cubre, el evento pasa a esa persona (se añade `(covering for <Name>)`) y sigue siendo el mismo evento en tu aplicación de calendario, así que se actualiza en su sitio en lugar de duplicarse. Una sustitución parcial divide el turno en eventos contiguos.
 - Dos días de historial y 90 días hacia adelante por defecto. Puedes ampliarlo a 60 días hacia atrás y 180 hacia adelante; un feed que superaría 5000 eventos se acorta y lo indica en la descripción de su calendario.
 - Los eventos se marcan como disponibles (`TRANSP:TRANSPARENT`), así que un feed suscrito nunca bloquea tu disponibilidad, y nada se marca como privado, de modo que un calendario de equipo compartido muestra los títulos a todos los que pueden verlo.
-- Las horas se envían en UTC y tu aplicación de calendario las convierte; la descripción detalla la hora local en la zona de la programación y en la tuya. Configura tu propia zona horaria como **Zona horaria** en tu **Perfil** (tu foto, arriba a la derecha del panel), y la de la programación en la tarjeta **Zona horaria de la programación** de su página **Capas**. Una programación sin zona horaria se calcula en la zona del servidor, igual que los avisos, y el evento lo indica.
+- Las horas se envían en UTC y tu aplicación de calendario las convierte; la descripción detalla la hora local en la zona de la programación y en la tuya. Configura tu propia zona horaria como **Zona horaria** en tu **Perfil de usuario** (tu foto, arriba a la derecha del panel), y la de la programación en la tarjeta **Zona horaria de la programación** de su página **Capas**. Una programación sin zona horaria se calcula en la zona del servidor, igual que los avisos, y el evento lo indica.
 
 Las asignaciones fijas —un usuario o un equipo nombrado directamente en una regla de una política de escalado— no tienen inicio ni fin y no aparecen en ningún feed. En OneUptime Cloud, los feeds siguen el mismo plan que las programaciones de guardia (Growth); un proyecto por debajo de ese plan recibe un calendario vacío en lugar de un error.
 
@@ -32,7 +32,7 @@ Las asignaciones fijas —un usuario o un equipo nombrado directamente en una re
 
 | Enlace | Quién lo crea | Qué contiene | Dónde |
 | --- | --- | --- | --- |
-| **Feed personal** | Cada usuario, uno por proyecto | Tus turnos en todas las programaciones de ese proyecto, más los turnos en los que cubres a alguien (opcional) | **Ajustes de usuario** > **Calendario** > **Feed de calendario** |
+| **Feed personal** | Cada usuario, uno por proyecto | Tus turnos en todas las programaciones de ese proyecto, más los turnos en los que cubres a alguien (opcional) | **Ajustes de usuario** > **Perfil y calendario** > **Feed de calendario** |
 | **Feed de programación** | Quien pueda editar la programación; quien pueda leerla puede copiar el enlace | Los turnos de todos en una programación, con eventos opcionales de huecos de cobertura | La página de la programación, tarjeta **Suscribirse a esta programación** |
 | **Feed de proyecto** | Quien pueda editar las programaciones de guardia; quien pueda leerlas puede copiar el enlace | Los turnos de todos en todas las programaciones del proyecto, con eventos opcionales de huecos de cobertura | **Guardia** > **Feeds de calendario** |
 
@@ -54,7 +54,7 @@ Los feeds personales son por proyecto: un segundo proyecto tiene un segundo enla
 :::steps
 ### Abre tu feed de calendario
 
-Abre **Ajustes de usuario** > **Calendario** > **Feed de calendario** en el proyecto cuyos turnos quieres. **Calendario** es una sección del menú lateral que empieza plegada.
+Abre **Ajustes de usuario** > **Perfil y calendario** > **Feed de calendario** en el proyecto cuyos turnos quieres. **Perfil y calendario** es una sección del menú lateral que empieza plegada.
 
 ### Genera el enlace
 
@@ -184,9 +184,9 @@ Las URL de los feeds nunca redirigen. Responden `200` con cualquier esquema que 
 Las aplicaciones de calendario no entregan las alarmas de los feeds suscritos —Google las descarta, Apple las elimina por defecto, Outlook las aplana—, así que OneUptime envía las suyas.
 
 :::steps
-1. Abre **Ajustes de usuario** > **Calendario** > **Feed de calendario**.
+1. Abre **Ajustes de usuario** > **Perfil y calendario** > **Feed de calendario**.
 2. En la tarjeta **Recordarme antes de los turnos**, elige antelaciones: **1 semana**, **1 día**, **1 hora**, **15 min** o, con **Personalizado**, un valor propio de entre 15 minutos y 14 días. Puedes elegir varias a la vez.
-3. Elige cómo te llegan los recordatorios en **Antes de que empiece mi turno de guardia**, en **Ajustes de usuario** > **Ajustes de notificaciones** (pestaña De guardia). El correo y el push están activados por defecto.
+3. Elige cómo te llegan los recordatorios en **Antes de que empiece mi turno de guardia**, en **Ajustes de usuario** > **Ajustes de notificaciones** (pestaña Guardia). El correo y el push están activados por defecto.
 :::
 
 Cada recordatorio se envía una vez por turno. El mensaje nombra la programación, las políticas a través de las que avisa y la hora de inicio en tu zona horaria.
@@ -246,7 +246,7 @@ El feed muestra la rotación **tal como está configurada ahora**, también para
 El Nginx de OneUptime mantiene las peticiones de los feeds fuera de sus registros:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Así, un token nunca acaba en un archivo de registro junto a la dirección de un
 
 ## Configuración autoalojada
 
-No hay que activar nada: los feeds funcionan en cualquier instalación. Cuatro variables de entorno los controlan, definidas en `config.env` para Docker Compose o en `onCallCalendarFeed` en los valores de Helm (consulta la [referencia de configuración](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) del chart):
+No hay que activar nada: los feeds funcionan en cualquier instalación. Cuatro variables de entorno los controlan, definidas en `config.env` para Docker Compose o en `onCallCalendarFeed` en los valores de Helm (consulta la [referencia de configuración](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) del chart):
 
 | Variable | Valor de Helm | Por defecto | Efecto |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ No hay que activar nada: los feeds funcionan en cualquier instalación. Cuatro v
 También importa:
 
 - **`HOST` y `HTTP_PROTOCOL`** construyen los enlaces. Si `HOST` está vacío o es `localhost`, o `HTTP_PROTOCOL` es `http`, la página del feed muestra una advertencia y los enlaces no funcionarán desde fuera. Si `HOST` es una dirección privada —`10.x`, `172.16–31.x`, `192.168.x`, un nombre sin punto como el de un contenedor, o un nombre bajo `.internal`, `.local`, `.lan` y similares—, la página indica que Google Calendar y Outlook en la web no pueden alcanzar el enlace; las aplicaciones en un ordenador de la misma red sí pueden.
-- **`TRUSTED_PROXY_HOPS`** decide qué dirección cuenta para el límite por dirección. El valor por defecto `1` es el correcto para los despliegues estándar de Docker Compose y Helm; suma uno por cada proxy propio —CDN, WAF o balanceador de carga— que añada a `X-Forwarded-For`; si no, todos los clientes de calendario parecen la misma dirección y comparten un solo presupuesto. Consulta [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) en la documentación del chart.
+- **`TRUSTED_PROXY_HOPS`** decide qué dirección cuenta para el límite por dirección. El valor por defecto `1` es el correcto para los despliegues estándar de Docker Compose y Helm; suma uno por cada proxy propio —CDN, WAF o balanceador de carga— que añada a `X-Forwarded-For`; si no, todos los clientes de calendario parecen la misma dirección y comparten un solo presupuesto. Consulta [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) en la documentación del chart.
 - **Redis** respalda las cachés y el límite de frecuencia. Ambos se degradan con suavidad: sin Redis, los feeds se siguen generando, solo que más despacio, y el límite deja pasar las peticiones.
 - En el modo dividido del chart de Helm (`worker.enabled: true`), los feeds se generan en el nivel de API, así que dimensiona ese nivel para una ráfaga de clientes de calendario que consultan a la hora en punto.
 - La exención del registro de acceso de Nginx mostrada arriba forma parte del `packages/Nginx/default.conf.template` incluido; consérvala si personalizas la plantilla.
@@ -327,7 +327,7 @@ Estas aplicaciones validan TLS en el dispositivo. Importa tu CA interna en el al
 :::
 
 :::details Las horas son incorrectas
-Todas las horas del archivo están en UTC; la aplicación de calendario las convierte a su propia zona. Si los turnos parecen desplazados por un desfase fijo, revisa la zona horaria de la programación (**Zona horaria de la programación** en su página **Capas**) y la tuya (**Zona horaria** en tu **Perfil**). Una programación sin zona horaria se calcula en la zona del servidor y el evento lo indica.
+Todas las horas del archivo están en UTC; la aplicación de calendario las convierte a su propia zona. Si los turnos parecen desplazados por un desfase fijo, revisa la zona horaria de la programación (**Zona horaria de la programación** en su página **Capas**) y la tuya (**Zona horaria** en tu **Perfil de usuario**). Una programación sin zona horaria se calcula en la zona del servidor y el evento lo indica.
 :::
 
 :::details El feed dice que se ha acortado

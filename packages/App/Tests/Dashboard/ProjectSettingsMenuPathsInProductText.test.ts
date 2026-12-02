@@ -160,7 +160,6 @@ describe("the menu the paths are held to, read from its source", () => {
       "AI (folded)",
       "Advanced (folded)",
       "Security (folded)",
-      "Audit Logs (folded)",
       "Danger Zone (folded)",
       // Added where billing is on, which is where texts send people to it.
       "Billing and Invoices (folded)",
@@ -168,26 +167,55 @@ describe("the menu the paths are held to, read from its source", () => {
   });
 
   test.each([
-    ["Basic", ["Project", "Labels"]],
-    ["Workspace", ["Slack", "Microsoft Teams", "Mattermost", "Video Calls"]],
-    ["Telemetry & APM", ["Ingestion Keys", "Data Retention"]],
+    // Products (#6814), Connect Data Sources (#11670) and Member Onboarding (#11879).
     [
-      "Notifications",
-      ["Notification Settings", "Notification Logs", "Mobile Apps"],
+      "Basic",
+      [
+        "Project",
+        "Products",
+        "Labels",
+        "Connect Data Sources",
+        "Member Onboarding",
+      ],
+    ],
+    [
+      "Workspace",
+      [
+        "Slack",
+        "Microsoft Teams",
+        "Mattermost",
+        "Notification Rules",
+        "Video Calls",
+      ],
     ],
     /*
-     * External MCP Servers - the servers OneUptime AI uses - beside LLM
-     * Providers; MCP Server, OneUptime's own, stays last.
+     * Usage is on every install, billing on or off: it was Billing and
+     * Invoices > Usage History, shown only with billing (issue #5916).
+     */
+    [
+      "Telemetry & APM",
+      ["Ingestion Keys", "Data Retention", "Privacy & Scrubbing", "Usage"],
+    ],
+    [
+      "Notifications",
+      ["Notification Channels", "Notification Logs", "Mobile Apps"],
+    ],
+    /*
+     * Grouped into four sub-sections (#11669): General & Guardrails (AI Features),
+     * Models & Credits (LLM Providers, AI Credits), MCP: Inbound & Outbound
+     * (MCP Server, External MCP Servers), and Outcomes & Activity (AI Results,
+     * AI Activity).
      */
     [
       "AI",
       [
         "AI Features",
         "LLM Providers",
-        "External MCP Servers",
         "AI Credits",
-        "AI Logs",
         "MCP Server",
+        "External MCP Servers",
+        "AI Results",
+        "AI Activity",
       ],
     ],
     /*
@@ -195,13 +223,14 @@ describe("the menu the paths are held to, read from its source", () => {
      * waits last in Advanced ("This should be in the advanced section in
      * the side menu.", the maintainer), where Basic held it before.
      */
-    [
-      "Advanced",
-      ["Domains", "API Keys", "Feature Flags", "Import from another tool"],
-    ],
-    // SSO holds the project's SAML and OpenID Connect providers.
-    ["Security", ["SSO", "SCIM"]],
-    ["Billing and Invoices", ["Billing", "Usage History", "Invoices"]],
+    /*
+     * Feature Flags' one switch, Monitor Groups, moved to Basic > Products,
+     * under Monitors (#7324).
+     */
+    ["Advanced", ["Domains", "API Keys", "Import from another tool"]],
+    // SSO holds the project's SAML and OpenID Connect providers; Audit Logs lives under Security.
+    ["Security", ["SSO", "SCIM", "Audit Logs"]],
+    ["Billing and Invoices", ["Billing", "Invoices"]],
   ])(
     "%s holds the pages the texts name",
     (title: string, items: Array<string>) => {
@@ -227,7 +256,7 @@ describe("the menu the paths are held to, read from its source", () => {
 
   test("a page's breadcrumb title is known too, so a path that names a page by it is caught", () => {
     expect(MENUS.projectSettingsBreadcrumbs).toEqual(
-      expect.arrayContaining(["Telemetry Ingestion Keys", "Domains", "SCIM"]),
+      expect.arrayContaining(["Telemetry Settings", "Domains", "SCIM"]),
     );
     // Not an entry of the menu: a path must not stop at it.
     expect(
@@ -236,7 +265,7 @@ describe("the menu the paths are held to, read from its source", () => {
           return menuSection.items;
         },
       ),
-    ).not.toContain("Telemetry Ingestion Keys");
+    ).not.toContain("Telemetry Settings");
   });
 });
 
@@ -290,14 +319,14 @@ describe("a written Project Settings path, as a reader follows it", () => {
     ],
     [
       "a page of another section",
-      "Go to Project Settings → AI → Feature Flags.",
+      "Go to Project Settings → AI → API Keys.",
       ["names no page of its AI section"],
     ],
     [
-      "Notification Settings without its folded section",
-      "Turn it on in Project Settings → Notification Settings.",
+      "Notification Channels without its folded section",
+      "Turn it on in Project Settings → Notification Channels.",
       [
-        'names "Notification Settings" without "Notifications", the folded section it is in: write Project Settings > Notifications > Notification Settings',
+        'names "Notification Channels" without "Notifications", the folded section it is in: write Project Settings > Notifications > Notification Channels',
       ],
     ],
     [
@@ -375,10 +404,8 @@ describe("a written Project Settings path, as a reader follows it", () => {
     ],
     [
       "a page by its breadcrumb, not its menu entry",
-      "Two allowlists compose (Project Settings > Telemetry Ingestion Keys).",
-      [
-        'names no section or page of Project Settings: "Telemetry Ingestion Keys',
-      ],
+      "Two allowlists compose (Project Settings > Telemetry Settings).",
+      ['names no section or page of Project Settings: "Telemetry Settings'],
     ],
     [
       "the AI agent email's old pointer, at a retired page",
@@ -405,7 +432,7 @@ describe("a written Project Settings path, as a reader follows it", () => {
     ],
     [
       "Project Settings called Settings, by the chat's provider picker",
-      "No AI providers configured yet. Add one in Settings → AI → LLM Providers.",
+      "No LLM providers configured yet. Add one in Settings → AI → LLM Providers.",
       [
         'calls Project Settings "Settings", a section every product\'s menu has: write Project Settings > AI > LLM Providers',
       ],
@@ -427,10 +454,10 @@ describe("a written Project Settings path, as a reader follows it", () => {
     ],
     [
       "Project Settings called Settings, before a breadcrumb title",
-      "Add your web origins in Settings &gt; Telemetry Ingestion Keys before using this snippet.",
+      "Add your web origins in Settings &gt; Telemetry Settings before using this snippet.",
       [
         'calls Project Settings "Settings"',
-        'names no section or page of Project Settings: "Telemetry Ingestion Keys',
+        'names no section or page of Project Settings: "Telemetry Settings',
       ],
     ],
     [
@@ -453,8 +480,8 @@ describe("a written Project Settings path, as a reader follows it", () => {
 
   test.each([
     [
-      "Turn it on in Project Settings → Notifications → Notification Settings.",
-      ["Project Settings > Notifications > Notification Settings"],
+      "Turn it on in Project Settings → Notifications → Notification Channels.",
+      ["Project Settings > Notifications > Notification Channels"],
     ],
     [
       "Upgrade the project in Project Settings > Billing and Invoices > Billing and they work again.",
@@ -514,9 +541,9 @@ describe("a written Project Settings path, as a reader follows it", () => {
       ["Project Settings > Advanced > Import from another tool"],
     ],
     [
-      // A section whose page has its name is named once.
-      "Every change is listed in OneUptime Dashboard > Project Settings > Audit Logs.",
-      ["Project Settings > Audit Logs"],
+      // Audit Logs sits under the folded Security section.
+      "Every change is listed in OneUptime Dashboard > Project Settings > Security > Audit Logs.",
+      ["Project Settings > Security > Audit Logs"],
     ],
     [
       "Connect it again in Project Settings > Workspace > {value}.",
@@ -600,14 +627,19 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
     ],
     [
       "Common/Server/Utils/Errors.ts",
-      ["Project Settings > Billing and Invoices > Billing"],
+      [
+        "Project Settings > Billing and Invoices > Billing",
+        // Where the Free plan's full project changes its plan (#7271).
+        "Project Settings > Billing and Invoices > Billing",
+      ],
     ],
     [
       "Common/Server/Services/PayAsYouGoBillingService.ts",
       ["Project Settings > Billing and Invoices > Billing"],
     ],
     [
-      "Common/Server/API/BillingInvoiceAPI.ts",
+      // A declined payment, for paying an invoice and adding to a balance alike.
+      "Common/Server/Utils/Billing/PaymentProviderRefusal.ts",
       ["Project Settings > Billing and Invoices > Billing"],
     ],
     [
@@ -639,7 +671,7 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
     ],
     [
       "Common/Utils/Project/NotificationChannels.ts",
-      ["Project Settings > Notifications > Notification Settings"],
+      ["Project Settings > Notifications > Notification Channels"],
     ],
     [
       "Common/Utils/Project/ProjectBalance.ts",
@@ -656,6 +688,8 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
       "Common/Server/Services/AIService.ts",
       [
         "Project Settings > AI > AI Features",
+        "Project Settings > AI > LLM Providers",
+        // A failed model call names the provider's page too (#7156).
         "Project Settings > AI > LLM Providers",
       ],
     ],
@@ -718,7 +752,7 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
     ],
     [
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/Telegram/TelegramSetupGuide.ts",
-      ["Project Settings > Notifications > Notification Settings"],
+      ["Project Settings > Notifications > Notification Channels"],
     ],
   ])(
     "%s names the real way there",
@@ -764,11 +798,11 @@ describe("every Project Settings path OneUptime writes is one a reader can follo
     expect(
       toolbox.some((found: FoundText): boolean => {
         return found.text.includes(
-          "Add one in Incidents > Settings > Incident Severity first.",
+          "Add one in Incidents > Settings > States & Severities first.",
         );
       }),
     ).toBe(true);
-    expect(incidents).toContain('title: "Incident Severity"');
+    expect(incidents).toContain('title: "States & Severities"');
     expect(
       pathsIn("Common/Server/Utils/AI/Toolbox/IncidentWriteTools.ts"),
     ).toEqual([]);
@@ -792,13 +826,13 @@ describe("every translation names the path as its language's Dashboard draws it"
   // The Dashboard's texts this sweep rewrote, one of each kind.
   const REWRITTEN: ReadonlyArray<string> = [
     "Go to Project Settings → AI → AI Features",
-    "No AI providers configured yet. Add one in Project Settings → AI → LLM Providers.",
+    "No LLM providers configured yet. Add one in Project Settings → AI → LLM Providers.",
     "Only domains verified in Project Settings → Advanced → Domains are listed.",
     "Project Settings → Advanced → API Keys",
-    "Project Settings → Notifications → Notification Settings",
-    "SMS is off in this project. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings.",
+    "Project Settings → Notifications → Notification Channels",
+    "SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
     "If it does not come, Project Settings > Notifications > Notification Logs shows what happened to it.",
-    "It tries again within an hour. Check the payment method in Project Settings > Billing and Invoices > Billing, or recharge the balance now.",
+    "It tries again within an hour. Check the payment method in Project Settings > Billing and Invoices > Billing, or add to the balance now.",
     "Project Settings > Telemetry & APM > Ingestion Keys",
     "Invite or remove users from your identity provider or disable Push Groups in Project Settings > Security > SCIM to manage them here.",
     "The SMTP server this page sends subscriber email from. Add one in Project Settings > Notifications.",
@@ -828,7 +862,7 @@ describe("every translation names the path as its language's Dashboard draws it"
       "This project has no alert severity. Add one under Project Settings > Alert Severity.",
       "Payment methods not found. Please add one in Project Settings -> Billing.",
       "Manage team members from your identity provider or disable Push Groups in Settings > SCIM to make changes here.",
-      "SMS is off in this project. A project owner or someone with Manage Billing can turn it on in Project Settings → Notification Settings.",
+      "SMS is off in this project. A Project Owner or someone with Manage Billing can turn it on in Project Settings → Notification Settings.",
       "MS Teams Subscribers",
     ]) {
       expect({ dropped, kept: dropped in english }).toEqual({
@@ -1201,17 +1235,26 @@ describe("the Slack and Microsoft Teams pages go by their side menus' names", ()
 });
 
 describe("the status page side menu names Microsoft Teams in full", () => {
-  test("its subscriber list is Microsoft Teams Subscribers, the title its own page gives it", () => {
+  /*
+   * Its subscriber lists are one Subscribers page since #9125, with a tab
+   * per channel: the tab and the list on it name Microsoft Teams in full.
+   */
+  test("its subscriber list is Microsoft Teams Subscribers, on the Microsoft Teams tab", () => {
     const menu: string = readDashboardSource(
       "Pages/StatusPages/View/SideMenu.tsx",
     );
-    const page: string = readDashboardSource(
-      "Pages/StatusPages/View/MicrosoftTeamsSubscribers.tsx",
+    const channels: string = readDashboardSource(
+      "Components/StatusPage/SubscriberListChannels.ts",
+    );
+    const tabs: string = readDashboardSource(
+      "Components/StatusPage/SubscriberChannelsCopy.ts",
     );
 
-    expect(menu).toContain('title: "Microsoft Teams Subscribers"');
+    expect(menu).toContain('title: "Subscribers"');
     expect(menu).not.toContain("MS Teams");
-    expect(page).toContain('title: "Microsoft Teams Subscribers"');
+    expect(channels).toContain('cardTitle: "Microsoft Teams Subscribers"');
+    expect(channels).not.toContain("MS Teams");
+    expect(tabs).toContain('title: translationKey("Microsoft Teams")');
   });
 
   test("every language draws it with the product's whole name", () => {

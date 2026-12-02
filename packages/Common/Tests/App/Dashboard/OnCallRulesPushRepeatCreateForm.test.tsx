@@ -57,8 +57,9 @@ const OWN_IPHONE_ID: string = "00000000-0000-4000-8000-0000000000f1";
 const OWN_BROWSER_ID: string = "00000000-0000-4000-8000-0000000000f3";
 const OWN_EMAIL_ID: string = "00000000-0000-4000-8000-0000000000e1";
 
-const IPHONE_OPTION: string = "Push: iPhone 17";
-const BROWSER_OPTION: string = "Push: Chrome on Mac";
+// A push device by its method's own name (#7178).
+const IPHONE_OPTION: string = "Push notification: iPhone 17";
+const BROWSER_OPTION: string = "Push notification: Chrome on Mac";
 const EMAIL_OPTION: string = "Email: me@example.com";
 
 const REPEAT_FIELD_NAME: RegExp = /^Repeat until acknowledged/;
@@ -161,6 +162,18 @@ import ModelForm, {
   ModelField,
 } from "../../../UI/Components/Forms/ModelForm";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+import { stubDashboardCustomNotificationChannels } from "./CustomNotificationChannelsStub";
+
+// The custom channels that are on, answered here rather than over the network: none.
+beforeEach((): void => {
+  stubDashboardCustomNotificationChannels();
+});
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
 
 const PROJECT_ID: ObjectID = new ObjectID(PROJECT_ID_STRING);
 const currentUserId: ObjectID = new ObjectID(CURRENT_USER_ID_STRING);
@@ -379,7 +392,7 @@ describe("adding a push rule through the create form", () => {
     await pickMethod(user, IPHONE_OPTION);
     await pickOption(user, repeatField()!, "Every 5 minutes");
 
-    expect(repeatFieldPick()).toBe("Every 5 minutes");
+    expect(repeatFieldPick()).toBe("Every 5\u00A0minutes");
 
     await pickNotifyImmediately(user);
 

@@ -22,6 +22,7 @@ import {
   readTableThresholdStyle,
 } from "Common/Utils/Dashboard/TableThresholds";
 import DashboardTableValueCell from "./DashboardTableValueCell";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -31,7 +32,6 @@ import API from "Common/UI/Utils/API/API";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricFormulaConfigData from "Common/Types/Metrics/MetricFormulaConfigData";
-import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
@@ -60,8 +60,29 @@ import DashboardSortableColumnHeader from "./DashboardSortableColumnHeader";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumn,
   DashboardWidgetColumns,
+  WIDGET_TABLE_NAME_LINE_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getUnsetText } from "./DashboardWidgetFallbackWords";
+import DashboardWidgetError from "./DashboardWidgetError";
+import {
+  DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  MetricTableRead,
+  getMetricTableRead,
+  isMetricTableSetUp,
+  placeMetricTableResults,
+} from "./MetricWidgetQuery";
+import { RetiredCloudMetricBadge } from "../../Metrics/RetiredCloudMetricNotice";
+import { getRetiredCloudMetricNoticesOfWidget } from "Common/Utils/Metrics/RetiredCloudMetricChartMoves";
+import { RetiredCloudMetricNotice as RetiredCloudMetricNoticeData } from "Common/Utils/Metrics/RetiredCloudMetricMoves";
 
 // The table's header line: its title, and its controls beside or under it.
 export const DASHBOARD_TABLE_HEADER_TEST_ID: string = "dashboard-table-header";
@@ -149,6 +170,12 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
   const args: DashboardTableComponent["arguments"] =
     props.component.arguments || {};
 
+  // The columns that read a metric its cloud deprecates (#10027).
+  const retiredMetricNotices: Array<RetiredCloudMetricNoticeData> =
+    useMemo(() => {
+      return getRetiredCloudMetricNoticesOfWidget(props.component);
+    }, [props.component]);
+
   const widgetGroupByAttributes: Array<TableGroupByAttribute> = useMemo(() => {
     if (args.groupByAttributes && args.groupByAttributes.length > 0) {
       return args.groupByAttributes;
@@ -192,6 +219,21 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     return resolveQueries(args, widgetGroupByAttributeKeys, unitsByMetricName);
   }, [args, widgetGroupByAttributeKeys, unitsByMetricName]);
 
+  /*
+   * Until a column names a metric the table draws what it needs instead of
+   * an empty grid, in words for where it is drawn: a click opens its
+   * settings only on the board being edited, its settings are right below
+   * it in the Live Preview, and a reader is only told what is missing
+   * (issue #7329). It was "Add a metric column with a Metric Name to start
+   * populating the table." in every place, in English - and a new table,
+   * whose one column names no metric yet, was read anyway.
+   */
+  const isSetUp: boolean = isMetricTableSetUp(resolved.queryConfigs);
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.MetricColumn,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
+
   const queryConfigsInterpolated: Array<MetricQueryConfigData> = useMemo(() => {
     return DashboardVariableInterpolation.applyToQueryConfigs(
       resolved.queryConfigs,
@@ -228,40 +270,38 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     const data: MetricViewData = metricViewDataRef.current;
     setIsLoading(true);
 
+    /*
+     * Nothing to read until a column names a metric: the table says what
+     * it needs in its place (isSetUp below), and an earlier read's error
+     * has nothing left to be about (issue #7329).
+     */
+    if (!isMetricTableSetUp(data.queryConfigs || [])) {
+      setIsLoading(false);
+      setMetricResults([]);
+      setError("");
+      return;
+    }
+
     if (!data.startAndEndDate?.startValue || !data.startAndEndDate?.endValue) {
       setIsLoading(false);
       setError("Please select a valid start and end date.");
       return;
     }
 
-    if (
-      !data.queryConfigs ||
-      data.queryConfigs.length === 0 ||
-      !data.queryConfigs[0] ||
-      !data.queryConfigs[0].metricQueryData ||
-      !data.queryConfigs[0].metricQueryData.filterData ||
-      Object.keys(data.queryConfigs[0].metricQueryData.filterData).length === 0
-    ) {
-      setIsLoading(false);
-      setError(
-        "Add a metric column with a Metric Name to start populating the table.",
-      );
-      return;
-    }
-
-    if (!data.queryConfigs[0].metricQueryData.filterData?.aggegationType) {
-      setIsLoading(false);
-      setError("Pick an aggregation for your first metric column.");
-      return;
-    }
+    /*
+     * Each column that names a metric, as its average while it names no
+     * aggregation - as its settings show it - and a column that names
+     * none yet left out of the read, its cells empty.
+     */
+    const read: MetricTableRead = getMetricTableRead(data.queryConfigs);
 
     try {
       const results: Array<AggregatedResult> = await MetricUtil.fetchResults({
-        metricViewData: data,
+        metricViewData: { ...data, queryConfigs: read.queryConfigs },
         metricTypes: props.metricTypes,
       });
 
-      setMetricResults(results);
+      setMetricResults(placeMetricTableResults({ read, results }));
       setError("");
     } catch (err: unknown) {
       setError(API.getFriendlyErrorMessage(err as Error));
@@ -658,6 +698,37 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     }),
   ]);
 
+  /*
+   * The setup line outranks the skeleton and the error, as on the Chart,
+   * Value and Gauge widgets: there is nothing to load, and nothing left to
+   * be wrong about. Under the table's own title, or "Table".
+   */
+  if (!isSetUp) {
+    const setupTitle: string =
+      args.tableTitle?.trim() || translator.translateText("Table") || "Table";
+
+    return (
+      <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
+        <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center flex-none">
+          <div className="h-5 w-5 text-indigo-300">
+            <Icon icon={IconProp.TableCells} />
+          </div>
+        </div>
+        <DashboardWidgetLine
+          as="p"
+          text={setupTitle}
+          className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}
+        />
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {translator.translateText(setupMessage)}
+        </p>
+      </div>
+    );
+  }
+
   if (isLoading && metricResults.length === 0) {
     return (
       <div className="h-full flex flex-col animate-pulse p-1">
@@ -685,16 +756,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
   }
 
   if (error) {
-    return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-2">
-        <div className="w-10 h-10 rounded-full bg-gray-50 flex items-center justify-center">
-          <div className="h-5 w-5 text-gray-300">
-            <Icon icon={IconProp.TableCells} />
-          </div>
-        </div>
-        <p className="text-xs text-gray-400 text-center max-w-48">{error}</p>
-      </div>
-    );
+    return <DashboardWidgetError icon={IconProp.TableCells} error={error} />;
   }
 
   const title: string | undefined = args.tableTitle;
@@ -736,12 +798,23 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
           {showHeader && (
             <>
               {title && (
-                <h3 className="text-sm font-semibold text-gray-700 tracking-tight truncate">
-                  {title}
-                </h3>
+                <DashboardWidgetLine
+                  as="h3"
+                  text={title}
+                  className="text-sm font-semibold text-gray-700 tracking-tight truncate"
+                />
               )}
+              {/*
+               * The description, read the way its words are written (#7092): it
+               * wraps, so an English one on an Arabic or Persian board starts
+               * each of its lines at its own start, and ends at its own end.
+               */}
               {description && (
-                <p className="mt-0.5 text-xs text-gray-400">{description}</p>
+                <DashboardWidgetLine
+                  as="p"
+                  text={description}
+                  className="mt-0.5 text-xs text-gray-400 whitespace-normal"
+                />
               )}
             </>
           )}
@@ -750,6 +823,12 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
           className="flex min-w-0 max-w-full items-center gap-3"
           data-testid={DASHBOARD_TABLE_CONTROLS_TEST_ID}
         >
+          {/*
+           * A column of a metric its cloud deprecates, which the connection
+           * reads only for what still reads it, says so beside the table's
+           * controls (#10027), as a chart says it in a line.
+           */}
+          <RetiredCloudMetricBadge notices={retiredMetricNotices} />
           {isGroupedMode && (
             <div
               className={`group relative inline-flex min-w-0 items-center w-56 max-w-full transition-shadow ${
@@ -799,7 +878,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
               )}
             </div>
           )}
-          <span className="text-xs text-gray-400 tabular-nums whitespace-nowrap">
+          <span className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
             {isGroupedMode &&
             searchText.trim() !== "" &&
             allRowTuples.length !== rowCount ? (
@@ -906,14 +985,33 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                       {row.values.map(
                         (value: string, attrIndex: number): ReactElement => {
                           return (
-                            <td
+                            <DashboardWidgetLine
                               key={`attr-${attrIndex}`}
-                              className="px-3 py-2 text-gray-700 text-xs truncate"
+                              as="td"
+                              text={value}
+                              className="px-3 py-2 text-gray-700 text-xs"
+                              title={value || undefined}
                             >
-                              {value || (
-                                <span className="text-gray-300">(unset)</span>
-                              )}
-                            </td>
+                              {/*
+                               * One line that gives way to the numbers on a
+                               * narrow widget, cut at its own end
+                               * (WIDGET_TABLE_NAME_LINE_CLASS_NAME, #7524).
+                               */}
+                              <div
+                                className={WIDGET_TABLE_NAME_LINE_CLASS_NAME}
+                              >
+                                {/*
+                                 * In the gray every table draws a missing
+                                 * value in (TableEmptyValue): gray-300 was
+                                 * 1.5:1 on the card, too faint to read.
+                                 */}
+                                {value || (
+                                  <span className="text-gray-500">
+                                    {getUnsetText(translator)}
+                                  </span>
+                                )}
+                              </div>
+                            </DashboardWidgetLine>
                           );
                         },
                       )}
@@ -984,7 +1082,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
               <tr>
                 <td
                   colSpan={totalColumnCount}
-                  className="px-4 py-8 text-center text-gray-400 text-sm"
+                  className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
                 >
                   {translator.translateText(
                     "No data available for the selected time range.",
@@ -1068,7 +1166,15 @@ function resolveQueries(
           metricQueryData: {
             filterData: {
               metricName: column.metricName,
-              aggegationType: column.aggregation || MetricsAggregationType.Avg,
+              /*
+               * Only an aggregation the column picked: one it did not is
+               * read as its average where the table reads
+               * (getMetricTableRead), the one rule for every metric
+               * widget.
+               */
+              ...(column.aggregation
+                ? { aggegationType: column.aggregation }
+                : {}),
               ...(widgetAttributeFilters
                 ? { attributes: widgetAttributeFilters as any }
                 : {}),

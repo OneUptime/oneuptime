@@ -109,22 +109,17 @@ describe("a status page's phone toggles are named for what they open", () => {
     );
   });
 
-  test("the nav bar's ☰ is Navigation, and says when it is open", async () => {
+  test("the nav bar landmark is named Navigation, with every section directly accessible", async () => {
     await renderBoth();
 
-    const toggle: HTMLElement = screen.getByTestId("mobile-nav-toggle");
-
-    expect(toggle).toHaveAccessibleName("Navigation");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-
-    await act(async () => {
-      fireEvent.click(toggle);
+    const nav: HTMLElement = screen.getByRole("navigation", {
+      name: "Navigation",
     });
 
-    expect(screen.getByTestId("mobile-nav-toggle")).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    expect(nav).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Incidents" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Subscribe" })).toBeInTheDocument();
   });
 
   test("in the page's language", async () => {
@@ -137,19 +132,19 @@ describe("a status page's phone toggles are named for what they open", () => {
     expect(screen.getByTestId("mobile-header-toggle")).toHaveAccessibleName(
       "Weitere Links",
     );
-    expect(screen.getByTestId("mobile-nav-toggle")).toHaveAccessibleName(
-      "Navigation",
-    );
+    expect(
+      screen.getByRole("navigation", { name: "Navigation" }),
+    ).toBeInTheDocument();
   });
 
-  test("both names are in all 17 languages", () => {
+  test("both names are in all 18 languages", () => {
     const files: Array<string> = fs
       .readdirSync(LOCALES_DIR)
       .filter((file: string): boolean => {
         return file.endsWith(".json");
       });
 
-    expect(files).toHaveLength(17);
+    expect(files).toHaveLength(18);
 
     for (const file of files) {
       const a11y: Record<string, unknown> = JSON.parse(

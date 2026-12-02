@@ -45,10 +45,10 @@ describe("the rule editor", () => {
     expect(source).toContain("{isRuleMonitorType ? ( <TelemetryRuleEditor");
     // The full editor is the rule editor's fallback, and every other type's.
     expect(source).toContain("customCriteria={criteriaElement}");
-    expect(source).toContain('title="Monitor Criteria"');
+    expect(source).toContain('title="Criteria"');
   });
 
-  test("the four types are the ones TelemetryAlertRule reads", () => {
+  test("the nineteen telemetry and infrastructure types are the ones TelemetryAlertRule reads", () => {
     const rule: string = fs
       .readFileSync(
         path.join(
@@ -64,7 +64,7 @@ describe("the rule editor", () => {
       .replace(/\s+/g, " ");
 
     expect(rule).toContain(
-      "public static readonly RULE_MONITOR_TYPES: ReadonlyArray<MonitorType> = [ MonitorType.Logs, MonitorType.Traces, MonitorType.Exceptions, MonitorType.Metrics, ];",
+      "public static readonly RULE_MONITOR_TYPES: ReadonlyArray<MonitorType> = [ MonitorType.Logs, MonitorType.Traces, MonitorType.Exceptions, MonitorType.Profiles, MonitorType.SecurityEvents, MonitorType.Llm, ...MonitorTypeHelper.getMetricBackedMonitorTypes(), ];",
     );
   });
 
@@ -176,6 +176,21 @@ describe("Create monitor from where the data is", () => {
       "offersCreateMonitor={true}",
     );
 
+    /*
+     * A service's Logs and Traces too (#6876): where a setup guide's View
+     * logs and View traces land once the service reports, so being told
+     * about its logs is one click away there. The viewer's own scope - the
+     * service - goes into the link (primaryEntityId), so the new monitor
+     * watches that service.
+     */
+    const serviceLogs: string = readSquashed("Pages/Service/View/Logs.tsx");
+    expect(serviceLogs).toContain("offersCreateMonitor={true}");
+    expect(serviceLogs).toContain("serviceIds={[modelId]}");
+
+    const serviceTraces: string = readSquashed("Pages/Service/View/Traces.tsx");
+    expect(serviceTraces).toContain("offersCreateMonitor={true}");
+    expect(serviceTraces).toContain("primaryEntityId={modelId}");
+
     const logs: string = readSquashed("Components/Logs/LogsViewer.tsx");
     expect(logs).toContain(
       "onCreateMonitor={ props.offersCreateMonitor && canCreateMonitor ? navigateToCreateMonitor : undefined }",
@@ -187,13 +202,34 @@ describe("Create monitor from where the data is", () => {
     );
   });
 
-  test("an exception's page offers it beside its triage actions", () => {
+  test("an exception's page offers it beside its triage actions, in its more menu", () => {
     const source: string = readSquashed(
       "Components/Exceptions/ExceptionExplorer.tsx",
     );
 
-    expect(source).toContain('dataTestId="exception-create-monitor"');
-    expect(source).toContain("{canCreateMonitor ? ( <Button");
+    /*
+     * Since the exceptions overhaul (#6923) the page's header has two
+     * buttons, and Create monitor sits in its more menu with the triage
+     * actions (ExceptionMoreActions), only for a reader who may create a
+     * monitor.
+     */
+    expect(source).toContain(
+      "const canCreateMonitor: boolean = PermissionGate.check( new Monitor(), ModelAction.Create, ).isAllowed;",
+    );
+    expect(source).toContain("<ExceptionMoreActions");
+    expect(source).toContain(
+      "onCreateMonitor={ canCreateMonitor ? navigateToCreateMonitor : undefined }",
+    );
+
+    const menu: string = readSquashed(
+      "Components/Exceptions/ExceptionMoreActions.tsx",
+    );
+
+    expect(menu).toContain('createMonitor: "exception-create-monitor",');
+    expect(menu).toContain("if (props.onCreateMonitor) {");
+    expect(menu).toContain(
+      "dataTestId={EXCEPTION_MORE_ACTIONS_TEST_IDS.createMonitor} onClick={onCreateMonitor}",
+    );
   });
 });
 

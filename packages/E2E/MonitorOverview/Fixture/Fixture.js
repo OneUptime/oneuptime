@@ -45,6 +45,16 @@
  *                              is refused, as the server refuses a second
  *                              row for an owner
  *              maintenance     every ScheduledMaintenance list fails
+ *              who-is-told     the FIRST who-is-told request fails, as a
+ *                              gateway's 502 does ("When this goes down"
+ *                              says so; its Try again reads it again)
+ *              who-is-told-reference  the FIRST who-is-told request fails
+ *                              as a failure the server could not explain
+ *                              does: a 500 naming the reference of its log
+ *                              lines (1f0c9a2b)
+ *              who-is-told-recheck  the FIRST Recheck (refresh=true) of
+ *                              "When this goes down" fails as a gateway's
+ *                              502 does; the first read works (#7308)
  *   ?maintenance=1  the subject monitor has scheduled maintenance on its
  *              uptime strip: a completed database upgrade two days ago and
  *              load balancer patching in progress now. Without it the
@@ -82,6 +92,10 @@
  *   ?lang=     de | fa: the page in German or Persian, from the Dashboard's
  *              own locale files, its <html lang> and dir set by the
  *              production helper. English without it.
+ *   ?admin=1   the signed-in user is also this self-hosted server's master
+ *              admin, who is told where to look when the server fails: the
+ *              doctor's command, in code with a copy button (#7539), and
+ *              OneUptime Health. Not one without it.
  *   ?security= what Security Events says about the hosts the subject
  *              monitor checks, on its Security card (POST /security-case/
  *              resource-security): news (an open case, a week of events
@@ -90,6 +104,60 @@
  *              card draws nothing. Only a monitor that checks a host (API,
  *              Website, SSL Certificate) asks, and only a role that may read
  *              security events.
+ *   ?whoIsTold=  what "When this goes down" answers for a monitor
+ *              (GET /who-is-told/monitor/:monitorId): pages (default: it
+ *              goes Offline, opens a Critical incident, emails the
+ *              project's owners and pages Ana Lopez through Primary
+ *              On-Call) | nobody (no on-call rule matches, so nobody is
+ *              paged - the break and its Set Up Paging link) | no-policy
+ *              (the same in a project with no on-call policy yet, whose
+ *              Set Up Paging opens the on-call guided setup, #7369) | hidden
+ *              (paging runs through a policy the reader may not see, an
+ *              owner rule and a status page they may not see) | rules
+ *              (owner rules add the owners it emails, and a second status
+ *              page shows it through a monitor group) | gaps (the policy
+ *              pages Ben Ito as the next in Weekly Rotation's rotation,
+ *              and two targets of its first level reach nobody: Team Night
+ *              Shift has no members, and nobody is on call in schedule
+ *              Holiday Cover now). Each "why them" and "who is not paged"
+ *              comes as the server sends it: a code with its name, beside
+ *              its English. own-rules (what a record's own rules make of
+ *              it: an incident a privacy rule makes private, labelled by a
+ *              label rule, naming two owners no email reaches, and an
+ *              alert an alert incident rule turns into an incident after
+ *              30 minutes, shown through the monitor group Checkout).
+ *              POST /who-is-told/draft (Create Monitor's criteria, #7055)
+ *              answers as this does, for the form's name, its online and
+ *              offline criteria under the draft's own criteria ids.
+ *   ?monitorTest=  what Test Monitor's probe answers on Create Monitor's
+ *              criteria step (#7074): online (default: a 200 in 182 ms) |
+ *              offline (a 503). The test row is created as MonitorTest
+ *              creates it, and its answer - judged by the tested steps'
+ *              criteria, as MonitorTestEvaluation judges it: the first
+ *              online or offline criteria that matches - waits on the
+ *              first read of the row.
+ *   ?usedBy=   what "Used by" answers for a monitor (GET /used-by/
+ *              monitor/:monitorId, and /:relation for See all's pages):
+ *              none (default: nothing refers to it, so the card says what
+ *              to do next) | used (five status pages - one more the reader
+ *              may not see - a monitor group, an SLO, maintenance coming up
+ *              and two workflows the reader may not see; See all pages the
+ *              status pages fifty at a time). ?fail=used-by fails the FIRST
+ *              read, as a gateway's 502 does; Try again reads it again.
+ *   ?fireDrill= the subject monitor's last fire drill (#9386), at the end of
+ *              When this goes down (GET /on-call-test-page/fire-drill/last/
+ *              :monitorId): none (default: no drill was run, so nothing is
+ *              drawn) | last (Ben Ito rehearsed its Offline failure, a
+ *              Critical incident, yesterday: Primary On-Call's test, which
+ *              Ana Lopez acknowledged by SMS 42 seconds after it paged).
+ *   ?settings=1  the subject monitor's Settings page
+ *              (/monitors/<id>/settings) is the production one rather than
+ *              the stub every other page has: its Monitoring card, and the
+ *              Response content card of a Website or API monitor (Request
+ *              content for an Incoming Request monitor), whose switch saves
+ *              Monitor.keepResponseContent. ?content=off: the monitor keeps
+ *              no response content - an Incoming Request monitor's overview
+ *              then gets its latest request with no headers or body.
  *   ?criteria= logs | several: a Logs monitor, "Checkout logs", whose
  *              Criteria page (/monitors/<TELEMETRY_MONITOR_ID>/criteria) is
  *              the production one rather than the stub every other monitor
@@ -136,14 +204,16 @@ import { initReactI18next } from "react-i18next";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import TelemetryRulePreviewUtil from "Common/Types/Monitor/TelemetryRulePreview";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import MonitorViewLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Layout";
 import MonitorView from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Index";
 import MonitorLogs from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Logs";
 import MonitorCreate from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Create";
 import MonitorTemplates from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Settings/MonitorTemplates";
 import MonitorCriteriaPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Criteria";
+import MonitorSettingsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Settings";
 import {
   applyRecipe,
   getRecipe,
@@ -175,9 +245,11 @@ import MonitorFeed, {
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
+import MonitorSecret from "Common/Models/DatabaseModels/MonitorSecret";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
 import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
+import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkInterface from "Common/Models/DatabaseModels/NetworkInterface";
 import TableView from "Common/Models/DatabaseModels/TableView";
@@ -186,6 +258,17 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import Project from "Common/Models/DatabaseModels/Project";
+import { getWhoIsToldBreaks } from "Common/Types/Monitor/WhoIsTold";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
+import {
+  OnCallTestPageRecordKind,
+  OnCallTestPageStatus,
+} from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
+import {
+  UsedByRecordKind,
+  UsedByRelation,
+  getUsedByRelations,
+} from "Common/Types/UsedBy/UsedBy";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import Service from "Common/Models/DatabaseModels/Service";
@@ -193,6 +276,10 @@ import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import {
+  ERROR_REFERENCE_FIELD,
+  getUnexplainedServerErrorMessage,
+} from "Common/Types/Exception/UnexplainedError";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import CommonURL from "Common/Types/API/URL";
@@ -225,6 +312,7 @@ import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { APP_API_URL } from "Common/UI/Config";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import API from "Common/UI/Utils/API/API";
+import BaseAPI from "Common/Utils/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -301,6 +389,10 @@ const languageMode = ["de", "fa"].includes(params.get("lang"))
 const criteriaMode = ["logs", "several"].includes(params.get("criteria"))
   ? params.get("criteria")
   : null;
+// ?settings=1: the subject monitor's Settings page is the production one.
+const settingsMode = params.get("settings") === "1";
+// ?content=off: the subject monitor keeps no response content.
+const keepsResponseContent = params.get("content") !== "off";
 /*
  * What a telemetry rule's preview answers: counts in every window (the
  * default), nothing at all (?preview=empty: a service that has not sent
@@ -314,6 +406,24 @@ const previewMode = ["empty", "fail"].includes(params.get("preview"))
 const securityMode = ["news", "quiet"].includes(params.get("security"))
   ? params.get("security")
   : "none";
+// What "Used by" answers (?usedBy=).
+const usedByMode = params.get("usedBy") === "used" ? "used" : "none";
+// What Test Monitor's probe answers (?monitorTest=).
+const monitorTestMode =
+  params.get("monitorTest") === "offline" ? "offline" : "online";
+// The subject monitor's last fire drill (?fireDrill=).
+const fireDrillMode = params.get("fireDrill") === "last" ? "last" : "none";
+// What "When this goes down" answers (?whoIsTold=).
+const whoIsToldMode = [
+  "nobody",
+  "no-policy",
+  "hidden",
+  "rules",
+  "gaps",
+  "own-rules",
+].includes(params.get("whoIsTold"))
+  ? params.get("whoIsTold")
+  : "pages";
 
 /*
  * The components the External Status Page monitor watches with
@@ -834,12 +944,14 @@ for (const [interfaceIndex, name, alias] of [
 /*
  * The cluster a Kubernetes monitor's criteria step offers (its cluster
  * picker reads the KubernetesCluster table): the one the Kubernetes monitor
- * below watches.
+ * below watches. Live, as a cluster is stored: the picker offers only
+ * clusters that are not archived (isArchived: false, #10646).
  */
 insert(KubernetesCluster, {
   _id: ID.kubernetesCluster(1),
   name: "Production cluster (eu-west-1)",
   clusterIdentifier: "prod-eu-west-1",
+  isArchived: false,
 });
 
 /*
@@ -1002,9 +1114,12 @@ for (const modelType of [
 // Settings > Monitor Templates: no template yet, and no saved view of its table.
 table(MonitorTemplate);
 table(TableView);
+table(MonitorSecret);
 
 // The id the fixture answers Create Monitor's create with (a stub page).
 const CREATED_MONITOR_ID = ID.monitor(100);
+// The row Test Monitor creates (?monitorTest=).
+const MONITOR_TEST_ID = "7c000000-0000-4000-8000-000000000001";
 
 /*
  * What the probe says of a private OneUptime status page
@@ -1458,8 +1573,8 @@ function probeStatusLogBody(data) {
           filterCondition: FilterCondition.Any,
           met: true,
           message: isDown
-            ? "Disconnected Probes is 1 which is greater than 0. Singapore (ap-southeast-1) is disconnected."
-            : "Disconnected Probes is 0 which is equal to 0. All 2 probes are connected.",
+            ? "Disconnected Probes is 1, which is greater than 0. Singapore (ap-southeast-1) is disconnected."
+            : "Disconnected Probes is 0, which is equal to 0. All 2 probes are connected.",
           filters: [
             {
               checkOn: CheckOn.DisconnectedProbes,
@@ -1526,9 +1641,37 @@ const PAST_OUTAGES = [
 const LAST_RECOVERY = ago(3 * DAY + 4 * HOUR + 12 * MINUTE);
 const LAST_DEGRADATION_MINUTES = 35;
 
+// "disabled": when monitoring was turned off, as the probes last ran.
+const MONITORING_TURNED_OFF_AGO = 6 * HOUR;
+
 /*
- * The status changes of one monitor, oldest first: [{ status, start, end }],
- * the last one still open (end undefined).
+ * Monitoring turned off at turnedOffAt, as MonitorStatusTimelineService
+ * records it (issue #6480): the status held then starts a row of its own
+ * marked isMonitoringOff, and so does any status set after it.
+ */
+function withMonitoringTurnedOff(segments, turnedOffAt) {
+  const result = [];
+  for (const segment of segments) {
+    if ((segment.end || NOW).getTime() <= turnedOffAt.getTime()) {
+      result.push(segment);
+    } else if (segment.start.getTime() >= turnedOffAt.getTime()) {
+      result.push({ ...segment, isMonitoringOff: true });
+    } else {
+      result.push({ ...segment, end: turnedOffAt });
+      result.push({
+        status: segment.status,
+        start: turnedOffAt,
+        end: segment.end,
+        isMonitoringOff: true,
+      });
+    }
+  }
+  return result;
+}
+
+/*
+ * The status changes of one monitor, oldest first: [{ status, start, end,
+ * isMonitoringOff }], the last one still open (end undefined).
  */
 function buildSegments(scenario, createdAt) {
   const outages = [];
@@ -1594,7 +1737,7 @@ function buildSegments(scenario, createdAt) {
     }
   }
 
-  return changes.map((change, index) => {
+  const segments = changes.map((change, index) => {
     const next = changes[index + 1];
     return {
       status: change.status,
@@ -1602,6 +1745,10 @@ function buildSegments(scenario, createdAt) {
       end: next ? next.at : undefined,
     };
   });
+
+  return scenario.flags.has("disabled")
+    ? withMonitoringTurnedOff(segments, ago(MONITORING_TURNED_OFF_AGO))
+    : segments;
 }
 
 /*
@@ -1650,7 +1797,7 @@ function lastRunAgo(scenario) {
     return 2 * DAY;
   }
   if (scenario.flags.has("disabled")) {
-    return 6 * HOUR;
+    return MONITORING_TURNED_OFF_AGO;
   }
   if (scenario.flags.has("disconnected")) {
     return 52 * MINUTE;
@@ -1783,19 +1930,34 @@ function defineMonitor(typeKey) {
     incomingEmailSecretKey:
       typeKey === "incoming-email" ? secretKey : undefined,
     serverMonitorSecretKey: typeKey === "server" ? secretKey : undefined,
+    keepResponseContent: typeKey === subjectType ? keepsResponseContent : true,
     customFields: {},
   };
 
   if (typeKey === "incoming-request" && !isAwaiting) {
+    /*
+     * The latest request as the server hands it to people (#6402): cut as
+     * the monitor's logs are - its token masked - and with no headers or
+     * body at all when the monitor keeps no request content
+     * (?content=off).
+     */
+    const keepsRequestContent =
+      typeKey === subjectType ? keepsResponseContent : true;
+
     record.incomingMonitorRequest = {
       projectId: PROJECT_ID,
       monitorId,
       requestMethod: HTTPMethod.POST,
-      requestHeaders: {
-        "content-type": "application/json",
-        "user-agent": "billing-export/2.3",
-      },
-      requestBody: { job: "nightly-billing-export", rows: 18234 },
+      ...(keepsRequestContent
+        ? {
+            requestHeaders: {
+              "content-type": "application/json",
+              "user-agent": "billing-export/2.3",
+              authorization: "[REDACTED]",
+            },
+            requestBody: { job: "nightly-billing-export", rows: 18234 },
+          }
+        : { isResponseContentOmitted: true }),
       incomingRequestReceivedAt: ago(7 * MINUTE).toISOString(),
       checkedAt: ago(40 * SECOND).toISOString(),
     };
@@ -1886,6 +2048,7 @@ function defineMonitor(typeKey) {
       monitorStatus: statuses[segment.status],
       startsAt: segment.start,
       endsAt: segment.end,
+      isMonitoringOff: segment.isMonitoringOff === true,
       createdAt: segment.start,
     });
   }
@@ -2455,6 +2618,10 @@ function durationsIn(segments, start, end) {
   const secondsByStatus = new Map();
   let covered = 0;
   for (const segment of segments) {
+    // Time with monitoring off is left out, as the server leaves it out.
+    if (segment.isMonitoringOff) {
+      continue;
+    }
     const from = Math.max(segment.start.getTime(), start.getTime());
     const to = Math.min((segment.end || NOW).getTime(), end.getTime());
     if (to > from) {
@@ -2628,8 +2795,11 @@ function metricRows(aggregateBy) {
  * Identity and data-layer stubs
  * ---------------------------------------------------------------------------
  */
+// The server's master admin too, with ?admin=1 (#7539).
+const isServerMasterAdmin = params.get("admin") === "1";
+
 UserUtil.isMasterAdmin = () => {
-  return false;
+  return isServerMasterAdmin;
 };
 UserUtil.getUserId = () => {
   return people.maya.id;
@@ -2854,6 +3024,9 @@ ModelAPI.createOrUpdate = async (options) => {
   if (modelName === tableName(MonitorStatusTimeline)) {
     return createStatusEvent(options.model, data);
   }
+  if (modelName === tableName(MonitorTest)) {
+    return createMonitorTest(options.model);
+  }
   if (
     modelName === tableName(MonitorOwnerUser) ||
     modelName === tableName(MonitorOwnerTeam)
@@ -2885,6 +3058,113 @@ ModelAPI.createOrUpdate = async (options) => {
   }
   return new HTTPResponse(200, { ...data, _id: CREATED_MONITOR_ID }, {});
 };
+
+/*
+ * The status a criteria sets: "online" for the operational one, "offline"
+ * for the offline one - read off the status, not the criteria's name,
+ * which is written in the reader's language.
+ */
+function criteriaStatusKey(instance) {
+  const statusId = String(instance?.data?.monitorStatusId || "");
+  if (statusId === String(statuses.operational.id)) {
+    return "online";
+  }
+  if (statusId === String(statuses.offline.id)) {
+    return "offline";
+  }
+  return "";
+}
+
+/*
+ * Test Monitor's row (?monitorTest=): what the probe answered for the
+ * steps it was given, as ProcessProbeIngest stores it - the answer judged
+ * by the tested steps' criteria (MonitorTestEvaluation): the first one,
+ * top to bottom, that marks the monitor operational for an answer that is
+ * up, or offline for one that is down.
+ */
+function createMonitorTest(model) {
+  const steps = model.monitorSteps;
+  const step = steps?.data?.monitorStepsInstanceArray?.[0];
+  const stepId = String(step?.data?.id || "step-1");
+  const isOnline = monitorTestMode === "online";
+  const instances =
+    step?.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray || [];
+  let hasMatched = false;
+  const criteriaResults = instances.map((instance) => {
+    const name = String(instance.data?.name || "");
+    const isMet =
+      !hasMatched && criteriaStatusKey(instance) === monitorTestMode;
+    hasMatched = hasMatched || isMet;
+    return {
+      criteriaId: String(instance.data?.id || ""),
+      criteriaName: name,
+      filterCondition: instance.data?.filterCondition,
+      met: isMet,
+      message: isMet ? "The check's answer matched." : "",
+      filters: [],
+    };
+  });
+  const now = OneUptimeDate.getCurrentDate();
+  insert(MonitorTest, {
+    _id: MONITOR_TEST_ID,
+    monitorType: model.monitorType,
+    probeId: model.probeId,
+    monitorSteps: steps,
+    monitorStepProbeResponse: {
+      [stepId]: {
+        probeId: model.probeId,
+        monitorStepId: new ObjectID(stepId),
+        monitorDestination: step?.data?.monitorDestination,
+        isOnline: isOnline,
+        responseCode: isOnline ? 200 : 503,
+        responseTimeInMs: isOnline ? 182 : 2410,
+        monitoredAt: now,
+        failureCause: isOnline ? "" : "The server answered 503.",
+        evaluationSummary: {
+          evaluatedAt: now,
+          criteriaResults: criteriaResults,
+          events: [],
+        },
+      },
+    },
+  });
+  const response = new HTTPResponse(200, { _id: MONITOR_TEST_ID }, {});
+  response.data = make(MonitorTest, { _id: MONITOR_TEST_ID });
+  return response;
+}
+
+/*
+ * The draft's own criteria ids on the answer's online and offline
+ * criteria: the ids a judged test result names (Test Monitor, #7074).
+ */
+function withDraftCriteriaIds(answer, monitorStepsJson) {
+  let steps;
+  try {
+    steps = MonitorSteps.fromJSON(monitorStepsJson);
+  } catch {
+    return answer;
+  }
+  const instances = (steps?.data?.monitorStepsInstanceArray || []).flatMap(
+    (step) => {
+      return (
+        step.data?.monitorCriteria?.data?.monitorCriteriaInstanceArray || []
+      );
+    },
+  );
+  const idFor = (key) => {
+    const instance = instances.find((candidate) => {
+      return criteriaStatusKey(candidate) === key;
+    });
+    return instance ? String(instance.data?.id || "") : "";
+  };
+  return {
+    ...answer,
+    criteria: answer.criteria.map((criteria) => {
+      const id = idFor(criteria.id);
+      return id ? { ...criteria, id: id } : criteria;
+    }),
+  };
+}
 
 /*
  * An owner added from the hero's Add owners list, as the server adds one: a
@@ -2982,6 +3262,8 @@ function createStatusEvent(model, data) {
     monitorStatus: statuses[statusKey],
     startsAt: now,
     createdAt: now,
+    // A status set while monitoring is off is held with it off.
+    isMonitoringOff: Boolean(monitorRecord.disableActiveMonitoring),
     rootCause: "Monitor status created by **Maya Chen**",
   });
 
@@ -2993,7 +3275,12 @@ function createStatusEvent(model, data) {
   if (open) {
     open.end = now;
   }
-  segments.push({ status: statusKey, start: now, end: undefined });
+  segments.push({
+    status: statusKey,
+    start: now,
+    end: undefined,
+    isMonitoringOff: Boolean(monitorRecord.disableActiveMonitoring),
+  });
 
   const definition = STATUS_DEFINITIONS[statusKey];
   insert(MonitorFeed, {
@@ -3118,6 +3405,108 @@ AnalyticsModelAPI.aggregate = async (options) => {
 
 let hasFailedUptimeSummary = false;
 let hasFailedPreview = false;
+let hasFailedWhoIsTold = false;
+// ?fail=who-is-told-recheck: the first Recheck (refresh=true) fails (#7308).
+let hasFailedWhoIsToldRecheck = false;
+let hasFailedUsedBy = false;
+
+/*
+ * What refers to a monitor, as UsedByService answers it: every relation of
+ * the kind in its order, each with how many the reader may see, how many
+ * they may not, and its rows. With ?usedBy=used, the subject monitor is on
+ * five status pages (and one the reader may not see), in a monitor group,
+ * measured by an SLO, named by maintenance coming up, and named by two
+ * workflows the reader may not see. Nothing refers to any other monitor.
+ */
+function usedById(index) {
+  return `71300000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+}
+
+const USED_BY_ROWS = {
+  [UsedByRelation.MonitorStatusPages]: {
+    hiddenCount: 1,
+    rows: [
+      "Acme public status",
+      "Acme partner status",
+      "Checkout status",
+      "EU customers",
+      "Internal operations",
+    ].map((name, index) => {
+      return { id: usedById(100 + index), name: name };
+    }),
+  },
+  [UsedByRelation.MonitorGroups]: {
+    hiddenCount: 0,
+    rows: [{ id: usedById(200), name: "Checkout path" }],
+  },
+  [UsedByRelation.MonitorSlos]: {
+    hiddenCount: 0,
+    rows: [{ id: usedById(300), name: "Checkout availability 99.9%" }],
+  },
+  [UsedByRelation.MonitorScheduledMaintenance]: {
+    hiddenCount: 0,
+    rows: [
+      { id: usedById(400), name: "Load balancer patching", number: "SM-12" },
+    ],
+  },
+  [UsedByRelation.MonitorWorkflows]: { hiddenCount: 2, rows: [] },
+};
+
+function usedByRowsOf(monitorId, relation) {
+  const isSubject =
+    monitorId === ID.monitor(MONITOR_DEFINITIONS[subjectType].number);
+
+  if (usedByMode !== "used" || !isSubject) {
+    return { hiddenCount: 0, rows: [] };
+  }
+
+  return USED_BY_ROWS[relation] || { hiddenCount: 0, rows: [] };
+}
+
+// GET /used-by/monitor/:monitorId[/:relation][?skip=&limit=].
+function usedBy(parsed) {
+  const parts = parsed.pathname.split("/used-by/")[1].split("/");
+  const monitorId = parts[1];
+  const relation = parts[2];
+
+  if (relation) {
+    const found = usedByRowsOf(monitorId, relation);
+    const skip = Number(parsed.searchParams.get("skip")) || 0;
+    const limit = Number(parsed.searchParams.get("limit")) || 50;
+
+    return {
+      recordKind: UsedByRecordKind.Monitor,
+      recordId: monitorId,
+      relation: relation,
+      rowKind: getUsedByRelations(UsedByRecordKind.Monitor).find(
+        (description) => {
+          return description.relation === relation;
+        },
+      ).rowKind,
+      count: found.rows.length,
+      hiddenCount: found.hiddenCount,
+      pageStart: skip,
+      pageSize: limit,
+      rows: found.rows.slice(skip, skip + limit),
+    };
+  }
+
+  return {
+    recordKind: UsedByRecordKind.Monitor,
+    recordId: monitorId,
+    groups: getUsedByRelations(UsedByRecordKind.Monitor).map((description) => {
+      const found = usedByRowsOf(monitorId, description.relation);
+
+      return {
+        relation: description.relation,
+        rowKind: description.rowKind,
+        count: found.rows.length,
+        hiddenCount: found.hiddenCount,
+        rows: found.rows.slice(0, 3),
+      };
+    }),
+  };
+}
 
 /*
  * POST /security-case/resource-security for a monitor, as the server answers
@@ -3189,6 +3578,339 @@ function monitorSecurity(body) {
   });
 }
 
+/*
+ * What a record's own rules make of what the Offline criteria opens
+ * (?whoIsTold=own-rules): an incident a privacy rule makes private - on no
+ * status page, though the monitor is on one - whose labels a label rule
+ * adds, and which names two owners no Created email reaches; and an alert
+ * that an alert incident rule turns into an incident after 30 minutes, the
+ * incident on a status page through the monitor group Checkout.
+ */
+function ownRulesEvents(monitorName, policy) {
+  return [
+    {
+      kind: "Incident",
+      title: `${monitorName} is offline`,
+      severityName: "Critical",
+      owners: {
+        source: "Named",
+        userNames: ["Ana Lopez"],
+        teamNames: [],
+        notReached: [
+          {
+            kind: "User",
+            id: "5f000000-0000-4000-8000-0000000000f1",
+            name: "",
+            problem: "NotInProject",
+            addedBy: "Criteria",
+          },
+          {
+            kind: "Team",
+            id: "5f000000-0000-4000-8000-0000000000f2",
+            name: "Night Shift",
+            problem: "TeamHasNobodyInProject",
+            addedBy: "OwnerRule",
+            rule: {
+              id: "5f000000-0000-4000-8000-0000000000e1",
+              name: "Checkout monitors",
+            },
+          },
+        ],
+      },
+      ownerRules: [],
+      rules: [
+        { id: "5f000000-0000-4000-8000-0000000000b1", name: "Every incident" },
+      ],
+      policies: [policy],
+      statusPages: [],
+      isPrivate: true,
+      privacyRules: [
+        {
+          id: "5f000000-0000-4000-8000-0000000000f3",
+          name: "Payments are private",
+        },
+      ],
+      isPrivateOffStatusPages: true,
+      labelRules: [
+        { id: "5f000000-0000-4000-8000-0000000000f4", name: "Tag checkout" },
+      ],
+    },
+    {
+      kind: "Alert",
+      title: `${monitorName} is slow`,
+      severityName: "High",
+      owners: {
+        source: "ProjectOwners",
+        userNames: ["Ana Lopez"],
+        teamNames: [],
+      },
+      ownerRules: [],
+      rules: [],
+      policies: [],
+      statusPages: [],
+      declares: {
+        rule: {
+          id: "5f000000-0000-4000-8000-0000000000f5",
+          name: "Lasting alerts",
+        },
+        waitInMinutes: 30,
+        incident: {
+          kind: "Incident",
+          title: `${monitorName} is slow`,
+          severityName: "Critical",
+          owners: {
+            source: "ProjectOwners",
+            userNames: ["Ana Lopez"],
+            teamNames: [],
+          },
+          ownerRules: [],
+          rules: [
+            {
+              id: "5f000000-0000-4000-8000-0000000000b1",
+              name: "Every incident",
+            },
+          ],
+          policies: [policy],
+          statusPages: [
+            {
+              id: "5f000000-0000-4000-8000-0000000000d2",
+              name: "Payments Status",
+              groups: [
+                {
+                  id: "5f000000-0000-4000-8000-0000000000f6",
+                  name: "Checkout",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  ];
+}
+
+/*
+ * GET /who-is-told/monitor/:monitorId (?whoIsTold=): the chain from the
+ * monitor to the people it reaches, as WhoIsToldService answers it, with
+ * the breaks worked out by the same pure helper.
+ */
+function whoIsTold(monitorId, draftName) {
+  const monitor = table(Monitor).find((item) => {
+    return String(item._id) === monitorId;
+  });
+  // A monitor not created yet goes by the form's name (POST /who-is-told/draft).
+  const monitorName = monitor ? monitor.name : draftName || "Monitor";
+  const isHidden = whoIsToldMode === "hidden";
+  const hasOwnerRules = whoIsToldMode === "rules" || isHidden;
+  // Nobody is paged: no rule matches, or (#7369) the project has no policy yet.
+  const isNobodyPaged =
+    whoIsToldMode === "nobody" || whoIsToldMode === "no-policy";
+  const owners = {
+    source: "ProjectOwners",
+    userNames: ["Ana Lopez"],
+    teamNames: [],
+  };
+  // Who the incident emails: owner rules add Ben Ito and Checkout SRE.
+  const incidentOwners = hasOwnerRules
+    ? {
+        source: "OwnerRules",
+        userNames: ["Ben Ito"],
+        teamNames: ["Checkout SRE"],
+      }
+    : owners;
+  /*
+   * Why the policy pages Ben Ito, and the targets of its first level that
+   * reach nobody (?whoIsTold=gaps): codes with their names, beside the
+   * English, as OnCallTestPageService.readFirstLevel writes them.
+   */
+  const isGaps = whoIsToldMode === "gaps";
+  // A record's own rules (?whoIsTold=own-rules, #7212 - #7572).
+  const isOwnRules = whoIsToldMode === "own-rules";
+  const benReachedThroughCode = isGaps
+    ? { code: "ScheduleNextInRotation", name: "Weekly Rotation" }
+    : { code: "Schedule", name: "Weekly Rotation" };
+  const notPagedCodes = isGaps
+    ? [
+        {
+          code: "TeamHasNoMembers",
+          teamName: "Night Shift",
+          message: "Team Night Shift has no members.",
+        },
+        {
+          code: "NobodyOnCall",
+          scheduleName: "Holiday Cover",
+          message: "Nobody is on call in schedule Holiday Cover now.",
+        },
+      ]
+    : [];
+  const policy = {
+    id: "5f000000-0000-4000-8000-0000000000a1",
+    name: isHidden ? "" : "Primary On-Call",
+    isHidden: isHidden,
+    isNamedByCriteria: false,
+    ruleIds: ["5f000000-0000-4000-8000-0000000000b1"],
+    levelCount: isHidden ? 0 : 2,
+    people: isHidden
+      ? []
+      : [
+          {
+            userId: "5f000000-0000-4000-8000-0000000000c1",
+            name: "Ana Lopez",
+            channels: ["SMS", "Email"],
+            isFallback: false,
+            isReachable: true,
+          },
+          {
+            userId: "5f000000-0000-4000-8000-0000000000c2",
+            name: "Ben Ito",
+            reachedThrough: isGaps
+              ? "Schedule Weekly Rotation (next in rotation)"
+              : "Schedule Weekly Rotation",
+            reachedThroughCode: benReachedThroughCode,
+            channels: ["Push"],
+            isFallback: true,
+            isReachable: true,
+          },
+        ],
+    notPaged: notPagedCodes.map((notPaged) => {
+      return notPaged.message;
+    }),
+    notPagedCodes: isHidden ? [] : notPagedCodes,
+  };
+  const criteria = [
+    {
+      id: "online",
+      name: "Online",
+      statusName: "Operational",
+      statusColor: "#10b981",
+      statusOwners: owners,
+      events: [],
+    },
+    {
+      id: "offline",
+      name: "Offline",
+      statusName: "Offline",
+      statusColor: "#ef4444",
+      statusOwners: owners,
+      events: isOwnRules
+        ? ownRulesEvents(monitorName, policy)
+        : [
+            {
+              kind: "Incident",
+              title: `${monitorName} is offline`,
+              severityName: "Critical",
+              owners: incidentOwners,
+              ownerRules: hasOwnerRules
+                ? [
+                    {
+                      id: "5f000000-0000-4000-8000-0000000000e1",
+                      name: isHidden ? "" : "Checkout monitors",
+                    },
+                  ]
+                : [],
+              rules: isNobodyPaged
+                ? []
+                : [
+                    {
+                      id: "5f000000-0000-4000-8000-0000000000b1",
+                      name: isHidden ? "" : "Every incident",
+                    },
+                  ],
+              policies: isNobodyPaged ? [] : [policy],
+              statusPages: [
+                {
+                  id: "5f000000-0000-4000-8000-0000000000d1",
+                  name: "Public Status",
+                },
+                // Shows the monitor through a monitor group it is in.
+                ...(hasOwnerRules
+                  ? [
+                      {
+                        id: "5f000000-0000-4000-8000-0000000000d2",
+                        name: isHidden ? "" : "Payments Status",
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ],
+    },
+  ];
+  const channels = {
+    isBillingEnabled: false,
+    isSmsOn: true,
+    isCallOn: true,
+    isWhatsAppOn: true,
+    isTelegramOn: true,
+    hasOwnTwilioForSms: false,
+    hasOwnTwilioForCalls: false,
+    serverCanSendEmail: true,
+    serverCanSendSms: true,
+    serverCanCall: true,
+  };
+
+  return {
+    monitorId: monitorId,
+    monitorName: monitor ? monitor.name : "",
+    checkedAt: new Date().toISOString(),
+    criteria: criteria,
+    channels: channels,
+    breaks: getWhoIsToldBreaks({
+      criteria: criteria,
+      channels: channels,
+      projectHasIncidentOnCallRules: !isNobodyPaged,
+      projectHasAlertOnCallRules: false,
+      projectHasOnCallPolicies: whoIsToldMode !== "no-policy",
+    }),
+  };
+}
+
+/*
+ * GET /on-call-test-page/fire-drill/last/:monitorId (?fireDrill=): the
+ * monitor's last fire drill, as OnCallFireDrillHistoryService answers it -
+ * none for a monitor nobody has drilled, which is every monitor by default.
+ * With ?fireDrill=last, the subject monitor's: Ben Ito rehearsed the
+ * failure When this goes down says pages somebody - Offline, a Critical
+ * incident - yesterday, and Primary On-Call's test was acknowledged by Ana
+ * Lopez, by SMS, 42 seconds after it paged.
+ */
+function lastFireDrill(monitorId) {
+  const isSubject =
+    monitorId === ID.monitor(MONITOR_DEFINITIONS[subjectType].number);
+
+  if (fireDrillMode !== "last" || !isSubject) {
+    return null;
+  }
+
+  const startedAt = new Date(NOW.getTime() - DAY - 2 * HOUR);
+
+  return {
+    fireDrillId: "5f000000-0000-4000-8000-0000000000f1",
+    monitorId: monitorId,
+    startedAt: startedAt.toISOString(),
+    startedByName: "Ben Ito",
+    failure: {
+      criteriaName: "Offline",
+      recordKind: OnCallTestPageRecordKind.Incident,
+      severityName: "Critical",
+    },
+    walksEscalation: false,
+    runs: [
+      {
+        executionLogId: "5f000000-0000-4000-8000-0000000000f2",
+        policyId: "5f000000-0000-4000-8000-0000000000a1",
+        policyName: "Primary On-Call",
+        status: OnCallTestPageStatus.Acknowledged,
+        startedAt: startedAt.toISOString(),
+        endsAt: new Date(startedAt.getTime() + 15 * MINUTE).toISOString(),
+        acknowledgedByName: "Ana Lopez",
+        acknowledgedChannel: OnCallPageChannel.SMS,
+        acknowledgedAfterSeconds: 42,
+      },
+    ],
+  };
+}
+
 async function handleApi(method, options) {
   const url = options.url.toString();
   const body = serialize(options.data) || {};
@@ -3199,6 +3921,35 @@ async function handleApi(method, options) {
     headers: serialize(options.headers) || {},
   });
   const parsed = new window.URL(url);
+
+  // Batched exemplar availability check (#11778): monitor metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
+  /*
+   * GET /global-config/vars, which anybody may read, as the server answers
+   * it (GlobalConfigAPI.buildVarsResponse): Create Monitor's card asks
+   * whether the server can send email (#6877). This one can, so the card
+   * says what it always said.
+   */
+  if (method === "GET" && parsed.pathname.endsWith("/global-config/vars")) {
+    return ok({
+      disableUserProjectCreation: false,
+      disablePushNotifications: false,
+      canSendEmail: true,
+    });
+  }
 
   if (
     method === "GET" &&
@@ -3362,6 +4113,88 @@ async function handleApi(method, options) {
     });
   }
 
+  // Who is told when a monitor goes down (?whoIsTold=).
+  if (method === "GET" && parsed.pathname.includes("/who-is-told/monitor/")) {
+    if (failures.has("who-is-told") && !hasFailedWhoIsTold) {
+      hasFailedWhoIsTold = true;
+      /*
+       * A gateway's 502: the server could not be reached. Answered, not
+       * thrown, as API.get answers an error response.
+       */
+      return fail(502, "Bad Gateway");
+    }
+
+    if (failures.has("who-is-told-reference") && !hasFailedWhoIsTold) {
+      hasFailedWhoIsTold = true;
+      /*
+       * A failure the server could not explain, as its last-resort handler
+       * answers it (Server/Utils/UnexplainedServerError): its sentence and
+       * the reference of its log lines.
+       */
+      return new HTTPErrorResponse(
+        500,
+        {
+          message: getUnexplainedServerErrorMessage("1f0c9a2b"),
+          [ERROR_REFERENCE_FIELD]: "1f0c9a2b",
+        },
+        {},
+      );
+    }
+
+    /*
+     * A Recheck that fails (#7308): the first read worked, and the card
+     * keeps its answer while it says why checking again did not.
+     */
+    if (
+      failures.has("who-is-told-recheck") &&
+      !hasFailedWhoIsToldRecheck &&
+      parsed.searchParams.get("refresh") === "true"
+    ) {
+      hasFailedWhoIsToldRecheck = true;
+      return fail(502, "Bad Gateway");
+    }
+
+    return ok(whoIsTold(parsed.pathname.split("/").pop()));
+  }
+
+  /*
+   * Who a monitor not created yet would tell (#7055): Create Monitor's
+   * criteria, answered as the overview's monitor is, for the form's name.
+   */
+  if (method === "POST" && parsed.pathname.endsWith("/who-is-told/draft")) {
+    const name = typeof body.name === "string" ? body.name : "";
+
+    return ok(
+      withDraftCriteriaIds(
+        { ...whoIsTold("", name), monitorId: "", monitorName: name },
+        body.monitorSteps,
+      ),
+    );
+  }
+
+  /*
+   * A monitor's last fire drill (GET /on-call-test-page/fire-drill/last/
+   * :monitorId, #9386), which When this goes down reads under its chain:
+   * none by default, so the card ends where it did; ?fireDrill=last gives
+   * the subject monitor one (lastFireDrill).
+   */
+  if (
+    method === "GET" &&
+    parsed.pathname.includes("/on-call-test-page/fire-drill/last/")
+  ) {
+    return ok({ fireDrill: lastFireDrill(parsed.pathname.split("/").pop()) });
+  }
+
+  // What refers to a monitor (?usedBy=).
+  if (method === "GET" && parsed.pathname.includes("/used-by/monitor/")) {
+    if (failures.has("used-by") && !hasFailedUsedBy) {
+      hasFailedUsedBy = true;
+      return fail(502, "Bad Gateway");
+    }
+
+    return ok(usedBy(parsed));
+  }
+
   // What Security Events says about the hosts a monitor checks (?security=).
   if (
     method === "POST" &&
@@ -3370,38 +4203,71 @@ async function handleApi(method, options) {
     return monitorSecurity(body);
   }
 
+  /*
+   * A new monitor's name, asked about as it is typed (#10761): no other
+   * monitor of the project has it.
+   */
+  if (method === "GET") {
+    const names = answerUniqueNames({ url });
+    if (names) {
+      return ok(names);
+    }
+  }
+
   fixture.unhandled.push({ kind: "api", method, url });
   return ok({ data: [], count: 0 });
 }
 
-API.get = async (options) => {
-  return handleApi("GET", options);
-};
-API.post = async (options) => {
-  return handleApi("POST", options);
-};
-API.put = async (options) => {
-  return handleApi("PUT", options);
-};
-API.delete = async (options) => {
-  return handleApi("DELETE", options);
-};
-API.fetch = async (options) => {
-  return handleApi(options.method || "GET", options);
-};
+/*
+ * The Dashboard's API, and the base one under it: GlobalConfigUtil reads
+ * GET /global-config/vars through that one.
+ */
+for (const api of [API, BaseAPI]) {
+  api.get = async (options) => {
+    return handleApi("GET", options);
+  };
+  api.post = async (options) => {
+    return handleApi("POST", options);
+  };
+  api.put = async (options) => {
+    return handleApi("PUT", options);
+  };
+  api.delete = async (options) => {
+    return handleApi("DELETE", options);
+  };
+  api.fetch = async (options) => {
+    return handleApi(options.method || "GET", options);
+  };
+}
 
 // The production helpers, handed the page's i18next instance before it starts.
 followLanguageForPage(i18next);
 followLanguageForDates(i18next);
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: languageMode,
   fallbackLng: "en",
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    fa: { translation: FA },
-  },
+  resources: await localeResources({
+    language: languageMode,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -3456,7 +4322,8 @@ const STUB_PAGES = [
       return (
         String(pageKey).startsWith("MONITOR_VIEW_") &&
         pageKey !== PageMap.MONITOR_VIEW_LOGS &&
-        !(criteriaMode && pageKey === PageMap.MONITOR_VIEW_CRITERIA)
+        !(criteriaMode && pageKey === PageMap.MONITOR_VIEW_CRITERIA) &&
+        !(settingsMode && pageKey === PageMap.MONITOR_VIEW_SETTINGS)
       );
     })
     .map((pageKey) => {
@@ -3585,6 +4452,16 @@ function FixtureApp() {
                 element={
                   <MonitorCriteriaPage
                     {...pageProps(PageMap.MONITOR_VIEW_CRITERIA)}
+                  />
+                }
+              />
+            ) : null}
+            {settingsMode ? (
+              <Route
+                path="settings"
+                element={
+                  <MonitorSettingsPage
+                    {...pageProps(PageMap.MONITOR_VIEW_SETTINGS)}
                   />
                 }
               />

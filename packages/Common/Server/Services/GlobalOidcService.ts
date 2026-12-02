@@ -19,12 +19,39 @@ import {
   loadTrustOnce,
 } from "../Utils/GlobalSsoAuthorization";
 import GlobalSsoProviderChanges from "../Utils/GlobalSsoProviderChanges";
+import IdentityProviderSignOutCheck from "../Utils/IdentityProviderSignOutCheck";
 import SsoSignInsEnded from "../Utils/SsoSignInsEnded";
 import SsoProviderType from "../../Types/SSO/SsoProviderType";
+import Reauthentication from "../Utils/Reauthentication/Reauthentication";
+import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * THE SERVER'S OWN OPENID CONNECT PROVIDERS WAIT UNTIL THE MASTER ADMIN'S
+   * SESSION CONFIRMS IT'S THEM (#10216, Utils/Reauthentication).
+   *
+   * One of the server's own providers signs anyone in by the address it
+   * names: whoever held a master admin's session, without their password,
+   * could add one of their own - or point one at their own identity
+   * provider - and sign in as any account on the server. So creating,
+   * changing and deleting one is refused until the master admin's session
+   * has confirmed it's theirs, and goes through once it has: Admin
+   * Dashboard > Settings asks, and sends it again. The master API key has no
+   * session, and is refused. OneUptime's own writes (root) are not asked.
+   * Asked first, before any lock is taken or anything is read.
+   */
+  private async assertChangeIsConfirmed(
+    props: DatabaseCommonInteractionProps,
+  ): Promise<void> {
+    await Reauthentication.assertConfirmed(
+      props,
+      ReauthenticationPurpose.AdminChange,
+    );
   }
 
   /**
@@ -113,6 +140,18 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    await this.assertChangeIsConfirmed(updateBy.props);
+
+    /*
+     * First, before any lock is taken: turning "Sign out of the identity
+     * provider too" on asks the provider's discovery document whether it
+     * can (Utils/IdentityProviderSignOutCheck), and is refused if not.
+     */
+    await IdentityProviderSignOutCheck.beforeUpdate<Model>({
+      service: this,
+      updateBy: updateBy,
+    });
+
     await GlobalSsoProviderChanges.beforeProviderUpdate<Model>({
       providerType: SsoProviderType.GlobalOIDC,
       service: this,
@@ -193,6 +232,8 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeDelete(
     deleteBy: DeleteBy<Model>,
   ): Promise<OnDelete<Model>> {
+    await this.assertChangeIsConfirmed(deleteBy.props);
+
     clearGlobalSsoAuthorizationCaches();
 
     await GlobalSsoProviderChanges.beforeProviderDelete<Model>({
@@ -284,6 +325,20 @@ export class Service extends DatabaseService<Model> {
 
     clearGlobalSsoAuthorizationCaches();
     return { createBy, carryForward: null };
+  }
+
+  /*
+   * Once every permission check has passed: a provider created with "Sign
+   * out of the identity provider too" on is asked whether it can
+   * (Utils/IdentityProviderSignOutCheck), and refused if not.
+   */
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    await this.assertChangeIsConfirmed(onCreate.createBy.props);
+
+    await IdentityProviderSignOutCheck.beforeCreate(onCreate.createBy.data);
   }
 
   @CaptureSpan()

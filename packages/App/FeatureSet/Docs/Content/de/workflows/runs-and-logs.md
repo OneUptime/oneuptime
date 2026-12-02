@@ -12,8 +12,8 @@ Jedes Mal, wenn ein Workflow läuft, speichert OneUptime, was passiert ist – w
 
 | Seite                                                  | Was Sie sehen                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| **Arbeitsabläufe → Protokolle → Ausführungen**         | Jede Ausführung jedes Workflows im Projekt. Filtern Sie nach Name des Workflows, Status und Zeit.               |
-| **Arbeitsablauf → Protokolle → Ausführungen**          | Nur die Ausführungen dieses einen Workflows. Diese Seite hat einen Filter **Ausführungs-ID** statt eines Workflow-Filters. |
+| **Arbeitsabläufe → Ausführungen**         | Jede Ausführung jedes Workflows im Projekt. Filtern Sie nach Name des Workflows, Status und Zeit.               |
+| **Arbeitsablauf → Ausführungen**          | Nur die Ausführungen dieses einen Workflows. Diese Seite hat einen Filter **Ausführungs-ID** statt eines Workflow-Filters. |
 | **Eine einzelne Ausführung**                           | Geöffnet mit der Schaltfläche **Protokolle anzeigen** in einer Zeile – die Zeilen selbst sind nicht anklickbar.  |
 
 Eine Ausführung, die Sie aus dem **Editor** starten, öffnet dieselbe Ansicht **Arbeitsablauf-Ausführung**, die der Ausführung bereits folgt, sodass Sie ihr zusehen können, statt sie hinterher zu suchen.
@@ -29,7 +29,7 @@ stateDiagram-v2
     state "Wartet" as Waiting
     state "Ausgeführt" as Executed
     state "Fehler" as Failed
-    state "Timeout" as TimedOut
+    state "Zeitüberschreitung" as TimedOut
     [*] --> Scheduled: der Trigger<br/>löst aus
     Scheduled --> Running: ein Runner<br/>übernimmt sie
     Scheduled --> Failed: nicht innerhalb<br/>von 5 Minuten<br/>übernommen
@@ -47,13 +47,13 @@ stateDiagram-v2
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Geplant**                         | Der Trigger hat ausgelöst, und die Ausführung wartet in der Warteschlange auf einen Runner. Meist ein Bruchteil einer Sekunde. Eine Ausführung, die nach 5 Minuten noch geplant ist, schlägt fehl: Nichts hat sie übernommen.                                  |
 | **Wird ausgeführt**                 | Der Workflow läuft gerade.                                                                                                                                                                                                                                        |
-| **Wartet**                          | Die Ausführung parkt an einem **Sleep**-Baustein und setzt von selbst fort. Während sie wartet, belegt sie keinen Worker.                                                                                                                                        |
+| **Wartet**                          | Die Ausführung parkt an einem **Pause**-Baustein und setzt von selbst fort. Während sie wartet, belegt sie keinen Worker.                                                                                                                                        |
 | **Ausgeführt**                      | Die Ausführung hat das Ende erreicht, ohne fehlzuschlagen. Das ist der Erfolgsstatus: Die Pille zeigt **Ausgeführt**, nicht "Erfolg".                                                                                                                             |
-| **Fehler**                          | Ein Baustein hat die Ausführung gestoppt oder ist fehlgeschlagen, ohne dass etwas mit seinem Ausgang **Error** verbunden war. Auch verwendet, wenn eine eingereihte Ausführung nie übernommen wird, wenn die Fortsetzung einer schlafenden Ausführung verloren geht, wenn sich ein Zeitplanausdruck nicht auflösen lässt und wenn der Workflow ausgeschaltet oder archiviert wurde, während die Ausführung an einem **Sleep**-Baustein wartete. |
-| **Timeout**                         | Die Ausführung hat länger gedauert als erlaubt: standardmäßig 2 Minuten. Siehe [Wie lange eine Ausführung dauern darf](/docs/workflows/configuration#wie-lange-eine-ausführung-dauern-darf).                                                                                   |
-| **Execution Exceeded Current Plan** | Das Projekt hat seine Workflow-Ausführungen für die letzten 30 Tage aufgebraucht, oder das Abonnement ist unbezahlt. Die Ausführung wird aufgezeichnet, aber nicht ausgeführt. Nur OneUptime Cloud.                                                               |
+| **Fehler**                          | Ein Baustein hat die Ausführung gestoppt oder ist fehlgeschlagen, ohne dass etwas mit seinem Ausgang **Fehler** verbunden war. Auch verwendet, wenn eine eingereihte Ausführung nie übernommen wird, wenn die Fortsetzung einer schlafenden Ausführung verloren geht, wenn sich ein Zeitplanausdruck nicht auflösen lässt und wenn der Workflow ausgeschaltet oder archiviert wurde, während die Ausführung an einem **Pause**-Baustein wartete. |
+| **Zeitüberschreitung**              | Die Ausführung hat länger gedauert als erlaubt: standardmäßig 2 Minuten. Siehe [Wie lange eine Ausführung dauern darf](/docs/workflows/configuration#wie-lange-eine-ausführung-dauern-darf).                                                                                   |
+| **Ausführung überschreitet aktuellen Tarif** | Das Projekt hat seine Workflow-Ausführungen für die letzten 30 Tage aufgebraucht, oder das Abonnement ist unbezahlt. Die Ausführung wird aufgezeichnet, aber nicht ausgeführt. Nur OneUptime Cloud.                                                               |
 
-Ein Baustein, der seinen Ausgang **Error** nimmt – etwa ein API-Baustein, der eine 4xx-Antwort bekommt –, lässt die Ausführung nur fehlschlagen, wenn mit **Error** nichts verbunden ist. Sind dort Bausteine verbunden, laufen sie, und die Ausführung kann trotzdem mit **Ausgeführt** enden. Ist nichts verbunden, läuft der Rest der Ausführung weiter, dann endet sie mit **Fehler**, und die letzte Zeile ihres **Full Log** nennt den Baustein. So oder so wird der Schritt selbst rot gezeichnet, damit Sie ihn finden.
+Ein Baustein, der seinen Ausgang **Fehler** nimmt – etwa ein API-Baustein, der eine 4xx-Antwort bekommt –, lässt die Ausführung nur fehlschlagen, wenn mit **Fehler** nichts verbunden ist. Sind dort Bausteine verbunden, laufen sie, und die Ausführung kann trotzdem mit **Ausgeführt** enden. Ist nichts verbunden, läuft der Rest der Ausführung weiter, dann endet sie mit **Fehler**, und die letzte Zeile ihres **Full Log** nennt den Baustein. So oder so wird der Schritt selbst rot gezeichnet, damit Sie ihn finden.
 
 ## Eine Ausführung lesen
 
@@ -81,15 +81,19 @@ Einige Ausführungen lesen sich anders:
 - **Ein Testlauf.** Eine Ausführung, die jemand mit **Arbeitsablauf ausführen** oder **Nur diesen Schritt ausführen** gestartet hat, während der Workflow aus war, zeigt oben **Testlauf**, mit dem, der sie gestartet hat, und beide Listen der Ausführungen markieren sie neben ihrem Status als **Testlauf**. Ihre Bausteine liefen wirklich; nur der Trigger des Workflows war pausiert. Filtern Sie nach **Testlauf**, um nur die Testläufe aufzulisten, oder nur die anderen.
 - **Ein Test eines einzelnen Schritts.** Eine mit **Nur diesen Schritt ausführen** gestartete Ausführung zeigt oben **Nur dieser Schritt wurde ausgeführt**. Die Schritte davor liefen nicht, daher fehlen Werte, die er aus ihnen liest (rechnen Sie dafür mit einer Warnung **Nicht behoben**), und die Schritte danach zeigen **(not run in this test)**. Verwenden Sie **Arbeitsablauf ausführen**, um den ganzen Pfad auszuprobieren.
 - **Eine Ausführung, die zwischen Schritten stoppte.** Hat die Ausführung aus einem Grund gestoppt, den kein Schritt erklärt – sie lief zwischen zwei Schritten in einen Timeout oder schlug vor ihrem ersten Schritt fehl –, endet der Pfad mit **Die Ausführung wurde hier beendet** und dem Grund.
-- **Eine schlafende Ausführung.** Eine Ausführung, die an einem **Sleep**-Baustein wartet, endet mit **Ruhend** und der Zeit, zu der sie von selbst weitermacht; die Schritte nach dem Sleep zeigen **(not run yet)**.
+- **Eine schlafende Ausführung.** Eine Ausführung, die an einem **Pause**-Baustein wartet, endet mit **Ruhend** und der Zeit, zu der sie von selbst weitermacht; die Schritte nach dem Sleep zeigen **(not run yet)**.
 
 Die ID unter dem Titel jedes Schritts ist genau das, was in einen `{{local.components.<id>.returnValues.…}}`-Verweis gehört, was dies zum schnellsten Weg macht, einen Verweis richtig hinzubekommen.
 
 Die gezeigten Werte sind das, was der Baustein erhalten hat, nachdem Variablen eingesetzt wurden und bevor der Baustein etwas damit getan hat, mit zwei Ausnahmen: Geheimnisse und Felder, die der Baustein als sensibel markiert, werden geschwärzt, und ein Wert, der länger als 4.000 Zeichen ist, wird mit "… (truncated)" gekürzt. Eine Ausführung behält ihre letzten 100 Schritte; eine lange oder oft fortgesetzte Ausführung zeigt einen bernsteinfarbenen Hinweis, wo die früheren verworfen wurden. Ausführungen, die aufgezeichnet wurden, bevor Namen von Ausgängen gespeichert wurden, zeigen den Ausgang mit seiner ID, ohne wohin er führte.
 
+Ein Wert, den ein Baustein als sensibel markiert, etwa die Bilder, die **Dateien aus Markdown abrufen** zurückgibt, bleibt in jedem Baustein danach geschwärzt, auch nach einer **Pause**. Ein späterer Baustein, dem er übergeben wird, zeigt ihn geschwärzt in dem, was er empfangen, und in dem, was er zurückgegeben hat, und sein Text wird überall geschwärzt, wo er in dem auftaucht, was die Ausführung aufzeichnet: in einer Nachricht, die ihn enthält, oder in einem Fehler, der ihn zitiert. Kurze Teile davon, die sagen, was weitergegeben wurde, etwa der Name oder Typ einer Datei, bleiben stehen. Die Bausteine selbst bekommen weiterhin den echten Wert.
+
 ### Der Reiter Full Log
 
-Das rohe, zeilenweise Protokoll, das der Runner geschrieben hat, einschließlich allem, was die Bausteine selbst protokolliert haben, etwa der Wert eines **Log**-Bausteins oder das `console.log` eines Skripts. Verwenden Sie es, wenn der Reiter Schritte den Fehler nicht erklärt.
+Das rohe, zeilenweise Protokoll, das der Runner geschrieben hat, einschließlich allem, was die Bausteine selbst protokolliert haben, etwa der Wert eines **Protokoll**-Bausteins oder das `console.log` eines Skripts. Verwenden Sie es, wenn der Reiter Schritte den Fehler nicht erklärt.
+
+Jeder Wert, den das Protokoll schreibt, ob das, was ein Baustein empfangen, was er zurückgegeben oder was er protokolliert hat, wird auf seine ersten 65.536 Zeichen gekürzt und endet damit, wie viele ausgelassen wurden, etwa `… (10,420,113 more characters left out)`. Die empfangenen und die zurückgegebenen Werte eines Bausteins werden jeweils für sich gekürzt, sodass ein langer Wert die anderen nicht verdeckt. Geheimnisse und sensible Werte werden geschwärzt, bevor ein Wert gekürzt wird, sodass einer, den der Schnitt teilen würde, trotzdem ganz geschwärzt bleibt.
 
 ## Eine Ausführung kopieren und herunterladen
 
@@ -110,18 +114,18 @@ Ein Download enthält nichts, was Sie nicht schon in der Ausführung lesen könn
 
 :::details Mein Workflow lief nicht
 1. Stellen Sie sicher, dass der Workflow **Aktiviert** ist: Der Schalter steht oben in seinem **Editor**, der über der Arbeitsfläche sagt, wenn der Workflow aus ist. Neue Workflows beginnen deaktiviert, und solange ein Workflow aus ist, startet ihn sein Trigger nicht: Nur **Arbeitsablauf ausführen** und **Nur diesen Schritt ausführen** tun es, als Testläufe. Ein Webhook-Aufruf an ihn bekommt HTTP 400 mit einer Meldung, wie er sich einschalten lässt.
-2. Bei einem OneUptime-Ereignis-Trigger bestätigen Sie, dass das Ereignis wirklich stattgefunden hat: Öffnen Sie den Datensatz und prüfen Sie seinen Verlauf. Ein Trigger **On Update** mit **Fields to watch** löst nur aus, wenn sich eines dieser Felder geändert hat.
+2. Bei einem OneUptime-Ereignis-Trigger bestätigen Sie, dass das Ereignis wirklich stattgefunden hat: Öffnen Sie den Datensatz und prüfen Sie seinen Verlauf. Ein Trigger **On Update** mit **Beobachtete Felder** löst nur aus, wenn sich eines dieser Felder geändert hat.
 3. Bei einem Webhook-Trigger bestätigen Sie, dass das andere System an die richtige URL sendet. Die meisten Tools protokollieren, wann sie einen Webhook senden – schauen Sie dort nach.
 4. Bei einem Zeitplan-Trigger bestätigen Sie, dass der Cron-Ausdruck zur erwarteten Zeit passt. Zeitpläne laufen in UTC.
 
-Erscheint die Ausführung doch, mit dem Status **Execution Exceeded Current Plan**, hat das Projekt alle seine Workflow-Ausführungen der letzten 30 Tage verbraucht, oder das Abonnement ist unbezahlt. Das Protokoll der Ausführung nennt die Anzahl und das Limit Ihres Plans. Das gilt nur für OneUptime Cloud.
+Erscheint die Ausführung doch, mit dem Status **Ausführung überschreitet aktuellen Tarif**, hat das Projekt alle seine Workflow-Ausführungen der letzten 30 Tage verbraucht, oder das Abonnement ist unbezahlt. Das Protokoll der Ausführung nennt die Anzahl und das Limit Ihres Plans. Das gilt nur für OneUptime Cloud.
 :::
 
 :::details Ein späterer Baustein lief nie
 Ein Baustein, der nicht läuft, ist meist ein Verdrahtungsproblem. Öffnen Sie den **Editor** und prüfen Sie:
 
 - Ist der Ausgang des früheren Bausteins mit dem Eingang dieses Bausteins verbunden?
-- Hat der frühere Baustein einen anderen Ausgang genommen als erwartet – **Error** statt **Success** oder **No** statt **Yes**? Der Reiter **Schritte** sagt, welchen Ausgang er genommen hat und wohin das führte, oder dass nichts damit verbunden ist.
+- Hat der frühere Baustein einen anderen Ausgang genommen als erwartet – **Fehler** statt **Erfolg** oder **Nein** statt **Ja**? Der Reiter **Schritte** sagt, welchen Ausgang er genommen hat und wohin das führte, oder dass nichts damit verbunden ist.
 :::
 
 :::details Ein Wert kam leer oder als {{…}}-Text an

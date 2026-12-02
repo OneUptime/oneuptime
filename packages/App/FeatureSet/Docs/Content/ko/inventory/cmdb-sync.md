@@ -59,11 +59,11 @@ REST 리소스는 세 가지이며, 각각 [OneUptime API](/docs/api-reference/a
 
 ### 필요한 것만 주기
 
-읽기 전용 내보내기에는 **Read Telemetry Service** 권한 하나가 필요합니다. 인벤토리는 자체 권한 없이 텔레메트리 권한을 함께 씁니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Telemetry Service**도 추가합니다.
+읽기 전용 내보내기에는 **Read Inventory Item** 권한 하나가 필요합니다. 인벤토리는 자체 권한 없이 텔레메트리 권한을 함께 씁니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Inventory Item**도 추가합니다.
 
 ### 키 복사
 
-키의 페이지에서 **API 키**를 복사하고 작업에서 쓸 수 있게 합니다.
+키를 만들 때 OneUptime이 한 번만 보여 준 키를 사용하고, 작업에서 쓸 수 있게 합니다.
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-각 네트워크 장치의 `descriptiveAttributes`에는 호스트 이름, IP 주소, 일련 번호, MAC 주소, 제조사, 모델, 펌웨어, 운영 체제, 역할, 사이트, 위치가 들어 있습니다. 아래의 [네트워크 장치 자산 속성](#네트워크-장치-자산-속성)을 참조하세요. 인터페이스와 이웃처럼 폴러가 아는 그 밖의 정보는 Network Device 레코드 자체에 있습니다. `resourceId`를 따라 `/api/network-device/:id/get-item`을 호출하거나, `/api/network-device/get-list`를 직접 가져오세요.
+각 네트워크 장치의 `descriptiveAttributes`에는 호스트 이름, IP 주소, 일련 번호, MAC 주소, 제조사, 모델, 펌웨어, 운영 체제, 역할, 사이트, 위치가 들어 있습니다. 아래의 [네트워크 장치 자산 속성](#네트워크-장치-자산-속성)을 참조하세요. 인터페이스와 이웃처럼 폴러가 아는 그 밖의 정보는 네트워크 디바이스 레코드 자체에 있습니다. `resourceId`를 따라 `/api/network-device/:id/get-item`을 호출하거나, `/api/network-device/get-list`를 직접 가져오세요.
 
 ### CSV로
 
@@ -171,6 +171,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 | 운영 체제 이름 | `os.name` | 이를 보고하는 SDK에서만. 그 밖에는 `os.description`이 OS를 나타냅니다 |
 | 장치 유형 | `device.type` | 선택 사항. 같은 방식으로 지정합니다(`Hypervisor`, `Workstation`) |
 | 위치 | `device.location` | 선택 사항. 같은 방식으로 지정합니다(`Frankfurt DC, Rack B4`) |
+| 보안 패치 수준 | `android.os.security_patch` | Android 기기에서. Android 에이전트나 해당 디바이스 관리 서비스에서 |
 
 "예"로 표시된 것은 모두 수집기의 `resourcedetection` 프로세서에서 오며, OneUptime이 생성하는 구성에 이미 들어 있습니다.
 
@@ -184,7 +185,7 @@ CMDB가 이미 하드웨어 식별자를 키로 쓴다면 `host.id`를 대조 �
 
 ## 네트워크 장치 자산 속성
 
-네트워크 장치(`entityType: network.device`)는 Network Device 레코드에서 미러링되며, 그 `descriptiveAttributes`는 같은 정보에 대해 호스트와 같은 키를 씁니다. 그래서 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어갑니다.
+네트워크 장치(`entityType: network.device`)는 네트워크 디바이스 레코드에서 미러링되며, 그 `descriptiveAttributes`는 같은 정보에 대해 호스트와 같은 키를 씁니다. 그래서 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어갑니다.
 
 | 필드 | 키 | 출처 |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ ENTITY-MIB 행은 장치의 첫 SNMP 워크 뒤에 채워집니다. ping으로�
 
 호스트 이름은 결코 IP 주소가 아닙니다. 주소로만 이름이 붙는 장치에는 `host.ip`가 있고 `host.name`은 없습니다. SNMP 워크가 시스템 이름을 보고하면 다음 처리 때 `host.name`이 생깁니다.
 
-이 값들은 15분마다 Network Device 레코드에서 복사되며, 이전 값에 더해지는 대신 이전 값을 **대체합니다**. 그래서 장치에서 지운 값(예를 들어 제거한 MAC 주소)은 인벤토리 항목에서도 사라집니다.
+이 값들은 15분마다 네트워크 디바이스 레코드에서 복사되며, 이전 값에 더해지는 대신 이전 값을 **대체합니다**. 그래서 장치에서 지운 값(예를 들어 제거한 MAC 주소)은 인벤토리 항목에서도 사라집니다.
 
 *사용 가능한 업그레이드* 버전은 없습니다. SNMP에는 이를 위한 표준 오브젝트가 없으므로, OneUptime은 장치가 실행 중인 버전을 기록합니다.
 
@@ -232,9 +233,9 @@ ENTITY-MIB 행은 장치의 첫 SNMP 워크 뒤에 채워집니다. ping으로�
 
 ## 다시 쓰기
 
-같은 엔드포인트는 쓰기도 받으므로, 동기화가 `customFields`에 값을 보낼 수 있습니다. 예를 들어 CMDB가 이미 관리하는 자산 태그를 대응하는 OneUptime 항목에 지정할 수 있습니다. 이를 위해 키에 **Edit Telemetry Service**가 필요합니다.
+같은 엔드포인트는 쓰기도 받으므로, 동기화가 `customFields`에 값을 보낼 수 있습니다. 예를 들어 CMDB가 이미 관리하는 자산 태그를 대응하는 OneUptime 항목에 지정할 수 있습니다. 이를 위해 키에 **Edit Inventory Item**가 필요합니다.
 
-OneUptime이 볼 수 없는 것에 대한 항목도 `POST /api/inventory-item`으로 추가할 수 있습니다. `entityType`에 `external.service`, `external.database`, `appliance` 중 하나를, 그리고 `displayName`을 지정합니다. 식별 키는 OneUptime이 계산하며, 이런 항목은 만료되지 않습니다. 이 작업에는 키에 **Create Telemetry Service**가 필요합니다.
+OneUptime이 볼 수 없는 것에 대한 항목도 `POST /api/inventory-item`으로 추가할 수 있습니다. `entityType`에 `external.service`, `external.database`, `appliance` 중 하나를, 그리고 `displayName`을 지정합니다. 식별 키는 OneUptime이 계산하며, 이런 항목은 만료되지 않습니다. 이 작업에는 키에 **Create Inventory Item**가 필요합니다.
 
 ## 문제 해결
 
@@ -243,7 +244,7 @@ OneUptime Cloud에서 API 키는 프로젝트가 **Growth** 이상의 플랜에 
 :::
 
 :::details 모든 요청이 422 You do not have permissions로 응답함
-키에 인벤토리를 읽는 권한이 없습니다. **나중에 권한 선택**으로 만든 키는 권한을 받기 전까지 아무것도 할 수 없습니다. [시작하기 전에](#시작하기-전에)처럼 키의 페이지에서 **Read Telemetry Service**를 추가하세요.
+키에 인벤토리를 읽는 권한이 없습니다. **나중에 권한 선택**으로 만든 키는 권한을 받기 전까지 아무것도 할 수 없습니다. [시작하기 전에](#시작하기-전에)처럼 키의 페이지에서 **Read Inventory Item**를 추가하세요.
 :::
 
 :::details 필요한 열 없이 목록이 돌아옴

@@ -1,10 +1,17 @@
+import { DataStorePostureFacts } from "../../../Types/DataSecurity/DataStorePosture";
+import { FindingSampleRecord } from "../../../Types/DataSecurity/FindingSampleRecord";
 import { JSONObject } from "../../../Types/JSON";
 import { FieldClassification } from "../../../Utils/DataSecurity/FieldClassifier";
+import {
+  ShadowCounts,
+  ShadowScanDetector,
+} from "../../../Utils/DataSecurity/ShadowCount";
 import { ScanDetector } from "../../../Utils/DataSecurity/TextScanner";
 import {
   MAX_UNPLACED_FIELDS_PER_SCAN,
   UnplacedField,
 } from "../../../Utils/DataSecurity/UnplacedFields";
+import { ModelScanContext } from "./Model/ModelScan";
 
 export { MAX_UNPLACED_FIELDS_PER_SCAN };
 
@@ -40,6 +47,13 @@ export interface LocationFindings {
   location: string;
   locationKind: DataStoreLocationKind;
   classifications: Array<FieldClassification>;
+  /*
+   * A telemetry scan's only: by data type, the records of the sample whose
+   * value here held it, the newest first (FindingSampleRecord) - kept with
+   * the finding so its records are read again exactly. Absent for every
+   * other scan, which leaves a finding's kept records as they are.
+   */
+  sampleRecords?: Record<string, Array<FindingSampleRecord>> | undefined;
 }
 
 export interface ContentScanLimits {
@@ -69,6 +83,19 @@ export interface ContentScanOptions {
    * project, so two projects' fingerprints can never be compared.
    */
   fingerprintKey: string;
+  /*
+   * The names-and-addresses model, when the project has it on for this
+   * scan (Model/ModelScan.ts): it reads the store's free text, within the
+   * scan's model time. Absent: the scan finds what the detectors find.
+   */
+  model?: ModelScanContext | undefined;
+  /*
+   * Data types OneUptime AI drafted from this store's unplaced fields, run
+   * in shadow (#10371, Utils/DataSecurity/ShadowCount): each field the scan
+   * reads is counted for them - how many of its values each would find -
+   * and they make no finding. Absent for most scans.
+   */
+  shadowDetectors?: Array<ShadowScanDetector> | undefined;
 }
 
 export interface ContentScanResult {
@@ -97,6 +124,20 @@ export interface ContentScanResult {
    * FieldSuggestion). At most MAX_UNPLACED_FIELDS_PER_SCAN.
    */
   unplacedFields?: Array<UnplacedField> | undefined;
+  /*
+   * What the drafts the scan ran in shadow would find (shadowDetectors),
+   * by draft: counts and locations, never a value. Recorded on their
+   * proposals (DataTypeProving), never as findings.
+   */
+  shadowCounts?: ShadowCounts | undefined;
+  /*
+   * How exposed the store is, as its own endpoint answered without
+   * credentials (#11140, Content/SearchEndpointCheck): a self-managed
+   * search cluster's scan only. Written as the store's posture, so its
+   * exposure is worked out from it. Absent for every other scan, which
+   * leaves a store's posture as it is.
+   */
+  posture?: DataStorePostureFacts | undefined;
 }
 
 // The most entries a scan's read log keeps.

@@ -3,6 +3,7 @@ import DashboardKubernetesPodListComponent from "Common/Types/Dashboard/Dashboar
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardKubernetesResourceListBase from "./DashboardKubernetesResourceListBase";
@@ -21,6 +22,7 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 /*
  * Both bare and `resource.*`-prefixed variants are mapped so widget
@@ -67,12 +69,12 @@ const POD_LEGEND: Array<HoneycombLegendItem> = [
 
 function buildPodTile(r: KubernetesResource): HoneycombTile {
   const id: string = (r._id as string) || "";
-  const name: string = (r.name as string) || "Unnamed";
-  const namespace: string = (r.namespaceKey as string) || "—";
+  const name: string = (r.name as string) || getUnnamedText();
+  const namespace: string | undefined = r.namespaceKey as string;
   const phase: string = (r.phase as string) || "Unknown";
   const phaseStyle: { dot: string; text: string } =
     PHASE_COLORS[phase] || PHASE_COLORS["Unknown"]!;
-  const clusterName: string = (r.kubernetesCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.kubernetesCluster?.name as string;
   const clusterId: string = (r.kubernetesClusterId?.toString() as string) || "";
 
   let route: Route | undefined = undefined;
@@ -100,12 +102,12 @@ function buildPodTile(r: KubernetesResource): HoneycombTile {
 
 function renderPodRow(r: KubernetesResource): ReactElement {
   const id: string = (r._id as string) || "";
-  const name: string = (r.name as string) || "Unnamed";
-  const namespace: string = (r.namespaceKey as string) || "—";
+  const name: string = (r.name as string) || getUnnamedText();
+  const namespace: string | undefined = r.namespaceKey as string;
   const phase: string = (r.phase as string) || "Unknown";
   const phaseStyle: { dot: string; text: string } =
     PHASE_COLORS[phase] || PHASE_COLORS["Unknown"]!;
-  const clusterName: string = (r.kubernetesCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.kubernetesCluster?.name as string;
   const clusterId: string = (r.kubernetesClusterId?.toString() as string) || "";
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -129,8 +131,16 @@ function renderPodRow(r: KubernetesResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">{namespace}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
+      <ResourceListNameCell
+        name={namespace}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
       <td className="px-3 py-2">
         <span
           className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -143,9 +153,10 @@ function renderPodRow(r: KubernetesResource): ReactElement {
           <span style={{ color: phaseStyle.text }}>{phase}</span>
         </span>
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {clusterName}
-      </td>
+      <ResourceListNameCell
+        name={clusterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -171,7 +182,10 @@ const DashboardKubernetesPodListComponentElement: FunctionComponent<
       componentType={DashboardComponentType.KubernetesPodList}
       widgetProps={props}
       title={args.title}
-      pluralLabel="pods"
+      countLabel={{
+        one: "{{count}} pod",
+        other: "{{count}} pods",
+      }}
       emptyMessage="No pods found"
       emptyIcon={IconProp.Cube}
       columns={COLUMNS}

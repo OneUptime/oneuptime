@@ -78,6 +78,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["onCallDutyPolicyExecutionLogId", "status"])
 @Index(["projectId", "status"])
 /*
+ * The notifications still going out, oldest first: what the stuck check
+ * reads every five minutes (OnCallStuckNotifications). Only those that say
+ * Sending are in it - a handful at any moment, where the table keeps every
+ * notification ever sent - and the check's read implies its predicate.
+ */
+@Index(["createdAt"], {
+  where: `"status" = 'Sending' AND "deletedAt" IS NULL`,
+})
+/*
  * The history of the pages sent to a person: who was paged, when, through
  * which of their notification rules and methods, and how it went. The rule
  * and the method are the person's own settings, which go when they remove
@@ -311,8 +320,7 @@ export default class UserOnCallLogTimeline extends BaseModel {
     type: TableColumnType.Entity,
     modelType: OnCallDutyPolicy,
     title: "OnCallDutyPolicy",
-    description:
-      "Relation to on-call duty policy Resource in which this object belongs",
+    description: "Relation to the on-call policy this object belongs to",
   })
   @ManyToOne(
     () => {
@@ -344,9 +352,9 @@ export default class UserOnCallLogTimeline extends BaseModel {
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
-    title: "OnCallDutyPolicy ID",
+    title: "On-Call Policy ID",
     description:
-      "ID of your OneUptime on-call duty policy in which this object belongs. Empty when the person was paged directly, without an on-call policy.",
+      "ID of your OneUptime on-call policy in which this object belongs. Empty when the person was paged directly, without an on-call policy.",
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -661,7 +669,11 @@ export default class UserOnCallLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the escalation rule keeps this row and
+       * clears the reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -729,7 +741,11 @@ export default class UserOnCallLogTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "CASCADE",
+      /*
+       * On-call history: deleting the team keeps this row and clears the
+       * reference (issue #9036).
+       */
+      onDelete: "SET NULL",
       orphanedRowAction: "nullify",
     },
   )
@@ -836,34 +852,6 @@ export default class UserOnCallLogTimeline extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1427,22 +1415,4 @@ export default class UserOnCallLogTimeline extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public userPushId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

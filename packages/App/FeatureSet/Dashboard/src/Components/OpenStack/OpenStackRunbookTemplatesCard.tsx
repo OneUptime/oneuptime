@@ -22,6 +22,7 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Runbooks for the common failures of an OpenStack cloud, ready to add: what to check and
@@ -140,7 +141,7 @@ const TemplateRow: FunctionComponent<{
         </div>
         {error ? (
           <p className="text-red-700" data-testid="openstack-runbook-error">
-            {error}
+            <ErrorInSentence message={error} showWhereToLook={true} />
           </p>
         ) : (
           <></>
@@ -160,6 +161,7 @@ const TemplateRow: FunctionComponent<{
         ) : (
           <Button
             title={translator.translateText("Add to my runbooks")}
+            isTitleTranslated={true}
             buttonStyle={ButtonStyleType.NORMAL}
             isLoading={isSaving}
             onClick={add}
@@ -181,7 +183,7 @@ const OpenStackRunbookTemplatesCard: FunctionComponent = (): ReactElement => {
         "What to check when one of these happens, and which fix it may come to. Adding one gives your team a runbook of its own to change: nothing in it runs on its own.",
       )}
     >
-      <div className="px-4 pb-2" data-testid="openstack-runbook-templates">
+      <div data-testid="openstack-runbook-templates">
         {OPENSTACK_RUNBOOK_TEMPLATES.map(
           (template: OpenStackRunbookTemplate): ReactElement => {
             return <TemplateRow key={template.id} template={template} />;

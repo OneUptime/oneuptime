@@ -1,4 +1,5 @@
-import OnCallRulesTable, { NotificationMethodChoice } from "./OnCallRulesTable";
+import { NotificationMethodChoice } from "./NotificationMethodChoice";
+import OnCallRulesTable from "./OnCallRulesTable";
 import {
   ON_CALL_RULE_KIND_DEFINITIONS,
   OnCallRuleKindDefinition,
@@ -11,12 +12,30 @@ import OnCallRuleKind, {
   readOnCallRuleKind,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
 import ObjectID from "Common/Types/ObjectID";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
+import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
+import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import Navigation from "Common/UI/Utils/Navigation";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+
+/*
+ * The line over the tabs, and the word it defines. These are the person's
+ * own rules, the grid behind How to Reach Me; "On-Call Rules" are the
+ * project's, under Incidents and Alerts (#6817), so the line defines the
+ * notification method instead of calling these by that name.
+ */
+export const ON_CALL_RULES_INTRO: string = translationKey(
+  "These rules decide which {{notificationMethod}} a page tries, and after how long, for each severity.",
+);
+export const ON_CALL_RULES_INTRO_TERM: string = translationKey(
+  "notification method",
+);
+export const ON_CALL_RULES_INTRO_TEST_ID: string = "on-call-rules-intro";
 
 /*
  * Somebody's on-call notification rules, on one page with a tab per kind:
@@ -72,6 +91,13 @@ export interface ComponentProps {
    */
   userPreferencesKeyPrefix: string;
   noItemsMessage?: string | undefined;
+  /*
+   * The cards that differ from the person's ladder (How to Reach Me, by
+   * getPagingLadderCellKey), marked on their title, and what to call when a
+   * rule is added, changed or removed, so the ladder above reads them again.
+   */
+  differingCellKeys?: ReadonlySet<string> | undefined;
+  onRulesChanged?: (() => void) | undefined;
 }
 
 const OnCallRulesTabs: FunctionComponent<ComponentProps> = (
@@ -135,6 +161,8 @@ const OnCallRulesTabs: FunctionComponent<ComponentProps> = (
             noItemsMessage={props.noItemsMessage}
             cardDescription={getCardDescription(definition)}
             archivedCardDescription={getArchivedCardDescription(definition)}
+            differingCellKeys={props.differingCellKeys}
+            onRulesChanged={props.onRulesChanged}
           />
         ),
       };
@@ -143,7 +171,31 @@ const OnCallRulesTabs: FunctionComponent<ComponentProps> = (
 
   return (
     <div data-testid="on-call-rules-tabs">
+      {/*
+       * What these rules are, in a line, with the word they turn on
+       * defined, and the docs page.
+       */}
+      <div
+        className="mb-4 text-sm text-gray-500"
+        data-testid={ON_CALL_RULES_INTRO_TEST_ID}
+      >
+        <TranslatedSentence
+          template={ON_CALL_RULES_INTRO}
+          slots={{
+            notificationMethod: (
+              <DefinedTerm term={GlossaryTerm.NotificationMethod}>
+                {translator.translateText(ON_CALL_RULES_INTRO_TERM)}
+              </DefinedTerm>
+            ),
+          }}
+        />{" "}
+        <LearnMoreLink
+          docsPath="/docs/notifications/on-call-rules"
+          dataTestId="on-call-rules-learn-more"
+        />
+      </div>
       <Tabs
+        label="On-Call Rules"
         tabs={tabs}
         initialTabName={getOnCallRuleKindDefinition(requestedKind).tabName}
         onTabChange={(tab: Tab): void => {

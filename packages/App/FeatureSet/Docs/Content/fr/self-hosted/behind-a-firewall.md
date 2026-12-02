@@ -44,7 +44,7 @@ Si les téléphones des intervenants ne peuvent pas utiliser votre VPN, publiez 
 | --- | --- | --- |
 | GET | `/l/*` | Les liens courts des SMS et des messages WhatsApp et Telegram |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | La page qui présente l'objet de l'alerte, avec son bouton **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | Le bouton **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | Le bouton **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Facultatif : la page qui transmet l'alerte à la personne suivante |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Facultatif : son bouton |
 | GET | `/oneuptime-assets/*` | Les polices, les styles et le logo de ces pages |
@@ -73,7 +73,7 @@ L'envoi des alertes ne demande qu'un accès HTTPS sortant vers `api.telegram.org
 
 ### Twilio
 
-Quand un intervenant appuie sur 1 pendant un appel pour acquitter l'alerte, Twilio envoie la touche à `POST /api/user-notification-log-timeline/call/gather-input/*`. Les adresses des webhooks de Twilio changent, sauf si votre édition de Twilio inclut [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Les mises à jour de livraison des SMS et les appels entrants sont décrits dans [Intégration Twilio](/docs/self-hosted/twilio-integration).
+Quand un intervenant appuie sur 1 pendant un appel pour acquitter l'alerte, Twilio envoie la touche à `POST /api/user-notification-log-timeline/call/gather-input/*`. Les adresses des webhooks de Twilio changent, sauf si votre édition de Twilio inclut [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Les mises à jour de livraison des SMS, l'issue des appels et les appels entrants sont décrits dans [Intégration Twilio](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 

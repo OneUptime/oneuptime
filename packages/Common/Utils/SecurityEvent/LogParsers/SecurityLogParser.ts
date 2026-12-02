@@ -1,7 +1,12 @@
 import NormalizedSecurityEvent from "../../../Types/SecurityEvent/NormalizedSecurityEvent";
+import { isDatabaseServerLogLine } from "./DatabaseServerLogLine";
 import AzureActivityLogParser, {
   AZURE_PREFILTER_WORDS,
 } from "./AzureActivityLogParser";
+import AzureResourceLogParser, {
+  AZURE_RESOURCE_LOG_PREFILTER_GROUPS,
+  AzureResourceLogPrefilterGroup,
+} from "./AzureResourceLogParser";
 import CloudTrailLogParser from "./CloudTrailLogParser";
 import GoogleCloudAuditLogParser, {
   AUDIT_LOG_TYPE_MARKER,
@@ -29,6 +34,12 @@ import PaloAltoLogParser, {
 import SshLogParser, { SSH_AUTHENTICATION_METHODS } from "./SshLogParser";
 import SudoLogParser from "./SudoLogParser";
 import WebAttackLogParser, { WEB_ATTACK_MARKERS } from "./WebAttackLogParser";
+import {
+  REFUSED_STATUS_LOG_WORDS,
+  SENSITIVE_FILE_PROBE_WORDS,
+  SENSITIVE_FILE_SECRET_WORDS,
+  SERVED_STATUS_LOG_WORDS,
+} from "../SensitiveFileProbe";
 import WindowsEventLogParser, {
   WINDOWS_PREFILTER_GROUPS,
   WindowsPrefilterGroup,
@@ -47,6 +58,8 @@ import WindowsEventLogParser, {
  * lines, and last an attack string in a request. A line is one kind of
  * record, so the first parser that reads it wins - a WAF's CEF record of
  * an attack is one event, never a second one for the attack string in it.
+ * A database server's own line is none of these: what it holds is the
+ * queries clients sent it (DatabaseServerLogLine).
  */
 
 type LogLineParser = (line: SecurityLogLine) => Array<NormalizedSecurityEvent>;
@@ -61,8 +74,17 @@ const PARSERS: ReadonlyArray<LogLineParser> = [
   (line: SecurityLogLine): Array<NormalizedSecurityEvent> => {
     return GoogleCloudAuditLogParser.parse(line);
   },
+  /*
+   * Azure's exports: the Activity Log's and Entra ID's records, and a
+   * resource's own audit log - a key vault's, a storage account's, Azure
+   * SQL's (#10110). One batch can hold records of each kind, so both read
+   * every line, each its own categories, and one record is never both.
+   */
   (line: SecurityLogLine): Array<NormalizedSecurityEvent> => {
-    return AzureActivityLogParser.parse(line);
+    return [
+      ...AzureActivityLogParser.parse(line),
+      ...AzureResourceLogParser.parse(line),
+    ];
   },
   (line: SecurityLogLine): Array<NormalizedSecurityEvent> => {
     return OpenStackAuditLogParser.parse(line);
@@ -101,6 +123,8 @@ const PARSERS: ReadonlyArray<LogLineParser> = [
 export interface SecurityLogPrefilterGroup {
   // The line holds this...
   requires: string;
+  // ...and, when it is given, one of these...
+  requiresAnyOf?: ReadonlyArray<string> | undefined;
   // ...and one of these...
   anyOf: ReadonlyArray<string>;
   // ...and none of these - unless it holds one of `unlessAnyOf` too.
@@ -221,6 +245,18 @@ export const SECURITY_LOG_PREFILTER: SecurityLogPrefilter = {
       anyOf: AZURE_PREFILTER_WORDS,
     },
     /*
+     * A resource's own audit log (AzureResourceLogParser): a key vault's
+     * secret reads, changes and refusals; a storage request refused,
+     * served anonymously or changing data with a SAS; an Azure SQL sign-in,
+     * permission change or refusal - never a storage account's successful
+     * reads, a SQL batch or a pooled connection's sign-in.
+     */
+    ...AZURE_RESOURCE_LOG_PREFILTER_GROUPS.map(
+      (group: AzureResourceLogPrefilterGroup): SecurityLogPrefilterGroup => {
+        return { ...group };
+      },
+    ),
+    /*
      * OpenStack's audit trail, through oslo.messaging's log driver: who did what in
      * Keystone, what changed or was refused on the other APIs, a security group opened
      * and an image made public (OpenStackAuditLogParser).
@@ -256,6 +292,28 @@ export const SECURITY_LOG_PREFILTER: SecurityLogPrefilter = {
     ...PALO_ALTO_PREFILTER_GROUPS,
     ...FORTIGATE_PREFILTER_GROUPS,
     ...CISCO_ASA_PREFILTER_GROUPS,
+    /*
+     * A request for a sensitive file or admin page that the site refused
+     * or does not have (#10745, SensitiveFileProbe): a path's words and a
+     * 4xx status, so a WordPress site's own admin pages, which it serves,
+     * never leave the database.
+     */
+    {
+      requires: "/",
+      requiresAnyOf: SENSITIVE_FILE_PROBE_WORDS,
+      anyOf: REFUSED_STATUS_LOG_WORDS,
+    },
+    /*
+     * A file that holds secrets the site answered (#10912): its words and a
+     * 2xx status, read for what was sent - the file, a leak, or the site's
+     * own page. An admin page's words are none of these, so a WordPress
+     * site's own pages still never leave the database.
+     */
+    {
+      requires: "/",
+      requiresAnyOf: SENSITIVE_FILE_SECRET_WORDS,
+      anyOf: SERVED_STATUS_LOG_WORDS,
+    },
   ],
 };
 
@@ -283,6 +341,10 @@ export function matchesSecurityLogPrefilter(body: string): boolean {
         return false;
       }
 
+      if (group.requiresAnyOf && !holdsAny(lower, group.requiresAnyOf)) {
+        return false;
+      }
+
       if (!holdsAny(lower, group.anyOf)) {
         return false;
       }
@@ -299,6 +361,15 @@ export function matchesSecurityLogPrefilter(body: string): boolean {
 export default class SecurityLogParser {
   public static parse(line: SecurityLogLine): Array<NormalizedSecurityEvent> {
     if (!line.body) {
+      return [];
+    }
+
+    /*
+     * A database server's own line holds the queries it ran - another
+     * tool's search for an attack string, an application's UNION ALL
+     * SELECT - never a security record (DatabaseServerLogLine).
+     */
+    if (isDatabaseServerLogLine(line.body)) {
       return [];
     }
 

@@ -6,7 +6,7 @@
 - [ग्लोबल विकल्प](#ग्लोबल-विकल्प): वे विकल्प जो हर कमांड लेती है।
 - [लॉगिन और कॉन्टेक्स्ट](#लॉगिन-और-कॉन्टेक्स्ट): login और context कमांड।
 - [संसाधन कमांड](#संसाधन-कमांड): हर संसाधन के संचालन, फ़ील्ड और कार्रवाइयाँ।
-- [अन्य कमांड](#अन्य-कमांड): deploy, dbt upload, data-checks apply, whoami, resources, version और help।
+- [अन्य कमांड](#अन्य-कमांड): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version और help।
 :::
 
 ## कमांड
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ flowchart LR
 
 ### `oneuptime login`
 
-एक API कुंजी और एक पते को कॉन्टेक्स्ट के रूप में सहेजती है, और उसे मौजूदा कॉन्टेक्स्ट बनाती है। [लॉग इन करें](/docs/cli/authentication#लॉग-इन-करें) देखें।
+API कुंजी और पते को सत्यापित करके कॉन्टेक्स्ट के रूप में सहेजती है और उसे वर्तमान कॉन्टेक्स्ट बनाती है। [लॉग इन करें](/docs/cli/authentication#लॉग-इन-करें) देखें।
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | आर्ग्युमेंट या विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
 | --- | --- | --- | --- |
-| `<api-key>` | हाँ | आपके प्रोजेक्ट की एक API कुंजी | |
-| `<instance-url>` | हाँ | आपके OneUptime का पता, जैसे `https://oneuptime.com` | |
+| `[api-key]` | नहीं | आपके प्रोजेक्ट की एक API कुंजी (न देने पर पूछी जाती है) | |
+| `[instance-url]` | नहीं | आपके OneUptime का पता, जैसे `https://oneuptime.com` | |
 | `--context-name <name>` | नहीं | वह नाम जिससे कॉन्टेक्स्ट सहेजा जाता है | `default` |
+| `--api-key-stdin` | नहीं | स्टैंडर्ड इनपुट से API कुंजी पढ़ें | |
+| `--skip-verify` | नहीं | OneUptime के विरुद्ध सत्यापित किए बिना क्रेडेंशियल सहेजें | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-रिकॉर्ड सूचीबद्ध करती है, सबसे नए पहले। लेबल इसके बजाय नाम के क्रम में सूचीबद्ध होते हैं, संख्या वाले लेबल पहले (`2. Team` पहले, `10. Owner` बाद में)।
+रिकॉर्ड सूचीबद्ध करती है, सबसे नए पहले। लेबल इसके बजाय नाम के क्रम में सूचीबद्ध होते हैं, संख्या वाले लेबल पहले (`2. Team` पहले, `10. Owner` बाद में)। जिन रिकॉर्ड का क्रम आप खींचकर तय करते हैं, जैसे घटना स्थितियाँ, वे उसी क्रम में सूचीबद्ध होते हैं।
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-रिकॉर्ड को तुरंत हटाती है, बिना पूछे।
+रिकॉर्ड हटाती है। टर्मिनल में पुष्टि मांगती है और गैर-इंटरैक्टिव मोड में `--force` या `-y` की आवश्यकता होती है।
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | आर्ग्युमेंट या विकल्प | ज़रूरी | यह क्या है |
 | --- | --- | --- |
 | `<id>` | हाँ | रिकॉर्ड की ID |
-| `--force` | नहीं | स्वीकार होता है और कुछ नहीं बदलता: `delete` कभी पुष्टि नहीं माँगता |
+| `--force` | नहीं | पुष्टि छोड़ें (गैर-इंटरैक्टिव मोड में आवश्यक) |
+| `-y, --yes` | नहीं | पुष्टि छोड़ें (`--force` का उपनाम) |
+| `--workflows-run-as <value>` | नहीं | केवल कस्टम भूमिकाएँ: भूमिका मिटने के बाद, उसके रूप में चलने वाले वर्कफ़्लो किस रूप में चलें, `Default` या `CustomRole`। जिस भूमिका के रूप में वर्कफ़्लो चलते हैं, वह इसी फ़्लैग के साथ मिटती है |
+| `--workflows-run-as-custom-role-id <id>` | नहीं | केवल कस्टम भूमिकाएँ: `--workflows-run-as CustomRole` के साथ, वह दूसरी कस्टम भूमिका जिसके रूप में वे चलें |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-किसी अनुसूचित रखरखाव इवेंट को आपके प्रोजेक्ट की जारी स्थिति में ले जाती है।
+किसी रखरखाव इवेंट को आपके प्रोजेक्ट की जारी स्थिति में ले जाती है।
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-किसी अनुसूचित रखरखाव इवेंट को आपके प्रोजेक्ट की समाप्त स्थिति में ले जाती है।
+किसी रखरखाव इवेंट को आपके प्रोजेक्ट की समाप्त स्थिति में ले जाती है।
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-किसी घटना, अलर्ट, उनमें से किसी के एपिसोड या किसी अनुसूचित रखरखाव इवेंट में नोट जोड़ती है।
+किसी घटना, अलर्ट, उनमें से किसी के एपिसोड या किसी रखरखाव इवेंट में नोट जोड़ती है।
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | हाँ | रिकॉर्ड की ID |
 | `--note <markdown>` | हाँ | नोट, Markdown में |
 | `--public` | नहीं | इसे रिकॉर्ड के स्थिति पृष्ठों पर पोस्ट करता है, जहाँ उसके सब्सक्राइबर को बताया जाता है। केवल घटनाएँ, उनके एपिसोड और अनुसूचित रखरखाव |
+
+### `oneuptime <resource> breakdown`
+
+केवल `cloud-cost` के लिए। किसी अवधि में क्लाउड की लागत कितनी रही, वैसे बँटी हुई जैसे **क्लाउड → खर्च → लागत** उसे बाँटता है, हर पंक्ति के बगल में पिछली अवधि के साथ: सेवा, क्षेत्र, खाते, संसाधन, ऐप प्लेटफ़ॉर्म परिवेश, ऐप, किसी टैग के मान या किसी लागत व्यू के समूहों के अनुसार। यह वैसे पढ़ता है जैसे कुंजी लागत पढ़ सकती है। देखें [रिपोर्ट और एक्सपोर्ट](/docs/telemetry/cloud-costs#रिपोर्ट-और-एक्सपोर्ट)।
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
+| --- | --- | --- | --- |
+| `--by <dimension>` | नहीं | खर्च को किसके अनुसार बाँटना है: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` या `group` | `service` |
+| `--tag-key <key>` | `--by tag` के साथ | वह टैग जिसके मानों के अनुसार खर्च बाँटा जाता है, जैसे `team` | |
+| `--view <id>` | `--by group` के साथ | वह लागत व्यू जिसके समूहों के अनुसार खर्च बाँटा जाता है | |
+| `--period <period>` | नहीं | पढ़े जाने वाले दिन: `this-month`, `last-month`, `last-week` या `last-30-days`, UTC कैलेंडर के अनुसार | `this-month` |
+| `--start-date <date>` | नहीं | पहला दिन, जैसे `2026-11-01`, `--period` की जगह | |
+| `--end-date <date>` | नहीं | आख़िरी दिन, जैसे `2026-11-30`, `--start-date` के साथ | |
+| `--account <id...>` | नहीं | सिर्फ़ इस क्लाउड खाते की लागत; ज़्यादा के लिए इसे दोहराएँ | सभी खाते |
+| `--currency <code>` | नहीं | मुद्रा, जैसे `USD` | वह जिसमें आपके ज़्यादातर खातों का बिल बनता है |
+| `--basis <basis>` | नहीं | लागत आधार: `billed`, `amortized` या `net` | प्रोजेक्ट का आधार |
+| `--no-compare` | नहीं | पिछली अवधि को छोड़ देता है | |
+| `--csv` | नहीं | वह CSV प्रिंट करता है जो लागत पेज का **CSV डाउनलोड करें** देता है | |
+
+### `oneuptime <resource> export`
+
+केवल `cloud-cost` के लिए। किसी अवधि की हर लागत FOCUS 1.2 फ़ाइल के रूप में, उन वित्त टूल के लिए जो FOCUS पढ़ते हैं। एक बार में ज़्यादा से ज़्यादा 93 दिन। देखें [FOCUS](/docs/telemetry/cloud-costs#focus)।
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
+| --- | --- | --- | --- |
+| `--period <period>` | नहीं | एक्सपोर्ट किए जाने वाले दिन: `this-month`, `last-month`, `last-week` या `last-30-days` | `last-month` |
+| `--start-date <date>` | नहीं | पहला दिन, जैसे `2026-10-01`, `--period` की जगह | |
+| `--end-date <date>` | नहीं | आख़िरी दिन, जैसे `2026-12-31`, `--start-date` के साथ | |
+| `--account <id...>` | नहीं | सिर्फ़ इस क्लाउड खाते की लागत; ज़्यादा के लिए इसे दोहराएँ | सभी खाते |
+| `--file <path>` | नहीं | फ़ाइल यहाँ लिखता है | मानक आउटपुट |
 
 ### संसाधन
 
@@ -275,7 +320,7 @@ CLI, OneUptime के साथ रिलीज़ होता है, इस�
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | कोई नहीं |
+| `delete` | `DELETE /api/<path>/<id>/` | कोई नहीं, या `--workflows-run-as` के साथ `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 कोई कार्रवाई आपके प्रोजेक्ट की स्थितियाँ और रिकॉर्ड पढ़ती है, फिर रिकॉर्ड की स्थिति टाइमलाइन में एक पंक्ति बनाती है, जैसे डैशबोर्ड का बटन करता है: किसी घटना पर `acknowledge` एक `incident-state-timeline` बनाता है। `add-note` एक `incident-internal-note` बनाता है, या `--public` के साथ एक `incident-public-note`। ईमेल फ़्लैग पहले उस पते वाले प्रोजेक्ट के टीम सदस्यों को सूचीबद्ध करता है। जब OneUptime कोई ऐसा फ़ील्ड अस्वीकार करता है जिसे कुंजी पढ़ नहीं सकती, तो list या get उसके बिना फिर से माँगता है।
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | नहीं | dbt प्रोजेक्ट का नाम, जिसकी ज़रूरत तभी है जब कोई मैनिफ़ेस्ट न भेजा जाए | मैनिफ़ेस्ट का प्रोजेक्ट |
 | `--ingestion-key <key>` | नहीं | प्रोजेक्ट की एक टेलीमेट्री इंजेशन कुंजी | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+किसी बिल्ड के बाद, CI या Xcode के किसी बिल्ड फ़ेज़ से, किसी iOS ऐप के dSYM भेजती है, ताकि **अपवाद** में उसके क्रैश और हैंग के फ़्रेम उनके फ़ंक्शन के नाम से दिखें और एक रिलीज़ से अगली रिलीज़ तक उन्हीं फ़ंक्शन के आधार पर समूहों में रखे जाएँ। यह हर dSYM को आपकी मशीन पर ही पढ़ती है: एक `.dSYM` बंडल, ऐसे बंडलों वाला कोई फ़ोल्डर, जैसे किसी आर्काइव का `dSYMs` फ़ोल्डर, उनकी कोई zip फ़ाइल, जैसी App Store Connect देता है, या किसी dSYM की DWARF फ़ाइल। यह हर बाइनरी का सिर्फ़ UUID, आर्किटेक्चर और फ़ंक्शन के नाम भेजती है, और API कुंजी से नहीं, बल्कि टेलीमेट्री इंजेशन कुंजी से लिखती है। जिस बाइनरी से उसके फ़ंक्शन हटा दिए गए हों, उसे एक चेतावनी के साथ छोड़ दिया जाता है। [अपने dSYM अपलोड करें](/docs/rum/mobile-setup#अपने-dsym-अपलोड-करें) देखें।
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
+| --- | --- | --- | --- |
+| `--app <name>` | नहीं | वह ऐप जिसके ये dSYM हैं, उसके `service.name` के रूप में, जो इनके साथ रखा जाता है | |
+| `--ingestion-key <key>` | नहीं | प्रोजेक्ट की एक टेलीमेट्री इंजेशन कुंजी | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 प्रोजेक्ट की डेटा जाँचों को एक YAML फ़ाइल से मिला देती है, ताकि वे किसी रिपॉज़िटरी में रखी जाएं और कोड की तरह समीक्षा की जाएं। फ़ाइल में कहीं भी गलती हो तो कुछ भी लागू नहीं होता और त्रुटि के साथ बाहर निकलती है। फ़ाइल का फ़ॉर्मैट [जांचें और मिलान](/docs/data-observability/checks) में है।
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 हर उस तरह के रिकॉर्ड को सूचीबद्ध करती है जिसके लिए CLI के पास कमांड है: उसकी कमांड, एकवचन और बहुवचन नाम, प्रकार और API पथ, और कुल संख्या। JSON हर एक का `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` और `actions` देता है।
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
 | --- | --- | --- | --- |
 | `--type <type>` | नहीं | रिकॉर्ड के लिए `database`, टेलीमेट्री के लिए `analytics` | दोनों |
+| `--search <term>` | नहीं | कमांड नाम, एकवचन या बहुवचन नाम, या API पथ के आधार पर संसाधन फ़िल्टर करती है | |
+
+### `oneuptime doctor`
+
+CLI क्रेडेंशियल, सर्वर पहुँच, CLI और सर्वर संस्करण मिलान, प्रमाणीकरण, और एडमिन कुंजी होने पर `/api/admin/health/doctor` की जाँच करती है।
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+सेवा, गंभीरता, समय अवधि और टेक्स्ट खोज फ़िल्टर के साथ एप्लिकेशन लॉग क्वेरी और लाइव टेल करती है।
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| विकल्प | ज़रूरी | यह क्या है | डिफ़ॉल्ट |
+| --- | --- | --- | --- |
+| `--service <name>` | नहीं | सेवा नाम या UUID द्वारा फ़िल्टर करें | |
+| `--severity <level>` | नहीं | गंभीरता द्वारा फ़िल्टर करें: `Trace`, `Debug`, `Information`, `Warning`, `Error` या `Fatal` | |
+| `--since <duration>` | नहीं | सापेक्ष अवधि जैसे `15m`, `1h`, `24h`, `7d`, या ISO टाइमस्टैम्प | `1h` |
+| `--search <text>` | नहीं | इस टेक्स्ट से मेल खाने वाले लॉग संदेश फ़िल्टर करें | |
+| `--limit <n>` | नहीं | प्रति क्वेरी अधिकतम लॉग प्रविष्टियों की संख्या | `50` |
+| `-f, --follow` | नहीं | रोके जाने तक नए लॉग के लिए पोलिंग जारी रखें | |
+| `--interval <seconds>` | नहीं | `--follow` सक्रिय होने पर सेकंड में पोलिंग अंतराल | `2` |
+
+### `oneuptime completion`
+
+`bash`, `zsh` या `fish` के लिए शेल कम्प्लीशन स्क्रिप्ट तैयार करती है।
+
+```bash
+oneuptime completion <shell>
+```
+
+| आर्ग्युमेंट | ज़रूरी | यह क्या है |
+| --- | --- | --- |
+| `<shell>` | हाँ | लक्ष्य शेल: `bash`, `zsh` या `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | API कुंजी, जब कोई `--api-key` फ़्लैग कुंजी न दे |
 | `ONEUPTIME_URL` | आपके OneUptime का पता, जब कोई `--url` फ़्लैग पता न दे |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | वह टेलीमेट्री इंजेशन कुंजी जिससे `oneuptime deploy` लिखती है, जब कोई `--ingestion-key` फ़्लैग कुंजी न दे |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | वह टेलीमेट्री इंजेशन कुंजी जिससे `oneuptime deploy`, `oneuptime dbt upload` और `oneuptime dsym upload` लिखती हैं, जब कोई `--ingestion-key` फ़्लैग कुंजी न दे |
 | `NO_COLOR` | कोई भी मान देने पर रंग बंद करता है |
 
 ## फ़ाइलें

@@ -41,15 +41,15 @@ const NAMED_AS: Record<string, string> = {
     "the incident's description while the incident is **Visible on Status Page**",
   "Incident.postmortemNote": "its postmortem once that is published there too",
   "IncidentPublicNote.note":
-    "a public note while its incident, episode or scheduled maintenance event is shown on status pages",
+    "a public note while its incident, episode or maintenance event is shown on status pages",
   "IncidentEpisodePublicNote.note":
-    "a public note while its incident, episode or scheduled maintenance event is shown on status pages",
+    "a public note while its incident, episode or maintenance event is shown on status pages",
   "ScheduledMaintenancePublicNote.note":
-    "a public note while its incident, episode or scheduled maintenance event is shown on status pages",
+    "a public note while its incident, episode or maintenance event is shown on status pages",
   "IncidentEpisode.description":
-    "an episode's or a scheduled maintenance event's description while it is shown on status pages",
+    "an episode's or a maintenance event's description while it is shown on status pages",
   "ScheduledMaintenance.description":
-    "an episode's or a scheduled maintenance event's description while it is shown on status pages",
+    "an episode's or a maintenance event's description while it is shown on status pages",
   "StatusPageAnnouncement.description":
     "an announcement from the time it starts showing",
   "StatusPage.overviewPageDescription":
@@ -96,7 +96,8 @@ describe("Incident notes docs: an image is public only while the status pages sh
 
   it("says a public note's images are shown only while its incident is", () => {
     expect(page).toContain(
-      "A public note is shown with its incident, never without it: while the incident is hidden from status pages or private, its notes' images are shown only to the members of the project too.",
+      // Only to those of them who may read the notes, since #11478.
+      "A public note is shown with its incident, never without it: while the incident is hidden from status pages or private, its notes' images are shown only to the members of the project who may read them too.",
     );
 
     // As the rule has it: every public note is shown under its record.
@@ -123,9 +124,9 @@ describe("Announcement docs: an announcement's images open for everyone from its
     );
   });
 
-  it("says they stay open after it ends, as the page still lists it", () => {
+  it("says they stay open after it ends, as its link keeps working", () => {
     expect(page).toContain(
-      "They stay that way after it ends, because its status pages still list it under **Past Announcements** and its link keeps working.",
+      "They stay that way after it ends, because its link keeps working, and its status pages list it among the ended announcements for as long as their history reaches back.",
     );
   });
 

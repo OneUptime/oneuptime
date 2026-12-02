@@ -7,6 +7,12 @@ import ObjectID from "Common/Types/ObjectID";
 const RouteMap: Dictionary<Route> = {
   [PageMap.INIT]: new Route(`/admin`),
   [PageMap.HOME]: new Route(`/admin`),
+  /*
+   * The server's setup checklist. A stable address: the Dashboard's card,
+   * `npm start`, the Welcome checklist (#6803) and the docs link to it.
+   */
+  [PageMap.SERVER_SETUP]: new Route(`/admin/setup`),
+  [PageMap.FEEDBACK]: new Route(`/admin/feedback`),
   [PageMap.HEALTH]: new Route(`/admin/health`),
   [PageMap.HEALTH_QUEUES]: new Route(`/admin/health/queues`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
@@ -23,12 +29,25 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS]: new Route(`/admin/settings/host`),
 
   [PageMap.PROJECTS]: new Route(`/admin/projects`),
+  // Every project's telemetry usage, heaviest first.
+  [PageMap.TELEMETRY_USAGE]: new Route(`/admin/telemetry-usage`),
   [PageMap.PROJECT_VIEW]: new Route(`/admin/projects/${RouteParams.ModelID}`),
   [PageMap.PROJECT_SUBSCRIPTION]: new Route(
     `/admin/projects/${RouteParams.ModelID}/subscription`,
   ),
+  // The project's invoices at the payment provider, which staff may void.
+  [PageMap.PROJECT_INVOICES]: new Route(
+    `/admin/projects/${RouteParams.ModelID}/invoices`,
+  ),
   [PageMap.PROJECT_SUPPORT]: new Route(
     `/admin/projects/${RouteParams.ModelID}/support`,
+  ),
+  [PageMap.PROJECT_TELEMETRY_USAGE]: new Route(
+    `/admin/projects/${RouteParams.ModelID}/telemetry-usage`,
+  ),
+  // The project's own telemetry ingestion budgets, and today's usage of them.
+  [PageMap.PROJECT_INGESTION_BUDGETS]: new Route(
+    `/admin/projects/${RouteParams.ModelID}/ingestion-budgets`,
   ),
   [PageMap.PROJECT_DELETE]: new Route(
     `/admin/projects/${RouteParams.ModelID}/delete`,
@@ -66,7 +85,6 @@ const RouteMap: Dictionary<Route> = {
     `/admin/users/${RouteParams.ModelID}/delete`,
   ),
 
-  [PageMap.SETTINGS_HOST]: new Route(`/admin/settings/host`),
   [PageMap.SETTINGS_SMTP]: new Route(`/admin/settings/smtp`),
   [PageMap.SETTINGS_CALL_AND_SMS]: new Route(`/admin/settings/call-and-sms`),
   [PageMap.SETTINGS_WHATSAPP]: new Route(`/admin/settings/whatsapp`),
@@ -83,6 +101,11 @@ const RouteMap: Dictionary<Route> = {
     `/admin/settings/authentication`,
   ),
   [PageMap.SETTINGS_SSO]: new Route(`/admin/settings/sso`),
+  [PageMap.SETTINGS_PRODUCTS]: new Route(`/admin/settings/products`),
+  // Where the server sends its people for help (#10864-#10866).
+  [PageMap.SETTINGS_HELP_AND_SUPPORT]: new Route(
+    `/admin/settings/help-and-support`,
+  ),
   /*
    * The instance-wide providers' own pages live under these. The two list
    * addresses were pages of their own; they open Single Sign-On now.
@@ -98,6 +121,10 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_API_KEY]: new Route(`/admin/settings/api-key`),
   [PageMap.SETTINGS_DATA_RETENTION]: new Route(
     `/admin/settings/data-retention`,
+  ),
+  // Every project's default telemetry ingestion budgets.
+  [PageMap.SETTINGS_INGESTION_BUDGETS]: new Route(
+    `/admin/settings/ingestion-budgets`,
   ),
 
   [PageMap.SEND_EMAIL]: new Route(`/admin/send-email`),

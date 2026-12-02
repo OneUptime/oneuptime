@@ -2,6 +2,9 @@
 
 Агент Kubernetes от OneUptime — это Helm-чарт, который собирает метрики, события и логи подов вашего кластера, трассировки приложений, захваченные с помощью eBPF, и метрики ОС каждого узла и отправляет их в OneUptime. Одна команда `helm install` разворачивает его без изменений в коде ваших приложений. [Мониторы Kubernetes](/docs/monitor/kubernetes-monitor) создают оповещения на основе того, что он отправляет.
 
+> [!NOTE]
+> Эта страница и Агент Kubernetes устанавливают один и тот же Helm-чарт OneUptime Kubernetes Agent. Используйте эту страницу для быстрой пошаговой установки через Helm с пресетом для вашей платформы или откройте [Агент Kubernetes](/docs/telemetry/kubernetes-agent) для полного основного справочника (все параметры, дополнение Amazon EKS, OpenShift и ИИ-агент Kubernetes).
+
 :::cards
 - [Установите агент](#установка-агента): Четыре шага с Helm.
 - [Выберите пресет](#выбор-пресета): Стандартные кластеры, GKE Autopilot, EKS Fargate или OpenShift.
@@ -11,7 +14,7 @@
 
 ## Что устанавливает чарт
 
-Чарт запускает несколько рабочих нагрузок в собственном пространстве имён. Каждая отправляет собранное на ваш URL OneUptime по OTLP с ключом приема, который вы ей передали.
+Чарт запускает несколько рабочих нагрузок в собственном пространстве имён. Каждая отправляет собранное на ваш URL OneUptime по OTLP с ключом приёма, который вы ей передали.
 
 ```mermaid title="Из вашего кластера в OneUptime"
 flowchart LR
@@ -30,8 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | Сборщик кластера | Deployment | Метрики кластера, события Kubernetes и полные спецификации подов, узлов и рабочих нагрузок из Kubernetes API. | Да |
 | Сборщик узла | DaemonSet | Логи подов из `/var/log/pods`, метрики kubelet и cAdvisor и метрики ОС узла. | Да |
-| eBPF-инструментирование (OBI) | DaemonSet | Трассировки HTTP, gRPC, SQL и Redis и метрики запросов от каждого пода, а также карта сервисов. | Да |
-| ИИ-агент Kubernetes | Deployment | Позволяет OneUptime AI выполнять `kubectl` только для чтения, пока он расследует инцидент или оповещение в этом кластере. | Да |
+| eBPF-инструментирование (OBI) | DaemonSet | Трассировки HTTP, gRPC, SQL и Redis и метрики запросов от каждого пода, а также карта сервисов. | Нет |
+| ИИ-агент Kubernetes | Deployment | Позволяет OneUptime AI выполнять `kubectl` только для чтения, пока он расследует инцидент или оповещение в этом кластере. | Нет |
+| Движок затрат и опросчик | Deployments | Сколько стоит каждое пространство имён и каждая рабочая нагрузка: OpenCost, небольшой Prometheus, который ему нужен, и агент затрат, который отправляет то, что они рассчитали. | Да, кроме пресетов `gke-autopilot` и `eks-fargate` |
 | Считыватель логов | Deployment | Логи подов через Kubernetes API там, где сборщик узла не может их прочитать. | С пресетами `gke-autopilot`, `eks-fargate` и `openshift-restricted` |
 | eBPF-профилировщик | DaemonSet | Непрерывные flame-графы CPU для каждого процесса. | Нет |
 | kube-state-metrics | Deployment | Фазы подов, причины ожидания контейнеров и квоты ресурсов. | Нет |
@@ -40,7 +44,7 @@ flowchart LR
 
 ## Перед началом работы
 
-- **Ключ приема.** Создайте его в OneUptime в разделе **Настройки проекта → Телеметрия и APM → Ключи приема**. Агент отправляет его в заголовке `x-oneuptime-token`, поэтому ключ API проекта здесь не подойдёт.
+- **Ключ приёма.** Создайте его в OneUptime в разделе **Настройки проекта → Телеметрия и APM → Ключи приёма**. Агент отправляет его в заголовке `x-oneuptime-token`, поэтому ключ API проекта здесь не подойдёт.
 - **Helm 3** и доступ `kubectl` к кластеру. Обновления используют `--reset-then-reuse-values`, для чего нужен Helm 3.14 или новее.
 - **Имя кластера**, уникальное в вашем проекте. Без него чарт отказывается устанавливаться: два кластера с одинаковым именем отображались бы как один.
 - **Исходящий HTTPS** из кластера на ваш URL OneUptime.
@@ -57,14 +61,14 @@ helm repo update
 
 ### Установите чарт
 
-Замените URL на ваш URL OneUptime, а два заполнителя — на ваш ключ приема и имя кластера:
+Замените URL на ваш URL OneUptime, а два заполнителя — на ваш ключ приёма и имя кластера:
 
 ```bash
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -107,7 +111,7 @@ GKE Autopilot и EKS Fargate также отклоняют привилегир�
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -115,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -124,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -133,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -150,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -162,7 +166,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -211,7 +215,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 Чарт запускает [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) на каждом узле. OBI загружает программы eBPF в ядро Linux и наблюдает за сетевым трафиком каждого пода, поэтому может восстанавливать вызовы HTTP и HTTPS, gRPC, а также SQL и Redis без каких-либо изменений в ваших приложениях: без SDK и без sidecar. Он отправляет их в OneUptime как трассировки и метрики запросов.
 
-Ваши сервисы появятся в разделе **Продукты → Трассировка** и на карте сервисов в течение минуты-двух, с `k8s.cluster.name`, равным имени кластера, поэтому их можно фильтровать по кластеру.
+Ваши сервисы появятся в разделе **Продукты → Трассировки** и на карте сервисов в течение минуты-двух, с `k8s.cluster.name`, равным имени кластера, поэтому их можно фильтровать по кластеру.
 
 ### Когда отключать eBPF
 
@@ -314,7 +318,7 @@ ebpf:
 
 | Параметр | По умолчанию | Что делает |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | Запускает DaemonSet eBPF. `false` его не устанавливает. |
+| `ebpf.enabled` | `false` | Запускает DaemonSet eBPF. `false` его не устанавливает. |
 | `ebpf.image.tag` | `v0.14.0` | Образ OBI. OBI ещё не достиг версии 1.0: закрепите проверенную версию и проверьте заново, прежде чем её менять. |
 | `ebpf.autoTargetExe` | `*` | Glob-шаблоны исполняемых файлов для инструментирования, через запятую. Сузьте его, как в `*/python,*/java`, чтобы инструментировать меньше сред выполнения. |
 | `ebpf.excludeExePaths` | Оболочки, служебные компоненты кластера, sidecar-контейнеры service mesh, агенты CNI, браузеры, ClickHouse, сборщики и сам OBI | Glob-шаблоны исполняемых файлов, которые нужно пропускать, через запятую. Широкий шаблон пропустит и ваши собственные бинарные файлы. |
@@ -331,7 +335,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 ## Непрерывное профилирование CPU
 
-[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) тоже может работать на каждом узле, в виде образа `otel/opentelemetry-collector-ebpf-profiler`. Он 19 раз в секунду снимает выборку того, что выполняет каждый процесс, на Go, Java, .NET, Python, Ruby, Node.js, PHP, Perl, C, C++ и Rust, и отправляет профили в OneUptime. Они появляются в разделе **Продукты → Профили производительности** и в виде flame-графа на каждом спане трассировки.
+[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) тоже может работать на каждом узле, в виде образа `otel/opentelemetry-collector-ebpf-profiler`. Он 19 раз в секунду снимает выборку того, что выполняет каждый процесс, на Go, Java, .NET, Python, Ruby, Node.js, PHP, Perl, C, C++ и Rust, и отправляет профили в OneUptime. Они появляются в разделе **Продукты → Профили** и в виде flame-графа на каждом спане трассировки.
 
 **Профилирование по умолчанию выключено:** оно требует больше CPU и памяти на узел, чем eBPF-инструментирование. Включите его с помощью `--set profiling.enabled=true`.
 
@@ -354,21 +358,21 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | --- | --- | --- |
 | `hostMetrics.enabled` | вкл. | Метрики ОС каждого узла из `/proc` и `/sys`: очереди дискового ввода-вывода, inode файловых систем, ошибки сетевых интерфейсов, подкачка и средняя нагрузка. Работает в сборщике узла, без дополнительных подов. |
 | `kubeletstats.utilizationMetrics.enabled` | вкл. | CPU и память контейнеров и подов в процентах от их request и limit, которые читают шаблоны Pod CPU Saturating Container Limit и Pod Memory Saturating Container Limit. Контейнер без limit (или request) не получает ни одной из этих серий, а под — только если такой есть у каждого его контейнера. |
-| `kubeletstats.volumeMetrics.enabled` | вкл. | Свободное и общее место каждого PVC (`k8s.volume.available`, `k8s.volume.capacity`) для собственных графиков и мониторов метрик: ни один встроенный шаблон их не читает. Одна серия на PVC на под. |
+| `kubeletstats.volumeMetrics.enabled` | вкл. | Свободное и общее место каждого PVC (`k8s.volume.available`, `k8s.volume.capacity`), названное по его запросу тома: занятое, свободное место и ёмкость на страницах запросов постоянных томов и то, что читает шаблон PVC Almost Full. Запрос тома, заполненный на 80 % и больше, попадает в раздел «Требует внимания» кластера. Несколько серий на том и под — для томов, в которых хранятся данные (запросы томов, emptyDir, hostPath): тома configMap, secret, downwardAPI и токенов сервисных аккаунтов пода отбрасываются на узле. |
 | `cadvisor.enabled` | вкл. | Троттлинг CPU и завершения по OOM из `/metrics/cadvisor` каждого kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` и `container_oom_events_total`, и ничего больше. |
 | `kubeStateMetrics.enabled` | выкл. | Фазы подов (Pending, Terminating), поды, которые не удаётся запланировать, причины ожидания контейнеров (CrashLoopBackOff, ImagePullBackOff) и использование квот ресурсов из kube-state-metrics. `kubeStateMetrics.mode: bundled` (по умолчанию) запускает для вас небольшой kube-state-metrics; `external` читает уже работающий у вас, по адресу `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | выкл. | Журнал аудита Kubernetes, `/var/log/kubernetes/audit.log`: каждый запрос к API — кто его сделал и к чему. Только самостоятельно управляемые кластеры: управляемые (EKS, GKE, AKS, DOKS) отправляют его облачному провайдеру. |
 | `csi.enabled` | выкл. | Метрики драйверов хранилища CSI из подов с метками `app=csi-driver` или `app.kubernetes.io/component=csi-driver`: время подключения и отключения томов, ошибки выделения, IOPS. |
 | `coreDns.enabled` | выкл. | Метрики CoreDNS на `:9153/metrics`: частота запросов, задержка, попадания в кеш и ошибки. |
 | `controlPlane.enabled` | выкл. | API-сервер по его адресу внутри кластера, а etcd, планировщик и controller manager — по указанным вами конечным точкам ([Включение мониторинга плоскости управления](/docs/telemetry/kubernetes-agent#включение-мониторинга-плоскости-управления)). Только самостоятельно управляемые кластеры: управляемые их не открывают. |
-| `cost.enabled` | выкл. | Сколько стоит каждая рабочая нагрузка. См. [Наблюдаемость затрат Kubernetes](/docs/telemetry/kubernetes-cost). |
+| `cost.enabled` | `false` | Сколько стоит каждое пространство имён и каждая рабочая нагрузка, с простаивающими мощностями и эффективностью, в том числе в виде метрик для оповещений: включено, кроме пресетов `gke-autopilot` и `eks-fargate`; `false` выключает. См. [Наблюдаемость затрат Kubernetes](/docs/telemetry/kubernetes-cost). |
 
 ## Основные параметры
 
 | Параметр | По умолчанию | Что делает |
 | --- | --- | --- |
 | `oneuptime.url` | (обязательно) | Ваш URL OneUptime. |
-| `oneuptime.apiKey` | (обязательно) | Ключ приема из **Настройки проекта → Телеметрия и APM → Ключи приема**. Отправляется в заголовке `x-oneuptime-token`; ключ API проекта не подойдёт. |
+| `oneuptime.ingestionKey` | (обязательно) | Ключ приёма из **Настройки проекта → Телеметрия и APM → Ключи приёма**. Отправляется в заголовке `x-oneuptime-token`; ключ API проекта не подойдёт. Устаревший псевдоним: `oneuptime.apiKey`. |
 | `clusterName` | (обязательно) | Имя кластера, уникальное в проекте. Каждая запись несёт его как `k8s.cluster.name`. |
 | `preset` | (пусто: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift` или `openshift-restricted`. См. [Выбор пресета](#выбор-пресета). |
 | `oneuptime.labels` | `{}` | Метки для каждой записи от этого агента. См. [Метки для кластера](#метки-для-кластера). |
@@ -380,12 +384,13 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.mode` | (из `preset`) | `daemonset`, `api` или `disabled`. Переопределяет пресет. |
 | `logs.windowsPods.enabled` | `false` | Также читает поды на узлах Windows. См. [Кластеры со смешанными ОС](#кластеры-со-смешанными-ос-пулы-узлов-windows). |
 | `logs.api.replicas` | `1` | Реплики считывателя логов в режиме `api`. |
-| `ebpf.enabled` | `true` | Трассировки eBPF и метрики запросов. См. [Трассировки приложений с eBPF](#трассировки-приложений-с-ebpf). |
+| `logs.extraOperators` | `[]` | Собственные операторы коллектора для формата логов, который агент не читает, в режиме `daemonset`. См. [Чтение собственного формата логов](/docs/telemetry/kubernetes-agent#чтение-собственного-формата-логов). |
+| `ebpf.enabled` | `false` | Трассировки eBPF и метрики запросов. См. [Трассировки приложений с eBPF](#трассировки-приложений-с-ebpf). |
 | `profiling.enabled` | `false` | Flame-графы CPU. См. [Непрерывное профилирование CPU](#непрерывное-профилирование-cpu). |
 | `kubeStateMetrics.enabled` | `false` | Состояние кластера из kube-state-metrics. |
-| `aiAgent.enabled` | `true` | ИИ-агент Kubernetes. Что ему разрешено делать, см. в [ИИ-агент Kubernetes](/docs/telemetry/kubernetes-agent#ии-агент-kubernetes). |
+| `aiAgent.enabled` | `false` | ИИ-агент Kubernetes. Что ему разрешено делать, см. в [ИИ-агент Kubernetes](/docs/telemetry/kubernetes-agent#ии-агент-kubernetes). |
 
-[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/kubernetes-agent/values.yaml) чарта перечисляет и объясняет каждый параметр, а [Агент Kubernetes](/docs/telemetry/kubernetes-agent) рассказывает о фильтрации, сэмплировании и о том, как сократить объём данных.
+[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) чарта перечисляет и объясняет каждый параметр, а [Агент Kubernetes](/docs/telemetry/kubernetes-agent) рассказывает о фильтрации, сэмплировании и о том, как сократить объём данных.
 
 ## Обновление
 
@@ -420,7 +425,7 @@ kubectl delete namespace oneuptime-agent
 ## Устранение неполадок
 
 :::details Кластер показывается как Disconnected, или данные не поступают
-Запустите диагностический скрипт чарта. Он проверяет поды, ключ приема и путь из кластера наружу, спрашивает OneUptime, принят ли ключ, и выводит один вердикт. Он только читает и ничего не меняет:
+Запустите диагностический скрипт чарта. Он проверяет поды, ключ приёма и путь из кластера наружу, спрашивает OneUptime, принят ли ключ, и выводит один вердикт. Он только читает и ничего не меняет:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/kubernetes-agent/troubleshoot.sh \
@@ -429,7 +434,7 @@ curl -fsSL https://oneuptime.com/install/kubernetes-agent/troubleshoot.sh \
 
 Каждый OneUptime раздаёт этот скрипт своего релиза: на самостоятельно размещённом OneUptime используйте свой URL вместо `https://oneuptime.com`. Чтобы прочитать скрипт перед запуском, откройте его адрес в браузере.
 
-Типичная причина, особенно после переустановки, — неверный или отозванный ключ приема: OneUptime его отклоняет, и сборщик отбрасывает каждый пакет, пока его поды остаются в состоянии `Running`.
+Типичная причина, особенно после переустановки, — неверный или отозванный ключ приёма: OneUptime его отклоняет, и сборщик отбрасывает каждый пакет, пока его поды остаются в состоянии `Running`.
 :::
 
 :::details Установка завершается ошибкой "hostPath volumes are not allowed"
@@ -470,7 +475,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 - **Ядро слишком старое или без BTF.** OBI нужен Linux 5.8 или новее с BTF; проверьте с помощью `uname -r` на узле. Если обновить его нельзя, отключите eBPF с помощью `--set ebpf.enabled=false`.
 - **Привилегированные поды отклоняются.** Некоторые кластеры отклоняют их и за пределами Autopilot и Fargate. Отключите eBPF.
-- **OBI работает, но трассировки не поступают.** Задайте `--set ebpf.printTraces=true` и снова прочитайте лог OBI. Если спаны там есть, значит, экспорт в OneUptime не удаётся: проверьте URL и ключ приема. Если спанов там нет, возможно, трафик шифруется библиотекой TLS, которую OBI не может прочитать, например статически скомпонованной.
+- **OBI работает, но трассировки не поступают.** Задайте `--set ebpf.printTraces=true` и снова прочитайте лог OBI. Если спаны там есть, значит, экспорт в OneUptime не удаётся: проверьте URL и ключ приёма. Если спанов там нет, возможно, трафик шифруется библиотекой TLS, которую OBI не может прочитать, например статически скомпонованной.
 :::
 
 :::details Большие передачи зависают после установки агента

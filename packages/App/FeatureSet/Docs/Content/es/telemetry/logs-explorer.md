@@ -36,8 +36,8 @@ El explorador tiene cinco pestañas:
 
 ## Antes de empezar
 
-- **Registros que llegan.** Envíelos con [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) o [Syslog](/docs/telemetry/syslog). La pestaña **Guía de configuración** muestra la configuración para su lenguaje o su recolector.
-- **Un rol que pueda leer telemetría.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member o Telemetry Viewer, o un rol personalizado con el permiso Read Telemetry Service Log. Su ámbito decide de quién son los registros que ve: consulte [Telemetría](/docs/permissions/index#telemetría).
+- **Registros que llegan.** Envíelos con [OpenTelemetry](/docs/telemetry/open-telemetry), [Fluent Bit](/docs/telemetry/fluentbit), [Fluentd](/docs/telemetry/fluentd) o [Syslog](/docs/telemetry/syslog). La pestaña **Guía de configuración** muestra la configuración para su lenguaje o su recolector. Hasta que llegan los primeros datos, esta página ofrece **Configuración guiada**, que te lleva desde tus primeros registros, métricas y trazas hasta las alertas sobre ellos, junto a **Enviar tus primeros registros**, la guía de configuración sola. Para comprobar el endpoint y su clave antes de configurar una aplicación, abra **Enviar un registro de prueba** en el primer paso de la guía: envía un registro del servicio `oneuptime-test`, que puede eliminar después.
+- **Un rol que pueda leer telemetría.** Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Visor, Administrador de telemetría, Miembro de telemetría o Visor de telemetría, o un rol personalizado con el permiso Read Logs. Su ámbito decide de quién son los registros que ve: consulte [Telemetría](/docs/permissions/index#telemetría).
 
 ## Encontrar una línea de registro
 
@@ -63,7 +63,7 @@ Haga clic en un valor de la barra lateral **Filtros** para añadirlo como chip: 
 Haga clic en una fila. Sus detalles se abren junto a la lista.
 :::
 
-Su búsqueda, sus chips y el intervalo de tiempo se guardan en la dirección de la página, así que al recargar, con un marcador o con un enlace compartido se abren los mismos registros.
+Su búsqueda, sus chips y el intervalo de tiempo se guardan en la dirección de la página, así que al recargar, con un marcador o con un enlace compartido se abren los mismos registros. Un enlace a una sola línea de registro, como **Ver línea de registro** de un evento de seguridad, abre esa línea encima de la lista, leída con sus propios permisos. **Copiar enlace**, en los detalles de una línea, copia un enlace así, con debajo la lista de la que lo copió, en el mismo intervalo de tiempo. Cada fila de la lista también tiene **Copiar enlace**, junto a su mensaje, para copiar el enlace de una línea sin abrirla.
 
 ## Leer un registro
 
@@ -112,7 +112,9 @@ Las vistas guardadas pertenecen al proyecto, así que todos en él ven las misma
 
 ## Representar sus registros en gráficos
 
-Cambie la lista a **Analítica** para contar registros en lugar de leerlos. Elija una serie temporal, una lista de los primeros o una tabla; cuente cada registro, o los valores únicos de un campo; y agrupe por gravedad, servicio, traza, span o cualquier atributo, y luego por un segundo campo. Una lista de los primeros o una tabla muestra los 5, 10, 25 o 50 primeros grupos.
+Cambie la lista a **Analítica** para representar los registros en gráficos en lugar de leerlos. Elija una serie temporal, una lista de los primeros o una tabla, y lo que mide: cada registro contado, los valores únicos de un campo, o la suma, el promedio, la mediana, el P90, el P95, el P99, el mínimo o el máximo de un atributo numérico, como el P95 de `duration_ms`. Agrupe por gravedad, servicio, traza, span o cualquier atributo, y luego por un segundo campo. Una lista de los primeros o una tabla muestra los 5, 10, 25 o 50 primeros grupos.
+
+Un atributo numérico solo se lee donde su valor es un número: un entero o un decimal, con o sin signo, en notación científica o no, como `42`, `-7`, `3.14` o `1e3`. Un registro sin el atributo, o con cualquier otra cosa en él, como `12ms` o `n/a`, se deja fuera en lugar de leerse como 0. Un percentil se calcula a partir de hasta 8.192 valores por punto, de modo que un punto con más registros tiene una estimación cercana en lugar del valor exacto.
 
 Haga clic en **Lista** para volver a las propias líneas.
 
@@ -141,7 +143,7 @@ OneUptime anota tres tipos de hallazgo:
 
 | Hallazgo | Cuándo lo registra OneUptime | La pull request |
 | --- | --- | --- |
-| **Registro de error** | Un servicio registró un mismo mensaje en Error o Fatal 20 veces o más en la hora, un mensaje con palabras propias y sin excepción. Un mensaje registrado con una excepción, o con un seguimiento de pila dentro, se sigue en [Seguimiento de excepciones](/docs/telemetry/exceptions) en su lugar. | Corrige por qué se registra el error, o lo registra en el nivel que le corresponde. |
+| **Registro de error** | Un servicio registró un mismo mensaje en Error o Fatal 20 veces o más en la hora, un mensaje con palabras propias y sin excepción. Un mensaje registrado con una excepción, o con un seguimiento de pila dentro, se sigue en [Excepciones](/docs/telemetry/exceptions) en su lugar. | Corrige por qué se registra el error, o lo registra en el nivel que le corresponde. |
 | **Registro faltante** | Al menos 20 spans de una operación fallaron en la hora, el 5 % o más de ellos, mientras al menos 100 registros del servicio llevan un ID de traza, y ninguna de las 20 solicitudes fallidas más recientes de la operación escribió una línea de registro. O un servicio envió 500 registros o más y 100 spans o más en la hora, y menos del 1 % de sus registros llevan un ID de traza. | Registra el fallo donde ocurre, o hace que los registros del servicio lleven el ID de traza. |
 | **Registro ruidoso** | Un mensaje registrado por debajo de Error es el 25 % o más de las líneas de un servicio en la hora, unas 10.000 líneas o más. | Registra la línea menos: en Debug, una vez por lote o nunca. |
 
@@ -169,8 +171,8 @@ En **Más campos** una regla elige los repositorios de código, los servidores M
 
 ### Ver lo que hizo
 
-- **Registros → IA → Análisis** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas y **Abrir en Registros**, que abre las líneas de las que trata, de la hora en que se encontró, en el **Visor**. Un fallo que no escribe ninguna línea de registro no tiene líneas que abrir: **Abrir en Trazas** abre en su lugar sus spans fallidos. En un registro de error, **Crear monitor** configura un monitor de registros que cuenta las líneas del mensaje.
-- **Registros → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una. Una investigación terminada también dice lo que encontró la IA de OneUptime, como la causa de un error fuera del código, y por eso ese registro de error no recibió ninguna pull request por su cuenta.
+- **Registros → IA → Hallazgos** muestra lo que OneUptime encontró, cada hallazgo con sus pruebas y **Abrir en Registros**, que abre las líneas de las que trata, de la hora en que se encontró, en el **Visor**. Un fallo que no escribe ninguna línea de registro no tiene líneas que abrir: **Abrir en Trazas** abre en su lugar sus spans fallidos. En un registro de error, **Crear monitor** configura un monitor de registros que cuenta las líneas del mensaje.
+- **Registros → IA → Actividad** muestra cada investigación y cada pull request, lo más reciente primero, con el estado de cada una. Una investigación terminada también dice lo que encontró la IA de OneUptime, como la causa de un error fuera del código, y por eso ese registro de error no recibió ninguna pull request por su cuenta. Una pull request dice cómo está ahora su tarea en Code: una corrección que se volvió a pedir con Volver a intentar después de fallar ya no aparece como fallida y nombra la pull request que abrió.
 - En Código, la tarea indica que OneUptime la inició, con un enlace a su hallazgo, y la pull request explica por qué se abrió.
 
 ## Qué les pasa a los registros al llegar
@@ -192,6 +194,7 @@ Pulse `?` en el Visor para verlos.
 | --- | --- |
 | `j` / `k` | Pasar al registro siguiente o anterior. |
 | Enter | Abrir o cerrar el registro seleccionado. |
+| `l` | Copiar un enlace al registro seleccionado. |
 | Esc | Cerrar el panel de detalles. |
 | `/` | Ir al cuadro de búsqueda. |
 | ⌘ + Enter o Ctrl + Enter | Aplicar la búsqueda. |

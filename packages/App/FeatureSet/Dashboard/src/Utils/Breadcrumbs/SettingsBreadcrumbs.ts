@@ -17,16 +17,21 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS, [
       "Project",
       "Settings",
-      "Telemetry Ingestion Keys",
+      "Ingestion Keys",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
-      ["Project", "Settings", "Telemetry Ingestion Keys", "View Key"],
+      ["Project", "Settings", "Ingestion Keys", "View Key"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_TELEMETRY_SETTINGS, [
       "Project",
       "Settings",
       "Telemetry Settings",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES, [
+      "Project",
+      "Settings",
+      "Privacy & Scrubbing",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_SCIM, [
       "Project",
@@ -37,6 +42,21 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Project",
       "Settings",
       "Labels",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_PRODUCTS, [
+      "Project",
+      "Settings",
+      "Products",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_CONNECT, [
+      "Project",
+      "Settings",
+      "Connect Data Sources",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_MEMBER_ONBOARDING, [
+      "Project",
+      "Settings",
+      "Member Onboarding",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_IMPORT_FROM_TOOL, [
       "Project",
@@ -57,6 +77,10 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Mattermost",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
+      ["Project", "Settings", "Notification Rules"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_VIDEO_CALLS, [
       "Project",
       "Settings",
@@ -65,7 +89,7 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_NOTIFICATION_SETTINGS, [
       "Project",
       "Settings",
-      "Notification Settings",
+      "Notification Channels",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_NOTIFICATION_LOGS, [
       "Project",
@@ -102,10 +126,15 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "AI Credits",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_AI_RESULTS, [
+      "Project",
+      "Settings",
+      "AI Results",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_AI_LOGS, [
       "Project",
       "Settings",
-      "AI Logs",
+      "AI Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_MCP_SERVER, [
       "Project",
@@ -128,11 +157,6 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
       "API Keys",
       "View API Key",
     ]),
-    ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_FEATURE_FLAGS, [
-      "Project",
-      "Settings",
-      "Feature Flags",
-    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_BILLING, [
       "Project",
       "Settings",
@@ -141,7 +165,7 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_USAGE_HISTORY, [
       "Project",
       "Settings",
-      "Usage History",
+      "Usage",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_BILLING_INVOICES, [
       "Project",
@@ -156,7 +180,7 @@ export function getSettingsBreadcrumbs(path: string): Array<Link> | undefined {
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_DANGERZONE, [
       "Project",
       "Settings",
-      "Danger Zone",
+      "Delete Project",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SETTINGS_AUDIT_LOGS, [
       "Project",

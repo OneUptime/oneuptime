@@ -6,7 +6,11 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyExecutionLogTimeline from "../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
 import OnCallDutyPolicyUserOverride from "../../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
+import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
+import WorkspaceUtil from "../../../Server/Utils/Workspace/Workspace";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import OnCallDutyPolicyEscalationRuleService, {
   AwayOverride,
   OnCallRuleExecutionOutcome,
@@ -32,6 +36,9 @@ import OnCallShiftMaterializer, {
   MaterializeResult,
 } from "../../../Server/Utils/OnCall/OnCallShiftMaterializer";
 import ProjectMembership from "../../../Server/Utils/TeamMember/ProjectMembership";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../../../Server/Utils/TeamMember/PendingInviteeProfiles";
 import URL from "../../../Types/API/URL";
 import CalendarEvent from "../../../Types/Calendar/CalendarEvent";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -64,6 +71,7 @@ import {
   rotation,
 } from "../../Types/OnCallDutyPolicy/CalendarFeedTestFixtures";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
+import { useUserOverrideTimesInMemory } from "../TestingUtils/UserOverrideTimesInMemory";
 import {
   FakeDb,
   emptyDb,
@@ -292,6 +300,21 @@ async function bookTimeAway(
   });
 }
 
+/*
+ * An override saved before one person's overrides in one scope were kept
+ * from overlapping (issue #7630): written straight into the table, as it
+ * was then. Adding it now is refused.
+ */
+function savedBeforeOverlapsWereRefused(
+  answers: Parameters<typeof fillInForm>[0],
+): void {
+  const override: OnCallDutyPolicyUserOverride = fillInForm(answers);
+  savedCount++;
+  override._id = `0e300000-0000-4000-8000-${String(900 + savedCount).padStart(12, "0")}`;
+  override.createdAt = OneUptimeDate.getCurrentDate();
+  db.overrides.push(override as unknown as Record<string, unknown>);
+}
+
 interface OnCallNow {
   userId: string;
   coveredUserId: string | null;
@@ -409,6 +432,16 @@ beforeEach(() => {
       },
     } as never);
 
+  // Saved under the project's lock on override times, as overlaps are refused.
+  useUserOverrideTimesInMemory({
+    overrides: (): Array<Record<string, unknown>> => {
+      return db.overrides;
+    },
+    users: (): Array<Record<string, unknown>> => {
+      return db.users;
+    },
+  });
+
   jest
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyName")
     .mockResolvedValue("Payments");
@@ -416,6 +449,7 @@ beforeEach(() => {
     .spyOn(OnCallDutyPolicyService, "getOnCallDutyPolicyLinkInDashboard")
     .mockResolvedValue(URL.fromString("https://oneuptime.example/policy"));
   jest.spyOn(UserService, "getTimezoneForUser").mockResolvedValue(null);
+  jest.spyOn(UserService, "getTimeReaderForUser").mockResolvedValue(null);
   jest
     .spyOn(UserService, "getUserMarkdownString")
     .mockImplementation(async (data: { userId: ObjectID }) => {
@@ -520,6 +554,333 @@ describe("Booking time away with nobody picked to cover", () => {
     );
     expect(String(feed[0])).not.toContain("All alerts will be routed to");
   });
+
+  test("its channels hear it in one line: who is away, until when, and where their turns go (#7549)", async () => {
+    await bookTimeAway({
+      signedInAs: ALEX,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const chat: Array<unknown> = (
+      OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem as unknown as {
+        mock: { calls: Array<Array<{ chatInfoInMarkdown?: string }>> };
+      }
+    ).mock.calls.map((call: Array<{ chatInfoInMarkdown?: string }>) => {
+      return call[0]!.chatInfoInMarkdown;
+    });
+
+    expect(chat).toHaveLength(1);
+    expect(String(chat[0])).toMatch(
+      /^🔁 Added an override on \[Payments\]\(https:\/\/oneuptime\.example\/policy\): user-\S+ is away from \{\{DATE\(\S+, SHORT\)\}\} at \{\{TIME\(\S+\)\}\} to \{\{DATE\(2026-03-06T12:00:00Z, SHORT\)\}\} at \{\{TIME\(2026-03-06T12:00:00Z\)\}\}, and their turns go to the next person in the rotation\.$/,
+    );
+    expect(String(chat[0])).toContain(ALEX);
+  });
+
+  test("with a cover, its channels hear who covers for whom (#7549)", async () => {
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const chat: string = String(
+      (
+        OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem as unknown as {
+          mock: { calls: Array<Array<{ chatInfoInMarkdown?: string }>> };
+        }
+      ).mock.calls[0]![0]!.chatInfoInMarkdown,
+    );
+
+    expect(chat).toContain(
+      `🔁 Added an override on [Payments](https://oneuptime.example/policy): user-${RIA} covers for user-${ALEX} from `,
+    );
+    expect(chat).not.toMatch(/GMT|UTC|routed/);
+  });
+
+  /*
+   * In each connected workspace the line names Alex and her cover as that
+   * workspace knows them, as a hand-off's does (#7967): "@alex" in Slack,
+   * where she connected her account, OneUptime's name in Teams.
+   */
+  test("each workspace's line names who is away and who covers as it knows them (#7967)", async () => {
+    jest
+      .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuths")
+      .mockResolvedValue(
+        [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams].map(
+          (workspaceType: WorkspaceType): WorkspaceProjectAuthToken => {
+            const auth: WorkspaceProjectAuthToken =
+              new WorkspaceProjectAuthToken();
+            auth.workspaceType = workspaceType;
+            auth.authToken = "token";
+            return auth;
+          },
+        ),
+      );
+    jest
+      .spyOn(WorkspaceUtil, "getUserStringForWorkspace")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+        workspaceType: WorkspaceType;
+      }): Promise<string> => {
+        return data.workspaceType === WorkspaceType.Slack
+          ? `@slack-${data.userId.toString()} `
+          : `user-${data.userId.toString()} `;
+      }) as never);
+
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const item: {
+      feedInfoInMarkdown: string;
+      chatInfoInMarkdown?: string;
+      chatInfoByWorkspaceType?: Partial<Record<WorkspaceType, string>>;
+    } = (
+      OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem as unknown as {
+        mock: {
+          calls: Array<
+            Array<{
+              feedInfoInMarkdown: string;
+              chatInfoInMarkdown?: string;
+              chatInfoByWorkspaceType?: Partial<Record<WorkspaceType, string>>;
+            }>
+          >;
+        };
+      }
+    ).mock.calls[0]![0]!;
+
+    expect(item.chatInfoByWorkspaceType?.[WorkspaceType.Slack]).toContain(
+      `🔁 Added an override on [Payments](https://oneuptime.example/policy): @slack-${RIA} covers for @slack-${ALEX} from {{DATE(`,
+    );
+    expect(
+      item.chatInfoByWorkspaceType?.[WorkspaceType.MicrosoftTeams],
+    ).toContain(`: user-${RIA} covers for user-${ALEX} from {{DATE(`);
+    expect(Object.keys(item.chatInfoByWorkspaceType || {})).toEqual([
+      WorkspaceType.Slack,
+      WorkspaceType.MicrosoftTeams,
+    ]);
+
+    // The feed, and the line for any other workspace, keep OneUptime's names.
+    expect(item.feedInfoInMarkdown).not.toContain("@slack-");
+    expect(item.chatInfoInMarkdown).not.toContain("@slack-");
+  });
+});
+
+/*
+ * A COVER WHO HAS NOT JOINED THE PROJECT YET (#10670). "Who covers?" offers
+ * someone invited who has not accepted, and the server takes them, as an
+ * escalation rule and a rotation do (#10412). Nothing pages them until they
+ * join, so until then nobody is paged in place of the person away - and the
+ * override's feed entry and every channel's line say so, as a coverage
+ * gap's does (#10586). Booked here through the Dashboard's own form, into
+ * the real create.
+ */
+describe("Booking time away with someone who hasn't joined the project yet to cover", () => {
+  type FeedCall = {
+    feedInfoInMarkdown: string;
+    chatInfoInMarkdown?: string;
+    chatInfoByWorkspaceType?: Partial<Record<WorkspaceType, string>>;
+  };
+
+  const onlyEntry: () => FeedCall = (): FeedCall => {
+    const calls: Array<Array<FeedCall>> = (
+      OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem as unknown as {
+        mock: { calls: Array<Array<FeedCall>> };
+      }
+    ).mock.calls;
+
+    expect(calls).toHaveLength(1);
+    return calls[0]![0]!;
+  };
+
+  const riaIsInvited: (invitation: WithheldProfile) => void = (
+    invitation: WithheldProfile,
+  ): void => {
+    jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockImplementation(
+        async (data: {
+          userIds: Array<string>;
+        }): Promise<Map<string, WithheldProfile>> => {
+          return new Map<string, WithheldProfile>(
+            data.userIds
+              .filter((userId: string): boolean => {
+                return userId.toLowerCase() === RIA;
+              })
+              .map((userId: string): [string, WithheldProfile] => {
+                return [userId.toLowerCase(), invitation];
+              }),
+          );
+        },
+      );
+  };
+
+  test("is booked, and its lines say nobody is paged in place of the person away until they join", async () => {
+    riaIsInvited({ inviteeName: "Ria from Payments" });
+
+    const created: OnCallDutyPolicyUserOverride = await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    expect(created.routeAlertsToUserId?.toString().toLowerCase()).toBe(RIA);
+
+    const entry: FeedCall = onlyEntry();
+
+    expect(entry.chatInfoInMarkdown).toContain(
+      `🔁 Added an override on [Payments](https://oneuptime.example/policy): Ria from Payments covers for user-${ALEX} from `,
+    );
+    expect(entry.chatInfoInMarkdown).toContain(
+      `, but Ria from Payments hasn't joined the project yet, so nobody is paged in place of user-${ALEX} until they do.`,
+    );
+    expect(entry.feedInfoInMarkdown).toContain(
+      "All alerts will be routed to **Ria from Payments**",
+    );
+    expect(entry.feedInfoInMarkdown).toContain(
+      `**Ria from Payments** hasn't joined the project yet, so nobody is paged in place of **user-${ALEX}** until they do.`,
+    );
+  });
+
+  test("with an address typed as their name: named as someone who hasn't joined, and never by an address", async () => {
+    riaIsInvited({
+      inviteeName: "ria@invited.example",
+      inviteeEmail: "ria@invited.example",
+    });
+
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const entry: FeedCall = onlyEntry();
+
+    expect(entry.chatInfoInMarkdown).toContain(
+      `: someone who hasn't joined the project yet covers for user-${ALEX} from `,
+    );
+    expect(entry.chatInfoInMarkdown).toMatch(
+      new RegExp(
+        `, so nobody is paged in place of user-${ALEX} until they join\\.$`,
+      ),
+    );
+    expect(entry.feedInfoInMarkdown).toContain(
+      `Nobody is paged in place of **user-${ALEX}** until they join the project.`,
+    );
+
+    for (const text of [entry.chatInfoInMarkdown, entry.feedInfoInMarkdown]) {
+      expect(text).not.toContain("ria@invited.example");
+      expect(text).not.toContain(`user-${RIA}`);
+    }
+  });
+
+  test("each workspace's line says it too", async () => {
+    riaIsInvited({ inviteeName: "Ria from Payments" });
+
+    jest
+      .spyOn(WorkspaceProjectAuthTokenService, "getProjectAuths")
+      .mockResolvedValue(
+        [WorkspaceType.Slack, WorkspaceType.Mattermost].map(
+          (workspaceType: WorkspaceType): WorkspaceProjectAuthToken => {
+            const auth: WorkspaceProjectAuthToken =
+              new WorkspaceProjectAuthToken();
+            auth.workspaceType = workspaceType;
+            auth.authToken = "token";
+            return auth;
+          },
+        ),
+      );
+    jest
+      .spyOn(WorkspaceUtil, "getUserStringForWorkspace")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<string> => {
+        return `@chat-${data.userId.toString()} `;
+      }) as never);
+
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const lines: Partial<Record<WorkspaceType, string>> =
+      onlyEntry().chatInfoByWorkspaceType || {};
+
+    for (const workspaceType of [
+      WorkspaceType.Slack,
+      WorkspaceType.Mattermost,
+    ]) {
+      expect(lines[workspaceType]).toContain(
+        `Ria from Payments covers for @chat-${ALEX} from `,
+      );
+      expect(lines[workspaceType]).toContain(
+        `, but Ria from Payments hasn't joined the project yet, so nobody is paged in place of @chat-${ALEX} until they do.`,
+      );
+    }
+  });
+
+  test("a cover who has joined is said as before: no word of it", async () => {
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const entry: FeedCall = onlyEntry();
+
+    expect(entry.chatInfoInMarkdown).toMatch(
+      new RegExp(
+        `: user-${RIA} covers for user-${ALEX} from .* to .*[0-9:]+Z\\)\\}\\}\\.$`,
+      ),
+    );
+    expect(entry.chatInfoInMarkdown).not.toContain("hasn't joined");
+    expect(entry.feedInfoInMarkdown).not.toContain("hasn't joined");
+    expect(entry.feedInfoInMarkdown).not.toContain("Nobody is paged in place");
+  });
+
+  test("the person away who hasn't joined is no matter: skipping someone nothing pages changes nothing", async () => {
+    jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockImplementation(
+        async (data: {
+          userIds: Array<string>;
+        }): Promise<Map<string, WithheldProfile>> => {
+          return new Map<string, WithheldProfile>(
+            data.userIds
+              .filter((userId: string): boolean => {
+                return userId.toLowerCase() === ALEX;
+              })
+              .map((userId: string): [string, WithheldProfile] => {
+                return [userId.toLowerCase(), { inviteeName: "Alex" }];
+              }),
+          );
+        },
+      );
+
+    await bookTimeAway({
+      signedInAs: ALEX,
+      whoCovers: RIA,
+      ends: BACK_ON_FRIDAY,
+      policy: POLICY,
+    });
+
+    const entry: FeedCall = onlyEntry();
+
+    expect(entry.chatInfoInMarkdown).toContain(
+      `: user-${RIA} covers for Alex from `,
+    );
+    expect(entry.chatInfoInMarkdown).not.toContain("hasn't joined");
+  });
 });
 
 describe("A schedule pages the next person in the rotation while somebody is skipped", () => {
@@ -598,9 +959,19 @@ describe("A schedule pages the next person in the rotation while somebody is ski
     );
   });
 
-  test("a cover named for the same time wins over the skip", async () => {
+  test("a cover named for the same time, saved before overlaps were refused, wins over the skip", async () => {
     await bookTimeAway({ signedInAs: ALEX, ends: BACK_ON_FRIDAY });
-    await bookTimeAway({
+
+    // Added now, it is refused: Alex's global overrides may not overlap.
+    await expect(
+      bookTimeAway({
+        signedInAs: ALEX,
+        whoCovers: RIA,
+        ends: at("2026-03-03T18:00:00Z"),
+      }),
+    ).rejects.toThrow("Change the times, or edit that override.");
+
+    savedBeforeOverlapsWereRefused({
       signedInAs: ALEX,
       whoCovers: RIA,
       ends: at("2026-03-03T18:00:00Z"),
@@ -777,9 +1148,9 @@ describe("An escalation rule that names somebody away does not page them", () =>
     ).toBeNull();
   });
 
-  test("getAwayOverride: a named cover in the same scope wins over a skip", async () => {
+  test("getAwayOverride: a named cover in the same scope, saved before overlaps were refused, wins over a skip", async () => {
     await bookTimeAway({ signedInAs: ALEX, ends: BACK_ON_FRIDAY });
-    await bookTimeAway({
+    savedBeforeOverlapsWereRefused({
       signedInAs: ALEX,
       whoCovers: RIA,
       ends: at("2026-03-03T18:00:00Z"),

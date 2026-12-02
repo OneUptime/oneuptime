@@ -24,8 +24,10 @@ Börja med frågan som rutan ska besvara:
 | Vad händer just nu? | **Loggström**, **Spårlista**, **Incidentlista** eller **Larmlista** |
 | Är alla våra webbplatser uppe? | **Övervakningslista** |
 | Håller vi den tillförlitlighet vi har lovat? | **SLO** eller **SLO-lista** |
+| Tar sig folk igenom ett flöde, och kommer de tillbaka? | **Tratt** eller **Kvarhållning av användare** |
 | I vilket tillstånd är våra kluster och värdar? | En widget i gruppen Infrastruktur |
 | Var i världen finns vårt nätverk, och vad är nere? | **Nätverkskarta** |
+| Vad kostar våra moln, och vilket team spenderar pengarna? | **Molnkostnad** |
 | En rubrik, en anteckning, tiden på ett annat kontor? | **Text** eller **Klocka** |
 | Data som finns utanför OneUptime? | En widget i gruppen Externa datakällor |
 | Något som ingen widget täcker? | **HTML**, när du är säker på att ingen annan widget gör det |
@@ -48,29 +50,33 @@ De här fyra widgetarna läser en mätvärdesfråga, byggd som mätvärdesutfors
 
 ### Diagram
 
-En tidsserie med en eller flera mätvärdesfrågor över instrumentpanelens tidsintervall. **Chart Type** ritar den som ett linje-, stapel-, yt-, staplat yt- eller cirkeldiagram. **Additional Queries** lägger fler mätvärden på samma axlar, och **Formulas** kombinerar dem med `+`, `-`, `*`, `/`, `%`, `^` och parenteser, som i `(1 - a) * 100`. Varje frågas visningsinställningar lägger till en förklaring och en enhet, en färg, varnings- och kritiska linjer och en takt per sekund för räknare som bara växer.
+En tidsserie med en eller flera mätvärdesfrågor över instrumentpanelens tidsintervall. **Diagramtyp** ritar den som ett linje-, stapel-, yt-, staplat yt- eller cirkeldiagram. **Lägg till fråga** lägger till ytterligare en mätvärdesfråga, och **Lägg till formel** en formel som kombinerar dem med `+`, `-`, `*`, `/`, `%`, `^` och parenteser, som i `(1 - a) * 100`. Varje frågas **Visningsinställningar** lägger till en förklaring och en enhet, en färg, varnings- och kritiska linjer och en takt per sekund för räknare som bara växer.
+
+Varje fråga ritar ett eget diagram, under varandra i widgeten. För att i stället rita en fråga i diagrammet för frågan före den, som fler linjer på samma axlar, slår du på **Lägg över föregående fråga** i dess **Visningsinställningar**: till exempel `mem_used` och `mem_total` i ett diagram. Alla frågor efter den första har brytaren, och varje fråga som har den påslagen hamnar i samma diagram, så att tre eller fler frågor kan dela ett. Slå av den för att ge frågan ett eget diagram igen.
+
+Ett överlagrat diagram tar sin titel, sin diagramtyp och sin vänstra värdeaxel från sin första fråga, så en fråga i det läses i den frågans enhet där det går. En fråga i en annan enhet av samma slag ritas i diagrammets enhet, som megabyte i ett diagram i gigabyte, eller sekunder i ett diagram i millisekunder. En fråga i en enhet av ett annat slag, som byte i ett diagram i procent, ritas mot en andra värdeaxel till höger i diagrammet, i sin egen enhet, och brytaren säger det. Förklaringen under diagrammet anger varje axels enhet och vilken axel varje serie ritas mot. Bara ett tredje slags enhet passar inte på någon av axlarna: den ritas på en egen skala, utan axel, och både diagrammet och brytaren säger det. Läs av dess värden i förklaringen och verktygstipset, eller ge en sådan fråga ett eget diagram för att läsa av den mot en axel.
 
 Använd den när linjens form berättar historien: svarstid, fel, genomströmning eller ködjup.
 
 ### Värde
 
-Ett stort tal med en sparkline: frågans värde över hela tidsintervallet, summerat för en summa eller ett antal, det högsta för ett maximum, det lägsta för ett minimum och annars medelvärdet. En pil jämför intervallets andra halva med den första, varje halva beräknad på samma sätt, färgad efter **Trend Direction**: om ett högre värde är bättre eller sämre, eller avläst från mätvärdets namn. Peka på pilen för att se båda halvornas värden, och på sparklinen för att läsa av en punkts värde och tid. **Warning Threshold** gör bakgrunden gul och **Critical Threshold** röd när värdet når dem.
+Ett stort tal med en sparkline: frågans värde över hela tidsintervallet, summerat för en summa eller ett antal, det högsta för ett maximum, det lägsta för ett minimum och annars medelvärdet. En pil jämför intervallets andra halva med den första, varje halva beräknad på samma sätt, färgad efter **Trendriktning**: om ett högre värde är bättre eller sämre, eller avläst från mätvärdets namn. Peka på pilen för att se båda halvornas värden, och på sparklinen för att läsa av en punkts värde och tid. **Varningströskel** gör bakgrunden gul och **Kritiskt tröskelvärde** röd när värdet når dem.
 
 Använd den när ett tal besvarar frågan: felfrekvensen, P95-svarstiden eller antalet förfrågningar som hanterats i dag.
 
 ### Mätare
 
-En visare mellan ett minimum och ett maximum, 0 och 100 om du inte anger dem, med en gul zon från **Warning Threshold** och en röd zon från **Critical Threshold**.
+En visare mellan ett minimum och ett maximum, 0 och 100 om du inte anger dem, med en gul zon från **Varningströskel** och en röd zon från **Kritiskt tröskelvärde**.
 
 Använd den när värdet lever i ett känt intervall: CPU- eller diskanvändning i procent, eller en kös kapacitet.
 
 ### Tabell
 
-Mätvärden som rader. **Group By Attributes** ger en rad per värde, till exempel en per `host.name`; utan den är varje rad ett tidsfack. **Metrics & Columns** anger kolumnerna: mätvärden, och formler över dem, som tillgänglighet i procent. När du grupperar gör **Reduce across time** om varje rads serie till ett enda värde: det senaste värdet, medelvärdet, summan, minimum eller maximum.
+Mätvärden som rader. **Gruppera efter attribut** ger en rad per värde, till exempel en per `host.name`; utan den är varje rad ett tidsfack. **Mätvärden och kolumner** anger kolumnerna: mätvärden, och formler över dem, som tillgänglighet i procent. När du grupperar gör **Slå ihop över tid** om varje rads serie till ett enda värde: det senaste värdet, medelvärdet, summan, minimum eller maximum.
 
 Slå på **Färga efter tröskelvärden** i en kolumn för att färga dess värden: Ett värde som når **Varningströskel** blir bärnstensfärgat med en triangel, och ett som når **Kritiskt tröskelvärde** blir rött och fetstilt med en cirkel. En procentkolumn börjar på 80 och 90. För en kolumn där låga värden är problemet, som ledigt diskutrymme, väljer du **Lägre är sämre** under **Riktning**.
 
-Tröskelvärden läser talet som tabellen visar, så ett användningsmått som skickas som en andel av 1, som `system.cpu.utilization`, visas och jämförs som procent. Under **Tröskelfärger** fyller **Färgad bakgrund** hela cellen i stället för att färga talet.
+Tröskelvärden läser talet som tabellen visar, så ett användningsmätvärde som skickas som en andel av 1, som `system.cpu.utilization`, visas och jämförs som procent. Under **Tröskelfärger** fyller **Färgad bakgrund** hela cellen i stället för att färga talet.
 
 Använd den för en uppdelning i stället för en trend: de mest bullriga värdarna, felen per tjänst, förfrågningarna per slutpunkt.
 
@@ -119,11 +125,11 @@ Widgeten laddas om varje gång instrumentpanelen uppdateras, så en widget som h
 
 #### Behörigheter
 
-**Run JavaScript** (på som standard) kör ditt skript. Stäng av den för att bara rendera markering och stilar: skriptet utelämnas då helt från widgeten i stället för att bara blockeras.
+**Kör JavaScript** (på som standard) kör ditt skript. Stäng av den för att bara rendera markering och stilar: skriptet utelämnas då helt från widgeten i stället för att bara blockeras.
 
-**Open links in a new tab** (på som standard) låter länkar och `window.open` öppna en webbläsarflik. Länkar öppnas alltid i en ny flik; widgeten kan aldrig få själva instrumentpanelen att navigera.
+**Öppna länkar i en ny flik** (på som standard) låter länkar och `window.open` öppna en webbläsarflik. Länkar öppnas alltid i en ny flik; widgeten kan aldrig få själva instrumentpanelen att navigera.
 
-**Allow forms to submit** (av som standard) låter ett `<form>` inuti widgeten skickas.
+**Tillåt att formulär skickas** (av som standard) låter ett `<form>` inuti widgeten skickas.
 
 Den som kan redigera instrumentpanelen bestämmer vad den här widgeten kör, och alla som visar instrumentpanelen kör det: på en offentlig instrumentpanel gäller det även anonyma besökare. Behandla redigeringsåtkomst till en instrumentpanel med en HTML-widget som du skulle behandla åtkomst till all annan kod du levererar.
 
@@ -141,13 +147,13 @@ Den som kan redigera instrumentpanelen bestämmer vad den här widgeten kör, oc
 
 Spårwidgetarna räknar bara rotspann, som spårutforskaren gör, om du inte tar med underordnade spann i deras inställningar. Ett vanligt mönster är ett svarstidsdiagram överst med en lista över långsamma spår under.
 
-## Incidenter, larm och övervakare
+## Incidenter, larm och monitorer
 
 | Widget | Vad den visar | Filter |
 | --- | --- | --- |
-| **Incidentlista** | Incidenter med deras tillstånd och allvarlighetsgrad. | Olösta, bekräftade eller lösta; allvarlighetsgrad, tillstånd, övervakare och etiketter. |
-| **Larmlista** | Larm med deras tillstånd och allvarlighetsgrad. | Olösta, bekräftade eller lösta; allvarlighetsgrad, tillstånd, övervakare och etiketter. |
-| **Övervakningslista** | Övervakare med deras aktuella status. | I drift eller inte, status, övervakartyp och etiketter, eller en **Etikettvariabel** som tittarna väljer i verktygsfältet. |
+| **Incidentlista** | Incidenter med deras tillstånd och allvarlighetsgrad. | Olösta, bekräftade eller lösta; allvarlighetsgrad, tillstånd, monitorer och etiketter. |
+| **Larmlista** | Larm med deras tillstånd och allvarlighetsgrad. | Olösta, bekräftade eller lösta; allvarlighetsgrad, tillstånd, monitorer och etiketter. |
+| **Övervakningslista** | Monitorer med deras aktuella status. | I drift eller inte, status, monitortyp och etiketter, eller en **Etikettvariabel** som tittarna väljer i verktygsfältet. |
 
 Som de flesta listwidgetar kan de här tre rita en bikaka av celler färgade efter status i stället för en tabell: välj det under **Visningsläge**. De visar aktuellt tillstånd, oavsett instrumentpanelens tidsintervall.
 
@@ -159,16 +165,25 @@ Ett servicenivåmål (SLO), ritat antingen som ett enda tal eller som en linje �
 
 **Inställningar**: vilket SLO, eller det SLO som valts i en instrumentpanelsvariabel; vilket av dess tre tal (SLI, Error Budget Remaining eller Burn Rate); visning som Tile eller Diagram; och en valfri titel.
 
-- **Tile** visar det aktuella talet, plus en andra rad där det finns en: målet under SLI:n, återstående minuter under felbudgeten. En statusbricka färgar det hela.
+- **Ruta** visar det aktuella talet, plus en andra rad där det finns en: målet under SLI:n, återstående minuter under felbudgeten. En statusbricka färgar det hela.
 - **Diagram** ritar samma tal över instrumentpanelens tidsintervall, med målet markerat som en streckad linje på SLI-serien. Historiken skrivs med några minuters mellanrum av utvärderingsworkern, så ett helt nytt SLO visas som ett tomt diagram tills det har utvärderats första gången.
 
 Använd den när instrumentpanelen svarar på "håller vi det vi lovat?" snarare än "vad händer just nu?".
 
-SLO-widgeten fungerar på [offentliga instrumentpaneler](/docs/dashboards/sharing). Det som publiceras är SLO:ets nyckeltal (namn, mål, aktuell SLI, återstående felbudget, burn rate och status), oavsett vilket av dem widgeten ritar. Definitionen förblir privat: övervakarna det bevakar, dess etiketter, beskrivning, fråga och utvärderingsschema skickas aldrig till en offentlig tittare. En Tile-widget publicerar bara de aktuella talen; en Diagram-widget publicerar även historiken för den enda serie den ritar, och inget annat.
+SLO-widgeten fungerar på [offentliga instrumentpaneler](/docs/dashboards/sharing). Det som publiceras är SLO:ets nyckeltal (namn, mål, aktuell SLI, återstående felbudget, burn rate och status), oavsett vilket av dem widgeten ritar. Definitionen förblir privat: monitorerna det bevakar, dess etiketter, beskrivning, fråga och utvärderingsschema skickas aldrig till en offentlig tittare. En Tile-widget publicerar bara de aktuella talen; en Diagram-widget publicerar även historiken för den enda serie den ritar, och inget annat.
 
 ### SLO List
 
 Varje SLO med dess status, SLI, felbudget och burn rate, med minst återstående budget först. Filtrera den efter status eller etiketter, eller med en **Etikettvariabel** som tittarna väljer i verktygsfältet. [SLO-metriker och -instrumentpaneler](/docs/slo/metrics) visar båda SLO-widgetarna i arbete.
+
+## Produktanalys
+
+| Widget | Vad den visar |
+| --- | --- |
+| **Tratt** | En tratt sparad på sidan **Trattar** i en RUM-applikation: av de personer som utförde dess första steg under instrumentpanelens tidsintervall, hur många som gick vidare till varje nästa steg. |
+| **Kvarhållning av användare** | En kvarhållningstabell sparad på dess sida **Kvarhållning av användare**: personer grupperade efter när de först utförde dess starthändelse, och andelen av varje grupp som kom tillbaka under varje period efter, med **Alla kohorter** ovanför. |
+
+Spara tratten eller kvarhållningstabellen på dess sida först (se [Sparade trattar och kvarhållningstabeller](/docs/rum/product-analytics#sparade-trattar-och-kvarhållningstabeller)), och välj den sedan i widgetens inställningar. Widgeten tar dess namn som rubrik om du inte ger den en, och läser den igen vid varje uppdatering, så en ändring som sparas på sidan syns på instrumentpanelen. **Öppna i Trattar** eller **Öppna i Kvarhållning av användare** öppnar den på dess sida, i instrumentpanelens tidsintervall. Att se den kräver detsamma som att se sidan. En offentlig instrumentpanel visar bara dess rubrik: dess siffror räknar din applikations slutanvändare. Är widgeten för smal för alla tabellens perioder visar den de första som får plats och anger under tabellen hur många fler det finns; även den raden öppnar tabellen på dess sida.
 
 ## Infrastruktur
 
@@ -176,17 +191,19 @@ Var och en av de här widgetarna listar resurserna som en agent eller en collect
 
 | Grupp | Widgetar | Fylls i av |
 | --- | --- | --- |
-| **Värdar** | **Värdar**, med deras anslutningsstatus, OS, CPU och minne | Valfri OpenTelemetry-collector som skickar `host.name` |
+| **Värdar** | **Värdar**, med deras anslutningsstatus, OS, CPU och minne | Insamlaren på varje värd: se [Vad som räknas som en värd](/docs/telemetry/hosts#vad-som-räknas-som-en-värd) |
 | **Kubernetes** | **Poddar**, **Noder**, **Namnrymder**, **Distributioner**, **StatefulSets**, **DaemonSets**, **Jobb**, **CronJobs** | [Kubernetes-agent](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Värdar**, **Behållare**, **Avbildningar**, **Nätverk**, **Volymer** | Docker-agenten |
 | **Docker Swarm** | **Noder**, **Tjänster** | Docker Swarm-agenten |
 | **Podman** | **Värdar**, **Behållare**, **Avbildningar**, **Nätverk**, **Volymer** | Podman-agenten |
 | **Proxmox** | **Noder**, **Gäster** | Proxmox-agenten |
 | **VMware** | **Värdar**, **Virtuella maskiner** | VMware-agenten, eller ett vCenter som du ansluter |
+| **XCP-ng** | **Värdar**, **VM:ar** | XCP-ng-agenten |
 | **Ceph** | **OSD:er**, som en vägg färgad efter tillstånd, och **Pools** | Ceph-agenten |
-| **Lagringsarrayer** | **Volymer**, och **Hårdvara** som en vägg färgad efter status | Storage Array-agenten |
+| **Lagringsarrayer** | **Volymer**, och **Hårdvara** som en vägg färgad efter status | Lagringsarray-agenten |
+| **Molnkostnader** | **Molnkostnad**, en summa, en uppdelning eller en trend för utgifterna | Kostnaderna som dina [molnkonton](/docs/telemetry/cloud-accounts) rapporterar |
 
-Använd dem för en sida som blandar tillståndet i din infrastruktur med telemetrin från arbetslasterna som körs på den.
+Använd dem för en sida som blandar tillståndet i din infrastruktur med telemetrin från arbetslasterna som körs på den. Widgeten Molnkostnad är ingen lista: se [Molnkostnader](#molnkostnader).
 
 ### Network Map
 
@@ -199,6 +216,19 @@ Ovanför kartan står hur många platser som är nere, eftersom en röd prick p�
 **Inställningar**: titel, kart- eller listvy, högsta antal ritade platser, om platsnamn ska skrivas ut, och filter efter platstyp och efter status. Platsnamn försvinner automatiskt när kartan blir för full för att de ska gå att läsa; verktygstipset namnger fortfarande varje markör.
 
 En plats visas bara om den har koordinater. Lägg till latitud och longitud på platsen (eller importera dem från en CSV) för att fästa den.
+
+## Molnkostnader
+
+### Molnkostnad
+
+Vad dina moln kostar, bredvid tjänsterna som spenderar pengarna, för instrumentpanelens tidsintervall. Den läser samma siffror som **Moln → Utgifter → Kostnader** och en kostnadsgrupps sida, för samma dagar.
+
+- **Täcker**: alla konton, ett **Konto**, en **Kostnadsgrupp** eller en **Kostnadsvy**. Välj kontot, gruppen eller vyn i inställningen under.
+- **Visa**: en summa mot perioden innan, en uppdelning av de största delarna eller en trend för varje dags utgifter.
+- **Dela upp efter**: tjänster, regioner, konton eller resurser. Uppdelningen av en kostnadsvy listar dess grupper och det som ingen grupp tar.
+- **Kostnadsbas**: fakturerad, amorterad eller netto. Tom är det projektets, som Kostnader öppnas med.
+
+Siffrorna är i den valuta som de flesta av dina konton faktureras i. Att se den kräver detsamma som att se Kostnader: var och en ser det de får läsa. En offentlig instrumentpanel visar bara rubriken. Se [Molnkostnader och besparingar](/docs/telemetry/cloud-costs#rapporter-och-exporter) för rapporter och exporter av samma siffror.
 
 ## Externa datakällor
 
@@ -215,7 +245,7 @@ Klicka på rubriken för en kolumn för att sortera en lista eller en tabell eft
 | Ett tal | Högsta först | Lägsta först |
 | Text | A till Ö | Ö till A |
 
-Sämst följer projektets egen ordning: en monitorstatus efter dess prioritet, allvarlighetsgrad och tillstånd för en incident eller en avisering efter den ordning du har dem i, och en resurs som är nere, inte redo eller avstängd före en frisk. En pods fas sorteras Failed, sedan Unknown, sedan Pending, sedan Running och Succeeded. En SLO:s SLI och felbudget, och en Proxmox-gästs VMID, sorteras med de lägsta först.
+Sämst följer projektets egen ordning: en monitorstatus efter dess prioritet, allvarlighetsgrad och tillstånd för en incident eller ett larm efter den ordning du har dem i, och en resurs som är nere, inte redo eller avstängd före en frisk. En pods fas sorteras Failed, sedan Unknown, sedan Pending, sedan Running och Succeeded. En SLO:s SLI och felbudget, och en Proxmox-gästs VMID, sorteras med de lägsta först.
 
 Hela listan sorteras, inte bara raderna på skärmen: en lista som visar 25 rader, sorterad med de sämsta först, visar de 25 sämsta av alla. Rader som är lika behåller widgetens egen ordning. En kolumn som en lista inte kan sorteras efter i sin helhet, som meddelandet i en säkerhetshändelse, sorterar inte.
 
@@ -235,8 +265,8 @@ Via API:et och Terraform är ordningen widgetens `arguments.sort`: en kolumn och
 
 En [offentlig instrumentpanel](/docs/dashboards/sharing) ritar de flesta widgetar för sina besökare, och var och en visar bara det den har ställts in att visa. Några få kan inte visas utan en inloggad session:
 
-- **Loggdiagram**, **Spårdiagram**, **Spårtabell**, **Säkerhetshändelser** och **Flöde av säkerhetshändelser** säger på sin plats att de inte är tillgängliga på offentliga instrumentpaneler.
-- Widgetarna i Externa datakällor utelämnas helt från en offentlig instrumentpanel, eftersom deras inställningar är själva frågan.
+- **Loggdiagram**, **Spårdiagram**, **Spårtabell**, **Säkerhetshändelser**, **Flöde av säkerhetshändelser**, **Tratt**, **Kvarhållning av användare** och **Molnkostnad** säger på sin plats att de inte är tillgängliga på offentliga instrumentpaneler.
+- Widgetarna i Externa datakällor visar sina data när de läser **Det här projektets mätvärden (PromQL)**, aldrig sina frågor. En widget med en extern datakälla utelämnas helt från en offentlig instrumentpanel.
 
 ## När en widget inte kan visas
 

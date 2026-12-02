@@ -18,6 +18,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * One episode per incident, or per alert (EpisodeSingleMembership), as the
@@ -51,24 +52,7 @@ const DASHBOARD_SRC: string = path.join(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 const PLACEHOLDER: RegExp = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
@@ -295,7 +279,7 @@ const SETTINGS_PAGES: Array<SettingsPage> = [
     copy: "INCIDENT_EPISODE_SETTINGS_COPY",
     routes: ["Routes", "IncidentsRoutes.tsx"],
     routeKey: "INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP",
-    component: "IncidentSettingsEpisodeMembership",
+    component: "IncidentFieldsAndWorkflowSettings",
     sideMenu: ["Pages", "Incidents", "SideMenu.tsx"],
     before: "INCIDENTS_SETTINGS_NUMBERING",
     after: "INCIDENTS_SETTINGS_LINKED_ALERTS",
@@ -308,7 +292,7 @@ const SETTINGS_PAGES: Array<SettingsPage> = [
     copy: "ALERT_EPISODE_SETTINGS_COPY",
     routes: ["Routes", "AlertRoutes.tsx"],
     routeKey: "ALERTS_SETTINGS_EPISODE_MEMBERSHIP",
-    component: "AlertSettingsEpisodeMembership",
+    component: "AlertTemplatesAndFieldsSettings",
     sideMenu: ["Pages", "Alerts", "SideMenu.tsx"],
     before: "ALERTS_SETTINGS_NUMBERING",
     after: "ALERTS_SETTINGS_MEASUREMENTS",
@@ -336,7 +320,7 @@ describe.each(SETTINGS_PAGES)(
         `path={${page.name === "Incidents" ? "IncidentsRoutePath" : "AlertsRoutePath"}[PageMap.${page.routeKey}] || ""}`,
       );
       expect(routes).toContain(
-        `<${page.component} {...props} pageRoute={RouteMap[PageMap.${page.routeKey}] as Route} />`,
+        `<${page.component} {...props} pageRoute={RouteMap[PageMap.${page.routeKey}] as Route} initialTabName="Episode Membership" />`,
       );
     });
 
@@ -349,9 +333,6 @@ describe.each(SETTINGS_PAGES)(
       expect(episodes).toBeGreaterThan(settings);
       expect(episodes).toBeGreaterThan(menu.indexOf(`PageMap.${page.after}`));
       expect(episodes).toBeLessThan(menu.indexOf(`PageMap.${page.before}`));
-      expect(menu).toContain(
-        `title: "Episode Membership", to: RouteUtil.populateRouteParams( RouteMap[PageMap.${page.routeKey}] as Route, ), }, icon: ${page.episodeIcon},`,
-      );
       // The icon the same menu draws its episodes with.
       expect(menu).toContain(
         `RouteMap[PageMap.${page.episodesPage}] as Route, ), }, icon: ${page.episodeIcon},`,

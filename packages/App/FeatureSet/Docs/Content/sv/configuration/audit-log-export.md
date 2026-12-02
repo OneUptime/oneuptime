@@ -1,6 +1,6 @@
 # Export av granskningslogg
 
-Skicka granskningsloggen, allt eftersom den registreras, till lagring eller en tjänst du väljer: Amazon S3 eller S3-kompatibel lagring, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Behåll posterna där så länge dina efterlevnadsgranskningar kräver, och sök i dem i ditt SIEM. Ett projekts ägare och administratörer exporterar dess granskningslogg från projektinställningarna, och master admins exporterar alla projekts från Admin Dashboard. Den ingår i Enterprise-planen i OneUptime Cloud och i Enterprise Edition när du kör självhostat.
+Skicka granskningsloggen, allt eftersom den registreras, till lagring eller en tjänst du väljer: Amazon S3 eller S3-kompatibel lagring, Google Cloud Storage, Azure Blob Storage, en webhook eller syslog. Behåll posterna där så länge dina efterlevnadsgranskningar kräver, och sök i dem i ditt SIEM. Projektägare och Projektadministratörer exporterar ett projekts granskningslogg från projektinställningarna, och master admins exporterar alla projekts från Admin Dashboard. Den ingår i Enterprise-planen i OneUptime Cloud och i Enterprise Edition när du kör självhostat.
 
 :::cards
 - [Konfigurera en export](#konfigurera-en-export): Välj ett mål, testa det, spara det.
@@ -34,7 +34,7 @@ flowchart TB
 :::steps
 ### Öppna exportsidan
 
-För ett projekt går du till **Projektinställningar → Granskningsloggar → Export**. För hela instansen går du till **Inställningar → Export av granskningslogg** i Admin Dashboard.
+För ett projekt går du till **Projektinställningar → Säkerhet → Granskningsloggar** och öppna fliken **Export**. För hela instansen går du till **Inställningar → Export av granskningslogg** i Admin Dashboard.
 
 ### Välj ett mål
 
@@ -118,13 +118,17 @@ OneUptime skickar varje batch med POST till **URL**, som en JSON-array (`applica
 
 ### Syslog
 
-Varje post är ett RFC 5424-meddelande till **Värd** och **Port**, över TLS på port `6514` om inte **Protokoll** anger TCP, med facility 13 (log audit) och severity 6 (informational):
+Varje post är ett RFC 5424-meddelande till **Värd** och **Port**, över TLS på port `6514` om inte **Protokoll** anger TCP eller UDP, med facility 13 (log audit) och severity 6 (informational):
 
 ```text
-<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":1,"id":"..."}
+<110>1 2026-10-24T09:15:03.000Z oneuptime.example.com oneuptime - audit-log - {"schemaVersion":3,"id":"..."}
 ```
 
-Meddelanden avgränsas med oktetträkning (RFC 5425), om inte **Meddelandeavgränsning** anger ett meddelande per rad. En mottagare vars certifikat en privat CA har signerat behöver den CA:ns certifikat i **CA-certifikat**. Båda väntar under **Fler fält**.
+Över TLS och TCP avgränsas meddelanden med oktetträkning (RFC 5425), om inte **Meddelandeavgränsning** anger ett meddelande per rad. En mottagare vars certifikat en privat CA har signerat behöver den CA:ns certifikat i **CA-certifikat**. Båda väntar under **Fler fält**.
+
+Över UDP börjar **Port** på `514`, och varje meddelande är ett eget datagram (RFC 5426), så inget avgränsas. UDP skickar granskningsloggen som klartext, och inget bekräftar att ett meddelande kom fram: när mottagarens värd svarar att porten är stängd misslyckas batchen och försöks igen, men ett meddelande som försvinner på vägen skickas inte igen. Kontrollera efter ett test över UDP att testposten kom fram. När varje post måste komma fram, välj TLS eller TCP.
+
+Över UDP är ett meddelande högst **Maximal meddelandestorlek** byte: `8192` om du inte ändrar det under **Fler fält**, från `1024` till `65507`. En längre post förkortas så att den får plats och förblir ett JSON-objekt: först kortas dess värden, så som granskningsloggen kortar dem, till exempel `[… 1,234 more characters]` eller `[12.3 KB of JSON]`, sedan räknas de ändringar som fortfarande inte får plats i en enda, till exempel `[… 12 more changes]`.
 
 ## Vad som skickas
 
@@ -132,22 +136,36 @@ Varje post är ett JSON-objekt, med nycklarna alltid i den här ordningen:
 
 | Nyckel | Vad den innehåller |
 | --- | --- |
-| `schemaVersion` | `1`. En ändring av schemat kommer med en ny version. |
+| `schemaVersion` | `3` för en ny export, `1` för en som sparades före version 2. En version lägger bara till nycklar. |
 | `id` | Postens ID. Samma post, skickad två gånger, har samma ID. |
 | `createdAt` | När ändringen registrerades, i UTC. |
 | `projectId` | Projektet där ändringen gjordes. |
-| `action` | `Create`, `Update`, `Delete` eller `Download`. |
+| `action` | `Create`, `Update`, `Delete` eller `Download`, eller för en inloggning eller en session `SignIn`, `SignInFailed`, `SignOut`, `SessionTimeout` eller `SessionRevoked`. |
 | `resourceType`, `resourceId`, `resourceName` | Vad som ändrades. |
 | `rootResourceType`, `rootResourceId` | Resursen den hör till, till exempel ett SLO för dess regel. |
 | `userId`, `userName`, `userEmail`, `userType` | Vem som gjorde ändringen. |
 | `apiKeyId`, `apiKeyName` | API-nyckeln den gjordes med, om någon. |
 | `mcpOAuthGrantId`, `mcpClientName` | MCP-klienten den gjordes genom, om någon. |
 | `workflowId`, `workflowName` | Arbetsflödet som gjorde den, om något. |
-| `changes` | Varje ändrat fält: `field`, med `oldValue` och `newValue`. |
+| `workflowRunAs`, `workflowRunAsCustomRoleName` | I version 3, vad arbetsflödets steg kördes som: `Default`, `ProjectOwner` eller `CustomRole`, och rollens namn då. |
+| `workflowRunAsGiverUserId`, `workflowRunAsGiverApiKeyId`, `workflowRunAsGiverName` | I version 3, vems behörigheter det kördes med: id för personen eller projektets API-nyckel, och deras namn då. Var och en av dessa fem nycklar är `null` när inget arbetsflöde gjorde ändringen. |
+| `changes` | Varje ändrat fält: `field`, med `oldValue` och `newValue`, och i version 2 `summary`. |
 
 En fil har en post per rad, komprimerad med gzip, och arkiveras under timmen för sin första post: `oneuptime/audit-logs/2026/10/24/09/20261024T091503Z_<first entry id>.ndjson.gz`.
 
+Varje `oldValue` och `newValue` är fältets värde: text, ett tal, `true` eller `false`, eller JSON för en inställning som består av flera delar. Ett telefonnummer, en e-postadress eller en URL är sin text, till exempel `+14155550100`, och en port är sitt nummer.
+
 Nycklar, tokens och lösenord lämnar aldrig OneUptime: De registreras som `[REDACTED]`, och fält som ingen får läsa utelämnas ur varje post.
+
+## Postversioner
+
+| Version | Vad den skickar |
+| --- | --- |
+| `3` | Varje post säger också vad steget i arbetsflödet som gjorde ändringen kördes som, och med vems behörigheter, i fem nycklar efter `workflowName`. |
+| `2` | Varje ändring har också `summary`: vad som ändrades, i de rader granskningsloggen visar, till exempel `Added "Send Email" (send-email-1)` för ett steg i ett arbetsflöde eller sökvägen som ändrades i JSON, annars `null`. Raderna nämner inställningar och sökvägar, aldrig värden. |
+| `1` | Posten som den först skickades, utan `summary`. Ett arbetsflödes steg skickas som deras storlek före och efter, till exempel `3 steps and 2 connections`. |
+
+En ny export skickar version 3. En export som sparades före version 2 fortsätter att skicka version 1, och en som sparades före version 3 fortsätter att skicka version 2, så det som läser den behöver ingen ändring: När det är redo för det som en nyare version lägger till klickar du på **Redigera** vid exporten och väljer version 3 i **Postversion** under **Fler fält**. Versionen gäller de poster som skickas från och med då, och varje post anger sin egen i `schemaVersion`.
 
 ## När poster skickas
 
@@ -158,11 +176,11 @@ Nycklar, tokens och lösenord lämnar aldrig OneUptime: De registreras som `[RED
 
 ## När ett mål misslyckas
 
-En batch försöks tre gånger med några sekunders mellanrum, och sedan väntar exporten innan den försöker igen: en minut, sedan två, fyra och så vidare, upp till en timme. Raden säger **Misslyckas**, och **Visa fel** visar vad målet svarade och när nästa försök kommer.
+En batch försöks tre gånger med några sekunders mellanrum, och sedan väntar exporten innan den försöker igen: en minut, sedan två, fyra och så vidare, upp till en timme. Raden säger **Misslyckas**, och **Visa fel** visar vad målet svarade, när nästa försök kommer, och från när posterna som väntar på att skickas börjar tas bort, eller, när den tidpunkten har passerat, sedan när de tas bort.
 
 Inget hoppas över: Posterna väntar i granskningsloggen, och nästa leverans som lyckas tar igen från den äldsta. Varje post tas ändå bort när den är äldre än lagringstiden den registrerades med, skickad eller inte, så åtgärda en export som misslyckas inom den tiden. En längre lagringstid gäller bara poster som registreras efter att du ändrar den.
 
-En export som misslyckas skickar e-post till dem som kan åtgärda den: projektets ägare för ett projekts export, och alla master admins för instansens. Det första mejlet går efter 30 minuter av fel, med vad målet svarade. Ett andra går en dag innan den äldsta posten som exporten inte har skickat tas bort, med när poster börjar gå förlorade. Varje mejl skickas en gång medan felen pågår, och en leverans som lyckas nollställer båda.
+En export som misslyckas skickar e-post till dem som kan åtgärda den: Projektägare för ett projekts export, och alla master admins för instansens. Det första mejlet går efter 30 minuter av fel, med vad målet svarade. Ett andra går en dag innan den första av posterna som exporten inte har skickat tas bort, med när poster börjar gå förlorade. Har den tidpunkten redan passerat, som när **Exportera från** går längre tillbaka än lagringstiden, går det andra mejlet i stället för det första efter 30 minuter och säger att poster går förlorade nu. Varje mejl skickas en gång medan felen pågår, och en leverans som lyckas nollställer båda.
 
 Välj **Stäng av** i radens meny för att pausa en export: Den behåller sin plats, och **Slå på** skickar det som registrerats under tiden. I OneUptime Cloud slutar ett projekt som lämnar Enterprise-planen att exportera, och dess exporter väntar under uppgraderingskortet, där de kan stängas av eller tas bort. När du kör självhostat stoppar exporten så länge licensen inte omfattar granskningsloggar, och fortsätter där den slutade så snart en licens gör det.
 
@@ -177,7 +195,7 @@ Ett projekts export i OneUptime Cloud kan inte nå en privat nätverksadress. N�
 :::
 
 :::details Inget kommer fram
-Kontrollera att granskningsloggning är påslagen i projektet och att någon ändrat något efter att exporten sparades. Lagring får en fil först när en batch är full eller fem minuter gammal.
+Kontrollera att granskningsloggning är påslagen i projektet och att någon ändrat något efter att exporten sparades. Lagring får en fil först när en batch är full eller fem minuter gammal. Över UDP kastar en brandvägg meddelanden utan att säga till: kontrollera att UDP får nå mottagarens port.
 :::
 
 ## Nästa steg

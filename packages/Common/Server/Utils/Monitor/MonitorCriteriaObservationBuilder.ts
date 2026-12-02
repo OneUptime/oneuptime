@@ -1,5 +1,11 @@
 import logger from "../Logger";
 import OneUptimeDate from "../../../Types/Date";
+import EvaluationSentenceMemo from "./EvaluationSentenceMemo";
+import {
+  EvaluationSentence,
+  evaluationTime,
+  translatableSentence,
+} from "../../../Types/Monitor/EvaluationSentence";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import DataToProcess from "./DataToProcess";
@@ -19,6 +25,7 @@ import BasicInfrastructureMetrics, {
 } from "../../../Types/Infrastructure/BasicMetrics";
 import Typeof from "../../../Types/Typeof";
 import SslMonitorResponse from "../../../Types/Monitor/SSLMonitor/SslMonitorResponse";
+import CertificateRevocationStatus from "../../../Types/Monitor/SSLMonitor/CertificateRevocationStatus";
 import SyntheticMonitorResponse from "../../../Types/Monitor/SyntheticMonitors/SyntheticMonitorResponse";
 import CustomCodeMonitorResponse from "../../../Types/Monitor/CustomCodeMonitor/CustomCodeMonitorResponse";
 import LogMonitorResponse from "../../../Types/Monitor/LogMonitor/LogMonitorResponse";
@@ -28,6 +35,7 @@ import LogMonitorGroupResult, {
 import SecurityEventsMonitorResponse from "../../../Types/Monitor/SecurityEventsMonitor/SecurityEventsMonitorResponse";
 import LlmMonitorResponse from "../../../Types/Monitor/LlmMonitor/LlmMonitorResponse";
 import TraceMonitorResponse from "../../../Types/Monitor/TraceMonitor/TraceMonitorResponse";
+import TraceMonitorGroupResult from "../../../Types/Monitor/TraceMonitor/TraceMonitorGroupResult";
 import ExceptionMonitorResponse from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorResponse";
 import ProfileMonitorResponse, {
   ProfileFunctionShareReading,
@@ -58,20 +66,42 @@ import MetricsViewConfig from "../../../Types/Metrics/MetricsViewConfig";
 import MetricUnitUtil from "../../../Utils/MetricUnitUtil";
 import MetricValueFormatter from "../../../Utils/Monitor/MetricValueFormatter";
 import SnmpTableCriteria from "./Criteria/SnmpTableCriteria";
+import SnmpMonitorCriteria from "./Criteria/SnmpMonitorCriteria";
+import PingMonitorResponse from "../../../Types/Monitor/PingMonitor/PingMonitorResponse";
 import SnmpOidRateUtil from "./SnmpOidRateUtil";
 import SnmpOidListUtil from "../../../Types/Monitor/SnmpMonitor/SnmpOidListUtil";
 import SnmpTransceiverCriteria from "./Criteria/SnmpTransceiverCriteria";
+import SnmpFibreChannelCriteria from "./Criteria/SnmpFibreChannelCriteria";
 import ProbeStatusMonitorCriteria from "./Criteria/ProbeStatusMonitorCriteria";
 import ProbeStatusMonitorResponse from "../../../Types/Monitor/ProbeStatusMonitor/ProbeStatusMonitorResponse";
 import ProbeStatusMonitorUtil from "../../../Utils/Monitor/ProbeStatusMonitorUtil";
 import ServerMonitorCriteria from "./Criteria/ServerMonitorCriteria";
+import SSLMonitorCriteria from "./Criteria/SSLMonitorCriteria";
 import ExceptionMonitorCriteria from "./Criteria/ExceptionMonitorCriteria";
 import ExceptionLearnedBaselineUtil from "./ExceptionLearnedBaseline";
 import { isExceptionCountAnomaly } from "../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
 import PerEntityCriteriaFanOut from "./PerEntityCriteriaFanOut";
+import MonitorEvidenceRedaction from "./MonitorEvidenceRedaction";
+import MonitorQuotedValue from "./MonitorQuotedValue";
+import MonitorRecordEvidence from "./MonitorRecordEvidence";
+import Dictionary from "../../../Types/Dictionary";
 
 // A sentence's closing period, dropped where it is quoted mid-sentence.
 const TRAILING_PERIOD: RegExp = /\.$/;
+
+/*
+ * How much of a body a sentence's sample is read from: the sample quotes a
+ * short start of it, redacted first (MonitorEvidenceRedaction), so a secret
+ * that runs past the sample's end is seen whole by the rules.
+ */
+const SAMPLED_BODY_CHARS: number = 2000;
+
+/*
+ * How much of a script's result, or of one of its log lines, a sentence
+ * quotes; and of its error, whose first words say what went wrong.
+ */
+const SCRIPT_RESULT_CHARS: number = 120;
+const SCRIPT_ERROR_CHARS: number = 80;
 
 export default class MonitorCriteriaObservationBuilder {
   public static describeFilterObservation(input: {
@@ -172,11 +202,12 @@ export default class MonitorCriteriaObservationBuilder {
           input,
         );
       case CheckOn.IsValidCertificate:
-        return MonitorCriteriaObservationBuilder.describeIsValidObservation(
+      case CheckOn.IsNotAValidCertificate:
+        return MonitorCriteriaObservationBuilder.describeCertificateValidityObservation(
           input,
         );
-      case CheckOn.IsNotAValidCertificate:
-        return MonitorCriteriaObservationBuilder.describeIsInvalidObservation(
+      case CheckOn.IsRevokedCertificate:
+        return MonitorCriteriaObservationBuilder.describeIsRevokedObservation(
           input,
         );
       case CheckOn.ResultValue:
@@ -225,6 +256,10 @@ export default class MonitorCriteriaObservationBuilder {
       case CheckOn.NewExceptionCount:
       case CheckOn.RegressedExceptionCount:
       case CheckOn.ExceptionCountIncreasePercent:
+      case CheckOn.SessionsWithExceptionsPercent:
+      case CheckOn.SessionCount:
+      case CheckOn.InstallsWithExceptionsPercent:
+      case CheckOn.InstallCount:
         return MonitorCriteriaObservationBuilder.describeExceptionCountObservation(
           {
             dataToProcess: input.dataToProcess,
@@ -245,6 +280,13 @@ export default class MonitorCriteriaObservationBuilder {
         return MonitorCriteriaObservationBuilder.describeSnmpWalkIsSucceedingObservation(
           input,
         );
+      case CheckOn.IcmpIsReachable:
+      case CheckOn.IcmpResponseTime:
+      case CheckOn.IcmpPacketLossPercent:
+        return MonitorCriteriaObservationBuilder.describeIcmpObservation({
+          criteriaFilter: criteriaFilter,
+          dataToProcess: input.dataToProcess,
+        });
       case CheckOn.SnmpResponseTime:
         return MonitorCriteriaObservationBuilder.describeSnmpResponseTimeObservation(
           input,
@@ -281,6 +323,13 @@ export default class MonitorCriteriaObservationBuilder {
           )?.snmpResponse?.transceivers,
           criteriaFilter: input.criteriaFilter,
         });
+      case CheckOn.SnmpFibreChannelCounterPerSecond:
+        return SnmpFibreChannelCriteria.describeObservation({
+          interfaces: MonitorCriteriaDataExtractor.getProbeMonitorResponse(
+            input.dataToProcess,
+          )?.snmpResponse?.interfaces,
+          criteriaFilter: input.criteriaFilter,
+        });
       case CheckOn.SnmpTrapVarbindValue:
         return SnmpTableCriteria.describeTrapVarbindObservation({
           snmpTrap: MonitorCriteriaDataExtractor.getProbeMonitorResponse(
@@ -309,6 +358,7 @@ export default class MonitorCriteriaObservationBuilder {
         return MonitorCriteriaObservationBuilder.describeNtpObservation(input);
       case CheckOn.ConnectedProbes:
       case CheckOn.DisconnectedProbes:
+      case CheckOn.ProbesBehind:
         return MonitorCriteriaObservationBuilder.describeProbeStatusObservation(
           input,
         );
@@ -346,6 +396,16 @@ export default class MonitorCriteriaObservationBuilder {
       return `${response.connectedProbeCount} of ${ProbeStatusMonitorUtil.getProbeCountLabel(
         total,
       )} connected${connected ? `: ${connected}` : ""}.`;
+    }
+
+    if (input.criteriaFilter.checkOn === CheckOn.ProbesBehind) {
+      const behind: string = ProbeStatusMonitorUtil.joinProbeNames(
+        ProbeStatusMonitorUtil.getBehindProbes(response),
+      );
+
+      return `${ProbeStatusMonitorUtil.getBehindProbeCount(response)} of ${ProbeStatusMonitorUtil.getProbeCountLabel(
+        total,
+      )} behind${behind ? `: ${behind}` : ""}.`;
     }
 
     const disconnected: string = ProbeStatusMonitorUtil.joinProbeNames(
@@ -474,7 +534,9 @@ export default class MonitorCriteriaObservationBuilder {
       probeResponse.responseTimeInMs ?? undefined;
 
     if (responseTime === undefined || responseTime === null) {
-      return "Response time metric was not recorded";
+      return EvaluationSentenceMemo.write(
+        translatableSentence("Response time metric was not recorded"),
+      );
     }
 
     const formatted: string | null =
@@ -482,18 +544,24 @@ export default class MonitorCriteriaObservationBuilder {
         maximumFractionDigits: 2,
       });
 
-    const evaluationWindow: string | null =
-      MonitorCriteriaExpectationBuilder.getEvaluationWindowDescription(
+    const evaluationWindow: EvaluationSentence | null =
+      MonitorCriteriaExpectationBuilder.getEvaluationWindowSentence(
         input.criteriaFilter,
       );
 
-    let message: string = `Response Time (in ms) was ${formatted ?? responseTime} ms`;
+    const observation: EvaluationSentence = translatableSentence(
+      "Response Time (in ms) was {{value}} ms",
+      { value: `${formatted ?? responseTime}` },
+    );
 
-    if (evaluationWindow) {
-      message += ` ${evaluationWindow}`;
-    }
-
-    return message;
+    return EvaluationSentenceMemo.write(
+      evaluationWindow
+        ? translatableSentence("{{observation}} {{window}}", {
+            observation: observation,
+            window: evaluationWindow,
+          })
+        : observation,
+    );
   }
 
   private static describeResponseStatusCodeObservation(input: {
@@ -507,10 +575,16 @@ export default class MonitorCriteriaObservationBuilder {
     }
 
     if (probeResponse.responseCode === undefined) {
-      return "Response status code was not recorded";
+      return EvaluationSentenceMemo.write(
+        translatableSentence("Response status code was not recorded"),
+      );
     }
 
-    return `Response Status Code was ${probeResponse.responseCode}.`;
+    return EvaluationSentenceMemo.write(
+      translatableSentence("Response Status Code was {{code}}.", {
+        code: `${probeResponse.responseCode}`,
+      }),
+    );
   }
 
   private static describeResponseHeaderObservation(input: {
@@ -537,6 +611,7 @@ export default class MonitorCriteriaObservationBuilder {
   }
 
   private static describeResponseHeaderValueObservation(input: {
+    monitor: Monitor;
     dataToProcess: DataToProcess;
   }): string | null {
     const probeResponse: ProbeMonitorResponse | null =
@@ -546,20 +621,62 @@ export default class MonitorCriteriaObservationBuilder {
       return null;
     }
 
-    const headerValues: Array<string> = Object.values(
-      probeResponse.responseHeaders || {},
-    ).map((value: string) => {
-      return value.toLowerCase();
-    });
+    const headerValues: Array<string> =
+      MonitorCriteriaObservationBuilder.getQuotableHeaderValues(
+        probeResponse.responseHeaders,
+      );
 
     if (!headerValues.length) {
       return "Response header values were empty.";
     }
 
+    // A monitor that keeps no response content quotes none of it.
+    if (!MonitorRecordEvidence.keepsResponseContent(input.monitor)) {
+      return null;
+    }
+
     return `Response header values: ${MonitorCriteriaMessageFormatter.formatList(headerValues)}.`;
   }
 
+  /*
+   * Header values as a sentence may quote them, lowercased as the filter
+   * compares them: a credential header's value masked, any other swept for
+   * credential-shaped text.
+   */
+  private static getQuotableHeaderValues(
+    headers: Dictionary<string> | undefined,
+  ): Array<string> {
+    const redacted: Dictionary<string> =
+      MonitorEvidenceRedaction.redactHeaders(headers) || {};
+
+    return Object.values(redacted).map((value: string) => {
+      return value === MonitorEvidenceRedaction.REDACTED
+        ? value
+        : String(value).toLowerCase();
+    });
+  }
+
+  /*
+   * The start of a body as a sentence may quote it: redacted, and nothing
+   * for a monitor that keeps no response content.
+   */
+  private static getQuotableBodySample(input: {
+    monitor: Monitor;
+    body: string;
+  }): string | null {
+    if (!MonitorRecordEvidence.keepsResponseContent(input.monitor)) {
+      return null;
+    }
+
+    return MonitorCriteriaMessageFormatter.formatSnippet(
+      MonitorEvidenceRedaction.redactText(
+        input.body.slice(0, SAMPLED_BODY_CHARS),
+      ),
+    );
+  }
+
   private static describeResponseBodyObservation(input: {
+    monitor: Monitor;
     dataToProcess: DataToProcess;
   }): string | null {
     const probeResponse: ProbeMonitorResponse | null =
@@ -586,7 +703,13 @@ export default class MonitorCriteriaObservationBuilder {
       bodyAsString = probeResponse.responseBody as string;
     }
 
-    return `Response body sample: ${MonitorCriteriaMessageFormatter.formatSnippet(bodyAsString)}.`;
+    const sample: string | null =
+      MonitorCriteriaObservationBuilder.getQuotableBodySample({
+        monitor: input.monitor,
+        body: bodyAsString,
+      });
+
+    return sample ? `Response body sample: ${sample}.` : null;
   }
 
   private static describeIsOnlineObservation(input: {
@@ -597,11 +720,37 @@ export default class MonitorCriteriaObservationBuilder {
       MonitorCriteriaDataExtractor.getProbeMonitorResponse(input.dataToProcess);
 
     if (probeResponse && probeResponse.isOnline !== undefined) {
-      return `Monitor reported ${
-        probeResponse.isOnline ? "online" : "offline"
-      } status at ${OneUptimeDate.getDateAsLocalFormattedString(
-        probeResponse.monitoredAt,
-      )}.`;
+      const monitoredAt: Date | null = probeResponse.monitoredAt
+        ? OneUptimeDate.fromString(probeResponse.monitoredAt)
+        : null;
+
+      // A check with no time of its own is said as it always was, in English.
+      if (!monitoredAt || Number.isNaN(monitoredAt.getTime())) {
+        return `Monitor reported ${
+          probeResponse.isOnline ? "online" : "offline"
+        } status at ${OneUptimeDate.getDateAsLocalFormattedString(
+          probeResponse.monitoredAt,
+        )}.`;
+      }
+
+      /*
+       * The time is written where the sentence is read: in the reader's
+       * time zone and language on the Dashboard, as the server writes it in
+       * the English.
+       */
+      return EvaluationSentenceMemo.write(
+        probeResponse.isOnline
+          ? translatableSentence(
+              "Monitor reported online status at {{time}}.",
+              {
+                time: evaluationTime(monitoredAt),
+              },
+            )
+          : translatableSentence(
+              "Monitor reported offline status at {{time}}.",
+              { time: evaluationTime(monitoredAt) },
+            ),
+      );
     }
 
     const serverResponse: ServerMonitorResponse | null =
@@ -621,9 +770,12 @@ export default class MonitorCriteriaObservationBuilder {
           maximumFractionDigits: 2,
         });
 
-      return `Server heartbeat last received ${
-        formattedMinutes ?? minutesSinceHeartbeat
-      } minutes ago.`;
+      return EvaluationSentenceMemo.write(
+        translatableSentence(
+          "Server heartbeat last received {{minutes}} minutes ago.",
+          { minutes: `${formattedMinutes ?? minutesSinceHeartbeat}` },
+        ),
+      );
     }
 
     return null;
@@ -636,12 +788,16 @@ export default class MonitorCriteriaObservationBuilder {
       MonitorCriteriaDataExtractor.getProbeMonitorResponse(input.dataToProcess);
 
     if (probeResponse && probeResponse.isTimeout !== undefined) {
-      return probeResponse.isTimeout
-        ? "Request timed out."
-        : "Request completed before timeout.";
+      return EvaluationSentenceMemo.write(
+        probeResponse.isTimeout
+          ? translatableSentence("Request timed out.")
+          : translatableSentence("Request completed before timeout."),
+      );
     }
 
-    return "Timeout information was unavailable.";
+    return EvaluationSentenceMemo.write(
+      translatableSentence("Timeout information was unavailable."),
+    );
   }
 
   private static describeIncomingRequestObservation(input: {
@@ -679,6 +835,7 @@ export default class MonitorCriteriaObservationBuilder {
   }
 
   private static describeRequestBodyObservation(input: {
+    monitor: Monitor;
     dataToProcess: DataToProcess;
   }): string | null {
     const incomingRequest: IncomingMonitorRequest | null =
@@ -710,7 +867,13 @@ export default class MonitorCriteriaObservationBuilder {
       requestBodyAsString = requestBody as string;
     }
 
-    return `Request body sample: ${MonitorCriteriaMessageFormatter.formatSnippet(requestBodyAsString)}.`;
+    const sample: string | null =
+      MonitorCriteriaObservationBuilder.getQuotableBodySample({
+        monitor: input.monitor,
+        body: requestBodyAsString,
+      });
+
+    return sample ? `Request body sample: ${sample}.` : null;
   }
 
   private static describeRequestHeaderObservation(input: {
@@ -739,6 +902,7 @@ export default class MonitorCriteriaObservationBuilder {
   }
 
   private static describeRequestHeaderValueObservation(input: {
+    monitor: Monitor;
     dataToProcess: DataToProcess;
   }): string | null {
     const incomingRequest: IncomingMonitorRequest | null =
@@ -750,14 +914,18 @@ export default class MonitorCriteriaObservationBuilder {
       return null;
     }
 
-    const headerValues: Array<string> = Object.values(
-      incomingRequest.requestHeaders || {},
-    ).map((value: string) => {
-      return value.toLowerCase();
-    });
+    const headerValues: Array<string> =
+      MonitorCriteriaObservationBuilder.getQuotableHeaderValues(
+        incomingRequest.requestHeaders,
+      );
 
     if (!headerValues.length) {
       return "Request header values were empty.";
+    }
+
+    // A monitor that keeps no request content quotes none of it.
+    if (!MonitorRecordEvidence.keepsResponseContent(input.monitor)) {
+      return null;
     }
 
     return `Request header values: ${MonitorCriteriaMessageFormatter.formatList(headerValues)}.`;
@@ -1160,7 +1328,7 @@ export default class MonitorCriteriaObservationBuilder {
       return "SSL certificate expiration time was unavailable.";
     }
 
-    const daysRemaining: number = OneUptimeDate.getDaysBetweenTwoDates(
+    const daysRemaining: number = OneUptimeDate.getWholeDaysOfTimeBetween(
       OneUptimeDate.getCurrentDate(),
       sslResponse.expiresAt,
     );
@@ -1210,64 +1378,79 @@ export default class MonitorCriteriaObservationBuilder {
       : "SSL certificate is not expired.";
   }
 
-  private static describeIsValidObservation(input: {
+  /*
+   * What IsValidCertificate and IsNotAValidCertificate found, judged as the
+   * criteria judge it (SSLMonitorCriteria.isValidCertificate): the probe's
+   * own verdict, and the old inference from the expiry date and the
+   * self-signed flag only for a response written before the probe recorded
+   * one.
+   *
+   * Both used to infer validity from those two alone, so a certificate the
+   * criteria called not valid - revoked by its issuer, issued for another
+   * host name, from an authority browsers do not trust - was described as
+   * valid while the monitor went offline. A certificate that is not valid is
+   * described with the root cause the criteria give, which says why.
+   */
+  private static describeCertificateValidityObservation(input: {
     dataToProcess: DataToProcess;
   }): string | null {
     const probeResponse: ProbeMonitorResponse | null =
       MonitorCriteriaDataExtractor.getProbeMonitorResponse(input.dataToProcess);
 
-    const sslResponse: SslMonitorResponse | undefined =
-      probeResponse?.sslResponse;
-
-    const isValid: boolean = Boolean(
-      sslResponse &&
-        probeResponse?.isOnline &&
-        sslResponse.expiresAt &&
-        !sslResponse.isSelfSigned &&
-        OneUptimeDate.isAfter(
-          sslResponse.expiresAt,
-          OneUptimeDate.getCurrentDate(),
-        ),
-    );
-
-    if (!sslResponse) {
+    if (
+      !probeResponse ||
+      (probeResponse.isOnline && !probeResponse.sslResponse)
+    ) {
       return "SSL certificate details were unavailable.";
     }
 
-    return isValid
-      ? "SSL certificate is valid."
-      : "SSL certificate is not valid.";
+    if (SSLMonitorCriteria.isValidCertificate(probeResponse)) {
+      return "SSL certificate is valid.";
+    }
+
+    return SSLMonitorCriteria.invalidCertificateReason(probeResponse);
   }
 
-  private static describeIsInvalidObservation(input: {
+  /*
+   * Whether the certificate's issuer has revoked it, as the probe found out
+   * from the issuer's signed OCSP response or CRL. Unknown - no signed answer
+   * could be had - is said with the probe's reason; no status at all means
+   * the check did not run (the certificate failed validation for another
+   * reason, the probe has the check turned off, or it is older than the
+   * check).
+   */
+  private static describeIsRevokedObservation(input: {
     dataToProcess: DataToProcess;
   }): string | null {
-    const probeResponse: ProbeMonitorResponse | null =
-      MonitorCriteriaDataExtractor.getProbeMonitorResponse(input.dataToProcess);
-
-    const sslResponse: SslMonitorResponse | undefined =
-      probeResponse?.sslResponse;
-
-    const isInvalid: boolean =
-      !sslResponse ||
-      !probeResponse?.isOnline ||
-      Boolean(
-        sslResponse &&
-          sslResponse.expiresAt &&
-          (sslResponse.isSelfSigned ||
-            OneUptimeDate.isBefore(
-              sslResponse.expiresAt,
-              OneUptimeDate.getCurrentDate(),
-            )),
-      );
+    const sslResponse: SslMonitorResponse | null =
+      MonitorCriteriaDataExtractor.getSslResponse(input.dataToProcess);
 
     if (!sslResponse) {
-      return "SSL certificate details were unavailable.";
+      return "SSL certificate revocation status was unavailable.";
     }
 
-    return isInvalid
-      ? "SSL certificate is not valid."
-      : "SSL certificate is valid.";
+    if (SSLMonitorCriteria.isRevokedCertificate(sslResponse)) {
+      return SSLMonitorCriteria.revokedCertificateReason(sslResponse);
+    }
+
+    if (
+      sslResponse.revocationStatus === CertificateRevocationStatus.NotRevoked
+    ) {
+      return "SSL certificate is not revoked.";
+    }
+
+    if (sslResponse.revocationStatus === CertificateRevocationStatus.Unknown) {
+      const problem: string =
+        typeof sslResponse.revocationCheckError === "string"
+          ? sslResponse.revocationCheckError.trim()
+          : "";
+
+      return problem
+        ? `SSL certificate revocation status could not be checked: ${problem}`
+        : "SSL certificate revocation status could not be checked.";
+    }
+
+    return "SSL certificate revocation status was unavailable.";
   }
 
   private static describeExecutionTimeObservation(input: {
@@ -1323,14 +1506,16 @@ export default class MonitorCriteriaObservationBuilder {
         input.dataToProcess,
       );
 
+    /*
+     * What a script returned, printed or threw is quoted as a root cause
+     * may quote it: redacted, on one line and bounded (MonitorQuotedValue).
+     */
     const resultValues: Array<string> = syntheticResponses
-      .map((response: SyntheticMonitorResponse) => {
-        return MonitorCriteriaMessageFormatter.formatResultValue(
-          response.result,
-        );
+      .filter((response: SyntheticMonitorResponse) => {
+        return response.result !== undefined && response.result !== null;
       })
-      .filter((value: string) => {
-        return value !== "undefined";
+      .map((response: SyntheticMonitorResponse) => {
+        return MonitorCriteriaObservationBuilder.quoteResult(response.result);
       });
 
     if (resultValues.length > 0) {
@@ -1345,15 +1530,17 @@ export default class MonitorCriteriaObservationBuilder {
       );
 
     if (customCodeResponse && customCodeResponse.result !== undefined) {
-      const formatted: string =
-        MonitorCriteriaMessageFormatter.formatResultValue(
-          customCodeResponse.result,
-        );
-
-      return `Result Value was ${MonitorCriteriaMessageFormatter.formatSnippet(formatted)}.`;
+      return `Result Value was ${MonitorCriteriaObservationBuilder.quoteResult(customCodeResponse.result)}.`;
     }
 
     return "Result value was unavailable.";
+  }
+
+  // A script's result, quoted: a result of null reads as null.
+  private static quoteResult(result: unknown): string {
+    return result === null
+      ? "null"
+      : MonitorQuotedValue.quote(result, SCRIPT_RESULT_CHARS);
   }
 
   private static describeErrorObservation(input: {
@@ -1372,7 +1559,7 @@ export default class MonitorCriteriaObservationBuilder {
         return Boolean(value);
       })
       .map((error: string) => {
-        return MonitorCriteriaMessageFormatter.formatSnippet(error, 80);
+        return MonitorQuotedValue.quote(error, SCRIPT_ERROR_CHARS);
       });
 
     if (errors.length > 0) {
@@ -1385,11 +1572,17 @@ export default class MonitorCriteriaObservationBuilder {
       );
 
     if (customCodeResponse?.scriptError) {
-      return `Script error: ${MonitorCriteriaMessageFormatter.formatSnippet(customCodeResponse.scriptError, 80)}.`;
+      return `Script error: ${MonitorQuotedValue.quote(customCodeResponse.scriptError, SCRIPT_ERROR_CHARS)}.`;
     }
 
     if (customCodeResponse?.logMessages?.length) {
-      return `Script log messages: ${MonitorCriteriaMessageFormatter.formatList(customCodeResponse.logMessages)}.`;
+      const logMessages: Array<string> = customCodeResponse.logMessages.map(
+        (message: string) => {
+          return MonitorQuotedValue.quote(message, SCRIPT_RESULT_CHARS);
+        },
+      );
+
+      return `Script log messages: ${MonitorCriteriaMessageFormatter.formatList(logMessages)}.`;
     }
 
     return "No script errors were reported.";
@@ -1548,7 +1741,49 @@ export default class MonitorCriteriaObservationBuilder {
       return null;
     }
 
-    return `Span count was ${traceResponse.spanCount}.`;
+    // One group, judged alone by the per-group pass (#9711).
+    if (traceResponse.evaluatedGroup) {
+      return `Span count for ${LogMonitorGroupResultUtil.describeGroup(
+        traceResponse.evaluatedGroup.labels,
+      )} was ${traceResponse.spanCount}${
+        traceResponse.evaluatedGroup.isQuiet
+          ? ": it sent spans in the week before the window, and none in it"
+          : ""
+      }.`;
+    }
+
+    const groups: Array<TraceMonitorGroupResult> | undefined =
+      traceResponse.groupBreakdown;
+
+    if (!groups) {
+      return `Span count was ${traceResponse.spanCount}.`;
+    }
+
+    if (traceResponse.isQuietWindow) {
+      return "No span matched in the window, from any group: the whole app went quiet, so no group was evaluated.";
+    }
+
+    if (groups.length === 0) {
+      return "No spans matched, so there was no group to evaluate.";
+    }
+
+    const quiet: number = groups.filter(
+      (group: TraceMonitorGroupResult): boolean => {
+        return group.isQuiet === true;
+      },
+    ).length;
+    const groupCount: number = Math.max(
+      traceResponse.totalGroupCount || 0,
+      groups.length,
+    );
+
+    return `Span count was ${traceResponse.spanCount} across ${groupCount} ${
+      groupCount === 1 ? "group" : "groups"
+    }${
+      quiet > 0
+        ? `; ${quiet} of them sent no span in the window, after sending spans in the week before it`
+        : ""
+    }.`;
   }
 
   /*
@@ -1638,6 +1873,38 @@ export default class MonitorCriteriaObservationBuilder {
         return `Exception count was ${exceptionResponse.exceptionCount}, ${
           exceptionResponse.exceptionCountIncreasePercent || 0
         }% above the usual ${exceptionResponse.exceptionCountBaseline || 0} per window over the day before.`;
+      case CheckOn.SessionsWithExceptionsPercent:
+        if (
+          typeof exceptionResponse.sessionsWithExceptionsPercent !== "number"
+        ) {
+          return "No session in the window to take a share of: the spans named no session.id, or none arrived.";
+        }
+
+        return `${exceptionResponse.sessionsWithExceptionsPercent}% of the window's sessions had a matching exception: ${
+          exceptionResponse.sessionsWithExceptionsCount || 0
+        } of ${plural(exceptionResponse.sessionCount || 0, "session", "sessions")}.`;
+      case CheckOn.SessionCount:
+        return `${plural(
+          exceptionResponse.sessionCount || 0,
+          "session was",
+          "sessions were",
+        )} in the window.`;
+      case CheckOn.InstallsWithExceptionsPercent:
+        if (
+          typeof exceptionResponse.installsWithExceptionsPercent !== "number"
+        ) {
+          return "No install in the window to take a share of: the spans named no app.installation.id or device.id, or none arrived.";
+        }
+
+        return `${exceptionResponse.installsWithExceptionsPercent}% of the window's installs had a matching exception: ${
+          exceptionResponse.installsWithExceptionsCount || 0
+        } of ${plural(exceptionResponse.installCount || 0, "install", "installs")}.`;
+      case CheckOn.InstallCount:
+        return `${plural(
+          exceptionResponse.installCount || 0,
+          "install was",
+          "installs were",
+        )} in the window.`;
       default:
         return `Exception count was ${exceptionResponse.exceptionCount}.`;
     }
@@ -2073,6 +2340,77 @@ export default class MonitorCriteriaObservationBuilder {
     }
 
     return "SNMP walk failed.";
+  }
+
+  /*
+   * The device's ping on its own (issue #11071): what this poll's echoes
+   * found, beside whatever the walk did. A probe that ran no ping (one that
+   * predates ping-first polling) recorded nothing to judge.
+   */
+  private static describeIcmpObservation(input: {
+    criteriaFilter: CriteriaFilter;
+    dataToProcess: DataToProcess;
+  }): string | null {
+    const probeResponse: ProbeMonitorResponse | null =
+      MonitorCriteriaDataExtractor.getProbeMonitorResponse(input.dataToProcess);
+    const ping: PingMonitorResponse | undefined = probeResponse?.pingResponse;
+
+    if (!ping) {
+      return "The device's ping was not recorded on this poll.";
+    }
+
+    const isReachable: boolean = SnmpMonitorCriteria.isIcmpReachable(ping);
+
+    if (input.criteriaFilter.checkOn === CheckOn.IcmpIsReachable) {
+      if (isReachable) {
+        return "Device answered ping (ICMP).";
+      }
+
+      /*
+       * Prefer the ping's own cause (carried on pingResponse even beside a
+       * successful or failed SNMP walk). Fall back to the poll's cause only
+       * when no walk ran beside it (a ping-only poll, or no poll at all -
+       * NetworkDeviceStalePoll): a walk's cause, when there was a walk, is
+       * about SNMP.
+       */
+      const cause: string | undefined =
+        ping.failureCause?.trim() ||
+        (probeResponse?.snmpResponse
+          ? undefined
+          : probeResponse?.failureCause || undefined);
+
+      if (cause && ProbeNetworkFailureUtil.isProbeSideCause(cause)) {
+        return `The device's ping could not be sent from this probe: ${cause}`;
+      }
+
+      return cause
+        ? `Device did not answer ping (ICMP): ${cause}`
+        : "Device did not answer ping (ICMP).";
+    }
+
+    if (input.criteriaFilter.checkOn === CheckOn.IcmpPacketLossPercent) {
+      const loss: string | null = MonitorCriteriaMessageFormatter.formatNumber(
+        ping.packetLossPercent,
+        { maximumFractionDigits: 2 },
+      );
+
+      return `ICMP packet loss was ${loss ?? ping.packetLossPercent}%.`;
+    }
+
+    if (
+      !isReachable ||
+      ping.avgRoundTripTimeInMs === null ||
+      ping.avgRoundTripTimeInMs === undefined
+    ) {
+      return "No echo came back, so the ping has no response time.";
+    }
+
+    const time: string | null = MonitorCriteriaMessageFormatter.formatNumber(
+      ping.avgRoundTripTimeInMs,
+      { maximumFractionDigits: 2 },
+    );
+
+    return `ICMP response time was ${time ?? ping.avgRoundTripTimeInMs}ms.`;
   }
 
   private static describeSnmpResponseTimeObservation(input: {

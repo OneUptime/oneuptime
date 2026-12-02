@@ -1,4 +1,18 @@
 import AuthenticationEmail from "../Utils/AuthenticationEmail";
+import IdentityProviderSignOut from "../Utils/IdentityProviderSignOut";
+import {
+  SsoInviteScreen,
+  SsoInviteScreenKind,
+  getSsoInviteScreen,
+  toSsoInviteViewVariables,
+} from "../Utils/SsoInviteScreen";
+import {
+  SSO_INVITE_SCREEN_TITLE,
+  SSO_NO_PROJECT_SCREEN_TITLE,
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { JSONObject } from "Common/Types/JSON";
+import SamlSingleLogoutEndpoint from "../Utils/SamlSingleLogoutEndpoint";
+import SignInAgain from "../Utils/SignInAgain";
 import SSOUtil, { VerifiedSamlResponse } from "../Utils/SSO";
 import SamlAssertionOneTimeUse, {
   SamlProviderKind,
@@ -7,15 +21,18 @@ import SamlServiceProviders, {
   SamlServiceProvider,
 } from "../Utils/SamlServiceProvider";
 import {
-  buildMobileSsoSuccessUrl,
   clearMobileSsoIntentCookie,
+  getMobileSsoRelayState,
   isMobileSsoRequest,
+  readMobileSsoFlowId,
   respondToMobileSsoFailure,
-  setMobileSsoIntentCookie,
+  respondToMobileSsoSuccess,
+  startMobileSsoHandOff,
 } from "../Utils/MobileSso";
-import SsoTeamMembership, {
-  SsoTeamMembershipOutcome,
-} from "../Utils/SsoTeamMembership";
+import GlobalSsoProvisioning, {
+  GlobalSsoAttachments,
+  GlobalSsoNewcomerRefusal,
+} from "../Utils/GlobalSsoProvisioning";
 import { DashboardRoute } from "Common/ServiceRoute";
 import Hostname from "Common/Types/API/Hostname";
 import Protocol from "Common/Types/API/Protocol";
@@ -28,13 +45,19 @@ import Exception from "Common/Types/Exception/Exception";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import ServerException from "Common/Types/Exception/ServerException";
 import ObjectID from "Common/Types/ObjectID";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import SsoProviderType from "Common/Types/SSO/SsoProviderType";
+import {
+  SessionSignInAgain,
+  SignInMethod,
+} from "Common/Types/UserSession/SessionSignIn";
+import OneUptimeDate from "Common/Types/Date";
+import { SignInFailureReason } from "Common/Types/AuditLog/AuditLogSignInFailure";
+import FailedSignInAuditLog from "Common/Server/Utils/AuditLog/FailedSignInAuditLog";
+import RequestOriginUtil from "Common/Server/Utils/RequestOrigin/RequestOriginUtil";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import AccessTokenService from "Common/Server/Services/AccessTokenService";
 import GlobalSSOService from "Common/Server/Services/GlobalSsoService";
-import GlobalSSOProjectService from "Common/Server/Services/GlobalSsoProjectService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserService from "Common/Server/Services/UserService";
 import UserSessionService, {
@@ -58,7 +81,6 @@ import logger, {
 } from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import GlobalSSO from "Common/Models/DatabaseModels/GlobalSso";
-import GlobalSSOProject from "Common/Models/DatabaseModels/GlobalSsoProject";
 import User from "Common/Models/DatabaseModels/User";
 import Name from "Common/Types/Name";
 
@@ -145,11 +167,16 @@ router.get(
       });
 
       if (!globalSso) {
-        return Response.sendErrorResponse(
-          req,
-          res,
-          new BadRequestException("Global SSO Config not found"),
-        );
+        if (!SignInAgain.isRequested(req)) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadRequestException("Global SSO Config not found"),
+          );
+        }
+
+        // A Sign In Again through a provider since gone: the sign-in page.
+        return await SignInAgain.sendToSignInPage(req, res);
       }
 
       if (!globalSso.signOnURL) {
@@ -181,22 +208,61 @@ router.get(
        * dropping them on the web dashboard, where the app cannot reach the
        * session.
        */
+      let mobileFlowId: string | null = null;
+
       if (isMobileRequest) {
-        setMobileSsoIntentCookie(res, globalSso.id!);
+        /*
+         * The app's state and PKCE challenge, kept for the round trip
+         * (#9989): its flow rides in RelayState and in the intent cookie.
+         */
+        const handOff: { flowId: string | null } | null =
+          await startMobileSsoHandOff({
+            req,
+            res,
+            providerId: globalSso.id!,
+            rememberInCookie: true,
+          });
+
+        if (!handOff) {
+          return;
+        }
+
+        mobileFlowId = handOff.flowId;
       }
 
       // The same Entity ID and Reply URL the response is held to.
       const serviceProvider: SamlServiceProvider =
         SamlServiceProviders.forGlobalSso({ globalSsoId: globalSso.id! });
 
+      /*
+       * Sign In Again (#10217): the identity provider is asked to
+       * authenticate the person again (ForceAuthn), with a request whose ID
+       * keeps when they were sent, for the response to name back
+       * (Utils/SignInAgain). Never for the mobile app, which has no prompt.
+       */
+      const isSignInAgain: boolean =
+        SignInAgain.isRequested(req) && !isMobileRequest;
+
       const samlRequestUrl: URL = SSOUtil.createSAMLRequestUrl({
         acsUrl: URL.fromString(serviceProvider.replyUrl),
         signOnUrl: globalSso.signOnURL!,
         issuerUrl: URL.fromString(serviceProvider.entityId),
+        ...(isSignInAgain
+          ? {
+              forceAuthn: true,
+              requestId: SignInAgain.createSamlRequestId({
+                providerId: globalSso.id!,
+                requestedAt: OneUptimeDate.getCurrentDate(),
+              }),
+            }
+          : {}),
       });
 
       if (isMobileRequest) {
-        samlRequestUrl.addQueryParam("RelayState", "mobile");
+        samlRequestUrl.addQueryParam(
+          "RelayState",
+          getMobileSsoRelayState(mobileFlowId),
+        );
       }
 
       return Response.redirect(req, res, samlRequestUrl);
@@ -239,6 +305,39 @@ router.post(
     }
   },
 );
+
+/*
+ * The provider's Single Logout URL (#9603), on the HTTP-Redirect (GET) and
+ * HTTP-POST bindings: where the identity provider answers the sign-out
+ * OneUptime sent a person with, and sends its own. Pasted into the
+ * identity provider like the ACS URL, so its path may never change either
+ * (Utils/SamlSingleLogoutEndpoint).
+ */
+const takeGlobalSingleLogout: (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void> = async (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    await SamlSingleLogoutEndpoint.handle({
+      req,
+      res,
+      providerType: SsoProviderType.GlobalSSO,
+      providerId: req.params["globalSsoId"],
+    });
+  } catch (err) {
+    logger.error(err, getLogAttributesFromRequest(req as RequestLike));
+    return next(err);
+  }
+};
+
+router.get("/global-idp-logout/:globalSsoId", takeGlobalSingleLogout);
+
+router.post("/global-idp-logout/:globalSsoId", takeGlobalSingleLogout);
 
 type LoginUserWithGlobalSsoFunction = (
   req: ExpressRequest,
@@ -304,6 +403,11 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       providerId: globalSsoId,
     });
 
+    // And the hand-off flow it carries (#9989), read before the cookie goes.
+    const mobileFlowId: string | null = isMobileRequest
+      ? readMobileSsoFlowId({ req, providerId: globalSsoId })
+      : null;
+
     /*
      * The intent has been read into `isMobileRequest`; drop the cookie now so
      * a later WEB login through the same provider in the same browser is not
@@ -325,11 +429,15 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       },
       select: {
         _id: true,
+        // The audit log's sign-in entry names the provider (SessionSignIn).
+        name: true,
         signOnURL: true,
         issuerURL: true,
         publicCertificate: true,
         disableSignUpWithSso: true,
         restrictToAttachedProjects: true,
+        // Whether the session keeps what signing out of the provider too takes.
+        signOutOfIdentityProvider: true,
       },
       props: { isRoot: true },
     });
@@ -507,25 +615,17 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       return Response.sendErrorResponse(req, res, new ServerException());
     }
 
-    // Resolve attached projects. No attachment => "default-all" mode.
-    const attachments: Array<GlobalSSOProject> =
-      await GlobalSSOProjectService.findBy({
-        query: { globalSsoId: globalSsoId, isEnabled: true },
-        select: { projectId: true, teams: { _id: true } },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: { isRoot: true },
-      });
-
-    const isDefaultAllMode: boolean = attachments.length === 0;
-
     /*
-     * Sign up is disabled when the admin enabled the flag, OR implicitly in
-     * default-all mode (we have no project/team to place a brand new user in).
-     * In both cases the user must be invited to a project first.
+     * The projects attached to the provider, and those people join: one
+     * with teams of its own project. With none on, "default-all": the
+     * sign-in counts in every project people belong to, and adds nobody
+     * to any (../Utils/GlobalSsoProvisioning).
      */
-    const isSignUpDisabled: boolean =
-      Boolean(globalSso.disableSignUpWithSso) || isDefaultAllMode;
+    const attachments: GlobalSsoAttachments =
+      await GlobalSsoProvisioning.readAttachments({
+        providerType: SsoProviderType.GlobalSSO,
+        providerId: globalSsoId,
+      });
 
     let alreadySavedUser: User | null = await UserService.findOneBy({
       query: { email: email },
@@ -538,6 +638,7 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
         isBlocked: true,
         profilePictureId: true,
         timezone: true,
+        clockFormat: true,
       },
       props: { isRoot: true },
     });
@@ -545,27 +646,57 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
     let isNewUser: boolean = false;
 
     if (!alreadySavedUser) {
-      if (isSignUpDisabled) {
+      /*
+       * Someone with no account gets one only with "Get one on their first
+       * sign-in" and an attached project to put them in (#11149).
+       */
+      const newcomerRefusal: GlobalSsoNewcomerRefusal | null =
+        GlobalSsoProvisioning.getNewcomerRefusal({
+          disableSignUpWithSso: globalSso.disableSignUpWithSso,
+          attachments: attachments,
+        });
+
+      if (newcomerRefusal) {
+        GlobalSsoProvisioning.logNewcomerTurnedAway({
+          req: req,
+          providerType: SsoProviderType.GlobalSSO,
+          providerId: globalSsoId,
+          providerName: globalSso.name,
+          refusal: newcomerRefusal,
+        });
+
+        /*
+         * Whom to ask for an invitation: the server's own words, where a
+         * master admin wrote them (Settings > Help and Support), or the
+         * sentence it always said.
+         */
+        const inviteScreen: SsoInviteScreen = await getSsoInviteScreen(
+          SsoInviteScreenKind.InvitationRequired,
+        );
+
         if (
           respondToMobileSsoFailure({
             res,
             isMobileRequest,
             error: "invitation_required",
-            errorDescription:
-              "You must be invited to a project on this OneUptime instance before you can sign in with SSO. Please contact your administrator.",
+            errorDescription: inviteScreen.message,
           })
         ) {
           return;
         }
 
-        return Response.render(req, res, MESSAGE_VIEW, {
-          title: "You need to be invited.",
-          message:
-            "You must be invited to a project on this OneUptime instance before you can sign in with SSO. Please contact your administrator.",
-        });
+        return Response.render(
+          req,
+          res,
+          MESSAGE_VIEW,
+          toSsoInviteViewVariables(
+            SSO_INVITE_SCREEN_TITLE,
+            inviteScreen,
+          ) as unknown as JSONObject,
+        );
       }
 
-      // Explicit-attachment mode with sign up allowed: JIT-create the user.
+      // "Get one on their first sign-in", with a project to put them in.
       alreadySavedUser = await UserService.createByEmail({
         email,
         name: fullName || undefined,
@@ -577,11 +708,35 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       isNewUser = true;
     }
 
+    const account: User = alreadySavedUser;
+
+    /*
+     * A sign-in the provider vouched for that OneUptime refuses, for the
+     * audit log of every project the account's person is a member of
+     * (issue #6788), after the answer (FailedSignInAuditLog). The server's
+     * own provider: every project's entry names it.
+     */
+    const recordRefusedSignIn: (reason: SignInFailureReason) => void = (
+      reason: SignInFailureReason,
+    ): void => {
+      FailedSignInAuditLog.record({
+        req: req,
+        userId: account.id!,
+        reason: reason,
+        signIn: {
+          method: SignInMethod.Saml,
+          ssoProviderName: globalSso.name,
+        },
+      });
+    };
+
     /*
      * Blocked by a master admin. The identity provider vouching for the user
      * does not lift that, so nothing is provisioned and no session is issued.
      */
     if (alreadySavedUser.isBlocked) {
+      recordRefusedSignIn(SignInFailureReason.AccountBlocked);
+
       if (
         respondToMobileSsoFailure({
           res,
@@ -600,6 +755,8 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
     }
 
     if (!alreadySavedUser.isEmailVerified && !isNewUser) {
+      recordRefusedSignIn(SignInFailureReason.EmailNotVerified);
+
       await AuthenticationEmail.sendVerificationEmail(alreadySavedUser!);
 
       if (
@@ -621,53 +778,17 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       });
     }
 
-    // Provision into attached projects (explicit-attachment mode only).
-    if (!isDefaultAllMode) {
-      for (const attachment of attachments) {
-        if (!attachment.projectId) {
-          continue;
-        }
-
-        if (!attachment.teams || attachment.teams.length === 0) {
-          // No default teams configured for this attachment; nothing to do.
-          continue;
-        }
-
-        const teamMemberCount: PositiveNumber = await TeamMemberService.countBy(
-          {
-            query: {
-              projectId: attachment.projectId,
-              userId: alreadySavedUser!.id!,
-            },
-            props: { isRoot: true },
-          },
-        );
-
-        if (teamMemberCount.toNumber() > 0) {
-          // Already a member of this project; leave existing membership intact.
-          continue;
-        }
-
-        /*
-         * They take a seat in each project like anyone invited. A project
-         * with no room for one more person adds them nowhere, and is left
-         * out: they still sign in to every other project, and join this one
-         * on a later sign-in once it has room.
-         */
-        if (
-          (await SsoTeamMembership.addToTeams({
-            projectId: attachment.projectId,
-            userId: alreadySavedUser!.id!,
-            teams: attachment.teams,
-          })) === SsoTeamMembershipOutcome.NoRoom
-        ) {
-          logger.info(
-            `Global SSO did not add ${email.toString()} to project ${attachment.projectId.toString()}: it has no room for another person.`,
-            getLogAttributesFromRequest(req as RequestLike),
-          );
-        }
-      }
-    }
+    /*
+     * Everyone who signs in - new, or an account made by hand - joins each
+     * attached project they are not in yet, in its teams, taking a seat
+     * like anyone invited (../Utils/GlobalSsoProvisioning).
+     */
+    await GlobalSsoProvisioning.addToAttachedProjects({
+      req: req,
+      providerType: SsoProviderType.GlobalSSO,
+      attachments: attachments,
+      userId: alreadySavedUser.id!,
+    });
 
     alreadySavedUser.email = email;
 
@@ -676,9 +797,9 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
 
     /*
      * A Global SSO session is only useful if the user belongs to at least one
-     * project (access is still gated per-project by team membership). In
-     * default-all mode there is no JIT provisioning, so a brand-new member of
-     * nothing is sent back with a clear message instead of an empty session.
+     * project (access is still gated per-project by team membership). With
+     * no project attached nobody is added to one, so a member of nothing is
+     * sent back with a clear message instead of an empty session.
      */
     const memberProjectCount: PositiveNumber = await TeamMemberService.countBy({
       query: { userId: alreadySavedUser.id! },
@@ -693,55 +814,22 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
      * re-authenticating producing an identical token - a dead end with no way
      * out from inside the product.
      */
-    if (globalSso.restrictToAttachedProjects && !isDefaultAllMode) {
-      const governedProjectIds: Array<ObjectID> = attachments
-        .filter((attachment: GlobalSSOProject) => {
-          return Boolean(attachment.projectId);
-        })
-        .map((attachment: GlobalSSOProject) => {
-          return attachment.projectId!;
-        });
-
-      const governedMembershipCount: PositiveNumber =
-        governedProjectIds.length === 0
-          ? new PositiveNumber(0)
-          : await TeamMemberService.countBy({
-              query: {
-                userId: alreadySavedUser.id!,
-                projectId: QueryHelper.any(governedProjectIds),
-              },
-              props: { isRoot: true },
-            });
-
-      if (governedMembershipCount.toNumber() === 0) {
-        if (
-          respondToMobileSsoFailure({
-            res,
-            isMobileRequest,
-            error: "no_project_access",
-            errorDescription:
-              "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.",
-          })
-        ) {
-          return;
-        }
-
-        return Response.render(req, res, MESSAGE_VIEW, {
-          title: "No project access.",
-          message:
-            "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.",
-        });
-      }
-    }
-
-    if (memberProjectCount.toNumber() === 0) {
+    if (
+      globalSso.restrictToAttachedProjects &&
+      (await GlobalSsoProvisioning.isSignInRestrictedFromEveryProject({
+        providerType: SsoProviderType.GlobalSSO,
+        providerId: globalSsoId,
+        attachments: attachments,
+        userId: alreadySavedUser.id!,
+      }))
+    ) {
       if (
         respondToMobileSsoFailure({
           res,
           isMobileRequest,
           error: "no_project_access",
           errorDescription:
-            "You are not a member of any project on this OneUptime instance. Please contact your administrator to be invited.",
+            "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.",
         })
       ) {
         return;
@@ -750,9 +838,59 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
       return Response.render(req, res, MESSAGE_VIEW, {
         title: "No project access.",
         message:
-          "You are not a member of any project on this OneUptime instance. Please contact your administrator to be invited.",
+          "This SSO provider does not grant access to any project you are a member of. Please contact your administrator.",
       });
     }
+
+    if (memberProjectCount.toNumber() === 0) {
+      // A member of no project needs an invitation too: the same words.
+      const noProjectScreen: SsoInviteScreen = await getSsoInviteScreen(
+        SsoInviteScreenKind.NoProject,
+      );
+
+      if (
+        respondToMobileSsoFailure({
+          res,
+          isMobileRequest,
+          error: "no_project_access",
+          errorDescription: noProjectScreen.message,
+        })
+      ) {
+        return;
+      }
+
+      return Response.render(
+        req,
+        res,
+        MESSAGE_VIEW,
+        toSsoInviteViewVariables(
+          SSO_NO_PROJECT_SCREEN_TITLE,
+          noProjectScreen,
+        ) as unknown as JSONObject,
+      );
+    }
+
+    /*
+     * A sign-in Sign In Again started (#10217): it confirms the session only
+     * when the identity provider says it authenticated the person at or
+     * after the moment they were sent there (Utils/SignInAgain).
+     */
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const signInAgain: SessionSignInAgain | undefined = SignInAgain.judge({
+      requestedAt: SignInAgain.readSamlRequestId({
+        inResponseTo: verifiedSaml.inResponseTo,
+        providerId: globalSsoId,
+        now: now,
+      }),
+      authenticatedAt: verifiedSaml.authnInstant,
+      now: now,
+    });
+
+    SignInAgain.logOutcome({
+      outcome: signInAgain,
+      providerKind: "Global SSO",
+      providerId: globalSsoId,
+    });
 
     const sessionMetadata: SessionMetadata =
       await UserSessionService.createSession({
@@ -764,6 +902,27 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
         additionalInfo: {
           globalSsoId: globalSsoId.toString(),
         },
+        requestOrigin: RequestOriginUtil.fromRequest(req),
+        // The server's own provider: every project's audit log names it.
+        signIn: {
+          method: SignInMethod.Saml,
+          ssoProviderName: globalSso.name,
+          ssoProviderId: globalSsoId,
+          signInAgain: signInAgain,
+        },
+        /*
+         * With the provider's "Sign out of the identity provider too" on, a
+         * browser sign-in keeps what the assertion named the person and
+         * their session by, encrypted, for its sign-out at the provider
+         * (Utils/IdentityProviderSignOut, #9603).
+         */
+        identityProviderSignOut: IdentityProviderSignOut.forSamlSignIn({
+          signOutOfIdentityProvider: globalSso.signOutOfIdentityProvider,
+          isMobileRequest: isMobileRequest,
+          providerType: SsoProviderType.GlobalSSO,
+          providerId: globalSsoId,
+          assertion: verifiedSaml,
+        }),
       });
 
     /*
@@ -795,29 +954,33 @@ const loginUserWithGlobalSso: LoginUserWithGlobalSsoFunction = async (
         expiresInSeconds: sessionMetadata.accessTokenExpiresInSeconds,
       });
 
-      /*
-       * Built through the shared helper so the SAML and OIDC routers cannot
-       * drift apart on the param names the mobile app parses. The single
-       * global SSO token is sent back as `globalSsoToken`; the app replays it
-       * on every request as the `x-global-sso-token` header.
-       */
-      const deepLinkUrl: string = buildMobileSsoSuccessUrl({
-        accessToken,
-        refreshToken: sessionMetadata.refreshToken,
-        refreshTokenExpiresAt: sessionMetadata.refreshTokenExpiresAt,
-        userId: alreadySavedUser.id!.toString(),
-        email: alreadySavedUser.email!.toString(),
-        name: alreadySavedUser.name?.toString() || "",
-        isMasterAdmin: Boolean(alreadySavedUser.isMasterAdmin),
-        globalSsoToken,
-      });
-
       logger.info(
         "User logged in with Global SSO (mobile): " + email.toString(),
         getLogAttributesFromRequest(req as RequestLike),
       );
 
-      return res.redirect(deepLinkUrl);
+      /*
+       * Handed back through the shared helper so the SAML and OIDC routers
+       * cannot drift apart on what the mobile app reads: a one-time code it
+       * redeems with its PKCE verifier, or - for an app from before #9989 -
+       * the deep link that carries the session. The single global SSO token
+       * is handed back as `globalSsoToken`; the app replays it on every
+       * request as the `x-global-sso-token` header.
+       */
+      return respondToMobileSsoSuccess({
+        res,
+        flowId: mobileFlowId,
+        signIn: {
+          accessToken,
+          refreshToken: sessionMetadata.refreshToken,
+          refreshTokenExpiresAt: sessionMetadata.refreshTokenExpiresAt,
+          userId: alreadySavedUser.id!.toString(),
+          email: alreadySavedUser.email!.toString(),
+          name: alreadySavedUser.name?.toString() || "",
+          isMasterAdmin: Boolean(alreadySavedUser.isMasterAdmin),
+          globalSsoToken,
+        },
+      });
     }
 
     // Web: mint the standard user cookie + the single global SSO cookie.

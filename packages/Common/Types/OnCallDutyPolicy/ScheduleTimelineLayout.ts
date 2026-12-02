@@ -1,5 +1,12 @@
 import OneUptimeDate from "../Date";
+import { getDateDisplayLanguage } from "../DateLanguage";
+import { joinWithArrowsOn } from "../DirectionArrow";
+import { createTranslator, DEFAULT_LANGUAGE, Translator } from "../Translator";
+import { formatCompactDuration } from "../../Utils/Milliseconds";
 import moment from "moment-timezone";
+
+// English, as the server and a test read the timeline without a translator.
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
 
 /*
  * The geometry of the schedule timeline, kept free of React so every rule
@@ -31,12 +38,11 @@ export interface TimelineDay {
   start: Date;
   end: Date;
   dayOfMonth: number;
-  // "Mon"
-  weekdayShort: string;
-  // "M"
-  weekdayNarrow: string;
-  // "Sep"
-  monthShort: string;
+  /*
+   * The day's names are the reader's, written where the day is drawn
+   * (OneUptimeDate.getDayOfWeekName, #7660): they were English's "Mon" and
+   * "Sep" here, on every page.
+   */
   isWeekend: boolean;
   isFirstOfMonth: boolean;
 }
@@ -114,9 +120,6 @@ export default class ScheduleTimelineLayout {
           data.timezone,
         ),
         dayOfMonth: date.date(),
-        weekdayShort: date.format("ddd"),
-        weekdayNarrow: date.format("dd").charAt(0),
-        monthShort: date.format("MMM"),
         isWeekend: isoWeekday === 6 || isoWeekday === 7,
         isFirstOfMonth: date.date() === 1,
       });
@@ -204,30 +207,26 @@ export default class ScheduleTimelineLayout {
 
   /*
    * "September 14 – 20, 2026", "Sep 28 – Oct 4, 2026",
-   * "Dec 28, 2026 – Jan 3, 2027" or "September 2026".
+   * "Dec 28, 2026 – Jan 3, 2027" or "September 2026" - in the reader's
+   * language, as OneUptimeDate writes a run of days and a month: "14.–20.
+   * Sept. 2026", "September 2026". It was English on every page.
    */
   public static getRangeLabel(range: TimelineRange): string {
-    const first: moment.Moment = moment.tz(range.start, range.timezone);
-
     if (range.mode === TimelineViewMode.Month) {
-      return first.format("MMMM YYYY");
+      return OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
+        date: range.start,
+        format: "MMMM YYYY",
+        timezone: range.timezone,
+      });
     }
 
     const lastDay: TimelineDay | undefined = range.days[range.days.length - 1];
-    const last: moment.Moment = moment.tz(
-      lastDay ? lastDay.start : range.start,
-      range.timezone,
-    );
 
-    if (first.year() !== last.year()) {
-      return `${first.format("MMM D, YYYY")} – ${last.format("MMM D, YYYY")}`;
-    }
-
-    if (first.month() !== last.month()) {
-      return `${first.format("MMM D")} – ${last.format("MMM D, YYYY")}`;
-    }
-
-    return `${first.format("MMMM D")} – ${last.format("D, YYYY")}`;
+    return OneUptimeDate.getDayRangeInTimezoneString({
+      start: range.start,
+      end: lastDay ? lastDay.start : range.start,
+      timezone: range.timezone,
+    });
   }
 
   // "YYYY-MM-DD" of the day containing `date` in `timezone`.
@@ -411,6 +410,11 @@ export default class ScheduleTimelineLayout {
    * "Mon, Sep 14, 09:00 → Mon, Sep 21, 09:00", or
    * "Mon, Sep 14, 09:00 – 17:00" when both ends are on the same day. The end
    * is exclusive, so a shift ending at midnight reads "→ Tue, 00:00".
+   *
+   * In the reader's language, as OneUptimeDate writes a moment in a zone:
+   * "Mo., 14. Sept., 09:00 – 17:00". It was English on every page. The
+   * arrow points the way the line is read ("←" on a page read from the
+   * right, joinWithArrowsOn).
    */
   public static formatInterval(data: {
     start: Date;
@@ -420,35 +424,52 @@ export default class ScheduleTimelineLayout {
   }): string {
     const use12HourFormat: boolean =
       data.use12HourFormat ?? OneUptimeDate.getUserPrefers12HourFormat();
-    const timeFormat: string = use12HourFormat ? "h:mm A" : "HH:mm";
-    const dateFormat: string = "ddd, MMM D";
-
     const start: moment.Moment = moment.tz(data.start, data.timezone);
     const end: moment.Moment = moment.tz(data.end, data.timezone);
 
-    const startText: string = `${start.format(dateFormat)}, ${start.format(
-      timeFormat,
-    )}`;
+    const writeMoment: (date: Date, hideYear: boolean) => string = (
+      date: Date,
+      hideYear: boolean,
+    ): string => {
+      return OneUptimeDate.getDateAsFormattedStringInTimezone({
+        date: date,
+        timezone: data.timezone,
+        showWeekday: true,
+        use12HourFormat: use12HourFormat,
+        hideYear: hideYear,
+        hideZone: true,
+      });
+    };
+
+    const startText: string = writeMoment(data.start, true);
 
     if (start.format("YYYY-MM-DD") === end.format("YYYY-MM-DD")) {
-      return `${startText} – ${end.format(timeFormat)}`;
+      return `${startText} – ${OneUptimeDate.getTimeStringInTimezone(data.end, {
+        timezone: data.timezone,
+        use12HourFormat: use12HourFormat,
+      })}`;
     }
 
-    const sameYear: boolean = start.year() === end.year();
-    const endDateFormat: string = sameYear ? dateFormat : "ddd, MMM D, YYYY";
-
-    return `${startText} → ${end.format(endDateFormat)}, ${end.format(
-      timeFormat,
-    )}`;
+    return joinWithArrowsOn(
+      [startText, writeMoment(data.end, start.year() === end.year())],
+      getDateDisplayLanguage(),
+    );
   }
 
-  // "7d", "3d 12h", "8h", "8h 30m", "45m", "<1m".
-  public static formatDuration(milliseconds: number): string {
+  /*
+   * "7d", "3d 12h", "8h", "8h 30m", "45m", "<1m" in English, the reader's
+   * short units and digits with their Translator ("3 T. 12 Std.", "۸ ساعت
+   * ۳۰ دقیقه"; #8617). The timeline's bars and legend pass theirs.
+   */
+  public static formatDuration(
+    milliseconds: number,
+    translator: Translator = ENGLISH,
+  ): string {
     if (
       !Number.isFinite(milliseconds) ||
       milliseconds < MILLISECONDS_PER_MINUTE
     ) {
-      return "<1m";
+      return `<${formatCompactDuration(translator, { minutes: 1 })}`;
     }
 
     const totalMinutes: number = Math.round(
@@ -459,14 +480,20 @@ export default class ScheduleTimelineLayout {
     const minutes: number = totalMinutes % 60;
 
     if (days > 0) {
-      return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+      return formatCompactDuration(
+        translator,
+        hours > 0 ? { days, hours } : { days },
+      );
     }
 
     if (hours > 0) {
-      return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+      return formatCompactDuration(
+        translator,
+        minutes > 0 ? { hours, minutes } : { hours },
+      );
     }
 
-    return `${minutes}m`;
+    return formatCompactDuration(translator, { minutes });
   }
 
   /*

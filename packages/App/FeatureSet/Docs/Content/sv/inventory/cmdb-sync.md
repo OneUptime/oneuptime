@@ -59,11 +59,11 @@ En synkronisering behöver en API-nyckel som får läsa inventariet. I OneUptime
 
 ### Ge den bara det den behöver
 
-En skrivskyddad export behöver en enda behörighet, **Read Telemetry Service**: inventariet delar telemetribehörigheterna i stället för att ha egna. Klicka på **Lägg till behörighet** på nyckelns sida och välj den. För att skriva tillbaka värden lägger du också till **Edit Telemetry Service**.
+En skrivskyddad export behöver en enda behörighet, **Read Inventory Item**: inventariet delar telemetribehörigheterna i stället för att ha egna. Klicka på **Lägg till behörighet** på nyckelns sida och välj den. För att skriva tillbaka värden lägger du också till **Edit Inventory Item**.
 
 ### Kopiera nyckeln
 
-Kopiera **API-nyckel** från nyckelns sida och gör den tillgänglig för ditt jobb:
+Använd nyckeln som OneUptime visade dig en gång, när du skapade den, och gör den tillgänglig för ditt jobb:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-Varje nätverksenhets `descriptiveAttributes` innehåller dess värdnamn, IP-adress, serienummer, MAC-adress, märke, modell, firmware, operativsystem, roll, plats och placering: se [Tillgångsattribut för nätverksenheter](#tillgångsattribut-för-nätverksenheter) nedan. Det som pollaren vet i övrigt, som gränssnitt och grannar, finns på själva Network Device-posten: följ `resourceId` till `/api/network-device/:id/get-item`, eller hämta `/api/network-device/get-list` direkt.
+Varje nätverksenhets `descriptiveAttributes` innehåller dess värdnamn, IP-adress, serienummer, MAC-adress, märke, modell, firmware, operativsystem, roll, plats och placering: se [Tillgångsattribut för nätverksenheter](#tillgångsattribut-för-nätverksenheter) nedan. Det som pollaren vet i övrigt, som gränssnitt och grannar, finns på själva Nätverksenhet-posten: följ `resourceId` till `/api/network-device/:id/get-item`, eller hämta `/api/network-device/get-list` direkt.
 
 ### Som CSV
 
@@ -171,6 +171,7 @@ Värdar och nätverksenheter beskrivs med samma uppgifter, sparade under samma n
 | Operativsystemets namn | `os.name` | Bara från SDK:er som rapporterar det: annars nämner `os.description` operativsystemet |
 | Enhetstyp | `device.type` | Valfritt: stämpla den på samma sätt (`Hypervisor`, `Workstation`) |
 | Plats | `device.location` | Valfritt: stämpla den på samma sätt (`Frankfurt DC, Rack B4`) |
+| Säkerhetspatchnivå | `android.os.security_patch` | På en Android-enhet: från Android-agenten eller dess MDM |
 
 Allt som är markerat med Ja kommer från collectorns processor `resourcedetection` och finns redan i den konfiguration som OneUptime genererar åt dig.
 
@@ -184,7 +185,7 @@ Attribut läggs till och töms aldrig: ett attribut som slutar rapporteras ligge
 
 ## Tillgångsattribut för nätverksenheter
 
-En nätverksenhet (`entityType: network.device`) speglas från sin Network Device-post, och dess `descriptiveAttributes` använder samma nycklar som en värd använder för samma uppgifter, så en CMDB-kolumn innehåller serienumret oavsett om raden är en server eller en switch:
+En nätverksenhet (`entityType: network.device`) speglas från sin Nätverksenhet-post, och dess `descriptiveAttributes` använder samma nycklar som en värd använder för samma uppgifter, så en CMDB-kolumn innehåller serienumret oavsett om raden är en server eller en switch:
 
 | Fält | Nyckel | Var det kommer ifrån |
 | --- | --- | --- |
@@ -232,9 +233,9 @@ Ett objekt som försvinner mellan två körningar har antingen löpt ut (ett upp
 
 ## Skriv tillbaka
 
-Samma slutpunkter tar emot skrivningar, så en synkronisering kan skicka in värden i `customFields`: till exempel den tillgångsetikett som din CMDB redan äger, stämplad på det motsvarande OneUptime-objektet. Nyckeln behöver **Edit Telemetry Service** för det.
+Samma slutpunkter tar emot skrivningar, så en synkronisering kan skicka in värden i `customFields`: till exempel den tillgångsetikett som din CMDB redan äger, stämplad på det motsvarande OneUptime-objektet. Nyckeln behöver **Edit Inventory Item** för det.
 
-Du kan också lägga till objekt för saker som OneUptime inte kan se, med `POST /api/inventory-item`, en `entityType` av `external.service`, `external.database` eller `appliance` och ett `displayName`. OneUptime räknar ut identitetsnyckeln åt dig, och de objekten löper aldrig ut. Nyckeln behöver **Create Telemetry Service** för det.
+Du kan också lägga till objekt för saker som OneUptime inte kan se, med `POST /api/inventory-item`, en `entityType` av `external.service`, `external.database` eller `appliance` och ett `displayName`. OneUptime räknar ut identitetsnyckeln åt dig, och de objekten löper aldrig ut. Nyckeln behöver **Create Inventory Item** för det.
 
 ## Felsökning
 
@@ -243,7 +244,7 @@ I OneUptime Cloud fungerar API-nycklar bara medan projektet har planen **Growth*
 :::
 
 :::details Varje begäran besvaras med 422 You do not have permissions
-Nyckeln har ingen behörighet som läser inventariet. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: lägg till **Read Telemetry Service** på dess sida, som i [Innan du börjar](#innan-du-börjar).
+Nyckeln har ingen behörighet som läser inventariet. En nyckel som skapats med **Välj behörigheter senare** kan ingenting förrän den får en: lägg till **Read Inventory Item** på dess sida, som i [Innan du börjar](#innan-du-börjar).
 :::
 
 :::details Listan kommer tillbaka utan de kolumner jag behöver

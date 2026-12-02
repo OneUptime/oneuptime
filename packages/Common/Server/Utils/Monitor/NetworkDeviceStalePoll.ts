@@ -8,6 +8,11 @@ import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInsta
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import ObjectID from "../../../Types/ObjectID";
 import { NetworkDeviceMonitoringMethodUtil } from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
+import DeviceReachabilityUtil, {
+  DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES,
+  DEVICE_MIN_STALE_WINDOW_IN_MINUTES,
+  DEVICE_MISSED_POLL_ALLOWANCE,
+} from "../../../Utils/NetworkDevice/DeviceReachabilityUtil";
 
 /*
  * WHEN A NETWORK DEVICE'S POLLS STOP, ITS MONITORS SAY SO.
@@ -22,8 +27,9 @@ import { NetworkDeviceMonitoringMethodUtil } from "../../../Types/NetworkDevice/
  * So a worker job (NetworkDeviceMonitor:CheckStalePolls) looks for devices
  * whose last poll is older than three of their polling intervals (at least
  * ten minutes), and evaluates each monitor on them as a poll that found the
- * device unreachable, saying why no poll came. The next real poll evaluates
- * the monitor again, and a reachable device resolves what this opened.
+ * device unreachable, saying why no poll came - once per stale spell
+ * (NetworkDeviceStalePollReports). The next real poll evaluates the monitor
+ * again, and a reachable device resolves what this opened.
  *
  * A device whose polling someone turned off is left alone: the setting
  * pauses polling on purpose (a device watched by its traps alone, or one
@@ -41,23 +47,23 @@ export interface StalePollDevice {
   createdAt?: Date | undefined;
 }
 
-export const DEFAULT_POLLING_INTERVAL_IN_MINUTES: number = 5;
-export const MISSED_POLLS_BEFORE_STALE: number = 3;
-export const MIN_STALE_AFTER_IN_MINUTES: number = 10;
+/*
+ * Shared with DeviceReachabilityUtil so the Devices page "Stale" qualifier
+ * and the stale-poll monitor sweep always agree on when polls have stopped.
+ */
+export const DEFAULT_POLLING_INTERVAL_IN_MINUTES: number =
+  DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES;
+export const MISSED_POLLS_BEFORE_STALE: number = DEVICE_MISSED_POLL_ALLOWANCE;
+export const MIN_STALE_AFTER_IN_MINUTES: number =
+  DEVICE_MIN_STALE_WINDOW_IN_MINUTES;
 
 export default class NetworkDeviceStalePoll {
   // How long a device may go without a poll before its monitors say so.
   public static getStaleAfterInMinutes(
     pollingIntervalInMinutes: number | undefined,
   ): number {
-    const interval: number =
-      pollingIntervalInMinutes && pollingIntervalInMinutes > 0
-        ? pollingIntervalInMinutes
-        : DEFAULT_POLLING_INTERVAL_IN_MINUTES;
-
-    return Math.max(
-      interval * MISSED_POLLS_BEFORE_STALE,
-      MIN_STALE_AFTER_IN_MINUTES,
+    return DeviceReachabilityUtil.getStaleWindowInMinutes(
+      pollingIntervalInMinutes,
     );
   }
 
@@ -131,7 +137,12 @@ export default class NetworkDeviceStalePoll {
       return (instance.data?.filters || []).some(
         (filter: CriteriaFilter): boolean => {
           return (
-            filter.checkOn === CheckOn.SnmpIsOnline &&
+            (filter.checkOn === CheckOn.SnmpIsOnline ||
+              /*
+               * "No answer to ping is Offline" (issue #11071): a device
+               * no poll reaches answers no ping either.
+               */
+              filter.checkOn === CheckOn.IcmpIsReachable) &&
             filter.filterType === FilterType.False
           );
         },

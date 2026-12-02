@@ -3,7 +3,7 @@
 Stuur waarschuwingen van [Datadog](https://www.datadoghq.com)-monitors naar OneUptime, zodat elke waarschuwing een incident of een waarschuwing wordt, je bereikbaarheidsteam oproept wanneer het urgent is en wordt opgelost wanneer de Datadog-monitor herstelt. Datadog stuurt zijn waarschuwingen via zijn [Webhooks-integratie](https://docs.datadoghq.com/integrations/webhooks/), dus aan geen van beide kanten hoef je iets te installeren.
 
 :::cards
-- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een workflowsjabloon of een Incoming Request-monitor.
+- [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een workflowsjabloon of een monitor voor inkomende verzoeken.
 - [Beginnen met het sjabloon](#beginnen-met-het-sjabloon): Kies wie je oproept, kopieer de URL en zie wat elke waarschuwing doet.
 - [Waarschuwingen ontvangen met een monitor](#waarschuwingen-ontvangen-met-een-monitor): Eén incident per waarschuwing, opgelost bij herstel.
 - [Datadog configureren](#datadog-configureren): Een webhook, en de monitors die hem melden.
@@ -36,7 +36,7 @@ Stel eerst OneUptime in: dat geeft je de URL waar Datadog naartoe stuurt.
 | Weg | Gebruik hem als |
 | --- | --- |
 | Het workflowsjabloon (aanbevolen) | Je wilt elke waarschuwing als een incident of een waarschuwing met een ernst die volgt uit de prioriteit van de monitor, met de dienst opgeroepen voor P1 en P2, met waarschuwingsniveaus erop genoteerd, en opgelost bij herstel. Er valt niets te bouwen. |
-| Een Incoming Request-monitor | Je wilt incidenten zonder workflow, op elk abonnement, en een monitor waarvan de status Datadog volgt. |
+| Een monitor voor inkomende verzoeken | Je wilt incidenten zonder workflow, op elk abonnement, en een monitor waarvan de status Datadog volgt. |
 
 Beide krijgen dezelfde JSON van dezelfde webhook, dus je kunt met de ene beginnen en later overstappen door één URL in Datadog te wijzigen.
 
@@ -55,7 +55,7 @@ Daarna [configureer je Datadog](#datadog-configureren) zodat het zijn waarschuwi
 
 ### Wat de workflow doet
 
-Na de trigger **Webhook** leest de stap **Check With JavaScript** `read-event-1` de `transition` die Datadog stuurt, en **Incident From Another Tool**, of **Alert From Another Tool** in het sjabloon voor waarschuwingen, doet wat die betekent, via de cyclussleutel van de waarschuwing. Datadog bewaart die sleutel vanaf het moment dat een waarschuwing afgaat tot ze herstelt, en de volgende keer dat ze afgaat is de sleutel nieuw, zodat elke keer een eigen incident krijgt. Het incident bewaart de sleutel in zijn aangepaste veld `datadogAlertCycleKey`.
+Na de trigger **Webhook** leest de stap **Controleren met JavaScript** `read-event-1` de `transition` die Datadog stuurt, en **Incident uit een andere tool**, of **Waarschuwing uit een andere tool** in het sjabloon voor waarschuwingen, doet wat die betekent, via de cyclussleutel van de waarschuwing. Datadog bewaart die sleutel vanaf het moment dat een waarschuwing afgaat tot ze herstelt, en de volgende keer dat ze afgaat is de sleutel nieuw, zodat elke keer een eigen incident krijgt. Het incident bewaart de sleutel in zijn aangepaste veld `datadogAlertCycleKey`.
 
 | Overgang | Wat de workflow doet |
 | --- | --- |
@@ -64,7 +64,7 @@ Na de trigger **Webhook** leest de stap **Check With JavaScript** `read-event-1`
 | `Warn`, `Re-Warn`, `No Data`, `Re-No Data` | Voegt een privénotitie aan het incident van de waarschuwing toe, met wat de status van de monitor nu is. |
 | `Renotify` | Niets: de waarschuwing is nog open. |
 
-Een waarschuwingsniveau of een herstel voor een waarschuwing zonder incident verandert niets. Al het andere, zoals een verzoek van een ander hulpmiddel, blijft ongemoeid: `read-event-1` neemt **No**, en de **Stappen** van de uitvoering zeggen waarom. Er gaat niets terug naar Datadog: het lost zijn eigen waarschuwingen op wanneer het signaal herstelt, en daarmee wordt het incident opgelost.
+Een waarschuwingsniveau of een herstel voor een waarschuwing zonder incident verandert niets. Al het andere, zoals een verzoek van een ander hulpmiddel, blijft ongemoeid: `read-event-1` neemt **Nee**, en de **Stappen** van de uitvoering zeggen waarom. Er gaat niets terug naar Datadog: het lost zijn eigen waarschuwingen op wanneer het signaal herstelt, en daarmee wordt het incident opgelost.
 
 ### Prioriteiten en oproepen
 
@@ -82,16 +82,16 @@ Een nieuw incident roept het bereikbaarheidsbeleid op dat je hebt gekozen wannee
 Met eigen ernstniveaus gaan P1, P2 en geen prioriteit naar je ernstigste, P3 naar het middelste en P4 en P5 naar je minst ernstige.
 
 - Om een prioriteit op naam aan een van de jouwe toe te wijzen, bewerk je `SEVERITY_BY_NAME` in de stap `read-event-1`, zoals `{ P3: 'Minor Incident' }`.
-- Om ook voor P3 op te roepen, zet je **Compare with** van de stap `if-page-1` **If / Else** op `3`.
+- Om ook voor P3 op te roepen, zet je **Vergelijken met** van de stap `if-page-1` **Als / Anders** op `3`.
 
 ## Waarschuwingen ontvangen met een monitor
 
-Een [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke waarschuwing doet.
+Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) geeft je een URL, en zijn criteria bepalen wat elke waarschuwing doet.
 
 :::steps
 ### De monitor maken
 
-Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Incoming Request** onder **Monitortype**, noem hem `Datadog` en klik op **Volgende**.
+Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Datadog` en klik op **Volgende**.
 
 ### Een incident declareren voor elke waarschuwing
 
@@ -105,13 +105,13 @@ Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor 
 
 ### Eén incident per waarschuwing openen
 
-Open in hetzelfde criterium **Instellingen** en zet **Group incidents and alerts by a payload field** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
+Open in hetzelfde criterium **Instellingen** en zet **Incidenten en waarschuwingen groeperen op een veld uit de payload** aan. Vul het in zoals hieronder, zodat elke waarschuwing een eigen incident krijgt en haar herstel het oplost:
 
 | Veld | Waarde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alert_key` |
-| **Field that signals recovery** | `requestBody.transition` |
-| **Value that means recovered** | `Recovered` |
+| **Een apart incident openen voor elke…** | `requestBody.alert_key` |
+| **Veld dat herstel aangeeft** | `requestBody.transition` |
+| **Waarde die hersteld betekent** | `Recovered` |
 
 ### De monitor weer online brengen
 
@@ -200,7 +200,7 @@ curl -X POST "<url>" \
 
 Met het sjabloon opent een incident, met de titel `Datadog: High CPU`, en het bereikbaarheidsbeleid dat je hebt gekozen wordt opgeroepen. Met de monitor opent een incident, met de titel `[Triggered] High CPU`. Stuur hetzelfde verzoek met `transition` op `Recovered`, en het incident wordt opgelost.
 
-Test daarna vanuit Datadog: open een monitor die de webhook noemt, klik op **Test Notifications** en stuur de melding **Alert**. Om te zien dat ze is aangekomen, open je **Logboeken → Uitvoeringen** van de workflow, of de tijdlijn van de OneUptime-monitor.
+Test daarna vanuit Datadog: open een monitor die de webhook noemt, klik op **Test Notifications** en stuur de melding **Alert**. Om te zien dat ze is aangekomen, open je **Uitvoeringen** van de workflow, of de tijdlijn van de OneUptime-monitor.
 
 ## Problemen oplossen
 
@@ -211,7 +211,7 @@ Test daarna vanuit Datadog: open een monitor die de webhook noemt, klik op **Tes
 :::
 
 :::details De workflow draait, maar opent niets
-Open de uitvoering in **Logboeken → Uitvoeringen**. De vermelding `read-event-1` in de **Stappen** ervan zegt waarom hij **No** nam.
+Open de uitvoering in **Uitvoeringen**. De vermelding `read-event-1` in de **Stappen** ervan zegt waarom hij **Nee** nam.
 
 - `Datadog named no alert cycle key`: voeg `"alert_cycle_key": "$ALERT_CYCLE_KEY"` toe aan de payload van de webhook in Datadog.
 - `Datadog named no transition`: voeg `"transition": "$ALERT_TRANSITION"` toe aan de payload van de webhook in Datadog.
@@ -225,14 +225,14 @@ Open de uitvoering in **Logboeken → Uitvoeringen**. De vermelding `read-event-
 
 :::details Incidenten gaan open maar worden nooit opgelost
 - De Datadog-monitor moet de webhook ook van zijn herstel op de hoogte brengen. Een bericht dat de webhook alleen voor waarschuwingen noemt, binnen een voorwaarde, stuurt geen herstel.
-- Open met het sjabloon de uitvoering van het herstel in **Logboeken → Uitvoeringen**: de laatste stap zegt waarom. De `alert_cycle_key` van het herstel moet die van de waarschuwing zijn, dus laat `$ALERT_CYCLE_KEY` in de payload zoals het is.
+- Open met het sjabloon de uitvoering van het herstel in **Uitvoeringen**: de laatste stap zegt waarom. De `alert_cycle_key` van het herstel moet die van de waarschuwing zijn, dus laat `$ALERT_CYCLE_KEY` in de payload zoals het is.
 - Bij de monitor heeft het incident van het criterium **Incident automatisch oplossen** nodig, onder **Meer velden**.
-- **Value that means recovered** moet precies `Recovered` zijn. De vergelijking is hoofdlettergevoelig.
+- **Waarde die hersteld betekent** moet precies `Recovered` zijn. De vergelijking is hoofdlettergevoelig.
 - De `alert_key` van het herstel moet die van de waarschuwing zijn: laat `$ALERT_ID $ALERT_SCOPE` staan zoals in de payload.
 :::
 
 :::details Een veld toont de naam van een variabele, of niets
-Datadog vult alleen de variabelen in die op de gebeurtenis van toepassing zijn. Stuur een testmelding en kijk wat er is aangekomen: in de tijdlijn van de monitor, of voor een workflow in **Logboeken → Uitvoeringen**.
+Datadog vult alleen de variabelen in die op de gebeurtenis van toepassing zijn. Stuur een testmelding en kijk wat er is aangekomen: in de tijdlijn van de monitor, of voor een workflow in **Uitvoeringen**.
 :::
 
 :::details Elke waarschuwing van een monitor valt samen in één incident

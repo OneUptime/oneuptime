@@ -1,5 +1,6 @@
 import GlobalCache from "./GlobalCache";
 import InMemoryTTLCache from "./InMemoryTTLCache";
+import Redis, { ClientType } from "./Redis";
 import logger from "../Utils/Logger";
 import { randomBytes } from "crypto";
 
@@ -92,6 +93,29 @@ interface SharedRead {
   isSuperseded: boolean;
 }
 
+// Minimal ES2020-compatible WeakRef shape (native WeakRef is used at runtime).
+interface InstanceRef<T> {
+  deref(): T | undefined;
+}
+
+type WeakRefConstructor = new <T>(target: T) => InstanceRef<T>;
+
+function createInstanceRef<T>(target: T): InstanceRef<T> {
+  const NativeWeakRef: WeakRefConstructor | undefined = (
+    globalThis as unknown as { WeakRef?: WeakRefConstructor }
+  ).WeakRef;
+
+  if (NativeWeakRef) {
+    return new NativeWeakRef<T>(target);
+  }
+
+  return {
+    deref: (): T | undefined => {
+      return target;
+    },
+  };
+}
+
 // A key's shared part as a request got it.
 interface SharedAnswer {
   shared: string;
@@ -102,9 +126,39 @@ interface SharedAnswer {
 export default class CacheGenerations {
   /*
    * How long this process goes by a shared part it read before it asks
-   * Redis again: a change made in another process is seen here within it.
+   * Redis again when push invalidation is not active: a change made in
+   * another process is seen here within it.
    */
   public static readonly SHARED_READ_TTL_MS: number = 1_000;
+
+  /*
+   * When Redis Pub/Sub push invalidation is subscribed and healthy, bumps
+   * from other pods arrive in milliseconds instead of waiting for the next
+   * poll, so the fallback polling TTL stretches to 30 seconds — cutting
+   * steady-state Redis GET polling across pods by 30x while delivering
+   * faster cross-pod invalidation. If Pub/Sub drops or disconnects, the
+   * TTL immediately falls back to SHARED_READ_TTL_MS (1s).
+   */
+  public static readonly PUBSUB_SHARED_READ_TTL_MS: number = 30_000;
+
+  public static readonly PUBSUB_CHANNEL: string =
+    "oneuptime:cache-generations:bump";
+
+  private static readonly MIN_CONFIGURED_TTL_MS: number = 100;
+
+  // Live instances by namespace (WeakRefs so ephemeral test instances are GC'd).
+  private static readonly instancesByNamespace: Map<
+    string,
+    Set<InstanceRef<CacheGenerations>>
+  > = new Map();
+
+  // Single shared Pub/Sub subscriber connection per process.
+  private static subscriberClient: ClientType | null = null;
+  private static subscribedPrimaryClient: ClientType | null = null;
+  private static pubSubSubscribed: boolean = false;
+  private static pubSubSubscribing: boolean = false;
+  private static readonly watchedPrimaryClients: WeakSet<ClientType> =
+    new WeakSet<ClientType>();
 
   private readonly namespace: string;
   private readonly ttlSeconds: number;
@@ -134,6 +188,334 @@ export default class CacheGenerations {
     this.shared = new InMemoryTTLCache<string>(maxKeys);
     this.lastSeen = new InMemoryTTLCache<string>(maxKeys);
     this.own = new InMemoryTTLCache<OwnGeneration>(maxKeys);
+
+    CacheGenerations.registerInstance(this);
+  }
+
+  /*
+   * Effective TTL for remembered shared generations:
+   *   1. Explicit CACHE_GENERATIONS_SHARED_READ_TTL_MS env override (if valid).
+   *   2. PUBSUB_SHARED_READ_TTL_MS (or CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS)
+   *      when Redis Pub/Sub push invalidation is subscribed and active.
+   *   3. SHARED_READ_TTL_MS (1s) fallback when polling without Pub/Sub.
+   */
+  public static getSharedReadTtlMs(): number {
+    const explicitRaw: string | undefined =
+      process.env["CACHE_GENERATIONS_SHARED_READ_TTL_MS"];
+
+    if (explicitRaw) {
+      const parsed: number = Number(explicitRaw);
+
+      if (
+        Number.isFinite(parsed) &&
+        parsed >= CacheGenerations.MIN_CONFIGURED_TTL_MS
+      ) {
+        return Math.floor(parsed);
+      }
+    }
+
+    if (CacheGenerations.pubSubSubscribed) {
+      const pubSubRaw: string | undefined =
+        process.env["CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS"];
+
+      if (pubSubRaw) {
+        const parsed: number = Number(pubSubRaw);
+
+        if (
+          Number.isFinite(parsed) &&
+          parsed >= CacheGenerations.MIN_CONFIGURED_TTL_MS
+        ) {
+          return Math.floor(parsed);
+        }
+      }
+
+      return CacheGenerations.PUBSUB_SHARED_READ_TTL_MS;
+    }
+
+    return CacheGenerations.SHARED_READ_TTL_MS;
+  }
+
+  public static isPubSubSubscribed(): boolean {
+    return CacheGenerations.pubSubSubscribed;
+  }
+
+  public static disconnectPubSub(): void {
+    CacheGenerations.pubSubSubscribed = false;
+    CacheGenerations.pubSubSubscribing = false;
+    CacheGenerations.subscribedPrimaryClient = null;
+
+    const subscriber: ClientType | null = CacheGenerations.subscriberClient;
+    CacheGenerations.subscriberClient = null;
+
+    if (subscriber) {
+      try {
+        subscriber.disconnect();
+      } catch {
+        // Best-effort teardown.
+      }
+    }
+  }
+
+  private static registerInstance(instance: CacheGenerations): void {
+    let refs: Set<InstanceRef<CacheGenerations>> | undefined =
+      CacheGenerations.instancesByNamespace.get(instance.namespace);
+
+    if (!refs) {
+      refs = new Set<InstanceRef<CacheGenerations>>();
+      CacheGenerations.instancesByNamespace.set(instance.namespace, refs);
+    }
+
+    refs.add(createInstanceRef(instance));
+  }
+
+  private static clearSharedOnAllInstances(): void {
+    for (const refs of CacheGenerations.instancesByNamespace.values()) {
+      for (const ref of refs) {
+        const instance: CacheGenerations | undefined = ref.deref();
+
+        if (!instance) {
+          refs.delete(ref);
+          continue;
+        }
+
+        instance.shared.clear();
+        for (const read of instance.reads.values()) {
+          read.isSuperseded = true;
+        }
+        instance.reads.clear();
+      }
+    }
+  }
+
+  private static handlePubSubMessage(channel: string, message: string): void {
+    if (channel !== CacheGenerations.PUBSUB_CHANNEL) {
+      return;
+    }
+
+    let parsed: unknown;
+
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length !== 3 ||
+      typeof parsed[0] !== "string" ||
+      typeof parsed[1] !== "string" ||
+      typeof parsed[2] !== "string"
+    ) {
+      return;
+    }
+
+    const [namespace, key, token] = parsed as [string, string, string];
+    const refs: Set<InstanceRef<CacheGenerations>> | undefined =
+      CacheGenerations.instancesByNamespace.get(namespace);
+
+    if (!refs) {
+      return;
+    }
+
+    for (const ref of refs) {
+      const instance: CacheGenerations | undefined = ref.deref();
+
+      if (!instance) {
+        refs.delete(ref);
+        continue;
+      }
+
+      instance.applyRemoteBump(key, token);
+    }
+  }
+
+  private static ensurePubSubSubscribed(): void {
+    if (process.env["CACHE_GENERATIONS_PUBSUB_ENABLED"] === "false") {
+      return;
+    }
+
+    const primary: ClientType | null = Redis.getClient();
+
+    if (!primary || !Redis.isConnected()) {
+      return;
+    }
+
+    if (
+      CacheGenerations.subscribedPrimaryClient === primary &&
+      (CacheGenerations.subscriberClient !== null ||
+        CacheGenerations.pubSubSubscribed ||
+        CacheGenerations.pubSubSubscribing)
+    ) {
+      return;
+    }
+
+    if (typeof primary.duplicate !== "function") {
+      return;
+    }
+
+    // If the primary Redis client was replaced (e.g. reconnect), clean up old sub.
+    if (
+      CacheGenerations.subscribedPrimaryClient &&
+      CacheGenerations.subscribedPrimaryClient !== primary
+    ) {
+      CacheGenerations.disconnectPubSub();
+    }
+
+    CacheGenerations.subscribedPrimaryClient = primary;
+    CacheGenerations.pubSubSubscribing = true;
+
+    if (
+      !CacheGenerations.watchedPrimaryClients.has(primary) &&
+      typeof primary.on === "function"
+    ) {
+      CacheGenerations.watchedPrimaryClients.add(primary);
+
+      const onPrimaryDisconnect: () => void = (): void => {
+        if (CacheGenerations.subscribedPrimaryClient === primary) {
+          CacheGenerations.disconnectPubSub();
+          CacheGenerations.clearSharedOnAllInstances();
+        }
+      };
+
+      primary.on("close", onPrimaryDisconnect);
+      primary.on("end", onPrimaryDisconnect);
+    }
+
+    try {
+      const subscriber: ClientType = primary.duplicate();
+      CacheGenerations.subscriberClient = subscriber;
+
+      const subscribeChannel: () => void = (): void => {
+        if (CacheGenerations.subscriberClient !== subscriber) {
+          return;
+        }
+
+        if (typeof subscriber.subscribe !== "function") {
+          CacheGenerations.pubSubSubscribing = false;
+          return;
+        }
+
+        Promise.resolve(subscriber.subscribe(CacheGenerations.PUBSUB_CHANNEL))
+          .then((): void => {
+            if (CacheGenerations.subscriberClient !== subscriber) {
+              return;
+            }
+            /*
+             * Clear any pre-subscribe shared reads once so nothing that
+             * landed before the subscription became active sits cached for
+             * the longer Pub/Sub TTL.
+             */
+            CacheGenerations.clearSharedOnAllInstances();
+            CacheGenerations.pubSubSubscribed = true;
+            CacheGenerations.pubSubSubscribing = false;
+          })
+          .catch((err: unknown): void => {
+            if (CacheGenerations.subscriberClient === subscriber) {
+              CacheGenerations.pubSubSubscribed = false;
+              CacheGenerations.pubSubSubscribing = false;
+            }
+            logger.debug(
+              `CacheGenerations: Pub/Sub subscribe failed, falling back to polling: ${String(err)}`,
+            );
+          });
+      };
+
+      if (typeof subscriber.on === "function") {
+        subscriber.on("message", (channel: string, message: string): void => {
+          CacheGenerations.handlePubSubMessage(channel, message);
+        });
+
+        const onSubscriberDrop: () => void = (): void => {
+          if (CacheGenerations.subscriberClient === subscriber) {
+            CacheGenerations.pubSubSubscribed = false;
+            CacheGenerations.clearSharedOnAllInstances();
+          }
+        };
+
+        subscriber.on("error", (err: unknown): void => {
+          onSubscriberDrop();
+          logger.debug(
+            `CacheGenerations: Pub/Sub connection error, falling back to polling: ${String(err)}`,
+          );
+        });
+        subscriber.on("close", onSubscriberDrop);
+        subscriber.on("reconnecting", onSubscriberDrop);
+        subscriber.on("end", (): void => {
+          onSubscriberDrop();
+          if (CacheGenerations.subscriberClient === subscriber) {
+            CacheGenerations.subscriberClient = null;
+            CacheGenerations.subscribedPrimaryClient = null;
+            CacheGenerations.pubSubSubscribing = false;
+          }
+        });
+        subscriber.on("ready", (): void => {
+          subscribeChannel();
+        });
+      }
+
+      if (subscriber.status === "ready") {
+        subscribeChannel();
+      } else if (
+        typeof subscriber.connect === "function" &&
+        subscriber.status === "wait"
+      ) {
+        Promise.resolve(subscriber.connect())
+          .then((): void => {
+            if (
+              CacheGenerations.subscriberClient === subscriber &&
+              !CacheGenerations.pubSubSubscribed
+            ) {
+              subscribeChannel();
+            }
+          })
+          .catch((err: unknown): void => {
+            if (CacheGenerations.subscriberClient === subscriber) {
+              CacheGenerations.pubSubSubscribed = false;
+              CacheGenerations.pubSubSubscribing = false;
+            }
+            logger.debug(
+              `CacheGenerations: Pub/Sub connect failed, falling back to polling: ${String(err)}`,
+            );
+          });
+      }
+    } catch (err) {
+      CacheGenerations.pubSubSubscribed = false;
+      CacheGenerations.pubSubSubscribing = false;
+      logger.debug(
+        `CacheGenerations: Pub/Sub initialization failed, falling back to polling: ${String(err)}`,
+      );
+    }
+  }
+
+  private static publishBumpNotification(
+    namespace: string,
+    key: string,
+    token: string,
+  ): void {
+    if (process.env["CACHE_GENERATIONS_PUBSUB_ENABLED"] === "false") {
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (
+      !client ||
+      !Redis.isConnected() ||
+      typeof client.publish !== "function"
+    ) {
+      return;
+    }
+
+    const payload: string = JSON.stringify([namespace, key, token]);
+
+    Promise.resolve(
+      client.publish(CacheGenerations.PUBSUB_CHANNEL, payload),
+    ).catch((err: unknown): void => {
+      logger.debug(
+        `CacheGenerations: Pub/Sub publish failed (polling fallback still applies): ${String(err)}`,
+      );
+    });
   }
 
   /*
@@ -214,6 +596,23 @@ export default class CacheGenerations {
   }
 
   /*
+   * Whether a generation get() answered was read from Redis - so a change
+   * made in any process is in it, or will be within SHARED_READ_TTL_MS -
+   * rather than standing in for a Redis that could not be reached, when only
+   * this process's own changes count. A cache whose entries must never
+   * outlive a change made elsewhere by more than that keeps nothing under a
+   * generation of which this is false.
+   */
+  public static isSharedGeneration(generation: string): boolean {
+    const shared: string = generation.split(PARTS_SEPARATOR)[0] || "";
+
+    return !(
+      shared === UNREACHABLE_GENERATION ||
+      shared.startsWith(`${UNREACHABLE_GENERATION}:`)
+    );
+  }
+
+  /*
    * A key's shared part as getShared answers it - unless a change was made
    * to the key while it was being read. Then what the change left counts
    * instead: the shared part it wrote, or this process's own part, which
@@ -248,6 +647,8 @@ export default class CacheGenerations {
    * time.
    */
   private async getShared(key: string): Promise<SharedAnswer> {
+    CacheGenerations.ensurePubSubSubscribed();
+
     const remembered: string | undefined = this.shared.get(key);
 
     if (remembered !== undefined) {
@@ -333,6 +734,8 @@ export default class CacheGenerations {
     if (this.own.get(key) === own) {
       this.own.delete(key);
     }
+
+    CacheGenerations.publishBumpNotification(this.namespace, key, token);
   }
 
   /*
@@ -368,8 +771,27 @@ export default class CacheGenerations {
   }
 
   private remember(key: string, shared: string): void {
-    this.shared.set(key, shared, CacheGenerations.SHARED_READ_TTL_MS);
+    this.shared.set(key, shared, CacheGenerations.getSharedReadTtlMs());
     this.lastSeen.set(key, shared, this.ttlSeconds * 1000);
+  }
+
+  /*
+   * Apply a push invalidation received over Redis Pub/Sub from another pod.
+   * Only updates keys this process actually tracks (avoiding cache pollution
+   * from keys this pod does not serve) and never removes `this.own` so any
+   * unsent local bump continues counting locally.
+   */
+  private applyRemoteBump(key: string, token: string): void {
+    if (
+      this.shared.get(key) === undefined &&
+      this.lastSeen.get(key) === undefined &&
+      !this.reads.has(key)
+    ) {
+      return;
+    }
+
+    this.supersedeRead(key);
+    this.remember(key, token);
   }
 
   private supersedeRead(key: string): void {

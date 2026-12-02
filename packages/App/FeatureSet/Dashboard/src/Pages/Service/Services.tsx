@@ -1,9 +1,16 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import { ARCHIVE_INSTEAD_OF_DELETE } from "../../Components/Archive/ResourceArchiveCopy";
 import ServiceElement from "../../Components/Service/ServiceElement";
 import PageComponentProps from "../PageComponentProps";
 import IconProp from "Common/Types/Icon/IconProp";
-import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   detectServiceLanguage,
   SERVICE_LANGUAGE_DISPLAY_NAMES,
@@ -31,8 +38,10 @@ import {
   SET_UP_TELEMETRY_ACTION,
 } from "../../Components/Service/ServiceListCopy";
 import Service from "Common/Models/DatabaseModels/Service";
+import ServiceCustomField from "Common/Models/DatabaseModels/ServiceCustomField";
 import ServiceOwnerTeam from "Common/Models/DatabaseModels/ServiceOwnerTeam";
 import ServiceOwnerUser from "Common/Models/DatabaseModels/ServiceOwnerUser";
+import useCustomFieldFacets from "../../Components/CustomFields/useCustomFieldFacets";
 import React, {
   Fragment,
   FunctionComponent,
@@ -41,10 +50,22 @@ import React, {
 } from "react";
 import OwnersCell from "../../Components/ResourceOwners/OwnersCell";
 import useResourceOwners from "../../Components/ResourceOwners/useResourceOwners";
+import useProductFirstRun, {
+  ProductFirstRun,
+} from "../../Components/ProductOnboarding/UseProductFirstRun";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 const ServicesPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  // Until the first one, the page explains the product under the empty table.
+  const firstRun: ProductFirstRun = useProductFirstRun<Service>({
+    modelType: Service,
+    query: { isArchived: false },
+  });
   const { bulkActions: labelBulkActions, modals: labelBulkActionModals } =
     useBulkLabelActions<Service>({ modelType: Service });
 
@@ -55,8 +76,18 @@ const ServicesPage: FunctionComponent<
       resourceIdField: "serviceId",
     });
 
+  /*
+   * A row's Delete and Archive, and the bulk ones, say what still uses
+   * the records first (#7435).
+   */
+  const usedBy: UsedByListActions<Service> = getUsedByListActions<Service>(
+    UsedByRecordKind.Service,
+  );
+
   const { archiveBulkActions, archiveRowActions } =
     useBulkArchiveActions<Service>({
+      archiveConfirmDetails: usedBy.archiveConfirmDetails,
+      getArchiveConfirmationDetails: usedBy.getArchiveConfirmationDetails,
       modelType: Service,
     });
 
@@ -68,6 +99,11 @@ const ServicesPage: FunctionComponent<
     id: ObjectID;
     name: string;
   } | null>(null);
+
+  const { facets: customFieldFacets, isLoading: areCustomFieldFacetsLoading } =
+    useCustomFieldFacets({
+      customFieldsModelType: ServiceCustomField,
+    });
 
   const {
     getOwnersForResource,
@@ -84,6 +120,8 @@ const ServicesPage: FunctionComponent<
     ownerTeamModelType: ServiceOwnerTeam,
     resourceIdField: "serviceId",
     showLabelsFacet: true,
+    extraFacets: customFieldFacets,
+    areFacetsLoading: areCustomFieldFacetsLoading,
   });
 
   // Description and labels fold together under one Advanced section.
@@ -94,17 +132,20 @@ const ServicesPage: FunctionComponent<
     <Fragment>
       <ModelTable<Service>
         modelType={Service}
+        customFieldsModelType={ServiceCustomField}
+        refreshToggle={firstRun.refreshToken}
+        showCreateForm={firstRun.showCreateForm}
         // Archive in each row's ⋯ menu, as in Bulk Actions.
         actionButtons={[...archiveRowActions]}
         id="service-table"
         userPreferencesKey="service-table"
-        topContent={filterBar}
+        topContent={firstRun.getTopContent(filterBar)}
         /*
          * A service appears by itself when telemetry with a new service.name
          * arrives, so an empty list says so, with the setup guide beside the
          * Create button for a service made by hand.
          */
-        emptyState={{
+        emptyState={firstRun.getEmptyState({
           ...facetEmptyState,
           description: SERVICES_EMPTY_DESCRIPTION,
           actions: [
@@ -121,7 +162,7 @@ const ServicesPage: FunctionComponent<
               },
             },
           ],
-        }}
+        })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery({ isArchived: false })}
@@ -132,6 +173,7 @@ const ServicesPage: FunctionComponent<
           tableId: "service-table",
         }}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
@@ -139,6 +181,7 @@ const ServicesPage: FunctionComponent<
           item: Service,
           modalType?: ModalType,
         ): Promise<Service> => {
+          firstRun.onRecordCreated();
           if (item._id && modalType !== ModalType.Edit) {
             setAddedService({
               id: new ObjectID(item._id.toString()),
@@ -153,6 +196,7 @@ const ServicesPage: FunctionComponent<
             ...ownerBulkActions,
             ...archiveBulkActions,
           ],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
         name="Services"
         isViewable={true}
@@ -160,6 +204,7 @@ const ServicesPage: FunctionComponent<
           title: "Services",
           description:
             "The applications and microservices you run. Each service brings together its logs, traces, metrics, exceptions, incidents and owners in one place.",
+          titleGlossaryTerm: GlossaryTerm.Service,
         }}
         showViewIdButton={true}
         selectMoreFields={{
@@ -232,10 +277,15 @@ const ServicesPage: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // A mark beside the name: the name reads its own way, the cell the page's.
+            getLineText: drawsItsOwnLines,
             getElement: (service: Service): ReactElement => {
               return (
                 <Fragment>
-                  <ServiceElement service={service} />
+                  <ServiceElement
+                    service={service}
+                    serviceNameClassName="min-w-0 truncate"
+                  />
                 </Fragment>
               );
             },
@@ -260,16 +310,15 @@ const ServicesPage: FunctionComponent<
                 techStack: item.techStack,
               });
               if (!language) {
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700">
-                  <Icon
-                    icon={IconProp.Code}
-                    className="h-3 w-3 text-gray-500"
-                  />
-                  {SERVICE_LANGUAGE_DISPLAY_NAMES[language]}
-                </span>
+                <Pill
+                  text={SERVICE_LANGUAGE_DISPLAY_NAMES[language]}
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  icon={IconProp.Code}
+                />
               );
             },
           },
@@ -312,6 +361,14 @@ const ServicesPage: FunctionComponent<
           },
         ]}
       />
+      {firstRun.isFirstRun && (
+        <ProductShowcase
+          product={ProductKey.Services}
+          // The empty table above says what the list is for.
+          hidesDescription={true}
+          startButton={firstRun.startButton}
+        />
+      )}
       {addedService && (
         <ServiceAddedModal
           serviceId={addedService.id}

@@ -6,6 +6,7 @@ import ObjectID from "Common/Types/ObjectID";
 import SideMenu from "Common/UI/Components/SideMenu/SideMenu";
 import SideMenuItem from "Common/UI/Components/SideMenu/SideMenuItem";
 import SideMenuSection from "Common/UI/Components/SideMenu/SideMenuSection";
+import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
 import RecommendationsSideMenuItem from "../../../Components/Recommendations/RecommendationsSideMenuItem";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
@@ -20,6 +21,16 @@ export interface ComponentProps {
 const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  /*
+   * A person's page is one of the people Users lists, so Users stays the
+   * marked entry there, as Executions does on a runbook's run.
+   */
+  const personRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_PERSON] as Route,
+    { modelId: props.modelId },
+  );
+  const isOnPersonPage: boolean = Navigation.isOnThisPage(personRoute);
+
   return (
     <SideMenu>
       <SideMenuSection title="Basic">
@@ -100,16 +111,72 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Session Replay">
+      {/*
+       * Product Analytics and Session Replay start folded on the application
+       * overview so the menu stays calm (Basic + Observability open), and each
+       * opens automatically whenever you visit any of its own pages.
+       */}
+      <SideMenuSection title="Product Analytics" defaultCollapsed={true}>
         <SideMenuItem
           link={{
-            title: "Session Replay",
+            title: "Users",
             to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY] as Route,
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_USERS
+              ] as Route,
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Film}
+          activeRoute={isOnPersonPage ? personRoute : undefined}
+          icon={IconProp.UserCircle}
+        />
+        <SideMenuItem
+          link={{
+            title: "Sessions",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SESSIONS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.PresentationChartLine}
+        />
+        <SideMenuItem
+          link={{
+            title: "Events",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_EVENTS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.CursorArrowRays}
+        />
+        <SideMenuItem
+          link={{
+            title: "Funnels",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Funnel}
+        />
+        <SideMenuItem
+          link={{
+            title: "User Retention",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_RETENTION
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.TableCells}
         />
         <SideMenuItem
           link={{
@@ -120,6 +187,31 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
             ),
           }}
           icon={IconProp.Share}
+        />
+        <SideMenuItem
+          link={{
+            title: "Analytics Settings",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SETTINGS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Settings}
+        />
+      </SideMenuSection>
+
+      <SideMenuSection title="Session Replay" defaultCollapsed={true}>
+        <SideMenuItem
+          link={{
+            title: "Session Replay",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.Film}
         />
         <SideMenuItem
           link={{
@@ -159,6 +251,18 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
         />
         <SideMenuItem
           link={{
+            title: "Frustration Signals",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[
+                PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_FRUSTRATION_SIGNALS
+              ] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.FaceFrown}
+        />
+        <SideMenuItem
+          link={{
             title: "Replay Access Log",
             to: RouteUtil.populateRouteParams(
               RouteMap[
@@ -183,7 +287,18 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
         />
       </SideMenuSection>
 
-      <SideMenuSection title="Settings">
+      {getDeveloperSideMenuSection({
+        modelType: RumApplicationModel,
+        scope: DeveloperDocsScope.View,
+        modelId: props.modelId,
+      })}
+
+      <SideMenuSection title="Advanced">
+        {/*
+         * Settings sits with the other pages that change the record. It
+         * was the only entry of a Settings section, under a heading of
+         * its own name (#9134).
+         */}
         <SideMenuItem
           link={{
             title: "Settings",
@@ -194,15 +309,16 @@ const RumApplicationViewSideMenu: FunctionComponent<ComponentProps> = (
           }}
           icon={IconProp.Settings}
         />
-      </SideMenuSection>
-
-      {getDeveloperSideMenuSection({
-        modelType: RumApplicationModel,
-        scope: DeveloperDocsScope.View,
-        modelId: props.modelId,
-      })}
-
-      <SideMenuSection title="Advanced">
+        <SideMenuItem
+          link={{
+            title: "Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.RUM_APPLICATION_VIEW_AUDIT_LOGS] as Route,
+              { modelId: props.modelId },
+            ),
+          }}
+          icon={IconProp.List}
+        />
         <SideMenuItem
           link={{
             title: "Delete Application",

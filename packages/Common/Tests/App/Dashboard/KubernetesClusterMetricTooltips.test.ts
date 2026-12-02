@@ -133,9 +133,11 @@ describe("the Kubernetes cluster description records read well", () => {
         "nodesNotReady",
         "podHealth",
         "pods",
+        "podsCannotRun",
         "podsFailed",
         "podsPending",
         "podsRunning",
+        "podsUnknown",
         "topCpuPods",
         "topMemoryPods",
       ].sort(),
@@ -223,6 +225,8 @@ const TITLED: Array<[string, string]> = [
   ["Running", CLUSTER.podsRunning],
   ["Pending", CLUSTER.podsPending],
   ["Failed", CLUSTER.podsFailed],
+  ["Can't run", CLUSTER.podsCannotRun],
+  ["Unknown", CLUSTER.podsUnknown],
   ["Nodes Not Ready", CLUSTER.nodesNotReady],
   ["Cluster Health", CLUSTER.clusterHealth],
   ["Cluster Health", CLUSTER.clusterHealthOpenShift],
@@ -381,13 +385,21 @@ describe("accuracy: the golden tiles and the charts under them", () => {
     expect(CLUSTER.cpuChart).toContain("empty");
   });
 
-  test("memory is an absolute total across nodes that includes cache", () => {
-    expect(CLUSTER.memory).toContain("added together");
-    expect(CLUSTER.memory).toContain("cache");
+  /*
+   * Issue #9113: the tile divides the nodes' working set (memory apps hold,
+   * k8s.node.memory.working_set) by their allocatable memory, as CPU
+   * divides by allocatable CPU; the chart plots the same working set in
+   * bytes. Neither counts the file cache the kernel can free.
+   */
+  test("memory is the working set across nodes as a share of allocatable memory, without cache", () => {
+    expect(CLUSTER.memory).toContain("on all nodes");
+    expect(CLUSTER.memory).toContain("as a share of allocatable memory");
+    expect(CLUSTER.memory).toContain("file cache left out");
+    // What the tile shows when there is nothing to divide by.
+    expect(CLUSTER.memory).toContain("No bar if none is reported");
     expect(CLUSTER.memoryChart).toContain("bytes");
-    expect(CLUSTER.memoryChart).toContain("cache");
-    // Not a percentage - there is no denominator.
-    expect(CLUSTER.memory).not.toContain("%");
+    expect(CLUSTER.memoryChart).toContain("is left out");
+    expect(CLUSTER.memoryChart).not.toContain("Includes file cache");
   });
 
   /*
@@ -718,8 +730,20 @@ describe("accuracy: costs", () => {
     expect(COST.efficiency).toContain("above 100% means more was used");
     expect(COST.efficiency).toContain("Green from 70%, red below 40%");
     expect(COST.clusterEfficiency).toContain("Green from 70%, red below 40%");
-    // The project table's average includes the idle rows.
-    expect(COST.clusterEfficiency).toContain("idle-capacity records included");
+  });
+
+  /*
+   * #9635: every efficiency is weighted by what the CPU and memory cost, as
+   * the overview's is, and none of them averages the idle rows in.
+   */
+  test("efficiency is weighted by cost on both Costs pages, and leaves idle capacity out", () => {
+    for (const text of [COST.efficiency, COST.clusterEfficiency]) {
+      expect(text).toContain("weighted by what that CPU and memory cost");
+      expect(text).not.toContain("averaged");
+      expect(text).not.toContain("records");
+    }
+
+    expect(COST.clusterEfficiency).toContain("Idle capacity is not counted");
   });
 
   test("other = total minus the three named components", () => {

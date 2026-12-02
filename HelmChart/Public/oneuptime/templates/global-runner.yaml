@@ -1,4 +1,5 @@
 {{- if and .Values.globalRunner.enabled (not .Values.deployment.disableDeployments) }}
+{{- $runnerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "globalRunner" "Configured" $.Values.globalRunner.resources) | fromYaml }}
 {{- /*
 The bundled global Runner (Common/Types/Runner/BundledGlobalRunner.ts): it runs
 the runbook JavaScript steps, each in a sandbox of its own that reaches the
@@ -33,11 +34,15 @@ spec:
   an upgrade does not set the count back under it.
   */}}
   {{- if not (and $.Values.keda.enabled (($.Values.globalRunner.keda).enabled)) }}
-  replicas: {{ $.Values.globalRunner.replicaCount }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "globalRunner" "Configured" $.Values.globalRunner.replicaCount "StockDefault" 1) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.globalRunner.disableTelemetryCollection "ExtraEnv" $.Values.globalRunner.extraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name "global-runner" }}
         {{- if $.Values.deployment.includeTimestampLabel }}
@@ -45,6 +50,7 @@ spec:
         {{- end }}
         appname: oneuptime
     spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.globalRunner.terminationGracePeriodSeconds "Default" 90) }}
       automountServiceAccountToken: false
       {{- if $.Values.imagePullSecrets }}
       imagePullSecrets:
@@ -78,6 +84,35 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "global-runner" "ImageName" "runner") }}
           name: {{ printf "%s-%s" $.Release.Name "global-runner" }}
+          {{- if $.Values.startupProbe.enabled }}
+          startupProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.globalRunner.ports.http }}
+            periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
+          {{- end }}
+          {{- if $.Values.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.globalRunner.ports.http }}
+            periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
+            initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: {{ $.Values.globalRunner.ports.http }}
+            periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
+            initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
+            timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
+          {{- end }}
           {{- if $.Values.globalRunner.containerSecurityContext }}
           securityContext:
             {{- toYaml $.Values.globalRunner.containerSecurityContext | nindent 12 }}
@@ -88,13 +123,17 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             - name: LOG_LEVEL
-              value: {{ $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
             - name: PORT
               value: {{ $.Values.globalRunner.ports.http | squote }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
-              value: {{ $.Values.openTelemetryExporter.headers }}
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
-              value: {{ $.Values.openTelemetryExporter.endpoint }}
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
+            {{- if $.Values.openTelemetryExporter.metricsTemporality }}
+            - name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+              value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.metricsTemporality }}
+            {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "global-runner")) | nindent 12 }}
             - name: ONEUPTIME_URL
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}
@@ -120,6 +159,7 @@ spec:
             - name: ENABLE_PROFILING
               value: {{ $.Values.globalRunner.enableProfiling | quote }}
             {{- end }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.globalRunner.nodeMaxHeapMb "Resources" $runnerEffResources) | nindent 12 }}
             {{- with $.Values.globalRunner.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -131,9 +171,9 @@ spec:
             - containerPort: {{ $.Values.globalRunner.ports.http }}
               protocol: TCP
               name: http
-          {{- if $.Values.globalRunner.resources }}
+          {{- if $runnerEffResources }}
           resources:
-            {{- toYaml $.Values.globalRunner.resources | nindent 12 }}
+            {{- toYaml $runnerEffResources | nindent 12 }}
           {{- end }}
       restartPolicy: {{ $.Values.image.restartPolicy }}
 {{- if and $.Values.keda.enabled (($.Values.globalRunner.keda).enabled) }}
@@ -145,5 +185,10 @@ else calls the global Runner.
 */}}
 {{- $globalRunnerPorts := dict "http" $.Values.globalRunner.ports.http }}
 {{- include "oneuptime.service" (dict "ServiceName" "global-runner" "Ports" $globalRunnerPorts "Release" $.Release "Values" $.Values) }}
+{{- end }}
+{{- $runnerPdb := include "oneuptime.pdb" (dict "ServiceName" "global-runner" "Override" $.Values.globalRunner.podDisruptionBudget "Release" $.Release "Values" $.Values) }}
+{{- if $runnerPdb }}
+---
+{{ $runnerPdb }}
 {{- end }}
 {{- end }}

@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#one-control-for-one-job
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -668,12 +669,15 @@ const NAME_DESCRIPTION: Array<string> = ["name", "description"];
 const LABELS_ONLY: Array<string> = [LABELS_KEY];
 
 export const LABELS_FORM_SHAPES: Array<FormShape> = [
-  // Edit dialogs of three fields: the stepper existed only for Labels.
+  /*
+   * Edit dialogs of three fields: the stepper existed only for Labels. A
+   * monitor's folds the network device it checks beside the labels (#9545).
+   */
   onePage(
     `${DASHBOARD}/Components/Monitor/Overview/MonitorOverviewDetailsCard.tsx`,
     "CardModelDetail: Monitor Details",
     NAME_DESCRIPTION,
-    LABELS_ONLY,
+    [LABELS_KEY, "networkDevice"],
   ),
   onePage(
     `${DASHBOARD}/Pages/StatusPages/View/Index.tsx`,
@@ -713,7 +717,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
   ),
   onePage(
     `${DASHBOARD}/Pages/OnCallDuty/OnCallDutyPolicy/Index.tsx`,
-    "CardModelDetail: On-Call Policy > On-Call Policy Details",
+    "ModelFormModal: On-Call Policy > Edit On-Call Policy",
     NAME_DESCRIPTION,
     LABELS_ONLY,
   ),
@@ -802,7 +806,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
     `${DASHBOARD}/Pages/OnCallDuty/OnCallDutySchedules.tsx`,
     "ModelTable: On-Call > Schedules",
     ["name", "SCHEDULE_TAKES_TURNS_FIELD_KEY"],
-    ["SCHEDULE_TURN_LENGTH_FIELD_KEY", "timezone", "description", "labels"],
+    ["turnLength", "timezone", "description", "labels"],
   ),
   onePage(
     `${DASHBOARD}/Pages/Runbook/Runbooks.tsx`,
@@ -852,8 +856,9 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
   /*
    * Stepped forms: the Labels step goes, the field folds where the name is.
    * Create Monitor (create-monitor-simpler) asks what to monitor first, then
-   * the name, and folds the description beside the labels; a monitor
-   * template's Monitor Defaults step does the same.
+   * the name, and folds the description beside the labels - and the network
+   * device a monitor of a host checks (#9545); a monitor template's Monitor
+   * Defaults step does the same.
    */
   {
     file: `${DASHBOARD}/Pages/Monitor/Create.tsx`,
@@ -862,7 +867,7 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
     rows: {
       "monitor-info": {
         open: ["monitorType", "name"],
-        folded: ["description", LABELS_KEY],
+        folded: ["description", LABELS_KEY, "networkDevice"],
       },
     },
   },
@@ -956,22 +961,40 @@ export const LABELS_FORM_SHAPES: Array<FormShape> = [
     LABELS_ONLY,
   ),
   /*
-   * SLO create is one page: the name and the target, and everything that
-   * starts from a default folded with the labels (SloFormFields.ts).
+   * SLO create asks what the SLO measures first (the SLI type, and for a
+   * request SLO its services and for a latency one its threshold), then the
+   * name and the target, with everything that starts from a default folded
+   * with the labels (SloFormFields.ts).
    */
-  onePage(
-    `${DASHBOARD}/Pages/Slo/Slos.tsx`,
-    "ModelTable: SLOs",
-    ["name", "targetPercentage"],
-    [
-      "description",
-      "atRiskThresholdPercentage",
-      "windowType",
-      "windowDays",
-      "timezone",
-      "labels",
-    ],
-  ),
+  {
+    file: `${DASHBOARD}/Pages/Slo/Slos.tsx`,
+    label: "ModelTable: SLOs",
+    // A Metric SLO's metric has a step of its own (#8445).
+    steps: ["measures", "metric", "objective"],
+    rows: {
+      measures: {
+        open: [
+          "sliType",
+          "monitors",
+          "services",
+          "latencyThresholdInMilliseconds",
+          "requestFilter",
+        ],
+        folded: [],
+      },
+      objective: {
+        open: ["name", "targetPercentage", "onCallDutyPolicies"],
+        folded: [
+          "description",
+          "atRiskThresholdPercentage",
+          "windowType",
+          "windowDays",
+          "timezone",
+          "labels",
+        ],
+      },
+    },
+  },
   {
     /*
      * A device's details are edited in one place, here: the site and the
@@ -998,6 +1021,14 @@ const TEMPLATES_WORDING_THEIR_OWN_LABELS_HELP: Array<string> = [
   `${DASHBOARD}/Pages/Incidents/Settings/IncidentTemplates.tsx: Incidents declared from this template start with these labels.`,
   `${DASHBOARD}/Pages/Incidents/Settings/IncidentTemplatesView.tsx: Incidents declared from this template start with these labels.`,
   `${DASHBOARD}/Pages/Monitor/Settings/MonitorTemplates.tsx: Default labels applied to monitors created from this template.`,
+  /*
+   * And a network site's forms (#10188): a site's labels group and filter
+   * sites and decide nothing about who sees one (no @AccessControlColumn),
+   * so the shared help's "can limit what a team sees" would be wrong there.
+   */
+  `${DASHBOARD}/Pages/NetworkSite/Sites.tsx: SITE_LABELS_FIELD_DESCRIPTION`,
+  `${DASHBOARD}/Pages/NetworkSite/View/ChildSites.tsx: SITE_LABELS_FIELD_DESCRIPTION`,
+  `${DASHBOARD}/Pages/NetworkSite/View/Settings.tsx: SITE_LABELS_FIELD_DESCRIPTION`,
   `${DASHBOARD}/Pages/ScheduledMaintenanceEvents/Settings/ScheduledMaintenanceTemplates.tsx: Events scheduled from this template start with these labels.`,
 ];
 
@@ -1236,7 +1267,7 @@ describe("labels on the project's forms", () => {
    * its own: its labels are not its access, they are handed on to what it
    * creates, so it says that instead.
    */
-  test("keep the shared help, except on a template, which says what it hands on", () => {
+  test("keep the shared help, except on a template, which says what it hands on, and on a site, whose labels decide no access", () => {
     expect(
       findLabelsDescriptionOverrides(
         files.filter((file: string): boolean => {

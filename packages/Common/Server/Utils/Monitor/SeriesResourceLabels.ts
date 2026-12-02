@@ -171,6 +171,25 @@ export const VMwareVCenterNameLabelKeys: ReadonlyArray<string> = [
 ];
 
 /*
+ * XCP-ng pool identity rides the agent-stamped resource attribute
+ * (`xcp_ng.pool.id` - the pool's XAPI UUID, which the XCP-ng Agent moves
+ * from Xen Orchestra's `pool_id` label onto the resource) and its
+ * ClickHouse `resource.`-prefixed twin. Unlike the clusters above, a pool
+ * is matched on its UUID, never its name (two Xen Orchestras can each
+ * manage a "Production"), so the value maps to the XcpNgPool model's
+ * `poolIdentifier` column. The shipped XCP-ng alert templates group by
+ * the datapoint attribute `xcp_ng.id` (a host's, VM's or storage
+ * repository's UUID), so their series labels do NOT carry these keys; the
+ * deterministic pool link for those monitors comes from the monitor step
+ * config instead (see MonitorResourceContext). These keys cover user-built
+ * monitors that group by the pool attribute.
+ */
+export const XcpNgPoolIdentifierLabelKeys: ReadonlyArray<string> = [
+  "resource.xcp_ng.pool.id",
+  "xcp_ng.pool.id",
+];
+
+/*
  * IoT fleet identity rides the agent-stamped resource attribute
  * (`iot.fleet.name`) and its ClickHouse `resource.`-prefixed twin.
  * Ingest keys fleet rows by name only — there is no `oneuptime.*.id`
@@ -320,6 +339,7 @@ export const AllResourceIdentityLabelKeys: ReadonlyArray<string> = [
   ...ProxmoxClusterNameLabelKeys,
   ...OpenStackCloudNameLabelKeys,
   ...VMwareVCenterNameLabelKeys,
+  ...XcpNgPoolIdentifierLabelKeys,
   ...CephClusterNameLabelKeys,
   ...StorageArrayNameLabelKeys,
   ...IoTFleetNameLabelKeys,
@@ -348,6 +368,11 @@ export interface SeriesResourceRefs {
   proxmoxClusterNames: Array<string>;
   openStackCloudNames: Array<string>;
   vmwareVCenterNames: Array<string>;
+  /*
+   * XCP-ng pools, by their XAPI UUID (XcpNgPool.poolIdentifier) - the
+   * identifier their telemetry carries, never their name.
+   */
+  xcpNgPoolIdentifiers: Array<string>;
   cephClusterNames: Array<string>;
   storageArrayNames: Array<string>;
   iotFleetNames: Array<string>;
@@ -371,9 +396,34 @@ export interface SeriesResourceRefs {
    * (NetworkDeviceMetricUtil), so no monitor series names one.
    */
   networkDeviceIds: Array<string>;
+  /*
+   * Cloud resources, by id: the one a metric query's event scope names
+   * (eventScope.cloudResourceId) - a query built on a cloud resource's
+   * Metrics page, or by its recommended monitors (CloudAlertTemplates).
+   * Its metric filter names no row: the namespace, dimensions, account and
+   * region a cloud reports a resource under are attributes, not an id.
+   * Always empty from series labels - no cloud metric carries a stamp.
+   */
+  cloudResourceIds: Array<string>;
 }
 
 export default class SeriesResourceLabels {
+  /*
+   * What a series is read by for the resources it is about: the attributes
+   * its labels came from, when it says them, else its labels. A PromQL
+   * series' labels spell its attributes the way PromQL does - the host is
+   * `resource_host_name`, which no key above is - so it says the attributes
+   * they came from (PerSeriesCriteriaMatch.attributes, #10559); every other
+   * series' labels are its attributes' keys. The same object each time, for
+   * a reader that keys what it resolved by it (SeriesResourcesOfEvaluation).
+   */
+  public static identityOf(series: {
+    labels?: JSONObject | undefined;
+    attributes?: JSONObject | undefined;
+  }): JSONObject | undefined {
+    return series.attributes !== undefined ? series.attributes : series.labels;
+  }
+
   /*
    * Collect every non-empty string value held at any of `keys` in the
    * series labels, flattening multi-valued (array) labels. Returns a
@@ -451,6 +501,10 @@ export default class SeriesResourceLabels {
         seriesLabels,
         VMwareVCenterNameLabelKeys,
       ),
+      xcpNgPoolIdentifiers: this.collectLabelValues(
+        seriesLabels,
+        XcpNgPoolIdentifierLabelKeys,
+      ),
       cephClusterNames: this.collectLabelValues(
         seriesLabels,
         CephClusterNameLabelKeys,
@@ -470,6 +524,8 @@ export default class SeriesResourceLabels {
       databaseServerEndpoints: [],
       // Never from series labels — see SeriesResourceRefs.networkDeviceIds.
       networkDeviceIds: [],
+      // Nor cloud resources — see SeriesResourceRefs.cloudResourceIds.
+      cloudResourceIds: [],
     };
   }
 

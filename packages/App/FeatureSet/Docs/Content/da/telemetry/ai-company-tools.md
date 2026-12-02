@@ -1,6 +1,6 @@
 # Virksomhedens AI-værktøjer
 
-Se, hvad dine folk spørger de AI-værktøjer om, som din virksomhed betaler for, som samtaler pr. person. Forbind Claude Enterprise eller Microsoft 365 Copilot med legitimationsoplysninger, der kun kan læse, så henter OneUptime hver ny chat ind i **Samtaler** hvert 15. minut. Kun projektets ejere og administratorer kan læse dem, medmindre du vælger andet.
+Se, hvad dine folk spørger de AI-værktøjer om, som din virksomhed betaler for, som samtaler pr. person. Forbind Claude Enterprise eller Microsoft 365 Copilot med legitimationsoplysninger, der kun kan læse, så henter OneUptime hver ny chat ind i **Samtaler** hvert 15. minut. Kun Projektejere og Projektadministratorer kan læse dem, medmindre du vælger andet.
 
 :::cards
 - [Fortæl det først til dine folk](#fortæl-det-først-til-dine-folk): Deres chats er deres egne ord.
@@ -29,7 +29,7 @@ Chattene kommer ind på samme måde som dine apps' AI-kald, så scrub-regler, dr
 
 ## Før du begynder
 
-- Rollen Project Owner eller Project Admin. Kun de kan forbinde, ændre eller fjerne et værktøj.
+- Rollen Projektejer eller Projektadministrator. Kun de kan forbinde, ændre eller fjerne et værktøj.
 - En administrator af værktøjet til at oprette legitimationsoplysningerne: hvert værktøjs afsnit nedenfor fortæller hvem.
 - Dine folk informeret og svaret fra jeres juridiske afdeling eller HR.
 
@@ -97,7 +97,7 @@ Udfyld **Mappe-id (tenant)**, **Program-id (klient)** og **Klienthemmelighed**. 
 
 | Indstilling | Hvad den gør |
 | --- | --- |
-| **Hvem der kan læse samtaler** | **Projektejere og administratorer**, standarden: ingen andre i projektet ser disse samtaler eller de AI-kald, de består af, nogen steder i OneUptime. **Alle, der må læse AI-kald**: alle, der må læse projektets traces. |
+| **Hvem der kan læse samtaler** | **Projektejere og Projektadministratorer**, standarden: ingen andre i projektet ser disse samtaler eller de AI-kald, de består af, nogen steder i OneUptime. **Alle, der må læse AI-kald**: alle, der må læse projektets traces. |
 | **Behold det skrevne** | Til, standarden: spørgsmål og svar gemmes. Fra: OneUptime gemmer, hvem der spurgte, hvornår, med hvilken model og i hvilken app, men ikke ordene. |
 
 En ændring af, hvem der må læse, gælder inden for et minut. At slå **Behold det skrevne** fra gælder for de chats, der læses bagefter; det, der blev gemt før, bliver, indtil opbevaringen slutter.
@@ -107,6 +107,10 @@ Vil du beholde ordene, men maskere dele af dem, som e-mailadresser eller kortnum
 ## Andre AI-værktøjer
 
 Disse værktøjer har intet API, som OneUptime kan læse folks chats med, eller kræver en anden vej.
+
+### Cursor
+
+Cursors Admin API giver forbrug og omkostninger pr. person, ikke samtaler, så et Cursor-team forbindes som en [udbyderkonto](/docs/telemetry/ai-provider-accounts#cursor) med sin administrator-API-nøgle. Med Enterprise-abonnementet sender dets OpenTelemetry Export også forbruget, mens det sker: se [Cursor](/docs/telemetry/cursor).
 
 ### ChatGPT Enterprise
 
@@ -135,7 +139,7 @@ For Copilot giver du administratorsamtykke til appens Graph-tilladelser, og ogs�
 :::
 
 :::details Nogen kan ikke se samtalerne
-**Hvem der kan læse samtaler** står på **Projektejere og administratorer**. En ejer eller administrator kan ændre det med **Rediger** i forbindelsens række.
+**Hvem der kan læse samtaler** står på **Projektejere og Projektadministratorer**. En Projektejer eller Projektadministrator kan ændre det med **Rediger** i forbindelsens række.
 :::
 
 :::details Samtalerne viser, hvem der spurgte, men ingen ord
@@ -146,7 +150,7 @@ For Copilot giver du administratorsamtykke til appens Graph-tilladelser, og ogs�
 
 :::cards
 - [AI- / LLM-observability](/docs/telemetry/ai-llm-observability): Læs og afspil samtaler, og få besked, når svarene går galt.
-- [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts): Forbrug og omkostninger for dine konti hos OpenAI, Anthropic, Azure, Bedrock og Vertex AI.
+- [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts): Forbrug og omkostninger for dine konti hos OpenAI, Anthropic, Azure, Bedrock, Vertex AI og Cursor.
 - [AI-kodeassistenter](/docs/telemetry/ai-coding-assistants): Forbrug pr. udvikler for kodeværktøjerne.
 - [Dataopbevaring](/docs/telemetry/data-retention): Hvor længe samtalerne gemmes.
 :::

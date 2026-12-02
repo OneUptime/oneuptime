@@ -11,12 +11,15 @@ import DashboardResourceHoneycomb, {
 } from "./DashboardResourceHoneycomb";
 import DashboardSortableColumnHeader from "./DashboardSortableColumnHeader";
 import WidgetPlaceholder from "./WidgetPlaceholder";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
+import { DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME } from "./DashboardWidgetSetupCopy";
 import useDashboardWidgetColumns, {
   DashboardWidgetColumn,
   DashboardWidgetColumns,
 } from "./DashboardWidgetColumns";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
 
 export interface ResourceListColumn {
@@ -65,6 +68,9 @@ export const DASHBOARD_LIST_TABLE_CLASS_NAME: string =
 export const DASHBOARD_LIST_SIZED_TABLE_CLASS_NAME: string =
   "w-max text-sm text-left [&_td.truncate]:max-w-0 [&_td.truncate]:min-w-[6rem]";
 
+// The count beside a list's title: "12 pods".
+export const RESOURCE_LIST_COUNT_TEST_ID: string = "resource-list-count";
+
 const NOT_AN_ID_CHARACTER: RegExp = /[^a-z0-9]+/g;
 
 /*
@@ -82,6 +88,55 @@ export const getResourceListColumnId: (
   );
 };
 
+export interface ResourceListNameCellProps {
+  /*
+   * The name the cell shows - a row's name or title, an image, a
+   * namespace, a host, a cluster - whose words decide which way it reads.
+   * None, and the cell draws the quiet dash (DashboardWidgetLine, #8262).
+   */
+  name?: string | undefined;
+  // The cell's classes: its padding and colour, and truncate.
+  className: string;
+  // What the cell draws, when it is not just the name: a link around it.
+  children?: ReactNode | undefined;
+  // Under the pointer: what the cell names in full (a volume's group).
+  title?: string | undefined;
+  dataTestId?: string | undefined;
+}
+
+/*
+ * A LIST'S CELL THAT HOLDS A NAME.
+ *
+ * Every list widget cuts its names short where their column ends
+ * (truncate), and on an Arabic or Persian board a cut line ends at the
+ * left, where an English name starts: "checkout-api-production" read
+ * "...api-production", and names that share their start - a cluster's
+ * pods, a host's containers - all looked alike. The cell reads the way its
+ * name is written (DashboardWidgetLine): an English name on an Arabic board
+ * is cut at its own end and still starts under its column's name; an
+ * Arabic name keeps the board's way, and on an English board every cell is
+ * drawn as it was.
+ *
+ * Every list widget draws its names in this cell, so they stay alike. A
+ * cell that holds a figure or a state - a share, a size, a time, a status -
+ * is a plain one: those are written for the reader already.
+ */
+export const ResourceListNameCell: FunctionComponent<
+  ResourceListNameCellProps
+> = (props: ResourceListNameCellProps): ReactElement => {
+  return (
+    <DashboardWidgetLine
+      as="td"
+      text={props.name}
+      className={props.className}
+      title={props.title}
+      dataTestId={props.dataTestId}
+    >
+      {props.children}
+    </DashboardWidgetLine>
+  );
+};
+
 /*
  * What a list's sortable headers draw and do: the columns it can sort by,
  * the order its rows are in, and a header's click.
@@ -96,7 +151,14 @@ export type ResourceListViewMode = "list" | "honeycomb";
 
 export interface DashboardResourceListBaseProps {
   title?: string | undefined;
-  pluralLabel: string;
+  /*
+   * The count beside the title, in English, both its forms: { one: "{{count}}
+   * host", other: "{{count}} hosts" }. Drawn in the reader's language, the
+   * count written the way it writes numbers (#6992): the list used to put
+   * an English noun after the count - "1 hosts", "12 hosts" on a German or
+   * Persian board.
+   */
+  countLabel: PluralTemplate;
   columns: Array<ResourceListColumn>;
   count: number;
   isLoading: boolean;
@@ -200,7 +262,7 @@ const DashboardResourceListBase: FunctionComponent<
       <div className="flex h-full flex-col overflow-hidden">
         {props.title && (
           <div className="mb-2 px-1">
-            <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+            <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
               {props.title}
             </span>
           </div>
@@ -221,22 +283,34 @@ const DashboardResourceListBase: FunctionComponent<
       }}
     >
       {props.title && (
-        <div className="flex items-center justify-between mb-2 px-1">
-          <span className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+        <div className="flex items-center justify-between gap-2 mb-2 px-1">
+          <span className="text-xs font-medium text-gray-500 uppercase tracking-wider">
             {props.title}
           </span>
-          <span className="text-xs text-gray-300 tabular-nums">
-            {props.count} {props.pluralLabel}
+          {/*
+           * The count stays one line beside a title that wraps: squeezed
+           * by a long title in a narrow widget, "3 sites" broke in two.
+           */}
+          <span
+            className="shrink-0 whitespace-nowrap text-xs text-gray-500 tabular-nums"
+            data-testid={RESOURCE_LIST_COUNT_TEST_ID}
+          >
+            {translator.translatePlural(props.countLabel, props.count)}
           </span>
         </div>
       )}
       {props.summary && <div className="mb-2 px-1">{props.summary}</div>}
       {viewMode === "honeycomb" ? (
         <div className="flex-1 overflow-hidden rounded-md border border-gray-100">
+          {/*
+           * No tiles: the list's icon over the shared no-data line
+           * (#8038), as a widget with nothing in its time range draws it.
+           */}
           {props.isEmpty ? (
-            <div className="h-full flex items-center justify-center px-4 py-8 text-center text-gray-400 text-sm">
-              {emptyMessage}
-            </div>
+            <DashboardWidgetEmpty
+              icon={props.emptyIcon}
+              message={props.emptyMessage}
+            />
           ) : (
             <DashboardResourceHoneycomb
               tiles={props.honeycombTiles || []}
@@ -288,7 +362,7 @@ const DashboardResourceListBase: FunctionComponent<
                 <tr>
                   <td
                     colSpan={props.columns.length}
-                    className="px-4 py-8 text-center text-gray-400 text-sm"
+                    className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
                   >
                     {emptyMessage}
                   </td>

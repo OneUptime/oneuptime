@@ -1,17 +1,35 @@
+import { getWorkspaceMessageSentMessage } from "../../Types/OnCallDutyPolicy/OnCallSentLine";
 import BaseService from "./BaseService";
-import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import WorkspaceNotificationLogService from "./WorkspaceNotificationLogService";
 import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import SlackUtil from "../Utils/Workspace/Slack/Slack";
 import MicrosoftTeamsUtil from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "../Utils/Workspace/Mattermost/Mattermost";
 import WorkspaceNotificationText from "../Utils/Workspace/WorkspaceNotificationText";
+import { WorkspaceDirectMessageLocation } from "../Utils/Workspace/WorkspaceBase";
 import logger from "../Utils/Logger";
+import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+  NotificationDeliveryOutcome,
+  NotificationDestination,
+  NotificationDispatch,
+  NotificationProviderConfig,
+} from "../Utils/Telemetry/NotificationDeliveryMetrics";
+import {
+  getDeliveryChannelOfWorkspace,
+  getDeliveryProviderOfWorkspace,
+} from "../Utils/Workspace/WorkspaceDeliveryMetrics";
 import WorkspaceProjectAuthToken from "../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
-import UserNotificationStatus from "../../Types/UserNotification/UserNotificationStatus";
+import {
+  getOnCallWorkspaceDirectMessageFailedMessage,
+  getWorkspaceAccountNotConnectedLine,
+  getWorkspaceProjectNotConnectedLine,
+} from "../../Types/OnCallDutyPolicy/OnCallSendFailureLine";
 import WorkspaceNotificationActionType from "../../Types/Workspace/WorkspaceNotificationActionType";
 import WorkspaceNotificationStatus from "../../Types/Workspace/WorkspaceNotificationStatus";
 import { WorkspaceMessageBlock } from "../../Types/Workspace/WorkspaceMessagePayload";
@@ -34,6 +52,18 @@ import WorkspaceType, {
  * there; workspace bot tokens live in this database, so this service sends
  * in-process instead.
  */
+
+/*
+ * A direct message that was sent: the chat, the workspace it was sent
+ * through - the Slack workspace, Microsoft 365 tenant or Mattermost team, as
+ * the project's connection names it (WorkspaceProjectAuthToken
+ * .workspaceProjectId) - and where it landed.
+ */
+export interface WorkspaceSentDirectMessage
+  extends WorkspaceDirectMessageLocation {
+  workspaceType: WorkspaceType;
+  workspaceProjectId: string;
+}
 
 export interface SendWorkspaceDirectMessageOptions {
   projectId: ObjectID;
@@ -58,8 +88,8 @@ export interface SendWorkspaceDirectMessageOptions {
   userId?: ObjectID | undefined;
   /*
    * When set, the on-call timeline row is flipped to Sent / Error after the
-   * send attempt, mirroring what the Notification FeatureSet does for the
-   * other channels.
+   * send attempt - while it still says Sending (OnCallNotificationStatus) -
+   * mirroring what the Notification FeatureSet does for the other channels.
    */
   userOnCallLogTimelineId?: ObjectID | undefined;
   incidentId?: ObjectID | undefined;
@@ -70,6 +100,13 @@ export interface SendWorkspaceDirectMessageOptions {
   onCallPolicyEscalationRuleId?: ObjectID | undefined;
   onCallScheduleId?: ObjectID | undefined;
   teamId?: ObjectID | undefined;
+  /*
+   * Told where the message landed once it is sent - to keep it, so it can
+   * be edited later (a public note's approval message is replaced once the
+   * note is decided). Not called when the send failed or the chat did not
+   * say; a failure of its own is logged and never fails the send.
+   */
+  onSent?: ((sent: WorkspaceSentDirectMessage) => Promise<void>) | undefined;
 }
 
 export class WorkspaceUserNotificationService extends BaseService {
@@ -86,11 +123,46 @@ export class WorkspaceUserNotificationService extends BaseService {
     );
 
     let sendError: Error | null = null;
+    let sent: WorkspaceSentDirectMessage | null = null;
+
+    // How it went, for the platform's operator (NotificationDeliveryMetrics).
+    const deliveryChannel: NotificationDeliveryChannel | null =
+      getDeliveryChannelOfWorkspace(options.workspaceType);
+
+    const dispatch: NotificationDispatch | null = deliveryChannel
+      ? NotificationDeliveryMetrics.startDispatch({
+          channel: deliveryChannel,
+          provider: getDeliveryProviderOfWorkspace(options.workspaceType),
+          // Sent as the project's own bot, through its workspace connection.
+          providerConfig: NotificationProviderConfig.Project,
+          isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+          destination: NotificationDestination.DirectMessage,
+        })
+      : null;
 
     try {
+      /*
+       * A project a master admin blocked sends nobody a direct message
+       * (BlockedProjectNotifications): the send fails with the reason, which
+       * the on-call timeline shows.
+       */
+      const silencedReason: string | null =
+        await BlockedProjectNotifications.getSilencedReason({
+          channel: `${workspaceDisplayName} message`,
+          projectId: options.projectId,
+        });
+
+      if (silencedReason) {
+        throw new BadDataException(silencedReason);
+      }
+
+      /*
+       * Each line a person's on-call timeline shows, worded on a test
+       * page's result in the reader's language (OnCallSendFailureLine).
+       */
       if (!options.workspaceUserId) {
         throw new BadDataException(
-          `This account is not connected to ${workspaceDisplayName}. Please go to User Settings and connect the account.`,
+          getWorkspaceAccountNotConnectedLine(workspaceDisplayName),
         );
       }
 
@@ -102,7 +174,7 @@ export class WorkspaceUserNotificationService extends BaseService {
 
       if (!projectAuth || !projectAuth.authToken) {
         throw new BadDataException(
-          `This project is not connected to ${workspaceDisplayName}. Please go to Project Settings and connect the account.`,
+          getWorkspaceProjectNotConnectedLine(workspaceDisplayName),
         );
       }
 
@@ -110,8 +182,10 @@ export class WorkspaceUserNotificationService extends BaseService {
         options.notificationText ||
         WorkspaceNotificationText.fromBlocks(options.messageBlocks);
 
+      let location: WorkspaceDirectMessageLocation | null = null;
+
       if (options.workspaceType === WorkspaceType.Slack) {
-        await SlackUtil.sendDirectMessageToUser({
+        location = await SlackUtil.sendDirectMessageToUser({
           authToken: projectAuth.authToken,
           workspaceUserId: options.workspaceUserId,
           messageBlocks: options.messageBlocks,
@@ -119,14 +193,14 @@ export class WorkspaceUserNotificationService extends BaseService {
           ...(notificationText ? { text: notificationText } : {}),
         });
       } else if (options.workspaceType === WorkspaceType.MicrosoftTeams) {
-        await MicrosoftTeamsUtil.sendDirectMessageToUserAsBot({
+        location = await MicrosoftTeamsUtil.sendDirectMessageToUserAsBot({
           projectId: options.projectId,
           workspaceUserId: options.workspaceUserId,
           messageBlocks: options.messageBlocks,
           ...(notificationText ? { text: notificationText } : {}),
         });
       } else if (options.workspaceType === WorkspaceType.Mattermost) {
-        await MattermostUtil.sendDirectMessageToUser({
+        location = await MattermostUtil.sendDirectMessageToUser({
           authToken: projectAuth.authToken,
           workspaceUserId: options.workspaceUserId,
           messageBlocks: options.messageBlocks,
@@ -135,6 +209,14 @@ export class WorkspaceUserNotificationService extends BaseService {
         throw new BadDataException(
           `Direct messages are not supported for workspace type ${options.workspaceType}.`,
         );
+      }
+
+      if (location && projectAuth.workspaceProjectId) {
+        sent = {
+          ...location,
+          workspaceType: options.workspaceType,
+          workspaceProjectId: projectAuth.workspaceProjectId,
+        };
       }
     } catch (error: unknown) {
       const errorMessage: string =
@@ -148,6 +230,25 @@ export class WorkspaceUserNotificationService extends BaseService {
         `Failed to send ${workspaceDisplayName} direct message notification.`,
       );
       logger.error(error);
+    }
+
+    dispatch?.end(
+      sendError
+        ? NotificationDeliveryOutcome.Failure
+        : NotificationDeliveryOutcome.Success,
+    );
+
+    // Where it landed, for whoever keeps it. Best effort: it never fails the send.
+    if (!sendError && sent && options.onSent) {
+      try {
+        await options.onSent(sent);
+      } catch (keepError) {
+        logger.error(
+          `A ${workspaceDisplayName} direct message was sent, but OneUptime could not keep where it landed.`,
+          { projectId: options.projectId.toString() },
+        );
+        logger.error(keepError, { projectId: options.projectId.toString() });
+      }
     }
 
     /*
@@ -188,20 +289,19 @@ export class WorkspaceUserNotificationService extends BaseService {
       logger.error(logError);
     }
 
+    /*
+     * Written only while the page's timeline entry still says Sending
+     * (OnCallNotificationStatus): the person may have acknowledged the page,
+     * or escalated it, meanwhile - from another of its messages.
+     */
     if (options.userOnCallLogTimelineId) {
-      await UserOnCallLogTimelineService.updateOneById({
-        id: options.userOnCallLogTimelineId,
-        data: {
-          status: sendError
-            ? UserNotificationStatus.Error
-            : UserNotificationStatus.Sent,
-          statusMessage: sendError
-            ? sendError.message
-            : `Message sent on ${workspaceDisplayName}.`,
-        },
-        props: {
-          isRoot: true,
-        },
+      await recordSendResult({
+        userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+        isSent: !sendError,
+        statusMessage: sendError
+          ? sendError.message ||
+            getOnCallWorkspaceDirectMessageFailedMessage(workspaceDisplayName)
+          : getWorkspaceMessageSentMessage(workspaceDisplayName),
       });
     }
 
@@ -210,5 +310,12 @@ export class WorkspaceUserNotificationService extends BaseService {
     }
   }
 }
+
+/*
+ * A workspace's messages as the platform's delivery metrics name them,
+ * kept with the channel posts' (WorkspaceDeliveryMetrics), which each
+ * workspace's own code records.
+ */
+export { getDeliveryChannelOfWorkspace, getDeliveryProviderOfWorkspace };
 
 export default new WorkspaceUserNotificationService();

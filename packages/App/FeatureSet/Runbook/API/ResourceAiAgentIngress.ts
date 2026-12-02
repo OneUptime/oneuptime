@@ -1,16 +1,24 @@
 import ResourceAiAgentAuthorization from "../Middleware/ResourceAiAgentAuthorization";
-import { ResourceAiAgentExpressRequest } from "../Types/Request";
+import ResourceAiAgentRegistrationAuthorization from "../Middleware/ResourceAiAgentRegistrationAuthorization";
+import {
+  ResourceAiAgentExpressRequest,
+  ResourceAiAgentRegistrationRequest,
+} from "../Types/Request";
 import ResourceAiAgentService, {
   ResourceAiAgentRegistrationRefusedException,
   ResourceAiAgentRegistrationResult,
 } from "Common/Server/Services/ResourceAiAgentService";
 import ResourceAiAgentJobService from "Common/Server/Services/ResourceAiAgentJobService";
-import RunnerJobService from "Common/Server/Services/RunnerJobService";
+import DataObservabilityAgentCollect from "Common/Server/Utils/DataObservability/DataObservabilityAgentCollect";
+import {
+  DATABASE_AGENT_RESULT_ROUTE,
+  DATABASE_AGENT_WORK_ROUTE,
+} from "Common/Utils/DataObservability/DatabaseAgent/DatabaseAgentWork";
+import RunnerJobService, {
+  PendingJobHintScope,
+  Service as RunnerJobServiceClass,
+} from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
-import TelemetryIngest, {
-  TelemetryRequest,
-} from "Common/Server/Middleware/TelemetryIngest";
-import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import ResourceAiAgent from "Common/Models/DatabaseModels/ResourceAiAgent";
 import RunnerJob from "Common/Models/DatabaseModels/RunnerJob";
 import StatusCode from "Common/Types/API/StatusCode";
@@ -40,11 +48,13 @@ import Response from "Common/Server/Utils/Response";
  * or Podman host's, a Docker Swarm, Proxmox or Ceph cluster's, a vCenter's,
  * a database server's or a host's telemetry collector) registers with the
  * project's telemetry ingestion key, its resource type and the resource's
- * identity, gets its own id and key, and then heartbeats, claims the
+ * identity - a Cloud AI agent with its cloud account's own key instead
+ * (Types/CloudConnection/CloudAiAgentKey), which registers that account's
+ * agent alone - gets its own id and key, and then heartbeats, claims the
  * resource commands targeted at it and reports their results — with that id
- * and key, never the ingestion key. It is not a Runner: its identity is a
- * ResourceAiAgent row, and it is only ever served AI resource commands of
- * its own resource, never a credential.
+ * and key, never the key it registered with. It is not a Runner: its
+ * identity is a ResourceAiAgent row, and it is only ever served AI resource
+ * commands of its own resource, never a credential.
  *
  * Every route is a POST with a JSON body and a JSON answer; the wire shapes
  * are the contract with agents/ResourceAIAgent (see ResourceAiAccess.ts)
@@ -56,9 +66,14 @@ import Response from "Common/Server/Utils/Response";
  *   /claim-next-job        { job: null } | { job: { jobId, origin, stepId,
  *                          stepType, timeoutInMs, leaseExpiresAt, payload:
  *                          ResourceCommandJobPayload } }
- *   /job/:jobId/heartbeat  { status: "ok" } | 404 { message }
+ *   /job/:jobId/heartbeat  { status: "ok" } | { status: "ok", stop: true,
+ *                          reason } (Enable AI was turned off since the
+ *                          claim: stop the command) | 404 { message }
  *   /job/:jobId/result     { accepted }
  *   /disconnect            { status: "ok" }
+ *   /data-observability/work    { stores: DatabaseAgentWork[] } - a
+ *                          Database Agent's due databases (#11148)
+ *   /data-observability/result  { accepted } - what one collection read
  *
  * and every authenticated route answers 401 { message } for an id/key pair
  * that is not (or no longer) valid.
@@ -124,13 +139,16 @@ export default class ResourceAiAgentIngressAPI {
     this.router = Express.getRouter();
 
     /*
-     * The only route the ingestion key reaches. The surface's guard refuses
-     * browser keys and keys pinned to one service, and rate-limits
-     * registrations by default (TelemetryIngest).
+     * The only route the ingestion key reaches, and the only one a Cloud AI
+     * agent's own key does (ResourceAiAgentRegistrationAuthorization). For
+     * the ingestion key, the surface's guard refuses browser keys and keys
+     * pinned to one service, and rate-limits registrations by default
+     * (TelemetryIngest); an account's own key is held to its account's
+     * registrations a minute (CloudAiAgentKeyAuthenticator).
      */
     this.router.post(
       `/register`,
-      TelemetryIngest.forSurface(TelemetryIngestSurface.ResourceAiAgent),
+      ResourceAiAgentRegistrationAuthorization.authorize,
       this.register,
     );
 
@@ -168,6 +186,65 @@ export default class ResourceAiAgentIngressAPI {
       ResourceAiAgentAuthorization.isAuthorizedAgent,
       this.disconnect,
     );
+
+    /*
+     * A Database Agent reading databases for Data Observability (#11148):
+     * the due databases of the server it registered as, and what one
+     * collection read (Utils/DataObservability/DatabaseAgent/
+     * DatabaseAgentWork). Never a statement, never a credential.
+     */
+    this.router.post(
+      DATABASE_AGENT_WORK_ROUTE,
+      ResourceAiAgentAuthorization.isAuthorizedAgent,
+      this.dataObservabilityWork,
+    );
+
+    this.router.post(
+      DATABASE_AGENT_RESULT_ROUTE,
+      ResourceAiAgentAuthorization.isAuthorizedAgent,
+      this.dataObservabilityResult,
+    );
+  }
+
+  public async dataObservabilityWork(
+    req: ResourceAiAgentExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const agent: ResourceAiAgent =
+        ResourceAiAgentIngressAPI.getAuthenticatedAgent(req);
+
+      return Response.sendJsonObjectResponse(req, res, {
+        stores: (await DataObservabilityAgentCollect.handOutWork(
+          agent,
+        )) as unknown as Array<JSONObject>,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public async dataObservabilityResult(
+    req: ResourceAiAgentExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const agent: ResourceAiAgent =
+        ResourceAiAgentIngressAPI.getAuthenticatedAgent(req);
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        await DataObservabilityAgentCollect.acceptResult(
+          agent,
+          (req.body as JSONObject) || {},
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
   }
 
   public async register(
@@ -176,8 +253,9 @@ export default class ResourceAiAgentIngressAPI {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const telemetryRequest: TelemetryRequest = req as TelemetryRequest;
-      const projectId: ObjectID | undefined = telemetryRequest.projectId;
+      const registration: ResourceAiAgentRegistrationRequest =
+        req as ResourceAiAgentRegistrationRequest;
+      const projectId: ObjectID | undefined = registration.projectId;
 
       if (!projectId) {
         throw new BadDataException("Project could not be resolved.");
@@ -198,7 +276,11 @@ export default class ResourceAiAgentIngressAPI {
             body["previousAgentKey"],
           ),
           posture: body["posture"],
-          ingestionKeyId: telemetryRequest.ingestionKeyPolicy?.ingestionKeyId,
+          ...(registration.cloudAiAgentKey
+            ? { cloudAiAgentKey: registration.cloudAiAgentKey }
+            : {
+                ingestionKeyId: registration.ingestionKeyPolicy?.ingestionKeyId,
+              }),
         });
 
       return Response.sendJsonObjectResponse(req, res, {
@@ -291,6 +373,17 @@ export default class ResourceAiAgentIngressAPI {
        * the authenticated agent's own id is the only thing trusted here, so
        * a leaked agent key cannot lease another resource's work.
        */
+      const hintScope: PendingJobHintScope = {
+        kind: "resource-agent",
+        agentId: agent.id!.toString(),
+      };
+      const { isIdle, seqBefore } =
+        await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+      if (isIdle) {
+        return Response.sendJsonObjectResponse(req, res, { job: null });
+      }
+
       const job: RunnerJob | null =
         await ResourceAiAgentJobService.claimNextJob({
           projectId: agent.projectId,
@@ -298,6 +391,10 @@ export default class ResourceAiAgentIngressAPI {
         });
 
       if (!job) {
+        await RunnerJobServiceClass.markIdleHintIfUnchanged(
+          hintScope,
+          seqBefore,
+        );
         return Response.sendJsonObjectResponse(req, res, { job: null });
       }
 
@@ -366,7 +463,26 @@ export default class ResourceAiAgentIngressAPI {
         );
       }
 
-      return Response.sendJsonObjectResponse(req, res, { status: "ok" });
+      /*
+       * Enable AI, read again while the agent holds the job: turned off
+       * since the claim, the agent is told to stop - the heartbeat sent
+       * right before a command starts keeps it from starting, and a cloud
+       * change not yet sent is never sent. The lease is still renewed, so
+       * the agent reports what it did.
+       */
+      const stop: string | null = await RunnerJobService.getStopReasonOfHeldJob(
+        {
+          jobId,
+          agentId: agent.id!,
+          projectId: agent.projectId,
+        },
+      );
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        stop ? { status: "ok", stop: true, reason: stop } : { status: "ok" },
+      );
     } catch (err) {
       next(err);
     }

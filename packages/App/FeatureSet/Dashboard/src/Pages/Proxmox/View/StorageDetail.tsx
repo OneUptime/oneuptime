@@ -22,7 +22,7 @@ import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import Dictionary from "Common/Types/Dictionary";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
@@ -31,6 +31,8 @@ import ResourceMetricsTab from "../../../Components/Infrastructure/ResourceMetri
 import ProxmoxPartHero from "../../../Components/Proxmox/Part/ProxmoxPartHero";
 import ProxmoxStorageOverview from "../../../Components/Proxmox/Part/ProxmoxStorageOverview";
 import ProxmoxPartReadError from "../../../Components/Proxmox/Part/ProxmoxPartReadError";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
+import { getProxmoxPartAttention } from "../Utils/ProxmoxPartAttention";
 import {
   ProxmoxPartRoutes,
   getProxmoxPartRoutes,
@@ -38,7 +40,7 @@ import {
 import {
   externalIdFromRouteParam,
   fetchProxmoxInventoryRow,
-  formatBytes,
+  formatBytesForChart,
   displayNameForResource,
 } from "../Utils/ProxmoxResourceUtils";
 import OneUptimeDate from "Common/Types/Date";
@@ -253,7 +255,7 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -277,12 +279,12 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
   const usageQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "storage_usage",
-      title: "Storage Usage",
+      title: translator.translateText("Storage Usage"),
       description: translator.translateTemplate(
         "Disk space used on storage volume {{storageName}} over time.",
         { storageName: storageName },
       ),
-      legend: "Used",
+      legend: translator.translateText("Used"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -296,18 +298,18 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const sizeQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "storage_size",
-      title: "Storage Size",
+      title: translator.translateText("Storage Size"),
       description: translator.translateTemplate(
         "Total capacity of storage volume {{storageName}}.",
         { storageName: storageName },
       ),
-      legend: "Total",
+      legend: translator.translateText("Total"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -321,10 +323,17 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         attributes: true,
       },
     },
-    yAxisValueFormatter: formatBytes,
+    yAxisValueFormatter: formatBytesForChart,
   };
 
   const routes: ProxmoxPartRoutes = getProxmoxPartRoutes(modelId);
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getProxmoxPartAttention({
+    kind: "Storage",
+    externalId: externalId,
+    row: row,
+    routeFor: routes.getPartRoute,
+  });
 
   /*
    * WI-29 growth forecast — only shown when the volume is verifiably
@@ -340,7 +349,7 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
     {
       name: "Overview",
       children: isLoadingRow ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : rowError ? (
         <ProxmoxPartReadError
           kind="Storage"
@@ -353,6 +362,7 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
           clusterName={clusterName}
           externalId={externalId}
           row={row}
+          attention={attention}
           routes={routes}
           daysToFull={forecastDays}
           forecastWindowHours={PROJECTION_WINDOW_HOURS}
@@ -384,8 +394,9 @@ const ProxmoxClusterStorageDetail: FunctionComponent<
         clusterName={clusterName}
         clusterRoute={routes.clusterRoute}
         getPartRoute={routes.getPartRoute}
+        attention={attention}
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs label="Storage" tabs={tabs} wrap={true} onTabChange={() => {}} />
     </div>
   );
 };

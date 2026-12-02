@@ -6,7 +6,6 @@ import {
   EvaluateOverTimeType,
   FilterType,
 } from "../../../Types/Monitor/CriteriaFilter";
-import FilterCondition from "../../../Types/Filter/FilterCondition";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 import { describe, expect, test } from "@jest/globals";
@@ -145,9 +144,9 @@ describe("an NTP monitor's criteria form", () => {
       value: 100,
     };
 
-    expect(
-      CriteriaFilterUtil.translateFilterToText(filter, FilterCondition.All),
-    ).toContain("100ms");
+    expect(CriteriaFilterUtil.translateFilterToText(filter)).toContain(
+      "100\u00A0ms",
+    );
   });
 
   test("a stratum threshold has no unit", () => {
@@ -157,10 +156,7 @@ describe("an NTP monitor's criteria form", () => {
       value: 2,
     };
 
-    const text: string = CriteriaFilterUtil.translateFilterToText(
-      filter,
-      FilterCondition.All,
-    );
+    const text: string = CriteriaFilterUtil.translateFilterToText(filter);
 
     expect(text).toContain("2");
     expect(text).not.toContain("2ms");
@@ -203,7 +199,7 @@ describe("NTP checks over a period of time", () => {
     );
   });
 
-  test("the two true/false checks offer only All Values and Any Value", () => {
+  test("the two true/false checks offer All Values, Any Value and the window's counts, never a number's average, sum, extremes or percentile", () => {
     for (const checkOn of [CheckOn.NtpIsOnline, CheckOn.NtpIsSynchronized]) {
       expect(CommonCriteriaFilterUtil.isBooleanSeries(checkOn)).toBe(true);
       expect(
@@ -215,6 +211,11 @@ describe("NTP checks over a period of time", () => {
       ).toEqual([
         EvaluateOverTimeType.AllValues,
         EvaluateOverTimeType.AnyValue,
+        // The window's checks counted (#10355), and each with the one before it (#10821).
+        EvaluateOverTimeType.Count,
+        EvaluateOverTimeType.Percentage,
+        EvaluateOverTimeType.StatusChanges,
+        EvaluateOverTimeType.PreviousCheck,
       ]);
     }
   });

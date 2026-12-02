@@ -1,6 +1,6 @@
 # Dashboards – Oversigt
 
-Et dashboard er én side med widgets, som du selv arrangerer: diagrammer over dine metrikker, logs og traces, lister over hændelser, advarsler og overvågninger, dine SLO'er og din infrastruktur, ja endda data fra systemer uden for OneUptime. Byg et til vagtskærmen, til et teams morgentjek eller som en side til dine kunder, og del det med dit projekt eller med alle, der har linket.
+Et dashboard er én side med widgets, som du selv arrangerer: diagrammer over dine metrikker, logs og traces, lister over hændelser, advarsler og monitorer, dine SLO'er og din infrastruktur, ja endda data fra systemer uden for OneUptime. Byg et til vagtskærmen, til et teams morgentjek eller som en side til dine kunder, og del det med dit projekt eller med alle, der har linket. Se [Hvilken skal jeg bruge?](/docs/introduction/which-one#dashboard-offentligt-dashboard-eller-statusside) for at vælge mellem et dashboard, et offentligt dashboard og en statusside.
 
 :::cards
 - [Sådan fungerer et dashboard](#sådan-fungerer-et-dashboard): Hvor dataene kommer fra, og hvem der ser dem.
@@ -59,12 +59,14 @@ Listens sidemenu har de sider, der passer på alle dine dashboards:
 | **Dashboard** | Selve dashboardet. Læs det, eller rediger det fra dets **⋯**-menu. |
 | **Oversigt** | Dets navn, beskrivelse og etiketter. |
 | **Deling** | Hvem der kan se det, dets offentlige link og en IP-tilladelsesliste under Yderligere indstillinger. |
-| **Ejere** | De brugere og teams, der ejer det. |
 | **Branding** | Sidetitel, beskrivelse, logo, tema og favicon for det offentlige dashboard. |
 | **Brugerdefinerede domæner** | Host det offentlige dashboard på dit eget domæne. |
-| **Indstillinger** | Duplikér, eksportér eller arkivér dashboardet. |
+| **Private brugere** | De personer, der må logge ind på det offentlige link, når kun personer, der logger ind, kan se det. |
+| **Single sign-on** | De SAML- og OpenID Connect-udbydere, de logger ind med, og **Kræv SSO for at logge ind**. |
+| **Indstillinger** | Duplikér, eksportér eller arkiver dashboardet. |
+| **Ejere** | De brugere og teams, der ejer det. |
 | **Auditlogs** | Hver ændring, der er foretaget på dashboardet, og hvem der foretog den. |
-| **Slet** | Slet dashboardet for altid. |
+| **Slet dashboard** | Slet dashboardet for altid. |
 
 ## Byg dit første dashboard
 
@@ -94,7 +96,7 @@ Målet: én side for checkout-tjenesten med dens latenstid, fejlrate, åbne hæn
 - **Overvågninger og telemetri** er der, hvor dataene kommer fra. Alle metrikker, logs og traces, du sender, kan komme på en widget.
 - **Hændelser og advarsler** vises i widgets **Hændelsesliste** og **Advarselsliste**. Et dashboard viser dem kun: du arbejder med dem på deres egne sider.
 - **Statussider** fortæller dine kunder, om din tjeneste kører. Dashboards viser i detaljer, hvordan den opfører sig. De to arbejder side om side.
-- **Workflows** handler på det, der sker. Dashboards er der, hvor du læser det.
+- **Arbejdsgange** handler på det, der sker. Dashboards er der, hvor du læser det.
 
 ## Næste trin
 
@@ -103,4 +105,5 @@ Målet: én side for checkout-tjenesten med dens latenstid, fejlrate, åbne hæn
 - [Dashboard-widgets](/docs/dashboards/widgets): Hver widget, og hvilken du skal vælge.
 - [Dashboard-variabler & filtre](/docs/dashboards/variables): Ét dashboard til hver tjeneste, vært eller kunde.
 - [Deling & offentlige dashboards](/docs/dashboards/sharing): Offentlige links, adgangskoder, IP-tilladelseslister og brugerdefinerede domæner.
+- [Import fra Grafana og Datadog](/docs/dashboards/import): Hent et dashboard eller de alarmregler, du har lavet i Grafana eller Datadog.
 :::

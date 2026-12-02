@@ -227,6 +227,14 @@ beforeEach(() => {
         return null;
       }
 
+      /*
+       * The real base create looks for another policy of the project with
+       * the new one's name (UniqueNameInProject): there is none.
+       */
+      if ((request.query as JSONObject)["name"] !== undefined) {
+        return null;
+      }
+
       policyReads.push(request);
 
       const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
@@ -532,7 +540,7 @@ describe("refused before anything is saved", () => {
 
     await expect(attempt).rejects.toThrow(NotAuthorizedException);
     await expect(attempt).rejects.toThrow(
-      "It is read through its On-Call Policy, and you need one of these permissions to read On-Call Duty Policies:",
+      "It is read through its On-Call Policy, and you need one of these permissions to read On-Call Policies:",
     );
 
     expect(policyWasSaved()).toBe(false);

@@ -10,6 +10,8 @@ import MetricQuery from "./MetricQuery";
 import SeriesColorSelector from "./SeriesColorSelector";
 import SeriesGroupColorSelector from "./SeriesGroupColorSelector";
 import Card from "Common/UI/Components/Card/Card";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import MetricQueryConfigData, {
   MetricChartType,
 } from "Common/Types/Metrics/MetricQueryConfigData";
@@ -32,8 +34,41 @@ import {
   detectOperatorFromValue,
   getOperatorOption,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import DictionaryFilterSentence, {
+  formatDictionaryFilterSentence,
+} from "Common/UI/Components/Dictionary/DictionaryFilterSentence";
+import {
+  ComposedValue,
+  composedValue,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import MetricQueryOverlay, {
+  OverlayAxis,
+  OverlayAxisReading,
+  OverlayChartAxes,
+} from "Common/Utils/Metrics/MetricQueryOverlay";
+import { getUnitNameInLanguage } from "Common/UI/Components/Charts/Utils/UnitNames";
+import HintChip from "./HintChip";
+
+// The "Overlay with previous query" switch, on every query after the first.
+export const METRIC_QUERY_OVERLAY_TOGGLE_TEST_ID: string =
+  "metric-query-overlay-toggle";
+
+/*
+ * Under that switch, while it is on: this query's unit cannot be read on
+ * either axis of the chart it joins (MetricQueryOverlay.readChartAxes), so it
+ * is drawn to a scale of its own, with no axis (#10080).
+ */
+export const METRIC_QUERY_OVERLAY_UNIT_NOTE_TEST_ID: string =
+  "metric-query-overlay-unit-note";
+
+/*
+ * Under that switch, while it is on: this query is in a unit of another kind
+ * than the chart's, so it is drawn against the chart's right axis (#10042).
+ */
+export const METRIC_QUERY_OVERLAY_AXIS_NOTE_TEST_ID: string =
+  "metric-query-overlay-axis-note";
 
 export interface ComponentProps {
   data: MetricQueryConfigData;
@@ -67,8 +102,38 @@ export interface ComponentProps {
    * Display Settings is only rendered when true.
    */
   canOverlayWithPreviousQuery?: boolean | undefined;
+  /*
+   * The queries of the chart this query joins when it overlays the previous
+   * one, its first query first (MetricQueryOverlay.getChartQueriesBefore).
+   * The chart's left axis is in its first query's unit, and its right axis,
+   * when it has one, in the unit of its first query of another kind, so the
+   * switch says when this query is drawn against the right axis, and when
+   * neither axis can read it and it is drawn to a scale of its own.
+   */
+  overlayChartQueries?: Array<MetricQueryConfigData> | undefined;
   // Initial state of the "Filters & grouping" section (see MetricQuery).
   defaultShowAdvancedFilters?: boolean | undefined;
+}
+
+/*
+ * A query's unit as its chart draws it: the unit set in its display
+ * settings, else its metric's own (MetricCharts reads a member's unit the
+ * same way).
+ */
+function getDrawnUnit(
+  queryConfig: MetricQueryConfigData | undefined,
+  metricTypes: Array<MetricType>,
+): string {
+  const metricName: string =
+    queryConfig?.metricQueryData?.filterData?.metricName?.toString() || "";
+
+  return (
+    queryConfig?.metricAliasData?.legendUnit ||
+    metricTypes.find((metricType: MetricType): boolean => {
+      return metricType.name === metricName;
+    })?.unit ||
+    ""
+  );
 }
 
 // Options for the Display Settings "Chart type" select.
@@ -248,6 +313,71 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
     props.data?.fallback?.queryConfig?.metricQueryData?.filterData?.metricName?.toString() ||
     "";
 
+  /*
+   * While this query is overlaid, which axis of the chart it joins it is
+   * read on (MetricQueryOverlay.readChartAxes): the left one, in the chart's
+   * first query's unit, where a unit of the same kind is converted and draws
+   * right, so there is nothing to say; the right one, for a unit of another
+   * kind; or neither, for a third kind of unit, drawn to a scale of its own.
+   */
+  const overlayChartQueries: Array<MetricQueryConfigData> =
+    props.overlayChartQueries || [];
+  const metricNameOf: (queryConfig: MetricQueryConfigData) => string = (
+    queryConfig: MetricQueryConfigData,
+  ): string => {
+    return (
+      queryConfig?.metricQueryData?.filterData?.metricName?.toString() || ""
+    );
+  };
+  const overlayChart: Array<MetricQueryConfigData> = [
+    ...overlayChartQueries,
+    props.data,
+  ];
+  const overlayAxes: OverlayChartAxes | null =
+    props.canOverlayWithPreviousQuery &&
+    props.data?.overlayWithPreviousQuery === true &&
+    overlayChartQueries.length > 0
+      ? MetricQueryOverlay.readChartAxes(
+          overlayChart.map(
+            (
+              queryConfig: MetricQueryConfigData,
+            ): { unit: string; metricName: string } => {
+              return {
+                unit: getDrawnUnit(queryConfig, props.metricTypes),
+                metricName: metricNameOf(queryConfig),
+              };
+            },
+          ),
+        )
+      : null;
+  const overlayAxisReading: OverlayAxisReading | null = overlayAxes
+    ? overlayAxes.readings[overlayAxes.readings.length - 1] || null
+    : null;
+  const overlayChartLead: MetricQueryConfigData | undefined =
+    overlayChartQueries[0];
+  const overlaySecondAxisLead: MetricQueryConfigData | undefined =
+    overlayAxes && overlayAxes.secondAxisLeadIndex !== null
+      ? overlayChart[overlayAxes.secondAxisLeadIndex]
+      : undefined;
+  const ownMetricName: string = metricNameOf(props.data);
+  const ownUnit: string = getDrawnUnit(props.data, props.metricTypes);
+
+  /*
+   * A unit by the name the chart's unit badge gives it, else as written, in
+   * the language of the sentence it is drawn in.
+   */
+  const getUnitName: (unit: string, metricName: string) => ComposedValue = (
+    unit: string,
+    metricName: string,
+  ): ComposedValue => {
+    return composedValue((sentence: Translator): string => {
+      return (
+        getUnitNameInLanguage(unit, sentence, { metricName: metricName }) ||
+        unit
+      );
+    });
+  };
+
   // Remove a single attribute filter
   const handleRemoveAttribute: (key: string) => void = (key: string): void => {
     if (!attributes) {
@@ -328,26 +458,34 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
               <span className="text-sm font-semibold text-gray-900 truncate">
                 {metricName}
               </span>
-              <span className="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-                {aggregationType}
-              </span>
+              <Pill
+                text={aggregationType}
+                isUserContent={true}
+                tone={PillTone.Neutral}
+                isDotHidden={true}
+              />
               {/* Quiet metadata chips — summary while the body is collapsed */}
               {!isExpanded && activeAttributeCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">
-                  <Icon icon={IconProp.Filter} className="h-3 w-3" />
-                  {activeAttributeCount}{" "}
-                  {translator.translateText(
-                    activeAttributeCount === 1 ? "filter" : "filters",
+                <Pill
+                  text={translator.translatePlural(
+                    { one: "{{count}} filter", other: "{{count}} filters" },
+                    activeAttributeCount,
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  icon={IconProp.Filter}
+                />
               )}
               {!isExpanded && groupByKeys.length > 0 && (
-                <span className="inline-flex items-center rounded-full bg-gray-100 px-1.5 py-0.5 text-xs text-gray-600">
-                  {groupByKeys.length}{" "}
-                  {translator.translateText(
-                    groupByKeys.length === 1 ? "group-by" : "group-bys",
+                <Pill
+                  text={translator.translatePlural(
+                    { one: "{{count}} group-by", other: "{{count}} group-bys" },
+                    groupByKeys.length,
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Neutral}
+                  isDotHidden={true}
+                />
               )}
             </div>
             {props.data?.metricAliasData?.title &&
@@ -406,32 +544,37 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
 
       return (
         <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-3 border-t border-gray-100">
-          <span className="text-xs text-gray-400 font-medium mr-1">
+          <span className="text-xs text-gray-500 font-medium mr-1">
             {translator.translateText("Filtered by:")}
           </span>
           {Object.entries(attributes).map(
             ([key, value]: [string, DictionaryEntryValue]) => {
-              const detected: {
-                operator: DictionaryFilterOperator;
-                rawValue: string;
-              } = detectOperatorFromValue(value);
-              const option: DictionaryFilterOperatorOption = getOperatorOption(
-                detected.operator,
+              /*
+               * The filter as one sentence in the reader's language, its
+               * key and value as typed (DictionaryFilterSentence): a German
+               * chip says "stimmt überein" as the form above it does.
+               */
+              const chipText: ComposedValue = composedValue(
+                (sentence: Translator): string => {
+                  return formatDictionaryFilterSentence({
+                    attributeKey: key,
+                    value: value,
+                    translator: sentence,
+                  });
+                },
               );
-              const valueSegment: string = option.hidesValueInput
-                ? ""
-                : detected.rawValue;
-              const chipText: string = option.hidesValueInput
-                ? `${key} ${option.symbol}`
-                : `${key} ${option.symbol} ${valueSegment}`;
               return (
                 <span
                   key={key}
                   className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 py-0.5 pl-2 pr-1 text-xs text-indigo-700"
                 >
-                  <span className="font-medium text-indigo-500">{key}</span>
-                  <span className="text-indigo-400">{option.symbol}</span>
-                  {!option.hidesValueInput && <span>{valueSegment}</span>}
+                  <DictionaryFilterSentence
+                    attributeKey={key}
+                    value={value}
+                    keyClassName="font-medium text-indigo-500"
+                    wordsClassName="text-indigo-400"
+                    dataTestId="metric-query-attribute-chip"
+                  />
                   <button
                     type="button"
                     aria-label={translator.translateTemplate(
@@ -455,7 +598,7 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
           {activeAttributeCount > 1 && (
             <button
               type="button"
-              className="rounded px-1.5 py-0.5 text-[11px] font-medium text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+              className="rounded px-1.5 py-0.5 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
               onClick={handleClearAllAttributes}
             >
               {translator.translateText("Clear all")}
@@ -518,6 +661,10 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
                             ...currentAlias,
                             title: metricType.name || "",
                             description: metricType.description || "",
+                            // The metric's own, looked up where it is drawn (#8572).
+                            isMetricTypeDescription: Boolean(
+                              metricType.description,
+                            ),
                             legend: metricType.name || "",
                             legendUnit: metricType.unit || "",
                           },
@@ -588,7 +735,7 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
               <button
                 type="button"
                 aria-expanded={showDisplaySettings}
-                className="flex w-full items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400 transition-colors hover:text-gray-600"
+                className="flex w-full items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-gray-500 transition-colors hover:text-gray-600"
                 onClick={() => {
                   setShowDisplaySettings(!showDisplaySettings);
                 }}
@@ -741,23 +888,89 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
 
                   {/* Overlay onto the previous query's chart panel */}
                   {props.canOverlayWithPreviousQuery && (
-                    <Toggle
-                      title="Overlay with previous query"
-                      description="Draw this query on the previous query's chart instead of its own, sharing the same axes."
-                      value={props.data?.overlayWithPreviousQuery || false}
-                      onChange={(checked: boolean) => {
-                        props.onBlur?.();
-                        props.onFocus?.();
-                        if (props.onChange) {
-                          props.onChange({
-                            ...props.data,
-                            overlayWithPreviousQuery: checked
-                              ? true
-                              : undefined,
-                          });
-                        }
-                      }}
-                    />
+                    <div className="space-y-2">
+                      <Toggle
+                        title="Overlay with previous query"
+                        description="Draw this query on the previous query's chart instead of its own, sharing the same axes."
+                        /*
+                         * On only as the chart reads it: true, and nothing
+                         * else a script may have saved (MetricQueryOverlay).
+                         */
+                        value={props.data?.overlayWithPreviousQuery === true}
+                        dataTestId={METRIC_QUERY_OVERLAY_TOGGLE_TEST_ID}
+                        onChange={(checked: boolean) => {
+                          props.onBlur?.();
+                          props.onFocus?.();
+                          if (props.onChange) {
+                            props.onChange({
+                              ...props.data,
+                              overlayWithPreviousQuery: checked
+                                ? true
+                                : undefined,
+                            });
+                          }
+                        }}
+                      />
+                      {/*
+                       * Said here, before it is saved, as the chart draws it:
+                       * a unit of another kind than the chart's goes on the
+                       * chart's right axis, and a third kind fits neither, so
+                       * it is drawn to a scale of its own, with no axis
+                       * (#10080).
+                       */}
+                      {overlayAxisReading?.axis === OverlayAxis.Second &&
+                      overlayChartLead ? (
+                        <p
+                          className="text-xs text-gray-500"
+                          data-testid={METRIC_QUERY_OVERLAY_AXIS_NOTE_TEST_ID}
+                        >
+                          {translator.translateTemplate(
+                            "This query is in {{unit}} and the previous query's chart in {{chartUnit}}, so it is drawn against the chart's right axis.",
+                            {
+                              unit: getUnitName(ownUnit, ownMetricName),
+                              chartUnit: getUnitName(
+                                getDrawnUnit(
+                                  overlayChartLead,
+                                  props.metricTypes,
+                                ),
+                                metricNameOf(overlayChartLead),
+                              ),
+                            },
+                          )}
+                        </p>
+                      ) : null}
+                      {overlayAxisReading?.axis === OverlayAxis.OwnScale &&
+                      overlayChartLead &&
+                      overlaySecondAxisLead ? (
+                        <HintChip variant="amber">
+                          <span
+                            className="min-w-0 break-words"
+                            data-testid={METRIC_QUERY_OVERLAY_UNIT_NOTE_TEST_ID}
+                          >
+                            {translator.translateTemplate(
+                              "This query is in {{unit}}, and the previous query's chart has axes in {{chartUnit}} and {{secondUnit}}, so it is drawn to a scale of its own, with no axis. Read its values in the chart's legend and tooltip.",
+                              {
+                                unit: getUnitName(ownUnit, ownMetricName),
+                                chartUnit: getUnitName(
+                                  getDrawnUnit(
+                                    overlayChartLead,
+                                    props.metricTypes,
+                                  ),
+                                  metricNameOf(overlayChartLead),
+                                ),
+                                secondUnit: getUnitName(
+                                  getDrawnUnit(
+                                    overlaySecondAxisLead,
+                                    props.metricTypes,
+                                  ),
+                                  metricNameOf(overlaySecondAxisLead),
+                                ),
+                              },
+                            )}
+                          </span>
+                        </HintChip>
+                      ) : null}
+                    </div>
                   )}
 
                   {/* Thresholds */}
@@ -812,7 +1025,7 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
         {props.error && (
           <FieldError
             message={props.error}
-            className="mt-3 text-sm text-red-400"
+            className="mt-3 text-sm"
             announce="none"
           />
         )}

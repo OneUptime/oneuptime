@@ -1,6 +1,6 @@
 # Monitor Steps
 
-`monitor_steps` is the attribute of `oneuptime_monitor` that says what a monitor checks and how each result is judged: the address to check, the request to send, and the criteria that turn a result into a monitor status, an incident or an alert. This page explains every part of it.
+`monitor_steps` is the attribute of `oneuptime_monitor` that says what a monitor checks and how each result is judged: the address to check, the request to send, and the criteria that turn a result into a monitor status, an incident or an alert. This page explains every part of it. The Dashboard shows a step's criteria on the monitor's **Criteria** page, as [Criteria & Statuses](/docs/monitor/criteria-and-statuses) describes.
 
 :::cards
 - [How a check is judged](#how-a-check-is-judged): Criteria in order, and the first one that matches.
@@ -11,7 +11,7 @@
 
 ## How a check is judged
 
-Each check gives a result: a probe's answer, a script's return value, or the telemetry the check reads. The step's criteria then judge it in their order. The first criteria whose filters match decides what happens: it can change the monitor's status, open incidents and open alerts. The criteria after it are not looked at for that check.
+Each check gives a result: a probe's answer, a script's return value, or the telemetry the check reads. The step's criteria then judge it in their order. The first criteria whose filters match decides what happens: it can change the monitor's status, open incidents and open alerts. The criteria after it are not looked at for that check, unless it changes no status (`change_monitor_status` off): then the criteria after it that change the status are judged for the status alone, and the first of them that matches sets it. When none does, the monitor goes to its default status.
 
 ```mermaid title="How each check is judged"
 flowchart TB
@@ -165,6 +165,7 @@ Each item of `monitor_steps` is one thing to check:
 | `request_type` | string | Website, API | The HTTP method: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` or `PATCH`. The server uses `GET` when it is not set. |
 | `request_headers` | map(string) | Website, API | Headers to send: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | The request body, as text. |
+| `request_body_format` | string | API | How `request_body` is sent: `json`, the default, for any JSON value; `text` for a body sent exactly as written, such as XML or form fields. |
 | `do_not_follow_redirects` | bool | Website, API | Stop at the first answer instead of following redirects. |
 | `allow_self_signed_certificates` | bool | Website, API | Accept a self-signed TLS certificate. |
 | `tls_client_certificate` | string | Website, API | A client certificate for mutual TLS: PEM, or a `{{monitorSecrets.name}}` reference. |
@@ -176,11 +177,12 @@ Each item of `monitor_steps` is one thing to check:
 | `screen_size_types` | list(string) | Synthetic | `Mobile`, `Tablet` and `Desktop`. |
 | `browser_types` | list(string) | Synthetic | `Chromium` and `Firefox`. |
 | `retry_count_on_error` | number | Synthetic | Retries when the script fails: `0` runs it once. |
+| `do_not_sync_fields` | list(string) | Monitor templates | The fields each monitor made from the template keeps as its own when the template syncs its steps onto it, such as `monitorDestination` or `dnsMonitor.queryName`: those its **Template sync settings** card lists. |
 | `criteria` | list (required) | All | How each result is judged: see [Criteria attributes](#criteria-attributes). |
 
 ### Settings of each monitor type
 
-Monitor types with more to set than an address keep their settings (a log query, a database connection, a cluster to watch) in an attribute of their own, as raw JSON written with `jsonencode()`: `log_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` and `probe_status_monitor`.
+Monitor types with more to set than an address keep their settings (a log query, a database connection, a cluster to watch) in an attribute of their own, as raw JSON written with `jsonencode()`: `log_monitor`, `security_events_monitor`, `trace_monitor`, `llm_monitor`, `metric_monitor`, `exception_monitor`, `profile_monitor`, `dns_monitor`, `domain_monitor`, `dnssec_monitor`, `sql_monitor`, `database_monitor`, `external_status_page_monitor`, `network_device_monitor`, `kubernetes_monitor`, `docker_monitor`, `docker_swarm_monitor`, `host_monitor`, `podman_monitor`, `proxmox_monitor`, `openstack_monitor`, `vmware_monitor`, `xcp_ng_monitor`, `ceph_monitor`, `storage_array_monitor`, `iot_monitor` and `probe_status_monitor`.
 
 Their JSON is the same as the dashboard's, keys in camelCase. An ID in it is written as the API writes one, `{ _type = "ObjectID", value = "..." }`. A Logs monitor that counts errors from one service:
 
@@ -237,6 +239,10 @@ Grouped metric monitors are the one exception. When a metric monitor's query is 
 | `description` | string | The description the dashboard shows. |
 | `filter_condition` | string (required) | `All`: every filter must match. `Any`: one is enough. |
 | `filters` | list (required) | The conditions, at least one: see [Filter reference](#filter-reference). |
+| `recovery_filters` | list | Filters like those of `filters` that have to match before the criteria stops acting, instead of as soon as its `filters` stop matching. |
+| `recovery_filter_condition` | string | How `recovery_filters` combine: `All` (the default) or `Any`. |
+| `active_hours` | object | Judge the criteria only on these `days` (Monday is `0`, Sunday `6`), from `from` to `to` (`"08:00"`); outside them it is skipped as a disabled criteria is. |
+| `active_hours_timezone` | string | The time zone `active_hours` are read in, such as `Europe/Oslo`. Set it with `active_hours`. |
 | `change_monitor_status` | bool | Whether a match changes the monitor's status. |
 | `monitor_status_id` | string | The ID of the `oneuptime_monitor_status` to change to. Set it when `change_monitor_status` is `true`. |
 | `create_incidents` | bool | Whether a match opens incidents. |
@@ -249,7 +255,7 @@ Grouped metric monitors are the one exception. When a metric monitor's query is 
 
 ### Incidents and alerts
 
-An item of `incidents` takes `title` and `description` (both required), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `show_incident_on_status_page` and `is_private`. An item of `alerts` takes the same, with `alert_severity_id` and `auto_resolve_alert`, and without `show_incident_on_status_page`.
+An item of `incidents` takes `title` and `description` (both required), `incident_severity_id`, `auto_resolve_incident`, `remediation_notes`, `on_call_policy_ids`, `label_ids`, `owner_team_ids`, `owner_user_ids`, `incident_member_roles`, `show_incident_on_status_page` and `is_private`. An item of `alerts` takes the same, with `alert_severity_id` and `auto_resolve_alert`, and without `show_incident_on_status_page` and `incident_member_roles`. `incident_member_roles` gives people a role on each incident the criteria opens, such as an incident commander: one `{ role_id, user_id }` per person and role.
 
 This criteria marks the monitor offline, opens an incident that pages the on-call policy, and resolves it when the site is back:
 
@@ -283,15 +289,87 @@ criteria = [
 ]
 ```
 
+### When it recovers and when it is judged
+
+This criteria judges the site only during office hours in Oslo, Monday to Friday, and keeps it offline until it has answered on every check for 10 minutes:
+
+```hcl
+criteria = [
+  {
+    name                  = "Offline"
+    filter_condition      = "Any"
+    change_monitor_status = true
+    monitor_status_id     = oneuptime_monitor_status.offline.id
+
+    filters = [
+      {
+        check_on    = "Is Online"
+        filter_type = "False"
+      }
+    ]
+
+    recovery_filters = [
+      {
+        check_on                   = "Is Online"
+        filter_type                = "True"
+        evaluate_over_time         = true
+        evaluate_over_time_minutes = 10
+        evaluate_over_time_type    = "All Values"
+      }
+    ]
+
+    active_hours = {
+      days = [0, 1, 2, 3, 4] # Monday to Friday
+      from = "08:00"
+      to   = "18:00"
+    }
+    active_hours_timezone = "Europe/Oslo"
+  }
+]
+```
+
 ## Filter reference
 
 A filter has `check_on` (what to look at), `filter_type` (how to compare) and `value` (what to compare with, as a string; leave it out for true-or-false checks such as `True` and `False`).
 
-A filter can also judge a time window instead of the latest check: set `evaluate_over_time = true`, the window's length in `evaluate_over_time_minutes`, and in `evaluate_over_time_type` how the window is read: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `All Values` or `Any Value`.
+A filter can also judge a time window instead of the latest check: set `evaluate_over_time = true`, the window's length in `evaluate_over_time_minutes`, and in `evaluate_over_time_type` how the window is read: `Average`, `Sum`, `Maximum Value`, `Minimum Value`, `Percentile`, `All Values`, `Any Value`, `Count`, `Percentage`, `Status Changes` or `Previous Check`. `Percentile` compares the percentile in `evaluate_over_time_percentile` with the filter's value (95 when unset). `Count`, `Percentage` and `Status Changes` count, per probe, the window's checks that met the condition, their share in percent, or how often they changed between meeting it and not, and compare that number with `evaluate_over_time_count_value` as `evaluate_over_time_count_filter_type` says (`Greater Than` 0 when unset).
 
 `All Values` means every check in the window broke the rule, so it matches only once the window is covered by data: a monitor that was just created waits for its window to fill instead of matching on its first check. Give it a window at least twice the monitor's `monitoring_interval`; otherwise the window holds one check, and "all values" means the same as "any value". `Any Value` matches on one breaking check, by design.
 
 `evaluate_over_time_no_data_policy` says what the filter does while the window does not hold enough data: `Ignore` (the default) does not match, `Trigger` treats the missing data as the failure, as a heartbeat does, and `Treat As Zero` compares the window as a single zero.
+
+`Previous Check` compares each check with the previous check of the same probe, made at most `evaluate_over_time_minutes` before it. A measured value takes no `value`: `filter_type` compares it with the previous value moved by `evaluate_over_time_change_value`, up for `Greater Than` and down for `Less Than`, as an `Amount` in the check's own unit or a `Percentage` of the previous value, as `evaluate_over_time_change_type` says (`Amount` 0 when unset: any rise or fall). A filter that is true or false matches on the check that started to meet the condition. With no previous check, `evaluate_over_time_no_data_policy` decides.
+
+This criteria opens an alert when a check takes more than twice as long as the one before it:
+
+```hcl
+criteria = [
+  {
+    name             = "Slower than the previous check"
+    filter_condition = "All"
+    create_alerts    = true
+
+    filters = [
+      {
+        check_on                        = "Response Time (in ms)"
+        filter_type                     = "Greater Than"
+        evaluate_over_time              = true
+        evaluate_over_time_minutes      = 5
+        evaluate_over_time_type         = "Previous Check"
+        evaluate_over_time_change_type  = "Percentage"
+        evaluate_over_time_change_value = 100
+      }
+    ]
+
+    alerts = [
+      {
+        title       = "Website slowed down"
+        description = "A check took more than twice as long as the one before it."
+      }
+    ]
+  }
+]
+```
 
 ### What a filter can check
 
@@ -302,7 +380,7 @@ The `check_on` values each monitor type uses most. The dashboard's criteria edit
 | Website / API | `Is Online`, `Response Time (in ms)`, `Response Status Code`, `Response Body`, `Response Header`, `Response Header Value`, `JavaScript Expression`, `Is Request Timeout` |
 | Ping / IP | `Is Online`, `Response Time (in ms)`, `Packet Loss (in %)`, `Jitter (in ms)`, `Is Request Timeout` |
 | Port | `Is Online`, `Response Time (in ms)` (the dashboard's total connection time), `Port DNS Lookup Time (in ms)`, `Port TCP Connect Time (in ms)`, `Is Request Timeout` |
-| SSL Certificate | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Expires In Days`, `Expires In Hours` |
+| SSL Certificate | `Is Valid Certificate`, `Is Not A Valid Certificate`, `Is Self Signed Certificate`, `Is Expired Certificate`, `Is Revoked Certificate`, `Expires In Days`, `Expires In Hours` |
 | Incoming Request | `Incoming Request`, `Request Body`, `Request Header`, `Request Header Value`, `JavaScript Expression` |
 | Incoming Email | `Email Received`, `Email Subject`, `Email From Address`, `Email To Address`, `Email Body` |
 | Server | `Is Online`, `CPU Usage (in %)`, `Memory Usage (in %)`, `Disk Usage (in %)` (with `disk_path`), `Server Process Name` |
@@ -402,6 +480,14 @@ A check that matches none of the criteria puts the monitor in its default status
 ## A monitor without steps
 
 `monitor_steps` is optional, but a monitor created without it has no criteria to judge a result by: probes skip a monitor without steps, and it stays in the status it started in. Your state keeps the attribute empty, and the plan stays clean. A Manual monitor never needs steps: you set its status yourself. Every other type needs at least one step to check anything.
+
+## What an apply keeps
+
+An apply that changes `monitor_steps` sends the whole steps, and OneUptime replaces the steps it holds with them. A setting your configuration can write and leaves out is removed, as the plan shows. Two kinds of setting are kept as OneUptime holds them instead, because no plan can show them. The apply reads the steps OneUptime holds first, and fails without writing anything if it cannot.
+
+A setting the provider has no attribute for, such as the `snmpMonitor` that steps of the retired SNMP monitor type still hold, or one a newer OneUptime has that your version of the provider does not know yet, stays on its step, criteria, incident or alert. Each is matched as OneUptime matches them to keep their IDs: a step by its position, a criteria by its name and an incident or alert by its title, else by position. When your configuration takes that step, criteria, incident or alert out, the setting goes with it.
+
+A setting you write with `jsonencode()`, such as `dns_monitor`, `incident_grouping` or a filter's `metric_monitor_options`, is compared by what it writes. OneUptime may hold more in it, a default of its own or a key set in the dashboard: that is no change, and an apply keeps it. A key you take out of the `jsonencode()` is removed. In a list, what OneUptime holds more is kept item by item, while the list has as many items as OneUptime's.
 
 ## The wire format
 

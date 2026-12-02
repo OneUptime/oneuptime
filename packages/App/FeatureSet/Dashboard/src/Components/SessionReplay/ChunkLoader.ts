@@ -18,6 +18,7 @@ import {
   isSessionReplayClickPayload,
   isSessionReplayCustomDroppedPayload,
   isSessionReplayCustomPayload,
+  isSessionReplayCustomSignalPayload,
   isSessionReplayIdentifyPayload,
   isSessionReplayIdlePausedPayload,
   isSessionReplayIdleResumedPayload,
@@ -26,7 +27,17 @@ import {
   isSessionReplayTagsPayload,
   isSessionReplayVisibilityPayload,
   isSessionReplayWebVitalPayload,
+  readSessionReplayPauseReason,
+  SessionReplayPauseReason,
 } from "Common/Types/Rum/SessionReplayCustomEvents";
+import {
+  ComposedValue,
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  TemplateValue,
+  Translator,
+} from "Common/Types/Translator";
 import {
   REPLAY_TIMELINE_EXTRACTION_CAPS,
   ReplayActivityInterval,
@@ -194,20 +205,46 @@ export interface ChunkExtraction {
   activityIntervals: Array<ReplayActivityInterval>;
 }
 
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+/*
+ * A failure in the player's own words - the chunk transport's "Could not
+ * load recording data (HTTP 503)." - rather than a server's or a library's.
+ * Its message is the English (what a test and the "Copy diagnostic" action
+ * read); `wording` says the same in whichever language it is composed with,
+ * so a sentence that quotes the failure (ChunkLoadError's, the engine's)
+ * quotes it in the language that sentence is drawn in.
+ */
+export class ReplayWordedError extends Error {
+  public readonly wording: ComposedValue;
+
+  public constructor(wording: ComposedValue) {
+    super(wording.compose(ENGLISH));
+    this.name = "ReplayWordedError";
+    this.wording = wording;
+  }
+}
+
 /*
  * Thrown by loadPage/ensureChunk once every retry is spent. Carries what
  * the engine needs to say something specific: which chunks, how many
  * tries, and whether it was the viewer leaving (aborted) rather than the
  * network failing.
+ *
+ * `message` is the English; `wording`, when the thrower gives one, says it
+ * in a reader's language (ReplayWordedError). Without one the message is
+ * quoted as it is written.
  */
 export class ChunkLoadError extends Error {
   public readonly chunkIndexes: Array<number>;
   public readonly attempts: number;
   public readonly isAborted: boolean;
   public readonly isTimeout: boolean;
+  public readonly wording: ComposedValue;
 
   public constructor(options: {
     message: string;
+    wording?: ComposedValue | undefined;
     chunkIndexes: Array<number>;
     attempts: number;
     isAborted: boolean;
@@ -219,7 +256,30 @@ export class ChunkLoadError extends Error {
     this.attempts = options.attempts;
     this.isAborted = options.isAborted;
     this.isTimeout = options.isTimeout;
+    this.wording =
+      options.wording ??
+      composedValue((): string => {
+        return options.message;
+      });
   }
+}
+
+/*
+ * What a failure says, for a sentence that quotes it: the wording of one in
+ * the player's own words (a ReplayWordedError, a ChunkLoadError), and the
+ * message of any other as it is written - a server's or a library's words,
+ * the same in every language. Null when it says nothing.
+ */
+export function getReplayErrorWording(error: unknown): TemplateValue | null {
+  if (error instanceof ReplayWordedError || error instanceof ChunkLoadError) {
+    return error.wording;
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  return null;
 }
 
 export interface ChunkLoaderOptions {
@@ -422,6 +482,20 @@ export default class ChunkLoader {
   private readonly truncatedKinds: Set<ReplayTimelineEventKind>;
 
   /*
+   * The two ends of each pause, met in whichever order their chunks are
+   * read (issue #7498), by the pause's pausedAtUnixMs: the one stamp both
+   * markers carry, written once by the recorder. The reason each paused
+   * row gave, and the resumed rows still waiting for theirs - a recorder
+   * from before the resumed marker repeated the reason wrote it on the
+   * paused marker alone.
+   */
+  private readonly pauseReasonByPausedAt: Map<number, SessionReplayPauseReason>;
+  private readonly resumedRowsByPausedAt: Map<
+    number,
+    Array<ReplayTimelineEvent>
+  >;
+
+  /*
    * Bumped whenever the timeline map gains a chunk (and on dispose). The
    * merged, sorted row array is rebuilt only when it changes: the player
    * re-adapts every row into rail signals off the merged array, and doing
@@ -497,6 +571,8 @@ export default class ChunkLoader {
     this.timeline = new Map<number, TimelineChunkRecord>();
     this.countsByKind = {};
     this.truncatedKinds = new Set<ReplayTimelineEventKind>();
+    this.pauseReasonByPausedAt = new Map<number, SessionReplayPauseReason>();
+    this.resumedRowsByPausedAt = new Map<number, Array<ReplayTimelineEvent>>();
     this.timelineVersion = 0;
     this.timelineEventsCache = null;
     this.fedThroughChunkIndex = null;
@@ -1024,7 +1100,8 @@ export default class ChunkLoader {
   ): Promise<ArrayBuffer | null> {
     const maxAttempts: number = 1 + this.retryDelaysMs.length;
     const attemptTimeoutMs: number = this.attemptTimeoutMs(chunkIndexes);
-    let lastMessage: string = "";
+    // Why the last attempt failed, quoted in the sentence that reports it.
+    let lastReason: TemplateValue = "";
     let lastWasTimeout: boolean = false;
 
     for (let attempt: number = 1; attempt <= maxAttempts; attempt++) {
@@ -1053,11 +1130,10 @@ export default class ChunkLoader {
         }
 
         lastWasTimeout = timedOut;
-        lastMessage = timedOut
-          ? `no response within ${Math.round(attemptTimeoutMs / 1000)}s`
-          : err instanceof Error && err.message
-            ? err.message
-            : "the request failed";
+        lastReason = ChunkLoader.describeAttemptFailure(
+          err,
+          timedOut ? Math.round(attemptTimeoutMs / 1000) : null,
+        );
       } finally {
         clearTimeout(timeout);
         this.controllers.delete(controller);
@@ -1074,10 +1150,15 @@ export default class ChunkLoader {
       }
     }
 
+    const wording: ComposedValue = ChunkLoader.describeFetchFailure(
+      chunkIndexes,
+      maxAttempts,
+      lastReason,
+    );
+
     throw new ChunkLoadError({
-      message: `Could not fetch ${ChunkLoader.describeChunkRange(
-        chunkIndexes,
-      )} after ${maxAttempts} attempts (${lastMessage}).`,
+      message: wording.compose(ENGLISH),
+      wording: wording,
       chunkIndexes: chunkIndexes,
       attempts: maxAttempts,
       isAborted: false,
@@ -1105,15 +1186,79 @@ export default class ChunkLoader {
     );
   }
 
-  private static describeChunkRange(chunkIndexes: Array<number>): string {
+  /*
+   * Why one attempt failed: no answer within its deadline, the transport's
+   * own failure (in the player's words, or a server's as written), or -
+   * when it said nothing - that the request failed.
+   */
+  private static describeAttemptFailure(
+    err: unknown,
+    timedOutAfterSeconds: number | null,
+  ): TemplateValue {
+    if (timedOutAfterSeconds !== null) {
+      return composedValue((translator: Translator): string => {
+        return translator.translateTemplate("no response within {{seconds}}s", {
+          seconds: timedOutAfterSeconds,
+        });
+      });
+    }
+
+    return (
+      getReplayErrorWording(err) ??
+      composedValue((translator: Translator): string => {
+        return translator.translateText("the request failed") || "";
+      })
+    );
+  }
+
+  /*
+   * "Could not fetch chunks 3 to 5 after 3 attempts (no response within
+   * 20s)." One whole sentence for each way of naming what was asked for,
+   * and for one attempt or several.
+   */
+  private static describeFetchFailure(
+    chunkIndexes: Array<number>,
+    attempts: number,
+    reason: TemplateValue,
+  ): ComposedValue {
     const first: number | undefined = chunkIndexes[0];
     const last: number | undefined = chunkIndexes[chunkIndexes.length - 1];
 
-    if (first === undefined || last === undefined) {
-      return "footage";
-    }
+    return composedValue((translator: Translator): string => {
+      if (first === undefined || last === undefined) {
+        return translator.translatePlural(
+          {
+            one: "Could not fetch footage after {{count}} attempt ({{reason}}).",
+            other:
+              "Could not fetch footage after {{count}} attempts ({{reason}}).",
+          },
+          attempts,
+          { reason: reason },
+        );
+      }
 
-    return first === last ? `chunk ${first}` : `chunks ${first} to ${last}`;
+      if (first === last) {
+        return translator.translatePlural(
+          {
+            one: "Could not fetch chunk {{chunk}} after {{count}} attempt ({{reason}}).",
+            other:
+              "Could not fetch chunk {{chunk}} after {{count}} attempts ({{reason}}).",
+          },
+          attempts,
+          { chunk: first, reason: reason },
+        );
+      }
+
+      return translator.translatePlural(
+        {
+          one: "Could not fetch chunks {{first}} to {{last}} after {{count}} attempt ({{reason}}).",
+          other:
+            "Could not fetch chunks {{first}} to {{last}} after {{count}} attempts ({{reason}}).",
+        },
+        attempts,
+        { first: first, last: last, reason: reason },
+      );
+    });
   }
 
   private static raceWithAbort<T>(
@@ -1322,6 +1467,8 @@ export default class ChunkLoader {
     this.timeline.clear();
     this.countsByKind = {};
     this.truncatedKinds.clear();
+    this.pauseReasonByPausedAt.clear();
+    this.resumedRowsByPausedAt.clear();
     this.timelineVersion += 1;
     this.timelineEventsCache = null;
   }
@@ -1662,16 +1809,19 @@ export default class ChunkLoader {
       }
 
       const tag: string = String(data["tag"]);
-      const kind: ReplayTimelineEventKind | undefined = TAG_TO_KIND[tag];
-
-      if (!kind) {
-        continue;
-      }
-
       const payload: Record<string, unknown> =
         data["payload"] && typeof data["payload"] === "object"
           ? (data["payload"] as Record<string, unknown>)
           : {};
+      const isCustomSignal: boolean =
+        tag === SessionReplayCustomEventTag.CustomSignal;
+      const kind: ReplayTimelineEventKind | undefined = isCustomSignal
+        ? ChunkLoader.getCustomSignalKind(payload)
+        : TAG_TO_KIND[tag];
+
+      if (!kind) {
+        continue;
+      }
 
       const row: ReplayTimelineEvent = {
         id: "",
@@ -1692,6 +1842,10 @@ export default class ChunkLoader {
       }
 
       ChunkLoader.fillRow(row, kind, payload);
+
+      if (isCustomSignal) {
+        ChunkLoader.fillCustomSignalRow(row, payload);
+      }
 
       /*
        * Performance entries are DELIVERED late by design: a buffered LCP
@@ -1833,6 +1987,56 @@ export default class ChunkLoader {
     return intervals;
   }
 
+  /*
+   * One of the application's own signals (issue #6443) is a frustration
+   * row when it counted as frustration when it happened, and a marker - a
+   * custom row, beside the page's own track() events - when it did not.
+   * The recording keeps what it was then: a signal changed later does not
+   * rewrite the sessions already recorded. A payload that is not a signal
+   * at all is dropped like any other unknown tag.
+   */
+  public static getCustomSignalKind(
+    payload: Record<string, unknown>,
+  ): ReplayTimelineEventKind | undefined {
+    if (!isSessionReplayCustomSignalPayload(payload)) {
+      return undefined;
+    }
+
+    return payload.isFrustration ? "frustration" : "custom";
+  }
+
+  /*
+   * The signal's name and what set it off. Never what it matched: the
+   * recorder sends neither the error's text nor the page's address, and
+   * the coordinates of a click signal are the viewport's, like a click's.
+   */
+  public static fillCustomSignalRow(
+    row: ReplayTimelineEvent,
+    payload: Record<string, unknown>,
+  ): void {
+    if (!isSessionReplayCustomSignalPayload(payload)) {
+      return;
+    }
+
+    row.customSignalName = payload.name;
+    row.customSignalTrigger = payload.trigger;
+
+    if (row.kind === "custom") {
+      /* The marker reads like a track() event of the same name. */
+      row.name = payload.name;
+    }
+
+    if (
+      typeof payload.x === "number" &&
+      Number.isFinite(payload.x) &&
+      typeof payload.y === "number" &&
+      Number.isFinite(payload.y)
+    ) {
+      row.x = payload.x;
+      row.y = payload.y;
+    }
+  }
+
   private static fillRow(
     row: ReplayTimelineEvent,
     kind: ReplayTimelineEventKind,
@@ -1868,6 +2072,22 @@ export default class ChunkLoader {
       for (const [mapKey, mapValue] of Object.entries(
         value as Record<string, unknown>,
       )) {
+        if (typeof mapValue === "string") {
+          map[mapKey] = mapValue;
+        }
+      }
+
+      return map;
+    };
+
+    // The payload's own string entries: a mobile tags marker's tags.
+    const readFlatStringMap: () => Record<string, string> = (): Record<
+      string,
+      string
+    > => {
+      const map: Record<string, string> = {};
+
+      for (const [mapKey, mapValue] of Object.entries(payload)) {
         if (typeof mapValue === "string") {
           map[mapKey] = mapValue;
         }
@@ -2147,9 +2367,15 @@ export default class ChunkLoader {
         break;
       }
       case "tags": {
+        /*
+         * The browser recorder writes { tags: { ... } }; the React Native
+         * recorder writes the flat map of the tags (MobileReplayRecorder's
+         * setTags() and addTag()), whose values are all strings, so a
+         * mobile tag named "tags" is a string, never a map.
+         */
         row.tags = isSessionReplayTagsPayload(payload)
           ? payload.tags
-          : readStringMap("tags") ?? {};
+          : readStringMap("tags") ?? readFlatStringMap();
         break;
       }
       case "click-dropped": {
@@ -2182,6 +2408,18 @@ export default class ChunkLoader {
           row.idleSinceUnixMs = payload.idleSinceUnixMs;
           row.pausedAtUnixMs = payload.pausedAtUnixMs;
           row.atUnixMs = payload.pausedAtUnixMs;
+        }
+
+        /*
+         * Whose pause it was (#7498): "page" when the page paused
+         * recording. Read on its own, so a marker whose stamps were
+         * malformed still says so.
+         */
+        const pauseReason: SessionReplayPauseReason | undefined =
+          readSessionReplayPauseReason(payload);
+
+        if (pauseReason) {
+          row.pauseReason = pauseReason;
         }
         break;
       }
@@ -2238,11 +2476,79 @@ export default class ChunkLoader {
       kept.push(row);
     }
 
+    this.pairPauseEnds(kept);
+
     this.timeline.set(chunkIndex, {
       events: kept,
       activityIntervals: extraction.activityIntervals,
     });
     this.timelineVersion += 1;
+  }
+
+  /*
+   * A resumed row whose marker gave no reason takes the reason of the
+   * paused row of the same pause, whichever of the two chunks is read
+   * first (#7498). The #6834 recorder wrote "page" on the paused marker
+   * only, and the paused marker closes one chunk while the resumed one
+   * opens a later one, often minutes apart.
+   *
+   * A row of a chunk read earlier is completed in place. The version bump
+   * that follows has the rail read every row again, and the inactivity
+   * map, which holds the same row objects, draws its bands again when the
+   * engine admits this chunk. A reason a resumed marker gave itself is
+   * kept: it is that recorder's word on its own pause.
+   */
+  private pairPauseEnds(rows: Array<ReplayTimelineEvent>): void {
+    for (const row of rows) {
+      if (
+        row.kind !== "idle-pause" ||
+        row.idlePauseEdge === "resumed" ||
+        row.pausedAtUnixMs === undefined
+      ) {
+        continue;
+      }
+
+      // An idle pause: a resume of it waiting here will never be given one.
+      if (!row.pauseReason) {
+        this.resumedRowsByPausedAt.delete(row.pausedAtUnixMs);
+        continue;
+      }
+
+      this.pauseReasonByPausedAt.set(row.pausedAtUnixMs, row.pauseReason);
+
+      for (const waiting of this.resumedRowsByPausedAt.get(
+        row.pausedAtUnixMs,
+      ) ?? []) {
+        waiting.pauseReason = row.pauseReason;
+      }
+
+      this.resumedRowsByPausedAt.delete(row.pausedAtUnixMs);
+    }
+
+    for (const row of rows) {
+      if (
+        row.kind !== "idle-pause" ||
+        row.idlePauseEdge !== "resumed" ||
+        row.pausedAtUnixMs === undefined ||
+        row.pauseReason
+      ) {
+        continue;
+      }
+
+      const known: SessionReplayPauseReason | undefined =
+        this.pauseReasonByPausedAt.get(row.pausedAtUnixMs);
+
+      if (known) {
+        row.pauseReason = known;
+        continue;
+      }
+
+      const waiting: Array<ReplayTimelineEvent> =
+        this.resumedRowsByPausedAt.get(row.pausedAtUnixMs) ?? [];
+
+      waiting.push(row);
+      this.resumedRowsByPausedAt.set(row.pausedAtUnixMs, waiting);
+    }
   }
 
   private admit(

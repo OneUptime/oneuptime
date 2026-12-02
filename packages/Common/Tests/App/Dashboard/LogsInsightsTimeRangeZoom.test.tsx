@@ -106,6 +106,9 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
     default: () => {
       return new Map();
     },
+    useTelemetryEntityLookup: () => {
+      return { names: {}, notFound: new Set<string>() };
+    },
   };
 });
 
@@ -777,7 +780,7 @@ describe("a superseded correlation never paints over the window the page is on",
   }
 
   function drawerLoader(): HTMLElement | null {
-    return within(drawer()!).queryByTestId("component-loader");
+    return within(drawer()!).queryByTestId("page-skeleton");
   }
 
   function drawerCount(pattern: RegExp): HTMLElement | null {

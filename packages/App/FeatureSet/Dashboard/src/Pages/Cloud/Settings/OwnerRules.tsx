@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getOwnerRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,7 +12,6 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import CloudResourceOwnerRule from "Common/Models/DatabaseModels/CloudResourceOwnerRule";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
@@ -23,8 +24,8 @@ import {
 } from "../../../Components/Cloud/CloudRuleKind";
 import { RuleWording } from "Common/UI/Components/RuleRun/RuleView";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 
 // Cloud's rules, and those made for both products before they split.
 const cloudResourceKind: EqualToOrNull<string> = getCloudRuleListKind(
@@ -34,6 +35,10 @@ const cloudResourceKind: EqualToOrNull<string> = getCloudRuleListKind(
 // The pill on a rule's own page, and what its Run Now runs over.
 const RULE_WORDING: RuleWording<CloudResourceOwnerRule> =
   getCloudRuleWording<CloudResourceOwnerRule>(CloudResourceKind.Resource);
+
+const ownerRuleDocumentation: string = getOwnerRuleHelpMarkdown({
+  nouns: { singular: "cloud resource", plural: "cloud resources" },
+});
 
 const CloudResourceOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
@@ -63,6 +68,12 @@ const CloudResourceOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
         description:
           "Auto-assign owners when matching cloud resources are created.",
       }}
+      helpContent={{
+        title: "How Cloud Resource Owner Rules Work",
+        description:
+          "Match cloud resources and add owner users/teams automatically.",
+        markdown: ownerRuleDocumentation,
+      }}
       /*
        * Cloud's rules are for the resources of its accounts; App Platforms
        * has its own for environments. A rule from before the two products
@@ -90,6 +101,8 @@ const CloudResourceOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           field: { name: true },
           title: "Name",
           type: FieldType.Element,
+          // The page's words beside the name: only the name reads its own way.
+          getLineText: drawsItsOwnLines,
           getElement: (item: CloudResourceOwnerRule): ReactElement => {
             return (
               <CloudRuleName rule={item} kind={CloudResourceKind.Resource} />
@@ -106,11 +119,7 @@ const CloudResourceOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: CloudResourceOwnerRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

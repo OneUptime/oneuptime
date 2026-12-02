@@ -25,6 +25,9 @@ import {
   getSignInOptionClassName,
   SIGN_IN_OPTION_PRIMARY_CLASS,
 } from "../../../UI/Components/SignInOption/SignInOptionStyle";
+import GlobalConfigUtil, {
+  GlobalConfigVars,
+} from "../../../UI/Utils/GlobalConfig";
 import LoginUtil from "../../../UI/Utils/Login";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -38,11 +41,12 @@ import LoginWithSSOPage, {
   SSO_SUBTITLE_TEST_ID,
 } from "../../../../App/FeatureSet/Accounts/src/Pages/LoginWithSSO";
 import RegisterPage from "../../../../App/FeatureSet/Accounts/src/Pages/Register";
+import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "../../../../App/FeatureSet/Accounts/src/Components/MoreWaysToSignIn/MoreWaysToSignIn";
 
 /*
  * WHILE THE SERVER REQUIRES SSO, THE SIGN-IN PAGES OFFER ONLY SSO (#5193).
  *
- * "When 'Require SSO for Login' is enabled, only the configured SSO login
+ * "When 'Require SSO to Sign In' is enabled, only the configured SSO login
  * option should be displayed": the sign-in page still showed the email
  * field, its "Login with SSO" lookup, "Or continue with email" and "Sign in
  * with password" - and the lookup only finds a project's own providers, so
@@ -254,6 +258,12 @@ const navigatedTo: () => Array<string> = (): Array<string> => {
 
 beforeEach(() => {
   signInMethodsAnswer = NOT_REQUIRED;
+  /*
+   * "More ways to sign in" left open in this browser: single sign-on, a
+   * sign-in link and the passkey are folded under it on a first visit
+   * (#9023). LoginSignInOptions tests the fold itself.
+   */
+  window.localStorage.setItem(MORE_WAYS_TO_SIGN_IN_OPEN_KEY, "true");
   projectProvidersAnswer = {
     status: 400,
     data: { message: "No SSO config found for this user" },
@@ -262,6 +272,21 @@ beforeEach(() => {
   requestedUrls = [];
 
   jest.spyOn(UserUtil, "isLoggedIn").mockReturnValue(false);
+  /*
+   * Whether the server can send email: a lookup that finds nothing offers
+   * to email the address its organizations' links (#9987), only where it
+   * can (LoginSsoEmailLinks.test.tsx).
+   */
+  jest
+    .spyOn(GlobalConfigUtil, "fetchVars")
+    .mockImplementation(async (): Promise<GlobalConfigVars> => {
+      return {
+        disableUserProjectCreation: false,
+        disablePushNotifications: false,
+        canSendEmail: true,
+        canProjectsChooseCallVoice: false,
+      };
+    });
   navigateSpy = jest.spyOn(Navigation, "navigate").mockImplementation(() => {
     return undefined;
   });
@@ -592,7 +617,7 @@ describe("the sign-in page while the server does not require SSO", () => {
     jest
       .spyOn(ModelAPI, "createOrUpdate")
       .mockImplementation(async (): Promise<never> => {
-        throw new Error("Invalid login: Email or password does not match.");
+        throw new Error("Email or password does not match.");
       });
 
     await renderPage(<LoginPage />);
@@ -608,9 +633,7 @@ describe("the sign-in page while the server does not require SSO", () => {
     });
 
     expect(
-      await screen.findByText(
-        "Invalid login: Email or password does not match.",
-      ),
+      await screen.findByText("Email or password does not match."),
     ).toBeInTheDocument();
     expect(requestedUrls).toEqual([`${IDENTITY_ORIGIN}/sign-in-methods`]);
   });
@@ -630,11 +653,18 @@ describe("the master admins' sign-in (/accounts/admin-login)", () => {
     expect(screen.getByTestId("password")).toBeInTheDocument();
     expect(screen.getByText(english.login.forgotPassword)).toBeInTheDocument();
 
-    // SSO stays one click away; nothing the server would refuse is offered.
+    /*
+     * SSO stays in reach, in More ways to sign in (left open here by the
+     * beforeEach); nothing the server would refuse is offered, and no "or"
+     * is drawn over a fold with nothing beside it.
+     */
     expect(screen.getByTestId("sso-login")).toHaveAttribute(
       "href",
       "/accounts/sso",
     );
+    expect(
+      screen.queryByTestId("sign-in-options-divider"),
+    ).not.toBeInTheDocument();
     expect(screen.queryByTestId("passkey-login")).not.toBeInTheDocument();
     expect(screen.queryByTestId("microsoft-sign-in")).not.toBeInTheDocument();
     expect(screen.queryByTestId("google-sign-in")).not.toBeInTheDocument();
@@ -761,7 +791,8 @@ describe("the single sign-on page (/accounts/sso) while the server requires SSO"
    * The screenshot in #5193: "No SSO configuration found for the email:
    * <address>" above an empty field saying "Email is required." The page
    * gave way to a loader while it looked the address up, and the form came
-   * back without it.
+   * back without it. The message now names the address's domain, by which
+   * providers are found (#9824).
    */
   test("an address that finds no project's provider stays in the field, under the message that names it", async () => {
     signInMethodsAnswer = required([WHATABURGER], true);
@@ -779,7 +810,7 @@ describe("the single sign-on page (/accounts/sso) while the server requires SSO"
 
     expect(
       await screen.findByText(
-        english.sso.noConfigForEmail.replace("{{email}}", "bgssteeph@wbhq.com"),
+        english.sso.notSetUpForDomain.replace("{{domain}}", "wbhq.com"),
       ),
     ).toBeInTheDocument();
     expect(screen.getByTestId("email")).toHaveValue("bgssteeph@wbhq.com");
@@ -842,10 +873,6 @@ describe("the sign-up page (/accounts/register) while the server requires SSO", 
     await user.type(screen.getByTestId("name"), "Newcomer");
     await user.type(
       screen.getByTestId("password"),
-      "a long enough passphrase here",
-    );
-    await user.type(
-      screen.getByTestId("confirmPassword"),
       "a long enough passphrase here",
     );
     await act(async () => {

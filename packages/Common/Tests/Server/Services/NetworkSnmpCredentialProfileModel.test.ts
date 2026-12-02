@@ -100,8 +100,8 @@ const NON_SECRET_CREDENTIAL_COLUMNS: ReadonlyArray<string> = [
 ];
 
 /*
- * Every column an operator writes on the profile form, and the two audit
- * relations. `_id`, `createdAt` and the rest come from BaseModel and are not
+ * Every column an operator writes on the profile form, and the audit
+ * relation. `_id`, `createdAt` and the rest come from BaseModel and are not
  * listed - the test that walks every column reads them from the model.
  */
 const DECLARED_COLUMNS: ReadonlyArray<string> = [
@@ -113,8 +113,6 @@ const DECLARED_COLUMNS: ReadonlyArray<string> = [
   ...SECRET_COLUMNS,
   "createdByUser",
   "createdByUserId",
-  "deletedByUser",
-  "deletedByUserId",
 ];
 
 function profile(): NetworkSnmpCredentialProfile {
@@ -420,18 +418,22 @@ describe("the three secret columns are encrypted at rest", () => {
   );
 
   /*
-   * The device's own three columns are NOT encrypted: they predate
-   * encryption at rest, still hold plaintext in a varchar, and bringing them
-   * in line means re-encrypting every existing row in a separate migration.
-   * This pins the gap the model's WHY comment describes; when that migration
-   * lands, this test flips and the comment can go with it.
+   * The device's own three columns are encrypted at rest too, since #9014,
+   * in text columns: the EncryptSnmpCredentials data migration encrypted
+   * the rows that predate it. A profile and the device it is applied to
+   * keep their credentials alike.
    */
   test.each(SECRET_COLUMNS)(
-    "the device's own %s is still plaintext - a separate migration, not this table's job",
+    "the device's own %s is encrypted too, in a text column",
     (columnName: string) => {
-      expect(
-        new NetworkDevice().getTableColumnMetadata(columnName).encrypted,
-      ).toBeFalsy();
+      const metadata: TableColumnMetadata =
+        new NetworkDevice().getTableColumnMetadata(columnName);
+
+      expect(metadata.encrypted).toBe(true);
+      expect(metadata.type).toBe(TableColumnType.VeryLongText);
+      expect(columnArgs(NetworkDevice, columnName)?.options.type).toBe(
+        ColumnType.VeryLongText,
+      );
     },
   );
 });
@@ -631,9 +633,10 @@ describe("every column carries column access control", () => {
 
   /*
    * The audit columns are written by the server, never by the API. Granting
-   * update on deletedByUserId would let a caller forge who deleted a row.
+   * create or update on createdByUserId would let a caller forge who created
+   * a row.
    */
-  test.each(["deletedByUser", "deletedByUserId"])(
+  test.each(["createdByUser", "createdByUserId"])(
     "%s is server-owned: nobody may create or update it",
     (columnName: string) => {
       const accessControl: ColumnAccessControl = accessControlFor(

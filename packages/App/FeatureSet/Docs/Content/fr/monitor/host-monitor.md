@@ -7,6 +7,7 @@ Un moniteur d'hôte surveille une machine – son CPU, sa mémoire, ses disques,
 - [Modèles](#modèles-dalerte-prêts-à-lemploi): Dix alertes prêtes à l'emploi pour un hôte devenu silencieux ou redémarré, le CPU, la mémoire, le swap, le disque, les inodes, la charge, les processus et les unités systemd en échec.
 - [Métriques](#métriques-collectées): Les métriques d'hôte sur lesquelles vous pouvez alerter, et leurs unités.
 - [Hôte ou Serveur / VM ?](#moniteur-dhôte-ou-moniteur-serveur-vm): Lequel des deux moniteurs de machines utiliser.
+- [Plusieurs disques](#hôtes-avec-plusieurs-disques): Un moniteur pour tous les disques, un incident par disque.
 :::
 
 ## Fonctionnement
@@ -73,7 +74,7 @@ Un nouveau moniteur démarre sur **Host Stopped Reporting**, sous **Sur quoi ale
 
 ### Vérifier les critères
 
-Ouvrez chaque critère sous **Critères du moniteur** et vérifiez sa **Métrique**, son **Agrégation**, sa **Condition** et son **Seuil**. Un modèle les remplit. Avec **Custom Metric** ou **Avancé**, le moniteur commence avec les [critères par défaut](#critères-par-défaut), qui ne remarquent qu'une métrique qui n'envoie plus de données ; définissez donc votre propre seuil.
+Ouvrez chaque critère sous **Critères** et vérifiez sa **Métrique**, son **Agrégation**, sa **Condition** et son **Seuil**. Un modèle les remplit. Avec **Custom Metric** ou **Avancé**, le moniteur commence avec les [critères par défaut](#critères-par-défaut), qui ne remarquent qu'une métrique qui n'envoie plus de données ; définissez donc votre propre seuil.
 
 ### Créer le moniteur
 
@@ -124,6 +125,22 @@ Un critère ne se déclenche que si la condition est remplie à chaque minute de
 - **Charge moyenne** est une longueur brute de file d'exécution, non divisée par le nombre de cœurs : 4 est une saturation sur un hôte à 2 cœurs et une routine sur un hôte à 32 cœurs, alors relevez-le sur les grands hôtes.
 - **Nombre de processus** compare le plus grand état de processus (`running`, `sleeping`, …), pas le total de l'hôte, il ne correspondra donc pas à une liste de processus. Le scraper de processus remonte des données sous Linux, macOS et BSD, pas sous Windows.
 - **Systemd Unit Failed** ouvre une alerte par service systemd à l'état `failed`, à partir du receiver `systemd` du collecteur, que la configuration par défaut de OneUptime lit sur les hôtes Linux avec systemd. Elle se résout quand l'unité tourne de nouveau, ou une fois que `systemctl reset-failed` l'efface.
+
+## Appareils Android
+
+Un hôte dont l'OS est Android, comme une borne ou un terminal de point de vente qui exécute l'[agent Android](/docs/telemetry/android-agent), se voit proposer ses propres modèles, qui lisent ce que l'agent envoie, avec Host Stopped Reporting, Host Restarted et High Memory Utilization. Les modèles qui portent sur ce qu'un appareil n'envoie jamais, comme le swap, les inodes, la charge ou les unités systemd, ne lui sont pas proposés.
+
+| Modèle | Gravité | Surveille | Se déclenche quand | Se rétablit quand |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Avertissement | `android.battery.plugged`, Max, 10 dernières minutes | L'appareil fonctionne sur sa batterie pendant toute la fenêtre | Il est de nouveau sur secteur |
+| Low Battery | Avertissement | `hw.battery.charge`, Min, en pourcentage, 5 dernières minutes | Sous 20 % | À 20 % ou plus |
+| Device Overheating | Avertissement | `android.thermal.status`, Max, 5 dernières minutes | 3 (sévère) ou pire | Sous 3 |
+| Restart Loop | Critique | `android.boot.recent_count`, Max, dernière heure | Une valeur est à 3 ou plus | Chaque valeur est sous 3 |
+| Storage Nearly Full | Critique | `system.filesystem.utilization`, Max par `mountpoint`, en pourcentage, 5 dernières minutes | Au-dessus de 90 % | À 90 % ou moins |
+| Security Patch Out of Date | Avertissement | `android.os.security_patch.age`, le nombre de jours écoulés depuis le niveau de correctif de sécurité de l'appareil, Min, dernière heure | Plus de 90 jours pendant toute la fenêtre | Une mesure de 90 jours ou moins, une fois l'appareil mis à jour |
+| High CPU Utilization | Avertissement | `system.cpu.utilization` pour l'état `idle`, occupé calculé comme 1 moins inactif, en pourcentage, 5 dernières minutes | Au-dessus de 80 % | À 80 % ou moins |
+
+High CPU Utilization est proposé dès que l'appareil signale son utilisation du processeur, ce qui, sous Android 8 et versions ultérieures, exige que l'agent soit le propriétaire de l'appareil. Une alerte d'un appareil Android commence par des commandes adb à lancer d'abord, comme `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` ou `adb shell getprop ro.build.version.security_patch`, plutôt que par les commandes shell d'un serveur.
 
 ## Métriques collectées
 
@@ -182,8 +199,8 @@ Un critère compare l'une des requêtes ou formules du moniteur à un seuil. Les
 | Champ | Ce qu'il fait |
 | --- | --- |
 | **Métrique** | La requête ou la formule à vérifier, par son nom de variable. |
-| **Agrégation** | Comment les valeurs de la fenêtre deviennent une seule réponse : **Moyenne**, **Somme**, **Maximum Value**, **Minimum Value**, **All Values** (chaque valeur doit correspondre, sur toute la fenêtre) ou **Any Value** (une seule suffit). |
-| **Condition** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** ou **Égal à** – ou une condition d'anomalie : **Anomalously High**, **Anomalously Low** ou **Anomalous**. **Aucune donnée** est vraie quand la requête n'a rien renvoyé dans la fenêtre, **Données reçues** quand elle a renvoyé quelque chose. **Devrait dépasser** et **Devrait passer sous** correspondent quand la tendance de la métrique sur la fenêtre aura franchi le seuil à la fin de **Horizon**. |
+| **Agrégation** | Comment les valeurs de la fenêtre deviennent une seule réponse : **Moyenne**, **Somme**, **Valeur maximale**, **Valeur minimale**, **Toutes les valeurs** (chaque valeur doit correspondre, sur toute la fenêtre) ou **Au moins une valeur** (une seule suffit). |
+| **Condition** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à**, **Égal à** ou **Différent de** – ou une condition d'anomalie : **Anormalement élevé**, **Anormalement bas** ou **Anormal**. **Aucune donnée** est vraie quand la requête n'a rien renvoyé dans la fenêtre, **Données reçues** quand elle a renvoyé quelque chose. **Devrait dépasser** et **Devrait passer sous** correspondent quand la tendance de la métrique sur la fenêtre aura franchi le seuil à la fin de **Horizon**. |
 | **Seuil** | La valeur de comparaison. Une liste d'unités se trouve à côté quand la métrique a une unité. Non affiché pour les conditions d'anomalie. |
 | **Sensibilité** | Conditions d'anomalie uniquement. **Faible** (4σ), **Moyen** (3σ, la valeur par défaut) ou **Élevé** (2σ). |
 | **Fenêtre de référence** | Conditions d'anomalie uniquement. 14 jours (la valeur par défaut), 28, 60 ou 90 jours d'historique. |
@@ -199,11 +216,32 @@ Un moniteur que vous ne créez pas à partir d'un modèle commence avec deux cri
 
 | Ordre | Critère | Correspond quand | Ensuite |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | La première requête n'a aucune donnée sur toute la fenêtre | Marque le moniteur **Hors ligne** et déclare l'incident « _monitor name_ is offline », qui se résout de lui-même quand le moniteur se rétablit. |
-| 2 | Check if _monitor name_ is online | La première requête a des données | Marque le moniteur **Opérationnel**. |
+| 1 | Vérifier si _nom du moniteur_ est hors ligne | La première requête n'a aucune donnée sur toute la fenêtre | Marque le moniteur **Hors ligne** et déclare l'incident « _nom du moniteur_ est hors ligne », qui se résout de lui-même quand le moniteur se rétablit. |
+| 2 | Vérifier si _nom du moniteur_ est en ligne | La première requête a des données | Marque le moniteur **Opérationnel**. |
 
 > [!IMPORTANT]
 > Une valeur de `0` est une donnée : une métrique souvent nulle, comme les redémarrages ou les erreurs, ne met pas le moniteur hors ligne. Pour être alerté sur une valeur, partez d'un modèle ou ajoutez un critère avec un seuil. Quand aucune donnée n'arrive et qu'aucun critère ne correspond, le moniteur garde son statut et les incidents ouverts restent ouverts : le silence n'est pas un rétablissement. Le temps où OneUptime lui-même ne recevait rien ne compte jamais comme une absence de données : une vérification dont la fenêtre en contient attend, comme l'explique [Quand OneUptime ne reçoit pas de données](/docs/monitor/when-oneuptime-is-not-receiving).
+
+## Hôtes avec plusieurs disques
+
+Un seul moniteur d'hôte couvre chaque disque que l'hôte remonte. Les modèles High Filesystem Usage et Running Out of Inodes regroupent leur requête par `mountpoint` et `device`, si bien que le moniteur vérifie chaque disque séparément et ouvre un incident par disque : un deuxième disque qui se remplit n'est pas masqué par l'incident ouvert du premier.
+
+| Où | Ce qui s'affiche pour chaque disque |
+| --- | --- |
+| La page **Métriques** du moniteur | Une ligne par disque, nommée d'après son `mountpoint` et son `device`. |
+| La page **Vue d'ensemble** du moniteur | **Séries** liste chaque disque que la dernière vérification a lu : sa dernière valeur, les critères qu'il satisfait et son incident ou son alerte ouverts. |
+| **Journaux de surveillance** | La colonne **Observé** compte les séries que chaque vérification a lues : une par disque. |
+| **Incidents** et **Alertes** | Un incident ou une alerte par disque, qui nomme le montage et le périphérique du disque. |
+| La carte **Systèmes de fichiers** de l'hôte | Chaque disque que le collecteur remonte, quoi que surveillent vos moniteurs. |
+
+Chaque critère est vérifié pour chaque disque :
+
+- Tant que l'incident d'un disque est ouvert, le critère qui l'a ouvert n'en ouvre aucun autre pour ce disque. Un autre disque qui satisfait ce critère ouvre le sien.
+- Un disque qui satisfait deux critères sur la même métrique, comme l'un au-dessus de 98 % et l'autre au-dessus de 90 %, reçoit un seul incident, celui du premier des deux dans la liste. Placez le plus strict en premier. Des critères sur des métriques différentes ouvrent chacun le leur pour le disque.
+- L'incident d'un disque se résout quand ce disque cesse de satisfaire le critère qui l'a ouvert, quoi que fassent les autres disques.
+- Le moniteur a un seul statut. Un critère qui le fait passer à un autre statut, comme **Hors ligne**, le fixe dès qu'un disque le satisfait. Le critère qui ramène le moniteur à son **État du moniteur par défaut** attend les disques qui ont satisfait un tel critère, et correspond une fois que chacun d'eux le satisfait, quoi que fassent les autres disques. Un disque qui passe de 96 % à 89 % garde donc le moniteur **Hors ligne** jusqu'à ce qu'il soit à 81 % ou en dessous, la marge de rétablissement de 10 %, même si son incident se résout dès qu'il n'est plus au-dessus de 90 %. **Séries** affiche ce disque comme **Conserve le statut**. Un disque qui n'est plus remonté cesse de conserver le statut.
+
+Pour ne surveiller que certains disques, ouvrez **Avancé** et, dans la requête sous **Sélectionner les métriques**, ajoutez avec **Filtrer par attributs** un filtre sur `mountpoint` : **est l'un de** pour les disques à surveiller, ou **n'est aucun de** pour ceux à laisser de côté. Gardez le **Regrouper par**, et écrivez chaque disque comme le montre la carte **Systèmes de fichiers**, par exemple `C:` ou `/var`. Pour ne plus collecter un disque du tout, afin qu'il quitte aussi les pages de l'hôte, définissez `include_mount_points` ou `exclude_mount_points` sur le scraper `filesystem` du collecteur ([Métriques de l'hôte](/docs/telemetry/host-otel-collector#métriques-de-lhôte)).
 
 ## Dépannage
 
@@ -221,6 +259,10 @@ Le moniteur limite chaque requête au `resource.host.name` égal à l'hôte choi
 
 :::details High Filesystem Usage se déclenche pour un montage toujours plein
 Les pseudo-systèmes de fichiers en lecture seule, comme les montages en boucle snap `squashfs` sous `/snap` ou `devfs` sous macOS, sont pleins à 100 % par conception et ne se rétablissent jamais. Les configurations que OneUptime exécute et fournit les excluent avec `exclude_fs_types` ; une configuration à vous, ou une Configuration du collecteur créée avant qu'elles ne le fassent, a besoin de la même chose : copiez-la depuis [Métriques de l'hôte](/docs/telemetry/host-otel-collector#métriques-de-lhôte). Excluez un autre montage toujours plein, comme un `.dmg` monté, avec `exclude_mount_points`.
+:::
+
+:::details High Filesystem Usage n'affiche qu'une série sur un hôte avec plusieurs disques
+La requête n'a pas de **Regrouper par**. Chaque vérification ne lit alors que le disque le plus plein, et un seul incident vaut pour tous les disques : la page **Métriques** du moniteur trace une seule ligne, nommée d'après la requête, et la colonne **Observé** dans **Journaux de surveillance** compte des points de données au lieu de séries. Sur la page **Critères** du moniteur, cliquez sur **Modifier les critères**, ouvrez **Avancé** sous **Plus de champs** et, dans la requête sous **Sélectionner les métriques**, réglez **Regrouper par** sur `mountpoint` et `device`. Choisir de nouveau le modèle sous **Sur quoi alerter** le règle aussi, mais remplace vos critères par ceux du modèle. À la vérification suivante, chaque disque au-dessus du seuil ouvre son propre incident, et celui ouvert pour tout le moniteur se résout si son critère résout automatiquement les incidents.
 :::
 
 ## Étapes suivantes

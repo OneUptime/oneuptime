@@ -16,7 +16,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import CephRateChart from "../../../Components/Ceph/CephRateChart";
@@ -25,12 +25,13 @@ import RangeStartAndEndDateTime, {
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
-import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
+import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import { CEPH_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/CephMetricDescriptions";
 import { TimeRangeZoomScope } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import TimeRangeZoomHint from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomHint";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { chartWordsInReadersLanguage } from "../../../Components/Metrics/Utils/ChartWordsInReadersLanguage";
 
 /*
  * Curated MetricView presets sharing one time-range state — the Ceph
@@ -261,7 +262,7 @@ const CephClusterInsights: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="chart" />;
   }
 
   if (error) {
@@ -290,7 +291,10 @@ const CephClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.ChartBar, "Capacity")}
         description="Cluster-wide capacity usage and per-pool stored bytes."
-        queryConfigs={getCapacityQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getCapacityQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -311,10 +315,11 @@ const CephClusterInsights: FunctionComponent<
         <div className="space-y-6">
           <div className="group/zoomhint">
             <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-              {translator.translateText("Client IOPS")}
-              <InfoTooltip
+              <WordsWithInfoTooltip
+                className="min-w-0"
+                text={translator.translateText("Client IOPS") || "Client IOPS"}
                 label="Client IOPS"
-                text={CEPH_METRIC_DESCRIPTIONS.clientIops}
+                description={CEPH_METRIC_DESCRIPTIONS.clientIops}
               />
               <TimeRangeZoomHint
                 revealOnHover={true}
@@ -336,10 +341,14 @@ const CephClusterInsights: FunctionComponent<
           </div>
           <div className="group/zoomhint">
             <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-gray-700">
-              {translator.translateText("Client Throughput")}
-              <InfoTooltip
+              <WordsWithInfoTooltip
+                className="min-w-0"
+                text={
+                  translator.translateText("Client Throughput") ||
+                  "Client Throughput"
+                }
                 label="Client Throughput"
-                text={CEPH_METRIC_DESCRIPTIONS.clientThroughput}
+                description={CEPH_METRIC_DESCRIPTIONS.clientThroughput}
               />
               <TimeRangeZoomHint
                 revealOnHover={true}
@@ -366,7 +375,10 @@ const CephClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.Clock, "Latency")}
         description="Apply and commit latency broken down per OSD."
-        queryConfigs={getLatencyQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getLatencyQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}
@@ -375,7 +387,10 @@ const CephClusterInsights: FunctionComponent<
       <EmbeddedMetricCard
         title={getSectionTitle(IconProp.ShieldCheck, "Data Health")}
         description="Degraded / misplaced objects and problem placement groups."
-        queryConfigs={getDataHealthQueries(clusterName)}
+        queryConfigs={chartWordsInReadersLanguage(
+          getDataHealthQueries(clusterName),
+          translator,
+        )}
         timeRange={timeRange}
         onTimeRangeChange={handleTimeRangeChange}
         startAndEndDate={startAndEndDate}

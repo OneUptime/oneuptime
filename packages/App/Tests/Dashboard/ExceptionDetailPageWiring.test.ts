@@ -70,16 +70,23 @@ const DETAIL_PAGES: ReadonlyArray<DetailPage> = [
     title: "Logs",
   },
   {
+    // Fix with AI keeps the address the page had as AI Assistance.
     key: "EXCEPTIONS_VIEW_AI_ASSISTANCE",
     section: "AIAssistance",
     suffix: "/ai-assistance",
-    title: "AI Assistance",
+    title: "Fix with AI",
   },
   {
     key: "EXCEPTIONS_VIEW_SETTINGS",
     section: "Settings",
     suffix: "/settings",
     title: "Settings",
+  },
+  {
+    key: "EXCEPTIONS_VIEW_AUDIT_LOGS",
+    section: "AuditLogs",
+    suffix: "/audit-logs",
+    title: "Audit Logs",
   },
 ];
 
@@ -117,7 +124,7 @@ describe("exception detail page wiring", () => {
     );
   });
 
-  test("mounts the seven pages beneath one exception layout", () => {
+  test("mounts the eight pages beneath one exception layout", () => {
     const routes: string = dense(
       readSource("Routes", "ExceptionsRoutes.tsx"),
     ).replace(/,\)/g, ")");
@@ -182,8 +189,9 @@ describe("exception detail page wiring", () => {
       [
         "Overview",
         [
+          "<ExceptionAIExplanation",
+          "<ExceptionCrashPoint",
           "<ExceptionOccurrenceTrend",
-          "<ExceptionDetail",
           "<ExceptionLatestOccurrence",
         ],
       ],
@@ -201,6 +209,7 @@ describe("exception detail page wiring", () => {
       ["Logs", ["<ExceptionLogs"]],
       ["AIAssistance", ["<ExceptionAIAssistance"]],
       ["Settings", ["<ExceptionSettings"]],
+      ["AuditLogs", ["<AuditLogsTable"]],
     ];
 
     const sectionStarts: Array<[string, number]> = expectations.map(
@@ -236,19 +245,99 @@ describe("exception detail page wiring", () => {
     );
 
     /*
-     * Assign, then Resolve and Archive, then Create monitor (an Exceptions
-     * monitor for this exception), all only where the data plan shows them.
+     * Two buttons - Resolve and Archive - and the ⋯ with Resolve in next
+     * release and Create monitor (an Exceptions monitor for this
+     * exception), all only where the data plan shows them.
      */
     expect(exceptionExplorer).toContain(
-      "{...(dataPlan.showHeaderActions?{actions:(<><ExceptionAssigneeexception={telemetryException}isSaving={isAssigning}onAssign={onAssign}/><ExceptionTriageActions",
+      "{...(dataPlan.showHeaderActions?{actions:{buttons:(<ExceptionTriageActionsisResolved={isResolved}isArchived={isArchived}pendingActionId={pendingActionId}onAction={onTriageAction}/>),more:(<ExceptionMoreActionsisResolved={isResolved}isArchived={isArchived}lastSeenInRelease={telemetryException.lastSeenInRelease}pendingActionId={pendingActionId}onAction={onTriageAction}onCreateMonitor={canCreateMonitor?navigateToCreateMonitor:undefined}onAddToDashboard={canAddToDashboard?()=>{setShowAddToDashboardModal(true);}:undefined}onDeclareIncident={canDeclareIncident?navigateToDeclareIncident:undefined}/>),},}:{})}",
     );
-    expect(exceptionExplorer).toContain("onAction={onTriageAction}");
+    // No third button beside them: Create monitor waits in the ⋯.
+    expect(exceptionExplorer).not.toContain('<Buttontitle="Createmonitor"');
+  });
+
+  test("who owns it is a fact of the header on every page, changed in place", () => {
+    const exceptionExplorer: string = dense(
+      readSource("Components", "Exceptions", "ExceptionExplorer.tsx"),
+    );
+
     expect(exceptionExplorer).toContain(
-      '/>{canCreateMonitor?(<Buttontitle="Createmonitor"',
+      "assignee={<ExceptionAssigneeexception={telemetryException}isSaving={isAssigning}onAssign={onAssign}/>}",
+    );
+    expect(exceptionExplorer.split("<ExceptionAssignee")).toHaveLength(2);
+  });
+
+  /*
+   * Who created the exception and who last modified it (#10461): its line,
+   * at the foot of the header over its Overview - the page's first card -
+   * and over no other section, where it would only say it again.
+   */
+  test("the Overview's header ends with the exception's line, and no other section's", () => {
+    const exceptionExplorer: string = dense(
+      readSource("Components", "Exceptions", "ExceptionExplorer.tsx")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:])\/\/[^\n]*/g, "$1"),
+    );
+
+    expect(exceptionExplorer).toContain(
+      "recordLine={props.section===ExceptionDetailSection.Overview?(<RecordActivityLinemodelType={TelemetryException}recordId={props.telemetryExceptionId}/>):undefined}",
+    );
+    expect(exceptionExplorer.split("<RecordActivityLine")).toHaveLength(2);
+    expect(
+      dense(readSource("Components", "Exceptions", "ExceptionSummary.tsx")),
+    ).toContain(
+      '{props.recordLine?(<divclassName="border-tborder-gray-100px-4py-3sm:px-5"data-testid={EXCEPTION_SUMMARY_TEST_IDS.recordLine}>{props.recordLine}</div>):(<></>)}',
     );
   });
 
-  test("the AI Assistance page no longer carries its own data fetching in the explorer", () => {
+  test("the Overview no longer repeats the header in a Details card", () => {
+    const exceptionExplorer: string = readSource(
+      "Components",
+      "Exceptions",
+      "ExceptionExplorer.tsx",
+    );
+
+    expect(exceptionExplorer).not.toMatch(/<ExceptionDetail[\s/>]/);
+    expect(exceptionExplorer).not.toContain("CardGrid");
+    expect(
+      fs.existsSync(
+        path.join(
+          DASHBOARD_SRC,
+          "Components",
+          "Exceptions",
+          "ExceptionDetail.tsx",
+        ),
+      ),
+    ).toBe(false);
+    // The latest occurrence takes the page's width, in three columns.
+    expect(dense(exceptionExplorer)).toContain(
+      "<ExceptionLatestOccurrenceinstance={latestInstance}isLoading={isOccurrenceLoading}columns={3}",
+    );
+  });
+
+  test("Fix with AI starts the fix the exception's triage verdict calls for", () => {
+    const exceptionExplorer: string = dense(
+      readSource("Components", "Exceptions", "ExceptionExplorer.tsx"),
+    );
+
+    expect(exceptionExplorer).toContain(
+      "<ExceptionAIAssistancetelemetryExceptionId={props.telemetryExceptionId}isResolved={isResolved}isArchived={isArchived}errorClass={telemetryException.errorClass}/>",
+    );
+    // The verdict is read with the exception itself, on every page.
+    expect(exceptionExplorer).toMatch(/[{,]errorClass:true,/);
+  });
+
+  test("Where it happened gets the stack trace, the latest occurrence's frames and their source maps", () => {
+    const exceptionExplorer: string = dense(
+      readSource("Components", "Exceptions", "ExceptionExplorer.tsx"),
+    );
+
+    expect(exceptionExplorer).toContain(
+      "<ExceptionCrashPointstackTrace={telemetryException.stackTrace}{...(latestInstance?.parsedFrames?{parsedFrames:latestInstance.parsedFrames}:{})}{...(resolvedFrames?{resolvedFrames:resolvedFrames}:{})}isLoading={isOccurrenceLoading}stackTraceRoute={getExceptionRoute(PageMap.EXCEPTIONS_VIEW_STACK_TRACE,)}/>",
+    );
+  });
+
+  test("the Fix with AI page no longer carries its own data fetching in the explorer", () => {
     const exceptionExplorer: string = readSource(
       "Components",
       "Exceptions",

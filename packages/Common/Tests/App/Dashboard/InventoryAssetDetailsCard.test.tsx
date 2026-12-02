@@ -57,6 +57,7 @@ import InventoryItemOverview from "../../../../App/FeatureSet/Dashboard/src/Page
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
+import { withMeaningKeyAsItsWord } from "../../../Types/MeaningKeys";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
@@ -71,6 +72,15 @@ import {
   INVENTORY_ASSET_FIELDS,
   InventoryAssetField,
 } from "../../../Utils/Inventory/InventoryAssetDetails";
+import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/security-case/resource-security"]);
 
 /*
  * Issue #4569 in the Dashboard: an Inventory host and network device show
@@ -163,8 +173,11 @@ function row(field: InventoryAssetField): HTMLElement {
 
 function expectValue(field: InventoryAssetField, value: string): void {
   const cell: HTMLElement = row(field);
+  // A label that names its meaning ("Model (hardware model)") reads as its word.
   expect(
-    within(cell).getByText(INVENTORY_ASSET_FIELD_LABELS[field]),
+    within(cell).getByText(
+      withMeaningKeyAsItsWord(INVENTORY_ASSET_FIELD_LABELS[field]),
+    ),
   ).toBeInTheDocument();
   expect(within(cell).getByText(value)).toBeInTheDocument();
   expect(within(cell).queryByText("Unknown")).not.toBeInTheDocument();
@@ -536,7 +549,10 @@ describe("the Inventory list's asset columns", () => {
     cleanup();
 
     cellOf(InventoryAssetField.SerialNumber, MERAKI);
-    expect(screen.getByText("-")).toHaveClass("text-gray-400");
+    // The quiet dash every empty cell is (#7603).
+    expect(screen.getByTestId(TABLE_EMPTY_VALUE_TEST_ID)).toHaveClass(
+      "text-gray-400",
+    );
   });
 });
 

@@ -41,6 +41,9 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/RumMetricDescriptions";
 import { expectReadableDescriptionRecord } from "../../App/Dashboard/MetricDescriptionRules";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
+import { INFO_GLUE_ATTRIBUTE } from "../../../UI/Components/Tooltip/WordsWithInfoTooltip";
 
 /*
  * The User Flows page's (i) tooltips, rendered: the five overview tiles,
@@ -170,6 +173,7 @@ function renderOverview(analysis: UserFlowAnalysis = ANALYSIS): void {
     <UserFlowOverview
       summary={analysis.summary}
       insights={analysis.insights}
+      sessionsRead={FIXTURE.sessions.length}
       sessionsInWindow={FIXTURE.sessionsInWindow}
       isSampled={false}
       onFocusPage={(): void => {
@@ -299,8 +303,9 @@ async function expectExplained(
 
   // Never nested in another control (a sort button, a finding card).
   expect(button.parentElement?.closest("button, a")).toBeNull();
+  // As a tooltip draws it: a duration's figure held to its word (#8811).
   expect(await tooltipTextOf(button)).toBe(
-    RUM_USER_FLOW_METRIC_DESCRIPTIONS[key],
+    withDurationWordsHeld(RUM_USER_FLOW_METRIC_DESCRIPTIONS[key]),
   );
 }
 
@@ -380,7 +385,7 @@ describe("User Flows overview tiles", () => {
     await expectExplained("Top exit page", "topExitPage");
   });
 
-  test("the (i) sits in the tile's label row, beside the label it names", () => {
+  test("the (i) follows the last word of the label it names", () => {
     renderOverview();
 
     for (const [testId, label] of [
@@ -394,10 +399,20 @@ describe("User Flows overview tiles", () => {
       const info: HTMLElement = within(tile).getByTestId(`${testId}-info`);
 
       expect(info).toHaveAttribute("aria-label", `About ${label}`);
-      expect(info.parentElement).toHaveTextContent(label);
+
+      /*
+       * Inside the label's own words, after the last of them
+       * (WordsWithInfoTooltip, #8044): a label that wraps keeps it there.
+       */
+      const glue: HTMLElement | null = info.closest<HTMLElement>(
+        `[${INFO_GLUE_ATTRIBUTE}]`,
+      );
+
+      expect(glue).not.toBeNull();
+      expect(glue!.parentElement?.textContent?.trim()).toBe(label);
       // The value paragraph is not the (i)'s row.
       expect(
-        info.parentElement?.contains(
+        glue!.parentElement?.contains(
           within(tile).getByTestId(`${testId}-value`),
         ),
       ).toBe(false);
@@ -500,7 +515,7 @@ describe("User Flows Top paths headers", () => {
      * errors: the column counts any error in the session.
      */
     expect(byPath["/product/:id > /cart"]?.[4]).toBe("100%");
-    expect(byPath["/home > /cart > /home"]?.[4]).toBe("—");
+    expect(byPath["/home > /cart > /home"]?.[4]).toBe(QUIET_DASH_TEXT);
   });
 });
 
@@ -574,9 +589,9 @@ describe("User Flows Pages headers", () => {
 
     // Only s1's error was placed on a page; s4's reached no page's column.
     expect(checkout[6]).toBe("1");
-    expect(cart[6]).toBe("—");
+    expect(cart[6]).toBe(QUIET_DASH_TEXT);
     expect(cart[7]).toBe("1");
-    expect(home[7]).toBe("—");
+    expect(home[7]).toBe(QUIET_DASH_TEXT);
   });
 
   test("Exit rate is Left divided by Sessions on every row", () => {

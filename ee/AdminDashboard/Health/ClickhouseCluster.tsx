@@ -1,4 +1,6 @@
 import URL from "Common/Types/API/URL";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { Green, Red, Yellow } from "Common/Types/BrandColors";
@@ -8,7 +10,6 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -22,12 +23,17 @@ import HealthLicenseRequired, {
   HealthRequestError,
   toHealthRequestError,
 } from "./HealthLicenseRequired";
+import { translationKey } from "Common/Types/Translator";
+import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 // How many distributed-DDL / replica / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;
@@ -49,7 +55,7 @@ const toNum: (value: unknown) => number = (value: unknown): number => {
 
 const formatNumber: (value: unknown) => string = (value: unknown): string => {
   const parsed: number = Number(value);
-  return isNaN(parsed) ? "—" : parsed.toLocaleString();
+  return isNaN(parsed) ? EMPTY_VALUE_MARK : parsed.toLocaleString();
 };
 
 const toNumOrNull: (value: unknown) => number | null = (
@@ -67,10 +73,10 @@ const bytesToReadable: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || isNaN(value)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   if (value === 0) {
-    return "0 B";
+    return "0\u00A0B";
   }
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
   const exponent: number = Math.min(
@@ -79,7 +85,8 @@ const bytesToReadable: (value: number | null) => string = (
   );
   const scaled: number = value / Math.pow(1024, exponent);
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
-  return `${scaled.toFixed(decimals)} ${units[exponent]}`;
+  // The figure held to its unit by a no-break space (#8720).
+  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
 };
 
 /*
@@ -97,27 +104,50 @@ type MetricInfoKey =
 const METRIC_INFO: Record<MetricInfoKey, MetricInfo> = {
   overallStatus: {
     title: "Overall status",
-    body: "A roll-up of the cluster signals below. Degraded (yellow) fires when a shard replica is still rebuilding — its estimated recovery time is above zero. Needs attention (red) fires on a hard problem: unfinished distributed-DDL tasks, an expired Keeper/ZooKeeper session, or a table that is read-only, lagging, or missing replicas.",
+    body: translationKey(
+      "A roll-up of the cluster signals below. Degraded (yellow) fires when a shard replica is still rebuilding — its estimated recovery time is above zero. Needs attention (red) fires on a hard problem: unfinished distributed-DDL tasks, an expired Keeper/ZooKeeper session, or a table that is read-only, lagging, or missing replicas.",
+    ),
   },
   distributedDdlQueue: {
     title: "Distributed DDL queue",
-    body: "Schema changes marked ON CLUSTER run through a shared queue that every node must complete. Unfinished tasks mean the change is stuck on at least one host — schema sync and the migrate job will hang until the queue drains.",
+    body: translationKey(
+      "Schema changes marked ON CLUSTER run through a shared queue that every node must complete. Unfinished tasks mean the change is stuck on at least one host — schema sync and the migrate job will hang until the queue drains.",
+    ),
   },
   shards: {
     title: "Shards",
-    body: "Each shard-replica node in the cluster, with its data footprint and disk headroom. 'Recovering' means the node is still rebuilding its parts from peers; 'Online' means it is serving normally.",
+    body: translationKey(
+      "Each shard-replica node in the cluster, with its data footprint and disk headroom. 'Recovering' means the node is still rebuilding its parts from peers; 'Online' means it is serving normally.",
+    ),
   },
   keeperCoordination: {
     title: "Keeper coordination",
-    body: "ClickHouse Keeper (or ZooKeeper) coordinates replication and distributed DDL. An expired session means this node has lost coordination and can't replicate or run ON CLUSTER statements until it reconnects.",
+    body: translationKey(
+      "ClickHouse Keeper (or ZooKeeper) coordinates replication and distributed DDL. An expired session means this node has lost coordination and can't replicate or run ON CLUSTER statements until it reconnects.",
+    ),
   },
   unhealthyReplicas: {
     title: "Unhealthy replicas",
-    body: "Replicated tables that are read-only, have an expired session, are missing active replicas, or are lagging behind (absolute delay). Any of these blocks writes or leaves replicas out of sync.",
+    body: translationKey(
+      "Replicated tables that are read-only, have an expired session, are missing active replicas, or are lagging behind (absolute delay). Any of these blocks writes or leaves replicas out of sync.",
+    ),
   },
 };
 
+// A shard's or a replica's number in the reader's digits, or a dash.
+const readerCount: (value: unknown, translator: Translator) => string = (
+  value: unknown,
+  translator: Translator,
+): string => {
+  const parsed: number = Number(value);
+
+  return value === null || value === undefined || value === "" || isNaN(parsed)
+    ? EMPTY_VALUE_MARK
+    : translator.formatNumber(parsed);
+};
+
 const ClickhouseCluster: FunctionComponent = (): ReactElement => {
+  const translator: Translator = useTranslator();
   const [data, setData] = useState<JSONObject | null>(null);
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -159,8 +189,9 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
     if (shards.length === 0) {
       return (
         <div className="text-xs text-gray-500">
-          No cluster topology reported (single-node deployment, or
-          system.clusters is unavailable on this ClickHouse).
+          {translator.translateText(
+            "No cluster topology reported (single-node deployment, or system.clusters is unavailable on this ClickHouse).",
+          )}
         </div>
       );
     }
@@ -206,11 +237,18 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
             >
               <div className="min-w-0">
                 <div className="text-sm font-medium text-gray-900">
-                  Shard {String(shard["shardNum"] ?? "—")} · Replica{" "}
-                  {String(shard["replicaNum"] ?? "—")}
+                  {translator.translateTemplate(
+                    "Shard {{shard}} · Replica {{replica}}",
+                    {
+                      shard: readerCount(shard["shardNum"], translator),
+                      replica: readerCount(shard["replicaNum"], translator),
+                    },
+                  )}
                 </div>
                 <div className="text-xs text-gray-500 font-mono truncate">
-                  {String(shard["hostName"] ?? "—")}
+                  {String(shard["hostName"] ?? "") || (
+                    <TableEmptyValue isSmall={true} />
+                  )}
                 </div>
                 {storageParts.length > 0 ? (
                   <div className="text-xs text-gray-600 mt-0.5 tabular-nums">
@@ -221,7 +259,13 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
                 )}
                 {errors > 0 ? (
                   <div className="text-xs text-gray-500 mt-0.5">
-                    {formatNumber(errors)} connection errors
+                    {translator.translatePlural(
+                      {
+                        one: "{{count}} connection error",
+                        other: "{{count}} connection errors",
+                      },
+                      errors,
+                    )}
                   </div>
                 ) : (
                   <></>
@@ -245,8 +289,9 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
     if (keeper.length === 0) {
       return (
         <div className="text-xs text-gray-500">
-          No Keeper/ZooKeeper connection reported (single-node, or
-          system.zookeeper_connection unavailable).
+          {translator.translateText(
+            "No Keeper/ZooKeeper connection reported (single-node, or system.zookeeper_connection unavailable).",
+          )}
         </div>
       );
     }
@@ -265,14 +310,18 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
             >
               <div className="min-w-0">
                 <div className="text-sm font-medium text-gray-900 font-mono truncate">
-                  {String(conn["host"] ?? conn["name"] ?? "—")}
+                  {String(conn["host"] ?? conn["name"] ?? "") || (
+                    <TableEmptyValue />
+                  )}
                 </div>
                 <div className="text-xs text-gray-500">
-                  session up {formatNumber(uptime)}s
+                  {translator.translateTemplate("session up {{duration}}", {
+                    duration: `${formatNumber(uptime)}s`,
+                  })}
                 </div>
               </div>
               <Statusbubble
-                text={expired ? "Expired" : "Connected"}
+                text={expired ? translationKey("Expired") : "Connected"}
                 color={expired ? Red : Green}
                 shouldAnimate={!expired}
               />
@@ -285,14 +334,16 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
 
   const renderContent: () => ReactElement = (): ReactElement => {
     if (isInitialLoading && !data) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={4} />;
     }
 
     const connected: boolean = Boolean(data?.["connected"]);
     if (!connected) {
       return (
         <div className="text-sm text-gray-500">
-          ClickHouse is not reachable from this instance.
+          {translator.translateText(
+            "ClickHouse is not reachable from this instance.",
+          )}
         </div>
       );
     }
@@ -314,7 +365,7 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
     }).length;
 
     // Overall verdict — red for a hard problem, yellow for a soft one.
-    let statusText: string = "Healthy";
+    let statusText: string = translationKey("Healthy");
     let statusColor: Color = Green;
     let shouldAnimate: boolean = true;
 
@@ -323,11 +374,11 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
       keeperExpired > 0 ||
       unhealthyReplicas.length > 0
     ) {
-      statusText = "Needs attention";
+      statusText = translationKey("Needs attention");
       statusColor = Red;
       shouldAnimate = false;
     } else if (shardsRecovering > 0) {
-      statusText = "Degraded";
+      statusText = translationKey("Degraded");
       statusColor = Yellow;
       shouldAnimate = false;
     }
@@ -336,11 +387,26 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
       <div className="space-y-6">
         <div className="flex items-center justify-between">
           <div className="text-sm text-gray-600">
-            Cluster{" "}
-            <span className="font-mono text-gray-900">
-              {String(data?.["clusterName"] ?? "—")}
-            </span>{" "}
-            · {shards.length} {shards.length === 1 ? "node" : "nodes"}
+            <TranslatedSentence
+              template="Cluster {{cluster}}"
+              slots={{
+                cluster: (
+                  <span className="font-mono text-gray-900">
+                    {String(data?.["clusterName"] ?? "") || <TableEmptyValue />}
+                  </span>
+                ),
+              }}
+            />
+            {formatInline(
+              [
+                "",
+                translator.translatePlural(
+                  { one: "{{count}} node", other: "{{count}} nodes" },
+                  shards.length,
+                ),
+              ],
+              translator,
+            )}
           </div>
           <MetricInfoWrap info={METRIC_INFO.overallStatus}>
             <span className="inline-flex cursor-help">
@@ -357,15 +423,22 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
         <div>
           <div className="flex items-center justify-between mb-2">
             <div className="text-sm font-semibold text-gray-900 flex items-center">
-              Distributed DDL queue
+              {translator.translateText("Distributed DDL queue")}
               <MetricInfoTip info={METRIC_INFO.distributedDdlQueue} />
             </div>
             <Statusbubble
               text={
                 ddlUnfinished > 0
-                  ? `${formatNumber(ddlUnfinished)} unfinished`
-                  : "Clear"
+                  ? translator.translatePlural(
+                      {
+                        one: "{{count}} unfinished",
+                        other: "{{count}} unfinished",
+                      },
+                      ddlUnfinished,
+                    )
+                  : (translator.translateText("Clear") as string)
               }
+              isUserContent={true}
               color={ddlUnfinished > 0 ? Red : Green}
               shouldAnimate={ddlUnfinished === 0}
             />
@@ -373,8 +446,9 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
           {ddlUnfinished > 0 ? (
             <div className="rounded-md border border-red-200 bg-red-50 p-3 space-y-1">
               <div className="text-xs text-red-700">
-                ON CLUSTER DDL is not finishing on every host — schema-sync and
-                the migrate Job will time out until this drains.
+                {translator.translateText(
+                  "ON CLUSTER DDL is not finishing on every host — schema-sync and the migrate Job will time out until this drains.",
+                )}
               </div>
               {ddlItems
                 .slice(0, MAX_ROWS_TO_SHOW)
@@ -385,7 +459,10 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
                       key={index}
                       className="text-xs font-mono text-red-800 truncate"
                     >
-                      {String(item["host"] ?? "—")} · {String(item["status"])}
+                      {String(item["host"] ?? "") || (
+                        <TableEmptyValue isSmall={true} />
+                      )}{" "}
+                      · {String(item["status"])}
                       {item["exceptionText"]
                         ? ` — ${String(item["exceptionText"])}`
                         : ""}
@@ -395,7 +472,7 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
             </div>
           ) : (
             <div className="text-xs text-gray-500">
-              No unfinished distributed-DDL tasks.
+              {translator.translateText("No unfinished distributed-DDL tasks.")}
             </div>
           )}
         </div>
@@ -420,11 +497,12 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
           <div>
             <div className="flex items-center justify-between mb-2">
               <div className="text-sm font-semibold text-gray-900 flex items-center">
-                Unhealthy replicas
+                {translator.translateText("Unhealthy replicas")}
                 <MetricInfoTip info={METRIC_INFO.unhealthyReplicas} />
               </div>
               <Statusbubble
-                text={`${unhealthyReplicas.length}`}
+                text={translator.formatNumber(unhealthyReplicas.length)}
+                isUserContent={true}
                 color={Red}
                 shouldAnimate={false}
               />
@@ -465,7 +543,7 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
                         {String(replica["database"])}.{String(replica["table"])}
                       </span>
                       <span className="text-red-700 whitespace-nowrap">
-                        {flags.join(", ") || "—"}
+                        {flags.join(", ") || <TableEmptyValue isSmall={true} />}
                       </span>
                     </div>
                   );

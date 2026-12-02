@@ -1,4 +1,5 @@
 import { expect, Locator, Page, Route, test } from "@playwright/test";
+import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 
 /*
@@ -109,8 +110,25 @@ test("Delete Project is offered only to people allowed to delete the project; th
   await input.fill("delete project");
 
   await expect(options(page).first()).toContainText("Danger Zone");
+
+  /*
+   * The Danger Zone page is called Delete Project since #9134, so the row
+   * they find is named that too: it is the page, under Pages, and says it is
+   * Project Settings > Danger Zone. The action, which would stand in for the
+   * page's row for someone allowed to delete, is not under Actions.
+   */
+  const pages: Locator = page.getByRole("group", { name: "Pages" });
+  const pageRow: Locator = pages
+    .getByRole("option")
+    .filter({ hasText: /^Delete Project/ });
+  await expect(pageRow).toHaveCount(1);
+  await expect(pageRow).toContainText("Project Settings");
+  await expect(pageRow).toContainText("Danger Zone");
   await expect(
-    options(page).filter({ hasText: /^Delete Project/ }),
+    page
+      .getByRole("group", { name: "Actions" })
+      .getByRole("option")
+      .filter({ hasText: /^Delete Project/ }),
   ).toHaveCount(0);
 });
 
@@ -122,11 +140,9 @@ test("browsing lists the actions and products, not every page; a page opened fro
   let input: Locator = await openSearch(page);
 
   await expect(page.getByRole("group", { name: "Actions" })).toBeVisible();
-  // No row is the SSO page (Project Settings' description names SSO).
+  // No row is the SSO page; empty-query browsing shows Essentials (#11668).
   await expect(options(page).filter({ hasText: /^SSO/ })).toHaveCount(0);
-  await expect(
-    options(page).filter({ hasText: /^Project Settings/ }),
-  ).toHaveCount(1);
+  await expect(options(page).filter({ hasText: /^Monitors/ })).toHaveCount(1);
 
   await input.fill("sso");
   await expect(options(page).first()).toContainText("SSO");
@@ -179,10 +195,10 @@ test("a setting is a result of its own: its name, the page it is on, and Enter o
   page: Page;
 }) => {
   const input: Locator = await openSearch(page);
-  await input.fill("require sso for login");
+  await input.fill("require sso to sign in");
 
   const first: Locator = options(page).first();
-  await expect(first).toContainText("Require SSO for Login");
+  await expect(first).toContainText("Require SSO to Sign In");
   await expect(first).toContainText("Project Settings");
   await expect(first).toContainText("Security");
   await expect(first.locator('[data-testid$="-breadcrumb"]')).toContainText(
@@ -261,5 +277,161 @@ test("a breadcrumb stays inside the panel, without a sideways scroll", async ({
     );
   }
 
+  await expectNoSidewaysScroll(page);
+});
+
+/*
+ * The footer's key hints on a phone, in a language that words them at about
+ * twice the English length: German at 320px has no room for all three on
+ * one line. Each hint stays one piece (its key and its words, never its
+ * words broken under the key) and the row wraps between hints.
+ */
+test("on a 320px phone in German, each key hint stays one piece and the row wraps between them", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(`${projectPath}/home?palette=true&lang=de`);
+  await expect(page.getByTestId("current-route")).toHaveText(
+    `${projectPath}/home`,
+  );
+  await page.keyboard.press("ControlOrMeta+k");
+
+  const footer: Locator = page.getByTestId("command-palette-footer");
+  await expect(footer).toBeVisible();
+  await expect(footer).toContainText("zum Navigieren");
+
+  const hints: Locator = footer.locator(":scope > span");
+  await expect(hints).toHaveCount(3);
+
+  // The lines each hint's words take, read from the words' own text.
+  const linesPerHint: Array<number> = await hints.evaluateAll(
+    (spans: Array<Element>): Array<number> => {
+      return spans.map((span: Element): number => {
+        const words: ChildNode | undefined = Array.from(span.childNodes)
+          .filter((node: ChildNode): boolean => {
+            return (
+              node.nodeType === Node.TEXT_NODE &&
+              Boolean(node.textContent?.trim())
+            );
+          })
+          .pop();
+
+        if (!words) {
+          return 0;
+        }
+
+        const range: Range = document.createRange();
+        range.selectNodeContents(words);
+        return range.getClientRects().length;
+      });
+    },
+  );
+  expect(linesPerHint).toEqual([1, 1, 1]);
+
+  // Every hint inside the footer, none cut at its edge.
+  const [footerBox, ...hintBoxes] = await boxesInOneFrame([
+    footer,
+    hints.nth(0),
+    hints.nth(1),
+    hints.nth(2),
+  ]);
+
+  for (const hint of hintBoxes) {
+    expect(hint.x).toBeGreaterThanOrEqual(footerBox!.x);
+    expect(hint.x + hint.width).toBeLessThanOrEqual(
+      footerBox!.x + footerBox!.width + 1,
+    );
+  }
+
+  await expectNoSidewaysScroll(page);
+});
+
+/*
+ * A record's own pages (#9204). The status page search answers with one
+ * status page, Acme Status; every other record search finds nothing.
+ */
+const STATUS_PAGE_ID: string = "0193c0de-4444-4aaa-8bbb-000000000004";
+
+const answerWithAcmeStatus: (page: Page) => Promise<void> = async (
+  page: Page,
+): Promise<void> => {
+  await page.route(
+    /\/api\/status-page\/(get-list|[^/]+\/get-item)/,
+    async (route: Route) => {
+      const row: { _id: string; name: string } = {
+        _id: STATUS_PAGE_ID,
+        name: "Acme Status",
+      };
+      await route.fulfill({
+        json: route.request().url().includes("get-item")
+          ? row
+          : { data: [row], count: 1, skip: 0, limit: 5 },
+      });
+    },
+  );
+};
+
+test("'status page sso' offers each status page's Access & Security, and choosing it opens it", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await answerWithAcmeStatus(page);
+  const input: Locator = await openSearch(page);
+  await input.fill("status page sso");
+
+  const row: Locator = page.getByTestId(
+    `command-palette-option-record-pages-status-pages-${STATUS_PAGE_ID}-STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS`,
+  );
+  await expect(row).toContainText("Access & Security");
+  await expect(row).toContainText("Acme Status");
+  await expect(row).toContainText("Advanced");
+  await expectNoSidewaysScroll(page);
+
+  await row.click();
+  await expect(page.getByTestId("current-route")).toHaveText(
+    `${projectPath}/status-pages/${STATUS_PAGE_ID}/authentication-settings`,
+  );
+});
+
+test("on a status page, 'advanced settings' and 'sso' open its own pages first", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await answerWithAcmeStatus(page);
+  await page.goto(`${projectPath}/status-pages/${STATUS_PAGE_ID}?palette=true`);
+  const input: Locator = await openSearch(page);
+
+  await input.fill("advanced settings");
+  await expect(options(page).first()).toContainText("Settings");
+  await expect(options(page).first()).toContainText("Acme Status");
+
+  await input.fill("sso");
+  await expect(options(page).first()).toContainText("Access & Security");
+  await expect(options(page).first()).toContainText("Acme Status");
+
+  await input.press("Enter");
+  await expect(page.getByTestId("current-route")).toHaveText(
+    `${projectPath}/status-pages/${STATUS_PAGE_ID}/authentication-settings`,
+  );
+});
+
+test("in Arabic, a record's page is found by its English old name and stays inside the panel", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await answerWithAcmeStatus(page);
+  await page.goto(
+    `${projectPath}/status-pages/${STATUS_PAGE_ID}?palette=true&lang=ar`,
+  );
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("combobox").fill("sso");
+
+  await expect(options(page).first()).toContainText("Acme Status");
   await expectNoSidewaysScroll(page);
 });

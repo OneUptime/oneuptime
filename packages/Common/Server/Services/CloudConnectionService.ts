@@ -1,34 +1,50 @@
 import DatabaseService from "./DatabaseService";
+import RequiredUniqueNames from "../Utils/Database/RequiredUniqueNames";
+import AuditLogService from "./AuditLogService";
 import ServiceService from "./ServiceService";
+import SecurityBlockCloudWafService from "./SecurityBlockCloudWafService";
 import { Service as SecurityEventConnectionServiceClass } from "./SecurityEventConnectionService";
 import Model from "../../Models/DatabaseModels/CloudConnection";
 import TelemetryService from "../../Models/DatabaseModels/Service";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
 import {
   CloudConnectionAuthMethod,
   CloudConnectionDefinition,
   CloudConnectionField,
+  WAF_BLOCKLIST_FIELD_KEY,
+  doesCloudConnectionWafBlocklistAddRule,
   getCloudConnectionAuthMethod,
   getCloudConnectionDefinition,
   getCloudConnectionFieldsForMethod,
   isCloudConnectionProvider,
+  isCloudConnectionWafBlocklistOn,
 } from "../../Types/CloudConnection/CloudConnectionCatalog";
 import {
+  CLOUD_STREAM_KEY_WRITE_ATTEMPTS,
   CloudStreamKeyHashes,
+  getCloudStreamPushServiceAccountEmail,
+  isCloudStreamPushed,
   readCloudStreamKeyHashes,
   rotateCloudStreamKeyHashes,
 } from "../../Types/CloudConnection/CloudStream";
+import {
+  AzureCloudStreamState,
+  readAzureCloudStreamState,
+} from "../../Types/CloudConnection/CloudStreamAzure";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import CreateBy from "../Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
+import DeleteBy from "../Types/Database/DeleteBy";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import QueryHelper from "../Types/Database/QueryHelper";
 import UpdateBy from "../Types/Database/UpdateBy";
 import CloudConnectorRegistry from "../Utils/CloudConnection/CloudConnectorRegistry";
 import { CloudConnectionSettings } from "../Utils/CloudConnection/CloudConnectorTypes";
 import CloudStreamAuthenticator from "../Utils/CloudConnection/CloudStreamAuthentication";
+import CloudStreamKeyedConnections from "../Utils/CloudConnection/CloudStreamKeyedConnections";
 import CloudStreamKeys from "../Utils/CloudConnection/CloudStreamKeys";
 import GcpCloudConnector from "../Utils/CloudConnection/Gcp/GcpCloudConnector";
 import logger from "../Utils/Logger";
@@ -353,6 +369,8 @@ export class Service extends DatabaseService<Model> {
 
     if (!createBy.data.name || !createBy.data.name.trim()) {
       createBy.data.name = Service.getDefaultName(settings);
+      // Nobody typed it: numbered, not refused, if it is taken.
+      RequiredUniqueNames.numberTakenNameOf(createBy);
     }
 
     createBy.data.config = settings.config;
@@ -460,10 +478,124 @@ export class Service extends DatabaseService<Model> {
       requireRequiredSecrets: true,
     });
 
+    const wafBefore: unknown = Service.parseJsonObject(
+      current.config,
+      "Settings",
+    )[WAF_BLOCKLIST_FIELD_KEY];
+    const wafAfter: unknown = settings.config[WAF_BLOCKLIST_FIELD_KEY];
+
+    if (
+      isCloudConnectionWafBlocklistOn(wafBefore) &&
+      !isCloudConnectionWafBlocklistOn(wafAfter)
+    ) {
+      await Service.refuseWhileEnforcingBlocklist({
+        projectId: current.projectId,
+        connectionId: new ObjectID(connectionId),
+        provider: current.provider,
+        doing: `turn off ${
+          definition.configFields.find((field: CloudConnectionField) => {
+            return field.key === WAF_BLOCKLIST_FIELD_KEY;
+          })?.title || "Block addresses in AWS WAF"
+        }`,
+      });
+    } else if (
+      current.provider === CloudProvider.AWS &&
+      doesCloudConnectionWafBlocklistAddRule(wafBefore) &&
+      !doesCloudConnectionWafBlocklistAddRule(wafAfter)
+    ) {
+      /*
+       * Its command then no longer lets OneUptime write the web ACLs: the
+       * rules it added would stay there, which Remove could no longer take
+       * out, and nobody would keep them.
+       */
+      await Service.refuseWhileEnforcingBlocklist({
+        projectId: current.projectId,
+        connectionId: new ObjectID(connectionId),
+        doing: 'pick "On, and I add the rule in code"',
+      });
+    }
+
     incoming["config"] = settings.config;
     incoming["secrets"] = JSON.stringify(settings.secrets);
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * A connection that enforces the blocklist in a web ACL (#10344) keeps
+   * its setting and stays until each web ACL is removed from the Blocklist
+   * page, which takes OneUptime's rule out of it: turned off or deleted
+   * first, the web ACL would go on blocking what OneUptime's IP sets hold,
+   * and a block lifted would no longer reach it.
+   */
+  private static async refuseWhileEnforcingBlocklist(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+    // The connection's cloud, for what its WAFs are called; AWS's web ACLs when absent.
+    provider?: string | undefined;
+    // What the person tried, for the words: "delete this connection".
+    doing: string;
+  }): Promise<void> {
+    const count: number = await SecurityBlockCloudWafService.countForConnection(
+      {
+        projectId: data.projectId,
+        cloudConnectionId: data.connectionId,
+      },
+    );
+
+    if (count === 0) {
+      return;
+    }
+
+    // Azure WAF (#10348) and Cloud Armor (#10349) hold policies, AWS WAF web ACLs.
+    const names: { one: string; many: string; rule: string } =
+      data.provider === CloudProvider.Azure
+        ? { one: "a WAF policy", many: "WAF policies", rule: "its rules" }
+        : data.provider === CloudProvider.GCP
+          ? {
+              one: "a security policy",
+              many: "security policies",
+              rule: "its rules",
+            }
+          : { one: "a web ACL", many: "web ACLs", rule: "its rule" };
+
+    throw new BadDataException(
+      count === 1
+        ? data.provider === CloudProvider.Azure ||
+          data.provider === CloudProvider.GCP
+          ? `This connection enforces your blocklist in ${names.one}. Remove it under Cloud WAFs on the Blocklist page first, so OneUptime takes ${names.rule} out of it, then ${data.doing}.`
+          : `This connection enforces your blocklist in a web ACL. Remove the web ACL under Cloud WAFs on the Blocklist page first, so OneUptime takes its rule out of it, then ${data.doing}.`
+        : `This connection enforces your blocklist in ${count} ${names.many}. Remove them under Cloud WAFs on the Blocklist page first, so OneUptime takes ${names.rule} out of each, then ${data.doing}.`,
+    );
+  }
+
+  /*
+   * The connections the delete removes - those its caller may delete, read
+   * in the delete's own window - with the delete held to exactly them
+   * (findRowsAndHoldDeleteToThem), so no connection that enforces the
+   * blocklist is removed unchecked: a read of the delete's query, cut at a
+   * limit of its own, let a bulk delete past it remove one.
+   */
+  protected override async onBeforeDelete(
+    deleteBy: DeleteBy<Model>,
+  ): Promise<OnDelete<Model>> {
+    const connections: Array<Model> = await this.findRowsAndHoldDeleteToThem(
+      deleteBy,
+      { _id: true, projectId: true, provider: true },
+    );
+
+    for (const connection of connections) {
+      if (connection.id && connection.projectId) {
+        await Service.refuseWhileEnforcingBlocklist({
+          projectId: connection.projectId,
+          connectionId: connection.id,
+          provider: connection.provider,
+          doing: "delete this connection",
+        });
+      }
+    }
+
+    return { deleteBy, carryForward: null };
   }
 
   /*
@@ -593,23 +725,186 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
-   * A new stream key for an AWS connection (CloudStream): returned this
-   * once and stored only as its SHA-256. The key it replaces keeps working
-   * for CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS, so streams set up with it keep
-   * delivering until their stacks are updated. The caller has checked the
-   * connection is the project's and the person may change it.
+   * A new stream key for a connection of a cloud that pushes - AWS's
+   * Firehose, Google Cloud's Pub/Sub (CloudStream): returned this once and
+   * stored only as its SHA-256. The key it replaces keeps working for
+   * CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS, so streams set up with it keep
+   * delivering until they are updated. A Google Cloud key is kept with the
+   * push service account its pushes must be signed for: the one in the
+   * project of the connection's own service account. The caller has
+   * checked the connection is the project's and the person may change it.
+   *
+   * Two admins making a key at the same moment both keep theirs: the
+   * hashes are read, rotated and written back only if they are still what
+   * was read (one compare-and-set statement), and a write that finds them
+   * changed reads them again and rotates the newer ones - so the key made
+   * first becomes the replaced key that works a day more, and neither is
+   * lost. At most CLOUD_STREAM_KEY_WRITE_ATTEMPTS tries, which only a run
+   * of keys made at the very same instant can use up.
+   *
+   * `props`: the person who made it, whose change the audit log records
+   * (recordStreamChange) - the write goes round DatabaseService's hooks.
    */
   public async createStreamKey(data: {
     connectionId: ObjectID;
     now: Date;
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<{
     streamKey: string;
     createdAt: Date;
     previousKeyWorksUntil: Date | null;
+    pushServiceAccount: string | null;
   }> {
+    const generated: { key: string; hash: string } = CloudStreamKeys.generate(
+      data.connectionId,
+    );
+
+    for (
+      let attempt: number = 1;
+      attempt <= CLOUD_STREAM_KEY_WRITE_ATTEMPTS;
+      attempt++
+    ) {
+      const connection: Model | null = await this.findOneById({
+        id: data.connectionId,
+        select: {
+          _id: true,
+          projectId: true,
+          name: true,
+          provider: true,
+          streamKeyHashes: true,
+          streamKeyCreatedAt: true,
+          config: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (!connection) {
+        throw new BadDataException("The connection no longer exists.");
+      }
+
+      if (!isCloudStreamPushed(connection.provider)) {
+        throw new BadDataException(
+          "Only AWS and Google Cloud connections stream with a stream key.",
+        );
+      }
+
+      const pushServiceAccount: string | null =
+        connection.provider === CloudProvider.GCP
+          ? this.getPushServiceAccount(connection)
+          : null;
+
+      if (connection.provider === CloudProvider.GCP && !pushServiceAccount) {
+        throw new BadDataException(
+          "This connection does not say which project its service account is from. Save the connection again with its key to stream.",
+        );
+      }
+
+      const hashes: CloudStreamKeyHashes = rotateCloudStreamKeyHashes({
+        hashes: readCloudStreamKeyHashes(connection.streamKeyHashes),
+        newHash: generated.hash,
+        now: data.now,
+        pushServiceAccount: pushServiceAccount || undefined,
+      });
+
+      const isWritten: boolean =
+        await this.compareAndSetColumnsByIdWithoutHooks({
+          id: data.connectionId,
+          // JSON columns make the typed partial too deep for TypeScript.
+          data: {
+            streamKeyHashes: hashes as unknown as JSONObject,
+            streamKeyCreatedAt: data.now,
+          } as never,
+          // Written only over the very hashes this rotation was made from.
+          expectedData: {
+            streamKeyHashes: (connection.streamKeyHashes ??
+              null) as unknown as JSONObject,
+          } as never,
+        });
+
+      if (!isWritten) {
+        // Another key was written first, or Stop streaming ran: rotate those.
+        continue;
+      }
+
+      CloudStreamAuthenticator.forget(data.connectionId);
+      CloudStreamKeyedConnections.keyMade(data.connectionId);
+
+      await this.recordStreamChange({
+        before: connection,
+        written: {
+          streamKeyHashes: hashes as unknown as JSONObject,
+          streamKeyCreatedAt: data.now,
+        },
+        props: data.props,
+      });
+
+      return {
+        streamKey: generated.key,
+        createdAt: data.now,
+        // The key this one replaced: the newest of those that still work.
+        previousKeyWorksUntil: hashes.previous?.[0]
+          ? new Date(hashes.previous[0].expiresAt)
+          : null,
+        pushServiceAccount,
+      };
+    }
+
+    throw new BadDataException(
+      "Other stream keys were being made for this connection at the same moment. Make the key again.",
+    );
+  }
+
+  /*
+   * The push service account of a Google Cloud connection's stream: the
+   * one in the project its own service account is from, as the save wrote
+   * it (keyProjectId) - or null when the connection says no project.
+   */
+  public getPushServiceAccount(connection: Model): string | null {
+    const project: unknown = connection.config?.["keyProjectId"];
+
+    return typeof project === "string" && connection.id
+      ? getCloudStreamPushServiceAccountEmail({
+          connectionId: connection.id.toString(),
+          projectId: project,
+        })
+      : null;
+  }
+
+  /*
+   * Turns reading on for an Azure connection (CloudStreamAzure): OneUptime
+   * reads, every minute, the event hubs the streaming command makes in the
+   * subscription given. Made again for the same subscription, it keeps
+   * where each event hub was read to; for another, it starts afresh. The
+   * caller has checked the connection is the project's and the person may
+   * change it.
+   */
+  public async startStreaming(data: {
+    connectionId: ObjectID;
+    hostSubscriptionId: string;
+    now: Date;
+    // The person who turned it on, for the audit log (recordStreamChange).
+    props?: DatabaseCommonInteractionProps | undefined;
+  }): Promise<{ startedAt: Date }> {
+    const hostSubscriptionId: string = data.hostSubscriptionId
+      .trim()
+      .toLowerCase();
+
+    if (!ObjectID.isValidUUID(hostSubscriptionId)) {
+      throw new BadDataException(
+        "Give the subscription the event hubs are in, as its ID.",
+      );
+    }
+
     const connection: Model | null = await this.findOneById({
       id: data.connectionId,
-      select: { _id: true, provider: true, streamKeyHashes: true },
+      select: {
+        _id: true,
+        projectId: true,
+        name: true,
+        provider: true,
+        streamKeyCreatedAt: true,
+        streamState: true,
+      },
       props: { isRoot: true },
     });
 
@@ -617,48 +912,74 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException("The connection no longer exists.");
     }
 
-    if (connection.provider !== CloudProvider.AWS) {
+    if (connection.provider !== CloudProvider.Azure) {
       throw new BadDataException(
-        "Only AWS connections stream metrics and logs through Amazon Data Firehose.",
+        "Only Azure connections are read from their event hubs.",
       );
     }
 
-    const generated: { key: string; hash: string } = CloudStreamKeys.generate(
-      data.connectionId,
+    const kept: AzureCloudStreamState | null = readAzureCloudStreamState(
+      connection.streamState,
     );
-    const hashes: CloudStreamKeyHashes = rotateCloudStreamKeyHashes({
-      hashes: readCloudStreamKeyHashes(connection.streamKeyHashes),
-      newHash: generated.hash,
-      now: data.now,
-    });
+    const startedAt: Date = connection.streamKeyCreatedAt
+      ? new Date(connection.streamKeyCreatedAt)
+      : data.now;
+    const streamState: JSONObject = {
+      hostSubscriptionId,
+      offsets:
+        kept && kept.hostSubscriptionId === hostSubscriptionId
+          ? kept.offsets
+          : {},
+    } as unknown as JSONObject;
 
     await this.updateColumnsByIdWithoutHooks({
       id: data.connectionId,
       // JSON columns make the typed partial too deep for TypeScript.
       data: {
-        streamKeyHashes: hashes as unknown as JSONObject,
-        streamKeyCreatedAt: data.now,
+        streamKeyCreatedAt: startedAt,
+        streamState,
       } as never,
     });
 
-    CloudStreamAuthenticator.forget(data.connectionId);
+    await this.recordStreamChange({
+      before: connection,
+      written: { streamKeyCreatedAt: startedAt, streamState },
+      props: data.props,
+    });
 
-    return {
-      streamKey: generated.key,
-      createdAt: data.now,
-      // The key this one replaced: the newest of those that still work.
-      previousKeyWorksUntil: hashes.previous?.[0]
-        ? new Date(hashes.previous[0].expiresAt)
-        : null,
-    };
+    return { startedAt };
   }
 
   /*
    * Stops every stream of the connection: its keys stop working at once
-   * here and within a minute everywhere (CloudStreamAuthenticator's cache).
-   * What the streams delivered stays, and so does what they last said.
+   * here and within a minute everywhere (CloudStreamAuthenticator's cache),
+   * and an Azure connection's event hubs are read no more - within a minute
+   * of a read already running. What the streams delivered stays, and so
+   * does what they last said - and where an Azure connection's event hubs
+   * were read to, so streaming them again never reads an event twice.
+   *
+   * `props`: the person who stopped it, for the audit log
+   * (recordStreamChange).
    */
-  public async stopStreaming(connectionId: ObjectID): Promise<void> {
+  public async stopStreaming(
+    connectionId: ObjectID,
+    props?: DatabaseCommonInteractionProps | undefined,
+  ): Promise<void> {
+    // What the entry says was stopped: read only when there is one to write.
+    const before: Model | null = props
+      ? await this.findOneById({
+          id: connectionId,
+          select: {
+            _id: true,
+            projectId: true,
+            name: true,
+            streamKeyHashes: true,
+            streamKeyCreatedAt: true,
+          },
+          props: { isRoot: true },
+        })
+      : null;
+
     await this.updateColumnsByIdWithoutHooks({
       id: connectionId,
       data: {
@@ -668,6 +989,43 @@ export class Service extends DatabaseService<Model> {
     });
 
     CloudStreamAuthenticator.forget(connectionId);
+    CloudStreamKeyedConnections.keysStopped(connectionId);
+
+    if (before) {
+      await this.recordStreamChange({
+        before,
+        written: { streamKeyHashes: null, streamKeyCreatedAt: null },
+        props,
+      });
+    }
+  }
+
+  /*
+   * A change to a connection's streaming in the project's audit log: who
+   * made or replaced a stream key, turned reading of event hubs on, or
+   * stopped streaming, and when. Those columns are OneUptime's to write -
+   * the routes above write them round DatabaseService's hooks, which never
+   * record them - so they are named here as what the person did. The key
+   * hashes are nobody's to read: the entry says they changed, never what
+   * they are. Without a person (props) there is nothing to record.
+   */
+  private async recordStreamChange(data: {
+    before: Model;
+    written: JSONObject;
+    props: DatabaseCommonInteractionProps | undefined;
+  }): Promise<void> {
+    if (!data.props || !data.before.id) {
+      return;
+    }
+
+    await AuditLogService.recordUpdate({
+      model: new Model(),
+      before: data.before,
+      updatedFields: data.written,
+      itemId: data.before.id,
+      props: data.props,
+      includeColumns: Object.keys(data.written),
+    });
   }
 
   /*

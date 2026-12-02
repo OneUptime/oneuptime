@@ -32,7 +32,7 @@ flowchart TB
 :::steps
 ### De criteria van de monitor openen
 
-Ga naar **Monitoren**, open de monitor en klik in het zijmenu op **Criteria**. Klik op **Bewakingscriteria bewerken**.
+Ga naar **Monitoren**, open de monitor en klik in het zijmenu op **Criteria**. Klik op **Criteria bewerken**.
 
 ### Het incident of de waarschuwing inschakelen
 
@@ -196,7 +196,7 @@ Deze variabelen beschrijven de reeks waarvoor een gegroepeerde monitor het incid
 | `requestMethod` | De HTTP-methode, zoals `POST`. | `string` |
 | `incomingRequestReceivedAt` | Wanneer het verzoek werd ontvangen, als ISO 8601-tijdstempel. | `string` |
 
-Als bij het criterium **Group incidents and alerts by a payload field** is ingeschakeld, is de groeperingssleutel ook een variabele, genoemd naar het **laatste segment** van het groeperingspad: groeperen op `requestBody.alerts[*].labels.alertname` geeft `{{alertname}}`, en groeperen op `requestBody.alerts[*].fingerprint` geeft `{{fingerprint}}`. De hele `requestBody` staat er nog steeds naast.
+Als bij het criterium **Incidenten en waarschuwingen groeperen op een veld uit de payload** is ingeschakeld, is de groeperingssleutel ook een variabele, genoemd naar het **laatste segment** van het groeperingspad: groeperen op `requestBody.alerts[*].labels.alertname` geeft `{{alertname}}`, en groeperen op `requestBody.alerts[*].fingerprint` geeft `{{fingerprint}}`. De hele `requestBody` staat er nog steeds naast.
 
 > [!NOTE]
 > `[*]` werkt alleen in de velden van het groeperingspad. In een template leest het niets, dus blijft de placeholder staan zoals hij geschreven is. `{{requestBody.alerts[0].annotations.summary}}` leest altijd de eerste waarschuwing van de payload, niet die waarvoor het incident werd geopend: gebruik de groeperingsvariabele en de gedeelde velden van de payload, zoals `commonLabels` en `commonAnnotations`. Zie [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-monitor).
@@ -226,10 +226,10 @@ In een titel wordt elk ervan afgekapt tot één regel van hoogstens 150 tekens. 
 
 | Variabele | Wat ze bevat | Type |
 | --- | --- | --- |
-| `isOnline` | Of de tijdserver antwoordde op het verzoek van de probe. | `boolean` |
+| `isOnline` | Of de tijdserver antwoordde op het verzoek van de sonde. | `boolean` |
 | `isSynchronized` | Of hij antwoordde met stratum 1 tot 15, zonder het leap-alarm en met echte tijdstempels. | `boolean` |
 | `stratum` | Het stratum dat de server rapporteerde: 1 voor een primaire server, 16 als hij niet gesynchroniseerd is, 0 voor een kiss-o'-death. | `number` |
-| `clockOffsetInMs` | Hoe ver de klok van de server afwijkt van die van de probe, in milliseconden. Positief betekent dat de server voorloopt. | `number` |
+| `clockOffsetInMs` | Hoe ver de klok van de server afwijkt van die van de sonde, in milliseconden. Positief betekent dat de server voorloopt. | `number` |
 | `referenceId` | Waarmee de server synchroniseert: een bron zoals `GPS` op stratum 1, of het adres van zijn upstream-server. | `string` |
 | `leapIndicator` | 0 tot 2 als alles in orde is, 3 als de server zegt dat zijn klok niet gesynchroniseerd is. | `number` |
 | `kissCode` | Bij stratum 0 de code van vier letters die de server stuurde in plaats van de tijd, zoals `RATE`. | `string` |
@@ -416,6 +416,11 @@ Om de schermafbeelding van elke mislukte uitvoering te tonen, zet je de afbeeldi
 | `trapOid` | De OID van de trap. Alleen als een SNMP-trap de controle startte. | `string` |
 | `trapSourceIp` | Het adres waar de trap vandaan kwam. Alleen als een SNMP-trap de controle startte. | `string` |
 | `trapVarbinds` | De varbinds van de trap, elk als `{oid, value}`. Alleen als een SNMP-trap de controle startte. | `Array<Object>` |
+| `trapInterface` | De interface waar de trap over gaat: de naam die de trap meestuurt, anders de naam die de laatste walk van het apparaat voor de index vastlegde. Alleen als een SNMP-trap de controle startte. | `string` |
+| `trapAlarmCounter` | Bij een RMON-alarmtrap (een MDS-port-monitoralarm) de teller die zijn drempel overschreed. Leeg bij elke andere trap. | `string` |
+| `trapAlarmDirection` | Bij een RMON-alarmtrap `rising` of `falling`. Leeg bij elke andere trap. | `string` |
+| `trapAlarmValue` | Bij een RMON-alarmtrap de waarde van de teller toen die zijn drempel overschreed. Leeg bij elke andere trap. | `string` |
+| `trapAlarmThreshold` | Bij een RMON-alarmtrap de drempel die de teller overschreed. Leeg bij elke andere trap. | `string` |
 
 Een netwerkapparaat wordt bij elke poll gepingd en alleen via SNMP doorlopen als het inloggegevens heeft, dus **`isOnline` is de enige variabele hierboven die een apparaat met alleen ping invult**: alle andere komen uit de SNMP-walk en blijven zonder die walk staan zoals ze geschreven zijn. Begin met `{{isOnline}}` en de naam van het apparaat in templates die mogelijk worden gebruikt voor apparaten zonder inloggegevens. Zie [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor#wat-een-poll-echt-doet) voor wat elk soort poll verzamelt.
 
@@ -423,7 +428,7 @@ Een netwerkapparaat wordt bij elke poll gepingd en alleen via SNMP doorlopen als
 
 | Variabele | Wat ze bevat | Type |
 | --- | --- | --- |
-| `isOnline` | Of de probe verbinding kon maken en de basisquery kon uitvoeren. Ontbrekende metrieken maken dit nooit onwaar. | `boolean` |
+| `isOnline` | Of de sonde verbinding kon maken en de basisquery kon uitvoeren. Ontbrekende metrieken maken dit nooit onwaar. | `boolean` |
 | `responseTimeInMs` | De tijd om verbinding te maken en de basisquery uit te voeren, in milliseconden. | `number` |
 | `failureCause` | Waarom de controle mislukte, als dat zo was. | `string` |
 | `connectionError` | De verbindingsfout, zonder inloggegevens of de verbindingsstring. | `string` |
@@ -452,17 +457,17 @@ De reeksnamen in `metrics` bevatten punten, zoals `oneuptime.monitor.database.co
 
 ### Metriek- en infrastructuurmonitoren
 
-Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, Ceph-, Storage Array- en IoT Device-monitoren hebben één eigen variabele:
+Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenStack-, VMware-, XCP-ng-, Ceph-, Opslagarray- en IoT-apparaat-monitoren hebben één eigen variabele:
 
 | Variabele | Wat ze bevat | Type |
 | --- | --- | --- |
 | `metricName` | De naam van de metriek die de eerste query van de monitor leest, zoals `container.cpu.time`. | `string` |
 
-Gegroepeerd hebben ze ook de waarde van elk attribuut in **Groeperen op**, en `seriesLabels`: zie [Waarden van een gegroepeerde monitor](#waarden-van-een-gegroepeerde-monitor). De templates van de IoT Device-monitor groeperen per apparaat, dus een monitor die met een ervan is gemaakt, heeft ook `{{device.id}}`.
+Gegroepeerd hebben ze ook de waarde van elk attribuut in **Groeperen op**, en `seriesLabels`: zie [Waarden van een gegroepeerde monitor](#waarden-van-een-gegroepeerde-monitor). De templates van de IoT-apparaat-monitor groeperen per apparaat, dus een monitor die met een ervan is gemaakt, heeft ook `{{device.id}}`.
 
 ### Andere monitortypen
 
-Logs-, Traces-, Exceptions-, Security Events-, AI / LLM- en SQL Query-monitoren hebben geen eigen variabelen. Gebruik de [variabelen van elke monitor](#variabelen-van-elke-monitor), en op een gegroepeerde Logs-monitor de [groepswaarden](#waarden-van-een-gegroepeerde-monitor).
+Logs-, Traces-, Exceptions-, Beveiligingsgebeurtenissen-, AI / LLM- en SQL-query-monitoren hebben geen eigen variabelen. Gebruik de [variabelen van elke monitor](#variabelen-van-elke-monitor), en op een gegroepeerde Logs-monitor de [groepswaarden](#waarden-van-een-gegroepeerde-monitor).
 
 ## Voorbeelden
 

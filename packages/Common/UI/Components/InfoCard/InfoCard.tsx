@@ -1,10 +1,21 @@
 import BreakableName from "../BreakableName/BreakableName";
 import FieldLabelElement from "../Detail/FieldLabel";
+import EmptyFigure, { isEmptyFigure } from "../EmptyFigure/EmptyFigure";
 import React, { FunctionComponent, ReactElement } from "react";
 
 export interface ComponentProps {
   title: string;
-  value: string | ReactElement;
+  /*
+   * The title is a name, drawn as given (FieldLabel.isTitleUserContent): a
+   * tile per postmortem status reads a status the project named "Open" as
+   * written. A state's or a status's name decides it by its list
+   * (Common/Utils/DefaultRecordNames.isRecordNameAsWritten), so the
+   * default "Draft" is still looked up. Left out, the title is the
+   * product's words, looked up.
+   */
+  isTitleUserContent?: boolean | undefined;
+  // None, or a dash a page wrote, and it draws the figure's quiet dash.
+  value?: string | ReactElement | undefined;
   className?: string;
   textClassName?: string;
   onClick?: (() => void) | undefined;
@@ -52,8 +63,15 @@ const InfoCard: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const isClickable: boolean = Boolean(props.onClick);
   const paddingClassName: string = props.paddingClassName || "p-5";
+  /*
+   * A value the card does not have - blank, or a dash a page wrote for one -
+   * is the figure's quiet dash, read out as "Not set" (EmptyFigure, #8264).
+   */
+  const isEmpty: boolean = isEmptyFigure(props.value);
   const value: ReactElement =
-    typeof props.value === "string" ? (
+    isEmpty || props.value === undefined ? (
+      <EmptyFigure />
+    ) : typeof props.value === "string" ? (
       <BreakableName text={props.value} />
     ) : (
       props.value
@@ -98,7 +116,7 @@ const InfoCard: FunctionComponent<ComponentProps> = (
            */
           aria-label={
             props.ariaLabel ||
-            (typeof props.value === "string"
+            (typeof props.value === "string" && !isEmpty
               ? `${props.title} ${props.value}`
               : props.title)
           }
@@ -107,6 +125,7 @@ const InfoCard: FunctionComponent<ComponentProps> = (
         <div className="mb-2">
           <FieldLabelElement
             title={props.title}
+            isTitleUserContent={props.isTitleUserContent}
             tooltip={props.tooltip}
             isCardStyle={true}
           />
@@ -166,6 +185,7 @@ const InfoCard: FunctionComponent<ComponentProps> = (
       <div className="mb-2">
         <FieldLabelElement
           title={props.title}
+          isTitleUserContent={props.isTitleUserContent}
           tooltip={props.tooltip}
           isCardStyle={true}
         />

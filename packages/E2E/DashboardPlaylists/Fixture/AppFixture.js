@@ -47,6 +47,7 @@ import Project from "Common/Models/DatabaseModels/Project";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -59,9 +60,9 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import {
   DASHBOARDS,
   METRIC_TYPES,
@@ -286,6 +287,43 @@ function matchesName(item, query) {
   return true;
 }
 
+/*
+ * The dashboards a read of them answers with, as the server applies its
+ * query to what this viewer may read: by id - the list's own rows
+ * (Includes), or every dashboard but those (IncludesNone, the Dashboards
+ * picker's, #10580) - not archived where it asks, and by name as the
+ * picker searches.
+ */
+function readableDashboards(query) {
+  const ids = query && query._id;
+
+  return Object.values(DASHBOARDS).filter((dashboard) => {
+    if (!isReadableDashboard(dashboard)) {
+      return false;
+    }
+
+    if (
+      ids instanceof Includes &&
+      !ids.values.map(idOf).includes(dashboard.id)
+    ) {
+      return false;
+    }
+
+    if (
+      ids instanceof IncludesNone &&
+      ids.values.map(idOf).includes(dashboard.id)
+    ) {
+      return false;
+    }
+
+    if (query && query.isArchived === false && dashboard.isArchived) {
+      return false;
+    }
+
+    return matchesName(dashboard, query);
+  });
+}
+
 ModelAPI.getItem = async (options) => {
   const table = tableOf(options);
   const id = idOf(options.id);
@@ -333,14 +371,7 @@ ModelAPI.getList = async (options) => {
     record.dashboardLists.push({ ids: ids, at: Date.now() });
 
     const data = sorted(
-      Object.values(DASHBOARDS)
-        .filter((dashboard) => {
-          return (
-            isReadableDashboard(dashboard) &&
-            (!ids || ids.includes(dashboard.id))
-          );
-        })
-        .map(toDashboard),
+      readableDashboards(options.query).map(toDashboard),
       options.sort,
     );
 
@@ -396,6 +427,14 @@ ModelAPI.count = async (options) => {
 
   if (table === "DashboardPlaylist") {
     return playlists.length;
+  }
+
+  /*
+   * What a playlist's Dashboards picker could still add (#10580), counted
+   * as it searches: not archived, and not in the list.
+   */
+  if (table === "Dashboard") {
+    return readableDashboards(options.query).length;
   }
 
   if (EMPTY_TABLES.includes(table)) {
@@ -540,26 +579,75 @@ AnalyticsModelAPI.aggregate = async (options) => {
 };
 
 API.post = async (options) => {
-  unexpected(`API.post ${String(options && options.url)}`);
+  const url = String(options && options.url);
+
+  // Batched exemplar availability check (#11778).
+  if (url.indexOf("/telemetry/metrics/has-exemplars") >= 0) {
+    const names = Array.isArray(options?.data?.metricNames)
+      ? options.data.metricNames
+      : [];
+    return new HTTPResponse(
+      200,
+      {
+        hasExemplars: Object.fromEntries(
+          names.map((name) => {
+            return [name, false];
+          }),
+        ),
+      },
+      {},
+    );
+  }
+
+  unexpected(`API.post ${url}`);
   return new HTTPResponse(200, {}, {});
 };
 
 API.get = async (options) => {
-  unexpected(`API.get ${String(options && options.url)}`);
+  const url = String(options && options.url);
+
+  /*
+   * A playlist's name, asked about as it is typed (#10761): no other
+   * playlist of the project has it.
+   */
+  const names = answerUniqueNames({ url });
+  if (names) {
+    return new HTTPResponse(200, names, {});
+  }
+
+  unexpected(`API.get ${url}`);
   return new HTTPResponse(200, {}, {});
 };
 
 // ---- the Dashboard's words --------------------------------------------------
 
+/*
+ * English, the fallback, is in the bundle; German, Japanese and Persian are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    ja: { translation: JA },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,

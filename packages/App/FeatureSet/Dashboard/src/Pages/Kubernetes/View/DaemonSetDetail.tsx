@@ -17,7 +17,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -33,6 +33,7 @@ import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetri
 import { KubernetesDaemonSetObject } from "../Utils/KubernetesObjectParser";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
@@ -167,7 +168,7 @@ const KubernetesClusterDaemonSetDetail: FunctionComponent<
   const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -195,12 +196,12 @@ const KubernetesClusterDaemonSetDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "daemonset_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU utilization for pods in daemonset {{daemonSetName}}",
         { daemonSetName: daemonSetName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -227,12 +228,12 @@ const KubernetesClusterDaemonSetDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "daemonset_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pods in daemonset {{daemonSetName}}",
         { daemonSetName: daemonSetName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -282,13 +283,13 @@ const KubernetesClusterDaemonSetDetail: FunctionComponent<
         title: "Desired Scheduled",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.daemonSetDesiredScheduled,
-        value: String(objectData.status.desiredNumberScheduled ?? "N/A"),
+        value: formatKubernetesCount(objectData.status.desiredNumberScheduled),
       },
       {
         title: "Current Scheduled",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.daemonSetCurrentScheduled,
-        value: String(objectData.status.currentNumberScheduled ?? "N/A"),
+        value: formatKubernetesCount(objectData.status.currentNumberScheduled),
       },
       {
         title: "Number Ready",
@@ -417,7 +418,7 @@ const KubernetesClusterDaemonSetDetail: FunctionComponent<
         routes={routes}
         namespace={namespaceParam}
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="DaemonSet" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

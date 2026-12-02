@@ -223,6 +223,9 @@ import {
   getRecordingRuleAdvancedSummary,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/RecordingRule/RecordingRuleForm";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import MetricPipelineRuleFilterFormElement, {
+  METRIC_FILTER_PATTERN_TYPE_OPTIONS,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/PipelineRuleFilter/MetricPipelineRuleFilter";
 import MetricPipelineRule from "../../../Models/DatabaseModels/MetricPipelineRule";
 import MetricRecordingRule from "../../../Models/DatabaseModels/MetricRecordingRule";
 import Service from "../../../Models/DatabaseModels/Service";
@@ -240,6 +243,7 @@ import {
   listedNames,
   setChips,
 } from "../../UI/Components/FoldedSection/FoldedSectionQueries";
+import { formStepButton } from "../../Helpers/FormStepButton";
 
 type Page = FunctionComponent<PageComponentProps>;
 
@@ -594,20 +598,24 @@ describe("Metrics > Settings > Pipeline Rules", () => {
   });
 
   /*
-   * A Button is full width under md, and only from md up sits 12px in
-   * (md:ml-3). Taking those 12px back at every width pushed the full-width
-   * Add Filter 12px out of line with the filters on a phone.
+   * Add Filter is an outline button (#9116): sized to its words, with no
+   * dialog footer's margin (md:ml-3) to take back, so nothing around it
+   * pulls it out of line with the filters at any width. It was a NORMAL
+   * button, full width under md and 12px in from md up.
    */
   test("Add Filter lines up with the filters at every width", async () => {
     await openCreateForm();
     await addFilter("http.server.duration");
 
-    const wrapper: HTMLElement = within(dialog()).getByTestId(
+    const button: HTMLElement = within(dialog()).getByTestId(
       "metric-pipeline-rule-add-filter",
-    ).parentElement as HTMLElement;
-    const classes: Array<string> = wrapper.className.split(/\s+/);
-    expect(classes).toContain("md:-ml-3");
-    expect(classes).not.toContain("-ml-3");
+    );
+    const wrapper: HTMLElement = button.parentElement as HTMLElement;
+    const buttonClasses: Array<string> = button.className.split(/\s+/);
+
+    expect(buttonClasses).not.toContain("md:ml-3");
+    expect(buttonClasses).not.toContain("w-full");
+    expect(wrapper.className).not.toMatch(/-ml-/);
   });
 
   /*
@@ -1052,7 +1060,7 @@ describe("Metrics > Settings > Pipeline Rules", () => {
         within(steps).getAllByRole("listitem");
 
       await act(async (): Promise<void> => {
-        fireEvent.click(stepItems[stepItems.length - 1]!);
+        fireEvent.click(formStepButton(stepItems[stepItems.length - 1]!));
       });
       await within(dialog()).findByTestId(
         `card-select-option-${MetricPipelineRuleType.Drop}`,
@@ -1397,5 +1405,116 @@ describe("what the folded More fields header says while left alone", () => {
     expect(RECORDING_RULE_DEFAULTS_SUMMARY).toContain("being saved");
     expect(PIPELINE_RULE_DEFAULTS_SUMMARY).not.toContain("created");
     expect(RECORDING_RULE_DEFAULTS_SUMMARY).not.toContain("created");
+  });
+});
+
+/*
+ * #10934: a filter that matches a built-in Pattern Type - what Scrub It's
+ * metric rule for an IP address, an email address or a card number
+ * matches - shows its pattern type, picked from the five the scrub rule
+ * forms name, never a value typed by hand; and a person can pick it.
+ */
+describe("a pipeline rule's Matches Pattern Type filter", () => {
+  function comboboxes(): Array<HTMLElement> {
+    return screen.getAllByRole("combobox");
+  }
+
+  function optionsOf(combobox: HTMLElement): Array<string> {
+    fireEvent.keyDown(combobox, { key: "ArrowDown", code: 40, keyCode: 40 });
+
+    return screen
+      .queryAllByRole("option")
+      .map((option: HTMLElement): string => {
+        return option.textContent || "";
+      });
+  }
+
+  test("shows the pattern type Scrub It's rule matches, and no value box", async () => {
+    await act(async (): Promise<void> => {
+      render(
+        <MetricPipelineRuleFilterFormElement
+          initialValue={{
+            checkOn: MetricPipelineRuleFilterCheckOn.Attribute,
+            attributeKey: "peer",
+            conditionType:
+              MetricPipelineRuleFilterConditionType.MatchesPatternType,
+            value: "ipAddress",
+          }}
+        />,
+      );
+    });
+
+    expect(screen.getByText("Pattern Type")).toBeInTheDocument();
+    expect(screen.getByText("IP Address")).toBeInTheDocument();
+    expect(screen.getByText("Matches Pattern Type")).toBeInTheDocument();
+    expect(screen.queryByText("Value")).toBeNull();
+    expect(screen.queryByPlaceholderText("GET")).toBeNull();
+  });
+
+  test("offers the condition, then the five pattern types, and hands on the one picked", async () => {
+    const changes: Array<MetricPipelineRuleFilterCondition> = [];
+
+    await act(async (): Promise<void> => {
+      render(
+        <MetricPipelineRuleFilterFormElement
+          initialValue={{
+            checkOn: MetricPipelineRuleFilterCheckOn.Attribute,
+            attributeKey: "peer",
+            conditionType: undefined,
+          }}
+          onChange={(value: MetricPipelineRuleFilterCondition): void => {
+            changes.push(value);
+          }}
+        />,
+      );
+    });
+
+    const conditions: Array<string> = optionsOf(comboboxes()[1]!);
+
+    expect(conditions).toContain("Matches Pattern Type");
+    expect(conditions).toContain("Matches Regex");
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        screen.getByRole("option", { name: "Matches Pattern Type" }),
+      );
+    });
+
+    expect(screen.getByText("Pattern Type")).toBeInTheDocument();
+    expect(optionsOf(comboboxes()[2]!)).toEqual(
+      METRIC_FILTER_PATTERN_TYPE_OPTIONS.map((option: { label: string }) => {
+        return option.label;
+      }),
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(screen.getByRole("option", { name: "Email Address" }));
+    });
+
+    expect(changes[changes.length - 1]).toEqual({
+      checkOn: MetricPipelineRuleFilterCheckOn.Attribute,
+      attributeKey: "peer",
+      conditionType: MetricPipelineRuleFilterConditionType.MatchesPatternType,
+      value: "email",
+    });
+  });
+
+  test("a regex filter still takes a value typed by hand, and no pattern type", async () => {
+    await act(async (): Promise<void> => {
+      render(
+        <MetricPipelineRuleFilterFormElement
+          initialValue={{
+            checkOn: MetricPipelineRuleFilterCheckOn.Attribute,
+            attributeKey: "peer",
+            conditionType: MetricPipelineRuleFilterConditionType.MatchesRegex,
+            value: "^GET$",
+          }}
+        />,
+      );
+    });
+
+    expect(screen.getByText("Value")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("^GET$")).toBeInTheDocument();
+    expect(screen.queryByText("Pattern Type")).toBeNull();
   });
 });

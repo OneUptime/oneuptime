@@ -9,7 +9,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
@@ -269,13 +269,11 @@ const CephClusterDaemons: FunctionComponent<
         title: "Host",
         type: FieldType.Text,
         key: "hostname",
-        noValueMessage: "—",
       },
       {
         title: "Version",
         type: FieldType.Text,
         key: "version",
-        noValueMessage: "—",
       },
     ];
   }, [translator]);
@@ -297,7 +295,7 @@ const CephClusterDaemons: FunctionComponent<
   ];
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -344,7 +342,7 @@ const CephClusterDaemons: FunctionComponent<
           });
           setCurrentPage(1);
         }}
-        noItemsMessage="No daemons found in the inventory yet. Daemons appear here a few minutes after the Ceph agent starts sending metrics."
+        noItemsMessage="No daemons in the inventory yet. Daemons appear here a few minutes after the Ceph agent starts sending metrics."
       />
     </Card>
   );

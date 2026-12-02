@@ -83,7 +83,7 @@ oneuptime incident list --all --fields title,currentIncidentState.name,createdAt
 
 Een lijst vraagt OneUptime om elk veld van elk record dat de sleutel mag lezen. `--fields` vraagt in plaats daarvan om de velden die het noemt, en, na een punt, om een veld van een gekoppeld record, zoals in `currentIncidentState.name`. Een tabel toont zes velden; JSON toont ze allemaal (zie [Uitvoerformaten](/docs/cli/output-formats)). `--all` leest elke pagina, 100 records tegelijk, tot 100.000; `count` zegt hoeveel het er zijn.
 
-Labels worden op naam getoond in plaats van de nieuwste eerst: labels waarvan de naam met een getal begint komen eerst, in de volgorde van dat getal (`2. Team` vóór `10. Owner`), daarna de andere alfabetisch. Wil je ze in een andere volgorde, geef dan `--sort` op.
+Labels worden op naam getoond in plaats van de nieuwste eerst: labels waarvan de naam met een getal begint komen eerst, in de volgorde van dat getal (`2. Team` vóór `10. Owner`), daarna de andere alfabetisch. Records die je door slepen ordent, zoals incidentstatussen, worden in die volgorde getoond. Wil je ze in een andere volgorde, geef dan `--sort` op.
 
 ### Een lijst filteren
 
@@ -174,7 +174,7 @@ oneuptime incident-state list --query '{"isResolvedState":true}' --sort '{"order
 
 ## Bevestigen, oplossen en notities toevoegen
 
-Incidenten, waarschuwingen, hun episoden en geplande onderhoudsgebeurtenissen hebben opdrachten voor wat de knoppen van het dashboard ermee doen:
+Incidenten, waarschuwingen, hun episoden en onderhoudsgebeurtenissen hebben opdrachten voor wat de knoppen van het dashboard ermee doen:
 
 | Opdracht | Wat hij doet | Bronnen |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ Incidenten, waarschuwingen, hun episoden en geplande onderhoudsgebeurtenissen he
 | `resolve <id>` | Verplaatst het naar de opgelost-status van je project | Dezelfde vier |
 | `start <id>` | Verplaatst de gebeurtenis naar de lopend-status van je project | `scheduled-maintenance-event` |
 | `end <id>` | Verplaatst haar naar de beëindigd-status van je project | `scheduled-maintenance-event` |
-| `add-note <id> --note <markdown>` | Voegt een notitie toe die je team ziet, of met `--public` een op de statuspagina's van het record | Alle vijf |
+| `add-note <id> --note <markdown>` | Voegt een notitie toe die alleen kan lezen wie het record kan zien, of met `--public` een op de statuspagina's van het record | Alle vijf |
 
 ```bash
 oneuptime incident acknowledge 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
@@ -205,7 +205,21 @@ oneuptime monitor delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 Hij antwoordt `Monitor 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 deleted successfully.` Met `-o json` antwoordt hij met de `_id` van het record en `"deleted": true`.
 
 > [!CAUTION]
-> `delete` verwijdert het record meteen. De CLI vraagt je niet om te bevestigen, en het kan niet ongedaan worden gemaakt. Hij accepteert `--force`, voor scripts die ermee zijn geschreven, en `--force` verandert niets.
+> Dit kan niet ongedaan worden gemaakt. In een terminal vraagt `delete` om bevestiging voordat het record wordt verwijderd. In een niet-interactief script of pipe wordt dit geweigerd zonder `--force` of `-y` (`--yes`).
+
+### Een aangepaste rol waarmee workflows draaien
+
+OneUptime verwijdert een aangepaste rol waarmee workflows draaien alleen als het verwijderen zegt waarmee ze in plaats daarvan draaien, en weigert een verwijdering die dat niet zegt, met de namen van de workflows. Zeg het met `--workflows-run-as`: `Default`, de standaardmachtigingen, of `CustomRole`, een andere aangepaste rol die je een team zou kunnen geven, met de ID ervan in `--workflows-run-as-custom-role-id`. Nooit Projecteigenaar: een rol verwijderen breidt nooit uit wat een workflow mag.
+
+```bash
+# They run with the default permissions
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as Default
+
+# They run as another custom role
+oneuptime custom-role delete 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11 --workflows-run-as CustomRole --workflows-run-as-custom-role-id 7d3b6c9e-8a0f-4b2c-8d5e-6f7a8b9c0d1e
+```
+
+Een geweigerde verwijdering drukt de weigering van OneUptime af, die de workflows noemt, en daarna de vlaggen waarmee je het opnieuw uitvoert. Een rol waarmee geen enkele workflow draait, heeft geen van beide nodig.
 
 ## Records tellen
 

@@ -31,13 +31,13 @@ Utforskaren har fem flikar:
 | **Tittare** | Sök i och filtrera spans, och öppna deras spår. Den öppnas på den senaste timmen, nyaste först, 50 spans per sida. |
 | **Insikter** | Antal förfrågningar, felfrekvenser och latens per tjänst, och de förfrågningar som är värda en titt. |
 | **AI** | De långsamma och felande operationer och den saknade spårning som OneUptime hittar i dina spår, och vad OneUptime AI gjorde åt dem. Se [Hitta och åtgärda långsamma och felande operationer med AI](#hitta-och-åtgärda-långsamma-och-felande-operationer-med-ai). |
-| **Installationsguide** | Hur du skickar spår med OpenTelemetry med en av dina [inmatningsnycklar](/docs/telemetry/ingestion-keys). |
+| **Installationsguide** | Hur du skickar spår med OpenTelemetry med en av dina [intagningsnycklar](/docs/telemetry/ingestion-keys). |
 | **Inställningar** | Vad som händer med spans när de kommer in: **Pipelines**, **Drop-filter**, **Scrub-regler** och **Inspelningsregler**. |
 
 ## Innan du börjar
 
-- **Spår som kommer in.** Instrumentera dina tjänster med [OpenTelemetry](/docs/telemetry/open-telemetry). Fliken **Installationsguide** visar koden för ditt språk.
-- **En roll som får läsa telemetri.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member eller Telemetry Viewer, eller en anpassad roll med behörigheten Read Telemetry Service Traces. Dess omfång avgör vems spans du ser: se [Telemetri](/docs/permissions/index#telemetri).
+- **Spår som kommer in.** Instrumentera dina tjänster med [OpenTelemetry](/docs/telemetry/open-telemetry). Fliken **Installationsguide** visar koden för ditt språk. Tills de första data kommer erbjuder den här sidan **Guidad installation**, som tar dig från dina första loggar, mätvärden och spår till larm på dem, bredvid **Skicka dina första spår**, installationsguiden ensam.
+- **En roll som får läsa telemetri.** Projektägare, Projektadministratör, Projektmedlem, Tittare, Telemetriadministratör, Telemetrimedlem eller Telemetritittare, eller en anpassad roll med behörigheten Read Traces. Dess omfång avgör vems spans du ser: se [Telemetri](/docs/permissions/index#telemetri).
 
 ## Hitta en förfrågan
 
@@ -150,7 +150,7 @@ Under **Fler fält** väljer en regel de kodrepositorier, MCP-servrar och den LL
 ### Se vad den gjorde
 
 - **Spår → AI → Insikter** visar vad OneUptime hittade, varje fynd med sina bevis och **Öppna i Spår**, som öppnar de spans det gäller, från timmen då det hittades, i **Tittare**. För en felande operation skapar **Skapa monitor** en spårmonitor för dess misslyckade spans.
-- **Spår → AI → Loggar** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade.
+- **Spår → AI → Aktivitet** visar varje utredning och varje pull request, nyast först, med hur var och en står och vad varje utredning hittade. En pull request visar hur dess uppgift i Code står nu: en åtgärd som begärdes igen med Försök igen efter att den misslyckades visas inte längre som misslyckad och anger den pull request den öppnade.
 - I Kod säger uppgiften att OneUptime startade den, med en länk till dess fynd, och pull requesten säger varför den öppnades.
 
 ## Vad som händer med spans när de kommer in
@@ -183,6 +183,6 @@ Varje rad är ett span, inte en förfrågan: med **Entry spans**, som är standa
 :::cards
 - [Söksyntax](/docs/telemetry/search-syntax): Varje filter som sökrutan förstår.
 - [Spårningsövervakning](/docs/monitor/traces-monitor): Få larm om misslyckade eller långsamma förfrågningar.
-- [Undantagsspårning](/docs/telemetry/exceptions): Gå igenom felen som dina spans registrerar.
+- [Undantag](/docs/telemetry/exceptions): Gå igenom felen som dina spans registrerar.
 - [Loggutforskare](/docs/telemetry/logs-explorer): Läs loggraderna som en förfrågan skrev.
 :::

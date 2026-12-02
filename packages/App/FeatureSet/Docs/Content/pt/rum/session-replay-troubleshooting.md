@@ -108,7 +108,7 @@ Isso retorna a versão do gravador, o id da sessão, o seu `state` (`recording`,
 copy(JSON.stringify(window.__ONEUPTIME_SESSION_REPLAY_DEBUG__.records, null, 2));
 ```
 
-Cole qualquer um dos dois no seu ticket de suporte — ou em **Ask the browser** na página **Integridade** da aplicação, que explica cada código que ele contém. Muitas vezes isso basta sozinho.
+Cole qualquer um dos dois no seu ticket de suporte — ou em **Pergunte ao navegador** na página **Integridade** da aplicação, que explica cada código que ele contém. Muitas vezes isso basta sozinho.
 
 ## Quando o silêncio é normal: a política acionada por erros
 
@@ -185,7 +185,7 @@ Cada linha carrega um `code` estável. Procure o seu aqui.
 | `disabled-by-default` | `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` neste deployment. Mude para `true` — e defina antes `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` se você hospeda, porque a reprodução é a tabela mais pesada que você tem. |
 | `ingest-disabled` | `SESSION_REPLAY_INGEST_ENABLED=false` neste deployment. |
 | `policy-unavailable` | O servidor não conseguiu resolver a política — normalmente Redis ou Postgres. Falha de forma fechada de propósito. Verifique os logs do app OneUptime. |
-| `not-reported` | O servidor é mais antigo que este campo. Use em vez disso o painel **Test your installation** do painel de controle, na página **Política de reprodução**. |
+| `not-reported` | O servidor é mais antigo que este campo. Use em vez disso o painel **Teste sua instalação** do painel de controle, na página **Política de reprodução**. |
 
 ### O artefato
 
@@ -252,6 +252,9 @@ Cada linha carrega um `code` estável. Procure o seu aqui.
 | `session-ended-idle` | Nada aconteceu na página por 30 minutos, então a sessão terminou — com a data da última atividade, não do momento em que o gravador percebeu (`idleForMs` diz há quanto tempo foi isso). Nada mais é enviado, e as requisições para a sua própria origem não carregam nenhum id de sessão, até o usuário voltar; uma aba aberta sem ninguém na frente não inicia uma nova sessão a cada meia hora. |
 | `recording-paused-idle` | Ninguém pressionou uma tecla, clicou, moveu o mouse, rolou a roda ou tocou na página por 5 minutos, então a gravação pausou (`idleForMs` diz quanto tempo tinha passado). Nada é capturado nem enviado, e as requisições para a sua própria origem não carregam nenhum id de sessão, até a próxima entrada retomar a mesma sessão — consulte [Tempo ocioso](/docs/telemetry/session-replay#tempo-ocioso). Normal em qualquer aba deixada de lado. |
 | `recording-resumed` | O usuário voltou enquanto a gravação estava pausada, então ela retomou na mesma sessão a partir de um snapshot novo (`pausedForMs` diz quanto tempo ficou pausada). O reprodutor pula o trecho intermediário. |
+| `recording-paused-page` | A página pausou a gravação com `OneUptimeReplay.pause()`. Nada é capturado até a página chamar `OneUptimeReplay.resume()`; as ações do visitante mantêm a sessão aberta, mas não retomam a gravação. Se esta página deve ser gravada, procure onde ela chama `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | A página retomou a gravação com `OneUptimeReplay.resume()`. A gravação continua na mesma sessão a partir de um novo snapshot, ou em uma nova sessão se a anterior terminou durante a pausa. |
+| `recording-paused-page-rule` | A política de reprodução desta aplicação não grava esta página (**Gravar somente estas páginas** ou **Nunca gravar estas páginas** na sua página **Política de reprodução**), então a gravação foi pausada e nada da página nem do seu endereço é gravado. A gravação continua na mesma sessão na próxima página que a política grava. Se esta página deve ser gravada, verifique essas duas listas. |
 | `session-rotated` | Uma nova sessão começou (o usuário voltou depois de 30 minutos ocioso, a sessão chegou a 4 horas, `identify()` indicou um usuário diferente do dono da sessão — `rotationReason: "identity-change"` — ou outra aba do mesmo visitante iniciou uma antes — `rotationReason: "adopted"`). A gravação continua com um novo id, os ouvintes de `onSessionChange` são avisados, e a partir daí as requisições para a sua própria origem carregam o novo id. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` não é um array, então todos os comandos na fila foram ignorados. Ele precisa ser um array de entradas `[command, ...arguments]`. |
 | `command-queue-unknown-command` | O nome de um comando na fila não foi reconhecido — confira a grafia com a [API JavaScript](/docs/telemetry/session-replay#api-javascript). |
@@ -284,6 +287,18 @@ Estes registram o que o seu próprio código pediu ao gravador. Servem para conf
 | `api-revoke-consent` | `revokeConsent()` foi chamado. Tudo o que estava no buffer foi descartado e o envio parou; o gravador continua rodando só em memória, então um `grantConsent()` posterior continua com uma nova sessão. |
 | `api-stop` | `stop()` foi chamado. O último fragmento foi enviado e a sessão foi selada; nada é gravado pelo resto da vida da página. |
 | `api-no-recorder` | Uma das chamadas acima rodou sem nenhum gravador ativo — normalmente porque rodou antes de o artefato do gravador carregar. Coloque entradas `[command, ...arguments]` em `window.OneUptimeReplayQueue` em vez disso, e elas são aplicadas assim que ele chega. |
+
+### Eventos de análise de produto
+
+Estes vêm dos eventos que o gravador envia para a [Análise de produto](/docs/rum/product-analytics#enviar-eventos-e-métricas), ao lado da gravação.
+
+| code | o que significa |
+| --- | --- |
+| `analytics-started` | A aplicação tem os eventos de análise de produto ativados, por isso o gravador envia o início de cada sessão, as suas visualizações de página e as suas chamadas a `track()` e `metric()`. `userPropertyKeys` diz quantas propriedades de usuário ele mantém. |
+| `analytics-stopped` | O servidor não aceita os eventos desta página, por isso nenhum é enviado dela de novo. `status` 204 significa que a aplicação os desativou, ou desativou a Reprodução de sessões, 403 que a origem da página não é permitida, e 400 que este gravador enviou um lote que o servidor não consegue ler; `reason` diz qual. |
+| `metric-analytics-off` | `metric()` foi chamado enquanto a aplicação tem os eventos de análise de produto desativados. Nada foi enviado: ative-os em **Configurações de análise**. |
+| `metric-name-refused` | `metric()` recebeu um nome que não pode enviar. Um nome começa por uma letra, só tem letras, dígitos, `_`, `.`, `-` e `/`, tem no máximo 100 caracteres e não começa por `oneuptime.`. |
+| `metric-value-refused` | `metric()` recebeu um valor que não é um número finito. Nada foi enviado. |
 
 ## Nenhuma requisição na aba Rede
 
@@ -358,7 +373,7 @@ Lacunas não são a mesma coisa que trechos ociosos: um trecho ocioso é gravaç
 
 ## O reprodutor diz Buffering, ou um fragmento não carregou
 
-O reprodutor busca a gravação em segmentos de 15 segundos à medida que a agulha se aproxima deles. _Buffering_ significa que o próximo segmento ainda não chegou; depois de oito segundos ele oferece **Tentar novamente**. Um segmento que falha de vez mostra um erro com **Tentar novamente** e **Copy diagnostic** — este último traz o id da sessão, a aba, o segmento e a geração, que é o que o suporte precisa. Uma sessão cuja gravação expirou mostra uma explicação no lugar do palco, enquanto as abas Logs, Traces e Errors continuam funcionando com a sua telemetria.
+O reprodutor busca a gravação em segmentos de 15 segundos à medida que a agulha se aproxima deles. _Buffering_ significa que o próximo segmento ainda não chegou; depois de oito segundos ele oferece **Tentar novamente**. Um segmento que falha de vez mostra um erro com **Tentar novamente** e **Copiar diagnóstico** — este último traz o id da sessão, a aba, o segmento e a geração, que é o que o suporte precisa. Uma sessão cuja gravação expirou mostra uma explicação no lugar do palco, enquanto as abas Logs, Traces e Errors continuam funcionando com a sua telemetria.
 
 ## Faltam imagens, ícones ou estilos na reprodução
 
@@ -373,7 +388,7 @@ Uma gravação guarda o endereço de cada imagem, e de cada folha de estilos que
 
 ### Verifique isto primeiro
 
-1. **Leia as notas de captura abaixo do reprodutor.** Quando imagens ou folhas de estilos não puderam carregar no seu navegador, a primeira nota diz isso — por exemplo _2 images didn't load in this replay_ — e indica os sites de onde vieram. Ela cobre todas as abas que o reprodutor tocou desde que você abriu a sessão. **Detalhes da sessão** (`I`) → **Fidelity** → **Missing assets** lista cada endereço, até os 200 primeiros. Fontes web, imagens de fundo CSS e imagens que a sua página criou no navegador (endereços `blob:`) não estão nessa lista; procure-as no DevTools (abaixo).
+1. **Leia as notas de captura abaixo do reprodutor.** Quando imagens ou folhas de estilos não puderam carregar no seu navegador, a primeira nota diz isso — por exemplo _2 images didn't load in this replay_ — e indica os sites de onde vieram. Ela cobre todas as abas que o reprodutor tocou desde que você abriu a sessão. **Detalhes da sessão** (`I`) → **Fidelidade** → **Recursos ausentes** lista cada endereço, até os 200 primeiros. Fontes web, imagens de fundo CSS e imagens que a sua página criou no navegador (endereços `blob:`) não estão nessa lista; procure-as no DevTools (abaixo).
 2. **Verifique o modo de mascaramento.** Uma sessão gravada com _Mask all text_ não carrega nem as imagens nem as fontes web dela, por design (uma imagem que a página tinha como URL `data:` faz parte da gravação, e continua aparecendo), e as notas de captura dela dizem _Images and web fonts are not loaded_. O mesmo vale para uma sessão cujo modo de mascaramento não foi informado, ou não é um que o painel reconhece. As folhas de estilos carregam mesmo assim nos dois casos. **Detalhes da sessão** → **Privacidade** mostra o modo que a sessão informa, que é o modo do carregamento de página mais recente dela.
 3. **Verifique se também falhou para o seu usuário.** Abra a aba **Erros** do painel de eventos nesse momento: uma linha _Resource failed to load_ para o mesmo arquivo significa que ele também estava quebrado na tela do seu usuário, e a reprodução o mostra fielmente.
 
@@ -402,11 +417,11 @@ Abra as ferramentas de desenvolvedor do navegador na aba do painel (F12, ou Cmd+
 
 As gravações de portal feitas antes de o OneUptime carregar esses arquivos durante a reprodução, as que mostravam a barra offline em toda reprodução, agora também tocam com ela escondida, desde que a folha de estilos que indicam ainda seja servida: não há nada para mudar em uma gravação.
 
-## O aplicativo RUM diz «Desconectado»
+## O aplicativo RUM diz «Sem tráfego recente»
 
-O rótulo de status e **Visto pela última vez** na página da aplicação informam quando a telemetria chegou pela última vez para essa aplicação. A reprodução de sessões conta: tanto um gravador buscando a sua política quanto um fragmento aceito os atualizam, então uma aplicação instrumentada só com o snippet de reprodução continua Conectado. Em versões anteriores só a telemetria RUM do OpenTelemetry fazia isso, então uma aplicação só com reprodução mostrava «Desconectado» com um Visto pela última vez de dias atrás enquanto os gravadores dela funcionavam perfeitamente.
+O rótulo de status e **Visto pela última vez** na página da aplicação informam quando a telemetria chegou pela última vez para essa aplicação. A reprodução de sessões conta: tanto um gravador buscando a sua política quanto um fragmento aceito os atualizam, então uma aplicação instrumentada só com o snippet de reprodução mostra **Recebendo dados** enquanto as pessoas usam o site. Em versões anteriores só a telemetria RUM do OpenTelemetry fazia isso, então uma aplicação só com reprodução parecia inativa, com um Visto pela última vez de dias atrás, enquanto os gravadores dela funcionavam perfeitamente.
 
-Então «Conectado» significa que *algo* está informando — não que tudo esteja. Visualizações de página, taxa de erros, duração p95 e clientes vêm do SDK do OpenTelemetry para navegador, que é instalado à parte; quando eles marcam zero enquanto chegam gravações, a página Visão geral da aplicação diz isso diretamente.
+Então **Recebendo dados** significa que *algo* está informando — não que tudo esteja. Visualizações de página, taxa de erros, duração p95 e clientes vêm do SDK do OpenTelemetry para navegador, que é instalado à parte; quando eles marcam zero enquanto chegam gravações, a página Visão geral da aplicação diz isso diretamente.
 
 ## A telemetria RUM é separada
 
@@ -467,8 +482,8 @@ Reúna isto antes de pedir ajuda:
 
 - A saída de `OneUptimeReplay.getDiagnostics()`.
 - O status da requisição `session-replay/v1/config`.
-- O que dizem a página **Integridade** da aplicação e o painel **Test your installation** de **Política de reprodução**. Eles respondem pelo lado do servidor, que é a metade que um navegador não consegue ver.
-- Para imagens, ícones ou estilos faltando: o endereço de um arquivo que não carregou (**Missing assets** os lista) e a linha que o console do navegador imprimiu para ele.
+- O que dizem a página **Integridade** da aplicação e o painel **Teste sua instalação** de **Política de reprodução**. Eles respondem pelo lado do servidor, que é a metade que um navegador não consegue ver.
+- Para imagens, ícones ou estilos faltando: o endereço de um arquivo que não carregou (**Recursos ausentes** os lista) e a linha que o console do navegador imprimiu para ele.
 
 Depois escreva para support@oneuptime.com ou abra uma issue no [GitHub](https://github.com/OneUptime/oneuptime).
 

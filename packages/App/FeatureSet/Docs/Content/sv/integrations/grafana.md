@@ -3,7 +3,7 @@
 Skicka larm från [Grafana](https://grafana.com) till OneUptime, så att varje larm som utlöses blir en incident som larmar ditt jourteam och löses när larmet har återhämtat sig. Grafana skickar sina larm genom en webhook-kontaktpunkt, så det finns inget att installera på någon av sidorna.
 
 :::cards
-- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En Incoming Request-monitor eller ett eget arbetsflöde.
+- [Välj hur OneUptime tar emot larm](#välj-hur-oneuptime-tar-emot-larm): En monitor för inkommande förfrågningar eller ett eget arbetsflöde.
 - [Ta emot larm med en monitor](#ta-emot-larm-med-en-monitor): En incident per larm, löst vid återhämtning.
 - [Konfigurera Grafana](#konfigurera-grafana): En webhook-kontaktpunkt och den policy som använder den.
 - [Felsökning](#felsökning): När larm inte kommer fram eller incidenter förblir öppna.
@@ -33,19 +33,19 @@ Konfigurera OneUptime först: det ger dig den URL som Grafana skickar till.
 
 | Väg | Använd den när |
 | --- | --- |
-| En Incoming Request-monitor (rekommenderas) | Du vill att varje larm ska bli en incident som larmar jouren och löses när larmet har återhämtat sig. Det finns inget att bygga. |
+| En monitor för inkommande förfrågningar (rekommenderas) | Du vill att varje larm ska bli en incident som larmar jouren och löses när larmet har återhämtat sig. Det finns inget att bygga. |
 | Ett arbetsflöde med en Webhook-utlösare | Du behöver egen logik: filtrera larm, forma om dem eller anropa andra system först. Ett arbetsflöde öppnar en incident per avisering, inte per larm, och löser den inte vid återhämtning. |
 
 Båda får samma JSON från samma kontaktpunkt, så du kan börja med det ena och byta senare genom att ändra en URL i Grafana.
 
 ## Ta emot larm med en monitor
 
-En [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje avisering gör.
+En [monitor för inkommande förfrågningar](/docs/monitor/incoming-request-monitor) ger dig en URL, och dess kriterier avgör vad varje avisering gör.
 
 :::steps
 ### Skapa monitorn
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Request** under **Monitortyp**, ge den namnet `Grafana` och klicka på **Nästa**.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Inkommande begäran** under **Monitortyp**, ge den namnet `Grafana` och klicka på **Nästa**.
 
 ### Deklarera en incident för varje utlöst larm
 
@@ -59,13 +59,13 @@ Gå till **Monitorer** och klicka på **Skapa monitor**. Välj **Incoming Reques
 
 ### Öppna en incident per larm
 
-Öppna **Inställningar** i samma kriterium och slå på **Group incidents and alerts by a payload field**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
+Öppna **Inställningar** i samma kriterium och slå på **Gruppera incidenter och larm efter ett fält i nyttolasten**. Fyll i den som nedan, så att varje larm får sin egen incident och dess återhämtning löser den:
 
 | Fält | Värde |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Öppna en separat incident för varje…** | `requestBody.alerts[*].fingerprint` |
+| **Fält som signalerar återhämtning** | `requestBody.alerts[*].status` |
+| **Värde som betyder återhämtad** | `resolved` |
 
 ### Få monitorn online igen
 
@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 En egenvärdad installation har sin egen värd i stället för `oneuptime.com`.
 :::
 
-Varje larm i en avisering öppnar sin egen incident, upp till **Max incidents per request** (`100` om du inte ändrar det), och varje larms egen `status` avgör när dess incident löses. Grafanas `fingerprint` identifierar ett larm utifrån dess etiketter, så det är värdet att gruppera efter. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
+Varje larm i en avisering öppnar sin egen incident, upp till **Max antal incidenter per förfrågan** (`100` om du inte ändrar det), och varje larms egen `status` avgör när dess incident löses. Grafanas `fingerprint` identifierar ett larm utifrån dess etiketter, så det är värdet att gruppera efter. Se [Ta emot larm från ett annat system](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system) för vad varje inställning gör.
 
 > [!WARNING]
 > Gruppera inte efter en etikett som alla larm i en avisering delar. Grafanas standardpolicy för aviseringar grupperar larm efter `grafana_folder` och `alertname`, så alla larm i en avisering har samma `alertname`: att gruppera efter `requestBody.alerts[*].labels.alertname` slår ihop hela aviseringen till en incident.
@@ -103,7 +103,7 @@ Ge kontaktpunkten namnet `OneUptime`, välj **Webhook** under **Integration** oc
 Gå till **Alerting → Notification policies**. Ställ in standardpolicyns kontaktpunkt på `OneUptime`, eller lägg till en underordnad policy som matchar de larm som OneUptime ska få, med `OneUptime` som kontaktpunkt.
 :::
 
-Grafana skickar `Content-Type: application/json`, som monitorn behöver för att läsa fälten i en avisering. Kontaktpunktens inställning **Max Alerts** begränsar larmen i en avisering: håll den på `0`, ingen gräns, eller högst på monitorns **Max incidents per request**.
+Grafana skickar `Content-Type: application/json`, som monitorn behöver för att läsa fälten i en avisering. Kontaktpunktens inställning **Max Alerts** begränsar larmen i en avisering: håll den på `0`, ingen gräns, eller högst på monitorns **Max antal incidenter per förfrågan**.
 
 ## Testa det
 
@@ -125,11 +125,11 @@ Klicka på det streckade blocket **Välj vad som startar det här arbetsflödet*
 
 ### Kontrollera att aviseringen är utlöst
 
-Klicka på **Lägg till komponent**, lägg till ett block **If / Else** och anslut utlösarens punkt **Out** till det. Ställ in **Value to check** på `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** på **is equal to** och **Compare with** på `firing`.
+Klicka på **Lägg till komponent**, lägg till ett block **Om / Annars** och anslut utlösarens punkt **Ut** till det. Ställ in **Värde att kontrollera** på `{{local.components.webhook-1.returnValues.request-body.status}}`, **Jämförelse** på **är lika med** och **Jämför med** på `firing`.
 
 ### Deklarera incidenten
 
-Lägg till ett block **Create One Incident** och anslut sidan **Yes** av blocket **If / Else** till det. Välj under **Incident Template** en mall som ställer in allvarlighetsgraden och de jourpolicyer som ska larmas (se [Incidentmallar](/docs/incidents/settings#incidentmallar)). Ange under **JSON Object** vad som kommer från Grafana:
+Lägg till ett block **Skapa Incident (en post)** och anslut sidan **Ja** av blocket **Om / Annars** till det. Välj under **Incidentmall** en mall som ställer in allvarlighetsgraden och de jourpolicyer som ska larmas (se [Incidentmallar](/docs/incidents/settings#incidentmallar)). Ange under **JSON-objekt** vad som kommer från Grafana:
 
 ```json
 {
@@ -138,14 +138,14 @@ Lägg till ett block **Create One Incident** och anslut sidan **Yes** av blocket
 }
 ```
 
-Utan en mall måste **JSON Object** också innehålla `incidentSeverityId`, ID:t för en av projektets incidentallvarlighetsgrader.
+Utan en mall måste **JSON-objekt** också innehålla `incidentSeverityId`, ID:t för en av projektets incidentallvarlighetsgrader.
 
 ### Slå på arbetsflödet
 
 Slå på **Aktiverad** överst i **Byggare**. Ett arbetsflöde som är avstängt svarar Grafana med `400`.
 :::
 
-En körning hanterar en avisering, så den deklarerar en incident oavsett hur många larm aviseringen innehåller. En avisering som är `resolved` tar sidan **No** av blocket **If / Else**, där ingenting är anslutet, så körningen slutar där. Använd monitorn för en incident per larm som löses vid återhämtning.
+En körning hanterar en avisering, så den deklarerar en incident oavsett hur många larm aviseringen innehåller. En avisering som är `resolved` tar sidan **Nej** av blocket **Om / Annars**, där ingenting är anslutet, så körningen slutar där. Använd monitorn för en incident per larm som löses vid återhämtning.
 
 ## Felsökning
 
@@ -157,7 +157,7 @@ En körning hanterar en avisering, så den deklarerar en incident oavsett hur m�
 
 :::details Incidenter skapas men löses aldrig
 - Kriteriets incident behöver **Lös incident automatiskt**, under **Fler fält**.
-- **Field that signals recovery** måste vara `requestBody.alerts[*].status`, och **Value that means recovered** exakt `resolved`. Jämförelsen är skiftlägeskänslig.
+- **Fält som signalerar återhämtning** måste vara `requestBody.alerts[*].status`, och **Värde som betyder återhämtad** exakt `resolved`. Jämförelsen är skiftlägeskänslig.
 - Grupperingssökvägarna måste börja med `requestBody.`, och bara den första `[*]` i en sökväg läser en lista. En sökväg som bryter mot någon av reglerna matchar ingenting, utan något fel.
 :::
 
@@ -166,7 +166,7 @@ Du har grupperat efter en etikett som är densamma för varje larm i en aviserin
 :::
 
 :::details Incidenten visar en referens i stället för ett värde
-En referens till ett fält som aviseringen inte har lämnas som den är skriven, med klammerparenteser och allt. Jämför fältets namn med det som Grafana skickade: för ett arbetsflöde öppnar du körningen i **Loggar → Körningar** och jämför med det som utlösaren tog emot.
+En referens till ett fält som aviseringen inte har lämnas som den är skriven, med klammerparenteser och allt. Jämför fältets namn med det som Grafana skickade: för ett arbetsflöde öppnar du körningen i **Körningar** och jämför med det som utlösaren tog emot.
 :::
 
 Guiden för [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager#felsökning) täcker fler fall, och de gäller även Grafanas aviseringar.

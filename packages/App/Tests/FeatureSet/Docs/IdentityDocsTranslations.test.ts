@@ -33,7 +33,10 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
+import {
+  isPermissionTitleKeptInEnglish,
+  namesRoleAsDrawn,
+} from "./DocsRoleNames";
 
 /*
  * Docs overhaul task 13: the Permission Reference, SSO, Global SSO, SCIM and
@@ -49,14 +52,16 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *     permissions): a bold label is drawnActionLabel (DocsDashboardLabels),
  *     Persian included.
  *   - The Admin Dashboard, where a master admin sets up global providers and
- *     the instance-wide Require SSO for Login: it looks a label up whole in
+ *     the instance-wide Require SSO to Sign In: it looks a label up whole in
  *     its own locale (AdminDashboard/src/Locales, nested keys off) and shows
- *     the English where that locale has no wording, which is most of the
- *     global provider screens (ADMIN_LABELS). Its side menu and top bar use
- *     keys of their own (ADMIN_KEYS).
+ *     the English where that locale has no wording: a provider page's own
+ *     cards, while the provider forms' fields, which Common's SSO forms
+ *     draw, are in it since #7567 (ADMIN_LABELS). Its side menu and top bar
+ *     use keys of their own (ADMIN_KEYS).
  *   - The sign-in pages (Accounts): "Sign in with SSO" is the Accounts
- *     locale's sso.title, and "Admin Settings" in the user menu is the
- *     Dashboard's userProfile.adminSettings.
+ *     locale's sso.title, and "Admin Dashboard" in the user menu is the
+ *     Dashboard's userProfile.adminDashboard (#7474: it said Admin
+ *     Settings).
  *   - The docs themselves: the permission tables' column names and values
  *     come from the docs locale's ui.permissions* strings (DOCS_CHROME), so
  *     the page names them as the generated tables do.
@@ -66,8 +71,10 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  * cannot know (IDENTITY_PROVIDER_LABELS); plans, roles and permission names,
  * which the API, Terraform and the role pickers name in English; text the
  * product writes in English whatever the language - the sign-in pages'
- * messages, the SCIM dialog's field names, the docs' empty IP list
- * (KEPT_IN_ENGLISH, SERVER_MESSAGES). Bold words that are Dashboard labels
+ * messages, the docs' empty IP list (KEPT_IN_ENGLISH, SERVER_MESSAGES). The
+ * SCIM dialog's field names were English too, until #8461 had the dialog
+ * look them up: the pages name them as the dialog draws them
+ * (DIALOG_LABELS, LOOKED_UP_TEXT). Bold words that are Dashboard labels
  * only by coincidence are PROSE; the pages' own bold leads are PROSE_LEADS.
  * A new bold word on these English pages fails "know every bold word" until
  * it is put in one of the lists.
@@ -189,13 +196,100 @@ const OKTA_SSO_LABELS: Array<string> = [
 ];
 
 /*
+ * Where Okta, Microsoft Entra ID, Keycloak and Auth0 keep their sign-out
+ * settings, for SAML Single Logout and for an OpenID Connect provider's
+ * post-logout redirect URI (#9603, #9626).
+ */
+const SIGN_OUT_LABELS: Array<string> = [
+  // Okta: a SAML app's Single Logout, and an OIDC app's sign-out redirect URIs.
+  "Identity Provider Single Logout URL",
+  "View SAML setup instructions",
+  "Show Advanced Settings",
+  "Allow application to initiate Single Logout",
+  "Single Logout URL",
+  "SP Issuer",
+  "Signature Certificate",
+  "General Settings",
+  "Sign-out redirect URIs",
+  // Microsoft Entra ID: an enterprise app's, and an app registration's.
+  "Logout URL",
+  "Logout Url (Optional)",
+  "Authentication",
+  "Redirect URIs",
+  "Web",
+  "Front-channel logout URL",
+  // Keycloak: a SAML client's, and an OIDC client's.
+  "Advanced",
+  "Logout Service Redirect Binding URL",
+  "Front channel logout",
+  "Valid post logout redirect URIs",
+  // Auth0: an application's, and a tenant's.
+  "Settings",
+  "Allowed Logout URLs",
+  "RP-Initiated Logout End Session Endpoint Discovery",
+];
+
+/*
+ * Where Okta, Microsoft Entra ID and Google keep what Sign In Again needs of
+ * them (#10332): Okta's Honor Force Authentication and its values, Entra
+ * ID's optional auth_time claim, Google's Session age claims. Okta's General
+ * tab, SAML Settings and Show Advanced Settings, and Google's Settings, are
+ * in the lists above.
+ */
+const SIGN_IN_AGAIN_LABELS: Array<string> = [
+  "Honor Force Authentication",
+  "Yes",
+  "No",
+  "Token configuration",
+  "Add optional claim",
+  "ID",
+  "Session age claims",
+  "Google Auth Platform",
+  "Advanced Settings",
+];
+
+/*
+ * Where authentik and Keycloak say an address is verified, which an OpenID
+ * Connect sign-in needs of them since GHSA-8gwc-w386-fh6w: authentik's own
+ * email scope mapping and the provider's Scopes it goes in (its Next and
+ * Finish are Okta's words too, above), and Keycloak's Verify email, a
+ * person's Email verified and an LDAP provider's Trust Email. Keycloak's
+ * Realm settings and Save are in the lists above.
+ */
+const EMAIL_VERIFIED_LABELS: Array<string> = [
+  // authentik.
+  "Customization",
+  "Property Mappings",
+  "New Property Mapping",
+  "Scope Mapping",
+  "Scope name",
+  "Expression",
+  "Scopes",
+  // Keycloak.
+  "Login",
+  "Email settings",
+  "Verify email",
+  "Email verified",
+  "Trust Email",
+  "Advanced settings",
+  "User federation",
+];
+
+/*
  * Labels of another product's console, by page. A translation keeps each
  * one bold and in English: OneUptime cannot know which language that
  * console is set to, and its English names are the ones its own docs and
  * search use.
  */
 const IDENTITY_PROVIDER_LABELS: Record<string, Array<string>> = {
-  [SSO]: [...KEYCLOAK_LABELS, ...ENTRA_SSO_LABELS, ...OKTA_SSO_LABELS],
+  [SSO]: [
+    ...KEYCLOAK_LABELS,
+    ...ENTRA_SSO_LABELS,
+    ...OKTA_SSO_LABELS,
+    ...SIGN_OUT_LABELS,
+    ...SIGN_IN_AGAIN_LABELS,
+    ...EMAIL_VERIFIED_LABELS,
+  ],
   [SCIM]: [
     // Microsoft Entra ID.
     "Identity",
@@ -265,22 +359,12 @@ const IDENTITY_PROVIDER_LABELS: Record<string, Array<string>> = {
 
 /*
  * The OAuth 2.0 client credentials in a SCIM connection's dialog
- * (ScimOAuthClientCredentials): its field names are JSX text, never looked
- * up, and its buttons are words no Dashboard locale has, so every language
- * draws them in English.
+ * (ScimOAuthClientCredentials). Its field names and its buttons were drawn
+ * in English in every language, and the pages kept them so; since #8461
+ * the dialog looks each one up, and every Dashboard locale words it.
  */
 const SCIM_CLIENT_CREDENTIALS_FILE: string =
   "ee/Dashboard/Identity/Components/ScimOAuthClientCredentials.tsx";
-
-const SCIM_CLIENT_CREDENTIALS_TEXT: Array<string> = [
-  "OAuth 2.0 Client Credentials",
-  "Token Endpoint",
-  "Client ID",
-  "Client Secret",
-  "Make Client Secret",
-  "Make New Client Secret",
-  "Delete Previous Secret",
-];
 
 const SCIM_CLIENT_CREDENTIALS_BUTTONS: Array<string> = [
   "Make Client Secret",
@@ -292,9 +376,8 @@ const SCIM_CLIENT_CREDENTIALS_BUTTONS: Array<string> = [
  * Bold names the translations keep in English, by page: plans; roles and
  * permissions, as the API, Terraform and the role pickers name them;
  * products; "Admin", the Admin Dashboard in a path; and what the product
- * writes in English in every language - the SCIM dialogs' field names (JSX
- * text, never looked up: SOURCE_TEXT) and the docs' own empty IP list
- * (Utils/Placeholders).
+ * writes in English in every language - the docs' own empty IP list
+ * (Utils/Placeholders, SOURCE_TEXT).
  */
 const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
   [SSO]: [
@@ -305,15 +388,7 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Admin",
   ],
   [GLOBAL_SSO]: ["Admin"],
-  [SCIM]: [
-    "Scale",
-    "OneUptime Cloud",
-    "Microsoft Entra ID",
-    "Okta",
-    "SCIM Base URL",
-    "Bearer Token",
-    ...SCIM_CLIENT_CREDENTIALS_TEXT,
-  ],
+  [SCIM]: ["Scale", "OneUptime Cloud", "Microsoft Entra ID", "Okta"],
   [IP_ADDRESSES]: ["No IP addresses configured."],
 };
 
@@ -323,14 +398,7 @@ const PLANS: Array<string> = ["Growth", "Scale"];
 const PRODUCT_TEXT_IN_ENGLISH: Record<string, Array<string>> = {
   [SSO]: ["Admin"],
   [GLOBAL_SSO]: ["Admin"],
-  [SCIM]: [
-    "OneUptime Cloud",
-    "Microsoft Entra ID",
-    "Okta",
-    "SCIM Base URL",
-    "Bearer Token",
-    ...SCIM_CLIENT_CREDENTIALS_TEXT,
-  ],
+  [SCIM]: ["OneUptime Cloud", "Microsoft Entra ID", "Okta"],
   [IP_ADDRESSES]: ["No IP addresses configured."],
 };
 
@@ -347,51 +415,63 @@ interface SourceText {
 
 const SOURCE_TEXT: ReadonlyArray<SourceText> = [
   {
-    text: "SCIM Base URL",
-    file: "ee/Dashboard/Identity/Pages/Settings/SCIM.tsx",
-    literal: /\n\s*SCIM Base URL:\n/,
-  },
-  {
-    text: "Bearer Token",
-    file: "ee/Dashboard/Identity/Pages/Settings/SCIM.tsx",
-    literal: /\n\s*Bearer Token:\n/,
-  },
-  {
-    text: "SCIM Base URL",
-    file: "ee/Dashboard/Identity/Pages/StatusPages/SCIM.tsx",
-    literal: /<strong>SCIM Base URL:<\/strong>/,
-  },
-  {
-    text: "Bearer Token",
-    file: "ee/Dashboard/Identity/Pages/StatusPages/SCIM.tsx",
-    literal: /<strong>Bearer Token:<\/strong>/,
-  },
-  {
     text: "No IP addresses configured.",
     file: "packages/App/FeatureSet/Docs/Utils/Placeholders.ts",
     literal: /return "- No IP addresses configured\.";/,
   },
+];
+
+/*
+ * Where the product looks a page's dialog words up, as the pages name them
+ * in each language (DIALOG_LABELS, and the client secret buttons as any
+ * Dashboard label): the SCIM dialogs' field names and buttons, worded in
+ * every Dashboard locale since #8461. A dialog that stops looking one up
+ * draws it in English again, and fails here before the pages are wrong.
+ */
+const LOOKED_UP_TEXT: ReadonlyArray<SourceText> = [
+  {
+    text: "SCIM Base URL",
+    file: "ee/Dashboard/Identity/Pages/Settings/SCIM.tsx",
+    literal: /translator\.translateText\("SCIM Base URL:"\)/,
+  },
+  {
+    text: "Bearer Token",
+    file: "ee/Dashboard/Identity/Pages/Settings/SCIM.tsx",
+    literal: /translator\.translateText\("Bearer Token:"\)/,
+  },
+  {
+    text: "SCIM Base URL",
+    file: "ee/Dashboard/Identity/Pages/StatusPages/SCIM.tsx",
+    literal:
+      /<strong>\{translator\.translateText\("SCIM Base URL:"\)\}<\/strong>/,
+  },
+  {
+    text: "Bearer Token",
+    file: "ee/Dashboard/Identity/Pages/StatusPages/SCIM.tsx",
+    literal:
+      /<strong>\{translator\.translateText\("Bearer Token:"\)\}<\/strong>/,
+  },
   {
     text: "OAuth 2.0 Client Credentials",
     file: SCIM_CLIENT_CREDENTIALS_FILE,
-    literal: /\n\s*OAuth 2\.0 Client Credentials:\n/,
+    literal: /translator\.translateText\("OAuth 2\.0 Client Credentials:"\)/,
   },
   {
     text: "Token Endpoint",
     file: SCIM_CLIENT_CREDENTIALS_FILE,
-    literal: />Token Endpoint:<\/p>/,
+    literal: /translator\.translateText\("Token Endpoint:"\)/,
   },
   {
     text: "Client ID",
     file: SCIM_CLIENT_CREDENTIALS_FILE,
-    literal: />Client ID:<\/p>/,
+    literal: /translator\.translateText\("Client ID:"\)/,
   },
   {
     text: "Client Secret",
     file: SCIM_CLIENT_CREDENTIALS_FILE,
-    literal: />Client Secret:<\/p>/,
+    literal: /translator\.translateText\("Client Secret:"\)/,
   },
-  // Its buttons are looked up, and drawn in English while no locale words them.
+  // Its buttons, which Button looks up.
   {
     text: "Make Client Secret",
     file: SCIM_CLIENT_CREDENTIALS_FILE,
@@ -412,16 +492,36 @@ const SOURCE_TEXT: ReadonlyArray<SourceText> = [
 /*
  * The Admin Dashboard's labels, by page: it shows a label as its locale
  * words the whole text, or in English. Settings and Single Sign-On come
- * from its top bar's and side menu's own keys (ADMIN_KEYS).
+ * from its top bar's and side menu's own keys, and a user's Authentication
+ * page and its cards from that page's (ADMIN_KEYS).
  */
 const ADMIN_LABELS: Record<string, Array<string>> = {
-  [SSO]: ["Settings", "Single Sign-On", "Require SSO for Login"],
+  [SSO]: [
+    "Settings",
+    "Single Sign-On",
+    "Require SSO to Sign In",
+    // Where a server admin clears what SSO-managed people saved (#9762).
+    "Authentication",
+    "Clear Sign-In Settings",
+  ],
   [GLOBAL_SSO]: [
     "Settings",
     "Single Sign-On",
     // The Require SSO card at the bottom of Single Sign-On, and its address.
     "Require SSO",
     "Master admin sign-in",
+    // Its button for people still signed in without SSO (#6116).
+    "Sign them out",
+    /*
+     * Its button for what they still have saved, and a user's Authentication
+     * page under Users, with the same button and the two password cards
+     * (#9762).
+     */
+    "Clear Sign-In Settings",
+    "Authentication",
+    "Users",
+    "Set Password",
+    "Send Password Reset Link",
     // The providers' tables: their Add buttons, and a row's Test Sign-in.
     "Add SAML Provider",
     "Add OIDC Provider",
@@ -455,32 +555,50 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Where this sign-in counts as SSO",
     "Every project",
     "Attached projects only",
-    "Require SSO for Login",
+    "Require SSO to Sign In",
+    // An OIDC provider's switch that signs people out of it too (#9535).
+    "Sign Out of the Identity Provider Too",
+    /*
+     * A SAML provider's too (#9603): its Sign Out URL, and on its page the
+     * Single Logout URL and the signing certificate to download.
+     */
+    "Sign Out URL",
+    "Single Logout URL",
+    "Download Signing Certificate",
   ],
 };
 
 const ADMIN_KEYS: Record<string, string> = {
   Settings: "navbar.settings",
   "Single Sign-On": "sideMenu.settingsSso",
+  Authentication: "sideMenu.authentication",
+  "Set Password": "pages.userAuthentication.setPasswordCardTitle",
+  "Send Password Reset Link": "pages.userAuthentication.resetLinkCardTitle",
 };
 
 /*
- * Admin Dashboard labels a page also names as the Dashboard draws them: the
- * SSO page's project switch is the Dashboard's Require SSO for Login, its
- * server-wide one the Admin Dashboard's.
+ * Labels a page names as another product draws them and also as the
+ * Dashboard draws them, so a translation names both: the SSO page's project
+ * switch is the Dashboard's Require SSO to Sign In, its server-wide one the
+ * Admin Dashboard's; an OIDC provider's own Scopes are the Dashboard's, and
+ * the Scopes an authentik provider's email mapping goes in are authentik's.
  */
 const ALSO_DASHBOARD_LABELS: Record<string, Array<string>> = {
-  [SSO]: ["Require SSO for Login"],
+  [SSO]: ["Require SSO to Sign In", "Scopes"],
 };
 
 // The user menu's way into the Admin Dashboard, a key of the Dashboard's.
 const USER_MENU_LABELS: Record<string, Record<string, string>> = {
-  [GLOBAL_SSO]: { "Admin Settings": "userProfile.adminSettings" },
+  [GLOBAL_SSO]: { "Admin Dashboard": "userProfile.adminDashboard" },
 };
 
 // The sign-in pages' labels, keys of the Accounts locale.
 const ACCOUNTS_LABELS: Record<string, Record<string, string>> = {
-  [SSO]: { "Sign in with SSO": "sso.title" },
+  [SSO]: {
+    "Sign in with SSO": "sso.title",
+    // The link that emails no reset link to SSO-managed people (#9763).
+    "Forgot password?": "login.forgotPassword",
+  },
 };
 
 /*
@@ -493,6 +611,17 @@ const DIALOG_LABELS: Record<string, Record<string, string>> = {
     "Identifier (Entity ID)": "Identifier (Entity ID):",
     "Reply URL (Assertion Consumer Service URL)":
       "Reply URL (Assertion Consumer Service URL):",
+    // Where a SAML provider answers a sign-out (#9603).
+    "Single Logout URL": "Single Logout URL:",
+  },
+  // The SCIM URLs dialog's field names, and its OAuth 2.0 client credentials'.
+  [SCIM]: {
+    "SCIM Base URL": "SCIM Base URL:",
+    "Bearer Token": "Bearer Token:",
+    "OAuth 2.0 Client Credentials": "OAuth 2.0 Client Credentials:",
+    "Token Endpoint": "Token Endpoint:",
+    "Client ID": "Client ID:",
+    "Client Secret": "Client Secret:",
   },
 };
 
@@ -524,7 +653,10 @@ const DOCS_CHROME_CODE: Record<string, Record<string, string>> = {
   },
 };
 
-// The four roles the Permission Reference names, as the tables name them.
+/*
+ * The four roles the Permission Reference names. The tables name each as
+ * the reader's Dashboard draws it, and so does a translated page.
+ */
 const WHOLE_PROJECT_ROLES: Array<string> = [
   "Project Owner",
   "Project Admin",
@@ -545,6 +677,12 @@ const PROSE: Record<string, Array<string>> = {
     // The two kinds of connection, as the FAQ calls them.
     "Project SCIM",
     "Status Page SCIM",
+    /*
+     * Where OneUptime runs, as two of the FAQ's answers open. The
+     * Dashboard's Self-hosted is something else: a model's, on Data
+     * Security's OneUptime AI page (#10365).
+     */
+    "Self-hosted",
   ],
 };
 
@@ -573,6 +711,11 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Copy Okta's SAML values",
     "Give Okta OneUptime's URLs",
     "Assign people",
+    // Managing your people's sign-in with SSO: who it reaches (#9763).
+    "Someone in a project that does not manage sign-in",
+    "Projects with different providers",
+    "Master admins",
+    "What people set up before",
   ],
   [GLOBAL_SSO]: [
     "instance administrator",
@@ -599,7 +742,6 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Refused:",
     "A removal that also changes a profile",
     "A request that changes nothing is answered as usual",
-    "Self-hosted",
     "invited",
   ],
 };
@@ -621,6 +763,8 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
     ':::details "SAML response has expired"',
     ':::details "SAML response was already used"',
     ':::details "This account is linked to someone else."',
+    // An OpenID Connect sign-in whose provider has not verified the address.
+    ':::details "Your identity provider did not confirm your email address."',
     '"SAML Destination does not match"',
     '"SAML response is not valid yet"',
   ],
@@ -631,6 +775,7 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
     ':::details "Issuer URL does not match"',
     ':::details "SAML Audience does not match"',
     ':::details "SAML response was already used"',
+    ':::details "Your identity provider did not confirm your email address."',
     '"SAML Recipient does not match"',
     '"SAML Destination does not match"',
     '"SAML response has expired"',
@@ -645,7 +790,15 @@ const SERVER_MESSAGES: Record<string, Array<string>> = {
  * with Persian digits as Latin ones and thousands separators dropped.
  */
 const NUMBERS: Record<string, Array<string>> = {
-  [SSO]: ["24", "17", "700016", "404", "10", "3"],
+  /*
+   * 25: the Keycloak release that gives every client the basic scope
+   * (#10332). 26 and 27: Keycloak 26.8.2 and earlier skip ForceAuthn on a
+   * restarted sign-in, which 26.8.3 and 27.0.0 fix (#10530). 2025: the
+   * authentik release, 2025.10, that sends every address as unverified
+   * (GHSA-8gwc-w386-fh6w).
+   */
+  [SSO]: ["24", "17", "700016", "404", "10", "3", "25", "26", "27", "2025"],
+  [GLOBAL_SSO]: ["2025"],
   [SCIM]: ["14", "30", "40", "200", "1000", "401", "402"],
 };
 
@@ -780,17 +933,17 @@ function keysOf(
  * sign-in pages' and the prose.
  */
 function notDashboardLabels(page: string): Array<string> {
-  const admin: Array<string> = listed(ADMIN_LABELS, page).filter(
-    (label: string): boolean => {
-      return !listed(ALSO_DASHBOARD_LABELS, page).includes(label);
-    },
-  );
+  const notAlsoDashboard: (label: string) => boolean = (
+    label: string,
+  ): boolean => {
+    return !listed(ALSO_DASHBOARD_LABELS, page).includes(label);
+  };
 
   return [
-    ...listed(IDENTITY_PROVIDER_LABELS, page),
+    ...listed(IDENTITY_PROVIDER_LABELS, page).filter(notAlsoDashboard),
     ...listed(KEPT_IN_ENGLISH, page),
     ...listed(PROSE, page),
-    ...admin,
+    ...listed(ADMIN_LABELS, page).filter(notAlsoDashboard),
     ...keysOf(DOCS_CHROME, page),
     ...keysOf(USER_MENU_LABELS, page),
     ...keysOf(ACCOUNTS_LABELS, page),
@@ -1037,6 +1190,21 @@ describe("the lists this test keeps", () => {
     }
   });
 
+  it("say a label is the Dashboard's too only where it is, beside another product's on the same page", () => {
+    for (const page of Object.keys(ALSO_DASHBOARD_LABELS)) {
+      for (const label of ALSO_DASHBOARD_LABELS[page] as Array<string>) {
+        expect({ page, label, isLabel: true, another: true }).toEqual({
+          page,
+          label,
+          isLabel: isActionLabel(label),
+          another:
+            listed(ADMIN_LABELS, page).includes(label) ||
+            listed(IDENTITY_PROVIDER_LABELS, page).includes(label),
+        });
+      }
+    }
+  });
+
   it("name keys the locales have", () => {
     for (const page of Object.keys(USER_MENU_LABELS)) {
       for (const [english, key] of Object.entries(
@@ -1078,7 +1246,7 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("keep the Admin Dashboard's labels it has no wording for out of its locale, and the ones it has in it", () => {
+  it("keep every Admin Dashboard label the identity pages name in its locale, so a translation names it in its language", () => {
     const adminEnglish: Record<string, unknown> = appLocale(
       "AdminDashboard",
       "en",
@@ -1089,9 +1257,12 @@ describe("the lists this test keeps", () => {
       "Name",
       "Enabled",
       "More fields",
-      "Require SSO for Login",
+      "Require SSO to Sign In",
       "Require SSO",
       "Master admin sign-in",
+      "Sign them out",
+      "Clear Sign-In Settings",
+      "Users",
       "Add SAML Provider",
       "Add OIDC Provider",
       "Test Sign-in",
@@ -1101,37 +1272,80 @@ describe("the lists this test keeps", () => {
       "Where this sign-in counts as SSO",
       "Every project",
       "Attached projects only",
+      // The provider forms' fields, which Common's SSO forms draw (#7567).
+      "Sign On URL",
+      "Issuer",
+      "Public Certificate",
+      "Signature Method",
+      "Digest Method",
+      "Issuer URL",
+      "Client ID",
+      "Client Secret",
+      "Discovery URL",
+      "Scopes",
+      /*
+       * The provider pages' own labels, drawn in English in every language
+       * until the Admin Dashboard's own pages read in every language
+       * (9d4230468d5).
+       */
+      "Identity Provider URLs",
+      "Test this SSO provider",
+      "Attached Projects",
+      "Edit Configuration",
+      // A SAML provider's sign-out (#9603).
+      "Sign Out URL",
+      "Download Signing Certificate",
     ]) {
       expect({ label, inLocale: adminEnglish[label] }).toEqual({
         label,
         inLocale: label,
       });
     }
+  });
 
-    // Drawn in English there, in every language.
-    for (const label of [
-      "Identity Provider URLs",
-      "Test this SSO provider",
-      "Sign On URL",
-      "Attached Projects",
-      "Edit Configuration",
-    ]) {
-      expect({ label, inLocale: adminEnglish[label] }).toEqual({
+  /*
+   * Drawn in English in every language until #8461, and kept so on every
+   * page: each one is a Dashboard label now, which the pages name as the
+   * reader's Dashboard draws it.
+   */
+  it("find the SCIM dialog's words in every Dashboard locale, worded in each docs language", () => {
+    for (const language of LANGUAGES) {
+      for (const label of [
+        ...SCIM_CLIENT_CREDENTIALS_BUTTONS,
+        ...Object.values(DIALOG_LABELS[SCIM] as Record<string, string>),
+      ]) {
+        const value: unknown = dashboardLocale(language)[label];
+
+        expect({ language, label, worded: true }).toEqual({
+          language,
+          label,
+          worded: typeof value === "string" && value.trim().length > 0,
+        });
+      }
+    }
+
+    for (const label of SCIM_CLIENT_CREDENTIALS_BUTTONS) {
+      expect({ label, isLabel: isActionLabel(label) }).toEqual({
         label,
-        inLocale: undefined,
+        isLabel: true,
       });
+      expect(notDashboardLabels(SCIM)).not.toContain(label);
     }
   });
 
-  it("keep the SCIM dialog's client secret buttons out of every Dashboard locale, so they are drawn in English", () => {
-    for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
-      for (const label of SCIM_CLIENT_CREDENTIALS_BUTTONS) {
-        expect({ language, label, drawn: label }).toEqual({
-          language,
-          label,
-          drawn: flatDashboardLabel(language, label),
-        });
+  it("find the dialogs looking those words up where the lists say", () => {
+    for (const entry of LOOKED_UP_TEXT) {
+      const file: string = path.join(REPO_DIR, entry.file);
+
+      // Common and App CI run without ee/: what is drawn there is checked where it is.
+      if (!fs.existsSync(file)) {
+        continue;
       }
+
+      expect({ ...entry, found: true }).toEqual({
+        ...entry,
+        found: entry.literal.test(readRepoFile(entry.file)),
+      });
     }
   });
 
@@ -1441,10 +1655,11 @@ describe.each(LANGUAGES)("%s", (language: string) => {
   it("names the roles that reach the whole project as the permission tables do", () => {
     const translated: string = readPage(language, REFERENCE);
 
+    // The tables draw each role in the reader's language (#8315).
     for (const role of WHOLE_PROJECT_ROLES) {
       expect({ role, named: true }).toEqual({
         role,
-        named: translated.includes(role),
+        named: namesRoleAsDrawn(language, translated, role),
       });
     }
   });
@@ -1472,15 +1687,21 @@ describe.each(LANGUAGES)("%s", (language: string) => {
  */
 describe("the helpers, on these pages' shapes", () => {
   it("read the Admin Dashboard's labels from its own locale, or in English", () => {
-    expect(adminLabel("de", "Require SSO for Login")).toBe(
+    expect(adminLabel("de", "Require SSO to Sign In")).toBe(
       "SSO für die Anmeldung erfordern",
     );
     // The Dashboard words the project's switch differently.
-    expect(drawnActionLabel("de", "Require SSO for Login")).toBe(
+    expect(drawnActionLabel("de", "Require SSO to Sign In")).toBe(
       "SSO für die Anmeldung erzwingen",
     );
     expect(adminLabel("de", "Settings")).toBe("Einstellungen");
-    expect(adminLabel("ja", "Attached Projects")).toBe("Attached Projects");
+    expect(adminLabel("ja", "Attached Projects")).toBe(
+      "関連付けたプロジェクト",
+    );
+    // A label the Admin Dashboard's locale lacks is read in English.
+    expect(adminLabel("ja", "A label no locale words")).toBe(
+      "A label no locale words",
+    );
   });
 
   it("read a dialog's field name without its colon, in any script", () => {

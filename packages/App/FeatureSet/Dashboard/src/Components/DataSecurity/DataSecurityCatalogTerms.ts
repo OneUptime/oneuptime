@@ -1,4 +1,86 @@
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import DataStoreEnvironment from "Common/Types/DataSecurity/DataStoreEnvironment";
+import { DataStoreFamily } from "Common/Types/DataSecurity/DataStoreKind";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+
+/*
+ * WHAT KIND OF STORE A FAMILY IS, AS A NOUN (#7108).
+ *
+ * A family is stored as its English word (DataStoreFamily), and "Search"
+ * is also the Search button's key, which every language words as the
+ * verb: German "Suchen", French "Rechercher", Hindi "खोजें". Beside
+ * Database and Warehouse a family is a kind of store, so each one is
+ * drawn from a noun of its own: a search engine (Elasticsearch,
+ * OpenSearch) is "Search engine". The stored value stays "Search".
+ */
+export const DATA_STORE_FAMILY_TITLES: Readonly<
+  Record<DataStoreFamily, string>
+> = {
+  [DataStoreFamily.ObjectStorage]: translationKey("Object storage"),
+  [DataStoreFamily.Database]: translationKey("Database"),
+  [DataStoreFamily.Warehouse]: translationKey("Warehouse"),
+  [DataStoreFamily.Search]: translationKey("Search engine"),
+  [DataStoreFamily.Cache]: translationKey("Cache"),
+  [DataStoreFamily.FileSystem]: translationKey("File system"),
+  [DataStoreFamily.Snapshot]: translationKey("Snapshot"),
+  [DataStoreFamily.Telemetry]: translationKey("Telemetry"),
+  // What OneUptime keeps for a project's security, declared (#10398).
+  [DataStoreFamily.SecurityRecords]: translationKey("Security records"),
+};
+
+// A store's family in the reader's words; one it does not know, as stored.
+export function getDataStoreFamilyTitle(
+  translator: Translator,
+  family: DataStoreFamily | string | undefined,
+): string {
+  if (!family) {
+    return "";
+  }
+
+  const title: string | undefined =
+    DATA_STORE_FAMILY_TITLES[family as DataStoreFamily];
+
+  return title ? translator.translateText(title) || title : family;
+}
+
+/*
+ * WHICH ENVIRONMENT A STORE SERVES, AS A NOUN (#8342).
+ *
+ * An environment is stored as its English word (DataStoreEnvironment), and
+ * "Test" is also the Test buttons' key, which most languages word as the
+ * verb: a German store's Test environment read "Testen" beside
+ * "Produktion", a Spanish one "Probar" ("to try"). Each environment is
+ * drawn from a key of its own here - the test environment's names its
+ * meaning, "Test (environment)", which English still reads as "Test" - and
+ * never by looking its stored value up. The stored value stays "Test".
+ */
+export const DATA_STORE_ENVIRONMENT_TITLES: Readonly<
+  Record<DataStoreEnvironment, string>
+> = {
+  [DataStoreEnvironment.Production]: translationKey("Production"),
+  [DataStoreEnvironment.Staging]: translationKey("Staging"),
+  [DataStoreEnvironment.Development]: translationKey("Development"),
+  [DataStoreEnvironment.Test]: translationKey("Test (environment)"),
+  [DataStoreEnvironment.Unknown]: translationKey("Unknown"),
+};
+
+// A store's environment in the reader's words; one it does not know, as stored.
+export function getDataStoreEnvironmentTitle(
+  translator: Translator,
+  environment: DataStoreEnvironment | string | null | undefined,
+): string {
+  if (!environment) {
+    return "";
+  }
+
+  const title: string | undefined = Object.prototype.hasOwnProperty.call(
+    DATA_STORE_ENVIRONMENT_TITLES,
+    environment,
+  )
+    ? DATA_STORE_ENVIRONMENT_TITLES[environment as DataStoreEnvironment]
+    : undefined;
+
+  return title ? translator.translateText(title) || title : environment;
+}
 
 /*
  * EVERY WORD OF DATA SECURITY'S CATALOGS, REGISTERED FOR TRANSLATION.
@@ -62,8 +144,15 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   translationKey("Accounts outside your connected ones can reach it."),
   translationKey("Its network endpoint accepts connections from the internet."),
   translationKey("Only your own accounts and networks reach it."),
+  // Why OneUptime does not know (#11140): it could not tell, has not checked yet, or has no way to.
+  translationKey("Not checked yet"),
+  translationKey("Can't be checked"),
   translationKey(
-    "OneUptime could not read enough of its configuration to tell.",
+    "OneUptime checked it, but could not tell from what it could read.",
+  ),
+  translationKey("OneUptime has not checked how it can be reached yet."),
+  translationKey(
+    "OneUptime has no way to check how this kind of store can be reached.",
   ),
   // Issue statuses: Open's own words beside the Open buttons' verb
   translationKey("Open"),
@@ -100,28 +189,30 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   translationKey("Oracle"),
   translationKey("Redis"),
   translationKey("Elasticsearch"),
+  translationKey("OpenSearch"),
   translationKey("Snowflake"),
   translationKey("ClickHouse"),
   translationKey("Databricks"),
   translationKey("Amazon Athena"),
+  translationKey("Microsoft Dataverse"),
   translationKey("Logs"),
   translationKey("Traces"),
   translationKey("Exceptions"),
   translationKey("Session Replays"),
   translationKey("AI Conversations"),
-  translationKey("Object storage"),
-  translationKey("Database"),
-  translationKey("Warehouse"),
-  translationKey("Search"),
-  translationKey("Cache"),
-  translationKey("File system"),
-  translationKey("Snapshot"),
-  translationKey("Telemetry"),
-  // Environments
-  translationKey("Production"),
-  translationKey("Staging"),
-  translationKey("Development"),
-  translationKey("Test"),
+  translationKey("Metrics"),
+  // The stores OneUptime keeps for a project's security, and declares (#10398, #10860)
+  translationKey("Security Events"),
+  translationKey("Network Flows"),
+  translationKey("Security Address Vault"),
+  translationKey("Security User Vault"),
+  // Families, each as the noun it is drawn with
+  ...Object.values(DATA_STORE_FAMILY_TITLES),
+  // Environments, each as the noun it is drawn with (Unknown is an exposure's too, above)
+  DATA_STORE_ENVIRONMENT_TITLES[DataStoreEnvironment.Production],
+  DATA_STORE_ENVIRONMENT_TITLES[DataStoreEnvironment.Staging],
+  DATA_STORE_ENVIRONMENT_TITLES[DataStoreEnvironment.Development],
+  DATA_STORE_ENVIRONMENT_TITLES[DataStoreEnvironment.Test],
   // Who can reach a store, how, and where a finding is
   translationKey("Account"),
   translationKey("Role"),
@@ -158,7 +249,7 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   translationKey("A phone number in international or national format."),
   translationKey("Person name"),
   translationKey(
-    "A person's first, last or full name, found from the field's name.",
+    "A person's first, last or full name, found from the field's name, or by the scanner's model in free text.",
   ),
   translationKey("Street address"),
   translationKey(
@@ -585,6 +676,14 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   translationKey(
     "Access you cannot see the other side of: a vendor's compromised account becomes your breach.",
   ),
+  // A store you run, asked at its own address without credentials (#11140).
+  translationKey("Anyone who reaches it can read it without credentials"),
+  translationKey(
+    "It answered OneUptime without credentials: whoever can reach its address can read its data, and change it when it has no access control at all.",
+  ),
+  translationKey(
+    "Search clusters and databases left open are found and copied, or wiped and held for ransom, soon after anything can reach them.",
+  ),
   translationKey("Its data is not encrypted at rest"),
   translationKey("Storage encryption is turned off."),
   translationKey(
@@ -733,14 +832,14 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   ),
   translationKey("Sensitive data is reaching your telemetry"),
   translationKey(
-    "Logs, traces, exceptions, replays or AI conversations carry sensitive data that no scrub rule masks.",
+    "Logs, traces, metrics, exceptions, replays or AI conversations carry sensitive data that no rule masks at ingest.",
   ),
   translationKey(
     "Telemetry is copied to many places and read by many people; personal data in it widens every privacy obligation.",
   ),
   translationKey("Secrets are reaching your telemetry"),
   translationKey(
-    "Passwords, API keys or tokens appear in logs, traces, exceptions or AI conversations.",
+    "Passwords, API keys or tokens appear in logs, traces, metrics, exceptions or AI conversations.",
   ),
   translationKey(
     "Anyone who can read the telemetry can use the secret; rotate it and stop the code that logs it.",
@@ -846,6 +945,27 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   ),
   translationKey(
     "Review each outside principal, and remove the ones that do not need access.",
+  ),
+  translationKey(
+    "Turn security on: set xpack.security.enabled: true in elasticsearch.yml on every node, restart them, and set the built-in users' passwords with elasticsearch-reset-password.",
+  ),
+  translationKey(
+    "If anonymous access is on, remove xpack.security.authc.anonymous.roles, or give the anonymous user a role with no index privileges.",
+  ),
+  translationKey(
+    "Give each application its own user or API key, with only the roles it needs.",
+  ),
+  translationKey(
+    "Turn the security plugin on: remove plugins.security.disabled: true from opensearch.yml and DISABLE_SECURITY_PLUGIN from the nodes' environment, then restart every node.",
+  ),
+  translationKey(
+    "If anonymous authentication is on, set anonymous_auth_enabled: false in the security plugin's config.yml and apply it with securityadmin.sh.",
+  ),
+  translationKey(
+    "Give each application its own internal user, mapped to a role with only the permissions it needs.",
+  ),
+  translationKey(
+    "Require credentials for every request, and give each application its own read-only user.",
   ),
   translationKey(
     "RDS cannot encrypt an existing instance in place: take a snapshot, copy it with encryption on, and restore the copy.",
@@ -1023,6 +1143,8 @@ export const DATA_SECURITY_CATALOG_TERMS: ReadonlyArray<string> = [
   translationKey("Passing"),
   translationKey("Failing"),
   translationKey("Not evaluated"),
+  // A requirement every store of which a resource turned off (#9555)
+  translationKey("Turned off"),
   // What each response action changes, by the kind of store it acts on
   translationKey(
     "Turns off anonymous blob access on the storage account, so no container is readable by anyone on the internet. Anything that reads it without a key stops working. No blob is changed.",

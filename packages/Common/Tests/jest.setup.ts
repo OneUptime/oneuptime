@@ -1,8 +1,12 @@
 import "@testing-library/jest-dom";
 import { configure } from "@testing-library/react";
-import { jest } from "@jest/globals";
+import { afterEach, jest } from "@jest/globals";
 import { TextEncoder, TextDecoder } from "util";
 import { webcrypto, randomUUID } from "crypto";
+import {
+  CENSUS_ENVIRONMENT_VARIABLE,
+  refuseRealRequests,
+} from "./Helpers/RealNetworkRequests";
 
 // Polyfill TextEncoder/TextDecoder for jsdom
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -50,3 +54,66 @@ Object.defineProperty(window, "scrollTo", {
  * promptly instead of sitting out the 60 s testTimeout.
  */
 configure({ asyncUtilTimeout: 5000 });
+
+/*
+ * No suite reaches the network through jsdom's XMLHttpRequest: a request
+ * that would leave is refused at once, as a refused connection, and fails
+ * the test that sent it, naming it (Tests/Helpers/RealNetworkRequests.ts).
+ * ONEUPTIME_NETWORK_CENSUS=1 lists every request instead of failing on it.
+ */
+refuseRealRequests({
+  census: process.env[CENSUS_ENVIRONMENT_VARIABLE] === "1",
+});
+
+/*
+ * Strip query parameters written by <Tabs> (e.g. ?tab=...) after each test so
+ * clicking a tab in one jsdom test never leaks into the next test's initial tab.
+ */
+afterEach(() => {
+  const resetters: Set<() => void> | undefined = (
+    globalThis as typeof globalThis & {
+      __oneuptimeResetTabsUrlState?: Set<() => void>;
+    }
+  ).__oneuptimeResetTabsUrlState;
+
+  if (resetters) {
+    for (const reset of resetters) {
+      reset();
+    }
+  }
+});
+
+/*
+ * THE RECOMMENDATION COVERAGE ROUTE IS ANSWERED IN EVERY SUITE (#11170).
+ *
+ * Every resource's side menu, a part's alerts card, a cloud account's
+ * recommendations and the telemetry guided setup ask the server which
+ * recommended monitors exist (POST /monitor/recommendation-coverage). They
+ * read the project's monitors through ModelAPI before, which every page
+ * suite stands in for; since #11170 each suite that draws one sent the
+ * request, and the rule above failed it (StorageArrayPages and the rest).
+ *
+ * So the Dashboard's coverage client answers every suite as the server
+ * would, from the monitors the suite's ModelAPI stands in for
+ * (Tests/App/Dashboard/MonitorCoverageAnswer), and sends nothing. A suite that
+ * answers coverage itself - MonitorCoverageServer.serveCoverageFrom, or a
+ * jest.spyOn of findCoveringMonitors - still does, and the client's own
+ * suite tests the real request with jest.unmock. The module is loaded only
+ * by a suite that draws one of those pages.
+ */
+jest.mock(
+  "../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi",
+  () => {
+    const client: { default: { findCoveringMonitors: unknown } } =
+      jest.requireActual(
+        "../../App/FeatureSet/Dashboard/src/Components/Recommendations/MonitorRecommendationCoverageApi",
+      ) as { default: { findCoveringMonitors: unknown } };
+    const standIn: { answerCoverageFromModelApi: unknown } = jest.requireActual(
+      "./App/Dashboard/MonitorCoverageAnswer",
+    ) as { answerCoverageFromModelApi: unknown };
+
+    client.default.findCoveringMonitors = standIn.answerCoverageFromModelApi;
+
+    return client;
+  },
+);

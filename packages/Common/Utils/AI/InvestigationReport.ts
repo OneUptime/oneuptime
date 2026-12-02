@@ -3,16 +3,36 @@
  *
  * The investigation engine posts one markdown blob: a branded heading, the
  * model's own "Summary / Most likely root cause / Evidence / Suggested next
- * steps" note, a server-authored "Evidence checked" list and a footer
+ * steps" note, OneUptime's line that a limit stopped the run (only when one
+ * did), a server-authored "Evidence checked" list and a footer
  * (AIInvestigationEngine.buildBrandedMarkdown). The dashboard wants to lay
  * those parts out separately, and the server wants the evidence labels and
  * the incident/alert numbers the note mentions.
  *
- * Everything here is text-only and dependency-free so it loads the same in
+ * The model writes the note in the language the team's AI context asks for,
+ * headings included (issue #6542): a heading or an Impact label in any
+ * language the Dashboard reads is read as the English one
+ * (InvestigationReportLanguages), with the full-width colon and brackets
+ * Chinese and Japanese write. What the server writes - the heading, the
+ * stop note, the Evidence checked list, the footer - stays English.
+ *
+ * Everything here is text-only and free of React and server code (it reads
+ * only the stop note's openings, from Types) so it loads the same in
  * the dashboard bundle, the API server and Common jest. None of it turns
  * model-authored text into links or HTML: callers get plain strings and
  * numbers, and resolve anything clickable from their own database rows.
  */
+
+import {
+  AI_RUN_STOP_NOTE_OPENINGS,
+  ALERT_AI_INVESTIGATION_LIMITS_LOCATION,
+  INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
+  PROJECT_AI_RUN_LIMITS_LOCATION,
+} from "../../Types/AI/AIAgentRunLimits";
+import {
+  InvestigationReportTerm,
+  readTranslatedReportTerm,
+} from "./InvestigationReportLanguages";
 
 export const AI_ROOT_CAUSE_HEADING_TEXT: string =
   "AI — Automated Root Cause Analysis";
@@ -29,8 +49,8 @@ export const AI_SECURITY_CASE_TRIAGE_HEADING_TEXT: string =
  * How the runner's own first line of a follow-up check's report starts: the
  * report OneUptime AI writes when it checks an incident again after an alert
  * opened on its linked infrastructure ("**Checked again** after alert #12
- * (High CPU on web-1) opened on Host web-1, 2 minutes after this incident was
- * declared." - IncidentFollowUpCheck.buildReportLead). The server puts it
+ * opened on host web-1, 2 minutes after this incident was declared: High CPU
+ * on web-1." - IncidentFollowUpCheck.buildReportLead). The server puts it
  * right under the brand heading, before the model's analysis.
  */
 export const FOLLOW_UP_REPORT_LEAD_PREFIX: string = "**Checked again**";
@@ -189,8 +209,20 @@ export interface ParsedInvestigationReport {
   evidenceChecked: Array<InvestigationEvidenceCheckedEntry>;
   footer?: InvestigationReportFooter | undefined;
   /*
-   * The whole report with the brand heading, a follow-up check's lead, the
-   * Evidence checked block and the footer removed.
+   * OneUptime's note that a limit stopped the run, as written - "_This
+   * investigation stopped at the incident investigation time limit of 20
+   * minutes. Change it in [Incidents → AI → ...](...)._"
+   * (AIAgentRunLimitsHelper.getStopNote). The server puts it under the
+   * analysis, right before the Evidence checked list (or the footer), as a
+   * paragraph of its own; read there, it is never part of the last section,
+   * the preamble or bodyMarkdown, so the card draws it apart instead of
+   * under Suggested next steps or inside the last cause ruled out.
+   * Undefined on a report no limit stopped.
+   */
+  stopNote?: string | undefined;
+  /*
+   * The whole report with the brand heading, a follow-up check's lead, a
+   * stop note, the Evidence checked block and the footer removed.
    */
   bodyMarkdown: string;
 }
@@ -268,6 +300,26 @@ const KNOWN_LABELS: Map<string, LabelKind> = new Map<string, LabelKind>([
   ["evidence checked", "EvidenceChecked"],
 ]);
 
+/*
+ * The section a heading of another language names: "摘要" is the Summary,
+ * "Belege" the Evidence (InvestigationReportLanguages). An Impact label's
+ * word is no heading.
+ */
+const TRANSLATED_HEADING_KINDS: ReadonlyMap<
+  InvestigationReportTerm,
+  InvestigationReportSectionKind
+> = new Map<InvestigationReportTerm, InvestigationReportSectionKind>([
+  [InvestigationReportTerm.Summary, InvestigationReportSectionKind.Summary],
+  [InvestigationReportTerm.Impact, InvestigationReportSectionKind.Impact],
+  [InvestigationReportTerm.RootCause, InvestigationReportSectionKind.RootCause],
+  [InvestigationReportTerm.Evidence, InvestigationReportSectionKind.Evidence],
+  [InvestigationReportTerm.RuledOut, InvestigationReportSectionKind.RuledOut],
+  [InvestigationReportTerm.NextSteps, InvestigationReportSectionKind.NextSteps],
+]);
+
+// The colons a label ends with: ASCII, and the full-width one CJK text writes.
+const LABEL_COLONS: ReadonlyArray<string> = [":", "\uFF1A"];
+
 // What a brand heading says after "AI — ", lower case.
 const BRAND_HEADING_MARKERS: ReadonlyArray<string> = [
   "automated root cause analysis",
@@ -298,16 +350,22 @@ const ATX_HEADING_REGEX: RegExp = /^ {0,3}#{1,6}(?:[ \t]+(?![ \t])(.*))?$/;
 const THEMATIC_BREAK_REGEX: RegExp =
   /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 
-const LEADING_PARENTHETICAL_REGEX: RegExp = /^[ \t]*(\([^()]{1,80}\))/;
+/*
+ * "(medium confidence)" after a bold label, in ASCII brackets or the
+ * full-width ones Chinese and Japanese write: "（中等置信度）".
+ */
+const LEADING_PARENTHETICAL_REGEX: RegExp =
+  /^[ \t]*([(（][^()（）]{1,80}[)）])/;
 /*
  * Longest text worth looking up as a label: the longest known label plus a
  * decorative prefix, a colon and a "(medium confidence)" style qualifier.
  */
 const MAX_KNOWN_LABEL_INPUT_LENGTH: number = 160;
 const LEADING_NUMBERING_REGEX: RegExp = /^\d{1,2}[.)][ \t]+/;
-const ENDS_WITH_SENTENCE_PUNCTUATION_REGEX: RegExp = /[.!?]$/;
+// A sentence's end, in the scripts that end one otherwise too: "。", "؟", "।".
+const ENDS_WITH_SENTENCE_PUNCTUATION_REGEX: RegExp = /[.!?。！？؟।]$/;
 // A label needs some text beyond emphasis markers and punctuation ("**_**").
-const HAS_LABEL_TEXT_REGEX: RegExp = /[^\s*_~`#:.—–-]/;
+const HAS_LABEL_TEXT_REGEX: RegExp = /[^\s*_~`#:：.—–-]/;
 const CITATION_MARKER_TEST_REGEX: RegExp = /\[C\d{1,3}\]/;
 
 /*
@@ -320,9 +378,14 @@ const CITATION_MARKER_TEST_REGEX: RegExp = /\[C\d{1,3}\]/;
  * label ending at every place, each try reading on to that separator.
  */
 const STRONG_LEAD_REGEX: RegExp = /^(?=.*$)(\*\*|__)(\*|_)?(.+?)\2?\1(.*)$/;
-const SEPARATOR_PREFIX_REGEX: RegExp = /^(?:[:—–]|-{1,2})[ \t]*/;
-// The text before the first ":" of a plain "Summary: body" line.
-const PLAIN_LABEL_REGEX: RegExp = /^[A-Za-z][A-Za-z \t;,()]{0,60}$/;
+const SEPARATOR_PREFIX_REGEX: RegExp = /^(?:[:：—–]|-{1,2})[ \t]*/;
+/*
+ * The text before the first colon of a plain "Summary: body" line: a
+ * letter, then letters, spaces and ";,()" - in any script, with the marks
+ * Hindi writes its vowels with, the joiners Persian writes inside a word
+ * and the full-width brackets ("摘要：", "سرویس‌ها:", "सारांश:").
+ */
+const PLAIN_LABEL_REGEX: RegExp = /^\p{L}[\p{L}\p{M}\p{Cf} \t;,()（）]{0,60}$/u;
 
 // Bold-only lines longer than this read as emphasised prose, not a label.
 const MAX_BOLD_LABEL_LENGTH: number = 80;
@@ -629,27 +692,55 @@ function stripLeadingDecoration(label: string): string {
  * quadratically over a long run of spaces, and this text is model-authored:
  * one 20 KB line froze the parser for a minute when they were regexes.
  */
+// Either colon: ":", or the full-width "：" Chinese and Japanese write.
 function endsWithColon(value: string): boolean {
-  return value.trimEnd().endsWith(":");
+  const trimmed: string = value.trimEnd();
+
+  return LABEL_COLONS.some((colon: string): boolean => {
+    return trimmed.endsWith(colon);
+  });
 }
 
 function stripTrailingColon(value: string): string {
   const trimmed: string = value.trimEnd();
 
-  return trimmed.endsWith(":") ? trimmed.slice(0, -1).trimEnd() : trimmed;
+  return endsWithColon(trimmed) ? trimmed.slice(0, -1).trimEnd() : trimmed;
 }
 
-// "Most likely root cause (medium confidence)" -> "Most likely root cause".
+// The first colon of either kind, or -1.
+function indexOfFirstColon(value: string): number {
+  let first: number = -1;
+
+  for (const colon of LABEL_COLONS) {
+    const index: number = value.indexOf(colon);
+
+    if (index !== -1 && (first === -1 || index < first)) {
+      first = index;
+    }
+  }
+
+  return first;
+}
+
+/*
+ * "Most likely root cause (medium confidence)" -> "Most likely root cause",
+ * and "最可能的根本原因（中等置信度）" -> "最可能的根本原因": ASCII or
+ * full-width brackets, either way round.
+ */
 function stripTrailingParenthetical(value: string): string {
   const trimmed: string = value.trimEnd();
 
-  if (!trimmed.endsWith(")")) {
+  if (!trimmed.endsWith(")") && !trimmed.endsWith("）")) {
     return trimmed;
   }
 
-  const open: number = trimmed.lastIndexOf("(");
+  const open: number = Math.max(
+    trimmed.lastIndexOf("("),
+    trimmed.lastIndexOf("（"),
+  );
+  const inside: string = open === -1 ? "" : trimmed.slice(open + 1, -1);
 
-  if (open === -1 || trimmed.slice(open + 1, -1).includes(")")) {
+  if (open === -1 || inside.includes(")") || inside.includes("）")) {
     return trimmed;
   }
 
@@ -758,14 +849,23 @@ function lookupLabel(label: string): LabelKind | null {
     return null;
   }
 
-  const key: string = stripTrailingColon(
+  const bare: string = stripTrailingColon(
     stripTrailingParenthetical(stripLeadingDecoration(label)),
-  )
+  );
+  const key: string = bare
     .replace(WHITESPACE_RUN_REGEX, " ")
     .trim()
     .toLowerCase();
+  const englishKind: LabelKind | undefined = KNOWN_LABELS.get(key);
 
-  return KNOWN_LABELS.get(key) || null;
+  if (englishKind) {
+    return englishKind;
+  }
+
+  // A heading in another language: "摘要", "Zusammenfassung", "الملخص".
+  const term: InvestigationReportTerm | null = readTranslatedReportTerm(bare);
+
+  return term ? TRANSLATED_HEADING_KINDS.get(term) || null : null;
 }
 
 function looksLikeBoldLabel(title: string): boolean {
@@ -811,7 +911,8 @@ function matchStrongLead(content: string): LabelLineMatch | null {
   let inlineBody: string = "";
   let isBare: boolean = false;
 
-  if (restTrimmed === "" || restTrimmed === ":") {
+  // "**Summary**" and "**Summary**:" (or "**摘要**：").
+  if (restTrimmed === "" || LABEL_COLONS.includes(restTrimmed)) {
     isBare = qualifier === "";
   } else {
     const separator: RegExpExecArray | null =
@@ -827,7 +928,12 @@ function matchStrongLead(content: string): LabelLineMatch | null {
     }
   }
 
-  const title: string = tidyTitle(qualifier ? `${label} ${qualifier}` : label);
+  // A full-width bracket keeps to its word, as Chinese and Japanese write it.
+  const title: string = tidyTitle(
+    qualifier
+      ? `${label}${qualifier.startsWith("（") ? "" : " "}${qualifier}`
+      : label,
+  );
   const kind: LabelKind | null = lookupLabel(label);
 
   isBare = isBare && looksLikeBoldLabel(title);
@@ -839,9 +945,9 @@ function matchStrongLead(content: string): LabelLineMatch | null {
   return { kind, title, inlineBody, isBare };
 }
 
-// "Summary: body" — only for known labels.
+// "Summary: body" (or "摘要：body") — only for known labels.
 function matchPlainLabel(content: string): LabelLineMatch | null {
-  const colon: number = content.indexOf(":");
+  const colon: number = indexOfFirstColon(content);
 
   if (colon <= 0) {
     return null;
@@ -1457,6 +1563,187 @@ function takeFollowUpLead(data: {
   return lead;
 }
 
+/*
+ * Whether a line is a stop note as OneUptime writes one: in italics, from
+ * its first character to its last, opening with what stopped (one of
+ * AI_RUN_STOP_NOTE_OPENINGS). String checks only: linear in the line.
+ */
+export function isRunStopNoteLine(line: string): boolean {
+  const trimmed: string = line.trim();
+
+  if (
+    trimmed.length < 3 ||
+    !trimmed.startsWith("_") ||
+    !trimmed.endsWith("_") ||
+    trimmed.startsWith("__")
+  ) {
+    return false;
+  }
+
+  const inner: string = trimmed.slice(1);
+
+  return AI_RUN_STOP_NOTE_OPENINGS.some((opening: string): boolean => {
+    return inner.startsWith(opening);
+  });
+}
+
+/*
+ * The places a stop note can name for changing the limit that stopped the
+ * run (AIAgentRunLimitsHelper.getSettingLocation).
+ */
+export const RUN_LIMIT_SETTING_LOCATIONS: ReadonlyArray<string> = [
+  PROJECT_AI_RUN_LIMITS_LOCATION,
+  INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION,
+  ALERT_AI_INVESTIGATION_LIMITS_LOCATION,
+];
+
+/*
+ * A stop note's words around the place it names, for a card to draw as
+ * text with that place as a link of the card's own: "This investigation
+ * stopped at the incident investigation time limit of 20 minutes. Change
+ * it in " + "Incidents → AI → Settings → More settings → Investigation
+ * limits" + ".". The report is drawn in safe mode, where a link is only
+ * dotted text, and a note that reads like the server's could have been
+ * written by the model - so the note's own address is never read: its
+ * link markup and its italics are dropped, and the card links the place
+ * it knows. A note that names no place (loop detection) is all `before`.
+ */
+export interface RunStopNoteParts {
+  before: string;
+  // One of RUN_LIMIT_SETTING_LOCATIONS, or null.
+  location: string | null;
+  after: string;
+}
+
+export function readRunStopNote(note: string): RunStopNoteParts {
+  let text: string = note.trim();
+
+  if (text.length >= 2 && text.startsWith("_") && text.endsWith("_")) {
+    text = text.slice(1, -1);
+  }
+
+  for (const location of RUN_LIMIT_SETTING_LOCATIONS) {
+    const linkStart: string = `[${location}](`;
+    const linkedAt: number = text.indexOf(linkStart);
+
+    if (linkedAt >= 0) {
+      const linkEnd: number = text.indexOf(")", linkedAt + linkStart.length);
+
+      if (linkEnd >= 0) {
+        return {
+          before: text.slice(0, linkedAt),
+          location,
+          after: text.slice(linkEnd + 1),
+        };
+      }
+    }
+
+    const plainAt: number = text.indexOf(location);
+
+    if (plainAt >= 0) {
+      return {
+        before: text.slice(0, plainAt),
+        location,
+        after: text.slice(plainAt + location.length),
+      };
+    }
+  }
+
+  return { before: text, location: null, after: "" };
+}
+
+/*
+ * The stop note that ends lines [0, end): the last line with text there,
+ * when it is a stop note and a paragraph of its own - which is marked as no
+ * longer kept, and returned trimmed. Undefined (and nothing marked)
+ * otherwise: a line the model wrote inside its own paragraph, list or code
+ * stays its text.
+ */
+function takeStopNote(data: {
+  lines: Array<string>;
+  fenced: Array<boolean>;
+  kept: Array<boolean>;
+  end: number;
+}): string | undefined {
+  let index: number = data.end - 1;
+
+  while (index >= 0 && (data.lines[index] || "").trim() === "") {
+    index--;
+  }
+
+  if (
+    index < 0 ||
+    !data.kept[index] ||
+    data.fenced[index] ||
+    !isRunStopNoteLine(data.lines[index] || "")
+  ) {
+    return undefined;
+  }
+
+  // Its own paragraph: nothing kept with text right above it.
+  const above: number = index - 1;
+
+  if (
+    above >= 0 &&
+    data.kept[above] &&
+    (data.lines[above] || "").trim() !== ""
+  ) {
+    return undefined;
+  }
+
+  data.kept[index] = false;
+
+  return (data.lines[index] || "").trim();
+}
+
+/*
+ * A chat answer apart from its stop note (Ask AI, an investigation's
+ * follow-up answers). The chat agent puts the note under the answer as a
+ * paragraph of its own (ChatAgentRunner); a chat draws it as the report
+ * card does - a line of its own, the place it names a link the card
+ * builds - not as the answer's last paragraph in safe mode, where that
+ * link was dotted text that went nowhere. The same rule as a report's:
+ * only the last line with text, in italics from end to end, opening as
+ * OneUptime's notes open, a paragraph of its own and not in code. Without
+ * one, the answer is returned as it came.
+ */
+export interface AnswerStopNoteSplit {
+  // The answer without the note (trimmed at its end), or all of it.
+  answerMarkdown: string;
+  stopNote: string | undefined;
+}
+
+export function splitAnswerStopNote(markdown: string): AnswerStopNoteSplit {
+  const source: string = normaliseLineEndings(markdown);
+  const lines: Array<string> = source.split("\n");
+  const kept: Array<boolean> = lines.map((): boolean => {
+    return true;
+  });
+  const stopNote: string | undefined = takeStopNote({
+    lines,
+    fenced: markFencedLines(lines),
+    kept,
+    end: lines.length,
+  });
+
+  if (!stopNote) {
+    return {
+      answerMarkdown: typeof markdown === "string" ? markdown : "",
+      stopNote: undefined,
+    };
+  }
+
+  return {
+    answerMarkdown: lines
+      .filter((_line: string, index: number): boolean => {
+        return kept[index] === true;
+      })
+      .join("\n")
+      .trimEnd(),
+    stopNote,
+  };
+}
+
 function createEmptyReport(): ParsedInvestigationReport {
   return {
     isStructured: false,
@@ -1828,6 +2115,8 @@ export function parseInvestigationReport(
    */
   let evidenceChecked: Array<InvestigationEvidenceCheckedEntry> = [];
   let evidenceCheckedIndex: number = -1;
+  // Where the server's Evidence checked block starts, when there is one.
+  let serverEvidenceCheckedIndex: number = -1;
 
   for (const candidate of candidates) {
     if (candidate.match.kind === "EvidenceChecked" && candidate.match.isBare) {
@@ -1857,6 +2146,7 @@ export function parseInvestigationReport(
     );
 
     if (isServerBlock) {
+      serverEvidenceCheckedIndex = evidenceCheckedIndex;
       evidenceChecked = entries.map(
         (
           parsed: ParsedEvidenceCheckedEntry,
@@ -1874,6 +2164,19 @@ export function parseInvestigationReport(
       }
     }
   }
+
+  /*
+   * 4b. A run a limit stopped: OneUptime's note, the last paragraph before
+   * the server's Evidence checked block, or before the footer when the run
+   * cited nothing.
+   */
+  const stopNote: string | undefined = takeStopNote({
+    lines,
+    fenced,
+    kept,
+    end:
+      serverEvidenceCheckedIndex >= 0 ? serverEvidenceCheckedIndex : contentEnd,
+  });
 
   // 5. Resolve candidates into section starts.
   const starts: Array<SectionStart> = resolveSectionStarts(
@@ -1944,6 +2247,7 @@ export function parseInvestigationReport(
     nextSteps: firstOfKind(InvestigationReportSectionKind.NextSteps),
     evidenceChecked,
     footer: footerMatch?.footer,
+    stopNote,
     bodyMarkdown: joinKeptLines(lines, kept, 0, lines.length).trim(),
   };
 }
@@ -1975,9 +2279,6 @@ const BULLET_START_REGEX: RegExp = /^ {0,3}(?:[-*+]|\d{1,3}[.)])[ \t]+/;
  * pattern reads it in time linear in the bullet.
  */
 const BOLD_LABEL_REGEX: RegExp = /^\*\*([^*\n]{1,200}?)\*\*[ \t]*/;
-
-// The colons a label ends with: ASCII, and the full-width one CJK text writes.
-const LABEL_COLONS: ReadonlyArray<string> = [":", "\uFF1A"];
 
 // Text without the colon (and the spaces around it) it ends with.
 function withoutTrailingColon(text: string): string {
@@ -2159,6 +2460,19 @@ const IMPACT_ASPECT_WORDS: ReadonlyArray<{
   },
 ];
 
+/*
+ * The aspect a label of another language names: "用户" and "Benutzer" are
+ * the users (InvestigationReportLanguages).
+ */
+const TRANSLATED_IMPACT_ASPECTS: ReadonlyMap<
+  InvestigationReportTerm,
+  InvestigationImpactAspect
+> = new Map<InvestigationReportTerm, InvestigationImpactAspect>([
+  [InvestigationReportTerm.Users, InvestigationImpactAspect.Users],
+  [InvestigationReportTerm.Services, InvestigationImpactAspect.Services],
+  [InvestigationReportTerm.Slos, InvestigationImpactAspect.Slos],
+]);
+
 // The aspect a line's label names, read as the report's labels are.
 export function getImpactAspect(
   labelMarkdown: string,
@@ -2174,7 +2488,10 @@ export function getImpactAspect(
     }
   }
 
-  return null;
+  const term: InvestigationReportTerm | null =
+    readTranslatedReportTerm(labelMarkdown);
+
+  return term ? TRANSLATED_IMPACT_ASPECTS.get(term) || null : null;
 }
 
 /*

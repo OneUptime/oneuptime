@@ -17,6 +17,7 @@ import ResourceRecordDetailsCard from "../../../Components/TelemetryResource/Res
 import NeedsAttentionCard from "../../../Components/ResourcePart/NeedsAttentionCard";
 import {
   ResourceAttentionItem,
+  getResourceAttentionTone,
   ResourceHealth,
 } from "../../../Components/ResourcePart/ResourceAttention";
 import DockerSwarmNodesCard from "../../../Components/DockerSwarm/DockerSwarmNodesCard";
@@ -36,7 +37,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Link from "Common/UI/Components/Link/Link";
 import OneUptimeDate from "Common/Types/Date";
@@ -45,13 +46,20 @@ import IconProp from "Common/Types/Icon/IconProp";
 import InfoTooltip from "Common/UI/Components/Tooltip/InfoTooltip";
 import { fetchDockerSwarmInventoryRows } from "../Utils/DockerSwarmResourceUtils";
 import {
+  DOCKER_SWARM_CLUSTER_ATTENTION_KEY,
   countDockerSwarmTasks,
   getDockerSwarmAttentionItems,
+  getDockerSwarmFailingTaskItems,
   getDockerSwarmHealth,
   getDockerSwarmManagerQuorum,
+  getDockerSwarmManagersOutOfReachItems,
+  getDockerSwarmNodesNotReadyItems,
   DockerSwarmManagerQuorum,
   DockerSwarmTaskCount,
 } from "../Utils/DockerSwarmHealth";
+import ResourceAttentionPill, {
+  ComponentProps as ResourceAttentionPillProps,
+} from "../../../Components/ResourcePart/ResourceAttentionPill";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
 import ResourceHeroDescription from "../../../Components/TelemetryResource/ResourceHeroDescription";
 import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
@@ -63,14 +71,81 @@ import {
   RESOURCE_HERO_TOP_ROW_CLASS_NAME,
   RESOURCE_HERO_TOP_ROW_TEST_ID,
 } from "../../../Components/TelemetryResource/ResourceHeroLayout";
-import {
-  getResourceConnectionLabel,
-  getResourceHealthLabel,
-} from "../../../Components/TelemetryResource/ResourceHeroStatus";
+import { getResourceConnectionLabel } from "../../../Components/TelemetryResource/ResourceHeroStatus";
 import { DOCKER_SWARM_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/DockerSwarmMetricDescriptions";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { formatRelativeTime } from "../../../Components/Home/HomeRelativeTime";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  Translator,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
+import ResourceHealthPill, {
+  ResourceHealthDialogWords,
+} from "../../../Components/ResourcePart/ResourceHealthPill";
+
+// What a Degraded or Unhealthy swarm's pill opens (ResourceHealthPill).
+export const DOCKER_SWARM_HEALTH_WORDS: ResourceHealthDialogWords = {
+  degradedTitle: translationKey("Why this swarm is Degraded"),
+  unhealthyTitle: translationKey("Why this swarm is Unhealthy"),
+};
+
+/*
+ * What "3 managers" opens while a manager is out of reach (#9729): which
+ * managers, why, and what that costs the swarm - its majority lost, or one
+ * manager from lost.
+ */
+export const DOCKER_SWARM_MANAGERS_OUT_OF_REACH: PluralTemplate = {
+  one: "{{count}} manager unreachable",
+  other: "{{count}} managers unreachable",
+};
+export const DOCKER_SWARM_MANAGERS_HINT: string = translationKey(
+  "Show which managers and why",
+);
+export const DOCKER_SWARM_MANAGERS_DESCRIPTION: string = translationKey(
+  "A swarm schedules and changes nothing unless more than half of its managers can reach each other.",
+);
+export const DOCKER_SWARM_NO_MANAGER_OUT_OF_REACH: string = translationKey(
+  "Every manager is reachable now.",
+);
+
+/*
+ * The pill after the managers chip, or none while every manager is in
+ * reach: how many managers the majority cannot count on, red while any of
+ * them is broken (an unreachable manager, a majority lost), amber
+ * otherwise. It counts managers; the swarm's own row only rides along.
+ */
+export function getDockerSwarmManagersPill(data: {
+  items: Array<ResourceAttentionItem>;
+  translator: Translator;
+}): ResourceAttentionPillProps | undefined {
+  const managers: Array<ResourceAttentionItem> = data.items.filter(
+    (item: ResourceAttentionItem): boolean => {
+      return item.key !== DOCKER_SWARM_CLUSTER_ATTENTION_KEY;
+    },
+  );
+  if (managers.length === 0) {
+    return undefined;
+  }
+  const words: string = data.translator.translatePlural(
+    DOCKER_SWARM_MANAGERS_OUT_OF_REACH,
+    managers.length,
+  );
+  return {
+    testId: "docker-swarm-hero-managers-out-of-reach",
+    label: words,
+    tone: getResourceAttentionTone(data.items),
+    hint: DOCKER_SWARM_MANAGERS_HINT,
+    dialog: {
+      title: words,
+      description: DOCKER_SWARM_MANAGERS_DESCRIPTION,
+      items: data.items,
+      emptyMessage: DOCKER_SWARM_NO_MANAGER_OUT_OF_REACH,
+      // A list of managers alone names no kind on each; with the swarm's row it does.
+      showKind: managers.length !== data.items.length,
+    },
+  };
+}
 
 /*
  * A Docker Swarm cluster's Overview, what `docker node ls` and
@@ -96,6 +171,12 @@ interface SpecChip {
   label: string;
   route?: Route | undefined;
   testId?: string | undefined;
+  /*
+   * A count of what is wrong among what the chip counts - "1 node not
+   * ready" beside "2/3 nodes ready" - drawn after it, which opens exactly
+   * those and why (#9594). The chip itself still opens the whole list.
+   */
+  problem?: ResourceAttentionPillProps | undefined;
 }
 
 interface InventorySummary {
@@ -262,7 +343,7 @@ const DockerSwarmClusterOverview: FunctionComponent<
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -345,40 +426,48 @@ const DockerSwarmClusterOverview: FunctionComponent<
     });
 
     /*
-     * Health is derived from the last inventory snapshot, which goes stale
-     * once the collector disconnects. Reporting "Healthy" next to a
-     * "Disconnected" badge is contradictory and misleading, so while the
-     * swarm is not connected the pill says "Health Unknown" (neutral grey),
-     * as a Ceph cluster's and a storage array's do, rather than the
-     * last-known live status.
-     */
-    const healthLabel: string = getResourceHealthLabel({
-      translator: translator,
-      health: clusterHealth,
-      isConnected: isConnected,
-    });
-    const healthBadgeClass: string = !isConnected
-      ? "bg-gray-50 text-gray-600 ring-gray-200"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-50 text-amber-700 ring-amber-200"
-          : "bg-red-50 text-red-700 ring-red-200";
-    const healthDotClass: string = !isConnected
-      ? "bg-gray-400"
-      : clusterHealth === "Healthy"
-        ? "bg-emerald-500"
-        : clusterHealth === "Degraded"
-          ? "bg-amber-500"
-          : "bg-red-500";
-
-    /*
      * The count chips open their list: the Overview's one step to the
      * nodes, the services, the tasks and the stacks (the side menu has the
      * rest).
      */
+    /*
+     * Which nodes are not ready, and which tasks fail, while the agent
+     * reports: a disconnected swarm's last snapshot is no longer the truth.
+     */
+    const nodesNotReady: Array<ResourceAttentionItem> =
+      inventory && isConnected
+        ? getDockerSwarmNodesNotReadyItems({
+            rows: inventory.rows,
+            routeFor: routes.getPartRoute,
+          })
+        : [];
+    const failingTasks: Array<ResourceAttentionItem> =
+      inventory && isConnected
+        ? getDockerSwarmFailingTaskItems({
+            rows: inventory.rows,
+            routeFor: routes.getPartRoute,
+            now: inventoryReadAt,
+          })
+        : [];
+    // The managers its majority cannot count on, and what that costs it.
+    const managersProblem: ResourceAttentionPillProps | undefined =
+      inventory && isConnected
+        ? getDockerSwarmManagersPill({
+            items: getDockerSwarmManagersOutOfReachItems({
+              rows: inventory.rows,
+              clusterName: (cluster.name as string | undefined) || "",
+              routeFor: routes.getPartRoute,
+            }),
+            translator: translator,
+          })
+        : undefined;
+
     const specChips: Array<SpecChip> = [];
     if (nodesTotal > 0) {
+      const notReadyWords: string = translator.translatePlural(
+        { one: "{{count}} node not ready", other: "{{count}} nodes not ready" },
+        nodesNotReady.length,
+      );
       specChips.push({
         icon: IconProp.Server,
         route: routes.nodesRoute,
@@ -392,6 +481,21 @@ const DockerSwarmClusterOverview: FunctionComponent<
           // In the reader's digits, as the count beside it is.
           { ready: translator.formatNumber(nodesReady) },
         ),
+        problem:
+          nodesNotReady.length > 0
+            ? {
+                testId: "docker-swarm-hero-nodes-not-ready",
+                label: notReadyWords,
+                tone: getResourceAttentionTone(nodesNotReady),
+                hint: "Show which nodes and why",
+                dialog: {
+                  title: notReadyWords,
+                  items: nodesNotReady,
+                  emptyMessage: "Every node is ready now.",
+                  showKind: false,
+                },
+              }
+            : undefined,
       });
     }
     if (managersTotal > 0) {
@@ -403,6 +507,7 @@ const DockerSwarmClusterOverview: FunctionComponent<
           { one: "{{count}} manager", other: "{{count}} managers" },
           managersTotal,
         ),
+        problem: managersProblem,
       });
     }
     if (servicesTotal > 0) {
@@ -417,6 +522,10 @@ const DockerSwarmClusterOverview: FunctionComponent<
       });
     }
     if (tasksTotal > 0) {
+      const failingWords: string = translator.translatePlural(
+        { one: "{{count}} task failing", other: "{{count}} tasks failing" },
+        failingTasks.length,
+      );
       specChips.push({
         icon: IconProp.QueueList,
         route: routes.tasksRoute,
@@ -429,6 +538,21 @@ const DockerSwarmClusterOverview: FunctionComponent<
           tasksTotal,
           { running: translator.formatNumber(tasksRunning) },
         ),
+        problem:
+          failingTasks.length > 0
+            ? {
+                testId: "docker-swarm-hero-tasks-failing",
+                label: failingWords,
+                tone: getResourceAttentionTone(failingTasks),
+                hint: "Show which tasks and why",
+                dialog: {
+                  title: failingWords,
+                  items: failingTasks,
+                  emptyMessage: "No task is failing now.",
+                  showKind: false,
+                },
+              }
+            : undefined,
       });
     }
     if (stackCount > 0) {
@@ -508,16 +632,18 @@ const DockerSwarmClusterOverview: FunctionComponent<
                   </span>
                   {showsHealth && (
                     <span className="inline-flex items-center gap-1">
-                      <span
-                        data-testid="docker-swarm-hero-health"
-                        data-health={isConnected ? clusterHealth : "Unknown"}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${healthBadgeClass}`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${healthDotClass}`}
-                        />
-                        {healthLabel}
-                      </span>
+                      {/*
+                       * Health Unknown in grey while the swarm is not
+                       * connected (its last inventory is stale); Degraded
+                       * or Unhealthy opens why (ResourceHealthPill).
+                       */}
+                      <ResourceHealthPill
+                        health={clusterHealth}
+                        isConnected={isConnected}
+                        items={attentionItems}
+                        testId="docker-swarm-hero-health"
+                        words={DOCKER_SWARM_HEALTH_WORDS}
+                      />
                       <InfoTooltip
                         label="Swarm health"
                         text={DOCKER_SWARM_METRIC_DESCRIPTIONS.clusterHealth}
@@ -528,7 +654,7 @@ const DockerSwarmClusterOverview: FunctionComponent<
                 <ResourceHeroDescription
                   text={cluster.description as string | undefined}
                 />
-                <div className="mt-1 text-xs text-gray-400">{lastSeenText}</div>
+                <div className="mt-1 text-xs text-gray-500">{lastSeenText}</div>
               </div>
             </div>
             <div
@@ -559,22 +685,31 @@ const DockerSwarmClusterOverview: FunctionComponent<
                     <span className="font-medium">{chip.label}</span>
                   </>
                 );
+                // What is wrong among them, after the chip: it opens which, and why.
+                const problem: ReactElement = chip.problem ? (
+                  <ResourceAttentionPill {...chip.problem} />
+                ) : (
+                  <></>
+                );
                 if (chip.route) {
                   return (
-                    <Link
-                      key={`spec-${idx}`}
-                      to={chip.route}
-                      dataTestId={chip.testId}
-                      className={CHIP_LINK_CLASS_NAME}
-                    >
-                      {content}
-                    </Link>
+                    <React.Fragment key={`spec-${idx}`}>
+                      <Link
+                        to={chip.route}
+                        dataTestId={chip.testId}
+                        className={CHIP_LINK_CLASS_NAME}
+                      >
+                        {content}
+                      </Link>
+                      {problem}
+                    </React.Fragment>
                   );
                 }
                 return (
-                  <span key={`spec-${idx}`} className={CHIP_CLASS_NAME}>
-                    {content}
-                  </span>
+                  <React.Fragment key={`spec-${idx}`}>
+                    <span className={CHIP_CLASS_NAME}>{content}</span>
+                    {problem}
+                  </React.Fragment>
                 );
               })}
               {/*

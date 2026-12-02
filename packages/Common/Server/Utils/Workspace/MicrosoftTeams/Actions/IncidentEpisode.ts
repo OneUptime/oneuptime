@@ -1,4 +1,5 @@
 import { MicrosoftTeamsIncidentEpisodeActionType } from "./ActionTypes";
+import MicrosoftTeamsTimezone from "../MicrosoftTeamsTimezone";
 import ObjectID from "../../../../../Types/ObjectID";
 import IncidentEpisodeService from "../../../../Services/IncidentEpisodeService";
 import IncidentEpisode from "../../../../../Models/DatabaseModels/IncidentEpisode";
@@ -6,12 +7,18 @@ import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import { TurnContext } from "../Botbuilder";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
+  WorkspaceEventStanding,
   WorkspaceEventStateOption,
   WorkspaceEventStateOptions,
   WorkspaceEventType,
 } from "../../WorkspaceMemberActions";
+import OnCallPersonPageAnswer from "../../../OnCall/OnCallPersonPageAnswer";
 import IncidentEpisodeStateTimeline from "../../../../../Models/DatabaseModels/IncidentEpisodeStateTimeline";
 import IncidentEpisodeInternalNote from "../../../../../Models/DatabaseModels/IncidentEpisodeInternalNote";
 import OnCallDutyPolicyExecutionLog from "../../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
@@ -25,11 +32,16 @@ import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
 import FeedMarkdown, {
   mdText,
 } from "../../../../../Utils/Markdown/FeedMarkdown";
+import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
+import MicrosoftTeamsCardChoices, {
+  MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
+} from "../MicrosoftTeamsCardChoices";
 
 export default class MicrosoftTeamsIncidentEpisodeActions {
   // What a change-state card says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No incident states are available to you in this project. Ask a project admin for access to them.";
+    "No incident states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static isIncidentEpisodeAction(data: { actionType: string }): boolean {
@@ -99,12 +111,27 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
           event: { type: WorkspaceEventType.IncidentEpisode, id: episodeId },
         });
 
-      // Somebody got there first: who and when, to whoever pressed.
-      if ((await WorkspaceMemberActions.getStanding(episode)).isAcknowledged) {
+      /*
+       * Somebody got there first: who and when, to whoever pressed. Paged
+       * into it by a policy a person started by hand, the presser answered
+       * that page by pressing (OnCallPersonPageAnswer): it stops, and is
+       * said first.
+       */
+      const standing: WorkspaceEventStanding =
+        await WorkspaceMemberActions.getStanding(episode);
+
+      if (standing.isAcknowledged) {
         await MicrosoftTeamsActionAnswer.replyAlready({
           turnContext: turnContext,
           event: episode,
           press: WorkspaceLatePress.Acknowledge,
+          answeredPageCount: await OnCallPersonPageAnswer.onAcknowledgePressed({
+            kind: "incident episode",
+            recordId: episode.id,
+            projectId: episode.projectId,
+            pressedByUserId: databaseProps.userId,
+            isResolved: standing.isResolved,
+          }),
         });
         return;
       }
@@ -209,7 +236,7 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
 
       // The title and the state and severity names are plain text, escaped as MarkdownEscape says a title must be.
       const message: string =
-        mdText`**Incident Episode Details**\n\n**Title:** ${episode.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(episode.description || "No description")}\n**State:** ${episode.currentIncidentState?.name || "Unknown"}\n**Severity:** ${episode.incidentSeverity?.name || "Unknown"}\n**Incident Count:** ${episode.incidentCount || 0}\n**Created At:** ${episode.createdAt ? new Date(episode.createdAt).toLocaleString() : "Unknown"}`.toString();
+        mdText`**Incident Episode Details**\n\n**Title:** ${episode.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(episode.description || "No description")}\n**State:** ${episode.currentIncidentState?.name || "Unknown"}\n**Severity:** ${episode.incidentSeverity?.name || "Unknown"}\n**Incident Count:** ${episode.incidentCount || 0}\n**Created At:** ${episode.createdAt ? MicrosoftTeamsTimezone.formatForActivity(episode.createdAt, turnContext.activity) : "Unknown"}`.toString();
 
       await turnContext.sendActivity(message);
       return;
@@ -326,7 +353,7 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
         );
       if (!card) {
         await turnContext.sendActivity(
-          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call Duty > Policies, or ask a project admin for access to one.",
+          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call > On-Call Policies, or ask a Project Admin for access to one.",
         );
         return;
       }
@@ -584,15 +611,24 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
         select: {
           name: true,
           _id: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: 50,
       });
 
-    const choices: Array<{ title: string; value: string }> = onCallPolicies
-      .map((policy: OnCallDutyPolicy) => {
+    // Two policies of one name told apart in their titles (#10314).
+    const choices: Array<{ title: string; value: string }> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
+      })
+    )
+      .map((option: WorkspaceNamedOption) => {
         return {
-          title: policy.name || "",
-          value: policy._id?.toString() || "",
+          title: option.label,
+          value: option.value,
         };
       })
       .filter((choice: { title: string; value: string }) => {
@@ -621,6 +657,12 @@ export default class MicrosoftTeamsIncidentEpisodeActions {
           style: "compact",
           choices: choices,
         },
+        // How long the policy pages, as the Dashboard's form says (#9006).
+        MicrosoftTeamsCardChoices.buildNoteElement(
+          getExecuteOnCallPolicyFormDescription(
+            OnCallPageRecordType.IncidentEpisode,
+          ),
+        ),
       ],
       actions: [
         {

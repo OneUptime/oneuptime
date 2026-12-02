@@ -28,6 +28,11 @@ export function getMessageQueueBreadcrumbs(
       "Queues",
       "Documentation",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUES_TOPOLOGY, [
+      "Project",
+      "Queues",
+      "Topology",
+    ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.MESSAGE_QUEUES_SETTINGS_LABEL_RULES,
       ["Project", "Queues", "Label Rules"],
@@ -48,6 +53,12 @@ export function getMessageQueueBreadcrumbs(
       "Project",
       "Queues",
       "View Queue",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY, [
+      "Project",
+      "Queues",
+      "View Queue",
+      "Topology",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUE_VIEW_TRACES, [
       "Project",
@@ -73,11 +84,21 @@ export function getMessageQueueBreadcrumbs(
       "View Queue",
       "Settings",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS,
+      ["Project", "Queues", "View Queue", "Recommendations"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUE_VIEW_DOCUMENTATION, [
       "Project",
       "Queues",
       "View Queue",
       "Documentation",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUE_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Queues",
+      "View Queue",
+      "Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.MESSAGE_QUEUE_VIEW_DELETE, [
       "Project",

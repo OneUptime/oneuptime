@@ -76,6 +76,43 @@ import SessionReplayUsersTable, {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayUsersTable";
 import { parseSessionReplayUserRollup } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayUsersApi";
 import { SessionReplayUserSessionsHandoff } from "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/SessionReplayListFilters";
+import {
+  chooseDropdownOption,
+  closeDropdown,
+  getShownDropdownValue,
+  openDropdown,
+} from "../../DropdownPicks";
+import { DefaultItemsOnPageOptions } from "../../../UI/Components/Pagination/PaginationUtil";
+
+/*
+ * The rows-per-page picker is the shared Dropdown (#9310): its combobox,
+ * inside the box "pagination-items-on-page-select" names (hidden: a locked
+ * react-select is left out of jsdom's accessibility tree, though its
+ * combobox is still there, disabled), and the page sizes its menu lists.
+ */
+const rowsPerPage: (container?: HTMLElement) => HTMLElement = (
+  container?: HTMLElement,
+): HTMLElement => {
+  return within(
+    within(container || document.body).getByTestId(
+      "pagination-items-on-page-select",
+    ),
+  ).getByRole("combobox", { hidden: true });
+};
+
+const listRowsPerPage: (container?: HTMLElement) => Array<string> = (
+  container?: HTMLElement,
+): Array<string> => {
+  openDropdown(rowsPerPage(container));
+  const names: Array<string> = screen
+    .getAllByRole("option")
+    .map((option: HTMLElement): string => {
+      return option.textContent || "";
+    });
+  closeDropdown(rowsPerPage(container));
+
+  return names;
+};
 
 const APP_ID: string = "0193c0de-1111-4aaa-8bbb-000000000001";
 const SESSION_A: string = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -965,7 +1002,11 @@ describe("SessionReplayUsersTable row actions on a phone", () => {
 });
 
 describe("SessionReplayUsersTable paging, reload, empty and error", () => {
-  it("uses the shared ModelTable footer with the fixed users page size", async () => {
+  /*
+   * #6565: the picker offered the one size the table read, a control that
+   * did nothing. It offers the shared sizes now, 50 still first.
+   */
+  it("uses the shared ModelTable footer and offers the shared page sizes, 50 by default", async () => {
     mockUsers(() => {
       return usersResponse([wireRollup()]);
     });
@@ -979,15 +1020,105 @@ describe("SessionReplayUsersTable paging, reload, empty and error", () => {
     );
 
     expect(pagination.parentElement).toHaveClass("bg-gray-50", "md:-mx-6");
-    expect(
-      Array.from(
-        screen
-          .getByTestId("pagination-items-on-page-select")
-          .querySelectorAll("option"),
-      ).map((option: Element): string | null => {
-        return option.getAttribute("value");
+    expect(listRowsPerPage()).toEqual(
+      DefaultItemsOnPageOptions.map((size: number): string => {
+        return String(size);
       }),
-    ).toEqual([String(SESSION_REPLAY_USERS_PAGE_SIZE)]);
+    );
+    expect(listRowsPerPage().length).toBeGreaterThan(1);
+    expect(getShownDropdownValue(rowsPerPage())).toBe(
+      String(SESSION_REPLAY_USERS_PAGE_SIZE),
+    );
+    expect(SESSION_REPLAY_USERS_PAGE_SIZE).toBe(50);
+    expect(requests()[0]!.data["limit"]).toBe(50);
+  });
+
+  /*
+   * The table pages by cursor, and a cursor marks where a page of one size
+   * ended: a new size reads page 1 again with no cursor, and its own next
+   * page reads with the cursor its page returned, never one the old size
+   * left behind.
+   */
+  it("choosing 25 reads 25 rows with no cursor, and its next page reads with the 25-row page's cursor", async () => {
+    const fiftyRowCursor: JSONObject = {
+      lastSeenUnixMs: NOW - 50 * 60_000,
+      groupKey: "u:fifty",
+    };
+    const twentyFiveRowCursor: JSONObject = {
+      lastSeenUnixMs: NOW - 25 * 60_000,
+      groupKey: "u:twenty-five",
+    };
+
+    mockUsers((data: JSONObject) => {
+      if (data["limit"] === 25) {
+        return usersResponse(
+          [wireRollup()],
+          data["cursor"] ? null : twentyFiveRowCursor,
+        );
+      }
+
+      return usersResponse([wireRollup()], fiftyRowCursor);
+    });
+
+    renderTable();
+
+    await waitForUserRows(1);
+
+    /* Page 2 at 50 a page, so a cursor of the old size is kept. */
+    fireEvent.click(screen.getByTestId("pagination-next-button"));
+
+    await waitFor(() => {
+      expect(requests().length).toBe(2);
+    });
+
+    expect(requests()[1]!.data).toMatchObject({
+      limit: 50,
+      cursor: fiftyRowCursor,
+    });
+
+    /* The picker is locked while a page loads. */
+    await waitFor(() => {
+      expect(rowsPerPage()).not.toBeDisabled();
+    });
+
+    chooseDropdownOption(rowsPerPage(), "25");
+
+    await waitFor(() => {
+      expect(requests().length).toBe(3);
+    });
+
+    expect(requests()[2]!.data["limit"]).toBe(25);
+    expect(requests()[2]!.data["cursor"]).toBeUndefined();
+
+    await waitFor(() => {
+      expect(getShownDropdownValue(rowsPerPage())).toBe("25");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pagination-next-button")).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByTestId("pagination-next-button"));
+
+    await waitFor(() => {
+      expect(requests().length).toBe(4);
+    });
+
+    expect(requests()[3]!.data).toMatchObject({
+      limit: 25,
+      cursor: twentyFiveRowCursor,
+    });
+    expect(requests()[3]!.data["cursor"]).not.toEqual(fiftyRowCursor);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pagination-next-button")).toBeDisabled();
+    });
+  });
+
+  it("a size never goes past the route's ceiling of 200 rows", () => {
+    for (const size of DefaultItemsOnPageOptions) {
+      expect(size).toBeLessThanOrEqual(200);
+    }
   });
 
   it("Next pages with the server's cursor and Next is disabled on the last page", async () => {
@@ -1156,7 +1287,8 @@ describe("SessionReplayUsersTable paging, reload, empty and error", () => {
 
   /*
    * Button's own left margin (md:ml-3, a dialog footer's) drew Retry 12px
-   * right of the words above it.
+   * right of the words above it. Neither the row nor the button carries a
+   * margin now.
    */
   it("Retry starts where the error's words do", async () => {
     mockUsers(() => {
@@ -1169,12 +1301,15 @@ describe("SessionReplayUsersTable paging, reload, empty and error", () => {
       "session-users-error-retry",
     );
 
-    expect(retry.parentElement).toHaveClass(
-      "[&>button]:ml-0",
-      "[&>button]:md:ml-0",
-      "[&>*>button]:ml-0",
-      "[&>*>button]:md:ml-0",
+    expect(retry.parentElement!.className).not.toMatch(
+      /(^|\s)(\S+:)?!?-?m[ls]-/u,
     );
+    // Nor does the button inside it: a Button has no margin of its own (#9128).
+    for (const button of Array.from(
+      retry.parentElement!.querySelectorAll("button"),
+    )) {
+      expect(button.className).not.toMatch(/(^|\s)(\S+:)?!?-?m[ls]-/u);
+    }
   });
 });
 

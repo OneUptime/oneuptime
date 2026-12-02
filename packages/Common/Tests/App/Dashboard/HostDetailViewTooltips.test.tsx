@@ -136,7 +136,10 @@ import {
   HostMetric,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/HostMetricDescriptions";
 import AggregationType from "../../../Types/BaseDatabase/AggregationType";
+// A tooltip draws a duration's figure held to its word (#8811).
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
+import { INFO_GLUE_ATTRIBUTE } from "../../../UI/Components/Tooltip/WordsWithInfoTooltip";
 
 const D: Record<HostMetric, string> = HOST_METRIC_DESCRIPTIONS;
 
@@ -466,7 +469,7 @@ describe("Host process view", () => {
       await renderProcess();
 
       expect(await explanationOnHover(infoButtonsFor(label)[index]!)).toBe(
-        D[key],
+        withDurationWordsHeld(D[key]),
       );
     },
   );
@@ -670,10 +673,10 @@ describe("Host process view", () => {
 
     expect(infoLabels()).toEqual(["CPU", "Memory (RSS)", "Disk I/O"]);
     expect(await explanationOnHover(infoButtonsFor("Disk I/O")[0]!)).toBe(
-      D.processDiskIoChart,
+      withDurationWordsHeld(D.processDiskIoChart),
     );
     expect(await explanationOnHover(infoButtonsFor("CPU")[0]!)).toBe(
-      D.processCpuChart,
+      withDurationWordsHeld(D.processCpuChart),
     );
   });
 });
@@ -741,7 +744,9 @@ describe("Host Windows service view", () => {
     async (label: string, key: HostMetric) => {
       await renderService();
 
-      expect(await explanationOnHover(infoButtonsFor(label)[0]!)).toBe(D[key]);
+      expect(await explanationOnHover(infoButtonsFor(label)[0]!)).toBe(
+        withDurationWordsHeld(D[key]),
+      );
     },
   );
 
@@ -761,16 +766,26 @@ describe("Host Windows service view", () => {
     }
   });
 
-  test("the timeline (i) sits beside the heading, not inside it", async () => {
+  /*
+   * The heading's (i) follows its last word, inside the heading's own words
+   * (WordsWithInfoTooltip, #8044): a heading that wraps keeps it beside the
+   * word it ends on, not at the far edge of the row.
+   */
+  test("the timeline (i) follows the heading's last word", async () => {
     await renderService();
 
     const heading: HTMLElement = screen.getByRole("heading", {
-      name: "Status timeline",
+      name: /^Status timeline/,
     });
     const button: HTMLElement = infoButtonsFor("Status timeline")[0]!;
+    const glue: HTMLElement | null = button.closest<HTMLElement>(
+      `[${INFO_GLUE_ATTRIBUTE}]`,
+    );
 
-    expect(heading).not.toContainElement(button);
-    expect(button.parentElement).toContainElement(heading);
+    expect(heading).toContainElement(button);
+    expect(glue).not.toBeNull();
+    expect(glue!.parentElement?.lastChild).toBe(glue);
+    expect(glue!.parentElement?.textContent?.trim()).toBe("Status timeline");
   });
 
   test("availability is a count of Running samples, as the text says", async () => {
@@ -885,7 +900,9 @@ describe("Host systemd unit view", () => {
     async (label: string, key: HostMetric) => {
       await renderUnit();
 
-      expect(await explanationOnHover(infoButtonsFor(label)[0]!)).toBe(D[key]);
+      expect(await explanationOnHover(infoButtonsFor(label)[0]!)).toBe(
+        withDurationWordsHeld(D[key]),
+      );
     },
   );
 
@@ -908,15 +925,16 @@ describe("Host systemd unit view", () => {
     expect(tile).toHaveTextContent("active in 3 of 4 samples");
   });
 
-  test("the unit type is read from the end of the name", async () => {
+  test("the unit type is read from the end of the name, as systemd writes it", async () => {
     await renderUnit();
 
     const tile: HTMLElement = infoButtonsFor("Unit Type")[0]!.closest(
       ".rounded-xl",
     ) as HTMLElement;
 
-    expect(tile).toHaveTextContent("Service");
-    expect(D.unitType).toContain("read from the end of its name");
+    expect(tile).toHaveTextContent("service");
+    expect(tile).not.toHaveTextContent("Service");
+    expect(D.unitType).toContain("as systemd writes it at the end");
   });
 
   test("with no samples the tiles keep their (i)s and the timeline is hidden", async () => {

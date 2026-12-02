@@ -7,6 +7,7 @@ import EditionLabel, {
 import { LicenseDetailsProps } from "../../../UI/Components/EditionLabel/LicenseDetails";
 import { announceLicenseChanged } from "../../../UI/Components/EditionLabel/LicenseEvents";
 import Navigation from "../../../UI/Utils/Navigation";
+import { writeReaderDay } from "../../../UI/Utils/ReaderMoments";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
@@ -314,7 +315,9 @@ describe("EditionLabel - an expired license in its grace period", () => {
       "enterprise-license-grace-notice",
     );
 
-    expect(notice).toHaveTextContent(
+    // The reader's day, as the Dashboard writes one (issue #8231).
+    expect(notice).toHaveTextContent(writeReaderDay(new Date(graceEndsAt)));
+    expect(notice).not.toHaveTextContent(
       new Date(graceEndsAt).toLocaleDateString(),
     );
     expect(notice).toHaveTextContent("5 days left");
@@ -410,7 +413,7 @@ describe("EditionLabel - an unlicensed installation's trial", () => {
 
     await waitFor(() => {
       expect(pill()).toHaveAccessibleName(
-        "Enterprise Edition (Trial, 10 days left), View details",
+        "Enterprise Edition (Trial, 10\u00A0days left), View details",
       );
     });
   });
@@ -424,7 +427,9 @@ describe("EditionLabel - an unlicensed installation's trial", () => {
 
     expect(notice).toHaveTextContent("Enterprise Edition trial: 10 days left");
     expect(notice).toHaveTextContent("No Enterprise license is installed");
-    expect(notice).toHaveTextContent(
+    // The reader's day, as the Dashboard writes one (issue #8231).
+    expect(notice).toHaveTextContent(writeReaderDay(new Date(graceEndsAt)));
+    expect(notice).not.toHaveTextContent(
       new Date(graceEndsAt).toLocaleDateString(),
     );
     /*
@@ -476,7 +481,7 @@ describe("EditionLabel - an unlicensed installation's trial", () => {
 
     await waitFor(() => {
       expect(pill()).toHaveAccessibleName(
-        "Enterprise Edition (Trial, 1 day left), View details",
+        "Enterprise Edition (Trial, 1\u00A0day left), View details",
       );
     });
   });
@@ -716,7 +721,7 @@ describe("EditionLabel - the Community Edition", () => {
 
   /*
    * SAML and OIDC single sign-on, for projects, status pages and the whole
-   * instance, and "Require SSO for login" are Community Edition features;
+   * instance, and "Require SSO to sign in" are Community Edition features;
    * the Enterprise column does not claim them.
    */
   it("lists single sign-on among the Community Edition's features, not the Enterprise Edition's", async () => {
@@ -740,7 +745,7 @@ describe("EditionLabel - the Community Edition", () => {
       });
 
     expect(communityFeatures).toContain(
-      'SAML and OIDC single sign-on (SSO) for projects, status pages, and the whole instance, including "Require SSO for login".',
+      'SAML and OIDC single sign-on (SSO) for projects, status pages, and the whole instance, including "Require SSO to sign in".',
     );
     expect(singleSignOnMentions(enterpriseColumn.textContent)).toEqual([]);
   });

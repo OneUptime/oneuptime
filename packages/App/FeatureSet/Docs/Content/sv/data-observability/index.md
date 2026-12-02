@@ -1,6 +1,6 @@
 # Dataobserverbarhet
 
-Dataobserverbarhet håller koll på tabellerna som ditt företag är beroende av, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks och Athena, och berättar när deras data är försenade, saknas, är felaktiga eller trasiga, innan de som använder dem märker det. Den lär sig varje tabells rytm på egen hand, läser varje databas katalog så att inget värde lämnar den, och kopplar varje dataproblem till den pipelinekörning, den driftsättning eller den uppströms tabell som ligger bakom det.
+Dataobserverbarhet håller koll på tabellerna som ditt företag är beroende av, i PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena och Microsoft Dataverse, och berättar när deras data är försenade, saknas, är felaktiga eller trasiga, innan de som använder dem märker det. Den lär sig varje tabells rytm på egen hand, läser varje databas katalog så att inget värde lämnar den, och kopplar varje dataproblem till den pipelinekörning, den driftsättning eller den uppströms tabell som ligger bakom det.
 
 Den svarar på fyra frågor:
 
@@ -37,7 +37,7 @@ flowchart TB
 - **Inget att konfigurera per tabell.** Rytmer, körscheman och vanliga körtider lärs in från vad varje tabell och pipeline gör, och en monitor som rekommenderas för en databas täcker varje tabell i den, även tabeller som skapas senare.
 - **Ett larm per orsak.** Ett larm vars uppströms tabell, pipeline eller databas redan har ett öppet larm ansluter sig till det larmet som dess följd, redan bekräftat, så att en trasig laddning bara når jouren en gång.
 - **Varje larm förklarar sig självt.** Det rangordnar den troliga orsaken, säger vad som beror på tabellen och vem som äger den, och lär sig av vad du säger om det: markera ett som **Inte ett problem** så förblir samma sak tyst nästa gång.
-- **OneUptime AI känner dina data.** Utredningar av datalarm utgår från tabellens skrivare, körningar och uppströms tabeller; i Fråga AI, Slack, Microsoft Teams och via AI-agenter kan du fråga om en tabell är aktuell; och en kontroll kan skrivas utifrån en mening. Se [OneUptime AI och API:t](/docs/data-observability/ai-and-api).
+- **OneUptime AI känner dina data.** Utredningar av datalarm utgår från tabellens skrivare, körningar och härkomst; i Fråga AI, Slack, Microsoft Teams och via AI-agenter kan du fråga om en tabell är aktuell och vad den byggs av; och en kontroll kan skrivas utifrån en mening. Se [OneUptime AI och API:t](/docs/data-observability/ai-and-api).
 
 ## Innan du börjar
 
@@ -49,20 +49,26 @@ flowchart TB
 :::steps
 ### Anslut en databas
 
-Öppna **Dataobserverbarhet**, gå till **Databaser** och välj **Anslut en databas**. Välj motor och ange en anslutningssträng med enbart läsbehörighet, eller namnet på den miljövariabel som din sond läser den från. [Anslut en databas](/docs/data-observability/connect) visar inloggningen för varje motor.
+Öppna **Dataobserverbarhet** och välj **Anslut en databas**, på **Översikt** eller på **Databaser**. Välj motor och ange en anslutningssträng med enbart läsbehörighet, eller namnet på den miljövariabel som din sond läser den från. [Anslut en databas](/docs/data-observability/connect) visar inloggningen för varje motor.
 
-### Se dess tabeller
+### Slå på dess rekommenderade larm
+
+En databas du ansluter öppnas på sidan **Rekommenderade larm**, eftersom ingen får veta något om dess tabeller förrän några av dem är på. Lägg till de larm du vill ha: en tabell som är försenad, en vars rader faller kraftigt eller är ovanligt få, en vars kolumner ändras, och en databas som slutar rapportera. Var och en är en vanlig monitor: jour, ägare, underhållsfönster och statussidor fungerar som för vilken annan som helst.
+
+### Läs översikten
 
 Inom fem minuter visas dess tabeller under **Tabeller**, var och en med sina rader, sin storlek och när den senast ändrades. En tabells aktualitet är känd när den har ändrats två gånger: **Färsk** så länge den håller sin rytm, **Sen** när den missar den.
 
-### Lägg till de rekommenderade larmen
-
-Välj **Rekommenderade larm** för databasen under **Databaser**, och lägg till de larm du vill ha: en tabell som är försenad, en vars rader faller kraftigt eller är ovanligt få, en vars kolumner ändras, och en databas som slutar rapportera. Var och en är en vanlig monitor: jour, ägare, underhållsfönster och statussidor fungerar som för vilken annan som helst.
+**Översikt** visar sedan vad som behöver någon nu, det värsta först: en databas som inte kunde läsas, en pipelinekörning som misslyckades eller är sen, en kontroll som misslyckas eller inte kunde köras, en avstämning som har glidit isär, och en dataprodukt eller tabell som är sen. Varje punkt säger vem som äger den och om dess larm är öppet, eller att ingen får veta något eftersom dess databas inte har något larm på, och öppnar sidan där det rättas till. Tills projektet är konfigurerat visar **Översikt** stegen som återstår: larm på varje databas, ägare till tabellerna, en kontroll och dina pipelinekörningar. Talet vid **Översikt** i menyn räknar det som kräver någon, och **Problem**, strax under, visar vart och ett, en sida i taget, filtrerat på typ, databas, ägare (eller **Ingen ägare**) och om ett larm är öppet. Varje tal på **Översikt** öppnar sin lista: **Kräver åtgärd** öppnar **Problem**, **Sena tabeller** öppnar **Tabeller** med bara de sena, och **Misslyckade kontroller** öppnar **Kontroller** med bara de som misslyckas.
 :::
+
+## Var du hittar vad
+
+Menyn följer de frågor du ställer om dina data. Dess första avsnitt har sidorna för varje dag: **Översikt**, **Problem**, **Tabeller**, **Pipelines**, **Schemaändringar**, **Databaser** och **Lagringssökvägar**. **Kvalitet** har reglerna som data måste följa, **Kontroller** och **Avstämningar**, och **Användning** vem som förlitar sig på dem och vad de kostar: **Dataprodukter**, **BI-instrumentpaneler**, **Lagerkostnad** och **Oanvända tabeller**. **Regler** (**Ägarregler** och **Etikettregler**), **Hjälp** och **Avancerad** (**Inställningar** och **Borttagna tabeller**) är ihopfällda tills du öppnar dem.
 
 ## Vad det kostar
 
-På OneUptime Cloud är de första 100 tabellerna i ett projekt gratis. Varje tabell därefter kostar 1 $ i månaden, och 0,25 $ över 1 000. Vyer är gratis, liksom tabellerna i en databas du slutar bevaka. En kontroll med en avisering faktureras som en aktiv monitor. **Databaser** och **Översikt** visar hur många tabeller ditt projekt bevakar och vad de kostar, och [Priser](https://oneuptime.com/pricing) har en kalkylator.
+På OneUptime Cloud är de första 100 tabellerna i ett projekt gratis. Varje tabell därefter kostar 1 $ i månaden, och 0,25 $ över 1 000. Vyer är gratis, liksom tabellerna i en databas du slutar bevaka. En kontroll med ett larm faktureras som en aktiv monitor. **Databaser** och **Översikt** visar hur många tabeller ditt projekt bevakar och vad de kostar, och [Priser](https://oneuptime.com/pricing) har en kalkylator.
 
 En egenhostad OneUptime betalar ingenting för tabeller.
 
@@ -74,5 +80,5 @@ En egenhostad OneUptime betalar ingenting för tabeller.
 - [Kontroller och avstämningar](/docs/data-observability/checks): Regler för en tabells värden, att jämföra en tabell med dess kopia, och dbt:s tester.
 - [Härkomst och pipelines](/docs/data-observability/lineage-and-pipelines): OpenLineage, dbt, Fivetran och Airbyte, och ett larm per orsak.
 - [Dataprodukter](/docs/data-observability/data-products): Aktualitets-SLA:er för dem som använder data, på statussidor och som SLO:er.
-- [OneUptime AI och API:t](/docs/data-observability/ai-and-api): Utredningar, en kontroll utifrån en mening, aktualitet för AI-agenter, och varje endpoint.
+- [OneUptime AI och API:t](/docs/data-observability/ai-and-api): Utredningar, en kontroll utifrån en mening, aktualitet och härkomst för AI-agenter, och varje endpoint.
 :::

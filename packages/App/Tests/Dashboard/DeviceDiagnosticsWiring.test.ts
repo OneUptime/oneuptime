@@ -209,6 +209,22 @@ describe("the pure view-model", () => {
   const TRANSLATE_TEMPLATE_SPECIFIER: string =
     "Common/UI/Utils/TranslateTemplate";
 
+  /*
+   * The words for an error nobody explained (#7307): a gateway's 502, a
+   * server failure with its reference, said in the reader's language inside
+   * the view-model's own sentence. React-free and window-free: who reads the
+   * page is told to it at runtime (ErrorReader), never imported, and the
+   * test below holds its imports to that.
+   */
+  const ERROR_IN_SENTENCE_SPECIFIER: string = "Common/UI/Utils/ErrorInSentence";
+
+  /*
+   * The Dashboard's one duration helper (#7418), for a round trip in the
+   * reader's words: it re-exports Common/Utils/Milliseconds, which reads
+   * only Common/Types, and the test below holds both to that.
+   */
+  const MILLISECONDS_SPECIFIER: string = "../../Utils/Milliseconds";
+
   test("imports nothing that reads window at load", () => {
     const specifiers: Array<string> = [];
     let match: RegExpExecArray | null = null;
@@ -225,10 +241,215 @@ describe("the pure view-model", () => {
         specifier,
         specifier.startsWith("Common/Types/") ||
           specifier === METRIC_DESCRIPTIONS_SPECIFIER ||
-          specifier === TRANSLATE_TEMPLATE_SPECIFIER,
+          specifier === TRANSLATE_TEMPLATE_SPECIFIER ||
+          specifier === ERROR_IN_SENTENCE_SPECIFIER ||
+          specifier === MILLISECONDS_SPECIFIER,
       ]).toEqual([specifier, true]);
       expect(BROWSER_BOUND_MODULE_PATTERN.test(specifier)).toBe(false);
     }
+  });
+
+  test("the error words it reads import only types, the sentence joiner and the refusals that carry values, which import only the translation helpers", () => {
+    const importsOf: (raw: string) => Array<string> = (
+      raw: string,
+    ): Array<string> => {
+      // `from "x"`, a bare `import "x"`, `import("x")` and `require("x")`.
+      return Array.from(
+        raw.matchAll(
+          /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\(\s*)"([^"]+)"/g,
+        ),
+      )
+        .map((found: RegExpMatchArray): string => {
+          return found[1]!;
+        })
+        .sort();
+    };
+
+    /*
+     * A refusal that carries values (#7704: a monitor template's type
+     * mismatch) is said in the reader's words here too: its module and the
+     * type it is built on import only the translation helpers.
+     */
+    expect(
+      importsOf(readRaw(COMMON_ROOT, "UI", "Utils", "ErrorInSentence.ts")),
+    ).toEqual([
+      "../../Types/Billing/PlanRequiredRefusal",
+      "../../Types/Billing/ProjectBillingRefusals",
+      "../../Types/CloudConnection/AwsRoleExternalIdRefusal",
+      "../../Types/DataObservability/DataCheckRefusals",
+      "../../Types/DataSecurity/DataSecurityIssuePullRequestLink",
+      "../../Types/Database/UniqueName",
+      "../../Types/Database/UniqueValueTaken",
+      "../../Types/Exception/RefusalWithValues",
+      "../../Types/Exception/UnexplainedError",
+      "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce",
+      "../../Types/SecurityCase/SecurityCasePullRequestLink",
+      "../../Types/Translator",
+      "../../Utils/Monitor/MonitorTemplateLinkRefusal",
+      "../../Utils/NetworkDiscovery/DiscoveryScanRun",
+      "./SentenceSeparator",
+    ]);
+    /*
+     * A responder an escalation rule pages already (#10538), a plan a
+     * feature needs and a value another record holds (#10967), and a pull
+     * request a security case cannot link (#10858): each refusal lives in a
+     * module of its own that imports only the translation helpers.
+     */
+    for (const refusals of [
+      ["Billing", "PlanRequiredRefusal.ts"],
+      // Why a project's plan, trial or balance was not changed (#11059).
+      ["Billing", "ProjectBillingRefusals.ts"],
+      ["Database", "UniqueValueTaken.ts"],
+      ["OnCallDutyPolicy", "EscalationRuleResponderOnce.ts"],
+      ["SecurityCase", "SecurityCasePullRequestLink.ts"],
+    ]) {
+      expect({
+        refusals: refusals.join("/"),
+        imports: importsOf(readRaw(COMMON_ROOT, "Types", ...refusals)),
+      }).toEqual({
+        refusals: refusals.join("/"),
+        imports: ["../Exception/RefusalWithValues", "../Translator"],
+      });
+    }
+    // An AWS role that lets OneUptime in without the project's external ID (#10405, #10425).
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Types",
+          "CloudConnection",
+          "AwsRoleExternalIdRefusal.ts",
+        ),
+      ),
+    ).toEqual(["../Exception/RefusalWithValues", "../Translator"]);
+    // A data check's refusals (#7530), said in the reader's words the same way.
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Types",
+          "DataObservability",
+          "DataCheckRefusals.ts",
+        ),
+      ),
+    ).toEqual(["../Exception/RefusalWithValues", "../Translator"]);
+    /*
+     * And a name another team, label, on-call policy or schedule of the
+     * project has (#9674, #9742): the refusals live beside the rule that
+     * compares names, which imports only the translation helpers as well.
+     */
+    expect(
+      importsOf(readRaw(COMMON_ROOT, "Types", "Database", "UniqueName.ts")),
+    ).toEqual(["../Exception/RefusalWithValues", "../Translator"]);
+    expect(
+      importsOf(
+        readRaw(COMMON_ROOT, "Types", "Exception", "RefusalWithValues.ts"),
+      ),
+    ).toEqual(["../Translator"]);
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Utils",
+          "Monitor",
+          "MonitorTemplateLinkRefusal.ts",
+        ),
+      ),
+    ).toEqual([
+      "../../Types/Exception/RefusalWithValues",
+      "../../Types/Translator",
+    ]);
+    /*
+     * A discovery scan's Run Again refusals (#10698), with the scan's
+     * statuses they name, which import nothing.
+     */
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Utils",
+          "NetworkDiscovery",
+          "DiscoveryScanRun.ts",
+        ),
+      ),
+    ).toEqual([
+      "../../Types/Exception/RefusalWithValues",
+      "../../Types/Translator",
+      "./DiscoveryScanStatus",
+    ]);
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Utils",
+          "NetworkDiscovery",
+          "DiscoveryScanStatus.ts",
+        ),
+      ),
+    ).toEqual([]);
+    /*
+     * A pull request a Data Security issue cannot link (#10831): the
+     * refusals it shares with a security case's links, and the issue's
+     * statuses it names, which import nothing.
+     */
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Types",
+          "DataSecurity",
+          "DataSecurityIssuePullRequestLink.ts",
+        ),
+      ),
+    ).toEqual([
+      "../Exception/RefusalWithValues",
+      "../SecurityCase/SecurityCasePullRequestLink",
+      "../Translator",
+      "./DataSecurityIssueStatus",
+    ]);
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Types",
+          "DataSecurity",
+          "DataSecurityIssueStatus.ts",
+        ),
+      ),
+    ).toEqual([]);
+    /*
+     * The sentence joiner is a module of its own, which imports nothing
+     * (SentenceSeparator): joined through DeleteConsequences, the error
+     * words brought its table of sentences about deleting records into
+     * every page's first load (first-load-budgets.js).
+     */
+    expect(
+      importsOf(readRaw(COMMON_ROOT, "UI", "Utils", "SentenceSeparator.ts")),
+    ).toEqual([]);
+  });
+
+  test("the duration helper it reads imports only Common's helper, which imports only Common/Types", () => {
+    const importsOf: (raw: string) => Array<string> = (
+      raw: string,
+    ): Array<string> => {
+      return Array.from(raw.matchAll(/\bfrom\s+"([^"]+)"/g))
+        .map((found: RegExpMatchArray): string => {
+          return found[1]!;
+        })
+        .sort();
+    };
+
+    expect(
+      importsOf(readRaw(DASHBOARD_SRC, "Utils", "Milliseconds.ts")),
+    ).toEqual(["Common/Utils/Milliseconds", "Common/Utils/Milliseconds"]);
+    // NoBreakSpaces keeps a figure and its unit on one line (formatDurationInUnit).
+    expect(importsOf(readRaw(COMMON_ROOT, "Utils", "Milliseconds.ts"))).toEqual(
+      [
+        "../Types/DateLanguage",
+        "../Types/NoBreakSpaces",
+        "../Types/Translator",
+      ],
+    );
   });
 
   test("the metric descriptions it reads import only the translation-key marker", () => {

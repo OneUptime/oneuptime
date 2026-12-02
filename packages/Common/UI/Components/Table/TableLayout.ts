@@ -1,3 +1,6 @@
+import { LongWordHyphenation } from "../HyphenatedWords/LongWords";
+import { CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME } from "../../Utils/LineDirection";
+
 /*
  * How a table draws its header row, its rows and its cells (Table,
  * TableHeader, TableRow and the TableSkeletonRows a table shows while it
@@ -129,6 +132,30 @@ export const TABLE_HEADER_CONTENT_WRAP_CLASS_NAME: string =
   "[[data-wrap-headers=true]_&]:whitespace-normal";
 
 /*
+ * ...and a long word in the reader's language - a German compound,
+ * "Warnungsnummer" (Alert Number) - breaks where its language hyphenates
+ * it, with a hyphen: one word of 14 letters set the column's width over
+ * values a third as wide ("ALT-10"), and in German at 1280px beside the
+ * side menu the alerts list ran past its card, or its state pills were cut
+ * to "E." to make room. Only a word of TABLE_HEADER_HYPHENATED_WORD_LENGTH
+ * letters or more, each in a span of its own (HyphenatedWords), and five
+ * letters at least either side of the hyphen: Firefox and Safari hyphenate
+ * whatever word ends a line, where the shorter words of a name wrap whole
+ * ("Betroffene / Ressourcen"). A name left in English is never hyphenated:
+ * the page says lang="en", and English names were written to fit. Only
+ * while the header row wraps: on one line, nothing breaks.
+ */
+export const TABLE_HEADER_HYPHENATED_WORD_LENGTH: number = 12;
+
+export const TABLE_HEADER_LONG_WORD_CLASS_NAME: string =
+  "hyphens-auto [hyphenate-limit-chars:12_5_5] [-webkit-hyphenate-limit-before:5] [-webkit-hyphenate-limit-after:5]";
+
+export const TABLE_HEADER_LONG_WORDS: LongWordHyphenation = {
+  minimumWordLength: TABLE_HEADER_HYPHENATED_WORD_LENGTH,
+  longWordClassName: TABLE_HEADER_LONG_WORD_CLASS_NAME,
+};
+
+/*
  * The header row stays under the page's top bar (MasterPage publishes its
  * height as --app-header-height) while a long page scrolls - only while the
  * table is as wide as the card: when its rows scroll sideways the table is a
@@ -209,6 +236,25 @@ export const TABLE_PRIMARY_CELL_TEXT_CLASS_NAME: string =
  * is right under it.
  */
 export const TABLE_ROW_RULE_CLASS_NAME: string = "border-b border-gray-100";
+
+/*
+ * A row's note (Table's getRowNote): a line about the row drawn across its
+ * whole width, under its cells - OneUptime AI's verdict on a finding and
+ * why, a suggestion's reason - where a column was too narrow to hold a
+ * sentence (#6105, #10372). It starts where the row's first value does,
+ * sits close under the row, and takes the row's hairline under it. On a
+ * phone's card it sits above the card's buttons.
+ */
+export const TABLE_ROW_NOTE_CELL_CLASS_NAME: string =
+  "pb-3 pt-0 [[data-density=compact]_&]:pb-2 align-top text-sm leading-6 whitespace-normal break-words font-normal text-gray-700";
+
+export const TABLE_CARD_ROW_NOTE_CLASS_NAME: string =
+  "[@container(min-width:30rem)]:col-span-2 min-w-0 whitespace-normal break-words text-sm leading-6 text-gray-700";
+
+// The rows of a row with a note, lit together under the pointer.
+export const TABLE_ROW_LIT_CLASS_NAME: string = "bg-gray-50";
+
+export const TABLE_ROW_NOTE_TEST_ID: string = "table-row-note";
 
 /*
  * The cells before the columns: a drag grip (28px tall, so 10px above and
@@ -358,13 +404,15 @@ export const TABLE_CELL_MAX_WIDTH_CLASS_NAME: string = "max-w-[20rem]";
 
 /*
  * A record's link (a monitor, a host, a cluster - MonitorElement and its
- * fourteen siblings) draws its icon and name in a flex row: <span
- * class="flex"><div><svg/></div> name</span>. No ellipsis reaches the text
- * of a flex row, so a long name was cut off mid-letter at the cell's edge.
- * In a table's cell that row is laid out as a line of text instead - the
- * icon an inline box, centred on the name - and the name ends in "...".
- * Matched on that exact class, so a flex row of any other shape is left
- * alone.
+ * siblings) draws its name alone in a flex row: <span class="flex">
+ * name</span>. No ellipsis reaches the text of a flex row, so a long name
+ * was cut off mid-letter at the cell's edge. In a table's cell that row is
+ * laid out as a line of text instead, and the name ends in "...". Matched
+ * on that exact class, so a flex row of any other shape is left alone -
+ * among them the same link with its kind's icon (the Dashboard's
+ * RecordLinkName), whose name is a line of its own beside the icon that
+ * reads its own way and draws its own "...": laid out as the cell's line,
+ * an English name on an Arabic page was cut at its start.
  */
 export const TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES: string =
   "[&_span[class=flex]]:inline [&_span[class=flex]>div]:inline-block [&_span[class=flex]>div]:align-middle";
@@ -381,7 +429,36 @@ export const TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES: string =
 export const TABLE_CELL_PART_LINE_CLASS_NAME: string =
   "[&>:is(span,p,div,a):not([class*=inline-])]:leading-6";
 
-export const TABLE_CELL_TRUNCATE_CLASS_NAMES: string = `overflow-x-clip text-ellipsis ${TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES} ${TABLE_CELL_PART_LINE_CLASS_NAME}`;
+/*
+ * ROOM FOR A FOCUSED RESOURCE'S RING AT ITS SIDES (#6862).
+ *
+ * A list in a cell (TableColumnListComponent: a row's Affected Resources,
+ * monitors, teams) keeps each item to its line, clipped sideways
+ * (TABLE_LIST_ITEM_CLASS_NAME), and a resource's link starts flush with its
+ * item's start, its icon first. Tabbed onto, the link's ring is drawn just
+ * outside it, and the item's clip cut the ring's start side off - the left
+ * on an English page, the right on a Persian one - and both sides of a
+ * name long enough to fill the column. The cell's value box clipped there
+ * too, so mending the item alone would not do.
+ *
+ * So an item clips a ring's width (3px) outside its words: padded by it,
+ * and pulled back out by as much (a negative margin), so its words, its
+ * "..." and the room it takes in its column stay exactly where they were;
+ * only the clip's edges move out. And the value box of a cell that holds a
+ * list (TABLE_LIST_ATTRIBUTE) leaves the clip to the items, which each cut
+ * their own line short: clipped at its own edges, it cut the room the
+ * items keep for the ring off again.
+ */
+export const TABLE_LIST_ITEM_RING_ROOM_CLASS_NAME: string =
+  "-mx-[3px] px-[3px]";
+
+// On a list's own element in a table's cell: its items clip themselves.
+export const TABLE_LIST_ATTRIBUTE: string = "data-table-list";
+
+export const TABLE_CELL_LIST_LEAVES_CLIP_CLASS_NAME: string =
+  "[&:has(>[data-table-list])]:overflow-x-visible";
+
+export const TABLE_CELL_TRUNCATE_CLASS_NAMES: string = `overflow-x-clip text-ellipsis ${TABLE_CELL_LIST_LEAVES_CLIP_CLASS_NAME} ${TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES} ${TABLE_CELL_PART_LINE_CLASS_NAME}`;
 
 /*
  * The narrowest a column of prose (Column.wrapContent) is drawn. When the
@@ -398,6 +475,19 @@ export const TABLE_WRAP_CELL_MIN_WIDTH_CLASS_NAME: string = "min-w-[10rem]";
  * taller, and every row with one stood taller than the rows without.
  */
 export const TABLE_CELL_CONTENT_ALIGN_CLASS_NAME: string = "[&>*]:align-top";
+
+/*
+ * The box a column of prose (Column.wrapContent) draws its value in when
+ * the value reads the other way from the page - an English description on
+ * an Arabic page (TableRow's lineDirection), with that dir. The cell's own
+ * box keeps the page's way, its cap and its floor; this one is as wide as
+ * the value's words, so a short value still starts where the column's
+ * other values do, and a long one wraps with each line from its own start
+ * (CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME). Aligned to its end
+ * instead, as a one-line value is, every line of it lined up on the right.
+ * What it holds keeps to the top of its line, as a cell's content does.
+ */
+export const TABLE_WRAP_CELL_OTHER_WAY_LINE_CLASS_NAME: string = `${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME} ${TABLE_CELL_CONTENT_ALIGN_CLASS_NAME}`;
 
 /*
  * The value of a row's name - its first column, drawn as a line of text -
@@ -419,9 +509,30 @@ export const TABLE_CELL_CONTENT_ALIGN_CLASS_NAME: string = "[&>*]:align-top";
  * words only ended "grace@acme-commerce.example" as "grace@acme-..." and
  * "Customer-Facing Checkout API" as "Customer-Facing..." in a column with
  * room for twice the words, each row cut at a different width.
+ *
+ * A line read right to left breaks between words
+ * (TABLE_RIGHT_TO_LEFT_LINE_BREAKS).
  */
 export const TABLE_PRIMARY_FILL_CONTENT_CLASS_NAME: string =
-  "data-[fill=true]:max-w-none data-[fill=true]:min-w-[10rem] data-[fill=true]:whitespace-normal data-[fill=true]:break-all data-[fill=true]:line-clamp-1";
+  "data-[fill=true]:max-w-none data-[fill=true]:min-w-[10rem] data-[fill=true]:whitespace-normal data-[fill=true]:break-all data-[fill=true]:[&:dir(rtl)]:[word-break:normal] data-[fill=true]:[&:dir(rtl)]:[overflow-wrap:anywhere] data-[fill=true]:line-clamp-1";
+
+/*
+ * How a line read right to left breaks, where a line read left to right
+ * breaks between any two letters (break-all): between words, and inside a
+ * word only when the word alone is wider than the line (overflow-wrap:
+ * anywhere, which still lets its column give way down to its floor).
+ * Arabic and Persian join a word's letters: a word broken between two of
+ * them is drawn in other letter forms, and Chrome then drew a one-line
+ * clamp's "..." over the middle of the line - "خدمة تسجيل الدخول
+ * للمستخدمين في المملكة العربية" was cut short to "...في المملكةلعربي...",
+ * its space and a letter gone. The line's own way is read by :dir(), so
+ * an English name on an Arabic page (dir="ltr", LineDirection) still runs
+ * to its column's end.
+ */
+export const TABLE_RIGHT_TO_LEFT_LINE_BREAKS: ReadonlyArray<string> = [
+  "[&:dir(rtl)]:[word-break:normal]",
+  "[&:dir(rtl)]:[overflow-wrap:anywhere]",
+];
 
 /*
  * The least a name set free is cut short to: 10rem
@@ -463,12 +574,28 @@ export const TABLE_VALUE_GIVE_FLOOR_IN_PX: number = 128;
  * scrolls as it was, every value whole and its header on one line - it has
  * the scroll's room to show them in - and in a box narrower than 48rem it
  * is drawn as cards instead (TableFit). In German at 1280px the alerts list
- * was 19px past its card given way, and 147px past it drawn whole.
+ * was 19px past its card given way, and 147px past it drawn whole. A box of
+ * 48rem or more, which has no cards to turn to, keeps a table given way up
+ * to 8rem past it (TableFit's TABLE_WIDE_BOX_NEARLY_FITS_WITHIN_IN_PX).
  */
 export const TABLE_NEARLY_FITS_WITHIN_IN_PX: number = 32;
 
+/*
+ * What the rows of a table say of themselves - a custom property only
+ * their own class sets - so the table's measuring can tell whether the
+ * page has written the rules they are drawn by (useTableScrollState's
+ * areRowRulesDrawn). Its loading placeholders never carry it: on a page's
+ * first list the commit that draws the first rows draws it first, and the
+ * Dashboard's Tailwind runtime writes its rule, with every other class new
+ * in that commit, only after it.
+ */
+export const TABLE_ROWS_DRAWN_PROPERTY: string = "--ou-table-rows-drawn";
+
+export const TABLE_ROWS_DRAWN_CLASS_NAME: string = "[--ou-table-rows-drawn:1]";
+
 export const TABLE_VALUE_GIVE_CLASS_NAME: string = [
-  "data-[give=line]:min-w-[8rem] data-[give=line]:whitespace-normal data-[give=line]:break-all data-[give=line]:line-clamp-1",
+  // Right to left, between words (TABLE_RIGHT_TO_LEFT_LINE_BREAKS).
+  "data-[give=line]:min-w-[8rem] data-[give=line]:whitespace-normal data-[give=line]:break-all data-[give=line]:[&:dir(rtl)]:[word-break:normal] data-[give=line]:[&:dir(rtl)]:[overflow-wrap:anywhere] data-[give=line]:line-clamp-1",
   "data-[give=box]:grid data-[give=box]:min-w-[8rem] data-[give=box]:grid-cols-1 data-[give=box]:justify-items-start [&[data-give=box]>*]:min-w-0 [&[data-give=box]>*]:max-w-full",
 ].join(" ");
 
@@ -539,9 +666,23 @@ function namesUtility(className: string | undefined, prefix: string): boolean {
  * resources, monitors or teams): on its own line, cut short with an
  * ellipsis when it is wider than the column - a record's link laid out as
  * a line of text, so its name ends in "..." rather than mid-letter
- * (TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES).
+ * (TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES). A resource's link with its
+ * icon keeps to the item's one line too, its name cut short at its own
+ * end by a line of its own (the Dashboard's RecordLinkName).
+ *
+ * Clipped across only (overflow-x-clip, not truncate's overflow-hidden),
+ * as a cell's value is (TABLE_CELL_TRUNCATE_CLASS_NAMES): a link's focus
+ * ring shows above and below it. A resource's icon and name are a box as
+ * tall as the item's line, and an item clipped all round would hide the
+ * whole of its ring - a keyboard could not see which resource it was on.
+ * Still a box of its own for what it holds (flow-root), as overflow-hidden
+ * made it: a clip does not, and the margins of a block inside an item
+ * would run out through it into the next item's.
+ *
+ * And clipped a ring's width outside its words, so the ring shows at its
+ * sides too (TABLE_LIST_ITEM_RING_ROOM_CLASS_NAME).
  */
-export const TABLE_LIST_ITEM_CLASS_NAME: string = `truncate ${TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES}`;
+export const TABLE_LIST_ITEM_CLASS_NAME: string = `flow-root overflow-x-clip text-ellipsis whitespace-nowrap ${TABLE_LIST_ITEM_RING_ROOM_CLASS_NAME} ${TABLE_CELL_INLINE_RECORD_LINK_CLASS_NAMES}`;
 
 /*
  * The same item in a field of a phone's card (TableCardContext): the card

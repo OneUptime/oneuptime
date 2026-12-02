@@ -39,9 +39,9 @@ Uma nova execução fica **Agendado** até que um Worker a assuma e a marque com
 
 Uma execução de runbook é criada de cinco maneiras:
 
-1. **Automaticamente por uma regra**: uma [regra de runbook](/docs/runbooks/rules) a inicia quando é criado um incidente, alerta ou evento de manutenção programada que corresponde. Uma regra de IA também pode iniciar uma; consulte [AI SRE](/docs/ai/ai-sre).
-2. **Manualmente a partir de um evento**: clique em **Executar Runbook** em um incidente, alerta ou evento de manutenção programada. A execução fica ligada a esse evento.
-3. **Manualmente a partir da página do runbook**: clique em **Executar agora** na página **Visão geral** de um runbook. A execução não fica ligada a nenhum incidente, alerta ou evento de manutenção programada.
+1. **Automaticamente por uma regra**: uma [regra de runbook](/docs/runbooks/rules) a inicia quando é criado um incidente, alerta ou evento de manutenção que corresponde. Uma regra de IA também pode iniciar uma; consulte [AI SRE](/docs/ai/ai-sre).
+2. **Manualmente a partir de um evento**: clique em **Executar Runbook** em um incidente, alerta ou evento de manutenção. A execução fica ligada a esse evento.
+3. **Manualmente a partir da página do runbook**: clique em **Executar agora** na página **Visão geral** de um runbook. A execução não fica ligada a nenhum incidente, alerta ou evento de manutenção.
 4. **Por agendamento**: o agendamento do runbook a inicia em horários definidos. Veja [Executar por agendamento](/docs/runbooks/triggers#executar-por-agendamento).
 5. **A partir de outra ferramenta**: um `POST` para a URL do webhook do runbook a inicia, com os valores que a chamada envia. Veja [Chamar o webhook](/docs/runbooks/triggers#chamar-o-webhook).
 
@@ -49,7 +49,7 @@ Para iniciar uma manualmente:
 
 :::tabs
 @tab A partir de um evento
-1. Abra o incidente, alerta ou evento de manutenção programada e vá para a página **Runbooks** dele.
+1. Abra o incidente, alerta ou evento de manutenção e vá para a página **Runbooks** dele.
 2. Clique em **Executar Runbook**. A caixa de diálogo **Executar um Runbook** lista os runbooks do projeto que estão ligados.
 3. Clique em **Executar** ao lado do runbook. A execução aparece na lista do evento: clique em **Ver** para abri-la.
 @tab A partir do runbook
@@ -58,7 +58,7 @@ Para iniciar uma manualmente:
 3. A página da execução se abre.
 :::
 
-Iniciar uma execução exige Project Owner, Project Admin, Project Member, Runbook Admin ou Runbook Member, ou a permissão **Create Runbook Execution**. Runbook Viewer e Viewer veem **Executar agora** bloqueado, com o motivo. Consulte [Permissões](/docs/runbooks/configuration#permissões).
+Iniciar uma execução exige Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de runbooks ou Membro de runbooks, ou a permissão **Create Runbook Execution**. Visualizador de runbooks e Visualizador veem **Executar agora** bloqueado, com o motivo. Consulte [Permissões](/docs/runbooks/configuration#permissões).
 
 ## A visão da execução
 
@@ -88,6 +88,8 @@ Enquanto a execução está pausada, você também pode pular uma etapa automati
 | Qualquer etapa, enquanto há etapas em execução | Não | Não |
 
 Concluir, aprovar, pular e cancelar exigem as mesmas funções que iniciar uma execução, ou a permissão **Edit Runbook Execution**.
+
+A página **Registros de auditoria** do runbook registra quem iniciou cada execução, quem aprovou, concluiu ou pulou cada uma de suas etapas e quem a cancelou. Uma etapa aparece como o que foi feito com ela, por exemplo `Approved "Restart the API" (step 3)`, nunca com o que a etapa imprimiu nem com a nota deixada com ela.
 
 ## Intercalar etapas manuais e automatizadas
 
@@ -119,14 +121,14 @@ Uma execução é um registro único e imutável. Para executar o runbook de nov
 
 | Onde | O que lista |
 | --- | --- |
-| As **Registros → Execuções** de um runbook | Todas as execuções desse runbook, com filtros por status e data de início, e uma coluna **Acionado por**. |
+| **Avançado → Execuções** de um runbook | Todas as execuções desse runbook, com filtros por status e data de início, e uma coluna **Acionado por**. |
 | **Runbooks → Execuções** | Todas as execuções de todos os runbooks do projeto. |
 | A página **Runbooks** de um incidente, alerta ou evento | As execuções ligadas a ele. A visão geral do evento também as mostra, assim que houver alguma. |
 
 ## Solução de problemas
 
 :::details Run Now está bloqueado
-Sua função lê runbooks, mas não os executa: o botão diz "Você não tem permissão para iniciar execuções de runbook neste projeto." Peça Runbook Member ou a permissão **Create Runbook Execution**.
+Sua função lê runbooks, mas não os executa: o botão diz "Você não tem permissão para iniciar execuções de runbook neste projeto." Peça a função Membro de runbooks ou a permissão **Create Runbook Execution**.
 :::
 
 :::details Iniciar uma execução falha com "Runbook is disabled" ou "Runbook has no steps to run"

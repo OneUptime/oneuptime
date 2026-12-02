@@ -12,6 +12,7 @@ import OpenStackClouds from "../Pages/OpenStack/Clouds";
 import OpenStackDocumentation from "../Pages/OpenStack/Documentation";
 import OpenStackSettingsOwnerRules from "../Pages/OpenStack/Settings/OwnerRules";
 import OpenStackSettingsLabelRules from "../Pages/OpenStack/Settings/LabelRules";
+import OpenStackRulesAuditLogs from "../Pages/OpenStack/Settings/RulesAuditLogs";
 import OpenStackArchived from "../Pages/OpenStack/Archived";
 import OpenStackCloudOverview from "../Pages/OpenStack/View/Index";
 import OpenStackCloudServices from "../Pages/OpenStack/View/Services";
@@ -73,6 +74,7 @@ import OpenStackCloudCapacity from "../Pages/OpenStack/View/Capacity";
 import OpenStackCloudSpend from "../Pages/OpenStack/View/Spend";
 import OpenStackCloudStatusPages from "../Pages/OpenStack/View/StatusPages";
 import OpenStackCloudLogs from "../Pages/OpenStack/View/Logs";
+import OpenStackCloudSecurityEvents from "../Pages/OpenStack/View/SecurityEvents";
 import OpenStackCloudTraces from "../Pages/OpenStack/View/Traces";
 import OpenStackCloudChecks from "../Pages/OpenStack/View/Checks";
 import OpenStackCloudIncidents from "../Pages/OpenStack/View/Incidents";
@@ -153,6 +155,21 @@ const OpenStackRoutes: FunctionComponent<ComponentProps> = (
               {...props}
               pageRoute={
                 RouteMap[PageMap.OPENSTACK_SETTINGS_LABEL_RULES] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
+            OpenStackRoutePath[PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS] ||
+            ""
+          }
+          element={
+            <OpenStackRulesAuditLogs
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS] as Route
               }
             />
           }
@@ -1029,6 +1046,20 @@ const OpenStackRoutes: FunctionComponent<ComponentProps> = (
             <OpenStackCloudLogs
               {...props}
               pageRoute={RouteMap[PageMap.OPENSTACK_CLOUD_VIEW_LOGS] as Route}
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS,
+          )}
+          element={
+            <OpenStackCloudSecurityEvents
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS] as Route
+              }
             />
           }
         />

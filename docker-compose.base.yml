@@ -64,6 +64,10 @@ x-common-variables: &common-variables
   # included in a frontend env.js response.
   OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
   OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
+  # cumulative or delta (see config.example.env), read by the OTLP metric
+  # exporter itself. Empty leaves its default, cumulative, and a config.env
+  # without the key starts as it did.
+  OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
   # Record OneUptime AI's prompts and answers in that telemetry (see
   # config.example.env). Defaulted off so a config.env without the key keeps
   # them out.
@@ -118,6 +122,49 @@ x-common-runtime-variables: &common-runtime-variables
   EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN}
   PUSH_NOTIFICATION_RELAY_URL: ${PUSH_NOTIFICATION_RELAY_URL}
   PUSH_NOTIFICATION_RELAY_SERVER_ENABLED: ${PUSH_NOTIFICATION_RELAY_SERVER_ENABLED}
+
+  # The server's Twilio account, set here instead of in Admin Dashboard >
+  # Settings > Call and SMS (see config.example.env). Defaulted so a
+  # config.env without the keys starts, and keeps the account saved there.
+  GLOBAL_TWILIO_ACCOUNT_SID: ${GLOBAL_TWILIO_ACCOUNT_SID:-}
+  GLOBAL_TWILIO_AUTH_TOKEN: ${GLOBAL_TWILIO_AUTH_TOKEN:-}
+  GLOBAL_TWILIO_USED_FOR: ${GLOBAL_TWILIO_USED_FOR:-}
+  GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER: ${GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER:-}
+  GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS: ${GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS:-}
+  GLOBAL_TWILIO_SMS_PHONE_NUMBERS: ${GLOBAL_TWILIO_SMS_PHONE_NUMBERS:-}
+  # The voice of the server's calls, with the account or without it (#11064).
+  GLOBAL_TWILIO_CALL_VOICE: ${GLOBAL_TWILIO_CALL_VOICE:-}
+  # Whether projects choose their own call voice, with the account or without it (#11462).
+  GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: ${GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE:-}
+
+  # The server's email settings, set here instead of in Admin Dashboard >
+  # Settings > Emails (see config.example.env). Defaulted so a config.env
+  # without the keys starts, and keeps the settings saved there.
+  GLOBAL_EMAIL_SERVER_TYPE: ${GLOBAL_EMAIL_SERVER_TYPE:-}
+  GLOBAL_EMAIL_FROM_EMAIL: ${GLOBAL_EMAIL_FROM_EMAIL:-}
+  GLOBAL_EMAIL_FROM_NAME: ${GLOBAL_EMAIL_FROM_NAME:-}
+  GLOBAL_EMAIL_SMTP_TRANSPORT: ${GLOBAL_EMAIL_SMTP_TRANSPORT:-}
+  GLOBAL_EMAIL_SMTP_HOST: ${GLOBAL_EMAIL_SMTP_HOST:-}
+  GLOBAL_EMAIL_SMTP_PORT: ${GLOBAL_EMAIL_SMTP_PORT:-}
+  GLOBAL_EMAIL_SMTP_REQUIRE_TLS: ${GLOBAL_EMAIL_SMTP_REQUIRE_TLS:-}
+  GLOBAL_EMAIL_SMTP_AUTH_TYPE: ${GLOBAL_EMAIL_SMTP_AUTH_TYPE:-}
+  GLOBAL_EMAIL_SMTP_USERNAME: ${GLOBAL_EMAIL_SMTP_USERNAME:-}
+  GLOBAL_EMAIL_SMTP_PASSWORD: ${GLOBAL_EMAIL_SMTP_PASSWORD:-}
+  GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE: ${GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE:-}
+  GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID: ${GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID:-}
+  GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET: ${GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET:-}
+  GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL: ${GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL:-}
+  GLOBAL_EMAIL_SMTP_OAUTH_SCOPE: ${GLOBAL_EMAIL_SMTP_OAUTH_SCOPE:-}
+  GLOBAL_EMAIL_SENDGRID_API_KEY: ${GLOBAL_EMAIL_SENDGRID_API_KEY:-}
+  GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE: ${GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE:-}
+  GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID: ${GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID:-}
+  GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY: ${GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY:-}
+  GLOBAL_EMAIL_AMAZON_SES_REGION: ${GLOBAL_EMAIL_AMAZON_SES_REGION:-}
+  GLOBAL_EMAIL_MAILGUN_API_KEY: ${GLOBAL_EMAIL_MAILGUN_API_KEY:-}
+  GLOBAL_EMAIL_MAILGUN_DOMAIN: ${GLOBAL_EMAIL_MAILGUN_DOMAIN:-}
+  GLOBAL_EMAIL_MAILGUN_REGION: ${GLOBAL_EMAIL_MAILGUN_REGION:-}
+  GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN: ${GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN:-}
+  GLOBAL_EMAIL_RESEND_API_KEY: ${GLOBAL_EMAIL_RESEND_API_KEY:-}
 
   DATABASE_PORT: ${DATABASE_PORT}
   DATABASE_USERNAME: ${DATABASE_USERNAME}
@@ -192,6 +239,25 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_AUTOMATIC_ALERT_CREATION: ${DISABLE_AUTOMATIC_ALERT_CREATION}
 
   DISABLE_TELEMETRY_INGESTION: ${DISABLE_TELEMETRY_INGESTION}
+  TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT: ${TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT}
+  TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT: ${TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT}
+
+  # The products every project offers as the server starts (#6815). Unset in
+  # a config.env from before it, every product is on.
+  SERVER_PRODUCTS: ${SERVER_PRODUCTS:-everything}
+
+  # Where the server sends its people for help (#10938): each seeds Admin
+  # Dashboard > Settings > Help and Support while nothing is saved there yet,
+  # and the page holds the settings from then on. Unset in a config.env from
+  # before them, every setting stays on OneUptime's default.
+  HELP_AND_SUPPORT_SUPPORT_EMAIL: ${HELP_AND_SUPPORT_SUPPORT_EMAIL:-}
+  HELP_AND_SUPPORT_CHAT: ${HELP_AND_SUPPORT_CHAT:-}
+  HELP_AND_SUPPORT_REQUEST_DEMO: ${HELP_AND_SUPPORT_REQUEST_DEMO:-}
+  HELP_AND_SUPPORT_GIVE_FEEDBACK: ${HELP_AND_SUPPORT_GIVE_FEEDBACK:-}
+  HELP_AND_SUPPORT_HELP_LINK: ${HELP_AND_SUPPORT_HELP_LINK:-}
+  HELP_AND_SUPPORT_GITHUB: ${HELP_AND_SUPPORT_GITHUB:-}
+  HELP_AND_SUPPORT_MOBILE_APP: ${HELP_AND_SUPPORT_MOBILE_APP:-}
+  HELP_AND_SUPPORT_INVITE_MESSAGE: ${HELP_AND_SUPPORT_INVITE_MESSAGE:-}
 
   # Defaulted, unlike its siblings: this one gates outbound traffic, and an
   # existing config.env upgraded in place will not have the key.
@@ -199,6 +265,12 @@ x-common-runtime-variables: &common-runtime-variables
   LATEST_RELEASE_CHECK_URL: ${LATEST_RELEASE_CHECK_URL:-}
   SECURITY_ADVISORIES_CHECK_URL: ${SECURITY_ADVISORIES_CHECK_URL:-}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
+
+  # A self-hosted multi-tenant install keeps Forgejo, Gitea and Git
+  # repositories, and the GitLab ones GitLab makes no short-lived token for,
+  # off global Runners (as OneUptime Cloud does). Defaulted so a config.env
+  # upgraded in place, which will not have the key, keeps the rule off.
+  GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY: ${GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY:-false}
 
   # On-call calendar feeds (token-in-URL .ics subscriptions). Defaulted so a
   # config.env upgraded in place, which will not have these keys, neither warns
@@ -224,6 +296,12 @@ x-common-runtime-variables: &common-runtime-variables
   SOURCE_MAP_MAX_FILE_SIZE_BYTES: ${SOURCE_MAP_MAX_FILE_SIZE_BYTES:-}
   SOURCE_MAP_MAX_BYTES_PER_RESOLVE: ${SOURCE_MAP_MAX_BYTES_PER_RESOLVE:-}
   SOURCE_MAP_RETENTION_DAYS: ${SOURCE_MAP_RETENTION_DAYS:-}
+
+  # The most a request body may be, and the JSON values it may hold, on a
+  # route not listed as taking large bodies (see config.example.env). Blank
+  # means 1 MiB and 100,000 values.
+  REQUEST_BODY_MAX_BYTES: ${REQUEST_BODY_MAX_BYTES:-}
+  REQUEST_BODY_MAX_JSON_VALUES: ${REQUEST_BODY_MAX_JSON_VALUES:-}
 
   # How many appending proxies of your own sit in front of the app. Decides
   # which X-Forwarded-For entry counts as the client for IP allowlists and rate
@@ -312,6 +390,11 @@ x-common-runtime-variables: &common-runtime-variables
   ENABLE_QUEUE_DASHBOARD: ${ENABLE_QUEUE_DASHBOARD}
   QUEUE_DASHBOARD_SECRET: ${QUEUE_DASHBOARD_SECRET}
 
+  # Malware scanning of the files people send OneUptime, with ClamAV: the
+  # scanner's address, empty for none (see config.example.env).
+  CLAMAV_HOST: ${CLAMAV_HOST:-}
+  CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+
 services:
   # Valkey is the BSD-licensed fork of Redis 7.2 that most of the original Redis
   # contributors moved to after Redis 7.4 left the BSD licence, and it speaks the
@@ -324,15 +407,46 @@ services:
   valkey:
     image: valkey/valkey:9.1-alpine
     restart: always
+    stop_grace_period: 60s
     networks:
       oneuptime:
         aliases:
           - redis
-    command: valkey-server --requirepass "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}" --save "" --appendonly no
+    # A memory cap, and noeviction because BullMQ needs it: a full Valkey
+    # refuses writes with an OOM error - telemetry the app cannot queue is
+    # answered with a retryable 503, and while it uses more than
+    # TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT of the cap bulk telemetry
+    # is answered 429 - instead of growing until the host runs out of memory
+    # (#11439). Reading $$VALKEY_MAX_MEMORY and $$VALKEY_PASSWORD inside the
+    # container (via sh -c + exec) ensures overlay files such as
+    # docker-compose.low-ram.yml that override environment variables actually
+    # take effect instead of being shadowed by host-side interpolation (#11754).
+    command: >-
+      sh -c 'exec valkey-server
+      --requirepass "$$VALKEY_PASSWORD"
+      --save ""
+      --appendonly no
+      --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
+      --maxmemory-policy noeviction
+      --lazyfree-lazy-eviction yes
+      --lazyfree-lazy-expire yes
+      --lazyfree-lazy-server-del yes
+      --lazyfree-lazy-user-del yes
+      --lazyfree-lazy-user-flush yes
+      --activedefrag yes
+      --active-defrag-ignore-bytes 100mb
+      --active-defrag-threshold-lower 10
+      --active-defrag-threshold-upper 100
+      --active-defrag-cycle-min 1
+      --active-defrag-cycle-max 25
+      --tcp-keepalive 60'
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
+      VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
     healthcheck:
-      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}", "ping"]
+      # Authenticate via REDISCLI_AUTH instead of `-a` argv so the password is
+      # never visible in `ps` output, and verify an actual PONG reply.
+      test: ["CMD-SHELL", "if [ -n \"$$VALKEY_PASSWORD\" ]; then REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping; else valkey-cli ping; fi | grep -qx PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -340,7 +454,29 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
+
+  # ClamAV, for the malware scanning of the files people send OneUptime. Off
+  # unless config.env asks for it: COMPOSE_PROFILES=clamav starts it, and
+  # CLAMAV_HOST=clamav points OneUptime at it (see config.example.env). It
+  # downloads its signatures when it starts, into its own volume, and keeps
+  # them up to date; until it answers, uploads are refused.
+  clamav:
+    image: clamav/clamav:1.4
+    profiles:
+      - clamav
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    volumes:
+      - clamav:/var/lib/clamav
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
 
   clickhouse:
     # Pinned to 26.7 to match the Helm/production ClickHouse (which tracks the
@@ -348,13 +484,27 @@ services:
     # AggregatingMergeTree is an aggregate measure; staying on 25.7 here
     # diverged from production and let invalid aggregate schemas slip past the
     # E2E stack.
-    image: clickhouse/clickhouse-server:26.7
+    #
+    # Pinned to the patch, not the 26.7 line: ClickHouse builds its time zone
+    # data into the server, and it cuts charts' days, weeks and months in the
+    # reader's zone with it. 26.7.1 to 26.7.12 carry tzdata 2025a, in which
+    # British Columbia still falls back to UTC-8 on 2026-11-01 (#9999); an
+    # install that pulled "26.7" before 26.7.13 kept them. 26.7.38.18 carries
+    # 2026e. The Time Zone Data workflow says when a newer patch is needed.
+    image: clickhouse/clickhouse-server:26.7.38.18
     restart: always
+    stop_grace_period: 60s
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      # Consumed via `from_env` in Clickhouse/config.d/memory-and-concurrency.xml.
+      # Defaults (`:-`) ensure empty values in config.env never reach ClickHouse.
+      CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
+      CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
     networks:
       - oneuptime
     volumes:
@@ -385,6 +535,10 @@ services:
       # warnings and errors at a fraction of the CPU and disk writes. See
       # Clickhouse/config.d/logger.xml; Tests/Ops keeps it in step with Helm.
       - ./Clickhouse/config.d/logger.xml:/etc/clickhouse-server/config.d/logger.xml
+      # Memory bounds and query concurrency drop-in: cap server RAM usage at 80%,
+      # disable the 8 GiB uncompressed cache, bound mark caches, and raise
+      # max_concurrent_queries to 10000 (matching Helm).
+      - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
     healthcheck:
       test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
       interval: 10s
@@ -394,11 +548,78 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   postgres:
     image: postgres:15
     restart: always
+    stop_grace_period: 60s
+    # Docker defaults /dev/shm to 64 MB, which causes parallel hash joins/sorts
+    # and larger shared_buffers to fail with ENOSPC under load.
+    shm_size: ${POSTGRES_SHM_SIZE:-512m}
+    # Tuned for SSD-backed storage and OneUptime's OLTP + high-churn workload:
+    # avoids sequential scans over indexes (random_page_cost=1.1), disables
+    # expensive LLVM JIT compilation on short queries, bounds lock convoys and
+    # idle transactions, compresses WAL, and keeps autovacuum ahead of churn.
+    # Key memory and connection limits are parameterized via POSTGRES_* env vars
+    # so operators and overlays (low-ram, scale) can size Postgres cleanly.
+    command:
+      - postgres
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-500}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-4MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - wal_compression=on
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - min_wal_size=512MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - bgwriter_lru_maxpages=400
+      - -c
+      - bgwriter_lru_multiplier=4.0
+      - -c
+      - jit=off
+      - -c
+      - lock_timeout=3s
+      - -c
+      - idle_in_transaction_session_timeout=60s
+      - -c
+      - autovacuum_max_workers=${POSTGRES_AUTOVACUUM_MAX_WORKERS:-4}
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1000
+      - -c
+      - autovacuum_vacuum_cost_delay=2ms
+      - -c
+      - autovacuum_work_mem=${POSTGRES_AUTOVACUUM_WORK_MEM:-128MB}
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=10MB
     environment:
       POSTGRES_USER: ${DATABASE_USERNAME}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
@@ -422,12 +643,14 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   test-server:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${TEST_SERVER_PORT}
@@ -436,15 +659,25 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   app:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${APP_PORT}
+      # How this server was installed: Server Setup in the Admin Dashboard
+      # links the steps it can run, such as npm run backup. Not a setting:
+      # the Helm chart's pods are told apart by Kubernetes itself.
+      INSTALLED_WITH: docker-compose
+      # Set to true when running dedicated `worker` containers via
+      # docker-compose.scale.yml (--profile worker) so the API container does
+      # not compete with background queue processing.
+      DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
       SMS_DEFAULT_COST_IN_CENTS: ${SMS_DEFAULT_COST_IN_CENTS}
       WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS: ${WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS}
       CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE: ${CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE}
@@ -458,9 +691,19 @@ services:
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
+      # What a grouped Incoming Request monitor keeps waiting to be
+      # evaluated, and how many requests one job evaluates — see
+      # config.example.env. Empty falls back to the code defaults.
+      INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR: ${INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR:-}
+      INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR: ${INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR:-}
+      INCOMING_REQUEST_MAX_REQUESTS_PER_JOB: ${INCOMING_REQUEST_MAX_REQUESTS_PER_JOB:-}
       # Network device polling throughput — see config.example.env for docs.
       # Empty falls back to the code default.
       NETWORK_DEVICE_POLL_FETCH_LIMIT: ${NETWORK_DEVICE_POLL_FETCH_LIMIT:-}
+      # Whether this deployment offers session replay by default — see
+      # config.example.env. Self-hosted config.example.env ships false so a
+      # single-node ClickHouse is not filled unexpectedly before sizing storage.
+      SESSION_REPLAY_ENABLED_BY_DEFAULT: ${SESSION_REPLAY_ENABLED_BY_DEFAULT:-}
       # The project's daily session replay upload limit — see
       # config.example.env. This container enforces it and also measures the
       # storage budget metrics against it, so the two always agree. Empty
@@ -472,6 +715,8 @@ services:
       TELEMETRY_FANIN_MAX_WAIT_MS: ${TELEMETRY_FANIN_MAX_WAIT_MS}
       TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS: ${TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS}
       TELEMETRY_FANIN_MAX_PENDING_ROWS: ${TELEMETRY_FANIN_MAX_PENDING_ROWS}
+      TELEMETRY_FANIN_MAX_BATCH_BYTES: ${TELEMETRY_FANIN_MAX_BATCH_BYTES:-}
+      TELEMETRY_FANIN_MAX_PENDING_BYTES: ${TELEMETRY_FANIN_MAX_PENDING_BYTES:-}
       TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: ${TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS}
       TELEMETRY_FANIN_RETRY_BASE_DELAY_MS: ${TELEMETRY_FANIN_RETRY_BASE_DELAY_MS}
       TELEMETRY_FANIN_RETRY_MAX_DELAY_MS: ${TELEMETRY_FANIN_RETRY_MAX_DELAY_MS}
@@ -487,25 +732,35 @@ services:
       # the port with a compose override.
       MQTT_INGEST_ENABLED: ${MQTT_INGEST_ENABLED}
       MQTT_INGEST_PORT: ${MQTT_INGEST_PORT}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3002}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   home:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     environment:
       <<: *common-runtime-variables
       PORT: ${HOME_PORT}
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   probe-1:
     restart: always
+    stop_grace_period: 30s
     network_mode: host
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
@@ -577,13 +832,22 @@ services:
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   probe-2:
     restart: always
+    stop_grace_period: 30s
     network_mode: host
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
@@ -637,10 +901,18 @@ services:
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_PROBE}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   # The bundled global Runner (Common/Types/Runner/BundledGlobalRunner.ts): it
   # runs the runbook JavaScript steps, each in a sandbox of its own that
@@ -656,6 +928,7 @@ services:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
@@ -670,31 +943,43 @@ services:
       NODE_ENV: ${ENVIRONMENT}
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
+      OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_RUNNER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_RUNNER}
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   fluentd:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   fluent-bit:
     networks:
       - oneuptime
     restart: always
+    stop_grace_period: 30s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   e2e:
     restart: "no"
@@ -726,10 +1011,12 @@ services:
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
   ingress:
     restart: always
+    stop_grace_period: 30s
     networks:
       - oneuptime
     # The ingress proxies a high volume of short-lived upstream connections to a
@@ -743,9 +1030,19 @@ services:
       net.ipv4.tcp_fin_timeout: "15"
     environment:
       <<: *common-runtime-variables
-      ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT}
+      # 80 when empty or unset, as the ports below publish it.
+      ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
+      # Fixed port for the ingress Node.js status/certificate sidecar (matches
+      # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
+      # can probe /status/ready deterministically.
+      PORT: "7851"
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
+      # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only
+      # with PROVISION_SSL=true; OTLP over gRPC to HOST needs it. "on" here
+      # too, so a config.env from before the setting keeps it on. off in
+      # config.env turns it off (see config.example.env).
+      NGINX_HTTP2: ${NGINX_HTTP2:-on}
       # Per-request access logging for the high-volume ingest locations
       # (/otlp, /telemetry, /session-replay, /kubernetes-cost, /pyroscope).
       # Defaults to "on" here rather than to config.env, so an operator who has
@@ -753,17 +1050,43 @@ services:
       # false / 0 / no in config.env to opt out; anything else keeps logging.
       NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
+      # The App applies the schema migrations at boot. The ingress's Node
+      # sidecar connects to Postgres too, and applied them as well: on a first
+      # boot the two migrated the same database at once, with deadlocks and
+      # "already exists" failures only the retries got past (#8417). Off, it
+      # waits until the App has applied them (SchemaMigrationWait), as the
+      # Helm chart's runtime pods wait for its migrate Job.
+      # The ingress sidecar only reads cert/domain rows periodically, so cap
+      # its Postgres pool well below the app's default of 50 connections.
+      DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
+      RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
+    # An empty or unset ONEUPTIME_HTTP_PORT or STATUS_PAGE_HTTPS_PORT is port
+    # 80 or 443, config.example.env's own, which everything on the server
+    # assumes: npm start's status check, the doctor, backup.sh's report and
+    # the bundled probes (FollowIngressPort.js). Without the default, ":7849"
+    # had Docker publish the ingress on a port it picked as it started, where
+    # none of them looked (#10170). PostgreSQL's port in docker-compose.yml
+    # does the same. A port Docker picks some other way (0, or an address
+    # with no port after it) stops npm start (Preflight.js).
     ports:
-      - "${ONEUPTIME_HTTP_PORT}:7849"
-      - "${STATUS_PAGE_HTTPS_PORT}:7850"
+      - "${ONEUPTIME_HTTP_PORT:-80}:7849"
+      - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-7851}/status/ready\" >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     logging:
       driver: "json-file"
       options:
-        max-size: "1000m"
+        max-size: "50m"
+        max-file: "3"
 
 volumes:
   postgres:
   clickhouse:
+  clamav:
 
 networks:
   oneuptime:

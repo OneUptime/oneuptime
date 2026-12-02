@@ -2,8 +2,8 @@ import { OpenStackMaintenancePart } from "Common/Types/OpenStack/OpenStackMainte
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import ChangeScheduledMaintenanceState from "../../../Components/ScheduledMaintenance/ChangeState";
 import StatusPagesElement from "../../../Components/StatusPage/StatusPagesElement";
-import { getStatusPageSuggestionsFooter } from "../../../Components/StatusPage/StatusPageSuggestions";
-import StatusPageEventType from "Common/Types/StatusPage/StatusPageEventType";
+import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
+import MaintenanceStatusPagesCopy from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesCopy";
 import SubscriberNotificationStatus from "../../../Components/StatusPageSubscribers/SubscriberNotificationStatus";
 import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
@@ -96,11 +96,27 @@ import {
 import getPublishAtFormField from "../../../Components/ScheduledMaintenance/ScheduledMaintenancePublishingFormFields";
 import { getColumnChoiceField } from "../../../Utils/Form/ColumnChoiceField";
 import ScheduledMaintenancePublishingNotice from "../../../Components/ScheduledMaintenance/ScheduledMaintenancePublishingNotice";
+import {
+  MaintenanceReachQuestion,
+  MaintenanceReachRecord,
+  getMaintenanceReachQuestion,
+  getStatusPagesListedReason,
+} from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReach";
+import {
+  MaintenanceRemindersReason,
+  MaintenanceStatusPagesReason,
+} from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
+import { ScopeNotice } from "../../../Components/Incident/IncidentStatusPageScopeNotices";
+import useScheduledMaintenanceReach, {
+  ScheduledMaintenanceReachState,
+} from "../../../Components/ScheduledMaintenance/useScheduledMaintenanceReach";
 import ScheduledMaintenancePublication from "Common/Types/ScheduledMaintenance/ScheduledMaintenancePublication";
 import useRecordChannelLinks, {
   getOpenInChatActions,
 } from "../../../Components/Workspace/useRecordChannelLinks";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
+import FormFollowUpRecordCard from "../../../Components/FormBuilder/FollowUp/FormFollowUpRecordCard";
+import FormTargetType from "Common/Types/Form/FormTargetType";
 import EventFactLinks, {
   EventFactLinkItem,
 } from "../../../Components/EventView/EventFactLinks";
@@ -121,9 +137,15 @@ import {
   WorkspaceChannelLink,
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 // How many status page names the header lists before summarising the rest.
 export const MAX_STATUS_PAGE_NAMES_IN_HEADER: number = 2;
+
+// The details card's note when none of the event's status pages shows it.
+export const STATUS_PAGES_NOT_SHOWN_NOTE_TEST_ID: string =
+  "scheduled-maintenance-status-pages-not-shown-note";
 
 // The details card's Edit: labels folded under Advanced on Event, as on the create form.
 const detailsAdvancedSection: FormFieldCollapsibleSection<ScheduledMaintenance> =
@@ -186,7 +208,7 @@ const getStatusPagesFact: GetStatusPagesFactFunction = (
         data-testid="event-status-page-links"
         className="font-normal text-gray-500"
       >
-        {translator.translateText("None")}
+        {translator.translateText(MaintenanceStatusPagesCopy.notShownFact)}
       </span>
     );
   }
@@ -457,7 +479,7 @@ const ScheduledMaintenanceView: FunctionComponent<
           setLoadError("");
         } else {
           setLoadedEvent(null);
-          setLoadError("This scheduled maintenance event could not be found.");
+          setLoadError("This maintenance event could not be found.");
         }
       } catch (err: unknown) {
         if (requestNumber !== latestRequestRef.current) {
@@ -541,6 +563,28 @@ const ScheduledMaintenanceView: FunctionComponent<
       : undefined,
   });
 
+  /*
+   * What the status pages the event is on do with it (#9920, #9974), which
+   * the server answers for, as the event's Edit would save them: the
+   * header's band says it shows on them from its publish time, and that
+   * their subscribers are told it is scheduled then, only once one of them
+   * shows maintenance events (and notifies them); and the details card
+   * says when none of them shows it. Asked once for every place, for an
+   * event on at least one page.
+   */
+  const statusPagesReachQuestion: MaintenanceReachQuestion | null =
+    isCurrentEventLoaded
+      ? getMaintenanceReachQuestion({
+          values: {
+            statusPages: loadedEvent?.item?.statusPages,
+            _id: modelIdString,
+          },
+          record: MaintenanceReachRecord.Event,
+        })
+      : null;
+  const statusPagesReach: ScheduledMaintenanceReachState =
+    useScheduledMaintenanceReach(statusPagesReachQuestion);
+
   if (!isCurrentEventLoaded) {
     if (loadedModelId === modelIdString && loadError) {
       return (
@@ -555,13 +599,34 @@ const ScheduledMaintenanceView: FunctionComponent<
       );
     }
 
-    return (
-      <EventOverviewSkeleton loadingText="Loading scheduled maintenance event" />
-    );
+    return <EventOverviewSkeleton loadingText="Loading maintenance event" />;
   }
 
   const scheduledMaintenance: ScheduledMaintenance | undefined =
     loadedEvent?.item;
+
+  /*
+   * The Edit's values with what the event says of its subscribers but the
+   * Edit does not hold - whether it is shown on its status pages, and its
+   * three switches, set when it was created - for the notes that say what
+   * its pages will do (#9974). What the Edit holds wins.
+   */
+  const withEventSubscriberSettings: (values: unknown) => unknown = (
+    values: unknown,
+  ): unknown => {
+    return {
+      isVisibleOnStatusPage: scheduledMaintenance?.isVisibleOnStatusPage,
+      shouldStatusPageSubscribersBeNotifiedOnEventCreated:
+        scheduledMaintenance?.shouldStatusPageSubscribersBeNotifiedOnEventCreated,
+      shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing:
+        scheduledMaintenance?.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToOngoing,
+      shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded:
+        scheduledMaintenance?.shouldStatusPageSubscribersBeNotifiedWhenEventChangedToEnded,
+      ...(values && typeof values === "object"
+        ? (values as Record<string, unknown>)
+        : {}),
+    };
+  };
   /*
    * Whether the event has started: its Change Monitor Status to can be
    * changed until then, and is read-only after (Affected Resources).
@@ -678,7 +743,15 @@ const ScheduledMaintenanceView: FunctionComponent<
               publishAt={waitingPublishAt}
               areSubscribersTold={areSubscribersToldWhenPublished(
                 scheduledMaintenance,
+                statusPagesReach.reach
+                  ? statusPagesReach.reach.nothingSentReason
+                  : undefined,
               )}
+              statusPagesReason={
+                statusPagesReach.reach
+                  ? statusPagesReach.reach.nothingSentReason
+                  : undefined
+              }
               onPublished={() => {
                 // Its details, and the subscriber notification it now sends.
                 refreshPage();
@@ -733,6 +806,20 @@ const ScheduledMaintenanceView: FunctionComponent<
             }}
           />
 
+          {/*
+           * A form submission's follow-up, when a form created this record:
+           * a reply is a new private note in the feed.
+           */}
+          <FormFollowUpRecordCard
+            recordType={FormTargetType.ScheduledMaintenance}
+            recordId={modelId}
+            onChanged={() => {
+              setFeedRefreshToken((token: number) => {
+                return token + 1;
+              });
+            }}
+          />
+
           {/* ScheduledMaintenance View  */}
           <CardModelDetail<ScheduledMaintenance>
             name="Scheduled Maintenance Details"
@@ -752,7 +839,7 @@ const ScheduledMaintenanceView: FunctionComponent<
              */
             formSteps={[
               {
-                title: "Event",
+                title: "Maintenance Details",
                 id: "event",
               },
               {
@@ -819,30 +906,27 @@ const ScheduledMaintenanceView: FunctionComponent<
                * click to add. The monitors are edited in the Affected
                * Resources card, so they are read from the event.
                */
-              {
-                field: {
-                  statusPages: true,
-                },
-                title: "Show event on these status pages ",
+              getMaintenanceStatusPagesFormField<ScheduledMaintenance>({
                 stepId: "status-pages",
-                description: "Select status pages to show this event on",
-                fieldType: FormFieldSchemaType.MultiSelectDropdown,
-                dropdownModal: {
-                  type: StatusPage,
-                  labelField: "name",
-                  valueField: "_id",
+                monitorsOf: {
+                  modelType: ScheduledMaintenance,
+                  modelId: modelId,
                 },
-                required: false,
-                placeholder: "Select Status Pages",
-                getFooterElement:
-                  getStatusPageSuggestionsFooter<ScheduledMaintenance>({
-                    eventType: StatusPageEventType.ScheduledEvent,
-                    monitorsOf: {
-                      modelType: ScheduledMaintenance,
-                      modelId: modelId,
-                    },
-                  }),
-              },
+                /*
+                 * What the pages picked will do with the event, when that
+                 * is nothing (#9974): this Edit has no Subscriber
+                 * Notifications section to say it, and its switches - set
+                 * when it was created - come from the event itself.
+                 */
+                getReachNote: (values: unknown): ReactElement => {
+                  return (
+                    <MaintenanceStatusPagesReason
+                      values={withEventSubscriberSettings(values)}
+                      record={MaintenanceReachRecord.Event}
+                    />
+                  );
+                },
+              }),
               /*
                * When it shows on them - Right away, or At a date and time -
                * drawn open beside them: this is where an event's publishing
@@ -878,6 +962,19 @@ const ScheduledMaintenanceView: FunctionComponent<
                       initialValue={
                         value.sendSubscriberNotificationsOnBeforeTheEvent as Array<Recurring>
                       }
+                    />
+                  );
+                },
+                /*
+                 * Which reminders are not sent: due before it is published,
+                 * or whose time has passed (#9974).
+                 */
+                getFooterElement: (
+                  values: FormValues<ScheduledMaintenance>,
+                ): ReactElement => {
+                  return (
+                    <MaintenanceRemindersReason
+                      values={withEventSubscriberSettings(values)}
                     />
                   );
                 },
@@ -935,10 +1032,36 @@ const ScheduledMaintenanceView: FunctionComponent<
                   title: "Shown on Status Pages",
                   fieldType: FieldType.Element,
                   getElement: (item: ScheduledMaintenance): ReactElement => {
+                    /*
+                     * The pages it was put on, and - once the server has
+                     * said none of them shows maintenance events - that it
+                     * shows on none of them (#9974).
+                     */
+                    const notShownReason: string | null =
+                      (item.statusPages || []).length > 0
+                        ? getStatusPagesListedReason(statusPagesReach.reach)
+                        : null;
+
                     return (
-                      <StatusPagesElement
-                        statusPages={item.statusPages || []}
-                      />
+                      <>
+                        <StatusPagesElement
+                          statusPages={item.statusPages || []}
+                          noItemsMessage={
+                            MaintenanceStatusPagesCopy.notShownFact
+                          }
+                        />
+                        {notShownReason ? (
+                          <ScopeNotice
+                            text={
+                              translator.translateText(notShownReason) ||
+                              notShownReason
+                            }
+                            dataTestId={STATUS_PAGES_NOT_SHOWN_NOTE_TEST_ID}
+                          />
+                        ) : (
+                          <></>
+                        )}
+                      </>
                     );
                   },
                 },
@@ -1048,10 +1171,10 @@ const ScheduledMaintenanceView: FunctionComponent<
                             role="alert"
                             className="mt-1.5 text-xs text-red-600"
                           >
-                            {translator.translateTemplate(
-                              "Could not resend notifications: {{error}}",
-                              { error: resendNotificationError },
-                            )}
+                            <ErrorSentence
+                              template="Could not resend notifications: {{error}}"
+                              error={resendNotificationError}
+                            />
                           </p>
                         )}
                       </div>
@@ -1080,7 +1203,7 @@ const ScheduledMaintenanceView: FunctionComponent<
                   fieldType: FieldType.Element,
                   getElement: (item: ScheduledMaintenance): ReactElement => {
                     if (!item.scheduledMaintenanceNumber) {
-                      return <>-</>;
+                      return <EmptyValue />;
                     }
 
                     return (
@@ -1145,7 +1268,7 @@ const ScheduledMaintenanceView: FunctionComponent<
               });
             }}
             /*
-             * Split as Create Scheduled Maintenance Event is: the monitors
+             * Split as Create Maintenance Event is: the monitors
              * on their own, the status they change to under them, and
              * everything else the event affects below. The status can be
              * changed until the event starts, and is read-only after.
@@ -1204,6 +1327,10 @@ const ScheduledMaintenanceView: FunctionComponent<
                       name: true,
                       _id: true,
                     },
+                    xcpNgPools: {
+                      name: true,
+                      _id: true,
+                    },
                     cephClusters: {
                       name: true,
                       _id: true,
@@ -1223,6 +1350,12 @@ const ScheduledMaintenanceView: FunctionComponent<
                     databaseServers: {
                       name: true,
                       _id: true,
+                    },
+                    cloudResources: {
+                      name: true,
+                      _id: true,
+                      // Opens an environment in App Platforms, a resource in Cloud.
+                      cloudResourceKind: true,
                     },
                     networkSites: {
                       name: true,
@@ -1247,11 +1380,13 @@ const ScheduledMaintenanceView: FunctionComponent<
                         proxmoxClusters={item.proxmoxClusters || []}
                         openStackClouds={item.openStackClouds || []}
                         vmwareVCenters={item.vmwareVCenters || []}
+                        xcpNgPools={item.xcpNgPools || []}
                         cephClusters={item.cephClusters || []}
                         storageArrays={item.storageArrays || []}
                         dockerSwarmClusters={item.dockerSwarmClusters || []}
                         iotFleets={item.iotFleets || []}
                         databaseServers={item.databaseServers || []}
+                        cloudResources={item.cloudResources || []}
                         networkSites={item.networkSites || []}
                         services={item.services || []}
                         columns={1}

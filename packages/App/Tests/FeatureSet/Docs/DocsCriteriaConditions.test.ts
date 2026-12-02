@@ -16,14 +16,14 @@ import {
   proseLines,
   withoutInlineCode,
 } from "./DocsCriteriaConditions";
-import {
-  dashboardLabel,
-  drawnDashboardLabel,
-  isDashboardLabel,
-} from "./DocsDashboardLabels";
+import { drawnDashboardLabel, isDashboardLabel } from "./DocsDashboardLabels";
 import { readCommonSource, readDashboardSource } from "./DocsDashboardMenus";
 import { prose } from "./DocsTranslationChecks";
-import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
+import {
+  CheckOn,
+  EvaluateOverTimeType,
+  FilterType,
+} from "Common/Types/Monitor/CriteriaFilter";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -39,7 +39,8 @@ import { describe, expect, it } from "@jest/globals";
  * language for the conditions, in bold and in prose, outside code
  * (DocsCriteriaConditions says what it reads), so a page cannot name one in
  * English again where its language's Dashboard draws it otherwise - nor a
- * condition a locale keys tomorrow.
+ * condition a locale keys tomorrow, as 31eadaee92e keyed the rest of them
+ * (Recieved In Minutes, Evaluates To True, Anomalously High).
  */
 
 // The comparisons adc8421a1b keyed, and the three conditions keyed before it.
@@ -63,12 +64,35 @@ const KEYED_BEFORE: ReadonlyArray<string> = [
 ];
 
 /*
+ * The conditions 31eadaee92e keyed, worded in every language in
+ * f155e8e0998: every condition left, the time, expression, process, anomaly
+ * and forecast ones. Since then the Dashboard has a key for each FilterType
+ * value.
+ */
+const KEYED_IN_31EADAEE92E: ReadonlyArray<string> = [
+  FilterType.NotRecievedInMinutes,
+  FilterType.RecievedInMinutes,
+  FilterType.EvaluatesToTrue,
+  FilterType.IsExecuting,
+  FilterType.IsNotExecuting,
+  FilterType.AnomalouslyHigh,
+  FilterType.AnomalouslyLow,
+  FilterType.Anomalous,
+  FilterType.ForecastAbove,
+  FilterType.ForecastBelow,
+];
+
+/*
  * The criteria form's option for a condition, as a Dropdown draws it: looked
  * up in the locale, unless the option is something a person named
- * (isUserContent), which no condition is.
+ * (isUserContent), which no condition is. The Dropdown draws every option
+ * through getDropdownOptionText, with its translator (#7690).
  */
 const DRAWN_OPTION: string = "{getOptionLabelText(option)}";
-const TRANSLATED_LABEL: string = "return tx(option.label) ?? option.label;";
+const DRAWN_THROUGH_TRANSLATOR: string =
+  "return getDropdownOptionText(option, tx);";
+const TRANSLATED_LABEL: string =
+  "return translate(option.label) ?? option.label;";
 const CONDITION_DROPDOWN: string = "options={filterTypeOptions}";
 
 // A finding, as a failure prints it: where, what, and what the page should say.
@@ -83,7 +107,7 @@ function conditionsOn(
   page: string,
   markdown: string,
 ): Array<string> {
-  return englishConditionsOn(language, page, markdown).map(
+  return englishConditionsOn(language, markdown).map(
     (finding: EnglishCondition): string => {
       return described(page, finding);
     },
@@ -97,12 +121,16 @@ function nonEmptyLines(lines: Array<string>): Array<string> {
 }
 
 describe("the conditions this suite reads", () => {
-  it("are every condition the Dashboard has a key for, the ones adc8421a1b keyed among them", () => {
+  it("are every condition the Dashboard has a key for, the ones adc8421a1b and 31eadaee92e keyed among them", () => {
     expect([...DRAWN_CONDITIONS].sort()).toEqual(
-      [...KEYED_IN_ADC8421A1B, ...KEYED_BEFORE].sort(),
+      [...KEYED_IN_ADC8421A1B, ...KEYED_BEFORE, ...KEYED_IN_31EADAEE92E].sort(),
+    );
+    // That is every condition there is.
+    expect([...DRAWN_CONDITIONS].sort()).toEqual(
+      [...Object.values(FilterType)].sort(),
     );
 
-    // Every other condition has no key, and is read as a longer name only.
+    // A condition with no key would be read as a longer name only.
     for (const condition of Object.values(FilterType)) {
       expect({
         condition,
@@ -161,8 +189,61 @@ describe("the conditions this suite reads", () => {
       "UI/Components/Dropdown/Dropdown.tsx",
     );
     expect(criteriaFilter).toContain(CONDITION_DROPDOWN);
-    expect(criteriaFilter).not.toContain("isUserContent");
+    /*
+     * The conditions are the util's options, as it builds them, never marked
+     * as a name: the form's other pickers mark theirs (an OID's, an
+     * interface's, a metric's in the reader's words, #8065), these not.
+     */
+    expect(criteriaFilter.replace(/\s+/g, " ")).toContain(
+      "setFilterTypeOptions( CriteriaFilterUiUtil.getFilterTypeOptions({ criteriaFilter: criteriaFilter, monitorType: props.monitorType, }), );",
+    );
+    expect(
+      readDashboardSource("Utils/Form/Monitor/CriteriaFilter.ts"),
+    ).not.toContain("isUserContent");
+    expect(
+      CriteriaFilterUiUtil.getFilterTypeOptionsByCheckOn(
+        CheckOn.ResponseTime,
+      ).some((option: { isUserContent?: boolean | undefined }): boolean => {
+        return option.isUserContent === true;
+      }),
+    ).toBe(false);
+    /*
+     * The form asks for its options by the whole filter (#10905): a filter's
+     * check's own options, and for a DNS answer compared with the previous
+     * check a few of them, picked from those same options.
+     */
+    expect(
+      CriteriaFilterUiUtil.getFilterTypeOptions({
+        criteriaFilter: {
+          checkOn: CheckOn.ResponseTime,
+          filterType: undefined,
+          value: undefined,
+        },
+      }),
+    ).toEqual(responseTime);
+    const dnsAnswer: Array<{ value: unknown; label: string }> =
+      CriteriaFilterUiUtil.getFilterTypeOptions({
+        criteriaFilter: {
+          checkOn: CheckOn.DnsRecordValue,
+          filterType: FilterType.NotEqualTo,
+          value: undefined,
+          evaluateOverTime: true,
+          evaluateOverTimeOptions: {
+            timeValueInMinutes: 5,
+            evaluateOverTimeType: EvaluateOverTimeType.PreviousCheck,
+          },
+        },
+      });
+    expect(dnsAnswer.length).toBeGreaterThan(0);
+    for (const option of dnsAnswer) {
+      expect(
+        CriteriaFilterUiUtil.getFilterTypeOptionsByCheckOn(
+          CheckOn.DnsRecordValue,
+        ),
+      ).toContainEqual(option);
+    }
     expect(dropdown).toContain(DRAWN_OPTION);
+    expect(dropdown).toContain(DRAWN_THROUGH_TRANSLATOR);
     expect(dropdown).toContain(TRANSLATED_LABEL);
   });
 
@@ -171,13 +252,12 @@ describe("the conditions this suite reads", () => {
       expect(DRAWN_CONDITIONS).toContain(condition);
     }
 
-    expect(LONGER_NAMES).toEqual(
-      expect.arrayContaining([
-        FilterType.EvaluatesToTrue,
-        "Contains Any",
-        "Contains All",
-      ]),
-    );
+    /*
+     * Every condition is drawn now, so the longer names are the workspace
+     * rules' alone; Evaluates To True is a condition, read whole.
+     */
+    expect(LONGER_NAMES).toEqual(["Contains Any", "Contains All"]);
+    expect(DRAWN_CONDITIONS).toContain(FilterType.EvaluatesToTrue);
 
     // Contains Any and Contains All are labels of their own, drawn whole.
     expect(isDashboardLabel("Contains Any")).toBe(true);
@@ -197,31 +277,38 @@ describe.each(TRANSLATED_LANGUAGES)("every %s page", (language: string) => {
   });
 });
 
+/*
+ * The Persian incident pages kept the Dashboard's English names until the
+ * Persian Dashboard drew them in Persian (#7100): they name a condition as it
+ * draws it now, like every other page.
+ */
 describe("the Persian incident pages", () => {
   const settings: string = readPage("fa", "incidents/settings");
+  const contains: string = drawnDashboardLabel("fa", FilterType.Contains);
 
-  it("keep the Dashboard's English names, as dashboardLabel reads them", () => {
-    expect(expectedConditionName("fa", "incidents/settings", "Contains")).toBe(
-      dashboardLabel("fa", "Contains"),
-    );
-    expect(dashboardLabel("fa", "Contains")).toBe("Contains");
-    expect(settings).toContain("**Contains**");
+  it("name a condition as the Persian Dashboard draws it", () => {
+    expect(expectedConditionName("fa", FilterType.Contains)).toBe(contains);
+    expect(contains).not.toBe(FilterType.Contains);
+    expect(settings).toContain(`**${contains}**`);
+    expect(settings).not.toContain(`**${FilterType.Contains}**`);
     expect(conditionsOn("fa", "incidents/settings", settings)).toEqual([]);
   });
 
-  it("are the only pages that may: the same words on any other page are found", () => {
-    expect(
-      conditionsOn("fa", "monitor/criteria-and-statuses", settings),
-    ).toContainEqual(
-      expect.stringContaining(
-        `**Contains** -> ${drawnDashboardLabel("fa", "Contains")}`,
-      ),
+  it("would be found naming one in English again", () => {
+    const english: string = settings
+      .split(`**${contains}**`)
+      .join(`**${FilterType.Contains}**`);
+
+    expect(conditionsOn("fa", "incidents/settings", english)).toContainEqual(
+      expect.stringContaining(`**${FilterType.Contains}** -> ${contains}`),
     );
-    // Every other language's incident pages draw it.
-    expect(expectedConditionName("de", "incidents/settings", "Contains")).toBe(
-      drawnDashboardLabel("de", "Contains"),
+    // As on every other language's incident pages.
+    expect(expectedConditionName("de", FilterType.Contains)).toBe(
+      drawnDashboardLabel("de", FilterType.Contains),
     );
-    expect(drawnDashboardLabel("de", "Contains")).not.toBe("Contains");
+    expect(drawnDashboardLabel("de", FilterType.Contains)).not.toBe(
+      FilterType.Contains,
+    );
   });
 });
 
@@ -236,7 +323,7 @@ describe("the reader, on the shapes the pages have", () => {
       "Setzen Sie die Bedingung auf **Greater Than** und den Wert auf `5`.",
     ].join("\n");
 
-    expect(englishConditionsOn("de", "monitor/page", markdown)).toEqual([
+    expect(englishConditionsOn("de", markdown)).toEqual([
       {
         line: 3,
         condition: FilterType.GreaterThan,
@@ -269,7 +356,7 @@ describe("the reader, on the shapes the pages have", () => {
       "**Greater Than Or Equal To**, **Not Equal To**, Not Contains, Is Not Empty";
 
     expect(
-      englishConditionsOn("de", "monitor/page", markdown).map(
+      englishConditionsOn("de", markdown).map(
         (finding: EnglishCondition): string => {
           return finding.condition;
         },
@@ -300,10 +387,14 @@ describe("the reader, on the shapes the pages have", () => {
   it("does not take a longer name for the condition inside it", () => {
     const markdown: string = [
       "**Contains Any** und **Contains All** sind eigene Bezeichnungen.",
-      "**Evaluates To True** und **Not Recieved In Minutes** haben keinen Schlüssel.",
+      "**Evaluates To True** und **Not Recieved In Minutes** sind eigene Bedingungen.",
     ].join("\n");
 
-    expect(conditionsOn("de", "monitor/page", markdown)).toEqual([]);
+    // The second line's names are read whole: not True, not Recieved In Minutes.
+    expect(conditionsOn("de", "monitor/page", markdown)).toEqual([
+      `monitor/page:2: **Evaluates To True** -> ${drawnDashboardLabel("de", FilterType.EvaluatesToTrue)}`,
+      `monitor/page:2: **Not Recieved In Minutes** -> ${drawnDashboardLabel("de", FilterType.NotRecievedInMinutes)}`,
+    ]);
   });
 
   it("reads True and False in bold only, where they are the condition", () => {

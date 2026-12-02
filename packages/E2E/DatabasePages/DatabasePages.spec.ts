@@ -3,7 +3,9 @@ import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The Databases product's pages, in a browser, against the offline fixture
@@ -687,13 +689,14 @@ test.describe("the Databases list", () => {
       fill(GERMAN, "{{count}} to look at", { count: "3" }),
     ]);
     worded(GERMAN, "Connections at {{percent}} of max_connections");
+    // German's own percent, as its tiles write theirs (#7106).
     await expect(
       attentionRow(card, IDS["ordersDb"]!).getByTestId(
         "database-fleet-attention-reason",
       ),
     ).toHaveText([
       fill(GERMAN, "Connections at {{percent}} of max_connections", {
-        percent: "96%",
+        percent: withUnit(96, "%"),
       }),
       fill(GERMAN, "A replica {{minutes}} min behind", { minutes: "1" }),
     ]);
@@ -703,7 +706,7 @@ test.describe("the Databases list", () => {
       ),
     ).toHaveText([
       fill(GERMAN, "Transaction IDs at {{percent}} of wraparound", {
-        percent: "74%",
+        percent: withUnit(74, "%"),
       }),
       fill(GERMAN, "A transaction open for {{hours}} h", { hours: "2" }),
     ]);
@@ -1089,4 +1092,20 @@ test.describe("a database's Overview", () => {
     await expectNoSidewaysScroll(page);
     await screenshot(page, "database-overview-persian-390");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en"
+      ? DATABASES_PATH
+      : `${DATABASES_PATH}?lang=${language}`;
+  },
 });

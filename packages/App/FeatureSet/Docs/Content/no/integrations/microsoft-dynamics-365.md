@@ -104,11 +104,11 @@ Malene for varsler gjør den samme jobben for varsler. Det er én færre, fordi 
 
 Ingen av malene OneUptime → Dynamics 365 sender en hendelse merket som **Privat hendelse**, eller et varsel merket som **Privat varsel**, til Dynamics 365: verken posten, tilstanden eller notatene, med mindre du slår det på. Se [Endre hva en mal gjør](#endre-hva-en-mal-gjør).
 
-**Monitorer utløser varsler av seg selv, og det kan bli mange.** **Create a Dynamics 365 case when an alert is created** oppretter en sak for hvert eneste ett. Med mindre hvert varsel fortjener en sak, setter du en **If / Else**-blokk mellom triggeren og resten av arbeidsflyten, for eksempel på `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, og kobler bare **Yes**-siden videre.
+**Monitorer utløser varsler av seg selv, og det kan bli mange.** **Create a Dynamics 365 case when an alert is created** oppretter en sak for hvert eneste ett. Med mindre hvert varsel fortjener en sak, setter du en **Hvis / Ellers**-blokk mellom triggeren og resten av arbeidsflyten, for eksempel på `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, og kobler bare **Ja**-siden videre.
 
 ### Hva malene ber om
 
-Trinnet **Konfigurer** i opprettelsesveiviseren ber om opptil sju verdier: hver mal ber om de første fem, Dynamics 365-innstillingene, og de to malene som oppretter en sak, ber også om de to siste. Trinnet sjekker formen på hver Dynamics 365-innstilling før noe opprettes, og sier hva du skal skrive i stedet, fordi en verdi med feil form ikke gir feil noe sted før en kjøring.
+Trinnet **Konfigurer** i opprettelsesveiviseren ber om opptil åtte verdier: hver mal ber om de første fem, Dynamics 365-innstillingene, og de to malene som oppretter en sak, ber også om de tre siste, der den siste er valgfri. Trinnet sjekker formen på hver Dynamics 365-innstilling før noe opprettes, og sier hva du skal skrive i stedet, fordi en verdi med feil form ikke gir feil noe sted før en kjøring.
 
 - **Dynamics 365 Environment URL** — miljøets adresse, f.eks. `https://yourorg.crm.dynamics.com`, fra [administrasjonssenteret for Power Platform](https://admin.powerplatform.microsoft.com/) under **Environments**, miljøet ditt, **Environment URL**. Bare adressen: ikke Web API-endepunktet, som slutter på `/api/data/v9.2`, og ingen skråstrek på slutten.
 - **Directory (Tenant) ID** — fra appregistreringens side **Overview**.
@@ -117,10 +117,11 @@ Trinnet **Konfigurer** i opprettelsesveiviseren ber om opptil sju verdier: hver 
 - **Case Link Column** — koblingskolonnens logiske navn, f.eks. `new_oneuptimelink`.
 - **Customer for New Cases** — bare de to malene som oppretter en sak, ber om den. Hver sak trenger en kunde, og en OneUptime-hendelse har ingen, så alle nye saker opprettes i én kundes navn: lim inn ID-en til en konto, eller `contacts(<id>)` for en kontaktperson. Åpne posten i Dynamics 365: ID-en er delen etter `id=` i adressen.
 - **OneUptime URL** — bare de to malene som oppretter en sak, ber om den: adressen du åpner OneUptime på, f.eks. `https://oneuptime.com`. Sakens beskrivelse lenker med den tilbake til hendelsen eller varselet.
+- **Configuration Item Column** — valgfri, og bare de to malene som oppretter en sak, ber om den: det logiske navnet på en tekstkolonne i tabellen Case, f.eks. `new_configurationitem`, for når Dynamics 365 krever ett konfigurasjonselement per sak. Hver nye sak skriver der navnet på én av de berørte ressursene til hendelsen eller varselet, valgt av `CONFIGURATION_ITEM_PRECEDENCE`. La den stå tom for å utelate kolonnen.
 
 **Slik logger malene på.** Veiviseren lagrer leieren, klient-ID-en og hemmeligheten i én [OAuth 2.0-variabel](/docs/workflows/variables#oauth-20-variabler-tokener-som-fornyer-seg-selv), `dynamicsAccessToken`, under arbeidsflytens **Arbeidsflytvariabler**: Client Credentials, token-URL-en `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`, scopet `<environment URL>/.default` og klienthemmeligheten, sendt i forespørselens innhold og lagret kryptert. Hvert kall til Dynamics 365 sender `Authorization: Bearer {{local.variables.dynamicsAccessToken}}`. OneUptime henter tokenet første gang et trinn trenger det, henter et nytt før det utløper, og erstatter det med `[REDACTED]` i kjøringslogger og trinnspor.
 
-For å sjekke påloggingen før noe kjører, åpner du **Arbeidsflytvariabler**, klikker på **Vis** ved `dynamicsAccessToken` og klikker på **Oppdater nå**. **Access Token Fetched** betyr at appregistreringen er riktig. Ellers sier feilen fra Microsoft Entra ID hva som er galt, f.eks. `AADSTS7000215: Invalid client secret provided`.
+For å sjekke påloggingen før noe kjører, åpner du **Arbeidsflytvariabler**, klikker på **Vis** ved `dynamicsAccessToken` og klikker på **Oppdater nå**. **Tilgangstoken hentet** betyr at appregistreringen er riktig. Ellers sier feilen fra Microsoft Entra ID hva som er galt, f.eks. `AADSTS7000215: Invalid client secret provided`.
 
 Hver arbeidsflyt har sin egen kopi. Når du bytter ut klienthemmeligheten, åpner du `dynamicsAccessToken` i hver Dynamics 365-arbeidsflyt og bruker **Oppdater påloggingsinformasjon**.
 
@@ -133,7 +134,7 @@ Hver arbeidsflyt har sin egen kopi. Når du bytter ut klienthemmeligheten, åpne
 4. Klikk på **Opprett arbeidsflyt**. Hver arbeidsflyt opprettes avslått: slå på **Aktivert** øverst i dens **Bygger**.
 :::
 
-Start med **Create a Dynamics 365 case when an incident is declared**, eller **Create a Dynamics 365 case when an alert is created** for varsler: alle andre maler OneUptime → Dynamics 365 av samme slag finner saken via koblingen denne skriver. Slå den på, erklær en testhendelse eller opprett et testvarsel, og åpne arbeidsflytens **Logger → Kjøringer**. Kjøringen skal slutte som **Utført**, og **Response Body** i det siste trinnet, `create-case-1`, inneholder den nye sakens `ticketnumber`, for eksempel `CAS-01001-X1Y2Z3`.
+Start med **Create a Dynamics 365 case when an incident is declared**, eller **Create a Dynamics 365 case when an alert is created** for varsler: alle andre maler OneUptime → Dynamics 365 av samme slag finner saken via koblingen denne skriver. Slå den på, erklær en testhendelse eller opprett et testvarsel, og åpne arbeidsflytens **Kjøringer**. Kjøringen skal slutte som **Utført**, og **Svartekst** i det siste trinnet, `create-case-1`, inneholder den nye sakens `ticketnumber`, for eksempel `CAS-01001-X1Y2Z3`.
 
 ### Koble til malene Dynamics 365 → OneUptime
 
@@ -181,10 +182,10 @@ Før du stoler på noen av dem:
 
 ### Sjekk at det fungerer
 
-Hver kjørings **Trinn** sier hva malen gjorde, så åpne kjøringen i **Logger → Kjøringer** og se hvordan den endte:
+Hver kjørings **Trinn** sier hva malen gjorde, så åpne kjøringen i **Kjøringer** og se hvordan den endte:
 
 - **Utført**: den gjorde jobben sin, og det siste trinnet nevner saken, hendelsen eller varselet.
-- **Utført**, med trinnet **Check With JavaScript** på **No**: den hoppet over hendelsen med vilje, og trinnet sier hvorfor: saken er ikke koblet til en post av dette slaget, notatet kom fra den andre siden, posten er privat, eller den nye tilstanden lukker ikke saken.
+- **Utført**, med trinnet **Sjekk med JavaScript** på **Nei**: den hoppet over hendelsen med vilje, og trinnet sier hvorfor: saken er ikke koblet til en post av dette slaget, notatet kom fra den andre siden, posten er privat, eller den nye tilstanden lukker ikke saken.
 - **Feil**: et trinn mislyktes, og oppføringen under **Trinn** sier hvorfor. Ved et Dynamics 365-kall inneholder den svaret fra Dynamics 365.
 - **Feil** ved `link-case-1`: en mal som oppretter en post fra en sak, opprettet den, men Dynamics 365 godtok ikke koblingen, så de andre malene kan ikke finne den ennå. Skriv koblingen inn i sakens kolonne for hånd.
 
@@ -221,7 +222,7 @@ Behold markørene når du redigerer malene. De er konstantene `FROM_ONEUPTIME` o
 
 ### Endre hva en mal gjør
 
-Åpne arbeidsflytens **Bygger**, og klikk på blokken du vil endre. Innstillingene du mest sannsynlig vil endre, er konstanter øverst i et skript, **JavaScript Code** i en **Check With JavaScript**-blokk, rett under den delte hjelpeblokken. Versjonene for hendelser og for varsler har de samme konstantene i de samme blokkene.
+Åpne arbeidsflytens **Bygger**, og klikk på blokken du vil endre. Innstillingene du mest sannsynlig vil endre, er konstanter øverst i et skript, **JavaScript-kode** i en **Sjekk med JavaScript**-blokk, rett under den delte hjelpeblokken. Versjonene for hendelser og for varsler har de samme konstantene i de samme blokkene.
 
 | Konstant | Mal og blokk | Hva den styrer |
 | --- | --- | --- |
@@ -229,6 +230,7 @@ Behold markørene når du redigerer malene. De er konstantene `FROM_ONEUPTIME` o
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Opprett en Dynamics 365-sak — `prepare-case-1` | Prosjektets alvorlighetsgrader fordeles over saksprioritetene etter rekkefølge: den høyeste oppretter en High-sak (`1`), den laveste en Low-sak (`3`), og de imellom Normal-saker (`2`). Angi en alvorlighetsgrad etter navn, med små bokstaver, for å velge prioriteten selv, f.eks. `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) gjelder for en alvorlighetsgrad prosjektets liste ikke har, eller et prosjekt med bare én. |
 | `CASE_ORIGIN`, `CASE_TYPE` | Opprett en Dynamics 365-sak — `prepare-case-1` | Den nye sakens `caseorigincode` (`3`, Web) og `casetypecode` (`2`, Problem). For å sette en annen kolonne legger du den til i `CASE` i samme skript, under det logiske navnet. |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Opprett en Dynamics 365-sak — `prepare-case-1` | Tabellen Cases egne grenser, 200 og 2000 tegn. Beskrivelsen beholder lenken tilbake til OneUptime uansett hvor mye som kuttes. Øk dem hvis tabellen Case tillater mer. |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Opprett en Dynamics 365-sak — `prepare-case-1` | Hvilken berørt ressurs kolonnen for konfigurasjonselementet får: den første typen på listen som posten er koblet til, og den første av den typen etter navn. Listen følger rekkefølgen i dashbordet, verter først, med monitoren flyttet til slutten, så en sak for monitoren som overvåker en Kubernetes-klynge, nevner klyngen. Den velges én gang, når saken opprettes, og stopper ved 100 tegn. Sakens beskrivelse nevner uansett alle berørte ressurser. |
 | `RESOLVED_CASE_STATUS` | Løs Dynamics 365-saken — `plan-case-1` | Statusen en løst post lukker saken sin med: `5` er Problem Solved, `1000` Information Provided. |
 | `STATE_TO_CASE_STATUS` | Løs Dynamics 365-saken — `plan-case-1` | Lukker saken med en annen løst status ved en løst tilstand du har laget selv, etter tilstandens navn: `{ Closed: 1000 }` lukker den som Information Provided. Bare når posten løses, endres saken: en aktiv status som Researching settes aldri. |
 | `PRIORITY_RANK` | Opprett fra en Dynamics 365-sak — `prepare-incident-1`, `prepare-alert-1` | Knytter en saksprioritet (`1` High, `2` Normal, `3` Low) til `0` (din høyeste alvorlighetsgrad), `1` eller `2` (den laveste). Prioriteter som ikke står her, havner i midten. Med de to alvorlighetsgradene for varsler et nytt prosjekt har, blir Normal til Low med mindre du endrer `2: 1` til `2: 0`. |
@@ -258,7 +260,7 @@ Malene dekker de vanlige tilfellene. For å bygge en retning selv bygger denne d
 
 Opprett tokenet én gang, for alle arbeidsflyter, som en [OAuth 2.0-variabel](/docs/workflows/variables#oauth-20-variabler-tokener-som-fornyer-seg-selv):
 
-1. Gå til **Arbeidsflyter → Globale variabler**, åpne menyen **Mer** (**⋯**) ved siden av **Opprett Workflow Variabel**, og velg **Create OAuth 2.0 Variable**. Gi den navnet `DYNAMICS_TOKEN`.
+1. Gå til **Arbeidsflyter → Globale variabler**, åpne menyen **Mer** (**⋯**) ved siden av **Opprett Workflow Variabel**, og velg **Opprett OAuth 2.0-variabel**. Gi den navnet `DYNAMICS_TOKEN`.
 2. Velg **Microsoft Entra ID** under **Leverandør**, erstatt `{tenant-id}` i **Token-URL** med Directory (tenant) ID-en din, og velg **Client Credentials**.
 3. Skriv inn **Klient-ID** og **Klienthemmelighet** under **Påloggingsinformasjon**. Sett scopet til `https://yourorg.crm.dynamics.com/.default` under **Avansert**, og opprett deretter variabelen.
 
@@ -269,9 +271,9 @@ Scopet må være miljø-URL-en din etterfulgt av `/.default`. En feil miljø-URL
 ### Opprett en sak for hver hendelse
 
 :::steps
-1. Opprett en arbeidsflyt fra bunnen som heter `Incidents to Dynamics 365`. Klikk på den stiplede blokken, og legg til triggeren **On Create Incident**. **Fields to pass on** starter med **Tittel**: klikk på **Legg til felt**, og velg **Beskrivelse** og **Hendelsesnummer**. ID-en sendes alltid videre.
-2. Klikk på **Legg til komponent**, legg til en **API Post (JSON)**-blokk, og koble triggerens **Success**-punkt til den. Sett **Identifier** til `create-case` og **URL** til `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
-3. Sett **Request Headers** under **Flere felt** til:
+1. Opprett en arbeidsflyt fra bunnen som heter `Incidents to Dynamics 365`. Klikk på den stiplede blokken, og legg til triggeren **Ved oppretting: Hendelse**. **Felt som sendes videre** starter med **Tittel**: klikk på **Legg til felt**, og velg **Beskrivelse** og **Hendelsesnummer**. ID-en sendes alltid videre.
+2. Klikk på **Legg til komponent**, legg til en **API-kall POST (JSON)**-blokk, og koble triggerens **Suksess**-punkt til den. Sett **Identifier** til `create-case` og **URL** til `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
+3. Sett **Forespørselshoder** under **Flere felt** til:
 
    ```json
    {
@@ -284,7 +286,7 @@ Scopet må være miljø-URL-en din etterfulgt av `/.default`. En feil miljø-URL
    }
    ```
 
-4. Sett **Request Body** til saken, med GUID-en til kontoen sakene dine hører til:
+4. Sett **Forespørselstekst** til saken, med GUID-en til kontoen sakene dine hører til:
 
    ```json
    {
@@ -297,7 +299,7 @@ Scopet må være miljø-URL-en din etterfulgt av `/.default`. En feil miljø-URL
    }
    ```
 
-5. Slå på **Aktivert**, erklær en testhendelse, og åpne **Logger → Kjøringer**. Trinnet `create-case` viser en `201` og et innhold med den nye `incidentid` og `ticketnumber`.
+5. Slå på **Aktivert**, erklær en testhendelse, og åpne **Kjøringer**. Trinnet `create-case` viser en `201` og et innhold med den nye `incidentid` og `ticketnumber`.
 :::
 
 Hver sak trenger en kunde, så `customerid` er obligatorisk. Den kan peke på en konto eller en kontaktperson, og derfor skriver du `customerid_account@odata.bind` eller `customerid_contact@odata.bind`, stavet nøyaktig. `Prefer: return=representation` gjør svaret til `201` med selve saken, slik at neste blokk kan lese `{{local.components.create-case.returnValues.response-body.incidentid}}`. Uten den svarer Dynamics 365 `204` uten innhold.
@@ -306,7 +308,7 @@ Hver sak trenger en kunde, så `customerid` er obligatorisk. Den kan peke på en
 
 ### Knytt prioritet og status
 
-Dynamics 365 leveres med `severitycode` med ett enkelt alternativ, så sett `prioritycode` i stedet, og forgren på hendelsens alvorlighetsgrad med en **If / Else**-blokk for én prioritet per alvorlighetsgrad. Send disse kolonnene som tall:
+Dynamics 365 leveres med `severitycode` med ett enkelt alternativ, så sett `prioritycode` i stedet, og forgren på hendelsens alvorlighetsgrad med en **Hvis / Ellers**-blokk for én prioritet per alvorlighetsgrad. Send disse kolonnene som tall:
 
 | Kolonne | Verdier |
 | --- | --- |
@@ -323,15 +325,15 @@ Dynamics 365 leveres med `severitycode` med ett enkelt alternativ, så sett `pri
 Bygg dette som en egen arbeidsflyt, slik at en feil her aldri hindrer at saker opprettes.
 
 :::steps
-1. Opprett en arbeidsflyt som heter `Close Dynamics 365 cases`, med triggeren **On Update Incident**. Klikk på **Legg til felt** i **Fields to watch**, og velg **Current Incident State**. Klikk på **Legg til felt** i **Fields to pass on**, åpne **Current Incident State**, og velg **Is Resolved State**.
-2. Legg til en **If / Else**-blokk: **Value to check** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Comparison** **is true**.
-3. Legg etter **Yes**-siden til en **API Get (JSON)**-blokk med **Identifier** `find-case`, de samme overskriftene uten `Prefer` og denne **URL**:
+1. Opprett en arbeidsflyt som heter `Close Dynamics 365 cases`, med triggeren **Ved oppdatering: Hendelse**. Klikk på **Legg til felt** i **Felt som overvåkes**, og velg **Current Incident State**. Klikk på **Legg til felt** i **Felt som sendes videre**, åpne **Current Incident State**, og velg **Is Resolved State**.
+2. Legg til en **Hvis / Ellers**-blokk: **Verdi som skal sjekkes** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Sammenligning** **er sann**.
+3. Legg etter **Ja**-siden til en **API-kall GET (JSON)**-blokk med **Identifier** `find-case`, de samme overskriftene uten `Prefer` og denne **URL**:
 
    ```text
    https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid&$filter=new_oneuptimelink%20eq%20'oneuptime-incident-{{local.components.incident-on-update-1.returnValues.model._id}}'
    ```
 
-4. Legg etter den til en **API Post (JSON)**-blokk til `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, med de samme overskriftene og dette innholdet:
+4. Legg etter den til en **API-kall POST (JSON)**-blokk til `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, med de samme overskriftene og dette innholdet:
 
    ```json
    {
@@ -347,7 +349,7 @@ Bygg dette som en egen arbeidsflyt, slik at en feil her aldri hindrer at saker o
 
 URL-en sendes nøyaktig slik den er skrevet, så mellomrommene i `$filter` skrives som `%20`. En spørring svarer med en `value`-liste, og `value[0]` er den første saken i den. `Status` er en `statuscode` for tilstanden Resolved: `5` er Problem Solved.
 
-Bruk `CloseIncident` for å løse, i stedet for en `PATCH` av `statecode`: den registrerer den Case Resolution en løst sak forventes å ha, og en `PATCH` avvises der en administrator har satt opp statusoverganger. For alt annet, som en prioritet eller en tittel, sender du en **API Patch (JSON)**-blokk til `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` med en `If-Match: *`-overskrift, som hindrer at den oppretter en ny sak, og bare kolonnene du endrer.
+Bruk `CloseIncident` for å løse, i stedet for en `PATCH` av `statecode`: den registrerer den Case Resolution en løst sak forventes å ha, og en `PATCH` avvises der en administrator har satt opp statusoverganger. For alt annet, som en prioritet eller en tittel, sender du en **API-kall PATCH (JSON)**-blokk til `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` med en `If-Match: *`-overskrift, som hindrer at den oppretter en ny sak, og bare kolonnene du endrer.
 
 ### Motta endringer fra Dynamics 365
 
@@ -362,8 +364,8 @@ Bygg først den mottakende arbeidsflyten:
 
    På en selvhostet installasjon har URL-en din egen vert. Behandle URL-en som et passord: alle som har den, kan starte arbeidsflyten. Hvis den lekker, klikker du på **Tilbakestill URL** på samme sted, og den gamle URL-en slutter å virke med en gang.
 
-3. Legg til en **If / Else**-blokk som sjekker en delt hemmelighet før alt annet: **Value to check** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparison** **is equal to**, **Compare with** en verdi du finner på selv, lagret i en hemmelig global variabel.
-4. Legg etter **Yes**-siden til en **Update One Incident**-blokk. Sett **Query** til `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}`, og **Data (JSON Object)** til endringen, f.eks. en ny `currentIncidentStateId`. En **Find One Incident State**-blokk med spørringen `{"name": "Resolved"}` gir deg den ID-en som `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
+3. Legg til en **Hvis / Ellers**-blokk som sjekker en delt hemmelighet før alt annet: **Verdi som skal sjekkes** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Sammenligning** **er lik**, **Sammenlign med** en verdi du finner på selv, lagret i en hemmelig global variabel.
+4. Legg etter **Ja**-siden til en **Oppdater Hendelse (én post)**-blokk. Sett **Spørring** til `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}`, og **Data (JSON-objekt)** til endringen, f.eks. en ny `currentIncidentStateId`. En **Finn Hendelsesstatus (én post)**-blokk med spørringen `{"name": "Resolved"}` gir deg den ID-en som `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
 
 Slå den på, og få deretter Dynamics 365 til å kalle den:
 
@@ -378,7 +380,7 @@ Microsoft Dataverse-koblingen er premium: eieren av flyten trenger lisensen, og 
 @tab Dataverse webhook
 1. Registrer arbeidsflytens URL med [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, med **HttpHeader**-autentisering og overskriften `X-OneUptime-Secret`.
 2. Registrer et trinn for meldingen **Update** på `incident`, med **Filtering Attributes** begrenset til kolonnene du trenger, **PostOperation** og **Asynchronous**.
-3. Les payloaden i arbeidsflyten: den er plugin-ens kjøringskontekst, der `InputParameters` er en liste med `{key, value}`-par og den endrede raden ligger under `Target`. En **Run Custom JavaScript**-blokk er den enkleste måten å lese den på.
+3. Les payloaden i arbeidsflyten: den er plugin-ens kjøringskontekst, der `InputParameters` er en liste med `{key, value}`-par og den endrede raden ligger under `Target`. En **Kjør egen JavaScript**-blokk er den enkleste måten å lese den på.
 
 Dataverse kaller bare portene 80 og 443, venter 60 sekunder på et svar og prøver på nytt én gang, bare ved `502`, `503` og `504`. En oppdatering inneholder bare kolonnene som ble endret, så registrer et post-image for de andre.
 :::
@@ -389,17 +391,17 @@ Varsler fungerer på samme måte. Bytt posttypen, og ingenting annet endres:
 
 | Hendelse | Varsel |
 | --- | --- |
-| **On Create Incident** (`incident-on-create-1`) | **On Create Alert** (`alert-on-create-1`) |
-| **On Update Incident** (`incident-on-update-1`) | **On Update Alert** (`alert-on-update-1`) |
+| **Ved oppretting: Hendelse** (`incident-on-create-1`) | **Ved oppretting: Varsel** (`alert-on-create-1`) |
+| **Ved oppdatering: Hendelse** (`incident-on-update-1`) | **Ved oppdatering: Varsel** (`alert-on-update-1`) |
 | `incidentNumber`, `currentIncidentState`, `incidentSeverity` | `alertNumber`, `currentAlertState`, `alertSeverity` |
-| **Find One Incident State** | **Find One Alert State** |
-| **Update One Incident** | **Update One Alert** |
+| **Finn Hendelsesstatus (én post)** | **Finn Varselsstatus (én post)** |
+| **Oppdater Hendelse (én post)** | **Oppdater Varsel (én post)** |
 
-En arbeidsflyt har nøyaktig én trigger, så hendelser og varsler trenger én arbeidsflyt hver. For å gjøre det samme Dynamics 365-arbeidet for begge bygger du det én gang i en arbeidsflyt med en **Manual**-trigger og starter den fra begge med en **Execute Workflow**-blokk.
+En arbeidsflyt har nøyaktig én trigger, så hendelser og varsler trenger én arbeidsflyt hver. For å gjøre det samme Dynamics 365-arbeidet for begge bygger du det én gang i en arbeidsflyt med en **Manuell**-trigger og starter den fra begge med en **Kjør en annen arbeidsflyt**-blokk.
 
 ## Feilsøking
 
-Åpne det mislykkede trinnet i **Logger → Kjøringer** først. Begge Microsoft-endepunktene svarer med et JSON-innhold som forklarer problemet, og API-blokken lagrer det i `response-body`.
+Åpne det mislykkede trinnet i **Kjøringer** først. Begge Microsoft-endepunktene svarer med et JSON-innhold som forklarer problemet, og API-blokken lagrer det i `response-body`.
 
 :::details 400 med AADSTS70011, scopet er ikke gyldig
 Scopet er ikke miljø-URL-en din etterfulgt av `/.default`. Kopier URL-en fra administrasjonssenteret for Power Platform, og fjern en eventuell skråstrek på slutten og enhver `/api/data/...`-sti.
@@ -430,15 +432,15 @@ En regel for duplikatregistrering ga treff. Stram inn regelen, eller slutt å se
 :::
 
 :::details 429 Too Many Requests
-Dataverses grenser for tjenestebeskyttelse tillater omtrent 6000 forespørsler, og 20 minutters kjøretid, per bruker i hver periode på fem minutter. Svaret inneholder `Retry-After`, i sekunder. Sett en **Sleep**-blokk i en arbeidsflyt som sender i støt, eller flytt arbeidet til en planlagt arbeidsflyt.
+Dataverses grenser for tjenestebeskyttelse tillater omtrent 6000 forespørsler, og 20 minutters kjøretid, per bruker i hver periode på fem minutter. Svaret inneholder `Retry-After`, i sekunder. Sett en **Pause**-blokk i en arbeidsflyt som sender i støt, eller flytt arbeidet til en planlagt arbeidsflyt.
 :::
 
 :::details Ingenting når OneUptime
-Send en forespørsel selv til webhook-URL-en med `curl`, og finn den i **Logger → Kjøringer**. Hvis din kommer frem og den fra Dynamics 365 ikke gjør det, ser du lenger opp i kjeden: flytens egen kjøringshistorikk, eller de mislykkede System Jobs for en Dataverse-webhook.
+Send en forespørsel selv til webhook-URL-en med `curl`, og finn den i **Kjøringer**. Hvis din kommer frem og den fra Dynamics 365 ikke gjør det, ser du lenger opp i kjeden: flytens egen kjøringshistorikk, eller de mislykkede System Jobs for en Dataverse-webhook.
 :::
 
 :::details Arbeidsflyten kjører, men hendelsen endres ikke
-En **Update One Incident**-blokk rapporterer `Items Updated: 0` når spørringen ikke samsvarte med noe, og det er en suksess, ikke en feil. Sjekk at ID-en i forespørselen virkelig er OneUptime-hendelsens, og at du spør på `_id`.
+En **Oppdater Hendelse (én post)**-blokk rapporterer `Items Updated: 0` når spørringen ikke samsvarte med noe, og det er en suksess, ikke en feil. Sjekk at ID-en i forespørselen virkelig er OneUptime-hendelsens, og at du spør på `_id`.
 :::
 
 ## Neste trinn

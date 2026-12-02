@@ -15,15 +15,15 @@ Le dashboard seguono le [autorizzazioni](/docs/permissions/index) del tuo proget
 
 | Per | Serve |
 | --- | --- |
-| Leggere le dashboard | `ReadDashboard`, oppure un ruolo del progetto: Project Owner, Project Admin, Project Member, Viewer o un ruolo Settings |
-| Creare dashboard | `CreateDashboard`, Project Owner o Project Admin |
-| Modificare una dashboard: i suoi widget, le variabili, la condivisione, il branding, e archiviarla | `EditDashboard`, Project Owner o Project Admin |
-| Eliminare una dashboard | `DeleteDashboard`, Project Owner o Project Admin |
-| Aggiungere e rimuovere proprietari | Le autorizzazioni sui proprietari delle dashboard, Project Owner, Project Admin o Project Member |
-| Aggiungere e modificare domini personalizzati | Le autorizzazioni sui domini delle dashboard, Project Owner, Project Admin, Project Member, Settings Admin o Settings Member |
-| Creare regole del proprietario e regole delle etichette | Le autorizzazioni sulle regole, Project Owner o Project Admin |
+| Leggere le dashboard | `ReadDashboard`, oppure un ruolo del progetto: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Visualizzatore o un ruolo Settings |
+| Creare dashboard | `CreateDashboard`, Proprietario del progetto o Amministratore del progetto |
+| Modificare una dashboard: i suoi widget, le variabili, la condivisione, il branding, e archiviarla | `EditDashboard`, Proprietario del progetto o Amministratore del progetto |
+| Eliminare una dashboard | `DeleteDashboard`, Proprietario del progetto o Amministratore del progetto |
+| Aggiungere e rimuovere proprietari | Le autorizzazioni sui proprietari delle dashboard, Proprietario del progetto, Amministratore del progetto o Membro del progetto |
+| Aggiungere e modificare domini personalizzati | Le autorizzazioni sui domini delle dashboard, Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore delle impostazioni o Membro delle impostazioni |
+| Creare regole del proprietario e regole delle etichette | Le autorizzazioni sulle regole, Proprietario del progetto o Amministratore del progetto |
 
-Quindi un Project Member legge ogni dashboard, ma ha bisogno di `CreateDashboard` ed `EditDashboard` per costruirne. Lettura, modifica ed eliminazione possono ciascuna essere limitate alle dashboard che un team possiede, o alle dashboard che hanno certe etichette: vedi [Ambito: fin dove arriva un'autorizzazione concessa](/docs/permissions/index#ambito-fin-dove-arriva-unautorizzazione-concessa).
+Quindi un Membro del progetto legge ogni dashboard, ma ha bisogno di `CreateDashboard` ed `EditDashboard` per costruirne. Lettura, modifica ed eliminazione possono ciascuna essere limitate alle dashboard che un team possiede, o alle dashboard che hanno certe etichette: vedi [Ambito: fin dove arriva un'autorizzazione concessa](/docs/permissions/index#ambito-fin-dove-arriva-unautorizzazione-concessa).
 
 Assegnale nella pagina **Autorizzazioni** di un team: apri **Prodotti → Team** e scegli il team.
 
@@ -60,6 +60,7 @@ Chi può vedere una dashboard fuori dal progetto è un'unica scelta nella sua pa
 1. **Solo le persone di questo progetto** (l'impostazione predefinita): la dashboard non ha un link pubblico; il suo indirizzo pubblico mostra una pagina non trovata.
 2. **Chiunque abbia il link**: chiunque abbia il link pubblico può vederla, senza accedere.
 3. **Chiunque abbia il link e una password**: i visitatori inseriscono una password prima che compaia la dashboard.
+4. **Solo chi accede**: la vedono, una volta effettuato l'accesso, solo gli utenti privati che inviti e le persone ammesse dal tuo single sign-on.
 
 In **Altre impostazioni** nella stessa pagina, la **Lista IP consentiti** (piano Scale) rifiuta le richieste al link pubblico da qualsiasi indirizzo IP che non vi compare. La configurazione pubblica più blindata è **Chiunque abbia il link e una password** con una lista di IP consentiti: utile per i portali dei partner in cui vuoi entrambi i livelli.
 
@@ -96,13 +97,13 @@ L'archiviazione è l'alternativa reversibile all'eliminazione: ricorri prima a e
 
 ## Eliminare una dashboard
 
-Apri la pagina **Elimina** della dashboard. L'eliminazione non può essere annullata: la dashboard, i suoi widget e le variabili, e tutti i domini personalizzati collegati vengono rimossi. La tua telemetria non viene toccata.
+Apri la pagina **Elimina dashboard** della dashboard. L'eliminazione non può essere annullata: la dashboard, i suoi widget e le variabili, e tutti i domini personalizzati collegati vengono rimossi. La tua telemetria non viene toccata.
 
 Se la dashboard è pubblica su un dominio personalizzato, l'indirizzo smette di rispondere non appena la elimini. Per continuare a servire l'indirizzo, aggiungi il dominio a un'altra dashboard dopo aver eliminato questa: un dominio appartiene a una sola dashboard alla volta.
 
-## Registri di audit
+## Log di audit
 
-La pagina **Registri di audit** della dashboard elenca ogni modifica fatta alla dashboard, e chi l'ha fatta. I registri di audit fanno parte del piano Enterprise e dell'[Edizione Enterprise](/docs/self-hosted/enterprise).
+La pagina **Log di audit** della dashboard elenca ogni modifica fatta alla dashboard, e chi l'ha fatta. I log di audit fanno parte del piano Enterprise e dell'[Edizione Enterprise](/docs/self-hosted/enterprise).
 
 ## Conservazione dei dati e backup
 

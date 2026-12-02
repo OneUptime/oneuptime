@@ -9,6 +9,7 @@ import {
   SessionReplayPayloadEncoding,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayWireEncoding from "Common/Utils/Rum/SessionReplayWireEncoding";
+import RetryAfter from "Common/Utils/RetryAfter";
 import { debugLog, debugWarn } from "./Debug";
 import OfflineStore, { OfflineChunk } from "./OfflineStore";
 
@@ -173,6 +174,13 @@ interface QueuedChunk {
  * makes the difference between "one oversized chunk" and "every chunk
  * behind it silently gone".
  */
+interface PreparedChunk {
+  chunk: QueuedChunk;
+  envelope: SessionReplayChunkEnvelope;
+  body: PayloadBytes;
+  tooLarge: boolean;
+}
+
 type PostOutcome = "accepted" | "chunk-rejected" | "halt";
 
 /*
@@ -211,6 +219,32 @@ const DIRECTIVE_REASON_PATTERN: RegExp = /^[A-Za-z0-9_.:-]+$/;
  * spanning two flush ticks.
  */
 export const RETRY_BACKOFF_MS: Array<number> = [15_000, 45_000, 120_000];
+
+/*
+ * Hard per-request timeout so a stalled connection cannot wedge the serialised
+ * `inFlight` chain for the lifetime of the page.
+ */
+export const CHUNK_POST_TIMEOUT_MS: number = 25_000;
+
+/*
+ * Cap the additive jitter spread so short retries spread proportionally
+ * (+0..25%) while long waits never stretch by minutes.
+ */
+const MAX_RETRY_JITTER_MS: number = 15_000;
+
+export function addRetryJitter(baseMs: number): number {
+  const safeBase: number = Math.max(0, baseMs);
+  const spread: number = Math.min(
+    Math.round(safeBase * 0.25),
+    MAX_RETRY_JITTER_MS,
+  );
+
+  if (spread <= 0) {
+    return safeBase;
+  }
+
+  return safeBase + Math.floor(Math.random() * spread);
+}
 
 /*
  * A retryable failure with no Retry-After anywhere on it waits this long.
@@ -575,15 +609,73 @@ export default class Transport {
   }
 
   /*
-   * Post everything queued, in order, until something halts the transport.
+   * Post everything queued, in order, packed up to
+   * MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST (8) frames per HTTP request within
+   * MAX_SESSION_REPLAY_CHUNK_BYTES, until something halts the transport.
    * Returns "halt" when the caller must not post anything further right now.
    */
   private async drainQueueNow(): Promise<PostOutcome> {
     const queued: Array<QueuedChunk> = this.retryQueue;
     this.retryQueue = [];
 
-    for (let index: number = 0; index < queued.length; index++) {
-      const outcome: PostOutcome = await this.post(queued[index]!);
+    let index: number = 0;
+    let deferred: PreparedChunk | null = null;
+
+    while (deferred !== null || index < queued.length) {
+      const prepared: Array<PreparedChunk> = [];
+      let batchBytes: number = 0;
+
+      if (deferred !== null) {
+        prepared.push(deferred);
+        batchBytes += deferred.body.length;
+        deferred = null;
+      }
+
+      while (
+        !(prepared.length === 1 && prepared[0]!.tooLarge) &&
+        index < queued.length &&
+        prepared.length < MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST
+      ) {
+        const candidate: QueuedChunk = queued[index]!;
+        index++;
+        const frame: PreparedChunk | "claimed-elsewhere" =
+          await this.prepareChunk(candidate);
+
+        if (frame === "claimed-elsewhere") {
+          continue;
+        }
+
+        if (frame.tooLarge) {
+          /*
+           * An oversized chunk gets its own single-frame POST so the server's
+           * 422 refusal applies only to it and never discards healthy siblings.
+           */
+          if (prepared.length > 0) {
+            deferred = frame;
+            break;
+          }
+
+          prepared.push(frame);
+          break;
+        }
+
+        if (
+          prepared.length > 0 &&
+          batchBytes + frame.body.length > MAX_SESSION_REPLAY_CHUNK_BYTES
+        ) {
+          deferred = frame;
+          break;
+        }
+
+        prepared.push(frame);
+        batchBytes += frame.body.length;
+      }
+
+      if (prepared.length === 0) {
+        continue;
+      }
+
+      const outcome: PostOutcome = await this.postPreparedBatch(prepared);
 
       /*
        * A rejected CHUNK (413/422/400) is not a rejected TRANSPORT: that
@@ -596,21 +688,20 @@ export default class Transport {
 
       if (outcome === "halt") {
         /*
-         * Stop draining on a transport-level failure. The chunk that
-         * failed was already re-enqueued (retryable, throttled) or dropped
-         * (breaker tripped), but the chunks BEHIND it in the drained
-         * array were neither posted nor back in the queue — losing them
-         * silently was exactly the bug. Restore them in index order, or
-         * count them when the breaker just cleared the queue for good.
+         * Stop draining on a transport-level failure. The batch that failed
+         * was already re-enqueued (retryable, throttled) or dropped (breaker
+         * tripped); restore the chunks behind it in index order, or count them
+         * when the breaker just cleared the queue for good.
          */
-        const remainder: Array<QueuedChunk> = queued.slice(index + 1);
+        const remainder: Array<QueuedChunk> = [
+          ...(deferred ? [deferred.chunk] : []),
+          ...queued.slice(index),
+        ];
 
         if (this.disabled) {
           this.droppedChunks += remainder.length;
-        } else {
-          for (const chunk of remainder) {
-            this.enqueueForRetry(chunk);
-          }
+        } else if (remainder.length > 0) {
+          this.enqueueForRetry(...remainder);
         }
 
         return "halt";
@@ -1038,13 +1129,22 @@ export default class Transport {
   }
 
   /*
-   * One chunk, one request - bracketed by the offline store. A chunk that is
-   * durably stored is claimed first, and skipped when another tab already
-   * took it (OfflineStore, rule 3); a chunk that is done with - accepted, or
-   * refused for good - is forgotten there afterwards. A chunk that is
-   * waiting again was put back by enqueueForRetry.
+   * One chunk, one request - bracketed by the offline store.
    */
   private async post(chunk: QueuedChunk): Promise<PostOutcome> {
+    const prepared: PreparedChunk | "claimed-elsewhere" =
+      await this.prepareChunk(chunk);
+
+    if (prepared === "claimed-elsewhere") {
+      return "accepted";
+    }
+
+    return this.postPreparedBatch([prepared]);
+  }
+
+  private async prepareChunk(
+    chunk: QueuedChunk,
+  ): Promise<PreparedChunk | "claimed-elsewhere"> {
     const store: OfflineStore | null = this.options.offlineStore || null;
     const stored: QueuedChunk["stored"] = chunk.stored;
 
@@ -1062,20 +1162,10 @@ export default class Transport {
           { chunkIndex: chunk.envelope.chunkIndex },
         );
 
-        return "accepted";
+        return "claimed-elsewhere";
       }
     }
 
-    const outcome: PostOutcome = await this.postOnce(chunk);
-
-    if (store && outcome !== "halt") {
-      store.remove([chunk.envelope]);
-    }
-
-    return outcome;
-  }
-
-  private async postOnce(chunk: QueuedChunk): Promise<PostOutcome> {
     const compressed: CompressionResult = await Transport.compress(
       chunk.payload,
     );
@@ -1084,7 +1174,7 @@ export default class Transport {
      * clientSendUnixMs is stamped HERE, as the request goes out, not when
      * the chunk closed: a chunk that waited out an outage says how long it
      * waited, which is what lets the server keep a recording uploaded hours
-     * later on its real timeline (SessionIdentity.getClientQueueDelayMs).
+     * later on its real timeline (SessionReplayIngestBounds.getClientQueueDelayMs).
      */
     const envelope: SessionReplayChunkEnvelope = {
       ...chunk.envelope,
@@ -1127,25 +1217,131 @@ export default class Transport {
       tooLarge ? new Uint8Array(0) : compressed.bytes,
     );
 
+    return {
+      chunk: chunk,
+      envelope: envelope,
+      body: body,
+      tooLarge: tooLarge,
+    };
+  }
+
+  private async postPreparedBatch(
+    batch: Array<PreparedChunk>,
+  ): Promise<PostOutcome> {
+    const store: OfflineStore | null = this.options.offlineStore || null;
+    const outcome: PostOutcome | "split-batch" =
+      await this.postOnceBatch(batch);
+
+    if (outcome === "split-batch") {
+      /*
+       * A multi-frame POST received a per-chunk refusal (413/422/non-terminal
+       * 400). Isolate the bad chunk by re-sending each frame individually so
+       * healthy siblings are not dropped alongside one malformed frame.
+       */
+      let batchOutcome: PostOutcome = "accepted";
+
+      for (let idx: number = 0; idx < batch.length; idx++) {
+        const single: PreparedChunk = batch[idx]!;
+        const singleOutcome: PostOutcome = await this.postPreparedBatch([
+          single,
+        ]);
+
+        if (singleOutcome === "halt") {
+          const rest: Array<QueuedChunk> = batch
+            .slice(idx + 1)
+            .map((entry: PreparedChunk): QueuedChunk => {
+              return entry.chunk;
+            });
+
+          if (this.disabled) {
+            this.droppedChunks += rest.length;
+          } else if (rest.length > 0) {
+            this.enqueueForRetry(...rest);
+          }
+
+          return "halt";
+        }
+
+        if (singleOutcome === "chunk-rejected") {
+          batchOutcome = "chunk-rejected";
+        }
+      }
+
+      return batchOutcome;
+    }
+
+    if (store && outcome !== "halt") {
+      store.remove(
+        batch.map((entry: PreparedChunk): SessionReplayChunkEnvelope => {
+          return entry.chunk.envelope;
+        }),
+      );
+    }
+
+    return outcome;
+  }
+
+  private async postOnceBatch(
+    batch: Array<PreparedChunk>,
+  ): Promise<PostOutcome | "split-batch"> {
+    const chunks: Array<QueuedChunk> = batch.map(
+      (entry: PreparedChunk): QueuedChunk => {
+        return entry.chunk;
+      },
+    );
+    const primary: PreparedChunk = batch[0]!;
+    let body: PayloadBytes;
+
+    if (batch.length === 1) {
+      body = primary.body;
+    } else {
+      let totalBytes: number = 0;
+
+      for (const entry of batch) {
+        totalBytes += entry.body.length;
+      }
+
+      body = new Uint8Array(totalBytes);
+      let offset: number = 0;
+
+      for (const entry of batch) {
+        body.set(entry.body, offset);
+        offset += entry.body.length;
+      }
+    }
+
     let response: Response | null = null;
+    const controller: AbortController | null =
+      typeof AbortController === "function" ? new AbortController() : null;
+    const timeout: ReturnType<typeof setTimeout> | null = controller
+      ? setTimeout((): void => {
+          controller.abort();
+        }, CHUNK_POST_TIMEOUT_MS)
+      : null;
 
     try {
-      response = await fetch(this.options.url, {
+      const fetchInit: RequestInit = {
         method: "POST",
         headers: this.buildHeaders(),
         body: body,
         credentials: "omit",
         mode: "cors",
-      });
+      };
+
+      if (controller) {
+        fetchInit.signal = controller.signal;
+      }
+
+      response = await fetch(this.options.url, fetchInit);
     } catch {
       /*
-       * The request never reached a server. Offline (property 7) when the
-       * browser says so or the endpoint has answered before; otherwise it
-       * is retryable and counts against the breaker, because it may just as
+       * The request never reached a server (or timed out). Offline (property 7)
+       * when the browser says so or the endpoint has answered before; otherwise
+       * it is retryable and counts against the breaker, because it may just as
        * well be a content blocker that will refuse this URL forever.
        */
       if (Transport.browserIsOffline() || this.reachedServer) {
-        this.recordConnectivityFailure(chunk);
+        this.recordConnectivityFailure(chunks);
         return "halt";
       }
 
@@ -1154,16 +1350,20 @@ export default class Transport {
         "A chunk upload never reached the server.",
         {
           url: this.options.url,
-          chunkIndex: chunk.envelope.chunkIndex,
+          chunkIndex: primary.chunk.envelope.chunkIndex,
           consecutiveFailures: this.consecutiveFailures + 1,
         },
       );
 
-      this.recordRetryableFailure(chunk);
+      this.recordRetryableFailure(chunks);
       return "halt";
+    } finally {
+      if (timeout !== null) {
+        clearTimeout(timeout);
+      }
     }
 
-    return this.handleResponse(response, chunk, envelope);
+    return this.handleResponse(response, chunks, primary.envelope);
   }
 
   /*
@@ -1174,9 +1374,9 @@ export default class Transport {
    */
   private async handleResponse(
     response: Response,
-    chunk: QueuedChunk,
+    chunks: Array<QueuedChunk>,
     sent: SessionReplayChunkEnvelope,
-  ): Promise<PostOutcome> {
+  ): Promise<PostOutcome | "split-batch"> {
     const status: number = response.status;
 
     /* Any answer at all: the network is back, and the endpoint is real. */
@@ -1278,9 +1478,15 @@ export default class Transport {
     /*
      * The chunk itself was rejected: too large, or a snapshot that cannot be
      * accepted. Dropping this one chunk is correct, and it must NOT count
-     * against the circuit breaker - the transport is healthy.
+     * against the circuit breaker - the transport is healthy. When multiple
+     * frames were packed into one POST, split and retry individually so a
+     * single bad chunk does not drop healthy siblings.
      */
     if (status === 413 || status === 422) {
+      if (chunks.length > 1) {
+        return "split-batch";
+      }
+
       debugWarn(
         "chunk-refused",
         "The server refused one chunk; recording continues without it.",
@@ -1297,11 +1503,19 @@ export default class Transport {
     }
 
     if (status === 400) {
-      return this.handleRefusal(said, sent);
+      if (
+        chunks.length > 1 &&
+        said.directive !== "stop" &&
+        !(said.error && DETERMINISTIC_REFUSALS.includes(said.error))
+      ) {
+        return "split-batch";
+      }
+
+      return this.handleRefusal(said, sent, chunks.length);
     }
 
     if (status === 429 || Transport.isThrottleAnswer(said, response)) {
-      return this.throttle(chunk, said, response, status);
+      return this.throttle(chunks, said, response, status);
     }
 
     debugWarn(
@@ -1315,7 +1529,7 @@ export default class Transport {
       },
     );
 
-    this.recordRetryableFailure(chunk);
+    this.recordRetryableFailure(chunks);
 
     return "halt";
   }
@@ -1329,6 +1543,7 @@ export default class Transport {
   private handleRefusal(
     said: ServerResponseBody,
     sent: SessionReplayChunkEnvelope,
+    batchCount: number,
   ): PostOutcome {
     if (said.directive === "stop") {
       debugWarn(
@@ -1338,7 +1553,7 @@ export default class Transport {
       );
 
       this.options.onDirective("stop", said.reason);
-      this.droppedChunks++;
+      this.droppedChunks += batchCount;
       return "halt";
     }
 
@@ -1349,7 +1564,7 @@ export default class Transport {
         { status: 400, error: said.error, chunkIndex: sent.chunkIndex },
       );
 
-      this.droppedChunks++;
+      this.droppedChunks += batchCount;
       this.disable(`http-400:${said.error}`);
       return "halt";
     }
@@ -1409,7 +1624,7 @@ export default class Transport {
   }
 
   private throttle(
-    chunk: QueuedChunk,
+    chunks: Array<QueuedChunk>,
     said: ServerResponseBody,
     response: Response,
     status: number,
@@ -1439,7 +1654,7 @@ export default class Transport {
       );
 
       this.options.onDirective("stop", said.reason);
-      this.droppedChunks++;
+      this.droppedChunks += chunks.length;
 
       return "halt";
     }
@@ -1458,14 +1673,15 @@ export default class Transport {
       this.options.onDirective(said.directive, said.reason);
     }
 
-    this.throttledUntilUnixMs = Date.now() + retryAfterSeconds * 1000;
+    this.throttledUntilUnixMs =
+      Date.now() + addRetryJitter(retryAfterSeconds * 1000);
 
     /*
      * A healthy server asking us to slow down is not a failure. Counting
      * it would self-disable exactly the recorders on the busiest sites.
-     * The chunk waits, without an attempt against its name.
+     * The chunks wait, without an attempt against their name.
      */
-    this.enqueueForRetry(chunk);
+    this.enqueueForRetry(...chunks);
     this.scheduleDrain(this.throttledUntilUnixMs);
 
     return "halt";
@@ -1511,7 +1727,9 @@ export default class Transport {
       if (said.retryAfterSeconds !== null) {
         this.throttledUntilUnixMs =
           Date.now() +
-          Math.min(said.retryAfterSeconds, MAX_RETRY_AFTER_SECONDS) * 1000;
+          addRetryJitter(
+            Math.min(said.retryAfterSeconds, MAX_RETRY_AFTER_SECONDS) * 1000,
+          );
       }
     } catch {
       /*
@@ -1642,34 +1860,49 @@ export default class Transport {
     return DIRECTIVE_REASON_PATTERN.test(value) ? value : null;
   }
 
-  private recordRetryableFailure(chunk: QueuedChunk): void {
+  private recordRetryableFailure(chunks: Array<QueuedChunk>): void {
     this.consecutiveFailures++;
 
     if (this.consecutiveFailures >= SESSION_REPLAY_MAX_FLUSH_FAILURES) {
-      this.droppedChunks++;
+      this.droppedChunks += chunks.length;
       this.disable("max-flush-failures");
       return;
     }
 
-    chunk.attempts++;
+    const toRequeue: Array<QueuedChunk> = [];
+    const abandoned: Array<SessionReplayChunkEnvelope> = [];
 
-    if (chunk.attempts >= MAX_ATTEMPTS_PER_CHUNK) {
-      debugWarn(
-        "chunk-abandoned",
-        "One chunk failed too many times and was dropped; uploading continues.",
-        { chunkIndex: chunk.envelope.chunkIndex, attempts: chunk.attempts },
-      );
+    for (const chunk of chunks) {
+      chunk.attempts++;
 
-      this.droppedChunks++;
-      this.options.offlineStore?.remove([chunk.envelope]);
-    } else {
-      this.enqueueForRetry(chunk);
+      if (chunk.attempts >= MAX_ATTEMPTS_PER_CHUNK) {
+        debugWarn(
+          "chunk-abandoned",
+          "One chunk failed too many times and was dropped; uploading continues.",
+          { chunkIndex: chunk.envelope.chunkIndex, attempts: chunk.attempts },
+        );
+
+        this.droppedChunks++;
+        abandoned.push(chunk.envelope);
+      } else {
+        toRequeue.push(chunk);
+      }
     }
 
-    const backoffMs: number =
+    if (abandoned.length > 0) {
+      this.options.offlineStore?.remove(abandoned);
+    }
+
+    if (toRequeue.length > 0) {
+      this.enqueueForRetry(...toRequeue);
+    }
+
+    const baseBackoffMs: number =
       RETRY_BACKOFF_MS[
         Math.min(this.consecutiveFailures - 1, RETRY_BACKOFF_MS.length - 1)
       ] || DEFAULT_RETRY_AFTER_SECONDS * 1000;
+
+    const backoffMs: number = addRetryJitter(baseBackoffMs);
 
     this.backoffUntilUnixMs = Date.now() + backoffMs;
 
@@ -1692,22 +1925,24 @@ export default class Transport {
    * network rather than the installation. No strike, no attempt against the
    * chunk - it waits, as long as it takes, for the connection to return.
    */
-  private recordConnectivityFailure(chunk: QueuedChunk): void {
+  private recordConnectivityFailure(chunks: Array<QueuedChunk>): void {
     this.connectivityFailures++;
 
-    const waitMs: number =
+    const baseWaitMs: number =
       OFFLINE_RETRY_MS[
         Math.min(this.connectivityFailures, OFFLINE_RETRY_MS.length) - 1
       ]!;
 
+    const waitMs: number = addRetryJitter(baseWaitMs);
+
     this.backoffUntilUnixMs = Date.now() + waitMs;
-    this.enqueueForRetry(chunk);
+    this.enqueueForRetry(...chunks);
 
     debugWarn(
       "chunk-held-offline",
       "No connection; chunks are kept until it returns.",
       {
-        chunkIndex: chunk.envelope.chunkIndex,
+        chunkIndex: chunks[0]?.envelope.chunkIndex ?? 0,
         queueDepth: this.retryQueue.length,
         retryInMs: waitMs,
         browserOffline: Transport.browserIsOffline(),
@@ -2005,38 +2240,18 @@ export default class Transport {
     return headers;
   }
 
+  /*
+   * The answer's Retry-After in seconds, as RFC 9110 writes it (Common's
+   * RetryAfter): whole seconds or an HTTP date, from one to
+   * MAX_RETRY_AFTER_SECONDS. DEFAULT_RETRY_AFTER_SECONDS for anything else:
+   * parseInt read "1.5" as 1 and "5 seconds" as 5, and Date.parse took "-5"
+   * for a day in 2001.
+   */
   public static parseRetryAfter(response: Response): number {
-    let header: string | null = null;
-
-    try {
-      header = response.headers ? response.headers.get("retry-after") : null;
-    } catch {
-      header = null;
-    }
-
-    if (!header) {
-      return DEFAULT_RETRY_AFTER_SECONDS;
-    }
-
-    const seconds: number = Number.parseInt(header, 10);
-
-    if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.min(seconds, MAX_RETRY_AFTER_SECONDS);
-    }
-
-    /* Retry-After may also be an HTTP date. */
-    const asDate: number = Date.parse(header);
-
-    if (Number.isFinite(asDate)) {
-      return Math.max(
-        1,
-        Math.min(
-          MAX_RETRY_AFTER_SECONDS,
-          Math.round((asDate - Date.now()) / 1000),
-        ),
-      );
-    }
-
-    return DEFAULT_RETRY_AFTER_SECONDS;
+    return (
+      RetryAfter.secondsFromHeaders(response.headers, {
+        maxMs: MAX_RETRY_AFTER_SECONDS * 1000,
+      }) ?? DEFAULT_RETRY_AFTER_SECONDS
+    );
   }
 }

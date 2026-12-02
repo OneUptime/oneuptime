@@ -14,6 +14,7 @@ import UserEmailService from "./UserEmailService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import CustomNotificationChannelService from "./CustomNotificationChannelService";
 import GlobalConfigService from "./GlobalConfigService";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import { PUSH_TURNED_OFF_READINESS_CLAUSE } from "../../Types/PushNotification/PushNotificationsTurnedOff";
 import UserPushService from "./UserPushService";
 import UserService from "./UserService";
@@ -34,7 +35,11 @@ import logger from "../Utils/Logger";
 import ProjectMembership, {
   ProjectMembershipStandings,
 } from "../Utils/TeamMember/ProjectMembership";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../Utils/TeamMember/PendingInviteeProfiles";
 import { getWhoCanTurnOnClause } from "../../Utils/Project/NotificationChannels";
+import { isMissingRequiredPhoneMethod } from "../../Types/NotificationRule/PagingLadderDefault";
 import Includes from "../../Types/BaseDatabase/Includes";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
@@ -42,6 +47,16 @@ import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotificationRuleType from "../../Types/NotificationRule/NotificationRuleType";
 import ObjectID from "../../Types/ObjectID";
+import {
+  ReadinessCoverageCell,
+  ReadinessMethod,
+  ReadinessMethodType,
+  ReadinessStatus,
+  ReadinessSummary,
+  ReadinessTeam,
+  ResponderSource,
+  UserReadiness,
+} from "../../Types/OnCallDutyPolicy/OnCallReadiness";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
@@ -106,170 +121,24 @@ import UserWhatsApp from "../../Models/DatabaseModels/UserWhatsApp";
  * cell.
  */
 
-/**
- * Ready — every coverage cell either has a rule or is explicitly muted.
- * PartiallyReady — reachable, but at least one cell falls back.
- * NotReachable — zero USABLE notification methods; nothing will reach this person.
+/*
+ * The readiness types (Types/OnCallDutyPolicy/OnCallReadiness): exported here
+ * as they always were, for the services, routes and tests that read them from
+ * this service.
  */
-export enum ReadinessStatus {
-  Ready = "Ready",
-  PartiallyReady = "PartiallyReady",
-  NotReachable = "NotReachable",
-}
+export { ReadinessMethodType, ReadinessStatus, ResponderSource };
+export type {
+  ReadinessCoverageCell,
+  ReadinessMethod,
+  ReadinessSummary,
+  ReadinessTeam,
+  UserReadiness,
+};
 
-/**
- * WHY a user is on this policy. A user reached two ways carries both sources, because
- * removing them from one attachment does not stop them being paged through the other —
- * an admin looking at an unreachable responder needs to know every door they came in by.
- */
-export enum ResponderSource {
-  Direct = "Direct",
-  Team = "Team",
-  Schedule = "Schedule",
-  Override = "Override",
-}
-
-/**
- * The nine channels a page can be delivered on. These strings are the same literals the
- * fallback uses for `channelsUsed` (UserNotificationRuleService.chooseFallbackChannels),
- * deliberately: an operator reading "notified via fallback (Push, Email)" in an execution
- * log and "Push, Email" in the readiness table must not have to translate between two
- * vocabularies for the same thing.
- */
-export enum ReadinessMethodType {
-  Push = "Push",
-  Email = "Email",
-  SMS = "SMS",
-  Call = "Call",
-  WhatsApp = "WhatsApp",
-  Telegram = "Telegram",
-  Slack = "Slack",
-  MicrosoftTeams = "Microsoft Teams",
-  Mattermost = "Mattermost",
-  Webhook = "Webhook",
-  // A custom channel (CustomNotificationChannel): CUSTOM_CHANNEL_METHOD_LABEL.
-  CustomChannel = "Custom Channel",
-}
-
-export interface ReadinessMethod {
-  /**
-   * The id of the METHOD ROW itself — UserSMS._id, UserEmail._id and so on — which is
-   * exactly what UserNotificationRule.userSmsId / userEmailId / ... reference.
-   *
-   * It is here so that an administrator can POINT A RULE AT a method without READING that
-   * method's row, which is the whole difficulty. The seven method models are scoped to
-   * their owner: nobody but the owner may read a UserSMS, and that is deliberate, because
-   * the columns behind it are the raw phone number, the webhook bearer url, the push
-   * device token, the telegram chat id and the verification code. Widening that scope so
-   * an admin could populate a dropdown was tried, and the exposure it opened could not be
-   * contained; this field is what replaces it.
-   *
-   * A foreign key is not a secret. It is already stored in plain sight on every rule its
-   * owner has created, and it addresses nothing on its own — you cannot page a uuid.
-   * Carrying it alongside the mask is therefore the entire trick: the rule form renders
-   * "SMS ending 4821" and submits userSmsId, and the number itself never leaves the
-   * server for a caller who is not its owner.
-   *
-   * Which is also why NOTHING ELSE about the row belongs on this interface. Every field
-   * added here is a field that ships to every administrator of the project.
-   */
-  methodId: ObjectID;
-  methodType: string;
-  /**
-   * ALWAYS masked, by construction — see maskIdentifier. Never the raw value.
-   */
-  maskedIdentifier: string;
-  isVerified: boolean;
-}
-
-export interface ReadinessCoverageCell {
-  ruleType: NotificationRuleType;
-  /**
-   * Undefined for the two go-on/off-call rule types, which are about the user's shift
-   * rather than about anything that fired and so legitimately carry no severity. This
-   * service currently emits cells only for the four ON_CALL_EXECUTED_* types, all of
-   * which are severity-scoped, so in practice this is always set — the optionality is
-   * kept so a later surface can add handoff cells without changing the contract.
-   */
-  severityId?: ObjectID | undefined;
-  severityName?: string | undefined;
-  hasRule: boolean;
-  isOptOut: boolean;
-}
-
-/**
- * One team that routes pages to a responder.
- *
- * "Routes pages to" is narrower than "is a member of", and the difference is the whole
- * point. A project team with no escalation rule attached to it does not page anybody, so
- * naming it here would let an admin filter the readiness table down to a team and read a
- * clean answer about people that team cannot actually reach. Every team named on a
- * responder is a team that (a) they belong to and (b) is attached to an escalation rule in
- * the scope being computed — which is exactly the set that makes `reachedVia` contain
- * `Team`.
- */
-export interface ReadinessTeam {
-  _id: ObjectID;
-  name: string;
-}
-
-export interface UserReadiness {
-  userId: ObjectID;
-  userName: string;
-  /**
-   * The LOGIN email, not a notification method, and deliberately not masked: it is
-   * already admin-readable everywhere a user is listed in the product, and masking it
-   * here would make the readiness table the one place an admin cannot tell two people
-   * called "J. Smith" apart. The notification email in `methods` IS masked — those are
-   * different values with different exposure, even when they happen to be equal.
-   */
-  userEmail: string;
-  userProfilePictureId?: ObjectID | undefined;
-  status: ReadinessStatus;
-  methods: Array<ReadinessMethod>;
-  coverage: Array<ReadinessCoverageCell>;
-  reasons: Array<string>;
-  reachedVia: Array<ResponderSource>;
-  /**
-   * The teams that page this responder, in name order. Empty whenever `reachedVia` does
-   * not contain `Team` — a responder attached directly or through a schedule is reached
-   * without a team being involved, and saying otherwise would put them under a team
-   * filter they are not answerable to.
-   */
-  teams: Array<ReadinessTeam>;
-}
-
-export interface ReadinessSummary {
-  projectId: ObjectID;
-  onCallDutyPolicyId?: ObjectID | undefined;
-  readyCount: number;
-  partiallyReadyCount: number;
-  notReachableCount: number;
-  /**
-   * Whether a page with no matching rule falls back to the responder's verified methods,
-   * or is dropped on the floor.
-   *
-   * On the wire because the UI has to stop promising "those pages still reach them
-   * through the fallback, so nothing is dropped" for a project that has
-   * `disableOnCallNotificationFallback` set. That sentence is comforting and, for such a
-   * project, false — and it is shown at the exact moment an admin is deciding whether a
-   * PartiallyReady responder is worth chasing. The per-user `reasons` already say it in
-   * prose; this is the same fact as a boolean, so a chip or a banner can render it
-   * without parsing English.
-   */
-  isFallbackEnabled: boolean;
-  /**
-   * TRUE means this summary is INCOMPLETE — at least one read behind it hit its page
-   * ceiling, so responders, methods or rules may be missing from it.
-   *
-   * It exists because "we truncated" must never be indistinguishable from "everyone is
-   * fine". A responder dropped by a truncated read appears in no count, no list and no
-   * "needs attention" section; without this flag the summary would state, with total
-   * confidence, that a project is healthier than it is. Every surface that renders a
-   * count should say so out loud when this is set.
-   */
-  isTruncated: boolean;
-  users: Array<UserReadiness>;
+// The teams that page a responder, by id: their names, and when each was made.
+interface ReadinessTeamFacts {
+  names: Map<string, string>;
+  createdAt: Map<string, Date>;
 }
 
 /*
@@ -290,6 +159,13 @@ export const NOT_A_PROJECT_MEMBER_READINESS_REASONS: ReadonlyArray<string> = [
 ];
 
 /*
+ * The reason on a responder with no verified phone method while their project
+ * asks people on call for one (Project.requirePhoneMethodForOnCall, #7449).
+ */
+export const PHONE_METHOD_REQUIRED_READINESS_REASON: string =
+  "No verified phone method (SMS, phone call or WhatsApp) - this project asks everyone on call to add one";
+
+/*
  * The reasons on a responder who was invited to the project and has not
  * accepted yet. Nothing pages them until they accept, so that is the fix.
  */
@@ -298,6 +174,26 @@ export const INVITATION_NOT_ACCEPTED_READINESS_REASONS: ReadonlyArray<string> =
     "Has not accepted the invitation to this project - cannot be paged",
     "Ask them to accept their invitation, or remove them from this policy's escalation rules, schedules and overrides",
   ];
+
+/*
+ * Whether a readiness is of someone invited who has not accepted yet: the
+ * reasons above are theirs alone. What may reach them is the invitation, and
+ * nothing about the project's on-call before they join (#10412): the setup
+ * reminder reads this, with no read of its own.
+ */
+export const isInvitationNotAcceptedReadiness: (
+  readiness: Pick<UserReadiness, "reasons">,
+) => boolean = (readiness: Pick<UserReadiness, "reasons">): boolean => {
+  return (
+    readiness.reasons.length ===
+      INVITATION_NOT_ACCEPTED_READINESS_REASONS.length &&
+    INVITATION_NOT_ACCEPTED_READINESS_REASONS.every(
+      (reason: string, index: number): boolean => {
+        return readiness.reasons[index] === reason;
+      },
+    )
+  );
+};
 
 /**
  * What SHAPE an identifier has, which is all masking needs to know. Kept separate from
@@ -612,6 +508,12 @@ interface ProjectNotificationSettings {
    * channels are.
    */
   isPushTurnedOffOnServer: boolean;
+  /*
+   * The project asks everyone on call for a phone method
+   * (Project.requirePhoneMethodForOnCall, #7449): a responder without one
+   * is named (isMissingPhoneMethod), never refused a page.
+   */
+  isPhoneMethodRequired: boolean;
 }
 
 /** Everything the per-user pass needs, loaded once for the whole responder set. */
@@ -719,7 +621,7 @@ export default class OnCallReadinessService {
       });
 
     if (!policy || policy.projectId?.toString() !== projectId.toString()) {
-      throw new BadDataException("On-call duty policy not found");
+      throw new BadDataException("On-call policy not found");
     }
 
     const summary: ReadinessSummary = await this.computeSummary(
@@ -1851,7 +1753,7 @@ export default class OnCallReadinessService {
      * the per-member read would be the same N+1 that made the report this service
      * replaced unusable — see readEveryPage.
      */
-    const teamNamesById: Map<string, string> = await this.loadTeamNames({
+    const teamFacts: ReadinessTeamFacts = await this.loadTeamNames({
       projectId: data.projectId,
       teamIds: this.distinctIds(
         Array.from(data.responders.values())
@@ -1865,6 +1767,19 @@ export default class OnCallReadinessService {
       completeness: data.completeness,
     });
 
+    /*
+     * Someone only invited is shown as the project knows them - the name
+     * typed for them, else their address, and no picture - never by their
+     * account's own name, which it does not see until they join (#9823).
+     */
+    const withheld: Map<string, WithheldProfile> =
+      await PendingInviteeProfiles.readWithheldProfilesInProject({
+        userIds: userIds.map((userId: ObjectID): string => {
+          return userId.toString();
+        }),
+        projectId: data.projectId,
+      });
+
     const readiness: Array<UserReadiness> = [];
 
     for (const user of inputs.users) {
@@ -1876,17 +1791,39 @@ export default class OnCallReadinessService {
         teamIds: new Set<string>(),
       };
 
-      readiness.push(
-        this.buildUserReadiness(
-          user,
-          attachment,
-          userIdString,
-          inputs,
-          teamNamesById,
-          memberUserIds.has(userIdString.toLowerCase()),
-          invitedUserIds.has(userIdString.toLowerCase()),
-        ),
+      const one: UserReadiness = this.buildUserReadiness(
+        user,
+        attachment,
+        userIdString,
+        inputs,
+        teamFacts,
+        memberUserIds.has(userIdString.toLowerCase()),
+        invitedUserIds.has(userIdString.toLowerCase()),
       );
+
+      if (
+        PendingInviteeProfiles.getWithheldProfile({
+          userId: userIdString,
+          withheld: withheld,
+        })
+      ) {
+        one.userName =
+          PendingInviteeProfiles.getNameInProject({
+            userId: userIdString,
+            name: null,
+            email: user.email,
+            withheld: withheld,
+          }) || "Unknown User";
+        // The address they were invited at, not the one their account has moved to (#10175).
+        one.userEmail = PendingInviteeProfiles.getAddressInProject({
+          userId: userIdString,
+          email: user.email,
+          withheld: withheld,
+        });
+        one.userProfilePictureId = undefined;
+      }
+
+      readiness.push(one);
     }
 
     return this.sortReadiness(readiness);
@@ -1905,11 +1842,12 @@ export default class OnCallReadinessService {
     projectId: ObjectID;
     teamIds: Array<ObjectID>;
     completeness: ReadCompleteness;
-  }): Promise<Map<string, string>> {
+  }): Promise<ReadinessTeamFacts> {
     const teamNamesById: Map<string, string> = new Map<string, string>();
+    const teamCreatedAtById: Map<string, Date> = new Map<string, Date>();
 
     if (data.teamIds.length === 0) {
-      return teamNamesById;
+      return { names: teamNamesById, createdAt: teamCreatedAtById };
     }
 
     await this.readEveryPage<Team>({
@@ -1924,17 +1862,26 @@ export default class OnCallReadinessService {
       select: {
         _id: true,
         name: true,
+        // When each was made: tells two teams of one name apart (#10314).
+        createdAt: true,
       },
       consumePage: (rows: Array<Team>): void => {
         for (const row of rows) {
           if (row.id && row.name) {
             teamNamesById.set(row.id.toString(), row.name);
+
+            if (
+              row.createdAt instanceof Date &&
+              !isNaN(row.createdAt.getTime())
+            ) {
+              teamCreatedAtById.set(row.id.toString(), row.createdAt);
+            }
           }
         }
       },
     });
 
-    return teamNamesById;
+    return { names: teamNamesById, createdAt: teamCreatedAtById };
   }
 
   private static sortReadiness(
@@ -1972,6 +1919,7 @@ export default class OnCallReadinessService {
         enableCallNotifications: true,
         enableWhatsAppNotifications: true,
         enableTelegramNotifications: true,
+        requirePhoneMethodForOnCall: true,
       },
       props: {
         isRoot: true,
@@ -1996,6 +1944,7 @@ export default class OnCallReadinessService {
       ),
       customChannels: await this.loadCustomChannels(),
       isPushTurnedOffOnServer: await this.loadIsPushTurnedOffOnServer(),
+      isPhoneMethodRequired: project?.requirePhoneMethodForOnCall === true,
     };
   }
 
@@ -2270,6 +2219,14 @@ export default class OnCallReadinessService {
       },
     });
 
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch {
+      allowUnverifiedAdminPhoneNotifications = false;
+    }
+
     await this.readEveryPage<UserSMS>({
       description: "SMS notification methods",
       projectId: projectId,
@@ -2284,16 +2241,30 @@ export default class OnCallReadinessService {
         userId: true,
         phone: true,
         isVerified: true,
+        isAddedByAdmin: true,
       },
       consumePage: (rows: Array<UserSMS>): void => {
         for (const row of rows) {
+          const isVerified: boolean = Boolean(row.isVerified);
+          const isAddedByAdmin: boolean = Boolean(row.isAddedByAdmin);
+          const isUsableUnverified: boolean =
+            !isVerified &&
+            isPhoneNotificationMethodUsableForDelivery({
+              isVerified: false,
+              isAddedByAdmin: isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
+            });
+
           addMethod(row, {
             methodType: ReadinessMethodType.SMS,
             maskedIdentifier: maskIdentifier(
               row.phone?.toString(),
               MaskedIdentifierKind.Phone,
             ),
-            isVerified: Boolean(row.isVerified),
+            isVerified: isVerified,
+            ...(isAddedByAdmin ? { isAddedByAdmin: true } : {}),
+            ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
           });
         }
       },
@@ -2313,16 +2284,30 @@ export default class OnCallReadinessService {
         userId: true,
         phone: true,
         isVerified: true,
+        isAddedByAdmin: true,
       },
       consumePage: (rows: Array<UserCall>): void => {
         for (const row of rows) {
+          const isVerified: boolean = Boolean(row.isVerified);
+          const isAddedByAdmin: boolean = Boolean(row.isAddedByAdmin);
+          const isUsableUnverified: boolean =
+            !isVerified &&
+            isPhoneNotificationMethodUsableForDelivery({
+              isVerified: false,
+              isAddedByAdmin: isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
+            });
+
           addMethod(row, {
             methodType: ReadinessMethodType.Call,
             maskedIdentifier: maskIdentifier(
               row.phone?.toString(),
               MaskedIdentifierKind.Phone,
             ),
-            isVerified: Boolean(row.isVerified),
+            isVerified: isVerified,
+            ...(isAddedByAdmin ? { isAddedByAdmin: true } : {}),
+            ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
           });
         }
       },
@@ -2775,7 +2760,7 @@ export default class OnCallReadinessService {
     attachment: ResponderAttachment,
     userIdString: string,
     inputs: ReadinessInputs,
-    teamNamesById: Map<string, string>,
+    teamFacts: ReadinessTeamFacts,
     isProjectMember: boolean,
     hasPendingInvitation: boolean = false,
   ): UserReadiness {
@@ -2817,7 +2802,7 @@ export default class OnCallReadinessService {
      */
     const verifiedMethods: Array<ReadinessMethod> = methods.filter(
       (method: ReadinessMethod): boolean => {
-        return method.isVerified;
+        return method.isVerified || Boolean(method.isUsableUnverified);
       },
     );
 
@@ -2887,7 +2872,30 @@ export default class OnCallReadinessService {
       reasons = [...NOT_A_PROJECT_MEMBER_READINESS_REASONS];
     }
 
-    return {
+    /*
+     * The project's ask for a phone method (#7449): a member with no
+     * verified SMS, phone call or WhatsApp number while the project asks
+     * people on call for one. It changes nobody's status - they are paged
+     * as before - and it is said after what stops a page from arriving: for
+     * somebody nothing reaches, "no verified notification method" already
+     * says it.
+     */
+    const isMissingPhoneMethod: boolean =
+      isProjectMember &&
+      isMissingRequiredPhoneMethod({
+        isRequired: inputs.projectSettings.isPhoneMethodRequired,
+        verifiedChannels: verifiedMethods.map(
+          (method: ReadinessMethod): string => {
+            return method.methodType;
+          },
+        ),
+      });
+
+    if (isMissingPhoneMethod && status !== ReadinessStatus.NotReachable) {
+      reasons.push(PHONE_METHOD_REQUIRED_READINESS_REASON);
+    }
+
+    const readiness: UserReadiness = {
       userId: user.id!,
       userName:
         user.name?.toString() || user.email?.toString() || "Unknown User",
@@ -2914,9 +2922,16 @@ export default class OnCallReadinessService {
        */
       teams: Array.from(attachment.teamIds)
         .map((teamId: string): ReadinessTeam | null => {
-          const name: string | undefined = teamNamesById.get(teamId);
+          const name: string | undefined = teamFacts.names.get(teamId);
+          const createdAt: Date | undefined = teamFacts.createdAt.get(teamId);
 
-          return name ? { _id: new ObjectID(teamId), name: name } : null;
+          return name
+            ? {
+                _id: new ObjectID(teamId),
+                name: name,
+                ...(createdAt ? { createdAt: createdAt } : {}),
+              }
+            : null;
         })
         .filter((team: ReadinessTeam | null): team is ReadinessTeam => {
           return team !== null;
@@ -2925,6 +2940,13 @@ export default class OnCallReadinessService {
           return a.name.localeCompare(b.name);
         }),
     };
+
+    // Said only when it is so, so an answer reads as it always did.
+    if (isMissingPhoneMethod) {
+      readiness.isMissingPhoneMethod = true;
+    }
+
+    return readiness;
   }
 
   /**

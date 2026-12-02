@@ -24,6 +24,11 @@ import ProbeNetworkFailureUtil, {
 } from "Common/Utils/ProbeNetworkFailureUtil";
 import logger from "Common/Server/Utils/Logger";
 import ping from "ping";
+import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "Common/Utils/Monitor/ProbeFailureCauses";
 
 /*
  * `timeout: false` is how the ping library is told there is to be no
@@ -570,7 +575,9 @@ export default class PingMonitor {
 
     if (hasMarker(PING_INFRA_FAILURE_MARKERS)) {
       return {
-        cause: `ICMP ping is not usable on this probe: ${output.substring(0, 200)}`,
+        cause: writeProbeFailureCause(ProbeFailureCause.PingIcmpNotUsable, {
+          output: output.substring(0, 200),
+        }),
         isProbeSide: true,
       };
     }
@@ -597,13 +604,19 @@ export default class PingMonitor {
 
     if (hasMarker(PING_NAME_RESOLUTION_MARKERS)) {
       return {
-        cause: `This probe could not resolve ${hostAddress}: ${output.substring(0, 200)}`,
+        cause: writeProbeFailureCause(ProbeFailureCause.PingCouldNotResolve, {
+          host: hostAddress,
+          output: output.substring(0, 200),
+        }),
         isProbeSide: false,
       };
     }
 
     return {
-      cause: `No ICMP echo reply from ${hostAddress} (${packetCount} sent)`,
+      cause: writeProbeFailureCause(ProbeFailureCause.PingNoEchoReply, {
+        host: hostAddress,
+        count: packetCount,
+      }),
       isProbeSide: false,
     };
   }
@@ -815,12 +828,20 @@ export default class PingMonitor {
           PING_PACKET_COUNT,
           res,
         );
-        const monitorIdSuffix: string = `Monitor ID: ${pingOptions?.monitorId?.toString()}`;
+        const monitorId: string = `${pingOptions?.monitorId?.toString()}`;
 
+        // Stored as the thrown error's text: "Error: " and this message.
         throw new UnableToReachServer(
           deadHost.isProbeSide
-            ? `${deadHost.cause} ${monitorIdSuffix}`
-            : `Unable to reach host ${hostAddress}. ${deadHost.cause} ${monitorIdSuffix}`,
+            ? writeProbeFailureCause(ProbeFailureCause.PingProbeSide, {
+                cause: deadHost.cause,
+                monitorId: monitorId,
+              })
+            : writeProbeFailureCause(ProbeFailureCause.PingUnableToReachHost, {
+                host: hostAddress,
+                cause: deadHost.cause,
+                monitorId: monitorId,
+              }),
         ).asUserError();
       }
 
@@ -937,10 +958,9 @@ export default class PingMonitor {
         return {
           isOnline: true,
           isTimeout: true,
-          failureCause:
-            "Request was tried " +
-            pingOptions.currentRetryCount +
-            " times and it timed out.",
+          failureCause: writeProbeTimeoutFailureCause(
+            pingOptions.currentRetryCount,
+          ),
           probeAttempts: pingOptions.attempts,
           totalAttempts: pingOptions.attempts.length,
         };
@@ -951,9 +971,10 @@ export default class PingMonitor {
         return {
           isOnline: false,
           isTimeout: false,
-          failureCause:
-            "Request failed with AggregateError (all connection attempts failed). " +
-            (err as any).toString(),
+          failureCause: writeProbeFailureCause(
+            ProbeFailureCause.AllConnectionAttemptsFailed,
+            { error: (err as any).toString() },
+          ),
           probeAttempts: pingOptions.attempts,
           totalAttempts: pingOptions.attempts.length,
         };

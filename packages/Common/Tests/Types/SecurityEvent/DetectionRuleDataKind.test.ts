@@ -45,6 +45,11 @@ import {
   cloudTrailRecord,
   logLine,
 } from "../../Utils/SecurityEvent/LogParsers/LogParserFixtures";
+import {
+  batchOf,
+  sqlDatabaseRecord,
+  sqlFreshSignIn,
+} from "../../Utils/SecurityEvent/LogParsers/AzureResourceLogFixtures";
 
 /*
  * What each rule of the library reads (DetectionRuleDataKind), and how the
@@ -316,14 +321,24 @@ describe("each library rule names the kind of event its Sigma reads", () => {
           expect(readsField(entry, "className", "Network Activity")).toBe(true);
           break;
         case DetectionRuleDataKind.WebRequests:
-          // What was asked for, or how far the request got (only a request followed into its trace has an outcome).
+          /*
+           * What was asked for, or how far the request got (only a request
+           * followed into its trace has an outcome) - or what the parsers
+           * read in what was asked for: a request for a sensitive file the
+           * site refused (web.attack.kind, #10745).
+           */
           expect(
             readsField(entry, "targetResource") ||
-              readsField(entry, "requestOutcome"),
+              readsField(entry, "requestOutcome") ||
+              readsField(entry, "web.attack.kind"),
           ).toBe(true);
           break;
         case DetectionRuleDataKind.KubernetesAuditLogs:
           expect(readsField(entry, "objectRef.resource")).toBe(true);
+          break;
+        case DetectionRuleDataKind.Cloudflare:
+          // Cloudflare's own events, by the product its connection stamps.
+          expect(readsField(entry, "productName", "Cloudflare WAF")).toBe(true);
           break;
         case DetectionRuleDataKind.OneUptimeTraces:
         case DetectionRuleDataKind.NetworkFlows:
@@ -478,6 +493,22 @@ describe("whether a project sends a kind", () => {
     expect(kindsSeenIn(seen)).toContain(DetectionRuleDataKind.WebRequests);
   });
 
+  test("an Azure SQL sign-in from a resource's own audit log sends sign-ins, which library rules read", () => {
+    const seen: SecurityEventKindsSeen = seenFrom([
+      ...parse(batchOf([sqlDatabaseRecord()])),
+      ...parse(batchOf([sqlFreshSignIn()])),
+    ]);
+
+    expect(kindsSeenIn(seen)).toContain(DetectionRuleDataKind.SignIns);
+    expect(
+      DETECTION_RULE_LIBRARY.some(
+        (entry: DetectionRuleLibraryEntry): boolean => {
+          return entry.dataKind === DetectionRuleDataKind.SignIns;
+        },
+      ),
+    ).toBe(true);
+  });
+
   test("every format of your logs sends at least one kind a library rule reads", () => {
     const kindsRead: Set<DetectionRuleDataKind> = new Set(
       DETECTION_RULE_LIBRARY.map(
@@ -505,7 +536,9 @@ describe("whether a project sends a kind", () => {
        * SSH sign-ins come by their class (Authentication), and so do a
        * security product's CEF and LEEF records and a firewall's own
        * syslog (Authentication, Network Activity, Detection Finding), which
-       * carry the product's own name; the rest by product.
+       * carry the product's own name, and an Azure resource's own audit
+       * log, whose events carry their service's name - Azure SQL's
+       * sign-ins (Authentication, below); the rest by product.
        */
       if (
         format.format === SecurityLogFormat.SshSignIn ||
@@ -513,7 +546,8 @@ describe("whether a project sends a kind", () => {
         format.format === SecurityLogFormat.Leef ||
         format.format === SecurityLogFormat.PaloAlto ||
         format.format === SecurityLogFormat.FortiGate ||
-        format.format === SecurityLogFormat.CiscoAsa
+        format.format === SecurityLogFormat.CiscoAsa ||
+        format.format === SecurityLogFormat.AzureResourceLogs
       ) {
         continue;
       }

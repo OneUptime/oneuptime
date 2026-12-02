@@ -72,26 +72,40 @@ jest.mock("Common/UI/Utils/API/API", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "Common/UI/Utils/API/API",
   ) as Record<string, unknown>;
-  const actualDefault: Record<string, unknown> = actual["default"] as Record<
-    string,
-    unknown
-  >;
-
-  return {
+  const mocked: Record<string, unknown> = {
     __esModule: true,
     ...actual,
-    default: new Proxy(actualDefault, {
-      get: (target: Record<string, unknown>, property: string): unknown => {
-        if (property === "fetch") {
-          return (...args: Array<unknown>): unknown => {
-            return licenseFetchMock(...args);
-          };
-        }
-
-        return target[property];
-      },
-    }),
   };
+  let client: Record<string, unknown> | undefined;
+
+  /*
+   * The client is built when it is first read, not here: API.ts imports
+   * Reauthentication, which imports API.ts back (#10155), so the actual
+   * module asks for this mock again while it is still loading, before its
+   * default export exists. Everything reads the client after both loaded.
+   */
+  Object.defineProperty(mocked, "default", {
+    enumerable: true,
+    get: (): Record<string, unknown> => {
+      if (!client) {
+        client = new Proxy(actual["default"] as Record<string, unknown>, {
+          get: (target: Record<string, unknown>, property: string): unknown => {
+            if (property === "fetch") {
+              return (...args: Array<unknown>): unknown => {
+                return licenseFetchMock(...args);
+              };
+            }
+
+            return target[property];
+          },
+        });
+      }
+
+      return client;
+    },
+  });
+
+  return mocked;
 });
 
 const getItemMock: jest.Mock = jest.fn();
@@ -210,6 +224,7 @@ import TelemetrySettings, {
 } from "@oneuptime/dashboard/Pages/Settings/TelemetrySettings";
 import { TELEMETRY_RESOURCE_MORE_SETTINGS_TEST_ID } from "@oneuptime/dashboard/Components/TelemetryResource/TelemetryResourceMoreSettings";
 import VMwareSettings from "@oneuptime/dashboard/Pages/VMware/View/Settings";
+import XcpNgSettings from "@oneuptime/dashboard/Pages/XcpNg/View/Settings";
 import { getDashboardPlugins } from "@oneuptime/dashboard/Enterprise/Plugins";
 import PageComponentProps from "@oneuptime/dashboard/Pages/PageComponentProps";
 import PageMap from "@oneuptime/dashboard/Utils/PageMap";
@@ -237,6 +252,7 @@ import RumApplication from "Common/Models/DatabaseModels/RumApplication";
 import ServerlessFunction from "Common/Models/DatabaseModels/ServerlessFunction";
 import Service from "Common/Models/DatabaseModels/Service";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import Route from "Common/Types/API/Route";
 import LogSeverity from "Common/Types/Log/LogSeverity";
 import ObjectID from "Common/Types/ObjectID";
@@ -332,6 +348,14 @@ const RESOURCES: Array<ResourceSettingsCase> = [
     modelType: VMwareVCenter,
     settingsKey: PageMap.VMWARE_VCENTER_VIEW_SETTINGS,
     detailIdPrefix: "model-detail-vmware-vcenter",
+    hasSessionReplayRetention: false,
+  },
+  {
+    name: "XCP-ng pool",
+    Page: XcpNgSettings,
+    modelType: XcpNgPool,
+    settingsKey: PageMap.XCP_NG_POOL_VIEW_SETTINGS,
+    detailIdPrefix: "model-detail-xcp-ng-pool",
     hasSessionReplayRetention: false,
   },
   {
@@ -1383,7 +1407,7 @@ describe.each(RESOURCES)(
       await waitFor(
         () => {
           expect(foldChips(fold)).toEqual([
-            "Telemetry Data Retention: 45 days",
+            "Telemetry Data Retention: 45\u00A0days",
             // Logs and their errors, traces and their errors, metrics, profiles.
             "Retention by Telemetry Type: 6",
           ]);

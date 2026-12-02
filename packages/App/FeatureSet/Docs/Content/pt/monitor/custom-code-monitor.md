@@ -38,7 +38,7 @@ O sandbox não é Node.js: não há `require`, `process`, `fetch` nem sistema de
 :::steps
 ### Começar um novo monitor
 
-Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Custom JavaScript Code** em **Monitoramento sintético**, ou digite `script` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
+Vá para **Monitores** e clique em **Criar monitor**. Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Código JavaScript personalizado** em **Monitoramento sintético**, ou digite `script` na caixa de pesquisa. Digite um **Nome** e clique em **Próximo**.
 
 ### Adicionar o script
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 Um valor de segredo que contém aspas quebra a string ao redor. Uma referência que o monitor não pode usar fica no script exatamente como foi escrita. Para criar um segredo e escolher quais monitores podem usá-lo, veja [Segredos do monitor](/docs/monitor/monitor-secrets).
 
+Um segredo de código de uso único guarda a chave de configuração de dois fatores de um site em vez de um valor. O `{{monitorSecrets.NAME}}` dele é o código do momento em que o script começa, e `await oneuptime.getTotpCode("NAME")` gera um código novo quando o script pede. Veja [Entrar com um código de uso único](/docs/monitor/monitor-secrets#entrar-com-um-código-de-uso-único).
+
 ## Métricas personalizadas
 
 Você pode capturar métricas personalizadas a partir do script com a função `oneuptime.captureMetric()`. Essas métricas são armazenadas no OneUptime e podem ser colocadas em gráficos nos dashboards com o explorador de métricas.
@@ -165,9 +167,9 @@ Depois de capturadas, essas métricas aparecem no explorador de métricas com no
 
 Alguns nomes de atributo pertencem ao OneUptime, e um script não pode escrevê-los. Se o seu script definir um deles, o atributo é descartado (a métrica em si continua registrada) e um aviso com o nome da chave é gravado nos logs do servidor OneUptime. São eles:
 
-- A identidade do monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `isCustomMetric`.
+- A identidade do monitor: `monitorId`, `projectId`, `monitorName`, `probeName`, `probeId`, `monitorStepId`, `isCustomMetric`.
 - Qualquer coisa nos namespaces `oneuptime.` ou `resource.`: eles carregam os identificadores que o OneUptime aplica na ingestão.
-- Atributos de identidade de recursos: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `ceph.cluster.name`, `storage.array.name` e `docker.swarm.cluster.name`.
+- Atributos de identidade de recursos: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` e `docker.swarm.cluster.name`.
 
 Esses nomes não são só rótulos: o OneUptime os lê como a afirmação de a qual recurso um ponto de dados pertence. Uma métrica marcada com `service.name: payments-api` apareceria na aba Métricas desse serviço, e se você criasse depois um monitor de métricas agrupado por `service.name`, os alertas dele seriam vinculados a esse serviço, acionariam os responsáveis por esse serviço e ficariam em silêncio durante uma janela de manutenção nele. Para associar um monitor a um serviço ou a um host, use os rótulos do próprio monitor.
 
@@ -178,16 +180,16 @@ Os critérios de um monitor Custom Code podem verificar:
 | Tipo de filtro | O que verifica | Condições do filtro |
 | --- | --- | --- |
 | **Erro** | O erro que o script lançou, se houver. | Contém, Não contém, Igual a, Diferente de, Está vazio, Não está vazio |
-| **Result Value** | Os `data` que o script retornou. Comparados como número quando forem um. | As mesmas, mais Maior que, Menor que, Maior ou igual a, Menor ou igual a, Verdadeiro e Falso |
+| **Valor do resultado** | Os `data` que o script retornou. Comparados como número quando forem um. | As mesmas, mais Maior que, Menor que, Maior ou igual a, Menor ou igual a, Verdadeiro e Falso |
 | **Tempo de execução (em ms)** | Quanto tempo o script levou. | Comparações numéricas |
 
 Os critérios padrão marcam o monitor como online quando **Erro** está vazio, e offline (com um incidente que se resolve sozinho quando o script volta a funcionar) quando não está. Nos modelos de incidente e de alerta, a execução está disponível como `{{result}}`, `{{scriptError}}`, `{{logMessages}}` e `{{executionTimeInMs}}`: veja [Modelos de incidentes e alertas](/docs/monitor/incident-alert-templating).
 
 ### Alertar sobre os dados retornados
 
-O que o script retorna como `data` é o **Result Value** do monitor, e um critério pode compará-lo: por exemplo, _Result Value é Igual a `UP`_.
+O que o script retorna como `data` é o **Valor do resultado** do monitor, e um critério pode compará-lo: por exemplo, _Valor do resultado é Igual a `UP`_.
 
-Quando `data` é um objeto ou um array, preencha **Caminho do campo (opcional)** no filtro Result Value para comparar um campo dele em vez do valor inteiro. Use pontos para campos aninhados e `[n]` para itens de array:
+Quando `data` é um objeto ou um array, preencha **Caminho do campo (opcional)** no filtro Valor do resultado para comparar um campo dele em vez do valor inteiro. Use pontos para campos aninhados e `[n]` para itens de array:
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ Adicione um filtro por campo que queira verificar; cada um pode ter sua própria
 | `http`, `https` | Apenas a classe `Agent` deles, para passar ao `axios`: por exemplo, `httpsAgent: new https.Agent({ rejectUnauthorized: false })`. Não há `request` nem `get`. |
 | `console.log` | Registra dados para depuração. Só existe `console.log`; `console.error` e os outros não existem. |
 | `oneuptime.captureMetric` | Captura uma métrica personalizada. Veja [Métricas personalizadas](#métricas-personalizadas). |
+| `oneuptime.getTotpCode` | Gera o código atual de um segredo de código de uso único: `await oneuptime.getTotpCode("NAME")`. Veja [Usar segredos do monitor](#usar-segredos-do-monitor). |
 | `setTimeout`, `clearTimeout`, `sleep(ms)` | Esperar dentro do script. Uma espera nunca passa do tempo limite do script. |
 
 ## Pontos a considerar

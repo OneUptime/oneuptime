@@ -35,10 +35,10 @@ import { SyntaxNode } from "../../../Utils/LinearRegExp/Syntax";
  * gets these rules checked without writing a line: every type found by
  * value has a detector and every detector a type; every pattern is global,
  * bounded (no +, * or {n,}, so V8's backtracking stays shallow on
- * megabyte-long values, AGENTS.md "Megabyte-long values"), refers back to
- * no group but where it is allowed here, stands apart from longer tokens,
- * and says how sure it is; and every catalog entry is described, valid and
- * findable by the names it hints at.
+ * megabyte-long values: Docs/notifications/README.md, "Megabyte-long values"),
+ * refers back to no group but where it is allowed here, stands apart from
+ * longer tokens, and says how sure it is; and every catalog entry is described,
+ * valid and findable by the names it hints at.
  */
 
 const BRACE_QUANTIFIER: RegExp = /^\{([0-9]+)(,([0-9]*))?\}/;
@@ -361,6 +361,18 @@ describe.each(
       expect(detector.contextAfter).toBeGreaterThan(0);
       expect(detector.contextAfter).toBeLessThan(WINDOW_OVERLAP);
     }
+  });
+
+  /*
+   * #11115: a detector of a number reads every script's digits, and so a
+   * number typed wholly in fullwidth: its signs and separators are read as
+   * ASCII too, or a fullwidth hyphen between two groups keeps the number
+   * from its pattern.
+   */
+  test("reads a number's fullwidth forms if it reads every script's digits", () => {
+    expect(Boolean(detector.readsFullwidthForms)).toBe(
+      Boolean(detector.readsDigitsOfEveryScript),
+    );
   });
 
   test("judges a whole field value with an anchored, bounded, stateless pattern", () => {

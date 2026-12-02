@@ -15,9 +15,11 @@ import {
   XAxisAggregateType,
 } from "Common/UI/Components/Charts/Types/XAxis/XAxis";
 import YAxis, {
+  ValueAxisPrecision,
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import ValueFormatter from "Common/Utils/ValueFormatter";
+import { getDateDisplayLanguage } from "Common/Types/DateLanguage";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -196,7 +198,7 @@ const DockerSwarmRateChart: FunctionComponent<ComponentProps> = (
 
   if (series.length === 0) {
     return (
-      <div className="flex h-48 items-center justify-center text-sm text-gray-400">
+      <div className="flex h-48 items-center justify-center text-sm text-gray-500">
         {translator.translateText(
           props.emptyMessage || "No data reported for the selected time range.",
         )}
@@ -223,8 +225,11 @@ const DockerSwarmRateChart: FunctionComponent<ComponentProps> = (
       min: 0,
       max: "auto",
       precision: YAxisPrecision.NoDecimals,
-      formatter: (value: number): string => {
-        return ValueFormatter.formatValue(value, yAxisUnit);
+      formatter: (value: number, precision?: ValueAxisPrecision): string => {
+        return ValueFormatter.formatValue(value, yAxisUnit, {
+          language: getDateDisplayLanguage(),
+          step: precision?.step,
+        });
       },
     },
   };

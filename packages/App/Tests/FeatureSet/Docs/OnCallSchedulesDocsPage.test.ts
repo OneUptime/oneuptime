@@ -19,6 +19,11 @@ import {
   getLayerName,
 } from "Common/Types/OnCallDutyPolicy/ScheduleLayerDefaults";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
+import ScheduleLayerChanges from "Common/Server/Utils/OnCall/ScheduleLayerChanges";
+import {
+  SCHEDULE_LAYERS_READ_ROUTE,
+  SCHEDULE_LAYERS_SAVE_ROUTE,
+} from "Common/Types/OnCallDutyPolicy/ScheduleLayersSave";
 import {
   menuSections,
   sectionByTitle,
@@ -59,7 +64,7 @@ const DASHBOARD_LOCALES_DIR: string = path.resolve(
   "../../../FeatureSet/Dashboard/src/Locales",
 );
 
-const NAV_GROUP_TITLE: string = "On Call";
+const NAV_GROUP_TITLE: string = "On-Call";
 const PAGE_TITLE: string = "On-Call Schedules";
 const PAGE_RELATIVE_PATH: string = "on-call/schedules";
 const PAGE_URL: string = `/docs/${PAGE_RELATIVE_PATH}`;
@@ -109,9 +114,65 @@ const AWAY_LABELS: Array<string> = [
   "Ends",
   EVERYONE_AWAY,
   "Schedule Timeline",
-  "On-Call Duty",
-  "Advanced",
+  "On-Call",
+  "Schedules",
   "User Overrides",
+  // Its overlap, said beside the times (#7898), and End Now (#7899).
+  "Edit that override",
+  "End Now",
+];
+
+/*
+ * "Layers": changes to who takes turns wait on the page until Save changes
+ * (issue #7575) - each label with the file that draws it, so a renamed
+ * button fails here rather than leaving the docs naming one nobody sees.
+ */
+// The question leaving the page asks, every editor's (#7973).
+const LEAVE_QUESTION_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/UnsavedChanges/LeaveWithoutSavingQuestion.tsx";
+const SAVE_BAR_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayersSaveBar.tsx";
+
+const HELD_CHANGES_LABELS: Array<{ label: string; drawnBy: Array<string> }> = [
+  {
+    label: "Move layer up (higher priority)",
+    drawnBy: [LAYER_CARD_FILE, 'label: "Move layer up (higher priority)"'],
+  },
+  {
+    label: "Move layer down (lower priority)",
+    drawnBy: [LAYER_CARD_FILE, 'label: "Move layer down (lower priority)"'],
+  },
+  { label: "New", drawnBy: [LAYER_USER_FILE, 'text="New"'] },
+  { label: "Moved", drawnBy: [LAYER_USER_FILE, 'text="Moved"'] },
+  {
+    label: "Removed when you save",
+    drawnBy: [LAYER_USER_FILE, 'translateText("Removed when you save")'],
+  },
+  { label: "Undo", drawnBy: [LAYER_USER_FILE, 'translateText("Undo")'] },
+  {
+    label: "Includes unsaved changes",
+    drawnBy: [LAYERS_FILE, 'text="Includes unsaved changes"'],
+  },
+  { label: "Save changes", drawnBy: [SAVE_BAR_FILE, '"Save changes"'] },
+  { label: "Discard", drawnBy: [SAVE_BAR_FILE, 'title="Discard"'] },
+  // Saves as the bar does, then leaves (#7402).
+  {
+    label: "Save Changes",
+    drawnBy: [
+      LEAVE_QUESTION_FILE,
+      'submitButtonText={isSaving ? "Saving..." : "Save Changes"}',
+    ],
+  },
+  {
+    label: "Keep Editing",
+    drawnBy: [LEAVE_QUESTION_FILE, 'closeButtonText={"Keep Editing"}'],
+  },
+  {
+    label: "Discard Changes",
+    drawnBy: [LEAVE_QUESTION_FILE, 'title="Discard Changes"'],
+  },
+  { label: "Reload layers", drawnBy: [SAVE_BAR_FILE, 'title="Reload layers"'] },
+  { label: "Add Layer", drawnBy: [LAYERS_FILE, 'title="Add Layer"'] },
 ];
 
 const QUESTION: string = "Who takes turns?";
@@ -199,6 +260,33 @@ const USER_OVERRIDES_ROUTE: string = apiRoute(
   new OnCallDutyPolicyUserOverride().crudApiPath?.toString(),
 );
 
+/*
+ * Saving a schedule's layers in one call (#9038): the read that answers the
+ * layers as a save that changes nothing, and the save, under the schedule's
+ * own path.
+ */
+const SCHEDULE_ROUTE_FOR_ID: (route: string) => string = (
+  route: string,
+): string => {
+  return `\`${String(new OnCallDutyPolicySchedule().crudApiPath?.toString())}${route.replace(":id", "<schedule-id>")}\``;
+};
+const LAYERS_READ_ROUTE: string = SCHEDULE_ROUTE_FOR_ID(
+  SCHEDULE_LAYERS_READ_ROUTE,
+).replace("`", "`GET /api");
+const LAYERS_SAVE_ROUTE: string = SCHEDULE_ROUTE_FOR_ID(
+  SCHEDULE_LAYERS_SAVE_ROUTE,
+).replace("`", "`POST /api");
+const SAVE_LAYERS_FACTS: Array<string> = [
+  LAYERS_READ_ROUTE,
+  LAYERS_SAVE_ROUTE,
+  "`layerUserId`",
+  "`userId`",
+  "`deletedLayerIds`",
+  "`basedOnVersion`",
+  "409",
+  "`oneuptime_on_call_schedule_layers`",
+];
+
 // The API facts of the away section: a user override with nobody to cover.
 const AWAY_API_FACTS: Array<string> = [
   USER_OVERRIDES_ROUTE,
@@ -206,6 +294,38 @@ const AWAY_API_FACTS: Array<string> = [
   "`overrideUserId`",
   "`startsAt`",
   "`endsAt`",
+];
+
+/*
+ * A weekly window is on call on the days it names (#11455): the API facts of
+ * it, in every language - its keys, the refusal's status, the weekly example
+ * as code, the time zone change's keys and the year restictionType in
+ * answers ends (#11456).
+ */
+const WEEKLY_WINDOW_API_FACTS: Array<string> = [
+  "`startDay`",
+  "`endDay`",
+  "`startTime`",
+  "`endTime`",
+  "`400`",
+  "`timezone`",
+  "`startsAt`",
+  "`handOffTime`",
+  "`restictionType`",
+  "2027",
+  '"weeklyRestrictionTimes": [{',
+  '"startDay": "Monday",',
+  '"endDay": "Friday",',
+];
+
+/*
+ * The labels the Layers section names a window to check by, as the
+ * dashboard draws them: the pill on its card and the button that saves it.
+ */
+const WEEKLY_WINDOW_LABELS: Array<string> = [
+  "Specific Times of the Week",
+  "Active hours to check",
+  "Save Layer",
 ];
 
 const ENGLISH: string = readPage("en");
@@ -367,6 +487,34 @@ describe("the On-Call Schedules docs page", () => {
       );
     });
 
+    it("says changes to who takes turns wait for Save changes, with the controls the page draws", () => {
+      const layers: string = pageSections[1]!.body;
+
+      for (const entry of HELD_CHANGES_LABELS) {
+        expect({
+          label: entry.label,
+          named: layers.includes(`**${entry.label}**`),
+          drawn: readRepoFile(entry.drawnBy[0]!).includes(entry.drawnBy[1]!),
+        }).toEqual({ label: entry.label, named: true, drawn: true });
+      }
+
+      // The arrows are on the layer's card, not in a menu.
+      expect(layers).toContain("use the arrows on a layer's card");
+      expect(layers).not.toContain("in a layer's menu");
+
+      for (const sentence of [
+        "Changes to who takes turns wait until you save them",
+        "**Save changes** saves every change at once.",
+        "Who is on call is then worked out once, for the layers as saved",
+        "**Discard** puts the layers back as they were last saved.",
+        "Leaving the page before you save asks first",
+        "If someone else changed the layers after you opened the page, your changes are not saved over theirs.",
+        "**Add Layer** adds its layer at once",
+      ]) {
+        expect(layers).toContain(sentence);
+      }
+    });
+
     it("says each person keeps one colour, as the layer cards and the timeline both draw it", () => {
       const layers: string = pageSections[1]!.body;
 
@@ -416,16 +564,20 @@ describe("the On-Call Schedules docs page", () => {
       expect(away).toContain("the layers below it take over");
 
       /*
-       * Where it is listed - in On-Call Duty's Advanced section, which starts
-       * folded, so the path names it - and that it reaches every policy.
+       * Where it is listed - in On-Call's Schedules section since #9701,
+       * which is open, named in the path so the reader finds it beside the
+       * schedules - and that it reaches every policy.
        */
       const sideMenu: string = readRepoFile(ON_CALL_SIDE_MENU_FILE);
       expect(
-        sectionByTitle(menuSections(sideMenu), "Advanced").items,
+        sectionByTitle(menuSections(sideMenu), "Schedules").items,
       ).toContain("User Overrides");
-      expect(startsCollapsed(sideMenu, "Advanced")).toBe(true);
+      expect(
+        sectionByTitle(menuSections(sideMenu), "Advanced").items,
+      ).not.toContain("User Overrides");
+      expect(startsCollapsed(sideMenu, "Schedules")).toBe(false);
       expect(away).toContain(
-        "**On-Call Duty** > **Advanced** > **User Overrides**",
+        "**On-Call** > **Schedules** > **User Overrides**",
       );
       expect(away).toContain("applies to every on-call policy");
     });
@@ -461,7 +613,12 @@ describe("the On-Call Schedules docs page", () => {
         "`rotation`",
         ROTATION_EXAMPLE,
         "Terraform's schedule resource does not send them",
-        "hands off daily",
+        // As OnCallDutyPolicyScheduleLayerService gives a layer sent without one.
+        "hands off every week",
+        // A layer's active hours, under either spelling of its type (#11269).
+        "`restrictionType`",
+        "`restictionType`",
+        "is refused with a `400` that names the key",
       ]) {
         expect({ fact, found: api.includes(fact) }).toEqual({
           fact,
@@ -476,6 +633,127 @@ describe("the On-Call Schedules docs page", () => {
       expect(ROTATION_EXAMPLE).toContain(
         `"intervalCount": ${getDefaultLayerRotation().intervalCount.toNumber()}`,
       );
+    });
+
+    /*
+     * A change written row by row through the API is told once its writes
+     * are quiet (#7813): the page says how long, as the server waits it.
+     */
+    it("gives the API that saves a schedule's layers in one call, all or nothing, held to the version read", () => {
+      const api: string = pageSections[3]!.body;
+
+      for (const fact of SAVE_LAYERS_FACTS) {
+        expect({ fact, found: api.includes(fact) }).toEqual({
+          fact,
+          found: true,
+        });
+      }
+
+      expect(LAYERS_READ_ROUTE).toBe(
+        "`GET /api/on-call-duty-policy-schedule/<schedule-id>/layers`",
+      );
+      expect(LAYERS_SAVE_ROUTE).toBe(
+        "`POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`",
+      );
+      expect(api).toContain("A save is written all or nothing");
+      expect(api).toContain("as the **Layers** page's **Save changes** does");
+      // The example sends what the read answers, changed.
+      for (const key of [
+        '"basedOnVersion"',
+        '"layers"',
+        '"layerId"',
+        '"users"',
+        '"layerUserId"',
+        '"deletedLayerIds"',
+      ]) {
+        expect(api).toContain(key);
+      }
+    });
+
+    it("says End Now brings someone back early, and that the form says an overlap as the times are picked", () => {
+      const away: string = pageSections[2]!.body;
+
+      expect(away).toContain(
+        "the form says so beside the times as you pick them, with **Edit that override** to change that one instead",
+      );
+      expect(readRepoFile(SKIP_MODAL_FILE)).toContain(
+        "<UserOverrideOverlapNotice",
+      );
+      expect(away).toContain(
+        "and with the schedule's user overrides on its **Layers** page, where **End Now** brings them back early",
+      );
+      expect(
+        readRepoFile(
+          "App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx",
+        ),
+      ).toContain("title={USER_OVERRIDE_END_NOW_ACTION}");
+    });
+
+    it("REGRESSION #11455: says a weekly window is on call on the days it names, and what a write, the upgrade and a new time zone do", () => {
+      const layers: string = pageSections[1]!.body;
+      const api: string = pageSections[3]!.body;
+
+      expect(layers).toContain("the days it shows are the days it is on call");
+      expect(layers).toContain(
+        "is marked **Active hours to check** on its layer",
+      );
+      expect(layers).toContain("**Save Layer** keeps it there");
+
+      for (const fact of [
+        ...WEEKLY_WINDOW_API_FACTS,
+        "is on call on the days it names: its `startTime` and `endTime` must fall on its `startDay` and `endDay` in the schedule's time zone",
+        "is refused with a `400` that names the window",
+        "A day left out is the day its time falls on.",
+        "A window sent back exactly as the layer holds it is not judged again",
+        "a time is refused only when it falls on its day in no time zone",
+        "onto the days it names at the same time of day",
+        "is left as it pages and marked **Active hours to check**",
+        "moves its layers' `startsAt`, `handOffTime` and `restrictionTimes` to the new zone's clock",
+        "keeps the moments as they are",
+      ]) {
+        expect({ fact, found: api.includes(fact) }).toEqual({
+          fact,
+          found: true,
+        });
+      }
+    });
+
+    it("REGRESSION #11456: says restictionType in answers is deprecated, and when answers stop carrying it", () => {
+      const api: string = pageSections[3]!.body;
+
+      expect(api).toContain(
+        "`restictionType` in answers is deprecated: answers carry it until the first major version released on or after 1 June 2027, and writes will always read it. Write `restrictionType`.",
+      );
+      // The date the code's deprecation names.
+      expect(
+        readRepoFile("Common/Types/OnCallDutyPolicy/RestrictionTimes.ts"),
+      ).toContain("The first major version released on or after 1 June 2027");
+    });
+
+    it("says changing the time zone keeps every time as it reads, as the server does", () => {
+      const first: string = pageSections[0]!.body;
+
+      expect(first).toContain(
+        "Changing it later keeps every time as it reads: a 09:00 hand-off stays at 09:00, and a window on Monday stays on Monday.",
+      );
+      expect(
+        readRepoFile(
+          "Common/Server/Services/OnCallDutyPolicyScheduleService.ts",
+        ),
+      ).toContain("A NEW TIME ZONE KEEPS EVERY TIME ON THE CLOCK (#11455).");
+    });
+
+    it("says a change made through the API is told once, after the quiet period the server waits", () => {
+      const api: string = pageSections[3]!.body;
+
+      expect(api).toContain(
+        "is told as one change: who is on call is worked out once the layers have had no change for half a minute",
+      );
+      expect(api).toContain("hears it once, not once for each layer or person");
+      expect(api).toContain(
+        "Pages go to whoever the layers put on call as soon as each change is saved.",
+      );
+      expect(ScheduleLayerChanges.QUIET_PERIOD_IN_SECONDS).toBe(30);
     });
   });
 
@@ -558,6 +836,15 @@ describe("the On-Call Schedules docs page", () => {
           found: layers.includes(`**${dashboard["Add Layer"]}**`),
         }).toEqual({ lang, found: true });
 
+        // Changes held until Save changes, named as the dashboard draws them.
+        for (const entry of HELD_CHANGES_LABELS) {
+          expect({
+            lang,
+            label: entry.label,
+            found: layers.includes(`**${dashboard[entry.label]}**`),
+          }).toEqual({ lang, label: entry.label, found: true });
+        }
+
         /*
          * Each person's one colour, on the timeline: named as the
          * dashboard's side menu names that page (the docs' own title for it
@@ -566,6 +853,20 @@ describe("the On-Call Schedules docs page", () => {
         expect({
           lang,
           found: layers.includes(`**${dashboard[TIMELINE_PAGE_TITLE]}**`),
+        }).toEqual({ lang, found: true });
+
+        // A window to check, named as the dashboard draws it (#11455).
+        for (const label of WEEKLY_WINDOW_LABELS) {
+          expect({
+            lang,
+            label,
+            found: layers.includes(`**${dashboard[label]}**`),
+          }).toEqual({ lang, label, found: true });
+        }
+
+        expect({
+          lang,
+          found: api.includes(`**${dashboard["Active hours to check"]}**`),
         }).toEqual({ lang, found: true });
 
         for (const fact of [
@@ -578,6 +879,8 @@ describe("the On-Call Schedules docs page", () => {
           "`rotation`",
           ROTATION_EXAMPLE,
           `**${getLayerName(1)}**`,
+          ...SAVE_LAYERS_FACTS,
+          ...WEEKLY_WINDOW_API_FACTS,
         ]) {
           expect({ lang, fact, found: api.includes(fact) }).toEqual({
             lang,

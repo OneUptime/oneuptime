@@ -32,6 +32,7 @@ import {
 import {
   KUBERNETES_CLUSTER_AI_ACCESS_INSIGHTS_PATH,
   KUBERNETES_CLUSTER_AI_LOGS_LIMIT,
+  KubernetesClusterAiLogFix,
   KubernetesClusterAiLogs,
 } from "../../../Types/Kubernetes/KubernetesClusterAiLogs";
 import { AiActivityInsights } from "../../../Types/AI/AiActivityInsights";
@@ -110,17 +111,16 @@ const mockRoutes: Array<MockRoute> = [];
 const mockRouter: Record<string, jest.Mock> = {};
 
 for (const method of ["get", "post", "put", "delete"]) {
-  mockRouter[method] = jest
-    .fn()
-    .mockImplementation(
-      (uri: string, _middleware: RouterFunction, handler: RouterFunction) => {
-        mockRoutes.push({
-          method: method.toUpperCase(),
-          uri,
-          handlerFunction: handler,
-        });
-      },
-    );
+  mockRouter[method] = jest.fn().mockImplementation(
+    // The handler last: a switched-off product's refusal may stand before it (#7479).
+    (uri: string, ...functions: Array<RouterFunction>) => {
+      mockRoutes.push({
+        method: method.toUpperCase(),
+        uri,
+        handlerFunction: functions[functions.length - 1]!,
+      });
+    },
+  );
 }
 
 jest.mock("../../../Server/Utils/Express", () => {
@@ -544,7 +544,17 @@ describe("KubernetesClusterAiAccessAPI and the Kubernetes AI agent", () => {
           .calls[0]![0] as Record<string, unknown>;
         expect(String(call["projectId"])).toBe(PROJECT_ID.toString());
         expect(String(call["kubernetesClusterId"])).toBe(CLUSTER_ID.toString());
-        expect(String(call["userId"])).toBe(USER_ID.toString());
+        /*
+         * The route's own props, so the reset is recorded on the cluster
+         * as theirs (issue #6302).
+         */
+        const props: DatabaseCommonInteractionProps = call[
+          "props"
+        ] as DatabaseCommonInteractionProps;
+        expect(String(props.userId)).toBe(USER_ID.toString());
+        expect(String(props.tenantId)).toBe(PROJECT_ID.toString());
+        expect(props.userType).toBe(UserType.User);
+        expect(call["userId"]).toBeUndefined();
         expect(agentLookup).toHaveBeenCalledWith({
           projectId: PROJECT_ID,
           kubernetesClusterId: CLUSTER_ID,
@@ -680,7 +690,7 @@ describe("KubernetesClusterAiAccessAPI and the Kubernetes AI agent", () => {
         expect(resetSpy).toHaveBeenCalledTimes(1);
       });
 
-      test("refuses a project admin blocked from editing a label this cluster carries", async () => {
+      test("refuses a Project Admin blocked from editing a label this cluster carries", async () => {
         clusterFind.mockResolvedValue(
           clusterRow([label(PROD_LABEL_ID, "prod")]),
         );
@@ -908,10 +918,31 @@ describe("KubernetesClusterAiAccessAPI and the Kubernetes AI agent", () => {
         expect(spy.mock.calls.every(isCallerProps)).toBe(true);
       }
 
-      for (const spy of [jobFind, suggestionFind, jobCount]) {
+      for (const spy of [jobFind, suggestionFind]) {
         expect(spy).toHaveBeenCalled();
         expect(spy.mock.calls.every(isRootProps)).toBe(true);
       }
+
+      /*
+       * Every count as root, but the one count of the commands the page
+       * lists made as the caller too: how many they may not read.
+       */
+      const asCaller: Array<Array<unknown>> =
+        jobCount.mock.calls.filter(isCallerProps);
+
+      expect(asCaller).toHaveLength(1);
+      expect(
+        jobCount.mock.calls.every((call: Array<unknown>): boolean => {
+          return isRootProps(call) || isCallerProps(call);
+        }),
+      ).toBe(true);
+      expect(
+        (asCaller[0]![0] as { query: Record<string, unknown> }).query,
+      ).toEqual({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        stepType: RunbookStepType.Kubectl,
+      });
     });
 
     test("an empty cluster: empty lists and zero counts, and no AI run read", async () => {
@@ -922,8 +953,59 @@ describe("KubernetesClusterAiAccessAPI and the Kubernetes AI agent", () => {
         investigations: [],
         fixes: [],
         commandCounts: { investigation: 0, remediation: 0 },
+        hiddenCommandCount: 0,
       });
       expect(runFind).not.toHaveBeenCalled();
+    });
+
+    test("says how many of the cluster's kubectl commands the caller may not read, and nothing more of them", async () => {
+      jobCount.mockImplementation(async (args: unknown) => {
+        const call: {
+          query: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        } = args as {
+          query: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        };
+
+        // The commands the page lists: 7 in all, 4 of them the caller's to read.
+        if (!call.query["createdAt"]) {
+          return new PositiveNumber(call.props.isRoot ? 7 : 4);
+        }
+
+        return new PositiveNumber(0);
+      });
+
+      await callRoute(LOGS_ROUTE);
+
+      expect(lastResponse()["hiddenCommandCount"]).toBe(3);
+      // Only the number: no job is read for it.
+      expect(
+        jobFind.mock.calls.every((call: Array<unknown>): boolean => {
+          return isRootProps(call);
+        }),
+      ).toBe(true);
+    });
+
+    test("leaves the count out for a caller who may not read Runner jobs at all", async () => {
+      jobCount.mockImplementation(async (args: unknown) => {
+        if (!(args as { props: DatabaseCommonInteractionProps }).props.isRoot) {
+          throw new NotAuthorizedException(
+            "You do not have permissions to read Runner Jobs.",
+          );
+        }
+
+        return new PositiveNumber(5);
+      });
+
+      const result: RouteCallResult = await callRoute(LOGS_ROUTE);
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(lastResponse()).not.toHaveProperty("hiddenCommandCount");
+      expect(lastResponse()["commandCounts"]).toEqual({
+        investigation: 5,
+        remediation: 5,
+      });
     });
 
     test("investigations: runs that ran kubectl here UNION runs of linked incidents and alerts, deduplicated, newest first", async () => {
@@ -1250,6 +1332,49 @@ describe("KubernetesClusterAiAccessAPI and the Kubernetes AI agent", () => {
       const serialized: string = JSON.stringify(logs);
       expect(serialized).not.toContain("commandPlan");
       expect(serialized).not.toContain("output");
+    });
+
+    /*
+     * A fix that waits for the second of two approvals says when the first
+     * was given, so the page says what it waits for (#6422); a fix that no
+     * longer waits does not, whatever its first approval was.
+     */
+    test("fixes: one that waits for its second approval says when it was approved first; one that moved on does not", async () => {
+      const waiting: ObjectID = ObjectID.generate();
+      const approved: ObjectID = ObjectID.generate();
+      const firstApprovedAt: Date = new Date("2026-09-01T00:05:00.000Z");
+
+      suggestionFind.mockResolvedValue([
+        suggestion(waiting, 2, { firstApprovedAt }),
+        suggestion(approved, 5, {
+          status: "Approved",
+          firstApprovedAt,
+          approvedAt: new Date("2026-09-01T00:09:00.000Z"),
+        }),
+      ] as never);
+
+      await callRoute(LOGS_ROUTE);
+
+      const logs: KubernetesClusterAiLogs =
+        lastResponse() as unknown as KubernetesClusterAiLogs;
+      const byId: (id: ObjectID) => KubernetesClusterAiLogFix = (
+        id: ObjectID,
+      ): KubernetesClusterAiLogFix => {
+        return logs.fixes.find((fix: KubernetesClusterAiLogFix): boolean => {
+          return fix.id === id.toString();
+        })!;
+      };
+
+      expect(byId(waiting).firstApprovedAt).toBe("2026-09-01T00:05:00.000Z");
+      expect(byId(approved).firstApprovedAt).toBeUndefined();
+      // Read with the rest of the summary, as root.
+      expect(
+        (
+          suggestionFind.mock.calls[0]![0] as {
+            select: Record<string, unknown>;
+          }
+        ).select["firstApprovedAt"],
+      ).toBe(true);
     });
 
     test("counts kubectl commands of the last 30 days by kind, leaving the connection tests out", async () => {

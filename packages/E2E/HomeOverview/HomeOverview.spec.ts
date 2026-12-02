@@ -7,7 +7,10 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
+import { expectCardsFit } from "../SuiteHelpers/CardBodyFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * Renders the real dashboard Home (Pages/Home/Layout and Home, with every
@@ -125,6 +128,24 @@ async function openReady(page: Page, query: string = ""): Promise<void> {
   await expect(page.getByTestId("home-overview-stats")).toBeVisible();
 }
 
+/*
+ * A new project's Home while its quickstart shows (#8897): the question or
+ * the steps its goals bring, and nothing else.
+ */
+async function openQuickstart(page: Page, query: string): Promise<void> {
+  await open(page, query);
+  await expect(page.getByTestId("home-overview")).toHaveAttribute(
+    "data-home-mode",
+    "quickstart",
+    { timeout: 30000 },
+  );
+  await expect(
+    page
+      .getByTestId("getting-started")
+      .or(page.getByTestId("welcome-question")),
+  ).toBeVisible();
+}
+
 async function fixture(page: Page): Promise<FixtureState> {
   return page.evaluate((): FixtureState => {
     return JSON.parse(
@@ -210,6 +231,134 @@ async function stripCells(page: Page): Promise<Array<StripCell>> {
       });
     });
 }
+
+// Where the page is: its path, query and hash.
+async function whereIs(
+  page: Page,
+): Promise<{ pathname: string; search: string; hash: string }> {
+  const url: URL = new URL(page.url());
+
+  return { pathname: url.pathname, search: url.search, hash: url.hash };
+}
+
+/*
+ * The query of the address a link opened, read the way the list reads it:
+ * each parameter's value decoded and parsed. Nothing, when there is none.
+ */
+function listStateIn(search: string): Record<string, unknown> | null {
+  const params: URLSearchParams = new URLSearchParams(search);
+  const names: Array<string> = Array.from(params.keys());
+
+  if (names.length === 0) {
+    return null;
+  }
+
+  return Object.fromEntries(
+    names.map((name: string): [string, unknown] => {
+      return [name, JSON.parse(params.get(name) || "null")];
+    }),
+  );
+}
+
+/*
+ * Home is one page with no side menu, and keeps no lists of its own
+ * (#6857): each number and each View all opens the list in the product it
+ * belongs to, and the addresses of Home's old copies forward there.
+ */
+interface ProductList {
+  stat: string;
+  group: string;
+  path: string;
+  page: string;
+  /*
+   * The list's own filters the link sets, decoded, when that list holds
+   * more than Home counted: the SLOs list's Status and Enabled chips.
+   */
+  state: Record<string, unknown> | null;
+}
+
+// The SLOs list's chips that show the SLOs at risk, as its bar reads them.
+const SLOS_AT_RISK_STATE: Record<string, unknown> = {
+  "slos-table-facets": {
+    facetSelections: {
+      sloEnabled: ["true"],
+      sloStatus: ["At Risk", "Budget Exhausted"],
+    },
+    facetOperators: { sloEnabled: "is", sloStatus: "is" },
+  },
+};
+
+const PRODUCT_LISTS: Array<ProductList> = [
+  {
+    stat: "active-incidents",
+    group: "incidents",
+    path: `/dashboard/${PROJECT_ID}/incidents/unresolved`,
+    page: "UNRESOLVED_INCIDENTS",
+    state: null,
+  },
+  {
+    stat: "active-alerts",
+    group: "alerts",
+    path: `/dashboard/${PROJECT_ID}/alerts/unresolved`,
+    page: "UNRESOLVED_ALERTS",
+    state: null,
+  },
+  {
+    stat: "not-operational-monitors",
+    group: "monitors",
+    path: `/dashboard/${PROJECT_ID}/monitors/inoperational`,
+    page: "MONITORS_INOPERATIONAL",
+    state: null,
+  },
+  {
+    stat: "ongoing-maintenance",
+    group: "maintenance",
+    path: `/dashboard/${PROJECT_ID}/scheduled-maintenance-events/ongoing`,
+    page: "ONGOING_SCHEDULED_MAINTENANCE_EVENTS",
+    state: null,
+  },
+  {
+    stat: "slos-needing-attention",
+    group: "slos",
+    path: `/dashboard/${PROJECT_ID}/slos`,
+    page: "SLOS",
+    state: SLOS_AT_RISK_STATE,
+  },
+];
+
+// Home's old lists: the address under Home, and where it goes now.
+const OLD_HOME_LISTS: Array<{ old: string; path: string; page: string }> = [
+  {
+    old: "active-incidents",
+    path: `/dashboard/${PROJECT_ID}/incidents/unresolved`,
+    page: "UNRESOLVED_INCIDENTS",
+  },
+  {
+    old: "active-incident-episodes",
+    path: `/dashboard/${PROJECT_ID}/incidents/episodes/unresolved`,
+    page: "UNRESOLVED_INCIDENT_EPISODES",
+  },
+  {
+    old: "active-alerts",
+    path: `/dashboard/${PROJECT_ID}/alerts/unresolved`,
+    page: "UNRESOLVED_ALERTS",
+  },
+  {
+    old: "active-episodes",
+    path: `/dashboard/${PROJECT_ID}/alerts/episodes/unresolved`,
+    page: "UNRESOLVED_ALERT_EPISODES",
+  },
+  {
+    old: "monitors-inoperational",
+    path: `/dashboard/${PROJECT_ID}/monitors/inoperational`,
+    page: "MONITORS_INOPERATIONAL",
+  },
+  {
+    old: "scheduled-maintenance-ongoing",
+    path: `/dashboard/${PROJECT_ID}/scheduled-maintenance-events/ongoing`,
+    page: "ONGOING_SCHEDULED_MAINTENANCE_EVENTS",
+  },
+];
 
 async function attentionGroups(page: Page): Promise<Array<string>> {
   return page
@@ -321,45 +470,124 @@ test.describe("a busy project", () => {
     );
   });
 
-  test("the strip's cells open Home's own lists, which have the side menu the overview leaves out", async ({
+  test("each number opens its product's own list, and Back comes home to one page with no side menu", async ({
     page,
   }: {
     page: Page;
   }) => {
     await openReady(page);
 
-    // The overview draws every list itself, so its cards take the full width.
+    // One page: no side menu, so no menu sections and no Overview link.
     const menuSections: Locator = page.locator("h6");
     await expect(menuSections).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Overview" })).toHaveCount(0);
 
-    await stat(page, "active-incidents").click();
+    for (const list of PRODUCT_LISTS) {
+      await stat(page, list.stat).click();
 
-    await expect(page).toHaveURL(
-      new RegExp(`/dashboard/${PROJECT_ID}/home/active-incidents$`),
-    );
-    await expect(page.getByTestId("stub-page")).toHaveAttribute(
-      "data-page",
-      "HOME_ACTIVE_INCIDENTS",
-    );
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-      "Active Incidents",
-    );
-    await expect(menuSections).toHaveText([
-      "Home",
-      "Incidents",
-      "Alerts",
-      "Monitors",
-      "Scheduled Events",
-    ]);
+      await expect(page.getByTestId("stub-page")).toHaveAttribute(
+        "data-page",
+        list.page,
+      );
 
-    // Overview leads back, and the overview is again without the menu.
-    await page.getByRole("link", { name: "Overview" }).click();
-    await expect(page).toHaveURL(
-      new RegExp(`/dashboard/${PROJECT_ID}/home/?$`),
-    );
-    await expect(page.getByTestId("home-project-health")).toBeVisible();
-    await expect(menuSections).toHaveCount(0);
+      const where: { pathname: string; search: string; hash: string } =
+        await whereIs(page);
+
+      expect({
+        pathname: where.pathname,
+        state: listStateIn(where.search),
+        hash: where.hash,
+      }).toEqual({ pathname: list.path, state: list.state, hash: "" });
+
+      await page.goBack();
+      await expect(page.getByTestId("home-overview-stats")).toBeVisible();
+      expect((await whereIs(page)).pathname).toBe(HOME);
+      await expect(menuSections).toHaveCount(0);
+    }
+  });
+
+  test("each View all in Needs attention opens the same list as its number", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    for (const list of PRODUCT_LISTS) {
+      await page
+        .getByTestId(`home-attention-group-${list.group}-view-all`)
+        .click();
+
+      await expect(page.getByTestId("stub-page")).toHaveAttribute(
+        "data-page",
+        list.page,
+      );
+
+      const where: { pathname: string; search: string; hash: string } =
+        await whereIs(page);
+
+      expect({
+        pathname: where.pathname,
+        state: listStateIn(where.search),
+      }).toEqual({ pathname: list.path, state: list.state });
+
+      await page.goBack();
+      await expect(page.getByTestId("home-attention-total")).toBeVisible();
+    }
+  });
+
+  test("the addresses of Home's old lists forward to the products' own, keeping the query and the hash", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    for (const [index, list] of OLD_HOME_LISTS.entries()) {
+      await page.goto(`${HOME}${list.old}?page=2#top`);
+
+      await expect(page.getByTestId("stub-page")).toHaveAttribute(
+        "data-page",
+        list.page,
+        { timeout: 60000 },
+      );
+      expect(await whereIs(page)).toEqual({
+        pathname: list.path,
+        search: "?page=2",
+        hash: "#top",
+      });
+      // Home's frame never drew on the way.
+      await expect(page.getByTestId("home-overview-stats")).toHaveCount(0);
+
+      if (index === 0) {
+        // The old address is replaced: Back skips it, and comes home.
+        await page.goBack();
+        await expect(page.getByTestId("home-overview-stats")).toBeVisible({
+          timeout: 60000,
+        });
+        expect((await whereIs(page)).pathname).toBe(HOME);
+      }
+    }
+  });
+
+  test("Home without its slash is Home, and an address under Home that never was a page lands on Home", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.clock.setFixedTime(NOW);
+    await page.goto(HOME.replace(/\/$/, ""));
+    await expect(page.getByTestId("home-overview-stats")).toBeVisible({
+      timeout: 60000,
+    });
+    expect((await whereIs(page)).pathname).toBe(HOME.replace(/\/$/, ""));
+
+    await page.goto(`${HOME}not-a-page`);
+    await expect(page.getByTestId("home-overview-stats")).toBeVisible({
+      timeout: 60000,
+    });
+    expect((await whereIs(page)).pathname).toBe(HOME);
+    await expect(page.getByTestId("stub-page")).toHaveCount(0);
   });
 
   test("lists what the project is made of, and what is coming up", async ({
@@ -408,12 +636,10 @@ test.describe("a busy project", () => {
   }) => {
     await openReady(page);
 
-    const attention: { x: number; width: number; y: number } = (await page
-      .getByTestId("home-needs-attention")
-      .boundingBox())!;
-    const resources: { x: number; width: number; y: number } = (await page
-      .getByTestId("home-project-resources")
-      .boundingBox())!;
+    const [attention, resources] = (await boxesInOneFrame([
+      page.getByTestId("home-needs-attention"),
+      page.getByTestId("home-project-resources"),
+    ])) as [FrameBox, FrameBox];
 
     expect(resources.x).toBeGreaterThan(attention.x + attention.width - 1);
     expect(Math.abs(resources.y - attention.y)).toBeLessThan(2);
@@ -453,6 +679,59 @@ test.describe("a busy project", () => {
  * Find and start
  * ---------------------------------------------------------------------------
  */
+
+/*
+ * What a card holds lines up with its title (#6956). Explore's strip of
+ * categories scrolls sideways on a phone, so it clips what reaches past its
+ * edges: it reaches 4px past the card's padding all round and pads that
+ * back, so a focused tab's 2px ring shows whole - its top was cut - while
+ * the tabs still start under the title. Home's row of cards runs its lists
+ * to the cards' edges (HOME_ROW_CARD_BODY_CLASS_NAME), each row padded back.
+ */
+test.describe("Home's cards line up with their titles", () => {
+  test("Explore and the row under the health card, on a laptop and a phone; a tab's focus ring has room", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page);
+
+    await expectCardsFit(page, [
+      page.getByTestId("home-explore-products"),
+      page.getByTestId("home-needs-attention"),
+    ]);
+
+    for (const size of [
+      { width: 1280, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(size);
+
+      // The room the strip leaves around its first tab, inside what it clips.
+      const room: { top: number; bottom: number; start: number } = await page
+        .getByRole("tablist", { name: "Product categories" })
+        .evaluate(
+          (list: Element): { top: number; bottom: number; start: number } => {
+            const strip: DOMRect = list.getBoundingClientRect();
+            const tab: DOMRect = list
+              .querySelector('[role="tab"]')!
+              .getBoundingClientRect();
+
+            return {
+              top: tab.top - strip.top,
+              bottom: strip.bottom - tab.bottom,
+              start: tab.left - strip.left,
+            };
+          },
+        );
+
+      // focus-visible:ring-2: two pixels on every side of a tab.
+      expect(room.top).toBeGreaterThanOrEqual(2);
+      expect(room.bottom).toBeGreaterThanOrEqual(2);
+      expect(room.start).toBeGreaterThanOrEqual(2);
+    }
+  });
+});
 
 test.describe("search and the create actions", () => {
   test("the search box opens the command palette, by mouse and by keyboard", async ({
@@ -540,6 +819,31 @@ test.describe("the verdicts", () => {
     await screenshot(page, "home-healthy");
   });
 
+  test("healthy: with no SLO at risk, the SLO number opens the whole SLOs list", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=healthy");
+
+    await expect(stat(page, "slos-needing-attention")).toHaveText("0");
+    await expect(statStatus(page, "slos-needing-attention")).toHaveText(
+      "Budgets healthy",
+    );
+
+    await stat(page, "slos-needing-attention").click();
+
+    await expect(page.getByTestId("stub-page")).toHaveAttribute(
+      "data-page",
+      "SLOS",
+    );
+    expect(await whereIs(page)).toEqual({
+      pathname: `/dashboard/${PROJECT_ID}/slos`,
+      search: "",
+      hash: "",
+    });
+  });
+
   test("needs attention: alerts, a degraded monitor and an SLO at risk", async ({
     page,
   }: {
@@ -571,12 +875,36 @@ test.describe("the verdicts", () => {
     await expect(page.getByTestId("home-attention-total")).toHaveCount(0);
   });
 
-  test("a new project: nothing monitored yet, the checklist under it, everything to set up", async ({
+  test("a new project: Home is its quickstart, and nothing else", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await openReady(page, "scenario=new");
+    await openQuickstart(page, "scenario=new");
+
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+    for (const testId of [
+      "home-command-bar",
+      "home-project-health",
+      "home-overview-stats",
+      "home-needs-attention",
+      "home-project-resources",
+      "home-upcoming-maintenance",
+      "home-explore-products",
+    ]) {
+      await expect(page.getByTestId(testId)).toHaveCount(0);
+    }
+    await expectNoSidewaysScroll(page);
+
+    await screenshot(page, "home-new-project");
+  });
+
+  test("a new project whose quickstart is hidden: nothing monitored yet, the line to show it again, everything to set up", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=new&welcome=hidden");
 
     await expect(page.getByTestId("home-project-health")).toHaveAttribute(
       "data-health",
@@ -588,7 +916,7 @@ test.describe("the verdicts", () => {
     await expect(statStatus(page, "not-operational-monitors")).toHaveText(
       "No monitors yet",
     );
-    await expect(page.getByTestId("getting-started")).toBeVisible();
+    await expect(page.getByTestId("welcome-checklist-hidden")).toBeVisible();
     await expect(page.getByTestId("home-attention-empty")).toHaveAttribute(
       "data-state",
       "nothing-monitored",
@@ -609,15 +937,13 @@ test.describe("the verdicts", () => {
     // Nothing is scheduled: no maintenance card at all.
     await expect(page.getByTestId("home-upcoming-maintenance")).toHaveCount(0);
 
-    const health: { y: number } = (await page
-      .getByTestId("home-project-health")
-      .boundingBox())!;
-    const checklist: { y: number } = (await page
-      .getByTestId("getting-started")
-      .boundingBox())!;
-    expect(checklist.y).toBeGreaterThan(health.y);
+    const [health, line] = (await boxesInOneFrame([
+      page.getByTestId("home-project-health"),
+      page.getByTestId("welcome-checklist-hidden"),
+    ])) as [FrameBox, FrameBox];
+    expect(line.y).toBeGreaterThan(health.y);
 
-    await screenshot(page, "home-new-project");
+    await screenshot(page, "home-new-project-hidden");
   });
 
   test("more open than a group shows: five rows and View all with the total", async ({
@@ -646,26 +972,27 @@ test.describe("the verdicts", () => {
  *
  * The first thing someone new asks of a monitoring product: when it breaks,
  * will I be told? The checklist's on-call step answers it - an incident or
- * alert nobody owns is emailed to the project's owners until a policy pages
+ * alert nobody owns is emailed to the Project Owners until a policy pages
  * someone - on a phone as on a desktop, and in the reader's language.
  */
 
+// The four steps a project that skipped the question gets, in How OneUptime works' order.
 const NEWCOMER_STEPS: Array<string> = [
-  "create-monitor",
-  "create-status-page",
-  "invite-team",
-  "create-on-call-policy",
+  "monitor",
+  "on_call",
+  "status_page",
+  "team",
 ];
 
 const ON_CALL_STEP_TITLE: string = "Set up an on-call policy";
 
 const ON_CALL_STEP_SENTENCE: string =
-  "Page the right person when an incident or alert opens. Until then, the project's owners get an email.";
+  "Page the right person when an incident or alert opens. Done when a test page is acknowledged. Until then, the Project Owners get an email.";
 
 async function checklistSteps(page: Page): Promise<Array<string>> {
   return page
     .getByTestId("getting-started")
-    .locator('[data-testid^="getting-started-task-"]')
+    .locator('[data-testid^="getting-started-task-"][data-done]')
     .evaluateAll((elements: Array<Element>): Array<string> => {
       return elements.map((element: Element): string => {
         return (element.getAttribute("data-testid") || "").replace(
@@ -687,14 +1014,12 @@ test.describe("a newcomer's first steps", () => {
         width: width,
         height: width === 390 ? 844 : 900,
       });
-      await openReady(page, "scenario=new");
+      await openQuickstart(page, "scenario=new");
 
       await expect(page.getByTestId("getting-started")).toBeVisible();
       expect(await checklistSteps(page)).toEqual(NEWCOMER_STEPS);
 
-      const onCall: Locator = page.getByTestId(
-        "getting-started-task-create-on-call-policy",
-      );
+      const onCall: Locator = page.getByTestId("getting-started-task-on_call");
 
       await expect(onCall).toContainText(ON_CALL_STEP_TITLE);
       await expect(onCall).toContainText(ON_CALL_STEP_SENTENCE);
@@ -717,7 +1042,7 @@ test.describe("a newcomer's first steps", () => {
         // One column: every step's tile starts at the same left edge.
         const lefts: Array<number> = await page
           .getByTestId("getting-started")
-          .locator('[data-testid^="getting-started-task-"]')
+          .locator('[data-testid^="getting-started-task-"][data-done]')
           .evaluateAll((elements: Array<Element>): Array<number> => {
             return elements.map((element: Element): number => {
               return Math.round(element.getBoundingClientRect().left);
@@ -736,15 +1061,13 @@ test.describe("a newcomer's first steps", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, "scenario=new&lang=de");
+    await openQuickstart(page, "scenario=new&lang=de");
 
-    const onCall: Locator = page.getByTestId(
-      "getting-started-task-create-on-call-policy",
-    );
+    const onCall: Locator = page.getByTestId("getting-started-task-on_call");
 
     await expect(onCall).toContainText("Bereitschaftsrichtlinie einrichten");
     await expect(onCall).toContainText(
-      "Bis dahin erhalten die Projekteigentümer eine E-Mail.",
+      "Bis dahin erhalten die Projektinhaber eine E-Mail.",
     );
     await expect(onCall).not.toContainText(ON_CALL_STEP_SENTENCE);
 
@@ -756,24 +1079,24 @@ test.describe("a newcomer's first steps", () => {
   }: {
     page: Page;
   }) => {
-    await openReady(page, "scenario=new&theme=dark");
+    await openQuickstart(page, "scenario=new&theme=dark");
 
-    const onCall: Locator = page.getByTestId(
-      "getting-started-task-create-on-call-policy",
-    );
+    const onCall: Locator = page.getByTestId("getting-started-task-on_call");
 
     await expect(onCall).toContainText(ON_CALL_STEP_SENTENCE);
 
-    const colors: { text: string; surface: string } = await onCall.evaluate(
-      (tile: Element): { text: string; surface: string } => {
-        const sentence: Element = tile.querySelectorAll("span span")[1]!;
+    const colors: { text: string; surface: string } = await page
+      .getByTestId("getting-started")
+      .evaluate((card: Element): { text: string; surface: string } => {
+        const sentence: Element = card.querySelector(
+          '[data-testid="getting-started-task-on_call-description"]',
+        )!;
 
         return {
           text: getComputedStyle(sentence).color,
-          surface: getComputedStyle(tile).backgroundColor,
+          surface: getComputedStyle(card).backgroundColor,
         };
-      },
-    );
+      });
 
     // Light text on a dark tile, never the light theme's grey on white.
     expect(colors.text).not.toBe(colors.surface);
@@ -781,6 +1104,889 @@ test.describe("a newcomer's first steps", () => {
 
     await screenshot(page, "home-newcomer-dark");
   });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * What do you want to do first? (issue #6803)
+ * ---------------------------------------------------------------------------
+ *
+ * A new project's owner is asked once what they came to do; the checklist
+ * that follows holds those goals' steps, ticks on outcomes, marks the next
+ * one, says what the plan cannot do before the click, and hides for this
+ * person alone. The fixture builds every answer with the real rules.
+ */
+
+async function welcomeRequests(
+  page: Page,
+): Promise<Array<{ method: string; path: string; data: unknown }>> {
+  return page.evaluate(
+    (): Array<{ method: string; path: string; data: unknown }> => {
+      return JSON.parse(
+        JSON.stringify(
+          (
+            window as unknown as {
+              __homeOverviewFixture: {
+                welcomeRequests: Array<{
+                  method: string;
+                  path: string;
+                  data: unknown;
+                }>;
+              };
+            }
+          ).__homeOverviewFixture.welcomeRequests,
+        ),
+      );
+    },
+  );
+}
+
+test.describe("what do you want to do first?", () => {
+  for (const width of [1280, 390]) {
+    test(`at ${width}px: the question first, then the checklist its goals bring`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({
+        width: width,
+        height: width === 390 ? 844 : 900,
+      });
+      await openQuickstart(page, "scenario=new&welcome=ask");
+
+      const question: Locator = page.getByTestId("welcome-question");
+
+      await expect(question).toBeVisible();
+      await expect(question).toContainText("What do you want to do first?");
+      // Six goals as cards; "Just looking around" is the way out under them.
+      await expect(question.getByRole("checkbox")).toHaveCount(6);
+      await expect(
+        page.getByTestId("welcome-question-just-looking"),
+      ).toHaveText("Just looking around");
+      await expect(page.getByTestId("getting-started")).toHaveCount(0);
+      await expect(
+        page.getByTestId("welcome-question-continue"),
+      ).toBeDisabled();
+      // The question is the whole of Home: no headline, no zeros.
+      await expect(page.getByTestId("home-project-health")).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+
+      await screenshot(page, `home-welcome-question-${width}`);
+
+      await page
+        .getByTestId("welcome-goal-uptime")
+        .getByRole("checkbox")
+        .check();
+      await page
+        .getByTestId("welcome-goal-status_page")
+        .getByRole("checkbox")
+        .check();
+      // What the goals bring, before they are sent.
+      await expect(page.getByTestId("welcome-question-plan-steps")).toHaveText(
+        "3 steps to set up",
+      );
+      await expect(page.getByTestId("welcome-goal-uptime")).toHaveAttribute(
+        "data-chosen",
+        "true",
+      );
+      await expect(page.getByTestId("welcome-question-continue")).toBeEnabled();
+
+      await screenshot(page, `home-welcome-picked-${width}`);
+
+      await page.getByTestId("welcome-question-continue").click();
+
+      await expect(page.getByTestId("getting-started")).toBeVisible();
+      expect(await checklistSteps(page)).toEqual([
+        "monitor",
+        "on_call",
+        "status_page",
+      ]);
+      await expect(page.getByTestId("getting-started-next")).toHaveCount(1);
+      await expect(
+        page.getByTestId("getting-started-task-monitor"),
+      ).toHaveAttribute("data-next", "true");
+      await expect(
+        page.getByTestId("welcome-checklist-goal-uptime"),
+      ).toContainText("Know when my website or API is down");
+
+      const goals: Array<{ method: string; path: string; data: unknown }> = (
+        await welcomeRequests(page)
+      ).filter((request: { path: string }): boolean => {
+        return request.path.endsWith("/goals");
+      });
+
+      expect(goals).toEqual([
+        {
+          method: "POST",
+          path: "/api/welcome-checklist/goals",
+          data: { goals: ["uptime", "status_page"] },
+        },
+      ]);
+      await expectNoSidewaysScroll(page);
+
+      await screenshot(page, `home-welcome-goals-${width}`);
+    });
+  }
+
+  test("Just looking around goes straight to the rest of Home, Show it brings its step back, and Change asks again", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new&welcome=ask");
+
+    await page.getByTestId("welcome-question-just-looking").click();
+
+    await expect(page.getByTestId("home-overview")).toHaveAttribute(
+      "data-home-mode",
+      "overview",
+    );
+    await expect(page.getByTestId("welcome-checklist-hidden")).toBeVisible();
+    await expect(page.getByTestId("home-health-headline")).toBeVisible();
+    expect(
+      (await welcomeRequests(page)).filter(
+        (request: { method: string }): boolean => {
+          return request.method === "POST";
+        },
+      ),
+    ).toEqual([
+      {
+        method: "POST",
+        path: "/api/welcome-checklist/goals",
+        data: { goals: ["explore"] },
+      },
+      { method: "POST", path: "/api/welcome-checklist/hide", data: {} },
+    ]);
+
+    await screenshot(page, "home-welcome-just-looking");
+
+    await page.getByTestId("welcome-checklist-show").click();
+
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+    expect(await checklistSteps(page)).toEqual(["monitor"]);
+
+    await page.getByTestId("welcome-checklist-change-goals").click();
+
+    await expect(page.getByTestId("welcome-question")).toBeVisible();
+    await expect(page.getByTestId("welcome-question-continue")).toHaveText(
+      "Save",
+    );
+    await page.getByTestId("welcome-question-cancel").click();
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+  });
+
+  test("a step ticks on its outcome, and the next one is marked", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new&welcome=half");
+
+    const monitor: Locator = page.getByTestId("getting-started-task-monitor");
+
+    await expect(monitor).toHaveAttribute("data-done", "true");
+    await expect(monitor).toContainText("Done");
+    await expect(
+      page.getByTestId("getting-started-task-on_call"),
+    ).toHaveAttribute("data-next", "true");
+
+    await screenshot(page, "home-welcome-half");
+  });
+
+  test("under the steps, one line opens How OneUptime works: its four steps, told once", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new&welcome=half");
+
+    const line: Locator = page.getByTestId("getting-started-how-it-works");
+
+    await expect(line).toBeVisible();
+    await expect(line).toHaveAttribute("aria-haspopup", "dialog");
+    await expect(line).toContainText("How OneUptime works");
+    await expect(line).toContainText(
+      "Everything OneUptime does, and how it fits together.",
+    );
+    // The card tells no story of its own.
+    await expect(
+      page.getByTestId("getting-started").getByTestId("how-oneuptime-works"),
+    ).toHaveCount(0);
+
+    /*
+     * In line with the steps: its icon where theirs is, as wide. Read in one
+     * frame, as the card settles (E2EBoxesInOneFrame).
+     */
+    const [lineIcon, stepIcon] = await boxesInOneFrame([
+      line.locator("span").first(),
+      page.getByTestId("getting-started-task-on_call").locator("span").first(),
+    ]);
+    expect(Math.round(lineIcon!.x)).toBe(Math.round(stepIcon!.x));
+    expect(Math.round(lineIcon!.width)).toBe(Math.round(stepIcon!.width));
+
+    await line.click();
+
+    const dialog: Locator = page.getByTestId("how-oneuptime-works-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId("how-oneuptime-works-loop")).toBeVisible();
+    await expect(
+      dialog.locator('[data-testid^="how-oneuptime-works-step-"]'),
+    ).toHaveCount(4);
+
+    await screenshot(page, "home-welcome-how-it-works");
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    // Back where it was opened: still the quickstart.
+    await expect(page.getByTestId("home-overview")).toHaveAttribute(
+      "data-home-mode",
+      "quickstart",
+    );
+    await expect(line).toBeVisible();
+  });
+
+  test("on the Free plan, the team step says it needs Growth before the click", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new&plan=free");
+
+    await expect(
+      page.getByTestId("getting-started-task-team-needs-plan"),
+    ).toHaveText("Needs the Growth plan");
+    await expect(page.getByTestId("getting-started-task-team")).toContainText(
+      "The Free plan has one person.",
+    );
+
+    await screenshot(page, "home-welcome-free-plan");
+  });
+
+  test("Hide is this person's own: a line stays, with Show it and How OneUptime works", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new");
+
+    await page.getByTestId("getting-started-dismiss").click();
+
+    await expect(page.getByTestId("getting-started")).toHaveCount(0);
+    await expect(page.getByTestId("welcome-checklist-hidden")).toContainText(
+      "You hid the Welcome checklist.",
+    );
+    // Hidden: the rest of Home is back.
+    await expect(page.getByTestId("home-health-headline")).toBeVisible();
+
+    await screenshot(page, "home-welcome-hidden");
+
+    // How OneUptime works opens its dialog, the one Help and Search open.
+    await page.getByTestId("welcome-checklist-how-it-works").click();
+    await expect(page.getByTestId("how-oneuptime-works-dialog")).toBeVisible();
+    await expect(page.getByTestId("how-oneuptime-works-loop")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("how-oneuptime-works-dialog")).toHaveCount(0);
+
+    await page.getByTestId("welcome-checklist-show").click();
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+
+    expect(
+      (await welcomeRequests(page)).map(
+        (request: { method: string; path: string }): string => {
+          return `${request.method} ${request.path}`;
+        },
+      ),
+    ).toEqual([
+      "GET /api/welcome-checklist",
+      "POST /api/welcome-checklist/hide",
+      "POST /api/welcome-checklist/show",
+    ]);
+  });
+
+  test("an invited member sees no checklist and no question", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=new&role=viewer&welcome=ask");
+
+    await expect(page.getByTestId("welcome-question")).toHaveCount(0);
+    await expect(page.getByTestId("getting-started")).toHaveCount(0);
+  });
+
+  test("German and dark: the question in German, readable on a dark card", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(page, "scenario=new&welcome=ask&lang=de&theme=dark");
+
+    const question: Locator = page.getByTestId("welcome-question");
+
+    await expect(question).toContainText("Was möchten Sie zuerst tun?");
+    await expect(question).toContainText(
+      "Wissen, wenn meine Website oder API ausfällt",
+    );
+    await expect(question).not.toContainText("What do you want to do first?");
+    await expectNoSidewaysScroll(page);
+
+    await screenshot(page, "home-welcome-question-de-dark");
+
+    // The steps beside the goals, in German, on the dark card (#10276).
+    await page
+      .getByTestId("welcome-goal-on_call")
+      .getByRole("checkbox")
+      .check();
+    const panel: Locator = page.getByTestId("welcome-question-steps");
+    await expect(panel).toContainText("Ihre ersten Schritte");
+    await expect(
+      panel.getByTestId("welcome-question-step-on_call"),
+    ).toBeVisible();
+    await expect(panel).not.toContainText("Your first steps");
+    await expectNoSidewaysScroll(page);
+
+    await screenshot(page, "home-welcome-picked-de-dark");
+  });
+
+  /*
+   * A WIDE SCREEN (#10276): the question, then the checklist, sat in the left
+   * half of a 2,560-pixel screen with nothing beside them. Home centres the
+   * page while its quickstart is all of it, its title over the card; beside
+   * the goals the steps they bring are listed as they are picked, and the
+   * checklist puts how far the person is and the goals beside its steps.
+   */
+  test("at 2560px: centred under its title, the steps beside the goals as they are picked, then beside the checklist", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 2560, height: 1200 });
+    await openQuickstart(page, "scenario=new&welcome=ask");
+
+    const question: Locator = page.getByTestId("welcome-question");
+    const panel: Locator = page.getByTestId("welcome-question-steps");
+
+    await expect(question).toBeVisible();
+    await expect(panel).toBeVisible();
+    await expect(
+      panel.getByTestId("welcome-question-steps-nothing-picked"),
+    ).toBeVisible();
+
+    const [card, title, cards, aside] = await boxesInOneFrame([
+      page.locator("section").filter({ has: question }).first(),
+      page.getByRole("heading", { level: 1 }),
+      page.getByTestId("welcome-goal-cards"),
+      panel,
+    ]);
+    const left: number = card!.x;
+    const right: number = 2560 - (card!.x + card!.width);
+
+    // Centred, within the scrollbar's width, its title over it.
+    expect(Math.abs(left - right)).toBeLessThan(24);
+    expect(Math.abs(title!.x - card!.x)).toBeLessThan(2);
+    // The panel beside the goals, from their top.
+    expect(aside!.x).toBeGreaterThan(cards!.x + cards!.width - 1);
+    expect(Math.abs(aside!.y - cards!.y)).toBeLessThan(2);
+
+    await page.getByTestId("welcome-goal-uptime").getByRole("checkbox").check();
+    await page
+      .getByTestId("welcome-goal-on_call")
+      .getByRole("checkbox")
+      .check();
+
+    await expect(
+      panel.getByTestId("welcome-question-steps-nothing-picked"),
+    ).toHaveCount(0);
+    await expect(
+      panel.locator('[data-testid^="welcome-question-step-"]'),
+    ).toHaveCount(3);
+    await expect(
+      panel.getByTestId("welcome-question-step-monitor"),
+    ).toContainText("Create your first monitor");
+    await expect(
+      panel.getByTestId("welcome-question-step-monitor"),
+    ).toContainText("About 3 minutes");
+    await expect(page.getByTestId("welcome-question-plan-steps")).toHaveText(
+      "3 steps to set up",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "home-welcome-picked-2560");
+
+    await page.getByTestId("welcome-question-continue").click();
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+
+    const [checklist, steps, summary, howItWorks] = await boxesInOneFrame([
+      page.getByTestId("getting-started"),
+      page.getByTestId("getting-started-steps"),
+      page.getByTestId("getting-started-summary"),
+      page.getByTestId("getting-started-how-it-works"),
+    ]);
+
+    expect(
+      Math.abs(checklist!.x - (2560 - (checklist!.x + checklist!.width))),
+    ).toBeLessThan(24);
+    // How far and the goals beside the steps, from their top.
+    expect(summary!.x).toBeGreaterThan(steps!.x + steps!.width - 1);
+    expect(Math.abs(summary!.y - steps!.y)).toBeLessThan(2);
+    // How OneUptime works under both.
+    expect(howItWorks!.y).toBeGreaterThan(steps!.y + steps!.height - 1);
+    await expect(
+      page
+        .getByTestId("getting-started-summary")
+        .getByTestId("welcome-checklist-change-goals"),
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "home-welcome-goals-2560");
+  });
+
+  test("at 390px: the goals, then the line beside Continue; the checklist's progress and goals over its steps", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openQuickstart(page, "scenario=new&welcome=ask&theme=dark");
+
+    // No room beside the goals on a phone: the line beside Continue says it.
+    await expect(page.getByTestId("welcome-question-steps")).toBeHidden();
+    await page.getByTestId("welcome-goal-uptime").getByRole("checkbox").check();
+    await expect(page.getByTestId("welcome-question-plan-steps")).toHaveText(
+      "2 steps to set up",
+    );
+    await page.getByTestId("welcome-question-continue").click();
+    await expect(page.getByTestId("getting-started")).toBeVisible();
+
+    const [summary, steps, howItWorks] = await boxesInOneFrame([
+      page.getByTestId("getting-started-summary"),
+      page.getByTestId("getting-started-steps"),
+      page.getByTestId("getting-started-how-it-works"),
+    ]);
+
+    expect(summary!.y + summary!.height).toBeLessThanOrEqual(steps!.y + 1);
+    expect(howItWorks!.y).toBeGreaterThan(steps!.y + steps!.height - 1);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "home-welcome-goals-390-dark");
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * Once a step's record exists, and once the first steps are done
+ * (#6938, #7986, #9442)
+ * ---------------------------------------------------------------------------
+ */
+
+// The rows of what else to set up, by the key each is drawn under.
+async function moreRows(page: Page): Promise<Array<string>> {
+  return page
+    .getByTestId("welcome-more")
+    .locator('[data-testid^="getting-started-task-"][data-done]')
+    .evaluateAll((elements: Array<Element>): Array<string> => {
+      return elements.map((element: Element): string => {
+        return (element.getAttribute("data-testid") || "").replace(
+          "getting-started-task-",
+          "",
+        );
+      });
+    });
+}
+
+/*
+ * Whether each row of what else to set up keeps its chevron beside its
+ * words - never on a line of its own under them, pointing at nothing - and
+ * whether anything in the card is cut off.
+ */
+async function moreCardShape(
+  page: Page,
+): Promise<{ besideWords: Array<boolean>; clipped: boolean }> {
+  return page
+    .getByTestId("welcome-more")
+    .evaluate(
+      (card: Element): { besideWords: Array<boolean>; clipped: boolean } => {
+        const rows: Array<Element> = Array.from(
+          card.querySelectorAll(
+            '[data-testid^="getting-started-task-"][data-done]',
+          ),
+        );
+
+        return {
+          besideWords: rows.map((row: Element): boolean => {
+            const words: DOMRect = row
+              .querySelector('[data-testid$="-description"]')!
+              .getBoundingClientRect();
+            // The row's last icon: the chevron it ends on.
+            const icons: NodeListOf<Element> = row.querySelectorAll("svg");
+            const chevron: DOMRect =
+              icons[icons.length - 1]!.getBoundingClientRect();
+            const isRightToLeft: boolean =
+              getComputedStyle(row).direction === "rtl";
+
+            return (
+              chevron.top < words.bottom &&
+              (isRightToLeft
+                ? chevron.right <= words.left + 1
+                : chevron.left >= words.right - 1)
+            );
+          }),
+          clipped: Array.from(card.querySelectorAll("span")).some(
+            (span: Element): boolean => {
+              return span.scrollWidth > span.clientWidth + 1;
+            },
+          ),
+        };
+      },
+    );
+}
+
+test.describe("what else to set up, once the first steps are done", () => {
+  test("at 1280px: the phone first, then the status page with what it is missing, then the team; each opens its page", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openReady(page, "scenario=healthy&welcome=more");
+
+    const card: Locator = page.getByTestId("welcome-more");
+
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("More to set up");
+    await expect(card).toContainText(
+      "Your first steps are done. Set up more whenever you like: each one ticks itself off once it works.",
+    );
+    expect(await moreRows(page)).toEqual([
+      "paged_by_phone",
+      "status_page",
+      "team",
+    ]);
+    await expect(
+      page.getByTestId("getting-started-task-paged_by_phone"),
+    ).toContainText("Get paged by SMS or phone call");
+    await expect(
+      page.getByTestId("getting-started-task-status_page-gap"),
+    ).toHaveText("Status page Acme Commerce status shows no monitors yet.");
+    await expect(page.getByTestId("getting-started-task-team-gap")).toHaveText(
+      "An invitation to this project hasn't been accepted yet.",
+    );
+
+    // A card among Home's others, never the whole of Home.
+    await expect(page.getByTestId("home-overview")).toHaveAttribute(
+      "data-home-mode",
+      "overview",
+    );
+    await expect(page.getByTestId("home-command-bar")).toBeVisible();
+    await expect(page.getByTestId("getting-started")).toHaveCount(0);
+
+    // Offers, not a path: nothing marked next, no line between them.
+    await expect(card.getByTestId("getting-started-next")).toHaveCount(0);
+    await expect(
+      card.locator('[data-testid^="getting-started-path-"]'),
+    ).toHaveCount(0);
+    expect(await moreCardShape(page)).toEqual({
+      besideWords: [true, true, true],
+      clipped: false,
+    });
+
+    await card.scrollIntoViewIfNeeded();
+    await screenshot(page, "home-welcome-more-1280", { fullPage: false });
+
+    // The phone opens the on-call guided setup, saying it came from Home.
+    await page.getByTestId("getting-started-task-paged_by_phone").click();
+    await expect(page.getByTestId("stub-page")).toHaveText(
+      `/dashboard/${PROJECT_ID}/on-call-duty/setup`,
+    );
+    expect(new URL(page.url()).searchParams.get("from")).toBe("home");
+
+    // The status page's break opens where a monitor is added: its Monitors.
+    await page.goBack();
+    await page.getByTestId("getting-started-task-status_page").click();
+    await expect(page.getByTestId("stub-page")).toHaveText(
+      `/dashboard/${PROJECT_ID}/status-pages/50000000-0000-4000-8000-000000000001/resources`,
+    );
+  });
+
+  test("at 390px: one column, each chevron beside its words; Hide leaves no line behind", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openReady(page, "scenario=healthy&welcome=more");
+
+    const card: Locator = page.getByTestId("welcome-more");
+    const lefts: Array<number> = await card
+      .locator('[data-testid^="getting-started-task-"][data-done]')
+      .evaluateAll((elements: Array<Element>): Array<number> => {
+        return elements.map((element: Element): number => {
+          return Math.round(element.getBoundingClientRect().left);
+        });
+      });
+
+    expect(new Set(lefts).size).toBe(1);
+    expect(await moreCardShape(page)).toEqual({
+      besideWords: [true, true, true],
+      clipped: false,
+    });
+    await expectNoSidewaysScroll(page);
+
+    await card.scrollIntoViewIfNeeded();
+    await screenshot(page, "home-welcome-more-390", { fullPage: false });
+
+    await page.getByTestId("welcome-more-hide").click();
+
+    await expect(card).toHaveCount(0);
+    await expect(page.getByTestId("welcome-checklist-hidden")).toHaveCount(0);
+    await expect(page.getByTestId("home-explore-products")).toBeVisible();
+  });
+
+  test("dark: the card and its breaks stay readable on a dark surface", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=healthy&welcome=more&theme=dark");
+
+    const colors: { gap: string; title: string; surface: string } = await page
+      .getByTestId("welcome-more")
+      .evaluate(
+        (card: Element): { gap: string; title: string; surface: string } => {
+          return {
+            gap: getComputedStyle(
+              card.querySelector(
+                '[data-testid="getting-started-task-status_page-gap"]',
+              )!,
+            ).color,
+            title: getComputedStyle(card.querySelector("h2")!).color,
+            surface: getComputedStyle(card).backgroundColor,
+          };
+        },
+      );
+
+    expect(colors.surface).not.toBe("rgb(255, 255, 255)");
+    expect(colors.gap).not.toBe(colors.surface);
+    expect(colors.title).not.toBe(colors.surface);
+
+    await page.getByTestId("welcome-more").scrollIntoViewIfNeeded();
+    await screenshot(page, "home-welcome-more-dark", { fullPage: false });
+  });
+
+  for (const { name, code, title, direction } of [
+    {
+      name: "German",
+      code: "de",
+      title: "Was Sie noch einrichten können",
+      direction: "ltr",
+    },
+    {
+      name: "Persian",
+      code: "fa",
+      title: "موارد دیگر برای راه‌اندازی",
+      direction: "rtl",
+    },
+  ]) {
+    test(`in ${name}, on a phone and a laptop: the card in the reader's language, whole`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openReady(page, `scenario=healthy&welcome=more&lang=${code}`);
+
+      const card: Locator = page.getByTestId("welcome-more");
+
+      await expect(card).toContainText(title);
+      await expect(page.locator("html")).toHaveAttribute("dir", direction);
+      await expect(card).not.toContainText("More to set up");
+      await expect(card).not.toContainText("Get paged by SMS or phone call");
+
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({
+          width: width,
+          height: width === 390 ? 844 : 900,
+        });
+
+        expect({ width, shape: await moreCardShape(page) }).toEqual({
+          width,
+          shape: { besideWords: [true, true, true], clipped: false },
+        });
+        await expectNoSidewaysScroll(page);
+
+        await card.scrollIntoViewIfNeeded();
+        await screenshot(page, `home-welcome-more-${code}-${width}`, {
+          fullPage: false,
+        });
+      }
+    });
+  }
+});
+
+test.describe("a step whose record exists but does not work yet", () => {
+  test("on a laptop and a phone: each says what it is missing, the next one's button its fix, and the ticked on-call step keeps the phone", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openQuickstart(page, "scenario=healthy&welcome=gaps");
+
+    await expect(
+      page.getByTestId("getting-started-task-status_page-gap"),
+    ).toHaveText("Status page Acme Commerce status shows no monitors yet.");
+    await expect(page.getByTestId("getting-started-task-team-gap")).toHaveText(
+      "An invitation to this project hasn't been accepted yet.",
+    );
+    // Where the step's time was: what is left is the one fix.
+    await expect(
+      page.getByTestId("getting-started-task-status_page-minutes"),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("getting-started-start")).toHaveText(
+      "Add Monitors",
+    );
+
+    const phone: Locator = page
+      .getByTestId("getting-started-task-on_call-footer")
+      .getByTestId("welcome-paged-by-phone");
+
+    await expect(phone).toHaveText("Get paged by SMS or phone call");
+    await expect(phone).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/on-call-duty/setup?from=home`,
+    );
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({
+        width: width,
+        height: width === 390 ? 844 : 900,
+      });
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-welcome-gaps-${width}`);
+    }
+
+    // The phone, under the ticked step, opens the setup from Home.
+    await phone.click();
+    await expect(page.getByTestId("stub-page")).toHaveText(
+      `/dashboard/${PROJECT_ID}/on-call-duty/setup`,
+    );
+    expect(new URL(page.url()).searchParams.get("from")).toBe("home");
+  });
+
+  test("dark and Persian: the breaks read right to left, on a dark card", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openQuickstart(
+      page,
+      "scenario=healthy&welcome=gaps&theme=dark&lang=fa",
+    );
+
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(page.getByTestId("getting-started-task-team-gap")).toHaveText(
+      "یک دعوت به این پروژه هنوز پذیرفته نشده است.",
+    );
+
+    await screenshot(page, "home-welcome-gaps-fa-dark");
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * An invited member's first steps (#6807)
+ * ---------------------------------------------------------------------------
+ */
+
+test.describe("an invited member's first steps", () => {
+  for (const width of [1280, 390]) {
+    test(`at ${width}px: when they are on call, and that only email reaches them`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await page.setViewportSize({
+        width: width,
+        height: width === 390 ? 844 : 900,
+      });
+      await openReady(page, "scenario=new&role=viewer");
+
+      const card: Locator = page.getByTestId("member-first-steps");
+
+      await expect(card).toBeVisible();
+      await expect(page.getByText("Your first steps here")).toBeVisible();
+      // The reader's clock: en-US writes 12-hour times.
+      await expect(page.getByTestId("member-first-steps-on_call")).toHaveText(
+        /Your next shift: Tomorrow, 9:00\sAM.*Primary on-call, until 5:00\sPM/,
+      );
+      await expect(page.getByTestId("member-first-steps-reach")).toContainText(
+        "Add a faster way to reach you",
+      );
+      await expect(
+        page.getByTestId("member-first-steps-reach"),
+      ).toHaveAttribute("data-next", "true");
+      await expect(card).not.toContainText("Create your first monitor");
+      await expect(page.getByTestId("getting-started")).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-member-first-steps-${width}`);
+
+      await page.getByTestId("member-first-steps-mobile_app").click();
+
+      await expect(
+        page.getByTestId("member-first-steps-mobile-app-panel"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("member-first-steps-server-url"),
+      ).toHaveText(/^http/);
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-member-first-steps-app-${width}`);
+    });
+  }
+
+  test("Hide keeps it hidden for this person, and Show brings it back", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=new&role=viewer");
+
+    await page.getByTestId("member-first-steps-hide").click();
+
+    await expect(page.getByTestId("member-first-steps-hidden")).toContainText(
+      "You hid your first steps.",
+    );
+    await expect(page.getByTestId("member-first-steps")).toHaveCount(0);
+
+    await page.getByTestId("member-first-steps-show").click();
+
+    await expect(page.getByTestId("member-first-steps")).toBeVisible();
+    expect(
+      (await welcomeRequests(page)).map(
+        (request: { method: string; path: string }): string => {
+          return `${request.method} ${request.path}`;
+        },
+      ),
+    ).toEqual([
+      "GET /api/welcome-checklist",
+      "POST /api/welcome-checklist/hide",
+      "POST /api/welcome-checklist/show",
+    ]);
+  });
+
+  for (const [query, name, title] of [
+    ["lang=de&theme=dark", "de-dark", "Ihre ersten Schritte hier"],
+    ["lang=fa", "fa", "نخستین گام‌های شما در اینجا"],
+  ]) {
+    test(`in ${name}: the card in the reader's language`, async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await openReady(page, `scenario=new&role=viewer&${query}`);
+
+      await expect(page.getByTestId("member-first-steps")).toBeVisible();
+      await expect(page.getByText(title as string)).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `home-member-first-steps-${name}`);
+    });
+  }
 });
 
 /*
@@ -984,18 +2190,11 @@ test.describe("screens and themes", () => {
 
     await expectNoSidewaysScroll(page);
 
-    const first: { y: number } = (await stat(
-      page,
-      "active-incidents",
-    ).boundingBox())!;
-    const second: { y: number } = (await stat(
-      page,
-      "active-alerts",
-    ).boundingBox())!;
-    const third: { y: number } = (await stat(
-      page,
-      "not-operational-monitors",
-    ).boundingBox())!;
+    const [first, second, third] = (await boxesInOneFrame([
+      stat(page, "active-incidents"),
+      stat(page, "active-alerts"),
+      stat(page, "not-operational-monitors"),
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(Math.abs(first.y - second.y)).toBeLessThan(2);
     expect(third.y).toBeGreaterThan(first.y + 10);
@@ -1183,6 +2382,27 @@ async function openSettled(page: Page, query: string): Promise<void> {
   );
   // Skeletons: the health card's, the strip's, the list's and the cards'.
   await expect(page.locator('[data-testid$="-loading"]')).toHaveCount(0);
+  /*
+   * One-shot entrance animations (ou-animate-fade-in / ou-animate-panel-in,
+   * #11899) briefly translate newly revealed cards by up to 3px; wait for
+   * finite animations to finish before measuring resting frame geometry.
+   */
+  await page.evaluate(async (): Promise<void> => {
+    const animations: Array<Animation> = document
+      .getAnimations()
+      .filter((animation: Animation): boolean => {
+        const timing: ComputedEffectTiming | undefined =
+          animation.effect?.getComputedTiming();
+
+        return Boolean(timing && Number.isFinite(timing.iterations));
+      });
+
+    await Promise.allSettled(
+      animations.map((animation: Animation): Promise<Animation> => {
+        return animation.finished;
+      }),
+    );
+  });
 }
 
 async function rowBoxes(page: Page): Promise<RowBoxes> {
@@ -1268,8 +2488,8 @@ test.describe("the row under the health card", () => {
       ["home-project-resources"],
     ],
     [
-      "a new project: where problems will show, beside everything to set up",
-      "scenario=new",
+      "a new project whose quickstart is hidden: where problems will show, beside everything to set up",
+      "scenario=new&welcome=hidden",
       ["home-project-resources"],
     ],
     [
@@ -1349,10 +2569,10 @@ test.describe("the row under the health card", () => {
       state.getByTestId("home-attention-empty-state-title"),
     ).toHaveText("Nothing needs your attention");
 
-    const room: { y: number; height: number; x: number; width: number } =
-      (await empty.boundingBox())!;
-    const content: { y: number; height: number; x: number; width: number } =
-      (await state.boundingBox())!;
+    const [room, content] = (await boxesInOneFrame([empty, state])) as [
+      FrameBox,
+      FrameBox,
+    ];
     const boxes: RowBoxes = await rowBoxes(page);
 
     // The room is what the card has under its header, to its bottom edge.
@@ -1375,17 +2595,15 @@ test.describe("the row under the health card", () => {
     page: Page;
   }) => {
     for (const [query, testId] of [
-      ["scenario=new", "home-attention-empty"],
+      ["scenario=new&welcome=hidden", "home-attention-empty"],
       ["fail=overview", "home-attention-unavailable"],
     ]) {
       await openSettled(page, query!);
 
-      const room: { y: number; height: number } = (await page
-        .getByTestId(testId!)
-        .boundingBox())!;
-      const content: { y: number; height: number } = (await page
-        .getByTestId(`${testId}-state`)
-        .boundingBox())!;
+      const [room, content] = (await boxesInOneFrame([
+        page.getByTestId(testId!),
+        page.getByTestId(`${testId}-state`),
+      ])) as [FrameBox, FrameBox];
 
       expect({
         query,
@@ -1405,13 +2623,10 @@ test.describe("the row under the health card", () => {
   }) => {
     await openSettled(page, "scenario=maintenance");
 
-    const groups: { y: number; height: number } = (await page
-      .getByTestId("home-attention-groups")
-      .boundingBox())!;
-    const header: { y: number; height: number } = (await page
-      .getByTestId("home-needs-attention")
-      .getByTestId("card-header")
-      .boundingBox())!;
+    const [groups, header] = (await boxesInOneFrame([
+      page.getByTestId("home-attention-groups"),
+      page.getByTestId("home-needs-attention").getByTestId("card-header"),
+    ])) as [FrameBox, FrameBox];
     const boxes: RowBoxes = await rowBoxes(page);
 
     // Right under the header...
@@ -1440,7 +2655,7 @@ test.describe("the row under the health card", () => {
       for (const query of [
         "scenario=quiet",
         "scenario=busy",
-        "scenario=new",
+        "scenario=new&welcome=hidden",
         "fail=overview",
       ]) {
         await page.setViewportSize({ width, height: 1000 });
@@ -1560,4 +2775,319 @@ test.describe("the row under the health card", () => {
     expect(background).not.toBe("rgb(255, 255, 255)");
     await screenshot(page, "home-quiet-dark");
   });
+});
+
+/*
+ * Setup health (#6812): Needs attention ends with Setup while something in
+ * the project's setup needs a look, and its line opens the page that lists
+ * what is misconfigured, worst first, each finding with its fix.
+ */
+test.describe("setup health", () => {
+  const SETUP_HEALTH: string = `/dashboard/${PROJECT_ID}/home/setup-health`;
+
+  async function openSetupHealth(
+    page: Page,
+    query: string = "setup=busy",
+  ): Promise<void> {
+    await page.clock.setFixedTime(NOW);
+    await page.goto(`${SETUP_HEALTH}?${query}`);
+    await expect(page.getByTestId("synthetic-banner")).toBeVisible({
+      timeout: 60000,
+    });
+    await expect(page.getByTestId("setup-health-recheck")).toBeEnabled({
+      timeout: 30000,
+    });
+  }
+
+  test("Needs attention ends with Setup, and its line opens Setup Health, saying it came from Home", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openReady(page, "scenario=healthy&setup=busy");
+
+    const setup: Locator = page.getByTestId("home-attention-group-setup");
+
+    await expect(setup).toBeVisible();
+    // Nothing is open: the card is the Setup section, never "all clear".
+    await expect(page.getByTestId("home-attention-empty")).toHaveCount(0);
+    await expect(page.getByTestId("home-attention-row-setup")).toHaveText(
+      "9 things in your setup need a look.",
+    );
+    await screenshot(page, "setup-health-home-1280");
+
+    await page.getByTestId("home-attention-row-setup").click();
+
+    await expect(page).toHaveURL(new RegExp(`/home/setup-health\\?from=home$`));
+    await expect(page.getByTestId("setup-health-recheck")).toBeEnabled();
+  });
+
+  test("with nothing to fix, Home says nothing of the setup", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openReady(page, "scenario=healthy");
+
+    await expect(page.getByTestId("home-attention-empty")).toBeVisible();
+    await expect(page.getByTestId("home-attention-group-setup")).toHaveCount(0);
+  });
+
+  test("at 1280px: the findings by level, worst first, each with its fix, and Dismissed folded", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openSetupHealth(page);
+
+    const levels: Array<string> = await page
+      .locator(
+        '[data-testid^="setup-health-level-"]:not([data-testid$="-count"])',
+      )
+      .evaluateAll((elements: Array<Element>): Array<string> => {
+        return elements.map((element: Element): string => {
+          return element.getAttribute("data-testid") || "";
+        });
+      });
+
+    expect(levels).toEqual([
+      "setup-health-level-pages_will_not_arrive",
+      "setup-health-level-worth_fixing",
+      "setup-health-level-suggestion",
+    ]);
+
+    // The page opens with the verdict: the worst level, counted, in its colour.
+    await expect(page.getByTestId("setup-health-summary")).toHaveAttribute(
+      "data-verdict",
+      "pages_will_not_arrive",
+    );
+    await expect(page.getByTestId("setup-health-headline")).toHaveText(
+      "3 problems would stop people from being told",
+    );
+
+    const worst: Locator = page.getByTestId(
+      "setup-health-level-pages_will_not_arrive",
+    );
+
+    await expect(worst).toContainText(
+      "Nobody is paged for the alerts of Payments API: only incidents have on-call rules.",
+    );
+    await expect(worst.getByTestId("setup-health-fix").first()).toHaveText(
+      "Set Up Paging",
+    );
+
+    // The policy that reaches nobody: its name in bold, and the monitors it runs for.
+    const policy: Locator = worst
+      .getByTestId("setup-health-finding")
+      .filter({ hasText: "Weekend escalation" });
+
+    await expect(policy.getByTestId("setup-health-name")).toHaveText(
+      "Weekend escalation",
+    );
+    await expect(policy.getByTestId("setup-health-related-record")).toHaveText([
+      "Payments API",
+      "Checkout API",
+      "Search API",
+    ]);
+    await expect(policy.getByTestId("setup-health-related-more")).toHaveText(
+      "+1 more",
+    );
+
+    // Five monitors page nobody: three show, two fold.
+    const toggle: Locator = page.getByTestId("setup-health-group-toggle");
+
+    await expect(toggle).toHaveText("Show 2 more");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await expect(page.getByTestId("setup-health-dismissed-toggle")).toHaveText(
+      "Show 1",
+    );
+    await screenshot(page, "setup-health-1280");
+
+    await toggle.click();
+    await page.getByTestId("setup-health-dismissed-toggle").click();
+
+    await expect(page.getByTestId("setup-health-dismissed-by")).toHaveText(
+      "Dismissed by Maya Chen: Staging never pages anybody.",
+    );
+    await screenshot(page, "setup-health-1280-open");
+  });
+
+  /*
+   * On a wide screen each fix was a link at the far end of its row, 800px
+   * from the sentence it fixes (#8135): it sits right under its words now.
+   */
+  test("at 1600px: each fix sits right under its sentence, never at the far end of the row", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await openSetupHealth(page);
+
+    const rows: Locator = page.getByTestId("setup-health-finding");
+    const count: number = await rows.count();
+
+    expect(count).toBeGreaterThan(0);
+
+    for (let index: number = 0; index < count; index++) {
+      const row: Locator = rows.nth(index);
+      /*
+       * A finding fixed in one click (#7299) leads with that button, and
+       * its fix's link follows it on the same line; any other leads with
+       * the link.
+       */
+      const hasQuickFix: boolean =
+        (await row.getByTestId("setup-health-quick-fix").count()) > 0;
+      // The boxes from one moment: a gap read across two would be off (Frames).
+      const [sentence, first, fix] = await boxesInOneFrame([
+        row.getByTestId("setup-health-sentence"),
+        row.getByTestId(
+          hasQuickFix ? "setup-health-quick-fix" : "setup-health-fix",
+        ),
+        row.getByTestId("setup-health-fix"),
+      ]);
+
+      expect(sentence).not.toBeNull();
+      expect(first).not.toBeNull();
+      expect(fix).not.toBeNull();
+      expect(Math.abs(first!.x - sentence!.x)).toBeLessThan(2);
+      expect(first!.y).toBeGreaterThanOrEqual(sentence!.y + sentence!.height);
+
+      if (hasQuickFix) {
+        expect(fix!.x).toBeGreaterThan(first!.x + first!.width);
+        expect(
+          Math.abs(fix!.y + fix!.height / 2 - (first!.y + first!.height / 2)),
+        ).toBeLessThan(2);
+      }
+    }
+
+    await screenshot(page, "setup-health-1600");
+  });
+
+  /*
+   * #7299: SMS left off is fixed from its row, once a dialog has said
+   * exactly what will change - and Cancel changes nothing.
+   */
+  test("a one-click fix opens a dialog that says exactly what will change, and Cancel changes nothing", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openSetupHealth(page);
+
+    const sms: Locator = page
+      .getByTestId("setup-health-finding")
+      .filter({ hasText: "SMS is off in this project" });
+    const button: Locator = sms.getByTestId("setup-health-quick-fix");
+
+    await expect(button).toHaveText("Turn On SMS");
+    // The link to the page that fixes it stays beside it.
+    await expect(sms.getByTestId("setup-health-fix")).toHaveText(
+      "Open Notification Channels",
+    );
+
+    await button.click();
+
+    await expect(page.getByTestId("setup-health-quick-fix-change")).toHaveText(
+      "SMS will be on for everyone in this project, so pages that use it are sent.",
+    );
+    await expect(page.getByTestId("setup-health-quick-fix-undo")).toHaveText(
+      "The switch is in Project Settings → Notifications → Notification Channels, where it can be turned off again.",
+    );
+    await screenshot(page, "setup-health-quick-fix-1280");
+
+    await page.getByTestId("modal-footer-close-button").click();
+
+    await expect(page.getByTestId("setup-health-quick-fix-dialog")).toHaveCount(
+      0,
+    );
+    await expect(sms).toBeVisible();
+  });
+
+  test("at 390px: one column, nothing wider than the screen", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSetupHealth(page);
+
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "setup-health-390");
+  });
+
+  test("dark: every card on a dark surface", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openSetupHealth(page, "setup=busy&theme=dark");
+
+    const background: string = await page
+      .getByTestId("setup-health-level-pages_will_not_arrive")
+      .getByTestId("card")
+      .locator(":scope > div")
+      .evaluate((frame: Element): string => {
+        return getComputedStyle(frame).backgroundColor;
+      });
+
+    expect(background).not.toBe("rgb(255, 255, 255)");
+    await screenshot(page, "setup-health-dark");
+  });
+
+  test("German, and Persian read right to left", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openSetupHealth(page, "setup=busy&lang=de");
+
+    await expect(page.locator("body")).not.toContainText(
+      "Pages Will Not Arrive",
+    );
+    await expect(page.getByTestId("setup-health-headline")).toHaveText(
+      "3 Probleme würden verhindern, dass Menschen benachrichtigt werden",
+    );
+    await expect(page.locator("body")).toContainText("Payments API");
+    await screenshot(page, "setup-health-de");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSetupHealth(page, "setup=busy&lang=fa");
+
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "setup-health-fa-390");
+  });
+
+  test("nothing to fix, said plainly", async ({ page }: { page: Page }) => {
+    await openSetupHealth(page, "scenario=healthy");
+
+    await expect(page.getByTestId("setup-health-summary")).toHaveAttribute(
+      "data-verdict",
+      "nothing_to_fix",
+    );
+    await expect(page.getByTestId("setup-health-headline")).toHaveText(
+      "Nothing to fix",
+    );
+    await expect(page.getByTestId("setup-health-finding")).toHaveCount(0);
+    await screenshot(page, "setup-health-nothing");
+  });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? HOME : `${HOME}?lang=${language}`;
+  },
 });

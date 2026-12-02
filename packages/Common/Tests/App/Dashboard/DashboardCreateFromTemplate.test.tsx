@@ -94,6 +94,8 @@ jest.mock("../../../UI/Utils/Translation", () => {
 const getListMock: jest.Mock<any> = jest.fn() as jest.Mock<any>;
 const createMock: jest.Mock<any> = jest.fn() as jest.Mock<any>;
 const createOrUpdateMock: jest.Mock<any> = jest.fn() as jest.Mock<any>;
+// How many dashboards the project has: none, a new project's, unless a test says.
+const countMock: jest.Mock<any> = jest.fn() as jest.Mock<any>;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -105,8 +107,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getItem: async (): Promise<null> => {
         return null;
       },
-      count: async (): Promise<number> => {
-        return 0;
+      count: (...args: Array<unknown>): unknown => {
+        return countMock(...args);
       },
       deleteItem: async (): Promise<void> => {
         return undefined;
@@ -150,6 +152,7 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import { dashboardTemplateOptionDomId } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/DashboardTemplatePicker";
+import { openDropdown } from "../../DropdownPicks";
 import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import Route from "../../../Types/API/Route";
 import {
@@ -284,10 +287,15 @@ async function openDialog(user: UserEvent): Promise<void> {
 
 async function useTemplate(user: UserEvent, type: string): Promise<void> {
   if (!within(dialog()).queryByTestId(dashboardTemplateOptionDomId(type))) {
-    fireEvent.change(
+    // All templates, the category picker's last choice (the shared Dropdown).
+    const categories: HTMLElement = within(
       within(dialog()).getByTestId("dashboard-template-view-select"),
-      { target: { value: "all" } },
-    );
+    ).getByRole("combobox");
+    openDropdown(categories);
+    const menuOptions: Array<HTMLElement> = within(
+      document.querySelector(".ou-select__menu") as HTMLElement,
+    ).getAllByRole("option");
+    fireEvent.click(menuOptions[menuOptions.length - 1]!);
   }
 
   await user.click(row(type));
@@ -327,6 +335,9 @@ beforeEach(() => {
 
     return Promise.resolve(listOf([]));
   });
+
+  countMock.mockReset();
+  countMock.mockResolvedValue(0);
 
   createMock.mockReset();
   createMock.mockImplementation((request: unknown): unknown => {
@@ -392,10 +403,21 @@ describe("Create Dashboard", () => {
     expect(screen.queryAllByTestId("dashboard-template-card")).toEqual([]);
   });
 
-  test("the empty list's own Create Dashboard opens it too", async () => {
+  test("a new project's Create Dashboard, under the empty list where Dashboards explains itself, opens it too", async () => {
     const user: UserEvent = await renderPage();
 
-    await user.click(screen.getByTestId("empty-table-create-button"));
+    // The explanation's button, not a second one in the empty table.
+    const showcase: HTMLElement = await screen.findByTestId(
+      "product-showcase",
+      {},
+      SLOW_CI,
+    );
+    expect(showcase).toHaveAttribute("data-product", "dashboards");
+    expect(screen.queryByTestId("empty-table-create-button")).toBeNull();
+
+    await user.click(
+      within(showcase).getByTestId("resource-showcase-add-button"),
+    );
 
     expect(
       await screen.findByRole(
@@ -408,6 +430,25 @@ describe("Create Dashboard", () => {
     expect(
       within(dialog()).getByTestId("dashboard-start-from-scratch"),
     ).toHaveFocus();
+  });
+
+  test("a project with dashboards: the empty list's own Create Dashboard opens it", async () => {
+    // Dashboards the list does not show, archived ones say.
+    countMock.mockResolvedValue(2);
+    const user: UserEvent = await renderPage();
+
+    await user.click(
+      await screen.findByTestId("empty-table-create-button", {}, SLOW_CI),
+    );
+
+    expect(
+      await screen.findByRole(
+        "dialog",
+        { name: "Create a dashboard" },
+        SLOW_CI,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByTestId("product-showcase")).toBeNull();
   });
 
   test("a template's row is named by its title and described by its description", async () => {

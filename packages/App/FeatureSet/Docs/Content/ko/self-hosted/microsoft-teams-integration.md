@@ -1,6 +1,6 @@
 # Microsoft Teams 통합
 
-자체 호스팅 OneUptime을 Microsoft Teams에 연결합니다. Microsoft Entra ID에 앱을 등록하고, 그 앱용 Azure Bot을 만들고, 앱의 자격 증명을 OneUptime에 넣은 다음, 서버가 생성하는 Teams 앱 패키지를 설치합니다. 그러면 OneUptime이 알림과 인시던트를 채널과 채팅에 게시하고, 팀은 Teams에서 바로 대응할 수 있습니다.
+자체 호스팅 OneUptime을 Microsoft Teams에 연결합니다. Microsoft Entra ID에 앱을 등록하고, 그 앱용 Azure Bot을 만들고, 앱의 자격 증명을 OneUptime에 넣은 다음, 서버가 생성하는 Teams 앱 패키지를 설치합니다. 그러면 OneUptime이 경고와 인시던트를 채널과 채팅에 게시하고, 팀은 Teams에서 바로 대응할 수 있습니다.
 
 이 페이지는 OneUptime 서버를 운영하는 사람을 위한 것입니다. Teams를 연결한 뒤 알림 규칙은 프로젝트별로 설정합니다. [Microsoft Teams](/docs/workspace-connections/microsoft-teams)를 참고하세요.
 
@@ -28,7 +28,7 @@ sequenceDiagram
     B->>O: 콜백
     O->>E: Microsoft<br/>Graph 토큰 받기
     Note over O,AB: 연결된 후
-    O->>AB: 알림 카드 게시,<br/>아웃바운드 HTTPS
+    O->>AB: 경고 카드 게시,<br/>아웃바운드 HTTPS
     AB->>O: POST /api/microsoft-bot/messages
 ```
 
@@ -229,7 +229,7 @@ Microsoft는 [자체 호스팅 봇에 공개적으로 접근 가능한 HTTPS 엔
 | Microsoft에서 OneUptime으로 | `POST /api/microsoft-bot/messages` | 봇 메시지, 대화 설치 이벤트, 카드 작업 |
 | 사용자 브라우저에서 OneUptime으로 | `/api/microsoft-teams/auth` 및 `/api/microsoft-teams/admin-consent/callback` | 로그인 및 관리자 동의 리디렉션 |
 
-앱 등록이 `/api/microsoft-teams/auth`와 `/api/microsoft-teams/admin-consent/callback`으로 보내는 리디렉션은 사용자의 브라우저를 거쳐 돌아옵니다. 그 브라우저는 예를 들어 회사 네트워크나 VPN을 통해 OneUptime에 도달할 수 있어야 합니다. 봇 메시지와 카드 작업은 Microsoft 서버에서 오므로 별도로 도달 가능한 ingress가 필요합니다. 아웃바운드 알림 전달만으로는 인바운드 연결이 확인되지 않습니다.
+앱 등록이 `/api/microsoft-teams/auth`와 `/api/microsoft-teams/admin-consent/callback`으로 보내는 리디렉션은 사용자의 브라우저를 거쳐 돌아옵니다. 그 브라우저는 예를 들어 회사 네트워크나 VPN을 통해 OneUptime에 도달할 수 있어야 합니다. 봇 메시지와 카드 작업은 Microsoft 서버에서 오므로 별도로 도달 가능한 ingress가 필요합니다. 아웃바운드 경고 전달만으로는 인바운드 연결이 확인되지 않습니다.
 
 ### 비공개 배포에서 봇 엔드포인트 게시하기
 
@@ -253,7 +253,7 @@ OneUptime의 [사설 네트워크 액세스 설정](/docs/self-hosted/private-ne
 
 ### 아웃바운드 액세스와 IP 제한
 
-OneUptime 앱에서 DNS 확인과 아웃바운드 HTTPS를 허용합니다. `graph.microsoft.com`, `login.microsoftonline.com`, Bot Framework의 인증 및 채널 엔드포인트, 그리고 대화마다 제공되는 커넥터 서비스 URL을 사용합니다. 상용 클라우드의 대체 커넥터는 `https://smba.trafficmanager.net/teams/`이며, 대화의 서비스 URL은 이와 다를 수 있습니다. [Microsoft의 방화벽 지침](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0)을 적용하고 테스트 중에 차단된 트래픽을 살펴보세요. 이것은 호스트 이름의 전체 목록이 아닙니다. [미국 정부 클라우드](#미국-정부-클라우드)에서는 이들이 그 클라우드 자체의 호스트입니다.
+OneUptime 앱에서 DNS 확인과 아웃바운드 HTTPS를 허용합니다. `graph.microsoft.com`, `login.microsoftonline.com`, Bot Framework의 인증 및 채널 엔드포인트, 그리고 대화마다 제공되는 커넥터 서비스 URL을 사용합니다. 상용 클라우드의 대체 커넥터는 `https://smba.trafficmanager.net/teams/`이며, 대화의 서비스 URL은 이와 다를 수 있습니다. [Microsoft의 방화벽 지침](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0)을 적용하고 테스트 중에 차단된 트래픽을 살펴보세요. 이것은 호스트 이름의 전체 목록이 아닙니다. [미국 정부 클라우드](#미국-정부-클라우드)에서는 이들이 그 클라우드 자체의 호스트입니다. 아웃바운드 프록시 뒤에서는 봇도 서버의 나머지와 마찬가지로 `NO_PROXY`에 있는 호스트를 빼고 이 모두에 프록시를 거쳐 연결합니다. 자세한 내용은 [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참고하세요.
 
 Microsoft는 Bot Framework 인바운드 트래픽에 대한 고정 IP 허용 목록을 지원하지 않습니다. 원본 주소가 바뀌기 때문입니다. Teams 클라이언트의 미디어 IP 범위는 봇 웹후크의 원본을 나타내지 않습니다. 원본 IP를 신원의 증거로 취급하지 말고 Bot Framework 인증을 켜 두세요.
 
@@ -280,16 +280,16 @@ Microsoft는 Bot Framework 인바운드 트래픽에 대한 고정 IP 허용 목
 
 이런 증상은 대개 **Azure Bot Service가 인증된 활동을 메시징 엔드포인트로 전달하지 못한다**는 뜻입니다. 라우팅, 봇 인증, 프로젝트 구성을 확인하세요.
 
-헷갈리는 점은 알림 카드는 여전히 Teams에 도착하기 때문에 통합이 거의 정상처럼 보인다는 것입니다. 실제로는 그렇지 않습니다. 두 방향은 독립적이며 그중 하나만 동작하고 있습니다.
+헷갈리는 점은 경고 카드는 여전히 Teams에 도착하기 때문에 통합이 거의 정상처럼 보인다는 것입니다. 실제로는 그렇지 않습니다. 두 방향은 독립적이며 그중 하나만 동작하고 있습니다.
 
 | 방향 | 이동 방식 | Azure가 여러분에게 도달해야 하나요? |
 | --- | --- | --- |
-| OneUptime이 채널에 알림 카드를 게시 | OneUptime이 클라이언트 비밀로 인증해 Microsoft를 호출 | **아니요** |
+| OneUptime이 채널에 경고 카드를 게시 | OneUptime이 클라이언트 비밀로 인증해 Microsoft를 호출 | **아니요** |
 | 그 카드의 버튼을 누름 | Azure Bot Service가 `/api/microsoft-bot/messages`로 POST | **예** |
 | 봇에 `help`를 보냄 | Azure Bot Service가 `/api/microsoft-bot/messages`로 POST | **예** |
 | 채팅이 **Microsoft Teams Chats**에 등록됨 | Azure Bot Service가 봇 활동을 `/api/microsoft-bot/messages`로 POST | **예** |
 
-따라서 알림이 도착한다는 사실은 그 아웃바운드 전송만 확인해 줄 뿐, 모든 Graph 권한이나 인바운드 봇 엔드포인트를 확인해 주지는 않습니다. 대화형 기능은 인바운드 봇 활동이 성공적으로 처리되어야 동작합니다.
+따라서 경고가 도착한다는 사실은 그 아웃바운드 전송만 확인해 줄 뿐, 모든 Graph 권한이나 인바운드 봇 엔드포인트를 확인해 주지는 않습니다. 대화형 기능은 인바운드 봇 활동이 성공적으로 처리되어야 동작합니다.
 
 OneUptime은 앱 설치, 대화에 봇 추가, 그 채팅에서 봇에 보낸 메시지 같은 봇 활동으로 채팅을 등록합니다. 이 활동은 모두 같은 인바운드 엔드포인트로 들어옵니다. 앱을 추가하고 메시지를 보낸 뒤에도 **Microsoft Teams Chats** 목록이 비어 있다면 그 프로젝트에 등록된 채팅이 없다는 뜻입니다. 인바운드 요청, 인증 오류, 테넌트와 프로젝트의 매핑을 확인하세요. **Refresh Chats**를 클릭하면 OneUptime이 저장한 채팅을 다시 읽고, 저장된 각 그룹 채팅의 이름을 Microsoft에서 다시 읽습니다.
 
@@ -361,7 +361,7 @@ Microsoft가 게시를 거부했고(Microsoft의 표현으로는 `BotNotInConver
 
 설치는 팀 단위입니다. 한 팀에 OneUptime을 추가해도 다른 팀에는 아무 영향이 없고, 통합을 연결하는 것도 마찬가지입니다. 연결은 테넌트 전체에 대한 Graph *읽기* 액세스를 부여하므로, 채널 선택기에는 봇이 게시할 수 없는 팀의 채널도 나타날 수 있습니다. 알림을 받으려는 모든 팀에서 **9단계**를 완료하세요.
 
-### "테스트 규칙"은 성공하지만 실제 알림이 도착하지 않음
+### "규칙 테스트"는 성공하지만 실제 알림이 도착하지 않음
 
 규칙에서 실제로 켜져 있는 대상을 확인하세요. 규칙은 설정된 것만 시험합니다. **인시던트마다 채널 만들기**가 켜져 있으면 테스트가 채널을 만들어 거기에 게시하는데, 이것으로 증명되는 것은 봇이 *그 채널이 만들어진 팀*에 게시할 수 있다는 사실뿐이고 다른 팀에 대해서는 아무것도 알 수 없습니다. **프로젝트 설정 > 알림 > 알림 로그**에는 모든 테스트 전송이 기록되며, 실패하면 Microsoft의 오류가 그대로 남습니다.
 

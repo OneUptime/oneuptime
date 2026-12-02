@@ -70,21 +70,23 @@ Jedes Meeting wird als das Konto angelegt, mit dem Sie sich anmelden, und dieses
 
 Eine per Anmeldung hergestellte Verbindung hat weiterhin die Einstellungen, die entscheiden, wer wartet: **Who can join** für Google Meet und **Who skips the lobby** für Microsoft Teams. Ändern Sie sie mit **Bearbeiten** in der Zeile der Verbindung.
 
-Eine Zoom-Verbindung, die angemeldet wurde, bevor OneUptime Anruf-Transkripte las, startet Anrufe wie bisher, kann deren Transkripte aber erst lesen, wenn sie neu angemeldet wird: **Reconnect** in ihrer Zeile fragt Zoom nach den Berechtigungen für Transkripte.
+Eine Zoom-Verbindung, die angemeldet wurde, bevor OneUptime Anruf-Transkripte las, kann sie nicht lesen. Sobald die Zoom-App von OneUptime aktualisiert ist, um sie zu lesen, akzeptiert Zoom die Anmeldung einer solchen Verbindung 90 Tage später nicht mehr, und sie startet keine Anrufe mehr. Ab dann bittet OneUptime Sie, sie neu anzumelden: **Neu verbinden** in ihrer Zeile fragt Zoom nach den Berechtigungen für Transkripte.
 
-Eine Microsoft-Teams-Verbindung, die angemeldet wurde, während **Anrufe zu Vorfällen aufzeichnen und transkribieren** ausgeschaltet war, startet Anrufe wie bisher, ohne Aufzeichnung. Sobald die Einstellung eingeschaltet ist, fragt **Reconnect** in ihrer Zeile Microsoft auch nach den Berechtigungen für Kalender und Transkripte.
+Eine Microsoft-Teams-Verbindung, die angemeldet wurde, während **Anrufe zu Vorfällen aufzeichnen und transkribieren** ausgeschaltet war, startet Anrufe wie bisher, ohne Aufzeichnung. Sobald die Einstellung eingeschaltet ist, fragt **Neu verbinden** in ihrer Zeile Microsoft auch nach den Berechtigungen für Kalender und Transkripte.
 
 ### Angemeldet bleiben
 
-OneUptime bewahrt das Refresh-Token der Anmeldung verschlüsselt auf und erneuert es mindestens einmal pro Woche, sodass es nie durch Nichtbenutzung abläuft, wie lange das Projekt auch ohne Vorfall bleibt. Funktioniert die Anmeldung nicht mehr (das Konto hat OneUptime entfernt, wurde gelöscht oder gesperrt, oder die Richtlinie Ihrer Organisation verlangt eine neue Anmeldung), zeigt die Zeile der Verbindung **Funktioniert nicht** mit dem Grund, und zwar an dem Tag, an dem OneUptime es bemerkt, nicht erst beim nächsten Vorfall. **Reconnect** in der Zeile meldet sie erneut an.
+OneUptime bewahrt das Refresh-Token der Anmeldung verschlüsselt auf und erneuert es mindestens einmal pro Woche, sodass es nie durch Nichtbenutzung abläuft, wie lange das Projekt auch ohne Vorfall bleibt. Funktioniert die Anmeldung nicht mehr (das Konto hat OneUptime entfernt, wurde gelöscht oder gesperrt, oder die Richtlinie Ihrer Organisation verlangt eine neue Anmeldung), zeigt die Zeile der Verbindung **Funktioniert nicht** mit dem Grund, und zwar an dem Tag, an dem OneUptime es bemerkt, nicht erst beim nächsten Vorfall. **Neu verbinden** in der Zeile meldet sie erneut an.
 
 Verbindungen, die mit demselben Konto angemeldet sind, teilen sich eine Anmeldung, in jedem Projekt: Zoom behält nur eine Anmeldung pro Konto, daher ersetzt ein erneutes Verbinden desselben Zoom-Benutzers sie für alle.
 
 ### Neu verbinden und entfernen
 
-**Reconnect** in der Zeile einer Verbindung meldet sie erneut an, mit demselben oder einem anderen Konto. Nutzen Sie es, nachdem das Konto OneUptime entfernt hat, oder um Vorfall-Meetings auf ein anderes Konto zu verlegen.
+**Neu verbinden** in der Zeile einer Verbindung meldet sie erneut an, mit demselben oder einem anderen Konto. Nutzen Sie es, nachdem das Konto OneUptime entfernt hat, oder um Vorfall-Meetings auf ein anderes Konto zu verlegen.
 
 Das Löschen einer Verbindung entzieht OneUptime den Zugriff bei Zoom und Google, sobald keine andere Verbindung die Anmeldung nutzt. Bei Microsoft entfernen Sie OneUptime unter **My Apps** (myapps.microsoft.com) des Kontos. Das Entfernen von OneUptime aus Ihrem Zoom-Konto im Zoom App Marketplace löscht seine Anmeldung aus jeder Verbindung, die mit diesem Konto angemeldet ist, und sie zeigen **Funktioniert nicht**, bis sie neu verbunden werden.
+
+Das Entfernen von OneUptime aus Ihrem Zoom-Konto löscht außerdem innerhalb von Minuten die Anruf-Transkripte, die OneUptime über seine Anmeldung gelesen hat, und was OneUptime AI darin gelesen hat: aus ihren Anrufen, aus den Feeds der Vorfälle und aus den Nachrichten, die OneUptime in den Slack-, Microsoft Teams- und Mattermost-Kanälen der Vorfälle gepostet hat. Der Feed jedes Vorfalls sagt das, und ein Transkript, das jemand hinzugefügt hat, bleibt. Das Löschen einer Verbindung behält die Anrufe, die sie gestartet hat, mit ihren Transkripten, und ebenso das Entfernen von OneUptime aus einem Google- oder Microsoft-Konto. **Transkript entfernen** bei einem Anruf löscht sein Transkript und was OneUptime AI darin gelesen hat an denselben Stellen. Kann OneUptime eine Nachricht dort nicht mehr löschen, weil ihr Workspace getrennt oder die App aus dem Kanal entfernt wurde, sagt es, wo die Nachricht bleibt. Eine Grundursache oder ein Postmortem, das jemand aus dem Anruf geschrieben hat, bleibt. Das Löschen eines Vorfalls löscht seine Anrufe und ihre Transkripte.
 
 ### Wenn Microsoft nach einem Administrator fragt
 
@@ -98,7 +100,7 @@ Um mit einer Dienstidentität statt der Anmeldung einer Person zu verbinden — 
 
 Die Karte **Videoanruf** auf der Seite eines Vorfalls oder einer Warnung hat **Anruf starten** (oder **Weiteren starten**, sobald es einen gibt). Wählen Sie eine der Verbindungen des Projekts, den Huddle des Slack-Kanals des Vorfalls, oder fügen Sie einen eigenen Meeting-Link ein. Der Anruf wird in die Kanäle und den Feed des Vorfalls gepostet wie einer, den eine Regel startet.
 
-**Entfernen** auf der Karte nimmt einen Anruf von der Seite des Vorfalls. Das Meeting selbst wird nicht gelöscht, und alle mit dem Link können ihm weiterhin beitreten.
+**Entfernen** auf der Karte nimmt einen Anruf von der Seite des Vorfalls, mit seinem Transkript und dem, was OneUptime AI darin gelesen hat. Das Meeting selbst wird nicht gelöscht, und alle mit dem Link können ihm weiterhin beitreten.
 
 Anrufe zu starten und zu entfernen braucht die Berechtigung, an Vorfällen (oder Warnungen) zu arbeiten: **Projektinhaber**, **Projektadministrator**, **Projektmitglied**, **Vorfall-Administrator** oder **Vorfall-Mitglied**, oder **Create Incident Video Call** und **Delete Incident Video Call** in einer benutzerdefinierten Rolle. Alle, die den Vorfall lesen können, sehen seine Anrufe.
 
@@ -133,13 +135,13 @@ Damit niemand daran denken muss, einen Anruf aufzuzeichnen oder sein Transkript 
 
 Die Einstellung ist standardmäßig ausgeschaltet, weil sie Menschen aufzeichnet: Alle Teilnehmenden sehen, dass diese Anrufe aufgezeichnet oder transkribiert werden, prüfen Sie also, ob Ihre Organisation das erlaubt. Zoom behält ein Transkript nur, wenn das Konto in der Cloud mit eingeschaltetem Audio-Transkript aufzeichnet, und Google Meet nur in einer Google Workspace-Edition, die Transkripte bietet. Slack-Huddles und Meeting-Links werden nicht aufgezeichnet, Anrufe zu Warnungen ebenso wenig: Fügen Sie deren Transkripte von Hand hinzu.
 
-Microsoft lässt Apps nur die Transkripte von Teams-Meetings lesen, die in einem Kalender stehen, deshalb trägt OneUptime jedes Vorfall-Meeting in den Kalender seines Organisators ein und schaltet in den Optionen des Meetings die automatische Aufzeichnung und Transkription ein. Dafür braucht die Verbindung zwei weitere Microsoft-Graph-Berechtigungen, `Calendars.ReadWrite` und `OnlineMeetingTranscript.Read.All`: Fügen Sie sie Ihrer App-Registrierung hinzu (siehe [Microsoft Teams](#microsoft-teams)), oder klicken Sie bei einer per Anmeldung hergestellten Verbindung auf **Reconnect**. Die Teams-Meeting-Richtlinie des Organisators muss Cloud-Aufzeichnung, Transkription und automatische Aufzeichnung erlauben, und Ihre Organisation darf den Zugriff von Apps auf Transkripte nicht abgeschaltet haben. Ein Anruf, den OneUptime nicht in den Kalender eintragen kann, startet trotzdem, ohne Aufzeichnung, und seine Karte **Videoanruf** sagt, warum.
+Microsoft lässt Apps nur die Transkripte von Teams-Meetings lesen, die in einem Kalender stehen, deshalb trägt OneUptime jedes Vorfall-Meeting in den Kalender seines Organisators ein und schaltet in den Optionen des Meetings die automatische Aufzeichnung und Transkription ein. Dafür braucht die Verbindung zwei weitere Microsoft-Graph-Berechtigungen, `Calendars.ReadWrite` und `OnlineMeetingTranscript.Read.All`: Fügen Sie sie Ihrer App-Registrierung hinzu (siehe [Microsoft Teams](#microsoft-teams)), oder klicken Sie bei einer per Anmeldung hergestellten Verbindung auf **Neu verbinden**. Die Teams-Meeting-Richtlinie des Organisators muss Cloud-Aufzeichnung, Transkription und automatische Aufzeichnung erlauben, und Ihre Organisation darf den Zugriff von Apps auf Transkripte nicht abgeschaltet haben. Ein Anruf, den OneUptime nicht in den Kalender eintragen kann, startet trotzdem, ohne Aufzeichnung, und seine Karte **Videoanruf** sagt, warum.
 
 ### Was jeder Anbieter aufbewahrt
 
 | Anruf | Wie er sein Transkript bekommt | Was er braucht |
 | --- | --- | --- |
-| Zoom | **Von Zoom abrufen** | Ein in der Cloud aufgezeichnetes Meeting mit eingeschaltetem Audio-Transkript oder mit eingeschalteter Meeting-Zusammenfassung von AI Companion. Die Verbindung braucht die Scopes für Transkripte (siehe [Zoom](#zoom)), und eine, die vorher angemeldet wurde, braucht **Reconnect**. Zoom bereitet ein Transkript nach dem Meeting vor, meist innerhalb der doppelten Meeting-Dauer. |
+| Zoom | **Von Zoom abrufen** | Ein in der Cloud aufgezeichnetes Meeting mit eingeschaltetem Audio-Transkript oder mit eingeschalteter Meeting-Zusammenfassung von AI Companion. Die Verbindung braucht die Scopes für Transkripte (siehe [Zoom](#zoom)), und eine, die vorher angemeldet wurde, braucht **Neu verbinden**. Zoom bereitet ein Transkript nach dem Meeting vor, meist innerhalb der doppelten Meeting-Dauer. |
 | Google Meet | **Von Google Meet abrufen** | Im Anruf eingeschaltete Transkripte, in einer Google Workspace-Edition, die sie bietet. Sonst ist nichts einzurichten: OneUptime liest die Transkripte der Meetings, die es angelegt hat. Google hält ein Transkript 30 Tage lang für Apps lesbar. |
 | Microsoft Teams | **Von Microsoft Teams abrufen** | Ein Meeting, das OneUptime gestartet hat, während [jeder Anruf aufgezeichnet und transkribiert wird](#jeden-anruf-aufzeichnen-und-transkribieren): Microsoft lässt Apps nur die Transkripte von Meetings lesen, die in einem Kalender stehen, und bewahrt ein Meeting 60 Tage lang auf. Für jedes andere Teams-Meeting **Transkript hinzufügen**: Öffnen Sie in Teams die Zusammenfassung des Meetings, dann sein Transkript, und laden Sie es als `.vtt`-Datei herunter. |
 | Meeting-Link oder Slack-Huddle | **Transkript hinzufügen** | Das Transkript, das das Meeting-Tool oder die Notizen des Huddles aufbewahren. |
@@ -150,7 +152,7 @@ Ein Transkript holen, hinzufügen, ersetzen und entfernen, es erneut lesen lasse
 
 ### Was OneUptime AI liest
 
-Ein Transkript zu lesen ist KI-Arbeit wie eine Untersuchung: Sie läuft nur, solange KI für das Projekt eingeschaltet ist, und zählt zur KI-Nutzung und zu den Tageslimits des Projekts (siehe [Kostenkontrolle](/docs/ai/ai-sre#kostenkontrollen)). Ein langes Transkript wird in Teilen gelesen. Ist KI ausgeschaltet, bleibt das Transkript erhalten, und die Karte sagt, dass es nicht gelesen wurde. Ein Transkript zu entfernen entfernt, was OneUptime AI darin gelesen hat, und behält die Grundursache des Vorfalls. Auch ein KI-Entwurf des Postmortems liest, was in den Anrufen des Vorfalls gesagt wurde (siehe [Postmortems](/docs/incidents/postmortems)).
+Ein Transkript zu lesen ist KI-Arbeit wie eine Untersuchung: Sie läuft nur, solange KI für das Projekt eingeschaltet ist, und zählt zur KI-Nutzung und zu den Tageslimits des Projekts (siehe [Kostenkontrolle](/docs/ai/ai-sre#kostenkontrollen)). Ein langes Transkript wird in Teilen gelesen. Ist KI ausgeschaltet, bleibt das Transkript erhalten, und die Karte sagt, dass es nicht gelesen wurde. Ein Transkript zu entfernen entfernt, was OneUptime AI darin gelesen hat, aus dem Anruf, dem Feed des Vorfalls und seinen Kanälen, und behält die Grundursache des Vorfalls. Auch ein KI-Entwurf des Postmortems liest, was in den Anrufen des Vorfalls gesagt wurde (siehe [Postmortems](/docs/incidents/postmortems)).
 
 ## Anbieter
 
@@ -289,7 +291,7 @@ Der Anbieter hat abgelehnt, und der Feed nennt seinen Grund. Starten Sie in der 
 :::
 
 :::details Eine Verbindung zeigt Funktioniert nicht
-Ihre Anmeldung funktioniert nicht mehr: Das Konto hat OneUptime entfernt, wurde gelöscht oder gesperrt, oder muss sich neu anmelden. Klicken Sie in ihrer Zeile auf **Reconnect**. Bis dahin können die Anrufe, die sie starten soll, nicht starten.
+Ihre Anmeldung funktioniert nicht mehr: Das Konto hat OneUptime entfernt, wurde gelöscht oder gesperrt, oder muss sich neu anmelden. Klicken Sie in ihrer Zeile auf **Neu verbinden**. Bis dahin können die Anrufe, die sie starten soll, nicht starten.
 :::
 
 :::details Leute warten in einer Lobby oder einem Warteraum
@@ -305,11 +307,11 @@ Sobald der Anruf vorbei ist, fragt OneUptime Zoom, Google Meet oder Microsoft Te
 :::
 
 :::details Ein Microsoft-Teams-Anruf wurde nicht aufgezeichnet
-OneUptime konnte das Meeting nicht in den Kalender seines Organisators eintragen, hat den Anruf deshalb auf dem üblichen Weg gestartet, ohne Aufzeichnung, und die Karte **Videoanruf** sagt, warum. Meist fehlt der Verbindung `Calendars.ReadWrite` oder `OnlineMeetingTranscript.Read.All`: Fügen Sie sie der App-Registrierung hinzu und erteilen Sie die Administratorzustimmung, oder klicken Sie bei einer per Anmeldung hergestellten Verbindung auf **Reconnect**. Danach gestartete Anrufe werden aufgezeichnet.
+OneUptime konnte das Meeting nicht in den Kalender seines Organisators eintragen, hat den Anruf deshalb auf dem üblichen Weg gestartet, ohne Aufzeichnung, und die Karte **Videoanruf** sagt, warum. Meist fehlt der Verbindung `Calendars.ReadWrite` oder `OnlineMeetingTranscript.Read.All`: Fügen Sie sie der App-Registrierung hinzu und erteilen Sie die Administratorzustimmung, oder klicken Sie bei einer per Anmeldung hergestellten Verbindung auf **Neu verbinden**. Danach gestartete Anrufe werden aufgezeichnet.
 :::
 
 :::details OneUptime AI konnte ein Transkript nicht lesen
-Die Karte sagt, warum: KI ist für das Projekt ausgeschaltet, das Projekt hat ein KI-Tageslimit erreicht, oder der KI-Anbieter hat abgelehnt. Sobald das behoben ist, liest **Erneut versuchen** auf der Karte es erneut.
+Die Karte sagt, warum: KI ist für das Projekt ausgeschaltet, das Projekt hat ein KI-Tageslimit erreicht, oder der [LLM-Anbieter](/docs/ai/llm-provider) des Projekts hat abgelehnt. Sobald das behoben ist, liest **Erneut versuchen** auf der Karte es erneut.
 :::
 
 ## Nächste Schritte

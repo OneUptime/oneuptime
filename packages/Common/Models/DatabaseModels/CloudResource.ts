@@ -16,9 +16,11 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -95,6 +97,25 @@ import {
 @Index(["projectId"], {
   where: '"healthSeverity" IS NOT NULL AND "deletedAt" IS NULL',
 })
+/*
+ * The cloud resource a security event names by its own ID (#10034), and
+ * the one whose own logs it was read from (#10033): Connected Signals looks
+ * each ID up as LOWER("providerResourceId") IN (...) - an Azure resource
+ * ID matches whatever its case, and an ARN's or a Google Cloud name's case
+ * is then held to exactly (SecurityConnectionMatch.matchResourceId). The
+ * real definition is a HASH index on that expression - an ID can be longer
+ * than a b-tree entry holds - and lives in migration
+ * 1809186900000-AddCloudResourceProviderResourceIdIndex, which builds it
+ * online. @Index() cannot express LOWER() or USING hash, so the index is
+ * declared here by name with synchronize: false (Types/Database/
+ * UnsynchronizedIndex): the schema builder neither drops it nor tries to
+ * create it.
+ */
+@Index(
+  "IDX_CLOUD_RESOURCE_LOWER_PROVIDER_RESOURCE_ID",
+  ["providerResourceId"],
+  UNSYNCHRONIZED_INDEX,
+)
 @TableMetadata({
   tableName: "CloudResource",
   singularName: "Cloud Resource",
@@ -383,6 +404,7 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Platform",
     description:
       "Last-seen cloud.platform OpenTelemetry resource attribute, e.g. aws_ecs, gcp_cloud_run, azure_container_apps.",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -419,6 +441,7 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Provider",
     description:
       "Last-seen cloud.provider OpenTelemetry resource attribute, e.g. aws, gcp, azure.",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -455,6 +478,7 @@ export default class CloudResource extends BaseModel {
     title: "Cloud Region",
     description:
       "Last-seen cloud.region OpenTelemetry resource attribute, e.g. us-east-1.",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -490,6 +514,7 @@ export default class CloudResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Cloud Account ID",
     description: "Last-seen cloud.account.id OpenTelemetry resource attribute.",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     nullable: true,
@@ -1159,6 +1184,7 @@ export default class CloudResource extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1384,6 +1410,7 @@ export default class CloudResource extends BaseModel {
     description:
       "Is this cloud resource archived? Archived cloud resources are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1514,68 +1541,4 @@ export default class CloudResource extends BaseModel {
     type: ColumnType.Date,
   })
   public autoArchivedAt?: Date = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadCloudResource,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadCloudResource,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

@@ -1,9 +1,9 @@
 # Twilio Integration
 
-Self-hosted OneUptime sends SMS and voice alerts through your own Twilio account, and you pay Twilio directly. You save the Twilio credentials in OneUptime's dashboard, not in environment variables: notification delivery reads the saved configuration, and the Helm chart has no Twilio credential values.
+Self-hosted OneUptime sends SMS and voice alerts through your own Twilio account, and you pay Twilio directly. You save the Twilio credentials in OneUptime's dashboard, for one project or for the whole installation. An installation deployed from code can set the installation-wide account with environment variables instead, which the Helm chart and Docker Compose pass on: see [Set the installation-wide account from environment variables](#set-the-installation-wide-account-from-environment-variables).
 
 > [!NOTE]
-> A legacy migration imported `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER`; changing those variables is not the way to update an existing installation's credentials.
+> A legacy migration imported `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_PHONE_NUMBER` once; changing those variables does not update an existing installation's credentials. The `GLOBAL_TWILIO_` variables below do.
 
 :::cards
 - [Prepare your Twilio account](#1-prepare-your-twilio-account): Credentials, a phone number and the account's limits.
@@ -34,25 +34,87 @@ Save the credentials for one project, or once for the whole installation:
 
 | | Project configuration | Installation-wide configuration |
 | --- | --- | --- |
-| Where | The **Twilio Config** card under **More settings** in **Project Settings > Notifications > Notification Settings** | **Admin Dashboard > Settings > Call and SMS** |
+| Where | The **Twilio Config** card under **More settings** in **Project Settings > Notifications > Notification Channels** | **Admin Dashboard > Settings > Call and SMS** |
 | Who can set it | **Project Owner**, **Project Admin**, or **Create Call and SMS** in a custom role | A master admin |
 | Who can read its Auth Token | **Project Owner**, **Project Admin**, or **Read Call and SMS** in a custom role. Others who can see the configuration see the rest of it; the token is stored encrypted | A master admin |
-| Used for | SMS and calls to the project's members while it is the project default, status pages it is assigned to, and incoming call policies that use it | SMS and calls to the members of any project that has no default configuration |
+| Used for | SMS to the project's members while it is the project default for SMS, calls to them while it is the project default for calls, status pages it is assigned to, and incoming call policies that use it | SMS and calls to the members of any project that has no default configuration for them |
 
 To add a project configuration:
 
 :::steps
-1. Go to **Project Settings > Notifications > Notification Settings**, and open **More settings**.
+1. Go to **Project Settings > Notifications > Notification Channels**, and open **More settings**.
 2. In **Twilio Config**, select **Create Twilio Config**.
 3. Enter a name, and pick what the account sends in **Use This Account For**: **Calls and SMS**, **SMS only** or **Calls only**. Then enter **Twilio Account SID**, **Twilio Auth Token**, and the number the choice asks for: **Twilio Primary Phone Number** for calls, or **Twilio SMS Phone Numbers** for **SMS only**. Under **More fields**, optionally enter comma-separated **Twilio Secondary Phone Numbers** for other countries, and **Twilio SMS Phone Numbers** if your numbers cannot send SMS.
-4. **Set as Project Default** starts on for the project's first configuration, so the SMS and calls to the project's members, including on-call notifications, go through it as soon as you save. Turn it off if this account is only for status pages or incoming calls. A later configuration starts with the switch off: turn it on, or pick **Set as Project Default** from the configuration's row menu, to move those messages to it. An API request that leaves `isProjectDefault` out is treated the same way.
-5. Save. Only one configuration can be the project default. Status pages use the configuration explicitly assigned to each status page.
+4. **Set as Project Default** starts on for the project's first configuration, so the SMS and calls to the project's members, including on-call notifications, go through it as soon as you save. Turn it off if this account is only for status pages or incoming calls. A later configuration starts with the switch off: turn it on, or pick **Set as Project Default** from the configuration's row menu, to move those messages to it. An API request that leaves `isProjectDefault` out is treated the same way. For a configuration that would take only the SMS or only the calls, the menu says which: **Set as Project Default for SMS** or **Set as Project Default for Calls**.
+5. Save. A project has one default for SMS and one for calls, so a configuration used for **SMS only** and one used for **Calls only** can both be the default: see [An account for SMS only, or calls only](#an-account-for-sms-only-or-calls-only). Status pages use the configuration explicitly assigned to each status page.
 
 > [!IMPORTANT]
-> **SMS** and **Phone Calls** start off in every project, and until they are on nobody in the project can add a phone number for them. A project owner, a **Billing Admin** or someone with **Manage Billing** turns them on in the **Notification Channels** card on the same page.
+> **SMS** and **Phone Calls** start off in every project, and until they are on nobody in the project can add a phone number for them. A Project Owner, a **Billing Admin** or someone with **Manage Billing** turns them on in the **Notification Channels** card on the same page.
 :::
 
 For an installation-wide default, an administrator can instead open **Admin Dashboard > Settings > Call and SMS**, pick what the account sends, edit the Twilio credentials and phone numbers, and save. Member notifications use this global configuration when their project has no default. Keep the Auth Token confidential.
+
+### Set the installation-wide account from environment variables
+
+A new installation can come up with SMS and calls working, with nothing to set up by hand: set the installation-wide account with environment variables, from Terraform or whatever deploys OneUptime. Once `GLOBAL_TWILIO_ACCOUNT_SID` is set, the account is the one the variables describe. The account saved in **Admin Dashboard > Settings > Call and SMS** is not used, and that page shows this one read-only, each field with the variable that sets it. Leave `GLOBAL_TWILIO_ACCOUNT_SID` empty to set the account up in the Admin Dashboard instead. Project configurations are not affected.
+
+| Variable | Helm value | What it holds |
+| --- | --- | --- |
+| `GLOBAL_TWILIO_ACCOUNT_SID` | `twilio.accountSid` | The Account SID. Setting it is what makes OneUptime read the other variables |
+| `GLOBAL_TWILIO_AUTH_TOKEN` | `twilio.authToken`, or a Secret named in `twilio.existingSecret.name` | The Auth Token |
+| `GLOBAL_TWILIO_USED_FOR` | `twilio.usedFor` | `calls-and-sms` (also when empty), `sms-only` or `calls-only` |
+| `GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER` | `twilio.primaryPhoneNumber` | The number calls go out from, with its country code. Not needed for `sms-only` |
+| `GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS` | `twilio.secondaryPhoneNumbers` | Optional, comma-separated: numbers used instead of the primary one for recipients in their country |
+| `GLOBAL_TWILIO_SMS_PHONE_NUMBERS` | `twilio.smsPhoneNumbers` | Comma-separated numbers every SMS goes out from. Required for `sms-only` |
+| `GLOBAL_TWILIO_CALL_VOICE` | `twilio.callVoice` | Optional: the voice calls speak with, one of the voices in [The voice calls speak with](#the-voice-calls-speak-with). It is read with `GLOBAL_TWILIO_ACCOUNT_SID` or without it, and while it is set, **Call Voice** in the Admin Dashboard shows it read-only |
+| `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` | `twilio.letProjectsChooseCallVoice` | Optional: `true` or `false`, whether each project chooses its own voice, as in [Projects that choose their own voice](#projects-that-choose-their-own-voice). It is read with `GLOBAL_TWILIO_ACCOUNT_SID` or without it, and while it is set, **Let projects choose their call voice** in the Admin Dashboard shows it locked |
+
+With Helm, set them under `twilio` in your values. To keep the auth token out of the values Helm stores with every release, put it in a Secret of your own and name that Secret in `twilio.existingSecret.name`:
+
+```bash
+kubectl create secret generic oneuptime-twilio --namespace oneuptime \
+  --from-literal=authToken=YOUR_TWILIO_AUTH_TOKEN
+```
+
+```yaml
+twilio:
+  accountSid: ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+  usedFor: calls-and-sms
+  primaryPhoneNumber: "+14155550100"
+  existingSecret:
+    name: oneuptime-twilio
+```
+
+Quote phone numbers in a values file, and pass them with `--set-string` rather than `--set`: unquoted, `+14155550100` is a number, which the chart refuses. The chart also refuses other `twilio` values without `twilio.accountSid` (all but `twilio.callVoice` and `twilio.letProjectsChooseCallVoice`, which apply whoever sets the account), an Account SID without an auth token, an auth token given both in `twilio.authToken` and in a Secret, a `twilio.callVoice` that is not one of the voices, and a `twilio.letProjectsChooseCallVoice` that is not `true` or `false`. With Terraform, set the same values on a `helm_release`, the auth token as a sensitive value.
+
+With Docker Compose, set the `GLOBAL_TWILIO_` settings in `config.env`, then run `npm run start` to recreate the containers.
+
+OneUptime reads the variables when it starts. If one is wrong, such as a phone number OneUptime cannot read or a missing auth token, the account sends no SMS and makes no calls until it is fixed; the server's log, **Admin Dashboard > Settings > Call and SMS** and the checklist at `/admin/setup` name the variable. A `GLOBAL_TWILIO_CALL_VOICE` that names no voice OneUptime offers stops no call: calls speak with the account's default voice until it is fixed, and the same three places name it. A `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` that is neither `true` nor `false` lets no project choose its voice until it is fixed, and the same three places name it too. The auth token is never shown. To change the account, change the variables and restart OneUptime: the Admin Dashboard does not change it.
+
+### Manage project configurations with Terraform
+
+A project configuration is also the `oneuptime_call_and_sms_config` resource of the [Terraform provider](/docs/terraform/index), and a data source of the same name reads one. The Auth Token is sensitive, so plans, logs and outputs never print it. Pass it in a sensitive variable:
+
+```hcl
+variable "twilio_auth_token" {
+  type      = string
+  sensitive = true
+}
+
+resource "oneuptime_call_and_sms_config" "production" {
+  name                        = "Production Twilio"
+  used_for                    = "Calls and SMS"
+  twilio_account_sid          = "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  twilio_auth_token           = var.twilio_auth_token
+  twilio_primary_phone_number = "+14155550100"
+  is_project_default          = true
+}
+```
+
+- **Project default.** Terraform makes a configuration the project default only with `is_project_default = true`. When it is left out, Terraform sends `false`, so a project's first configuration does not become the default as it does in the dashboard. Set it on one configuration for each kind of message: two with the same `used_for` that both set it take the default from each other on every apply. OneUptime sets `is_project_default_for_sms` and `is_project_default_for_calls`, which Terraform only reads.
+- **Phone numbers.** Write each number with `+` and its country code. Spaces, dashes, dots and brackets between the digits are fine: OneUptime keeps `+1 415 555 0100` as `+14155550100`, and Terraform reads that as the number you wrote, so a plan shows no change.
+- **API key.** The key Terraform uses must be able to read the Auth Token: **Project Owner**, **Project Admin**, or **Read Call and SMS** in a custom role, besides creating and editing configurations. With a key that cannot, reading the configuration fails, and the error says who may read the token.
+- **References.** A status page's `call_sms_config_id` and an incoming call policy's `project_call_sms_config_id` take the configuration's `id`.
 
 ### Separate numbers for calls and SMS
 
@@ -81,13 +143,66 @@ An account you keep for SMS only, or for calls only, needs no number for the oth
 | **SMS only** | **Twilio SMS Phone Numbers** | Calls |
 | **Calls only** | **Twilio Primary Phone Number** | SMS |
 
-What a configuration does not send goes as it would without the configuration: when the project default is used for **SMS only**, calls to the project's members go through the installation-wide configuration. If no configuration can send a message, the message's log says that the project's configuration is not used for it, and who can change that.
+A project has a default for SMS and a default for calls, and a configuration is the default for what it sends. In a configuration's row menu, **Set as Project Default for SMS** or **Set as Project Default for Calls** makes it the default for what it sends and leaves the other default as it is, so an **SMS only** configuration and a **Calls only** configuration can both be the default. A configuration used for **Calls and SMS** takes both. The **Project Default** column says what each configuration is the default for, and **Stop Using as Project Default** in the row menu ends that.
+
+What no default sends goes as it would without a configuration: while the only default is used for **SMS only**, calls to the project's members go through the installation-wide configuration. If no configuration can send a message, the message's log says that the project's configuration is not used for it, and who can change that.
 
 Status pages offer only the configurations that send SMS, and **Send Test SMS** and **Send Test Call** appear only for what a configuration sends. Every existing configuration is used for **Calls and SMS**, as before. Through the API and Terraform, the choice is the `usedFor` field, and a configuration without the numbers its choice needs is refused.
 
+### The voice calls speak with
+
+Calls speak with the voice your Twilio account uses by default: Twilio's free Basic voice, unless you picked another in the Twilio Console. Twilio says its Basic voices are not meant for production, so each account can speak with one of these neural voices instead. Choose the installation-wide account's in the **Call Voice** card of **Admin Dashboard > Settings > Call and SMS**, and a project configuration's in **Call Voice** under **More fields**. To set the installation-wide account's from code, use `GLOBAL_TWILIO_CALL_VOICE` (`twilio.callVoice` with Helm): see [Set the installation-wide account from environment variables](#set-the-installation-wide-account-from-environment-variables).
+
+| Voice | Made by | How it sounds |
+| --- | --- | --- |
+| `Polly.Joanna-Neural` | Amazon Polly | US English, female voice |
+| `Polly.Matthew-Neural` | Amazon Polly | US English, male voice |
+| `Polly.Amy-Neural` | Amazon Polly | British English, female voice |
+| `Polly.Brian-Neural` | Amazon Polly | British English, male voice |
+| `Google.en-US-Neural2-F` | Google | US English, female voice |
+| `Google.en-US-Neural2-J` | Google | US English, male voice |
+
+Every call through the account speaks with that voice: on-call pages and the answer to the key you press, the message left on voicemail, verification codes, **Send Test Call** and an incoming call policy's greetings. In these voices, a record number such as `INC-42` is spelled with SSML, which sounds more natural than the spaced letters other voices are given. Twilio charges the account that places the call for these voices: $0.0032 for every 100 characters in November 2026, under 3 US cents for a page's call in any language. See [Twilio's voice pricing](https://www.twilio.com/en-us/voice/pricing/us). Leave **Call Voice** empty to keep the account's default voice. Through the API and Terraform, the voice is the `twilioCallVoice` field, and a voice that is not in the table is refused.
+
+#### Calls in other languages
+
+An on-call page's call to someone who reads OneUptime in another language is in that language when the account speaks with one of the voices above: its words are written in the language, and a voice of the language says them, a woman's voice for a woman's and a man's for a man's. The prompt, the details said again when no key is pressed, the answer to a wrong key and the answers to the keys are all in it, and the keys stay 1 and 2. These are the voices, from Twilio's list of neural voices, checked on 27 November 2026; they cost what the voices above cost:
+
+| Language | Woman's voice | Man's voice |
+| --- | --- | --- |
+| German | `Polly.Vicki-Neural` | `Polly.Daniel-Neural` |
+| French | `Polly.Lea-Neural` | `Polly.Remi-Neural` |
+| Spanish | `Polly.Lucia-Neural` | `Polly.Sergio-Neural` |
+| Italian | `Polly.Bianca-Neural` | `Polly.Adriano-Neural` |
+| Portuguese | `Polly.Camila-Neural` | `Polly.Thiago-Neural` |
+| Dutch | `Polly.Laura-Neural` | `Google.nl-NL-Wavenet-G` |
+| Danish | `Polly.Sofie-Neural` | `Google.da-DK-Wavenet-G` |
+| Norwegian | `Polly.Ida-Neural` | `Google.nb-NO-Wavenet-G` |
+| Swedish | `Polly.Elin-Neural` | `Google.sv-SE-Wavenet-G` |
+| Russian | `Google.ru-RU-Wavenet-A` | `Google.ru-RU-Wavenet-B` |
+| Japanese | `Polly.Kazuha-Neural` | `Polly.Takumi-Neural` |
+| Korean | `Polly.Seoyeon-Neural` | `Google.ko-KR-Neural2-C` |
+| Simplified Chinese | `Polly.Zhiyu-Neural` | `Google.cmn-CN-Wavenet-B` |
+| Traditional Chinese | `Google.cmn-TW-Wavenet-A` | `Google.cmn-TW-Wavenet-B` |
+| Hindi | `Polly.Kajal-Neural` | `Google.hi-IN-Neural2-B` |
+| Arabic | `Google.ar-XA-Wavenet-A` | `Google.ar-XA-Wavenet-B` |
+| Persian | None: calls are in English | None: calls are in English |
+
+Neither Amazon Polly nor Google has a Persian voice, so a call to someone who reads OneUptime in Persian is in English, as is every call through an account that keeps its default voice, which speaks English only. A call's log keeps what the call said, in the language it said it. The call that verifies a phone number is in the language of the person whose number it is too: it says its code one digit at a time, with a pause between digits, three times. So are **Send Test Call** and the test call on **Admin Dashboard > Settings > Call and SMS**, in the language of the person who sends them. An incoming call policy's greetings are spoken in the language its team says they are written in, by that language's voice of the kind the account's is: see [Messages in your language](/docs/on-call/incoming-call-policy#messages-in-your-language). Through your own [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway), a call is handed its words in English and in the person's language, Persian included, and your gateway chooses the voice.
+
+#### Projects that choose their own voice
+
+On a self-hosted installation, a master admin can let each project choose the voice of its calls through the installation-wide account: turn on **Let projects choose their call voice** in the **Project Call Voices** card of **Admin Dashboard > Settings > Call and SMS**. A **Project Owner** or **Project Admin** then chooses it in the **Call Voice** card under **More settings** in **Project Settings > Notifications > Notification Channels**, and a project that chooses none speaks with the installation's voice. Twilio charges the installation-wide account for each project's voice, so the switch starts off, and turning it off puts every project back on the installation's voice. OneUptime Cloud does not offer it: choose a voice with a project configuration of your own. Through the API, the voice is the project's `callVoice` field, which is refused while the switch is off. To set the switch from code, set `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` (`twilio.letProjectsChooseCallVoice` with Helm) to `true` or `false`: while it is set, the switch shows locked, with the variable's name, and changes only there.
+
+### Voicemail on on-call calls
+
+To Twilio, a call that voicemail picks up is answered, like one a person picks up. So each on-call call asks Twilio, in the background, whether a person or voicemail answered it, with [answering machine detection](https://www.twilio.com/docs/voice/answering-machine-detection): a person who picks up hears the page at once. A call that voicemail answers counts as not answered, as one that rings out does, and the page goes on as it does for a missed call. Once the greeting ends, OneUptime leaves a short message with what the call said. The call's log says whether a message was left, and so does the incident feed: "Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3. It went to voicemail, and a message was left."
+
+Twilio charges for answering machine detection on each answered call it checks, on the account that places the call: the installation-wide account, or the project's own configuration. It is on for every project. To turn it off, switch off **Voicemail on On-Call Calls** under **More settings** in **Project Settings > Notifications > Notification Channels**: a call that voicemail answers then counts as answered, as before. **Send Test Call** and incoming calls are never checked. Like call outcomes, it needs Twilio to reach your server: see the next section.
+
 ## 3. Configure network access
 
-Sending works with outbound access alone. Delivery updates, keypad acknowledgement and incoming calls need Twilio to reach your server.
+Sending works with outbound access alone. Delivery updates, call outcomes, keypad acknowledgement and incoming calls need Twilio to reach your server.
 
 ```mermaid title="Outbound sends, inbound callbacks"
 sequenceDiagram
@@ -109,6 +224,7 @@ Inbound access depends on the feature:
 | --- | --- |
 | SMS submission | No. Delivery status updates do need a callback. |
 | A plain test voice call | No. OneUptime supplies the spoken instructions with the outbound API request. |
+| Knowing whether an on-call call was answered | Yes. Twilio reports how each call ended, and whether a person or voicemail answered it, so the incident feed can say when a responder did not answer. Calls still go out without it. |
 | Pressing 1 to acknowledge an on-call alert | Yes. Twilio submits the keypad input to OneUptime. |
 | Incoming Call Policies | Yes. Twilio requests call instructions and reports dial results. |
 
@@ -117,13 +233,18 @@ These are the external paths, through OneUptime's Nginx gateway. The placeholder
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | `/notification/sms/status-callback/:smsLogId/:token` | SMS delivery status |
+| POST | `/notification/call/status-callback/:callLogId/:token` | Call outcome |
+| POST | `/notification/call/amd-callback/:callLogId/:token` | Whether a person or voicemail answered an on-call call |
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Keypad acknowledgement |
 | POST | `/notification/incoming-call/voice` | Optional incoming-call instructions |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Optional incoming-call routing results |
 
-OneUptime generates the SMS and acknowledgement URLs automatically. Do not replace their tokens with a static webhook URL. For incoming calls, follow [Incoming Call Policies](/docs/on-call/incoming-call-policy), which configures the number's webhook when you attach a number.
+OneUptime generates the SMS, call outcome and acknowledgement URLs automatically. Do not replace their tokens with a static webhook URL. For incoming calls, follow [Incoming Call Policies](/docs/on-call/incoming-call-policy), which configures the number's webhook when you attach a number.
 
-Twilio requires [publicly reachable webhook URLs](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Use a publicly trusted TLS certificate and preserve the original host, protocol, path, query parameters, body, and `X-Twilio-Signature` header through proxies. Incoming-call handlers validate Twilio signatures; SMS delivery uses a per-message URL token, and keypad acknowledgement uses a signed query token. Do not expose tokens in shared logs or screenshots. See [Twilio webhook security](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+Twilio requires [publicly reachable webhook URLs](https://www.twilio.com/docs/usage/webhooks/webhooks-overview). Use a publicly trusted TLS certificate and preserve the original host, protocol, path, query parameters, body, and `X-Twilio-Signature` header through proxies. Every callback in the table checks Twilio's signature, made with the auth token of the Twilio account that sent the SMS or placed the call: the project's Twilio configuration or the installation-wide account. The SMS delivery, call outcome and voicemail callbacks also check the token in their URL, and keypad acknowledgement the signed token in its query: the signature shows that a request comes from Twilio, and the token says which SMS or call it is about. A callback whose signature does not match is refused with a 403 and changes nothing. Do not expose tokens in shared logs or screenshots. See [Twilio webhook security](https://www.twilio.com/docs/usage/webhooks/webhooks-security).
+
+> [!IMPORTANT]
+> Twilio signs the exact URL it calls and every parameter it posts, so OneUptime refuses a callback that a proxy changed on the way, and SMS delivery statuses, call outcomes and keypad acknowledgement stop updating. Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the `X-Twilio-Signature` header unchanged, without a redirect. OneUptime checks the signature against the URL that `HOST` and `HTTP_PROTOCOL` generate, and against the one that the request's `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` headers name, so it is enough for one of them to be the public URL Twilio called. For each callback it refuses, the server's log has a line that starts with `Twilio callback refused` and says why, without the tokens or the auth token.
 
 ### Publish callbacks from a private deployment
 
@@ -142,7 +263,7 @@ The dashboard can remain on a private ingress: with split DNS, employees resolve
 Twilio's ordinary webhook source addresses change, so do not use SIP or media IP ranges as a callback allowlist. Eligible Twilio editions provide [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Confirm your edition's eligibility and supported products, and configure your firewall using Twilio's current published ranges; continue validating callbacks even when using it.
 
 > [!WARNING]
-> If policy forbids inbound connections, SMS submission and simple inline voice playback can work with outbound HTTPS. SMS delivery updates, keypad acknowledgement, and incoming call routing cannot work without reachable callbacks. A fully disconnected installation cannot use Twilio.
+> If policy forbids inbound connections, SMS submission and simple inline voice playback can work with outbound HTTPS. SMS delivery updates, call outcomes, keypad acknowledgement, and incoming call routing cannot work without reachable callbacks. A fully disconnected installation cannot use Twilio.
 
 For development, Twilio's [webhook testing guide](https://www.twilio.com/docs/usage/webhooks/webhook-testing) describes using a public tunnel: forward it to a proxy permitting only the required routes, configure the resulting hostname as above, and stop it after testing. A tunnel still exposes inbound access.
 
@@ -152,15 +273,15 @@ For development, Twilio's [webhook testing guide](https://www.twilio.com/docs/us
 1. From outside your corporate network and VPN, verify that the callback hostname resolves to the public gateway and serves a valid TLS certificate. A browser GET does not exercise these POST callbacks.
 2. Use **Send Test SMS** and **Send Test Call** on the project's Twilio configuration. Confirm receipt on the destination phone. Both need permission to add Twilio configurations: **Project Owner**, **Project Admin**, or **Create Call and SMS** and **Read Call and SMS** in a custom role.
 3. Configure the user's verified SMS/call contact and notification rules, then trigger a controlled on-call alert. Press 1 and confirm acknowledgement in OneUptime. If you use Incoming Call Policies, call the configured number and check its routing and call log.
-4. Confirm SMS delivery status in OneUptime and Twilio's message logs. An accepted send is not proof of delivery; [Twilio reports later status changes through callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
+4. Confirm SMS delivery status in OneUptime's [Notification Logs](/docs/notifications/notification-logs) and Twilio's message logs. An accepted send is not proof of delivery; [Twilio reports later status changes through callbacks](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status).
 :::
 
 | Symptom | Where to look |
 | --- | --- |
 | Nothing is sent | Credentials, the number's capabilities, account restrictions and outbound connectivity. |
 | Twilio refuses SMS with error 21606 | The number cannot send SMS. Add one that can to **Twilio SMS Phone Numbers**: see [Separate numbers for calls and SMS](#separate-numbers-for-calls-and-sms). |
-| Calls or SMS go through another account than the project's | The project default is used for **SMS only** or **Calls only**: see [An account for SMS only, or calls only](#an-account-for-sms-only-or-calls-only). |
-| The SMS or call arrives, but its status or the acknowledgement does not update | The callback URL and the public ingress logs. Twilio's [HTTP retrieval failure guidance](https://www.twilio.com/docs/api/errors/11200) helps diagnose unreachable callbacks, TLS problems, and HTTP errors. |
+| Calls or SMS go through another account than the project's | No configuration is the project default for them: the **Project Default** column says what each configuration is the default for. See [An account for SMS only, or calls only](#an-account-for-sms-only-or-calls-only). |
+| The SMS or call arrives, but its status or the acknowledgement does not update | The callback URL and the public ingress logs. Twilio's [HTTP retrieval failure guidance](https://www.twilio.com/docs/api/errors/11200) helps diagnose unreachable callbacks, TLS problems, and HTTP errors. A 403 means OneUptime refused the callback: the server's log says why, in a line that starts with `Twilio callback refused`. |
 
 A successful test call alone does not verify callback access.
 
@@ -172,6 +293,8 @@ When no code can be sent, the dialog says why instead of claiming one was sent: 
 
 A number verified for SMS is also verified for calls, with no second code. Verifying by call does not verify SMS, because a number that takes calls, such as a landline, cannot always receive texts. If Twilio accepts a code that never arrives, the project's SMS log shows its delivery status.
 
+The SMS with the code is in the language the person reads OneUptime in, as the call is, with the code at its end as plain digits. It fits in one SMS in every language: one written in Latin letters goes out in the GSM-7 alphabet, so a few accents, such as Spanish's ó, are left off, and one in another script, such as Russian or Japanese, in Unicode.
+
 ## Next steps
 
 :::cards
@@ -180,4 +303,5 @@ A number verified for SMS is also verified for calls, with no second code. Verif
 - [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway): Send SMS and calls through your own provider instead of Twilio.
 - [SMTP](/docs/emails/smtp): Send email through your own mail server too.
 - [Private Network Access](/docs/self-hosted/private-network-access): Let workflows and webhooks reach internal tools.
+- [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics): Measure how many SMS and calls reach Twilio and the phone.
 :::

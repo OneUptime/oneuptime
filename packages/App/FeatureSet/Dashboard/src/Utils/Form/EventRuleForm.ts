@@ -1,7 +1,14 @@
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
+import AlertEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertEpisodeOnCallRuleOwningTeam";
+import AlertOnCallRuleOwningTeam from "Common/Models/DatabaseModels/AlertOnCallRuleOwningTeam";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import IncidentEpisodeOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentEpisodeOnCallRuleOwningTeam";
+import IncidentOnCallRuleOwningTeam from "Common/Models/DatabaseModels/IncidentOnCallRuleOwningTeam";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import OneUptimeDate from "Common/Types/Date";
 import OnCallRuleWhenToPage from "Common/Types/OnCallDutyPolicy/OnCallRuleWhenToPage";
+import OnCallPageAs from "Common/Types/OnCallDutyPolicy/OnCallPageAs";
+import { isPageAsObservers } from "Common/Types/OnCallDutyPolicy/OnCallObserverPage";
 import RestrictionTimes from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
 import WorkingHours, {
   WORKING_HOURS_DAILY_WINDOW_EMPTY_MESSAGE,
@@ -11,8 +18,13 @@ import WorkingHours, {
   WORKING_HOURS_WEEKLY_WINDOW_EMPTY_MESSAGE,
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
+import {
+  MAX_REMINDER_INTERVAL_IN_MINUTES,
+  MIN_REMINDER_INTERVAL_IN_MINUTES,
+} from "Common/Types/Reminder/ReminderInterval";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import type Field from "Common/UI/Components/Forms/Types/Field";
+import type { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import type {
   CustomElementProps,
   FormFieldCollapsibleSection,
@@ -36,6 +48,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import React, { ReactElement } from "react";
 import WorkingHoursPicker from "../../Components/OnCallRule/WorkingHoursPicker";
+import { getRuleOwningTeamsFormField } from "../../Components/TeamOwnedRule/RuleOwningTeams";
 import WorkingHoursSummary from "../../Components/OnCallRule/WorkingHoursSummary";
 import AiFirstResponderSummary, {
   ComponentProps as AiFirstResponderSummaryProps,
@@ -52,6 +65,7 @@ import {
   describeWorkingHours,
 } from "../../Components/OnCallRule/WorkingHoursText";
 import { formatGroupingDuration } from "../GroupingRule/GroupingRuleSetup";
+import { withPlainSpaces } from "Common/Types/NoBreakSpaces";
 import {
   DEFAULT_MAINTENANCE_REMINDER_TIMING,
   MAINTENANCE_REMINDER_RULE_NAME_WORDING,
@@ -106,6 +120,45 @@ import {
  * Every step id is written out as a string literal on each field, so the
  * form step guards (Common/Tests/Helpers/FormStepsScan.ts) can place them.
  */
+
+// ---- Match fields ----------------------------------------------------------
+
+/*
+ * Under an owner condition: who counts as an owner. The words a workspace
+ * rule's owner condition says it in (#7583).
+ */
+export const OWNER_CONDITION_HINT: string =
+  "Matches the people and teams added as owners. Team membership does not count.";
+
+/*
+ * Who owns the alert (#9353), a match field of an alert on-call rule:
+ * people and teams, picked as owners are, compared with "Is any of" or "Is
+ * none of". It lives in the rule's criteria only - no column of the rule
+ * holds it (RULE_CRITERIA_OWNER_FIELDS_BY_MODEL) - so it names its key
+ * rather than a column. Matched against the alert's owners when the alert
+ * is created, and again when its owners change.
+ */
+export const getAlertOwnerConditionField: <
+  TEntity extends BaseModel,
+>() => ModelField<TEntity> = <
+  TEntity extends BaseModel,
+>(): ModelField<TEntity> => {
+  return {
+    /*
+     * The form lists a field by its key; no column of the rule answers for
+     * this one, so the form asks no column's permission of it. Whoever may
+     * write the rule's conditions may write this one (the criteria column).
+     */
+    overrideField: { alertOwners: true },
+    overrideFieldKey: "alertOwners",
+    showEvenIfPermissionDoesNotExist: true,
+    title: "Alert Owner",
+    description: OWNER_CONDITION_HINT,
+    stepId: "match-criteria",
+    fieldType: FormFieldSchemaType.PeoplePicker,
+    required: false,
+  };
+};
 
 // ---- Steps -----------------------------------------------------------------
 
@@ -216,9 +269,12 @@ const formatMinutes: (minutes: number) => ComposedValue = (
   });
 };
 
-// The name, cut to what the rule's Name column holds.
+/*
+ * The name, cut to what the rule's Name column holds, with plain spaces: a
+ * stored value, not a line a page draws (withPlainSpaces, #8770).
+ */
 const fitName: (name: string) => string = (name: string): string => {
-  return name.slice(0, RULE_NAME_MAX_LENGTH);
+  return withPlainSpaces(name).slice(0, RULE_NAME_MAX_LENGTH);
 };
 
 /*
@@ -303,6 +359,55 @@ export const ON_CALL_RULE_POLICIES_DESCRIPTION: string = translationKey(
 export const ON_CALL_RULE_NAME_DESCRIPTION: string = translationKey(
   "Named after the policies it pages until you type a name of your own.",
 );
+
+// ---- What an on-call rule pages as -----------------------------------------
+
+/*
+ * WHAT ARE THE PEOPLE PAGED ASKED TO DO? (OnCallPageAs): respond, as rules
+ * always have, or only be kept informed - paged as observers
+ * (OnCallObserverPage): an oversight team told about every critical
+ * incident another team owns. Most rules page responders, so the question
+ * waits under More fields, and only a rule that pages observers is named on
+ * its folded line.
+ */
+export const PAGE_AS_TITLE: string = translationKey(
+  "Page the people of these policies as",
+);
+
+export const PAGE_AS_TITLES: Record<OnCallPageAs, string> = {
+  [OnCallPageAs.Responders]: translationKey("Responders"),
+  [OnCallPageAs.Observers]: translationKey("Observers"),
+};
+
+export const PAGE_AS_DESCRIPTIONS: Record<OnCallPageAs, string> = {
+  [OnCallPageAs.Responders]: translationKey(
+    "They take it on. Acknowledging the page acknowledges it and stops every other page about it.",
+  ),
+  [OnCallPageAs.Observers]: translationKey(
+    "They're kept informed while the people responding stay on it. Acknowledging only says they've seen it: nothing else is acknowledged, nobody else's page stops, and they aren't added to its channel as responders.",
+  ),
+};
+
+// "Page as: Observers" on the folded line; responders, the default, are not named.
+export const isObserverRule: (values: unknown) => boolean = (
+  values: unknown,
+): boolean => {
+  return isPageAsObservers(asRecord(values)["pageAs"]);
+};
+
+export const getPageAsFoldedValue: (values: unknown) => string | null = (
+  values: unknown,
+): string | null => {
+  if (!isObserverRule(values)) {
+    return null;
+  }
+
+  return (
+    getGlobalTranslator().translateText(
+      PAGE_AS_TITLES[OnCallPageAs.Observers],
+    ) || PAGE_AS_TITLES[OnCallPageAs.Observers]
+  );
+};
 
 // ---- When an on-call rule pages ------------------------------------------
 
@@ -683,6 +788,19 @@ const isNeverListedWhileFolded: () => boolean = (): boolean => {
  * pages for: the sentence under the choice names it ("Alerts that match
  * this rule ...").
  */
+/*
+ * The table of the teams that own an on-call rule of each kind: every
+ * on-call rule can belong to teams (TEAM_OWNED_RULE_KINDS).
+ */
+export const ON_CALL_RULE_OWNING_TEAMS: Readonly<
+  Record<OnCallRuleRecord, { new (): BaseModel }>
+> = {
+  [OnCallRuleRecord.Incident]: IncidentOnCallRuleOwningTeam,
+  [OnCallRuleRecord.IncidentEpisode]: IncidentEpisodeOnCallRuleOwningTeam,
+  [OnCallRuleRecord.Alert]: AlertOnCallRuleOwningTeam,
+  [OnCallRuleRecord.AlertEpisode]: AlertEpisodeOnCallRuleOwningTeam,
+};
+
 export const getOnCallRuleActionFields: <TEntity>(
   record: OnCallRuleRecord,
 ) => Array<Field<TEntity>> = <TEntity>(
@@ -696,7 +814,7 @@ export const getOnCallRuleActionFields: <TEntity>(
       field: {
         onCallDutyPolicies: true,
       } as unknown as SelectFormFields<TEntity>,
-      title: "On-Call Duty Policies",
+      title: "On-Call Policies",
       description: ON_CALL_RULE_POLICIES_DESCRIPTION,
       stepId: "on-call",
       fieldType: FormFieldSchemaType.MultiSelectDropdown,
@@ -739,6 +857,33 @@ export const getOnCallRuleActionFields: <TEntity>(
       fieldType: FormFieldSchemaType.LongText,
       required: false,
       collapsibleSection: moreFields,
+    },
+    {
+      field: { pageAs: true } as unknown as SelectFormFields<TEntity>,
+      title: PAGE_AS_TITLE,
+      stepId: "on-call",
+      fieldType: FormFieldSchemaType.RadioButton,
+      // The column starts on Responders: there is always an answer.
+      required: true,
+      // Each answer says what it means: the column's sentence would repeat it.
+      hideColumnDescription: true,
+      dataTestId: "on-call-rule-page-as",
+      radioButtonOptions: [
+        {
+          title: PAGE_AS_TITLES[OnCallPageAs.Responders],
+          description: PAGE_AS_DESCRIPTIONS[OnCallPageAs.Responders],
+          value: OnCallPageAs.Responders,
+        },
+        {
+          title: PAGE_AS_TITLES[OnCallPageAs.Observers],
+          description: PAGE_AS_DESCRIPTIONS[OnCallPageAs.Observers],
+          value: OnCallPageAs.Observers,
+        },
+      ],
+      collapsibleSection: moreFields,
+      // "Page the people of these policies as: Observers" while folded.
+      isListedWhileFolded: isObserverRule,
+      getFoldedValue: getPageAsFoldedValue,
     },
     {
       field: { whenToPage: true } as unknown as SelectFormFields<TEntity>,
@@ -869,6 +1014,12 @@ export const getOnCallRuleActionFields: <TEntity>(
       isListedWhileFolded: isNeverListedWhileFolded,
       onChange: keepWorkingHoursOnTheClock,
     },
+    // Last under More fields: the teams that alone may change the rule.
+    getRuleOwningTeamsFormField<TEntity>({
+      owningTeamModelType: ON_CALL_RULE_OWNING_TEAMS[record],
+      stepId: "on-call",
+      collapsibleSection: moreFields,
+    }),
   ];
 };
 
@@ -991,16 +1142,16 @@ export const PRIVACY_RULE_NAMES: Record<PrivacyRuleRecord, string> = {
 export const PRIVACY_RULE_NAME_DESCRIPTIONS: Record<PrivacyRuleRecord, string> =
   {
     incident: translationKey(
-      "Incidents this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Incidents this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
     ),
     incidentEpisode: translationKey(
-      "Episodes this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Episodes this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
     ),
     alert: translationKey(
-      "Alerts this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Alerts this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
     ),
     alertEpisode: translationKey(
-      "Episodes this rule matches become private: only their owners, project admins and project owners can see them.",
+      "Episodes this rule matches become private: only their owners, Project Admins and Project Owners can see them.",
     ),
   };
 
@@ -1149,6 +1300,20 @@ export type ReminderRuleRecord = "incident" | "alert";
 export const DEFAULT_REMINDER_INTERVAL_IN_MINUTES: number = 30;
 
 /*
+ * What every reminder rule's interval box takes: a minute to a year, as
+ * the API does (Types/Reminder/ReminderInterval). It took 0, which the
+ * API refused as "reminderIntervalInMinutes is required", and -5, which
+ * reminded the owners every minute.
+ */
+export const REMINDER_INTERVAL_VALIDATION: {
+  minValue: number;
+  maxValue: number;
+} = {
+  minValue: MIN_REMINDER_INTERVAL_IN_MINUTES,
+  maxValue: MAX_REMINDER_INTERVAL_IN_MINUTES,
+};
+
+/*
  * "Remind every 30 minutes until resolved": a reminder rule is named after
  * how often it reminds and when it stops.
  */
@@ -1272,6 +1437,7 @@ export const getReminderRuleActionFields: <TEntity>(
       required: true,
       placeholder: "30",
       defaultValue: DEFAULT_REMINDER_INTERVAL_IN_MINUTES,
+      validation: REMINDER_INTERVAL_VALIDATION,
       onChange: followValueWithRuleName<TEntity>({
         column: "reminderIntervalInMinutes",
         makeName: getReminderRuleName,

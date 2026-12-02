@@ -85,15 +85,56 @@ const ALL_RESOURCE_TYPES: Array<MonitorRecommendationResourceType> =
   Object.values(MonitorRecommendationResourceType);
 
 /*
+ * The resource types whose Recommendations are a TAB of the record's own
+ * page, with no route or side menu of their own: an App Platforms app's page
+ * is one route with tabs, and its header's Set up alerts opens the tab. See
+ * "an App Platforms app's Recommendations are a tab of its page" below.
+ */
+type TabHostedResourceType = MonitorRecommendationResourceType.CloudApp;
+
+const TAB_HOSTED_RESOURCE_TYPES: Array<TabHostedResourceType> = [
+  MonitorRecommendationResourceType.CloudApp,
+];
+
+/*
+ * The resource types whose record is a ROW of a list, with no page of its
+ * own to hang a Recommendations entry on: an Esper connection is a row on
+ * Inventory > Managed Devices, and its row's Set up alerts opens a
+ * Recommendations page of its own (#9835). See "an Esper connection's
+ * Recommendations are opened from its row" below.
+ */
+type RowHostedResourceType =
+  MonitorRecommendationResourceType.DeviceManagementConnection;
+
+const ROW_HOSTED_RESOURCE_TYPES: Array<RowHostedResourceType> = [
+  MonitorRecommendationResourceType.DeviceManagementConnection,
+];
+
+// Every resource type with pages of its own: a View folder and a side menu.
+type RoutedResourceType = Exclude<
+  MonitorRecommendationResourceType,
+  TabHostedResourceType | RowHostedResourceType
+>;
+
+const ROUTED_RESOURCE_TYPES: Array<RoutedResourceType> =
+  ALL_RESOURCE_TYPES.filter(
+    (
+      resourceType: MonitorRecommendationResourceType,
+    ): resourceType is RoutedResourceType => {
+      return ![
+        ...(TAB_HOSTED_RESOURCE_TYPES as Array<string>),
+        ...(ROW_HOSTED_RESOURCE_TYPES as Array<string>),
+      ].includes(resourceType);
+    },
+  );
+
+/*
  * Resource type -> the folder its pages live in. This is the one thing that
  * cannot be derived: seven folders are named for the enum member and the
  * eighth is not (IoTDevice lives in Pages/IoT). Typing it as a Record over the
  * enum means a new member fails to compile here until it is added.
  */
-const PAGE_FOLDER_BY_RESOURCE_TYPE: Record<
-  MonitorRecommendationResourceType,
-  string
-> = {
+const PAGE_FOLDER_BY_RESOURCE_TYPE: Record<RoutedResourceType, string> = {
   [MonitorRecommendationResourceType.Kubernetes]: "Kubernetes",
   [MonitorRecommendationResourceType.Host]: "Host",
   [MonitorRecommendationResourceType.Docker]: "Docker",
@@ -102,6 +143,7 @@ const PAGE_FOLDER_BY_RESOURCE_TYPE: Record<
   [MonitorRecommendationResourceType.Proxmox]: "Proxmox",
   [MonitorRecommendationResourceType.OpenStack]: "OpenStack",
   [MonitorRecommendationResourceType.VMware]: "VMware",
+  [MonitorRecommendationResourceType.XcpNg]: "XcpNg",
   [MonitorRecommendationResourceType.Ceph]: "Ceph",
   [MonitorRecommendationResourceType.StorageArray]: "StorageArray",
   [MonitorRecommendationResourceType.IoTDevice]: "IoT",
@@ -112,6 +154,12 @@ const PAGE_FOLDER_BY_RESOURCE_TYPE: Record<
   [MonitorRecommendationResourceType.DataStore]: "DataObservability",
   // A pipeline's own pages (Pages/DataPipeline/View), under Data Observability's address.
   [MonitorRecommendationResourceType.DataPipeline]: "DataPipeline",
+  // A cloud resource's own pages in Cloud (Pages/Cloud/View).
+  [MonitorRecommendationResourceType.CloudResource]: "Cloud",
+  // A serverless function's own pages (Pages/Serverless/View).
+  [MonitorRecommendationResourceType.ServerlessFunction]: "Serverless",
+  // A queue's own pages (Pages/MessageQueue/View).
+  [MonitorRecommendationResourceType.MessageQueue]: "MessageQueue",
 };
 
 /*
@@ -136,8 +184,8 @@ function memberNameOf(resourceType: MonitorRecommendationResourceType): string {
 
 type ResourceCase = [MonitorRecommendationResourceType, string, string];
 
-const RESOURCE_CASES: Array<ResourceCase> = ALL_RESOURCE_TYPES.map(
-  (resourceType: MonitorRecommendationResourceType): ResourceCase => {
+const RESOURCE_CASES: Array<ResourceCase> = ROUTED_RESOURCE_TYPES.map(
+  (resourceType: RoutedResourceType): ResourceCase => {
     return [
       resourceType,
       memberNameOf(resourceType),
@@ -152,13 +200,175 @@ describe("the resource-type table this file loops over", () => {
    * ever empty or short, every one of those tests would pass by never running.
    */
   test("covers every member of the enum", () => {
-    expect(ALL_RESOURCE_TYPES.length).toBe(16);
-    expect(RESOURCE_CASES.length).toBe(ALL_RESOURCE_TYPES.length);
+    expect(ALL_RESOURCE_TYPES.length).toBe(22);
+    expect(
+      RESOURCE_CASES.length +
+        TAB_HOSTED_RESOURCE_TYPES.length +
+        ROW_HOSTED_RESOURCE_TYPES.length,
+    ).toBe(ALL_RESOURCE_TYPES.length);
 
     for (const resourceCase of RESOURCE_CASES) {
       expect(
         fs.existsSync(path.join(DASHBOARD_SRC, "Pages", resourceCase[2])),
       ).toBe(true);
+    }
+  });
+});
+
+/*
+ * An App Platforms app's Recommendations: a tab of its page, not a route.
+ * The tab hands the shared shell the app the page shows - the shell would
+ * otherwise read a route param that is not the app's - and Set up alerts in
+ * the header opens it, for an app whose telemetry can be told apart.
+ */
+describe("an App Platforms app's Recommendations are a tab of its page", () => {
+  const APP_PAGE: string = readCode("Pages", "AppPlatforms", "View", "App.tsx");
+
+  test("the app page renders the shared shell for the app, as a tab", () => {
+    expect(APP_PAGE).toContain(
+      'import RecommendationsPage from "../../../Components/Recommendations/RecommendationsPage";',
+    );
+    expect(APP_PAGE).toContain(
+      squash(
+        "{ name: CloudAppTabName.Recommendations, children: ( <RecommendationsPage resourceType={MonitorRecommendationResourceType.CloudApp} resourceId={appId} /> ), }",
+      ),
+    );
+    expect(APP_PAGE).toContain(
+      "const appId: ObjectID = Navigation.getLastParamAsObjectID(0);",
+    );
+  });
+
+  test("the shell reads the resource it is handed before the route's", () => {
+    expect(
+      readCode("Components", "Recommendations", "RecommendationsPage.tsx"),
+    ).toContain(
+      squash(
+        "const modelId: ObjectID = props.resourceId || Navigation.getLastParamAsObjectID(1);",
+      ),
+    );
+  });
+
+  test("Set up alerts opens the tab for a scoped app, and the service's page otherwise", () => {
+    expect(APP_PAGE).toContain(
+      squash(
+        "onSetUpAlerts={ isScoped ? (): void => { setTabRequest({ name: CloudAppTabName.Recommendations, count: (tabRequest?.count || 0) + 1, }); } : undefined }",
+      ),
+    );
+    expect(APP_PAGE).toContain(
+      squash(
+        "const alertsRoute: Route | undefined = !isScoped && loaded.serviceId",
+      ),
+    );
+    // The tabs are drawn again on each request, on the tab asked for.
+    expect(APP_PAGE).toContain(
+      squash("initialTabName={tabRequest?.name || requestedTab || undefined}"),
+    );
+  });
+
+  test("no side menu badges a tab-hosted type", () => {
+    for (const resourceType of TAB_HOSTED_RESOURCE_TYPES) {
+      const member: string = memberNameOf(resourceType);
+
+      for (const file of SIDE_MENU_FILES) {
+        expect(readCodeAt(file)).not.toContain(
+          `resourceType={MonitorRecommendationResourceType.${member}}`,
+        );
+      }
+    }
+  });
+});
+
+/*
+ * An Esper connection's Recommendations: a page of its own under Inventory >
+ * Managed Devices, opened from the connection's row - the connection has no
+ * page of its own, so no side menu of its own either. The page reads the
+ * connection from its route as every routed page does (its route is pinned
+ * in MonitorRecommendationRoutes.test.ts), and Managed Devices stays marked
+ * in Inventory's menu while it is open.
+ */
+describe("an Esper connection's Recommendations are opened from its row", () => {
+  const PAGE: string = readCode(
+    "Pages",
+    "Inventory",
+    "ManagedDeviceConnectionRecommendations.tsx",
+  );
+  const TABLE: string = readCode(
+    "Components",
+    "DeviceManagement",
+    "DeviceManagementConnectionsTable.tsx",
+  );
+
+  test("the page renders the shared shell for an Esper connection, and fetches nothing itself", () => {
+    expect(PAGE).toContain(
+      'import RecommendationsPage from "../../Components/Recommendations/RecommendationsPage";',
+    );
+    expect(PAGE).toContain(
+      squash(
+        "<RecommendationsPage resourceType={ MonitorRecommendationResourceType.DeviceManagementConnection } />",
+      ),
+    );
+    expect(PAGE).not.toContain("ModelAPI");
+    expect(PAGE).not.toContain("resourceIdentifier");
+  });
+
+  test("Inventory mounts it", () => {
+    const routes: string = readCode("Routes", "InventoryRoutes.tsx");
+
+    expect(routes).toContain(
+      'import ManagedDeviceConnectionRecommendations from "../Pages/Inventory/ManagedDeviceConnectionRecommendations";',
+    );
+    expect(routes).toContain(
+      squash(
+        'path={ InventoryRoutePath[ PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS ] || "" }',
+      ),
+    );
+    expect(routes).toContain("<ManagedDeviceConnectionRecommendations");
+  });
+
+  test("each connection's row opens its own", () => {
+    const action: string = TABLE.split('title: "Set up alerts",')[1]!.split(
+      "title:",
+    )[0]!;
+
+    expect(action).toContain(
+      "Navigation.navigate(getConnectionRecommendationsRoute(item.id!));",
+    );
+    expect(TABLE).toContain(
+      squash(
+        "RouteMap[ PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS ] as Route, { modelId: connectionId },",
+      ),
+    );
+  });
+
+  test("Managed Devices stays marked in Inventory's menu while it is open", () => {
+    const menu: string = readCode("Pages", "Inventory", "SideMenu.tsx");
+
+    expect(menu).toContain(
+      squash(
+        "const isOnConnectionRecommendations: boolean = Navigation.isOnThisPage( connectionRecommendationsRoute, );",
+      ),
+    );
+
+    const entry: string = menu
+      .split('title: "Managed Devices",')[1]!
+      .split("icon:")[0]!;
+
+    expect(entry).toContain(
+      squash(
+        "activeRoute: isOnConnectionRecommendations ? connectionRecommendationsRoute : undefined,",
+      ),
+    );
+  });
+
+  test("no side menu badges a row-hosted type", () => {
+    for (const resourceType of ROW_HOSTED_RESOURCE_TYPES) {
+      const member: string = memberNameOf(resourceType);
+
+      for (const file of SIDE_MENU_FILES) {
+        expect(readCodeAt(file)).not.toContain(
+          `resourceType={MonitorRecommendationResourceType.${member}}`,
+        );
+      }
     }
   });
 });
@@ -408,8 +618,11 @@ describe("every resource type badges its Recommendations side-menu entry", () =>
       },
     );
 
-    // One per resource type: no more (a stray wiring), no fewer (a missed one).
-    expect(badgedMenus.length).toBe(ALL_RESOURCE_TYPES.length);
+    /*
+     * One per resource type with a page of its own: no more (a stray
+     * wiring), no fewer (a missed one). A tab-hosted type has no menu.
+     */
+    expect(badgedMenus.length).toBe(ROUTED_RESOURCE_TYPES.length);
 
     for (const file of badgedMenus) {
       expect(readCodeAt(file)).toContain(
@@ -619,7 +832,7 @@ describe("MonitorRecommendations seeds its search and status from the URL", () =
 
   const initialFilterState: string = PAGE_CODE.split(
     "useState<RecommendationFilterState>(",
-  )[1]!.split("const [onCallPolicyDropdownOptions")[0]!;
+  )[1]!.split("const [hasOnCallPolicies")[0]!;
 
   test("the page reads ?search= and ?status= through the house Navigation util", () => {
     expect(PAGE_CODE).toContain(

@@ -1,3 +1,4 @@
+import { SMTP_TEST_FAILURES } from "Common/Types/Email/SmtpTestFailure";
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import AlertOwnerRule from "Common/Models/DatabaseModels/AlertOwnerRule";
@@ -37,6 +38,11 @@ import LabelRuleImportExport, {
 import { afterEach, describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  RouteAttributes,
+  pageRoutesIn,
+  routesAt,
+} from "../../Helpers/PageRoutes";
 
 /*
  * Docs overhaul task 14: what the Label and Owner Rules, Import and Export
@@ -69,6 +75,7 @@ const COMMON_UI: string = "packages/Common/UI/Components";
 
 const SOURCES: Record<string, string> = {
   monitorSideMenu: `${DASHBOARD}/Pages/Monitor/SideMenu.tsx`,
+  sloSideMenu: `${DASHBOARD}/Pages/Slo/SideMenu.tsx`,
   incidentSideMenu: `${DASHBOARD}/Pages/Incidents/SideMenu.tsx`,
   incidentLabelRules: `${DASHBOARD}/Pages/Incidents/Settings/IncidentLabelRules.tsx`,
   alertLabelRules: `${DASHBOARD}/Pages/Alerts/Settings/AlertLabelRules.tsx`,
@@ -422,27 +429,34 @@ function labelRuleTables(): Array<LabelRuleTableUse> {
 describe("Label and Owner Rules, against the Dashboard", () => {
   const page: string = english(RULES);
 
-  it("finds a product's rules under its Settings, and an incident's under Rules, both folded at first", () => {
+  /*
+   * Monitors moved their rules from Settings to a Rules section of their
+   * own (707b31213c2), as Incidents and Alerts file them; SLOs keep theirs
+   * under Settings.
+   */
+  it("finds a product's rules under its Settings, and a monitor's and an incident's under Rules, all folded at first", () => {
+    const slos: MenuSection = sectionOf(
+      objectMenuSections(readSource("sloSideMenu")),
+      "Settings",
+    );
     const monitors: MenuSection = sectionOf(
       objectMenuSections(readSource("monitorSideMenu")),
-      "Settings",
+      "Rules",
     );
     const incidents: MenuSection = sectionOf(
       objectMenuSections(readSource("incidentSideMenu")),
       "Rules",
     );
 
-    expect(monitors.items).toEqual(
-      expect.arrayContaining(["Label Rules", "Owner Rules"]),
-    );
-    expect(incidents.items).toEqual(
-      expect.arrayContaining(["Label Rules", "Owner Rules"]),
-    );
-    expect(startsFolded(monitors)).toBe(true);
-    expect(startsFolded(incidents)).toBe(true);
+    for (const section of [slos, monitors, incidents]) {
+      expect(section.items).toEqual(
+        expect.arrayContaining(["Label Rules", "Owner Rules"]),
+      );
+      expect(startsFolded(section)).toBe(true);
+    }
 
-    expect(page).toContain("**Monitors → Settings → Label Rules**");
-    expect(page).toContain("**Incidents → Rules → Label Rules**");
+    expect(page).toContain("**SLOs → Settings → Label Rules**");
+    expect(page).toContain("**Monitors → Rules → Label Rules**");
     expect(page).toContain(
       "**Settings** and **Rules** start folded in the side menu",
     );
@@ -612,8 +626,10 @@ describe("Label and Owner Rules, against the Dashboard", () => {
 
     const list: string = readSource("monitorLabelRules");
 
-    expect(list).toContain('<Pill color={Green} text="Enabled" />');
-    expect(list).toContain('<Pill color={Red} text="Disabled" />');
+    expect(list).toContain(
+      'import EnabledPill from "Common/UI/Components/Pill/EnabledPill";',
+    );
+    expect(list).toContain("<EnabledPill isEnabled={item.isEnabled} />");
 
     expect(page).toContain(
       `**${MORE_FIELDS_SECTION_TITLE}** holds the optional **Description** and, on an owner rule, **Notify Owners**, which is on by default`,
@@ -621,7 +637,7 @@ describe("Label and Owner Rules, against the Dashboard", () => {
     expect(page).toContain(
       "The rule starts enabled, and the list shows it with a green **Enabled** pill.",
     );
-    expect(page).toContain("the list then shows a red **Disabled** pill");
+    expect(page).toContain("the list then shows a grey **Disabled** pill");
   });
 
   it("names the inherit switches as the form draws them, an alert's one monitor singular", () => {
@@ -941,7 +957,7 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     );
 
     expect(notifications.items).toEqual(
-      expect.arrayContaining(["Notification Settings", "Notification Logs"]),
+      expect.arrayContaining(["Notification Channels", "Notification Logs"]),
     );
     /*
      * Folded under the page's More settings: most projects never add a mail
@@ -958,10 +974,10 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     expect(button).toBe("Create SMTP Config");
 
     expect(page).toContain(
-      `Add a project's mail server on **Project Settings > Notifications > Notification Settings**, in the **${card}** card under **${MORE_SETTINGS_SECTION_TITLE}**.`,
+      `Add a project's mail server on **Project Settings > Notifications > Notification Channels**, in the **${card}** card under **${MORE_SETTINGS_SECTION_TITLE}**.`,
     );
     expect(page).toContain(
-      `On **Project Settings > Notifications > Notification Settings**, open **${MORE_SETTINGS_SECTION_TITLE}** and click **${button}** in the **${card}** card.`,
+      `On **Project Settings > Notifications > Notification Channels**, open **${MORE_SETTINGS_SECTION_TITLE}** and click **${button}** in the **${card}** card.`,
     );
   });
 
@@ -1061,26 +1077,28 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     );
   });
 
-  it("quotes the test's refusals as the server words them, and says which carry the reason", () => {
+  /*
+   * Each refusal says what happened and what to check in OneUptime's words,
+   * and the mail server's own answer goes beside it, for the dialog to fold
+   * under Details (#7268): the page quotes each by its first sentence, and
+   * says where the server's answer is.
+   */
+  it("quotes the test's refusals as the server words them, and says the server's answer is under Details", () => {
     const api: string = readSource("smtpConfigApi");
     const mail: string = readSource("mailService");
 
-    // A Graph or an OAuth config's refusal ends with the error itself; any other's does not.
-    expect(api).toMatch(
-      /"Microsoft Graph send failed: " \+\s*\(err instanceof Error/,
-    );
-    expect(api).toMatch(
-      /"Cannot send email with OAuth authentication\.[^"]*Error: " \+\s*\(err instanceof Error/,
-    );
-    expect(api).toMatch(
-      /throw new BadDataException\(\s*"Cannot send email\. Please check your SMTP config\.[^"]*",\s*\);/,
-    );
+    // Each transport's words, with the server's own answer as the details.
+    expect(api).toContain("throw new OtherSystemFailureException({");
+    for (const words of ["microsoftGraph", "oauth", "smtp"]) {
+      expect(api).toContain(`...SMTP_TEST_FAILURES.${words},`);
+    }
+    expect(api).toContain("details: err,");
     expect(mail).toContain('targetLabel: "SMTP server",');
 
     for (const message of [
-      "Cannot send email. Please check your SMTP config.",
-      "Cannot send email with OAuth authentication",
-      "Microsoft Graph send failed",
+      SMTP_TEST_FAILURES.smtp.whatHappened,
+      SMTP_TEST_FAILURES.oauth.whatHappened,
+      SMTP_TEST_FAILURES.microsoftGraph.whatHappened,
       "SMTP server host … could not be reached",
     ]) {
       expect({
@@ -1090,8 +1108,12 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     }
 
     expect(page).toContain(
-      "**Send Test Email** shows it only for an OAuth config; for the others, find it under **View Status Message** on the **Email** tab of the notification logs.",
+      "The server's own answer is under **Details**, below the message.",
     );
+    expect(page).toContain(
+      "**Send Test Email** shows it under **Details**, below its message.",
+    );
+    expect(page).not.toContain("Cannot send email");
   });
 
   it("refuses an unreachable host on Cloud in one sentence, and says why on a self-hosted install", async () => {
@@ -1175,14 +1197,25 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     );
   });
 
-  it("finds the server's own answer where the logs keep it", () => {
+  /*
+   * Send Test Email shows the server's own answer folded under Details,
+   * below what happened (#7268): the page sends a reader there, not to
+   * the notification logs, which keep every other email's answer still.
+   */
+  it("finds the server's own answer under Details, where Send Test Email shows it", () => {
     const tabs: string = readSource("notificationLogsTabs");
+    const table: string = readSource("customSmtpTable");
 
     expect(tabs).toMatch(/name: "Email",\s*children: <EmailLogsTable/);
     expect(readSource("emailLogsTable")).toContain(
       'title: "View Status Message",',
     );
+    expect(table).toContain("setErrorDetails(readOtherSystemDetails(err));");
+    expect(table).toContain("<OtherSystemDetails");
     expect(page).toContain(
+      "The server's own answer is under **Details**, below the message.",
+    );
+    expect(page).not.toContain(
       "open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row",
     );
   });
@@ -1202,7 +1235,7 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
       'placeholder: "https://graph.microsoft.com/.default",',
     );
     expect(readSource("smtpFormFields")).toContain(
-      "For Microsoft 365 SMTP: https://outlook.office365.com/.default. For Google: https://mail.google.com/",
+      "Microsoft 365 SMTP: https://outlook.office365.com/.default. Google: https://mail.google.com/",
     );
 
     expect(page).toContain("**Mail.Send** application permission");
@@ -1240,19 +1273,26 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
 describe("Forms Overview, against the form's menus and routes", () => {
   const page: string = english(FORMS);
 
-  it("lists a form's pages in the order its menu shows them, Duplicate and Delete under Advanced", () => {
+  it("lists a form's pages in the order its menu shows them, Duplicate, Audit Logs and Delete under Advanced", () => {
     const sections: Array<MenuSection> = jsxMenuSections(
       readSource("formViewSideMenu"),
     );
     const form: MenuSection = sectionOf(sections, "Form");
+    const publicLink: MenuSection = sectionOf(sections, "Public Link");
     const advanced: MenuSection = sectionOf(sections, "Advanced");
 
     expect(tableFirstCells(page, "## A form's pages")).toEqual([
       ...form.items,
+      ...publicLink.items,
       ...advanced.items,
     ]);
-    expect(advanced.items).toEqual(["Duplicate Form", "Delete Form"]);
+    expect(advanced.items).toEqual([
+      "Duplicate Form",
+      "Audit Logs",
+      "Delete Form",
+    ]);
     expect(page).toContain("| **Duplicate Form** | Under **Advanced**:");
+    expect(page).toContain("| **Audit Logs** | Under **Advanced**:");
     expect(page).toContain(
       "| **Delete Form** | Deleting the form, under **Advanced**.",
     );
@@ -1280,12 +1320,26 @@ describe("Forms Overview, against the form's menus and routes", () => {
 
   it("gives the product's address and a form's link as the routes spell them", () => {
     const accounts: string = readSource("accountsApp");
+    // The Accounts app mounts react-router's <Route> by its own name.
+    const accountsRoutes: Array<RouteAttributes> = pageRoutesIn(
+      path.join(REPO_DIR, SOURCES["accountsApp"]!),
+      "Route",
+    );
 
     expect(readSource("dashboardRouteMap")).toContain(
       "[PageMap.FORMS]: new Route(`/dashboard/${RouteParams.ProjectID}/forms`),",
     );
-    expect(accounts).toContain('path="/accounts/form/:shareKey"');
-    expect(accounts).toContain('path="/accounts/incident-form/:shareKey"');
+    expect(routesAt(accountsRoutes, '"/accounts/form/:shareKey"')).toEqual([
+      { path: '"/accounts/form/:shareKey"', element: "<FormPage />" },
+    ]);
+    expect(
+      routesAt(accountsRoutes, '"/accounts/incident-form/:shareKey"'),
+    ).toEqual([
+      {
+        path: '"/accounts/incident-form/:shareKey"',
+        element: "<LegacyIncidentFormRedirect />",
+      },
+    ]);
     expect(accounts).toContain(
       "to={`/accounts/form/${encodeURIComponent(shareKey)}`}",
     );

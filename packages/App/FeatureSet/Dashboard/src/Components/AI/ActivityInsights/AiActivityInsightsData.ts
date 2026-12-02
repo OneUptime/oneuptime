@@ -2,6 +2,7 @@ import {
   AI_ACTIVITY_INSIGHTS_RECENT_WINDOW_IN_DAYS,
   AI_ACTIVITY_INSIGHTS_RECURRING_ATTENTION_MIN,
   AiActivityCoverage,
+  AiActivityFailedCommand,
   AiActivityFinding,
   AiActivityFixApprovalSources,
   AiActivityFixOutcomes,
@@ -29,10 +30,14 @@ import { Gray500, Red500, Yellow500 } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  DOT_ZERO_INLINE_SEPARATOR,
   getGlobalTranslator,
+  INLINE_SEPARATOR,
+  PluralTemplate,
+  TemplateValues,
   translatableTerm,
-  translatePlural,
-  translateTemplate,
+  translatePlural as translatePluralAsGiven,
+  translateTemplate as translateTemplateAsGiven,
   translateTerm,
   translationKey,
   Translator,
@@ -67,6 +72,73 @@ import {
  */
 
 export const AI_INSIGHTS_PAGE_TITLE: string = translationKey("AI Insights");
+
+/*
+ * EVERY COUNT IN THE READER'S DIGITS. A template writes a value as it is
+ * given, and only a plural's own {{count}} was written the reader's way:
+ * a Persian page read "It happened ۱۲ times in the last 30 days" and "۳ of
+ * them were in the last 7 days, up from 1", and a German one "1240" where
+ * it writes "1.240". So every sentence of the page is filled through these
+ * two: each number among its values is a count, written as the reader's
+ * language writes numbers. A record's number ("#1042") is an identifier,
+ * not a count, and goes in as text (describeSubject).
+ */
+export function countsInReaderDigits(
+  values: TemplateValues | undefined,
+  translator: Translator = getGlobalTranslator(),
+): TemplateValues | undefined {
+  if (!values) {
+    return values;
+  }
+
+  const written: TemplateValues = {};
+
+  for (const name of Object.keys(values)) {
+    const value: TemplateValues[string] = values[name]!;
+
+    written[name] =
+      typeof value === "number" ? translator.formatNumber(value) : value;
+  }
+
+  return written;
+}
+
+function translateTemplate(template: string, values?: TemplateValues): string {
+  return translateTemplateAsGiven(template, countsInReaderDigits(values));
+}
+
+function translatePlural(
+  template: PluralTemplate,
+  count: number,
+  values?: TemplateValues,
+): string {
+  return translatePluralAsGiven(template, count, countsInReaderDigits(values));
+}
+
+/*
+ * FACTS ON ONE LINE - "3 fixes proposed · 2 applied" - with a middle dot
+ * between them, and with a bullet on a Persian line, as every line of facts
+ * in the product sets them apart there (Types/Translator's
+ * getInlineSeparator, InlineSeparator): Persian writes zero as a dot
+ * ("۰"), so a middle dot beside a count read as one more digit of it, "۴
+ * applied · ۲ verified" as "۴۰" and "۲۰". Read from the facts themselves,
+ * as ListSeparator reads a list, so a line a locale has not translated yet
+ * keeps its English dots.
+ */
+export const AI_INSIGHTS_FACT_SEPARATOR: string = INLINE_SEPARATOR;
+
+// Persian (and Arabic and Urdu) facts are set apart with a bullet.
+const ARABIC_SCRIPT_REGEX: RegExp = /\p{Script=Arabic}/u;
+
+export function joinFacts(facts: ReadonlyArray<string>): string {
+  const isArabicScript: boolean = facts.some((fact: string): boolean => {
+    return ARABIC_SCRIPT_REGEX.test(fact);
+  });
+
+  return facts.join(
+    isArabicScript ? DOT_ZERO_INLINE_SEPARATOR : AI_INSIGHTS_FACT_SEPARATOR,
+  );
+}
 
 export const AI_INSIGHTS_EMPTY_TITLE: string = translationKey(
   "Nothing to show yet",
@@ -213,6 +285,42 @@ function readCoverage(value: JSONObject): AiActivityCoverage {
           : null;
       },
     ),
+  };
+}
+
+/*
+ * A failed command (#9749): its id and when it ended, or nothing. What it
+ * ran, its exit code, the agent's words, why AI ran it and its incident or
+ * alert only when the body has them.
+ */
+function readFailedCommand(value: unknown): AiActivityFailedCommand | null {
+  if (!isObject(value)) {
+    return null;
+  }
+
+  const id: string | null = readString(value["id"]);
+  const at: string | null = readString(value["at"]);
+
+  if (!id || !at || Number.isNaN(Date.parse(at))) {
+    return null;
+  }
+
+  const command: string | null = readString(value["command"]);
+  const exitCode: unknown = value["exitCode"];
+  const errorMessage: string | null = readString(value["errorMessage"]);
+  const origin: string | null = readString(value["origin"]);
+  const subject: AiActivitySubject | null = readSubject(value["subject"]);
+
+  return {
+    id,
+    at,
+    ...(command ? { command } : {}),
+    ...(typeof exitCode === "number" && Number.isInteger(exitCode)
+      ? { exitCode }
+      : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+    ...(origin ? { origin } : {}),
+    ...(subject ? { subject } : {}),
   };
 }
 
@@ -464,6 +572,9 @@ function readInsight(value: unknown): AiActivityInsight | null {
   const verifiedCount: number | undefined = readOptionalCount(
     value["verifiedCount"],
   );
+  const approvedFirstByReaderCount: number | undefined = readOptionalCount(
+    value["approvedFirstByReaderCount"],
+  );
   const problemKey: string | null = readString(value["problemKey"]);
   const title: string | null = readString(value["title"]);
   const firstSeenAt: string | null = readString(value["firstSeenAt"]);
@@ -518,11 +629,30 @@ function readInsight(value: unknown): AiActivityInsight | null {
       : {}),
     ...(evidenceCount !== undefined ? { evidenceCount } : {}),
     ...(verifiedCount !== undefined ? { verifiedCount } : {}),
+    ...(approvedFirstByReaderCount !== undefined
+      ? { approvedFirstByReaderCount }
+      : {}),
     ...(insightId ? { insightId } : {}),
     ...(insightSeverity ? { insightSeverity } : {}),
     ...(insightType ? { insightType } : {}),
     ...(reason ? { reason: reason as InvestigationNotStartedCode } : {}),
   };
+}
+
+/*
+ * The fixes a FixesAwaitingApproval insight counts, by whose approval they
+ * wait for: the ones the reader gave the first of two approvals wait for
+ * someone else's (#6422), the others for the reader's.
+ */
+export function getAwaitingApprovalSplit(
+  insight: Pick<AiActivityInsight, "count" | "approvedFirstByReaderCount">,
+): { approvedFirst: number; others: number } {
+  const approvedFirst: number = Math.min(
+    Math.max(insight.approvedFirstByReaderCount || 0, 0),
+    insight.count,
+  );
+
+  return { approvedFirst, others: insight.count - approvedFirst };
 }
 
 /*
@@ -605,6 +735,15 @@ export function parseAiActivityInsights(
       value["preventiveInsights"],
       readPreventiveInsight,
     ),
+    // What "N failed" opens: only beside a count that says so.
+    ...(Array.isArray(value["failedCommandList"]) && readTotals.failedCommands
+      ? {
+          failedCommandList: readList(
+            value["failedCommandList"],
+            readFailedCommand,
+          ),
+        }
+      : {}),
     isPartial: value["isPartial"] === true,
     // The incidents' and alerts' own sections, only when the body has them.
     ...(subjectKind === "incident" || subjectKind === "alert"
@@ -733,13 +872,15 @@ export function describeSubject(subject: AiActivitySubject): string {
 
     if (number !== undefined && title) {
       return translateTemplate("Incident #{{number}}: {{title}}", {
-        number,
+        number: number.toString(),
         title,
       });
     }
 
     if (number !== undefined) {
-      return translateTemplate("Incident #{{number}}", { number });
+      return translateTemplate("Incident #{{number}}", {
+        number: number.toString(),
+      });
     }
 
     return title
@@ -759,11 +900,16 @@ export function describeSubject(subject: AiActivitySubject): string {
   }
 
   if (number !== undefined && title) {
-    return translateTemplate("Alert #{{number}}: {{title}}", { number, title });
+    return translateTemplate("Alert #{{number}}: {{title}}", {
+      number: number.toString(),
+      title,
+    });
   }
 
   if (number !== undefined) {
-    return translateTemplate("Alert #{{number}}", { number });
+    return translateTemplate("Alert #{{number}}", {
+      number: number.toString(),
+    });
   }
 
   return title
@@ -798,9 +944,15 @@ export function getProblemTitle(problem: AiActivityProblem): string {
   return problem.title || describeSubject(problem.latestSubject);
 }
 
-// "Deployment: oneuptime-home" — the way alert titles name a part.
+/*
+ * "Deployment: oneuptime-home" — the way alert titles name a part, with the
+ * reader's own colon ("Déploiement : oneuptime-home").
+ */
 export function describeObject(object: AiActivityObject): string {
-  return `${translateTerm(object.name)}: ${object.value}`;
+  return translateTemplate("{{label}}: {{identifier}}", {
+    label: translatableTerm(object.name),
+    identifier: object.value,
+  });
 }
 
 // "Node gke-pool-3" — a part as a sentence names it.
@@ -867,6 +1019,13 @@ export interface AiInsightWordingContext {
   noun: string;
   // When the insights were made: what "this week" and "new" are measured from.
   generatedAt?: string | undefined;
+  /*
+   * Whether the reader may approve the fixes that wait, as the server asks
+   * (RemediationFixActGate): false when their permissions certainly do not
+   * let them, and a fix then waits for approval - not theirs, as the AI
+   * card's Remediation step says it to them. Left out, theirs.
+   */
+  mayApproveFixes?: boolean | undefined;
 }
 
 // A short badge beside an insight's or a problem's heading.
@@ -1074,14 +1233,44 @@ export function describeInsightHeadline(
         insight.count,
       );
 
-    case AiActivityInsightKind.FixesAwaitingApproval:
+    case AiActivityInsightKind.FixesAwaitingApproval: {
+      if (context.mayApproveFixes === false) {
+        return translatePlural(
+          {
+            one: "A fix is waiting for approval",
+            other: "{{count}} fixes are waiting for approval",
+          },
+          insight.count,
+        );
+      }
+
+      /*
+       * A fix the reader approved first waits for someone else's approval,
+       * not theirs (#6422): the title counts only the fixes that wait for
+       * the reader, and says so of the rest when there are no others.
+       */
+      const split: { approvedFirst: number; others: number } =
+        getAwaitingApprovalSplit(insight);
+
+      if (split.approvedFirst > 0 && split.others === 0) {
+        return translatePlural(
+          {
+            one: "A fix you approved first is waiting for someone else's approval",
+            other:
+              "{{count}} fixes you approved first are waiting for someone else's approval",
+          },
+          split.approvedFirst,
+        );
+      }
+
       return translatePlural(
         {
           one: "A fix is waiting for your approval",
           other: "{{count}} fixes are waiting for your approval",
         },
-        insight.count,
+        split.others,
       );
+    }
 
     case AiActivityInsightKind.ReadyForAutomaticFixes:
       return translateTemplate(
@@ -1342,19 +1531,50 @@ export function describeInsightFacts(
 
       return facts;
 
-    case AiActivityInsightKind.FixesAwaitingApproval:
-      facts.push(
-        translatePlural(
-          {
-            one: "OneUptime AI has it ready: it runs as soon as someone approves it.",
-            other:
-              "OneUptime AI has them ready: each runs as soon as someone approves it.",
-          },
-          insight.count,
-        ),
-      );
+    case AiActivityInsightKind.FixesAwaitingApproval: {
+      const split: { approvedFirst: number; others: number } =
+        context.mayApproveFixes === false
+          ? { approvedFirst: 0, others: insight.count }
+          : getAwaitingApprovalSplit(insight);
+
+      if (split.others > 0) {
+        facts.push(
+          translatePlural(
+            {
+              one: "OneUptime AI has it ready: it runs as soon as someone approves it.",
+              other:
+                "OneUptime AI has them ready: each runs as soon as someone approves it.",
+            },
+            split.others,
+          ),
+        );
+      }
+
+      // What the reader approved first waits for another person, not them.
+      if (split.approvedFirst > 0) {
+        facts.push(
+          split.others > 0
+            ? translatePlural(
+                {
+                  one: "{{count}} more you approved first waits for someone else's approval.",
+                  other:
+                    "{{count}} more you approved first wait for someone else's approval.",
+                },
+                split.approvedFirst,
+              )
+            : translatePlural(
+                {
+                  one: "It holds a riskier change, so it runs once someone else approves it too.",
+                  other:
+                    "They hold riskier changes, so each runs once someone else approves it too.",
+                },
+                split.approvedFirst,
+              ),
+        );
+      }
 
       return facts;
+    }
 
     case AiActivityInsightKind.ReadyForAutomaticFixes: {
       facts.push(
@@ -1598,7 +1818,7 @@ export function describeProblemCount(problem: AiActivityProblem): string {
     parts.push(lastSeen);
   }
 
-  return parts.join(" · ");
+  return joinFacts(parts);
 }
 
 // A preventive insight's line: how often it was seen, and when last.
@@ -1622,7 +1842,7 @@ export function describePreventiveInsight(
     parts.push(lastSeen);
   }
 
-  return parts.join(" · ");
+  return joinFacts(parts);
 }
 
 /*
@@ -1671,7 +1891,7 @@ export function describeProblemFixes(
     );
   }
 
-  return parts.join(" · ");
+  return joinFacts(parts);
 }
 
 /*
@@ -1733,7 +1953,7 @@ export function describeProblemVerdicts(
     );
   }
 
-  return parts.length > 0 ? parts.join(" · ") : null;
+  return parts.length > 0 ? joinFacts(parts) : null;
 }
 
 /*
@@ -1757,7 +1977,7 @@ export function describeHotspot(hotspot: AiActivityHotspot): string {
     parts.push(lastSeen);
   }
 
-  return parts.join(" · ");
+  return joinFacts(parts);
 }
 
 /*
@@ -1789,7 +2009,7 @@ export function describeResourceHotspot(
     parts.push(lastSeen);
   }
 
-  return parts.join(" · ");
+  return joinFacts(parts);
 }
 
 /*
@@ -2032,6 +2252,44 @@ export function describeTrendWeeks(trend: Array<AiActivityTrendDay>): string {
   );
 }
 
+// A trend day's key: the UTC day it counts, as the server writes it.
+const TREND_DAY_REGEX: RegExp = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/*
+ * A trend day as the reader's calendar writes it - "07 Oct", "07. Okt.",
+ * "۰۷ اکتبر" - where the chart's ends and each bar's hover said "2026-10-07"
+ * in every language. The trend counts UTC days, so the day is read at its
+ * own noon UTC and shown as that same day wherever the reader is (as the
+ * cloud costs' Daily spend does): never the day before in America, or the
+ * day after in New Zealand. A key it cannot read is shown as written.
+ */
+export function describeTrendDate(date: string): string {
+  const parts: RegExpExecArray | null = TREND_DAY_REGEX.exec(date);
+
+  if (!parts) {
+    return date;
+  }
+
+  const utcNoon: Date = new Date(
+    Date.UTC(
+      Number(parts[1]),
+      Number(parts[2]) - 1,
+      Number(parts[3]),
+      12,
+      0,
+      0,
+    ),
+  );
+
+  if (Number.isNaN(utcNoon.getTime())) {
+    return date;
+  }
+
+  return OneUptimeDate.getDateAsLocalDayMonthString(
+    OneUptimeDate.getLocalDateFromWallClockInTimezone(utcNoon, "UTC"),
+  );
+}
+
 /*
  * A day's bar, on hover. Without the fixes for a reader who may not see
  * them: their 0 would read as "no fixes".
@@ -2044,7 +2302,7 @@ export function describeTrendDay(
     return translateTemplate(
       "{{date}}: {{investigations}} investigations, {{failed}} failed",
       {
-        date: day.date,
+        date: describeTrendDate(day.date),
         investigations: day.investigations,
         failed: day.failedInvestigations,
       },
@@ -2054,7 +2312,7 @@ export function describeTrendDay(
   return translateTemplate(
     "{{date}}: {{investigations}} investigations, {{failed}} failed, {{fixes}} fixes",
     {
-      date: day.date,
+      date: describeTrendDate(day.date),
       investigations: day.investigations,
       failed: day.failedInvestigations,
       fixes: day.fixes,

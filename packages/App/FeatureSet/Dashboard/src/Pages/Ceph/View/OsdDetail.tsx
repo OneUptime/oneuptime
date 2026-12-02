@@ -5,7 +5,7 @@ import Card from "Common/UI/Components/Card/Card";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import React, { FunctionComponent, ReactElement } from "react";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
@@ -21,6 +21,8 @@ import useCephPart, {
   CephPart,
 } from "../../../Components/Ceph/Part/UseCephPart";
 import { CephAssessment, assessCephOsd } from "../Utils/CephHealth";
+import { getCephPartAttention } from "../Utils/CephPartAttention";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -48,7 +50,7 @@ const CephClusterOsdDetail: FunctionComponent<
   });
 
   if (part.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (part.error) {
@@ -67,6 +69,15 @@ const CephClusterOsdDetail: FunctionComponent<
         newestSeenAt: part.newestSeenAt,
       })
     : null;
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getCephPartAttention({
+    kind: "Osd",
+    externalId: osdName,
+    row: part.row,
+    newestSeenAt: part.newestSeenAt,
+    routeFor: routes.getPartRoute,
+    now: part.readAt,
+  });
 
   const buildOsdQuery: (args: {
     variable: string;
@@ -157,7 +168,7 @@ const CephClusterOsdDetail: FunctionComponent<
     {
       name: "Overview",
       children: part.isLoadingRows ? (
-        <PageLoader isVisible={true} />
+        <PageSkeleton />
       ) : part.rowError ? (
         <ResourcePartReadError
           testId="ceph-osd-read-error"
@@ -171,7 +182,7 @@ const CephClusterOsdDetail: FunctionComponent<
           clusterName={clusterName}
           externalId={osdName}
           row={part.row}
-          newestSeenAt={part.newestSeenAt}
+          attention={attention}
           routes={routes}
           now={part.readAt}
         />
@@ -202,8 +213,9 @@ const CephClusterOsdDetail: FunctionComponent<
         clusterName={clusterName}
         clusterRoute={routes.clusterRoute}
         now={part.readAt}
+        attention={attention}
       />
-      <Tabs tabs={tabs} wrap={true} onTabChange={() => {}} />
+      <Tabs label="OSD" tabs={tabs} wrap={true} onTabChange={() => {}} />
     </div>
   );
 };

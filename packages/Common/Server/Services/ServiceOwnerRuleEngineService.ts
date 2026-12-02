@@ -18,14 +18,18 @@ import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLim
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import OwnerRuleAssignment, {
+  OwnersAdded,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleFeed from "../Utils/Rules/OwnerRuleFeed";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
@@ -113,6 +117,7 @@ class ServiceOwnerRuleEngineServiceClass
         service: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
       logger.error(`Error running service owner rules: ${error}`, {
@@ -129,6 +134,8 @@ class ServiceOwnerRuleEngineServiceClass
     service: Service;
     rules: Array<ServiceOwnerRule>;
     allowOwnerNotification: boolean;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { service, rules } = data;
 
@@ -153,9 +160,9 @@ class ServiceOwnerRuleEngineServiceClass
     }
 
     /*
-     * Service owner rows carry no notification flag and nothing notifies a
-     * service owner on add, so the notify split below only decides which
-     * rule an owner is attributed to - it changes nothing that is written.
+     * Each owner is written told or not by the rules that add them: a rule
+     * whose Notify Owners is on writes them not told, for the Workers'
+     * ServiceOwners job to tell (#9700), one with it off writes them told.
      */
     const usersByNotify: Map<boolean, Set<string>> = new Map([
       [true, new Set()],
@@ -235,7 +242,13 @@ class ServiceOwnerRuleEngineServiceClass
       }),
     );
 
-    let ownersAdded: number = 0;
+    /*
+     * What the adds did: the owners written, and the ones skipped and why -
+     * a user who has left the project, a team that is not one of its teams
+     * (#9933). The count, the result and the rules credited are made from
+     * these.
+     */
+    const outcome: OwnersAdded = OwnerRuleAssignment.noOwnersAdded();
 
     for (const notify of [true, false]) {
       const userIds: Array<string> = Array.from(
@@ -254,15 +267,17 @@ class ServiceOwnerRuleEngineServiceClass
         owner.serviceId = service.id;
         owner.projectId = service.projectId;
         owner.userId = new ObjectID(userId);
-        if (
-          await OwnerRuleAssignment.createOwner({
+        owner.isOwnerNotified = !notify;
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "userId",
+          id: new ObjectID(userId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: ServiceOwnerUserService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
 
       for (const teamId of teamIds) {
@@ -270,21 +285,43 @@ class ServiceOwnerRuleEngineServiceClass
         owner.serviceId = service.id;
         owner.projectId = service.projectId;
         owner.teamId = new ObjectID(teamId);
-        if (
-          await OwnerRuleAssignment.createOwner({
+        owner.isOwnerNotified = !notify;
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "teamId",
+          id: new ObjectID(teamId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: ServiceOwnerTeamService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
     }
 
+    const ownersAdded: number = outcome.userIds.length + outcome.teamIds.length;
+
+    OwnerRuleFeed.logSkipped({
+      engine: "ServiceOwnerRuleEngine",
+      record: `service ${service.id.toString()}`,
+      outcome: outcome,
+      logAttributes: {
+        projectId: service.projectId.toString(),
+      } as LogAttributes,
+    });
+
+    /*
+     * Nothing added. When every owner its rules name was skipped, the run
+     * could not update this resource: never "already applied", which would
+     * say it has owners it does not (OwnerRuleFeed.getResult).
+     */
     if (ownersAdded === 0) {
-      return RuleApplicationResultUtil.alreadyApplied();
+      return OwnerRuleFeed.getResult(outcome);
     }
+
+    // Credited: the rules that brought an owner this run added (#9933).
+    const rulesThatAdded: Array<ServiceOwnerRule> =
+      OwnerRuleFeed.getRulesThatAdded(matchedRules, outcome);
 
     logger.debug(
       `ServiceOwnerRuleEngine added owners to service ${service.id}`,
@@ -304,10 +341,10 @@ class ServiceOwnerRuleEngineServiceClass
         mdText`👥 Owners were added to ${await ServiceService.getServiceMarkdownLink(
           service.projectId,
           service.id,
-        )} by ${matchedRules.length} owner ${matchedRules.length === 1 ? "rule" : "rules"}.`.toString(),
+        )} by ${rulesThatAdded.length} owner ${rulesThatAdded.length === 1 ? "rule" : "rules"}.`.toString(),
       moreInformationInMarkdown: RuleFeedMarkdown.matchedRulesLine({
         ruleKind: "Owner",
-        ruleNames: matchedRules.map((rule: ServiceOwnerRule): string => {
+        ruleNames: rulesThatAdded.map((rule: ServiceOwnerRule): string => {
           return rule.name || rule.id?.toString() || "Unnamed rule";
         }),
       }).toString(),

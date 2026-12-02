@@ -1,6 +1,15 @@
+import { DURATION_COUNTS } from "../SecurityEvents/Blocklist/BlocklistCopy";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import {
+  SecurityBlockAction,
+  SecurityBlockDuration,
+} from "Common/Types/SecurityBlocklist/SecurityBlock";
 import { SecurityPlaybookActionType } from "Common/Types/SecurityPlaybook/SecurityPlaybookAction";
-import { SecurityPlaybookStep } from "Common/Types/SecurityPlaybook/SecurityPlaybookStep";
+import {
+  BlockAddressConfig,
+  SecurityPlaybookStep,
+  readBlockAddressConfig,
+} from "Common/Types/SecurityPlaybook/SecurityPlaybookStep";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -242,6 +251,7 @@ export function summarizeSecurityPlaybookStep(
     case SecurityPlaybookActionType.EndOktaSessions:
     case SecurityPlaybookActionType.ContainCrowdStrikeHost:
     case SecurityPlaybookActionType.IsolateDefenderDevice:
+    case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.DisableEntraIdUser:
     case SecurityPlaybookActionType.SignOutEntraIdUser:
     case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -249,6 +259,7 @@ export function summarizeSecurityPlaybookStep(
     case SecurityPlaybookActionType.UnsuspendOktaUser:
     case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
     case SecurityPlaybookActionType.ReleaseDefenderDevice:
+    case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
     case SecurityPlaybookActionType.EnableEntraIdUser:
     case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser: {
       const connection: string = named(
@@ -317,6 +328,19 @@ export function summarizeSecurityPlaybookStep(
           "A pull request for each exception the case's requests threw",
         ) || ""
       );
+    case SecurityPlaybookActionType.StopRun: {
+      // Why it stops, in the playbook's own words - or what stopping does.
+      const reason: string = text(config, "reason")
+        .slice(0, 200)
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (reason) {
+        return reason.length > 80 ? `${reason.slice(0, 80)}…` : reason;
+      }
+
+      return translator.translateText("The steps after it do not run") || "";
+    }
     case SecurityPlaybookActionType.BlockDataStorePublicAccess:
       return (
         translator.translateText(
@@ -327,6 +351,36 @@ export function summarizeSecurityPlaybookStep(
       return (
         translator.translateText(
           "The snapshots of the databases the case is about",
+        ) || ""
+      );
+    // How a block of the case's addresses goes, and for how long (#10342).
+    case SecurityPlaybookActionType.BlockAddress: {
+      const block: BlockAddressConfig = readBlockAddressConfig(config);
+      const isChallenge: boolean =
+        block.blockAction === SecurityBlockAction.Challenge;
+
+      if (block.duration === SecurityBlockDuration.UntilLifted) {
+        return (
+          translator.translateText(
+            isChallenge
+              ? "Challenged, until someone lifts it"
+              : "Blocked, until someone lifts it",
+          ) || ""
+        );
+      }
+
+      const length: { count: number; plural: { one: string; other: string } } =
+        DURATION_COUNTS[block.duration];
+
+      return translator.translateTemplate(
+        isChallenge ? "Challenged, for {{length}}" : "Blocked, for {{length}}",
+        { length: translator.translatePlural(length.plural, length.count) },
+      );
+    }
+    case SecurityPlaybookActionType.LiftAddressBlock:
+      return (
+        translator.translateText(
+          "The block on each address the case is about",
         ) || ""
       );
     default:

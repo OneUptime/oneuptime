@@ -14,6 +14,9 @@
  */
 
 import Icon from "../../Icon/Icon";
+import Button, { ButtonSize, ButtonStyleType } from "../../Button/Button";
+import ButtonType from "../../Button/ButtonTypes";
+import ErrorSentence from "../../ErrorMessage/ErrorSentence";
 import IconProp from "../../../../Types/Icon/IconProp";
 import useClipboardCopy, {
   ClipboardCopy,
@@ -777,7 +780,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                 return (
                   <span
                     key={badge}
-                    className={`shrink-0 rounded border px-1 text-[10px] font-medium leading-4 ${DEFAULT_BADGE_CLASS}`}
+                    className={`shrink-0 rounded border px-1 text-xs font-medium leading-4 ${DEFAULT_BADGE_CLASS}`}
                   >
                     {badge}
                   </span>
@@ -819,7 +822,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
           {option.typeLabel && (
             <span
               data-part="kind"
-              className={`mt-0.5 shrink-0 rounded border border-gray-200 px-1.5 text-[10px] font-medium uppercase leading-4 tracking-wide ${quiet}`}
+              className={`mt-0.5 shrink-0 rounded border border-gray-200 px-1.5 text-xs font-medium uppercase leading-4 tracking-wide ${quiet}`}
             >
               {translator.translateText(option.typeLabel)}
             </span>
@@ -1090,7 +1093,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                         </span>
                         {group.subtitle ? (
                           <span
-                            className="truncate text-[11px] text-gray-500"
+                            className="truncate text-xs text-gray-500"
                             data-part="step-id"
                           >
                             {group.subtitle}
@@ -1123,7 +1126,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                                   {item.label}
                                 </span>
                                 {item.typeLabel ? (
-                                  <span className="ml-auto shrink-0 rounded border border-gray-200 px-1.5 text-[10px] font-medium uppercase leading-4 tracking-wide text-gray-400">
+                                  <span className="ml-auto shrink-0 rounded border border-gray-200 px-1.5 text-xs font-medium uppercase leading-4 tracking-wide text-gray-400">
                                     {translator.translateText(item.typeLabel)}
                                   </span>
                                 ) : null}
@@ -1361,7 +1364,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                       tabIndex={-1}
                       id={headerId}
                       data-testid="value-picker-empty-here-toggle"
-                      className={`flex w-full items-center gap-2 px-2 pb-1 text-left text-[11px] text-gray-500 hover:text-gray-700 focus:outline-none ${
+                      className={`flex w-full items-center gap-2 px-2 pb-1 text-left text-xs text-gray-500 hover:text-gray-700 focus:outline-none ${
                         hasValuesAbove
                           ? "border-t border-gray-100 pt-2"
                           : "pt-1"
@@ -1427,7 +1430,7 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                        */}
                       {section.subtitle && (
                         <span
-                          className="truncate text-[11px] text-gray-500"
+                          className="truncate text-xs text-gray-500"
                           data-part="group-subtitle"
                         >
                           {translator.translateText(section.subtitle)}
@@ -1487,10 +1490,11 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
 
           {drill && drillChildren?.status === ChildrenStatus.Failed && (
             <div className="px-3 py-2 text-xs text-amber-700">
-              {translator.translateTemplate(
-                "Couldn't load the fields of {{value}}: {{error}}",
-                { value: drill.item.label, error: drillChildren.error || "" },
-              )}
+              <ErrorSentence
+                template="Couldn't load the fields of {{value}}: {{error}}"
+                error={drillChildren.error}
+                values={{ value: drill.item.label }}
+              />
             </div>
           )}
 
@@ -1535,12 +1539,10 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
             picker.loadErrors.map((error: string) => {
               return (
                 <div key={error} className="px-3 py-2 text-xs text-amber-700">
-                  {translator.translateTemplate(
-                    "Couldn't load the variables: {{error}}",
-                    {
-                      error: error,
-                    },
-                  )}
+                  <ErrorSentence
+                    template="Couldn't load the variables: {{error}}"
+                    error={error}
+                  />
                 </div>
               );
             })}
@@ -1583,13 +1585,14 @@ const ValuePickerMenu: React.ForwardRefExoticComponent<
                   }
                 }}
               />
-              <button
-                type="submit"
-                className="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                data-testid="value-picker-path-insert"
-              >
-                {translator.translateText("Insert")}
-              </button>
+              <Button
+                title="Insert"
+                type={ButtonType.Submit}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                buttonSize={ButtonSize.Small}
+                className="shrink-0"
+                dataTestId="value-picker-path-insert"
+              />
             </div>
             {pathError && (
               <p className="mt-1 text-xs text-red-600" role="alert">

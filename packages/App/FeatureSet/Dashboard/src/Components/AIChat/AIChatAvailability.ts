@@ -60,7 +60,7 @@ const COPY: Record<AIChatUnavailableReason, AIChatUnavailableCopy> = {
     icon: IconProp.Sparkles,
     title: "AI features are disabled for this project",
     description:
-      "Ask AI is switched off along with every other AI feature in this project. A project owner can turn it back on with the Enable AI toggle.",
+      "Ask AI is switched off along with every other AI feature in this project. A Project Owner can turn it back on with the Enable AI toggle.",
     /*
      * AI Features is in the settings menu on every install; AI Credits is
      * shown only when billing is on, so a self-hosted user would be sent to
@@ -74,9 +74,9 @@ const COPY: Record<AIChatUnavailableReason, AIChatUnavailableCopy> = {
     icon: IconProp.Sparkles,
     title: "No LLM provider is configured for this project",
     description:
-      "Ask AI sends your questions to a model, and this project has no provider to send them to yet. Add one to start chatting.",
+      "Ask AI sends your questions to a model, and this project has no provider to send them to yet. Connect a provider to start chatting.",
     actionPage: PageMap.SETTINGS_AI_LLM_PROVIDERS,
-    actionLabel: translationKey("Add an LLM provider"),
+    actionLabel: translationKey("Connect an LLM Provider"),
     actionIcon: IconProp.Add,
   },
 };

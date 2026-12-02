@@ -23,7 +23,7 @@ Elke minuut pollt OneUptime elke ingeschakelde verbinding waarvan het pollinterv
 
 ## Voordat je begint
 
-- In OneUptime de rol Project Owner, Project Admin of Security Admin. Security Member en Security Viewer zien verbindingen en hun runhistorie, maar kunnen ze niet wijzigen.
+- In OneUptime de rol Projecteigenaar, Projectbeheerder of Beveiligingsbeheerder. Beveiligingslid en Beveiligingskijker zien verbindingen en hun runhistorie, maar kunnen ze niet wijzigen.
 - Een superbeheerder van Google Workspace, om domeinbrede delegatie toe te staan, en een beheerder als wie het serviceaccount optreedt, met het privilege Reports. Een superbeheerder heeft het.
 - Een Google Cloud-project waarin je een serviceaccount kunt maken en de Admin SDK API kunt inschakelen.
 - Voor Drive-activiteit: een editie met het auditlogboek van Drive, zoals Business Standard, Business Plus, Enterprise of Education.
@@ -45,10 +45,11 @@ De verbinding meldt zich aan met de sleutel van een serviceaccount en [domeinbre
 1. Open in de [Google Beheerdersconsole](https://admin.google.com), als superbeheerder, **Security → Access and data control → API controls → Manage domain-wide delegation** en selecteer **Add new**.
 2. Voer de **Unique ID** van het serviceaccount in als **Client ID**, en `https://www.googleapis.com/auth/admin.reports.audit.readonly` als **OAuth scope**. Selecteer **Authorize**. Google kan er een paar minuten over doen om het toe te passen.
 3. Om playbooks gebruikers te laten opschorten, de opschorting te laten opheffen en af te laten melden (zie [Inperking](/docs/telemetry/security-cases#inperking)), voeg je `https://www.googleapis.com/auth/admin.directory.user` en `https://www.googleapis.com/auth/admin.directory.user.security` toe aan de scopes van dezelfde client, gescheiden door komma's. De beheerder namens wie de verbinding werkt, moet die gebruikers dan beheren.
+4. Om een [beveiligingszaak](/docs/telemetry/security-cases#hoe-oneuptime-een-stap-controleert) te laten controleren of een account dat een aanval aan een groep toevoegde, er weer uit is gehaald, voeg je `https://www.googleapis.com/auth/admin.directory.group.member.readonly` op dezelfde manier toe. Deze scope leest de leden van een groep en verder niets, voor een beheerder die groepen mag lezen. Zonder deze scope noemt de zaak elke wijziging van die soort, zodat je die zelf bevestigt, en zegt ze welke scope je moet toevoegen, met een link naar het formulier van deze verbinding onder **Beveiligingsgebeurtenissen → Verbindingen** voor wie die mag wijzigen. **Verbinding testen** zegt onder **Read groups for security cases** of de scope er is, voordat een zaak die nodig heeft.
 
 ### De verbinding toevoegen in OneUptime
 
-Open **Producten → Beveiligingsgebeurtenissen → Verbindingen** (`/dashboard/{projectId}/security-events/connections`), klik op **Verbinding toevoegen**, kies **Google Workspace** onder **Identiteit** en klik op **Volgende**. Vul het **Administrator email** in, klik op **Volgende** en plak de inhoud van het sleutelbestand in **JSON van het serviceaccount**. Zet in de stap **Opvragen** **Drive-activiteit** aan om ook Drive te lezen.
+Open **Producten → Beveiligingsgebeurtenissen → Verbindingen** (`/dashboard/{projectId}/security-events/connections`), klik op **Verbinding toevoegen**, kies **Google Workspace** onder **Identiteit** en klik op **Volgende**. Vul het **E-mailadres van beheerder** in, klik op **Volgende** en plak de inhoud van het sleutelbestand in **JSON van het serviceaccount**. Zet in de stap **Opvragen** **Drive-activiteit** aan om ook Drive te lezen.
 
 ### Testen voordat je opslaat
 
@@ -57,7 +58,7 @@ Klik op **Deze instellingen testen** onder **Testen voor het opslaan**. De test 
 
 | Instelling | Wat je invult |
 | --- | --- |
-| **Administrator email** | Het adres van de beheerder als wie het serviceaccount optreedt, zoals `admin@example.com`. Die moet het privilege Reports hebben. |
+| **E-mailadres van beheerder** | Het adres van de beheerder als wie het serviceaccount optreedt, zoals `admin@example.com`. Die moet het privilege Reports hebben. |
 | **Drive-activiteit** | Optioneel, standaard uit. Aan leest elke poll ook het delen en de downloads in Drive. |
 | **JSON van het serviceaccount** | Het volledige sleutelbestand, met `client_email` en `private_key`. Het wordt versleuteld, nooit door de API teruggegeven en nooit meer getoond. Vervang het met **Inloggegevens bijwerken** op de verbinding. |
 
@@ -94,7 +95,7 @@ Elk logboek heeft een eigen budget, in pagina's van 1.000 activiteiten: 10 voor 
 
 1. **Verkleinen.** De volgende poll leest een venster dat half zo lang is, vanaf hetzelfde beginpunt, en blijft halveren tot een venster volledig wordt gelezen, tot één minuut. De waarschuwing van de run zegt het: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` Activiteiten die al uit het langere venster zijn geïmporteerd, worden als duplicaten overgeslagen.
 2. **Weer groeien.** Nadat een venster volledig is gelezen, gaat de cursor naar het einde ervan, en is het volgende venster weer twee keer zo lang, tot 24 uur.
-3. **Voorbij één minuut gaan.** Als zelfs één minuut meer bevat dan een poll kan lezen, gaat het pollen eraan voorbij, zodat nieuwere activiteiten blijven binnenkomen. De run blijft **Gedeeltelijk**, en **Laatste fout** luidt `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importeer die minuut met **Import this time range** om terug te halen wat één run kan lezen.
+3. **Voorbij één minuut gaan.** Als zelfs één minuut meer bevat dan een poll kan lezen, gaat het pollen eraan voorbij, zodat nieuwere activiteiten blijven binnenkomen. De run blijft **Gedeeltelijk**, en **Laatste fout** luidt `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.` Importeer die minuut met **Dit tijdsbereik importeren** om terug te halen wat één run kan lezen.
 
 Het **Opvraaginterval (minuten)** wijzigen verandert hier niets aan: het bepaalt hoe vaak een poll begint, niet waar zijn venster begint.
 
@@ -103,9 +104,9 @@ Het **Opvraaginterval (minuten)** wijzigen verandert hier niets aan: het bepaalt
 Klik op **Diagnose** bij een verbinding om haar recente runs te zien en er met de hand mee te werken. Iedereen die de verbinding kan wijzigen, kan deze acties starten; iedereen die haar kan zien, kan de historie lezen.
 
 - **Nu uitvoeren** start meteen een poll, met de gewone cursor, ook als de verbinding niet **Ingeschakeld** is.
-- **Preview audit events** leest een tijdsbereik van maximaal 7 dagen en importeert niets.
-- **Import this time range** importeert een bereik van maximaal 7 dagen, nadat je bevestigt, zonder de cursor te verplaatsen. Al geïmporteerde activiteiten worden overgeslagen. Google bewaart 6 maanden auditlogboeken.
-- **Copy diagnostics** bij een run kopieert het rapport ervan voor support. Het bevat nooit referenties.
+- **Voorbeeld van auditgebeurtenissen** leest een tijdsbereik van maximaal 7 dagen en importeert niets.
+- **Dit tijdsbereik importeren** importeert een bereik van maximaal 7 dagen, nadat je bevestigt, zonder de cursor te verplaatsen. Al geïmporteerde activiteiten worden overgeslagen. Google bewaart 6 maanden auditlogboeken.
+- **Diagnose kopiëren** bij een run kopieert het rapport ervan voor support. Het bevat nooit referenties.
 
 ## Verbinding testen
 
@@ -117,9 +118,10 @@ Klik op **Diagnose** bij een verbinding om haar recente runs te zien en er met d
 | **Authenticate with Google** | Google laat het serviceaccount optreden als de beheerder: de domeinbrede delegatie is ingesteld. |
 | **Read the audit logs** | De aanmeldings- en beheerlogboeken van de afgelopen 24 uur kunnen worden gelezen. |
 | **Read Drive activity** | Alleen met de optie aan: het logboek van Drive kan worden gelezen. |
+| **Read groups for security cases** | Google laat het serviceaccount als de beheerder de leden van een groep lezen, met `https://www.googleapis.com/auth/admin.directory.group.member.readonly`: daarmee controleert een beveiligingszaak een wijziging in een groep. Zonder de scope is het een waarschuwing die de scope noemt die je moet toevoegen, omdat het pollen ook zonder werkt. |
 | **Activities available to import** | Hoeveel aanmeldings- en beheeractiviteiten de afgelopen 24 uur bevatten, elk maximaal 1.000, dus `1000+` betekent meer. Geen enkele is een waarschuwing. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | De kant van OneUptime zelf: een proces neemt de jobs van de Worker-wachtrij af, de poll-job draait elke minuut en de opslag van beveiligingsgebeurtenissen antwoordt. |
-| **Scheduled polling** | Voor een opgeslagen verbinding: pollen staat aan, geen run zit vast in afwachting van een worker en polls draaien op tijd. |
+| **Geplande opvraging** | Voor een opgeslagen verbinding: pollen staat aan, geen run zit vast in afwachting van een worker en polls draaien op tijd. |
 
 Elk verzoek in een test heeft een deadline van 20 seconden. Een test importeert nooit iets en verplaatst nooit de cursor, en elke mislukte controle zegt wat je moet wijzigen.
 
@@ -129,7 +131,7 @@ De **Laatste fout** van de verbinding bewaart de volledige foutmelding, met refe
 
 :::details Laatste fout zegt `token request failed`
 - `unauthorized_client`: het serviceaccount heeft geen domeinbrede delegatie voor het bereik. Voeg zijn **Unique ID** toe met `https://www.googleapis.com/auth/admin.reports.audit.readonly` onder **Manage domain-wide delegation**.
-- `invalid_grant` met `Invalid email or User ID`: het **Administrator email** is geen gebruiker van deze Google Workspace.
+- `invalid_grant` met `Invalid email or User ID`: het **E-mailadres van beheerder** is geen gebruiker van deze Google Workspace.
 - `invalid_grant` met `Invalid JWT Signature`: de sleutel is verwijderd of uitgeschakeld. Maak een nieuwe sleutel en sla die op met **Inloggegevens bijwerken**.
 :::
 

@@ -4,6 +4,7 @@ import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AlertBanner, {
@@ -27,6 +28,10 @@ import {
   SloNoticeActionTarget,
   SloNoticeType,
 } from "Common/Utils/Slo/SloHealth";
+import {
+  areSloMonitorsWaitingForFirstCheck,
+  SLO_MONITOR_FIRST_CHECK_SELECT,
+} from "Common/Utils/Slo/SloMonitorsFirstCheck";
 import React, {
   Fragment,
   FunctionComponent,
@@ -39,6 +44,16 @@ import SloEvaluationSwitchCopy, {
   TURN_SLO_EVALUATION_ON_BUTTON_TEST_ID,
   TURN_SLO_EVALUATION_ON_ERROR_TEST_ID,
 } from "./SloEvaluationSwitchCopy";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getSloNoticeActionLabelInLanguage,
+  getSloNoticeBodyInLanguage,
+} from "./SloNoticeText";
+import SliType from "Common/Types/ServiceLevelObjective/SliType";
+import { normalizeSloMetricQueryConfig } from "Common/Utils/Slo/SloMetricSli";
+import { loadSloMetricPointType } from "../../Pages/Slo/SloMetricQueryFields";
 
 export interface ComponentProps {
   sloId: ObjectID;
@@ -91,9 +106,11 @@ const ACTION_PAGES: Record<SloNoticeLinkTarget, PageMap> = {
 const getTurnEvaluationOnBanner: (
   notice: SloNotice,
   turnEvaluationOn: SaveModelSwitch,
+  translator: Translator,
 ) => ReactElement = (
   notice: SloNotice,
   turnEvaluationOn: SaveModelSwitch,
+  translator: Translator,
 ): ReactElement => {
   const showButton: boolean =
     turnEvaluationOn.gate.isAllowed ||
@@ -123,14 +140,17 @@ const getTurnEvaluationOnBanner: (
       dataTestId="slo-notice-banner"
     >
       <>
-        <p>{notice.body}</p>
+        <p>{getSloNoticeBodyInLanguage(notice, translator)}</p>
         {turnEvaluationOn.error ? (
           <p
             className="mt-1 text-sm text-red-600"
             role="alert"
             data-testid={TURN_SLO_EVALUATION_ON_ERROR_TEST_ID}
           >
-            {turnEvaluationOn.error}
+            <ErrorInSentence
+              message={turnEvaluationOn.error}
+              showWhereToLook={true}
+            />
           </p>
         ) : (
           <></>
@@ -174,6 +194,9 @@ const getTurnEvaluationOnBanner: (
 const SloNoticeBanner: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  // Each notice's body and link, in the reader's language (#8446).
+  const translator: Translator = useTranslator();
+
   const [slo, setSlo] = useState<ServiceLevelObjective | null>(null);
 
   // Bumped whenever evaluation is switched on or off, here or elsewhere.
@@ -216,9 +239,21 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
               sliType: true,
               targetPercentage: true,
               lastEvaluatedAt: true,
+              /*
+               * Whether something has checked them yet, with the pause flags
+               * the worker reads beside it, for "Waiting for the first check".
+               */
               monitors: {
                 _id: true,
+                ...SLO_MONITOR_FIRST_CHECK_SELECT,
               },
+              // What a request SLO measures: its services and threshold.
+              services: {
+                _id: true,
+              },
+              latencyThresholdInMilliseconds: true,
+              // A Metric SLO's metric, for its setup notice (#8445).
+              metricQueryConfig: true,
             },
           });
 
@@ -245,12 +280,79 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
     return <Fragment />;
   }
 
+  return (
+    <SloNoticeBannerFor
+      slo={slo}
+      sloId={props.sloId}
+      translator={translator}
+      turnEvaluationOn={turnEvaluationOn}
+    />
+  );
+};
+
+interface SloNoticeBannerForProps {
+  slo: ServiceLevelObjective;
+  sloId: ObjectID;
+  translator: Translator;
+  turnEvaluationOn: SaveModelSwitch;
+}
+
+/*
+ * The banner of the SLO read. A Metric SLO's notice reads the kind of
+ * point its metric's newest one is: a gauge, which every cloud metric is,
+ * has no events to count, and its SLO would wait for them for ever without
+ * saying why (#10027).
+ */
+const SloNoticeBannerFor: FunctionComponent<SloNoticeBannerForProps> = (
+  props: SloNoticeBannerForProps,
+): ReactElement => {
+  const slo: ServiceLevelObjective = props.slo;
+  const translator: Translator = props.translator;
+  const turnEvaluationOn: SaveModelSwitch = props.turnEvaluationOn;
+  const metricName: string =
+    slo.sliType === SliType.Metric
+      ? normalizeSloMetricQueryConfig(slo.metricQueryConfig)?.metricName || ""
+      : "";
+  const [metricPointType, setMetricPointType] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled: boolean = false;
+
+    setMetricPointType(null);
+
+    if (!metricName) {
+      return;
+    }
+
+    loadSloMetricPointType(metricName)
+      .then((pointType: string | null): void => {
+        if (!cancelled) {
+          setMetricPointType(pointType);
+        }
+      })
+      .catch((): void => {
+        // Not known: the notice reads as it did.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [metricName]);
+
+  const monitors: Array<Monitor> =
+    (slo.monitors as Array<Monitor> | undefined) || [];
+
   const notice: SloNotice | null = getSloNotice({
     isArchived: slo.isArchived,
     isEnabled: slo.isEnabled,
     sloStatus: slo.sloStatus,
     sliType: slo.sliType,
-    monitorCount: ((slo.monitors as Array<Monitor> | undefined) || []).length,
+    monitorCount: monitors.length,
+    isWaitingForFirstCheck: areSloMonitorsWaitingForFirstCheck(monitors),
+    serviceCount: ((slo.services as Array<Service> | undefined) || []).length,
+    latencyThresholdInMilliseconds: slo.latencyThresholdInMilliseconds,
+    metricQueryConfig: slo.metricQueryConfig,
+    metricPointType: metricPointType,
     targetPercentage: slo.targetPercentage,
     lastEvaluatedAt: slo.lastEvaluatedAt,
   });
@@ -260,7 +362,7 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
   }
 
   if (notice.action?.target === SloNoticeActionTarget.TurnEvaluationOn) {
-    return getTurnEvaluationOnBanner(notice, turnEvaluationOn);
+    return getTurnEvaluationOnBanner(notice, turnEvaluationOn, translator);
   }
 
   const actionRoute: Route | null = notice.action
@@ -280,7 +382,7 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
         to={actionRoute}
         className="inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500"
       >
-        <span>{notice.action.label}</span>
+        <span>{getSloNoticeActionLabelInLanguage(notice, translator)}</span>
         <Icon icon={IconProp.ArrowRight} className="h-4 w-4" />
       </Link>
     ) : undefined;
@@ -293,7 +395,7 @@ const SloNoticeBanner: FunctionComponent<ComponentProps> = (
       rightElement={actionElement}
       dataTestId="slo-notice-banner"
     >
-      <p>{notice.body}</p>
+      <p>{getSloNoticeBodyInLanguage(notice, translator)}</p>
     </AlertBanner>
   );
 };

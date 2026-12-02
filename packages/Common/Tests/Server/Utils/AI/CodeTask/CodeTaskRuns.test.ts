@@ -3,6 +3,11 @@ import Semaphore, {
 } from "../../../../../Server/Infrastructure/Semaphore";
 import AIRunService from "../../../../../Server/Services/AIRunService";
 import FixRunBudget from "../../../../../Server/Utils/AI/CodeFix/FixRunBudget";
+import CodeFixOnItsWay, {
+  CODE_FIX_ON_ITS_WAY_LIMIT_NAME,
+  CodeFixProblem,
+} from "../../../../../Server/Utils/AI/CodeFix/CodeFixOnItsWay";
+import CreateLimit from "../../../../../Server/Types/Database/CreateLimit";
 import CodeTaskRuns, {
   CODE_TASK_BUSY_MESSAGE,
   CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE,
@@ -17,6 +22,7 @@ import {
   CodeTaskContextItem,
   CodeTaskContextType,
 } from "../../../../../Types/AI/CodeTask";
+import { CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE } from "../../../../../Types/AI/CodeTaskTryAgain";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../../Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -175,6 +181,86 @@ describe("CodeTaskRuns.start", () => {
     expect(
       (AIRunService.create as unknown as jest.Mock).mock.calls[0]![0],
     ).toMatchObject({ props: { isRoot: true } });
+  });
+
+  /*
+   * A request a path starts as a fix of a problem it names only in its
+   * context - a profile's slow function - is written only while no fix of
+   * it is on its way, decided with its INSERT (CodeFixOnItsWay); a request
+   * typed in Code is held to nothing (#9882).
+   */
+  test("the problems a path starts it as a fix of hold its INSERT, and only while it is written", async () => {
+    const function_: CodeFixProblem = CodeFixOnItsWay.ofProfileFunction({
+      projectId: PROJECT_ID,
+      serviceId: ObjectID.generate(),
+      functionName: "listUsers",
+      fileName: "",
+    });
+    const limits: Array<CreateLimit | null> = [];
+
+    (AIRunService.create as unknown as jest.Mock).mockImplementation(
+      async (data: { data: AIRun }): Promise<AIRun> => {
+        limits.push(CodeFixOnItsWay.getCreateLimit(data.data));
+        return data.data;
+      },
+    );
+
+    const run: AIRun = await CodeTaskRuns.start({
+      projectId: PROJECT_ID,
+      userId: USER_ID,
+      repository: repository(),
+      message: "Make listUsers lighter",
+      context: CONTEXT,
+      holdsTo: [function_],
+    });
+
+    expect(limits[0]?.limitName).toBe(CODE_FIX_ON_ITS_WAY_LIMIT_NAME);
+    expect(CodeFixOnItsWay.getCreateLimit(run)).toBeNull();
+
+    // Asked in Code, without a path that starts it as a fix: never held.
+    await CodeTaskRuns.start({
+      projectId: PROJECT_ID,
+      userId: USER_ID,
+      repository: repository(),
+      message: "Make listUsers lighter",
+      context: CONTEXT,
+    });
+
+    expect(limits[1]).toBeNull();
+  });
+
+  /*
+   * What the task carries beside its context (#9186): a postmortem action
+   * item's incident. AIRunService adds what the context names as it
+   * creates the run.
+   */
+  test("what the caller says the task carries is written on its first turn", async () => {
+    const incidentId: string = "8d3f4051-6273-4a84-8d95-aeb6f708192a";
+
+    await CodeTaskRuns.start({
+      projectId: PROJECT_ID,
+      userId: USER_ID,
+      repository: repository(),
+      message: "Make the change the action item asks for",
+      context: CONTEXT,
+      carries: { incidentIds: [incidentId], alertIds: [] },
+    });
+
+    expect(created[0]!.carriedIncidentIds).toEqual([incidentId]);
+    expect(created[0]!.carriedAlertIds).toBeUndefined();
+  });
+
+  test("a task its caller says nothing of carries only what its context names, which the service reads", async () => {
+    await CodeTaskRuns.start({
+      projectId: PROJECT_ID,
+      userId: USER_ID,
+      repository: repository(),
+      message: "Add retries",
+      context: CONTEXT,
+    });
+
+    expect(created[0]!.carriedIncidentIds).toBeUndefined();
+    expect(created[0]!.carriedAlertIds).toBeUndefined();
   });
 
   test("the branch the person picked is kept on the first turn's request, where every turn reads it", async () => {
@@ -574,19 +660,32 @@ describe("CodeTaskRuns.retry", () => {
     ).toBe("Only a turn that failed or was stopped can be tried again.");
   });
 
-  test("a turn nobody asked for in Code cannot be asked again", async () => {
-    latestReply = reply(AIRunStatus.Error, CodeFixTaskType.FixException);
+  /*
+   * A fix OneUptime started is asked again with its own context
+   * (CodeTaskFixRetry.test.ts); a task asked for on GitHub is asked again
+   * there, where its answer goes.
+   */
+  test.each([
+    CodeFixTaskType.GitHubIssueFix,
+    CodeFixTaskType.GitHubPullRequestRevision,
+    CodeFixTaskType.GitHubPullRequestReview,
+  ])(
+    "a turn asked for on GitHub (%s) cannot be asked again from Code",
+    async (recipe: CodeFixTaskType) => {
+      latestReply = reply(AIRunStatus.Error, recipe);
 
-    expect(
-      await refusal(() => {
-        return CodeTaskRuns.retry({
-          projectId: PROJECT_ID,
-          userId: USER_ID,
-          task: task(),
-        });
-      }),
-    ).toContain("was not asked for in Code");
-  });
+      expect(
+        await refusal(() => {
+          return CodeTaskRuns.retry({
+            projectId: PROJECT_ID,
+            userId: USER_ID,
+            task: task(),
+          });
+        }),
+      ).toBe(CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE);
+      expect(created).toHaveLength(0);
+    },
+  );
 
   test("a failed production review is not asked again as a turn", async () => {
     latestReply = null;
@@ -664,5 +763,100 @@ describe("CodeTaskRuns.stop", () => {
       }),
     ).toBe(0);
     expect(transition).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A task OneUptime starts for a Data Security issue a security case is
+ * about (#10740): a playbook's Fix the code with AI step on a case whose
+ * issue is in no group - nobody asked it, and it names the issue and the
+ * case, so the case keeps its pull request.
+ */
+describe("CodeTaskRuns.startForDataSecurityIssue", () => {
+  const ISSUE_ID: ObjectID = new ObjectID(
+    "10740000-0000-4000-8000-0000000000a1",
+  );
+  const CASE_ID: ObjectID = new ObjectID(
+    "10740000-0000-4000-8000-0000000000c1",
+  );
+
+  test("queues a Code request nobody asked, naming the issue and the case", async () => {
+    await CodeTaskRuns.startForDataSecurityIssue({
+      projectId: PROJECT_ID,
+      repository: repository(),
+      message: "Turn on access logging for the exports bucket\n\nThe details.",
+      triggeredByDataSecurityIssueId: ISSUE_ID,
+      triggeredBySecurityCaseId: CASE_ID,
+    });
+
+    expect(created).toHaveLength(1);
+
+    const run: AIRun = created[0]!;
+
+    expect(run.runType).toBe(AIRunType.CodeFix);
+    expect(run.codeFixTaskType).toBe(CodeFixTaskType.CodeRequest);
+    expect(run.status).toBe(AIRunStatus.Queued);
+    expect(run.userId).toBeUndefined();
+    expect(run.triggeredByAiInsightId).toBeUndefined();
+    expect(run.triggeredByDataSecurityIssueId?.toString()).toBe(
+      ISSUE_ID.toString(),
+    );
+    expect(run.triggeredBySecurityCaseId?.toString()).toBe(CASE_ID.toString());
+    expect(run.codeRepositoryId?.toString()).toBe(REPOSITORY_ID.toString());
+    expect(run.title).toBe("Turn on access logging for the exports bucket");
+    expect(run.taskContext).toEqual({
+      request: {
+        message:
+          "Turn on access logging for the exports bucket\n\nThe details.",
+        context: [],
+      },
+    });
+    expect(
+      (AIRunService.create as unknown as jest.Mock).mock.calls[0]![0],
+    ).toMatchObject({ props: { isRoot: true } });
+  });
+
+  test("with no case, it names the issue alone", async () => {
+    await CodeTaskRuns.startForDataSecurityIssue({
+      projectId: PROJECT_ID,
+      repository: repository(),
+      message: "Fix it",
+      triggeredByDataSecurityIssueId: ISSUE_ID,
+    });
+
+    expect(created[0]!.triggeredBySecurityCaseId).toBeUndefined();
+  });
+
+  test("is held to the project's AI run budget, and to what a request may say", async () => {
+    expect(
+      await refusal(() => {
+        return CodeTaskRuns.startForDataSecurityIssue({
+          projectId: PROJECT_ID,
+          repository: repository(),
+          message: "   ",
+          triggeredByDataSecurityIssueId: ISSUE_ID,
+          triggeredBySecurityCaseId: CASE_ID,
+        });
+      }),
+    ).toBe("Write what you want AI to do.");
+
+    (
+      FixRunBudget.assertWithinBudget as unknown as jest.Mock
+    ).mockImplementation(async () => {
+      throw new BadDataException("Daily limit reached.");
+    });
+
+    expect(
+      await refusal(() => {
+        return CodeTaskRuns.startForDataSecurityIssue({
+          projectId: PROJECT_ID,
+          repository: repository(),
+          message: "Fix it",
+          triggeredByDataSecurityIssueId: ISSUE_ID,
+          triggeredBySecurityCaseId: CASE_ID,
+        });
+      }),
+    ).toBe("Daily limit reached.");
+    expect(created).toHaveLength(0);
   });
 });

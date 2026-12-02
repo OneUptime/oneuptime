@@ -77,9 +77,22 @@ describe("TraceAggregationService exceptionScope", () => {
     });
 
     expect(normalized(statement)).toMatch(
-      /AND fingerprint = \{p\d+:String\} AND primaryEntityId = \{p\d+:String\}\)/,
+      /AND fingerprint = \{p\d+:String\} AND primaryEntityId = \{p\d+:String\} AND time >= \{p\d+:DateTime\} AND time <= \{p\d+:DateTime\} AND retentionDate >= now\(\) ORDER BY time DESC LIMIT 10000\)/,
     );
     expect(params(statement)).toContain(SERVICE_ID);
+  });
+
+  test("bounds exceptionScope subquery time window to outer query with ±5m slack, retentionDate and LIMIT 10000", () => {
+    const statement: Statement = buildHistogram({
+      exceptionScope: { fingerprint: FINGERPRINT },
+    });
+
+    expect(normalized(statement)).toMatch(
+      /AND time >= \{p\d+:DateTime\} AND time <= \{p\d+:DateTime\} AND retentionDate >= now\(\) ORDER BY time DESC LIMIT 10000\)/,
+    );
+    // 2026-09-13T12:00:00Z - 5m and 2026-09-14T12:00:00Z + 5m
+    expect(params(statement)).toContain("2026-09-13 11:55:00");
+    expect(params(statement)).toContain("2026-09-14 12:05:00");
   });
 
   test("emits nothing when no exception scope is requested", () => {
@@ -151,7 +164,7 @@ describe("TraceAggregationService exceptionScope", () => {
       });
 
       expect(normalized(statement)).toMatch(
-        /WHERE projectId = \{p\d+:String\} AND fingerprint IN \(\{p\d+:Array\(String\)\}\)\)$/,
+        /WHERE projectId = \{p\d+:String\} AND fingerprint IN \(\{p\d+:Array\(String\)\}\) AND time >= \{p\d+:DateTime\} AND time <= \{p\d+:DateTime\} AND retentionDate >= now\(\) ORDER BY time DESC LIMIT 10000\)$/,
       );
       expect(
         Object.values(statement.query_params).some((value: unknown) => {

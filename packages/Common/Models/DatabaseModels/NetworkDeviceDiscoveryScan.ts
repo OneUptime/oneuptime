@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Probe from "./Probe";
 import Project from "./Project";
 import User from "./User";
@@ -17,12 +19,37 @@ import {
   DiscoveredHostNetbiosStatus,
   DiscoveredHostReverseDnsStatus,
 } from "../../Types/NetworkDevice/DiscoveredHostNamingStatus";
+import {
+  AmbiguousAddressReason,
+  SeenDeviceReason,
+} from "../../Utils/NetworkDevice/DeviceAddressScope";
 import IconProp from "../../Types/Icon/IconProp";
 import SnmpHardwareIdentity from "../../Types/Monitor/SnmpMonitor/SnmpHardwareIdentity";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { DiscoveryScanSnmpConfig } from "../../Utils/NetworkDiscovery/SnmpScanConfigUtil";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
+
+/*
+ * A host at an address more than one device in the project has (issue
+ * #9905): why it is the device it is, or why it is a device that cannot be
+ * named. Two sites can each have a 10.0.0.5, and the scan's probe decides
+ * which one it found (Utils/NetworkDevice/DeviceAddressScope).
+ */
+export interface DiscoveredHostSharedAddress {
+  // How many devices in the project have the address: two or more.
+  deviceCount: number;
+  /*
+   * How the probe told which device the host is (registeredDeviceId): it
+   * polls that device, or that device is the only one at the address in a
+   * site the probe looks into.
+   */
+  seenReason?: SeenDeviceReason | undefined;
+  // Why the probe cannot tell which of the devices the host is.
+  ambiguousReason?: AmbiguousAddressReason | undefined;
+  // The devices it cannot tell apart, by id.
+  ambiguousDeviceIds?: Array<string> | undefined;
+}
 
 /*
  * SnmpHardwareIdentity: what a host that answered the scan's SNMP query said
@@ -111,7 +138,35 @@ export interface DiscoveredNetworkDevice extends SnmpHardwareIdentity {
    * readDiscoveredHostNetbiosStatus, for the reason dnsHostnameStatus is.
    */
   netbiosNameStatus?: DiscoveredHostNetbiosStatus | undefined;
+  /*
+   * Whether a device in the project is this host, worked out each time the
+   * scan is read (NetworkDeviceDiscoveryScanService). Two sites can each
+   * have a 10.0.0.5 (issue #9677): the device is the one the scan's probe
+   * sees at the address, not any device there.
+   *
+   * NEVER STORED (issue #9906): it is the inventory's answer now, not a fact
+   * about the sweep, so the probe's report keeps none of these three fields
+   * (ProbeIngest/DiscoveryScan) and nothing writes them to the column. A
+   * read through the service is the only place they come from
+   * (Utils/NetworkDiscovery/DiscoveredHostRegistration).
+   */
   isAlreadyRegistered?: boolean | undefined;
+  /*
+   * Which device that is, when OneUptime can tell (issue #9677): set with
+   * isAlreadyRegistered on a read, and left out when the devices at the
+   * address cannot be told apart from the scan's probe - the host is a
+   * device all the same, so it is never offered as new. Review Results
+   * reads this device's monitors, never every monitor at the address.
+   */
+  registeredDeviceId?: string | undefined;
+  /*
+   * Why the host reads Already added when more than one device in the
+   * project has its address (issue #9905): which of them the scan's probe
+   * sees and why, or why it cannot tell them apart. Set with
+   * isAlreadyRegistered on a read, only for an address two or more devices
+   * share. Never stored.
+   */
+  sharedAddress?: DiscoveredHostSharedAddress | undefined;
   /*
    * False when the host answered ping but not SNMP — such hosts cannot be
    * imported as SNMP-credentialed Network Devices; they surface as
@@ -190,6 +245,18 @@ export interface DiscoveredNetworkDevice extends SnmpHardwareIdentity {
   tableDescription:
     "Network discovery scans that sweep an address space — a CIDR subnet or an octet range — from a probe and report the hosts found, so they can be imported as Network Devices. Every sweep pings; an SNMP scan also queries each live host over SNMP, an ICMP scan asks nothing more.",
 })
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_NETWORKDEVICEDISCOVERYSCAN_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "NetworkDeviceDiscoveryScan",
 })
@@ -425,6 +492,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
    * every surface that renders it falls back to the scan target. See
    * Common/Utils/NetworkDiscovery/ScanNameUtil.
    */
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -548,13 +616,27 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       Permission.EditNetworkDeviceDiscoveryScan,
     ],
   })
+  /*
+   * KEPT ENCRYPTED AT REST (#9014), with the three flattened credential
+   * columns below and the devices' they are copied into: each entry's
+   * community string and v3 keys, encrypted inside the entry
+   * (`encryptedFields`), its id, name, version, port, username and protocols
+   * as written. The list keeps its shape, so every reader of it -
+   * SnmpScanConfigUtil, the probe, both import paths - reads the list it
+   * always did, decrypted by DatabaseService; a server of the release
+   * before, during an upgrade, reads a list too, whose secrets it cannot
+   * use, rather than a list that is not one. The EncryptSnmpCredentials data
+   * migration encrypts the lists stored before.
+   */
   @TableColumn({
     secret: true,
+    encrypted: true,
+    encryptedFields: ["snmpCommunityString", "snmpV3AuthKey", "snmpV3PrivKey"],
     required: false,
     type: TableColumnType.JSON,
     title: "SNMP Configs",
     description:
-      "Ordered list of SNMP credential sets tried against every host in the subnet, first match wins. Each entry carries an id, an optional name, a version, a community string or the v3 credentials, and a port. When empty, the scan uses the single flattened SNMP configuration on this row.",
+      "Ordered list of SNMP credential sets tried against every host in the subnet, first match wins. Each entry carries an id, an optional name, a version, a community string or the v3 credentials, and a port. When empty, the scan uses the single flattened SNMP configuration on this row. Each entry's community string and v3 keys are kept encrypted at rest.",
   })
   @Column({
     nullable: true,
@@ -768,19 +850,20 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       Permission.EditNetworkDeviceDiscoveryScan,
     ],
   })
+  // Kept encrypted at rest, as snmpConfigs above is. Text, which a ciphertext fits.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.ShortText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP Community String",
     description:
-      "Community string tried against every host in the subnet (SNMP v1/v2c). Ignored on an ICMP scan.",
+      "Community string tried against every host in the subnet (SNMP v1/v2c). Ignored on an ICMP scan. Kept encrypted at rest.",
     example: "public",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
   })
   public snmpCommunityString?: string = undefined;
 
@@ -1001,17 +1084,19 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       Permission.EditNetworkDeviceDiscoveryScan,
     ],
   })
+  // Kept encrypted at rest, as snmpConfigs above is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP v3 Authentication Key",
     description:
-      "SNMP v3 authentication passphrase tried against every host. Ignored on an ICMP scan.",
+      "SNMP v3 authentication passphrase tried against every host. Ignored on an ICMP scan. Kept encrypted at rest.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.LongText,
+    type: ColumnType.VeryLongText,
   })
   public snmpV3AuthKey?: string = undefined;
 
@@ -1084,17 +1169,19 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
       Permission.EditNetworkDeviceDiscoveryScan,
     ],
   })
+  // Kept encrypted at rest, as snmpConfigs above is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "SNMP v3 Privacy Key",
     description:
-      "SNMP v3 privacy (encryption) passphrase tried against every host. Ignored on an ICMP scan.",
+      "SNMP v3 privacy (encryption) passphrase tried against every host. Ignored on an ICMP scan. Kept encrypted at rest.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.LongText,
+    type: ColumnType.VeryLongText,
   })
   public snmpV3PrivKey?: string = undefined;
 
@@ -1252,7 +1339,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     required: false,
     title: "Discovered Devices",
     description:
-      "Devices found by this scan: array of {ipAddress, sysName, sysDescr, isAlreadyRegistered}. Managed by the scanning probe.",
+      "Devices found by this scan: array of {ipAddress, sysName, sysDescr, ...}, as the scanning probe reported them. On a read, each host also carries isAlreadyRegistered, registeredDeviceId and sharedAddress, worked out from the project's devices at that moment and never stored.",
   })
   @Column({
     type: ColumnType.JSON,
@@ -1508,6 +1595,119 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
   })
   public autoImportProcessedAt?: Date = undefined;
 
+  /*
+   * WHO RAN THE RUN ON THIS ROW AGAIN, AND WHEN (OneUptime issue #10334).
+   *
+   * A scan runs when it is created, when its schedule comes round, when an
+   * edit changes what it sweeps - and, since #10334, whenever someone presses
+   * Run Again (POST /network-device-discovery-scan/:scanId/run,
+   * NetworkDeviceDiscoveryScanService.runAgain). These two columns describe
+   * only that last kind: set when a person or an API key asks for a run,
+   * and cleared again by whatever queues a run by itself - the requeue
+   * worker on a recurring scan's schedule, and the retire an edit of the
+   * sweep makes (RETIRE_RUN_PAYLOAD). So a row with runRequestedAt set is a
+   * row whose current or latest run was asked for, and the scans list says
+   * by whom; a row without is one that ran by itself.
+   *
+   * The audit log keeps every request with who made it, on the Enterprise
+   * Edition. These keep the latest on the row itself, which every edition
+   * shows.
+   *
+   * Written only by the server: create and update are empty, so neither the
+   * CRUD API nor a form can set them, and the audit defaults leave them out
+   * of every entry as OneUptime's own bookkeeping. runAgain records its own
+   * entry, naming runRequestedAt, with the requester's props.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDeviceDiscoveryScan,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Run Requested At",
+    description:
+      "When someone last ran this scan again on demand (Run Again), for the run it is on now or ran last. Empty when that run started by itself: when the scan was created, on its schedule, or after a settings change. Managed by the server.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public runRequestedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDeviceDiscoveryScan,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "runRequestedByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+    title: "Run Requested By",
+    description:
+      "Relation to the User who last ran this scan again on demand, for the run it is on now or ran last. Empty when that run started by itself, when an API key asked for it, or once the user is deleted. Managed by the server.",
+  })
+  @ManyToOne(
+    () => {
+      return User;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "runRequestedByUserId" })
+  public runRequestedByUser?: User = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkDeviceDiscoveryScan,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    title: "Run Requested By User ID",
+    description:
+      "ID of the User who last ran this scan again on demand, for the run it is on now or ran last. Empty when that run started by itself, when an API key asked for it, or once the user is deleted. Managed by the server.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public runRequestedByUserId?: ObjectID = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -1584,68 +1784,4 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkDeviceDiscoveryScan,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadNetworkDeviceDiscoveryScan,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

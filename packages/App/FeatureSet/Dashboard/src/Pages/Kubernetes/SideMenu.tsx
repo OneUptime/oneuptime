@@ -26,6 +26,15 @@ const KubernetesSideMenu: FunctionComponent = (): ReactElement => {
         },
         {
           link: {
+            title: "Compliance",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.KUBERNETES_COMPLIANCE] as Route,
+            ),
+          },
+          icon: IconProp.ClipboardDocumentCheck,
+        },
+        {
+          link: {
             title: "Costs",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.KUBERNETES_COSTS] as Route,
@@ -65,6 +74,19 @@ const KubernetesSideMenu: FunctionComponent = (): ReactElement => {
             ),
           },
           icon: IconProp.Tag,
+        },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Rule Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS] as Route,
+            ),
+          },
+          icon: IconProp.List,
         },
       ],
     },

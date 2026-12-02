@@ -82,7 +82,7 @@ export const PERMISSION_NAMES: Readonly<Record<string, ReadonlyArray<string>>> =
       "Create Alert",
       "Create Incident State Timeline",
       "Create Alert State Timeline",
-      "Execute On-Call Duty Policy",
+      "Execute On-Call Policies",
       "Create Runbook Execution",
     ],
     [AI_SRE]: ["Manage Billing", "Edit AI Rule"],
@@ -106,13 +106,18 @@ export const PLAN_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
  *   - OpenAI Compatible, an option of the LLM Provider field, drawn as
  *     the field's options write it;
  *   - text the server writes in English: a refused Base URL's message,
- *     the context window errors, the investigation card's lines for an
- *     incident outside the rules and for one resolved during a rule's wait
- *     (InvestigationEligibility), the AI Logs statuses, and the lead of a
- *     follow-up check's analysis (IncidentFollowUpCheck.buildReportLead);
+ *     the context window errors, and the lead of a follow-up check's
+ *     analysis (IncidentFollowUpCheck.buildReportLead). The AI Logs'
+ *     statuses are the Dashboard's own words since #6495 ("Daily Limit
+ *     Reached", "AI Credits Used Up"), drawn in each language;
+ *     The investigation card's lines for an incident outside the rules and
+ *     for one resolved during a rule's wait are the Dashboard's own now
+ *     (InvestigationNotStartedWords, #6656), and drawn in each language;
  *   - the namespaces Kubernetes names kube-system, kube-public and
  *     kube-node-lease;
  *   - the command policy's SafeWrite and RiskyWrite tiers;
+ *   - Xen Orchestra's VMs power state manager role, which Xen Orchestra
+ *     names in English whatever its users' language;
  *   - the section OneUptime AI writes what it ruled out under, and the
  *     buttons of a fix's Slack and Microsoft Teams message, which the
  *     server writes in English (REMEDIATION_CHAT_WORDS).
@@ -124,26 +129,29 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "kube-system",
       "kube-public",
       "kube-node-lease",
-      "This incident was outside the AI rules that investigate at creation",
-      "Resolved before the investigation started",
-      "Budget Exceeded",
-      "Insufficient Balance",
       "Most likely root cause",
       "Suggested next steps",
       "Ruled out",
       "Checked again",
       "View in OneUptime",
     ],
-    [INFRASTRUCTURE_AI_AGENTS]: ["⋯", "SafeWrite", "RiskyWrite"],
+    [INFRASTRUCTURE_AI_AGENTS]: [
+      "⋯",
+      "SafeWrite",
+      "RiskyWrite",
+      "VMs power state manager",
+    ],
     /*
      * The check a production review adds on GitHub: its name and titles,
      * written by the server in English (ProductionReviewRunner,
-     * ProductionReviewComposer).
+     * ProductionReviewComposer) - the one it fails with on a leak, and the
+     * commit status's on GitLab, Forgejo and Gitea, included (#10376).
      */
     [CODE_PAGE]: [
       "OneUptime production review",
       "Something in production is worth a look",
       "Nothing in production runs through these changes",
+      "Sensitive data in these changes fails this check",
     ],
     // The heading a review writes its production findings under, on GitHub.
     [GITHUB_APP]: ["Production context"],
@@ -152,6 +160,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       '"…points to an address OneUptime is not allowed to connect to"',
       '"…the request is larger than the model\'s context window"',
       '"no user query found in messages"',
+      // LLMService's REASONING_WITHOUT_ANSWER_ERROR (#11444).
+      '"The model stopped without an answer: its reply was only its reasoning."',
     ],
   };
 
@@ -160,7 +170,7 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
  * for something else, so every language keeps them as written: what
  * another product draws (GitHub's permissions and webhook events, Claude's
  * menus and the name Claude Code gives the server, LM Studio's setting,
- * vSphere's Read-Only role), the command
+ * vSphere's Read-Only role, Xen Orchestra's Read only role), the command
  * policy's Read and Denied tiers, the sections OneUptime AI writes its
  * report under, and the buttons of a fix's chat message that are a
  * Dashboard label too (REMEDIATION_CHAT_WORDS).
@@ -179,7 +189,7 @@ export const OTHER_NAMES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Approve and run",
     "Dismiss",
   ],
-  [INFRASTRUCTURE_AI_AGENTS]: ["Read", "Denied", "Read-Only"],
+  [INFRASTRUCTURE_AI_AGENTS]: ["Read", "Denied", "Read-Only", "Read only"],
   // The GitHub App's permission a production review's check needs.
   [CODE_PAGE]: ["Checks", "Read & write"],
   [GITHUB_APP]: [
@@ -253,6 +263,30 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "An LLM provider.",
     "The Growth plan, on OneUptime Cloud.",
     "AI turned on for the project.",
+    // Setting things up by conversation (#6829).
+    "One plan, one approval.",
+    "Always asked.",
+    "The guided setups' records.",
+    "Who is paged.",
+    "What is missing.",
+    "What each part needs.",
+    "Then test it.",
+    "Who is told.",
+    // A service's monitors (#7243), how pages reach you (#7454), invitations (#7242).
+    "A service's monitors.",
+    "How pages reach you.",
+    "Inviting people.",
+    // The guided setups and Ask AI link to each other (#7245).
+    "Step by step instead.",
+    // Code changes, a section of their own (#6983).
+    "Never the default branch.",
+    "Each file whole.",
+    "What the card can say.",
+    "Reading again.",
+    "Hidden values.",
+    "Hidden values",
+    "In Auto-run.",
+    "Approved anyway.",
   ],
   [AI_SRE]: [
     "strictly read-only",
@@ -260,7 +294,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "It fixes",
     "It learns.",
     "and",
-    "no time limit",
+    "the project's time limit per run",
     "investigation time limit",
     "Cost controls",
     "Ask follow-up questions",
@@ -318,12 +352,12 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "no cooldown",
     "no limit",
     "0",
-    "The project's owners are emailed.",
+    "Project Owners are emailed.",
     "Skipped incidents and alerts are investigated after the reset.",
     "Auto Recharge on",
     "Auto Recharge off",
     "Auto Recharge could not charge the card",
-    "The project's owners are emailed",
+    "Project Owners are emailed",
     "Read-only, always.",
     "Citations are minted server-side",
     "Full audit trail.",
@@ -346,6 +380,9 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   [INFRASTRUCTURE_AI_AGENTS]: [
     "resource AI agents",
+    // An AWS Organization's agents from one command, and a fix that lasts as a pull request.
+    "Every account of an AWS Organization.",
+    "A fix that lasts.",
     "The same tiers and modes.",
     "The same three checks.",
     "The same rule about credentials.",
@@ -368,7 +405,12 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Hosts:",
     "Proxmox:",
     "OpenStack clouds:",
+    "XCP-ng pools:",
     "Cloud accounts:",
+    // What running the Cloud AI agent somewhere else needs, cloud by cloud.
+    "AWS:",
+    "Azure:",
+    "Google Cloud:",
     "OneUptime AI's tools.",
     "When OneUptime queues it.",
     "On the agent, before anything runs.",
@@ -376,10 +418,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "The Host AI agent is root on the host.",
   ],
   [CODE_PAGE]: [
-    "40 LLM calls",
-    "100,000 output tokens",
     "2",
-    "12",
     // What a fix reads of production, and the rules it reads it by.
     "Exceptions",
     "Traces",
@@ -390,12 +429,16 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Read only.",
     "This project, and only the services this repository serves.",
     "No private incidents",
+    // A pull request's readers are not the project's roles (#9576).
+    "What everyone may read.",
     "Bounded.",
     // What a production review reads of the changed code, and its rules.
     "Operations",
     "Hot functions",
     "Aggregates only.",
+    "Private incidents.",
     "Public repositories get a link.",
+    "Everyone who can read the repository reads it.",
     "Outside contributors cannot start one.",
     "The token comments.",
   ],
@@ -426,6 +469,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Who can see a provider.",
     "Testing a provider.",
     "Raise the context window.",
+    "Reasoning models.",
     "Popular Ollama models:",
     "OneUptime server",
     "Loopback addresses are always refused.",
@@ -453,6 +497,23 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "The address is checked on every connection.",
     "Limits.",
     "Every call is recorded.",
+    // In Ask AI and an incident's conversation (#10879).
+    "Tools that only read",
+    "Any other tool",
+    "Your permissions decide.",
+    "A tool gets only what it takes.",
+    "Enable AI stops every call.",
+    // A Project Admin marks a tool read-only (#11081, #11841).
+    "One tool at a time.",
+    "Only a tool its server says nothing about.",
+    "Extra check for tools that look like they may change things.",
+    "A mark stops applying when the server changes the tool.",
+    "Who and when are recorded.",
+    // In Slack and Microsoft Teams (#11082).
+    "Slack and Microsoft Teams",
+    "Only the tools that read.",
+    "As the person who asked.",
+    "Everyone in the conversation reads the answer",
   ],
   [MCP_SERVER]: [
     "OneUptime Cloud",
@@ -491,6 +552,14 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
  */
 export const PRODUCT_NAMES: ReadonlyArray<string> = [
   "OneUptime Cloud",
+  // A record's model, as the MCP Server page's table names it in every language.
+  "Cloud Budget",
+  // And the cost groups' models beside it, in Cloud's row (#11006).
+  "Cloud Cost Group",
+  "Cloud Cost Line Item",
+  // And the cost reports' model (#11229).
+  "Cloud Cost Report",
+  "Cloud Cost View",
   "OneUptime AI",
   "OneUptime",
   "OpenTelemetry",

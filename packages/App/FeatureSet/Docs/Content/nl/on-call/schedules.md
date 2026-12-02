@@ -17,8 +17,8 @@ Een bereikbaarheidsschema bepaalt wie er op elk moment dienst heeft. Mensen wiss
 Wanneer u op de pagina **Bereikbaarheidsschema's** een schema maakt, vraagt het formulier om de **Naam** en **Wie wisselen elkaar af?**. De mensen die u kiest, vormen de eerste laag van het schema, **Layer 1**, de klok rond van dienst.
 
 :::steps
-1. Ga naar **Bereikbaarheidsdienst** > **Bereikbaarheidsschema's** en klik op **Bereikbaarheidsschema maken**.
-2. Vul een **Naam** in.
+1. Ga naar **Bereikbaarheid** > **Bereikbaarheidsschema's** en klik op **Bereikbaarheidsschema maken**.
+2. Vul een **Naam** in. Een naam die een ander schema van het project al heeft, wordt geweigerd, ongeacht hoofdletters en spaties, zodat elke keuzelijst de schema's uit elkaar houdt.
 3. Klik onder **Wie wisselen elkaar af?** op **Gebruiker toevoegen** en kies de mensen, in de volgorde waarin ze elkaar afwisselen.
 4. Open desgewenst **Meer velden** om te wijzigen hoe lang elke beurt duurt, de tijdzone, de beschrijving of de labels.
 5. Klik op **Bereikbaarheidsschema maken**. Het nieuwe schema opent daarna op de pagina **Lagen** ervan, waar u de rotatie kunt wijzigen of meer lagen kunt toevoegen.
@@ -40,11 +40,13 @@ Al het andere staat onder **Meer velden**, ingeklapt tot u het opent:
 | Veld | Wat het doet |
 | --- | --- |
 | **Elke beurt duurt** | **1 dag**, **1 week**, **2 weken** of **1 maand**, en **1 week** als u het niet wijzigt. Het wordt gevraagd zodra iemand elkaar afwisselt. Elke persoon heeft zo lang dienst, daarna neemt de volgende het over, op het tijdstip van de dag waarop het schema is gemaakt. |
-| **Tijdzone** | De tijdzone waarin overdrachtstijden en diensturen worden bijgehouden. Hij begint op de uwe. |
+| **Tijdzone** | De tijdzone waarin overdrachtstijden en diensturen worden bijgehouden. Hij begint op de uwe. Wijzigt u hem later, dan blijft elke tijd staan zoals hij er staat: een overdracht om 09:00 blijft om 09:00, en een venster op maandag blijft op maandag. Elke tijdzone volgt de huidige regels van haar regio: America/Vancouver (Brits-Columbia) blijft vanaf 2026 het hele jaar op UTC-7. |
 | **Beschrijving** | Notities over het schema. |
 | **Labels** | Labels om het schema te vinden en te groeperen. |
 
 Zolang iemand elkaar afwisselt en niets onder **Meer velden** is gewijzigd, zegt de ingeklapte kop wat er gebeurt: elke persoon heeft een week dienst, daarna neemt de volgende het over.
+
+Ook iemand die voor het project is uitgenodigd maar er nog geen lid van is, kan meedraaien, maar niets roept diegene op tot de uitnodiging is geaccepteerd, en diegene krijgt niets te horen. Die beurt is een dekkingsgat, en de kanalen en de feed van elk bereikbaarheidsbeleid dat het schema oproept zeggen dat, met de naam die met de uitnodiging is ingevuld, nooit met het e-mailadres: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." `/oneuptime oncall` in Slack en `oncall` in Microsoft Teams zeggen het ook. Zodra diegene lid wordt, komen oproepen aan, krijgt diegene te horen welk bereikbaarheidsbeleid hem nu oproept, en horen de kanalen "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Tot dan toont [Gereedheid en rapporten](/docs/on-call/readiness) diegene, met wat er moet gebeuren.
 
 ## Lagen
 
@@ -67,15 +69,30 @@ flowchart TB
 | **Rotatie begint op** | De datum en tijd waarop de rotatie van de laag begint. |
 | **Wissel elke** | Hoe vaak de dienst overgaat naar de volgende persoon in de laag. |
 | **Tijd van eerste overdracht** | De eerste overdracht aan de volgende persoon, bij of na het begin. Latere overdrachten volgen elk rotatie-interval. |
-| **Beperkingen** | De uren waarop de laag dienst heeft: **Geen beperkingen**, **Specifieke tijdstippen van de dag** of **Specifieke tijdstippen van de week**, in de tijdzone van het schema. Daarbuiten nemen lagere lagen het over. |
+| **Beperkingen** | De uren waarop de laag dienst heeft (**Actieve uren**): **Geen beperkingen**, **Specifieke tijdstippen van de dag** of **Specifieke tijdstippen van de week**, in de tijdzone van het schema. Daarbuiten nemen lagere lagen het over. |
 
-Om te wijzigen welke laag eerst komt, gebruikt u **Laag omhoog (hogere prioriteit)** of **Laag omlaag (lagere prioriteit)** in het menu van een laag.
+Een venster van **Specifieke tijdstippen van de week** loopt van de dag en tijd onder **Van:** tot de dag en tijd onder **Tot:**, en de dagen die het toont, zijn de dagen waarop het dienst heeft. Een venster waarvan de tijden op andere dagen vallen dan waarmee het is opgeslagen, zoals een venster dat via de API is geschreven met tijden die op andere dagen zijn gedateerd, of een venster dat is opgeslagen voordat de tijdzone van zijn schema veranderde, is op zijn laag gemarkeerd met **Actieve uren te controleren** en zegt eronder als welke dagen het is opgeslagen. Het blijft dienst hebben op de getoonde dagen, en **Laag opslaan** houdt het daar: kies de dagen die u bedoelt voordat u opslaat.
+
+Met actieve uren is elk venster een eigen dienst. Van 17:00 tot 07:00 is één dienst, die de volgende ochtend om 07:00 eindigt: in de **Tijdlijn van bereikbaarheidsschema's**, in de e-mails, in de mobiele app en in Slack en Microsoft Teams op dezelfde manier, in de tijdzone van het schema en ook in de nachten waarin de klok verzet wordt. De beurt van iemand omvat al diens vensters tot de volgende overdracht, en diegene krijgt het één keer in elke richting te horen: "You are now on-call" wanneer het eerste venster van de beurt begint, met wanneer dat venster en wanneer de beurt eindigt, en "You are no longer on-call" wanneer het laatste venster eindigt, niet bij elk venster. Wil je vóór elk venster een herinnering, kies dan een tijd bij **Herinner mij vóór diensten**, zoals [Agendafeeds](/docs/on-call/calendar-feeds#herinneringen-en-meldingen-over-hertoewijzing) beschrijft. Heeft iemand anders tussen twee vensters dienst, via een overschrijving of een lagere laag, of geeft een wijziging van de lagen het volgende venster aan iemand anders, dan is dat een overdracht en wordt het als zodanig gemeld. De diensttijd wordt nog steeds venster voor venster vastgelegd, en de kanalen en de feed van het bereikbaarheidsbeleid zeggen nog steeds telkens wie er dienst heeft.
+
+Om te wijzigen welke laag eerst komt, gebruikt u de pijlen op de kaart van een laag: **Laag omhoog (hogere prioriteit)** of **Laag omlaag (lagere prioriteit)**.
+
+Wijzigingen in wie elkaar afwisselt, wachten tot u ze opslaat, zodat u er meerdere kunt maken en controleren voordat iemands beurt verschuift. Sleep mensen in een nieuwe volgorde, voeg mensen toe of verwijder ze, zet een laag hoger of lager of verwijder er een, en de pagina toont elke wijziging voordat die is opgeslagen:
+
+- Wie u hebt toegevoegd, is gemarkeerd met **Nieuw**, en wie u naar een nieuwe plek hebt gesleept met **Verplaatst**. De mensen die u hebt verwijderd, staan onder **Verwijderd bij opslaan**, elk met **Ongedaan maken**.
+- Een laag die u verwijdert, meldt dat hij bij het opslaan wordt verwijderd, met **Ongedaan maken**.
+- Elke laag en het uiteindelijke schema tonen de rotatie zoals die wordt. Het uiteindelijke schema is gemarkeerd met **Bevat niet-opgeslagen wijzigingen**.
+- Een balk onderaan de pagina noemt de wijzigingen, met **Wijzigingen opslaan** en **Negeren**.
+
+**Wijzigingen opslaan** slaat alle wijzigingen in één keer op. Wie er bereikbaar is, wordt daarna één keer bepaald, voor de lagen zoals ze zijn opgeslagen: wie bereikbaar wordt, dat niet meer is of de volgende is, hoort het één keer, niet één keer per wijziging. **Negeren** zet de lagen terug zoals ze het laatst zijn opgeslagen. Als u de pagina verlaat voordat u opslaat, wordt eerst gevraagd: **Wijzigingen opslaan** slaat op en verlaat de pagina dan, **Doorgaan met bewerken** blijft op de pagina, en **Wijzigingen verwerpen** verlaat de pagina zonder op te slaan.
+
+Als iemand anders de lagen heeft gewijzigd nadat u de pagina opende, worden uw wijzigingen niet over die van hen heen opgeslagen. De balk meldt dat, en **Lagen opnieuw laden** toont de lagen zoals ze nu zijn, zodat u uw wijzigingen opnieuw kunt aanbrengen. **Laag toevoegen** voegt de laag meteen toe, en de instellingen van een laag worden opgeslagen met de eigen knop **Laag opslaan**.
 
 Elke persoon houdt overal één kleur, zodat u hem of haar in één oogopslag kunt volgen: in elke laag, in het uiteindelijke schema en de overrides ervan, en op de **Tijdlijn van bereikbaarheidsschema's**.
 
 ## Als iemand afwezig is
 
-Gaat iemand op vakantie, sla die persoon dan over tot die terug is. Klap op de pagina **Lagen** van het schema een laag open en klik naast de naam op **Overslaan tot…**. Dat opent het formulier voor afwezigheid met die persoon onder **Wie is afwezig?**, **Volgende persoon in de rotatie** onder **Wie vervangt?** en **Begint** op nu: zet **Eindigt** op het moment dat die terug is en sla het op.
+Gaat iemand op vakantie, sla die persoon dan over tot die terug is. Klap op de pagina **Lagen** van het schema een laag open en klik naast de naam op **Overslaan tot…**. Dat opent het formulier voor afwezigheid met die persoon onder **Wie is afwezig?**, **Volgende persoon in de rotatie** onder **Wie vervangt?** en **Begint** op nu: zet **Eindigt** op het moment dat die terug is en sla het op. Heeft die persoon dan al afwezigheid, dan zegt het formulier dat naast de tijden terwijl je ze kiest, met **Die vervanging bewerken** om in plaats daarvan die andere te wijzigen.
 
 Zolang die persoon afwezig is:
 
@@ -86,9 +103,11 @@ Zolang die persoon afwezig is:
 
 Kies je in plaats daarvan iemand onder **Wie vervangt?**, dan krijgt die alle oproepen van de persoon, uit elk schema en elk beleid, in plaats van dat de rotatie de beurten overneemt.
 
-Afwezigheid die zo is toegevoegd, geldt voor elk bereikbaarheidsbeleid, dus vraagt ze het recht voor overrides over het hele project. Is de rol van je team beperkt tot zijn eigen beleid of tot enkele labels, dan komt ze in plaats daarvan op het beleid van dit schema waarvoor je overrides mag toevoegen, met één override per beleid, vermeld op de eigen pagina **Gebruikersoverschrijvingen** van elk beleid; zijn het er meer, dan vink je ze aan onder **Bereikbaarheidsbeleid**. **Overslaan tot…** is alleen vergrendeld en zegt waarom waar je dat voor geen enkel beleid mag. Ze staat onder **Bereikbaarheidsdienst** > **Geavanceerd** > **Gebruikersoverschrijvingen**, waar je ze kunt verwijderen om de persoon eerder terug te halen. Om iemand in maar één beleid over te slaan, voeg je de override toe op de pagina **Gebruikersoverschrijvingen** van dat beleid en laat je **Wie vervangt?** zoals het is. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+Afwezigheid die zo is toegevoegd, geldt voor elk bereikbaarheidsbeleid, dus vraagt ze het recht voor overrides over het hele project. Is de rol van je team beperkt tot zijn eigen beleid of tot enkele labels, dan komt ze in plaats daarvan op het beleid van dit schema waarvoor je overrides mag toevoegen, met één override per beleid, vermeld op de eigen pagina **Gebruikersoverschrijvingen** van elk beleid; zijn het er meer, dan vink je ze aan onder **Bereikbaarheidsbeleid**. **Overslaan tot…** is alleen vergrendeld en zegt waarom waar je dat voor geen enkel beleid mag. Ze staat onder **Bereikbaarheid** > **Schema's** > **Gebruikersoverschrijvingen**, en bij de gebruikersoverschrijvingen van het schema op zijn pagina **Lagen**, waar **Nu beëindigen** de persoon eerder terughaalt. Om iemand in maar één beleid over te slaan, voeg je de override toe op de pagina **Gebruikersoverschrijvingen** van dat beleid en laat je **Wie vervangt?** zoals het is. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 
 Via de API slaat een gebruikersoverride (`/api/on-call-duty-policy-user-override`) die zonder `routeAlertsToUserId` wordt gemaakt, de persoon in `overrideUserId` over van `startsAt` tot `endsAt`.
+
+Het **Overzicht** van een schema heeft een kaart **Gebruikt door**: de bereikbaarheidsbeleidsregels waarvan de escalatieregels oproepen wie er bereikbaar is, met de regels die dat doen. Doet geen enkel dat, dan zegt de kaart het en linkt naar het bereikbaarheidsbeleid. Het schema verwijderen, op zijn pagina of vanuit de lijst, zegt eerst welk beleid via het schema oproept. Beleid dat u niet mag openen, wordt geteld maar niet genoemd. Een schema met dezelfde naam als een ander schema, uit de tijd dat namen nog niet hoefden te verschillen, is in de lijst **Bereikbaarheidsschema's** gemarkeerd met **Zelfde naam als een ander schema**, en die lijst zegt hoeveel het er zijn: vergelijk hun lagen en hernoem er dan één met **Hernoemen** in de rij ervan.
 
 ## Schema's maken met de API of Terraform
 
@@ -96,7 +115,16 @@ Bereikbaarheidsschema's zijn de resource `/api/on-call-duty-policy-schedule`; hu
 
 - Een schema maken met `firstLayerUsers` (een lijst met gebruikers-id's, in de volgorde waarin ze elkaar afwisselen) in de `miscDataProps` geeft het zijn eerste laag, net als in het dashboard: **Layer 1**, van dienst vanaf nu, de klok rond. `firstLayerRotation` zegt hoe lang elke beurt duurt, als een rotatie zoals `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; zonder deze waarde een week. Elke gebruiker moet lid van het project zijn en de aanroeper moet lagen mogen maken; anders wordt het schema niet gemaakt.
 - Een schema dat zonder deze waarden wordt gemaakt, heeft zoals voorheen geen lagen; de Terraform-resource voor schema's stuurt ze niet mee.
-- Een laag die zonder `rotation` wordt gemaakt, draagt dagelijks over, zoals altijd.
+- Een laag die zonder `rotation` wordt gemaakt, draagt elke week over, en een laag zonder `restrictionTimes` heeft de klok rond dienst, zoals een nieuwe laag in het dashboard begint.
+- De `restrictionTimes` van een laag, haar actieve uren, noemen het type onder `restrictionType`: `None` (de klok rond dienst), `Daily` of `Weekly`. `restictionType`, de oudere spelling zonder de tweede "r", wordt ook gelezen, en elk antwoord bevat het type onder beide, zodat een client of een Terraform-configuratie die met een van beide is geschreven blijft werken; de laag wordt opgeslagen met `restrictionType`. `restictionType` in antwoorden is verouderd: antwoorden bevatten het tot de eerste hoofdversie die op of na 1 juni 2027 uitkomt, en schrijfacties zullen het altijd lezen. Schrijf `restrictionType`.
+- Een `Weekly`-venster, `{"startDay", "startTime", "endDay", "endTime"}`, heeft dienst op de dagen die het noemt: zijn `startTime` en `endTime` moeten in de tijdzone van het schema op zijn `startDay` en `endDay` vallen. Een venster waarvan de tijd op een andere dag valt, wordt geweigerd met een `400` die het venster noemt, de dag waarop de tijd valt en een tijd op de genoemde dag om in plaats daarvan te sturen. Een weggelaten dag is de dag waarop de tijd valt. Een venster dat precies wordt teruggestuurd zoals de laag het bevat, wordt niet opnieuw beoordeeld, zodat een client die een laag leest en terugschrijft daarom niet wordt geweigerd. In een schema zonder tijdzone, waarvan de tijden in die van de server worden gelezen, wordt een tijd alleen geweigerd als hij in geen enkele tijdzone op zijn dag valt.
+- Bij een upgrade van OneUptime wordt elk opgeslagen venster waarvan de tijden op andere dagen vallen dan het noemt, en in geen enkele tijdzone op die dagen, op hetzelfde tijdstip van de dag naar de dagen verplaatst die het noemt, en wordt opnieuw bepaald wie er dienst heeft. Een venster waarvan de tijden in een andere tijdzone op zijn dagen vallen, wat kan gebeuren bij een venster dat in een andere zone is ingesteld of is opgeslagen voordat de tijdzone van zijn schema veranderde, blijft zoals het is, zodat het oproept zoals voorheen, en wordt gemarkeerd met **Actieve uren te controleren**.
+- Wordt de `timezone` van een schema van de ene zone naar een andere gewijzigd, dan gaan `startsAt`, `handOffTime` en `restrictionTimes` van zijn lagen mee naar de klok van de nieuwe zone: elk toont daar dezelfde datum, dag en tijd van de dag als voorheen. Krijgt een schema zijn eerste tijdzone, of wordt die weggehaald, dan blijven de momenten zoals ze zijn.
+- Een schrijfactie waardoor een laag op geen enkel moment dienst zou hebben, wordt geweigerd met een `400` die de sleutel noemt: een type dat ontbreekt, onbekend is of onder de twee spellingen verschilt (een update neemt het type dat afwijkt van het huidige type van de laag); een `Daily`-venster waarvan `startTime` en `endTime` geen datums en tijden zijn (alleen `"09:00"` wordt geweigerd); een `Weekly`-beperking zonder `weeklyRestrictionTimes`; of een venster dat op hetzelfde tijdstip opent en sluit. Een `rotation` waarvan de `intervalType` niet `Hour`, `Day`, `Week`, `Month` of `Year` is, wordt op dezelfde manier geweigerd.
+- Een laag die werd opgeslagen voordat deze schrijfacties werden geweigerd, zonder een type dat werd gelezen, had nooit dienst. Bij een upgrade van OneUptime wordt elke zulke laag gelezen volgens de uren die ze bevat, zo opgeslagen en wordt opnieuw bepaald wie er dienst heeft in haar schema, zodat haar mensen vanaf dan worden opgeroepen en dat te horen krijgen.
+- Een wijziging van de lagen van een schema en de mensen daarin, gemaakt met de API of Terraform, wordt als één wijziging gemeld: wie er bereikbaar is, wordt bepaald zodra de lagen een halve minuut niet zijn gewijzigd, en wie bereikbaar wordt, dat niet meer is of de volgende is, hoort het één keer, niet één keer per geschreven laag of persoon. Oproepen gaan naar wie de lagen bereikbaar maken zodra elke wijziging is opgeslagen.
+- Om in één keer te wijzigen wie er beurten heeft in de lagen van een schema, zoals **Wijzigingen opslaan** op de pagina **Lagen** doet, lees je de lagen met `GET /api/on-call-duty-policy-schedule/<schedule-id>/layers` en stuur je ze gewijzigd terug naar `POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`. Ze noemen elke laag die het schema houdt, de hoogste prioriteit eerst, elk met haar mensen in de volgorde van hun beurten: wie al in een laag zit met zijn `layerUserId`, wie erbij komt alleen met `userId`. `deletedLayerIds` noemt de lagen die worden verwijderd.
+- Een opslag wordt helemaal of helemaal niet geschreven, en wie er bereikbaar is, wordt één keer bepaald, meteen. Een opslag die wordt gedaan nadat iemand anders de lagen heeft gewijzigd, wordt geweigerd met 409, omdat de `basedOnVersion` ervan niet meer die van de lagen is: lees de lagen opnieuw en maak de wijziging op wat er nu staat. De Terraform-resource `oneuptime_on_call_schedule_layers` slaat de lagen van een schema zo op.
 
 ```bash
 curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
@@ -115,11 +143,75 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
   }'
 ```
 
+```bash
+curl -X POST https://oneuptime.com/api/on-call-duty-schedule-layer \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "name": "Nights",
+      "onCallDutyPolicyScheduleId": "<schedule-id>",
+      "startsAt": "2026-11-23T08:00:00.000Z",
+      "handOffTime": "2026-11-30T08:00:00.000Z",
+      "rotation": {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": {"_type": "PositiveNumber", "value": 1}}},
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Daily",
+        "dayRestrictionTimes": {
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T17:00:00+01:00"},
+          "endTime": {"_type": "DateTime", "value": "2026-01-05T07:00:00+01:00"}
+        }
+      }}
+    }
+  }'
+```
+
+```bash
+curl -X PUT https://oneuptime.com/api/on-call-duty-schedule-layer/<layer-id> \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Weekly",
+        "weeklyRestrictionTimes": [{
+          "startDay": "Monday",
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T09:00:00+01:00"},
+          "endDay": "Friday",
+          "endTime": {"_type": "DateTime", "value": "2026-01-09T17:00:00+01:00"}
+        }]
+      }}
+    }
+  }'
+```
+
+```bash
+curl https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/layers \
+  -H "apikey: $ONEUPTIME_API_KEY"
+
+curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/save-layers \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basedOnVersion": "<the version the read answered>",
+    "layers": [
+      {
+        "layerId": "<layer-id>",
+        "users": [
+          {"layerUserId": "<row-of-user-2>", "userId": "<user-id-2>"},
+          {"layerUserId": "<row-of-user-1>", "userId": "<user-id-1>"},
+          {"userId": "<user-id-4>"}
+        ]
+      }
+    ],
+    "deletedLayerIds": []
+  }'
+```
+
 ## Volgende stappen
 
 :::cards
 - [Escalatieregels](/docs/on-call/escalation-rules): Laat een niveau van een bereikbaarheidsbeleid dit schema oproepen.
 - [Tijdlijn van bereikbaarheidsschema's](/docs/on-call/schedule-timeline): Bekijk alle schema's naast elkaar, met de dekkingsgaten.
 - [Agendafeeds](/docs/on-call/calendar-feeds): Zet diensten in Google Agenda, Outlook of Apple Agenda.
-- [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules): Bepaal hoe een oproep je bereikt terwijl je bereikbaarheidsdienst hebt.
+- [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules): Bepaal hoe een oproep je bereikt terwijl je bereikbaarheidsdienst hebt.
 :::

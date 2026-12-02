@@ -8,6 +8,7 @@ import MetricQueryConfigData, {
 } from "Common/Types/Metrics/MetricQueryConfigData";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import React, {
+  Fragment,
   FunctionComponent,
   ReactElement,
   useEffect,
@@ -15,7 +16,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -33,6 +34,7 @@ import KubernetesYamlTab from "../../../Components/Kubernetes/KubernetesYamlTab"
 import KubernetesResourceLink from "../../../Components/Kubernetes/KubernetesResourceLink";
 import { fetchLatestK8sObject } from "../Utils/KubernetesObjectFetcher";
 import KubernetesResourceUtils from "../Utils/KubernetesResourceUtils";
+import { formatKubernetesCount } from "../Utils/KubernetesCount";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
 } from "../Utils/KubernetesCpuUtils";
@@ -50,6 +52,20 @@ import StatusBadge, {
 } from "Common/UI/Components/StatusBadge/StatusBadge";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import KubernetesPartHero from "../../../Components/Kubernetes/Part/KubernetesPartHero";
+import KubernetesPartOverview from "../../../Components/Kubernetes/Part/KubernetesPartOverview";
+import {
+  getKubernetesPodsTab,
+  getKubernetesWorkloadLogsTab,
+} from "../../../Components/Kubernetes/Part/KubernetesPartTabs";
+import useKubernetesPart, {
+  KubernetesPartState,
+} from "../Utils/UseKubernetesPart";
+import {
+  KubernetesPartRoutes,
+  getKubernetesPartRoutes,
+} from "../Utils/KubernetesPartRoutes";
+import { getKubernetesPartDetailsCard } from "../Utils/KubernetesPartFacts";
 
 const STATE_BADGES: Record<OpenShiftDeploymentConfigState, StatusBadgeType> = {
   [OpenShiftDeploymentConfigState.Available]: StatusBadgeType.Success,
@@ -84,6 +100,8 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
         id: modelId,
         select: {
           clusterIdentifier: true,
+          // The hero's link back to the cluster, and the Logs tab's chip.
+          name: true,
         },
       });
       setCluster(item);
@@ -151,8 +169,23 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
     resourceKind: OpenShiftKind.DeploymentConfig,
   });
 
+  /*
+   * The DeploymentConfig as the cluster's rules read it, with the pods its
+   * rollouts run: its hero (a rollout that failed says why - OpenShift's
+   * reason and message, since when), what needs attention on it and its
+   * Pods tab, as every other workload's page has them. It said
+   * "Unavailable" and nothing else (#9595).
+   */
+  const partState: KubernetesPartState = useKubernetesPart({
+    clusterId: modelId,
+    kind: OpenShiftKind.DeploymentConfig,
+    name: deploymentConfigName,
+    namespace: namespace,
+  });
+  const routes: KubernetesPartRoutes = getKubernetesPartRoutes(modelId);
+
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -194,12 +227,12 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "deploymentconfig_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU usage as a percentage of node allocatable CPU for pods in DeploymentConfig {{deploymentConfigName}}",
         { deploymentConfigName: deploymentConfigName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -220,12 +253,12 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "deploymentconfig_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pods in DeploymentConfig {{deploymentConfigName}}",
         { deploymentConfigName: deploymentConfigName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -243,9 +276,16 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
     yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart,
   };
 
+  /*
+   * What OpenShift reports about it, in one Details card under the hero,
+   * which already names its cluster and says how it is doing.
+   */
   const summaryFields: Array<SummaryField> = [
-    { title: "Name", value: deploymentConfigName },
-    { title: "Cluster", value: clusterIdentifier },
+    {
+      title: "Name",
+      value: deploymentConfigName,
+      copyText: deploymentConfigName,
+    },
   ];
 
   if (objectData) {
@@ -277,8 +317,8 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
             <StatusBadge text={state} type={STATE_BADGES[state]} />
             <span className="text-sm text-gray-600">
               {translator.translateTemplate("{{ready}}/{{total}} ready", {
-                ready: ready,
-                total: desired,
+                ready: translator.formatNumber(ready),
+                total: translator.formatNumber(desired),
               })}
             </span>
           </div>
@@ -288,19 +328,19 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
         title: "Desired Replicas",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentDesiredReplicas,
-        value: String(desired),
+        value: formatKubernetesCount(desired),
       },
       {
         title: "Ready Replicas",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentReadyReplicas,
-        value: String(ready),
+        value: formatKubernetesCount(ready),
       },
       {
         title: "Available",
         description:
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentAvailableReplicas,
-        value: String(objectData.status.availableReplicas),
+        value: formatKubernetesCount(objectData.status.availableReplicas),
       },
     );
 
@@ -311,7 +351,7 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
           KUBERNETES_RESOURCE_METRIC_DESCRIPTIONS.deploymentUnavailableReplicas,
         value: (
           <StatusBadge
-            text={String(unavailable)}
+            text={formatKubernetesCount(unavailable)}
             type={StatusBadgeType.Danger}
           />
         ),
@@ -353,16 +393,42 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
     {
       name: "Overview",
       children: (
-        <KubernetesOverviewTab
-          summaryFields={summaryFields}
-          labels={objectData?.metadata.labels || {}}
-          annotations={objectData?.metadata.annotations || {}}
-          conditions={objectData?.status.conditions}
-          isLoading={isLoadingObject}
-        />
+        <>
+          <KubernetesPartOverview
+            clusterId={modelId}
+            clusterIdentifier={clusterIdentifier}
+            kind={OpenShiftKind.DeploymentConfig}
+            read={partState.read}
+            error={partState.error}
+            onRetry={partState.refresh}
+            routes={routes}
+          />
+          <KubernetesOverviewTab
+            summaryFields={summaryFields}
+            labels={objectData?.metadata.labels || {}}
+            annotations={objectData?.metadata.annotations || {}}
+            conditions={objectData?.status.conditions}
+            isLoading={isLoadingObject}
+            detailsCard={getKubernetesPartDetailsCard(
+              OpenShiftKind.DeploymentConfig,
+            )}
+          />
+        </>
       ),
     },
+    getKubernetesPodsTab({
+      kind: OpenShiftKind.DeploymentConfig,
+      part: partState,
+      routes: routes,
+    }),
     eventsTab,
+    getKubernetesWorkloadLogsTab({
+      kind: OpenShiftKind.DeploymentConfig,
+      name: deploymentConfigName,
+      namespace: resourceNamespace,
+      clusterIdentifier: clusterIdentifier,
+      clusterName: cluster.name,
+    }),
     {
       name: "Metrics",
       children: (
@@ -390,7 +456,24 @@ const KubernetesClusterDeploymentConfigDetail: FunctionComponent<
     },
   ];
 
-  return <Tabs tabs={tabs} onTabChange={() => {}} />;
+  return (
+    <Fragment>
+      {/*
+       * What it is and how its rollout is doing, in OpenShift's own words,
+       * above its tabs (KubernetesPartHero).
+       */}
+      <KubernetesPartHero
+        kind={OpenShiftKind.DeploymentConfig}
+        name={deploymentConfigName}
+        read={partState.read}
+        clusterName={cluster.name || clusterIdentifier}
+        clusterIdentifier={clusterIdentifier}
+        routes={routes}
+        namespace={namespace}
+      />
+      <Tabs label="DeploymentConfig" tabs={tabs} onTabChange={() => {}} />
+    </Fragment>
+  );
 };
 
 export default KubernetesClusterDeploymentConfigDetail;

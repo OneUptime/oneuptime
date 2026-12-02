@@ -11,6 +11,7 @@ import { MOVED_CODE_ROOT_PATHS } from "../Routes/MovedPagePaths";
 export const MonitorsRoutePath: Dictionary<string> = {
   [PageMap.MONITORS_INOPERATIONAL]: "inoperational",
   [PageMap.MONITOR_CREATE]: "create",
+  [PageMap.MONITOR_GUIDED_SETUP]: "setup",
   [PageMap.MONITORS_DISABLED]: "disabled",
   [PageMap.MONITORS_ARCHIVED]: "archived",
   [PageMap.MONITORS_PROBE_DISCONNECTED]: "probe-disconnected",
@@ -26,11 +27,14 @@ export const MonitorsRoutePath: Dictionary<string> = {
   [PageMap.MONITORS_SETTINGS]: "settings/status",
   [PageMap.MONITORS_SETTINGS_CUSTOM_FIELDS]: "settings/custom-fields",
   [PageMap.MONITORS_SETTINGS_SECRETS]: "settings/secrets",
+  [PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS]:
+    "settings/incoming-request-secrets",
   [PageMap.MONITORS_SETTINGS_TEMPLATES]: "settings/templates",
   [PageMap.MONITORS_SETTINGS_TEMPLATES_VIEW]: `settings/templates/${RouteParams.ModelID}`,
   [PageMap.MONITORS_SETTINGS_OWNER_RULES]: "settings/owner-rules",
   [PageMap.MONITORS_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.MONITORS_SETTINGS_LABEL_RULES]: "settings/label-rules",
+  [PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.MONITORS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.MONITORS_SETTINGS_PROBES]: "settings/probes",
   [PageMap.MONITORS_SETTINGS_PROBE_VIEW]: `settings/probes/${RouteParams.ModelID}`,
@@ -57,11 +61,16 @@ export const MonitorsRoutePath: Dictionary<string> = {
 export const ServiceRoutePath: Dictionary<string> = {
   [PageMap.SERVICE_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.SERVICE_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
+  [PageMap.SERVICE_VIEW_MONITORS]: `${RouteParams.ModelID}/monitors`,
+  [PageMap.SERVICE_VIEW_DEPENDENCIES]: `${RouteParams.ModelID}/dependencies`,
+  [PageMap.SERVICE_VIEW_SLOS]: `${RouteParams.ModelID}/slos`,
+  [PageMap.SERVICE_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
   [PageMap.SERVICE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.SERVICE_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.SERVICE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.SERVICE_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
   [PageMap.SERVICE_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.SERVICE_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.SERVICE_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.SERVICE_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.SERVICE_VIEW_PROFILES]: `${RouteParams.ModelID}/profiles`,
@@ -70,12 +79,17 @@ export const ServiceRoutePath: Dictionary<string> = {
   [PageMap.SERVICE_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.SERVICE_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.SERVICE_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.SERVICE_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.SERVICE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.SERVICE_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.SERVICE_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.SERVICE_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
+  [PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]: `settings/custom-fields`,
   [PageMap.SERVICE_ARCHIVED]: `archived`,
+  [PageMap.SERVICES_GUIDED_SETUP]: `setup`,
 };
 
 /*
@@ -87,6 +101,7 @@ export const ServiceRoutePath: Dictionary<string> = {
 export const CodeRoutePath: Dictionary<string> = {
   [PageMap.CODE_REPOSITORIES]: `repositories`,
   [PageMap.CODE_REPOSITORY_VIEW]: `repositories/${RouteParams.ModelID}`,
+  [PageMap.CODE_REPOSITORY_VIEW_AUDIT_LOGS]: `repositories/${RouteParams.ModelID}/audit-logs`,
   [PageMap.CODE_REPOSITORY_VIEW_DELETE]: `repositories/${RouteParams.ModelID}/delete`,
   [PageMap.CODE_REPOSITORY_VIEW_SETTINGS]: `repositories/${RouteParams.ModelID}/settings`,
   [PageMap.CODE_REPOSITORY_VIEW_PRODUCTION_REVIEWS]: `repositories/${RouteParams.ModelID}/production-reviews`,
@@ -130,6 +145,9 @@ export const KubernetesRoutePath: Dictionary<string> = {
   [PageMap.KUBERNETES_CLUSTER_VIEW_SERVICES]: `${RouteParams.ModelID}/services`,
   [PageMap.KUBERNETES_CLUSTER_VIEW_SERVICE_DETAIL]: `${RouteParams.ModelID}/services/${RouteParams.SubModelID}`,
   [PageMap.KUBERNETES_CLUSTER_VIEW_EVENTS]: `${RouteParams.ModelID}/events`,
+  [PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
+  [PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.KUBERNETES_CLUSTER_VIEW_INSIGHTS]: `${RouteParams.ModelID}/insights`,
   [PageMap.KUBERNETES_CLUSTER_VIEW_AI]: `${RouteParams.ModelID}/ai`,
   [PageMap.KUBERNETES_CLUSTER_VIEW_AI_INSIGHTS]: `${RouteParams.ModelID}/ai/insights`,
@@ -154,9 +172,11 @@ export const KubernetesRoutePath: Dictionary<string> = {
   [PageMap.KUBERNETES_CLUSTER_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
   [PageMap.KUBERNETES_DOCUMENTATION]: `documentation`,
   [PageMap.KUBERNETES_COSTS]: `costs`,
+  [PageMap.KUBERNETES_COMPLIANCE]: `compliance`,
   [PageMap.KUBERNETES_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.KUBERNETES_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.KUBERNETES_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.KUBERNETES_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.KUBERNETES_ARCHIVED]: `archived`,
 };
@@ -177,7 +197,9 @@ export const NetworkDeviceRoutePath: Dictionary<string> = {
   [PageMap.NETWORK_DEVICE_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.NETWORK_DEVICE_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.NETWORK_DEVICE_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.NETWORK_DEVICE_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.NETWORK_DEVICE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.NETWORK_DEVICE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.NETWORK_DEVICE_ARCHIVED]: `archived`,
   [PageMap.NETWORK_DEVICE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
@@ -186,10 +208,13 @@ export const NetworkDeviceRoutePath: Dictionary<string> = {
   [PageMap.NETWORK_DEVICE_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.NETWORK_DEVICE_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.NETWORK_DEVICE_SETTINGS_LINK_RULES]: `settings/link-rules`,
+  [PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS]:
+    "settings/rules-audit-logs",
   [PageMap.NETWORK_DEVICE_SETTINGS_AUTO_IMPORT_RULES]: `settings/auto-import-rules`,
   [PageMap.NETWORK_DEVICE_SETTINGS_OID_TEMPLATES]: `settings/oid-collection-templates`,
   [PageMap.NETWORK_DEVICE_SETTINGS_DEVICE_ROLES]: `settings/device-roles`,
   [PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES]: `settings/address-names`,
+  [PageMap.NETWORK_DEVICE_SETTINGS_NAMING_RULES]: `settings/naming-rules`,
   [PageMap.NETWORK_DEVICE_SETTINGS_SNMP_CREDENTIAL_PROFILES]: `settings/snmp-credential-profiles`,
   [PageMap.NETWORK_DEVICE_SETTINGS_ALERT_POLICIES]: `settings/alert-policies`,
   [PageMap.NETWORK_DEVICE_DISCOVERY]: `discovery`,
@@ -216,13 +241,25 @@ export const SloRoutePath: Dictionary<string> = {
   [PageMap.SLOS_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.SLOS_SETTINGS_LABEL_RULES]: "settings/label-rules",
   [PageMap.SLOS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
+  /*
+   * The Workspace section's pages: list-layout pages too, whose static
+   * segments React Router ranks above the view's `:id`.
+   */
+  [PageMap.SLOS_WORKSPACE_CONNECTION_SLACK]: "workspace-connection-slack",
+  [PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS]:
+    "workspace-connection-microsoft-teams",
+  [PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST]:
+    "workspace-connection-mattermost",
+  [PageMap.SLOS_WORKSPACE_CONNECTIONS]: "workspace-connections",
   [PageMap.SLO_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.SLO_VIEW_MONITORS]: `${RouteParams.ModelID}/monitors`,
   [PageMap.SLO_VIEW_MONITOR_RULES]: `${RouteParams.ModelID}/monitor-rules`,
   [PageMap.SLO_VIEW_MONITOR_RULE_VIEW]: `${RouteParams.ModelID}/monitor-rules/${RouteParams.SubModelID}`,
   [PageMap.SLO_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
+  [PageMap.SLO_VIEW_MONTHLY_REPORT]: `${RouteParams.ModelID}/monthly-report`,
   [PageMap.SLO_VIEW_CHARTS]: `${RouteParams.ModelID}/charts`,
   [PageMap.SLO_VIEW_BURN_RATE_RULES]: `${RouteParams.ModelID}/burn-rate-rules`,
+  [PageMap.SLO_VIEW_ERROR_BUDGET_POLICY]: `${RouteParams.ModelID}/error-budget-policy`,
   [PageMap.SLO_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.SLO_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.SLO_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
@@ -240,7 +277,9 @@ export const NetworkSiteRoutePath: Dictionary<string> = {
   [PageMap.NETWORK_SITE_VIEW_TRAFFIC]: `view/${RouteParams.ModelID}/traffic`,
   [PageMap.NETWORK_SITE_VIEW_STATUS_TIMELINE]: `view/${RouteParams.ModelID}/status-timeline`,
   [PageMap.NETWORK_SITE_VIEW_SCHEDULED_MAINTENANCE]: `view/${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.NETWORK_SITE_VIEW_OWNERS]: `view/${RouteParams.ModelID}/owners`,
   [PageMap.NETWORK_SITE_VIEW_SETTINGS]: `view/${RouteParams.ModelID}/settings`,
+  [PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS]: `view/${RouteParams.ModelID}/audit-logs`,
   [PageMap.NETWORK_SITE_VIEW_DELETE]: `view/${RouteParams.ModelID}/delete`,
   [PageMap.NETWORK_SITE_MAP]: `map`,
   [PageMap.NETWORK_SITE_ASSIGNMENT_RULES]: `assignment-rules`,
@@ -259,11 +298,14 @@ export const DockerRoutePath: Dictionary<string> = {
   [PageMap.DOCKER_HOST_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`,
   [PageMap.DOCKER_HOST_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.DOCKER_HOST_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.DOCKER_HOST_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.DOCKER_HOST_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.DOCKER_HOST_VIEW_PROFILES]: `${RouteParams.ModelID}/profiles`,
   [PageMap.DOCKER_HOST_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.DOCKER_HOST_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.DOCKER_HOST_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.DOCKER_HOST_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.DOCKER_HOST_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.DOCKER_HOST_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.DOCKER_HOST_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.DOCKER_HOST_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
@@ -274,6 +316,7 @@ export const DockerRoutePath: Dictionary<string> = {
   [PageMap.DOCKER_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.DOCKER_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.DOCKER_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.DOCKER_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.DOCKER_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.DOCKER_ARCHIVED]: `archived`,
 };
@@ -289,11 +332,14 @@ export const PodmanRoutePath: Dictionary<string> = {
   [PageMap.PODMAN_HOST_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`,
   [PageMap.PODMAN_HOST_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.PODMAN_HOST_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.PODMAN_HOST_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.PODMAN_HOST_VIEW_PROFILES]: `${RouteParams.ModelID}/profiles`,
   [PageMap.PODMAN_HOST_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.PODMAN_HOST_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.PODMAN_HOST_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.PODMAN_HOST_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.PODMAN_HOST_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.PODMAN_HOST_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.PODMAN_HOST_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.PODMAN_HOST_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
@@ -304,6 +350,7 @@ export const PodmanRoutePath: Dictionary<string> = {
   [PageMap.PODMAN_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.PODMAN_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.PODMAN_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.PODMAN_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.PODMAN_ARCHIVED]: `archived`,
 };
@@ -337,6 +384,7 @@ export const ProxmoxRoutePath: Dictionary<string> = {
   [PageMap.PROXMOX_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.PROXMOX_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.PROXMOX_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.PROXMOX_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.PROXMOX_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.PROXMOX_ARCHIVED]: `archived`,
 };
@@ -405,6 +453,7 @@ export const OpenStackRoutePath: Dictionary<string> = {
   [PageMap.OPENSTACK_CLOUD_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`,
   [PageMap.OPENSTACK_CLOUD_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.OPENSTACK_CLOUD_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.OPENSTACK_CLOUD_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.OPENSTACK_CLOUD_VIEW_CHECKS]: `${RouteParams.ModelID}/checks`,
   [PageMap.OPENSTACK_CLOUD_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
@@ -420,6 +469,7 @@ export const OpenStackRoutePath: Dictionary<string> = {
   [PageMap.OPENSTACK_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.OPENSTACK_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.OPENSTACK_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.OPENSTACK_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.OPENSTACK_ARCHIVED]: `archived`,
 };
@@ -456,8 +506,52 @@ export const VMwareRoutePath: Dictionary<string> = {
   [PageMap.VMWARE_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.VMWARE_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.VMWARE_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.VMWARE_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
+  [PageMap.VMWARE_SETTINGS_HEALTH_RULES]: "settings/health-rules",
   [PageMap.VMWARE_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.VMWARE_ARCHIVED]: `archived`,
+};
+
+/*
+ * An XCP-ng pool's pages, under /xcp-ng. A host's, a VM's and a storage
+ * repository's own page is keyed by the object's XAPI UUID
+ * (XcpNgResource.externalId) as :subModelId, which never changes when the
+ * object is renamed in Xen Orchestra.
+ */
+export const XcpNgRoutePath: Dictionary<string> = {
+  [PageMap.XCP_NG_POOL_VIEW]: `${RouteParams.ModelID}`,
+  [PageMap.XCP_NG_POOL_VIEW_HOSTS]: `${RouteParams.ModelID}/hosts`,
+  [PageMap.XCP_NG_POOL_VIEW_HOST_DETAIL]: `${RouteParams.ModelID}/hosts/${RouteParams.SubModelID}`,
+  [PageMap.XCP_NG_POOL_VIEW_VMS]: `${RouteParams.ModelID}/vms`,
+  [PageMap.XCP_NG_POOL_VIEW_VM_DETAIL]: `${RouteParams.ModelID}/vms/${RouteParams.SubModelID}`,
+  [PageMap.XCP_NG_POOL_VIEW_STORAGE]: `${RouteParams.ModelID}/storage`,
+  [PageMap.XCP_NG_POOL_VIEW_STORAGE_DETAIL]: `${RouteParams.ModelID}/storage/${RouteParams.SubModelID}`,
+  [PageMap.XCP_NG_POOL_VIEW_TOPOLOGY]: `${RouteParams.ModelID}/topology`,
+  [PageMap.XCP_NG_POOL_VIEW_AI_INSIGHTS]: `${RouteParams.ModelID}/ai/insights`,
+  [PageMap.XCP_NG_POOL_VIEW_AI_LOGS]: `${RouteParams.ModelID}/ai/logs`,
+  [PageMap.XCP_NG_POOL_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`,
+  [PageMap.XCP_NG_POOL_VIEW_INSIGHTS]: `${RouteParams.ModelID}/insights`,
+  [PageMap.XCP_NG_POOL_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
+  [PageMap.XCP_NG_POOL_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
+  [PageMap.XCP_NG_POOL_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.XCP_NG_POOL_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
+  [PageMap.XCP_NG_POOL_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
+  [PageMap.XCP_NG_POOL_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.XCP_NG_POOL_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
+  [PageMap.XCP_NG_POOL_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
+  [PageMap.XCP_NG_POOL_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.XCP_NG_POOL_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
+  [PageMap.XCP_NG_POOL_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
+  [PageMap.XCP_NG_POOL_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
+  [PageMap.XCP_NG_DOCUMENTATION]: `documentation`,
+  [PageMap.XCP_NG_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
+  [PageMap.XCP_NG_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
+  [PageMap.XCP_NG_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.XCP_NG_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
+  [PageMap.XCP_NG_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
+  [PageMap.XCP_NG_POOLS_ARCHIVED]: `archived`,
+  [PageMap.XCP_NG_CONNECTIONS]: `connections`,
+  [PageMap.XCP_NG_CONNECTION_VIEW]: `connections/${RouteParams.ModelID}`,
 };
 
 export const IoTRoutePath: Dictionary<string> = {
@@ -480,6 +574,7 @@ export const IoTRoutePath: Dictionary<string> = {
   [PageMap.IOT_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.IOT_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.IOT_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.IOT_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.IOT_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.IOT_ARCHIVED]: `archived`,
 };
@@ -518,6 +613,7 @@ export const DockerSwarmRoutePath: Dictionary<string> = {
   [PageMap.DOCKER_SWARM_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.DOCKER_SWARM_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.DOCKER_SWARM_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.DOCKER_SWARM_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.DOCKER_SWARM_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.DOCKER_SWARM_ARCHIVED]: `archived`,
 };
@@ -551,6 +647,7 @@ export const CephRoutePath: Dictionary<string> = {
   [PageMap.CEPH_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.CEPH_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.CEPH_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.CEPH_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.CEPH_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.CEPH_ARCHIVED]: `archived`,
 };
@@ -571,6 +668,13 @@ export const StorageArrayRoutePath: Dictionary<string> = {
   [PageMap.STORAGE_ARRAY_VIEW_REPLICATION]: `${RouteParams.ModelID}/replication`,
   [PageMap.STORAGE_ARRAY_VIEW_HARDWARE]: `${RouteParams.ModelID}/hardware`,
   [PageMap.STORAGE_ARRAY_VIEW_DIRECTORIES]: `${RouteParams.ModelID}/directories`,
+  // A kind a platform has of its own, by its name (StorageArrayPlatform.kindDefinitions).
+  [PageMap.STORAGE_ARRAY_VIEW_INVENTORY]: `${RouteParams.ModelID}/inventory/${RouteParams.SubModelID}`,
+  /*
+   * One part of such a kind (a NetApp aggregate), under its kind's list:
+   * the part's externalId, percent-encoded, is the last segment.
+   */
+  [PageMap.STORAGE_ARRAY_VIEW_INVENTORY_PART]: `${RouteParams.ModelID}/inventory/${RouteParams.SubModelID}/${RouteParams.PartID}`,
   [PageMap.STORAGE_ARRAY_VIEW_FILE_SYSTEMS]: `${RouteParams.ModelID}/file-systems`,
   [PageMap.STORAGE_ARRAY_VIEW_FILE_SYSTEM_DETAIL]: `${RouteParams.ModelID}/file-systems/${RouteParams.SubModelID}`,
   [PageMap.STORAGE_ARRAY_VIEW_BUCKETS]: `${RouteParams.ModelID}/buckets`,
@@ -592,8 +696,12 @@ export const StorageArrayRoutePath: Dictionary<string> = {
   [PageMap.STORAGE_ARRAYS_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.STORAGE_ARRAYS_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.STORAGE_ARRAYS_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.STORAGE_ARRAYS_SETTINGS_RULES_AUDIT_LOGS]:
+    "settings/rules-audit-logs",
   [PageMap.STORAGE_ARRAYS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.STORAGE_ARRAYS_ARCHIVED]: `archived`,
+  [PageMap.STORAGE_ARRAYS_CONNECTIONS]: `connections`,
+  [PageMap.STORAGE_ARRAYS_CONNECTION_VIEW]: `connections/${RouteParams.ModelID}`,
 };
 
 export const HostRoutePath: Dictionary<string> = {
@@ -611,6 +719,7 @@ export const HostRoutePath: Dictionary<string> = {
   [PageMap.HOST_VIEW_SYSTEMD_UNITS]: `${RouteParams.ModelID}/systemd`,
   [PageMap.HOST_VIEW_SYSTEMD_UNIT_VIEW]: `${RouteParams.ModelID}/systemd/${RouteParams.SubModelID}`,
   [PageMap.HOST_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.HOST_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.HOST_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.HOST_VIEW_PROFILES]: `${RouteParams.ModelID}/profiles`,
   [PageMap.HOST_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
@@ -626,6 +735,7 @@ export const HostRoutePath: Dictionary<string> = {
   [PageMap.HOST_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
   [PageMap.HOST_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.HOST_SETTINGS_LABEL_RULES]: `settings/label-rules`,
+  [PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.HOST_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.HOST_ARCHIVED]: `archived`,
   [PageMap.HOST_COLLECTOR_CONFIGS]: `collector-configs`,
@@ -636,10 +746,13 @@ export const ServerlessRoutePath: Dictionary<string> = {
   [PageMap.SERVERLESS_FUNCTION_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.SERVERLESS_FUNCTION_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_INSTANCES]: `${RouteParams.ModelID}/instances`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
+  [PageMap.SERVERLESS_FUNCTION_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.SERVERLESS_FUNCTION_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.SERVERLESS_FUNCTION_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.SERVERLESS_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.SERVERLESS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
@@ -668,6 +781,7 @@ export const AppPlatformsRoutePath: Dictionary<string> = {
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
@@ -682,35 +796,55 @@ export const CloudRoutePath: Dictionary<string> = {
   [PageMap.CLOUD_RESOURCE_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.CLOUD_RESOURCE_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.CLOUD_RESOURCE_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
+  [PageMap.CLOUD_RESOURCE_VIEW_SECURITY_EVENTS]: `${RouteParams.ModelID}/security-events`,
   [PageMap.CLOUD_RESOURCE_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.CLOUD_RESOURCE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.CLOUD_RESOURCE_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
   [PageMap.CLOUD_RESOURCE_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.CLOUD_RESOURCE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.CLOUD_RESOURCE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.CLOUD_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.CLOUD_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.CLOUD_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
+  [PageMap.CLOUD_SETTINGS_SAVINGS_AI_RULES]: `settings/savings-ai-rules`,
   [PageMap.CLOUD_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.CLOUD_ARCHIVED]: `archived`,
   [PageMap.CLOUD_MONITORED_RESOURCES]: `resources`,
   [PageMap.CLOUD_CONNECT]: `connect`,
   [PageMap.CLOUD_COSTS]: `costs`,
   [PageMap.CLOUD_SAVINGS]: `savings`,
+  [PageMap.CLOUD_COMMITMENTS]: `commitments`,
+  [PageMap.CLOUD_SCHEDULES]: `schedules`,
   [PageMap.CLOUD_BUDGETS]: `budgets`,
+  [PageMap.CLOUD_BUDGET_VIEW]: `budgets/${RouteParams.ModelID}`,
+  [PageMap.CLOUD_FORECAST]: `forecast`,
+  [PageMap.CLOUD_REPORTS]: `reports`,
+  [PageMap.CLOUD_SETTINGS_COSTS]: `settings/costs`,
+  [PageMap.CLOUD_COST_GROUPS]: `cost-groups`,
+  [PageMap.CLOUD_COST_VIEW]: `cost-groups/${RouteParams.ModelID}`,
+  [PageMap.CLOUD_COST_GROUP_VIEW]: `cost-groups/${RouteParams.ModelID}/groups/${RouteParams.SubModelID}`,
+  [PageMap.CLOUD_TAGS]: `tags`,
   [PageMap.CLOUD_RESOURCE_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.CLOUD_RESOURCE_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.CLOUD_RESOURCE_VIEW_CHANGES]: `${RouteParams.ModelID}/changes`,
+  [PageMap.CLOUD_RESOURCE_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
+  [PageMap.CLOUD_RESOURCE_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.CLOUD_RESOURCE_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.CLOUD_RESOURCE_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.CLOUD_ACCOUNTS]: `accounts`,
   [PageMap.CLOUD_ACCOUNT_VIEW]: `accounts/${RouteParams.ModelID}`,
   [PageMap.CLOUD_ACCOUNT_VIEW_RESOURCES]: `accounts/${RouteParams.ModelID}/resources`,
   [PageMap.CLOUD_ACCOUNT_VIEW_CHANGES]: `accounts/${RouteParams.ModelID}/changes`,
   [PageMap.CLOUD_ACCOUNT_VIEW_TOPOLOGY]: `accounts/${RouteParams.ModelID}/topology`,
   [PageMap.CLOUD_ACCOUNT_VIEW_SETTINGS]: `accounts/${RouteParams.ModelID}/settings`,
+  [PageMap.CLOUD_ACCOUNT_VIEW_AUDIT_LOGS]: `accounts/${RouteParams.ModelID}/audit-logs`,
   [PageMap.CLOUD_ACCOUNT_VIEW_DELETE]: `accounts/${RouteParams.ModelID}/delete`,
   [PageMap.CLOUD_ACCOUNT_VIEW_AI_AGENT]: `accounts/${RouteParams.ModelID}/ai/agent`,
   [PageMap.CLOUD_ACCOUNT_VIEW_AI_LOGS]: `accounts/${RouteParams.ModelID}/ai/logs`,
   [PageMap.CLOUD_ACCOUNT_VIEW_FEED]: `accounts/${RouteParams.ModelID}/feed`,
   [PageMap.CLOUD_ACCOUNT_VIEW_COSTS]: `accounts/${RouteParams.ModelID}/costs`,
+  [PageMap.CLOUD_ACCOUNT_VIEW_TAGS]: `accounts/${RouteParams.ModelID}/tags`,
+  [PageMap.CLOUD_ACCOUNT_VIEW_RECOMMENDATIONS]: `accounts/${RouteParams.ModelID}/recommendations`,
 };
 
 export const DatabaseRoutePath: Dictionary<string> = {
@@ -721,6 +855,8 @@ export const DatabaseRoutePath: Dictionary<string> = {
   [PageMap.DATABASE_SERVER_VIEW_INCIDENTS]: `${RouteParams.ModelID}/incidents`,
   [PageMap.DATABASE_SERVER_VIEW_ALERTS]: `${RouteParams.ModelID}/alerts`,
   [PageMap.DATABASE_SERVER_VIEW_SCHEDULED_MAINTENANCE]: `${RouteParams.ModelID}/scheduled-maintenance`,
+  [PageMap.DATABASE_SERVER_VIEW_DATA_SECURITY]: `${RouteParams.ModelID}/data-security`,
+  [PageMap.DATABASE_SERVER_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.DATABASE_SERVER_VIEW_FEED]: `${RouteParams.ModelID}/feed`,
   [PageMap.DATABASE_SERVER_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.DATABASE_SERVER_VIEW_ENDPOINTS]: `${RouteParams.ModelID}/endpoints`,
@@ -729,6 +865,7 @@ export const DatabaseRoutePath: Dictionary<string> = {
   [PageMap.DATABASE_SERVER_VIEW_AI_LOGS]: `${RouteParams.ModelID}/ai/logs`,
   [PageMap.DATABASE_SERVER_VIEW_AI_AGENT]: `${RouteParams.ModelID}/ai/agent`,
   [PageMap.DATABASE_SERVER_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.DATABASE_SERVER_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATABASE_SERVER_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
   [PageMap.DATABASE_SERVER_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.DATABASE_DOCUMENTATION]: `documentation`,
@@ -747,14 +884,18 @@ export const DatabaseRoutePath: Dictionary<string> = {
  */
 export const MessageQueueRoutePath: Dictionary<string> = {
   [PageMap.MESSAGE_QUEUE_VIEW]: `${RouteParams.ModelID}`,
+  [PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY]: `${RouteParams.ModelID}/topology`,
   [PageMap.MESSAGE_QUEUE_VIEW_TRACES]: `${RouteParams.ModelID}/traces`,
   [PageMap.MESSAGE_QUEUE_VIEW_METRICS]: `${RouteParams.ModelID}/metrics`,
   [PageMap.MESSAGE_QUEUE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.MESSAGE_QUEUE_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.MESSAGE_QUEUE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.MESSAGE_QUEUE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.MESSAGE_QUEUE_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
+  [PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS]: `${RouteParams.ModelID}/recommendations`,
   [PageMap.MESSAGE_QUEUES_ARCHIVED]: `archived`,
   [PageMap.MESSAGE_QUEUES_DOCUMENTATION]: `documentation`,
+  [PageMap.MESSAGE_QUEUES_TOPOLOGY]: `topology`,
   [PageMap.MESSAGE_QUEUES_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.MESSAGE_QUEUES_SETTINGS_LABEL_RULES_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.MESSAGE_QUEUES_SETTINGS_OWNER_RULES]: `settings/owner-rules`,
@@ -790,11 +931,34 @@ export const RumRoutePath: Dictionary<string> = {
    */
   [PageMap.RUM_APPLICATION_VIEW_USER_FLOWS]: `${RouteParams.ModelID}/user-flows`,
   /*
+   * Product analytics (issue #6444): who uses the application and how
+   * their sessions go. Top-level hyphenated segments, so neither can be
+   * read as a session id by the player route; a person is the users
+   * page's child, their key with its colon as a dash.
+   */
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_USERS]: `${RouteParams.ModelID}/product-analytics-users`,
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_PERSON]: `${RouteParams.ModelID}/product-analytics-users/${RouteParams.SubModelID}`,
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SESSIONS]: `${RouteParams.ModelID}/product-analytics-sessions`,
+  /*
+   * Product analytics events (issue #6444, part two): what people do -
+   * events, funnels, retention - and the switch that sends them. The
+   * same top-level hyphenated segments as Users and Sessions.
+   */
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_EVENTS]: `${RouteParams.ModelID}/product-analytics-events`,
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS]: `${RouteParams.ModelID}/product-analytics-funnels`,
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_RETENTION]: `${RouteParams.ModelID}/product-analytics-retention`,
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SETTINGS]: `${RouteParams.ModelID}/product-analytics-settings`,
+  /*
    * A sibling of /session-replay rather than a child, for the same reason
    * as the audit page: a child segment would be shadowed by a session
    * whose id happened to be "settings".
    */
   [PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_SETTINGS]: `${RouteParams.ModelID}/session-replay-settings`,
+  /*
+   * What counts as frustration in this application's sessions (issue
+   * #6443). A hyphenated sibling for the same reason as the settings page.
+   */
+  [PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_FRUSTRATION_SIGNALS]: `${RouteParams.ModelID}/session-replay-frustration-signals`,
   /*
    * Recording health on its own page. A hyphenated sibling for the same
    * reason as the audit page: "session-replay/health" would be a session id
@@ -808,6 +972,7 @@ export const RumRoutePath: Dictionary<string> = {
   [PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_DOCUMENTATION]: `${RouteParams.ModelID}/session-replay-documentation`,
   [PageMap.RUM_APPLICATION_VIEW_DOCUMENTATION]: `${RouteParams.ModelID}/documentation`,
   [PageMap.RUM_APPLICATION_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.RUM_APPLICATION_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.RUM_APPLICATION_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.RUM_SETTINGS_LABEL_RULES]: `settings/label-rules`,
   [PageMap.RUM_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
@@ -861,6 +1026,7 @@ export const RunbookRoutePath: Dictionary<string> = {
   [PageMap.RUNBOOKS_SETTINGS_OWNER_RULES]: "settings/owner-rules",
   [PageMap.RUNBOOKS_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.RUNBOOKS_SETTINGS_LABEL_RULES]: "settings/label-rules",
+  [PageMap.RUNBOOKS_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.RUNBOOKS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
 };
 
@@ -875,8 +1041,11 @@ export const FormsRoutePath: Dictionary<string> = {
   [PageMap.FORM_VIEW_ON_SUBMIT]: `${RouteParams.ModelID}/on-submit`,
   [PageMap.FORM_VIEW_SHARE]: `${RouteParams.ModelID}/share`,
   [PageMap.FORM_VIEW_CUSTOM_DOMAINS]: `${RouteParams.ModelID}/custom-domains`,
+  [PageMap.FORM_VIEW_PRIVATE_USERS]: `${RouteParams.ModelID}/private-users`,
+  [PageMap.FORM_VIEW_SINGLE_SIGN_ON]: `${RouteParams.ModelID}/single-sign-on`,
   [PageMap.FORM_VIEW_SUBMISSIONS]: `${RouteParams.ModelID}/submissions`,
   [PageMap.FORM_VIEW_DUPLICATE]: `${RouteParams.ModelID}/duplicate`,
+  [PageMap.FORM_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.FORM_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
 };
 
@@ -972,6 +1141,12 @@ export const SecurityEventsRoutePath: Dictionary<string> = {
    */
   [PageMap.SECURITY_PLAYBOOK_RUNS_WAITING_FOR_APPROVAL]: "playbook-runs",
   [PageMap.SECURITY_PLAYBOOK_RUNS]: "playbook-runs/all",
+  // The policies that challenge or block as a detection is made (#10350).
+  [PageMap.SECURITY_AUTOMATIC_RESPONSE]: "automatic-response",
+  [PageMap.SECURITY_BLOCKLIST]: "blocklist",
+  // The secret URLs firewalls read the blocklist from (#10345), under the Blocklist.
+  [PageMap.SECURITY_BLOCKLIST_FEEDS]: "blocklist/feeds",
+  [PageMap.SECURITY_BLOCKLIST_FEED_VIEW]: `blocklist/feeds/${RouteParams.ModelID}`,
   [PageMap.SECURITY_PROTECTED_ENTITIES]: "protected-entities",
   // Workspace, at the addresses every product's Workspace pages have.
   [PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK]:
@@ -990,6 +1165,8 @@ export const SecurityEventsRoutePath: Dictionary<string> = {
     "settings/response-targets",
   [PageMap.SECURITY_EVENTS_SETTINGS_CASE_STATUSES]: "settings/case-statuses",
   [PageMap.SECURITY_EVENTS_SETTINGS_RISK_SCORING]: "settings/risk-scoring",
+  [PageMap.SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS]:
+    "settings/erasure-requests",
   [PageMap.SECURITY_EVENTS_SETTINGS_CUSTOM_FIELDS]: "settings/custom-fields",
   [PageMap.SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATES]: "settings/note-templates",
   [PageMap.SECURITY_EVENTS_SETTINGS_NOTE_TEMPLATE_VIEW]: `settings/note-templates/${RouteParams.ModelID}`,
@@ -1017,22 +1194,29 @@ export const DataSecurityRoutePath: Dictionary<string> = {
   [PageMap.DATA_SECURITY_STORE_VIEW_TIMELINE]: `stores/${RouteParams.ModelID}/timeline`,
   [PageMap.DATA_SECURITY_STORE_VIEW_OWNERS]: `stores/${RouteParams.ModelID}/owners`,
   [PageMap.DATA_SECURITY_STORE_VIEW_SETTINGS]: `stores/${RouteParams.ModelID}/settings`,
+  [PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT]: `stores/${RouteParams.ModelID}/impact-assessment`,
+  [PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS]: `stores/${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATA_SECURITY_STORE_VIEW_DELETE]: `stores/${RouteParams.ModelID}/delete`,
   [PageMap.DATA_SECURITY_ISSUES]: "issues",
   [PageMap.DATA_SECURITY_ISSUE_VIEW]: `issues/${RouteParams.ModelID}`,
   [PageMap.DATA_SECURITY_ISSUE_VIEW_TIMELINE]: `issues/${RouteParams.ModelID}/timeline`,
+  [PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS]: `issues/${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATA_SECURITY_ISSUE_VIEW_DELETE]: `issues/${RouteParams.ModelID}/delete`,
+  [PageMap.DATA_SECURITY_AI]: "ai",
   [PageMap.DATA_SECURITY_SENSITIVE_DATA]: "sensitive-data",
   [PageMap.DATA_SECURITY_TELEMETRY]: "telemetry",
   [PageMap.DATA_SECURITY_FLOWS]: "flows",
   [PageMap.DATA_SECURITY_ACCESS]: "access",
   [PageMap.DATA_SECURITY_IDENTITY_VIEW]: `access/${RouteParams.ModelID}`,
   [PageMap.DATA_SECURITY_COMPLIANCE]: "compliance",
+  [PageMap.DATA_SECURITY_REVIEW_DRAFTS]: "compliance/review-drafts",
+  [PageMap.DATA_SECURITY_AUDIT_EVIDENCE]: "compliance/audit-evidence",
   [PageMap.DATA_SECURITY_SCANS]: "scans",
   [PageMap.DATA_SECURITY_SETTINGS_DATA_TYPES]: "settings/data-types",
   [PageMap.DATA_SECURITY_SETTINGS_CHECKS]: "settings/checks",
   [PageMap.DATA_SECURITY_SETTINGS_RESIDENCY]: "settings/residency",
   [PageMap.DATA_SECURITY_SETTINGS_SCANNING]: "settings/scanning",
+  [PageMap.DATA_SECURITY_SETTINGS_AI]: "settings/ai",
   [PageMap.DATA_SECURITY_SETTINGS_OWNER_RULES]: "settings/owner-rules",
   [PageMap.DATA_SECURITY_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.DATA_SECURITY_SETTINGS_LABEL_RULES]: "settings/label-rules",
@@ -1056,28 +1240,38 @@ export const DataObservabilityRoutePath: Dictionary<string> = {
   [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_LINEAGE]: `tables/${RouteParams.ModelID}/lineage`,
   [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_OWNERS]: `tables/${RouteParams.ModelID}/owners`,
   [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_SETTINGS]: `tables/${RouteParams.ModelID}/settings`,
+  [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS]: `tables/${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_DELETE]: `tables/${RouteParams.ModelID}/delete`,
   [PageMap.DATA_OBSERVABILITY_STORES]: "stores",
   [PageMap.DATA_OBSERVABILITY_STORE_VIEW]: `stores/${RouteParams.ModelID}`,
   [PageMap.DATA_OBSERVABILITY_STORE_VIEW_TABLES]: `stores/${RouteParams.ModelID}/tables`,
   [PageMap.DATA_OBSERVABILITY_STORE_VIEW_RECOMMENDATIONS]: `stores/${RouteParams.ModelID}/recommendations`,
+  [PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS]: `stores/${RouteParams.ModelID}/settings`,
+  [PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS]: `stores/${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATA_OBSERVABILITY_SCHEMA_CHANGES]: "schema-changes",
   [PageMap.DATA_OBSERVABILITY_CHECKS]: "checks",
   [PageMap.DATA_OBSERVABILITY_PIPELINES]: "pipelines",
   [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW]: `pipelines/${RouteParams.ModelID}`,
   [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_RECOMMENDATIONS]: `pipelines/${RouteParams.ModelID}/recommendations`,
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS]: `pipelines/${RouteParams.ModelID}/owners`,
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER]: `pipelines/${RouteParams.ModelID}/circuit-breaker`,
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS]: `pipelines/${RouteParams.ModelID}/audit-logs`,
+  [PageMap.DATA_OBSERVABILITY_ISSUES]: "issues",
   [PageMap.DATA_OBSERVABILITY_DATA_PRODUCTS]: "data-products",
   [PageMap.DATA_OBSERVABILITY_RECONCILIATIONS]: "reconciliations",
   [PageMap.DATA_OBSERVABILITY_SETTINGS]: "settings",
   [PageMap.DATA_OBSERVABILITY_STORAGE_PATHS]: "storage-paths",
   [PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULES]: "settings/owner-rules",
   [PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
+  [PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW]: `settings/owner-rules/pipelines/${RouteParams.ModelID}`,
   [PageMap.DATA_OBSERVABILITY_SETTINGS_LABEL_RULES]: "settings/label-rules",
   [PageMap.DATA_OBSERVABILITY_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.DATA_OBSERVABILITY_BI_DASHBOARDS]: "bi-dashboards",
   [PageMap.DATA_OBSERVABILITY_SPEND]: "spend",
+  [PageMap.DATA_OBSERVABILITY_LINEAGE_MAP]: "lineage",
   [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW]: `data-products/${RouteParams.ModelID}`,
   [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_SETTINGS]: `data-products/${RouteParams.ModelID}/settings`,
+  [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS]: `data-products/${RouteParams.ModelID}/audit-logs`,
   [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_DELETE]: `data-products/${RouteParams.ModelID}/delete`,
   [PageMap.DATA_OBSERVABILITY_DOCUMENTATION]: "documentation",
 };
@@ -1086,6 +1280,7 @@ export const DataObservabilityRoutePath: Dictionary<string> = {
 export const MetricsRoutePath: Dictionary<string> = {
   [PageMap.METRICS]: "",
   [PageMap.METRICS_INSIGHTS]: "insights",
+  [PageMap.METRICS_PROMQL]: "promql",
   [PageMap.METRIC_VIEW]: "view",
   [PageMap.METRICS_DOCUMENTATION]: "documentation",
   [PageMap.METRICS_SETTINGS_PIPELINE_RULES]: "settings/pipeline-rules",
@@ -1151,6 +1346,9 @@ export const InventoryRoutePath: Dictionary<string> = {
   [PageMap.INVENTORY_VIEW_SETTINGS]: `item/${RouteParams.ModelID}/settings`,
   [PageMap.INVENTORY_VIEW_DELETE]: `item/${RouteParams.ModelID}/delete`,
   [PageMap.INVENTORY_ARCHIVED]: "archived",
+  [PageMap.INVENTORY_MANAGED_DEVICES]: "managed-devices",
+  [PageMap.INVENTORY_FLEET]: "fleet",
+  [PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS]: `managed-devices/${RouteParams.ModelID}/recommendations`,
   [PageMap.INVENTORY_SETTINGS_CUSTOM_FIELDS]: "settings/custom-fields",
 };
 
@@ -1172,7 +1370,9 @@ export const ExceptionsRoutePath: Dictionary<string> = {
   [PageMap.EXCEPTIONS_VIEW_LOGS]: `${RouteParams.ModelID}/logs`,
   [PageMap.EXCEPTIONS_VIEW_AI_ASSISTANCE]: `${RouteParams.ModelID}/ai-assistance`,
   [PageMap.EXCEPTIONS_VIEW_SETTINGS]: `${RouteParams.ModelID}/settings`,
+  [PageMap.EXCEPTIONS_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.EXCEPTIONS_DOCUMENTATION]: "documentation",
+  [PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS]: "settings/source-maps",
   /*
    * The AI section: static paths, so they outrank an exception's own pages
    * (`:id/logs`, `:id/settings`) when a route is matched.
@@ -1207,6 +1407,8 @@ export const DashboardsRoutePath: Dictionary<string> = {
   [PageMap.DASHBOARD_VIEW_BRANDING]: `${RouteParams.ModelID}/branding`,
   [PageMap.DASHBOARD_VIEW_AUTHENTICATION_SETTINGS]: `${RouteParams.ModelID}/authentication-settings`,
   [PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS]: `${RouteParams.ModelID}/custom-domains`,
+  [PageMap.DASHBOARD_VIEW_PRIVATE_USERS]: `${RouteParams.ModelID}/private-users`,
+  [PageMap.DASHBOARD_VIEW_SINGLE_SIGN_ON]: `${RouteParams.ModelID}/single-sign-on`,
   [PageMap.DASHBOARD_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
   [PageMap.DASHBOARD_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.DASHBOARDS_SETTINGS_OWNER_RULES]: "settings/owner-rules",
@@ -1222,6 +1424,7 @@ export const DashboardsRoutePath: Dictionary<string> = {
 
 export const StatusPagesRoutePath: Dictionary<string> = {
   [PageMap.STATUS_PAGES_ARCHIVED]: "archived",
+  [PageMap.STATUS_PAGES_GUIDED_SETUP]: "setup",
   [PageMap.STATUS_PAGE_ANNOUNCEMENTS]: "announcements",
   [PageMap.ANNOUNCEMENT_CREATE]: "announcements/create",
   [PageMap.ANNOUNCEMENT_VIEW]: `announcements/${RouteParams.ModelID}`,
@@ -1237,8 +1440,10 @@ export const StatusPagesRoutePath: Dictionary<string> = {
   [PageMap.STATUS_PAGES_SETTINGS_OWNER_RULES]: "settings/owner-rules",
   [PageMap.STATUS_PAGES_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
   [PageMap.STATUS_PAGES_SETTINGS_LABEL_RULES]: "settings/label-rules",
+  [PageMap.STATUS_PAGES_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.STATUS_PAGES_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.ANNOUNCEMENT_VIEW_NOTIFICATION_LOGS]: `announcements/${RouteParams.ModelID}/notification-logs`,
+  [PageMap.ANNOUNCEMENT_VIEW_AUDIT_LOGS]: `announcements/${RouteParams.ModelID}/audit-logs`,
   [PageMap.ANNOUNCEMENT_VIEW_DELETE]: `announcements/${RouteParams.ModelID}/delete`,
   [PageMap.STATUS_PAGE_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.STATUS_PAGE_VIEW_BRANDING]: `${RouteParams.ModelID}/branding`,
@@ -1250,17 +1455,12 @@ export const StatusPagesRoutePath: Dictionary<string> = {
   [PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
   [PageMap.STATUS_PAGE_VIEW_DOMAINS]: `${RouteParams.ModelID}/domains`,
-  [PageMap.STATUS_PAGE_VIEW_EMAIL_SUBSCRIBERS]: `${RouteParams.ModelID}/email-subscribers`,
-  [PageMap.STATUS_PAGE_VIEW_SMS_SUBSCRIBERS]: `${RouteParams.ModelID}/sms-subscribers`,
-  [PageMap.STATUS_PAGE_VIEW_SLACK_SUBSCRIBERS]: `${RouteParams.ModelID}/slack-subscribers`,
-  [PageMap.STATUS_PAGE_VIEW_MICROSOFT_TEAMS_SUBSCRIBERS]: `${RouteParams.ModelID}/microsoft-teams-subscribers`,
-  [PageMap.STATUS_PAGE_VIEW_WEBHOOK_SUBSCRIBERS]: `${RouteParams.ModelID}/webhook-subscribers`,
+  [PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS]: `${RouteParams.ModelID}/subscribers`,
   [PageMap.STATUS_PAGE_VIEW_PRIVATE_USERS]: `${RouteParams.ModelID}/private-users`,
   [PageMap.STATUS_PAGE_VIEW_ANNOUNCEMENTS]: `${RouteParams.ModelID}/announcements`,
   [PageMap.STATUS_PAGE_VIEW_EMBEDDED]: `${RouteParams.ModelID}/embedded`,
   [PageMap.STATUS_PAGE_VIEW_SUBSCRIBER_SETTINGS]: `${RouteParams.ModelID}/subscriber-settings`,
   [PageMap.STATUS_PAGE_VIEW_SSO]: `${RouteParams.ModelID}/sso`,
-  [PageMap.STATUS_PAGE_VIEW_OIDC]: `${RouteParams.ModelID}/oidc`,
   [PageMap.STATUS_PAGE_VIEW_SCIM]: `${RouteParams.ModelID}/scim`,
   [PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS]: `${RouteParams.ModelID}/custom-code`,
   [PageMap.STATUS_PAGE_VIEW_RESOURCES]: `${RouteParams.ModelID}/resources`,
@@ -1274,6 +1474,7 @@ export const StatusPagesRoutePath: Dictionary<string> = {
 export const IncidentsRoutePath: Dictionary<string> = {
   [PageMap.UNRESOLVED_INCIDENTS]: "unresolved",
   [PageMap.INCIDENT_POSTMORTEMS]: "postmortems",
+  [PageMap.INCIDENT_ACTION_ITEMS]: "action-items",
   [PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK]: "workspace-connection-slack",
   [PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS]:
     "workspace-connection-microsoft-teams",
@@ -1302,6 +1503,12 @@ export const IncidentsRoutePath: Dictionary<string> = {
   [PageMap.INCIDENT_EPISODE_VIEW_AUDIT_LOGS]: `episodes/${RouteParams.ModelID}/audit-logs`,
 
   // Incident Settings
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]:
+    "settings/templates-and-notes",
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]:
+    "settings/fields-and-workflow",
   [PageMap.INCIDENTS_SETTINGS_STATE]: "settings/state",
   [PageMap.INCIDENTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.INCIDENTS_SETTINGS_TEMPLATES]: "settings/templates",
@@ -1328,12 +1535,19 @@ export const IncidentsRoutePath: Dictionary<string> = {
   [PageMap.INCIDENTS_SETTINGS_RUNBOOK_RULES]: "settings/runbook-rules",
   [PageMap.INCIDENTS_SETTINGS_SLA_RULES]: "settings/sla-rules",
   [PageMap.INCIDENTS_SETTINGS_REMINDER_RULES]: "settings/reminder-rules",
+  [PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.INCIDENTS_SETTINGS_ROLES]: "settings/roles",
   [PageMap.INCIDENTS_SETTINGS_MEASUREMENTS]: "settings/measurements",
   [PageMap.INCIDENTS_SETTINGS_LINKED_ALERTS]: "settings/linked-alerts",
+  [PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL]:
+    "settings/public-note-approval",
+  [PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS]:
+    "settings/subscriber-notifications",
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]:
     "settings/episode-membership",
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: "settings/on-call-policy",
   [PageMap.INCIDENTS_SETTINGS_NUMBERING]: "settings/numbering",
+  [PageMap.INCIDENTS_SETTINGS_RETENTION]: "settings/data-retention",
 
   /*
    * The AI section. Settings and Auto Remediation Rules were at settings/ai
@@ -1391,6 +1605,10 @@ export const AlertsRoutePath: Dictionary<string> = {
   [PageMap.ALERT_EPISODE_VIEW_REMEDIATION]: `episodes/${RouteParams.ModelID}/remediation`,
 
   // Alert Settings
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: "settings/all-rules",
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: "settings/lifecycle",
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]:
+    "settings/templates-and-fields",
   [PageMap.ALERTS_SETTINGS_STATE]: "settings/state",
   [PageMap.ALERTS_SETTINGS_SEVERITY]: "settings/severity",
   [PageMap.ALERTS_SETTINGS_NOTE_TEMPLATES]: "settings/note-templates",
@@ -1410,9 +1628,11 @@ export const AlertsRoutePath: Dictionary<string> = {
   [PageMap.ALERTS_SETTINGS_LABEL_RULE_VIEW]: `settings/label-rules/${RouteParams.ModelID}`,
   [PageMap.ALERTS_SETTINGS_RUNBOOK_RULES]: "settings/runbook-rules",
   [PageMap.ALERTS_SETTINGS_REMINDER_RULES]: "settings/reminder-rules",
+  [PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS]: "settings/rules-audit-logs",
   [PageMap.ALERTS_SETTINGS_MEASUREMENTS]: "settings/measurements",
   [PageMap.ALERTS_SETTINGS_EPISODE_MEMBERSHIP]: "settings/episode-membership",
   [PageMap.ALERTS_SETTINGS_NUMBERING]: "settings/numbering",
+  [PageMap.ALERTS_SETTINGS_RETENTION]: "settings/data-retention",
 
   /*
    * The AI section. Settings and Auto Remediation Rules were at settings/ai
@@ -1475,11 +1695,15 @@ export const ScheduledMaintenanceEventsRoutePath: Dictionary<string> = {
     "settings/runbook-rules",
   [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_REMINDER_RULES]:
     "settings/reminder-rules",
+  [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS]:
+    "settings/rules-audit-logs",
   [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_MEASUREMENTS]:
     "settings/measurements",
   [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_NUMBERING]:
     "settings/numbering",
   [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_CALENDAR]: "settings/calendar",
+  [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_PUBLIC_NOTE_APPROVAL]:
+    "settings/public-note-approval",
 
   [PageMap.SCHEDULED_MAINTENANCE_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.SCHEDULED_MAINTENANCE_VIEW_OWNERS]: `${RouteParams.ModelID}/owners`,
@@ -1510,6 +1734,7 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVERS]: "external-mcp-servers",
   [PageMap.SETTINGS_AI_EXTERNAL_MCP_SERVER_VIEW]: `external-mcp-servers/${RouteParams.ModelID}`,
   [PageMap.SETTINGS_AI_CREDITS]: "ai-credits",
+  [PageMap.SETTINGS_AI_RESULTS]: "ai-results",
   [PageMap.SETTINGS_AI_LOGS]: "ai-logs",
   [PageMap.SETTINGS_MCP_SERVER]: "mcp-server",
   [PageMap.SETTINGS_APIKEYS]: `api-keys`,
@@ -1517,19 +1742,24 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS]: `telemetry-ingestion-keys`,
   [PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW]: `telemetry-ingestion-keys/${RouteParams.ModelID}`,
   [PageMap.SETTINGS_TELEMETRY_SETTINGS]: `telemetry-settings`,
+  [PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES]: `telemetry-privacy-rules`,
   [PageMap.SETTINGS_SLACK_INTEGRATION]: "slack-integration",
   [PageMap.SETTINGS_MICROSOFT_TEAMS_INTEGRATION]: "microsoft-teams-integration",
   [PageMap.SETTINGS_MATTERMOST_INTEGRATION]: "mattermost-integration",
+  [PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]:
+    "workspace-notification-rules",
   [PageMap.SETTINGS_VIDEO_CALLS]: "video-calls",
 
   [PageMap.SETTINGS_DOMAINS]: "domains",
-  [PageMap.SETTINGS_FEATURE_FLAGS]: "feature-flags",
   [PageMap.SETTINGS_SSO]: "sso",
   [PageMap.SETTINGS_SCIM]: "scim",
   [PageMap.SETTINGS_BILLING]: "billing",
   [PageMap.SETTINGS_BILLING_INVOICES]: "invoices",
   [PageMap.SETTINGS_USAGE_HISTORY]: "usage-history",
   [PageMap.SETTINGS_LABELS]: "labels",
+  [PageMap.SETTINGS_PRODUCTS]: "products",
+  [PageMap.SETTINGS_CONNECT]: "connect",
+  [PageMap.SETTINGS_MEMBER_ONBOARDING]: "member-onboarding",
   [PageMap.SETTINGS_IMPORT_FROM_TOOL]: "import",
 };
 
@@ -1538,6 +1768,7 @@ export const UsersRoutePath: Dictionary<string> = {
 
   [PageMap.USER_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.USER_VIEW_TEAMS]: `${RouteParams.ModelID}/teams`,
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.USER_VIEW_NOTIFICATION_RULES]: `${RouteParams.ModelID}/notification-rules`,
   [PageMap.USER_VIEW_ON_CALL_READINESS]: `${RouteParams.ModelID}/on-call-readiness`,
   [PageMap.USER_VIEW_NOTIFICATION_METHODS]: `${RouteParams.ModelID}/notification-methods`,
@@ -1550,13 +1781,16 @@ export const TeamsRoutePath: Dictionary<string> = {
   [PageMap.TEAM_CUSTOM_FIELDS]: "custom-fields",
   [PageMap.TEAM_ROLES]: "roles",
   [PageMap.TEAM_ROLE_VIEW]: `roles/${RouteParams.ModelID}`,
+  [PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS]: `roles/${RouteParams.ModelID}/audit-logs`,
 
   [PageMap.TEAM_VIEW]: `${RouteParams.ModelID}`,
   [PageMap.TEAM_VIEW_MEMBERS]: `${RouteParams.ModelID}/members`,
   [PageMap.TEAM_VIEW_PERMISSIONS]: `${RouteParams.ModelID}/permissions`,
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: `${RouteParams.ModelID}/effective-permissions`,
   [PageMap.TEAM_VIEW_COMPLIANCE]: `${RouteParams.ModelID}/compliance`,
   [PageMap.TEAM_VIEW_ON_CALL_SCHEDULES]: `${RouteParams.ModelID}/on-call-schedules`,
   [PageMap.TEAM_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
+  [PageMap.TEAM_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.TEAM_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
 };
 
@@ -1576,6 +1810,7 @@ export const OnCallDutyRoutePath: Dictionary<string> = {
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW]: `schedules/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_DELETE]: `schedules/${RouteParams.ModelID}/delete`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS]: `schedules/${RouteParams.ModelID}/layers`,
+  [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES]: `schedules/${RouteParams.ModelID}/overrides`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS]: `schedules/${RouteParams.ModelID}/notification-logs`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OWNERS]: `schedules/${RouteParams.ModelID}/owners`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_AUDIT_LOGS]: `schedules/${RouteParams.ModelID}/audit-logs`,
@@ -1583,6 +1818,7 @@ export const OnCallDutyRoutePath: Dictionary<string> = {
   [PageMap.ON_CALL_DUTY_POLICIES]: "policies",
   [PageMap.ON_CALL_DUTY_POLICIES_ARCHIVED]: "policies/archived",
   [PageMap.ON_CALL_DUTY_READINESS]: "readiness",
+  [PageMap.ON_CALL_DUTY_GUIDED_SETUP]: "setup",
   [PageMap.ON_CALL_DUTY_CALENDAR_FEEDS]: "calendar-feeds",
   [PageMap.ON_CALL_DUTY_SCHEDULE_TIMELINE]: "schedule-timeline",
   [PageMap.ON_CALL_DUTY_POLICY_VIEW]: `policies/${RouteParams.ModelID}`,
@@ -1633,7 +1869,14 @@ export const MonitorGroupRoutePath: Dictionary<string> = {
 };
 
 export const UserSettingsRoutePath: Dictionary<string> = {
-  [PageMap.USER_SETTINGS]: "notification-methods",
+  /*
+   * User Settings' own address: it opens the setup checklist while essential
+   * steps are left on it, and Notification Methods - where User Settings
+   * always opened - after (#7039, Pages/UserSettings/Landing). The nav bar's
+   * User Settings, Search's User Settings and every page's "User Settings"
+   * crumb go here.
+   */
+  [PageMap.USER_SETTINGS]: "",
   [PageMap.USER_SETTINGS_CUSTOM_FIELDS]: "custom-fields",
   [PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS]: "notification-settings",
   [PageMap.USER_SETTINGS_NOTIFICATION_METHODS]: "notification-methods",
@@ -1649,6 +1892,18 @@ export const UserSettingsRoutePath: Dictionary<string> = {
   [PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED]: "calendar-feed",
   [PageMap.USER_SETTINGS_EMAIL_PREFERENCES]: "email-preferences",
   [PageMap.USER_SETTINGS_SETUP]: "setup",
+  [PageMap.USER_SETTINGS_ONBOARDING]: "onboarding",
+};
+
+/*
+ * The pages under Home (…/home/): Home itself is one page, and Setup health
+ * is about the whole project, so it lives beside it rather than in a
+ * product (#6812).
+ */
+export const HomeRoutePath: Dictionary<string> = {
+  [PageMap.HOME_SETUP_HEALTH]: "setup-health",
+  [PageMap.HOME_CONNECT]: "connect",
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: "infrastructure/setup",
 };
 
 const RouteMap: Dictionary<Route> = {
@@ -1662,28 +1917,30 @@ const RouteMap: Dictionary<Route> = {
 
   [PageMap.HOME]: new Route(`/dashboard/${RouteParams.ProjectID}/home/`),
 
-  [PageMap.HOME_ACTIVE_INCIDENTS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/active-incidents`,
+  [PageMap.HOME_SETUP_HEALTH]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/home/${
+      HomeRoutePath[PageMap.HOME_SETUP_HEALTH]
+    }`,
   ),
 
-  [PageMap.HOME_NOT_OPERATIONAL_MONITORS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/monitors-inoperational`,
+  [PageMap.HOME_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${HomeRoutePath[PageMap.HOME_CONNECT]}`,
   ),
 
-  [PageMap.HOME_ACTIVE_ALERTS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/active-alerts`,
+  [PageMap.INFRASTRUCTURE_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/${
+      HomeRoutePath[PageMap.INFRASTRUCTURE_GUIDED_SETUP]
+    }`,
   ),
 
-  [PageMap.HOME_ONGOING_SCHEDULED_MAINTENANCE_EVENTS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/scheduled-maintenance-ongoing`,
-  ),
-
-  [PageMap.HOME_ACTIVE_EPISODES]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/active-episodes`,
-  ),
-
-  [PageMap.HOME_ACTIVE_INCIDENT_EPISODES]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/home/active-incident-episodes`,
+  /*
+   * Everything under …/home/ but Home itself: the addresses of the lists
+   * Home used to hold, which forward to the products' own lists
+   * (MOVED_HOME_LIST_PATHS). Home (…/home/) outranks it in the router, so
+   * it only ever gets the addresses under Home.
+   */
+  [PageMap.MOVED_HOME_LISTS_ROOT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/home/*`,
   ),
 
   [PageMap.MONITORS_ROOT]: new Route(
@@ -1724,6 +1981,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.MONITOR_CREATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/monitors/${
       MonitorsRoutePath[PageMap.MONITOR_CREATE]
+    }`,
+  ),
+
+  [PageMap.MONITOR_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/monitors/${
+      MonitorsRoutePath[PageMap.MONITOR_GUIDED_SETUP]
     }`,
   ),
 
@@ -1872,6 +2135,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/monitors/${
+      MonitorsRoutePath[PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS]
+    }`,
+  ),
+
   [PageMap.MONITORS_SETTINGS_TEMPLATES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/monitors/${
       MonitorsRoutePath[PageMap.MONITORS_SETTINGS_TEMPLATES]
@@ -1899,6 +2168,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.MONITORS_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/monitors/${
       MonitorsRoutePath[PageMap.MONITORS_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/monitors/${
+      MonitorsRoutePath[PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -2053,6 +2328,24 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Alert Settings Routes
+  [PageMap.ALERTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_TEMPLATES_AND_FIELDS]
+    }`,
+  ),
+
   [PageMap.ALERTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/alerts/${
       AlertsRoutePath[PageMap.ALERTS_SETTINGS_STATE]
@@ -2147,6 +2440,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.ALERTS_SETTINGS_PRIVACY_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/alerts/${
       AlertsRoutePath[PageMap.ALERTS_SETTINGS_PRIVACY_RULES]
@@ -2198,6 +2497,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ALERTS_SETTINGS_NUMBERING]: new Route(
     `/dashboard/${RouteParams.ProjectID}/alerts/${
       AlertsRoutePath[PageMap.ALERTS_SETTINGS_NUMBERING]
+    }`,
+  ),
+
+  [PageMap.ALERTS_SETTINGS_RETENTION]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/alerts/${
+      AlertsRoutePath[PageMap.ALERTS_SETTINGS_RETENTION]
     }`,
   ),
 
@@ -2311,6 +2616,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.INCIDENT_POSTMORTEMS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENT_POSTMORTEMS]
+    }`,
+  ),
+
+  [PageMap.INCIDENT_ACTION_ITEMS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENT_ACTION_ITEMS]
     }`,
   ),
 
@@ -2479,6 +2790,15 @@ const RouteMap: Dictionary<Route> = {
   // Common/Types/Workspace/ConnectCallback's CONNECT_RETURN_PATH, under /dashboard.
   [PageMap.CONNECT_RETURN]: new Route(`/dashboard/connect-return`),
 
+  /*
+   * Common/Types/StatusPage/StatusPageResourcesLink's
+   * STATUS_PAGE_RESOURCES_BY_ID_PATH, under /dashboard: where the status
+   * page's preview sends its owner to add resources (#9180).
+   */
+  [PageMap.STATUS_PAGE_RESOURCES_BY_ID]: new Route(
+    `/dashboard/status-pages/${RouteParams.ModelID}/resources`,
+  ),
+
   [PageMap.INCIDENT_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENT_VIEW]
@@ -2600,6 +2920,30 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   // Incident Settings Routes
+  [PageMap.INCIDENTS_SETTINGS_ALL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ALL_RULES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_LIFECYCLE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_LIFECYCLE]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_TEMPLATES_AND_NOTES]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_FIELDS_AND_WORKFLOW]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_STATE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_STATE]
@@ -2760,6 +3104,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_ROLES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ROLES]
@@ -2778,15 +3128,39 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_PUBLIC_NOTE_APPROVAL]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_SUBSCRIBER_NOTIFICATIONS]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]
     }`,
   ),
 
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]
+    }`,
+  ),
+
   [PageMap.INCIDENTS_SETTINGS_NUMBERING]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_NUMBERING]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_RETENTION]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_RETENTION]
     }`,
   ),
 
@@ -3063,6 +3437,14 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/scheduled-maintenance-events/${
+      ScheduledMaintenanceEventsRoutePath[
+        PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_RULES_AUDIT_LOGS
+      ]
+    }`,
+  ),
+
   [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_MEASUREMENTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/scheduled-maintenance-events/${
       ScheduledMaintenanceEventsRoutePath[
@@ -3086,6 +3468,15 @@ const RouteMap: Dictionary<Route> = {
       ]
     }`,
   ),
+
+  [PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_PUBLIC_NOTE_APPROVAL]:
+    new Route(
+      `/dashboard/${RouteParams.ProjectID}/scheduled-maintenance-events/${
+        ScheduledMaintenanceEventsRoutePath[
+          PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_PUBLIC_NOTE_APPROVAL
+        ]
+      }`,
+    ),
 
   [PageMap.SERVICE_ROOT]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/*`,
@@ -3111,14 +3502,31 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_SETTINGS_LABEL_RULE_VIEW]
     }`,
   ),
+  [PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_SETTINGS_CUSTOM_FIELDS]
+    }`,
+  ),
   [PageMap.SERVICE_ARCHIVED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_ARCHIVED]
+    }`,
+  ),
+
+  [PageMap.SERVICES_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICES_GUIDED_SETUP]
     }`,
   ),
 
@@ -3131,6 +3539,24 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SERVICE_VIEW_RECOMMENDATIONS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_MONITORS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_MONITORS]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_DEPENDENCIES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_DEPENDENCIES]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_CUSTOM_FIELDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_CUSTOM_FIELDS]
     }`,
   ),
 
@@ -3161,6 +3587,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SERVICE_VIEW_LOGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_VIEW_LOGS]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_SECURITY_EVENTS]
     }`,
   ),
 
@@ -3206,9 +3638,27 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SERVICE_VIEW_SLOS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_SLOS]
+    }`,
+  ),
+
   [PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/service/${
       ServiceRoutePath[PageMap.SERVICE_VIEW_SCHEDULED_MAINTENANCE]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.SERVICE_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/service/${
+      ServiceRoutePath[PageMap.SERVICE_VIEW_COMPLIANCE]
     }`,
   ),
 
@@ -3233,6 +3683,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.CODE_REPOSITORY_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/code/${
       CodeRoutePath[PageMap.CODE_REPOSITORY_VIEW]
+    }`,
+  ),
+
+  [PageMap.CODE_REPOSITORY_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/code/${
+      CodeRoutePath[PageMap.CODE_REPOSITORY_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -3288,6 +3744,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.KUBERNETES_COSTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/kubernetes/${
       KubernetesRoutePath[PageMap.KUBERNETES_COSTS]
+    }`,
+  ),
+
+  [PageMap.KUBERNETES_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/kubernetes/${
+      KubernetesRoutePath[PageMap.KUBERNETES_COMPLIANCE]
     }`,
   ),
 
@@ -3503,6 +3965,24 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/kubernetes/${
+      KubernetesRoutePath[PageMap.KUBERNETES_CLUSTER_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
+  [PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/kubernetes/${
+      KubernetesRoutePath[PageMap.KUBERNETES_CLUSTER_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/kubernetes/${
+      KubernetesRoutePath[PageMap.KUBERNETES_CLUSTER_VIEW_COMPLIANCE]
+    }`,
+  ),
+
   [PageMap.KUBERNETES_CLUSTER_VIEW_INSIGHTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/kubernetes/${
       KubernetesRoutePath[PageMap.KUBERNETES_CLUSTER_VIEW_INSIGHTS]
@@ -3659,6 +4139,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/kubernetes/${
+      KubernetesRoutePath[PageMap.KUBERNETES_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.KUBERNETES_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/kubernetes/${
       KubernetesRoutePath[PageMap.KUBERNETES_SETTINGS_LABEL_RULE_VIEW]
@@ -3770,9 +4256,21 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-devices/${
+      NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.NETWORK_DEVICE_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-devices/${
       NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.NETWORK_DEVICE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-devices/${
+      NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -3824,6 +4322,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-devices/${
+      NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.NETWORK_DEVICE_SETTINGS_AUTO_IMPORT_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-devices/${
       NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_SETTINGS_AUTO_IMPORT_RULES]
@@ -3845,6 +4349,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-devices/${
       NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_SETTINGS_ADDRESS_NAMES]
+    }`,
+  ),
+
+  [PageMap.NETWORK_DEVICE_SETTINGS_NAMING_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-devices/${
+      NetworkDeviceRoutePath[PageMap.NETWORK_DEVICE_SETTINGS_NAMING_RULES]
     }`,
   ),
 
@@ -3950,9 +4460,21 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.NETWORK_SITE_VIEW_OWNERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-sites/${
+      NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_OWNERS]
+    }`,
+  ),
+
   [PageMap.NETWORK_SITE_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-sites/${
       NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-sites/${
+      NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -4022,6 +4544,31 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  // SLOs' Slack, Microsoft Teams and Mattermost rules
+  [PageMap.SLOS_WORKSPACE_CONNECTION_SLACK]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_SLACK]
+    }`,
+  ),
+
+  [PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS]
+    }`,
+  ),
+
+  [PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST]
+    }`,
+  ),
+
+  [PageMap.SLOS_WORKSPACE_CONNECTIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLOS_WORKSPACE_CONNECTIONS]
+    }`,
+  ),
+
   [PageMap.SLO_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/slos/${
       SloRoutePath[PageMap.SLO_VIEW]
@@ -4052,6 +4599,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SLO_VIEW_MONTHLY_REPORT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLO_VIEW_MONTHLY_REPORT]
+    }`,
+  ),
+
   [PageMap.SLO_VIEW_FEED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/slos/${
       SloRoutePath[PageMap.SLO_VIEW_FEED]
@@ -4073,6 +4626,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SLO_VIEW_BURN_RATE_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/slos/${
       SloRoutePath[PageMap.SLO_VIEW_BURN_RATE_RULES]
+    }`,
+  ),
+
+  [PageMap.SLO_VIEW_ERROR_BUDGET_POLICY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/slos/${
+      SloRoutePath[PageMap.SLO_VIEW_ERROR_BUDGET_POLICY]
     }`,
   ),
 
@@ -4176,6 +4735,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DOCKER_HOST_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/docker/${
+      DockerRoutePath[PageMap.DOCKER_HOST_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.DOCKER_HOST_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/docker/${
       DockerRoutePath[PageMap.DOCKER_HOST_VIEW_TRACES]
@@ -4203,6 +4768,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.DOCKER_HOST_VIEW_SCHEDULED_MAINTENANCE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/docker/${
       DockerRoutePath[PageMap.DOCKER_HOST_VIEW_SCHEDULED_MAINTENANCE]
+    }`,
+  ),
+
+  [PageMap.DOCKER_HOST_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/docker/${
+      DockerRoutePath[PageMap.DOCKER_HOST_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.DOCKER_HOST_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/docker/${
+      DockerRoutePath[PageMap.DOCKER_HOST_VIEW_COMPLIANCE]
     }`,
   ),
 
@@ -4263,6 +4840,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.DOCKER_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/docker/${
       DockerRoutePath[PageMap.DOCKER_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.DOCKER_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/docker/${
+      DockerRoutePath[PageMap.DOCKER_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -4347,6 +4930,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/podman/${
+      PodmanRoutePath[PageMap.PODMAN_HOST_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.PODMAN_HOST_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/podman/${
       PodmanRoutePath[PageMap.PODMAN_HOST_VIEW_TRACES]
@@ -4374,6 +4963,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.PODMAN_HOST_VIEW_SCHEDULED_MAINTENANCE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/podman/${
       PodmanRoutePath[PageMap.PODMAN_HOST_VIEW_SCHEDULED_MAINTENANCE]
+    }`,
+  ),
+
+  [PageMap.PODMAN_HOST_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/podman/${
+      PodmanRoutePath[PageMap.PODMAN_HOST_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.PODMAN_HOST_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/podman/${
+      PodmanRoutePath[PageMap.PODMAN_HOST_VIEW_COMPLIANCE]
     }`,
   ),
 
@@ -4434,6 +5035,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.PODMAN_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/podman/${
       PodmanRoutePath[PageMap.PODMAN_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/podman/${
+      PodmanRoutePath[PageMap.PODMAN_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -4623,6 +5230,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.PROXMOX_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/proxmox/${
       ProxmoxRoutePath[PageMap.PROXMOX_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.PROXMOX_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/proxmox/${
+      ProxmoxRoutePath[PageMap.PROXMOX_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -5023,6 +5636,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/openstack/${
+      OpenStackRoutePath[PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.OPENSTACK_CLOUD_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/openstack/${
       OpenStackRoutePath[PageMap.OPENSTACK_CLOUD_VIEW_TRACES]
@@ -5109,6 +5728,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.OPENSTACK_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/openstack/${
       OpenStackRoutePath[PageMap.OPENSTACK_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/openstack/${
+      OpenStackRoutePath[PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -5319,6 +5944,18 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.VMWARE_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/vmware/${
+      VMwareRoutePath[PageMap.VMWARE_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
+  [PageMap.VMWARE_SETTINGS_HEALTH_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/vmware/${
+      VMwareRoutePath[PageMap.VMWARE_SETTINGS_HEALTH_RULES]
+    }`,
+  ),
+
   [PageMap.VMWARE_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/vmware/${
       VMwareRoutePath[PageMap.VMWARE_SETTINGS_LABEL_RULE_VIEW]
@@ -5328,6 +5965,214 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.VMWARE_ARCHIVED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/vmware/${
       VMwareRoutePath[PageMap.VMWARE_ARCHIVED]
+    }`,
+  ),
+
+  // XCP-ng
+
+  [PageMap.XCP_NG_ROOT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/*`,
+  ),
+
+  [PageMap.XCP_NG_POOLS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_HOSTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_HOSTS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_HOST_DETAIL]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_HOST_DETAIL]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_VMS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_VMS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_VM_DETAIL]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_VM_DETAIL]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_STORAGE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_STORAGE]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_STORAGE_DETAIL]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_STORAGE_DETAIL]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_TOPOLOGY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_TOPOLOGY]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_AI_INSIGHTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_AI_INSIGHTS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_AI_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_AI_LOGS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_AI_AGENT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_AI_AGENT]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_INSIGHTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_INSIGHTS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_METRICS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_METRICS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_LOGS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_ALERTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_ALERTS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_INCIDENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_INCIDENTS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_SCHEDULED_MAINTENANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_SCHEDULED_MAINTENANCE]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_FEED]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_FEED]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_OWNERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_OWNERS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_SETTINGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_DOCUMENTATION]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_DOCUMENTATION]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOL_VIEW_DELETE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOL_VIEW_DELETE]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_DOCUMENTATION]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_DOCUMENTATION]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_SETTINGS_OWNER_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_SETTINGS_OWNER_RULES]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_SETTINGS_OWNER_RULE_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_SETTINGS_OWNER_RULE_VIEW]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_SETTINGS_LABEL_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_SETTINGS_LABEL_RULE_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_SETTINGS_LABEL_RULE_VIEW]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_POOLS_ARCHIVED]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_POOLS_ARCHIVED]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_CONNECTIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_CONNECTIONS]
+    }`,
+  ),
+
+  [PageMap.XCP_NG_CONNECTION_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/xcp-ng/${
+      XcpNgRoutePath[PageMap.XCP_NG_CONNECTION_VIEW]
     }`,
   ),
 
@@ -5448,6 +6293,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.IOT_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/iot/${
       IoTRoutePath[PageMap.IOT_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.IOT_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/iot/${
+      IoTRoutePath[PageMap.IOT_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -5672,6 +6523,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DOCKER_SWARM_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/docker-swarm/${
+      DockerSwarmRoutePath[PageMap.DOCKER_SWARM_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.DOCKER_SWARM_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/docker-swarm/${
       DockerSwarmRoutePath[PageMap.DOCKER_SWARM_SETTINGS_LABEL_RULE_VIEW]
@@ -5859,6 +6716,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.CEPH_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/ceph/${
+      CephRoutePath[PageMap.CEPH_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.CEPH_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/ceph/${
       CephRoutePath[PageMap.CEPH_SETTINGS_LABEL_RULE_VIEW]
@@ -5931,6 +6794,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.STORAGE_ARRAY_VIEW_DIRECTORIES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
       StorageArrayRoutePath[PageMap.STORAGE_ARRAY_VIEW_DIRECTORIES]
+    }`,
+  ),
+
+  [PageMap.STORAGE_ARRAY_VIEW_INVENTORY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
+      StorageArrayRoutePath[PageMap.STORAGE_ARRAY_VIEW_INVENTORY]
+    }`,
+  ),
+
+  [PageMap.STORAGE_ARRAY_VIEW_INVENTORY_PART]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
+      StorageArrayRoutePath[PageMap.STORAGE_ARRAY_VIEW_INVENTORY_PART]
     }`,
   ),
 
@@ -6060,6 +6935,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.STORAGE_ARRAYS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
+      StorageArrayRoutePath[PageMap.STORAGE_ARRAYS_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.STORAGE_ARRAYS_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
       StorageArrayRoutePath[PageMap.STORAGE_ARRAYS_SETTINGS_LABEL_RULE_VIEW]
@@ -6069,6 +6950,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.STORAGE_ARRAYS_ARCHIVED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
       StorageArrayRoutePath[PageMap.STORAGE_ARRAYS_ARCHIVED]
+    }`,
+  ),
+
+  [PageMap.STORAGE_ARRAYS_CONNECTIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
+      StorageArrayRoutePath[PageMap.STORAGE_ARRAYS_CONNECTIONS]
+    }`,
+  ),
+
+  [PageMap.STORAGE_ARRAYS_CONNECTION_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/storage-arrays/${
+      StorageArrayRoutePath[PageMap.STORAGE_ARRAYS_CONNECTION_VIEW]
     }`,
   ),
 
@@ -6162,6 +7055,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.HOST_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/host/${
+      HostRoutePath[PageMap.HOST_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.HOST_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/host/${
       HostRoutePath[PageMap.HOST_VIEW_TRACES]
@@ -6252,6 +7151,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/host/${
+      HostRoutePath[PageMap.HOST_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.HOST_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/host/${
       HostRoutePath[PageMap.HOST_SETTINGS_LABEL_RULE_VIEW]
@@ -6302,6 +7207,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SERVERLESS_FUNCTION_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/serverless/${
+      ServerlessRoutePath[PageMap.SERVERLESS_FUNCTION_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.SERVERLESS_FUNCTION_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/serverless/${
       ServerlessRoutePath[PageMap.SERVERLESS_FUNCTION_VIEW_TRACES]
@@ -6320,9 +7231,21 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SERVERLESS_FUNCTION_VIEW_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/serverless/${
+      ServerlessRoutePath[PageMap.SERVERLESS_FUNCTION_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
   [PageMap.SERVERLESS_FUNCTION_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/serverless/${
       ServerlessRoutePath[PageMap.SERVERLESS_FUNCTION_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.SERVERLESS_FUNCTION_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/serverless/${
+      ServerlessRoutePath[PageMap.SERVERLESS_FUNCTION_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -6450,6 +7373,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/app-platforms/${
+      AppPlatformsRoutePath[PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/app-platforms/${
       AppPlatformsRoutePath[PageMap.APP_PLATFORMS_ENVIRONMENT_VIEW_DELETE]
@@ -6521,9 +7450,69 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.CLOUD_COMMITMENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_COMMITMENTS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_SETTINGS_COSTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_SETTINGS_COSTS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_SCHEDULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_SCHEDULES]
+    }`,
+  ),
+
   [PageMap.CLOUD_BUDGETS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_BUDGETS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_BUDGET_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_BUDGET_VIEW]
+    }`,
+  ),
+
+  [PageMap.CLOUD_FORECAST]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_FORECAST]
+    }`,
+  ),
+
+  [PageMap.CLOUD_REPORTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_REPORTS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_COST_GROUPS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_COST_GROUPS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_COST_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_COST_VIEW]
+    }`,
+  ),
+
+  [PageMap.CLOUD_COST_GROUP_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_COST_GROUP_VIEW]
+    }`,
+  ),
+
+  [PageMap.CLOUD_TAGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_TAGS]
     }`,
   ),
 
@@ -6557,6 +7546,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.CLOUD_RESOURCE_VIEW_SECURITY_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_SECURITY_EVENTS]
+    }`,
+  ),
+
   [PageMap.CLOUD_RESOURCE_VIEW_FEED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_FEED]
@@ -6578,6 +7573,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.CLOUD_RESOURCE_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_RESOURCE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -6610,6 +7611,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.CLOUD_SETTINGS_SAVINGS_AI_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_SETTINGS_SAVINGS_AI_RULES]
+    }`,
+  ),
+
   [PageMap.CLOUD_SETTINGS_OWNER_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_SETTINGS_OWNER_RULE_VIEW]
@@ -6631,6 +7638,30 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.CLOUD_RESOURCE_VIEW_CHANGES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_CHANGES]
+    }`,
+  ),
+
+  [PageMap.CLOUD_RESOURCE_VIEW_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_RESOURCE_VIEW_SCHEDULED_MAINTENANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_SCHEDULED_MAINTENANCE]
+    }`,
+  ),
+
+  [PageMap.CLOUD_RESOURCE_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.CLOUD_RESOURCE_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_RESOURCE_VIEW_COMPLIANCE]
     }`,
   ),
 
@@ -6670,6 +7701,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.CLOUD_ACCOUNT_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_ACCOUNT_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.CLOUD_ACCOUNT_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_ACCOUNT_VIEW_DELETE]
@@ -6697,6 +7734,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.CLOUD_ACCOUNT_VIEW_COSTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/cloud/${
       CloudRoutePath[PageMap.CLOUD_ACCOUNT_VIEW_COSTS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_ACCOUNT_VIEW_TAGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_ACCOUNT_VIEW_TAGS]
+    }`,
+  ),
+
+  [PageMap.CLOUD_ACCOUNT_VIEW_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/cloud/${
+      CloudRoutePath[PageMap.CLOUD_ACCOUNT_VIEW_RECOMMENDATIONS]
     }`,
   ),
 
@@ -6751,6 +7800,18 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATABASE_SERVER_VIEW_DATA_SECURITY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/databases/${
+      DatabaseRoutePath[PageMap.DATABASE_SERVER_VIEW_DATA_SECURITY]
+    }`,
+  ),
+
+  [PageMap.DATABASE_SERVER_VIEW_COMPLIANCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/databases/${
+      DatabaseRoutePath[PageMap.DATABASE_SERVER_VIEW_COMPLIANCE]
+    }`,
+  ),
+
   [PageMap.DATABASE_SERVER_VIEW_FEED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/databases/${
       DatabaseRoutePath[PageMap.DATABASE_SERVER_VIEW_FEED]
@@ -6796,6 +7857,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.DATABASE_SERVER_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/databases/${
       DatabaseRoutePath[PageMap.DATABASE_SERVER_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.DATABASE_SERVER_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/databases/${
+      DatabaseRoutePath[PageMap.DATABASE_SERVER_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -6862,6 +7929,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/queues/${
+      MessageQueueRoutePath[PageMap.MESSAGE_QUEUE_VIEW_TOPOLOGY]
+    }`,
+  ),
+
   [PageMap.MESSAGE_QUEUE_VIEW_TRACES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/queues/${
       MessageQueueRoutePath[PageMap.MESSAGE_QUEUE_VIEW_TRACES]
@@ -6886,6 +7959,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.MESSAGE_QUEUE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/queues/${
+      MessageQueueRoutePath[PageMap.MESSAGE_QUEUE_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.MESSAGE_QUEUE_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/queues/${
       MessageQueueRoutePath[PageMap.MESSAGE_QUEUE_VIEW_DELETE]
@@ -6898,9 +7977,21 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/queues/${
+      MessageQueueRoutePath[PageMap.MESSAGE_QUEUE_VIEW_RECOMMENDATIONS]
+    }`,
+  ),
+
   [PageMap.MESSAGE_QUEUES_ARCHIVED]: new Route(
     `/dashboard/${RouteParams.ProjectID}/queues/${
       MessageQueueRoutePath[PageMap.MESSAGE_QUEUES_ARCHIVED]
+    }`,
+  ),
+
+  [PageMap.MESSAGE_QUEUES_TOPOLOGY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/queues/${
+      MessageQueueRoutePath[PageMap.MESSAGE_QUEUES_TOPOLOGY]
     }`,
   ),
 
@@ -7007,9 +8098,59 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_USERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_USERS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_PERSON]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_PERSON]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SESSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SESSIONS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_EVENTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_EVENTS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_FUNNELS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_RETENTION]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_RETENTION]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SETTINGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_PRODUCT_ANALYTICS_SETTINGS]
+    }`,
+  ),
+
   [PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/rum/${
       RumRoutePath[PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_FRUSTRATION_SIGNALS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[
+        PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_FRUSTRATION_SIGNALS
+      ]
     }`,
   ),
 
@@ -7034,6 +8175,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.RUM_APPLICATION_VIEW_SETTINGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/rum/${
       RumRoutePath[PageMap.RUM_APPLICATION_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.RUM_APPLICATION_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/rum/${
+      RumRoutePath[PageMap.RUM_APPLICATION_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -7135,6 +8282,16 @@ const RouteMap: Dictionary<Route> = {
       DashboardsRoutePath[PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS]
     }`,
   ),
+  [PageMap.DASHBOARD_VIEW_PRIVATE_USERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/dashboards/${
+      DashboardsRoutePath[PageMap.DASHBOARD_VIEW_PRIVATE_USERS]
+    }`,
+  ),
+  [PageMap.DASHBOARD_VIEW_SINGLE_SIGN_ON]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/dashboards/${
+      DashboardsRoutePath[PageMap.DASHBOARD_VIEW_SINGLE_SIGN_ON]
+    }`,
+  ),
   [PageMap.DASHBOARD_VIEW_OWNERS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/dashboards/${
       DashboardsRoutePath[PageMap.DASHBOARD_VIEW_OWNERS]
@@ -7212,6 +8369,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.STATUS_PAGES_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/status-pages/${
+      StatusPagesRoutePath[PageMap.STATUS_PAGES_GUIDED_SETUP]
+    }`,
+  ),
+
   [PageMap.STATUS_PAGE_ANNOUNCEMENTS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
       StatusPagesRoutePath[PageMap.STATUS_PAGE_ANNOUNCEMENTS]
@@ -7233,6 +8396,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ANNOUNCEMENT_VIEW_NOTIFICATION_LOGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
       StatusPagesRoutePath[PageMap.ANNOUNCEMENT_VIEW_NOTIFICATION_LOGS]
+    }`,
+  ),
+
+  [PageMap.ANNOUNCEMENT_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/status-pages/${
+      StatusPagesRoutePath[PageMap.ANNOUNCEMENT_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -7308,33 +8477,9 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
-  [PageMap.STATUS_PAGE_VIEW_EMAIL_SUBSCRIBERS]: new Route(
+  [PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_EMAIL_SUBSCRIBERS]
-    }`,
-  ),
-
-  [PageMap.STATUS_PAGE_VIEW_SMS_SUBSCRIBERS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_SMS_SUBSCRIBERS]
-    }`,
-  ),
-
-  [PageMap.STATUS_PAGE_VIEW_SLACK_SUBSCRIBERS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_SLACK_SUBSCRIBERS]
-    }`,
-  ),
-
-  [PageMap.STATUS_PAGE_VIEW_MICROSOFT_TEAMS_SUBSCRIBERS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_MICROSOFT_TEAMS_SUBSCRIBERS]
-    }`,
-  ),
-
-  [PageMap.STATUS_PAGE_VIEW_WEBHOOK_SUBSCRIBERS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_WEBHOOK_SUBSCRIBERS]
+      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS]
     }`,
   ),
 
@@ -7365,12 +8510,6 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.STATUS_PAGE_VIEW_SSO]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
       StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_SSO]
-    }`,
-  ),
-
-  [PageMap.STATUS_PAGE_VIEW_OIDC]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/status-pages/${
-      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_OIDC]
     }`,
   ),
 
@@ -7472,6 +8611,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.STATUS_PAGES_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/status-pages/${
+      StatusPagesRoutePath[PageMap.STATUS_PAGES_SETTINGS_RULES_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.STATUS_PAGES_SETTINGS_LABEL_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
       StatusPagesRoutePath[PageMap.STATUS_PAGES_SETTINGS_LABEL_RULE_VIEW]
@@ -7514,6 +8659,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_OVERRIDES]
+    }`,
+  ),
+
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
       OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_NOTIFICATION_LOGS]
@@ -7551,6 +8702,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ON_CALL_DUTY_READINESS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
       OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_READINESS]
+    }`,
+  ),
+
+  [PageMap.ON_CALL_DUTY_GUIDED_SETUP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_GUIDED_SETUP]
     }`,
   ),
 
@@ -8138,6 +9295,30 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SECURITY_AUTOMATIC_RESPONSE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/security-events/${
+      SecurityEventsRoutePath[PageMap.SECURITY_AUTOMATIC_RESPONSE]
+    }`,
+  ),
+
+  [PageMap.SECURITY_BLOCKLIST]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/security-events/${
+      SecurityEventsRoutePath[PageMap.SECURITY_BLOCKLIST]
+    }`,
+  ),
+
+  [PageMap.SECURITY_BLOCKLIST_FEEDS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/security-events/${
+      SecurityEventsRoutePath[PageMap.SECURITY_BLOCKLIST_FEEDS]
+    }`,
+  ),
+
+  [PageMap.SECURITY_BLOCKLIST_FEED_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/security-events/${
+      SecurityEventsRoutePath[PageMap.SECURITY_BLOCKLIST_FEED_VIEW]
+    }`,
+  ),
+
   [PageMap.SECURITY_PROTECTED_ENTITIES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/security-events/${
       SecurityEventsRoutePath[PageMap.SECURITY_PROTECTED_ENTITIES]
@@ -8201,6 +9382,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SECURITY_EVENTS_SETTINGS_RISK_SCORING]: new Route(
     `/dashboard/${RouteParams.ProjectID}/security-events/${
       SecurityEventsRoutePath[PageMap.SECURITY_EVENTS_SETTINGS_RISK_SCORING]
+    }`,
+  ),
+
+  [PageMap.SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/security-events/${
+      SecurityEventsRoutePath[PageMap.SECURITY_EVENTS_SETTINGS_ERASURE_REQUESTS]
     }`,
   ),
 
@@ -8323,6 +9510,18 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_STORE_VIEW_IMPACT_ASSESSMENT]
+    }`,
+  ),
+
+  [PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_STORE_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.DATA_SECURITY_STORE_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-security/${
       DataSecurityRoutePath[PageMap.DATA_SECURITY_STORE_VIEW_DELETE]
@@ -8344,6 +9543,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.DATA_SECURITY_ISSUE_VIEW_TIMELINE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-security/${
       DataSecurityRoutePath[PageMap.DATA_SECURITY_ISSUE_VIEW_TIMELINE]
+    }`,
+  ),
+
+  [PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_ISSUE_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -8389,6 +9594,24 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATA_SECURITY_REVIEW_DRAFTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_REVIEW_DRAFTS]
+    }`,
+  ),
+
+  [PageMap.DATA_SECURITY_AUDIT_EVIDENCE]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_AUDIT_EVIDENCE]
+    }`,
+  ),
+
+  [PageMap.DATA_SECURITY_AI]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_AI]
+    }`,
+  ),
+
   [PageMap.DATA_SECURITY_SCANS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-security/${
       DataSecurityRoutePath[PageMap.DATA_SECURITY_SCANS]
@@ -8416,6 +9639,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.DATA_SECURITY_SETTINGS_SCANNING]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-security/${
       DataSecurityRoutePath[PageMap.DATA_SECURITY_SETTINGS_SCANNING]
+    }`,
+  ),
+
+  [PageMap.DATA_SECURITY_SETTINGS_AI]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-security/${
+      DataSecurityRoutePath[PageMap.DATA_SECURITY_SETTINGS_AI]
     }`,
   ),
 
@@ -8536,6 +9765,14 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS
+      ]
+    }`,
+  ),
+
   [PageMap.DATA_OBSERVABILITY_TABLE_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-observability/${
       DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_TABLE_VIEW_DELETE]
@@ -8568,6 +9805,20 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS
+      ]
+    }`,
+  ),
+
   [PageMap.DATA_OBSERVABILITY_SCHEMA_CHANGES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-observability/${
       DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_SCHEMA_CHANGES]
@@ -8585,6 +9836,36 @@ const RouteMap: Dictionary<Route> = {
       DataObservabilityRoutePath[
         PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_RECOMMENDATIONS
       ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS
+      ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS
+      ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER
+      ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_ISSUES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_ISSUES]
     }`,
   ),
 
@@ -8618,6 +9899,14 @@ const RouteMap: Dictionary<Route> = {
     `/dashboard/${RouteParams.ProjectID}/data-observability/${
       DataObservabilityRoutePath[
         PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULE_VIEW
+      ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW
       ]
     }`,
   ),
@@ -8662,6 +9951,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.DATA_OBSERVABILITY_LINEAGE_MAP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_LINEAGE_MAP]
+    }`,
+  ),
+
   [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/data-observability/${
       DataObservabilityRoutePath[PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW]
@@ -8672,6 +9967,14 @@ const RouteMap: Dictionary<Route> = {
     `/dashboard/${RouteParams.ProjectID}/data-observability/${
       DataObservabilityRoutePath[
         PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_SETTINGS
+      ]
+    }`,
+  ),
+
+  [PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/data-observability/${
+      DataObservabilityRoutePath[
+        PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS
       ]
     }`,
   ),
@@ -8718,6 +10021,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.METRICS_DOCUMENTATION]: new Route(
     `/dashboard/${RouteParams.ProjectID}/metrics/${
       MetricsRoutePath[PageMap.METRICS_DOCUMENTATION]
+    }`,
+  ),
+
+  [PageMap.METRICS_PROMQL]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/metrics/${
+      MetricsRoutePath[PageMap.METRICS_PROMQL]
     }`,
   ),
 
@@ -8975,14 +10284,21 @@ const RouteMap: Dictionary<Route> = {
   ),
 
   /*
-   * Declared LAST in this block on purpose. The breadcrumb resolver treats the
-   * first non-splat route under a prefix as that section's landing page, and
-   * the "User Settings" crumb on every page here must keep pointing at
-   * notification-methods.
+   * Declared LAST in this block on purpose: the breadcrumb resolver falls
+   * back to the first non-splat route under a prefix as that section's
+   * landing page. The "User Settings" crumb on every page here points at
+   * User Settings' own address (USER_SETTINGS, an ancestor of every page
+   * under it), which opens the first page by what is left to set up (#7039).
    */
   [PageMap.USER_SETTINGS_SETUP]: new Route(
     `/dashboard/${RouteParams.ProjectID}/user-settings/${
       UserSettingsRoutePath[PageMap.USER_SETTINGS_SETUP]
+    }`,
+  ),
+
+  [PageMap.USER_SETTINGS_ONBOARDING]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/user-settings/${
+      UserSettingsRoutePath[PageMap.USER_SETTINGS_ONBOARDING]
     }`,
   ),
 
@@ -9008,6 +10324,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.USER_VIEW_TEAMS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/users/${
       UsersRoutePath[PageMap.USER_VIEW_TEAMS]
+    }`,
+  ),
+
+  [PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/users/${
+      UsersRoutePath[PageMap.USER_VIEW_EFFECTIVE_PERMISSIONS]
     }`,
   ),
 
@@ -9072,6 +10394,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/teams/${
+      TeamsRoutePath[PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.TEAM_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/teams/${
       TeamsRoutePath[PageMap.TEAM_VIEW]
@@ -9090,6 +10418,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/teams/${
+      TeamsRoutePath[PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS]
+    }`,
+  ),
+
   [PageMap.TEAM_VIEW_COMPLIANCE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/teams/${
       TeamsRoutePath[PageMap.TEAM_VIEW_COMPLIANCE]
@@ -9105,6 +10439,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.TEAM_VIEW_CUSTOM_FIELDS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/teams/${
       TeamsRoutePath[PageMap.TEAM_VIEW_CUSTOM_FIELDS]
+    }`,
+  ),
+
+  [PageMap.TEAM_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/teams/${
+      TeamsRoutePath[PageMap.TEAM_VIEW_AUDIT_LOGS]
     }`,
   ),
 
@@ -9200,6 +10540,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SETTINGS_AI_RESULTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_AI_RESULTS]
+    }`,
+  ),
+
   [PageMap.SETTINGS_AI_LOGS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_AI_LOGS]
@@ -9236,6 +10582,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_TELEMETRY_PRIVACY_RULES]
+    }`,
+  ),
+
   [PageMap.SETTINGS_APIKEY_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_APIKEY_VIEW]
@@ -9260,6 +10612,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES]
+    }`,
+  ),
+
   [PageMap.SETTINGS_VIDEO_CALLS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_VIDEO_CALLS]
@@ -9269,12 +10627,6 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_DOMAINS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_DOMAINS]
-    }`,
-  ),
-
-  [PageMap.SETTINGS_FEATURE_FLAGS]: new Route(
-    `/dashboard/${RouteParams.ProjectID}/settings/${
-      SettingsRoutePath[PageMap.SETTINGS_FEATURE_FLAGS]
     }`,
   ),
 
@@ -9312,6 +10664,24 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_LABELS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_LABELS]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_PRODUCTS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_PRODUCTS]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_CONNECT]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_CONNECT]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_MEMBER_ONBOARDING]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_MEMBER_ONBOARDING]
     }`,
   ),
 
@@ -9466,6 +10836,16 @@ const RouteMap: Dictionary<Route> = {
       FormsRoutePath[PageMap.FORM_VIEW_CUSTOM_DOMAINS]
     }`,
   ),
+  [PageMap.FORM_VIEW_PRIVATE_USERS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/forms/${
+      FormsRoutePath[PageMap.FORM_VIEW_PRIVATE_USERS]
+    }`,
+  ),
+  [PageMap.FORM_VIEW_SINGLE_SIGN_ON]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/forms/${
+      FormsRoutePath[PageMap.FORM_VIEW_SINGLE_SIGN_ON]
+    }`,
+  ),
   [PageMap.FORM_VIEW_SUBMISSIONS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/forms/${
       FormsRoutePath[PageMap.FORM_VIEW_SUBMISSIONS]
@@ -9476,6 +10856,12 @@ const RouteMap: Dictionary<Route> = {
       FormsRoutePath[PageMap.FORM_VIEW_DUPLICATE]
     }`,
   ),
+  [PageMap.FORM_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/forms/${
+      FormsRoutePath[PageMap.FORM_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.FORM_VIEW_DELETE]: new Route(
     `/dashboard/${RouteParams.ProjectID}/forms/${
       FormsRoutePath[PageMap.FORM_VIEW_DELETE]
@@ -9571,6 +10957,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.RUNBOOKS_SETTINGS_LABEL_RULES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/runbooks/${
       RunbookRoutePath[PageMap.RUNBOOKS_SETTINGS_LABEL_RULES]
+    }`,
+  ),
+
+  [PageMap.RUNBOOKS_SETTINGS_RULES_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/runbooks/${
+      RunbookRoutePath[PageMap.RUNBOOKS_SETTINGS_RULES_AUDIT_LOGS]
     }`,
   ),
 
@@ -9857,6 +11249,26 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.INVENTORY_MANAGED_DEVICES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/inventory/${
+      InventoryRoutePath[PageMap.INVENTORY_MANAGED_DEVICES]
+    }`,
+  ),
+
+  [PageMap.INVENTORY_FLEET]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/inventory/${
+      InventoryRoutePath[PageMap.INVENTORY_FLEET]
+    }`,
+  ),
+
+  [PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/inventory/${
+      InventoryRoutePath[
+        PageMap.INVENTORY_MANAGED_DEVICE_CONNECTION_RECOMMENDATIONS
+      ]
+    }`,
+  ),
+
   [PageMap.INVENTORY_SETTINGS_CUSTOM_FIELDS]: new Route(
     `/dashboard/${RouteParams.ProjectID}/inventory/${
       InventoryRoutePath[PageMap.INVENTORY_SETTINGS_CUSTOM_FIELDS]
@@ -9943,9 +11355,21 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.EXCEPTIONS_VIEW_AUDIT_LOGS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/exceptions/${
+      ExceptionsRoutePath[PageMap.EXCEPTIONS_VIEW_AUDIT_LOGS]
+    }`,
+  ),
+
   [PageMap.EXCEPTIONS_DOCUMENTATION]: new Route(
     `/dashboard/${RouteParams.ProjectID}/exceptions/${
       ExceptionsRoutePath[PageMap.EXCEPTIONS_DOCUMENTATION]
+    }`,
+  ),
+
+  [PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/exceptions/${
+      ExceptionsRoutePath[PageMap.EXCEPTIONS_SETTINGS_SOURCE_MAPS]
     }`,
   ),
 
@@ -9975,7 +11399,7 @@ const RouteMap: Dictionary<Route> = {
 };
 
 /*
- * The Developer pages (Terraform, API, CLI, AI Assistants) of every resource:
+ * The Developer pages (Terraform, Crossplane, API, CLI, AI Assistants) of every resource:
  * three under each registered list page and three under each view page,
  * generated from Components/DeveloperDocs/DeveloperDocsPages.ts instead
  * of being written out here a hundred and more times. Their keys are

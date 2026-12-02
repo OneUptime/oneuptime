@@ -144,12 +144,15 @@ describe("the way back: a Security card on each record's page", () => {
     expect(page).toContain(
       '{getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? ( <ResourceSecurityCard kind={SecurityConnectionKind.Monitor} modelId={modelId} refreshToken={data.manualRefreshCount} headerLayout="stacked" />',
     );
-    // In the side column, right after what is open on the monitor.
+    // In the side column's Details & Connections card, after Used by and before Linked Resources.
     expect(
       page.indexOf("<MonitorOpenWorkCard monitorId={modelId}"),
     ).toBeLessThan(page.indexOf("<ResourceSecurityCard"));
+    expect(page.indexOf("<UsedByCard")).toBeLessThan(
+      page.indexOf("<ResourceSecurityCard"),
+    );
     expect(page.indexOf("<ResourceSecurityCard")).toBeLessThan(
-      page.indexOf("<MonitorStatusChangesCard"),
+      page.indexOf("<MonitorLinkedResourcesCard"),
     );
   });
 
@@ -174,7 +177,7 @@ describe("Connected Signals", () => {
     expect(page).toContain("description={CONNECTED_SIGNALS_CASE_DESCRIPTION}");
   });
 
-  test("an event's tab reads the event's values, its time and its log's record, inside the drawer", () => {
+  test("an event's tab reads the event's values, its time, its log's record and the cloud resource or function its own log was of, inside the drawer", () => {
     const panel: string = source(
       "Components",
       "SecurityEvents",
@@ -182,8 +185,10 @@ describe("Connected Signals", () => {
     );
 
     expect(panel).toContain(
-      "<ConnectedSignals request={{ entities: connectedEntities, ...(time ? { time } : {}), logResources, }}",
+      "<ConnectedSignals request={{ entities: connectedEntities, ...(time ? { time } : {}), logResources, logOwners, }}",
     );
+    // #10033: what the event carries of them, read from its attributes.
+    expect(panel).toContain("return readSecurityEventLogOwners(attributes);");
     expect(panel).toContain("isEmbedded={true}");
     // Drawn - and read - only while its tab is open.
     expect(panel).toContain(

@@ -145,6 +145,8 @@ const CASES: Array<ServiceCase> = [
             cpuReadinessPercent: 1 + i,
             memoryBalloonedBytes: 10 + i,
             memorySwappedBytes: 20 + i,
+            memorySwapOutBytesPerSecond: null,
+            memorySwapInBytesPerSecond: null,
             hostCount: 1 + i,
             effectiveHostCount: 1 + i,
             poweredOnHostCount: 1 + i,
@@ -204,6 +206,55 @@ const CASES: Array<ServiceCase> = [
             observedAt: OBSERVED_AT,
             controllerDeploymentName: `deploy-${i}`,
             controllerCronJobName: null,
+          };
+        }),
+      });
+    },
+  },
+  {
+    // A persistent volume claim's usage: bulkUpdateLatestVolumeStats.
+    name: "KubernetesResourceService (volume claims)",
+    service: KubernetesResourceService,
+    run: async (rows: number): Promise<void> => {
+      await KubernetesResourceService.bulkUpdateLatestVolumeStats({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: PARENT_ID,
+        volumes: indexes(rows).map((i: number) => {
+          return {
+            namespaceKey: "default",
+            name: `data-${i}`,
+            capacityBytes: 1000 + i,
+            availableBytes: 500 + i,
+            inodes: 100 + i,
+            inodesFree: 50 + i,
+            observedAt: OBSERVED_AT,
+          };
+        }),
+      });
+    },
+  },
+  {
+    // A node's disks: bulkUpdateLatestNodeFilesystems (#9645).
+    name: "KubernetesResourceService (node filesystems)",
+    service: KubernetesResourceService,
+    run: async (rows: number): Promise<void> => {
+      await KubernetesResourceService.bulkUpdateLatestNodeFilesystems({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: PARENT_ID,
+        nodes: indexes(rows).map((i: number) => {
+          return {
+            name: `node-${i}`,
+            capacityBytes: 1000 + i,
+            availableBytes: 500 + i,
+            imageFs:
+              i % 2 === 0
+                ? {
+                    state: "separate" as const,
+                    capacityBytes: 4000 + i,
+                    availableBytes: 3000 + i,
+                  }
+                : { state: "same" as const },
+            observedAt: OBSERVED_AT,
           };
         }),
       });

@@ -151,6 +151,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { Mock } from "jest-mock";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const JANE: string = "10000000-0000-4000-8000-000000000001";
@@ -344,7 +345,7 @@ describe("a new Page Users step", () => {
     const help: HTMLElement = screen.getByText(/^What the page is about\./);
 
     expect(help.textContent).toBe(
-      "What the page is about. The people paged are told this, and acknowledging the page acknowledges it.",
+      "What the page is about. The people paged are told this, and a responder acknowledging the page acknowledges it.",
     );
     // Nor "(Optional)" beside its name.
     expect(
@@ -376,6 +377,8 @@ describe("a new Page Users step", () => {
 
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(fold).toHaveTextContent("Severity");
+    // Observers are told about something that is there: not a new alert.
+    expect(fold).not.toHaveTextContent("Page As");
   });
 });
 
@@ -388,7 +391,9 @@ describe("choosing what the page is about", () => {
     await waitFor(() => {
       expect(settingNames()).toEqual(["Users", "Page About", "Incident ID"]);
     });
-    expect(moreFields()).toBeNull();
+    // What the people paged are asked to do waits folded: Responders until changed.
+    expect(moreFields()).toHaveTextContent("Page As");
+    expect(moreFields()).not.toHaveTextContent("Severity");
     await waitFor(() => {
       expect(lastArguments(onFormChange)[PAGE_ARGUMENT_IDS.about]).toBe(
         "incident",
@@ -421,7 +426,8 @@ describe("choosing what the page is about", () => {
     await waitFor(() => {
       expect(settingNames()).toEqual(["Users", "Page About", "Alert ID"]);
     });
-    expect(moreFields()).toBeNull();
+    expect(moreFields()).toHaveTextContent("Page As");
+    expect(moreFields()).not.toHaveTextContent("Severity");
     await waitFor(() => {
       expect(lastArguments(onFormChange)[PAGE_ARGUMENT_IDS.about]).toBe(
         "alert",
@@ -757,7 +763,7 @@ describe("the severity of a new alert", () => {
 
     // Asked of the API in the project's order, not the alphabet's.
     const request: JSONObject | undefined = (
-      ModelAPI.getList as unknown as jest.Mock<(args: JSONObject) => unknown>
+      ModelAPI.getList as unknown as Mock<(args: JSONObject) => unknown>
     ).mock.calls
       .map((call: Array<JSONObject>): JSONObject => {
         return call[0]!;

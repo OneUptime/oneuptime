@@ -89,12 +89,17 @@ RunCron(
          * persisted on the suggestion BEFORE it runs, and a retried attempt
          * that finds executed commands settles what happened instead of
          * running the loop again (RemediationExecutionRunner's
-         * interrupted-execution check).
+         * interrupted-execution check). So are OneUptime AI's runs on a
+         * security case: every action it starts is recorded on the case
+         * before the playbook engine takes it (SecurityCaseAiAction), and a
+         * retried look reads how each went instead of starting it again
+         * (SecurityCaseResponseRunner).
          */
         if (
           run.runType === AIRunType.Investigation ||
           run.runType === AIRunType.RemediationPlan ||
-          run.runType === AIRunType.RemediationExecution
+          run.runType === AIRunType.RemediationExecution ||
+          run.runType === AIRunType.SecurityCaseResponse
         ) {
           /*
            * The subject fields let the queue hand a terminally-staled
@@ -149,15 +154,20 @@ RunCron(
 
         /*
          * Code-fix runs execute in an EXTERNAL agent container. A silent
-         * heartbeat means that executor died — and it may already have
-         * pushed a partial fix branch, so auto-retrying is not safe. They
-         * are finalized as Error (CAS-guarded), never requeued.
+         * heartbeat means that executor died. The run is tried again by
+         * itself, in place, only when nothing says it may already have
+         * pushed a branch or opened a pull request and it has attempts
+         * left (CodeFixAutoRetry); otherwise it is finalized as Error
+         * (CAS-guarded).
          */
         if (run.runType === AIRunType.CodeFix) {
-          await CodeFixRunQueue.markStaleRunAsError({ id: run.id! });
+          const isQueuedAgain: boolean =
+            await CodeFixRunQueue.markStaleRunAsError({ id: run.id! });
 
           logger.info(
-            `Stale code-fix run ${run.id?.toString()}: marked as Error (external agent died; not auto-retried).`,
+            isQueuedAgain
+              ? `Stale code-fix run ${run.id?.toString()}: queued again for its next attempt (external agent died; nothing pushed).`
+              : `Stale code-fix run ${run.id?.toString()}: marked as Error (external agent died; not tried again).`,
             { service: "workers" },
           );
           continue;

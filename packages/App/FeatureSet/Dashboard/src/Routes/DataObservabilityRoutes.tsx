@@ -2,6 +2,8 @@ import ComponentProps from "../Pages/PageComponentProps";
 import DataObservabilityLayout from "../Pages/DataObservability/Layout";
 import TableViewLayout from "../Pages/DataObservability/TableView/Layout";
 import StoreViewLayout from "../Pages/DataObservability/View/Layout";
+import StoreSettingsPage from "../Pages/DataObservability/View/Settings";
+import StoreAuditLogsPage from "../Pages/DataObservability/View/AuditLogs";
 import PageMap from "../Utils/PageMap";
 import RouteMap, {
   DataObservabilityRoutePath,
@@ -36,6 +38,10 @@ import DataObservabilityPipelinesPage from "../Pages/DataObservability/Pipelines
 import PipelineViewLayout from "../Pages/DataPipeline/View/Layout";
 import PipelineOverviewPage from "../Pages/DataPipeline/View/Overview";
 import DataPipelineRecommendationsPage from "../Pages/DataPipeline/View/Recommendations";
+import DataPipelineAuditLogsPage from "../Pages/DataPipeline/View/AuditLogs";
+import DataPipelineOwnersPage from "../Pages/DataPipeline/View/Owners";
+import DataPipelineCircuitBreakerPage from "../Pages/DataPipeline/View/CircuitBreaker";
+import DataObservabilityIssuesPage from "../Pages/DataObservability/Issues";
 import DataObservabilityDataProductsPage from "../Pages/DataObservability/DataProducts";
 import DataObservabilityReconciliationsPage from "../Pages/DataObservability/Reconciliations";
 import DataObservabilitySettingsPage from "../Pages/DataObservability/Settings";
@@ -44,16 +50,20 @@ import DataObservabilityOwnerRulesPage from "../Pages/DataObservability/OwnerRul
 import DataObservabilityLabelRulesPage from "../Pages/DataObservability/LabelRules";
 import TableOwners from "../Pages/DataObservability/TableView/Owners";
 import DataAssetOwnerRule from "Common/Models/DatabaseModels/DataAssetOwnerRule";
+import DataPipelineOwnerRule from "Common/Models/DatabaseModels/DataPipelineOwnerRule";
 import DataAssetLabelRule from "Common/Models/DatabaseModels/DataAssetLabelRule";
 import DataObservabilityBiDashboardsPage from "../Pages/DataObservability/BiDashboards";
 import DataObservabilitySpendPage from "../Pages/DataObservability/Spend";
+import DataObservabilityLineageMapPage from "../Pages/DataObservability/LineageMap";
 import DataProductViewLayout from "../Pages/DataProduct/View/Layout";
 import DataProductOverviewPage from "../Pages/DataProduct/View/Overview";
 import DataProductSettingsPage from "../Pages/DataProduct/View/Settings";
 import DataProductDeletePage from "../Pages/DataProduct/View/Delete";
+import DataProductAuditLogsPage from "../Pages/DataProduct/View/AuditLogs";
 import DataObservabilityChecksPage from "../Pages/DataObservability/Checks";
 import TableSettingsPage from "../Pages/DataObservability/TableView/Settings";
 import TableDeletePage from "../Pages/DataObservability/TableView/Delete";
+import TableAuditLogsPage from "../Pages/DataObservability/TableView/AuditLogs";
 
 /*
  * Every page under the product's side menu renders inside its layout, the
@@ -97,6 +107,11 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
         {page(PageMap.DATA_OBSERVABILITY_OVERVIEW, (pageRoute: Route) => {
           return (
             <DataObservabilityOverviewPage {...props} pageRoute={pageRoute} />
+          );
+        })}
+        {page(PageMap.DATA_OBSERVABILITY_ISSUES, (pageRoute: Route) => {
+          return (
+            <DataObservabilityIssuesPage {...props} pageRoute={pageRoute} />
           );
         })}
         {page(PageMap.DATA_OBSERVABILITY_TABLES, (pageRoute: Route) => {
@@ -178,6 +193,24 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        <PageRoute
+          path={
+            DataObservabilityRoutePath[
+              PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW
+            ] || ""
+          }
+          element={
+            <DataObservabilityOwnerRulesPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW
+                ] as Route
+              }
+              ruleViewModelType={DataPipelineOwnerRule}
+            />
+          }
+        />
         {page(
           PageMap.DATA_OBSERVABILITY_SETTINGS_LABEL_RULES,
           (pageRoute: Route) => {
@@ -231,6 +264,11 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
         {page(PageMap.DATA_OBSERVABILITY_SPEND, (pageRoute: Route) => {
           return (
             <DataObservabilitySpendPage {...props} pageRoute={pageRoute} />
+          );
+        })}
+        {page(PageMap.DATA_OBSERVABILITY_LINEAGE_MAP, (pageRoute: Route) => {
+          return (
+            <DataObservabilityLineageMapPage {...props} pageRoute={pageRoute} />
           );
         })}
         {page(PageMap.DATA_OBSERVABILITY_CHECKS, (pageRoute: Route) => {
@@ -386,6 +424,22 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
         />
         <PageRoute
           path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <TableAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_TABLE_VIEW_AUDIT_LOGS
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
             PageMap.DATA_OBSERVABILITY_TABLE_VIEW_DELETE,
           )}
           element={
@@ -433,6 +487,54 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER,
+          )}
+          element={
+            <DataPipelineCircuitBreakerPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_CIRCUIT_BREAKER
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS,
+          )}
+          element={
+            <DataPipelineOwnersPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_OWNERS
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <DataPipelineAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_PIPELINE_VIEW_AUDIT_LOGS
+                ] as Route
+              }
+            />
+          }
+        />
       </PageRoute>
 
       <PageRoute
@@ -469,6 +571,22 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
             />
           }
         />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <DataProductAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS
+                ] as Route
+              }
+            />
+          }
+        />
+
         <PageRoute
           path={RouteUtil.getLastPathForKey(
             PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_DELETE,
@@ -533,6 +651,36 @@ const DataObservabilityRoutes: FunctionComponent<ComponentProps> = (
               pageRoute={
                 RouteMap[
                   PageMap.DATA_OBSERVABILITY_STORE_VIEW_RECOMMENDATIONS
+                ] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS,
+          )}
+          element={
+            <StoreSettingsPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_STORE_VIEW_SETTINGS
+                ] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS,
+          )}
+          element={
+            <StoreAuditLogsPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.DATA_OBSERVABILITY_STORE_VIEW_AUDIT_LOGS
                 ] as Route
               }
             />

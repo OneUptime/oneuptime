@@ -1,7 +1,8 @@
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
-import { OnCreate } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
+import DashboardReadCache from "../Utils/Dashboard/DashboardReadCache";
 import CookieUtil from "../Utils/Cookie";
 import { ExpressRequest } from "../Utils/Express";
 import JSONWebToken from "../Utils/JsonWebToken";
@@ -25,12 +26,21 @@ import {
   getTemplateConfig,
 } from "../../Types/Dashboard/DashboardTemplates";
 import DashboardViewConfig from "../../Types/Dashboard/DashboardViewConfig";
+import Query from "../Types/Database/Query";
+import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { resolveClientIp } from "../Utils/ClientIp";
 import { DASHBOARD_MASTER_PASSWORD_COOKIE_IDENTIFIER } from "../../Types/Dashboard/MasterPassword";
+import { isDashboardSignInRequired } from "../../Types/Dashboard/DashboardAccess";
+import DashboardDomainService from "./DashboardDomainService";
+import DashboardPrivateUserSessionService from "./DashboardPrivateUserSessionService";
+import DashboardDomain from "../../Models/DatabaseModels/DashboardDomain";
+import DashboardPrivateUserSession from "../../Models/DatabaseModels/DashboardPrivateUserSession";
+import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import UsableCustomDomain from "../Utils/CustomDomain/UsableCustomDomain";
 import PublicDashboardAccessPolicy, {
   PUBLIC_DASHBOARD_ACCESS_SELECT,
   PublicDashboardAccess,
@@ -165,6 +175,49 @@ export class Service extends ProjectReferencesService<Model> {
     );
   }
 
+  /*
+   * Gives a dashboard being created the widgets of a template, and
+   * answers them: null for a template with none of its own. A create
+   * that names a template (DASHBOARD_TEMPLATE_MISC_DATA_KEY) is given
+   * them in onBeforeCreate. One place sets a dashboard's stored config
+   * from a template (DashboardStoredConfigReaders).
+   */
+  public applyTemplate(
+    dashboard: Model,
+    templateType: DashboardTemplateType,
+  ): DashboardViewConfig | null {
+    const templateConfig: DashboardViewConfig | null =
+      getTemplateConfig(templateType);
+
+    if (templateConfig) {
+      dashboard.dashboardViewConfig = templateConfig;
+    }
+
+    return templateConfig;
+  }
+
+  /*
+   * The dashboards whose stored layout names a record, or any of several
+   * (a list's selection): a widget's filter holds the record's id, so the
+   * layout's text holds it (Used By). A search of the stored text, which
+   * reads no layout into a board (DashboardStoredConfigReaders).
+   */
+  public getQueryForLayoutsNaming(
+    recordIds: ObjectID | Array<ObjectID>,
+  ): Query<Model> {
+    const ids: Array<ObjectID> = Array.isArray(recordIds)
+      ? recordIds
+      : [recordIds];
+
+    return {
+      dashboardViewConfig: QueryHelper.textContainsAnyOf(
+        ids.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      ),
+    };
+  }
+
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
@@ -202,13 +255,7 @@ export class Service extends ProjectReferencesService<Model> {
         templateType as DashboardTemplateType,
       )
     ) {
-      const templateConfig: DashboardViewConfig | null = getTemplateConfig(
-        templateType as DashboardTemplateType,
-      );
-
-      if (templateConfig) {
-        createBy.data.dashboardViewConfig = templateConfig;
-      }
+      this.applyTemplate(createBy.data, templateType as DashboardTemplateType);
     }
 
     /*
@@ -309,6 +356,26 @@ export class Service extends ProjectReferencesService<Model> {
     return createdItem;
   }
 
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    await DashboardReadCache.invalidateDashboards(updatedItemIds);
+
+    return onUpdate;
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await DashboardReadCache.invalidateDashboards(itemIdsBeforeDelete);
+
+    return onDelete;
+  }
+
   /*
    * What the visitor making this request is to a dashboard's public link.
    * Each fact is worked out only when the decision asks for it: the address
@@ -319,6 +386,12 @@ export class Service extends ProjectReferencesService<Model> {
   public getPublicDashboardVisitor(data: {
     dashboardId: ObjectID;
     req: ExpressRequest;
+    /*
+     * Whether the request holds a live session of one of the dashboard's
+     * private users there: read by decidePublicAccess, before the decision
+     * and only for a dashboard that asks for it, as it takes the database.
+     */
+    hasSignedInSession?: boolean | undefined;
   }): PublicDashboardVisitor {
     const resolveAddress: () => string | undefined = (): string | undefined => {
       /*
@@ -337,6 +410,8 @@ export class Service extends ProjectReferencesService<Model> {
       });
     };
 
+    const hasSignedInSession: boolean = Boolean(data.hasSignedInSession);
+
     return {
       get clientIp(): string | undefined {
         return resolveAddress();
@@ -344,6 +419,7 @@ export class Service extends ProjectReferencesService<Model> {
       get hasUnlockCookie(): boolean {
         return holdsUnlockCookie();
       },
+      hasSignedInSession: hasSignedInSession,
     };
   }
 
@@ -351,20 +427,34 @@ export class Service extends ProjectReferencesService<Model> {
    * The decision (Utils/Dashboard/PublicDashboardAccess) for a dashboard
    * already loaded with at least PUBLIC_DASHBOARD_ACCESS_SELECT, for the
    * visitor making this request. A refusal by the IP allowlist is logged.
+   *
+   * For a dashboard that asks its visitors to sign in (#10250), the
+   * request's session is read first - live, never cached, so a sign-out, a
+   * new password or a removed private user ends it at the next request -
+   * and only for such a dashboard: an open one's widgets read nothing more.
    */
   public async decidePublicAccess(data: {
     dashboard: Model | null;
     dashboardId: ObjectID;
     req: ExpressRequest;
   }): Promise<PublicDashboardAccessResult> {
+    const dashboard: Model | null = await this.withoutBlockedProject(
+      data.dashboard,
+    );
+
     const visitor: PublicDashboardVisitor = this.getPublicDashboardVisitor({
       dashboardId: data.dashboardId,
       req: data.req,
+      hasSignedInSession: await this.hasSignedInSession({
+        dashboard,
+        dashboardId: data.dashboardId,
+        req: data.req,
+      }),
     });
 
     const result: PublicDashboardAccessResult =
       PublicDashboardAccessPolicy.decide({
-        dashboard: await this.withoutBlockedProject(data.dashboard),
+        dashboard,
         visitor,
       });
 
@@ -467,12 +557,31 @@ export class Service extends ProjectReferencesService<Model> {
     req: ExpressRequest;
   }): Promise<{
     hasReadAccess: boolean;
+    isOpenToEveryone?: boolean | undefined;
     error?: NotAuthenticatedException | ForbiddenException;
   }> {
     let result: PublicDashboardAccessResult;
+    let isOpenToEveryone: boolean = false;
 
     try {
-      result = await this.getPublicAccess(data);
+      const dashboard: Model | null = await this.findPublicAccessColumns(
+        data.dashboardId,
+      );
+      result = await this.decidePublicAccess({
+        dashboard,
+        dashboardId: data.dashboardId,
+        req: data.req,
+      });
+
+      if (result.access === PublicDashboardAccess.Granted && dashboard) {
+        const everyoneResult: PublicDashboardAccessResult =
+          PublicDashboardAccessPolicy.decide({
+            dashboard,
+            visitor: UNKNOWN_PUBLIC_DASHBOARD_VISITOR,
+          });
+        isOpenToEveryone =
+          everyoneResult.access === PublicDashboardAccess.Granted;
+      }
     } catch (err) {
       // Fails closed: a lookup that goes wrong refuses, and nothing is read.
       logger.error(err, {
@@ -488,6 +597,7 @@ export class Service extends ProjectReferencesService<Model> {
     if (result.access === PublicDashboardAccess.Granted) {
       return {
         hasReadAccess: true,
+        isOpenToEveryone,
       };
     }
 
@@ -500,7 +610,10 @@ export class Service extends ProjectReferencesService<Model> {
   /*
    * The columns the public link's decision reads. A value that is not a
    * dashboard id at all is answered without a query, like an id no
-   * dashboard has.
+   * dashboard has. Cached for 5s per process when Redis provides a shared
+   * generation (DashboardReadCache), so multi-widget refreshes avoid
+   * repeating Postgres access checks while access revocations still take
+   * effect immediately.
    */
   private async findPublicAccessColumns(
     dashboardId: ObjectID,
@@ -509,12 +622,133 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
-    return await this.findOneById({
-      id: dashboardId,
-      select: PUBLIC_DASHBOARD_ACCESS_SELECT,
-      props: {
-        isRoot: true,
+    return await DashboardReadCache.getOrReadAccessColumns({
+      dashboardId,
+      read: async (): Promise<Model | null> => {
+        return await this.findOneById({
+          id: dashboardId,
+          select: PUBLIC_DASHBOARD_ACCESS_SELECT,
+          props: {
+            isRoot: true,
+          },
+        });
       },
+    });
+  }
+
+  /*
+   * Whether this request holds a live session of one of the dashboard's
+   * private users, on this dashboard - asked only of a dashboard that asks
+   * its visitors to sign in (the rest answer false without a read). A
+   * lookup that fails answers false: the visitor is asked to sign in, and
+   * nothing is read.
+   */
+  private async hasSignedInSession(data: {
+    dashboard: Model | null;
+    dashboardId: ObjectID;
+    req: ExpressRequest;
+  }): Promise<boolean> {
+    if (
+      !data.dashboard ||
+      data.dashboard.isArchived ||
+      !isDashboardSignInRequired({
+        isPublicDashboard: data.dashboard.isPublicDashboard,
+        requireSignIn: data.dashboard.requireSignIn,
+      })
+    ) {
+      return false;
+    }
+
+    try {
+      return Boolean(
+        await DashboardPrivateUserSessionService.findSignedInSessionOnRequest({
+          req: data.req,
+          dashboardId: data.dashboardId,
+          requireSsoForLogin: data.dashboard.requireSsoForLogin,
+        }),
+      );
+    } catch (err) {
+      logger.error(err, {
+        dashboardId: data.dashboardId?.toString(),
+      } as LogAttributes);
+
+      return false;
+    }
+  }
+
+  /*
+   * The address of the private user signed in on this request, for the
+   * public link's "Signed in as" - read from the private user's own row,
+   * never from the token - or null when no one is.
+   */
+  @CaptureSpan()
+  public async getSignedInPrivateUserEmail(data: {
+    dashboardId: ObjectID;
+    req: ExpressRequest;
+  }): Promise<string | null> {
+    try {
+      const dashboard: Model | null = await this.findPublicAccessColumns(
+        data.dashboardId,
+      );
+
+      if (!dashboard) {
+        return null;
+      }
+
+      const session: DashboardPrivateUserSession | null =
+        await DashboardPrivateUserSessionService.findSignedInSessionOnRequest({
+          req: data.req,
+          dashboardId: data.dashboardId,
+          requireSsoForLogin: dashboard.requireSsoForLogin,
+          withEmail: true,
+        });
+
+      const email: string = (
+        session?.dashboardPrivateUser?.email?.toString() || ""
+      ).trim();
+
+      return email || null;
+    } catch (err) {
+      logger.error(err, {
+        dashboardId: data.dashboardId?.toString(),
+      } as LogAttributes);
+
+      return null;
+    }
+  }
+
+  /*
+   * The dashboard's public link: its custom domain's address when it has a
+   * usable one (Utils/CustomDomain/UsableCustomDomain - the rule a status
+   * page's links follow), else /public-dashboard/<id> on OneUptime's own.
+   * Where a private user's emails send them, and where single sign-on sends
+   * them back.
+   */
+  @CaptureSpan()
+  public async getPublicDashboardUrl(dashboardId: ObjectID): Promise<string> {
+    const domains: Array<DashboardDomain> = await DashboardDomainService.findBy(
+      {
+        query: {
+          dashboardId: dashboardId,
+        },
+        select: {
+          fullDomain: true,
+          isSslProvisioned: true,
+          isCustomCertificate: true,
+          isCnameVerified: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: {
+          isRoot: true,
+          ignoreHooks: true,
+        },
+      },
+    );
+
+    return await UsableCustomDomain.getAddress({
+      domains: domains,
+      fallbackPath: `/public-dashboard/${dashboardId.toString()}`,
     });
   }
 

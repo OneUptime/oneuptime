@@ -28,6 +28,12 @@ import Telemetry, { Span } from "../Utils/Telemetry";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { DashboardCNameRecord } from "../EnvironmentConfig";
 import Domain from "../Types/Domain";
+import CustomDomainDnsCheck from "../Utils/CustomDomain/CustomDomainDnsCheck";
+import {
+  DnsRecordCheck,
+  DnsRecordCheckOutcome,
+  isDnsRecordFound,
+} from "../../Types/CustomDomain/DnsRecordCheck";
 import OneUptimeDate from "../../Types/Date";
 import CertificateReissueUtil from "../../Utils/CertificateReissue";
 import QueryHelper from "../Types/Database/QueryHelper";
@@ -37,6 +43,11 @@ import { CustomDomainCertificate } from "../../Types/CustomDomain/CustomDomainCe
 import CustomDomainConflicts, {
   CustomDomainKind,
 } from "../Utils/CustomDomain/CustomDomainConflicts";
+import CustomDomainResolutionCache from "../Utils/CustomDomain/CustomDomainResolutionCache";
+import UploadedCertificate, {
+  UPLOADED_CERTIFICATE_SELECT,
+  UploadedCertificateColumns,
+} from "../Utils/CustomDomain/UploadedCertificate";
 
 const DASHBOARD_DOMAIN_EGRESS_LABEL: string = "Dashboard domain";
 
@@ -118,7 +129,71 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       );
     }
 
-    return { updateBy, carryForward: null };
+    /*
+     * A domain left serving its own certificate serves a pair nginx can
+     * use: the half the edit leaves blank - the key, which is never shown
+     * again - is read from the row (UploadedCertificate).
+     */
+    await UploadedCertificate.assertUpdateIsServable({
+      data: updateBy.data as UploadedCertificateColumns,
+      readRows: async (): Promise<Array<UploadedCertificateColumns>> => {
+        return await this.findRowsAndHoldUpdateToThem(
+          updateBy,
+          UPLOADED_CERTIFICATE_SELECT,
+        );
+      },
+    });
+
+    let affectedDomains: Array<string> = [];
+
+    if (
+      updateBy.data.fullDomain !== undefined ||
+      updateBy.data.subdomain !== undefined
+    ) {
+      const existingRows: Array<DashboardDomain> =
+        await this.findRowsAndHoldUpdateToThem(updateBy, {
+          fullDomain: true,
+        });
+      affectedDomains = existingRows
+        .map((row: DashboardDomain) => {
+          return row.fullDomain || "";
+        })
+        .filter((domain: string) => {
+          return Boolean(domain);
+        });
+    }
+
+    return { updateBy, carryForward: affectedDomains };
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<DashboardDomain>,
+    _updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<DashboardDomain>> {
+    const domainsToInvalidate: Set<string> = new Set<string>();
+
+    if (Array.isArray(onUpdate.carryForward)) {
+      for (const domain of onUpdate.carryForward as Array<string>) {
+        if (domain) {
+          domainsToInvalidate.add(domain);
+        }
+      }
+    }
+
+    if (typeof onUpdate.updateBy.data.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.data.fullDomain);
+    }
+
+    if (typeof onUpdate.updateBy.query.fullDomain === "string") {
+      domainsToInvalidate.add(onUpdate.updateBy.query.fullDomain);
+    }
+
+    for (const domain of domainsToInvalidate) {
+      await CustomDomainResolutionCache.invalidate(domain);
+    }
+
+    return onUpdate;
   }
 
   @CaptureSpan()
@@ -184,18 +259,39 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
 
     createBy.data.cnameVerificationToken = ObjectID.generate().toString();
 
-    if (createBy.data.isCustomCertificate) {
-      if (
-        !createBy.data.customCertificate ||
-        !createBy.data.customCertificateKey
-      ) {
-        throw new BadDataException(
-          "Custom certificate or private key is missing",
-        );
-      }
-    }
+    /*
+     * A new domain starts with nothing ordered, provisioned or reissued,
+     * whatever the request said, as a form's does: the sweeps and Check now
+     * find out. Nobody may create those columns, so a person's value never
+     * gets this far (#8907); this holds for OneUptime's own creates and a
+     * server admin's too. Its CNAME check is not written here: nobody may
+     * create that column either, and the create's column check refuses a
+     * value in it that the caller sent.
+     */
+    createBy.data.isSslOrdered = false;
+    createBy.data.isSslProvisioned = false;
+    delete (createBy.data as unknown as Record<string, unknown>)[
+      "certificateReissueRequestedAt"
+    ];
+
+    // An uploaded certificate comes with a key that is its own (UploadedCertificate).
+    UploadedCertificate.assertCreateIsServable(
+      createBy.data as UploadedCertificateColumns,
+    );
 
     return { createBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<DashboardDomain>,
+    createdItem: DashboardDomain,
+  ): Promise<DashboardDomain> {
+    if (createdItem.fullDomain) {
+      await CustomDomainResolutionCache.invalidate(createdItem.fullDomain);
+    }
+
+    return createdItem;
   }
 
   @CaptureSpan()
@@ -215,6 +311,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     _itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<DashboardDomain>> {
     for (const domain of onDelete.carryForward) {
+      if (domain.fullDomain) {
+        await CustomDomainResolutionCache.invalidate(domain.fullDomain);
+      }
       await this.removeDomainFromGreenlock(domain.fullDomain as string);
     }
 
@@ -732,8 +831,15 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     }
   }
 
+  /*
+   * Whether the domain's CNAME record points at this installation, as a
+   * DnsRecordCheck: what was looked up, and what came back
+   * (CustomDomainDnsCheck, which status page, dashboard and form domains
+   * share). Check now shows it; the sweeps decide on it through
+   * isCnameValid.
+   */
   @CaptureSpan()
-  public async isCnameValid(
+  public async checkCname(
     fullDomain: string,
     options?: {
       /*
@@ -744,8 +850,10 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
        * record that is really gone.
        */
       recordResult?: boolean | undefined;
+      // Look the record up even when the domain answers: Check now.
+      lookUpDnsEvenWhenReached?: boolean | undefined;
     },
-  ): Promise<boolean> {
+  ): Promise<DnsRecordCheck> {
     const recordResult: (cnameStatus: boolean) => Promise<void> = async (
       cnameStatus: boolean,
     ): Promise<void> => {
@@ -764,7 +872,7 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
         fullDomain,
       } as LogAttributes);
 
-      const dashboardDomain: DashboardDomain | null = await this.findOneBy({
+      const customDomain: DashboardDomain | null = await this.findOneBy({
         query: {
           fullDomain: fullDomain,
         },
@@ -777,131 +885,58 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
         },
       });
 
-      if (!dashboardDomain) {
-        return false;
+      if (!customDomain) {
+        return CustomDomainDnsCheck.unchecked({
+          fullDomain: fullDomain,
+          expectedTarget: DashboardCNameRecord,
+          outcome: DnsRecordCheckOutcome.NotFound,
+        });
       }
 
-      const token: string = dashboardDomain.cnameVerificationToken!;
+      const token: string = customDomain.cnameVerificationToken!;
 
-      logger.debug(
-        "Checking for CNAME " + fullDomain + " with token " + token,
-        { fullDomain } as LogAttributes,
-      );
+      const check: DnsRecordCheck = await CustomDomainDnsCheck.checkCname({
+        fullDomain: fullDomain,
+        expectedTarget: DashboardCNameRecord,
+        getVerificationUrl: (protocol: "http" | "https"): string => {
+          return `${protocol}://${fullDomain}/dashboard-api/cname-verification/${token}`;
+        },
+        targetLabel: DASHBOARD_DOMAIN_EGRESS_LABEL,
+        lookUpDnsEvenWhenReached: options?.lookUpDnsEvenWhenReached,
+      });
 
-      try {
-        const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
-          await Domain.getForDomainVerification({
-            url:
-              "http://" +
-              fullDomain +
-              "/dashboard-api/cname-verification/" +
-              token,
-            targetLabel: DASHBOARD_DOMAIN_EGRESS_LABEL,
-          });
+      logger.debug(`CNAME check of ${fullDomain}: ${check.outcome}`, {
+        fullDomain,
+      } as LogAttributes);
 
-        logger.debug("CNAME verification result", {
-          fullDomain,
-        } as LogAttributes);
-        logger.debug(result, { fullDomain } as LogAttributes);
+      await recordResult(isDnsRecordFound(check));
 
-        if (result.isSuccess()) {
-          await recordResult(true);
-
-          return true;
-        }
-      } catch (err) {
-        logger.debug("Failed checking for CNAME " + fullDomain, {
-          fullDomain,
-        } as LogAttributes);
-        logger.debug(err, { fullDomain } as LogAttributes);
-      }
-
-      try {
-        const resultHttps: HTTPErrorResponse | HTTPResponse<JSONObject> =
-          await Domain.getForDomainVerification({
-            url:
-              "https://" +
-              fullDomain +
-              "/dashboard-api/cname-verification/" +
-              token,
-            targetLabel: DASHBOARD_DOMAIN_EGRESS_LABEL,
-          });
-
-        logger.debug("CNAME verification result for https", {
-          fullDomain,
-        } as LogAttributes);
-        logger.debug(resultHttps, { fullDomain } as LogAttributes);
-
-        if (resultHttps.isSuccess()) {
-          await recordResult(true);
-
-          return true;
-        }
-      } catch (err) {
-        logger.debug("Failed checking for CNAME " + fullDomain, {
-          fullDomain,
-        } as LogAttributes);
-        logger.debug(err, { fullDomain } as LogAttributes);
-      }
-
-      try {
-        if (DashboardCNameRecord) {
-          const cnameRecords: Array<string> = await Domain.getCnameRecords({
-            domain: fullDomain,
-          });
-
-          let cnameRecord: string | undefined = undefined;
-          if (cnameRecords.length > 0) {
-            cnameRecord = cnameRecords[0];
-          }
-
-          if (!cnameRecord) {
-            logger.debug(
-              `No CNAME record found for ${fullDomain}. Expected record: ${DashboardCNameRecord}`,
-              { fullDomain } as LogAttributes,
-            );
-            await recordResult(false);
-            return false;
-          }
-
-          if (
-            cnameRecord &&
-            cnameRecord.trim().toLocaleLowerCase() ===
-              DashboardCNameRecord.trim().toLocaleLowerCase()
-          ) {
-            logger.debug(
-              `CNAME record for ${fullDomain} matches the expected record: ${DashboardCNameRecord}`,
-              { fullDomain } as LogAttributes,
-            );
-
-            await recordResult(true);
-
-            return true;
-          }
-
-          logger.debug(
-            `CNAME record for ${fullDomain} is ${cnameRecord} and it does not match the expected record: ${DashboardCNameRecord}`,
-            { fullDomain } as LogAttributes,
-          );
-        }
-      } catch (err) {
-        logger.debug("Failed checking for CNAME " + fullDomain, {
-          fullDomain,
-        } as LogAttributes);
-        logger.debug(err, { fullDomain } as LogAttributes);
-      }
-
-      await recordResult(false);
-
-      return false;
+      return check;
     } catch (err) {
-      logger.debug("Failed checking for CNAME " + fullDomain);
-      logger.debug(err);
+      logger.debug("Failed checking for CNAME " + fullDomain, {
+        fullDomain,
+      } as LogAttributes);
+      logger.debug(err, { fullDomain } as LogAttributes);
 
       await recordResult(false);
 
-      return false;
+      return CustomDomainDnsCheck.unchecked({
+        fullDomain: fullDomain,
+        expectedTarget: DashboardCNameRecord,
+        outcome: DnsRecordCheckOutcome.LookupFailed,
+      });
     }
+  }
+
+  @CaptureSpan()
+  public async isCnameValid(
+    fullDomain: string,
+    options?: {
+      // Whether the answer is written to the domain row (see checkCname).
+      recordResult?: boolean | undefined;
+    },
+  ): Promise<boolean> {
+    return isDnsRecordFound(await this.checkCname(fullDomain, options));
   }
 
   /*

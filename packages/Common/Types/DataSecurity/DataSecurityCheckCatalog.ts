@@ -3,7 +3,7 @@ import ComplianceFramework from "./ComplianceFramework";
 import DataCategory from "./DataCategory";
 import DataConfidence from "./DataConfidence";
 import DataSensitivity from "./DataSensitivity";
-import { getBuiltInDataType } from "./DataTypeCatalog";
+import DataTypeNamer from "./DataTypeNamer";
 import {
   DataStoreFamily,
   DataStoreKind,
@@ -359,7 +359,10 @@ function isSecretType(dataTypeId: string): boolean {
  * a secret keeps "Secrets are reaching your telemetry" open, any other
  * type "Sensitive data is reaching your telemetry". The evaluator counts
  * findings with these, and an issue's page lists them with these, so the
- * page names exactly what the check counted.
+ * page names exactly what the check counted. A finding a rule masks is
+ * contained, not fixed: its issue resolves as Contained at ingest, and one
+ * a verified code fix stopped keeps no issue open until it comes back
+ * (#10368).
  */
 
 // How long a finding counts toward its store after a scan last saw it.
@@ -368,6 +371,8 @@ export const FINDING_FRESHNESS_IN_DAYS: number = 30;
 export const SENSITIVE_DATA_IN_TELEMETRY_CHECK_ID: string =
   "sensitive-data-in-telemetry";
 export const SECRETS_IN_TELEMETRY_CHECK_ID: string = "secrets-in-telemetry";
+// Nobody owns this sensitive store: what OneUptime AI's owners make pass (#10374).
+export const NO_OWNER_CHECK_ID: string = "no-owner";
 
 export const TELEMETRY_FINDING_CHECK_IDS: ReadonlyArray<string> = [
   SENSITIVE_DATA_IN_TELEMETRY_CHECK_ID,
@@ -383,6 +388,12 @@ export interface CheckedFinding {
   isAiSuggested?: boolean | null | undefined;
   isScrubbed?: boolean | null | undefined;
   isSuppressed?: boolean | null | undefined;
+  /*
+   * For telemetry: when a code fix stopped it, as production proved it
+   * (#10368). Until the leak comes back - which the fix's watch says, and
+   * clears this - it keeps no issue open.
+   */
+  fixedAt?: Date | string | null | undefined;
 }
 
 // Whether a finding counts toward its store's sensitivity and checks.
@@ -403,6 +414,22 @@ export function isUnscrubbedTelemetryFinding(finding: CheckedFinding): boolean {
   return (
     isFindingCounted(finding) &&
     !finding.isScrubbed &&
+    !finding.fixedAt &&
+    finding.confidence !== DataConfidence.Low
+  );
+}
+
+/*
+ * Whether a telemetry store's finding is contained at ingest (#10368): a
+ * scrub rule hides it before it is stored, so it keeps no issue open, but
+ * the code still writes it - its issue resolves as contained, never as
+ * fixed. A finding a verified code fix stopped is fixed, not contained.
+ */
+export function isContainedTelemetryFinding(finding: CheckedFinding): boolean {
+  return (
+    isFindingCounted(finding) &&
+    Boolean(finding.isScrubbed) &&
+    !finding.fixedAt &&
     finding.confidence !== DataConfidence.Low
   );
 }
@@ -419,20 +446,15 @@ export function isTelemetryFindingCheck(checkId: string | undefined): boolean {
 }
 
 /*
- * What a data type is called: the catalog's name for a built-in one, the
- * project's own name for a custom one, else its id.
+ * What a data type is called (DataTypeNamer): the catalog's name for a
+ * built-in one, the project's own name for a custom one - and never a custom
+ * one's id: one the project deleted reads "A deleted data type" (#10363).
  */
 export function getDataTypeName(
   dataTypeId: string,
   names?: Readonly<Record<string, string>> | undefined,
 ): string {
-  const own: string | undefined = names?.[dataTypeId];
-
-  return (
-    getBuiltInDataType(dataTypeId)?.name ||
-    (typeof own === "string" && own.trim() ? own.trim() : "") ||
-    dataTypeId
-  );
+  return new DataTypeNamer(names).nameOf(dataTypeId);
 }
 
 // The most data types an issue names before it counts the rest.
@@ -819,6 +841,69 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
       return shared.length > 0
         ? fail(`Shared with ${shared.slice(0, 5).join(", ")}.`)
         : PASS;
+    },
+  },
+  /*
+   * A self-managed search cluster, asked without credentials from where
+   * its scan runs (#11140, SearchEndpointCheck). From inside your network
+   * whether the internet reaches it cannot be told, so Public is never
+   * claimed from there: this says what was seen - that whatever reaches it
+   * reads it, or changes it too - and its exposure says the rest.
+   */
+  {
+    id: "readable-without-credentials",
+    group: G.Exposure,
+    title: "Anyone who reaches it can read it without credentials",
+    description:
+      "It answered OneUptime without credentials: whoever can reach its address can read its data, and change it when it has no access control at all.",
+    whyItMatters:
+      "Search clusters and databases left open are found and copied, or wiped and held for ransom, soon after anything can reach them.",
+    severityBySensitivity: severities(S.Critical, S.High, S.Medium, S.Low),
+    families: [FAM.Search],
+    requirements: ACCESS_REQUIREMENTS,
+    remediation: {
+      [K.Elasticsearch]: {
+        steps: [
+          "Turn security on: set xpack.security.enabled: true in elasticsearch.yml on every node, restart them, and set the built-in users' passwords with elasticsearch-reset-password.",
+          "If anonymous access is on, remove xpack.security.authc.anonymous.roles, or give the anonymous user a role with no index privileges.",
+          "Give each application its own user or API key, with only the roles it needs.",
+        ],
+      },
+      [K.OpenSearch]: {
+        steps: [
+          "Turn the security plugin on: remove plugins.security.disabled: true from opensearch.yml and DISABLE_SECURITY_PLUGIN from the nodes' environment, then restart every node.",
+          "If anonymous authentication is on, set anonymous_auth_enabled: false in the security plugin's config.yml and apply it with securityadmin.sh.",
+          "Give each application its own internal user, mapped to a role with only the permissions it needs.",
+        ],
+      },
+      default: {
+        steps: [
+          "Require credentials for every request, and give each application its own read-only user.",
+        ],
+      },
+    },
+    evaluate: (input: DataStoreCheckInput): DataSecurityCheckResult => {
+      // Anyone can change it: whatever it holds can be wiped and held for ransom.
+      if (input.posture.anonymousWrite === true) {
+        return fail(
+          "It answered without credentials and has no access control of its own: anyone who reaches it can read, change and delete its data.",
+          input.sensitivity === DataSensitivity.Restricted ||
+            input.sensitivity === DataSensitivity.Confidential
+            ? S.Critical
+            : S.High,
+        );
+      }
+
+      // A public search index - a website's - is meant to be read by anyone.
+      if (input.isPublicByDesign && input.posture.anonymousRead !== undefined) {
+        return PASS;
+      }
+
+      return factIs(
+        input.posture.anonymousRead,
+        true,
+        "It answered a search without credentials: anyone who reaches it can read its documents.",
+      );
     },
   },
 
@@ -1316,7 +1401,10 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
         return PASS;
       }
 
-      const exposure: DataStoreExposure = getDataStoreExposure(input.posture);
+      const exposure: DataStoreExposure = getDataStoreExposure(
+        input.posture,
+        input.kind,
+      );
       const exposed: boolean =
         exposure === DataStoreExposure.Public ||
         exposure === DataStoreExposure.OtherAccounts;
@@ -1508,7 +1596,7 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
     },
   },
   {
-    id: "no-owner",
+    id: NO_OWNER_CHECK_ID,
     group: G.Hygiene,
     title: "Nobody owns this sensitive store",
     description: "The store holds sensitive data and has no owner.",
@@ -1534,7 +1622,7 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
     group: G.Telemetry,
     title: "Sensitive data is reaching your telemetry",
     description:
-      "Logs, traces, exceptions, replays or AI conversations carry sensitive data that no scrub rule masks.",
+      "Logs, traces, metrics, exceptions, replays or AI conversations carry sensitive data that no rule masks at ingest.",
     whyItMatters:
       "Telemetry is copied to many places and read by many people; personal data in it widens every privacy obligation.",
     severityBySensitivity: severities(S.High, S.Medium, S.Low, null),
@@ -1574,7 +1662,7 @@ export const DATA_SECURITY_CHECKS: ReadonlyArray<DataSecurityCheckInfo> = [
     group: G.Telemetry,
     title: "Secrets are reaching your telemetry",
     description:
-      "Passwords, API keys or tokens appear in logs, traces, exceptions or AI conversations.",
+      "Passwords, API keys or tokens appear in logs, traces, metrics, exceptions or AI conversations.",
     whyItMatters:
       "Anyone who can read the telemetry can use the secret; rotate it and stop the code that logs it.",
     severityBySensitivity: severities(
@@ -1721,12 +1809,20 @@ export function getDataSecurityCheck(
   return CHECKS_BY_ID.get(id);
 }
 
-// Whether a check applies to a store of this kind at all.
+/*
+ * Whether a check applies to a store of this kind at all. None applies to
+ * a store OneUptime declares (#10398): it holds IP addresses because that
+ * is what it is for, so holding them is never an issue.
+ */
 export function checkAppliesToKind(
   check: DataSecurityCheckInfo,
   kind: DataStoreKind,
 ): boolean {
   const info: DataStoreKindInfo | undefined = getDataStoreKindInfo(kind);
+
+  if (info?.isDeclared) {
+    return false;
+  }
 
   if (check.kinds && !check.kinds.includes(kind)) {
     return false;

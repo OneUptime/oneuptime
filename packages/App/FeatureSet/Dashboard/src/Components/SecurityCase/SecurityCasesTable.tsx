@@ -1,4 +1,6 @@
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import AppLink from "../AppLink/AppLink";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import UserElement from "../User/User";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -61,7 +63,6 @@ import SecurityCaseVerdict from "Common/Types/SecurityCase/SecurityCaseVerdict";
 import { SecurityEntity } from "Common/Types/SecurityCase/SecurityEntity";
 import { BulkActionButtonSchema } from "Common/UI/Components/BulkUpdate/BulkUpdateForm";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -73,6 +74,7 @@ import { PillSize } from "Common/UI/Components/Pill/Pill";
 import Column from "Common/UI/Components/ModelTable/Column";
 import EmptyStateOptions from "Common/UI/Components/ModelTable/EmptyStateOptions";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { ModalTableBulkDefaultActions } from "Common/UI/Components/ModelTable/BaseModelTable";
 import { REFRESH_SIDEBAR_COUNT_EVENT } from "Common/UI/Components/SideMenu/CountModelSideMenuItem";
@@ -85,6 +87,8 @@ import User from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import SecurityCasePriorities from "Common/Utils/SecurityCase/SecurityCasePriorities";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   // Which of the queue's pages this list is; the open cases when not given.
@@ -138,6 +142,22 @@ export const SECURITY_CASE_ROW_NUMBER_TEST_ID: string =
 export const SECURITY_CASE_ROW_DETECTIONS_TEST_ID: string =
   "security-case-row-detections";
 
+/*
+ * A case's number and title, over at most three lines (the Case column's
+ * cell, below): at the column's 14rem floor two lines cut the longer
+ * languages' titles at a 1280 laptop - in Russian and German "Defender
+ * XDR: suspicious PowerShell on web..." and "Impossible travel for
+ * k.morgan@acme-commerce...". Three hold a title of some 80 letters whole
+ * there, and the row, as tall as its source line and entity chips, seldom
+ * grows for it.
+ */
+export const SECURITY_CASE_TITLE_CLASS_NAME: string =
+  "line-clamp-3 break-words font-medium text-gray-900 group-hover:underline";
+
+// The case's title link, for the tests that read how it is cut.
+export const SECURITY_CASE_ROW_TITLE_TEST_ID: string =
+  "security-case-row-title";
+
 // A case as its page names it: its number, then its title.
 export const getSecurityCaseName: (securityCase: SecurityCase) => string = (
   securityCase: SecurityCase,
@@ -162,7 +182,7 @@ const CaseMoment: FunctionComponent<{ value: Date | undefined }> = (props: {
   value: Date | undefined;
 }): ReactElement => {
   if (!props.value) {
-    return <span className="text-sm text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
   return (
@@ -243,7 +263,7 @@ const SecurityCasesTable: FunctionComponent<ComponentProps> = (
   if (!values) {
     return (
       <Card title={view.title} description={view.description}>
-        <ComponentLoader />
+        <TableSkeleton />
       </Card>
     );
   }
@@ -371,7 +391,7 @@ const SecurityCasesList: FunctionComponent<{
     case: {
       /*
        * What the case is, what raised it and who or what it is about,
-       * in one column that wraps: the title over at most two lines,
+       * in one column that wraps: the title over at most three lines,
        * then its source and the first entities it names. The other
        * columns are short values, so the queue fits beside the side
        * menu.
@@ -381,6 +401,14 @@ const SecurityCasesList: FunctionComponent<{
       type: FieldType.Element,
       wrapContent: true,
       wrapMaxWidthClassName: "max-w-xl",
+      /*
+       * The case's number beside its title, and the page's own words under
+       * it: the title reads its own way (IsolatedText), the cell the page's.
+       * Read by its title, an English title turned the whole cell round on
+       * a Persian page - the number at the title's left, the source line
+       * laid out from the left.
+       */
+      getLineText: drawsItsOwnLines,
       getElement: (item: SecurityCase): ReactElement => {
         const detections: number = item.detectionCount || 0;
         const entities: Array<SecurityEntity> = readSecurityEntities(
@@ -419,7 +447,10 @@ const SecurityCasesList: FunctionComponent<{
                 the number belongs at the start of the line, where a
                 Persian reader begins.
               */}
-              <span className="line-clamp-2 break-words font-medium text-gray-900 group-hover:underline">
+              <span
+                className={SECURITY_CASE_TITLE_CLASS_NAME}
+                data-testid={SECURITY_CASE_ROW_TITLE_TEST_ID}
+              >
                 <span
                   className="mr-1.5 font-mono text-xs text-gray-500"
                   data-testid={SECURITY_CASE_ROW_NUMBER_TEST_ID}
@@ -454,7 +485,9 @@ const SecurityCasesList: FunctionComponent<{
                 <span>
                   {item.source ? translator.translateText(item.source) : ""}
                 </span>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true">
+                  <InlineSeparator markOnly />
+                </span>
               </span>
               <span
                 data-testid={SECURITY_CASE_ROW_DETECTIONS_TEST_ID}
@@ -555,11 +588,20 @@ const SecurityCasesList: FunctionComponent<{
         );
       },
     },
+    /*
+     * Where the queue does not fit its card, the status is drawn under the
+     * priority, as an incident's severity is under its state (TableFit):
+     * in Russian at 1280px beside the side menu the queue was 69px too
+     * wide, and the person each case was assigned to ran under the row's
+     * buttons ("Maya" of "Maya Chen").
+     */
     status: {
       id: "status",
       field: { securityCaseStatus: { name: true, color: true } },
       title: "Status",
       type: FieldType.Element,
+      hideBelowLargeScreen: true,
+      foldInto: "priority",
       getElement: (item: SecurityCase): ReactElement => {
         return <SecurityCaseStatusPill value={item.securityCaseStatus} />;
       },
@@ -593,7 +635,7 @@ const SecurityCasesList: FunctionComponent<{
         }
 
         return (
-          <span className="text-sm text-gray-400">
+          <span className="text-sm text-gray-500">
             {translator.translateText("Unassigned")}
           </span>
         );
@@ -607,7 +649,7 @@ const SecurityCasesList: FunctionComponent<{
       hideOnMobile: true,
       getElement: (item: SecurityCase): ReactElement => {
         if (!item.assignedToTeam?.name) {
-          return <span className="text-sm text-gray-400">-</span>;
+          return <TableEmptyValue />;
         }
 
         return <SecurityCaseTeamName name={item.assignedToTeam.name} />;
@@ -734,6 +776,7 @@ const SecurityCasesList: FunctionComponent<{
          */
         cardProps={{
           title: view.title,
+          titleGlossaryTerm: GlossaryTerm.SecurityCase,
           description: view.description,
         }}
         noItemsMessage={view.emptyMessage}

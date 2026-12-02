@@ -8,7 +8,7 @@ import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import React, { FunctionComponent, ReactElement } from "react";
 
 const ScheduledMaintenancesPage: FunctionComponent<
@@ -27,7 +27,7 @@ const ScheduledMaintenancesPage: FunctionComponent<
   }
 
   if (!inProgressStateIds) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   return (
@@ -43,8 +43,8 @@ const ScheduledMaintenancesPage: FunctionComponent<
       }}
       noItemsMessage="No ongoing events so far."
       emptyState={{ isAllClear: true }}
-      title="Ongoing Scheduled Maintenance"
-      description="Scheduled maintenance events that are in progress right now. An event leaves this list when it ends."
+      title="Ongoing Maintenance Events"
+      description="Maintenance events that are in progress right now. An event leaves this list when it ends."
     />
   );
 };

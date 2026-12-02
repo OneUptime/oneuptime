@@ -31,6 +31,7 @@ import React, {
   useState,
 } from "react";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   monitorId: ObjectID;
@@ -222,7 +223,9 @@ const MonitoringIntervalCard: FunctionComponent<ComponentProps> = (
             {updateGate.isAllowed ? (
               dropdown
             ) : (
-              <Tooltip text={updateGate.disabledReason}>{dropdown}</Tooltip>
+              <Tooltip text={updateGate.disabledReason} isTextTranslated={true}>
+                {dropdown}
+              </Tooltip>
             )}
             <SaveStatus
               state={saveState}
@@ -235,7 +238,7 @@ const MonitoringIntervalCard: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid={`${MONITORING_INTERVAL_TEST_ID}-error`}
             >
-              {error}
+              <ErrorInSentence message={error} showWhereToLook={true} />
             </p>
           ) : (
             <></>

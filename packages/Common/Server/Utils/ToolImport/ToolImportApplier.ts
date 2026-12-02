@@ -1,5 +1,8 @@
+import { getNumbersTakenNameData } from "../../../Types/Database/RequiredUniqueNames";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import IncidentCustomField from "../../../Models/DatabaseModels/IncidentCustomField";
+import ServerSetColumns from "../Database/ServerSetColumns";
 import IncidentRole from "../../../Models/DatabaseModels/IncidentRole";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -39,6 +42,7 @@ import {
   ToolImportNote,
   ToolImportNoteCode,
 } from "../../../Types/ToolImport/ToolImportNote";
+import { createWithFreeName } from "../../../Types/Database/UniqueName";
 import {
   ToolImportAction,
   ToolImportOutcome,
@@ -102,6 +106,10 @@ import OnCallDutyPolicyScheduleLayerUserService from "../../Services/OnCallDutyP
 import OnCallDutyPolicyScheduleOwnerTeamService from "../../Services/OnCallDutyPolicyScheduleOwnerTeamService";
 import OnCallDutyPolicyScheduleService from "../../Services/OnCallDutyPolicyScheduleService";
 import OnCallDutyPolicyService from "../../Services/OnCallDutyPolicyService";
+import CreateBy from "../../Types/Database/CreateBy";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "../Notification/CreatedNotificationHold";
 import ServiceOwnerTeamService from "../../Services/ServiceOwnerTeamService";
 import ServiceService from "../../Services/ServiceService";
 import StatusPageGroupService from "../../Services/StatusPageGroupService";
@@ -646,9 +654,14 @@ class ApplyRun {
       monitor.disableActiveMonitoring = true;
     }
 
-    // No probes are named: it gets the project's default ones, as the form does.
+    /*
+     * No probes are named: it gets the project's default ones, as the form
+     * does. Its name is the other tool's, which may hold one name twice: in
+     * a project that requires unique names it is numbered, not refused.
+     */
     const created: Monitor = await MonitorService.create({
       data: monitor,
+      miscDataProps: getNumbersTakenNameData(),
       props: this.input.props,
     });
 
@@ -676,6 +689,18 @@ class ApplyRun {
       skip: 0,
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * The same for the owner teams an import gives services, on-call policies
+   * and on-call schedules: each row is written told, so the owner-added jobs
+   * (Workers ResourceOwnersAdded, #9700) send no "you were added as an
+   * owner" message per imported record to every member of the team. Marked
+   * as OneUptime's on the row (ServerSetColumns): nobody may write the
+   * column, the person importing included.
+   */
+  private markImportedOwnerTold(owner: BaseModel): void {
+    ServerSetColumns.set(owner, { isOwnerNotified: true });
   }
 
   private async markStatusPageAnnounced(statusPageId: ObjectID): Promise<void> {
@@ -1070,9 +1095,17 @@ class ApplyRun {
       team.description = source.description;
     }
 
-    const created: Team = await TeamService.create({
-      data: team,
-      props: this.input.props,
+    const { created } = await this.createNamed<Team>({
+      name: source.name,
+      notes: notes,
+      create: async (name: string): Promise<Team> => {
+        team.name = name;
+
+        return await TeamService.create({
+          data: team,
+          props: this.input.props,
+        });
+      },
     });
 
     const teamId: string = created.id!.toString();
@@ -1153,6 +1186,8 @@ class ApplyRun {
       owner.projectId = this.input.projectId;
       owner.serviceId = created.id!;
       owner.teamId = new ObjectID(teamId.id);
+      // Imported, not added: told by the import's report alone (markImportedOwnerTold).
+      this.markImportedOwnerTold(owner);
 
       await this.addPart(notes, teamId.name, async () => {
         await ServiceOwnerTeamService.create({
@@ -1331,11 +1366,18 @@ class ApplyRun {
         schedule.description = source.description;
       }
 
-      const created: OnCallDutyPolicySchedule =
-        await OnCallDutyPolicyScheduleService.create({
-          data: schedule,
-          props: this.input.props,
-        });
+      const { created } = await this.createNamed<OnCallDutyPolicySchedule>({
+        name: schedule.name,
+        notes: notes,
+        create: async (name: string): Promise<OnCallDutyPolicySchedule> => {
+          schedule.name = name;
+
+          return await OnCallDutyPolicyScheduleService.create({
+            data: schedule,
+            props: this.input.props,
+          });
+        },
+      });
 
       const scheduleId: string = created.id!.toString();
       scheduleIds.push(scheduleId);
@@ -1420,6 +1462,7 @@ class ApplyRun {
         owner.projectId = this.input.projectId;
         owner.onCallDutyPolicyScheduleId = created.id!;
         owner.teamId = new ObjectID(team.id);
+        this.markImportedOwnerTold(owner);
 
         await this.addPart(
           groupIndex === 0 ? notes : [],
@@ -1537,73 +1580,128 @@ class ApplyRun {
       policy.description = source.description;
     }
 
-    const created: OnCallDutyPolicy = await OnCallDutyPolicyService.create({
-      data: policy,
-      props: this.input.props,
+    /*
+     * The owner teams the policy is given are added once it exists, after
+     * its escalation rules: its notification rules wait a moment for them
+     * before they are matched, so a rule naming one of them posts its
+     * "On-Call Policy Created" (WorkspaceRuleOwnersOnCreate, #11224). Told
+     * once they are in - also when a create or a part fails.
+     */
+    const isAddingOwnersAfter: boolean =
+      (source.ownerTeamSourceIds || []).length > 0;
+    const policyCreate: { createBy: CreateBy<OnCallDutyPolicy> | null } = {
+      createBy: null,
+    };
+
+    const { created } = await this.createNamed<OnCallDutyPolicy>({
+      name: source.name,
+      notes: notes,
+      create: async (name: string): Promise<OnCallDutyPolicy> => {
+        policy.name = name;
+
+        const createBy: CreateBy<OnCallDutyPolicy> = {
+          data: policy,
+          props: this.input.props,
+        };
+
+        if (isAddingOwnersAfter) {
+          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
+        }
+
+        try {
+          const made: OnCallDutyPolicy =
+            await OnCallDutyPolicyService.create(createBy);
+          policyCreate.createBy = createBy;
+          return made;
+        } catch (error) {
+          // A name taken, or a refusal: nothing was made to wait for them.
+          if (isAddingOwnersAfter) {
+            await CreatedNotificationHold.ownersAreIn(
+              createBy,
+              OwnersAddedBy.Caller,
+            );
+          }
+
+          throw error;
+        }
+      },
     });
 
     const policyId: string = created.id!.toString();
-    const record: ToolImportRecord = await this.remember(item, policyId, false);
+    let record: ToolImportRecord | undefined = undefined;
 
-    let order: number = 1;
+    try {
+      record = await this.remember(item, policyId, false);
 
-    for (const level of levels) {
-      if (!pagesSomeone(level)) {
-        notes.push(
-          makeToolImportNote(ToolImportNoteCode.PolicyLevelLeftOut, {
-            level: level.position,
-          }),
+      let order: number = 1;
+
+      for (const level of levels) {
+        if (!pagesSomeone(level)) {
+          notes.push(
+            makeToolImportNote(ToolImportNoteCode.PolicyLevelLeftOut, {
+              level: level.position,
+            }),
+          );
+          continue;
+        }
+
+        const rule: OnCallDutyPolicyEscalationRule =
+          new OnCallDutyPolicyEscalationRule();
+        rule.projectId = this.input.projectId;
+        rule.onCallDutyPolicyId = created.id!;
+        rule.escalateAfterInMinutes = Math.max(
+          1,
+          Math.round(level.level.escalateAfterMinutes),
         );
-        continue;
+        rule.order = order;
+
+        await OnCallDutyPolicyEscalationRuleService.create({
+          data: rule,
+          props: this.input.props,
+          miscDataProps: {
+            users: level.userIds.map((id: string): ObjectID => {
+              return new ObjectID(id);
+            }),
+            teams: level.teamIds.map((id: string): ObjectID => {
+              return new ObjectID(id);
+            }),
+            onCallSchedules: level.scheduleIds.map((id: string): ObjectID => {
+              return new ObjectID(id);
+            }),
+          },
+        });
+
+        order++;
       }
 
-      const rule: OnCallDutyPolicyEscalationRule =
-        new OnCallDutyPolicyEscalationRule();
-      rule.projectId = this.input.projectId;
-      rule.onCallDutyPolicyId = created.id!;
-      rule.escalateAfterInMinutes = Math.max(
-        1,
-        Math.round(level.level.escalateAfterMinutes),
-      );
-      rule.order = order;
+      for (const team of this.resolveOwnerTeams(
+        source.ownerTeamSourceIds,
+        notes,
+      )) {
+        const owner: OnCallDutyPolicyOwnerTeam =
+          new OnCallDutyPolicyOwnerTeam();
+        owner.projectId = this.input.projectId;
+        owner.onCallDutyPolicyId = created.id!;
+        owner.teamId = new ObjectID(team.id);
+        this.markImportedOwnerTold(owner);
 
-      await OnCallDutyPolicyEscalationRuleService.create({
-        data: rule,
-        props: this.input.props,
-        miscDataProps: {
-          users: level.userIds.map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-          teams: level.teamIds.map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-          onCallSchedules: level.scheduleIds.map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-        },
-      });
-
-      order++;
-    }
-
-    for (const team of this.resolveOwnerTeams(
-      source.ownerTeamSourceIds,
-      notes,
-    )) {
-      const owner: OnCallDutyPolicyOwnerTeam = new OnCallDutyPolicyOwnerTeam();
-      owner.projectId = this.input.projectId;
-      owner.onCallDutyPolicyId = created.id!;
-      owner.teamId = new ObjectID(team.id);
-
-      await this.addPart(notes, team.name, async () => {
-        await OnCallDutyPolicyOwnerTeamService.create({
-          data: owner,
-          props: this.input.props,
+        await this.addPart(notes, team.name, async () => {
+          await OnCallDutyPolicyOwnerTeamService.create({
+            data: owner,
+            props: this.input.props,
+          });
         });
-      });
+      }
+    } finally {
+      if (isAddingOwnersAfter && policyCreate.createBy) {
+        await CreatedNotificationHold.ownersAreIn(
+          policyCreate.createBy,
+          OwnersAddedBy.Caller,
+        );
+      }
     }
 
-    await this.complete(record);
+    await this.complete(record!);
     this.resolve(item.kind, item.sourceId, [policyId]);
     this.report(
       item,
@@ -1753,6 +1851,39 @@ class ApplyRun {
     }
 
     return teams;
+  }
+
+  /*
+   * A team's, a schedule's and a policy's name is one record's in its
+   * project (#9674, #9742), and another tool may call two alike: two
+   * escalation policies "Primary", each with its own levels. Matching the
+   * second to the first would drop its levels and page the first's people
+   * in its place, so it is made numbered instead - "Primary 2", as
+   * Duplicate numbers a copy - and so is one named as an archived policy or
+   * as a record the person may not see. The note says the name it was made
+   * with; the name it had in the tool is the item's own.
+   */
+  private async createNamed<T>(data: {
+    name: string;
+    notes: Array<ToolImportNote>;
+    create: (name: string) => Promise<T>;
+  }): Promise<{ created: T; name: string }> {
+    const result: { created: T; name: string } = await createWithFreeName<T>({
+      name: data.name,
+      create: data.create,
+      readRefusal: toErrorMessage,
+      maxLength: TOOL_IMPORT_MAX_NAME_LENGTH,
+    });
+
+    if (result.name !== data.name) {
+      data.notes.push(
+        makeToolImportNote(ToolImportNoteCode.NameNumbered, {
+          name: result.name,
+        }),
+      );
+    }
+
+    return result;
   }
 
   /*

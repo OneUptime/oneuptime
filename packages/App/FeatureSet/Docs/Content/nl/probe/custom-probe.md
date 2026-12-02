@@ -1,6 +1,6 @@
-# Aangepaste probes
+# Aangepaste sondes
 
-Een aangepaste sonde is een kleine agent die u in uw eigen netwerk draait. Hij controleert de monitors waaraan u hem toevoegt, zoals interne websites, API's en servers achter uw firewall, en stuurt de resultaten naar OneUptime. Hij maakt alleen uitgaande verbindingen, via HTTPS, dus niets in uw netwerk hoeft verbindingen vanaf internet te accepteren.
+Een aangepaste sonde is een kleine agent die u in uw eigen netwerk draait. Hij controleert de monitors waaraan u hem toevoegt, zoals interne websites, API's en servers achter uw firewall, en stuurt de resultaten naar OneUptime. Hij maakt alleen uitgaande verbindingen, via HTTPS, dus niets in uw netwerk hoeft verbindingen vanaf internet te accepteren. Om te kiezen tussen een sonde, een agent, een collector en een Runner, zie [Welke gebruik ik?](/docs/introduction/which-one#sonde-agent-collector-of-runner).
 
 :::cards
 - [Hoe het werkt](#hoe-het-werkt): Wat de sonde doet, en hoe OneUptime weet dat hij draait.
@@ -25,12 +25,12 @@ sequenceDiagram
 
 - **De sonde maakt verbinding naar buiten.** Elk verzoek gaat van de sonde naar `ONEUPTIME_URL` via HTTPS. Niets hoeft de sonde van buiten uw netwerk te bereiken.
 - **Hij controleert alleen zijn eigen monitors.** De sonde vraagt OneUptime om de monitors waaraan hij is toegevoegd, controleert elk ervan wanneer het aan de beurt is en stuurt het resultaat terug. OneUptime beslist aan de hand van de resultaten of de status van een monitor verandert.
-- **OneUptime let erop dat hij draait.** Elk verzoek van de sonde telt als levensteken, en de sonde stuurt er minstens één per minuut. Na ongeveer drie minuten zonder verzoek toont de sonde **Verbinding verbroken**, en krijgen zijn eigenaren bericht. Heeft een sonde geen eigenaren, dan krijgen de eigenaren van het project bericht. Om net als bij elke storing gewaarschuwd te worden, met één incident tot de sonde terug is, voegt u een [probestatusmonitor](/docs/monitor/probe-status-monitor) toe: **Deze probe bewaken** op de pagina van de sonde maakt er een.
+- **OneUptime let erop dat hij draait.** Elk verzoek van de sonde telt als levensteken, en de sonde stuurt er minstens één per minuut. Na ongeveer drie minuten zonder verzoek toont de sonde **Verbinding verbroken**, en krijgen zijn eigenaren bericht. Heeft een sonde geen eigenaren, dan krijgen de Projecteigenaren bericht. Om net als bij elke storing gewaarschuwd te worden, met één incident tot de sonde terug is, voegt u een [sondestatusmonitor](/docs/monitor/probe-status-monitor) toe: **Deze sonde bewaken** op de pagina van de sonde maakt er een.
 
 ## Voordat u begint
 
 - **Het Growth-abonnement, op OneUptime Cloud.** Een sonde aanmaken vereist het. Een zelf gehoste installatie heeft geen abonnementslimieten.
-- **Toestemming om sondes aan te maken.** Projecteigenaren, -beheerders en -leden hebben die, en ook iedereen wiens rol het aanmaken van sondes toestaat.
+- **Toestemming om sondes aan te maken.** Projecteigenaren, Projectbeheerders en Projectleden hebben die, en ook iedereen wiens rol het aanmaken van sondes toestaat.
 - **Een machine in het netwerk dat u wilt bewaken.** Die heeft Docker, Docker Compose of Kubernetes nodig, een route naar de diensten die de sonde controleert, en uitgaand HTTPS naar `ONEUPTIME_URL`.
 
 ## Een sonde installeren
@@ -42,13 +42,15 @@ Open **Monitoren → Instellingen → Sondes** en klik op **Sonde aanmaken**. Ge
 
 ### De ID en sleutel kopiëren
 
-De sonde heeft zijn ID en sleutel nodig om verbinding te maken. Om ze te kopiëren opent u het menu van de sonde in de tabel **Aangepaste probes** en kiest u **ID en sleutel tonen**. Iedereen die de tabel ziet, kan de ID van een sonde kopiëren; de sleutel wordt alleen getoond aan projecteigenaren en -beheerders, die **ID en sleutel tonen** zien waar de anderen **ID weergeven** zien.
+De sonde heeft zijn ID en sleutel nodig om verbinding te maken. Om ze te kopiëren opent u het menu van de sonde in de tabel **Aangepaste sondes** en kiest u **ID en sleutel tonen**. Iedereen die de tabel ziet, kan de ID van een sonde kopiëren; de sleutel wordt alleen getoond aan Projecteigenaren en Projectbeheerders, die **ID en sleutel tonen** zien waar de anderen **ID weergeven** zien.
 
-Projecteigenaren en -beheerders kunnen ook op de sonde klikken: de kaart **Set up your Custom Probe** op de pagina ervan toont de Docker-opdracht met de ID en sleutel al ingevuld.
+Projecteigenaren en Projectbeheerders kunnen ook op de sonde klikken: de kaart **Set up your Custom Probe** op de pagina ervan toont de Docker-opdracht met de ID en sleutel al ingevuld.
 
 ### De sonde starten
 
 Start hem op de gekozen machine, met de ID en sleutel van de sonde. Host u OneUptime zelf, stel `ONEUPTIME_URL` dan in op de URL van uw installatie in plaats van `https://oneuptime.com`.
+
+Elke OneUptime serveert het installatiescript voor zijn eigen release: de opdracht hieronder downloadt het van `https://oneuptime.com`, dus vervang dat adres bij een zelf gehoste OneUptime door je URL. Het installatiescript wordt eerst als `install.sh` opgeslagen, zodat je het kunt lezen voordat je het uitvoert.
 
 :::tabs
 @tab Docker
@@ -99,16 +101,30 @@ spec:
               value: "<probe-id>"
             - name: ONEUPTIME_URL
               value: "https://oneuptime.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 
 Pas hem daarna toe met `kubectl apply -f oneuptime-probe.yaml`.
+@tab install.sh
+```bash
+curl -fsSL https://oneuptime.com/install/probe -o install.sh
+ONEUPTIME_URL=https://oneuptime.com \
+  PROBE_ID=<probe-id> \
+  PROBE_KEY=<probe-key> \
+  bash install.sh
+```
 :::
 
 Met hostnetwerk (`--network host`, `network_mode: host`) gebruikt de sonde het eigen netwerk van de host, IPv6 inbegrepen. Lees [IPv6-bestemmingen bewaken](#ipv6-bestemmingen-bewaken) voordat u hem zonder hostnetwerk start.
 
+Zonder hostnetwerk, zoals in de Kubernetes-Deployment hierboven of met Docker op een bridgenetwerk, verlaten de controles van de sonde de machine vanaf het eigen adres van de host, dat de sonde vanuit haar container niet kan zien. `PROBE_HOST_IP_ADDRESSES` geeft haar dat adres door, zodat [Beveiligingsgebeurtenissen](/docs/telemetry/security-events) de polls, detecties en monitorcontroles van de sonde herkent als haar eigen werk. De Kubernetes-Deployment zet het vanuit `status.hostIPs`, dat beide adressen van een dual-stack-node bevat; gebruik op Kubernetes ouder dan 1.29 `status.hostIP`. Geef op een Docker-bridgenetwerk zelf het adres van de host op, bijvoorbeeld `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
+
 ### Controleren of hij verbinding maakt
 
-Binnen een minuut of twee toont de **Status** van de sonde in de tabel **Aangepaste probes** **Verbonden**. Toont hij nog steeds **Verbinding verbroken**, dan staat in het log van de sonde waarom: zie [Een verbroken sonde onderzoeken](#een-verbroken-sonde-onderzoeken).
+Binnen een minuut of twee toont de **Status** van de sonde in de tabel **Aangepaste sondes** **Verbonden**. Toont hij nog steeds **Verbinding verbroken**, dan staat in het log van de sonde waarom: zie [Een verbroken sonde onderzoeken](#een-verbroken-sonde-onderzoeken).
 
 ### Een monitor door de sonde laten controleren
 
@@ -122,7 +138,50 @@ Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-m
 :::
 
 > [!TIP]
-> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+> Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). Als u geen passieve Syslog- of flow-verzameling op hostpoorten nodig hebt, zet dan `PROBE_SYSLOG_RECEIVER_ENABLED=false` en `PROBE_NETFLOW_RECEIVER_ENABLED=false` (of gebruik het `/install/probe`-script van uw server, dat deze standaard uitschakelt).
+
+## Een sonde bijwerken
+
+Een sonde draait de versie van de image waarmee hij is gestart, dus om hem bij te werken, start u hem opnieuw vanaf een nieuwere image met dezelfde sonde-ID en sleutel. De image `oneuptime/probe:release` is altijd de nieuwste versie.
+
+:::tabs
+@tab Docker
+```bash
+docker pull oneuptime/probe:release
+docker rm -f oneuptime-probe
+```
+
+Voer daarna de opdracht uit [De sonde starten](#de-sonde-starten) opnieuw uit.
+@tab Docker Compose
+```bash
+docker compose pull oneuptime-probe
+docker compose up -d oneuptime-probe
+```
+@tab Kubernetes
+```bash
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+```
+
+Vervang `<version>` door de versie die moet draaien, zoals `17.1.0`, en zet dezelfde image in `oneuptime-probe.yaml`, zodat die blijft als u het bestand opnieuw toepast.
+:::
+
+De pagina van de sonde toont onder **Sondestatus** de versie die hij draait. Een sonde ouder dan 17.1.0 kan de codes van een [geheim voor eenmalige codes](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code) niet maken: zijn pagina zegt dat, en ook het formulier van een monitor die hij controleert. Hetzelfde geldt voor een sonde die te oud is om de body van het verzoek van een API-monitor te versturen die een JSON-array, één waarde of tekst is.
+
+Raakt een sonde een hoofdversie of meer achter op OneUptime, dan worden haar eigenaren één keer gewaarschuwd, met wat ze mist en een link naar deze sectie; een sonde zonder eigenaren waarschuwt de Projecteigenaren. Ze worden pas opnieuw gewaarschuwd wanneer ze achterraakt op een latere hoofdversie, of opnieuw achterraakt nadat ze is bijgewerkt. Iedereen kiest hoe hij het hoort met **Sonde een hoofdversie achter**, onder **Gebruikersinstellingen → Meldingsinstellingen**: in het begin per e-mail. Een sonde die alleen subversies achterloopt, zegt dat op haar pagina, en niemand wordt gewaarschuwd.
+
+## Wat een sonde stuurt wanneer ze zich meldt
+
+Elk verzoek van de sonde bevat haar ID en sleutel, de versie die ze draait en wat ze kan, en eens per minuut meldt ze zich met de adressen waaronder ze zichzelf kent. Verder wordt er niets over je netwerk verzonden, behalve de resultaten van haar controles.
+
+| Veld | Verzonden | Wat OneUptime ermee doet |
+| --- | --- | --- |
+| `probeVersion` | Bij elk verzoek | Bewaart de versie die de sonde draait. Haar pagina en **Aangepaste sondes** laten zien wanneer ze ouder is dan OneUptime, en haar eigenaren worden één keer gewaarschuwd wanneer ze een hoofdversie achterraakt. |
+| `probeCapabilities` | Bij elk verzoek | Geeft de sonde alleen het werk dat ze kan doen. Een controle die een nieuwere sonde nodig heeft, mislukt, met een zin die zegt dat ze moet worden bijgewerkt. |
+| `probeInterfaceAddresses` | Eens per minuut | Bewaart de adressen op de netwerkinterfaces van de sonde, en die die `PROBE_HOST_IP_ADDRESSES` haar doorgeeft. [Beveiligingsgebeurtenissen](/docs/telemetry/security-events) herkent daaraan de eigen polls, detecties en monitorcontroles van de sonde in je netwerkflows, en de blokkeerlijst blokkeert ze nooit. Loopback-, link-local- en multicastadressen worden weggelaten. |
+
+OneUptime bewaart ook het adres van waaruit de sonde zich meldt, zoals OneUptime het ziet: de NAT van je netwerk, als het er een heeft. De pagina van de sonde toont beide onder **Sondestatus**, als **Meldadres** en **Interface-adressen**, aan iedereen die de sonde mag lezen, en geen van beide voor een sonde die zich nog niet heeft gemeld.
+
+Wat een sonde over haar eigen adressen zegt, is haar woord, en iedereen met haar sleutel zou elk adres kunnen opgeven. Daarom zet Beveiligingsgebeurtenissen verkeer nooit apart om alleen het adres: elke bereikte host en poort moet ook een zijn die de sonde moet bereiken, en alles daarbuiten wordt gemeld, met de naam van de sonde.
 
 ## Verbinden via een proxy
 
@@ -195,13 +254,17 @@ spec:
               value: "http://proxy.example.com:8080"
             - name: NO_PROXY
               value: "localhost,.internal.example.com"
+            - name: PROBE_HOST_IP_ADDRESSES
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIPs
 ```
 :::
 
 Wat via de proxy gaat:
 
 - **De eigen verzoeken van de sonde aan OneUptime.**
-- **De HTTP-controles van monitors**: Website-, API-, External Status Page-, Custom Code-, SSL-certificaat-, synthetische en domeinmonitors. SSL-certificaat- en synthetische monitors gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld.
+- **De HTTP-controles van monitors**: Website-, API-, Externe statuspagina-, Custom Code-, SSL-certificaat-, synthetische en domeinmonitors. SSL-certificaat- en synthetische monitors gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld.
 - **Niet de andere controles.** Ping, Port, DNS, SNMP en de andere controles die geen HTTP zijn, maken rechtstreeks verbinding.
 
 Een vermelding in `NO_PROXY` is een hostnaam (`api.internal`), een domein met een punt of `*.` ervoor voor elke naam eronder (`.internal.example.com`), elk van beide met een `:port`, of `*` voor alles. IP-bereiken worden niet gelezen: noem elk adres apart. De namen in kleine letters `http_proxy`, `https_proxy` en `no_proxy`, en ook `HTTP_PROXY` en `HTTPS_PROXY`, werken ook.
@@ -280,14 +343,15 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 
 | Variabele | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `1` | Hoeveel batches monitors de sonde tegelijk controleert. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `10` | Hoeveel monitors er in een batch zitten. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hoeveel batches monitors de sonde tegelijk controleert. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hoeveel monitors er in een batch zitten. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Herhalingen na de eerste poging van een mislukte monitorcontrole, gebruikt als een stap geen eigen aantal instelt, dus tot 4 pogingen. `0` zet herhalingen uit. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Termijn voor het controleren van één monitor, waarna de controle wordt opgegeven en de volgende cyclus opnieuw wordt geprobeerd. De standaard groeit wanneer de time-out voor synthetische scripts wordt verhoogd, zodat een script nooit wordt afgebroken. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitors, in milliseconden. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Zet op `true` om Chromium in synthetische monitors in zijn eigen sandbox te laten draaien. Zet het alleen aan als de container van de sonde draait met een seccomp-profiel dat de sandbox toestaat, zoals dat van Playwright: zonder zo'n profiel kan Chromium niet starten. Zolang het uit staat, logt de sonde bij het opstarten een waarschuwing. |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van Custom Code-monitors, in milliseconden. |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Zet op `true` zodat Website-, API-, External Status Page- en Custom Code-monitors op deze sonde privéadressen mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Zet op `true` zodat Website-, API-, Externe statuspagina- en Custom Code-monitors op deze sonde privéadressen mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | SSL-certificaat-, Website- en API-monitors op deze sonde vragen de uitgever van een certificaat of die het certificaat heeft ingetrokken, zoals browsers dat doen. Zet op `false` om niet meer te vragen, bijvoorbeeld op een sonde zonder internettoegang. Een uitgever die de sonde niet bereikt, geldt nooit als intrekking: de sonde wacht enkele seconden op elke responder die hij niet bereikt, ongeveer eens per 5 minuten. Zie [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor). |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hoeveel netwerkapparaten de sonde tegelijk bevraagt. Verhoog het voor een sonde die veel apparaten bevraagt. |
 
 De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun geheugen en hun schijf) staan op de pagina [Synthetische monitor](/docs/monitor/synthetic-monitor).
@@ -299,6 +363,13 @@ De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun ge
 | `HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY` | geen | De proxy-instellingen: zie [Verbinden via een proxy](#verbinden-via-een-proxy). |
 | `PROBE_API_REQUEST_TIMEOUT_IN_MS` | `45000` | Termijn voor elk verzoek dat de sonde naar OneUptime stuurt. |
 | `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS` | `10000` | Een waarschuwing loggen voor verzoeken aan OneUptime die langzamer zijn dan dit. |
+| `PROBE_HOST_IP_ADDRESSES` | geen | De IP-adressen van de host, gescheiden door komma's, voor een sonde zonder hostnetwerk: bij elke melding naast die van de sonde opgesomd. Zie [De sonde starten](#de-sonde-starten). |
+| `PROBE_INGEST_BATCH_SIZE` | `50` | Maximaal aantal controleresultaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 200. |
+| `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch verstuurt, van 0 tot 10000. |
+| `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maximaal aantal niet-verzonden controleresultaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maximaal aantal pollingresultaten van netwerkapparaten dat de sonde groepeert in één batchverzoek naar OneUptime, van 1 tot 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maximale wachttijd in milliseconden voordat de sonde een onvolledige batch resultaten van netwerkapparaten verstuurt, van 0 tot 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maximaal aantal niet-verzonden pollingresultaten van netwerkapparaten in het geheugen van de sonde wanneer OneUptime druk is, van 1 tot 20000. |
 
 ### Netwerk-discovery
 
@@ -383,10 +454,28 @@ Verzoeken die slagen maar langer duren dan `PROBE_API_SLOW_REQUEST_THRESHOLD_IN_
 
 Ook aan de serverkant van OneUptime wordt een sondeverzoek gelogd dat traag wordt beantwoord, of dat de sonde opgaf voordat er een antwoord werd gestuurd, met de id van de sonde. Die twee logs samen vertellen aan welke kant van de verbinding de fout zit.
 
+### Een sonde loopt achter
+
+Een sonde **Loopt achter** als haar monitoren meer dan een minuut na hun controletijd wachten, zodat ze minder vaak worden gecontroleerd dan ingesteld. De **Status** in de tabel **Aangepaste sondes** toont dan hoeveel de sonde achterloopt, bijvoorbeeld 15 minuten: zo lang heeft haar langst wachtende monitor na zijn controletijd gewacht. De pagina van de sonde zegt onder **Monitorcontroles** hetzelfde, en sinds wanneer. Voor de sondes die een zelf gehoste OneUptime zelf draait, meldt OneUptime-gezondheid in het Admin-dashboard het ook, met hoeveel en sinds wanneer. Hetzelfde geldt voor de netwerkapparaten die ze bevraagt: als die meer dan een minuut na hun bevragingstijd wachten, toont haar **Status** ook **Loopt achter**, en haar pagina toont **Bevragingen van netwerkapparaten** met hoeveel en sinds wanneer. Hoofdbeheerders krijgen bericht als een globale sonde achterloopt, en een [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan een waarschuwing geven als een van de uwe achterloopt.
+
+Een sonde kan ook achterraken doordat OneUptime haar haar werk niet geeft: de App-replica's van OneUptime weigeren de meeste werkverzoeken van sondes wegens gebrek aan capaciteit, en alle sondes raken tegelijk achter. Haar pagina zegt dat dan, en sinds wanneer, in plaats van wat er aan de sonde moet veranderen. Aan de sonde hoeft niets te veranderen, en ze haalt haar achterstand in zodra OneUptime het werk weer uitdeelt. Bij een zelf gehoste OneUptime noemt OneUptime-gezondheid in het Admin-dashboard die App-replica's en zegt wat u moet doen, te beginnen met ze opnieuw starten. Hoofdbeheerders krijgen bericht via hun [Storingsmeldingen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), en elk van die replica's schrijft een regel `Probe alarm:` in zijn log.
+
+Een sonde controleert tot `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitoren tegelijk, 10 met de standaardinstellingen, en vraagt om meer zodra er ruimte is. Ze vraagt elke minuut op hetzelfde moment om haar monitoren, en als het afwerken van wat aan de beurt is doorloopt tot in de volgende minuut, vraagt ze vanaf dan eerder in de minuut, zodat haar monitoren nog steeds elke minuut worden gecontroleerd. Ze raakt achter als er meer monitoren aan de beurt zijn dan ze kan controleren, bijvoorbeeld als veel van hun controles doorlopen tot hun time-out. Zo haalt ze de achterstand in:
+
+- Werk de sonde bij. Een oudere sonde vraagt maar één keer per minuut om haar monitoren, en controleert dus hoogstens `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitoren per minuut.
+- Laat haar meer monitoren tegelijk controleren: verhoog `PROBE_MONITORING_WORKERS` en start de sonde opnieuw. Voor de sondes die een zelf gehoste OneUptime draait, is dat `GLOBAL_PROBE_1_MONITORING_WORKERS` in `config.env` met Docker Compose, of de `monitoringWorkers` van de sonde in de waarden van de Helm-chart.
+- Geef haar meer CPU en geheugen, of draai nog een kopie met dezelfde `PROBE_ID` en dezelfde `PROBE_KEY`: de kopieën verdelen haar monitoren.
+
+Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` netwerkapparaten tegelijk, 25 met de standaardinstellingen, en vraagt om meer zodra er ruimte is. Ze raakt ermee achter als er meer apparaten aan de beurt zijn dan ze kan bevragen, bijvoorbeeld als veel ervan niet antwoorden en hun bevragingen doorlopen tot hun time-out. Zo haalt ze de achterstand in:
+
+- Werk de sonde bij. Een oudere sonde vraagt maar één keer per minuut om haar apparaten, en bevraagt er dus hooguit `NETWORK_DEVICE_POLL_FETCH_LIMIT` per minuut, standaard 250.
+- Laat haar meer apparaten tegelijk bevragen: verhoog `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` en start de sonde opnieuw. Voor de sondes die een zelf gehoste OneUptime draait, is dat `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` met Docker Compose, of `networkDevicePollConcurrency` van de sonde in de waarden van de Helm-chart.
+- Verplaats een deel van haar apparaten naar een andere sonde.
+
 ### Andere problemen
 
 :::details De sonde stopt meteen na het starten
-Zijn log noemt wat er ontbreekt: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set` of `PROBE_ID or REGISTER_PROBE_KEY should be set`. Zijn alle drie ingesteld maar passen de ID en sleutel bij geen enkele sonde, dan probeert de sonde het 10 keer, met 30 seconden ertussen, en stopt dan met `Unable to register probe after 10 attempts`. Kopieer de ID en sleutel opnieuw met **ID en sleutel tonen**.
+Zijn log noemt wat er ontbreekt: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` of `PROBE_ID is not set`. Zijn alle drie ingesteld maar passen de ID en sleutel bij geen enkele sonde, dan probeert de sonde het 10 keer, met 30 seconden ertussen, en stopt dan met `Unable to register probe after 10 attempts`. Kopieer de ID en sleutel opnieuw met **ID en sleutel tonen**.
 :::
 
 :::details De sonde werkte totdat iemand zijn sleutel opnieuw instelde

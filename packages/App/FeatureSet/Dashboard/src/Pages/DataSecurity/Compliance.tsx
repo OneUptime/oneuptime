@@ -1,4 +1,5 @@
 import PageComponentProps from "../PageComponentProps";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import AppLink from "../../Components/AppLink/AppLink";
 import {
   downloadFrameworkReportCsv,
@@ -6,23 +7,27 @@ import {
 } from "../../Components/DataSecurity/ComplianceExport";
 import ComplianceFrameworkTile, {
   NOT_EVALUATED,
+  REQUIREMENT_STATUS_TONES,
+  STORES_TURNED_OFF,
   formatComplianceScore,
   getComplianceScoreClassName,
   getFailingRequirementCount,
 } from "../../Components/DataSecurity/ComplianceFrameworkTile";
 import DataSecurityApi from "../../Components/DataSecurity/DataSecurityApi";
-import { getIssueListRoute } from "../../Components/DataSecurity/IssueListRoute";
-import { Gray500, Green500, Red500 } from "Common/Types/BrandColors";
-import Color from "Common/Types/Color";
+import {
+  getAuditEvidenceRoute,
+  getIssueListRoute,
+} from "../../Components/DataSecurity/IssueListRoute";
+import RecordOfProcessingCard from "../../Components/DataSecurity/RecordOfProcessingCard";
+import { ComplianceTurnedOffList } from "../../Components/ResourceDataSecurity/ComplianceTurnedOffNote";
+import { getTurnedOffEntries } from "../../Components/ResourceDataSecurity/ResourceComplianceModel";
 import { COMPLIANCE_FRAMEWORK_INFO } from "Common/Types/DataSecurity/ComplianceFramework";
 import {
   DataSecurityComplianceFramework,
   DataSecurityComplianceResponse,
+  DataSecurityComplianceTurnedOff,
 } from "Common/Types/DataSecurity/DataSecurityApiTypes";
-import {
-  ComplianceRequirementResult,
-  ComplianceRequirementStatus,
-} from "Common/Types/DataSecurity/ComplianceRequirementCatalog";
+import { ComplianceRequirementResult } from "Common/Types/DataSecurity/ComplianceRequirementCatalog";
 import {
   DataSecurityCheckInfo,
   getDataSecurityCheck,
@@ -30,9 +35,9 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import LocalTable from "Common/UI/Components/Table/LocalTable";
 import TableEmptyState, {
   TableEmptyStateKind,
@@ -40,6 +45,7 @@ import TableEmptyState, {
 import { getTableHeaderButtons } from "Common/UI/Components/Table/TableHeaderControls";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
+import Navigation from "Common/UI/Utils/Navigation";
 import {
   PluralTemplate,
   Translator,
@@ -52,6 +58,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * HOW DOES EACH FRAMEWORK STAND?
@@ -64,14 +71,13 @@ import React, {
  *
  * Picking a framework lists every requirement with where it stands and
  * the open issues behind it - a link to Issues, narrowed to its checks -
- * and exports the framework's report as CSV or JSON for an auditor.
+ * opens its audit evidence (#10375), and exports the framework's report
+ * as CSV or JSON for an auditor.
+ *
+ * Under them, the GDPR record of processing: every store that holds
+ * personal data, the ones OneUptime keeps for the project's security
+ * among them, exported as CSV or JSON (RecordOfProcessingCard).
  */
-
-const REQUIREMENT_STATUS_COLOR: Readonly<Record<string, Color>> = {
-  [ComplianceRequirementStatus.Passing]: Green500,
-  [ComplianceRequirementStatus.Failing]: Red500,
-  [ComplianceRequirementStatus.NotEvaluated]: Gray500,
-};
 
 const OPEN_ISSUES: PluralTemplate = {
   one: "{{count}} open issue",
@@ -88,6 +94,10 @@ const MET_BY_INVENTORY: string = translationKey(
 );
 
 const SCORE_LABEL: string = translationKey("Score");
+
+const TURNED_OFF_ON_RESOURCES: string = translationKey(
+  "Turned Off for the Whole Framework",
+);
 
 // The checks a requirement's row names before "+2 more".
 const CHECKS_SHOWN: number = 2;
@@ -131,12 +141,30 @@ const RequirementsTable: FunctionComponent<{
           title: "Status",
           type: FieldType.Element,
           disableSort: true,
+          // The resources that turned it off, and why, beside it (#9629).
+          wrapContent: true,
+          wrapMaxWidthClassName: "max-w-xs",
           getElement: (row: ComplianceRequirementResult): ReactElement => {
+            const turnedOff: Array<DataSecurityComplianceTurnedOff> =
+              getTurnedOffEntries(props.framework, row.requirement);
+
             return (
-              <Pill
-                text={row.status}
-                color={REQUIREMENT_STATUS_COLOR[row.status] || Gray500}
-              />
+              <div className="min-w-[8rem] space-y-2">
+                <Pill
+                  text={row.status}
+                  tone={
+                    REQUIREMENT_STATUS_TONES[row.status] || PillTone.Neutral
+                  }
+                />
+                {turnedOff.length > 0 ? (
+                  <ComplianceTurnedOffList
+                    entries={turnedOff}
+                    dataTestId={`data-security-compliance-turned-off-${row.requirement}`}
+                  />
+                ) : (
+                  <></>
+                )}
+              </div>
             );
           },
         },
@@ -210,7 +238,7 @@ const RequirementsTable: FunctionComponent<{
           disableSort: true,
           getElement: (row: ComplianceRequirementResult): ReactElement => {
             if (row.failingIssueCount <= 0 || row.checkIds.length === 0) {
-              return <span className="text-sm text-gray-400">-</span>;
+              return <TableEmptyValue />;
             }
 
             return (
@@ -265,41 +293,59 @@ const DataSecurityCompliancePage: FunctionComponent<
     "How each framework stands, scored from the open issues on the stores in its scope. Pick one to see every requirement.",
   );
 
+  /*
+   * The record of processing comes last, whatever the frameworks say: a
+   * project nothing was scored for yet may still keep personal data - the
+   * security events, network flows and address vault OneUptime declares
+   * (#10398).
+   */
   if (error) {
     return (
-      <Card title={title} description={description}>
-        <ErrorMessage
-          message={error}
-          onRefreshClick={() => {
-            setFrameworks(null);
-            setReadCount((count: number): number => {
-              return count + 1;
-            });
-          }}
-        />
-      </Card>
+      <>
+        <Card title={title} description={description}>
+          <ErrorMessage
+            message={error}
+            onRefreshClick={() => {
+              setFrameworks(null);
+              setReadCount((count: number): number => {
+                return count + 1;
+              });
+            }}
+          />
+        </Card>
+        <RecordOfProcessingCard />
+      </>
     );
   }
 
   if (!frameworks) {
     return (
-      <Card title={title} description={description}>
-        <ComponentLoader />
-      </Card>
+      <>
+        <Card title={title} description={description}>
+          <CardListSkeleton
+            count={3}
+            gridClassName="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+          />
+        </Card>
+        <RecordOfProcessingCard />
+      </>
     );
   }
 
   if (frameworks.length === 0) {
     return (
-      <Card title={title} description={description}>
-        <TableEmptyState
-          kind={TableEmptyStateKind.Empty}
-          icon={IconProp.ShieldCheck}
-          title="Nothing to score yet"
-          description="Frameworks are scored once Data Security has read a store."
-          isCompact={true}
-        />
-      </Card>
+      <>
+        <Card title={title} description={description}>
+          <TableEmptyState
+            kind={TableEmptyStateKind.Empty}
+            icon={IconProp.ShieldCheck}
+            title="Nothing to score yet"
+            description="Frameworks are scored once Data Security has read a store."
+            isCompact={true}
+          />
+        </Card>
+        <RecordOfProcessingCard />
+      </>
     );
   }
 
@@ -313,6 +359,8 @@ const DataSecurityCompliancePage: FunctionComponent<
       framework.scope ||
       ""
     : "";
+  const wholeFrameworkTurnedOff: Array<DataSecurityComplianceTurnedOff> =
+    framework ? getTurnedOffEntries(framework, null) : [];
 
   return (
     <>
@@ -346,12 +394,24 @@ const DataSecurityCompliancePage: FunctionComponent<
             translator.translateText(framework.fullName) || framework.fullName
           }
           description={translator.translateText(scope) || scope}
-          // The CSV in sight, the JSON in the header's ⋯.
+          /*
+           * Its audit evidence in sight (#10375) - what an auditor reads
+           * under each requirement - and the report's CSV and JSON in the
+           * header's ⋯.
+           */
           buttons={getTableHeaderButtons([
+            {
+              title: "Audit Evidence",
+              icon: IconProp.DocumentText,
+              buttonStyle: ButtonStyleType.NORMAL,
+              onClick: () => {
+                Navigation.navigate(getAuditEvidenceRoute(framework.framework));
+              },
+            },
             {
               title: "Export CSV",
               icon: IconProp.Download,
-              buttonStyle: ButtonStyleType.NORMAL,
+              buttonStyle: ButtonStyleType.OUTLINE,
               onClick: () => {
                 downloadFrameworkReportCsv(framework);
               },
@@ -400,13 +460,55 @@ const DataSecurityCompliancePage: FunctionComponent<
                   getFailingRequirementCount(framework),
                 )}
               </div>
+              {/*
+               * Stores the framework would cover, left out because the
+               * cluster, database or service they are on turned it off
+               * there (#9555): said, so an auditor knows the score's
+               * scope.
+               */}
+              {(framework.storesTurnedOff || 0) > 0 ? (
+                <div
+                  className="text-sm text-gray-600"
+                  data-testid="data-security-compliance-stores-turned-off"
+                >
+                  {translator.translatePlural(
+                    STORES_TURNED_OFF,
+                    framework.storesTurnedOff,
+                  )}
+                </div>
+              ) : (
+                <></>
+              )}
             </div>
+            {/*
+             * The resources that turned the whole framework off, each with
+             * who, when and why (#9629): what an auditor asks to see
+             * justified.
+             */}
+            {wholeFrameworkTurnedOff.length > 0 ? (
+              <div
+                className="rounded-md border border-gray-200 bg-gray-50 px-4 py-3"
+                data-testid="data-security-compliance-framework-turned-off"
+              >
+                <h4 className="mb-2 text-sm font-medium text-gray-900">
+                  {translator.translateText(TURNED_OFF_ON_RESOURCES)}
+                </h4>
+                <ComplianceTurnedOffList
+                  entries={wholeFrameworkTurnedOff}
+                  dataTestId="data-security-compliance-framework-turned-off-list"
+                />
+              </div>
+            ) : (
+              <></>
+            )}
             <RequirementsTable framework={framework} />
           </div>
         </Card>
       ) : (
         <></>
       )}
+
+      <RecordOfProcessingCard />
     </>
   );
 };

@@ -23,9 +23,13 @@ import Permission, {
   UserPermission,
 } from "../../Types/Permission";
 import {
+  getPermissionGrantRefusedMessage,
   getPermissionTitleForSentence,
   getRoleCopyChangeRefusedMessage,
+  getTenantPermissionProblem,
+  PermissionHolder,
 } from "../../Types/Team/CustomRole";
+import UserType from "../../Types/UserType";
 import Label from "../../Models/DatabaseModels/Label";
 import Team from "../../Models/DatabaseModels/Team";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
@@ -105,6 +109,63 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * A ROW OF THE TEAM SOMEONE IS ADDED TO, HELD BY THE CALLER THROUGH THAT
+   * SAME TEAM: the very row the newcomer is handed. A member of a team holds
+   * its rows, and bringing someone into it gives them those same rows - so
+   * the team's rows scoped to Owned, which no other row of the caller's
+   * covers (permissionCoversGrant: an Owned row reaches what its holder
+   * owns, which differs from one person to the next), are covered by the
+   * caller's own copies of them. With Invite New Members scoped to Owned,
+   * that is what lets the members of a team that owns itself bring others
+   * into it, whatever it lets them do with what it owns.
+   *
+   * Only an allow row of `teamId`, the team being joined, with the same
+   * permission (the caller's rows are filtered to it), scope and labels: a
+   * row of any other team, or a broader one, is weighed as before.
+   */
+  private isRowOfJoinedTeam(
+    callerPermission: UserPermission,
+    target: {
+      teamId?: ObjectID | undefined;
+      scope?: PermissionScope | undefined;
+      labelIds: Array<ObjectID>;
+    },
+  ): boolean {
+    if (
+      !target.teamId ||
+      !callerPermission.teamId ||
+      callerPermission.isBlockPermission ||
+      callerPermission.teamId.toString().toLowerCase() !==
+        target.teamId.toString().toLowerCase()
+    ) {
+      return false;
+    }
+
+    // An absent scope is Labels, the legacy default, on either side.
+    if (
+      (callerPermission.scope || PermissionScope.Labels) !==
+      (target.scope || PermissionScope.Labels)
+    ) {
+      return false;
+    }
+
+    const labelKey: (labelIds: Array<ObjectID>) => string = (
+      labelIds: Array<ObjectID>,
+    ): string => {
+      return labelIds
+        .map((labelId: ObjectID): string => {
+          return labelId.toString().toLowerCase();
+        })
+        .sort()
+        .join(",");
+    };
+
+    return (
+      labelKey(callerPermission.labelIds || []) === labelKey(target.labelIds)
+    );
+  }
+
+  /*
    * ProjectOwner held for the whole project, with nothing blocking it: the
    * one grant that lets its holder hand on any permission
    * (assertCanGrantPermission).
@@ -154,6 +215,36 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * A team is given only what the permission pickers offer
+   * (getTenantPermissionProblem), allow or block, by everyone - a project
+   * owner and a master admin too, whom the grant ceiling lets give
+   * anything. The rest are OneUptime's own to give (Customer Support opens
+   * a person's isDisabled and isBlocked to them), retired, or no permission
+   * at all. Only OneUptime's own writes (root: the project's first teams,
+   * data migrations) are trusted with what they write; the copies of a
+   * custom role's rows are written without hooks (CustomRoleSync), and a
+   * role holds only what a team may be given. A row already stored is still
+   * deleted as any other.
+   */
+  private assertTeamMayBeGiven(
+    permission: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const problem: string | null = getTenantPermissionProblem({
+      permission: permission,
+      holder: PermissionHolder.Team,
+    });
+
+    if (problem) {
+      throw new BadDataException(problem);
+    }
+  }
+
   /**
    * Whether the caller may hand on any permission at all, so no grant of
    * theirs needs weighing row by row: root, a master admin, or someone who
@@ -189,6 +280,13 @@ export class Service extends ProjectReferencesService<Model> {
     labelIds?: Array<ObjectID> | undefined;
     scope?: PermissionScope | undefined;
     props: DatabaseCommonInteractionProps;
+    /*
+     * The team whose row this is, when it is handed on by adding someone to
+     * that team (assertCanGrantTeamPermissions): the caller's own copy of
+     * the row, held through the same team, covers it (isRowOfJoinedTeam).
+     * Absent for a row being created, which no copy of the caller's covers.
+     */
+    joinedTeamId?: ObjectID | undefined;
   }): void {
     if (data.props.isRoot || data.props.isMasterAdmin) {
       return;
@@ -223,10 +321,13 @@ export class Service extends ProjectReferencesService<Model> {
         return permission.permission === data.permission;
       })
       .some((permission: UserPermission) => {
-        return this.permissionCoversGrant(
-          permission,
-          data.scope,
-          targetLabelIds,
+        return (
+          this.permissionCoversGrant(permission, data.scope, targetLabelIds) ||
+          this.isRowOfJoinedTeam(permission, {
+            teamId: data.joinedTeamId,
+            scope: data.scope,
+            labelIds: targetLabelIds,
+          })
         );
       });
 
@@ -264,9 +365,16 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     if (!canDelegate || isBlocked) {
-      // The permission by its title ("Incident Member"), not its code name.
+      /*
+       * The permission by its title ("Incident Member"), not its code name,
+       * said of the permissions a workflow runs with when a workflow's step
+       * is refused (#9695).
+       */
       throw new NotAuthorizedException(
-        `You cannot grant ${getPermissionTitleForSentence(data.permission)} because your own access does not include that permission at an equal or broader scope.`,
+        getPermissionGrantRefusedMessage({
+          permission: data.permission,
+          isWorkflow: data.props.userType === UserType.Workflow,
+        }),
       );
     }
   }
@@ -299,7 +407,10 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     for (const permission of permissions) {
-      this.assertCanGrantTeamRow(permission, data.props);
+      // A row the caller holds through this same team covers itself.
+      this.assertCanGrantTeamRow(permission, data.props, {
+        joinedTeamId: data.teamId,
+      });
     }
   }
 
@@ -410,23 +521,28 @@ export class Service extends ProjectReferencesService<Model> {
 
         throw new NotAuthorizedException(
           data.leaves
-            ? `You cannot leave ${team}: it blocks ${permission} for its members, and lifting that block needs ${permission} at an equal or broader scope in your own access. Ask a project owner to remove you from the team.`
+            ? `You cannot leave ${team}: it blocks ${permission} for its members, and lifting that block needs ${permission} at an equal or broader scope in your own access. Ask a Project Owner to remove you from the team.`
             : `You cannot remove this member from ${team}: it blocks ${permission} for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.`,
         );
       }
     }
   }
 
-  // One team row against the ceiling, as assertCanGrantPermission weighs it.
+  /*
+   * One team row against the ceiling, as assertCanGrantPermission weighs it:
+   * with `joinedTeamId` when someone is being added to that team.
+   */
   private assertCanGrantTeamRow(
     row: Model,
     props: DatabaseCommonInteractionProps,
+    options?: { joinedTeamId?: ObjectID | undefined } | undefined,
   ): void {
     this.assertCanGrantPermission({
       permission: row.permission!,
       labelIds: this.getLabelIds(row.labels),
       scope: row.scope,
       props: props,
+      joinedTeamId: options?.joinedTeamId,
     });
   }
 
@@ -507,6 +623,9 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     this.assertProjectMatchesTenant(createBy.data.projectId, createBy.props);
+
+    // Refused before anything is read: whatever the team, it may not hold it.
+    this.assertTeamMayBeGiven(createBy.data.permission, createBy.props);
 
     /*
      * Resolve the team and project together. A globally valid team ID from a
@@ -633,20 +752,18 @@ export class Service extends ProjectReferencesService<Model> {
       skip: 0,
     });
 
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const member of teamMembers) {
-      /*
-       * Refresh tokens. Only the project's refresh below tells their
-       * open live updates.
-       */
-      await AccessTokenService.refreshUserGlobalAccessPermission(
-        member.userId!,
-        { forgetLiveUpdateReaders: false },
-      );
-      await AccessTokenService.refreshUserTenantAccessPermission(
-        member.userId!,
-        createBy.data.projectId!,
-      );
+      if (member.userId && createBy.data.projectId) {
+        targets.push({
+          userId: member.userId,
+          projectId: createBy.data.projectId,
+        });
+      }
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return createdItem;
   }
@@ -709,9 +826,17 @@ export class Service extends ProjectReferencesService<Model> {
         labels?: unknown;
         scope?: unknown;
       };
+      // What the row holds once the change is written, whatever it changes.
+      const requestedValue: unknown =
+        rawUpdateData.permission === undefined
+          ? permission.permission
+          : rawUpdateData.permission;
+
+      this.assertTeamMayBeGiven(requestedValue, updateBy.props);
+
       const requestedPermission: Permission =
-        typeof rawUpdateData.permission === "string"
-          ? (rawUpdateData.permission as Permission)
+        typeof requestedValue === "string"
+          ? (requestedValue as Permission)
           : permission.permission!;
       const requestedLabels: Array<Label> =
         rawUpdateData.labels === null
@@ -793,7 +918,18 @@ export class Service extends ProjectReferencesService<Model> {
     onUpdate: OnUpdate<Model>,
     _updatedItemIds: ObjectID[],
   ): Promise<OnUpdate<Model>> {
+    const seenTeams: Set<string> = new Set<string>();
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const permission of onUpdate.carryForward) {
+      const teamKey: string = `${permission.teamId!.toString().toLowerCase()}:${permission.projectId!.toString().toLowerCase()}`;
+
+      if (seenTeams.has(teamKey)) {
+        continue;
+      }
+
+      seenTeams.add(teamKey);
+
       const teamMembers: Array<TeamMember> = await TeamMemberService.findBy({
         query: {
           teamId: permission.teamId!,
@@ -819,20 +955,14 @@ export class Service extends ProjectReferencesService<Model> {
           throw new BadDataException("Invalid Project ID");
         }
 
-        /*
-         * Refresh tokens. Only the project's refresh below tells their
-         * open live updates.
-         */
-        await AccessTokenService.refreshUserGlobalAccessPermission(
-          member.userId,
-          { forgetLiveUpdateReaders: false },
-        );
-        await AccessTokenService.refreshUserTenantAccessPermission(
-          member.userId,
-          member.projectId,
-        );
+        targets.push({
+          userId: member.userId,
+          projectId: member.projectId,
+        });
       }
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return onUpdate;
   }
@@ -886,8 +1016,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     let teamMembers: Array<TeamMember> = [];
+    const seenTeams: Set<string> = new Set<string>();
 
     for (const permission of teamPermissions) {
+      const teamKey: string = `${permission.teamId!.toString().toLowerCase()}:${permission.projectId!.toString().toLowerCase()}`;
+
+      if (seenTeams.has(teamKey)) {
+        continue;
+      }
+
+      seenTeams.add(teamKey);
+
       const members: Array<TeamMember> = await TeamMemberService.findBy({
         query: {
           teamId: permission.teamId!,
@@ -915,6 +1054,8 @@ export class Service extends ProjectReferencesService<Model> {
     onDelete: OnDelete<Model>,
     _itemIdsBeforeDelete: ObjectID[],
   ): Promise<OnDelete<Model>> {
+    const targets: Array<{ userId: ObjectID; projectId: ObjectID }> = [];
+
     for (const member of onDelete.carryForward) {
       const teamMember: TeamMember = member as TeamMember;
 
@@ -926,19 +1067,13 @@ export class Service extends ProjectReferencesService<Model> {
         throw new BadDataException("Invalid Project ID");
       }
 
-      /*
-       * Refresh tokens. Only the project's refresh below tells their
-       * open live updates.
-       */
-      await AccessTokenService.refreshUserGlobalAccessPermission(
-        teamMember.userId,
-        { forgetLiveUpdateReaders: false },
-      );
-      await AccessTokenService.refreshUserTenantAccessPermission(
-        teamMember.userId,
-        teamMember.projectId,
-      );
+      targets.push({
+        userId: teamMember.userId,
+        projectId: teamMember.projectId,
+      });
     }
+
+    await AccessTokenService.invalidateUserTenantAccessPermissions(targets);
 
     return onDelete;
   }

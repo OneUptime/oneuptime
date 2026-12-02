@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
@@ -11,7 +12,7 @@ import React, {
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import {
   ErrorFunction,
@@ -56,6 +57,9 @@ import {
   PODMAN_CONTAINER_HOST_RUNTIME,
   getContainerHostRoutes,
 } from "../../../Components/ContainerHost/ContainerHostRuntime";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 // The columns that sort: each by the value behind its cell.
 type ContainerSortKey =
@@ -114,20 +118,20 @@ const formatBytes: (bytes: number) => string = (bytes: number): string => {
     value /= 1024;
     idx++;
   }
-  return `${value.toFixed(value >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+  return `${value.toFixed(value >= 100 || idx === 0 ? 0 : 1)}\u00A0${units[idx]}`;
 };
 
 const formatReadingBytes: (value: number | null) => string = (
   value: number | null,
 ): string => {
-  return value === null ? "—" : formatBytes(value);
+  return value === null ? EMPTY_VALUE_MARK : formatBytes(value);
 };
 
 // "3.1%", as the container's own page and the Overview write it.
 const formatReadingPercent: (value: number | null) => string = (
   value: number | null,
 ): string => {
-  return value === null ? "—" : `${value.toFixed(1)}%`;
+  return value === null ? EMPTY_VALUE_MARK : `${value.toFixed(1)}%`;
 };
 
 // A reading past its alert's line reads amber, as Needs attention says it.
@@ -306,7 +310,7 @@ const PodmanHostContainers: FunctionComponent<
           return row.composeProject ? (
             <bdi>{row.composeProject}</bdi>
           ) : (
-            <span>—</span>
+            <TableEmptyValue />
           );
         },
       });
@@ -354,7 +358,7 @@ const PodmanHostContainers: FunctionComponent<
          */
         getElement: (row: ContainerHostRow): ReactElement => {
           if (row.memoryPercent === null && row.memoryUsage === null) {
-            return <span>—</span>;
+            return <TableEmptyValue />;
           }
           return (
             <div className="flex flex-col">
@@ -365,7 +369,11 @@ const PodmanHostContainers: FunctionComponent<
               {row.memoryUsage !== null ? (
                 <span className="text-xs text-gray-500">
                   {/* "24.0 MB" reads as written on a page read right to left. */}
-                  <bdi>{formatReadingBytes(row.memoryUsage)}</bdi>
+                  <bdi>
+                    {getValueOrQuietDash(formatReadingBytes(row.memoryUsage), {
+                      isSmall: true,
+                    })}
+                  </bdi>
                 </span>
               ) : (
                 <></>
@@ -381,7 +389,7 @@ const PodmanHostContainers: FunctionComponent<
         headerTooltip: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerRestarts,
         getElement: (row: ContainerHostRow): ReactElement => {
           return renderReading(
-            row.restarts === null ? "—" : String(row.restarts),
+            row.restarts === null ? EMPTY_VALUE_MARK : String(row.restarts),
             row.restartsTone,
           );
         },
@@ -393,7 +401,7 @@ const PodmanHostContainers: FunctionComponent<
         headerTooltip: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerUptime,
         getElement: (row: ContainerHostRow): ReactElement => {
           if (row.startedAtMs === null) {
-            return <span>—</span>;
+            return <TableEmptyValue />;
           }
           const startedAt: Date = new Date(row.startedAtMs);
           return (
@@ -457,7 +465,7 @@ const PodmanHostContainers: FunctionComponent<
   ];
 
   if (isLoading && containers.length === 0) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (isHostMissing) {

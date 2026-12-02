@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Eine Datei aus Uptime Kuma.** In Uptime Kuma 1 enthält die JSON-Sicherung jeden Monitor mit seinen Einstellungen. Uptime Kuma 2 hat keine Sicherung, speichern Sie daher seine Metrikseite: Sie nennt Name, Typ und Adresse jedes Monitors, aber nicht, wie oft er geprüft wird oder wonach er sucht.
 - **Eine Zahlungsmethode, in OneUptime Cloud.** Monitore, die Prüfungen ausführen, werden nach Nutzung abgerechnet, auch im Free-Tarif. Fügen Sie daher vor dem Import unter **Projekteinstellungen** > **Abrechnung und Rechnungen** > **Abrechnung** eine hinzu. Ohne sie werden diese Monitore als nicht übernommen angezeigt.
 
@@ -56,7 +56,7 @@ Der Bericht zählt, was erstellt und nicht übernommen wurde, und listet jedes E
 | --- | --- | --- |
 | Monitors | Monitore | Aus einer Sicherung wird jeder Monitor zu einem Monitor derselben Art, mit derselben Adresse, demselben Intervall, Timeout und denselben Statuscodes, die als verfügbar gelten. Von der Metrikseite wird jeder mit einer Prüfung alle fünf Minuten übernommen: Prüfen Sie jeden nach dem Import. |
 
-- **HTTP(S)- und Keyword-Monitore** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie eine andere Methode, Header oder einen JSON-Body senden, mit dem Schlüsselwort dort, wo es hingehört.
+- **HTTP(S)- und Keyword-Monitore** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie eine andere Methode, Header oder einen Body senden, mit dem Schlüsselwort dort, wo es hingehört.
 - **JSON-Query-Monitore** werden zu API-Monitoren, ohne die Abfrage: Fügen Sie sie in OneUptime als Kriterium hinzu.
 - **Ping-, Port- und DNS-Monitore** werden zu Ping-, Port- und DNS-Monitoren.
 - **Push-Monitore** werden zu Monitoren für eingehende Anfragen, die ausfallen, wenn für das Intervall und seine Wiederholungen keine Anfrage gekommen ist. Jeder hat in OneUptime eine neue Adresse.
@@ -80,7 +80,7 @@ Ein Import erstellt höchstens 2.000 Datensätze und höchstens 1.000 Monitore. 
 
 In OneUptime Cloud brauchen Monitore, die Prüfungen ausführen, eine Zahlungsmethode, und alles, wofür Ihr Tarif keinen Platz hat, wird als nicht übernommen angezeigt, mit dem, was es braucht.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die die Datei eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die die Datei eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
@@ -89,7 +89,7 @@ Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die die Datei eing
 Öffnen Sie jeden unter **Monitore** und prüfen Sie seine ersten Ergebnisse. Ein Heartbeat-Monitor hat eine neue Adresse: Richten Sie den Job, der ihn anpingt, darauf aus.
 
 ### Festlegen, wer benachrichtigt wird
-Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaftsdienst** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
+Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaft** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
 
 ### Die Prüfungen in Uptime Kuma ausschalten
 Sobald OneUptime dasselbe prüft, pausieren Sie die Prüfungen in Uptime Kuma, damit niemand doppelt benachrichtigt wird.

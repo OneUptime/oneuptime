@@ -11,6 +11,7 @@ import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster"
 import PodmanHost from "../../../Models/DatabaseModels/PodmanHost";
 import ProxmoxCluster from "../../../Models/DatabaseModels/ProxmoxCluster";
 import VMwareVCenter from "../../../Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
 import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import ColumnPermissions from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import TablePermission from "../../../Server/Types/Database/Permissions/TablePermission";
@@ -153,6 +154,13 @@ const CASES: Array<ResourceCase> = [
     noun: "OpenStack cloud",
     edit: Permission.EditOpenStackCloud,
     read: Permission.ReadOpenStackCloud,
+  },
+  {
+    type: AiResourceType.XcpNgPool,
+    model: XcpNgPool,
+    noun: "XCP-ng pool",
+    edit: Permission.EditXcpNgPool,
+    read: Permission.ReadXcpNgPool,
   },
 ];
 
@@ -442,7 +450,7 @@ describe.each(caseTable())(
         }
       });
 
-      it("an AI setting cannot be set when creating the resource, even by a project owner", () => {
+      it("an AI setting cannot be set when creating the resource, even by a Project Owner", () => {
         expect(() => {
           ColumnPermissions.checkDataColumnPermissions(
             resource.model,
@@ -476,7 +484,7 @@ describe.each(caseTable())(
       );
 
       it.each(SERVER_WRITTEN_COLUMNS)(
-        "%s is refused even for a project owner and admin",
+        "%s is refused even for a Project Owner and admin",
         (column: string) => {
           expect(() => {
             ColumnPermissions.checkDataColumnPermissions(

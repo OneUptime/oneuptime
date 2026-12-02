@@ -1,13 +1,13 @@
-# Feed e registri di audit degli SLO
+# Feed e log di audit degli SLO
 
-Uno SLO tiene due registrazioni della sua storia, e rispondono a domande diverse. Il **Feed** risponde a «cosa è successo a questo SLO?», scritto per le persone che se ne occupano. I **Registri di audit** rispondono a «chi ha cambiato cosa, esattamente?», campo per campo, per revisioni e conformità.
+Uno SLO tiene due registrazioni della sua storia, e rispondono a domande diverse. Il **Feed** risponde a «cosa è successo a questo SLO?», scritto per le persone che se ne occupano. I **Log di audit** rispondono a «chi ha cambiato cosa, esattamente?», campo per campo, per revisioni e conformità.
 
-## Feed o registri di audit?
+## Feed o log di audit?
 
-| | **Feed** | **Registri di audit** |
+| | **Feed** | **Log di audit** |
 | --- | --- | --- |
 | Risponde a | Cosa è successo allo SLO | Chi ha cambiato cosa, e quando |
-| Registra | Cambi di stato, avvisi e incidenti di tasso di consumo, e modifiche allo SLO, alle sue regole, ai monitor e ai proprietari | Ogni modifica fatta dalle persone allo SLO, alle sue regole del tasso di consumo, alle regole dei monitor e ai proprietari, con il valore vecchio e quello nuovo |
+| Registra | Cambi di stato, cambi di livello della policy del budget di errore, gli avvisi e gli incidenti delle regole del tasso di consumo e dei livelli, e modifiche allo SLO, alle sue regole, ai monitor e ai proprietari | Ogni modifica fatta dalle persone allo SLO, alle sue regole del tasso di consumo, alle regole dei monitor, ai livelli della policy del budget di errore e ai proprietari, con il valore vecchio e quello nuovo |
 | Include il lavoro di OneUptime stesso | Sì: le valutazioni e le regole dei monitor che collegano monitor | Solo con **Memorizza eventi di sistema** attivo |
 | Piani | Tutti i piani | Il piano Enterprise su OneUptime Cloud, o la Enterprise Edition su un'installazione self-hosted |
 | Conservazione | Tre anni su OneUptime Cloud | 7 giorni per impostazione predefinita, fino a 180 |
@@ -31,10 +31,15 @@ Il feed si trova nella pagina **Feed** dello SLO, e i suoi ultimi elementi in **
 | SLO aggiornato | Cambiano il nome, la descrizione, le etichette, l'obiettivo, la finestra di conformità, il fuso orario, la soglia a rischio, la modalità multi-monitor o gli stati di inattività. Mostra ogni valore vecchio e nuovo. |
 | SLO abilitato o disabilitato | La valutazione viene attivata o disattivata. |
 | SLO archiviato o ripristinato | Lo SLO viene archiviato o tolto dall'archivio. |
-| Stato cambiato | Una valutazione porta lo SLO a un nuovo stato. Mostra lo SLI, il budget di errore, il tasso di consumo e la soglia a rischio che lo spiegano, e il motivo per **In pausa** o **Configurato male**. |
+| Stato cambiato | Una valutazione porta lo SLO a un nuovo stato. Mostra lo SLI, il budget di errore, il tasso di consumo e la soglia a rischio che lo spiegano, e il motivo per **In attesa**, **In pausa** o **Configurato male**. |
+| Livello della policy del budget di errore cambiato | Una valutazione porta lo SLO in un livello della sua policy del budget di errore, in un altro livello o fuori da ogni livello. Mostra il livello lasciato e quello in cui è entrato, il budget rimanente e cosa il team ha concordato di fare nel nuovo livello, e dice quando il cambio ha congelato le distribuzioni o le ha di nuovo consentite. Vedi [Policy del budget di errore](/docs/slo/error-budget-policy). |
+| Distribuzioni congelate o di nuovo consentite | Qualcuno ha attivato o disattivato **Congela le distribuzioni** per il livello in cui si trova lo SLO, e la valutazione successiva ha congelato le distribuzioni o le ha di nuovo consentite. Un cambio di livello che lo fa lo dice invece nel suo elemento. Vedi [Gate delle distribuzioni](/docs/slo/error-budget-policy#gate-delle-distribuzioni). |
 | Avviso di tasso di consumo generato | Una regola del tasso di consumo crea un avviso. Rimanda all'avviso e mostra i tassi di consumo che l'hanno fatto scattare. |
 | Incidente di tasso di consumo dichiarato | Una regola del tasso di consumo dichiara un incidente. Rimanda all'incidente e mostra i tassi di consumo che l'hanno fatto scattare. |
 | Avviso o incidente di tasso di consumo risolto | L'avviso o l'incidente di una regola si chiude: risolto automaticamente, o a mano mentre la risoluzione automatica era disattivata. |
+| Avviso della policy del budget di errore generato | Un livello della policy del budget di errore crea un avviso. Rimanda all'avviso. |
+| Incidente della policy del budget di errore dichiarato | Un livello della policy del budget di errore dichiara un incidente. Rimanda all'incidente. |
+| Avviso o incidente della policy del budget di errore risolto | L'avviso o l'incidente di un livello si chiude: sostituito da un livello più grave, risolto automaticamente, o a mano mentre la risoluzione automatica era disattivata. |
 | Regola del tasso di consumo aggiunta, modificata o rimossa | Qualcuno crea, modifica o elimina una regola del tasso di consumo. Le regole predefinite di un nuovo SLO compaiono invece nel suo elemento «SLO creato». |
 | Regola dei monitor aggiunta, modificata o rimossa | Qualcuno crea, modifica o elimina una regola dei monitor. Un salvataggio che non cambia nulla di rilevante non viene pubblicato. |
 | Monitor collegati o scollegati | Dei monitor vengono aggiunti allo SLO o rimossi, a mano o da una regola dei monitor. Gli elenchi lunghi nominano i primi monitor «e altri N». |
@@ -49,12 +54,13 @@ Alcuni dettagli:
 - Per un avviso o un incidente privato, l'elemento omette titolo, numero e link, perché chiunque possa leggere lo SLO può leggerne il feed. Dice comunque che è stato creato un record privato, e mostra i tassi di consumo che l'hanno fatto scattare.
 - Nessuno può modificare o eliminare gli elementi del feed. Su OneUptime Cloud, gli elementi più vecchi di tre anni vengono rimossi.
 
-## Registri di audit
+## Log di audit
 
-La pagina **Registri di audit** dello SLO elenca le modifiche fatte a:
+La pagina **Log di audit** dello SLO elenca le modifiche fatte a:
 
 - lo SLO stesso: i suoi dettagli, le impostazioni, le etichette, i monitor e l'archiviazione;
 - le sue regole del tasso di consumo;
+- i suoi livelli della policy del budget di errore;
 - le sue regole dei monitor;
 - i suoi utenti proprietari e i suoi team proprietari.
 
@@ -62,30 +68,30 @@ Le modifiche alle regole e ai proprietari vengono registrate sulla regola o sul 
 
 Restano fuori due cose:
 
-- **I risultati delle valutazioni.** SLI, budget di errore, tasso di consumo, stato e orari di valutazione cambiano ogni pochi minuti. La loro cronologia si trova nella **Panoramica**, nella pagina **Metriche** e nel **Feed**.
+- **I risultati delle valutazioni.** SLI, budget di errore, tasso di consumo, stato e orari di valutazione cambiano ogni pochi minuti. La loro cronologia si trova nella **Panoramica**, nella pagina **Metriche** e nel **Feed**. Il livello della policy del budget di errore in cui si trova lo SLO, e se le sue distribuzioni sono consentite, fanno eccezione: una modifica di uno dei due viene registrata come una modifica fatta da OneUptime stesso.
 - **Le modifiche che OneUptime fa da solo**, come una regola dei monitor che collega o scollega un monitor, a meno che **Memorizza eventi di sistema** non sia attivo per il progetto. Il **Feed** registra comunque i collegamenti e gli scollegamenti dei monitor.
 
-### Attivare i registri di audit
+### Attivare i log di audit
 
-I registri di audit sono una funzione Enterprise: richiedono il piano **Enterprise** su OneUptime Cloud, o la Enterprise Edition su un'installazione self-hosted. Negli altri piani, la pagina **Registri di audit** dello SLO spiega come ottenerla. Su un'installazione self-hosted, la registrazione di audit smette di registrare senza una licenza valida (dopo la prova di 14 giorni, o 30 giorni dopo la scadenza di una licenza), e riprende appena una licenza viene attivata (vedi [When a license expires or is missing](/docs/self-hosted/enterprise#quando-una-licenza-scade-o-manca)). Le pagine **Registri di audit** indicano quando non sta registrando.
+I log di audit sono una funzione Enterprise: richiedono il piano **Enterprise** su OneUptime Cloud, o la Enterprise Edition su un'installazione self-hosted. Negli altri piani, la pagina **Log di audit** dello SLO spiega come ottenerla. Su un'installazione self-hosted, la registrazione di audit smette di registrare senza una licenza valida (dopo la prova di 14 giorni, o 30 giorni dopo la scadenza di una licenza), e riprende appena una licenza viene attivata (vedi [When a license expires or is missing](/docs/self-hosted/enterprise#quando-una-licenza-scade-o-manca)). Le pagine **Log di audit** indicano quando non sta registrando.
 
-I registri di audit sono anche disattivati per impostazione predefinita in ogni progetto. Per attivarli:
+I log di audit sono anche disattivati per impostazione predefinita in ogni progetto. Per attivarli:
 
 :::steps
-### Aprire le impostazioni dei registri di audit
+### Aprire le impostazioni dei log di audit
 
-Vai a **Impostazioni del progetto**, apri **Registri di audit** nel menu laterale e fai clic su **Impostazioni**.
+Vai a **Impostazioni del progetto**, apri **Log di audit** nel menu laterale e fai clic su **Impostazioni**.
 
 ### Modificare le impostazioni
 
-Fai clic su **Edit Audit Log Settings** e attiva **Abilita log di controllo**.
+Fai clic su **Modifica le impostazioni dei log di audit** e attiva **Abilita log di controllo**.
 
 ### Scegliere cosa conservare
 
 Imposta **Conservazione (giorni)**, da 7 (il valore predefinito) a 180, e attiva **Memorizza eventi di sistema** per registrare anche le modifiche che OneUptime fa da solo. Salva. La modifica si applica in circa un minuto.
 :::
 
-Mentre la registrazione di audit è disattivata, la pagina **Registri di audit** dello SLO mostra **Audit logging is off**, con un link per attivarla. Le voci registrate prima della disattivazione restano visibili. Il registro di audit completo del progetto, per ogni risorsa, si trova in **Impostazioni del progetto** → **Registri di audit** → **Registri di audit**.
+Mentre la registrazione di audit è disattivata, la pagina **Log di audit** dello SLO mostra **Registrazione di audit disattivata**, con un link per attivarla. Le voci registrate prima della disattivazione restano visibili. Il log di audit completo del progetto, per ogni risorsa, si trova in **Impostazioni del progetto** → **Sicurezza** → **Log di audit**.
 
 ## Passi successivi
 

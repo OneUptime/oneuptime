@@ -98,6 +98,12 @@ const TABLES: Array<string> = [
   "TeamComplianceSetting",
   "TeamComplianceSettingIncidentSeverity",
   "TeamComplianceSettingAlertSeverity",
+  /*
+   * The server's settings: a signed-in write of a product's record - a
+   * severity's delete - reads the products switched off on the server
+   * there first (ProductWriteRefusal).
+   */
+  "GlobalConfig",
 ];
 
 const JOIN_TABLES: Array<string> = [
@@ -340,6 +346,21 @@ describePostgres(
           .reverse()
           .join("; "),
       );
+
+      /*
+       * The server's settings, with no product switched off: a signed-in
+       * delete of an incident's or an alert's severity is refused while
+       * Incidents or Alerts is switched off on the server.
+       */
+      await insert("GlobalConfig", {
+        _id: ObjectID.getZeroObjectID().toString(),
+        version: 1,
+        serverProducts: JSON.stringify({
+          off: [],
+          changedAt: null,
+          changedByUserId: null,
+        }),
+      });
 
       for (const [id, name] of [
         [projectId, "Compliance project"],
@@ -2697,7 +2718,7 @@ describePostgres(
      * The dashboard's path: a signed-in project admin, through the permission
      * layer, with the request's project as the tenant.
      */
-    describe("as a signed-in project admin", () => {
+    describe("as a signed-in Project Admin", () => {
       let licenceCheck: jest.SpyInstance;
 
       beforeAll(() => {
@@ -2773,7 +2794,7 @@ describePostgres(
        * number nobody collides with is never rewritten, so an API or
        * Terraform caller reads back exactly what it wrote.
        */
-      test("a signed-in delete by a project admin pauses the rule too, and leaves the severities that remain where they are", async () => {
+      test("a signed-in delete by a Project Admin pauses the rule too, and leaves the severities that remain where they are", async () => {
         const admin: DatabaseCommonInteractionProps = memberProps(projectId, [
           Permission.ProjectAdmin,
         ]);
@@ -3043,7 +3064,7 @@ describePostgres(
         );
       });
 
-      test("a project admin cannot switch a rule a delete emptied back on, but can re-scope it", async () => {
+      test("a Project Admin cannot switch a rule a delete emptied back on, but can re-scope it", async () => {
         const admin: DatabaseCommonInteractionProps = memberProps(projectId, [
           Permission.ProjectAdmin,
         ]);

@@ -243,6 +243,7 @@ import {
   TableCardContext,
   TableCellContext,
 } from "../../../UI/Components/Table/TableCellContext";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PROJECT_ID: string = "8f2a1b3c-4d5e-4f60-9a7b-1c2d3e4f5a6b";
 const NOW: Date = new Date("2026-10-14T12:00:00.000Z");
@@ -895,10 +896,14 @@ describe("Security Events > Entity Risk", () => {
     expect(chip.tagName).toBe("BDI");
     expect(chip).toHaveAttribute("dir", "ltr");
     expect(cell("Found By", riskRow({ contributions: [] }))).toHaveTextContent(
-      "-",
+      QUIET_DASH_TEXT,
     );
-    // Said as every "last seen" in the product says it.
-    expect(cell("Last Finding", riskRow({}))).toHaveTextContent(
+    /*
+     * Said as every "last seen" in the product says it, and read as written:
+     * once the fixed time reads with a number, it holds its unit with a
+     * no-break space (#8669).
+     */
+    expect(cell("Last Finding", riskRow({})).textContent).toContain(
       OneUptimeDate.fromNow(new Date(minutesAgo(9))),
     );
 
@@ -1181,16 +1186,16 @@ describe("Security Events > Entity Risk", () => {
       ).map((fact: Element): string => {
         return fact.textContent || "";
       }),
-    ).toEqual(["1 event", "1 finding", "Last seen 5 minutes ago"]);
+    ).toEqual(["1 event", "1 finding", "Last seen 5\u00A0minutes ago"]);
 
     // The value is no link: Open in Correlate is the one way on.
     expect(within(result).getByText("fin-ws-112").closest("a")).toBeNull();
     const button: HTMLElement = within(result).getByRole("button", {
       name: "Open in Correlate",
     });
-    expect(button.className.split(" ")).toEqual(
-      expect.arrayContaining(["!ml-0", "sm:!w-auto"]),
-    );
+    // No margin and no width of its own (#9128): it starts where the result does.
+    expect(button.className).not.toMatch(/(^|\s)(sm:|md:)?!?m[ls]-/u);
+    expect(button).not.toHaveClass("w-full");
     // At the result's end: after what was found, the last of it.
     expect(result.lastElementChild).toBe(button);
     expect(
@@ -1198,10 +1203,10 @@ describe("Security Events > Entity Risk", () => {
         .getByTestId(ENTITY_LOOKUP_TEST_IDS.facts)
         .compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Look Up keeps no dialog footer's margin either.
-    expect(
-      screen.getByRole("button", { name: "Look Up" }).className.split(" "),
-    ).toEqual(expect.arrayContaining(["!ml-0", "sm:!w-auto"]));
+    // Look Up has no margin or width of its own either.
+    const lookUp: HTMLElement = screen.getByRole("button", { name: "Look Up" });
+    expect(lookUp.className).not.toMatch(/(^|\s)(sm:|md:)?!?m[ls]-/u);
+    expect(lookUp).not.toHaveClass("w-full");
   });
 
   test("Enter looks up too, and a value no event names says it was not seen", async () => {
@@ -1478,13 +1483,19 @@ describe("an entity's page", () => {
     expect(header()).toHaveTextContent("A case opens at 100");
     expect(header()).toHaveTextContent("3 sources");
     const row: SecurityEntityRisk = rows[0]!;
-    expect(header()).toHaveTextContent(
+    /*
+     * Read as written: a number holds its unit with a no-break space
+     * (#8669), which toHaveTextContent reads as a plain one. The rows' times
+     * are fixed and the page reads them from now, so each one reads with a
+     * number ("2 months ago") sooner or later.
+     */
+    expect(header().textContent).toContain(
       `Counting since ${OneUptimeDate.fromNow(row.firstRiskAt!)}, last finding ${OneUptimeDate.fromNow(row.lastRiskAt!)}`,
     );
-    expect(header()).toHaveTextContent(
+    expect(header().textContent).toContain(
       `Falls ${OneUptimeDate.fromNow(row.riskExpiresAt!)}, as its oldest source stops counting`,
     );
-    expect(header()).toHaveTextContent(
+    expect(header().textContent).toContain(
       `Its risk last opened or joined a case ${OneUptimeDate.fromNow(row.riskCaseAt!)}`,
     );
     // Not weighed: no criticality, no sum.

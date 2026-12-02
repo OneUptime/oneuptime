@@ -4,12 +4,14 @@ import MonitorPauseState, {
 } from "../../../Utils/Monitor/MonitorPauseState";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import MonitorService from "../../Services/MonitorService";
+import MonitorNetworkDeviceService from "../../Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "../../Services/NetworkDeviceService";
 import NetworkDeviceOidTemplateService from "../../Services/NetworkDeviceOidTemplateService";
 import NetworkDeviceOidTemplate from "../../../Models/DatabaseModels/NetworkDeviceOidTemplate";
-import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import Select from "../../Types/Database/Select";
 import MonitorResourceUtil from "./MonitorResource";
+import { logMonitorEvaluationError } from "./NonActionableIngestError";
 import { NetworkDevicePollMode } from "./NetworkDeviceHydrationUtil";
 import NetworkDeviceMetricUtil from "./NetworkDeviceMetricUtil";
 import NetworkInventoryUtil from "./NetworkInventoryUtil";
@@ -19,8 +21,6 @@ import SnmpOidRateUtil, {
   SnmpOidCounterBaseline,
 } from "./SnmpOidRateUtil";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
-import LIMIT_MAX from "../../../Types/Database/LimitMax";
-import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import PingMonitorResponse from "../../../Types/Monitor/PingMonitor/PingMonitorResponse";
 import SnmpMonitorResponse from "../../../Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
@@ -88,12 +88,11 @@ export interface NetworkDevicePingResult {
  */
 export default class NetworkDeviceWalkUtil {
   /*
-   * One page of the monitor fan-out lookup. The indexed query rarely needs
-   * a second page (a device has a handful of monitors); the legacy JSON
-   * scan can, on a project with more than this many hand-made Network
-   * Device monitors.
+   * How many device or monitor ids one statement of the monitor lookup
+   * names. A poll and a trap name one or a few devices; the stale poll check
+   * names a page of them.
    */
-  private static readonly FAN_OUT_PAGE_SIZE: number = LIMIT_MAX;
+  public static readonly FAN_OUT_ID_CHUNK_SIZE: number = 500;
 
   public static async processWalkResult(data: {
     probeId: ObjectID;
@@ -123,6 +122,12 @@ export default class NetworkDeviceWalkUtil {
      */
     probeCapabilities?: Array<string> | undefined;
     monitoredAt: Date;
+    /*
+     * When OneUptime's ingest API received the poll, before the queue it
+     * waited in: a page the monitors' evaluation starts is timed from then
+     * (OnCallPageTiming). Absent, the record's creation is the trigger.
+     */
+    dataReceivedAt?: Date | undefined;
   }): Promise<void> {
     /*
      * Scope the lookup to the reporting probe (the auth middleware only
@@ -176,6 +181,26 @@ export default class NetworkDeviceWalkUtil {
       NetworkDeviceWalkUtil.toPingMonitorResponse(data.pingResponse);
 
     /*
+     * One receipt time for the poll - for its rates and for the baseline
+     * kept below: when OneUptime's ingest API received it, not when this
+     * worker got to it (OneUptime issue #7194). A rate is a counter's growth
+     * over the time between two polls. Timed by the worker, a poll that sat
+     * in a queue backlog was rated over the seconds between two dequeues
+     * instead of the minutes between two polls, so draining a backlog read
+     * every interface's traffic as a burst many times its size - for the
+     * charts and for every rate criteria. The ingest API's clock is
+     * OneUptime's own, as the baseline's time always was; a job queued
+     * before the stamp existed has none, and is timed now.
+     */
+    const receivedAt: Date =
+      data.dataReceivedAt && !isNaN(data.dataReceivedAt.getTime())
+        ? data.dataReceivedAt
+        : OneUptimeDate.getCurrentDate();
+    const previousWalkLog: JSONObject | undefined = device.lastWalkLog as
+      | JSONObject
+      | undefined;
+
+    /*
      * Interface rates are counter deltas against the previous walk. Compute
      * them on the FULL interface set, before inventory pruning, so muted
      * ports still get fresh rates in the inventory table. Nothing to do on
@@ -184,21 +209,16 @@ export default class NetworkDeviceWalkUtil {
     if (data.snmpResponse) {
       SnmpInterfaceRateUtil.attachInterfaceRates({
         snmpResponse: data.snmpResponse,
-        previousWalkLog: device.lastWalkLog as JSONObject | undefined,
+        previousWalkLog: previousWalkLog,
+        now: receivedAt,
       });
     }
 
     /*
      * The same for the counter OIDs a poll reads (SNMP OID Rate (per
      * second)): each one's growth since the previous poll that read it,
-     * against the counters the device's lastWalkLog keeps. One receipt
-     * time for the poll, for the rate and for the counters kept below.
+     * against the counters the device's lastWalkLog keeps.
      */
-    const receivedAt: Date = OneUptimeDate.getCurrentDate();
-    const previousWalkLog: JSONObject | undefined = device.lastWalkLog as
-      | JSONObject
-      | undefined;
-
     if (data.snmpResponse) {
       SnmpOidRateUtil.attachOidRates({
         snmpResponse: data.snmpResponse,
@@ -214,47 +234,36 @@ export default class NetworkDeviceWalkUtil {
       });
 
     /*
-     * Persist this walk as the next delta baseline — but only when it
-     * actually walked interfaces or read counter OIDs. Keeping the last GOOD
-     * counters across failed polls (and across ping-only polls, which walk
-     * nothing) means rates resume with a correct (longer-window) delta
-     * instead of losing a cycle.
+     * This walk as the next delta baseline - but only when it actually
+     * walked interfaces or read counter OIDs. Keeping the last GOOD counters
+     * across failed polls (and across ping-only polls, which walk nothing)
+     * means rates resume with a correct (longer-window) delta instead of
+     * losing a cycle.
      *
-     * Hook-free single-statement write, deliberately. A 48-interface walk
-     * log is ~28 KB of jsonb, stored out of line: the full updateOneById
-     * pipeline SELECTs the row before writing it (the column is in the
-     * payload), so every poll detoasted the PREVIOUS log a second time —
-     * it was already read above — only to overwrite it. Measured against
-     * the seeded 80,000-device fleet, that pre-read costs 8 buffer hits and
-     * ~0.6 ms where the same lookup without the column costs 4 and
-     * ~0.06 ms; at 267 walks/sec it is pure waste on the product's hottest
-     * table. It does NOT shrink the ~12 KB of WAL the rewrite itself emits
-     * (a plain one-column update is 144 B) — that is what storing less
-     * would fix, and it is a separate change.
+     * Written with the poll's verdict, in its one hook-free compare-and-set
+     * statement (NetworkDeviceService.writePollVerdict, OneUptime issue
+     * #7393), not in a write of its own: a poll wrote the device row three
+     * or four times, and the baseline was one of them. A 48-interface walk
+     * log is ~28 KB of jsonb, stored out of line, and a hook-free statement
+     * does not read the row before writing it, so the PREVIOUS log - read
+     * above - is not detoasted a second time only to be overwritten. It does
+     * NOT shrink the WAL the rewrite itself emits; storing less would.
      *
-     * Nothing rides on the hooks for THIS write. NetworkDevice declares
-     * neither @EnableWorkflow nor @EnableAuditLog, so _updateBy's workflow,
-     * realtime and audit branches are inert for the model, and the payload
-     * carries exactly one column: no site-rule identity column
-     * (hostname/name/sysName), no siteId, no monitor binding, no
-     * monitoringMethod. Both of NetworkDeviceService's real update hooks —
-     * site-assignment re-evaluation and the monitor-status stamp — are
-     * therefore no-ops here. The inventory sync below still writes those
-     * columns through the hooked path, which is where they have to stay.
-     * Do not add a column to this payload: anything that lands here stops
-     * firing hooks silently.
+     * Nothing rides on the hooks for it: the verdict statement writes no
+     * column a NetworkDeviceService update hook reads (site-rule identity,
+     * site, monitor binding, monitoring method), and the inventory sync
+     * still writes those through the hooked path, which is where they have
+     * to stay. Nor does it bump the @VersionColumn: nothing in the product
+     * reads NetworkDevice.version, and the poll would otherwise be the only
+     * thing moving it at all.
      *
-     * One thing IS lost, deliberately: `updateColumnsByIdWithoutHooks` does
-     * not bump the @VersionColumn, so this write leaves `version` alone where
-     * `updateOneById` incremented it. Nothing in the product reads
-     * NetworkDevice.version, and `sanitizeUpdateData` strips it from client
-     * payloads. Note this is the opposite call from the one the interface
-     * upsert makes a file away — NetworkInterfaceService hand-writes
-     * `version + 1` in its raw statements — and the difference is intended: a
-     * batched write REPLACES a path that bumped it and is the row's normal
-     * update path, whereas this is a delta-baseline cache write that happens
-     * every five minutes and would otherwise be the only thing moving the
-     * counter at all.
+     * A poll received BEFORE the one the baseline already holds - it waited
+     * longer in the queue than the poll after it, a retried job, say - is
+     * not put back over it: the newer reading stays the baseline, and this
+     * one, older than it, has no rate either (a negative window). Nor is one
+     * received before the poll whose verdict the device holds: the verdict's
+     * guard keeps the whole statement, and the next poll's rates are then
+     * worked out against the baseline before, over the longer window.
      */
     const hasWalkedInterfaces: boolean = Boolean(
       data.snmpResponse &&
@@ -262,7 +271,27 @@ export default class NetworkDeviceWalkUtil {
         data.snmpResponse.interfaces.length > 0,
     );
 
-    if (data.snmpResponse && (hasWalkedInterfaces || counterBaseline)) {
+    const previousCounters: SnmpOidCounterBaseline | undefined =
+      SnmpOidRateUtil.readBaseline(previousWalkLog);
+
+    const replacesInterfaces: boolean =
+      hasWalkedInterfaces &&
+      NetworkDeviceWalkUtil.isReceivedAfter(
+        receivedAt,
+        previousWalkLog?.["monitoredAt"],
+      );
+
+    const replacesCounters: boolean =
+      Boolean(counterBaseline) &&
+      NetworkDeviceWalkUtil.isReceivedAfter(
+        receivedAt,
+        previousCounters?.readAt,
+      );
+
+    // The baseline the verdict's statement writes; undefined leaves it.
+    let walkBaseline: JSONObject | undefined = undefined;
+
+    if (data.snmpResponse && (replacesInterfaces || replacesCounters)) {
       /*
        * What the next poll's rates are computed against, and nothing else.
        *
@@ -281,11 +310,11 @@ export default class NetworkDeviceWalkUtil {
        * a correct (longer) window, and one that read no counter leaves the
        * counters theirs.
        */
-      const lastWalkLog: JSONObject = hasWalkedInterfaces
+      const lastWalkLog: JSONObject = replacesInterfaces
         ? {
             snmpResponse: {
-              interfaces: JSON.parse(
-                JSON.stringify(data.snmpResponse.interfaces),
+              interfaces: NetworkDeviceWalkUtil.toRateBaselineInterfaces(
+                data.snmpResponse.interfaces || [],
               ),
             },
             monitoredAt: receivedAt,
@@ -299,30 +328,16 @@ export default class NetworkDeviceWalkUtil {
               : {}),
           };
 
-      const keptCounters: SnmpOidCounterBaseline | undefined =
-        counterBaseline || SnmpOidRateUtil.readBaseline(previousWalkLog);
+      const keptCounters: SnmpOidCounterBaseline | undefined = replacesCounters
+        ? counterBaseline
+        : previousCounters;
 
       if (keptCounters) {
         lastWalkLog[SNMP_OID_COUNTER_BASELINE_KEY] =
           keptCounters as unknown as JSONObject;
       }
 
-      await NetworkDeviceService.updateColumnsByIdWithoutHooks({
-        id: device.id,
-        data: {
-          lastWalkLog: lastWalkLog,
-        } as any,
-        /*
-         * The hooked path finds rows with `withDeleted: false`, so a device
-         * deleted between the read at the top of this walk and here was
-         * never written to. The raw path matches on `_id` alone, so keep
-         * that guard explicitly — a walk still in flight must not push a
-         * fresh log back onto a row the user just deleted.
-         */
-        expectedData: {
-          deletedAt: null,
-        },
-      });
+      walkBaseline = lastWalkLog;
     }
 
     /*
@@ -352,7 +367,8 @@ export default class NetworkDeviceWalkUtil {
      * Transceivers: this poll's optics folded into what the device had
      * stored, and judged - before inventory, metrics and criteria read the
      * response. Never fatal: a poll that cannot judge its optics leaves the
-     * stored ones alone.
+     * stored ones alone. Timed at the poll's receipt, like everything else
+     * the poll saw (OneUptime issue #7389).
      */
     let transceiverSnapshot: Array<NetworkDeviceTransceiver> | undefined =
       undefined;
@@ -361,7 +377,7 @@ export default class NetworkDeviceWalkUtil {
       transceiverSnapshot = NetworkDeviceWalkUtil.applyTransceivers({
         device: device,
         snmpResponse: data.snmpResponse,
-        now: OneUptimeDate.getCurrentDate(),
+        now: receivedAt,
       });
     } catch (err) {
       logger.error(
@@ -373,7 +389,10 @@ export default class NetworkDeviceWalkUtil {
     /*
      * Inventory sync also prunes data.snmpResponse.interfaces down to
      * monitored ports, so the metrics and criteria below only see ports the
-     * user cares about.
+     * user cares about. It stamps what the poll saw with the same receipt
+     * time, and writes nothing a newer poll of the device has written
+     * already (OneUptime issue #7389). It writes the rate baseline and the
+     * snapshots with the poll's verdict, in one statement (#7393).
      */
     await NetworkInventoryUtil.updateFromWalk({
       projectId: device.projectId,
@@ -383,7 +402,9 @@ export default class NetworkDeviceWalkUtil {
       pollMode: pollMode,
       snmpTableSnapshot: snmpTableSnapshot,
       transceiverSnapshot: transceiverSnapshot,
+      lastWalkLog: walkBaseline,
       probeId: data.probeId,
+      receivedAt: receivedAt,
       dnsResolution: data.pingResponse
         ? {
             hostname:
@@ -488,15 +509,24 @@ export default class NetworkDeviceWalkUtil {
           failureCause: failureCause,
           monitoredAt: data.monitoredAt,
           ingestedAt: OneUptimeDate.getCurrentDate(),
+          ...(data.dataReceivedAt
+            ? { dataReceivedAt: data.dataReceivedAt }
+            : {}),
         };
 
+        /*
+         * A monitor paused, archived or disabled since it was read above is
+         * refused, as expected: logged at debug, and the walk goes on to
+         * the next monitor (logMonitorEvaluationError, issue #8069).
+         */
         try {
           await MonitorResourceUtil.monitorResource(walkResponse);
         } catch (err) {
-          logger.error(
-            `Error evaluating device poll for monitor ${monitor.id.toString()}:`,
-          );
-          logger.error(err);
+          logMonitorEvaluationError({
+            error: err,
+            message: `Error evaluating device poll for monitor ${monitor.id.toString()}`,
+            attributes: { projectId: monitor.projectId.toString() },
+          });
         }
       }
     }
@@ -762,6 +792,52 @@ export default class NetworkDeviceWalkUtil {
   }
 
   /*
+   * The interfaces as the rate baseline keeps them: a copy, with a Fibre
+   * Channel port's counters and nothing else of its Fibre Channel side -
+   * its rates, type and down reason are this poll's to report, not the next
+   * one's to rate against, and a director's few hundred ports would
+   * otherwise add them to a jsonb rewritten on every poll.
+   */
+  public static toRateBaselineInterfaces(
+    interfaces: Array<SnmpInterface>,
+  ): Array<JSONObject> {
+    return interfaces.map((walked: SnmpInterface): JSONObject => {
+      const copy: JSONObject = JSON.parse(JSON.stringify(walked));
+
+      if (walked.fibreChannel) {
+        if (walked.fibreChannel.counters) {
+          copy["fibreChannel"] = {
+            counters: JSON.parse(JSON.stringify(walked.fibreChannel.counters)),
+          };
+        } else {
+          delete copy["fibreChannel"];
+        }
+      }
+
+      return copy;
+    });
+  }
+
+  /*
+   * Whether a poll received at `receivedAt` is newer than a reading the
+   * baseline keeps, stamped `storedAt` (an ISO string out of jsonb). A
+   * baseline with no readable time is replaced, as one with none at all.
+   */
+  public static isReceivedAfter(receivedAt: Date, storedAt: unknown): boolean {
+    if (typeof storedAt !== "string" && !(storedAt instanceof Date)) {
+      return true;
+    }
+
+    const stored: Date = new Date(storedAt);
+
+    if (isNaN(stored.getTime())) {
+      return true;
+    }
+
+    return receivedAt.getTime() > stored.getTime();
+  }
+
+  /*
    * The probe's ping result in the shape the criteria pipeline already
    * speaks (ProbeMonitorResponse.pingResponse, as Ping monitors report it),
    * so packet-loss criteria, metrics and evidence read it without a special
@@ -787,6 +863,12 @@ export default class NetworkDeviceWalkUtil {
           ? 0
           : 100;
 
+    const isReachable: boolean = ping.isOnline === true;
+    const failureCause: string | undefined =
+      !isReachable && ping.failureCause?.trim()
+        ? ping.failureCause.trim()
+        : undefined;
+
     return {
       packetsSent: ping.packetsSent ?? 0,
       packetsReceived: ping.packetsReceived ?? 0,
@@ -795,120 +877,125 @@ export default class NetworkDeviceWalkUtil {
         typeof ping.avgRttMs === "number" && isFinite(ping.avgRttMs)
           ? ping.avgRttMs
           : undefined,
+      /*
+       * The ping's own verdict (issue #11071): the poll's isOnline is the
+       * device's - ping OR the walk - and the ICMP criteria judge the ping
+       * alone.
+       */
+      isReachable: isReachable,
+      ...(failureCause ? { failureCause: failureCause } : {}),
     };
   }
 
   /*
-   * Every enabled Network Device monitor in the project watching one of
-   * the given devices. Shared by the walk fan-out above and the SNMP trap
-   * fan-out.
+   * Every Network Device monitor in the project whose steps name one of the
+   * given devices, with its steps and the flags that say it is paused.
+   * Shared by the poll fan-out above, the SNMP trap fan-out and the stale
+   * poll check. The caller skips paused monitors and the steps that name
+   * another device.
    *
-   * Two sources, unioned and deduped by id:
+   * Read through MonitorNetworkDevice, which Postgres keeps from every
+   * monitor's steps (see the model): one index lookup by device
+   * (MonitorNetworkDeviceService.findMonitorIdsWatching, which the device
+   * page's Monitors card asks too), then the monitors found, by id. The
+   * work is the device's, not the project's.
    *
-   *   1. Indexed: monitors whose `autoProvisionedNetworkDeviceId` is one of
-   *      the devices - every monitor a template, an auto-import rule or an
-   *      alert policy provisioned. Served by the partial index on that
-   *      column, so it costs one index probe per device however many
-   *      monitors the project has.
-   *   2. Legacy: hand-made monitors, which carry the device link only in
-   *      their step JSON. Restricted to rows with NO
-   *      autoProvisionedNetworkDeviceId (the indexed query already covered
-   *      the rest), paged, and filtered server-side on the step JSON.
+   * It used to read the steps of every hand-made Network Device monitor in
+   * the project (a monitor no template, rule or policy provisioned, which
+   * names its device only in its steps), in OFFSET pages of 10,000, and keep
+   * the ones naming the device - on every poll of every device and every
+   * trap: at 100,000 devices polled every five minutes, about 333 reads of
+   * all of them a second. The lookup by autoProvisionedNetworkDeviceId it
+   * ran beside that is gone too: a provisioned monitor's steps name its
+   * device like any other's, so the table holds it, and it also holds a
+   * provisioned monitor whose steps were edited to name another device,
+   * which neither query found.
    *
-   * The legacy scan is what this lookup used to be in full - one fetch of
-   * every Network Device monitor in the project per walk - and it shrinks
-   * as monitors move onto the column.
+   * `select` adds columns to the monitors read (the stale poll check wants
+   * createdAt).
    */
   public static async findMonitorsWatchingDevices(data: {
     projectId: ObjectID;
     deviceIds: Array<string>;
+    select?: Select<Monitor> | undefined;
   }): Promise<Array<Monitor>> {
-    if (data.deviceIds.length === 0) {
+    const deviceIds: Array<string> = Array.from(
+      new Set(
+        data.deviceIds.filter((deviceId: string): boolean => {
+          return ObjectID.isValidUUID(deviceId);
+        }),
+      ),
+    );
+
+    if (deviceIds.length === 0) {
       return [];
     }
 
-    const deviceIdSet: Set<string> = new Set(data.deviceIds);
+    const monitorIds: Set<string> = new Set();
 
-    const indexedMonitors: Array<Monitor> =
-      await NetworkDeviceWalkUtil.findNetworkDeviceMonitorsPaged({
-        projectId: data.projectId,
-        monitorType: MonitorType.NetworkDevice,
-        autoProvisionedNetworkDeviceId: QueryHelper.any(data.deviceIds),
-      });
-
-    const legacyMonitors: Array<Monitor> = (
-      await NetworkDeviceWalkUtil.findNetworkDeviceMonitorsPaged({
-        projectId: data.projectId,
-        monitorType: MonitorType.NetworkDevice,
-        autoProvisionedNetworkDeviceId: QueryHelper.isNull(),
-      })
-    ).filter((monitor: Monitor) => {
-      return (monitor.monitorSteps?.data?.monitorStepsInstanceArray || []).some(
-        (monitorStep: MonitorStep) => {
-          const referencedDeviceId: string | undefined =
-            monitorStep.data?.networkDeviceMonitor?.networkDeviceId;
-          return Boolean(
-            referencedDeviceId && deviceIdSet.has(referencedDeviceId),
-          );
+    for (const chunk of NetworkDeviceWalkUtil.toChunks(deviceIds)) {
+      for (const monitorId of await MonitorNetworkDeviceService.findMonitorIdsWatching(
+        {
+          projectId: data.projectId,
+          deviceIds: chunk,
         },
-      );
-    });
+      )) {
+        monitorIds.add(monitorId);
+      }
+    }
 
-    const seenMonitorIds: Set<string> = new Set();
+    if (monitorIds.size === 0) {
+      return [];
+    }
+
     const monitors: Array<Monitor> = [];
 
-    for (const monitor of [...indexedMonitors, ...legacyMonitors]) {
-      const monitorId: string | undefined = monitor.id?.toString();
-
-      if (!monitorId || seenMonitorIds.has(monitorId)) {
-        continue;
-      }
-
-      seenMonitorIds.add(monitorId);
-      monitors.push(monitor);
+    for (const chunk of NetworkDeviceWalkUtil.toChunks(
+      Array.from(monitorIds).sort(),
+    )) {
+      monitors.push(
+        ...(await MonitorService.findBy({
+          query: {
+            _id: QueryHelper.any(chunk),
+            // A row and its monitor always share a project; asked anyway.
+            projectId: data.projectId,
+            monitorType: MonitorType.NetworkDevice,
+          },
+          select: {
+            ...(data.select || {}),
+            _id: true,
+            projectId: true,
+            monitorSteps: true,
+            ...MONITOR_PAUSE_FLAGS_SELECT,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          limit: chunk.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        })),
+      );
     }
 
     return monitors;
   }
 
-  /*
-   * Every monitor matching the query, in id order so the pages stay
-   * stable while monitors are created or deleted underneath the scan.
-   */
-  private static async findNetworkDeviceMonitorsPaged(
-    query: Query<Monitor>,
-  ): Promise<Array<Monitor>> {
-    const monitors: Array<Monitor> = [];
-    let skip: number = 0;
+  private static toChunks(ids: Array<string>): Array<Array<string>> {
+    const chunks: Array<Array<string>> = [];
 
-    for (;;) {
-      const page: Array<Monitor> = await MonitorService.findBy({
-        query: query,
-        select: {
-          _id: true,
-          projectId: true,
-          monitorSteps: true,
-          ...MONITOR_PAUSE_FLAGS_SELECT,
-        },
-        sort: {
-          _id: SortOrder.Ascending,
-        },
-        limit: NetworkDeviceWalkUtil.FAN_OUT_PAGE_SIZE,
-        skip: skip,
-        props: {
-          isRoot: true,
-        },
-      });
-
-      monitors.push(...page);
-
-      if (page.length < NetworkDeviceWalkUtil.FAN_OUT_PAGE_SIZE) {
-        break;
-      }
-
-      skip += page.length;
+    for (
+      let index: number = 0;
+      index < ids.length;
+      index += NetworkDeviceWalkUtil.FAN_OUT_ID_CHUNK_SIZE
+    ) {
+      chunks.push(
+        ids.slice(index, index + NetworkDeviceWalkUtil.FAN_OUT_ID_CHUNK_SIZE),
+      );
     }
 
-    return monitors;
+    return chunks;
   }
 }

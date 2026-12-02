@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein Uptime-API-Token von Better Stack.** Verwenden Sie ein teambasiertes Uptime-Token: Es liest die Monitore, Heartbeats und Statusseiten dieses Teams. Der Import schreibt nie in Better Stack.
 - **Eine Zahlungsmethode, in OneUptime Cloud.** Monitore, die Prüfungen ausführen, werden nach Nutzung abgerechnet, auch im Free-Tarif. Fügen Sie daher vor dem Import unter **Projekteinstellungen** > **Abrechnung und Rechnungen** > **Abrechnung** eine hinzu. Ohne sie werden diese Monitore als nicht übernommen angezeigt.
 
@@ -58,7 +58,7 @@ Der Bericht zählt, was erstellt und nicht übernommen wurde, und listet jedes E
 | Status pages | Statusseiten | Jede Seite wird mit ihren Abschnitten als Gruppen und den Monitoren und Heartbeats übernommen, die sie zeigt. Ein Element, das Sie von Hand pflegen, wird zu einem manuellen Monitor. Eine Seite mit Passwort oder IP-Allowlist wird privat übernommen. |
 | Email subscribers | Statusseiten-Abonnenten | Bestätigte E-Mail-Abonnenten werden übernommen, sobald Sie bestätigen, dass Sie sie übertragen dürfen, und folgen denselben Ressourcen. Niemand erhält eine E-Mail, und jede Benachrichtigung von OneUptime enthält einen Link zum Abbestellen. |
 
-- **Status-, Expected-Status-Code-, Keyword- und Keyword-Absence-Monitore** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie eine andere Methode, Header oder einen JSON-Body senden. Ein Status-Monitor ist bei jeder 2xx-Antwort verfügbar, ein Expected-Status-Code-Monitor bei den Codes, die er nennt.
+- **Status-, Expected-Status-Code-, Keyword- und Keyword-Absence-Monitore** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie eine andere Methode, Header oder einen Body senden. Ein Status-Monitor ist bei jeder 2xx-Antwort verfügbar, ein Expected-Status-Code-Monitor bei den Codes, die er nennt.
 - **Ping- und TCP-Monitore** werden zu Ping- und Port-Monitoren. **SMTP-, POP- und IMAP-Monitore** werden zu Port-Monitoren auf ihrem Port: OneUptime prüft, ob der Port antwortet, nicht die Mail-Kommunikation.
 - **DNS-Monitore** werden zu DNS-Monitoren für den Namen, den sie abfragen, mit demselben Server.
 - **Heartbeats** werden zu Monitoren für eingehende Anfragen, die ausfallen, wenn für den Zeitraum und die Karenzzeit keine Anfrage gekommen ist. Jeder hat in OneUptime eine neue Adresse.
@@ -69,7 +69,7 @@ Jeder Monitor wird von den Sonden Ihres Projekts geprüft, so wie einer, den Sie
 ## Was nicht übernommen wird
 
 - **Verfügbarkeitsverlauf, Antwortzeiten und Vorfälle.** OneUptime beginnt mit den Prüfungen, wenn der Import fertig ist.
-- **Alarmkontakte und Integrationen.** Legen Sie in OneUptime fest, wer benachrichtigt wird, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Warnungskontakte und Integrationen.** Legen Sie in OneUptime fest, wer benachrichtigt wird, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Passwörter und Header, die ein Geheimnis enthalten können.** Ein Monitor, der sich anmeldet oder einen `Authorization`-, Cookie- oder Token-Header sendet, wird ohne ihn übernommen: Fügen Sie ihn mit einem [Monitor-Geheimnis](/docs/monitor/monitor-secrets) hinzu.
 - **UDP- und Playwright-Monitore.** OneUptime hat keinen Monitor, der dasselbe tut, und die Vorschau nennt jeden.
 - **Abonnenten, die ihr Abonnement nie bestätigt haben.** Sie bleiben in Better Stack.
@@ -82,7 +82,7 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 
 
 In OneUptime Cloud brauchen Monitore, die Prüfungen ausführen, eine Zahlungsmethode, und alles, wofür Ihr Tarif keinen Platz hat, wird als nicht übernommen angezeigt, mit dem, was es braucht.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
@@ -91,10 +91,10 @@ Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eing
 Öffnen Sie jeden unter **Monitore** und prüfen Sie seine ersten Ergebnisse. Ein Heartbeat-Monitor hat eine neue Adresse: Richten Sie den Job, der ihn anpingt, darauf aus.
 
 ### Festlegen, wer benachrichtigt wird
-Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaftsdienst** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
+Fügen Sie Ihren Monitoren Eigentümer hinzu oder den Vorfällen, die sie eröffnen, eine Bereitschaftsrichtlinie unter **Bereitschaft** > **Bereitschaftsrichtlinien**, damit die richtigen Personen erfahren, wenn etwas ausfällt.
 
 ### Die Adresse Ihrer Statusseite auf OneUptime umstellen
-Öffnen Sie die Seite unter **Statusseiten**, fügen Sie Ihre Domain unter **Benutzerdefinierte Domains** hinzu und ändern Sie dann ihren DNS-Eintrag. Danach erreichen Ihre Besucher und Abonnenten die neue Seite.
+Öffnen Sie die Seite unter **Statusseiten**, fügen Sie Ihre Domain unter **Benutzerdefinierte Domains** hinzu und ändern Sie dann ihren DNS-Eintrag. Danach erreichen Ihre Besucher und Abonnenten die neue Seite. Bis dahin zeigt der Bericht, wo jede übernommene Seite auf OneUptime erreichbar ist, mit **Link kopieren**.
 
 ### Die Prüfungen in Better Stack ausschalten
 Sobald OneUptime dasselbe prüft, pausieren Sie die Prüfungen in Better Stack, damit niemand doppelt benachrichtigt wird.

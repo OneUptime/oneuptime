@@ -1,4 +1,5 @@
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import Redis from "Common/Server/Infrastructure/Redis";
 import Semaphore, {
   SemaphoreMutex,
   SemaphoreLockTimeoutError,
@@ -8,11 +9,72 @@ import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import logger from "Common/Server/Utils/Logger";
+import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 
 export const MONITOR_SWEEP_BATCH_SIZE: number = 100;
 export const MONITOR_SWEEP_CONCURRENCY: number = 10;
+
+/*
+ * Whether sweep jobs should fan out due monitor evaluations horizontally via
+ * `QueueName.MonitorIngest` (`addBulk`) instead of running them inline on the
+ * single sweep pod. Enabled whenever Redis is connected (production) and not
+ * explicitly forced inline via `MONITOR_SWEEP_INLINE_ONLY=true`.
+ */
+export function shouldDispatchSweepToQueue(): boolean {
+  return (
+    Redis.isConnected() && process.env["MONITOR_SWEEP_INLINE_ONLY"] !== "true"
+  );
+}
+
+/*
+ * Bounded per-monitor parallel execution helper shared by `runMonitorSweep`
+ * and page-level sweep handlers (e.g. inline fallback when Redis queue
+ * dispatch is unavailable).
+ */
+export async function runPageMonitorsWithConcurrency(data: {
+  jobName: string;
+  monitors: Array<Monitor>;
+  concurrency?: number | undefined;
+  isAcquired: () => boolean;
+  processMonitor: (monitor: Monitor) => Promise<void>;
+}): Promise<void> {
+  if (data.monitors.length === 0) {
+    return;
+  }
+
+  const concurrency: number = Math.max(
+    1,
+    data.concurrency ?? MONITOR_SWEEP_CONCURRENCY,
+  );
+  let nextIndex: number = 0;
+
+  await Promise.all(
+    Array.from(
+      { length: Math.min(concurrency, data.monitors.length) },
+      async (): Promise<void> => {
+        while (nextIndex < data.monitors.length && data.isAcquired()) {
+          const monitor: Monitor = data.monitors[nextIndex++]!;
+          /*
+           * A monitor paused, archived or disabled since this page
+           * was read is refused by MonitorResource, as expected:
+           * logged at debug, and the sweep goes on
+           * (logMonitorEvaluationError, issue #8069).
+           */
+          try {
+            await data.processMonitor(monitor);
+          } catch (error) {
+            logMonitorEvaluationError({
+              error: error,
+              message: `${data.jobName}: error processing monitor ${monitor.id}`,
+            });
+          }
+        }
+      },
+    ),
+  );
+}
 
 /*
  * Keep at most one page of monitor JSON and ten evaluations in memory. An
@@ -24,7 +86,19 @@ export default async function runMonitorSweep(data: {
   jobName: string;
   queries: Array<Query<Monitor>>;
   select: Select<Monitor>;
-  processMonitor: (monitor: Monitor) => Promise<void>;
+  processMonitor?: ((monitor: Monitor) => Promise<void>) | undefined;
+  /*
+   * Optional page-level handler so sweep jobs can pipeline Redis checks
+   * across the whole page (1 MGET / pipeline instead of 3N round trips) and
+   * bulk-enqueue due monitors onto QueueName.MonitorIngest (#11746).
+   */
+  onPage?:
+    | ((
+        monitors: Array<Monitor>,
+        context: { isAcquired: () => boolean },
+      ) => Promise<void>)
+    | undefined;
+  concurrency?: number | undefined;
 }): Promise<void> {
   let mutex: SemaphoreMutex;
 
@@ -75,26 +149,24 @@ export default async function runMonitorSweep(data: {
           );
         }
         cursor = lastId;
-        let nextIndex: number = 0;
 
-        await Promise.all(
-          Array.from(
-            { length: Math.min(MONITOR_SWEEP_CONCURRENCY, monitors.length) },
-            async (): Promise<void> => {
-              while (nextIndex < monitors.length && mutex.isAcquired) {
-                const monitor: Monitor = monitors[nextIndex++]!;
-                try {
-                  await data.processMonitor(monitor);
-                } catch (error) {
-                  logger.error(
-                    `${data.jobName}: error processing monitor ${monitor.id}`,
-                  );
-                  logger.error(error);
-                }
-              }
+        if (data.onPage) {
+          await data.onPage(monitors, {
+            isAcquired: (): boolean => {
+              return mutex.isAcquired;
             },
-          ),
-        );
+          });
+        } else if (data.processMonitor) {
+          await runPageMonitorsWithConcurrency({
+            jobName: data.jobName,
+            monitors: monitors,
+            concurrency: data.concurrency,
+            isAcquired: (): boolean => {
+              return mutex.isAcquired;
+            },
+            processMonitor: data.processMonitor,
+          });
+        }
 
         if (monitors.length < MONITOR_SWEEP_BATCH_SIZE) {
           break;

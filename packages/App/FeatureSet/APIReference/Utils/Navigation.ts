@@ -1,6 +1,11 @@
 import { DataTypeCategory, DataTypeDocumentation } from "./DataTypes";
 import { ModelDocumentation } from "./Resources";
 import { TranslateFn } from "./I18n";
+import {
+  API_RESOURCE_CATEGORIES,
+  ApiResourceCategoryKey,
+  categorizeApiResource,
+} from "Common/Utils/ApiResourceCategories";
 
 /*
  * One description of the API reference's navigation, shared by everything that
@@ -109,22 +114,59 @@ function buildGuideSection(
 function buildResourceSection(
   options: BuildNavigationOptions,
 ): ReferenceNavSection {
+  if (options.resources.length === 0) {
+    return {
+      id: RESOURCES_SECTION_ID,
+      title: options.t("ui.resources"),
+      groups: [
+        {
+          title: null,
+          items: [],
+        },
+      ],
+    };
+  }
+
+  const buckets: Map<ApiResourceCategoryKey, Array<ReferenceNavItem>> = new Map<
+    ApiResourceCategoryKey,
+    Array<ReferenceNavItem>
+  >();
+
+  for (const resource of options.resources) {
+    const identifier: string =
+      resource.model?.tableName || resource.path || resource.name;
+    const categoryKey: ApiResourceCategoryKey =
+      categorizeApiResource(identifier);
+    const items: Array<ReferenceNavItem> = buckets.get(categoryKey) || [];
+
+    items.push({
+      name: resource.name,
+      slug: resource.path,
+      description: resource.description,
+      isEnglishName: true,
+    });
+    buckets.set(categoryKey, items);
+  }
+
+  const groups: Array<ReferenceNavGroup> = [];
+
+  for (const category of API_RESOURCE_CATEGORIES) {
+    const items: Array<ReferenceNavItem> | undefined = buckets.get(
+      category.key,
+    );
+
+    if (items && items.length > 0) {
+      groups.push({
+        title: category.title,
+        items: items,
+      });
+    }
+  }
+
   return {
     id: RESOURCES_SECTION_ID,
     title: options.t("ui.resources"),
-    groups: [
-      {
-        title: null,
-        items: options.resources.map((resource: ModelDocumentation) => {
-          return {
-            name: resource.name,
-            slug: resource.path,
-            description: resource.description,
-            isEnglishName: true,
-          };
-        }),
-      },
-    ],
+    groups: groups,
   };
 }
 

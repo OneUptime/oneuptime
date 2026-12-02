@@ -59,11 +59,11 @@ Abra **Configurações do projeto → Avançado → Chaves de API** e clique em 
 
 ### Dar a ela só o que precisa
 
-Uma exportação somente leitura precisa de uma única permissão, **Read Telemetry Service**: o inventário compartilha as permissões de telemetria em vez de ter as suas. Na página da chave, clique em **Adicionar permissão** e escolha-a. Para gravar valores de volta, adicione também **Edit Telemetry Service**.
+Uma exportação somente leitura precisa de uma única permissão, **Read Inventory Item**: o inventário compartilha as permissões de telemetria em vez de ter as suas. Na página da chave, clique em **Adicionar permissão** e escolha-a. Para gravar valores de volta, adicione também **Edit Inventory Item**.
 
 ### Copiar a chave
 
-Copie a **Chave de API** da página da chave e deixe-a disponível para a sua tarefa:
+Use a chave que o OneUptime mostrou a você uma única vez, quando você a criou, e deixe-a disponível para a sua tarefa:
 
 ```bash
 export ONEUPTIME_API_KEY="your-api-key"
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-Os `descriptiveAttributes` de cada dispositivo de rede trazem o nome do host, o endereço IP, o número de série, o endereço MAC, a marca, o modelo, o firmware, o sistema operacional, a função, o site e a localização: veja [Atributos de ativo dos dispositivos de rede](#atributos-de-ativo-dos-dispositivos-de-rede) abaixo. O restante do que o coletor sabe, como interfaces e vizinhos, fica no próprio registro Network Device: siga `resourceId` até `/api/network-device/:id/get-item`, ou busque `/api/network-device/get-list` diretamente.
+Os `descriptiveAttributes` de cada dispositivo de rede trazem o nome do host, o endereço IP, o número de série, o endereço MAC, a marca, o modelo, o firmware, o sistema operacional, a função, o site e a localização: veja [Atributos de ativo dos dispositivos de rede](#atributos-de-ativo-dos-dispositivos-de-rede) abaixo. O restante do que o coletor sabe, como interfaces e vizinhos, fica no próprio registro Dispositivo de rede: siga `resourceId` até `/api/network-device/:id/get-item`, ou busque `/api/network-device/get-list` diretamente.
 
 ### Em CSV
 
@@ -171,6 +171,7 @@ A [tabela de hosts](#atributos-de-ativo-dos-hosts) e a [tabela de dispositivos d
 | Nome do sistema operacional | `os.name` | Só dos SDKs que o informam: senão `os.description` cita o sistema |
 | Tipo de dispositivo | `device.type` | Opcional: carimbe da mesma forma (`Hypervisor`, `Workstation`) |
 | Localização | `device.location` | Opcional: carimbe da mesma forma (`Frankfurt DC, Rack B4`) |
+| Nível do patch de segurança | `android.os.security_patch` | Em um dispositivo Android: do Android Agent ou do gerenciador de dispositivos dele |
 
 Tudo o que está marcado com Sim vem do processador `resourcedetection` do coletor e já está na configuração que o OneUptime gera para você.
 
@@ -184,7 +185,7 @@ Os atributos são acrescentados e nunca apagados: um que deixa de ser informado 
 
 ## Atributos de ativo dos dispositivos de rede
 
-Um dispositivo de rede (`entityType: network.device`) é espelhado a partir do seu registro Network Device, e os seus `descriptiveAttributes` usam as mesmas chaves que um host usa para os mesmos dados, então uma coluna do CMDB guarda o número de série seja a linha um servidor ou um switch:
+Um dispositivo de rede (`entityType: network.device`) é espelhado a partir do seu registro Dispositivo de rede, e os seus `descriptiveAttributes` usam as mesmas chaves que um host usa para os mesmos dados, então uma coluna do CMDB guarda o número de série seja a linha um servidor ou um switch:
 
 | Campo | Chave | De onde vem |
 | --- | --- | --- |
@@ -232,9 +233,9 @@ Um item que desaparece entre execuções expirou (um item descoberto que ficou e
 
 ## Gravar de volta
 
-Os mesmos endpoints aceitam gravações, então uma sincronização pode enviar valores para `customFields`: por exemplo, a etiqueta de ativo que o seu CMDB já mantém, carimbada no item correspondente do OneUptime. A chave precisa de **Edit Telemetry Service** para isso.
+Os mesmos endpoints aceitam gravações, então uma sincronização pode enviar valores para `customFields`: por exemplo, a etiqueta de ativo que o seu CMDB já mantém, carimbada no item correspondente do OneUptime. A chave precisa de **Edit Inventory Item** para isso.
 
-Você também pode adicionar itens para coisas que o OneUptime não vê, com `POST /api/inventory-item`, um `entityType` de `external.service`, `external.database` ou `appliance` e um `displayName`. O OneUptime calcula a chave de identidade para você, e esses itens nunca expiram. A chave precisa de **Create Telemetry Service** para isso.
+Você também pode adicionar itens para coisas que o OneUptime não vê, com `POST /api/inventory-item`, um `entityType` de `external.service`, `external.database` ou `appliance` e um `displayName`. O OneUptime calcula a chave de identidade para você, e esses itens nunca expiram. A chave precisa de **Create Inventory Item** para isso.
 
 ## Solução de problemas
 
@@ -243,7 +244,7 @@ No OneUptime Cloud, as chaves de API só funcionam enquanto o projeto está no p
 :::
 
 :::details Toda requisição responde 422 You do not have permissions
-A chave não tem nenhuma permissão que leia o inventário. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: adicione **Read Telemetry Service** na página dela, como em [Antes de começar](#antes-de-começar).
+A chave não tem nenhuma permissão que leia o inventário. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: adicione **Read Inventory Item** na página dela, como em [Antes de começar](#antes-de-começar).
 :::
 
 :::details A lista volta sem as colunas de que preciso

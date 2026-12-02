@@ -37,6 +37,14 @@ import {
   sectionTitlesInOrder,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/code-repository/*/get-item", "/project-products"]);
 
 /*
  * Code is one product: the request box and every task first (/code), the
@@ -102,7 +110,7 @@ describe("Code's side menu", () => {
       linksIn("Developer").map((link: { title: string }): string => {
         return link.title;
       }),
-    ).toEqual(["Terraform", "API", "CLI", "AI Assistants"]);
+    ).toEqual(["Terraform", "Crossplane", "API", "CLI", "AI Assistants"]);
   });
 
   test("links into the current project, and marks Tasks on Code's first page", async () => {
@@ -132,7 +140,7 @@ describe("Code's side menu", () => {
 });
 
 describe("a repository's side menu", () => {
-  test("puts its tasks first, then its pull requests' production reviews, its settings, its Developer pages and, apart, deleting it", async () => {
+  test("puts its tasks first, then its pull requests' production reviews, its settings, its Developer pages and, apart, its audit logs and deleting it", async () => {
     goTo(`/dashboard/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}`);
     await renderMenu(
       <CodeRepositorySideMenu modelId={new ObjectID(REPOSITORY_ID)} />,
@@ -156,6 +164,10 @@ describe("a repository's side menu", () => {
     ]);
     expect(linksIn("Advanced")).toEqual([
       {
+        title: "Audit Logs",
+        href: repositoryRoute(PageMap.CODE_REPOSITORY_VIEW_AUDIT_LOGS),
+      },
+      {
         title: "Delete Repository",
         href: repositoryRoute(PageMap.CODE_REPOSITORY_VIEW_DELETE),
       },
@@ -173,6 +185,9 @@ describe("a repository's side menu", () => {
       repositoryRoute(PageMap.CODE_REPOSITORY_VIEW_PRODUCTION_REVIEWS),
     ).toBe(
       `/dashboard/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}/production-reviews`,
+    );
+    expect(repositoryRoute(PageMap.CODE_REPOSITORY_VIEW_AUDIT_LOGS)).toBe(
+      `/dashboard/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}/audit-logs`,
     );
     expect(repositoryRoute(PageMap.CODE_REPOSITORY_VIEW_DELETE)).toBe(
       `/dashboard/${PROJECT_ID}/code/repositories/${REPOSITORY_ID}/delete`,
@@ -285,19 +300,23 @@ describe("the navbar names Code as the product on every Code page", () => {
     expect(screen.queryByText("Home")).not.toBeInTheDocument();
   });
 
-  test.each([
-    ["AI Chat", "ai/chat", "Chat"],
-    ["AI Insights", "ai/insights", "Insights"],
-  ])(
-    "while the AI pages keep their own item (%s)",
-    (_page: string, path: string, product: string) => {
-      goTo(`/dashboard/${PROJECT_ID}/${path}`);
-      renderNavbar();
+  test("while AI Insights keeps its own navbar item, and /ai/chat does not claim Code", () => {
+    goTo(`/dashboard/${PROJECT_ID}/ai/insights`);
+    renderNavbar();
 
-      expect(screen.getByRole("button", { name: product })).toBeVisible();
-      expect(
-        screen.queryByRole("button", { name: "Code" }),
-      ).not.toBeInTheDocument();
-    },
-  );
+    expect(screen.getByRole("button", { name: "AI Insights" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Code" }),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+
+    // Ask AI lives permanently in the header rather than as a Products item.
+    goTo(`/dashboard/${PROJECT_ID}/ai/chat`);
+    renderNavbar();
+
+    expect(
+      screen.queryByRole("button", { name: "Code" }),
+    ).not.toBeInTheDocument();
+  });
 });

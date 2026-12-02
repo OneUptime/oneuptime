@@ -1,6 +1,9 @@
 import InstanceReceivingPeriodService, {
   ReceivingLedgerRead,
 } from "../../Services/InstanceReceivingPeriodService";
+import InstanceIngestLossPeriodService, {
+  IngestLossPeriod,
+} from "../../Services/InstanceIngestLossPeriodService";
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import TelemetryIngestBacklog from "./TelemetryIngestBacklog";
 import logger from "../Logger";
@@ -17,13 +20,19 @@ import ReceivingGapsUtil, {
  * What every verdict that rests on silence asks before it holds silence
  * against a resource: when was OneUptime itself not receiving (issue #2825)?
  *
- * Two sources:
+ * Three sources:
  *
  *   - The instance's receiving ledger (InstanceReceivingPeriod), written by
  *     every process that takes ingress traffic: restarts, upgrades and
  *     unreachable datastores, each followed by a short reconnect grace.
- *   - The Telemetry queue, live: while it is more than a minute behind, the
- *     data of the time since its oldest waiting job may not be readable yet.
+ *   - The ingest-loss ledger (InstanceIngestLossPeriod, written by
+ *     TelemetryIngestLoss): stretches of time whose data OneUptime accepted
+ *     and then could not store. Read as time it was not receiving - it could
+ *     not store data, NotReceiving says - so a lost batch never reads as a
+ *     resource gone silent (2026-11-27).
+ *   - The ingest queues, live: while they are more than a minute behind, the
+ *     data of the time since their oldest unstored batch may not be
+ *     readable yet (TelemetryIngestBacklog).
  *
  * And four questions the verdicts ask of them:
  *
@@ -67,14 +76,15 @@ export const TELEMETRY_EVALUATION_MAX_DEFERRAL_MS: number = 15 * 60_000;
 export interface TelemetryEvaluationPlan {
   evaluate: boolean;
   /*
-   * The end of the window to read: now, or the time of the oldest job still
-   * waiting while the ingest queue is behind, so the window holds data that
-   * has been read.
+   * The end of the window to read: when the check was due (windowEndsAt,
+   * now when none is given), or the time of the oldest job still waiting
+   * while the ingest queue is more than a minute behind that, so the window
+   * holds data that has been read.
    */
   evaluateUntil: Date;
   /*
-   * True when evaluateUntil is earlier than now because the ingest queue is
-   * behind; false when the window simply ends now.
+   * True when evaluateUntil is earlier than the window's end because the
+   * ingest queue is behind; false when the window ends where it was due to.
    */
   isIngestBehind: boolean;
   // Set when the check waits: what OneUptime was doing during its window.
@@ -212,9 +222,16 @@ export default class ReceivingCoverage {
    * Whether a telemetry check over a window of `windowInMs` can be judged
    * now, and up to when.
    *
-   * - While the ingest queue is behind, the window ends where the queue is
-   *   (its oldest waiting job) instead of now: the check judges data that has
-   *   been read, a little late, rather than missing data, on time.
+   * - The window ends at `windowEndsAt`: when the check was due, however
+   *   late it runs (issue #11248), so a monitor's windows follow on from one
+   *   another exactly. Never later than now; now when none is given.
+   * - While the ingest queue is more than a minute behind that end, the
+   *   window ends where the queue is (its oldest waiting job) instead: the
+   *   check judges data that has been read, a little late, rather than
+   *   missing data, on time. How far behind is measured from the window's
+   *   end, not from now - a check that runs late was due when the data it
+   *   reads had more time to be read - so a window holds at most the same
+   *   minute of data still waiting to be read as a check that runs on time.
    * - When the window holds time OneUptime was not receiving (or was just
    *   back and reconnecting), the check waits: no status change, no incident
    *   or alert opened, none resolved. It waits until that time is behind the
@@ -226,9 +243,19 @@ export default class ReceivingCoverage {
   public static async planTelemetryEvaluation(data: {
     windowInMs: number;
     now?: Date | undefined;
+    windowEndsAt?: Date | undefined;
   }): Promise<TelemetryEvaluationPlan> {
     const now: Date = data.now || OneUptimeDate.getCurrentDate();
     const nowMs: number = now.getTime();
+
+    const dueAtMs: number = data.windowEndsAt
+      ? new Date(data.windowEndsAt).getTime()
+      : Number.NaN;
+
+    // A due time to come (another server's clock ahead of this one's) is now.
+    const windowEndsAtMs: number = Number.isFinite(dueAtMs)
+      ? Math.min(dueAtMs, nowMs)
+      : nowMs;
 
     const backlog: CachedBacklog = await this.readBacklog(now);
     const backlogSinceMs: number | null =
@@ -236,9 +263,11 @@ export default class ReceivingCoverage {
 
     const isIngestBehind: boolean =
       backlogSinceMs !== null &&
-      nowMs - backlogSinceMs > INGEST_BACKLOG_ALLOWANCE_MS;
+      windowEndsAtMs - backlogSinceMs > INGEST_BACKLOG_ALLOWANCE_MS;
 
-    const evaluateUntilMs: number = isIngestBehind ? backlogSinceMs! : nowMs;
+    const evaluateUntilMs: number = isIngestBehind
+      ? backlogSinceMs!
+      : windowEndsAtMs;
 
     const evaluateUntil: Date = new Date(evaluateUntilMs);
     const windowStart: Date = new Date(
@@ -309,18 +338,29 @@ export default class ReceivingCoverage {
         return ReceivingGapsUtil.clip(cached.gaps, data.startsAt, data.endsAt);
       }
 
-      const read: ReceivingLedgerRead =
-        await InstanceReceivingPeriodService.readLedger({
+      const [read, lossPeriods]: [
+        ReceivingLedgerRead,
+        Array<IngestLossPeriod>,
+      ] = await Promise.all([
+        InstanceReceivingPeriodService.readLedger({
           startsAt: data.startsAt,
           endsAt: data.endsAt,
-        });
+        }),
+        this.readLossPeriods({
+          startsAt: data.startsAt,
+          endsAt: data.endsAt,
+        }),
+      ]);
 
       return ReceivingGapsUtil.clip(
-        ReceivingGapsUtil.gapsFromPeriods({
-          periods: read.periods,
-          latestReceivingAt: read.latestReceivingAt,
-          now: read.now,
-        }),
+        this.withLossGaps(
+          ReceivingGapsUtil.gapsFromPeriods({
+            periods: read.periods,
+            latestReceivingAt: read.latestReceivingAt,
+            now: read.now,
+          }),
+          lossPeriods,
+        ),
         data.startsAt,
         data.endsAt,
       );
@@ -348,20 +388,31 @@ export default class ReceivingCoverage {
         const horizonStartMs: number =
           nowMs - RECEIVING_LEDGER_CACHE_HORIZON_MS;
 
-        const read: ReceivingLedgerRead =
-          await InstanceReceivingPeriodService.readLedger({
+        const [read, lossPeriods]: [
+          ReceivingLedgerRead,
+          Array<IngestLossPeriod>,
+        ] = await Promise.all([
+          InstanceReceivingPeriodService.readLedger({
             startsAt: new Date(horizonStartMs),
             endsAt: now,
-          });
+          }),
+          this.readLossPeriods({
+            startsAt: new Date(horizonStartMs),
+            endsAt: now,
+          }),
+        ]);
 
         const fresh: CachedLedgerGaps = {
           readAtMs: nowMs,
           horizonStartMs,
-          gaps: ReceivingGapsUtil.gapsFromPeriods({
-            periods: read.periods,
-            latestReceivingAt: read.latestReceivingAt,
-            now: read.now,
-          }),
+          gaps: this.withLossGaps(
+            ReceivingGapsUtil.gapsFromPeriods({
+              periods: read.periods,
+              latestReceivingAt: read.latestReceivingAt,
+              now: read.now,
+            }),
+            lossPeriods,
+          ),
         };
 
         this.ledgerCache = fresh;
@@ -372,6 +423,48 @@ export default class ReceivingCoverage {
     }
 
     return await this.ledgerRead;
+  }
+
+  /*
+   * The ingest-loss ledger's stretches in [startsAt, endsAt]. Never throws:
+   * a ledger that cannot be read (its table not migrated yet, during an
+   * upgrade) adds no gap, as before it existed.
+   */
+  private static async readLossPeriods(data: {
+    startsAt: Date;
+    endsAt: Date;
+  }): Promise<Array<IngestLossPeriod>> {
+    try {
+      return await InstanceIngestLossPeriodService.readLossPeriods(data);
+    } catch (err) {
+      this.logError("Could not read when this instance lost telemetry", err);
+      return [];
+    }
+  }
+
+  /*
+   * The receiving ledger's gaps with the ingest-loss ledger's stretches
+   * added, as time OneUptime was not receiving: it could not store the data
+   * it received then.
+   */
+  public static withLossGaps(
+    gaps: Array<ReceivingGap>,
+    lossPeriods: Array<IngestLossPeriod>,
+  ): Array<ReceivingGap> {
+    if (lossPeriods.length === 0) {
+      return gaps;
+    }
+
+    return ReceivingGapsUtil.normalize([
+      ...gaps,
+      ...lossPeriods.map((period: IngestLossPeriod): ReceivingGap => {
+        return {
+          startsAt: period.startedAt,
+          endsAt: period.lastLostAt,
+          reason: ReceivingGapReason.NotReceiving,
+        };
+      }),
+    ]);
   }
 
   private static async getBacklogGap(now: Date): Promise<ReceivingGap | null> {
@@ -411,7 +504,7 @@ export default class ReceivingCoverage {
 
         try {
           oldestWaitingSince =
-            await TelemetryIngestBacklog.getOldestWaitingSince();
+            await TelemetryIngestBacklog.getOldestWaitingSince(now);
         } catch (err) {
           this.logError("Could not read how far behind ingest is", err);
         }

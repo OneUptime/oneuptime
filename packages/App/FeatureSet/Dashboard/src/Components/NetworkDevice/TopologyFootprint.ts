@@ -1,4 +1,5 @@
 import { NetworkTopologyNode } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
+import { isIpAddressLiteral } from "Common/Utils/NetworkDevice/DiscoveredDeviceIdentity";
 import { isEndpointNode } from "./EndpointNodeUtil";
 import {
   DEVICE_NODE_BASE_RADIUS,
@@ -63,6 +64,16 @@ export const DEVICE_LABEL_MAX_CHARS: number = 17;
 export const DEVICE_LABEL_MAX_LINES: number = 2;
 export const ENDPOINT_LABEL_MAX_CHARS: number = 11;
 export const ENDPOINT_LABEL_MAX_LINES: number = 2;
+/*
+ * The line under a name: an address (issue #5775), or an unnamed device's
+ * maker. Never wrapped, and wide enough for any IPv4 address - fifteen
+ * characters - on the narrowest node. A maker is a hint, not a name: it is
+ * cut to the endpoint's name width (ENDPOINT_LABEL_MAX_CHARS), so the long
+ * ones the address tables carry ("Seiko Epson Corporation") do not space
+ * the whole map out.
+ */
+export const DEVICE_SECONDARY_LABEL_MAX_CHARS: number = 17;
+export const ENDPOINT_SECONDARY_LABEL_MAX_CHARS: number = 15;
 
 /*
  * Hard cap on how much horizontal room a label may claim. Without it a
@@ -82,6 +93,102 @@ export const NODE_COLLISION_PADDING: number = 8;
  * pretending otherwise is what produces an unreadable hairball.
  */
 export const LABEL_VISIBILITY_MIN_SCALE: number = 0.55;
+
+// Characters a name's parts are joined with: a line may break after one.
+const NAME_SEPARATORS: string = "-_./:@";
+
+const isDigit: (character: string) => boolean = (
+  character: string,
+): boolean => {
+  return character >= "0" && character <= "9";
+};
+
+/*
+ * A letter has two cases; a CJK character has none but sits far above
+ * every separator, so both count. Written without Unicode property
+ * escapes, which the Dashboard's ES2017 target does not have.
+ */
+const isLetterOrDigit: (character: string) => boolean = (
+  character: string,
+): boolean => {
+  return (
+    isDigit(character) ||
+    character.toLowerCase() !== character.toUpperCase() ||
+    character.charCodeAt(0) >= 0x2e80
+  );
+};
+
+/*
+ * Whether a word reads well broken before its character at `index`: right
+ * after a separator ("core-" / "sw-01"), or where letters turn into digits
+ * or digits into letters ("WB0660RSVR" / "01", "WB0660TAB" / "010").
+ */
+const isNaturalBreak: (word: string, index: number) => boolean = (
+  word: string,
+  index: number,
+): boolean => {
+  const before: string = word.charAt(index - 1);
+  const after: string = word.charAt(index);
+  if (!before || !after) {
+    return false;
+  }
+  if (NAME_SEPARATORS.includes(before)) {
+    return true;
+  }
+  return (
+    isLetterOrDigit(before) &&
+    isLetterOrDigit(after) &&
+    isDigit(before) !== isDigit(after)
+  );
+};
+
+/**
+ * One word, cut into chunks no longer than `limit`.
+ *
+ * Cut every `limit` characters, a hostname one character too long put that
+ * character on a line of its own: "WB0660RSVR01" read "WB0660RSVR0" over
+ * "1" (issue #8152). A word that fits on two lines now breaks where its
+ * parts meet - after a separator, or between letters and digits - as late
+ * as both halves allow, and evenly when it has no such place. A word too
+ * long for two lines fills its first line and the rest is cut the same way,
+ * so the lines a label keeps, and the ellipsis it ends with, are unchanged.
+ */
+export const splitLongWord: (word: string, limit: number) => Array<string> = (
+  word: string,
+  limit: number,
+): Array<string> => {
+  const chunks: Array<string> = [];
+  let rest: string = word;
+  while (rest.length > limit) {
+    if (rest.length > 2 * limit) {
+      chunks.push(rest.slice(0, limit));
+      rest = rest.slice(limit);
+      continue;
+    }
+    // The first half is at most a line, and leaves at most a line behind.
+    const earliest: number = Math.max(1, rest.length - limit);
+    let cut: number = -1;
+    for (
+      let index: number = Math.min(limit, rest.length - 1);
+      index >= earliest;
+      index--
+    ) {
+      if (isNaturalBreak(rest, index)) {
+        cut = index;
+        break;
+      }
+    }
+    if (cut < 0) {
+      cut = Math.min(limit, Math.max(earliest, Math.ceil(rest.length / 2)));
+    }
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.length > 0) {
+    chunks.push(rest);
+  }
+  return chunks;
+};
 
 /*
  * Label wrapping. Device and endpoint names ("core-1.example.com", "Menu
@@ -107,18 +214,13 @@ export const wrapNodeLabel: (
   const lineLimit: number = Math.max(1, Math.floor(maxLines));
 
   /*
-   * Split into chunks that each fit on a line: words normally, and a hard
-   * split for a single word longer than the limit (long hostnames).
+   * Split into chunks that each fit on a line: words normally, and a split
+   * of a single word longer than the limit (long hostnames) - see
+   * splitLongWord, which keeps a name's parts together.
    */
   const chunks: Array<string> = [];
   for (const word of text.split(/\s+/)) {
-    if (word.length <= limit) {
-      chunks.push(word);
-      continue;
-    }
-    for (let i: number = 0; i < word.length; i += limit) {
-      chunks.push(word.slice(i, i + limit));
-    }
+    chunks.push(...splitLongWord(word, limit));
   }
 
   const lines: Array<string> = [];
@@ -156,22 +258,120 @@ export const wrapNodeLabel: (
   return lines;
 };
 
-/** The wrapped label lines a node renders, per its kind. */
-export const labelLinesForNode: (node: NetworkTopologyNode) => Array<string> = (
+/*
+ * One line, at most `maxChars` long. An address keeps its two ends - the
+ * network it is in and the host it is - and loses its middle; any other
+ * text keeps its start.
+ */
+export const fitLabelLine: (
+  text: string,
+  maxChars: number,
+  isAddress?: boolean,
+) => string = (
+  text: string,
+  maxChars: number,
+  isAddress: boolean = false,
+): string => {
+  const value: string = (text || "").trim();
+  const limit: number = Math.max(2, Math.floor(maxChars));
+
+  if (value.length <= limit) {
+    return value;
+  }
+
+  if (isAddress) {
+    const head: number = Math.ceil((limit - 1) / 2);
+    const tail: number = limit - 1 - head;
+    return `${value.slice(0, head)}…${value.slice(value.length - tail)}`;
+  }
+
+  return `${value.slice(0, limit - 1).replace(/\s+$/, "")}…`;
+};
+
+/*
+ * A node's name, wrapped to its kind's lines. A name that IS an address -
+ * a discovered device nothing named, which the map labels by its IP - is
+ * drawn whole on one line: "10.240.0.2" split as "10.240.0." over "2" is
+ * two meaningless halves.
+ */
+export const labelNameLinesForNode: (
   node: NetworkTopologyNode,
-): Array<string> => {
-  if (isEndpointNode(node)) {
+) => Array<string> = (node: NetworkTopologyNode): Array<string> => {
+  const isEndpoint: boolean = isEndpointNode(node);
+  const name: string = (node.name || "").trim();
+
+  if (name && isIpAddressLiteral(name)) {
+    return [
+      fitLabelLine(
+        name,
+        isEndpoint
+          ? ENDPOINT_SECONDARY_LABEL_MAX_CHARS
+          : DEVICE_SECONDARY_LABEL_MAX_CHARS,
+        true,
+      ),
+    ];
+  }
+
+  if (isEndpoint) {
     return wrapNodeLabel(
-      node.name || "",
+      name,
       ENDPOINT_LABEL_MAX_CHARS,
       ENDPOINT_LABEL_MAX_LINES,
     );
   }
-  return wrapNodeLabel(
-    node.name || "",
-    DEVICE_LABEL_MAX_CHARS,
-    DEVICE_LABEL_MAX_LINES,
-  );
+  return wrapNodeLabel(name, DEVICE_LABEL_MAX_CHARS, DEVICE_LABEL_MAX_LINES);
+};
+
+/*
+ * The line under a node's name (issue #5775): its IP address, when the name
+ * is something else - so "Front register" reads over "10.0.0.5" and a
+ * switch over the address it is polled at - and, for a discovered device
+ * with no name of its own, its maker under the address it is labelled by.
+ * The maker is never the name: every register in a store shares one.
+ * Empty when there is nothing to add.
+ */
+export const labelSecondaryLineForNode: (
+  node: NetworkTopologyNode,
+) => string = (node: NetworkTopologyNode): string => {
+  const isEndpoint: boolean = isEndpointNode(node);
+  const name: string = (node.name || "").trim();
+  const ipAddress: string = (node.ipAddress || "").trim();
+  const maxChars: number = isEndpoint
+    ? ENDPOINT_SECONDARY_LABEL_MAX_CHARS
+    : DEVICE_SECONDARY_LABEL_MAX_CHARS;
+
+  if (ipAddress && ipAddress !== name && isIpAddressLiteral(ipAddress)) {
+    return fitLabelLine(ipAddress, maxChars, true);
+  }
+
+  const vendor: string = (node.vendor || "").trim();
+
+  if (isEndpoint && vendor && vendor !== name) {
+    return fitLabelLine(vendor, ENDPOINT_LABEL_MAX_CHARS);
+  }
+
+  return "";
+};
+
+/**
+ * The label lines a node renders, per its kind: its name, wrapped, then the
+ * line under it when it has one (labelSecondaryLineForNode). The layout
+ * reserves room for every one of them; hasSecondaryLabelLine says whether
+ * the last is that secondary line, which the map draws a shade lighter.
+ */
+export const labelLinesForNode: (node: NetworkTopologyNode) => Array<string> = (
+  node: NetworkTopologyNode,
+): Array<string> => {
+  const lines: Array<string> = labelNameLinesForNode(node);
+  const secondary: string = labelSecondaryLineForNode(node);
+
+  return secondary ? [...lines, secondary] : lines;
+};
+
+export const hasSecondaryLabelLine: (node: NetworkTopologyNode) => boolean = (
+  node: NetworkTopologyNode,
+): boolean => {
+  return labelSecondaryLineForNode(node).length > 0;
 };
 
 export interface TopologyNodeFootprint {

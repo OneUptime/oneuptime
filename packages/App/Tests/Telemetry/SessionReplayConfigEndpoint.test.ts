@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  SessionReplayFrustrationSignalsConfig,
+  getDefaultSessionReplayFrustrationSettings,
+  toSessionReplayFrustrationSignalsConfig,
+} from "Common/Types/Rum/SessionReplayFrustrationSignals";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import {
@@ -270,10 +275,15 @@ jest.mock("../../FeatureSet/BrowserRecorder/Manifest", () => {
   return {
     __esModule: true,
     ARTIFACT_CONTENT_TYPE: "application/javascript",
+    IMMUTABLE_RECORDER_CACHE_CONTROL: "public, max-age=31536000, immutable",
     LOADER_CACHE_CONTROL: "public, max-age=300",
     RECORDER_CACHE_CONTROL: "no-store",
     getArtifactFilePath: jest.fn(),
+    getImmutableRecorderPath: jest.fn(),
     getLatestRecorderPath: jest.fn(),
+    getRecorderContentHash: jest.fn((): string | null => {
+      return null;
+    }),
     getRecorderVersion: jest.fn((): string | null => {
       return "latest";
     }),
@@ -289,6 +299,8 @@ import SessionReplayGateCache from "Common/Server/Utils/SessionReplay/SessionRep
 import SessionReplayTargeting from "Common/Server/Utils/SessionReplay/SessionReplayTargeting";
 import SessionReplayUsage from "Common/Server/Utils/SessionReplay/SessionReplayUsage";
 import {
+  getImmutableRecorderPath,
+  getRecorderContentHash,
   getRecorderIntegrity,
   getRecorderVersion,
 } from "../../FeatureSet/BrowserRecorder/Manifest";
@@ -315,6 +327,10 @@ const getRecorderVersionMock: MockedFn =
   getRecorderVersion as unknown as MockedFn;
 const getRecorderIntegrityMock: MockedFn =
   getRecorderIntegrity as unknown as MockedFn;
+const getRecorderContentHashMock: MockedFn =
+  getRecorderContentHash as unknown as MockedFn;
+const getImmutableRecorderPathMock: MockedFn =
+  getImmutableRecorderPath as unknown as MockedFn;
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
 const RUM_APPLICATION_ID: ObjectID = ObjectID.generate();
@@ -332,6 +348,37 @@ const EXPECTED_CONFIG_VARY: string = [
   SESSION_REPLAY_RECORDER_KIND_HEADER,
   SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER,
 ].join(", ");
+
+/*
+ * An application that changed every rule and named signals of its own: what
+ * the gate hands the endpoint (SessionReplayGatePolicy.frustrationSignals).
+ */
+const CUSTOM_FRUSTRATION_SIGNALS: SessionReplayFrustrationSignalsConfig = {
+  rageClick: {
+    isEnabled: true,
+    clickCount: 5,
+    windowMs: 1500,
+    radiusPx: 40,
+    ignoreSelectors: [".quantity-stepper"],
+  },
+  deadClick: { isEnabled: false, timeoutMs: 3000, ignoreSelectors: [] },
+  errorClick: { isEnabled: true, windowMs: 2000 },
+  refreshRage: { isEnabled: true, reloadCount: 4, windowSeconds: 30 },
+  customSignals: [
+    {
+      name: "Payment failed",
+      trigger: "event",
+      match: "payment_failed",
+      isFrustration: true,
+    },
+    {
+      name: "Help opened",
+      trigger: "click",
+      match: "#help",
+      isFrustration: false,
+    },
+  ],
+};
 
 function buildPolicy(overrides?: Record<string, unknown>): unknown {
   return {
@@ -357,6 +404,11 @@ function buildPolicy(overrides?: Record<string, unknown>): unknown {
     lcpBudgetMs: 4000,
     longTaskBudgetMs: 200,
     slowRequestBudgetMs: 5000,
+    frustrationSignals: CUSTOM_FRUSTRATION_SIGNALS,
+    isProductAnalyticsEnabled: false,
+    productAnalyticsUserPropertyKeys: [],
+    pageRules: { recordOnly: [], neverRecord: [] },
+    readableEventPropertyKeys: [],
     configEpoch: 77,
     ...overrides,
   };
@@ -1197,5 +1249,225 @@ describe("GET /session-replay/v1/config sameOriginTracePropagation", () => {
         return body["sameOriginTracePropagation"];
       }),
     ).toEqual([true, false, false]);
+  });
+});
+
+/*
+ * What counts as frustration reaches the recorders on this response: the
+ * browser recorder and the React Native one read the same field, and a
+ * recorder that is told to stop still gets a complete config.
+ */
+describe("GET /session-replay/v1/config frustrationSignals", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRecorderVersionMock.mockImplementation((): string => {
+      return LATEST_RECORDER_VERSION;
+    });
+    getRecorderIntegrityMock.mockImplementation((): null => {
+      return null;
+    });
+    consumeTargetMock.mockResolvedValue(false as never);
+    updateLastSeenMock.mockResolvedValue(undefined as never);
+    bytesUsedTodayMock.mockResolvedValue(0 as never);
+    bytesUsedThisMonthMock.mockResolvedValue(0 as never);
+  });
+
+  test("a live config carries the application's rules and signals as the gate read them", async () => {
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["enabled"]).toBe(true);
+    expect(body["frustrationSignals"]).toEqual(CUSTOM_FRUSTRATION_SIGNALS);
+  });
+
+  test("the React Native recorder gets the same signals as the browser one", async () => {
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest({
+        [SESSION_REPLAY_RECORDER_KIND_HEADER]: "rn-view-tree",
+        [SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER]: "com.example.checkout",
+      }),
+      buildResponse(),
+    );
+
+    expect(body["enabled"]).toBe(true);
+    expect(body["frustrationSignals"]).toEqual(CUSTOM_FRUSTRATION_SIGNALS);
+  });
+
+  test("the disabled response carries the built-in rules, never an absent field", async () => {
+    getPolicyMock.mockResolvedValue(null as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["enabled"]).toBe(false);
+    expect(body["frustrationSignals"]).toEqual(
+      toSessionReplayFrustrationSignalsConfig(
+        getDefaultSessionReplayFrustrationSettings(),
+      ),
+    );
+  });
+});
+
+/*
+ * The replay policy's page rules (#7502) and readable event properties
+ * (#7501) reach the recorders on this response, the empty lists too: the
+ * browser recorder reads an absent field as every page recorded and no
+ * property readable, and the server always says which.
+ */
+describe("GET /session-replay/v1/config pageRules and readableEventPropertyKeys", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRecorderVersionMock.mockImplementation((): string => {
+      return LATEST_RECORDER_VERSION;
+    });
+    getRecorderIntegrityMock.mockImplementation((): null => {
+      return null;
+    });
+    consumeTargetMock.mockResolvedValue(false as never);
+    updateLastSeenMock.mockResolvedValue(undefined as never);
+    bytesUsedTodayMock.mockResolvedValue(0 as never);
+    bytesUsedThisMonthMock.mockResolvedValue(0 as never);
+  });
+
+  test("a live config carries the rules and the keys as the gate read them", async () => {
+    getPolicyMock.mockResolvedValue(
+      buildPolicy({
+        pageRules: { recordOnly: ["/checkout*"], neverRecord: ["/admin*"] },
+        readableEventPropertyKeys: ["step", "setup"],
+      }) as never,
+    );
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["enabled"]).toBe(true);
+    expect(body["pageRules"]).toEqual({
+      recordOnly: ["/checkout*"],
+      neverRecord: ["/admin*"],
+    });
+    expect(body["readableEventPropertyKeys"]).toEqual(["step", "setup"]);
+  });
+
+  test("an application without them says so: every page, no readable property", async () => {
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["pageRules"]).toEqual({ recordOnly: [], neverRecord: [] });
+    expect(body["readableEventPropertyKeys"]).toEqual([]);
+  });
+
+  test("the disabled response needs neither: it records nothing", async () => {
+    getPolicyMock.mockResolvedValue(null as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["enabled"]).toBe(false);
+    expect(body["readableEventPropertyKeys"]).toBeUndefined();
+  });
+});
+
+describe("immutable content-hashed recorder artifact delivery", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getRecorderVersionMock.mockReturnValue(LATEST_RECORDER_VERSION);
+    getRecorderIntegrityMock.mockReturnValue(RECORDER_INTEGRITY);
+    getRecorderContentHashMock.mockReturnValue("AbCdEf0123456789");
+    consumeTargetMock.mockResolvedValue(false as never);
+    updateLastSeenMock.mockResolvedValue(undefined as never);
+    bytesUsedTodayMock.mockResolvedValue(0 as never);
+    bytesUsedThisMonthMock.mockResolvedValue(0 as never);
+  });
+
+  test("advertises recorderArtifactHash in /config for dom clients", async () => {
+    getPolicyMock.mockResolvedValue(buildPolicy() as never);
+
+    const body: JSONObject = await callConfigRoute(
+      buildRequest(),
+      buildResponse(),
+    );
+
+    expect(body["recorderArtifactHash"]).toBe("AbCdEf0123456789");
+  });
+
+  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", () => {
+    const handlers: Array<unknown> =
+      registeredGetHandlers["/session-replay/latest/recorder.:hash.js"] || [];
+    const handler: (req: ExpressRequest, res: ExpressResponse) => void =
+      handlers[handlers.length - 1] as (
+        req: ExpressRequest,
+        res: ExpressResponse,
+      ) => void;
+
+    expect(typeof handler).toBe("function");
+
+    /* Matching hash -> 200 with public, max-age=31536000, immutable. */
+    getImmutableRecorderPathMock.mockReturnValue("/tmp/recorder.js");
+    const headers: Record<string, string> = {};
+    const sendFile: MockedFn = jest.fn();
+    const resMatch: {
+      setHeader: (k: string, v: string) => void;
+      sendFile: MockedFn;
+      status: MockedFn;
+      end: MockedFn;
+    } = {
+      setHeader: (k: string, v: string): void => {
+        headers[k] = v;
+      },
+      sendFile: sendFile,
+      status: jest.fn().mockReturnThis(),
+      end: jest.fn(),
+    };
+    handler(
+      { params: { hash: "AbCdEf0123456789" } } as unknown as ExpressRequest,
+      resMatch as unknown as ExpressResponse,
+    );
+    expect(sendFile).toHaveBeenCalledWith(
+      "/tmp/recorder.js",
+      expect.any(Function),
+    );
+    expect(headers["Cache-Control"]).toBe(
+      "public, max-age=31536000, immutable",
+    );
+
+    /* Mismatched hash -> 404 with no-store. */
+    getImmutableRecorderPathMock.mockReturnValue(null);
+    const missHeaders: Record<string, string> = {};
+    const endMiss: MockedFn = jest.fn();
+    const statusMiss: MockedFn = jest.fn(() => {
+      return { end: endMiss };
+    });
+    const resMiss: {
+      setHeader: (k: string, v: string) => void;
+      status: MockedFn;
+    } = {
+      setHeader: (k: string, v: string): void => {
+        missHeaders[k] = v;
+      },
+      status: statusMiss,
+    };
+    handler(
+      { params: { hash: "stalehash00000000" } } as unknown as ExpressRequest,
+      resMiss as unknown as ExpressResponse,
+    );
+    expect(statusMiss).toHaveBeenCalledWith(404);
+    expect(endMiss).toHaveBeenCalledTimes(1);
+    expect(missHeaders["Cache-Control"]).toBe("no-store");
   });
 });

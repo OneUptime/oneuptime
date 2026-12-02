@@ -1,20 +1,23 @@
 import PageComponentProps from "../../PageComponentProps";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import Route from "Common/Types/API/Route";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import Navigation from "Common/UI/Utils/Navigation";
 import UserUtil from "Common/UI/Utils/User";
 import NamedSentence from "Common/UI/Components/DeleteConfirmation/NamedSentence";
 import User from "Common/Models/DatabaseModels/User";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import Project from "Common/Models/DatabaseModels/Project";
+import { getDialogWhatFailed } from "Common/UI/Utils/DialogWhatFailed";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -105,9 +108,15 @@ const DeleteAccount: FunctionComponent<
         requestOptions: {},
       });
 
-      // Clear user session and force redirect to login page
-      UserUtil.logout();
-      window.location.href = "/accounts/login";
+      /*
+       * Signed out on the server first - its answer clears the session's
+       * cookies - and only then sent to the sign-in page (issue #9508): a
+       * page change at once cancelled the sign-out in Firefox.
+       */
+      await UserUtil.logout();
+      Navigation.navigate(new Route("/accounts/login"), {
+        forceNavigate: true,
+      });
     } catch (err) {
       setDeleteError(API.getFriendlyMessage(err));
       setShowDeleteErrorModal(true);
@@ -129,7 +138,7 @@ const DeleteAccount: FunctionComponent<
         className="mb-5"
       />
 
-      {isLoading && <ComponentLoader />}
+      {isLoading && <DetailListSkeleton fields={2} columns={1} />}
 
       {error && <ErrorMessage message={error} />}
 
@@ -156,7 +165,7 @@ const DeleteAccount: FunctionComponent<
             </ul>
             <p className="text-sm text-gray-600 mt-4">
               {translator.translateText(
-                "To leave a project, go to the project settings and remove yourself from all teams, or ask a project admin to remove you.",
+                "To leave a project, go to the project settings and remove yourself from all teams, or ask a Project Admin to remove you.",
               )}
             </p>
           </div>
@@ -217,6 +226,11 @@ const DeleteAccount: FunctionComponent<
         <ConfirmModal
           description={deleteError}
           title="Delete Error"
+          // What failed is the Delete Account the person pressed (#7680).
+          errorWhatFailed={getDialogWhatFailed(
+            translator,
+            translator.translateText("Delete Account") || "Delete Account",
+          )}
           onSubmit={() => {
             setShowDeleteErrorModal(false);
             setDeleteError("");

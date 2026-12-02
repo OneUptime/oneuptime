@@ -6,7 +6,7 @@ Die Konfiguration von Warnungen liegt unter **Warnungen**, nicht in den **Projek
 - [Die Regeln, die eine neue Warnung durchläuft](#die-regeln-die-eine-neue-warnung-durchläuft): Der Reihe nach, und was jede bewirkt.
 - [Bereitschaftsregeln](#bereitschaftsregeln): Die richtigen Personen alarmieren, ohne jedes Mal eine Richtlinie zu wählen.
 - [Erinnerungsregeln](#erinnerungsregeln): Eigentümer erinnern, solange eine Warnung offen bleibt.
-- [Einstellungen](#einstellungen): Notiz-Vorlagen, benutzerdefinierte Felder, Messungen, Episodenzugehörigkeit und Nummerierung.
+- [Einstellungen](#einstellungen): Notiz-Vorlagen, benutzerdefinierte Felder, Messungen, Episodenzugehörigkeit, Nummerierung und Datenaufbewahrung.
 :::
 
 ## Wo die Warnungseinstellungen liegen
@@ -24,7 +24,7 @@ Die Konfiguration von Warnungen liegt unter **Warnungen**, nicht in den **Projek
 | **Beschriftungsregeln** | Fügt passenden Warnungen und Episoden Beschriftungen hinzu.                                     |
 | **Erinnerungsregeln**   | Erinnert Eigentümer in einem Intervall, solange eine Warnung offen ist.                         |
 
-Der Bereich **Einstellungen** enthält **Warnungsstatus** und **Warnungsschweregrad**, beschrieben unter [Warnungsstatus & Schweregrade](/docs/alerts/states-and-severities), dann **Notiz-Vorlagen**, **Benutzerdefinierte Felder**, **Messungen**, **Episodenzugehörigkeit** und **Nummerierung**, beschrieben weiter unten.
+Der Bereich **Einstellungen** enthält **Warnungsstatus** und **Warnungsschweregrad**, beschrieben unter [Warnungsstatus & Schweregrade](/docs/alerts/states-and-severities), dann **Notiz-Vorlagen**, **Benutzerdefinierte Felder**, **Messungen**, **Episodenzugehörigkeit**, **Nummerierung** und **Datenaufbewahrung**, beschrieben weiter unten.
 
 Zwei weitere Bereiche wirken auf Warnungen. **Warnungen → KI → Einstellungen** entscheidet, was OneUptime AI von selbst tut: **Neue Warnungen untersuchen**, in neuen Projekten eingeschaltet, und **Neue Warnungen automatisch beheben**, aus, bis Sie es einschalten. Siehe [AI SRE](/docs/ai/ai-sre). **Warnungen → Arbeitsbereich** enthält die Slack- und Microsoft-Teams-Regeln, die Warnungen und Episoden in Kanäle posten, und seinen Tab **Zusammenfassung**. Siehe [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ Die Regeln unterscheiden sich darin, wie mehrere Treffer aufgelöst werden:
 - **Gruppierungsregeln**, **Vorfallsregeln** und **Erinnerungsregeln** werden von oben nach unten in ihrer Liste geprüft, und der erste Treffer gewinnt. Ziehen Sie eine Regel, um ihren Platz zu ändern; eine neue Regel kommt ans Ende.
 - **Bereitschaftsregeln**, **Eigentümerregeln**, **Beschriftungsregeln**, **Datenschutzregeln** und **Runbook-Regeln** wirken alle, wenn sie zutreffen. Bereitschaftsrichtlinien, Eigentümer und Beschriftungen, die mehrere Regeln hinzufügen, werden einmal hinzugefügt.
 
-**Bereitschaftsregeln**, **Eigentümerregeln**, **Beschriftungsregeln** und **Datenschutzregeln** haben zwei Tabs: **Warnungsregeln** für Warnungen und **Episodenregeln**, die auf jede neue Warnungsepisode genauso wirken. Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** im Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein rotes **Deaktiviert**.
+**Bereitschaftsregeln**, **Eigentümerregeln**, **Beschriftungsregeln** und **Datenschutzregeln** haben zwei Tabs: **Warnungsregeln** für Warnungen und **Episodenregeln**, die auf jede neue Warnungsepisode genauso wirken. Eine neue Regel beginnt aktiviert; schalten Sie **Aktiviert** im Bearbeitungsformular aus, um sie zu pausieren, und die Liste zeigt für jede Regel ein grünes **Aktiviert** oder ein graues **Deaktiviert**.
 
 Die meisten Regeln wirken auf Warnungen und Episoden, die nach dem Speichern erstellt werden. Um eine Eigentümer-, Beschriftungs- oder Datenschutzregel auf bereits vorhandene anzuwenden, nutzen Sie **Jetzt ausführen**: siehe [Regeln für bestehende Ressourcen ausführen](/docs/configuration/run-rules-now). Erinnerungsregeln sind die Ausnahme: Das Speichern einer solchen gleicht jede offene Warnung neu ab.
 
@@ -87,13 +87,21 @@ Klicken Sie auf **Bereitschaftsregel für Warnungen erstellen**. Unter **Überei
 Wählen Sie unter **Bereitschaftsrichtlinien** die **Bereitschaftsrichtlinien**, über die die Regel alarmiert. Ihr **Name** folgt ihnen, etwa „Platform on-call alarmieren“, bis Sie einen eigenen eingeben, und eine **Beschreibung** wartet unter **Weitere Felder**. Erstellen Sie dann die Regel.
 :::
 
-Ein Schweregrad alarmiert für sich niemanden: Eine Bereitschaftsregel, die auf **Warnungsschweregrade** prüft, ist der Weg, „bei jeder Warnung mit Schweregrad Hoch das Datenbankteam alarmieren“ einzurichten. Um zu sehen, was für eine Warnung lief, öffnen Sie ihre Seite **Bereitschaftsausführungen**. Jede Person wird dann so erreicht, wie sie es unter **Benutzereinstellungen → Bereitschaftsregeln** auf dem Tab **Warnungen** eingerichtet hat; siehe [Eskalationsregeln](/docs/on-call/escalation-rules).
+Ein Schweregrad alarmiert für sich niemanden: Eine Bereitschaftsregel, die auf **Warnungsschweregrade** prüft, ist der Weg, „bei jeder Warnung mit Schweregrad Hoch das Datenbankteam alarmieren“ einzurichten. Um zu sehen, was für eine Warnung lief, öffnen Sie ihre Seite **Bereitschaftsausführungen**. Jede Person wird dann so erreicht, wie sie es unter **Benutzereinstellungen → Wie ich erreichbar bin** auf dem Tab **Warnungen** eingerichtet hat; siehe [Eskalationsregeln](/docs/on-call/escalation-rules).
+
+Eine Bereitschaftsregel kann auch prüfen, wem die Warnung gehört. **Eigentümer der Warnung** mit **Ist eines von** trifft zu, wenn eine der Personen und Teams, die Sie wählen, unter den Eigentümern der Warnung ist, und mit **Ist keines von**, wenn keine davon es ist. Es zählen nur die Personen und Teams, die als Eigentümer hinzugefügt wurden: Die Mitgliedschaft in einem Eigentümer-Team zählt nicht. Eigentümer werden oft erst nach dem Erstellen einer Warnung hinzugefügt, von Hand, durch einen Workflow oder aus Slack. Wird einer Warnung, die nicht behoben ist, ein Eigentümer hinzugefügt oder entfernt, werden die Regeln mit einer Bedingung **Eigentümer der Warnung** erneut geprüft: Eine Regel, zu der die Warnung nun passt, alarmiert ihre Richtlinien einmal, und der Feed der Warnung sagt, warum. **Wenn das ausfällt** gleicht diese Regeln mit den Eigentümern ab, die eine Warnung eines Monitors haben wird: den Personen und Teams, die ihre Kriterien nennen, den Eigentümern des Netzwerkgeräts, das er überwacht, und denen, die Eigentümerregeln hinzufügen.
 
 Eine Regel alarmiert, sobald eine Warnung zu ihr passt. Damit sie stattdessen auf die Arbeitszeiten wartet, beantworten Sie **Wann soll diese Regel alarmieren?** unter **Weitere Felder** mit **Nur während der Arbeitszeiten**. Die **Arbeitszeiten** beginnen mit Montag bis Freitag, 09:00 bis 17:00, in Ihrer eigenen Zeitzone: Wählen Sie andere Tage, eine andere **Startzeit** oder **Endzeit** oder eine andere **Zeitzone**, und ein Satz unter der Auswahl sagt, was passiert. In der Liste zeigt die Regel ihre Zeiten unter ihrem Namen. Eine Warnung, die außerhalb dieser Zeiten passt, bekommt einen Lauf, der wartet und niemanden alarmiert; sobald die Arbeitszeiten beginnen, alarmiert die Richtlinie über ihre erste Eskalationsregel und eskaliert wie gewohnt. Wird die Warnung vorher bestätigt oder behoben, wird niemand alarmiert. Ändert sich die Warnung, während sie wartet, und passt sie nun zu einer Regel, die sofort alarmiert, etwa weil ihr Schweregrad erhöht wurde, beginnt der Lauf umgehend zu alarmieren, und der Feed der Warnung sagt, warum. Zwei Regeln, die dieselbe Richtlinie auslösen, lösen sie aus, sobald eine von beiden es zulässt: Eine Regel für Ihre höchsten Schweregrade, die sofort alarmiert, neben einer Regel für den Rest, die auf die Arbeitszeiten wartet, hält die Nächte ruhig.
 
+Arbeitszeiten, die über die API, Terraform oder den MCP-Server geschrieben werden, liegen an den Tagen, die sie nennen: `startTime` und `endTime` jedes wöchentlichen Fensters müssen in der `workingHoursTimezone` der Regel auf seinen `startDay` und `endDay` fallen, sonst wird das Schreiben mit einem `400` abgelehnt, der das Fenster nennt und eine Zeit am genannten Tag angibt, die gesendet werden kann. Ein weggelassener Tag wird aus seiner Zeit ergänzt, und eine neue `workingHoursTimezone`, die ohne die Arbeitszeiten geschrieben wird, behält diese auf ihrer Uhr, wie es das Formular tut. Ein Upgrade von OneUptime verschob jedes gespeicherte Fenster, dessen Zeiten auf einen anderen Tag fielen als den, den es nannte, und in keiner Zeitzone auf diesen Tag, zur selben Uhrzeit auf den Tag, den es nennt, und vermerkte das im Feed jeder Bereitschaftsrichtlinie, die die Regel alarmiert. Ein Fenster, das eine Zeitzone erklären könnte, blieb unverändert, sodass es weiter wie bisher alarmiert: Die Regel zeigt **Arbeitszeiten zu prüfen** unter ihrem Namen, und ihr Formular sagt, als was das Fenster gespeichert wurde. Wählen Sie die gemeinten Tage und speichern Sie dann die Regel.
+
+Eine Regel alarmiert die Personen ihrer Richtlinien, damit sie die Warnung bearbeiten: Wer die Alarmierung bestätigt, bestätigt die Warnung. Um ein Team auf dem Laufenden zu halten, während ein anderes die Warnung bearbeitet, beantworten Sie **Die Personen dieser Richtlinien alarmieren als** unter **Weitere Felder** mit **Beobachter**. Ihre Alarmierung sagt, dass sie Beobachter sind, und wer sie bestätigt, sagt damit nur, dass er sie gesehen hat: Die Warnung wird nicht bestätigt, und keine andere Alarmierung endet. Ihre Alarmierung läuft weiter, bis einer von ihnen antwortet oder die Warnung behoben ist, und in der Liste sagt die Regel unter ihrem Namen, dass sie als Beobachter alarmiert. Eine Richtlinie, die eine passende Regel zum Bearbeiten und eine andere als Beobachter alarmiert, alarmiert zum Bearbeiten.
+
+Eine Regel kann Teams gehören. **Zuständige Teams** unter **Weitere Felder** beschränkt sie auf die Teams, die Sie auswählen: Nur deren Mitglieder und Projektadministratoren können sie bearbeiten oder löschen, alle anderen, die Regeln sehen, sehen sie schreibgeschützt. Eine Regel, die keinem Team gehört, können alle ändern, die Bereitschaftsregeln bearbeiten dürfen, und auch Episodenregeln können Teams gehören. Siehe [Regeln, die Teams gehören](/docs/permissions/index#regeln-die-teams-gehören).
+
 ## Vorfallsregeln
 
-**Warnungen → Regeln → Vorfallsregeln** macht aus Warnungen von selbst Vorfälle. Die erste Regel, von oben nach unten in der Liste, die zu einer neuen Warnung passt, meldet daraus einen Vorfall, wie es **Vorfall melden** auf der Seite der Warnung täte, und verknüpft die Warnung mit ihm.
+**Warnungen → Regeln → Vorfallsregeln** macht aus Warnungen von selbst Vorfälle. Die erste Regel, von oben nach unten in der Liste, die zu einer neuen Warnung passt, meldet daraus einen Vorfall, wie es **Vorfall melden** auf der Seite der Warnung täte, und verknüpft die Warnung mit ihm. Der Vorfall beginnt mit den Eigentümern der Warnung als seinen Eigentümern, die einmal davon erfahren, durch seine Benachrichtigung **Vorfall erstellt**.
 
 :::steps
 ### Die Warnungen auswählen
@@ -119,7 +127,7 @@ Der Vorfall übernimmt Titel, Beschreibung, Monitor, betroffene Ressourcen und B
 
 ## Datenschutz- und Runbook-Regeln
 
-**Datenschutzregeln** machen passende neue Warnungen privat, bevor irgendetwas anderes läuft: Nur ihre Eigentümer sowie die Admins und Eigentümer des Projekts können sie sehen. Eine Regel hat zwei Schritte: **Übereinstimmung**, die Warnungen, die sie privat macht, dann **Name**, schon ausgefüllt mit „Warnungen privat machen“. Siehe [Private Warnungen](/docs/alerts/index#private-warnungen).
+**Datenschutzregeln** machen passende neue Warnungen privat, bevor irgendetwas anderes läuft: Nur ihre Eigentümer sowie die Projektadministratoren und Projektinhaber können sie sehen. Eine Regel hat zwei Schritte: **Übereinstimmung**, die Warnungen, die sie privat macht, dann **Name**, schon ausgefüllt mit „Warnungen privat machen“. Siehe [Private Warnungen](/docs/alerts/index#private-warnungen).
 
 **Runbook-Regeln** starten ein Runbook, wenn eine neue Warnung zutrifft, es sei denn, die Warnung wurde behoben erstellt. Siehe [Runbook-Regeln](/docs/runbooks/rules).
 
@@ -157,7 +165,7 @@ Die **Zeit bis zur Bestätigung nach der Alarmierung** zählt ab **Jemand wird z
 
 ### Episodenzugehörigkeit
 
-**Warnungen → Einstellungen → Episodenzugehörigkeit** legt fest, ob eine Warnung in mehr als einer Episode sein kann. Schalten Sie **Eine Warnung kann nur in einer Episode sein** ein, wird eine Warnung, die in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis sie aus dieser Episode entfernt ist. Der Schalter ist aus, bis Sie ihn einschalten, und nur Project Owners und Project Admins können ihn ändern. Das Einschalten nimmt keine Warnung aus einer Episode heraus. Siehe [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall), was für Warnungen genauso funktioniert.
+**Warnungen → Einstellungen → Episodenzugehörigkeit** legt fest, ob eine Warnung in mehr als einer Episode sein kann. Schalten Sie **Eine Warnung kann nur in einer Episode sein** ein, wird eine Warnung, die in einer Episode ist, keiner anderen hinzugefügt, weder im Dashboard noch über die API, einen Workflow oder eine Gruppierungsregel, bis sie aus dieser Episode entfernt ist. Der Schalter ist aus, bis Sie ihn einschalten, und nur Projektinhaber und Projektadministratoren können ihn ändern. Das Einschalten nimmt keine Warnung aus einer Episode heraus. Siehe [Eine Episode pro Vorfall](/docs/incidents/episodes#eine-episode-pro-vorfall), was für Warnungen genauso funktioniert.
 
 ### Nummerierung
 
@@ -165,16 +173,20 @@ Die **Zeit bis zur Bestätigung nach der Alarmierung** zählt ab **Jemand wird z
 
 Die Karte **Nächste Nummer** darunter legt die Nummer fest, die die nächste Warnung und die nächste Episode bekommen, um die Nummern eines anderen Tools fortzusetzen: **Aktualisieren** öffnet **Nächste Warnungsnummer** und **Nächste Nummer der Warnungsepisode**, jede höher als die bisher höchste. Siehe [Nächste Nummern](/docs/incidents/settings#nächste-nummern).
 
+### Datenaufbewahrung
+
+**Warnungen → Einstellungen → Datenaufbewahrung** löscht Warnungen, sobald sie lange genug behoben sind, wie es [Datenaufbewahrung](/docs/incidents/settings#datenaufbewahrung) für Vorfälle tut. Die Karte **Behobene Warnungen** fragt nach **Löschen nach**, **Nie**, bis Sie eine Dauer wählen, und fragt nach, bevor mehr gelöscht wird, mit **Alte Warnungen löschen**, wobei sie nennt, wie viele Warnungen das jetzt löscht. Eine Warnung wird mit ihrer Zeitachse, ihren Notizen und den daran angehängten Dateien gelöscht, es sei denn, etwas anderes verwendet eine Datei noch. Eine Warnung bleibt, solange sie nicht behoben ist, solange sie in einer Episode ist, die noch offen ist oder vor kürzerer Zeit behoben wurde, und so lange, wie ein mit ihr verknüpfter Vorfall bleibt. Nur Projektinhaber und Projektadministratoren können sie ändern; über die API ist es `alertRetentionInDays` des Projekts. Auf einem selbst gehosteten Server kann ein Master-Admin jedes Projekt an ein Limit binden und festlegen, womit neue Projekte starten: siehe [Ein Limit für den ganzen Server](/docs/incidents/settings#ein-limit-für-den-ganzen-server).
+
 > [!NOTE]
 > In OneUptime Cloud brauchen Notiz-Vorlagen und benutzerdefinierte Felder den Plan **Growth** oder höher.
 
 ## Workflows
 
-Jedes Warnungsmodell hat Workflow-Auslöser und -Aktionen, nach ihm benannt: **On Create Alert**, **On Update Alert**, **On Create or Update Alert** und **On Delete Alert**, dasselbe für **Warnungsepisode**, **Statuszeitachse der Warnung** und die anderen, sowie Aktionen wie **Create One Alert** und **Update One Alert**. Die Definitionen benutzerdefinierter Felder für Warnungen sind die einzige Ausnahme: Sie haben keine Workflow-Auslöser. Siehe [Workflows – Übersicht](/docs/workflows/index).
+Jedes Warnungsmodell hat Workflow-Auslöser und -Aktionen, nach ihm benannt: **Bei Erstellung: Warnung**, **Bei Aktualisierung: Warnung**, **Bei Erstellung oder Aktualisierung: Warnung** und **Bei Löschung: Warnung**, dasselbe für **Warnungsepisode**, **Statuszeitachse der Warnung** und die anderen, sowie Aktionen wie **Warnung erstellen (einzeln)** und **Warnung aktualisieren (einzeln)**. Die Definitionen benutzerdefinierter Felder für Warnungen sind die einzige Ausnahme: Sie haben keine Workflow-Auslöser. Siehe [Workflows – Übersicht](/docs/workflows/index).
 
 ## Wer das ändern kann
 
-Regeln, benutzerdefinierte Felder und Messungen brauchen einen Project Owner oder Project Admin oder eine eigene Rolle mit der eigenen Berechtigung dieser Regel. **Warnungs-Mitglied** arbeitet mit Warnungen und Episoden, ihren Notizen, Eigentümern und Statuszeitachsen sowie mit Notiz-Vorlagen, und **Warnungs-Administrator** verwaltet zusätzlich Warnungsstatus und Schweregrade. Siehe [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
+Regeln, benutzerdefinierte Felder und Messungen brauchen einen Projektinhaber oder Projektadministrator oder eine eigene Rolle mit der eigenen Berechtigung dieser Regel. **Warnungs-Mitglied** arbeitet mit Warnungen und Episoden, ihren Notizen, Eigentümern und Statuszeitachsen sowie mit Notiz-Vorlagen, und **Warnungs-Administrator** verwaltet zusätzlich Warnungsstatus und Schweregrade. Siehe [Benutzer, Teams & Berechtigungen](/docs/permissions/index).
 
 ## Nächste Schritte
 

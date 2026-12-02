@@ -74,6 +74,9 @@ import MicrosoftTeamsSignInAuthorityUtil, {
   MicrosoftTeamsSignInAuthority,
 } from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeamsSignInAuthority";
 import MicrosoftTeamsHosts from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeamsHosts";
+import MicrosoftTeamsOrganization, {
+  MicrosoftTeamsOrganizationName,
+} from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeamsOrganization";
 import { MicrosoftTeamsCloudHosts } from "../../Types/Workspace/MicrosoftTeamsCloud";
 
 /*
@@ -96,8 +99,17 @@ const getUserSignInScopes: () => string = (): string => {
   ).join(" ");
 };
 
-// The admin-consent sign-in only needs an ID token, to learn the tenant.
-const ADMIN_CONSENT_SIGN_IN_SCOPES: string = "openid profile";
+/*
+ * The admin-consent sign-in: an ID token, which proves the tenant, and
+ * User.Read on this cloud's Graph, whose token reads the organization's
+ * name and domain for the settings page (MicrosoftTeamsOrganization).
+ * User.Read is one of the delegated permissions "sign in with Microsoft
+ * Teams" asks for, so the admin consent just granted covers it, and nobody
+ * is asked again. Authorize and token requests must agree.
+ */
+const getAdminConsentSignInScopes: () => string = (): string => {
+  return `openid profile ${MicrosoftTeamsHosts.getGraphScope("User.Read")}`;
+};
 
 export default class MicrosoftTeamsAPI {
   /*
@@ -226,10 +238,11 @@ export default class MicrosoftTeamsAPI {
        * are the words Slack's /oneuptime takes; 1.8.0: page; 1.9.0: shared
        * and private channels; 1.10.0: incident takes an incident's number;
        * 1.11.0: the description says what OneUptime AI does, and how to
-       * report an answer).
+       * report an answer; 1.12.0: show scheduled maintenance lists
+       * maintenance events, as #6817 renamed them).
        */
       version: AppVersion.toLowerCase().includes("unknown")
-        ? "1.11.0"
+        ? "1.12.0"
         : AppVersion,
       /*
        * The app works in shared and private channels as in standard ones: it
@@ -264,9 +277,9 @@ export default class MicrosoftTeamsAPI {
 
 <p><strong>In Microsoft Teams:</strong> OneUptime posts your project's incidents, alerts and scheduled maintenance to the channels and chats you pick, with buttons to acknowledge, resolve and add notes. Message the bot, or @mention it in a channel or a group chat: "incident" declares an incident, "maintenance" schedules maintenance, "oncall" shows who is on call, "page" pages a person, a team or whoever is on call, "show active incidents" and "show active alerts" list what is open, and "help" lists every command.</p>
 
-<p><strong>OneUptime AI:</strong> "ask", and any other question you send the bot, is answered by OneUptime AI, a generative AI assistant. It reads your project's logs, traces, metrics, incidents and monitors with your own permissions, never changes anything, and answers in the conversation with the sources it used. Answers are marked as AI generated and can be wrong, so check important details before you act on them. A project admin can turn AI off for the project. To report an AI answer that is wrong, harmful or offensive, use the thumbs-down button under it, or email <a href="mailto:support@oneuptime.com">support@oneuptime.com</a>. The OneUptime team reviews every report and acts on it promptly.</p>
+<p><strong>OneUptime AI:</strong> "ask", and any other question you send the bot, is answered by OneUptime AI, a generative AI assistant. It reads your project's logs, traces, metrics, incidents and monitors with your own permissions, never changes anything, and answers in the conversation with the sources it used. Answers are marked as AI generated and can be wrong, so check important details before you act on them. A Project Admin can turn AI off for the project. To report an AI answer that is wrong, harmful or offensive, use the thumbs-down button under it, or email <a href="mailto:support@oneuptime.com">support@oneuptime.com</a>. The OneUptime team reviews every report and acts on it promptly.</p>
 
-<p>In order to use the app, you need to have an active account with <a href="https://oneuptime.com" target="_blank">OneUptime</a>. A OneUptime project admin connects your Microsoft 365 organization once, under Project Settings, Workspace, Microsoft Teams, with a Microsoft 365 administrator's consent; then everyone connects their own Microsoft Teams account the first time they use a command. Please send an email to <a href="mailto:support@oneuptime.com">support@oneuptime.com</a> if you need more details.</p>
+<p>In order to use the app, you need to have an active account with <a href="https://oneuptime.com" target="_blank">OneUptime</a>. A OneUptime Project Admin connects your Microsoft 365 organization once, under Project Settings, Workspace, Microsoft Teams, with a Microsoft 365 administrator's consent; then everyone connects their own Microsoft Teams account the first time they use a command. Please send an email to <a href="mailto:support@oneuptime.com">support@oneuptime.com</a> if you need more details.</p>
 
 <p><strong>Create a new OneUptime Account:</strong> If you wish to sign up for a new account, you can do so by visiting <a href="https://oneuptime.com" target="_blank">OneUptime Sign Up</a>.</p>
 
@@ -594,7 +607,7 @@ export default class MicrosoftTeamsAPI {
     )}&response_type=code&redirect_uri=${encodeURIComponent(
       MicrosoftTeamsAPI.getAdminConsentRedirectUri(),
     )}&response_mode=query&scope=${encodeURIComponent(
-      ADMIN_CONSENT_SIGN_IN_SCOPES,
+      getAdminConsentSignInScopes(),
     )}&state=${encodeURIComponent(state)}&nonce=${encodeURIComponent(
       oidcNonce || "",
     )}`;
@@ -638,7 +651,7 @@ export default class MicrosoftTeamsAPI {
           client_id: credentials.clientId,
           client_secret: credentials.clientSecret,
           redirect_uri: MicrosoftTeamsAPI.getAdminConsentRedirectUri(),
-          scope: ADMIN_CONSENT_SIGN_IN_SCOPES,
+          scope: getAdminConsentSignInScopes(),
         },
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
       });
@@ -655,6 +668,21 @@ export default class MicrosoftTeamsAPI {
       expectedTenantId: record.tenantId,
       expectedNonce: record.oidcNonce,
     });
+
+    /*
+     * The organization's name and domain, read with the admin's own token
+     * (not logged), so the settings page can say which organization the
+     * project is connected to. Best effort: null when Graph does not say.
+     */
+    const signInAccessToken: unknown = signInTokenResponse.data["access_token"];
+
+    const organization: MicrosoftTeamsOrganizationName | null =
+      typeof signInAccessToken === "string" && signInAccessToken
+        ? await MicrosoftTeamsOrganization.read({
+            accessToken: signInAccessToken,
+            tenantId: tenantId,
+          })
+        : null;
 
     // Fetch any existing project auth to merge
     const existingAuth: WorkspaceProjectAuthToken | null =
@@ -767,6 +795,16 @@ export default class MicrosoftTeamsAPI {
     const mergedMiscData: MicrosoftTeamsMiscData = {
       ...(existingAuth?.miscData as any),
       tenantId: tenantId,
+      /*
+       * Consent granted again for the same organization keeps the name it
+       * had when Graph does not say this time.
+       */
+      ...(organization
+        ? {
+            organizationName: organization.name,
+            organizationDomain: organization.domain,
+          }
+        : {}),
       adminConsentGranted: true,
       adminConsentGrantedAt: new Date().toISOString(),
       adminConsentGrantedBy: userId.toString(),

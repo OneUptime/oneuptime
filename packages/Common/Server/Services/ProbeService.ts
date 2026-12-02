@@ -1,3 +1,4 @@
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import { buildNotificationSms } from "../../Utils/Sms/NotificationSms";
 import crypto from "crypto";
 import User from "../../Models/DatabaseModels/User";
@@ -18,6 +19,13 @@ import TeamMemberService from "./TeamMemberService";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ProjectService from "./ProjectService";
 import Dictionary from "../../Types/Dictionary";
+import PartialEntity from "../../Types/Database/PartialEntity";
+import { ProbeVersionReport } from "../../Types/Probe/ProbeReportedVersion";
+import ProbeInterfaceAddressesUtil from "../../Types/Probe/ProbeInterfaceAddresses";
+import SnmpTrapReceiverUtil, {
+  SnmpTrapReceiverReport,
+} from "../../Types/Probe/SnmpTrapReceiver";
+import NetworkAddressBlockUtil from "../../Utils/NetworkTraffic/NetworkAddressBlock";
 import OneUptimeDate from "../../Types/Date";
 import UserNotificationSettingService from "./UserNotificationSettingService";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
@@ -39,18 +47,39 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import { IsBillingEnabled, isShippedSecretValue } from "../EnvironmentConfig";
 import ShippedKeyTakeover from "../Utils/ShippedKeyTakeover";
+import PresentedKey from "../Utils/PresentedKey/PresentedKey";
+import TableColumnType from "../../Types/Database/TableColumnType";
 import ComponentKeyWrite from "../Utils/ComponentKeyWrite";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 
 /*
- * Cache namespace for the probe heartbeat throttle: holds the wall-clock of
- * the last attempted lastAlive write per probe, so at most one Postgres
- * write happens per probe per 30 seconds no matter how many requests the
- * probe sends.
+ * Cache namespace for the probe heartbeat throttle: a 30-second claim, taken
+ * with SET NX, so at most one Postgres write of lastAlive happens per probe
+ * per 30 seconds no matter how many requests the probe sends.
+ *
+ * Deliberately not "probe-last-alive". Releases before this claim kept each
+ * probe's last heartbeat time under that name, with the cache's 30-day
+ * default expiry. After an upgrade, such a leftover key held this claim for
+ * up to 30 days, so no heartbeat was saved and every probe showed
+ * Disconnected. A name no release has written cannot be held that way.
  */
-const PROBE_LAST_ALIVE_CACHE_NAMESPACE: string = "probe-last-alive";
+const PROBE_LAST_ALIVE_CLAIM_NAMESPACE: string = "probe-heartbeat-claim";
+const PROBE_LAST_ALIVE_THROTTLE_SECONDS: number = 30;
+const PROBE_LAST_ALIVE_LOCAL_THROTTLE_MS: number = 10000;
+const MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES: number = 50000;
+
+/*
+ * Cache namespace for the addresses a probe last listed when it checked in
+ * (#10429): probeId -> the text last written for it. A probe lists them in
+ * every heartbeat, once a minute, and they rarely change, so a report the
+ * cache already holds writes nothing. An entry lasts an hour at most, so a
+ * column changed behind the cache's back is put right within the hour.
+ */
+const PROBE_INTERFACE_ADDRESSES_CACHE_NAMESPACE: string =
+  "probe-interface-addresses";
+const PROBE_INTERFACE_ADDRESSES_CACHE_TTL_IN_SECONDS: number = 60 * 60;
 
 /*
  * Cache namespace for probe authentication: probeId → SHA-256 of the
@@ -86,8 +115,69 @@ const PROBE_AUTH_KEY_REVOKED_SENTINEL: string = "revoked";
 const PROBE_CACHE_OPERATION_TIMEOUT_IN_MS: number = 2000;
 
 export class Service extends ProjectReferencesService<Model> {
+  /*
+   * Short process-local memo (10s) of recently throttled probe IDs so rapid
+   * requests from the same probe skip even the Redis SET NX round-trip.
+   */
+  private lastAliveLocalThrottleUntilMs: OldestKeyMap<string, number> =
+    new OldestKeyMap();
+
   public constructor() {
     super(Model);
+  }
+
+  public clearLastAliveLocalThrottle(): void {
+    this.lastAliveLocalThrottleUntilMs.clear();
+  }
+
+  private isLocallyThrottledForLastAlive(
+    probeIdKey: string,
+    nowMs: number,
+  ): boolean {
+    const expiresAtMs: number | undefined =
+      this.lastAliveLocalThrottleUntilMs.get(probeIdKey);
+
+    if (expiresAtMs === undefined) {
+      return false;
+    }
+
+    if (nowMs < expiresAtMs) {
+      return true;
+    }
+
+    this.lastAliveLocalThrottleUntilMs.delete(probeIdKey);
+    return false;
+  }
+
+  private setLocalLastAliveThrottle(probeIdKey: string, nowMs: number): void {
+    if (
+      !this.lastAliveLocalThrottleUntilMs.has(probeIdKey) &&
+      this.lastAliveLocalThrottleUntilMs.size >=
+        MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES
+    ) {
+      for (const [key, expiresAtMs] of this.lastAliveLocalThrottleUntilMs) {
+        if (nowMs >= expiresAtMs) {
+          this.lastAliveLocalThrottleUntilMs.delete(key);
+        }
+      }
+
+      if (
+        this.lastAliveLocalThrottleUntilMs.size >=
+        MAX_PROBE_LAST_ALIVE_LOCAL_THROTTLE_ENTRIES
+      ) {
+        const oldestKey: string | undefined =
+          this.lastAliveLocalThrottleUntilMs.oldestKey();
+
+        if (oldestKey !== undefined) {
+          this.lastAliveLocalThrottleUntilMs.delete(oldestKey);
+        }
+      }
+    }
+
+    this.lastAliveLocalThrottleUntilMs.set(
+      probeIdKey,
+      nowMs + PROBE_LAST_ALIVE_LOCAL_THROTTLE_MS,
+    );
   }
 
   /*
@@ -124,6 +214,24 @@ export class Service extends ProjectReferencesService<Model> {
 
   public hashProbeKey(probeKey: string): string {
     return crypto.createHash("sha256").update(probeKey).digest("hex");
+  }
+
+  /*
+   * Whether a cached key digest is the presented key's, compared in constant
+   * time, as the key itself is compared with the database's (#10222): how
+   * long a comparison takes says nothing of how much of a digest matched.
+   * The revocation sentinel, or anything else that is no digest, is not the
+   * same length, and never matches.
+   */
+  public isSameKeyHash(cached: string, presented: string): boolean {
+    const cachedBytes: Buffer = Buffer.from(cached, "utf8");
+    const presentedBytes: Buffer = Buffer.from(presented, "utf8");
+
+    if (cachedBytes.length !== presentedBytes.length) {
+      return false;
+    }
+
+    return crypto.timingSafeEqual(cachedBytes, presentedBytes);
   }
 
   /*
@@ -202,7 +310,10 @@ export class Service extends ProjectReferencesService<Model> {
         GlobalCache.getString(PROBE_AUTH_KEY_HASH_CACHE_NAMESPACE, cacheKey),
       );
 
-      if (cachedKeyHash && cachedKeyHash === presentedKeyHash) {
+      if (
+        cachedKeyHash &&
+        this.isSameKeyHash(cachedKeyHash, presentedKeyHash)
+      ) {
         return true;
       }
     } catch (err) {
@@ -214,11 +325,16 @@ export class Service extends ProjectReferencesService<Model> {
       } as LogAttributes);
     }
 
-    // Cache miss, mismatch (e.g. key rotated), or cache failure: ask the DB.
-    const probe: Model | null = await this.findOneBy({
+    /*
+     * Cache miss, mismatch (e.g. key rotated), or cache failure: ask the DB.
+     * The key is kept encrypted (#9012), so the probe is read by its id and
+     * its key compared with the one presented, in constant time.
+     */
+    const probe: Model | null = await this.findOneByPresentedKey({
+      column: "key",
+      presentedKey: data.probeKey,
       query: {
         _id: data.probeId.toString(),
-        key: data.probeKey,
       },
       select: {
         _id: true,
@@ -277,6 +393,52 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return true;
+  }
+
+  /*
+   * The global probe that holds this key, or null: what a global probe's
+   * registration finds itself by (Telemetry/API/ProbeIngest/Register). A
+   * probe's key is kept encrypted (#9012), which no query can find by its
+   * value, so each global probe's key is compared with the one presented,
+   * in constant time - an installation has a handful of global probes.
+   */
+  @CaptureSpan()
+  public async findGlobalProbeByKey(probeKey: string): Promise<Model | null> {
+    const globalProbes: Array<Model> = await this.findBy({
+      query: {
+        isGlobalProbe: true,
+      },
+      select: {
+        _id: true,
+        key: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let found: Model | null = null;
+
+    // Every key compared, the first one that matches kept: no early exit.
+    for (const globalProbe of globalProbes) {
+      const isMatch: boolean = PresentedKey.matches({
+        presented: probeKey,
+        stored: globalProbe.key,
+        columnType: TableColumnType.ShortText,
+      });
+
+      if (isMatch && !found) {
+        found = globalProbe;
+      }
+    }
+
+    if (found) {
+      delete found.key;
+    }
+
+    return found;
   }
 
   /*
@@ -376,67 +538,37 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
-  public async saveLastAliveInCache(
-    probeId: ObjectID,
-    lastAlive: Date,
-  ): Promise<void> {
-    if (!probeId) {
-      throw new BadDataException("probeId is required");
-    }
-
-    try {
-      await this.boundedCacheOperation(
-        "Probe last-alive cache write",
-        GlobalCache.setString(
-          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
-          probeId.toString(),
-          OneUptimeDate.toString(lastAlive),
-        ),
-      );
-    } catch (err) {
-      logger.error("Error in saving last alive in cache", {
-        projectId: probeId?.toString(),
-      } as LogAttributes);
-      logger.error(err, { projectId: probeId?.toString() } as LogAttributes);
-    }
-  }
-
   public async shouldSaveLastAlive(probeId: ObjectID): Promise<boolean> {
+    const probeIdKey: string = probeId.toString();
+    const nowMs: number = Date.now();
+
+    if (this.isLocallyThrottledForLastAlive(probeIdKey, nowMs)) {
+      return false;
+    }
+
     const now: Date = OneUptimeDate.getCurrentDate();
 
     try {
-      // before we hit the database, we need to check if the lastAlive was updated in Global Cache.
-      const previousLastAliveCheck: string | null =
-        await this.boundedCacheOperation(
-          "Probe last-alive cache read",
-          GlobalCache.getString(
-            PROBE_LAST_ALIVE_CACHE_NAMESPACE,
-            probeId.toString(),
-          ),
-        );
-
-      if (!previousLastAliveCheck) {
-        await this.saveLastAliveInCache(probeId, now);
-        return true;
-      }
-
-      const previousLastAliveCheckDate: Date | null = OneUptimeDate.fromString(
-        previousLastAliveCheck,
+      /*
+       * Atomic SET ... EX 30 NX: exactly one concurrent caller across all
+       * pods claims the 30-second window, preventing UPDATE "Probe" lock
+       * convoys when several requests from the same probe arrive at once.
+       */
+      const acquired: boolean = await this.boundedCacheOperation(
+        "Probe last-alive atomic throttle claim",
+        GlobalCache.setStringIfNotExists(
+          PROBE_LAST_ALIVE_CLAIM_NAMESPACE,
+          probeIdKey,
+          OneUptimeDate.toString(now),
+          {
+            expiresInSeconds: PROBE_LAST_ALIVE_THROTTLE_SECONDS,
+          },
+        ),
       );
 
-      // if this date is within 30 seconds of current date, then we will not update the last alive.
-      if (previousLastAliveCheckDate) {
-        const diff: number = OneUptimeDate.getDifferenceInSeconds(
-          now,
-          previousLastAliveCheckDate,
-        );
+      this.setLocalLastAliveThrottle(probeIdKey, nowMs);
 
-        if (diff < 30) {
-          return false;
-        }
-      }
-
-      await this.saveLastAliveInCache(probeId, now);
+      return acquired;
     } catch (err) {
       // failed to hit the cache, so we will hit the database
       logger.error("Error in getting last alive from cache", {
@@ -448,7 +580,22 @@ export class Service extends ProjectReferencesService<Model> {
     return true;
   }
 
-  public async updateLastAlive(probeId: ObjectID): Promise<void> {
+  public async updateLastAlive(
+    probeId: ObjectID,
+    /*
+     * What the request says of the release the probe runs
+     * (ProbeReportedVersionUtil.readFromRequest), kept in the same write:
+     * a request that says nothing of it leaves the kept release alone.
+     */
+    versionReport?: ProbeVersionReport | undefined,
+    /*
+     * The address the request came from, as the server sees it
+     * (ClientIp.resolveClientIp): the probe's egress address, which the
+     * blocklist never blocks (#10338). Kept in the same write; a request
+     * whose address cannot be read leaves the kept one alone.
+     */
+    egressIpAddress?: string | undefined,
+  ): Promise<void> {
     if (!probeId) {
       throw new BadDataException("probeId is required");
     }
@@ -462,6 +609,28 @@ export class Service extends ProjectReferencesService<Model> {
 
     const now: Date = OneUptimeDate.getCurrentDate();
 
+    const data: PartialEntity<Model> = {
+      lastAlive: now,
+    };
+
+    /*
+     * The release rides along with the liveness stamp (issue #9759): one
+     * statement, at most once per probe per 30 seconds. Nothing kept for a
+     * probe that says no release: it is older than the first that says one.
+     */
+    if (versionReport?.isReported) {
+      (data as Dictionary<unknown>)["reportedVersion"] = versionReport.version;
+    }
+
+    // Written the one way blocks are, so a block of it is refused however it was spelled.
+    const egressAddress: string | null = egressIpAddress
+      ? NetworkAddressBlockUtil.canonicalAddress(egressIpAddress)
+      : null;
+
+    if (egressAddress) {
+      (data as Dictionary<unknown>)["egressIpAddress"] = egressAddress;
+    }
+
     /*
      * Heartbeat write: a single-statement UPDATE with no hooks and no
      * `version` bump. This fires from the probe-auth middleware on every
@@ -474,9 +643,7 @@ export class Service extends ProjectReferencesService<Model> {
     try {
       await this.updateColumnsByIdWithoutHooks({
         id: probeId,
-        data: {
-          lastAlive: now,
-        },
+        data: data,
       });
     } catch (err) {
       /*
@@ -493,13 +660,154 @@ export class Service extends ProjectReferencesService<Model> {
     }
   }
 
+  /*
+   * Keeps the addresses on a probe's own network interfaces, as its check-in
+   * listed them (#10429; Types/Probe/ProbeInterfaceAddresses): Security
+   * Events knows the probe's own polls and checks in the project's flows by
+   * them, and the blocklist never blocks them.
+   *
+   * A probe lists them in every heartbeat, so a report this server already
+   * wrote - the cache says so - writes nothing. Otherwise one statement with
+   * no hooks, as the liveness stamp is: only a project's own probe keeps
+   * them (a global probe's interfaces are OneUptime's own network, which a
+   * project's flows never see), so the write is held to a probe that is not
+   * global, with no read before it. Returns whether it wrote.
+   */
+  @CaptureSpan()
+  public async recordInterfaceAddresses(data: {
+    probeId: ObjectID;
+    addresses: Array<string>;
+  }): Promise<boolean> {
+    if (!data.probeId) {
+      throw new BadDataException(
+        "Interface addresses are kept for the probe that reported them: send its probe ID with them.",
+      );
+    }
+
+    const text: string = ProbeInterfaceAddressesUtil.toText(data.addresses);
+    const cacheKey: string = data.probeId.toString();
+
+    try {
+      const written: string | null = await this.boundedCacheOperation(
+        "Probe interface addresses cache read",
+        GlobalCache.getString(
+          PROBE_INTERFACE_ADDRESSES_CACHE_NAMESPACE,
+          cacheKey,
+        ),
+      );
+
+      if (written !== null && written === text) {
+        return false;
+      }
+    } catch (err) {
+      // The cache is an optimization: without it the write goes ahead.
+      logger.debug(
+        "Error in reading a probe's interface addresses from cache",
+        {
+          probeId: cacheKey,
+        } as LogAttributes,
+      );
+      logger.debug(err, { probeId: cacheKey } as LogAttributes);
+    }
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: data.probeId,
+      data: {
+        interfaceIpAddresses: (text || null) as unknown as string,
+      },
+      expectedData: { isGlobalProbe: false },
+    });
+
+    try {
+      await this.boundedCacheOperation(
+        "Probe interface addresses cache write",
+        GlobalCache.setString(
+          PROBE_INTERFACE_ADDRESSES_CACHE_NAMESPACE,
+          cacheKey,
+          text,
+          { expiresInSeconds: PROBE_INTERFACE_ADDRESSES_CACHE_TTL_IN_SECONDS },
+        ),
+      );
+    } catch (err) {
+      // The next report writes again, which is all a lost entry costs.
+      logger.debug("Error in caching a probe's interface addresses", {
+        probeId: cacheKey,
+      } as LogAttributes);
+      logger.debug(err, { probeId: cacheKey } as LogAttributes);
+    }
+
+    return true;
+  }
+
+  /*
+   * Keeps what a probe last said about its SNMP trap receiver (#11005;
+   * Types/Probe/SnmpTrapReceiver), already sanitized by the route. A probe
+   * reports every thirty seconds, so one statement that writes only when
+   * what is kept changed:
+   *
+   *   - a project's own probe keeps the report whole: its engine ID, its
+   *     users count and the SNMPv3 traps it refused, all its project's own;
+   *   - a global probe keeps only what belongs to no project (#11173,
+   *     SnmpTrapReceiverUtil.toSharedReport): whether its receiver is on,
+   *     its port and its engine ID, which every project that uses it may
+   *     read. Its refusals name its projects' addresses and user names, and
+   *     are kept for each project apart (SnmpTrapReceiverReports).
+   *
+   * Says whether the probe keeps a report, and whether it is a global one.
+   */
+  @CaptureSpan()
+  public async recordSnmpTrapReceiverReport(data: {
+    probeId: ObjectID;
+    report: SnmpTrapReceiverReport;
+  }): Promise<{ isKept: boolean; isGlobalProbe: boolean }> {
+    const rows: unknown = await this.getRepository().manager.query(
+      `
+        WITH probe AS (
+          SELECT "_id",
+            CASE WHEN "isGlobalProbe" = true THEN $3::jsonb ELSE $2::jsonb END AS "kept",
+            "isGlobalProbe" = true AS "isGlobalProbe"
+          FROM "Probe"
+          WHERE "_id" = $1
+            AND ("isGlobalProbe" = true OR "projectId" IS NOT NULL)
+            AND "deletedAt" IS NULL
+        ),
+        written AS (
+          UPDATE "Probe"
+          SET "snmpTrapReceiver" = probe."kept"
+          FROM probe
+          WHERE "Probe"."_id" = probe."_id"
+            AND "Probe"."snmpTrapReceiver" IS DISTINCT FROM probe."kept"
+          RETURNING "Probe"."_id"
+        )
+        SELECT (SELECT count(*) FROM probe)::int AS "isKept",
+          coalesce((SELECT bool_or("isGlobalProbe") FROM probe), false) AS "isGlobalProbe"
+      `,
+      [
+        data.probeId.toString(),
+        JSON.stringify(data.report),
+        JSON.stringify(SnmpTrapReceiverUtil.toSharedReport(data.report)),
+      ],
+    );
+
+    const first: { isKept?: unknown; isGlobalProbe?: unknown } | undefined = (
+      Array.isArray(rows) ? rows[0] : undefined
+    ) as { isKept?: unknown; isGlobalProbe?: unknown } | undefined;
+
+    return {
+      isKept: Number(first?.isKept) > 0,
+      isGlobalProbe: first?.isGlobalProbe === true,
+    };
+  }
+
   // Best-effort: on failure the throttle simply expires on its own.
   private async clearLastAliveThrottle(probeId: ObjectID): Promise<void> {
+    this.lastAliveLocalThrottleUntilMs.delete(probeId.toString());
+
     try {
       await this.boundedCacheOperation(
         "Probe last-alive throttle clear",
         GlobalCache.deleteKey(
-          PROBE_LAST_ALIVE_CACHE_NAMESPACE,
+          PROBE_LAST_ALIVE_CLAIM_NAMESPACE,
           probeId.toString(),
         ),
       );
@@ -637,6 +945,7 @@ export class Service extends ProjectReferencesService<Model> {
             email: true,
             name: true,
             timezone: true,
+            clockFormat: true,
           },
         },
         props: {
@@ -861,6 +1170,7 @@ export class Service extends ProjectReferencesService<Model> {
           lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
             date: probe.lastAlive || OneUptimeDate.getCurrentDate(),
             timezones: user.timezone ? [user.timezone] : [],
+            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
           }),
           viewProbesLink: (
             await this.getLinkInDashboard(probe.projectId!, probe.id!)

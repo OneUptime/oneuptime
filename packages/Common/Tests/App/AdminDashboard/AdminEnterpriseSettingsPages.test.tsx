@@ -84,11 +84,8 @@ const NOTIFICATIONS: string = "sideMenu.settingsNotifications";
 
 // The sections below Notifications, which start folded on every page but their own.
 const FOLDED_SECTIONS: ReadonlyArray<string> = [
-  "sideMenu.settingsMonitoring",
-  "sideMenu.settingsRunbooks",
-  "sideMenu.settingsDataRetention",
-  "sideMenu.settingsAi",
-  "sideMenu.settingsApiIntegrations",
+  "sideMenu.settingsSharedWithProjects",
+  "sideMenu.settingsServer",
 ];
 
 function settingsRoute(pageMapKey: string): string {
@@ -123,6 +120,30 @@ const ExtraNotificationItem: () => ReactElement = (): ReactElement => {
         to: getEnterpriseSettingsPageRoute("extra-notification"),
       }}
       icon={IconProp.Notification}
+    />
+  );
+};
+
+const ExtraAuthItem: () => ReactElement = (): ReactElement => {
+  return (
+    <SideMenuItem
+      link={{
+        title: "Extra Auth",
+        to: getEnterpriseSettingsPageRoute("extra-auth"),
+      }}
+      icon={IconProp.Clock}
+    />
+  );
+};
+
+const ExtraServerItem: () => ReactElement = (): ReactElement => {
+  return (
+    <SideMenuItem
+      link={{
+        title: "Extra Server",
+        to: getEnterpriseSettingsPageRoute("extra-server"),
+      }}
+      icon={IconProp.Archive}
     />
   );
 };
@@ -217,6 +238,32 @@ describe("the Admin Dashboard's settings menu", () => {
     expect(links).toEqual(coreLinks);
   });
 
+  test("draws the plugin's auth entries right after Single Sign-On in Basic", async () => {
+    mockPlugins = { SettingsAuthSideMenuItems: ExtraAuthItem };
+
+    const links: Array<MenuLink> = await renderSettingsMenu();
+    const titles: Array<string> = links.map((link: MenuLink): string => {
+      return link.title;
+    });
+
+    expect(titles.indexOf("Extra Auth")).toBe(
+      titles.indexOf("sideMenu.settingsSso") + 1,
+    );
+  });
+
+  test("draws the plugin's server entries at the end of Server and opens Server on their page", async () => {
+    mockPlugins = { SettingsServerSideMenuItems: ExtraServerItem };
+    goTo(getEnterpriseSettingsPageRoute("extra-server").toString());
+    await renderMenu(<AdminSettingsSideMenu />);
+
+    expect(isExpanded("sideMenu.settingsServer")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Extra Server"]);
+    expect(linksIn("sideMenu.settingsServer").pop()).toEqual({
+      title: "Extra Server",
+      href: "/admin/settings/extra-server",
+    });
+  });
+
   test("reads the plugin door while rendering, not when the module loads", async () => {
     expect(pluginReads).toBe(0);
 
@@ -296,9 +343,9 @@ describe("a page the plugin adds opens the section its entry is in", () => {
     const links: Array<MenuLink> = linksIn(NOTIFICATIONS);
 
     expect(expandedSections()).toEqual([BASIC, NOTIFICATIONS]);
-    expect(activeLinkTitles()).toEqual(["Push Notifications"]);
+    expect(activeLinkTitles()).toEqual(["sideMenu.settingsPushNotifications"]);
     expect(links[links.length - 2]).toEqual({
-      title: "Push Notifications",
+      title: "sideMenu.settingsPushNotifications",
       href: "/admin/settings/push-notifications",
     });
     expect(links[links.length - 1]).toEqual({
@@ -402,8 +449,6 @@ describe("Enterprise settings page routes", () => {
     expect(appSource).toContain(
       "path={getEnterpriseSettingsPageRoute(page.path).toString()}",
     );
-    expect(appSource).toContain(
-      "<Suspense fallback={<PageLoader isVisible={true} />}>",
-    );
+    expect(appSource).toContain("<Suspense fallback={<PageSkeleton />}>");
   });
 });

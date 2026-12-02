@@ -18,7 +18,7 @@ Ao criar um agendamento na página **Agendamentos de plantão**, o formulário p
 
 :::steps
 1. Vá em **Plantão** > **Agendamentos de plantão** e clique em **Criar agendamento de plantão**.
-2. Digite um **Nome**.
+2. Digite um **Nome**. Um nome que outro agendamento do projeto já tem é recusado, sem diferenciar maiúsculas de minúsculas nem espaços, para que todo seletor distinga os agendamentos.
 3. Em **Quem se reveza?**, clique em **Adicionar usuário** e escolha as pessoas, na ordem em que se revezam.
 4. Se quiser, abra **Mais campos** para mudar quanto dura cada turno, o fuso horário, a descrição ou os rótulos.
 5. Clique em **Criar agendamento de plantão**. O novo agendamento abre depois na página **Camadas** dele, onde você pode mudar a rotação ou adicionar mais camadas.
@@ -40,11 +40,13 @@ Todo o resto fica em **Mais campos**, recolhido até você abrir:
 | Campo | O que faz |
 | --- | --- |
 | **Cada turno dura** | **1 dia**, **1 semana**, **2 semanas** ou **1 mês**, e **1 semana** se você não mudar. É perguntado assim que alguém se reveza. Cada pessoa fica de plantão por esse tempo, e depois a próxima assume, no horário do dia em que o agendamento foi criado. |
-| **Fuso horário** | O fuso horário em que os horários de passagem e os horários de plantão são guardados. Começa com o seu. |
+| **Fuso horário** | O fuso horário em que os horários de passagem e os horários de plantão são guardados. Começa com o seu. Alterá-lo depois mantém cada horário como está escrito: uma passagem às 09:00 continua às 09:00, e uma janela na segunda-feira continua na segunda-feira. Cada fuso horário segue as regras atuais da sua região: America/Vancouver (Colúmbia Britânica) fica em UTC-7 o ano todo a partir de 2026. |
 | **Descrição** | Notas sobre o agendamento. |
 | **Rótulos** | Rótulos para encontrar e agrupar o agendamento. |
 
 Enquanto alguém se reveza e nada em **Mais campos** é alterado, o cabeçalho recolhido diz o que vai acontecer: cada pessoa fica de plantão por uma semana, e depois a próxima assume.
+
+Alguém convidado para o projeto que ainda não entrou nele também pode se revezar, mas nada aciona essa pessoa até ela aceitar o convite, e nada é dito a ela. O turno dela é uma lacuna de cobertura, e os canais e o feed de cada política de plantão que aciona o agendamento dizem isso, nomeando-a pelo nome digitado no convite, nunca pelo endereço de e-mail: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." `/oneuptime oncall` no Slack e `oncall` no Microsoft Teams também dizem isso. Assim que ela entra, os acionamentos chegam até ela, ela é avisada de quais políticas de plantão a acionam agora, e os canais recebem "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Até lá, [Prontidão e relatórios](/docs/on-call/readiness) lista essa pessoa, com o que fazer.
 
 ## Camadas
 
@@ -67,15 +69,30 @@ flowchart TB
 | **A rotação começa em** | A data e a hora em que a rotação da camada começa. |
 | **Alternar a cada** | Com que frequência o plantão passa para a próxima pessoa da camada. |
 | **Horário da primeira passagem** | A primeira passagem para a próxima pessoa, no início ou depois. As passagens seguintes acompanham cada intervalo de rotação. |
-| **Restrições** | Os horários em que a camada fica de plantão: **Sem Restrições**, **Horários específicos do dia** ou **Horários específicos da semana**, no fuso horário do agendamento. Fora deles, as camadas inferiores assumem. |
+| **Restrições** | Os horários em que a camada fica de plantão (**Horário ativo**): **Sem Restrições**, **Horários específicos do dia** ou **Horários específicos da semana**, no fuso horário do agendamento. Fora deles, as camadas inferiores assumem. |
 
-Para mudar qual camada vem primeiro, use **Mover camada para cima (maior prioridade)** ou **Mover camada para baixo (menor prioridade)** no menu de uma camada.
+Uma janela de **Horários específicos da semana** vai do dia e horário em **De:** até o dia e horário em **Até:**, e os dias que ela mostra são os dias em que fica de plantão. Uma janela cujos horários caem em dias diferentes daqueles com que foi salva, como uma escrita pela API com os horários datados em outros dias, ou uma salva antes de o fuso horário do seu agendamento mudar, é marcada com **Horário ativo a verificar** na sua camada e diz abaixo com quais dias foi salva. Ela continua de plantão nos dias mostrados, e **Salvar camada** a mantém ali: escolha os dias que você quer antes de salvar.
+
+Com horário ativo, cada janela é um turno próprio. Das 17:00 às 07:00 é um turno, que termina às 07:00 da manhã seguinte: na **Linha do tempo de plantões**, nos e-mails, no aplicativo móvel e no Slack e no Microsoft Teams da mesma forma, no fuso horário do agendamento e também nas noites em que o relógio muda. A vez de uma pessoa são todas as suas janelas até a próxima passagem de turno, e ela é avisada uma vez em cada sentido: "You are now on-call" quando a primeira janela da sua vez começa, com quando essa janela termina e quando a sua vez termina, e "You are no longer on-call" quando a última janela termina, não a cada janela. Para ser lembrado antes de cada janela, escolha um horário em **Lembrar-me antes dos turnos**, como descreve [Feeds de calendário](/docs/on-call/calendar-feeds#lembretes-e-avisos-de-reatribuição). Quando outra pessoa fica de plantão entre duas das suas janelas, por uma substituição ou uma camada inferior, ou uma mudança nas camadas dá a próxima janela a outra pessoa, isso é uma passagem de turno e é avisado como tal. O tempo de plantão continua sendo registrado janela a janela, e os canais e o feed da política de plantão continuam dizendo a cada vez quem está de plantão.
+
+Para mudar qual camada vem primeiro, use as setas no cartão de uma camada: **Mover camada para cima (maior prioridade)** ou **Mover camada para baixo (menor prioridade)**.
+
+As mudanças em quem se reveza esperam até você salvá-las, para você poder fazer várias e conferi-las antes que o turno de alguém mude. Arraste pessoas para uma nova ordem, adicione ou remova pessoas, suba ou desça uma camada ou exclua uma, e a página mostra cada mudança antes de ela ser salva:
+
+- Quem você adicionou fica marcado como **Novo**, e quem você arrastou para outro lugar, como **Movido**. As pessoas que você removeu aparecem em **Removidos ao salvar**, cada uma com **Desfazer**.
+- Uma camada que você exclui avisa que será excluída quando você salvar, com **Desfazer**.
+- Cada camada e o agendamento final mostram a rotação como ela vai ficar. O agendamento final fica marcado com **Inclui alterações não salvas**.
+- Uma barra no rodapé da página lista as mudanças, com **Salvar alterações** e **Descartar**.
+
+**Salvar alterações** salva todas as mudanças de uma vez. Quem está de plantão é então calculado uma única vez, para as camadas como foram salvas: quem entra ou sai do plantão, ou é o próximo, é avisado uma vez, e não uma vez por mudança. **Descartar** devolve as camadas ao estado em que foram salvas pela última vez. Sair da página antes de salvar pergunta primeiro: **Salvar alterações** salva e depois sai, **Continuar Editando** fica na página, e **Descartar alterações** sai sem salvar.
+
+Se outra pessoa alterou as camadas depois que você abriu a página, suas mudanças não são salvas por cima das dela. A barra avisa, e **Recarregar camadas** mostra as camadas como estão agora, para você refazer suas mudanças. **Adicionar camada** adiciona a camada na hora, e as configurações de uma camada são salvas com o próprio botão **Salvar camada**.
 
 Cada pessoa mantém uma única cor em todo lugar, para você acompanhá-la num relance: em cada camada, no agendamento final e nas substituições dele, e na **Linha do tempo de plantões**.
 
 ## Quando alguém está ausente
 
-Quando alguém sai de férias, pule a pessoa até ela voltar. Na página **Camadas** do agendamento, expanda uma camada e clique em **Pular até…** ao lado do nome dela. Isso abre o formulário de ausência com a pessoa em **Quem está ausente?**, **Próxima pessoa da rotação** em **Quem cobre?** e **Começa** a partir de agora: defina **Termina** para quando ela volta e salve.
+Quando alguém sai de férias, pule a pessoa até ela voltar. Na página **Camadas** do agendamento, expanda uma camada e clique em **Pular até…** ao lado do nome dela. Isso abre o formulário de ausência com a pessoa em **Quem está ausente?**, **Próxima pessoa da rotação** em **Quem cobre?** e **Começa** a partir de agora: defina **Termina** para quando ela volta e salve. Se a pessoa já tem uma ausência nesses horários, o formulário avisa ao lado dos horários enquanto você os escolhe, com **Editar essa substituição** para alterar aquela em vez disso.
 
 Enquanto ela está ausente:
 
@@ -86,9 +103,11 @@ Enquanto ela está ausente:
 
 Se, em vez disso, você escolher alguém em **Quem cobre?**, essa pessoa recebe todos os acionamentos dela, de todo agendamento e de toda política, em vez de a rotação ficar com os turnos dela.
 
-Uma ausência adicionada assim vale para todas as políticas de plantão, então exige a permissão de substituições no projeto inteiro. Se a função da sua equipe é limitada às próprias políticas ou a alguns rótulos, ela é adicionada em vez disso nas políticas deste agendamento em que você pode adicionar substituições, com uma substituição por política, listada na página **Substituições de usuário** de cada política; se forem várias, você as marca em **Políticas de plantão**. **Pular até…** só fica bloqueado e diz por quê onde você não pode em nenhuma. Ela aparece em **Plantão** > **Avançado** > **Substituições de usuário**, onde você pode excluí-la para trazer a pessoa de volta antes. Para pular alguém em uma única política, adicione a substituição na página **Substituições de usuário** dessa política e deixe **Quem cobre?** como está. Veja [Substituições de usuário](/docs/on-call/user-overrides).
+Uma ausência adicionada assim vale para todas as políticas de plantão, então exige a permissão de substituições no projeto inteiro. Se a função da sua equipe é limitada às próprias políticas ou a alguns rótulos, ela é adicionada em vez disso nas políticas deste agendamento em que você pode adicionar substituições, com uma substituição por política, listada na página **Substituições de usuário** de cada política; se forem várias, você as marca em **Políticas de plantão**. **Pular até…** só fica bloqueado e diz por quê onde você não pode em nenhuma. Ela aparece em **Plantão** > **Agendamentos** > **Substituições de usuário**, e entre as substituições de usuário do agendamento na página **Camadas** dele, onde **Encerrar agora** traz a pessoa de volta antes. Para pular alguém em uma única política, adicione a substituição na página **Substituições de usuário** dessa política e deixe **Quem cobre?** como está. Veja [Substituições de usuário](/docs/on-call/user-overrides).
 
 Com a API, uma substituição de usuário (`/api/on-call-duty-policy-user-override`) criada sem `routeAlertsToUserId` pula a pessoa em `overrideUserId` de `startsAt` até `endsAt`.
+
+A **Visão geral** de um agendamento tem um cartão **Usado por**: as políticas de plantão cujas regras de escalonamento acionam quem está de plantão, com as regras que fazem isso. Quando nenhuma faz, ele diz isso e leva às políticas de plantão. Excluir o agendamento, em sua página ou pela lista, diz primeiro quais políticas acionam por ele. As políticas que você não pode abrir são contadas, não nomeadas. Um agendamento que tem o mesmo nome que outro agendamento, de antes de os nomes precisarem ser diferentes, é marcado com **Mesmo nome que outro agendamento** na lista **Agendamentos de plantão**, que diz quantos são: compare as camadas deles e depois renomeie um com **Renomear** na linha dele.
 
 ## Criar agendamentos com a API ou o Terraform
 
@@ -96,7 +115,16 @@ Os agendamentos de plantão são o recurso `/api/on-call-duty-policy-schedule`; 
 
 - Criar um agendamento com `firstLayerUsers` (uma lista de IDs de usuário, na ordem em que se revezam) nos `miscDataProps` dá a ele a primeira camada, como faz o painel: **Layer 1**, de plantão a partir de agora, 24 horas por dia. `firstLayerRotation` diz quanto dura cada turno, como uma rotação do tipo `{"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": 1}}`; sem ela, uma semana. Todo usuário precisa ser membro do projeto e quem chama precisa poder criar camadas, senão o agendamento não é criado.
 - Um agendamento criado sem eles não tem camadas, como antes; o recurso de agendamento do Terraform não os envia.
-- Uma camada criada sem `rotation` passa o turno todo dia, como sempre.
+- Uma camada criada sem `rotation` passa o turno toda semana, e uma sem `restrictionTimes` fica de plantão 24 horas por dia, como começa uma camada nova no painel.
+- Os `restrictionTimes` de uma camada, o seu horário ativo, indicam o tipo em `restrictionType`: `None` (de plantão 24 horas por dia), `Daily` ou `Weekly`. `restictionType`, a grafia antiga sem o segundo "r", também é lido, e toda resposta traz o tipo nas duas, de modo que um cliente ou uma configuração do Terraform escritos com qualquer uma continuam funcionando; a camada é salva com `restrictionType`. `restictionType` nas respostas está obsoleto: as respostas o trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois, e as escritas sempre o lerão. Escreva `restrictionType`.
+- Uma janela `Weekly`, `{"startDay", "startTime", "endDay", "endTime"}`, fica de plantão nos dias que nomeia: seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela cujo horário cai em outro dia é recusada com um `400` que nomeia a janela, o dia em que o horário cai e um horário no dia nomeado para enviar no lugar. Um dia omitido é o dia em que o horário cai. Uma janela enviada de volta exatamente como a camada a guarda não é julgada de novo, então um cliente que lê uma camada e a escreve de volta não é recusado por isso. Em um agendamento sem fuso horário, cujos horários são lidos no do servidor, um horário só é recusado quando não cai no seu dia em nenhum fuso horário.
+- Ao atualizar o OneUptime, cada janela guardada cujos horários caem em dias diferentes dos que nomeia, e em nenhum fuso horário nesses dias, é movida para os dias que nomeia, no mesmo horário do dia, e quem está de plantão é calculado de novo. Uma janela cujos horários caem nos seus dias em outro fuso horário, como pode acontecer com uma definida em outro fuso ou salva antes de o fuso horário do seu agendamento mudar, é deixada como está, acionando como antes, e marcada com **Horário ativo a verificar**.
+- Alterar o `timezone` de um agendamento de um fuso para outro leva os `startsAt`, `handOffTime` e `restrictionTimes` das suas camadas para o relógio do novo fuso: cada um marca ali a mesma data, o mesmo dia e o mesmo horário do dia de antes. Dar a um agendamento seu primeiro fuso horário, ou retirá-lo, mantém os instantes como estão.
+- Uma escrita que deixaria uma camada de plantão em momento nenhum é recusada com um `400` que nomeia a chave: um tipo ausente, desconhecido ou diferente nas duas grafias (uma atualização fica com o que difere do tipo atual da camada); uma janela `Daily` cujos `startTime` e `endTime` não são datas e horas (`"09:00"` sozinho é recusado); uma restrição `Weekly` sem `weeklyRestrictionTimes`; ou uma janela que abre e fecha no mesmo horário. Uma `rotation` cujo `intervalType` não é `Hour`, `Day`, `Week`, `Month` ou `Year` é recusada da mesma forma.
+- Uma camada salva antes de essas escritas serem recusadas, sem um tipo que fosse lido, nunca estava de plantão. Ao atualizar o OneUptime, cada uma dessas camadas é lida pelas horas que contém, salva assim, e quem está de plantão no seu agendamento é calculado de novo, para que as suas pessoas sejam acionadas a partir de então e avisadas disso.
+- Uma mudança nas camadas de um agendamento e nas pessoas nelas, feita com a API ou o Terraform, é avisada como uma única mudança: quem está de plantão é calculado quando as camadas ficam meio minuto sem mudanças, e quem entra ou sai do plantão, ou é o próximo, é avisado uma vez, e não uma vez por camada ou pessoa gravada. Os acionamentos vão para quem as camadas colocam de plantão assim que cada mudança é salva.
+- Para mudar de uma vez quem faz turnos nas camadas de um agendamento, como faz **Salvar alterações** na página **Camadas**, leia as camadas com `GET /api/on-call-duty-policy-schedule/<schedule-id>/layers` e envie-as de volta, alteradas, para `POST /api/on-call-duty-policy-schedule/<schedule-id>/save-layers`. Elas listam cada camada que o agendamento mantém, a de maior prioridade primeiro, cada uma com suas pessoas na ordem dos turnos: quem já está numa camada pelo seu `layerUserId`, quem é adicionado só pelo `userId`. `deletedLayerIds` lista as camadas a excluir.
+- Um salvamento é gravado por inteiro ou não é gravado, e quem está de plantão é calculado uma única vez, na hora. Um feito depois que outra pessoa mudou as camadas é recusado com 409, porque o `basedOnVersion` dele já não é o das camadas: leia as camadas de novo e faça a mudança sobre o que existe agora. O recurso `oneuptime_on_call_schedule_layers` do Terraform salva assim as camadas de um agendamento.
 
 ```bash
 curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
@@ -115,11 +143,75 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule \
   }'
 ```
 
+```bash
+curl -X POST https://oneuptime.com/api/on-call-duty-schedule-layer \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "name": "Nights",
+      "onCallDutyPolicyScheduleId": "<schedule-id>",
+      "startsAt": "2026-11-23T08:00:00.000Z",
+      "handOffTime": "2026-11-30T08:00:00.000Z",
+      "rotation": {"_type": "Recurring", "value": {"intervalType": "Week", "intervalCount": {"_type": "PositiveNumber", "value": 1}}},
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Daily",
+        "dayRestrictionTimes": {
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T17:00:00+01:00"},
+          "endTime": {"_type": "DateTime", "value": "2026-01-05T07:00:00+01:00"}
+        }
+      }}
+    }
+  }'
+```
+
+```bash
+curl -X PUT https://oneuptime.com/api/on-call-duty-schedule-layer/<layer-id> \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "data": {
+      "restrictionTimes": {"_type": "RestrictionTimes", "value": {
+        "restrictionType": "Weekly",
+        "weeklyRestrictionTimes": [{
+          "startDay": "Monday",
+          "startTime": {"_type": "DateTime", "value": "2026-01-05T09:00:00+01:00"},
+          "endDay": "Friday",
+          "endTime": {"_type": "DateTime", "value": "2026-01-09T17:00:00+01:00"}
+        }]
+      }}
+    }
+  }'
+```
+
+```bash
+curl https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/layers \
+  -H "apikey: $ONEUPTIME_API_KEY"
+
+curl -X POST https://oneuptime.com/api/on-call-duty-policy-schedule/<schedule-id>/save-layers \
+  -H "apikey: $ONEUPTIME_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "basedOnVersion": "<the version the read answered>",
+    "layers": [
+      {
+        "layerId": "<layer-id>",
+        "users": [
+          {"layerUserId": "<row-of-user-2>", "userId": "<user-id-2>"},
+          {"layerUserId": "<row-of-user-1>", "userId": "<user-id-1>"},
+          {"userId": "<user-id-4>"}
+        ]
+      }
+    ],
+    "deletedLayerIds": []
+  }'
+```
+
 ## Próximos passos
 
 :::cards
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Faça um nível de uma política de plantão acionar este agendamento.
 - [Linha do tempo de plantões](/docs/on-call/schedule-timeline): Veja todos os agendamentos lado a lado, com as lacunas de cobertura.
 - [Feeds de calendário](/docs/on-call/calendar-feeds): Leve os turnos para o Google Agenda, o Outlook ou o Calendário da Apple.
-- [Regras de Plantão pessoais](/docs/notifications/on-call-rules): Decida como um acionamento chega até você enquanto está de plantão.
+- [Como me contatar](/docs/notifications/on-call-rules): Decida como um acionamento chega até você enquanto está de plantão.
 :::

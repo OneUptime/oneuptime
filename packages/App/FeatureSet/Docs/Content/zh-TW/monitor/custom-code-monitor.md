@@ -38,7 +38,7 @@ sequenceDiagram
 :::steps
 ### 開始一個新的監測器
 
-前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下點選 **更多監測器類型**，然後在 **合成監控** 下選擇 **Custom JavaScript Code**，或在搜尋方塊中輸入 `script`。輸入 **名稱**，然後點選 **下一步**。
+前往 **監測器**，點選 **建立監測器**。在 **監測器類型** 下點選 **更多監測器類型**，然後在 **合成監控** 下選擇 **自訂 JavaScript 程式碼**，或在搜尋方塊中輸入 `script`。輸入 **名稱**，然後點選 **下一步**。
 
 ### 加入指令碼
 
@@ -116,6 +116,8 @@ console.log(apiKey.length > 0);
 
 包含引號的密鑰值會破壞它周圍的字串。監測器無權使用的參照會照原樣留在指令碼中。如何建立密鑰並選擇哪些監測器可以使用它，請參閱 [監控密鑰](/docs/monitor/monitor-secrets)。
 
+一次性驗證碼密鑰保存的是網站的雙重驗證設定金鑰，而不是一個值。它的 `{{monitorSecrets.NAME}}` 是指令碼開始時的驗證碼，而 `await oneuptime.getTotpCode("NAME")` 會在指令碼要求時產生新的驗證碼。請參閱[使用一次性驗證碼登入](/docs/monitor/monitor-secrets#使用一次性驗證碼登入)。
+
 ## 自訂指標
 
 你可以在指令碼中用 `oneuptime.captureMetric()` 函式記錄自訂指標。這些指標儲存在 OneUptime 中，可以透過 Metric Explorer 在儀表板上繪製成圖表。
@@ -165,9 +167,9 @@ return {
 
 有些屬性名稱屬於 OneUptime 本身，指令碼無法寫入。如果你的指令碼設定了其中之一，該屬性會被捨棄（指標本身仍會記錄），並且會在 OneUptime 伺服器日誌中寫入一則指出該鍵名稱的警告。它們是：
 
-- 監測器的識別資訊：`monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`isCustomMetric`。
+- 監測器的識別資訊：`monitorId`、`projectId`、`monitorName`、`probeName`、`probeId`、`monitorStepId`、`isCustomMetric`。
 - `oneuptime.` 或 `resource.` 命名空間中的所有內容，它們承載 OneUptime 在擷取資料時加上的識別碼。
-- 資源識別屬性：`service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`ceph.cluster.name`、`storage.array.name` 和 `docker.swarm.cluster.name`。
+- 資源識別屬性：`service.name`、`host.name`、`k8s.cluster.name`、`iot.fleet.name`、`proxmox.cluster.name`、`openstack.cloud.name`、`vmware.vcenter.name`、`xcp_ng.pool.id`、`ceph.cluster.name`、`storage.array.name` 和 `docker.swarm.cluster.name`。
 
 這些名稱不只是標籤：OneUptime 會把它們讀回來，當作資料點屬於哪個資源的宣告。帶有 `service.name: payments-api` 的指標會出現在該服務的指標分頁上；如果你之後建立依 `service.name` 分組的指標監測器，它的警示會關聯到該服務、呼叫該服務的負責人，並在該服務的維護時段內保持靜默。要把監測器與服務或主機關聯起來，請改用監測器本身的標籤。
 
@@ -178,16 +180,16 @@ return {
 | 篩選器類型 | 檢查內容 | 篩選條件 |
 | --- | --- | --- |
 | **錯誤** | 指令碼擲回的錯誤（如果有）。 | 包含、不包含、等於、不等於、為空、不為空 |
-| **Result Value** | 指令碼傳回的 `data`。如果它是數字，就以數字比較。 | 同上，另加：大於、小於、大於或等於、小於或等於、是、否 |
+| **結果值** | 指令碼傳回的 `data`。如果它是數字，就以數字比較。 | 同上，另加：大於、小於、大於或等於、小於或等於、是、否 |
 | **執行時間（毫秒）** | 指令碼執行了多久。 | 數值比較 |
 
 預設條件會在 **錯誤** 為空時將監測器標示為上線，不為空時標示為離線，並附帶一個事件，指令碼再次成功時該事件會自動解決。在事件和警示範本中，這次執行可以用 `{{result}}`、`{{scriptError}}`、`{{logMessages}}` 和 `{{executionTimeInMs}}` 參照：請參閱 [事件與警示範本](/docs/monitor/incident-alert-templating)。
 
 ### 依傳回的資料發出警示
 
-指令碼以 `data` 傳回的內容就是監測器的 **Result Value**，條件可以對它進行比較，例如 _Result Value 等於 `UP`_。
+指令碼以 `data` 傳回的內容就是監測器的 **結果值**，條件可以對它進行比較，例如 _結果值 等於 `UP`_。
 
-當 `data` 是物件或陣列時，在 Result Value 篩選器上填寫 **欄位路徑（選填）**，就能只比較其中一個欄位，而不是整個值。巢狀欄位使用點號，陣列項目使用 `[n]`：
+當 `data` 是物件或陣列時，在「結果值」篩選器上填寫 **欄位路徑（選填）**，就能只比較其中一個欄位，而不是整個值。巢狀欄位使用點號，陣列項目使用 `[n]`：
 
 ```javascript
 const response = await axios.get("https://api.example.com/health");
@@ -226,6 +228,7 @@ return {
 | `http`、`https` | 只有它們的 `Agent` 類別，用來傳給 `axios`，例如 `httpsAgent: new https.Agent({ rejectUnauthorized: false })`。沒有 `request` 或 `get`。 |
 | `console.log` | 記錄用於除錯的資料。只有 `console.log`，沒有 `console.error` 等其他方法。 |
 | `oneuptime.captureMetric` | 記錄自訂指標。請參閱[自訂指標](#自訂指標)。 |
+| `oneuptime.getTotpCode` | 產生一次性驗證碼密鑰的目前驗證碼：`await oneuptime.getTotpCode("NAME")`。請參閱[使用監控密鑰](#使用監控密鑰)。 |
 | `setTimeout`、`clearTimeout`、`sleep(ms)` | 在指令碼中等待。延遲永遠不會超過指令碼的逾時時間。 |
 
 ## 注意事項

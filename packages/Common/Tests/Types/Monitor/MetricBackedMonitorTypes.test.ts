@@ -53,6 +53,7 @@ const METRIC_BACKED: Array<MonitorType> = [
   MonitorType.Proxmox,
   MonitorType.OpenStack,
   MonitorType.VMware,
+  MonitorType.XcpNg,
   MonitorType.Ceph,
   MonitorType.StorageArray,
   MonitorType.IoTDevice,
@@ -290,7 +291,7 @@ interface ListRun {
 
 const NOT_COPIES: Array<ListRun & { why: string }> = [
   {
-    file: "packages/Common/Utils/Monitor/MonitorOverviewFamily.ts",
+    file: "packages/Common/Utils/Monitor/MonitorTypeFamily.ts",
     members: [
       "Kubernetes",
       "Docker",
@@ -300,6 +301,7 @@ const NOT_COPIES: Array<ListRun & { why: string }> = [
       "Proxmox",
       "OpenStack",
       "VMware",
+      "XcpNg",
       "Ceph",
       "StorageArray",
       "IoTDevice",

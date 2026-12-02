@@ -1,8 +1,15 @@
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
+import {
+  hasPathSpellings,
+  pathSpellingOfValue,
+  pathSpellingSql,
+} from "../AnalyticsDatabase/PathSpelling";
 import RumSessionService from "../../Services/RumSessionService";
 import RumSessionChunkService from "../../Services/RumSessionChunkService";
-import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../Services/ExceptionInstanceService";
 import {
   DbJSONResponse,
   Results,
@@ -90,6 +97,17 @@ import OldestKeyMap from "../../../Utils/OldestKeyMap";
 
 /* Both replay tables carry retentionDate, so both reads need the filter. */
 const RETENTION_FILTER: string = " AND retentionDate >= now()";
+
+/*
+ * The path of the route a hash router keeps in a stored URL's fragment
+ * ("https://shop.example.com/#!/orders/42" -> "/orders/42"), or '' when
+ * the URL has none. The scrubber keeps no other fragment, and no query
+ * inside this one (UrlScrubber.scrubHashRoute). `url` is a column or a
+ * lambda argument this file names, never a value from a request.
+ */
+function toHashRoutePathSql(url: string): string {
+  return `if(startsWith(fragment(${url}), '!/'), substring(fragment(${url}), 2), fragment(${url}))`;
+}
 
 /*
  * Wall-clock cap. 'throw' rather than 'break': see (2) above. 30s is well
@@ -184,12 +202,18 @@ export type SessionReplayListCursor = SessionReplaySortedListCursorDto;
 export interface SessionReplayListFilters {
   hasError?: boolean | undefined;
   /*
-   * Any frustration signal (rage/dead/error clicks, refresh rage).
+   * Any frustration signal (rage/dead/error clicks, refresh rage, and the
+   * application's own signals set to count as frustration).
    * Server-side, so "frustration" filters the whole table — the old
    * client-side version filtered only the fetched page, silently showing
    * an empty list for a project whose frustrated sessions sat on page 2.
    */
   hasFrustration?: boolean | undefined;
+  /*
+   * "Sessions where Payment failed fired": exact membership in the names
+   * of the application's own signals the session hit (issue #6443).
+   */
+  customSignalName?: string | undefined;
   isFinalized?: boolean | undefined;
   triggerReasons?: Array<string> | undefined;
   browserNames?: Array<string> | undefined;
@@ -268,6 +292,14 @@ export interface SessionReplayListItem {
   deadClickCount: number;
   errorClickCount: number;
   refreshRageCount: number;
+  /*
+   * The application's own signals (issue #6443): every hit, the hits set
+   * to count as frustration, and the sorted names hit. 0, 0 and [] for a
+   * session recorded before them.
+   */
+  customSignalCount: number;
+  customSignalFrustrationCount: number;
+  customSignalNames: Array<string>;
   pageCount: number;
   triggerReason: string;
   entryUrl: string;
@@ -470,6 +502,10 @@ export interface SessionReplaySessionHeader {
   deadClickCount: number;
   errorClickCount: number;
   refreshRageCount: number;
+  /* The application's own signals; see SessionReplayListItem. */
+  customSignalCount: number;
+  customSignalFrustrationCount: number;
+  customSignalNames: Array<string>;
   pageCount: number;
   triggerReason: string;
   maskingMode: string;
@@ -728,9 +764,11 @@ const LIVE_DURATION_EXPRESSION: string = `toFloat64(if(${argMaxColumn(
 /*
  * The frustration total, shared by the hasFrustration predicate and the
  * "frustration" sort so the two can never disagree about what counts.
+ * The application's own signals join it only where they were set to
+ * count as frustration (issue #6443); a marker-only signal never does.
  */
 const FRUSTRATION_TOTAL_EXPRESSION: string =
-  "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount)";
+  "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount)";
 
 /*
  * Aliases deliberately differ from the physical column names. See the
@@ -758,6 +796,23 @@ const HEADER_AGGREGATES: Array<AggregatedColumn> = [
   {
     alias: "aggRefreshRageCount",
     expression: argMaxNumeric("refreshRageCount"),
+  },
+  /*
+   * The application's own signals (issue #6443). The frustration half is
+   * part of FRUSTRATION_TOTAL_EXPRESSION; the names are what the
+   * customSignalName filter matches, over the argMax'd whole like routes.
+   */
+  {
+    alias: "aggCustomSignalCount",
+    expression: argMaxNumeric("customSignalCount"),
+  },
+  {
+    alias: "aggCustomSignalFrustrationCount",
+    expression: argMaxNumeric("customSignalFrustrationCount"),
+  },
+  {
+    alias: "aggCustomSignalNames",
+    expression: argMaxColumn("customSignalNames"),
   },
   { alias: "aggPageCount", expression: argMaxNumeric("pageCount") },
   { alias: "aggTriggerReason", expression: argMaxColumn("triggerReason") },
@@ -923,6 +978,8 @@ const USER_ROLLUP_SESSION_ALIASES: ReadonlyArray<string> = [
   "aggDeadClickCount",
   "aggErrorClickCount",
   "aggRefreshRageCount",
+  /* Part of FRUSTRATION_TOTAL_EXPRESSION, which the rollup sums. */
+  "aggCustomSignalFrustrationCount",
   "aggPageCount",
   "aggEntryUrl",
   "aggBrowserName",
@@ -1854,6 +1911,12 @@ export default class SessionReplayReadService {
           deadClickCount: readNumber(row, "aggDeadClickCount"),
           errorClickCount: readNumber(row, "aggErrorClickCount"),
           refreshRageCount: readNumber(row, "aggRefreshRageCount"),
+          customSignalCount: readNumber(row, "aggCustomSignalCount"),
+          customSignalFrustrationCount: readNumber(
+            row,
+            "aggCustomSignalFrustrationCount",
+          ),
+          customSignalNames: readStringArray(row, "aggCustomSignalNames"),
           pageCount: readNumber(row, "aggPageCount"),
           triggerReason: readString(row, "aggTriggerReason"),
           entryUrl: readString(row, "aggEntryUrl"),
@@ -2298,6 +2361,12 @@ export default class SessionReplayReadService {
       deadClickCount: readNumber(row, "aggDeadClickCount"),
       errorClickCount: readNumber(row, "aggErrorClickCount"),
       refreshRageCount: readNumber(row, "aggRefreshRageCount"),
+      customSignalCount: readNumber(row, "aggCustomSignalCount"),
+      customSignalFrustrationCount: readNumber(
+        row,
+        "aggCustomSignalFrustrationCount",
+      ),
+      customSignalNames: readStringArray(row, "aggCustomSignalNames"),
       pageCount: readNumber(row, "aggPageCount"),
       triggerReason: readString(row, "aggTriggerReason"),
       maskingMode: readString(row, "aggMaskingMode"),
@@ -2529,6 +2598,8 @@ export default class SessionReplayReadService {
         refreshRageCount,
         routeCount,
         clickCount,
+        customSignalCount,
+        customSignalFrustrationCount,
         url
       FROM ${AnalyticsTableName.RumSessionChunk}
       WHERE projectId = ${{
@@ -2648,6 +2719,11 @@ export default class SessionReplayReadService {
         refreshRageCount: readNumber(row, "refreshRageCount"),
         routeCount: readNumber(row, "routeCount"),
         clickCount: readNumber(row, "clickCount"),
+        customSignalCount: readNumber(row, "customSignalCount"),
+        customSignalFrustrationCount: readNumber(
+          row,
+          "customSignalFrustrationCount",
+        ),
         url: readString(row, "url"),
       };
 
@@ -3266,7 +3342,7 @@ export default class SessionReplayReadService {
     const endTime: Date = data.endTime || OneUptimeDate.getCurrentDate();
     const startTime: Date =
       data.startTime ||
-      OneUptimeDate.addRemoveDays(
+      OneUptimeDate.addRemoveDurationInDays(
         endTime,
         -DEFAULT_SESSION_REPLAY_FOR_EXCEPTION_WINDOW_DAYS,
       );
@@ -3666,6 +3742,12 @@ export default class SessionReplayReadService {
         }}
     `);
 
+    /*
+     * One crash, counted once (ExceptionInstanceService, #9923): a repeat
+     * names the session that delivered it, not the one the crash ended.
+     */
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
+
     if (data.primaryEntityId) {
       statement.append(
         SQL` AND primaryEntityId = ${{
@@ -3963,7 +4045,8 @@ export default class SessionReplayReadService {
           item.rageClickCount +
           item.deadClickCount +
           item.errorClickCount +
-          item.refreshRageCount
+          item.refreshRageCount +
+          item.customSignalFrustrationCount
         );
       case "startTime":
       default:
@@ -4133,6 +4216,21 @@ export default class SessionReplayReadService {
       );
     }
 
+    if (filters.customSignalName) {
+      /*
+       * Exact membership, like route: the names are the application's own
+       * and the list offers them from its settings, so there is nothing to
+       * search. Over the argMax alias, never the raw column.
+       */
+      statement.append(" AND has(aggCustomSignalNames, ");
+      statement.append(
+        SQL`${{
+          type: TableColumnType.Text,
+          value: filters.customSignalName,
+        }})`,
+      );
+    }
+
     if (
       filters.minDurationMs !== undefined &&
       Number.isFinite(filters.minDurationMs)
@@ -4190,21 +4288,61 @@ export default class SessionReplayReadService {
        * first arm, a path prefix on the second. ClickHouse's path() returns
        * the path component without host or query, which is exactly the
        * shape the recorder's route list is scrubbed down to.
+       *
+       * A hash router's page is the route in the fragment, which path()
+       * stops before: "https://shop.example.com/#/orders/42" has the path
+       * "/". The third arm matches the route's path, which is the page
+       * User Flows keys such a URL by, so `url:/orders` and a User Flows
+       * row's "show sessions" both find it.
+       *
+       * One page can be written several ways: "/caf%c3%a9", "/caf%C3%A9",
+       * "/cafe%CC%81". The scrubber stores one spelling, a User Flows key's,
+       * but a session recorded before it holds whichever the browser had.
+       * So a prefix with more than one spelling (an escape or a character
+       * beyond ASCII) is also matched in one spelling against each stored
+       * path and hash route that has an escape (AnalyticsDatabase/
+       * PathSpelling, the reads' side of UrlScrubber.normalizePathSpelling).
+       * A prefix in plain ASCII has one spelling, and is matched as written.
        */
+      const prefix: string = filters.urlPrefix;
       const prefixParameter: { type: TableColumnType; value: string } = {
         type: TableColumnType.Text,
-        value: filters.urlPrefix,
+        value: prefix,
       };
 
-      statement.append(" AND (arrayExists(r -> startsWith(r, ");
-      statement.append(SQL`${prefixParameter}`);
-      statement.append(") OR startsWith(path(r), ");
-      statement.append(SQL`${prefixParameter}`);
-      statement.append("), aggRoutes) OR startsWith(aggEntryUrl, ");
-      statement.append(SQL`${prefixParameter}`);
-      statement.append(") OR startsWith(path(aggEntryUrl), ");
-      statement.append(SQL`${prefixParameter}`);
-      statement.append("))");
+      const matchesSpellings: boolean = hasPathSpellings(prefix);
+
+      const appendSpellingArm: (path: string) => void = (
+        path: string,
+      ): void => {
+        statement.append(`startsWith(${pathSpellingSql(path)}, `);
+        statement.append(pathSpellingOfValue(prefix));
+        statement.append(")");
+      };
+
+      const appendUrlArms: (url: string) => void = (url: string): void => {
+        statement.append(`startsWith(${url}, `);
+        statement.append(SQL`${prefixParameter}`);
+        statement.append(`) OR startsWith(path(${url}), `);
+        statement.append(SQL`${prefixParameter}`);
+        statement.append(`) OR startsWith(${toHashRoutePathSql(url)}, `);
+        statement.append(SQL`${prefixParameter}`);
+        statement.append(")");
+
+        if (matchesSpellings) {
+          statement.append(` OR (position(${url}, '%') > 0 AND (`);
+          appendSpellingArm(`path(${url})`);
+          statement.append(" OR ");
+          appendSpellingArm(toHashRoutePathSql(url));
+          statement.append("))");
+        }
+      };
+
+      statement.append(" AND (arrayExists(r -> ");
+      appendUrlArms("r");
+      statement.append(", aggRoutes) OR ");
+      appendUrlArms("aggEntryUrl");
+      statement.append(")");
     }
 
     if (filters.search) {

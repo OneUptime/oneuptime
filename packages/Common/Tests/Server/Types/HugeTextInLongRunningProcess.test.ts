@@ -204,6 +204,114 @@ const INPUTS_SCRIPT: string = String.raw`
     },
   };
 
+  /*
+   * Shapes marked reads in time growing with their square, which the emails
+   * count as marked reads them (Utils/Markdown/SlowMarkdown, #7228), and how
+   * long marked alone took on each here. Some only reach seconds at 256 KB
+   * or a megabyte, the most an email gives marked.
+   */
+  const markedQuadraticInputs = {
+    // 26 s: marked looks for an "@" from every letter, and through the run.
+    "letters before an @": () => "x " + repeatTo("a", QUADRATIC_SIZE) + "@",
+    // 31 s.
+    "a dotted run before an @": () => "x " + repeatTo("a.", QUADRATIC_SIZE) + "@",
+    // 36 s on 256 KB: a copy of the paragraph for every escape.
+    "escaped symbols": () => repeatTo("\\€", 4 * QUADRATIC_SIZE),
+    // 18 s on 256 KB.
+    "lines of escaped guillemets": () =>
+      repeatTo("\\« ".repeat(20) + "\n", 4 * QUADRATIC_SIZE),
+    // 4.2 s on 256 KB: a copy of the paragraph for every "<...>".
+    "lines of angle pairs": () =>
+      repeatTo("< b > ".repeat(10) + "\n", 4 * QUADRATIC_SIZE),
+    // 14 s: a bare address's trailing dots, given back one at a time.
+    "an address ending in dots": () => "http://x.com" + repeatTo(".", QUADRATIC_SIZE),
+    // 16 s: after a paragraph's line, a definition is the paragraph's text.
+    "a definition read as a paragraph's text": () =>
+      "para\n[x]: " + repeatTo("a!", QUADRATIC_SIZE),
+    // 21 s: a link's text too long to close, a word of underscores.
+    "underscores in a link's text": () => "[" + repeatTo("a_", QUADRATIC_SIZE) + "](x)",
+    // 5.9 s.
+    "www. in a link's text": () => "[" + repeatTo("www.", QUADRATIC_SIZE) + "](x)",
+    // 4.6 s on 256 KB: a copy of the paragraph for every reference.
+    "shortcut references": () =>
+      repeatTo("[s] ", 4 * QUADRATIC_SIZE) + "\n\n[s]: /a",
+    // 32 s on 950 KB: 60,000 references, one on each line.
+    "a paragraph of references": () => {
+      const lines = [];
+      for (let index = 0; index < 60000; index++) {
+        lines.push(index % 2 === 0 ? "![Shot " + index + "][s]" : "[Run " + index + "][s]");
+      }
+      return lines.join("\n") + "\n\n[s]: https://example.com/a.png";
+    },
+    // 38 s on a megabyte.
+    "references whose labels hold emphasis": () =>
+      repeatTo("[*a*][s] ", MIB - 16) + "\n\n[s]: /a",
+    /*
+     * 21 s for each line, as "link openers" above. The count read each
+     * tail inside another that does not close again too, until it read a
+     * line's tails within MARKED_TAIL_READING_SHARE times the line: 40 s.
+     */
+    "lines of link openers": () =>
+      repeatTo(repeatTo("[a](", QUADRATIC_SIZE - 1) + "\n", MIB - 16),
+    // 3.8 s for each line: titles in "()" that never close. The count: 17 s.
+    "lines of titles in () left open": () =>
+      repeatTo(repeatTo("[a](x (", QUADRATIC_SIZE - 1) + "\n", MIB - 16),
+    /*
+     * #7599: a "\" before a line separator closes no label and no address
+     * in "<>" for marked, which reads what follows as text - a word of
+     * punctuation, from each "!" to its end. The count read a link there,
+     * or a definition, once.
+     */
+    "a link's label escaping a separator, a word of punctuation after it": () =>
+      "[a\\" + String.fromCharCode(0x2028) + "](" + repeatTo("a!", QUADRATIC_SIZE) + ")",
+    "a link's address in <> escaping a separator, a word of punctuation in it": () =>
+      "[a](<\\" + String.fromCharCode(0x2028) + repeatTo("a!", QUADRATIC_SIZE) + ">)",
+    "a definition's label escaping a separator, a word of punctuation after it": () =>
+      "[a\\" + String.fromCharCode(0x2028) + "]: " + repeatTo("a!", QUADRATIC_SIZE),
+    /*
+     * #7597: marked lists every definition of the text at each paragraph,
+     * cell or item it reads - definitions times reads. 20,000 and 20,000
+     * one-word paragraphs took 42 s; nothing is held back of any of these,
+     * and every reference resolves. Each is less than an email field holds.
+     */
+    "definitions and one-word paragraphs": () =>
+      definitionsAnd(12000, "x") + "\n\n" + "word\n\n".repeat(12000),
+    "definitions and paragraphs of a reference": () =>
+      definitionsAnd(8000, "x") + "\n\n" + "[l1]\n\n".repeat(8000),
+    "definitions and a table's cells": () =>
+      definitionsAnd(8000, "x") + "\n\n| a |\n| - |\n" + "| x |\n".repeat(8000),
+    "definitions and a list's items": () =>
+      definitionsAnd(8000, "x") + "\n\n" + "- a\n".repeat(8000),
+    "a block of definitions and a paragraph of references": () => {
+      const references = [];
+      for (let index = 0; index < 1000; index++) {
+        references.push("[l" + index + "]");
+      }
+      return references.join(" ") + "\n\n" + definitionsAnd(20000, "x", "\n");
+    },
+    /*
+     * #7598: marked reads a list item's text a line at a time, and looks
+     * through the rest of the item from each line: 6,000 lines took 4.4 s,
+     * four such items 16 s.
+     */
+    "a list item of 6,000 lines": () => "- start\n" + "  aaa bbb\n".repeat(6000),
+    "four list items of 6,000 lines": () =>
+      ("- start\n" + "  aaa bbb\n".repeat(6000) + "\n").repeat(4),
+    "a loose list item of four paragraphs of 6,000 lines": () =>
+      "- start\n" + ("\n" + "  aaa bbb\n".repeat(6000)).repeat(4),
+    "a list item in a quote, of 3,600 lines": () =>
+      "> - start\n" + ">   aaa bbb\n".repeat(3600),
+  };
+
+  // count link reference definitions "[l<n>]: <address><n>", blank lines between unless said.
+  function definitionsAnd(count, address, joiner = "\n\n") {
+    const lines = [];
+    for (let index = 0; index < count; index++) {
+      lines.push("[l" + index + "]: " + address + index);
+    }
+    return lines.join(joiner);
+  }
+
   // A description template that places a monitor's response body.
   const templatedInputs = (MonitorTemplateUtil) => {
     return {
@@ -423,6 +531,104 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
     expectEveryCheckPassed(report);
   }, 600000);
 
+  /*
+   * A screenshot a description defines once and references two hundred
+   * times (#6481). Each reference took a copy of its data: one of 2.25 MB
+   * made more than V8's longest string, and the email went out as its
+   * Markdown, in text. Copies now put back at most
+   * MAX_EMAIL_HELD_TEXT_IN_REFERENCES, so the email is HTML, in good time,
+   * at any size. The time is the fastest of up to three renders.
+   */
+  test("an email renders a screenshot its description references two hundred times, at any size", () => {
+    const report: ProcessReport = runUnoptimized(
+      [
+        'export { default as Markdown, MarkdownContentType, MAX_EMAIL_HELD_TEXT_IN_REFERENCES } from "./Server/Types/Markdown";',
+        'export { default as EmailInlineImages } from "./Server/Utils/Mail/EmailInlineImages";',
+      ],
+      String.raw`
+        const MOST = lib.MAX_EMAIL_HELD_TEXT_IN_REFERENCES;
+        const COUNT = 200;
+        const BUDGET_IN_MS = 2000;
+        const STARTS = "<p>Monitor is down - Timeout 30000ms exceeded\n";
+
+        // A JPEG of byteCount bytes: its signature, then filler.
+        const jpegOfSize = (byteCount) => {
+          return Buffer.concat([
+            Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            Buffer.alloc(byteCount - 4, 0x5a),
+          ]).toString("base64");
+        };
+
+        const countOf = (text, part) => {
+          return text.split(part).length - 1;
+        };
+
+        const ROWS = [
+          // The screenshot, its bytes, and the images the email shows.
+          ["1 MB", 1024 * 1024, 6],
+          ["2.25 MB", 2.25 * 1024 * 1024, 0],
+          ["12 MB", 12 * 1024 * 1024, 0],
+        ];
+
+        for (const [label, byteCount, shown] of ROWS) {
+          const lines = ["Monitor is down - Timeout 30000ms exceeded"];
+
+          for (let index = 1; index <= COUNT; index++) {
+            lines.push("![Home " + index + "][home]");
+          }
+
+          lines.push("", "[home]: data:image/jpeg;base64," + jpegOfSize(byteCount));
+
+          const markdown = lines.join("\n");
+
+          results["a JPEG of " + label] = await attempt(async () => {
+            let fastest = Infinity;
+            let html = "";
+
+            for (let tries = 0; tries < 3 && fastest >= BUDGET_IN_MS; tries++) {
+              const started = process.hrtime.bigint();
+
+              html = await lib.Markdown.convertToHTML(
+                markdown,
+                lib.MarkdownContentType.Email,
+              );
+              fastest = Math.min(
+                fastest,
+                Number(process.hrtime.bigint() - started) / 1e6,
+              );
+            }
+
+            const email = lib.EmailInlineImages.attach(html);
+            const ms = Math.round(fastest);
+
+            return {
+              "is HTML, never its Markdown as text":
+                html.startsWith(STARTS) && !html.includes("![Home"),
+              "holds the screenshot once, and copies within the budget":
+                html.length <= markdown.length + MOST + COUNT * 256,
+              ["shows it " + shown + " times, from one attachment at most"]:
+                email.inlineImages.length === (shown > 0 ? 1 : 0) &&
+                countOf(email.html, '<img src="cid:') === shown,
+              "shows the note at every other reference":
+                countOf(email.html, "image too large to include in this email]") ===
+                COUNT - shown,
+              ["in under " + BUDGET_IN_MS + " ms (took " + ms + " ms)"]:
+                ms < BUDGET_IN_MS,
+            };
+          });
+        }
+      `,
+    );
+
+    expectUnoptimizedProcess(report);
+    expect(Object.keys(report.results)).toEqual([
+      "a JPEG of 1 MB",
+      "a JPEG of 2.25 MB",
+      "a JPEG of 12 MB",
+    ]);
+    expectEveryCheckPassed(report);
+  }, 600000);
+
   test("plain text (SMS, push, calls, subjects) keeps it, and what is around it", () => {
     const report: ProcessReport = runUnoptimized(
       [
@@ -555,12 +761,23 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
 
           results["incoming webhook card: " + name] = await attempt(() => {
             const card = MicrosoftTeamsUtil["buildMessageCardFromMarkdown"](markdown);
-            const text = (card.sections && card.sections[0] && card.sections[0].text) || "";
+            /*
+             * The card's sections are its text and facts in the order they
+             * were written, and Teams draws a section's text above its
+             * facts (toMessageCardSections): the note is the last thing
+             * drawn when the last section is its text alone. A response
+             * body after a label is a fact, so the note after it is a
+             * section of its own.
+             */
+            const sections = card.sections || [];
+            const last = sections[sections.length - 1] || {};
 
             return {
               "is titled with the first line": card.title === "Before",
               "fits the budget, as Teams counts it": JSON.stringify(card).length * 2 <= 80 * 1024,
-              "ends with the note": text.endsWith("_… (truncated — see OneUptime for the full text)_"),
+              "ends with the note":
+                (last.text || "").endsWith("_… (truncated — see OneUptime for the full text)_") &&
+                !(last.facts && last.facts.length > 0),
             };
           });
 
@@ -591,12 +808,12 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
     /*
      * What MarkdownViewer does with a text: react-markdown with remark-gfm
      * and the viewer's callout pass, the held-back text put back by the
-     * viewer's rehype plugin, and the viewer's urlTransform - rendered to
-     * HTML as a browser would get it.
+     * viewer's remark plugin (addresses) and rehype plugin (the rest), and
+     * the viewer's urlTransform - rendered to HTML as a browser would get it.
      */
     const report: ProcessReport = runUnoptimized(
       [
-        'export { holdBackForViewer, rehypePutBackHeldText } from "./UI/Components/Markdown.tsx/MarkdownViewerOverLongText";',
+        'export { holdBackForViewer, rehypePutBackHeldText, remarkPutBackHeldUrls } from "./UI/Components/Markdown.tsx/MarkdownViewerOverLongText";',
         'export { markdownUrlTransform } from "./UI/Components/Markdown.tsx/MarkdownUrlTransform";',
         'export { remarkMarkdownCallouts } from "./UI/Components/Markdown.tsx/MarkdownCallouts";',
         'export { default as MonitorTemplateUtil } from "./Server/Utils/Monitor/MonitorTemplateUtil";',
@@ -619,7 +836,14 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
             React.createElement(
               ReactMarkdown,
               {
-                remarkPlugins: [remarkGfm, lib.remarkMarkdownCallouts],
+                remarkPlugins:
+                  heldBack.held.length > 0
+                    ? [
+                        remarkGfm,
+                        lib.remarkMarkdownCallouts,
+                        [lib.remarkPutBackHeldUrls, { held: heldBack.held }],
+                      ]
+                    : [remarkGfm, lib.remarkMarkdownCallouts],
                 rehypePlugins:
                   heldBack.held.length > 0
                     ? [[lib.rehypePutBackHeldText, { held: heldBack.held }]]
@@ -645,6 +869,8 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
               "keeps the text's start": html.includes("HEAD"),
               "keeps the text's end": html.includes("TAIL"),
               "keeps all of the text": html.length > 0.9 * markdown.length,
+              // A token remark-rehype percent-encoded, in a link's address.
+              "leaves no token in an address": !html.includes("%EE%80%85"),
             };
           });
         }
@@ -726,9 +952,13 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
    */
   const QUADRATIC_BUDGET_IN_MS: number = 2000;
 
-  // Runs each shape through `convert`, timed; the time is in the check's name.
-  const TIMED_SCRIPT: (convert: string) => string = (
+  /*
+   * Runs each shape of `inputs` (quadraticInputs unless said) through
+   * `convert`, timed; the time is in the check's name.
+   */
+  const TIMED_SCRIPT: (convert: string, inputs?: string) => string = (
     convert: string,
+    inputs: string = "quadraticInputs",
   ): string => {
     return (
       String.raw`
@@ -739,7 +969,9 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
         // Loaded and compiled once, as in a server.
         await convert("warm *up* [a](https://a.b) | a |");
 
-        for (const [name, markdownOf] of Object.entries(quadraticInputs)) {
+        for (const [name, markdownOf] of Object.entries(` +
+      inputs +
+      String.raw`)) {
           const markdown = markdownOf();
           const started = process.hrtime.bigint();
 
@@ -822,6 +1054,281 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
   }, 600000);
 
   /*
+   * The emails count Markdown as marked reads it (#7228): what marked reads
+   * slowly is still held back - and 64 KB to a megabyte of each such shape,
+   * which took marked alone from 4 to 38 seconds here (some for each of
+   * their lines), renders in good time.
+   */
+  test("an email holds back every shape marked reads slowly, in good time (#7228)", () => {
+    const report: ProcessReport = runUnoptimized(
+      [
+        'export { default as Markdown, MarkdownContentType } from "./Server/Types/Markdown";',
+      ],
+      TIMED_SCRIPT(
+        String.raw`async (markdown) => {
+          await lib.Markdown.convertToHTML(markdown, lib.MarkdownContentType.Email);
+        }`,
+        "markedQuadraticInputs",
+      ),
+    );
+
+    expectUnoptimizedProcess(report);
+    expect(Object.keys(report.results)).toHaveLength(26);
+    expectEveryCheckPassed(report);
+  }, 600000);
+
+  /*
+   * And what the emails no longer hold back (#7228) - references, links
+   * and images, "<...>" pairs and escapes, each of which marked masks with a
+   * copy of its paragraph, screenshots each with a definition of its own,
+   * and a run before an "@" - at the largest size
+   * the count lets through, found by halving between a size it lets through
+   * and one it holds back: each reaches marked, renders as marked renders
+   * it, and in good time, the fastest of three attempts counting
+   * (Tests/Helpers/FastestRun). Emphasis that never closes, the slowest
+   * shape the count let through before, is timed the same way.
+   */
+  test("an email renders the largest of each shape it no longer holds back, in good time (#7228)", () => {
+    const report: ProcessReport = runUnoptimized(
+      [
+        'export { default as Markdown, MarkdownContentType, EMAIL_SLOW_MARKDOWN_LIMITS } from "./Server/Types/Markdown";',
+        'export { holdBackSlowMarkdown } from "./Utils/Markdown/SlowMarkdown";',
+        'export { fastestRunAsync } from "./Tests/Helpers/FastestRun";',
+      ],
+      String.raw`
+        const BUDGET_IN_MS = ` +
+        String(QUADRATIC_BUDGET_IN_MS) +
+        String.raw`;
+
+        const isHeldBack = (markdown) => {
+          let held = false;
+          const hold = () => {
+            held = true;
+            return "";
+          };
+
+          lib.holdBackSlowMarkdown(
+            markdown,
+            { holdLines: hold, holdCode: hold },
+            lib.EMAIL_SLOW_MARKDOWN_LIMITS,
+          );
+
+          return held;
+        };
+
+        const countOf = (text, part) => {
+          return text.split(part).length - 1;
+        };
+
+        // Images and links in turn, then their definition.
+        const references = (count, joiner, image, link) => {
+          const lines = [];
+
+          for (let index = 0; index < count; index++) {
+            lines.push(index % 2 === 0 ? "![" + image + " " + index + "][s]" : "[" + link + " " + index + "][s]");
+          }
+
+          return lines.join(joiner) + "\n\n[s]: https://example.com/a.png";
+        };
+
+        const showsReferences = (html, count) => {
+          return (
+            countOf(html, '<img src="https://example.com/a.png"') === Math.ceil(count / 2) &&
+            countOf(html, '<a href="https://example.com/a.png"') === Math.floor(count / 2)
+          );
+        };
+
+        // A screenshot of each run, one on each line, then each one's definition.
+        const runScreenshots = (count) => {
+          const shots = [];
+          const definitions = [];
+
+          for (let index = 0; index < count; index++) {
+            shots.push("![Run " + index + "][s" + index + "]");
+            definitions.push("[s" + index + "]: https://ci.example.com/runs/" + index + "/screenshot.png");
+          }
+
+          return shots.join("\n") + "\n\n" + definitions.join("\n");
+        };
+
+        const query = (length) => {
+          let address = "https://grafana.example.com/d/abc/checkout?";
+
+          for (let index = 0; address.length < length; index++) {
+            address += (index === 0 ? "" : "&") + "k" + index + "=v" + index;
+          }
+
+          return address;
+        };
+
+        // A shape: its Markdown for n, an n the count holds back, what the email shows.
+        const SHAPES = [
+          [
+            "references, one on each line",
+            (n) => references(n, "\n", "Shot", "Run"),
+            20000,
+            showsReferences,
+          ],
+          [
+            "references in another script, one on each line",
+            (n) => references(n, "\n", "Снимок", "Запуск"),
+            20000,
+            showsReferences,
+          ],
+          [
+            "references on one line",
+            (n) => references(n, " ", "Shot", "Run"),
+            20000,
+            showsReferences,
+          ],
+          [
+            "screenshots, each with a definition of its own",
+            runScreenshots,
+            20000,
+            (html, n) => countOf(html, '<img src="https://ci.example.com/runs/') === n,
+          ],
+          [
+            "links with titles",
+            (n) => '[a](https://example.com/x "Run") '.repeat(n),
+            20000,
+            (html, n) => countOf(html, '<a href="https://example.com/x" title="Run">a</a>') === n,
+          ],
+          [
+            "images, one on each line",
+            (n) => "![a](https://example.com/a.png)\n".repeat(n),
+            20000,
+            (html, n) => countOf(html, '<img src="https://example.com/a.png" alt="a"') === n,
+          ],
+          [
+            "links to an address with a query, one on each line",
+            /*
+             * Queries of 384 characters: the most of them the count lets
+             * through (399) is 237 KB of HTML, within what a field keeps -
+             * past it the field is cut to fit, whatever marked's time.
+             */
+            (n) => ("[dashboard](" + query(384) + ")\n").repeat(n),
+            2000,
+            (html, n) => countOf(html, '<a href="https://grafana.example.com/') === n,
+          ],
+          [
+            "escapes",
+            (n) => "\\* ".repeat(n),
+            100000,
+            (html, n) => countOf(html, "*") === n && !html.includes("\\"),
+          ],
+          [
+            "pairs of angle brackets",
+            (n) => "<1> ".repeat(n),
+            100000,
+            (html, n) => countOf(html, "&lt;1&gt;") === n,
+          ],
+          [
+            "letters before an @",
+            (n) => "x " + "a".repeat(n) + "@",
+            100000,
+            (html) => html.includes("aaaa@"),
+          ],
+          [
+            "emphasis that never closes",
+            (n) => "*a ".repeat(n),
+            100000,
+            (html, n) => countOf(html, "*a") === n,
+          ],
+          [
+            "a list item of many lines (#7598)",
+            (n) => "- start\n" + "  aaa bbb\n".repeat(n),
+            6000,
+            (html, n) => countOf(html, "<li") === 1 && countOf(html, "aaa bbb") === n,
+          ],
+          // #7599: glued into one word, as a row of badges is.
+          [
+            "links glued into one word (#7599)",
+            (n) => "[a](b)".repeat(n),
+            20000,
+            (html, n) => countOf(html, '<a href="b">a</a>') === n,
+          ],
+          [
+            "references glued into one word (#7599)",
+            (n) => "[a][a]".repeat(n) + "\n\n[a]: /a",
+            20000,
+            (html, n) => countOf(html, '<a href="/a">a</a>') === n,
+          ],
+          [
+            "image references glued into one word (#7599)",
+            (n) => "![Run][s]".repeat(n) + "\n\n[s]: /s.png",
+            20000,
+            (html, n) => countOf(html, '<img src="/s.png" alt="Run"') === n,
+          ],
+          [
+            "badges glued into one word (#7599)",
+            (n) => "[![b](https://e.com/b.svg)](https://e.com)".repeat(n),
+            20000,
+            (html, n) =>
+              countOf(html, '<a href="https://e.com"><img src="https://e.com/b.svg" alt="b"') === n,
+          ],
+        ];
+
+        await lib.Markdown.convertToHTML("warm *up* [a](https://a.b) ![b][c]\n\n[c]: /d", lib.MarkdownContentType.Email);
+
+        for (const [name, markdownOf, heldAt, shows] of SHAPES) {
+          results[name] = await attempt(async () => {
+            let low = 1;
+            let high = heldAt;
+            const isBetween = !isHeldBack(markdownOf(low)) && isHeldBack(markdownOf(high));
+
+            while (high - low > 1) {
+              const middle = Math.floor((low + high) / 2);
+
+              if (isHeldBack(markdownOf(middle))) {
+                high = middle;
+              } else {
+                low = middle;
+              }
+            }
+
+            const markdown = markdownOf(low);
+            const rendered = await lib.fastestRunAsync({
+              run: () => {
+                return lib.Markdown.convertToHTML(markdown, lib.MarkdownContentType.Email);
+              },
+              limitInMs: BUDGET_IN_MS,
+            });
+            const ms = Math.round(rendered.inMs);
+
+            return {
+              ["lets " + low + " through to marked, and holds " + (low + 1) + " back"]:
+                isBetween && !isHeldBack(markdown) && isHeldBack(markdownOf(low + 1)),
+              "renders them as marked does, never as text": shows(rendered.result, low),
+              ["in under " + BUDGET_IN_MS + " ms (took " + ms + " ms)"]: ms < BUDGET_IN_MS,
+            };
+          });
+        }
+      `,
+    );
+
+    expectUnoptimizedProcess(report);
+    expect(Object.keys(report.results)).toEqual([
+      "references, one on each line",
+      "references in another script, one on each line",
+      "references on one line",
+      "screenshots, each with a definition of its own",
+      "links with titles",
+      "images, one on each line",
+      "links to an address with a query, one on each line",
+      "escapes",
+      "pairs of angle brackets",
+      "letters before an @",
+      "emphasis that never closes",
+      "a list item of many lines (#7598)",
+      "links glued into one word (#7599)",
+      "references glued into one word (#7599)",
+      "image references glued into one word (#7599)",
+      "badges glued into one word (#7599)",
+    ]);
+    expectEveryCheckPassed(report);
+  }, 600000);
+
+  /*
    * Plain text takes markup out until none is left: taking a tag out can
    * join the text either side of it into another one. Done a pass at a
    * time, markup nested in tags' names - "<a<a<a...>>>" - takes a pass for
@@ -876,7 +1383,7 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
   test("the dashboard reads 64 KB of every shape that was slow in good time", () => {
     const report: ProcessReport = runUnoptimized(
       [
-        'export { holdBackForViewer, rehypePutBackHeldText } from "./UI/Components/Markdown.tsx/MarkdownViewerOverLongText";',
+        'export { holdBackForViewer, rehypePutBackHeldText, remarkPutBackHeldUrls } from "./UI/Components/Markdown.tsx/MarkdownViewerOverLongText";',
         'export { markdownUrlTransform } from "./UI/Components/Markdown.tsx/MarkdownUrlTransform";',
         'export { remarkMarkdownCallouts } from "./UI/Components/Markdown.tsx/MarkdownCallouts";',
       ],
@@ -898,7 +1405,14 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
               React.createElement(
                 ReactMarkdown,
                 {
-                  remarkPlugins: [remarkGfm, lib.remarkMarkdownCallouts],
+                  remarkPlugins:
+                    heldBack.held.length > 0
+                      ? [
+                          remarkGfm,
+                          lib.remarkMarkdownCallouts,
+                          [lib.remarkPutBackHeldUrls, { held: heldBack.held }],
+                        ]
+                      : [remarkGfm, lib.remarkMarkdownCallouts],
                   rehypePlugins:
                     heldBack.held.length > 0
                       ? [[lib.rehypePutBackHeldText, { held: heldBack.held, heldLines: heldBack.heldLines }]]
@@ -1010,6 +1524,74 @@ describe("Sixteen megabytes of text, where V8 compiles regular expressions unopt
 
     expectUnoptimizedProcess(report);
     expect(Object.keys(report.results)).toHaveLength(1);
+    expectEveryCheckPassed(report);
+  }, 600000);
+
+  /*
+   * An SLO's error budget policy change, as its Slack, Microsoft Teams and
+   * Mattermost rules post it (getSloFeedChatMarkdown): the team's agreement
+   * for the tier goes in as the Markdown it was written in, with its chat
+   * mentions broken and an inline image as its alt text - over the whole
+   * agreement, however long, before a sender cuts the message.
+   */
+  test("an SLO tier's agreement reaches its chat message whole, its mentions broken, its image as words", () => {
+    const report: ProcessReport = runUnoptimized(
+      [
+        'export { getSloFeedChatMarkdown, getSloPolicyTierChangedFeedParts } from "./Utils/Slo/SloFeedMarkdown";',
+        'export { default as FeedMarkdown } from "./Utils/Markdown/FeedMarkdown";',
+      ],
+      String.raw`
+        const chatMessage = (whatWeDo) => {
+          return lib
+            .getSloFeedChatMarkdown(
+              lib.getSloPolicyTierChangedFeedParts({
+                sloMarkdownLink: lib.FeedMarkdown.asMarkdown(
+                  "[SLO Checkout](https://oneuptime.com/dashboard/slos/slo-1)",
+                ),
+                previousTierName: "Caution",
+                newTier: {
+                  name: "Budget exhausted",
+                  thresholdPercentage: 0,
+                  whatWeDo: whatWeDo,
+                },
+                isEscalation: true,
+                errorBudgetRemainingPercentage: -4.17,
+                errorBudgetRemainingSeconds: -36,
+              }),
+            )
+            .toString();
+        };
+
+        for (const [name, input] of Object.entries(markdownInputs)) {
+          results[name] = await attempt(() => {
+            const markdown = chatMessage(input() + "\n\nPage <!channel> now.");
+
+            return {
+              "keeps the agreement's start": markdown.includes("HEAD"),
+              "keeps the agreement's end": markdown.endsWith("Page <⁠!channel> now."),
+              "breaks the mention": !markdown.includes("<!channel>"),
+            };
+          });
+        }
+
+        results["a screenshot of sixteen megabytes"] = await attempt(() => {
+          const markdown = chatMessage(
+            "HEAD\n\n![burn-down](data:image/png;base64," +
+              repeatTo("A", SIZE) +
+              ")\n\nTAIL",
+          );
+
+          return {
+            "drops the image's data": !markdown.includes("data:image/png"),
+            "keeps its alt text": markdown.includes("burn\\-down"),
+            "keeps what is around it": markdown.includes("HEAD") && markdown.endsWith("TAIL"),
+          };
+        });
+      `,
+    );
+
+    expectUnoptimizedProcess(report);
+    expect(Object.keys(report.results)).toHaveLength(10);
     expectEveryCheckPassed(report);
   }, 600000);
 

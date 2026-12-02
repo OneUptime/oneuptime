@@ -15,10 +15,14 @@ import { WorkflowViewOnlyContext } from "./WorkflowViewOnly";
 import IconProp from "../../../Types/Icon/IconProp";
 import CronTab from "../../../Utils/CronTab";
 import { describeCronSchedule } from "../../../Utils/CronScheduleText";
+import OneUptimeDate from "../../../Types/Date";
 import {
+  ReaderDateTimeFormat,
   getDateLocale,
   getDateTimeFormat,
+  getHourOption,
   isEnglishDateLanguage,
+  writeStandAloneDayName,
 } from "../../../Types/DateLanguage";
 import React, {
   FunctionComponent,
@@ -30,6 +34,7 @@ import React, {
 import { Translator, translationKey } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   initialValue?: string | null | undefined;
@@ -100,50 +105,74 @@ const inferInitialMode: (value: string) => ScheduleMode = (
   return "preset";
 };
 
-const NEXT_RUN_FORMAT: Intl.DateTimeFormatOptions = {
-  weekday: "short",
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
+/*
+ * A next run's shape, on `use12HourFormat`'s clock: "09:00", or "9:00 AM"
+ * with no zero (getHourOption).
+ */
+const getNextRunFormat: (
+  use12HourFormat: boolean,
+) => Intl.DateTimeFormatOptions = (
+  use12HourFormat: boolean,
+): Intl.DateTimeFormatOptions => {
+  return {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: getHourOption(use12HourFormat),
+    minute: "2-digit",
+    hour12: use12HourFormat,
+  };
 };
 
 /*
  * A next run, in UTC as the schedule is: "Mon, Oct 26, 2026, 09:00 UTC",
  * or in the language of the list it is under - "Mo., 26. Okt. 2026, 09:00
  * UTC" - on the Gregorian calendar and in the language's own digits, as
- * every date is (Common/Types/DateLanguage).
+ * every date is (Common/Types/DateLanguage). On a 24-hour clock unless the
+ * reader chose a 12-hour one in User Settings: "Mon, Oct 26, 2026, 9:00 AM
+ * UTC" (#10304).
  */
 export const formatNextRun: (date: Date, language: string) => string = (
   date: Date,
   language: string,
 ): string => {
+  const options: Intl.DateTimeFormatOptions = getNextRunFormat(
+    OneUptimeDate.getChosen12HourFormatOr(false),
+  );
+
   const english: () => string = (): string => {
-    try {
-      return (
-        new Intl.DateTimeFormat("en-US", {
-          ...NEXT_RUN_FORMAT,
-          timeZone: "UTC",
-        }).format(date) + " UTC"
-      );
-    } catch {
-      return date.toUTCString();
-    }
+    const englishFormat: ReaderDateTimeFormat | null = getDateTimeFormat({
+      locale: "en-US",
+      timezones: ["UTC"],
+      options: options,
+    });
+
+    return englishFormat
+      ? `${englishFormat.format(date)} UTC`
+      : date.toUTCString();
   };
 
   if (isEnglishDateLanguage(language)) {
     return english();
   }
 
-  const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getDateLocale(language),
     timezones: ["UTC"],
-    options: NEXT_RUN_FORMAT,
+    options: options,
   });
 
-  return format ? `${format.format(date)} UTC` : english();
+  if (!format) {
+    return english();
+  }
+
+  // An item of the list, which starts with its day's name (#7660).
+  return `${writeStandAloneDayName({
+    name: format.format(date),
+    language: language,
+    context: "menu",
+  })} UTC`;
 };
 
 /**
@@ -290,7 +319,7 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
             <p className="text-sm font-medium text-gray-800">{description}</p>
             {nextRuns.length > 0 && (
               <div className="mt-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
                   {translator.translateText(NEXT_RUNS)}
                 </p>
                 <ul className="mt-0.5 space-y-0.5">
@@ -403,7 +432,7 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
                 : "border-gray-300 focus:border-indigo-500 focus:ring-indigo-500"
             }`}
           />
-          <p className="text-xs text-gray-400 font-mono">
+          <p className="text-xs text-gray-500 font-mono">
             {translator.translateText(
               "minute hour day-of-month month day-of-week",
             )}
@@ -439,7 +468,9 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
                   >
                     {translator.translateText("Change")}
                   </InsertValueButton>
-                  <span className="text-gray-300">·</span>
+                  <span className="text-gray-300">
+                    <InlineSeparator markOnly />
+                  </span>
                   <button
                     type="button"
                     className="text-xs font-medium text-gray-500 hover:text-gray-700"
@@ -496,11 +527,7 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
       )}
 
       {props.error && (
-        <FieldError
-          message={props.error}
-          className="text-xs text-red-600"
-          announce="none"
-        />
+        <FieldError message={props.error} className="text-xs" announce="none" />
       )}
     </div>
   );

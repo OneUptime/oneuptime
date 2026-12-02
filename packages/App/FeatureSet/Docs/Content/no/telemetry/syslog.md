@@ -28,7 +28,7 @@ flowchart TB
 OneUptime svarer så snart meldingene er lest fra requesten, og tolker og lagrer dem et øyeblikk senere. Meldingsteksten blir værende i logginnholdet; alt annet blir attributter.
 
 > [!TIP]
-> Nettverksenheter kan sende syslog direkte til en OneUptime-probe over UDP eller TCP, uten relé – OneUptime leser da meldingene fra hver leverandør som hendelser på enheten. Se [Nettverkshendelser](/docs/monitor/network-events).
+> Nettverksenheter kan sende syslog direkte til en OneUptime-sonde over UDP eller TCP, uten relé – OneUptime leser da meldingene fra hver leverandør som hendelser på enheten. Se [Nettverkshendelser](/docs/monitor/network-events).
 
 ## Før du begynner
 
@@ -206,8 +206,8 @@ Selve meldingen blir værende i logginnholdet. En melding i formatet til en nett
 
 | Syslog-alvorlighetsgrad | Kode | Alvorlighetsgrad i OneUptime |
 | --- | --- | --- |
-| Emergency, Alert | `0`, `1` | `Fatal` |
-| Critical, Error | `2`, `3` | `Error` |
+| Emergency | `0` | `Fatal` |
+| Alert, Critical, Error | `1`, `2`, `3` | `Error` |
 | Warning | `4` | `Warning` |
 | Notice, Informational | `5`, `6` | `Information` |
 | Debug | `7` | `Debug` |
@@ -250,6 +250,6 @@ Sett `x-oneuptime-service-name` for å overstyre standardgjenkjenningen, som bru
 
 :::cards
 - [Loggpipelines](/docs/telemetry/log-pipelines): Gjør `key=value`-meldinger om til attributter.
-- [Opptaksregler for logger](/docs/telemetry/log-recording-rules): Gjør tallene i syslog-en din om til metrikker.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Varsle når samsvarende syslog-meldinger kommer inn.
+- [Opptaksregler for logger](/docs/telemetry/log-recording-rules): Gjør tallene i syslog-en din om til målinger.
+- [Logg-monitor](/docs/monitor/logs-monitor): Varsle når samsvarende syslog-meldinger kommer inn.
 :::

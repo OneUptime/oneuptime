@@ -26,6 +26,7 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "../../../Helpers/TranslatedLanguages";
 
 /*
  * What the plan picker says about each plan, and about what picking it means
@@ -58,24 +59,7 @@ const LOCALES_DIR: string = path.join(
   "Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 function readLocale(code: string): Record<string, unknown> {
   return JSON.parse(
@@ -342,14 +326,30 @@ describe("PlanPickerCopy: each plan's row", () => {
 });
 
 describe("PlanPickerCopy: what picking a plan means for money", () => {
-  it("Free: free forever, and active monitors and telemetry need a payment method", () => {
+  it("Free: free forever, and checking a website and sending telemetry need a payment method", () => {
     expect(terms(FREE, BillingPeriod.Yearly)).toEqual({
       headline: "Free forever.",
       details: [
-        "Active monitors and telemetry are pay as you go, and need a payment method.",
+        "Checking a website, an API or a server, and sending telemetry, are billed as they are used and need a payment method.",
       ],
     });
     expect(terms(FREE, BillingPeriod.Monthly).headline).toBe("Free forever.");
+  });
+
+  /*
+   * "Active monitors" was the billing's word, which a newcomer read as
+   * nothing they were about to make: after two "No credit card required."
+   * they read monitors as free, and the website guided setup's Start
+   * checking then needed a card (#8246). The Free plan's line says what is
+   * billed in the reader's words: checking a website, the first thing most
+   * people do.
+   */
+  it("Free: says what is billed in the reader's words, not the billing's", () => {
+    const detail: string = terms(FREE, BillingPeriod.Yearly).details[0]!;
+
+    expect(detail).not.toMatch(/active monitor/i);
+    expect(detail).toContain("Checking a website");
+    expect(detail).toContain("need a payment method");
   });
 
   it("a paid plan with a trial: free for its days without a card, then the year's price", () => {
@@ -502,7 +502,7 @@ describe("PlanPickerCopy: the saving beside Yearly", () => {
         saving: { percent: 15, isSameForEveryPlan: false },
         translator: translatorFor("de"),
       }),
-    ).toBe("Bis zu 15 % sparen");
+    ).toBe("Bis zu 15\u00A0% sparen");
     expect(
       getYearlySavingText({
         saving: { percent: 15, isSameForEveryPlan: false },
@@ -679,7 +679,7 @@ describe("PlanPickerCopy: in every Dashboard language", () => {
       "Individueller Preis",
     );
     expect(terms(GROWTH, BillingPeriod.Yearly, german)).toEqual({
-      headline: "14 Tage kostenlos, zum Start ist keine Karte nötig.",
+      headline: "14\u00A0Tage kostenlos, zum Start ist keine Karte nötig.",
       details: [
         "Danach $240 pro Benutzer, jährlich abgerechnet.",
         "Aktive Monitore und Telemetrie werden nutzungsbasiert abgerechnet.",

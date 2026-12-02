@@ -55,6 +55,29 @@ export interface EventNotesSubscriberConfig {
   resend?: EventNotesResendConfig | undefined;
 }
 
+/*
+ * A public note kind whose project can ask for approval before a note is
+ * published (Common/Types/StatusPage/PublicNoteApproval): where its
+ * approval routes are - the note model's API path, "/incident-public-note".
+ * With it the composer says when a note will wait, and each note shows
+ * where it stands, with Approve and Reject for its approvers.
+ */
+export interface EventNotesApprovalConfig {
+  apiPath: string;
+}
+
+/*
+ * Where a public note kind asks whether a note posted now is on a status
+ * page, and whether it notifies anyone (Common/Types/StatusPage
+ * /PublicNoteReach): the event's API path, "/incident". With it, the
+ * composer says what is true for the event - "No status page shows this
+ * incident yet" beside "Public", and why under "Notify status page
+ * subscribers" (PublicNoteReachCopy); without it, it promises neither.
+ */
+export interface EventNotesStatusPageReachConfig {
+  apiPath: string;
+}
+
 export interface EventNotesResendConfig {
   /*
    * Who a note sent again would reach now (SubscriberAudienceSummary for
@@ -126,4 +149,11 @@ export interface EventNoteKind<TNote extends BaseModel> {
    * with the same words (PrivateEventNotesCopy).
    */
   isPrivateEvent?: boolean | undefined;
+  // Public notes only: their approval, when the project asks for it.
+  approval?: EventNotesApprovalConfig | undefined;
+  /*
+   * Public notes only: where the composer asks whether a status page shows
+   * the event and whether a note notifies anyone.
+   */
+  statusPageReach?: EventNotesStatusPageReachConfig | undefined;
 }

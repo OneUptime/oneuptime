@@ -24,13 +24,13 @@ flowchart TB
 
 - **Une pile dans chaque région.** La commande déploie une pile CloudFormation dans chaque région depuis laquelle vous diffusez. Son flux de métriques et ses filtres d'abonnement aux journaux transmettent tout à deux flux Firehose, et Firehose le livre à OneUptime en HTTPS.
 - **La clé de flux dit à qui c'est.** Firehose envoie la clé de flux de la connexion avec chaque livraison. La clé désigne la connexion, et donc le projet : rien dans une livraison ne décide où elle est écrite. OneUptime ne conserve que le SHA-256 de la clé.
-- **Les lectures laissent les métriques diffusées au flux.** Tant qu'un flux livre un espace de noms d'une région, les lectures de la connexion cessent d'écrire les métriques de cet espace de noms, si bien qu'aucun point de données n'est compté deux fois. Les lectures continuent de trouver les ressources, leur état et leurs modifications, et reprennent un espace de noms après 15 minutes sans livraison.
+- **Les lectures laissent les métriques diffusées au flux.** Tant qu'un flux livre un espace de noms d'une région, les lectures de la connexion cessent de lire et d'écrire chaque métrique clé de celui-ci que la pile du flux contient, si bien que CloudWatch ne facture plus la lecture de ce que le flux envoie et qu'aucun point de données n'est compté deux fois. L'état d'une ressource et ses tuiles principales sont eux aussi jugés d'après le flux : chaque valeur est la statistique de la lecture sur cinq minutes du flux, soit la valeur qu'obtiendrait une lecture. Quand le flux d'une région n'a rien livré pendant 10 minutes, les lectures lisent de nouveau ces métriques depuis CloudWatch, et la dernière lecture de la connexion le signale. Elles écrivent toujours les métriques clés qu'un flux leur laisse, comme la taille quotidienne d'un compartiment S3 et celles qu'une pile créée avant elles ne contient pas. Les lectures continuent de trouver les ressources, leur état et leurs modifications, et reprennent un espace de noms après 15 minutes sans livraison.
 - **Rien n'est perdu tant que OneUptime ne peut pas l'accepter.** Firehose renvoie un lot refusé pendant une heure au plus, puis le conserve 30 jours dans le compartiment S3 de la pile.
 
 ## Avant de commencer
 
 - **Un compte AWS connecté.** Connectez-le d'abord dans **Cloud → Connecter** : voir [Connecter un compte cloud](/docs/telemetry/cloud-accounts).
-- **Un propriétaire ou un administrateur du projet.** Eux seuls peuvent créer une clé de flux et arrêter la diffusion.
+- **Un Propriétaire du projet ou un Administrateur du projet.** Eux seuls peuvent créer une clé de flux et arrêter la diffusion.
 - **AWS CloudShell dans ce compte**, connecté en tant que personne autorisée à créer des piles CloudFormation et des rôles IAM.
 - **Une adresse HTTPS, pour un OneUptime auto-hébergé.** Firehose ne livre qu'à des adresses `https://` sur le port 443, avec un certificat reconnu par AWS, et l'adresse doit être joignable depuis AWS.
 
@@ -46,6 +46,8 @@ Allez dans **Cloud → Connecter**, et sur la ligne du compte AWS choisissez **D
 **Métriques** diffuse chaque métrique clé de chaque ressource, une fois par minute : les métriques que OneUptime affiche et sur lesquelles il juge chaque ressource. **Métriques et journaux** ajoute CloudWatch Logs, et **Journaux** diffuse CloudWatch Logs seul.
 
 Pour les journaux, indiquez les **Groupes de journaux** un par ligne, par nom dans la **Région** à côté ou par ARN dans leur propre région, ou choisissez **Tous les groupes de journaux du compte, y compris les nouveaux**. Une commande abonne au plus 50 groupes de journaux par nom, dans au plus 10 régions.
+
+AWS n'autorise qu'un abonnement aux journaux à l'échelle du compte par région et deux filtres d'abonnement par groupe de journaux. Avant de déployer quoi que ce soit, la commande vérifie les deux : si un autre outil, comme un SIEM, occupe déjà l'abonnement à l'échelle du compte d'une région, ou si un groupe de journaux que vous avez nommé n'existe pas ou a déjà deux filtres d'abonnement, elle dit lequel et ne met rien en place.
 
 ### Créer une clé de flux
 
@@ -66,6 +68,7 @@ La fenêtre demande toutes les quelques secondes ce qui est arrivé. Firehose li
 | --- | --- |
 | **Toutes les métriques, pas seulement les métriques clés** | Diffuse toutes les métriques que CloudWatch possède pour le compte, y compris les vôtres. AWS facture chaque mise à jour de métrique qu'envoie un flux, cela peut donc coûter bien plus cher |
 | **Régions** | D'où diffuser : au départ, les régions où la connexion a trouvé des ressources. Laissé vide, la commande diffuse depuis la région d'AWS CloudShell. Au plus 30 |
+| **Tous les comptes de l'organisation** | Pour une connexion qui lit une AWS Organization : la commande, exécutée dans son compte de gestion, crée aussi les mêmes piles dans chaque compte membre via un StackSet, et dans les comptes qui rejoignent l'organisation plus tard. Tous les groupes de journaux ou aucun : les groupes nommés appartiennent à un seul compte |
 | **Configurer autrement** | Les points de terminaison des métriques et des journaux et la clé, pour configurer les flux avec Terraform ou la console |
 
 **Télécharger le modèle** enregistre le modèle que la commande déploie, pour le déployer à votre façon.
@@ -77,6 +80,7 @@ La fenêtre demande toutes les quelques secondes ce qui est arrivé. Firehose li
 | Métriques | Sur les ressources cloud qu'elles mesurent, avec les noms et attributs que leur donnent les lectures de la connexion |
 | Journaux | Dans l'explorateur de journaux, sous le service de télémétrie de la connexion, avec le compte, la région et le groupe de journaux comme attributs |
 | Journaux d'un groupe de journaux qu'AWS nomme d'après une ressource | Sur cette ressource aussi : sa page dans Cloud reçoit un onglet **Journaux** |
+| Journaux d'un service App Runner, d'un environnement Elastic Beanstalk ou d'une tâche ou d'un cluster ECS | Sur son environnement dans Plateformes d'applications aussi : son onglet **Journaux** |
 
 Un groupe de journaux est classé sous une ressource quand AWS l'a nommé d'après elle :
 
@@ -93,8 +97,11 @@ Un groupe de journaux est classé sous une ressource quand AWS l'a nommé d'apr�
 | `/aws/apprunner/<service>/<service-id>/<log>` | `AWS::AppRunner::Service` |
 | `/aws/elasticbeanstalk/<environment>/<log>` | `AWS::ElasticBeanstalk::Environment` |
 | `/aws/ecs/containerinsights/<cluster>/performance` | `AWS::ECS::Cluster` |
+| `/aws/vendedlogs/states/<state-machine>-Logs` | `AWS::StepFunctions::StateMachine` |
 
-Chaque journal porte l'ID de la ressource dans `cloud.resource_id`, et les journaux d'une fonction Lambda portent aussi `faas.name`, ils apparaissent donc également sur la fonction dans Serverless. Un groupe de journaux d'un autre nom est diffusé quand même, sous son compte et sa région. La gravité d'un journal est celle qu'indique son message, à la manière de Lambda.
+Chaque journal porte l'ID de la ressource dans `cloud.resource_id`, et les journaux d'une fonction Lambda portent aussi `faas.name`, ils apparaissent donc également sur la fonction dans Serverless. Un groupe de journaux d'un autre nom est diffusé quand même, sous son compte et sa région. La gravité d'un journal est celle qu'indique son message, à la manière de Lambda, de PostgreSQL ou de MySQL.
+
+Les journaux d'un service App Runner, d'un environnement Elastic Beanstalk et d'un cluster ECS portent aussi `cloud.platform`, tout comme ceux d'une tâche ECS, issus du groupe de journaux que la console ECS nomme `/ecs/<task-definition-family>`, avec `aws.ecs.task.family`. Avec le compte et la région, ils arrivent ainsi sur leur environnement dans Plateformes d'applications, qui apparaît avec eux si aucune application ne lui a encore rien envoyé. Ils ne créent aucune application : une application est nommée par sa propre télémétrie, comme l'explique [Environnements cloud](/docs/telemetry/cloud-environments).
 
 ## Ce que crée la pile
 
@@ -127,9 +134,13 @@ for REGION in us-east-1 eu-west-1; do
   aws cloudformation delete-stack --region "$REGION" --stack-name OneUptimeStream-6f1c3a2e
 done
 ```
+
+Pour une connexion qui lit une AWS Organization, exécutez la commande de la boîte de dialogue dans le compte de gestion : si l'organisation était diffusée, elle supprime aussi les piles de chaque compte membre et le StackSet.
 :::
 
 Pour changer ce qu'une pile diffuse, ouvrez de nouveau **Diffuser les métriques et les journaux**, choisissez **Créer une nouvelle clé** et exécutez la nouvelle commande. La clé qu'elle remplace fonctionne encore 24 heures, si bien qu'aucune livraison n'est refusée pendant la mise à jour des piles. Au plus 3 clés remplacées fonctionnent en même temps.
+
+Quand la ligne du compte indique **Mettre à jour la diffusion**, c'est que ses piles ont été créées avant que OneUptime ne diffuse chaque métrique clé, et tant qu'elles ne sont pas mises à jour, la connexion lit depuis CloudWatch les métriques clés qu'elles ne contiennent pas, si bien qu'aucune ne manque. Choisissez **Mettre à jour la diffusion** : la fenêtre affiche une commande qui met à jour chaque pile sur place, sans nouvelle clé. Elle relit depuis CloudFormation le modèle propre à la pile, donne à son flux de métriques les filtres actuels des métriques clés et à son flux Firehose des métriques les attributs communs du modèle, puis le déploie avec la clé existante, si bien que la pile garde ses groupes de journaux. Elle a besoin de `jq`, que fournit AWS CloudShell. Pour une connexion qui lit une AWS Organization, exécutez-la dans le compte de gestion : elle met aussi à jour le StackSet, et donc les piles de chaque compte membre. AWS redémarre un flux de métriques dont les filtres changent, et n'envoie que les points de données qui viennent après.
 
 ## Configurer autrement
 
@@ -143,8 +154,9 @@ Donnez à chaque flux Firehose une destination point de terminaison HTTP avec ce
 | Encodage du contenu | `GZIP` |
 | Tampon | 1 Mio ou 60 secondes |
 | Durée des nouvelles tentatives | 3600 secondes, avec un compartiment S3 pour ce qui n'a pas pu être livré |
+| Attributs communs | Sur le flux Firehose des métriques, `oneuptime-stream-template` défini sur `3` et `oneuptime-stream-metrics` défini sur `key`, ou sur `all` pour un flux de toutes les métriques. Seulement quand les filtres du flux de métriques sont ceux du modèle, que **Télécharger le modèle** fournit à copier |
 
-Pour un OneUptime auto-hébergé, remplacez `https://oneuptime.com` par l'adresse HTTPS de votre OneUptime. Le point de terminaison des métriques accepte aussi un flux de métriques au format JSON.
+Pour un OneUptime auto-hébergé, remplacez `https://oneuptime.com` par l'adresse HTTPS de votre OneUptime. Le point de terminaison des métriques accepte aussi un flux de métriques au format JSON. Sans les attributs communs, OneUptime considère qu'un flux de métriques configuré ainsi ne contient que les métriques clés avec lesquelles les flux ont commencé, et lit les autres depuis CloudWatch. Avec eux, il laisse au flux chaque métrique clé que contient le modèle, comme il le fait pour une pile créée par la commande.
 
 OneUptime répond à chaque livraison comme Firehose l'attend :
 
@@ -166,6 +178,10 @@ Vérifiez que la commande s'est terminée dans chaque région, sans erreur : `aw
 
 :::details La connexion indique Flux refusé
 La fenêtre et l'infobulle de la ligne disent pourquoi. Une mauvaise clé signifie que les piles tournent avec une clé qui ne fonctionne plus : créez une nouvelle clé et exécutez de nouveau la commande. Firehose continue d'envoyer ce qu'il conserve, et c'est accepté dès que la clé est la bonne.
+:::
+
+:::details La commande indique `Nothing was set up`
+Les lignes au-dessus disent pourquoi, chacune avec sa région ou son groupe de journaux. Si un autre outil occupe l'abonnement aux journaux à l'échelle du compte d'une région, nommez plutôt les groupes de journaux à diffuser, ou supprimez la stratégie de cet outil. Si un groupe de journaux a déjà deux filtres d'abonnement, supprimez-en un ou laissez le groupe de côté. Si le groupe de journaux n'existe pas, vérifiez son nom et sa région, ou donnez son ARN. Exécutez ensuite la commande à nouveau.
 :::
 
 :::details Les journaux d'une fonction Lambda n'apparaissent pas sur sa page

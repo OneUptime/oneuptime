@@ -8,6 +8,8 @@ import Metric from "Common/Models/AnalyticsModels/Metric";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MonitorMetricType from "Common/Types/Monitor/MonitorMetricType";
+import MonitorStepSeries from "Common/Types/Monitor/MonitorStepSeries";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import TimeRange from "Common/Types/Time/TimeRange";
@@ -19,7 +21,12 @@ import PermissionGate, {
 import ProjectUtil from "Common/UI/Utils/Project";
 import { MonitorOverviewResponseTime } from "Common/Utils/Monitor/MonitorOverviewProbeUtil";
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  composedValue,
+  ComposedValue,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 
 export interface ComponentProps {
@@ -28,6 +35,11 @@ export interface ComponentProps {
   metric: MonitorMetricType;
   // The probes attached to this monitor, to name each series.
   probes: Array<Probe>;
+  /*
+   * The monitor's steps: on a monitor with several, each step's checks are a
+   * line of their own (#10906).
+   */
+  monitorSteps?: MonitorSteps | undefined;
   // From the latest probe results; shown when the chart cannot be.
   responseTime: MonitorOverviewResponseTime | null;
 }
@@ -51,12 +63,27 @@ export const RESPONSE_TIME_CARD_DESCRIPTION: string = translationKey(
 );
 
 /*
+ * A figure of the sentence below, in the sentence's own digits: Persian
+ * ones in the Persian sentence ("۱٬۲۳۴"), and as English writes it while a
+ * language has not worded the sentence yet.
+ */
+const formatInSentenceDigits: (value: number) => ComposedValue = (
+  value: number,
+): ComposedValue => {
+  return composedValue((sentence: Translator): string => {
+    return sentence.formatNumber(value);
+  });
+};
+
+/*
  * "across 3 probes", or "across 2 of 3 probes" when some probes' latest
  * result had no response time to count.
  */
 /*
  * The latest numbers the probes reported, as one sentence: how many of
- * them responded decides its wording.
+ * them responded decides its wording. Each language words the unit after
+ * its figures ("ms", "میلی‌ثانیه", "ملي ث"), and writes the figures in its
+ * own digits.
  */
 export const getLatestResponseTimeText: (
   responseTime: MonitorOverviewResponseTime,
@@ -65,10 +92,14 @@ export const getLatestResponseTimeText: (
   responseTime: MonitorOverviewResponseTime,
   translator: Translator,
 ): string => {
-  const values: { median: number; min: number; max: number } = {
-    median: responseTime.medianMs,
-    min: responseTime.minMs,
-    max: responseTime.maxMs,
+  const values: {
+    median: ComposedValue;
+    min: ComposedValue;
+    max: ComposedValue;
+  } = {
+    median: formatInSentenceDigits(responseTime.medianMs),
+    min: formatInSentenceDigits(responseTime.minMs),
+    max: formatInSentenceDigits(responseTime.maxMs),
   };
 
   if (responseTime.totalCount > responseTime.respondedCount) {
@@ -76,8 +107,8 @@ export const getLatestResponseTimeText: (
       "Latest: {{median}} ms median across {{responded}} of {{total}} probes ({{min}}–{{max}} ms)",
       {
         ...values,
-        responded: responseTime.respondedCount,
-        total: responseTime.totalCount,
+        responded: formatInSentenceDigits(responseTime.respondedCount),
+        total: formatInSentenceDigits(responseTime.totalCount),
       },
     );
   }
@@ -108,6 +139,15 @@ const MonitorResponseTimeCard: FunctionComponent<ComponentProps> = (
   const title: string = getResponseTimeCardTitle(props.metric);
   const monitorIdString: string = props.monitorId.toString();
 
+  // The steps' ids, in order: a step added or moved relabels each line.
+  const stepKey: string = MonitorStepSeries.getStepCount(props.monitorSteps)
+    ? (props.monitorSteps?.data?.monitorStepsInstanceArray || [])
+        .map((step: { data?: { id?: string } | undefined }): string => {
+          return step.data?.id || "";
+        })
+        .join("|")
+    : "";
+
   // Ids and names: a renamed probe must relabel its series.
   const probeKey: string = props.probes
     .map((probe: Probe) => {
@@ -117,7 +157,8 @@ const MonitorResponseTimeCard: FunctionComponent<ComponentProps> = (
 
   /*
    * EmbeddedMetricCard refetches when handed new query configs, so they are
-   * rebuilt only when what they query changes, not on every poll.
+   * rebuilt only when what they query changes, or the language they are
+   * read in (the translator is built afresh each render), not on every poll.
    */
   const queryConfigs: Array<MetricQueryConfigData> = useMemo(() => {
     const config: MetricQueryConfigData = buildMonitorMetricQueryConfig({
@@ -126,6 +167,12 @@ const MonitorResponseTimeCard: FunctionComponent<ComponentProps> = (
       monitorType: props.monitorType,
       metric: props.metric,
       probes: props.probes,
+      /*
+       * The chart's title and legend, and a series named by its metric, in
+       * the reader's language (#8282).
+       */
+      translator: translator,
+      monitorSteps: props.monitorSteps,
     });
 
     /*
@@ -142,7 +189,14 @@ const MonitorResponseTimeCard: FunctionComponent<ComponentProps> = (
           : config.metricAliasData,
       },
     ];
-  }, [monitorIdString, props.monitorType, props.metric, probeKey]);
+  }, [
+    monitorIdString,
+    props.monitorType,
+    props.metric,
+    probeKey,
+    stepKey,
+    translator.language,
+  ]);
 
   const gate: PermissionGateResult = PermissionGate.check(
     new Metric(),

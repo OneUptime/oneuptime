@@ -3,11 +3,15 @@ import RunnerService from "./RunnerService";
 import CreateBy from "../Types/Database/CreateBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
+import NameTakenBy from "../Utils/Database/NameTakenBy";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import RunbookVariable from "../../Models/DatabaseModels/RunbookVariable";
 import { toStoredBoolean } from "../../Types/Database/BooleanColumnValue";
 import BadDataException from "../../Types/Exception/BadDataException";
+import NameTakenException from "../../Types/Exception/NameTakenException";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import {
@@ -171,10 +175,19 @@ export class Service extends ProjectReferencesService<RunbookVariable> {
     }
 
     if (isRename) {
-      await this.assertNameIsFree(data["name"] as string, rows);
+      await this.assertNameIsFree(data["name"] as string, rows, updateBy.props);
     }
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * A rename onto another variable's name, among the project's globals or
+   * the runbook's own, is refused by assertNameIsFree, in its own words:
+   * the generic check of an update leaves the name out (#10318).
+   */
+  protected override getUniqueColumnsCheckedOnUpdate(): ReadonlyArray<string> {
+    return ["name"];
   }
 
   /*
@@ -253,6 +266,8 @@ export class Service extends ProjectReferencesService<RunbookVariable> {
   private async assertNameIsFree(
     newName: string,
     rows: Array<RunbookVariable>,
+    // The caller's: the variable that has the name is named only where they may read it.
+    props: DatabaseCommonInteractionProps,
   ): Promise<void> {
     if (rows.length > 1) {
       throw new BadDataException(
@@ -272,25 +287,37 @@ export class Service extends ProjectReferencesService<RunbookVariable> {
         );
       }
 
+      const sameName: Query<RunbookVariable> = {
+        name: QueryHelper.findWithSameText(newName),
+        projectId: row.projectId,
+        runbookId: row.runbookId ? row.runbookId : QueryHelper.isNull(),
+        _id: QueryHelper.notEquals(row.id as ObjectID),
+      };
+
       const clashes: number = (
         await this.countBy({
-          query: {
-            name: QueryHelper.findWithSameText(newName),
-            projectId: row.projectId,
-            runbookId: row.runbookId ? row.runbookId : QueryHelper.isNull(),
-            _id: QueryHelper.notEquals(row.id as ObjectID),
-          },
+          query: sameName,
           props: {
             isRoot: true,
           },
         })
       ).toNumber();
 
+      /*
+       * With the code a program tells a taken name by (#10065), and the
+       * variable that has it, by its id, where the caller may read it
+       * (NameTakenBy, #11397).
+       */
       if (clashes > 0) {
-        throw new BadDataException(
+        throw new NameTakenException(
           row.runbookId
             ? `This runbook already has a variable named "${newName}". Variable names must be unique within a runbook.`
             : `A global variable named "${newName}" already exists in this project. Global variable names must be unique.`,
+          await NameTakenBy.find({
+            service: this,
+            query: sameName,
+            props: props,
+          }),
         );
       }
     }

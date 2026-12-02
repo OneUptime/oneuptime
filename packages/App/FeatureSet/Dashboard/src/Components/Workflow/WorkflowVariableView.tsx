@@ -21,6 +21,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import Select from "Common/Types/BaseDatabase/Select";
 import { Gray500, Green500 } from "Common/Types/BrandColors";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -34,7 +36,7 @@ import Card from "Common/UI/Components/Card/Card";
 import CopyableButton from "Common/UI/Components/CopyableButton/CopyableButton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -126,6 +128,7 @@ export function getVariableScopeError(data: {
 const WorkflowVariableView: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const isGlobal: boolean = !props.workflowId;
 
   const [variable, setVariable] = useState<WorkflowVariable | null>(null);
@@ -239,7 +242,7 @@ const WorkflowVariableView: FunctionComponent<ComponentProps> = (
   }, [props.variableId.toString(), props.workflowId?.toString()]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error || !variable) {
@@ -477,8 +480,12 @@ const WorkflowVariableView: FunctionComponent<ComponentProps> = (
             data-testid="workflow-variable-content-note"
           >
             {contentUpdated
-              ? "Content updated. Every workflow that refers to this variable uses the new content from its next run."
-              : "Hidden. The content cannot be viewed once saved."}
+              ? translator.translateText(
+                  "Content updated. Every workflow that refers to this variable uses the new content from its next run.",
+                )
+              : translator.translateText(
+                  "Hidden. The content cannot be viewed once saved.",
+                )}
           </p>
         </Card>
       ) : (
@@ -565,6 +572,18 @@ const WorkflowVariableView: FunctionComponent<ComponentProps> = (
                 },
                 title: "Grant Type",
                 description: "Fixed once the variable is saved.",
+                /*
+                 * A field's value is shown as stored; the grant is named as
+                 * the Grant Type dropdown names it in the reader's language.
+                 */
+                fieldType: FieldType.Element,
+                getElement: (item: WorkflowVariable): ReactElement => {
+                  const grant: string = String(item.oauthGrantType || "");
+
+                  return (
+                    <span>{translator.translateText(grant) || grant}</span>
+                  );
+                },
               },
               {
                 field: {
@@ -592,14 +611,15 @@ const WorkflowVariableView: FunctionComponent<ComponentProps> = (
                 title: "Client Authentication",
                 fieldType: FieldType.Element,
                 getElement: (item: WorkflowVariable): ReactElement => {
+                  // As the Client Authentication dropdown names it.
+                  const label: string = getClientAuthenticationLabel(
+                    item.oauthClientAuthenticationMethod as
+                      | OAuth2ClientAuthenticationMethod
+                      | undefined,
+                  );
+
                   return (
-                    <span>
-                      {getClientAuthenticationLabel(
-                        item.oauthClientAuthenticationMethod as
-                          | OAuth2ClientAuthenticationMethod
-                          | undefined,
-                      )}
-                    </span>
+                    <span>{translator.translateText(label) || label}</span>
                   );
                 },
               },

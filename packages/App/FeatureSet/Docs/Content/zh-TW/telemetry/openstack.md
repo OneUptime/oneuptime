@@ -288,10 +288,16 @@ clouds:
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 OPENSTACK_CLOUD_NAME=my-cloud
 OPENSTACK_EXPORTER_CLOUDS=[RegionOne,RegionTwo]
 COMPOSE_PROFILES=openstack-exporter,openstack-ai-agent
+OPENSTACK_AGENT_CONTAINER_NAME=oneuptime-openstack-agent
+OPENSTACK_EXPORTER_CONTAINER_NAME=oneuptime-openstack-exporter
+OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME=oneuptime-openstack-quota-exporter
+OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-database-exporter
+OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME=oneuptime-openstack-worker-state-exporter
+OPENSTACK_AI_AGENT_CONTAINER_NAME=oneuptime-openstack-ai-agent
 ```
 
 `OPENSTACK_EXPORTER_CLOUDS` 以方括號列出每個區域，`COMPOSE_PROFILES` 則啟動內附的匯出器與 [AI 代理程式](#ai-代理程式)。兩個檔案都含有機密。匯出器以 uid 65532 執行，而且它必須是唯一能讀取 `clouds.yaml` 的帳號。啟動代理程式：
@@ -359,7 +365,7 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必填 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你自行託管的執行個體。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `OPENSTACK_CLOUD_NAME` | 是 | 雲端在 OneUptime 中的名稱，以 `openstack.cloud.name` 資源屬性標記在每個指標上。請保持穩定：變更它會註冊一個新的雲端。預設為 `openstack`。 |
 | `OPENSTACK_AUTH_URL` | 內附的匯出器 | 安裝指令碼的一個答案：Keystone 驗證 URL。若缺少則會補上 `/v3`。 |
 | `OPENSTACK_EXPORTER_CLOUDS` | 是 | 區域，以方括號表示，例如 `[RegionOne,RegionTwo]`，每個都是 `clouds.yaml` 中某個項目的名稱。預設為 `[RegionOne]`。 |
@@ -380,6 +386,12 @@ Everything is ready. Begin running and processing data.
 | `OPENSTACK_AGENT_SERVICES` | 否 | 這個代理程式讀取哪些服務，用於[在代理程式之間共用一個雲端](/docs/telemetry/openstack-very-large-clouds#在收集器之間分擔一個雲端)，例如 `compute\|placement`。預設為全部。 |
 | `OPENSTACK_AGENT_MEMORY_LIMIT_MIB` | 否 | 收集器可在記憶體中保留的量。非常大的雲端進行一次擷取所需的量，超過預設的 `512`。 |
 | `OPENSTACK_DATABASE_EXPORTER_TARGETS` | 否 | `openstack_database_exporter`，用於[資料庫路徑](/docs/telemetry/openstack-very-large-clouds#資料庫路徑)：`[openstack-database-exporter:9180]`。預設為無。該路徑的其他設定列在那裡。 |
+| `OPENSTACK_AGENT_CONTAINER_NAME` | 否 | 收集器的容器名稱。預設為 `oneuptime-openstack-agent`。同一台機器上第二個雲端的代理程式需要自己的容器名稱：請參閱 [監控多個雲端](#監控多個雲端)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱。 |
+| `OPENSTACK_EXPORTER_CONTAINER_NAME` | 否 | 內附的匯出器的容器名稱。預設為 `oneuptime-openstack-exporter`，第二個代理程式則預設使用與其收集器名稱並列的名稱，例如 `oneuptime-openstack-exporter-cloud2`。 |
+| `OPENSTACK_QUOTA_EXPORTER_CONTAINER_NAME` | 否 | 配額匯出器的容器名稱。預設為 `oneuptime-openstack-quota-exporter`，第二個代理程式則預設使用與其收集器名稱並列的名稱，例如 `oneuptime-openstack-quota-exporter-cloud2`。 |
+| `OPENSTACK_DATABASE_EXPORTER_CONTAINER_NAME` | 否 | 資料庫匯出器的容器名稱。預設為 `oneuptime-openstack-database-exporter`，第二個代理程式則預設使用與其收集器名稱並列的名稱，例如 `oneuptime-openstack-database-exporter-cloud2`。 |
+| `OPENSTACK_WORKER_STATE_EXPORTER_CONTAINER_NAME` | 否 | 工作程序狀態匯出器的容器名稱。預設為 `oneuptime-openstack-worker-state-exporter`，第二個代理程式則預設使用與其收集器名稱並列的名稱，例如 `oneuptime-openstack-worker-state-exporter-cloud2`。 |
+| `OPENSTACK_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱。預設為 `oneuptime-openstack-ai-agent`，第二個代理程式則預設使用與其收集器名稱並列的名稱，例如 `oneuptime-openstack-ai-agent-cloud2`。 |
 
 安裝指令碼也會從環境讀取憑證，以略過它的提問：`OPENSTACK_APPLICATION_CREDENTIAL_ID` 與 `OPENSTACK_APPLICATION_CREDENTIAL_SECRET`，或是 `OPENSTACK_USERNAME`、`OPENSTACK_PASSWORD`、`OPENSTACK_PROJECT_NAME`、`OPENSTACK_USER_DOMAIN_NAME` 與 `OPENSTACK_PROJECT_DOMAIN_NAME`。它們有自己的名稱，而不是 openrc 檔案所設定的 `OS_*`，所以 admin 載入的 openrc 不會在沒有人被詢問的情況下變成代理程式的憑證。應用程式憑證比使用者名稱與密碼更好：它可以限制為只能讀取，而且可以過期。
 
@@ -499,7 +511,7 @@ OPENSTACK_CONTROL_PLANE_REGION=RegionOne
 
 ## 裸機
 
-如果你的雲端執行 Ironic，它會有一個**裸機**區塊，列出 Ironic 對此憑證顯示的每個節點：它在 Ironic 狀態機中的位置、電源狀態、是否有人將它設為維護以及原因、它的資源類別，以及 Ironic 上次看到它有動靜的時間。沒有 Ironic 的雲端就沒有這個區塊，也沒有相關警示，任何頁面上都沒有它的任何一行。
+如果你的雲端執行 Ironic，它的**運算**區塊會多出一個**裸機**頁面，列出 Ironic 對此憑證顯示的每個節點：它在 Ironic 狀態機中的位置、電源狀態、是否有人將它設為維護以及原因、它的資源類別，以及 Ironic 上次看到它有動靜的時間。沒有 Ironic 的雲端就沒有這個頁面，也沒有相關警示，任何頁面上都沒有它的任何一行。
 
 節點不是虛擬化主機，即使 Nova 與 Placement 都以它的 UUID 把它列為虛擬化主機，所以它不會被算作可以執行虛擬機器的地方。每個資源類別有多少節點可以承接一個執行個體，在裸機頁面（針對 Ironic 對此憑證顯示的節點）和[容量](#容量)頁面（針對 Placement 持有的每個節點）上可以看到。
 
@@ -1016,7 +1028,7 @@ curl -fsSLO https://oneuptime.com/install/openstack-agent/install-logs.sh
 sudo bash install-logs.sh
 ```
 
-不帶引數時，指令碼會檢視機器，無法判斷時才詢問。它會詢問你的 OneUptime URL、擷取金鑰、雲端的名稱（必須是雲端在 OneUptime 中的名稱）以及這台機器所服務的區域。每個答案也都可以當作環境變數提供，所以對一整批機器執行時不會問任何問題：`ONEUPTIME_URL`、`ONEUPTIME_TELEMETRY_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME` 與 `OPENSTACK_LOGS_PROFILE`。再次執行就是升級，並會保留每個答案。
+不帶引數時，指令碼會檢視機器，無法判斷時才詢問。它會詢問你的 OneUptime URL、擷取金鑰、雲端的名稱（必須是雲端在 OneUptime 中的名稱）以及這台機器所服務的區域。每個答案也都可以當作環境變數提供，所以對一整批機器執行時不會問任何問題：`ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`OPENSTACK_CLOUD_NAME`、`OPENSTACK_REGION_NAME`、`OPENSTACK_NODE_NAME` 與 `OPENSTACK_LOGS_PROFILE`。再次執行就是升級，並會保留每個答案。
 
 | 變數 | 用途 |
 | --- | --- |
@@ -1025,6 +1037,7 @@ sudo bash install-logs.sh
 | `OPENSTACK_LOGS_DIRECTORY` | Kolla-Ansible 的日誌所在位置，如果不在它平常的 Docker 磁碟區中 |
 | `OPENSTACK_LOGS_TIMEZONE` | oslo.log 寫入時間所用的時區。預設為 `UTC` |
 | `OPENSTACK_LOGS_UNITS` | 要讀取的日誌（journal）單元，以方括號表示。預設為每個 OpenStack 服務的 |
+| `OPENSTACK_LOGS_CONTAINER_NAME` | 使用 Docker 時收集器的容器名稱。預設為 `oneuptime-openstack-logs`。再次執行指令碼會保留它 |
 
 檔案設定檔依名稱讀取 OpenStack 的服務，所以同一個資料夾中的 RabbitMQ、MariaDB、HAProxy 和 libvirt 不會被動到。之後重新啟動的收集器會從它已讀到的那一行繼續。
 
@@ -1069,7 +1082,7 @@ OneUptime 讀取的每一行都有其等級、服務、機器、請求、使用�
 | **OpenStack: health checks** | 負載平衡器向每個 API 要求 `/` 或 `/healthcheck`：每個 API、每個控制器每隔幾秒一行 | 每 2 秒檢查一次時，每個控制器上的每個 API 每天 43,200 行。以這些行在我們測試雲端上的 220 到 490 位元組計算，是每天 10 到 21 MB。這是從一行的大小算出來的：我們的測試雲端沒有負載平衡器 | 沒有任何人會讀的內容。人所發出的同一行看起來是一樣的 |
 | **OpenStack: routine notifications** | `metrics.update`，以及每個 `*.exists` 和 `*.usage`。請見[生命週期事件](#生命週期事件) | 未測量：我們的錄製太短，容納不了多少。它會隨執行個體的數量成長 | 沒有任何說明有東西變更的內容。關閉這個以保留每則通知 |
 
-這些篩選器只比對 OneUptime 從雲端日誌讀取的內容，所以專案中的其他任何東西都不會被動到。
+這些篩選器只比對 OneUptime 從雲端日誌讀取的內容，所以專案中的其他任何東西都不會被動到。只要保持 OneUptime 建立時的樣子，這些篩選器就會保留[安全事件](/docs/telemetry/security-events)讀取的每一行：登入、請求中的攻擊、稽核記錄。修改其中一個，它就會像你自己的篩選器一樣捨棄它比對到的內容。
 
 ### 日誌中的機密
 
@@ -1530,6 +1543,8 @@ openstack server list --name '^oneuptime-check-'
 openstack volume list --name 'oneuptime-check-'
 ```
 
+封存雲端不會關閉其中任何一項。已封存的雲端只是不會顯示在清單中：它仍會被收集，其 API 檢查和生命週期檢查也會繼續執行。要停止某項檢查，請將其關閉。
+
 ## AI 代理程式
 
 代理程式的 `docker-compose.yml` 也會執行 **OpenStack AI 代理程式**，`oneuptime-openstack-ai-agent`（映像檔 `oneuptime/resource-ai-agent:release`）。當 OneUptime AI 調查這個雲端上的事件或警示時，它會透過它執行唯讀的 `openstack` 命令 —— `openstack compute service list --host compute-01`、`openstack server list --all-projects --limit 50 --host compute-01`、`openstack server event list ID`、`openstack network agent list`、`openstack volume service list` —— 並引用它執行過的內容。代理程式中沒有 `openstack` 執行檔，也沒有 shell：每個命令都會變成對能回答它的服務的一次 `GET`，使用代理程式自己的憑證。代理程式會以收集器所回報的同一個 `OPENSTACK_CLOUD_NAME` 註冊，所以它服務的就是這個雲端。
@@ -1641,7 +1656,21 @@ ONEUPTIME_AI_OPENSTACK_WRITE_APPLICATION_CREDENTIAL_SECRET=...
 
 ### 來自工作流程的修正
 
-工作流程可以從 OpenStack 警示開始並提出修正：**Propose an OpenStack fix** 步驟接收警示或事件，以及命令。它與 OneUptime AI 提出的修正走同樣的政策、同樣的寫入範圍，以及同樣對變更所碰觸對象的讀取，它不需要 AI 模型，並且由人在警示上核准。無論雲端的修正模式為何，工作流程都無法自行進行變更，也無法核准它所提出的內容。**Propose taking a failing OpenStack compute service out of scheduling** 範本是一個起點。
+工作流程可以從 OpenStack 警示開始並提出修正：**提出 OpenStack 修正** 步驟接收警示或事件，以及命令。它與 OneUptime AI 提出的修正走同樣的政策、同樣的寫入範圍，以及同樣對變更所碰觸對象的讀取，它不需要 AI 模型，並且由人在警示上核准。無論雲端的修正模式為何，工作流程都無法自行進行變更，也無法核准它所提出的內容。**Propose taking a failing OpenStack compute service out of scheduling** 範本是一個起點。
+
+## 監控多個雲端
+
+一個代理程式讀取一個雲端。要從同一台機器監控多個雲端，請把每個代理程式安裝到各自的資料夾中，並使用各自的 `.env` 和各自的容器名稱，因為兩個容器不能同名：
+
+```bash
+INSTALL_DIR=/opt/oneuptime-openstack-agent-cloud2 bash install.sh
+```
+
+指令碼會依資料夾為代理程式的容器命名：`oneuptime-openstack-agent-cloud2`、`oneuptime-openstack-exporter-cloud2`、`oneuptime-openstack-quota-exporter-cloud2`、`oneuptime-openstack-database-exporter-cloud2`、`oneuptime-openstack-worker-state-exporter-cloud2` 和 `oneuptime-openstack-ai-agent-cloud2`。若要自行選擇名稱，請在執行指令碼時設定 `OPENSTACK_AGENT_CONTAINER_NAME` 以及上表中的其他變數。它會把名稱保存在該代理程式的 `.env` 中，所以再次執行指令碼來升級代理程式時會保留這些名稱；而若代理程式的 `container_name` 曾由你在 `docker-compose.yml` 中編輯過，它也會保留那個名稱。請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此如果某個資料夾與別處已在執行代理程式的資料夾同名，指令碼會拒絕它。使用 Docker Compose 時，請改為在每個代理程式的 `.env` 中設定這些名稱。
+
+這些名稱在使用 Docker 時適用：不使用 Docker 的安裝不執行容器。日誌和追蹤的收集器也以同樣的方式從 `.env` 讀取自己的名稱：`OPENSTACK_LOGS_CONTAINER_NAME` 和 `OPENSTACK_TRACES_CONTAINER_NAME`。
+
+systemd 單元假設代理程式位於 `/opt/oneuptime-openstack-agent`：若使用其他資料夾，請以另一個名稱儲存它，例如 `oneuptime-openstack-agent-cloud2.service`，並修改它的 `WorkingDirectory`。用 `-d` 把資料夾傳給診斷指令碼。
 
 ## 以 systemd 服務執行
 
@@ -1657,7 +1686,7 @@ sudo systemctl enable --now oneuptime-openstack-agent
 
 代理程式會回報它的檔案版本，作為它的**代理程式版本**：即它們所固定的收集器版本，並在檔案於該收集器上每次變更時，將最後一個數字加一。當它比這個 OneUptime 版本所固定的版本更舊時，它旁邊會出現警告符號。選取它即可看到這些命令。
 
-收集器映像檔固定在 `docker-compose.yml` 中，而它的設定是旁邊的檔案，所以只拉取映像檔並不會讓代理程式前進。請再次執行 `install.sh`，如果你是不使用 Docker 安裝的，則加上 `sudo`：它會重用你現有 `.env` 中的每個值和 `clouds.yaml` 中的憑證（不會再問任何事），向 Keystone 檢查憑證，更新代理程式的檔案（你編輯過的檔案會保留為 `<file>.bak.<timestamp>`），拉取映像檔，並重新建立代理程式，讓收集器讀取它的新設定。
+收集器映像檔固定在 `docker-compose.yml` 中，而它的設定是旁邊的檔案，所以只拉取映像檔並不會讓代理程式前進。請再次執行 `install.sh`，如果你是不使用 Docker 安裝的，則加上 `sudo`：它會重用你現有 `.env` 中的每個值和 `clouds.yaml` 中的憑證（不會再問任何事），向 Keystone 檢查憑證，更新代理程式的檔案（你編輯過的檔案會保留為 `<file>.bak.<timestamp>`），拉取映像檔，並重新建立代理程式，讓收集器讀取它的新設定。安裝在 `/opt/oneuptime-openstack-agent` 之外的代理程式需要指定它的資料夾，也就是 `INSTALL_DIR=<folder> bash install.sh`，並會保留它的容器名稱。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/openstack-agent -o install.sh
@@ -1712,7 +1741,7 @@ sudo userdel oneuptime-openstack
 
 | 映像檔 | 來源 | 用途 |
 | --- | --- | --- |
-| `otel/opentelemetry-collector-contrib:0.161.0` | Docker Hub | 收集器。永遠需要，而[日誌](#服務日誌)與[追蹤](#透過控制平面追蹤請求)設定檔執行的是同一個 |
+| `otel/opentelemetry-collector-contrib:0.165.0` | Docker Hub | 收集器。永遠需要，而[日誌](#服務日誌)與[追蹤](#透過控制平面追蹤請求)設定檔執行的是同一個 |
 | `ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a` | GitHub Container Registry | 內附的匯出器，以及讀取專案配額的那一個。如果你[執行自己的匯出器](#安裝並啟動代理程式)則不需要 |
 | `oneuptime/resource-ai-agent:release` | Docker Hub | [AI 代理程式](#ai-代理程式)。如果你把它的服務從 `docker-compose.yml` 移除則不需要。`release` 標籤會隨每個 OneUptime 版本移動，所以升級時請再複製一次 |
 | `ghcr.io/vexxhost/openstack-database-exporter:v1.2.0@sha256:cae2c794f14f84f697d802a60b866ce69a99ebcffade7dd5e6e0e46f44457508` | GitHub Container Registry | 僅用於[資料庫路徑](/docs/telemetry/openstack-very-large-clouds#資料庫路徑) |
@@ -1720,7 +1749,7 @@ sudo userdel oneuptime-openstack
 指名了摘要的那兩個是以摘要複製的，所以保留摘要的鏡像持有的是相同的位元組。在能連到網際網路和你的登錄庫的機器上，`crane copy` 會保留它（`skopeo copy --all --preserve-digests` 也一樣）。或者用 `docker save` 把它們儲存成檔案，帶過去，再在代理程式的機器上 `docker load`。
 
 ```bash
-crane copy otel/opentelemetry-collector-contrib:0.161.0 registry.example.com/otel/opentelemetry-collector-contrib:0.161.0
+crane copy otel/opentelemetry-collector-contrib:0.165.0 registry.example.com/otel/opentelemetry-collector-contrib:0.165.0
 crane copy ghcr.io/openstack-exporter/openstack-exporter:2.0.0-alpha@sha256:2a864f41db28a1656a5034e8a17831fb37986e8856fd3f5361586a05f928950a registry.example.com/openstack-exporter/openstack-exporter:2.0.0-alpha
 crane copy oneuptime/resource-ai-agent:release registry.example.com/oneuptime/resource-ai-agent:release
 ```

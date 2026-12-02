@@ -15,15 +15,15 @@ Os painéis seguem as [permissões](/docs/permissions/index) do seu projeto. Cad
 
 | Para | É preciso |
 | --- | --- |
-| Ler painéis | `ReadDashboard`, ou um papel no projeto: Project Owner, Project Admin, Project Member, Viewer ou um papel Settings |
-| Criar painéis | `CreateDashboard`, Project Owner ou Project Admin |
-| Alterar um painel: os widgets, as variáveis, o compartilhamento e a marca dele, e arquivá-lo | `EditDashboard`, Project Owner ou Project Admin |
-| Excluir um painel | `DeleteDashboard`, Project Owner ou Project Admin |
-| Adicionar e remover proprietários | As permissões de proprietários de painel, Project Owner, Project Admin ou Project Member |
-| Adicionar e alterar domínios personalizados | As permissões de domínios de painel, Project Owner, Project Admin, Project Member, Settings Admin ou Settings Member |
-| Criar regras de proprietário e regras de rótulos | As permissões de regras, Project Owner ou Project Admin |
+| Ler painéis | `ReadDashboard`, ou um papel no projeto: Proprietário do projeto, Administrador do projeto, Membro do projeto, Visualizador ou um papel Settings |
+| Criar painéis | `CreateDashboard`, Proprietário do projeto ou Administrador do projeto |
+| Alterar um painel: os widgets, as variáveis, o compartilhamento e a marca dele, e arquivá-lo | `EditDashboard`, Proprietário do projeto ou Administrador do projeto |
+| Excluir um painel | `DeleteDashboard`, Proprietário do projeto ou Administrador do projeto |
+| Adicionar e remover proprietários | As permissões de proprietários de painel, Proprietário do projeto, Administrador do projeto ou Membro do projeto |
+| Adicionar e alterar domínios personalizados | As permissões de domínios de painel, Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de configurações ou Membro de configurações |
+| Criar regras de proprietário e regras de rótulos | As permissões de regras, Proprietário do projeto ou Administrador do projeto |
 
-Então um Project Member lê todos os painéis, mas precisa de `CreateDashboard` e `EditDashboard` para montá-los. Ler, editar e excluir podem, cada um, ser limitados aos painéis que uma equipe possui, ou aos painéis que têm certos rótulos: veja [Escopo: até onde vai uma permissão concedida](/docs/permissions/index#escopo-até-onde-vai-uma-permissão-concedida).
+Então um Membro do projeto lê todos os painéis, mas precisa de `CreateDashboard` e `EditDashboard` para montá-los. Ler, editar e excluir podem, cada um, ser limitados aos painéis que uma equipe possui, ou aos painéis que têm certos rótulos: veja [Escopo: até onde vai uma permissão concedida](/docs/permissions/index#escopo-até-onde-vai-uma-permissão-concedida).
 
 Atribua-as na página **Permissões** de uma equipe: abra **Produtos → Equipes** e escolha a equipe.
 
@@ -60,6 +60,7 @@ Quem pode ver um painel fora do projeto é uma única escolha na página **Compa
 1. **Apenas pessoas deste projeto** (o padrão): o painel não tem link público; o endereço público dele mostra uma página de não encontrado.
 2. **Qualquer pessoa com o link**: quem tiver o link público pode vê-lo, sem entrar.
 3. **Qualquer pessoa com o link e uma senha**: os visitantes digitam uma senha antes de o painel aparecer.
+4. **Apenas quem entra**: só o veem, depois de entrar, os usuários privados que você convida e as pessoas que o seu login único deixa entrar.
 
 Em **Mais configurações** na mesma página, a **Lista de IPs permitidos** (plano Scale) recusa as requisições ao link público de qualquer endereço IP que não esteja nela. A configuração pública mais fechada é **Qualquer pessoa com o link e uma senha** com uma lista de IPs permitidos, útil para portais de parceiros em que você quer as duas camadas.
 
@@ -96,7 +97,7 @@ Arquivar é a alternativa reversível a excluir: recorra a isso primeiro quando 
 
 ## Excluir um painel
 
-Abra a página **Excluir** do painel. A exclusão não pode ser desfeita: o painel, os widgets e as variáveis dele, e todos os domínios personalizados associados a ele são removidos. A sua telemetria não é afetada.
+Abra a página **Excluir painel** do painel. A exclusão não pode ser desfeita: o painel, os widgets e as variáveis dele, e todos os domínios personalizados associados a ele são removidos. A sua telemetria não é afetada.
 
 Se o painel for público num domínio personalizado, o endereço para de responder assim que você o exclui. Para continuar servindo o endereço, adicione o domínio a outro painel depois de excluir este: um domínio pertence a um único painel por vez.
 

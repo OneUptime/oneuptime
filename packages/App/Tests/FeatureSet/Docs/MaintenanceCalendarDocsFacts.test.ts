@@ -212,32 +212,43 @@ function sortedPermissions(permissions: Array<Permission>): Array<Permission> {
 }
 
 describe("the calendar page", () => {
-  it("is a page of its own, in the side menu's Calendar section, beside the list on All Events", () => {
+  it("is a page of its own, in the side menu's Overview section, beside the list on All Maintenance Events", () => {
     expect(PAGE).toContain(
-      "Open **Scheduled Maintenance → Maintenance Calendar**, in the **Calendar** section of the side menu. **All Events** shows the same events as a list.",
+      "Open **Scheduled Maintenance → Maintenance Calendar**, in the **Overview** section of the side menu. **All Maintenance Events** shows the same events as a list.",
     );
 
-    const calendarSection: string = menuSection("Calendar");
+    /*
+     * It had a one-entry Calendar section of its own until #9216, and now
+     * sits last in Overview, after the lists.
+     */
+    expect(SIDE_MENU).not.toContain('title: "Calendar",');
 
-    expect(calendarSection).toContain('title: "Maintenance Calendar"');
-    expect(calendarSection).toContain(
+    const overviewSection: string = menuSection("Overview");
+
+    expect(overviewSection).toContain('title: "Maintenance Calendar"');
+    expect(overviewSection).toContain(
       "PageMap.SCHEDULED_MAINTENANCE_EVENTS_CALENDAR",
     );
-    // Open, like Overview: not one of the folded sections.
-    expect(calendarSection).not.toContain("defaultCollapsed");
+    expect(
+      overviewSection.indexOf('title: "Maintenance Calendar"'),
+    ).toBeGreaterThan(
+      overviewSection.indexOf('title: "Ongoing Maintenance Events"'),
+    );
+    // Open: Overview is not one of the folded sections.
+    expect(overviewSection).not.toContain("defaultCollapsed");
 
     expect(CALENDAR_PAGE).toContain('"Maintenance Calendar"');
     expect(CALENDAR_PAGE).toContain("view={ScheduledMaintenanceView.Calendar}");
 
-    // All Events is the list alone: no switch left on it.
+    // All Maintenance Events is the list alone: no switch left on it.
     expect(ALL_EVENTS_PAGE).not.toContain("ScheduledMaintenanceView.Calendar");
     expect(EVENTS_TABLE).not.toContain("ViewSwitch");
     expect(EVENTS_TABLE).not.toContain("filterBarEnd");
   });
 
-  it("takes a reader who had left All Events on its old Calendar switch to the calendar, once", () => {
+  it("takes a reader who had left All Maintenance Events on its old Calendar switch to the calendar, once", () => {
     expect(PAGE).toContain(
-      "**All Events** used to switch between a list and a calendar. If your browser last left it on the calendar, **All Events** opens **Maintenance Calendar** once, and is the list from then on.",
+      "**All Maintenance Events** used to switch between a list and a calendar. If your browser last left it on the calendar, **All Maintenance Events** opens **Maintenance Calendar** once, and is the list from then on.",
     );
 
     // The key and the value the old switch (RememberedView) kept the choice under.
@@ -311,7 +322,7 @@ describe("the calendar page", () => {
 
   it("opens the create form from a day to come, with Starts At on that day at the hour the form picks today", () => {
     expect(PAGE).toContain(
-      "It opens **Create Scheduled Maintenance Event** with **Starts At** on that day, at the hour the form would pick today.",
+      "It opens **Create Maintenance Event** with **Starts At** on that day, at the hour the form would pick today.",
     );
 
     const now: Date = new Date(Date.UTC(2026, 9, 17, 10, 20, 0));
@@ -504,7 +515,7 @@ describe("external calendars", () => {
 
   it("lets the roles that create, edit and delete events add, change and remove them, and every reader of the events see them", () => {
     expect(external).toContain(
-      "The roles that create, edit and delete scheduled maintenance events add, change and remove external calendars, and anyone who can read the events sees them on the calendar.",
+      "The roles that create, edit and delete maintenance events add, change and remove external calendars, and anyone who can read the events sees them on the calendar.",
     );
 
     const calendar: ScheduledMaintenanceExternalCalendar =
@@ -529,8 +540,16 @@ describe("external calendars", () => {
     expect(external).toContain(
       "OneUptime never reads an address on its own server or a cloud metadata address, and OneUptime Cloud refuses addresses on a private network. A self-hosted server can read a calendar on your own network, unless `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` is `true`.",
     );
+    /*
+     * Pinned for Node's own http client since a calendar goes through the
+     * outbound proxy (#8978): the same check of the URL first, then agents
+     * that dial what it approved, or hand it to the proxy.
+     */
     expect(EXTERNAL_FETCH).toContain(
       "DataSourceEgressGuard.assertUrlAllowedAndPin(url, {",
+    );
+    expect(EGRESS_GUARD).toMatch(
+      /public static async assertUrlAllowedAndPin\([\s\S]{0,300}?\{\s*const \{ url, addresses \} = await this\.assertUrlAllowed\(urlString, options\);/,
     );
     expect(EGRESS_GUARD).toContain("metadata lives at 169.254.169.254");
     expect(EGRESS_GUARD).toContain("blocked when billing is enabled");
@@ -581,7 +600,7 @@ describe("the team's calendar link", () => {
       "**Subscribe to calendar**, under the calendar, opens the project's calendar link",
     );
     expect(CALENDAR_CARD).toContain('title="Subscribe to calendar"');
-    // Only the calendar offers it: All Events is the list alone.
+    // Only the calendar offers it: All Maintenance Events is the list alone.
     expect(EVENTS_TABLE).not.toContain('title: "Subscribe to calendar"');
     expect(EVENTS_TABLE).toContain("buttons: cardbuttons,");
   });
@@ -665,13 +684,13 @@ describe("the team's calendar link", () => {
 
     // Who may publish is who may create an event; regenerate and disable, edit one.
     expect(PAGE).toContain(
-      "| **Publish link** | Anyone who can also create scheduled maintenance events |",
+      "| **Publish link** | Anyone who can also create maintenance events |",
     );
     expect(sorted(feed.createRecordPermissions)).toEqual(
       sorted(event.createRecordPermissions),
     );
     expect(PAGE).toContain(
-      "| **Regenerate link**, **Disable link** | Anyone who can also edit scheduled maintenance events |",
+      "| **Regenerate link**, **Disable link** | Anyone who can also edit maintenance events |",
     );
     expect(sorted(feed.updateRecordPermissions)).toEqual(
       sorted(event.updateRecordPermissions),

@@ -29,8 +29,9 @@ Om de paar minuten meldt de sonde zich bij vCenter aan met het account dat u heb
 | Wat bereikbaar moet zijn | vCenter via TCP 443, vanaf de sonde | vCenter via TCP 443, vanaf de agent |
 | Grootste vCenter | Ongeveer 48 MiB aan metrieken per verzameling | Geen limiet |
 | ESXi-syslog en de AI-agent | Niet inbegrepen | Inbegrepen |
+| Of een VM nu swapt | De eigen swapsnelheden van vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Berekend uit hoe het geswapte geheugen tussen twee meldingen verandert |
 
-Beide verzenden dezelfde gegevens. U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
+Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
 
 ## Voordat u begint
 
@@ -61,6 +62,8 @@ De naam is standaard de hostnaam van vCenter. Klik op **vCenter koppelen** om op
 
 Het **Overzicht** van de vCenter toont een kaart **Gegevensverzameling**. Die toont **Bezig met controleren** tot de eerste verzameling, die binnen een minuut begint, daarna **Wordt verzameld**, en de inventaris vult zich.
 
+Als er 20 minuten lang geen sonde voor de vCenter komt, omdat hij offline of te oud is, staat er op de kaart **Wordt niet verzameld** en wordt dat gemeld, wat de laatste verzameling ook vond. Als geen enkele sonde de vCenter mag verzamelen, staat er meteen **Wordt niet verzameld**, met de reden en wat je moet aanpassen: er is geen wachtwoord opgeslagen, het adres of de gebruikersnaam van vCenter ontbreekt, er is geen sonde ingesteld om hem te verzamelen, zijn sonde mag hem niet verzamelen (een gedeelde sonde op OneUptime Cloud, of die van een ander project), of zijn sonde is losgekoppeld. **Volgende verzameling** is het tijdstip waarop een sonde hem de volgende keer verzamelt, **Nu aan de beurt** terwijl hij op een sonde wacht, **Te laat** zodra er 20 minuten lang geen is gekomen, en **Niet gepland** zolang geen enkele sonde hem mag verzamelen. Een gearchiveerde vCenter wordt nog steeds verzameld.
+
 ## Certificaten
 
 De sonde slaat de certificaatcontrole nooit over. Elke verbinding voltooit een volledige TLS-handshake, en daarna:
@@ -82,8 +85,8 @@ Een opgeslagen wachtwoord wordt alleen ooit verzonden naar het adres, via de son
 
 Open de pagina **Instellingen** van de vCenter. De kaart **Gegevensverzameling** biedt **Verzamelen met een sonde** voor een vCenter die de agent verzendt, en **De VMware-agent gebruiken** voor een vCenter die een sonde verzamelt. Overstappen naar de agent vergeet het opgeslagen wachtwoord.
 
-> [!WARNING]
-> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Zolang beide draaien, komt elke metriek twee keer binnen.
+> [!TIP]
+> Stop de VMware-agent zodra de eerste verzameling door de sonde slaagt. Vanaf dan laat OneUptime de metrieken weg die de agent nog voor de vCenter verstuurt, zodat er geen twee keer binnenkomt, en de feed van de vCenter meldt dat één keer per dag zolang ze blijven binnenkomen.
 
 ## Naslag
 
@@ -113,7 +116,7 @@ Het netwerk van de sonde kan vCenter niet via TCP 443 bereiken. Sta het verkeer 
 :::
 
 :::details De sonde heeft dit niet opgepakt
-De sonde is offline, of draait een OneUptime-versie die ouder is dan de VMware-verzameling. Controleer in de tabel **Aangepaste probes** of ze verbonden is, en werk haar bij.
+De sonde is offline, of draait een OneUptime-versie die ouder is dan de VMware-verzameling. Controleer in de tabel **Aangepaste sondes** of ze verbonden is, en werk haar bij.
 :::
 
 :::details Deze vCenter is te groot om met een sonde te verzamelen

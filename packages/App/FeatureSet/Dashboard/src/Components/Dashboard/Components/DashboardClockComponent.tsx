@@ -3,6 +3,10 @@ import DashboardClockComponentType, {
   ClockWidgetFace,
 } from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
+import DashboardWidgetLine, {
+  getWidgetPageLanguage,
+} from "./DashboardWidgetLine";
+import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import {
   ClockHandAngles,
@@ -226,6 +230,11 @@ const DayNightGlyph: FunctionComponent<{ isDaytime: boolean }> = (props: {
   );
 };
 
+// The digital face's time (with its seconds), its AM/PM and its date.
+export const CLOCK_TIME_TEST_ID: string = "dashboard-clock-time";
+export const CLOCK_MERIDIEM_TEST_ID: string = "dashboard-clock-meridiem";
+export const CLOCK_DATE_TEST_ID: string = "dashboard-clock-date";
+
 const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -238,6 +247,13 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
    */
   const now: Date = useClockTick(showSeconds);
 
+  /*
+   * The date and the AM/PM in the reader's language, its digits too
+   * (#7093). A public dashboard's page is English whatever its visitor's
+   * browser speaks, and so is its clock (getWidgetPageLanguage).
+   */
+  const language: string = getWidgetPageLanguage(translator.language);
+
   const display: ClockWidgetDisplay = useMemo(() => {
     return getClockWidgetDisplay({
       date: now,
@@ -248,9 +264,11 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
       showDate: props.component.arguments.showDate,
       showTimezoneAbbreviation:
         props.component.arguments.showTimezoneAbbreviation,
+      language: language,
     });
   }, [
     now,
+    language,
     showSeconds,
     props.component.arguments.timezone,
     props.component.arguments.label,
@@ -268,10 +286,17 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
     resolveClockFace(props.component.arguments.clockFace) ===
     ClockWidgetFace.Analog;
 
+  /*
+   * The caption is the place someone named or the zone's city: English on
+   * an Arabic board as often as not, so it is read its way and cut at its
+   * own end - the board's way cut off the start that names the place.
+   */
   const captionRow: ReactElement = (
     <div className="flex items-center justify-center gap-1 max-w-full">
       <DayNightGlyph isDaytime={isDaytime} />
-      <span
+      <DashboardWidgetLine
+        as="span"
+        text={display.label}
         className="text-[11px] font-medium text-gray-400 uppercase tracking-wider truncate"
         title={`${display.label} — ${display.timezone} (${getClockGmtOffsetText(
           {
@@ -279,30 +304,31 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
             timezone: display.timezone,
           },
         )})`}
-      >
-        {display.label}
-      </span>
+      />
     </div>
   );
 
   const secondaryRows: ReactElement = (
     <>
       {display.dateText ? (
-        <div className="text-[11px] text-gray-400 text-center truncate max-w-full">
+        <div
+          className="text-xs text-gray-500 text-center truncate max-w-full"
+          data-testid={CLOCK_DATE_TEST_ID}
+        >
           {display.dateText}
         </div>
       ) : (
         <></>
       )}
       {display.zoneAbbreviation ? (
-        <div className="text-[11px] text-gray-400 text-center tabular-nums truncate max-w-full">
+        <div className="text-xs text-gray-500 text-center tabular-nums truncate max-w-full">
           {display.zoneAbbreviation}
         </div>
       ) : (
         <></>
       )}
       {display.isFallbackTimezone ? (
-        <div className="text-[10px] text-amber-500 text-center truncate max-w-full">
+        <div className="text-xs text-amber-500 text-center truncate max-w-full">
           {translator.translateText("Unknown timezone — showing yours")}
         </div>
       ) : (
@@ -358,20 +384,51 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
           letterSpacing: "-0.03em",
         }}
       >
-        <span>{display.time}</span>
-        {display.seconds ? (
+        {display.meridiem && display.isMeridiemFirst ? (
           <span
-            className="text-gray-400 font-medium"
-            style={{ fontSize: `${secondaryFontPx}px` }}
+            className="text-gray-500 font-medium tracking-normal"
+            data-testid={CLOCK_MERIDIEM_TEST_ID}
+            style={{
+              fontSize: `${secondaryFontPx}px`,
+              marginInlineEnd: "0.25em",
+            }}
           >
-            :{display.seconds}
+            {display.meridiem}
           </span>
         ) : (
           <></>
         )}
-        {display.meridiem ? (
+        {/*
+         * The time and its seconds read left to right on every board: on
+         * an Arabic or Persian one the row runs from the right, and drew
+         * the seconds before the hour ("07: 9:05"). The meridiem keeps
+         * the board's side of them ("ب.ظ." to the left of a Persian time).
+         */}
+        <span dir="ltr" data-testid={CLOCK_TIME_TEST_ID}>
+          {/*
+           * Persian's hours and minutes take each digit's own width
+           * (getNumberSpacingClassName): "۱۱:۲۹", not "۱ ۱:۲ ۹". They change
+           * once a minute; the seconds, which tick, keep digits of one
+           * width so the line does not shift every second.
+           */}
+          <span className={getNumberSpacingClassName(display.time)}>
+            {display.time}
+          </span>
+          {display.seconds ? (
+            <span
+              className="text-gray-500 font-medium"
+              style={{ fontSize: `${secondaryFontPx}px` }}
+            >
+              :{display.seconds}
+            </span>
+          ) : (
+            <></>
+          )}
+        </span>
+        {display.meridiem && !display.isMeridiemFirst ? (
           <span
-            className="text-gray-400 font-medium tracking-normal"
+            className="text-gray-500 font-medium tracking-normal"
+            data-testid={CLOCK_MERIDIEM_TEST_ID}
             style={{
               fontSize: `${secondaryFontPx}px`,
               marginInlineStart: "0.25em",

@@ -2,6 +2,9 @@
 
 알림 방법은 한 프로젝트에서 OneUptime이 나에게 연락할 수 있는 연락처입니다. 이메일 주소, SMS나 전화용 전화번호, WhatsApp 번호, Telegram 계정, Slack, Microsoft Teams 또는 Mattermost 계정, 푸시 알림을 받을 휴대폰이나 브라우저, 또는 웹훅입니다. **사용자 설정 → 알림 방법**에서 추가하고 인증하면, OneUptime이 바로 호출에 사용하기 시작합니다.
 
+> [!TIP]
+> 처음이신가요? 먼저 가이드를 따라 해 보세요: [전화, SMS, 푸시로 호출 받기](/docs/guides/paging).
+
 :::cards
 - [알림 방법 고르기](#알림-방법-고르기): 각 알림 방법에 필요한 것과 인증 방식.
 - [알림 방법 추가 및 인증](#알림-방법-추가-및-인증): 이메일, SMS, 전화, WhatsApp을 6자리 코드로.
@@ -33,8 +36,8 @@ flowchart TB
 | **통화 알림용 전화번호** | **직접 연락** | 전화번호 | 전화로 읽어 주는 코드, SMS용으로 인증된 번호라면 필요 없음 |
 | **알림용 WhatsApp 번호** | **직접 연락** | WhatsApp 번호 | WhatsApp으로 받는 코드 |
 | **알림을 위한 Telegram 계정** | **직접 연락** | 내 Telegram 계정 | OneUptime 봇에 보내는 메시지 |
-| **Slack Account for Notifications** | **워크스페이스 앱** | 내 Slack 계정 | 프로젝트의 워크스페이스에 계정 연결 |
-| **Microsoft Teams Account for Notifications** | **워크스페이스 앱** | 내 Microsoft Teams 계정 | 프로젝트의 워크스페이스에 계정 연결 |
+| **알림용 Slack 계정** | **워크스페이스 앱** | 내 Slack 계정 | 프로젝트의 워크스페이스에 계정 연결 |
+| **알림용 Microsoft Teams 계정** | **워크스페이스 앱** | 내 Microsoft Teams 계정 | 프로젝트의 워크스페이스에 계정 연결 |
 | **알림용 Mattermost 계정** | **워크스페이스 앱** | 내 Mattermost 계정 | 프로젝트의 워크스페이스에 계정 연결 |
 | **푸시 알림 디바이스** | **푸시 알림** | OneUptime On-Call 앱이 설치된 휴대폰 또는 브라우저 | 디바이스 등록 |
 | **알림용 Webhook** | **웹훅** | 자체 HTTPS 엔드포인트 | 없음 |
@@ -64,7 +67,7 @@ flowchart TB
 :::
 
 - 코드는 15분 동안 유효합니다. 다섯 번 틀리면 코드가 취소되어 새 코드가 필요합니다.
-- 대화 상자에는 **Send a new code**가 있고, 전화 번호에는 **Call me with a new code**가 있습니다. 새 코드는 마지막 요청 1분 후부터 요청할 수 있습니다.
+- 대화 상자에는 **새 코드 보내기**가 있고, 전화 번호에는 **새 코드로 전화 받기**가 있습니다. 새 코드는 마지막 요청 1분 후부터 요청할 수 있습니다.
 - SMS용으로 인증한 번호는 전화용으로도 인증됩니다. **통화 알림용 전화번호**에 추가할 때 코드가 필요 없으며, SMS 번호를 인증하면 그 번호로 추가한 전화 번호도 인증됩니다.
 - 로그인 이메일은 프로젝트에 참여한 날부터 인증된 상태로 이미 등록되어 있습니다.
 
@@ -77,11 +80,11 @@ flowchart TB
 
 ### 봇에 메시지 보내기
 
-새 행의 **인증**을 클릭합니다. **Telegram 계정 인증** 대화 상자에는 OneUptime 봇에 연락하는 세 가지 방법이 있습니다. 휴대폰으로 QR 코드를 스캔하거나, **Open in Telegram**을 클릭하거나, Telegram에서 봇을 검색해 대화 상자에 표시된 `/start` 명령을 보냅니다.
+새 행의 **인증**을 클릭합니다. **Telegram 계정 인증** 대화 상자에는 OneUptime 봇에 연락하는 세 가지 방법이 있습니다. 휴대폰으로 QR 코드를 스캔하거나, **Telegram에서 열기**를 클릭하거나, Telegram에서 봇을 검색해 대화 상자에 표시된 `/start` 명령을 보냅니다.
 
 ### 확인하기
 
-OneUptime으로 돌아와 **I've sent the message — check**를 클릭합니다. 봇이 메시지를 받으면 계정이 인증됩니다.
+OneUptime으로 돌아와 **메시지를 보냈습니다 — 확인**을 클릭합니다. 봇이 메시지를 받으면 계정이 인증됩니다.
 :::
 
 **코드 교체**는 아직 인증되지 않은 계정의 새 코드를 만듭니다. 이전의 QR 코드와 열었던 링크는 더 이상 작동하지 않습니다. 자체 호스팅 OneUptime에서는 누군가 계정을 연결하기 전에 서버 관리자가 Telegram 봇을 연결해야 합니다.
@@ -89,8 +92,8 @@ OneUptime으로 돌아와 **I've sent the message — check**를 클릭합니다
 ## Slack, Microsoft Teams, Mattermost
 
 1. 내 계정을 프로젝트의 워크스페이스에 연결합니다: **사용자 설정 → 워크스페이스 → Slack**, **Microsoft Teams** 또는 **Mattermost**. [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost)를 참고하세요.
-2. **워크스페이스 앱** 탭에서 **Add Slack Account**, **Add Microsoft Teams Account** 또는 **Mattermost 계정 추가**를 클릭합니다. 계정은 추가되는 즉시 인증됩니다.
-3. 그 행의 **Send Test Message**를 클릭합니다. 호출은 OneUptime 앱의 다이렉트 메시지로 오며, Mattermost에서는 프로젝트의 봇이 보냅니다.
+2. **워크스페이스 앱** 탭에서 **Slack 계정 추가**, **Microsoft Teams 계정 추가** 또는 **Mattermost 계정 추가**를 클릭합니다. 계정은 추가되는 즉시 인증됩니다.
+3. 그 행의 **테스트 메시지 보내기**를 클릭합니다. 호출은 OneUptime 앱의 다이렉트 메시지로 오며, Mattermost에서는 프로젝트의 봇이 보냅니다.
 
 ## 푸시 알림
 
@@ -99,7 +102,7 @@ OneUptime으로 돌아와 **I've sent the message — check**를 클릭합니다
 - **휴대폰.** OneUptime On-Call 앱을 설치하고, 내 OneUptime에 연결해 로그인한 뒤 알림을 허용합니다. 그러면 휴대폰이 이 목록에 저절로 추가됩니다. [앱 개요](/docs/mobile-desktop-apps/index)를 참고하세요.
 - **이 브라우저.** **디바이스 등록**을 클릭하고 **디바이스 이름**을 입력한 뒤, 브라우저가 물으면 알림을 허용합니다.
 - 디바이스 행의 **테스트 알림**은 그 디바이스에 지금 푸시를 보냅니다.
-- **중요 알림**은 휴대폰에 오는 호출이 무음 모드와 방해 금지 모드를 뚫고 울리는지 보여 줍니다. 이 기능은 여기가 아니라 앱에서 켜며, 브라우저는 할 수 없습니다. [중요 온콜 알림](/docs/self-hosted/push-notifications#중요-온콜-알림무음-모드-무시)을 참고하세요.
+- **중요 알림**은 휴대폰에 오는 호출이 무음 모드와 방해 금지 모드를 뚫고 울리는지 보여 줍니다. 이 기능은 여기가 아니라 앱에서 켜며, 브라우저는 할 수 없습니다. [중요 온콜 알림](/docs/self-hosted/push-notifications#중요-온콜-경고무음-모드-무시)을 참고하세요.
 - **알림을 받지 못하고 있습니다**로 표시된 디바이스에는 아무것도 보내지 않습니다. 그 휴대폰에서 앱을 열거나 브라우저를 다시 등록하면 돌아옵니다.
 
 ## 웹훅
@@ -166,11 +169,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 웹훅은 인증이 필요 없으므로, 추가하면 규칙도 바로 추가됩니다. 사설 주소와 내부 주소는 자체 호스팅 서버의 관리자가 허용하지 않는 한 거부됩니다. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access#웹후크와-워크플로)을 참고하세요.
 
+웹훅 주소는 암호화되어 저장되며, 다시 읽을 수 있는 사람은 본인뿐입니다. Slack, Microsoft Teams, Discord 주소에는 시크릿이 들어 있어, 주소를 가진 사람은 누구나 엔드포인트로 게시할 수 있기 때문입니다. 알림 규칙은 웹훅을 **이름**으로 나타내며, 프로젝트의 웹훅 로그는 주소의 스킴과 호스트만 남깁니다.
+
 ## 프로젝트에서 채널 켜기
 
 **SMS**, **음성 전화**, **WhatsApp**, **Telegram**은 메시지마다 비용이 들기 때문에 모든 새 프로젝트에서 꺼진 상태로 시작합니다. OneUptime Cloud에서는 프로젝트 잔액에서 지불되며, 프로젝트의 기본 Twilio 계정이 SMS와 전화를 보내면 그 계정을 통해 나갑니다. 이메일, 푸시, Slack, Microsoft Teams, Mattermost, 웹훅은 항상 켜져 있습니다.
 
-채널이 꺼져 있는 동안에는 프로젝트의 누구도 그 채널에 알림 방법을 추가할 수 없습니다. 카드에 추가 버튼이 없고, 누가 켤 수 있는지 알려 줍니다. 프로젝트 소유자, **결제 관리자**, 또는 **Manage Billing** 권한이 있는 사람이 **프로젝트 설정 → 알림 → 알림 설정**의 **알림 채널** 카드에서 켭니다. 프로젝트 관리자는 할 수 없습니다. 자체 호스팅 OneUptime에서는 SMS와 전화에 Twilio 계정이나 직접 운영하는 게이트웨이도 필요하고, Telegram에는 서버 관리자가 연결하는 봇이 필요합니다. [Twilio 통합](/docs/self-hosted/twilio-integration)과 [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway)를 참고하세요.
+채널이 꺼져 있는 동안에는 프로젝트의 누구도 그 채널에 알림 방법을 추가할 수 없습니다. 카드에 추가 버튼이 없고, 누가 켤 수 있는지 알려 줍니다. 프로젝트 소유자, **결제 관리자**, 또는 **Manage Billing** 권한이 있는 사람이 **프로젝트 설정 → 알림 → 알림 채널**의 **알림 채널** 카드에서 켭니다. 프로젝트 관리자는 할 수 없습니다. 자체 호스팅 OneUptime에서는 SMS와 전화에 Twilio 계정이나 직접 운영하는 게이트웨이도 필요하고, Telegram에는 서버 관리자가 연결하는 봇이 필요합니다. [Twilio 통합](/docs/self-hosted/twilio-integration)과 [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway)를 참고하세요.
 
 ## 알림 방법 삭제
 
@@ -183,21 +188,25 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 :::
 
 :::details 코드가 오지 않았습니다
-이메일은 몇 분 걸릴 수 있고 스팸함에 들어가기도 합니다. 문자는 1분쯤 걸릴 수 있습니다. 1분 기다린 다음 대화 상자에서 **Send a new code**를 클릭하세요. **프로젝트 설정 → 알림 → 알림 로그**에서 메시지가 어떻게 되었는지 볼 수 있습니다.
+이메일은 몇 분 걸릴 수 있고 스팸함에 들어가기도 합니다. 문자는 1분쯤 걸릴 수 있습니다. 1분 기다린 다음 대화 상자에서 **새 코드 보내기**를 클릭하세요. **프로젝트 설정 → 알림 → 알림 로그**에서 메시지가 어떻게 되었는지 볼 수 있습니다. 이 로그를 읽을 수 있는 사람에게는 코드 아래에 **알림 로그 열기**가 표시되어 메시지의 탭을 엽니다. 그 밖의 사람에게는 프로젝트 소유자나 프로젝트 관리자에게 요청하라고 안내합니다.
 :::
 
 :::details Slack 계정을 추가할 수 없습니다
-먼저 **사용자 설정 → 워크스페이스 → Slack**에서 계정을 연결한 다음, **Add Slack Account**를 다시 클릭하세요. 오류 대화 상자에 그곳으로 가는 버튼이 있습니다.
+먼저 **사용자 설정 → 워크스페이스 → Slack**에서 계정을 연결한 다음, **Slack 계정 추가**를 다시 클릭하세요. 오류 대화 상자에 그곳으로 가는 버튼이 있습니다.
 :::
 
 :::details 휴대폰에 푸시 알림이 오지 않습니다
 휴대폰이 **푸시 알림 디바이스**에 있는지 확인하고, **테스트 알림**을 보내세요. [FAQ 및 문제 해결](/docs/mobile-desktop-apps/faq-troubleshooting#알림)을 참고하세요.
 :::
 
+### 이 서버가 SMS를 보낼 수 없다고 표시됨
+
+지금 서버에는 SMS를 보내거나 전화를 걸 수 있는 작동하는 방법이 없습니다. 아무것도 설정되지 않았거나, 설정된 것이 실패하고 있습니다. 작동할 때까지 페이지에 그렇게 표시되며, 이를 위한 번호를 추가할 수 없습니다. 서버 관리자에게 문의하세요. 관리자에게는 대신 설정으로 가는 링크가 보입니다. 자체 Twilio 구성이 있는 프로젝트는 그것으로 보내므로 영향을 받지 않습니다. 이메일도 마찬가지입니다.
+
 ## 다음 단계
 
 :::cards
-- [개인 온콜 규칙](/docs/notifications/on-call-rules): 각 호출이 어떤 알림 방법을 언제 시도할지 정합니다.
+- [나에게 연락하는 방법](/docs/notifications/on-call-rules): 각 호출이 어떤 알림 방법을 언제 시도할지 정합니다.
 - [알림 설정](/docs/notifications/notification-settings): 받을 소식과 그 채널을 고릅니다.
 - [앱 개요](/docs/mobile-desktop-apps/index): 휴대폰이나 데스크톱에서 호출을 받습니다.
 - [OneUptime이 연락하는 방법](/docs/notifications/index): 알림 방법, 규칙, 설정이 맞물리는 방식.

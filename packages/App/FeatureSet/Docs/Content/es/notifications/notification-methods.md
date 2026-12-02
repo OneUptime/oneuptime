@@ -2,6 +2,9 @@
 
 Un método de notificación es una dirección en la que OneUptime puede contactarte dentro de un proyecto: una dirección de correo, un número de teléfono para SMS o llamadas, un número de WhatsApp, una cuenta de Telegram, tu cuenta de Slack, Microsoft Teams o Mattermost, un teléfono o navegador para notificaciones push, o un webhook. Los añades en **Ajustes de usuario → Métodos de notificación**, los verificas, y OneUptime empieza a usarlos para tus avisos de inmediato.
 
+> [!TIP]
+> ¿Eres nuevo? Sigue primero la guía: [Recibir avisos por llamada, SMS o push](/docs/guides/paging).
+
 :::cards
 - [Elige un método](#elige-un-método): Lo que necesita cada método, y cómo se verifica.
 - [Añade y verifica un método](#añade-y-verifica-un-método): Correo, SMS, llamadas y WhatsApp, con un código de 6 dígitos.
@@ -64,7 +67,7 @@ La fila aparece ahora como **Verificado**. ¿Cerraste el diálogo demasiado pron
 :::
 
 - Un código vale 15 minutos. Cinco intentos fallidos lo anulan, y necesitas uno nuevo.
-- **Send a new code**, o **Call me with a new code** para un número de llamadas, está en el diálogo. Puedes pedir uno un minuto después del anterior.
+- **Enviar un código nuevo**, o **Llamarme con un código nuevo** para un número de llamadas, está en el diálogo. Puedes pedir uno un minuto después del anterior.
 - Un número que verificaste para SMS también queda verificado para llamadas. Añadirlo en **Números de teléfono para notificaciones por llamada** no necesita código, y verificar un número para SMS también verifica el número para llamadas que añadiste para él.
 - Tu correo de inicio de sesión ya está ahí, verificado, desde el día en que te uniste al proyecto.
 
@@ -166,11 +169,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 Un webhook no necesita verificación, así que añadirlo añade sus reglas al instante. Las direcciones privadas e internas se rechazan, salvo que el administrador de un servidor autoalojado las permita: consulta [Acceso a red privada](/docs/self-hosted/private-network-access#webhooks-y-workflows).
 
+La dirección de tu webhook se guarda cifrada, y solo tú la vuelves a leer: una dirección de Slack, Microsoft Teams o Discord lleva un secreto, y cualquiera que la tenga puede publicar en tu endpoint. Tus reglas de notificación nombran el webhook por su **Nombre**, y los registros de webhooks del proyecto solo guardan el esquema y el host de la dirección.
+
 ## Activa un canal para tu proyecto
 
 **SMS**, **Llamadas telefónicas**, **WhatsApp** y **Telegram** empiezan desactivados en cada proyecto nuevo, porque cada mensaje cuesta dinero: en OneUptime Cloud se paga con el saldo del proyecto, y los SMS y las llamadas pasan en cambio por la cuenta de Twilio propia del proyecto cuando su cuenta predeterminada los envía. El correo, el push, Slack, Microsoft Teams, Mattermost y los webhooks siempre están activados.
 
-Mientras un canal está desactivado, nadie en el proyecto puede añadir un método en él: su tarjeta no tiene botón para añadir, y dice quién puede activarlo. Lo activa un propietario del proyecto, un **Administrador de facturación** o alguien con **Manage Billing**, en la tarjeta **Canales de notificación** de **Ajustes del proyecto → Notificaciones → Ajustes de notificaciones**. Un administrador del proyecto no puede. En un OneUptime autoalojado, los SMS y las llamadas necesitan además una cuenta de Twilio o una pasarela que gestiones tú, y Telegram un bot que conecta el administrador del servidor; consulta [Integración de Twilio](/docs/self-hosted/twilio-integration) y [Pasarela de SMS y llamadas](/docs/self-hosted/sms-and-call-gateway).
+Mientras un canal está desactivado, nadie en el proyecto puede añadir un método en él: su tarjeta no tiene botón para añadir, y dice quién puede activarlo. Lo activa un Propietario del proyecto, un **Administrador de facturación** o alguien con **Manage Billing**, en la tarjeta **Canales de notificación** de **Ajustes del proyecto → Notificaciones → Canales de notificación**. Un Administrador del proyecto no puede. En un OneUptime autoalojado, los SMS y las llamadas necesitan además una cuenta de Twilio o una pasarela que gestiones tú, y Telegram un bot que conecta el administrador del servidor; consulta [Integración de Twilio](/docs/self-hosted/twilio-integration) y [Pasarela de SMS y llamadas](/docs/self-hosted/sms-and-call-gateway).
 
 ## Elimina un método
 
@@ -183,7 +188,7 @@ Ese canal está desactivado en este proyecto. La tarjeta dice quién puede activ
 :::
 
 :::details El código nunca llegó
-Los correos pueden tardar unos minutos, y a veces acaban en spam; los SMS pueden tardar un minuto. Espera un minuto y luego haz clic en **Send a new code** en el diálogo. **Ajustes del proyecto → Notificaciones → Registros de notificación** muestra qué pasó con el mensaje.
+Los correos pueden tardar unos minutos, y a veces acaban en spam; los SMS pueden tardar un minuto. Espera un minuto y luego haz clic en **Enviar un código nuevo** en el diálogo. **Ajustes del proyecto → Notificaciones → Registros de notificación** muestra qué pasó con el mensaje. Quien puede leer esos registros ve **Abrir Registros de notificación** bajo el código, que abre la pestaña del mensaje; a los demás se les pide que pregunten a un Propietario del proyecto o Administrador del proyecto.
 :::
 
 :::details Falla al añadir mi cuenta de Slack
@@ -194,10 +199,14 @@ Vincula primero tu cuenta en **Ajustes de usuario → Espacio de trabajo → Sla
 Comprueba que el teléfono aparece en **Dispositivos de notificaciones push**, y envíale una **Notificación de prueba**. Consulta [Preguntas frecuentes y solución de problemas](/docs/mobile-desktop-apps/faq-troubleshooting#notificaciones).
 :::
 
+### La página dice que este servidor no puede enviar SMS
+
+Tu servidor no tiene ahora ninguna forma de enviar SMS, o de hacer llamadas, que funcione: no hay nada configurado, o lo configurado está fallando. Hasta que funcione, la página lo indica y no puedes añadir un número para ello. Pregunta al administrador de tu servidor, que en su lugar ve un enlace a los ajustes. Un proyecto con su propia configuración de Twilio envía a través de ella y no se ve afectado. Con el correo pasa lo mismo.
+
 ## Próximos pasos
 
 :::cards
-- [Reglas de guardia personales](/docs/notifications/on-call-rules): Decide qué método prueba cada aviso, y cuándo.
+- [Cómo contactarme](/docs/notifications/on-call-rules): Decide qué método prueba cada aviso, y cuándo.
 - [Ajustes de notificaciones](/docs/notifications/notification-settings): Elige las novedades de las que te enteras, y por qué canales.
 - [Visión general de las aplicaciones](/docs/mobile-desktop-apps/index): Recibe los avisos en tu teléfono o tu ordenador.
 - [Cómo te contacta OneUptime](/docs/notifications/index): Cómo encajan los métodos, las reglas y los ajustes.

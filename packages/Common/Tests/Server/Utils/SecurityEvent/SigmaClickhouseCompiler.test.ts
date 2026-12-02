@@ -16,6 +16,7 @@ import SigmaRule from "../../../../Types/SecurityEvent/SigmaRule";
 import SigmaRuleParser from "../../../../Utils/SecurityEvent/Sigma/SigmaRuleParser";
 import { describe, expect, test } from "@jest/globals";
 import { INHERITED_PROPERTY_NAME_SPELLINGS } from "../../../Helpers/InheritedNames";
+import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 /*
  * The compiler turns user-authored Sigma YAML into SQL that runs with
@@ -32,7 +33,7 @@ function compile(ruleYaml: string): Statement {
 }
 
 function paramValues(statement: Statement): Array<unknown> {
-  return Object.values(statement.query_params);
+  return readStatementValues(statement);
 }
 
 function singleFieldRule(fieldLine: string): string {
@@ -329,9 +330,9 @@ detection:
     );
 
     expect(statement.query).toContain(
-      "((isIPv4String(principalIp) OR isIPv6String(principalIp)) AND isIPAddressInRange(if((isIPv4String(principalIp) OR isIPv6String(principalIp)), principalIp, '::'), {p0:String}))",
+      "((isIPv4String(principalIp) OR isIPv6String(principalIp)) AND isIPAddressInRange(if((isIPv4String(principalIp) OR isIPv6String(principalIp)), principalIp, '::'), unhex(identity({p0:String}))))",
     );
-    expect(statement.query_params["p0"]).toBe("10.0.0.0/8");
+    expect(paramValues(statement)).toEqual(["10.0.0.0/8"]);
   });
 
   /*
@@ -360,7 +361,7 @@ detection:
     expect(statement.query.indexOf("isIPv4String(targetIp)")).toBeLessThan(
       inRange,
     );
-    expect(statement.query_params["p0"]).toBe("fe80::/10");
+    expect(paramValues(statement)).toEqual(["fe80::/10"]);
   });
 
   test("cidr on an attribute guards the attribute's text the same way", () => {
@@ -662,9 +663,29 @@ describe("buildSigmaDistinctCountExpression", () => {
   });
 
   test("text column renders bare, same as the plain expression", () => {
-    expect(buildSigmaDistinctCountExpression("principalUser").query).toBe(
-      "principalUser",
+    expect(buildSigmaDistinctCountExpression("principalHost").query).toBe(
+      "principalHost",
     );
+  });
+
+  /*
+   * A user a scrub rule redacted or masked, in an event stored before the
+   * scans named such a user as none (#10435), counts as no user - the
+   * caller's nullIf leaves '' out - never as one "[REDACTED]" account. A
+   * Hash token is one user, so it counts as itself.
+   */
+  test("a user column counts what Redact or Mask left as no user", () => {
+    for (const column of ["principalUser", "targetUser"]) {
+      const statement: Statement = buildSigmaDistinctCountExpression(column);
+
+      expect(statement.query).toBe(
+        `if((position(${column}, {p0:String}) > 0 OR position(${column}, {p1:String}) > 0), '', ${column})`,
+      );
+      expect(Object.values(statement.query_params)).toEqual([
+        "[REDACTED]",
+        "***",
+      ]);
+    }
   });
 
   test("attribute field stays a parameterized attributes[] lookup", () => {
@@ -714,7 +735,7 @@ describe("SigmaClickhouseCompiler: watchlists", () => {
     );
 
     expect(statement.query).toContain(
-      "(lowerUTF8(principalUser) IN {p0:Array(String)}) OR (lowerUTF8(principalUser) LIKE {p1:String})",
+      "(lowerUTF8(principalUser) IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)')))) OR (lowerUTF8(principalUser) LIKE unhex(identity({p1:String})))",
     );
     expect(paramValues(statement)).toEqual([["alice", "bob"], "exec-%"]);
     expect(statement.query).not.toContain("alice");
@@ -785,7 +806,7 @@ detection:
       { vip_users: VIP },
     );
     expect(attribute.query).toContain(
-      "lowerUTF8(attributes[{p0:String}]) IN {p1:Array(String)}",
+      "lowerUTF8(attributes[{p0:String}]) IN (SELECT arrayJoin(CAST(unhex(identity({p1:String})), 'Array(String)')))",
     );
     expect(paramValues(attribute)[0]).toBe("http.user_agent");
 
@@ -794,7 +815,7 @@ detection:
       { vip_users: { ...VIP, patterns: [] } },
     );
     expect(port.query).toContain(
-      "lowerUTF8(toString(targetPort)) IN {p0:Array(String)}",
+      "lowerUTF8(toString(targetPort)) IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)')))",
     );
 
     const observables: Statement = compileWith(
@@ -802,7 +823,7 @@ detection:
       { vip_users: { ...VIP, patterns: [] } },
     );
     expect(observables.query).toContain(
-      "arrayExists(__watchlist_element -> lowerUTF8(__watchlist_element) IN {p0:Array(String)}, observables)",
+      "arrayExists(__watchlist_element -> lowerUTF8(__watchlist_element) IN (SELECT arrayJoin(CAST(unhex(identity({p0:String})), 'Array(String)'))), observables)",
     );
   });
 

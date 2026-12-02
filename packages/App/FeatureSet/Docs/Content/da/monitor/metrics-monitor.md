@@ -41,7 +41,7 @@ Under **Monitortype** klikker du på **Flere monitortyper** og vælger **Metrikk
 
 ### Tilføj metrikforespørgslerne
 
-I **Metrik at holde øje med** vælger du en **Metrik**, og hvordan den aggregeres med **Aggregate by**. Åbn **Filters & grouping** for at filtrere efter attributter eller gruppere med **Gruppér efter**. Klik på **Tilføj metrik** for endnu en forespørgsel eller på **Tilføj formel** for at kombinere dem. Diagrammet under forespørgslerne viser de seneste timer med reglens værdi som en rød linje, så du kan se de værdier, reglen vil tjekke.
+I **Metrik at holde øje med** vælger du en **Metrik**, og hvordan den aggregeres med **Aggreger efter**. Åbn **Filtre og gruppering** for at filtrere efter attributter eller gruppere med **Gruppér efter**. Klik på **Tilføj metrik** for endnu en forespørgsel eller på **Tilføj formel** for at kombinere dem. Diagrammet under forespørgslerne viser de seneste timer med reglens værdi som en rød linje, så du kan se de værdier, reglen vil tjekke.
 
 ### Sig, hvornår der skal advares
 
@@ -63,9 +63,9 @@ Klik på **Opret monitor**. Monitoren åbner på sin side **Oversigt**, og dens 
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
 | **Metrik** | Den metrik, der forespørges. | Påkrævet |
-| **Aggregate by** | Hvordan værdierne i hvert tidsinterval kombineres til ét datapunkt: Gns., Sum, Min, Max, Antal eller en percentil (P50, P75, P90, P95 eller P99). | Gns. |
-| **Filter by attributes** (under **Filters & grouping**) | Kun serier, hvis attributter opfylder disse betingelser. | Intet filter |
-| **Gruppér efter** (under **Filters & grouping**) | Én serie pr. unik værdi af disse attributter (se [Advarsler pr. serie](#advarsler-pr-serie-group-by)). | Én serie |
+| **Aggreger efter** | Hvordan værdierne i hvert tidsinterval kombineres til ét datapunkt: Gns., Sum, Min, Max, Antal eller en percentil (P50, P75, P90, P95 eller P99). | Gns. |
+| **Filtrer efter attributter** (under **Filtre og gruppering**) | Kun serier, hvis attributter opfylder disse betingelser. | Intet filter |
+| **Gruppér efter** (under **Filtre og gruppering**) | Én serie pr. unik værdi af disse attributter (se [Advarsler pr. serie](#advarsler-pr-serie-group-by)). | Én serie |
 
 Hver forespørgsel og formel får en variabel (`a`, `b`, `c` og så videre) i den rækkefølge, du tilføjer dem.
 
@@ -97,7 +97,7 @@ Jo længere vinduet er, jo bredere er hvert tidsinterval, så ét datapunkt stå
 ## Sådan evalueres den
 
 - **Hvert minut.** En metrik-monitor tjekkes ikke af sonder, så den har intet interval at angive og ingen side **Sonder og interval**.
-- **Først forespørgsler, så formler.** Hver forespørgsel returnerer ét datapunkt pr. tidsinterval i tidsintervallet ved hjælp af sin **Aggregate by**. Formler beregnes for hvert interval ud fra forespørgslernes datapunkter.
+- **Først forespørgsler, så formler.** Hver forespørgsel returnerer ét datapunkt pr. tidsinterval i tidsintervallet ved hjælp af sin **Aggreger efter**. Formler beregnes for hvert interval ud fra forespørgslernes datapunkter. En forespørgsel, der tæller, hvad der skete, summen eller antallet af en tæller eller et histogram, tæller 0 i et interval, den intet datapunkt har i, når intervallet har været slut i et minut, så en fejlandel er 0% dér, hvor intet fejlede. En måler, et gennemsnit eller en percentil uden datapunkt er ukendt, og formlen udelader det interval.
 - **Derefter reglens mål.** Reglen reducerer datapunkterne for sin metrik til det, den sammenligner med sin værdi, som **Målt som** siger:
 
 | Målt som | I de egne kriterier | Betingelsen tjekkes mod… |
@@ -111,12 +111,13 @@ Jo længere vinduet er, jo bredere er hvert tidsinterval, så ét datapunkt stå
 
 - **Kriterier fra top til bund.** På en monitor uden Group By afgør det første kriterium, der matcher, så sæt det alvorligste øverst. En grupperet monitor tjekker alle kriterier for hver serie (se [Evalueringen af kriterier er anderledes](#evalueringen-af-kriterier-er-anderledes)).
 - **Ingen data er ikke nul.** Når forespørgslen ikke returnerer nogen datapunkter i tidsintervallet, gør reglen det, som **Hvis der ikke er data** siger, under **Flere felter** i **Hvornår der advares**: **Intet** (standard: reglen matcher ikke), **Tæl det som nul** eller **Advar, som om den matchede**.
+- **En serie, der slutter, er ingen data.** Når en collectors Prometheus-receiver ikke længere kan læse en serie, fordi dens scrape fejlede eller serien er forsvundet, sender den en staleness-markør: et datapunkt uden værdi. Serien slutter der. En markør er aldrig en værdi på 0: et interval, der kun rummer markører, har intet datapunkt, og en markør ved siden af faktiske værdier ændrer ingen af dem. Derfor udløser en mislykket scrape aldrig en regel, der advarer under en tærskel, og en regel, der advarer om stilhed, udløses, så snart tidsintervallet ikke rummer andet end markører.
 - **Hver værdi kræver hele tidsintervallet.** En serie opfylder først en regel målt som **Hver værdi (hele vinduet)**, når dens datapunkter dækker tidsintervallet, fra starten til nu, uden et hul på mere end ét manglende datapunkt. Data, der bliver ved med at ankomme forsinket – CloudWatchs, eller data fra en collector, hvis ur går bagud – tæller så langt, som de rækker, og advarslen eller hændelsen viser, hvor forsinket de ankommer. En vært, container eller deployment, der lige er begyndt at sende data, eller som har været stille et stykke tid, venter, til den har data for et helt tidsinterval, og evalueringsloggen viser, hvor langt den er nået: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. En serie, hvis advarsel eller hændelse allerede er åben, bedømmes kun på sine datapunkter, så et kort hul i dens data løser den ikke. Når metrikken rapporterer sjældnere, end tidsintervallet er langt, tæller et enkelt datapunkt for hele intervallet, når det er et par minutter gammelt; for at bedømme, hvor længe en værdi varer, skal tidsintervallet være mindst to rapporteringsintervaller langt.
 - **OneUptimes egen nedetid er ikke stilhed.** Så længe tidsintervallet rummer tid, hvor OneUptime selv ikke modtog data (det genstartede, blev opgraderet eller indhentede et efterslæb), venter tjekket: statussen ændres ikke, og ingen hændelse eller advarsel åbnes eller løses, uanset hvad **Hvis der ikke er data** siger. Se [Når OneUptime ikke modtager data](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Kriterier
 
-Disse monitorer evaluerer altid **Metric Value**: den aggregerede værdi af den konfigurerede metrikforespørgsel eller formel. **Hvornår der advares** opretter ét kriterium ud fra **Målt som**, **Tidsvindue**, **Betingelse** og **Værdi**. Når metrikken har en enhed, vælger du værdiens enhed ved siden af den. Dens **Betingelse** er **Over**, **På eller over**, **Under**, **På eller under**, **Præcis**, **Usædvanligt høj**, **Usædvanligt lav**, **Usædvanligt høj eller lav**, **Forventes at stige over** eller **Forventes at falde under**. For flere kriterier, f.eks. alvorlighedsbånd, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Metrik**, en **Aggregering**, en **Betingelse** og en **Tærskel**.
+Disse monitorer evaluerer altid **Metrikværdi**: den aggregerede værdi af den konfigurerede metrikforespørgsel eller formel. **Hvornår der advares** opretter ét kriterium ud fra **Målt som**, **Tidsvindue**, **Betingelse** og **Værdi**. Når metrikken har en enhed, vælger du værdiens enhed ved siden af den. Dens **Betingelse** er **Over**, **På eller over**, **Under**, **På eller under**, **Præcis**, **Alt andet end**, **Usædvanligt høj**, **Usædvanligt lav**, **Usædvanligt høj eller lav**, **Forventes at stige over** eller **Forventes at falde under**. For flere kriterier, f.eks. alvorlighedsbånd, klikker du på **Rediger som egne kriterier** under **Flere felter** i **Hvad der sker**: hvert kriterium der har en **Metrik**, en **Aggregering**, en **Betingelse** og en **Tærskel**.
 
 | Betingelse | Matcher, når værdien er… |
 | --- | --- |
@@ -125,9 +126,10 @@ Disse monitorer evaluerer altid **Metric Value**: den aggregerede værdi af den 
 | **Mindre end** | under tærsklen |
 | **Mindre end eller lig med** | lig med tærsklen eller derunder |
 | **Lig med** | præcis tærsklen |
-| **Anomalously High** | over det forventede interval for denne time på ugen |
-| **Anomalously Low** | under det interval |
-| **Anomalous** | uden for det interval, i begge retninger |
+| **Ikke lig med** | alt andet end tærsklen |
+| **Unormalt høj** | over det forventede interval for denne time på ugen |
+| **Unormalt lav** | under det interval |
+| **Unormal** | uden for det interval, i begge retninger |
 | **Forventes at stige over** | er på vej over tærsklen: tendensen er over den ved udgangen af **Tidshorisont** |
 | **Forventes at falde under** | er på vej under tærsklen, ved udgangen af **Tidshorisont** |
 | **Har ingen data** | fraværende: forespørgslen sendte intet i vinduet |
@@ -140,7 +142,7 @@ Prognosebetingelserne sammenligner, hvor metrikken er på vej hen, med tærsklen
 Hvad et datapunkt sammenlignes med, afhænger af forespørgslen:
 
 - **Dens tjenester.** En monitor, der navngiver tjenester, sammenlignes kun med de tjenester. En, der ikke navngiver nogen, sammenlignes med alle tjenester, der rapporterer metrikken.
-- **Et gennemsnit, minimum, maksimum eller percentil af en almindelig metrik** sammenlignes med metrikkens målinger, så langt tilbage som **Baseline-vindue** rækker.
+- **Et gennemsnit, minimum, maksimum eller percentil af en almindelig metrik** sammenlignes med metrikkens metrikker, så langt tilbage som **Baseline-vindue** rækker.
 - **En sum eller en optælling og enhver forespørgsel på et histogram** sammenlignes med forespørgslens egne datapunkter. De gemmes lige så længe som dine metrikker, så sammenligningen rækker ikke længere tilbage end det: 15 dage, medmindre du har ændret det.
 - **En forespørgsel, der er filtreret eller grupperet efter en attribut,** sammenlignes med sine egne datapunkter, hver serie med sine egne, så en vært bedømmes ud fra, hvad netop den vært gør. De rækker så langt tilbage, som dine metrikker gemmes. Er det under to uger, sammenlignes et gennemsnit, et minimum, et maksimum eller en percentil i stedet med alle serier i dens tjenester, hvilket kun bemærker en ændring, der er stor nok til at forlade dem alles område, og en sum, en optælling eller en forespørgsel på et histogram bliver ved med at lære. En percentil af et histogram bliver altid ved med at lære. En monitor, der er delt op i mere end 5.000 serier, behandles, som om dine metrikker blev gemt i under to uger.
 
@@ -148,7 +150,7 @@ En sum eller en optælling regnes kun som lav på et fuldstændigt datapunkt med
 
 En metrik-monitor, der er oprettet i Opret monitor, starter med én regel på sin første forespørgsel: **Gennemsnittet** over **Seneste 5 minutter**, **Over** den **Værdi**, du angiver, og **Opret en advarsel**.
 
-En ny metrik-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med to kriterier på sin første forespørgsel, begge med aggregeringen **Any Value**:
+En ny metrik-monitor, der er oprettet via API'et eller Terraform uden kriterier, starter med to kriterier på sin første forespørgsel, begge med aggregeringen **Vilkårlig værdi**:
 
 | Kriterium | Betingelse | Effekt |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ En ny metrik-monitor, der er oprettet via API'et eller Terraform uden kriterier,
 
 ## Gennemgået eksempel: en voksende kø
 
-Du vil have en hændelse, når checkout-køen forbliver dyb. Forespørgsel `a` er gaugen `checkout.queue.depth` med **Aggregate by** Max, og **Tidsvindue** er **Seneste 5 minutter**. Én evaluering ser disse fem datapunkter på ét minut hver:
+Du vil have en hændelse, når checkout-køen forbliver dyb. Forespørgsel `a` er gaugen `checkout.queue.depth` med **Aggreger efter** Max, og **Tidsvindue** er **Seneste 5 minutter**. Én evaluering ser disse fem datapunkter på ét minut hver:
 
 | Minut | 10:01 | 10:02 | 10:03 | 10:04 | 10:05 |
 | --- | --- | --- | --- | --- | --- |
@@ -193,10 +195,24 @@ Uden Group By er den samme monitor én skalar: forespørgslen samler alle værte
 
 Hver advarsel pr. gruppe følger sin egen gruppe. Når vært A falder under tærsklen igen, løses dens advarsel af sig selv, og advarslen for vært B forbliver åben, indtil vært B kommer sig. Når én gruppe kommer sig, lukker det aldrig en anden gruppes advarsel.
 
+### Hver serie på oversigten
+
+Monitorens **Oversigt** viser i **Serier** hver serie, det seneste tjek læste: seriens labels, som dens advarsler navngiver dem, dens seneste værdi, de kriterier, den opfylder, og dens åbne hændelse eller advarsel. En serie, der holder monitorens status, viser **Holder status**. En monitor med mange serier viser 50 af dem, dem, der holder status eller opfylder et kriterium, først, og siger, hvor mange der er.
+
+### Hvad hver advarsel gemmer
+
+Hver advarsel eller hændelse, der åbnes for én gruppe, gemmer kun den kontrol, der åbnede den, for netop den gruppe: dens serie, dens punkter og evalueringsoversigten. Ingen gemt kontrol er større end 256 KB, og logfilerne for en kontrol, der måtte beskæres for at passe, siger det.
+
+Advarsler og hændelser, der blev åbnet før dette, gemte alle evalueringens grupper, op til flere titals megabyte hver, på posten og igen på hver af dens tilstandsændringer. Efter opgraderingen beskærer et job, der kører hver time, dem lidt ad gangen og beholder hver posts egen gruppe, indtil der ikke er flere tilbage.
+
+> [!NOTE]
+> På en selvhostet installation genbruger PostgreSQL den plads, de beskårne kontroller efterlader, men giver den ikke tilbage til disken. For at gøre databasen mindre, når de er beskåret, skal du køre `VACUUM FULL` på de største tabeller i et vedligeholdelsesvindue, da den låser hver tabel, mens den skriver den om, eller bruge `pg_repack`, som ikke gør det.
+
 ### Evalueringen af kriterier er anderledes
 
-- **Grupperede monitorer evaluerer alle kriterier.** Alvorlighedsniveauer kan derfor udløses for forskellige grupper på samme tid: med "Critical: større end 95" over "Warning: større end 80" åbner en vært på 96 % en kritisk advarsel, mens en vært på 85 % åbner en almindelig advarsel i samme tjek. En vært, der overskrider begge niveauer, får stadig præcis én advarsel, fra det første kriterium, der matcher, så **sorter kriterierne med det alvorligste først**.
+- **Grupperede monitorer evaluerer alle kriterier.** Alvorlighedsniveauer kan derfor udløses for forskellige grupper på samme tid: med "Critical: større end 95" over "Warning: større end 80" åbner en vært på 96 % en kritisk advarsel, mens en vært på 85 % åbner en almindelig advarsel i samme tjek. En vært, der overskrider begge niveauer, får stadig præcis én advarsel, fra det første kriterium, der matcher, så **sorter kriterierne med det alvorligste først**. Niveauer er kriterier på samme metrik, der kun adskiller sig ved deres tærskler. Kriterier på forskellige metrikker åbner hver deres egen advarsel: en vært, der overskrider både sin CPU-tærskel og sin hukommelsestærskel i samme tjek, får to advarsler.
 - **Ugrupperede monitorer stopper ved det første kriterium, der matcher.** Kun det ene kriterium udløses, endnu en grund til at sætte advarselskriteriet over det sunde: et bredt sundt kriterium øverst matcher i næsten hvert tjek og forhindrer, at advarselskriteriet under det nogensinde evalueres.
+- **En grupperet monitors status kommer tilbage med de serier, der ændrede den.** Monitoren har én status, der sættes af det første kriterium, der matcher, blandt dem, der ændrer status: et kriterium, der kun advarer, sætter ingen. Et kriterium, der kun bringer den tilbage til dens **Standardstatus for monitor** og ikke åbner nogen advarsel eller hændelse, venter på de serier, der opfyldte et kriterium, som satte en anden status, og matcher, når hver af dem opfylder det: en vært, der aldrig var tæt på tærsklen, bringer ikke monitoren tilbage. Indtil da beholder monitoren sin status, selv når intet kriterium, der ændrer status, matcher, så et sundt kriterium lidt under tærsklen forhindrer, at en serie, der svinger omkring den, får status til at skifte. Hver series advarsel løses stadig for sig.
 
 | Vært | Disk brugt | Critical (> 95) | Warning (> 80) | Givet advarsel |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Gruppér efter en attribut, der virkelig identificerer en særskilt ting, du vil
 Gruppér ikke en metrik, der allerede er én skalar for hele systemet (et leder-flag for hele klyngen, et efterslæb i scheduleren eller CPU'en på én vært i en monitor for én vært). At gruppere sådanne metrikker giver præcis én serie og ændrer intet ud over advarslernes titler.
 
 Grupperingsattributtens værdier er også tilgængelige som [skabelonvariabler](/docs/monitor/incident-alert-templating) i titlen, beskrivelsen og afhjælpningsnoterne for advarslen eller hændelsen: gruppering efter `host.name` lader titlen lyde `Disk almost full on {{host.name}}`.
+
+## Advar om et PromQL-udtryk
+
+Et trin kan holde øje med et PromQL-udtryk i stedet for metrikforespørgsler: Prometheus' forespørgselssprog, over dit projekts metrikker, som på siden [PromQL](/docs/telemetry/promql). Hver serie, udtrykket returnerer, bedømmes for sig, ligesom en grupperet forespørgsels: den åbner sin egen advarsel eller hændelse, som løses, når serien kommer sig eller ikke længere returneres.
+
+:::steps
+### Skift til PromQL
+
+I **Metrik at holde øje med** klikker du på **PromQL**. **Forespørgselsbygger** fører tilbage til metrikforespørgslerne.
+
+### Skriv udtrykket
+
+Skriv det, for eksempel `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, eller start fra **Tilføj et metriknavn**. Diagrammet under det tegner hver serie over tidsvinduet og siger, hvad der er galt med et udtryk, der ikke kører.
+
+### Fastlæg reglen
+
+I **Hvornår der advares** vælger du under **Målt som**, hvordan hver serie måles, og derefter et **Tidsvindue**, en **Betingelse** og en **Værdi**, som for metrikforespørgsler. Udtrykket evalueres hvert minut i vinduet, så **Hver værdi (hele vinduet)** over **Seneste 5 minutter** kræver, at en serie overskrider i fem minutter, som `for: 5m` gør i en advarselsregel i Prometheus.
+:::
+
+- **En sammenligning i udtrykket** beholder kun de serier, den gælder for: `rate(errors_total[5m]) > 0.1` returnerer serierne over 0.1 og ingen andre. Klik på **Flyt til Hvornår der advares** for at gøre den til reglens sammenligning, så diagrammet viser hver serie, og reglen bedømmer hver enkelt.
+- **Højst 100 serier pr. kontrol.** Når udtrykket returnerer flere, bedømmer en kontrol 100: først serierne med en åben advarsel eller hændelse, derefter de andre i rækkefølgen af deres labels. Resten bedømmes ikke ved den kontrol, så intet åbnes eller løses for dem, og editoren siger, at udtrykket returnerer for mange. Aggreger det med `sum by (...)`, eller tilføj label-matchere.
+- **Grænserne for enhver PromQL-forespørgsel gælder**, over metrikkerne for de tjenester, monitoren nævner, eller for hele projektet, når den ikke nævner nogen.
+- **Dens diagrammer tegner udtrykket.** Kortet øverst på monitorens side **Oversigt** tegner hver serie, udtrykket returnerer, og en hændelse eller advarsel, den åbner, tegner den ene serie, der åbnede den, med kriteriets værdi som en linje og den side, der advarer, skraveret. De læser udtrykket, som du må læse det, med de samme grænser som siden [PromQL](/docs/telemetry/promql).
+- **Dens statusændringer linker til seriens logs og traces.** **Vis årsag** på monitorens **Statustidslinje** og notifikationen om ændringen slutter med links til logs og traces for den serie, der satte status. Linkene filtrerer efter de attributter, seriens labels kom fra, sådan som logs og spans gemmer dem: `resource_host_name` er `resource.host.name`, og `job` er navnet på dens tjeneste. En label, der ikke kommer fra netop én attribut, udelades: en, som udtrykket selv har lavet, for eksempel med `label_replace`, en, som kun metrikker har, såsom `le` og `quantile`, og en, som to attributter med forskellige navne har lavet. Hvert link siger, hvad det filtrerer efter, og hvad det udelader.
+- **Anomalibetingelserne tilbydes ikke**: et udtryk har ingen egen historik at sammenligne med. Det gør prognosebetingelserne.
 
 ## Fejlfinding
 

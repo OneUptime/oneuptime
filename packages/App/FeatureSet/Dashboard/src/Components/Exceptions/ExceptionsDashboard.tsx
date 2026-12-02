@@ -9,14 +9,17 @@ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException"
 import Service from "Common/Models/DatabaseModels/Service";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import API from "Common/UI/Utils/API/API";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { APP_API_URL } from "Common/UI/Config";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import OneUptimeDate from "Common/Types/Date";
@@ -33,12 +36,12 @@ import TelemetryServiceUtil, {
   UNKNOWN_RESOURCE_LABEL,
   UNKNOWN_SERVICE_NAME,
 } from "Common/UI/Utils/TelemetryService";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import RecordsById from "Common/UI/Utils/RecordsById";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
 
 interface ServiceExceptionSummary {
   /*
@@ -101,10 +104,12 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
   const [error, setError] = useState<string>("");
 
   /*
-   * An exception's primaryEntityId is polymorphic (no Service relation). Load the
-   * project's Services so a real OpenTelemetry primaryEntityId resolves to its
-   * name/colour; Host/Docker/K8s and unattributed resolve to a label /
-   * synthetic via resolveServiceDisplay below.
+   * An exception's primaryEntityId is polymorphic (no Service relation). The
+   * services the dashboard's rows name are read by their ids as it loads, so
+   * a real OpenTelemetry primaryEntityId resolves to its name/colour however
+   * far past the project's first 10,000 services it is (#10921);
+   * Host/Docker/K8s and unattributed resolve to a label / synthetic via
+   * resolveServiceDisplay below.
    */
   const [services, setServices] = useState<Array<Service>>([]);
 
@@ -183,6 +188,42 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
         },
       );
 
+      /*
+       * The services the top and recent exceptions and the service
+       * summaries name, read by their ids (RecordsById, in pages) before the
+       * rows are drawn. Non-fatal: a row falls back to its type's label or
+       * "Unknown".
+       */
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+      const namedIds: Array<string> = [...topExceptions, ...recentExceptions]
+        .map((exception: TelemetryException): string => {
+          return exception.primaryEntityId?.toString() || "";
+        })
+        .concat(
+          serviceSummaries.map((summary: ServiceExceptionSummary): string => {
+            return summary.primaryEntityId;
+          }),
+        )
+        .filter((id: string): boolean => {
+          return (
+            Boolean(id) &&
+            !TelemetryServiceUtil.isUnknownServiceId(id, projectId)
+          );
+        });
+
+      try {
+        setServices(
+          await RecordsById.read<Service>({
+            modelType: Service,
+            ids: namedIds,
+            select: { _id: true, name: true, serviceColor: true },
+          }),
+        );
+      } catch {
+        // Non-fatal: rows fall back to a primaryEntityType label / "Unknown".
+        setServices([]);
+      }
+
       setData({
         unresolvedCount: Number(body["unresolvedCount"] || 0),
         resolvedCount: Number(body["resolvedCount"] || 0),
@@ -202,27 +243,8 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
     void loadDashboard();
   }, []);
 
-  useEffect(() => {
-    const loadServices: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const result: ListResult<Service> = await ModelAPI.getList<Service>({
-          modelType: Service,
-          query: { projectId: ProjectUtil.getCurrentProjectId()! },
-          select: { _id: true, name: true, serviceColor: true },
-          sort: { name: SortOrder.Ascending },
-          skip: 0,
-          limit: LIMIT_PER_PROJECT,
-        });
-        setServices(result.data);
-      } catch {
-        // Non-fatal: rows fall back to a primaryEntityType label / "Unknown".
-      }
-    };
-    void loadServices();
-  }, []);
-
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -237,7 +259,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
   }
 
   if (!data) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   const {
@@ -483,7 +505,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
             </div>
             <p className="text-3xl font-semibold text-gray-900 mt-3 tabular-nums">
               {resolutionRate}
-              <span className="text-base font-medium text-gray-400 ml-0.5">
+              <span className="text-base font-medium text-gray-500 ml-0.5">
                 %
               </span>
             </p>
@@ -551,10 +573,11 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                                   className="text-sm font-medium text-gray-900"
                                 />
                                 {isNewToday && (
-                                  <span className="shrink-0 inline-flex items-center gap-1 text-[10px] uppercase tracking-wide bg-sky-50 text-sky-700 px-1.5 py-0.5 rounded-md font-semibold">
-                                    <span className="h-1 w-1 rounded-full bg-sky-500" />
-                                    {translator.translateText("New")}
-                                  </span>
+                                  <Pill
+                                    text="New"
+                                    tone={PillTone.Info}
+                                    className="shrink-0"
+                                  />
                                 )}
                               </div>
                               <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs">
@@ -587,8 +610,8 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                                   </span>
                                 )}
                                 {exception.lastSeenAt && (
-                                  <span className="text-gray-400">
-                                    ·{" "}
+                                  <span className="text-gray-500">
+                                    <InlineSeparator markOnly />{" "}
                                     {OneUptimeDate.fromNow(
                                       new Date(exception.lastSeenAt),
                                     )}
@@ -598,11 +621,11 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                             </div>
                             <div className="text-right shrink-0">
                               <p className="text-sm font-semibold text-gray-900 tabular-nums">
-                                {(
-                                  exception.occuranceCount || 0
-                                ).toLocaleString()}
+                                {(exception.occuranceCount || 0).toLocaleString(
+                                  getReaderNumberLocale(),
+                                )}
                               </p>
-                              <p className="text-[10px] uppercase tracking-wide text-gray-400 mt-0.5">
+                              <p className="text-xs uppercase tracking-wide text-gray-500 mt-0.5">
                                 {translator.translatePlural(
                                   { one: "hit", other: "hits" },
                                   exception.occuranceCount || 0,
@@ -685,7 +708,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                               }}
                               renderText={(text: string): ReactElement => {
                                 return (
-                                  <span className="text-[10px] uppercase tracking-wide text-gray-400">
+                                  <span className="text-xs uppercase tracking-wide text-gray-500">
                                     {text}
                                   </span>
                                 );
@@ -703,7 +726,7 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                               }}
                             />
                           </div>
-                          <span className="text-[11px] tabular-nums text-gray-400 shrink-0">
+                          <span className="text-xs tabular-nums text-gray-500 shrink-0">
                             {translator.translatePlural(
                               { one: "{{count}} hit", other: "{{count}} hits" },
                               summary.totalOccurrences,
@@ -758,8 +781,8 @@ const ExceptionsDashboard: FunctionComponent = (): ReactElement => {
                                 );
                               })()}
                               {exception.lastSeenAt && (
-                                <span className="text-gray-400">
-                                  ·{" "}
+                                <span className="text-gray-500">
+                                  <InlineSeparator markOnly />{" "}
                                   {OneUptimeDate.fromNow(
                                     new Date(exception.lastSeenAt),
                                   )}
@@ -806,9 +829,9 @@ const StatCell: FunctionComponent<StatCellProps> = (
         <p
           className={`text-3xl font-semibold mt-3 tabular-nums ${props.valueClassName}`}
         >
-          {props.value.toLocaleString()}
+          {props.value.toLocaleString(getReaderNumberLocale())}
         </p>
-        <p className="text-xs text-gray-400 mt-1 flex items-center gap-1">
+        <p className="text-xs text-gray-500 mt-1 flex items-center gap-1">
           {translator.translateText(props.sublabel)}
           <Icon
             icon={IconProp.ChevronRight}
@@ -854,9 +877,8 @@ const SectionHeader: FunctionComponent<SectionHeaderProps> = (
           to={props.actionTo}
         >
           <span>
-            {translator.translateTemplate("{{action}} →", {
-              action: translator.translateText(props.actionLabel) as string,
-            })}
+            {translator.translateText(props.actionLabel)}{" "}
+            <DirectionArrow isDecorative={true} />
           </span>
         </AppLink>
       )}

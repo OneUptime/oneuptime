@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["Un widget de<br/>tableau de bord"]
 ```
 
-L'explorateur a cinq onglets :
+L'explorateur a six onglets :
 
 | Onglet | À quoi il sert |
 | --- | --- |
 | **Lecteur** | La liste des métriques, chacune avec un petit graphique et sa dernière valeur. Il s'ouvre sur la dernière heure. |
 | **Analyses** | Quels services rapportent des métriques, et combien. |
 | **IA** | Les problèmes qu'OneUptime trouve dans vos métriques (trop de valeurs, des buckets d'histogramme qui ne conviennent pas, des métriques manquantes), et ce qu'OneUptime AI en a fait. Voir [Améliorer les métriques et ajouter celles qui manquent avec l'IA](#améliorer-les-métriques-et-ajouter-celles-qui-manquent-avec-lia). |
+| **PromQL** | Interrogez vos métriques avec PromQL, le langage de requête de Prometheus, et connectez-y Grafana. Voir [Interroger les métriques avec PromQL](/docs/telemetry/promql). |
 | **Guide de configuration** | Comment envoyer des métriques avec OpenTelemetry, avec l'une de vos clés d'ingestion. |
 | **Paramètres** | **Règles de pipeline** et **Règles d'enregistrement** : ce qui arrive aux métriques à leur arrivée. |
 
 ## Avant de commencer
 
-- **Des métriques qui arrivent.** Envoyez-les avec [OpenTelemetry](/docs/telemetry/open-telemetry), ou depuis un agent comme le [collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector) ou l'[agent Kubernetes](/docs/telemetry/kubernetes-agent).
-- **Un rôle qui peut lire la télémétrie.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member ou Telemetry Viewer, ou un rôle personnalisé avec la permission Read Telemetry Service Metrics. Voir [Télémétrie](/docs/permissions/index#télémétrie) pour savoir quelles métriques il lit.
+- **Des métriques qui arrivent.** Envoyez-les avec [OpenTelemetry](/docs/telemetry/open-telemetry), ou depuis un agent comme le [collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector) ou l'[agent Kubernetes](/docs/telemetry/kubernetes-agent). Tant que les premières données ne sont pas arrivées, cette page propose **Configuration guidée**, qui vous mène de vos premiers journaux, métriques et traces jusqu'aux alertes sur ces données, à côté de **Envoyer vos premières métriques**, le guide de configuration seul.
+- **Un rôle qui peut lire la télémétrie.** Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, Administrateur de la télémétrie, Membre de la télémétrie ou Lecteur de la télémétrie, ou un rôle personnalisé avec la permission Read Metrics. Voir [Télémétrie](/docs/permissions/index#télémétrie) pour savoir quelles métriques il lit.
 
 ## Trouver une métrique
 
@@ -63,13 +64,15 @@ Ouvrez **Filtres et regroupement**. **Filtrer par attributs** garde les points d
 
 ### Ajuster le graphique
 
-Ouvrez **Paramètres d'affichage** pour choisir le **Type de graphique** (ligne, aire ou barres), tracer un **Warning Threshold** et un **Seuil critique** sur le graphique, ou activer **Convertir en taux par seconde**.
+Ouvrez **Paramètres d'affichage** pour choisir le **Type de graphique** (ligne, aire ou barres), tracer un **Seuil d'avertissement** et un **Seuil critique** sur le graphique, ou activer **Convertir en taux par seconde**.
 :::
 
 > [!TIP]
 > Un compteur qui ne fait que croître, comme `system.disk.io`, se lit mieux comme un taux. Activez **Convertir en taux par seconde** pour tracer la vitesse à laquelle il change plutôt que son cumul ; l'explorateur le suggère quand il repère un tel compteur.
 
-Chaque requête trace son propre graphique. Pour tracer une requête sur le même graphique que la précédente, activez **Overlay with previous query** dans ses **Paramètres d'affichage**.
+Chaque requête trace son propre graphique. Pour tracer une requête sur le même graphique que la précédente, activez **Superposer à la requête précédente** dans ses **Paramètres d'affichage**.
+
+Un graphique superposé lit son axe des valeurs de gauche dans l'unité de sa première requête, et y convertit une requête dans une autre unité du même genre, comme des mégaoctets sur un graphique en gigaoctets. Une requête dans une unité d'un autre genre, comme des octets sur un graphique en pourcentage, est tracée sur un second axe des valeurs à droite du graphique, dans sa propre unité, et la légende sous le graphique indique sur quel axe chaque série est tracée. Seul un troisième genre d'unité ne correspond à aucun des deux axes : il est tracé sur une échelle propre, sans axe, et le graphique comme l'interrupteur l'indiquent. Lisez ses valeurs dans la légende et l'info-bulle.
 
 ## Combiner des requêtes avec une formule
 
@@ -84,6 +87,10 @@ Cliquez sur **Ajouter une formule** et écrivez la **Formule** avec les variable
 :::
 
 Une variable s'écrit avec ou sans son `$`, en majuscules ou en minuscules. Une formule qui nomme une requête que vous n'avez pas définie le signale au lieu de tracer.
+
+Une requête qui compte ce qui s'est passé, la somme ou le nombre d'un compteur ou d'un histogramme, n'a aucun point de données dans un pas où rien ne s'est passé, donc une formule la lit comme 0 à cet endroit : `$b / $a * 100` trace 0 dans un pas sans échec. Une jauge, une moyenne ou un centile sans point de données est inconnu, et la formule laisse ce pas de côté. Elle laisse aussi de côté un pas dans lequel aucune de ses requêtes n'a de point de données, et un pas terminé il y a moins d'une minute, dont les derniers points de données peuvent encore être en route.
+
+Une série qu'un collecteur a marquée comme obsolète, parce que sa collecte a échoué ou que la série a disparu, n'a aucun point de données à partir de ce moment jusqu'à sa valeur suivante. Un graphique y montre un trou, jamais un 0, et une moyenne, un minimum ou un nombre sur ce pas ne lit que les valeurs réelles.
 
 ## Explorer autour d'un graphique
 
@@ -108,7 +115,7 @@ Faites glisser la souris sur un graphique pour zoomer sur un moment, et double-c
 
 ## Analyses des métriques
 
-L'onglet **Analyses** compte les métriques d'une plage de temps : **Métriques actives**, **Services de reporting** et la moyenne par service. Il range les métriques par catégories, et liste les services qui les rapportent.
+L'onglet **Analyses** compte les métriques d'une plage de temps : **Métriques actives**, **Services émetteurs** et la moyenne par service. Il range les métriques par catégories, et liste les services qui les rapportent.
 
 ## Améliorer les métriques et ajouter celles qui manquent avec l'IA
 
@@ -146,7 +153,7 @@ Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs M
 ### Voir ce qu'il a fait
 
 - **Métriques → IA → Analyses** liste ce qu'OneUptime a trouvé, chaque constat avec ses preuves et **Ouvrir dans Métriques**, qui ouvre sa métrique pour son service, de l'heure où il a été trouvé. Un service sans métriques, ou sans métriques pour ses requêtes, propose plutôt **Ouvrir dans Traces** : les spans que ses métriques mesureraient.
-- **Métriques → IA → Journaux** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé.
+- **Métriques → IA → Activité** liste chaque investigation et chaque pull request, de la plus récente à la plus ancienne, avec l'état de chacune et ce que chaque investigation a trouvé. Une pull request dit où en est sa tâche dans Code : un correctif redemandé avec Réessayer après un échec n'apparaît plus comme en échec, avec la pull request qu'il a ouverte.
 - Dans Code, la tâche indique qu'OneUptime l'a lancée, avec un lien vers son constat, et la pull request explique pourquoi elle a été ouverte.
 
 ### Enregistrer les métriques de requêtes sans modifier le code
@@ -188,6 +195,8 @@ Redémarrez le collecteur. Chaque service dont les traces le traversent envoie a
 | Supprimer l'attribut | Retire un attribut, par exemple un attribut aux valeurs trop nombreuses pour être utile. |
 | Masquer l'attribut | Remplace la valeur d'un attribut par un espace réservé. |
 | Échantillon | Garde un pourcentage des points de données qui correspondent. |
+
+Une règle agit sur chaque point de données, ou seulement sur ceux qui correspondent à ses filtres. Un filtre compare le nom de la métrique ou un attribut à une valeur ou à une expression régulière, ou demande avec **Correspond au type de modèle** s'il contient une adresse e-mail, un numéro de carte de crédit, un numéro de sécurité sociale, un numéro de téléphone, une adresse IP, un code postal ou une coordonnée, trouvé comme le trouve une règle de nettoyage de journaux ou de traces de ce **Type de modèle**, sous la clé de l'attribut : un numéro de téléphone national seul sous `user.phone` en est un, tout comme un code ZIP américain seul sous `address.zip`. Un attribut qui contient une liste ou une map est lu comme le texte JSON sous lequel il est stocké, par **Correspond au type de modèle** et par une expression régulière, donc un numéro de téléphone envoyé comme nombre dans `[{"system": "phone", "value": 2012345678}]` en est un. La règle **Masquer l'attribut** que [Sécurité des données](/docs/data-security/telemetry) crée pour une adresse IP, une adresse e-mail, un numéro de carte, un numéro de téléphone, un numéro de sécurité sociale, un code postal ou une localisation précise dans un attribut l'utilise. Une règle de type Supprimer, Supprimer l'attribut ou Masquer l'attribut, qui cache des données, applique aussi son expression régulière à une valeur lue comme Sécurité des données la lit : avec ses échappements en pourcentage décodés, comme un formulaire écrit la chaîne de requête d'une URL, avec un signe plus pour chaque espace, avec les chiffres de chaque écriture lus comme des chiffres ASCII, avec les signes et séparateurs pleine chasse d'un numéro et les autres tirets entre ses chiffres lus comme des caractères ASCII, et avec les lettres pleine chasse lues comme des caractères ASCII. Les autres règles comparent la valeur telle qu'elle est écrite.
 
 **Métriques → Paramètres → Règles d'enregistrement** calcule chaque minute de nouvelles métriques à partir d'autres métriques. Voir [Règles d'enregistrement de journaux](/docs/telemetry/log-recording-rules) pour le fonctionnement des règles d'enregistrement.
 

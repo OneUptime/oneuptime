@@ -25,7 +25,7 @@ flowchart TB
 
 ## Før du begynner
 
-- **Et OneUptime-prosjekt og retten til å opprette det du overfører.** Prosjekteiere og prosjektadministratorer kan overføre alt. Andre roller kan også kjøre en import og overføre de typene poster de kan opprette. Resten vises som ikke overført, med årsaken.
+- **Et OneUptime-prosjekt og retten til å opprette det du overfører.** Prosjekteiere og Prosjektadministratorer kan overføre alt. Andre roller kan også kjøre en import og overføre de typene poster de kan opprette. Resten vises som ikke overført, med årsaken.
 - **Et Uptime-API-token fra Better Stack.** Bruk et teambasert Uptime-token: Det leser monitorene, heartbeatene og statussidene til det teamet. Importen skriver aldri til Better Stack.
 - **En betalingsmåte, i OneUptime Cloud.** Monitorer som utfører kontroller, faktureres etter bruk, også på Free-abonnementet, så legg til en under **Prosjektinnstillinger** > **Fakturering og fakturaer** > **Fakturering** før du importerer. Uten en vises de monitorene som ikke overført.
 
@@ -58,7 +58,7 @@ Rapporten teller hva som ble opprettet og ikke overført, og viser hvert element
 | Status pages | Statussider | Hver side overføres med seksjonene som grupper og monitorene og heartbeatene den viser. Et element du følger for hånd, blir en manuell monitor. En side med passord eller en IP-tillatelsesliste overføres som privat. |
 | Email subscribers | Statussideabonnenter | Bekreftede e-postabonnenter overføres når du bekrefter at du kan flytte dem, og følger de samme ressursene. Ingen får e-post, og hver oppdatering de får fra OneUptime, har en lenke for å melde seg av. |
 
-- **Status-, expected status code-, keyword- og keyword absence-monitorer** blir nettstedmonitorer, eller API-monitorer når de sender en annen metode, headere eller en JSON-body. En statusmonitor er oppe ved ethvert 2xx-svar, og en expected status code-monitor ved kodene den nevner.
+- **Status-, expected status code-, keyword- og keyword absence-monitorer** blir nettstedmonitorer, eller API-monitorer når de sender en annen metode, headere eller en body. En statusmonitor er oppe ved ethvert 2xx-svar, og en expected status code-monitor ved kodene den nevner.
 - **Ping- og TCP-monitorer** blir ping- og portmonitorer. **SMTP-, POP- og IMAP-monitorer** blir portmonitorer på porten sin: OneUptime kontrollerer at porten svarer, ikke e-postsamtalen.
 - **DNS-monitorer** blir DNS-monitorer for navnet de slår opp, hos den samme serveren.
 - **Heartbeats** blir monitorer for innkommende forespørsler, som går ned når ingen forespørsel har kommet i løpet av perioden og fristen. Hver får en ny adresse i OneUptime.
@@ -82,7 +82,7 @@ Hver monitor kontrolleres fra prosjektets sonder, akkurat som en du oppretter se
 
 I OneUptime Cloud trenger monitorer som utfører kontroller, en betalingsmåte, og det abonnementet ditt ikke har plass til, vises som ikke overført, med det det trenger.
 
-En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan krysse av og starte importen. Prosjekteiere og prosjektadministratorer ser fremdriften og rapporten for hver import.
+En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan krysse av og starte importen. Prosjekteiere og Prosjektadministratorer ser fremdriften og rapporten for hver import.
 
 ## Fullfør byttet
 
@@ -91,10 +91,10 @@ En forhåndsvisning lagres i én dag. Bare personen som leste kontoen, kan kryss
 Åpne hver av dem under **Monitorer** og sjekk de første resultatene. En heartbeat-monitor har en ny adresse: Pek jobben som kaller den, dit.
 
 ### Velg hvem som får beskjed
-Legg til eiere på monitorene dine, eller en vaktretningslinje under **Vakttjeneste** > **Vaktretningslinjer** på hendelsene de åpner, slik at de riktige personene får vite det når noe går ned.
+Legg til eiere på monitorene dine, eller en vaktpolicy under **Vakt** > **Vaktpolicyer** på hendelsene de åpner, slik at de riktige personene får vite det når noe går ned.
 
 ### Pek adressen til statussiden din mot OneUptime
-Åpne siden under **Statussider**, legg til domenet ditt under **Egendefinerte domener**, og endre deretter DNS-oppføringen. Da kommer besøkende og abonnenter til den nye siden.
+Åpne siden under **Statussider**, legg til domenet ditt under **Egendefinerte domener**, og endre deretter DNS-oppføringen. Da kommer besøkende og abonnenter til den nye siden. Inntil da viser rapporten hvor hver overførte side er live på OneUptime, med **Kopier lenke**.
 
 ### Slå av kontrollene i Better Stack
 Når OneUptime kontrollerer de samme tingene, setter du dem på pause i Better Stack, så ingen får beskjed to ganger.
@@ -117,7 +117,7 @@ Ved hvert står det hvorfor: et navn prosjektet allerede har, noe en tidligere i
 ## Neste trinn
 
 :::cards
-- [Innkommende forespørsel-overvåking](/docs/monitor/incoming-request-monitor): Hvordan en heartbeat fungerer i OneUptime.
+- [Innkommende forespørsel-monitor](/docs/monitor/incoming-request-monitor): Hvordan en heartbeat fungerer i OneUptime.
 - [Statussider – Oversikt](/docs/status-pages/index): Hva en statusside viser, og hvem som kan se den.
 - [Bytt fra UptimeRobot](/docs/moving-to-oneuptime/uptimerobot): Hent kontrollene dine over fra UptimeRobot.
 :::

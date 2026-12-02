@@ -1,6 +1,7 @@
 import StatusPageGroup from "../../Models/DatabaseModels/StatusPageGroup";
 import StatusPageResource from "../../Models/DatabaseModels/StatusPageResource";
 import StatusPageGroupViewMode from "../../Types/StatusPage/StatusPageGroupViewMode";
+import parseGridAxisValues from "./GridAxisValues";
 
 /*
  * Status page groups nest (Corporate Unit -> Region -> Market -> Site) and the
@@ -22,6 +23,8 @@ import StatusPageGroupViewMode from "../../Types/StatusPage/StatusPageGroupViewM
 export enum StatusPageGroupRollupKind {
   UptimePercent = "UptimePercent",
   CurrentStatus = "CurrentStatus",
+  // Nothing beneath the group is checked: it reads Not monitored, in gray.
+  NotMonitored = "NotMonitored",
   None = "None",
 }
 
@@ -109,7 +112,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    */
   public static getContainerClassName(data: { depth: number }): string {
     if (this.isRootLevel(data)) {
-      return "bg-white rounded-xl shadow px-4 py-3 sm:px-6 sm:py-4";
+      return "status-page-card status-page-group-card bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-3.5 sm:px-6 sm:py-5";
     }
 
     return "";
@@ -120,7 +123,7 @@ export default class StatusPageGroupNestingLayoutUtil {
    * the page. It is the same surface as a top level group, minus the header.
    */
   public static getUngroupedResourcesCardClassName(): string {
-    return "bg-white rounded-xl shadow px-4 py-4 sm:px-6 sm:py-5";
+    return "status-page-card status-page-ungrouped-card bg-white rounded-xl border border-gray-200 shadow-sm px-4 py-4 sm:px-6 sm:py-5";
   }
 
   /* Vertical rhythm between the resources of one group. */
@@ -131,19 +134,22 @@ export default class StatusPageGroupNestingLayoutUtil {
   /*
    * Quieter than the per-resource labels it replaces. It is a scale, not a
    * reading, and it is what made a nested block look shouty when it appeared
-   * three times in one screen.
+   * three times in one screen. Quiet in size, not in contrast: gray-500
+   * (4.8:1 on the white card), where gray-400 was 2.5:1 at 11px (#9016).
    */
   public static getTimeAxisClassName(): string {
-    return "flex justify-between text-[11px] text-gray-400";
+    return "status-page-uptime-axis flex items-center justify-between gap-3 text-[11px] font-medium text-gray-500";
   }
 
   /*
    * The rolled up reading on the right of a group header. Sized to match the
    * per-resource readings below it: a rollup and a resource reading are the same
-   * kind of number, and the status dot is what tells them apart.
+   * kind of number, and the status dot is what tells them apart. On narrow phones
+   * it sits cleanly indented under the group title so the title never truncates
+   * to a few characters beside the sub-group pill and rollup.
    */
   public static getRollupClassName(): string {
-    return "flex-shrink-0 text-sm sm:text-base font-medium";
+    return "flex-shrink-0 pl-[34px] sm:pl-0 text-sm sm:text-base font-medium";
   }
 
   public static getHeaderClassName(data: { depth: number }): string {
@@ -161,7 +167,7 @@ export default class StatusPageGroupNestingLayoutUtil {
      * satisfies the equation exactly, so nothing is dropped.
      */
     const base: string =
-      "flex w-[calc(100%+1rem)] items-center justify-between gap-3 text-left rounded-lg -mx-2 px-2 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300";
+      "flex flex-col justify-between gap-1 sm:flex-row sm:items-center sm:gap-3 w-[calc(100%+1rem)] text-left rounded-lg -mx-2 px-2 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300";
 
     return this.isRootLevel(data) ? `${base} py-2` : `${base} py-1.5`;
   }
@@ -323,6 +329,32 @@ export default class StatusPageGroupNestingLayoutUtil {
   }
 
   /*
+   * Whether a group's resources are drawn as a grid: it is in grid view, and
+   * it has a row and a column to draw. A grid group with no rows or no
+   * columns yet has no cells, so the public page draws its resources the way
+   * a list group does, or the group's empty line if it has none. Its
+   * visitors cannot add the axes, and the error that stood in their place
+   * read as the status page failing (#9476). The values are read as the
+   * Dashboard's Resources screen reads them (GridAxisValues), so the two
+   * agree on which grids have no rows or columns.
+   */
+  public static isDrawnAsGrid(
+    statusPageGroup: StatusPageGroup | null,
+  ): boolean {
+    if (
+      !statusPageGroup ||
+      statusPageGroup.viewMode !== StatusPageGroupViewMode.Grid
+    ) {
+      return false;
+    }
+
+    return (
+      parseGridAxisValues(statusPageGroup.rowAxisValues).length > 0 &&
+      parseGridAxisValues(statusPageGroup.columnAxisValues).length > 0
+    );
+  }
+
+  /*
    * Whether a group draws the time axis under its own resource list.
    *
    * Once per resource list rather than once per resource: every bar in one list
@@ -331,14 +363,15 @@ export default class StatusPageGroupNestingLayoutUtil {
    * bars are indented past this one, and they may be collapsed, so an axis up
    * here would be labelling a column that is not there.
    *
-   * A group in grid view draws a matrix of cells instead of bars, so its
-   * resources are not something a time axis describes.
+   * A group drawn as a grid draws a matrix of cells instead of bars, so its
+   * resources are not something a time axis describes. A grid group with no
+   * rows or columns yet is drawn as a list (isDrawnAsGrid), bars and axis.
    */
   public static shouldRenderTimeAxis(data: {
     statusPageGroup: StatusPageGroup | null;
     statusPageResources: Array<StatusPageResource>;
   }): boolean {
-    if (data.statusPageGroup?.viewMode === StatusPageGroupViewMode.Grid) {
+    if (this.isDrawnAsGrid(data.statusPageGroup)) {
       return false;
     }
 
@@ -374,6 +407,11 @@ export default class StatusPageGroupNestingLayoutUtil {
    * percent - "99.9% uptime" next to a red group is not the thing a visitor came
    * to read - and a group whose uptime cannot be worked out (no resources under
    * it at all) shows nothing rather than a zero.
+   *
+   * A group none of whose resources is checked - each one drawn as Not
+   * monitored (FrozenMonitorResources) - says Not monitored wherever it
+   * would show a reading: its status, or an uptime percent that would speak
+   * for a time nothing is checking.
    */
   public static getRollupKind(data: {
     showUptimePercent: boolean;
@@ -385,6 +423,8 @@ export default class StatusPageGroupNestingLayoutUtil {
      * is nothing under this group to report on.
      */
     resourceCountInSubtree: number;
+    // Whether every resource in the subtree is drawn as Not monitored.
+    isNotMonitored?: boolean | undefined;
   }): StatusPageGroupRollupKind {
     /*
      * A group with nothing under it has no reading to give - not an uptime
@@ -397,6 +437,12 @@ export default class StatusPageGroupNestingLayoutUtil {
      */
     if (data.resourceCountInSubtree <= 0) {
       return StatusPageGroupRollupKind.None;
+    }
+
+    if (data.isNotMonitored) {
+      return data.showUptimePercent || data.showCurrentStatus
+        ? StatusPageGroupRollupKind.NotMonitored
+        : StatusPageGroupRollupKind.None;
     }
 
     if (data.showUptimePercent && !data.isCurrentlyDown) {

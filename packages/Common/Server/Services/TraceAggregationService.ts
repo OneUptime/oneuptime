@@ -1,9 +1,10 @@
-import {
-  SQL,
-  Statement,
-  escapeIlikePattern,
-} from "../Utils/AnalyticsDatabase/Statement";
+import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
+import HashedAddressSearch, {
+  HashedAddressTokens,
+} from "../Utils/Telemetry/HashedAddressSearch";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
@@ -12,6 +13,7 @@ import SpanService from "./SpanService";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
@@ -25,6 +27,7 @@ import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import logger from "../Utils/Logger";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import { getResourceFacetServiceTypeMap } from "../../Types/Telemetry/ResourceFacetCatalog";
+import { STORED_APP_INSTALL_SQL } from "../../Types/Rum/MobileAppTelemetry";
 import {
   appendResourceScopeFilters,
   ResourceEntityScope,
@@ -125,6 +128,15 @@ export interface TraceFilters {
   minDurationNano?: number | undefined;
   maxDurationNano?: number | undefined;
   exactDurationNano?: number | undefined;
+  /*
+   * Inclusive bounds (`>=` / `<=`): `duration:>=N` and `duration:<=N`, and
+   * a Traces monitor's "Takes at least (ms)", which counts the spans of
+   * exactly that duration too (MonitorStepTraceMonitorUtil.toQuery writes
+   * GreaterThanOrEqual). Strict bounds above could not carry it: a span
+   * of exactly 5 s is a slow cold start to the monitor.
+   */
+  atLeastDurationNano?: number | undefined;
+  atMostDurationNano?: number | undefined;
   rootOnly?: boolean | undefined;
   /*
    * Only the spans where work enters a service (isEntrySpan: a root span, or
@@ -137,6 +149,13 @@ export interface TraceFilters {
    * Same case-insensitive key matching as `attributes`, value via ILIKE.
    */
   attributeSearches?: Record<string, string> | undefined;
+  /*
+   * The project's IP Address Hash tokens, when the request's search names
+   * an address and the project hashes addresses out of its spans: its name,
+   * status message and attribute filters then match an address's token too
+   * (HashedAddressSearch, #10418). Set by the server, never sent.
+   */
+  hashedAddresses?: HashedAddressTokens | undefined;
 }
 
 export interface HistogramRequest extends TraceFilters {
@@ -144,6 +163,41 @@ export interface HistogramRequest extends TraceFilters {
   startTime: Date;
   endTime: Date;
   bucketSizeInMinutes: number;
+  /*
+   * The reader's zone (a name the Timezone list holds): a bar of a day
+   * starts at its midnight, not UTC's (TelemetryHistogramBuckets, #7923).
+   * Every shorter bar, and a day bar without it, is counted from the epoch.
+   */
+  timezone?: Timezone | undefined;
+}
+
+/*
+ * How many sessions the spans of a scope belong to, over a window (#9588:
+ * a mobile app's Sessions tile and the share of them a crash ended).
+ */
+export interface SessionCountRequest extends TraceFilters {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  /*
+   * Count the installs too (#9716): the distinct `app.installation.id` of
+   * the spans' resources, which OpenTelemetry Android sets. Asked for only
+   * by a mobile app's Overview, as it reads each span's attribute map.
+   */
+  countInstalls?: boolean | undefined;
+}
+
+export interface SessionCountResult {
+  // The distinct session ids of the spans; a span with none ('') is no session.
+  sessions: number;
+  /*
+   * Every span read, with a session or not: spans that name no session
+   * mean the SDK sets no `session.id`, which reads differently from no
+   * spans at all.
+   */
+  spans: number;
+  // The distinct installs, when asked for; a span with none is no install.
+  installs?: number | undefined;
 }
 
 export type TraceAnalyticsChartType = "timeseries" | "toplist" | "table";
@@ -164,6 +218,12 @@ export interface TraceAnalyticsRequest extends TraceFilters {
   startTime: Date;
   endTime: Date;
   bucketSizeInMinutes: number;
+  /*
+   * The reader's zone (a name the Timezone list holds): a bar of a day
+   * starts at its midnight, not UTC's (TelemetryHistogramBuckets, #7923).
+   * Every shorter bar, and a day bar without it, is counted from the epoch.
+   */
+  timezone?: Timezone | undefined;
   chartType: TraceAnalyticsChartType;
   metric: TraceAnalyticsMetric;
   /*
@@ -469,6 +529,91 @@ export class TraceAggregationService {
     });
   }
 
+  /*
+   * The sessions a scope's spans belong to in a window, and the spans read
+   * (SessionCountResult). One row, from the same filters every other read
+   * here takes, so a caller scoped to a RUM application counts that app's
+   * sessions only.
+   */
+  @CaptureSpan()
+  public static async getSessionCount(
+    request: SessionCountRequest,
+  ): Promise<SessionCountResult> {
+    const statement: Statement =
+      TraceAggregationService.buildSessionCountStatement(request);
+
+    const dbResult: Results = await SpanService.executeQuery(statement);
+
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const row: JSONObject = (response.data || [])[0] || {};
+
+    return {
+      sessions: Number(row["sessions"] || 0),
+      spans: Number(row["cnt"] || 0),
+      ...(request.countInstalls
+        ? { installs: Number(row["installs"] || 0) }
+        : {}),
+    };
+  }
+
+  /*
+   * `uniqIf`, not `uniqExactIf`: exact while a window holds fewer than
+   * 65,536 sessions, and within about a percent beyond that, in a fixed
+   * amount of memory - where an exact count of a busy app's month would
+   * hold every session id at once. A share of sessions (crash-free) reads
+   * the same to a tenth of a percent either way.
+   */
+  public static buildSessionCountStatement(
+    request: SessionCountRequest,
+  ): Statement {
+    const statement: Statement = new Statement();
+
+    statement.append(
+      "SELECT uniqIf(sessionId, sessionId != '') AS sessions, count() AS cnt",
+    );
+
+    /*
+     * An install as a crash's occurrence names it (ExceptionAggregationService):
+     * the resource's app.installation.id, else its device.id (#9924).
+     */
+    if (request.countInstalls) {
+      const install: string = STORED_APP_INSTALL_SQL;
+
+      statement.append(`, uniqIf(${install}, ${install} != '') AS installs`);
+    }
+
+    statement.append(` FROM ${TraceAggregationService.TABLE_NAME}`);
+
+    statement.append(
+      SQL` WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }} AND startTime >= ${{
+        type: TableColumnType.Date,
+        value: request.startTime,
+      }} AND startTime <= ${{
+        type: TableColumnType.Date,
+        value: request.endTime,
+      }}`,
+    );
+
+    statement.append(TraceAggregationService.RETENTION_FILTER);
+
+    TraceAggregationService.appendCommonFilters(statement, request);
+
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
+
+    return statement;
+  }
+
   @CaptureSpan()
   public static async getFacetValues(
     request: FacetRequest,
@@ -600,6 +745,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -767,6 +914,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -861,6 +1010,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -938,6 +1089,9 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+        additionalSettings: { optimize_use_projections: 1 },
       }),
     );
 
@@ -970,17 +1124,17 @@ export class TraceAggregationService {
 
   /*
    * Exact has-exception vs no-exception counts over the window, backing the
-   * "Has Exception" sidebar facet. Unlike getResourceFacetCounts /
-   * getRootSpanCounts, hasException is not a proj_hist_by_minute key, so this
-   * is a base-table GROUP BY (still bounded by max_execution_time). It is a
-   * single low-cardinality column read, so it is cheap for typical windows;
-   * on one too wide to count in time the facet says so.
+   * "Has Exception" sidebar facet. Rides the proj_hist_by_minute_v2 aggregate
+   * projection (projectId, minute, primaryEntityId, statusCode, isRootSpan,
+   * isEntrySpan, hasException -> count) when no non-projection filters are
+   * active — same toStartOfMinute()/optimize_use_projections requirements as
+   * getResourceFacetCounts, getRootSpanCounts and getEntrySpanCounts.
    *
    * Exactness matters specifically here: exception spans are usually rare, so
    * the recent-N sample (getFacetValuesFromSample) can miss them entirely and
    * report 0 — actively misleading for the one facet whose purpose is to find
-   * exceptions. Every active filter (incl. rootOnly) still applies via
-   * appendCommonFilters, so the count narrows with the rest of the sidebar.
+   * exceptions. Every active filter (incl. rootOnly / entryOnly) still applies
+   * via appendCommonFilters, so the count narrows with the rest of the sidebar.
    */
   @CaptureSpan()
   public static async getHasExceptionCounts(
@@ -997,16 +1151,14 @@ export class TraceAggregationService {
       SQL` WHERE projectId = ${{
         type: TableColumnType.ObjectID,
         value: request.projectId,
-      }} AND startTime >= ${{
+      }} AND toStartOfMinute(startTime) >= toStartOfMinute(${{
         type: TableColumnType.Date,
         value: request.startTime,
-      }} AND startTime <= ${{
+      }}) AND toStartOfMinute(startTime) <= toStartOfMinute(${{
         type: TableColumnType.Date,
         value: request.endTime,
-      }}`,
+      }})`,
     );
-
-    statement.append(TraceAggregationService.RETENTION_FILTER);
 
     TraceAggregationService.appendCommonFilters(statement, request);
 
@@ -1015,6 +1167,9 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+        additionalSettings: { optimize_use_projections: 1 },
       }),
     );
 
@@ -1056,15 +1211,16 @@ export class TraceAggregationService {
   }
 
   private static buildHistogramStatement(request: HistogramRequest): Statement {
-    const intervalSeconds: number = request.bucketSizeInMinutes * 60;
-
     /*
      * Two-stage aggregation. The inner query groups by minute + statusCode,
      * which exactly matches the proj_hist_by_minute projection. With
      * optimize_use_projections=1 (default in modern ClickHouse), the inner
      * scan reads pre-aggregated rows instead of the 1.8B-row span table —
      * even for multi-week ranges. The outer query then re-buckets the tiny
-     * minute-level result to the requested bucket size.
+     * minute-level result to the requested bucket size: a day bar from the
+     * reader's midnight when the request names their zone, exact because
+     * every zone's offset is a whole number of minutes
+     * (TelemetryHistogramBuckets, #7923).
      *
      * The time window is filtered on toStartOfMinute(startTime) — the
      * projection's key expression — NOT raw startTime. A raw startTime
@@ -1089,10 +1245,17 @@ export class TraceAggregationService {
      */
     const statement: Statement = SQL`
       SELECT
-        toStartOfInterval(minute, INTERVAL ${{
-          type: TableColumnType.Number,
-          value: intervalSeconds,
-        }} SECOND) AS bucket,
+        `;
+
+    statement.append(
+      TelemetryHistogramBuckets.buildBucketStatement({
+        timestampExpression: "minute",
+        bucketSizeInMinutes: request.bucketSizeInMinutes,
+        timezone: request.timezone,
+      }),
+    );
+
+    statement.append(SQL` AS bucket,
         statusCode,
         sum(cnt_minute) AS cnt
       FROM (
@@ -1113,7 +1276,7 @@ export class TraceAggregationService {
             type: TableColumnType.DateTime64,
             value: request.endTime,
           }}
-    `;
+    `);
 
     TraceAggregationService.appendCommonFilters(statement, request);
 
@@ -1130,6 +1293,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
         additionalSettings: { optimize_use_projections: 1 },
       }),
     );
@@ -1203,7 +1368,10 @@ export class TraceAggregationService {
       );
     } else if (!isTopLevelColumn) {
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: request.facetKey,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: request.facetKey,
         }})`,
@@ -1228,24 +1396,35 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
     return statement;
   }
 
+  public static readonly EXCEPTION_SCOPE_MAX_OCCURRENCES: number = 10000;
+  public static readonly EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES: number = 5;
+  public static readonly EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: number = 7;
+
   /*
    * The spans behind one exception group's occurrences. The subquery is
-   * pinned to the request's project; without a project the filter matches
-   * nothing rather than widening to every span. GLOBAL IN because both tables
-   * are Distributed and shard on different keys: a plain IN is rejected on
-   * multi-shard clusters (Code 288) and would be wrong shard-locally.
+   * pinned to the request's project, bounded to the outer query's time
+   * window (with slack, or a bounded recent default when omitted), filtered
+   * by retentionDate >= now(), and capped at EXCEPTION_SCOPE_MAX_OCCURRENCES
+   * so it never scans all retention partitions or broadcasts millions of
+   * tuples across shards. GLOBAL IN because both tables are Distributed and
+   * shard on different keys: a plain IN is rejected on multi-shard clusters
+   * (Code 288) and would be wrong shard-locally.
    */
   public static appendExceptionScopeFilter(
     statement: Statement,
     request: {
       exceptionScope?: ExceptionSpanScope | undefined;
       projectId?: ObjectID | undefined;
+      startTime?: Date | undefined;
+      endTime?: Date | undefined;
     },
   ): void {
     if (!request.exceptionScope) {
@@ -1260,6 +1439,18 @@ export class TraceAggregationService {
     const fingerprints: Array<string> = getExceptionSpanScopeFingerprints(
       request.exceptionScope,
     );
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const slack: number =
+      TraceAggregationService.EXCEPTION_SCOPE_TIME_SLACK_IN_MINUTES;
+    const upperBound: Date = request.endTime
+      ? OneUptimeDate.addRemoveMinutes(request.endTime, slack)
+      : OneUptimeDate.addRemoveMinutes(now, slack);
+    const lowerBound: Date = request.startTime
+      ? OneUptimeDate.addRemoveMinutes(request.startTime, -slack)
+      : OneUptimeDate.addRemoveDurationInDays(
+          request.endTime || now,
+          -TraceAggregationService.EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
+        );
 
     statement.append(
       SQL` AND (traceId, spanId) GLOBAL IN (SELECT traceId, spanId FROM ${AnalyticsTableName.ExceptionInstance} WHERE projectId = ${{
@@ -1290,12 +1481,27 @@ export class TraceAggregationService {
       );
     }
 
-    statement.append(")");
+    statement.append(
+      SQL` AND time >= ${{
+        type: TableColumnType.Date,
+        value: lowerBound,
+      }} AND time <= ${{
+        type: TableColumnType.Date,
+        value: upperBound,
+      }}`,
+    );
+    statement.append(
+      ` AND retentionDate >= now() ORDER BY time DESC LIMIT ${TraceAggregationService.EXCEPTION_SCOPE_MAX_OCCURRENCES})`,
+    );
   }
 
   private static appendCommonFilters(
     statement: Statement,
-    request: TraceFilters & { projectId?: ObjectID | undefined },
+    request: TraceFilters & {
+      projectId?: ObjectID | undefined;
+      startTime?: Date | undefined;
+      endTime?: Date | undefined;
+    },
   ): void {
     if (request.rootOnly) {
       statement.append(" AND isRootSpan = 1");
@@ -1336,7 +1542,7 @@ export class TraceAggregationService {
 
     if (request.spanKinds && request.spanKinds.length > 0) {
       statement.append(
-        SQL` AND toString(kind) IN (${{
+        SQL` AND kind IN (${{
           type: TableColumnType.Text,
           value: new Includes(request.spanKinds),
         }})`,
@@ -1345,10 +1551,10 @@ export class TraceAggregationService {
 
     if (request.spanNames && request.spanNames.length > 0) {
       statement.append(
-        SQL` AND name IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(request.spanNames),
-        }})`,
+        SQL` AND name IN (${HashedAddressSearch.listParameter(
+          request.spanNames,
+          request.hashedAddresses,
+        )})`,
       );
     }
 
@@ -1374,7 +1580,7 @@ export class TraceAggregationService {
 
     if (request.excludedSpanKinds && request.excludedSpanKinds.length > 0) {
       statement.append(
-        SQL` AND toString(kind) NOT IN (${{
+        SQL` AND kind NOT IN (${{
           type: TableColumnType.Text,
           value: new Includes(request.excludedSpanKinds),
         }})`,
@@ -1383,10 +1589,10 @@ export class TraceAggregationService {
 
     if (request.excludedSpanNames && request.excludedSpanNames.length > 0) {
       statement.append(
-        SQL` AND name NOT IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(request.excludedSpanNames),
-        }})`,
+        SQL` AND name NOT IN (${HashedAddressSearch.listParameter(
+          request.excludedSpanNames,
+          request.hashedAddresses,
+        )})`,
       );
     }
 
@@ -1406,11 +1612,12 @@ export class TraceAggregationService {
         if (search.trim().length === 0) {
           continue;
         }
-        statement.append(
-          SQL` AND name ILIKE ${{
-            type: TableColumnType.Text,
-            value: `%${escapeIlikePattern(search)}%`,
-          }}`,
+        statement.append(" AND ").append(
+          HashedAddressSearch.containsCondition({
+            column: "name",
+            text: search,
+            tokens: request.hashedAddresses,
+          }),
         );
       }
     }
@@ -1434,11 +1641,12 @@ export class TraceAggregationService {
     }
 
     if (request.nameSearchText && request.nameSearchText.trim().length > 0) {
-      statement.append(
-        SQL` AND name ILIKE ${{
-          type: TableColumnType.Text,
-          value: `%${escapeIlikePattern(request.nameSearchText.trim())}%`,
-        }}`,
+      statement.append(" AND ").append(
+        HashedAddressSearch.containsCondition({
+          column: "name",
+          text: request.nameSearchText.trim(),
+          tokens: request.hashedAddresses,
+        }),
       );
     }
 
@@ -1446,20 +1654,21 @@ export class TraceAggregationService {
       request.statusMessageSearchText &&
       request.statusMessageSearchText.trim().length > 0
     ) {
-      statement.append(
-        SQL` AND statusMessage ILIKE ${{
-          type: TableColumnType.Text,
-          value: `%${escapeIlikePattern(request.statusMessageSearchText)}%`,
-        }}`,
+      statement.append(" AND ").append(
+        HashedAddressSearch.containsCondition({
+          column: "statusMessage",
+          text: request.statusMessageSearchText,
+          tokens: request.hashedAddresses,
+        }),
       );
     }
 
     if (request.statusMessages && request.statusMessages.length > 0) {
       statement.append(
-        SQL` AND statusMessage IN (${{
-          type: TableColumnType.Text,
-          value: new Includes(request.statusMessages),
-        }})`,
+        SQL` AND statusMessage IN (${HashedAddressSearch.listParameter(
+          request.statusMessages,
+          request.hashedAddresses,
+        )})`,
       );
     }
 
@@ -1511,6 +1720,30 @@ export class TraceAggregationService {
       );
     }
 
+    if (
+      request.atLeastDurationNano !== undefined &&
+      !isNaN(request.atLeastDurationNano)
+    ) {
+      statement.append(
+        SQL` AND durationUnixNano >= ${{
+          type: TableColumnType.LongNumber,
+          value: request.atLeastDurationNano,
+        }}`,
+      );
+    }
+
+    if (
+      request.atMostDurationNano !== undefined &&
+      !isNaN(request.atMostDurationNano)
+    ) {
+      statement.append(
+        SQL` AND durationUnixNano <= ${{
+          type: TableColumnType.LongNumber,
+          value: request.atMostDurationNano,
+        }}`,
+      );
+    }
+
     /*
      * Attribute filters - a value, a list (a multi-select dashboard
      * variable; empty means "no selection"), a blank ("is empty") or an
@@ -1521,7 +1754,10 @@ export class TraceAggregationService {
      */
     appendAttributeFilters({
       statement: statement,
-      attributes: request.attributes,
+      attributes: HashedAddressSearch.bindSerializedAttributes(
+        request.attributes,
+        request.hashedAddresses,
+      ),
       validateKey: (attributeKey: string): void => {
         TraceAggregationService.validateFacetKey(attributeKey);
       },
@@ -1552,16 +1788,22 @@ export class TraceAggregationService {
           SQL` AND arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8(${{
             type: TableColumnType.Text,
             value: attrKey,
-          }}) AND v ILIKE ${{
-            type: TableColumnType.Text,
-            value: `%${escapeIlikePattern(attrValue)}%`,
-          }}, mapKeys(attributes), mapValues(attributes))`,
+          }}) AND `
+            .append(
+              HashedAddressSearch.containsCondition({
+                column: "v",
+                text: attrValue,
+                tokens: request.hashedAddresses,
+              }),
+            )
+            .append(SQL`, mapKeys(attributes), mapValues(attributes))`),
         );
       }
     }
   }
 
   private static readonly DEFAULT_ANALYTICS_LIMIT: number = 10;
+  private static readonly MAX_TIMESERIES_ROWS: number = 50000;
   private static readonly MAX_GROUP_BY_DIMENSIONS: number = 2;
 
   /*
@@ -2538,7 +2780,10 @@ export class TraceAggregationService {
       }
 
       statement.append(
-        SQL` AND mapContains(attributes, ${{
+        SQL` AND has(attributeKeys, ${{
+          type: TableColumnType.Text,
+          value: key,
+        }}) AND mapContains(attributes, ${{
           type: TableColumnType.Text,
           value: key,
         }})`,
@@ -2598,15 +2843,20 @@ export class TraceAggregationService {
     TraceAggregationService.validateGroupBy(request.groupBy);
 
     const groupByKeys: Array<string> = request.groupBy || [];
-    const intervalSeconds: number = request.bucketSizeInMinutes * 60;
     const metricExpr: string = TraceAggregationService.getMetricExpression(
       request.metric,
     );
 
-    const statement: Statement = SQL`SELECT toStartOfInterval(startTime, INTERVAL ${{
-      type: TableColumnType.Number,
-      value: intervalSeconds,
-    }} SECOND) AS bucket`;
+    // A day from the reader's midnight, when the request names their zone.
+    const statement: Statement = SQL`SELECT `
+      .append(
+        TelemetryHistogramBuckets.buildBucketStatement({
+          timestampExpression: "startTime",
+          bucketSizeInMinutes: request.bucketSizeInMinutes,
+          timezone: request.timezone,
+        }),
+      )
+      .append(" AS bucket");
 
     statement.append(`, ${metricExpr} AS val`);
 
@@ -2649,11 +2899,15 @@ export class TraceAggregationService {
 
     statement.append(" GROUP BY bucket");
     TraceAggregationService.appendGroupByClause(statement, groupByKeys);
-    statement.append(" ORDER BY bucket ASC");
+    statement.append(
+      ` ORDER BY bucket ASC LIMIT ${TraceAggregationService.MAX_TIMESERIES_ROWS}`,
+    );
 
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -2747,6 +3001,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 
@@ -2822,6 +3078,8 @@ export class TraceAggregationService {
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
       }),
     );
 

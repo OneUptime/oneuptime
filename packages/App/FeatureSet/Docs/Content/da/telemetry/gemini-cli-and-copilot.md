@@ -29,7 +29,7 @@ flowchart TB
 
 ## Før du begynder
 
-- En ingestion-nøgle: åbn **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**, og klik på **Opret ingestion-nøgle**.
+- En indtagelsesnøgle: åbn **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**, og klik på **Opret indtagelsesnøgle**.
 - Din OTLP-basis-URL: `https://oneuptime.com/otlp`, eller `https://YOUR-ONEUPTIME-HOST/otlp`, hvis du selv hoster OneUptime.
 - Nøglen følger med i headeren `x-oneuptime-token` på hver eksportanmodning.
 
@@ -162,7 +162,7 @@ GitHub dokumenterer kun OpenTelemetry for Copilots agentflader:
 | Copilot Chat og agenttilstand i VS Code | Ja |
 | Copilot CLI | Ja |
 | Copilot SDK | Ja |
-| Agentworkflows i JetBrains-IDE'er | Ja, angivet i indstillingerne for Copilot-pluginnet |
+| Agentarbejdsgange i JetBrains-IDE'er | Ja, angivet i indstillingerne for Copilot-pluginnet |
 | Inline-fuldførelser, Copilot på github.com, kodegennemgang med Copilot | Ikke dokumenteret |
 
 Et team, der mest bruger inline-fuldførelser, ser derfor inaktivt ud i OneUptime, uanset hvordan eksporten er sat op.

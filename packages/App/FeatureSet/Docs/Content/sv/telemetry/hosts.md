@@ -23,7 +23,7 @@ flowchart TB
     collector -->|"OTLP över HTTPS"| oneuptime
 ```
 
-Supervisorn ber OneUptime om värdens konfiguration ungefär var 30:e sekund, med din intagningsnyckel, och rapporterar vilken konfiguration värden kör och om den startade. Värden registreras under **Värdar** när supervisorn ansluter första gången, med datorns namn, och dess sidor fylls i allteftersom dess mått och loggar kommer in.
+Supervisorn ber OneUptime om värdens konfiguration ungefär var 30:e sekund, med din intagningsnyckel, och rapporterar vilken konfiguration värden kör och om den startade. Värden registreras under **Värdar** när supervisorn ansluter första gången, med datorns namn, och dess sidor fylls i allteftersom dess mätvärden och loggar kommer in.
 
 Varje värd kör en konfiguration, vald i den här ordningen:
 
@@ -76,8 +76,18 @@ Varje OneUptime tillhandahåller sina egna installationsprogram, så en egenvär
 
 ### Vänta på värden
 
-Dialogrutans sista steg visar när värden ansluter, med en länk till den. I listan visas den som **Startar** tills dess första mått kommer in, oftast inom en minut, och sedan med sin hälsa, **Felfri** när inget på den behöver ses över, och sin insamlare **Körs**. Värdens sida **Topologi** ritar på en karta vad som körs på den, vad som anropar den och vad den anropar: se [Topologi](/docs/telemetry/topology#öppna-en-resurs-egen-karta).
+Dialogrutans sista steg visar när värden ansluter, med en länk till den. I listan visas den som **Startar** tills dess första mätvärden kommer in, oftast inom en minut, och sedan med sin hälsa, **Felfri** när inget på den behöver ses över, och sin insamlare **Körs**. Värdens sida **Topologi** ritar på en karta vad som körs på den, vad som anropar den och vad den anropar: se [Topologi](/docs/telemetry/topology#öppna-en-resurs-egen-karta).
 :::
+
+## Vad som räknas som en värd
+
+Listan **Värdar** visar de maskiner som skickar sin egen telemetri från en insamlare på maskinen. Annan telemetri namnger också en maskin i `host.name`, men lägger aldrig till en värd:
+
+- telemetrin från en Docker- eller Podman-värd, som har `container.runtime`: Den hör till **Docker** eller **Podman**;
+- telemetrin från ett Kubernetes-kluster, en nod eller en podd, som har `k8s.cluster.name`, `k8s.node.name` eller `k8s.pod.name`: Den hör till **Kubernetes**;
+- en behållares egen telemetri, som har `container.id`, och en applikations, som har `telemetry.sdk.name`: Den hör till applikationens tjänst.
+
+Tidigare versioner lade till några av dessa maskiner som värdar: Docker- och Podman-värdar, Kubernetes-noder och -poddar, och en värd för varje podd i en app som exporterar direkt till OneUptime, en till för varje utrullning. Uppgraderingen arkiverade dem, var och en med en post i sitt flöde som säger varför. Den behöll varje värd som du lade till själv, varje värd vars insamlare OneUptime hanterar och varje värd som skickade en värds egna mätvärden. De arkiverade finns under **Avancerad → Arkiverad** i listan **Värdar**, där **Avarkivera** tar tillbaka en.
 
 ## Se vilka värdar som kräver uppmärksamhet
 
@@ -91,7 +101,7 @@ Under det säger varje värds **Status** med ett ord hur den mår, med orsaken u
 | **Försämrad** | Något behöver ses över: ett filsystem eller dess inoder mer än 85 % fullt, minne mer än 90 % använt, swap mer än 80 % använt, ett belastningsmedelvärde över 15 minuter över dubbla antalet kärnor, en misslyckad systemd-enhet eller en insamlarkonfiguration som inte startade. |
 | **Ej felfri** | Något är kritiskt: ett filsystem eller dess inoder mer än 95 % fullt, eller minne mer än 95 % använt. |
 | **Ingen rapportering** | Inget har kommit från den på 15 minuter. Dess senaste mätvärden stämmer inte längre, så dess rad visar inga siffror och säger när den senast rapporterade. |
-| **Startar** | Dess insamlare registrerade sig under de senaste tio minuterna, och dess första mått är på väg. En värd som inte har skickat något efter det visar **Inga data ännu**. |
+| **Startar** | Dess insamlare registrerade sig under de senaste tio minuterna, och dess första mätvärden är på väg. En värd som inte har skickat något efter det visar **Inga data ännu**. |
 | **Rapporterar** | Den rapporterar, men skickar inga av de mätvärden som de här reglerna bedömer, till exempel en värd vars insamlare konfigurerats utan `hostmetrics`. |
 
 Mätvärdena är värdens senaste rapport, som OneUptime sparar på värden ungefär en gång i minuten, så listan har inget tidsintervall att välja. En stapel blir gul där en värd behöver ses över och röd där den är kritisk. **CPU** är upptagen tid över alla kärnor och blir gul över 90 %, aldrig röd: en upptagen CPU är en värd i arbete, och belastningsmedelvärdet säger när arbete köar. **Disk** är det fullaste filsystemet, med dess monteringspunkt under, så som `df` visar sin `Use%`: utrymme reserverat för root räknas inte.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Skapa en insamlarkonfiguration
 
-Öppna **Produkter → Infrastruktur → Värdar → Insamlarkonfigurationer** och välj **Skapa Insamlarkonfiguration**. Ge den ett namn, systemet för de värdar den är till för och, för att bara nå några av dem, deras etiketter. Dess konfiguration börjar som OneUptimes standard för det systemet.
+Öppna **Produkter → Infrastruktur → Värdar → Konfiguration → Insamlarkonfigurationer** och välj **Skapa Insamlarkonfiguration**. Ge den ett namn, systemet för de värdar den är till för och, för att bara nå några av dem, deras etiketter. Dess konfiguration börjar som OneUptimes standard för det systemet.
 
 ### Redigera dess config.yaml
 
-Välj **Redigera konfiguration** på konfigurationens sida, ändra YAML-koden och spara. OneUptime kontrollerar den först och avvisar en konfiguration som den inte kan skicka, med en förklaring: se [Vad en konfiguration får göra](#vad-en-konfiguration-får-göra).
+Välj **Redigera konfiguration** på konfigurationens sida, ändra YAML-koden och spara. OneUptime kontrollerar den först och avvisar en konfiguration som den inte kan skicka, med en förklaring: se [Vad en konfiguration får göra](#vad-en-konfiguration-får-göra). I en Linux-konfiguration behåller du `operators` i receivern `journald`: de arkiverar varje journalrad under sin systemd-enhet, och sidan för en enhet som misslyckades säger utifrån dem varför den misslyckades. En konfiguration skriven utan dem kan hämta dem från **Visa konfiguration** på Linux-standarden.
 
 ### Se den nå värdarna
 
-Varje sparad ändring är en ny version, och de värdar den gäller för får den inom en minut. Konfigurationens lista **Värdar** visar varje värd, dess insamlares tillstånd och versionen den kör.
+Varje sparad ändring är en ny version, och de värdar den gäller för får den inom en minut. Konfigurationens flik **Värdar** visar varje värd, dess insamlares tillstånd och versionen den kör.
 :::
 
-En värd kör den första konfigurationen i listan som gäller för den: Dra raderna under **Insamlarkonfigurationer** för att ändra ordningen. Lägg de smalaste konfigurationerna först, till exempel en för webbservrar med `env:production`, och breda, till exempel en för alla Linux-värdar, efter dem. Kortet **OneUptime-standarder** under listan visar vad en värd kör när ingen konfiguration gäller.
+En värd kör den första konfigurationen i listan som gäller för den: Dra raderna under **Insamlarkonfigurationer** för att ändra ordningen. Lägg de smalaste konfigurationerna först, till exempel en för webbservrar med `env:production`, och breda, till exempel en för alla Linux-värdar, efter dem. Varje rad visar hur många värdar som kör konfigurationen och på hur många den misslyckades. Kortet **OneUptime-standarder** under listan visar vad en värd kör när ingen konfiguration gäller, och hur många värdar som kör den. Om du vill ändra det för ett system väljer du **Visa konfiguration** på dess standard och sedan **Skapa en konfiguration från den**.
 
 ### Versioner och återställning
 
-En konfigurations lista **Versioner** sparar varje ändring, nyast först, med vem som sparade den och när. Välj **Visa** för att läsa en version och **Återställ** för att skicka den till värdarna igen: Den sparas som en ny version som anger vilken den återställde, så listan alltid visar vad varje värd fick.
+En konfigurations flik **Versioner** sparar varje ändring, nyast först, med vem som sparade den och när. Välj **Visa** för att läsa en version och **Återställ** för att skicka den till värdarna igen: Den sparas som en ny version som anger vilken den återställde, så listan alltid visar vad varje värd fick.
 
 ### Välj en konfiguration för en värd
 
@@ -205,7 +215,7 @@ Kör kommandot igen för att ändra något av dessa, eller för att gå över ti
 | `--key KEY` | `-Key KEY` | En intagningsnyckel för telemetri från ditt projekt. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Märker värden. Upprepa det för fler etiketter; på Windows listar du dem med kommatecken. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Ger insamlaren en miljövariabel, för konfigurationer som läser `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | Den insamlarversion som installeras, 0.161.0 som standard. |
+| `--version VERSION` | `-Version VERSION` | Den insamlarversion som installeras, 0.165.0 som standard. |
 | `--download-url URL` | `-DownloadUrl URL` | Hämtar versionerna från en spegel med samma mappstruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Skickar nedladdningarna och all insamlarens trafik via en HTTP-proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stoppar och inaktiverar en manuellt installerad insamlare. |
@@ -236,6 +246,10 @@ Värden finns kvar i OneUptime med sin historik: Arkivera eller ta bort den i li
 HTTP `401`: Nyckeln är fel, har gått ut eller har tagits bort. HTTP `422`: Den är inaktiverad, är en webbläsarnyckel eller är låst till en tjänst. Välj en aktiverad servernyckel i **Lägg till värd** och kör kommandot igen: Det ersätter nyckeln på värden.
 :::
 
+:::details Kommandot säger att OneUptime inte hittades
+HTTP `404`: Adressen där insamlaren ber om sin konfiguration, din OneUptime-URL följd av `/telemetry/opamp/v1`, når inte OneUptime. Kontrollera att `--url` (`-Url` i Windows) är adressen du öppnar OneUptime på, utan något efter. Om en egen proxy eller lastbalanserare står framför OneUptime, låt den skicka `/telemetry/opamp/v1` till OneUptime, precis som den skickar `/otlp`. Insamlaren fortsätter att fråga var 30:e sekund, så värden ansluter så snart adressen fungerar.
+:::
+
 :::details Värden visas inte
 Kontrollera att värden når din OneUptime-URL över HTTPS och läs sedan insamlarens logg med kommandot för dess system under [Kontrollera en värds insamlare](#kontrollera-en-värds-insamlare).
 :::
@@ -256,7 +270,7 @@ OneUptime visar hellre ingen siffra än en gammal: värden har inte rapporterat 
 
 :::cards
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installera insamlaren och skriv dess konfiguration själv i stället.
-- [Värdmonitor](/docs/monitor/host-monitor): Få aviseringar om det dina värdar rapporterar.
+- [Värdmonitor](/docs/monitor/host-monitor): Få larm om det dina värdar rapporterar.
 - [Intagningsnycklar](/docs/telemetry/ingestion-keys): Skapa, avgränsa och rotera nycklarna som värdar skickar med.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Övervaka ett klusters noder och arbetsbelastningar.
 :::

@@ -22,6 +22,10 @@ import {
   readDashboardWidgetListInSteps,
   withDashboardWidgetListSortSelect,
 } from "../../../Utils/Dashboard/DashboardWidgetSorts";
+import {
+  getMonitorListQuery,
+  MONITOR_LIST_WIDGET_SELECT,
+} from "../../../Utils/Dashboard/MonitorListWidgetFormat";
 import { DataSource } from "typeorm";
 
 jest.mock("../../../Server/Infrastructure/Postgres/DataSourceOptions", () => {
@@ -221,24 +225,44 @@ describePostgres("dashboard list widget sorts against Postgres", () => {
         slug: name.toLowerCase(),
         color: "#000000",
         priority,
+        // Zen is the one the project counts as operational.
+        isOperationalState: name === "Zen",
       });
     }
 
-    for (const [name, status] of [
-      ["api", "Zen"],
-      ["billing", "Alarm"],
-      ["cdn", "Busy"],
-      ["dns", "Zen"],
-      ["edge", "Maintenance"],
-      ["fax", "Alarm"],
-      ["gateway", "Zen"],
-    ] as Array<[string, string]>) {
+    for (const [name, status, disableActiveMonitoring, monitorType] of [
+      ["api", "Zen", false, "Manual"],
+      ["billing", "Alarm", false, "Manual"],
+      ["cdn", "Busy", false, "Manual"],
+      ["dns", "Zen", false, "Manual"],
+      ["edge", "Maintenance", false, "Manual"],
+      ["fax", "Alarm", false, "Manual"],
+      /*
+       * A website monitor nothing has checked yet (issue #8899): its Zen is
+       * only the status every monitor is created in.
+       */
+      ["gateway", "Zen", false, "Website"],
+      /*
+       * Monitoring turned off (issue #6476): nothing checks these, so each
+       * status is only what its last check saw - the worst one and the best
+       * one. Neither ranks among the monitors that are checked.
+       */
+      ["hub", "Alarm", true, "Manual"],
+      ["ivr", "Zen", true, "Manual"],
+    ] as Array<[string, string, boolean, string]>) {
       await insert("Monitor", {
         projectId: projectId.toString(),
         name,
         slug: name,
-        monitorType: "Manual",
+        monitorType,
         currentMonitorStatusId: statuses[status],
+        disableActiveMonitoring,
+        /*
+         * A manual monitor is measured from the moment it is created
+         * (MonitorService stamps it, MonitorFirstMeasured): its status is
+         * the one a person sets. Any other is measured by its first check.
+         */
+        firstMeasuredAt: monitorType === "Manual" ? new Date() : null,
       });
     }
 
@@ -465,7 +489,114 @@ describePostgres("dashboard list widget sorts against Postgres", () => {
           limit: 25,
         }),
       ),
-    ).toEqual(["api", "dns", "gateway", "edge", "cdn", "billing", "fax"]);
+    ).toEqual([
+      "api",
+      "dns",
+      "gateway",
+      "edge",
+      "cdn",
+      "billing",
+      "fax",
+      // Monitoring off: after every checked monitor this way too.
+      "ivr",
+      "hub",
+    ]);
+  });
+
+  /*
+   * Issue #6476: a monitor whose monitoring is off, frozen at the worst
+   * status, headed a worst-first list and pushed a live problem off a capped
+   * one. It comes after every monitor that is checked, both ways, and among
+   * the ones that are off the status still orders them.
+   */
+  test("monitors whose monitoring is off come after every checked monitor, worst first or best first", async () => {
+    const read: (
+      direction: DashboardWidgetSortDirection,
+    ) => Promise<Array<Monitor>> = (
+      direction: DashboardWidgetSortDirection,
+    ): Promise<Array<Monitor>> => {
+      return readList({
+        modelType: Monitor,
+        componentType: DashboardComponentType.MonitorList,
+        choice: { column: "status", direction },
+        query: { projectId },
+        // What the widget and the public page read: the flag too.
+        select: MONITOR_LIST_WIDGET_SELECT as unknown as JSONObject,
+        limit: 25,
+      });
+    };
+
+    const worstFirst: Array<Monitor> = await read(DESC);
+
+    expect(names(worstFirst)).toEqual([
+      "billing",
+      "fax",
+      "cdn",
+      "edge",
+      "api",
+      "dns",
+      "gateway",
+      "hub",
+      "ivr",
+    ]);
+    expect(
+      worstFirst.map((row: Monitor) => {
+        return row.disableActiveMonitoring;
+      }),
+    ).toEqual([false, false, false, false, false, false, false, true, true]);
+
+    // The widget's capped list: the worst checked monitors, none that is off.
+    expect(
+      names(
+        await readList({
+          modelType: Monitor,
+          componentType: DashboardComponentType.MonitorList,
+          choice: { column: "status", direction: DESC },
+          query: { projectId },
+          select: MONITOR_LIST_WIDGET_SELECT as unknown as JSONObject,
+          limit: 2,
+        }),
+      ),
+    ).toEqual(["billing", "fax"]);
+
+    expect(names(await read(ASC)).slice(-2)).toEqual(["ivr", "hub"]);
+  });
+
+  /*
+   * The status filters, as the widget and the public policy build them
+   * (getMonitorListQuery), run on Postgres: neither lists a monitor whose
+   * monitoring is off, whatever status it was frozen at, and "operational"
+   * lists none that nothing has measured yet, whose operational status is
+   * only the one it was created in (issue #8899).
+   */
+  test("the status filters list no monitor whose monitoring is off, and operational none waiting for its first check", async () => {
+    const filtered: (statusFilter: string) => Promise<Array<string>> = async (
+      statusFilter: string,
+    ): Promise<Array<string>> => {
+      return names(
+        await readList({
+          modelType: Monitor,
+          componentType: DashboardComponentType.MonitorList,
+          choice: { column: "status", direction: DESC },
+          query: {
+            projectId,
+            ...getMonitorListQuery({ statusFilter }),
+          } as JSONObject,
+          select: MONITOR_LIST_WIDGET_SELECT as unknown as JSONObject,
+          limit: 25,
+        }),
+      );
+    };
+
+    // Not hub, frozen at Alarm.
+    expect(await filtered("non-operational")).toEqual([
+      "billing",
+      "fax",
+      "cdn",
+      "edge",
+    ]);
+    // Not ivr, frozen at Zen, nor gateway, still in the Zen it was created in.
+    expect(await filtered("operational")).toEqual(["api", "dns"]);
   });
 
   test("monitors saved without a sort list by name, as they always did", async () => {
@@ -480,7 +611,17 @@ describePostgres("dashboard list widget sorts against Postgres", () => {
           limit: 25,
         }),
       ),
-    ).toEqual(["api", "billing", "cdn", "dns", "edge", "fax", "gateway"]);
+    ).toEqual([
+      "api",
+      "billing",
+      "cdn",
+      "dns",
+      "edge",
+      "fax",
+      "gateway",
+      "hub",
+      "ivr",
+    ]);
   });
 
   const INCIDENT_SELECT: JSONObject = {

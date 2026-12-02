@@ -32,7 +32,7 @@ export const getAIGenerateTextDocumentation: AIDocumentationFunction = (
     summary:
       "Asks your project's AI model to write text, such as a summary or a draft update, from data you choose.",
     steps: [
-      "Check that the project has an AI provider, under **Project Settings → AI → LLM Providers**.",
+      "Check that the project has an LLM provider, under **Project Settings → AI → LLM Providers**.",
       "Write the task in **Prompt**, and put the data it should work from in **Context**, as JSON.",
       "Use the answer in later steps: it is the **Response**.",
       "Connect **Error** to a fallback. It runs when the provider, a limit or the budget stops the request.",
@@ -82,7 +82,7 @@ export const getAIGenerateTextDocumentation: AIDocumentationFunction = (
         title: "Logs and privacy",
         paragraphs: [
           "The prompt, context and answer are hidden in this step's entries in the run log. A later step that uses the answer logs it by its own rules, so treat reusing it as sharing it.",
-          "Each call is listed in **Project Settings → AI → AI Logs**, with its provider, model, tokens and cost, but not the prompt or the answer.",
+          "Each call is listed in **Project Settings → AI → AI Activity**, with its provider, model, tokens and cost, but not the prompt or the answer.",
         ],
       },
     ],

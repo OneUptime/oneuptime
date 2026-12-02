@@ -20,9 +20,10 @@ import ProfileService from "Common/Server/Services/ProfileService";
 import ProfileSampleService from "Common/Server/Services/ProfileSampleService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
 import SecurityEventService from "Common/Server/Services/SecurityEventService";
-import AllMeteredPlans, {
+import {
   ActiveMonitoringMeteredPlan,
   LogDataIngestMeteredPlan,
+  MeteredPlanUtil,
   MetricsDataIngestMeteredPlan,
   ProfilesDataIngestMeteredPlan,
   SecurityEventsDataIngestMeteredPlan,
@@ -120,16 +121,22 @@ function installRecordingStripe(
     });
   };
 
-  // One item per metered product, so every usage write finds its price.
+  /*
+   * One item per priced metered product, matching subscribeToMeteredPlan so
+   * plans whose Stripe price is configured per-install (e.g. Watched Tables)
+   * are skipped when unset instead of failing the test setup (#8976).
+   */
   const meteredItems: Array<{ id: string; price: { id: string } }> =
-    AllMeteredPlans.map(
-      (plan: ServerMeteredPlan): { id: string; price: { id: string } } => {
+    MeteredPlanUtil.getAllMeteredPlans()
+      .filter((plan: ServerMeteredPlan): boolean => {
+        return plan.hasPriceId();
+      })
+      .map((plan: ServerMeteredPlan): { id: string; price: { id: string } } => {
         return {
           id: `si_${plan.getProductType()}`,
           price: { id: plan.getPriceId() },
         };
-      },
-    );
+      });
 
   const retrieveSubscription: jest.Mock = recorded(
     "subscriptions.retrieve",

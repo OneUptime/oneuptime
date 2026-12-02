@@ -1,5 +1,5 @@
 import React, { FunctionComponent, ReactElement } from "react";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
 import OneUptimeDate from "Common/Types/Date";
@@ -113,7 +113,7 @@ const TopErrorsPanel: FunctionComponent<ComponentProps> = (
       <div className="mb-5">
         {header}
         <div className="rounded-xl border border-gray-200 bg-white p-10">
-          <ComponentLoader />
+          <TableSkeleton rows={5} hasHeader={false} />
         </div>
       </div>
     );
@@ -231,7 +231,7 @@ const TopErrorsPanel: FunctionComponent<ComponentProps> = (
                             )}
                           </span>
                           {span && (
-                            <span className="text-xs text-gray-400">
+                            <span className="text-xs text-gray-500">
                               {span}
                             </span>
                           )}
@@ -242,7 +242,7 @@ const TopErrorsPanel: FunctionComponent<ComponentProps> = (
                         </p>
 
                         <p
-                          className="mt-1 break-words font-mono text-xs text-gray-400"
+                          className="mt-1 break-words font-mono text-xs text-gray-500"
                           title={row.pattern}
                         >
                           {truncateErrorPattern(row.pattern, 160)}

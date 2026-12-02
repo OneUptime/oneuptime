@@ -40,6 +40,7 @@ jest.mock("Common/Server/Utils/PasswordHash", () => {
 });
 
 import OtelIngestBaseService from "../../FeatureSet/Telemetry/Services/OtelIngestBaseService";
+import { buildResourceLogs } from "../../FeatureSet/Telemetry/Utils/AwsFirehose/CloudWatchLogs";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import CloudResourceService from "Common/Server/Services/CloudResourceService";
 import CloudResourceInstanceService from "Common/Server/Services/CloudResourceInstanceService";
@@ -59,6 +60,7 @@ import LabelService from "Common/Server/Services/LabelService";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import ObjectID from "Common/Types/ObjectID";
 import { HEARTBEAT_ROW_PRESENT } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
+import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import {
   FAAS_CLOUD_PLATFORM_VALUES,
@@ -181,10 +183,18 @@ function appKeyOf(values: Record<string, string>): string {
   return appIdentityOf(values).appKey;
 }
 
-async function discover(values: Record<string, string>): Promise<unknown> {
+/*
+ * One resource as the ingest of `signal` reads it - traces unless a test
+ * says otherwise: each kind marks the app as sending it, under its fence.
+ */
+async function discover(
+  values: Record<string, string>,
+  signal: CloudAppTelemetrySignal = CloudAppTelemetrySignal.Traces,
+): Promise<unknown> {
   return baseService["autoDiscoverCloudResource"]({
     projectId: PROJECT_ID,
     attributes: attributes(values),
+    signal,
   });
 }
 
@@ -561,7 +571,7 @@ describe("autoDiscoverCloudResource instance identity", () => {
      */
     expect([...heldFences]).toEqual([
       `cloud-resource:${RESOURCE_ID}`,
-      `cloud-app:${RESOURCE_ID}:${appKeyOf(ECS_ATTRIBUTES)}`,
+      `cloud-app:${RESOURCE_ID}:${appKeyOf(ECS_ATTRIBUTES)}:traces`,
     ]);
   });
 
@@ -651,7 +661,7 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
 
     // Each under a fence of its own: the app's, and the app's revision's.
     const key: string = appKeyOf(TASK);
-    expect(heldFences.has(`cloud-app:${RESOURCE_ID}:${key}`)).toBe(true);
+    expect(heldFences.has(`cloud-app:${RESOURCE_ID}:${key}:traces`)).toBe(true);
     expect(heldFences.has(`cloud-app-revision:${RESOURCE_ID}:${key}:43`)).toBe(
       true,
     );
@@ -735,7 +745,7 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
 
   test("with the app's and the revision's fences held, neither is written, and the instance still names its app", async () => {
     const key: string = appKeyOf(TASK);
-    heldFences.add(`cloud-app:${RESOURCE_ID}:${key}`);
+    heldFences.add(`cloud-app:${RESOURCE_ID}:${key}:traces`);
     heldFences.add(`cloud-app-revision:${RESOURCE_ID}:${key}:43`);
     findAppId.mockResolvedValue(new ObjectID(APP_ID));
 
@@ -756,7 +766,7 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
   });
 
   test("a revision of an app found earlier in the minute reads no row for the app", async () => {
-    heldFences.add(`cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}`);
+    heldFences.add(`cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}:traces`);
     findAppId.mockResolvedValue(new ObjectID(APP_ID));
 
     await discover({ ...TASK, "aws.ecs.task.arn": `${TASK_ARN}1` });
@@ -786,7 +796,7 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
     expect(recordRevision).not.toHaveBeenCalled();
     expect(deleteKey).toHaveBeenCalledWith(
       FENCE_NAMESPACE,
-      `cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}`,
+      `cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}:traces`,
     );
     // The environment's own fence is kept: its heartbeat was written.
     expect(deleteKey).not.toHaveBeenCalledWith(
@@ -817,7 +827,7 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
     );
     expect(deleteKey).toHaveBeenCalledWith(
       FENCE_NAMESPACE,
-      `cloud-app:${RESOURCE_ID}:${key}`,
+      `cloud-app:${RESOURCE_ID}:${key}:traces`,
     );
     const [instanceCall] = recordInstance.mock.calls[0]! as [
       { cloudAppId: ObjectID },
@@ -852,6 +862,333 @@ describe("autoDiscoverCloudResource apps and their revisions", () => {
     expect(recordRevision).not.toHaveBeenCalled();
     expect(recordInstance).toHaveBeenCalledWith(
       expect.objectContaining({ revision: undefined }),
+    );
+  });
+
+  /*
+   * Issue #6770: an app's page tells what it never received from what it
+   * measured as zero by the kind of telemetry each ingest marks it as
+   * sending. One fence per kind, so an app that sends three kinds is marked
+   * with each in the same window, not only with the kind that came first.
+   */
+  test("each kind of telemetry marks the app as sending it, each under a fence of its own", async () => {
+    await discover(TASK, CloudAppTelemetrySignal.Traces);
+    await discover(
+      { ...TASK, "aws.ecs.task.arn": `${TASK_ARN}1` },
+      CloudAppTelemetrySignal.Metrics,
+    );
+    await discover(
+      { ...TASK, "aws.ecs.task.arn": `${TASK_ARN}2` },
+      CloudAppTelemetrySignal.Logs,
+    );
+
+    expect(
+      recordApp.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[0] as { signal?: CloudAppTelemetrySignal }).signal;
+      }),
+    ).toEqual([
+      CloudAppTelemetrySignal.Traces,
+      CloudAppTelemetrySignal.Metrics,
+      CloudAppTelemetrySignal.Logs,
+    ]);
+
+    const key: string = appKeyOf(TASK);
+    for (const signal of ["traces", "metrics", "logs"]) {
+      expect(heldFences.has(`cloud-app:${RESOURCE_ID}:${key}:${signal}`)).toBe(
+        true,
+      );
+    }
+  });
+
+  test("a second batch of one kind in the window does not write the app's row again", async () => {
+    await discover(TASK, CloudAppTelemetrySignal.Metrics);
+    await discover(
+      { ...TASK, "aws.ecs.task.arn": `${TASK_ARN}1` },
+      CloudAppTelemetrySignal.Metrics,
+    );
+
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: CloudAppTelemetrySignal.Metrics }),
+    );
+    // Its second instance is still recorded, naming the app.
+    expect(recordInstance).toHaveBeenCalledTimes(2);
+  });
+
+  test("profiles keep the app seen, as every kind does", async () => {
+    await discover(TASK, CloudAppTelemetrySignal.Profiles);
+
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: CloudAppTelemetrySignal.Profiles }),
+    );
+    expect(
+      heldFences.has(`cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}:profiles`),
+    ).toBe(true);
+  });
+
+  test("an app first met through its revision's write is created marked as sending the kind", async () => {
+    // Another worker holds the app's fence for metrics; no row exists yet.
+    heldFences.add(`cloud-app:${RESOURCE_ID}:${appKeyOf(TASK)}:metrics`);
+    findAppId.mockResolvedValue(null);
+
+    await discover(TASK, CloudAppTelemetrySignal.Metrics);
+
+    expect(findAppId).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: CloudAppTelemetrySignal.Metrics }),
+    );
+    expect(recordRevision).toHaveBeenCalledWith(
+      expect.objectContaining({ revision: "43" }),
+    );
+  });
+
+  test("an App Service app's cloud.resource_id reaches its row as the provider's id for it", async () => {
+    const SITE_ID: string =
+      "/subscriptions/3f1c9a52-7d4e-4b8a-9e21-6c5d0b7a2f13/resourceGroups/rg-web/providers/Microsoft.Web/sites/storefront";
+    const APP_SERVICE: Record<string, string> = {
+      "cloud.platform": "azure.app_service",
+      "cloud.provider": "azure",
+      "cloud.region": "northcentralus",
+      "cloud.account.id": "3f1c9a52-7d4e-4b8a-9e21-6c5d0b7a2f13",
+      "service.name": "storefront",
+      "deployment.environment": "Production",
+      "service.instance.id": "a1b2c3",
+      "cloud.resource_id": SITE_ID,
+    };
+
+    await discover(APP_SERVICE, CloudAppTelemetrySignal.Metrics);
+
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudPlatform: "azure_app_service",
+        signal: CloudAppTelemetrySignal.Metrics,
+        identity: expect.objectContaining({
+          name: "storefront",
+          providerResourceId: SITE_ID,
+        }),
+      }),
+    );
+    expect(recordInstance).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceName: "a1b2c3" }),
+    );
+  });
+});
+
+/*
+ * What a cloud connection's stream delivers: CloudWatch Logs of an App
+ * Runner service, an Elastic Beanstalk environment, an ECS task or cluster,
+ * stamped by the Firehose logs ingest (buildResourceLogs, CloudLogGroups)
+ * with the connection's telemetry service as service.name, its id, the
+ * account, the Region and the platform. Their environment is found - the
+ * very one the platform's apps report to - and nothing else: no app named
+ * after the connection, no app from what the log group names, no instance.
+ */
+describe("autoDiscoverCloudResource for what a cloud connection's stream delivers", () => {
+  const CONNECTION_ID: string = "33333333-3333-4333-8333-333333333333";
+  const CONNECTION_SERVICE: string = "Production AWS";
+
+  // The OTLP resource the Firehose logs ingest builds for a log group's events.
+  function streamedResource(logGroup: string): Record<string, string> {
+    const built: { resourceLogs: Array<JSONObject> } = buildResourceLogs({
+      messages: [
+        {
+          messageType: "DATA_MESSAGE",
+          owner: "123456789012",
+          logGroup,
+          logStream: "instance/1a2b3c4d5e6f",
+          logEvents: [
+            {
+              id: "1",
+              timestamp: Date.UTC(2026, 10, 6, 10, 0, 0),
+              message: "GET /cart 200",
+            },
+          ],
+        },
+      ],
+      region: "us-east-1",
+      serviceName: CONNECTION_SERVICE,
+      connectionId: CONNECTION_ID,
+      observedAtMs: Date.UTC(2026, 10, 6, 10, 0, 1),
+    });
+
+    expect(built.resourceLogs).toHaveLength(1);
+
+    const values: Record<string, string> = {};
+
+    for (const attribute of (built.resourceLogs[0]!["resource"] as JSONObject)[
+      "attributes"
+    ] as JSONArray) {
+      const entry: JSONObject = attribute as JSONObject;
+      values[entry["key"] as string] = (entry["value"] as JSONObject)[
+        "stringValue"
+      ] as string;
+    }
+
+    return values;
+  }
+
+  function expectNothingButTheEnvironment(): void {
+    expect(recordApp).not.toHaveBeenCalled();
+    expect(findAppId).not.toHaveBeenCalled();
+    expect(recordRevision).not.toHaveBeenCalled();
+    expect(recordChange).not.toHaveBeenCalled();
+    expect(recordInstance).not.toHaveBeenCalled();
+    // Not even a fence was claimed for an app, a revision or an instance.
+    expect(
+      [...heldFences].filter((fence: string): boolean => {
+        return fence.startsWith("cloud-app") || fence.includes("instance");
+      }),
+    ).toEqual([]);
+  }
+
+  test.each([
+    {
+      logGroup: "/aws/apprunner/storefront/8a7b6c5d4e3f/application",
+      platform: "aws_app_runner",
+      name: "AWS App Runner · us-east-1 · 123456789012",
+    },
+    {
+      logGroup: "/aws/elasticbeanstalk/storefront-prod/var/log/web.stdout.log",
+      platform: "aws_elastic_beanstalk",
+      name: "AWS Elastic Beanstalk · us-east-1 · 123456789012",
+    },
+    {
+      logGroup: "/ecs/storefront-web",
+      platform: "aws_ecs",
+      name: "AWS ECS · us-east-1 · 123456789012",
+    },
+    {
+      logGroup: "/aws/ecs/containerinsights/production/performance",
+      platform: "aws_ecs",
+      name: "AWS ECS · us-east-1 · 123456789012",
+    },
+  ])(
+    "$logGroup: its environment is found, and no app or instance is made",
+    async (example: { logGroup: string; platform: string; name: string }) => {
+      const streamed: Record<string, string> = streamedResource(
+        example.logGroup,
+      );
+
+      // What the stream stamped: the connection's service, and the platform.
+      expect(streamed).toEqual(
+        expect.objectContaining({
+          "service.name": CONNECTION_SERVICE,
+          "oneuptime.cloud.connection.id": CONNECTION_ID,
+          "cloud.platform": example.platform,
+        }),
+      );
+
+      const result: unknown = await discover(streamed);
+
+      expect((result as ObjectID).toString()).toBe(RESOURCE_ID);
+      expect(findOrCreate).toHaveBeenCalledTimes(1);
+      expect(findOrCreate).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        resourceIdentifier: `${example.platform}|123456789012|us-east-1`,
+        name: example.name,
+        cloudPlatform: example.platform,
+        cloudProvider: "aws",
+        cloudRegion: "us-east-1",
+        cloudAccountId: "123456789012",
+      });
+      // The environment is kept reporting while the logs stream.
+      expect(updateLastSeen).toHaveBeenCalledTimes(1);
+      expectNothingButTheEnvironment();
+    },
+  );
+
+  test("a log group of no App Platforms platform finds no environment at all", async () => {
+    for (const logGroup of [
+      "/aws/lambda/checkout",
+      "/aws/rds/instance/orders-db/error",
+      "/aws/vendedlogs/states/order-flow-Logs",
+      "/my-team/app",
+    ]) {
+      await expect(discover(streamedResource(logGroup))).resolves.toBeNull();
+    }
+
+    expect(findOrCreate).not.toHaveBeenCalled();
+    expectNothingButTheEnvironment();
+  });
+
+  test("whatever names an instance or an app it carried, a connection's resource records neither", async () => {
+    await discover({
+      ...streamedResource("/ecs/checkout-api"),
+      "aws.ecs.task.arn": TASK_ARN,
+      "aws.ecs.cluster.arn": CLUSTER_ARN,
+      "aws.ecs.task.revision": "43",
+      "service.instance.id": "sdk-instance-7",
+      "host.name": "ip-10-0-1-23",
+    });
+
+    expect(findOrCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceIdentifier: "aws_ecs|123456789012|us-east-1",
+      }),
+    );
+    expectNothingButTheEnvironment();
+  });
+
+  test("an App Runner app's own telemetry in the same environment still makes its app and its instance", async () => {
+    // The stream's logs: the environment, nothing else.
+    await discover(
+      streamedResource("/aws/apprunner/storefront/8a7b6c5d4e3f/application"),
+    );
+    expectNothingButTheEnvironment();
+
+    // The app's own SDK, set up as Other Cloud Platforms says.
+    await discover({
+      "service.name": "storefront",
+      "service.version": "1.4.2",
+      "cloud.provider": "aws",
+      "cloud.platform": "aws_app_runner",
+      "cloud.region": "us-east-1",
+      "cloud.account.id": "123456789012",
+      "host.name": "ip-169-254-172-2",
+    });
+
+    // One environment for both: the second batch found it in the id cache.
+    expect(findOrCreate).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudPlatform: "aws_app_runner",
+        identity: expect.objectContaining({
+          name: "storefront",
+          nameAttribute: "service.name",
+        }),
+      }),
+    );
+    expect(recordInstance).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceName: "ip-169-254-172-2" }),
+    );
+  });
+
+  test("an ECS task's own telemetry makes its app in its cluster; the stream's group of its family makes none", async () => {
+    await discover(streamedResource("/ecs/checkout-api"));
+    expectNothingButTheEnvironment();
+
+    await discover({
+      ...ECS_ATTRIBUTES,
+      "aws.ecs.task.family": "checkout-api",
+      "aws.ecs.cluster.arn": CLUSTER_ARN,
+      "aws.ecs.task.arn": TASK_ARN,
+    });
+
+    expect(recordApp).toHaveBeenCalledTimes(1);
+    expect(recordApp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          name: "checkout-api",
+          groupName: "production",
+        }),
+      }),
+    );
+    expect(recordInstance).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceName: TASK_ID }),
     );
   });
 });

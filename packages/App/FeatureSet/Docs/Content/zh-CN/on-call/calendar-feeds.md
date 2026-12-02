@@ -24,7 +24,7 @@ flowchart TB
 - 会遵循替班。有人替你值班时，日程会转给对方（追加 `(covering for <Name>)` ），并在你的日历应用中保持为同一个日程，因此会就地更新而不是重复出现。部分替班会把班次拆成首尾相接的几个日程。
 - 默认包含过去两天和未来 90 天。你可以扩展到过去 60 天和未来 180 天；超过 5,000 个日程的订阅源会被缩短，并在日历描述中说明。
 - 日程标记为空闲（ `TRANSP:TRANSPARENT` ），因此订阅源永远不会占用你的忙闲状态；也没有任何内容标记为私密，因此共享的团队日历会向所有能看到它的人显示标题。
-- 时间以 UTC 发送，由你的日历应用转换；描述中会写出计划时区和你的时区下的时钟时间。在你的 **个人资料** （仪表板右上角的头像）中将你自己的时区设为 **时区** ，计划的时区则在其 **层** 页面的 **排班时区** 卡片中设置。没有时区的计划按服务器时区展开，与呼叫一致，日程中会说明这一点。
+- 时间以 UTC 发送，由你的日历应用转换；描述中会写出计划时区和你的时区下的时钟时间。在你的 **用户配置** （仪表板右上角的头像）中将你自己的时区设为 **时区** ，计划的时区则在其 **层** 页面的 **排班时区** 卡片中设置。没有时区的计划按服务器时区展开，与呼叫一致，日程中会说明这一点。
 
 固定分配——在升级策略规则中直接指定的用户或团队——没有开始和结束时间，不会出现在任何订阅源中。在 OneUptime Cloud 上，订阅源与值班计划使用相同的套餐（Growth）；低于该套餐的项目会得到一个空日历，而不是错误。
 
@@ -32,7 +32,7 @@ flowchart TB
 
 | 链接 | 谁创建 | 包含什么 | 位置 |
 | --- | --- | --- | --- |
-| **个人订阅源** | 每个用户，每个项目一个 | 你在该项目所有计划中的班次，以及你替别人值的班次（可选） | **用户设置** > **日历** > **日历订阅** |
+| **个人订阅源** | 每个用户，每个项目一个 | 你在该项目所有计划中的班次，以及你替别人值的班次（可选） | **用户设置** > **个人资料与日历** > **日历订阅** |
 | **计划订阅源** | 能编辑该计划的人；能读取的人可以复制链接 | 一个计划中所有人的班次，可选包含覆盖空档日程 | 计划页面上的 **订阅此排班** 卡片 |
 | **项目订阅源** | 能编辑值班计划的人；能读取的人可以复制链接 | 项目中所有计划里所有人的班次，可选包含覆盖空档日程 | **值班** > **日历订阅** |
 
@@ -54,7 +54,7 @@ https://<your host>/api/on-call-calendar/project/<token>/project.ics
 :::steps
 ### 打开你的日历订阅
 
-在你想查看其班次的项目中打开 **用户设置** > **日历** > **日历订阅** 。 **日历** 是侧边菜单中的一个分组，初始为折叠状态。
+在你想查看其班次的项目中打开 **用户设置** > **个人资料与日历** > **日历订阅** 。 **个人资料与日历** 是侧边菜单中的一个分组，初始为折叠状态。
 
 ### 生成链接
 
@@ -184,7 +184,7 @@ OneUptime 本身提供的是最新数据：对层、轮换、替班或策略关�
 日历应用不会传递订阅源中的闹钟——Google 会丢弃，Apple 默认会移除，Outlook 会将其简化——因此 OneUptime 会发送自己的提醒。
 
 :::steps
-1. 打开 **用户设置** > **日历** > **日历订阅** 。
+1. 打开 **用户设置** > **个人资料与日历** > **日历订阅** 。
 2. 在 **班次前提醒我** 卡片上选择提前时间： **1 周** 、 **1 天** 、 **1 小时** 、 **15 分钟** ，或用 **自定义** 设置 15 分钟到 14 天之间的值。可以同时选择多个。
 3. 在 **用户设置** > **通知设置** （值班标签页）的 **我的值班班次开始前** 下选择提醒的送达方式。电子邮件和推送默认开启。
 :::
@@ -246,7 +246,7 @@ OneUptime 本身提供的是最新数据：对层、轮换、替班或策略关�
 OneUptime 自带的 Nginx 不会把订阅源请求写入日志：
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 
 ## 自托管配置
 
-无需开启任何东西：订阅源在每个安装上都能使用。四个环境变量控制它们，在 Docker Compose 中设置在 `config.env` 里，在 Helm 中设置在 values 的 `onCallCalendarFeed` 下（请参阅 chart 的 [配置参考](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) ）：
+无需开启任何东西：订阅源在每个安装上都能使用。四个环境变量控制它们，在 Docker Compose 中设置在 `config.env` 里，在 Helm 中设置在 values 的 `onCallCalendarFeed` 下（请参阅 chart 的 [配置参考](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) ）：
 
 | 变量 | Helm 值 | 默认值 | 效果 |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance
 另外还需注意：
 
 - **`HOST` 和 `HTTP_PROTOCOL`** 用于构建链接。如果 `HOST` 为空或为 `localhost` ，或 `HTTP_PROTOCOL` 为 `http` ，订阅源页面会显示警告，链接在外部无法使用。如果 `HOST` 是私有地址—— `10.x` 、 `172.16–31.x` 、 `192.168.x` 、不含点的名称（如容器名），或 `.internal` 、 `.local` 、 `.lan` 等域下的名称——页面会提示 Google 日历和网页版 Outlook 无法访问该链接；同一网络中电脑上的应用仍可访问。
-- **`TRUSTED_PROXY_HOPS`** 决定按地址限速时计数的是哪个地址。默认值 `1` 适用于标准的 Docker Compose 和 Helm 部署；你自己的每个会追加 `X-Forwarded-For` 的代理（CDN、WAF 或负载均衡器）都要加一，否则所有日历客户端看起来都是同一个地址，共用一份额度。请参阅 chart 文档中的 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 。
+- **`TRUSTED_PROXY_HOPS`** 决定按地址限速时计数的是哪个地址。默认值 `1` 适用于标准的 Docker Compose 和 Helm 部署；你自己的每个会追加 `X-Forwarded-For` 的代理（CDN、WAF 或负载均衡器）都要加一，否则所有日历客户端看起来都是同一个地址，共用一份额度。请参阅 chart 文档中的 [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) 。
 - **Redis** 支撑缓存和限速器。两者都能平稳降级：没有 Redis 时订阅源仍能生成，只是更慢，限速器会放行请求。
 - 在 Helm chart 的拆分模式（ `worker.enabled: true` ）下，订阅源在 API 层生成，因此请按整点时大量日历客户端集中拉取来规划该层的规模。
 - 上面展示的 Nginx 访问日志豁免是随附的 `packages/Nginx/default.conf.template` 的一部分；自定义模板时请保留它。
@@ -327,7 +327,7 @@ curl -I "https://<your host>/api/on-call-calendar/user/<token>/shifts.ics"
 :::
 
 :::details 时间不对
-文件中的所有时间都是 UTC；日历应用会转换为它自己的时区。如果班次看起来偏移了固定的时长，请检查计划的时区（其 **层** 页面上的 **排班时区** ）和你自己的时区（你的 **个人资料** 中的 **时区** ）。没有时区的计划按服务器时区展开，日程中会说明这一点。
+文件中的所有时间都是 UTC；日历应用会转换为它自己的时区。如果班次看起来偏移了固定的时长，请检查计划的时区（其 **层** 页面上的 **排班时区** ）和你自己的时区（你的 **用户配置** 中的 **时区** ）。没有时区的计划按服务器时区展开，日程中会说明这一点。
 :::
 
 :::details 订阅源提示已被缩短

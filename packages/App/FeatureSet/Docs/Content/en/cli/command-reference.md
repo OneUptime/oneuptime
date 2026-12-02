@@ -6,7 +6,7 @@ Every command of the `oneuptime` CLI, with its arguments, options and defaults. 
 - [Global options](#global-options): The options every command takes.
 - [Login and contexts](#login-and-contexts): login and the context commands.
 - [Resource commands](#resource-commands): The operations, fields and actions of every resource.
-- [Other commands](#other-commands): deploy, dbt upload, data-checks apply, whoami, resources, version and help.
+- [Other commands](#other-commands): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version and help.
 :::
 
 ## The commands
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ Every command takes `-o` and `--json`, so the tables below leave them out. A com
 
 ### `oneuptime login`
 
-Saves an API key and an address as a context, and makes it the current one. See [Log in](/docs/cli/authentication#log-in).
+Verifies and saves an API key and an address as a context, and makes it the current one. See [Log in](/docs/cli/authentication#log-in).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument or option | Required | What it is | Default |
 | --- | --- | --- | --- |
-| `<api-key>` | Yes | An API key of your project | |
-| `<instance-url>` | Yes | Your OneUptime's address, such as `https://oneuptime.com` | |
+| `[api-key]` | No | An API key of your project (prompted if omitted) | |
+| `[instance-url]` | No | Your OneUptime's address, such as `https://oneuptime.com` | |
 | `--context-name <name>` | No | The name to save the context under | `default` |
+| `--api-key-stdin` | No | Read the API key from standard input | |
+| `--skip-verify` | No | Save credentials without validating them against OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Lists records, newest first. Labels are listed by name instead, numbered labels first (`2. Team` before `10. Owner`).
+Lists records, newest first. Labels are listed by name instead, numbered labels first (`2. Team` before `10. Owner`). Records you put in order by dragging, such as incident states, are listed in that order.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Deletes a record at once, without asking.
+Deletes a record. Asks to confirm in a terminal, and requires `--force` or `-y` in non-interactive mode.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument or option | Required | What it is |
 | --- | --- | --- |
 | `<id>` | Yes | The record's ID |
-| `--force` | No | Accepted and changes nothing: `delete` never asks to confirm |
+| `--force` | No | Skip confirmation (required in non-interactive mode) |
+| `-y, --yes` | No | Skip confirmation (alias for `--force`) |
+| `--workflows-run-as <value>` | No | Custom roles only: what the workflows that run as the role run as once it is deleted, `Default` or `CustomRole`. A role that workflows run as is deleted only with it |
+| `--workflows-run-as-custom-role-id <id>` | No | Custom roles only: with `--workflows-run-as CustomRole`, the other custom role they run as |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Moves a scheduled maintenance event to your project's ongoing state.
+Moves a maintenance event to your project's ongoing state.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Moves a scheduled maintenance event to your project's ended state.
+Moves a maintenance event to your project's ended state.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Adds a note to an incident, an alert, an episode of either or a scheduled maintenance event.
+Adds a note to an incident, an alert, an episode of either or a maintenance event.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | Yes | The record's ID |
 | `--note <markdown>` | Yes | The note, in Markdown |
 | `--public` | No | Posts it on the record's status pages, where its subscribers are told. Incidents, their episodes and scheduled maintenance only |
+
+### `oneuptime <resource> breakdown`
+
+`cloud-cost` only. What the clouds cost in a period, broken down as **Cloud → Spend → Costs** breaks it down, with the period before beside each line: by service, Region, account, resource, App Platforms environment, app, a tag's value or a cost view's groups. It reads as the key may read the costs. See [Reports and exports](/docs/telemetry/cloud-costs#reports-and-exports).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Option | Required | What it is | Default |
+| --- | --- | --- | --- |
+| `--by <dimension>` | No | What to break the spend down by: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` or `group` | `service` |
+| `--tag-key <key>` | With `--by tag` | The tag whose values the spend is broken down by, such as `team` | |
+| `--view <id>` | With `--by group` | The cost view whose groups the spend is broken down by | |
+| `--period <period>` | No | The days to read: `this-month`, `last-month`, `last-week` or `last-30-days`, on the UTC calendar | `this-month` |
+| `--start-date <date>` | No | The first day, such as `2026-11-01`, in place of `--period` | |
+| `--end-date <date>` | No | The last day, such as `2026-11-30`, with `--start-date` | |
+| `--account <id...>` | No | Only this cloud account's costs; repeat it for more | Every account |
+| `--currency <code>` | No | The currency, such as `USD` | The one most of your accounts are billed in |
+| `--basis <basis>` | No | The cost basis: `billed`, `amortized` or `net` | The project's |
+| `--no-compare` | No | Leaves out the period before | |
+| `--csv` | No | Prints the CSV that the Costs page's **Download CSV** gives | |
+
+### `oneuptime <resource> export`
+
+`cloud-cost` only. Every cost of a period as a FOCUS 1.2 file, for finance tools that read FOCUS. At most 93 days at a time. See [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Option | Required | What it is | Default |
+| --- | --- | --- | --- |
+| `--period <period>` | No | The days to export: `this-month`, `last-month`, `last-week` or `last-30-days` | `last-month` |
+| `--start-date <date>` | No | The first day, such as `2026-10-01`, in place of `--period` | |
+| `--end-date <date>` | No | The last day, such as `2026-12-31`, with `--start-date` | |
+| `--account <id...>` | No | Only this cloud account's costs; repeat it for more | Every account |
+| `--file <path>` | No | Writes the file here | Standard output |
 
 ### Resources
 
@@ -275,7 +320,7 @@ Each operation is one request to the API, with the key in the `APIKey` header. `
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | None |
+| `delete` | `DELETE /api/<path>/<id>/` | None, or `miscDataProps` with `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 An action reads your project's states and the record, then creates a row of the record's state timeline, as the dashboard's button does: `acknowledge` on an incident creates an `incident-state-timeline`. `add-note` creates an `incident-internal-note`, or with `--public` an `incident-public-note`. An email flag first lists the project's team members with that address. When OneUptime refuses a field the key may not read, a list or a get asks again without it.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | No | The dbt project's name, needed only when no manifest is sent | The manifest's project |
 | `--ingestion-key <key>` | No | A telemetry ingestion key of the project | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Sends an iOS app's dSYMs after a build, from CI or an Xcode build phase, so the frames of its crashes and hangs in **Exceptions** are named by their functions and grouped by them from one release to the next. It reads each dSYM on your machine: a `.dSYM` bundle, a folder of them such as an archive's `dSYMs` folder, a zip of them as App Store Connect gives them, or a dSYM's DWARF file. It sends only each binary's UUID, architecture and function names, and writes with a telemetry ingestion key, not an API key. A binary stripped of its functions is left out with a warning. See [Upload your dSYMs](/docs/rum/mobile-setup#upload-your-dsyms).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Option | Required | What it is | Default |
+| --- | --- | --- | --- |
+| `--app <name>` | No | The app they are for, as its `service.name`, kept beside them | |
+| `--ingestion-key <key>` | No | A telemetry ingestion key of the project | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Makes the project's data checks match a YAML file, so they are kept in a repository and reviewed like code. A mistake anywhere in the file applies nothing and exits with an error. The file's format is in [Checks and Reconciliations](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Lists every kind of record the CLI has a command for: its command, singular and plural names, type and API path, and the total. JSON gives each one's `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` and `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Option | Required | What it is | Default |
 | --- | --- | --- | --- |
 | `--type <type>` | No | `database` for records, `analytics` for telemetry | Both |
+| `--search <term>` | No | Filters resources by command name, singular or plural name, or API path | |
+
+### `oneuptime doctor`
+
+Checks CLI credentials, server reachability, CLI and server version alignment, authentication, and `/api/admin/health/doctor` when using an admin key.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Queries and tails application logs with operator-friendly filters for service, severity, time window and text search.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Option | Required | What it is | Default |
+| --- | --- | --- | --- |
+| `--service <name>` | No | Filter by service name or UUID | |
+| `--severity <level>` | No | Filter by severity: `Trace`, `Debug`, `Information`, `Warning`, `Error` or `Fatal` | |
+| `--since <duration>` | No | Relative duration such as `15m`, `1h`, `24h`, `7d`, or an ISO timestamp | `1h` |
+| `--search <text>` | No | Filter log bodies matching this text | |
+| `--limit <n>` | No | Maximum number of log entries per query | `50` |
+| `-f, --follow` | No | Keep polling for new logs until interrupted | |
+| `--interval <seconds>` | No | Poll interval in seconds when `--follow` is enabled | `2` |
+
+### `oneuptime completion`
+
+Generates a shell completion script for `bash`, `zsh` or `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Required | What it is |
+| --- | --- | --- |
+| `<shell>` | Yes | Target shell: `bash`, `zsh` or `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | The API key, when no `--api-key` flag gives one |
 | `ONEUPTIME_URL` | Your OneUptime's address, when no `--url` flag gives one |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | The telemetry ingestion key `oneuptime deploy` writes with, when no `--ingestion-key` flag gives one |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | The telemetry ingestion key `oneuptime deploy`, `oneuptime dbt upload` and `oneuptime dsym upload` write with, when no `--ingestion-key` flag gives one |
 | `NO_COLOR` | Set to any value, turns colors off |
 
 ## Files

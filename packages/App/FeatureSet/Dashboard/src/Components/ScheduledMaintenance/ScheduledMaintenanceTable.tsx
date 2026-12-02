@@ -20,8 +20,11 @@ import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceCustomField from "Common/Models/DatabaseModels/ScheduledMaintenanceCustomField";
@@ -40,6 +43,8 @@ import {
   FilterOperator,
 } from "../ResourceOwners/FilterChipDropdown";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -83,12 +88,13 @@ import { getAddExternalCalendarQuery } from "./ExternalCalendarAddLink";
 import ScheduledMaintenanceExternalCalendar from "Common/Models/DatabaseModels/ScheduledMaintenanceExternalCalendar";
 import CardMoreMenu from "Common/UI/Components/Card/CardMoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps {
   query?: Query<ScheduledMaintenance> | undefined;
   /*
    * The record whose Scheduled Maintenance tab this is - a host, a cluster,
-   * a network site: Create Scheduled Maintenance Event and Create from
+   * a network site: Create Maintenance Event and Create from
    * Template open the create page with it already picked
    * (Components/CreateFromRecord).
    */
@@ -102,11 +108,19 @@ export interface ComponentProps {
   emptyState?: EmptyStateOptions | undefined;
   title?: string | undefined;
   description?: string | undefined;
+  /*
+   * The Glossary term the list's title names, for the page where a
+   * newcomer first meets it (All Maintenance Events): its words are drawn
+   * as a defined term (Glossary/DefinedTerm). Not for every tab that lists
+   * a record's events: the word is marked where it is first met.
+   */
+  titleGlossaryTerm?: GlossaryTerm | undefined;
   disableCreate?: boolean | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
   /*
-   * The events as a list - the default: All Events, Ongoing Events, and a
-   * monitor's or a host's Scheduled Maintenance tab - or as a calendar: the
+   * The events as a list - the default: All Maintenance Events, Ongoing
+   * Maintenance Events, and a monitor's or a host's Scheduled Maintenance
+   * tab - or as a calendar: the
    * Maintenance Calendar page, with Subscribe to calendar (the team's
    * calendar link for every event of the project) and the calendars from
    * outside the project drawn beside the events. See ScheduledMaintenanceView.
@@ -120,7 +134,13 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
   const [scheduledMaintenanceTemplates, setScheduledMaintenanceTemplates] =
     useState<Array<ScheduledMaintenanceTemplate>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in English (a key), said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   const [
     showScheduledMaintenanceTemplateModal,
     setShowScheduledMaintenanceTemplateModal,
@@ -238,6 +258,8 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
       parentModelType: ScheduledMaintenance,
       // Only maintenance events can be attached to a network site.
       includeNetworkSite: true,
+      // A maintenance event holds cloud resources, as incidents and alerts do.
+      includeCloudResource: true,
     }),
   ];
 
@@ -330,6 +352,11 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
             });
           setScheduledMaintenanceStates(result.data);
         } catch (err) {
+          setErrorWhatFailed(
+            translationKey(
+              "The scheduled maintenance states could not be loaded.",
+            ),
+          );
           setError(API.getFriendlyMessage(err));
         }
       };
@@ -360,6 +387,11 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
 
         setScheduledMaintenanceTemplates(listResult.data);
       } catch (err) {
+        setErrorWhatFailed(
+          translationKey(
+            "The scheduled maintenance templates could not be loaded.",
+          ),
+        );
         setError(API.getFriendlyMessage(err));
       }
 
@@ -400,7 +432,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
       ),
       PermissionGate.gateCardButton(
         {
-          title: "Create Scheduled Maintenance Event",
+          title: "Create Maintenance Event",
           phoneTitle: "Create",
           onClick: () => {
             Navigation.navigate(
@@ -501,7 +533,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
       ? [
           <div
             key="scheduled-maintenance-calendar-actions"
-            className="flex min-w-0 max-w-full items-center gap-3 [&_button]:md:ml-0"
+            className="flex min-w-0 max-w-full items-center gap-3"
             data-testid="scheduled-maintenance-calendar-actions"
           >
             {calendarMainButton ? (
@@ -528,7 +560,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
         ]
       : [];
 
-  const cardTitle: string = props.title || "Scheduled Maintenance Events";
+  const cardTitle: string = props.title || "Maintenance Events";
   const cardDescription: string =
     props.description ||
     "Announce planned work ahead of time, so your customers and status page subscribers are not caught by surprise.";
@@ -606,6 +638,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
           cardProps={{
             title: cardTitle,
             description: cardDescription,
+            titleGlossaryTerm: props.titleGlossaryTerm,
             buttons: cardbuttons,
           }}
           noItemsMessage={props.noItemsMessage}
@@ -744,6 +777,11 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               _id: true,
               projectId: true,
             },
+            xcpNgPools: {
+              name: true,
+              _id: true,
+              projectId: true,
+            },
             cephClusters: {
               name: true,
               _id: true,
@@ -769,6 +807,13 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               _id: true,
               projectId: true,
             },
+            cloudResources: {
+              name: true,
+              _id: true,
+              projectId: true,
+              // Opens an environment in App Platforms, a resource in Cloud.
+              cloudResourceKind: true,
+            },
             networkSites: {
               name: true,
               _id: true,
@@ -790,7 +835,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               type: FieldType.Text,
               getElement: (item: ScheduledMaintenance): ReactElement => {
                 if (!item.scheduledMaintenanceNumber) {
-                  return <>-</>;
+                  return <TableEmptyValue />;
                 }
 
                 const numberLabel: string =
@@ -844,6 +889,10 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                       text={
                         item.currentScheduledMaintenanceState.name || "Unknown"
                       }
+                      isUserContent={isRecordNameAsWritten(
+                        StateListType.ScheduledMaintenanceState,
+                        item.currentScheduledMaintenanceState.name,
+                      )}
                     />
                   );
                 }
@@ -899,6 +948,11 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                   _id: true,
                   projectId: true,
                 },
+                xcpNgPools: {
+                  name: true,
+                  _id: true,
+                  projectId: true,
+                },
                 cephClusters: {
                   name: true,
                   _id: true,
@@ -923,6 +977,12 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                   name: true,
                   _id: true,
                   projectId: true,
+                },
+                cloudResources: {
+                  name: true,
+                  _id: true,
+                  projectId: true,
+                  cloudResourceKind: true,
                 },
                 networkSites: {
                   name: true,
@@ -951,11 +1011,13 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
                     proxmoxClusters={item.proxmoxClusters || []}
                     openStackClouds={item.openStackClouds || []}
                     vmwareVCenters={item.vmwareVCenters || []}
+                    xcpNgPools={item.xcpNgPools || []}
                     cephClusters={item.cephClusters || []}
                     storageArrays={item.storageArrays || []}
                     dockerSwarmClusters={item.dockerSwarmClusters || []}
                     iotFleets={item.iotFleets || []}
                     databaseServers={item.databaseServers || []}
+                    cloudResources={item.cloudResources || []}
                     networkSites={item.networkSites || []}
                     services={item.services || []}
                   />
@@ -984,7 +1046,12 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               },
               title: "Starts At",
               type: FieldType.DateTime,
-              hideOnMobile: true,
+              /*
+               * On a phone's card too: when it starts is what a maintenance
+               * event is read for, and the card showed only how long it
+               * lasts (#9011). Ends At stays off it, as Duration says the
+               * rest.
+               */
             },
             {
               field: {
@@ -997,7 +1064,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
               disableCsvExport: true,
               getElement: (item: ScheduledMaintenance): ReactElement => {
                 if (!item.startsAt || !item.endsAt) {
-                  return <>-</>;
+                  return <TableEmptyValue />;
                 }
 
                 return (
@@ -1067,7 +1134,7 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
         !isLoading && (
           <NoTemplatesYetModal
             title="No Scheduled Maintenance Templates"
-            description="This project has no scheduled maintenance templates yet. Create them in Scheduled Maintenance → Settings → Event Templates."
+            description="This project has no scheduled maintenance templates yet. Create them in Scheduled Maintenance → Settings → Maintenance Templates."
             templatesRoute={RouteUtil.populateRouteParams(
               RouteMap[
                 PageMap.SCHEDULED_MAINTENANCE_EVENTS_SETTINGS_TEMPLATES
@@ -1083,6 +1150,11 @@ const ScheduledMaintenancesTable: FunctionComponent<ComponentProps> = (
         <ConfirmModal
           title={`Error`}
           description={`${error}`}
+          errorWhatFailed={
+            errorWhatFailed
+              ? translator.translateText(errorWhatFailed) || errorWhatFailed
+              : undefined
+          }
           submitButtonText={"Close"}
           onSubmit={() => {
             return setError("");

@@ -1,12 +1,13 @@
 # Värdövervakning
 
-En värdmonitor övervakar en maskin – dess CPU, minne, diskar, belastning och processer – och säger till när den är mättad eller håller på att fyllas. Den läser OpenTelemetry-måtten `system.*` som en OpenTelemetry Collector skickar från värden, samma data som produkten **Värdar** visar, så ingenting undersöks utifrån.
+En värdmonitor övervakar en maskin – dess CPU, minne, diskar, belastning och processer – och säger till när den är mättad eller håller på att fyllas. Den läser OpenTelemetry-mätvärdena `system.*` som en OpenTelemetry Collector skickar från värden, samma data som produkten **Värdar** visar, så ingenting undersöks utifrån.
 
 :::cards
 - [Skapa monitorn](#skapa-en-värdmonitor): Sex steg i instrumentpanelen.
 - [Mallar](#färdiga-larmmallar): Tio färdiga larm för en tyst eller omstartad värd, CPU, minne, swap, disk, inoder, belastning, processer och misslyckade systemd-enheter.
-- [Mätvärden](#insamlade-mätvärden): De värdmått som du kan varna på, och deras enheter.
+- [Mätvärden](#insamlade-mätvärden): De värdmätvärden som du kan varna på, och deras enheter.
 - [Värd eller Server / VM?](#värdmonitor-eller-server-vm-monitor): Vilken av de två maskinmonitorerna du ska använda.
+- [Flera diskar](#värdar-med-flera-diskar): En monitor för alla diskar, en incident per disk.
 :::
 
 ## Så fungerar det
@@ -36,8 +37,8 @@ OneUptime har två monitorer för maskiner. De kan köras på samma värd.
 | | Värdmonitor | Server- / VM-monitor |
 | --- | --- | --- |
 | **Agent** | En OpenTelemetry Collector med mottagaren `hostmetrics` | OneUptimes infrastrukturagent |
-| **Data** | OpenTelemetry-måtten `system.*` och `process.*`, samma som sidorna under **Värdar** visar i diagram | En statusrapport som agenten skickar till monitorn |
-| **Kriterier** | Trösklar eller avvikelseidentifiering på vilken måttfråga eller formel som helst | Inbyggda kontroller som CPU-, minnes- och diskanvändning |
+| **Data** | OpenTelemetry-mätvärdena `system.*` och `process.*`, samma som sidorna under **Värdar** visar i diagram | En statusrapport som agenten skickar till monitorn |
+| **Kriterier** | Trösklar eller avvikelseidentifiering på vilken mätvärdesfråga eller formel som helst | Inbyggda kontroller som CPU-, minnes- och diskanvändning |
 | **Inställning** | Installera collectorn; värden registrerar sig själv | Skapa monitorn och ge sedan dess hemliga nyckel till agenten |
 
 Använd värdmonitorn när värden redan skickar OpenTelemetry-data, eller när du vill ha loggar och rikare mätvärden från samma collector. Se [Server- / VM-övervakning](/docs/monitor/server-monitor) för den andra.
@@ -69,11 +70,11 @@ En ny monitor börjar med **Host Stopped Reporting** under **Vad som ska larmas 
 
 - **Ändra** – välj en annan [mall](#färdiga-larmmallar). Den anger mätvärdet, aggregeringen, tidsintervallet och trösklarna och ersätter kriterierna nedan med sina egna. Du kan fortfarande ändra **Tidsintervall**.
 - **Custom Metric** (under **Fler fält**) – välj ett mätvärde i **Host Metric** och ange sedan **Aggregering** och **Tidsintervall**.
-- **Avancerad** (under **Fler fält**) – bygg frågor och formler själv under **Välj mått**, till exempel ett filter på `state` eller en gruppering efter `mountpoint`.
+- **Avancerad** (under **Fler fält**) – bygg frågor och formler själv under **Välj mätvärden**, till exempel ett filter på `state` eller en gruppering efter `mountpoint`.
 
 ### Kontrollera kriterierna
 
-Öppna varje kriterium under **Monitorkriterier** och kontrollera dess **Mätvärde**, **Aggregering**, **Villkor** och **Tröskel**. En mall fyller i dem. Med **Custom Metric** eller **Avancerad** börjar monitorn med [standardkriterierna](#standardkriterier), som bara märker att ett mätvärde inte skickar data, så ange din egen tröskel.
+Öppna varje kriterium under **Kriterier** och kontrollera dess **Mätvärde**, **Aggregering**, **Villkor** och **Tröskel**. En mall fyller i dem. Med **Custom Metric** eller **Avancerad** börjar monitorn med [standardkriterierna](#standardkriterier), som bara märker att ett mätvärde inte skickar data, så ange din egen tröskel.
 
 ### Skapa monitorn
 
@@ -91,7 +92,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 | **Host Metric** | Custom Metric | Ett mätvärde från [katalogen](#insamlade-mätvärden), grupperat som CPU, minne, disk, nätverk, belastning och processer. |
 | **Aggregering** | Custom Metric | Hur mätningar kombineras: **Genomsnitt**, **Maximum**, **Minimum**, **Summa** eller **Antal**. Börjar på mätvärdets vanliga aggregering. |
 | **Tidsintervall** | Alla | Det glidande fönster som frågan läser, från **Past 1 Minute** till **Past 365 Days**. En ny monitor börjar på **Past 1 Minute**; mallar anger sitt eget. |
-| **Välj mått** | Avancerad | Frågebyggaren: **Mätvärde**, **Aggregate by**, **Filter by attributes**, **Gruppera efter**, plus **Lägg till mätvärde** och **Lägg till formel** för att kombinera frågor. |
+| **Välj mätvärden** | Avancerad | Frågebyggaren: **Mätvärde**, **Aggregera efter**, **Filtrera på attribut**, **Gruppera efter**, plus **Lägg till mätvärde** och **Lägg till formel** för att kombinera frågor. |
 
 ## Färdiga larmmallar
 
@@ -125,12 +126,28 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 - **Antal processer** jämför det största enskilda processtillståndet (`running`, `sleeping`, …), inte värdens totala antal, så det stämmer inte med en processlista. Skraparen för processer rapporterar på Linux, macOS och BSD, inte på Windows.
 - **Systemd Unit Failed** öppnar ett larm per systemd-tjänst i tillståndet `failed`, från collectorns mottagare `systemd`, som OneUptimes standardkonfiguration läser på Linux-värdar med systemd. Den återställs när enheten körs igen, eller när `systemctl reset-failed` rensar den.
 
+## Android-enheter
+
+En värd vars OS är Android, till exempel en kiosk eller en kassaterminal som kör [Android-agenten](/docs/telemetry/android-agent), erbjuds egna mallar, som läser det som agenten skickar, tillsammans med Host Stopped Reporting, Host Restarted och High Memory Utilization. Den erbjuds inte mallarna för det som en enhet aldrig skickar, som swap, inoder, belastning eller systemd-enheter.
+
+| Mall | Allvarlighetsgrad | Övervakar | Utlöses när | Återställs när |
+| --- | --- | --- | --- | --- |
+| Device Unplugged | Varning | `android.battery.plugged`, Max, senaste 10 minuterna | Enheten går på sitt batteri under hela fönstret | Den är ansluten till ström igen |
+| Low Battery | Varning | `hw.battery.charge`, Min, som procent, senaste 5 minuterna | Under 20 % | Vid eller över 20 % |
+| Device Overheating | Varning | `android.thermal.status`, Max, senaste 5 minuterna | 3 (allvarlig) eller värre | Under 3 |
+| Restart Loop | Kritisk | `android.boot.recent_count`, Max, senaste timmen | Något värde är 3 eller mer | Alla värden är under 3 |
+| Storage Nearly Full | Kritisk | `system.filesystem.utilization`, Max per `mountpoint`, som procent, senaste 5 minuterna | Över 90 % | Vid eller under 90 % |
+| Security Patch Out of Date | Varning | `android.os.security_patch.age`, antalet dagar sedan enhetens säkerhetspatchnivå, Min, senaste timmen | Äldre än 90 dagar under hela fönstret | En avläsning på 90 dagar eller färre, när enheten har uppdaterats |
+| High CPU Utilization | Varning | `system.cpu.utilization` för tillståndet `idle`, upptagen som 1 minus idle, som procent, senaste 5 minuterna | Över 80 % | Vid eller under 80 % |
+
+High CPU Utilization erbjuds när enheten rapporterar CPU-användning, vilket på Android 8 och senare kräver att agenten är dess enhetsägare. En Android-enhets larm börjar med adb-kommandon att köra först, som `adb shell dumpsys battery`, `adb shell getprop sys.boot.reason` eller `adb shell getprop ro.build.version.security_patch`, i stället för en servers skalkommandon.
+
 ## Insamlade mätvärden
 
 Listan **Host Metric** erbjuder de här mätvärdena. Var och ett bär `resource.host.name`, vilket är hur monitorn begränsar sina frågor till en värd. Valt där räknar CPU tillståndet `user`, minnes- och filsystemsanvändning tillståndet `used`, och filsystem och processer ger en serie per monteringspunkt och status.
 
 > [!IMPORTANT]
-> Utnyttjandemåtten är en kvot från 0 till 1, inte en procentsats: använd `0.8` för 80 % i en tröskel på det råa mätvärdet. Mallarna räknar om till procent med en formel, så deras trösklar är 80, 85 och 90.
+> Utnyttjandemätvärdena är en kvot från 0 till 1, inte en procentsats: använd `0.8` för 80 % i en tröskel på det råa mätvärdet. Mallarna räknar om till procent med en formel, så deras trösklar är 80, 85 och 90.
 
 ### CPU
 
@@ -182,8 +199,8 @@ Ett kriterium jämför en av monitorns frågor eller formler med en tröskel. En
 | Fält | Vad det gör |
 | --- | --- |
 | **Mätvärde** | Frågan eller formeln som kontrolleras, efter dess variabelnamn. |
-| **Aggregering** | Hur värdena i fönstret blir ett svar: **Genomsnitt**, **Summa**, **Maximum Value**, **Minimum Value**, **All Values** (varje värde måste matcha, i hela fönstret) eller **Any Value** (ett räcker). |
-| **Villkor** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med** eller **Lika med** – eller ett avvikelsevillkor: **Anomalously High**, **Anomalously Low** eller **Anomalous**. **Inga data** stämmer när frågan inte gav något i fönstret, och **Har data** när den gav något. **Väntas stiga över** och **Väntas sjunka under** matchar när mätvärdets trend i fönstret har passerat tröskeln vid slutet av **Tidshorisont**. |
+| **Aggregering** | Hur värdena i fönstret blir ett svar: **Genomsnitt**, **Summa**, **Maxvärde**, **Minvärde**, **Alla värden** (varje värde måste matcha, i hela fönstret) eller **Minst ett värde** (ett räcker). |
+| **Villkor** | **Större än**, **Mindre än**, **Större än eller lika med**, **Mindre än eller lika med**, **Lika med** eller **Inte lika med** – eller ett avvikelsevillkor: **Onormalt hög**, **Onormalt låg** eller **Avvikande**. **Inga data** stämmer när frågan inte gav något i fönstret, och **Har data** när den gav något. **Väntas stiga över** och **Väntas sjunka under** matchar när mätvärdets trend i fönstret har passerat tröskeln vid slutet av **Tidshorisont**. |
 | **Tröskel** | Värdet att jämföra med. En lista med enheter står bredvid när mätvärdet har en enhet. Visas inte för avvikelsevillkor. |
 | **Känslighet** | Bara avvikelsevillkor. **Låg** (4σ), **Medel** (3σ, standard) eller **Hög** (2σ). |
 | **Baslinjefönster** | Bara avvikelsevillkor. 14 dagar (standard), 28, 60 eller 90 dagars historik. |
@@ -199,11 +216,32 @@ En monitor som du inte bygger från en mall börjar med två kriterier:
 
 | Ordning | Kriterium | Matchar när | Sedan |
 | --- | --- | --- | --- |
-| 1 | Check if _monitor name_ is offline | Den första frågan har inga data under hela fönstret | Markerar monitorn som **Offline** och deklarerar incidenten "_monitor name_ is offline", som löser sig själv när monitorn återhämtar sig. |
-| 2 | Check if _monitor name_ is online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
+| 1 | Kontrollera om _monitornamn_ är offline | Den första frågan har inga data under hela fönstret | Markerar monitorn som **Offline** och deklarerar incidenten "_monitornamn_ är offline", som löser sig själv när monitorn återhämtar sig. |
+| 2 | Kontrollera om _monitornamn_ är online | Den första frågan har data | Markerar monitorn som **Fungerar**. |
 
 > [!IMPORTANT]
-> Ett värde på `0` är data, så ett mått som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+> Ett värde på `0` är data, så ett mätvärde som ofta är noll, som omstarter eller fel, gör inte monitorn offline. För att larma på ett värde, börja från en mall eller lägg till ett kriterium med ett tröskelvärde. När inga data alls kommer och inget kriterium stämmer behåller monitorn sin status, och öppna incidenter förblir öppna: tystnad är ingen återhämtning. Tid då OneUptime självt inte tog emot data räknas aldrig som saknade data: en kontroll vars fönster innehåller sådan tid väntar i stället, som [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving) förklarar.
+
+## Värdar med flera diskar
+
+En värdmonitor täcker alla diskar som värden rapporterar. Mallarna High Filesystem Usage och Running Out of Inodes grupperar sin fråga efter `mountpoint` och `device`, så monitorn kontrollerar varje disk för sig och öppnar en incident per disk: en andra disk som håller på att fyllas döljs inte bakom den första diskens öppna incident.
+
+| Var | Vad det visar för varje disk |
+| --- | --- |
+| Monitorns sida **Mätvärden** | En linje per disk, namngiven efter dess `mountpoint` och `device`. |
+| Monitorns sida **Översikt** | **Serier** listar varje disk som den senaste kontrollen läste: dess senaste värde, de kriterier den uppfyller och dess öppna incident eller larm. |
+| **Övervakningsloggar** | Kolumnen **Observerad** räknar de serier som varje kontroll läste: en per disk. |
+| **Incidenter** och **Larm** | En per disk, som nämner diskens montering och enhet. |
+| Värdens sida **Filsystem** | Alla diskar som collectorn rapporterar, oavsett vad dina monitorer övervakar. |
+
+Varje kriterium kontrolleras för varje disk:
+
+- Medan en disks incident är öppen öppnar kriteriet som öppnade den ingen annan för den disken. En annan disk som uppfyller kriteriet öppnar en egen.
+- En disk som uppfyller två kriterier på samma mätvärde, till exempel ett över 98 % och ett över 90 %, får en incident, från det första av dem i listan. Lägg det strängare först. Kriterier på olika mätvärden öppnar var sin egen incident för disken.
+- En disks incident löses när just den disken slutar uppfylla kriteriet som öppnade den, oavsett vad de andra diskarna gör.
+- Monitorn har en enda status. Ett kriterium som ändrar den till en annan status, till exempel **Offline**, sätter den så snart en disk uppfyller det. Kriteriet som tar tillbaka monitorn till dess **Standardstatus för övervakning** väntar på diskarna som uppfyllde ett sådant kriterium, och matchar när var och en av dem uppfyller det, oavsett vad de andra diskarna gör. En disk som sjunker från 96 % till 89 % håller därför monitorn **Offline** tills den är på eller under 81 %, återställningsmarginalen på 10 %, även om dess incident löses så snart den inte längre är över 90 %. **Serier** visar den disken som **Håller statusen**. En disk som inte längre rapporteras håller inte längre statusen.
+
+För att bara övervaka vissa diskar öppnar du **Avancerad** och lägger till ett filter på `mountpoint` med **Filtrera på attribut** i frågan under **Välj mätvärden**: välj **är en av** och de diskar som ska övervakas, eller **är ingen av** och de diskar som ska utelämnas. Behåll **Gruppera efter**, och skriv varje disk så som sidan **Filsystem** visar den, till exempel `C:` eller `/var`. För att inte samla in en disk alls, så att den också försvinner från värdens sidor, anger du `include_mount_points` eller `exclude_mount_points` på collectorns skrapa `filesystem` ([Värdmätvärden](/docs/telemetry/host-otel-collector#värdmätvärden)).
 
 ## Felsökning
 
@@ -212,7 +250,7 @@ Värdar registrerar sig själva utifrån collectorns data, som behöver ett `hos
 :::
 
 :::details En CPU- eller minnesströskel utlöses aldrig
-Utnyttjandemåtten är kvoter som maximalt når `1.0`, så en handskriven tröskel på `80` passeras aldrig: använd `0.8`, eller utgå från en mall, som räknar om till procent. Filtrera också på `state` – `user` och `system` för CPU, `used` för minne. Ett genomsnitt över alla tillstånd håller sig nära 1 delat med antalet tillstånd.
+Utnyttjandemätvärdena är kvoter som maximalt når `1.0`, så en handskriven tröskel på `80` passeras aldrig: använd `0.8`, eller utgå från en mall, som räknar om till procent. Filtrera också på `state` – `user` och `system` för CPU, `used` för minne. Ett genomsnitt över alla tillstånd håller sig nära 1 delat med antalet tillstånd.
 :::
 
 :::details Incidenter utlöses för fel värd
@@ -221,6 +259,10 @@ Monitorn begränsar varje fråga med `resource.host.name` lika med värden du va
 
 :::details High Filesystem Usage utlöses för en montering som alltid är full
 Skrivskyddade pseudofilsystem, som snap-loopmonteringar av typen `squashfs` under `/snap` eller `devfs` på macOS, är 100 % fulla med avsikt och återhämtar sig aldrig. Konfigurationerna som OneUptime kör och delar ut utelämnar dem med `exclude_fs_types`; en egen konfiguration, eller en Insamlarkonfiguration som skapades innan de gjorde det, behöver detsamma: kopiera det från [Värdmätvärden](/docs/telemetry/host-otel-collector#värdmätvärden). Utelämna en annan montering som alltid är full, till exempel en monterad `.dmg`, med `exclude_mount_points`.
+:::
+
+:::details High Filesystem Usage visar en enda serie på en värd med flera diskar
+Frågan har ingen gruppering under **Gruppera efter**. Varje kontroll läser då bara den fullaste disken, och en enda incident gäller för alla diskar: monitorns sida **Mätvärden** ritar en enda linje, namngiven efter frågan, och kolumnen **Observerad** i **Övervakningsloggar** räknar datapunkter i stället för serier. Klicka på **Redigera kriterier** på monitorns sida **Kriterier**, öppna **Avancerad** under **Fler fält** och ställ in **Gruppera efter** på `mountpoint` och `device` för frågan under **Välj mätvärden**. Att välja mallen igen under **Vad som ska larmas om** ställer också in grupperingen, men ersätter dina kriterier med mallens. Vid nästa kontroll öppnar varje disk över tröskeln en egen incident, och den incident som är öppen för hela monitorn löses om dess kriterium löser incidenter automatiskt.
 :::
 
 ## Nästa steg

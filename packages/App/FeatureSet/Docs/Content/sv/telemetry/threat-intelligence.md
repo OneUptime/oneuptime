@@ -1,11 +1,11 @@
 # Hotunderrättelser (STIX/TAXII)
 
-Ett threat intel-flöde hämtar in kända skadliga IP-adresser, domäner, URL:er, e-postadresser och filhashar i OneUptime och talar om för dig när dina [säkerhetshändelser](/docs/telemetry/security-events) nämner någon av dem. Ett flöde läser en källa: en lista med indikatorer på en https-adress, som gratislistorna OneUptime lägger till med ett klick, en TAXII 2.1-samling med STIX 2.1-indikatorer från din egen MISP-, OpenCTI- eller OpenTAXII-server eller från en leverantör, eller indikatorerna som Google SecOps hittade i dina händelser.
+Ett threat intel-flöde hämtar in kända skadliga IP-adresser och adressintervall, domäner, URL:er, e-postadresser och filhashar i OneUptime och talar om för dig när dina [säkerhetshändelser](/docs/telemetry/security-events) nämner någon av dem. Ett flöde läser en källa: en lista med indikatorer på en https-adress, som gratislistorna OneUptime lägger till med ett klick, en TAXII 2.1-samling med STIX 2.1-indikatorer från din egen MISP-, OpenCTI- eller OpenTAXII-server eller från en leverantör, indikatorerna som Google SecOps hittade i dina händelser, eller besluten som en Local API i [CrowdSec](/docs/integrations/crowdsec) håller.
 
 :::cards
 - [Lägg till en gratislista](#lägg-till-en-gratislista): Feodo Tracker, Emerging Threats och Tors utgångsnoder, med ett klick.
-- [Prenumerera på ett flöde](#prenumerera-på-ett-flöde): En listas adress, en TAXII-samling eller en Google SecOps-anslutning.
-- [Vad som tas in](#vad-som-tas-in): Indikatormönstren som OneUptime behåller, och hur länge.
+- [Prenumerera på ett flöde](#prenumerera-på-ett-flöde): En listas adress, en TAXII-samling, en Google SecOps-anslutning eller en Local API i CrowdSec.
+- [Vad som tas in](#vad-som-tas-in): Indikatormönstren som OneUptime behåller, inklusive adressintervall, och hur länge.
 - [Så hittas träffar](#så-hittas-träffar): Märkta när händelser kommer in, och matchade varje minut.
 - [Hotnivåer](#hotnivåer): Hur en indikators confidence blir en allvarlighetsgrad.
 :::
@@ -14,7 +14,7 @@ Ett threat intel-flöde hämtar in kända skadliga IP-adresser, domäner, URL:er
 
 ```mermaid title="Från ett flöde till ett larm"
 flowchart TB
-    taxii["En lista, en<br/>TAXII-samling eller<br/>Google SecOps"] -->|"Hämtas med flödets<br/>intervall"| indicators["Indikatorer: IP:er,<br/>domäner, URL:er,<br/>e-post, hashar"]
+    taxii["En lista, en<br/>TAXII-samling,<br/>Google SecOps<br/>eller CrowdSec"] -->|"Hämtas med flödets<br/>intervall"| indicators["Indikatorer: IP:er och<br/>intervall, domäner,<br/>URL:er, e-post, hashar"]
     events["Nya<br/>säkerhetshändelser"] --> tag["Märkta vid<br/>ankomst med<br/>threat.*-attribut"]
     indicators --> tag
     indicators --> match["Matchade varje<br/>minut mot nya<br/>händelser"]
@@ -23,11 +23,12 @@ flowchart TB
 
 ## Innan du börjar
 
-- För en lista: en `https`-adress som laddar ned en textfil med en indikator per rad.
+- För en lista: en `https`-adress som laddar ned en textfil med en indikator per rad, fritt eller med användarnamn och lösenord.
 - För ett TAXII-flöde: en TAXII 2.1-server som publicerar STIX 2.1-objekt av typen `indicator`, och ID:t för samlingen som ska hämtas. Ett TAXII-flöde loggar in anonymt, med en bearer-token eller med HTTP Basic-autentisering.
 - För ett Google SecOps-flöde: en [Google SecOps-anslutning](/docs/integrations/google-secops#konfigurera-den-hanterade-anslutningen) vars tjänstkonto får söka bland indikatorträffar: rollen `roles/chronicle.viewer` får det.
+- För ett CrowdSec-flöde: en Local API i CrowdSec som OneUptime kan nå, och API-nyckeln för en egen bouncer för OneUptime: se [Läs CrowdSecs beslut](/docs/integrations/crowdsec#läs-crowdsecs-beslut).
 - Servrar som kräver ett TLS-klientcertifikat (mutual TLS), till exempel CISA AIS, stöds inte. MITRE:s offentliga ATT&CK-server publicerar tekniker och grupper i stället för indikatorer, så ett flöde som pekar på den förblir tomt.
-- En roll som kan skapa flöden: Project Owner, Project Admin, Security Admin eller Security Member. Security Viewer kan läsa flöden och indikatorer. Se [Roller](/docs/permissions/reference#roller).
+- En roll som kan skapa flöden: Projektägare, Projektadministratör, Säkerhetsadministratör eller Säkerhetsmedlem. Säkerhetstittare kan läsa flöden och indikatorer. Se [Roller](/docs/permissions/reference#roller).
 
 ## Lägg till en gratislista
 
@@ -50,7 +51,7 @@ En listas ruta länkar till dess villkor: Feodo Tracker är fri för all använd
 
 ### Skapa flödet
 
-Klicka på **Skapa Flöde med hotinformation** och välj dess **Källa**: **Lista med indikatorer**, **TAXII-samling** eller **Google SecOps**. Nästa steg frågar bara efter den källan: en listas **List-URL**, en samlings **TAXII-server** och **Inloggning**, eller **Google SecOps-anslutning**. **Vid träff** kommer sist. Fälten finns i tabellen nedan.
+Klicka på **Skapa Flöde med hotinformation** och välj dess **Källa**: **Lista med indikatorer**, **TAXII-samling**, **Google SecOps** eller **CrowdSec-beslut**. Nästa steg frågar bara efter den källan: en listas **List-URL** och **Inloggning**, en samlings **TAXII-server** och **Inloggning**, **Google SecOps-anslutning**, eller CrowdSecs **Local API-URL** och **Bouncer-API-nyckel**. **Vid träff** kommer sist. Fälten finns i tabellen nedan.
 
 ### Kontrollera den första hämtningen
 
@@ -60,14 +61,16 @@ Inom en minut eller två visar flödets rad **Senast hämtad**, och **Sammanfatt
 | Fält | Vad du anger |
 | --- | --- |
 | **Källa** | Var indikatorerna kommer ifrån. Den bestäms när flödet skapas: ett flöde från en annan källa är ett nytt flöde. |
-| **List-URL** | För en lista: `https`-adressen till en textfil med en IP-adress, en domän, en URL eller en filhash per rad. |
-| **Konfidens** | För en lista: hur säker listan är, 1 till 100. Varje indikator på listan får värdet, och det avgör [hotnivån](#hotnivåer); tomt är Medium. |
+| **List-URL** | För en lista: `https`-adressen till en textfil med en IP-adress eller ett adressintervall, en domän, en URL eller en filhash per rad. |
+| **Konfidens** | För en lista eller CrowdSec: hur säker källan är, 1 till 100. Var och en av dess indikatorer får värdet, och det avgör [hotnivån](#hotnivåer); tomt är Medium. |
 | **Google SecOps-anslutning** | För Google SecOps: anslutningen vars nyckel läser indikatorerna som Google SecOps hittade. **Anslut Google SecOps** öppnar **Anslutningar** när det inte finns någon. |
+| **Local API-URL** | För CrowdSec: där OneUptime når dess Local API, som en bouncers `api_url`, till exempel `http://127.0.0.1:8080`. Använd `https` överallt där anslutningen korsar ett nätverk. |
+| **Bouncer-API-nyckel** | För CrowdSec: nyckeln som `sudo cscli bouncers add oneuptime-threat-intel` skriver ut, för en egen bouncer för OneUptime. |
 | **Rot-URL för TAXII-API** | Serverns TAXII 2.1-API-rot, till exempel `https://taxii.example.com/api1/`. Samlingarna adresseras under den. |
 | **Samlings-id** | Samlingen som publicerar indikatorerna. |
-| **Hämtningsintervall (minuter)** | Hur ofta källan läses: 1 till 1440 minuter, 60 som standard. En lista läses högst var 15:e minut. |
+| **Hämtningsintervall (minuter)** | Hur ofta källan läses: 1 till 1440 minuter, 60 som standard och 5 för CrowdSec. En lista läses högst var 15:e minut. |
 | **Lägsta konfidens** | För en TAXII-samling eller Google SecOps: indikatorer med lägre confidence hoppas över, 0 till 100, och 0 behåller allt. Indikatorer utan confidence släpps alltid igenom. |
-| **Inloggning** | Hur OneUptime loggar in: **Ingen inloggning** för en offentlig samling, **Bearer-token** för en token från serverns operatör eller **Användarnamn och lösenord** för HTTP Basic-autentisering. |
+| **Inloggning** | Hur OneUptime loggar in: **Ingen inloggning** för en offentlig lista eller samling, **Bearer-token** för en token från en samlings operatör eller **Användarnamn och lösenord** för HTTP Basic-autentisering. |
 | **API-token**, **Användarnamn för Basic Auth** och **Lösenord för Basic Auth** | Efterfrågas bara för den valda inloggningen. |
 | **Öppna ett ärende vid matchning** | På som standard: varje händelse som nämner en indikator öppnar ett [ärende](/docs/telemetry/security-cases) om den, eller läggs till i det öppna ärende som redan handlar om den. |
 | **Larm och incidenter** | **Skapa ett larm** som standard: varje indikator som träffar öppnar ett larm. |
@@ -76,7 +79,7 @@ Inom en minut eller två visar flödets rad **Senast hämtad**, och **Sammanfatt
 | **Incidentallvar** | Som **Larmallvar**, för incidenter. |
 | **Skriv Detection Finding vid matchning** | På som standard: varje träff skriver ett fynd i händelseflödet. |
 
-Ett TAXII-flödes tokens och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom.
+Ett flödes tokens, nycklar och lösenord krypteras och visas aldrig igen efter att du har sparat dem. För att ändra dem väljer du **Uppdatera inloggningsuppgifter** i flödets rad och sedan **Bearer-token**, **Användarnamn och lösenord** eller **Ingen inloggning**, som rensar det sparade: ditt val ersätter flödets inloggning, så att spara en token rensar ett sparat lösenord, och tvärtom. En lista erbjuder ingen token. För ett CrowdSec-flöde frågar **Uppdatera inloggningsuppgifter** bara efter en ny **Bouncer-API-nyckel**, och flödets nästa hämtning läser alla beslut igen.
 
 ### Så hämtas ett flöde
 
@@ -88,16 +91,25 @@ Ett inaktiverat flöde varken hämtas eller matchas. Indikatorerna som det redan
 
 ### Så läses en lista
 
-- Varje hämtning laddar ned hela listan och läser den en rad i taget: det första värdet på en rad, fram till ett mellanslag, en tabb, ett kommatecken eller ett semikolon. Rader som börjar med `#`, `;` eller `//` är kommentarer, en port efter en adress eller en domän tas bort, och ett adressintervall som `198.51.100.0/24` hoppas över.
+- Varje hämtning laddar ned hela listan och läser den en rad i taget: det första värdet på en rad, fram till ett mellanslag, en tabb, ett kommatecken eller ett semikolon. Rader som börjar med `#`, `;` eller `//` är kommentarer, och en port efter en adress eller en domän tas bort. Ett adressintervall som `198.51.100.0/24` är en enda indikator, som varje adress i intervallet träffar: se [Adressintervall](#adressintervall).
 - Ett värde förblir en aktiv indikator i 2 dagar efter hämtningen som senast läste det, och ett värde som listan tar bort slutar träffa vid nästa hämtning. En lista som inte har ändrats skrivs om en gång per dag.
-- En lista rymmer högst 50 000 indikatorer. **Sammanfattning av senaste hämtning** berättar hur många som lästes, hur många rader som hoppades över och hur många som lämnades utanför.
+- En lista rymmer högst 50 000 indikatorer. **Sammanfattning av senaste hämtning** berättar hur många som lästes och hur många av dem som är adressintervall, hur många rader som hoppades över, och hur många som lämnades utanför.
 - Adressen måste använda `https` och följer samma utgående regler som en anslutning: i OneUptime Cloud avvisas en privat adress.
+- En lista bakom en inloggning hämtas med **Användarnamn och lösenord**, som HTTP Basic-autentisering, aldrig i adressen. Det är så CrowdSec Console levererar blocklistorna du prenumererar på: se [Läs CrowdSecs blocklistor](/docs/integrations/crowdsec#läs-crowdsecs-blocklistor).
 
 ### Så läses Google SecOps
 
 - Varje hämtning läser indikatorträffarna som Google SecOps har registrerat sedan förra hämtningen, med Mandiants attribut: den träffade domänen, adressen eller filhashen, dess confidence, dess kategori och de kampanjer och aktörer den är kopplad till. Den första hämtningen läser de senaste 7 dagarna.
 - En indikator förblir aktiv i 30 dagar efter att Google SecOps senast såg den, eller tills dess källa säger att den inte längre är aktiv, och en som en analytiker har tystat i Google SecOps slutar träffa även här.
 - En träff som Google SecOps markerar som ett aktivt intrång är Critical, och en med hög prioritet är minst High.
+
+### Så läses CrowdSecs beslut
+
+- Flödet läser Local API:s beslutsström, `GET /v1/decisions/stream`, så som en av dess bouncers gör: varje gällande beslut vid den första hämtningen och en gång per 24 timmar, och däremellan det som har ändrats sedan den senaste hämtningen.
+- Varje beslut är en indikator, en adress eller ett intervall, tills beslutet upphör. Ett som tagits bort i CrowdSec, med `cscli decisions delete`, slutar träffa vid nästa hämtning.
+- Varje beslut läses, även gemenskapens blocklistas och Console:s, utom OneUptimes egna bannlysningar ([Blockera adresser med CrowdSec](/docs/integrations/crowdsec#blockera-adresser-med-crowdsec)): en blockering kommer aldrig tillbaka som hotinformation.
+- En misslyckad hämtning, en ny **Local API-URL** och en ny **Bouncer-API-nyckel** får var och en nästa hämtning att läsa alla beslut igen, så att inget som CrowdSec har skickat missas.
+- **Sammanfattning av senaste hämtning** berättar om hämtningen läste alla beslut eller det som har ändrats, hur många indikatorer den läste och släppte, och vad den hoppade över.
 
 ## Vad som tas in
 
@@ -121,7 +133,22 @@ Jämförelser som är sammanfogade med `OR`, inom en `[...]` eller över flera, 
 [ipv4-addr:value = '198.51.100.7'] OR [url:value = 'http://evil.example/x']
 ```
 
-Alla andra mönster, med `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, en tidsbestämning som `WITHIN` eller en annan objekttyp, hoppas över i sin helhet och räknas som ej stödda i **Sammanfattning av senaste hämtning**. Att översätta bara en del av ett `AND`-mönster skulle träffa mycket mer än vad flödets författare avsåg.
+Alla andra mönster, med `AND`, `FOLLOWEDBY`, `NOT`, `LIKE`, `MATCHES`, `ISSUPERSET`, en tidsbestämning som `WITHIN` eller en annan objekttyp, hoppas över i sin helhet och räknas som ej stödda i **Sammanfattning av senaste hämtning**. Att översätta bara en del av ett `AND`-mönster skulle träffa mycket mer än vad flödets författare avsåg.
+
+### Adressintervall
+
+En indikator kan ange ett intervall av IPv4- eller IPv6-adresser: en listas `198.51.100.0/24`, ett CrowdSec-beslut om ett intervall, eller ett STIX-mönster skrivet på något av de två sätt som STIX skriver ett på:
+
+```text
+[ipv4-addr:value ISSUBSET '198.51.100.0/24']
+[ipv6-addr:value = '2001:db8::/32']
+```
+
+- Varje adress i intervallet träffar det, med intervallets egen konfidens, exakt så länge intervallet är aktivt: från dess `valid_from` till dess `valid_until`, eller tills det återkallas eller listan tar bort det. Adresserna i det har ingen egen giltighet.
+- En adress som också finns med för sig själv, eller också ligger i ett smalare intervall, är en träff för var och en av indikatorerna. Där en av dem måste väljas, i den märkning som en händelse får när den kommer in, vinner den säkraste, och av två lika säkra den smalaste: adressen själv före ett intervall, ett `/24` före det `/16` som omger det.
+- Ett intervall sparas skrivet på ett sätt, som sin första adress och sin längd, så `198.51.100.77/24` är `198.51.100.0/24` och `2001:DB8:0:0::/32` är `2001:db8::/32`. Ett intervall med en enda adress, till exempel `/32`, är den adressen. En IPv4-adress som en händelse skriver som IPv6, till exempel `::ffff:198.51.100.9`, är IPv4-adressen.
+- Ett intervall som är bredare än `/8` för IPv4, eller `/16` för IPv6, skulle träffa en stor del av internet: det hoppas över, räknas i **Sammanfattning av senaste hämtning** och matchas aldrig.
+- Ett intervalls larm, ärende och fynd nämner de adresser i det som dina händelser nämnde, och det är de adresserna som en playbook agerar på och vars risk stiger.
 
 ### Hur länge en indikator är aktiv
 
@@ -135,19 +162,19 @@ Tabellen **Indikatorer** listar indikatorerna som de är lagrade, med en **Statu
 
 ### Märkta när händelser kommer in
 
-Varje inkommande säkerhetshändelse, från intags-API:et eller en anslutning, kontrolleras mot dina aktiva indikatorer innan den lagras. När en av dess observables (IP-adresserna, värdarna, domänerna, hasharna och användarna som hämtats från händelsen) är lika med en indikators värde, stämplas händelsen med de här attributen:
+Varje inkommande säkerhetshändelse, från intags-API:et eller en anslutning, kontrolleras mot dina aktiva indikatorer innan den lagras. När en av dess observables (IP-adresserna, värdarna, domänerna, hasharna och användarna som hämtats från händelsen) är lika med en indikators värde, eller är en adress i en indikators intervall, stämplas händelsen med de här attributen:
 
 | Attribut | Värde |
 | --- | --- |
 | `threat.matched` | Alltid `"true"` på en märkt händelse |
-| `threat.indicator_id` | STIX-indikatorns ID, eller `list` eller `google-secops` för de källorna |
+| `threat.indicator_id` | STIX-indikatorns ID, `list` eller `google-secops` för de källorna, eller `crowdsec-decision:<id>` för ett CrowdSec-beslut |
 | `threat.indicator_type` | Indikatorns typ, till exempel `ipv4-addr` eller `file-hash-sha256` |
-| `threat.indicator_value` | Värdet som träffade, med gemener |
+| `threat.indicator_value` | Värdet som träffade, med gemener: själva intervallet för en adress i ett intervall |
 | `threat.feed` / `threat.feed_id` | Flödet som indikatorn kom från |
 | `threat.confidence` | Indikatorns STIX-confidence |
 | `threat.match_count` | Hur många av händelsens observables som träffade en indikator |
 
-När flera indikatorer träffar en händelse är det den med högst confidence som fyller i de här värdena. De är vanliga attribut, så du kan söka på dem under **Händelser**, filtrera monitorer för säkerhetshändelser med dem och använda dem i detektionsregler:
+När flera indikatorer träffar en händelse är det den med högst confidence som fyller i de här värdena, och av två lika säkra den smalaste. De är vanliga attribut, så du kan söka på dem under **Händelser**, filtrera monitorer för säkerhetshändelser med dem och använda dem i detektionsregler:
 
 ```yaml title="threat-intel-logon.yml"
 title: High-confidence indicator in a successful logon
@@ -181,7 +208,7 @@ Varje minut matchas varje aktiverat flödes aktiva indikatorer mot händelserna 
 | Attribut | Värde |
 | --- | --- |
 | `oneuptime.threat.feed_id` / `oneuptime.threat.feed_name` | Flödet |
-| `oneuptime.threat.indicator_id` | STIX-indikatorns ID, eller `list` eller `google-secops` för de källorna |
+| `oneuptime.threat.indicator_id` | STIX-indikatorns ID, `list` eller `google-secops` för de källorna, eller `crowdsec-decision:<id>` för ett CrowdSec-beslut |
 | `oneuptime.threat.indicator_type` / `oneuptime.threat.indicator_value` | Det som träffade |
 | `oneuptime.threat.confidence` | Indikatorns confidence |
 | `oneuptime.threat.match_count` | Hur många händelser som ligger bakom det här fyndet |
@@ -238,6 +265,10 @@ Matchningen jämför en indikators värde med en händelses observables, inte me
 Anslutningens tjänstkonto får inte söka bland indikatorträffar: ge det `roles/chronicle.viewer`. Om anslutningen har tagits bort säger flödet det: redigera det och välj en annan **Google SecOps-anslutning**.
 :::
 
+:::details Senaste fel för ett CrowdSec-flöde säger att Local API avvisade bouncerns API-nyckel
+Local API känner inte till någon bouncer med den nyckeln: lägg till en med `sudo cscli bouncers add oneuptime-threat-intel` och spara dess nyckel med **Uppdatera inloggningsuppgifter**. `could not be reached` betyder att Local API lyssnar där OneUptime inte kan nå den, på `127.0.0.1` om inte `api.server.listen_uri` säger något annat, och `HTTP 404` att **Local API-URL** inte är en Local API:s: det är adressen i en bouncers `api_url`, utan `/v1`.
+:::
+
 :::details En träff öppnade inget larm
 **Larm och incidenter** är satt till **Deklarera en incident** eller **Ingetdera**, eller ett larm för samma flöde och värde är fortfarande öppet, och senare träffar slås ihop med det. Ett projekt behöver minst en larmallvarlighetsgrad för att ett flöde ska kunna öppna larm.
 :::
@@ -247,5 +278,6 @@ Anslutningens tjänstkonto får inte söka bland indikatorträffar: ge det `role
 :::cards
 - [Säkerhetshändelser](/docs/telemetry/security-events): Skicka händelser, sök i dem och skriv detektionsregler.
 - [Google SecOps](/docs/integrations/google-secops): Hämta in Chronicles detektioner och händelser.
+- [CrowdSec](/docs/integrations/crowdsec): Läs dess beslut som ett flöde, och bannlys adresserna på din blocklista där.
 - [Behörighetsreferens](/docs/permissions/reference): Security-rollerna, och vad var och en kan göra.
 :::

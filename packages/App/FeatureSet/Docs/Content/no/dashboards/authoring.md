@@ -11,7 +11,7 @@ For å opprette et dashbord åpner du **Produkter → Dashbord** og klikker på 
 
 ## Før du begynner
 
-Prosjekteiere og -administratorer kan opprette og redigere alle dashbord. Alle andre trenger en teamtillatelse: `CreateDashboard` for å opprette dashbord og `EditDashboard` for å endre dem. Prosjektmedlemmer og seere kan lese dashbord uten noen av dem. Den som ikke kan redigere et dashbord, kan likevel åpne **⋯**-menyen, der **Rediger dashbord** er låst og forteller hvilken tillatelse som trengs.
+Prosjekteiere og Prosjektadministratorer kan opprette og redigere alle dashbord. Alle andre trenger en teamtillatelse: `CreateDashboard` for å opprette dashbord og `EditDashboard` for å endre dem. Prosjektmedlemmer og Lesere kan lese dashbord uten noen av dem. Den som ikke kan redigere et dashbord, kan likevel åpne **⋯**-menyen, der **Rediger dashbord** er låst og forteller hvilken tillatelse som trengs.
 
 ## Opprett dashbordet
 
@@ -37,11 +37,13 @@ Malene, etter kategorien velgeren viser dem under:
 
 | Kategori | Maler |
 | --- | --- |
-| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Overvåking og APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Hendelseshåndtering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Anbefalt** har Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard og Metrics Dashboard. En mal er et utgangspunkt, ikke en kobling: når dashbordet er opprettet, endrer du det som du vil. Malen oppdaterer det ikke senere.
+
+Hver infrastrukturmal viser bare sin egen slags ressurs, gjennom variabelens [Ressurstype](/docs/dashboards/variables#telemetry-attribute): et Docker Swarm Dashboard i et prosjekt uten swarm forblir tomt, og sier det, i stedet for å vise containerne og loggene til alt annet.
 
 ## Rediger og lagre
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Endringene dine er bare dine til du lagrer dem. Ingenting lagres mens du redigerer, så andre ser fortsatt dashbordet slik det var.
+Endringene dine er bare dine til du lagrer dem. Ingenting lagres mens du redigerer, så andre ser fortsatt dashbordet slik det var. Så snart du endrer noe, viser verktøylinjen **Ulagrede endringer** der det sto **Redigerer**.
 
 - **Lagre endringer** lagrer widgetene, plasseringene og størrelsene deres, variablene, og standardtidsrommet og den automatiske standardoppdateringen, alt på én gang, og går tilbake til visningsmodus. Hvis lagringen blir avvist, for eksempel fordi du har mistet tillatelsen i mellomtiden, blir du i redigeringsmodus med endringene dine, og årsaken står over rutenettet.
-- **Avbryt** spør først, fordi den kaster endringene dine: **Forkast endringer** går tilbake til dashbordet slik det ble lagret, og **Fortsett å redigere** tar deg tilbake til arbeidet ditt.
+- **Avbryt** går tilbake til visningsmodus. Hvis du har endret noe, spør den først, fordi den kaster endringene dine: **Forkast endringer** går tilbake til dashbordet slik det ble lagret, og **Fortsett å redigere** tar deg tilbake til arbeidet ditt.
+
+Å forlate dashbordet med ulagrede endringer spør også først. En lenke i sidemenyen, brødsmulestien eller topplinjen, eller nettleserens Tilbake- og Fremover-knapper, åpner **Forlate uten å lagre?** med tre valg: **Lagre endringer** lagrer dashbordet og går deretter videre til siden du var på vei til, **Fortsett å redigere** blir på dashbordet med endringene dine, og **Forkast endringer** går videre uten å lagre. Blir lagringen avvist, blir du på dashbordet, og spørsmålet sier hvorfor. Lukker eller laster du inn fanen på nytt, spør nettleseren med sin egen dialog. Et dashbord du åpnet for redigering og ikke endret, spør ikke om noe, og det gjør heller ikke et du nettopp har lagret.
 
 Mens du redigerer, står den automatiske oppdateringen på pause, og et zoomet tidsintervall går tilbake til intervallet du valgte.
 
@@ -76,7 +80,7 @@ Klikk på den. Widgeten havner på det første ledige stedet i rutenettet der de
 
 ### Angi hva den viser
 
-Innstillingsdialogen viser en **Live Preview** av widgeten over innstillingene, og forhåndsvisningen følger hver endring du gjør. Velg hva widgeten leser (en metrikkspørring, et filter, en tekst) og hvordan den ser ut, og klikk deretter på **Ferdig**.
+Innstillingsdialogen viser en **Live Preview** av widgeten over innstillingene, og forhåndsvisningen følger hver endring du gjør. Velg hva widgeten leser (en målingsspørring, et filter, en tekst) og hvordan den ser ut, og klikk deretter på **Bruk** for å beholde endringene dine eller **Avbryt** for å forkaste redigeringer av den widgeten.
 
 ### Plasser den
 
@@ -102,7 +106,7 @@ For å endre en widget senere klikker du på den mens du redigerer. Innstillinge
 
 I visningsmodus angir verktøylinjens tidsintervallvelger vinduet som alle diagram-, tall-, logg- og sporwidgets leser. Velg en forhåndsinnstilling fra de siste 5 minuttene til de siste 3 månedene, eller en egendefinert start og slutt. Dashbordet åpnes på standardtidsrommet sitt: den siste timen, med mindre noen som redigerer det, velger et annet.
 
-Lister over hendelser, varsler, overvåkinger og ressurser viser den nåværende tilstanden sin, uansett tidsintervall.
+Lister over hendelser, varsler, monitorer og ressurser viser den nåværende tilstanden sin, uansett tidsintervall.
 
 Ved siden av tidsintervallet leser menyen for automatisk oppdatering hver widget på nytt med 5 sekunders, 10 sekunders, 30 sekunders, 1 minutts, 5 minutters eller 15 minutters mellomrom, med en nedtelling til neste oppdatering. La den være av mens du feilsøker, slik at visningen står stille. Dashbordet åpnes med den automatiske standardoppdateringen sin: av, med mindre noen som redigerer det, velger en annen.
 
@@ -132,7 +136,13 @@ Zoom fungerer bare i visningsmodus; i redigeringsmodus flytter og skalerer dra i
 
 ## Fullskjerm
 
-**⋯ → Fullskjerm** viser dashbordets widgets på hele skjermen, for en veggskjerm eller et møte. Trykk Esc for å gå ut.
+Fullskjerm viser bare dashbordet, på hele skjermen: verktøylinjen og widgetene, uten topplinje, sidemeny eller brødsmulesti rundt. Alt virker som på dashbordets side, og for de samme personene: redigering, å legge til og fjerne widgets, tidsintervallet, automatisk oppdatering og variablene.
+
+- **Fullskjerm**, den kvadratiske knappen på slutten av dashbordets verktøylinje, eller **⋯ → Fullskjerm** viser dashbordet i fullskjerm. Nettleseren din går også i fullskjerm, der den tillater det.
+- **Åpne i ny fane**, i dashbordets **⋯**-meny eller i en rads **⋯**-meny i listen **Dashbord**, åpner dashbordet i fullskjerm i en egen fane. I den fanen setter **Fyll skjermen** også nettleseren din i fullskjerm.
+- **Avslutt fullskjerm**, eller Esc, går tilbake til dashbordets side og tar også nettleseren din ut av fullskjerm. Etter **Fyll skjermen** tar den første Esc bare nettleseren din ut av fullskjerm.
+
+Et dashbord i fullskjerm har sin egen adresse, som slutter på `?view=full-screen`: lagre den som bokmerke eller åpne den på en veggskjerm, og dashbordet åpnes i fullskjerm. Bruk en [spilleliste](/docs/dashboards/playlists) for å vise flere dashbord etter hverandre på en skjerm.
 
 ## Tips for dashbord som eldes godt
 

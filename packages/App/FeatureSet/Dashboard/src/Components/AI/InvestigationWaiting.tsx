@@ -4,6 +4,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { getTranslatedLineDirection } from "Common/UI/Utils/LineDirection";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -103,7 +104,7 @@ const InvestigationWaiting: FunctionComponent<ComponentProps> = (
            * does. Its side-by-side margin would only indent it here, and its
            * phone-sized text would wrap the label.
            */}
-          <div className="flex-shrink-0 [&>button]:ml-0 [&>button]:text-sm [&>button]:md:ml-0">
+          <div className="flex-shrink-0 [&>button]:text-sm">
             <Button
               {...(props.startNowButtonId
                 ? { id: props.startNowButtonId }
@@ -118,9 +119,21 @@ const InvestigationWaiting: FunctionComponent<ComponentProps> = (
               dataTestId="investigate-now"
             />
           </div>
+          {/*
+           * A refusal the Dashboard words reads as the page does, even when
+           * it starts with a name in Latin letters ("OneUptime AI ..." in
+           * Arabic and Persian); one it does not word is the server's
+           * English, which on a page read from the right reads from the
+           * left, so its full stop stays at its end
+           * (getTranslatedLineDirection).
+           */}
           {props.startError ? (
             <p
               role="alert"
+              dir={getTranslatedLineDirection(
+                props.startError,
+                translator.language,
+              )}
               data-testid="investigate-now-error"
               className="text-sm leading-6 text-red-600"
             >

@@ -85,7 +85,7 @@ Terraform으로 관리하려는 모니터, 상태 페이지 또는 다른 리소
 
 이 페이지들에는 시크릿이 절대 표시되지 않습니다. 구성에 시크릿이 필요하면(예: 모니터의 `Authorization` 헤더) `sensitive`로 표시한 Terraform 변수에서 읽습니다. 필요 없는 시크릿은 빠지며, Terraform은 OneUptime에 있는 값을 그대로 둡니다.
 
-같은 섹션에는 리소스용 `curl` 명령이 있는 **API** 페이지, 같은 요청을 `oneuptime` 명령으로 보여 주는 **CLI** 페이지, 그리고 Claude, GitHub Copilot 또는 Cursor를 [MCP 서버](/docs/ai/mcp-server)에 연결하는 **AI 어시스턴트** 페이지도 있습니다.
+같은 섹션에는 리소스를 [Crossplane 프로바이더](/docs/crossplane/index)의 매니페스트로 보여 주는 **Crossplane** 페이지, 리소스용 `curl` 명령이 있는 **API** 페이지, 같은 요청을 `oneuptime` 명령으로 보여 주는 **CLI** 페이지, 그리고 Claude, GitHub Copilot 또는 Cursor를 [MCP 서버](/docs/ai/mcp-server)에 연결하는 **AI 어시스턴트** 페이지도 있습니다.
 
 ## 관리할 수 있는 것
 
@@ -103,8 +103,8 @@ Terraform으로 관리하려는 모니터, 상태 페이지 또는 다른 리소
 | `oneuptime_team`, `oneuptime_team_member` | 팀과 그 구성원 |
 | `oneuptime_on_call_policy`, `oneuptime_escalation_rule` | 온콜 정책과, 정책이 순서대로 호출하는 규칙 |
 | `oneuptime_incident`, `oneuptime_incident_severity`, `oneuptime_incident_state` | 인시던트와 그 심각도 및 상태 |
-| `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | 알림과 그 심각도 및 상태 |
-| `oneuptime_scheduled_maintenance_event` | 예약된 유지 관리 기간 |
+| `oneuptime_alert`, `oneuptime_alert_severity`, `oneuptime_alert_state` | 경고와 그 심각도 및 상태 |
+| `oneuptime_scheduled_maintenance_event` | 예정된 유지 관리 기간 |
 | `oneuptime_probe` | 여러분의 네트워크에서 확인하는 자체 프로브 |
 
 [Terraform Registry](https://registry.terraform.io/providers/oneuptime/oneuptime/latest/docs)에는 모든 리소스와 그 속성이 모두 나와 있습니다.
@@ -161,7 +161,7 @@ moved {
 
 다음 두 종류의 값은 서버의 것이므로 쓰지 않습니다.
 
-- **리소스 내부의 ID.** 모니터의 단계와 기준, 그리고 그 인시던트 및 알림 템플릿에는 서버가 부여하고 모든 apply에서 유지하는 ID가 있습니다. 그래서 인시던트는 자신을 연 기준을 계속 가리킵니다.
+- **리소스 내부의 ID.** 모니터의 단계와 기준, 그리고 그 인시던트 및 경고 템플릿에는 서버가 부여하고 모든 apply에서 유지하는 ID가 있습니다. 그래서 인시던트는 자신을 연 기준을 계속 가리킵니다.
 - **서버가 최신으로 유지하는 것.** 모니터의 현재 상태나 마지막으로 heartbeat를 받은 시각은 `terraform plan`과 `terraform apply`가 끝나는 사이에 바뀔 수 있습니다. 프로바이더는 여러분이 설정하지 않은 모든 것에 대해 계획된 값을 유지하고, 다음 refresh에서 서버의 값을 읽습니다. 그래서 이 때문에 apply가 실패하거나 변경으로 표시되는 일은 없습니다.
 
 ## 도움 받기

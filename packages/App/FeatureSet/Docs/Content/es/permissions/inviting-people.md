@@ -26,7 +26,7 @@ flowchart TB
 
 ## Antes de empezar
 
-- **Un rol que pueda invitar.** Project Owner, Project Admin o un rol con el permiso **Invite New Members**. Solo puede invitar a personas a un equipo cuyos permisos usted mismo tenga, porque una invitación les da el acceso del equipo.
+- **Un rol que pueda invitar.** Propietario del proyecto, Administrador del proyecto o un rol con el permiso **Invite New Members**. Solo puede invitar a personas a un equipo cuyos permisos usted mismo tenga, porque una invitación les da el acceso del equipo.
 - **En OneUptime Cloud, espacio en su plan.** Cada persona del proyecto es un asiento en su factura desde el momento en que se la invita. El plan Free tiene espacio para una persona. Consulte [Facturación y uso](/docs/configuration/billing#su-plan-y-sus-asientos).
 - **Sin SCIM Push Groups.** Mientras su proveedor de identidad gestione los equipos del proyecto mediante SCIM Push Groups, las personas se invitan y se quitan allí, no en OneUptime.
 
@@ -43,15 +43,17 @@ Haga clic en **Invitar usuario**. Se abre el diálogo **Invitar a un nuevo usuar
 
 ### Escribir su dirección de correo
 
-Escriba su dirección en **Correo electrónico**. Si ninguna cuenta de OneUptime la usa todavía, el diálogo también pide un **Nombre**, con el que empieza su nueva cuenta.
+Escriba su dirección en **Correo electrónico**. Mientras escribe, **Correo electrónico** sugiere a las personas del proyecto por nombre o dirección, e indica quién está **Invitado** y quién **Ya está en este equipo**: haga clic en una para rellenar su dirección. En un servidor autoalojado, a un administrador maestro también se le ofrecen las demás cuentas del servidor, marcadas como **Aún no está en este proyecto**, y también a quien pueda invitar a personas, una vez que un administrador maestro lo permita en el Admin Dashboard. Para una dirección que escriba usted, el diálogo también pide un **Nombre**, que es opcional: si esa persona aún no tiene cuenta de OneUptime, se creará con ese nombre. Hasta que acepte, el proyecto la muestra con ese nombre, o solo con su dirección, nunca con el nombre ni la foto de su propia cuenta. Los formularios de invitación del Admin Dashboard sugieren personas de la misma manera.
 
 ### Elegir su equipo
 
-**Equipo** empieza en el equipo de miembros del proyecto: el equipo que tiene Project Member para todo el proyecto, o si no, el llamado Members. Elija otro equipo para darle más acceso, o menos. **Equipo** queda vacío cuando el proyecto no tiene ese equipo, o cuando usted no podría invitar a nadie a él.
+**Equipo** empieza en el equipo de miembros del proyecto: el equipo que tiene Miembro del proyecto para todo el proyecto, o si no, el llamado Members. Elija otro equipo para darle más acceso, o menos. **Equipo** queda vacío cuando el proyecto no tiene ese equipo, o cuando usted no podría invitar a nadie a él.
 
 ### Enviar la invitación
 
 Haga clic en **Invitar**. OneUptime envía la invitación por correo y abre la página de la persona. Aparece como **Invitación enviada** hasta que acepta.
+
+En un servidor autoalojado que aún no puede enviar correos electrónicos, no sale ningún correo y la persona aparece como **Invitado**. Un administrador maestro ve primero **Envíale su enlace de invitación**: copie el enlace, envíeselo usted mismo y luego haga clic en **Hecho**. Cualquier otra persona pide al administrador del servidor que [configure el correo](/docs/emails/smtp#abrir-el-formulario). Configurar el correo más tarde no envía las invitaciones hechas antes: la persona entra con su enlace de invitación, o registrándose con la dirección invitada.
 :::
 
 > [!TIP]
@@ -59,7 +61,13 @@ Haga clic en **Invitar**. OneUptime envía la invitación por correo y abre la p
 
 ## Aceptar una invitación
 
-El correo de invitación nombra el proyecto. Su botón es **Create Your Account** para quien aún no tiene cuenta de OneUptime y **Sign In to OneUptime** para quien ya tiene una. Una vez que inicia sesión, acepta en uno de dos lugares:
+El correo de invitación nombra el proyecto y a quien la invitó. Su botón es **Create Your Account** para quien aún no tiene cuenta de OneUptime y **Sign In to OneUptime** para quien ya tiene una. Cuando el SSO vaya a gestionar su inicio de sesión, porque el proyecto gestiona el inicio de sesión de sus personas con SSO y también todos los demás proyectos a los que pertenece, o porque todo el servidor exige SSO, el correo lo dice en su lugar, y su botón es **Sign In with SSO**.
+
+**Create Your Account** abre la página de registro con su dirección y el nombre que usted escribió ya rellenados, y dice qué proyecto la invitó y quién. Registrarse allí la une al proyecto, sin nada más que aceptar. **Sign In with SSO** abre la misma página, que ofrece inicio de sesión único en lugar de una contraseña: iniciar sesión allí con uno de los proveedores de identidad del proyecto la une al proyecto.
+
+En un servidor autoalojado que aún no puede enviar correos electrónicos, nadie recibe un correo: el enlace de invitación que recibe en su lugar abre la misma página de registro, o la página de inicio de sesión para quien ya tiene una cuenta.
+
+Quien inicia sesión, o se registra de otra forma, acepta en uno de dos lugares:
 
 | Dónde está | Qué ve | En qué hace clic |
 | --- | --- | --- |
@@ -74,9 +82,9 @@ Al aceptar entra en el proyecto al instante, con los permisos de su equipo y la 
 
 | Columna | Qué muestra |
 | --- | --- |
-| **Usuario** | Su nombre y su dirección de correo. |
+| **Usuario** | Su nombre y su dirección de correo. Hasta que acepte, el nombre que usted escribió para esa persona, si lo hay. |
 | **Equipos** | Cada equipo del proyecto del que forma parte, o al que está invitada. |
-| **Estado** | **Miembro** una vez que se unió, con el número de invitaciones a otros equipos que aún no aceptó. **Invitación enviada** hasta entonces. |
+| **Estado** | **Miembro** una vez que se unió, con el número de invitaciones a otros equipos que aún no aceptó. **Invitación enviada** hasta entonces, o **Correo no enviado** cuando el servicio de correo rechazó su último correo de invitación. En un servidor autoalojado que aún no puede enviar correos electrónicos, **Invitado** en su lugar: la invitación se crea, pero no se envía ningún correo. |
 
 Filtre la lista por **Usuario**, **Estado** o **Equipo**. Haga clic en una fila para abrir la página de la persona:
 
@@ -84,7 +92,7 @@ Filtre la lista por **Usuario**, **Estado** o **Equipo**. Haga clic en una fila 
 | --- | --- |
 | **Perfil** | Su nombre, su dirección de correo, su foto y su ID de usuario. |
 | **Equipos** | Los equipos de los que forma parte. Añada o quite un equipo aquí. |
-| **Preparación**, **Métodos de notificación**, **Reglas de guardia** | Si se le puede avisar de una guardia, y cómo. Lo ven los Project Owners, los Project Admins, la propia persona y quien pueda leer las reglas de notificación de los demás. Consulte [Preparación e informes](/docs/on-call/readiness). |
+| **Preparación**, **Métodos de notificación**, **Cómo contactarme** | Si se le puede avisar de una guardia, y cómo. Lo ven los Propietarios del proyecto, los Administradores del proyecto, la propia persona y quien pueda leer las reglas de notificación de los demás. Consulte [Preparación e informes](/docs/on-call/readiness). |
 | **Campos personalizados** | Los campos personalizados del proyecto para personas, si los tiene. |
 | **Eliminar del proyecto** | Sacarla del proyecto. |
 
@@ -99,6 +107,8 @@ En **Usuarios**, haga clic en la persona y luego en **Equipos**.
 
 Haga clic en **Invitar**, elija el **Equipo** y haga clic en **Invitar** en el diálogo. Un miembro está en el nuevo equipo al instante. Quien aún no se unió recibe una invitación más, y aceptar cualquiera de las dos acepta ambas.
 
+Su proyecto envía por correo a una persona como máximo una invitación por hora. Una invitación dentro de la hora siguiente al último correo, a otro equipo o después de quitarla, se crea, pero no sale un segundo correo hasta que la persona acepte o rechace una de ellas. **Reenviar invitación** en el menú de la fila de la persona en **Usuarios** sigue enviando uno.
+
 ### Quitarla de un equipo
 
 Haga clic en **Eliminar** en la fila del equipo. Si es el último equipo al que se unió, quitarlo la saca del proyecto, y el diálogo lo dice antes de que cambie nada.
@@ -110,18 +120,20 @@ El equipo Owners conserva siempre al menos un miembro que se unió, para que un 
 
 En **Usuarios**, abra el menú de la fila de la persona, **⋯**, y haga clic en **Eliminar del proyecto**. O abra a la persona y elija **Eliminar del proyecto** en su menú lateral. Para quitar a varias personas a la vez, seleccione sus filas y elimine la selección: cada una se quita de la misma forma.
 
+Si su rol solo quita personas de algunos equipos, como los suyos, **Eliminar del proyecto** queda bloqueado para alguien que también está en un equipo del que usted no puede quitarlo, y nombra los equipos que lo mantienen en el proyecto, los que usted puede ver. Quitar a varias personas a la vez lo deja fuera, y lo dice.
+
 Quitar a alguien lo saca de cada equipo del proyecto. Pierde el acceso al instante, aunque tenga la sesión iniciada, se le quita de los calendarios de guardia y de las reglas de escalado, y deja de recibir las notificaciones del proyecto. Su cuenta de OneUptime no se elimina, y puede volver a invitarlo. [Usuarios, equipos y permisos](/docs/permissions/index#usuarios) enumera todo lo que se lleva salir de un proyecto.
 
 ## Otras formas de unirse
 
 - **Inicio de sesión único.** Quien inicia sesión por primera vez con el proveedor de identidad del proyecto se une a los equipos que nombra el proveedor. Consulte [Roles y equipos para usuarios de SSO](/docs/identity/sso#roles-y-equipos-de-los-usuarios-de-sso).
 - **SCIM.** Su proveedor de identidad crea a las personas y las añade a los equipos predeterminados de la conexión. Consulte [SCIM](/docs/identity/scim#cómo-se-aprovisiona-un-usuario-de-proyecto).
-- **El Admin Dashboard.** En una instalación autoalojada, un administrador maestro puede añadir a alguien a un proyecto y aceptar la invitación por esa persona. Consulte [Usuarios, equipos y permisos](/docs/permissions/index#usuarios).
+- **El Admin Dashboard.** En una instalación autoalojada, un administrador maestro puede añadir a alguien a un proyecto y aceptar la invitación por esa persona. Consulte [Usuarios, equipos y permisos](/docs/permissions/index#usuarios). Un administrador maestro también puede crear la cuenta de alguien en **Usuarios** con **Crear Usuario**: introduce un nombre y un correo, y OneUptime envía a esa dirección un enlace para elegir una contraseña, que funciona una vez, durante 7 días. Para establecer él mismo la contraseña, abre **Más campos**. Si el correo no se envía, se le muestra el enlace para que lo envíe él mismo.
 
 ## Solución de problemas
 
-:::details "This user has already been invited to this team"
-Ya está en ese equipo, como miembro o con una invitación que no aceptó. Ábrala en **Usuarios** para ver sus equipos, o invítela a otro equipo.
+:::details "This person has already been invited to this team, or is a member of it"
+Ya está en ese equipo, como miembro o con una invitación que no aceptó. Ábrala en **Usuarios** para ver sus equipos, o invítela a otro equipo. Si aún no se ha unido, **Reenviar invitación** en el menú de su fila le envía de nuevo el correo de invitación.
 :::
 
 :::details "You have reached the user limit for the free plan"
@@ -129,11 +141,27 @@ En OneUptime Cloud, un proyecto en el plan Free tiene espacio para una persona. 
 :::
 
 :::details "Too many invitations were sent to this email address in the last hour"
-A una dirección se le pueden enviar 10 invitaciones por hora, a proyectos y páginas de estado privadas en conjunto, las envíe quien las envíe. Espera una hora y vuelve a invitar a la persona.
+Su proyecto puede enviar a una dirección 10 invitaciones por hora, a sus equipos y sus páginas de estado privadas en conjunto. Las invitaciones de otros proyectos no cuentan. Espere una hora y vuelva a invitar a la persona.
+:::
+
+:::details "This invitation cannot be sent right now"
+OneUptime no envía a una dirección más de 50 invitaciones por hora desde todos los proyectos en conjunto, y esta superaría ese límite. No se creó nada. Vuelva a intentarlo dentro de una hora.
+:::
+
+:::details "You can remove this person from only some of their teams, so you can't remove them from the project"
+Su rol solo quita personas de algunos equipos del proyecto, como los suyos, y esta persona también está en otros. Quítela de sus propios equipos en su página **Equipos**, o pida a un Propietario del proyecto o a un Administrador del proyecto que la quite del proyecto.
 :::
 
 :::details El correo de invitación no llegó, o su enlace caducó
 La invitación no depende del correo. Pídale que se registre con la dirección invitada: OneUptime envía a esa dirección un enlace nuevo para terminar de crear la cuenta. Quien ya tiene una cuenta inicia sesión y encuentra la invitación esperándole.
+
+Para ver si salió, abra la pestaña **Correo electrónico** de los **Registros de notificación** del proyecto: la fila de cada invitación dice si se envió, y por qué no. En un servidor autoalojado, un administrador maestro también encuentra cada correo que el servidor no pudo enviar en su [registro de correos](/docs/emails/email-providers#ver-lo-que-envió-el-servidor).
+
+En un servidor autoalojado que aún no puede enviar correos electrónicos, registrarse tampoco puede enviarle un enlace nuevo por correo: en su lugar, le indica que pida su enlace de invitación. Cuando el administrador del servidor haya [configurado el correo](/docs/emails/smtp#abrir-el-formulario), registrarse funciona como se describe arriba. Hasta entonces, un administrador maestro puede enviarle un enlace nuevo, que funciona una vez, solo para esa dirección, durante 7 días: en **Usuarios**, abra el menú de la fila de la persona, **⋯**, y haga clic en **Obtener enlace de invitación**.
+:::
+
+:::details Una persona muestra Correo no enviado
+El servicio de correo rechazó su último correo de invitación, así que no le llegó nada. Señale **Correo no enviado**, o tóquelo, para ver el motivo, tal como lo dice la pestaña **Correo electrónico** de los **Registros de notificación** del proyecto. Compruebe la dirección a la que invitó y, cuando el correo funcione, abra el menú de la fila de la persona en **Usuarios**, **⋯**, y haga clic en **Reenviar invitación**: vuelve a aparecer como **Invitación enviada** en cuanto sale. En un servidor autoalojado, el administrador del servidor puede enviarle su enlace de invitación en su lugar: un administrador maestro hace clic en **Obtener enlace de invitación** en el mismo menú.
 :::
 
 :::details Invitar usuario dice que los usuarios se gestionan con SCIM Push Groups

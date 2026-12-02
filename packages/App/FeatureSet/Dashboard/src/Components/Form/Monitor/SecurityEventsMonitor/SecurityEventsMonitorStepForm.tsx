@@ -1,5 +1,5 @@
+import { TELEMETRY_SERVICE_PICKER } from "../TelemetryScopePickers";
 import MonitorStepSecurityEventsMonitor from "Common/Types/Monitor/MonitorStepSecurityEventsMonitor";
-import Service from "Common/Models/DatabaseModels/Service";
 import React, { FunctionComponent, ReactElement } from "react";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import OcsfSeverity from "Common/Types/SecurityEvent/OcsfSeverity";
@@ -14,8 +14,8 @@ import {
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
-import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
-import HorizontalRule from "Common/UI/Components/HorizontalRule/HorizontalRule";
+import Card from "Common/UI/Components/Card/Card";
+import CardFormSections from "Common/UI/Components/Card/CardFormSections";
 import SecurityEventsMonitorPreview from "../../../Monitor/SecurityEventsMonitor/SecurityEventsMonitorPreview";
 import SecurityEventAttributeUtil from "../../../SecurityEvents/SecurityEventAttributeUtil";
 import SecurityEventsWatchlistFilters from "./SecurityEventsWatchlistFilters";
@@ -52,7 +52,6 @@ export interface ComponentProps {
   onMonitorStepSecurityEventsMonitorChanged: (
     monitorStepSecurityEventsMonitor: MonitorStepSecurityEventsMonitor,
   ) => void;
-  telemetryServices: Array<Service>;
 }
 
 const SecurityEventsMonitorStepForm: FunctionComponent<ComponentProps> = (
@@ -199,6 +198,8 @@ const SecurityEventsMonitorStepForm: FunctionComponent<ComponentProps> = (
                 return {
                   label: eventClass.name,
                   value: eventClass.name,
+                  // OCSF's own name for the class, as the standard writes it.
+                  isUserContent: true,
                 };
               },
             ),
@@ -213,15 +214,8 @@ const SecurityEventsMonitorStepForm: FunctionComponent<ComponentProps> = (
               telemetryServiceIds: true,
             },
             fieldType: FormFieldSchemaType.MultiSelectDropdown,
-            dropdownOptions: props.telemetryServices.map(
-              (telemetryService: Service) => {
-                return {
-                  label: telemetryService.name!,
-                  value: telemetryService.id?.toString() || "",
-                };
-              },
-            ),
-            title: "Filter by Telemetry Service",
+            dropdownModal: TELEMETRY_SERVICE_PICKER,
+            title: "Filter by Service",
             description: "Select the telemetry services you want to monitor.",
             hideOptionalLabel: true,
             collapsibleSection: MORE_SECURITY_EVENT_FILTERS,
@@ -293,22 +287,25 @@ const SecurityEventsMonitorStepForm: FunctionComponent<ComponentProps> = (
           },
         ]}
       />
-      <div>
-        <HorizontalRule />
-        <FieldLabelElement
-          title={"Security Events Preview"}
-          description={
-            "The security events these filters match, so you can check the filters before you save."
-          }
-          hideOptionalLabel={true}
-          isHeading={true}
-        />
-        <div className="mt-5 mb-5">
+      {/*
+       * The preview is a section of the step of its own, as Monitor
+       * Criteria is (CardFormSections): a rule above it and a section's
+       * title, where a larger, lighter heading of its own read as a step
+       * above the sections round it.
+       */}
+      <CardFormSections
+        className="mt-6"
+        dataTestId="security-events-monitor-preview-section"
+      >
+        <Card
+          title="Security Events Preview"
+          description="The security events these filters match, so you can check the filters before you save."
+        >
           <SecurityEventsMonitorPreview
             monitorStepSecurityEventsMonitor={monitorStepSecurityEventsMonitor}
           />
-        </div>
-      </div>
+        </Card>
+      </CardFormSections>
     </div>
   );
 };

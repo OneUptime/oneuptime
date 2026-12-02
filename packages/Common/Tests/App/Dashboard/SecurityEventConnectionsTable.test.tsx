@@ -28,17 +28,28 @@ import {
 import SecurityEventConnectionRunDetails from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionRunDetails";
 import SecurityEventConnectionsTable, {
   CONNECTION_ROW_MARK_SIZE,
+  SECURITY_EVENT_CONNECTION_FORM_SELECT,
   getConnectionProviderDetailParts,
+  getConnectorProviderHelpTopics,
   securityEventConnectionsHelpMarkdown,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionsTable";
+import readHelpDocument, {
+  HelpDocument,
+  HelpSection,
+} from "../../../UI/Components/Help/HelpDocument";
 import {
   createTranslator,
   Translator,
 } from "../../../UI/Utils/TranslateTemplate";
 import {
+  CONNECTOR_HEALTH_CASES_PAUSED,
   CONNECTOR_HEALTH_NO_EVENTS_YET,
+  CONNECTOR_HEALTH_RECEIVING_ALERTS,
   CONNECTOR_HEALTH_SUCCEEDED,
+  CONNECTOR_HEALTH_WAITING_FOR_ALERTS,
   connectorHealth,
+  connectorHealthTone,
+  connectorHealthTooltip,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionDiagnosticsUtil";
 import SecurityEventsConnectionsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Connections";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -62,13 +73,29 @@ import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connect
 import { CardButtonSchema } from "../../../UI/Components/Card/Card";
 import ModelColumn from "../../../UI/Components/ModelTable/Column";
 import { ComponentProps as ModelTableProps } from "../../../UI/Components/ModelTable/ModelTable";
+import Pill, {
+  WHOLE_WORDS_PILL_TEXT_CLASS_NAME,
+} from "../../../UI/Components/Pill/Pill";
 import TableRow from "../../../UI/Components/Table/TableRow";
+import {
+  DrawnTableColumns,
+  getColumnsFoldedInto,
+  getDrawnTableColumns,
+} from "../../../UI/Components/Table/FoldedColumns";
+import {
+  TABLE_SHRINKABLE_ATTRIBUTE,
+  TABLE_VALUE_ATTRIBUTE,
+} from "../../../UI/Components/Table/TableLayout";
+import { getValueGiveKind } from "../../../UI/Components/Table/useTableScrollState";
+import { Green } from "../../../Types/BrandColors";
 import TableColumn from "../../../UI/Components/Table/Types/Column";
 import FieldType from "../../../UI/Components/Types/FieldType";
+import { RELATIVE_TIME_CELL_CLASS_NAME } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/RelativeTimeCell";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import Navigation from "../../../UI/Utils/Navigation";
 import {
   PROVIDER_LOGO_COLOR_CLASS_NAME,
   PROVIDER_LOGO_TILE_CLASS_NAME,
@@ -78,6 +105,14 @@ import {
   getDrawnMark,
   preloadProviderLogoMarks,
 } from "../../Helpers/ProviderLogoMarks";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/cloud-connection/count"]);
 
 /*
  * Replace only ModelTable's data-loading boundary: the real TableRow decides
@@ -135,32 +170,35 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
       }
 
       return (
-        <table aria-label={props.cardProps?.title as string}>
-          <thead>
-            <tr>
-              {columns.map((column: TableColumn<BaseModel>): ReactElement => {
-                return <th key={column.title}>{column.title}</th>;
-              })}
-            </tr>
-          </thead>
-          {(mockRows.get(tableName) || []).map(
-            (row: BaseModel): ReactElement => {
-              return (
-                <tbody
-                  key={row._id}
-                  data-testid={(row as unknown as { name: string }).name}
-                >
-                  <TableRow
-                    item={row}
-                    columns={columns}
-                    actionButtons={props.actionButtons}
-                    isMobile={false}
-                  />
-                </tbody>
-              );
-            },
-          )}
-        </table>
+        <>
+          {props.topContent || null}
+          <table aria-label={props.cardProps?.title as string}>
+            <thead>
+              <tr>
+                {columns.map((column: TableColumn<BaseModel>): ReactElement => {
+                  return <th key={column.title}>{column.title}</th>;
+                })}
+              </tr>
+            </thead>
+            {(mockRows.get(tableName) || []).map(
+              (row: BaseModel): ReactElement => {
+                return (
+                  <tbody
+                    key={row._id}
+                    data-testid={(row as unknown as { name: string }).name}
+                  >
+                    <TableRow
+                      item={row}
+                      columns={columns}
+                      actionButtons={props.actionButtons}
+                      isMobile={false}
+                    />
+                  </tbody>
+                );
+              },
+            )}
+          </table>
+        </>
       );
     },
   };
@@ -172,8 +210,7 @@ const PROJECT_ID: ObjectID = new ObjectID(
 const CONNECTION_ID: string = "22222222-2222-4222-8222-222222222222";
 const GOOGLE_ID: string = "33333333-3333-4333-8333-333333333333";
 const NOW: number = new Date("2026-09-10T12:00:00Z").getTime();
-const RESELLER_MESSAGE: string =
-  "Looks like you have bought this plan from a reseller. It did not include telemetry features in your plan. Telemetry features are disabled for this project.";
+const RESELLER_MESSAGE: string = "Your plan does not include security events";
 const EMPTY_STATE_ID: string = "security-event-connections-empty-state";
 const NO_CREATE_REASON: string =
   "You do not have permission to create connections.";
@@ -242,6 +279,21 @@ const EXPECTED_TILES: Array<ExpectedTile> = [
     provider: SecurityEventConnectorProvider.GoogleWorkspace,
     title: "Google Workspace",
     docsSlug: "google-workspace",
+  },
+  {
+    provider: SecurityEventConnectorProvider.Cloudflare,
+    title: "Cloudflare",
+    docsSlug: "cloudflare",
+  },
+  {
+    provider: SecurityEventConnectorProvider.CrowdSec,
+    title: "CrowdSec",
+    docsSlug: "crowdsec",
+  },
+  {
+    provider: SecurityEventConnectorProvider.NeuVector,
+    title: "NeuVector",
+    docsSlug: "neuvector",
   },
   {
     provider: SecurityEventConnectorProvider.GoogleSecOps,
@@ -617,11 +669,183 @@ describe("SecurityEventConnectionsTable", () => {
       cells.map((cell: HTMLElement): string => {
         return cell.textContent || "";
       }),
-    ).toEqual(["2 minutes ago", "2 minutes ago", "3 minutes ago"]);
+    ).toEqual([
+      "2\u00A0minutes ago",
+      "2\u00A0minutes ago",
+      "3\u00A0minutes ago",
+    ]);
 
     for (const cell of cells) {
       expect(cell.getAttribute("title")).toBeTruthy();
+      // One time is one unit: never "2" on one line and "minutes ago" on the next.
+      expect(classesOf(cell)).toContain(RELATIVE_TIME_CELL_CLASS_NAME);
     }
+    expect(RELATIVE_TIME_CELL_CLASS_NAME).toBe("whitespace-nowrap");
+  });
+
+  /*
+   * In Russian at 1280px, beside the side menu, the row's
+   * "Проверить подключение" left the table 83px wider than its card, and
+   * its last column ran under the sticky buttons ("3 мин", "Никог"). Where
+   * the rows do not fit (TableFit), Last Polled gives way: it is drawn
+   * under Last Event Imported, with its name before it ("Last Polled
+   * 2 minutes ago"), and comes back as a column where there is room. Health
+   * already says how the polls go; when the last event came in is what a
+   * security tool is read for.
+   */
+  test("where its rows do not fit, Last Polled is drawn under Last Event Imported with its name, and comes back where there is room", (): void => {
+    renderTable([]);
+
+    const columns: Array<TableColumn<BaseModel>> = tableProps()
+      .columns.filter((column: ModelColumn<BaseModel>): boolean => {
+        return !column.isHiddenByDefault;
+      })
+      .map((column: ModelColumn<BaseModel>): TableColumn<BaseModel> => {
+        return {
+          title: column.title,
+          type: column.type,
+          key: Object.keys(column.field)[0] as keyof BaseModel,
+          hideBelowLargeScreen: column.hideBelowLargeScreen,
+          foldInto: column.foldInto,
+          showTitleWhenFolded: column.showTitleWhenFolded,
+        };
+      });
+    const titles: (list: Array<TableColumn<BaseModel>>) => Array<string> = (
+      list: Array<TableColumn<BaseModel>>,
+    ): Array<string> => {
+      return list.map((column: TableColumn<BaseModel>): string => {
+        return column.title;
+      });
+    };
+
+    // Only Last Polled gives way, named before its time.
+    expect(
+      titles(
+        columns.filter((column: TableColumn<BaseModel>): boolean => {
+          return Boolean(column.hideBelowLargeScreen);
+        }),
+      ),
+    ).toEqual(["Last Polled"]);
+    const lastPolled: TableColumn<BaseModel> = columns.find(
+      (column: TableColumn<BaseModel>): boolean => {
+        return column.title === "Last Polled";
+      },
+    ) as TableColumn<BaseModel>;
+    expect(lastPolled.foldInto).toBe("lastEventIngestedAt");
+    expect(lastPolled.showTitleWhenFolded).toBe(true);
+
+    // Where the rows fit, every column is drawn as it is.
+    expect(titles(getDrawnTableColumns(columns, false).columns)).toEqual([
+      "Name",
+      "Health",
+      "Last Polled",
+      "Last Event Imported",
+    ]);
+
+    // Where they do not, Last Polled is under Last Event Imported.
+    const folded: DrawnTableColumns<BaseModel> = getDrawnTableColumns(
+      columns,
+      true,
+    );
+    expect(folded.areColumnsFolded).toBe(true);
+    expect(titles(folded.columns)).toEqual([
+      "Name",
+      "Health",
+      "Last Event Imported",
+    ]);
+    expect(
+      folded.columns.map((column: TableColumn<BaseModel>): Array<string> => {
+        return titles(
+          getColumnsFoldedInto({
+            column,
+            drawnColumns: folded.columns,
+            foldedColumns: folded.foldedColumns,
+          }),
+        );
+      }),
+    ).toEqual([[], [], ["Last Polled"]]);
+
+    // A phone's card has the room: Last Polled is a field of it again.
+    expect(titles(getDrawnTableColumns(columns, true, true).columns)).toEqual([
+      "Name",
+      "Health",
+      "Last Polled",
+      "Last Event Imported",
+    ]);
+  });
+
+  /*
+   * The one word each row is read for is never cut short (#6891). In
+   * Russian at 1280 the table's give-way cut every Health pill to 8rem -
+   * "Последний о...", "Расписание п..." - because a pill says its words
+   * end in "..." where its box ends. Health's pill wraps instead, between
+   * its words, so the table finds nothing in it to cut, and a column held
+   * at 8rem never breaks a word ("приостановле / но").
+   */
+  test("Health is never cut short: its pill wraps between its words instead", (): void => {
+    renderTable([
+      connection({ lastEventIngestedAt: new Date(NOW - 3 * 60_000) }),
+    ]);
+
+    const words: HTMLElement = within(row("Acme Okta")).getByText(
+      "Last poll succeeded",
+    );
+    const pill: HTMLElement = words.closest(
+      "[data-testid=pill]",
+    ) as HTMLElement;
+
+    expect(words).toHaveAttribute("data-testid", "pill-text");
+    expect(pill).not.toHaveAttribute(TABLE_SHRINKABLE_ATTRIBUTE);
+    expect(words.className).toBe(WHOLE_WORDS_PILL_TEXT_CLASS_NAME);
+    expect(classesOf(words)).toEqual(
+      expect.arrayContaining([
+        "whitespace-normal",
+        "[overflow-wrap:break-word]",
+      ]),
+    );
+    expect(classesOf(words)).not.toContain("truncate");
+    expect(classesOf(words)).not.toContain("[overflow-wrap:anywhere]");
+
+    /*
+     * However wide it is, the table's give-way has nothing of it to cut.
+     * The pill drawn as its classes draw it (jsdom has no stylesheet): a
+     * box of its own, inline-flex.
+     */
+    const asDrawn: (value: HTMLElement) => HTMLElement = (
+      value: HTMLElement,
+    ): HTMLElement => {
+      const drawn: HTMLElement = value.querySelector(
+        "[data-testid=pill]",
+      ) as HTMLElement;
+
+      expect(classesOf(drawn)).toContain("inline-flex");
+      drawn.style.display = "inline-flex";
+      Object.defineProperty(value, "scrollWidth", {
+        configurable: true,
+        value: 240,
+      });
+
+      return value;
+    };
+
+    const value: HTMLElement = pill.closest(
+      `[${TABLE_VALUE_ATTRIBUTE}]`,
+    ) as HTMLElement;
+
+    expect(value).toContainElement(pill);
+    expect(getValueGiveKind(asDrawn(value))).toBeNull();
+
+    // A pill that may be cut short, in the same place, would be cut.
+    cleanup();
+    render(
+      <div {...{ [TABLE_VALUE_ATTRIBUTE]: "" }} data-testid="cut-value">
+        <Pill color={Green} text="Last poll succeeded" />
+      </div>,
+    );
+
+    expect(getValueGiveKind(asDrawn(screen.getByTestId("cut-value")))).toBe(
+      "box",
+    );
   });
 
   /*
@@ -643,7 +867,7 @@ describe("SecurityEventConnectionsTable", () => {
     const description: string = props.cardProps?.description as string;
     expect(props.cardProps?.title).toBe("Your security tools");
     expect(description).toBe(
-      "Bring in alerts and events from the SIEM, EDR / XDR, cloud security and identity tools you already use, such as Microsoft Sentinel, CrowdStrike Falcon, AWS Security Hub and Microsoft Entra ID.",
+      "Bring in alerts and events from your SIEM, EDR / XDR, cloud security, identity and network security tools, such as Microsoft Sentinel, CrowdStrike Falcon, AWS Security Hub, Microsoft Entra ID and CrowdSec.",
     );
 
     for (const category of SecurityEventConnectorCategories) {
@@ -1163,19 +1387,35 @@ describe("SecurityEventConnectionsTable", () => {
     expect(help.title).toBe("How Security Event Connections Work");
     expect(help.markdown).toBe(securityEventConnectionsHelpMarkdown());
 
+    /*
+     * In the help dialog's shape (#8889): what a connection is in short,
+     * the framework's topics, then the Google SecOps help's own sections as
+     * topics after them, with no line drawn between them.
+     */
     const googleHelp: string =
       ConnectorProviderHelp[SecurityEventConnectorProvider.GoogleSecOps]!
         .markdown;
-    const frameworkIndex: number = help.markdown.indexOf(
-      "### How Security Event Connections Work",
+    const document: HelpDocument = readHelpDocument(help.markdown);
+
+    expect(document.summary).toMatch(
+      /^A connection brings in what one security product finds/,
     );
-    const googleIndex: number = help.markdown.indexOf(googleHelp);
-    expect(frameworkIndex).toBe(1);
-    expect(googleIndex).toBeGreaterThan(frameworkIndex);
+    expect(
+      document.sections.map((section: HelpSection): string => {
+        return section.title;
+      }),
+    ).toEqual([
+      "How a Connection Works",
+      "Testing and Health",
+      "Credentials",
+      "How the Google SecOps Connector Works",
+      "Reading a Google SecOps Connector's Health",
+    ]);
+    expect(help.markdown).toContain(getConnectorProviderHelpTopics(googleHelp));
     expect(help.markdown).toContain(
-      "### How the Google SecOps Connector Works",
+      "\n\n## How the Google SecOps Connector Works\n",
     );
-    expect(help.markdown).toContain("\n---\n\n### How the Google SecOps");
+    expect(help.markdown).not.toMatch(/^---$/m);
     expect(help.markdown).toContain(
       "select **Detections** under **Data to import**",
     );
@@ -1640,48 +1880,81 @@ describe("SecurityEventConnectionsTable", () => {
   /*
    * stale-report-after-failed-rerun: Diagnostics kept the previous
    * checklist when a later Test connection request failed.
+   *
+   * Three ways a re-run fails. The test route refuses in its own words, as
+   * a 400 (SecurityEventConnectionAPI's BadDataException), and the server
+   * fails in its own words, as a 500: the dialog says them. A 502 is never
+   * the API's - the route answers none - but a gateway's page for a server
+   * it could not reach, so the dialog says the server did not answer
+   * (API.getFriendlyMessage, #8413). This test used to answer the re-run
+   * with a 502 carrying a sentence, and expected the sentence (#11505).
    */
-  test("Diagnostics Test connection clears the previous checklist when a re-run fails", async (): Promise<void> => {
-    renderTable([connection()]);
+  test.each([
+    {
+      answer: "a refusal in the API's own words",
+      status: 400,
+      body: { message: "The connection no longer exists." },
+      says: "The connection no longer exists.",
+    },
+    {
+      answer: "the server's own failure",
+      status: 500,
+      body: { message: "The API could not reach Okta." },
+      says: "The API could not reach Okta.",
+    },
+    {
+      answer: "a gateway's 502",
+      status: 502,
+      body: {},
+      says: "The OneUptime server did not answer.",
+    },
+  ])(
+    "Diagnostics Test connection clears the previous checklist when a re-run fails: $answer",
+    async (failure: {
+      answer: string;
+      status: number;
+      body: JSONObject;
+      says: string;
+    }): Promise<void> => {
+      renderTable([connection()]);
 
-    clickRowMenuItem(row(), "Diagnostics");
-    const dialog: HTMLElement = await screen.findByRole("dialog", {
-      name: "Connection diagnostics: Acme Okta",
-    });
-    const checks: HTMLElement = within(dialog).getByRole("region", {
-      name: "On-demand checks",
-    });
+      clickRowMenuItem(row(), "Diagnostics");
+      const dialog: HTMLElement = await screen.findByRole("dialog", {
+        name: "Connection diagnostics: Acme Okta",
+      });
+      const checks: HTMLElement = within(dialog).getByRole("region", {
+        name: "On-demand checks",
+      });
 
-    fireEvent.click(
-      within(checks).getByRole("button", { name: "Test connection" }),
-    );
-    expect(
-      await within(checks).findByText("Passed with warnings"),
-    ).toBeVisible();
-
-    jest
-      .mocked(API.post)
-      .mockResolvedValue(
-        new HTTPErrorResponse(
-          502,
-          { message: "The API could not reach Okta." },
-          {},
-        ),
+      fireEvent.click(
+        within(checks).getByRole("button", { name: "Test connection" }),
       );
-    fireEvent.click(
-      within(checks).getByRole("button", { name: "Test connection" }),
-    );
+      expect(
+        await within(checks).findByText("Passed with warnings"),
+      ).toBeVisible();
 
-    expect(
-      await within(checks).findByText("The API could not reach Okta."),
-    ).toBeVisible();
-    expect(
-      within(checks).queryByText("Passed with warnings"),
-    ).not.toBeInTheDocument();
-    expect(
-      within(checks).queryByRole("region", { name: "Connection test report" }),
-    ).not.toBeInTheDocument();
-  });
+      jest
+        .mocked(API.post)
+        .mockResolvedValue(
+          new HTTPErrorResponse(failure.status, failure.body, {}),
+        );
+      fireEvent.click(
+        within(checks).getByRole("button", { name: "Test connection" }),
+      );
+
+      await waitFor(() => {
+        expect(checks.textContent).toContain(failure.says);
+      });
+      expect(
+        within(checks).queryByText("Passed with warnings"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(checks).queryByRole("region", {
+          name: "Connection test report",
+        }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   test("Edit and Update credentials open the form modal in the matching mode", async (): Promise<void> => {
     renderTable([connection()]);
@@ -1711,6 +1984,286 @@ describe("SecurityEventConnectionsTable", () => {
     expect(
       within(credentials).queryByLabelText(/^Okta organization URL/),
     ).not.toBeInTheDocument();
+  });
+});
+
+/*
+ * A SECURITY CASE'S STEP LINKS TO A CONNECTION (#11376): the Google
+ * Workspace line "add the scope ... to the domain-wide delegation of the
+ * Google Workspace connection under Security Events > Connections" links
+ * here with ?connection=<id>, and the connection's form opens to edit it,
+ * as Cloud > Connect opens an AWS connection's (#11039) - for someone who
+ * may change it, with what the form edits and never a credential. Anyone
+ * else sees the list. Closing the form forgets the link.
+ */
+describe("a link that names a connection", () => {
+  const WORKSPACE_ID: string = "9a7e6c5d-0000-4000-8000-0000000060a1";
+  const PAGE: string = `/dashboard/${PROJECT_ID.toString()}/security-events/connections`;
+
+  function workspaceConnection(): SecurityEventConnection {
+    return connection({
+      _id: WORKSPACE_ID,
+      name: "Acme Google Workspace",
+      provider: SecurityEventConnectorProvider.GoogleWorkspace,
+      config: { adminEmail: "admin@acme.com" },
+      alertingOnly: false,
+      caseMinimumSeverity: "Critical",
+    });
+  }
+
+  function openAt(search: string): void {
+    window.history.pushState({}, "", `${PAGE}${search}`);
+  }
+
+  function dialogStep(dialog: HTMLElement): string {
+    return (
+      within(dialog)
+        .getByRole("navigation", { name: "Progress" })
+        .querySelector('[aria-current="step"]')?.textContent || ""
+    );
+  }
+
+  async function next(dialog: HTMLElement): Promise<void> {
+    await act(async (): Promise<void> => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+    });
+  }
+
+  beforeEach((): void => {
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+    mockRows.clear();
+    mockTableProps.clear();
+    mockIsMobile = false;
+    mockTransport();
+    jest.spyOn(ModelAPI, "getItem").mockResolvedValue(workspaceConnection());
+  });
+
+  afterEach((): void => {
+    cleanup();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    window.history.pushState({}, "", "/");
+  });
+
+  test("opens the connection's form to edit it, read with what the form edits - never a credential", async (): Promise<void> => {
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([connection()]);
+
+    const edit: HTMLElement = await screen.findByRole("dialog", {
+      name: "Edit connection: Acme Google Workspace",
+    });
+
+    expect(within(edit).getByLabelText(/^Administrator email/)).toHaveValue(
+      "admin@acme.com",
+    );
+    expect(jest.mocked(ModelAPI.getItem).mock.calls).toHaveLength(1);
+
+    const read: JSONObject = jest.mocked(ModelAPI.getItem).mock
+      .calls[0]![0] as unknown as JSONObject;
+
+    expect((read["id"] as ObjectID).toString()).toBe(WORKSPACE_ID);
+    expect(read["select"]).toEqual(SECURITY_EVENT_CONNECTION_FORM_SELECT);
+    expect(read["select"]).not.toHaveProperty("secrets");
+  });
+
+  test("the form keeps the connection's threshold for opening cases: Critical stays Critical", async (): Promise<void> => {
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([]);
+
+    const edit: HTMLElement = await screen.findByRole("dialog", {
+      name: "Edit connection: Acme Google Workspace",
+    });
+
+    await next(edit);
+    expect(dialogStep(edit)).toBe("Credentials");
+    await next(edit);
+    expect(dialogStep(edit)).toBe("Polling");
+    expect(
+      within(edit).getByRole("combobox", { name: /^Open Cases From/ }),
+    ).toBeInTheDocument();
+    expect(edit).toHaveTextContent("Critical only");
+    expect(edit).not.toHaveTextContent("Never - import as events only");
+  });
+
+  test("closing the form forgets the link: a refresh opens nothing", async (): Promise<void> => {
+    openAt(`?connection=${WORKSPACE_ID}&tab=1`);
+    renderTable([]);
+
+    const edit: HTMLElement = await screen.findByRole("dialog", {
+      name: "Edit connection: Acme Google Workspace",
+    });
+
+    await closeDialog(edit);
+
+    expect(window.location.search).toBe("?tab=1");
+  });
+
+  /*
+   * #11553: someone who may only see connections - a Security Member -
+   * got the whole list, with nothing to say which connection the case
+   * meant. Now the list is on that one connection, named, read-only.
+   */
+  test("someone who may only see connections sees the list on that one connection, named: its name alone is read, and no form opens", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([workspaceConnection()]);
+
+    // On it from the first render, never every connection first.
+    expect((tableProps().query as unknown as JSONObject)["_id"]).toBe(
+      WORKSPACE_ID,
+    );
+
+    const notice: HTMLElement = await screen.findByTestId(
+      "security-event-connections-linked-connection",
+    );
+
+    expect(notice).toHaveTextContent(
+      "Showing Acme Google Workspace, the connection a security case links to.",
+    );
+    expect(notice).toHaveTextContent("Show all connections");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(row("Acme Google Workspace")).toBeInTheDocument();
+    expect(jest.mocked(ModelAPI.getItem).mock.calls).toHaveLength(1);
+
+    const read: JSONObject = jest.mocked(ModelAPI.getItem).mock
+      .calls[0]![0] as unknown as JSONObject;
+
+    expect((read["id"] as ObjectID).toString()).toBe(WORKSPACE_ID);
+    // Its name, never what the form edits nor a credential.
+    expect(read["select"]).toEqual({ _id: true, name: true });
+  });
+
+  test("a link that writes the id in capitals names the same connection", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID.toUpperCase()}`);
+    renderTable([workspaceConnection()]);
+
+    expect(
+      await screen.findByTestId("security-event-connections-linked-connection"),
+    ).toHaveTextContent("Showing Acme Google Workspace");
+    expect((tableProps().query as unknown as JSONObject)["_id"]).toBe(
+      WORKSPACE_ID.toUpperCase(),
+    );
+  });
+
+  test("Show all connections lists every connection and forgets the link: a refresh opens the whole list", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    openAt(`?connection=${WORKSPACE_ID}&tab=1`);
+    renderTable([workspaceConnection()]);
+
+    const notice: HTMLElement = await screen.findByTestId(
+      "security-event-connections-linked-connection",
+    );
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(within(notice).getByRole("button"));
+    });
+
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
+    expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+      "_id",
+    );
+    expect(window.location.search).toBe("?tab=1");
+  });
+
+  test("someone who may only see connections, following a link to one gone since or another project's, sees every connection", async (): Promise<void> => {
+    jest.spyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: false,
+      disabledReason: NO_UPDATE_REASON,
+    });
+    jest.spyOn(ModelAPI, "getItem").mockRejectedValue(new Error("Not found"));
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([connection()]);
+
+    await act(async (): Promise<void> => {
+      await Promise.resolve();
+    });
+
+    await waitFor((): void => {
+      expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+        "_id",
+      );
+    });
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
+    expect(row()).toBeInTheDocument();
+  });
+
+  test("someone who may change connections gets the form, never a list filtered to it", async (): Promise<void> => {
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([connection()]);
+
+    await screen.findByRole("dialog", {
+      name: "Edit connection: Acme Google Workspace",
+    });
+
+    expect(tableProps().query as unknown as JSONObject).not.toHaveProperty(
+      "_id",
+    );
+    expect(
+      screen.queryByTestId("security-event-connections-linked-connection"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a connection gone since, or another project's, opens nothing; nor does anything but an id", async (): Promise<void> => {
+    jest.spyOn(ModelAPI, "getItem").mockRejectedValue(new Error("Not found"));
+    openAt(`?connection=${WORKSPACE_ID}`);
+    renderTable([]);
+
+    await act(async (): Promise<void> => {
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    cleanup();
+
+    jest.mocked(ModelAPI.getItem).mockClear();
+    for (const search of ["?connection=../../admin", "?connection=", ""]) {
+      openAt(search);
+      renderTable([]);
+
+      await act(async (): Promise<void> => {
+        await Promise.resolve();
+      });
+
+      expect({
+        search,
+        read: jest.mocked(ModelAPI.getItem).mock.calls,
+      }).toEqual({ search, read: [] });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  test("the rows read what Edit shows: a connection's threshold for opening cases, found along the way", (): void => {
+    renderTable([connection()]);
+
+    // Without it, Edit showed one that opens cases from High alerts as "Never", and saved it so.
+    expect(tableProps().selectMoreFields).toEqual(
+      expect.objectContaining({ caseMinimumSeverity: true }),
+    );
+    expect(SECURITY_EVENT_CONNECTION_FORM_SELECT).toEqual(
+      expect.objectContaining({
+        caseMinimumSeverity: true,
+        config: true,
+        alertingOnly: true,
+        pollIntervalInMinutes: true,
+      }),
+    );
   });
 });
 
@@ -2223,8 +2776,13 @@ describe("run details for a window one poll could not read", () => {
     );
 
     expect(details).toHaveTextContent("1 hour, the same length");
+    /*
+     * One sentence for every connector, looked up whole: "record" rather
+     * than each connector's own singular ("finding"), which no other
+     * language could glue in.
+     */
     expect(details).toHaveTextContent(
-      "moved the cursor to the last finding it read. The next scheduled poll continues from there with a window of 1 hour.",
+      "moved the cursor to the last record it read. The next scheduled poll continues from there with a window of 1 hour.",
     );
     expect(details).not.toHaveTextContent("from the same starting point");
   });
@@ -2304,5 +2862,240 @@ describe("connection health vocabulary", () => {
     expect(connectorHealth(item, NOW)).toBe("Poll overdue");
     item.isEnabled = false;
     expect(connectorHealth(item, NOW)).toBe("Schedule paused");
+  });
+});
+
+/*
+ * A CrowdSec connection (#11158) is sent its alerts, and never polled: its
+ * row says whether alerts arrive, offers Send alerts and View alerts where
+ * a polled connection offers Run now and Diagnostics, and draws the quiet
+ * dash where a poll's values would be. Made from the table, it opens its
+ * Send alerts at once: what comes next is pointing CrowdSec at it.
+ */
+describe("a CrowdSec connection's row (#11158)", () => {
+  const CROWDSEC_ID: string = "66666666-6666-4666-8666-666666666666";
+  const NOT_POLLED: string =
+    "This connection's alerts are sent to OneUptime, so it is never polled.";
+
+  function crowdsecConnection(
+    overrides: SecurityEventConnectionOverrides = {},
+  ): SecurityEventConnection {
+    return connection({
+      _id: CROWDSEC_ID,
+      name: "Edge CrowdSec",
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      config: { blockIndicators: false },
+      createdAt: new Date(NOW - 24 * 60 * 60_000),
+      lastPolledAt: undefined,
+      lastSuccessfulPollAt: undefined,
+      lastPollResult: undefined,
+      ...overrides,
+    });
+  }
+
+  beforeAll(async (): Promise<void> => {
+    await preloadProviderLogoMarks();
+  });
+
+  beforeEach((): void => {
+    jest.useFakeTimers();
+    jest.setSystemTime(NOW);
+    mockRows.clear();
+    mockTableProps.clear();
+    mockIsMobile = false;
+    mockTransport();
+  });
+
+  afterEach((): void => {
+    cleanup();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test("offers Send alerts and View alerts, never Run now or Diagnostics", (): void => {
+    renderTable([crowdsecConnection(), connection()]);
+
+    const actions: HTMLElement = within(row("Edge CrowdSec")).getByTestId(
+      "row-actions",
+    );
+    expect(within(actions).getAllByRole("button")).toEqual([
+      within(actions).getByRole("button", { name: "Test connection" }),
+      within(actions).getByRole("button", { name: "More actions" }),
+    ]);
+    expect(menuItemTitles(openRowMenu(row("Edge CrowdSec")))).toEqual([
+      "Send alerts",
+      "View alerts",
+      "Edit",
+      "Update credentials",
+    ]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    // A polled connection beside it keeps its own.
+    expect(menuItemTitles(openRowMenu(row()))).toEqual([
+      "Run now",
+      "Diagnostics",
+      "Edit",
+      "Update credentials",
+    ]);
+  });
+
+  test("its Health says whether alerts arrive, never that a poll is overdue", (): void => {
+    renderTable([
+      crowdsecConnection(),
+      crowdsecConnection({
+        _id: "77777777-7777-4777-8777-777777777777",
+        name: "Busy CrowdSec",
+        lastEventIngestedAt: new Date(NOW - 3 * 24 * 60 * 60_000),
+      }),
+      crowdsecConnection({
+        _id: "88888888-8888-4888-8888-888888888888",
+        name: "Paused CrowdSec",
+        isEnabled: false,
+      }),
+    ]);
+
+    expect(
+      within(row("Edge CrowdSec")).getByText("Waiting for alerts"),
+    ).toBeVisible();
+    expect(
+      within(row("Busy CrowdSec")).getByText("Receiving alerts"),
+    ).toBeVisible();
+    expect(
+      within(row("Paused CrowdSec")).getByText("Cases paused"),
+    ).toBeVisible();
+    expect(screen.queryByText("Poll overdue")).not.toBeInTheDocument();
+  });
+
+  test("a poll's values are the quiet dash, saying why", (): void => {
+    renderTable([crowdsecConnection()]);
+
+    const dashes: Array<HTMLElement> = within(
+      row("Edge CrowdSec"),
+    ).getAllByTestId("table-empty-value");
+
+    // Its interval, when it last polled and when it last polled well.
+    expect(dashes).toHaveLength(3);
+
+    for (const dash of dashes) {
+      expect(dash).toHaveAttribute("title", NOT_POLLED);
+      expect(dash).toHaveTextContent("Not polled");
+    }
+  });
+
+  test("Send alerts opens the notification for this connection", async (): Promise<void> => {
+    renderTable([crowdsecConnection()]);
+
+    clickRowMenuItem(row("Edge CrowdSec"), "Send alerts");
+    const sendAlerts: HTMLElement = await screen.findByRole("dialog", {
+      name: "Send alerts: Edge CrowdSec",
+    });
+
+    expect(sendAlerts.textContent).toContain(
+      `security-events/v1/ingest?connection=${CROWDSEC_ID}&format=crowdsec`,
+    );
+    expect(sendAlerts.textContent).toContain(
+      "sudo cscli notifications test oneuptime",
+    );
+  });
+
+  test("View alerts opens Security Events on what the connection received", (): void => {
+    const navigate: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(Navigation, "navigate")
+      .mockImplementation((): void => {});
+    renderTable([crowdsecConnection()]);
+
+    clickRowMenuItem(row("Edge CrowdSec"), "View alerts");
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    const to: string = String(
+      (navigate.mock.calls[0] as Array<unknown>)[0] as Route,
+    );
+    expect(to).toContain("security-events");
+    expect(decodeURIComponent(to)).toContain(CROWDSEC_ID);
+  });
+
+  test("made from the table, it opens its Send alerts at once", async (): Promise<void> => {
+    jest
+      .spyOn(ModelAPI, "create")
+      .mockResolvedValue(
+        new HTTPResponse(200, { _id: CROWDSEC_ID } as JSONObject, {}),
+      );
+    renderTable([]);
+    renderEmptyState();
+
+    await act(async (): Promise<void> => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect CrowdSec" }));
+    });
+    const add: HTMLElement = await screen.findByRole("dialog", {
+      name: "Add connection",
+    });
+
+    for (let step: number = 0; step < 3; step++) {
+      await act(async (): Promise<void> => {
+        fireEvent.click(within(add).getByRole("button", { name: "Next" }));
+      });
+    }
+
+    fireEvent.change(within(add).getByLabelText(/^Name/), {
+      target: { value: "Edge CrowdSec" },
+    });
+    await act(async (): Promise<void> => {
+      fireEvent.click(
+        within(add).getByRole("button", { name: "Create connection" }),
+      );
+    });
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Send alerts: Edge CrowdSec",
+      }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("dialog", { name: "Add connection" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("the health of a connection that is sent its alerts", () => {
+  test("says whether they arrive, however long ago the last one did, and that cases pause when it is off", (): void => {
+    const item: SecurityEventConnection = connection({
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      lastPolledAt: undefined,
+      lastSuccessfulPollAt: undefined,
+      lastPollResult: undefined,
+      createdAt: new Date(NOW - 7 * 24 * 60 * 60_000),
+    });
+
+    expect(connectorHealth(item, NOW)).toBe(
+      CONNECTOR_HEALTH_WAITING_FOR_ALERTS,
+    );
+    expect(connectorHealthTone(CONNECTOR_HEALTH_WAITING_FOR_ALERTS)).toBe(
+      "neutral",
+    );
+
+    item.lastEventIngestedAt = new Date(NOW - 5 * 24 * 60 * 60_000);
+    expect(connectorHealth(item, NOW)).toBe(CONNECTOR_HEALTH_RECEIVING_ALERTS);
+    expect(connectorHealthTone(CONNECTOR_HEALTH_RECEIVING_ALERTS)).toBe("good");
+
+    // An error a poll would have written says nothing of alerts sent.
+    item.lastError = "Permission denied";
+    expect(connectorHealth(item, NOW)).toBe(CONNECTOR_HEALTH_RECEIVING_ALERTS);
+
+    item.isEnabled = false;
+    expect(connectorHealth(item, NOW)).toBe(CONNECTOR_HEALTH_CASES_PAUSED);
+    expect(connectorHealthTone(CONNECTOR_HEALTH_CASES_PAUSED)).toBe("neutral");
+  });
+
+  test("each state says what it means under the pointer", (): void => {
+    expect(connectorHealthTooltip(CONNECTOR_HEALTH_WAITING_FOR_ALERTS)).toBe(
+      "No alert has arrived through this connection yet. Send alerts says how to send them, and how to send a test alert.",
+    );
+    expect(connectorHealthTooltip(CONNECTOR_HEALTH_RECEIVING_ALERTS)).toBe(
+      "Alerts arrive as the product raises them. Last Event Imported says when the latest one did.",
+    );
+    expect(connectorHealthTooltip(CONNECTOR_HEALTH_CASES_PAUSED)).toBe(
+      "The connection is disabled: the alerts it receives are kept as events, and open no cases.",
+    );
   });
 });

@@ -1,3 +1,7 @@
+import StatusPageSingleSignOnProtocol, {
+  getStatusPageSingleSignOnProtocolQuery,
+} from "Common/Types/StatusPage/StatusPageSingleSignOnProtocol";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -33,7 +37,6 @@ import ChoiceRows, {
   ChoiceRowOption,
   getChoicePlanLeftoverText,
 } from "Common/UI/Components/ChoiceRows/ChoiceRows";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -82,6 +85,7 @@ import StatusPageAccessCopy, {
   STATUS_PAGE_ACCESS_SIGN_IN_METHODS_TEST_ID,
 } from "./StatusPageAccessCopy";
 import { useCardRuledBodyClassName } from "Common/UI/Components/Card/CardSurface";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * "Who can see this status page", on Security -> Access: anyone with the
@@ -467,7 +471,12 @@ const StatusPageAccessCard: FunctionComponent<ComponentProps> = (
             ? StatusPageAccessCopy.oidcOn
             : StatusPageAccessCopy.oidcOff,
         ),
-        to: routeTo(PageMap.STATUS_PAGE_VIEW_OIDC),
+        // The Single Sign-On page, on its OIDC tab.
+        to: routeTo(PageMap.STATUS_PAGE_VIEW_SSO).addQueryParams(
+          getStatusPageSingleSignOnProtocolQuery(
+            StatusPageSingleSignOnProtocol.OIDC,
+          ),
+        ),
       });
     }
 
@@ -495,7 +504,13 @@ const StatusPageAccessCard: FunctionComponent<ComponentProps> = (
           ): ReactElement => {
             return (
               <Fragment key={item.key}>
-                {index > 0 ? <span aria-hidden="true">·</span> : <></>}
+                {index > 0 ? (
+                  <span aria-hidden="true">
+                    <InlineSeparator markOnly />
+                  </span>
+                ) : (
+                  <></>
+                )}
                 <Link
                   to={item.to}
                   className="text-gray-500 underline decoration-gray-300 underline-offset-2 hover:text-gray-900"
@@ -564,7 +579,7 @@ const StatusPageAccessCard: FunctionComponent<ComponentProps> = (
 
   const getBody: () => ReactElement = (): ReactElement => {
     if (isLoading) {
-      return <ComponentLoader />;
+      return <DetailListSkeleton fields={3} columns={1} />;
     }
 
     if (error || !page) {
@@ -619,7 +634,7 @@ const StatusPageAccessCard: FunctionComponent<ComponentProps> = (
 
           if (access === StatusPageAccess.Password && isCurrent) {
             details = (
-              <div className="[&_button]:ml-0 [&_button]:md:ml-0">
+              <div>
                 <Button
                   title={StatusPageAccessCopy.changePassword}
                   buttonStyle={ButtonStyleType.NORMAL}
@@ -664,6 +679,7 @@ const StatusPageAccessCard: FunctionComponent<ComponentProps> = (
           }}
           isLocked={Boolean(pending) || isChangingPassword || isSaving}
           lockedReason={gate.isAllowed ? undefined : gate.disabledReason}
+          isLockedReasonTranslated={true}
           status={
             saved === current && !pending ? (
               <span className="inline-flex items-center gap-1 text-emerald-700">

@@ -6,6 +6,7 @@ import BaseModel, {
   DatabaseBaseModelType,
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import { getCanonicalModelOrNew } from "../../../../Types/Database/CanonicalModelInstance";
 import DatabaseCommonInteractionPropsUtil, {
   PermissionType,
 } from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
@@ -27,7 +28,7 @@ export default class TablePermission {
     type: DatabaseRequestType,
   ): Array<Permission> {
     let modelPermissions: Array<Permission> = [];
-    const model: BaseModel = new modelType();
+    const model: BaseModel = getCanonicalModelOrNew(modelType);
 
     if (type === DatabaseRequestType.Create) {
       modelPermissions = model.createRecordPermissions;
@@ -77,6 +78,19 @@ export default class TablePermission {
       type: type,
     });
 
+    /*
+     * Nor, on the default permissions, the project's secrets, where
+     * OneUptime sends them or what its runbooks run: no runbook variable,
+     * monitor secret, BI tool connection or threat intel feed
+     * (WorkflowPrincipal.assertDoesNotChangeSecrets). Asked as early, for
+     * the same reason.
+     */
+    WorkflowPrincipal.assertDoesNotChangeSecrets({
+      modelType: modelType,
+      props: props,
+      type: type,
+    });
+
     // 2nd CHECK: Is user project in active state, and on the plan this needs?
     BillingPermissions.checkBillingPermissions(
       modelType,
@@ -119,14 +133,22 @@ export default class TablePermission {
 
       if (permissions.length === 0) {
         throw new NotAuthorizedException(
-          `${type} on ${new modelType().singularName} is not allowed.`,
+          HeldPermissionsUtil.getNobodyMayRefusal({
+            recordName: getCanonicalModelOrNew(modelType).singularName,
+            operation: type,
+          }),
         );
       }
 
+      // What the caller may not do, and who can give them what allows it (#11058).
       throw new NotAuthorizedException(
-        `You do not have permissions to ${type} ${
-          new modelType().singularName
-        }. You need one of these permissions: ${permissions.join(", ")}`,
+        HeldPermissionsUtil.getMissingPermissionRefusal({
+          operation: type,
+          records: HeldPermissionsUtil.getRecordsInSentence(
+            getCanonicalModelOrNew(modelType),
+          ),
+          permissions: modelPermissions,
+        }),
       );
     }
   }
@@ -156,7 +178,8 @@ export default class TablePermission {
     type: DatabaseRequestType,
   ): Permission | null {
     return HeldPermissionsUtil.getModelWildcard({
-      isOperationalResource: new modelType().isOperationalResource,
+      isOperationalResource:
+        getCanonicalModelOrNew(modelType).isOperationalResource,
       operation: type,
     });
   }
@@ -182,6 +205,36 @@ export default class TablePermission {
         modelPermissions: TablePermission.getTablePermission(modelType, type),
         wildcard: TablePermission.getModelWildcard(modelType, type),
       },
+    );
+  }
+
+  /*
+   * Whether the caller may read the table at all, asked before a service's
+   * read hook acts on it: the table half of the read the CRUD path weighs
+   * after the hooks (an allow row for one of its read permissions, and no
+   * block with no labels on any of them), so a hook that does work for the
+   * read - asks a payment provider for the project's invoices and writes
+   * them again - does it only for a caller the read would let through.
+   * OneUptime itself and a master admin read every table.
+   */
+  @CaptureSpan()
+  public static assertCallerMayReadTable(
+    modelType: DatabaseBaseModelType,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot || props.isMasterAdmin) {
+      return;
+    }
+
+    TablePermission.checkTableLevelPermissions(
+      modelType,
+      props,
+      DatabaseRequestType.Read,
+    );
+    TablePermission.checkTableLevelBlockPermissions(
+      modelType,
+      props,
+      DatabaseRequestType.Read,
     );
   }
 
@@ -212,7 +265,10 @@ export default class TablePermission {
           modelType,
           DatabaseRequestType.Read,
         ),
-        recordName: new modelType().singularName,
+        recordName: getCanonicalModelOrNew(modelType).singularName,
+        recordsName: HeldPermissionsUtil.getRecordsInSentence(
+          getCanonicalModelOrNew(modelType),
+        ),
         operation: type,
       },
     );
@@ -259,12 +315,15 @@ export default class TablePermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock.permission,
+        teamName: tableWideBlock.teamName,
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${type} ${
-          new modelType().singularName
-        } because ${
-          tableWideBlock.permission
-        } is in your team's permission block list.`,
+          getCanonicalModelOrNew(modelType).singularName
+        } because ${clause}.`,
       );
     }
   }

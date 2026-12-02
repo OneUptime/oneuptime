@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#settings-and-danger
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -97,6 +98,15 @@ const COVERED: Record<string, Coverage> = {
       suites: [MORE_SETTINGS_ONE_CARD],
       drawnBy: "Pages/Alerts/Settings/AlertAISettings",
     },
+  "packages/App/FeatureSet/Dashboard/src/Pages/Settings/UsageHistory.tsx": {
+    suites: [MORE_SETTINGS_ONE_CARD],
+    drawnBy: "Pages/Settings/UsageHistory",
+  },
+  // Cloud > Tags: who is told of a new resource without a tag (#11012).
+  "packages/App/FeatureSet/Dashboard/src/Components/Cloud/CloudTagsView.tsx": {
+    suites: ["CloudTagsPage.test.tsx"],
+    drawnBy: "Components/Cloud/CloudTagsView",
+  },
   "packages/App/FeatureSet/Dashboard/src/Pages/Code/Repository/Settings.tsx": {
     suites: ["CodeRepositorySettingsPage.test.tsx"],
     drawnBy: "Pages/Code/Repository/Settings",
@@ -119,6 +129,10 @@ const COVERED: Record<string, Coverage> = {
       suites: [MORE_SETTINGS_ONE_CARD],
       drawnBy: "Pages/Incidents/Settings/IncidentAISettings",
     },
+  "packages/App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Endpoints.tsx": {
+    suites: ["DiscoveredDeviceRetention.test.tsx"],
+    drawnBy: "Pages/NetworkDevice/Endpoints",
+  },
   "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/Escalation.tsx":
     {
       suites: ["AcknowledgementTimeoutEscalationPage.test.tsx"],
@@ -128,6 +142,21 @@ const COVERED: Record<string, Coverage> = {
     suites: [MORE_SETTINGS_ONE_CARD, "TelemetryRetentionShells.test.tsx"],
     drawnBy: "Pages/Rum/View/Settings",
   },
+  "packages/App/FeatureSet/Dashboard/src/Pages/Rum/View/ProductAnalyticsSettings.tsx":
+    {
+      suites: ["ProductAnalyticsRetentionSettings.test.tsx"],
+      drawnBy: "Pages/Rum/View/ProductAnalyticsSettings",
+    },
+  "packages/App/FeatureSet/Dashboard/src/Pages/SecurityEvents/AutomaticResponse.tsx":
+    {
+      suites: ["SecurityAutomaticResponseHourlyLimit.test.tsx"],
+      drawnBy: "Pages/SecurityEvents/AutomaticResponse",
+    },
+  "packages/App/FeatureSet/Dashboard/src/Pages/SecurityEvents/Connections.tsx":
+    {
+      suites: ["SecurityTrustedProxiesSettings.test.tsx"],
+      drawnBy: "Pages/SecurityEvents/Connections",
+    },
   "packages/App/FeatureSet/Dashboard/src/Pages/Settings/AIFeatures.tsx": {
     suites: [MORE_SETTINGS_ONE_CARD],
     drawnBy: "Pages/Settings/AIFeatures",
@@ -135,6 +164,10 @@ const COVERED: Record<string, Coverage> = {
   "packages/App/FeatureSet/Dashboard/src/Pages/Settings/APIKeyView.tsx": {
     suites: [MORE_SETTINGS_ONE_CARD, "ApiKeyViewCommunityCustomRoles.test.tsx"],
     drawnBy: "Pages/Settings/APIKeyView",
+  },
+  "packages/App/FeatureSet/Dashboard/src/Pages/Settings/Billing.tsx": {
+    suites: ["BillingDefaultPaymentMethod.test.tsx"],
+    drawnBy: "Pages/Settings/Billing",
   },
   "packages/App/FeatureSet/Dashboard/src/Pages/Settings/NotificationSettings.tsx":
     {
@@ -185,6 +218,16 @@ const COVERED: Record<string, Coverage> = {
     suites: [MORE_SETTINGS_ONE_CARD, "TeamViewPermissions.test.tsx"],
     drawnBy: "Pages/Teams/View/Permissions",
   },
+  "packages/App/FeatureSet/Dashboard/src/Pages/Workflow/View/Settings.tsx": {
+    suites: [MORE_SETTINGS_ONE_CARD, "WorkflowRunAsSettings.test.tsx"],
+    drawnBy: "Pages/Workflow/View/Settings",
+  },
+  "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/Index.tsx":
+    {
+      suites: ["AdminCallSmsMoreSettings.test.tsx"],
+      drawnBy: "Pages/Settings/CallSMS/Index",
+      suitesDir: "packages/Common/Tests/App/AdminDashboard",
+    },
   "ee/AdminDashboard/SessionLength/SessionLengthSettingsPage.tsx": {
     suites: ["SessionLength/SessionLengthSettingsPage.test.tsx"],
     drawnBy: "AdminDashboard/SessionLength/SessionLengthSettingsPage",

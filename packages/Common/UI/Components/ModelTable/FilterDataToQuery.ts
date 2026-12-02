@@ -1,4 +1,5 @@
 import Filter from "../ModelFilter/Filter";
+import { toDateFilterQueryValue } from "../Filters/DateFilterValue";
 import FilterData from "../Filters/Types/FilterData";
 import FieldType from "../Types/FieldType";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -96,6 +97,56 @@ const sanitizeFilterData: SanitizeFilterDataFunction = <
 
 export { sanitizeFilterData };
 
+export type RenameFilterDataKeysFunction = <
+  TBaseModel extends BaseModel | AnalyticsBaseModel,
+>(data: {
+  filterData: FilterData<TBaseModel>;
+  // A filter's old key, by the key the table filters by now.
+  renamedKeys?: Readonly<Record<string, string>> | undefined;
+}) => FilterData<TBaseModel>;
+
+/**
+ * A filter snapshot made when a table keyed a filter by another field - a
+ * link someone shared, a bookmark - read under the key the table uses now,
+ * so it still filters by what it said (UX principle 8: nothing to relearn).
+ * The Devices list's Vendor filter read `vendor` before it read the maker
+ * the server keeps, `manufacturer` (#9363). A key the snapshot already holds
+ * under its new name keeps that value; an old key with no new name is left
+ * for sanitizeFilterData to drop.
+ */
+const renameFilterDataKeys: RenameFilterDataKeysFunction = <
+  TBaseModel extends BaseModel | AnalyticsBaseModel,
+>(data: {
+  filterData: FilterData<TBaseModel>;
+  renamedKeys?: Readonly<Record<string, string>> | undefined;
+}): FilterData<TBaseModel> => {
+  const renamedKeys: Readonly<Record<string, string>> = data.renamedKeys || {};
+  const renamed: FilterData<TBaseModel> = {};
+
+  for (const key in data.filterData || {}) {
+    const value: unknown = (data.filterData as any)[key];
+    const newKey: string | undefined = Object.prototype.hasOwnProperty.call(
+      renamedKeys,
+      key,
+    )
+      ? renamedKeys[key]
+      : undefined;
+
+    if (!newKey) {
+      (renamed as any)[key] = value;
+      continue;
+    }
+
+    if ((data.filterData as any)[newKey] === undefined) {
+      (renamed as any)[newKey] = value;
+    }
+  }
+
+  return renamed;
+};
+
+export { renameFilterDataKeys };
+
 export type BuildQueryFromFilterDataFunction = <
   TBaseModel extends BaseModel | AnalyticsBaseModel,
 >(data: {
@@ -116,6 +167,12 @@ const buildQueryFromFilterData: BuildQueryFromFilterDataFunction = <
 
   for (const key in filterData) {
     const value: unknown = filterData[key];
+
+    const filterType: FieldType | undefined = filters.find(
+      (f: Filter<TBaseModel>) => {
+        return f.field && (f.field as any)[key];
+      },
+    )?.type;
 
     if (value && typeof value === Typeof.String) {
       query[key as keyof TBaseModel] = (value || "").toString();
@@ -141,12 +198,7 @@ const buildQueryFromFilterData: BuildQueryFromFilterDataFunction = <
       query[key as keyof TBaseModel] = value as any;
     }
 
-    if (
-      filters.find((f: Filter<TBaseModel>) => {
-        return f.field && (f.field as any)[key];
-      })?.type === FieldType.JSON &&
-      typeof value === Typeof.Object
-    ) {
+    if (filterType === FieldType.JSON && typeof value === Typeof.Object) {
       query[key as keyof TBaseModel] = value as any;
     }
 
@@ -163,6 +215,23 @@ const buildQueryFromFilterData: BuildQueryFromFilterDataFunction = <
      */
     if (value instanceof QueryOperator) {
       query[key as keyof TBaseModel] = value as any;
+    }
+
+    /*
+     * A date filter asks for the span its moments stand for - the whole
+     * minute, or the whole day for a date - as its controls and its chip
+     * read it (DateFilterValue, #7719), whether its value came from the
+     * controls, a link or a saved view from before: an old "Is" was the
+     * instant 11:15:00.000, and found nothing its chip named.
+     */
+    if (
+      (filterType === FieldType.Date || filterType === FieldType.DateTime) &&
+      query[key as keyof TBaseModel] !== undefined
+    ) {
+      query[key as keyof TBaseModel] = toDateFilterQueryValue(
+        query[key as keyof TBaseModel],
+        filterType === FieldType.DateTime,
+      ) as any;
     }
   }
 

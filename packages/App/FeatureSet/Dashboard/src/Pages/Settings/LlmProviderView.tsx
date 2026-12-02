@@ -1,4 +1,5 @@
 import PageMap from "../../Utils/PageMap";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageComponentProps from "../PageComponentProps";
 import Route from "Common/Types/API/Route";
@@ -13,6 +14,7 @@ import {
 } from "Common/UI/Components/AI/LlmProviderFormFields";
 import {
   getLlmProviderShownModelName,
+  getLlmProviderShownResponseTimeout,
   getLlmProviderShownValue,
   getLlmProviderTypeCopy,
 } from "Common/UI/Components/AI/LlmProviderFormCopy";
@@ -37,6 +39,7 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 const LlmProviderView: FunctionComponent<PageComponentProps> = (
   _props: PageComponentProps,
@@ -176,10 +179,35 @@ const LlmProviderView: FunctionComponent<PageComponentProps> = (
               getElement: (item: LlmProvider): ReactElement => {
                 return (
                   <span className="break-all">
-                    {getLlmProviderShownValue({
-                      value: item.baseUrl,
-                      defaultValue: getLlmProviderTypeCopy(item.llmType)
-                        ?.defaultBaseUrl,
+                    {getValueOrQuietDash(
+                      getLlmProviderShownValue({
+                        value: item.baseUrl,
+                        defaultValue: getLlmProviderTypeCopy(item.llmType)
+                          ?.defaultBaseUrl,
+                        translator: translator,
+                      }),
+                    )}
+                  </span>
+                );
+              },
+            },
+            {
+              field: {
+                requestTimeoutInSeconds: true,
+              },
+              title: "Response Timeout (Seconds)",
+              fieldType: FieldType.Element,
+              /*
+               * Left empty, the provider's default - "120 (default)" -
+               * where a failed run's notice sends its reader to raise it
+               * (issue #6438).
+               */
+              getElement: (item: LlmProvider): ReactElement => {
+                return (
+                  <span>
+                    {getLlmProviderShownResponseTimeout({
+                      requestTimeoutInSeconds: item.requestTimeoutInSeconds,
+                      llmType: item.llmType,
                       translator: translator,
                     })}
                   </span>
@@ -201,7 +229,7 @@ const LlmProviderView: FunctionComponent<PageComponentProps> = (
                   },
                   title: "Additional Parameters",
                   description:
-                    "Only project owners and admins can read them, like the API key.",
+                    "Only Project Owners and Project Admins can read them, like the API key.",
                   fieldType: FieldType.Boolean,
                   getElement: (item: LlmProvider): ReactElement => {
                     return (
@@ -223,7 +251,7 @@ const LlmProviderView: FunctionComponent<PageComponentProps> = (
                 if (item.isDefault) {
                   return <Pill text="Default" color={Green} />;
                 }
-                return <span className="text-gray-400">-</span>;
+                return <EmptyValue />;
               },
             },
           ],

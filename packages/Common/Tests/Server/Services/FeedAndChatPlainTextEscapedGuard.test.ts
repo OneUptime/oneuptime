@@ -178,6 +178,20 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     text: "You are OneUptime AI, OneUptime's autonomous AI Site Reliability Engineer",
     reason: PROMPT_REASON,
   },
+  /*
+   * The rules every remediation persona shares, which end with the rule to
+   * say why a round ends without a fix (explain_no_fix, issue #6436).
+   */
+  ...[
+    REMEDIATION_RUNNER,
+    "packages/Common/Server/Utils/AI/Remediation/McpRemediationRunner.ts",
+  ].map((file: string): AllowedUntagged => {
+    return {
+      file: file,
+      text: "EXPLAIN_NO_FIX_RULE",
+      reason: PROMPT_REASON,
+    };
+  }),
   {
     file: "packages/Common/Server/Utils/AI/SRE/AlertInvestigationRunner.ts",
     inFunction: "buildAlertSummary",
@@ -194,9 +208,21 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     reason:
       "The evaluation summary's message, shown as plain text; the root cause beside it places each finding with mdText.",
   },
+  // A recovery condition's findings (#10355), held, met or still holding series.
+  {
+    file: "packages/Common/Server/Utils/Monitor/CriteriaRecovery.ts",
+    text: "`- Recovery condition: ${finding}`",
+    reason:
+      "A criteria's message in the evaluation summary, shown as plain text; the root cause beside it places each finding with mdText (describeHeld).",
+  },
+  /*
+   * The one place a title's suffix is written: buildTitleSuffix's for a
+   * template's {{seriesResourceSuffix}}, and SeriesContextEnricher's for the
+   * labels a title does not name yet, both through formatTitleSuffix.
+   */
   {
     file: "packages/Common/Types/Monitor/SeriesContext/SeriesLabelDisplay.ts",
-    inFunction: "buildTitleSuffix",
+    inFunction: "formatTitleSuffix",
     reason:
       "A suffix of an alert's or incident's title, which is plain text: wherever a title is placed into Markdown, it is placed as text.",
   },
@@ -204,6 +230,35 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     file: "packages/App/FeatureSet/Workers/Jobs/Rum/ProcessSessionErasureRequests.ts",
     inFunction: "buildErasedSessionTraceIdStatement",
     reason: "A ClickHouse statement, not Markdown.",
+  },
+  {
+    file: "packages/Common/Server/Services/MonitorStatusTimelineService.ts",
+    inFunction: "getDailyUptimeAggregateSql",
+    reason: "A Postgres statement, not Markdown.",
+  },
+  /*
+   * How a threat intel match's stored description starts the lines that
+   * name the feed's indicator (#11230): what an erasure looks for in the
+   * Security records, handed to Postgres's strpos as written.
+   */
+  {
+    file: "packages/Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureRecords.ts",
+    text: "\\`indicator--",
+    reason:
+      "Text an erasure searches stored descriptions for, as a Postgres query's parameter: never Markdown written to a feed or a chat, and escaped it would match nothing.",
+  },
+  /*
+   * A Production Review point's suggested change (#10376): its lines,
+   * minus as the change has them and plus as they would be, inside the
+   * diff block it fences with fenceFor, which no backtick run in them can
+   * close. Code, not Markdown: tagged mdText, each line would be escaped,
+   * and the fence would show the backslashes.
+   */
+  {
+    file: "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts",
+    inFunction: "suggestionDiff",
+    reason:
+      "A suggested change's lines inside the diff block fenceFor fences: code shown as written, where nothing is read as Markdown, a mention or a link.",
   },
 ];
 

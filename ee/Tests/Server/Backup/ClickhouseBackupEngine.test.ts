@@ -9,7 +9,12 @@ import ClickhouseBackupEngine, {
   getClickhouseBackupEngine,
 } from "../../../Server/Backup/ClickHouse/ClickhouseBackupEngine";
 import { ClickhouseClient } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import { AnalyticsServices } from "Common/Server/Services/Index";
+import { getStorageTableName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import { BackupDestinationSettings } from "Common/Server/Utils/Backup/BackupSettings";
+import AnalyticsTableName, {
+  CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP,
+} from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import { AuditLogExportAzureAuthentication } from "Common/Types/AuditLog/Export/AuditLogExportDestinationCatalog";
 import BackupDestinationType from "Common/Types/Backup/BackupDestinationType";
 import { BackupProvider } from "Common/Types/Backup/BackupDestinationCatalog";
@@ -74,7 +79,7 @@ const AMAZON: BackupDestinationSettings = {
 };
 
 describe("the statements ClickHouse is sent", () => {
-  test("a backup of the telemetry database on every node, to S3, by OneUptime's id, ASYNC", async () => {
+  test("a backup of the telemetry database on every node, excluding Security Events' address and user vaults, to S3, by OneUptime's id, ASYNC (#10506)", async () => {
     const clickhouse: RecordingClickhouse = new RecordingClickhouse();
 
     await engineWith(clickhouse).startBackup({
@@ -84,11 +89,33 @@ describe("the statements ClickHouse is sent", () => {
     });
 
     expect(clickhouse.commands).toEqual([
-      "BACKUP DATABASE `oneuptime` ON CLUSTER 'oneuptime' TO S3('http://10.0.0.5:9000/oneuptime-backups/prod/20261024T020000Z-3f2a9c1b/clickhouse/', 'backup-key', 'minio-secret-key-0123456789') SETTINGS id = '3f2a9c1b-0000-4000-8000-000000000001' ASYNC",
+      "BACKUP DATABASE `oneuptime` EXCEPT TABLES `SecurityAddressVaultV1Local`, `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1` ON CLUSTER 'oneuptime' TO S3('http://10.0.0.5:9000/oneuptime-backups/prod/20261024T020000Z-3f2a9c1b/clickhouse/', 'backup-key', 'minio-secret-key-0123456789') SETTINGS id = '3f2a9c1b-0000-4000-8000-000000000001' ASYNC",
     ]);
   });
 
-  test("the destination test's backup is of the tables' definitions alone", async () => {
+  test("the excluded table list names both the local storage table and Distributed wrapper of both vaults, and boot/restore recreates both (#10506)", () => {
+    expect(CLICKHOUSE_TABLES_EXCLUDED_FROM_BACKUP).toEqual([
+      getStorageTableName(AnalyticsTableName.SecurityAddressVault),
+      AnalyticsTableName.SecurityAddressVault,
+      getStorageTableName(AnalyticsTableName.SecurityUserVault),
+      AnalyticsTableName.SecurityUserVault,
+    ]);
+
+    // Both vault models are registered in AnalyticsServices so AnalyticsTableManagement.createTables() recreates them empty on restore.
+    const registeredTableNames: Array<string> = AnalyticsServices.map(
+      (service: { model: { tableName: string } }): string => {
+        return service.model.tableName;
+      },
+    );
+    expect(registeredTableNames).toContain(
+      AnalyticsTableName.SecurityAddressVault,
+    );
+    expect(registeredTableNames).toContain(
+      AnalyticsTableName.SecurityUserVault,
+    );
+  });
+
+  test("the destination test's backup is of the tables' definitions alone, still excluding the vaults", async () => {
     const clickhouse: RecordingClickhouse = new RecordingClickhouse();
 
     await engineWith(clickhouse).startBackup({
@@ -98,6 +125,9 @@ describe("the statements ClickHouse is sent", () => {
       structureOnly: true,
     });
 
+    expect(clickhouse.commands[0]).toContain(
+      "EXCEPT TABLES `SecurityAddressVaultV1Local`, `SecurityAddressVaultV1`, `SecurityUserVaultV1Local`, `SecurityUserVaultV1` ON CLUSTER 'oneuptime'",
+    );
     expect(clickhouse.commands[0]).toContain(
       "SETTINGS id = 'id-1', structure_only = 1 ASYNC",
     );

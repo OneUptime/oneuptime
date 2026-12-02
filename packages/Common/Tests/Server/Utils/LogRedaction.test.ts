@@ -6,6 +6,10 @@ import {
 } from "../../../Server/Utils/LogRedaction";
 import { generatedTexts } from "../../Helpers/GeneratedTexts";
 import { JSONObject } from "../../../Types/JSON";
+import {
+  ProbeConnectionRefusals,
+  ProbeStartupMessages,
+} from "../../../Types/Probe/ProbeConnectionRefusals";
 import { describe, expect, it } from "@jest/globals";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
@@ -95,6 +99,23 @@ describe("isSensitiveLogKey", () => {
     expect(isSensitiveLogKey("tokenCount", 42)).toBe(false);
     expect(isSensitiveLogKey("totalTokens", 42)).toBe(false);
     expect(isSensitiveLogKey("inputTokens", 42)).toBe(false);
+  });
+
+  /*
+   * An Amazon SNS message's SignatureVersion ("1" or "2") and an AWS query
+   * request's SignatureVersion and SignatureMethod name a signature scheme;
+   * the signature itself stays secret (#7723).
+   */
+  it("keeps which signature scheme is used, and masks the signature", () => {
+    expect(isSensitiveLogKey("SignatureVersion", "1")).toBe(false);
+    expect(isSensitiveLogKey("signature_version", "2")).toBe(false);
+    expect(isSensitiveLogKey("SignatureMethod", "HmacSHA256")).toBe(false);
+
+    expect(isSensitiveLogKey("Signature", "EXAMPLEpH+DcEw")).toBe(true);
+    expect(isSensitiveLogKey("X-Amz-Signature", "abc123")).toBe(true);
+    expect(
+      serialize({ SignatureVersion: "1", Signature: "EXAMPLEpH+DcEw" }),
+    ).toBe('{"SignatureVersion":"1","Signature":"[REDACTED]"}');
   });
 
   /*
@@ -375,6 +396,160 @@ describe("redactLogString", () => {
       expect(redactLogString(message)).toBe(message);
     }
   });
+});
+
+describe('flattened JSON "code" members (#10391)', () => {
+  it.each([
+    "AuthorizationFailed",
+    "ResourceNotFound",
+    "SubscriptionNotFound",
+    "RequestDisallowedByPolicy",
+    "BadRequest",
+    "ServerBusy",
+    "ECONNREFUSED",
+    "A".repeat(31),
+  ])(
+    "keeps short identifier error code %s readable in JSON",
+    (code: string) => {
+      const message: string = `Azure request failed with HTTP 403: {"error":{"code":"${code}","message":"Access denied."}}`;
+
+      expect(redactLogString(message)).toBe(message);
+      expect(redactLogString(`{"Code": "${code}"}`)).toBe(
+        `{"Code": "${code}"}`,
+      );
+    },
+  );
+
+  it("keeps an empty code string unchanged", () => {
+    const message: string = '{"error":{"code":"","message":"Unknown"}}';
+
+    expect(redactLogString(message)).toBe(message);
+  });
+
+  it("redacts OAuth authorization codes, TOTPs, numeric codes and long opaque codes in JSON", () => {
+    for (const secretCode of [
+      "4/0Adeu5BW_exampleOAuthAuthorizationCodeValue",
+      "0.AAAA" + SENTINEL,
+      "123456",
+      "429",
+      "A".repeat(32),
+      "abc-def",
+      "abc_def",
+      `abc\\"def`,
+    ]) {
+      const input: string = `{"code":"${secretCode}","state":"ok"}`;
+      const output: string = redactLogString(input);
+
+      expect({ secretCode, output }).toEqual({
+        secretCode,
+        output: `{"code":"${REDACTED}","state":"ok"}`,
+      });
+    }
+  });
+
+  it.each(["pin", "otp", "totp", "PIN", "OTP", "TOTP"])(
+    "still always redacts %s in JSON even when the value looks like a short identifier",
+    (key: string) => {
+      const input: string = `{"${key}":"AuthorizationFailed","ok":true}`;
+
+      expect(redactLogString(input)).toBe(`{"${key}":"${REDACTED}","ok":true}`);
+    },
+  );
+
+  it("keeps reading hostile flattened JSON code strings in linear time", () => {
+    const length: number = 400000;
+
+    for (const text of [
+      `"code":"${"a".repeat(length)}`,
+      `"code":"AuthorizationFailed",`.repeat(Math.floor(length / 29)),
+      `"code":"123456",`.repeat(Math.floor(length / 16)),
+      `"code"${" ".repeat(length)}`,
+    ]) {
+      const timed: FastestRun<void> = fastestRun({
+        run: (): void => {
+          redactLogString(text);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+    }
+  });
+});
+
+/*
+ * A Cloud AI agent's own key (Types/CloudConnection/CloudAiAgentKey) names
+ * itself: ouca_, its cloud account's id, then 64 hex digits. Its secret goes
+ * wherever it is in a text - a refusal quoted in prose, a value under a name
+ * no rule knows - and the account's id stays, which says whose agent it was.
+ */
+describe("a Cloud AI agent's own key", () => {
+  const ACCOUNT: string = "33333333-3333-4333-8333-333333333333";
+  const SECRET: string = "0123456789abcdef".repeat(4);
+  const KEY: string = `ouca_${ACCOUNT}_${SECRET}`;
+  const LENGTH: number = 400000;
+
+  it("loses its secret wherever it is, and keeps its account's id", () => {
+    for (const text of [
+      `registration refused for ${KEY} (replaced)`,
+      `{"value":"${KEY}","attempt":3}`,
+      `the agent sent [${KEY}]`,
+      `${KEY}`,
+      `KEY IS ${KEY.toUpperCase()}`,
+    ]) {
+      const output: string = redactLogString(text);
+
+      expect({
+        text,
+        holdsTheSecret: output.toLowerCase().includes(SECRET),
+      }).toEqual({
+        text,
+        holdsTheSecret: false,
+      });
+      expect(output.toLowerCase()).toContain(`ouca_${ACCOUNT}_`);
+      expect(output).toContain(REDACTED);
+    }
+
+    expect(redactLogString(`refused ${KEY} at 12:00`)).toBe(
+      `refused ouca_${ACCOUNT}_${REDACTED} at 12:00`,
+    );
+  });
+
+  it("goes in an object too, under a name no rule knows", () => {
+    expect(serialize({ value: KEY, attempt: 3 })).not.toContain(SECRET);
+  });
+
+  it("leaves what only looks like one alone", () => {
+    for (const text of [
+      "ouca_ is the prefix of a Cloud AI agent's key",
+      `ouca_${ACCOUNT}`,
+      `ouca_not-an-id_${SECRET}`,
+    ]) {
+      expect(redactLogString(text)).toBe(text);
+    }
+  });
+
+  it.each([
+    ["the prefix over and over", "ouca_".repeat(LENGTH / 5)],
+    [
+      "an account's id over and over, with no secret",
+      `ouca_${ACCOUNT}_`.repeat(LENGTH / 42),
+    ],
+    ["a key that never ends", `ouca_${ACCOUNT}_${"a".repeat(LENGTH)}`],
+    ["keys run together", KEY.repeat(LENGTH / KEY.length)],
+  ])(
+    "is looked for in time in line with the text: %s",
+    (_label: string, text: string) => {
+      const timed: FastestRun<void> = fastestRun({
+        run: (): void => {
+          redactLogString(text);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+    },
+  );
 });
 
 describe("redactLogValue - safety properties", () => {
@@ -951,6 +1126,54 @@ describe("the keys OneUptime's own components present", () => {
     }
   });
 
+  /*
+   * A collection upload carries the probe's id and key in headers too
+   * (#10222), URI-encoded. A call that gets no answer is logged with them:
+   * the key is redacted wherever it is, the id kept, as in a body.
+   */
+  it("redact the key a collection upload carries in its headers, and keep its id", () => {
+    for (const key of ["x-oneuptime-probe-key", "X-OneUptime-Probe-Key"]) {
+      expect({ key, sensitive: isSensitiveLogKey(key, ISSUED_KEY) }).toEqual({
+        key,
+        sensitive: true,
+      });
+    }
+
+    expect(isSensitiveLogKey("x-oneuptime-probe-id", AGENT_ID)).toBe(false);
+
+    for (const value of [PROBE_KEY, ISSUED_KEY]) {
+      const encoded: string = encodeURIComponent(value);
+
+      const structured: string = serialize({
+        config: {
+          url: "https://oneuptime.example.com/probe-ingest/probe/vmware/collection",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+            "x-oneuptime-probe-id": AGENT_ID,
+            "x-oneuptime-probe-key": encoded,
+          },
+        },
+      });
+
+      const text: string = redactLogString(
+        `POST /probe-ingest/probe/vmware/collection HTTP/1.1\r\nx-oneuptime-probe-id: ${AGENT_ID}\r\nx-oneuptime-probe-key: ${encoded}\r\nContent-Encoding: gzip\r\n\r\n`,
+      );
+
+      for (const output of [structured, text]) {
+        for (const form of [value, encoded]) {
+          expect({ output, kept: keptRunsOf(output, form) }).toEqual({
+            output,
+            kept: [],
+          });
+        }
+
+        expect(output).toContain(AGENT_ID);
+        expect(output).toContain(REDACTED);
+      }
+    }
+  });
+
   it("leave none of a value with spaces and delimiters in a console's quoted print", () => {
     const value: string = "a key, with spaces; & ] } delimiters";
 
@@ -997,8 +1220,11 @@ describe("the keys OneUptime's own components present", () => {
       "Unable to register probe after 10 attempts. Check PROBE_KEY / REGISTER_PROBE_KEY / connectivity to https://oneuptime.com/probe-ingest.",
       "ONEUPTIME_RUNNER_KEY is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.",
       "Runner key not found - the Runner has not finished registering yet.",
-      "The ingestion key was rotated by a project admin.",
+      "The ingestion key was rotated by a Project Admin.",
       "A license key is required to turn this on.",
+      // What a probe that cannot connect is told, and logs (#7273).
+      ...Object.values(ProbeConnectionRefusals),
+      ...Object.values(ProbeStartupMessages),
     ]) {
       expect(redactLogString(text)).toBe(text);
     }

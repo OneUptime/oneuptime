@@ -42,6 +42,7 @@ enum AiResourceType {
   AzureSubscription = "AzureSubscription",
   GoogleCloudProject = "GoogleCloudProject",
   OpenStackCloud = "OpenStackCloud",
+  XcpNgPool = "XcpNgPool",
 }
 
 export default AiResourceType;
@@ -50,8 +51,8 @@ export default AiResourceType;
  * Every type, in declaration order. This is also the priority order in
  * which a remediation round picks among several resources linked to one
  * incident or alert, so reordering it changes which resource AI fixes first.
- * The cloud accounts come after the rest, appended, and an OpenStack cloud
- * after them, so no existing priority changes.
+ * The cloud accounts come after the rest, appended, then an OpenStack cloud
+ * and an XCP-ng pool after them, so no existing priority changes.
  */
 export const ALL_AI_RESOURCE_TYPES: ReadonlyArray<AiResourceType> = [
   AiResourceType.DockerHost,
@@ -66,6 +67,7 @@ export const ALL_AI_RESOURCE_TYPES: ReadonlyArray<AiResourceType> = [
   AiResourceType.AzureSubscription,
   AiResourceType.GoogleCloudProject,
   AiResourceType.OpenStackCloud,
+  AiResourceType.XcpNgPool,
 ];
 
 // The cloud accounts, in ALL_AI_RESOURCE_TYPES order.
@@ -128,8 +130,19 @@ export function isAiResourceType(value: unknown): value is AiResourceType {
 
 export interface AiResourceTypeInfo {
   type: AiResourceType;
-  // How the resource is named in sentences: "Docker host", "Ceph cluster".
+  /*
+   * How the resource is named as a label, where it starts a line, a heading
+   * or an item of a list: "Docker host", "Ceph cluster", "Host".
+   */
   displayName: string;
+  /*
+   * How it is named in the middle of a sentence: its display name as
+   * toSentenceTerm (Types/Translator) cases it, which a Common test pins -
+   * "Docker host", "AWS account", but "host" and "database server" (#8133).
+   * Written out here because the resource AI agent carries this file
+   * without the Translator.
+   */
+  sentenceName: string;
   /*
    * How the resource's agent is named wherever a Runner name would
    * otherwise appear (RunnerJob targets, plan steps' runnerNameSnapshot,
@@ -191,6 +204,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.DockerHost]: {
     type: AiResourceType.DockerHost,
     displayName: "Docker host",
+    sentenceName: "Docker host",
     agentDisplayName: "Docker AI agent",
     agentAlias: "docker",
     programs: ["docker"],
@@ -205,6 +219,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.PodmanHost]: {
     type: AiResourceType.PodmanHost,
     displayName: "Podman host",
+    sentenceName: "Podman host",
     agentDisplayName: "Podman AI agent",
     agentAlias: "podman",
     programs: ["docker"],
@@ -219,6 +234,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.DockerSwarmCluster]: {
     type: AiResourceType.DockerSwarmCluster,
     displayName: "Docker Swarm cluster",
+    sentenceName: "Docker Swarm cluster",
     agentDisplayName: "Docker Swarm AI agent",
     agentAlias: "docker-swarm",
     programs: ["docker"],
@@ -235,6 +251,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.ProxmoxCluster]: {
     type: AiResourceType.ProxmoxCluster,
     displayName: "Proxmox cluster",
+    sentenceName: "Proxmox cluster",
     agentDisplayName: "Proxmox AI agent",
     agentAlias: "proxmox",
     programs: ["pvesh"],
@@ -245,6 +262,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.VMwareVCenter]: {
     type: AiResourceType.VMwareVCenter,
     displayName: "VMware vCenter",
+    sentenceName: "VMware vCenter",
     agentDisplayName: "VMware AI agent",
     agentAlias: "vmware",
     programs: ["govc"],
@@ -255,6 +273,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.CephCluster]: {
     type: AiResourceType.CephCluster,
     displayName: "Ceph cluster",
+    sentenceName: "Ceph cluster",
     agentDisplayName: "Ceph AI agent",
     agentAlias: "ceph",
     programs: ["ceph"],
@@ -271,6 +290,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.DatabaseServer]: {
     type: AiResourceType.DatabaseServer,
     displayName: "Database server",
+    sentenceName: "database server",
     agentDisplayName: "Database AI agent",
     agentAlias: "database",
     programs: ["db"],
@@ -287,6 +307,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.Host]: {
     type: AiResourceType.Host,
     displayName: "Host",
+    sentenceName: "host",
     agentDisplayName: "Host AI agent",
     agentAlias: "host",
     programs: HOST_PROGRAMS,
@@ -305,6 +326,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.AwsAccount]: {
     type: AiResourceType.AwsAccount,
     displayName: "AWS account",
+    sentenceName: "AWS account",
     agentDisplayName: "Cloud AI agent",
     agentAlias: "aws",
     programs: ["cloud"],
@@ -315,6 +337,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.AzureSubscription]: {
     type: AiResourceType.AzureSubscription,
     displayName: "Azure subscription",
+    sentenceName: "Azure subscription",
     agentDisplayName: "Cloud AI agent",
     agentAlias: "azure",
     programs: ["cloud"],
@@ -325,6 +348,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.GoogleCloudProject]: {
     type: AiResourceType.GoogleCloudProject,
     displayName: "Google Cloud project",
+    sentenceName: "Google Cloud project",
     agentDisplayName: "Cloud AI agent",
     agentAlias: "gcp",
     programs: ["cloud"],
@@ -341,6 +365,7 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
   [AiResourceType.OpenStackCloud]: {
     type: AiResourceType.OpenStackCloud,
     displayName: "OpenStack cloud",
+    sentenceName: "OpenStack cloud",
     agentDisplayName: "OpenStack AI agent",
     agentAlias: "openstack",
     programs: ["openstack"],
@@ -348,15 +373,44 @@ export const AI_RESOURCE_TYPE_INFO: Readonly<
     identityEnvVars: ["OPENSTACK_CLOUD_NAME"],
     defaultIdentityPlaceholders: ["openstack"],
   },
+  /*
+   * There is no xo-cli in the agent either: "xo-cli rest" is parsed by the
+   * policy and executed as one call to Xen Orchestra's REST API (/rest/v0),
+   * a read with a token of a user holding Xen Orchestra's Read only role, a
+   * fix with a second token of its own. One agent serves one pool, by its
+   * XAPI UUID - the identity the XCP-ng Agent's collector reports
+   * (xcp_ng.pool.id). XCP_NG_POOL_ID names it; unset, the agent asks Xen
+   * Orchestra and serves the one pool it manages. A UUID is unique, so
+   * there is no placeholder to warn about.
+   */
+  [AiResourceType.XcpNgPool]: {
+    type: AiResourceType.XcpNgPool,
+    displayName: "XCP-ng pool",
+    sentenceName: "XCP-ng pool",
+    agentDisplayName: "XCP-ng AI agent",
+    agentAlias: "xcp-ng",
+    programs: ["xo-cli"],
+    testCommands: [
+      "xo-cli rest get pools fields=name_label,master,HA_enabled",
+      "xo-cli rest get hosts fields=name_label,power_state,enabled",
+    ],
+    identityEnvVars: ["XCP_NG_POOL_ID"],
+    defaultIdentityPlaceholders: [],
+  },
 };
 
 /*
  * Whether the agent finds its identity itself when no variable names it: a
- * Host reads its own hostname, a cloud agent asks its cloud
+ * Host reads its own hostname, a cloud agent asks its cloud, an XCP-ng
+ * agent asks Xen Orchestra for the one pool it manages
  * (ResourceExecutor.resolveResourceIdentifier).
  */
 export function isIdentityResolvedByAgent(type: AiResourceType): boolean {
-  return type === AiResourceType.Host || isCloudAiResourceType(type);
+  return (
+    type === AiResourceType.Host ||
+    type === AiResourceType.XcpNgPool ||
+    isCloudAiResourceType(type)
+  );
 }
 
 export function getAiResourceTypeInfo(
@@ -375,13 +429,16 @@ const EXTRA_AGENT_ALIASES: Readonly<Record<string, AiResourceType>> = {
   vcenter: AiResourceType.VMwareVCenter,
   db: AiResourceType.DatabaseServer,
   "google-cloud": AiResourceType.GoogleCloudProject,
+  xcpng: AiResourceType.XcpNgPool,
+  "xen-orchestra": AiResourceType.XcpNgPool,
 };
 
 /*
  * Read a resource type from configuration or a request: an enum value in
  * any case ("DockerHost", "dockerhost"), or an agent alias ("docker",
  * "podman", "docker-swarm"/"swarm", "proxmox", "vmware"/"vcenter", "ceph",
- * "database"/"db", "host", "aws", "azure", "gcp"/"google-cloud", "openstack").
+ * "database"/"db", "host", "aws", "azure", "gcp"/"google-cloud", "openstack",
+ * "xcp-ng"/"xcpng"/"xen-orchestra").
  * Anything else is null — never a guess.
  */
 export function parseAiResourceType(value: unknown): AiResourceType | null {

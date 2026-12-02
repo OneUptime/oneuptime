@@ -108,7 +108,7 @@ Restituisce la versione del registratore, l'id di sessione, il suo `state` (`rec
 copy(JSON.stringify(window.__ONEUPTIME_SESSION_REPLAY_DEBUG__.records, null, 2));
 ```
 
-Incolla l'uno o l'altro nel tuo ticket di supporto — oppure in **Ask the browser** nella pagina **Integrità** dell'applicazione, che spiega ogni codice che contiene. Spesso basta da solo.
+Incolla l'uno o l'altro nel tuo ticket di supporto — oppure in **Chiedi al browser** nella pagina **Integrità** dell'applicazione, che spiega ogni codice che contiene. Spesso basta da solo.
 
 ## Quando il silenzio è normale: la policy attivata dagli errori
 
@@ -185,7 +185,7 @@ Ogni riga porta un `code` stabile. Cerca qui il tuo.
 | `disabled-by-default` | `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` su questo deployment. Impostalo su `true` — e prima imposta `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` se sei in self-hosting, perché la riproduzione è la tabella più pesante che hai. |
 | `ingest-disabled` | `SESSION_REPLAY_INGEST_ENABLED=false` su questo deployment. |
 | `policy-unavailable` | Il server non è riuscito a risolvere la policy — di solito Redis o Postgres. Fallisce in modo chiuso di proposito. Controlla i log dell'app OneUptime. |
-| `not-reported` | Il server è più vecchio di questo campo. Usa invece il pannello **Test your installation** della dashboard, nella pagina **Policy di riproduzione**. |
+| `not-reported` | Il server è più vecchio di questo campo. Usa invece il pannello **Testa l'installazione** della dashboard, nella pagina **Policy di riproduzione**. |
 
 ### L'artefatto
 
@@ -252,6 +252,9 @@ Ogni riga porta un `code` stabile. Cerca qui il tuo.
 | `session-ended-idle` | Non è successo nulla sulla pagina per 30 minuti, quindi la sessione è terminata — con la data dell'ultima attività, non del momento in cui il registratore se n'è accorto (`idleForMs` dice quanto tempo fa). Non viene inviato nient'altro, e le richieste verso la tua origine non portano alcun id di sessione, finché l'utente non torna; una scheda aperta senza nessuno davanti non avvia una nuova sessione ogni mezz'ora. |
 | `recording-paused-idle` | Nessuno ha premuto un tasto, fatto clic, mosso il mouse, usato la rotella o toccato la pagina per 5 minuti, quindi la registrazione si è messa in pausa (`idleForMs` dice quanto tempo era passato). Non viene catturato né inviato nulla, e le richieste verso la tua origine non portano alcun id di sessione, finché l'input successivo non riprende la stessa sessione — vedi [Tempo di inattività](/docs/telemetry/session-replay#tempo-di-inattività). Normale in qualsiasi scheda lasciata da sola. |
 | `recording-resumed` | L'utente è tornato mentre la registrazione era in pausa, quindi è ripresa nella stessa sessione su uno snapshot nuovo (`pausedForMs` dice quanto è durata la pausa). Il lettore salta il tratto intermedio. |
+| `recording-paused-page` | La pagina ha messo in pausa la registrazione con `OneUptimeReplay.pause()`. Non viene acquisito nulla finché la pagina non chiama `OneUptimeReplay.resume()`; le azioni del visitatore tengono aperta la sessione, ma non riprendono la registrazione. Se questa pagina deve essere registrata, cerca dove chiama `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | La pagina ha ripreso la registrazione con `OneUptimeReplay.resume()`. La registrazione continua nella stessa sessione con un nuovo snapshot, oppure in una nuova sessione se quella precedente è terminata durante la pausa. |
+| `recording-paused-page-rule` | La policy di riproduzione di questa applicazione non registra questa pagina (**Registra solo queste pagine** o **Non registrare mai queste pagine** nella sua pagina **Policy di riproduzione**), quindi la registrazione è in pausa e non viene registrato nulla della pagina né del suo indirizzo. La registrazione riprende nella stessa sessione sulla prossima pagina che la policy registra. Se questa pagina deve essere registrata, controlla quei due elenchi. |
 | `session-rotated` | È iniziata una nuova sessione (l'utente è tornato dopo 30 minuti di inattività, la sessione ha raggiunto 4 ore, `identify()` ha indicato un utente diverso da quello della sessione — `rotationReason: "identity-change"` — oppure un'altra scheda dello stesso visitatore ne ha avviata una prima — `rotationReason: "adopted"`). La registrazione continua con un nuovo id, i listener di `onSessionChange` vengono avvisati, e da quel momento le richieste verso la tua origine portano il nuovo id. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` non è un array, quindi tutti i comandi in coda sono stati ignorati. Deve essere un array di voci `[command, ...arguments]`. |
 | `command-queue-unknown-command` | Il nome di un comando in coda non è stato riconosciuto — controlla l'ortografia con l'[API JavaScript](/docs/telemetry/session-replay#api-javascript). |
@@ -284,6 +287,18 @@ Questi registrano ciò che il tuo codice ha chiesto al registratore. Servono a c
 | `api-revoke-consent` | È stato chiamato `revokeConsent()`. Tutto ciò che era nel buffer è stato scartato e l'invio si è fermato; il registratore continua a funzionare solo in memoria, quindi un `grantConsent()` successivo prosegue con una nuova sessione. |
 | `api-stop` | È stato chiamato `stop()`. L'ultimo frammento è stato inviato e la sessione è stata chiusa; non viene registrato nulla per il resto della vita della pagina. |
 | `api-no-recorder` | Una delle chiamate sopra è stata eseguita senza alcun registratore attivo — di solito perché è stata eseguita prima che l'artefatto del registratore si caricasse. Inserisci invece voci `[command, ...arguments]` in `window.OneUptimeReplayQueue`, e vengono applicate non appena arriva. |
+
+### Eventi di analisi del prodotto
+
+Questi vengono dagli eventi che il registratore invia per l'[Analisi del prodotto](/docs/rum/product-analytics#inviare-eventi-e-metriche), accanto alla registrazione.
+
+| code | cosa significa |
+| --- | --- |
+| `analytics-started` | L'applicazione ha gli eventi di analisi del prodotto attivi, quindi il registratore invia l'inizio di ogni sessione, le sue visualizzazioni di pagina e le tue chiamate a `track()` e `metric()`. `userPropertyKeys` dice quante proprietà utente conserva. |
+| `analytics-stopped` | Il server non accetta gli eventi di questa pagina, quindi da essa non ne vengono più inviati. `status` 204 significa che l'applicazione li ha disattivati, o ha disattivato la Riproduzione delle sessioni, 403 che l'origine della pagina non è consentita, e 400 che questo registratore ha inviato un lotto che il server non sa leggere; `reason` dice quale. |
+| `metric-analytics-off` | `metric()` è stato chiamato mentre l'applicazione ha gli eventi di analisi del prodotto disattivati. Non è stato inviato nulla: attivali in **Impostazioni di analisi**. |
+| `metric-name-refused` | `metric()` ha ricevuto un nome che non può inviare. Un nome inizia con una lettera, contiene solo lettere, cifre, `_`, `.`, `-` e `/`, è lungo al massimo 100 caratteri e non inizia con `oneuptime.`. |
+| `metric-value-refused` | `metric()` ha ricevuto un valore che non è un numero finito. Non è stato inviato nulla. |
 
 ## Nessuna richiesta nella scheda Rete
 
@@ -358,7 +373,7 @@ I vuoti non sono la stessa cosa dei tratti inattivi: un tratto inattivo è regis
 
 ## Il lettore dice Buffering, o un frammento non è stato caricato
 
-Il lettore recupera la registrazione in segmenti di 15 secondi man mano che la testina si avvicina. _Buffering_ significa che il segmento successivo non è ancora arrivato; dopo otto secondi offre **Riprova**. Un segmento che fallisce definitivamente mostra un errore con **Riprova** e **Copy diagnostic** — quest'ultimo porta l'id di sessione, la scheda, il segmento e la generazione, che è ciò che serve al supporto. Una sessione la cui registrazione è scaduta mostra una spiegazione al posto della scena, mentre le schede Logs, Traces ed Errors continuano a funzionare sulla tua telemetria.
+Il lettore recupera la registrazione in segmenti di 15 secondi man mano che la testina si avvicina. _Buffering_ significa che il segmento successivo non è ancora arrivato; dopo otto secondi offre **Riprova**. Un segmento che fallisce definitivamente mostra un errore con **Riprova** e **Copia diagnostica** — quest'ultimo porta l'id di sessione, la scheda, il segmento e la generazione, che è ciò che serve al supporto. Una sessione la cui registrazione è scaduta mostra una spiegazione al posto della scena, mentre le schede Logs, Traces ed Errors continuano a funzionare sulla tua telemetria.
 
 ## Mancano immagini, icone o stili nella riproduzione
 
@@ -373,7 +388,7 @@ Una registrazione conserva l'indirizzo di ogni immagine, e di ogni foglio di sti
 
 ### Controlla prima questo
 
-1. **Leggi le note di cattura sotto il lettore.** Quando immagini o fogli di stile non si sono potuti caricare nel tuo browser, la prima nota lo dice — per esempio _2 images didn't load in this replay_ — e indica i siti da cui provenivano. Copre ogni scheda che il lettore ha riprodotto da quando hai aperto la sessione. **Dettagli della sessione** (`I`) → **Fidelity** → **Missing assets** elenca ogni indirizzo, fino ai primi 200. I font web, le immagini di sfondo CSS e le immagini che la tua pagina ha creato nel browser (indirizzi `blob:`) non sono in quell'elenco; cercali nei DevTools (sotto).
+1. **Leggi le note di cattura sotto il lettore.** Quando immagini o fogli di stile non si sono potuti caricare nel tuo browser, la prima nota lo dice — per esempio _2 images didn't load in this replay_ — e indica i siti da cui provenivano. Copre ogni scheda che il lettore ha riprodotto da quando hai aperto la sessione. **Dettagli della sessione** (`I`) → **Fedeltà** → **Risorse mancanti** elenca ogni indirizzo, fino ai primi 200. I font web, le immagini di sfondo CSS e le immagini che la tua pagina ha creato nel browser (indirizzi `blob:`) non sono in quell'elenco; cercali nei DevTools (sotto).
 2. **Controlla la modalità di mascheramento.** Una sessione registrata con _Mask all text_ non carica né le sue immagini né i suoi font web, per progettazione (un'immagine che la pagina conteneva come URL `data:` fa parte della registrazione, e viene comunque mostrata), e le sue note di cattura dicono _Images and web fonts are not loaded_. Lo stesso vale per una sessione la cui modalità di mascheramento non è stata segnalata, o non è una che la dashboard riconosce. I fogli di stile si caricano comunque in entrambi i casi. **Dettagli della sessione** → **Privacy** mostra la modalità segnalata dalla sessione, che è quella del suo caricamento di pagina più recente.
 3. **Controlla se è fallito anche per il tuo utente.** Apri la scheda **Errori** del pannello eventi in quel momento: una riga _Resource failed to load_ per lo stesso file significa che era rotto anche sullo schermo del tuo utente, e che la riproduzione lo mostra fedelmente.
 
@@ -402,11 +417,11 @@ Apri gli strumenti per sviluppatori del browser nella scheda della dashboard (F1
 
 Le registrazioni di un portale fatte prima che OneUptime caricasse questi file durante la riproduzione, quelle che mostravano la barra offline a ogni riproduzione, ora si riproducono anch'esse con la barra nascosta, purché il foglio di stile che indicano sia ancora servito: non c'è nulla da cambiare in una registrazione.
 
-## L'app RUM dice «Disconnesso»
+## L'app RUM dice «Nessun traffico recente»
 
-L'etichetta di stato e **Visto l'ultima volta** nella pagina dell'applicazione riportano quando è arrivata l'ultima volta telemetria per quell'applicazione. La riproduzione delle sessioni conta: sia un registratore che recupera la sua policy sia un frammento accettato li aggiornano, quindi un'applicazione strumentata solo con lo snippet della riproduzione resta Connesso. Nelle versioni precedenti contava solo la telemetria RUM di OpenTelemetry, quindi un'applicazione solo con la riproduzione mostrava «Disconnesso» con un Visto l'ultima volta di giorni prima mentre i suoi registratori funzionavano perfettamente.
+L'etichetta di stato e **Visto l'ultima volta** nella pagina dell'applicazione riportano quando è arrivata l'ultima volta telemetria per quell'applicazione. La riproduzione delle sessioni conta: sia un registratore che recupera la sua policy sia un frammento accettato li aggiornano, quindi un'applicazione strumentata solo con lo snippet della riproduzione mostra **Riceve dati** mentre le persone usano il sito. Nelle versioni precedenti contava solo la telemetria RUM di OpenTelemetry, quindi un'applicazione solo con la riproduzione sembrava inattiva, con un Visto l'ultima volta di giorni prima, mentre i suoi registratori funzionavano perfettamente.
 
-Quindi «Connesso» significa che *qualcosa* sta riportando dati — non che lo stia facendo tutto. Le visualizzazioni di pagina, il tasso di errori, la durata p95 e i client vengono dall'SDK OpenTelemetry per browser, che si installa a parte; quando segnano zero mentre arrivano registrazioni, la pagina Panoramica dell'applicazione lo dice chiaramente.
+Quindi **Riceve dati** significa che *qualcosa* sta riportando dati — non che lo stia facendo tutto. Le visualizzazioni di pagina, il tasso di errori, la durata p95 e i client vengono dall'SDK OpenTelemetry per browser, che si installa a parte; quando segnano zero mentre arrivano registrazioni, la pagina Panoramica dell'applicazione lo dice chiaramente.
 
 ## La telemetria RUM è separata
 
@@ -423,7 +438,7 @@ Quelle schede mostrano la telemetria del tuo backend collegata alla registrazion
 3. **La tua API è su un'altra origine?** Le sue richieste non ricevono nulla a meno che l'origine non sia in **Origini di propagazione delle tracce**, e allora solo un `traceparent`, che viene associato per id di traccia. Se anche la riga della richiesta nella scheda Rete non ha un link a una traccia, l'origine non è nell'elenco e la tua pagina non imposta `traceparent` da sola.
 4. **Il tuo backend prosegue il contesto di traccia W3C?** I suoi propagatori OpenTelemetry devono includere `tracecontext` (l'SDK Go non propaga nulla fino a `otel.SetTextMapPropagator(propagation.TraceContext{})`), e nessun proxy o CDN davanti a esso può rimuovere `traceparent` e `tracestate`. Una traccia del backend il cui id corrisponde all'id di traccia della riga di Rete, ma i cui span mancano dalla scheda, indica questo punto.
 5. **La richiesta portava già un `tracestate`?** Datadog RUM, Elastic RUM e alcune configurazioni OpenTelemetry inviano il proprio. Il registratore non scrive nell'intestazione di un altro fornitore, quindi quegli span non vengono marcati e si collegano solo per id di traccia. New Relic con il tracciamento distribuito attivo (`agent-stand-down` indica `NREUM`) invia il proprio `tracestate` con ogni `traceparent` che aggiunge, al posto del membro: i DevTools mostrano un `traceparent` e un `tracestate` senza alcuna voce `oneuptime=`. Le sue chiamate `XMLHttpRequest` e le sue chiamate `fetch` fatte con un oggetto `Request` si collegano per id di traccia; un `fetch` chiamato con un URL non si collega affatto quando New Relic si carica per primo, perché New Relic invia una copia delle opzioni della richiesta che il registratore non vede mai. Nessuna impostazione di New Relic riporta il membro; solo disattivare il suo tracciamento distribuito lo fa, e allora il registratore crea il `traceparent` da solo.
-6. **Ci sono tracce ma i log sono vuoti?** I log vengono uniti per id di traccia, quindi il tuo backend deve scriverli dentro lo span della richiesta, con un logger OpenTelemetry che registri l'id della traccia attiva.
+6. **Ci sono tracce ma i log sono vuoti?** I log vengono uniti per id di traccia, quindi il tuo backend deve scriverli dentro lo span della richiesta, con un logger OpenTelemetry che log l'id della traccia attiva.
 7. **L'ha scartato il campionamento?** Una traccia che il tuo backend scarta non arriva mai a OneUptime; vedi [Campionamento delle tracce avviate nel browser](/docs/telemetry/session-replay#campionamento-delle-tracce-avviate-nel-browser).
 
 Una scheda bloccata che indica un'autorizzazione significa che il tuo ruolo non può leggere Logs né Traces. Le registrazioni React Native non collegano nulla da sole: l'SDK non strumenta la rete, quindi allega tu stesso `session.id` da `onSessionChange()`.
@@ -467,8 +482,8 @@ Raccogli queste informazioni prima di chiedere aiuto:
 
 - L'output di `OneUptimeReplay.getDiagnostics()`.
 - Lo stato della richiesta `session-replay/v1/config`.
-- Cosa dicono la pagina **Integrità** dell'applicazione e il pannello **Test your installation** di **Policy di riproduzione**. Rispondono dal lato server, che è la metà che un browser non può vedere.
-- Per immagini, icone o stili mancanti: l'indirizzo di un file che non si è caricato (**Missing assets** li elenca) e la riga che la console del browser ha stampato per esso.
+- Cosa dicono la pagina **Integrità** dell'applicazione e il pannello **Testa l'installazione** di **Policy di riproduzione**. Rispondono dal lato server, che è la metà che un browser non può vedere.
+- Per immagini, icone o stili mancanti: l'indirizzo di un file che non si è caricato (**Risorse mancanti** li elenca) e la riga che la console del browser ha stampato per esso.
 
 Poi scrivi a support@oneuptime.com o apri una issue su [GitHub](https://github.com/OneUptime/oneuptime).
 

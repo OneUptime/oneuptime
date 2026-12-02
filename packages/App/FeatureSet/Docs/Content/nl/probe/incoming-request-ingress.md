@@ -41,7 +41,7 @@ Kunnen uw diensten `https://oneuptime.com` (of uw zelf gehoste URL) al rechtstre
 
 ## Voordat u begint
 
-- **Een draaiende aangepaste sonde.** Zijn **Status** toont **Verbonden**. Zie [Aangepaste probes](/docs/probe/custom-probe) om er een te installeren.
+- **Een draaiende aangepaste sonde.** Zijn **Status** toont **Verbonden**. Zie [Aangepaste sondes](/docs/probe/custom-probe) om er een te installeren.
 - **Een monitor voor inkomende verzoeken.** Zijn heartbeat-URL bevat de geheime sleutel die uw dienst stuurt: zie [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-monitor).
 - **Een poort op de host van de sonde die uw diensten kunnen bereiken.** De voorbeelden gebruiken `3875`.
 
@@ -160,10 +160,10 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | Wat | Hoe de sonde ermee omgaat |
 | --- | --- |
-| Het antwoord | `200` met een leeg JSON-object (`{}`), gestuurd voordat het verzoek wordt doorgestuurd. Net als bij OneUptime wordt het gestuurd wat er daarna ook gebeurt: ook een verkeerde geheime sleutel krijgt het. |
+| Het antwoord | `200` met een leeg JSON-object (`{}`), gestuurd voordat het verzoek wordt doorgestuurd. Net als bij OneUptime wordt het gestuurd wat er daarna ook gebeurt: ook een verkeerde geheime sleutel krijgt het. Ook de controle van de URL door een dienst krijgt het, die OneUptime zelf beantwoordt zoals de dienst verwacht: stuur Slack, Microsoft Graph, Okta en Azure Event Grid naar de eigen URL van OneUptime. |
 | Methoden | `POST` wordt doorgestuurd als `POST`. `GET`, en `HEAD`, worden doorgestuurd als `GET`. Andere methoden krijgen een `404` van de sonde. |
 | Headers | Alle, behalve de hop-by-hop-headers (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`, `Upgrade`) en `Content-Encoding`, omdat de sonde de body ongecomprimeerd doorstuurt. De sonde voegt `OneUptime-Probe-Id` toe. |
-| De body | JSON- en formulierbody's tot 50 MB, net als wanneer u rechtstreeks naar OneUptime stuurt. Net als daar komt elke andere body leeg bij de monitor aan. |
+| De body | JSON-, formulier-, tekst- en `+json`-body's tot 50 MB, net als wanneer u rechtstreeks naar OneUptime stuurt: een tekst- of `+json`-body wordt doorgegeven zoals hij binnenkwam, met zijn `Content-Type`. Net als daar komt elke andere body leeg bij de monitor aan. De body van een ondertekend verzoek wordt, ongeacht het type, byte voor byte doorgegeven, zodat de handtekening nog klopt wanneer OneUptime die controleert. |
 | Herhalingen | Mislukt het doorsturen, dan probeert de sonde het tot `PROBE_INGRESS_FORWARD_RETRY_LIMIT` keer opnieuw en wacht daarbij 2 s, dan 4 s, dan 8 s, en nooit langer dan 15 s. Daarna logt hij de fout en laat het verzoek vallen. |
 | Proxy's | Het doorsturen gaat via de proxy van de sonde als `HTTP_PROXY_URL` of `HTTPS_PROXY_URL` is ingesteld. |
 | Waar het heen gaat | `ONEUPTIME_URL`, gevolgd door `/incoming-request-ingest/incoming-request/<secret-key>`. |
@@ -176,7 +176,7 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 | `PROBE_INGRESS_FORWARD_TIMEOUT_MS` | `10000` | Hoe lang elk doorsturen naar OneUptime mag duren, in milliseconden. Een waarde onder `1000` valt terug op de standaard. |
 | `PROBE_INGRESS_FORWARD_RETRY_LIMIT` | `3` | Hoe vaak een mislukt doorsturen opnieuw wordt geprobeerd. `0` zet herhalingen uit. |
 
-De gewone variabelen van de sonde (`PROBE_KEY`, `PROBE_ID`, `ONEUPTIME_URL` en de proxyvariabelen) gelden allemaal: zie [Aangepaste probes](/docs/probe/custom-probe) voor de volledige lijst.
+De gewone variabelen van de sonde (`PROBE_KEY`, `PROBE_ID`, `ONEUPTIME_URL` en de proxyvariabelen) gelden allemaal: zie [Aangepaste sondes](/docs/probe/custom-probe) voor de volledige lijst.
 
 ## Beveiligingsoverwegingen
 
@@ -192,7 +192,7 @@ De gewone variabelen van de sonde (`PROBE_KEY`, `PROBE_ID`, `ONEUPTIME_URL` en d
 :::
 
 :::details De sonde logt `Probe ingress: failed to forward to <url> after N attempts`
-De sonde kon OneUptime niet bereiken, ook niet na de herhalingen. Controleer de uitgaande connectiviteit van de sonde, de proxy-instellingen en de waarde van `ONEUPTIME_URL`. Toont de sonde ook **Verbinding verbroken**, zie dan [Aangepaste probes](/docs/probe/custom-probe) om te vinden waar zijn verzoeken blijven steken.
+De sonde kon OneUptime niet bereiken, ook niet na de herhalingen. Controleer de uitgaande connectiviteit van de sonde, de proxy-instellingen en de waarde van `ONEUPTIME_URL`. Toont de sonde ook **Verbinding verbroken**, zie dan [Aangepaste sondes](/docs/probe/custom-probe) om te vinden waar zijn verzoeken blijven steken.
 :::
 
 :::details De sonde logt `Probe ingress: probe ID not available, forwarding without it`
@@ -211,5 +211,5 @@ Het verzoek heeft de sonde nooit bereikt. Controleer of de dienst de host van de
 
 :::cards
 - [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-monitor): Bepalen wat telt als een gezonde heartbeat.
-- [Aangepaste probes](/docs/probe/custom-probe): De sonde installeren, en elke instelling die hij leest.
+- [Aangepaste sondes](/docs/probe/custom-probe): De sonde installeren, en elke instelling die hij leest.
 :::

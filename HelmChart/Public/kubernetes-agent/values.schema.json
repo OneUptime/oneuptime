@@ -7,6 +7,11 @@
       "type": "string",
       "description": "The version of the chart this values.yaml comes with, stamped by the release pipeline. Do not set it: the chart compares it with its own version to warn when a release renders with an older chart's defaults (helm upgrade --reuse-values)."
     },
+    "installedAs": {
+      "type": "string",
+      "enum": ["", "aws-eks-addon"],
+      "description": "How this agent was installed: empty for a Helm install, aws-eks-addon for the Amazon EKS add-on, which sets it itself. Do not set it. The agent's ClusterRole carries it as its oneuptime.com/installed-as label, for the cluster's Compliance page to name the setting that changes what the role grants as the install takes it."
+    },
     "global": {
       "type": "object",
       "description": "Reserved for platform-injected globals (e.g. Rancher's global.cattle.*, ArgoCD, Flux). Not consumed by this chart."
@@ -15,6 +20,11 @@
       "type": "string",
       "enum": ["", "standard", "gke-autopilot", "eks-fargate", "openshift", "openshift-restricted"],
       "description": "Preset for the cluster type. 'standard' (default) uses a hostPath DaemonSet for logs. 'gke-autopilot' and 'eks-fargate' switch to API-mode log collection with a hardened security context, and leave out the privileged eBPF and profiling DaemonSets, which those platforms refuse. 'openshift' (OpenShift Container Platform, ROSA, ARO, OKD) keeps the hostPath DaemonSet and creates a security context constraint (SCC) for it and one for the eBPF and profiling DaemonSets, each used only by their own service account, and lets OpenShift assign every other pod's user and group IDs. 'openshift-restricted' is for an admin who will not add an SCC: every pod runs under restricted-v2, like gke-autopilot, so pod logs come through the API, with no host metrics, eBPF or profiler."
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["", "lightweight", "full"],
+      "description": "Feature profile controlling optional modules (eBPF auto-instrumentation, Kubernetes AI agent, and OpenCost cost monitoring). Default ('', or 'lightweight') deploys lightweight metrics, logs, and events only; 'full' turns on eBPF (where privileged pods are allowed), the read-only AI agent, and cost monitoring (where nodes are node-priced)."
     },
     "nameOverride": {
       "type": "string",
@@ -27,15 +37,19 @@
     "oneuptime": {
       "type": "object",
       "description": "OneUptime instance connection details",
-      "required": ["url", "apiKey"],
+      "required": ["url"],
       "properties": {
         "url": {
           "type": "string",
           "description": "URL of your OneUptime instance (e.g., https://oneuptime.example.com)"
         },
+        "ingestionKey": {
+          "type": "string",
+          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. Preferred alias for apiKey; a project API key (Settings > API Keys) does not work here."
+        },
         "apiKey": {
           "type": "string",
-          "description": "Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
+          "description": "Legacy alias for ingestionKey. Telemetry ingestion key from OneUptime (Project Settings > Telemetry & APM > Ingestion Keys), sent as the x-oneuptime-token header. A project API key (Settings > API Keys) does not work here."
         },
         "existingSecretName": {
           "type": "string",
@@ -112,7 +126,7 @@
             "minSeverity": {
               "type": "string",
               "enum": ["", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"],
-              "description": "Drop pod log records below this severity. Empty keeps everything. Applies in both log modes. Does not filter Kubernetes events or resource specs. In api mode, lines with no recognisable level are kept. Default: \"\""
+              "description": "Drop pod log records below this severity. Empty keeps everything. Applies in both log modes. Does not filter Kubernetes events or resource specs. A stderr line with no recognisable level has no severity and is kept; in api mode, every line with no recognisable level is kept. Default: \"\""
             }
           },
           "additionalProperties": false
@@ -271,6 +285,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the metrics collector Deployment, merged onto the hardened defaults (runAsNonRoot: true, seccompProfile.type: RuntimeDefault)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the metrics collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         }
       },
       "additionalProperties": false
@@ -364,6 +386,26 @@
           },
           "additionalProperties": false
         },
+        "extraOperators": {
+          "type": "array",
+          "description": "Collector (stanza) operators of your own, for a log format the agent does not read. They run on every pod log line after the agent has put the line back together and read its pod and stream, and before it reads the line's level; a level one writes to attributes.severity_text, as a word the agent reads, is read before any reader of the agent's own. The chart checks each at install time, against what the collector refuses (its type against the collector of image.tag, the settings it needs, its fields, its on_error, its id, the operators it hands lines to, its regex, the strings of its expressions), and refuses an operator that sets the line's severity itself, which the agent would overwrite, and a router that would drop lines. Daemonset log mode only: the API log tailer runs no collector operators.",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["add", "assign_keys", "container", "copy", "csv_parser", "filter", "flatten", "json_array_parser", "json_parser", "key_value_parser", "move", "noop", "otelcol", "recombine", "regex_parser", "regex_replace", "remove", "retain", "router", "sanitize_utf8", "scope_name_parser", "severity_parser", "syslog_parser", "time_parser", "trace_parser", "unquote", "uri_parser"],
+                "description": "The operator's type: a parser or transformer of the collector's stanza. An input or output operator has no place in a receiver's chain."
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A name of its own: not one of the agent's operators', not a type's name."
+              }
+            }
+          }
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -404,6 +446,14 @@
             }
           },
           "additionalProperties": false
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Optional pod-level securityContext overrides for the node collector DaemonSet, merged onto the hardened defaults (seccompProfile.type: RuntimeDefault, plus runAsNonRoot: true when no hostPath volumes are mounted, or runAsUser: 0 and SELinux type spc_t on the openshift preset)."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Optional container-level securityContext overrides for the node collector's otel-collector container, merged onto the hardened defaults (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities.drop: [ALL])."
         },
         "api": {
           "type": "object",
@@ -476,6 +526,10 @@
         "vpa": {
           "type": "boolean",
           "description": "Enable VPA collection (requires VPA CRDs installed in the cluster)"
+        },
+        "compliance": {
+          "type": "boolean",
+          "description": "Read RBAC (Roles, ClusterRoles and their bindings), ServiceAccounts and NetworkPolicies, read-only, to score the cluster against the CIS Kubernetes Benchmark on its Compliance page"
         }
       },
       "additionalProperties": false
@@ -498,11 +552,16 @@
         },
         "volumeMetrics": {
           "type": "object",
-          "description": "Per-PVC disk usage (k8s.volume.available / capacity). One series per PVC per pod — bounded on most clusters, can be heavy on stateful workloads with thousands of PVCs.",
+          "description": "Disk usage of the volumes that hold data (claims, generic ephemeral ones too, emptyDirs and hostPaths: k8s.volume.capacity / available / inodes), each persistent volume claim's named by k8s.persistentvolumeclaim.name: the used, free and capacity figures on the Persistent Volume Claims pages, a nearly full claim under the cluster's Needs attention, and the PVC Almost Full monitor template. configMap, secret, downwardAPI and projected token volumes are dropped on the node. A few series per volume per pod — bounded on most clusters, can be heavy on stateful workloads with thousands of PVCs.",
           "properties": {
             "enabled": { "type": "boolean" }
           },
           "additionalProperties": false
+        },
+        "nodesProxy": {
+          "type": ["boolean", "string"],
+          "enum": [true, false, "auto", "true", "false"],
+          "description": "Grant nodes/proxy for the kubelet pod list (/pods), which a kubelet older than Kubernetes 1.33 allows only with it; from 1.33 nodes/pods, always granted, is enough. auto (the default): granted while the cluster runs Kubernetes older than 1.36. CIS Kubernetes Benchmark 5.1.10 fails a binding that grants nodes/proxy."
         }
       },
       "additionalProperties": false
@@ -576,23 +635,31 @@
     },
     "cost": {
       "type": "object",
-      "description": "Kubernetes cost observability. `cost.enabled=true` alone is a complete install: the chart bundles OpenCost plus a minimal dedicated Prometheus. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
+      "description": "Kubernetes cost monitoring, on by default: the chart bundles OpenCost plus a minimal dedicated Prometheus, and the cost agent ships what they work out. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": {
+          "type": ["boolean", "string"],
+          "enum": [true, false, "auto", "true", "false"],
+          "description": "auto (the default): on, except on the gke-autopilot and eks-fargate presets. true: on, whatever the preset. false: off."
+        },
         "engine": {
           "type": "object",
           "properties": {
             "url": {
               "type": "string",
-              "description": "Base URL of an EXISTING cost engine, http:// or https://. Empty (default) bundles OpenCost + a minimal Prometheus. The poller and the metrics scrape both follow the scheme, and verify an https engine's certificate against public CAs only. Example: http://opencost.opencost.svc.cluster.local:9003"
+              "description": "Which cost engine prices the cluster. Empty (default) bundles OpenCost + a minimal Prometheus, and the cost agent reads the cluster's own OpenCost or Kubecost instead when it runs one (see preferExisting). auto bundles nothing: the cost agent finds the OpenCost or Kubecost the cluster runs. A URL (http:// or https://) bundles nothing and reads that engine; the poller and the metrics scrape both follow the scheme, and verify an https engine's certificate against public CAs only. Example: http://opencost.opencost.svc.cluster.local:9003"
+            },
+            "preferExisting": {
+              "type": "boolean",
+              "description": "With the bundled engine (url empty): read the cluster's own OpenCost or Kubecost instead when it runs one and answers. The agent looks when it starts and hourly, and falls back to the bundled engine; the price metrics the collector scrapes follow it. false always reads the bundled one; so does a rate card in cost.opencost.customPricing."
             },
             "prometheusUrl": {
               "type": "string",
-              "description": "Prometheus the cost agent reads per-container memory peaks from, for right-sizing recommendations. Empty (default) uses the bundled Prometheus when the engine is bundled, and nothing when an external engine is configured. Without it, CPU recommendations still work and memory ones are unavailable."
+              "description": "Prometheus the cost agent reads per-container memory peaks from, for right-sizing recommendations, whatever the engine. Empty (default): the bundled Prometheus for the bundled engine, and for the cluster's own engine the Prometheus that engine reads, found at run time (OpenCost's PROMETHEUS_SERVER_ENDPOINT, the Prometheus Kubecost 2 bundles) once it answers for this cluster's cAdvisor series. Kubecost 3 reads none. Without one, CPU recommendations still work and memory ones are unavailable."
             },
             "prometheusCadvisorJob": {
               "type": "string",
-              "description": "Prometheus job label of the cAdvisor scrape. Empty (default) uses kubernetes-nodes-cadvisor, which is what the bundled Prometheus names it. Override when reusing your own Prometheus."
+              "description": "Prometheus job label of the cAdvisor scrape. Empty (default): read off the Prometheus in use (kubernetes-nodes-cadvisor when it has it, as the bundled one, Kubecost's and the community chart's do; kubelet in kube-prometheus-stack's). Set it when that Prometheus scrapes cAdvisor under more than one job."
             },
             "allocationPath": {
               "type": "string",
@@ -603,7 +670,7 @@
         },
         "opencost": {
           "type": "object",
-          "description": "Bundled OpenCost engine. Deployed only when cost.enabled is true and cost.engine.url is empty.",
+          "description": "Bundled OpenCost engine. Deployed while cost monitoring is on (cost.enabled) and cost.engine.url is empty.",
           "properties": {
             "image": {
               "type": "object",
@@ -664,8 +731,18 @@
               },
               "additionalProperties": false
             },
+            "nodesProxy": {
+              "type": ["boolean", "string"],
+              "enum": [true, false, "auto", "true", "false"],
+              "description": "Read each node's cAdvisor through the API server's node proxy (nodes/proxy, which CIS Kubernetes Benchmark 5.1.10 fails) rather than from the node's kubelet (nodes/metrics). auto (the default): through the API server on the eks-fargate preset only, where no pod reaches a kubelet."
+            },
             "retention": { "type": "string" },
             "scrapeInterval": { "type": "string" },
+            "cadvisorMetricsAllowlist": {
+              "type": "array",
+              "description": "The cAdvisor series the bundled Prometheus keeps, as regular expressions the whole metric name must match: the ones OpenCost queries. Empty keeps every series.",
+              "items": { "type": "string" }
+            },
             "resources": {
               "type": "object",
               "properties": {
@@ -741,7 +818,7 @@
             "enabled": { "type": "boolean" },
             "endpoint": {
               "type": "string",
-              "description": "Metrics endpoint URL. Empty defaults to <cost.engine.url>/metrics. Scraped where it points: https:// over TLS, and a path other than /metrics at that path. A URL with credentials, a query string or a fragment is refused."
+              "description": "Metrics endpoint URL. Empty: wherever the engine the cost agent reads serves its price metrics, which the agent finds (the engine's /metrics, the /model/metrics a Kubecost 2 frontend or OpenCost's UI proxies, or a Kubecost 3 finops agent) and the collector asks it for: the bundled OpenCost's until the agent reads the cluster's own engine instead, or the engine cost.engine.url auto or a URL gives. The bundled OpenCost the agent always reads (preferExisting false, or a rate card) is scraped where the chart puts it; with cost.agent.enabled false, <cost.engine.url>/metrics. Scraped where it points: https:// over TLS, and a path other than /metrics at that path. A URL with credentials, a query string or a fragment is refused. Example: http://kubecost-finopsagent.kubecost.svc.cluster.local:80/metrics"
             },
             "scrapeInterval": { "type": "string" },
             "metricsAllowlist": {
@@ -1232,7 +1309,7 @@
         },
         "extraEnv": {
           "type": "array",
-          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
+          "description": "Extra environment variables for the agent container, as Kubernetes EnvVar objects (use --set-string for values), e.g. HTTPS_PROXY and NO_PROXY for an egress proxy. Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION, ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES, ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE, ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES, HOME, KUBECACHEDIR, PORT) fail the render. Unset: a stored aiAccess.extraEnv carries over; clear it with --set-json 'aiAgent.extraEnv=[]' (--set passes [] as a string, which is refused).",
           "items": {
             "type": "object",
             "required": ["name"],
@@ -1346,6 +1423,101 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "compliance": {
+      "type": "object",
+      "description": "The cluster's Compliance page: what is read for it beyond the Kubernetes API.",
+      "properties": {
+        "nodeBenchmark": {
+          "type": "object",
+          "description": "The CIS Kubernetes Benchmark's node and control plane controls, read on the nodes by kube-bench on a schedule. Off by default: its pods run as root with the node's process namespace and read-only mounts of the node's Kubernetes directories.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Run kube-bench on the nodes. Left out on gke-autopilot, eks-fargate and the OpenShift presets, and with resourceSpecs.enabled false."
+            },
+            "schedule": {
+              "type": "string",
+              "minLength": 9,
+              "description": "When it runs, as a CronJob schedule (every six hours by default)."
+            },
+            "timeZone": {
+              "type": "string",
+              "description": "The IANA time zone the schedule is read in; empty for the controller manager's own."
+            },
+            "benchmark": {
+              "type": "string",
+              "enum": ["auto", "cis-1.12", "cis-1.11", "eks-1.8.0", "gke-1.9.0", "aks-1.8"],
+              "description": "The benchmark kube-bench scores. auto: eks-1.8.0 on EKS, gke-1.9.0 on GKE, cis-1.12 elsewhere (set aks-1.8 on AKS, whose version names no provider)."
+            },
+            "controlPlane": {
+              "description": "Also run it on a control plane node: auto does unless the benchmark is a managed platform's.",
+              "anyOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["auto", "true", "false"] }
+              ]
+            },
+            "nodeGroups": {
+              "type": "array",
+              "minItems": 1,
+              "description": "The worker node groups it runs on: one pod in each group each run.",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$",
+                    "description": "The group's name, in its CronJob's: lowercase letters, digits and hyphens, at most 20, and not control-plane, the name of the run on a control plane node."
+                  },
+                  "nodeSelector": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  },
+                  "affinity": { "type": "object" },
+                  "tolerations": {
+                    "type": "array",
+                    "items": { "type": "object" }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "image": {
+              "type": "object",
+              "properties": {
+                "repository": { "type": "string", "minLength": 1 },
+                "tag": { "type": "string", "minLength": 1 },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^(sha256:[a-f0-9]{64})?$",
+                  "description": "Pins the image by its digest, which wins over the tag."
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": ["Always", "IfNotPresent", "Never"]
+                }
+              },
+              "additionalProperties": false
+            },
+            "resources": {
+              "type": "object",
+              "properties": {
+                "requests": { "type": "object" },
+                "limits": { "type": "object" }
+              },
+              "additionalProperties": false
+            },
+            "activeDeadlineSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "description": "How long one run may take before it is stopped."
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

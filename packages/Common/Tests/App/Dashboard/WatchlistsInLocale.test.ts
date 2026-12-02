@@ -30,6 +30,8 @@ import {
   getSecurityWatchlistFiltersProblem,
 } from "../../../Types/SecurityEvent/SecurityWatchlistFilter";
 import { PluralTemplate } from "../../../UI/Utils/TranslateTemplate";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
+import { wordAsWrittenIn } from "../../Helpers/ArabicWords";
 
 /*
  * EVERY WORD OF WATCHLISTS IS EVERY LANGUAGE'S OWN: the list and its
@@ -52,24 +54,7 @@ const LOCALES_DIR: string = path.resolve(
   "../../../../App/FeatureSet/Dashboard/src/Locales",
 );
 
-const LANGUAGES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Japanese, Korean and Chinese read no "one" form: theirs may say the same.
 const WITHOUT_ONE_FORM: Array<string> = ["ja", "ko", "zh-CN", "zh-TW"];
@@ -320,6 +305,12 @@ const SENTENCES: Array<string> = Array.from(
 const MAY_STAY_AS_WRITTEN: Array<string> = [
   "vip_users",
   "https://example.com/vip-users.csv",
+  /*
+   * A left-out line's values in order (IMPORT_PROBLEM_ITEM, 81ec8bd1666):
+   * only its placeholders, a colon and a dash, which most languages write
+   * as English does and French with its spaced colon.
+   */
+  "{{line}}: {{value}} - {{problem}}",
 ];
 
 // A word some languages write as English does.
@@ -327,26 +318,9 @@ const SAME_WORD_IN: Record<string, Array<string>> = {
   Description: ["fr"],
   Hosts: ["de", "es", "pt", "nl"],
   // A word every language's Dashboard keeps: an address on the web.
-  URL: [
-    "de",
-    "fr",
-    "es",
-    "it",
-    "pt",
-    "nl",
-    "da",
-    "no",
-    "sv",
-    "ru",
-    "ja",
-    "ko",
-    "zh-CN",
-    "zh-TW",
-    "hi",
-    "fa",
-  ],
+  URL: [...DASHBOARD_LANGUAGES],
   // As each of these languages names a monitor and a hunt everywhere else.
-  Monitor: ["es", "it", "pt", "nl"],
+  Monitor: ["es", "it", "pt", "nl", "de", "da", "no", "sv"],
   Hunt: ["nl", "da", "no", "sv"],
   Match: ["da"],
   Name: ["de"],
@@ -470,8 +444,12 @@ describe("the words there are", () => {
 
   test("the copy's words, its plurals and the models' titles", () => {
     expect(COPY_SENTENCES.length).toBeGreaterThan(80);
-    // With a read's lines left out, and a list's values from its address.
-    expect(PLURALS.length).toBe(13);
+    /*
+     * With a read's lines left out, and a list's values from its address;
+     * what reads it, its names and how many more as one sentence (#8076),
+     * and a folded row's "Read by: A, B and 2 more" as one (#8290).
+     */
+    expect(PLURALS.length).toBe(15);
     expect(MODEL_TEXTS).toEqual(
       expect.arrayContaining([
         "Watchlist",
@@ -515,8 +493,9 @@ describe.each(LANGUAGES)("%s words every sentence", (language: string) => {
 
     expect(placeholders(translated!)).toEqual(placeholders(sentence));
 
+    // Arabic names a format without its dot: "ملف txt".
     for (const written of WRITTEN_AS_IS[sentence] || []) {
-      expect(translated).toContain(written);
+      expect(translated).toContain(wordAsWrittenIn(language, written));
     }
   });
 

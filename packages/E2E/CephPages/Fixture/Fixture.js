@@ -39,9 +39,9 @@ import {
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import CephLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Ceph/View/Layout";
 import CephOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Ceph/View/Index";
 import CephOsds from "../../../App/FeatureSet/Dashboard/src/Pages/Ceph/View/Osds";
@@ -476,7 +476,10 @@ const store = {
   Incident: openIncidents,
   Alert: openAlerts,
   ScheduledMaintenance: [],
-  // The part alerts cards read which monitors exist: none yet.
+  /*
+   * The monitors the project has, which the part alerts cards ask the
+   * server covers their alerts (POST /monitor/recommendation-coverage): none yet.
+   */
   Monitor: [],
   // The golden charts read the metrics' units: none recorded yet.
   MetricType: [],
@@ -832,6 +835,21 @@ async function handleApi(method, options) {
     return ok({ gaps: [] });
   }
 
+  // Batched exemplar availability check (#11778): Ceph metrics carry no exemplars.
+  if (
+    method === "POST" &&
+    parsed.pathname.endsWith("/telemetry/metrics/has-exemplars")
+  ) {
+    const names = Array.isArray(body.metricNames) ? body.metricNames : [];
+    return ok({
+      hasExemplars: Object.fromEntries(
+        names.map((name) => {
+          return [name, false];
+        }),
+      ),
+    });
+  }
+
   /*
    * The Overview's AI agent card: answered "no AI agent yet", as the server
    * answers for a cluster nobody installed one on.
@@ -862,6 +880,17 @@ async function handleApi(method, options) {
     });
   }
 
+  // Which of the part alerts cards' alerts a monitor covers, from the project's monitors.
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -888,14 +917,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the page's language, as the Dashboard's i18n start-up has them.

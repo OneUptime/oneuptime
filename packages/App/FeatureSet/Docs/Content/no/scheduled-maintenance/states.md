@@ -1,6 +1,6 @@
 # Vedlikeholdstilstander
 
-Hver planlagte vedlikeholdshendelse er i én **tilstand**: hvor langt arbeidet har kommet, fra planlagt til godkjent. Tilstander bestemmer hva OneUptime gjør med hendelsen: når monitorene dens slutter å bli sjekket, hva statussidene dine viser, når påminnelsene dens stopper. Denne siden går gjennom de fire tilstandene hvert prosjekt starter med, hva som flytter en hendelse mellom dem, og hvordan du legger til egne trinn.
+Hver vedlikeholdshendelse er i én **tilstand**: hvor langt arbeidet har kommet, fra planlagt til godkjent. Tilstander bestemmer hva OneUptime gjør med hendelsen: når monitorene dens slutter å bli sjekket, hva statussidene dine viser, når påminnelsene dens stopper. Denne siden går gjennom de fire tilstandene hvert prosjekt starter med, hva som flytter en hendelse mellom dem, og hvordan du legger til egne trinn.
 
 :::cards
 - [Standardtilstandene](#standardtilstandene): Planlagt, Pågående, Avsluttet og Fullført.
@@ -37,7 +37,7 @@ flowchart TB
 Modellen `ScheduledMaintenanceState` har `name`, `description`, `color` og `order`, pluss fire flagg: `isScheduledState`, `isOngoingState`, `isEndedState` og `isResolvedState`. OneUptime leser flaggene og rekkefølgen, aldri navnet, så du kan gi **Fullført** nytt navn til "Godkjent" uten at noe går i stykker.
 
 > [!TIP]
-> Listen ligger under **Planlagt vedlikehold → Innstillinger → Hendelsesstatus**. **Innstillinger** starter sammenslått i sidemenyen: utvid den først.
+> Listen ligger under **Planlagt vedlikehold → Innstillinger → Vedlikeholdsstatus**. **Innstillinger** starter sammenslått i sidemenyen: utvid den først.
 
 ## Standardtilstandene
 
@@ -72,9 +72,9 @@ Knappene i overskriften er oppkalt etter tilstandene dine. Mens hendelsen venter
 
 En hendelse starter når den går fra en tilstand der den venter, til **Pågående**, eller rett til en egen tilstand plassert mellom **Pågående** og **Avsluttet**. Da:
 
-- **Monitorene dens slutter å bli sjekket**, og går over til **Endre overvåkingsstatus til**, hvis den har en. En monitor du legger til hendelsen mens den pågår, går også over.
+- **Monitorene dens slutter å bli sjekket**, og går over til **Endre monitorstatus til**, hvis den har en, med mindre en hendelse erklært for hånd eller en annen vedlikeholdshendelse holder en av dem i en mer alvorlig status. En monitor du legger til hendelsen mens den pågår, går også over. Uten en beholder de statusen sin, og oppetiden, statussidene og SLO-ene deres utelater tiden til hendelsen slutter.
 - **Statussidene dens viser den som pågående**, og abonnentene får beskjed: i tide hvis **Når hendelsen starter** er på, og manuelt slik **Varsle statussideabonnenter** i dialogen sier.
-- **Eierne får beskjed**, hvis de har slått på varselet om tilstandsendring, og hendelsen vises under **Pågående hendelser**.
+- **Eierne får beskjed**, hvis de har slått på varslingen om tilstandsendring, og hendelsen vises under **Pågående vedlikeholdshendelser**.
 
 En hendelse avsluttes når den går fra en tilstand der den pågår, til **Avsluttet**, **Fullført** eller en egen tilstand plassert etter **Avsluttet**. Da sjekkes monitorene igjen og går tilbake til "operativ", med mindre en annen pågående hendelse fortsatt holder dem, og abonnentene får beskjed på samme måte: i tide hvis **Når hendelsen slutter** er på, og manuelt slik dialogen sier.
 
@@ -106,11 +106,11 @@ En tilstand du legger til, er et trinn teamet ditt går gjennom som de fire stan
 :::steps
 ### Åpne tilstandslisten
 
-Gå til **Planlagt vedlikehold → Innstillinger → Hendelsesstatus**. Kortet **Planlagt Vedlikehold Tilstander** viser tilstandene dine i rekkefølge. Hver rad viser fargen og navnet, hva en hendelse i den regnes som (kolonnen **Teller som**), og beskrivelsen.
+Gå til **Planlagt vedlikehold → Innstillinger → Vedlikeholdsstatus**. Kortet **Tilstander for planlagt vedlikehold** viser tilstandene dine i rekkefølge. Hver rad viser fargen og navnet, hva en hendelse i den regnes som (kolonnen **Teller som**), og beskrivelsen.
 
 ### Opprett tilstanden
 
-Klikk på **Opprett Planlagt Vedlikehold Tilstand** og fyll ut **Navn**, **Beskrivelse** og **Farge**. Den nye tilstanden legges til rett over den fullførte tilstanden.
+Klikk på **Opprett Tilstand for planlagt vedlikehold** og fyll ut **Navn**, **Beskrivelse** og **Farge**. Den nye tilstanden legges til rett over den fullførte tilstanden.
 
 ### Dra den på plass
 
@@ -137,12 +137,12 @@ Arkiver en status du selv har laget som teamet ditt ikke lenger skal bruke, i st
 
 - **Arkiver** ligger i radens meny **⋯**. Den spør først og viser målingene og arbeidsflytene som er satt opp til å bruke statusen.
 - **Ingen kan velge den igjen.** Hendelsens topptekst, **Endre tilstand**, Slack og Microsoft Teams utelater den, og API-et, Terraform og MCP avviser den. Du kan fortsatt filtrere hendelser på den.
-- **Arkiverte statuser vises for seg**, i den sammenslåtte delen **Arkiverte statuser for planlagt vedlikehold** under tabellen. **Fjern fra arkiv** setter en tilbake slik den var.
+- **Arkiverte statuser vises for seg**, i den sammenslåtte delen **Arkiverte statuser for planlagt vedlikehold** under tabellen. **Fjern fra arkivet** setter en tilbake slik den var.
 - **De fire innebygde statusene kan ikke arkiveres**: OneUptime flytter hendelser inn i dem. Deres **Arkiver** er låst, med begrunnelsen.
 
 ## Tilstandstidslinjen
 
-Siden **Tilstandstidslinje** for hendelsen er registeret over hver tilstand den har vært i. Kortet tegner dem som en tidslinje: et bånd med hver tilstand så lang som den varte, og under det hver endring, den nyeste først. **Tabell**, i overskriften på kortet, viser dem som rader i stedet, med **Status for planlagt vedlikehold**, **Begynner den**, **Slutter den**, **Varighet**, om abonnentene skulle varsles, og hvordan varselet gikk.
+Siden **Tilstandstidslinje** for hendelsen er registeret over hver tilstand den har vært i. Kortet tegner dem som en tidslinje: et bånd med hver tilstand så lang som den varte, og under det hver endring, den nyeste først. **Tabell**, i overskriften på kortet, viser dem som rader i stedet, med **Status for planlagt vedlikehold**, **Begynner den**, **Slutter den**, **Varighet**, om abonnentene skulle varsles, og hvordan varslingen gikk.
 
 I dashbordet kan rader legges til og slettes, men ikke redigeres, og en hendelse beholder alltid minst én. Gjennom API-et kan `startsAt` for en rad rettes, og hver måling som er beregnet ut fra tidslinjen, følger med. Sletter du den nyeste raden, går hendelsen tilbake til tilstanden i raden før.
 

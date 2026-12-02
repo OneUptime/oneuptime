@@ -25,9 +25,9 @@ Les étiquettes et les propriétaires servent à filtrer et à regrouper les res
 
 ## Où trouver les règles
 
-Chaque produit doté d'étiquettes et de propriétaires a les deux, dans ses **Paramètres** (pour les incidents, les alertes, la maintenance planifiée et Sécurité des données, dans **Règles**) : moniteurs, incidents et épisodes d'incident, alertes et épisodes d'alerte, événements de maintenance planifiée, pages de statut, services, hôtes, clusters Kubernetes, hôtes Docker, clusters Docker Swarm, hôtes Podman, clusters Proxmox, clouds OpenStack, vCenter VMware, clusters Ceph, baies de stockage, bases de données, magasins de données, tables, files d'attente, flottes IoT, fonctions serverless, ressources cloud, applications RUM, tableaux de bord, politiques d'astreinte, plannings d'astreinte, politiques d'appels entrants, workflows, runbooks, équipements réseau et SLO.
+Chaque produit doté d'étiquettes et de propriétaires a les deux, dans ses **Paramètres** (pour les moniteurs, les pages de statut, les incidents, les alertes, la maintenance planifiée et Sécurité des données, dans **Règles**) : moniteurs, incidents et épisodes d'incident, alertes et épisodes d'alerte, événements de maintenance, pages de statut, services, hôtes, clusters Kubernetes, hôtes Docker, clusters Docker Swarm, hôtes Podman, clusters Proxmox, clouds OpenStack, vCenter VMware, clusters Ceph, baies de stockage, bases de données, magasins de données, tables, files d'attente, flottes IoT, fonctions serverless, ressources cloud, applications RUM, tableaux de bord, politiques d'astreinte, plannings d'astreinte, politiques d'appels entrants, flux de travail, runbooks, équipements réseau et SLO.
 
-Par exemple, les règles d'étiquettes des moniteurs se trouvent dans **Moniteurs → Paramètres → Règles d'étiquettes**, et celles des incidents dans **Incidents → Règles → Règles d'étiquettes**. **Paramètres** et **Règles** sont repliés au départ dans le menu latéral : cliquez sur le titre de la section pour l'ouvrir. Les pages des incidents et des alertes ont un onglet **Règles d'incident** (ou **Règles d'alerte**) et un onglet **Règles d'épisode**.
+Par exemple, les règles d'étiquettes des moniteurs se trouvent dans **Moniteurs → Règles → Règles d'étiquettes**, et celles des SLO dans **SLO → Paramètres → Règles d'étiquettes**. **Paramètres** et **Règles** sont repliés au départ dans le menu latéral : cliquez sur le titre de la section pour l'ouvrir. Les pages des incidents et des alertes ont un onglet **Règles d'incident** (ou **Règles d'alerte**) et un onglet **Règles d'épisode**.
 
 ## Créer une règle
 
@@ -57,11 +57,11 @@ Le **Nom** est rempli d'après vos choix (_Ajouter Production_, _Ajouter Platfor
 À la dernière étape, cliquez de nouveau sur le bouton qui porte le nom de la règle, par exemple **Créer : Règle d'étiquettes des moniteurs**. La règle démarre activée, et la liste l'affiche avec une pastille verte **Activé**.
 :::
 
-Une nouvelle règle doit ajouter quelque chose : au moins une étiquette (ou un propriétaire) ou, pour une règle d'incident, d'alerte ou de maintenance planifiée, quelque chose dont elle hérite (voir plus bas). Pour mettre une règle en pause sans la supprimer, désactivez **Activé** dans son formulaire de modification ; la liste affiche alors une pastille rouge **Désactivé**. Sur une règle de propriétaires d'incident ou d'alerte, une équipe sous **Équipe du créateur** suffit aussi.
+Une nouvelle règle doit ajouter quelque chose : au moins une étiquette (ou un propriétaire) ou, pour une règle d'incident, d'alerte ou de maintenance planifiée, quelque chose dont elle hérite (voir plus bas). Pour mettre une règle en pause sans la supprimer, désactivez **Activé** dans son formulaire de modification ; la liste affiche alors une pastille grise **Désactivé**. Sur une règle de propriétaires d'incident ou d'alerte, une équipe sous **Équipe du créateur** suffit aussi.
 
 ### Quelle que soit la façon dont la règle est créée
 
-Il en va de même pour une règle créée par l'API, Terraform, un workflow ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir. Ces messages sont en anglais dans toutes les langues.
+Il en va de même pour une règle créée par l'API, Terraform, un flux de travail ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir. Ces messages sont en anglais dans toutes les langues.
 
 | Règle | Message |
 | --- | --- |
@@ -97,7 +97,7 @@ Le nom suit les interrupteurs jusqu'à ce que vous choisissiez une étiquette (l
 
 ### L'équipe du créateur
 
-Une règle de propriétaires d'incident ou d'alerte a une entrée de plus, la dernière de sa section **Hériter des propriétaires** : **Équipe du créateur**, une liste d'équipes. Quand la personne qui déclare un incident correspondant, ou crée une alerte correspondante, est membre d'une équipe de la liste, cette équipe devient elle aussi propriétaire. C'est une liste plutôt que toutes ses équipes, car chacun rejoint par défaut l'équipe **Membres** du projet, et rendre tout le monde propriétaire n'aide personne. Un incident ou une alerte créé par un moniteur, un workflow, un formulaire ou une clé API n'a pas de créateur, et ne reçoit donc aucune de ces équipes. Elles sont notifiées selon **Notifier les propriétaires** de la règle, et une règle qui n'ajoute qu'elles s'appelle _Ajouter l'équipe du créateur comme propriétaire_. Via l'API, la liste est `creatorTeams`.
+Une règle de propriétaires d'incident ou d'alerte a une entrée de plus, la dernière de sa section **Hériter des propriétaires** : **Équipe du créateur**, une liste d'équipes. Quand la personne qui déclare un incident correspondant, ou crée une alerte correspondante, est membre d'une équipe de la liste, cette équipe devient elle aussi propriétaire. C'est une liste plutôt que toutes ses équipes, car chacun rejoint par défaut l'équipe **Membres** du projet, et rendre tout le monde propriétaire n'aide personne. Un incident ou une alerte créé par un moniteur, un flux de travail, un formulaire ou une clé API n'a pas de créateur, et ne reçoit donc aucune de ces équipes. Elles sont notifiées selon **Notifier les propriétaires** de la règle, et une règle qui n'ajoute qu'elles s'appelle _Ajouter l'équipe du créateur comme propriétaire_. Via l'API, la liste est `creatorTeams`.
 
 La personne qui déclare un incident ou crée une alerte en devient propriétaire quoi que disent les règles, et les formulaires de création listent dans leur récapitulatif chaque règle de propriétaire qui s'exécutera, et qui elle ajoutera : voir [Qui en sera propriétaire](/docs/incidents/declaring-incidents#qui-en-sera-propriétaire).
 
@@ -106,6 +106,8 @@ La personne qui déclare un incident ou crée une alerte en devient propriétair
 Le formulaire de modification d'une règle a les deux mêmes étapes et ajoute l'interrupteur **Activé**. Il n'exige pas ce que la règle ajoute : une règle enregistrée avant que OneUptime ne le demande (par l'API, Terraform, une importation ou l'ancien formulaire) peut n'ajouter rien du tout, et une modification peut retirer tout ce qu'une règle ajoute.
 
 Une telle règle peut toujours être renommée, désactivée ou supprimée, y compris par l'API et Terraform. La liste marque une règle qui n'ajoute rien avec **N'ajoute rien** à côté de son statut, tout comme la page de la règle. Modifiez-la pour choisir ce qu'elle ajoute, ou supprimez-la.
+
+Une règle dont les étiquettes de correspondance sont toutes supprimées est désactivée au lieu de correspondre à toutes les ressources, et la liste la signale par **Limitée à des éléments supprimés** à côté de son statut. Modifiez-la pour choisir ce à quoi elle correspond, puis réactivez-la. Voir [Quand les éléments auxquels une règle est limitée sont supprimés](/docs/incidents/settings#quand-les-éléments-auxquels-une-règle-est-limitée-sont-supprimés).
 
 ## Quand les règles s'exécutent
 

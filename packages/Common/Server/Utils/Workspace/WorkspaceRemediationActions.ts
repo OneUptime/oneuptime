@@ -13,12 +13,27 @@ import AlertService from "../../Services/AlertService";
 import AutoRemediationSuggestionService from "../../Services/AutoRemediationSuggestionService";
 import IncidentService from "../../Services/IncidentService";
 import UserService from "../../Services/UserService";
-import RemediationApproval from "../AutoRemediation/RemediationApproval";
+import RemediationApproval, {
+  getAlreadyApprovedFirstMessage,
+} from "../AutoRemediation/RemediationApproval";
+import { JSONObject } from "../../../Types/JSON";
 import RemediationChatMessage, {
   RemediationActionValue,
+  RemediationChatApprovals,
   RemediationChatFix,
   TrackRecordRunLinks,
 } from "../AutoRemediation/RemediationChatMessage";
+import {
+  getFixApprovalStep,
+  readTwoApprovalsRule,
+} from "../AutoRemediation/RemediationApprovalsNeeded";
+import AutoRemediationSuggestionType from "../../../Types/AutoRemediation/AutoRemediationSuggestionType";
+import {
+  encodeRemediationApprovalStep,
+  isSameApprover,
+  RemediationApprovalStep,
+  RemediationApprovalStepKind,
+} from "../../../Types/AutoRemediation/RemediationApprovals";
 import { REMEDIATION_CHAT_WORDS } from "../AutoRemediation/RemediationChatWords";
 import logger from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
@@ -29,6 +44,7 @@ import WorkspaceActionAuthorization, {
 import { DatabaseBaseModelType } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import WorkspaceMessageTime from "./WorkspaceMessageTime";
 import ProductBrandingText from "../ProductBrandingText";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
 
 /*
  * APPROVING AND DISMISSING ONEUPTIME AI'S FIXES FROM SLACK AND MICROSOFT
@@ -50,6 +66,12 @@ import ProductBrandingText from "../ProductBrandingText";
  *     the one the message showed (its plan fingerprint).
  *   - a press that comes too late is told who got there first, and when,
  *     as news (getLatePressAnswer).
+ *   - a riskier fix in a project that asks two people to approve one
+ *     (Project.requireTwoApprovalsForRiskierFixes) runs on its second
+ *     approval: the dialog says whether the press is the first or the
+ *     second, and whose came first; the first approval is answered as
+ *     such; and the person who gave it is told, before anything else,
+ *     why pressing again does nothing (getAlreadyApprovedAnswer).
  *
  * Approving, dismissing and refusals are worded once, here, in English, as
  * the chats' other answers are.
@@ -137,6 +159,12 @@ export default class WorkspaceRemediationActions {
           verificationWindowMinutes: true,
           approvedByUserId: true,
           approvedAt: true,
+          // The first of two approvals, where a riskier fix needs two.
+          firstApprovedByUserId: true,
+          firstApprovedAt: true,
+          firstApprovedFrom: true,
+          // What it approved: it counts only for the fix as it is now.
+          firstApprovedPlanFingerprint: true,
           dismissedByUserId: true,
           dismissedAt: true,
         },
@@ -144,6 +172,95 @@ export default class WorkspaceRemediationActions {
       });
 
     return suggestion && suggestion.id ? suggestion : null;
+  }
+
+  /*
+   * Where a fix stands with the approvals it needs, as the project's rule
+   * reads now: two for a riskier command plan or a fix through MCP servers
+   * where the project asks two people to approve one (a rule that cannot be
+   * read counts as off here - the approval itself decides), and the first
+   * approval when there is one that counts - given to the fix as it is now
+   * - with its approver's name; and what a press of Approve does, as the
+   * dialog's button carries it.
+   */
+  @CaptureSpan()
+  public static async getFixApprovals(
+    suggestion: AutoRemediationSuggestion,
+  ): Promise<RemediationChatApprovals> {
+    if (
+      suggestion.suggestionType === AutoRemediationSuggestionType.Runbook ||
+      !suggestion.suggestionType ||
+      !suggestion.projectId
+    ) {
+      return {
+        needed: 1,
+        hasFirstApproval: false,
+        step: { kind: RemediationApprovalStepKind.Only },
+      };
+    }
+
+    const step: RemediationApprovalStep = getFixApprovalStep({
+      project: {
+        requireTwoApprovalsForRiskierFixes:
+          (await readTwoApprovalsRule(suggestion.projectId)) === true,
+      },
+      suggestion,
+    });
+
+    if (step.kind === RemediationApprovalStepKind.Only) {
+      return { needed: 1, hasFirstApproval: false, step };
+    }
+
+    if (step.kind === RemediationApprovalStepKind.First) {
+      return { needed: 2, hasFirstApproval: false, step };
+    }
+
+    return {
+      needed: 2,
+      hasFirstApproval: true,
+      firstApproverName:
+        (await this.getUserName(new ObjectID(step.firstApprovedByUserId!))) ||
+        undefined,
+      step,
+    };
+  }
+
+  /*
+   * What a press of Review and approve or Approve and run answers the
+   * person who already gave a riskier fix its first approval: why pressing
+   * again does nothing - it runs once someone else approves it too. Null
+   * for everyone else, and when one approval runs the fix now (the project
+   * no longer asks for two): their press then runs it. A first approval
+   * given to what the fix no longer runs is no longer theirs to point to.
+   */
+  @CaptureSpan()
+  public static async getAlreadyApprovedAnswer(data: {
+    suggestion: AutoRemediationSuggestion;
+    userId: ObjectID;
+  }): Promise<WorkspaceAnswer | null> {
+    if (
+      data.suggestion.status !== AutoRemediationSuggestionStatus.Suggested ||
+      !isSameApprover(data.suggestion.firstApprovedByUserId, data.userId)
+    ) {
+      return null;
+    }
+
+    const approvals: RemediationChatApprovals =
+      await WorkspaceRemediationActions.getFixApprovals(data.suggestion);
+
+    if (
+      approvals.step?.kind !== RemediationApprovalStepKind.Second ||
+      !isSameApprover(approvals.step.firstApprovedByUserId, data.userId)
+    ) {
+      return null;
+    }
+
+    const message: string = getAlreadyApprovedFirstMessage();
+
+    return {
+      markdown: mdText`${message}`.toString(),
+      text: "You already approved this fix",
+    };
   }
 
   /*
@@ -279,6 +396,9 @@ export default class WorkspaceRemediationActions {
     // Each incident and alert a track record names, linked to its page.
     const runLinks: TrackRecordRunLinks =
       await RemediationChatMessage.getTrackRecordRunLinks(fix);
+    // Whether this press is a riskier fix's first approval, or its second.
+    const approvals: RemediationChatApprovals =
+      await WorkspaceRemediationActions.getFixApprovals(suggestion);
 
     return {
       title: REMEDIATION_CHAT_WORDS.dialogTitle,
@@ -287,6 +407,7 @@ export default class WorkspaceRemediationActions {
         subjectName: subject.name,
         subjectTitle: subject.title,
         runLinks,
+        approvals,
       }).toString(),
       teamsParts: RemediationChatMessage.describeApprovalParts({
         fix,
@@ -294,14 +415,28 @@ export default class WorkspaceRemediationActions {
         subjectTitle: subject.title,
         workspaceType: WorkspaceType.MicrosoftTeams,
         runLinks,
+        approvals,
       }).map((part: MarkdownText): string => {
         return part.toString();
       }),
-      submitTitle: REMEDIATION_CHAT_WORDS.approveAndRun,
+      // The first of two approvals runs nothing, so it never says "and run".
+      submitTitle:
+        approvals.needed > 1 && !approvals.hasFirstApproval
+          ? REMEDIATION_CHAT_WORDS.approve
+          : REMEDIATION_CHAT_WORDS.approveAndRun,
       cancelTitle: REMEDIATION_CHAT_WORDS.cancel,
+      /*
+       * The fix, what it runs, and what this press does as the dialog says
+       * it: left open while someone else approves first (or the rule is
+       * turned on or off), the press does nothing and asks for a fresh
+       * review instead of doing what the dialog did not say.
+       */
       value: RemediationChatMessage.encodeActionValue({
         suggestionId: fix.suggestionId,
         fingerprint: RemediationChatMessage.getFingerprint(fix),
+        approvalStep: encodeRemediationApprovalStep(
+          approvals.step || { kind: RemediationApprovalStepKind.Only },
+        ),
       }),
     };
   }
@@ -319,14 +454,38 @@ export default class WorkspaceRemediationActions {
     // The fix as the press read it: what the answer names it for.
     suggestion?: AutoRemediationSuggestion | undefined;
   }): Promise<WorkspaceAnswer> {
-    await RemediationApproval.approve({
+    const result: JSONObject = await RemediationApproval.approve({
       props: data.props,
       suggestionId: data.value.suggestionId.toString(),
       expectedPlanFingerprint: data.value.fingerprint,
+      // What the dialog said the press does: a step that changed does nothing.
+      ...(data.value.approvalStep
+        ? { expectedApprovalStep: data.value.approvalStep }
+        : {}),
       from: data.from,
     });
 
+    // The first of two approvals: recorded, and nothing runs yet.
+    if (result["isWaitingForSecondApproval"] === true) {
+      return WorkspaceRemediationActions.getFirstOfTwoApprovedAnswer();
+    }
+
     return WorkspaceRemediationActions.getApprovedAnswer(data.suggestion);
+  }
+
+  /*
+   * What the person who gave a riskier fix its first approval is told where
+   * they pressed: theirs is the first, and the fix runs once someone else
+   * approves it too - which the record's feed tells its channels when it
+   * does. Two short sentences, as the approved answer reads (UI review: a
+   * third clause on where to follow it made one long one).
+   */
+  public static getFirstOfTwoApprovedAnswer(): WorkspaceAnswer {
+    return {
+      markdown:
+        mdText`✅ You approved this fix first. It holds a riskier change, so it runs once someone else approves it too.`.toString(),
+      text: "You approved this fix first. It runs once someone else approves it too",
+    };
   }
 
   /*
@@ -461,8 +620,11 @@ export default class WorkspaceRemediationActions {
         props: { isRoot: true },
       });
 
-      const name: string =
-        user?.name?.toString().trim() || user?.email?.toString().trim() || "";
+      // As every channel line names a member: never by their address (#10669).
+      const name: string = FeedPersonNameRule.getMemberName({
+        name: user?.name,
+        email: user?.email,
+      });
 
       return name || null;
     } catch (error) {

@@ -20,7 +20,11 @@
  */
 
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
-import { readPage, scanMarkdown } from "./DocsContentSupport";
+import {
+  TRANSLATED_LANGUAGES,
+  readPage,
+  scanMarkdown,
+} from "./DocsContentSupport";
 import { stepCount, tables } from "./DocsPageShape";
 import { cardLines, escapeRegExp } from "./DocsTranslationChecks";
 import { sectionInLanguage } from "./NetworkDocsLabels";
@@ -79,6 +83,7 @@ const SOURCES: Record<string, string> = {
   listSearchQuery: `${DASHBOARD}/Components/SessionReplay/SessionReplaySearchQuery.ts`,
   listTable: `${DASHBOARD}/Components/SessionReplay/SessionReplayTable.tsx`,
   filterChip: `${DASHBOARD}/Components/ResourceOwners/FilterChipDropdown.tsx`,
+  filterChipTypes: `${DASHBOARD}/Components/ResourceOwners/FilterChipDropdownTypes.ts`,
   facetFilterBar: `${DASHBOARD}/Components/ResourceOwners/FacetFilterBar.tsx`,
   moreMenuItem: "packages/Common/UI/Components/MoreMenu/MoreMenuItem.tsx",
   tableHeaderControls:
@@ -92,6 +97,8 @@ const SOURCES: Record<string, string> = {
   rumSessionModel: "packages/Common/Models/AnalyticsModels/RumSession.ts",
   rumApplicationService:
     "packages/Common/Server/Services/RumApplicationService.ts",
+  rumApplicationStatus: "packages/Common/Types/Rum/RumApplicationStatus.ts",
+  rumClientKind: "packages/Common/Types/Rum/RumClientKind.ts",
   otelIngestBase:
     "packages/App/FeatureSet/Telemetry/Services/OtelIngestBaseService.ts",
   otelIngest: "packages/App/FeatureSet/Telemetry/API/OTelIngest.ts",
@@ -161,11 +168,14 @@ function formFieldTitles(text: string): Map<string, string> {
     }
   }
 
-  // A title the file keeps in a constant: title: SOME_TITLE,
+  /*
+   * A title the file keeps in a constant: title: SOME_TITLE, its words
+   * written as they are or marked for the extractor (translationKey).
+   */
   for (const match of Array.from(text.matchAll(FORM_FIELD_CONSTANT))) {
     const value: string | undefined = text.match(
       new RegExp(
-        `export const ${escapeRegExp(match[2] as string)}: string =\\s*"([^"]+)"`,
+        `export const ${escapeRegExp(match[2] as string)}: string =\\s*(?:translationKey\\(\\s*)?"([^"]+)"`,
       ),
     )?.[1];
 
@@ -490,18 +500,63 @@ describe("Managing Applications: how an application is created", () => {
   });
 });
 
-describe("Managing Applications: connection status", () => {
-  const status: string = section(RUM_APPLICATIONS, "## Connection status");
+/*
+ * Issue #6191: the status says what is true. An application nobody has used
+ * for a while shows No recent traffic, which is normal, never Disconnected.
+ */
+describe("Managing Applications: status", () => {
+  const status: string = section(RUM_APPLICATIONS, "## Status");
+  const statusSource: string = source("rumApplicationStatus");
 
-  it("turns Disconnected after 15 minutes of silence, counted only while OneUptime was receiving", () => {
+  it("turns No recent traffic after 15 minutes of silence, counted only while OneUptime was receiving", () => {
     const service: string = source("rumApplicationService");
 
-    expect(service).toContain("silenceInMinutes: 15,");
+    expect(service).toContain(
+      "silenceInMinutes: RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES,",
+    );
     expect(service).toContain("ReceivingCoverage.getSilenceCutoff({");
-    expect(status).toContain("**Disconnected** after 15 minutes without any");
+    expect(statusSource).toContain(
+      "export const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: number = 15;",
+    );
+    expect(status).toContain(
+      "| **No recent traffic** | Telemetry arrived before, but none in the last 15 minutes.",
+    );
     expect(status).toContain(
       "Time when OneUptime itself was down or catching up on its ingest queue does not count",
     );
+  });
+
+  it("names the three statuses as the Dashboard draws them, in its order, each with what it means", () => {
+    const rows: Array<string> = status
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.startsWith("| **");
+      });
+
+    expect(
+      rows.map((row: string): string => {
+        return (row.match(/^\| \*\*([^*]+)\*\*/) as RegExpMatchArray)[1]!;
+      }),
+    ).toEqual(["Receiving data", "No recent traffic", "Waiting for data"]);
+    for (const label of [
+      "Receiving data",
+      "No recent traffic",
+      "Waiting for data",
+    ]) {
+      expect(statusSource).toContain(`translationKey("${label}")`);
+    }
+    expect(rows[1]).toContain(
+      "An app sends data only while people use it, so this is normal when nobody does, such as overnight.",
+    );
+    expect(rows[2]).toContain("the application was added by hand");
+  });
+
+  it("says No recent traffic is not an error, and where to look when people are using the app", () => {
+    expect(status).toContain("**No recent traffic** is not an error.");
+    expect(status).toContain(
+      "the application's **Overview** lists what to check, and [RUM Troubleshooting](/docs/rum/troubleshooting) goes through each check.",
+    );
+    expect(status).not.toMatch(/disconnected/i);
   });
 
   it("says Last Seen can trail by about five minutes, the OpenTelemetry ingest's maintenance window", () => {
@@ -1021,6 +1076,10 @@ describe("Session Replay: the policy, as Edit Policy names it", () => {
       ["sessionReplaySameOriginTracePropagation", "On"],
       ["sessionReplayCaptureGeo", "On"],
       ["sessionReplayRecordCanvas", "Off"],
+      // The Masking step's More fields (#7502, #7501).
+      ["sessionReplayRecordOnlyPages", "Empty: every page"],
+      ["sessionReplayNeverRecordPages", "Empty"],
+      ["sessionReplayReadableEventProperties", "Empty"],
       ["sessionReplayRetentionInDays", "7 days"],
       ["sessionReplayMonthlyBudgetInGB", "Blank"],
     ];
@@ -1053,6 +1112,25 @@ describe("Session Replay: the policy, as Edit Policy names it", () => {
     );
     expect(columnDefault("sessionReplayCaptureGeo")).toBe("true");
     expect(columnDefault("sessionReplayRecordCanvas")).toBe("false");
+
+    // The page rules and readable event properties start as empty lists in the database.
+    const model: string = source("rumApplicationModel");
+
+    for (const column of [
+      "sessionReplayRecordOnlyPages",
+      "sessionReplayNeverRecordPages",
+      "sessionReplayReadableEventProperties",
+    ]) {
+      const before: string = model.slice(
+        0,
+        model.indexOf(`public ${column}?:`),
+      );
+      const columnBlock: string = before.slice(before.lastIndexOf("@Column({"));
+
+      expect({ column, empty: columnBlock.includes(`return "'[]'";`) }).toEqual(
+        { column, empty: true },
+      );
+    }
   });
 
   it("names the steps of Edit Policy the page sends readers to", () => {
@@ -1168,18 +1246,50 @@ describe("Session Replay: the session list's filters", () => {
     const chip: string = source("filterChip");
     const table: string = source("listTable");
 
-    // The option list and the chosen value both show the option's own label.
-    expect(chip).toContain("{option.label}");
-    expect(chip).toContain("return selectedOptions[0]!.label;");
+    /*
+     * The option list and the chosen value both show the option's own label,
+     * through getFilterChipOptionLabel (#11170): a record's name as written,
+     * never looked up - only a pick whose record is gone ("No longer
+     * available") or archived ("{{name}} (archived)") is put in words.
+     */
+    expect(chip).toContain("{getFilterChipOptionLabel(option, translator)}");
+    expect(chip).toContain(
+      "return getFilterChipOptionLabel(selectedOptions[0]!, translator);",
+    );
     expect(chip).not.toMatch(/translate\w*\(\s*option\.label/);
+    const chipLabel: string = source("filterChipTypes");
+    expect(chipLabel).toMatch(
+      /export const getFilterChipOptionLabel[\s\S]*?\n {2}return option\.label;\n\};/,
+    );
+    expect(chipLabel).not.toMatch(/translate\w*\(\s*option\.label/);
     // The order is a ticked item per option in the Sort section of the ⋯.
     expect(table).toContain('<MoreMenuSection key="sort" title="Sort">');
     expect(table).toContain("{SESSION_REPLAY_SORT_OPTIONS.map(");
     expect(table).toContain("text={option.label}");
-    // A sort option is not something a person named, so it is looked up.
-    expect(table).not.toContain("isUserContent");
-    expect(source("moreMenuItem")).toContain(
-      "{translateString(props.text) ?? props.text}",
+    /*
+     * A sort option is not something a person named, so it is looked up.
+     * (The one text the table draws as typed is the name of one of the
+     * application's own signals, on its row badge - issue #6443 - whether
+     * the badge draws it on one line or not. Its "+2" is not typed.)
+     */
+    const sortSectionStart: number = table.indexOf(
+      '<MoreMenuSection key="sort" title="Sort">',
+    );
+    const sortSection: string = table.slice(
+      sortSectionStart,
+      table.indexOf("</MoreMenuSection>", sortSectionStart),
+    );
+
+    expect(sortSection).toContain("text={option.label}");
+    expect(sortSection).not.toContain("isUserContent");
+    expect(table.match(/isUserContent=/g)).toHaveLength(2);
+    expect(table.match(/isUserContent=\{isUserContent\}/g)).toHaveLength(2);
+    expect(table).toMatch(
+      /const isUserContent: boolean =\s+badge\.isRowTextUserContent\?\.\(row\) \?\? false;/,
+    );
+    // An item no one marked as a name (isUserContent) is looked up.
+    expect(source("moreMenuItem")).toMatch(
+      /\{props\.isUserContent\s*\?\s*props\.text\s*:\s*translateString\(props\.text\) \?\? props\.text\}/,
     );
   });
 
@@ -1318,6 +1428,91 @@ describe("Session Replay: the session list's filters", () => {
   });
 });
 
+/*
+ * Issue #6521: a row whose application's own signals fired draws the first
+ * signal's name as one badge and the others as a "+N" badge beside it
+ * (issue #6443), and the Signals column says so in every language: it used
+ * to say they "share one badge".
+ */
+describe("Session Replay: the session list's own-signal badges", () => {
+  const SIGNALS_ROW_IN_ENGLISH: string =
+    "Your own signals show the first one's name on one badge and, when more fired, a `+N` badge for the others; both are amber when one counted as frustration and grey when all were markers.";
+
+  // The Signals row of the session list's columns table, in a language.
+  const signalsRow: (language: string) => string = (
+    language: string,
+  ): string => {
+    const rows: Array<string> = sectionInLanguage(
+      language,
+      SESSION_REPLAY,
+      "### The session list",
+    )
+      .split("\n")
+      .filter((line: string): boolean => {
+        // _Not counted yet_ is the Signals cell's own word, in every language.
+        return line.startsWith("| **") && line.includes("_Not counted yet_");
+      });
+
+    expect({ language, rows: rows.length }).toEqual({ language, rows: 1 });
+
+    return rows[0] as string;
+  };
+
+  it("draws the first name and the +N count as two badges of one colour", () => {
+    const table: string = source("listTable");
+    const parts: string = table.slice(
+      table.indexOf("export function getCustomSignalBadgeParts("),
+      table.indexOf("export function getCustomSignalBadgeText("),
+    );
+
+    expect(parts).toContain("text: names[0]!,");
+    expect(parts).toContain(
+      "suffix: names.length > 1 ? `+${names.length - 1}` : undefined,",
+    );
+
+    // The count is a badge of its own, in the name's colour.
+    const suffixAt: number = table.indexOf("{parts.suffix ? (");
+    const suffix: string = table.slice(
+      suffixAt,
+      table.indexOf(") : (", suffixAt),
+    );
+
+    expect(suffixAt).toBeGreaterThan(0);
+    expect(suffix).toContain('data-testid="session-row-more-own-signals"');
+    expect(suffix).toMatch(
+      /<StatusBadge\s+text=\{parts\.suffix\}\s+type=\{SEVERITY_TO_BADGE\[severity\]\}/,
+    );
+    expect(table).toMatch(
+      /<StatusBadge\s+text=\{parts\.text\}\s+isOneLine=\{true\}\s+type=\{SEVERITY_TO_BADGE\[severity\]\}/,
+    );
+    // Amber when one counted as frustration, grey when all were markers.
+    expect(table).toMatch(
+      /return \(row\.customSignalFrustrationCount \?\? 0\) > 0\s+\? "warning"\s+: "neutral";/,
+    );
+  });
+
+  it("says so in English, and no longer that they share one badge", () => {
+    const row: string = signalsRow("en");
+
+    expect(row.startsWith("| **Signals** |")).toBe(true);
+    expect(row).toContain(SIGNALS_ROW_IN_ENGLISH);
+    expect(row).not.toMatch(/share[sd]? one badge/);
+    expect(row).not.toContain("counts the others");
+  });
+
+  it.each(TRANSLATED_LANGUAGES)(
+    "says so in %s too: the +N badge is on its Signals row",
+    (language: string) => {
+      const row: string = signalsRow(language);
+
+      expect({ language, plusN: row.split("`+N`").length - 1 }).toEqual({
+        language,
+        plusN: 1,
+      });
+    },
+  );
+});
+
 describe("Session Replay: installing it", () => {
   const install: string = section(SESSION_REPLAY, "## Install");
 
@@ -1333,7 +1528,7 @@ describe("Session Replay: installing it", () => {
     const applicationMenu: string = source("applicationSideMenu");
     const replaySection: string =
       applicationMenu
-        .split('<SideMenuSection title="Session Replay">')[1]
+        .split(/<SideMenuSection title="Session Replay"[^>]*>/)[1]
         ?.split("</SideMenuSection>")[0] || "";
 
     expect(documentationPage).toContain("<SessionReplaySetupGuide");
@@ -1433,7 +1628,13 @@ describe("RUM Troubleshooting: the refusals, as OneUptime sends them", () => {
   });
 
   it("files the telemetry by the attributes the classifier reads", () => {
-    const ingest: string = source("otelIngestBase");
+    /*
+     * The ingest, and the RUM client classifier it reads a resource with
+     * (getRumClientKindOfResource), shared with Inventory since #11257.
+     */
+    const ingest: string = `${source("otelIngestBase")}\n${source(
+      "rumClientKind",
+    )}`;
     const rows: Array<Array<string>> = tableStartingWith(
       section(RUM_TROUBLESHOOTING, "## Check where the telemetry lands"),
       "Kind",

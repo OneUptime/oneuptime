@@ -3,6 +3,7 @@ import {
   AIChatToolAction,
   AIChatToolActionStatus,
 } from "Common/Types/AI/AIChatTypes";
+import { isAISetupAction } from "Common/Types/AI/AISetupActions";
 import { JSONObject } from "Common/Types/JSON";
 import IconProp from "Common/Types/Icon/IconProp";
 import { createTranslator } from "Common/Types/Translator";
@@ -17,14 +18,30 @@ import React, {
   useState,
 } from "react";
 import ToolActionSentence, { ToolActionSentences } from "./ToolActionSentence";
+import ToolActionEffects from "./ToolActionEffects";
+import {
+  ASK_AI_GUIDED_SETUP_COPY,
+  GuidedSetupForPlan,
+  getGuidedSetupForPlan,
+  getGuidedSetupRoute,
+  getOpenedInGuidedSetupEvent,
+} from "../GuidedSetup/AskAiGuidedSetupLinks";
+import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
+import Navigation from "Common/UI/Utils/Navigation";
+import ProductEvents from "Common/UI/Utils/ProductEvents";
 import {
   ActionArgumentOptions,
   ActionArgumentPart,
+  DrawnActionEffects,
   DrawnActionSentence,
   getActionArgumentParts,
   getToolActionDescribedArguments,
   getToolActionDescription,
+  getToolActionEffects,
+  hasToolActionEffects,
+  getToolActionLeavesOutLists,
   getToolActionNamedArguments,
+  getToolActionReason,
   getToolActionShownValues,
   getToolActionTitle,
   getToolActionTitleLabel,
@@ -62,6 +79,23 @@ export function argsPreview(
       return `${part.label}: ${part.value}`;
     })
     .join(ARGUMENT_SEPARATOR);
+}
+
+// The line a setup plan's card ends with (#6829).
+export const SETUP_PLAN_END: string = translationKey("Nothing else changes.");
+
+/*
+ * Whether the actions waiting are a setup plan (#6829): every one of them a
+ * setup action - a monitor, who is paged, a status page - so the card can
+ * say nothing else changes. A plan mixed with any other action is not.
+ */
+export function isSetupPlan(pending: ReadonlyArray<AIChatToolAction>): boolean {
+  return (
+    pending.length > 0 &&
+    pending.every((action: AIChatToolAction): boolean => {
+      return isAISetupAction(action.toolName);
+    })
+  );
 }
 
 const statusChipTone: { [key in AIChatToolActionStatus]: string } = {
@@ -147,6 +181,16 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
     return selections[action.id] !== false;
   }).length;
 
+  /*
+   * A setup plan's guided setup (#7245): the same job step by step, for
+   * someone who wants to see each step - its first step filled in from the
+   * plan. The card stays as it is, to answer later.
+   */
+  const guidedSetup: GuidedSetupForPlan | null =
+    props.interactive && isSetupPlan(pending)
+      ? getGuidedSetupForPlan(pending)
+      : null;
+
   return (
     <div className="space-y-2.5">
       {/* Resolved actions (history) */}
@@ -157,6 +201,11 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
               action,
               translator,
             );
+            // Why Auto-run held a code change back (issue #6982); null for every other row.
+            const reason: DrawnActionSentence | null = getToolActionReason(
+              action,
+              translator,
+            );
             return (
               <div
                 key={action.id}
@@ -164,7 +213,7 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                 className="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5"
               >
                 <span
-                  className={`inline-flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusChipTone[action.status]}`}
+                  className={`inline-flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${statusChipTone[action.status]}`}
                 >
                   <Icon icon={statusIcon[action.status]} className="h-3 w-3" />
                   {translator.translateText(
@@ -178,12 +227,34 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                  * start of an English title. Its first line sits level
                  * with the chip.
                  */}
-                <span
-                  data-testid="tool-approval-history-title"
-                  className="line-clamp-3 min-w-0 flex-1 break-words text-xs leading-5 text-gray-700"
-                >
-                  <ToolActionSentence sentence={title} />
-                </span>
+                {reason ? (
+                  /*
+                   * A code change Auto-run did not make says why under its
+                   * title, in the reader's language, as its approval card
+                   * would have - the row alone said only "Skipped".
+                   */
+                  <div className="min-w-0 flex-1">
+                    <span
+                      data-testid="tool-approval-history-title"
+                      className="line-clamp-3 block break-words text-xs leading-5 text-gray-700"
+                    >
+                      <ToolActionSentence sentence={title} />
+                    </span>
+                    <p
+                      data-testid="tool-approval-history-reason"
+                      className="mt-0.5 break-words text-xs leading-[1.125rem] text-gray-500"
+                    >
+                      <ToolActionSentence sentence={reason} />
+                    </p>
+                  </div>
+                ) : (
+                  <span
+                    data-testid="tool-approval-history-title"
+                    className="line-clamp-3 min-w-0 flex-1 break-words text-xs leading-5 text-gray-700"
+                  >
+                    <ToolActionSentence sentence={title} />
+                  </span>
+                )}
               </div>
             );
           })}
@@ -222,11 +293,27 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
               );
               const description: Array<DrawnActionSentence> =
                 getToolActionDescription(action, translator);
+              // What changes, stops working and costs, and why it asks (#10378).
+              const effects: DrawnActionEffects = getToolActionEffects(
+                action,
+                translator,
+              );
+              // What the action names, run together as one paragraph.
+              const lineSentences: Array<DrawnActionSentence> =
+                description.filter((sentence: DrawnActionSentence) => {
+                  return !sentence.isCaution;
+                });
+              // What a code change would write over unseen: a line each.
+              const cautions: Array<DrawnActionSentence> = description.filter(
+                (sentence: DrawnActionSentence) => {
+                  return sentence.isCaution === true;
+                },
+              );
               const argumentParts: Array<ActionArgumentPart> =
                 getActionArgumentParts(
                   action.arguments,
                   {
-                    leaveOutLists: description.length > 0,
+                    leaveOutLists: getToolActionLeavesOutLists(action),
                     title: action.title,
                     shownValues: getToolActionShownValues(action),
                     namedArguments: getToolActionNamedArguments(action),
@@ -279,10 +366,66 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                       {description.length > 0 && (
                         <div
                           data-testid="tool-approval-description"
-                          className="mt-1 break-words text-[11px] leading-relaxed text-gray-700"
+                          className="mt-1 break-words text-xs leading-relaxed text-gray-700"
                         >
-                          <ToolActionSentences sentences={description} />
+                          {lineSentences.length > 0 && (
+                            <ToolActionSentences sentences={lineSentences} />
+                          )}
+                          {/*
+                           * A code change's cautions - a file changed since
+                           * Ask AI read it, read in an earlier answer, read
+                           * earlier in this answer and left out since - a
+                           * line each, marked, so each kind and the files
+                           * it names read at a glance before anyone
+                           * approves: run together, two cautions that begin
+                           * alike read as one sentence (issue #6570). Each
+                           * keeps the space that went before it, so the
+                           * card's text still reads as sentences.
+                           */}
+                          {cautions.length > 0 && (
+                            <ul
+                              role="list"
+                              data-testid="tool-approval-cautions"
+                              className={`space-y-1${lineSentences.length > 0 ? " mt-1" : ""}`}
+                            >
+                              {cautions.map(
+                                (
+                                  sentence: DrawnActionSentence,
+                                  index: number,
+                                ) => {
+                                  return (
+                                    <li
+                                      key={index}
+                                      data-testid="tool-approval-caution"
+                                      className="flex items-start gap-1.5"
+                                    >
+                                      <Icon
+                                        icon={IconProp.Alert}
+                                        className="mt-[3px] h-3 w-3 flex-shrink-0 text-amber-600"
+                                      />
+                                      <span className="min-w-0 flex-1">
+                                        {sentence.separatorBefore}
+                                        <ToolActionSentence
+                                          sentence={sentence}
+                                        />
+                                      </span>
+                                    </li>
+                                  );
+                                },
+                              )}
+                            </ul>
+                          )}
                         </div>
+                      )}
+                      {/*
+                       * What the action does (#10378): what changes, what
+                       * stops working and what it costs, each a section
+                       * only where it applies, and why it asks in every
+                       * mode - read before Allow, in the reader's
+                       * language.
+                       */}
+                      {hasToolActionEffects(effects) && (
+                        <ToolActionEffects effects={effects} />
                       )}
                       {/*
                        * What else it runs with, an argument a line: its
@@ -298,7 +441,7 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                       {argumentParts.length > 0 && (
                         <dl
                           data-testid="tool-approval-arguments"
-                          className="mt-1.5 space-y-0.5 text-[11px] leading-[1.125rem]"
+                          className="mt-1.5 space-y-0.5 text-xs leading-[1.125rem]"
                         >
                           {argumentParts.map((part: ActionArgumentPart) => {
                             return (
@@ -348,7 +491,7 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                               },
                             );
                           }}
-                          className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          className={`px-2.5 py-1 text-xs font-medium transition-colors ${
                             isApproved
                               ? "bg-gray-900 text-white"
                               : "bg-white text-gray-500 hover:bg-gray-50"
@@ -367,7 +510,7 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
                               },
                             );
                           }}
-                          className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          className={`px-2.5 py-1 text-xs font-medium transition-colors ${
                             !isApproved
                               ? "bg-gray-500 text-white"
                               : "bg-white text-gray-500 hover:bg-gray-50"
@@ -383,8 +526,22 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
             })}
           </div>
 
+          {/*
+           * A setup plan (#6829): every part is a line above, and nothing
+           * else is made - said once, under the last part, so the person
+           * approves what is listed and only that.
+           */}
+          {isSetupPlan(pending) && (
+            <p
+              data-testid="tool-approval-setup-plan-end"
+              className="mt-2 text-xs leading-relaxed text-amber-800"
+            >
+              {translator.translateText(SETUP_PLAN_END)}
+            </p>
+          )}
+
           {props.interactive && (
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={props.isSubmitting}
@@ -434,6 +591,29 @@ const ToolApprovalCard: FunctionComponent<ComponentProps> = (
               >
                 {translator.translateText("Deny all")}
               </button>
+              {guidedSetup && (
+                <button
+                  type="button"
+                  data-testid="tool-approval-open-guided-setup"
+                  disabled={props.isSubmitting}
+                  onClick={() => {
+                    ProductEvents.send(
+                      ProductEventName.AskAiSetupOpenedInGuidedSetup,
+                      getOpenedInGuidedSetupEvent({
+                        link: guidedSetup,
+                        actions: pending,
+                      }),
+                    );
+                    Navigation.navigate(getGuidedSetupRoute(guidedSetup));
+                  }}
+                  className="ms-auto inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-800"
+                >
+                  <Icon icon={IconProp.QueueList} className="h-3.5 w-3.5" />
+                  {translator.translateText(
+                    ASK_AI_GUIDED_SETUP_COPY.openInGuidedSetup,
+                  )}
+                </button>
+              )}
             </div>
           )}
         </div>

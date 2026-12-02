@@ -32,7 +32,7 @@ A cada minuto, o OneUptime conta os logs que correspondem aos filtros do monitor
 :::steps
 ### Começar um novo monitor
 
-Vá para **Monitores** e clique em **Criar monitor**. Ou, no explorador de logs, pesquise os logs sobre os quais você quer ser avisado e clique em **Criar monitor** (o sino) na barra de ferramentas: o novo monitor já começa observando a pesquisa, as severidades, os serviços e os atributos do explorador.
+Vá para **Monitores** e clique em **Criar monitor**. Ou, no explorador de logs, pesquise os logs sobre os quais você quer ser avisado e clique em **Criar monitor** (o sino) na barra de ferramentas: o novo monitor já começa observando a pesquisa, as severidades, os serviços e os atributos do explorador. A aba **Registros** de um serviço tem o mesmo botão, e o monitor dela observa esse serviço.
 
 ### Escolher Logs
 
@@ -72,7 +72,7 @@ Clique em **Criar monitor**. O monitor abre na sua página **Visão geral**, e s
 | **Janela de tempo** (em **Quando alertar**) | Logs dos últimos 5 segundos até as últimas 24 horas. | **Últimos 5 minutos** |
 | **Agrupar por atributos** | Não é um filtro: conta separadamente cada combinação de valores desses atributos. | Vazio: uma só contagem |
 | **Resolvido por atributos** | Não é um filtro: o log que resolve um grupo. Aparece assim que **Agrupar por atributos** tem um atributo; veja [Resolvido por um log](#resolvido-por-um-log). | Vazio: um grupo se resolve quando os logs dele param |
-| **Filtrar por serviço de telemetria** (em **Mais campos**) | Logs de qualquer um dos serviços escolhidos. | Vazio: todos os serviços |
+| **Filtrar por serviço** (em **Mais campos**) | Logs de qualquer um dos serviços escolhidos. | Vazio: todos os serviços |
 | **Filtrar por entidade de infraestrutura** (em **Mais campos**) | Logs de qualquer um dos hosts, pods, contêineres e outras entidades escolhidos. | Vazio: todas as entidades |
 | **Filtrar por atributos** (em **Mais campos**) | Logs cujos atributos atendem a todas as condições. Cada condição tem seu próprio operador, como "igual a" ou "contém". | Vazio: nenhuma condição |
 
@@ -85,12 +85,14 @@ Cada log é armazenado com uma de sete severidades. Para logs do OpenTelemetry, 
 | Severidade | Números de severidade do OpenTelemetry |
 | --- | --- |
 | **Traço** | 1–4 |
-| **Debug** | 5–8 |
-| **Information** | 9–12 |
+| **Depuração** | 5–8 |
+| **Informação** | 9–12 |
 | **Aviso** | 13–16 |
 | **Erro** | 17–20 |
 | **Fatal** | 21–24 |
 | **Não especificado** | Qualquer outro |
+
+Um log sem número de severidade recebe a severidade do seu texto de severidade, em maiúsculas ou minúsculas: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` e `FATAL`, seus níveis numerados como `WARN2` e grafias como `warning`, `notice`, `critical` e `emerg`. Qualquer outro texto deixa a severidade não especificada.
 
 ## Como ele é avaliado
 
@@ -104,7 +106,7 @@ Cada mudança de status, com o motivo, fica registrada na **Linha do tempo de st
 
 ## Critérios
 
-Os critérios de um monitor de logs têm um único **Tipo de filtro**: **Log Count**, o número de logs que corresponderam na janela. **Quando alertar** configura um critério, cuja **Condição** é **Mais de**, **Pelo menos**, **Menos de**, **No máximo**, **Exatamente**, **Incomumente alto**, **Incomumente baixo** ou **Incomumente alto ou baixo**. Para vários critérios, ou um com mais de um filtro, clique em **Editar como critérios personalizados** em **Mais campos** de **O que acontece**: cada critério ali tem uma **Condição do filtro** e, para uma condição de limite, um **Valor**.
+Os critérios de um monitor de logs têm um único **Tipo de filtro**: **Quantidade de logs**, o número de logs que corresponderam na janela. **Quando alertar** configura um critério, cuja **Condição** é **Mais de**, **Pelo menos**, **Menos de**, **No máximo**, **Exatamente**, **Incomumente alto**, **Incomumente baixo** ou **Incomumente alto ou baixo**. Para vários critérios, ou um com mais de um filtro, clique em **Editar como critérios personalizados** em **Mais campos** de **O que acontece**: cada critério ali tem uma **Condição do filtro** e, para uma condição de limite, um **Valor**.
 
 | Condição do filtro | Corresponde quando a contagem de logs está… |
 | --- | --- |
@@ -113,9 +115,9 @@ Os critérios de um monitor de logs têm um único **Tipo de filtro**: **Log Cou
 | **Menor que** | abaixo do valor |
 | **Menor ou igual a** | no valor ou abaixo |
 | **Igual a** | exatamente no valor |
-| **Anomalously High** | acima da faixa esperada para esta hora da semana |
-| **Anomalously Low** | abaixo dessa faixa |
-| **Anomalous** | fora dessa faixa, em qualquer direção |
+| **Anomalamente alto** | acima da faixa esperada para esta hora da semana |
+| **Anomalamente baixo** | abaixo dessa faixa |
+| **Anômalo** | fora dessa faixa, em qualquer direção |
 
 As condições de anomalia não têm **Valor**. Escolha uma **Sensibilidade** (Baixo, Médio, a padrão, ou Alto) e, nos critérios personalizados, uma **Janela de linha de base** de 14 (a padrão), 28, 60 ou 90 dias. O OneUptime transforma a contagem em uma taxa por minuto e a compara com janelas do mesmo tamanho em torno da mesma hora de semanas anteriores, até onde alcança a **Janela de linha de base**; o que está acontecendo agora nunca entra nessa comparação. A linha de base cobre apenas os serviços e as severidades do monitor: seus filtros de texto e de atributos não fazem parte dela. Os minutos sem logs também contam, então um serviço que costuma ficar em silêncio não é visto como incomumente baixo por estar em silêncio. Uma janela só é vista como incomumente alta em relação às janelas que tiveram logs, e apenas com pelo menos 20, 10 ou 5 logs na sensibilidade Baixo, Médio ou Alto, de modo que nem o pico habitual de um job nem as primeiras linhas de um serviço silencioso o disparam. Até que os serviços do monitor tenham duas semanas de histórico, o critério ainda está aprendendo e não dispara.
 
@@ -131,8 +133,8 @@ Um monitor de logs criado pela API ou pelo Terraform sem critérios começa com 
 
 | Critério | Filtro | Efeito |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
-| Check if … is online | **Log Count** **Maior que** `0` | Coloca o monitor online |
+| Check if … is offline | **Quantidade de logs** **Igual a** `0` | Coloca o monitor offline e declara um incidente, resolvido automaticamente |
+| Check if … is online | **Quantidade de logs** **Maior que** `0` | Coloca o monitor online |
 
 ## Exemplo prático: um pico de erros
 
@@ -140,7 +142,7 @@ Você quer um incidente quando o serviço de checkout registra mais de 50 erros 
 
 - **Severidade do Registro**: **Erro**
 - **Janela de tempo**: **Últimos 5 minutos**
-- **Filtrar por serviço de telemetria**: `checkout`
+- **Filtrar por serviço**: `checkout`
 - **Quando alertar**: **Mais de** `50`
 - **O que acontece**: **Declarar um incidente**
 
@@ -232,19 +234,19 @@ O valor de cada atributo de Group By é uma [variável de modelo](/docs/monitor/
 
 ### A avaliação dos critérios é diferente
 
-- **Todos os critérios são avaliados**, como em um monitor de métricas agrupado, então grupos diferentes podem atender a critérios diferentes ao mesmo tempo. Um grupo que atende a dois critérios ainda recebe um só alerta, o do primeiro; por isso, ordene os critérios do mais grave para o menos grave.
+- **Todos os critérios são avaliados**, como em um monitor de métricas agrupado, então grupos diferentes podem atender a critérios diferentes ao mesmo tempo. Todos os critérios leem a contagem de logs do grupo, então dois critérios que um mesmo grupo atende são níveis da mesma verificação: o grupo ainda recebe um só alerta, o do primeiro; por isso, ordene os critérios do mais grave para o menos grave.
 - **Um grupo só existe se registrou algo na janela de tempo.** Por isso, os critérios **Igual a 0** e **Menor que** só disparam para grupos que registraram pelo menos uma vez; para alertar quando os logs param de chegar por completo, use um monitor sem Group By.
-- **A detecção de anomalias** (**Anomalously High**, **Anomalously Low**, **Anomalous**) não é avaliada por grupo (sua linha de base cobre o monitor inteiro), então esses filtros nunca correspondem em um monitor agrupado.
-- O status do monitor segue o primeiro critério que qualquer grupo atende. Quando nenhum grupo atende a nenhum critério, o monitor volta ao seu status padrão.
+- **A detecção de anomalias** (**Anomalamente alto**, **Anomalamente baixo**, **Anômalo**) não é avaliada por grupo (sua linha de base cobre o monitor inteiro), então esses filtros nunca correspondem em um monitor agrupado.
+- O status do monitor segue o primeiro critério que qualquer grupo atende entre os que alteram o status: um que só alerta não define nenhum. Um critério que apenas traz o monitor de volta ao seu status padrão, sem abrir alerta nem incidente, espera pelos grupos que atenderam a um critério que define outro status, até que cada um deles o atenda ou não registre nada na janela de tempo. Quando nenhum grupo atende a um critério que altera o status e nenhum é esperado, o monitor volta ao seu status padrão.
 
 ## Solução de problemas
 
 :::details O monitor está offline, mas meu serviço está registrando logs
-A contagem foi 0, então os filtros não correspondem a nenhum dos logs que o serviço envia. Abra a página **Critérios** do monitor (em **Configuração**) e clique em **Edit Monitoring Criteria**: **Logs correspondentes** mostra o que os filtros selecionam agora, e o gráfico em **Quando alertar** os conta em cada janela. As causas mais comuns são uma severidade escolhida pelo texto que o logger imprime em vez do seu número de severidade (veja [Severidade dos logs](#severidade-dos-logs)), um filtro de serviço ou de atributo que não corresponde, e uma janela de tempo mais curta que o intervalo entre os logs do serviço.
+A contagem foi 0, então os filtros não correspondem a nenhum dos logs que o serviço envia. Abra a página **Critérios** do monitor (em **Configuração**) e clique em **Editar critérios**: **Logs correspondentes** mostra o que os filtros selecionam agora, e o gráfico em **Quando alertar** os conta em cada janela. As causas mais comuns são uma severidade escolhida pelo texto que o logger imprime em vez do seu número de severidade (veja [Severidade dos logs](#severidade-dos-logs)), um filtro de serviço ou de atributo que não corresponde, e uma janela de tempo mais curta que o intervalo entre os logs do serviço.
 :::
 
 :::details Houve um pico, mas nada alertou
-Os critérios são verificados de cima para baixo e a primeira correspondência decide. Um critério amplo acima do que você esperava, como **Log Count** **Maior que** `0`, corresponde primeiro e interrompe o resto. Coloque o critério mais grave no topo.
+Os critérios são verificados de cima para baixo e a primeira correspondência decide. Um critério amplo acima do que você esperava, como **Quantidade de logs** **Maior que** `0`, corresponde primeiro e interrompe o resto. Coloque o critério mais grave no topo.
 :::
 
 :::details Um critério de anomalia nunca dispara

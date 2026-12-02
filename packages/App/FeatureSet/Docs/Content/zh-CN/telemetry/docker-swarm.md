@@ -73,7 +73,7 @@ chmod +x inventory-snapshot.sh
 
 ```bash title=".env"
 ONEUPTIME_URL=https://oneuptime.com
-ONEUPTIME_SERVICE_TOKEN=your-telemetry-ingestion-key
+ONEUPTIME_INGESTION_KEY=your-telemetry-ingestion-key
 DOCKER_SWARM_CLUSTER_NAME=my-swarm
 ```
 
@@ -111,11 +111,12 @@ docker compose logs --tail 50 oneuptime-docker-swarm-agent oneuptime-docker-swar
 | 变量 | 必需 | 说明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自托管实例。如果实例只支持 HTTP，请使用 `http://` 及其端口。 |
-| `ONEUPTIME_SERVICE_TOKEN` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 来自 **项目设置 → 遥测与 APM → 摄取密钥** 的摄取密钥。 |
 | `DOCKER_SWARM_CLUSTER_NAME` | 否 | 集群在 OneUptime 中的名称，也是汇合每个节点数据的键：作为 `docker.swarm.cluster.name` 资源属性打到所有数据上。请保持不变：之后更改它会注册另一个集群。默认为 `docker-swarm`。 |
 | `DOCKER_SWARM_NODE_NAME` | 否 | 节点的名称，作为 `docker.swarm.node.name` 资源属性打到其容器的指标和日志上，[Docker Swarm 监控](/docs/monitor/docker-swarm-monitor#监视器设置) 按它过滤。安装脚本会把它设为节点的主机名，即 `docker node ls` 显示的名称。留空：不打上节点名称。 |
 | `DOCKER_INVENTORY_INTERVAL_SECONDS` | 否 | 清单轮询器拍摄快照的频率，单位为秒。默认为 `300`。 |
 | `DOCKER_API_VERSION` | 否 | Collector 和清单轮询器使用的 Docker Engine API 版本。默认为空：它们使用守护进程自己的版本，因此从 20.10 起的每个 Docker Engine 都能使用。仅在需要固定某个版本时才设置它（参见 [故障排除](#故障排查)）。除非你指定一个版本，否则 AI 代理会自行协商。 |
+| `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` | 否 | 你自己的 Collector operators，每个都以 JSON 形式提供，用于代理读取不了的日志格式。请参阅 [读取自定义日志格式](#读取自定义日志格式)。 |
 
 AI 代理自己的设置见 [AI 代理](#ai-代理)。
 
@@ -162,6 +163,23 @@ processors:
 
 Collector 只在启动时读取其配置：请运行 `docker compose restart oneuptime-docker-swarm-agent`。之后集群会显示标签 `team:platform` 和 `env:production`。标签匹配不区分大小写，因此现有的 `Production` 标签会被复用而不是重复创建，并且代理绝不会删除别人在 OneUptime 中添加的标签。
 
+## 读取自定义日志格式
+
+代理能读取大多数程序所写格式中的级别。对于它读取不了的格式，例如公司内部的格式，最多可以给它五个你自己的 Collector operators，每个都以 JSON 形式写在 `ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5` 中。它们会作用于每一条容器日志行，时机是在代理读取其容器和流之后，在读取该行的级别之前。要设置某行的级别，请把它以代理能读取的词写入 `attributes.severity_text`，例如 `ERROR`、`warn` 或 `critical`，并把该行交给代理的第一步 `severity-router`。自行设置严重性的 operator（例如 `severity_parser`）的结果会被覆盖：代理会在你的 operators 之后读取每一行的级别。
+
+对于 `<<E>> payment failed` 这样以字母表示级别的行，请在设置好该 operator 后运行安装脚本：
+
+```bash
+export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if":"body matches \"^<<[DIWEF]>> \"","regex":"^<<(?P<severity_text>[DIWEF])>> "}'
+sh install.sh
+```
+
+脚本会把每个 operator 用单引号括起来写入 `.env`，并在替换你现有的 `.env` 之前，用 Collector 自己的 `validate` 检查它们。如果 Collector 拒绝它们，脚本会停止并给出 Collector 的消息，代理则继续按原有配置运行。已写入 `.env` 的 operator，在你不带它再次运行脚本时会保留在那里；含有单引号的 operator 会被拒绝，因为 `.env` 无法保存它。
+
+使用 Docker Compose 时，把它们写入 `docker-compose.yml` 旁边的 `.env`，每个值都用单引号括起来，然后运行 `docker compose up -d`。`oneuptime-docker-swarm-agent-config-check` 服务会先运行同样的检查，只有检查通过，代理才会启动。
+
+[Kubernetes 代理](/docs/telemetry/kubernetes-agent#读取自定义日志格式) 解释了示例中的 operators，Kubernetes 代理也接受这些 operators。
+
 ## 作为 systemd 服务运行
 
 要让代理随节点启动，并在失败时重新启动，请安装它的 systemd 单元。它假定代理位于 `/opt/oneuptime-docker-swarm-agent`，即安装脚本放置它的位置：
@@ -183,7 +201,7 @@ curl -fsSL https://oneuptime.com/install/docker-swarm-agent -o install.sh
 sh install.sh
 ```
 
-脚本会根据你的回答重新写入 `.env`。它只保留 AI 代理的目标列表和 AI 可以执行的操作（`ONEUPTIME_AI_INVESTIGATION`、`ONEUPTIME_AI_FIXES`）：请把你自己设置的任何变量加回去，例如 `DOCKER_API_VERSION`。开启过 AI 修复？请以 `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` 运行它，使修复保持开启。之前没有安装 AI 代理？请再次传入 `--no-ai-agent`。
+脚本会根据你的回答重新写入 `.env`。它只保留 AI 代理的目标列表、AI 可以执行的操作（`ONEUPTIME_AI_INVESTIGATION`、`ONEUPTIME_AI_FIXES`）和你的日志 operators（`ONEUPTIME_LOG_OPERATOR_1` 到 `ONEUPTIME_LOG_OPERATOR_5`）：请把你自己设置的任何变量加回去，例如 `DOCKER_API_VERSION`。开启过 AI 修复？请以 `ONEUPTIME_AI_ALLOW_WRITES=true sh install.sh` 运行它，使修复保持开启。之前没有安装 AI 代理？请再次传入 `--no-ai-agent`。
 
 如果使用 Docker Compose，请在代理的文件夹中重新下载这三个文件（然后重新做一遍你对 `docker-compose.yml` 所做的任何修改），再拉取镜像并重启：
 
@@ -203,7 +221,7 @@ docker compose down
 
 ## AI 代理
 
-swarm 的 `docker-compose.yml`（以及 `install.sh`）还会运行 **Docker Swarm AI 代理**：第三个容器 `oneuptime-docker-swarm-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），在 OneUptime AI 调查此集群上的事件或警报时运行它请求的只读 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——并且仅在你允许时应用修复，例如对指定服务进行滚动重启。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_SERVICE_TOKEN` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服务的正是这个集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
+swarm 的 `docker-compose.yml`（以及 `install.sh`）还会运行 **Docker Swarm AI 代理**：第三个容器 `oneuptime-docker-swarm-ai-agent`（镜像 `oneuptime/resource-ai-agent:release`），在 OneUptime AI 调查此集群上的事件或警报时运行它请求的只读 `docker` 命令——`docker node ls`、`docker service ps web --no-trunc`、`docker service logs --tail 200 web`——并且仅在你允许时应用修复，例如对指定服务进行滚动重启。它读取与 Collector 相同的 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY` 和 `DOCKER_SWARM_CLUSTER_NAME`，因此服务的正是这个集群，并显示在 OneUptime 中该集群的 **人工智能 → AI 代理** 页面上。
 
 - **AI 调查默认开启。** 代理连接后，OneUptime AI 会用它来调查该集群上的事件和警报，集群的 **概览** 会显示代理的状态。要停止，请在代理运行的位置设置 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理页面上 **AI 可以执行的操作** 下的 **更改** 会显示方法），或者不安装代理。
 - 和清单轮询器一样，它 **必须运行在管理节点上**：节点、服务和任务命令只在管理节点上可用。在工作节点上，它什么也不运行，并且在节点成为管理节点之前不会为集群注册（它的 `/status` 会说明原因）。每个集群运行一个。
@@ -225,7 +243,7 @@ bash troubleshoot.sh    # add -d <dir> if you installed outside /opt/oneuptime-d
 :::
 
 :::details 集群始终没有出现
-先运行诊断脚本。否则，请阅读 Collector 的日志（`docker compose logs oneuptime-docker-swarm-agent`），检查 `.env` 中的 `ONEUPTIME_SERVICE_TOKEN` 和 `ONEUPTIME_URL` 是否正确，以及节点能否访问你的 OneUptime URL。
+先运行诊断脚本。否则，请阅读 Collector 的日志（`docker compose logs oneuptime-docker-swarm-agent`），检查 `.env` 中的 `ONEUPTIME_INGESTION_KEY` 和 `ONEUPTIME_URL` 是否正确，以及节点能否访问你的 OneUptime URL。
 :::
 
 :::details 没有出现清单

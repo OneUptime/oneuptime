@@ -4,6 +4,7 @@ import {
   ProductionReviewSummaryJSON,
 } from "../CodeRepository/ProductionReview";
 import AIRunStatus from "./AIRunStatus";
+import { CodeTaskRetryJSON } from "./CodeTaskRetry";
 import BadDataException from "../Exception/BadDataException";
 import ObjectID from "../ObjectID";
 
@@ -286,6 +287,13 @@ export enum CodeTaskBlockerType {
    * project's own Runners, on that network.
    */
   RepositoryNeedsOwnRunner = "RepositoryNeedsOwnRunner",
+  /*
+   * On OneUptime Cloud, a repository that is not on GitHub works on the
+   * Global Runner, and no global Runner is handed its connection's token
+   * (Types/Runner/GlobalRunnerRepositoryTokens): it needs one of the
+   * project's own Runners.
+   */
+  RepositoryTokenNeedsOwnRunner = "RepositoryTokenNeedsOwnRunner",
   NoLlmProvider = "NoLlmProvider",
   NoAiCredits = "NoAiCredits",
   DailyLimitReached = "DailyLimitReached",
@@ -401,6 +409,19 @@ export enum CodeTaskOriginType {
   GitLabMergeRequest = "GitLabMergeRequest",
   // A pull request on Forgejo or Gitea ("#12"): what its production review is of.
   CodeHostPullRequest = "CodeHostPullRequest",
+  // A security case: Fix With AI asked for the fix from it (#10347).
+  SecurityCase = "SecurityCase",
+  /*
+   * Data Security issues one mistake made: the fix of their cause, once
+   * (#10370). Its label is the cause: "the static-site module".
+   */
+  DataSecurityIssueGroup = "DataSecurityIssueGroup",
+  /*
+   * A service's Data Security telemetry leaks, fixed in its code in one pull
+   * request (#10367). Its label is the service; it opens the riskiest of
+   * the issues it fixes.
+   */
+  DataSecurityTelemetryLeaks = "DataSecurityTelemetryLeaks",
   Unknown = "Unknown",
 }
 
@@ -432,6 +453,34 @@ export enum CodeTaskListKind {
   ProductionReviews = "productionReviews",
 }
 
+/*
+ * The tasks a list shows (POST /code-task/list `filter`), each task in
+ * exactly one: still moving (queued, working or about to try again),
+ * waiting for someone's answer, its pull request open, failed, or done
+ * (finished, stopped, or its pull request merged or closed). All is every
+ * task. Read from the task's latest turn and its pull requests.
+ */
+export enum CodeTaskListFilter {
+  All = "all",
+  InProgress = "inProgress",
+  WaitingForYou = "waitingForYou",
+  PullRequestOpen = "pullRequestOpen",
+  Failed = "failed",
+  Done = "done",
+}
+
+// How many tasks each filter shows, for the list's tabs.
+export type CodeTaskListCountsJSON = Record<CodeTaskListFilter, number>;
+
+// The longest search a task list reads: a title, a number.
+export const MAX_CODE_TASK_SEARCH_LENGTH: number = 120;
+
+// The most tasks one read of summaries or one Retry of many takes.
+export const MAX_CODE_TASKS_PER_REQUEST: number = 50;
+
+// The longest AI reply a task summary carries: a list's or a card's glance.
+export const MAX_CODE_TASK_SUMMARY_REPLY_LENGTH: number = 600;
+
 // One task in a list.
 export interface CodeTaskSummaryJSON {
   id: string;
@@ -439,6 +488,12 @@ export interface CodeTaskSummaryJSON {
   title: string;
   // The recipe of the task's first run (CodeFixTaskType).
   recipe: string;
+  /*
+   * The recipe of its latest turn - a request asked in reply, or a fix
+   * OneUptime started, asked again - when it has more than one turn: what
+   * Try again asks again. Left out, the latest turn is the first.
+   */
+  latestRecipe?: string | undefined;
   state: CodeTaskState;
   // Working, but no Runner has picked the latest turn up yet.
   isQueued: boolean;
@@ -450,13 +505,56 @@ export interface CodeTaskSummaryJSON {
   turnCount: number;
   codeRepositoryId?: string | undefined;
   /*
+   * Its repository's name and host, on a list across repositories (Code's
+   * first page), read by the repository's id. Left out elsewhere, and for a
+   * task with no repository.
+   */
+  repository?: CodeTaskRowRepositoryJSON | undefined;
+  /*
    * What the task changed, added up over its turns (CodeTaskChangeStats),
    * when it changed anything: the "+23 −1" a list row shows.
    */
   changes?: CodeTaskChangeStatsJSON | undefined;
   // A production review's latest findings, at a glance.
   productionReview?: ProductionReviewSummaryJSON | undefined;
+  /*
+   * How the latest turn stands with its attempts, when it was tried again
+   * by itself or waits to be (Types/AI/CodeTaskRetry).
+   */
+  retry?: CodeTaskRetryJSON | undefined;
+  // Why the latest turn failed or was stopped.
+  errorMessage?: string | undefined;
+  /*
+   * What AI last said, at a glance (cut to
+   * MAX_CODE_TASK_SUMMARY_REPLY_LENGTH): what a fix card shows.
+   */
+  latestReply?: string | undefined;
+  // When the latest turn started and ended: how long it took, or has.
+  startedAt?: string | undefined;
+  completedAt?: string | undefined;
+  /*
+   * The reader may ask its failed or stopped latest turn again now (#6508,
+   * #6509): its recipe can be asked again, the reader may ask AI in its
+   * repository and nothing stops AI there (CodeTaskTryAgain) - and a fix
+   * OneUptime started has no pull request it would open a second of. Only
+   * a list's and an insight's reads say it; true or left out.
+   */
+  canTryAgain?: boolean | undefined;
 }
+
+/*
+ * Turns of a long task its page did not show, a page at a time
+ * (POST /code-task/turns/:taskId, #7128): the turns just before the one the
+ * read names, oldest first, numbered from `firstNumber` - their places in
+ * the task, the first turn being 1.
+ */
+export interface CodeTaskEarlierTurnsJSON {
+  turns: Array<CodeTaskTurnJSON>;
+  firstNumber: number;
+}
+
+// The most turns one read of a long task's earlier turns sends.
+export const MAX_EARLIER_TURNS_PER_READ: number = 50;
 
 // How much a task changed: its files, and the lines added and taken out.
 export interface CodeTaskChangeStatsJSON {
@@ -518,6 +616,54 @@ export interface CodeTaskTurnJSON {
   pullRequests: Array<CodeTaskPullRequestJSON>;
   errorMessage?: string | undefined;
   needsInput: boolean;
+  // How the turn stands with its attempts (Types/AI/CodeTaskRetry).
+  retry?: CodeTaskRetryJSON | undefined;
+}
+
+/*
+ * The turns a long task's conversation does not show: the ones between its
+ * first turn and the newest it shows (a conversation reads at most 200).
+ * Its page says how many there are, where they are left out, and still
+ * counts how long AI worked on them.
+ */
+export interface CodeTaskTurnsNotShownJSON {
+  count: number;
+  // How long AI worked on them, in all.
+  workMilliseconds: number;
+}
+
+/*
+ * A turn a long task's conversation does not show, sent because a link
+ * names it: the Log page's address (`?turn=<run id>`) can name any turn of
+ * the task - one shared in chat, or bookmarked when the task was shorter.
+ * Its place in the task (the first turn is 1), and the turn itself.
+ */
+export interface CodeTaskLinkedTurnJSON {
+  number: number;
+  turn: CodeTaskTurnJSON;
+}
+
+// A task's conversation, as its page is sent it (POST /code-task/get/:taskId).
+export interface CodeTaskConversationJSON {
+  // The task at the top: every turn's, the ones not shown included.
+  task: CodeTaskSummaryJSON;
+  // Its first turn, then its newest, oldest first.
+  turns: Array<CodeTaskTurnJSON>;
+  // Only for a task with more turns than its conversation shows.
+  turnsNotShown?: CodeTaskTurnsNotShownJSON | undefined;
+  /*
+   * The turn the read asked for (its `turn`), when it is one of the task's
+   * turns not shown. None for any other: a turn shown is in `turns`, and a
+   * run that is not the task's is never sent.
+   */
+  linkedTurn?: CodeTaskLinkedTurnJSON | undefined;
+  /*
+   * Why the failed or stopped latest turn - a fix OneUptime started - is
+   * not asked again, for a reader who could otherwise (#6509): it may
+   * already have pushed or opened a pull request, and asking again could
+   * do it twice (CodeFixAutoRetry.mayHaveWritten). None otherwise.
+   */
+  tryAgainRefusal?: string | undefined;
 }
 
 /*
@@ -541,6 +687,8 @@ export interface CodeTaskTurnProgressJSON {
    * whole task instead, which holds the latest of them.
    */
   hasMore: boolean;
+  // How the turn stands with its attempts (Types/AI/CodeTaskRetry).
+  retry?: CodeTaskRetryJSON | undefined;
 }
 
 export interface CodeTaskRepositoryJSON {
@@ -630,6 +778,78 @@ export interface CodeRepositoryTaskStatsJSON {
   openPullRequests: number;
   taskCount: number;
   lastActivityAt?: string | undefined;
+}
+
+/*
+ * A PAGE OF THE READER'S REPOSITORIES, HOWEVER MANY THE PROJECT HAS
+ * (POST /code-task/repositories, #10764).
+ *
+ * Code read the first 500 repositories by name and searched them in the
+ * browser, so a repository past them could not be picked, scoped or found.
+ * The list is now the server's to search, order and page, over every
+ * repository the reader may read (CodeTaskRepositoryList).
+ */
+
+/*
+ * The two lists Code's Repositories page draws: the repositories AI can
+ * work in, and those OneUptime cannot reach any more.
+ */
+export enum CodeRepositoryListGroup {
+  Connected = "connected",
+  NotConnected = "notConnected",
+}
+
+/*
+ * The order a list reads in: by name - the order a picker lists them in -
+ * or the most recently active first, then by name: the Repositories page's
+ * order, and how the request box finds the repository it starts on. Asked
+ * for both lists at once, those AI can work in come first either way.
+ */
+export enum CodeRepositoryListOrder {
+  Name = "name",
+  Activity = "activity",
+}
+
+/*
+ * The most repositories one page holds: what a read that names no page
+ * gets, as Code's first page always read.
+ */
+export const MAX_CODE_REPOSITORIES_PER_PAGE: number = 500;
+
+/*
+ * What a page says of all the reader's repositories, whatever its search
+ * and its page: how many each list holds, and where they are hosted - the
+ * words for those OneUptime cannot reach name GitHub while every one of
+ * them is on GitHub.
+ */
+export interface CodeRepositoryListFactsJSON {
+  total: number;
+  connected: number;
+  notConnected: number;
+  areAllOnGitHub: boolean;
+  isAnyOnGitHub: boolean;
+  // The same, of the repositories OneUptime cannot reach.
+  areAllNotConnectedOnGitHub: boolean;
+  isAnyNotConnectedOnGitHub: boolean;
+}
+
+// How many repositories of each list a search finds (all of them, unsearched).
+export interface CodeRepositoryListMatchesJSON {
+  connected: number;
+  notConnected: number;
+}
+
+/*
+ * The repository a task works in, as a list across repositories names it
+ * on the task's row (Code's first page): read by its id with the page, so a
+ * repository past any first page is named like any other.
+ */
+export interface CodeTaskRowRepositoryJSON {
+  name: string;
+  // Where it is hosted (CodeRepositoryType); left out is GitHub.
+  provider?: string | undefined;
+  // "Forgejo" or "Gitea", for a Forgejo-family server.
+  hostProduct?: string | undefined;
 }
 
 /*

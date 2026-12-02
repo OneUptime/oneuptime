@@ -28,19 +28,72 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import MonitorTemplateCustomFieldUtil from "../../Utils/Monitor/MonitorTemplateCustomFieldUtil";
 import NetworkDeviceMonitorTemplateUtil from "../../Utils/Monitor/NetworkDeviceMonitorTemplateUtil";
 import DeviceMonitorTemplateUtil, {
-  isDeviceAddressMonitorType,
+  isDeviceTargetMonitorType,
 } from "../../Utils/Monitor/DeviceMonitorTemplateUtil";
 import MonitorTemplateSyncUtil from "../../Utils/Monitor/MonitorTemplateSyncUtil";
+import {
+  getFieldNotSyncableRefusal,
+  getMonitorTypeMismatchRefusal,
+  MONITOR_IN_ANOTHER_PROJECT_REFUSAL,
+  MONITOR_NOT_FOUND_REFUSAL,
+  MONITOR_NOT_LINKED_REFUSAL,
+  SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL,
+  TEMPLATE_NOT_FOUND_REFUSAL,
+  TEMPLATE_WITHOUT_PROJECT_REFUSAL,
+  TEMPLATE_WITHOUT_TYPE_REFUSAL,
+} from "../../Utils/Monitor/MonitorTemplateLinkRefusal";
 import QueryHelper from "../Types/Database/QueryHelper";
 import MonitorStepsIdentityUtil from "../../Utils/Monitor/MonitorStepsIdentityUtil";
+import MetricQueryCloudAggregation from "../../Utils/Metrics/MetricQueryCloudAggregation";
 import SyntheticMonitorStepsUtil from "../../Utils/Monitor/SyntheticMonitorStepsUtil";
+import MonitorStepsValuesUtil from "../../Utils/Monitor/MonitorStepsValuesUtil";
+import MonitorStepsActiveHoursDays from "../../Utils/Monitor/MonitorStepsActiveHoursDays";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ModelPermission from "../Types/Database/Permissions/Index";
 import Query from "../Types/Database/Query";
+import MonitorTemplateChangeProvenance from "../../Utils/Monitor/MonitorTemplateChangeProvenance";
+import MonitorCriteriaClear from "../../Utils/Monitor/MonitorCriteriaClear";
+import {
+  MONITOR_NO_LONGER_THE_POLICYS,
+  MonitorTemplateChangeOutcome,
+  MonitorTemplateLinkResult,
+} from "../../Types/Monitor/MonitorTemplateChange";
+import MonitorCriteriaReplaced, {
+  CriteriaChangeResolved,
+  CriteriaReplacedBecause,
+} from "../Utils/Monitor/MonitorCriteriaReplaced";
 
 export interface SyncLinkedMonitorsResult {
   totalLinkedMonitors: number;
   syncedMonitors: number;
+  /*
+   * The open incidents and alerts resolved because the template no longer
+   * has the criteria that opened them (MonitorCriteriaReplaced, #11453):
+   * said only when the sync resolved any, so a sync that resolved nothing
+   * answers as it always did.
+   */
+  resolvedIncidentCount?: number | undefined;
+  resolvedAlertCount?: number | undefined;
+}
+
+// What a sync of one monitor resolved, as a sync of them all says it.
+export interface SyncToMonitorResult {
+  resolvedIncidentCount?: number | undefined;
+  resolvedAlertCount?: number | undefined;
+}
+
+// The counts a sync says, each only when it is not zero.
+function getResolvedCounts(
+  resolved: CriteriaChangeResolved,
+): SyncToMonitorResult {
+  return {
+    ...(resolved.resolvedIncidentCount > 0
+      ? { resolvedIncidentCount: resolved.resolvedIncidentCount }
+      : {}),
+    ...(resolved.resolvedAlertCount > 0
+      ? { resolvedAlertCount: resolved.resolvedAlertCount }
+      : {}),
+  };
 }
 
 /**
@@ -83,6 +136,14 @@ const DEFAULT_SYNCABLE_FIELDS: ReadonlyArray<SyncableTemplateField> = [
   "labels",
 ];
 
+/*
+ * How many times an alert policy's own move of one monitor is tried, read
+ * and written at the version it read, before the last try writes it by its
+ * id (linkMonitor). Another write of the monitor between a read and its
+ * write - its status changed by a check - is what a try loses to.
+ */
+const POLICY_MOVE_ATTEMPTS: number = 5;
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -104,9 +165,7 @@ export class Service extends ProjectReferencesService<Model> {
           monitorType,
         );
       if (fields?.length && !monitorType) {
-        throw new BadDataException(
-          "Monitor type is required to configure template sync fields",
-        );
+        throw new BadDataException(SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL);
       }
     }
   }
@@ -153,6 +212,16 @@ export class Service extends ProjectReferencesService<Model> {
       monitorSteps: createBy.data.monitorSteps,
     });
 
+    /*
+     * Nor a value no check reads - a rolling time or a filter condition
+     * that means none - which every monitor made or synced from it would
+     * take (MonitorStepsValuesUtil).
+     */
+    MonitorStepsValuesUtil.assertValuesReadable({
+      monitorType: createBy.data.monitorType,
+      monitorSteps: createBy.data.monitorSteps,
+    });
+
     await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject({
       monitorSteps: createBy.data.monitorSteps,
       projectId: createBy.props.tenantId || createBy.data.projectId,
@@ -169,6 +238,19 @@ export class Service extends ProjectReferencesService<Model> {
         monitorSteps: createBy.data.monitorSteps as MonitorSteps | JSONObject,
         storedMonitorSteps: undefined,
         projectId: createBy.props.tenantId || createBy.data.projectId,
+      });
+
+      // A Metrics query written without an aggregation, as on a monitor.
+      MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
+        createBy.data.monitorSteps as MonitorSteps,
+      );
+
+      /*
+       * Each criteria's active hours on the days they name (#11522), which
+       * every monitor made or synced from the template takes.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: createBy.data.monitorSteps as MonitorSteps,
       });
     }
 
@@ -265,6 +347,11 @@ export class Service extends ProjectReferencesService<Model> {
                 ? updateBy.props.tenantId
                 : undefined,
         });
+
+      // A Metrics query written without an aggregation, as on a monitor.
+      MetricQueryCloudAggregation.fillMissingAggregationsOfSteps(
+        updateBy.data.monitorSteps as MonitorSteps,
+      );
     }
 
     for (const template of templates) {
@@ -288,6 +375,21 @@ export class Service extends ProjectReferencesService<Model> {
       if (!updateBy.data.monitorSteps) {
         continue;
       }
+      // The steps this write leaves, as on create.
+      MonitorStepsValuesUtil.assertValuesReadable({
+        monitorType:
+          (updateBy.data.monitorType as MonitorType | undefined) ||
+          template.monitorType,
+        monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,
+      });
+      /*
+       * Their active hours on the days they name (#11522), against the
+       * windows the template holds.
+       */
+      MonitorStepsActiveHoursDays.holdToTheirDays({
+        monitorSteps: updateBy.data.monitorSteps as MonitorSteps,
+        heldBefore: [template.monitorSteps],
+      });
       await MonitorStepsProjectValidator.validateMonitorStepsBelongToProject({
         monitorSteps: updateBy.data.monitorSteps as MonitorSteps | JSONObject,
         projectId: Service.getProjectToCheckRowIn(
@@ -341,79 +443,92 @@ export class Service extends ProjectReferencesService<Model> {
       });
 
     for (const template of templatesToDelete) {
-      if (!template.id || !template.projectId) {
-        continue;
-      }
-
-      const templateName: string =
-        template.templateName || "This monitor template";
-
-      const policies: Array<NetworkAlertPolicy> =
-        await NetworkAlertPolicyService.findBy({
-          query: {
-            projectId: template.projectId,
-            monitorTemplateId: template.id,
-          },
-          select: {
-            _id: true,
-            name: true,
-          },
-          limit: LIMIT_MAX,
-          skip: 0,
-          props: {
-            isRoot: true,
-          },
-        });
-
-      if (policies.length > 0) {
-        throw new BadDataException(
-          `${templateName} is used by ${policies.length} network alert ${
-            policies.length === 1 ? "policy" : "policies"
-          } (${this.describeNames(
-            policies.map((policy: NetworkAlertPolicy): string => {
-              return policy.name || policy.id?.toString() || "unnamed";
-            }),
-          )}). Point ${
-            policies.length === 1 ? "it" : "them"
-          } at another template, or delete ${
-            policies.length === 1 ? "it" : "them"
-          }, before deleting this template.`,
-        );
-      }
-
-      const rules: Array<NetworkDeviceAutoImportRule> =
-        await NetworkDeviceAutoImportRuleService.findBy({
-          query: {
-            projectId: template.projectId,
-            monitorTemplateId: template.id,
-          },
-          select: {
-            _id: true,
-            name: true,
-          },
-          limit: LIMIT_MAX,
-          skip: 0,
-          props: {
-            isRoot: true,
-          },
-        });
-
-      if (rules.length > 0) {
-        throw new BadDataException(
-          `${templateName} is used by ${rules.length} network device auto-import ${
-            rules.length === 1 ? "rule" : "rules"
-          } (${this.describeNames(
-            rules.map((rule: NetworkDeviceAutoImportRule): string => {
-              return rule.name || rule.id?.toString() || "unnamed";
-            }),
-          )}). Clear it from ${
-            rules.length === 1 ? "that rule" : "those rules"
-          } before deleting this template, or devices they import will have no monitor.`,
-        );
-      }
+      await this.assertNothingProvisionsFrom(template);
     }
 
     return { deleteBy, carryForward: null };
+  }
+
+  /*
+   * Refuses, naming them, when a network alert policy or an auto import
+   * rule provisions from the template: what a delete of it is refused for
+   * (onBeforeDelete). A change that clears the template's criteria from its
+   * monitors and then deletes it asks this first, so it never clears them
+   * for a delete that would be refused (MonitorTemplateChangeRunner).
+   */
+  public async assertNothingProvisionsFrom(
+    template: Pick<Model, "id" | "projectId" | "templateName">,
+  ): Promise<void> {
+    if (!template.id || !template.projectId) {
+      return;
+    }
+
+    const templateName: string =
+      template.templateName || "This monitor template";
+
+    const policies: Array<NetworkAlertPolicy> =
+      await NetworkAlertPolicyService.findBy({
+        query: {
+          projectId: template.projectId,
+          monitorTemplateId: template.id,
+        },
+        select: {
+          _id: true,
+          name: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (policies.length > 0) {
+      throw new BadDataException(
+        `${templateName} is used by ${policies.length} network alert ${
+          policies.length === 1 ? "policy" : "policies"
+        } (${this.describeNames(
+          policies.map((policy: NetworkAlertPolicy): string => {
+            return policy.name || policy.id?.toString() || "unnamed";
+          }),
+        )}). Point ${
+          policies.length === 1 ? "it" : "them"
+        } at another template, or delete ${
+          policies.length === 1 ? "it" : "them"
+        }, before deleting this template.`,
+      );
+    }
+
+    const rules: Array<NetworkDeviceAutoImportRule> =
+      await NetworkDeviceAutoImportRuleService.findBy({
+        query: {
+          projectId: template.projectId,
+          monitorTemplateId: template.id,
+        },
+        select: {
+          _id: true,
+          name: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (rules.length > 0) {
+      throw new BadDataException(
+        `${templateName} is used by ${rules.length} network device auto-import ${
+          rules.length === 1 ? "rule" : "rules"
+        } (${this.describeNames(
+          rules.map((rule: NetworkDeviceAutoImportRule): string => {
+            return rule.name || rule.id?.toString() || "unnamed";
+          }),
+        )}). Clear it from ${
+          rules.length === 1 ? "that rule" : "those rules"
+        } before deleting this template, or devices they import will have no monitor.`,
+      );
+    }
   }
 
   /*
@@ -463,17 +578,18 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * Whether any monitor linked to this Ping, IP, Port or NTP template was
-   * made for a network device by a discovery import (issue #5145): those
-   * check their device's address, so a criteria sync must write them one at
-   * a time to keep it. Always false for every other kind of template, which
-   * no device's monitor is made from this way - and for a Network Device
-   * template, whose sync is row by row already.
+   * Whether any monitor linked to this target template - Ping, IP, Port,
+   * NTP, Website, API or SSL Certificate - was made for a network device by
+   * a discovery import or an auto import rule (issues #5145, #9546): those
+   * check their device's address, or a URL on it, so a criteria sync must
+   * write them one at a time to keep it. Always false for every other kind
+   * of template, which no device's monitor is made from this way - and for
+   * a Network Device template, whose sync is row by row already.
    */
   @CaptureSpan()
   public async hasMonitorsMadeForDevices(template: Model): Promise<boolean> {
     if (
-      !isDeviceAddressMonitorType(template.monitorType) ||
+      !isDeviceTargetMonitorType(template.monitorType) ||
       !template.id ||
       !template.projectId
     ) {
@@ -509,9 +625,7 @@ export class Service extends ProjectReferencesService<Model> {
     const allowed: Set<string> = new Set(SYNCABLE_FIELDS);
     for (const field of fields) {
       if (!allowed.has(field)) {
-        throw new BadDataException(
-          `Field "${field}" is not syncable from a monitor template`,
-        );
+        throw new BadDataException(getFieldNotSyncableRefusal(field));
       }
     }
     return fields as Array<SyncableTemplateField>;
@@ -592,7 +706,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (MonitorTemplateSyncUtil.hasExcludedFields(monitorSteps)) {
       if (!template.monitorType) {
-        throw new BadDataException("Monitor template is missing monitorType");
+        throw new BadDataException(TEMPLATE_WITHOUT_TYPE_REFUSAL);
       }
       monitorSteps = MonitorTemplateSyncUtil.buildSyncedMonitorSteps({
         templateMonitorSteps: monitorSteps,
@@ -612,18 +726,21 @@ export class Service extends ProjectReferencesService<Model> {
             currentMonitorSteps: monitor.monitorSteps,
           });
     } else if (
-      isDeviceAddressMonitorType(template.monitorType) &&
+      isDeviceTargetMonitorType(template.monitorType) &&
       monitor.autoProvisionedNetworkDeviceId
     ) {
       /*
-       * A Ping, IP, Port or NTP monitor a discovery import made for a
-       * device checks that device's address, not the template's (issue
-       * #5145): the sync brings the template's criteria and settings, and
-       * the monitor keeps checking its own address.
+       * A target monitor a discovery import made for a device checks that
+       * device's address, not the template's (issue #5145) - or, for a
+       * Website, API or SSL Certificate monitor, a URL on the device's
+       * address (#9546): the sync brings the template's criteria and
+       * settings, its URL's scheme, port and path included, and the monitor
+       * keeps checking its own device.
        */
       monitorSteps = DeviceMonitorTemplateUtil.keepTargetAddress({
         templateMonitorSteps: monitorSteps,
         currentMonitorSteps: monitor.monitorSteps,
+        monitorType: template.monitorType,
       });
     }
 
@@ -660,6 +777,7 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         projectId: true,
         monitorType: true,
+        templateName: true,
         monitorSteps: true,
         monitoringInterval: true,
         minimumProbeAgreement: true,
@@ -672,11 +790,11 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     if (!template) {
-      throw new BadDataException("Monitor template not found");
+      throw new BadDataException(TEMPLATE_NOT_FOUND_REFUSAL);
     }
 
     if (!template.projectId) {
-      throw new BadDataException("Monitor template is missing projectId");
+      throw new BadDataException(TEMPLATE_WITHOUT_PROJECT_REFUSAL);
     }
 
     const totalLinkedMonitors: number = await this.countLinkedMonitors({
@@ -717,9 +835,10 @@ export class Service extends ProjectReferencesService<Model> {
      * those rows individually and rebind cloned template steps to each
      * monitor's current (or provenance-backed) device instead. Field exclusions
      * also require one merge per monitor so each keeps its own protected values.
-     * So do the Ping, IP, Port and NTP monitors a discovery import made
-     * for devices: each keeps checking its own device's address (#5145). A
-     * template with none of those keeps the bulk path.
+     * So do the target monitors (Ping, IP, Port, NTP, Website, API, SSL
+     * Certificate) a discovery import made for devices: each keeps checking
+     * its own device's address (#5145, #9546). A template with none of those
+     * keeps the bulk path.
      */
     const mergeMonitorSteps: boolean =
       fields.includes("monitorSteps") &&
@@ -812,13 +931,27 @@ export class Service extends ProjectReferencesService<Model> {
         };
       });
 
-      for (const update of updates) {
-        syncedMonitors += await MonitorService.updateOneById({
-          id: update.monitor.id!,
-          data: update.data as any,
-          props: data.props,
-        });
-      }
+      /*
+       * One change of criteria (MonitorCriteriaReplaced, #11453): a criteria
+       * the template no longer has is taken off every monitor, and what it
+       * opened and would have resolved on its own is resolved and counted.
+       */
+      const resolvedOfPerMonitorSync: CriteriaChangeResolved =
+        await MonitorCriteriaReplaced.withinChange(
+          {
+            because: CriteriaReplacedBecause.SyncedFromTemplate,
+            templateName: template.templateName || "",
+          },
+          async (): Promise<void> => {
+            for (const update of updates) {
+              syncedMonitors += await MonitorService.updateOneById({
+                id: update.monitor.id!,
+                data: update.data as any,
+                props: data.props,
+              });
+            }
+          },
+        );
 
       await this.stampPolicyTemplateSync({
         monitorTemplateId: template.id!,
@@ -827,7 +960,11 @@ export class Service extends ProjectReferencesService<Model> {
         syncedMonitors,
       });
 
-      return { totalLinkedMonitors, syncedMonitors };
+      return {
+        totalLinkedMonitors,
+        syncedMonitors,
+        ...getResolvedCounts(resolvedOfPerMonitorSync),
+      };
     }
 
     /*
@@ -870,34 +1007,44 @@ export class Service extends ProjectReferencesService<Model> {
 
     let syncedMonitors: number = 0;
 
-    for (
-      let batchStart: number = 0;
-      batchStart < linkedMonitorIds.length;
-      batchStart += LIMIT_MAX
-    ) {
-      const batch: Array<ObjectID> = linkedMonitorIds.slice(
-        batchStart,
-        batchStart + LIMIT_MAX,
-      );
-
-      /*
-       * Still scoped by template and project, so a stale id from the paging
-       * read above cannot widen the write beyond this template's fleet.
-       * props stays the caller's — updateBy narrows each batch to what they
-       * may actually update.
-       */
-      syncedMonitors += await MonitorService.updateBy({
-        query: {
-          _id: new Includes(batch),
-          monitorTemplateId: template.id!,
-          projectId: template.projectId,
+    // One change of criteria, as on the per-monitor path above.
+    const resolvedOfBulkSync: CriteriaChangeResolved =
+      await MonitorCriteriaReplaced.withinChange(
+        {
+          because: CriteriaReplacedBecause.SyncedFromTemplate,
+          templateName: template.templateName || "",
         },
-        data: updateData as any,
-        limit: LIMIT_MAX,
-        skip: 0,
-        props: data.props,
-      });
-    }
+        async (): Promise<void> => {
+          for (
+            let batchStart: number = 0;
+            batchStart < linkedMonitorIds.length;
+            batchStart += LIMIT_MAX
+          ) {
+            const batch: Array<ObjectID> = linkedMonitorIds.slice(
+              batchStart,
+              batchStart + LIMIT_MAX,
+            );
+
+            /*
+             * Still scoped by template and project, so a stale id from the
+             * paging read above cannot widen the write beyond this template's
+             * fleet. props stays the caller's — updateBy narrows each batch
+             * to what they may actually update.
+             */
+            syncedMonitors += await MonitorService.updateBy({
+              query: {
+                _id: new Includes(batch),
+                monitorTemplateId: template.id!,
+                projectId: template.projectId!,
+              },
+              data: updateData as any,
+              limit: LIMIT_MAX,
+              skip: 0,
+              props: data.props,
+            });
+          }
+        },
+      );
 
     await this.stampPolicyTemplateSync({
       monitorTemplateId: template.id!,
@@ -909,6 +1056,7 @@ export class Service extends ProjectReferencesService<Model> {
     return {
       totalLinkedMonitors,
       syncedMonitors,
+      ...getResolvedCounts(resolvedOfBulkSync),
     };
   }
 
@@ -959,7 +1107,7 @@ export class Service extends ProjectReferencesService<Model> {
     monitorId: ObjectID;
     props: DatabaseCommonInteractionProps;
     fields?: Array<string>;
-  }): Promise<void> {
+  }): Promise<SyncToMonitorResult> {
     const fields: Array<SyncableTemplateField> = this.validateSyncableFields(
       data.fields,
     );
@@ -970,6 +1118,7 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         projectId: true,
         monitorType: true,
+        templateName: true,
         monitorSteps: true,
         monitoringInterval: true,
         minimumProbeAgreement: true,
@@ -982,11 +1131,11 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     if (!template) {
-      throw new BadDataException("Monitor template not found");
+      throw new BadDataException(TEMPLATE_NOT_FOUND_REFUSAL);
     }
 
     if (!template.projectId) {
-      throw new BadDataException("Monitor template is missing projectId");
+      throw new BadDataException(TEMPLATE_WITHOUT_PROJECT_REFUSAL);
     }
 
     const monitor: Monitor | null = await MonitorService.findOneById({
@@ -1003,23 +1152,21 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     if (!monitor) {
-      throw new BadDataException("Monitor not found");
+      throw new BadDataException(MONITOR_NOT_FOUND_REFUSAL);
     }
 
     if (
       !monitor.monitorTemplateId ||
       monitor.monitorTemplateId.toString() !== template.id!.toString()
     ) {
-      throw new BadDataException("Monitor is not linked to this template");
+      throw new BadDataException(MONITOR_NOT_LINKED_REFUSAL);
     }
 
     if (
       !monitor.projectId ||
       monitor.projectId.toString() !== template.projectId.toString()
     ) {
-      throw new BadDataException(
-        "Monitor and template belong to different projects",
-      );
+      throw new BadDataException(MONITOR_IN_ANOTHER_PROJECT_REFUSAL);
     }
 
     const updateData: Partial<Monitor> = this.buildUpdateData(template, fields);
@@ -1040,14 +1187,62 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (Object.keys(updateData).length === 0) {
-      return;
+      return {};
     }
 
-    await MonitorService.updateOneById({
-      id: data.monitorId,
-      data: updateData as any,
+    // A change of criteria, as a sync of every linked monitor is (#11453).
+    const resolved: CriteriaChangeResolved =
+      await MonitorCriteriaReplaced.withinChange(
+        {
+          because: CriteriaReplacedBecause.SyncedFromTemplate,
+          templateName: template.templateName || "",
+        },
+        async (): Promise<void> => {
+          await MonitorService.updateOneById({
+            id: data.monitorId,
+            data: updateData as any,
+            props: data.props,
+          });
+        },
+      );
+
+    return getResolvedCounts(resolved);
+  }
+
+  /*
+   * The template a link or an unlink is about, read once as the person: its
+   * project and type, and, for a link that brings its settings, the settings
+   * (as a sync reads them), with its name for what a resolve says.
+   */
+  public async readTemplateToLinkOrUnlink(data: {
+    monitorTemplateId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Model> {
+    const template: Model | null = await this.findOneById({
+      id: data.monitorTemplateId,
+      select: {
+        _id: true,
+        projectId: true,
+        monitorType: true,
+        templateName: true,
+        monitorSteps: true,
+        monitoringInterval: true,
+        minimumProbeAgreement: true,
+      },
       props: data.props,
     });
+
+    if (!template) {
+      throw new BadDataException(TEMPLATE_NOT_FOUND_REFUSAL);
+    }
+    if (!template.projectId) {
+      throw new BadDataException(TEMPLATE_WITHOUT_PROJECT_REFUSAL);
+    }
+    if (!template.monitorType) {
+      throw new BadDataException(TEMPLATE_WITHOUT_TYPE_REFUSAL);
+    }
+
+    return template;
   }
 
   /**
@@ -1055,32 +1250,83 @@ export class Service extends ProjectReferencesService<Model> {
    * project AND have the same monitorType as the template — anything else is
    * rejected, so a user can't (e.g.) link an API monitor to a Server-monitor
    * template and then sync incompatible criteria onto it.
+   *
+   * A monitor linked to another template moves to this one, and so does one
+   * an import, an auto import rule or an alert policy made for a network
+   * device (issues #11260, #11266): it keeps the template it was created
+   * from, so the rule that made it never makes it again
+   * (MonitorTemplateChangeProvenance).
+   *
+   * `applyTemplateSettings` brings the template's criteria and step
+   * settings (except the fields it protects, and each device monitor's own
+   * device or address), its monitoring interval and its minimum probe
+   * agreement onto the monitor in the same write, as Sync from Template
+   * does; the monitor's name, description, labels, owners and custom field
+   * values stay, and so does its history. The open incidents and alerts its
+   * old criteria raised and would have resolved on their own are resolved
+   * then: nothing else could (MonitorCriteriaReplaced). Left out, the
+   * monitor keeps its settings until a sync, as before.
+   *
+   * `template` is the template already read (readTemplateToLinkOrUnlink), so
+   * a change of many monitors reads it once.
+   *
+   * `whileOwnedByAlertPolicyId`: a network alert policy's own move of its
+   * monitor (#11452, #11541). The monitor moves only while it is still the
+   * policy's: one a person moved to another template or unlinked meanwhile
+   * is theirs, and is refused with MONITOR_NO_LONGER_THE_POLICYS, left as
+   * they chose. The move is written only while the monitor still holds the
+   * version it was read at, so a person's move that lands between the read
+   * and the write is never overwritten: the monitor is read again, and
+   * found to be the person's. A monitor that other writes - its status,
+   * its checks - keep changing under the move is moved by its id at the
+   * last try, as any other link is.
    */
   @CaptureSpan()
   public async linkMonitor(data: {
     monitorTemplateId: ObjectID;
     monitorId: ObjectID;
     props: DatabaseCommonInteractionProps;
-  }): Promise<void> {
-    const template: Model | null = await this.findOneById({
-      id: data.monitorTemplateId,
-      select: {
-        _id: true,
-        projectId: true,
-        monitorType: true,
-      },
-      props: data.props,
-    });
+    applyTemplateSettings?: boolean | undefined;
+    template?: Model | undefined;
+    whileOwnedByAlertPolicyId?: ObjectID | undefined;
+  }): Promise<MonitorTemplateLinkResult> {
+    const template: Model =
+      data.template ||
+      (await this.readTemplateToLinkOrUnlink({
+        monitorTemplateId: data.monitorTemplateId,
+        props: data.props,
+      }));
 
-    if (!template) {
-      throw new BadDataException("Monitor template not found");
+    for (let attempt: number = 1; ; attempt++) {
+      const linked: MonitorTemplateLinkResult | null =
+        await this.linkMonitorOnce({
+          ...data,
+          template: template,
+          isHeldToVersion:
+            Boolean(data.whileOwnedByAlertPolicyId) &&
+            attempt < POLICY_MOVE_ATTEMPTS,
+        });
+
+      if (linked) {
+        return linked;
+      }
     }
-    if (!template.projectId) {
-      throw new BadDataException("Monitor template is missing projectId");
-    }
-    if (!template.monitorType) {
-      throw new BadDataException("Monitor template is missing monitorType");
-    }
+  }
+
+  /*
+   * One try of linkMonitor: null when it was held to the version it read and
+   * the monitor had moved on by its write, which then wrote nothing.
+   */
+  private async linkMonitorOnce(data: {
+    monitorTemplateId: ObjectID;
+    monitorId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    applyTemplateSettings?: boolean | undefined;
+    template: Model;
+    whileOwnedByAlertPolicyId?: ObjectID | undefined;
+    isHeldToVersion: boolean;
+  }): Promise<MonitorTemplateLinkResult | null> {
+    const template: Model = data.template;
 
     const monitor: Monitor | null = await MonitorService.findOneById({
       id: data.monitorId,
@@ -1088,73 +1334,250 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         projectId: true,
         monitorType: true,
+        name: true,
+        monitorTemplateId: true,
+        monitorSteps: true,
+        autoProvisionedNetworkDeviceId: true,
+        networkAlertPolicyId: true,
+        version: true,
       },
       props: data.props,
     });
 
     if (!monitor) {
-      throw new BadDataException("Monitor not found");
+      throw new BadDataException(MONITOR_NOT_FOUND_REFUSAL);
     }
     if (
       !monitor.projectId ||
-      monitor.projectId.toString() !== template.projectId.toString()
+      monitor.projectId.toString() !== template.projectId!.toString()
     ) {
-      throw new BadDataException(
-        "Monitor and template belong to different projects",
-      );
+      throw new BadDataException(MONITOR_IN_ANOTHER_PROJECT_REFUSAL);
     }
     if (monitor.monitorType !== template.monitorType) {
       throw new BadDataException(
-        `Monitor type "${monitor.monitorType}" does not match template type "${template.monitorType}"`,
+        getMonitorTypeMismatchRefusal({
+          monitorType: monitor.monitorType || "",
+          templateType: template.monitorType!,
+        }),
       );
     }
 
-    await MonitorService.updateOneById({
-      id: data.monitorId,
-      data: {
-        monitorTemplateId: template.id!,
-      } as any,
-      props: data.props,
-    });
+    if (
+      data.whileOwnedByAlertPolicyId &&
+      !MonitorTemplateChangeProvenance.isSameTemplate(
+        monitor.networkAlertPolicyId,
+        data.whileOwnedByAlertPolicyId,
+      )
+    ) {
+      throw new BadDataException(MONITOR_NO_LONGER_THE_POLICYS);
+    }
+
+    const isLinkedAlready: boolean =
+      MonitorTemplateChangeProvenance.isSameTemplate(
+        monitor.monitorTemplateId,
+        template.id,
+      );
+
+    if (isLinkedAlready && !data.applyTemplateSettings) {
+      return {
+        outcome: MonitorTemplateChangeOutcome.Unchanged,
+        resolvedIncidentCount: 0,
+        resolvedAlertCount: 0,
+      };
+    }
+
+    const updateData: Partial<Monitor> = {};
+
+    if (!isLinkedAlready) {
+      updateData.monitorTemplateId = template.id!;
+    }
+
+    if (data.applyTemplateSettings) {
+      updateData.monitorSteps = this.buildMonitorStepsUpdate(template, monitor);
+
+      if (template.monitoringInterval !== undefined) {
+        updateData.monitoringInterval = template.monitoringInterval;
+      }
+
+      if (template.minimumProbeAgreement !== undefined) {
+        updateData.minimumProbeAgreement = template.minimumProbeAgreement;
+      }
+    }
+
+    /*
+     * A change of criteria (MonitorCriteriaReplaced, #11453): the template's
+     * criteria replace the monitor's, or are synced to it again when it is
+     * linked to the template already, and what its old ones opened and
+     * would have resolved on their own is resolved and counted.
+     */
+    const isHeldToVersion: boolean =
+      data.isHeldToVersion && typeof monitor.version === "number";
+
+    let written: number = 0;
+
+    const resolved: CriteriaChangeResolved =
+      await MonitorCriteriaReplaced.withinChange(
+        {
+          because: isLinkedAlready
+            ? CriteriaReplacedBecause.SyncedFromTemplate
+            : CriteriaReplacedBecause.LinkedToTemplate,
+          templateName: template.templateName || "",
+        },
+        async (): Promise<void> => {
+          written = isHeldToVersion
+            ? await MonitorService.updateOneBy({
+                query: {
+                  _id: data.monitorId.toString(),
+                  version: monitor.version,
+                },
+                data: updateData as any,
+                props: data.props,
+              })
+            : await MonitorService.updateOneById({
+                id: data.monitorId,
+                data: updateData as any,
+                props: data.props,
+              });
+        },
+      );
+
+    // Written meanwhile: nothing was written, so it is read again.
+    if (isHeldToVersion && written === 0) {
+      return null;
+    }
+
+    return {
+      outcome: MonitorTemplateChangeOutcome.Changed,
+      resolvedIncidentCount: resolved.resolvedIncidentCount,
+      resolvedAlertCount: resolved.resolvedAlertCount,
+    };
   }
 
   /**
    * Detach a monitor from this template. The monitor must currently be linked
    * to *this* template — passing a monitor linked elsewhere (or unlinked) is
    * rejected so a stale UI can't accidentally clear someone else's link.
+   * Without a template (`monitorTemplateId` left out: Unlink from Template on
+   * the Monitors list), the monitor is unlinked from whichever it is linked
+   * to, and one linked to none is left as it is.
+   *
+   * Every monitor can be unlinked, one an import, an auto import rule or an
+   * alert policy made for a network device too (issues #11260, #11266): it
+   * keeps the template it was created from, so the rule that made it never
+   * makes it again (MonitorTemplateChangeProvenance). Its history, labels,
+   * owners and incidents stay either way. Two ways, as the person chooses:
+   *
+   *   - keep its settings (the default): it keeps the template's criteria
+   *     and settings as its own, and keeps checking and alerting with them;
+   *     it no longer gets the template's updates;
+   *   - `clearTemplateSettings`: the template's criteria are removed from it
+   *     (MonitorCriteriaClear), so it raises no incidents or alerts and sets
+   *     no status until it is linked to a template again or given criteria
+   *     of its own, and what those criteria opened and would have resolved
+   *     on their own is resolved (MonitorCriteriaReplaced). It keeps
+   *     checking: its device, address or URL, and the rest of its steps,
+   *     stay.
    */
   @CaptureSpan()
   public async unlinkMonitor(data: {
-    monitorTemplateId: ObjectID;
+    monitorTemplateId?: ObjectID | undefined;
     monitorId: ObjectID;
     props: DatabaseCommonInteractionProps;
-  }): Promise<void> {
+    clearTemplateSettings?: boolean | undefined;
+    // The template's name, read once by a change of many monitors.
+    templateName?: string | undefined;
+  }): Promise<MonitorTemplateLinkResult> {
     const monitor: Monitor | null = await MonitorService.findOneById({
       id: data.monitorId,
       select: {
         _id: true,
+        projectId: true,
+        name: true,
         monitorTemplateId: true,
+        monitorSteps: true,
       },
       props: data.props,
     });
 
     if (!monitor) {
-      throw new BadDataException("Monitor not found");
-    }
-    if (
-      !monitor.monitorTemplateId ||
-      monitor.monitorTemplateId.toString() !== data.monitorTemplateId.toString()
-    ) {
-      throw new BadDataException("Monitor is not linked to this template");
+      throw new BadDataException(MONITOR_NOT_FOUND_REFUSAL);
     }
 
-    await MonitorService.updateOneById({
-      id: data.monitorId,
-      data: {
-        monitorTemplateId: null,
-      } as any,
-      props: data.props,
+    if (data.monitorTemplateId) {
+      if (
+        !monitor.monitorTemplateId ||
+        monitor.monitorTemplateId.toString() !==
+          data.monitorTemplateId.toString()
+      ) {
+        throw new BadDataException(MONITOR_NOT_LINKED_REFUSAL);
+      }
+    } else if (!monitor.monitorTemplateId) {
+      return {
+        outcome: MonitorTemplateChangeOutcome.Unchanged,
+        resolvedIncidentCount: 0,
+        resolvedAlertCount: 0,
+      };
+    }
+
+    const templateId: ObjectID = monitor.monitorTemplateId;
+
+    const updateData: Partial<Monitor> = {
+      monitorTemplateId: null as unknown as ObjectID,
+    };
+
+    const isClearing: boolean = Boolean(
+      data.clearTemplateSettings &&
+        monitor.monitorSteps &&
+        MonitorCriteriaClear.hasCriteria(monitor.monitorSteps),
+    );
+
+    if (isClearing) {
+      updateData.monitorSteps = MonitorCriteriaClear.clearCriteria(
+        monitor.monitorSteps!,
+      );
+    }
+
+    // What the resolves say: read before the write, which is what unlinks.
+    const templateName: string = isClearing
+      ? data.templateName ?? (await this.readTemplateName(templateId))
+      : "";
+
+    /*
+     * A change of criteria when the template's are cleared
+     * (MonitorCriteriaReplaced, #11453): what they opened and would have
+     * resolved on their own is resolved and counted.
+     */
+    const resolved: CriteriaChangeResolved =
+      await MonitorCriteriaReplaced.withinChange(
+        {
+          because: CriteriaReplacedBecause.ClearedOnUnlink,
+          templateName: templateName,
+        },
+        async (): Promise<void> => {
+          await MonitorService.updateOneById({
+            id: data.monitorId,
+            data: updateData as any,
+            props: data.props,
+          });
+        },
+      );
+
+    return {
+      outcome: MonitorTemplateChangeOutcome.Changed,
+      resolvedIncidentCount: resolved.resolvedIncidentCount,
+      resolvedAlertCount: resolved.resolvedAlertCount,
+    };
+  }
+
+  // A template's name as OneUptime reads it, for a resolve's root cause.
+  private async readTemplateName(monitorTemplateId: ObjectID): Promise<string> {
+    const template: Model | null = await this.findOneById({
+      id: monitorTemplateId,
+      select: { _id: true, templateName: true },
+      props: { isRoot: true },
     });
+
+    return template?.templateName || "";
   }
 }
 export default new Service();

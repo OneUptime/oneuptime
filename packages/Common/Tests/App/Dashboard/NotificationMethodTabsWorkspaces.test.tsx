@@ -52,6 +52,30 @@ jest.mock(
   },
 );
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/IncomingCallNumber",
+  () => {
+    return { __esModule: true, default: stub("incoming-call-methods") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Slack/SlackIntegration",
+  () => {
+    return { __esModule: true, default: stub("slack-connection") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/MicrosoftTeams/MicrosoftTeamsIntegration",
+  () => {
+    return { __esModule: true, default: stub("teams-connection") };
+  },
+);
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Mattermost/MattermostIntegration",
+  () => {
+    return { __esModule: true, default: stub("mattermost-connection") };
+  },
+);
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/NotificationMethods/WhatsApp",
   () => {
     return { __esModule: true, default: stub("whatsapp-methods") };
@@ -162,6 +186,8 @@ beforeEach(() => {
   fetchVars = jest.spyOn(GlobalConfigUtil, "fetchVars").mockResolvedValue({
     disableUserProjectCreation: false,
     disablePushNotifications: false,
+    canSendEmail: true,
+    canProjectsChooseCallVoice: false,
   });
   goTo(`/dashboard/${PROJECT_ID}/user-settings/notification-methods`);
 });
@@ -280,7 +306,7 @@ describe("the Workspace Apps tab", () => {
   test("on a first visit the page waits for the answer rather than adding or dropping a tab under the reader", async () => {
     await renderTabs();
 
-    expect(screen.getByTestId("bar-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
     expect(tabNames()).toEqual([]);
   });
 

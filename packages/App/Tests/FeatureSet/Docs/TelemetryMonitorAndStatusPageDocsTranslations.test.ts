@@ -10,6 +10,7 @@ import {
 } from "./DocsContentSupport";
 import {
   dashboardLocale,
+  dashboardTranslator,
   drawnActionLabel,
   isActionLabel,
 } from "./DocsDashboardLabels";
@@ -32,11 +33,18 @@ import {
   CUSTOM_DOMAIN_STATUS,
   CustomDomainCopy,
 } from "../../../FeatureSet/Dashboard/src/Components/CustomDomain/CustomDomainCopy";
+import { CREATED_IMPORT_RESULT } from "../../../FeatureSet/Dashboard/src/Utils/ImportResultWords";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
+import { pathArrowPattern, pathWithArrows } from "./DocsPageShape";
+import {
+  RumAlertTemplate,
+  getAllRumAlertTemplates,
+} from "Common/Types/Monitor/RumAlertTemplates";
 
 /*
  * Docs overhaul task 10: the Logs, Metrics, Traces, Exceptions and Profiles
@@ -63,14 +71,14 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *     screen shows the English, never the Edit template. FLAT_LOOKUP lists
  *     them with the source line that draws each, and the translations name
  *     them as the flat lookup draws them.
- *   - Criteria filters and the anomaly conditions (Log Count, Anomalously
- *     High), several dropdown options (Past 1 Minute, Treat As Zero, Any
- *     Value) and two dialog titles built from template literals have no
- *     locale key at all: every language shows them in English
- *     (SHOWN_IN_ENGLISH). The threshold conditions (Greater Than, Equal To)
- *     gained theirs in adc8421a1b: they are labels now, drawn like any
- *     other, and a condition written out with its value ("**Equal To 0**")
- *     is drawn with it (CONDITIONS_WITH_VALUES).
+ *   - OpenTelemetry's span status codes (ERROR, UNSET) and two dialog titles
+ *     built from template literals have no locale key at all: every
+ *     language shows them in English (SHOWN_IN_ENGLISH). The threshold
+ *     conditions (Greater Than, Equal To) gained theirs in adc8421a1b, and
+ *     the criteria filters, anomaly conditions and aggregations (Log Count,
+ *     Anomalously High, Any Value) in 31eadaee92e: they are labels now,
+ *     drawn like any other, and a condition written out with its value
+ *     ("**Equal To 0**") is drawn with it (CONDITIONS_WITH_VALUES).
  *   - Plan names and permission titles stay in English, as on the workflow
  *     and runbook pages (KEPT_IN_ENGLISH): the plans are product names, and
  *     the permissions are what the API, Terraform and the team pages call
@@ -78,6 +86,11 @@ import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
  *   - One navigator button is a sentence with numbers in it ("Show N more of
  *     M"), and two empty tables say a whole sentence: TEMPLATES and MESSAGES
  *     name each as that language's locale words it.
+ *   - A word a screen draws under a key of its own, because the same
+ *     English means something else elsewhere, is OWN_KEY: an import
+ *     result's "Created" is drawn from "Created (import result)", never
+ *     the date column's "Created" (#7097), so Japanese writes 作成済み
+ *     there, not the column's 作成.
  *   - The Traces page's trace-pipeline recipe is held, sentence by sentence,
  *     by TracesMonitorSpanStatusDocs; here its menu path and filter are
  *     checked to be drawn segment by segment.
@@ -136,60 +149,33 @@ const TELEMETRY_MONITOR_PAGES: Array<string> = [
   PROFILES_MONITOR,
 ];
 
-// The anomaly conditions of a log, span or exception count and a metric value.
-const ANOMALY_CONDITIONS: Array<string> = [
-  "Anomalously High",
-  "Anomalously Low",
-  "Anomalous",
-];
-
 /*
  * Bold names every language's Dashboard shows in English, because its
  * locale has no key for them, by page. A translation keeps each one bold and
  * in English, so the reader finds it as the screen shows it.
+ *
+ * The Logs, Metrics and Exceptions pages have none, and the Traces page only
+ * its span status codes: the criteria filters (Log Count, Metric Value, Span
+ * Count, Exception Count, New Exceptions, Regressed Exceptions, Exception
+ * Increase (in %)), the anomaly conditions (Anomalously High, Anomalously
+ * Low, Anomalous) and the aggregations (Any Value) left this list in
+ * 31eadaee92e, when every criteria check, condition and aggregation became a
+ * key of the Dashboard's locales (CriteriaFilterTerms). Profiles never had
+ * any: its criteria's labels (Profile Count, Function Share (in %)) were
+ * spelled out for the locales first (PROFILE_CHECK_ON_LABELS). Every
+ * language's criteria form draws them all in its own words.
  */
 const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
-  [LOGS_MONITOR]: [
-    // The criteria filter (CheckOn) and its anomaly conditions (FilterType).
-    "Log Count",
-    ...ANOMALY_CONDITIONS,
-  ],
-  [METRICS_MONITOR]: [
-    /*
-     * When to alert words its windows, measures and no-data choices for
-     * the locales (TelemetryRuleText); the criteria filter and the
-     * aggregation a monitor made through the API starts with have no key.
-     */
-    "Metric Value",
-    ...ANOMALY_CONDITIONS,
-    "Any Value",
-  ],
-  [TRACES_MONITOR]: [
-    // OpenTelemetry's span status codes, as TracesMonitorSpanStatusDocs keeps them.
-    "ERROR",
-    "UNSET",
-    "Span Count",
-    ...ANOMALY_CONDITIONS,
-  ],
-  // The criteria's filter types, as the Dashboard draws them in English.
-  [EXCEPTIONS_MONITOR]: [
-    "Exception Count",
-    "New Exceptions",
-    "Regressed Exceptions",
-    "Exception Increase (in %)",
-    ...ANOMALY_CONDITIONS,
-  ],
-  /*
-   * Profiles has none: its criteria's labels (Profile Count, Function Share
-   * (in %)) are spelled out for the locales (PROFILE_CHECK_ON_LABELS), so
-   * every language's criteria form draws them in its own words.
-   */
+  // OpenTelemetry's span status codes, as TracesMonitorSpanStatusDocs keeps them.
+  [TRACES_MONITOR]: ["ERROR", "UNSET"],
   [RESOURCES_AND_GROUPS]: [
     // Titles built from a template literal, which no lookup can find.
     "Add a monitor to {group}",
     "Search in {group}...",
-    // The bulk add summary's heading, drawn as written (no translator).
-    "Already Added",
+    /*
+     * The bulk add summary's Already Added heading left this list with
+     * Add Multiple Monitor Groups (#6544): every language words it now.
+     */
   ],
 };
 
@@ -221,6 +207,22 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Scale",
     "Edit Status Page Domain",
     "Read Status Page Domain",
+    // What adding and verifying a project's domain takes.
+    "Create Domain",
+    "Edit Domain",
+  ],
+  /*
+   * A mobile app's recommendations, as their cards name them: a card draws
+   * the template's name as written (RumAlertTemplates), in every language
+   * (#9711, #9713, #9716), the daily rates per install too (#9924).
+   */
+  [TRACES_MONITOR]: ["Device Stopped Reporting", "App Stopped Reporting"],
+  [EXCEPTIONS_MONITOR]: [
+    "App Crashes",
+    "App Crash Rate",
+    "App ANR Rate",
+    "Daily Crash Rate",
+    "Daily ANR Rate",
   ],
 };
 
@@ -236,35 +238,16 @@ interface FlatLookupLabel {
  * Labels drawn from their whole text by one flat lookup, by page: the
  * source line that draws each passes it to a Button, a MoreMenuItem or a
  * Modal, which translate their text with translateString alone.
+ *
+ * The monitor pages' Edit Monitoring Criteria, the resource panel's Edit
+ * Group, the group form's Edit Status Page Group and the branding page's
+ * Edit Images and Edit Default Bar Color left this list once every
+ * language worded the whole phrase:
+ * the flat lookup and the template now draw the same words everywhere, and
+ * the pages name them as any label.
  */
 const FLAT_LOOKUP: Record<string, Array<FlatLookupLabel>> = {
-  [LOGS_MONITOR]: [
-    {
-      label: "Edit Monitoring Criteria",
-      file: "App/FeatureSet/Dashboard/src/Pages/Monitor/View/Criteria.tsx",
-      literal: /editButtonText="Edit Monitoring Criteria"/,
-    },
-  ],
-  [TRACES_MONITOR]: [
-    {
-      label: "Edit Monitoring Criteria",
-      file: "App/FeatureSet/Dashboard/src/Pages/Monitor/View/Criteria.tsx",
-      literal: /editButtonText="Edit Monitoring Criteria"/,
-    },
-  ],
-  [EXCEPTIONS_MONITOR]: [
-    {
-      label: "Edit Monitoring Criteria",
-      file: "App/FeatureSet/Dashboard/src/Pages/Monitor/View/Criteria.tsx",
-      literal: /editButtonText="Edit Monitoring Criteria"/,
-    },
-  ],
   [RESOURCES_AND_GROUPS]: [
-    {
-      label: "Edit Group",
-      file: "App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPageResourcePanel.tsx",
-      literal: /title="Edit Group"/,
-    },
     {
       label: "Edit group",
       file: "Common/UI/Components/StatusPage/ResourceGroupNavigator.tsx",
@@ -276,27 +259,9 @@ const FLAT_LOOKUP: Record<string, Array<FlatLookupLabel>> = {
       literal: /text="Delete group"/,
     },
     {
-      label: "Edit Status Page Group",
-      file: "App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Resources.tsx",
-      literal:
-        /title=\{\s*groupFormMode === GroupFormMode\.Create\s*\?\s*"Create New Status Page Group"\s*:\s*"Edit Status Page Group"\s*\}/,
-    },
-    {
       label: "Add Row",
       file: "App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Resources.tsx",
       literal: /addButtonLabel="Add Row"/,
-    },
-  ],
-  [BRANDING_AND_DOMAINS]: [
-    {
-      label: "Edit Images",
-      file: "App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Branding.tsx",
-      literal: /editButtonText=\{"Edit Images"\}/,
-    },
-    {
-      label: "Edit Default Bar Color",
-      file: "App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Branding.tsx",
-      literal: /editButtonText=\{"Edit Default Bar Color"\}/,
     },
   ],
 };
@@ -348,6 +313,38 @@ const TEMPLATES: Record<string, Array<TemplateLabel>> = {
   ],
 };
 
+interface OwnKeyLabel {
+  english: string;
+  // The key the screen draws it from.
+  key: string;
+  // What the screen draws, in a translator's language.
+  draw: (translator: Translator) => string;
+  // A component that draws it, and the call it draws it with.
+  file: string;
+  draws: string;
+}
+
+// Bold words a screen draws under a key of their own.
+const OWN_KEY: Record<string, Array<OwnKeyLabel>> = {
+  [RESOURCES_AND_GROUPS]: [
+    {
+      english: "Created",
+      key: CREATED_IMPORT_RESULT,
+      draw: (translator: Translator): string => {
+        return translator.translateText(CREATED_IMPORT_RESULT) || "";
+      },
+      file: "App/FeatureSet/Dashboard/src/Components/StatusPage/ImportGroupsFromCsvModal.tsx",
+      draws: "text={CREATED_IMPORT_RESULT}",
+    },
+  ],
+};
+
+function ownKeyLabels(page: string): Array<string> {
+  return (OWN_KEY[page] || []).map((entry: OwnKeyLabel): string => {
+    return entry.english;
+  });
+}
+
 interface MessageLabel {
   english: string;
   // The table's message, a whole sentence in the locale.
@@ -362,8 +359,8 @@ interface MessageLabel {
 const MESSAGES: Record<string, Array<MessageLabel>> = {
   [BRANDING_AND_DOMAINS]: [
     {
-      english: "No custom domains found",
-      key: "No custom domains found.",
+      english: "No custom domains yet",
+      key: "No custom domains yet.",
     },
   ],
 };
@@ -396,6 +393,10 @@ const RECIPE_FILTER: Array<string> = ["Status", "Unset"];
  * English page uses them, which a translation words as its language needs.
  */
 const PROSE: Record<string, Array<string>> = {
+  [RESOURCES_AND_GROUPS]: [
+    // A resource's name as a customer would say it (also used as an example in the Dashboard).
+    "Checkout API",
+  ],
   [BRANDING_AND_DOMAINS]: [
     /*
      * One of the screens the Branding page replaced. The Email Footer
@@ -437,6 +438,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Then the rule's measure.",
     "Criteria from top to bottom.",
     "No data is not zero.",
+    "A series that ends is no data.",
     "Every value needs the whole time range.",
     "OneUptime's own downtime is not silence.",
     "one alert (or incident) per breaching host",
@@ -445,6 +447,17 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Grouped monitors evaluate every criteria.",
     "order the criteria most severe first",
     "Ungrouped monitors stop at the first matching criteria.",
+    // How a grouped monitor's status comes back (#10061).
+    "A grouped monitor's status comes back with the series that changed it.",
+    // A step written in PromQL (#7712).
+    "A comparison in the expression",
+    "At most 100 series a check.",
+    "The limits of every PromQL query hold",
+    "The anomaly conditions are not offered",
+    // Its Overview's and its incidents' charts (#10227).
+    "Its charts draw the expression.",
+    // Its links to the series' logs and traces (#10559).
+    "Its status changes link to the series' logs and traces.",
   ],
   [TRACES_MONITOR]: [
     "Every minute.",
@@ -474,9 +487,21 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Criteria from top to bottom.",
   ],
   [RESOURCES_AND_GROUPS]: [
-    // A resource's name as a customer would say it.
-    "Checkout API",
     "Archived monitors are not shown.",
+    "A monitor whose monitoring is off shows Not monitored.",
+    "A monitor nothing has checked yet shows Not monitored yet.",
+    /*
+     * A status page's word, not the Dashboard's: each language names it as
+     * its status page draws it (TelemetryMonitorAndStatusPageDocsFacts).
+     */
+    "Not monitored yet",
+    /*
+     * A status page's words for a day a pause left out of uptime (#11433):
+     * each language names it as its status page labels the day's bar
+     * (TelemetryMonitorAndStatusPageDocsFacts).
+     */
+    "Paused by an incident",
+    "Paused for scheduled maintenance",
     "Resources decide which incidents the page shows.",
     "A monitor group row stands for every monitor in it, for subscribers too.",
     // The parts of the Resources screen, named for what they are.
@@ -493,18 +518,17 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Overview Page",
     // A card that is now a row of another card.
     "Overall Uptime Percent",
+    "Title and search engine description, and favicon.",
     "History chart colors.",
     "Languages.",
     "Search Engine Indexing.",
     "There is no brand-color picker.",
     "Custom code in the dark theme.",
     "Add the domain",
-    "Add its CNAME record",
+    "Add its DNS records",
     "The free SSL certificate is issued automatically",
-    "The parent domain must be verified.",
     "Your installation needs a status page CNAME record.",
-    "The record is not found yet.",
-    "The record is found.",
+    "A self-hosted server is checked first.",
   ],
 };
 
@@ -552,7 +576,7 @@ const LINKS_INTO_THESE_PAGES: ReadonlyArray<LinkIntoPage> = [
 const PATH_SEPARATOR: string = " → ";
 
 // A bold span that is a Dashboard path, some of whose parts are placeholders.
-const PLACEHOLDER_SEGMENT: string = "[^*→\\n]+?";
+const PLACEHOLDER_SEGMENT: string = "[^*→←\\n]+?";
 
 // An inline code span, which may hold asterisks of its own.
 const INLINE_CODE_SPAN: RegExp = /`[^`\n]*`/g;
@@ -809,6 +833,7 @@ describe("the lists this test keeps", () => {
       FLAT_LOOKUP,
       TEMPLATES,
       MESSAGES,
+      OWN_KEY,
       PROSE,
       PROSE_LEADS,
       CONDITIONS_WITH_VALUES,
@@ -877,7 +902,14 @@ describe("the lists this test keeps", () => {
     }
   });
 
-  it("keep in English on purpose only plans and permissions the English page bolds", () => {
+  it("keep in English on purpose only plans, permissions and recommendation names the English page bolds", () => {
+    // A recommendation's card draws its template's name as written.
+    const recommendationNames: Array<string> = getAllRumAlertTemplates().map(
+      (template: RumAlertTemplate): string => {
+        return template.name;
+      },
+    );
+
     for (const page of Object.keys(KEPT_IN_ENGLISH)) {
       const labels: Array<string> = boldLabels(englishPage(page));
 
@@ -886,7 +918,10 @@ describe("the lists this test keeps", () => {
           page,
           name,
           bold: labels.includes(name),
-          why: PLANS.includes(name) || isPermissionTitleKeptInEnglish(name),
+          why:
+            PLANS.includes(name) ||
+            isPermissionTitleKeptInEnglish(name) ||
+            recommendationNames.includes(name),
         });
       }
     }
@@ -951,6 +986,28 @@ describe("the lists this test keeps", () => {
     }
   });
 
+  it("name as own-key words only bold words a component draws under that key", () => {
+    for (const page of Object.keys(OWN_KEY)) {
+      const labels: Array<string> = boldLabels(englishPage(page));
+
+      for (const entry of OWN_KEY[page] as Array<OwnKeyLabel>) {
+        expect({
+          english: entry.english,
+          bold: true,
+          drawnInEnglish: entry.english,
+          keyInLocale: true,
+          found: true,
+        }).toEqual({
+          english: entry.english,
+          bold: labels.includes(entry.english),
+          drawnInEnglish: entry.draw(dashboardTranslator("en")),
+          keyInLocale: typeof dashboardLocale("en")[entry.key] === "string",
+          found: readSource(entry.file).includes(entry.draws),
+        });
+      }
+    }
+  });
+
   it("name templates and messages the locale has, as the English page bolds them", () => {
     for (const page of Object.keys(TEMPLATES)) {
       const labels: Array<string> = boldLabels(englishPage(page));
@@ -998,6 +1055,7 @@ describe("the lists this test keeps", () => {
         ...(MESSAGES[page] || []).map((entry: MessageLabel): string => {
           return entry.english;
         }),
+        ...ownKeyLabels(page),
       ];
       const recipe: Array<string> =
         page === TRACES_MONITOR
@@ -1291,6 +1349,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
         ...(PROSE[entry.page] || []),
         ...(KEPT_IN_ENGLISH[entry.page] || []),
         ...flatLabels(entry.page),
+        ...ownKeyLabels(entry.page),
       ];
       const missing: Array<string> = boldLabels(english)
         .filter((label: string): boolean => {
@@ -1325,11 +1384,12 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       const translated: string = readPage(language, entry.page);
       const missing: Array<string> = menuPaths(english)
         .map((segments: Array<string>): string => {
-          return segments
-            .map((segment: string): string => {
+          return pathWithArrows(
+            segments.map((segment: string): string => {
               return drawnActionLabel(language, segment);
-            })
-            .join(PATH_SEPARATOR);
+            }),
+            language,
+          );
         })
         .filter((localized: string): boolean => {
           return !translated.includes(`**${localized}**`);
@@ -1349,7 +1409,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
                   ? escapeRegExp(drawnActionLabel(language, segment))
                   : PLACEHOLDER_SEGMENT;
               })
-              .join(escapeRegExp(PATH_SEPARATOR))}\\*\\*`,
+              .join(pathArrowPattern(language))}\\*\\*`,
           );
         })
         .filter((pattern: RegExp): boolean => {
@@ -1386,6 +1446,27 @@ describe.each(LANGUAGES)("%s", (language: string) => {
           found: translated.includes(`**${drawn}**`),
           // Where the language draws the condition otherwise, the English is gone.
           english: drawn !== english && translated.includes(`**${english}**`),
+        });
+      }
+    });
+
+    it("names a word drawn under a key of its own as that key words it, not as the plain label", () => {
+      const translated: string = readPage(language, entry.page);
+
+      for (const own of OWN_KEY[entry.page] || []) {
+        const drawn: string = own.draw(dashboardTranslator(language));
+        const plain: string = drawnActionLabel(language, own.english);
+
+        expect({
+          language,
+          drawn,
+          found: true,
+          plainInstead: false,
+        }).toEqual({
+          language,
+          drawn,
+          found: translated.includes(`**${drawn}**`),
+          plainInstead: plain !== drawn && translated.includes(`**${plain}**`),
         });
       }
     });
@@ -1492,15 +1573,19 @@ describe("the helpers, on these pages' shapes", () => {
 
   it("read a flat lookup as the locale's wording, or the English where it has none", () => {
     // Translated in German, left in English in Danish.
-    expect(flatLabel("de", "Edit Monitoring Criteria")).toBe(
-      "Überwachungskriterien bearbeiten",
+    expect(flatLabel("de", "Edit Notification Settings")).toBe(
+      "Benachrichtigungseinstellungen bearbeiten",
     );
-    expect(flatLabel("da", "Edit Monitoring Criteria")).toBe(
-      "Edit Monitoring Criteria",
+    expect(flatLabel("da", "Edit Notification Settings")).toBe(
+      "Edit Notification Settings",
     );
     // Where the template would have drawn something else.
-    expect(drawnActionLabel("da", "Edit Monitoring Criteria")).not.toBe(
-      "Edit Monitoring Criteria",
+    expect(drawnActionLabel("da", "Edit Notification Settings")).not.toBe(
+      "Edit Notification Settings",
+    );
+    // A phrase every language words whole reads the same either way.
+    expect(flatLabel("da", "Edit Monitoring Criteria")).toBe(
+      drawnActionLabel("da", "Edit Monitoring Criteria"),
     );
     // No locale has the whole of Add Row.
     expect(flatLabel("fr", "Add Row")).toBe("Add Row");
@@ -1530,10 +1615,10 @@ describe("the helpers, on these pages' shapes", () => {
     ).toBe("Show N more of M");
     expect(
       drawnMessage("en", {
-        english: "No custom domains found",
-        key: "No custom domains found.",
+        english: "No custom domains yet",
+        key: "No custom domains yet.",
       }),
-    ).toBe("No custom domains found");
+    ).toBe("No custom domains yet");
     expect("見つかりません。".replace(FULL_STOP, "")).toBe("見つかりません");
   });
 

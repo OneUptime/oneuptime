@@ -2,8 +2,10 @@ import { SECURITY_CASES, SECURITY_EVENTS } from "./AiObservabilityDocsPages";
 import { DocsHeading, readPage, scanMarkdown } from "./DocsContentSupport";
 import { tables } from "./DocsPageShape";
 import { SECURITY_CASE_EVIDENCE_COPY } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Evidence/SecurityCaseEvidenceCopy";
+import { KEEP_ON_CASE } from "../../../FeatureSet/Dashboard/src/Components/SecurityCase/Matches/SecurityCaseMatchesCopy";
 import {
   ADD_TO_CASE,
+  ARRIVED_CHIP_KEY,
   DELETE_HUNT,
   DISCARD_CHANGES,
   EDIT_HUNT,
@@ -70,9 +72,11 @@ import {
   SecurityHuntSchedule,
   getSecurityHuntIntervalInMinutes,
   getSecurityHuntRetryAt,
+  getSecurityHuntRunEventTimeRange,
   getSecurityHuntRunWindow,
   isScheduledSecurityHunt,
 } from "Common/Types/SecurityEvent/SecurityHunt";
+import { DETECTION_LATE_EVENT_WINDOW_IN_MINUTES } from "Common/Types/SecurityEvent/DetectionFindingConstants";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -195,9 +199,15 @@ describe("the Security Events page on hunts", () => {
   });
 
   it("names the toolbar's list, its save, the list's create button and the hunt's buttons as the Dashboard draws them", () => {
-    // The toolbar's list is titled Hunts, and saves the search with + Save as Hunt.
+    /*
+     * The toolbar's list is titled Hunts, and saves the search with + Save as
+     * Hunt. Hunts are the project's: a network device's Security Events tab
+     * (the explorer locked to the device by its scope) has no Hunts list.
+     */
     expect(HUNTS_MENU_SAVE_AS_HUNT).toBe(`+ ${SAVE_AS_HUNT}`);
-    expect(source("viewer")).toContain("toolbarLeadingActions={ <HuntsMenu");
+    expect(source("viewer")).toContain(
+      "toolbarLeadingActions={ props.scope ? undefined : ( <HuntsMenu",
+    );
     expect(source("huntsList")).toContain("singularName={HUNT_SINGULAR}");
     expect(source("huntsList")).toContain("isCreateable={true}");
 
@@ -306,22 +316,33 @@ describe("the Security Events page on hunts", () => {
     );
   });
 
-  it("says what a run reads: after the run before, up to two minutes ago, and a day more than its interval after an outage", () => {
+  it("says what a run reads: what arrived after the run before, up to two minutes ago, whenever it happened, and a day more than its interval after an outage", () => {
     expect(SECURITY_HUNT_RUN_DELAY_IN_SECONDS).toBe(2 * 60);
     expect(SECURITY_HUNT_MAX_CATCH_UP_IN_MINUTES).toBe(24 * 60);
 
     const now: Date = new Date("2026-10-29T12:00:00.000Z");
     const twoMinutesAgo: Date = new Date("2026-10-29T11:58:00.000Z");
 
-    // From where the run before stopped, to two minutes ago: no event twice.
+    // What arrived after where the run before stopped, to two minutes ago: no event twice.
     const next: SecurityHuntRunWindow | null = getSecurityHuntRunWindow({
       schedule: SecurityHuntSchedule.EveryHour,
       searchedUpTo: new Date("2026-10-29T10:58:00.000Z"),
       now,
     });
 
-    expect(next?.startTime.toISOString()).toBe("2026-10-29T10:58:00.001Z");
+    expect(next?.startTime.toISOString()).toBe("2026-10-29T10:58:00.000Z");
     expect(next?.endTime.toISOString()).toBe(twoMinutesAgo.toISOString());
+
+    // Whenever it happened, within a day before it arrived (#10488).
+    expect(
+      getSecurityHuntRunEventTimeRange(next!).startTime.toISOString(),
+    ).toBe(
+      new Date(
+        next!.startTime.getTime() -
+          DETECTION_LATE_EVENT_WINDOW_IN_MINUTES * MINUTE_IN_MILLISECONDS,
+      ).toISOString(),
+    );
+    expect(DETECTION_LATE_EVENT_WINDOW_IN_MINUTES).toBe(24 * 60);
 
     // After three days without a run, an hourly hunt reads a day and an hour.
     const caughtUp: SecurityHuntRunWindow | null = getSecurityHuntRunWindow({
@@ -348,10 +369,13 @@ describe("the Security Events page on hunts", () => {
     const text: string = hunts();
 
     expect(text).toContain(
-      "reads the events whose time falls after the run before, up to two minutes ago, so every event is searched once.",
+      "reads the events that arrived after the run before, up to two minutes ago, whenever they happened, so every event is searched once, even one that arrives late.",
     );
     expect(text).toContain(
       "after an outage a run catches up on at most a day more than its interval.",
+    );
+    expect(text).toContain(
+      "An event that arrives more than a day after it happened is stored and searchable, but no run counts it.",
     );
   });
 
@@ -460,8 +484,26 @@ describe("the Security Events page on hunts", () => {
       });
     }
 
+    // Exactly the events its run counted: the chip the Events page draws, over the day before them.
+    expect(ARRIVED_CHIP_KEY).toBe("Arrived");
+    // When they arrived, in the reader's zone and on the clock they chose (#11595).
     expect(hunts()).toContain(
-      "and links to the hunt's page on those events; no event's own words are in it.",
+      `how many events its run found and when they arrived, in your time zone and on the clock you chose in [your profile](/docs/introduction/your-account#edit-your-details), and links to the hunt's page on exactly those events: the **${ARRIVED_CHIP_KEY}** filter over the day before them, which you can take off to see everything else in that time; no event's own words are in it.`,
+    );
+    expect(source("huntNotifications")).toContain(
+      "timezones: [reader.timezone || Timezone.UTC],",
+    );
+    expect(source("huntNotifications")).toContain(
+      "use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(reader),",
+    );
+    expect(source("huntNotifications")).toContain(
+      "SECURITY_EVENTS_ARRIVED_AFTER_PARAM,",
+    );
+    expect(source("huntNotifications")).toContain(
+      "getSecurityHuntRunEventTimeRange(",
+    );
+    expect(source("template")).toContain(
+      '{{> DetailBoxField title="Arrived: " plainText=windowText }}',
     );
   });
 
@@ -590,7 +632,7 @@ describe("the Security Events page on hunts", () => {
       `Each scheduled run is kept for ${SECURITY_HUNT_RUN_RETENTION_IN_DAYS} days. **${RUN_HISTORY}**, at the end of the line that says what a hunt's runs found, lists them newest first:`,
     );
     expect(text).toContain(
-      `with **${SHOW_THEM}** to open those events on the hunt's page;`,
+      `when each ran and when the events it searched arrived, then how many it found, with **${SHOW_THEM}** to open exactly those events on the hunt's page;`,
     );
     expect(text).toContain("Whoever can open a hunt can read its runs.");
   });
@@ -678,7 +720,7 @@ describe("the Security Cases page's Evidence", () => {
       "the files, links and security events kept on the case, each with who added it and when.",
     );
     expect(evidence).toContain(
-      `A security event is kept here as it was, with **${ADD_TO_CASE}** on **Events** or on a [hunt's](/docs/telemetry/security-events#hunts) page, and **${VIEW_EVENT}** opens it.`,
+      `A security event is kept here as it was, with **${ADD_TO_CASE}** on **Events** or on a [hunt's](/docs/telemetry/security-events#hunts) page, or with **${KEEP_ON_CASE}** on an event a detection matched, and **${VIEW_EVENT}** opens it.`,
     );
     // The link opens the section this suite holds.
     expect(

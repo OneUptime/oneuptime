@@ -2,6 +2,14 @@ import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement } from "react";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import { StorageArrayKindPage } from "Common/Types/StorageArray/StorageArrayPlatform";
+import {
+  StorageArrayPlatformState,
+  getKindPageFor,
+  useStorageArrayPlatform,
+} from "../Utils/UseStorageArrayPlatform";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -12,16 +20,43 @@ import StorageArrayResourceTable from "../../../Components/StorageArray/StorageA
 import StorageArrayResourceColumns from "../../../Components/StorageArray/StorageArrayResourceColumns";
 import StorageArrayResourceUtils from "../Utils/StorageArrayResourceUtils";
 import { STORAGE_ARRAY_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/StorageArrayMetricDescriptions";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
+import {
+  getStorageArrayBucketNoUsageText,
+  getStorageArrayBucketUsage,
+} from "../Utils/StorageArrayHealth";
 
 /*
- * FlashBlade S3 buckets (kind=Bucket), from purefb_buckets_* via the
- * inventory: the account a bucket belongs to (groupName), its quota
- * (capacityBytes), what it holds (usedBytes) and its object count.
+ * FlashBlade S3 buckets (kind=Bucket), from its bucket series via the
+ * inventory: the account a bucket belongs to (groupName), how full it is
+ * against its quota (what it stores before data reduction, of capacityBytes;
+ * #9647), its quota, the flash it uses (usedBytes) and its object count.
  */
+
+// What the list says on a platform that says nothing of the kind.
+const BUCKETS_DESCRIPTION: string = translationKey(
+  "S3 buckets on this array with their account, quota, the space they use, how many objects they hold and their latest performance.",
+);
+const BUCKETS_NO_ITEMS: string = translationKey(
+  "No buckets in the inventory yet. Buckets appear here a few minutes after the Storage Array Agent starts scraping the array.",
+);
+
 const StorageArrayBuckets: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+  const platform: StorageArrayPlatformState = useStorageArrayPlatform(modelId);
+
+  if (platform.isLoading) {
+    return <PageSkeleton shape="table" />;
+  }
+
+  const kindPage: StorageArrayKindPage | null = getKindPageFor(
+    platform.storageSystem,
+    StorageArrayResourceKind.Bucket,
+  );
 
   return (
     <StorageArrayResourceTable
@@ -32,8 +67,8 @@ const StorageArrayBuckets: FunctionComponent<
       singularName="Bucket"
       pluralName="Buckets"
       title="Buckets"
-      description="S3 buckets on this FlashBlade with their account, quota, the flash they use, how many objects they hold and their latest performance."
-      noItemsMessage="No buckets found in the inventory yet. Buckets appear here a few minutes after the Storage Array Agent starts scraping the FlashBlade's object store."
+      description={kindPage?.description || BUCKETS_DESCRIPTION}
+      noItemsMessage={kindPage?.noItemsMessage || BUCKETS_NO_ITEMS}
       getDetailRoute={(item: StorageArrayResource): Route => {
         return RouteUtil.populateRouteParams(
           RouteMap[PageMap.STORAGE_ARRAY_VIEW_BUCKET_DETAIL] as Route,
@@ -51,14 +86,17 @@ const StorageArrayBuckets: FunctionComponent<
           title: "Account",
           description: STORAGE_ARRAY_METRIC_DESCRIPTIONS.bucketAccountColumn,
         }),
+        StorageArrayResourceColumns.getUsageColumn({
+          title: "Used",
+          description: STORAGE_ARRAY_METRIC_DESCRIPTIONS.bucketUsedColumn,
+          getUsage: getStorageArrayBucketUsage,
+          getNoUsageText: getStorageArrayBucketNoUsageText,
+        }),
         StorageArrayResourceColumns.getProvisionedColumn({
           title: "Quota",
           description: STORAGE_ARRAY_METRIC_DESCRIPTIONS.bucketQuotaColumn,
         }),
-        StorageArrayResourceColumns.getPhysicalColumn({
-          title: "Used",
-          description: STORAGE_ARRAY_METRIC_DESCRIPTIONS.bucketUsedColumn,
-        }),
+        StorageArrayResourceColumns.getPhysicalColumn(),
         {
           field: {
             details: true,
@@ -73,11 +111,13 @@ const StorageArrayBuckets: FunctionComponent<
             const objects: number | null =
               StorageArrayResourceUtils.getDetailNumber(item, "objectCount");
             if (objects === null) {
-              return <span className="text-gray-400">—</span>;
+              return <TableEmptyValue />;
             }
             return (
               <span className="text-sm text-gray-700">
-                {StorageArrayResourceUtils.formatCount(objects)}
+                {getValueOrQuietDash(
+                  StorageArrayResourceUtils.formatCount(objects),
+                )}
               </span>
             );
           },

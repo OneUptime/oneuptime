@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import nodePath from "path";
+import { pageRoutesIn, routeMapPath, routesAt } from "../Helpers/PageRoutes";
 
 /*
  * Instance Health > Diagnostics > Telemetry is reached through independent
@@ -229,9 +230,17 @@ describe("Health > Telemetry page registration", () => {
   });
 
   test("App.tsx registers a route that renders it", () => {
-    expect(appSource).toMatch(
-      /RouteMap\[PageMap\.HEALTH_TELEMETRY\][\s\S]{0,120}element=\{<HealthTelemetry \/>\}/,
-    );
+    expect(
+      routesAt(
+        pageRoutesIn(nodePath.join(ADMIN_DASHBOARD_SRC, "App.tsx")),
+        routeMapPath("HEALTH_TELEMETRY"),
+      ),
+    ).toEqual([
+      {
+        path: routeMapPath("HEALTH_TELEMETRY"),
+        element: "<HealthTelemetry />",
+      },
+    ]);
   });
 
   test("the health side menu links to it", () => {
@@ -268,7 +277,10 @@ describe("Health > Telemetry page shell", () => {
       "getAdminDashboardPlugins().HealthTelemetry",
     );
     expect(telemetryPageSource).toContain("<EnterpriseHealthUpgrade");
-    expect(telemetryPageSource).toContain('featureName="Telemetry ingestion"');
+    // A key the upsell looks up in the reader's language (#8555).
+    expect(telemetryPageSource).toContain(
+      'featureName={translationKey("Telemetry ingestion")}',
+    );
   });
 
   test("the page uses the shared health layout, so it keeps the side menu", () => {

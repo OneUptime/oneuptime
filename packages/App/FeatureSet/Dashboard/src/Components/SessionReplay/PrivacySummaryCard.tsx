@@ -2,6 +2,15 @@ import React, { FunctionComponent, ReactElement } from "react";
 import Card from "Common/UI/Components/Card/Card";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { joinSentences } from "Common/UI/Components/DeleteConfirmation/DeleteConsequences";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  formatList,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
 import { DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS } from "Common/Types/Rum/SessionReplay";
@@ -24,7 +33,9 @@ import { DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS } from "Common/Types/Rum/Sessi
  * past the customer's backend; with the switch off there is nothing to say.
  *
  * The sentence builder is pure and exported so every combination can be
- * pinned in a test without rendering.
+ * pinned in a test without rendering. Every sentence and Change label is a
+ * whole sentence of the Dashboard's locales, looked up with the translator
+ * the card hands in; without one they read in English, word for word.
  */
 
 export interface PrivacySummaryInput {
@@ -35,6 +46,11 @@ export interface PrivacySummaryInput {
   retentionInDays?: number | null | undefined;
   maskSelectors?: Array<string> | null | undefined;
   blockSelectors?: Array<string> | null | undefined;
+  // Record only these pages and Never record these pages (#7502).
+  recordOnlyPages?: Array<string> | null | undefined;
+  neverRecordPages?: Array<string> | null | undefined;
+  // Readable event properties (#7501).
+  readableEventProperties?: Array<string> | null | undefined;
   recordCanvas?: boolean | null | undefined;
   sameOriginTracePropagation?: boolean | null | undefined;
 }
@@ -67,6 +83,11 @@ const DEFAULT_CAPTURE_IDENTITY: boolean = true;
 const DEFAULT_CAPTURE_GEO: boolean = true;
 const DEFAULT_SAME_ORIGIN_TRACE_PROPAGATION: boolean = true;
 
+// What the sentences read without a translator: English, as a test reads them.
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE, {
+  drawsOnPage: true,
+});
+
 function countSelectors(value: Array<string> | null | undefined): number {
   return Array.isArray(value)
     ? value.filter((entry: string): boolean => {
@@ -75,14 +96,16 @@ function countSelectors(value: Array<string> | null | undefined): number {
     : 0;
 }
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 export function buildPrivacySummary(
   input: PrivacySummaryInput,
+  translator: Translator = ENGLISH,
 ): Array<PrivacySummarySentence> {
   const sentences: Array<PrivacySummarySentence> = [];
+
+  // A fixed line in the reader's language; a line is a string.
+  const translateLine: (text: string) => string = (text: string): string => {
+    return translator.translateText(text) || text;
+  };
 
   /* ---- 1. Page text ---- */
   const maskingIsDefault: boolean =
@@ -92,45 +115,149 @@ export function buildPrivacySummary(
     : (input.maskingMode as string);
   const maskCount: number = countSelectors(input.maskSelectors);
   const blockCount: number = countSelectors(input.blockSelectors);
-  const extras: Array<string> = [];
+  const recordOnlyCount: number = countSelectors(input.recordOnlyPages);
+  const neverRecordCount: number = countSelectors(input.neverRecordPages);
+  /*
+   * Only Mask all text masks an event's properties, so only there does
+   * listing one change what a recording holds.
+   */
+  const readableCount: number =
+    maskingMode === SessionReplayMaskingMode.MaskAllText
+      ? countSelectors(input.readableEventProperties)
+      : 0;
 
-  if (maskCount > 0) {
-    extras.push(`${plural(maskCount, "extra selector")} masked`);
-  }
+  /*
+   * What the policy adds to its mode, each fact whole in the language of
+   * the sentence they are listed in.
+   */
+  const describeExtras: (sentence: Translator) => Array<string> = (
+    sentence: Translator,
+  ): Array<string> => {
+    const extras: Array<string> = [];
 
-  if (blockCount > 0) {
-    extras.push(`${plural(blockCount, "selector")} blocked entirely`);
-  }
+    if (maskCount > 0) {
+      extras.push(
+        sentence.translatePlural(
+          {
+            one: "{{count}} extra selector masked",
+            other: "{{count}} extra selectors masked",
+          },
+          maskCount,
+        ),
+      );
+    }
 
-  if (input.recordCanvas === true) {
-    extras.push("canvas contents recorded");
-  }
+    if (blockCount > 0) {
+      extras.push(
+        sentence.translatePlural(
+          {
+            one: "{{count}} selector blocked entirely",
+            other: "{{count}} selectors blocked entirely",
+          },
+          blockCount,
+        ),
+      );
+    }
 
-  const extrasCopy: string = extras.length > 0 ? ` ${extras.join("; ")}.` : "";
+    if (input.recordCanvas === true) {
+      extras.push(
+        sentence.translateText("canvas contents recorded") ||
+          "canvas contents recorded",
+      );
+    }
 
-  let pageText: string;
+    if (recordOnlyCount > 0) {
+      extras.push(
+        sentence.translateText("only the pages the policy names recorded") ||
+          "only the pages the policy names recorded",
+      );
+    }
+
+    if (neverRecordCount > 0) {
+      extras.push(
+        sentence.translatePlural(
+          {
+            one: "{{count}} page path never recorded",
+            other: "{{count}} page paths never recorded",
+          },
+          neverRecordCount,
+        ),
+      );
+    }
+
+    if (readableCount > 0) {
+      extras.push(
+        sentence.translatePlural(
+          {
+            one: "{{count}} event property readable as a short code",
+            other: "{{count}} event properties readable as short codes",
+          },
+          readableCount,
+        ),
+      );
+    }
+
+    return extras;
+  };
+
+  /*
+   * After the mode's sentence, one sentence of its own: the facts listed
+   * with the reader's separator ("、" in Japanese and Chinese, "، " in
+   * Arabic and Persian) and ended with the reader's full stop, never an
+   * English "; " and "." inside a Chinese line.
+   */
+  const hasExtras: boolean =
+    maskCount > 0 ||
+    blockCount > 0 ||
+    recordOnlyCount > 0 ||
+    neverRecordCount > 0 ||
+    readableCount > 0 ||
+    input.recordCanvas === true;
+  const extrasSentence: string = hasExtras
+    ? translator.translateTemplate("Also: {{facts}}.", {
+        facts: composedValue((sentence: Translator): string => {
+          return formatList(describeExtras(sentence), sentence);
+        }),
+      })
+    : "";
+
+  let modeText: string;
   let pageTextSensitive: boolean;
 
   if (maskingMode === SessionReplayMaskingMode.MaskAllText) {
-    pageText = `Page text is never recorded: every text node and every input is replaced before upload, so the replay is a wireframe.${extrasCopy}`;
-    pageTextSensitive = false;
+    modeText = translateLine(
+      "Page text is never recorded: every text node and every input is replaced before upload, so the replay is a wireframe.",
+    );
+    /*
+     * A readable event property is the one thing under this mode a
+     * recording holds as written: a reviewer should look at it twice.
+     */
+    pageTextSensitive = readableCount > 0;
   } else if (maskingMode === SessionReplayMaskingMode.MaskInputsOnly) {
-    pageText = `Readable page text is recorded; every input value is masked. An account number in a heading is visible in the replay, one typed into a form is not.${extrasCopy}`;
+    modeText = translateLine(
+      "Readable page text is recorded; every input value is masked. An account number in a heading is visible in the replay, one typed into a form is not.",
+    );
     pageTextSensitive = true;
   } else if (maskingMode === SessionReplayMaskingMode.MaskSensitiveInputsOnly) {
-    pageText = `Readable page text and most input values are recorded; only passwords and fields your markup declares sensitive (card, one-time code) are masked. This is the least private mode.${extrasCopy}`;
+    modeText = translateLine(
+      "Readable page text and most input values are recorded; only passwords and fields your markup declares sensitive (card, one-time code) are masked. This is the least private mode.",
+    );
     pageTextSensitive = true;
   } else {
-    pageText = `The masking mode "${maskingMode}" is not one this dashboard knows; the recorder falls back to masking all text.${extrasCopy}`;
+    modeText = translator.translateTemplate(
+      'The masking mode "{{mode}}" is not one this dashboard knows; the recorder falls back to masking all text.',
+      { mode: maskingMode },
+      { setsValuesApart: true },
+    );
     pageTextSensitive = false;
   }
 
   sentences.push({
     key: "page-text",
-    text: pageText,
+    text: joinSentences([modeText, extrasSentence]),
     isDefault: maskingIsDefault,
     isSensitive: pageTextSensitive,
-    changeLabel: "Change masking",
+    changeLabel: translateLine("Change masking"),
   });
 
   /* ---- 2. Identity ---- */
@@ -156,14 +283,17 @@ export function buildPrivacySummary(
   let identityText: string;
 
   if (captureIdentity) {
-    identityText =
-      "Recordings are identified: the user reference and traits your page supplies through identify() are stored with the session and searchable by user:. Erasure requests match on the reference.";
+    identityText = translateLine(
+      "Recordings are identified: the user reference and traits your page supplies through identify() are stored with the session and searchable by user:. Erasure requests match on the reference.",
+    );
   } else if (backendLink) {
-    identityText =
-      "Recordings are pseudonymous: no user reference or traits are stored with the session. Backend telemetry linked to it by same-origin trace propagation can still name the person, if your backend records who made each request.";
+    identityText = translateLine(
+      "Recordings are pseudonymous: no user reference or traits are stored with the session. Backend telemetry linked to it by same-origin trace propagation can still name the person, if your backend records who made each request.",
+    );
   } else {
-    identityText =
-      "Recordings are pseudonymous: no user reference or traits are stored, so a session cannot be found by who the person was.";
+    identityText = translateLine(
+      "Recordings are pseudonymous: no user reference or traits are stored, so a session cannot be found by who the person was.",
+    );
   }
 
   sentences.push({
@@ -171,17 +301,19 @@ export function buildPrivacySummary(
     text: identityText,
     isDefault: identityIsDefault,
     isSensitive: captureIdentity,
-    changeLabel: "Change identity capture",
+    changeLabel: translateLine("Change identity capture"),
   });
 
   /* ---- 2b. Backend link (only while it is on) ---- */
   if (backendLink) {
     sentences.push({
       key: "backend-link",
-      text: "Same-origin requests carry this session's id to your backend while the session uploads, and your backend's OpenTelemetry forwards it to the services it calls, third parties included. Backend telemetry that names the user links to the recording. The visitor id is never sent.",
+      text: translateLine(
+        "Same-origin requests carry this session's id to your backend while the session uploads, and your backend's OpenTelemetry forwards it to the services it calls, third parties included. Backend telemetry that names the user links to the recording. The visitor id is never sent.",
+      ),
       isDefault: backendLinkIsDefault,
       isSensitive: true,
-      changeLabel: "Change trace propagation",
+      changeLabel: translateLine("Change trace propagation"),
     });
   }
 
@@ -195,11 +327,15 @@ export function buildPrivacySummary(
   sentences.push({
     key: "location",
     text: captureGeo
-      ? "Only a country code is stored. The end user's IP address is never stored with a recording."
-      : "No location is stored, not even a country. The end user's IP address is never stored with a recording.",
+      ? translateLine(
+          "Only a country code is stored. The end user's IP address is never stored with a recording.",
+        )
+      : translateLine(
+          "No location is stored, not even a country. The end user's IP address is never stored with a recording.",
+        ),
     isDefault: geoIsDefault,
     isSensitive: false,
-    changeLabel: "Change location capture",
+    changeLabel: translateLine("Change location capture"),
   });
 
   /* ---- 4. Retention ---- */
@@ -213,10 +349,17 @@ export function buildPrivacySummary(
 
   sentences.push({
     key: "retention",
-    text: `Recorded footage is deleted after ${plural(retentionInDays, "day")}, and the session row - duration, URLs, counts, device and any identity label - expires with it; only the session's logs, spans and exceptions follow the telemetry retention.`,
+    text: translator.translatePlural(
+      {
+        one: "Recorded footage is deleted after {{count}} day, and the session row - duration, URLs, counts, device and any identity label - expires with it; only the session's logs, spans and exceptions follow the telemetry retention.",
+        other:
+          "Recorded footage is deleted after {{count}} days, and the session row - duration, URLs, counts, device and any identity label - expires with it; only the session's logs, spans and exceptions follow the telemetry retention.",
+      },
+      retentionInDays,
+    ),
     isDefault: retentionIsDefault,
     isSensitive: retentionInDays > 30,
-    changeLabel: "Change retention",
+    changeLabel: translateLine("Change retention"),
   });
 
   /* ---- 5. Consent ---- */
@@ -230,15 +373,21 @@ export function buildPrivacySummary(
   let consentSensitive: boolean;
 
   if (consentMode === SessionReplayConsentMode.RequireExplicit) {
-    consentText =
-      "Nothing is uploaded until your page calls OneUptimeReplay.grantConsent(); the recorder buffers in memory until then, and a session that never consents is never stored.";
+    consentText = translateLine(
+      "Nothing is uploaded until your page calls OneUptimeReplay.grantConsent(); the recorder buffers in memory until then, and a session that never consents is never stored.",
+    );
     consentSensitive = false;
   } else if (consentMode === SessionReplayConsentMode.NotRequired) {
-    consentText =
-      "Recording does not wait for consent: you are asserting a lawful basis that needs no per-session grant, and uploads start on the first page load.";
+    consentText = translateLine(
+      "Recording does not wait for consent: you are asserting a lawful basis that needs no per-session grant, and uploads start on the first page load.",
+    );
     consentSensitive = true;
   } else {
-    consentText = `The consent mode "${consentMode}" is not one this dashboard knows; check the policy.`;
+    consentText = translator.translateTemplate(
+      'The consent mode "{{mode}}" is not one this dashboard knows; check the policy.',
+      { mode: consentMode },
+      { setsValuesApart: true },
+    );
     consentSensitive = true;
   }
 
@@ -247,7 +396,7 @@ export function buildPrivacySummary(
     text: consentText,
     isDefault: consentIsDefault,
     isSensitive: consentSensitive,
-    changeLabel: "Change consent",
+    changeLabel: translateLine("Change consent"),
   });
 
   return sentences;
@@ -267,8 +416,9 @@ export interface ComponentProps {
 const PrivacySummaryCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const sentences: Array<PrivacySummarySentence> = props.policy
-    ? buildPrivacySummary(props.policy)
+    ? buildPrivacySummary(props.policy, translator)
     : [];
 
   return (
@@ -282,7 +432,7 @@ const PrivacySummaryCard: FunctionComponent<ComponentProps> = (
             className="text-sm text-gray-500"
             data-testid="privacy-summary-loading"
           >
-            Reading the policy…
+            {translator.translateText("Reading the policy…")}
           </div>
         ) : (
           <ul className="divide-y divide-gray-100">
@@ -310,7 +460,9 @@ const PrivacySummaryCard: FunctionComponent<ComponentProps> = (
                     {sentence.text}
                     {sentence.isDefault && (
                       <span className="ml-1 text-xs text-gray-500">
-                        (default; never set for this application)
+                        {translator.translateText(
+                          "(default; never set for this application)",
+                        )}
                       </span>
                     )}
                   </div>

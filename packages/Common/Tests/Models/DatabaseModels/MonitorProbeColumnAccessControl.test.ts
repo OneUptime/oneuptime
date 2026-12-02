@@ -65,7 +65,7 @@ describe("MonitorProbe column access control", () => {
   const accessControl: Record<string, ColumnAccessControl> =
     new MonitorProbe().getColumnAccessControlForAllColumns();
 
-  it("lets a project owner choose the probe when attaching one", () => {
+  it("lets a Project Owner choose the probe when attaching one", () => {
     expect(
       wouldFormShowField({
         accessControl,
@@ -76,35 +76,59 @@ describe("MonitorProbe column access control", () => {
     ).toBe(true);
   });
 
-  it("keeps the probe relation create-only, so a row always points at one probe", () => {
-    /*
-     * This is the assumption Pages/Monitor/View/Probes.tsx has to encode with
-     * doNotShowWhenEditing. If someone later gives these columns an update
-     * ACL, that flag becomes wrong and should be removed with it.
-     */
-    expect(accessControl["probe"]?.update || []).toEqual([]);
-    expect(accessControl["probeId"]?.update || []).toEqual([]);
+  it("allows editing the probe relation so a row can be reassigned to another probe in place", () => {
+    const expectedUpdatePermissions: Array<Permission> = [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.EditMonitorProbe,
+    ];
+
+    expect(accessControl["probe"]?.update || []).toEqual(
+      expectedUpdatePermissions,
+    );
+    expect(accessControl["probeId"]?.update || []).toEqual(
+      expectedUpdatePermissions,
+    );
   });
 
-  it("would silently drop a Probe field from the edit form for anyone at all", () => {
-    /*
-     * The exact mechanism behind the bug report: not "you may not do that",
-     * but a field that renders on create and vanishes on edit. Even a project
-     * owner loses it - which is why the form must not offer it when editing.
-     */
-    const everyPermission: Array<Permission> = Object.values(Permission);
+  it("shows the Probe field on the edit form for a Project Owner and granular EditMonitorProbe user", () => {
+    expect(
+      wouldFormShowField({
+        accessControl,
+        columnName: "probe",
+        isUpdateForm: true,
+        userPermissions: OWNER_PERMISSIONS,
+      }),
+    ).toBe(true);
 
     expect(
       wouldFormShowField({
         accessControl,
         columnName: "probe",
         isUpdateForm: true,
-        userPermissions: everyPermission,
+        userPermissions: [
+          Permission.Public,
+          Permission.User,
+          Permission.CurrentUser,
+          Permission.EditMonitorProbe,
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      wouldFormShowField({
+        accessControl,
+        columnName: "probe",
+        isUpdateForm: true,
+        userPermissions: [Permission.Viewer, Permission.ReadMonitorProbe],
       }),
     ).toBe(false);
   });
 
-  it("still lets a project owner toggle isEnabled, so the edit form is not empty", () => {
+  it("still lets a Project Owner toggle isEnabled, so the edit form is not empty", () => {
     /*
      * ModelForm only surfaces a permission error when it drops *every* field.
      * isEnabled surviving is why the silent drop of "Probe" produced no

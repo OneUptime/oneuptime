@@ -9,6 +9,7 @@ import fs from "fs/promises";
 import path from "path";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { expectDrawnWhole } from "../SuiteHelpers/Popups";
 
 /*
  * Hunts on the Security Operations fixture's synthetic month
@@ -261,15 +262,20 @@ function huntsMenu(page: Page): Locator {
   return page.getByTestId("security-events-hunts-menu");
 }
 
-// The panel names itself in the page's language: "Hunts", "شکارها".
+/*
+ * The panel names itself in the page's language: "Hunts", "شکارها". It is
+ * drawn on the page's body, the tooltip layer, not inside the toolbar the
+ * list's button is in (#9859).
+ */
 async function openHuntsMenu(
   page: Page,
   panelName: string = "Hunts",
 ): Promise<Locator> {
-  await huntsMenu(page).getByRole("button").first().click();
-  const panel: Locator = huntsMenu(page).getByRole("dialog", {
-    name: panelName,
-  });
+  const trigger: Locator = huntsMenu(page).getByRole("button").first();
+
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const panel: Locator = page.getByRole("dialog", { name: panelName });
   await expect(panel).toBeVisible();
   return panel;
 }
@@ -443,29 +449,9 @@ test.describe("the Events toolbar's Hunts list", () => {
         page,
         lang === "fa" ? "شکارها" : "Hunts",
       );
-      const fits: { left: number; right: number; width: number } =
-        await panel.evaluate(
-          (
-            element: Element,
-          ): { left: number; right: number; width: number } => {
-            const box: DOMRect = element.getBoundingClientRect();
 
-            return {
-              left: box.left,
-              right: box.right,
-              width: document.documentElement.clientWidth,
-            };
-          },
-        );
-
-      expect(
-        fits.left,
-        `the panel's start (${lang || "en"})`,
-      ).toBeGreaterThanOrEqual(0);
-      expect(
-        fits.right,
-        `the panel's end (${lang || "en"})`,
-      ).toBeLessThanOrEqual(fits.width);
+      // Whole, on the page's body, its start and end inside the window.
+      await expectDrawnWhole(panel, `the Hunts list (${lang || "en"})`);
 
       // The schedule under the name, not beside it.
       const row: Locator = panel.getByRole("button", {
@@ -973,13 +959,15 @@ test.describe("a hunt's Run History", () => {
     await expect(runRow(page, 1).locator("time").first()).toHaveText(
       "Oct 14, 10:00 AM",
     );
+    // A run reads what arrived in its window, whenever it happened (#10488).
     await expect(runRow(page, 1)).toContainText(
-      "Searched Oct 13, 9:58 AM to Oct 14, 9:58 AM",
+      "Searched what arrived Oct 13, 9:58 AM to Oct 14, 9:58 AM",
     );
-    await expect(runRow(page, 1)).not.toContainText("GMT");
+    // The zone, the browser's UTC (#8475), only under the pointer.
+    await expect(runRow(page, 1)).not.toContainText("UTC");
     await expect(runRow(page, 1).locator("time").first()).toHaveAttribute(
       "title",
-      "Oct 14 2026, 10:00 AM GMT",
+      "Oct 14, 2026, 10:00 AM UTC",
     );
     await expect(runRow(page, 2)).toContainText("Nothing found");
     await expect(runRow(page, 3)).toContainText("1 event");
@@ -1003,11 +991,22 @@ test.describe("a hunt's Run History", () => {
 
     const address: URL = new URL(page.url());
 
-    expect(address.searchParams.get("start")).toBe(
+    /*
+     * The run's arrivals (#10488), over the times its events can have
+     * happened: from a day before the first arrived to an hour and a
+     * minute past the last, as far as a source's clock may run ahead.
+     */
+    expect(address.searchParams.get("arrivedAfter")).toBe(
       new Date(NOW.getTime() - 98 * HOUR - 2 * MINUTE).toISOString(),
     );
-    expect(address.searchParams.get("end")).toBe(
+    expect(address.searchParams.get("arrivedUntil")).toBe(
       new Date(NOW.getTime() - 50 * HOUR - 2 * MINUTE).toISOString(),
+    );
+    expect(address.searchParams.get("start")).toBe(
+      new Date(NOW.getTime() - 122 * HOUR - 2 * MINUTE).toISOString(),
+    );
+    expect(address.searchParams.get("end")).toBe(
+      new Date(NOW.getTime() - 49 * HOUR - MINUTE).toISOString(),
     );
     await expect(eventRows(page)).toHaveCount(1);
     await expect(eventRows(page)).toHaveAttribute(
@@ -1496,9 +1495,9 @@ test.describe("Hunt Rules on the Slack page", () => {
       "PowerShell finds to #threat-hunting",
     );
     await expect(hunts).toContainText("PowerShell finds to #threat-hunting");
-    // Which hunts, in words: the one condition it has.
+    // Which hunts, in words: the one condition it has, as a sentence says it.
     await expect(hunts).toContainText("Security Hunt Name");
-    await expect(hunts).toContainText("Contains");
+    await expect(hunts).toContainText("contains");
     await expect(hunts).toContainText("PowerShell");
     await expect(hunts).not.toContainText("New cases to #soc");
 
@@ -1554,7 +1553,7 @@ test.describe("Hunt Rules on the Slack page", () => {
     // A hunt is matched by its name, the one thing a hunt rule reads.
     await expect(conditions).toContainText("Security Hunt Name");
     await conditions.locator(".ou-select__control").nth(1).click();
-    await page.getByRole("option", { name: "Contains", exact: true }).click();
+    await page.getByRole("option", { name: "contains", exact: true }).click();
     await conditions.getByRole("textbox").fill("Okta");
     await dialog(page).getByRole("button", { name: "Next" }).click();
 

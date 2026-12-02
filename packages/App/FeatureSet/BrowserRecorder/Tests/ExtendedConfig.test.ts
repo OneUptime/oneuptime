@@ -3,6 +3,12 @@ import {
   ExtendedReplayConfig,
   readExtendedConfig,
 } from "../src/ExtendedConfig";
+import {
+  SessionReplayFrustrationSignalsConfig,
+  getDefaultSessionReplayFrustrationSettings,
+  toSessionReplayFrustrationSignalsConfig,
+} from "Common/Types/Rum/SessionReplayFrustrationSignals";
+import { SESSION_REPLAY_NO_PAGE_RECORDED } from "Common/Types/Rum/SessionReplayPageRules";
 
 /*
  * The artifact-side normaliser for config fields the loader passes through
@@ -17,6 +23,15 @@ import {
  * unless the server says a literal false.
  */
 
+/*
+ * What counts as frustration is the other exception: absent means the
+ * built-in rules every recorder before it detected, never no detection.
+ */
+const BUILT_IN_FRUSTRATION: SessionReplayFrustrationSignalsConfig =
+  toSessionReplayFrustrationSignalsConfig(
+    getDefaultSessionReplayFrustrationSettings(),
+  );
+
 const DEFAULTS: ExtendedReplayConfig = {
   tracePropagationOrigins: [],
   sameOriginTracePropagation: false,
@@ -25,6 +40,11 @@ const DEFAULTS: ExtendedReplayConfig = {
   slowRequestBudgetMs: 0,
   captureWebVitals: true,
   isTargeted: false,
+  frustrationSignals: BUILT_IN_FRUSTRATION,
+  // Every page, as every recorder before page rules recorded (#7502).
+  pageRules: { recordOnly: [], neverRecord: [] },
+  // No property readable under Mask all text: every value masked (#7501).
+  readableEventPropertyKeys: [],
 };
 
 function configWithRaw(raw: unknown): LoaderConfig {
@@ -53,6 +73,86 @@ describe("readExtendedConfig", (): void => {
       slowRequestBudgetMs: 5000,
       captureWebVitals: false,
       isTargeted: true,
+      frustrationSignals: BUILT_IN_FRUSTRATION,
+      pageRules: { recordOnly: [], neverRecord: [] },
+      readableEventPropertyKeys: [],
+    });
+  });
+
+  /*
+   * Page rules (issue #7502): absent is every page, as before; there but
+   * unreadable is no page, because a privacy setting this build cannot read
+   * must never record more than it would have.
+   */
+  describe("pageRules", (): void => {
+    it("reads both lists, trimmed and each pattern once", (): void => {
+      expect(
+        readExtendedConfig(
+          configWithRaw({
+            pageRules: {
+              recordOnly: ["/checkout*", " /checkout* ", "/cart"],
+              neverRecord: ["/checkout/card*"],
+            },
+          }),
+        ).pageRules,
+      ).toEqual({
+        recordOnly: ["/checkout*", "/cart"],
+        neverRecord: ["/checkout/card*"],
+      });
+    });
+
+    it("records every page when the field is absent or empty", (): void => {
+      for (const absent of [
+        {},
+        { pageRules: null },
+        { pageRules: { recordOnly: [], neverRecord: [] } },
+      ]) {
+        expect(readExtendedConfig(configWithRaw(absent)).pageRules).toEqual({
+          recordOnly: [],
+          neverRecord: [],
+        });
+      }
+    });
+
+    it("records no page when the field is there but cannot be read (fails closed)", (): void => {
+      for (const hostile of [
+        "never",
+        7,
+        true,
+        ["/admin"],
+        { neverRecord: "/admin" },
+        { recordOnly: ["/checkout", 3] },
+      ]) {
+        expect(
+          readExtendedConfig(configWithRaw({ pageRules: hostile })).pageRules,
+        ).toEqual(SESSION_REPLAY_NO_PAGE_RECORDED);
+      }
+    });
+  });
+
+  /*
+   * Readable event properties (issue #7501): none unless the server lists
+   * some, read as the traits product analytics keeps are.
+   */
+  describe("readableEventPropertyKeys", (): void => {
+    it("reads the listed keys, trimmed and each once", (): void => {
+      expect(
+        readExtendedConfig(
+          configWithRaw({
+            readableEventPropertyKeys: [" step ", "step", "setup", "", 4],
+          }),
+        ).readableEventPropertyKeys,
+      ).toEqual(["step", "setup"]);
+    });
+
+    it("is none when absent or not a list", (): void => {
+      for (const hostile of [undefined, null, "step", 1, { step: true }]) {
+        expect(
+          readExtendedConfig(
+            configWithRaw({ readableEventPropertyKeys: hostile }),
+          ).readableEventPropertyKeys,
+        ).toEqual([]);
+      }
     });
   });
 
@@ -247,6 +347,55 @@ describe("readExtendedConfig", (): void => {
           readExtendedConfig(configWithRaw({ isTargeted: hostile })).isTargeted,
         ).toBe(false);
       }
+    });
+  });
+
+  describe("frustrationSignals", (): void => {
+    it("reads the application's rules and its own signals", (): void => {
+      const sent: SessionReplayFrustrationSignalsConfig = {
+        rageClick: {
+          isEnabled: true,
+          clickCount: 5,
+          windowMs: 2000,
+          radiusPx: 50,
+          ignoreSelectors: [".stepper"],
+        },
+        deadClick: { isEnabled: false, timeoutMs: 3000, ignoreSelectors: [] },
+        errorClick: { isEnabled: true, windowMs: 500 },
+        refreshRage: { isEnabled: true, reloadCount: 4, windowSeconds: 30 },
+        customSignals: [
+          {
+            name: "Payment failed",
+            trigger: "event",
+            match: "payment_failed",
+            isFrustration: true,
+          },
+        ],
+      };
+
+      expect(
+        readExtendedConfig(configWithRaw({ frustrationSignals: sent }))
+          .frustrationSignals,
+      ).toEqual(sent);
+    });
+
+    it("is the built-in rules for anything that is not the settings object", (): void => {
+      for (const hostile of ["x", 1, [], null, true]) {
+        expect(
+          readExtendedConfig(configWithRaw({ frustrationSignals: hostile }))
+            .frustrationSignals,
+        ).toEqual(BUILT_IN_FRUSTRATION);
+      }
+    });
+
+    it("pulls a number from a hostile server back inside its range", (): void => {
+      expect(
+        readExtendedConfig(
+          configWithRaw({
+            frustrationSignals: { deadClick: { timeoutMs: 1 } },
+          }),
+        ).frustrationSignals.deadClick.timeoutMs,
+      ).toBe(500);
     });
   });
 });

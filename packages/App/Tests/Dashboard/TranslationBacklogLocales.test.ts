@@ -20,10 +20,12 @@ import {
   getPermissionTitlesText,
 } from "../../FeatureSet/Dashboard/src/Components/AiAccess/AiAccessModes";
 import { getNotYetInStateText } from "../../FeatureSet/Dashboard/src/Utils/EventOverview";
+import { StateListType } from "Common/Utils/StateOrder";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
 import SloMultiMonitorMode from "Common/Types/ServiceLevelObjective/SloMultiMonitorMode";
 import { SLO_WINDOW_TYPE_NAMES } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloFormFields";
 import { SLO_MULTI_MONITOR_MODE_NAMES } from "../../FeatureSet/Dashboard/src/Pages/Slo/SloSettingsFormFields";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * THE TRANSLATION BACKLOG (#5134, #5239): LABELS THAT WERE STILL IN ENGLISH.
@@ -49,24 +51,7 @@ const DASHBOARD: string = path.resolve(__dirname, "../../FeatureSet/Dashboard");
 const LOCALES: string = path.join(DASHBOARD, "src", "Locales");
 const I18N: string = path.join(DASHBOARD, "i18n");
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 type Locale = Record<string, unknown>;
 
@@ -152,7 +137,7 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   "AI Insights": [
     "Needs Attention",
-    "Fix Opened",
+    "Fix task",
     "Seen any time",
     "Details",
     "AI Insights",
@@ -257,8 +242,8 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "log",
     "Live",
   ],
-  Profiler: [
-    "Profiler",
+  Profiles: [
+    "Profiles",
     "Samples",
     "Reset zoom",
     "Called by",
@@ -752,25 +737,45 @@ describe("Japanese Dismiss", () => {
 
 describe("a stat tile before its state is reached", () => {
   test("is one sentence in the reader's language, the state named in it", () => {
-    expect(getNotYetInStateText("Acknowledged", translatorFor("en"))).toBe(
-      "Not yet acknowledged",
-    );
-    expect(getNotYetInStateText("Acknowledged", translatorFor("de"))).toBe(
-      "Noch nicht „Bestätigt“",
-    );
-    expect(getNotYetInStateText("Resolved", translatorFor("fr"))).toBe(
-      "Pas encore résolu",
-    );
-    expect(getNotYetInStateText("Acknowledged", translatorFor("ru"))).toBe(
-      "Ещё не подтверждён",
-    );
+    expect(
+      getNotYetInStateText(
+        StateListType.IncidentState,
+        "Acknowledged",
+        translatorFor("en"),
+      ),
+    ).toBe("Not yet acknowledged");
+    expect(
+      getNotYetInStateText(
+        StateListType.IncidentState,
+        "Acknowledged",
+        translatorFor("de"),
+      ),
+    ).toBe("Noch nicht „Bestätigt“");
+    expect(
+      getNotYetInStateText(
+        StateListType.IncidentState,
+        "Resolved",
+        translatorFor("fr"),
+      ),
+    ).toBe("Pas encore résolu");
+    expect(
+      getNotYetInStateText(
+        StateListType.IncidentState,
+        "Acknowledged",
+        translatorFor("ru"),
+      ),
+    ).toBe("Ещё не подтверждён");
   });
 
   test.each(LANGUAGES)(
     "never reads the English 'Not yet' in %s",
     (code: string) => {
       expect(
-        getNotYetInStateText("Acknowledged", translatorFor(code)),
+        getNotYetInStateText(
+          StateListType.IncidentState,
+          "Acknowledged",
+          translatorFor(code),
+        ),
       ).not.toMatch(/^Not yet/);
     },
   );

@@ -9,6 +9,11 @@ import ModelType from "../Types/ModelType";
 import { sanitizeToolName } from "./SchemaConverter";
 import { readOnlyToolAnnotations } from "./ToolAnnotations";
 import { describeResource } from "./DescribeResource";
+import {
+  MOVE_IN_LIST_TOOL_NAME,
+  findMovableList,
+  isMovableTable,
+} from "./MoveInList";
 
 export const DESCRIBE_RESOURCE_TOOL_NAME: string =
   "oneuptime_describe_resource";
@@ -17,6 +22,9 @@ export interface ResourceInfo {
   name: string;
   singularName: string;
   pluralName: string;
+  // What its tools are named by, when it differs (McpToolInfo).
+  apiSingularName?: string | undefined;
+  apiPluralName?: string | undefined;
   description: string;
   operations: string[];
   modelType: ModelType;
@@ -32,6 +40,8 @@ function getResources(resourceTools: McpToolInfo[]): ResourceInfo[] {
         name: tool.tableName,
         singularName: tool.singularName,
         pluralName: tool.pluralName,
+        apiSingularName: tool.apiSingularName,
+        apiPluralName: tool.apiPluralName,
         description: getResourceDescription(tool.singularName),
         operations: [],
         modelType: tool.modelType,
@@ -57,57 +67,77 @@ export function generateHelperTools(): McpToolInfo[] {
   ];
 }
 
-function getResourceDescription(singularName: string): string {
-  const descriptions: Record<string, string> = {
-    Incident:
-      "Represents service disruptions or issues affecting your systems. Track incident lifecycle from creation to resolution.",
-    Monitor:
-      "Defines what to monitor (websites, APIs, servers) and how to check their health and availability.",
-    Alert:
-      "Notifications triggered when monitors detect issues. Configures who gets notified and how.",
-    "Status Page":
-      "Public-facing page showing the status of your services to your customers.",
-    "Scheduled Maintenance":
-      "Planned downtime events that inform users about expected service interruptions.",
-    Team: "Groups of users with shared access to project resources.",
-    "On-Call Policy":
-      "Defines escalation rules and schedules for incident response.",
-    "Incident State":
-      "Represents the lifecycle states of incidents (e.g., Created, Acknowledged, Resolved).",
-    "Monitor Status":
-      "Represents the health states of monitors (e.g., Operational, Degraded, Offline).",
-    "Incident Severity":
-      "Severity levels for incidents (e.g., Critical, Major, Minor). List these to find the incidentSeverityId required by create_incident.",
-    "Alert State":
-      "Lifecycle states of alerts (e.g., Created, Acknowledged, Resolved).",
-    "Alert Severity":
-      "Severity levels for alerts. List these to find the alertSeverityId required by create_alert.",
-    "Incident State Timeline":
-      "History of state changes for incidents. Creating an entry changes the incident's state (this is how acknowledge/resolve work).",
-    "Alert State Timeline":
-      "History of state changes for alerts. Creating an entry changes the alert's state.",
-    "Incident Public Note":
-      "Status-page-visible notes on incidents, seen by customers and subscribers.",
-    "Incident Internal Note": "Internal team-only notes on incidents.",
-    "Incident Alert":
-      "Links an alert to an incident (many-to-many). Create one to link an alert to an incident, delete it to unlink. List these by incidentId to see an incident's linked alerts, or by alertId to see the incidents an alert is linked to.",
-    "Alert Internal Note": "Internal team-only notes on alerts.",
-    "Status Page Announcement": "Announcements posted to your status pages.",
-    "Scheduled Maintenance State":
-      "Lifecycle states for maintenance events (e.g., Scheduled, Ongoing, Completed).",
-    Label: "Labels for organizing and filtering project resources.",
-    "Monitor Status Event":
-      "History of monitor status changes — useful for investigating when a monitor went down or recovered.",
-    Log: "OpenTelemetry log records from your services. Filter by time range and service.",
-    Metric: "OpenTelemetry metrics from your services.",
-    Span: "OpenTelemetry trace spans from your services.",
-    "Exception Instance": "Application exceptions captured via telemetry.",
-    "Monitor Log":
-      "Raw probe results for monitors — explains why a monitor check passed or failed.",
-  };
+/*
+ * What oneuptime_list_resources says a resource is, by its model's
+ * singularName - the name it is looked up by. A key that is no model's
+ * singularName is never shown: "Scheduled Maintenance" waited here unused
+ * until #6817 named the model "Maintenance Event". HelperTools.test holds
+ * every key to a model's name.
+ */
+export const RESOURCE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  Incident:
+    "Represents service disruptions or issues affecting your systems. Track incident lifecycle from creation to resolution.",
+  Monitor:
+    "Defines what to monitor (websites, APIs, servers) and how to check their health and availability.",
+  Alert:
+    "Notifications triggered when monitors detect issues. Configures who gets notified and how.",
+  "Status Page":
+    "Public-facing page showing the status of your services to your customers.",
+  "Maintenance Event":
+    "Planned downtime events that inform users about expected service interruptions.",
+  Team: "Groups of users with shared access to project resources.",
+  "On-Call Policy":
+    "Defines escalation rules and schedules for incident response.",
+  "Incident State":
+    "Represents the lifecycle states of incidents (e.g., Created, Acknowledged, Resolved).",
+  "Monitor Status":
+    "Represents the health states of monitors (e.g., Operational, Degraded, Offline).",
+  "Incident Severity":
+    "Severity levels for incidents (e.g., Critical, Major, Minor). List these to find the incidentSeverityId required by create_incident.",
+  "Alert State":
+    "Lifecycle states of alerts (e.g., Created, Acknowledged, Resolved).",
+  "Alert Severity":
+    "Severity levels for alerts. List these to find the alertSeverityId required by create_alert.",
+  "Incident State Timeline":
+    "History of state changes for incidents. Creating an entry changes the incident's state (this is how acknowledge/resolve work).",
+  "Alert State Timeline":
+    "History of state changes for alerts. Creating an entry changes the alert's state.",
+  "Incident Public Note":
+    "Status-page-visible notes on incidents, seen by customers and subscribers.",
+  "Incident Internal Note":
+    "Internal notes on incidents. Only the people who can see the incident can read them.",
+  "Incident Alert":
+    "Links an alert to an incident (many-to-many). Create one to link an alert to an incident, delete it to unlink. List these by incidentId to see an incident's linked alerts, or by alertId to see the incidents an alert is linked to.",
+  "Alert Internal Note":
+    "Internal notes on alerts. Only the people who can see the alert can read them.",
+  "Status Page Announcement": "Announcements posted to your status pages.",
+  "Scheduled Maintenance State":
+    "Lifecycle states for maintenance events (e.g., Scheduled, Ongoing, Completed).",
+  Label: "Labels for organizing and filtering project resources.",
+  "Monitor Status Event":
+    "History of monitor status changes — useful for investigating when a monitor went down or recovered.",
+  Log: "OpenTelemetry log records from your services. Filter by time range and service.",
+  Metric: "OpenTelemetry metrics from your services.",
+  Span: "OpenTelemetry trace spans from your services.",
+  "Exception Instance": "Application exceptions captured via telemetry.",
+  "Monitor Log":
+    "Raw probe results for monitors — explains why a monitor check passed or failed.",
+  "Service Level Objective":
+    "Service Level Objectives (SLOs) with reliability targets, compliance windows, and error budgets.",
+  "On-Call Schedule":
+    "On-call rotation schedules defining who is on call at any time across layers and handoffs.",
+  Workflow:
+    "Automated workflows connecting OneUptime events to webhooks, Slack, Jira, and external systems.",
+  Runbook:
+    "Reusable response checklists and scripted procedures that can be attached to incidents, alerts, or maintenance.",
+  Service:
+    "Applications and microservices tracked in your project, linking telemetry, monitors, SLOs, incidents, and owners.",
+  Host: "Servers and virtual machines monitored in your project.",
+};
 
+function getResourceDescription(singularName: string): string {
   return (
-    descriptions[singularName] ||
+    RESOURCE_DESCRIPTIONS[singularName] ||
     `Manages ${singularName} resources in OneUptime.`
   );
 }
@@ -123,14 +153,14 @@ COMMON WORKFLOWS:
 3. Respond: Use acknowledge_incident / resolve_incident / add_incident_note
 4. Investigate: Use list_logs, list_metrics, list_spans, list_monitor_logs (always with a time-range filter)
 5. Create incident: Use list_incident_severities to get a severity ID, then create_incident
-6. Filter or sort on a field: Use ${DESCRIBE_RESOURCE_TOOL_NAME} to see a resource's fields`,
+6. Filter or sort on a field: Use ${DESCRIBE_RESOURCE_TOOL_NAME} to see a resource's fields
+7. Set up monitoring: Use set_up_website_monitoring, set_up_paging and publish_status_page, one call each`,
     inputSchema: {
       type: "object",
       properties: {
         topic: {
           type: "string",
-          description:
-            "Optional topic to get help on: 'resources', 'incidents', 'monitors', 'alerts', 'workflows', or 'examples'",
+          description: "Optional topic to get help on.",
           enum: [
             "resources",
             "incidents",
@@ -276,7 +306,7 @@ function handleHelpTool(
         {
           tool: "add_incident_note",
           description:
-            "Add an internal (team-only) or public (status page) note to an incident",
+            "Add an internal note (only the people who can see the incident can read it) or a public note (on the status page) to an incident",
         },
         {
           tool: "count_incidents",
@@ -299,6 +329,21 @@ function handleHelpTool(
         {
           tool: "list_monitors",
           description: "List all monitors and their current status",
+        },
+        {
+          tool: "set_up_website_monitoring",
+          description:
+            "Monitor a website or API address in one call, with the criteria the website guided setup gives it (signed in with OAuth)",
+        },
+        {
+          tool: "set_up_service_monitor",
+          description:
+            "One of the monitors the telemetry guided setup recommends for a service that sends telemetry: errors, slow_requests, exceptions or error_logs (signed in with OAuth)",
+        },
+        {
+          tool: "who_is_told",
+          description:
+            "Who is paged and emailed when a monitor goes down, and what would stop them being reached",
         },
         {
           tool: "create_monitor",
@@ -326,6 +371,30 @@ function handleHelpTool(
 
     case "workflows":
       (response["data"] as Record<string, unknown>)["workflows"] = [
+        {
+          name: "Monitor a website, page me and show it on a status page",
+          steps: [
+            "1. Use set_up_website_monitoring with the address",
+            "2. Use set_up_paging in a project that pages nobody yet (who is paged, and how they asked to be reached), or add_to_on_call_policy to add people to a policy it has",
+            "3. Use set_how_to_reach_me for how pages reach the person, such as a text, then a call after five minutes",
+            "4. Use publish_status_page with the monitor, or add_monitors_to_status_page for a page the project has",
+            "5. Use who_is_told with the monitor to check who is told when it goes down",
+          ],
+        },
+        {
+          name: "Monitor a service that sends telemetry",
+          steps: [
+            "1. Use set_up_service_monitor once for each recommended monitor: errors, slow_requests, exceptions and error_logs",
+            "2. Each opens an alert for the team: who is told is the project's on-call rules for alerts",
+          ],
+        },
+        {
+          name: "Bring someone new on call",
+          steps: [
+            "1. Use invite_people with their email address: OneUptime emails them an invitation",
+            "2. Once they join, use add_to_on_call_policy to add them to a policy",
+          ],
+        },
         {
           name: "Check system status",
           steps: [
@@ -426,6 +495,7 @@ function handleHelpTool(
         `4. Use '${DESCRIBE_RESOURCE_TOOL_NAME}' to see a resource's fields before filtering or sorting`,
         "5. Use 'acknowledge_incident', 'resolve_incident', 'add_incident_note' for incident response",
         "6. Use 'list_logs', 'list_metrics', 'list_spans' to investigate telemetry (always filter by time range)",
+        "7. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
       ];
       (response["data"] as Record<string, unknown>)["resourceCount"] =
         resourceList.length;
@@ -438,8 +508,12 @@ function handleHelpTool(
 // A resource's tools by operation.
 function getResourceTools(resource: ResourceInfo): Record<string, string> {
   // Tool names must match ToolGenerator exactly — always sanitize
-  const singular: string = sanitizeToolName(resource.singularName);
-  const plural: string = sanitizeToolName(resource.pluralName);
+  const singular: string = sanitizeToolName(
+    resource.apiSingularName || resource.singularName,
+  );
+  const plural: string = sanitizeToolName(
+    resource.apiPluralName || resource.pluralName,
+  );
   const operations: string[] = resource.operations;
 
   const tools: Record<string, string> = {};
@@ -465,6 +539,18 @@ function getResourceTools(resource: ResourceInfo): Record<string, string> {
   return tools;
 }
 
+/*
+ * A resource's tools as the help tools list them: its own, and the move of a
+ * row past others when its rows are a list in order (MoveInList) - a tool
+ * every such list shares, so it is listed here and never found by.
+ */
+function getListedTools(resource: ResourceInfo): Record<string, string> {
+  return {
+    ...getResourceTools(resource),
+    ...(isMovableTable(resource.name) ? { move: MOVE_IN_LIST_TOOL_NAME } : {}),
+  };
+}
+
 function handleListResourcesTool(resources: ResourceInfo[]): string {
   const response: Record<string, unknown> = {
     success: true,
@@ -476,7 +562,7 @@ function handleListResourcesTool(resources: ResourceInfo[]): string {
         pluralName: r.pluralName,
         description: r.description,
         operations: r.operations,
-        tools: getResourceTools(r),
+        tools: getListedTools(r),
       };
     }),
   };
@@ -493,7 +579,15 @@ function findResource(
 
   return resources.find((resource: ResourceInfo): boolean => {
     return (
-      [resource.name, resource.singularName, resource.pluralName]
+      [
+        resource.name,
+        resource.singularName,
+        resource.pluralName,
+        // A renamed resource is found by the names it had, too.
+        resource.apiSingularName || "",
+        resource.apiPluralName || "",
+      ]
+        .filter(Boolean)
         .map(sanitizeToolName)
         .includes(wanted) ||
       Object.values(getResourceTools(resource)).includes(wanted)
@@ -520,7 +614,8 @@ function handleDescribeResourceTool(
     name: resource.name,
     singularName: resource.singularName,
     modelType: resource.modelType,
-    tools: getResourceTools(resource),
+    tools: getListedTools(resource),
+    listColumn: findMovableList(resource.name)?.column,
   });
 }
 

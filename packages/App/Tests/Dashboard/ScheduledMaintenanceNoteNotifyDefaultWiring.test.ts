@@ -392,6 +392,7 @@ describePublicNotesTab({
   resolveArgument: "scheduledMaintenance",
   helperCall: "shouldNotifyForScheduledMaintenance",
   quietDescriptionReference: QUIET_DESCRIPTION_REFERENCE,
+  statusPageReachApiPath: "/scheduled-maintenance",
 });
 
 describeSharedPublicNoteWiring();
@@ -466,7 +467,7 @@ describe("the notify checkbox descriptions are translated", () => {
 
   test("covers every dashboard locale", () => {
     expect(localeFiles).toContain("en.json");
-    expect(localeFiles.length).toBe(17);
+    expect(localeFiles.length).toBe(18);
   });
 
   test("English maps the quiet description to itself", () => {

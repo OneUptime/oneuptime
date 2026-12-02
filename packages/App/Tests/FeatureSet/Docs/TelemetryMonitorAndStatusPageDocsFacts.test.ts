@@ -43,6 +43,7 @@ import {
   parseStatusPageGroupCsv,
 } from "../../../FeatureSet/Dashboard/src/Utils/StatusPageGroupCsv";
 import slugify from "Common/Server/Types/MarkdownSlugify";
+import TelemetryMonitorSchedule from "Common/Server/Utils/Monitor/TelemetryMonitorSchedule";
 import CompareCriteria from "Common/Server/Utils/Monitor/Criteria/CompareCriteria";
 import LogMonitorCriteria from "Common/Server/Utils/Monitor/Criteria/LogMonitorCriteria";
 import MetricHourBaseline, {
@@ -57,11 +58,15 @@ import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import StatusPageGroup from "Common/Models/DatabaseModels/StatusPageGroup";
 import StatusPageMonitorRule from "Common/Models/DatabaseModels/StatusPageMonitorRule";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
+import FrozenMonitorResources, {
+  NOT_MONITORED_STATUS_COLOR,
+} from "Common/Utils/StatusPage/FrozenMonitorResources";
 import { SpanStatus } from "Common/Models/AnalyticsModels/Span";
 import AggregationInterval from "Common/Types/BaseDatabase/AggregationInterval";
 import AggregationIntervalUtil from "Common/Types/BaseDatabase/AggregationIntervalUtil";
 import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import TelemetryCheckWindow from "Common/Types/Monitor/TelemetryCheckWindow";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import Search from "Common/Types/BaseDatabase/Search";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
@@ -98,6 +103,9 @@ import MonitorType, {
 import ObjectID from "Common/Types/ObjectID";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import RollingTimeUtil from "Common/Types/RollingTime/RollingTimeUtil";
+import StatusPageGroupStatusAggregation, {
+  DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import Text from "Common/Types/Text";
@@ -105,6 +113,7 @@ import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/Adva
 import CertificateReissueUtil from "Common/Utils/CertificateReissue";
 import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
+import MetricZeroFill from "Common/Utils/Metrics/MetricZeroFill";
 import TelemetryMonitorWindow, {
   DEFAULT_TELEMETRY_MONITOR_WINDOW_MS,
 } from "Common/Utils/Monitor/TelemetryMonitorWindow";
@@ -551,7 +560,7 @@ describe("the telemetry monitors in Create Monitor", () => {
       "Function",
       "What to analyze",
       "Monitor profiles for (time)",
-      "Filter by Telemetry Service (folded)",
+      "Filter by Service (folded)",
       "Filter by Infrastructure Entity (folded)",
     ]);
     expect(copy).toContain('"What this monitor reads now"');
@@ -672,9 +681,34 @@ describe("how often a telemetry monitor is checked", () => {
       }).toEqual({ monitorType: entry.typeKey, picked: true });
     }
 
+    /*
+     * Next due at its own moment of its interval (#11060), and with no
+     * interval at its own second of every minute: a minute after its last
+     * check, whenever in the minute that was.
+     */
     expect(TELEMETRY_JOB).toContain(
-      "let nextPing: Date = OneUptimeDate.addRemoveMinutes( OneUptimeDate.getCurrentDate(), 1, );",
+      "return TelemetryMonitorSchedule.getNextRunAt({ monitorId: data.monitor.id!, monitoringInterval: data.monitor.monitoringInterval, after: data.after,",
     );
+
+    const monitorId: ObjectID = ObjectID.generate();
+    const checked: Date = new Date("2026-11-26T10:00:07.250Z");
+
+    for (const monitoringInterval of [undefined, null, ""]) {
+      const next: Date = TelemetryMonitorSchedule.getNextRunAt({
+        monitorId,
+        monitoringInterval,
+        after: checked,
+      });
+      const after: Date = TelemetryMonitorSchedule.getNextRunAt({
+        monitorId,
+        monitoringInterval,
+        after: next,
+      });
+
+      expect(next.getTime()).toBeGreaterThan(checked.getTime());
+      expect(next.getTime() - checked.getTime()).toBeLessThanOrEqual(60000);
+      expect(after.getTime() - next.getTime()).toBe(60000);
+    }
   });
 
   it("Create Monitor's Probes & Interval step and the monitor's Probes & Interval page are only for monitors probes check", () => {
@@ -692,12 +726,20 @@ describe("how often a telemetry monitor is checked", () => {
 // #4626
 describe("OneUptime's own downtime is not silence", () => {
   it("the worker plans each check from the monitor's own window, and skips it while that window holds a gap", () => {
-    const plan: number = TELEMETRY_JOB.indexOf(
-      "await ReceivingCoverage.planTelemetryEvaluation({ windowInMs: TelemetryMonitorWindow.getWindowInMs({",
+    // The window is the step's, ending when the check was due (#11248).
+    const window: number = TELEMETRY_JOB.indexOf(
+      "const windowInMs: number = TelemetryMonitorWindow.getWindowInMs({ monitorType: monitor.monitorType!, monitorStep, });",
     );
+    const plan: number = TELEMETRY_JOB.indexOf(
+      "await ReceivingCoverage.planTelemetryEvaluation({ windowInMs: windowInMs, windowEndsAt: getTelemetryEvaluationWindowEnd({",
+    );
+
+    expect(window).toBeGreaterThan(-1);
+    expect(plan).toBeGreaterThan(window);
     const skip: number = TELEMETRY_JOB.indexOf("if (!plan.evaluate) {");
+    // With when the evaluation began, which its log entry times (#10809).
     const check: number = TELEMETRY_JOB.indexOf(
-      "await MonitorResourceUtil.monitorResource(response);",
+      "await MonitorResourceUtil.monitorResource(response, {",
     );
 
     expect(plan).toBeGreaterThan(-1);
@@ -954,14 +996,15 @@ describe("the window a count looks back over", () => {
 
 describe("what each filter matches", () => {
   it("text filters are a substring search, which the analytics database runs ignoring case", () => {
-    expect(
-      oneLine(
-        readSource(
-          "Common/Server/Utils/AnalyticsDatabase/StatementGenerator.ts",
-        ),
-      ),
-    ).toContain(
-      "} else if (value instanceof Search) { whereStatement.append( SQL`AND ${columnRef(key)} ILIKE",
+    const generatorSource: string = oneLine(
+      readSource("Common/Server/Utils/AnalyticsDatabase/StatementGenerator.ts"),
+    );
+    const searchBranch: string = generatorSource.slice(
+      generatorSource.indexOf("} else if (value instanceof Search) {"),
+    );
+
+    expect(searchBranch).toContain(
+      "whereStatement.append( SQL`AND ${columnRef(key)} ILIKE",
     );
   });
 
@@ -1147,8 +1190,14 @@ describe("log severities", () => {
     const ingest: string = readSource(
       "App/FeatureSet/Telemetry/Services/OtelLogsIngestService.ts",
     );
+    /*
+     * Ingest stores a log's severity from its number with the shared reader
+     * (709ea4429f3), so Fluent Bit and OTLP exporters land alike.
+     */
+    expect(ingest).toContain("logSeverityFromNumber(");
+    const severities: string = readSource("Common/Types/Log/LogSeverity.ts");
     const ranges: Array<Array<string>> = Array.from(
-      ingest.matchAll(
+      severities.matchAll(
         /severityNumber >= (\d+) && severityNumber <= (\d+)\) \{\s*return LogSeverity\.(\w+);/g,
       ),
       (match: RegExpMatchArray): Array<string> => {
@@ -1160,7 +1209,7 @@ describe("log severities", () => {
     );
 
     expect(ranges).toHaveLength(6);
-    expect(ingest).toMatch(/\}\s*return LogSeverity\.Unspecified;\s*\}/);
+    expect(severities).toMatch(/\}\s*return LogSeverity\.Unspecified;\s*\}/);
 
     const rows: Array<Array<string>> = tableRows(
       sectionOf(LOGS, "### Log severity"),
@@ -1505,6 +1554,7 @@ describe("criteria", () => {
       "proxmox",
       "storage-array",
       "vmware",
+      "xcp-ng",
     ]) {
       expect(readPage("en", `monitor/${page}-monitor`)).toContain(
         "This monitor filters its queries by attributes, so each query, and each series of a grouped one, is compared with its own history, as far back as your metrics are kept. If that is under two weeks, a Sum, a Count or a query on a histogram stays in that state for good, and anything else is compared with every series of the metric. A percentile of a histogram always stays in that state.",
@@ -1516,7 +1566,7 @@ describe("criteria", () => {
       readSource(
         "App/FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
       ).match(/queryAttributes: readAttributes,/g),
-    ).toHaveLength(12);
+    ).toHaveLength(13);
     expect(readPage("en", "monitor/kubernetes-monitor")).toContain(
       'Anomaly conditions stay in a "Learning" state and produce no alerts until that hour of the week has two weeks of history.',
     );
@@ -1996,8 +2046,16 @@ describe("the Metrics monitor", () => {
       }).toEqual({ rollingTime: rollingTime, width: widths[interval] });
     }
 
-    // The worker never pins a bucket: the window decides it.
-    expect(TELEMETRY_JOB).not.toContain("aggregationInterval");
+    /*
+     * The worker pins no bucket: the window decides it - except for a
+     * monitor that reads its whole window as one value (a recommended cloud
+     * monitor's count, MonitorStepMetricMonitor.aggregatesWholeWindow),
+     * which no form sets.
+     */
+    expect(TELEMETRY_JOB.split("aggregationInterval").length - 1).toBe(1);
+    expect(TELEMETRY_JOB).toContain(
+      "...(aggregatesWholeWindow ? { aggregationInterval: AggregationInterval.Total } : {}),",
+    );
   });
 
   it("aggregates each bucket the ways Aggregate by lists, by Avg unless told otherwise", () => {
@@ -2032,12 +2090,29 @@ describe("the Metrics monitor", () => {
           },
         )?.value;
       }),
-    ).toEqual(Object.values(EvaluateOverTimeType));
+    ).toEqual(CommonCriteriaFilterUtil.getMetricAggregationTypes());
     expect(
       rows.map((cells: Array<string>): string => {
         return cells[1] as string;
       }),
-    ).toEqual(Object.values(EvaluateOverTimeType));
+    ).toEqual(CommonCriteriaFilterUtil.getMetricAggregationTypes());
+    /*
+     * The six a metric rule reduces its points with. Percentile and the
+     * counts came with #10355, and a comparison with the previous check
+     * with #10821, for a check's own window; a Metrics monitor's query reads
+     * its percentiles itself, and counting is #10824.
+     */
+    expect(CommonCriteriaFilterUtil.getMetricAggregationTypes()).toEqual(
+      Object.values(EvaluateOverTimeType).filter(
+        (type: EvaluateOverTimeType): boolean => {
+          return (
+            type !== EvaluateOverTimeType.Percentile &&
+            type !== EvaluateOverTimeType.PreviousCheck &&
+            !CommonCriteriaFilterUtil.isCountedWindowType(type)
+          );
+        },
+      ),
+    );
   });
 
   it("works the growing-queue example out the way the evaluator does", () => {
@@ -2231,9 +2306,9 @@ describe("the Metrics monitor", () => {
 
     /*
      * And the alert or incident says how late: the details block of the
-     * whole monitor's root cause - the Metric Details and each of the six
-     * platforms' own blocks - and the lines a grouped monitor opens each
-     * series' alert and incident with.
+     * whole monitor's root cause - the Metric Details and each of the seven
+     * platforms' own blocks (XCP-ng's the seventh) - and the lines a grouped
+     * monitor opens each series' alert and incident with.
      */
     const evaluator: string = oneLine(
       readSource("Common/Server/Utils/Monitor/MonitorCriteriaEvaluator.ts"),
@@ -2242,7 +2317,7 @@ describe("the Metrics monitor", () => {
     expect(
       evaluator.split("...MonitorCriteriaEvaluator.describeDataLag(").length -
         1,
-    ).toBe(7);
+    ).toBe(8);
     expect(evaluator).toContain(
       "return mdText`- ${r.rootCause} ${MetricWindowCoverage.describeLag(dataLagMs)}`;",
     );
@@ -2300,6 +2375,87 @@ describe("the Metrics monitor", () => {
       "Each query and formula gets a variable — `a`, `b`, `c` and so on — in the order you add them.",
     );
   });
+
+  /*
+   * Issue #6761: the worker's formulas read a query counting what happened
+   * as 0 in a bucket it has no data point in, once the bucket has been over
+   * for a minute (MetricZeroFill), so a failure share reads 0% where nothing
+   * failed - and a gauge, an average or a percentile leaves its bucket out.
+   */
+  it("says how a formula reads a count with no data point in a bucket, as the worker reads it", () => {
+    expect(METRICS).toContain(
+      "Formulas are worked out for each bucket from the queries' data points. A query that counts what happened, the sum or the count of a counter or a histogram, counts 0 in a bucket it has no data point in, once the bucket has been over for a minute, so a failure share reads 0% where nothing failed. A gauge, an average or a percentile with no data point is unknown, and the formula leaves that bucket out.",
+    );
+
+    // "over for a minute": the ingest queue's normal lag.
+    expect(MetricZeroFill.SETTLE_MS).toBe(60 * 1000);
+
+    const worker: string = oneLine(
+      readSource(
+        "App/FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
+      ),
+    );
+
+    // Every metric-backed reader evaluates its formulas with the catalog's word.
+    expect(worker).toContain(
+      "select: { name: true, unit: true, isMonotonic: true, aggregationTemporality: true, },",
+    );
+    expect(worker).toContain("zeroFill: input.zeroFill,");
+    expect(
+      worker.split("zeroFill: zeroFill,").length - 1,
+    ).toBeGreaterThanOrEqual(
+      MonitorTypeHelper.getMetricBackedMonitorTypes().length,
+    );
+  });
+});
+
+/*
+ * #11334: Criteria & Statuses says a check's window includes its start but
+ * not its end, so a record stamped where one window ends and the next
+ * begins is judged once, by the later check. Every check takes its window
+ * from TelemetryCheckWindow, and every read writes its end that way.
+ */
+describe("When telemetry monitors check: the edge between two windows", () => {
+  const CRITERIA: string = readPage("en", "monitor/criteria-and-statuses");
+
+  it("says a window includes its start but not its end, and the later check judges the record on the edge", () => {
+    expect(CRITERIA).toContain(
+      "no data is judged twice, and none is left out. A window includes its start but not its end, so data stamped exactly at the moment one window ends and the next begins is judged once, by the later check.",
+    );
+
+    const dueAt: Date = new Date("2026-11-27T10:01:07.000Z");
+    const first: InBetween<Date> = TelemetryCheckWindow.ofSeconds(60, dueAt);
+    const next: InBetween<Date> = TelemetryCheckWindow.ofSeconds(
+      60,
+      new Date(dueAt.getTime() + 60000),
+    );
+
+    expect(first.includesEnd).toBe(false);
+    expect(next.startValue.getTime()).toBe(first.endValue.getTime());
+  });
+
+  it("every telemetry step and every rolling time builds its window there", () => {
+    expect(TELEMETRY_JOB).not.toContain(
+      "RollingTimeUtil.convertToStartAndEndDate(",
+    );
+    expect(
+      TELEMETRY_JOB.split("TelemetryCheckWindow.ofRollingTime(").length - 1,
+    ).toBe(MonitorTypeHelper.getMetricBackedMonitorTypes().length);
+
+    for (const step of [
+      "MonitorStepLogMonitor",
+      "MonitorStepTraceMonitor",
+      "MonitorStepExceptionMonitor",
+      "MonitorStepProfileMonitor",
+      "MonitorStepSecurityEventsMonitor",
+      "MonitorStepLlmMonitor",
+    ]) {
+      const source: string = readSource(`Common/Types/Monitor/${step}.ts`);
+
+      expect(source).toContain("TelemetryCheckWindow.ofSeconds(");
+      expect(source).not.toContain("new InBetween(startDate, endDate)");
+    }
+  });
 });
 
 describe("the Exceptions monitor", () => {
@@ -2314,8 +2470,12 @@ describe("the Exceptions monitor", () => {
       readSource("Common/Server/Utils/Monitor/ExceptionMonitorMeasures.ts"),
     );
 
+    // Over the check's own window, its end left out (#11334).
     expect(reader).toContain(
-      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({ countQuery: data.countQuery, windowStart, windowEnd, })",
+      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({ countQuery: data.countQuery, window, })",
+    );
+    expect(reader).toContain(
+      "const window: InBetween<Date> = TelemetryCheckWindow.ofSeconds( windowSeconds, data.evaluateUntil, );",
     );
     expect(reader).toContain("groupBy: { fingerprint: true },");
     expect(reader).toContain(
@@ -2522,7 +2682,7 @@ describe("the Profiles monitor's criteria", () => {
     );
   });
 
-  it("the Profiler's alert link: a threshold above today, an alert that resolves itself, the incident switched off", () => {
+  it("Profiles' alert link: a threshold above today, an alert that resolves itself, the incident switched off", () => {
     const view: string = oneLine(dashboardSource("Utils/ProfilesView.ts"));
     const prefill: string = oneLine(
       dashboardSource("Utils/ProfileMonitorPrefill.ts"),
@@ -2532,7 +2692,7 @@ describe("the Profiles monitor's criteria", () => {
       "const above: number = share + Math.max(10, share * 0.5); const rounded: number = Math.ceil(above / 5) * 5;",
     );
     expect(PROFILES).toContain(
-      "The Profiler suggests 30%: half again above today's share, at least 10 points more, rounded up to a multiple of 5.",
+      "Profiles suggests 30%: half again above today's share, at least 10 points more, rounded up to a multiple of 5.",
     );
     expect(prefill).toContain(
       "checkOn: CheckOn.ProfileFunctionShare, filterType: FilterType.GreaterThan, value: data.link.threshold,",
@@ -2683,7 +2843,7 @@ describe("status page resources", () => {
       "Select Monitor Group",
     );
     expect(form).toContain(
-      'const targetField: ModelField<StatusPageResource> = options.addMonitorGroup ? { field: { monitorGroup: true, }, title: "Monitor Group",',
+      'const targetField: ModelField<StatusPageResource> = options.targetType === StatusPageResourceTargetType.MonitorGroup ? { field: { monitorGroup: true, }, title: "Monitor Group",',
     );
 
     expect(RESOURCES).toContain(
@@ -2776,7 +2936,7 @@ describe("status page resources", () => {
       "Enter a whole number of days between 1 and {{max}}.",
     );
     expect(RESOURCES).toContain(
-      `That is **${StatusPageDisplaySettingsCopy.uptimeTitle}** in the **${StatusPageDisplaySettingsCopy.cardTitle}** card on **Status Pages → your page → Advanced → Advanced Settings**. It accepts 1 to ${MAX_UPTIME_HISTORY_DAYS} days and defaults to ${defaultDays}.`,
+      `That is **${StatusPageDisplaySettingsCopy.uptimeTitle}** in the **${StatusPageDisplaySettingsCopy.cardTitle}** card on **Status Pages → your page → Advanced → Settings**. It accepts 1 to ${MAX_UPTIME_HISTORY_DAYS} days and defaults to ${defaultDays}.`,
     );
     expect(BRANDING).toContain(`from 1 to ${MAX_UPTIME_HISTORY_DAYS} days`);
   });
@@ -2800,6 +2960,73 @@ describe("status page resources", () => {
     );
   });
 
+  /*
+   * A resource shows one monitor or one monitor group (#6540, #6558): the
+   * page quotes the server's two refusals word for word, and says what
+   * pointing a resource at the other kind does.
+   */
+  it("a resource shows one monitor or one monitor group: the page quotes both refusals", () => {
+    const service: string = oneLine(
+      readSource("Common/Server/Services/StatusPageResourceService.ts"),
+    );
+
+    const both: string =
+      "A status page resource shows a monitor or a monitor group, not both. Send one of them.";
+    const neither: string =
+      "A status page resource needs a monitor or a monitor group to show";
+
+    expect(service).toContain(`"${both}"`);
+    expect(service).toContain(
+      `"${neither}, and this one has neither. Send the monitor or the monitor group it shows."`,
+    );
+    expect(service).toContain(
+      `"${neither}, and this change leaves it with neither. Send the monitor or the monitor group it shows in the same change."`,
+    );
+    expect(RESOURCES).toContain(
+      `A resource shows one monitor or one monitor group, never both and never neither. Pointing a resource at one clears the other, so moving a row from a monitor to a monitor group is one change. Through the API, a resource that names both is refused with *"${both}"*, and one that names neither, or a change that would leave it with neither, with *"${neither}"*.`,
+    );
+    expect(RESOURCES).toContain(`:::details "${neither}"`);
+    expect(RESOURCES).toContain(
+      "Send `monitorId` or `monitorGroupId`, one of the two.",
+    );
+  });
+
+  // Edit resource opens on what the row shows, its link swapping the picker (#6559).
+  it("Edit resource opens on what a row shows, and its link swaps the picker in that dialog alone", () => {
+    const panel: string = oneLine(
+      dashboardSource("Components/StatusPage/StatusPageResourcePanel.tsx"),
+    );
+    const targetSwitch: string = dashboardSource(
+      "Components/StatusPage/StatusPageResourceTargetSwitch.tsx",
+    );
+    const list: string = readSource(
+      "Common/UI/Components/StatusPage/ResourceList.tsx",
+    );
+
+    expect(panel).toContain('title="Edit resource"');
+    expect(panel).toContain(
+      "targetType: getStatusPageResourceTargetType(statusPageResource),",
+    );
+    expect(targetSwitch).toContain(
+      'translator.translateText("Show a Monitor instead.")',
+    );
+    expect(targetSwitch).toContain(
+      'translator.translateText("Show a Monitor Group instead.")',
+    );
+    expect(list).toContain(
+      'translator.translateText("Same as the monitor group name")',
+    );
+    expect(RESOURCES).toContain(
+      "**Edit resource**, the pencil on a row, opens on what the row shows: a monitor group's row on **Monitor Group**, with the group picked, and a monitor's row on **Monitor**.",
+    );
+    expect(RESOURCES).toContain(
+      "the link under the dropdown reads **Show a Monitor instead.** on a group's row and **Show a Monitor Group instead.** on a monitor's. It swaps the dropdown in that dialog only, and saving points the row at what you picked instead.",
+    );
+    expect(RESOURCES).toContain(
+      "In the list, a group's row whose display name is the group's own says **Same as the monitor group name**.",
+    );
+  });
+
   it("the old /groups address forwards to the Resources screen", () => {
     expect(dashboardSource("Utils/RouteMap.ts")).toContain(
       "[PageMap.STATUS_PAGE_VIEW_GROUPS]: `${RouteParams.ModelID}/groups`,",
@@ -2818,6 +3045,370 @@ describe("status page resources", () => {
     expect(RESOURCES).toContain(
       "the old `/groups` address now opens this screen.",
     );
+  });
+
+  /*
+   * Issue #6478: a resource nothing checks keeps its row, in gray, and
+   * decides no status: not its group's, not the page's.
+   */
+  it("draws a monitor whose monitoring is off as Not monitored, deciding no status (#6478)", () => {
+    const overviewWords: Record<string, unknown> = (
+      JSON.parse(
+        readSource("App/FeatureSet/StatusPage/src/Locales/en.json"),
+      ) as Record<string, Record<string, unknown>>
+    )["overview"] as Record<string, unknown>;
+    const overview: string = oneLine(
+      readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+    );
+
+    expect(overviewWords["notMonitored"]).toBe("Not monitored");
+    expect(overviewWords["noResourcesAreMonitored"]).toBe(
+      "No Resources are monitored right now",
+    );
+    expect(overview).toContain('t("overview.noResourcesAreMonitored")');
+    expect(NOT_MONITORED_STATUS_COLOR.toString().toLowerCase()).toBe("#6b7280");
+
+    // A monitor whose monitoring is off, and a group whose monitors all have it off.
+    expect(
+      FrozenMonitorResources.getNotMonitoredResourceIds({
+        statusPageResources: [
+          {
+            _id: "monitor-off",
+            monitorId: "a",
+            monitor: { disableActiveMonitoring: true },
+          },
+          {
+            _id: "monitor-on",
+            monitorId: "b",
+            monitor: { disableActiveMonitoring: false },
+          },
+          { _id: "group-off", monitorGroupId: "c" },
+          { _id: "group-mixed", monitorGroupId: "d" },
+        ],
+        monitorGroupResources: {
+          c: [{ monitor: { disableActiveMonitoring: true } }],
+          d: [
+            { monitor: { disableActiveMonitoring: true } },
+            { monitor: { disableActiveMonitoring: false } },
+          ],
+        },
+      }),
+    ).toEqual(["monitor-off", "group-off"]);
+
+    /*
+     * Its history bars, and a group's bars and uptime, keep the time up to
+     * when monitoring was turned off and leave out the time after (#6480,
+     * #6987): every SQL statement a status page's bars and uptime are read
+     * with reads the mark after the LEAD. The day statements keep such a
+     * row apart, in no status, so a day it fills reads Not monitored
+     * (#7112); the uptime's drops it. And the rows the page reads for a
+     * percentage carry the mark.
+     */
+    const timelineService: string = readSource(
+      "Common/Server/Services/MonitorStatusTimelineService.ts",
+    );
+    const methodBody: (method: string) => string = (method: string): string => {
+      const start: number = timelineService.indexOf(method);
+
+      return timelineService.slice(
+        start,
+        // To the next method.
+        timelineService.indexOf("  public async ", start + method.length),
+      );
+    };
+    const dropsOffRows: RegExp = /AND NOT (src\.)?is_off/;
+    /*
+     * In no status in a monitor's day; in a group's, ranked below every
+     * status - a pause's row at 0 and a row with monitoring turned off at
+     * -1, so the day says which it was (#11433).
+     */
+    const keepsOffRowsApart: RegExp =
+      /CASE WHEN src\.is_off THEN (NULL|0) ELSE |CASE\s+WHEN src\.is_off AND src\.paused_by IS NOT NULL THEN 0\s+WHEN src\.is_off THEN -1\s+ELSE /;
+    const readsTheMark: string = 't."isMonitoringOff" IS TRUE AS is_off';
+
+    /*
+     * Since #8960 the statements read their rows in one place, which cuts
+     * each monitor's time before its first check as well
+     * (getTimelineSourceCtes): it reads the mark, and a statement that
+     * reads its rows through it reads the mark with them.
+     */
+    expect(methodBody("public static getTimelineSourceCtes(")).toContain(
+      readsTheMark,
+    );
+
+    for (const method of [
+      "public async getDailyUptimeAggregate(",
+      "public async getMonitorGroupDailyUptimeAggregate(",
+    ]) {
+      const body: string = methodBody(method);
+      expect({
+        method: method,
+        reads:
+          body.includes(readsTheMark) ||
+          body.includes("Service.getTimelineSourceCtes("),
+        keepsApart: keepsOffRowsApart.test(body),
+        drops: dropsOffRows.test(body),
+      }).toEqual({
+        method: method,
+        reads: true,
+        keepsApart: true,
+        drops: false,
+      });
+    }
+
+    const mergedDowntime: string = methodBody(
+      "public async getMergedDowntimeSeconds(",
+    );
+    expect(
+      mergedDowntime.includes(readsTheMark) ||
+        mergedDowntime.includes("Service.getTimelineSourceCtes("),
+    ).toBe(true);
+    expect(dropsOffRows.test(mergedDowntime)).toBe(true);
+    expect(readSource("Common/Server/Services/StatusPageService.ts")).toContain(
+      "isMonitoringOff: true,",
+    );
+
+    expect(RESOURCES).toContain(
+      "- **A monitor whose monitoring is off shows Not monitored.** Nothing checks it, so the status it last had says nothing now: its row shows **Not monitored** in gray, and counts toward neither the group above it nor the overall status banner. Its history bars keep its history up to when its monitoring was turned off and leave out the time after: a day it was off reads **Not monitored**, not no data, and a day it was off for in part says for how long. A monitor group counts only its monitors whose monitoring is on, and shows **Not monitored** when it is off for all of them; its bars and uptime leave out each monitor's time with monitoring off, and a day it was off for all of them reads **Not monitored** too. When nothing on the page is monitored, the banner says so.",
+    );
+  });
+
+  /*
+   * Issue #8899: a monitor nothing has checked yet holds the operational
+   * status every monitor is created in. Its row says Not monitored yet, in
+   * gray, and decides no status - not its group's, not the page's - unless
+   * something else set its status before its first check.
+   */
+  it("draws a monitor nothing has checked yet as Not monitored yet, deciding no status (#8899)", () => {
+    const overviewWords: Record<string, unknown> = (
+      JSON.parse(
+        readSource("App/FeatureSet/StatusPage/src/Locales/en.json"),
+      ) as Record<string, Record<string, unknown>>
+    )["overview"] as Record<string, unknown>;
+    const overview: string = oneLine(
+      readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+    );
+
+    expect(overviewWords["notMonitoredYet"]).toBe("Not monitored yet");
+    expect(overviewWords["noResourcesAreMonitoredYet"]).toBe(
+      "No Resources are monitored yet",
+    );
+    expect(overview).toContain('t("overview.noResourcesAreMonitoredYet")');
+
+    const operational: string = "status-operational";
+    const offline: string = "status-offline";
+    const startingStatusIds: ReadonlySet<string> =
+      FrozenMonitorResources.getStartingStatusIds([
+        { _id: operational, isOperationalState: true, isOfflineState: false },
+        { _id: offline, isOperationalState: false, isOfflineState: true },
+      ]);
+    const brandNew: (statusId: string) => {
+      disableActiveMonitoring: boolean;
+      firstMeasuredAt: null;
+      monitorType: string;
+      currentMonitorStatusId: string;
+    } = (statusId: string) => {
+      return {
+        disableActiveMonitoring: false,
+        firstMeasuredAt: null,
+        monitorType: "Website",
+        currentMonitorStatusId: statusId,
+      };
+    };
+
+    const resources: Parameters<
+      typeof FrozenMonitorResources.getNotMonitoredYetResourceIds
+    >[0]["statusPageResources"] = [
+      { _id: "monitor-new", monitorId: "a", monitor: brandNew(operational) },
+      // An incident set it Offline before its first check: shown as it is.
+      { _id: "monitor-set", monitorId: "b", monitor: brandNew(offline) },
+      { _id: "group-new", monitorGroupId: "c" },
+      { _id: "group-mixed", monitorGroupId: "d" },
+    ];
+    const monitorGroupResources: Parameters<
+      typeof FrozenMonitorResources.getNotMonitoredYetResourceIds
+    >[0]["monitorGroupResources"] = {
+      c: [{ monitor: brandNew(operational) }],
+      d: [
+        { monitor: brandNew(operational) },
+        { monitor: { disableActiveMonitoring: true } },
+      ],
+    };
+
+    // Each decides no status, as a monitor nothing checks does...
+    expect(
+      FrozenMonitorResources.getNotMonitoredResourceIds({
+        statusPageResources: resources,
+        monitorGroupResources,
+        startingStatusIds,
+      }),
+    ).toEqual(["monitor-new", "group-new", "group-mixed"]);
+    // ...and the page words the ones nothing has checked yet apart.
+    expect(
+      FrozenMonitorResources.getNotMonitoredYetResourceIds({
+        statusPageResources: resources,
+        monitorGroupResources,
+        startingStatusIds,
+      }),
+    ).toEqual(["monitor-new", "group-new"]);
+
+    expect(RESOURCES).toContain(
+      "- **A monitor nothing has checked yet shows Not monitored yet.** Every monitor starts in the operational status, so until its first check comes back, its row shows **Not monitored yet** in gray rather than that status, and counts toward neither the group above it nor the overall status banner. A monitor group leaves its monitors nothing has checked yet out of its status, and shows **Not monitored yet** when none of them has been checked. Its history bars and uptime start at the first check too: a day before it reads as no data, not as a day up, and a resource nothing has checked yet shows a dash for its uptime and is left out of the uptime of the group above it and of the overall uptime percent. A status an incident or a person set before the first check is shown, and counted in the uptime, as it is. When nothing on the page has been checked yet, the banner says so.",
+    );
+  });
+
+  /*
+   * Issue #8960, documented in #9032: a monitor's bars and uptime start at
+   * its first check. Every statement that measures its time reads its rows
+   * through the cut (getTimelineSourceCtes and getFirstCheckCutSql), of a
+   * status a monitor starts in only; a resource nothing measured shows a
+   * dash and is left out of its group's average and the page's.
+   */
+  it("starts a monitor's bars and uptime at its first check, as the page says (#8960)", () => {
+    const timelineService: string = oneLine(
+      readSource("Common/Server/Services/MonitorStatusTimelineService.ts"),
+    );
+
+    expect(timelineService).toContain("public static getFirstCheckCutSql(");
+    expect(timelineService).toContain('ms."isOperationalState" IS TRUE');
+    expect(timelineService).toContain('ms."isOfflineState" IS NOT TRUE');
+    expect(timelineService).toContain(
+      "COALESCE(m.\"firstMeasuredAt\", 'infinity'::timestamptz)",
+    );
+
+    const monitorOverview: string = oneLine(
+      readSource(
+        "App/FeatureSet/StatusPage/src/Components/Monitor/MonitorOverview.tsx",
+      ),
+    );
+
+    // A reading that covers nothing is a dash, never 100%.
+    expect(monitorOverview).toContain("uptimePercent === null");
+    expect(monitorOverview).toContain("EMPTY_VALUE_MARK");
+
+    expect(RESOURCES).toContain(
+      "Its history bars and uptime start at the first check too: a day before it reads as no data, not as a day up, and a resource nothing has checked yet shows a dash for its uptime and is left out of the uptime of the group above it and of the overall uptime percent.",
+    );
+  });
+
+  /*
+   * Each docs language names it as that language's status page draws it:
+   * the page's overview.notMonitoredYet.
+   */
+  it("names Not monitored yet as each language's status page draws it (#8899)", () => {
+    for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+      const statusPageWords: Record<
+        string,
+        Record<string, unknown>
+      > = JSON.parse(
+        readSource(`App/FeatureSet/StatusPage/src/Locales/${language}.json`),
+      ) as Record<string, Record<string, unknown>>;
+      const word: string = String(
+        (statusPageWords["overview"] || {})["notMonitoredYet"],
+      );
+      const page: string = readPage(
+        language,
+        "status-pages/resources-and-groups",
+      );
+
+      expect({ language, word, named: page.includes(`**${word}**`) }).toEqual({
+        language,
+        word,
+        named: true,
+      });
+    }
+  });
+
+  /*
+   * Issue #11433: a day a pause left out of uptime reads as paused, and why,
+   * not as Not monitored. The docs name such a day as the bar's label says
+   * it after the date - its status page's, which the monitor's Uptime
+   * history card on the Dashboard words the same - in every language, on
+   * each page that tells what paused time counts as.
+   */
+  it("names a paused day as each language's status page labels its bar (#11433)", () => {
+    const afterTheDate: (label: string) => string = (label: string): string => {
+      return label.replace(/^\{\{date\}\}\s*[:：]\s*/, "");
+    };
+    const boldSpans: (page: string) => Array<string> = (
+      page: string,
+    ): Array<string> => {
+      return (page.match(/\*\*[^*]+\*\*/g) || []).map(
+        (span: string): string => {
+          return span.slice(2, -2);
+        },
+      );
+    };
+    const PAGES: Array<[string, Array<string>]> = [
+      [
+        "incidents/declaring-incidents",
+        ["dayLabelPausedByIncident", "dayLabelPausedForMaintenance"],
+      ],
+      ["scheduled-maintenance/index", ["dayLabelPausedForMaintenance"]],
+      [
+        "status-pages/resources-and-groups",
+        ["dayLabelPausedByIncident", "dayLabelPausedForMaintenance"],
+      ],
+    ];
+    const DASHBOARD_KEYS: Record<string, string> = {
+      dayLabelPausedByIncident: "{{date}}: paused by an incident",
+      dayLabelPausedForMaintenance:
+        "{{date}}: paused for scheduled maintenance",
+      dayLabelPausedByIncidentAndMaintenance:
+        "{{date}}: paused by an incident and scheduled maintenance",
+    };
+
+    expect(SUPPORTED_DOCS_LANGUAGE_CODES.length).toBe(17);
+
+    for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
+      const history: Record<string, string> = (
+        JSON.parse(
+          readSource(`App/FeatureSet/StatusPage/src/Locales/${language}.json`),
+        ) as Record<string, Record<string, string>>
+      )["uptimeHistory"] as Record<string, string>;
+      const dashboard: Record<string, string> = JSON.parse(
+        readSource(`App/FeatureSet/Dashboard/src/Locales/${language}.json`),
+      ) as Record<string, string>;
+
+      // The Dashboard's card labels a paused day's bar as the status page does.
+      for (const key of Object.keys(DASHBOARD_KEYS)) {
+        expect({
+          language,
+          key,
+          label: dashboard[DASHBOARD_KEYS[key]!],
+        }).toEqual({ language, key, label: history[key] });
+      }
+
+      // Three reasons, three labels, none of them the monitoring-off one.
+      expect(
+        new Set([
+          history["dayLabelPausedByIncident"],
+          history["dayLabelPausedForMaintenance"],
+          history["dayLabelPausedByIncidentAndMaintenance"],
+          history["dayLabelMonitoringOff"],
+        ]).size,
+      ).toBe(4);
+
+      for (const [pageName, keys] of PAGES) {
+        const spans: Array<string> = boldSpans(
+          readPage(language, pageName),
+        ).map((span: string): string => {
+          return span.toLocaleLowerCase(language);
+        });
+
+        for (const key of keys) {
+          const word: string = afterTheDate(history[key]!);
+
+          expect(word).not.toContain("{{");
+          expect({
+            language,
+            pageName,
+            word,
+            named: spans.includes(word.toLocaleLowerCase(language)),
+          }).toEqual({ language, pageName, word, named: true });
+        }
+      }
+    }
   });
 });
 
@@ -2894,6 +3485,8 @@ describe("status page groups", () => {
       "Group Description",
       "Expand on Status Page by Default",
       "Show Current Group Status",
+      "Status Aggregation",
+      "Offline Threshold (%)",
       "Show Uptime %",
       "Select Uptime Precision",
     ]);
@@ -2936,6 +3529,25 @@ describe("status page groups", () => {
         `**${title}** (\`${column}\`) — ${on ? "on" : "off"} by default`,
       );
     }
+
+    expect(groupField("Status Aggregation").defaultValue).toBe(
+      "StatusPageGroupStatusAggregation.WorstStatus",
+    );
+    expect(group.getTableColumnMetadata("statusAggregation").defaultValue).toBe(
+      StatusPageGroupStatusAggregation.WorstStatus,
+    );
+    expect(groupField("Offline Threshold (%)").defaultValue).toBe(
+      "DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT",
+    );
+    expect(
+      group.getTableColumnMetadata("offlineThresholdPercent").defaultValue,
+    ).toBe(DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT);
+    expect(RESOURCES).toContain(
+      "**Status Aggregation** (`statusAggregation`) — **Worst status** by default",
+    );
+    expect(RESOURCES).toContain(
+      "**Offline Threshold (%)** (`offlineThresholdPercent`)",
+    );
 
     expect(groupField("Select Uptime Precision").defaultValue).toBe(
       "UptimePrecision.ONE_DECIMAL",
@@ -3256,7 +3868,7 @@ describe("status page branding", () => {
     ).toContain("if (!props.hidePoweredByOneUptimeBranding) {");
     // Folded under More settings, below the card of what the page shows.
     expect(BRANDING).toContain(
-      `It has a card of its own, **${StatusPagePoweredByCopy.cardTitle}**, folded under **More settings** below the **${StatusPageDisplaySettingsCopy.cardTitle}** card on **Status Pages → your page → Advanced → Advanced Settings** (\`{id}/settings\`): **${StatusPagePoweredByCopy.switchTitle}**, on by default.`,
+      `It has a card of its own, **${StatusPagePoweredByCopy.cardTitle}**, folded under **More settings** below the **${StatusPageDisplaySettingsCopy.cardTitle}** card on **Status Pages → your page → Advanced → Settings** (\`{id}/settings\`): **${StatusPagePoweredByCopy.switchTitle}**, on by default.`,
     );
     expect(BRANDING).toContain(
       "Self-hosted, hiding it is part of the Enterprise Edition: on the Community Edition, every status page shows the line.",
@@ -3303,7 +3915,8 @@ describe("status page branding", () => {
       customCode: dashboardSource("Pages/StatusPages/View/CustomHtmlCss.tsx"),
       domains:
         dashboardSource("Components/CustomDomain/CustomDomainCopy.ts") +
-        dashboardSource("Components/CustomDomain/CustomDomainsTable.tsx"),
+        dashboardSource("Components/CustomDomain/CustomDomainsTable.tsx") +
+        dashboardSource("Components/CustomDomain/AddCustomDomainModal.tsx"),
     };
 
     for (const [where, placeholders] of [
@@ -3329,7 +3942,8 @@ describe("status page branding", () => {
           "Insert Custom JavaScript here.",
         ],
       ],
-      ["domains", ["status (leave blank for root)", "Select domain"]],
+      // Add Custom Domain asks for the address: one field.
+      ["domains", ["status.example.com"]],
     ] as Array<[string, Array<string>]>) {
       for (const placeholder of placeholders) {
         expect({
@@ -3355,7 +3969,7 @@ describe("custom domain timings", () => {
       '"StatusPageCerts:VerifyCnameWhoseCnameisNotVerified", { schedule: IsDevelopment ? EVERY_FIFTEEN_MINUTE : EVERY_FIFTEEN_MINUTE,',
     );
     expect(BRANDING).toContain(
-      "OneUptime checks every unverified domain every 15 minutes",
+      "OneUptime checks the CNAME record of every unverified domain every 15 minutes",
     );
   });
 

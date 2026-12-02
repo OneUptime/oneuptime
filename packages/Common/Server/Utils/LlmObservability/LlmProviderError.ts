@@ -1,5 +1,6 @@
 import APIException from "../../../Types/Exception/ApiException";
 import { LlmConnectionFailureKind } from "../../../Types/LlmObservability/LlmConnectionTest";
+import { DataSourceStatusException } from "../DataSource/HttpFailure";
 import { redactLogString } from "../LogRedaction";
 
 /*
@@ -31,6 +32,12 @@ const TRANSPORT_HTTP_ERROR_REGEX: RegExp =
  * pattern starts with, so it runs in linear time on any text.
  */
 const PROVIDER_KEY_REGEX: RegExp = /\bsk-[A-Za-z0-9_-]{20,256}/g;
+
+/*
+ * Cursor's API keys: crsr_ and 64 characters. The same rule: at least 20
+ * after the prefix, so the guidance's "starts with crsr_" stays readable.
+ */
+const CURSOR_KEY_REGEX: RegExp = /\bcrsr_[A-Za-z0-9_-]{20,256}/g;
 
 // Longest message kept on the connection, the marker included.
 export const MAX_LLM_PROVIDER_ERROR_LENGTH: number = 1000;
@@ -97,14 +104,19 @@ export default class LlmProviderError extends APIException {
   }
 
   /*
-   * The status and body of a non-2xx answer, read back from the message the
-   * shared transport throws (it keeps only those two). Null when the error
-   * is not an HTTP answer at all (a timeout, a refused connection, a DNS
-   * failure).
+   * The status and body of a non-2xx answer: as the retry client's
+   * transport keeps them (DataSourceStatusException, Google's sign-in for
+   * BigQuery), else read back from the message the shared transport throws
+   * (it keeps only those two). Null when the error is not an HTTP answer at
+   * all (a timeout, a refused connection, a DNS failure).
    */
   public static readTransportHttpError(
     error: unknown,
   ): { status: number; body: string } | null {
+    if (error instanceof DataSourceStatusException) {
+      return { status: error.statusCode, body: error.bodyText };
+    }
+
     const message: string =
       error instanceof Error ? error.message : String(error ?? "");
     const match: RegExpExecArray | null =
@@ -136,6 +148,7 @@ export default class LlmProviderError extends APIException {
     }
 
     redacted = redacted.replace(PROVIDER_KEY_REGEX, REDACTED);
+    redacted = redacted.replace(CURSOR_KEY_REGEX, REDACTED);
     redacted = redactLogString(redacted);
 
     if (redacted.length > MAX_LLM_PROVIDER_ERROR_LENGTH) {

@@ -1,16 +1,24 @@
 import { ONEUPTIME_BASE_URL } from "../Config";
 import RunnerAPIRequest from "./RunnerAPIRequest";
 import RepositoryTokenRevocation from "./RepositoryTokenRevocation";
+import LlmCompletionError from "./LlmCompletionError";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
 import {
+  getInfrastructureFixTaskContext,
+  getTelemetryLeakFixTaskContext,
+  InfrastructureFixTaskContext,
   ImplicatedSpan,
   PerformanceFinding,
+  TelemetryLeakFixTaskContext,
 } from "Common/Types/AI/CodeFixTaskContext";
 import { CodeTaskAgentDetails } from "Common/Types/AI/CodeTask";
+import CodeAgentRunLimitsUtil, {
+  CodeAgentRunLimits,
+} from "Common/Types/AI/CodeAgentRunLimits";
 import {
   CodeHost,
   CodeHostRunnerInfo,
@@ -79,10 +87,12 @@ interface CodeRepositoriesResponse {
 }
 
 interface SubjectTaskDetailsResponse {
-  subjectType: "incident" | "alert" | "trace" | "service";
+  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
+  // A private incident or alert (SUBJECT_IS_PRIVATE_FIELD); absent: not.
+  subjectIsPrivate?: boolean;
   projectId: string;
   repositories: Array<CodeRepositoryResponse>;
   resolutionError?: string;
@@ -91,6 +101,10 @@ interface SubjectTaskDetailsResponse {
   traceId?: string;
   findings?: Array<PerformanceFinding>;
   spanSummaries?: Array<ImplicatedSpan>;
+  // The fix of a group of Data Security issues' cause (FixInfrastructureCode) only.
+  infrastructureFix?: unknown;
+  // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
+  telemetryLeakFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -101,6 +115,22 @@ interface RepositoryTokenResponse {
   repositoryName: string;
   // For a repository that is not on GitHub: where and how to use the token.
   codeHost?: CodeHostRunnerInfo;
+  /*
+   * True when OneUptime opens the run's pull request
+   * (SERVER_OPENS_PULL_REQUEST_FIELD); left out by an older server.
+   */
+  serverOpensPullRequest?: boolean;
+  message?: string;
+}
+
+interface OpenPullRequestResponse {
+  success?: boolean;
+  pullRequestId?: string | null;
+  pullRequestUrl?: string;
+  pullRequestNumber?: number | null;
+  hostPullRequestId?: number | null;
+  title?: string;
+  isNew?: boolean;
   message?: string;
 }
 
@@ -194,10 +224,16 @@ export interface CodeRepositoryInfo {
  * stack trace before the name-match / only-repository fallbacks).
  */
 export interface SubjectTaskDetails {
-  subjectType: "incident" | "alert" | "trace" | "service";
+  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
+  /*
+   * The subject is a private incident or alert (#9165): what this Runner
+   * writes on the code host - the pull request, its commit, the code
+   * agent's summary - leaves it out (SubjectPullRequestTaskHandler).
+   */
+  subjectIsPrivate: boolean;
   repositories: Array<CodeRepositoryInfo>;
   // Set when repositories is empty: why nothing resolved + what to do.
   resolutionError: string | null;
@@ -205,6 +241,20 @@ export interface SubjectTaskDetails {
   traceId: string | null;
   performanceFindings: Array<PerformanceFinding>;
   spanSummaries: Array<ImplicatedSpan>;
+  /*
+   * The fix of a group of Data Security issues' cause (FixInfrastructureCode,
+   * #10370) only: the cause, and the stores and issues its pull request
+   * fixes. None for every other recipe.
+   */
+  infrastructureFix?: InfrastructureFixTaskContext | null | undefined;
+  /*
+   * A service's telemetry leaks fixed in its code in one pull request
+   * (FixSensitiveDataInTelemetry, #10367) only: each leak with where its
+   * records say it is written, and the issues its pull request fixes -
+   * places, keys, data types and masked templates, never a value. None for
+   * every other recipe.
+   */
+  telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -219,6 +269,40 @@ export interface RepositoryToken {
    * its API opens pull and merge requests. Absent for GitHub.
    */
   codeHost?: CodeHostRunnerInfo | undefined;
+  /*
+   * Whether OneUptime opens the run's pull (or merge) request: the Runner
+   * pushes its branch with the token and asks OneUptime to open it
+   * (BackendAPI.openPullRequest), as the token may not be able to - on
+   * GitLab it is one OneUptime made for the run, which pushes and nothing
+   * more. False from an older server: the Runner opens it with the token, as
+   * it always did.
+   */
+  opensPullRequestOnServer?: boolean | undefined;
+}
+
+// A pull request for OneUptime to open for a run (BackendAPI.openPullRequest).
+export interface OpenPullRequestOptions {
+  taskId: string;
+  codeRepositoryId: string;
+  headRefName: string;
+  baseRefName: string;
+  title: string;
+  body: string;
+  // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
+  runnerVerificationStatus?: string | undefined;
+  runnerVerificationSummary?: string | undefined;
+}
+
+// A pull request OneUptime opened for a run, or found open already.
+export interface OpenedPullRequest {
+  // The host's own id for it.
+  id: number;
+  // Its number on its pages.
+  number: number;
+  htmlUrl: string;
+  title: string;
+  // False when it was open already: the answer to an earlier ask.
+  isNew: boolean;
 }
 
 export interface RecordPullRequestOptions {
@@ -256,12 +340,20 @@ export type UnrecordedPullRequest = Omit<RecordPullRequestOptions, "taskId">;
  */
 const RECORD_PULL_REQUEST_RETRIES: number = 3;
 
+// The least a context window the server sends may be to be read as one.
+const MIN_REPORTED_CONTEXT_WINDOW_TOKENS: number = 1_024;
+
 /*
  * Server-mediated LLM completion (B4 Tier 0): the in-house code agent's
  * tool loop calls POST /api/ai-agent-data/llm-completion per turn. The
  * server validates the run (claimed, Running, owned by this agent),
- * resolves the provider, meters the call, and enforces the per-run loop
- * budgets — the worker never holds a provider secret.
+ * resolves the provider, meters the call, and holds the run to its limits
+ * — the worker never holds a provider secret.
+ *
+ * Every answer says the run's limits and what it has used (`limits`,
+ * Types/AI/CodeAgentRunLimits), which the agent winds down on. A server from
+ * before #6440 sends only a `budget`, below, which the agent then winds
+ * down on as it always did.
  */
 export interface LlmCompletionBudget {
   /*
@@ -297,6 +389,8 @@ export interface TelemetryTools {
   repository: string | null;
   services: Array<TelemetryToolService>;
   reason: string | null;
+  // Null from a server from before #6440.
+  limits: CodeAgentRunLimits | null;
   budget: LlmCompletionBudget | null;
 }
 
@@ -306,6 +400,7 @@ export interface TelemetryToolCallResult {
   citationLabel: string;
   isTruncated: boolean;
   // After the call.
+  limits: CodeAgentRunLimits | null;
   budget: LlmCompletionBudget | null;
 }
 
@@ -313,7 +408,15 @@ export interface LlmCompletionResult {
   content: string;
   toolCalls: Array<LLMToolCall>;
   stopReason: "stop" | "tool_use";
+  // The run's limits after this call; null from a server from before #6440.
+  limits: CodeAgentRunLimits | null;
   budget: LlmCompletionBudget;
+  /*
+   * How many tokens one request to the model may hold, prompt and answer
+   * together (issue #6530): what the agent sizes its conversation to. Null
+   * when the server cannot tell, or is from before it said.
+   */
+  contextWindowTokens: number | null;
 }
 
 /*
@@ -330,7 +433,9 @@ interface LlmCompletionResponse {
       }
     | string;
   stopReason?: "stop" | "tool_use";
+  limits?: unknown;
   budget?: LlmCompletionBudget;
+  contextWindowTokens?: unknown;
 }
 
 /*
@@ -613,6 +718,7 @@ export default class BackendAPI {
       subjectTitle: data.subjectTitle,
       analysisMarkdown: data.analysisMarkdown,
       serviceName: data.serviceName || null,
+      subjectIsPrivate: data.subjectIsPrivate === true,
       repositories: (data.repositories || []).map(
         (repo: CodeRepositoryResponse) => {
           return {
@@ -634,6 +740,10 @@ export default class BackendAPI {
       traceId: data.traceId || null,
       performanceFindings: data.findings || [],
       spanSummaries: data.spanSummaries || [],
+      infrastructureFix: getInfrastructureFixTaskContext(
+        data.infrastructureFix,
+      ),
+      telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
     };
   }
 
@@ -703,6 +813,87 @@ export default class BackendAPI {
       organizationName: data.organizationName,
       repositoryName: data.repositoryName,
       ...(codeHost ? { codeHost } : {}),
+      ...(data.serverOpensPullRequest === true
+        ? { opensPullRequestOnServer: true }
+        : {}),
+    };
+  }
+
+  /*
+   * Have OneUptime open the pull (or merge) request of a branch this run
+   * pushed (issue #8916), with what the repository is connected with - the
+   * GitHub App, or the connection's token, which never comes here - and
+   * record it on the run. Asked only when the repository token's answer said
+   * OneUptime opens it (RepositoryToken.opensPullRequestOnServer).
+   *
+   * Retried when no answer came back, or one that says the server broke
+   * rather than the request: OneUptime opens one pull request per run and
+   * repository, so asking again answers with the one it opened. A refusal -
+   * the host's, or OneUptime's - is thrown with its words.
+   */
+  public async openPullRequest(
+    options: OpenPullRequestOptions,
+  ): Promise<OpenedPullRequest> {
+    const url: URL = URL.fromURL(this.baseUrl).addRoute(
+      "/api/ai-agent-data/open-pull-request",
+    );
+
+    const response: HTTPResponse<JSONObject> = await API.post({
+      url,
+      data: {
+        ...RunnerAPIRequest.getDefaultRequestBody(),
+        taskId: options.taskId,
+        codeRepositoryId: options.codeRepositoryId,
+        headRefName: options.headRefName,
+        baseRefName: options.baseRefName,
+        title: options.title,
+        body: options.body,
+        ...(options.runnerVerificationStatus
+          ? { runnerVerificationStatus: options.runnerVerificationStatus }
+          : {}),
+        ...(options.runnerVerificationSummary
+          ? { runnerVerificationSummary: options.runnerVerificationSummary }
+          : {}),
+      },
+      options: RunnerAPIRequest.getDefaultRequestOptions({
+        retries: RECORD_PULL_REQUEST_RETRIES,
+        exponentialBackoff: true,
+        retryOnlyOnRetryableErrors: true,
+      }),
+    });
+
+    const data: OpenPullRequestResponse =
+      (response.data as unknown as OpenPullRequestResponse) || {};
+
+    if (!response.isSuccess()) {
+      throw new Error(
+        data.message || "OneUptime did not open the pull request",
+      );
+    }
+
+    const number: number = Number(data.pullRequestNumber);
+    const htmlUrl: string =
+      typeof data.pullRequestUrl === "string" ? data.pullRequestUrl : "";
+
+    if (!Number.isSafeInteger(number) || number <= 0 || !htmlUrl) {
+      throw new Error(
+        "OneUptime answered with something that is not a pull request.",
+      );
+    }
+
+    const id: number = Number(data.hostPullRequestId);
+
+    logger.debug(`OneUptime opened pull request: ${htmlUrl}`);
+
+    return {
+      id: Number.isSafeInteger(id) && id > 0 ? id : number,
+      number,
+      htmlUrl,
+      title:
+        typeof data.title === "string" && data.title
+          ? data.title
+          : options.title,
+      isNew: data.isNew !== false,
     };
   }
 
@@ -799,31 +990,54 @@ export default class BackendAPI {
 
   /*
    * One server-mediated LLM completion for a claimed code-fix run (B4 Tier
-   * 0). `taskId` is the AIRun id from get-pending-task. Over-budget and
-   * guard failures come back as 4xx with a clear message, thrown here as an
-   * Error the tool loop turns into an honest run failure.
+   * 0). `taskId` is the AIRun id from get-pending-task. A call past one of
+   * the run's limits, and every guard failure, comes back as 4xx with a
+   * clear message, thrown here as an LlmCompletionError carrying the status
+   * - and a call that got no answer at all as one that says the server
+   * could not be reached - which the tool loop tries again when a repeat
+   * can help (AIRunRetryPolicy) and otherwise turns into an honest run
+   * failure. `timeoutInMs` bounds the wait for the answer, and `signal`
+   * gives it up (the task was aborted).
    */
   public async llmCompletion(data: {
     taskId: string;
     messages: Array<LLMMessage>;
     tools?: Array<LLMToolDefinition> | undefined;
     maxTokens?: number | undefined;
+    timeoutInMs?: number | undefined;
+    signal?: AbortSignal | undefined;
   }): Promise<LlmCompletionResult> {
     const url: URL = URL.fromURL(this.baseUrl).addRoute(
       "/api/ai-agent-data/llm-completion",
     );
 
-    const response: HTTPResponse<JSONObject> = await API.post({
-      url,
-      data: {
-        ...RunnerAPIRequest.getDefaultRequestBody(),
-        taskId: data.taskId,
-        messages: data.messages as unknown as JSONObject[],
-        ...(data.tools ? { tools: data.tools as unknown as JSONObject[] } : {}),
-        ...(data.maxTokens ? { maxTokens: data.maxTokens } : {}),
-      },
-      options: RunnerAPIRequest.getDefaultRequestOptions(),
-    });
+    let response: HTTPResponse<JSONObject>;
+
+    try {
+      response = await API.post({
+        url,
+        data: {
+          ...RunnerAPIRequest.getDefaultRequestBody(),
+          taskId: data.taskId,
+          messages: data.messages as unknown as JSONObject[],
+          ...(data.tools
+            ? { tools: data.tools as unknown as JSONObject[] }
+            : {}),
+          ...(data.maxTokens ? { maxTokens: data.maxTokens } : {}),
+        },
+        options: RunnerAPIRequest.getDefaultRequestOptions({
+          ...(data.timeoutInMs ? { timeout: data.timeoutInMs } : {}),
+          ...(data.signal ? { signal: data.signal } : {}),
+        }),
+      });
+    } catch (error) {
+      throw new LlmCompletionError({
+        message: `The OneUptime server could not be reached for the model call: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        isNetworkFailure: true,
+      });
+    }
 
     const responseData: LlmCompletionResponse =
       response.data as unknown as LlmCompletionResponse;
@@ -832,8 +1046,11 @@ export default class BackendAPI {
       const errorMessage: string =
         typeof responseData?.message === "string"
           ? responseData.message
-          : "LLM completion request failed";
-      throw new Error(errorMessage);
+          : `LLM completion request failed (HTTP ${response.statusCode})`;
+      throw new LlmCompletionError({
+        message: errorMessage,
+        statusCode: response.statusCode,
+      });
     }
 
     const message: { content: string; toolCalls?: Array<LLMToolCall> } =
@@ -848,13 +1065,35 @@ export default class BackendAPI {
       toolCalls,
       stopReason:
         responseData.stopReason || (toolCalls.length > 0 ? "tool_use" : "stop"),
+      limits: CodeAgentRunLimitsUtil.fromJSON(responseData.limits),
       budget: responseData.budget || {
         completionCallsUsed: 0,
         maxCompletionCalls: Number.MAX_SAFE_INTEGER,
         outputTokensUsed: 0,
         maxOutputTokens: Number.MAX_SAFE_INTEGER,
       },
+      contextWindowTokens: BackendAPI.readContextWindowTokens(
+        responseData.contextWindowTokens,
+      ),
     };
+  }
+
+  /*
+   * A model's context window as the server says it: a whole number of
+   * tokens a request may hold, or null - nothing said (a server from before
+   * #6530, or a model it cannot tell), or something that is not one. The
+   * agent keeps its default size for null.
+   */
+  public static readContextWindowTokens(raw: unknown): number | null {
+    if (
+      typeof raw !== "number" ||
+      !Number.isFinite(raw) ||
+      raw < MIN_REPORTED_CONTEXT_WINDOW_TOKENS
+    ) {
+      return null;
+    }
+
+    return Math.floor(raw);
   }
 
   /*
@@ -892,14 +1131,15 @@ export default class BackendAPI {
         typeof data["repository"] === "string" ? data["repository"] : null,
       services: BackendAPI.readTelemetryServices(data["services"]),
       reason: typeof data["reason"] === "string" ? data["reason"] : null,
+      limits: CodeAgentRunLimitsUtil.fromJSON(data["limits"]),
       budget: BackendAPI.readBudget(data["budget"]),
     };
   }
 
   /*
    * One production telemetry tool call, executed by the server. A refusal
-   * (the arguments, the run's scope, its budget) is thrown as an Error whose
-   * message the agent hands the model.
+   * (the arguments, the run's scope, a limit it reached) is thrown as an
+   * Error whose message the agent hands the model.
    */
   public async runTelemetryTool(data: {
     taskId: string;
@@ -938,6 +1178,7 @@ export default class BackendAPI {
           ? result["citationLabel"]
           : data.toolName,
       isTruncated: Boolean(result["isTruncated"]),
+      limits: CodeAgentRunLimitsUtil.fromJSON(result["limits"]),
       budget: BackendAPI.readBudget(result["budget"]),
     };
   }

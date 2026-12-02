@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   composedValue,
   formatList,
@@ -16,7 +17,6 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
-import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -35,7 +35,6 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import AppLink from "../AppLink/AppLink";
 import {
   ReplayCardMoment,
@@ -51,6 +50,11 @@ import {
   parseSessionReplaySummary,
   SessionReplaySummary,
 } from "./SessionReplayTable";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import Permission from "Common/Types/Permission";
+import { getSessionReplayPermissionTitle } from "./SessionReplayPermissionTitle";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 /*
  * "Watch what the user saw" - the embeddable card for the exception and
@@ -81,17 +85,22 @@ export interface ReplayCardFailure {
   kind: ReplayCardFailureKind;
   // The English line; the card draws it in the reader's language.
   message: string;
-  // What the server said went wrong, as it said it, for an "error" failure.
+  /*
+   * What the server said went wrong, as it said it, for an "error" failure:
+   * the card says it in REPLAY_CARD_ERROR_DETAIL_COPY (ErrorSentence).
+   */
   detail?: string | undefined;
 }
 
 /*
  * The card's words, in English: it draws each in the reader's language
  * (Locales/README.md). Its dates already follow the reader, and so do Show
- * all and Show fewer.
+ * all and Show fewer. The permission one's {{permission}} is the list
+ * permission as the roles screen names it (describeReplayCardFailure fills
+ * it).
  */
 export const REPLAY_CARD_PERMISSION_COPY: string = translationKey(
-  "A recording of this error may exist, but your role cannot list session replays. Ask a project admin for the Read Session Replay permission.",
+  'A recording of this error may exist, but your role cannot list session replays. Ask a Project Admin for the "{{permission}}" permission.',
 );
 
 export const REPLAY_CARD_PLAN_COPY: string = translationKey(
@@ -185,7 +194,7 @@ export function classifyReplayCardFailure(error: unknown): ReplayCardFailure {
   return friendly
     ? {
         kind: "error",
-        message: REPLAY_CARD_ERROR_DETAIL_COPY.replace("{{error}}", friendly),
+        message: REPLAY_CARD_ERROR_COPY,
         detail: friendly,
       }
     : { kind: "error", message: REPLAY_CARD_ERROR_COPY };
@@ -205,10 +214,18 @@ export function describeReplayCardFailure(
     return translator.translateTemplate(
       REPLAY_CARD_ERROR_DETAIL_COPY,
       {
-        error: failure.detail,
+        error: errorInSentence(failure.detail),
       },
       { setsValuesApart: true },
     );
+  }
+
+  if (failure.kind === "permission") {
+    return translator.translateTemplate(failure.message, {
+      permission: getSessionReplayPermissionTitle(
+        Permission.ReadRumSessionReplay,
+      ),
+    });
   }
 
   return translator.translateText(failure.message) || failure.message;
@@ -300,18 +317,7 @@ export function describeReplayDuration(
   durationMs: number,
   translator: Translator,
 ): string {
-  if (
-    !Number.isFinite(durationMs) ||
-    durationMs <= 0 ||
-    translator.language.toLowerCase().startsWith("en")
-  ) {
-    return formatSessionDuration(durationMs);
-  }
-
-  return formatDurationCompactInLanguage(
-    Math.round(durationMs / 1000),
-    translator.language,
-  );
+  return formatSessionDuration(durationMs, translator);
 }
 
 /*
@@ -526,7 +532,7 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
   if (isLoading) {
     return (
       <div className={`mb-5 ${props.className || ""}`}>
-        <ComponentLoader />
+        <ChartSkeleton hasLegend={false} />
       </div>
     );
   }
@@ -550,7 +556,16 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
           className="mt-px h-3.5 w-3.5 shrink-0 text-gray-400"
         />
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span>{describeReplayCardFailure(failure, translator)}</span>
+          <span>
+            {failure.kind === "error" && failure.detail ? (
+              <ErrorSentence
+                template={REPLAY_CARD_ERROR_DETAIL_COPY}
+                error={failure.detail}
+              />
+            ) : (
+              describeReplayCardFailure(failure, translator)
+            )}
+          </span>
           {failure.kind === "error" && (
             <Button
               title="Retry"
@@ -694,7 +709,7 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
              * click, not after.
              */}
             <div
-              className="mt-1 text-[11px] text-gray-500"
+              className="mt-1 text-xs text-gray-500"
               data-testid="replay-card-masking"
             >
               {translator.translateTemplate("Masking when recorded: {{mode}}", {
@@ -703,7 +718,7 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
             </div>
             {momentNote && (
               <div
-                className="mt-1 text-[11px] text-gray-500"
+                className="mt-1 text-xs text-gray-500"
                 data-testid="replay-card-moment-note"
               >
                 {momentNote}
@@ -770,12 +785,12 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
                               row.summary.startTime,
                               translator,
                             )}{" "}
-                            ·{" "}
+                            <InlineSeparator markOnly />{" "}
                             {describeReplayDuration(
                               row.summary.durationMs,
                               translator,
                             )}{" "}
-                            ·{" "}
+                            <InlineSeparator markOnly />{" "}
                             <ReplayDevice
                               summary={row.summary}
                               translator={translator}
@@ -809,6 +824,7 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
                             ),
                           })
                     }
+                    isTitleTranslated={true}
                     buttonStyle={ButtonStyleType.SECONDARY_LINK}
                     buttonSize={ButtonSize.ExtraSmall}
                     ariaExpanded={showAllSessions}
@@ -823,7 +839,7 @@ const ReplayCard: FunctionComponent<ReplayCardProps> = (
             )}
             {isScopeTruncated && (
               <div
-                className="mt-1 text-[11px] text-amber-700"
+                className="mt-1 text-xs text-amber-700"
                 data-testid="replay-card-truncated"
               >
                 {translator.translateText(

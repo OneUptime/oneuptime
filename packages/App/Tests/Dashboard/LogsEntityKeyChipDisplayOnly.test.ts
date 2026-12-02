@@ -10,18 +10,10 @@
  * lookup it could overwrite "Kubernetes Pod: checkout-7d9f" with someone
  * else's name. These tests pin that both helpers leave the chip alone.
  *
- * ModelAPI is mocked the way LogsEntityChipDisplay.test.ts mocks it: the
- * entity-name module imports it, and it reaches the browser at load.
+ * The helpers take the display half of the entity names
+ * (TelemetryEntityDisplay), which reads nothing: they load in Node as
+ * they are, with nothing stubbed (#11576).
  */
-jest.mock("Common/UI/Utils/ModelAPI/ModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: jest.fn(),
-    },
-  };
-});
-
 import { describe, expect, test } from "@jest/globals";
 import type Service from "Common/Models/DatabaseModels/Service";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
@@ -33,7 +25,7 @@ import {
   enrichLogsActiveFilters,
 } from "Common/UI/Components/LogsViewer/LogsEntityNames";
 import type { ActiveFilter } from "Common/UI/Components/LogsViewer/types";
-import type { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
+import type { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityDisplay";
 import { buildLockedEntityKeyChips } from "../../FeatureSet/Dashboard/src/Utils/LockedEntityKeyChips";
 
 /*

@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getOwnerRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,11 +12,9 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DataStoreOwnerRule from "Common/Models/DatabaseModels/DataStoreOwnerRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
 /*
@@ -24,6 +24,10 @@ import Label from "Common/Models/DatabaseModels/Label";
  * The same two-step form as every owner rule (Utils/Form/ResourceRuleForm):
  * what the rule matches, then who it adds.
  */
+const ownerRuleDocumentation: string = getOwnerRuleHelpMarkdown({
+  nouns: { singular: "data store", plural: "data stores" },
+});
+
 const DataStoreOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
 ): ReactElement => {
@@ -52,6 +56,12 @@ const DataStoreOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
         description:
           "Auto-assign owners when matching data stores are discovered.",
       }}
+      helpContent={{
+        title: "How Data Store Owner Rules Work",
+        description:
+          "Match data stores and add owner users/teams automatically.",
+        markdown: ownerRuleDocumentation,
+      }}
       sortBy="name"
       sortOrder={SortOrder.Ascending}
       selectMoreFields={{ isEnabled: true }}
@@ -75,11 +85,7 @@ const DataStoreOwnerRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: DataStoreOwnerRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

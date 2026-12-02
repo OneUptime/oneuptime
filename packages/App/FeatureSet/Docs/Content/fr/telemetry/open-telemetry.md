@@ -36,7 +36,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- Un projet OneUptime dans lequel vous pouvez créer des clés d'ingestion : les propriétaires et administrateurs du projet le peuvent, ainsi que toute personne disposant de la permission **Create Telemetry Ingestion Key**.
+- Un projet OneUptime dans lequel vous pouvez créer des clés d'ingestion : les Propriétaires du projet et Administrateurs du projet le peuvent, ainsi que toute personne disposant de la permission Create Ingestion Key.
 - Une application à laquelle vous pouvez ajouter un SDK OpenTelemetry, ou un OpenTelemetry Collector.
 - Un accès HTTPS sortant (port 443) depuis votre application ou votre collector vers `oneuptime.com`, ou vers votre propre hôte OneUptime.
 
@@ -52,7 +52,7 @@ flowchart TB
 2. Dans le menu latéral, ouvrez **Télémétrie & APM** et sélectionnez **Clés d'ingestion**.
 3. Cliquez sur **Créer une clé d'ingestion**. La fenêtre remplit un nom et choisit le type de clé **Serveur**, celui avec lequel une application ou un collector envoie. Renommez-la si vous le souhaitez, puis cliquez sur **Créer une clé d'ingestion**.
 
-![La page Clés d'ingestion de télémétrie dans les paramètres du projet](/docs/static/images/TelemetryIngestionKeys.png)
+![La liste « Clés d'ingestion », avec « Créer une clé d'ingestion » entouré](screen:ingestion-keys)
 
 La nouvelle clé s'ouvre sur sa propre page. Copiez sa **Clé secrète** — c'est le jeton que vous envoyez dans `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Vous utilisez un framework ? Les [guides d'intégration](https://oneuptime.com/i
 Installez le SDK, les instrumentations automatiques et les exportateurs OTLP/HTTP :
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Créez le SDK dans un fichier à part :
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Sur HTTP, chaque signal a son propre chemin sous le point de terminaison. Les SD
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Profils | `https://oneuptime.com/otlp/v1/profiles` |
 
-Pour le profilage continu, la plupart des profileurs envoient plutôt vers le point de terminaison compatible Pyroscope — voir [Profilage continu](/docs/telemetry/profiles). Un collector qui exporte des profils OTLP doit définir le `profiles_endpoint` de l'exportateur sur `https://oneuptime.com/otlp/v1/profiles`, car par défaut il envoie les profils vers un chemin de développement que OneUptime ne sert pas.
+Pour le profilage continu, la plupart des profileurs envoient plutôt vers le point de terminaison compatible Pyroscope — voir [Profils](/docs/telemetry/profiles). Un collector qui exporte des profils OTLP doit définir le `profiles_endpoint` de l'exportateur sur `https://oneuptime.com/otlp/v1/profiles`, car par défaut il envoie les profils vers un chemin de développement que OneUptime ne sert pas.
 
 ### OTLP sur gRPC
 
@@ -373,7 +375,7 @@ OneUptime sert OTLP/gRPC sur le même hôte que l'application web, sur le port 4
 
 Sur une installation auto-hébergée, gRPC n'atteint OneUptime qu'en HTTPS : une connexion HTTP en clair (h2c) est refusée. Si votre instance est servie en HTTP simple, utilisez OTLP/HTTP.
 
-Deux réglages d'une clé ne s'appliquent qu'à OTLP/HTTP : sa **Requests Per Minute Limit** et son **Nom du service épinglé**. Les données envoyées en gRPC gardent le `service.name` avec lequel elles ont été envoyées et ne sont pas comptées dans la limite.
+Deux réglages d'une clé ne s'appliquent qu'à OTLP/HTTP : sa **Limite de requêtes par minute** et son **Nom du service épinglé**. Les données envoyées en gRPC gardent le `service.name` avec lequel elles ont été envoyées et ne sont pas comptées dans la limite.
 
 ### Réponses
 
@@ -387,7 +389,7 @@ OneUptime répond à un export dès que les données sont en file d'attente, et 
 | `413` | — | La requête dépasse la limite de taille. | Envoyez des lots plus petits. |
 | `415` | — | `Content-Encoding` non pris en charge. | Utilisez `gzip`, `deflate` ou `zstd`, ou aucune compression. |
 | `422` | `PERMISSION_DENIED` | La clé est désactivée, ou c'est une clé Navigateur utilisée hors de ses origines autorisées. | Réactivez la clé, ou envoyez avec une clé Serveur. |
-| `429` | — | La **Requests Per Minute Limit** de la clé est atteinte. | Rien au début : les exportateurs réessaient après le délai `Retry-After`. Augmentez la limite si cela se répète. |
+| `429` | `RESOURCE_EXHAUSTED` | La **Limite de requêtes par minute** de la clé est atteinte. | Rien au début : les exportateurs réessaient après le délai `Retry-After`. Augmentez la limite si cela se répète. |
 | `503` | `UNAVAILABLE` | OneUptime démarre, ou la file d'ingestion est indisponible. | Rien : les exportateurs OTLP réessaient d'eux-mêmes après un `503`. |
 
 `401`, `402`, `413`, `415` et `422` sont des erreurs définitives pour les exportateurs OTLP : l'exportateur abandonne le lot et journalise l'erreur au lieu de réessayer.
@@ -407,7 +409,7 @@ La page de chaque clé, sous **Paramètres du projet → Télémétrie & APM →
 | **Nom du service épinglé** | Lorsqu'il est défini, remplace `service.name` sur tout ce qui est envoyé avec cette clé en OTLP/HTTP. |
 | **Activé** | Désactivez-le pour cesser immédiatement d'accepter les données envoyées avec la clé, sans la supprimer. |
 | **Expire le** | Après cette date, la clé est refusée. Vide signifie qu'elle n'expire jamais. |
-| **Requests Per Minute Limit** | Le nombre maximal de requêtes OTLP/HTTP par minute acceptées avec la clé, pour l'ensemble des clients qui l'utilisent. Vide signifie aucune limite sur une clé Serveur, et 6 000 sur une clé Navigateur. |
+| **Limite de requêtes par minute** | Le nombre maximal de requêtes OTLP/HTTP par minute acceptées avec la clé, pour l'ensemble des clients qui l'utilisent. Vide signifie aucune limite sur une clé Serveur, et 6 000 sur une clé Navigateur. |
 | **Dernière utilisation le** | Quand des données ont été acceptées pour la dernière fois avec la clé. Utilisez-le pour repérer les clés que vous pouvez renouveler ou supprimer sans risque. |
 
 **Réinitialiser la clé secrète** sur la page de la clé remplace le secret. Toute application et tout collector qui envoie avec l'ancien est refusé jusqu'à ce que vous le mettiez à jour. Pour les clés de navigateur, la rotation sûre d'une clé et ce que signifie chaque refus, voir [Clés d'ingestion](/docs/telemetry/ingestion-keys).

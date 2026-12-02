@@ -4,14 +4,17 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import Permission, { PermissionHelper } from "Common/Types/Permission";
 import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope";
+import PermissionScopeNarrowing from "Common/Types/Database/AccessControl/PermissionScopeNarrowing";
 import { FormProps } from "Common/UI/Components/Forms/BasicForm";
 import PermissionPicker from "Common/UI/Components/Forms/Fields/PermissionPicker";
 import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Label from "Common/Models/DatabaseModels/Label";
@@ -77,8 +80,13 @@ export interface ComponentProps {
   teamId: ObjectID;
   permissionType: PermissionType;
   currentProject: Project | null;
-  // How many rows the table holds after each load.
+  /*
+   * How many rows the table holds after each load: told after every one,
+   * a row the table added, changed or removed included.
+   */
   onPermissionCountChange?: ((count: number) => void) | undefined;
+  // Changes when another card changed the team's rows: read again.
+  refreshToggle?: string | undefined;
   /*
    * How many custom roles the team has (folded under More settings): with
    * one, the empty allow card says the roles give the team its access
@@ -103,6 +111,9 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
     useState<CreatePermissionType>(CreatePermissionType.RoleBased);
 
   const [showCreateForm, setShowCreateForm] = useState<boolean>(false);
+  const [isEditingRow, setIsEditingRow] = useState<boolean>(false);
+  const selectedMultiPermissionsRef: MutableRefObject<Array<Permission>> =
+    React.useRef<Array<Permission>>([]);
 
   // What the Add dialog is called: what the button that opened it said.
   const createDialogWords: AddPermissionDialogWords =
@@ -118,6 +129,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
   const openCreateForm: OpenCreateFormFunction = (
     type: CreatePermissionType,
   ): void => {
+    setIsEditingRow(false);
+    selectedMultiPermissionsRef.current = [];
     setCreatePermissionType(type);
     setShowCreateForm(false);
     setTimeout(() => {
@@ -197,12 +210,74 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
          * role cards for a built-in role, the full list for a single
          * permission - not whichever Add was opened last.
          */
+        setIsEditingRow(true);
+        selectedMultiPermissionsRef.current = [];
         setCreatePermissionType(
           isBuiltInRolePermission(item.permission)
             ? CreatePermissionType.RoleBased
             : CreatePermissionType.Granular,
         );
         return Promise.resolve(item);
+      }}
+      onCreateEditModalClose={() => {
+        setIsEditingRow(false);
+        selectedMultiPermissionsRef.current = [];
+      }}
+      onCreateSuccess={async (
+        createdItem: TeamPermission,
+        modalType?: ModalType,
+      ): Promise<TeamPermission> => {
+        const extras: Array<Permission> =
+          modalType === ModalType.Create &&
+          createPermissionType === CreatePermissionType.Granular
+            ? selectedMultiPermissionsRef.current.filter(
+                (perm: Permission): boolean => {
+                  return perm !== createdItem.permission;
+                },
+              )
+            : [];
+
+        selectedMultiPermissionsRef.current = [];
+
+        if (extras.length > 0 && currentProject && currentProject._id) {
+          const projectId: ObjectID = new ObjectID(currentProject._id);
+
+          for (const extraPermission of extras) {
+            const extraRow: TeamPermission = new TeamPermission();
+            extraRow.teamId = teamId;
+            extraRow.projectId = projectId;
+            extraRow.permission = extraPermission;
+            extraRow.isBlockPermission = isBlock;
+
+            const allowedScopes: Array<PermissionScope> =
+              PermissionScopeNarrowing.getScopes(extraPermission).filter(
+                (scope: PermissionScope): boolean => {
+                  return !isBlock || scope !== PermissionScope.Owned;
+                },
+              );
+            const chosenScope: PermissionScope =
+              createdItem.scope && allowedScopes.includes(createdItem.scope)
+                ? createdItem.scope
+                : PermissionScope.All;
+
+            extraRow.scope = chosenScope;
+
+            if (
+              chosenScope === PermissionScope.Labels &&
+              createdItem.labels &&
+              createdItem.labels.length > 0
+            ) {
+              extraRow.labels = createdItem.labels;
+            }
+
+            await ModelAPI.create({
+              model: extraRow,
+              modelType: TeamPermission,
+            });
+          }
+        }
+
+        return createdItem;
       }}
       query={{
         teamId: teamId,
@@ -234,6 +309,7 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
       onFetchSuccess={(_data: Array<TeamPermission>, totalCount: number) => {
         props.onPermissionCountChange?.(totalCount);
       }}
+      refreshToggle={props.refreshToggle}
       cardProps={
         isBlock
           ? {
@@ -324,6 +400,10 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                 ) => {
                   return (
                     <PermissionPicker
+                      isMultiSelect={!isEditingRow}
+                      onMultiChange={(values: Array<Permission>) => {
+                        selectedMultiPermissionsRef.current = values;
+                      }}
                       onChange={(value: Permission | null) => {
                         customElementProps.onChange?.(value);
                       }}

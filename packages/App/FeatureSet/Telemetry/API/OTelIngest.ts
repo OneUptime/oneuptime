@@ -6,14 +6,21 @@ import Express, {
   ExpressResponse,
   ExpressRouter,
   NextFunction,
+  RequestHandler,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import OpenTelemetryRequestMiddleware from "../Middleware/OtelRequestMiddleware";
+/*
+ * OneUptime's own ingest metrics (telemetry.ingest.request.*), shared with
+ * the compatible endpoints. Stacked before the ingestion-key guard, so auth
+ * failures still get counted as "rejected"; the payload size is recorded
+ * once the guard has read the body (readOtlpBody).
+ */
+import { ingestMetricsMiddleware } from "../Middleware/IngestRequestMetrics";
 import OtelTracesIngestService from "../Services/OtelTracesIngestService";
 import OtelMetricsIngestService from "../Services/OtelMetricsIngestService";
 import OtelLogsIngestService from "../Services/OtelLogsIngestService";
 import OtelProfilesIngestService from "../Services/OtelProfilesIngestService";
-import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import { JSONObject } from "Common/Types/JSON";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import StatusCode from "Common/Types/API/StatusCode";
@@ -23,86 +30,29 @@ import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestion
 const router: ExpressRouter = Express.getRouter();
 
 /**
- * Records a signal-tagged ingest metric (count + duration + payload bytes).
- * Stacks below the parseBody/getProductType middlewares so payload size is
- * available, and runs before the ingestion-key guard so that auth failures
- * still get counted as "rejected".
- */
-const ingestMetricsMiddleware: (
-  signal: "traces" | "metrics" | "logs" | "profiles",
-) => (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => void = (
-  signal: "traces" | "metrics" | "logs" | "profiles",
-) => {
-  return (
-    req: ExpressRequest,
-    res: ExpressResponse,
-    next: NextFunction,
-  ): void => {
-    const startNs: bigint = process.hrtime.bigint();
-
-    // Best-effort payload size (parseBody has already populated req.body).
-    const body: unknown = (req as { body?: unknown }).body;
-    let payloadBytes: number = 0;
-    if (body instanceof Uint8Array) {
-      payloadBytes = body.byteLength;
-    } else if (Buffer.isBuffer(body)) {
-      payloadBytes = body.length;
-    } else if (typeof body === "string") {
-      payloadBytes = Buffer.byteLength(body);
-    }
-
-    if (payloadBytes > 0) {
-      AppMetrics.getIngestPayloadBytes().record(payloadBytes, {
-        "telemetry.signal": signal,
-      });
-    }
-
-    let recorded: boolean = false;
-    const recordOnce: () => void = (): void => {
-      if (recorded) {
-        return;
-      }
-      recorded = true;
-
-      const elapsedNs: bigint = process.hrtime.bigint() - startNs;
-      const durationMs: number = Number(elapsedNs) / 1e6;
-      const statusCode: number = res.statusCode || 0;
-      const outcome: string =
-        statusCode >= 200 && statusCode < 300
-          ? "accepted"
-          : statusCode >= 400 && statusCode < 500
-            ? "rejected"
-            : "error";
-
-      const attributes: Record<string, string> = {
-        "telemetry.signal": signal,
-        outcome,
-      };
-
-      AppMetrics.getIngestCounter().add(1, attributes);
-      AppMetrics.getIngestDuration().record(durationMs, attributes);
-    };
-
-    res.on("finish", recordOnce);
-    res.on("close", recordOnce);
-
-    next();
-  };
-};
-
-/**
  *
  *  Otel Middleware
  *
  */
 
+/*
+ * An export's body, read once its ingest key is right (#10814), as the rest
+ * of telemetry's batches are (#10702): nothing of it is read for a request
+ * without the right key, where up to 50 MiB of it was buffered, for anyone.
+ * Read between the key and the ingestion budget, which measures it in
+ * Refuse mode, as it was read before: raw, held to its cap, a coding the
+ * worker cannot undo refused 415 (OpenTelemetryRequestMiddleware
+ * .readBodyAfterKey).
+ */
+const readOtlpBody: RequestHandler =
+  OpenTelemetryRequestMiddleware.readBodyAfterKey;
+
 router.post(
   "/otlp/v1/traces",
   TelemetryIngestionDisabled.middleware,
-  OpenTelemetryRequestMiddleware.parseBody,
   ingestMetricsMiddleware("traces"),
   OpenTelemetryRequestMiddleware.getProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelTraces),
+  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelTraces, readOtlpBody),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -115,10 +65,9 @@ router.post(
 router.post(
   "/otlp/v1/metrics",
   TelemetryIngestionDisabled.middleware,
-  OpenTelemetryRequestMiddleware.parseBody,
   ingestMetricsMiddleware("metrics"),
   OpenTelemetryRequestMiddleware.getProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelMetrics),
+  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelMetrics, readOtlpBody),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -131,10 +80,9 @@ router.post(
 router.post(
   "/otlp/v1/logs",
   TelemetryIngestionDisabled.middleware,
-  OpenTelemetryRequestMiddleware.parseBody,
   ingestMetricsMiddleware("logs"),
   OpenTelemetryRequestMiddleware.getProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelLogs),
+  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelLogs, readOtlpBody),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -147,10 +95,9 @@ router.post(
 router.post(
   "/otlp/v1/profiles",
   TelemetryIngestionDisabled.middleware,
-  OpenTelemetryRequestMiddleware.parseBody,
   ingestMetricsMiddleware("profiles"),
   OpenTelemetryRequestMiddleware.getProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelProfiles),
+  TelemetryIngest.forSurface(TelemetryIngestSurface.OtelProfiles, readOtlpBody),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -251,6 +198,8 @@ router.get(
 
       const isBrowserKey: boolean =
         policy.keyType === TelemetryIngestionKeyType.Browser;
+      const isMobileKey: boolean =
+        policy.keyType === TelemetryIngestionKeyType.Mobile;
 
       /*
        * Reported on every resolved token, valid or not, because "which of
@@ -301,8 +250,16 @@ router.get(
          * which is otherwise a silent 403 per export batch much later on.
          */
         message: isBrowserKey
-          ? "Ingestion token is valid, but it is a BROWSER ingestion key. It is accepted only from a browser, only from one of its allowed origins, and only for OTLP traces, logs and metrics and session replay. Use a server ingestion key in a collector, an agent, or any backend service."
-          : "Ingestion token is valid.",
+          ? "Ingestion token is valid, but it is a BROWSER ingestion key. It is accepted only from a browser, only from one of its allowed origins, and only for OTLP traces, logs and metrics, session replays, and events from a Sentry browser SDK. Use a server ingestion key in a collector, an agent, or any backend service."
+          : isMobileKey
+            ? /*
+               * The mobile counterpart (issue #6457): valid in the app it
+               * was made for, and nowhere a collector or a page would use
+               * it. Its pinned app is not named: that is the shape of the
+               * project's defences, as the browser message keeps its origins.
+               */
+              "Ingestion token is valid. It is a MOBILE ingestion key: it is accepted only from a mobile app, without an Origin header, and only for OTLP traces, logs and metrics over HTTP and the app's session replays, all filed under the app it is pinned to. Use a server ingestion key in a collector, an agent, or any backend service, and a browser ingestion key in a web page."
+            : "Ingestion token is valid.",
       });
     } catch (err) {
       return next(err);

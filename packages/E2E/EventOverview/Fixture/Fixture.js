@@ -17,10 +17,18 @@
  *   ?state=  resolved (default) | ongoing | created
  *            Incident #1042, Alert #311 and both episodes. "ongoing" stops
  *            them at Acknowledged, "created" before it.
- *   ?ai=     report (default) | none | queued | running | failed | pending
- *            | legacy | waiting | waiting-viewer
+ *   ?ai=     report (default) | none | queued | running | failed
+ *            | failed-viewer | retrying | pending | legacy | waiting
+ *            | waiting-viewer
  *            What POST /ai-investigation/{incident,alert} returns for
  *            Incident #1042 and Alert #311. Other incidents/alerts have no run.
+ *            "failed" is a run that did not finish, answered for someone who
+ *            may change the record, so the card offers Try again (issue
+ *            #6438, POST /ai-investigation/try-again): the record's next read
+ *            answers the new run, queued. "failed-viewer" is the same run for
+ *            someone who may not. "retrying" is a run between attempts (issue
+ *            #6437): its first ran out of time with the AI provider, and it
+ *            tries again 2 minutes from NOW.
  *            "legacy" is a completed report from an API replica that predates
  *            structured evidence: no `evidence` or `references` keys.
  *            "waiting" is an investigation rule's wait (issue #5074): no run
@@ -58,8 +66,8 @@
  *            #1042). "none": no number at all.
  *   ?dir=    auto: <html> takes its language's reading direction as the
  *            Dashboard sets it (Common/UI/Utils/PageLanguage), right to
- *            left for Persian. Left out, every language is laid out left to
- *            right, as the header specs measure it.
+ *            left for Arabic and Persian. Left out, every language is laid
+ *            out left to right, as the header specs measure it.
  *   ?verdict= none (default) | confirmed | rejected
  *            A responder's verdict already saved on the completed runs of
  *            Incident #1042 and Alert #311, as if rated before the page
@@ -70,7 +78,9 @@
  *            minutes after its start; "overrun" is still Ongoing 30 minutes
  *            after its end.
  *   ?fail=   comma separated: evidence, verdict, create-fix-task,
- *            investigation, investigate-now, conversation, conversation-send, resend,
+ *            investigation, investigate-now, investigation-try-again (Try
+ *            again on a run that did not finish is refused: OneUptime AI is
+ *            switched off), conversation, conversation-send, resend,
  *            channel-links, channel-members (the channel card's read),
  *            channel-add (its Join channel and Add people), pass-on-read
  *            (whether the viewer is paged, for Escalate), pass-on
@@ -78,17 +88,25 @@
  *            list adds is refused, as the server refuses a second row for
  *            an owner: "This user is already an owner of this incident."),
  *            role-assign (the commander given from the header's Assign is
- *            refused), page-now (Page now on a page OneUptime AI holds is
+ *            refused), role-reassign (a role handed on - the header's
+ *            commander, the roles card's Reassign - is refused, as the
+ *            server refuses someone whose Edit Incident Member does not
+ *            reach the incident: ROLE_REASSIGN_REFUSAL), page-now (Page
+ *            now on a page OneUptime AI holds is
  *            refused, as the server refuses someone who may not page
  *            on-call policies: "You need permission to page on-call
  *            policies to page now."), dry-run (Dry run on a cloud fix,
  *            ?cloudfix=, is refused: the account's agent is offline),
  *            dismiss (Dismiss fix, ?fixes=, is refused: the viewer may not
- *            start runbook executions). The matching API call throws HTTPErrorResponse. "conversation" is
+ *            start runbook executions), round-try-again (Try again on a
+ *            round of a fix that stopped, ?fixes=unfinished, is refused:
+ *            the project reached its daily AI limit). The matching API call throws HTTPErrorResponse. "conversation" is
  *            the read of the AI card's thread and "conversation-send" a
  *            question sent to it. "resend" also marks the subscriber
  *            notifications of Incident #1042 and Scheduled Maintenance #58 as
  *            Failed, so the details cards offer a retry that is refused.
+ *            "who-was-told" refuses the Who Was Told card's read (GET
+ *            /who-was-told/<incident|alert>/<id>, see "Who was told").
  *   ?resources= default | many | none
  *            What Incident #1042 is attached to, for its Affected Resources
  *            card. "many" adds more monitors and services, two hosts, a
@@ -154,11 +172,27 @@
  *            three teams and three people, more than its header names.
  *   ?commander= none: nobody holds Incident Commander on Incident #1042
  *            or Incident Episode #12 (Maya Chen does by default).
- *   ?what=   default | empty | long
+ *   ?what=   default | empty | long | monitor
  *            What Incident #1042 says happened. "empty": no description and
  *            no root cause. "long": a description and a root cause in
  *            markdown, each longer than the What happened card shows before
- *            Show more, whatever the state.
+ *            Show more, whatever the state. "monitor": the root cause the
+ *            monitor wrote when it declared the incident, as the server
+ *            writes it (MonitorCriteriaEvaluator), whatever the state.
+ *   ?evaluation= default | many | long | off | offline | logs | none
+ *            What the monitor's evaluation said when it opened Incident
+ *            #1042 and Alert #311 (Incident.evaluationDetails,
+ *            Alert.evaluationDetails), under the What happened card's root
+ *            cause. By default an API check: two filters that both matched,
+ *            the JSON path and a redacted excerpt. "many": a criteria of
+ *            Any with four filters, one that did not match, a JavaScript
+ *            expression's values and a header's. "long": long values - a URL,
+ *            a JSON path, an excerpt, a sentence. "off": a monitor that keeps
+ *            no response content. "offline": a Website check that could not
+ *            connect - Is Online False, and the probe's account of why.
+ *            "logs": a Logs monitor's criteria, whose filter only the
+ *            evaluation's sentence describes (#1042 only).
+ *            "none": no details, as an incident from before they were kept.
  *   ?lang=   one of the Dashboard's languages (de, fr, ja, ...): the page
  *            reads that language's words, fetched from the Dashboard's own
  *            locale files (server.js serves them).
@@ -225,7 +259,7 @@
  *            (not found): a comma list of maya, sam, jordan, alex. Alex by
  *            default.
  *   ?role=   owner (default) | alert-member | member | owner-people | viewer
- *            | loading
+ *            | loading | runbook-blocked
  *            Who is signed in. "owner" is a master admin who is also the
  *            Project Owner, so every permission gate is open. "alert-member"
  *            is not a master admin and holds only Alert Member: it may
@@ -241,7 +275,19 @@
  *            (?hold=1) is said to it with Page now locked, saying why.
  *            "loading" is the moment before the permission snapshot arrives
  *            (no permissions yet), when gated actions are hidden rather
- *            than refused.
+ *            than refused. "runbook-blocked" is Maya as a Project Member
+ *            (through Incident Response) whose team Checkout SRE blocks
+ *            Create Runbook Execution: she reads fixes and may not approve
+ *            or dismiss them - the reader the AI card's fix buttons are
+ *            hidden from, with a line saying who may act.
+ *            "role-editor" (#10191's customer) may give an incident's and
+ *            an episode's roles and hand them on (Create and Edit Incident
+ *            Member, Create and Edit Incident Episode Role Member) but
+ *            take nobody off one: Remove is locked, Reassign and the
+ *            header's commander are offered. "role-giver" may give roles
+ *            and take them off (Create and Delete) but not hand them on:
+ *            Reassign is locked with why, and the header's commander is
+ *            plain text.
  *   ?ai=     ... also off-switch | off-project | off-rules | off-severity:
  *            OneUptime AI did not investigate Incident #1042 or Alert #311
  *            because something was off for them, as the server records it
@@ -327,6 +373,32 @@
  *            (approvedFrom), verified fixed. Dismiss fix dismisses the
  *            runbook; ?fail=dismiss refuses it, as the server refuses
  *            someone who may not start runbook executions.
+ *            unfinished: OneUptime AI's round on prod-eu-west-1 stopped
+ *            before it found a fix - the AI provider did not answer within
+ *            120 seconds, three times - after two kubectl checks. Its
+ *            round (POST /auto-remediation/round) offers Try again while
+ *            the incident is open (?state=ongoing or created); Try again
+ *            (POST /auto-remediation/round-try-again) starts it again with
+ *            a new run, queued, and ?fail=round-try-again refuses it.
+ *            no-fix: the round found no safe fix and said why - the fixes
+ *            it ruled out, with their commands and why not - beside the
+ *            commands it checked with (one refused by kubectl) and four
+ *            queries of the project's telemetry.
+ *            mcp-no-fix (#6526): OneUptime AI's fix through the project's
+ *            MCP servers found no safe fix and said why - the scale-out it
+ *            ruled out - beside what it read on the AWS server (two tools
+ *            that answered, one the server throttled) and two queries of
+ *            the project's telemetry.
+ *   ?approvals= on | first | mine: with ?fixes=many, the project asks two
+ *            people to approve a riskier fix (requireTwoApprovalsForRiskier
+ *            Fixes, #6148's follow-ups), and the kubectl fix holds one (its
+ *            scale is RiskyWrite). on: nobody has approved it yet, and
+ *            Maya's Approve records the first approval and runs nothing;
+ *            first: Jordan Patel approved it first, from its Slack message,
+ *            and Maya's Approve & Run runs it; mine: Maya approved it
+ *            first, so it waits for someone else's, and a press of hers
+ *            again is refused with the server's words
+ *            (RemediationApproval.approve).
  *   Try again (POST /auto-remediation/try-again) decides again for an open
  *            record, as AutoRemediationRuleEngineService.tryAgain does:
  *            the record's decision is written afresh - OneUptime AI started
@@ -342,6 +414,7 @@
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
+import ToastRegion from "Common/UI/Components/Toast/ToastRegion";
 import {
   BrowserRouter,
   Route,
@@ -390,6 +463,11 @@ import AlertState from "Common/Models/DatabaseModels/AlertState";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
 import AutoRemediationDecision from "Common/Models/DatabaseModels/AutoRemediationDecision";
 import AutoRemediationSuggestion from "Common/Models/DatabaseModels/AutoRemediationSuggestion";
+import { ALREADY_APPROVED_FIRST_MESSAGE } from "Common/Types/AutoRemediation/RemediationApprovals";
+import {
+  REMEDIATION_ROUND_TRY_AGAIN_REFUSALS,
+  RemediationRoundTryAgainRefusal,
+} from "Common/Types/AutoRemediation/RemediationRound";
 import AlertVideoCall from "Common/Models/DatabaseModels/AlertVideoCall";
 import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
 import DataAlert from "Common/Models/DatabaseModels/DataAlert";
@@ -488,6 +566,21 @@ import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
 import OnCallDutyPolicyStatus from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
 import { getOnCallPolicyRunWaitingMessage } from "Common/Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
+import OnCallDutyExecutionLogTimelineStatus from "Common/Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
+import {
+  ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+  OnCallPageChannel,
+} from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
+import { NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE } from "Common/Types/OnCallDutyPolicy/OnCallPageLine";
+import { OnCallTestPageRecordKind } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
+import {
+  buildWhoWasTold,
+  WhoWasToldLogKind,
+} from "Common/Types/Notification/WhoWasTold";
+import CallStatus from "Common/Types/Call/CallStatus";
+import PushStatus from "Common/Types/PushNotification/PushStatus";
+import SmsStatus from "Common/Types/SmsStatus";
+import WorkspaceNotificationStatus from "Common/Types/Workspace/WorkspaceNotificationStatus";
 import {
   AiHoldHandOffReason,
   OnCallPolicyAiHoldOutcome,
@@ -504,12 +597,25 @@ import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import MeasurementEvaluator from "Common/Utils/Measurement/MeasurementEvaluator";
+import {
+  describeInvestigationImpactNumbers,
+  InvestigationImpactCounted,
+  investigationImpactNumbersToJSON,
+} from "Common/Utils/AI/InvestigationImpactNumbers";
 import TranscriptText from "Common/Utils/VideoCall/TranscriptText";
 import CallSummaryFeedMarkdown from "Common/Utils/VideoCall/CallSummaryFeedMarkdown";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { setCodeApartInSentence } from "Common/Types/CodeInSentence";
+import {
+  CODE_READS_AS_WRITTEN_POST_PROCESSOR,
+  codeReadsAsWrittenPostProcessor,
+  leaveIsolatesOutOfCopiedText,
+  setCodeApartWith,
+} from "Common/UI/Utils/CodeReadsAsWritten";
+import { answerRecordAccess } from "../../SuiteHelpers/RecordAccessAnswers";
 
 /*
  * ---------------------------------------------------------------------------
@@ -519,6 +625,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 const params = new URLSearchParams(window.location.search);
 // Every language the Dashboard has besides English (Dashboard/src/Locales).
 const LANGUAGES = [
+  "ar",
   "da",
   "de",
   "es",
@@ -558,6 +665,19 @@ const WAIT_ENDS_IN_MINUTES = { default: 8, tomorrow: 23 * 60, ended: -0.5 }[
 ];
 const WAIT_MINUTES = waitEndMode === "tomorrow" ? 1440 : 10;
 const startedNow = new Set();
+/*
+ * A run that did not finish (issue #6438): "failed" is answered for someone
+ * who may change the record, so the card offers Try again; "failed-viewer"
+ * for someone who may not.
+ */
+const isFailedMode = aiMode === "failed" || aiMode === "failed-viewer";
+/*
+ * Records whose investigation someone started again with Try again, by id,
+ * and the new run's id: their next read answers the new run, queued.
+ */
+const triedAgain = new Map();
+// When the run waiting between attempts (?ai=retrying) tries again.
+const RETRY_IN_MINUTES = 2;
 const tldrMode = params.get("tldr") === "long" ? "long" : "default";
 const titleMode = ["long", "sentence"].includes(params.get("title"))
   ? params.get("title")
@@ -649,6 +769,9 @@ const roleMode = [
   "loading",
   "view-only-owner",
   "editor-owner",
+  "runbook-blocked",
+  "role-editor",
+  "role-giver",
 ].includes(params.get("role"))
   ? params.get("role")
   : "owner";
@@ -665,6 +788,30 @@ const securityMode = ["declared", "naming", "both"].includes(
  * by a data monitor.
  */
 const dataMode = params.get("data") === "table" ? "table" : "";
+/*
+ * ?data=table&check=column: #311 came from a check on one column of its
+ * table, payments.ledger_entries.provider_reference, which the arrow from
+ * payments.provider_callbacks says callback_reference feeds.
+ */
+const dataCheckColumn =
+  dataMode === "table" && params.get("check") === "column"
+    ? "provider_reference"
+    : null;
+/*
+ * ?data=table&cause=pipeline: on #311's page, its cause is on the pipeline
+ * that moves payments.provider_callbacks into payments.ledger_entries,
+ * drawn on that arrow, its name longer than the arrow's label holds.
+ * &run=failed: that pipeline's latest run failed - FAIL, as OpenLineage
+ * names the run state (isFailedLineageRunState).
+ */
+const dataCausePipeline =
+  dataMode === "table" && params.get("cause") === "pipeline"
+    ? {
+        dataPipelineId: uuid("8e000000", 1),
+        name: "payments_callbacks_hourly_sync",
+        lastRunState: params.get("run") === "failed" ? "FAIL" : "COMPLETE",
+      }
+    : null;
 /*
  * ?ai=off-*: not investigated because something was off for the record;
  * ?fixing=: what auto-remediation recorded beside it; ?switches=: the
@@ -724,12 +871,32 @@ const codeFixMode = CODE_FIX_MODES.includes(params.get("codefix"))
 /*
  * ?fixes=: more fixes on Incident #1042's Remediation step - of every kind
  * (many), the three rounds of a fix that ran, did not work and was rolled
- * back (rolled-back, issue #5598), or a runbook that waits with its track
- * record beside a fix approved in Slack (runbook, #5519's follow-ups).
+ * back (rolled-back, issue #5598), a runbook that waits with its track
+ * record beside a fix approved in Slack (runbook, #5519's follow-ups), or
+ * one round of an AI fix that stopped before it found one (unfinished) or
+ * found no safe fix and said why (no-fix, issues #6436 and #6487), or a fix
+ * through MCP servers that found none and lists what it read on them
+ * (mcp-no-fix, #6526).
  */
-const FIXES_MODES = ["many", "rolled-back", "runbook"];
+const FIXES_MODES = [
+  "many",
+  "rolled-back",
+  "runbook",
+  "unfinished",
+  "no-fix",
+  "mcp-no-fix",
+];
 const fixesMode = FIXES_MODES.includes(params.get("fixes"))
   ? params.get("fixes")
+  : "";
+/*
+ * ?approvals=: the project asks two people to approve a riskier fix, and
+ * how far ?fixes=many's kubectl fix has come: nobody has approved it (on),
+ * someone else approved it first (first), or the reader did (mine).
+ */
+const APPROVALS_MODES = ["on", "first", "mine"];
+const approvalsMode = APPROVALS_MODES.includes(params.get("approvals"))
+  ? params.get("approvals")
   : "";
 // Enable AI is off now only for off-project while the switches stay off.
 const isProjectAiOff = aiMode === "off-project" && switchesMode !== "on";
@@ -859,8 +1026,13 @@ const ownersMode = OWNERS_MODES.includes(params.get("owners"))
   : "default";
 // ?commander=none: nobody holds Incident Commander on #1042 or episode #12.
 const commanderMode = params.get("commander") === "none" ? "none" : "default";
+// ?evaluation=: what the monitor's evaluation said (see the header).
+const EVALUATION_MODES = ["many", "long", "off", "offline", "logs", "none"];
+const evaluationMode = EVALUATION_MODES.includes(params.get("evaluation"))
+  ? params.get("evaluation")
+  : "default";
 // ?what=: what incident #1042 says happened, for the What happened card.
-const WHAT_MODES = ["empty", "long"];
+const WHAT_MODES = ["empty", "long", "monitor"];
 const whatMode = WHAT_MODES.includes(params.get("what"))
   ? params.get("what")
   : "default";
@@ -1198,6 +1370,8 @@ table(Project).push({
   _id: PROJECT_ID,
   name: "Acme Commerce",
   ...PROJECT_AI_SWITCHES,
+  // ?approvals=: two people approve a riskier fix (useTwoApprovalsRule).
+  requireTwoApprovalsForRiskierFixes: Boolean(approvalsMode),
 });
 
 const team = insert(Team, {
@@ -1564,7 +1738,7 @@ const RESEND_FAILURE_MESSAGE =
 
 // ?fail=publish: Publish Now's write of #58's publish time is refused.
 const PUBLISH_FAILURE_MESSAGE =
-  "This scheduled maintenance event could not be updated. Please try again.";
+  "This maintenance event could not be updated. Please try again.";
 
 function stateChangeFeed(kind, number, state, when, byUser) {
   const emoji = state.isResolvedState ? "✅" : "🟡";
@@ -1643,6 +1817,9 @@ function defineIncident(spec) {
     isPrivate: isPrivateMode && spec.number === 1042,
     isVisibleOnStatusPage: !(isPrivateMode && spec.number === 1042),
     rootCause: spec.rootCause,
+    ...(spec.evaluationDetails
+      ? { evaluationDetails: spec.evaluationDetails }
+      : {}),
     remediationNotes: spec.remediationNotes,
     incidentEpisode: spec.episode,
     incidentEpisodeId: spec.episode?.id,
@@ -1818,6 +1995,297 @@ defineIncident({
   episode: incidentEpisodeRecord,
 });
 
+/*
+ * ---------------------------------------------------------------------------
+ * Evaluation details (?evaluation=)
+ * ---------------------------------------------------------------------------
+ * What MonitorEvaluationDetailsBuilder stores on an incident or alert a
+ * monitor opened, already redacted, as its jsonb column reads back: the
+ * evaluation time as ISO text.
+ */
+const MASKED = "[REDACTED]";
+
+function incidentEvaluationDetails() {
+  if (evaluationMode === "none") {
+    return undefined;
+  }
+
+  const base = {
+    version: 1,
+    monitorType: "API",
+    evaluatedAt: at("18:01").toISOString(),
+    probeName: "eu-west-1 probe",
+    criteriaId: "criteria-checkout-slow",
+    criteriaName: "Checkout is slow",
+    filterCondition: "All",
+    request: {
+      method: "POST",
+      url: `https://api.acme-commerce.example/api/checkout/health?region=eu&api_key=${MASKED}`,
+    },
+    response: { statusCode: 200, responseTimeInMs: 2412, isOnline: true },
+  };
+
+  const slow = {
+    checkOn: "Response Time (in ms)",
+    filterType: "Greater Than",
+    value: 2000,
+    met: true,
+    message:
+      "All values of Response Time (in ms) over the last 5 minutes ranged from 2,180 ms to 2,412 ms across all 3 readings, above the 2000 threshold.",
+    actual: "2412 ms",
+    actualNumber: 2412,
+    actualUnit: "ms",
+    windowMinutes: 5,
+    windowType: "All Values",
+  };
+
+  const degraded = {
+    checkOn: "Response Body",
+    filterType: "Contains",
+    value: "degraded",
+    met: true,
+    message: "Response body contains degraded.",
+    field: "dependencies[0].status",
+    excerpt: {
+      before: `{"service":"checkout-api","owner":"${MASKED}","dependencies":[{"name":"orders-db","status":"`,
+      match: "degraded",
+      after: `","pool":{"inUse":10,"max":10,"waiting":37}},{"name":"payments","status":"ok"}],"session":${MASKED}}`,
+      isCutAtStart: false,
+      isCutAtEnd: true,
+    },
+  };
+
+  /*
+   * The check could not connect: the most common reason a monitor opens an
+   * incident. Is Online False matched, and the probe said why.
+   */
+  if (evaluationMode === "offline") {
+    return {
+      version: 1,
+      monitorType: "Website",
+      evaluatedAt: at("18:01").toISOString(),
+      probeName: "eu-west-1 probe",
+      criteriaId: "criteria-checkout-offline",
+      criteriaName: "Checkout is offline",
+      filterCondition: "Any",
+      request: { url: "https://shop.acme-commerce.example/checkout" },
+      response: {
+        responseTimeInMs: 10004,
+        isOnline: false,
+        isTimeout: true,
+        failureCause:
+          "Request timed out after 10 seconds: no response from shop.acme-commerce.example:443.",
+      },
+      filters: [
+        {
+          checkOn: "Is Online",
+          filterType: "False",
+          met: true,
+          message: "Monitor reported offline status at 14/09/2026 18:01:04.",
+          actual: "false",
+        },
+        {
+          checkOn: "Response Status Code",
+          filterType: "Greater Than",
+          value: 499,
+          met: false,
+          message:
+            "Response Status Code was not reported, so the condition could not be checked.",
+        },
+      ],
+    };
+  }
+
+  /*
+   * A Logs monitor: no request, no response, and nothing the section reads
+   * from a body - the filter's own sentence says what it found.
+   */
+  if (evaluationMode === "logs") {
+    return {
+      version: 1,
+      monitorType: "Logs",
+      evaluatedAt: at("18:01").toISOString(),
+      criteriaId: "criteria-checkout-errors",
+      criteriaName: "Checkout logs errors",
+      filterCondition: "All",
+      filters: [
+        {
+          checkOn: "Log Count",
+          filterType: "Greater Than",
+          value: 100,
+          met: true,
+          message:
+            "Log Count was 412 in the last 5 minutes, above the 100 threshold.",
+        },
+      ],
+    };
+  }
+
+  if (evaluationMode === "off") {
+    return {
+      ...base,
+      areResponseExcerptsOff: true,
+      filters: [
+        slow,
+        {
+          checkOn: "Response Body",
+          filterType: "Contains",
+          value: "degraded",
+          met: true,
+          message: "Response body contains degraded.",
+          excerptOmission: "response-excerpts-off",
+        },
+      ],
+    };
+  }
+
+  if (evaluationMode === "many") {
+    return {
+      ...base,
+      criteriaName: "Checkout is degraded",
+      filterCondition: "Any",
+      filters: [
+        {
+          checkOn: "Response Status Code",
+          filterType: "Greater Than",
+          value: 499,
+          met: false,
+          message:
+            "Response Status Code was 200 (expected to be greater than 499).",
+        },
+        slow,
+        {
+          checkOn: "JavaScript Expression",
+          filterType: "Evaluates To True",
+          value:
+            "{{responseBody.dependencies[0].pool.inUse}} >= {{responseBody.dependencies[0].pool.max}} && '{{responseHeaders.set-cookie}}' !== ''",
+          met: true,
+          message:
+            "JavaScript Expression - {{responseBody.dependencies[0].pool.inUse}} >= {{responseBody.dependencies[0].pool.max}} && '{{responseHeaders.set-cookie}}' !== '' - evaluated to true. Values: responseBody.dependencies[0].pool.inUse = 10, responseBody.dependencies[0].pool.max = 10, responseHeaders.set-cookie = [REDACTED].",
+          actual: "true",
+          fieldValues: [
+            { path: "responseBody.dependencies[0].pool.inUse", value: "10" },
+            { path: "responseBody.dependencies[0].pool.max", value: "10" },
+            {
+              path: "responseHeaders.set-cookie",
+              value: MASKED,
+              isRedacted: true,
+            },
+            {
+              path: "responseBody.dependencies[0].pool.queue",
+              isMissing: true,
+            },
+          ],
+        },
+        {
+          checkOn: "Response Header Value",
+          filterType: "Contains",
+          value: "miss",
+          met: true,
+          message: "A response header has the value miss.",
+          field: "x-cache",
+          actual: "MISS",
+        },
+      ],
+    };
+  }
+
+  if (evaluationMode === "long") {
+    return {
+      ...base,
+      criteriaName:
+        "Checkout health endpoint reports a degraded dependency for the EU storefront during evening peak",
+      stepNumber: 2,
+      stepCount: 3,
+      request: {
+        method: "POST",
+        url: `https://api.acme-commerce.example/api/v2/storefronts/eu-central/checkout/health/dependencies/orders-database-primary-replica-set?region=eu-central-1&include=pool,replication,locks,slow-queries&api_key=${MASKED}&trace=${"a1b2c3".repeat(8)}`,
+      },
+      response: {
+        statusCode: 200,
+        responseTimeInMs: 2412,
+        isOnline: true,
+        failureCause:
+          "The response arrived after 2,412 ms; the first byte took 2,390 ms while orders-db waited for a free connection in its pool.",
+      },
+      filters: [
+        {
+          ...degraded,
+          field:
+            'storefronts["eu-central"].checkout.dependencies[0].replicaSet.members[2].health.connectionPool.status',
+          excerpt: {
+            before: `"members":[{"host":"orders-db-0.eu-central.internal","role":"primary"},{"host":"orders-db-1.eu-central.internal","role":"replica","health":{"connectionPool":{"inUse":40,"max":40,"status":"`,
+            match: "degraded",
+            after: `","waiting":137,"oldestWaitMs":2390,"token":${MASKED},"note":"pool exhausted since 17:52 after release 2026.09.14-2 started with DB_POOL_MAX=10"}}}]`,
+            isCutAtStart: true,
+            isCutAtEnd: true,
+          },
+          message: "Response body contains degraded.",
+        },
+        slow,
+      ],
+    };
+  }
+
+  return { ...base, filters: [slow, degraded] };
+}
+
+function alertEvaluationDetails() {
+  if (evaluationMode === "none") {
+    return undefined;
+  }
+
+  return {
+    version: 1,
+    monitorType: "API",
+    evaluatedAt: at("18:06").toISOString(),
+    probeName: "eu-west-1 probe",
+    criteriaId: "criteria-webhook-errors",
+    criteriaName: "Webhook returns server errors",
+    filterCondition: "All",
+    request: {
+      method: "POST",
+      url: "https://payments.acme-commerce.example/webhooks/provider/health",
+    },
+    response: { statusCode: 502, responseTimeInMs: 318, isOnline: true },
+    ...(evaluationMode === "off" ? { areResponseExcerptsOff: true } : {}),
+    filters: [
+      {
+        checkOn: "Response Status Code",
+        filterType: "Greater Than",
+        value: 499,
+        met: true,
+        message: "Response Status Code was 502, above the 499 threshold.",
+        actual: "502",
+      },
+      evaluationMode === "off"
+        ? {
+            checkOn: "Response Body",
+            filterType: "Contains",
+            value: "ledger-api",
+            met: true,
+            message: "Response body contains ledger-api.",
+            excerptOmission: "response-excerpts-off",
+          }
+        : {
+            checkOn: "Response Body",
+            filterType: "Contains",
+            value: "ledger-api",
+            met: true,
+            message: "Response body contains ledger-api.",
+            field: "error.upstream",
+            excerpt: {
+              before: '{"error":{"code":502,"upstream":"',
+              match: "ledger-api",
+              after: '","detail":"upstream timed out after 1000 ms"}}',
+              isCutAtStart: false,
+              isCutAtEnd: false,
+            },
+          },
+    ],
+  };
+}
+
 // The incident under test.
 const INCIDENT_NUMBER = 1042;
 /*
@@ -1831,14 +2299,38 @@ const MAIN_INCIDENT_DESCRIPTION =
     : whatMode === "long"
       ? "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe, and the synthetic checkout journey began timing out a minute later.\n\nWhat customers saw:\n\n- Checkout spun for up to 30 seconds before the payment step loaded.\n- About 4% of orders were abandoned at the payment step between 17:58 and 18:12.\n- Order confirmation emails were delayed by up to 6 minutes.\n\nSupport received 41 tickets about slow checkout in the same window, most of them from the EU storefront."
       : "The API monitor for POST /api/checkout reported p95 latency of 2.4s for 3 consecutive checks from the eu-west-1 probe.";
+/*
+ * The root cause the monitor wrote when it declared #1042, as
+ * MonitorCriteriaEvaluator writes one for an API monitor's criteria: its
+ * name, each filter's sentence, the request and what came back.
+ */
+const MONITOR_WRITTEN_ROOT_CAUSE = [
+  "**Created because the following criteria was met**:",
+  "",
+  "**Criteria Name**: Checkout is slow",
+  "",
+  "**Filter Conditions Met**: All filters met.",
+  "- All values of Response Time (in ms) over the last 5 minutes ranged from 2,180 ms to 2,412 ms across all 3 readings, above the 2000 threshold.",
+  "- Response body contains degraded.",
+  "",
+  "**Request Details**",
+  "- Destination: https://api.acme-commerce.example/api/checkout/health?region=eu&api_key=[REDACTED]",
+  "- Request Method: POST",
+  "",
+  "**Response Snapshot**",
+  "- Response Status Code: 200",
+  "- Response Time: 2412 ms",
+].join("\n");
 const MAIN_INCIDENT_ROOT_CAUSE =
   whatMode === "empty"
     ? undefined
-    : whatMode === "long"
-      ? "Release 2026.09.14-2 of checkout-api started at 17:52 with `DB_POOL_MAX=10` instead of 40: the value came from a staging override that the release pipeline copied into the production manifest.\n\nUnder the evening load, checkout requests queued for a connection to orders-db and p95 latency passed 2s. The same pool exhaustion caused #1017, #1029 and #1036.\n\nContributing factors:\n\n1. The release check compares image tags, not environment values.\n2. The pool size alert fires only at 100% use, after requests already wait.\n3. Rolling back took 12 minutes because the previous image had been pruned."
-      : isResolved
-        ? "checkout-api 2026.09.14-2 started with DB_POOL_MAX=10 (was 40). Rolled back at 18:10."
-        : undefined;
+    : whatMode === "monitor"
+      ? MONITOR_WRITTEN_ROOT_CAUSE
+      : whatMode === "long"
+        ? "Release 2026.09.14-2 of checkout-api started at 17:52 with `DB_POOL_MAX=10` instead of 40: the value came from a staging override that the release pipeline copied into the production manifest.\n\nUnder the evening load, checkout requests queued for a connection to orders-db and p95 latency passed 2s. The same pool exhaustion caused #1017, #1029 and #1036.\n\nContributing factors:\n\n1. The release check compares image tags, not environment values.\n2. The pool size alert fires only at 100% use, after requests already wait.\n3. Rolling back took 12 minutes because the previous image had been pruned."
+        : isResolved
+          ? "checkout-api 2026.09.14-2 started with DB_POOL_MAX=10 (was 40). Rolled back at 18:10."
+          : undefined;
 const mainIncident = defineIncident({
   number: INCIDENT_NUMBER,
   numbering: numberedAs("incident", INCIDENT_NUMBER),
@@ -1859,6 +2351,7 @@ const mainIncident = defineIncident({
   episode: incidentEpisodeRecord,
   notificationFailed: failures.has("resend"),
   rootCause: MAIN_INCIDENT_ROOT_CAUSE,
+  evaluationDetails: incidentEvaluationDetails(),
 });
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
@@ -2027,6 +2520,9 @@ function defineAlert(spec) {
     alertEpisode: spec.episode,
     alertEpisodeId: spec.episode?.id,
     rootCause: spec.rootCause,
+    ...(spec.evaluationDetails
+      ? { evaluationDetails: spec.evaluationDetails }
+      : {}),
     customFields: {},
   };
   table(Alert).push(record);
@@ -2170,6 +2666,7 @@ const mainAlert = defineAlert({
   monitor: monitors.webhookErrors,
   services: [services.payments],
   episode: alertEpisodeRecord,
+  evaluationDetails: alertEvaluationDetails(),
 });
 
 /*
@@ -2192,6 +2689,127 @@ const mainAlert = defineAlert({
  */
 const DATA_CAUSE_ALERT_NUMBER = 310;
 const DATA_ALERT_REFUSAL = "You do not have permission to read data alerts.";
+
+/*
+ * A data alert's lineage, as DataAlertLineageReader answers it: with
+ * ?data=table, #311's table payments.ledger_entries drawn with the table it
+ * is built from, payments.provider_callbacks, the way up to its cause #310
+ * picked out; on #310's page, the way down to #311. Both tables have their
+ * alert open. Any other alert has nothing to draw. With &check=column,
+ * #311's drawing comes with the columns its arrow carries and the column
+ * its check reads, as for a check on one column. With &cause=pipeline,
+ * #311's cause is the pipeline drawn on its arrow, not the table it comes
+ * from: the arrow names it and says Cause.
+ */
+function dataAlertLineage(url) {
+  const isCause = url.includes(`/alerts/${ID.alert(DATA_CAUSE_ALERT_NUMBER)}/`);
+  const isConsequence = url.includes(`/alerts/${ID.alert(ALERT_NUMBER)}/`);
+
+  if (dataMode !== "table" || (!isCause && !isConsequence)) {
+    return {
+      lineage: null,
+      hasCause: false,
+      isCauseDrawn: false,
+      consequenceCount: 0,
+      drawnConsequenceCount: 0,
+      column: null,
+    };
+  }
+
+  const column = isConsequence ? dataCheckColumn : null;
+  const causePipeline = isConsequence ? dataCausePipeline : null;
+  // Whether the page's alert is open, said with the drawing: its own table counts it then.
+  const pageAlert = table(Alert).find((item) => {
+    return (
+      String(item._id) ===
+      ID.alert(isCause ? DATA_CAUSE_ALERT_NUMBER : ALERT_NUMBER)
+    );
+  });
+  const isAlertOpen =
+    Boolean(pageAlert) &&
+    String(pageAlert.currentAlertStateId) !== String(alertStates.resolved.id);
+
+  const callbacks = `table:${ID.dataAsset(1)}`;
+  const ledger = `table:${ID.dataAsset(2)}`;
+  const feeds = `Feeds:${callbacks}>${ledger}`;
+  const tableNode = (number, name, side, depth) => {
+    return {
+      id: `table:${ID.dataAsset(number)}`,
+      kind: "Table",
+      side,
+      depth,
+      name,
+      dataAssetId: ID.dataAsset(number),
+      database: "Payments warehouse",
+      assetKind: "Table",
+      freshness: "Fresh",
+      lateBySeconds: 0,
+      isDropped: false,
+      openAlertCount: 1,
+      hiddenUpstreamCount: 0,
+      hiddenDownstreamCount: 0,
+    };
+  };
+
+  return {
+    lineage: {
+      focusNodeId: isCause ? callbacks : ledger,
+      depth: 3,
+      nodes: isCause
+        ? [
+            tableNode(1, "payments.provider_callbacks", "Focus", 0),
+            tableNode(2, "payments.ledger_entries", "Downstream", 1),
+          ]
+        : [
+            tableNode(2, "payments.ledger_entries", "Focus", 0),
+            tableNode(1, "payments.provider_callbacks", "Upstream", -1),
+          ],
+      edges: [
+        {
+          id: feeds,
+          source: callbacks,
+          target: ledger,
+          kind: "Feeds",
+          seenIn: ["Pipeline"],
+          pipelines: causePipeline ? [causePipeline] : [],
+          lastSeenAt: at("18:05").toISOString(),
+          ...(column
+            ? {
+                columnMappings: [
+                  {
+                    upstreamColumn: "amount",
+                    downstreamColumn: "amount_minor",
+                  },
+                  {
+                    upstreamColumn: "callback_reference",
+                    downstreamColumn: "provider_reference",
+                  },
+                ],
+              }
+            : {}),
+        },
+      ],
+      hiddenDashboardCount: 0,
+      isTruncated: false,
+      highlight: {
+        nodeIds: isCause ? [callbacks, ledger] : [ledger, callbacks],
+        edgeIds: [feeds],
+        causeNodeIds: isCause || causePipeline ? [] : [callbacks],
+        consequenceNodeIds: isCause ? [ledger] : [],
+        dataPipelineIds: causePipeline ? [causePipeline.dataPipelineId] : [],
+        causeDataPipelineIds: causePipeline
+          ? [causePipeline.dataPipelineId]
+          : [],
+      },
+    },
+    hasCause: !isCause,
+    isCauseDrawn: !isCause,
+    consequenceCount: isCause ? 1 : 0,
+    drawnConsequenceCount: isCause ? 1 : 0,
+    column,
+    isAlertOpen,
+  };
+}
 const DATA_WRITERS_FAILURE =
   "Who writes this table could not be read. Please try again.";
 const DATA_CHANGES_REFUSAL =
@@ -2316,13 +2934,13 @@ function heldRun(createdAt) {
   };
 }
 
-insert(OnCallDutyPolicyExecutionLog, {
+const mainIncidentRun = insert(OnCallDutyPolicyExecutionLog, {
   onCallDutyPolicyId: policies.checkout.id,
   onCallDutyPolicy: policies.checkout,
   triggeredByIncidentId: mainIncident.id,
   ...(isAiHoldMode ? heldRun(at("18:01")) : pagedRun(at("18:01"))),
 });
-insert(OnCallDutyPolicyExecutionLog, {
+const mainAlertRun = insert(OnCallDutyPolicyExecutionLog, {
   onCallDutyPolicyId: policies.payments.id,
   onCallDutyPolicy: policies.payments,
   triggeredByAlertId: mainAlert.id,
@@ -2386,6 +3004,262 @@ function pageHeldRunsNow(body) {
   }
 
   return heldRuns.length;
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * Who was told (GET /who-was-told/<incident|alert>/<id>, #7075)
+ * ---------------------------------------------------------------------------
+ * Who OneUptime told about an incident or an alert, by what, and what
+ * failed, for the overview's Who Was Told card - as WhoWasToldService reads
+ * it: the record's on-call runs (above), their steps and the record's
+ * notification logs, handed to the real buildWhoWasTold. Maya Chen may read
+ * every row of them, so nothing is counted as hidden.
+ *
+ * Incident #1042, as its run tells it (?feed=oncall-run): Checkout primary
+ * on-call paged Sam Rivera at First responders (Level 1, schedule EU days)
+ * at 18:01:25, by SMS (delivered) and push, and he acknowledged the page
+ * when he acknowledged the incident, at 18:04 (?state=created: not yet);
+ * Platform leads (Level 2) paged nobody at 18:01:35: nobody was on call in
+ * schedule EU nights. The new incident was posted to #checkout-incidents in
+ * Slack at 18:01:10, and its status pages' subscribers were told as the
+ * incident keeps it: 1,284 of them (?fail=resend: the email provider
+ * rejected the batch).
+ * Alert #311: Payments on-call paged Alex Kim at Payments primary (Level 1)
+ * at 18:06:20, by push and a phone call, and he acknowledged it at 18:08.
+ *
+ * A run OneUptime AI holds (?hold=1) has paged nobody yet, so it has no
+ * steps and the card says why under Not paged; so does incident #1029's,
+ * whose hold Alex Kim ended by acknowledging the incident. Every other
+ * record answers its runs, if any, and nothing else; one that is no
+ * record of the project is not found, as the server says it.
+ * ?fail=who-was-told refuses the read.
+ */
+const WHO_WAS_TOLD_REFUSAL = "The notification logs could not be read.";
+const WHO_WAS_TOLD_SUBSCRIBERS_NOTIFIED = 1284;
+
+function whoWasToldTime(time, extraSeconds) {
+  return at(time, extraSeconds).toISOString();
+}
+
+// What each run that paged did: its steps, and who acknowledged it.
+const WHO_WAS_TOLD_PAGES = new Map([
+  [
+    String(mainIncidentRun._id),
+    {
+      acknowledgedAt: isAcknowledged ? whoWasToldTime("18:04") : undefined,
+      acknowledgedByName: people.sam.name.toString(),
+      steps: [
+        {
+          id: uuid("7a000000", 1),
+          userId: people.sam.id.toString(),
+          userName: people.sam.name.toString(),
+          status: isAcknowledged
+            ? OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged
+            : OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+          statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+          createdAt: whoWasToldTime("18:01", 25),
+          ...(isAcknowledged
+            ? { isAcknowledged: true, acknowledgedAt: whoWasToldTime("18:04") }
+            : {}),
+          levelOrder: 1,
+          levelName: "First responders",
+          scheduleName: "EU days",
+          channels: [OnCallPageChannel.SMS, OnCallPageChannel.Push],
+        },
+        {
+          id: uuid("7a000000", 2),
+          status: OnCallDutyExecutionLogTimelineStatus.Skipped,
+          statusMessage: NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE,
+          createdAt: whoWasToldTime("18:01", 35),
+          levelOrder: 2,
+          levelName: "Platform leads",
+          scheduleName: "EU nights",
+          channels: [],
+        },
+      ],
+    },
+  ],
+  [
+    String(mainAlertRun._id),
+    {
+      acknowledgedAt: isAcknowledged ? whoWasToldTime("18:08") : undefined,
+      acknowledgedByName: people.alex.name.toString(),
+      steps: [
+        {
+          id: uuid("7a000000", 3),
+          userId: people.alex.id.toString(),
+          userName: people.alex.name.toString(),
+          status: isAcknowledged
+            ? OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged
+            : OnCallDutyExecutionLogTimelineStatus.NotificationSent,
+          statusMessage: ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+          createdAt: whoWasToldTime("18:06", 20),
+          ...(isAcknowledged
+            ? { isAcknowledged: true, acknowledgedAt: whoWasToldTime("18:08") }
+            : {}),
+          levelOrder: 1,
+          levelName: "Payments primary",
+          channels: [OnCallPageChannel.Push, OnCallPageChannel.Call],
+        },
+      ],
+    },
+  ],
+]);
+
+// The notifications each record sent, as its logs keep them.
+const WHO_WAS_TOLD_LOGS = new Map([
+  [
+    String(mainIncident.id),
+    [
+      {
+        id: uuid("7b000000", 1),
+        kind: WhoWasToldLogKind.Workspace,
+        status: WorkspaceNotificationStatus.Success,
+        createdAt: whoWasToldTime("18:01", 10),
+        isOnCallPage: false,
+        workspaceType: WorkspaceType.Slack,
+        channelId: "C0ACME0100",
+        channelName: "#checkout-incidents",
+      },
+      {
+        id: uuid("7b000000", 2),
+        kind: WhoWasToldLogKind.SMS,
+        status: SmsStatus.Delivered,
+        createdAt: whoWasToldTime("18:01", 25),
+        userId: people.sam.id.toString(),
+        userName: people.sam.name.toString(),
+        isOnCallPage: true,
+      },
+      {
+        id: uuid("7b000000", 3),
+        kind: WhoWasToldLogKind.Push,
+        status: PushStatus.Success,
+        createdAt: whoWasToldTime("18:01", 25),
+        userId: people.sam.id.toString(),
+        userName: people.sam.name.toString(),
+        isOnCallPage: true,
+      },
+    ],
+  ],
+  [
+    String(mainAlert.id),
+    [
+      {
+        id: uuid("7b000000", 4),
+        kind: WhoWasToldLogKind.Push,
+        status: PushStatus.Success,
+        createdAt: whoWasToldTime("18:06", 20),
+        userId: people.alex.id.toString(),
+        userName: people.alex.name.toString(),
+        isOnCallPage: true,
+      },
+      {
+        id: uuid("7b000000", 5),
+        kind: WhoWasToldLogKind.Call,
+        status: CallStatus.Success,
+        createdAt: whoWasToldTime("18:06", 20),
+        userId: people.alex.id.toString(),
+        userName: people.alex.name.toString(),
+        isOnCallPage: true,
+      },
+    ],
+  ],
+]);
+
+/*
+ * The answer, or the server's error: answered, not thrown, as API.get
+ * answers an error response.
+ */
+function whoWasTold(url) {
+  if (failures.has("who-was-told")) {
+    return fail(500, WHO_WAS_TOLD_REFUSAL);
+  }
+
+  const [kind, recordId] = url
+    .split("/who-was-told/")[1]
+    .split("?")[0]
+    .split("/");
+  const isAlert = kind === "alert";
+  const record = table(isAlert ? Alert : Incident).find((row) => {
+    return String(row._id) === recordId;
+  });
+
+  if (!record) {
+    return fail(404, isAlert ? "Alert not found." : "Incident not found.");
+  }
+
+  const runColumn = isAlert ? "triggeredByAlertId" : "triggeredByIncidentId";
+  const runs = table(OnCallDutyPolicyExecutionLog)
+    .filter((run) => {
+      return String(run[runColumn]) === recordId;
+    })
+    .map((run) => {
+      const paged = WHO_WAS_TOLD_PAGES.get(String(run._id));
+      // A held run has paged nobody yet: it is told by its own line.
+      const hasPaged = Boolean(paged) && !run.aiHoldOutcome;
+      return {
+        run: {
+          id: String(run._id),
+          policyId: String(run.onCallDutyPolicyId),
+          policyName: run.onCallDutyPolicy.name,
+          isDirectPage: false,
+          status: run.status,
+          statusMessage: run.statusMessage || "",
+          startedAt: run.createdAt.toISOString(),
+          ...(hasPaged && paged.acknowledgedAt
+            ? {
+                acknowledgedAt: paged.acknowledgedAt,
+                acknowledgedByName: paged.acknowledgedByName,
+              }
+            : {}),
+        },
+        steps: hasPaged
+          ? paged.steps.map((step) => {
+              return { ...step, runId: String(run._id) };
+            })
+          : [],
+      };
+    });
+  const hasPagedAnybody = runs.some((read) => {
+    return read.steps.length > 0;
+  });
+  // A held page has told nobody, by any channel, yet.
+  const logs = hasPagedAnybody ? WHO_WAS_TOLD_LOGS.get(recordId) || [] : [];
+
+  return ok(
+    buildWhoWasTold({
+      recordKind: isAlert
+        ? OnCallTestPageRecordKind.Alert
+        : OnCallTestPageRecordKind.Incident,
+      recordId,
+      checkedAt: NOW.toISOString(),
+      runs: runs.map((read) => {
+        return read.run;
+      }),
+      steps: runs.flatMap((read) => {
+        return read.steps;
+      }),
+      logs,
+      // An incident's status page subscribers, as the incident keeps them.
+      subscribers: isAlert
+        ? undefined
+        : {
+            status: record.subscriberNotificationStatusOnIncidentCreated,
+            statusMessage: record.subscriberNotificationStatusMessage,
+            sentCount:
+              record.subscriberNotificationStatusOnIncidentCreated ===
+              StatusPageSubscriberNotificationStatus.Success
+                ? WHO_WAS_TOLD_SUBSCRIBERS_NOTIFIED
+                : 0,
+            failedCount: 0,
+            areCountsReadable: true,
+          },
+      hiddenNotificationCount: 0,
+      hiddenRunCount: 0,
+      isTruncated: false,
+    }),
+  );
 }
 
 /*
@@ -2994,13 +3868,22 @@ const OWNER_ADD_REFUSALS = {
   [tableName(AlertEpisodeOwnerTeam)]:
     "This team is already an owner of this alert episode.",
   [tableName(ScheduledMaintenanceOwnerUser)]:
-    "This user is already an owner of this scheduled maintenance event.",
+    "This user is already an owner of this maintenance event.",
   [tableName(ScheduledMaintenanceOwnerTeam)]:
-    "This team is already an owner of this scheduled maintenance event.",
+    "This team is already an owner of this maintenance event.",
 };
 
 // What the server says when it refuses a role (?fail=role-assign).
 const ROLE_ASSIGN_REFUSAL = "This user already has this role.";
+
+/*
+ * What the server says when it refuses a role handed on (?fail=
+ * role-reassign): the reader's Edit Incident Member is limited to labels
+ * this incident does not have, which the page's permission snapshot cannot
+ * tell (#10191).
+ */
+const ROLE_REASSIGN_REFUSAL =
+  "You do not have permission to update this Incident Member.";
 
 const ownerTeams = {
   checkout: team,
@@ -4506,6 +5389,27 @@ function stallSummary(investigation) {
   };
 }
 
+/*
+ * ?impact=on: the numbers Incident #1042's run recorded with its report's
+ * Impact section, as the engine records the block it takes off the
+ * answer (Utils/AI/InvestigationImpactNumbers): an InvestigationImpact
+ * event, which the folded Investigation step draws under the summary -
+ * requests, not users, the two services and one of the two SLOs that
+ * count checkout.
+ */
+function impactSummary() {
+  const numbers = {
+    users: { count: 1240, counted: InvestigationImpactCounted.Requests },
+    services: { count: 2 },
+    slos: { affected: 1, total: 2 },
+  };
+
+  return {
+    message: describeInvestigationImpactNumbers(numbers),
+    impactNumbers: investigationImpactNumbersToJSON(numbers),
+  };
+}
+
 function defineInvestigation(spec) {
   if (stallMode) {
     spec = {
@@ -4904,6 +5808,14 @@ if (fixesMode === "many") {
       "The pool exhaustion follows the 17:52 restart. Restarting the deployment brings the configured pool back.",
     commandPlan: kubectlFixPlan(false),
     createdAt: at("18:04", 10),
+    // ?approvals=first|mine: who approved it first, where and when.
+    ...(approvalsMode === "first" || approvalsMode === "mine"
+      ? firstApproval(
+          approvalsMode === "first" ? people.jordan : people.maya,
+          approvalsMode === "first" ? "Slack" : "Dashboard",
+          at("18:06", 20),
+        )
+      : {}),
   });
   insert(AutoRemediationSuggestion, {
     _id: MCP_FIX_SUGGESTION_ID,
@@ -5066,6 +5978,90 @@ if (fixesMode === "rolled-back") {
 
 /*
  * ---------------------------------------------------------------------------
+ * A round that stopped, and a round that found no safe fix (?fixes=
+ * unfinished | no-fix, issues #6436 and #6487). The Remediation step reads
+ * the round of each fix with a run (POST /auto-remediation/round) and says
+ * what it did, as RemediationRound.readForViewer answers it.
+ *
+ * unfinished: OneUptime AI's round on prod-eu-west-1 gave up after three
+ * attempts - the AI provider did not answer within 120 seconds, each time
+ * - after it had checked the HPA and the pods with two kubectl commands.
+ * The plan runner's sweep settled it, in the words it has for a command
+ * round. It changed nothing, so whoever may change the incident may try it
+ * again while the incident is open (?state=ongoing or created): Try again
+ * (POST /auto-remediation/round-try-again) starts it again with a new run,
+ * queued, as RemediationRound.tryAgain does, and ?fail=round-try-again
+ * refuses it with the server's words for a project at its daily AI limit.
+ *
+ * no-fix: the round finished without a fix and said why (explain_no_fix):
+ * the fixes it ruled out, with the commands each would run and why not,
+ * beside the commands it checked with - three ran, and one kubectl refused
+ * - and four queries of the project's telemetry.
+ * ---------------------------------------------------------------------------
+ */
+const UNFINISHED_ROUND_SUGGESTION_ID = uuid("93000000", 10);
+const NO_FIX_ROUND_SUGGESTION_ID = uuid("93000000", 11);
+const MCP_NO_FIX_ROUND_SUGGESTION_ID = uuid("93000000", 12);
+const UNFINISHED_ROUND_RUN_ID = ID.aiRun(11);
+const NO_FIX_ROUND_RUN_ID = ID.aiRun(12);
+const MCP_NO_FIX_ROUND_RUN_ID = ID.aiRun(14);
+// The run Try again starts.
+const TRIED_AGAIN_ROUND_RUN_ID = ID.aiRun(13);
+const ROUND_PROVIDER_TIMEOUT_ERROR =
+  "OpenAI API request failed: the LLM provider did not respond within 120 seconds.";
+
+if (fixesMode === "unfinished") {
+  insert(AutoRemediationSuggestion, {
+    _id: UNFINISHED_ROUND_SUGGESTION_ID,
+    incidentId: new ObjectID(ID.incident(INCIDENT_NUMBER)),
+    status: "NoneApplicable",
+    suggestionType: "CommandPlan",
+    ruleNameSnapshot: 'AI remediation for cluster "prod-eu-west-1"',
+    kubernetesClusterId: new ObjectID(ID.kubernetesCluster(1)),
+    aiRunId: new ObjectID(UNFINISHED_ROUND_RUN_ID),
+    rationaleMarkdown:
+      "The AI fix did not finish — the planning run failed. Nothing was run or proposed.",
+    createdAt: at("18:04", 10),
+  });
+}
+
+if (fixesMode === "no-fix") {
+  insert(AutoRemediationSuggestion, {
+    _id: NO_FIX_ROUND_SUGGESTION_ID,
+    incidentId: new ObjectID(ID.incident(INCIDENT_NUMBER)),
+    status: "NoneApplicable",
+    suggestionType: "CommandPlan",
+    ruleNameSnapshot: 'AI remediation for cluster "prod-eu-west-1"',
+    kubernetesClusterId: new ObjectID(ID.kubernetesCluster(1)),
+    aiRunId: new ObjectID(NO_FIX_ROUND_RUN_ID),
+    rationaleMarkdown:
+      "checkout-api's pods are healthy and the HPA has room to scale. The latency began with the 17:52 rollout, and rolling it back is not safe, so OneUptime AI proposes no change.",
+    createdAt: at("18:04", 10),
+  });
+}
+
+/*
+ * mcp-no-fix (#6526): with no AI rule set up, OneUptime AI worked on the
+ * incident through the project's MCP servers and found no safe fix. Its
+ * plan holds no change: the scale-out it considered is one it ruled out.
+ */
+if (fixesMode === "mcp-no-fix") {
+  insert(AutoRemediationSuggestion, {
+    _id: MCP_NO_FIX_ROUND_SUGGESTION_ID,
+    incidentId: new ObjectID(ID.incident(INCIDENT_NUMBER)),
+    status: "NoneApplicable",
+    suggestionType: "McpToolCalls",
+    ruleNameSnapshot: "OneUptime AI",
+    aiRunId: new ObjectID(MCP_NO_FIX_ROUND_RUN_ID),
+    mcpToolCallPlan: { calls: [] },
+    rationaleMarkdown:
+      "checkout-api already runs the 8 tasks its service allows, and every task is healthy, so scaling out is not possible and would not help. OneUptime AI proposes no change.",
+    createdAt: at("18:04", 10),
+  });
+}
+
+/*
+ * ---------------------------------------------------------------------------
  * A runbook that waits, and a fix approved in Slack (?fixes=runbook,
  * #5519's follow-ups). The rule "Checkout fixes" proposed the runbook
  * "Restart checkout-api pods" at 18:03, with how it went the last times
@@ -5120,6 +6116,346 @@ if (fixesMode === "runbook") {
   });
 }
 
+/*
+ * The first of two approvals, as the server records it
+ * (AutoRemediationSuggestionService.attemptFirstApproval): who, from where
+ * and when.
+ */
+function firstApproval(user, from, when) {
+  return {
+    firstApprovedByUser: user,
+    firstApprovedByUserId: user.id,
+    firstApprovedFrom: from,
+    firstApprovedAt: when,
+  };
+}
+
+/*
+ * A fix's round (POST /auto-remediation/round, ?fixes=unfinished | no-fix),
+ * as RemediationRound.readForViewer answers it: the run, how its attempts
+ * started and ended - never a tool or its arguments - the commands it
+ * checked with, how many other checks it made, why it found no fix, what
+ * it changed, and whether the reader may try it again: only a round that
+ * stopped without its answer and changed nothing, on an open incident.
+ */
+const ROUND_APPLIED_NOTHING = {
+  commandCount: 0,
+  changeCount: 0,
+  isRunbookStarted: false,
+};
+
+function roundRunJson(data) {
+  const run = make(AIRun, {
+    _id: data.runId,
+    status: data.status,
+    createdAt: data.createdAt,
+    ...(data.startedAt ? { startedAt: data.startedAt } : {}),
+    ...(data.completedAt ? { completedAt: data.completedAt } : {}),
+    ...(data.errorMessage ? { errorMessage: data.errorMessage } : {}),
+  });
+  return BaseModel.toJSONArray([run], AIRun)[0];
+}
+
+function roundEventsJson(runId, entries) {
+  return BaseModel.toJSONArray(
+    entries.map((entry, index) => {
+      return make(AIRunEvent, {
+        _id: uuid(
+          runId === UNFINISHED_ROUND_RUN_ID ? "8c000000" : "8d000000",
+          index + 1,
+        ),
+        sequence: index + 1,
+        eventType: entry.eventType,
+        createdAt: entry.at,
+        resultSummary: entry.resultSummary || {},
+      });
+    }),
+    AIRunEvent,
+  );
+}
+
+/*
+ * The unfinished round's three attempts, as AIRunRetryPolicy records them:
+ * each start, and each end - the provider did not answer within 120
+ * seconds - the last one ending the run.
+ */
+function unfinishedRoundEvents() {
+  const attempts = [
+    { startedAt: at("18:04", 12), endedAt: at("18:06", 20) },
+    { startedAt: at("18:06", 50), endedAt: at("18:08", 52) },
+    { startedAt: at("18:09", 22), endedAt: at("18:11", 24) },
+  ];
+  const entries = [];
+  attempts.forEach((attempt, index) => {
+    const isLast = index === attempts.length - 1;
+    entries.push({
+      eventType: AIRunEventType.RunStarted,
+      at: attempt.startedAt,
+    });
+    entries.push({
+      eventType: isLast
+        ? AIRunEventType.RunFailed
+        : AIRunEventType.AttemptEnded,
+      at: attempt.endedAt,
+      resultSummary: {
+        attemptEnd: {
+          outcome: isLast ? "GaveUp" : "WillRetry",
+          failureKind: "ProviderTimeout",
+          attempt: index + 1,
+          maxAttempts: attempts.length,
+          timeoutInSeconds: 120,
+          ...(isLast
+            ? {}
+            : { nextAttemptAt: iso(attempts[index + 1].startedAt) }),
+        },
+        errorMessage: ROUND_PROVIDER_TIMEOUT_ERROR,
+      },
+    });
+  });
+  return roundEventsJson(UNFINISHED_ROUND_RUN_ID, entries);
+}
+
+function roundCheck(command, why, status, when, error) {
+  return { command, why, status, at: iso(when), error: error || "" };
+}
+
+/*
+ * A read of one of the project's MCP servers, as the round lists it
+ * (#6526): its server and tool, never what it was called with.
+ */
+function roundMcpCheck(server, tool, why, status, when, error) {
+  return {
+    command: "",
+    mcpTool: { server, tool },
+    why,
+    status,
+    at: iso(when),
+    error: error || "",
+  };
+}
+
+function remediationRound(suggestionId) {
+  const record = table(AutoRemediationSuggestion).find((row) => {
+    return String(row._id) === String(suggestionId);
+  });
+  if (!record || !record.aiRunId) {
+    throw fail(
+      400,
+      "Auto-remediation suggestion not found (or you do not have access to it).",
+    );
+  }
+  const runId = String(record.aiRunId);
+
+  // The round Try again started: queued, with nothing done yet.
+  if (runId === TRIED_AGAIN_ROUND_RUN_ID) {
+    return {
+      run: roundRunJson({ runId, status: AIRunStatus.Queued, createdAt: NOW }),
+      events: [],
+      checks: [],
+      otherCheckCount: 0,
+      explanation: null,
+      appliedSteps: ROUND_APPLIED_NOTHING,
+      mayTryAgain: false,
+    };
+  }
+
+  if (runId === UNFINISHED_ROUND_RUN_ID) {
+    return {
+      run: roundRunJson({
+        runId,
+        status: AIRunStatus.Error,
+        createdAt: at("18:04", 10),
+        startedAt: at("18:04", 12),
+        completedAt: at("18:11", 24),
+        errorMessage: ROUND_PROVIDER_TIMEOUT_ERROR,
+      }),
+      events: unfinishedRoundEvents(),
+      checks: [
+        roundCheck(
+          "kubectl get hpa checkout-api -n checkout",
+          "See whether the HPA is pinned at its ceiling.",
+          "ran",
+          at("18:05", 2),
+        ),
+        roundCheck(
+          "kubectl top pods -n checkout -l app=checkout-api",
+          "Compare each pod's memory with its request.",
+          "ran",
+          at("18:05", 40),
+        ),
+      ],
+      otherCheckCount: 0,
+      explanation: null,
+      appliedSteps: ROUND_APPLIED_NOTHING,
+      // It changed nothing: the incident's state is all that is left.
+      mayTryAgain: !isResolved,
+    };
+  }
+
+  // A fix through MCP servers that found no safe fix (#6526).
+  if (runId === MCP_NO_FIX_ROUND_RUN_ID) {
+    return {
+      run: roundRunJson({
+        runId,
+        status: AIRunStatus.Completed,
+        createdAt: at("18:04", 10),
+        startedAt: at("18:04", 12),
+        completedAt: at("18:06", 5),
+      }),
+      events: roundEventsJson(runId, [
+        { eventType: AIRunEventType.RunStarted, at: at("18:04", 12) },
+        { eventType: AIRunEventType.RunCompleted, at: at("18:06", 5) },
+      ]),
+      checks: [
+        roundMcpCheck(
+          "AWS",
+          "ecs_describe_services",
+          "See how many tasks checkout-api runs, and its most.",
+          "ran",
+          at("18:04", 38),
+        ),
+        roundMcpCheck(
+          "AWS",
+          "cloudwatch_get_metric_data",
+          "Compare the tasks' CPU and memory with their limits.",
+          "ran",
+          at("18:05", 2),
+        ),
+        roundMcpCheck(
+          "AWS",
+          "logs_filter_log_events",
+          "Look for the timeouts in the service's logs.",
+          "failed",
+          at("18:05", 25),
+          "ThrottlingException: Rate exceeded",
+        ),
+      ],
+      otherCheckCount: 2,
+      explanation: {
+        reason:
+          "checkout-api already runs the 8 tasks its service allows, and every task is healthy, so scaling out is not possible and would not help.",
+        ruledOutFixes: [
+          {
+            fix: "Scale the ECS service checkout-api out to 12 tasks",
+            commands: [],
+            whyNot:
+              "Not allowed: the service's auto scaling caps it at 8 tasks, and raising the cap is a change for a person to make.",
+          },
+        ],
+      },
+      appliedSteps: ROUND_APPLIED_NOTHING,
+      mayTryAgain: false,
+    };
+  }
+
+  return {
+    run: roundRunJson({
+      runId,
+      status: AIRunStatus.Completed,
+      createdAt: at("18:04", 10),
+      startedAt: at("18:04", 12),
+      completedAt: at("18:06", 30),
+    }),
+    events: roundEventsJson(runId, [
+      { eventType: AIRunEventType.RunStarted, at: at("18:04", 12) },
+      { eventType: AIRunEventType.RunCompleted, at: at("18:06", 30) },
+    ]),
+    checks: [
+      roundCheck(
+        "kubectl get hpa checkout-api -n checkout",
+        "See whether the HPA has room to scale.",
+        "ran",
+        at("18:04", 40),
+      ),
+      roundCheck(
+        "kubectl top pods -n checkout -l app=checkout-api",
+        "Compare each pod's CPU and memory with its limits.",
+        "ran",
+        at("18:05", 1),
+      ),
+      roundCheck(
+        "kubectl rollout history deployment/checkout-api -n checkout",
+        "Find what changed before the latency rose.",
+        "ran",
+        at("18:05", 20),
+      ),
+      roundCheck(
+        "kubectl get events -n checkout --field-selector type=Warning",
+        "Look for evictions and failed probes.",
+        "failed",
+        at("18:05", 41),
+        'Error from server (Forbidden): events is forbidden: User "system:serviceaccount:oneuptime:oneuptime-agent" cannot list resource "events" in API group "" in the namespace "checkout"',
+      ),
+    ],
+    otherCheckCount: 4,
+    explanation: {
+      reason:
+        "checkout-api's pods are healthy and the HPA has room to scale. The latency began with the 17:52 rollout, and rolling it back is not safe: that release also changed the database schema.",
+      ruledOutFixes: [
+        {
+          fix: "Roll checkout-api back to the revision before the 17:52 rollout",
+          commands: [
+            "kubectl rollout undo deployment/checkout-api -n checkout",
+          ],
+          whyNot:
+            "Not safe: the 17:52 release ran a database migration, and the revision before it does not read the new schema.",
+        },
+        {
+          fix: "Restart checkout-api's pods",
+          commands: [
+            "kubectl rollout restart deployment/checkout-api -n checkout",
+          ],
+          whyNot:
+            "Would not fix the cause: the pods are healthy, and new pods run the same release.",
+        },
+        {
+          fix: "Scale checkout-api out to 6 replicas",
+          commands: [
+            "kubectl scale deployment/checkout-api -n checkout --replicas=6",
+          ],
+          whyNot:
+            "Would not fix the cause: CPU and memory are well under their limits, so more replicas would not make each request faster.",
+        },
+      ],
+    },
+    appliedSteps: ROUND_APPLIED_NOTHING,
+    mayTryAgain: false,
+  };
+}
+
+/*
+ * Try again on a round that stopped (POST /auto-remediation/round-try-
+ * again), as RemediationRound.tryAgain does: the fix names a new run and is
+ * being worked out again, with nothing the last run left on it. Refused in
+ * the server's words: ?fail=round-try-again as for a project at its daily
+ * AI limit, a resolved incident, and a round that has moved on.
+ */
+function tryRoundAgain(suggestionId) {
+  const record = table(AutoRemediationSuggestion).find((row) => {
+    return String(row._id) === String(suggestionId);
+  });
+  const refuse = (refusal) => {
+    return fail(400, REMEDIATION_ROUND_TRY_AGAIN_REFUSALS[refusal]);
+  };
+  if (failures.has("round-try-again")) {
+    throw refuse(RemediationRoundTryAgainRefusal.LimitReached);
+  }
+  if (
+    !record ||
+    String(record.aiRunId) !== UNFINISHED_ROUND_RUN_ID ||
+    record.status !== "NoneApplicable"
+  ) {
+    throw refuse(RemediationRoundTryAgainRefusal.AlreadyStarted);
+  }
+  if (isResolved) {
+    throw refuse(RemediationRoundTryAgainRefusal.IncidentResolved);
+  }
+  record.status = "Planning";
+  record.aiRunId = new ObjectID(TRIED_AGAIN_ROUND_RUN_ID);
+  delete record.rationaleMarkdown;
+  return { runId: TRIED_AGAIN_ROUND_RUN_ID };
+}
+
 // Approve & Run (POST /auto-remediation/approve) on a fix that waits.
 function approveFix(suggestionId) {
   const record = table(AutoRemediationSuggestion).find((row) => {
@@ -5134,6 +6470,29 @@ function approveFix(suggestionId) {
   if (!record || record.status !== "Suggested") {
     throw fail(400, "Only suggested remediations can be approved.");
   }
+  /*
+   * ?approvals=: the kubectl fix holds a riskier change and the project
+   * asks two people to approve one, as RemediationApproval.approve
+   * decides: the first approval is recorded and runs nothing, the first
+   * approver's own press again is refused, and someone else's runs it.
+   */
+  if (approvalsMode && String(record._id) === KUBECTL_FIX_SUGGESTION_ID) {
+    if (!record.firstApprovedByUserId) {
+      Object.assign(
+        record,
+        firstApproval(people.maya, "Dashboard", new Date()),
+      );
+      return {
+        suggestionId: String(record._id),
+        status: "Suggested",
+        suggestionType: "CommandPlan",
+        isWaitingForSecondApproval: true,
+      };
+    }
+    if (String(record.firstApprovedByUserId) === String(people.maya.id)) {
+      throw fail(400, ALREADY_APPROVED_FIRST_MESSAGE);
+    }
+  }
   record.status = "Approved";
   // Who approved it and when, as the server stamps them.
   record.approvedAt = new Date();
@@ -5142,6 +6501,11 @@ function approveFix(suggestionId) {
   if (String(record._id) === KUBECTL_FIX_SUGGESTION_ID) {
     record.commandPlan = kubectlFixPlan(true);
   }
+  return {
+    suggestionId: String(record._id),
+    status: "Approved",
+    suggestionType: record.suggestionType,
+  };
 }
 
 // Dismiss (POST /auto-remediation/dismiss) on a fix that waits.
@@ -5376,18 +6740,20 @@ if (hasReport) {
  * incident or alert is linked to, recorded in its activity as the server
  * does (LinkedInfrastructureContext.buildActivityNote): the resources, by
  * kind (LinkedAffectedResourceType) and name, and how many open or recent
- * alerts were on them. `message` is the server's English; the card words it
+ * alerts were on them. `message` is the server's English, each kind's noun
+ * as the middle of its sentence says it (describeActivityResource: "host
+ * checkout-api-7f9c", "Docker host checkout-api-7f9c"); the card words it
  * from the data, in the reader's language.
  */
 const LINKED_KIND_NOUNS = {
-  Host: "Host",
+  Host: "host",
   DockerHost: "Docker host",
   KubernetesCluster: "Kubernetes cluster",
-  DatabaseServer: "Database",
-  CloudResource: "Cloud resource",
+  DatabaseServer: "database",
+  CloudResource: "cloud resource",
   // An App Platforms environment, as buildActivityNote records it.
-  CloudEnvironment: "Cloud environment",
-  Service: "Service",
+  CloudEnvironment: "cloud environment",
+  Service: "service",
 };
 
 const INCIDENT_LINKED_RESOURCES = [
@@ -5489,7 +6855,7 @@ const FOLLOW_UP_ALERT_NUMBER = 318;
 const FOLLOW_UP_ALERT_TITLE = "High CPU on checkout-api-7f9c";
 const followUpWindow = { start: at("17:49", 5), end: at("18:04", 5) };
 
-const FOLLOW_UP_LEAD = `**Checked again** after alert #${FOLLOW_UP_ALERT_NUMBER} opened on Host checkout-api-7f9c, 3 minutes after this incident was declared: ${FOLLOW_UP_ALERT_TITLE}.`;
+const FOLLOW_UP_LEAD = `**Checked again** after alert #${FOLLOW_UP_ALERT_NUMBER} opened on host checkout-api-7f9c, 3 minutes after this incident was declared: ${FOLLOW_UP_ALERT_TITLE}.`;
 
 const FOLLOW_UP_CITATIONS = [
   {
@@ -5690,7 +7056,7 @@ if (linkedMode === "followup") {
     ],
     contextNotes: [
       {
-        message: `Checking again: alert #${FOLLOW_UP_ALERT_NUMBER} opened on Host "checkout-api-7f9c" after the first analysis`,
+        message: `Checking again: alert #${FOLLOW_UP_ALERT_NUMBER} opened on host checkout-api-7f9c after the first analysis`,
         severity: "Info",
         followUpCheck: {
           alertNumber: FOLLOW_UP_ALERT_NUMBER,
@@ -5827,6 +7193,14 @@ function buildEvents(investigation, options) {
         0,
       );
     }
+    // After the TL;DR, as the engine records it.
+    if (options.impact) {
+      push(
+        AIRunEventType.InvestigationImpact,
+        { resultSummary: options.impact },
+        0,
+      );
+    }
     if (!options.skipRunCompleted) {
       push(AIRunEventType.RunCompleted, {}, 0);
     }
@@ -5837,6 +7211,42 @@ function buildEvents(investigation, options) {
       {
         resultSummary: {
           errorMessage: "LLM provider returned 529 Overloaded three times.",
+        },
+      },
+      0,
+    );
+  }
+  /*
+   * The attempt ended without the report, and the run waits before its
+   * next one (issue #6437): the model call that ran out of time, and the
+   * attempt's end, as AIRunRetryPolicy records them.
+   */
+  if (options.ending === "retrying") {
+    push(AIRunEventType.LlmCallStarted, {}, 120000);
+    push(
+      AIRunEventType.LlmCallFailed,
+      {
+        resultSummary: {
+          errorMessage:
+            "OpenAI API request failed: the LLM provider did not respond within 120 seconds.",
+        },
+      },
+      0,
+    );
+    push(
+      AIRunEventType.AttemptEnded,
+      {
+        resultSummary: {
+          errorMessage:
+            "OpenAI API request failed: the LLM provider did not respond within 120 seconds.",
+          attemptEnd: {
+            outcome: "WillRetry",
+            failureKind: "ProviderTimeout",
+            attempt: 1,
+            maxAttempts: 3,
+            nextAttemptAt: iso(options.retryAt),
+            timeoutInSeconds: 120,
+          },
         },
       },
       0,
@@ -5904,13 +7314,22 @@ function clusterAccessRows() {
 
 /*
  * Why a record was not investigated, as InvestigationEligibility writes it
- * for the off modes: the server's own English (the card reads only the code
- * and whether it was recorded).
+ * for the off modes: the server's own English, for API readers. The card
+ * words a reason itself from its code, whether it was recorded and its
+ * facts (InvestigationNotStartedWords, #6656), so none of this English is
+ * drawn.
  */
 function aiOffReason(investigation) {
   const kind = investigation.subjectType;
   const isRecorded = decidedMode === "recorded";
   const code = AI_OFF_CODES[aiMode];
+  /*
+   * Incident #1042 is SEV-2 and Alert #311 is High; the minimum is the
+   * severity above each. The server sends both names as facts beside its
+   * English (InvestigationEligibility.getFacts), and the card says them.
+   */
+  const severityName = kind === "alert" ? "High" : "SEV-2";
+  const minimumSeverityName = kind === "alert" ? "Critical" : "SEV-1";
   const words = {
     ai_disabled: {
       title: isRecorded
@@ -5919,15 +7338,18 @@ function aiOffReason(investigation) {
       description: isRecorded
         ? `AI was disabled for this project when this ${kind} was created, so its automatic investigation did not start.`
         : "AI is currently disabled for this project, so new automatic investigations cannot start.",
-      nextStep:
-        "Review project AI settings (Project Settings → AI → AI Features) for new records. Existing records are not automatically retried when AI is enabled.",
+      nextStep: isRecorded
+        ? "Review the Enable AI switch under Project Settings → AI → AI Features for new records. Existing records are not automatically retried when AI is enabled."
+        : "Turn on Enable AI under Project Settings → AI → AI Features to investigate new records. Existing records are not automatically retried.",
     },
     automatic_investigation_disabled: {
       title: isRecorded
         ? `Automatic ${kind} investigation was off at creation`
         : `Automatic ${kind} investigation is currently turned off`,
       description: `Automatic investigation was not enabled for ${kind}s when this ${kind} was created. Alerts and incidents have separate investigation settings.`,
-      nextStep: `Review automatic ${kind} investigation settings for new ${kind}s. Enabling investigation later does not automatically retry this ${kind}.`,
+      nextStep: isRecorded
+        ? `Review the Investigate new ${kind}s switch under ${kind === "alert" ? "Alerts" : "Incidents"} → AI → Settings for new ${kind}s. Turning it on later does not automatically retry this ${kind}.`
+        : `Turn on Investigate new ${kind}s under ${kind === "alert" ? "Alerts" : "Incidents"} → AI → Settings for new ${kind}s. Existing records are not automatically retried.`,
     },
     no_investigation_rule_matched: {
       title: isRecorded
@@ -5938,11 +7360,12 @@ function aiOffReason(investigation) {
     },
     severity_below_threshold: {
       title: isRecorded
-        ? "Severity was below the investigation threshold at creation"
-        : "Severity is below the current investigation threshold",
-      description: `When this ${kind} was created, its SEV-3 severity did not meet the minimum SEV-2 investigation severity.`,
-      nextStep:
-        "Review the minimum investigation severity in AI settings. Changes apply to new records and do not retry this record.",
+        ? "Severity was below the minimum for AI investigation at creation"
+        : "Severity is currently below the minimum for AI investigation",
+      description: isRecorded
+        ? `When this ${kind} was created, its ${severityName} severity did not meet the minimum severity for AI investigation (${minimumSeverityName}).`
+        : `This ${kind}'s ${severityName} severity does not meet the minimum severity for AI investigation (${minimumSeverityName}).`,
+      nextStep: `Review the minimum severity for AI investigation under ${kind === "alert" ? "Alerts" : "Incidents"} → AI → Settings → More settings. Changes apply to new records and do not retry this record.`,
     },
   }[code];
   return {
@@ -5950,6 +7373,9 @@ function aiOffReason(investigation) {
     ...words,
     source: isRecorded ? "recorded" : "current_configuration",
     evaluatedAt: iso(investigation.createdAt),
+    ...(code === "severity_below_threshold"
+      ? { facts: { severityName, minimumSeverityName } }
+      : {}),
   };
 }
 
@@ -5998,9 +7424,11 @@ function investigationPayload(investigation) {
     };
   }
 
+  // Try again starts a new run: its own id, queued now.
+  const triedAgainRunId = triedAgain.get(String(investigation.subjectId));
   const run = make(AIRun, {
-    _id: investigation.runId,
-    createdAt: investigation.createdAt,
+    _id: triedAgainRunId || investigation.runId,
+    createdAt: triedAgainRunId ? NOW : investigation.createdAt,
     llmCallCount: 0,
     toolCallCount: 0,
     totalTokens: 0,
@@ -6012,9 +7440,29 @@ function investigationPayload(investigation) {
   let isAnalysisPending = false;
   const toolCount = investigation.citations.length;
 
-  // A waiting record someone started with Investigate now is queued.
-  if (aiMode === "queued" || isWaitingMode) {
+  /*
+   * A waiting record someone started with Investigate now is queued, and so
+   * is the new run of one someone tried again.
+   */
+  if (aiMode === "queued" || isWaitingMode || triedAgainRunId) {
     run.status = AIRunStatus.Queued;
+  } else if (aiMode === "retrying") {
+    /*
+     * Between attempts (issue #6437): its first attempt ran out of time
+     * with the AI provider four minutes ago, and it tries again in two.
+     */
+    const startedAt = new Date(NOW.getTime() - 4 * MINUTE);
+    const retryAt = new Date(NOW.getTime() + RETRY_IN_MINUTES * MINUTE);
+    run.status = AIRunStatus.Queued;
+    run.startedAt = startedAt;
+    run.retryAt = retryAt;
+    run.llmCallCount = 2;
+    run.toolCallCount = 4;
+    run.totalTokens = 10230;
+    events = buildEvents(
+      { ...investigation, startedAt },
+      { toolCount: 4, ending: "retrying", retryAt },
+    );
   } else if (aiMode === "running") {
     run.status = AIRunStatus.Running;
     run.startedAt = investigation.startedAt;
@@ -6022,7 +7470,7 @@ function investigationPayload(investigation) {
     run.toolCallCount = 3;
     run.totalTokens = 9120;
     events = buildEvents(investigation, { toolCount: 3, openTool: true });
-  } else if (aiMode === "failed") {
+  } else if (isFailedMode) {
     run.status = AIRunStatus.Error;
     run.startedAt = investigation.startedAt;
     run.completedAt = new Date(investigation.startedAt.getTime() + 38000);
@@ -6058,6 +7506,11 @@ function investigationPayload(investigation) {
       ending: "completed",
       skipRunCompleted: isPending,
       stall: stallMode ? stallSummary(investigation) : null,
+      // Only the run whose report has the Impact section: #1042's first.
+      impact:
+        impactMode && investigation.analysis === INCIDENT_ANALYSIS
+          ? impactSummary()
+          : null,
     });
     if (isPending) {
       isAnalysisPending = true;
@@ -6073,6 +7526,11 @@ function investigationPayload(investigation) {
 
   const payload = {
     run: runJson,
+    /*
+     * Try again (issue #6438), as AIInvestigationAPI answers it: for a run
+     * that did not finish, to someone who may change the record.
+     */
+    mayTryAgain: aiMode === "failed" && run.status === AIRunStatus.Error,
     events: BaseModel.toJSONArray(events, AIRunEvent),
     analysisMarkdown,
     analysisTldr,
@@ -6182,7 +7640,11 @@ UserUtil.getEmail = () => people.maya.email;
  * ?private=1 incident #1042 is private, and only Checkout SRE's permissions
  * reach it: its page locks what Checkout SRE may not do, saying why.
  */
-const SNAPSHOT_ROLE_MODES = ["view-only-owner", "editor-owner"];
+const SNAPSHOT_ROLE_MODES = [
+  "view-only-owner",
+  "editor-owner",
+  "runbook-blocked",
+];
 const isSnapshotRoleMode = SNAPSHOT_ROLE_MODES.includes(roleMode);
 const INCIDENT_RESPONSE_TEAM_ID = ID.team(5);
 const GLOBAL_PERMISSIONS = [
@@ -6205,7 +7667,14 @@ const snapshotRows = isSnapshotRoleMode
       permissionRow(Permission.UnAuthorizedSsoUser),
       permissionRow(Permission.ProjectUser),
       permissionRow(Permission.ProjectMember, INCIDENT_RESPONSE_TEAM_ID),
-      permissionRow(Permission.Viewer, ID.team(1)),
+      ...(roleMode === "runbook-blocked"
+        ? [
+            {
+              ...permissionRow(Permission.CreateRunbookExecution, ID.team(1)),
+              isBlockPermission: true,
+            },
+          ]
+        : [permissionRow(Permission.Viewer, ID.team(1))]),
       ...(roleMode === "editor-owner"
         ? [permissionRow(Permission.IncidentMember, ID.team(1))]
         : []),
@@ -6248,6 +7717,32 @@ PermissionUtil.getAllPermissions = () => {
   }
   if (roleMode === "viewer") {
     return [Permission.Viewer];
+  }
+  // #10191's customer: gives and hands on roles, takes nobody off one.
+  if (roleMode === "role-editor") {
+    return [
+      Permission.ReadProjectIncident,
+      Permission.ReadIncidentEpisode,
+      Permission.ReadIncidentMember,
+      Permission.CreateIncidentMember,
+      Permission.EditIncidentMember,
+      Permission.ReadIncidentEpisodeRoleMember,
+      Permission.CreateIncidentEpisodeRoleMember,
+      Permission.EditIncidentEpisodeRoleMember,
+    ];
+  }
+  // Gives roles and takes them off, and hands none on.
+  if (roleMode === "role-giver") {
+    return [
+      Permission.ReadProjectIncident,
+      Permission.ReadIncidentEpisode,
+      Permission.ReadIncidentMember,
+      Permission.CreateIncidentMember,
+      Permission.DeleteIncidentMember,
+      Permission.ReadIncidentEpisodeRoleMember,
+      Permission.CreateIncidentEpisodeRoleMember,
+      Permission.DeleteIncidentEpisodeRoleMember,
+    ];
   }
   if (roleMode === "loading") {
     return [];
@@ -6364,11 +7859,35 @@ ModelAPI.updateById = async (options) => {
   ) {
     throw fail(500, PUBLISH_FAILURE_MESSAGE);
   }
+  /*
+   * A role handed on (#10191, #10195): one update of the role's row, which
+   * names another person. ?fail=role-reassign refuses it, as the server
+   * refuses someone whose Edit Incident Member does not reach the incident.
+   */
+  const isRoleRow = [
+    tableName(IncidentMember),
+    tableName(IncidentEpisodeRoleMember),
+  ].includes(modelName);
+  const handsRoleOn =
+    isRoleRow &&
+    Object.prototype.hasOwnProperty.call(options.data || {}, "userId");
+  if (failures.has("role-reassign") && handsRoleOn) {
+    throw fail(403, ROLE_REASSIGN_REFUSAL);
+  }
   const record = (tables.get(modelName)?.records || []).find((item) => {
     return String(item._id) === id;
   });
   if (record) {
     Object.assign(record, options.data);
+    // The row's next read names the person it gives the role to, as the server's join does.
+    if (handsRoleOn) {
+      const person = Object.values(people).find((candidate) => {
+        return String(candidate.id) === String(record.userId);
+      });
+      if (person) {
+        record.user = person;
+      }
+    }
   }
   return new HTTPResponse(200, {}, {});
 };
@@ -8233,6 +9752,37 @@ async function handleApi(method, options) {
   }
 
   /*
+   * What Maya may do on the record its pages are open on (GET
+   * /<record>/record-access/:id, SuiteHelpers/RecordAccessAnswers), with
+   * the grants ?role= gives her. Her teams are those her permission rows
+   * name (?role=view-only-owner, editor-owner), and on a private record
+   * (?private=1) only Checkout SRE's rows reach it: the team owns #1042
+   * and episode #12.
+   */
+  if (method === "GET" && url.includes("/record-access/")) {
+    const access = answerRecordAccess({
+      url,
+      rowsOf: (modelType) => {
+        return tables.get(tableName(modelType))?.records || [];
+      },
+      reader: {
+        isMasterAdmin: UserUtil.isMasterAdmin(),
+        permissions: PermissionUtil.getAllPermissions(),
+        permissionRows: snapshotRows,
+        globalPermissions: GLOBAL_PERMISSIONS,
+        userId: people.maya.id,
+      },
+      unmodelled: (modelName) => {
+        fixture.unhandled.push({ kind: "record-access", modelName });
+      },
+    });
+
+    if (access) {
+      return ok(access);
+    }
+  }
+
+  /*
    * Why a data alert happened (DataAlertExplanationCard), asked only for an
    * alert a data monitor raised: nothing found, so the card draws nothing.
    */
@@ -8242,6 +9792,18 @@ async function handleApi(method, options) {
     url.endsWith("/explanation")
   ) {
     return ok({ explanation: null });
+  }
+
+  /*
+   * A data alert's lineage (AlertLineageDiagram), asked only for an alert
+   * a data monitor raised on a table or pipeline: see "Data alerts".
+   */
+  if (
+    method === "POST" &&
+    url.includes("/data-observability/alerts/") &&
+    url.endsWith("/lineage")
+  ) {
+    return ok(dataAlertLineage(url));
   }
 
   if (
@@ -8271,13 +9833,19 @@ async function handleApi(method, options) {
   /*
    * Investigate now on a waiting record (issue #5074): started, as
    * InvestigationRuleWait.startNow answers, or refused with the server's
-   * words - the project's daily AI limit, for ?fail=investigate-now.
+   * words and their code beside them (#7359) - the project's daily AI
+   * limit, for ?fail=investigate-now.
    */
   if (url.endsWith("/ai-investigation/investigate-now")) {
     if (failures.has("investigate-now")) {
-      throw fail(
+      throw new HTTPErrorResponse(
         400,
-        "This project has reached its own daily AI limit. It resets at midnight UTC.",
+        {
+          message:
+            "The project reached its daily AI limit. OneUptime AI starts again at midnight UTC. A Project Owner or someone with Manage Billing can raise or remove the limit in Project Settings → AI → AI Features → More settings.",
+          refusalCode: "project_daily_limit_reached",
+        },
+        {},
       );
     }
     const investigation =
@@ -8296,6 +9864,51 @@ async function handleApi(method, options) {
     }
     startedNow.add(String(investigation.subjectId));
     return ok({ runId: investigation.runId });
+  }
+
+  /*
+   * Try again on an investigation that did not finish (issue #6438): a new
+   * run, queued, as InvestigationTryAgain starts one - the record's next
+   * read answers it - or refused with the server's words and their code
+   * beside them (#7359, Types/AI/AiRunRefusal): OneUptime AI switched off,
+   * for ?fail=investigation-try-again, and a run that is not one to try
+   * again (queued or running already, or someone else's to start).
+   */
+  if (method === "POST" && url.endsWith("/ai-investigation/try-again")) {
+    if (failures.has("investigation-try-again")) {
+      throw new HTTPErrorResponse(
+        400,
+        {
+          message:
+            "OneUptime AI is switched off for this project. A Project Owner or someone with Manage Billing can turn it on in Project Settings > AI > AI Features.",
+          refusalCode: "ai_off",
+        },
+        {},
+      );
+    }
+    const isAlert = body.subjectType === "alert";
+    const investigation = isAlert
+      ? investigations.alert
+      : investigations.incident;
+    if (
+      aiMode !== "failed" ||
+      String(body.subjectId) !== String(investigation.subjectId) ||
+      triedAgain.has(String(investigation.subjectId))
+    ) {
+      throw new HTTPErrorResponse(
+        400,
+        {
+          message: `This ${isAlert ? "alert" : "incident"}'s investigation is queued or running already.`,
+          refusalCode: isAlert
+            ? "alert_investigation_running"
+            : "incident_investigation_running",
+        },
+        {},
+      );
+    }
+    const newRunId = ID.aiRun(100 + triedAgain.size + 1);
+    triedAgain.set(String(investigation.subjectId), newRunId);
+    return ok({ runId: newRunId });
   }
 
   if (url.includes("/ai-investigation/evidence")) {
@@ -8417,6 +10030,15 @@ async function handleApi(method, options) {
   }
 
   /*
+   * GET /who-was-told/<incident|alert>/<record id>: who OneUptime told about
+   * the record, by what, and what failed, for its Who Was Told card (see
+   * "Who was told" above). ?fail=who-was-told refuses it.
+   */
+  if (method === "GET" && url.includes("/who-was-told/")) {
+    return whoWasTold(url);
+  }
+
+  /*
    * Page now on a page OneUptime AI holds (?hold=): the record's held runs
    * page at once (see "On-call runs" above). ?fail=page-now refuses it.
    */
@@ -8452,10 +10074,21 @@ async function handleApi(method, options) {
     return ok(tryAgain(body));
   }
 
+  /*
+   * A fix's round (?fixes=unfinished | no-fix | mcp-no-fix), and Try again
+   * on one that stopped: started again, or refused.
+   */
+  if (method === "POST" && url.endsWith("/auto-remediation/round")) {
+    return ok(remediationRound(body.suggestionId));
+  }
+
+  if (method === "POST" && url.endsWith("/auto-remediation/round-try-again")) {
+    return ok(tryRoundAgain(body.suggestionId));
+  }
+
   // Approve & Run and Dismiss on a fix that waits (?fixes=many).
   if (method === "POST" && url.endsWith("/auto-remediation/approve")) {
-    approveFix(body.suggestionId);
-    return ok({});
+    return ok(approveFix(body.suggestionId));
   }
 
   if (method === "POST" && url.endsWith("/auto-remediation/dismiss")) {
@@ -8484,6 +10117,50 @@ async function handleApi(method, options) {
 
   if (callTranscriptAnswer) {
     return callTranscriptAnswer;
+  }
+
+  /*
+   * Who approves this kind of public note (POST <note path>/approval/policy,
+   * PublicNoteApprovalRoutes), read by the feed's Add Public Note: nobody.
+   * The workspace asks for no approval, as a project does until its owner
+   * turns it on, so a note is published as it is posted.
+   */
+  if (method === "POST" && url.endsWith("/approval/policy")) {
+    return ok({ isRequired: false, steps: [] });
+  }
+
+  /*
+   * Whether a public note posted now is on a status page and notifies anyone
+   * (POST /<event>/public-note-reach, Types/StatusPage/PublicNoteReach),
+   * asked by the feed's Add Public Note: incident #1042, episode #12 and
+   * maintenance event #58 are each on a status page that notifies its
+   * subscribers, so a note posted now is shown there and tells them - no
+   * reason.
+   */
+  if (method === "POST" && url.endsWith("/public-note-reach")) {
+    return ok({ nothingSentReason: null });
+  }
+
+  /*
+   * Whether the status pages #58 is on show maintenance events and notify
+   * their subscribers (POST /scheduled-maintenance/reach,
+   * Types/StatusPage/PickedStatusPagesReach), asked by its header's band
+   * while it waits to be published (?publish=later): Acme Commerce Status
+   * does both, so its subscribers are told it is scheduled when it is
+   * published - no reason.
+   */
+  if (method === "POST" && url.endsWith("/scheduled-maintenance/reach")) {
+    return ok({ nothingSentReason: null });
+  }
+
+  /*
+   * Form submission follow-up thread on an incident, alert or scheduled
+   * maintenance event (GET /api/form-follow-up/:recordType/:recordId).
+   * None of this fixture's records came from a form submission, so an empty
+   * answer hides FormFollowUpRecordCard cleanly.
+   */
+  if (method === "GET" && url.includes("/form-follow-up/")) {
+    return ok({});
   }
 
   fixture.unhandled.push({ kind: "api", method, url });
@@ -8843,14 +10520,33 @@ async function loadTranslation(lang) {
  */
 followLanguageForDates(i18next);
 
-await i18next.use(initReactI18next).init({
-  lng: language,
-  fallbackLng: language,
-  resources: { [language]: { translation: await loadTranslation(language) } },
-  interpolation: { escapeValue: false },
-  keySeparator: false,
-  nsSeparator: false,
-});
+/*
+ * Code in an Arabic or Persian sentence - a file's extension, ".vtt" - is
+ * drawn as it is written, as the Dashboard's own setup draws it
+ * (Dashboard/src/Utils/i18n, Common/UI/Utils/CodeReadsAsWritten): set
+ * apart as the sentence is handed to the page, and copied without the
+ * marks that set it apart. Without it the page drew the Add transcript
+ * dialog's ".vtt" as "vtt." on a Persian page, as the Dashboard never does
+ * (issue #7419). The rules are handed over rather than fetched, as a page
+ * that bundles them does.
+ */
+setCodeApartWith(setCodeApartInSentence);
+leaveIsolatesOutOfCopiedText();
+
+await i18next
+  .use(initReactI18next)
+  .use(codeReadsAsWrittenPostProcessor)
+  .init({
+    lng: language,
+    fallbackLng: language,
+    resources: {
+      [language]: { translation: await loadTranslation(language) },
+    },
+    postProcess: [CODE_READS_AS_WRITTEN_POST_PROCESSOR],
+    interpolation: { escapeValue: false },
+    keySeparator: false,
+    nsSeparator: false,
+  });
 if (params.get("dir") === "auto") {
   // As the Dashboard does: <html lang> and its reading direction.
   setPageLanguage(language);
@@ -9048,6 +10744,7 @@ function FixtureApp() {
           />
         </Routes>
       </div>
+      <ToastRegion />
     </>
   );
 }

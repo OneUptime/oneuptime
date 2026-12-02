@@ -20,6 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import { serveCoverageFrom } from "./MonitorCoverageServer";
 
 /*
  * The page of a virtual machine, a datastore and a cluster inside a vCenter
@@ -194,6 +195,7 @@ import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/P
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PAGE_PROPS: PageComponentProps = {
   pageRoute: new Route(BASE),
@@ -390,6 +392,13 @@ beforeEach(() => {
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
+  /*
+   * A part's alerts card asks the server which of its recommended alerts a
+   * monitor covers (#11074): none does yet.
+   */
+  serveCoverageFrom(() => {
+    return [];
+  });
 });
 
 afterEach(() => {
@@ -419,6 +428,9 @@ describe("a virtual machine's page", () => {
         latestMemoryPercent: 90.6,
         maxMemoryBytes: 64 * GIB,
         memorySwappedBytes: 1.5 * GIB,
+        // The host swaps it out now: what is critical (#11157).
+        memorySwapOutBytesPerSecond: 2 * 1024 * 1024,
+        memorySwapInBytesPerSecond: 0,
         cpuReadinessPercent: 6.2,
         latestDiskBytes: 410 * GIB,
         maxDiskBytes: 500 * GIB,
@@ -451,12 +463,14 @@ describe("a virtual machine's page", () => {
     expect(chips).toHaveTextContent("500 GiB provisioned");
     expect(chips).not.toHaveTextContent("Pool");
 
-    // Its own row reads "This VM", critical, with how much the host swaps.
+    // Its own row reads "This VM", critical, with how fast the host swaps it out.
     expect(attentionRows("vmware-vm-attention")).toEqual([
       {
         key: "VirtualMachine:vm/db-primary-uuid",
         severity: "critical",
-        text: expect.stringContaining("1.5 GiB of memory swapped by the host"),
+        text: expect.stringContaining(
+          "Host swapping memory out at 2.0\u00A0MiB/s",
+        ),
       },
     ]);
     expect(screen.getByTestId("vmware-vm-attention")).toHaveTextContent(
@@ -470,7 +484,39 @@ describe("a virtual machine's page", () => {
     expect(tiles).toHaveTextContent("82.0%");
   });
 
-  test("the VM alerts: all seven, the ones that mean trouble first, and one step to turn them on", async () => {
+  test("Running in red opens why: the host's swapping, as This VM", async () => {
+    mockRowsByKind["VirtualMachine"] = [
+      vm("db-primary", {
+        latestCpuPercent: 78.4,
+        latestMemoryBytes: 58 * GIB,
+        latestMemoryPercent: 90.6,
+        maxMemoryBytes: 64 * GIB,
+        memorySwappedBytes: 1.5 * GIB,
+        memorySwapOutBytesPerSecond: 2 * 1024 * 1024,
+        memorySwapInBytesPerSecond: 0,
+      }),
+    ];
+    await openVm("db-primary");
+
+    const status: HTMLElement = screen.getByTestId("vmware-vm-hero-status");
+    expect(status.tagName).toBe("BUTTON");
+    fireEvent.click(status);
+
+    const row: HTMLElement = screen.getByTestId(
+      "vmware-vm-hero-status-dialog-item",
+    );
+    expect(row).toHaveAttribute(
+      "data-key",
+      "VirtualMachine:vm/db-primary-uuid",
+    );
+    expect(row).toHaveAttribute("data-current", "true");
+    expect(
+      within(row).getByTestId("vmware-vm-hero-status-dialog-name"),
+    ).toHaveTextContent("This VM");
+    expect(row).toHaveTextContent(/Host swapping memory out at 2\.0\sMiB\/s/);
+  });
+
+  test("the VM alerts: all eight, the ones that mean trouble first, and one step to turn them on", async () => {
     mockRowsByKind["VirtualMachine"] = [vm("web-01")];
     await openVm("web-01");
 
@@ -478,16 +524,18 @@ describe("a virtual machine's page", () => {
     const items: Array<HTMLElement> = within(card).getAllByTestId(
       "vmware-vm-alerts-item",
     );
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(8);
     expect(items[0]).toHaveTextContent("VM Memory Swapping");
     const turnOn: HTMLElement = within(card).getByTestId(
       "vmware-vm-alerts-turn-on",
     );
-    expect(turnOn).toHaveTextContent("Turn on 7 alerts");
+    expect(turnOn).toHaveTextContent("Turn on 8 alerts");
     expect(selectionOf(turnOn)).toEqual([
       "VMware:vmware-vm-memory-swapping",
       "VMware:vmware-vm-memory-ballooning",
       "VMware:vmware-vm-cpu-ready-contention",
+      // Memory left in the swap file past 1 GiB (#11468).
+      "VMware:vmware-vm-swapped-memory-high",
       "VMware:vmware-vm-cpu-saturation",
       "VMware:vmware-vm-memory-saturation",
       "VMware:vmware-vm-disk-latency-high",
@@ -561,6 +609,45 @@ describe("a virtual machine's page", () => {
         text: expect.stringContaining("Not responding"),
       },
     ]);
+  });
+
+  test.each([
+    ["vSphere", "Measured by vSphere"],
+    ["Derived", "Worked out from the last two reports"],
+  ])(
+    "Swapping Now says where its rate came from: %s (#11468)",
+    async (source: string, words: string) => {
+      mockRowsByKind["VirtualMachine"] = [
+        vm("web-07", {
+          memorySwappedBytes: 64 * 1024 * 1024,
+          memorySwapOutBytesPerSecond: 524288,
+          memorySwapInBytesPerSecond: 0,
+          memorySwapRateSource: source,
+        }),
+      ];
+      await openVm("web-07");
+
+      const swapping: HTMLElement = await screen.findByTestId(
+        "vmware-vm-details-swapping",
+      );
+      expect(
+        within(swapping).getByTestId("vmware-vm-swap-rate-source"),
+      ).toHaveTextContent(words);
+    },
+  );
+
+  test("Swapping Now names no source for a row from before #11468", async () => {
+    mockRowsByKind["VirtualMachine"] = [
+      vm("web-08", {
+        memorySwappedBytes: 64 * 1024 * 1024,
+        memorySwapOutBytesPerSecond: 0,
+        memorySwapInBytesPerSecond: 0,
+      }),
+    ];
+    await openVm("web-08");
+
+    await screen.findByTestId("vmware-vm-details-swapping");
+    expect(screen.queryByTestId("vmware-vm-swap-rate-source")).toBeNull();
   });
 
   test("a VM in a pool someone made names it, in its hero and its details", async () => {
@@ -707,6 +794,50 @@ describe("a datastore's page", () => {
     ]);
   });
 
+  /*
+   * "93% used" in red beside the name said how full and nothing about what
+   * it means: that was the Needs attention card, under the tabs (#9594).
+   */
+  test("93% full: its status opens the card's list, This datastore with no View", async () => {
+    await openDatastore();
+
+    const status: HTMLElement = screen.getByTestId(
+      "vmware-datastore-hero-status",
+    );
+    expect(status.tagName).toBe("BUTTON");
+    expect(status).toHaveAttribute("aria-haspopup", "dialog");
+
+    fireEvent.click(status);
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "vmware-datastore-hero-status-dialog-item",
+    );
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-key");
+      }),
+    ).toEqual(
+      attentionRows("vmware-datastore-attention").map(
+        (row: { key: string | null }): string | null => {
+          return row.key;
+        },
+      ),
+    );
+    expect(rows[0]!).toHaveAttribute("data-current", "true");
+    expect(
+      within(rows[0]!).getByTestId("vmware-datastore-hero-status-dialog-name"),
+    ).toHaveTextContent("This datastore");
+    expect(rows[0]!).toHaveTextContent("93% full");
+    expect(
+      within(rows[0]!).queryByTestId(
+        "vmware-datastore-hero-status-dialog-view",
+      ),
+    ).toBeNull();
+    expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      "What about this datastore is broken or needs a look.",
+    );
+  });
+
   test("40% full needs nothing: calm, and no Needs attention card", async () => {
     mockRowsByKind["Datastore"] = [
       datastore({
@@ -783,7 +914,10 @@ describe("a cluster's page", () => {
     ];
     // The VMs in it that may need a look, as one read per kind of trouble returns them.
     mockRowsByKind["VirtualMachine"] = [
-      vm("db-primary", { memorySwappedBytes: 1.5 * GIB }),
+      vm("db-primary", {
+        memorySwappedBytes: 1.5 * GIB,
+        memorySwapOutBytesPerSecond: 2 * 1024 * 1024,
+      }),
     ];
     await openCluster();
 
@@ -814,10 +948,11 @@ describe("a cluster's page", () => {
     expect(tiles).toHaveTextContent("1 not responding");
     /*
      * Host failure has no answer while a host is not effective, and says
-     * so under its dash rather than a bare "—".
+     * so under its dash rather than a bare "—": the quiet dash, which reads
+     * "Not set" to a screen reader (EmptyFigure, #8264).
      */
     expect(clusterTile("Host failure")).toHaveTextContent(
-      "Host failure—Not known while a host is not effective",
+      `Host failure${QUIET_DASH_TEXT}Not known while a host is not effective`,
     );
 
     const hosts: Array<string | null> = within(
@@ -873,7 +1008,7 @@ describe("a cluster's page", () => {
     await openCluster();
 
     expect(clusterTile("Host failure")).toHaveTextContent(
-      "Host failure—Needs at least two running hosts",
+      `Host failure${QUIET_DASH_TEXT}Needs at least two running hosts`,
     );
     cleanup();
 
@@ -885,7 +1020,7 @@ describe("a cluster's page", () => {
     await openCluster();
 
     expect(clusterTile("Host failure")).toHaveTextContent(
-      "Host failure—A host's memory size is not reported",
+      `Host failure${QUIET_DASH_TEXT}A host's memory size is not reported`,
     );
   });
 
@@ -924,6 +1059,8 @@ describe("a cluster's page", () => {
         return (
           request.query["kind"] === "VirtualMachine" &&
           request.query["memorySwappedBytes"] === undefined &&
+          request.query["memorySwapOutBytesPerSecond"] === undefined &&
+          request.query["memorySwapInBytesPerSecond"] === undefined &&
           request.query["memoryBalloonedBytes"] === undefined &&
           request.query["cpuReadinessPercent"] === undefined
         );

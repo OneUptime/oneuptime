@@ -39,9 +39,9 @@ En ny körning är **Schemalagd** tills en Worker tar den och markerar den som *
 
 Det finns fem sätt som en runbook-körning skapas på:
 
-1. **Automatiskt via en regel**: en [runbook-regel](/docs/runbooks/rules) startar den när en matchande incident, ett matchande larm eller en matchande schemalagd underhållshändelse skapas. En AI-regel kan också starta en; se [AI SRE](/docs/ai/ai-sre).
-2. **Manuellt från en händelse**: klicka på **Kör Runbook** på en incident, ett larm eller en schemalagd underhållshändelse. Körningen kopplas till den händelsen.
-3. **Manuellt från runbookets sida**: klicka på **Kör nu** på ett runbooks sida **Översikt**. Körningen kopplas inte till någon incident, något larm eller någon schemalagd underhållshändelse.
+1. **Automatiskt via en regel**: en [runbook-regel](/docs/runbooks/rules) startar den när en matchande incident, ett matchande larm eller en matchande underhållshändelse skapas. En AI-regel kan också starta en; se [AI SRE](/docs/ai/ai-sre).
+2. **Manuellt från en händelse**: klicka på **Kör Runbook** på en incident, ett larm eller en underhållshändelse. Körningen kopplas till den händelsen.
+3. **Manuellt från runbookets sida**: klicka på **Kör nu** på ett runbooks sida **Översikt**. Körningen kopplas inte till någon incident, något larm eller någon underhållshändelse.
 4. **Enligt ett schema**: runbookets schema startar den vid bestämda tider. Se [Kör enligt ett schema](/docs/runbooks/triggers#kör-enligt-ett-schema).
 5. **Från ett annat verktyg**: en `POST` till runbookets webhook-URL startar den, med värdena som anropet skickar. Se [Anropa webhooken](/docs/runbooks/triggers#anropa-webhooken).
 
@@ -49,7 +49,7 @@ Så startar du en manuellt:
 
 :::tabs
 @tab Från en händelse
-1. Öppna incidenten, larmet eller den schemalagda underhållshändelsen och gå till dess sida **Runbooks**.
+1. Öppna incidenten, larmet eller underhållshändelsen och gå till dess sida **Runbooks**.
 2. Klicka på **Kör Runbook**. Dialogen **Kör en Runbook** listar projektets påslagna runbooks.
 3. Klicka på **Kör** bredvid runbooket. Körningen visas i händelsens lista: klicka på **Visa** för att öppna den.
 @tab Från runbooket
@@ -58,7 +58,7 @@ Så startar du en manuellt:
 3. Körningssidan öppnas.
 :::
 
-För att starta en körning krävs Project Owner, Project Admin, Project Member, Runbook Admin eller Runbook Member, eller behörigheten **Create Runbook Execution**. Runbook Viewer och Viewer ser **Kör nu** låst, med skälet. Se [Behörigheter](/docs/runbooks/configuration#behörigheter).
+För att starta en körning krävs Projektägare, Projektadministratör, Projektmedlem, Runbook-administratör eller Runbook-medlem, eller behörigheten **Create Runbook Execution**. Runbook-tittare och Tittare ser **Kör nu** låst, med skälet. Se [Behörigheter](/docs/runbooks/configuration#behörigheter).
 
 ## Körningsvyn
 
@@ -88,6 +88,8 @@ Medan körningen är pausad kan du också hoppa över ett senare automatiserat s
 | Vilket steg som helst medan steg körs | Nej | Nej |
 
 Att slutföra, godkänna, hoppa över och avbryta kräver samma roller som att starta en körning, eller behörigheten **Edit Runbook Execution**.
+
+Runbookens sida **Granskningsloggar** visar vem som startade varje körning, vem som godkände, slutförde eller hoppade över vart och ett av dess steg och vem som avbröt den. Ett steg står som det som gjordes med det, till exempel `Approved "Restart the API" (step 3)`, aldrig med det steget skrev ut eller anteckningen som lämnades med det.
 
 ## Varva manuella och automatiserade steg
 
@@ -119,14 +121,14 @@ En körning är en engångspost som inte ändras. Klicka på **Kör igen** på e
 
 | Var | Vad den visar |
 | --- | --- |
-| Ett runbooks **Loggar → Körningar** | Alla körningar av det runbooket, med filter för status och startdatum och en kolumn **Utlöst av**. |
+| Ett runbooks **Avancerad → Körningar** | Alla körningar av det runbooket, med filter för status och startdatum och en kolumn **Utlöst av**. |
 | **Runbooks → Körningar** | Alla körningar av alla runbooks i projektet. |
 | Sidan **Runbooks** för en incident, ett larm eller en händelse | De körningar som är kopplade till den. Händelsens översikt visar dem också så snart det finns några. |
 
 ## Felsökning
 
 :::details Run Now är låst
-Din roll läser runbooks men kör dem inte: knappen säger "Du har inte behörighet att starta runbook-körningar i det här projektet." Be om Runbook Member eller behörigheten **Create Runbook Execution**.
+Din roll läser runbooks men kör dem inte: knappen säger "Du har inte behörighet att starta runbook-körningar i det här projektet." Be om Runbook-medlem eller behörigheten **Create Runbook Execution**.
 :::
 
 :::details Att starta en körning misslyckas med "Runbook is disabled" eller "Runbook has no steps to run"

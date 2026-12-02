@@ -26,6 +26,7 @@ import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import logger from "../Logger";
 import URL from "../../../Types/API/URL";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import { NotificationProviderConfig } from "../Telemetry/NotificationDeliveryMetrics";
 
 export interface WorkspaceThread {
   channel: WorkspaceChannel;
@@ -39,6 +40,16 @@ export interface WorkspaceSendMessageResponse {
     channel: WorkspaceChannel;
     error: string;
   }>;
+  /*
+   * Why nothing of the message was sent, when the workspace was never asked
+   * to send it (WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot): a
+   * project a master admin blocked, a workspace the project is not
+   * connected to, or a connection OneUptime cannot post with as its bot.
+   * Such a message has no threads and no errors, so a caller that reports
+   * each channel - a workspace summary's Notification Logs - says this
+   * rather than that it was sent.
+   */
+  notSentReason?: string | undefined;
 }
 
 export interface WorkspaceChannel {
@@ -73,6 +84,27 @@ export interface WorkspaceMessageLocation {
   teamId?: string | undefined;
   // A Microsoft Teams group or personal chat, rather than a channel.
   isChat?: boolean | undefined;
+  /*
+   * Microsoft Teams only: the Bot Framework service a personal chat is at,
+   * for one the bot opened itself and never captured
+   * (sendDirectMessageToUserAsBot) - checked to be Microsoft's before it is
+   * used (MicrosoftTeamsServiceUrl).
+   */
+  serviceUrl?: string | undefined;
+}
+
+/*
+ * Where a direct message OneUptime sent landed, as an edit of it names it
+ * (updateMessage): the direct message - a Slack direct message channel
+ * (D..., which chat.update needs rather than the member's id), a Microsoft
+ * Teams personal chat, a Mattermost direct message channel - the id the chat
+ * gave the message, and for Microsoft Teams the Bot Framework service the
+ * chat is at.
+ */
+export interface WorkspaceDirectMessageLocation {
+  channelId: string;
+  messageId: string;
+  serviceUrl?: string | undefined;
 }
 
 export default class WorkspaceBase {
@@ -116,6 +148,19 @@ export default class WorkspaceBase {
   }
 
   /*
+   * What a person reads of a post, a channel or an invite the workspace
+   * refused: in a Notification Logs row, Test Rule's Test Failed, a
+   * summary's channel. Each workspace says its own refusals in OneUptime's
+   * words, with its own answer after them for support
+   * (Common/Utils/Workspace/WorkspaceRefusal): "The Slack channel is
+   * archived. Unarchive it in Slack, or pick another channel. Slack said:
+   * is_archived." Anything else reads as getSendErrorMessage reads it.
+   */
+  public static describeError(err: unknown): string {
+    return WorkspaceBase.getSendErrorMessage(err);
+  }
+
+  /*
    * Edits a message the bot posted, in place: it keeps its place in the
    * channel and nobody is notified again (Slack chat.update, Microsoft Teams
    * updateActivity). Throws what the workspace answered when it refuses.
@@ -129,6 +174,23 @@ export default class WorkspaceBase {
     messageBlocks: Array<WorkspaceMessageBlock>;
     // What a notification or a screen reader shows of the message.
     text?: string | undefined;
+  }): Promise<void> {
+    throw new NotImplementedException();
+  }
+
+  /*
+   * Deletes a message the bot posted (Slack chat.delete, Microsoft Teams
+   * deleteActivity, Mattermost's DELETE of the post): what OneUptime AI read
+   * in a call's transcript, taken back with the transcript. A message that
+   * is already gone - somebody deleted it - counts as deleted. Throws what
+   * the workspace answered when it refuses.
+   */
+  @CaptureSpan()
+  public static async deleteMessage(_data: {
+    authToken: string;
+    projectId: ObjectID;
+    location: WorkspaceMessageLocation;
+    messageId: string;
   }): Promise<void> {
     throw new NotImplementedException();
   }
@@ -200,12 +262,16 @@ export default class WorkspaceBase {
     throw new NotImplementedException();
   }
 
+  /*
+   * Sends a direct message from the app to one account, and says where it
+   * landed - or null when the chat did not say - so it can be edited later.
+   */
   @CaptureSpan()
   public static sendDirectMessageToUser(_data: {
     authToken: string;
     workspaceUserId: string;
     messageBlocks: Array<WorkspaceMessageBlock>;
-  }): Promise<void> {
+  }): Promise<WorkspaceDirectMessageLocation | null | void> {
     throw new NotImplementedException();
   }
 
@@ -480,6 +546,14 @@ export default class WorkspaceBase {
             }),
           );
           break;
+        // A box to tick: Declare Incident's Notify Status Page Subscribers.
+        case "WorkspaceCheckboxBlock":
+          blocks.push(
+            this.getCheckboxBlock({
+              payloadCheckboxBlock: block as WorkspaceCheckboxBlock,
+            }),
+          );
+          break;
         case "WorkspaceModalBlock":
           blocks.push(
             this.getModalBlock({
@@ -564,6 +638,13 @@ export default class WorkspaceBase {
   public static async sendMessageToChannelViaIncomingWebhook(_data: {
     url: URL;
     text: string;
+    /*
+     * For the platform's delivery metrics (WorkspaceDeliveryMetrics): whose
+     * webhook it is - a project's, unless said otherwise - and false for a
+     * post that is no notification (a workflow's step), not counted.
+     */
+    providerConfig?: NotificationProviderConfig | undefined;
+    isNotification?: boolean | undefined;
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
     throw new NotImplementedException();
   }

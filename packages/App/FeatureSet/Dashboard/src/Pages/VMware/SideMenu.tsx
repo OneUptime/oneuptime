@@ -39,6 +39,19 @@ const VMwareSideMenu: FunctionComponent = (): ReactElement => {
       title: "Settings",
       defaultCollapsed: true,
       items: [
+        /*
+         * Where every vCenter marks a part as needing a look or someone now
+         * (#11157): its Overview, its pages, its lists and its Topology.
+         */
+        {
+          link: {
+            title: "Health Rules",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.VMWARE_SETTINGS_HEALTH_RULES] as Route,
+            ),
+          },
+          icon: IconProp.Heart,
+        },
         {
           link: {
             title: "Owner Rules",
@@ -56,6 +69,19 @@ const VMwareSideMenu: FunctionComponent = (): ReactElement => {
             ),
           },
           icon: IconProp.Tag,
+        },
+        /*
+         * Who changed the rules above, what and when (#10462): most of them
+         * have no page of their own to hold their history.
+         */
+        {
+          link: {
+            title: "Rule Audit Logs",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.VMWARE_SETTINGS_RULES_AUDIT_LOGS] as Route,
+            ),
+          },
+          icon: IconProp.List,
         },
       ],
     },

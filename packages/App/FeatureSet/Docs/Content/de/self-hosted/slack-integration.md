@@ -1,6 +1,6 @@
 # Slack-Integration
 
-Verbinden Sie Ihr selbst gehostetes OneUptime mit Slack. Sie erstellen eine Slack-App aus dem Manifest, das Ihr Server erzeugt, geben OneUptime die Zugangsdaten der App und verbinden jedes Projekt mit einem Arbeitsbereich. OneUptime veröffentlicht dann Vorfälle, Alarme und geplante Wartungen in Ihren Kanälen, und Ihr Team bearbeitet sie direkt in Slack.
+Verbinden Sie Ihr selbst gehostetes OneUptime mit Slack. Sie erstellen eine Slack-App aus dem Manifest, das Ihr Server erzeugt, geben OneUptime die Zugangsdaten der App und verbinden jedes Projekt mit einem Arbeitsbereich. OneUptime veröffentlicht dann Vorfälle, Warnungen und geplante Wartungen in Ihren Kanälen, und Ihr Team bearbeitet sie direkt in Slack.
 
 Diese Seite richtet sich an alle, die den OneUptime-Server betreiben. Sobald Slack verbunden ist, werden Benachrichtigungsregeln pro Projekt eingerichtet: siehe [Slack](/docs/workspace-connections/slack).
 
@@ -152,7 +152,7 @@ Das Manifest richtet diese Funktionen ein. Jede erreicht Ihren Server über die 
 
 ### Bilder in Nachrichten
 
-Beschreibungen von Vorfällen und Alarmen können Screenshots enthalten, zum Beispiel den eines synthetischen Monitors (siehe [Einen Screenshot zeigen](/docs/monitor/incident-alert-templating#einen-screenshot-zeigen)). OneUptime zeigt sie in Slack-Nachrichten, indem es jeden als private Datei in Ihren Arbeitsbereich hochlädt; dafür braucht es den Bot-Scope `files:write`. Das erzeugte Manifest enthält ihn.
+Beschreibungen von Vorfällen und Warnungen können Screenshots enthalten, zum Beispiel den eines synthetischen Monitors (siehe [Einen Screenshot zeigen](/docs/monitor/incident-alert-templating#einen-screenshot-zeigen)). OneUptime zeigt sie in Slack-Nachrichten, indem es jeden als private Datei in Ihren Arbeitsbereich hochlädt; dafür braucht es den Bot-Scope `files:write`. Das erzeugte Manifest enthält ihn.
 
 Wenn Sie Ihre Slack-App aus einem älteren Manifest erstellt haben, fügen Sie `files:write` unter **OAuth & Permissions > Bot Token Scopes** hinzu (oder aktualisieren Sie die App aus dem aktuellen Manifest). Wählen Sie dann unter **Projekteinstellungen > Arbeitsbereich > Slack** erneut **Mit Slack verbinden**, damit der neue Scope gewährt wird. Bis dahin wird jeder Screenshot als sein Alternativtext angezeigt.
 
@@ -169,6 +169,8 @@ Eine Slack-App, die aus einem früheren OneUptime-Manifest erstellt wurde, regis
 Eine App, die vor `/oneuptime page` erstellt wurde, braucht dieselbe Aktualisierung: Bis sie sie hat, erkennt `/oneuptime page` nicht, wen Sie mit @ erwähnen, und öffnet ein Formular, in dem Sie die Personen auswählen, statt sie sofort zu alarmieren. Wählen Sie dann unter **Projekteinstellungen > Arbeitsbereich > Slack** erneut **Mit Slack verbinden**, damit der Scope `users:read.email`, den das Manifest hinzufügt, gewährt wird: Damit wird eine Person, deren Slack-Konto nicht mit OneUptime verbunden ist, an ihrer E-Mail-Adresse erkannt.
 
 Eine App, die vor dem Tab **Home** erstellt wurde, braucht dieselbe Aktualisierung: Bis sie sie hat, zeigt Slack für die App keinen Tab **Home**, und die App postet keine Begrüßung in einem Kanal, zu dem sie hinzugefügt wird. Die Aktualisierung schaltet den Tab ein und abonniert für die App die Ereignisse `app_home_opened` und `member_joined_channel`. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
+
+Eine App, die für eine ganze Organisation in Slack Enterprise Grid installiert ist, braucht dieselbe Aktualisierung, um zu erfahren, wenn ein Administrator OneUptime einem Workspace der Organisation hinzufügt oder daraus entfernt. Die Aktualisierung abonniert für die App die Ereignisse `team_access_granted` und `team_access_revoked`, und OneUptime liest die Workspaces dann sofort neu ein. Bis dahin liest es sie neu ein, wenn sie gebraucht werden und zuletzt vor mehr als 10 Minuten gelesen wurden, oder wenn jemand auf der Karte **Slack-Arbeitsbereiche** auf **Aktualisieren** klickt. Sie fügt keinen Scope hinzu, daher muss nichts erneut verbunden werden.
 
 ## Netzwerkzugriff für selbst gehostete Installationen
 

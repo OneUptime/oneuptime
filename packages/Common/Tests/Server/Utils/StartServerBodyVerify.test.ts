@@ -1,7 +1,14 @@
 import {
+  createJsonBodyParserOptions,
+  createUrlEncodedBodyParserOptions,
   jsonBodyParserOptions,
   urlEncodedBodyParserOptions,
 } from "../../../Server/Utils/StartServer";
+import {
+  FILE_REQUEST_BODY_LIMIT,
+  LARGE_REQUEST_BODY_LIMIT,
+  ORDINARY_REQUEST_BODY_LIMIT,
+} from "../../../Server/Utils/RequestBodyLimit";
 import {
   ExpressJson,
   ExpressRequest,
@@ -82,11 +89,18 @@ const invokeJsonVerify: VerifyInvoker = (
 };
 
 describe("urlencoded verify: single decode aliased to both fields", () => {
-  test("decodes the buffer exactly once", () => {
+  test("decodes the buffer once, the first time a raw field is read, and not before", () => {
     const toString: MockFn = jest.fn().mockReturnValue("a=1&b=2");
     const req: OneUptimeRequest = {} as OneUptimeRequest;
 
     invokeUrlEncodedVerify(req, { toString } as unknown as Buffer);
+
+    // A route that never reads the raw body never holds a second copy.
+    expect(toString).toHaveBeenCalledTimes(0);
+
+    expect(req.rawBody).toBe("a=1&b=2");
+    expect(req.rawFormUrlEncodedBody).toBe("a=1&b=2");
+    expect(req.rawBody).toBe("a=1&b=2");
 
     expect(toString).toHaveBeenCalledTimes(1);
   });
@@ -167,14 +181,77 @@ describe("json verify: regression guard", () => {
     expect(req.rawFormUrlEncodedBody).toBeUndefined();
   });
 
-  test("decodes the buffer exactly once", () => {
-    const toString: MockFn = jest.fn().mockReturnValue("{}");
+  test("decodes the buffer once, the first time rawBody is read, and not before", () => {
+    const buf: Buffer = Buffer.from("{}");
+    const toString: ReturnType<typeof jest.spyOn> = jest.spyOn(buf, "toString");
     const req: OneUptimeRequest = {} as OneUptimeRequest;
 
-    invokeJsonVerify(req, { toString } as unknown as Buffer);
+    invokeJsonVerify(req, buf);
+
+    expect(toString).toHaveBeenCalledTimes(0);
+
+    expect(req.rawBody).toBe("{}");
+    expect(req.rawBody).toBe("{}");
 
     expect(toString).toHaveBeenCalledTimes(1);
-    expect(req.rawBody).toBe("{}");
+  });
+
+  test("a route that sets rawBody keeps what it set", () => {
+    const req: OneUptimeRequest = {} as OneUptimeRequest;
+
+    invokeJsonVerify(req, Buffer.from('{"a":1}'));
+
+    req.rawBody = "replaced";
+
+    expect(req.rawBody).toBe("replaced");
+  });
+
+  test("refuses, before parsing, a body with more values than its route reads", () => {
+    const req: OneUptimeRequest = {
+      requestBodyLimit: {
+        bytes: 1024 * 1024,
+        values: 10,
+        objectsArraysAndStrings: 10,
+      },
+    } as OneUptimeRequest;
+
+    let thrown: unknown = null;
+
+    try {
+      invokeJsonVerify(req, Buffer.from(`[${"[],".repeat(20)}[]]`));
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toMatchObject({
+      type: "entity.too.many.values",
+      status: 413,
+      expose: true,
+      limit: 10,
+    });
+    // Refused before anything was kept of it.
+    expect(req.rawBody).toBeUndefined();
+  });
+
+  test("refuses a JSON body in a charset other than UTF-8", () => {
+    let thrown: unknown = null;
+
+    try {
+      jsonBodyParserOptions.verify(
+        {} as ExpressRequest,
+        {} as ExpressResponse,
+        Buffer.from("[]", "utf16le"),
+        "utf-16le",
+      );
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toMatchObject({
+      type: "charset.unsupported",
+      status: 415,
+      expose: true,
+    });
   });
 
   test("logs the constant message with request attributes, never the body", () => {
@@ -292,44 +369,89 @@ describe("options through the real express parsers", () => {
  * actually runs.
  */
 describe("StartServer wires the exported options into its middlewares", () => {
-  const startServerSource: string = fs.readFileSync(
-    path.resolve(
-      __dirname,
-      "..",
-      "..",
-      "..",
-      "Server",
-      "Utils",
-      "StartServer.ts",
-    ),
-    "utf8",
-  );
-
-  test("json middleware is built from jsonBodyParserOptions", () => {
-    expect(startServerSource).toMatch(
-      /ExpressJson\(\s*jsonBodyParserOptions,?\s*\)/,
+  const serverSource: (folder: string, file: string) => string = (
+    folder: string,
+    file: string,
+  ): string => {
+    return fs.readFileSync(
+      path.resolve(__dirname, "..", "..", "..", "Server", folder, file),
+      "utf8",
     );
-  });
+  };
 
-  test("urlencoded middleware is built from urlEncodedBodyParserOptions", () => {
+  const startServerSource: string = serverSource("Utils", "StartServer.ts");
+
+  /*
+   * The parsers are the App's (AppBodyParsers), which StartServer reads every
+   * body with before routing, and a route that checks its key first reads
+   * its body with after the key (#10702).
+   */
+  const parsersSource: string = serverSource("Middleware", "AppBodyParsers.ts");
+
+  test("StartServer reads every body it reads with the App's parsers, for the route's limit", () => {
     expect(startServerSource).toMatch(
-      /ExpressUrlEncoded\(\s*urlEncodedBodyParserOptions,?\s*\)/,
+      /AppBodyParsers\.read\(req, res, next, getRequestBodyLimit\(req\.path\)\);/,
     );
+    expect(startServerSource).toMatch(/AppBodyParsers\.readForm\(\s*req,/);
   });
 
   /*
-   * Large probe payloads depend on the 50mb limit; the express default is
-   * 100kb, so a transcription slip in these exported objects would reject
-   * real traffic while every tiny-body test here still passes.
+   * Each is body-parser's, made by RequestBodyParser so that a body over the
+   * limit is refused without the rest of it read (#10598).
    */
-  test("both option objects keep the 50mb limit and extended parsing", () => {
+  test("json middleware is built from createJsonBodyParserOptions, for the route's limit", () => {
+    expect(parsersSource).toMatch(
+      /RequestBodyParser\.create\(\s*ExpressJson,\s*createJsonBodyParserOptions\(limit\),?\s*\)/,
+    );
+  });
+
+  test("urlencoded middleware is built from createUrlEncodedBodyParserOptions, for the route's limit", () => {
+    expect(parsersSource).toMatch(
+      /RequestBodyParser\.create\(\s*ExpressUrlEncoded,\s*createUrlEncodedBodyParserOptions\(limit\),?\s*\)/,
+    );
+  });
+
+  test("the protobuf parser is body-parser's raw one, read the same way", () => {
+    expect(parsersSource).toMatch(
+      /RequestBodyParser\.create\(ExpressRaw, \{\s*type: PROTOBUF_CONTENT_TYPES,\s*limit: limit\.bytes,\s*\}\)/,
+    );
+  });
+
+  test("no body-parser parser is called on its own, to read past its limit", () => {
+    for (const source of [startServerSource, parsersSource]) {
+      expect(source).not.toMatch(
+        /\b(ExpressJson|ExpressUrlEncoded|ExpressRaw)\(/,
+      );
+    }
+  });
+
+  /*
+   * Large probe payloads depend on the 50 MiB limit of the routes that take
+   * them; the express default is 100kb, so a transcription slip in these
+   * option objects would reject real traffic while every tiny-body test
+   * here still passes.
+   */
+  test("the exported option objects are a large route's: 50 MiB, with extended parsing", () => {
     for (const options of [
       jsonBodyParserOptions,
       urlEncodedBodyParserOptions,
     ]) {
-      expect(options.limit).toBe("50mb");
+      expect(options.limit).toBe(50 * 1024 * 1024);
       expect(options.extended).toBe(true);
       expect(typeof options.verify).toBe("function");
     }
+  });
+
+  test("each route's options take its limit's bytes", () => {
+    for (const limit of [
+      ORDINARY_REQUEST_BODY_LIMIT,
+      LARGE_REQUEST_BODY_LIMIT,
+      FILE_REQUEST_BODY_LIMIT,
+    ]) {
+      expect(createJsonBodyParserOptions(limit).limit).toBe(limit.bytes);
+      expect(createUrlEncodedBodyParserOptions(limit).limit).toBe(limit.bytes);
+    }
+
+    expect(ORDINARY_REQUEST_BODY_LIMIT.bytes).toBe(1024 * 1024);
   });
 });

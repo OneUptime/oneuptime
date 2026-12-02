@@ -14,6 +14,7 @@ import {
   MAX_POSTURE_LIST_ENTRIES,
   MAX_POSTURE_STRING_LENGTH,
   RESOURCE_AI_AGENT_API_KEY_ENVS,
+  RESOURCE_AI_AGENT_KEY_ENV,
   RESOURCE_AI_AGENT_DEFAULT_HEALTH_PORT,
   RESOURCE_AI_AGENT_RESOURCE_NAME_ENV,
   RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV,
@@ -22,6 +23,8 @@ import {
   RESOURCE_AI_WRITE_TARGETS_ENV,
   RESOURCE_AI_OPENSTACK_WRITE_CREDENTIAL_ID_ENV,
   RESOURCE_AI_OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV,
+  RESOURCE_AI_XO_READ_TOKEN_ENV,
+  RESOURCE_AI_XO_WRITE_TOKEN_ENV,
 } from "./Common/Types/ResourceAiAgent/ResourceAiAccess";
 import ResourceCommandPolicy from "./Common/Utils/AiRemediation/Resource/ResourceCommandPolicy";
 import { ResourceToolPolicy } from "./Common/Utils/AiRemediation/Resource/ResourceCommandPolicyCore";
@@ -97,7 +100,11 @@ export type IdentityDetails = Record<string, string | number | null>;
 export interface AgentConfig {
   // Base URL of OneUptime, without a trailing slash.
   oneuptimeUrl: string;
-  // The first non-empty of RESOURCE_AI_AGENT_API_KEY_ENVS: the ingestion key.
+  /*
+   * The first non-empty of RESOURCE_AI_AGENT_API_KEY_ENVS: the ingestion key
+   * the collector uses, or a Cloud AI agent's own key (its setup command
+   * sets RESOURCE_AI_AGENT_KEY_ENV).
+   */
   apiKey: string;
   // Which variable the key came from (never the key), or null.
   apiKeySource: string | null;
@@ -319,6 +326,33 @@ export function describeWhatWritesStillNeed(data: {
     if (!id || !secret) {
       needs.push(
         `Changes use a credential of their own: set ${RESOURCE_AI_OPENSTACK_WRITE_CREDENTIAL_ID_ENV} and ${RESOURCE_AI_OPENSTACK_WRITE_CREDENTIAL_SECRET_ENV}.`,
+      );
+    }
+  }
+
+  /*
+   * An XCP-ng agent reads with a token Xen Orchestra keeps read-only, so a
+   * change needs a token of its own, of a user whose role allows fixes.
+   */
+  if (data.resourceType === AiResourceType.XcpNgPool) {
+    const writeToken: string = readTrimmed(
+      data.env,
+      RESOURCE_AI_XO_WRITE_TOKEN_ENV,
+    );
+
+    /*
+     * Worded with no colon after a token's name: the output redactor reads
+     * "<name>: <value>" with a credential-like name as a secret.
+     */
+    if (!writeToken) {
+      needs.push(
+        `Changes use a Xen Orchestra token of their own, so set ${RESOURCE_AI_XO_WRITE_TOKEN_ENV} to a token of a user whose role allows the fixes (the XCP-ng Agent's README lists them).`,
+      );
+    } else if (
+      writeToken === readTrimmed(data.env, RESOURCE_AI_XO_READ_TOKEN_ENV)
+    ) {
+      needs.push(
+        `${RESOURCE_AI_XO_WRITE_TOKEN_ENV} is the read token, which Xen Orchestra keeps read-only, so set it to a token of another user, whose role allows the fixes.`,
       );
     }
   }
@@ -680,7 +714,7 @@ function resolveCloudIdentity(
     !CLOUD_ACCOUNT_FORMATS[provider].pattern.test(resolved.identifier)
   ) {
     resolved.problems.push(
-      `${resolved.source}="${resolved.identifier.slice(0, 64)}" is not ${CLOUD_ACCOUNT_FORMATS[provider].described}. Set it to the ${info.displayName} the agent serves, or leave it unset: the agent asks its cloud which one it is in.`,
+      `${resolved.source}="${resolved.identifier.slice(0, 64)}" is not ${CLOUD_ACCOUNT_FORMATS[provider].described}. Set it to the ${info.sentenceName} the agent serves, or leave it unset: the agent asks its cloud which one it is in.`,
     );
   }
 
@@ -696,6 +730,63 @@ function resolveCloudIdentity(
     }
   }
 
+  return resolved;
+}
+
+// A pool's XAPI UUID, any case (Xen Orchestra and OneUptime show it in lower case).
+const XCP_NG_POOL_ID_PATTERN: RegExp =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/*
+ * An XCP-ng pool's identity: its XAPI UUID, the identity the XCP-ng Agent
+ * reports (xcp_ng.pool.id), from XCP_NG_POOL_ID or
+ * RESOURCE_AI_AGENT_RESOURCE_NAME_ENV, in lower case. Unset is no problem:
+ * the executor asks Xen Orchestra for the one pool it manages. A name is a
+ * problem, never looked up: pools are matched by UUID, and a name would
+ * make a pool of its own.
+ */
+function resolveXcpNgPoolIdentity(
+  env: NodeJS.ProcessEnv,
+  info: AiResourceTypeInfo,
+  override: string,
+): ResolvedIdentity {
+  const resolved: ResolvedIdentity = {
+    identifier: null,
+    source: null,
+    resourceId: null,
+    details: {},
+    problems: [],
+    warnings: [],
+  };
+
+  if (override) {
+    resolved.identifier = override;
+    resolved.source = RESOURCE_AI_AGENT_RESOURCE_NAME_ENV;
+  } else {
+    for (const name of info.identityEnvVars) {
+      const value: string = readTrimmed(env, name);
+
+      if (value) {
+        resolved.identifier = value;
+        resolved.source = name;
+        break;
+      }
+    }
+  }
+
+  if (resolved.identifier === null) {
+    return resolved;
+  }
+
+  if (!XCP_NG_POOL_ID_PATTERN.test(resolved.identifier)) {
+    resolved.problems.push(
+      `${resolved.source}="${resolved.identifier.slice(0, 64)}" is not a pool's UUID. Set it to the XAPI UUID of the pool this agent serves (on the pool's Settings in OneUptime, or in Xen Orchestra), or leave it unset when Xen Orchestra manages one pool: the agent then asks Xen Orchestra which.`,
+    );
+    resolved.identifier = null;
+    return resolved;
+  }
+
+  resolved.identifier = resolved.identifier.toLowerCase();
   return resolved;
 }
 
@@ -720,6 +811,8 @@ export function resolveIdentity(
 
   if (type === AiResourceType.DatabaseServer) {
     resolved = resolveDatabaseIdentity(env, override);
+  } else if (type === AiResourceType.XcpNgPool) {
+    resolved = resolveXcpNgPoolIdentity(env, info, override);
   } else if (cloud) {
     resolved = resolveCloudIdentity(env, type, cloud, override);
   } else if (override) {
@@ -753,7 +846,7 @@ export function resolveIdentity(
 
     if (!resolved.identifier && !isIdentityResolvedByAgent(type)) {
       resolved.problems.push(
-        `${info.identityEnvVars.join(" / ")} is not set. Set it ${WHERE_TO_SET} to the name the ${info.displayName}'s collector reports (or set ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}), so the agent serves the same ${info.displayName} in OneUptime.`,
+        `${info.identityEnvVars.join(" / ")} is not set. Set it ${WHERE_TO_SET} to the name the ${info.sentenceName}'s collector reports (or set ${RESOURCE_AI_AGENT_RESOURCE_NAME_ENV}), so the agent serves the same ${info.sentenceName} in OneUptime.`,
       );
     }
   }
@@ -763,7 +856,7 @@ export function resolveIdentity(
     resolved.identifier.length > MAX_POSTURE_STRING_LENGTH
   ) {
     resolved.problems.push(
-      `The ${info.displayName} identity from ${resolved.source} is ${resolved.identifier.length} characters long; OneUptime accepts at most ${MAX_POSTURE_STRING_LENGTH}.`,
+      `The ${info.sentenceName} identity from ${resolved.source} is ${resolved.identifier.length} characters long; OneUptime accepts at most ${MAX_POSTURE_STRING_LENGTH}.`,
     );
   }
 
@@ -801,7 +894,7 @@ export function describeDefaultIdentity(data: {
   const info: AiResourceTypeInfo = AI_RESOURCE_TYPE_INFO[data.type];
   const variable: string = data.source || info.identityEnvVars.join(" / ");
 
-  return `This ${info.displayName} is named "${data.identifier}", the collector's default (${variable}). Every ${info.displayName} installed with the default reports into the same OneUptime resource, so commands for it could reach any of them. Set ${variable} to a name unique to this ${info.displayName} on both the collector and the AI agent.`;
+  return `This ${info.sentenceName} is named "${data.identifier}", the collector's default (${variable}). Every ${info.sentenceName} installed with the default reports into the same OneUptime resource, so commands for it could reach any of them. Set ${variable} to a name unique to this ${info.sentenceName} on both the collector and the AI agent.`;
 }
 
 export function parseConfig(env: NodeJS.ProcessEnv): ParsedConfig {
@@ -837,7 +930,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): ParsedConfig {
 
   if (!apiKey) {
     problems.push(
-      `None of ${RESOURCE_AI_AGENT_API_KEY_ENVS.join(", ")} is set. Set one of them ${WHERE_TO_SET} to the telemetry ingestion key the collector uses.`,
+      `None of ${RESOURCE_AI_AGENT_API_KEY_ENVS.join(", ")} is set. Set one of them ${WHERE_TO_SET} to the telemetry ingestion key the collector uses (a Cloud AI agent's setup command sets ${RESOURCE_AI_AGENT_KEY_ENV} to its account's own key).`,
     );
   }
 

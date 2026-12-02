@@ -4,6 +4,7 @@ import URL from "../../../../Types/API/URL";
 import { JSONObject } from "../../../../Types/JSON";
 import API from "../../../../Utils/API";
 import WorkspaceMessagePayload, {
+  WORKSPACE_CHECKBOX_TICKED_VALUE,
   WorkspaceCheckboxBlock,
   WorkspaceDatePickerBlock,
   WorkspaceDateTimePickerBlock,
@@ -32,10 +33,13 @@ import BadRequestException from "../../../../Types/Exception/BadRequestException
 import WorkspaceBase, {
   WorkspaceChannel,
   WorkspaceChannelToCreate,
+  WorkspaceDirectMessageLocation,
   WorkspaceMessageLocation,
   WorkspaceSendMessageResponse,
   WorkspaceThread,
 } from "../WorkspaceBase";
+import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
+import SlackRefusal, { SlackRefusalException } from "./SlackRefusal";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import SlackifyMarkdown from "slackify-markdown";
 import { DropdownOption } from "../../../../UI/Components/Dropdown/Dropdown";
@@ -44,10 +48,22 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../Types/ObjectID";
 import WorkspaceProjectAuthTokenService from "../../../Services/WorkspaceProjectAuthTokenService";
+import WorkspaceProjectAuthToken, {
+  SlackChannelCacheEntry,
+} from "../../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import SlackOrganization, {
+  SlackOrganizationConnection,
+  SlackWorkspaceNotAddedException,
+} from "./SlackOrganization";
 import SSRFProtection from "../../SSRFProtection";
 import ChatInlineImages from "../../../../Utils/Markdown/ChatInlineImages";
 import WorkspaceInlineImages from "../WorkspaceInlineImages";
 import WorkspaceMessageTime from "../WorkspaceMessageTime";
+import WorkspaceDeliveryMetrics, {
+  WorkspaceChannelPost,
+  WorkspaceChannelPosts,
+} from "../WorkspaceDeliveryMetrics";
+import { NotificationProviderConfig } from "../../Telemetry/NotificationDeliveryMetrics";
 import SlackInlineImages from "./SlackInlineImages";
 import { cutToLength } from "../../../../Utils/Markdown/OverLongText";
 import {
@@ -238,6 +254,7 @@ export default class SlackUtil extends WorkspaceBase {
     holdBackCodeBlockContent: true,
     countUrlLiterals: true,
     countWordUnderscores: true,
+    countAsMarked: false,
   };
 
   // Closes and reopens a ``` code block that a section boundary cuts through.
@@ -441,10 +458,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((result.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", modalLogAttributes);
       logger.error(result.jsonData, modalLogAttributes);
-      const messageFromSlack: string = (result.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(result.jsonData);
     }
 
     logger.debug("Modal shown to user successfully.", modalLogAttributes);
@@ -540,10 +554,7 @@ export default class SlackUtil extends WorkspaceBase {
     }
 
     if ((result.jsonData as JSONObject)?.["ok"] !== true) {
-      throw new BadRequestException(
-        "Error from Slack " +
-          String((result.jsonData as JSONObject)?.["error"] || ""),
-      );
+      throw SlackRefusal.fromAnswer(result.jsonData);
     }
   }
 
@@ -579,10 +590,7 @@ export default class SlackUtil extends WorkspaceBase {
     }
 
     if ((result.jsonData as JSONObject)?.["ok"] !== true) {
-      throw new BadRequestException(
-        "Error from Slack " +
-          String((result.jsonData as JSONObject)?.["error"] || ""),
-      );
+      throw SlackRefusal.fromAnswer(result.jsonData);
     }
   }
 
@@ -649,10 +657,7 @@ export default class SlackUtil extends WorkspaceBase {
       logger.error(response.jsonData, {
         channelId: data.channelId,
       } as LogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     logger.debug("Ephemeral message sent successfully.", {
@@ -728,9 +733,7 @@ export default class SlackUtil extends WorkspaceBase {
       typeof body === "object" &&
       (body as JSONObject)["ok"] === false
     ) {
-      throw new BadRequestException(
-        "Error from Slack " + String((body as JSONObject)["error"] || ""),
-      );
+      throw SlackRefusal.fromAnswer(body);
     }
   }
 
@@ -786,9 +789,7 @@ export default class SlackUtil extends WorkspaceBase {
       typeof body === "object" &&
       (body as JSONObject)["ok"] === false
     ) {
-      throw new BadRequestException(
-        "Error from Slack " + String((body as JSONObject)["error"] || ""),
-      );
+      throw SlackRefusal.fromAnswer(body);
     }
   }
 
@@ -802,7 +803,7 @@ export default class SlackUtil extends WorkspaceBase {
      * `text`): a direct message notifies, so it says something readable.
      */
     text?: string | undefined;
-  }): Promise<void> {
+  }): Promise<WorkspaceDirectMessageLocation | null> {
     // Send direct message to user
 
     const blocks: Array<JSONObject> = this.getBlocksFromWorkspaceMessagePayload(
@@ -811,7 +812,7 @@ export default class SlackUtil extends WorkspaceBase {
       },
     );
 
-    await this.sendPayloadBlocksToChannel({
+    const thread: WorkspaceThread = await this.sendPayloadBlocksToChannel({
       authToken: data.authToken,
       workspaceChannel: {
         id: data.workspaceUserId,
@@ -821,6 +822,19 @@ export default class SlackUtil extends WorkspaceBase {
       blocks: blocks,
       text: data.text,
     });
+
+    /*
+     * Where it landed: the direct message channel Slack opened (D...), which
+     * an edit has to name - chat.update takes no member id - and its ts.
+     */
+    if (!thread.threadId || !thread.channel?.id) {
+      return null;
+    }
+
+    return {
+      channelId: thread.channel.id,
+      messageId: thread.threadId,
+    };
   }
 
   @CaptureSpan()
@@ -885,10 +899,7 @@ export default class SlackUtil extends WorkspaceBase {
       if ((response.jsonData as JSONObject)?.["ok"] !== true) {
         logger.error("Invalid response from Slack API:", archiveLogAttributes);
         logger.error(response.jsonData, archiveLogAttributes);
-        const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-          "error"
-        ] as string;
-        throw new BadRequestException("Error from Slack " + messageFromSlack);
+        throw SlackRefusal.fromAnswer(response.jsonData);
       }
     }
 
@@ -937,10 +948,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", joinLogAttributes);
       logger.error(response.jsonData, joinLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     logger.debug("Channel joined successfully with data:", joinLogAttributes);
@@ -1009,10 +1017,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", inviteByIdLogAttributes);
       logger.error(response.jsonData, inviteByIdLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     logger.debug(
@@ -1203,10 +1208,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", getChIdLogAttributes);
       logger.error(response.jsonData, getChIdLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     if (
@@ -1230,10 +1232,19 @@ export default class SlackUtil extends WorkspaceBase {
     return channel;
   }
 
+  /*
+   * Every channel OneUptime can see, keyed by its name. For a project
+   * connected to a whole Slack Enterprise organization (`organization`,
+   * SlackOrganization): every channel of every workspace OneUptime was added
+   * to, each with its workspace (teamId), keyed by its id - one name can be
+   * a channel in each of them. Either way the channels are cached by name
+   * (miscData.channelCache), the default workspace's where names meet.
+   */
   @CaptureSpan()
   public static override async getAllWorkspaceChannels(data: {
     authToken: string;
     projectId: ObjectID;
+    organization?: SlackOrganizationConnection | null | undefined;
   }): Promise<Dictionary<WorkspaceChannel>> {
     const getAllChLogAttributes: LogAttributes = {
       projectId: data.projectId?.toString(),
@@ -1243,13 +1254,93 @@ export default class SlackUtil extends WorkspaceBase {
       "Getting all workspace channels with data:",
       getAllChLogAttributes,
     );
-    logger.debug(data, getAllChLogAttributes);
+    logger.debug(
+      { projectId: data.projectId?.toString() },
+      getAllChLogAttributes,
+    );
 
     const channels: Dictionary<WorkspaceChannel> = {};
-    let cursor: string | undefined = undefined;
-    const maxPages: number = 100;
-    let pageCount: number = 0;
     const localChannelCache: Dictionary<any> = {};
+
+    // A workspace's own channels (undefined), or each workspace's of an organization.
+    const workspaceIds: Array<string | undefined> = data.organization
+      ? SlackOrganization.getWorkspaceIdsToSearch({
+          organization: data.organization,
+        })
+      : [undefined];
+
+    let listedWorkspaces: number = 0;
+    let firstError: unknown = undefined;
+
+    for (const teamId of workspaceIds) {
+      try {
+        await this.listChannelPages({
+          authToken: data.authToken,
+          teamId: teamId,
+          maxPages: 100,
+          logAttributes: getAllChLogAttributes,
+          onChannel: (channel: WorkspaceChannel): boolean => {
+            channels[data.organization ? channel.id : channel.name] = channel;
+
+            this.addToLocalChannelCache(localChannelCache, channel);
+
+            return false;
+          },
+        });
+
+        listedWorkspaces++;
+      } catch (err) {
+        // A workspace's own channels: what Slack refused with, as before.
+        if (!data.organization) {
+          throw err;
+        }
+
+        // One workspace of an organization refused - removed since, say: the others still list.
+        logger.error(
+          `Could not list the channels of Slack workspace ${teamId} of an organization's installation.`,
+          getAllChLogAttributes,
+        );
+        logger.error(err, getAllChLogAttributes);
+        firstError = firstError || err;
+      }
+    }
+
+    if (data.organization && listedWorkspaces === 0 && firstError) {
+      throw firstError;
+    }
+
+    // Update cache in bulk
+    try {
+      await this.updateChannelsInCache({
+        projectId: data.projectId,
+        channelCache: localChannelCache,
+      });
+    } catch (error) {
+      logger.error("Error bulk updating channel cache:", getAllChLogAttributes);
+      logger.error(error, getAllChLogAttributes);
+      // Don't fail the request if caching fails
+    }
+
+    logger.debug("All workspace channels obtained:", getAllChLogAttributes);
+    return channels;
+  }
+
+  /*
+   * conversations.list, page by page: each channel with an id and a name is
+   * given to `onChannel`, until it returns true or the pages run out
+   * (`maxPages`). `teamId` lists one workspace of a Slack Enterprise
+   * organization, with the organization's token - which Slack requires it
+   * for - and each channel says it. Throws what Slack refuses with.
+   */
+  private static async listChannelPages(data: {
+    authToken: string;
+    teamId: string | undefined;
+    maxPages: number;
+    logAttributes: LogAttributes;
+    onChannel: (channel: WorkspaceChannel) => boolean;
+  }): Promise<void> {
+    let cursor: string | undefined = undefined;
+    let pageCount: number = 0;
 
     do {
       const requestBody: JSONObject = {
@@ -1257,6 +1348,10 @@ export default class SlackUtil extends WorkspaceBase {
         types: "public_channel,private_channel",
         exclude_archived: true,
       };
+
+      if (data.teamId) {
+        requestBody["team_id"] = data.teamId;
+      }
 
       if (cursor) {
         requestBody["cursor"] = cursor;
@@ -1277,19 +1372,16 @@ export default class SlackUtil extends WorkspaceBase {
         });
 
       if (response instanceof HTTPErrorResponse) {
-        logger.error("Error response from Slack API:", getAllChLogAttributes);
-        logger.error(response, getAllChLogAttributes);
+        logger.error("Error response from Slack API:", data.logAttributes);
+        logger.error(response, data.logAttributes);
         throw response;
       }
 
       // check for ok response
       if ((response.jsonData as JSONObject)?.["ok"] !== true) {
-        logger.error("Invalid response from Slack API:", getAllChLogAttributes);
-        logger.error(response.jsonData, getAllChLogAttributes);
-        const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-          "error"
-        ] as string;
-        throw new BadRequestException("Error from Slack " + messageFromSlack);
+        logger.error("Invalid response from Slack API:", data.logAttributes);
+        logger.error(response.jsonData, data.logAttributes);
+        throw SlackRefusal.fromAnswer(response.jsonData);
       }
 
       for (const channel of (response.jsonData as JSONObject)[
@@ -1299,44 +1391,50 @@ export default class SlackUtil extends WorkspaceBase {
           continue;
         }
 
-        const channelObj: WorkspaceChannel = {
+        const workspaceChannel: WorkspaceChannel = {
           id: channel["id"] as string,
           name: channel["name"] as string,
           workspaceType: WorkspaceType.Slack,
         };
 
-        channels[channel["name"].toString()] = channelObj;
+        if (data.teamId) {
+          workspaceChannel.teamId = data.teamId;
+        }
 
-        // Add to local cache
-        const normalizedName: string = channel["name"].toString().toLowerCase();
-        localChannelCache[normalizedName] = {
-          id: channel["id"] as string,
-          name: channel["name"] as string,
-          workspaceType: WorkspaceType.Slack,
-          lastUpdated: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
-        };
+        if (data.onChannel(workspaceChannel)) {
+          return;
+        }
       }
 
       cursor = (
         (response.jsonData as JSONObject)["response_metadata"] as JSONObject
       )?.["next_cursor"] as string;
       pageCount++;
-    } while (cursor && pageCount < maxPages);
+    } while (cursor && pageCount < data.maxPages);
+  }
 
-    // Update cache in bulk
-    try {
-      await this.updateChannelsInCache({
-        projectId: data.projectId,
-        channelCache: localChannelCache,
-      });
-    } catch (error) {
-      logger.error("Error bulk updating channel cache:", getAllChLogAttributes);
-      logger.error(error, getAllChLogAttributes);
-      // Don't fail the request if caching fails
+  /*
+   * A listed channel, cached by its lower-cased name. Where an organization's
+   * workspaces each have a channel of the name, the first listed - the
+   * default workspace's - is kept.
+   */
+  private static addToLocalChannelCache(
+    localChannelCache: Dictionary<any>,
+    channel: WorkspaceChannel,
+  ): void {
+    const normalizedName: string = channel.name.toString().toLowerCase();
+
+    if (localChannelCache[normalizedName]) {
+      return;
     }
 
-    logger.debug("All workspace channels obtained:", getAllChLogAttributes);
-    return channels;
+    localChannelCache[normalizedName] = {
+      id: channel.id,
+      name: channel.name,
+      workspaceType: WorkspaceType.Slack,
+      lastUpdated: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
+      ...(channel.teamId ? { teamId: channel.teamId } : {}),
+    };
   }
 
   private static async updateChannelsInCache(data: {
@@ -1359,8 +1457,32 @@ export default class SlackUtil extends WorkspaceBase {
     const miscData: any = projectAuth.miscData || {};
     const channelCache: any = miscData.channelCache || {};
 
+    /*
+     * The workspaces of a Slack Enterprise organization can each have a
+     * channel of one name (#general): the default workspace's stays cached
+     * under it, so a rule that names no workspace keeps finding the
+     * default's, as getWorkspaceChannelByName looks there first. Another
+     * workspace's - read for a rule that names it - is not cached over it.
+     */
+    const defaultWorkspaceId: string | undefined =
+      SlackOrganization.readConnection(projectAuth)?.defaultWorkspaceId;
+
     // Update the cache
-    Object.assign(channelCache, data.channelCache);
+    for (const channelName of Object.keys(data.channelCache)) {
+      const entry: any = data.channelCache[channelName];
+      const cachedEntry: any = channelCache[channelName];
+
+      if (
+        defaultWorkspaceId &&
+        cachedEntry?.teamId === defaultWorkspaceId &&
+        entry?.teamId &&
+        entry.teamId !== defaultWorkspaceId
+      ) {
+        continue;
+      }
+
+      channelCache[channelName] = entry;
+    }
 
     // Update miscData
     miscData.channelCache = channelCache;
@@ -1383,6 +1505,7 @@ export default class SlackUtil extends WorkspaceBase {
   public static async getChannelFromCache(data: {
     projectId: ObjectID;
     channelName: string;
+    teamId?: string | undefined;
   }): Promise<WorkspaceChannel | null> {
     const cacheGetLogAttributes: LogAttributes = {
       projectId: data.projectId?.toString(),
@@ -1394,41 +1517,75 @@ export default class SlackUtil extends WorkspaceBase {
     );
     logger.debug(data, cacheGetLogAttributes);
 
-    const projectAuth: any =
+    const projectAuth: WorkspaceProjectAuthToken | null =
       await WorkspaceProjectAuthTokenService.getProjectAuth({
         projectId: data.projectId,
         workspaceType: WorkspaceType.Slack,
       });
 
-    if (!projectAuth || !projectAuth.miscData) {
+    return this.readChannelFromCache({
+      projectAuth: projectAuth,
+      channelName: data.channelName,
+      teamId: data.teamId,
+      logAttributes: cacheGetLogAttributes,
+    });
+  }
+
+  /*
+   * A channel the project's connection has cached by its name. With
+   * `teamId` - a rule's workspace of a Slack Enterprise organization - only
+   * one cached as that workspace's, or cached before workspaces were.
+   */
+  private static readChannelFromCache(data: {
+    projectAuth: WorkspaceProjectAuthToken | null;
+    channelName: string;
+    teamId?: string | undefined;
+    logAttributes: LogAttributes;
+  }): WorkspaceChannel | null {
+    if (!data.projectAuth || !data.projectAuth.miscData) {
+      logger.debug("No project auth found or no misc data", data.logAttributes);
+      return null;
+    }
+
+    const miscData: any = data.projectAuth.miscData;
+    const channelCache: any = miscData.channelCache;
+
+    if (!channelCache || !channelCache[data.channelName]) {
+      logger.debug("Channel not found in cache", data.logAttributes);
+      return null;
+    }
+
+    const cachedChannelData: SlackChannelCacheEntry = channelCache[
+      data.channelName
+    ] as SlackChannelCacheEntry;
+
+    if (
+      data.teamId &&
+      cachedChannelData.teamId &&
+      cachedChannelData.teamId !== data.teamId
+    ) {
       logger.debug(
-        "No project auth found or no misc data",
-        cacheGetLogAttributes,
+        "Channel cached is another workspace's; looking in the one asked for.",
+        data.logAttributes,
       );
       return null;
     }
 
-    const miscData: any = projectAuth.miscData;
-    const channelCache: any = miscData.channelCache;
-
-    if (!channelCache || !channelCache[data.channelName]) {
-      logger.debug("Channel not found in cache", cacheGetLogAttributes);
-      return null;
-    }
-
-    const cachedChannelData: WorkspaceChannel = channelCache[
-      data.channelName
-    ] as WorkspaceChannel;
     const channel: WorkspaceChannel = {
       id: cachedChannelData.id,
       name: cachedChannelData.name,
       workspaceType: WorkspaceType.Slack,
     };
 
-    logger.debug("Channel found in cache:", cacheGetLogAttributes);
-    logger.debug(channel, cacheGetLogAttributes);
+    if (cachedChannelData.teamId) {
+      channel.teamId = cachedChannelData.teamId;
+    }
+
+    logger.debug("Channel found in cache:", data.logAttributes);
+    logger.debug(channel, data.logAttributes);
     return channel;
   }
+
   @CaptureSpan()
   public static async updateChannelCache(data: {
     projectId: ObjectID;
@@ -1464,6 +1621,7 @@ export default class SlackUtil extends WorkspaceBase {
       id: data.channel.id,
       name: data.channel.name,
       lastUpdated: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
+      ...(data.channel.teamId ? { teamId: data.channel.teamId } : {}),
     };
 
     // Update miscData
@@ -1484,11 +1642,26 @@ export default class SlackUtil extends WorkspaceBase {
     );
   }
 
+  /*
+   * A channel OneUptime can see, by its name: from the project's cache, else
+   * from Slack (conversations.list), page by page until it is found - the
+   * channels read on the way are cached. Null when there is none.
+   *
+   * A project connected to a whole Slack Enterprise organization
+   * (SlackOrganization) looks in the workspace `teamId` names - a rule's -
+   * and only there; without one, in the default workspace first, then in
+   * the others OneUptime was added to. A workspace `teamId` names that
+   * OneUptime is no longer added to - Slack does not list it, or refuses
+   * access to it - throws a SlackWorkspaceNotAddedException saying so: its
+   * channel is not looked for in another workspace, nor taken from the
+   * cache.
+   */
   @CaptureSpan()
   public static async getWorkspaceChannelByName(data: {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
+    teamId?: string | undefined;
   }): Promise<WorkspaceChannel | null> {
     const getByNameLogAttributes: LogAttributes = {
       projectId: data.projectId?.toString(),
@@ -1498,7 +1671,10 @@ export default class SlackUtil extends WorkspaceBase {
       "Getting workspace channel by name with data:",
       getByNameLogAttributes,
     );
-    logger.debug(data, getByNameLogAttributes);
+    logger.debug(
+      { channelName: data.channelName, teamId: data.teamId },
+      getByNameLogAttributes,
+    );
 
     // Normalize channel name
     let normalizedChannelName: string = data.channelName;
@@ -1507,18 +1683,14 @@ export default class SlackUtil extends WorkspaceBase {
     }
     normalizedChannelName = normalizedChannelName.toLowerCase();
 
-    // Try to get from cache first
+    // The project's connection: its cached channels, and whether it is an organization's.
+    let projectAuth: WorkspaceProjectAuthToken | null = null;
+
     try {
-      const cachedChannel: WorkspaceChannel | null =
-        await this.getChannelFromCache({
-          projectId: data.projectId,
-          channelName: normalizedChannelName,
-        });
-      if (cachedChannel) {
-        logger.debug("Channel found in cache:", getByNameLogAttributes);
-        logger.debug(cachedChannel, getByNameLogAttributes);
-        return cachedChannel;
-      }
+      projectAuth = await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: data.projectId,
+        workspaceType: WorkspaceType.Slack,
+      });
     } catch (error) {
       logger.error(
         "Error getting channel from cache, falling back to API:",
@@ -1527,121 +1699,119 @@ export default class SlackUtil extends WorkspaceBase {
       logger.error(error, getByNameLogAttributes);
     }
 
-    let cursor: string | undefined = undefined;
-    const maxPages: number = 500;
-    let pageCount: number = 0;
-    const localChannelCache: Dictionary<any> = {};
+    /*
+     * The workspace a rule picks, of a whole organization's installation:
+     * OneUptime still added to it, as Slack listed them last.
+     */
+    let organization: SlackOrganizationConnection | null | undefined =
+      undefined;
 
-    do {
-      const requestBody: JSONObject = {
-        limit: 999, // Use smaller limit for faster searches
-        types: "public_channel,private_channel",
-        exclude_archived: true,
-      };
+    if (
+      data.teamId &&
+      SlackOrganization.isOrganization(projectAuth?.miscData)
+    ) {
+      organization = await SlackOrganization.getOfConnection({
+        projectId: data.projectId,
+        projectAuth: projectAuth,
+      });
 
-      if (cursor) {
-        requestBody["cursor"] = cursor;
+      if (
+        organization &&
+        !SlackOrganization.isWorkspaceAdded({
+          organization: organization,
+          teamId: data.teamId,
+        })
+      ) {
+        throw SlackOrganization.getNotAddedException({
+          organization: organization,
+          teamId: data.teamId,
+        });
       }
+    }
 
-      const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
-        await API.post<JSONObject>({
-          url: URL.fromString("https://slack.com/api/conversations.list"),
-          data: requestBody,
-          headers: {
-            Authorization: `Bearer ${data.authToken}`,
-            ["Content-Type"]: "application/x-www-form-urlencoded",
-          },
-          options: {
-            retries: 3,
-            exponentialBackoff: true,
+    // Try to get from cache first
+    const cachedChannel: WorkspaceChannel | null = this.readChannelFromCache({
+      projectAuth: projectAuth,
+      channelName: normalizedChannelName,
+      teamId: data.teamId,
+      logAttributes: getByNameLogAttributes,
+    });
+
+    if (cachedChannel) {
+      return cachedChannel;
+    }
+
+    if (organization === undefined) {
+      organization = projectAuth
+        ? await SlackOrganization.getOfConnection({
+            projectId: data.projectId,
+            projectAuth: projectAuth,
+          })
+        : null;
+    }
+
+    const workspaceIds: Array<string | undefined> = organization
+      ? data.teamId
+        ? [data.teamId]
+        : SlackOrganization.getWorkspaceIdsToSearch({
+            organization: organization,
+          })
+      : [undefined];
+
+    const localChannelCache: Dictionary<any> = {};
+    let foundChannel: WorkspaceChannel | null = null;
+
+    for (const teamId of workspaceIds) {
+      // The channel, once this workspace's listing comes to it.
+      const found: { channel: WorkspaceChannel | null } = { channel: null };
+
+      try {
+        await this.listChannelPages({
+          authToken: data.authToken,
+          teamId: teamId,
+          maxPages: 500,
+          logAttributes: getByNameLogAttributes,
+          onChannel: (channel: WorkspaceChannel): boolean => {
+            this.addToLocalChannelCache(localChannelCache, channel);
+
+            if (channel.name.toLowerCase() === normalizedChannelName) {
+              found.channel = channel;
+              return true;
+            }
+
+            return false;
           },
         });
+      } catch (err) {
+        if (!organization) {
+          throw err;
+        }
 
-      if (response instanceof HTTPErrorResponse) {
-        logger.error("Error response from Slack API:", getByNameLogAttributes);
-        logger.error(response, getByNameLogAttributes);
-        throw response;
-      }
-
-      // check for ok response
-      if ((response.jsonData as JSONObject)?.["ok"] !== true) {
         logger.error(
-          "Invalid response from Slack API:",
+          `Could not look for a channel in Slack workspace ${teamId} of an organization's installation.`,
           getByNameLogAttributes,
         );
-        logger.error(response.jsonData, getByNameLogAttributes);
-        const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-          "error"
-        ] as string;
-        throw new BadRequestException("Error from Slack " + messageFromSlack);
-      }
+        logger.error(err, getByNameLogAttributes);
 
-      logger.debug(
-        "Searching for " + normalizedChannelName,
-        getByNameLogAttributes,
-      );
-      logger.debug(
-        "Searching channels in current page...",
-        getByNameLogAttributes,
-      );
-      logger.debug(
-        JSON.stringify((response.jsonData as JSONObject)["channels"], null, 2),
-        getByNameLogAttributes,
-      );
-
-      for (const channel of (response.jsonData as JSONObject)[
-        "channels"
-      ] as Array<JSONObject>) {
-        if (!channel["id"] || !channel["name"]) {
-          continue;
-        }
-
-        const channelObj: WorkspaceChannel = {
-          id: channel["id"] as string,
-          name: channel["name"] as string,
-          workspaceType: WorkspaceType.Slack,
-        };
-
-        // Add to local cache
-        const normalizedName: string = channel["name"].toString().toLowerCase();
-        localChannelCache[normalizedName] = {
-          id: channel["id"] as string,
-          name: channel["name"] as string,
-          workspaceType: WorkspaceType.Slack,
-          lastUpdated: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
-        };
-
-        const channelName: string = (channel["name"] as string).toLowerCase();
-        if (channelName === normalizedChannelName) {
-          logger.debug("Channel found:", getByNameLogAttributes);
-          logger.debug(channel, getByNameLogAttributes);
-
-          // Update cache before returning
-          try {
-            await this.updateChannelsInCache({
-              projectId: data.projectId,
-              channelCache: localChannelCache,
-            });
-          } catch (error) {
-            logger.error(
-              "Error bulk updating channel cache:",
-              getByNameLogAttributes,
-            );
-            logger.error(error, getByNameLogAttributes);
-            // Don't fail the request if caching fails
-          }
-
-          return channelObj;
+        /*
+         * The workspace a rule picks, refusing OneUptime: removed from it
+         * since Slack listed the workspaces last.
+         */
+        if (data.teamId && this.isWorkspaceNotAddedError(err)) {
+          throw SlackOrganization.getNotAddedException({
+            organization: organization,
+            teamId: data.teamId,
+          });
         }
       }
 
-      cursor = (
-        (response.jsonData as JSONObject)["response_metadata"] as JSONObject
-      )?.["next_cursor"] as string;
-      pageCount++;
-    } while (cursor && pageCount < maxPages);
+      if (found.channel) {
+        foundChannel = found.channel;
+        break;
+      }
+    }
 
-    // Update cache even if channel not found
+    // Update cache, found or not
     try {
       await this.updateChannelsInCache({
         projectId: data.projectId,
@@ -1654,6 +1824,12 @@ export default class SlackUtil extends WorkspaceBase {
       );
       logger.error(error, getByNameLogAttributes);
       // Don't fail the request if caching fails
+    }
+
+    if (foundChannel) {
+      logger.debug("Channel found:", getByNameLogAttributes);
+      logger.debug(foundChannel, getByNameLogAttributes);
+      return foundChannel;
     }
 
     logger.debug("Channel not found:", getByNameLogAttributes);
@@ -1733,6 +1909,8 @@ export default class SlackUtil extends WorkspaceBase {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
+    // A workspace of a Slack Enterprise organization: a rule's (getWorkspaceChannelByName).
+    teamId?: string;
   }): Promise<boolean> {
     // if channel name starts with #, remove it
     if (data.channelName && data.channelName.startsWith("#")) {
@@ -1748,11 +1926,20 @@ export default class SlackUtil extends WorkspaceBase {
         authToken: data.authToken,
         channelName: data.channelName,
         projectId: data.projectId,
+        ...(data.teamId ? { teamId: data.teamId } : {}),
       });
 
     return channel !== null;
   }
 
+  /*
+   * Posts a message in each channel it names, as the project's bot. Each
+   * post is recorded for the platform's operator (WorkspaceChannelPosts):
+   * a success or a failure for every channel it was posted in or not - a
+   * channel that could not be found among them - and, when the message
+   * fails as a whole before every channel was tried, a failure for each
+   * channel left.
+   */
   @CaptureSpan()
   public static override async sendMessage(data: {
     workspaceMessagePayload: WorkspaceMessagePayload;
@@ -1760,6 +1947,28 @@ export default class SlackUtil extends WorkspaceBase {
     userId: string;
     projectId: ObjectID;
   }): Promise<WorkspaceSendMessageResponse> {
+    const posts: WorkspaceChannelPosts = new WorkspaceChannelPosts({
+      workspaceType: WorkspaceType.Slack,
+      payload: data.workspaceMessagePayload,
+    });
+
+    try {
+      return await this.postMessageInChannels(data, posts);
+    } catch (err) {
+      posts.recordRestAsFailed();
+      throw err;
+    }
+  }
+
+  private static async postMessageInChannels(
+    data: {
+      workspaceMessagePayload: WorkspaceMessagePayload;
+      authToken: string;
+      userId: string;
+      projectId: ObjectID;
+    },
+    posts: WorkspaceChannelPosts,
+  ): Promise<WorkspaceSendMessageResponse> {
     const sendMsgLogAttributes: LogAttributes = {
       projectId: data.projectId?.toString(),
     };
@@ -1793,6 +2002,15 @@ export default class SlackUtil extends WorkspaceBase {
 
     const workspaceChannelsToPostTo: Array<WorkspaceChannel> = [];
 
+    /*
+     * The channels named by their name that are not posted in, each with
+     * the reason its rule's (or summary's) Notification Logs say: the
+     * workspace the rule picks no longer has OneUptime, or Slack has no
+     * channel of that name the bot can see.
+     */
+    const channelErrors: Array<{ channel: WorkspaceChannel; error: string }> =
+      [];
+
     // Resolve channel names efficiently
     for (let channelName of data.workspaceMessagePayload.channelNames) {
       if (channelName && channelName.startsWith("#")) {
@@ -1800,12 +2018,45 @@ export default class SlackUtil extends WorkspaceBase {
         channelName = channelName.substring(1);
       }
 
-      const channel: WorkspaceChannel | null =
-        await this.getWorkspaceChannelByName({
+      /*
+       * A project connected to a whole Slack Enterprise organization: a
+       * channel of the workspace the rule names, when it names one.
+       */
+      let channel: WorkspaceChannel | null = null;
+
+      try {
+        channel = await this.getWorkspaceChannelByName({
           authToken: data.authToken,
           channelName: channelName,
           projectId: data.projectId,
+          ...(data.workspaceMessagePayload.teamId
+            ? { teamId: data.workspaceMessagePayload.teamId }
+            : {}),
         });
+      } catch (err) {
+        if (!(err instanceof SlackWorkspaceNotAddedException)) {
+          throw err;
+        }
+
+        logger.debug(
+          `Channel ${channelName} is in a Slack workspace OneUptime is no longer added to.`,
+          sendMsgLogAttributes,
+        );
+
+        posts.recordChannelNotFound();
+
+        channelErrors.push({
+          channel: {
+            id: "",
+            name: channelName,
+            workspaceType: WorkspaceType.Slack,
+            teamId: err.teamId,
+          },
+          error: err.message,
+        });
+
+        continue;
+      }
 
       if (channel) {
         workspaceChannelsToPostTo.push(channel);
@@ -1814,6 +2065,30 @@ export default class SlackUtil extends WorkspaceBase {
           `Channel ${channelName} does not exist.`,
           sendMsgLogAttributes,
         );
+
+        // Not posted in: renamed, deleted, or private to the bot.
+        posts.recordChannelNotFound();
+
+        /*
+         * Said, as Microsoft Teams and Mattermost say theirs: the rule's
+         * Notification Logs get an Error row naming the channel and what
+         * to do. Left out in silence, the rule looked as if it posted
+         * there, and the incident was never seen in that channel (#7115).
+         */
+        channelErrors.push({
+          channel: {
+            id: "",
+            name: channelName,
+            workspaceType: WorkspaceType.Slack,
+            ...(data.workspaceMessagePayload.teamId
+              ? { teamId: data.workspaceMessagePayload.teamId }
+              : {}),
+          },
+          error: WorkspaceChannelNotFound.getReason({
+            workspaceType: WorkspaceType.Slack,
+            channelName: channelName,
+          }),
+        });
       }
     }
 
@@ -1872,7 +2147,7 @@ export default class SlackUtil extends WorkspaceBase {
     const workspaspaceMessageResponse: WorkspaceSendMessageResponse = {
       threads: [],
       workspaceType: WorkspaceType.Slack,
-      errors: [],
+      errors: [...channelErrors],
     };
 
     const inlineImages: Array<WorkspacePayloadInlineImage> =
@@ -1894,6 +2169,8 @@ export default class SlackUtil extends WorkspaceBase {
     }
 
     for (const channel of workspaceChannelsToPostTo) {
+      const post: WorkspaceChannelPost = posts.startPost();
+
       try {
         if (data.userId) {
           // check if the user is in the channel.
@@ -1931,7 +2208,7 @@ export default class SlackUtil extends WorkspaceBase {
           if (
             blocks === blocksWithoutImages ||
             blocks.length > SlackUtil.MAX_BLOCKS_PER_MESSAGE ||
-            !WorkspaceBase.getSendErrorMessage(error).includes("invalid_blocks")
+            !SlackRefusal.isRefusedWith(error, ["invalid_blocks"])
           ) {
             throw error;
           }
@@ -1949,6 +2226,8 @@ export default class SlackUtil extends WorkspaceBase {
           });
         }
 
+        post.succeeded();
+
         if (lastThread) {
           workspaspaceMessageResponse.threads.push(lastThread);
         }
@@ -1958,6 +2237,8 @@ export default class SlackUtil extends WorkspaceBase {
           sendMsgLogAttributes,
         );
       } catch (e) {
+        post.failed();
+
         logger.error(
           `Error sending message to channel ID ${channel.id}:`,
           sendMsgLogAttributes,
@@ -1965,7 +2246,11 @@ export default class SlackUtil extends WorkspaceBase {
         logger.error(e, sendMsgLogAttributes);
         workspaspaceMessageResponse.errors!.push({
           channel: channel,
-          error: WorkspaceBase.getSendErrorMessage(e),
+          error: await this.getPostErrorText({
+            projectId: data.projectId,
+            error: e,
+            teamId: channel.teamId || data.workspaceMessagePayload.teamId,
+          }),
         });
       }
     }
@@ -1974,6 +2259,37 @@ export default class SlackUtil extends WorkspaceBase {
     logger.debug(workspaspaceMessageResponse, sendMsgLogAttributes);
 
     return workspaspaceMessageResponse;
+  }
+
+  /*
+   * What a post's Notification Logs row says of its failure: Slack's own
+   * answer - or, when Slack refuses OneUptime the workspace of a whole
+   * organization's installation the channel is in (team_access_not_granted),
+   * that OneUptime is no longer added to it, by name.
+   */
+  private static async getPostErrorText(data: {
+    projectId: ObjectID;
+    error: unknown;
+    // The workspace the channel is in, or the rule picks, when one is known.
+    teamId?: string | undefined;
+  }): Promise<string> {
+    const text: string = SlackRefusal.describe(data.error);
+
+    if (!data.teamId || !this.isWorkspaceNotAddedError(data.error)) {
+      return text;
+    }
+
+    const organization: SlackOrganizationConnection | null =
+      await SlackOrganization.getOfProject({ projectId: data.projectId });
+
+    if (!organization) {
+      return text;
+    }
+
+    return SlackOrganization.getNotAddedMessage({
+      organization: organization,
+      teamId: data.teamId,
+    });
   }
 
   /*
@@ -2077,10 +2393,7 @@ export default class SlackUtil extends WorkspaceBase {
         payloadBlocksLogAttributes,
       );
       logger.error(response.jsonData, payloadBlocksLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     logger.debug(
@@ -2088,8 +2401,20 @@ export default class SlackUtil extends WorkspaceBase {
       payloadBlocksLogAttributes,
     );
 
+    /*
+     * The channel Slack posted in: the channel itself or - for a message
+     * sent to a member's id - the direct message channel it opened (D...),
+     * the one an edit of the message names.
+     */
+    const postedInChannelId: unknown = (response.jsonData as JSONObject)[
+      "channel"
+    ];
+
     return {
-      channel: data.workspaceChannel,
+      channel:
+        typeof postedInChannelId === "string" && postedInChannelId
+          ? { ...data.workspaceChannel, id: postedInChannelId }
+          : data.workspaceChannel,
       threadId: (response.jsonData as JSONObject)["ts"] as string,
     };
   }
@@ -2163,7 +2488,68 @@ export default class SlackUtil extends WorkspaceBase {
         updateLogAttributes,
       );
 
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
+    }
+  }
+
+  /*
+   * Deletes a message the bot posted (chat.delete, which chat:write
+   * allows for the bot's own messages). One Slack no longer has
+   * (message_not_found) was deleted already.
+   */
+  @CaptureSpan()
+  public static override async deleteMessage(data: {
+    authToken: string;
+    projectId: ObjectID;
+    location: WorkspaceMessageLocation;
+    messageId: string;
+  }): Promise<void> {
+    const deleteLogAttributes: LogAttributes = {
+      projectId: data.projectId?.toString(),
+      channelId: data.location.channelId,
+    };
+
+    const response: HTTPErrorResponse | HTTPResponse<JSONObject> =
+      await API.post({
+        url: URL.fromString("https://slack.com/api/chat.delete"),
+        data: {
+          channel: data.location.channelId,
+          ts: data.messageId,
+        },
+        headers: {
+          Authorization: `Bearer ${data.authToken}`,
+          ["Content-Type"]: "application/json",
+        },
+        options: {
+          retries: 3,
+          exponentialBackoff: true,
+        },
+      });
+
+    if (response instanceof HTTPErrorResponse) {
+      logger.error(
+        "Error response from Slack API when deleting a message:",
+        deleteLogAttributes,
+      );
+      logger.error(response, deleteLogAttributes);
+      throw SlackRefusal.fromHttpError(response);
+    }
+
+    if ((response.jsonData as JSONObject)?.["ok"] !== true) {
+      const refusal: SlackRefusalException = SlackRefusal.fromAnswer(
+        response.jsonData,
+      );
+
+      if (this.isMessageGoneError(refusal)) {
+        return;
+      }
+
+      logger.error(
+        `Slack refused to delete a message: ${refusal.slackCode}`,
+        deleteLogAttributes,
+      );
+
+      throw refusal;
     }
   }
 
@@ -2182,9 +2568,7 @@ export default class SlackUtil extends WorkspaceBase {
    * new one is the only way to show what it said.
    */
   public static override isMessageGoneError(error: unknown): boolean {
-    return WorkspaceBase.getSendErrorMessage(error).includes(
-      "message_not_found",
-    );
+    return SlackRefusal.isRefusedWith(error, ["message_not_found"]);
   }
 
   @CaptureSpan()
@@ -2240,10 +2624,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", threadLogAttributes);
       logger.error(response.jsonData, threadLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     logger.debug("Thread message sent successfully.", threadLogAttributes);
@@ -2495,10 +2876,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", getMsgLogAttributes);
       logger.error(response.jsonData, getMsgLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     const messages: Array<JSONObject> = (response.jsonData as JSONObject)?.[
@@ -2584,10 +2962,7 @@ export default class SlackUtil extends WorkspaceBase {
     if ((response.jsonData as JSONObject)?.["ok"] !== true) {
       logger.error("Invalid response from Slack API:", getRepliesLogAttributes);
       logger.error(response.jsonData, getRepliesLogAttributes);
-      const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-        "error"
-      ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     const messages: Array<JSONObject> =
@@ -2644,10 +3019,80 @@ export default class SlackUtil extends WorkspaceBase {
    * channel's name. The channel can then be created under another name.
    */
   public static override isChannelNameTakenError(error: unknown): boolean {
-    return (
-      WorkspaceBase.getSendErrorMessage(error) ===
-      `Error from Slack ${SLACK_CHANNEL_NAME_TAKEN_ERROR}`
-    );
+    return SlackRefusal.isRefusedWith(error, [SLACK_CHANNEL_NAME_TAKEN_ERROR]);
+  }
+
+  /*
+   * Whether Slack refused a call for the workspace it was made in: one a
+   * whole organization's installation is not added to - or no longer
+   * (SlackOrganization.NOT_ADDED_ERROR).
+   */
+  public static isWorkspaceNotAddedError(error: unknown): boolean {
+    return SlackRefusal.isRefusedWith(error, [
+      SlackOrganization.NOT_ADDED_ERROR,
+    ]);
+  }
+
+  /*
+   * What a person reads of a Slack call that failed: Slack's refusal in
+   * OneUptime's words, with Slack's code after them (SlackRefusal) - also
+   * for an HTTP error, and for a message that still says "Error from Slack
+   * <code>".
+   */
+  public static override describeError(error: unknown): string {
+    return SlackRefusal.describe(error);
+  }
+
+  /*
+   * The workspace a channel is created in, for a project connected to a
+   * whole Slack Enterprise organization (SlackOrganization): the one asked
+   * for, else the default. Undefined for a project connected to one
+   * workspace - whose token needs none. Throws, before Slack is asked, for
+   * an organization OneUptime is added to no workspace of, and for a
+   * workspace asked for that OneUptime is no longer added to
+   * (SlackWorkspaceNotAddedException): Slack would refuse, and another
+   * workspace is not the one asked for.
+   */
+  private static getWorkspaceToCreateIn(data: {
+    organization: SlackOrganizationConnection | null;
+    teamId: string | undefined;
+  }): string | undefined {
+    const organization: SlackOrganizationConnection | null = data.organization;
+
+    if (!organization) {
+      return undefined;
+    }
+
+    const teamId: string | undefined =
+      SlackOrganization.getWorkspaceIdToCreateIn({
+        organization: organization,
+        teamId: data.teamId,
+      });
+
+    // Listed none, a default chosen before is no workspace to create in either.
+    const isAddedToNone: boolean =
+      Boolean(organization.workspacesReadAt) &&
+      organization.workspaces.length === 0;
+
+    if (!teamId || isAddedToNone) {
+      throw new BadRequestException(
+        `OneUptime is installed for the ${organization.enterpriseName || "Slack Enterprise"} organization but has not been added to any of its workspaces yet. Add it to a workspace in Slack's organization settings, then try again.`,
+      );
+    }
+
+    if (
+      !SlackOrganization.isWorkspaceAdded({
+        organization: organization,
+        teamId: teamId,
+      })
+    ) {
+      throw SlackOrganization.getNotAddedException({
+        organization: organization,
+        teamId: teamId,
+      });
+    }
+
+    return teamId;
   }
 
   /*
@@ -2661,25 +3106,44 @@ export default class SlackUtil extends WorkspaceBase {
   }
 
   /*
-   * Names Slack creates by the same name are one channel: asked to create
-   * it a second time, Slack answers name_taken.
+   * Names Slack creates by the same name, in the same workspace, are one
+   * channel: asked to create it a second time, Slack answers name_taken.
+   * Another workspace of a Slack Enterprise organization has names of its
+   * own. The workspaces are as the rules service reads them
+   * (SlackOrganization.getWorkspaceIdOfChannel): a rule's or the default
+   * one for a whole organization's installation, and none for a project
+   * connected to one workspace.
    */
   public static override isSameChannelToCreate(
     channel: WorkspaceChannelToCreate,
     otherChannel: WorkspaceChannelToCreate,
   ): boolean {
     return (
+      (channel.teamId || undefined) === (otherChannel.teamId || undefined) &&
       this.getChannelNameToCreate(channel.channelName) ===
-      this.getChannelNameToCreate(otherChannel.channelName)
+        this.getChannelNameToCreate(otherChannel.channelName)
     );
   }
 
+  /*
+   * Creates a channel. A project connected to a whole Slack Enterprise
+   * organization creates it in a workspace (SlackOrganization): the one
+   * `teamId` names - a rule's - else the default one. One OneUptime is no
+   * longer added to is refused, saying so (SlackWorkspaceNotAddedException).
+   */
   @CaptureSpan()
   public static override async createChannel(data: {
     authToken: string;
     channelName: string;
     projectId: ObjectID;
     isPrivate?: boolean;
+    teamId?: string | undefined;
+    /*
+     * The project's Slack connection as a whole organization's
+     * installation, as its caller read it - null for one to one workspace.
+     * Read here when not given.
+     */
+    organization?: SlackOrganizationConnection | null | undefined;
   }): Promise<WorkspaceChannel> {
     /*
      * As Slack creates it (getChannelNameToCreate). A rule's channel arrives
@@ -2701,6 +3165,20 @@ export default class SlackUtil extends WorkspaceBase {
 
     if (data.isPrivate) {
       createChannelPayload["is_private"] = true;
+    }
+
+    const organization: SlackOrganizationConnection | null =
+      data.organization !== undefined
+        ? data.organization
+        : await SlackOrganization.getOfProject({ projectId: data.projectId });
+
+    const teamId: string | undefined = this.getWorkspaceToCreateIn({
+      organization: organization,
+      teamId: data.teamId,
+    });
+
+    if (teamId) {
+      createChannelPayload["team_id"] = teamId;
     }
 
     const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -2742,7 +3220,20 @@ export default class SlackUtil extends WorkspaceBase {
       const messageFromSlack: string = (response.jsonData as JSONObject)?.[
         "error"
       ] as string;
-      throw new BadRequestException("Error from Slack " + messageFromSlack);
+
+      // Removed from the workspace since Slack listed the workspaces last.
+      if (
+        organization &&
+        teamId &&
+        messageFromSlack === SlackOrganization.NOT_ADDED_ERROR
+      ) {
+        throw SlackOrganization.getNotAddedException({
+          organization: organization,
+          teamId: teamId,
+        });
+      }
+
+      throw SlackRefusal.fromAnswer(response.jsonData);
     }
 
     if (
@@ -2767,6 +3258,10 @@ export default class SlackUtil extends WorkspaceBase {
       workspaceType: WorkspaceType.Slack,
     };
 
+    if (teamId) {
+      channel.teamId = teamId;
+    }
+
     logger.debug("Channel created successfully:", createChannelLogAttributes);
     logger.debug(channel, createChannelLogAttributes);
 
@@ -2778,6 +3273,7 @@ export default class SlackUtil extends WorkspaceBase {
         name: channel.name,
         workspaceType: WorkspaceType.Slack,
         lastUpdated: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
+        ...(teamId ? { teamId: teamId } : {}),
       };
       await this.updateChannelsInCache({
         projectId: data.projectId,
@@ -2834,32 +3330,38 @@ export default class SlackUtil extends WorkspaceBase {
     logger.debug("Getting checkbox block with data:", {} as LogAttributes);
     logger.debug(data, {} as LogAttributes);
 
+    // The box's one option: the words beside it, and what ticking it sends.
+    const option: JSONObject = {
+      text: {
+        type: "plain_text",
+        text:
+          data.payloadCheckboxBlock.optionLabel ||
+          data.payloadCheckboxBlock.label,
+      },
+      value: WORKSPACE_CHECKBOX_TICKED_VALUE,
+    };
+
+    const element: JSONObject = {
+      type: "checkboxes",
+      action_id: data.payloadCheckboxBlock.blockId,
+      options: [option],
+    };
+
+    // Ticked as the form opens: the option itself, as Slack requires.
+    if (data.payloadCheckboxBlock.initialValue) {
+      element["initial_options"] = [option];
+    }
+
     const checkboxBlock: JSONObject = {
       type: "input",
-      element: {
-        type: "checkboxes",
-        action_id: data.payloadCheckboxBlock.blockId,
-        options: [
-          {
-            text: {
-              type: "plain_text",
-              text: data.payloadCheckboxBlock.label,
-            },
-            value: "value",
-          },
-        ],
-        initial_options: data.payloadCheckboxBlock.initialValue
-          ? [
-              {
-                text: {
-                  type: "plain_text",
-                  text: data.payloadCheckboxBlock.label,
-                },
-                value: "value",
-              },
-            ]
-          : undefined,
-      },
+      // Named, so a form's submission can be answered at this field.
+      block_id: data.payloadCheckboxBlock.blockId,
+      /*
+       * Slack refuses to submit a required box with nothing ticked, so a box
+       * that may be left unticked says so.
+       */
+      optional: Boolean(data.payloadCheckboxBlock.optional),
+      element: element,
       label: {
         type: "plain_text",
         text: data.payloadCheckboxBlock.label,
@@ -3149,13 +3651,23 @@ export default class SlackUtil extends WorkspaceBase {
     const isMiltiSelect: boolean =
       data.payloadDropdownBlock.multiSelect || false;
 
+    /*
+     * An option's text is one line Slack takes 75 characters of, and refuses
+     * the whole form past that: a record's name can be longer. A label that
+     * tells a twin apart (WorkspaceSharedNames, #10314) is made to fit
+     * already, its name cut before what sets it apart; this cut is for the
+     * rest. A select draws no description, so none is sent.
+     */
     const toOption: (option: DropdownOption) => JSONObject = (
       option: DropdownOption,
     ): JSONObject => {
       return {
         text: {
           type: "plain_text",
-          text: option.label,
+          text: SlackUtil.cutPlainText(
+            String(option.label ?? ""),
+            SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+          ),
         },
         value: option.value,
       };
@@ -4052,10 +4564,7 @@ export default class SlackUtil extends WorkspaceBase {
           isInChannelLogAttributes,
         );
         logger.error(response.jsonData, isInChannelLogAttributes);
-        const messageFromSlack: string = (response.jsonData as JSONObject)?.[
-          "error"
-        ] as string;
-        throw new BadRequestException("Error from Slack " + messageFromSlack);
+        throw SlackRefusal.fromAnswer(response.jsonData);
       }
 
       // check if the user is in the channel
@@ -4111,16 +4620,46 @@ export default class SlackUtil extends WorkspaceBase {
     return buttonBlock;
   }
 
+  /*
+   * Posts to an incoming webhook - a status page subscriber's, the
+   * installation's own notices - recorded for the platform's operator
+   * (WorkspaceDeliveryMetrics): a success when Slack took it, a failure
+   * when it did not, or the address is not a Slack webhook's.
+   */
   @CaptureSpan()
   public static override async sendMessageToChannelViaIncomingWebhook(data: {
     url: URL;
     text: string;
+    // Whose webhook it is: a project's, unless said otherwise.
+    providerConfig?: NotificationProviderConfig | undefined;
+    // False for a post that is no notification (a workflow's step): not counted.
+    isNotification?: boolean | undefined;
   }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
+    return await WorkspaceDeliveryMetrics.measureIncomingWebhookPost(
+      {
+        workspaceType: WorkspaceType.Slack,
+        providerConfig: data.providerConfig,
+        isNotification: data.isNotification,
+      },
+      (): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> => {
+        return this.postToIncomingWebhook({ url: data.url, text: data.text });
+      },
+    );
+  }
+
+  private static async postToIncomingWebhook(data: {
+    url: URL;
+    text: string;
+  }): Promise<HTTPResponse<JSONObject> | HTTPErrorResponse> {
+    /*
+     * Never the webhook's address: it is the channel's credential (a Slack
+     * incoming webhook carries its secret in its path), kept encrypted at
+     * rest (#9013).
+     */
     logger.debug(
-      "Sending message to channel via incoming webhook with data:",
+      `Sending a message of ${data.text.length} characters to a Slack channel via its incoming webhook.`,
       {} as LogAttributes,
     );
-    logger.debug(data, {} as LogAttributes);
 
     /*
      * Enforced at the sink, not only at the callers: this URL reaches here from

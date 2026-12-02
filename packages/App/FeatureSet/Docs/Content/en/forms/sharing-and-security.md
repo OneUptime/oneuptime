@@ -5,6 +5,7 @@ A form is open to anyone who has its link, and each submission can page your on-
 :::cards
 - [Sharing the link](#sharing-the-link): Copy it, open it, and reset it when it spreads too far.
 - [A link for each template](#a-link-for-each-template): One bookmark per case, one form behind them all.
+- [Only people who sign in](#only-people-who-sign-in): Invite the people who may open the form, or let your single sign-on sign them in.
 - [Custom domains](#custom-domains): Serve the form on your own domain, with a free certificate.
 - [What protects a form](#what-protects-a-form): Every check a request passes, in order.
 - [Troubleshooting](#troubleshooting): What each message on the form's page means, and what to do.
@@ -16,6 +17,7 @@ A form is open to anyone who has its link, and each submission can page your on-
 | --- | --- |
 | **Status** | **Accepting Submissions** — whether the form's link works. |
 | **Share Link** | Every address the form answers at, each with **Copy link**, and **Reset Link**. |
+| **Who Can Open This Form** | **Only people who sign in** — whether only the people you choose can open the form, once they sign in. |
 | **After Submitting** | The **Thank-You Message** people see once they submit, under the number of what the form created. |
 | **More settings** | The **IP Allowlist**, folded until you open it. |
 
@@ -28,6 +30,8 @@ The **Share Link** card lists every address the form answers at: its [custom dom
 - **Reset Link** gives the form a new link, after you confirm. The old link stops working at once and shows the not-available message, so everybody you shared it with needs the new one. Use it when a link has spread further than it should. The form's custom domains name no key, and keep working.
 
 Anyone with the link can open the form and submit it, without a OneUptime account and without signing in. Being signed in changes nothing: OneUptime knows who submitted only from the name and email typed into the form. So treat the link like a phone number for your on-call team. Share it where the people who should use it will find it — an intranet page, a support runbook, a pinned chat message — and not on a public website, unless you want submissions from anyone.
+
+To let only the people you choose open and submit the form, turn on **Only people who sign in** — see [Only people who sign in](#only-people-who-sign-in).
 
 The link carries a random key of its own, not the form's ID. On a self-hosted installation it is served from your own OneUptime host, and works only at the address `HTTP_PROTOCOL` and `HOST` configure: opened at another name for the server, or at its IP address, the form's requests are refused as coming from another website.
 
@@ -49,33 +53,46 @@ After a submission, the page says "Thank you — your response was submitted." a
 
 An image in the form's description or thank-you message is shown to everyone who opens the link while the form is **Accepting Submissions**. Turn the form off, or take the image out, and the image is private again, unless something else everyone sees still has it in it.
 
+## Only people who sign in
+
+Turn on **Only people who sign in**, under **Who Can Open This Form** on the form's **Share** page, to let only the people you choose open and submit the form. Turning it on asks you to confirm. From then on, every visitor meets a sign-in page first, on the form's link and on every custom domain. It shows the form's name and nothing else: not its questions, its templates or its logo, and not who may sign in. Once signed in, the form says who is signed in, with **Sign Out** beside it.
+
+Open **Private Users** in the form's side menu to add the people who may sign in, by email. Each is emailed an invitation whose link lets them choose a password. The link works for 24 hours, and **Forgot password?** on the sign-in page sends a new one. The table shows who has **Signed up**, whose invitation is **Invite Sent**, and when each **Last Signed In**. Removing someone, or a new password, signs them out everywhere at their next request.
+
+Open **Single Sign-On** to let your identity provider sign people in, with SAML or OpenID Connect. Each provider shows the values to paste into your identity provider. Anyone your identity provider lets in becomes a private user the first time they sign in. Turning a provider off, or deleting it, signs out everyone it signed in. **Require SSO to Sign In** turns password sign-in off: everyone then signs in with single sign-on, and anyone signed in with a password is signed out at their next request.
+
+A sign-in lasts until it goes unused for 30 days. Its cookies are sent only with the form's own requests, so no other site can open or submit the form with them, or sign anyone out. Sign-in attempts are limited for each address and each account, and the sign-in and forgotten password pages answer the same whether or not an address may sign in.
+
+A submission names only the name and email typed into the form, as on any other form, not the private user who sent it. An image in the form's description or thank-you message is still public by its unguessable address while the form accepts submissions, as on a status page that asks its visitors to sign in: that is how the private users' browsers load it.
+
+On OneUptime Cloud, single sign-on and **Require SSO to Sign In** need the **Scale** plan. Through the API, private users and single sign-on providers are records of their own: `/form-private-user`, `/form-sso` and `/form-oidc`, each with permissions named after it.
+
 ## Custom domains
 
 Out of the box, a form is served at its link, on OneUptime's own address. To serve it on a domain of your own, such as `report.acme.com`, open the form's **Custom Domains** page, right after **Share** in its side menu. It works like a [status page's custom domains](/docs/status-pages/branding-and-domains#custom-domains).
 
 Putting the form on your own domain takes three steps, and only the first two are yours:
 
-1. **Add the domain**: a subdomain and one of your verified domains.
-2. **Add its CNAME record** at your DNS provider. The **DNS Setup** dialog opens with the record as soon as you add the domain.
+1. **Add the domain**: type the address people will open, such as `report.acme.com`.
+2. **Add its DNS records** at your DNS provider. The **DNS Setup** dialog shows them: a CNAME record for the address and, the first time the project uses a domain, a TXT record that shows the project owns it.
 3. **The free SSL certificate is issued automatically** once the record is found. There is no button to press.
 
 Once the domain is live, the **Share Link** card lists it above the form's link. Both open the same form.
 
 ### Adding the domain
 
-Click **Create Form Domain**. The dialog is one page:
+Click **Add Custom Domain**. The dialog asks for one thing:
 
-- **Subdomain**: the label only, placeholder `report (leave blank for root)`. Enter just `report`, not the whole hostname. Leave it blank or enter `@` to use the root domain.
-- **Domain**: one of the domains verified under **Project Settings** > **Advanced** > **Domains**, where you prove you own a domain with a TXT record. The **Add a domain** link beside the field opens that page in a new tab.
-- **More fields**: folded. Open it only to use a certificate of your own: switch on **Upload Custom Certificate**, and paste the **Certificate** and its **Certificate Private Key**.
+- **Domain**: the whole address people will open, placeholder `report.example.com`. A pasted link works too: only its hostname is kept. To use the root of a domain, type the domain itself.
+- **More fields**: folded. Open it only to use a certificate of your own: switch on **Upload Custom Certificate**, and paste the **Certificate** and its **Certificate Private Key**. The key is stored encrypted and never shown again. A certificate and key that do not belong together are refused, with the reason under the field that is wrong.
 
-Click **Create Form Domain** again to add it. The dialog closes and the new domain's **DNS Setup** opens. A domain's name and its form are fixed once it is added, so **Edit** changes only its certificate: to change either, add the new domain and delete the old one.
+Click **Continue**. If the project has verified the domain the address is on, under **Project Settings** > **Advanced** > **Domains**, the domain is added and its **DNS Setup** opens. If it has not, OneUptime adds that domain to the project and **DNS Setup** opens with its TXT record too, so you verify it right there. A domain's name and its form are fixed once it is added, so **Edit** changes only its certificate: to change either, add the new domain and delete the old one. On a domain that serves your own certificate, **Certificate Private Key** is empty in the **Edit** dialog: leave it blank to keep the stored key, which is all a certificate renewed with the same key needs, or paste a new key. On a domain on the free certificate, switching **Upload Custom Certificate** on asks for the key.
 
 One domain shows one status page, dashboard or form, so a name that any of them already has, in any project, is refused: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS Setup and Check now
 
-The **DNS Setup** dialog shows the record to add at your DNS provider, each field with a copy button: **Type** `CNAME`, **Name** the full domain you added, and **Value** your installation's CNAME record. For a root domain, many DNS providers do not allow a CNAME record: use your provider's ALIAS, ANAME or CNAME flattening record with the same value instead.
+The **DNS Setup** dialog shows each record to add at your DNS provider, each field with a copy button: **Type** `CNAME`, **Name** the full domain you added, and **Value** your installation's CNAME record, after the domain's TXT record while the project has not verified it. Under each record, **Check now** says what OneUptime looked up and what came back. For a root domain, many DNS providers do not allow a CNAME record: use your provider's ALIAS, ANAME or CNAME flattening record with the same value instead.
 
 OneUptime checks every unverified domain every 15 minutes, and when it finds the record it orders the domain's free Let's Encrypt certificate in the same check. To check right away, click **Check now**. Until a domain is live, its row has a **DNS Setup** action that opens the same dialog, where **Check now** also orders again a certificate that failed or expired, at most once per domain every 15 minutes. Renewal is automatic, well before the certificate expires.
 
@@ -99,7 +116,7 @@ The server must answer on port 80, where Let's Encrypt checks each domain. An in
 
 ### Who can manage domains
 
-Project owners and admins, and anyone with **Edit Form**, can add a form's domains, check them, reissue their certificates and delete them. So can the permissions for a form's domains alone, such as **Edit Form Domain**: the [Forms Overview](/docs/forms/index#permissions) lists them. Everyone who can read a form sees its domains, their **Status** and the record in **DNS Setup**; for them **Check now** and **Reissue SSL** are locked, and say which permission they need. An API key works the same way on `/form-domain`: `verify-cname`, `order-ssl` and `reissue-ssl` need **Edit Form Domain** or **Edit Form**.
+Project Owners and Project Admins, and anyone with **Edit Form**, can add a form's domains, check them, reissue their certificates and delete them. So can the permissions for a form's domains alone, such as **Edit Form Domain**: the [Forms Overview](/docs/forms/index#permissions) lists them. Everyone who can read a form sees its domains, their **Status** and the record in **DNS Setup**; for them **Check now** and **Reissue SSL** are locked, and say which permission they need. An API key works the same way on `/form-domain`: `verify-cname`, `order-ssl` and `reissue-ssl` need **Edit Form Domain** or **Edit Form**.
 
 ## What protects a form
 
@@ -120,13 +137,14 @@ Every request passes these checks, in this order:
 2. It must be within the rate limits.
 3. The form must exist, be **Accepting Submissions**, and belong to a project on a plan that includes forms.
 4. It must come from an address on the **IP Allowlist**, when the form has one.
-5. A submission must pass the captcha, when the instance has captcha turned on.
-6. Every answer must be within the size limits and fit its question — see [Building a Form](/docs/forms/building#size-limits).
-7. What the answers and the settings make must be creatable: an incident needs a severity, an event an end after its start.
-8. A submission must fit within the form's hourly allowance — see [Rate limits](#rate-limits).
-9. Its files must fit within the form's hourly allowance of files, right before they are stored.
+5. It must come from one of the form's private users, signed in, when the form is set to **Only people who sign in** — see [Only people who sign in](#only-people-who-sign-in).
+6. A submission must pass the captcha, when the instance has captcha turned on.
+7. Every answer must be within the size limits and fit its question — see [Building a Form](/docs/forms/building#size-limits).
+8. What the answers and the settings make must be creatable: an incident or an alert needs a severity, an event an end after its start.
+9. A submission must fit within the form's hourly allowance — see [Rate limits](#rate-limits).
+10. Its files must fit within the form's hourly allowance of files, right before they are stored.
 
-A form's logo and favicon are part of the form: they are sent inside the answer that opens it, base64, only once it has passed the first four checks, and never from an address of their own. Nobody can fetch them without the form, and no file can be fetched by its id through a form; the files themselves stay private. A form shows only images uploaded in its own project: a file of another project is refused when the form is saved, and never sent to its page.
+A form's logo and favicon are part of the form: they are sent inside the answer that opens it, base64, only once it has passed the first five checks, and never from an address of their own. Nobody can fetch them without the form, and no file can be fetched by its id through a form; the files themselves stay private. A form shows only images uploaded in its own project: a file of another project is refused when the form is saved, and never sent to its page.
 
 ### IP allowlist
 
@@ -188,6 +206,12 @@ Each variable also reads its old name, with `INCIDENT_FORM_` in front instead of
 
 When your OneUptime instance has hCaptcha turned on, the form shows a captcha, and a submission that has not passed it is refused. There is no per-form setting. A self-hosted installation turns captcha on with `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` and `CAPTCHA_SECRET_KEY` — the same settings that protect sign-up. Without it, the rate limits and the IP allowlist carry the load.
 
+### Malware scanning
+
+A self-hosted installation can have every file people send scanned for malware with ClamAV before it is stored: a form's files, and the files people upload while signed in or with an API key. Set `CLAMAV_HOST` (and `CLAMAV_PORT`, `3310` by default) to a ClamAV daemon. With Docker Compose, `COMPOSE_PROFILES=clamav` and `CLAMAV_HOST=clamav` in `config.env` start the ClamAV bundled with OneUptime; with Helm, set `clamav.enabled`. A file ClamAV flags is refused, saying which, and nothing of the submission is stored. While ClamAV does not answer, every file is refused with "Files cannot be checked for viruses right now, so they were not accepted. Please try again in a few minutes." (503), so no file is stored unchecked. Without `CLAMAV_HOST`, files are not scanned, as before.
+
+The ClamAV bundled with OneUptime downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date: a connection out of your network. On a network without internet access, point `CLAMAV_HOST` (`clamav.host` in the Helm chart) at a ClamAV daemon of your own, kept up to date from a mirror inside that network: see [Air-Gapped Installation](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Troubleshooting
 
 :::details The link says the form is not available
@@ -220,6 +244,10 @@ Open the form's **Custom Domains** page and read the domain's **Status** column:
 The form does not ask for a severity, its settings name none — or the one they named was deleted — and its incident template sets none either. Choose a severity on the form's **On Submit** page. See [No severity, no incident](/docs/forms/on-submit#how-a-submission-becomes-an-incident).
 :::
 
+:::details This form cannot create an alert because it has no severity
+The alert form does not ask for a severity, and its settings name none — or the one they named was deleted. Choose a severity on the form's **On Submit** page. See [How a submission becomes an alert](/docs/forms/on-submit#how-a-submission-becomes-an-alert).
+:::
+
 :::details A submission is refused
 The message says what is wrong: a required answer is missing or only spaces, an answer is too long or does not fit its question, the email address is not one ordinary address, or a maintenance window ends before it starts. "Captcha verification failed. Please try again." means the captcha was not passed, or has expired: solve it again. On a self-hosted installation where every submission fails the captcha, check that `CAPTCHA_SITE_KEY` and `CAPTCHA_SECRET_KEY` are both set.
 :::
@@ -237,7 +265,7 @@ That is by design: incidents from a form are declared hidden, and maintenance ev
 :::
 
 :::details Nobody was paged
-A form's incident executes the on-call policies its settings and its template name, and whatever your on-call rules add, like any other incident. With none of them, nobody is paged. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents — by a label the form always adds, for example.
+A form's incident executes the on-call policies its settings and its template name, and whatever your on-call rules add, like any other incident; a form's alert, the policies its settings name and whatever your alert on-call rules add. With none of them, nobody is paged. An alert that starts in a later state, such as **Acknowledged**, pages nobody by design. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents or alerts — by a label the form always adds, for example.
 :::
 
 ## Next steps
@@ -246,4 +274,5 @@ A form's incident executes the on-call policies its settings and its template na
 - [Forms Overview](/docs/forms/index): What forms are for, permissions and the API.
 - [Building a Form](/docs/forms/building): The questions, hidden questions and templates.
 - [What a Submission Creates](/docs/forms/on-submit): The incident or event each submission creates.
+- [Following Up on a Submission](/docs/forms/follow-ups): Let submitters follow what they sent, write to your team and add others.
 :::

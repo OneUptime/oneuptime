@@ -211,7 +211,7 @@ OneUptime Database Agent **PostgreSQL**, **MySQL / MariaDB**, **SQL Server**, **
 
 **एक एजेंट एक डेटाबेस सर्वर की निगरानी करता है।** एजेंट जो कुछ भी भेजता है उस पर पहचान लगी होती है, इसलिए हर सर्वर के लिए एक एजेंट (एक इंस्टॉल डायरेक्टरी) चलाएँ, और अगर आप रेप्लिका को उनके अपने पेज पर देखना चाहते हैं तो हर रेप्लिका के लिए एक।
 
-एजेंट [DatabaseAgent डायरेक्टरी](https://github.com/OneUptime/oneuptime/tree/master/agents/DatabaseAgent) में है: `docker-compose.yml`, हर रिसीवर के लिए एक कलेक्टर कॉन्फ़िग (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` और एक systemd यूनिट। कोई फ़ोर्क या संगत विकल्प अपनी फ़ैमिली की कॉन्फ़िग चलाता है और अपना नाम बताता है: `DATABASE_SYSTEM=mariadb` `configs/mysql.yaml` चलाता है, और डेटाबेस MariaDB के रूप में दिखता है।
+एजेंट [DatabaseAgent डायरेक्टरी](https://github.com/OneUptime/oneuptime/tree/main/agents/DatabaseAgent) में है: `docker-compose.yml`, हर रिसीवर के लिए एक कलेक्टर कॉन्फ़िग (`configs/postgresql.yaml`, `configs/mysql.yaml`, `configs/sqlserver.yaml`, `configs/oracledb.yaml`, `configs/redis.yaml`, `configs/mongodb.yaml`, `configs/elasticsearch.yaml`, `configs/memcached.yaml`), `install.sh`, `troubleshoot.sh` और एक systemd यूनिट। कोई फ़ोर्क या संगत विकल्प अपनी फ़ैमिली की कॉन्फ़िग चलाता है और अपना नाम बताता है: `DATABASE_SYSTEM=mariadb` `configs/mysql.yaml` चलाता है, और डेटाबेस MariaDB के रूप में दिखता है।
 
 ### शुरू करने से पहले
 
@@ -330,7 +330,7 @@ curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml 
 ```bash
 # DATABASE_USERNAME and DATABASE_PASSWORD are escaped for the collector: every $ is written as $$.
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_KEY
 DATABASE_SYSTEM=postgresql
 DATABASE_ENDPOINT=db.example.com:5432
 DATABASE_ENDPOINT_HOST=db.example.com
@@ -366,7 +366,7 @@ docker compose up -d
 | वेरिएबल | ज़रूरी | विवरण |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | हाँ | आपके OneUptime इंस्टेंस का URL (उदाहरण के लिए `https://oneuptime.com` या आपका सेल्फ़-होस्टेड होस्ट) |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी |
+| `ONEUPTIME_INGESTION_KEY` | हाँ | **प्रोजेक्ट सेटिंग्स → टेलीमेट्री और APM → इंजेशन कुंजियाँ** से इंजेशन कुंजी |
 | `DATABASE_SYSTEM` | हाँ | इंजन, जो `db.system.name` के रूप में लगाया जाता है: `postgresql`, `mysql`, `mariadb`, `redis`, `valkey`, `keydb`, `dragonfly`, `mongodb`, `microsoft.sql_server`, `oracle.db`, `elasticsearch`, `opensearch` या `memcached`। `install.sh` आम वर्तनियाँ स्वीकार करती है और मिलती-जुलती कॉन्फ़िग डाउनलोड करती है |
 | `DATABASE_ENDPOINT` | हाँ | वह `host:port` जिससे एजेंट कनेक्ट होता है। जब एजेंट डेटाबेस मशीन पर चलता हो, तो `host.docker.internal:<port>` इस्तेमाल करें (अगर वह अस्वीकार हो, तो [समस्या निवारण](#समस्या-निवारण) देखें)। Elasticsearch / OpenSearch के लिए एक URL: `http://host:9200`, या TLS के लिए `https://` |
 | `DATABASE_ENDPOINT_HOST` | SQL Server | सिर्फ़ `DATABASE_ENDPOINT` का होस्ट; SQL Server रिसीवर होस्ट और पोर्ट अलग-अलग लेता है। `install.sh` इसे लिखती है |
@@ -399,7 +399,7 @@ docker compose up -d
 
 PostgreSQL रिसीवर का `postgresqlreceiver.preciselagmetrics` फ़ीचर गेट, जो डिफ़ॉल्ट रूप से चालू है, समय में रेप्लिकेशन लैग को `postgresql.wal.lag` की जगह `postgresql.wal.delay` के रूप में दर्ज करता है, और वह मेट्रिक अपस्ट्रीम में बंद है; इसीलिए एजेंट उसे चालू करता है। हर कॉन्फ़िग एक टिप्पणी में और वैकल्पिक मेट्रिक्स की सूची देती है; उनमें से किसी को भी इसी तरह चालू करें। डेटाबेस के अवलोकन का **Engine metrics** सेक्शन इस तालिका के हर इंजन के लिए चुनी हुई मेट्रिक्स का चार्ट दिखाता है (Elasticsearch / OpenSearch के लिए क्लस्टर स्वास्थ्य, नोड, बिना असाइन किए शार्ड, लंबित टास्क, JVM हीप, खाली डिस्क, सर्च और इंडेक्सिंग; Memcached के लिए कनेक्शन, मेमोरी, आइटम, get हिट और मिस, कमांड और एविक्शन), और **मेट्रिक्स** टैब में सब कुछ होता है। वहाँ, अवलोकन में चार्ट की गई मेट्रिक अवलोकन वाला मान दिखाती है (उसकी सीरीज़ उसी तरह जोड़ी जाती हैं, काउंटर प्रति-सेकंड दर के रूप में) और एक कैप्शन बताता है कि कैसे (_सीरीज़ का योग_, _प्रति सेकंड, सभी सीरीज़_); हर दूसरी पंक्ति अपनी सीरीज़ का औसत दिखाती है, और जब आप सूची को किसी एट्रिब्यूट से फ़िल्टर करते हैं तब हर पंक्ति यही करती है। MariaDB `mysql.buffer_pool.limit` को रिसीवर द्वारा घोषित बाइट के बजाय बफ़र पूल के पेजों की संख्या के रूप में बताता है, इसलिए MariaDB डेटाबेस पर वह पंक्ति और उसका चार्ट पेजों में पढ़े जाते हैं। MariaDB में `Innodb_rows_*` स्टेटस काउंटर नहीं होते, इसलिए रिसीवर उसके लिए कोई `mysql.row_operations` नहीं भेजता और MariaDB के अवलोकन में **पंक्ति ऑपरेशन** चार्ट नहीं होता; उसकी रो रीड और राइट **हैंडलर ऑपरेशन** दिखाता है।
 
-PostgreSQL कॉन्फ़िग कलेक्टर के `sqlquery` रिसीवर से, उसी अंतराल पर, सर्वर से अपनी ओर से चार बातें भी पूछता है: वह कितनी देर से चल रहा है (`postgresql.uptime`, `pg_postmaster_start_time()` से), उसकी सबसे पुरानी ट्रांज़ैक्शन ID की उम्र (`postgresql.xid.oldest_age`, `pg_database` में सबसे बड़ा `age(datfrozenxid)`), उसका सबसे पुराना खुला ट्रांज़ैक्शन कितनी देर से खुला है (`postgresql.transaction.longest_duration`), और कितने सेशन किसी लॉक की प्रतीक्षा कर रहे हैं (`postgresql.sessions.waiting_on_lock`), आख़िरी दोनों `pg_stat_activity` से। `postgresql` रिसीवर इनमें से कुछ भी रिपोर्ट नहीं करता, और यही बताते हैं कि सर्वर रीस्टार्ट हुआ, कोई ट्रांज़ैक्शन खुला छूट गया, लॉक की प्रतीक्षा करने वालों की कतार लगी है, या ट्रांज़ैक्शन ID रैपअराउंड पास आ रहा है: लगभग 2.1 अरब की उम्र पर PostgreSQL लिखना स्वीकार करना बंद कर देता है, इसलिए 1 अरब से उसकी स्थिति पर नज़र डालने की ज़रूरत है और 1.5 अरब से वह गंभीर है। `pg_monitor` इन्हें कवर करता है। क्वेरी `DATABASE_TLS_SSLMODE` से कनेक्ट होती है, और ऐसे पासवर्ड से लॉग इन नहीं कर सकती जिसमें स्पेस हो (वह उसे `+` के रूप में भेजती है), जिसके बारे में `install.sh` चेतावनी देता है। अपने कलेक्टर के साथ, `configs/postgresql.yaml` से `sqlquery/oneuptime` रिसीवर को उसकी `metrics` पाइपलाइन में कॉपी करें।
+PostgreSQL कॉन्फ़िग कलेक्टर के `sqlquery` रिसीवर से, उसी अंतराल पर, सर्वर से अपनी ओर से चार बातें भी पूछता है: वह कितनी देर से चल रहा है (`postgresql.uptime`, `pg_postmaster_start_time()` से), उसकी सबसे पुरानी ट्रांज़ैक्शन ID की उम्र (`postgresql.xid.oldest_age`, `pg_database` में सबसे बड़ा `age(datfrozenxid)`), उसका सबसे पुराना खुला ट्रांज़ैक्शन कितनी देर से खुला है (`postgresql.transaction.longest_duration`), और कितने सेशन किसी लॉक की प्रतीक्षा कर रहे हैं (`postgresql.sessions.waiting_on_lock`), आख़िरी दोनों `pg_stat_activity` से। `postgresql` रिसीवर इनमें से कुछ भी रिपोर्ट नहीं करता, और यही बताते हैं कि सर्वर रीस्टार्ट हुआ, कोई ट्रांज़ैक्शन खुला छूट गया, लॉक की प्रतीक्षा करने वालों की क्यू लगी है, या ट्रांज़ैक्शन ID रैपअराउंड पास आ रहा है: लगभग 2.1 अरब की उम्र पर PostgreSQL लिखना स्वीकार करना बंद कर देता है, इसलिए 1 अरब से उसकी स्थिति पर नज़र डालने की ज़रूरत है और 1.5 अरब से वह गंभीर है। `pg_monitor` इन्हें कवर करता है। क्वेरी `DATABASE_TLS_SSLMODE` से कनेक्ट होती है, और ऐसे पासवर्ड से लॉग इन नहीं कर सकती जिसमें स्पेस हो (वह उसे `+` के रूप में भेजती है), जिसके बारे में `install.sh` चेतावनी देता है। अपने कलेक्टर के साथ, `configs/postgresql.yaml` से `sqlquery/oneuptime` रिसीवर को उसकी `metrics` पाइपलाइन में कॉपी करें।
 
 MySQL कॉन्फ़िग यह भी पढ़ता है कि Galera क्लस्टर में कोई सर्वर कहाँ खड़ा है, उसी `sqlquery` रिसीवर से उसी अंतराल पर, क्योंकि `mysql` रिसीवर इनमें से कुछ भी रिपोर्ट नहीं करता: क्लस्टर में कितने नोड हैं (`mysql.wsrep.cluster_size`), इस नोड की स्थिति (`mysql.wsrep.local_state`, जहाँ 4 का मतलब Synced है), इसे जानबूझकर सिंक से बाहर होने के लिए कितनी बार कहा गया (`mysql.wsrep.desync_count`), इसके लिए रेप्लिकेशन कितना रुका (`mysql.wsrep.flow_control_paused`) और कितने writeset लागू होने की प्रतीक्षा में हैं (`mysql.wsrep.local_recv_queue`)। इसे ऊपर के लॉगिन के अलावा कुछ नहीं चाहिए, क्योंकि यह `SHOW GLOBAL STATUS` पढ़ता है, और यह उसी तरह कनेक्ट होता है जैसा `DATABASE_TLS_MYSQL` कहता है। जो सर्वर किसी क्लस्टर में नहीं है वह इनमें से कुछ नहीं भेजता, और कुछ भी यह नहीं कहता कि वह अस्वस्थ है। **Galera Node Out of Sync** इन्हें पढ़ता है, और जिस नोड को किसी ने बैकअप के लिए `wsrep_desync` से बाहर किया हो, उस पर यह नहीं चलता।
 
@@ -454,8 +454,19 @@ Database Agent की `docker-compose.yml` **डेटाबेस AI एजे�
 | `ONEUPTIME_AI_DATABASE_CA_FILE` | — | कंटेनर में माउंट किया गया PEM CA बंडल (`oneuptime-database-ai-agent` के कमेंट किए गए `volumes` देखें), जिससे `DATABASE_TLS_INSECURE=false` होने पर सर्वर के सर्टिफ़िकेट की जाँच होती है |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | कलेक्टर की पहचान | AI एजेंट को कलेक्टर वाले डेटाबेस के बजाय किसी दूसरे डेटाबेस के रूप में रजिस्टर करता है: OneUptime में उसकी id, या `<engine>\|<address>:<port>`। इसे खाली छोड़ें |
 | `LOG_LEVEL` | `info` | AI एजेंट का लॉग लेवल: `debug`, `info`, `warn` या `error` |
+| `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` एजेंट को इस सर्वर के डेटाबेस डेटा ऑब्ज़र्वेबिलिटी के लिए पढ़ने देता है; कोई भी दूसरा मान इसे बंद रखता है |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME` | मॉनिटरिंग लॉगिन | वह लॉगिन जिससे डेटा ऑब्ज़र्वेबिलिटी कैटलॉग पढ़ता है। जैसा है वैसा लिखा जाता है: इसके `$` दोहरे नहीं किए जाते |
+| `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_PASSWORD` | — | उस लॉगिन का पासवर्ड; इसे सिंगल कोट में रखें |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS` | `true` | `false` कोई डेटा जांच नहीं चलाता: सिर्फ़ कैटलॉग |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME` | कैटलॉग लॉगिन | वह लॉगिन जिससे डेटा जांचें पंक्तियां पढ़ती हैं |
+| `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_PASSWORD` | — | उस लॉगिन का पासवर्ड; इसे सिंगल कोट में रखें |
+| `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL` | `false` | `true` कस्टम SQL और विफल पंक्तियाँ जांचें चलाता है |
 
 यह क्या चला सकता है, सुधार कैसे काम करते हैं और इसकी समस्याएँ कैसे सुलझाएँ: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#डेटाबेस-सर्वर)।
+
+### उसी एजेंट से डेटा ऑब्ज़र्वेबिलिटी
+
+यही एजेंट इस सर्वर के PostgreSQL, MySQL और MariaDB डेटाबेस [डेटा ऑब्ज़र्वेबिलिटी](/docs/data-observability/index) के लिए भी पढ़ सकता है: उनकी टेबल और कॉलम, फ़्रेशनेस और वॉल्यूम, स्कीमा परिवर्तन, और आपकी सेट की गई जांचें। यह केवल पढ़ने के मोड में, अपने ही एनवायरनमेंट के लॉगिन और ख़ुद बनाए स्टेटमेंट से पढ़ता है, और कोई पंक्ति या लॉगिन वापस नहीं भेजता। जब तक आप उसी `.env` में `ONEUPTIME_DATA_OBSERVABILITY=true` सेट नहीं करते, यह बंद रहता है। [डेटाबेस कनेक्ट करें](/docs/data-observability/connect#database-agent-के-ज़रिए) बताता है कि एजेंट कैसे चुनें और उसे कौन-से लॉगिन दें।
 
 ## Kubernetes
 
@@ -472,7 +483,7 @@ OneUptime Kubernetes एजेंट वाले क्लस्टर मे�
 curl -fsSL https://oneuptime.com/install/database-agent/configs/postgresql.yaml -o config.yaml
 kubectl -n prod create configmap oneuptime-database-agent --from-file=config.yaml=config.yaml
 kubectl -n prod create secret generic oneuptime-database-agent \
-  --from-literal=ONEUPTIME_TELEMETRY_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
+  --from-literal=ONEUPTIME_INGESTION_KEY='YOUR_TELEMETRY_INGESTION_KEY' \
   --from-literal=DATABASE_PASSWORD='a-strong-password'
 ```
 
@@ -496,15 +507,15 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.161.0
+          image: otel/opentelemetry-collector-contrib:0.165.0
           env:
             - name: ONEUPTIME_URL
               value: "YOUR_ONEUPTIME_URL"
-            - name: ONEUPTIME_TELEMETRY_INGESTION_KEY
+            - name: ONEUPTIME_INGESTION_KEY
               valueFrom:
                 secretKeyRef:
                   name: oneuptime-database-agent
-                  key: ONEUPTIME_TELEMETRY_INGESTION_KEY
+                  key: ONEUPTIME_INGESTION_KEY
             - name: DATABASE_SYSTEM
               value: "postgresql"
             - name: DATABASE_ENDPOINT
@@ -653,7 +664,7 @@ processors:
 आपका बनाया मॉनिटर जब किसी डेटाबेस का नाम लेता है, तो अपने अलर्ट और घटनाएँ उस डेटाबेस से जोड़ता है:
 
 - **id से।** किसी इंजन मेट्रिक पर **मेट्रिक्स** मॉनिटर, या उसके क्वेरी इवेंट और लॉग फ़ाइल पर **लॉग** मॉनिटर, जो `oneuptime.database.server.id` पर फ़िल्टर करता है, यानी डेटाबेस के **दस्तावेज़ीकरण** टैब पर दी गई id। एक मॉनिटर से कई डेटाबेस पर नज़र रखने के लिए, इसके बजाय क्वेरी को `oneuptime.database.server.id` से ग्रुप करें: तब हर सीरीज़ अपने डेटाबेस से जुड़ती है और सिर्फ़ उसी डेटाबेस के अनुसूचित रखरखाव से साइलेंस होती है।
-- **एंडपॉइंट से।** **Database Health** और **SQL Query** मॉनिटर उस डेटाबेस से जुड़ते हैं जिसके एंडपॉइंट में वह होस्ट और पोर्ट शामिल है जिससे वे कनेक्ट होते हैं (SQL Server नेम्ड इंस्टेंस `host\instance` के लिए उसका होस्ट और इंस्टेंस: ड्राइवर नेम्ड इंस्टेंस का पोर्ट अनदेखा करता है और इंस्टेंस का अपना पोर्ट SQL Browser से पूछता है), और वैसे ही `server.address` पर फ़िल्टर करने वाले मेट्रिक्स और **ट्रेस** मॉनिटर भी, `server.port` के साथ, नहीं तो उस इंजन के डिफ़ॉल्ट पोर्ट के साथ जिसका नाम कोई `db.system.name` फ़िल्टर या रिसीवर मेट्रिक (`postgresql.backends`) लेता है। `orders-db.example.com` पर असफल कॉल पर बना ट्रेस मॉनिटर उसी डेटाबेस का है। पता उसी तरह पढ़ा जाता है जैसे किसी स्पैन का, इसलिए किसी क्लस्टर-लोकल नाम के बगल में `k8s.namespace.name` या `k8s.cluster.name` फ़िल्टर उसे पूरा और योग्य बनाता है; प्रोब कोई क्लस्टर नहीं रखता, इसलिए वह सिर्फ़ एक क्लस्टर के अंदर रिज़ॉल्व होने वाले नाम से तभी मेल खाता है जब डेटाबेस के पास वह बिना योग्यता वाले रूप में भी हो (एक Kubernetes क्लस्टर वाला प्रोजेक्ट)।
+- **एंडपॉइंट से।** **डेटाबेस स्वास्थ्य** और **SQL क्वेरी** मॉनिटर उस डेटाबेस से जुड़ते हैं जिसके एंडपॉइंट में वह होस्ट और पोर्ट शामिल है जिससे वे कनेक्ट होते हैं (SQL Server नेम्ड इंस्टेंस `host\instance` के लिए उसका होस्ट और इंस्टेंस: ड्राइवर नेम्ड इंस्टेंस का पोर्ट अनदेखा करता है और इंस्टेंस का अपना पोर्ट SQL Browser से पूछता है), और वैसे ही `server.address` पर फ़िल्टर करने वाले मेट्रिक्स और **ट्रेस** मॉनिटर भी, `server.port` के साथ, नहीं तो उस इंजन के डिफ़ॉल्ट पोर्ट के साथ जिसका नाम कोई `db.system.name` फ़िल्टर या रिसीवर मेट्रिक (`postgresql.backends`) लेता है। `orders-db.example.com` पर असफल कॉल पर बना ट्रेस मॉनिटर उसी डेटाबेस का है। पता उसी तरह पढ़ा जाता है जैसे किसी स्पैन का, इसलिए किसी क्लस्टर-लोकल नाम के बगल में `k8s.namespace.name` या `k8s.cluster.name` फ़िल्टर उसे पूरा और योग्य बनाता है; प्रोब कोई क्लस्टर नहीं रखता, इसलिए वह सिर्फ़ एक क्लस्टर के अंदर रिज़ॉल्व होने वाले नाम से तभी मेल खाता है जब डेटाबेस के पास वह बिना योग्यता वाले रूप में भी हो (एक Kubernetes क्लस्टर वाला प्रोजेक्ट)।
 
 इसे बनाने का सबसे तेज़ तरीका चार्ट से ही है: डेटाबेस के **मेट्रिक्स** टैब से खोले गए चार्ट में **मॉनिटर बनाएं** होता है, जो उस मेट्रिक पर एक नया मेट्रिक्स मॉनिटर खोलता है (चार्ट के एग्रीगेशन, एट्रिब्यूट फ़िल्टर और समय सीमा के साथ), डेटाबेस के `oneuptime.database.server.id` पर फ़िल्टर किया हुआ, इसलिए वह शुरू से ही डेटाबेस का होता है। चुना हुआ गेज जिसे चार्ट सीरीज़ में जोड़ता है (प्रति डेटाबेस कनेक्शन, हर रेप्लिका-सेट सदस्य के लिए एक एजेंट) ऐसा मॉनिटर बनता है जो हर सीरीज़ पर अलर्ट करता है (मॉनिटर सीरीज़ को जोड़ नहीं सकता), और जिस गेज का चार्ट अपनी सीरीज़ में सबसे ऊँचा या सबसे नीचा मान दिखाता है, उसे Max या Min से पढ़ा जाता है; बटन के नीचे की एक लाइन यही बताती है। बटन किसी क्यूमुलेटिव काउंटर (चार्ट उसकी दर दिखाता है, और मॉनिटर में दर नहीं होती) और ऐसी मेट्रिक के लिए बंद रहता है जिसमें डेटाबेस की id नहीं होती, और कारण बताता है: उसे कॉल करने वाले एप्लिकेशन की `db.client.*` मेट्रिक्स, या उन पॉड और कंटेनरों का CPU और मेमोरी जिनमें वह चलता है। उन्हें इसके बजाय मेट्रिक्स एक्सप्लोरर से बनाएँ।
 

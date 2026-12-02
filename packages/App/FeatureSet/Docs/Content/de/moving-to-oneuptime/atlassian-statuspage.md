@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ein Statuspage-API-Schlüssel.** Nur ein Kontoinhaber kann einen erstellen. Der Import schreibt nie in Statuspage und liest jede Seite, die der Schlüssel sehen kann.
 - **Platz für Ihre Seiten, in OneUptime Cloud.** Ihr Tarif hat Platz für eine bestimmte Zahl von Statusseiten und Abonnenten. Was nicht passt, wird als nicht übernommen angezeigt. Die Komponenten werden zu manuellen Monitoren, die kostenlos sind.
 
@@ -73,7 +73,7 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 1.000 Monitore und 
 
 In OneUptime Cloud werden Statusseiten und Abonnenten, für die Ihr Tarif keinen Platz hat, als nicht übernommen angezeigt, mit dem, was sie brauchen.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
@@ -82,7 +82,7 @@ Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eing
 Öffnen Sie jede Seite unter **Statusseiten** und vergleichen Sie sie mit der in Statuspage. Jede Komponente ist ein manueller Monitor: Ändern Sie ihren Status in OneUptime, wenn sich etwas ändert.
 
 ### Die Adresse Ihrer Statusseite auf OneUptime umstellen
-Öffnen Sie die Seite unter **Statusseiten**, fügen Sie Ihre Domain unter **Benutzerdefinierte Domains** hinzu und ändern Sie dann ihren DNS-Eintrag. Danach erreichen Ihre Besucher und Abonnenten die neue Seite.
+Öffnen Sie die Seite unter **Statusseiten**, fügen Sie Ihre Domain unter **Benutzerdefinierte Domains** hinzu und ändern Sie dann ihren DNS-Eintrag. Danach erreichen Ihre Besucher und Abonnenten die neue Seite. Bis dahin zeigt der Bericht, wo jede übernommene Seite auf OneUptime erreichbar ist, mit **Link kopieren**.
 
 ### Ihre Seite in Atlassian Statuspage abschalten
 Sobald Ihre Domain auf OneUptime zeigt, schließen Sie die Seite in Statuspage, damit ihre Abonnenten nicht doppelt benachrichtigt werden.

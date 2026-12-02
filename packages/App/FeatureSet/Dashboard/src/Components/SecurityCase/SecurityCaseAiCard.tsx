@@ -15,6 +15,7 @@ import { EvidenceFocusRequest } from "../AI/InvestigationReport/InvestigationEvi
 import InvestigationReportView from "../AI/InvestigationReport/InvestigationReportView";
 import InvestigationRunDetails from "../AI/InvestigationReport/InvestigationRunDetails";
 import SecurityCaseApi from "./SecurityCaseApi";
+import SecurityCaseAiResponseSection from "./AiResponse/SecurityCaseAiResponseSection";
 import {
   SecurityCaseAiCopy,
   SecurityCaseAiCreditsAction,
@@ -107,13 +108,6 @@ import React, {
 } from "react";
 
 export const SECURITY_CASE_AI_CARD_ID: string = "security-case-ai-card";
-
-/*
- * Every button in the card sits on the content's left edge and keeps its
- * row's gap: Button carries md:ml-3 for dialog footers, which pushed the
- * first button of each row 12px in from the text above it.
- */
-const CARD_BUTTON_CLASS_NAME: string = "!ml-0";
 
 // How often the card asks while a triage is on its way.
 export const SECURITY_CASE_AI_POLL_INTERVAL_MS: number = 3000;
@@ -489,7 +483,6 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
         buttonSize={isPrimary ? ButtonSize.Normal : ButtonSize.Small}
         isLoading={isStarting}
         disabled={!canStart || isStarting}
-        className={CARD_BUTTON_CLASS_NAME}
         tooltip={
           triageAccess === SecurityCaseAiTriageAccess.No
             ? updateGate.disabledReason
@@ -699,7 +692,6 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
                   title={SecurityCaseAiCopy.setPriorityButton}
                   buttonStyle={ButtonStyleType.NORMAL}
                   buttonSize={ButtonSize.Small}
-                  className={CARD_BUTTON_CLASS_NAME}
                   disabled={props.isWorking}
                   onClick={() => {
                     props.onSetPriority(suggestedPriority);
@@ -752,7 +744,6 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
                   icon={IconProp.Play}
                   buttonStyle={ButtonStyleType.NORMAL}
                   buttonSize={ButtonSize.Small}
-                  className={CARD_BUTTON_CLASS_NAME}
                   disabled={props.isWorking}
                   onClick={() => {
                     props.onRunPlaybook(
@@ -879,7 +870,6 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
               icon={IconProp.ChatBubbleLeftRight}
               buttonStyle={ButtonStyleType.NORMAL}
               buttonSize={ButtonSize.Small}
-              className={CARD_BUTTON_CLASS_NAME}
               onClick={askAboutCase}
               dataTestId="security-case-ai-ask"
             />
@@ -1037,6 +1027,14 @@ const SecurityCaseAiCard: FunctionComponent<ComponentProps> = (
         }
       >
         {renderBody()}
+        {/*
+          OneUptime AI working the case end to end (#10352): its log under
+          the triage - every step it took, asked about or left, and why.
+        */}
+        <SecurityCaseAiResponseSection
+          securityCase={props.securityCase}
+          onChanged={props.onTriaged}
+        />
       </Card>
     </div>
   );

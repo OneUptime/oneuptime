@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OneUptime/oneuptime/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
+  <a href="https://github.com/OneUptime/oneuptime/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20Enterprise%20%28ee%2F%29-1a73e8" alt="License"></a>
   <a href="https://github.com/OneUptime/oneuptime/releases"><img src="https://img.shields.io/github/v/release/OneUptime/oneuptime" alt="Release"></a>
 </p>
 
@@ -33,7 +33,7 @@ OneUptime er en open source-platform til observability. Den tjekker, at dine web
 Du kan bruge [OneUptime Cloud](https://oneuptime.com) eller køre OneUptime på dine egne servere.
 
 <p align="center">
-  <img alt="OneUptime under en hændelse: tidslinjen, hvem der har vagt, statussiden og OneUptime AI's undersøgelse" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime under en hændelse: hvad der kræver opmærksomhed, årsagen, som OneUptime AI fandt, og den pull request med rettelsen, som den åbnede" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Hvad den gør
@@ -47,19 +47,25 @@ Du kan bruge [OneUptime Cloud](https://oneuptime.com) eller køre OneUptime på 
 - **[API, CLI og Terraform](https://oneuptime.com/docs/da/api-reference/api-reference)**: Automatisér OneUptime fra dine scripts og din CI, og administrér monitorer, statussider og vagter som kode.
 - **[MCP-server](https://oneuptime.com/docs/da/ai/mcp-server)** (`https://oneuptime.com/mcp`): Forbind Claude, Cursor, VS Code med GitHub Copilot eller en anden klient til Model Context Protocol (MCP), og bed den om at se på en hændelse, forespørge logs og spor, kvittere for en advarsel eller oprette en monitor.
 
+Trin-for-trin-guider fører dig gennem én opgave fra start til slut, på OneUptime Cloud eller din egen server: [Få besked, når dit websted eller API går ned](https://oneuptime.com/docs/da/guides/website-down), [Bliv tilkaldt via opkald, SMS eller push](https://oneuptime.com/docs/da/guides/paging) og [Udgiv en statusside](https://oneuptime.com/docs/da/guides/status-page).
+
 Alt andet står i [dokumentationen](https://oneuptime.com/docs/da/introduction/getting-started).
 
 ## Kom i gang
 
 ### OneUptime Cloud
 
-[Tilmeld dig](https://oneuptime.com/accounts/register), og opret et projekt. Gratisplanen kræver ikke noget kreditkort.
+[Tilmeld dig](https://oneuptime.com/accounts/register), og opret et projekt. Et projekt kræver intet kort. På Free-planen kræver tjek af et website en betalingsmetode.
 
 ### Host selv med Docker Compose
 
-Du skal bruge en Linux-server med mindst 8 GB hukommelse samt Docker, Docker Compose, Git og Node.js.
+Du skal bruge en Linux-server med mindst 8 GB hukommelse. På en ny Ubuntu-, Debian- eller RHEL-baseret server installerer én kommando Docker, Git og Node.js, hvor de mangler, spørger efter den adresse, folk skal bruge, og starter OneUptime:
 
-Før trin 3 sætter du `HOST` i `config.env` til det domænenavn eller den IP-adresse, folk skal bruge for at nå OneUptime, uden `http://`. Behold kun `localhost` for at prøve OneUptime på din egen computer.
+```bash
+curl -fsSL https://oneuptime.com/install.sh | bash
+```
+
+Eller gør det trin for trin, med Docker, Docker Compose, Git og Node.js installeret. I trin 3 skriver du det domænenavn eller den IP-adresse, folk skal bruge for at nå OneUptime, i stedet for `<your-address>`, uden `http://`: det er `HOST` i `config.env`. Behold kun `localhost` for at prøve OneUptime på din egen computer.
 
 ```bash
 # 1. Clone the release branch
@@ -69,13 +75,16 @@ cd oneuptime
 # 2. Create your config
 cp config.example.env config.env
 
-# 3. Start everything
+# 3. Set HOST to the address people will use
+sed -i.bak "s/^HOST=.*/HOST=<your-address>/" config.env && rm config.env.bak
+
+# 4. Start everything
 npm start
 ```
 
 `npm start` tjekker serveren, giver hver hemmelighed i `config.env` sin egen tilfældige værdi og starter OneUptime. Når `npm start` skriver **OneUptime is up!**, så åbn `http://localhost` eller serverens adresse, og tilmeld dig. Den første konto bliver instansens administrator.
 
-[Docker Compose-vejledningen](https://oneuptime.com/docs/da/installation/docker-compose) dækker serverstørrelser, HTTPS, backup og opdateringer.
+Følg derefter [Selv-hosting-guiden](https://oneuptime.com/docs/da/installation/self-hosting-guide) gennem HTTPS, e-mail og SMS, til OneUptime kan sende dig en alarm. [Docker Compose-vejledningen](https://oneuptime.com/docs/da/installation/docker-compose) dækker serverstørrelser, backup og opdateringer.
 
 ### Kubernetes med Helm
 

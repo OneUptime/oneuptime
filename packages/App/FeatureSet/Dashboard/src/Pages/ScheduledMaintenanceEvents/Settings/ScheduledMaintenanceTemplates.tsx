@@ -14,9 +14,20 @@ import useResourceOwners from "../../../Components/ResourceOwners/useResourceOwn
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
+import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
+import DockerSwarmCluster from "Common/Models/DatabaseModels/DockerSwarmCluster";
+import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
+import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
+import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
+import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import Service from "Common/Models/DatabaseModels/Service";
+import StorageArray from "Common/Models/DatabaseModels/StorageArray";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import AffectedResourcesPicker, {
@@ -29,7 +40,6 @@ import {
 } from "Common/UI/Components/Forms/Types/Field";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
-import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import RecurringFieldElement from "Common/UI/Components/Events/RecurringFieldElement";
@@ -38,17 +48,27 @@ import OneUptimeDate from "Common/Types/Date";
 import RecurringArrayFieldElement from "Common/UI/Components/Events/RecurringArrayFieldElement";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
-import { getSubscriberNotificationsSection } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceForm";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  MaintenanceNotifyOptionsReason,
+  getSubscriberNotificationsSection,
+} from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReachLines";
+import { MaintenanceReachRecord } from "../../../Components/ScheduledMaintenance/ScheduledMaintenanceReach";
 import { SCHEDULED_NOTIFICATION_DESCRIPTION } from "../../../Components/ScheduledMaintenance/ScheduledMaintenancePublishing";
-import { getStatusPageSuggestionsFooter } from "../../../Components/StatusPage/StatusPageSuggestions";
-import StatusPageEventType from "Common/Types/StatusPage/StatusPageEventType";
+import { getMaintenanceStatusPagesFormField } from "../../../Components/ScheduledMaintenance/MaintenanceStatusPagesFormField";
 import ObjectID from "Common/Types/ObjectID";
 import { getTemplateNextEventAt } from "../../../Utils/ScheduledMaintenanceTemplateSchedule";
+import MaintenanceTemplateSchedule from "Common/Types/ScheduledMaintenance/MaintenanceTemplateSchedule";
+import TimezoneUtil from "Common/UI/Utils/Timezone";
+
+// What the template's time zone does, under its picker and on its page.
+export const TEMPLATE_TIMEZONE_DESCRIPTION: string = translationKey(
+  "Events from this template keep the same time of day in this timezone all year, also after the clocks change.",
+);
 
 /*
  * A template is an event to schedule again and again, so its form walks the
- * steps of Create Scheduled Maintenance Event - Event, Resources Affected
+ * steps of Create Maintenance Event - Event, Resources Affected
  * (Components/ScheduledMaintenance/ScheduledMaintenanceForm) - with the
  * template's own name and description in front and its recurring schedule
  * at the end. Its view page edits the resources and the owners in cards of
@@ -108,11 +128,8 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       title: "Template Description",
       fieldType: FormFieldSchemaType.LongText,
       stepId: "template-info",
-      required: true,
+      required: false,
       placeholder: "Template Description",
-      validation: {
-        minLength: 2,
-      },
     },
     {
       field: {
@@ -166,7 +183,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
   ]);
 
   /*
-   * Split as Create Scheduled Maintenance Event is: the monitors on their
+   * Split as Create Maintenance Event is: the monitors on their
    * own, the status they change to right under them, and everything else
    * the events affect below.
    */
@@ -220,7 +237,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       /*
        * Always asked here, monitors picked or not: a template's status also
        * applies to the monitors picked when an event is scheduled from it -
-       * where Create Scheduled Maintenance Event shows it once the first
+       * where Create Maintenance Event shows it once the first
        * monitor is picked - and to the events a recurring template
        * schedules by itself.
        */
@@ -252,7 +269,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         title: "Other Affected Resources",
         stepId: "resources-affected",
         description:
-          "Search and attach hosts, Kubernetes clusters, Docker hosts, or services that events created from this template should pre-populate.",
+          "Hosts, clusters, databases, cloud resources, network sites and other resources pre-populated on events from this template.",
         fieldType: FormFieldSchemaType.CustomComponent,
         required: false,
         getCustomElement: (
@@ -267,12 +284,36 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
               }
               dockerHosts={values.dockerHosts as Array<DockerHost>}
               podmanHosts={values.podmanHosts as Array<PodmanHost>}
+              proxmoxClusters={values.proxmoxClusters as Array<ProxmoxCluster>}
+              openStackClouds={values.openStackClouds as Array<OpenStackCloud>}
+              vmwareVCenters={values.vmwareVCenters as Array<VMwareVCenter>}
+              xcpNgPools={values.xcpNgPools as Array<XcpNgPool>}
+              cephClusters={values.cephClusters as Array<CephCluster>}
+              storageArrays={values.storageArrays as Array<StorageArray>}
+              dockerSwarmClusters={
+                values.dockerSwarmClusters as Array<DockerSwarmCluster>
+              }
+              iotFleets={values.iotFleets as Array<IoTFleet>}
+              databaseServers={values.databaseServers as Array<DatabaseServer>}
+              cloudResources={values.cloudResources as Array<CloudResource>}
+              networkSites={values.networkSites as Array<NetworkSite>}
               services={values.services as Array<Service>}
               resourceTypes={[
                 "Host",
                 "KubernetesCluster",
                 "DockerHost",
                 "PodmanHost",
+                "ProxmoxCluster",
+                "OpenStackCloud",
+                "VMwareVCenter",
+                "XcpNgPool",
+                "CephCluster",
+                "StorageArray",
+                "DockerSwarmCluster",
+                "IoTFleet",
+                "DatabaseServer",
+                "CloudResource",
+                "NetworkSite",
                 "Service",
               ]}
               ariaLabelledby={elementProps.ariaLabelledby}
@@ -299,6 +340,17 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
                 kubernetesClusters: payload.kubernetesClusters,
                 dockerHosts: payload.dockerHosts,
                 podmanHosts: payload.podmanHosts,
+                proxmoxClusters: payload.proxmoxClusters,
+                openStackClouds: payload.openStackClouds,
+                vmwareVCenters: payload.vmwareVCenters,
+                xcpNgPools: payload.xcpNgPools,
+                cephClusters: payload.cephClusters,
+                storageArrays: payload.storageArrays,
+                dockerSwarmClusters: payload.dockerSwarmClusters,
+                iotFleets: payload.iotFleets,
+                databaseServers: payload.databaseServers,
+                cloudResources: payload.cloudResources,
+                networkSites: payload.networkSites,
                 services: payload.services,
               } as FormValues<ScheduledMaintenanceTemplate>);
             });
@@ -306,9 +358,9 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         },
       },
       /*
-       * Hidden registrations so ModelForm.getSelectFields includes
-       * kubernetesClusters/dockerHosts/podmanHosts/services on load and
-       * submit (hosts is the picker's anchor above).
+       * Hidden registrations so ModelForm.getSelectFields includes every
+       * other affected-resource relation on load and submit (hosts is the
+       * picker's anchor above).
        */
       {
         field: { kubernetesClusters: true },
@@ -341,6 +393,116 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         },
       },
       {
+        field: { proxmoxClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { openStackClouds: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { vmwareVCenters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { xcpNgPools: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { cephClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { storageArrays: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { dockerSwarmClusters: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { iotFleets: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { databaseServers: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { cloudResources: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
+        field: { networkSites: true },
+        stepId: "resources-affected",
+        title: "",
+        fieldType: FormFieldSchemaType.Text,
+        required: false,
+        showIf: () => {
+          return false;
+        },
+      },
+      {
         field: { services: true },
         stepId: "resources-affected",
         title: "",
@@ -359,33 +521,17 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
      * the form's own monitors, or on the view page's Edit (which leaves the
      * resources to their own card) the template's.
      */
-    {
-      field: {
-        statusPages: true,
-      },
-      title: "Show event on these status pages ",
+    getMaintenanceStatusPagesFormField<ScheduledMaintenanceTemplate>({
       stepId: "resources-affected",
-      description: "Select status pages to show this event on",
-      fieldType: FormFieldSchemaType.MultiSelectDropdown,
-      dropdownModal: {
-        type: StatusPage,
-        labelField: "name",
-        valueField: "_id",
-      },
-      required: false,
-      placeholder: "Select Status Pages",
-      getFooterElement:
-        getStatusPageSuggestionsFooter<ScheduledMaintenanceTemplate>({
-          eventType: StatusPageEventType.ScheduledEvent,
-          monitorsOf:
-            data.excludeAffectedResources && data.templateId
-              ? {
-                  modelType: ScheduledMaintenanceTemplate,
-                  modelId: data.templateId,
-                }
-              : undefined,
-        }),
-    },
+      isTemplate: true,
+      monitorsOf:
+        data.excludeAffectedResources && data.templateId
+          ? {
+              modelType: ScheduledMaintenanceTemplate,
+              modelId: data.templateId,
+            }
+          : undefined,
+    }),
     /*
      * Folded to one line that says what happens; it opens by itself on a
      * template that keeps subscribers quiet or sends reminders.
@@ -431,6 +577,21 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       fieldType: FormFieldSchemaType.Checkbox,
       defaultValue: true,
       required: false,
+      /*
+       * Under the three moments: why an event made from it would tell
+       * nobody - no status page picked, the pages picked hide maintenance
+       * events or send nothing (#9920).
+       */
+      getFooterElement: (
+        values: FormValues<ScheduledMaintenanceTemplate>,
+      ): ReactElement => {
+        return (
+          <MaintenanceNotifyOptionsReason
+            values={values}
+            record={MaintenanceReachRecord.Template}
+          />
+        );
+      },
     },
     {
       field: {
@@ -459,6 +620,14 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
     },
   ]);
 
+  /*
+   * The schedule, in two steps once Recurring Event is on: how often and on
+   * which clock, then the first event's times - six fields on one step
+   * would overload it (Docs/ux/README.md#steps). Every later event is the
+   * first one moved on whole intervals of the template's time zone, so a
+   * 02:00 window stays at 02:00 there when the clocks change and a monthly
+   * one keeps its day of the month (MaintenanceTemplateSchedule, #10037).
+   */
   fields = fields.concat([
     {
       field: {
@@ -467,42 +636,44 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       title: "Recurring Event",
       stepId: "recurring",
       fieldType: FormFieldSchemaType.Toggle,
-    },
-    {
-      field: {
-        firstEventScheduledAt: true,
+      /*
+       * Turning Recurring Event on starts How often should this event recur?
+       * on every 1 week (most maintenance windows are weekly) whenever the
+       * template has no interval yet - both on Create and when turning an
+       * existing non-recurring template recurring in Edit (#10082) - and
+       * starts Timezone on the reader's own time zone if none is set yet. A
+       * template that stays non-recurring stores no interval, and an
+       * existing interval or time zone is kept.
+       */
+      onChange: (
+        value: unknown,
+        currentFormValues: FormValues<ScheduledMaintenanceTemplate>,
+        setNewFormValues: (
+          values: FormValues<ScheduledMaintenanceTemplate>,
+        ) => void,
+      ) => {
+        if (value === true) {
+          const updated: FormValues<ScheduledMaintenanceTemplate> = {
+            ...currentFormValues,
+          };
+          let hasUpdates: boolean = false;
+
+          if (!currentFormValues.recurringInterval) {
+            updated.recurringInterval =
+              MaintenanceTemplateSchedule.getDefaultRecurringInterval();
+            hasUpdates = true;
+          }
+
+          if (!currentFormValues.timezone) {
+            updated.timezone = OneUptimeDate.getCurrentTimezone();
+            hasUpdates = true;
+          }
+
+          if (hasUpdates) {
+            setNewFormValues(updated);
+          }
+        }
       },
-      title: "First Event Scheduled At",
-      description: "When would you like the first event to be scheduled?",
-      stepId: "recurring",
-      fieldType: FormFieldSchemaType.DateTime,
-      showIf: isRecurring,
-      required: isRecurring,
-      placeholder: "Pick Date and Time",
-    },
-    {
-      field: {
-        firstEventStartsAt: true,
-      },
-      title: "First Event Starts At",
-      description: "When does the first event start?",
-      stepId: "recurring",
-      fieldType: FormFieldSchemaType.DateTime,
-      showIf: isRecurring,
-      required: isRecurring,
-      placeholder: "Pick Date and Time",
-    },
-    {
-      field: {
-        firstEventEndsAt: true,
-      },
-      title: "First Event Ends At",
-      description: "When does the first event end?",
-      stepId: "recurring",
-      showIf: isRecurring,
-      fieldType: FormFieldSchemaType.DateTime,
-      required: isRecurring,
-      placeholder: "Pick Date and Time",
     },
     {
       field: {
@@ -532,6 +703,62 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
         );
       },
     },
+    /*
+     * The clock the schedule is read on. A new template starts on the
+     * reader's own time zone - the clock the dates below are typed on - so
+     * nobody has to touch it; a template saved before templates had one
+     * shows UTC, the clock it was stepped on, until it is changed here.
+     */
+    {
+      field: {
+        timezone: true,
+      },
+      title: "Timezone",
+      description: TEMPLATE_TIMEZONE_DESCRIPTION,
+      stepId: "recurring",
+      fieldType: FormFieldSchemaType.Dropdown,
+      dropdownOptions: TimezoneUtil.getTimezoneDropdownOptions(),
+      defaultValue: OneUptimeDate.getCurrentTimezone(),
+      showIf: isRecurring,
+      required: isRecurring,
+      placeholder: "Select Timezone",
+    },
+    {
+      field: {
+        firstEventScheduledAt: true,
+      },
+      title: "First Event Scheduled At",
+      description: "When would you like the first event to be scheduled?",
+      stepId: "first-event",
+      fieldType: FormFieldSchemaType.DateTime,
+      showIf: isRecurring,
+      required: isRecurring,
+      placeholder: "Pick Date and Time",
+    },
+    {
+      field: {
+        firstEventStartsAt: true,
+      },
+      title: "First Event Starts At",
+      description: "When does the first event start?",
+      stepId: "first-event",
+      fieldType: FormFieldSchemaType.DateTime,
+      showIf: isRecurring,
+      required: isRecurring,
+      placeholder: "Pick Date and Time",
+    },
+    {
+      field: {
+        firstEventEndsAt: true,
+      },
+      title: "First Event Ends At",
+      description: "When does the first event end?",
+      stepId: "first-event",
+      showIf: isRecurring,
+      fieldType: FormFieldSchemaType.DateTime,
+      required: isRecurring,
+      placeholder: "Pick Date and Time",
+    },
   ]);
 
   return fields;
@@ -543,9 +770,10 @@ type GetFormStepsFunction = (data: {
 }) => Array<FormStep<ScheduledMaintenanceTemplate>>;
 
 /*
- * Template Info, Event, Resources Affected, Recurring. The view page's Edit
- * has no resources on its second step - they have a card of their own
- * there - so that step is called after what it holds: Status Pages.
+ * Template Info, Event, Resources Affected, Recurring, and - once Recurring
+ * Event is on - First Event. The view page's Edit has no resources on its
+ * second step - they have a card of their own there - so that step is
+ * called after what it holds: Status Pages.
  */
 export const getFormSteps: GetFormStepsFunction = (data: {
   isViewPage: boolean;
@@ -557,7 +785,7 @@ export const getFormSteps: GetFormStepsFunction = (data: {
       id: "template-info",
     },
     {
-      title: "Event",
+      title: "Maintenance Details",
       id: "event",
     },
     {
@@ -569,6 +797,11 @@ export const getFormSteps: GetFormStepsFunction = (data: {
     {
       title: "Recurring",
       id: "recurring",
+    },
+    {
+      title: "First Event",
+      id: "first-event",
+      showIf: isRecurring,
     },
   ];
 };
@@ -621,7 +854,7 @@ const ScheduledMaintenanceTemplates: FunctionComponent<PageComponentProps> = (
           description:
             "Ready-made maintenance events for work you do often, with the title, monitors, status pages and notifications filled in. Use one with Create from Template, or make it recurring to schedule events automatically.",
         }}
-        noItemsMessage={"No Scheduled Maintenance templates found."}
+        noItemsMessage={"No scheduled maintenance templates yet."}
         topContent={filterBar}
         emptyState={facetEmptyState}
         currentFacetState={facetSaveState}

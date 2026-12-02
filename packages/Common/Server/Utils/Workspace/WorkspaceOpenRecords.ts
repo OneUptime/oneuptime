@@ -117,8 +117,8 @@ const WORDS: Record<WorkspaceOpenRecordKind, OpenRecordWords> = {
     title: "Scheduled maintenance coming up",
     emptyEmoji: "🛠️",
     empty: "No scheduled maintenance coming up.",
-    noun: "scheduled maintenance events",
-    seeAll: "See every scheduled maintenance event in",
+    noun: "maintenance events",
+    seeAll: "See every maintenance event in",
     // Soonest first: the next ones.
     shown: "Showing the next",
   },
@@ -127,7 +127,7 @@ const WORDS: Record<WorkspaceOpenRecordKind, OpenRecordWords> = {
     title: "Maintenance in progress",
     emptyEmoji: "🔧",
     empty: "No maintenance in progress.",
-    noun: "scheduled maintenance events",
+    noun: "maintenance events",
     seeAll: "See every ongoing maintenance event in",
     shown: "Showing the newest",
   },
@@ -256,7 +256,7 @@ export default class WorkspaceOpenRecords {
   public static getRefusalAnswer(
     kind: WorkspaceOpenRecordKind,
   ): WorkspaceAnswer {
-    const message: string = `You do not have permission to see the ${WORDS[kind].noun} in this project. Ask a project admin for access to them.`;
+    const message: string = `You do not have permission to see the ${WORDS[kind].noun} in this project. Ask a Project Admin for access to them.`;
 
     return {
       markdown: mdText`${message}`.toString(),

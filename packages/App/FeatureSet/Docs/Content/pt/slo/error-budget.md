@@ -19,13 +19,13 @@ total budget = (100% − target) × window length
 
 | Meta | Janela de 7 dias | Janela de 28 dias | Janela de 30 dias | Janela de 90 dias |
 | --- | --- | --- | --- | --- |
-| 99% | 1h 40m 48s | 6h 43m 12s | 7h 12m | 21h 36m |
-| 99.5% | 50m 24s | 3h 21m 36s | 3h 36m | 10h 48m |
-| 99.9% | 10m 5s | 40m 19s | 43m 12s | 2h 9m 36s |
-| 99.95% | 5m 2s | 20m 10s | 21m 36s | 1h 4m 48s |
-| 99.99% | 1m 0s | 4m 2s | 4m 19s | 12m 58s |
+| 99% | 1 h 40 min 48 s | 6 h 43 min 12 s | 7 h 12 min | 21 h 36 min |
+| 99,5% | 50 min 24 s | 3 h 21 min 36 s | 3 h 36 min | 10 h 48 min |
+| 99,9% | 10 min 5 s | 40 min 19 s | 43 min 12 s | 2 h 9 min 36 s |
+| 99,95% | 5 min 2 s | 20 min 10 s | 21 min 36 s | 1 h 4 min 48 s |
+| 99,99% | 1 min 0 s | 4 min 2 s | 4 min 19 s | 12 min 58 s |
 
-A página **Configurações** do SLO mostra o orçamento que a meta permite ao lado da meta, por exemplo "43m 12s de indisponibilidade por janela de 30 dias".
+A página **Configurações** do SLO mostra o orçamento que a meta permite ao lado da meta, por exemplo "43 min 12 s de inatividade por janela de 30 dias".
 
 ### O orçamento de um SLO com vários monitores
 
@@ -35,16 +35,16 @@ No modo **Média de segundos dos monitores**, o orçamento é contado em segundo
 
 ### O orçamento de um mês do calendário
 
-Um SLO de mês do calendário tem o orçamento do mês inteiro desde o primeiro dia: um SLO de 99,9% em um mês de 31 dias tem todos os seus 44m 38s no dia 1. O orçamento não é proporcional à parte do mês que já passou, então uma queda de um minuto na manhã do dia 1 gasta um minuto do orçamento do mês.
+Um SLO de mês do calendário tem o orçamento do mês inteiro desde o primeiro dia: um SLO de 99,9% em um mês de 31 dias tem todos os seus 44 min 38 s no dia 1. O orçamento não é proporcional à parte do mês que já passou, então uma queda de um minuto na manhã do dia 1 gasta um minuto do orçamento do mês.
 
 ## Orçamento restante
 
 À medida que a indisponibilidade se acumula, a **Visão geral** mostra o orçamento restante no bloco **Orçamento de erros restante**:
 
 - como porcentagem do total, que também decide o status do SLO e preenche a barra. A barra tem uma marca no limite de risco do SLO;
-- como duração, por exemplo "31m 4s left of 43m 12s".
+- como duração, por exemplo "Restam 31 min 4 s de 43 min 12 s".
 
-Quando o orçamento acaba, o bloco mostra **No budget left**. Quando a indisponibilidade o ultrapassa, o bloco mostra **Budget exceeded** e o excesso como tempo, por exemplo "4d 23m over budget · 5m 47s allowed": o SLO usou todos os 5 minutos e 47 segundos do orçamento, e mais 4 dias e 23 minutos. A barra fica vazia e vermelha.
+Quando o orçamento acaba, o bloco mostra **Sem orçamento**. Quando a indisponibilidade o ultrapassa, o bloco mostra **Orçamento excedido** e o excesso como tempo, por exemplo "4 dias 23 min acima do orçamento · 5 min 47 s permitido": o SLO usou todos os 5 minutos e 47 segundos do orçamento, e mais 4 dias e 23 minutos. A barra fica vazia e vermelha.
 
 O orçamento restante é guardado como número com sinal para cálculos e gráficos de histórico, então ali um orçamento ultrapassado aparece como porcentagem negativa. Uma porcentagem muito negativa significa que o excesso é grande em relação ao orçamento; não é a parcela do tempo em que o serviço ficou fora do ar.
 
@@ -60,11 +60,11 @@ runway = budget left ÷ (burn rate × (100% − target))
 
 | O bloco mostra | O que significa |
 | --- | --- |
-| Uma duração, como **~2d 5h** | No ritmo atual, o orçamento acaba em mais ou menos esse tempo. Em âmbar, e em vermelho quando falta um dia ou menos. **Under 1m** significa menos de um minuto. |
-| **Not burning** | Nenhum orçamento foi gasto nos últimos 60 minutos. |
-| **Sustainable** | Só janelas móveis: a autonomia é de pelo menos uma janela inteira, então o orçamento não é gasto mais rápido do que a indisponibilidade antiga sai da janela. Nesse ritmo, ele não acaba. |
-| **Lasts until reset** | Só meses do calendário: o orçamento é zerado no início do próximo mês antes de acabar. |
-| **Overspent** | O orçamento já foi gasto. O bloco diz quanto foi ultrapassado. |
+| Uma duração, como **~2 dias 5 h** | No ritmo atual, o orçamento acaba em mais ou menos esse tempo. Em âmbar, e em vermelho quando falta um dia ou menos. **Menos de 1 min** significa menos de um minuto. |
+| **Sem consumo** | Nenhum orçamento foi gasto nos últimos 60 minutos. |
+| **Sustentável** | Só janelas móveis: a autonomia é de pelo menos uma janela inteira, então o orçamento não é gasto mais rápido do que a indisponibilidade antiga sai da janela. Nesse ritmo, ele não acaba. |
+| **Dura até a redefinição** | Só meses do calendário: o orçamento é zerado no início do próximo mês antes de acabar. |
+| **Excedido** | O orçamento já foi gasto. O bloco diz quanto foi ultrapassado. |
 
 Para SLOs de mês do calendário, o bloco também diz quando o orçamento é zerado.
 
@@ -75,11 +75,12 @@ A autonomia é uma projeção em linha reta. Em uma janela móvel, a indisponibi
 O gráfico **Burn-down do orçamento de erros** da **Visão geral** traça o orçamento restante, em porcentagem, ao longo da janela de conformidade atual:
 
 - Uma linha em 0% marca onde o orçamento acaba, e uma linha tracejada marca o limite de risco do SLO.
+- Quando o SLO tem uma política de orçamento de erros, uma linha com rótulo também marca o limite de cada nível: veja [Política de orçamento de erros](/docs/slo/error-budget-policy).
 - Para SLOs de mês do calendário, uma linha suave desce de forma constante de um orçamento cheio no início do mês até um vazio no reinício. Abaixo dessa linha, o mês está gastando o orçamento rápido demais.
 - Um ponto é registrado a cada avaliação, a cada 5 minutos, então o gráfico de um SLO novo fica vazio até a primeira avaliação.
 - Arraste no gráfico para ampliar uma parte da janela. Clique duas vezes, ou clique em **Redefinir zoom**, para voltar a ver a janela inteira.
 
-**Abrir métricas** abre a página **Métricas** do SLO, cuja aba **Error Budget History** vai até 400 dias para trás. Veja [Métricas e painéis de SLO](/docs/slo/metrics).
+**Abrir métricas** abre a página **Métricas** do SLO, cuja aba **Histórico do orçamento de erros** vai até 400 dias para trás. Veja [Métricas e painéis de SLO](/docs/slo/metrics).
 
 ## Como o orçamento se recupera
 
@@ -96,7 +97,7 @@ Um SLO de mês do calendário é zerado à meia-noite do primeiro dia de cada m�
 
 ### SLOs novos
 
-Um SLO de janela móvel mais novo que a própria janela é medido com os dados que existem até agora, e o orçamento total cresce com eles: um SLO de 30 dias criado há uma semana tem, por enquanto, um orçamento de 7 dias. Até a janela ficar cheia, a **Visão geral** mostra o quanto ela está preenchida, com um indicador **Window 23% full** e a mesma nota no bloco **Orçamento de erros restante**. Espere que os números se estabilizem à medida que a janela se enche.
+Um SLO de janela móvel mais novo que a própria janela é medido com os dados que existem até agora, e o orçamento total cresce com eles: um SLO de 30 dias criado há uma semana tem, por enquanto, um orçamento de 7 dias. Até a janela ficar cheia, a **Visão geral** mostra o quanto ela está preenchida, com um indicador **Janela 23% preenchida** e a mesma nota no bloco **Orçamento de erros restante**. Espere que os números se estabilizem à medida que a janela se enche.
 
 ## Mudanças de status e o limite de risco
 
@@ -126,11 +127,13 @@ stateDiagram-v2
 
 Com o limite padrão de 20%, um SLO em risco volta a íntegro com 25% de orçamento restante, e um SLO com orçamento esgotado volta a em risco com 2%. Cada mudança de status aparece no **Feed** do SLO, com o SLI, o orçamento e a taxa de consumo que a explicam.
 
+Um status diz quanto orçamento resta, não o que sua equipe faz a respeito. Para deixar isso escrito para cada nível de orçamento restante, por exemplo no limite de risco ou quando o orçamento se esgota, dê ao SLO uma [política de orçamento de erros](/docs/slo/error-budget-policy).
+
 ## Notificações aos proprietários
 
 Quando um SLO passa para **Em risco** ou **Orçamento esgotado**, o OneUptime avisa os proprietários dele:
 
-- Os proprietários são os usuários e os membros das equipes na página **Proprietários** do SLO que ainda são membros do projeto. Um SLO sem proprietários avisa os proprietários do projeto no lugar deles.
+- Os proprietários são os usuários e os membros das equipes na página **Proprietários** do SLO que ainda são membros do projeto. Um SLO sem proprietários avisa os Proprietários do projeto no lugar deles.
 - Cada proprietário recebe um e-mail por padrão, e a notificação em qualquer outro canal que ele ativar para **Status do SLO alterado** em **Configurações do usuário** → **Configurações de notificação** → **Monitoramento**.
 - O assunto do e-mail traz o status e o SLO, por exemplo `[SLO At Risk] API Availability`.
 
@@ -143,6 +146,7 @@ Para que um SLO perto de um limite não fique avisando sem parar, os proprietár
 
 :::cards
 - [Alertas e incidentes de taxa de consumo](/docs/slo/burn-rate-alerts): Avise sua equipe quando o orçamento é consumido rápido demais.
+- [Política de orçamento de erros](/docs/slo/error-budget-policy): Deixe escrito o que a equipe faz à medida que o orçamento acaba.
 - [Métricas e painéis de SLO](/docs/slo/metrics): Coloque o orçamento em gráficos ao longo do tempo.
 - [Visão geral dos SLOs](/docs/slo/introduction): Metas, janelas e status de indisponibilidade.
 :::

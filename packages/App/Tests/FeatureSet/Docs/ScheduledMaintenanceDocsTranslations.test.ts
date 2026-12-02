@@ -9,19 +9,21 @@ import {
   DIAGRAM_KINDS,
   GETTING_STARTED_CARD_AFTER,
   KEPT_AS_WRITTEN,
-  LABELS_KEYED_WITH_A_SPACE,
   MAINTENANCE_CALENDAR,
   MAINTENANCE_OVERVIEW,
   MAINTENANCE_STATES,
   PRODUCT_NAMES,
   PROSE,
+  PROSE_LABELS,
   RULES_AND_SETTINGS,
   SCHEDULED_MAINTENANCE_NAV_GROUP,
   SCHEDULED_MAINTENANCE_PAGES,
   SERVER_TEXT,
   ScheduledMaintenanceDocsPageEntry,
   TEMPLATES_AND_RECURRING,
+  WORKFLOW_COMPONENTS,
 } from "./ScheduledMaintenanceDocsPages";
+import { drawnStepName } from "./DocsWorkflowStepNames";
 import {
   DocsHeading,
   DocsLink,
@@ -30,7 +32,11 @@ import {
   readPage,
   scanMarkdown,
 } from "./DocsContentSupport";
-import { drawnActionLabel, isActionLabel } from "./DocsDashboardLabels";
+import {
+  drawnActionLabel,
+  isActionLabel,
+  writtenActionLabel,
+} from "./DocsDashboardLabels";
 import {
   PATH_SEPARATOR,
   boldLabels,
@@ -172,26 +178,19 @@ function isCodeSpan(span: string): boolean {
   return ONLY_CODE.test(span);
 }
 
-// Whether a list accounts for a bold English word on a page.
+/*
+ * Whether a list accounts for a bold English word on a page. A workflow
+ * component's title is one: each language names it as its builder draws
+ * it, which WorkflowStepNamesAsDrawnDocs holds.
+ */
 function accountedFor(page: string, span: string): boolean {
   return (
     isCodeSpan(span) ||
     listed(KEPT_AS_WRITTEN, page).includes(span) ||
-    listed(PROSE, page).includes(span)
+    listed(PROSE, page).includes(span) ||
+    listed(PROSE_LABELS, page).includes(span) ||
+    WORKFLOW_COMPONENTS.includes(span)
   );
-}
-
-/*
- * Whether a bold word is a label the Dashboard keys with a trailing space
- * ("Show event on these status pages "), which a page writes without it.
- */
-function isLabelKeyedWithASpace(span: string): boolean {
-  return LABELS_KEYED_WITH_A_SPACE.includes(span) && isActionLabel(`${span} `);
-}
-
-// How this language's Dashboard draws such a label: its key's wording, trimmed.
-function drawnLabelKeyedWithASpace(language: string, english: string): string {
-  return drawnActionLabel(language, `${english} `).trim();
 }
 
 /*
@@ -220,28 +219,23 @@ function englishBoldDrawings(
 ): Array<[string, string]> {
   return [
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      return [`**${label}**`, `**${writtenActionLabel(language, label)}**`];
     }),
-    ...boldLabels(englishPage(page))
-      .filter((label: string): boolean => {
-        return isLabelKeyedWithASpace(label);
-      })
-      .map((label: string): [string, string] => {
-        return [
-          `**${label}**`,
-          `**${drawnLabelKeyedWithASpace(language, label)}**`,
-        ];
-      }),
     ...dashboardPaths(page).map((segments: Array<string>): [string, string] => {
       return [drawnPath("en", segments), drawnPath(language, segments)];
     }),
   ];
 }
 
-// How a page in any language writes the words it keeps: as the English does.
-function keptWords(page: string): Array<string> {
+/*
+ * How a page in a language writes the words it keeps: as the English does,
+ * but a workflow step as that language's builder draws it (#8708).
+ */
+function keptWords(language: string, page: string): Array<string> {
   return listed(KEPT_AS_WRITTEN, page).map((word: string): string => {
-    return `**${word}**`;
+    return WORKFLOW_COMPONENTS.includes(word)
+      ? `**${drawnStepName(language, word)}**`
+      : `**${word}**`;
   });
 }
 
@@ -432,7 +426,7 @@ function untranslatedLines(language: string, page: string): Array<string> {
       .replace(LINK_TARGET, "]");
 
     for (const kept of [
-      ...keptWords(page),
+      ...keptWords(language, page),
       ...listed(SERVER_TEXT, page),
       ...drawnInEnglish,
     ]) {
@@ -504,11 +498,7 @@ describe("the lists this test keeps", () => {
     for (const page of PAGE_NAMES) {
       const unlisted: Array<string> = [
         ...boldLabels(englishPage(page)).filter((span: string): boolean => {
-          return (
-            !isActionLabel(span) &&
-            !isLabelKeyedWithASpace(span) &&
-            !accountedFor(page, span)
-          );
+          return !isActionLabel(span) && !accountedFor(page, span);
         }),
         ...dashboardPaths(page)
           .map((segments: Array<string>): string => {
@@ -533,6 +523,7 @@ describe("the lists this test keeps", () => {
       const stale: Array<string> = [
         ...listed(KEPT_AS_WRITTEN, page),
         ...listed(PROSE, page),
+        ...listed(PROSE_LABELS, page),
       ].filter((span: string): boolean => {
         return !english.includes(span);
       });
@@ -554,6 +545,7 @@ describe("the lists this test keeps", () => {
       const all: Array<string> = [
         ...listed(KEPT_AS_WRITTEN, page),
         ...listed(PROSE, page),
+        ...listed(PROSE_LABELS, page),
       ];
 
       expect({ page, twice: all.length - new Set(all).size }).toEqual({
@@ -567,19 +559,15 @@ describe("the lists this test keeps", () => {
           return isActionLabel(span);
         }),
       }).toEqual({ page, labels: [] });
-    }
-  });
 
-  it("name as keyed with a space only labels the Dashboard keys that way, and that are not keys without it", () => {
-    for (const label of LABELS_KEYED_WITH_A_SPACE) {
-      expect({ label, spaced: isActionLabel(`${label} `) }).toEqual({
-        label,
-        spaced: true,
-      });
-      expect({ label, bare: isActionLabel(label) }).toEqual({
-        label,
-        bare: false,
-      });
+      expect({
+        page,
+        nonLabels: listed(PROSE_LABELS, page).filter(
+          (span: string): boolean => {
+            return !isActionLabel(span);
+          },
+        ),
+      }).toEqual({ page, nonLabels: [] });
     }
   });
 });
@@ -912,7 +900,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
           ...drawnHere.map((drawing: [string, string]): string => {
             return drawing[1];
           }),
-          ...keptWords(entry.page),
+          ...keptWords(language, entry.page),
           ...(language === "fa"
             ? dashboardPaths(entry.page).flatMap(
                 (segments: Array<string>): Array<string> => {
@@ -944,7 +932,7 @@ describe.each(LANGUAGES)("%s", (language: string) => {
 
       it("keeps the words the product shows in English as written: roles, permissions, workflow steps", () => {
         const translated: string = readPage(language, entry.page);
-        const missing: Array<string> = keptWords(entry.page).filter(
+        const missing: Array<string> = keptWords(language, entry.page).filter(
           (kept: string): boolean => {
             return !translated.includes(kept);
           },
@@ -1056,15 +1044,19 @@ describe("the English introduction pages", () => {
 
 describe("the helpers, on these pages' shapes", () => {
   it("draw the Dashboard's paths from its own keys, the product from the Products menu", () => {
-    expect(drawnPath("en", ["Scheduled Maintenance", "All Events"])).toBe(
-      "**Scheduled Maintenance → All Events**",
-    );
-    expect(drawnPath("de", ["Scheduled Maintenance", "All Events"])).toBe(
-      "**Geplante Wartung → Alle Ereignisse**",
-    );
+    expect(
+      drawnPath("en", ["Scheduled Maintenance", "All Maintenance Events"]),
+    ).toBe("**Scheduled Maintenance → All Maintenance Events**");
+    expect(
+      drawnPath("de", ["Scheduled Maintenance", "All Maintenance Events"]),
+    ).toBe("**Geplante Wartung → Alle Wartungsereignisse**");
     // Persian bolds each segment, joined by " > ".
     expect(
-      drawnPath("fa", ["Scheduled Maintenance", "Settings", "Event State"]),
+      drawnPath("fa", [
+        "Scheduled Maintenance",
+        "Settings",
+        "Maintenance State",
+      ]),
     ).toContain(" > ");
   });
 
@@ -1093,14 +1085,17 @@ describe("the helpers, on these pages' shapes", () => {
     ).toContain("Scheduled Maintenance → Rules → Reminder Rules");
   });
 
-  it("draw a label keyed with a trailing space as its key's wording, trimmed", () => {
-    const drawn: string = drawnLabelKeyedWithASpace(
-      "de",
+  /*
+   * The status page picker's label was keyed with a trailing space, and the
+   * pages named it through a lookup of their own; since #9131 it is keyed as
+   * written, like every other label.
+   */
+  it("draw the status page picker's label as its own key", () => {
+    expect(isActionLabel("Show event on these status pages")).toBe(true);
+    expect(isActionLabel("Show event on these status pages ")).toBe(false);
+    expect(drawnActionLabel("de", "Show event on these status pages")).not.toBe(
       "Show event on these status pages",
     );
-
-    expect(drawn).not.toBe("Show event on these status pages");
-    expect(drawn).toBe(drawn.trim());
     expect(
       englishBoldDrawings("de", CREATING_EVENTS).map(
         (drawing: [string, string]): string => {

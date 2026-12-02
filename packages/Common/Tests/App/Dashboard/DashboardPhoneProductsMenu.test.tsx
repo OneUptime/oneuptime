@@ -32,6 +32,16 @@ import {
   routeFor,
   setViewportWidth,
 } from "./SideMenuHarness";
+import { PHONE_MENU_HELP_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/NavBar/PhoneMenuEntries";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * The products menu reads which products the project has on
+ * (/project-products). These tests leave that read unanswered: refused at
+ * once, as the network refused it, and the menu lists every product
+ * (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/project-products"]);
 
 /*
  * On a phone the Dashboard has no products dialog: the menu toggle lists
@@ -50,7 +60,7 @@ const ESSENTIALS: Array<string> = [
   "Monitors",
   "Incidents",
   "Alerts",
-  "On-Call Duty",
+  "On-Call",
   "Status Pages",
   "Scheduled Maintenance",
   "SLOs",
@@ -60,8 +70,7 @@ const FOLDED: Array<string> = [
   "Observability",
   // Its own section since #5592, right after Observability.
   "Security",
-  "AI",
-  "Code",
+  "AI & Code",
   "Resources",
   "Infrastructure",
   "Cloud",
@@ -79,11 +88,13 @@ function navbar(): React.ReactElement {
 
 function openPhoneMenu(): HTMLElement {
   fireEvent.click(screen.getByTestId("mobile-nav-toggle"));
-  const menu: HTMLElement | null = screen
-    .getByRole("link", { name: "Home" })
-    .closest("nav");
-  expect(menu).not.toBeNull();
-  return menu!;
+  /*
+   * The open menu, which sits inside the bar's one landmark beside the bar
+   * and its toggle (#7963): the panel itself, not the landmark around both.
+   */
+  const menu: HTMLElement = screen.getByTestId("mobile-nav-menu");
+  expect(menu).toContainElement(screen.getByRole("link", { name: "Home" }));
+  return menu;
 }
 
 function linkTitles(menu: HTMLElement): Array<string> {
@@ -94,11 +105,19 @@ function linkTitles(menu: HTMLElement): Array<string> {
     });
 }
 
+/*
+ * The rows that fold a category of products. Help, right under Search at
+ * the top of the phone's menu, folds too, but holds no products: it is
+ * pinned in DashboardPhoneMenuSearchAndHelp (#6816, #7473).
+ */
 function sectionToggles(menu: HTMLElement): Array<HTMLElement> {
   return within(menu)
     .queryAllByRole("button")
     .filter((button: HTMLElement): boolean => {
-      return button.hasAttribute("aria-expanded");
+      return (
+        button.hasAttribute("aria-expanded") &&
+        !button.closest(`[data-testid="${PHONE_MENU_HELP_TEST_ID}"]`)
+      );
     });
 }
 
@@ -178,6 +197,8 @@ describe("the phone menu folds the products like the desktop menu", () => {
       "Home",
       ...ESSENTIALS,
       "Hosts",
+      "Network",
+      "IoT",
       "Kubernetes",
       "Docker",
       "Docker Swarm",
@@ -185,10 +206,9 @@ describe("the phone menu folds the products like the desktop menu", () => {
       "Proxmox",
       "OpenStack",
       "VMware",
+      "XCP-ng",
       "Ceph",
       "Storage Arrays",
-      "Network",
-      "IoT",
       "User Settings",
     ]);
     expect(
@@ -227,7 +247,7 @@ describe("the phone menu folds the products like the desktop menu", () => {
       within(menu).getByRole("button", { name: "Infrastructure" }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(within(menu).getByRole("link", { name: "Kubernetes" })).toHaveClass(
-      "bg-gray-100",
+      "bg-indigo-50",
     );
     expect(folded(menu)).not.toContain("Infrastructure");
   });
@@ -235,12 +255,12 @@ describe("the phone menu folds the products like the desktop menu", () => {
   test("a section opened on a phone is open in the desktop products menu too", () => {
     const { unmount } = render(navbar());
     const menu: HTMLElement = openPhoneMenu();
-    fireEvent.click(within(menu).getByRole("button", { name: "Code" }));
+    fireEvent.click(within(menu).getByRole("button", { name: "AI & Code" }));
     unmount();
 
     expect(
       JSON.parse(window.localStorage.getItem(CATEGORY_FOLDS_STORAGE_KEY)!),
-    ).toEqual({ Code: true });
+    ).toEqual({ "AI & Code": true });
 
     setViewportWidth(DESKTOP_WIDTH);
     render(navbar());
@@ -250,7 +270,7 @@ describe("the phone menu folds the products like the desktop menu", () => {
       name: "Products menu",
     });
     expect(
-      within(dialog).getByRole("button", { name: "Code" }),
+      within(dialog).getByRole("button", { name: "AI & Code" }),
     ).toHaveAttribute("aria-expanded", "true");
     expect(within(dialog).getByRole("option", { name: /^Code/ })).toBeVisible();
   });

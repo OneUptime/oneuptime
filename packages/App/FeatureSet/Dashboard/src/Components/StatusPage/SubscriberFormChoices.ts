@@ -95,6 +95,17 @@ export const SubscriberFormCopy: {
   welcomeDescription: string;
   internalNoteDescription: string;
   /*
+   * The language a subscriber's notifications are written in: its field and
+   * its column, and what an empty one reads as - the status page's default
+   * language, named. The empty field says "Page default (Deutsch)"; a list's
+   * cell names the language first, "Deutsch (default)", so a column cut
+   * short to fit its table still says which language it is.
+   */
+  languageTitle: string;
+  languageDescription: string;
+  pageDefaultLanguage: string;
+  followsPageLanguage: string;
+  /*
    * Every channel's list names its rows Subscriber(s) and adds one with
    * "Add" (the table's singularName / createVerb): these are the phrases
    * the table looks up whole - its button, its dialog's title - and the
@@ -137,7 +148,17 @@ export const SubscriberFormCopy: {
   welcomeDescription: translationKey(
     "Tells them they are subscribed, with a link to unsubscribe.",
   ),
-  internalNoteDescription: translationKey("Only your team sees it."),
+  /*
+   * What is internal about it: the subscriber is never shown it. Not "only
+   * your team", which read as one of OneUptime's Teams (#7595).
+   */
+  internalNoteDescription: translationKey("The subscriber never sees it."),
+  languageTitle: translationKey("Language"),
+  languageDescription: translationKey(
+    "The language their notifications are written in.",
+  ),
+  pageDefaultLanguage: translationKey("Page default ({{language}})"),
+  followsPageLanguage: translationKey("{{language}} (default)"),
   subscriberName: translationKey("Subscriber"),
   addButton: translationKey("Add Subscriber"),
   addDialogTitle: translationKey("Add New Subscriber"),

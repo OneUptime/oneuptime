@@ -11,7 +11,10 @@
  * Scenarios are picked with query parameters, parsed once at load:
  *
  *   ?estate=    busy (default) | calm | new | large | native (Data.js)
- *   ?collector= disconnected: the agent stopped reporting three days ago
+ *   ?collector= disconnected: the agent stopped reporting three days ago |
+ *               unreadable: the agent runs but last read the cluster 25
+ *               minutes ago | waiting: the agent runs and has not read the
+ *               cluster yet (issue #7439)
  *   ?alerts=    none (default) | some (node alerts on) | all | denied (the
  *               role may not read monitors)
  *   ?open=      0 | 1 (default: an incident on pve3, an alert on db-01) |
@@ -38,9 +41,9 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import fa from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
 import ClusterLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Layout";
 import ClusterOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Index";
 import ClusterNodes from "../../../App/FeatureSet/Dashboard/src/Pages/Proxmox/View/Nodes";
@@ -93,8 +96,11 @@ const params = new URLSearchParams(window.location.search);
 const ESTATE = ["calm", "new", "large", "native"].includes(params.get("estate"))
   ? params.get("estate")
   : "busy";
-const COLLECTOR =
-  params.get("collector") === "disconnected" ? "disconnected" : "connected";
+const COLLECTOR = ["disconnected", "unreadable", "waiting"].includes(
+  params.get("collector"),
+)
+  ? params.get("collector")
+  : "connected";
 const ALERTS = ["some", "all", "denied"].includes(params.get("alerts"))
   ? params.get("alerts")
   : "none";
@@ -924,6 +930,21 @@ async function handleApi(method, options) {
     });
   }
 
+  /*
+   * Which of the alert cards' and Recommendations' monitors are on already,
+   * from the project's monitors - refused to a role that may not read monitors.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+    mayReadMonitors: ALERTS !== "denied",
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -950,14 +971,30 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German and Persian are each a
+ * chunk of its own, loaded only by a page drawn in that language, as the
+ * Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as the
+ * Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-    fa: { translation: fa },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 followLanguageForDates(i18next);

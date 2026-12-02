@@ -98,6 +98,8 @@ const NAMES_RUNS_ON_GLOBAL_RUNNER: Record<string, string> = {
     "adds it",
   "Common/Server/Infrastructure/Postgres/SchemaMigrations/1804000000000-AddGlobalRunnerJobIndex.ts":
     "indexes it",
+  "Common/Server/Infrastructure/Postgres/SchemaMigrations/1809188131747-AddScaleCompositeAndPartialIndexes.ts":
+    "adds partial pending-job index for global Runner claims",
   "Common/Server/Services/RunnerJobService.ts":
     "enqueue's checks, claimNextGlobalJob and the reads that word a timeout",
   "App/FeatureSet/Runbook/Services/StepExecutors.ts":
@@ -121,6 +123,8 @@ const LOADS_RUNNERS: Record<string, string> = {
     "one Runner's own page",
   "App/FeatureSet/Dashboard/src/Components/Runbook/RunbookVariablesTable.tsx":
     "which of the project's own Runners may use a secret variable; the global Runners have their own switch",
+  "App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
+    "unified Fleet Console: lists every connected runtime in the project, including the project's Runners (#11670)",
   "App/FeatureSet/AdminDashboard/src/Pages/Settings/GlobalRunners/Index.tsx":
     "a master admin's global Runners",
 };

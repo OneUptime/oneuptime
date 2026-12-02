@@ -96,6 +96,11 @@ export const CUSTOM_FIELD_RECORD_KINDS: ReadonlyArray<CustomFieldRecordKind> = [
     definitionTableName: "SecurityCaseCustomField",
     routeName: "security-case",
   },
+  {
+    recordTableName: "Service",
+    definitionTableName: "ServiceCustomField",
+    routeName: "service",
+  },
 ];
 
 export type GetCustomFieldRecordKindFunction = (

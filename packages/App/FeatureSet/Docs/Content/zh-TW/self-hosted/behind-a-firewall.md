@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GET | `/l/*` | 簡訊、WhatsApp 和 Telegram 訊息中的短連結 |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | 顯示呼叫內容和 **Acknowledge** 按鈕的頁面 |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** 按鈕 |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | **Acknowledge** 按鈕 |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | 選用：把呼叫轉交給下一個人的頁面 |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | 選用：該頁面上的按鈕 |
 | GET | `/oneuptime-assets/*` | 這些頁面的字型、樣式和標誌 |
@@ -73,7 +73,7 @@
 
 ### Twilio
 
-值班人員按 1 確認電話呼叫時，Twilio 會把按鍵 POST 到 `POST /api/user-notification-log-timeline/call/gather-input/*`。Twilio 傳送 webhook 的位址會變動，除非你的 Twilio 版本包含 [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy)。簡訊傳送狀態更新和來電請參閱 [Twilio 整合](/docs/self-hosted/twilio-integration)。
+值班人員按 1 確認電話呼叫時，Twilio 會把按鍵 POST 到 `POST /api/user-notification-log-timeline/call/gather-input/*`。Twilio 傳送 webhook 的位址會變動，除非你的 Twilio 版本包含 [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy)。簡訊傳送狀態更新、通話結果和來電請參閱 [Twilio 整合](/docs/self-hosted/twilio-integration)。
 
 ### WhatsApp
 

@@ -14,14 +14,18 @@ Cherchez dans le tableau ci-dessous le message que Terraform a affiché, ou ce q
 | Message ou symptôme | Que faire |
 | --- | --- |
 | `Missing API Key` | Donnez sa clé au fournisseur : voir [`Missing API Key` ou `Invalid API Key`](#missing-api-key-ou-invalid-api-key) |
-| `Invalid API Key` | Recopiez la clé, ou créez-en une nouvelle : voir [`Missing API Key` ou `Invalid API Key`](#missing-api-key-ou-invalid-api-key) |
+| `Invalid API Key` | Vérifiez la clé, ou réinitialisez-la pour en obtenir une nouvelle : voir [`Missing API Key` ou `Invalid API Key`](#missing-api-key-ou-invalid-api-key) |
 | `ProjectId required` | Utilisez une clé API du projet, pas une clé maîtresse : voir [`ProjectId required`](#projectid-required) |
-| `You do not have permissions to create Monitor` | Donnez à la clé la permission que nomme le message : voir [Il manque une permission à la clé](#il-manque-une-permission-à-la-clé) |
+| `You do not have permission to create monitors` | Donnez à la clé la permission que nomme le message : voir [Il manque une permission à la clé](#il-manque-une-permission-à-la-clé) |
 | `API keys need the Growth plan` | Ramenez le projet au forfait Growth : voir [Paiement requis](#paiement-requis) |
 | `402` pour une ressource ou un paramètre | Passez à un forfait supérieur, ou laissez le paramètre à sa valeur par défaut : voir [Paiement requis](#paiement-requis) |
 | `This project has been blocked` | Demandez à un administrateur principal de débloquer le projet : voir [Un projet bloqué](#un-projet-bloqué) |
 | `references records that are not in this project` | Utilisez l'ID d'un enregistrement de votre propre projet : voir [Des ID d'un autre projet](#des-id-dun-autre-projet) |
 | `Not Found` ou `Ambiguous Match` venant d'une source de données | Corrigez les arguments de la recherche : voir [Des recherches qui ne trouvent rien ou en trouvent plusieurs](#des-recherches-qui-ne-trouvent-rien-ou-en-trouvent-plusieurs) |
+| `and the project requires unique names` | Donnez-lui un nom qu'aucun autre de son type ne porte, renommez d'abord l'autre, ou importez l'enregistrement qui le porte : voir [Des noms qu'un autre enregistrement porte déjà](#des-noms-quun-autre-enregistrement-porte-déjà) |
+| `There is already a team called` (une étiquette, une politique d'astreinte, un planning d'astreinte) | Donnez-lui un nom qu'aucun autre de son type ne porte, ou renommez d'abord l'autre : voir [Des noms qu'un autre enregistrement porte déjà](#des-noms-quun-autre-enregistrement-porte-déjà) |
+| `with the same name already exists` | Donnez-lui un nom qu'aucun autre de son type ne porte, ou importez l'enregistrement qui le porte : voir [Des noms qu'un autre enregistrement porte déjà](#des-noms-quun-autre-enregistrement-porte-déjà) |
+| `already exists` pour un domaine ou un nom d'hôte | Donnez-lui une valeur qu'aucun autre enregistrement ne porte, ou importez l'enregistrement qui la porte : voir [Des domaines et des identifiants qu'un autre enregistrement porte déjà](#des-domaines-et-des-identifiants-quun-autre-enregistrement-porte-déjà) |
 | `Cannot import non-existent remote object` | Vérifiez l'ID et les permissions de la clé : voir [Importer des ressources](/docs/terraform/importing-resources#dépannage) |
 | `Provider produced inconsistent result after apply` | Mettez à jour le fournisseur : voir [Résultat incohérent après l'apply](#résultat-incohérent-après-lapply) |
 | Un plan crée une ressource que vous n'avez pas ajoutée | La clé ne peut plus la lire, et OneUptime a répondu `404` : rendez à la clé son accès en lecture, puis importez la ressource avec `terraform import` : voir [Une ressource quitte l'état, et l'apply suivant la recrée](#une-ressource-quitte-létat-et-lapply-suivant-la-recrée) |
@@ -33,6 +37,7 @@ Cherchez dans le tableau ci-dessous le message que Terraform a affiché, ou ce q
 | `Not an ID` | Faites référence à l'enregistrement au lieu de le nommer : voir [Un nom à la place d'un ID](#un-nom-à-la-place-dun-id) |
 | Du JSON du tableau de bord dans un fichier `.tf` | Écrivez-le en HCL : voir [Le JSON du tableau de bord](#le-json-du-tableau-de-bord) |
 | `no available releases match the given constraints` | Utilisez une plage de versions, pas une seule version exacte : voir [Une version jamais publiée](#une-version-jamais-publiée) |
+| `checksum list has unexpected SHA-256 hash` | Utilisez une autre version du fournisseur : voir [Une version dont les sommes de contrôle ne correspondent pas](#une-version-dont-les-sommes-de-contrôle-ne-correspondent-pas) |
 | `x509: certificate signed by unknown authority` | Faites confiance à votre autorité de certification : voir [Certificats](#certificats) |
 | `invalid character '<' looking for beginning of value` | Pointez `oneuptime_url` vers votre OneUptime lui-même : voir [Une page web au lieu de l'API](#une-page-web-au-lieu-de-lapi) |
 | `connection refused` ou `Client.Timeout exceeded` | Vérifiez l'adresse, le réseau et tout proxy : voir [Des connexions qui échouent](#des-connexions-qui-échouent) |
@@ -60,7 +65,7 @@ Le fournisseur nomme ce qu'il faisait : `Unable to create monitor` et `Unable to
 
 `Missing API Key` arrête le fournisseur avant qu'il ne fasse la moindre requête : ni `api_key` dans le bloc du fournisseur, ni la variable d'environnement `ONEUPTIME_API_KEY` ne sont définies. Exportez la variable dans le shell où vous exécutez Terraform, ou passez la clé dans une variable marquée `sensitive`.
 
-`Invalid API Key` est la réponse de OneUptime à une clé qu'il ne connaît pas : une clé mal tapée, expirée ou supprimée, ou une clé d'un autre OneUptime que celui vers lequel pointe `oneuptime_url`. Recopiez la clé depuis sa page sous **Paramètres du projet → Avancé → Clés API**, ou créez-en une nouvelle.
+`Invalid API Key` est la réponse de OneUptime à une clé qu'il ne connaît pas : une clé mal tapée, expirée ou supprimée, ou une clé d'un autre OneUptime que celui vers lequel pointe `oneuptime_url`. Comparez-la à la façon dont la clé se termine sur sa page sous **Paramètres du projet → Avancé → Clés API**, ou réinitialisez-la là pour en obtenir une nouvelle.
 
 ### `ProjectId required`
 
@@ -68,7 +73,7 @@ Le fournisseur a besoin d'une clé API du projet qu'il gère : c'est de là que 
 
 ### Il manque une permission à la clé
 
-`You do not have permissions to create Monitor` et les messages du même genre arrivent avec le statut `422` : la clé n'a pas le droit de faire cela avec ce type d'enregistrement. Ils nomment les permissions qui le permettraient. Ouvrez la page de la clé sous **Paramètres du projet → Avancé → Clés API** et donnez-lui l'une d'elles, ou **Administrateur du projet**. Une importation n'a besoin que de la permission de lecture.
+`You do not have permission to create monitors` et les messages du même genre arrivent avec le statut `422` : la clé n'a pas le droit de faire cela avec ce type d'enregistrement. Ils nomment les permissions qui le permettraient. Ouvrez la page de la clé sous **Paramètres du projet → Avancé → Clés API** et donnez-lui l'une d'elles, ou **Administrateur du projet**. Une importation n'a besoin que de la permission de lecture.
 
 ### Paiement requis
 
@@ -103,6 +108,26 @@ Cela signifie généralement qu'un ID a été copié depuis la configuration ou 
 
 Une source de données trouve exactement un enregistrement, ou arrête le plan. `Not Found` indique qu'aucun enregistrement n'a l'`id`, ou qu'aucun ne correspond aux arguments que vous avez définis ; `Ambiguous Match` indique que plusieurs correspondent. Corrigez les arguments, définissez-en davantage pour réduire la recherche à un seul, ou cherchez l'enregistrement par son `id`. [Lire ce qui existe déjà](/docs/terraform/complete-guide#lire-ce-qui-existe-déjà) en donne les règles.
 
+### Des noms qu'un autre enregistrement porte déjà
+
+Les équipes, les étiquettes, les politiques d'astreinte et les plannings d'astreinte ont chacun un nom bien à eux dans un projet, quels que soient sa casse ou ses espaces, et beaucoup d'autres types aussi, comme les gravités d'incidents, les statuts de moniteur et les pages de statut. Une création, ou un renommage, vers un nom que porte déjà un autre enregistrement du même type reçoit la réponse `400`, par exemple `There is already an on-call policy called Primary in this project. Pick another name.` ou `Incident Severity with the same name already exists.` Les enregistrements qui partageaient déjà un nom le gardent, et les listes des équipes, des étiquettes, des politiques d'astreinte et des plannings d'astreinte du tableau de bord les signalent.
+
+Un projet qui exige des noms uniques, comme le fait un nouveau projet, dans **Paramètres du projet → Basique → Projet → Noms uniques**, soumet à la même règle les moniteurs, les modèles, les clés d'API et la plupart des autres types que vous nommez : `Another monitor in this project is already called API Health Check, and the project requires unique names. Pick another name.` Les enregistrements qui partageaient un nom avant que le projet l'exige le gardent jusqu'à ce qu'ils soient renommés : cette carte les liste, et leurs propres listes les signalent.
+
+Terraform effectue en parallèle les changements d'un même apply, si bien qu'une création ou un renommage vers un nom qu'une autre ressource abandonne dans le même apply, par un renommage ou une suppression, peut être refusé tant que celle-ci le porte encore. Le fournisseur redemande alors pendant 30 secondes au plus, si bien qu'une chaîne de renommages, comme A vers B pendant que B passe à C, aboutit en un seul apply, tout comme une ressource qui prend le nom d'une ressource que l'apply supprime. Un échange, A vers B et B vers A, ou toute chaîne de renommages qui finit là où elle a commencé, n'aboutit jamais, pas plus qu'un nom que porte un enregistrement hors de la configuration, comme une gravité que OneUptime a créée avec le projet : au bout de 30 secondes, l'apply échoue avec `The name was still taken after asking again for 30 seconds.` Donnez à la ressource un nom que personne ne porte, ou importez avec `terraform import` l'enregistrement qui porte le nom. Quand votre clé d'API peut lire cet enregistrement, l'erreur le nomme et donne la ligne à exécuter, par exemple `terraform import oneuptime_monitor.<name> <id>` : dans la ressource que l'apply créait, ou dans une ressource à part quand l'apply en renommait une. Pour un échange, renommez l'une d'elles vers un nom que personne ne porte, appliquez, puis faites le reste du changement.
+
+Un enregistrement archivé garde son nom, et rien de ce qu'un apply fait aux enregistrements en service ne le libère. Une création ou un renommage vers ce nom échoue aussitôt, et le message dit où le désarchiver : désarchivez-le, ou choisissez un autre nom.
+
+Avec un fournisseur plus ancien ou un OneUptime plus ancien, le premier refus fait échouer l'apply : appliquez de nouveau, ou ajoutez un `depends_on` de la ressource qui prend le nom vers celle qui l'abandonne.
+
+### Des domaines et des identifiants qu'un autre enregistrement porte déjà
+
+Le domaine d'une page de statut, d'un tableau de bord ou d'un formulaire, un domaine de projet et l'identifiant d'un hôte ou d'un cluster Kubernetes appartiennent aussi à un seul enregistrement chacun, quelle que soit leur casse. Une création, ou un changement, vers l'un d'eux que porte déjà un autre enregistrement reçoit la réponse `400`, comme `Status Page Domain with the same fullDomain already exists.`
+
+Le fournisseur redemande ici aussi pendant 30 secondes au plus, si bien que déplacer un domaine d'une ressource vers une autre dans un même apply, qui supprime l'une et crée l'autre en parallèle, aboutit en un seul apply. Un échange de deux valeurs n'aboutit jamais, pas plus qu'une valeur que porte un enregistrement hors de la configuration : au bout de 30 secondes, l'apply échoue avec `The value was still taken after asking again for 30 seconds.` Donnez à la ressource une valeur que personne ne porte, ou importez avec `terraform import` l'enregistrement qui porte la valeur. Pour un échange, donnez à l'une d'elles une valeur temporaire, appliquez, puis faites le reste du changement.
+
+Une valeur que seul un enregistrement archivé porte, comme le nom d'hôte d'un hôte archivé, échoue aussitôt, et le message dit quoi faire : désarchivez cet enregistrement, ou choisissez une autre valeur.
+
 ## Des plans qui ne se stabilisent pas
 
 ### Résultat incohérent après l'apply
@@ -131,9 +156,13 @@ Cela arrive quand la clé qui gère une ressource ne peut plus la lire : sa perm
 
 ### Une priorité ou un ordre qui bouge
 
-Les statuts de moniteur, les états et gravités d'incidents et d'alertes, et les autres listes que vous ordonnez dans le tableau de bord ne détiennent chaque numéro qu'une fois. Un numéro qu'aucun autre ne détient est conservé tel qu'écrit. Un numéro qu'un autre détient déjà est repris, et ceux qui se trouvent sur le chemin descendent d'un rang, comme le fait un glisser-déposer dans le tableau de bord. Ainsi, deux d'entre eux configurés avec le même numéro échangent leurs places à chaque apply.
+Chaque liste que vous ordonnez dans le tableau de bord garde le numéro que reçoit chaque ressource : les statuts de moniteur (`priority`), les états et gravités d'incidents et d'alertes, les champs personnalisés, les pipelines de journaux et les filtres de rejet (`sort_order`), les groupes et ressources des pages de statut, les règles d'escalade, les couches des plannings et les autres. Fixer un numéro place cette ressource et n'en déplace aucune autre, si bien qu'une configuration qui numérote une liste entière, comme `order = index(local.severities, each.key) + 1` sur un `for_each` de `local.severities`, s'applique exactement telle qu'écrite, dans quelque ordre qu'arrivent les écritures du provider, et le plan suivant est vide.
 
-Donnez à chacun son propre numéro avec des écarts entre eux, comme `101`, `102` et `103`, et réordonnez ceux que gère Terraform dans Terraform, pas en les faisant glisser dans le tableau de bord.
+- Donnez à chaque ressource son propre numéro : deux au même numéro le gardent toutes les deux, côte à côte, dans un ordre que vous ne choisissez pas.
+- Une ressource créée sans numéro va à la fin de sa liste. Un nouvel état d'incident ou d'alerte se place plutôt juste au-dessus de l'état résolu, et un nouveau statut de moniteur juste au-dessus du statut hors ligne.
+- Supprimer une ressource laisse un trou dans les numéros, ce qui ne change rien : une liste suit ses numéros, pas un décompte.
+- Faire glisser une ressource dans le tableau de bord de OneUptime renumérote toute sa liste depuis le haut, et le plan suivant le montre comme des changements. Ordonnez dans Terraform les ressources que gère Terraform.
+- Les états intégrés gardent leur ordre : un changement qui mettrait deux d'entre eux au même numéro, ou hors de leur ordre, est refusé, avec la raison. Quand un apply déplace des états intégrés au-delà des anciens numéros des autres, l'une de ses écritures peut arriver la première et se heurter à ce refus ; relancez l'apply et il se termine.
 
 ### Attributs en lecture seule
 
@@ -210,6 +239,14 @@ terraform {
 ```
 
 Sur un OneUptime auto-hébergé, plafonnez la plage à la version de votre OneUptime, comme le montre [Configuration auto-hébergée](/docs/terraform/self-hosted#choisir-la-version-du-fournisseur). [Utilisation du registre](/docs/terraform/registry#comment-les-versions-sont-numérotées) explique comment les versions sont numérotées.
+
+### Une version dont les sommes de contrôle ne correspondent pas
+
+`checksum list has unexpected SHA-256 hash` signifie que les fichiers que sert la publication de cette version ne sont pas ceux que le registre a lus quand la version a été publiée. Le registre garde les sommes de contrôle qu'il a lues alors, et `init` vérifie chaque téléchargement par rapport à elles. Les fichiers de 14.3.0, 16.0.0, 17.0.0, 17.1.0 et 17.2.0, et de certaines versions plus anciennes, de 11.x à 14.0.x, ont été construits et téléversés une seconde fois après que les registres les ont lus, donc `init` refuse ces versions sur toutes les plateformes, sous Terraform comme sous OpenTofu. Un fichier de verrouillage ne permet pas de passer outre : `init` compare la somme de contrôle du registre avec celle de la publication avant de lire le fichier de verrouillage.
+
+Utilisez une autre version : 17.3.0 ou plus récente, ou 15.0.0. Une plage qui autorise une version plus récente la prend avec `terraform init -upgrade`. Quand une telle version est publiée de nouveau, c'est comme la version de correctif suivante, par exemple 17.2.1 pour 17.2.0, avec le même fournisseur, et une plage qui autorise ce correctif le prend.
+
+Pour vérifier une version avant de l'utiliser, voir [Vérifier les sommes de contrôle d'une version](/docs/terraform/registry#vérifier-les-sommes-de-contrôle-dune-version).
 
 ## Se connecter à un OneUptime auto-hébergé
 

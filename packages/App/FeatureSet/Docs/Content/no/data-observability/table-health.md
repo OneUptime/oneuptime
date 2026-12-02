@@ -17,6 +17,8 @@ Bare katalogen leses, og i MongoDB feltnavnene til de nyeste dokumentene i en sa
 
 **Rytmen** til en tabell er hvor ofte den vanligvis endres, lært ut fra tiden mellom endringene. En tabell som går godt over rytmen sin, vises som **Sen**, på siden sin og under **Tabeller**, og skriver hvor langt over den er. Aktualiteten er kjent når tabellen har endret seg to ganger: en tabell som lastes hver time, læres i løpet av noen timer, en som lastes hver natt, i løpet av noen dager.
 
+I **Tabeller**, og på fanen **Tabeller** for en database, viser filteret **Ferskhet** bare de sene tabellene, eller bare de ferske, og sortering etter **Ferskhet** setter de mest forsinkede først. **Sene tabeller** på **Oversikt**, og på en databases egen side, åpner den listen med **Ferskhet** satt til **Sen**.
+
 En visning har ingen egne rader, så aktualiteten dens er aktualiteten til kildene: se [Avstamning og pipelines](/docs/data-observability/lineage-and-pipelines).
 
 En katalog kan si at en tabell er endret når bare husholdningen den gjør noe, eller ikke si noe i det hele tatt. Under **Innstillinger** for en tabell oppgir du en **Freshness-kolonne** som `updated_at`, og siste endring blir da den nyeste verdien i den kolonnen. Brukeren må kunne lese kolonnen, og den leses ved hver innsamling, så den bør være indeksert; på BigQuery og Athena, som fakturerer etter det en spørring leser, leses den én gang i timen. Tidspunkter uten sone tolkes som UTC.
@@ -29,7 +31,7 @@ En katalog kan si at en tabell er endret når bare husholdningen den gjør noe, 
 
 ## Anbefalte varsler
 
-Under **Databaser** velger du **Anbefalte varsler** for en database. Hver anbefaling er én metrikkmonitor for hele databasen som varsler én gang per tabell, så en tabell som opprettes senere, overvåkes også:
+Under **Databaser** velger du **Anbefalte varsler** for en database. Hver anbefaling er én målingsmonitor for hele databasen som varsler én gang per tabell, så en tabell som opprettes senere, overvåkes også:
 
 | Varsel | Utløses når |
 | --- | --- |
@@ -41,13 +43,13 @@ Under **Databaser** velger du **Anbefalte varsler** for en database. Hver anbefa
 
 Velg alvorlighetsgrader, vaktordninger, eiere og etiketter når du oppretter dem. Deretter er de vanlige monitorer: rediger dem, demp dem eller legg dem på en statusside som alle andre.
 
-En etterfylling eller en migrering skal ikke tilkalle noen. Oppgi databasen under **Data Observability Databaser** på en [planlagt vedlikeholdshendelse](/docs/scheduled-maintenance/index), eller legg databaseserveren i en, så er datavarslene stille mens hendelsen pågår.
+En etterfylling eller en migrering skal ikke tilkalle noen. Oppgi databasen under **Data Observability Databaser** på en [vedlikeholdshendelse](/docs/scheduled-maintenance/index), eller legg databaseserveren i en, så er datavarslene stille mens hendelsen pågår.
 
-## Metrikker hver tabell skriver
+## Målinger hver tabell skriver
 
-Hver innsamling skriver disse for hver tabell, så du kan lage grafer av dem, legge dem på dashbord og varsle på dem som på enhver annen metrikk:
+Hver innsamling skriver disse for hver tabell, så du kan lage grafer av dem, legge dem på dashbord og varsle på dem som på enhver annen måling:
 
-| Metrikk | Hva den er |
+| Måling | Hva den er |
 | --- | --- |
 | `oneuptime.data.table.row_count` | Rader i tabellen |
 | `oneuptime.data.table.size` | Byte som tabellen og indeksene dens tar |
@@ -57,7 +59,7 @@ Hver innsamling skriver disse for hver tabell, så du kan lage grafer av dem, le
 | `oneuptime.data.table.schema_changes` | Kolonner som er endret siden forrige innsamling |
 | `oneuptime.data.table.breaking_schema_changes` | Kolonner som er fjernet, fått nytt navn eller ny type siden forrige innsamling |
 
-Hver rad har med seg `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` og `oneuptime.data.table.key` (`schema.table`). En [metrikkmonitor](/docs/monitor/metrics-monitor) gruppert etter `oneuptime.data.table.key` varsler én gang per tabell, og filtrene **Anomalously High** og **Anomalously Low** sammenligner hver tabell med dens egen vanlige verdi for den timen i uken. Disse metrikkene er OneUptimes egne driftsdata og faktureres ikke som telemetri.
+Hver rad har med seg `oneuptime.data.store.id`, `oneuptime.data.store.name`, `oneuptime.data.table.id`, `oneuptime.data.table.schema`, `oneuptime.data.table.name` og `oneuptime.data.table.key` (`schema.table`). En [målingsmonitor](/docs/monitor/metrics-monitor) gruppert etter `oneuptime.data.table.key` varsler én gang per tabell, og filtrene **Unormalt høy** og **Unormalt lav** sammenligner hver tabell med dens egen vanlige verdi for den timen i uken. Disse målingene er OneUptimes egne driftsdata og faktureres ikke som telemetri.
 
 ## Ubrukte tabeller
 
@@ -85,11 +87,11 @@ Fanen **Eiere** for en tabell nevner menneskene og teamene den tilhører, og et 
 
 Du skal ikke måtte gjøre dette hundrevis av ganger. **Eierregler** og **Etikettregler** gjelder for hver tabell første gang den dukker opp, matchet etter etikettene, eller etter et regulært uttrykk på navnet, skjemaet eller databasen: alt i `finance` går til økonomiteamet, og alt som heter `*_pii`, får en etikett.
 
-En tillatelse begrenset til `Owned` når bare tabellene som innehaveren eller teamene deres eier, med sjekkene, aktiviteten og de rapporterte problemene deres. Å eie en database gjør deg ikke til eier av tabellene: bruk en eierregel for å gi et team en hel database.
+En tillatelse begrenset til `Owned` når bare tabellene som innehaveren eller teamene deres eier, med sjekkene, aktiviteten og de rapporterte problemene deres. Å eie en database gjør deg ikke til eier av tabellene: bruk en eierregel for å gi et team en hel database. **Oversikt**, **Problemer** og tallet ved **Oversikt** teller og viser bare tabellene en slik tillatelse når, slik **Tabeller** og **Sjekker** gjør.
 
 ## Når et varsel åpnes
 
-Et varsel på en tabell har et **Data**-kort som sier hvorfor det mest sannsynlig skjedde, rangert: et varsel oppstrøms, en mislykket kjøring, en utrulling av en tjeneste som skriver til den, de mislykkede skrivingene, en kolonne som endret seg, databasen selv eller serveren den kjører på. Under det står det som avhenger av den: tabeller nedover avstamningen, dashbord, tjenester og menneskene som eier dem.
+Et varsel på en tabell har et **Data**-kort som sier hvorfor det mest sannsynlig skjedde, rangert: et varsel oppstrøms, en mislykket kjøring, en utrulling av en tjeneste som skriver til den, de mislykkede skrivingene, en kolonne som endret seg, databasen selv eller serveren den kjører på. Under det står det som avhenger av den: tabeller nedover avstamningen, dashbord, tjenester og menneskene som eier dem. Som varselets **Opphav**-kort forteller det bare om tabellene og pipelinene rollen din kan lese.
 
 Si hva du gjorde ut av det:
 

@@ -41,7 +41,7 @@ Em **Tipo de monitor**, clique em **Mais tipos de monitor** e escolha **Métrica
 
 ### Adicionar as consultas de métricas
 
-Em **Métrica a observar**, escolha uma **Métrica** e como agregá-la com **Aggregate by**. Abra **Filters & grouping** para filtrar por atributos ou para agrupar com **Agrupar por**. Clique em **Adicionar métrica** para outra consulta, ou em **Adicionar fórmula** para combiná-las. O gráfico abaixo das consultas mostra as últimas horas, com o valor da regra como uma linha vermelha, para você ver os valores que a regra vai verificar.
+Em **Métrica a observar**, escolha uma **Métrica** e como agregá-la com **Agregar por**. Abra **Filtros e agrupamento** para filtrar por atributos ou para agrupar com **Agrupar por**. Clique em **Adicionar métrica** para outra consulta, ou em **Adicionar fórmula** para combiná-las. O gráfico abaixo das consultas mostra as últimas horas, com o valor da regra como uma linha vermelha, para você ver os valores que a regra vai verificar.
 
 ### Dizer quando alertar
 
@@ -63,9 +63,9 @@ Clique em **Criar monitor**. O monitor abre na sua página **Visão geral**, e s
 | Campo | O que faz | Padrão |
 | --- | --- | --- |
 | **Métrica** | A métrica a consultar. | Obrigatório |
-| **Aggregate by** | Como os valores de cada intervalo de tempo são combinados em um ponto de dados: Méd, Soma, Min, Max, Contagem, ou um percentil (P50, P75, P90, P95 ou P99). | Méd |
-| **Filter by attributes** (em **Filters & grouping**) | Somente as séries cujos atributos atendem a estas condições. | Nenhum filtro |
-| **Agrupar por** (em **Filters & grouping**) | Uma série por valor único destes atributos (veja [Alertas por série](#alertas-por-série-group-by)). | Uma só série |
+| **Agregar por** | Como os valores de cada intervalo de tempo são combinados em um ponto de dados: Méd, Soma, Min, Max, Contagem, ou um percentil (P50, P75, P90, P95 ou P99). | Méd |
+| **Filtrar por atributos** (em **Filtros e agrupamento**) | Somente as séries cujos atributos atendem a estas condições. | Nenhum filtro |
+| **Agrupar por** (em **Filtros e agrupamento**) | Uma série por valor único destes atributos (veja [Alertas por série](#alertas-por-série-group-by)). | Uma só série |
 
 Cada consulta e cada fórmula recebe uma variável (`a`, `b`, `c` e assim por diante), na ordem em que você as adiciona.
 
@@ -97,7 +97,7 @@ Quanto maior a janela, mais largo é cada intervalo de agrupamento, então um po
 ## Como ele é avaliado
 
 - **A cada minuto.** Um monitor de métricas não é verificado por sondas, por isso não tem intervalo para configurar nem página **Sondas e intervalo**.
-- **Primeiro as consultas, depois as fórmulas.** Cada consulta retorna um ponto de dados por intervalo de agrupamento do intervalo de tempo, de acordo com o seu **Aggregate by**. As fórmulas são calculadas para cada intervalo a partir dos pontos de dados das consultas.
+- **Primeiro as consultas, depois as fórmulas.** Cada consulta retorna um ponto de dados por intervalo de agrupamento do intervalo de tempo, de acordo com o seu **Agregar por**. As fórmulas são calculadas para cada intervalo a partir dos pontos de dados das consultas. Uma consulta que conta o que aconteceu, a soma ou a contagem de um contador ou de um histograma, conta 0 em um intervalo em que não tem nenhum ponto de dados, depois que o intervalo terminou há um minuto, então uma parcela de falhas é 0% onde nada falhou. Um medidor, uma média ou um percentil sem ponto de dados é desconhecido, e a fórmula deixa esse intervalo de fora.
 - **Depois, a medida da regra.** A regra reduz os pontos de dados da sua métrica ao que compara com o seu valor, como diz **Medido como**:
 
 | Medido como | Nos critérios personalizados | A condição é verificada contra… |
@@ -111,12 +111,13 @@ Quanto maior a janela, mais largo é cada intervalo de agrupamento, então um po
 
 - **Critérios de cima para baixo.** Em um monitor sem Group By, o primeiro critério que corresponde decide, então coloque o mais grave primeiro. Um monitor agrupado verifica todos os critérios para cada série (veja [A avaliação dos critérios é diferente](#a-avaliação-dos-critérios-é-diferente)).
 - **Nenhum dado não é zero.** Quando a consulta não retorna pontos de dados no intervalo de tempo, a regra faz o que diz **Se não houver dados**, em **Mais campos** de **Quando alertar**: **Nada** (o padrão: a regra não corresponde), **Contar como zero** ou **Alertar, como se correspondesse**.
+- **Uma série que termina equivale à ausência de dados.** Quando o receiver Prometheus de um coletor não consegue mais ler uma série, porque a coleta falhou ou a série desapareceu, ele envia um marcador de obsolescência: um ponto de dados sem valor. A série termina ali. Um marcador nunca é um valor de 0: um intervalo de agrupamento que só contém marcadores não tem nenhum ponto de dados, e um marcador ao lado de valores reais não muda nenhum deles. Por isso, uma coleta que falhou nunca dispara uma regra que alerta abaixo de um limite, e uma regra que alerta sobre o silêncio dispara assim que o intervalo de tempo não contém nada além de marcadores.
 - **Cada valor precisa de todo o intervalo de tempo.** Uma série atende a uma regra medida como **Cada valor (a janela inteira)** só quando seus pontos de dados cobrem o intervalo de tempo, do início até agora, sem uma lacuna de mais de um ponto de dados ausente. Os dados que continuam chegando atrasados (os do CloudWatch, ou os de um coletor cujo relógio está atrasado) contam até onde chegam, e o alerta ou o incidente mostra com quanto atraso eles chegam. Um host, um contêiner ou um deployment que acabou de começar a enviar dados, ou que ficou em silêncio por um tempo, espera até ter dados de um intervalo de tempo inteiro, e o log de avaliação mostra até onde chegou: `Waiting for 15 minutes of data: 2 of 15 minutes so far`. Uma série cujo alerta ou incidente já está aberto é julgada apenas pelos seus pontos de dados, então uma lacuna curta nos dados não o resolve. Quando a métrica envia dados com menos frequência do que dura o intervalo de tempo, um ponto de dados isolado vale pelo intervalo inteiro depois de alguns minutos; para julgar quanto tempo um valor dura, o intervalo de tempo deve cobrir pelo menos dois intervalos de envio.
 - **A indisponibilidade do próprio OneUptime não é silêncio.** Enquanto o intervalo de tempo contiver um período em que o próprio OneUptime não estava recebendo dados (estava reiniciando, sendo atualizado ou recuperando um atraso), a verificação espera: o status não muda, e nenhum incidente ou alerta é aberto ou resolvido, diga o que disser **Se não houver dados**. Veja [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Critérios
 
-Estes monitores sempre avaliam o **Metric Value**: o valor agregado da consulta de métricas ou da fórmula configurada. **Quando alertar** configura um critério a partir de **Medido como**, **Janela de tempo**, **Condição** e **Valor**. Quando a métrica tem uma unidade, escolha a unidade do valor ao lado dele. A **Condição** dele é **Acima de**, **Igual ou acima de**, **Abaixo de**, **Igual ou abaixo de**, **Exatamente**, **Incomumente alto**, **Incomumente baixo**, **Incomumente alto ou baixo**, **Previsão acima de** ou **Previsão abaixo de**. Para vários critérios, como faixas de severidade, clique em **Editar como critérios personalizados** em **Mais campos** de **O que acontece**: cada critério ali tem uma **Métrica**, uma **Agregação**, uma **Condição** e um **Limite**.
+Estes monitores sempre avaliam o **Valor da métrica**: o valor agregado da consulta de métricas ou da fórmula configurada. **Quando alertar** configura um critério a partir de **Medido como**, **Janela de tempo**, **Condição** e **Valor**. Quando a métrica tem uma unidade, escolha a unidade do valor ao lado dele. A **Condição** dele é **Acima de**, **Igual ou acima de**, **Abaixo de**, **Igual ou abaixo de**, **Exatamente**, **Diferente de**, **Incomumente alto**, **Incomumente baixo**, **Incomumente alto ou baixo**, **Previsão acima de** ou **Previsão abaixo de**. Para vários critérios, como faixas de severidade, clique em **Editar como critérios personalizados** em **Mais campos** de **O que acontece**: cada critério ali tem uma **Métrica**, uma **Agregação**, uma **Condição** e um **Limite**.
 
 | Condição | Corresponde quando o valor está… |
 | --- | --- |
@@ -125,9 +126,10 @@ Estes monitores sempre avaliam o **Metric Value**: o valor agregado da consulta 
 | **Menor que** | abaixo do limite |
 | **Menor ou igual a** | no limite ou abaixo |
 | **Igual a** | exatamente no limite |
-| **Anomalously High** | acima da faixa esperada para esta hora da semana |
-| **Anomalously Low** | abaixo dessa faixa |
-| **Anomalous** | fora dessa faixa, em qualquer direção |
+| **Diferente de** | acima ou abaixo do limite |
+| **Anomalamente alto** | acima da faixa esperada para esta hora da semana |
+| **Anomalamente baixo** | abaixo dessa faixa |
+| **Anômalo** | fora dessa faixa, em qualquer direção |
 | **Previsão acima de** | está a caminho de passar do limite: sua tendência o ultrapassa até o fim de **Horizonte** |
 | **Previsão abaixo de** | está a caminho de ficar abaixo do limite, até o fim de **Horizonte** |
 | **Sem dados** | ausente: a consulta não enviou nada na janela |
@@ -148,7 +150,7 @@ Uma soma ou uma contagem só conta como baixa em um ponto de dados completo segu
 
 Um monitor de métricas criado em Criar monitor começa com uma regra na sua primeira consulta: **A média** em **Últimos 5 minutos**, **Acima de** o **Valor** que você informar, e **Criar um alerta**.
 
-Um novo monitor de métricas criado pela API ou pelo Terraform sem critérios começa com dois critérios na sua primeira consulta, ambos com a agregação **Any Value**:
+Um novo monitor de métricas criado pela API ou pelo Terraform sem critérios começa com dois critérios na sua primeira consulta, ambos com a agregação **Qualquer valor**:
 
 | Critério | Condição | Efeito |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ Um novo monitor de métricas criado pela API ou pelo Terraform sem critérios co
 
 ## Exemplo prático: uma fila que cresce
 
-Você quer um incidente quando a fila de checkout continua longa. A consulta `a` é o gauge `checkout.queue.depth`, com **Aggregate by** Max, e a **Janela de tempo** é **Últimos 5 minutos**. Uma avaliação vê estes cinco pontos de dados de um minuto:
+Você quer um incidente quando a fila de checkout continua longa. A consulta `a` é o gauge `checkout.queue.depth`, com **Agregar por** Max, e a **Janela de tempo** é **Últimos 5 minutos**. Uma avaliação vê estes cinco pontos de dados de um minuto:
 
 | Minuto | 10:01 | 10:02 | 10:03 | 10:04 | 10:05 |
 | --- | --- | --- | --- | --- | --- |
@@ -193,10 +195,24 @@ Sem Group By, o mesmo monitor é um único escalar: a consulta junta todos os ho
 
 Cada alerta por grupo acompanha o seu próprio grupo. Quando o host A volta para baixo do limite, seu alerta se resolve sozinho, e o alerta do host B continua aberto até que o host B se recupere. A recuperação de um grupo nunca fecha o alerta de outro.
 
+### Cada série na visão geral
+
+A **Visão geral** do monitor lista em **Séries** cada série que sua última verificação leu: os rótulos da série, como os alertas dela os nomeiam, seu valor mais recente, os critérios que atende e seu incidente ou alerta aberto. Uma série que mantém o status do monitor mostra **Mantém o status**. Um monitor com muitas séries lista 50 delas, primeiro as que mantêm o status ou atendem a um critério, e diz quantas são.
+
+### O que cada alerta guarda
+
+Cada alerta ou incidente aberto para um grupo guarda a verificação que o abriu apenas para esse grupo: a série, os pontos e o resumo da avaliação. Nenhuma verificação guardada passa de 256 KB, e os logs de uma que precisou ser reduzida para caber dizem isso.
+
+Alertas e incidentes abertos antes disso guardavam todos os grupos da avaliação, até dezenas de megabytes cada, no registro e de novo em cada uma de suas mudanças de estado. Depois da atualização, uma tarefa que roda a cada hora os reduz aos poucos, mantendo o grupo de cada registro, até não restar nenhum.
+
+> [!NOTE]
+> Em uma instalação auto-hospedada, o PostgreSQL reutiliza o espaço deixado pelas verificações reduzidas, mas não o devolve ao disco. Para reduzir o banco de dados depois que elas forem reduzidas, execute `VACUUM FULL` nas maiores tabelas durante uma janela de manutenção, já que ele bloqueia cada tabela enquanto a reescreve, ou use `pg_repack`, que não bloqueia.
+
 ### A avaliação dos critérios é diferente
 
-- **Monitores agrupados avaliam todos os critérios.** Assim, faixas de gravidade podem disparar em grupos diferentes ao mesmo tempo: com "Critical: maior que 95" acima de "Warning: maior que 80", um host em 96% abre um alerta crítico enquanto um host em 85% abre um alerta de aviso, na mesma verificação. Um host que ultrapassa as duas faixas ainda recebe exatamente um alerta, o do primeiro critério que corresponde; por isso, **ordene os critérios do mais grave para o menos grave**.
+- **Monitores agrupados avaliam todos os critérios.** Assim, faixas de gravidade podem disparar em grupos diferentes ao mesmo tempo: com "Critical: maior que 95" acima de "Warning: maior que 80", um host em 96% abre um alerta crítico enquanto um host em 85% abre um alerta de aviso, na mesma verificação. Um host que ultrapassa as duas faixas ainda recebe exatamente um alerta, o do primeiro critério que corresponde; por isso, **ordene os critérios do mais grave para o menos grave**. Faixas são critérios sobre a mesma métrica que diferem só nos limites. Critérios sobre métricas diferentes abrem cada um o seu próprio alerta: um host que passa do limite de CPU e do limite de memória na mesma verificação recebe dois alertas.
 - **Monitores não agrupados param no primeiro critério que corresponde.** Só esse critério dispara, mais um motivo para colocar o critério de alerta acima do critério saudável: um critério saudável amplo colocado primeiro corresponde em quase todas as verificações e impede que o critério de alerta abaixo dele seja avaliado.
+- **O status de um monitor agrupado volta com as séries que o mudaram.** O monitor tem um único status, definido pelo primeiro critério que corresponde entre os que alteram o status: um aviso que só alerta não define nenhum. Um critério que apenas o traz de volta ao seu **Status Padrão do Monitor**, sem abrir alerta nem incidente, espera pelas séries que atenderam a um critério que define outro status, e corresponde quando cada uma delas o atende: um host que nunca chegou perto do limite não traz o monitor de volta. Até lá, o monitor mantém seu status, mesmo quando nenhum critério que altera o status corresponde, então um critério saudável um pouco abaixo do limite impede que uma série que oscila em torno dele fique trocando o status. O alerta de cada série continua se resolvendo por conta própria.
 
 | Host | Disco usado | Critical (> 95) | Warning (> 80) | Alerta gerado |
 | --- | --- | --- | --- | --- |
@@ -211,6 +227,31 @@ Agrupe por um atributo que realmente identifique uma coisa distinta pela qual vo
 Não agrupe uma métrica que já é um único escalar para o sistema inteiro (um sinalizador de líder do cluster inteiro, um acúmulo do agendador ou a CPU de um único host em um monitor de um só host). Agrupá-la produz exatamente uma série e não muda nada além dos títulos dos alertas.
 
 Os valores do atributo de agrupamento também estão disponíveis como [variáveis de modelo](/docs/monitor/incident-alert-templating) no título, na descrição e nas notas de remediação do alerta ou do incidente: agrupar por `host.name` permite que o título diga `Disk almost full on {{host.name}}`.
+
+## Alertar sobre uma expressão PromQL
+
+Uma etapa pode observar uma expressão PromQL em vez de consultas de métricas: a linguagem de consulta do Prometheus, sobre as métricas do seu projeto, como na página [PromQL](/docs/telemetry/promql). Cada série que a expressão retorna é julgada por si, como as de uma consulta agrupada: ela abre o próprio alerta ou o próprio incidente, que se resolve quando essa série se recupera ou deixa de ser retornada.
+
+:::steps
+### Mudar para PromQL
+
+Em **Métrica a observar**, clique em **PromQL**. **Construtor de consultas** volta às consultas de métricas.
+
+### Escrever a expressão
+
+Digite-a, por exemplo `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, ou comece por **Adicionar um nome de métrica**. O gráfico abaixo desenha cada série na janela de tempo e diz o que há de errado com uma expressão que não roda.
+
+### Definir a regra
+
+Em **Quando alertar**, escolha em **Medido como** como cada série é medida, uma **Janela de tempo**, uma **Condição** e um **Valor**, como nas consultas de métricas. A expressão é avaliada a cada minuto da janela, então **Cada valor (a janela inteira)** em **Últimos 5 minutos** pede que uma série ultrapasse o limite por cinco minutos, como `for: 5m` numa regra de alerta do Prometheus.
+:::
+
+- **Uma comparação na expressão** mantém só as séries para as quais ela é verdadeira: `rate(errors_total[5m]) > 0.1` retorna as séries acima de 0.1, e nenhuma outra. Clique em **Mover para Quando alertar** para torná-la a comparação da regra: o gráfico passa a mostrar cada série, e a regra julga cada uma.
+- **No máximo 100 séries por verificação.** Quando a expressão retorna mais, uma verificação julga 100: primeiro as séries com um alerta ou incidente aberto, depois as outras na ordem dos seus rótulos. As demais não são julgadas nessa verificação, então nada se abre nem se resolve para elas, e o editor avisa que a expressão retorna séries demais. Agregue-a com `sum by (...)` ou adicione seletores de rótulos.
+- **Valem os limites de toda consulta PromQL**, sobre as métricas dos serviços que o monitor nomeia, ou de todo o projeto quando ele não nomeia nenhum.
+- **Os gráficos dele desenham a expressão.** O cartão no topo da página **Visão geral** do monitor desenha cada série que a expressão retorna, e um incidente ou alerta que ele abre desenha a única série que o abriu, com o valor do critério como uma linha e o lado que alerta sombreado. Eles a leem como você pode lê-la, com os mesmos limites da página [PromQL](/docs/telemetry/promql).
+- **As mudanças de status dele levam aos logs e aos traces da série.** **Ver causa** na **Linha do tempo de status** do monitor e a notificação da mudança terminam com links para os logs e os traces da série que definiu o status. Esses links filtram pelos atributos de onde vieram os rótulos da série, tal como os logs e os spans os guardam: `resource_host_name` é `resource.host.name`, e `job` é o nome do serviço dela. Um rótulo que não veio de um único atributo fica de fora: um que a expressão criou, como faz `label_replace`, um que só as métricas têm, como `le` e `quantile`, e um que dois atributos de nomes diferentes criaram. Cada link diz pelo que filtra e o que deixa de fora.
+- **As condições de anomalia não são oferecidas**: uma expressão não tem um histórico próprio com que se comparar. As condições de previsão, sim.
 
 ## Solução de problemas
 

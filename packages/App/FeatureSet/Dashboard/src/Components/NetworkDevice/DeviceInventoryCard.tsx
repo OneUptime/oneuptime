@@ -52,6 +52,7 @@ import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -121,6 +122,7 @@ export const InventoryUptimeValue: FunctionComponent<
         text={translator.translateTemplate("Booted at {{date}}", {
           date: OneUptimeDate.getDateAsFormattedString(props.lastRebootedAt),
         })}
+        isTextTranslated={true}
       >
         <span className="text-sm text-gray-900">{humanizedUptime}</span>
       </Tooltip>
@@ -222,7 +224,7 @@ const DeviceInventoryCard: FunctionComponent<ComponentProps> = (
     item: NetworkDevice,
   ): ReactElement => {
     if (!item.lastRebootedAt) {
-      return <span>-</span>;
+      return <EmptyValue />;
     }
 
     return (
@@ -329,7 +331,7 @@ const DeviceInventoryCard: FunctionComponent<ComponentProps> = (
     sharedSource: AssetFactSource | undefined,
   ): ReactElement => {
     if (!detail.value) {
-      return <span>-</span>;
+      return <EmptyValue />;
     }
 
     return (
@@ -469,7 +471,7 @@ const DeviceInventoryCard: FunctionComponent<ComponentProps> = (
             field: {
               deviceModel: true,
             },
-            title: "Model",
+            title: "Model (hardware model)",
             fieldType: FieldType.Element,
             ...factField(fact("model"), "device-inventory-model"),
           },

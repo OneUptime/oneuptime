@@ -15,6 +15,7 @@ import GoogleCloudMark from "./Marks/google-cloud";
 import OpenAIMark from "./Marks/openai";
 import AnthropicMark from "./Marks/anthropic";
 import ClaudeMark from "./Marks/claude";
+import CursorMark from "./Marks/cursor";
 import MistralAIMark from "./Marks/mistral-ai";
 import OllamaMark from "./Marks/ollama";
 import GoogleCalendarMark from "./Marks/google-calendar";
@@ -40,6 +41,7 @@ import OpenTelemetryMark from "./Marks/opentelemetry";
 import FluentBitMark from "./Marks/fluent-bit";
 import FluentdMark from "./Marks/fluentd";
 import KubernetesMark from "./Marks/kubernetes";
+import AndroidMark from "./Marks/android";
 import NodeJsMark from "./Marks/nodejs";
 import PythonMark from "./Marks/python";
 import GoMark from "./Marks/go";
@@ -85,6 +87,7 @@ import PrometheusMark from "./Marks/prometheus";
 import WhatsAppMark from "./Marks/whatsapp";
 import DockerMark from "./Marks/docker";
 import TerraformMark from "./Marks/terraform";
+import CrossplaneMark from "./Marks/crossplane";
 import ProxmoxMark from "./Marks/proxmox";
 import CephMark from "./Marks/ceph";
 import GitHubMark from "./Marks/github";
@@ -118,6 +121,7 @@ const ALL_PROVIDER_LOGO_MARKS: Readonly<
   [ProviderLogo.OpenAI]: OpenAIMark,
   [ProviderLogo.Anthropic]: AnthropicMark,
   [ProviderLogo.Claude]: ClaudeMark,
+  [ProviderLogo.Cursor]: CursorMark,
   [ProviderLogo.MistralAI]: MistralAIMark,
   [ProviderLogo.Ollama]: OllamaMark,
   [ProviderLogo.GoogleCalendar]: GoogleCalendarMark,
@@ -143,6 +147,7 @@ const ALL_PROVIDER_LOGO_MARKS: Readonly<
   [ProviderLogo.FluentBit]: FluentBitMark,
   [ProviderLogo.Fluentd]: FluentdMark,
   [ProviderLogo.Kubernetes]: KubernetesMark,
+  [ProviderLogo.Android]: AndroidMark,
   [ProviderLogo.NodeJs]: NodeJsMark,
   [ProviderLogo.Python]: PythonMark,
   [ProviderLogo.Go]: GoMark,
@@ -188,6 +193,7 @@ const ALL_PROVIDER_LOGO_MARKS: Readonly<
   [ProviderLogo.WhatsApp]: WhatsAppMark,
   [ProviderLogo.Docker]: DockerMark,
   [ProviderLogo.Terraform]: TerraformMark,
+  [ProviderLogo.Crossplane]: CrossplaneMark,
   [ProviderLogo.Proxmox]: ProxmoxMark,
   [ProviderLogo.Ceph]: CephMark,
   [ProviderLogo.GitHub]: GitHubMark,

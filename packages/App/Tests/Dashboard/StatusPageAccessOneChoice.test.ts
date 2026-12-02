@@ -10,6 +10,7 @@ import {
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { STATUS_PAGE_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * Who can see a status page is one choice, on its Security -> Access page:
@@ -42,24 +43,7 @@ const DASHBOARD_SRC: string = path.join(
 const COMMON_ROOT: string = path.join(APP_ROOT, "..", "Common");
 const LOCALES_DIR: string = path.join(DASHBOARD_SRC, "Locales");
 
-const OTHER_LOCALES: Array<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const OTHER_LOCALES: Array<string> = [...STATUS_PAGE_LANGUAGES];
 
 // Source with comments dropped and whitespace collapsed.
 function readSource(file: string): string {
@@ -189,12 +173,13 @@ describe("one place for the choice", () => {
   /*
    * The status page columns a choice writes. Only the Access card writes
    * them (through the Common rule), and only these files name them: the
-   * copy module (what it reads) and the Private Users page (which reads
-   * them for its notice).
+   * copy module (what it reads) and the hook the Private Users, Single
+   * Sign-On and SCIM pages read who can see the page through, for their
+   * notices (useStatusPageAccess).
    */
   const ALLOWED: Array<string> = [
     "Components/StatusPage/StatusPageAccessCopy.ts",
-    "Pages/StatusPages/View/PrivateUser.tsx",
+    "Components/StatusPage/useStatusPageAccess.ts",
   ];
 
   const files: Array<string> = sourceFilesUnder(DASHBOARD_SRC);
@@ -249,9 +234,16 @@ describe("one place for the choice", () => {
     const privateUsers: string = readSource(
       dashboardFile("Pages", "StatusPages", "View", "PrivateUser.tsx"),
     );
+    const accessRead: string = readSource(
+      dashboardFile("Components", "StatusPage", "useStatusPageAccess.ts"),
+    );
 
+    expect(accessRead).toContain(
+      "getStatusPageAccess(getStatusPageAccessState(statusPage))",
+    );
+    expect(privateUsers).toContain("useStatusPageAccess(modelId)");
     expect(privateUsers).toContain(
-      "getStatusPageAccess(getStatusPageAccessState(statusPage)) === StatusPageAccess.Password",
+      "accessRead.access === StatusPageAccess.Password",
     );
     expect(privateUsers).toContain(
       "textOnRight={StatusPageAccessCopy.privateUsersPasswordNoticeAction}",
@@ -279,36 +271,35 @@ describe("one place for the choice", () => {
 });
 
 describe("the status page menu, breadcrumbs and links", () => {
-  test("Security opens on Access, at the old address", () => {
+  test("Advanced opens on Access & Security, at the old address", () => {
     const menu: string = readSource(
       dashboardFile("Pages", "StatusPages", "View", "SideMenu.tsx"),
     );
 
-    const security: string = menu.slice(
-      menu.indexOf('<SideMenuSection title="Security">'),
-      menu.indexOf('<SideMenuSection title="AI">'),
+    const advanced: string = menu.slice(
+      menu.indexOf('<SideMenuSection title="Advanced">'),
     );
 
     const titles: Array<string> = Array.from(
-      security.matchAll(/title: "([^"]+)"/g),
+      advanced.matchAll(/title: "([^"]+)"/g),
     ).map((match: RegExpMatchArray): string => {
       return match[1]!;
     });
 
-    expect(titles).toEqual(["Access", "Private Users", "SSO", "OIDC", "SCIM"]);
-    expect(security).toMatch(
-      /title: "Access", to: RouteUtil\.populateRouteParams\( RouteMap\[ PageMap\.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS \] as Route,/,
+    expect(titles[0]).toBe("Access & Security");
+    expect(advanced).toMatch(
+      /title: "Access & Security", to: RouteUtil\.populateRouteParams\( RouteMap\[ PageMap\.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS \] as Route,/,
     );
     expect(menu).not.toContain("Authentication Settings");
   });
 
-  test("the breadcrumbs say Access", () => {
+  test("the breadcrumbs say Access & Security", () => {
     const breadcrumbs: string = readSource(
       dashboardFile("Utils", "Breadcrumbs", "StatusPagesBreadcrumbs.ts"),
     );
 
     expect(breadcrumbs).toContain(
-      'PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS, ["Project", "Status Pages", "View Status Page", "Access"],',
+      'PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS, ["Project", "Status Pages", "View Status Page", "Access & Security"],',
     );
     expect(breadcrumbs).not.toContain("Authentication Settings");
   });
@@ -322,7 +313,7 @@ describe("the status page menu, breadcrumbs and links", () => {
     expect(mcp).not.toContain('"Authentication Settings"');
   });
 
-  test("the SSO page's Require SSO for Login is the switch, with no Edit dialog", () => {
+  test("the SSO page's Require SSO to Sign In is the switch, with no Edit dialog", () => {
     const sso: string = readSource(
       dashboardFile("Pages", "StatusPages", "View", "SSO.tsx"),
     );

@@ -18,12 +18,17 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import {
+  SITE_LABELS_FIELD_DESCRIPTION,
   SITE_MORE_FIELDS,
   SITE_TYPE_FIELD_DESCRIPTION,
 } from "../SiteFormSections";
+import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
+import LabelsElement from "Common/UI/Components/Label/Labels";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -104,6 +109,19 @@ const NetworkSiteSettings: FunctionComponent<
           },
           {
             field: {
+              code: true,
+            },
+            title: "Site Code",
+            stepId: "site-details",
+            collapsibleSection: SITE_MORE_FIELDS,
+            description:
+              "A short code, such as a store or unit number. Naming rules can put it in device names with {site.code}.",
+            fieldType: FormFieldSchemaType.Text,
+            required: false,
+            placeholder: "1216",
+          },
+          {
+            field: {
               description: true,
             },
             title: "Description",
@@ -150,6 +168,11 @@ const NetworkSiteSettings: FunctionComponent<
             required: false,
             placeholder: "-89.6501",
           },
+          getLabelsFormField<NetworkSite>({
+            stepId: "site-details",
+            collapsibleSection: SITE_MORE_FIELDS,
+            description: SITE_LABELS_FIELD_DESCRIPTION,
+          }),
           {
             field: {
               parentSite: true,
@@ -228,6 +251,16 @@ const NetworkSiteSettings: FunctionComponent<
             },
             {
               field: {
+                code: true,
+              },
+              title: "Site Code",
+              fieldType: FieldType.Text,
+              showIf: (item: NetworkSite): boolean => {
+                return Boolean(item.code);
+              },
+            },
+            {
+              field: {
                 networkSiteType: {
                   name: true,
                 },
@@ -237,7 +270,7 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.networkSiteType?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Not set")}
                     </span>
                   );
@@ -256,7 +289,7 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.parentSite?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Top level")}
                     </span>
                   );
@@ -275,7 +308,7 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.probe?.name) {
                   return (
-                    <span className="text-sm text-gray-400">
+                    <span className="text-sm text-gray-500">
                       {translator.translateText(
                         "None — devices name their own probe",
                       )}
@@ -296,7 +329,7 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.snmpCredentialProfile?.name) {
                   return (
-                    <span className="text-sm text-gray-400">
+                    <span className="text-sm text-gray-500">
                       {translator.translateText(
                         "None — devices without credentials are pinged only",
                       )}
@@ -314,6 +347,22 @@ const NetworkSiteSettings: FunctionComponent<
               fieldType: FieldType.Text,
               showIf: (item: NetworkSite): boolean => {
                 return Boolean(item.address);
+              },
+            },
+            {
+              field: {
+                labels: {
+                  name: true,
+                  color: true,
+                },
+              },
+              title: "Labels",
+              fieldType: FieldType.Element,
+              showIf: (item: NetworkSite): boolean => {
+                return Boolean(item.labels && item.labels.length > 0);
+              },
+              getElement: (item: NetworkSite): ReactElement => {
+                return <LabelsElement labels={item.labels || []} />;
               },
             },
           ],
@@ -383,14 +432,22 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 if (!item.alertSeverity?.name) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText(
                         "Project default (most severe)",
                       )}
                     </span>
                   );
                 }
-                return <span>{item.alertSeverity.name}</span>;
+                return (
+                  <span>
+                    {translateRecordName(
+                      translator,
+                      StateListType.AlertSeverity,
+                      item.alertSeverity.name,
+                    )}
+                  </span>
+                );
               },
             },
           ],
@@ -483,7 +540,7 @@ const NetworkSiteSettings: FunctionComponent<
                   SiteHealthRollupPolicy.PercentThreshold
                 ) {
                   return (
-                    <span className="text-gray-400">
+                    <span className="text-gray-500">
                       {translator.translateText("Not used by this policy")}
                     </span>
                   );

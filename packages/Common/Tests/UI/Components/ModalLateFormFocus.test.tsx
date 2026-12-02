@@ -236,6 +236,40 @@ describe("a form that draws after its dialog opened", () => {
       screen.getByLabelText("Type the project's name to delete it"),
     ).toHaveFocus();
   });
+
+  /*
+   * An Edit User Override dialog reads its override first, and once the
+   * override has started its Starts is shown read-only: the focus went
+   * there, a caret in a field that takes nothing. It goes to the first
+   * field that can be changed - Ends - and Tab still reaches Starts.
+   */
+  test("a read-only field the form draws is passed over for the first one that can be changed", async () => {
+    renderDialog(
+      <LateForm>
+        <input aria-label="Starts" readOnly defaultValue="2026-11-13T08:00" />
+        <input aria-label="Ends" defaultValue="2026-11-14T08:00" />
+      </LateForm>,
+      { title: "Edit User Override", submitButtonText: "Save Changes" },
+    );
+
+    await drawTheForm();
+
+    expect(screen.getByLabelText("Ends")).toHaveFocus();
+    expect(screen.getByLabelText("Starts")).not.toHaveFocus();
+  });
+
+  test("a form with nothing but read-only fields still starts on its first one", async () => {
+    renderDialog(
+      <LateForm>
+        <input aria-label="API key" readOnly defaultValue="abc123" />
+      </LateForm>,
+      { title: "Your API key", submitButtonText: "Done" },
+    );
+
+    await drawTheForm();
+
+    expect(screen.getByLabelText("API key")).toHaveFocus();
+  });
 });
 
 describe("what never takes the focus late", () => {
@@ -273,6 +307,33 @@ describe("what never takes the focus late", () => {
     await drawTheForm();
 
     expect(screen.getByTestId("modal-footer-submit-button")).toHaveFocus();
+  });
+
+  /*
+   * A widget's settings open on their Live Preview, above the fields: the
+   * dialog starts on itself, and the form that draws after it leaves it
+   * there - focused, its first field took the browser's scroll past the
+   * preview (#7174).
+   */
+  test("a dialog asked to start on itself keeps the focus when a form draws in it late", async () => {
+    renderDialog(
+      <LateForm>
+        <input aria-label="Title" />
+      </LateForm>,
+      {
+        title: "Component Settings",
+        isInitialFocusOnDialog: true,
+        onSubmit: undefined,
+        closeButtonText: "Done",
+      },
+    );
+
+    expect(screen.getByRole("dialog")).toHaveFocus();
+
+    await drawTheForm();
+
+    expect(screen.getByLabelText("Title")).not.toHaveFocus();
+    expect(screen.getByRole("dialog")).toHaveFocus();
   });
 
   test("a dialog whose field was there at once keeps the focus on it", async () => {
@@ -340,5 +401,126 @@ describe("what never takes the focus late", () => {
 
     // Nothing is left watching, and nothing throws.
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+/*
+ * A FORM WHOSE FIRST FIELD IS STILL ON ITS WAY STARTS THERE ONCE IT ARRIVES.
+ *
+ * A control that is a file of its own - the record picker, a code editor -
+ * draws its place first (LazyControlPlaceholder, data-load-state="loading"),
+ * which takes no focus. Link Existing Monitors' first field is such a
+ * picker, and #11411 added a switch after it: the dialog started on the
+ * switch, the only control there yet, and the picker, once it arrived,
+ * never had the focus. A control after a field still on its way is no place
+ * to start: the dialog starts as for a form that draws late, and the field
+ * takes the focus when it arrives.
+ */
+describe("a form whose first field is still on its way", () => {
+  const fieldHandle: {
+    arrive: () => void;
+    fail: () => void;
+  } = {
+    arrive: (): void => {},
+    fail: (): void => {},
+  };
+
+  const PickerFirst: () => ReactElement = (): ReactElement => {
+    const [state, setState] = useState<"loading" | "arrived" | "failed">(
+      "loading",
+    );
+
+    useEffect(() => {
+      fieldHandle.arrive = (): void => {
+        setState("arrived");
+      };
+      fieldHandle.fail = (): void => {
+        setState("failed");
+      };
+    }, []);
+
+    return (
+      <form>
+        {state === "arrived" ? <input aria-label="Monitors" /> : <></>}
+        {state === "loading" ? (
+          <div data-load-state="loading" role="status">
+            Loading content
+          </div>
+        ) : (
+          <></>
+        )}
+        {/* As LazyControlPlaceholder says so: the field's place, and why. */}
+        {state === "failed" ? (
+          <div data-load-state="failed">
+            <p>This part of the page could not be loaded.</p>
+          </div>
+        ) : (
+          <></>
+        )}
+        <button type="button" role="switch" aria-checked="true">
+          Apply the template&apos;s settings
+        </button>
+      </form>
+    );
+  };
+
+  const settle: (step: () => void) => Promise<void> = async (
+    step: () => void,
+  ): Promise<void> => {
+    await act(async () => {
+      step();
+    });
+    // MutationObserver callbacks are microtasks: let them run.
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+
+  test("starts on that field once it arrives, not on the switch after it", async () => {
+    renderDialog(<PickerFirst />);
+
+    // The switch is the only control yet, and is passed over.
+    expect(screen.getByRole("switch")).not.toHaveFocus();
+    expect(screen.getByTestId("modal-footer-submit-button")).toHaveFocus();
+
+    await settle(fieldHandle.arrive);
+
+    expect(screen.getByLabelText("Monitors")).toHaveFocus();
+  });
+
+  test("a person who moved the focus while it was on its way keeps their place", async () => {
+    renderDialog(<PickerFirst />);
+
+    act(() => {
+      screen.getByRole("switch").focus();
+    });
+
+    await settle(fieldHandle.arrive);
+
+    expect(screen.getByRole("switch")).toHaveFocus();
+  });
+
+  test("a field whose file does not arrive leaves the form to its next control", async () => {
+    renderDialog(<PickerFirst />);
+
+    await settle(fieldHandle.fail);
+
+    expect(screen.getByRole("switch")).toHaveFocus();
+  });
+
+  test("a field still on its way after the first leaves the first where the dialog starts", () => {
+    renderDialog(
+      <form>
+        <input aria-label="Name" />
+        <div data-load-state="loading" role="status">
+          Loading content
+        </div>
+        <button type="button" role="switch" aria-checked="false">
+          Notify the owners
+        </button>
+      </form>,
+    );
+
+    expect(screen.getByLabelText("Name")).toHaveFocus();
   });
 });

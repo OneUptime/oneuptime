@@ -7,6 +7,7 @@ OneUptime bereikt je op twee manieren. Het roept je op wanneer er tijdens je die
 - [Waar je ze vindt](#waar-je-ze-vindt): De pagina's van de gebruikersinstellingen, sectie voor sectie.
 - [Waarmee je begint](#waarmee-je-begint): De methoden, regels en instellingen die een nieuw lid krijgt.
 - [Als geen regel past](#als-geen-regel-past): Hoe een oproep je toch bereikt, en wie het te horen krijgt.
+- [De taal van je oproepen](#de-taal-van-je-oproepen): Oproepen in de taal die je hebt gekozen, en wat in het Engels blijft.
 :::
 
 ## Hoe het werkt
@@ -28,7 +29,7 @@ flowchart TB
 | Pagina | Wat erop staat | De vraag die ze beantwoordt |
 | --- | --- | --- |
 | **Meldingsmethoden** | Je e-mailadressen, telefoonnummers, WhatsApp-nummers, Telegram-, Slack-, Microsoft Teams- en Mattermost-accounts, pushapparaten en webhooks | Waar kan OneUptime me bereiken? |
-| **Bereikbaarheidsregels** | Voor elk soort oproep en elke ernst: welke methode wordt geprobeerd en na hoe lang | Hoe word ik opgeroepen als ik dienst heb? |
+| **Hoe ik bereikbaar ben** | Voor elk soort oproep en elke ernst: welke methode wordt geprobeerd en na hoe lang | Hoe word ik opgeroepen als ik dienst heb? |
 | **Meldingsinstellingen** | Voor elke gebeurtenis rond een item van jou of rond je diensten: welke kanalen worden gebruikt | Waarover hoor ik verder nog, en waar? |
 
 Ze zijn met opzet gescheiden. Alle kanalen aanzetten in **Meldingsinstellingen** roept je nooit op, en een methode die je niet hebt geverifieerd wordt nooit gebruikt, wat je regels ook zeggen.
@@ -42,27 +43,25 @@ Open **Gebruikersinstellingen**, rechts in de balk onder de bovenste balk. Het z
 
 | Sectie | Pagina's |
 | --- | --- |
-| **Aan de slag** | **Instellingschecklist**: wat er nog in te stellen is, in de volgorde die telt |
-| **Waarschuwingen & meldingen** | **Meldingsmethoden**, **Bereikbaarheidsregels**, **Meldingsinstellingen** en **E-mailvoorkeuren**, waar je bepaalt hoeveel e-mails je nieuws oplevert |
-| **Bereikbaarheidslogboeken** | **Bereikbaarheidslogboeken**: elke keer dat je in dit project werd opgeroepen, en wat er werd verzonden |
-| **Beleid inkomend gesprek** | **Inkomende telefoonnummers**: het nummer waarop een beleid voor inkomende gesprekken je belt |
-| **Agenda** | **Agendafeed**: je diensten in je agenda-app, en herinneringen voordat ze beginnen |
-| **Profiel** | **Aangepaste velden**: gegevens die je project aan zijn leden vraagt |
+| **Aan de slag** | **Begeleide onboarding**: een stapsgewijze rondleiding over hoe OneUptime je bereikt; **Instellingschecklist**: wat er nog in te stellen is, in de volgorde die telt |
+| **Waarschuwingen & meldingen** | **Meldingsmethoden**, **Hoe ik bereikbaar ben**, **Meldingsinstellingen** en **E-mailvoorkeuren**, waar je bepaalt hoeveel e-mails je nieuws oplevert |
+| **Oproepen en gesprekken** | **Bereikbaarheidslogboeken**: elke keer dat je in dit project werd opgeroepen, en wat er werd verzonden; **Inkomende telefoonnummers**: het nummer waarop een beleid voor inkomende gesprekken je belt |
+| **Profiel en agenda** | **Agendafeed**: je diensten in je agenda-app, en herinneringen voordat ze beginnen; **Aangepaste velden**: gegevens die je project aan zijn leden vraagt |
 | **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: je eigen account, in elke werkruimte die het project heeft gekoppeld |
 
 **Aan de slag** en **Waarschuwingen & meldingen** zijn open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. **Werkruimte** verschijnt alleen als het project Slack, Microsoft Teams of Mattermost heeft gekoppeld.
 
-Projecteigenaren en -beheerders kunnen je instellingen ook bekijken: onder **Gebruikers** openen ze jouw rij en de sectie **Bereikbaarheid** daarvan, met **Gereedheid**, **Meldingsmethoden** en **Bereikbaarheidsregels**. Ze kunnen daar een methode voor je toevoegen, maar de code gaat naar de methode zelf, dus alleen jij kunt hem verifiëren.
+Projecteigenaren en Projectbeheerders kunnen je instellingen ook bekijken: onder **Gebruikers** openen ze jouw rij en de sectie **Bereikbaarheid** daarvan, met **Gereedheid**, **Meldingsmethoden** en **Hoe ik bereikbaar ben**. Ze kunnen daar een methode voor je toevoegen, maar de code gaat naar de methode zelf, dus alleen jij kunt hem verifiëren.
 
 ## Waarmee je begint
 
 Wanneer je lid wordt van een project met een geverifieerd aanmeld-e-mailadres, stelt OneUptime je zo in dat een oproep je altijd kan bereiken:
 
 1. Je aanmeld-e-mailadres wordt toegevoegd als geverifieerde e-mailmethode.
-2. Voor elke ernst, op elk van de vier tabbladen van **Bereikbaarheidsregels**, stuurt een regel je een e-mail zodra je wordt opgeroepen.
+2. Voor elke ernst, op elk van de vier tabbladen van **Hoe ik bereikbaar ben**, stuurt een regel je een e-mail zodra je wordt opgeroepen.
 3. Een reeks nieuws over wat van jou is, en over je diensten, staat aan per e-mail. Zie [Meldingsinstellingen](/docs/notifications/notification-settings#wat-er-aanstaat-voor-een-nieuw-lid).
 
-Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elke ernst, verstuurd zodra je wordt opgeroepen. Een telefoonnummer voor sms verifiëren betekent dus dat elke oproep je ook een sms stuurt. Wil je sms alleen voor kritieke oproepen, verwijder dan de sms-regels van de andere ernstniveaus. Zie [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules#de-regels-waarmee-je-begint).
+Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elke ernst, verstuurd zodra je wordt opgeroepen. Een telefoonnummer voor sms verifiëren betekent dus dat elke oproep je ook een sms stuurt. Wil je sms alleen voor kritieke oproepen, verwijder dan de sms-regels van de andere ernstniveaus. Zie [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules#de-regels-waarmee-je-begint). Als je project een standaardreeks heeft, volgen je e-mailadres en elke methode die je verifieert die in plaats daarvan: zie [De standaardreeks](/docs/notifications/on-call-rules#de-standaardreeks).
 
 ## De instellingschecklist
 
@@ -71,7 +70,7 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 | Sectie | Wat ze controleert |
 | --- | --- |
 | **So we can reach you** | Je hebt een methode, elke toegevoegde methode is geverifieerd, en minstens één ervan zit op een kanaal dat het project heeft aangezet |
-| **How you want to be paged** | Elke ernst heeft een regel, op elk van de vier tabbladen van **Bereikbaarheidsregels** |
+| **How you want to be paged** | Elke ernst heeft een regel, op elk van de vier tabbladen van **Hoe ik bereikbaar ben** |
 | **Staying informed** | Je hoort wanneer een dienst begint, en achter elk kanaal dat je in **Meldingsinstellingen** hebt aangezet, staat een geverifieerde methode |
 | **Nice to have** | Een nummer voor inkomende gesprekken, je Slack- en Microsoft Teams-accounts, een agendalink en je profielvelden |
 
@@ -86,6 +85,10 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 | **Nog niets kan je bereiken** | Geen van je methoden is bruikbaar: geen enkele is geverifieerd, of elke geverifieerde zit op een kanaal dat dit project heeft uitgezet |
 | **Je bent ingesteld en hebt nu geen dienst** | Alles is klaar voor de dag dat een beleid je noemt |
 
+Zolang er een stap openstaat, openen de **Gebruikersinstellingen** op deze checklist, en op **Meldingsmethoden** zodra er niets wezenlijks meer openstaat. Een link naar een andere pagina van de **Gebruikersinstellingen** opent nog steeds die pagina.
+
+Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont de bel bovenaan elke pagina **Rond het instellen van je meldingen af**, en waarom: niets kan je bereiken, een ernstniveau heeft geen regel, of je project vraagt om een telefoonmethode die je niet hebt geverifieerd. Hij opent deze checklist, of **Hoe ik bereikbaar ben** voor de telefoon. **Een week verbergen** verbergt hem in deze browser, en hij verdwijnt vanzelf zodra je instellingen af zijn.
+
 ## Als geen regel past
 
 Een oproep kan je bereiken voor een soort en een ernst waarvoor je geen regel hebt: bijvoorbeeld een ernst die is toegevoegd nadat je lid werd. OneUptime roept je toch op, via wat je hebt geverifieerd:
@@ -94,16 +97,33 @@ Een oproep kan je bereiken voor een soort en een ernst waarvoor je geen regel he
 2. Heb je die niet, dan één betaalde methode, in deze volgorde: sms, een telefoongesprek, WhatsApp, Telegram. Het is de eerste die je hebt geverifieerd, op een kanaal dat het project heeft aangezet.
 3. Heb je die ook niet, dan een webhook.
 
-Je krijgt daarover een e-mail, en de eigenaren van het bereikbaarheidsbeleid ook, of die van het project als het beleid er geen heeft. Is er helemaal niets geverifieerd, dan kan de oproep niet worden afgeleverd, en zegt de e-mail dat. Deze e-mails worden tegengehouden zolang er oproepen blijven komen, zodat een storm van oproepen geen storm van e-mails wordt. Hoe je de ontbrekende regel toevoegt, staat bij [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules#als-een-ernst-geen-regel-heeft).
+Je krijgt daarover een e-mail, en de eigenaren van het bereikbaarheidsbeleid ook, of de Projecteigenaren als het beleid er geen heeft. Is er helemaal niets geverifieerd, dan kan de oproep niet worden afgeleverd, en zegt de e-mail dat. Deze e-mails worden tegengehouden zolang er oproepen blijven komen, zodat een storm van oproepen geen storm van e-mails wordt. Hoe je de ontbrekende regel toevoegt, staat bij [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules#als-een-ernst-geen-regel-heeft).
+
+## De taal van je oproepen
+
+Je oproepen worden in jouw taal geschreven: de taal die je kiest in het taalmenu onderaan elke pagina, of bij **Taal** in **Gebruikersprofiel**. Tot je er een kiest, zijn ze in het Engels.
+
+| Kanaal | Taal |
+| --- | --- |
+| E-mail, sms, pushmeldingen en Telegram | Jouw taal |
+| Je eigen berichten in Slack, Microsoft Teams en Mattermost | Jouw taal |
+| Telefoongesprekken | Jouw taal, wanneer het Twilio-account dat belt met een van de stemmen van OneUptime spreekt; anders Engels. Zie [Wat een telefoongesprek zegt](/docs/notifications/on-call-rules#wat-een-telefoongesprek-zegt) |
+| WhatsApp | Engels |
+
+Wat verandert, zijn de woorden van OneUptime: onderwerpen, koppen, knoppen en zinnen, en de namen waarmee elk nieuw project begint, zoals Geïdentificeerd en Kritiek incident. Wat je team schreef, blijft zoals het geschreven is: titels, beschrijvingen, hoofdoorzaken en de namen van projecten, teams en statussen die je project zelf heeft benoemd. Een sms in een taal met een eigen schrift, zoals Russisch, Japans of Perzisch, neemt meer delen in beslag dan een in het Engels.
 
 ## Probleemoplossing
 
 :::details Ik had dienst, maar niets bereikte me
-Open **Gebruikersinstellingen → Bereikbaarheidslogboeken**. Geen rij voor het incident betekent dat het bereikbaarheidsbeleid je nooit heeft opgeroepen: controleer de escalatieregels ervan en wie er dienst had. Bij een rij met de status **Fout** zegt **Statusbericht bekijken** waarom, bijvoorbeeld een kanaal dat het project heeft uitgezet. Controleer daarna of je methoden geverifieerd zijn en of **Your setup checklist** onder **So we can reach you** niets meer openstaand heeft.
+Open **Gebruikersinstellingen → Oproepen en gesprekken → Bereikbaarheidslogboeken**. Geen rij voor het incident betekent dat het bereikbaarheidsbeleid je nooit heeft opgeroepen: controleer de escalatieregels ervan en wie er dienst had. Bij een rij met de status **Fout** zegt **Statusbericht bekijken** waarom, bijvoorbeeld een kanaal dat het project heeft uitgezet. Controleer daarna of je methoden geverifieerd zijn en of **Your setup checklist** onder **So we can reach you** niets meer openstaand heeft.
 :::
 
 :::details Ik krijg e-mails over items waar ik nooit om heb gevraagd
-Je bent eigenaar van het item, direct of via een team, of het item heeft geen eigenaren en jij bent projecteigenaar. Zet de gebeurtenis uit onder **Gebruikersinstellingen → Meldingsinstellingen**, of beperk de hoeveelheid onder **Gebruikersinstellingen → E-mailvoorkeuren**.
+Je bent eigenaar van het item, direct of via een team, of het item heeft geen eigenaren en jij bent Projecteigenaar. Zet de gebeurtenis uit onder **Gebruikersinstellingen → Meldingsinstellingen**, of beperk de hoeveelheid onder **Gebruikersinstellingen → E-mailvoorkeuren**.
+:::
+
+:::details Mijn oproepen zijn in het Engels, maar het dashboard niet
+Het dashboard volgt je browser tot je een taal kiest. Kies die in het taalmenu onderaan elke pagina, of bij **Taal** in **Gebruikersprofiel**. WhatsApp-berichten blijven in het Engels, en telefoongesprekken via een Twilio-account dat zijn standaardstem houdt ook.
 :::
 
 :::details Ik heb een telefoonnummer toegevoegd, maar het staat niet in mijn regels
@@ -114,7 +134,7 @@ Een nummer komt in je regels zodra het geverifieerd is. Klik op **Verifiëren** 
 
 :::cards
 - [Meldingsmethoden](/docs/notifications/notification-methods): Voeg de adressen toe waarop OneUptime je mag bereiken, en verifieer ze.
-- [Persoonlijke bereikbaarheidsregels](/docs/notifications/on-call-rules): Bepaal welke methode elke oproep probeert, en wanneer.
+- [Hoe ik bereikbaar ben](/docs/notifications/on-call-rules): Bepaal welke methode elke oproep probeert, en wanneer.
 - [Meldingsinstellingen](/docs/notifications/notification-settings): Kies het nieuws waarover je hoort, en via welke kanalen.
 - [Escalatieregels](/docs/on-call/escalation-rules): Hoe een bereikbaarheidsbeleid niveau voor niveau bepaalt wie wordt opgeroepen.
 :::

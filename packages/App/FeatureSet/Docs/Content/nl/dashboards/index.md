@@ -1,6 +1,6 @@
 # Dashboards – Overzicht
 
-Een dashboard is één pagina met widgets die je zelf indeelt: grafieken van je metrics, logs en traces, lijsten met incidenten, waarschuwingen en monitors, je SLO's en je infrastructuur, zelfs gegevens uit systemen buiten OneUptime. Maak er een voor het scherm van de dienstdoende, de ochtendcheck van een team of een pagina voor je klanten, en deel het met je project of met iedereen die de link heeft.
+Een dashboard is één pagina met widgets die je zelf indeelt: grafieken van je metrics, logs en traces, lijsten met incidenten, waarschuwingen en monitors, je SLO's en je infrastructuur, zelfs gegevens uit systemen buiten OneUptime. Maak er een voor het scherm van de dienstdoende, de ochtendcheck van een team of een pagina voor je klanten, en deel het met je project of met iedereen die de link heeft. Om te kiezen tussen een dashboard, een openbaar dashboard en een statuspagina, zie [Welke gebruik ik?](/docs/introduction/which-one#dashboard-openbaar-dashboard-of-statuspagina).
 
 :::cards
 - [Hoe een dashboard werkt](#hoe-een-dashboard-werkt): Waar de gegevens vandaan komen, en wie het ziet.
@@ -59,12 +59,14 @@ Open een dashboard, en het eigen zijmenu ervan heeft deze pagina's. Elke sectie 
 | **Dashboard** | Het dashboard zelf. Lees het, of bewerk het via het menu **⋯**. |
 | **Overzicht** | De naam, de beschrijving en de labels. |
 | **Delen** | Wie het kan zien, de openbare link, en een IP-toelatingslijst onder Meer instellingen. |
-| **Eigenaren** | De gebruikers en teams die eigenaar zijn. |
 | **Huisstijl** | Paginatitel, beschrijving, logo, thema en favicon van het openbare dashboard. |
 | **Aangepaste domeinen** | Het openbare dashboard op je eigen domein hosten. |
+| **Privégebruikers** | De mensen die zich bij de openbare link mogen aanmelden, als alleen mensen die inloggen het kunnen zien. |
+| **Single Sign-On** | De SAML- en OpenID Connect-providers waarmee ze zich aanmelden, en **SSO vereisen om aan te melden**. |
 | **Instellingen** | Het dashboard dupliceren, exporteren of archiveren. |
+| **Eigenaren** | De gebruikers en teams die eigenaar zijn. |
 | **Auditlogboeken** | Elke wijziging aan het dashboard, en wie die heeft gemaakt. |
-| **Verwijderen** | Het dashboard definitief verwijderen. |
+| **Dashboard verwijderen** | Het dashboard definitief verwijderen. |
 
 ## Je eerste dashboard bouwen
 
@@ -103,4 +105,5 @@ Het doel: één pagina voor de checkout-service, met de latentie, het foutpercen
 - [Dashboard-widgets](/docs/dashboards/widgets): Elke widget, en welke je kiest.
 - [Dashboard-variabelen en filters](/docs/dashboards/variables): Eén dashboard voor elke service, host of klant.
 - [Delen en publieke dashboards](/docs/dashboards/sharing): Openbare links, wachtwoorden, IP-toelatingslijsten en aangepaste domeinen.
+- [Importeren uit Grafana en Datadog](/docs/dashboards/import): Haal een dashboard, of de waarschuwingsregels, binnen die je in Grafana of Datadog hebt gemaakt.
 :::

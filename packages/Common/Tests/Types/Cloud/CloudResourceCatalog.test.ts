@@ -41,6 +41,12 @@ function sampleDimensions(
   for (const name of rule.identityDimensions) {
     dimensions[name] = `sample-${name.replace(/\s+/g, "-").toLowerCase()}`;
   }
+  // The values a rule requires (a web ACL's total: Rule ALL).
+  for (const [name, value] of Object.entries(
+    rule.requiredDimensionValues || {},
+  )) {
+    dimensions[name] = value;
+  }
   return dimensions;
 }
 
@@ -188,12 +194,22 @@ describe("types that publish no metrics", () => {
     expect(
       isInventoryOnlyCloudResourceType(CloudProvider.AWS, " aws::ec2::vpc "),
     ).toBe(true);
-    expect(
-      isInventoryOnlyCloudResourceType(
-        CloudProvider.GCP,
-        "compute.googleapis.com/Network",
-      ),
-    ).toBe(true);
+    // AWS's subnets and security groups are listed too (#9375).
+    for (const type of ["AWS::EC2::Subnet", "AWS::EC2::SecurityGroup"]) {
+      expect(isInventoryOnlyCloudResourceType(CloudProvider.AWS, type)).toBe(
+        true,
+      );
+    }
+
+    for (const type of [
+      "compute.googleapis.com/Network",
+      "compute.googleapis.com/Subnetwork",
+      "compute.googleapis.com/Firewall",
+    ]) {
+      expect(isInventoryOnlyCloudResourceType(CloudProvider.GCP, type)).toBe(
+        true,
+      );
+    }
 
     for (const descriptor of INVENTORY_ONLY_RESOURCE_TYPES) {
       expect(
@@ -209,8 +225,12 @@ describe("types that publish no metrics", () => {
     expect(
       isInventoryOnlyCloudResourceType(CloudProvider.Azure, "AWS::EC2::VPC"),
     ).toBe(false);
+    // Named only: never listed as a resource of its own.
     expect(
-      isInventoryOnlyCloudResourceType(CloudProvider.AWS, "AWS::EC2::Subnet"),
+      isInventoryOnlyCloudResourceType(
+        CloudProvider.AWS,
+        "AWS::EC2::NetworkInterface",
+      ),
     ).toBe(false);
     expect(isInventoryOnlyCloudResourceType(undefined, "AWS::EC2::VPC")).toBe(
       false,
@@ -246,7 +266,8 @@ describe("AWS rules", () => {
 
   test("namespaces are CloudWatch's AWS namespaces, listed once each for discovery", () => {
     for (const rule of AWS_CLOUDWATCH_RESOURCE_RULES) {
-      expect(rule.namespace).toMatch(/^AWS\/[A-Za-z0-9]+$/);
+      // AWS Glue publishes under "Glue", CloudWatch's one AWS namespace without AWS/.
+      expect(rule.namespace).toMatch(/^(AWS\/[A-Za-z0-9]+|Glue)$/);
       expect(rule.identityDimensions.length).toBeGreaterThan(0);
     }
     expect(new Set(AWS_CLOUDWATCH_DISCOVERY_NAMESPACES).size).toBe(
@@ -261,6 +282,81 @@ describe("AWS rules", () => {
         findAwsCloudWatchRule(rule.namespace, sampleDimensions(rule)),
       ).toBe(rule);
     }
+  });
+
+  test("a rule's required values must be held, whatever their case: another value, or none, is not the rule's", () => {
+    let checked: number = 0;
+
+    for (const rule of AWS_CLOUDWATCH_RESOURCE_RULES) {
+      for (const [name, value] of Object.entries(
+        rule.requiredDimensionValues || {},
+      )) {
+        checked++;
+
+        expect(
+          findAwsCloudWatchRule(rule.namespace, {
+            ...sampleDimensions(rule),
+            [name]: value.toLowerCase(),
+          }),
+        ).toBe(rule);
+        expect(
+          findAwsCloudWatchRule(rule.namespace, {
+            ...sampleDimensions(rule),
+            [name]: `not-${value}`,
+          }),
+        ).not.toBe(rule);
+
+        const without: Record<string, string> = sampleDimensions(rule);
+        delete without[name];
+        expect(findAwsCloudWatchRule(rule.namespace, without)).not.toBe(rule);
+      }
+    }
+
+    // A web ACL's own total: its Rule is ALL.
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  test("a web ACL is its total alone: not a rule's series, a rule group's or a label's", () => {
+    const webAcl: AwsCloudWatchResourceRule | null = findAwsCloudWatchRule(
+      "AWS/WAFV2",
+      { WebACL: "checkout", Rule: "ALL", Region: "eu-west-1" },
+    );
+
+    expect(webAcl?.type).toBe("AWS::WAFv2::WebACL");
+    // CloudFront's web ACLs publish without a Region.
+    expect(
+      findAwsCloudWatchRule("AWS/WAFV2", { WebACL: "edge", Rule: "ALL" })?.type,
+    ).toBe("AWS::WAFv2::WebACL");
+    // One rule's series, the default action's, a rule group's and a label's.
+    expect(
+      findAwsCloudWatchRule("AWS/WAFV2", {
+        WebACL: "checkout",
+        Rule: "RateLimit",
+        Region: "eu-west-1",
+      }),
+    ).toBeNull();
+    expect(
+      findAwsCloudWatchRule("AWS/WAFV2", {
+        WebACL: "checkout",
+        Rule: "Default_Action",
+        Region: "eu-west-1",
+      }),
+    ).toBeNull();
+    expect(
+      findAwsCloudWatchRule("AWS/WAFV2", {
+        WebACL: "checkout",
+        RuleGroup: "Managed",
+        Rule: "ALL",
+      }),
+    ).toBeNull();
+    expect(
+      findAwsCloudWatchRule("AWS/WAFV2", {
+        WebACL: "checkout",
+        LabelNamespace: "awswaf:managed:aws:bot-control",
+        Label: "bot:category:monitoring",
+        Region: "eu-west-1",
+      }),
+    ).toBeNull();
   });
 
   test("a rule's excluded dimensions send the datapoint to another rule, or none", () => {
@@ -294,8 +390,14 @@ describe("AWS rules", () => {
         accountId: "123456789012",
         dimensions: dimensions,
       });
-      if (rule.type === "AWS::AppRunner::Service") {
-        // Needs ServiceID, which the sample does not carry.
+      if (
+        rule.type === "AWS::AppRunner::Service" ||
+        rule.type === "AWS::ElasticBeanstalk::Environment"
+      ) {
+        /*
+         * Needs ServiceID, or the environment's ApplicationName, which the
+         * sample does not carry (AwsInventoryAppPlatforms has both).
+         */
         expect(arn).toBeNull();
         continue;
       }

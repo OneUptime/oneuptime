@@ -25,6 +25,36 @@ import ObjectID from "../ObjectID";
  */
 
 /*
+ * What an import's hosts were picked from.
+ *
+ *  - Scan: a discovery scan's results (Network > Discovery > Review
+ *    Results). The scan is where its probe and credentials come from.
+ *  - DiscoveredDevices: the devices switches, routers and network
+ *    controllers saw on the network (Network > Discovered Devices, issue
+ *    #5775). Each is polled by the probe that polls the switch that saw it,
+ *    or its site's probe, and keeps the MAC it was seen with.
+ *  - Devices: devices already in the inventory (Network > Devices > Bulk
+ *    Actions > Create Monitors, issue #10990). Nothing is imported: each
+ *    gets the template's monitor, unless it has one the template's would
+ *    duplicate. However they were added - a scan, by hand, a CSV, a
+ *    controller - and whatever a scan found since.
+ */
+export enum DiscoveryImportSource {
+  Scan = "scan",
+  DiscoveredDevices = "discoveredDevices",
+  Devices = "devices",
+}
+
+/*
+ * The most devices one Create Monitors run gives monitors to: the import's
+ * own bound (MAX_HOSTS_PER_DISCOVERY_IMPORT), below, for the same reason -
+ * each is a monitor create through the whole pipeline. A larger fleet is
+ * narrowed by a filter (a site, a role, a label) and run again: the devices
+ * that already have the template's monitor are left as they are.
+ */
+export const MAX_DEVICES_PER_MONITOR_CREATION: number = 5000;
+
+/*
  * Where an import is.
  *
  *  - Queued: waiting for its turn. One import of a project runs at a time,
@@ -151,6 +181,19 @@ export interface DiscoveryImportSettings {
    * alerting is MonitorTemplate.
    */
   monitorTemplateId?: string | undefined;
+  /*
+   * What the devices are (a Network Device Role of the project), when the
+   * person said. Left out, a device that answers SNMP is told by its
+   * sysObjectID as before, and one that only answers ping has none.
+   */
+  networkDeviceRoleId?: string | undefined;
+  /*
+   * The SNMP credential profile the devices are walked with, when the
+   * person picked one. Left out, a device in a site with credentials uses
+   * the site's, and one in no such site is checked by ping. A scan's import
+   * never sets it: the scan's own credentials are the ones that answered.
+   */
+  snmpCredentialProfileId?: string | undefined;
 }
 
 export const DEFAULT_DISCOVERY_IMPORT_SETTINGS: DiscoveryImportSettings = {
@@ -260,6 +303,44 @@ export function readDiscoveryImportSettings(
     settings.monitorTemplateId = monitorTemplateId.trim();
   }
 
+  const networkDeviceRoleId: unknown = record["networkDeviceRoleId"];
+
+  if (
+    networkDeviceRoleId !== undefined &&
+    networkDeviceRoleId !== null &&
+    networkDeviceRoleId !== ""
+  ) {
+    if (
+      typeof networkDeviceRoleId !== "string" ||
+      !ObjectID.isValidUUID(networkDeviceRoleId.trim())
+    ) {
+      throw new BadDataException(
+        "Pick what the devices are from the list, or leave it to the devices.",
+      );
+    }
+
+    settings.networkDeviceRoleId = networkDeviceRoleId.trim();
+  }
+
+  const snmpCredentialProfileId: unknown = record["snmpCredentialProfileId"];
+
+  if (
+    snmpCredentialProfileId !== undefined &&
+    snmpCredentialProfileId !== null &&
+    snmpCredentialProfileId !== ""
+  ) {
+    if (
+      typeof snmpCredentialProfileId !== "string" ||
+      !ObjectID.isValidUUID(snmpCredentialProfileId.trim())
+    ) {
+      throw new BadDataException(
+        "Pick the SNMP credentials from the list, or check the devices by ping.",
+      );
+    }
+
+    settings.snmpCredentialProfileId = snmpCredentialProfileId.trim();
+  }
+
   return settings;
 }
 
@@ -271,6 +352,9 @@ export function readDiscoveryImportSettings(
  *  - AlreadyAdded: a device at this address was already there - created by
  *    another import, an auto import rule or a person since the scan was
  *    reviewed. Nothing was created twice; its monitor is still seen to.
+ *    With no `deviceId`, devices there could not be told apart from the
+ *    scan's probe (issue #9677): none was created, and none was given a
+ *    monitor (DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON).
  *  - Failed: the create was refused; `deviceError` says why.
  *  - NotReached: the import was stopped before it got here.
  */
@@ -288,8 +372,12 @@ export enum DiscoveryImportDeviceOutcome {
  *  - NotRequested: the import creates no monitors.
  *  - Pending: not reached yet.
  *  - Created: this import created it from the template.
- *  - AlreadyThere: the device already had a monitor from this template - an
- *    alert policy's, or an earlier import's. Nothing was created twice.
+ *  - AlreadyThere: the device already had a monitor this one would
+ *    duplicate (issue #9509): one from this template - an alert policy's, or
+ *    an earlier import's - or, for a Ping, IP, Port or NTP template, one of
+ *    the same kind checking the same thing, from another template or bound
+ *    to the device (DeviceMonitorDuplicates). `monitorId` is that monitor.
+ *    Nothing was created twice.
  *  - Failed: the create was refused; `monitorError` says why. The device is
  *    imported all the same.
  *  - Skipped: there was nothing to create it for - the device was not
@@ -329,16 +417,43 @@ export const DISCOVERY_IMPORT_MONITOR_BACKED_REASON: string =
 // A host whose device was not imported, so its monitor was not made either.
 export const DISCOVERY_IMPORT_NO_DEVICE_NO_MONITOR_REASON: string =
   "The device was not imported, so it has no monitor.";
+/*
+ * A scan's host at an address several devices have that the scan's probe
+ * cannot tell apart (issue #9677): a device is there, so none is created,
+ * and which one this host is cannot be known, so none is given a monitor.
+ */
+export const DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON: string =
+  "More than one device has the address, and the scan's probe cannot tell which of them it found, so none was given a monitor. Give the right device its monitor from its own page.";
+/*
+ * A device Create Monitors was asked to give a monitor (issue #10990) that
+ * was deleted or archived before its turn came.
+ */
+export const DISCOVERY_IMPORT_DEVICE_GONE_REASON: string =
+  "The device was deleted or archived since it was selected, so it was given no monitor.";
 
 export const DISCOVERY_IMPORT_OWN_REASONS: ReadonlyArray<string> = [
   DISCOVERY_IMPORT_STOPPED_REASON,
   DISCOVERY_IMPORT_UNFINISHED_REASON,
   DISCOVERY_IMPORT_MONITOR_BACKED_REASON,
   DISCOVERY_IMPORT_NO_DEVICE_NO_MONITOR_REASON,
+  DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON,
+  DISCOVERY_IMPORT_DEVICE_GONE_REASON,
 ];
 
 export interface DiscoveryImportHostResult {
   ipAddress: string;
+  /*
+   * The discovered device (NetworkEndpoint row) this host is, on an import
+   * from the Discovered Devices list. Two of those may share an address -
+   * every branch has a 10.0.0.5 - so their results are told apart by it.
+   */
+  endpointId?: string | undefined;
+  /*
+   * The device this host is, on Create Monitors from the Devices list
+   * (issue #10990): it is in the inventory already, so its result starts
+   * Already added, and two at one address are told apart by it.
+   */
+  existingDeviceId?: string | undefined;
   // The name the device was given, or will be given.
   name: string;
   // The host answered ping but not SNMP.
@@ -495,7 +610,8 @@ export function countSettledMonitors(
  * monitor was skipped because its device takes its status from a bound
  * monitor is not: trying again would skip it again. Trying again never
  * creates anything twice - a device already at the address is found, not
- * re-created, and a monitor already made from the template is found too.
+ * re-created, and so is a monitor the device already has that the
+ * template's would duplicate.
  */
 export function isHostResultRetryable(
   result: DiscoveryImportHostResult,
@@ -522,7 +638,9 @@ export function getRetryableHostResults(
  */
 export interface DiscoveryImportView {
   id: string;
+  // Empty on an import from the Discovered Devices list.
   scanId: string;
+  source: DiscoveryImportSource;
   status: DiscoveryImportStatus;
   settings: DiscoveryImportSettings;
   // The template's name when the import began, so the summary can say it.
@@ -623,10 +741,22 @@ export function readDiscoveryImportHostResult(
       : DiscoveryImportMonitorOutcome.Pending,
   };
 
+  const endpointId: string | undefined = readOptionalText(record["endpointId"]);
+  const existingDeviceId: string | undefined = readOptionalText(
+    record["existingDeviceId"],
+  );
   const deviceId: string | undefined = readOptionalText(record["deviceId"]);
   const deviceError: string | undefined = readOptionalText(
     record["deviceError"],
   );
+
+  if (endpointId) {
+    result.endpointId = endpointId;
+  }
+
+  if (existingDeviceId) {
+    result.existingDeviceId = existingDeviceId;
+  }
   const monitorId: string | undefined = readOptionalText(record["monitorId"]);
   const monitorError: string | undefined = readOptionalText(
     record["monitorError"],
@@ -673,6 +803,25 @@ export function readDiscoveryImportHostResults(
 }
 
 /*
+ * What tells one host's result from another's: the device it is, on Create
+ * Monitors (issue #10990); the discovered device it is, on an import from
+ * the Discovered Devices list; else its address - a scan finds each address
+ * once. Two sites can each have a device at 10.0.0.5, so the first two are
+ * never told apart by address.
+ */
+export function getDiscoveryImportHostKey(host: {
+  ipAddress: string;
+  endpointId?: string | undefined;
+  existingDeviceId?: string | undefined;
+}): string {
+  if (host.existingDeviceId) {
+    return `device:${host.existingDeviceId.toLowerCase()}`;
+  }
+
+  return host.endpointId ? `endpoint:${host.endpointId}` : host.ipAddress;
+}
+
+/*
  * An import as the server described it, checked: one whose status this
  * build does not know is dropped rather than drawn half-known.
  */
@@ -704,6 +853,12 @@ export function readDiscoveryImportView(
   const view: DiscoveryImportView = {
     id: record["id"],
     scanId: record["scanId"],
+    // Older servers knew only scans.
+    source:
+      record["source"] === DiscoveryImportSource.DiscoveredDevices ||
+      record["source"] === DiscoveryImportSource.Devices
+        ? record["source"]
+        : DiscoveryImportSource.Scan,
     status: record["status"],
     settings: settings,
     progress: readDiscoveryImportProgress(record["progress"]),

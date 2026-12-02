@@ -39,6 +39,9 @@ import ObjectID from "../../../Types/ObjectID";
 import PushDeviceType from "../../../Types/PushNotification/PushDeviceType";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
 import API, { APIRequestOptions } from "../../../Utils/API";
+import OnCallTimelineRows, {
+  OnCallNotificationWrite,
+} from "../TestingUtils/OnCallTimelineRows";
 import FakeSortedSetRedis from "../TestingUtils/Redis/FakeSortedSetRedis";
 import { Expo, ExpoPushMessage, ExpoPushTicket } from "expo-server-sdk";
 
@@ -81,7 +84,14 @@ function receiptIdOf(index: number): string {
 let redis: FakeSortedSetRedis;
 let tickets: Map<string, ExpoPushTicket | Error>;
 let createdLogs: Array<PushNotificationLog>;
-let timelineUpdates: Array<{ status: unknown; statusMessage: unknown }>;
+let timeline: OnCallTimelineRows;
+
+// What was written to the page's on-call timeline row, in order.
+function timelineUpdates(): Array<OnCallNotificationWrite["data"]> {
+  return timeline.writes.map((write: OnCallNotificationWrite) => {
+    return write.data;
+  });
+}
 let logIds: Array<string>;
 
 function kept(): Array<[PendingExpoPushReceipt, number]> {
@@ -143,7 +153,9 @@ beforeEach(() => {
   ]);
 
   createdLogs = [];
-  timelineUpdates = [];
+  // The page's timeline row, as written when the page went out.
+  timeline = new OnCallTimelineRows();
+  timeline.add(TIMELINE_ID, UserNotificationStatus.Sending);
   logIds = [
     "7f000000-0000-4000-8000-000000000411",
     "7f000000-0000-4000-8000-000000000412",
@@ -156,15 +168,21 @@ beforeEach(() => {
   jest
     .spyOn(Expo.prototype, "sendPushNotificationsAsync")
     .mockImplementation((async (messages: Array<ExpoPushMessage>) => {
-      const ticket: ExpoPushTicket | Error | undefined = tickets.get(
-        messages[0]!.to as string,
-      );
+      const results: Array<ExpoPushTicket> = [];
 
-      if (ticket instanceof Error) {
-        throw ticket;
+      for (const msg of messages) {
+        const ticket: ExpoPushTicket | Error | undefined = tickets.get(
+          msg.to as string,
+        );
+
+        if (ticket instanceof Error) {
+          throw ticket;
+        }
+
+        results.push(ticket || { status: "ok", id: receiptIdOf(99) });
       }
 
-      return [ticket || { status: "ok", id: receiptIdOf(99) }];
+      return results;
     }) as never);
 
   jest
@@ -176,14 +194,7 @@ beforeEach(() => {
       return log;
     }) as never);
 
-  jest
-    .spyOn(UserOnCallLogTimelineService, "updateOneById")
-    .mockImplementation((async (updateBy: {
-      data: { status: unknown; statusMessage: unknown };
-    }) => {
-      timelineUpdates.push(updateBy.data);
-      return 1;
-    }) as never);
+  timeline.standIn(UserOnCallLogTimelineService);
 
   jest.spyOn(UserPushService, "markExpoPushTokenAsGone").mockResolvedValue(1);
 });
@@ -221,6 +232,8 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
         attempts: 0,
         pushNotificationLogId: logIds[0],
         userOnCallLogTimelineId: TIMELINE_ID.toString(),
+        // For the receipt's delivery metric (#6648): it was a page.
+        isOnCallPage: true,
       });
       expect(entry.sentAt).toBeGreaterThanOrEqual(before);
       expect(entry.sentAt).toBeLessThanOrEqual(after);
@@ -230,7 +243,7 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
       expect(EXPO_PUSH_RECEIPT_FIRST_CHECK_AFTER_MS).toBe(15 * MINUTE);
 
       // The page itself is reported as it always was.
-      expect(timelineUpdates).toEqual([
+      expect(timelineUpdates()).toEqual([
         {
           status: UserNotificationStatus.Sent,
           statusMessage: "Push notification sent successfully",
@@ -270,12 +283,31 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
         return entry.userOnCallLogTimelineId === undefined;
       }),
     ).toBe(true);
+    /*
+     * Each is still a page, as notification.send.count said it for each
+     * device: its receipt's delivery metric says so too (#6648).
+     */
+    expect(
+      entries.map((entry: PendingExpoPushReceipt) => {
+        return entry.isOnCallPage;
+      }),
+    ).toEqual([true, true]);
     // One round trip for the whole send.
     expect(
       redis.calls.filter((call: string) => {
         return call === "exec";
       }),
     ).toHaveLength(1);
+  });
+
+  test("a push that is no page is kept without saying it was one", async () => {
+    await send([PHONE_TOKEN, TABLET_TOKEN]);
+
+    expect(
+      kept().map((entry: [PendingExpoPushReceipt, number]) => {
+        return entry[0].isOnCallPage;
+      }),
+    ).toEqual([undefined, undefined]);
   });
 
   test("a send that writes no push log (no project) keeps the receipt without one", async () => {
@@ -393,7 +425,7 @@ describe("a push Expo accepts, sent with this deployment's Expo access token", (
     });
 
     expect(failure).toBeNull();
-    expect(timelineUpdates).toEqual([
+    expect(timelineUpdates()).toEqual([
       {
         status: UserNotificationStatus.Sent,
         statusMessage: "Push notification sent successfully",
@@ -457,6 +489,7 @@ describe("a push sent through the push relay (no Expo access token on this serve
         attempts: 0,
         pushNotificationLogId: logIds[0],
         userOnCallLogTimelineId: TIMELINE_ID.toString(),
+        isOnCallPage: true,
       }),
     ]);
   });

@@ -16,7 +16,7 @@
 
       <p class="text-ink-muted leading-relaxed"><%- t('pages.pagination.body') %></p>
 
-      <h2 id="example-using-cursors" class="scroll-mt-24 text-xl font-semibold text-ink mb-6 mt-12">
+      <h2 id="example-using-skip-limit" class="scroll-mt-24 text-xl font-semibold text-ink mb-6 mt-12">
          <%= t('pages.pagination.exampleHeading') %>
       </h2>
       <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
@@ -78,7 +78,7 @@
             </div>
          </div>
          <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
-            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitors/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode }) -%>
+            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitor/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode }) -%>
             <%- include('../partials/code', {title: t('pages.pagination.exampleResponseTitle'), requestUrl: "", requestType: "", code: pageData.responseCode }) -%>
          </div>
       </div>

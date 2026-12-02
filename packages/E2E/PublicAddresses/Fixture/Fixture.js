@@ -14,6 +14,7 @@
  *   /dashboard/<project>/dashboards/<id>/authentication-settings  a dashboard's Sharing page
  *   /dashboard/<project>/forms/<id>/share                      a form's Share page
  *   /dashboard/<project>/forms/<id>/custom-domains             a form's Custom Domains page
+ *   /dashboard/<project>/status-pages/<id>/domains             a status page's Custom Domains page
  *
  * Steered by the query string:
  *   - domains=<state>:<domain>;...  the custom domains, each where it is on
@@ -33,6 +34,17 @@
  *                     Persian right to left
  *   - theme=dark, cname=0   (read by server.js) the dark theme; an
  *                     installation with no CNAME record
+ *   - projectdomain=verified|unverified   the project's domain acme.com,
+ *                     verified or not; none otherwise
+ *   - txt=found       its TXT record is found by Check now; not otherwise
+ *   - dns=found|wrong|proxied|missing   what Check now finds for a CNAME
+ *                     (found otherwise)
+ *   - readiness=ready|notready|nocert   what the self-hosted server still
+ *                     needs (ready otherwise; nothing is read on Cloud)
+ *   - usedBy=used     what the status page shows right now, on its Showing
+ *                     now card (#7438): two open incidents and one the
+ *                     member may not see, and maintenance coming up;
+ *                     nothing otherwise
  *
  * Every read is recorded on `window.__fixture` (listRequests, itemRequests,
  * apiGets), and every read it does not model on `window.__fixture.unmodelled`
@@ -56,6 +68,9 @@ import StatusPageOverviewPage from "../../../App/FeatureSet/Dashboard/src/Pages/
 import DashboardSharingPage from "../../../App/FeatureSet/Dashboard/src/Pages/Dashboards/View/Sharing";
 import FormSharePage from "../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Share";
 import FormCustomDomainsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/CustomDomains";
+import StatusPageDomainsPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/Domains";
+import Domain from "Common/Models/DatabaseModels/Domain";
+import DomainType from "Common/Types/Domain";
 import Dashboard from "Common/Models/DatabaseModels/Dashboard";
 import DashboardDomain from "Common/Models/DatabaseModels/DashboardDomain";
 import Form from "Common/Models/DatabaseModels/Form";
@@ -78,9 +93,9 @@ import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
 import PermissionUtil from "Common/UI/Utils/Permission";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
-import FA from "../../../App/FeatureSet/Dashboard/src/Locales/fa.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { getUsedByRelations } from "Common/Types/UsedBy/UsedBy";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -99,11 +114,15 @@ const delay = Number(params.get("delay") || 30);
 const language = ["de", "ja", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
+// ?usedBy=used: what the status page shows right now (#7438).
+const usedByMode = params.get("usedBy") === "used" ? "used" : "none";
 
 window.__fixture = {
   itemRequests: [],
   listRequests: [],
   apiGets: [],
+  // What Add Custom Domain added: { tableName, values }.
+  created: [],
   unmodelled: [],
 };
 
@@ -244,16 +263,51 @@ function certificateOf(spec) {
   }
 }
 
+/*
+ * The project's domain acme.com, from ?projectdomain=verified|unverified -
+ * or the one Add Custom Domain adds - verified once Check now finds its
+ * TXT record (?txt=found).
+ */
+const projectDomains = [];
+
+function addProjectDomain(name, isVerified) {
+  const record = new Domain();
+  record._id = `70000000-0000-4000-8000-${String(projectDomains.length + 1).padStart(12, "0")}`;
+  record.projectId = new ObjectID(PROJECT_ID);
+  record.domain = new DomainType(name);
+  record.isVerified = isVerified;
+  record.domainVerificationText = "oneuptime-verification-3kd8f2hq9x";
+  projectDomains.push(record);
+  return record;
+}
+
+if (["verified", "unverified"].includes(params.get("projectdomain"))) {
+  addProjectDomain("acme.com", params.get("projectdomain") === "verified");
+}
+
+// The custom domains Add Custom Domain added, as their table holds them.
+const addedDomains = [];
+
 const RECORDS = {
+  Domain: () => projectDomains,
   StatusPage: () => [STATUS_PAGE],
   Dashboard: () => [DASHBOARD],
   Label: () => [LABEL],
   StatusPageCustomField: () => [],
+  StatusPageSubscriber: () => [],
   StatusPageResource: () => (params.get("firststep") === "1" ? [] : [{}]),
   StatusPageDomain: () => {
-    return domainSpecs.map((spec) => {
-      return domainRow(StatusPageDomain, "statusPageId", STATUS_PAGE_ID, spec);
-    });
+    return [
+      ...domainSpecs.map((spec) => {
+        return domainRow(
+          StatusPageDomain,
+          "statusPageId",
+          STATUS_PAGE_ID,
+          spec,
+        );
+      }),
+      ...addedDomains,
+    ];
   },
   DashboardDomain: () => {
     return domainSpecs.map((spec) => {
@@ -373,8 +427,230 @@ ModelAPI.count = async (options) => {
 };
 ModelAPI.getCount = ModelAPI.count;
 
+/*
+ * What Add Custom Domain adds: a project domain (unverified, with its TXT
+ * value) or a custom domain on one (waiting for DNS).
+ */
+ModelAPI.create = async (options) => {
+  const tableName = new options.modelType().tableName;
+  const values = options.model;
+  window.__fixture.created.push({
+    tableName,
+    values: {
+      domain: values.domain ? values.domain.toString() : undefined,
+      subdomain: values.subdomain,
+      domainId: values.domainId ? values.domainId.toString() : undefined,
+    },
+  });
+  await waitFor(50);
+
+  if (tableName === "Domain") {
+    const record = addProjectDomain(values.domain.toString(), false);
+    return new HTTPResponse(200, { _id: record._id }, {});
+  }
+
+  if (tableName === "StatusPageDomain") {
+    const projectDomain = projectDomains.find((record) => {
+      return idOf(record._id) === idOf(values.domainId);
+    });
+    const spec = {
+      id: `60000000-0000-4000-8000-${String(900 + addedDomains.length).padStart(12, "0")}`,
+      state: "dns",
+      fullDomain: [values.subdomain, projectDomain.domain.toString()]
+        .filter(Boolean)
+        .join("."),
+    };
+    addedDomains.push(
+      domainRow(StatusPageDomain, "statusPageId", STATUS_PAGE_ID, spec),
+    );
+    return new HTTPResponse(
+      200,
+      {
+        _id: spec.id,
+        fullDomain: spec.fullDomain,
+        subdomain: values.subdomain,
+      },
+      {},
+    );
+  }
+
+  window.__fixture.unmodelled.push(`create ${tableName}`);
+  return new HTTPResponse(200, {}, {});
+};
+
+const CHECKED_AT = new Date("2026-11-11T09:41:00.000Z").toISOString();
+
+function cnameCheck(name) {
+  const dns = params.get("dns") || "found";
+  const base = {
+    type: "CNAME",
+    name,
+    expectedValue: "statuspage.oneuptime.com",
+    checkedAt: CHECKED_AT,
+  };
+  switch (dns) {
+    case "wrong":
+      return {
+        ...base,
+        outcome: "WrongValue",
+        foundValues: ["acme.netlify.app"],
+      };
+    case "proxied":
+      return {
+        ...base,
+        outcome: "NotFound",
+        foundValues: [],
+        addresses: ["104.21.32.1", "172.67.150.2"],
+      };
+    case "missing":
+      return { ...base, outcome: "NotFound", foundValues: [] };
+    default:
+      return {
+        ...base,
+        outcome: "Found",
+        foundValues: ["statuspage.oneuptime.com"],
+        reachedOneUptime: true,
+      };
+  }
+}
+
+function readinessAnswer() {
+  const target = "oneuptime.acme.com";
+  const passed = (id, values) => ({ id, outcome: "Pass", values });
+  switch (params.get("readiness")) {
+    case "notready":
+      return {
+        target,
+        checks: [
+          passed("TargetSet", { target, variable: "STATUS_PAGE_CNAME_RECORD" }),
+          passed("TargetResolves", { target, addresses: "203.0.113.10" }),
+          {
+            id: "Port80",
+            outcome: "Fail",
+            reason: "NotThisServer",
+            values: { target, status: "404" },
+          },
+          { id: "Port443", outcome: "Fail", values: { target } },
+          { id: "FreeCertificates", outcome: "Warn", values: {} },
+        ],
+      };
+    case "nocert":
+      return {
+        target,
+        checks: [{ id: "FreeCertificates", outcome: "Warn", values: {} }],
+      };
+    default:
+      return { target, checks: [passed("Port80", { target })] };
+  }
+}
+
+/*
+ * What the status page shows right now, with ?usedBy=used (#7438), as
+ * UsedByService answers it: its open incidents, numbered, newest first -
+ * and one more the member may not see, counted, never named - and the
+ * maintenance coming up.
+ */
+const SHOWING_NOW = {
+  StatusPageOpenIncidents: {
+    hiddenCount: 1,
+    rows: [
+      {
+        id: "31300000-0000-4000-8000-000000000041",
+        name: "Checkout API returning errors",
+        number: "INC-41",
+      },
+      {
+        id: "31300000-0000-4000-8000-000000000040",
+        name: "Card payments slow in Europe",
+        number: "INC-40",
+      },
+    ],
+  },
+  StatusPageMaintenance: {
+    hiddenCount: 0,
+    rows: [
+      {
+        id: "31300000-0000-4000-8000-000000000007",
+        name: "Database upgrade",
+        number: "SM-7",
+      },
+    ],
+  },
+};
+
+// A relation nothing refers to the record by.
+const NOTHING_SHOWN = { hiddenCount: 0, rows: [] };
+
+/*
+ * What refers to the record a page is about ("Used by", #6813): GET
+ * /used-by/:recordKind/:recordId[/:relation], answered as UsedByService
+ * answers it. A record nothing refers to has every relation of its kind,
+ * each empty, so the page's Used by card says what to do next; with
+ * ?usedBy=used, the status page shows SHOWING_NOW.
+ */
+function usedByAnswer(url) {
+  const parts = String(url).split("/used-by/")[1].split("?")[0].split("/");
+  const isShowing = usedByMode === "used" && parts[0] === "status-page";
+  const shown = (relation) => {
+    return (isShowing && SHOWING_NOW[relation]) || NOTHING_SHOWN;
+  };
+
+  // One relation's rows, a page at a time (See all).
+  if (parts[2]) {
+    const description = getUsedByRelations(parts[0]).find((each) => {
+      return each.relation === parts[2];
+    });
+    const found = shown(parts[2]);
+
+    return {
+      recordKind: parts[0],
+      recordId: parts[1],
+      relation: parts[2],
+      rowKind: description ? description.rowKind : "",
+      count: found.rows.length,
+      hiddenCount: found.hiddenCount,
+      pageStart: 0,
+      pageSize: 50,
+      rows: found.rows,
+    };
+  }
+
+  return {
+    recordKind: parts[0],
+    recordId: parts[1],
+    groups: getUsedByRelations(parts[0]).map((description) => {
+      const found = shown(description.relation);
+
+      return {
+        relation: description.relation,
+        rowKind: description.rowKind,
+        count: found.rows.length,
+        hiddenCount: found.hiddenCount,
+        rows: found.rows,
+      };
+    }),
+  };
+}
+
 API.get = async (options) => {
   const url = String(options && options.url);
+  // The Used by card's read, kept apart from the addresses the page checks.
+  if (url.includes("/used-by/")) {
+    window.__fixture.usedByGets = window.__fixture.usedByGets || [];
+    window.__fixture.usedByGets.push(url);
+    return new HTTPResponse(200, usedByAnswer(url), {});
+  }
+  /*
+   * The status page's own setup health, the line at the top of its page
+   * (SetupHealthRecordFindings, #7297), kept apart too: GET
+   * /setup-health/record, answered as the server answers for a page with
+   * nothing to fix - no findings.
+   */
+  if (url.includes("/setup-health/record")) {
+    window.__fixture.setupHealthGets = window.__fixture.setupHealthGets || [];
+    window.__fixture.setupHealthGets.push(url);
+    return new HTTPResponse(200, { findings: [], checkedAt: CHECKED_AT }, {});
+  }
   window.__fixture.apiGets.push(url);
   if (url.includes("/certificates/")) {
     if (failing === "certs") {
@@ -392,6 +668,60 @@ API.get = async (options) => {
     await waitFor(200);
     return new HTTPResponse(200, { certificateStatus: "Issuing" }, {});
   }
+  // DNS Setup's Check now: every record it looked up, found or not.
+  if (url.includes("/check-dns/")) {
+    await waitFor(200);
+    const id = url.substring(url.lastIndexOf("/") + 1);
+    const row = RECORDS.StatusPageDomain().find((record) => {
+      return idOf(record._id) === idOf(id);
+    });
+    const check = cnameCheck(row ? row.fullDomain : "status.acme.com");
+    return new HTTPResponse(
+      200,
+      check.outcome === "Found"
+        ? {
+            isVerified: true,
+            records: [check],
+            certificate: { certificateStatus: "Issuing" },
+          }
+        : { isVerified: false, records: [check] },
+      {},
+    );
+  }
+  // The project domain's TXT record, which verifies it once found.
+  if (url.includes("/domain/check-txt/")) {
+    await waitFor(200);
+    const id = url.substring(url.lastIndexOf("/") + 1);
+    const record = projectDomains.find((candidate) => {
+      return idOf(candidate._id) === idOf(id);
+    });
+    const found = params.get("txt") === "found";
+    if (found && record) {
+      record.isVerified = true;
+    }
+    return new HTTPResponse(
+      200,
+      {
+        isVerified: found,
+        records: [
+          {
+            type: "TXT",
+            name: record ? record.domain.toString() : "acme.com",
+            expectedValue: "oneuptime-verification-3kd8f2hq9x",
+            foundValues: found
+              ? ["oneuptime-verification-3kd8f2hq9x"]
+              : ["v=spf1 include:_spf.google.com ~all"],
+            outcome: found ? "Found" : "WrongValue",
+            checkedAt: CHECKED_AT,
+          },
+        ],
+      },
+      {},
+    );
+  }
+  if (url.includes("/server-readiness")) {
+    return new HTTPResponse(200, readinessAnswer(), {});
+  }
   window.__fixture.unmodelled.push(`API.get ${url}`);
   return new HTTPResponse(200, {}, {});
 };
@@ -407,15 +737,33 @@ API.post = async (options) => {
  * i18next reads in a key (the "." and ":" of a sentence) are turned off, as
  * the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; German, Japanese and Persian are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+  fa: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/fa.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    ja: { translation: JA },
-    fa: { translation: FA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
@@ -472,6 +820,14 @@ function Fixture() {
         element={
           <Shell>
             <FormSharePage {...PAGE_PROPS} />
+          </Shell>
+        }
+      />
+      <PageRoute
+        path="/dashboard/:projectId/status-pages/:id/domains"
+        element={
+          <Shell>
+            <StatusPageDomainsPage {...PAGE_PROPS} />
           </Shell>
         }
       />

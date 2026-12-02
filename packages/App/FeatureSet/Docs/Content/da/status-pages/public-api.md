@@ -1,6 +1,6 @@
 # Offentlig API
 
-Hver statusside svarer på et lille sæt JSON-endpoints, der kun læser: dens oversigt, et resumé, oppetid, hændelser, episoder, planlagte vedligeholdelsesbegivenheder og meddelelser. Det er de endpoints, statussiden selv indlæser, så de returnerer præcis det, en besøgende ser, og en offentlig side kræver ingen API-nøgle. Brug dem til at vise din status i din egen app, en chatbot eller på en vægskærm.
+Hver statusside svarer på et lille sæt JSON-endpoints, der kun læser: dens oversigt, et resumé, oppetid, hændelser, episoder, vedligeholdelseshændelser og meddelelser. Det er de endpoints, statussiden selv indlæser, så de returnerer præcis det, en besøgende ser, og en offentlig side kræver ingen API-nøgle. Brug dem til at vise din status i din egen app, en chatbot eller på en vægskærm.
 
 :::cards
 - [Endpoints](#endpoints): Ét endpoint for hver ting, siden viser.
@@ -57,8 +57,8 @@ Hvor en sti nedenfor siger `{statusPageIdOrDomain}`, kan du sende sidens ID elle
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Én hændelse. |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | De hændelsesepisoder, siden viser. |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Én episode. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | De planlagte vedligeholdelsesbegivenheder, siden viser, med deres offentlige noter og tilstandsskift. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Én planlagt vedligeholdelsesbegivenhed. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | De vedligeholdelseshændelser, siden viser, med deres offentlige noter og tilstandsskift. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Én vedligeholdelseshændelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | De meddelelser, siden viser. |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Én meddelelse. |
 
@@ -70,9 +70,13 @@ Endpointene følger sidens egne indstillinger i kortet **Hvad din statusside vis
 
 **Hvilke hændelser en side returnerer.** Hændelses-endpointet returnerer hændelserne på sidens monitorer, minus dem, der er begrænset til andre statussider, og minus alle hændelser, der ikke er begrænset til denne side, hvis siden kun viser hændelser, der er begrænset til den (se [Én statusside pr. målgruppe](/docs/status-pages/one-status-page-per-audience)). Hvilke sider en hændelse er begrænset til, er aldrig en del af svaret.
 
+**Hvordan en side organiserer sine hændelser.** Oversigten og listerne over hændelser og episoder angiver sidens visningsmåde i `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, eller `None` i oversigten for en side, der hverken viser hændelser eller episoder. Så længe siden viser både hændelser og episoder, har hver episode i `episodes` og `activeEpisodes` også `incidents`: de af dens hændelser, som siden viser, nyeste først, hver med sit `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` og `monitors`. En hændelse, der hentes ved sit ID, har så `partOfEpisodes`: hver episode, den er en del af, med dens `_id` og `title`. Når siden grupperer efter episode, med **Vis hændelser grupperet efter episode** slået til, tegner siden en episode som ét kort og udelader dens hændelser fra hændelseskortene, og en episode uden nogen af de hændelser, siden viser, udelades af listerne; `incidents` og `activeIncidents` indeholder stadig alle hændelser, siden viser, så en læser, der ignorerer episoder, ikke går glip af nogen. Overalt hvor en hændelse eller en episode angiver `monitors`, er det kun sidens egne.
+
 ## Læs oversigten
 
 Oversigten er én request for hele siden. Det er de samme data, som statussiden tegner, og de er højst 15 sekunder gamle.
+
+Oppetidsbjælkernes dage er UTC-dage, medmindre du angiver en tidszone: tilføj `?timezone=Asia/Shanghai` til en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` op i den zones dage, sådan som statussiden beder om for hver besøgende. En zone, serveren ikke kender, er UTC, og begge fortæller i deres `timezone`, hvilken zone de blev delt op i.
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-Den samlede status er den værste aktuelle status blandt sidens monitorer og monitorgrupper, den med den højeste prioritet. En monitorstatus ser sådan ud:
+Den samlede status er den værste aktuelle status blandt sidens monitorer og monitorgrupper, den med den højeste prioritet. Ressourcer, som siden viser som **Ikke overvåget**, angivet i `notMonitoredResourceIds`, udelades. En monitorstatus ser sådan ud:
 
 ```json
 {
@@ -127,23 +131,27 @@ Den samlede status er den værste aktuelle status blandt sidens monitorer og mon
 
 | Nøgle | Hvad den indeholder |
 | --- | ------------- |
-| `overallStatus` | Sidens samlede status, en monitorstatus som ovenfor. En side uden noget på får projektets status med den laveste prioritet. |
+| `overallStatus` | Sidens samlede status, en monitorstatus som ovenfor. En side uden noget på får projektets status med den laveste prioritet, og en side, hvis ressourcer alle er **Ikke overvåget**, får `null`. |
 | `statusPage` | Sidens offentlige indstillinger: titel, beskrivelse, branding og hvad den viser. |
 | `statusPageResources` | Hver ressource: visningsnavn, beskrivelse, gruppe, monitor eller monitorgruppe og visningsindstillinger. |
 | `resourceGroups` | Grupperne, med `parentStatusPageGroupId` for indlejrede grupper. |
 | `monitorStatuses` | Alle projektets monitorstatusser, fra den laveste prioritet til den højeste. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuelle status for hver monitorgruppe på siden og monitorerne i den. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. |
+| `notMonitoredResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget**: en monitor med overvågning slået fra, eller en monitorgruppe, hvor alle monitorer har den slået fra. Den lister også ressourcerne i `notMonitoredYetResourceIds`. De afgør ingen status, og sådan en gruppe har ingen post i `monitorGroupCurrentStatuses`. |
+| `notMonitoredYetResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget endnu**: en monitor, som intet har tjekket endnu, stadig med den status i drift, som hver monitor starter med, eller en monitorgruppe, hvor ingen af monitorerne er blevet tjekket endnu. |
+| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hændelser, siden viser, deres offentlige noter og tilstandsskift samt projektets hændelsestilstande. |
 | `timelineIncidents` | Hændelserne i oppetidsbjælkernes tidsvindue, løste hændelser medregnet, til bjælkernes værktøjstip. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Det samme for hændelsesepisoder. |
-| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | De planlagte vedligeholdelsesbegivenheder, der endnu ikke er begyndt eller er i gang, deres offentlige noter og tilstandsskift. |
-| `timelineScheduledMaintenanceEvents` | De planlagte vedligeholdelsesbegivenheder i oppetidsbjælkernes tidsvindue, der er begyndt, hvad enten de er i gang eller overstået, til bjælkernes værktøjstip og hver dags dialog: kun dem, siden viser, og som omfatter en af dens monitorer, hver kun med sidens monitorer. |
+| `timelineEpisodes` | På en side, der viser episoder, men ikke hændelser, det, som bjælkernes værktøjstip og hver dags dialog viser i stedet: hver episode bag en hændelse i oppetidsbjælkernes tidsvindue, med kun `declaredAt` og sidens `monitors` for hver af dens hændelser, som siden ville vise uafhængigt af episoden. Tom på alle andre sider. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Det samme for hændelsesepisoder. Hver episode har `monitors`, de af sidens monitorer, som dens viste hændelser er på, og, så længe siden også viser hændelser, `incidents`. |
+| `incidentListMode` | Hvordan siden organiserer sine hændelser og episoder: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` eller `None`. |
+| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | De vedligeholdelseshændelser, der endnu ikke er begyndt eller er i gang, deres offentlige noter og tilstandsskift. |
+| `timelineScheduledMaintenanceEvents` | De vedligeholdelseshændelser i oppetidsbjælkernes tidsvindue, der er begyndt, hvad enten de er i gang eller overstået, til bjælkernes værktøjstip og hver dags dialog: kun dem, siden viser, og som omfatter en af dens monitorer, hver kun med sidens monitorer. |
 | `activeAnnouncements` | De meddelelser, der vises nu: startet og ikke afsluttet. |
 
 ## Læs resuméet
 
-Resuméet er oversigten skåret ned til det, et overvågningsværktøj spørger en side om: hver ressources status, og om en igangværende planlagt vedligeholdelsesbegivenhed berører den. Det forbliver lille, uanset hvor meget historik siden viser, og det er det, en anden OneUptimes [monitor for eksterne statussider](/docs/monitor/external-status-page-monitor#oneuptime-statussider) læser. Det kommer fra samme cache som oversigten, efter de samme adgangsregler.
+Resuméet er oversigten skåret ned til det, et overvågningsværktøj spørger en side om: hver ressources status, og om en igangværende vedligeholdelseshændelse berører den. Det forbliver lille, uanset hvor meget historik siden viser, og det er det, en anden OneUptimes [monitor for eksterne statussider](/docs/monitor/external-status-page-monitor#oneuptime-statussider) læser. Det kommer fra samme cache som oversigten, efter de samme adgangsregler.
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ Svaret:
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ Svaret:
 
 | Nøgle | I resuméet |
 | --- | -------------- |
-| `overallStatus` | Sidens samlede status, som dens banner viser den: `name`, `color` og `isOperational`. |
-| `resources` | Hver ressource, siden viser, i dens rækkefølge: dens `name` på siden, dens `groupName` med grupperne over den, dens `currentStatus` og `isUnderMaintenance`. |
-| `activeIncidents` | De uløste hændelser, siden viser, hver med `affectedResourceIds` for de ressourcer, den berører. |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | De planlagte vedligeholdelsesbegivenheder, der er i gang eller kommer, hver med sine `affectedResourceIds`. |
+| `overallStatus` | Sidens samlede status, som dens banner viser den: `name`, `color` og `isOperational`. `null`, når hver ressource på siden er **Ikke overvåget**. |
+| `resources` | Hver ressource, siden viser, i dens rækkefølge: dens `name` på siden, dens `groupName` med grupperne over den, dens `currentStatus`, `isMonitored` og `isUnderMaintenance`. |
+| `activeIncidents` | De uløste hændelser, siden viser, hver med `affectedResourceIds` for de ressourcer, den berører. På en side, der viser episoder, men ikke hændelser, er det dens aktive episoder, som dens oversigt viser som dens aktive hændelser. |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | De vedligeholdelseshændelser, der er i gang eller kommer, hver med sine `affectedResourceIds`. |
 
-En ressources `currentStatus` er `null`, når siden ikke viser den. `isUnderMaintenance` er `true`, mens en igangværende begivenhed nævner en af ressourcens monitorer eller en monitor i dens monitorgruppe, uanset hvilken status de monitorer har.
+En ressources `currentStatus` er `null`, når siden ikke viser den, og når `isMonitored` er `false`: intet tjekker ressourcen, fordi dens monitors overvågning er slået fra, eller fordi alle monitorer i dens monitorgruppe har den slået fra, så siden viser den som **Ikke overvåget**, eller intet har tjekket den endnu, så siden viser den som **Ikke overvåget endnu**. `isUnderMaintenance` er `true`, mens en igangværende begivenhed nævner en af ressourcens monitorer eller en monitor i dens monitorgruppe, uanset hvilken status de monitorer har.
 
 ## Oppetid for et datointerval
 
@@ -276,7 +285,8 @@ Svaret:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ Svaret:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ Svaret:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,6 +337,7 @@ Svaret:
 | `groupUptimes` | Én post pr. gruppe. En gruppes `uptimePercent` og `currentStatus` dækker alle ressourcer under den, indlejrede grupper medregnet; dens `statusPageResourceUptimes` viser kun de ressourcer, der ligger direkte i den. Genopbyg træet med `parentStatusPageGroupId`. |
 | `uptimePercent` | Afrundet til ressourcens eller gruppens egen præcision. `null`, når ressourcen eller gruppen ikke viser en oppetidsprocent. |
 | `currentStatus` | `null`, når ressourcen eller gruppen ikke viser sin aktuelle status. |
+| `isMonitored` | `false`, når siden viser ressourcen som **Ikke overvåget**, og for en gruppe, når hver ressource under den er det. Dens `currentStatus` er så `null`. |
 
 Tid tæller som nedetid, når dens monitorstatus er en af sidens statusser under **Tæller som nedetid**.
 
@@ -338,7 +351,7 @@ Liste-endpointene svarer på `GET` såvel som `POST`; endpointene for enkelte el
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | Endpoint | Nøgler i svaret |
 | -------- | -------------------- |
-| Hændelser | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Episoder | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Planlagte vedligeholdelsesbegivenheder | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
+| Hændelser | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Episoder | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Vedligeholdelseshændelser | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
 | Meddelelser | `announcements`, `statusPageResources`, `monitorsInGroup` |
 
 En request efter ét element svarer med de samme nøgler, som rummer den ene post.
@@ -398,9 +411,9 @@ En fejl svarer med en statuskode og JSON-indhold, der fortæller hvorfor:
 
 ## Andre måder at læse en statusside på
 
-- **RSS.** Hver statusside leverer `/rss`, et feed med dens hændelser, meddelelser og planlagte vedligeholdelsesbegivenheder, hver dateret, som siden daterer den. Se [Det indlejrbare mærke og RSS-feedet](/docs/status-pages/index#det-indlejrbare-mærke-og-rss-feedet).
+- **RSS.** Hver statusside leverer `/rss`, et feed med dens hændelser og episoder, meddelelser og vedligeholdelseshændelser, hver dateret, som siden daterer den, og med hændelserne organiseret, som siden organiserer dem. Se [Det indlejrbare mærke og RSS-feedet](/docs/status-pages/index#det-indlejrbare-mærke-og-rss-feedet).
 - **llms.txt.** Ved siden af `/rss` leverer hver statusside `/llms.txt`, som viser AI-agenter vej til RSS-feedet og oversigtens JSON.
-- **MCP.** AI-agenter kan læse siden gennem OneUptimes MCP-server på `https://oneuptime.com/mcp`, uden API-nøgle, ved at angive sidens ID eller domæne som `statusPageIdOrDomain`. Den er slået til som standard; slå den fra med **Aktivér MCP-server** under **AI → MCP** i sidens sidemenu. Se [MCP-server](/docs/ai/mcp-server).
+- **MCP.** AI-agenter kan læse siden gennem OneUptimes MCP-server på `https://oneuptime.com/mcp`, uden API-nøgle, ved at angive sidens ID eller domæne som `statusPageIdOrDomain`. Den er slået til som standard; slå den fra med **Aktivér MCP-server** under **Avanceret → Deling og rapporter** (på fanen **MCP**) i sidens sidemenu. Se [MCP-server](/docs/ai/mcp-server).
 - **REST API'et.** Brug [OneUptime API'et](/docs/api-reference/api-reference) med en API-nøgle til at oprette eller ændre statussider, ressourcer, abonnenter og meddelelser.
 
 ## Næste trin

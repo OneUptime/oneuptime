@@ -6,10 +6,10 @@ import React, {
   useRef,
   useState,
 } from "react";
+import CardListSkeleton from "Common/UI/Components/Skeleton/CardListSkeleton";
 import useAsyncEffect from "use-async-effect";
-import Card from "Common/UI/Components/Card/Card";
+import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -17,28 +17,21 @@ import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
-import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Route from "Common/Types/API/Route";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import DropdownUtil from "Common/UI/Utils/Dropdown";
 import Navigation from "Common/UI/Utils/Navigation";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 
 import Monitor from "Common/Models/DatabaseModels/Monitor";
-import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
-import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
-import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
-import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
-import Label from "Common/Models/DatabaseModels/Label";
 
-import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
@@ -46,8 +39,12 @@ import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import MonitorRecommendationCatalog, {
   MonitorRecommendationResourceTypeDefinition,
 } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
-import MonitorRecommendationUtil from "Common/Types/Monitor/Recommendation/MonitorRecommendationUtil";
+import FleetAlertPolicyBuilder, {
+  FleetScopeDefinition,
+  MonitorRecommendationScope,
+} from "Common/Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import { MonitorRecommendationSeverityOption } from "Common/Types/Monitor/Recommendation/MonitorRecommendationSeverityMapper";
+import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
 import {
   MonitorRecommendation,
   MonitorRecommendationArgs,
@@ -62,7 +59,14 @@ import RecommendationFilterUtil, {
   RECOMMENDATION_SELECTION_QUERY_PARAM,
 } from "./RecommendationFilterUtil";
 import RecommendationDismissalUtil from "./RecommendationDismissalUtil";
+import {
+  CREATE_MONITORS_LOCKED_SENTENCE,
+  loadMonitorRecommendationProjectSetup,
+  MonitorRecommendationProjectDefaults,
+  MonitorRecommendationProjectSetup,
+} from "./MonitorRecommendationProjectSetup";
 import MonitorRecommendationCreateSideOver from "./MonitorRecommendationCreateSideOver";
+import { notifyRecommendationsChanged } from "./RecommendationsChanged";
 import MonitorRecommendationCreateProgressPanel from "./MonitorRecommendationCreateProgress";
 import {
   MONITOR_CONSENT_ERROR,
@@ -126,15 +130,22 @@ export interface ComponentProps {
    * nothing to explain there.
    */
   resourceContextNote?: string | undefined;
+  /*
+   * What the card says the recommendations are drawn from, when it is not
+   * what an agent sends (RecommendationResourceDefinition
+   * .getCardDescription): a cloud resource's come from what its cloud's
+   * monitoring reports about it. Already in the reader's language.
+   */
+  cardDescription?: string | undefined;
+  /*
+   * What each created monitor is linked to beside its scope
+   * (RecommendationResourceDefinition.linkCreatedMonitor): a cloud
+   * resource's carry it in their Linked Resources.
+   */
+  linkCreatedMonitor?: ((monitor: Monitor) => void) | undefined;
 }
 
-interface ProjectDefaults {
-  onlineMonitorStatusId: ObjectID;
-  offlineMonitorStatusId: ObjectID;
-  defaultMonitorStatusId: ObjectID;
-  defaultIncidentSeverityId: ObjectID;
-  defaultAlertSeverityId: ObjectID;
-}
+type ProjectDefaults = MonitorRecommendationProjectDefaults;
 
 const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -187,6 +198,12 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   const [coveredMonitorIds, setCoveredMonitorIds] = useState<
     Map<string, ObjectID>
   >(new Map<string, ObjectID>());
+  const [fleetCoveredMonitorIds, setFleetCoveredMonitorIds] = useState<
+    Map<string, ObjectID>
+  >(new Map<string, ObjectID>());
+  const [scope, setScope] = useState<MonitorRecommendationScope>(
+    MonitorRecommendationScope.SingleResource,
+  );
   const [dismissals, setDismissals] = useState<Array<RecommendationDismissal>>(
     [],
   );
@@ -238,11 +255,8 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     },
   );
 
-  const [onCallPolicyDropdownOptions, setOnCallPolicyDropdownOptions] =
-    useState<Array<DropdownOption>>([]);
-  const [labelDropdownOptions, setLabelDropdownOptions] = useState<
-    Array<DropdownOption>
-  >([]);
+  // Whether the project has an on-call policy to page anyone with.
+  const [hasOnCallPolicies, setHasOnCallPolicies] = useState<boolean>(false);
   const [incidentSeverityOptions, setIncidentSeverityOptions] = useState<
     Array<MonitorRecommendationSeverityOption>
   >([]);
@@ -262,6 +276,13 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
 
   const definition: MonitorRecommendationResourceTypeDefinition | undefined =
     MonitorRecommendationCatalog.getResourceTypeDefinition(props.resourceType);
+
+  const supportsFleetScope: boolean =
+    FleetAlertPolicyBuilder.supportsFleetScope(props.resourceType);
+  const fleetScopeDefinition: FleetScopeDefinition | undefined =
+    FleetAlertPolicyBuilder.getFleetScopeDefinition(props.resourceType);
+  const isFleetScope: boolean =
+    supportsFleetScope && scope === MonitorRecommendationScope.Fleet;
 
   const recommendations: Array<MonitorRecommendation> =
     MonitorRecommendationCatalog.getRecommendations(
@@ -310,154 +331,20 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     setError("");
 
     try {
-      const monitorStatusList: ListResult<MonitorStatus> =
-        await ModelAPI.getList({
-          modelType: MonitorStatus,
-          // A new monitor is set up with values that can be picked.
-          query: { isArchived: false },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            name: true,
-            isOperationalState: true,
-            isOfflineState: true,
-            priority: true,
-          },
-          sort: {
-            priority: SortOrder.Ascending,
-          },
-        });
-
-      const onlineStatus: MonitorStatus | undefined =
-        monitorStatusList.data.find((item: MonitorStatus) => {
-          return item.isOperationalState;
-        });
-      const offlineStatus: MonitorStatus | undefined =
-        monitorStatusList.data.find((item: MonitorStatus) => {
-          return item.isOfflineState;
-        });
-
-      const incidentSeverityList: ListResult<IncidentSeverity> =
-        await ModelAPI.getList({
-          modelType: IncidentSeverity,
-          // A new monitor is set up with values that can be picked.
-          query: { isArchived: false },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { name: true, order: true, color: true },
-          sort: { order: SortOrder.Ascending },
-        });
-
-      const alertSeverityList: ListResult<AlertSeverity> =
-        await ModelAPI.getList({
-          modelType: AlertSeverity,
-          // A new monitor is set up with values that can be picked.
-          query: { isArchived: false },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { name: true, order: true, color: true },
-          sort: { order: SortOrder.Ascending },
-        });
-
       /*
-       * Every one of these is required to build a valid monitor step. A
-       * project missing any of them cannot create monitors at all, so fail
-       * with a specific message rather than letting a non-null assertion throw
-       * an opaque one (which is what the monitor create form does today).
+       * The statuses and severities every recommended monitor is built
+       * with, and what the create panel offers - read as a cloud account's
+       * Recommendations reads them (MonitorRecommendationProjectSetup).
        */
-      if (!onlineStatus?._id) {
-        throw new Error(
-          translator.translateTemplate(
-            "This project has no operational monitor status. Add one under Monitors → Settings → Monitor Status.",
-          ),
-        );
-      }
-      if (!offlineStatus?._id) {
-        throw new Error(
-          translator.translateTemplate(
-            "This project has no offline monitor status. Add one under Monitors → Settings → Monitor Status.",
-          ),
-        );
-      }
-      if (!incidentSeverityList.data[0]?._id) {
-        throw new Error(
-          translator.translateTemplate(
-            "This project has no incident severity. Add one under Incidents → Settings → Incident Severity.",
-          ),
-        );
-      }
-      if (!alertSeverityList.data[0]?._id) {
-        throw new Error(
-          translator.translateTemplate(
-            "This project has no alert severity. Add one under Alerts → Settings → Alert Severity.",
-          ),
-        );
-      }
+      const setup: MonitorRecommendationProjectSetup =
+        await loadMonitorRecommendationProjectSetup(translator);
 
-      const defaults: ProjectDefaults = {
-        onlineMonitorStatusId: new ObjectID(onlineStatus._id),
-        offlineMonitorStatusId: new ObjectID(offlineStatus._id),
-        defaultMonitorStatusId: new ObjectID(onlineStatus._id),
-        defaultIncidentSeverityId: new ObjectID(
-          incidentSeverityList.data[0]._id,
-        ),
-        defaultAlertSeverityId: new ObjectID(alertSeverityList.data[0]._id),
-      };
+      const defaults: ProjectDefaults = setup.defaults;
 
       setProjectDefaults(defaults);
-
-      setIncidentSeverityOptions(
-        incidentSeverityList.data.map((item: IncidentSeverity) => {
-          return {
-            id: new ObjectID(item._id!),
-            name: item.name!,
-            order: item.order,
-            color: DropdownUtil.toOptionColor(item.color),
-          };
-        }),
-      );
-      setAlertSeverityOptions(
-        alertSeverityList.data.map((item: AlertSeverity) => {
-          return {
-            id: new ObjectID(item._id!),
-            name: item.name!,
-            order: item.order,
-            color: DropdownUtil.toOptionColor(item.color),
-          };
-        }),
-      );
-
-      const onCallPolicyList: ListResult<OnCallDutyPolicy> =
-        await ModelAPI.getList({
-          modelType: OnCallDutyPolicy,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { name: true },
-          sort: { name: SortOrder.Ascending },
-        });
-
-      setOnCallPolicyDropdownOptions(
-        onCallPolicyList.data.map((item: OnCallDutyPolicy) => {
-          return { value: item._id!, label: item.name! };
-        }),
-      );
-
-      const labelList: ListResult<Label> = await ModelAPI.getList({
-        modelType: Label,
-        // A new monitor is set up with values that can be picked.
-        query: { isArchived: false },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        select: { name: true },
-        sort: { name: SortOrder.Ascending },
-      });
-
-      setLabelDropdownOptions(
-        labelList.data.map((item: Label) => {
-          return { value: item._id!, label: item.name! };
-        }),
-      );
+      setIncidentSeverityOptions(setup.incidentSeverityOptions);
+      setAlertSeverityOptions(setup.alertSeverityOptions);
+      setHasOnCallPolicies(setup.hasOnCallPolicies);
 
       await Promise.all([loadCoverage(defaults), loadDismissals()]);
     } catch (err) {
@@ -477,49 +364,39 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     }
 
     /*
-     * Only the monitor types used by this resource's catalog can cover a
-     * recommendation. Most resources have one; RUM deliberately spans metric,
-     * trace and exception monitors. Keep the queries narrow without assuming
-     * a resource maps to exactly one evaluator.
+     * Decided by the server, with a query over every monitor the reader may
+     * read (#11074): each recommendation is asked about with the type of
+     * monitor that can cover it - most resources have one; RUM spans
+     * metric, trace and exception monitors. The page read the first 10,000
+     * monitors of each type, so a monitor past them never covered anything.
      */
-    const monitorLists: Array<ListResult<Monitor>> = await Promise.all(
-      definition.monitorTypes.map(async (monitorType: MonitorType) => {
-        return await ModelAPI.getList({
-          modelType: Monitor,
-          query: { monitorType: monitorType },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { name: true, monitorSteps: true },
-          sort: { name: SortOrder.Ascending },
-        });
-      }),
-    );
-
-    const monitors: Array<Monitor> = monitorLists.flatMap(
-      (monitorList: ListResult<Monitor>) => {
-        return monitorList.data;
-      },
-    );
-
-    setCoveredMonitorIds(
-      MonitorRecommendationUtil.getCoveredRecommendationMonitorIds({
+    const [singleCoverage, fleetCoverage]: [
+      Map<string, ObjectID>,
+      Map<string, ObjectID>,
+    ] = await Promise.all([
+      MonitorRecommendationCoverageApi.getCoveredRecommendationMonitorIds({
         recommendations: recommendations,
-        existingMonitors: monitors
-          .filter((monitor: Monitor) => {
-            return Boolean(monitor.id);
-          })
-          .map((monitor: Monitor) => {
-            return {
-              monitorId: monitor.id!,
-              monitorSteps:
-                MonitorRecommendationCreateUtil.getExistingMonitorSteps([
-                  monitor,
-                ]) as Array<MonitorStep>,
-            };
-          }),
         args: buildArgs(defaults),
       }),
-    );
+      supportsFleetScope
+        ? MonitorRecommendationCoverageApi.getFleetCoveredRecommendationMonitorIds(
+            {
+              recommendations: recommendations,
+              args: {
+                onlineMonitorStatusId: defaults.onlineMonitorStatusId,
+                offlineMonitorStatusId: defaults.offlineMonitorStatusId,
+                defaultIncidentSeverityId: defaults.defaultIncidentSeverityId,
+                defaultAlertSeverityId: defaults.defaultAlertSeverityId,
+              },
+            },
+          ).catch((): Map<string, ObjectID> => {
+            return new Map<string, ObjectID>();
+          })
+        : Promise.resolve(new Map<string, ObjectID>()),
+    ]);
+
+    setCoveredMonitorIds(singleCoverage);
+    setFleetCoveredMonitorIds(fleetCoverage);
   };
 
   type LoadDismissalsFunction = () => Promise<void>;
@@ -592,15 +469,32 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     setActionError("");
     setCreateProgress(null);
 
-    const plan: Array<MonitorRecommendationCreatePlanItem> =
-      MonitorRecommendationCreateUtil.buildCreatePlan({
-        recommendations: recommendations,
-        selectedRecommendationIds: creatableRecommendationIds,
-        args: buildArgs(projectDefaults),
-        resourceDisplayName: props.resourceDisplayName,
-        defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
-        notificationSettings: notificationSettings,
-      });
+    const plan: Array<MonitorRecommendationCreatePlanItem> = isFleetScope
+      ? FleetAlertPolicyBuilder.buildFleetCreatePlan({
+          recommendations: recommendations,
+          selectedRecommendationIds: creatableRecommendationIds,
+          args: {
+            onlineMonitorStatusId: projectDefaults.onlineMonitorStatusId,
+            offlineMonitorStatusId: projectDefaults.offlineMonitorStatusId,
+            defaultIncidentSeverityId:
+              projectDefaults.defaultIncidentSeverityId,
+            defaultAlertSeverityId: projectDefaults.defaultAlertSeverityId,
+          },
+          defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
+          notificationSettings: notificationSettings,
+          coveredRecommendationIds: new Set<string>(
+            fleetCoveredMonitorIds.keys(),
+          ),
+        })
+      : MonitorRecommendationCreateUtil.buildCreatePlan({
+          recommendations: recommendations,
+          selectedRecommendationIds: creatableRecommendationIds,
+          args: buildArgs(projectDefaults),
+          resourceDisplayName: props.resourceDisplayName,
+          defaultMonitorStatusId: projectDefaults.defaultMonitorStatusId,
+          notificationSettings: notificationSettings,
+          linkMonitor: props.linkCreatedMonitor,
+        });
 
     /*
      * The side over already disables its submit until this is ticked. Repeated
@@ -722,6 +616,9 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     }
+
+    // The side menu's badge counts what is left again.
+    notifyRecommendationsChanged();
   };
 
   type DismissFunction = () => Promise<void>;
@@ -754,6 +651,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
       setSelectedRecommendationIds(selected);
 
       await loadDismissals();
+      notifyRecommendationsChanged();
       setDismissTarget(null);
       setDismissalReason("");
     } catch (err) {
@@ -777,6 +675,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     try {
       await RecommendationDismissalUtil.restore(viewModel.dismissalId);
       await loadDismissals();
+      notifyRecommendationsChanged();
     } catch (err) {
       setActionError(API.getFriendlyMessage(err));
     }
@@ -862,7 +761,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
   }, [isLoading]);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <CardListSkeleton />;
   }
 
   if (error) {
@@ -900,10 +799,30 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
     );
   }
 
+  const effectiveCoveredMonitorIds: Map<string, ObjectID> = (() => {
+    if (isFleetScope) {
+      return fleetCoveredMonitorIds;
+    }
+
+    if (fleetCoveredMonitorIds.size === 0) {
+      return coveredMonitorIds;
+    }
+
+    const merged: Map<string, ObjectID> = new Map<string, ObjectID>(
+      coveredMonitorIds,
+    );
+    for (const [recommendationId, monitorId] of fleetCoveredMonitorIds) {
+      if (!merged.has(recommendationId)) {
+        merged.set(recommendationId, monitorId);
+      }
+    }
+    return merged;
+  })();
+
   const viewModels: Array<RecommendationViewModel> =
     RecommendationFilterUtil.buildViewModels({
       recommendations: recommendations,
-      coveredMonitorIds: coveredMonitorIds,
+      coveredMonitorIds: effectiveCoveredMonitorIds,
       dismissals: dismissals,
     });
 
@@ -933,6 +852,69 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
 
   const selectedWarningCount: number =
     selectedRecommendations.length - selectedCriticalCount;
+
+  /*
+   * Whether the person may create monitors at all. A member whose role may
+   * not still sees what is recommended and what is set up, and every Create
+   * says why it is locked, as every Create of a monitor does
+   * (PermissionGate); nothing is sent that the server would refuse. While
+   * the permission snapshot is still loading there is nothing honest to
+   * say, so the buttons stay as they are. Said of monitors, as the buttons
+   * it locks make them, not "this Monitor".
+   */
+  const monitorCreateGate: PermissionGateResult = PermissionGate.check(
+    new Monitor(),
+    ModelAction.Create,
+    { sentence: CREATE_MONITORS_LOCKED_SENTENCE },
+  );
+  const createLockReason: string | undefined =
+    !monitorCreateGate.isAllowed && monitorCreateGate.disabledReason
+      ? monitorCreateGate.disabledReason
+      : undefined;
+
+  const createButton: CardButtonSchema = {
+    /*
+     * "Create 0 Selected" was the label the page wore most of the
+     * time, since nothing is selected when it loads. A disabled
+     * button counting to zero reads as broken rather than as waiting.
+     */
+    title:
+      selectedRecommendations.length > 0
+        ? translator.translateTemplate("Create {{count}} Selected", {
+            count: translator.formatNumber(selectedRecommendations.length),
+          })
+        : "Create Monitors",
+    icon: IconProp.Add,
+    /*
+     * Plain. Once anything is selected the bar pinned under the list
+     * carries the same action as the page's one primary button, and
+     * two filled "Create" buttons on one screen read as two different
+     * things to do. With nothing selected the next step is to pick,
+     * not to press.
+     */
+    buttonStyle: ButtonStyleType.NORMAL,
+    disabled: selectedRecommendations.length === 0,
+    tooltip:
+      selectedRecommendations.length === 0
+        ? "Pick at least one recommendation below first."
+        : undefined,
+    onClick: openCreatePanel,
+  };
+
+  /*
+   * No Create at all while nothing is recommended: a button that can never
+   * be pressed beside a list that says why it is empty is one more thing
+   * to read.
+   */
+  const gatedCreateButton: CardButtonSchema | null =
+    counts.total > 0
+      ? PermissionGate.gateCardButton(
+          createButton,
+          new Monitor(),
+          ModelAction.Create,
+          { sentence: CREATE_MONITORS_LOCKED_SENTENCE },
+        )
+      : null;
 
   type GetMonitorRouteFunction = (monitorId: ObjectID) => Route;
 
@@ -1024,42 +1006,14 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
       <MonitorPayAsYouGoCard />
       <Card
         title="Recommended Monitors"
-        description={translator.translateTemplate(
-          "Monitors OneUptime recommends for this {{resourceName}}, based on the telemetry the agent already sends. Pick the ones you want, choose who gets paged, and create them in one step.",
-          { resourceName: resourceName },
-        )}
-        buttons={[
-          {
-            /*
-             * "Create 0 Selected" was the label the page wore most of the
-             * time, since nothing is selected when it loads. A disabled
-             * button counting to zero reads as broken rather than as waiting.
-             */
-            title:
-              selectedRecommendations.length > 0
-                ? translator.translateTemplate("Create {{count}} Selected", {
-                    count: translator.formatNumber(
-                      selectedRecommendations.length,
-                    ),
-                  })
-                : "Create Monitors",
-            icon: IconProp.Add,
-            /*
-             * Plain. Once anything is selected the bar pinned under the list
-             * carries the same action as the page's one primary button, and
-             * two filled "Create" buttons on one screen read as two different
-             * things to do. With nothing selected the next step is to pick,
-             * not to press.
-             */
-            buttonStyle: ButtonStyleType.NORMAL,
-            disabled: selectedRecommendations.length === 0,
-            tooltip:
-              selectedRecommendations.length === 0
-                ? "Pick at least one recommendation below first."
-                : undefined,
-            onClick: openCreatePanel,
-          },
-        ]}
+        description={
+          props.cardDescription ||
+          translator.translateTemplate(
+            "Monitors OneUptime recommends for this {{resourceName}}, based on the telemetry the agent already sends. Pick the ones you want, choose who gets paged, and create them in one step.",
+            { resourceName: resourceName },
+          )
+        }
+        buttons={gatedCreateButton ? [gatedCreateButton] : []}
       >
         <div className="space-y-6">
           {actionError ? <ErrorMessage message={actionError} /> : <></>}
@@ -1092,12 +1046,95 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
             <></>
           )}
 
-          <RecommendationToolbar
-            counts={counts}
-            filterState={filterState}
-            isDisabled={isCreating}
-            onFilterStateChange={setFilterState}
-          />
+          {supportsFleetScope && counts.total > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5"
+              data-testid="recommendations-scope-switcher"
+            >
+              <div
+                role="radiogroup"
+                aria-label={translator.translateText("Alert scope")}
+                className="inline-flex rounded-md bg-gray-200 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isFleetScope}
+                  disabled={isCreating}
+                  data-testid="recommendations-scope-single"
+                  onClick={() => {
+                    if (scope !== MonitorRecommendationScope.SingleResource) {
+                      setScope(MonitorRecommendationScope.SingleResource);
+                      setSelectedRecommendationIds(new Set<string>());
+                    }
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    !isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateTemplate("This {{resourceName}} only", {
+                    resourceName: resourceName,
+                  })}
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isFleetScope}
+                  disabled={isCreating}
+                  data-testid="recommendations-scope-fleet"
+                  onClick={() => {
+                    if (scope !== MonitorRecommendationScope.Fleet) {
+                      setScope(MonitorRecommendationScope.Fleet);
+                      setSelectedRecommendationIds(new Set<string>());
+                    }
+                  }}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                    isFleetScope
+                      ? "bg-white text-gray-900 shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  {translator.translateTemplate("Fleet-wide ({{fleetLabel}})", {
+                    fleetLabel: fleetScopeDefinition
+                      ? translator.translateText(
+                          fleetScopeDefinition.fleetLabel,
+                        ) || fleetScopeDefinition.fleetLabel
+                      : translator.translateText("All Resources") ||
+                        "All Resources",
+                  })}
+                </button>
+              </div>
+              <span className="text-xs text-gray-600">
+                {isFleetScope
+                  ? translator.translateText(
+                      "Creates one fleet-wide monitor per alert covering all matching resources, including new ones automatically.",
+                    )
+                  : translator.translateText(
+                      "Switch to Fleet-wide to cover every resource of this type with one monitor per alert.",
+                    )}
+              </span>
+            </div>
+          ) : (
+            <></>
+          )}
+
+          {/*
+           * Tiles, search and filters only once there is something to count
+           * and narrow: four zeros and a search box above "No
+           * recommendations ... yet" said the same thing five more times.
+           */}
+          {counts.total > 0 ? (
+            <RecommendationToolbar
+              counts={counts}
+              filterState={filterState}
+              isDisabled={isCreating}
+              onFilterStateChange={setFilterState}
+            />
+          ) : (
+            <></>
+          )}
 
           {groups.length === 0 ? (
             getEmptyState()
@@ -1175,7 +1212,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               <></>
             )}
           </div>
-          <div className="flex flex-none items-center [&>button]:w-auto">
+          <div className="flex flex-none items-center">
             <Button
               title="Clear"
               buttonStyle={ButtonStyleType.NORMAL}
@@ -1193,8 +1230,11 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
                 },
                 selectedRecommendations.length,
               )}
+              isTitleTranslated={true}
               icon={IconProp.Add}
               buttonStyle={ButtonStyleType.PRIMARY}
+              disabled={Boolean(createLockReason)}
+              tooltip={createLockReason}
               onClick={openCreatePanel}
             />
           </div>
@@ -1210,9 +1250,38 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               return viewModel.recommendation;
             },
           )}
-          resourceLabel={definition.resourceLabel}
-          onCallPolicyDropdownOptions={onCallPolicyDropdownOptions}
-          labelDropdownOptions={labelDropdownOptions}
+          resourceLabel={
+            isFleetScope && fleetScopeDefinition
+              ? fleetScopeDefinition.fleetLabel
+              : definition.resourceLabel
+          }
+          description={
+            isFleetScope
+              ? translator.translateTemplate(
+                  "Creates one fleet-wide monitor per alert for {{fleetLabel}}. Each rule alerts per resource and automatically covers newly connected ones.",
+                  {
+                    fleetLabel: fleetScopeDefinition
+                      ? translator.translateText(
+                          fleetScopeDefinition.fleetLabel,
+                        ) || fleetScopeDefinition.fleetLabel
+                      : translator.translateText("All Resources") ||
+                        "All Resources",
+                  },
+                )
+              : undefined
+          }
+          monitorNames={
+            isFleetScope
+              ? selectedRecommendations.map(
+                  (viewModel: RecommendationViewModel): string => {
+                    return FleetAlertPolicyBuilder.getFleetMonitorName({
+                      recommendation: viewModel.recommendation,
+                    });
+                  },
+                )
+              : undefined
+          }
+          hasOnCallPolicies={hasOnCallPolicies}
           incidentSeverityOptions={incidentSeverityOptions}
           alertSeverityOptions={alertSeverityOptions}
           isCreating={isCreating}
@@ -1265,6 +1334,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
           title={translator.translateTemplate('Dismiss "{{name}}"?', {
             name: dismissTarget.recommendation.name,
           })}
+          isTitleTranslated={true}
           description={
             <div className="space-y-3">
               <p className="text-sm text-gray-500">

@@ -102,7 +102,7 @@ Sätt `vapid.privateKey` eller `vapid.existingSecret.name`, inte båda: chartet 
 | OneUptime → webbläsarens push-tjänst | HTTPS-slutpunkten som lagras i webbläsarens push-prenumeration | HTTPS / normalt TCP 443 | Web Push. |
 | Mobilapp eller webbläsare → OneUptime | Ditt värdnamn för OneUptime | HTTPS / TCP 443 | Logga in, registrera enheten och öppna aviseringslänkar. |
 
-Om du ändrar `PUSH_NOTIFICATION_RELAY_URL` tillåter du dess målvärdnamn och den konfigurerade porten. Ett eget relä måste implementera OneUptimes relä-API. Dessa standardvärden och växlingen mellan relä och direkt leverans definieras i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/master/config.example.env) och [push-tjänsten](https://github.com/OneUptime/oneuptime/blob/master/packages/Common/Server/Services/PushNotificationService.ts). Direkta Expo-begäranden använder den slutpunkt som dokumenteras i [Expos guide för att skicka](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime läser leveranskvitton från reläet på samma adress, med `/receipts` i stället för `/send`. Ett relä utan den routen levererar fortfarande pushar; en enhet vars app har tagits bort upptäcks då först när en senare push till den avvisas.
+Om du ändrar `PUSH_NOTIFICATION_RELAY_URL` tillåter du dess målvärdnamn och den konfigurerade porten. Ett eget relä måste implementera OneUptimes relä-API. Dessa standardvärden och växlingen mellan relä och direkt leverans definieras i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) och [push-tjänsten](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Direkta Expo-begäranden använder den slutpunkt som dokumenteras i [Expos guide för att skicka](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime läser leveranskvitton från reläet på samma adress, med `/receipts` i stället för `/send`. Ett relä utan den routen levererar fortfarande pushar; en enhet vars app har tagits bort upptäcks då först när en senare push till den avvisas.
 
 En egeninstallerad OneUptime-server vidarebefordrar pushar åt andra servrar bara med `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` och en egen `EXPO_ACCESS_TOKEN`; utan inställningen svarar den 404 på den adressen. Slå bara på den på servern som dina andra OneUptime-servrar skickar genom, och låt bara de servrarna nå den adressen.
 
@@ -119,6 +119,10 @@ Enheternas anslutning är ett separat krav. iOS-enheter behöver åtkomst till A
 :::
 
 För mobila pushar läser OneUptime också Expos leveranskvitto ungefär 15 minuter efter varje push: en push som aldrig nådde enheten visas då som inte levererad i push-loggen och, för ett jourlarm, på jourtidslinjen.
+
+## Skicka en test-push
+
+En huvudadministratör kan kontrollera push från serverns sida: **Skicka test-push** under **Admin Dashboard > Inställningar > Push-aviseringar** skickar en test-push till de telefoner och webbläsare hen har registrerat, och till ingen annan. När inget kan skickas säger den varför: push är avstängt, inget är registrerat eller servern saknar VAPID-nycklar för en webbläsare.
 
 ## Stänga av push för hela servern
 
@@ -137,7 +141,7 @@ För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal]
 
 Som standard rättar sig en push-avisering efter telefonen: en telefon på ljudlöst förblir tyst, och Stör ej håller tillbaka aviseringen. För den som har jour är det fel standard klockan tre på natten, så mobilappen erbjuder en inställning per enhet – **Settings > Notifications > Critical On-Call Alerts** – som låter *bara jourlarm* spela ett ljud genom båda.
 
-Omfattningen är medvetet snäv. Bara larm som en aviseringsregel för jour skapar kan komma i fråga. Ägarprenumerationer, meddelanden om publicerade anteckningar, uppdateringar om tillståndsändringar och övervakaraviseringar eskaleras aldrig, oavsett vad den här inställningen säger.
+Omfattningen är medvetet snäv. Bara larm som en aviseringsregel för jour skapar kan komma i fråga. Ägarprenumerationer, meddelanden om publicerade anteckningar, uppdateringar om tillståndsändringar och monitoraviseringar eskaleras aldrig, oavsett vad den här inställningen säger.
 
 ```mermaid title="När ett jourlarm ringer igenom tyst läge"
 flowchart TB
@@ -159,7 +163,7 @@ flowchart TB
 Fyra saker måste alla stämma för att ett larm ska åsidosätta tyst läge. Saknas någon av dem levereras larmet ändå – bara tyst.
 
 1. **Personen har slagit på det för den enheten.** Lagras per enhet, av som standard, i `UserPush.isCriticalAlertEnabled`. En persons telefon och surfplatta är separata beslut. Versioner av appen nyare än 1.6.0 rapporterar det igen varje gång de öppnas, som avstängt så länge telefonens egna inställningar inte tillåter kritiska larm, så att enhetslistan visar vad telefonen verkligen kommer att göra.
-2. **Jourregeln som skickade larmet ber om det.** Under **Användarinställningar > Jourregler** står varje regel som aviserar en telefon på ”Kritiskt larm”, som är standard, eller på ”Normal”, som följer telefonens ljudinställningar – så kan en person väckas av en kritisk incident och aviseras tyst om en mindre. Lagras per regel i `UserNotificationRule.pushNotificationLevel`.
+2. **Jourregeln som skickade larmet ber om det.** Under **Användarinställningar > Så når man mig** står varje regel som aviserar en telefon på ”Kritiskt larm”, som är standard, eller på ”Normal”, som följer telefonens ljudinställningar – så kan en person väckas av en kritisk incident och aviseras tyst om en mindre. Lagras per regel i `UserNotificationRule.pushNotificationLevel`.
 3. **Servern markerar larmet som kritiskt.** Den skickar APNs kritiska ljud-payload plus `interruptionLevel: critical` för iOS, och använder en kritisk aviseringskanal för Android: `oncall_critical`, eller det valda larmets egen kanal (se [Välja larmljud](#välja-larmljud)).
 4. **Operativsystemet tillåter det**, och det är här de två plattformarna skiljer sig.
 
@@ -204,7 +208,7 @@ En enhet behåller systemljudet tills den kör en version av appen som erbjuder 
 
 ### Upprepa ett larm tills det bekräftas
 
-En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Användarinställningar > Jourregler** anger du **Upprepa tills bekräftad** när du lägger till en push-regel, eller ändrar det senare på regelns rad: varje minut, eller med 2, 3, 5, 10, 15 eller 30 minuters mellanrum. Larmet skickas igen med det intervallet, högst 10 gånger till, och slutar så snart incidenten, larmet eller episoden har bekräftats. Lagras per regel i `UserNotificationRule.repeatEveryMinutes`, där 0, som är standard, skickar larmet en gång.
+En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Användarinställningar > Så når man mig** anger du **Upprepa tills bekräftad** när du lägger till en push-regel, eller ändrar det senare på regelns rad: varje minut, eller med 2, 3, 5, 10, 15 eller 30 minuters mellanrum. Larmet skickas igen med det intervallet, högst 10 gånger till, och slutar så snart incidenten, larmet eller episoden har bekräftats. Ett larm som fortsätter efter en bekräftelse, som ett nytt larm, upprepas tills någon det har larmat svarar eller incidenten, larmet eller episoden är löst: [När flera policyer larmar](/docs/on-call/policies#när-flera-policyer-larmar) räknar upp dem. Lagras per regel i `UserNotificationRule.repeatEveryMinutes`, där 0, som är standard, skickar larmet en gång.
 
 ## Felsökning
 
@@ -225,7 +229,7 @@ En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Anv
 ### Kritiska larm åsidosätter inte tyst läge
 
 - Kontrollera att reglaget är på för **den** enheten – inställningen gäller per enhet, och en ominstallation eller en ny telefon som konfigurerats från början skapar en ny enhetsregistrering (en telefon som konfigurerats från en säkerhetskopia av den gamla tar över den gamla telefonens registrering så snart den inte längre tar emot aviseringar, med den inställning appen hade)
-- Kontrollera jourregeln för den allvarlighetsgraden under **Användarinställningar > Jourregler**: en push-regel på ”Normal” följer telefonens ljudinställningar, oavsett vad enhetens reglage säger
+- Kontrollera jourregeln för den allvarlighetsgraden under **Användarinställningar > Så når man mig**: en push-regel på ”Normal” följer telefonens ljudinställningar, oavsett vad enhetens reglage säger
 - **iOS**: bekräfta att bygget har Apples entitlement för kritiska larm (se ovan), och att Critical Alerts är tillåtet under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access
 - **Android**: om du har valt ett larmljud måste även dess egen aviseringskanal få åsidosätta Stör ej; appens skärm Alarm sound talar om när den inte får det
@@ -252,6 +256,10 @@ Via push-reläet (ingen `EXPO_ACCESS_TOKEN`) fungerar detta på samma sätt: rel
 
 Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:hello@oneuptime.com) med felen från dina OneUptime-loggar.
 
+### Admin Dashboard säger att push misslyckas
+
+Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står sedan när, och vad som svarades. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande. Skicka en test-push för att kontrollera.
+
 ## Nästa steg
 
 :::cards
@@ -259,4 +267,5 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 - [Felsökning av mobilappen](/docs/mobile-desktop-apps/faq-troubleshooting): Åtgärda problem med inloggning och aviseringar på telefonen.
 - [Eskaleringsregler](/docs/on-call/escalation-rules): Bestäm vem som larmas, och när.
 - [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access): Vad din server får nå i ditt eget nätverk.
+- [Mätvärden för aviseringsleverans](/docs/self-hosted/notification-delivery-metrics): Räkna de push-aviseringar som Apple och Google tar emot, och dem de avvisar.
 :::

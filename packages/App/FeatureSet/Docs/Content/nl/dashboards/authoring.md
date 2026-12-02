@@ -11,7 +11,7 @@ Om een dashboard te maken, open je **Producten → Dashboards** en klik je op **
 
 ## Voordat je begint
 
-Projecteigenaren en -beheerders kunnen elk dashboard maken en bewerken. Alle anderen hebben een teammachtiging nodig: `CreateDashboard` om dashboards te maken en `EditDashboard` om ze te wijzigen. Projectleden en kijkers kunnen dashboards lezen zonder een van beide. Wie een dashboard niet mag bewerken, opent toch het menu **⋯**, waar **Dashboard bewerken** vergrendeld is en zegt welke machtiging nodig is.
+Projecteigenaren en Projectbeheerders kunnen elk dashboard maken en bewerken. Alle anderen hebben een teammachtiging nodig: `CreateDashboard` om dashboards te maken en `EditDashboard` om ze te wijzigen. Projectleden en Kijkers kunnen dashboards lezen zonder een van beide. Wie een dashboard niet mag bewerken, opent toch het menu **⋯**, waar **Dashboard bewerken** vergrendeld is en zegt welke machtiging nodig is.
 
 ## Het dashboard maken
 
@@ -37,11 +37,13 @@ De sjablonen, per categorie waaronder de kiezer ze toont:
 
 | Categorie | Sjablonen |
 | --- | --- |
-| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| Bewaking en APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidentrespons | Incident Dashboard, Alert Dashboard |
-| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastructuur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Aanbevolen** bevat Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard en Metrics Dashboard. Een sjabloon is een beginpunt, geen koppeling: zodra het dashboard is gemaakt, pas je het aan zoals je wilt. Het sjabloon werkt het later niet meer bij.
+
+Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Resourcetype](/docs/dashboards/variables#telemetry-attribute) van zijn variabele: een Docker Swarm Dashboard in een project zonder swarm blijft leeg, en zegt dat, in plaats van de containers en logs van al het andere te tonen.
 
 ## Bewerken en opslaan
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-Je wijzigingen zijn alleen van jou totdat je ze opslaat. Tijdens het bewerken wordt niets opgeslagen, dus anderen zien het dashboard zoals het was.
+Je wijzigingen zijn alleen van jou totdat je ze opslaat. Tijdens het bewerken wordt niets opgeslagen, dus anderen zien het dashboard zoals het was. Zodra je iets wijzigt, toont de werkbalk **Niet-opgeslagen wijzigingen** waar **Bewerken** stond.
 
 - **Wijzigingen opslaan** slaat de widgets, hun plaatsen en formaten, de variabelen, en de standaardperiode en het standaard automatisch vernieuwen in één keer op, en gaat terug naar leesmodus. Als het opslaan wordt geweigerd, bijvoorbeeld omdat je intussen de machtiging bent kwijtgeraakt, blijf je in bewerkmodus met je wijzigingen en staat de reden boven het raster.
-- **Annuleren** vraagt het eerst, omdat het je wijzigingen weggooit: **Wijzigingen verwerpen** gaat terug naar het dashboard zoals het was opgeslagen, en **Doorgaan met bewerken** brengt je terug naar je werk.
+- **Annuleren** gaat terug naar leesmodus. Als je iets hebt gewijzigd, vraagt het het eerst, omdat het je wijzigingen weggooit: **Wijzigingen verwerpen** gaat terug naar het dashboard zoals het was opgeslagen, en **Doorgaan met bewerken** brengt je terug naar je werk.
+
+Ook het dashboard verlaten met niet-opgeslagen wijzigingen vraagt het eerst. Een link in het zijmenu, het kruimelpad of de bovenste balk, of de knoppen Terug en Vooruit van je browser, openen **Verlaten zonder op te slaan?** met drie keuzes: **Wijzigingen opslaan** slaat het dashboard op en gaat dan door naar de pagina die je opende, **Doorgaan met bewerken** blijft op het dashboard met je wijzigingen, en **Wijzigingen verwerpen** gaat door zonder op te slaan. Wordt het opslaan geweigerd, dan blijf je op het dashboard en zegt de vraag waarom. Het tabblad sluiten of opnieuw laden vraagt het via het eigen dialoogvenster van je browser. Een dashboard dat je opende om te bewerken en niet wijzigde, vraagt niets, en een dashboard dat je net hebt opgeslagen ook niet.
 
 Tijdens het bewerken pauzeert het automatisch vernieuwen, en gaat een ingezoomd tijdsbereik terug naar het bereik dat je had gekozen.
 
@@ -76,7 +80,7 @@ Klik erop. De widget komt op de eerste vrije plek in het raster waar hij past, e
 
 ### Stel in wat hij toont
 
-Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Klaar**.
+Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te negeren.
 
 ### Zet hem op zijn plek
 
@@ -132,7 +136,13 @@ Inzoomen werkt alleen in leesmodus; in bewerkmodus verplaatst en schaalt slepen 
 
 ## Volledig scherm
 
-**⋯ → Volledig scherm** toont de widgets van het dashboard op het hele scherm, voor een scherm aan de muur of een vergadering. Druk op Esc om het te verlaten.
+Volledig scherm toont alleen het dashboard, op het hele scherm: de werkbalk en de widgets, zonder bovenste balk, zijmenu of kruimelpad eromheen. Alles werkt zoals op de pagina van het dashboard, en voor dezelfde mensen: bewerken, widgets toevoegen en verwijderen, het tijdsbereik, automatisch vernieuwen en de variabelen.
+
+- **Volledig scherm**, de vierkante knop aan het eind van de werkbalk van het dashboard, of **⋯ → Volledig scherm** toont het dashboard op volledig scherm. Ook je browser gaat naar volledig scherm, waar hij dat toestaat.
+- **Openen in nieuw tabblad**, in het menu **⋯** van het dashboard of in het menu **⋯** van een rij in de lijst **Dashboards**, opent het dashboard op volledig scherm in een eigen tabblad. In dat tabblad zet **Scherm vullen** ook je browser op volledig scherm.
+- **Volledig scherm afsluiten**, of Esc, gaat terug naar de pagina van het dashboard en haalt ook je browser uit volledig scherm. Na **Scherm vullen** haalt de eerste Esc alleen je browser uit volledig scherm.
+
+Een dashboard op volledig scherm heeft een eigen adres, dat eindigt op `?view=full-screen`: zet er een bladwijzer op of open het op een scherm aan de muur, en het dashboard opent op volledig scherm. Om meerdere dashboards na elkaar op een scherm te tonen, gebruik je een [afspeellijst](/docs/dashboards/playlists).
 
 ## Tips voor dashboards die goed blijven
 

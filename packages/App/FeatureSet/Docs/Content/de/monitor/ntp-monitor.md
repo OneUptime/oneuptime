@@ -33,7 +33,7 @@ Ein Server, der antwortet, wird nicht erneut gefragt, auch wenn er ohne gute Zei
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Monitore erstellen darf**: Project Owner, Project Admin, Project Member, Monitor Admin oder Monitor Member, oder eine eigene Rolle mit der Berechtigung Create Monitor.
+- **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied, oder eine eigene Rolle mit der Berechtigung Create Monitor.
 - **Eine Sonde, die UDP-Port 123 auf dem Server erreicht.** Jede Sonde kann einen öffentlichen Zeitserver prüfen. Für einen Server in einem privaten Netzwerk verwenden Sie eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk. Eine Firewall vor dem Server muss UDP durchlassen, nicht nur TCP, und zwar von den [IP-Adressen der Sonden von OneUptime Cloud](/docs/configuration/ip-addresses) oder von Ihrer benutzerdefinierten Sonde.
 
 ## Einen NTP-Monitor erstellen
@@ -43,21 +43,21 @@ Ein Server, der antwortet, wird nicht erneut gefragt, auch wenn er ohne gute Zei
 
 Gehen Sie zu **Monitore** und klicken Sie auf **Monitor erstellen**. Geben Sie unter **Monitortyp** `ntp` in das Suchfeld ein und wählen Sie **NTP**. Der Typ steht auch unter **Weitere Monitortypen**, in der Gruppe Netzwerk.
 
-### Einen Namen vergeben
-
-Geben Sie einen **Name** ein, zum Beispiel `GPS-Zeitserver`, und klicken Sie auf **Weiter**.
-
 ### Den Server eingeben
 
-Geben Sie unter **NTP-Server** den Hostnamen oder die IP-Adresse des Servers ein, zum Beispiel `time.example.com` oder `192.168.1.10`. Die Anfrage geht an Port 123. Für einen anderen Port öffnen Sie **Weitere Felder** und setzen **Port**.
+Geben Sie unter **NTP-Server** den Hostnamen oder die IP-Adresse des Servers ein, zum Beispiel `time.example.com` oder `192.168.1.10`. Die Anfrage geht an Port 123.
+
+### Einen Namen vergeben
+
+Der **Name** wird aus Ihrer Eingabe gefüllt, etwa mit `time.example.com`. Behalten Sie ihn oder geben Sie einen eigenen ein, etwa `GPS-Zeitserver`, und klicken Sie dann auf **Weiter**.
 
 ### Testen
 
-Klicken Sie auf **Monitor testen**, wählen Sie unter **Sonde auswählen** eine Sonde und klicken Sie auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, ob der Server geantwortet hat, ob er synchronisiert ist, sein Stratum und wie weit seine Uhr abweicht.
+Für einen anderen Port öffnen Sie **Weitere Felder** unter **Monitor-Ziel** und setzen **Port**. Klicken Sie auf **Monitor testen**: Der Test beginnt auf einer Sonde, die den Monitor prüft. Wählen Sie bei Bedarf unter **Sonde auswählen** eine andere und klicken Sie dann auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, ob der Server geantwortet hat, ob er synchronisiert ist, sein Stratum und wie weit seine Uhr abweicht. Es sagt auch, welches Kriterium die Antwort erfüllt und was folgen würde: der Status, der Vorfall oder die Warnung und wer benachrichtigt wird.
 
 ### Die Kriterien prüfen
 
-**Monitor-Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn der Server keine gute Zeit liefert, online, wenn er es tut. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
+**Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn der Server keine gute Zeit liefert, online, wenn er es tut. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
 
 ### Sonden wählen und erstellen
 
@@ -95,7 +95,7 @@ Ein Server, der die Zeit verweigert, sendet stattdessen ein **Kiss-o'-Death**: e
 
 ## Überwachungskriterien
 
-Kriterien entscheiden, wann der Server als online, eingeschränkt oder offline gilt, und ob dabei ein Vorfall erklärt oder ein Alarm erstellt wird. Jedes Kriterium prüft einen oder mehrere Filter:
+Kriterien entscheiden, wann der Server als online, eingeschränkt oder offline gilt, und ob dabei ein Vorfall erklärt oder eine Warnung erstellt wird. Jedes Kriterium prüft einen oder mehrere Filter:
 
 | Filter | Bedingungen | Was er prüft |
 | --- | --- | --- |
@@ -106,29 +106,29 @@ Kriterien entscheiden, wann der Server als online, eingeschränkt oder offline g
 | **NTP Response Time (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Von der Anfrage bis zur Antwort. |
 | **NTP Root Dispersion (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Die eigene Schätzung des Servers für seinen maximalen Fehler. |
 
-Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutreffen müssen oder **Beliebig** einer genügt. Die **Aktionen** eines Kriteriums legen fest, was es tut: den Monitorstatus ändern, einen Alarm erstellen, einen Vorfall erklären oder eine Kombination davon.
+Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutreffen müssen oder **Beliebig** einer genügt. Die **Aktionen** eines Kriteriums legen fest, was es tut: den Monitorstatus ändern, eine Warnung erstellen, einen Vorfall erklären oder eine Kombination davon.
 
 ### Standardkriterien
 
 Ein neuer NTP-Monitor beginnt mit zwei Kriterien:
 
-- **Offline** — der Server antwortet nicht, ist nicht synchronisiert, oder seine Uhr weicht `1000` ms oder mehr von der der Sonde ab. Der Monitor wird als **Offline** markiert und ein Vorfall namens „_Monitorname_ is not serving good time“ wird erstellt. Er löst sich selbst auf, sobald der Server wieder gute Zeit liefert.
+- **Offline** — der Server antwortet nicht, ist nicht synchronisiert, oder seine Uhr weicht `1000` ms oder mehr von der der Sonde ab. Der Monitor wird als **Offline** markiert und ein Vorfall namens „_Monitorname_ liefert keine korrekte Zeit“ wird erstellt. Er löst sich selbst auf, sobald der Server wieder gute Zeit liefert.
 - **Online** — der Server antwortet, ist synchronisiert und seine Uhr liegt innerhalb von `1000` ms an der der Sonde. Der Monitor wird als **Betriebsbereit** markiert.
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet. Ein Server, der mit der falschen Zeit antwortet, gilt bewusst als ausgefallen: Jeder Client, der ihm folgt, würde diese Zeit übernehmen.
 
 ### Über einen Zeitraum auswerten
 
-**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter jedem NTP-Filter. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu bewerten: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten (in Minuten)** ein Fenster von 2 bis 60 Minuten. Nur Prüfungen, auf die der Server geantwortet hat, haben ein Stratum, eine Abweichung und eine Root-Streuung. Ein Fenster ohne Antworten hat für diese Filter also keine Daten, und **Bei keinen Daten** entscheidet, was passiert.
+**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter jedem NTP-Filter. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu bewerten: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten** ein Fenster von 2 Minuten bis 24 Stunden. Nur Prüfungen, auf die der Server geantwortet hat, haben ein Stratum, eine Abweichung und eine Root-Streuung. Ein Fenster ohne Antworten hat für diese Filter also keine Daten, und **Bei keinen Daten** entscheidet, was passiert.
 
 ### Beispielkriterien
 
 | Ziel | Filter | Bedingung | Wert |
 | --- | --- | --- | --- |
-| Alarm, wenn ein GPS-Server auf eine Netzwerkquelle zurückfällt | **NTP Stratum** | **Größer als** | `1` |
-| Alarm, wenn die Uhr abdriftet | **NTP Clock Offset (in ms)** | **Größer als** | `100` |
-| Alarm, wenn die Fehlergrenze des Servers wächst | **NTP Root Dispersion (in ms)** | **Größer als** | `500` |
-| Alarm, wenn die Antworten langsam werden | **NTP Response Time (in ms)** | **Größer als** | `1000` |
+| Warnung, wenn ein GPS-Server auf eine Netzwerkquelle zurückfällt | **NTP Stratum** | **Größer als** | `1` |
+| Warnung, wenn die Uhr abdriftet | **NTP Clock Offset (in ms)** | **Größer als** | `100` |
+| Warnung, wenn die Fehlergrenze des Servers wächst | **NTP Root Dispersion (in ms)** | **Größer als** | `500` |
+| Warnung, wenn die Antworten langsam werden | **NTP Response Time (in ms)** | **Größer als** | `1000` |
 
 ## Fehlerbehebung
 
@@ -158,5 +158,5 @@ Die Sonde ist weit vom Server entfernt, oder der Weg ist in eine Richtung langsa
 - [Ping-Monitor](/docs/monitor/ping-monitor): Prüfen, ob der Host selbst erreichbar ist.
 - [Port-Monitor](/docs/monitor/port-monitor): Die TCP-Dienste auf demselben Host prüfen.
 - [Benutzerdefinierte Sonden](/docs/probe/custom-probe): Zeitserver im eigenen Netzwerk prüfen.
-- [Vorfall- und Alarm-Vorlagen](/docs/monitor/incident-alert-templating): Stratum und Abweichung in den Titel eines Vorfalls schreiben.
+- [Vorfall- und Warnungs-Vorlagen](/docs/monitor/incident-alert-templating): Stratum und Abweichung in den Titel eines Vorfalls schreiben.
 :::

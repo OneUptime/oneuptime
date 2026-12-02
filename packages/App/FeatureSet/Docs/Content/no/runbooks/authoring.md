@@ -11,9 +11,9 @@ Du skriver et runbook som en ordnet liste med trinn på siden **Trinn**. Denne s
 
 ## Før du begynner
 
-- **En rolle som skriver runbooks.** Project Owner, Project Admin og Runbook Admin oppretter runbooks og lagrer trinnene deres. Med detaljerte tillatelser trenger du **Create Runbook** og **Edit Runbook**. Se [Tillatelser](/docs/runbooks/configuration#tillatelser).
+- **En rolle som skriver runbooks.** Prosjekteier, Prosjektadministrator og Runbook-administrator oppretter runbooks og lagrer trinnene deres. Med detaljerte tillatelser trenger du **Create Runbook** og **Edit Runbook**. Se [Tillatelser](/docs/runbooks/configuration#tillatelser).
 - **En Runner, for Bash-, SSH- og kubectl-trinn.** Disse trinnene kjører på en [Runner](/docs/runbooks/agents) i din egen infrastruktur, aldri på OneUptime Worker. Installer en først. Et trinn som ikke velger noen Runner, kjører på [prosjektets standard-Runner](/docs/runbooks/agents#prosjektets-standard-runner), hvis du har angitt en; ellers kjører et JavaScript-trinn på en [global Runner](/docs/runbooks/agents#globale-runnere).
-- **En hemmelig variabel, for SSH- og kubectl-trinn.** Nøkkelen, passordet eller kubeconfigen et trinn logger på med, er en hemmelig [runbook-variabel](/docs/runbooks/variables). Project Owner og Project Admin oppretter variabler, og Runbook Admin velger dem i trinnene den skriver. Et kubectl-trinn kan i stedet bruke Runnerens egen tilgang.
+- **En hemmelig variabel, for SSH- og kubectl-trinn.** Nøkkelen, passordet eller kubeconfigen et trinn logger på med, er en hemmelig [runbook-variabel](/docs/runbooks/variables). Prosjekteier og Prosjektadministrator oppretter variabler, og Runbook-administrator velger dem i trinnene den skriver. Et kubectl-trinn kan i stedet bruke Runnerens egen tilgang.
 - **En LLM-leverandør, for AI-trinn.** Se [LLM-leverandører](/docs/ai/llm-provider).
 
 ## Opprett et runbook
@@ -37,7 +37,7 @@ Trinn kjører **i rekkefølge**. Du endrer rekkefølgen ved å dra et trinn i h�
 
 ### Lagre trinnene
 
-Klikk **Lagre trinn**. Inntil du gjør det, viser redigeringsverktøyet **Ulagrede endringer**. Når de er lagret, ser du **Lagret**, og runbooket er klart til å [kjøres](/docs/runbooks/running).
+Klikk **Lagre trinn**. Inntil du gjør det, viser redigeringsverktøyet **Ulagrede endringer**. Når de er lagret, ser du **Lagret**, og runbooket er klart til å [kjøres](/docs/runbooks/running). Å forlate trinnene før du har lagret, spør først. En lenke i sidemenyen, brødsmulestien eller topplinjen, eller nettleserens Tilbake- og Fremover-knapper, åpner **Forlate uten å lagre?** med tre valg: **Lagre endringer** lagrer trinnene og går deretter videre til siden du var på vei til, **Fortsett å redigere** blir ved trinnene med endringene dine, og **Forkast endringer** går videre uten å lagre. Lukker eller laster du inn fanen på nytt, spør nettleseren med sin egen dialog.
 :::
 
 ## Hvordan et trinn er bygd opp
@@ -64,7 +64,7 @@ Hvert trinn har disse feltene. Et automatisert trinn viser **Tittel** og innstil
 | [kubectl](#kubectl) | En Runner | En Runner og en kubeconfig-variabel eller Runnerens egen tilgang |
 | [AI](#ai) | OneUptime Worker | En LLM-leverandør |
 
-I hvert automatisert trinn nedenfor inneholder trinnets **Flere felt** først **Runner**, for et trinn som kjører på en, deretter **Krev godkjenning** og **Fortsett ved feil**, deretter trinnets egne innstillinger - headerne til et HTTP-kall, porten, passordfrasen for nøkkelen og vertsnøkkelen til et SSH-trinn, leverandøren og kontekstbryterne til et AI-trinn - og til slutt **Beskrivelse** og tidsavbruddene. Sammenslått nevner det Runneren til trinnet, så du ser hvor et trinn kjører uten å åpne det.
+I hvert automatisert trinn nedenfor inneholder trinnets **Flere felt** først **Runner**, for et trinn som kjører på en, deretter **Krev godkjenning** og **Fortsett ved feil**, deretter trinnets egne innstillinger - headerne og sertifikatinnstillingene til et HTTP-kall, porten, passordfrasen for nøkkelen og vertsnøkkelen til et SSH-trinn, leverandøren og kontekstbryterne til et AI-trinn - og til slutt **Beskrivelse** og tidsavbruddene. Sammenslått nevner det Runneren til trinnet, så du ser hvor et trinn kjører uten å åpne det.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Et utgående HTTP-kall, gjort av OneUptime Worker. Ingen Runner trengs.
 | **Metode** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` eller `HEAD`. | `GET` |
 | **URL** | Endepunktet som skal kalles. | Tom |
 | **Overskrifter (JSON)** | Under **Flere felt**. Et JSON-objekt, for eksempel `{ "Authorization": "Bearer ..." }`. Headere som ikke er gyldig JSON, får trinnet til å feile. | Ingen |
+| **Tillat selvsignerte sertifikater** | Under **Flere felt**. Når den er på, tar trinnet ethvert sertifikat serveren viser, så et selvsignert fungerer, men det kontrollerer verken vertsnavnet eller gyldighetsdatoene, og alle på nettverksstien kan lese forespørselen, hemmeligheter inkludert, og endre svaret. | Av |
+| **CA-sertifikat** | Under **Flere felt**, så lenge **Tillat selvsignerte sertifikater** er av. Sertifikatet, i PEM, til CA-en som signerte serverens sertifikat, eller serverens eget når det er selvsignert, eller én [runbook-variabel](/docs/runbooks/variables) som inneholder det. Trinnet stoler da bare på det sertifikatet, og kontrollerer fortsatt vertsnavnet og gyldighetsdatoene. | Ingen |
 | **Brødtekst** | Vises for `POST`, `PUT`, `PATCH` og `DELETE`. Sendes som JSON når den kan leses som JSON, ellers som tekst. | Ingen |
 | **Tidsavbrudd for forespørsel** | Hvor lenge det ventes på svar fra endepunktet før trinnet feiler. | 30 sekunder |
 
@@ -114,6 +116,23 @@ Nyttig til: å åpne en PagerDuty-hendelse, poste til en Slack-webhook, kalle AP
 > [!TIP]
 > Hold tokener utenfor trinnet. Lagre dem som hemmelige [runbook-variabler](/docs/runbooks/variables), og skriv `{{global.variables.NAME}}` der verdien skal stå, i URL-en, headerne eller bodyen. OneUptime sender forespørselen selv, så det setter også inn hemmeligheter, og svaret trinnet registrerer viser `[REDACTED]` i stedet. I JSON-headere eller en JSON-body settes en verdi inn i strengen sin, så et anførselstegn eller et linjeskift i den ikke ødelegger JSON-en.
 
+En server med et sertifikat den har signert selv, eller som din egen CA har signert, avvises til trinnet stoler på den, og ingenting sendes. Feilen til trinnet sier hva du må endre: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Lim inn sertifikatet som signerte det, i **CA-sertifikat**: CA-ens, eller serverens eget når det er selvsignert. Trinnet kontrollerer da serverens sertifikat mot det, vertsnavn og gyldighetsdatoer inkludert, så en server som bare utgir seg for å være din, fortsatt avvises. Slå på **Tillat selvsignerte sertifikater** bare når du ikke kan lime inn et. Begge gjelder bare forespørselen til dette trinnet, aldri et annet trinn, en annen forespørsel fra OneUptime eller tilkoblingen til en utgående proxy.
+
+Når mange trinn kaller tjenester som din egen CA har signert, lagrer du sertifikatet dens i en [runbook-variabel](/docs/runbooks/variables) og skriver bare `{{global.variables.INTERNAL_CA}}` i **CA-sertifikat**. Trinnet leser variabelen hver gang det kjører, så når CA-en endres, endrer du variabelen én gang. En vanlig variabel er nok, siden et sertifikat ikke er en hemmelighet; en hemmelig fungerer også, og skjules i det trinnet registrerer. En variabel som ikke finnes, eller som ikke inneholder noe sertifikat, får trinnet til å feile før noe sendes, og feilen nevner variabelen. Så lenge **Tillat selvsignerte sertifikater** er på, leser ikke trinnet variabelen.
+
+> [!TIP]
+> For heller å stole på din egen CA for alle forespørsler på én gang, monitorer inkludert, setter en selvhostet installasjon `NODE_EXTRA_CA_CERTS` på containerne sine.
+
+Gjennom API-et og Terraform er bryteren `allowSelfSignedCertificates` i trinnets konfigurasjon, `true` eller `false`, og CA-sertifikatet er dens `caCertificate`: PEM-en som tekst, eller én variabelreferanse alene. En lagring avvises når `caCertificate` er ingen av delene, eller inneholder en privat nøkkel.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Et bash-skript som kjøres med `bash -c <script>` på en [runbook-agent](/docs/runbooks/agents) i din egen infrastruktur. Bash kjører aldri på OneUptime Worker.
@@ -121,7 +140,7 @@ Et bash-skript som kjøres med `bash -c <script>` på en [runbook-agent](/docs/r
 | Felt | Hva det gjør | Standard |
 | --- | --- | --- |
 | **Runner** | Under **Flere felt**. Runneren som kjører trinnet. Bare den Runneren kan ta jobben. Globale Runnere kjører bare JavaScript-trinn. | Prosjektets standard-Runner, hvis du har angitt en |
-| **Bash-skript** | Skriptet. Output (stdout og stderr) registreres opptil 50 KB, og en exitkode som ikke er null, får trinnet til å feile. | — |
+| **Bash-skript** | Skriptet. Output (stdout og stderr) registreres opptil 50 KB, og en exitkode som ikke er null, får trinnet til å feile. Det kjører med Runnerens miljø, uten Runnerens egne `ONEUPTIME_RUNNER_`-innstillinger, nøkkelen inkludert; en nøkkel som et skript likevel skriver ut, lagres som `[REDACTED]`. | — |
 | **Tidsavbrudd for kjøring** | Hvor lenge Runneren lar skriptet kjøre før den dreper det med `SIGKILL`. Øk den for trinn som med god grunn tar minutter. | 30 sekunder |
 | **Tidsavbrudd for overtakelse** | Hvor lenge Workeren venter på at Runneren tar jobben. | 2 minutter |
 
@@ -138,7 +157,7 @@ if [[ "$HTTP_CODE" != "200" ]]; then
 fi
 ```
 
-Hvis den valgte Runneren er frakoblet når kjøringen når dette trinnet, venter trinnet opptil **claim timeout** (2 minutter som standard) og feiler deretter på grunn av tidsavbrudd. Legg til en agent under **Runbooks → Runbook-agenter** før du regner med et Bash-trinn.
+Hvis den valgte Runneren er offline når kjøringen når dette trinnet, venter trinnet opptil **claim timeout** (2 minutter som standard) og feiler deretter på grunn av tidsavbrudd. Legg til en agent under **Runbooks → Runbook-agenter** før du regner med et Bash-trinn.
 
 > [!TIP]
 > Hold passord og tokener utenfor skriptet. Lagre dem som hemmelige [runbook-variabler](/docs/runbooks/variables), og skriv `{{global.variables.NAME}}` der verdien skal stå: Runneren mottar skriptet med verdien satt inn, og trinnets utdata viser `[REDACTED]` i stedet.
@@ -176,7 +195,7 @@ Kjør kubectl-kommandoer mot en klynge. Skriptet kjører med bash på Runneren, 
 | --- | --- |
 | **Runner** | Under **Flere felt**. Runneren som kjører kubectl. Den må kunne nå klyngens API-server. Et trinn som ikke velger noen, kjører på prosjektets standard-Runner. |
 | **Kubeconfig** | Den hemmelige variabelen som holder klyngens kubeconfig, eller **Runnerens egen tilgang**: Runnerens egen kubeconfig, eller tjenestekontoen når den kjører i klyngen. Runneren skriver en kubeconfig til en fil bare den kan lese, og fjerner den når skriptet avsluttes. |
-| **Skript** | kubectl-kommandoene. Utdata fanges opp til 50 KB, og en avslutningskode som ikke er null, får trinnet til å feile. |
+| **Skript** | kubectl-kommandoene. Utdata fanges opp til 50 KB, og en avslutningskode som ikke er null, får trinnet til å feile. Som skriptet i et Bash-trinn kjører det uten Runnerens egne `ONEUPTIME_RUNNER_`-innstillinger. |
 | **Tidsavbrudd for kjøring** | Hvor lenge Runneren lar skriptet kjøre før den stopper det med `SIGKILL`. Standard 30 sekunder. |
 | **Tidsavbrudd for overtakelse** | Hvor lenge Workeren venter på at Runneren tar jobben. Standard 2 minutter. |
 
@@ -198,7 +217,7 @@ Be AI om å analysere, oppsummere eller bestemme noe midt i kjøringen. Svaret b
 | **Prompt** | Hva AI-en skal gjøre. For eksempel: "Gå gjennom outputen fra de forrige trinnene, og si om det er trygt å fortsette med utbedringen." |
 | **LLM-leverandør** | Valgfritt. **Prosjektstandard** bruker prosjektets standardleverandør. Fest en leverandør når trinnet trenger en bestemt modell, for eksempel en selvhostet modell for data som ikke skal forlate nettverket ditt. Se [LLM-leverandører](/docs/ai/llm-provider). |
 | **Ta med kontekst fra forrige trinn** | Når den er slått på, ser AI-en alt om trinnene som kjørte før dette: tittel, type, status, output og feilmeldinger. Den får opptil 4 000 tegn av hvert trinns output. |
-| **Ta med utløserkontekst** | Når den er slått på, ser AI-en hva som startet kjøringen: den tilknyttede hendelsen, varselet eller den planlagte vedlikeholdshendelsen (beskrivelse, alvorlighetsgrad, nåværende tilstand, berørte monitorer, rotårsak, tilstandstidslinje og offentlige notater), eller hvem som kjørte runbooket manuelt. |
+| **Ta med utløserkontekst** | Når den er slått på, ser AI-en hva som startet kjøringen: den tilknyttede hendelsen, varselet eller vedlikeholdshendelsen (beskrivelse, alvorlighetsgrad, nåværende tilstand, berørte monitorer, rotårsak, tilstandstidslinje og offentlige notater), eller hvem som kjørte runbooket manuelt. |
 
 For å holde et menneske i løkken slår du på **Krev godkjenning** på trinnet etter et AI-trinn: AI-en analyserer, en person leser svaret, og det utbedrende trinnet kjører først når personen godkjenner det.
 

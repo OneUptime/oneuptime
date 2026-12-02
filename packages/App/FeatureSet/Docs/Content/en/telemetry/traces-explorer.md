@@ -36,8 +36,8 @@ The explorer has five tabs:
 
 ## Before you begin
 
-- **Traces arriving.** Instrument your services with [OpenTelemetry](/docs/telemetry/open-telemetry). The **Setup Guide** tab shows the code for your language.
-- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Telemetry Service Traces permission. Its scope decides whose spans you see: see [Telemetry](/docs/permissions/index#telemetry).
+- **Traces arriving.** Instrument your services with [OpenTelemetry](/docs/telemetry/open-telemetry). The **Setup Guide** tab shows the code for your language. Until the first data arrives, this page offers **Guided setup**, which takes you from your first logs, metrics and traces to alerts on them, beside **Send your first traces**, the setup guide alone.
+- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Traces permission. Its scope decides whose spans you see: see [Telemetry](/docs/permissions/index#telemetry).
 
 ## Find a request
 
@@ -150,7 +150,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Traces → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Traces**, which opens the spans it is about, from the hour it was found in, in the **Viewer**. On a failing operation, **Create Monitor** sets up a Traces monitor on its failed spans.
-- **Traces → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.
+- **Traces → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ## What happens to spans as they arrive
@@ -183,6 +183,6 @@ Each row is a span, not a request: with **Entry spans**, the default, a request 
 :::cards
 - [Search Syntax](/docs/telemetry/search-syntax): Every filter the search box understands.
 - [Traces Monitor](/docs/monitor/traces-monitor): Get alerted on failed or slow requests.
-- [Exception Tracking](/docs/telemetry/exceptions): Triage the errors your spans record.
+- [Exceptions](/docs/telemetry/exceptions): Triage the errors your spans record.
 - [Logs Explorer](/docs/telemetry/logs-explorer): Read the log lines a request wrote.
 :::

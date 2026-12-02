@@ -14,14 +14,17 @@ import OwnerOnlyColumnPermission from "../Types/Database/Permissions/OwnerOnlyCo
 import Attribution, { SignUpAttribution } from "../Utils/Attribution";
 import logger, { LogAttributes } from "../Utils/Logger";
 import DatabaseService from "./DatabaseService";
-import EmailVerificationTokenService from "./EmailVerificationTokenService";
 import MailService from "./MailService";
 import ProductBrandingText from "../Utils/ProductBrandingText";
-import RequestOriginUtil from "../Utils/RequestOrigin/RequestOriginUtil";
+import RequestOriginUtil, {
+  RequestOriginEmailVars,
+} from "../Utils/RequestOrigin/RequestOriginUtil";
 import TeamMemberService from "./TeamMemberService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserSessionService from "./UserSessionService";
+import { SessionEndCause } from "../../Types/UserSession/SessionEndCause";
 import RealtimeAccessChanges, {
   RealtimeAccessChangeKind,
 } from "../Utils/Realtime/RealtimeAccessChanges";
@@ -44,8 +47,13 @@ import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import HashedString from "../../Types/HashedString";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import Phone from "../../Types/Phone";
+import Dictionary from "../../Types/Dictionary";
 import Text from "../../Types/Text";
-import EmailVerificationToken from "../../Models/DatabaseModels/EmailVerificationToken";
+import {
+  parseUserProfileImportCsv,
+  UserProfileCsvParseResult,
+} from "../../Utils/User/UserProfileCsv";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import Model from "../../Models/DatabaseModels/User";
 import OperatorSlackNotice from "../Utils/OperatorSlackNotice";
@@ -60,19 +68,105 @@ import UserWebAuthnService from "./UserWebAuthnService";
 import TwoFactorWrongCodes from "../Utils/TwoFactorWrongCodes";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
-import { getPasswordValidationError } from "../../Types/Password";
+import NewPasswordRule from "../Utils/NewPasswordRule";
+import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
+import FeedPersonName from "../Utils/Feed/FeedPersonName";
+import {
+  PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE,
+  RESET_PASSWORD_PAGE_ROUTE,
+  SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE,
+  SET_PASSWORD_LINK_EXPIRY_DAYS,
+  SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE,
+  SET_PASSWORD_PAGE_ROUTE,
+} from "../../Types/Accounts/SetPasswordLink";
+import {
+  normalizeUserLanguageToStore,
+  UNSUPPORTED_USER_LANGUAGE_MESSAGE,
+} from "../../Types/UserLanguage";
+import {
+  ClockFormat,
+  getUserChosenClock,
+  normalizeUserClockToStore,
+  UNSUPPORTED_USER_CLOCK_MESSAGE,
+} from "../../Types/UserClock";
 import UserAuthenticationStatus from "../../Types/UserAuthenticationStatus";
 import TwoFactorAuthStatus from "../../Types/TwoFactorAuthStatus";
+import TwoFactorAuthSetupUtil, {
+  TWO_FACTOR_AUTH_LAST_METHOD_MESSAGE,
+  TWO_FACTOR_AUTH_NEEDS_A_METHOD_MESSAGE,
+  TWO_FACTOR_AUTH_OWN_ACCOUNT_ON_MESSAGE,
+  TwoFactorAuthSetup,
+} from "../../Types/TwoFactorAuthSetup";
+import SsoManagedSignIn from "../Utils/SsoManagedSignIn";
+import { SsoManagedBy } from "../../Types/SSO/SsoManagedSignIn";
 import Name from "../../Types/Name";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { IsNull, MoreThan, UpdateResult } from "typeorm";
 import Timezone from "../../Types/Timezone";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
+import Redis from "../Infrastructure/Redis";
+import ProjectMiddleware from "../Middleware/ProjectAuthorization";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
-import FeedMarkdown, {
-  mdText,
-  MarkdownText,
-} from "../../Utils/Markdown/FeedMarkdown";
+import { MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
+import EmailChangeConfirmation, {
+  EMAIL_CHANGE_LINK_EXPIRY_IN_HOURS,
+} from "../Utils/EmailChange/EmailChangeConfirmation";
+import EmailAddressChangedNotice from "../Utils/EmailChange/EmailAddressChangedNotice";
+import Reauthentication from "../Utils/Reauthentication/Reauthentication";
+import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import {
+  EMAIL_ADDRESS_CHANGED_BY_KEY,
+  getEmailAddressChanger,
+} from "../../Types/Accounts/EmailAddressChangedEmail";
+import RequestOrigin from "../../Types/RequestOrigin";
+
+/*
+ * A person's own change of address, held for the new address to confirm
+ * (#9821, Utils/EmailChange/EmailChangeConfirmation): found by
+ * onBeforeUpdate, its link's expiry written by onUpdatePermitted, sent for
+ * by onUpdateSuccess once the update has been answered. Keyed by the update,
+ * which every hook is handed.
+ */
+interface PendingEmailChange {
+  userId: ObjectID;
+  newEmail: Email;
+  timezone: Timezone | null | undefined;
+  clockFormat: string | null | undefined;
+  // The asking account's language: its link is written in it (#10157).
+  language: string | null | undefined;
+  origin: RequestOrigin | undefined;
+  /*
+   * When the link stops working (#9908): kept on the account with the
+   * waiting address, for User Profile, and given to the link itself, so the
+   * two end at the same moment.
+   */
+  linkExpires: Date;
+}
+
+const pendingEmailChanges: WeakMap<
+  UpdateBy<Model>,
+  PendingEmailChange
+> = new WeakMap<UpdateBy<Model>, PendingEmailChange>();
+
+// What a person is told who writes a pending address themselves.
+export const PENDING_EMAIL_NOT_WRITABLE_MESSAGE: string =
+  "A new email address waits until it is confirmed, so it cannot be set directly. Change your email address to send a new address a link.";
+
+// What a person is told who names an account other than their own.
+export const OWN_EMAIL_ONLY_MESSAGE: string =
+  "You can only change your own email address.";
+
+/*
+ * Why an account still in a project is not deleted: told to the person
+ * deleting their own (Danger Zone > Delete Account), and to a master admin
+ * deleting someone else's (Admin Dashboard > Users > Delete).
+ */
+export const ACCOUNT_IN_A_PROJECT_MESSAGE: string =
+  "You cannot delete your account because you are a member of one or more projects. Please leave all projects before deleting your account.";
+
+export const SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE: string =
+  "This account is a member of one or more projects, so it cannot be deleted. Remove it from each project on its Projects page first, then delete it.";
 
 /*
  * Names the Redis mutex that serializes the first-Master-Admin election across
@@ -132,11 +226,37 @@ export interface AccountStanding {
  */
 export const ACCOUNT_STANDING_CACHE_TTL_MS: number = 60_000;
 
+// A person's time zone and clock, as a message to them writes its times.
+export interface UserTimeReader {
+  timezone: Timezone | null;
+  clockFormat: ClockFormat | null;
+}
+
+export interface BulkUserProfileImportFailure {
+  rowNumber: number;
+  email: string;
+  error: string;
+}
+
+export interface BulkUserProfileImportResult {
+  updatedCount: number;
+  createdCount: number;
+  skippedCount: number;
+  failed: Array<BulkUserProfileImportFailure>;
+}
+
 export class Service extends DatabaseService<Model> {
   /*
-   * Suppresses repeated `lastActive` UPDATEs from a single API node. 60s of
-   * staleness on "last seen" is acceptable; an UPDATE per request is not.
+   * Suppresses repeated `lastActive` UPDATEs locally and across API pods.
+   * Five minutes of staleness on "last seen" is acceptable; repeated full-hook
+   * UPDATEs on the hot User row are not.
    */
+  private static readonly LAST_ACTIVE_THROTTLE_SECONDS: number = 300;
+  private static readonly LAST_ACTIVE_THROTTLE_MS: number =
+    Service.LAST_ACTIVE_THROTTLE_SECONDS * 1_000;
+  private static readonly LAST_ACTIVE_CACHE_NAMESPACE: string =
+    "user-last-active";
+
   private lastActiveCache: InMemoryTTLCache<true> = new InMemoryTTLCache(
     10_000,
   );
@@ -259,6 +379,7 @@ export class Service extends DatabaseService<Model> {
 
     this.accountStandingCache.delete(key);
     this.accountStandingLookups.delete(key);
+    ProjectMiddleware.forgetMasterAdminUser();
   }
 
   /*
@@ -270,79 +391,112 @@ export class Service extends DatabaseService<Model> {
     return userId.toString().toLowerCase();
   }
 
+  public clearLastActiveCache(): void {
+    this.lastActiveCache.clear();
+  }
+
   /**
-   * Debounced fire-and-forget update of `User.lastActive`. The auth
-   * middleware calls this on every authenticated request; without the cache
-   * we'd issue one Postgres UPDATE per request per user.
+   * Debounced cross-pod hook-free update of `User.lastActive`. The auth
+   * middleware calls this on every authenticated request; without the local +
+   * Redis 5-minute throttle we'd issue repeated hot-row Postgres UPDATEs.
    */
   @CaptureSpan()
   public async updateLastActive(userId: ObjectID): Promise<void> {
-    const key: string = userId.toString();
+    const key: string = userId.toString().toLowerCase();
     if (this.lastActiveCache.has(key)) {
       return;
     }
     /*
-     * Set BEFORE the await so a burst of concurrent requests collapses to one
-     * UPDATE per node per 60s window.
+     * Claim the local fast memo synchronously BEFORE any await so a burst of
+     * concurrent requests on this pod collapses to one check per 5-minute window.
      */
-    this.lastActiveCache.set(key, true, 60_000);
+    this.lastActiveCache.set(key, true, Service.LAST_ACTIVE_THROTTLE_MS);
 
-    void this.updateOneById({
-      id: userId,
-      data: { lastActive: OneUptimeDate.getCurrentDate() },
-      props: { isRoot: true },
-    }).catch((err: Error) => {
+    let claimedInGlobalCache: boolean = false;
+
+    if (Redis.isConnected()) {
+      try {
+        const acquired: boolean = await GlobalCache.setStringIfNotExists(
+          Service.LAST_ACTIVE_CACHE_NAMESPACE,
+          key,
+          "1",
+          {
+            expiresInSeconds: Service.LAST_ACTIVE_THROTTLE_SECONDS,
+          },
+        );
+
+        if (!acquired) {
+          return;
+        }
+
+        claimedInGlobalCache = true;
+      } catch (err) {
+        logger.error(
+          `Failed to check Redis throttle for User.lastActive (${key}): ${(err as Error).message}`,
+        );
+      }
+    }
+
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: userId,
+        data: { lastActive: OneUptimeDate.getCurrentDate() },
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
       this.lastActiveCache.delete(key);
+
+      if (claimedInGlobalCache && Redis.isConnected()) {
+        try {
+          await GlobalCache.deleteKey(Service.LAST_ACTIVE_CACHE_NAMESPACE, key);
+        } catch (clearErr) {
+          logger.error(
+            `Failed to clear Redis throttle for User.lastActive (${key}): ${(clearErr as Error).message}`,
+          );
+        }
+      }
+
       logger.error(
-        `Failed to update User.lastActive for ${key}: ${err.message}`,
+        `Failed to update User.lastActive for ${key}: ${(err as Error).message}`,
       );
-    });
+    }
   }
 
+  /*
+   * A person as every feed entry and channel line names them, in Markdown
+   * (FeedPersonName, the one place they are named): a member by their name,
+   * else the part of their address before the "@", linked to their page in
+   * the project; someone only invited to it by the name typed for them,
+   * else "someone who hasn't joined the project yet", as text - never by
+   * their account's own name (#9823) or any address (#10616, #10668,
+   * #10669). A line can be read beyond the project: its channels, and its
+   * feed through workflows and the API. Empty for nobody.
+   *
+   * Callers reach this through non-null assertions on nullable columns (an
+   * on-call timeline row for a coverage gap has no recipient, for example).
+   * Querying with an undefined id is not a harmless no-op - the id key is
+   * dropped from the WHERE clause, so the query degrades into "any user" and
+   * would name an arbitrary person - so none is asked.
+   */
   @CaptureSpan()
   public async getUserMarkdownString(data: {
     userId: ObjectID;
     projectId: ObjectID;
+    /*
+     * The change's own reader, for a change that names several people in
+     * several lines (OnCallChatByWorkspace): whoever it names is read once.
+     * It reads for the same project.
+     */
+    people?: FeedPersonName | undefined;
   }): Promise<MarkdownText> {
-    /*
-     * Callers reach this through non-null assertions on nullable columns (an
-     * on-call timeline row for a coverage gap has no recipient, for example).
-     * Querying with an undefined id is not a harmless no-op — the id key is
-     * dropped from the WHERE clause, so the query degrades into "any user" and
-     * would name an arbitrary person. Fail closed instead.
-     */
-    if (!data.userId) {
-      return FeedMarkdown.empty();
+    if (data.people) {
+      return await data.people.nameOf(data.userId);
     }
 
-    const user: Model | null = await this.findOneBy({
-      query: {
-        _id: data.userId,
-      },
-      select: {
-        name: true,
-        email: true,
-      },
-      props: {
-        isRoot: true,
-      },
+    return await FeedPersonName.getMarkdown({
+      userId: data.userId,
+      projectId: data.projectId,
     });
-
-    if (!user) {
-      return FeedMarkdown.empty();
-    }
-
-    /*
-     * A user's name is theirs to set, and it is placed inside the link's own
-     * text in feed items and chat messages, so every Markdown character in it
-     * is escaped: a "]" cannot end the text early and point the rest of the
-     * sentence somewhere else, "![...](...)" is no image, and "<!channel>"
-     * mentions nobody. The name still reads exactly as typed.
-     */
-    const displayName: string =
-      user.name?.toString() || user.email?.toString() || "User";
-
-    return mdText`[${displayName}](${(await this.getUserLinkInDashboard(data.projectId, data.userId)).toString()})`;
   }
 
   /*
@@ -370,6 +524,12 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    /*
+     * The one password rule, for a new account's password however it came:
+     * sign up, a master admin's Create User, the API (Utils/NewPasswordRule).
+     */
+    NewPasswordRule.assertMet(createBy.data.password);
+
     /*
      * The enterprise seat limit, enforced here because this is the one place
      * every new user passes through: team invitations, self-service signup,
@@ -414,7 +574,85 @@ export class Service extends DatabaseService<Model> {
 
     Attribution.boundUtmColumns(createBy.data as unknown as JSONObject);
 
+    this.normalizeLanguage(createBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(createBy.data as unknown as JSONObject);
+
     return { createBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    await super.onCreatePermitted(onCreate);
+
+    /*
+     * Track whether a phone number was entered by an administrator rather than
+     * the account holder. Written here (after column permissions run) because
+     * `isCompanyPhoneNumberAddedByAdmin` has `create: []`.
+     */
+    if (
+      onCreate.createBy.data.companyPhoneNumber &&
+      onCreate.createBy.props.isMasterAdmin &&
+      !onCreate.createBy.props.isRoot
+    ) {
+      onCreate.createBy.data.isCompanyPhoneNumberAddedByAdmin = true;
+    }
+  }
+
+  /*
+   * A person's language as it is stored (Types/UserLanguage): one of the
+   * codes OneUptime writes in ("de-AT" is "de"), or none for an empty one.
+   * A language OneUptime does not write in is refused, so nobody is written
+   * to in English by mistake. Left alone when the write does not name one:
+   * only what the write itself carries is rewritten, so the caller is held
+   * to their own permission to write it (HookWritesCallersMayMake).
+   */
+  private normalizeLanguage(data: JSONObject | undefined): void {
+    if (!data) {
+      return;
+    }
+
+    if (data["language"] === undefined) {
+      return;
+    }
+
+    const language: string | null | undefined = normalizeUserLanguageToStore(
+      data["language"],
+    );
+
+    if (language === undefined) {
+      throw new BadDataException(UNSUPPORTED_USER_LANGUAGE_MESSAGE);
+    }
+
+    data["language"] = language;
+  }
+
+  /*
+   * A person's clock as it is stored (Types/UserClock): "12-hour" or
+   * "24-hour" ("24h" is "24-hour"), or none for an empty one - Automatic. A
+   * clock OneUptime does not have is refused, so nobody's times are written
+   * on a clock they did not choose. Left alone when the write does not name
+   * one, so the caller is held to their own permission to write it.
+   */
+  private normalizeClockFormat(data: JSONObject | undefined): void {
+    if (!data) {
+      return;
+    }
+
+    if (data["clockFormat"] === undefined) {
+      return;
+    }
+
+    const clock: ClockFormat | null | undefined = normalizeUserClockToStore(
+      data["clockFormat"],
+    );
+
+    if (clock === undefined) {
+      throw new BadDataException(UNSUPPORTED_USER_CLOCK_MESSAGE);
+    }
+
+    data["clockFormat"] = clock;
   }
 
   @CaptureSpan()
@@ -422,6 +660,9 @@ export class Service extends DatabaseService<Model> {
     _onCreate: OnCreate<Model>,
     createdItem: Model,
   ): Promise<Model> {
+    if (createdItem.isMasterAdmin === true) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
     /*
      * The operator's Slack channel hears of every new user
      * (OperatorSlackNotice), in the background: the signup waits on no
@@ -517,24 +758,182 @@ export class Service extends DatabaseService<Model> {
       updateBy.data.enableTwoFactorAuth !== undefined &&
       typeof updateBy.data.enableTwoFactorAuth !== "boolean"
     ) {
-      throw new BadDataException("enableTwoFactorAuth must be a boolean.");
+      throw new BadDataException(
+        "Two-factor authentication is turned on or off with true or false (enableTwoFactorAuth).",
+      );
     }
+
+    this.normalizeLanguage(updateBy.data as unknown as JSONObject);
+    this.normalizeClockFormat(updateBy.data as unknown as JSONObject);
+
+    /*
+     * Who is a master admin decides who runs this server: one can change how
+     * anyone signs in, from the Admin Dashboard. So a master admin's session
+     * confirms it's theirs before it makes anyone one, or stops anyone being
+     * one (#10216, Admin Dashboard > Users > Settings) - or whoever held a
+     * master admin's session, without their password, could make an account
+     * of their own a master admin and confirm as that. Only a master admin
+     * may write the column; anyone else is refused by its permissions.
+     * Asked before anything below reads or writes.
+     */
+    if (
+      !updateBy.props.isRoot &&
+      updateBy.props.isMasterAdmin &&
+      updateBy.data.isMasterAdmin !== undefined
+    ) {
+      await Reauthentication.assertConfirmed(
+        updateBy.props,
+        ReauthenticationPurpose.AdminChange,
+      );
+    }
+
+    /*
+     * Two factor authentication is switched by its owner alone, outside the
+     * Admin Dashboard: this hook runs before row scoping, so the update must
+     * name the caller's own account by an exact predicate. A master admin
+     * requires it of someone else, or stops requiring it, with the routes
+     * built for that (setTwoFactorAuthRequired), whose writes are root and
+     * sign the person out when it is turned on.
+     *
+     * Turning it on asks one thing more (issue #9666): a second step set up
+     * behind it, and a sign-in that is not managed by single sign-on
+     * (assertTwoFactorAuthMayBeTurnedOn). Turning it off asks nothing more,
+     * so somebody can always step down from a requirement they cannot meet.
+     *
+     * Asked before anything below writes, so a refused update changes nothing.
+     */
+    const turnsTwoFactorAuthOn: boolean =
+      updateBy.data.enableTwoFactorAuth === true;
+    const turnsTwoFactorAuthOff: boolean =
+      updateBy.data.enableTwoFactorAuth === false;
+
+    if (
+      !updateBy.props.isRoot &&
+      (turnsTwoFactorAuthOn || turnsTwoFactorAuthOff)
+    ) {
+      if (
+        !OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+          Model,
+          updateBy.query,
+          updateBy.props,
+        )
+      ) {
+        throw new BadDataException(
+          turnsTwoFactorAuthOn
+            ? TWO_FACTOR_AUTH_OWN_ACCOUNT_ON_MESSAGE
+            : "You can only turn off two factor authentication for your own account.",
+        );
+      }
+
+      if (turnsTwoFactorAuthOn) {
+        await this.assertTwoFactorAuthMayBeTurnedOn(updateBy.props.userId!);
+      }
+
+      /*
+       * Turning it off takes the second step out of every sign-in, and out
+       * of the confirmation every other change to how they sign in asks
+       * for: so it waits for one too (#10155). Turning it on gives nobody
+       * anything - it asks for steps already set up - and asks nothing.
+       */
+      if (
+        turnsTwoFactorAuthOff &&
+        (await this.isTwoFactorAuthOn(updateBy.props.userId!))
+      ) {
+        await Reauthentication.assertConfirmed(updateBy.props);
+      }
+    }
+
+    /*
+     * A password set by the person it signs in (issue #9688): refused while
+     * the server requires single sign-on of them (SsoManagedSignIn), when it
+     * could only lie dormant until the requirement was turned off. It is the
+     * caller who is asked: a person may only write their own account, so
+     * the caller is the account here, unless they are a master admin -
+     * who is exempt, whoever's password they set. A root write (a reset
+     * link, Set Password in the Admin Dashboard) is not the profile's.
+     *
+     * Before the password rule, so somebody who cannot set one is not told
+     * to make it longer.
+     */
+    if (
+      updateBy.data.password &&
+      !updateBy.props.isRoot &&
+      updateBy.props.userId
+    ) {
+      await SsoManagedSignIn.assertMayChangeLocalSignIn(updateBy.props.userId);
+    }
+
+    /*
+     * The one password rule, for a new password however it came: a reset
+     * link, Update Password, a master admin's Set Password, the API
+     * (Utils/NewPasswordRule). Only a new one: signing in writes none.
+     */
+    NewPasswordRule.assertMet(updateBy.data.password);
+
+    // A new address waiting for its link is OneUptime's to write (#9821).
+    this.assertPendingEmailIsNotWritten(updateBy);
 
     let carryForward: Array<Model> = [];
 
-    if (updateBy.data.password || updateBy.data.email) {
+    const isMasterAdminProfileUpdate: boolean = Boolean(
+      updateBy.props.isMasterAdmin &&
+        !updateBy.props.isRoot &&
+        (updateBy.data.name !== undefined ||
+          updateBy.data.companyPhoneNumber !== undefined ||
+          updateBy.data.timezone !== undefined ||
+          updateBy.data.language !== undefined),
+    );
+
+    if (
+      updateBy.data.password ||
+      updateBy.data.email ||
+      isMasterAdminProfileUpdate
+    ) {
       const users: Array<Model> = await this.findRowsAndHoldUpdateToThem(
         updateBy,
         {
           _id: true,
           email: true,
+          name: true,
+          companyPhoneNumber: true,
           // "Your password was changed" says when in the owner's own zone.
           timezone: true,
+          // And on their own clock (#10304).
+          clockFormat: true,
+          /*
+           * And the email to the address an account had, once it changed
+           * (#9907), is in the owner's own language.
+           */
+          language: true,
+          /*
+           * Whether there was a password to change: an invited account has
+           * none until the person signs up, and its first one is no change
+           * (onUpdateSuccess, #7472). Read only for a password write.
+           */
+          ...(updateBy.data.password ? { password: true } : {}),
         },
       );
 
       carryForward = users;
     }
+
+    /*
+     * A new password or a new address waits until the caller's session has
+     * confirmed it's theirs: for their own account (#10155), and for
+     * anyone else's, which only a master admin may write (#10216). After
+     * the rules a refused value is told (the password's, single sign-on's)
+     * and before anything below counts, sends or writes.
+     */
+    await this.assertSignInChangeIsConfirmed(updateBy, carryForward);
+
+    /*
+     * A person's own new address waits for the address to confirm it
+     * (#9821): it is kept as pending and the email is left as it is, so the
+     * answer is the same whether or not another account has the address.
+     * Before anything below acts on `email`, which it may take out: the
+     * address does not change yet, so neither do the links sent to it.
+     */
+    await this.holdOwnEmailChangeForConfirmation(updateBy, carryForward);
 
     if (updateBy.data.email) {
       await this.expirePasswordResetTokensForEmailChange({
@@ -543,27 +942,259 @@ export class Service extends DatabaseService<Model> {
       });
     }
 
-    /*
-     * Users may turn off two factor authentication for their own account.
-     * This hook runs before row scoping, so require an exact owner predicate.
-     * Changes to other accounts still use the master-admin endpoints, whose
-     * root writes retain session revocation when enabling the requirement.
-     */
-    if (
-      updateBy.data.enableTwoFactorAuth === false &&
-      !updateBy.props.isRoot &&
-      !OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
-        Model,
-        updateBy.query,
-        updateBy.props,
-      )
-    ) {
-      throw new BadDataException(
-        "You can only turn off two factor authentication for your own account.",
-      );
+    return { updateBy, carryForward: carryForward };
+  }
+
+  /*
+   * A SESSION ALONE NO LONGER CHANGES HOW ANYONE SIGNS IN (#10155, #10216).
+   *
+   * A new password, or a new email address, is refused until the caller's
+   * session has confirmed it's its person's (Utils/Reauthentication): the
+   * password, and its second step while two-factor authentication is on; a
+   * passkey; or, for an account with neither, a sign-in that proved its
+   * person was asked. The refusal changes nothing, so the same write goes
+   * through once it has:
+   *
+   *   - for the account the caller is signed in as - asked from the
+   *     profile, PUT /api/user/:id, the mobile app or anything else a
+   *     session reaches (#10155);
+   *   - for anybody else's, which only a master admin may write - Admin
+   *     Dashboard > Users, or PUT /api/user/:id (#10216). Their session's
+   *     own confirmation: whoever holds a master admin's session, without
+   *     their password, can no longer move someone's account to a mailbox
+   *     they read, or set its password. The master API key has no session,
+   *     and is refused (Reauthentication.getSessionOf).
+   *
+   * Only a change: the address an account already has, which every save of
+   * the profile's form sends, asks nothing. A root write is the server's own
+   * - a reset link, the link that confirms an address, SCIM, single sign-on
+   * - and is not asked. `rows` are the rows the write may change, as
+   * onBeforeUpdate read them: only those the caller may write.
+   *
+   * A server that cannot send the email that confirms a person's own new
+   * address refuses that change before asking for anything
+   * (EmailChangeConfirmation): nobody is asked to confirm for a change that
+   * cannot happen.
+   */
+  private async assertSignInChangeIsConfirmed(
+    updateBy: UpdateBy<Model>,
+    rows: Array<Model>,
+  ): Promise<void> {
+    if (updateBy.props.isRoot || !updateBy.props.userId) {
+      return;
     }
 
-    return { updateBy, carryForward: carryForward };
+    const callerId: string = updateBy.props.userId.toString().toLowerCase();
+    const changesPassword: boolean = Boolean(updateBy.data.password);
+
+    const changing: Array<Model> = rows.filter((row: Model): boolean => {
+      return (
+        changesPassword ||
+        (Boolean(updateBy.data.email) &&
+          row.email?.toString().toLowerCase() !==
+            String(updateBy.data.email).trim().toLowerCase())
+      );
+    });
+
+    if (changing.length === 0) {
+      return;
+    }
+
+    const changesSomeoneElse: boolean = changing.some((row: Model): boolean => {
+      return row.id?.toString().toLowerCase() !== callerId;
+    });
+
+    if (changesSomeoneElse) {
+      await Reauthentication.assertConfirmed(
+        updateBy.props,
+        ReauthenticationPurpose.AdminChange,
+      );
+      return;
+    }
+
+    // Every row changing is the caller's own here: their account.
+    const own: Model | undefined = changing[0];
+    const changesEmail: boolean =
+      Boolean(updateBy.data.email) &&
+      own?.email?.toString().toLowerCase() !==
+        String(updateBy.data.email).trim().toLowerCase();
+
+    if (changesEmail && !updateBy.props.isMasterAdmin) {
+      await EmailChangeConfirmation.assertCanConfirm();
+    }
+
+    await Reauthentication.assertConfirmed(updateBy.props);
+  }
+
+  // Whether two-factor authentication is on for this account now.
+  private async isTwoFactorAuthOn(userId: ObjectID): Promise<boolean> {
+    const user: Model | null = await this.findOneById({
+      id: userId,
+      select: {
+        _id: true,
+        enableTwoFactorAuth: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return user?.enableTwoFactorAuth === true;
+  }
+
+  /*
+   * CHANGING YOUR OWN EMAIL ADDRESS SAYS NOTHING ABOUT THE NEW ONE (#9821).
+   *
+   * Somebody signed in who writes a new `email` to their own account (the
+   * profile's Basic Info, or PUT /api/user/:id) no longer has it written:
+   * an address another account uses was refused on the unique index, and
+   * that refusal told any signed-in account - on OneUptime Cloud, anybody -
+   * which addresses have an account. Instead:
+   *
+   *   - the change is counted, for the account and for the address, and
+   *     refused on a server that cannot send the email that confirms it
+   *     (EmailChangeConfirmation.assertMayAsk) - the same for every address;
+   *   - `email` is taken out of the write, and `newUnverifiedTemporaryEmail`
+   *     put in, so the account keeps its address and the profile shows the
+   *     new one waiting. The update succeeds as any other does;
+   *   - once it has been answered (onUpdateSuccess), the new address is
+   *     emailed: a link that confirms it (Identity's /verify-email swaps the
+   *     account to it), or, when another account has it, word that it
+   *     cannot be used.
+   *
+   * Not held: the address the account already has (every save of the
+   * profile's form sends it), a master admin's change (they see every
+   * account already, and the Admin Dashboard changes it at once), and a
+   * change the server makes itself (root: SCIM, single sign-on, the
+   * confirmation's own swap).
+   *
+   * `rows` are the update's rows, as onBeforeUpdate read them: only those
+   * the caller may write, so a person's own.
+   */
+  private async holdOwnEmailChangeForConfirmation(
+    updateBy: UpdateBy<Model>,
+    rows: Array<Model>,
+  ): Promise<void> {
+    if (
+      !updateBy.data.email ||
+      updateBy.props.isRoot ||
+      updateBy.props.isMasterAdmin
+    ) {
+      return;
+    }
+
+    const requested: Email = new Email(String(updateBy.data.email));
+
+    const changing: Array<Model> = rows.filter((row: Model): boolean => {
+      return (
+        row.email?.toString().toLowerCase() !==
+        requested.toString().toLowerCase()
+      );
+    });
+
+    // The address it already has: nothing to confirm, and nothing changes.
+    if (changing.length === 0) {
+      return;
+    }
+
+    const own: Model | undefined = changing[0];
+
+    if (
+      changing.length !== 1 ||
+      !own?.id ||
+      !updateBy.props.userId ||
+      own.id.toString().toLowerCase() !==
+        updateBy.props.userId.toString().toLowerCase()
+    ) {
+      throw new BadDataException(OWN_EMAIL_ONLY_MESSAGE);
+    }
+
+    await EmailChangeConfirmation.assertMayAsk({
+      userId: own.id,
+      newEmail: requested,
+    });
+
+    delete (updateBy.data as unknown as Record<string, unknown>)["email"];
+    (updateBy.data as unknown as Record<string, unknown>)[
+      "newUnverifiedTemporaryEmail"
+    ] = requested;
+
+    pendingEmailChanges.set(updateBy, {
+      userId: own.id,
+      newEmail: requested,
+      timezone: own.timezone,
+      clockFormat: own.clockFormat,
+      language: own.language,
+      origin: updateBy.props.requestOrigin,
+      linkExpires: OneUptimeDate.getSomeHoursAfter(
+        EMAIL_CHANGE_LINK_EXPIRY_IN_HOURS,
+      ),
+    });
+  }
+
+  /*
+   * `newUnverifiedTemporaryEmail` is OneUptime's to set: a person may clear
+   * it (Cancel Change), never write an address into it, or they could name
+   * an address the link would then move their account to unproven.
+   */
+  private assertPendingEmailIsNotWritten(updateBy: UpdateBy<Model>): void {
+    const pendingAddress: unknown = (
+      updateBy.data as unknown as Record<string, unknown>
+    )["newUnverifiedTemporaryEmail"];
+
+    if (
+      !updateBy.props.isRoot &&
+      pendingAddress !== undefined &&
+      pendingAddress !== null &&
+      pendingAddress !== ""
+    ) {
+      throw new BadDataException(PENDING_EMAIL_NOT_WRITABLE_MESSAGE);
+    }
+  }
+
+  /*
+   * What a held change of address sends, after the update that asked for
+   * it has been answered: whether another account has the address is read
+   * only now, so the answer could not wait on it. Never throws.
+   */
+  private async sendForPendingEmailChange(
+    pending: PendingEmailChange,
+  ): Promise<void> {
+    try {
+      // And, for the email that says it is taken, its own person's language.
+      const holder: Model | null = await this.findOneBy({
+        query: { email: pending.newEmail },
+        select: {
+          _id: true,
+          language: true,
+          timezone: true,
+          clockFormat: true,
+        },
+        props: { isRoot: true },
+      });
+
+      await EmailChangeConfirmation.sendForPendingChange({
+        userId: pending.userId,
+        newEmail: pending.newEmail,
+        isTaken: Boolean(holder),
+        origin: pending.origin,
+        timezone: pending.timezone,
+        clockFormat: pending.clockFormat,
+        language: pending.language,
+        ...(holder
+          ? {
+              holder: {
+                language: holder.language,
+                timezone: holder.timezone,
+                clockFormat: holder.clockFormat,
+              },
+            }
+          : {}),
+        linkExpires: pending.linkExpires,
+      });
+    } catch (err) {
+      logger.error(err, { userId: pending.userId.toString() } as LogAttributes);
+    }
   }
 
   /*
@@ -604,6 +1235,52 @@ export class Service extends DatabaseService<Model> {
   ): Promise<void> {
     await super.onUpdatePermitted(updateBy);
 
+    this.writePendingEmailLinkExpiry(updateBy);
+
+    /*
+     * Track provenance for `companyPhoneNumber`: clearing it or editing it on
+     * your own account clears the admin-added flag; a master admin setting a
+     * phone number on another user's account marks it admin-added. Written
+     * here (after column permissions run) because the flag has `update: []`.
+     */
+    if (updateBy.data.companyPhoneNumber !== undefined) {
+      const rawPhone: unknown = updateBy.data.companyPhoneNumber;
+      const isCleared: boolean =
+        rawPhone === null ||
+        rawPhone === "" ||
+        (typeof rawPhone === "object" &&
+          rawPhone !== null &&
+          !rawPhone.toString().trim());
+
+      if (isCleared) {
+        updateBy.data.isCompanyPhoneNumberAddedByAdmin = false;
+      } else if (!updateBy.props.isRoot) {
+        const isEditingOwnAccount: boolean = Boolean(
+          updateBy.props.userId &&
+            OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+              Model,
+              updateBy.query,
+              updateBy.props,
+            ),
+        );
+
+        updateBy.data.isCompanyPhoneNumberAddedByAdmin = Boolean(
+          updateBy.props.isMasterAdmin && !isEditingOwnAccount,
+        );
+      }
+    }
+
+    /*
+     * Any write of `password` (setting a new password or clearing it) clears
+     * `isPasswordGenerated` in the same UPDATE (#10528): only a random
+     * password generated at provider sign-in or SCIM provisioning is marked
+     * generated, and once a person sets or clears a password it is no longer
+     * one. DatabaseService also clears it for hook-free password writes.
+     */
+    if (updateBy.data.password !== undefined) {
+      updateBy.data.isPasswordGenerated = false;
+    }
+
     if (!updateBy.data.password) {
       return;
     }
@@ -612,6 +1289,35 @@ export class Service extends DatabaseService<Model> {
     updateBy.data.resetPasswordExpires = null!;
     updateBy.data.magicLinkToken = null!;
     updateBy.data.magicLinkExpires = null!;
+  }
+
+  /*
+   * When a waiting address's link stops working (#9908), kept beside the
+   * address so User Profile can say it has expired: a held change writes
+   * its link's expiry - the same for a taken address as for a free one, as
+   * the rest of the held write is - and clearing the address (Cancel Change,
+   * the link's own write) clears it. OneUptime's column (update: []), so
+   * written here, once the caller's own columns have passed their check, as
+   * the links' columns above are.
+   */
+  private writePendingEmailLinkExpiry(updateBy: UpdateBy<Model>): void {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+    const pending: PendingEmailChange | undefined =
+      pendingEmailChanges.get(updateBy);
+
+    if (pending) {
+      data["newUnverifiedTemporaryEmailExpires"] = pending.linkExpires;
+      return;
+    }
+
+    const pendingAddress: unknown = data["newUnverifiedTemporaryEmail"];
+
+    if (pendingAddress === null || pendingAddress === "") {
+      data["newUnverifiedTemporaryEmailExpires"] = null;
+    }
   }
 
   /**
@@ -825,9 +1531,46 @@ export class Service extends DatabaseService<Model> {
         kind: RealtimeAccessChangeKind.SessionsEnded,
         userId: userId.toString(),
       });
+
+      /*
+       * Recorded for whoever runs the server (#10330): an account in no
+       * project has no audit log to say it went, nor who deleted it.
+       */
+      logger.info(
+        Service.getAccountDeletedLogLine({
+          userId: userId,
+          props: onDelete.deleteBy.props,
+        }),
+      );
     }
 
     return onDelete;
+  }
+
+  /*
+   * What the server's log says of an account deleted (#10330), by its id
+   * and whoever deleted it - never an address: its owner, a master admin by
+   * their id, or OneUptime's own delete.
+   */
+  public static getAccountDeletedLogLine(data: {
+    userId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): string {
+    const userId: string = data.userId.toString();
+
+    if (data.props.isRoot || !data.props.userId) {
+      return `Account of user ${userId} deleted by OneUptime.`;
+    }
+
+    const callerId: string = data.props.userId.toString();
+
+    if (callerId.toLowerCase() === userId.toLowerCase()) {
+      return `Account of user ${userId} deleted by its owner.`;
+    }
+
+    return data.props.isMasterAdmin
+      ? `Account of user ${userId} deleted by master admin ${callerId}.`
+      : `Account of user ${userId} deleted by user ${callerId}.`;
   }
 
   @CaptureSpan()
@@ -841,6 +1584,10 @@ export class Service extends DatabaseService<Model> {
         _id: true,
       },
     );
+
+    const callerId: string | null = deleteBy.props.userId
+      ? deleteBy.props.userId.toString().toLowerCase()
+      : null;
 
     for (const user of users) {
       const teamMembers: Array<TeamMember> = await TeamMemberService.findBy({
@@ -859,13 +1606,75 @@ export class Service extends DatabaseService<Model> {
       });
 
       if (teamMembers.length > 0) {
+        /*
+         * Whose account it is, in the refusal: a master admin deleting
+         * someone else's (Admin Dashboard > Users > Delete) was told to
+         * leave their own projects.
+         */
         throw new BadDataException(
-          "You cannot delete your account because you are a member of one or more projects. Please leave all projects before deleting your account.",
+          user.id?.toString().toLowerCase() === callerId
+            ? ACCOUNT_IN_A_PROJECT_MESSAGE
+            : SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE,
         );
       }
     }
 
+    await this.assertAccountDeleteIsConfirmed(deleteBy, users);
+
     return { deleteBy, carryForward: null };
+  }
+
+  /*
+   * DELETING AN ACCOUNT WAITS UNTIL THE SESSION THAT ASKS CONFIRMS IT'S ITS
+   * PERSON'S (#10220, #10330).
+   *
+   * Danger Zone > Delete Account, Admin Dashboard > Users > Delete, or
+   * DELETE /api/user/:id deletes an account for good once it is in no
+   * project: the one change nobody recovers from. So the delete is refused
+   * until the caller's session has confirmed it's theirs
+   * (Utils/Reauthentication), as a change to how someone signs in is:
+   *
+   *   - their own account (#10220), for DeleteAccount: a session could
+   *     leave each project and then delete the account;
+   *   - anybody else's, which only a master admin may delete (#10330), for
+   *     AdminChange, as their changes to how someone else signs in are
+   *     (#10216): whoever held a master admin's session, without their
+   *     password, could delete any account that is in no project. The
+   *     master API key has no session, and is refused
+   *     (Reauthentication.getSessionOf).
+   *
+   * Asked after the rule that it is in no project, so nobody confirms for a
+   * delete that cannot happen, and before anything is deleted, so the same
+   * delete goes through once they have: the Dashboard and the Admin
+   * Dashboard ask and send it again on their own. A root delete is the
+   * server's own, and is not asked. `rows` are the rows the delete may
+   * remove, as onBeforeDelete read them: only those the caller may delete,
+   * so another person's only for a master admin.
+   */
+  private async assertAccountDeleteIsConfirmed(
+    deleteBy: DeleteBy<Model>,
+    rows: Array<Model>,
+  ): Promise<void> {
+    if (deleteBy.props.isRoot || rows.length === 0) {
+      return;
+    }
+
+    const callerId: string | null = deleteBy.props.userId
+      ? deleteBy.props.userId.toString().toLowerCase()
+      : null;
+
+    const deletesOwnAccount: boolean =
+      callerId !== null &&
+      rows.some((row: Model): boolean => {
+        return row.id?.toString().toLowerCase() === callerId;
+      });
+
+    await Reauthentication.assertConfirmed(
+      deleteBy.props,
+      deletesOwnAccount
+        ? ReauthenticationPurpose.DeleteAccount
+        : ReauthenticationPurpose.AdminChange,
+    );
   }
 
   @CaptureSpan()
@@ -896,6 +1705,15 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    if (
+      onUpdate &&
+      (onUpdate.updateBy.data.isMasterAdmin !== undefined ||
+        onUpdate.updateBy.data.email !== undefined ||
+        onUpdate.updateBy.data.name !== undefined)
+    ) {
+      ProjectMiddleware.forgetMasterAdminUser();
+    }
+
     /*
      * A block has to end the sessions the user already holds, not only stop
      * the next sign-in. Revoking them makes /refresh-token refuse at once; the
@@ -912,7 +1730,7 @@ export class Service extends DatabaseService<Model> {
       for (const userId of updatedItemIds) {
         if (onUpdate.updateBy.data.isBlocked) {
           await UserSessionService.revokeAllSessionsByUserId(userId, {
-            reason: "User blocked",
+            cause: SessionEndCause.AccountBlocked,
           });
 
           /*
@@ -949,7 +1767,7 @@ export class Service extends DatabaseService<Model> {
       for (const user of onUpdate.carryForward) {
         // Revoke all active sessions for this user on password change
         await UserSessionService.revokeAllSessionsByUserId(user.id!, {
-          reason: "Password changed",
+          cause: SessionEndCause.PasswordChanged,
         });
 
         /*
@@ -961,6 +1779,22 @@ export class Service extends DatabaseService<Model> {
          * the reset link, the profile page and a master admin's Set Password.
          */
         await TwoFactorWrongCodes.forget(user.id!);
+
+        /*
+         * An account that had no password has just been given its first
+         * one: nothing was changed, and "If this was not you, someone else
+         * can get into your account" would alarm a person who has just
+         * signed up. That is an invited person claiming their account at
+         * sign-up above all, seconds after following the invitation (#7472);
+         * the sign-up page takes them in, and no email follows. Whoever sets
+         * a first password held a link from the mailbox (the invitation's
+         * registration link, a reset link) or is a master admin, so no
+         * warning is owed. Their sessions and links still end as for any
+         * new password (above, and onUpdatePermitted).
+         */
+        if (!user.password) {
+          continue;
+        }
 
         /*
          * Password changed: tell the owner, with when, and from where when a
@@ -984,6 +1818,7 @@ export class Service extends DatabaseService<Model> {
             ...RequestOriginUtil.getEmailVars({
               origin: onUpdate.updateBy.props.requestOrigin,
               timezone: user.timezone,
+              clockFormat: user.clockFormat,
             }),
           },
         }).catch((err: Error) => {
@@ -1037,17 +1872,64 @@ export class Service extends DatabaseService<Model> {
             user.id!,
             member.projectId!,
           );
+
+          await UserOnCallShiftReminderService.addDefaultReminderForUser(
+            user.id!,
+            member.projectId!,
+          );
         }
       }
     }
 
-    if (onUpdate && onUpdate.updateBy.data.email) {
+    /*
+     * A person's own new address, held for confirmation (#9821): the new
+     * address is emailed once this update has been answered - not awaited,
+     * so how long the answer takes says nothing about whether another
+     * account has the address.
+     */
+    const pendingEmailChange: PendingEmailChange | undefined = onUpdate
+      ? pendingEmailChanges.get(onUpdate.updateBy)
+      : undefined;
+
+    if (onUpdate && pendingEmailChange) {
+      pendingEmailChanges.delete(onUpdate.updateBy);
+
+      // Only once the account's row has the new address waiting.
+      const isWritten: boolean = updatedItemIds.some(
+        (id: ObjectID): boolean => {
+          return (
+            id.toString().toLowerCase() ===
+            pendingEmailChange.userId.toString().toLowerCase()
+          );
+        },
+      );
+
+      if (isWritten) {
+        void this.sendForPendingEmailChange(pendingEmailChange);
+      }
+    }
+
+    /*
+     * An address written straight away - by a master admin, single sign-on,
+     * SCIM - is proven by a link to it, as before. Except:
+     *   - one the write itself says is verified: the swap a confirmed change
+     *     makes (#9821), whose link proved the mailbox;
+     *   - on a server that cannot send email, which cannot ask for proof:
+     *     marking the address unverified there would lock its person out,
+     *     as signing in would wait for a link that never comes. Its
+     *     addresses are taken as verified, as its sign-ups are.
+     */
+    if (
+      onUpdate &&
+      onUpdate.updateBy.data.email &&
+      onUpdate.updateBy.data.isEmailVerified !== true &&
+      (await EmailChangeConfirmation.canSendEmail())
+    ) {
       const newUsers: Array<Model> = await this.findBy({
         query: onUpdate.updateBy.query,
         select: {
           _id: true,
           email: true,
-          name: true,
         },
         props: {
           isRoot: true,
@@ -1056,50 +1938,35 @@ export class Service extends DatabaseService<Model> {
         skip: 0,
       });
 
+      const props: DatabaseCommonInteractionProps = onUpdate.updateBy.props;
+
       for (const user of onUpdate.carryForward) {
         const newUser: Model | undefined = newUsers.find((u: Model) => {
           return u._id?.toString() === user._id.toString();
         });
 
         if (newUser && newUser.email?.toString() !== user.email.toString()) {
-          // password changed, send password changed mail
-          const generatedToken: ObjectID = ObjectID.generate();
-
-          const emailVerificationToken: EmailVerificationToken =
-            new EmailVerificationToken();
-          emailVerificationToken.userId = user.id;
-          emailVerificationToken.email = newUser.email!;
-          emailVerificationToken.token = generatedToken;
-          emailVerificationToken.expires = OneUptimeDate.getOneDayAfter();
-
-          await EmailVerificationTokenService.create({
-            data: emailVerificationToken,
-            props: {
-              isRoot: true,
-            },
-          });
-
-          const host: Hostname = await DatabaseConfig.getHost();
-          const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
-
-          MailService.sendMail({
-            toEmail: newUser.email!,
-            subject: "You have changed your email. Please verify your email.",
-            isSubjectLiteral: true,
-            templateType: EmailTemplateType.EmailChanged,
-            vars: {
-              name: newUser.name!.toString(),
-              tokenVerifyUrl: new URL(
-                httpProtocol,
-                host,
-                new Route(AccountsRoute.toString()).addRoute(
-                  "/verify-email/" + generatedToken.toString(),
-                ),
-              ).toString(),
-              homeUrl: new URL(httpProtocol, host).toString(),
-            },
-          }).catch((err: Error) => {
-            logger.error(err, { userId: user.id?.toString() } as LogAttributes);
+          /*
+           * The link that proves the new address, saying who made the change
+           * - by role, as the email to the address it left does - and when,
+           * in the account's own language and time zone, as read before the
+           * write (#10157).
+           */
+          await EmailChangeConfirmation.sendVerificationOfNewAddress({
+            userId: user.id!,
+            newEmail: newUser.email!,
+            changedBy: getEmailAddressChanger({
+              isRoot: props.isRoot === true,
+              isMasterAdmin: props.isMasterAdmin === true,
+              callerUserId: props.userId?.toString(),
+              accountUserId: user.id!.toString(),
+              namedChanger:
+                onUpdate.updateBy.miscDataProps?.[EMAIL_ADDRESS_CHANGED_BY_KEY],
+            }),
+            at: OneUptimeDate.getCurrentDate(),
+            language: user.language,
+            timezone: user.timezone,
+            clockFormat: user.clockFormat,
           });
 
           await this.updateOneBy({
@@ -1118,7 +1985,275 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    if (onUpdate && onUpdate.updateBy.data.email) {
+      this.tellPreviousAddressesOfChange(onUpdate, updatedItemIds);
+    }
+
+    if (
+      onUpdate &&
+      onUpdate.updateBy.props.isMasterAdmin &&
+      !onUpdate.updateBy.props.isRoot &&
+      (onUpdate.updateBy.data.name !== undefined ||
+        onUpdate.updateBy.data.companyPhoneNumber !== undefined ||
+        onUpdate.updateBy.data.timezone !== undefined ||
+        onUpdate.updateBy.data.language !== undefined)
+    ) {
+      this.notifyUsersOfAdminProfileUpdate(onUpdate, updatedItemIds);
+    }
+
     return onUpdate;
+  }
+
+  /*
+   * When a master admin changes another user's profile fields (name, phone,
+   * timezone, or language), log the changed field names (never raw PII) and
+   * email the account holder so no profile change happens silently.
+   * Fire-and-forget: never blocks or fails the update.
+   */
+  private notifyUsersOfAdminProfileUpdate(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): void {
+    const props: DatabaseCommonInteractionProps = onUpdate.updateBy.props;
+    const actorUserId: ObjectID | undefined = props.userId;
+    const actorIdLower: string | null = actorUserId
+      ? actorUserId.toString().toLowerCase()
+      : null;
+
+    const written: Set<string> = new Set<string>(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      }),
+    );
+
+    const rows: Array<Model> = Array.isArray(onUpdate.carryForward)
+      ? (onUpdate.carryForward as Array<Model>)
+      : [];
+
+    const data: Record<string, unknown> = onUpdate.updateBy
+      .data as unknown as Record<string, unknown>;
+
+    const normalizeValue: (value: unknown) => string = (
+      value: unknown,
+    ): string => {
+      if (value === null || value === undefined) {
+        return "";
+      }
+      return String(value).trim();
+    };
+
+    for (const row of rows) {
+      if (!row.id || !written.has(row.id.toString().toLowerCase())) {
+        continue;
+      }
+
+      if (actorIdLower && row.id.toString().toLowerCase() === actorIdLower) {
+        continue;
+      }
+
+      const changedFields: Array<string> = [];
+
+      if (
+        data["name"] !== undefined &&
+        normalizeValue(data["name"]) !== normalizeValue(row.name)
+      ) {
+        changedFields.push("Name");
+      }
+
+      if (
+        data["companyPhoneNumber"] !== undefined &&
+        normalizeValue(data["companyPhoneNumber"]) !==
+          normalizeValue(row.companyPhoneNumber)
+      ) {
+        changedFields.push("Phone Number");
+      }
+
+      if (
+        data["timezone"] !== undefined &&
+        normalizeValue(data["timezone"]) !== normalizeValue(row.timezone)
+      ) {
+        changedFields.push("Timezone");
+      }
+
+      if (
+        data["language"] !== undefined &&
+        normalizeValue(data["language"]) !== normalizeValue(row.language)
+      ) {
+        changedFields.push("Language");
+      }
+
+      if (changedFields.length === 0) {
+        continue;
+      }
+
+      logger.info(
+        `Master admin ${actorUserId?.toString() || "unknown"} updated profile fields (${changedFields.join(", ")}) for user ${row.id.toString()}.`,
+        {
+          userId: row.id.toString(),
+          actorUserId: actorUserId?.toString(),
+        } as LogAttributes,
+      );
+
+      if (row.email) {
+        void this.sendAdminProfileUpdatedEmail({
+          targetUserId: row.id,
+          targetEmail: row.email,
+          actorUserId: actorUserId,
+          changedFields: changedFields,
+        });
+      }
+    }
+  }
+
+  private async sendAdminProfileUpdatedEmail(data: {
+    targetUserId: ObjectID;
+    targetEmail: Email;
+    actorUserId: ObjectID | undefined;
+    changedFields: Array<string>;
+  }): Promise<void> {
+    try {
+      let actorDescription: string = "An administrator";
+
+      if (data.actorUserId) {
+        const actor: Model | null = await this.findOneById({
+          id: data.actorUserId,
+          select: { _id: true, name: true, email: true },
+          props: { isRoot: true },
+        });
+
+        actorDescription = actor
+          ? `${actor.name?.toString() || "An administrator"} (${
+              actor.email?.toString() || data.actorUserId.toString()
+            })`
+          : `An administrator (${data.actorUserId.toString()})`;
+      }
+
+      const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+      const profileLink: string = URL.fromString(dashboardUrl.toString())
+        .addRoute("/user-profile")
+        .toString();
+
+      const fieldsList: string = data.changedFields
+        .map((field: string): string => {
+          return this.escapeHtml(field);
+        })
+        .join(", ");
+
+      const phoneNote: string = data.changedFields.includes("Phone Number")
+        ? "<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified."
+        : "";
+
+      const subject: string = "Your profile was updated by an administrator";
+      const message: string = `${this.escapeHtml(
+        actorDescription,
+      )} updated the following profile fields on your account: <strong>${fieldsList}</strong>.${phoneNote}<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/><a href="${this.escapeHtml(
+        profileLink,
+      )}">Review your profile</a>`;
+
+      const vars: Dictionary<string> = {
+        subject: subject,
+        message: message,
+      };
+
+      await MailService.sendMail(
+        {
+          toEmail: data.targetEmail,
+          templateType: EmailTemplateType.SimpleMessage,
+          vars: vars,
+          subject: subject,
+          isSubjectLiteral: true,
+        },
+        {
+          userId: data.targetUserId,
+        },
+      );
+    } catch (err) {
+      logger.error(
+        err as Error,
+        {
+          userId: data.targetUserId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  /*
+   * EVERY ADDRESS AN ACCOUNT LEAVES IS TOLD (#9907).
+   *
+   * An account whose address this write changed emails the address it had
+   * (Utils/EmailChange/EmailAddressChangedNotice): that it changed, to which
+   * address (masked), when, from where for the account's own change, and
+   * whom to ask if it was not them. Every way an address changes writes it
+   * here: the link that confirms a person's own change (#9821), a master
+   * admin's change, SCIM, any other write OneUptime makes. Asking for a
+   * change writes no address - it is held for its link (above) - so asking
+   * sends nothing to the old address; the link's write does.
+   *
+   * Once per account the write reached whose address it changed: a write
+   * of the address an account already has - SCIM and single sign-on send
+   * it again with every push and sign-in, the profile's form with every
+   * save - changes nothing and sends nothing, in any case. Who changed it
+   * comes from the write (getEmailAddressChanger): OneUptime's own names
+   * its changer in miscDataProps, which only a root write may.
+   *
+   * Never awaited: the answer does not wait on an email, and the sender
+   * never throws. A write made with `ignoreHooks: true` skips this, as it
+   * skips the links the address change ends (onBeforeUpdate): any new
+   * caller that writes `email` hook-free has to send it itself.
+   */
+  private tellPreviousAddressesOfChange(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): void {
+    const newEmail: Email = new Email(String(onUpdate.updateBy.data.email));
+    const props: DatabaseCommonInteractionProps = onUpdate.updateBy.props;
+    const written: Set<string> = new Set<string>(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      }),
+    );
+    const rows: Array<Model> = Array.isArray(onUpdate.carryForward)
+      ? (onUpdate.carryForward as Array<Model>)
+      : [];
+
+    for (const row of rows) {
+      if (
+        !row.id ||
+        !row.email ||
+        !written.has(row.id.toString().toLowerCase()) ||
+        row.email.toString().toLowerCase() === newEmail.toString().toLowerCase()
+      ) {
+        continue;
+      }
+
+      void EmailAddressChangedNotice.send({
+        userId: row.id,
+        previousEmail: row.email,
+        newEmail: newEmail,
+        changedBy: getEmailAddressChanger({
+          isRoot: props.isRoot === true,
+          isMasterAdmin: props.isMasterAdmin === true,
+          callerUserId: props.userId?.toString(),
+          accountUserId: row.id.toString(),
+          namedChanger:
+            onUpdate.updateBy.miscDataProps?.[EMAIL_ADDRESS_CHANGED_BY_KEY],
+        }),
+        origin: props.requestOrigin,
+        at: OneUptimeDate.getCurrentDate(),
+        language: row.language,
+        timezone: row.timezone,
+        clockFormat: row.clockFormat,
+      });
+    }
   }
 
   /**
@@ -1152,6 +2287,7 @@ export class Service extends DatabaseService<Model> {
 
     // Never inherited from the caller. Decided below, or not at all.
     data.user.isMasterAdmin = false;
+    data.user.isPasswordGenerated = false;
 
     if (IsBillingEnabled) {
       /*
@@ -1322,6 +2458,10 @@ export class Service extends DatabaseService<Model> {
   public async createByEmail(data: {
     email: Email;
     name: Name | undefined;
+    companyPhoneNumber?: Phone | undefined;
+    isCompanyPhoneNumberAddedByAdmin?: boolean | undefined;
+    timezone?: Timezone | undefined;
+    language?: string | undefined;
     isEmailVerified?: boolean;
     generateRandomPassword?: boolean;
     createdByUserId?: ObjectID | undefined;
@@ -1334,6 +2474,19 @@ export class Service extends DatabaseService<Model> {
     user.email = email;
     if (data.name) {
       user.name = data.name;
+    }
+    if (data.companyPhoneNumber) {
+      user.companyPhoneNumber = data.companyPhoneNumber;
+      if (data.isCompanyPhoneNumberAddedByAdmin !== undefined) {
+        user.isCompanyPhoneNumberAddedByAdmin =
+          data.isCompanyPhoneNumberAddedByAdmin;
+      }
+    }
+    if (data.timezone) {
+      user.timezone = data.timezone;
+    }
+    if (data.language) {
+      user.language = data.language;
     }
     user.isEmailVerified = data.isEmailVerified || false;
 
@@ -1348,6 +2501,12 @@ export class Service extends DatabaseService<Model> {
 
     if (data.generateRandomPassword) {
       user.password = new HashedString(Text.generateRandomText(20));
+      /*
+       * Marks that this password was randomly generated at provider sign-in or
+       * SCIM provisioning and never given to the user (#10528), so Confirm It's
+       * You offers Sign In Again instead of asking for a password nobody has.
+       */
+      user.isPasswordGenerated = true;
     }
 
     /*
@@ -1397,10 +2556,12 @@ export class Service extends DatabaseService<Model> {
       select: {
         _id: true,
         password: true,
+        isPasswordGenerated: true,
         isEmailVerified: true,
         enableTwoFactorAuth: true,
         resetPasswordToken: true,
         resetPasswordExpires: true,
+        isMasterAdmin: true,
       },
       props: {
         isRoot: true,
@@ -1409,6 +2570,31 @@ export class Service extends DatabaseService<Model> {
 
     if (!user) {
       throw new NotFoundException("User not found.");
+    }
+
+    const isMasterAdmin: boolean = user.isMasterAdmin === true;
+
+    /*
+     * Why SSO manages their sign-in, for the page's warnings: a password or
+     * a second step given to them now opens none of their projects. A rule
+     * that cannot be read is logged and reads as not managed - this is what
+     * the page says, never what the server allows, and it still refuses
+     * what it must.
+     */
+    let signInManagedBy: SsoManagedBy | null = null;
+
+    try {
+      signInManagedBy = (
+        await SsoManagedSignIn.getStateFor({
+          userId: userId,
+          isMasterAdmin: isMasterAdmin,
+        })
+      ).managedBy;
+    } catch (err) {
+      logger.error(
+        "Could not read whether SSO manages a person's sign-in, for the Admin Dashboard.",
+      );
+      logger.error(err);
     }
 
     /*
@@ -1440,7 +2626,7 @@ export class Service extends DatabaseService<Model> {
       });
 
     return {
-      hasPassword: Boolean(user.password),
+      hasPassword: Boolean(user.password) && user.isPasswordGenerated !== true,
       isEmailVerified: Boolean(user.isEmailVerified),
       isTwoFactorAuthEnabled: isTwoFactorAuthEnabled,
       twoFactorAuthStatus: Service.deriveTwoFactorAuthStatus({
@@ -1450,6 +2636,8 @@ export class Service extends DatabaseService<Model> {
       verifiedTwoFactorAuthMethodCount: verifiedTwoFactorAuthMethodCount,
       unusedTwoFactorBackupCodeCount: unusedTwoFactorBackupCodeCount,
       hasPendingPasswordResetLink: hasPendingPasswordResetLink,
+      isMasterAdmin: isMasterAdmin,
+      signInManagedBy: signInManagedBy,
     };
   }
 
@@ -1520,15 +2708,159 @@ export class Service extends DatabaseService<Model> {
     isTwoFactorAuthEnabled: boolean;
     verifiedMethodCount: number;
   }): TwoFactorAuthStatus {
-    if (!data.isTwoFactorAuthEnabled) {
-      return TwoFactorAuthStatus.NotEnabled;
+    return TwoFactorAuthSetupUtil.getStatus(data);
+  }
+
+  /**
+   * Where one person stands on two factor authentication, for their own
+   * profile (GET /user/two-factor-auth-status): the requirement and how many
+   * second steps are set up behind it, counted as the checks below count
+   * them. Throws NotFoundException for an account that does not exist.
+   */
+  @CaptureSpan()
+  public async getTwoFactorAuthSetup(
+    userId: ObjectID,
+  ): Promise<TwoFactorAuthSetup> {
+    const user: Model | null = await this.findOneBy({
+      query: {
+        _id: userId,
+      },
+      select: {
+        _id: true,
+        enableTwoFactorAuth: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found.");
     }
 
-    if (data.verifiedMethodCount > 0) {
-      return TwoFactorAuthStatus.EnabledConfigured;
+    const verifiedMethodCount: number =
+      await this.countVerifiedTwoFactorAuthMethods(userId);
+
+    return {
+      status: TwoFactorAuthSetupUtil.getStatus({
+        isTwoFactorAuthEnabled: Boolean(user.enableTwoFactorAuth),
+        verifiedMethodCount: verifiedMethodCount,
+      }),
+      verifiedMethodCount: verifiedMethodCount,
+    };
+  }
+
+  /**
+   * Refuses a person turning two factor authentication on for themselves
+   * (issue #9666, Types/TwoFactorAuthSetup) unless both hold:
+   *
+   *  - their sign-in is not managed by single sign-on (SsoManagedSignIn): a
+   *    second step guards a password or an emailed link, and the server
+   *    signs them in with neither;
+   *  - something is set up for the second step to ask for: an authenticator
+   *    app whose code was entered, a security key or a passkey. Turned on
+   *    with nothing, the profile said "Enabled" while the account had no
+   *    second factor at all, and the next sign-in with the password -
+   *    anybody's - enrolled an app of that person's choosing.
+   *
+   * Asked in that order: an SSO-managed person is told why nothing here is
+   * theirs to set, not to go and add an app first.
+   *
+   * A master admin requiring it of somebody (setTwoFactorAuthRequired) asks
+   * neither: "required, nothing set up yet" is the state that sends that
+   * person through enrolment at their next sign-in.
+   */
+  @CaptureSpan()
+  public async assertTwoFactorAuthMayBeTurnedOn(
+    userId: ObjectID,
+  ): Promise<void> {
+    await SsoManagedSignIn.assertMayChangeLocalSignIn(userId);
+
+    const verifiedMethodCount: number =
+      await this.countVerifiedTwoFactorAuthMethods(userId);
+
+    if (verifiedMethodCount < 1) {
+      throw new BadDataException(TWO_FACTOR_AUTH_NEEDS_A_METHOD_MESSAGE);
+    }
+  }
+
+  /**
+   * Refuses a delete that would take away the last second step an account
+   * with two factor authentication on can be asked for (issue #9666,
+   * TWO_FACTOR_AUTH_LAST_METHOD_MESSAGE): its authenticator apps
+   * (UserTotpAuthService) or its security keys and passkeys
+   * (UserWebAuthnService). `rows` are the rows the delete removes, read with
+   * findRowsAndHoldDeleteToThem; only the verified ones count, so a setup
+   * that was never finished can always go.
+   *
+   * Removing the last one used to leave "Enabled" on an account with nothing
+   * behind it - the state this issue is about. Turning two factor
+   * authentication off instead is the owner's own, confirmed decision, so
+   * the delete is refused with what to do, rather than quietly turning it
+   * off: replace the phone first, or turn it off first.
+   *
+   * Counted over the whole delete, per account: a delete of two rows that
+   * leaves none is refused as a delete of the last one is. Only the caller's
+   * own writes ask (their services skip a root delete): a master admin's
+   * Reset two factor authentication removes everything on purpose, and the
+   * enrolment at sign-in sweeps only unfinished rows.
+   *
+   * Two deletes of an account's last two second steps at the same moment can
+   * each see the other's row still there. The account is then left as a
+   * master admin's requirement leaves one - on, with nothing set up - which
+   * the profile shows as Setup needed and the next sign-in with a password
+   * walks through enrolment: never a lockout.
+   */
+  @CaptureSpan()
+  public async assertTwoFactorAuthKeepsASecondStep(
+    rowsRemoved: Array<{
+      userId?: ObjectID | undefined;
+      isVerified?: boolean | undefined;
+    }>,
+  ): Promise<void> {
+    const verifiedRemovedByUser: Map<string, number> = new Map<
+      string,
+      number
+    >();
+
+    for (const row of rowsRemoved) {
+      if (row.isVerified !== true || !row.userId) {
+        continue;
+      }
+
+      const userId: string = row.userId.toString();
+
+      verifiedRemovedByUser.set(
+        userId,
+        (verifiedRemovedByUser.get(userId) || 0) + 1,
+      );
     }
 
-    return TwoFactorAuthStatus.EnabledPendingSetup;
+    for (const [userId, verifiedRemoved] of verifiedRemovedByUser) {
+      const user: Model | null = await this.findOneBy({
+        query: {
+          _id: userId,
+        },
+        select: {
+          _id: true,
+          enableTwoFactorAuth: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (!user?.enableTwoFactorAuth) {
+        continue;
+      }
+
+      const verifiedMethodCount: number =
+        await this.countVerifiedTwoFactorAuthMethods(new ObjectID(userId));
+
+      if (verifiedMethodCount - verifiedRemoved < 1) {
+        throw new BadDataException(TWO_FACTOR_AUTH_LAST_METHOD_MESSAGE);
+      }
+    }
   }
 
   /**
@@ -1595,10 +2927,10 @@ export class Service extends DatabaseService<Model> {
       /*
        * Kept short on purpose: `UserSession.revokedReason` is a ShortText
        * column, and an over-long reason would fail the write that is supposed
-       * to be closing a security window.
+       * to be closing a security window (SessionEndCause's words are).
        */
       await UserSessionService.revokeAllSessionsByUserId(user.id!, {
-        reason: "Two factor auth required by admin",
+        cause: SessionEndCause.TwoFactorRequired,
       });
     }
 
@@ -1692,7 +3024,7 @@ export class Service extends DatabaseService<Model> {
      * person holding the stolen device.
      */
     await UserSessionService.revokeAllSessionsByUserId(user.id!, {
-      reason: "Two factor auth reset by admin",
+      cause: SessionEndCause.TwoFactorReset,
     });
 
     /*
@@ -1731,13 +3063,8 @@ export class Service extends DatabaseService<Model> {
     userId: ObjectID;
     password: string;
   }): Promise<void> {
-    const validationError: string | null = getPasswordValidationError(
-      data.password,
-    );
-
-    if (validationError) {
-      throw new BadDataException(validationError);
-    }
+    // Before the user is looked up: a weak password is refused for anybody.
+    NewPasswordRule.assertMet(data.password);
 
     const user: Model | null = await this.findOneBy({
       query: {
@@ -1772,102 +3099,110 @@ export class Service extends DatabaseService<Model> {
   }
 
   /**
-   * Mint a fresh password-reset link for a user and email it to them.
+   * Mint a fresh password link for a user and email it to them.
    *
-   * Produces exactly the link the public /forgot-password endpoint produces --
-   * same token minting, same hashed-at-rest storage, same 24 hour expiry, same
-   * /accounts/reset-password/<token> shape -- so the link an operator sends
-   * from the Admin Dashboard is redeemed by the ordinary reset-password page
-   * with no second code path behind it. Identity's /forgot-password keeps its
-   * own copy of this because it differs around the edges (it finds the user by
-   * a typed email, refuses accounts with no password, and answers success
-   * without waiting for the mail); if either changes the token scheme, both
-   * must move together.
+   * Which link depends on the account, never on the caller (Types/Accounts/
+   * SetPasswordLink): an account with a password gets the reset link, for a
+   * day, exactly as the public /forgot-password endpoint makes it; one with
+   * no password yet - a user a master admin has just created (Users > Create
+   * User, #9139) - gets a link to set its first one, for
+   * SET_PASSWORD_LINK_EXPIRY_DAYS. Both are the same token in the same
+   * column, redeemed by the same POST /identity/reset-password, so there is
+   * no second code path that can set a password. Identity's /forgot-password
+   * keeps its own copy of the minting for an account with a password,
+   * because it differs around the edges (it finds the user by a typed email
+   * and answers success without waiting for the mail); if either changes the
+   * token scheme, both must move together. For an account with no password
+   * yet it calls this, with `requestOrigin` (#9260).
+   *
+   * `requestOrigin` is set when the account's owner asked for the link
+   * themselves, from Forgot password: the email then says a request was
+   * made, and when and from where, as a reset email does - not that an
+   * administrator created the account.
    *
    * Only the SHA-256 of the token is stored. The token itself exists just long
    * enough to be put in the email, so a leaked database row cannot be replayed
-   * as a reset link. It is hashed unsalted on purpose: /reset-password looks
-   * the row up BY that hash, which a per-row salt would make impossible, and a
-   * generated ObjectID has enough entropy that there is nothing to guess.
+   * as a link. It is hashed unsalted on purpose: /reset-password looks the
+   * row up BY that hash, which a per-row salt would make impossible, and a
+   * UUID from the CSPRNG has enough entropy that there is nothing to guess.
    */
   @CaptureSpan()
   public async sendPasswordResetLink(data: {
     userId: ObjectID;
+    requestOrigin?: RequestOriginEmailVars | undefined;
   }): Promise<Email> {
-    const user: Model | null = await this.findOneBy({
-      query: {
-        _id: data.userId,
-      },
-      select: {
-        _id: true,
-        email: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (!user) {
-      throw new NotFoundException("User not found.");
-    }
+    const user: Model = await this.findUserForPasswordLink(data.userId);
 
     /*
      * `email` is a NOT NULL column, so this is unreachable through the
      * database -- it is here because the alternative is a non-null assertion
-     * on the address we are about to mail a password-reset link to, and being
+     * on the address we are about to mail a password link to, and being
      * wrong about that would send the link somewhere unintended.
      */
     if (!user.email) {
       throw new BadDataException(
-        "This user has no email address, so a password reset link cannot be sent to them.",
+        "This user has no email address, so a password link cannot be sent to them.",
       );
     }
 
-    // A bearer secret: from the CSPRNG, never ObjectID's non-crypto fallback.
-    const token: string = crypto.randomUUID();
+    const isSettingFirstPassword: boolean = !user.password;
 
-    const hashedToken: string = await HashedString.hashValue(
-      token,
-      EncryptionSecret,
-    );
+    /*
+     * A server with no email set up cannot send the link, so none is made:
+     * the master admin is told so in words they can act on, rather than the
+     * mail service's "ask your server's admin", which is them.
+     */
+    if (await ServerSendingStatus.isEmailKnownNotSetUp()) {
+      throw new BadDataException(
+        isSettingFirstPassword
+          ? SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE
+          : PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE,
+      );
+    }
 
-    await this.updateOneById({
-      id: data.userId,
-      data: {
-        resetPasswordToken: hashedToken,
-        resetPasswordExpires: OneUptimeDate.getOneDayAfter(),
-      },
-      props: {
-        isRoot: true,
-      },
+    const link: string = await this.mintPasswordLink({
+      userId: data.userId,
+      isSettingFirstPassword: isSettingFirstPassword,
     });
 
     const host: Hostname = await DatabaseConfig.getHost();
     const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
 
-    const tokenVerifyUrl: string = new URL(
-      httpProtocol,
-      host,
-      new Route(AccountsRoute.toString()).addRoute("/reset-password/" + token),
-    ).toString();
-
     /*
      * Awaited, unlike most MailService calls in this file. The caller is a
-     * human who just pressed "send password reset link" and needs to be told
-     * if the instance cannot send mail -- reporting success and dropping the
-     * email would leave them waiting for a link that is never coming.
+     * human who just pressed "send password reset link", or created a user,
+     * and needs to be told if the instance cannot send mail -- reporting
+     * success and dropping the email would leave them waiting for a link
+     * that is never coming.
      */
     try {
+      const homeURL: string = new URL(httpProtocol, host).toString();
+
       const mailResponse: HTTPResponse<EmptyResponseData> =
         await MailService.sendMail({
           toEmail: user.email,
-          subject: `Password Reset Request for ${ProductBrandingText.getProductName()}`,
           isSubjectLiteral: true,
-          templateType: EmailTemplateType.ForgotPassword,
-          vars: {
-            homeURL: new URL(httpProtocol, host).toString(),
-            tokenVerifyUrl: tokenVerifyUrl,
-          },
+          ...(isSettingFirstPassword
+            ? {
+                subject: `Set Your Password for ${ProductBrandingText.getProductName()}`,
+                templateType: EmailTemplateType.SetPassword,
+                vars: {
+                  homeURL: homeURL,
+                  tokenVerifyUrl: link,
+                  email: user.email.toString(),
+                  expiresInDays: String(SET_PASSWORD_LINK_EXPIRY_DAYS),
+                  ...(data.requestOrigin || {}),
+                },
+              }
+            : {
+                subject: `Password Reset Request for ${ProductBrandingText.getProductName()}`,
+                templateType: EmailTemplateType.ForgotPassword,
+                vars: {
+                  homeURL: homeURL,
+                  tokenVerifyUrl: link,
+                  ...(data.requestOrigin || {}),
+                },
+              }),
         });
 
       /*
@@ -1881,19 +3216,25 @@ export class Service extends DatabaseService<Model> {
        *
        * That is the common failure, not the exotic one, so it has to be
        * turned back into a throw for the rollback below to mean anything.
+       * The mail service has already recorded it where #9246 put it: a
+       * refused recipient in Settings > Emails' list of refused addresses,
+       * which raises no banner; a server-wide failure in the "Email is
+       * failing" banner.
        */
       if (mailResponse instanceof HTTPErrorResponse) {
         throw new BadDataException(
-          `Could not send the password reset email: ${mailResponse.message}`,
+          isSettingFirstPassword
+            ? `The email with a link to set their password was not sent. ${mailResponse.message}`
+            : `The password reset email was not sent. ${mailResponse.message}`,
         );
       }
     } catch (err) {
       /*
        * The token was written before the send, so a failed send would
-       * otherwise leave a live 24 hour link on the row that nobody ever
-       * received -- and the Authentication page would then report "reset link
-       * pending" directly underneath the error saying it could not be sent.
-       * Take it back off so the record matches what the operator was told.
+       * otherwise leave a live link on the row that nobody ever received --
+       * and the Authentication page would then report "reset link pending"
+       * directly underneath the error saying it could not be sent. Take it
+       * back off so the record matches what the operator was told.
        *
        * Best-effort, and it never masks the mail failure: that is the error
        * worth reporting, and an orphaned token expires on its own anyway.
@@ -1909,7 +3250,7 @@ export class Service extends DatabaseService<Model> {
         },
       }).catch((clearError: Error) => {
         logger.error(
-          `Failed to clear the unsent password reset token for user ${data.userId.toString()}; it will expire on its own.`,
+          `Failed to clear the unsent password link for user ${data.userId.toString()}; it will expire on its own.`,
         );
         logger.error(clearError);
       });
@@ -1918,11 +3259,149 @@ export class Service extends DatabaseService<Model> {
     }
 
     logger.info(
-      `Password reset link sent by a master admin to user: ${data.userId.toString()}`,
+      `${isSettingFirstPassword ? "Set-password" : "Password reset"} link sent ${data.requestOrigin ? "from Forgot password" : "by a master admin"} to user: ${data.userId.toString()}`,
     );
 
     // Returned so the caller can tell the operator where the link went.
     return user.email;
+  }
+
+  /**
+   * A set-password link for a master admin to copy and send the user
+   * themselves, when the email with it could not be sent (#9139): the same
+   * link the email carries, minted the same way, and returned instead of
+   * mailed. It replaces any link sent before, as a new email would.
+   *
+   * Only for an account with no password yet. For one in use it would be a
+   * quiet way into the account - its owner would hear of it only once the
+   * link was spent - so the master admin is told to send a reset link,
+   * which goes to the owner's own mailbox.
+   */
+  @CaptureSpan()
+  public async getSetPasswordLink(data: { userId: ObjectID }): Promise<{
+    link: string;
+    email: Email;
+  }> {
+    const user: Model = await this.findUserForPasswordLink(data.userId);
+
+    if (user.password) {
+      throw new BadDataException(SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE);
+    }
+
+    if (!user.email) {
+      throw new BadDataException(
+        "This user has no email address, so a password link cannot be made for them.",
+      );
+    }
+
+    const link: string = await this.mintPasswordLink({
+      userId: data.userId,
+      isSettingFirstPassword: true,
+    });
+
+    logger.info(
+      `Set-password link made for a master admin to send to user: ${data.userId.toString()}`,
+    );
+
+    return { link: link, email: user.email };
+  }
+
+  private async findUserForPasswordLink(userId: ObjectID): Promise<Model> {
+    const user: Model | null = await this.findOneBy({
+      query: {
+        _id: userId,
+      },
+      select: {
+        _id: true,
+        email: true,
+        password: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found.");
+    }
+
+    return user;
+  }
+
+  /*
+   * Writes a fresh token's hash on the user, replacing any link sent before,
+   * and returns the link that carries the token itself.
+   */
+  private async mintPasswordLink(data: {
+    userId: ObjectID;
+    isSettingFirstPassword: boolean;
+  }): Promise<string> {
+    // A bearer secret: from the CSPRNG, never ObjectID's non-crypto fallback.
+    const token: string = crypto.randomUUID();
+
+    const hashedToken: string = await HashedString.hashValue(
+      token,
+      EncryptionSecret,
+    );
+
+    await this.updateOneById({
+      id: data.userId,
+      data: {
+        resetPasswordToken: hashedToken,
+        resetPasswordExpires: data.isSettingFirstPassword
+          ? OneUptimeDate.getSomeDaysAfter(SET_PASSWORD_LINK_EXPIRY_DAYS)
+          : OneUptimeDate.getOneDayAfter(),
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const host: Hostname = await DatabaseConfig.getHost();
+    const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
+
+    return new URL(
+      httpProtocol,
+      host,
+      new Route(AccountsRoute.toString()).addRoute(
+        (data.isSettingFirstPassword
+          ? SET_PASSWORD_PAGE_ROUTE
+          : RESET_PASSWORD_PAGE_ROUTE) +
+          "/" +
+          token,
+      ),
+    ).toString();
+  }
+
+  /*
+   * What a message to a person writes its times in (#10304): their time
+   * zone and their 12- or 24-hour clock (Types/UserClock), read together.
+   * Null when there is no such person.
+   */
+  public async getTimeReaderForUser(
+    userId: ObjectID,
+  ): Promise<UserTimeReader | null> {
+    const user: Model | null = await this.findOneBy({
+      query: {
+        _id: userId,
+      },
+      select: {
+        timezone: true,
+        clockFormat: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!user) {
+      return null;
+    }
+
+    return {
+      timezone: user.timezone || null,
+      clockFormat: getUserChosenClock(user),
+    };
   }
 
   public async getTimezoneForUser(userId: ObjectID): Promise<Timezone | null> {
@@ -1943,6 +3422,220 @@ export class Service extends DatabaseService<Model> {
     }
 
     return user.timezone || null;
+  }
+
+  /**
+   * Bulk-updates (and optionally creates) user profiles from a CSV uploaded by
+   * a master admin in Admin Dashboard > Users.
+   *
+   * Phone numbers entered here are recorded on `User.companyPhoneNumber` with
+   * `isCompanyPhoneNumberAddedByAdmin = true` and are never marked verified.
+   * Every updated existing user is emailed with the changed field names, and a
+   * summary is logged without raw PII.
+   */
+  @CaptureSpan()
+  public async bulkUpdateOrCreateProfiles(data: {
+    csvText: string;
+    createMissingUsers: boolean;
+    actorUserId?: ObjectID | undefined;
+  }): Promise<BulkUserProfileImportResult> {
+    const parsed: UserProfileCsvParseResult = parseUserProfileImportCsv(
+      data.csvText,
+    );
+
+    if (parsed.fatalError) {
+      throw new BadDataException(parsed.fatalError);
+    }
+
+    const validTimezones: Set<string> = new Set<string>(
+      Object.values(Timezone),
+    );
+
+    const failed: Array<BulkUserProfileImportFailure> = parsed.errors.map(
+      (err: { rowNumber: number; email: string; message: string }) => {
+        return {
+          rowNumber: err.rowNumber,
+          email: err.email,
+          error: err.message,
+        };
+      },
+    );
+
+    let updatedCount: number = 0;
+    let createdCount: number = 0;
+    let skippedCount: number = 0;
+
+    for (const row of parsed.rows) {
+      try {
+        if (!Email.isValid(row.email)) {
+          failed.push({
+            rowNumber: row.rowNumber,
+            email: row.email,
+            error: "Invalid email address.",
+          });
+          continue;
+        }
+
+        const email: Email = new Email(row.email);
+        const name: Name | undefined = row.name
+          ? new Name(row.name)
+          : undefined;
+        const phone: Phone | undefined = row.phone
+          ? new Phone(row.phone)
+          : undefined;
+
+        let timezone: Timezone | undefined = undefined;
+        if (row.timezone) {
+          if (!validTimezones.has(row.timezone)) {
+            failed.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              error: `Unsupported timezone "${row.timezone}". Use an IANA timezone such as "America/New_York" or "UTC".`,
+            });
+            continue;
+          }
+          timezone = row.timezone as Timezone;
+        }
+
+        let language: string | undefined = undefined;
+        if (row.language) {
+          const normalizedLanguage: string | null | undefined =
+            normalizeUserLanguageToStore(row.language);
+          if (!normalizedLanguage) {
+            failed.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              error: UNSUPPORTED_USER_LANGUAGE_MESSAGE,
+            });
+            continue;
+          }
+          language = normalizedLanguage;
+        }
+
+        const existingUser: Model | null = await this.findOneBy({
+          query: { email: email },
+          select: {
+            _id: true,
+            email: true,
+            name: true,
+            companyPhoneNumber: true,
+            timezone: true,
+            language: true,
+          },
+          props: { isRoot: true },
+        });
+
+        if (existingUser && existingUser.id) {
+          const updateData: {
+            name?: Name;
+            companyPhoneNumber?: Phone;
+            isCompanyPhoneNumberAddedByAdmin?: boolean;
+            timezone?: Timezone;
+            language?: string;
+          } = {};
+          const changedFields: Array<string> = [];
+
+          if (
+            name &&
+            name.toString().trim() !== (existingUser.name?.toString() || "")
+          ) {
+            updateData.name = name;
+            changedFields.push("Name");
+          }
+
+          if (
+            phone &&
+            phone.toString().trim() !==
+              (existingUser.companyPhoneNumber?.toString() || "")
+          ) {
+            updateData.companyPhoneNumber = phone;
+            updateData.isCompanyPhoneNumberAddedByAdmin = true;
+            changedFields.push("Phone Number");
+          }
+
+          if (timezone && timezone !== existingUser.timezone) {
+            updateData.timezone = timezone;
+            changedFields.push("Timezone");
+          }
+
+          if (language && language !== (existingUser.language || "")) {
+            updateData.language = language;
+            changedFields.push("Language");
+          }
+
+          if (changedFields.length === 0) {
+            skippedCount++;
+            continue;
+          }
+
+          await this.updateOneById({
+            id: existingUser.id,
+            data: updateData,
+            props: { isRoot: true },
+          });
+
+          updatedCount++;
+
+          logger.info(
+            `Master admin ${data.actorUserId?.toString() || "unknown"} bulk-updated profile fields (${changedFields.join(", ")}) for user ${existingUser.id.toString()}.`,
+            {
+              userId: existingUser.id.toString(),
+              actorUserId: data.actorUserId?.toString(),
+            } as LogAttributes,
+          );
+
+          const isSelf: boolean = Boolean(
+            data.actorUserId &&
+              data.actorUserId.toString().toLowerCase() ===
+                existingUser.id.toString().toLowerCase(),
+          );
+
+          if (!isSelf && existingUser.email) {
+            void this.sendAdminProfileUpdatedEmail({
+              targetUserId: existingUser.id,
+              targetEmail: existingUser.email,
+              actorUserId: data.actorUserId,
+              changedFields: changedFields,
+            });
+          }
+        } else if (data.createMissingUsers) {
+          await this.createByEmail({
+            email: email,
+            name: name,
+            companyPhoneNumber: phone,
+            isCompanyPhoneNumberAddedByAdmin: Boolean(phone),
+            timezone: timezone,
+            language: language,
+            createdByUserId: data.actorUserId,
+            props: { isRoot: true },
+          });
+
+          createdCount++;
+        } else {
+          skippedCount++;
+        }
+      } catch (err) {
+        failed.push({
+          rowNumber: row.rowNumber,
+          email: row.email,
+          error: (err as Error)?.message || "Failed to update user profile.",
+        });
+      }
+    }
+
+    logger.info(
+      `Master admin ${data.actorUserId?.toString() || "unknown"} completed bulk user profile import: ${updatedCount} updated, ${createdCount} created, ${skippedCount} skipped, ${failed.length} failed.`,
+      {
+        actorUserId: data.actorUserId?.toString(),
+      } as LogAttributes,
+    );
+
+    return {
+      updatedCount,
+      createdCount,
+      skippedCount,
+      failed,
+    };
   }
 }
 

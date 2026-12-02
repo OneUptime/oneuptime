@@ -92,6 +92,9 @@ import GroupingModeField from "../../../../App/FeatureSet/Dashboard/src/Componen
 import MinutesSettingField, {
   MinutesSettingValue,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/GroupingRule/MinutesSettingField";
+import MinimumCountSettingField, {
+  MinimumCountSettingValue,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/GroupingRule/MinimumCountSettingField";
 import GroupingRuleTemplates from "../../../../App/FeatureSet/Dashboard/src/Components/GroupingRule/GroupingRuleTemplates";
 import {
   GROUPING_RULE_COPY,
@@ -100,6 +103,7 @@ import {
   GroupingRuleKind,
   GroupingRuleTemplate,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/GroupingRule/GroupingRuleSetup";
+import { INPUT_REFUSED_CLASS_NAME } from "../../../UI/Components/Input/Input";
 import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import ObjectID from "../../../Types/ObjectID";
@@ -170,7 +174,7 @@ describe("GroupingRuleSummary", () => {
       });
 
     expect(notes).toEqual([
-      "Reopens episodes resolved in the last 1 hour",
+      "Reopens episodes resolved in the last 1\u00A0hour",
       "Runs 2 on-call policies",
       "Shows episodes on status pages",
     ]);
@@ -227,7 +231,7 @@ describe("GroupingModeField", () => {
     );
   }
 
-  test("offers the four answers and Custom as cards, with the current one checked", () => {
+  test("offers the five answers and Custom as cards, with the current one checked", () => {
     render(
       <Harness
         kind={GroupingRuleKind.Incident}
@@ -247,6 +251,7 @@ describe("GroupingModeField", () => {
     ).toEqual([
       "card-select-option-monitor",
       "card-select-option-everything",
+      "card-select-option-connected-services",
       "card-select-option-severity",
       "card-select-option-title",
       "card-select-option-custom",
@@ -266,6 +271,9 @@ describe("GroupingModeField", () => {
     expect(screen.getByTestId("card-select-option-severity")).toHaveTextContent(
       "such as all Critical incidents",
     );
+    expect(
+      screen.getByTestId("card-select-option-connected-services"),
+    ).toHaveTextContent("call each other on the Service Map");
   });
 
   test("describes the alert page's cards in alerts", () => {
@@ -448,12 +456,216 @@ describe("MinutesSettingField", () => {
     expect(input).toHaveAttribute("aria-describedby", error.id);
   });
 
+  /*
+   * The box itself is drawn refused, as a refused text field is (#6520):
+   * a sighted reader sees which number it is, not only the line under it.
+   * The message stays the setting's own, under the number and its words.
+   */
+  test("a refused number has the red border, and the setting's one message", () => {
+    renderSetting({
+      enabled: true,
+      minutes: "0",
+      error: "Enter a whole number of minutes between 1 and 525600.",
+    });
+
+    const input: HTMLElement = screen.getByRole("spinbutton");
+
+    expect(input).toHaveClass(...INPUT_REFUSED_CLASS_NAME.split(" "));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(input.parentElement?.querySelector("svg")).toBeNull();
+  });
+
+  test("a number with nothing wrong keeps its grey border", () => {
+    renderSetting({ enabled: true, minutes: 30 });
+
+    const input: HTMLElement = screen.getByRole("spinbutton");
+
+    expect(input).toHaveClass("border-gray-300");
+    expect(input).not.toHaveClass("border-red-300");
+    expect(input).not.toHaveAttribute("aria-invalid");
+  });
+
   test("an error on a switched-off setting is not shown - it is not checked", () => {
     renderSetting({ enabled: false, minutes: "", error: "Not shown." });
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
+
+/*
+ * Wait for more incidents before opening an episode (issue #5374): a switch,
+ * and while it is on the count inside its sentence - drawn as the minutes
+ * settings are, by NumberSettingField.
+ */
+describe.each([GroupingRuleKind.Incident, GroupingRuleKind.Alert])(
+  "MinimumCountSettingField (%s)",
+  (kind: GroupingRuleKind) => {
+    const noun: string =
+      kind === GroupingRuleKind.Incident ? "incidents" : "alerts";
+
+    function renderSetting(data: {
+      enabled: boolean;
+      count: unknown;
+      error?: string;
+      onChange?: (value: MinimumCountSettingValue) => void;
+      onBlur?: () => void;
+    }): void {
+      render(
+        <MinimumCountSettingField
+          title={GROUPING_RULE_COPY.minimumCountTitle[kind]}
+          description={GROUPING_RULE_COPY.minimumCountDescription[kind]}
+          sentence={GROUPING_RULE_COPY.minimumCountSentence[kind]}
+          countLabel={GROUPING_RULE_COPY.minimumCountLabel[kind]}
+          enabled={data.enabled}
+          count={data.count}
+          error={data.error}
+          dataTestId="minimum-count-setting"
+          onBlur={data.onBlur}
+          onChange={
+            data.onChange ||
+            ((): void => {
+              // Not asserted on.
+            })
+          }
+        />,
+      );
+    }
+
+    test("is a labelled switch, with its help, and no count while it is off", () => {
+      renderSetting({ enabled: false, count: 3 });
+
+      const toggle: HTMLElement = screen.getByRole("switch", {
+        name: `Wait for more ${noun}`,
+      });
+
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      expect(toggle).toHaveAccessibleDescription(
+        GROUPING_RULE_COPY.minimumCountDescription[kind],
+      );
+      expect(
+        screen.queryByTestId("minimum-count-setting-count-row"),
+      ).not.toBeInTheDocument();
+    });
+
+    test("when on, draws the count inside its sentence, named for the setting", () => {
+      renderSetting({ enabled: true, count: 3 });
+
+      const row: HTMLElement = screen.getByTestId(
+        "minimum-count-setting-count-row",
+      );
+      const input: HTMLElement = within(row).getByRole("spinbutton", {
+        name: GROUPING_RULE_COPY.minimumCountLabel[kind],
+      });
+
+      expect(input).toHaveValue(3);
+      expect(row.children).toHaveLength(3);
+      expect(row.children[1]).toContainElement(input);
+      expect(row.firstElementChild).toHaveTextContent(/^Open an episode once$/);
+      expect(row.lastElementChild).toHaveTextContent(
+        `matching ${noun} are ongoing`,
+      );
+    });
+
+    test("turning it on starts at 3 when no count is set, or one that waits for nothing", () => {
+      for (const count of [undefined, 1]) {
+        const onChange: MockFunction = getJestMockFunction();
+        renderSetting({ enabled: false, count: count, onChange });
+
+        fireEvent.click(screen.getByRole("switch"));
+
+        expect(onChange).toHaveBeenCalledWith({ enabled: true, count: 3 });
+        cleanup();
+      }
+    });
+
+    test("turning it on keeps a count that was set before", () => {
+      const onChange: MockFunction = getJestMockFunction();
+      renderSetting({ enabled: false, count: 8, onChange });
+
+      fireEvent.click(screen.getByRole("switch"));
+
+      expect(onChange).toHaveBeenCalledWith({ enabled: true, count: 8 });
+    });
+
+    test("turning it off never leaves a cleared box behind", () => {
+      const onChange: MockFunction = getJestMockFunction();
+      renderSetting({ enabled: true, count: "", onChange });
+
+      fireEvent.click(screen.getByRole("switch"));
+
+      expect(onChange).toHaveBeenCalledWith({ enabled: false, count: 3 });
+    });
+
+    test("typing hands over a count the box takes as a number, and anything else as typed", () => {
+      const onChange: MockFunction = getJestMockFunction();
+      renderSetting({ enabled: true, count: 3, onChange });
+
+      const input: HTMLElement = screen.getByRole("spinbutton");
+
+      fireEvent.change(input, { target: { value: "5" } });
+      expect(onChange).toHaveBeenLastCalledWith({ enabled: true, count: 5 });
+
+      // 1 waits for nothing, and 101 is more than an episode opens with.
+      fireEvent.change(input, { target: { value: "1" } });
+      expect(onChange).toHaveBeenLastCalledWith({ enabled: true, count: "1" });
+
+      fireEvent.change(input, { target: { value: "101" } });
+      expect(onChange).toHaveBeenLastCalledWith({
+        enabled: true,
+        count: "101",
+      });
+
+      fireEvent.change(input, { target: { value: "" } });
+      expect(onChange).toHaveBeenLastCalledWith({ enabled: true, count: "" });
+    });
+
+    test("leaving the box tells the form it was touched", () => {
+      const onBlur: MockFunction = getJestMockFunction();
+      renderSetting({ enabled: true, count: 3, onBlur });
+
+      fireEvent.blur(screen.getByRole("spinbutton"));
+
+      expect(onBlur).toHaveBeenCalled();
+    });
+
+    test("an error is announced and tied to the box", () => {
+      renderSetting({
+        enabled: true,
+        count: "1",
+        error: "Enter a whole number between 2 and 100.",
+      });
+
+      const error: HTMLElement = screen.getByRole("alert");
+      const input: HTMLElement = screen.getByRole("spinbutton");
+
+      expect(error).toHaveTextContent(
+        "Enter a whole number between 2 and 100.",
+      );
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(input).toHaveAttribute("aria-describedby", error.id);
+    });
+
+    test("a refused count has the red border, and the setting's one message", () => {
+      renderSetting({
+        enabled: true,
+        count: "1",
+        error: "Enter a whole number between 2 and 100.",
+      });
+
+      const input: HTMLElement = screen.getByRole("spinbutton");
+
+      expect(input).toHaveClass(...INPUT_REFUSED_CLASS_NAME.split(" "));
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(input.parentElement?.querySelector("svg")).toBeNull();
+    });
+
+    test("an error on a switched-off setting is not shown - it is not checked", () => {
+      renderSetting({ enabled: false, count: "", error: "Not shown." });
+
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  },
+);
 
 describe("GroupingRuleTemplates", () => {
   beforeEach(() => {
@@ -494,14 +706,14 @@ describe("GroupingRuleTemplates", () => {
     );
   }
 
-  test("shows the four ready-made rules, each with what it does", () => {
+  test("shows the five ready-made rules, each with what it does", () => {
     renderTemplates();
 
     const cards: Array<HTMLElement> = within(
       screen.getByTestId("grouping-rule-templates"),
     ).getAllByRole("listitem");
 
-    expect(cards).toHaveLength(4);
+    expect(cards).toHaveLength(5);
     expect(
       cards.map((card: HTMLElement): string => {
         return within(card).getByRole("heading").textContent || "";
@@ -509,12 +721,30 @@ describe("GroupingRuleTemplates", () => {
     ).toEqual([
       "Group incidents from the same monitor",
       "Group incidents that happen together",
+      "Group incidents on connected services",
       "Group incidents by severity",
       "Group repeats of the same incident",
     ]);
     expect(cards[1]).toHaveTextContent(
       "Catches an outage that trips many monitors at once.",
     );
+    expect(cards[2]).toHaveTextContent(
+      "Incidents on no service are grouped by monitor.",
+    );
+  });
+
+  test("two to a row: the odd last ready-made rule takes the whole row", () => {
+    renderTemplates();
+
+    const cards: Array<HTMLElement> = within(
+      screen.getByTestId("grouping-rule-templates"),
+    ).getAllByRole("listitem");
+
+    expect(cards[cards.length - 1]!.className).toContain("sm:col-span-2");
+
+    for (const card of cards.slice(0, -1)) {
+      expect(card.className).not.toContain("col-span");
+    }
   });
 
   test("an empty list introduces grouping with a worked example", () => {
@@ -746,7 +976,7 @@ describe("GroupingRuleTemplates", () => {
     userPermissions = [];
     renderTemplates({ onCreateCustomRule: (): void => {} });
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
     expect(
       screen.queryByTestId("grouping-rule-template-same-monitor-add"),
     ).not.toBeInTheDocument();

@@ -32,7 +32,7 @@ flowchart TB
 
 在 OneUptime 仪表板中，打开 **项目设置 → 高级 → API 密钥**，然后点击 **创建API 密钥**。为它填写 **名称**，例如 `terraform`，并在 **访问** 下选择 **项目管理员**：Terraform 会创建、读取、更改和删除它管理的每种记录，而 **项目管理员** 可以完成所有这些操作。如果想要权限更窄的密钥，请选择 **稍后选择权限**，然后在密钥页面上只添加你需要的权限。
 
-密钥从今天起一年后过期。要选择其他日期，请在创建前展开 **更多字段**，或稍后在密钥页面上更改日期。密钥创建后会打开它的页面：从 **API 密钥详情** 卡片中复制 **API 密钥**。
+密钥从今天起一年后过期。要选择其他日期，请在创建前展开 **更多字段**，或稍后在密钥页面上更改日期。密钥创建后，OneUptime 会在 **复制你的 API 密钥** 对话框中显示一次密钥：请在点击 **完成** 之前复制它。
 
 ### 让 Terraform 能使用密钥
 
@@ -158,7 +158,7 @@ output "monitor_id" {
 }
 ```
 
-监视器的 `monitor_steps` 说明它检查什么，以及每个结果意味着什么：每次检查后，第一个匹配的条件决定它的状态。[监控步骤](/docs/terraform/monitor-steps) 解释了每个部分。
+监视器的 `monitor_steps` 说明它检查什么，以及每个结果意味着什么：每次检查后，第一个匹配且会更改状态的条件决定它的状态。[监控步骤](/docs/terraform/monitor-steps) 解释了每个部分。
 
 ### 计划并应用
 
@@ -218,19 +218,19 @@ terraform destroy
 :::
 
 :::details 消息“the OneUptime API returned status 400: Invalid API Key”
-密钥输入有误、已过期或已删除，或者它属于另一个 OneUptime，而不是 `oneuptime_url` 指向的那个。请从密钥页面重新复制密钥，或创建一个新密钥。
+密钥输入有误、已过期或已删除，或者它属于另一个 OneUptime，而不是 `oneuptime_url` 指向的那个。请将它与密钥页面上显示的结尾字符核对，或在那里重置它以获得一个新密钥。
 :::
 
 :::details 消息“the OneUptime API returned status 402: API keys need the Growth plan”
 在 OneUptime Cloud 上，项目的 API 密钥只在 Growth 或更高套餐上有效。在 **项目设置 → 账单和发票 → 账单** 中升级项目后，同一个密钥即可重新使用。
 :::
 
-:::details 消息“the OneUptime API returned status 422: You do not have permissions to create Monitor”
+:::details 消息“the OneUptime API returned status 422: You do not have permission to create monitors”
 密钥没有该类记录的权限。在密钥页面上授予它 **项目管理员**，或消息中提到的权限。
 :::
 
 :::details 消息“No monitor status matches {name = "Offline"}”
-你项目的监视器状态使用了其他名称。请使用你在 **监控 → 设置 → 监视器状态** 中看到的名称，或改为按 `is_offline_state = true` 查找状态。
+你项目的监视器状态使用了其他名称。请使用你在 **监视器 → 设置 → 监视器状态** 中看到的名称，或改为按 `is_offline_state = true` 查找状态。
 :::
 
 ## 后续步骤

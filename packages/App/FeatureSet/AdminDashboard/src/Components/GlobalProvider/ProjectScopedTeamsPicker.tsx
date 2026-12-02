@@ -8,9 +8,12 @@ import Dropdown, {
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
 import API from "Common/UI/Utils/API/API";
+import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import { InviteTeam } from "Common/UI/Utils/DefaultInviteTeam";
 import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Team from "Common/Models/DatabaseModels/Team";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -150,7 +153,12 @@ export interface ComponentProps {
    * both modes, empty when nothing is selected.
    */
   isMultiSelect?: boolean | undefined;
+  /*
+   * In English, which Dropdown looks up - or the page's own keyed text in
+   * the reader's words already, said so with isPlaceholderTranslated (#7682).
+   */
   placeholder?: string | undefined;
+  isPlaceholderTranslated?: boolean | undefined;
   noProjectMessage?: string | undefined;
 }
 
@@ -169,6 +177,7 @@ export interface ComponentProps {
 const ProjectScopedTeamsPicker: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [options, setOptions] = useState<Array<DropdownOption>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -219,6 +228,7 @@ const ProjectScopedTeamsPicker: FunctionComponent<ComponentProps> = (
           (team: Team): DropdownOption => {
             return {
               label: team.name?.toString() || "",
+              isUserContent: true,
               value: team.id?.toString() || "",
             };
           },
@@ -265,23 +275,30 @@ const ProjectScopedTeamsPicker: FunctionComponent<ComponentProps> = (
     return (
       <p className="text-sm text-gray-500">
         {props.noProjectMessage ||
-          "Select a project first to choose its default teams."}
+          translator.translateText(
+            "Select a project first to choose its default teams.",
+          )}
       </p>
     );
   }
 
   if (isLoading) {
-    return <p className="text-sm text-gray-500">Loading teams...</p>;
+    return (
+      <p className="text-sm text-gray-500">
+        {translator.translateText("Loading teams...")}
+      </p>
+    );
   }
 
+  // In the field's place, drawn as every field's error is (FieldError).
   if (error) {
-    return <p className="text-sm text-red-500">{error}</p>;
+    return <FieldError message={error} className="text-sm" />;
   }
 
   if (options.length === 0) {
     return (
       <p className="text-sm text-gray-500">
-        This project has no teams to choose from.
+        {translator.translateText("This project has no teams to choose from.")}
       </p>
     );
   }
@@ -300,6 +317,9 @@ const ProjectScopedTeamsPicker: FunctionComponent<ComponentProps> = (
       placeholder={
         props.placeholder || (isMultiSelect ? "Select Teams" : "Select Team")
       }
+      isPlaceholderTranslated={Boolean(
+        props.placeholder && props.isPlaceholderTranslated,
+      )}
       onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
         const ids: Array<string> = Array.isArray(value)
           ? value.map((entry: DropdownValue) => {

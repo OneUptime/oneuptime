@@ -1,6 +1,9 @@
 import fs from "fs";
 import path from "path";
+import { withNoBreakSpacesInLocale } from "../../Types/NoBreakSpaces";
 import { createTranslator, Translator } from "../../Types/Translator";
+import { getSameAsEnglishMarks } from "../../UI/esbuild-locales";
+import { DASHBOARD_LANGUAGES } from "./TranslatedLanguages";
 
 /*
  * The Dashboard's locale files, read as its translations are shipped: for
@@ -15,25 +18,11 @@ const DASHBOARD_DIR: string = path.resolve(
 
 const LOCALES_DIR: string = path.join(DASHBOARD_DIR, "src/Locales");
 
-// Every language the Dashboard is translated into, English aside.
-export const DASHBOARD_LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+/*
+ * Every language the Dashboard is translated into, English aside: the list
+ * the Dashboard offers its readers (TranslatedLanguages).
+ */
+export { DASHBOARD_LANGUAGES };
 
 // The languages whose plurals have no "one" form: their "_one" key is never read.
 const LANGUAGES_WITHOUT_ONE: ReadonlyArray<string> = [
@@ -64,15 +53,92 @@ export function readDashboardLocale(language: string): Record<string, string> {
   return words;
 }
 
-// A translator reading `language`'s file, as useTranslator does in the Dashboard.
-export function dashboardTranslator(language: string): Translator {
-  const words: Record<string, string> = readDashboardLocale(language);
+const drawnCache: Map<string, Record<string, string>> = new Map<
+  string,
+  Record<string, string>
+>();
 
-  return createTranslator((text: string): string | undefined => {
-    return Object.prototype.hasOwnProperty.call(words, text)
-      ? words[text]
-      : undefined;
-  }, language);
+/*
+ * `language`'s file as the Dashboard hands it to i18next: its own wordings
+ * set as the language sets a line, each number with its unit and French's
+ * marks with their words (Utils/i18n.ts, Types/NoBreakSpaces). For a test
+ * whose page reads a string with t() and whose expectation comes from the
+ * Translator, which sets them too.
+ */
+export function readDashboardLocaleAsDrawn(
+  language: string,
+): Record<string, string> {
+  const cached: Record<string, string> | undefined = drawnCache.get(language);
+
+  if (cached) {
+    return cached;
+  }
+
+  const words: Record<string, string> = withNoBreakSpacesInLocale({
+    locale: readDashboardLocale(language),
+    language,
+    english: readDashboardLocale("en"),
+  }) as Record<string, string>;
+
+  drawnCache.set(language, words);
+
+  return words;
+}
+
+const shippedCache: Map<string, Record<string, string>> = new Map<
+  string,
+  Record<string, string>
+>();
+
+/*
+ * `language`'s file with what the Dashboard's bundle adds to it: the mark of
+ * each "_one" form the language words as English does on purpose
+ * (getSameAsEnglishMarks, Common/UI/esbuild-locales.js), which tells the
+ * lookup the form is the language's own - French "0 signal", not English's
+ * "0 signals".
+ */
+function readShippedDashboardLocale(language: string): Record<string, string> {
+  const cached: Record<string, string> | undefined = shippedCache.get(language);
+
+  if (cached) {
+    return cached;
+  }
+
+  const words: Record<string, string> = readDashboardLocale(language);
+  const shipped: Record<string, string> =
+    language === "en"
+      ? words
+      : {
+          ...words,
+          ...getSameAsEnglishMarks({
+            language: language,
+            locale: words,
+            fallback: readDashboardLocale("en"),
+            sameAsEnglish: readDashboardSameAsEnglish(language),
+          }),
+        };
+
+  shippedCache.set(language, shipped);
+
+  return shipped;
+}
+
+/*
+ * A translator reading `language`'s file, as useTranslator does in the
+ * Dashboard: a page's, its English holding a duration's figure too (#8770).
+ */
+export function dashboardTranslator(language: string): Translator {
+  const words: Record<string, string> = readShippedDashboardLocale(language);
+
+  return createTranslator(
+    (text: string): string | undefined => {
+      return Object.prototype.hasOwnProperty.call(words, text)
+        ? words[text]
+        : undefined;
+    },
+    language,
+    { drawsOnPage: true },
+  );
 }
 
 const sameAsEnglishCache: Map<string, ReadonlyArray<string>> = new Map<
@@ -81,7 +147,9 @@ const sameAsEnglishCache: Map<string, ReadonlyArray<string>> = new Map<
 >();
 
 // The English a language keeps on purpose: every language's, then its own.
-function readSameAsEnglish(language: string): ReadonlyArray<string> {
+export function readDashboardSameAsEnglish(
+  language: string,
+): ReadonlyArray<string> {
   const cached: ReadonlyArray<string> | undefined =
     sameAsEnglishCache.get(language);
 
@@ -144,7 +212,7 @@ export function isWordedInDashboardLocale(
     return true;
   }
 
-  return readSameAsEnglish(language).includes(english);
+  return readDashboardSameAsEnglish(language).includes(english);
 }
 
 // The {{placeholders}} of a text, each once, sorted.

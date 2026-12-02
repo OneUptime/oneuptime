@@ -5,17 +5,30 @@ import {
 } from "Common/Types/CloudConnection/CloudConnectionCatalog";
 import {
   CLOUD_STREAM_TEMPLATE_FILE,
+  CloudStreamMetricsMode,
   getAwsCloudStreamCommand,
   getAwsCloudStreamTemplate,
+  getAwsCloudStreamUpdateCommand,
   getCloudStreamNames,
 } from "Common/Types/CloudConnection/CloudStreamTemplate";
+import { getAwsOrganizationManagementAccountId } from "Common/Types/CloudConnection/CloudOrganizationAgents";
+import {
+  CLOUD_STREAM_ORGANIZATION_LOG_GROUPS_REFUSAL,
+  CLOUD_STREAM_ORGANIZATION_WHAT_IT_MAKES,
+  getAwsCloudStreamOrganizationCommand,
+  getAwsCloudStreamOrganizationUpdateCommand,
+  isCloudStreamOrganizationPossible,
+} from "Common/Types/CloudConnection/CloudStreamOrganization";
+import {
+  CLOUD_STREAM_METRICS_ATTRIBUTE,
+  CLOUD_STREAM_TEMPLATE_ATTRIBUTE,
+} from "Common/Types/CloudConnection/CloudStreamStack";
+import { AWS_STREAM_TEMPLATE_VERSION } from "Common/Types/Cloud/CloudKeyMetrics";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
-import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
-import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
 import {
   FOLDED_SECTION_ON,
@@ -25,27 +38,24 @@ import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/Fo
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import {
+  Translator,
+  composedValue,
+  formatList,
+  translationKey,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, {
-  FunctionComponent,
-  ReactElement,
-  useEffect,
-  useId,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useId, useState } from "react";
 import { getConfiguredOneUptimeUrl } from "../../SetupGuide/ConfiguredOneUptimeUrl";
 import SetupGuideOptionPicker from "../../SetupGuide/SetupGuideOptionPicker";
 import SetupGuideSteps, {
   SetupGuideStepView,
 } from "../../SetupGuide/SetupGuideSteps";
 import {
-  CLOUD_STREAM_POLL_MS,
   CloudStreamKeyMade,
   CloudStreamStatus,
   cloudConnectionDocsUrl,
   makeCloudStreamKey,
-  readCloudStreamStatus,
 } from "./CloudConnectApi";
 import { CloudTemplate, drawCloudTemplate } from "./CloudConnectionWords";
 import {
@@ -60,11 +70,30 @@ import {
   streamsMetrics,
 } from "./CloudStreamSetup";
 import {
+  CLOUD_STREAM_COMMAND_MAX_HEIGHT,
+  CLOUD_STREAM_DIALOG_TEST_ID,
+  CLOUD_STREAM_INPUT_CLASS_NAME,
+  CloudStreamCheckRow,
+  CloudStreamCopyRow,
+  CloudStreamLiveStep,
+  CloudStreamNotice,
+  CloudStreamShellLink,
+  CloudStreamWatch,
+  CloudStreamWhatItMakes,
+  useCloudStreamWatch,
+} from "./CloudStreamParts";
+import {
   CloudStreamStatusWords,
+  CloudStreamUpdateWords,
+  STREAM_OLDER_STACKS_SENTENCE,
+  STREAM_UPDATE_IN_PLACE_ORGANIZATION_SENTENCE,
+  STREAM_UPDATE_IN_PLACE_SENTENCE,
   getCloudStreamDefaultRegions,
   getCloudStreamSourceWords,
   getCloudStreamStatusWords,
+  getCloudStreamUpdateWords,
 } from "./CloudStreamWords";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Stream metrics and logs, for an AWS connection - laid out as every
@@ -84,10 +113,25 @@ import {
  * The rest has a sensible default and is folded under More fields: every
  * metric rather than the key ones (it costs more), the Regions (where the
  * connection found resources), and the values for setting the streams up
- * another way. Stopping is the connections list's own action.
+ * another way. Stopping is the connections list's own action. What the
+ * three clouds' dialogs share is CloudStreamParts'.
+ *
+ * A connection that reads an AWS Organization can also stream every
+ * account of it (More fields): the command, run in the management account,
+ * makes the same stacks there and, through a StackSet, in every member
+ * account and every account that joins later (CloudStreamOrganization).
+ * Named log groups are one account's, so it streams every log group or
+ * none.
+ *
+ * Stacks made before OneUptime streamed every key metric are said on top,
+ * with a command of their own that updates each in place (#9693): its own
+ * template read back, given today's key-metric filters and the template's
+ * common attributes, so it keeps its log groups and its key - nothing to
+ * choose again, no new key. For an organization, it updates the StackSet
+ * too, from the management account, as Stop streaming deletes it.
  */
 
-export const CLOUD_STREAM_DIALOG_TEST_ID: string = "cloud-stream";
+export { CLOUD_STREAM_DIALOG_TEST_ID };
 
 export interface ComponentProps {
   connection: CloudConnection;
@@ -116,81 +160,6 @@ function downloadTemplate(template: JSONObject): void {
   window.URL.revokeObjectURL(url);
 }
 
-interface CheckRowProps {
-  label: string;
-  description?: string | undefined;
-  isChecked: boolean;
-  onChange: (value: boolean) => void;
-  dataTestId: string;
-}
-
-// A choice that is on or off, its line under it - as Let AI fix problems has.
-const CheckRow: FunctionComponent<CheckRowProps> = (
-  props: CheckRowProps,
-): ReactElement => {
-  const descriptionId: string = `${props.dataTestId}-description-${useId()}`;
-
-  return (
-    <div>
-      <label className="flex items-start gap-2 text-sm text-gray-800">
-        <input
-          type="checkbox"
-          className="mt-0.5 h-4 w-4 flex-shrink-0 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-          checked={props.isChecked}
-          data-testid={props.dataTestId}
-          aria-describedby={props.description ? descriptionId : undefined}
-          onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-            props.onChange(event.target.checked);
-          }}
-        />
-        <span className="min-w-0">{props.label}</span>
-      </label>
-      {props.description ? (
-        <p id={descriptionId} className="mt-0.5 ps-6 text-xs text-gray-500">
-          {props.description}
-        </p>
-      ) : (
-        <></>
-      )}
-    </div>
-  );
-};
-
-interface CopyRowProps {
-  label: string;
-  value: string;
-  dataTestId: string;
-}
-
-// One value to copy for a stream set up another way: its name, and it.
-const CopyRow: FunctionComponent<CopyRowProps> = (
-  props: CopyRowProps,
-): ReactElement => {
-  return (
-    <div className="min-w-0" data-testid={props.dataTestId}>
-      <p className="text-xs font-medium text-gray-700">{props.label}</p>
-      <div className="mt-1 flex items-center gap-2">
-        <code
-          dir="ltr"
-          className="min-w-0 flex-1 break-all rounded-md bg-gray-50 px-2 py-1.5 font-mono text-xs text-gray-900"
-        >
-          {props.value}
-        </code>
-        <CopyTextButton
-          textToBeCopied={props.value}
-          iconOnly={true}
-          size="sm"
-          variant="ghost"
-          title={props.label}
-        />
-      </div>
-    </div>
-  );
-};
-
-const INPUT_CLASS_NAME: string =
-  "block w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500";
-
 const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -215,49 +184,19 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   const [madeKey, setMadeKey] = useState<CloudStreamKeyMade | null>(null);
   const [isMakingKey, setIsMakingKey] = useState<boolean>(false);
   const [keyError, setKeyError] = useState<string>("");
-  const [status, setStatus] = useState<CloudStreamStatus>({
-    streamKeyCreatedAt: props.connection.streamKeyCreatedAt
-      ? new Date(props.connection.streamKeyCreatedAt)
-      : null,
-    streamSummary: props.connection.streamSummary || null,
-  });
-  // Moves on with every answer, so "a minute ago" stays true.
-  const [now, setNow] = useState<Date>(() => {
-    return new Date();
-  });
-
-  // While the dialog is open, ask every few seconds what arrived.
-  useEffect(() => {
-    if (!props.connection.id) {
-      return undefined;
-    }
-
-    const id: ObjectID = props.connection.id;
-    let isCurrent: boolean = true;
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      readCloudStreamStatus(id)
-        .then((read: CloudStreamStatus | null) => {
-          if (!isCurrent) {
-            return;
-          }
-
-          if (read) {
-            setStatus(read);
-          }
-
-          setNow(new Date());
-        })
-        .catch(() => {
-          // Asked again at the next tick.
-        });
-    }, CLOUD_STREAM_POLL_MS);
-
-    return () => {
-      isCurrent = false;
-      clearInterval(interval);
-    };
-  }, [connectionId]);
+  // While the dialog is open, what arrived is asked for every few seconds.
+  const watch: CloudStreamWatch = useCloudStreamWatch(props.connection);
+  const status: CloudStreamStatus = watch.status;
+  const setStatus: CloudStreamWatch["setStatus"] = watch.setStatus;
+  const now: Date = watch.now;
+  /*
+   * A connection that reads an AWS Organization: every account of it, from
+   * its management account, when More fields says so.
+   */
+  const managementAccountId: string | null =
+    getAwsOrganizationManagementAccountId(props.connection.config);
+  const [everyAccount, setEveryAccount] = useState<boolean>(false);
+  const isEveryAccount: boolean = everyAccount && Boolean(managementAccountId);
 
   const update: (changes: Partial<CloudStreamChoices>) => void = (
     changes: Partial<CloudStreamChoices>,
@@ -296,13 +235,27 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
     connectionId,
     oneuptimeUrl: getConfiguredOneUptimeUrl(),
   });
-  const command: string = setup.problem
-    ? ""
-    : getAwsCloudStreamCommand({
-        options: setup.options,
-        regions: setup.regions,
-        streamKey: madeKey?.streamKey || null,
-      });
+  // Named log groups are one account's: no organization streams them.
+  const isOrganizationRefused: boolean =
+    isEveryAccount &&
+    !setup.problem &&
+    !isCloudStreamOrganizationPossible(setup.options);
+  let command: string = "";
+
+  if (!setup.problem && !isOrganizationRefused) {
+    command = isEveryAccount
+      ? getAwsCloudStreamOrganizationCommand({
+          options: setup.options,
+          regions: setup.regions,
+          streamKey: madeKey?.streamKey || null,
+          managementAccountId: managementAccountId || "",
+        })
+      : getAwsCloudStreamCommand({
+          options: setup.options,
+          regions: setup.regions,
+          streamKey: madeKey?.streamKey || null,
+        });
+  }
   const stackName: string = getCloudStreamNames(connectionId).stackName;
   const hasKey: boolean = Boolean(madeKey || status.streamKeyCreatedAt);
   const live: CloudStreamStatusWords | null = getCloudStreamStatusWords({
@@ -315,6 +268,32 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   ).map((source: CloudTemplate): string => {
     return drawCloudTemplate(translator, source);
   });
+  /*
+   * Stacks made before OneUptime streamed every key metric, and the command
+   * that updates them in place, keeping what each streams of its logs and
+   * its key.
+   */
+  const stacksToUpdate: CloudStreamUpdateWords | null =
+    getCloudStreamUpdateWords({
+      provider: props.connection.provider,
+      streamKeyCreatedAt: status.streamKeyCreatedAt,
+      streamSummary: status.streamSummary,
+      now,
+    });
+  let updateCommand: string = "";
+
+  if (stacksToUpdate) {
+    updateCommand = managementAccountId
+      ? getAwsCloudStreamOrganizationUpdateCommand({
+          connectionId,
+          regions: stacksToUpdate.regions,
+          managementAccountId,
+        })
+      : getAwsCloudStreamUpdateCommand({
+          connectionId,
+          regions: stacksToUpdate.regions,
+        });
+  }
 
   /*
    * Step 1: the key. Made here it is in the command, and shown once; one
@@ -403,7 +382,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
             role="alert"
             data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-key-error`}
           >
-            {keyError}
+            <ErrorInSentence message={keyError} showWhereToLook={true} />
           </p>
         ) : (
           <></>
@@ -413,101 +392,18 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   }
 
   // Step 3: what arrived, or what to wait for.
-  let liveStep: ReactElement;
-
-  if (!hasKey || !live) {
-    liveStep = (
-      <p
-        className="text-sm text-gray-500"
-        data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-live`}
-        data-state="no-key"
-      >
-        {say(
-          translationKey(
-            "Make a key and run the command: this step says when the first delivery arrives.",
-          ),
-        )}
-      </p>
-    );
-  } else if (live.state === "receiving") {
-    liveStep = (
-      <div
-        className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3"
-        role="status"
-        aria-live="polite"
-        data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-live`}
-        data-state="receiving"
-      >
-        <div className="flex items-start gap-3">
-          <Icon
-            icon={IconProp.CheckCircle}
-            className="mt-0.5 h-4 w-4 flex-shrink-0 text-emerald-600"
-          />
-          <div className="min-w-0 space-y-1">
-            <p className="text-sm text-emerald-900">
-              {drawCloudTemplate(translator, live.sentence)}
-            </p>
-            {sources.length > 0 ? (
-              <ul
-                className="space-y-0.5 text-xs text-emerald-800"
-                data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-sources`}
-              >
-                {sources.map((source: string): ReactElement => {
-                  return <li key={source}>{source}</li>;
-                })}
-              </ul>
-            ) : (
-              <></>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  } else if (live.state === "refused") {
-    liveStep = (
-      <div
-        className="flex items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3"
-        role="status"
-        aria-live="polite"
-        data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-live`}
-        data-state="refused"
-      >
-        <Icon
-          icon={IconProp.Alert}
-          className="mt-0.5 h-4 w-4 flex-shrink-0 text-rose-600"
-        />
-        <p className="text-sm text-rose-900">
-          {drawCloudTemplate(translator, live.sentence)}
-        </p>
-      </div>
-    );
-  } else {
-    liveStep = (
-      <div
-        className="flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-3"
-        role="status"
-        aria-live="polite"
-        data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-live`}
-        data-state={live.state}
-      >
-        {live.state === "waiting" ? (
-          <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
-            {/* The dot's own indigo: a mid-tone reads the same in the dark theme. */}
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-500 opacity-75 motion-reduce:animate-none" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-indigo-500" />
-          </span>
-        ) : (
-          <Icon
-            icon={IconProp.Clock}
-            className="h-4 w-4 flex-shrink-0 text-gray-400"
-          />
-        )}
-        <p className="text-sm text-gray-700">
-          {drawCloudTemplate(translator, live.sentence)}
-        </p>
-      </div>
-    );
-  }
+  const liveStep: ReactElement = (
+    <CloudStreamLiveStep
+      live={live}
+      isOn={hasKey}
+      sources={sources}
+      offSentence={say(
+        translationKey(
+          "Make a key and run the command: this step says when the first delivery arrives.",
+        ),
+      )}
+    />
+  );
 
   const steps: Array<SetupGuideStepView> = [
     {
@@ -518,11 +414,17 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
       title: translator.translateTemplate("Run this in {{shell}}", {
         shell: shell.title,
       }),
-      description: say(
-        translationKey(
-          "Run it as someone who may create CloudFormation stacks and IAM roles in this account.",
-        ),
-      ),
+      description: isEveryAccount
+        ? translator.translateTemplate(
+            "Run it in the management account {{account}}, as someone who may create StackSets, CloudFormation stacks and IAM roles there.",
+            { account: managementAccountId || "" },
+            { setsValuesApart: true },
+          )
+        : say(
+            translationKey(
+              "Run it as someone who may create CloudFormation stacks and IAM roles in this account.",
+            ),
+          ),
       content: (
         <div className="space-y-3">
           {setup.problem ? (
@@ -536,17 +438,25 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                 setup.problem.values,
               )}
             </p>
+          ) : isOrganizationRefused ? (
+            <p
+              className="text-sm text-amber-700"
+              role="alert"
+              data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-organization-problem`}
+            >
+              {say(CLOUD_STREAM_ORGANIZATION_LOG_GROUPS_REFUSAL)}
+            </p>
           ) : (
             <div data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-command`}>
               <CodeBlock
                 code={command}
                 language="bash"
                 wrapLongLines={true}
-                maxHeight="240px"
+                maxHeight={CLOUD_STREAM_COMMAND_MAX_HEIGHT}
               />
             </div>
           )}
-          {!setup.problem && !madeKey ? (
+          {!setup.problem && !isOrganizationRefused && !madeKey ? (
             <p
               className="text-xs text-amber-700"
               data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-needs-key`}
@@ -564,21 +474,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
            * moves under it when both do not fit (CloudSetupCommand).
            */}
           <div className="flex flex-col gap-x-4 gap-y-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <a
-              href={shell.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-open-shell`}
-              className="inline-flex flex-shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
-            >
-              <Icon icon={IconProp.Terminal} className="h-4 w-4" />
-              <span>
-                {translator.translateTemplate("Open {{shell}}", {
-                  shell: shell.title,
-                })}
-              </span>
-              <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5" />
-            </a>
+            <CloudStreamShellLink shell={shell} />
             {setup.problem ? (
               <></>
             ) : (
@@ -595,21 +491,19 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
               </button>
             )}
           </div>
-          <div
-            className="flex items-start gap-1.5 border-t border-gray-200 pt-3 text-xs text-gray-500"
-            data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-what-it-makes`}
-          >
-            <Icon
-              icon={IconProp.ShieldCheck}
-              className="mt-px h-3.5 w-3.5 flex-shrink-0"
-            />
-            <span>
-              {translator.translateTemplate(
-                "It makes a CloudFormation stack, {{stack}}, in each Region: the metric stream and log subscriptions, two Firehose streams that deliver to OneUptime only, and a bucket for what they could not deliver. Nothing in it can read your account. AWS bills the metric stream for each metric update it sends, and Firehose for what it delivers.",
-                { stack: stackName },
-              )}
-            </span>
-          </div>
+          <CloudStreamWhatItMakes
+            text={
+              isEveryAccount
+                ? translator.translateTemplate(
+                    CLOUD_STREAM_ORGANIZATION_WHAT_IT_MAKES,
+                    { stack: stackName },
+                  )
+                : translator.translateTemplate(
+                    "It makes a CloudFormation stack, {{stack}}, in each Region: the metric stream and log subscriptions, two Firehose streams that deliver to OneUptime only, and a bucket for what they could not deliver. Nothing in it can read your account. AWS bills the metric stream for each metric update it sends, and Firehose for what it delivers.",
+                    { stack: stackName },
+                  )
+            }
+          />
         </div>
       ),
     },
@@ -635,6 +529,18 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
           },
         ]
       : []),
+    // Named where the fold draws it: after Every metric, before Regions.
+    ...(managementAccountId
+      ? [
+          {
+            key: "organization",
+            title: "Every account of the organization",
+            isSet: isEveryAccount,
+            value: FOLDED_SECTION_ON,
+            translateValue: true,
+          },
+        ]
+      : []),
     {
       key: "regions",
       title: "Regions",
@@ -651,28 +557,72 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
   return (
     <Modal
       title="Stream metrics and logs"
-      description="Run one command, and Amazon Data Firehose delivers this account's CloudWatch metrics and logs to OneUptime within minutes, between reads."
+      /* The dialog translates its description: both are its keys. */
+      description={
+        isEveryAccount
+          ? translationKey(
+              "Run one command, and Amazon Data Firehose delivers every account's CloudWatch metrics and logs to OneUptime within minutes, between reads.",
+            )
+          : "Run one command, and Amazon Data Firehose delivers this account's CloudWatch metrics and logs to OneUptime within minutes, between reads."
+      }
       modalWidth={ModalWidth.Medium}
       onClose={props.onClose}
       closeButtonText={live?.state === "receiving" ? "Done" : "Close"}
     >
       <div className="space-y-6" data-testid={CLOUD_STREAM_DIALOG_TEST_ID}>
         {props.connection.isEnabled === false ? (
+          <CloudStreamNotice
+            text={say(
+              translationKey(
+                "This connection is turned off, so its streams' deliveries are refused. Turn it on to take them.",
+              ),
+            )}
+            dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-turned-off`}
+          />
+        ) : (
+          <></>
+        )}
+
+        {stacksToUpdate ? (
           <div
-            className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-            data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-turned-off`}
+            className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3"
+            data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-update`}
           >
-            <Icon
-              icon={IconProp.Alert}
-              className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600"
-            />
-            <span>
-              {say(
-                translationKey(
-                  "This connection is turned off, so its streams' deliveries are refused. Turn it on to take them.",
-                ),
-              )}
-            </span>
+            <div className="flex items-start gap-2 text-sm text-amber-900">
+              <Icon
+                icon={IconProp.Alert}
+                className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600"
+              />
+              <div className="min-w-0 space-y-1">
+                <p data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-update-why`}>
+                  {translator.translateTemplate(STREAM_OLDER_STACKS_SENTENCE, {
+                    regions: composedValue((sentence: Translator): string => {
+                      return formatList(stacksToUpdate.regions, sentence);
+                    }),
+                  })}
+                </p>
+                <p data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-update-how`}>
+                  {managementAccountId
+                    ? translator.translateTemplate(
+                        STREAM_UPDATE_IN_PLACE_ORGANIZATION_SENTENCE,
+                        { shell: shell.title, account: managementAccountId },
+                        { setsValuesApart: true },
+                      )
+                    : translator.translateTemplate(
+                        STREAM_UPDATE_IN_PLACE_SENTENCE,
+                        { shell: shell.title },
+                      )}
+                </p>
+              </div>
+            </div>
+            <div data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-update-command`}>
+              <CodeBlock
+                code={updateCommand}
+                language="bash"
+                wrapLongLines={true}
+                maxHeight={CLOUD_STREAM_COMMAND_MAX_HEIGHT}
+              />
+            </div>
           </div>
         ) : (
           <></>
@@ -710,15 +660,19 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
             className="space-y-3 rounded-lg border border-gray-200 px-4 py-3"
             data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-logs`}
           >
-            <CheckRow
+            <CloudStreamCheckRow
               label={say(
                 translationKey("Every log group of the account, new ones too"),
               )}
-              description={say(
+              description={`${say(
                 translationKey(
                   "In each Region, every log group but Firehose's own. A busy account's logs can cost far more than its metrics.",
                 ),
-              )}
+              )} ${say(
+                translationKey(
+                  "AWS allows one account-wide log subscription per Region: if another tool, such as a SIEM, already holds it, the command says so and sets nothing up.",
+                ),
+              )}`}
               isChecked={choices.everyLogGroup}
               dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-every-log-group`}
               onChange={(value: boolean) => {
@@ -740,7 +694,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                     id={`${fieldId}-log-groups`}
                     rows={3}
                     dir="ltr"
-                    className={INPUT_CLASS_NAME}
+                    className={CLOUD_STREAM_INPUT_CLASS_NAME}
                     placeholder="/aws/lambda/checkout"
                     spellCheck={false}
                     aria-describedby={`${fieldId}-log-groups-help`}
@@ -760,6 +714,11 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                       translationKey(
                         "One a line: a log group's name, in the Region beside, or its ARN, in its own Region.",
                       ),
+                    )}{" "}
+                    {say(
+                      translationKey(
+                        "The command checks each group first and sets nothing up if one is not there or already has two subscription filters, the most AWS allows.",
+                      ),
                     )}
                   </p>
                 </div>
@@ -775,7 +734,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                     type="text"
                     dir="ltr"
                     spellCheck={false}
-                    className={INPUT_CLASS_NAME}
+                    className={CLOUD_STREAM_INPUT_CLASS_NAME}
                     value={choices.logGroupsRegion}
                     data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-log-groups-region`}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
@@ -799,7 +758,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
         >
           <div className="space-y-5">
             {streamsMetrics(choices.what) ? (
-              <CheckRow
+              <CloudStreamCheckRow
                 label={say(
                   translationKey("Every metric, not only the key ones"),
                 )}
@@ -818,6 +777,24 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
               <></>
             )}
 
+            {managementAccountId ? (
+              <CloudStreamCheckRow
+                label={say(translationKey("Every account of the organization"))}
+                description={translator.translateTemplate(
+                  "From the management account {{account}}, a StackSet makes the same stacks in every member account, and in accounts that join later. It streams every log group or no logs, since a named log group belongs to one account.",
+                  { account: managementAccountId },
+                  { setsValuesApart: true },
+                )}
+                isChecked={isEveryAccount}
+                dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-every-account`}
+                onChange={(value: boolean) => {
+                  setEveryAccount(value);
+                }}
+              />
+            ) : (
+              <></>
+            )}
+
             <div className="space-y-1">
               <label
                 className="block text-sm font-medium text-gray-900"
@@ -830,7 +807,7 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                 type="text"
                 dir="ltr"
                 spellCheck={false}
-                className={INPUT_CLASS_NAME}
+                className={CLOUD_STREAM_INPUT_CLASS_NAME}
                 placeholder="us-east-1, eu-west-1"
                 aria-describedby={`${fieldId}-regions-help`}
                 value={choices.regionsText}
@@ -868,18 +845,18 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-3">
-                <CopyRow
+                <CloudStreamCopyRow
                   label={say(translationKey("Metrics endpoint"))}
                   value={setup.metricsUrl}
                   dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-metrics-url`}
                 />
-                <CopyRow
+                <CloudStreamCopyRow
                   label={say(translationKey("Logs endpoint"))}
                   value={setup.logsUrl}
                   dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-logs-url`}
                 />
                 {madeKey ? (
-                  <CopyRow
+                  <CloudStreamCopyRow
                     label={say(translationKey("Access key"))}
                     value={madeKey.streamKey}
                     dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-access-key`}
@@ -888,6 +865,43 @@ const CloudStreamDialog: FunctionComponent<ComponentProps> = (
                   <></>
                 )}
               </div>
+              {streamsMetrics(choices.what) ? (
+                /*
+                 * What the template's metrics Firehose stream says of itself
+                 * (CloudStreamStack): a stream set up another way that says
+                 * it too has the key metrics it carries left to it.
+                 */
+                <div
+                  className="space-y-3"
+                  data-testid={`${CLOUD_STREAM_DIALOG_TEST_ID}-common-attributes`}
+                >
+                  <p className="text-xs text-gray-600">
+                    {say(
+                      translationKey(
+                        "Only if its metric stream's filters are the template's, give the metrics Firehose stream these common attributes too, so OneUptime stops reading what it carries.",
+                      ),
+                    )}
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <CloudStreamCopyRow
+                      label={CLOUD_STREAM_TEMPLATE_ATTRIBUTE}
+                      value={String(AWS_STREAM_TEMPLATE_VERSION)}
+                      dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-template-attribute`}
+                    />
+                    <CloudStreamCopyRow
+                      label={CLOUD_STREAM_METRICS_ATTRIBUTE}
+                      value={
+                        choices.everyMetric
+                          ? CloudStreamMetricsMode.All
+                          : CloudStreamMetricsMode.Key
+                      }
+                      dataTestId={`${CLOUD_STREAM_DIALOG_TEST_ID}-metrics-attribute`}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <></>
+              )}
               <a
                 href={cloudConnectionDocsUrl(CLOUD_STREAM_DOCS_PATH).toString()}
                 target="_blank"

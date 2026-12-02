@@ -41,7 +41,7 @@ flowchart TB
 - **计划维护**：创建和管理维护事件。
 - **遥测**：查询日志、指标、追踪、异常、监视器日志、安全事件等，只读。
 
-有针对 52 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，只有公共状态页工具带有 `openWorldHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。
+有针对 66 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。像事件与警报之间的关联这样、创建后没有任何字段可以更改的记录类型，没有更新工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。`openWorldHint` 标记那些会触及您的项目之外的工具：公共状态页工具；会显示在状态页上并发送给其订阅者的更改，例如新事件、事件状态的变化或公开备注；通过电子邮件发送给尚不必是项目成员的人的邀请；以及创建或更改监视器、数据存储或 BI 工具的工具，因为之后 OneUptime 会访问您提供的地址。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。 默认情况下，`tools/list` 返回精选的 `core` 工具集（少于 60 个工具），让 IDE 客户端保持在工具数量限制内；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可选择列出的工具分组。日期和颜色字段除类型化对象外，也接受纯 ISO-8601 字符串（`"2026-07-04T00:00:00Z"`）和十六进制颜色（`"#ff0000"`）。
 
 ## 开始之前
 
@@ -88,7 +88,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 任何其他支持 MCP 授权的客户端都以相同方式工作：把地址交给它，它会自己发现其余的一切。协议请参见 [登录（OAuth 2.1）](#登录oauth-21)。
 
-仪表板中也有这些步骤，并已填好您实例的地址：**项目设置 → 人工智能 → MCP 服务器**。此外，在任何资源（监视器、事件、状态页等）中，展开其侧边菜单中的 **开发者** 并选择 **AI 助手**：该页面还会建议包含该资源及其 ID 的提示词，让助手能立即找到它。对于 MCP 服务器还没有工具的资源（例如工作流），该页面会展示能运行命令的助手如何改用 REST API 来处理它。
+仪表板中也有这些步骤，并已填好您实例的地址：**项目设置 → 人工智能 → MCP 服务器**。此外，在任何资源（监视器、事件、状态页等）中，展开其侧边菜单中的 **开发者** 并选择 **AI 助手**：该页面还会建议包含该资源及其 ID 的提示词，让助手能立即找到它。对于 MCP 服务器还没有工具的资源（例如监视器组），该页面会展示能运行命令的助手如何改用 REST API 来处理它。
 
 ## 使用 OneUptime 登录
 
@@ -113,7 +113,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 ### 管理已连接的客户端
 
-通过登录连接的每个客户端都列在 **项目设置 → 人工智能 → MCP 服务器** 的 **已连接的 MCP 客户端** 下，并显示是谁连接的、可以做什么以及上次使用的时间。您能看到自己连接的客户端；项目所有者和管理员能看到所有人的客户端。
+通过登录连接的每个客户端都列在 **项目设置 → 人工智能 → MCP 服务器** 的 **已连接的 MCP 客户端** 下，并显示是谁连接的、可以做什么以及上次使用的时间。您能看到自己连接的客户端；项目所有者和项目管理员能看到所有人的客户端。
 
 点击 **断开连接** 可让客户端退出登录。它会立即停止工作。
 
@@ -144,7 +144,7 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
 
 ### 复制密钥
 
-点击 **创建API 密钥**：密钥的页面会打开。从那里复制密钥。
+点击 **创建API 密钥**。OneUptime 会在 **复制你的 API 密钥** 对话框中显示一次密钥：请在点击 **完成** 之前复制它。
 :::
 
 API 密钥属于一个项目：MCP 服务器从密钥中获取项目，因此创建工具从不需要 `projectId` 参数。
@@ -251,9 +251,11 @@ MCP 服务器有三种工作方式。
 - **`oneuptime_help`**：关于 OneUptime MCP 工具的帮助和指导
 - **`oneuptime_list_resources`**：资源以及每种资源可以做什么
 - **`oneuptime_describe_resource`**：资源的字段，以及如何按字段筛选、排序和选择
+- **`search_docs`**：搜索 OneUptime 内置文档
+- **`read_docs`**：以完整 Markdown 读取文档页面
 - **`get_public_status_page_overview`**：公共状态页的概览
 - **`get_public_status_page_incidents`**：公共状态页的事件
-- **`get_public_status_page_scheduled_maintenance`**：它的计划维护事件
+- **`get_public_status_page_scheduled_maintenance`**：它的维护事件
 - **`get_public_status_page_announcements`**：它的公告
 
 公共状态页工具接受状态页的 ID（UUID）或其域名。如果只使用这些工具，请只用地址连接，不带任何凭据：
@@ -269,7 +271,7 @@ MCP 服务器有三种工作方式。
 }
 ```
 
-状态页的所有者可以为该页面关闭 MCP 访问：在状态页侧边菜单的 **人工智能** 部分中打开 **MCP**，然后关闭 **启用 MCP 服务器**。开关一经切换就会保存。MCP 访问默认开启。关闭期间，四个 `get_public_status_page_*` 工具会对该状态页返回错误；状态页网站、其 RSS 源和公共 JSON API 不受影响，需要登录的状态页工具（`get_status_page`、`list_status_pages` 等）在该页面所属的项目中仍然可用。
+状态页的所有者可以为该页面关闭 MCP 访问：在状态页侧边菜单的 **高级** 部分中打开 **共享与报告**，打开 **MCP** 选项卡，然后关闭 **启用 MCP 服务器**。开关一经切换就会保存。MCP 访问默认开启。关闭期间，四个 `get_public_status_page_*` 工具会对该状态页返回错误；状态页网站、其 RSS 源和公共 JSON API 不受影响，需要登录的状态页工具（`get_status_page`、`list_status_pages` 等）在该页面所属的项目中仍然可用。
 
 ### 登录（OAuth 2.1）
 
@@ -330,14 +332,59 @@ curl https://oneuptime.com/mcp/tools
 
 - **`acknowledge_incident`** / **`resolve_incident`**：把事件移到项目的 Acknowledged 或 Resolved 状态，与仪表板的按钮作用相同
 - **`acknowledge_alert`** / **`resolve_alert`**：对警报执行同样的操作
-- **`add_incident_note`**：使用 `visibility: "internal"`（仅团队可见，默认）或 `visibility: "public"`（发布到状态页）为事件添加备注。支持 Markdown
+- **`add_incident_note`**：使用 `visibility: "internal"`（仅能查看该事件的人可见，默认）或 `visibility: "public"`（发布到状态页）为事件添加备注。支持 Markdown
 - **`add_alert_note`**：为警报添加内部备注
 
 典型的流程：`list_incidents` → `acknowledge_incident` → 用 `list_logs` 调查 → `add_incident_note`（公开） → `resolve_incident`。
 
 **`oneuptime_whoami`** 工具返回您的凭据所属的项目（其 ID 和名称）。对于已登录的客户端，它还会说明以谁的身份登录以及是否可以进行更改。这是代理了解自身处境的理想首次调用，并且由于创建工具会从凭据中获取 `projectId`，代理永远不必传递项目 ID。
 
-**`get_data_table_freshness`** 工具在智能体使用数据之前，告诉它 Data Observability 监视的某张表是否新鲜：按表自身的节奏判断是新鲜还是延迟、最后一次变更的时间、未关闭的告警，以及写入该表的每条管道最近一次运行的结果。`table` 传入 `schema.table`、仅表名或其 ID。它不做任何更改。
+**`get_setup_health`** 工具会检查项目中配置错误或缺失的项（未配置值班策略的监视器、未验证的通知方式、离线探测器、无监视器的状态页），并返回每项发现的建议修复方法。它不会更改任何内容。
+
+**`get_data_table_freshness`** 工具在智能体使用数据之前，告诉它 Data Observability 监视的某张表是否新鲜：按表自身的节奏判断是新鲜还是延迟、最后一次变更的时间、未关闭的警报，以及写入该表的每条管道最近一次运行的结果。`table` 传入 `schema.table`、仅表名或其 ID。它不做任何更改。
+
+**`get_data_table_lineage`** 工具在智能体更改某张表或信任其数据之前，告诉它 Data Observability 监视的这张表由什么构建、由它构建了什么：延迟、被删除、有未关闭的警报或其管道上次运行失败的上游和下游表，由近及远，每张表都附上相隔几步，然后是其余的表、从外部加载其来源的管道，以及基于它构建的 BI 仪表板。它每个方向走三步，用 `depth` 最多五步。`table` 的传法与 `get_data_table_freshness` 相同。它不做任何更改。
+
+**`oneuptime_move_in_list`** 工具把有序列表中的一行（例如事件严重性、事件状态或监视器状态）移到另一行的位置，与在仪表板中拖动它的效果相同：两者之间的行各移动一位，它返回编号发生变化的每一行。传入 `resource`（例如 `Incident Severity`）、该行的 `id`，以及 `placeOfId`，即它要占据其位置的那一行的 ID。用其 `update_` 工具写入某行的编号只会放置该行，排在已有该编号的任何行旁边。
+
+## 用于设置的工具
+
+服务器还提供询问 AI 的设置操作，每个只需一次调用：设置你想要的结果，而不是一次创建一条记录。每个操作都会创建询问 AI 和引导式设置针对相同回答所创建的记录，并经过相同的检查：
+
+- **`set_up_website_monitoring`**：为一个地址创建网站或 API 监视器，地址无响应或返回错误时会打开事件。它归你所有，已有监视器检查的地址不会再建第二个
+- **`set_up_service_monitor`**：为发送遥测数据的服务创建遥测引导式设置推荐的监视器之一，针对失败的请求、缓慢的请求、未处理的异常或错误日志激增。它会为你的团队打开警报，服务已有的监视器不会再建第二个
+- **`set_up_paging`**：在尚未呼叫任何人的项目中创建第一个值班策略，在每个新事件和每个新警报时呼叫你以及你指定的人和团队
+- **`add_to_on_call_policy`**：把成员和团队添加到项目已有的值班策略，加到其中一个级别，或作为无人确认时呼叫他们的新级别。已被某个级别呼叫的人不会被重复添加。已受邀但尚未加入的人按受邀地址添加，加入后才会被呼叫。没有受邀加入项目的地址不会被添加
+- **`invite_people`**：通过电子邮件邀请人员加入项目。每个人都会收到以你的名义发出的邀请邮件，已在项目中的地址不会再次邀请。他们加入后才会被呼叫，在此之前 `add_to_on_call_policy` 就可以按地址把他们添加到值班策略
+- **`set_how_to_reach_me`**：呼叫如何联系到你，例如立即发短信，五分钟后打电话。它会替换你在如何联系我中的设置，并且只使用你已验证的方式
+- **`publish_status_page`**：一个公开的状态页，显示你指定的监视器
+- **`add_monitors_to_status_page`**：把监视器添加到项目已有的状态页
+- **`who_is_told`**：监视器宕机时会通知谁，以及什么会导致联系不到某人。它不做任何更改
+
+它们以通过 OAuth 登录的你的身份执行：项目 API 密钥无法使用其中会创建内容的八个工具。你的客户端会在每个工具之前询问你，其回答会说明创建了什么。缺少的内容，例如权限、地址或套餐中的余量，会在创建任何内容之前说明。
+
+## 数据安全工具
+
+服务器还提供 [询问 AI 的数据安全操作](/docs/data-security/integrations#询问-ai)，每项一次调用。每项都在相同的检查之后，以你的身份和权限，进行与数据安全中其按钮完全相同的更改：
+
+- **`query_data_security_proposals`**：OneUptime AI 提议并等待人来处理的内容，风险最高的排在最前。使用 `which: "data-types"` 时，返回它发现但扫描尚未查找的数据类型：每个的名称、类别和敏感度、证明方式，以及所在的数据存储和字段，从不包含值。它不更改任何内容
+- **`draft_data_security_rule`**：根据句子起草的数据驻留、所有者或标签规则，例如“欧盟的个人数据必须留在欧盟”，以及它今天匹配的数据存储。它不更改任何内容
+- **`scrub_data_security_finding`**：对遥测中的发现执行 **清除**
+- **`judge_data_security_finding`**：**确认**，或附上理由标记为 **不敏感**，并对类似的发现作出相同决定
+- **`change_data_security_issue`**：**重新打开**、**分配**、**接受风险** 或 **不是问题**
+- **`set_data_store_owners`**：添加或移除数据存储的所有者
+- **`save_data_security_rule`**：`draft_data_security_rule` 起草的规则
+- **`respond_on_data_store`**：通过数据存储的云连接执行的响应操作，例如 **阻止公开访问**
+- **`fix_data_security_issue_with_ai`**：**用 AI 修复**，由某人审查并合并的拉取请求
+- **`decide_data_security_proposal`**：对提议选择 **批准** 或 **隐藏**
+
+对于其中一些操作，询问 AI 会在每种模式下先用卡片询问人，卡片说明会更改什么、什么会停止工作以及成本是什么：对数据存储执行响应、**不敏感**、**接受风险**、**不是问题**、更改数据存储的所有者、保存规则、决定提议、有内容读取的清除，以及在会因严重问题呼叫某人的项目中执行 **确认**。此服务器无法向你显示这张卡片，因此会拒绝这些操作，说明原因，并指出你在 OneUptime 中进行更改的页面。没有卡片就绝不会执行。
+
+创建、更新和删除工具也遵循同样的规定，无论是通过 OAuth 登录的客户端还是 API 密钥，也无论其权限如何：进行其中任一更改的写入都会以相同的措辞被拒绝，并指出同一个页面。`update_data_security_issue` 不会将 `status` 设为 `Accepted` 或 `Not an issue`，`update_data_store_finding` 不会开启 `isSuppressed`，在会因严重问题呼叫某人的项目中也不会开启 `isConfirmed`，`create_residency_rule` 也不会保存任何规则。对于 OneUptime AI 无论其规则如何规定都会先询问人的更改，这些工具同样不会进行：在 `disabledDataTypeIds` 中关闭的数据类型、在 `scanExclusions` 中排除在数据存储扫描之外的位置，或无需任何人批准就遏制威胁或对数据存储执行响应的安全剧本步骤。此外，`update_label` 不会把表明生产的标签（例如 `Production` 或 `env: prod`）重命名为不表明生产的名称，`delete_label` 也不会删除这样的标签：这样的标签会让带有它的云资源不受非工作时间计划和无需询问即执行的 AI 规则影响，拒绝时会指出进行更改的 **项目设置 → 基础 → 标签**。
+
+其他所有写入都照常进行：重新打开、分配或解决问题，将发现重新标记为敏感，重命名或关闭规则，重新开启数据类型，重命名或删除其他任何标签。`oneuptime_describe_resource` 会说明资源的哪些写入会被拒绝，并告诉代理不要重试被拒绝的写入，也不要换一种方式进行。
+
+其他操作以你通过 OAuth 登录的身份执行：项目 API 密钥不能使用它们，只能使用不更改任何内容的那两个。在自托管服务器上，`MCP_READ_ONLY=true` 只保留不更改任何内容的工具，而 `MCP_ALLOW_DESTRUCTIVE=false` 会拒绝移除数据存储的所有者，因为这会删除他们。
 
 ## 查询遥测
 
@@ -358,6 +405,8 @@ curl https://oneuptime.com/mcp/tools
 运算符有 `EqualTo`、`NotEqual`、`IsNull`、`NotNull`、`EqualToOrNull`、`GreaterThan`、`LessThan`、`GreaterThanOrEqual`、`LessThanOrEqual`、`InBetween`、`Search` 和 `Includes`。排序值为 `"ASC"` 或 `"DESC"`。
 
 `list_` 和 `count_` 工具接受任意字段，这样工具列表就小到客户端可以一次加载。要查看资源的字段、每个字段的含义以及它接受的运算符，代理会用资源或它的某个工具（例如 `Incident` 或 `list_incidents`）调用 `oneuptime_describe_resource`。
+
+事件、监视器以及其他各类记录的其余 `list_` 工具，排序方式与 API 相同：字段接受一个方向，或接受 `{ "direction": "DESC", "nulls": "LAST" }`，把该字段没有值的记录放在最后；指向一条记录的关系按其所指定记录的某个字段排序，如 `{ "incidentSeverity": { "order": "ASC" } }`。`oneuptime_describe_resource` 会把每个这样的关系标记为 `sort`，并在 `sortBy` 下列出可用来排序的字段。
 
 ## 字段选择和分页
 
@@ -412,7 +461,7 @@ curl https://oneuptime.com/mcp/tools
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ curl https://oneuptime.com/mcp/tools
 | 代理要做什么 | 在 **访问** 下选择 |
 | --- | --- |
 | 只读取 | **查看者**，或在密钥的页面上添加读取权限 |
-| 还要创建、更新和删除 | **项目管理员**，或在密钥的页面上添加 Project Admin 角色 |
+| 还要创建、更新和删除 | **项目管理员**，或在密钥的页面上添加项目管理员角色 |
 
 只给每个密钥所需的最少权限，定期轮换密钥，为每个环境使用单独的密钥，并在 OneUptime 中关注每个密钥的操作。
 
@@ -478,15 +527,18 @@ MCP 服务器是无状态的：它既不发放也不跟踪会话 ID，因此每�
 | 领域 | 带有创建、获取、列出、更新、删除和计数工具的记录 |
 | --- | --- |
 | 监控 | Monitor, Monitor Status, Monitor Status Event |
-| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | 警报 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 状态页 | Status Page, Status Page Announcement |
-| 计划维护 | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| 团队和值班 | Team, On-Call Policy |
+| 计划维护 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| 团队和值班 | Team, On-Call Policy, On-Call Schedule |
 | 标签 | Label |
+| 服务、SLO 和主机 | Service, Service Level Objective, Host |
+| 工作流和运维手册 | Workflow, Runbook |
 | 安全 | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| 数据安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| 数据安全 | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | 数据可观测性 | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| 云 | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | 领域 | 只有列出和计数工具的遥测 |
 | --- | --- |
@@ -494,7 +546,7 @@ MCP 服务器是无状态的：它既不发放也不跟踪会话 ID，因此每�
 | 安全 | Security Event, Threat Intel Indicator |
 | 变更和成本 | Change Event, Kubernetes Cost Allocation |
 
-工具以蛇形命名法命名：`create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident` 和 `count_incidents`，遥测则为 `list_logs` 和 `count_spans`。
+工具以蛇形命名法命名：`create_incident`、`get_incident`、`list_incidents`、`update_incident`、`delete_incident` 和 `count_incidents`，遥测则为 `list_logs` 和 `count_spans`。`create_incident` 和 `create_alert` 还接受 `ownerUsers` 和 `ownerTeams`：从一开始就拥有该记录的用户和团队的 ID，他们会收到记录已创建的通知。
 
 ## 后续步骤
 

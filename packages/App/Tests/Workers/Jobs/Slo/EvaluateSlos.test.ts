@@ -20,14 +20,20 @@ import ServiceLevelObjectiveBurnRateRule from "Common/Models/DatabaseModels/Serv
 import User from "Common/Models/DatabaseModels/User";
 import FeedMarkdown from "Common/Utils/Markdown/FeedMarkdown";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
+import { Blue500, Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
 import OneUptimeDate, { Moment } from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "Common/Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
-import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
+import {
+  NOTIFICATION_SMS_SENDER,
+  NOTIFICATION_SMS_TURN_OFF,
+  buildNotificationSms,
+} from "Common/Utils/Sms/NotificationSms";
+import { hasWhatsAppTemplate } from "Common/Types/WhatsApp/WhatsAppEventTemplates";
+import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 
 /*
  * End-to-end regression tests for the SLO evaluation worker.
@@ -75,7 +81,7 @@ import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
  * suppressing, adopting and resolving without disturbing the other.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
 
 /*
  * Captured cron handlers, keyed by job name. Must be declared before the
@@ -175,6 +181,26 @@ jest.mock(
   },
 );
 
+/*
+ * The tiers of the SLO's error budget policy. None unless a test gives the SLO
+ * a policy, so every burn rate test above runs exactly as it always has.
+ */
+jest.mock(
+  "Common/Server/Services/ServiceLevelObjectiveErrorBudgetPolicyTierService",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        findBy: jest.fn(),
+        updateOneById: jest.fn(),
+        resolveOpenAlertsForTier: jest.fn(),
+        resolveOpenIncidentsForTier: jest.fn(),
+        getPolicyTierFingerprint: jest.fn(),
+      },
+    };
+  },
+);
+
 jest.mock("Common/Server/Services/MonitorStatusTimelineService", () => {
   return { __esModule: true, default: { findAllBy: jest.fn() } };
 });
@@ -185,6 +211,16 @@ jest.mock("Common/Server/Services/MonitorStatusService", () => {
 
 jest.mock("Common/Server/Services/MonitorService", () => {
   return { __esModule: true, default: { findBy: jest.fn() } };
+});
+
+/*
+ * Whether the upgrade has put Monitor.firstMeasuredAt right for history
+ * (the DataMigrations row the SLO's timelines are read after, issue #9031).
+ * Not yet, unless a test says so: every monitor then counts from the start,
+ * as every test written before #9031 reads it.
+ */
+jest.mock("Common/Server/Services/DataMigrationService", () => {
+  return { __esModule: true, default: { findOneBy: jest.fn() } };
 });
 
 jest.mock("Common/Server/Services/SloHistoryService", () => {
@@ -200,6 +236,20 @@ jest.mock("Common/Server/Utils/Slo/SloMetricUtil", () => {
   return {
     __esModule: true,
     default: { saveSloMetrics: jest.fn(), saveSloGuardMetrics: jest.fn() },
+  };
+});
+
+/*
+ * Slack, Microsoft Teams and Mattermost: the one place an error budget
+ * policy change is posted to the channels of the project's Service Level
+ * Objective rules. Mocked at the util, so no rule, workspace or sender loads
+ * (and no message is ever sent); its own suites cover what it does with the
+ * call, and SloRulesInWorkspaceChannels the rules it reaches.
+ */
+jest.mock("Common/Server/Utils/Slo/SloWorkspaceNotifications", () => {
+  return {
+    __esModule: true,
+    default: { postPolicyChange: jest.fn(), postStatusChange: jest.fn() },
   };
 });
 
@@ -368,6 +418,7 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
 import Semaphore, {
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import AlertService from "Common/Server/Services/AlertService";
 import AlertSeverityService from "Common/Server/Services/AlertSeverityService";
 import IncidentService from "Common/Server/Services/IncidentService";
@@ -380,17 +431,27 @@ import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import MonitorService from "Common/Server/Services/MonitorService";
+import DataMigrationService from "Common/Server/Services/DataMigrationService";
+import DataMigration from "Common/Models/DatabaseModels/DataMigration";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import MonitorStatusService from "Common/Server/Services/MonitorStatusService";
 import MonitorStatusTimelineService from "Common/Server/Services/MonitorStatusTimelineService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "Common/Server/Services/ScheduledMaintenanceStateService";
 import ServiceLevelObjectiveBurnRateRuleService from "Common/Server/Services/ServiceLevelObjectiveBurnRateRuleService";
+import ServiceLevelObjectiveErrorBudgetPolicyTierService from "Common/Server/Services/ServiceLevelObjectiveErrorBudgetPolicyTierService";
+import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseModels/ServiceLevelObjectiveErrorBudgetPolicyTier";
 import ServiceLevelObjectiveService from "Common/Server/Services/ServiceLevelObjectiveService";
 import SloHistoryService from "Common/Server/Services/SloHistoryService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import logger from "Common/Server/Utils/Logger";
+import CreatedNotificationHold, {
+  OwnersAddedBy,
+} from "Common/Server/Utils/Notification/CreatedNotificationHold";
 import SloMetricUtil from "Common/Server/Utils/Slo/SloMetricUtil";
+import SloWorkspaceNotifications from "Common/Server/Utils/Slo/SloWorkspaceNotifications";
+import SloErrorBudgetPolicyChange from "Common/Types/ServiceLevelObjective/SloErrorBudgetPolicyChange";
 import Label from "Common/Models/DatabaseModels/Label";
 import SloMetricType from "Common/Types/ServiceLevelObjective/SloMetricType";
 import ServiceLevelObjectiveFeedService from "Common/Server/Services/ServiceLevelObjectiveFeedService";
@@ -399,6 +460,14 @@ import Color from "Common/Types/Color";
 import LabelService from "Common/Server/Services/LabelService";
 import OnCallDutyPolicyService from "Common/Server/Services/OnCallDutyPolicyService";
 import ProjectScopedReferenceValidator from "Common/Server/Utils/Database/ProjectScopedReferenceValidator";
+import {
+  SLO_FAST_BURN_RULE_NAME,
+  SLO_SLOW_BURN_RULE_NAME,
+  SLO_SLOW_LEAK_RULE_NAME,
+  SloRecommendedAlertSeverity,
+  SloRecommendedBurnRateRule,
+  getSloRecommendedBurnRateRules,
+} from "Common/Utils/Slo/SloRecommendedBurnRateRules";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/Slo/EvaluateSlos";
@@ -423,6 +492,17 @@ interface BurnRuleServiceMock {
   getBurnRateFingerprint: jest.Mock;
 }
 
+interface PolicyTierServiceMock {
+  findBy: jest.Mock;
+  updateOneById: jest.Mock;
+  resolveOpenAlertsForTier: jest.Mock;
+  resolveOpenIncidentsForTier: jest.Mock;
+  getPolicyTierFingerprint: jest.Mock;
+}
+
+const tierService: PolicyTierServiceMock =
+  ServiceLevelObjectiveErrorBudgetPolicyTierService as unknown as PolicyTierServiceMock;
+
 const sloService: SloServiceMock =
   ServiceLevelObjectiveService as unknown as SloServiceMock;
 const burnRuleService: BurnRuleServiceMock =
@@ -434,6 +514,8 @@ const monitorStatusService: { findBy: jest.Mock } =
 const monitorService: { findBy: jest.Mock } = MonitorService as unknown as {
   findBy: jest.Mock;
 };
+const dataMigrationService: { findOneBy: jest.Mock } =
+  DataMigrationService as unknown as { findOneBy: jest.Mock };
 const historyService: { insertHistoryRows: jest.Mock } =
   SloHistoryService as unknown as { insertHistoryRows: jest.Mock };
 const sloMetricUtil: {
@@ -447,6 +529,13 @@ const feedService: { createServiceLevelObjectiveFeedItem: jest.Mock } =
   ServiceLevelObjectiveFeedService as unknown as {
     createServiceLevelObjectiveFeedItem: jest.Mock;
   };
+const workspaceNotifications: {
+  postPolicyChange: jest.Mock;
+  postStatusChange: jest.Mock;
+} = SloWorkspaceNotifications as unknown as {
+  postPolicyChange: jest.Mock;
+  postStatusChange: jest.Mock;
+};
 const alertService: { findOneBy: jest.Mock; create: jest.Mock } =
   AlertService as unknown as { findOneBy: jest.Mock; create: jest.Mock };
 const severityService: { findOneBy: jest.Mock } =
@@ -929,7 +1018,7 @@ function historyRowsWritten(): Array<{ metricName: string; value: number }> {
   return rows;
 }
 
-async function runWorkerTick(): Promise<void> {
+async function runWorkerTick(deadline?: JobDeadline): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs["Slo:EvaluateSlos"];
 
   if (!handler) {
@@ -938,7 +1027,7 @@ async function runWorkerTick(): Promise<void> {
     );
   }
 
-  await handler();
+  await handler(deadline);
 }
 
 describe("Slo:EvaluateSlos worker", () => {
@@ -1003,9 +1092,21 @@ describe("Slo:EvaluateSlos worker", () => {
       EXPECTED_FINGERPRINT,
     );
 
+    tierService.findBy.mockResolvedValue([]);
+    tierService.updateOneById.mockResolvedValue(undefined);
+    tierService.resolveOpenAlertsForTier.mockResolvedValue(undefined);
+    tierService.resolveOpenIncidentsForTier.mockResolvedValue(undefined);
+    // The service's own scheme, so a test can read a tier's records by it.
+    tierService.getPolicyTierFingerprint.mockImplementation(
+      (data: { serviceLevelObjectiveId: ObjectID; policyTierId: ObjectID }) => {
+        return `slo:${data.serviceLevelObjectiveId.toString()}:policy-tier:${data.policyTierId.toString()}`;
+      },
+    );
+
     timelineService.findAllBy.mockResolvedValue([]);
     monitorStatusService.findBy.mockResolvedValue([offlineStatus]);
     monitorService.findBy.mockResolvedValue([enabledMonitor(MONITOR_A_ID)]);
+    dataMigrationService.findOneBy.mockResolvedValue(null);
     historyService.insertHistoryRows.mockResolvedValue(undefined);
     sloMetricUtil.saveSloMetrics.mockResolvedValue(undefined);
     sloMetricUtil.saveSloGuardMetrics.mockResolvedValue(undefined);
@@ -1018,6 +1119,8 @@ describe("Slo:EvaluateSlos worker", () => {
     feedService.createServiceLevelObjectiveFeedItem.mockResolvedValue(
       undefined,
     );
+    workspaceNotifications.postPolicyChange.mockResolvedValue(true);
+    workspaceNotifications.postStatusChange.mockResolvedValue(null);
     alertService.findOneBy.mockResolvedValue(null);
     alertService.create.mockResolvedValue(new Alert());
     severityService.findOneBy.mockResolvedValue(null);
@@ -1468,7 +1571,8 @@ describe("Slo:EvaluateSlos worker", () => {
       expect(monitorService.findBy).not.toHaveBeenCalled();
     });
 
-    test("a Metric SLI is Misconfigured (Phase 2) rather than evaluated as uptime", async () => {
+    // Measured from its metric now (#8445): with none to read, never as uptime.
+    test("a Metric SLI with no services or metric is Misconfigured rather than evaluated as uptime", async () => {
       sloService.getDueSlos.mockResolvedValue([
         makeSlo({ sliType: SliType.Metric }),
       ]);
@@ -2380,7 +2484,7 @@ describe("Slo:EvaluateSlos worker", () => {
       ).toHaveLength(1);
     });
 
-    test("the owners' SMS says the news in the words of every notification SMS, and WhatsApp the news alone", async () => {
+    test("the owners' SMS says the news in the words of every notification SMS", async () => {
       sloService.getDueSlos.mockResolvedValue([
         makeSlo({ sloStatus: SloStatus.AtRisk }),
       ]);
@@ -2393,20 +2497,60 @@ describe("Slo:EvaluateSlos worker", () => {
 
       const sent: {
         smsMessage: { message: string };
-        whatsAppMessage: { body: string };
       } = notificationService.sendUserNotification.mock.calls[0]![0] as {
         smsMessage: { message: string };
-        whatsAppMessage: { body: string };
       };
-      const news: string = sent.whatsAppMessage.body;
+      // "OneUptime: <news> Turn off in User Settings > Notification Settings."
+      const prefix: string = `${NOTIFICATION_SMS_SENDER}: `;
+      const suffix: string = ` ${NOTIFICATION_SMS_TURN_OFF}`;
+
+      expect(sent.smsMessage.message.startsWith(prefix)).toBe(true);
+      expect(sent.smsMessage.message.endsWith(suffix)).toBe(true);
+
+      const news: string = sent.smsMessage.message.slice(
+        prefix.length,
+        sent.smsMessage.message.length - suffix.length,
+      );
       const [said, link] = news.split(" View: ");
 
       expect(said).toContain(
         'SLO Budget Exhausted: "Checkout availability" in Acme. Error budget remaining: ',
       );
       expect(link).toBe("https://oneuptime.com/dashboard/slo/slo-1");
-      // "OneUptime: <news> Turn off in User Settings > Notification Settings."
       expect(sent.smsMessage.message).toBe(buildNotificationSms(news));
+    });
+
+    /*
+     * #9715: WhatsApp delivers only Meta-approved templates, and none is
+     * approved for an SLO's status. The plain-body message the owners were
+     * handed was refused by the notification service - a failed WhatsApp log
+     * each time - and reached nobody. Now none is handed over, so the
+     * channel is skipped, and Notification Settings offers no WhatsApp
+     * switch for the event.
+     */
+    test("the owners are handed no WhatsApp message, which no approved template could carry", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ sloStatus: SloStatus.AtRisk }),
+      ]);
+      stubExhausted();
+      stubOneOwner();
+
+      await runWorkerTick();
+
+      expect(notificationService.sendUserNotification).toHaveBeenCalledTimes(1);
+
+      const sent: Record<string, unknown> = notificationService
+        .sendUserNotification.mock.calls[0]![0] as Record<string, unknown>;
+
+      expect(sent["eventType"]).toBe(
+        NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION,
+      );
+      expect(sent["whatsAppMessage"]).toBeUndefined();
+      expect(
+        hasWhatsAppTemplate(
+          NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION,
+        ),
+      ).toBe(false);
     });
 
     test("staying BudgetExhausted tick after tick notifies nobody", async () => {
@@ -2435,7 +2579,7 @@ describe("Slo:EvaluateSlos worker", () => {
       expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
     });
 
-    test("with no SLO owners and no project owners nothing is sent and no stamp is written", async () => {
+    test("with no SLO owners and no Project Owners nothing is sent and no stamp is written", async () => {
       sloService.getDueSlos.mockResolvedValue([makeSlo()]);
       stubAtRisk();
       sloService.findOwners.mockResolvedValue([]);
@@ -2452,7 +2596,7 @@ describe("Slo:EvaluateSlos worker", () => {
       ).toHaveLength(0);
     });
 
-    test("project owners are notified when the SLO itself has none", async () => {
+    test("Project Owners are notified when the SLO itself has none", async () => {
       sloService.getDueSlos.mockResolvedValue([makeSlo()]);
       stubAtRisk();
       sloService.findOwners.mockResolvedValue([]);
@@ -3622,6 +3766,93 @@ describe("Slo:EvaluateSlos worker", () => {
   });
 
   /*
+   * What a workflow following a burn rate rule hears (#8447). The SLOs
+   * workflow templates that turn a feature flag off start on the rule's On
+   * Update, with Last Alert Created At and Last Incident Declared At in
+   * Fields to watch. So the worker stamps a fire in an update of the rule
+   * itself, the hooked path a workflow hears, and a resolve or a quiet tick
+   * leaves both stamps as they are.
+   */
+  describe("burn rate rules: the stamps a workflow follows", () => {
+    const FIRE_STAMPS: Array<string> = [
+      "lastAlertCreatedAt",
+      "lastIncidentCreatedAt",
+    ];
+
+    function payloadsStampingAFire(): Array<Record<string, unknown>> {
+      return ruleUpdatePayloads().filter(
+        (payload: Record<string, unknown>): boolean => {
+          return FIRE_STAMPS.some((column: string): boolean => {
+            return column in payload;
+          });
+        },
+      );
+    }
+
+    test("a fire stamps Last Alert Created At once, in an update of the rule", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([makeRule()]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      expect(burnRuleService.updateOneById).toHaveBeenCalledTimes(1);
+
+      const update: UpdateCallArgs = burnRuleService.updateOneById.mock
+        .calls[0]![0] as UpdateCallArgs;
+
+      expect(update.id.toString()).toBe(RULE_ID.toString());
+      expect(update.data).toEqual({ lastAlertCreatedAt: NOW });
+    });
+
+    test("a fire that also declares an incident stamps Last Incident Declared At in the same update", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([
+        makeRule({ shouldCreateIncident: true }),
+      ]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      expect(payloadsStampingAFire()).toEqual([
+        { lastAlertCreatedAt: NOW, lastIncidentCreatedAt: NOW },
+      ]);
+    });
+
+    test("a resolve stamps only its own columns, so a workflow watching the fire does not run", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([
+        makeRule({
+          shouldCreateIncident: true,
+          lastAlertCreatedAt: hoursAgo(4),
+          lastIncidentCreatedAt: hoursAgo(4),
+        }),
+      ]);
+      stubRecoveredBurn();
+
+      await runWorkerTick();
+
+      expect(ruleUpdatePayloads()).toEqual([
+        { lastAlertResolvedAt: NOW, lastIncidentResolvedAt: NOW },
+      ]);
+      expect(payloadsStampingAFire()).toEqual([]);
+    });
+
+    test("a rule still firing on the next tick is not stamped again", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([
+        makeRule({ lastAlertCreatedAt: hoursAgo(1) }),
+      ]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(payloadsStampingAFire()).toEqual([]);
+    });
+  });
+
+  /*
    * The alert and incident options of a burn rate rule: templates, labels,
    * privacy, owners, the SLO as affected resource, auto-resolve, and the SLO
    * feed items for what a rule raised and resolved.
@@ -4167,6 +4398,97 @@ describe("Slo:EvaluateSlos worker", () => {
 
       // The rule did not ask for the SLO's owners.
       expect(sloService.findOwners).not.toHaveBeenCalled();
+    });
+
+    /*
+     * The owners' Created email waits for the owners added after the create
+     * (#7210): the worker says it adds owners before the create starts, and
+     * that they are in once it has added them - about the very create it
+     * hands the service, whose hooks hold the email till then.
+     */
+    test("each output's Created email waits for the owners added after its create", async () => {
+      const willAddOwners: jest.SpyInstance = jest.spyOn(
+        CreatedNotificationHold,
+        "willAddOwners",
+      );
+      const ownersAreIn: jest.SpyInstance = jest.spyOn(
+        CreatedNotificationHold,
+        "ownersAreIn",
+      );
+      const rule: ServiceLevelObjectiveBurnRateRule = makeRule({
+        shouldCreateIncident: true,
+      });
+      rule.alertOwnerUsers = [new User(OWNER_ID)];
+      rule.incidentOwnerTeams = teamStubs(TEAM_B_ID);
+
+      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
+      burnRuleService.findBy.mockResolvedValue([rule]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      for (const output of [
+        { create: alertService.create, addOwners: alertRecords.addOwners },
+        {
+          create: incidentService.create,
+          addOwners: incidentRecords.addOwners,
+        },
+      ]) {
+        expect(output.create).toHaveBeenCalledTimes(1);
+        expect(output.addOwners).toHaveBeenCalledTimes(1);
+
+        const createBy: unknown = output.create.mock.calls[0]![0];
+        const said: number = willAddOwners.mock.calls.findIndex(
+          (call: Array<unknown>): boolean => {
+            return call[0] === createBy;
+          },
+        );
+        const saidIn: number = ownersAreIn.mock.calls.findIndex(
+          (call: Array<unknown>): boolean => {
+            return call[0] === createBy;
+          },
+        );
+
+        expect(willAddOwners.mock.calls[said]![1]).toBe(OwnersAddedBy.Caller);
+        expect(ownersAreIn.mock.calls[saidIn]![1]).toBe(OwnersAddedBy.Caller);
+
+        // Said before the create starts; in once the owners are added.
+        expect(willAddOwners.mock.invocationCallOrder[said]!).toBeLessThan(
+          output.create.mock.invocationCallOrder[0]!,
+        );
+        expect(output.addOwners.mock.invocationCallOrder[0]!).toBeLessThan(
+          ownersAreIn.mock.invocationCallOrder[saidIn]!,
+        );
+      }
+    });
+
+    test("a create that fails still says its owners are in: nothing waits on a record that is not there", async () => {
+      const ownersAreIn: jest.SpyInstance = jest.spyOn(
+        CreatedNotificationHold,
+        "ownersAreIn",
+      );
+      jest.spyOn(logger, "error").mockImplementation((() => {
+        // the failed create is logged
+      }) as never);
+      alertService.create.mockRejectedValue(new Error("The database is away"));
+
+      const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
+      rule.alertOwnerUsers = [new User(OWNER_ID)];
+
+      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
+      burnRuleService.findBy.mockResolvedValue([rule]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      const createBy: unknown = alertService.create.mock.calls[0]![0];
+
+      expect(alertRecords.addOwners).not.toHaveBeenCalled();
+      expect(
+        ownersAreIn.mock.calls.filter((call: Array<unknown>): boolean => {
+          return call[0] === createBy && call[1] === OwnersAddedBy.Caller;
+        }),
+      ).toHaveLength(1);
     });
 
     test("a rule with no owners adds none", async () => {
@@ -4853,7 +5175,7 @@ describe("Slo:EvaluateSlos worker", () => {
 
       // The burn numbers are SLO data every reader of the SLO already has.
       expect(details).toContain(
-        "- **Visibility:** Private - only its owners and project admins can see this alert.",
+        "- **Visibility:** Private - only its owners and Project Admins can see this alert.",
       );
       expect(details).toContain("- **Threshold:** 14.4x");
       expect(items[0]!.postedAt?.getTime()).toBe(NOW.getTime());
@@ -5174,6 +5496,506 @@ describe("Slo:EvaluateSlos worker", () => {
     });
   });
 
+  describe("time with a monitor's monitoring off (#6480)", () => {
+    /*
+     * Nothing checks a monitor whose monitoring is off, so the status it
+     * holds is only what its last check saw. Turning it off starts a status
+     * event that says so (isMonitoringOff), and the SLI leaves that time out:
+     * a monitor turned off while Offline beside one still checked spends
+     * none of the budget for it, and burns nothing.
+     */
+    function frozenOffline(data: {
+      startsAt: Date;
+      isMonitoringOff: boolean;
+    }): MonitorStatusTimeline {
+      const row: MonitorStatusTimeline = down(
+        data.startsAt,
+        undefined,
+        MONITOR_B_ID,
+      );
+      row.isMonitoringOff = data.isMonitoringOff;
+      return row;
+    }
+
+    function twoMonitorSlo(
+      multiMonitorMode: SloMultiMonitorMode = SloMultiMonitorMode.AnyDown,
+    ): void {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({
+          monitors: [new Monitor(MONITOR_A_ID), new Monitor(MONITOR_B_ID)],
+          multiMonitorMode: multiMonitorMode,
+        }),
+      ]);
+
+      const turnedOff: Monitor = enabledMonitor(MONITOR_B_ID);
+      turnedOff.disableActiveMonitoring = true;
+
+      monitorService.findBy.mockResolvedValue([
+        enabledMonitor(MONITOR_A_ID),
+        turnedOff,
+      ]);
+      burnRuleService.findBy.mockResolvedValue([makeRule()]);
+    }
+
+    test("the status events are read with the switch they were recorded under", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      expect(timelineService.findAllBy).toHaveBeenCalledTimes(1);
+
+      const select: Record<string, unknown> = (
+        timelineService.findAllBy.mock.calls[0]![0] as {
+          select: Record<string, unknown>;
+        }
+      ).select;
+
+      expect(select["isMonitoringOff"]).toBe(true);
+    });
+
+    test("a monitor turned off while Offline, beside one still checked, spends nothing for its time off: Healthy, 100%, no alert", async () => {
+      twoMonitorSlo();
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [up(daysAgo(10), undefined, MONITOR_A_ID)],
+        [MONITOR_B_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(3), MONITOR_B_ID),
+          frozenOffline({ startsAt: hoursAgo(3), isMonitoringOff: true }),
+        ],
+      });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Healthy);
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBe(100);
+      expect(persistedStateUpdate()["currentBurnRate"]).toBe(0);
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(incidentService.create).not.toHaveBeenCalled();
+    });
+
+    test("control: the same frozen Offline, recorded before the switch was marked, spends the budget and pages", async () => {
+      twoMonitorSlo();
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [up(daysAgo(10), undefined, MONITOR_A_ID)],
+        [MONITOR_B_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(3), MONITOR_B_ID),
+          frozenOffline({ startsAt: hoursAgo(3), isMonitoringOff: false }),
+        ],
+      });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.BudgetExhausted);
+      // Three hours of 24 bad.
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        (21 / 24) * 100,
+        8,
+      );
+      expect(alertService.create).toHaveBeenCalledTimes(1);
+    });
+
+    test("the Offline time it was checked before the switch still counts, and the time off does not burn", async () => {
+      twoMonitorSlo();
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [up(daysAgo(10), undefined, MONITOR_A_ID)],
+        [MONITOR_B_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(5), MONITOR_B_ID),
+          down(hoursAgo(5), hoursAgo(3), MONITOR_B_ID),
+          frozenOffline({ startsAt: hoursAgo(3), isMonitoringOff: true }),
+        ],
+      });
+
+      await runWorkerTick();
+
+      // Two checked hours of 24 bad: the budget (1% of a day) is spent.
+      expect(persistedSloStatus()).toBe(SloStatus.BudgetExhausted);
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        (22 / 24) * 100,
+        8,
+      );
+      // The last hour is all time off beside a monitor that is up: no burn.
+      expect(persistedStateUpdate()["currentBurnRate"]).toBe(0);
+      expect(alertService.create).not.toHaveBeenCalled();
+    });
+
+    test("MonitorSecondsAverage leaves out the turned-off monitor's own time off: 24 of one, 21 of the other", async () => {
+      twoMonitorSlo(SloMultiMonitorMode.MonitorSecondsAverage);
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [up(daysAgo(10), undefined, MONITOR_A_ID)],
+        [MONITOR_B_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(5), MONITOR_B_ID),
+          down(hoursAgo(5), hoursAgo(3), MONITOR_B_ID),
+          frozenOffline({ startsAt: hoursAgo(3), isMonitoringOff: true }),
+        ],
+      });
+
+      await runWorkerTick();
+
+      // Two bad hours of 24 + 21 measured.
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        (43 / 45) * 100,
+        8,
+      );
+    });
+  });
+
+  describe("the time before a monitor's first check (#9031)", () => {
+    /*
+     * Every monitor is created in the operational status, and nothing
+     * stands behind it until something has measured the monitor. The SLI
+     * now leaves that time out, as status pages leave it out of uptime
+     * (#8960) - but only once the upgrade has put Monitor.firstMeasuredAt
+     * right for history (BackfillMonitorFirstMeasuredAtForUptimeHistory's
+     * DataMigrations row). The upgrade must not move an SLO: a result that
+     * comes back during it stamps its monitor with the upgrade's time, and
+     * a monitor measured before it is stamped with its creation.
+     */
+    function monitorFirstChecked(
+      monitorId: ObjectID,
+      firstMeasuredAt: Date | null,
+    ): Monitor {
+      const monitor: Monitor = enabledMonitor(monitorId);
+      monitor.monitorType = MonitorType.Website;
+      (monitor as unknown as { firstMeasuredAt: Date | null }).firstMeasuredAt =
+        firstMeasuredAt;
+      return monitor;
+    }
+
+    function historyPutRight(isPutRight: boolean): void {
+      dataMigrationService.findOneBy.mockResolvedValue(
+        isPutRight ? new DataMigration() : null,
+      );
+    }
+
+    /*
+     * A slow burn rule over a monitor up for ten days, down for the last two
+     * hours: 2 of 6 hours down against 1% allowed is 33x, the last 30
+     * minutes 100x, both over 6x.
+     */
+    function slowBurnOverTwoHoursDown(rule: RuleOverrides = {}): void {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([
+        makeRule({
+          burnRateThreshold: 6,
+          longWindowInMinutes: 360,
+          shortWindowInMinutes: 30,
+          ...rule,
+        }),
+      ]);
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(2)),
+          down(hoursAgo(2)),
+        ],
+      });
+    }
+
+    test("during the upgrade, a monitor a result stamped with the upgrade's time keeps its history: the slow burn rule fires as before", async () => {
+      slowBurnOverTwoHoursDown();
+      historyPutRight(false);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, minutesAgo(30)),
+      ]);
+
+      await runWorkerTick();
+
+      expect(alertService.create).toHaveBeenCalledTimes(1);
+      expect(burnRuleService.resolveOpenAlertsForRule).not.toHaveBeenCalled();
+      expect(persistedSloStatus()).toBe(SloStatus.BudgetExhausted);
+      // The SLO's day as it always read: two hours of 24 down.
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        (22 / 24) * 100,
+        8,
+      );
+    });
+
+    test("which is what the wait holds back: read with the upgrade's stamp, the rule would lose its window and resolve its open alert", async () => {
+      slowBurnOverTwoHoursDown({ lastAlertCreatedAt: hoursAgo(1) });
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, minutesAgo(30)),
+      ]);
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(burnRuleService.resolveOpenAlertsForRule).toHaveBeenCalledTimes(1);
+    });
+
+    test("after the upgrade, a monitor measured before it holds its creation time and reads exactly as before", async () => {
+      slowBurnOverTwoHoursDown({ lastAlertCreatedAt: hoursAgo(1) });
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(
+          MONITOR_A_ID,
+          new Date(daysAgo(10).getTime() - 300),
+        ),
+      ]);
+
+      await runWorkerTick();
+
+      // The open alert is neither resolved nor raised again: the rule still burns.
+      expect(burnRuleService.resolveOpenAlertsForRule).not.toHaveBeenCalled();
+      expect(persistedSloStatus()).toBe(SloStatus.BudgetExhausted);
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        (22 / 24) * 100,
+        8,
+      );
+      expect(persistedStateUpdate()["errorBudgetTotalSeconds"]).toBe(864);
+    });
+
+    test("a monitor nothing has checked yet measures nothing: Waiting, no alert, no history - where it read a healthy 100%", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([makeRule()]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, null),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Waiting);
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(historyService.insertHistoryRows).not.toHaveBeenCalled();
+      expect(
+        payloadsContaining(sloUpdatePayloads(), "currentSliPercentage"),
+      ).toHaveLength(0);
+    });
+
+    /*
+     * Waiting is a status of its own (#9354): an SLO set up right and
+     * measured from its monitors' first check is counted apart from the SLOs
+     * that are set up wrong - on the list's tiles, under its chip and in its
+     * pill - and its feed says why, in blue, as its pill is.
+     */
+    function statusChangedFeedItems(): Array<{
+      feedInfoInMarkdown: string;
+      moreInformationInMarkdown?: string | undefined;
+      displayColor?: Color | undefined;
+    }> {
+      return feedService.createServiceLevelObjectiveFeedItem.mock.calls
+        .map(
+          (
+            args: Array<unknown>,
+          ): {
+            serviceLevelObjectiveFeedEventType: ServiceLevelObjectiveFeedEventType;
+            feedInfoInMarkdown: string;
+            moreInformationInMarkdown?: string | undefined;
+            displayColor?: Color | undefined;
+          } => {
+            return args[0] as {
+              serviceLevelObjectiveFeedEventType: ServiceLevelObjectiveFeedEventType;
+              feedInfoInMarkdown: string;
+              moreInformationInMarkdown?: string | undefined;
+              displayColor?: Color | undefined;
+            };
+          },
+        )
+        .filter(
+          (item: {
+            serviceLevelObjectiveFeedEventType: ServiceLevelObjectiveFeedEventType;
+          }): boolean => {
+            return (
+              item.serviceLevelObjectiveFeedEventType ===
+              ServiceLevelObjectiveFeedEventType.StatusChanged
+            );
+          },
+        );
+    }
+
+    test("Waiting's StatusChanged item says it waits for the first check, in the pill's blue", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, null),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      const items: Array<{
+        feedInfoInMarkdown: string;
+        moreInformationInMarkdown?: string | undefined;
+        displayColor?: Color | undefined;
+      }> = statusChangedFeedItems();
+
+      expect(items).toHaveLength(1);
+      expect(items[0]!.feedInfoInMarkdown).toContain(
+        "is now **Waiting** (was Healthy).",
+      );
+      expect(items[0]!.feedInfoInMarkdown.startsWith("⏳ ")).toBe(true);
+      expect(items[0]!.displayColor).toBe(Blue500);
+      expect(items[0]!.moreInformationInMarkdown).toContain(
+        "**Why**: Nothing has checked the monitors attached to this SLO yet",
+      );
+      // An unmeasured status says what stops while it lasts.
+      expect(items[0]!.moreInformationInMarkdown).toContain(
+        "While the SLO is Waiting, its SLI and error budget are not recalculated",
+      );
+    });
+
+    test("a monitor first checked that recorded no status in the window is still Misconfigured, not Waiting", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, daysAgo(2)),
+      ]);
+      stubTimelines({});
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Misconfigured);
+      expect(statusChangedFeedItems()[0]!.moreInformationInMarkdown).toContain(
+        "have not recorded any status in its window yet",
+      );
+    });
+
+    test("an SLO stored as Misconfigured for its monitors' first check before Waiting existed moves to Waiting on its next evaluation", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ sloStatus: SloStatus.Misconfigured }),
+      ]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, null),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Waiting);
+      expect(statusChangedFeedItems()).toHaveLength(1);
+      expect(statusChangedFeedItems()[0]!.feedInfoInMarkdown).toContain(
+        "is now **Waiting** (was Misconfigured).",
+      );
+    });
+
+    test("an SLO already Waiting writes no second transition, tick after tick", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ sloStatus: SloStatus.Waiting }),
+      ]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, null),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+      await runWorkerTick();
+
+      expect(statusChangedFeedItems()).toHaveLength(0);
+      expect(payloadsContaining(sloUpdatePayloads(), "sloStatus")).toHaveLength(
+        0,
+      );
+    });
+
+    test("from Waiting, the first check classifies the SLO from its budget alone, as from any guard status", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ sloStatus: SloStatus.Waiting }),
+      ]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, daysAgo(10)),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Healthy);
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBe(100);
+    });
+
+    test("until the upgrade has put first checks right, the same monitor reads as it always did", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      historyPutRight(false);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, null),
+      ]);
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+      await runWorkerTick();
+
+      expect(persistedSloStatus()).toBe(SloStatus.Healthy);
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBe(100);
+    });
+
+    test("a monitor first checked twelve hours ago is measured from its check: its budget is the target's share of those hours", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, hoursAgo(12)),
+      ]);
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(1)),
+          down(hoursAgo(1), minutesAgo(50)),
+          up(minutesAgo(50)),
+        ],
+      });
+
+      await runWorkerTick();
+
+      // Ten minutes down of twelve hours measured; 1% of them is 432 seconds.
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        ((12 * 3600 - 600) / (12 * 3600)) * 100,
+        8,
+      );
+      expect(persistedStateUpdate()["errorBudgetTotalSeconds"]).toBe(432);
+      expect(persistedSloStatus()).toBe(SloStatus.BudgetExhausted);
+    });
+
+    test("a monitor first checked within a burn rule's long window does not page it: the rule waits for a full window measured from the check", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      burnRuleService.findBy.mockResolvedValue([makeRule()]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, minutesAgo(30)),
+      ]);
+      // Ten minutes down: 16.7x over the hour, 100x over five minutes.
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [
+          up(daysAgo(10), minutesAgo(10)),
+          down(minutesAgo(10)),
+        ],
+      });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(alertService.findOneBy).not.toHaveBeenCalled();
+    });
+
+    test("Monitor Seconds Average: a monitor nothing has checked yet no longer dilutes the one that is", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({
+          monitors: [new Monitor(MONITOR_A_ID), new Monitor(MONITOR_B_ID)],
+          multiMonitorMode: SloMultiMonitorMode.MonitorSecondsAverage,
+        }),
+      ]);
+      historyPutRight(true);
+      monitorService.findBy.mockResolvedValue([
+        monitorFirstChecked(MONITOR_A_ID, daysAgo(10)),
+        monitorFirstChecked(MONITOR_B_ID, null),
+      ]);
+      stubTimelines({
+        [MONITOR_A_ID.toString()]: [
+          up(daysAgo(10), hoursAgo(1)),
+          down(hoursAgo(1), minutesAgo(50)),
+          up(minutesAgo(50)),
+        ],
+        [MONITOR_B_ID.toString()]: [up(daysAgo(10), undefined, MONITOR_B_ID)],
+      });
+
+      await runWorkerTick();
+
+      // A's day alone; B's never-checked day used to halve A's ten minutes.
+      expect(persistedStateUpdate()["currentSliPercentage"]).toBeCloseTo(
+        ((86400 - 600) / 86400) * 100,
+        8,
+      );
+    });
+  });
+
   describe("error budget SECOND columns are Postgres integers (fix 7)", () => {
     /*
      * THE REGRESSION: errorBudgetRemainingSeconds / errorBudgetTotalSeconds are
@@ -5272,11 +6094,14 @@ describe("Slo:EvaluateSlos worker", () => {
      * getDueSlos() snapshots the whole due set and each SLO is stamped only when
      * the loop reaches it, so a sweep slower than the one-minute schedule still
      * has hundreds of unstamped SLOs in flight when the next tick re-selects
-     * them - and runJobWithTimeout is a Promise.race that never cancels the
-     * body. The result was duplicate owner notifications and duplicate
+     * them. The result was duplicate owner notifications and duplicate
      * burn-rate alerts. (An affected-row count on an updateBy cannot substitute:
      * DatabaseService._updateBy is a _findBy + per-row save() and returns the
-     * SELECT count, so two interleaved sweeps both see 1.)
+     * SELECT count, so two interleaved sweeps both see 1.) RunCron now runs one
+     * sweep at a time under its lease, and the mutex is kept beside it: the
+     * lease lapses half a minute past the time limit even while an evaluation
+     * of the run has not returned, and the mutex is held for as long as the
+     * run lasts (issue #8103).
      */
     test("the whole sweep runs under one mutex, acquired without retrying and released after", async () => {
       sloService.getDueSlos.mockResolvedValue([makeSlo()]);
@@ -5344,6 +6169,86 @@ describe("Slo:EvaluateSlos worker", () => {
       await runWorkerTick();
 
       expect(mockedLogger.error).toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * A sweep stops at its deadline (issue #8103): its time limit, or its lease
+   * lost (CronLock ends it then, as another run may hold the lock). Between
+   * SLOs, never inside one; the SLOs it did not reach are still due, so they
+   * lead the next tick.
+   */
+  describe("the sweep stops at its deadline", () => {
+    function cadenceStampedSloIds(): Array<string> {
+      return sloService.updateColumnsByIdWithoutHooks.mock.calls
+        .map((call: Array<unknown>) => {
+          return call[0] as { id: ObjectID; data: Record<string, unknown> };
+        })
+        .filter((write: { data: Record<string, unknown> }): boolean => {
+          return "lastEvaluatedAt" in write.data;
+        })
+        .map((write: { id: ObjectID }): string => {
+          return write.id.toString();
+        });
+    }
+
+    function twoDueSlos(): [ServiceLevelObjective, ServiceLevelObjective] {
+      const first: ServiceLevelObjective = makeSlo({ monitors: [] });
+      first.id = new ObjectID("slo-deadline-first");
+      const second: ServiceLevelObjective = makeSlo({ monitors: [] });
+      second.id = new ObjectID("slo-deadline-second");
+
+      sloService.getDueSlos.mockResolvedValue([first, second]);
+
+      return [first, second];
+    }
+
+    test("evaluates every due SLO while the deadline has not passed", async () => {
+      const [first, second] = twoDueSlos();
+
+      await runWorkerTick(new JobDeadline());
+
+      expect(cadenceStampedSloIds()).toEqual([
+        first.id!.toString(),
+        second.id!.toString(),
+      ]);
+    });
+
+    test("stops before the next SLO once the deadline has passed, and still releases its mutex", async () => {
+      const [first] = twoDueSlos();
+      const deadline: JobDeadline = new JobDeadline();
+
+      // The time limit runs out while the first SLO is being evaluated.
+      sloService.updateColumnsByIdWithoutHooks.mockImplementationOnce(
+        async (): Promise<void> => {
+          deadline.end();
+        },
+      );
+
+      await runWorkerTick(deadline);
+
+      expect(cadenceStampedSloIds()).toEqual([first.id!.toString()]);
+      expect(semaphore.release).toHaveBeenCalledWith(SWEEP_MUTEX);
+      expect(
+        (logger.debug as unknown as jest.Mock).mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes("stopping after 1 of 2 due SLO(s)");
+          },
+        ),
+      ).toBe(true);
+    });
+
+    test("a deadline that passed before the sweep evaluates no SLO", async () => {
+      twoDueSlos();
+
+      const deadline: JobDeadline = new JobDeadline();
+      deadline.end(new Error("its lock lapsed"));
+
+      await runWorkerTick(deadline);
+
+      expect(cadenceStampedSloIds()).toEqual([]);
+      expect(historyService.insertHistoryRows).not.toHaveBeenCalled();
+      expect(semaphore.release).toHaveBeenCalledWith(SWEEP_MUTEX);
     });
   });
 
@@ -5851,6 +6756,125 @@ describe("Slo:EvaluateSlos worker", () => {
       },
     );
 
+    /*
+     * The status, to the Slack, Microsoft Teams and Mattermost rules that
+     * pick status changes (#6596): asked after the state write on every
+     * measured evaluation - its own transition, or one an earlier
+     * evaluation held back (SloStatusPosts) - in the StatusChanged item's
+     * words, said against what the channels last heard. A guard posts
+     * nothing, and a send that fails costs the evaluation nothing.
+     */
+    describe("posted to Slack, Microsoft Teams and Mattermost", () => {
+      interface StatusPost {
+        projectId: ObjectID;
+        sloId: ObjectID;
+        previousStatus: SloStatus | undefined;
+        newStatus: SloStatus;
+        now: Date;
+        buildMarkdown: (from: SloStatus | null) => Promise<{
+          toString: () => string;
+        }>;
+      }
+
+      function statusPosts(): Array<StatusPost> {
+        return workspaceNotifications.postStatusChange.mock.calls.map(
+          (args: Array<unknown>): StatusPost => {
+            return args[0] as StatusPost;
+          },
+        );
+      }
+
+      test("a measured evaluation asks once, after the state write and its feed item, with the status it started from and the one it committed", async () => {
+        sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+        stubAtRisk();
+
+        await runWorkerTick();
+
+        const posts: Array<StatusPost> = statusPosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.projectId).toEqual(PROJECT_ID);
+        expect(posts[0]!.sloId).toEqual(SLO_ID);
+        expect(posts[0]!.previousStatus).toBe(SloStatus.Healthy);
+        expect(posts[0]!.newStatus).toBe(SloStatus.AtRisk);
+        expect(posts[0]!.now.getTime()).toBe(NOW.getTime());
+
+        const askedAt: number =
+          workspaceNotifications.postStatusChange.mock.invocationCallOrder[0]!;
+
+        expect(askedAt).toBeGreaterThan(
+          sloService.updateOneById.mock.invocationCallOrder[0]!,
+        );
+        expect(askedAt).toBeGreaterThan(
+          Math.max(
+            ...feedService.createServiceLevelObjectiveFeedItem.mock
+              .invocationCallOrder,
+          ),
+        );
+      });
+
+      test("its words are the StatusChanged item's, said against the status the channels last heard", async () => {
+        sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+        stubAtRisk();
+
+        await runWorkerTick();
+
+        const item: FeedItemArgs = onlyStatusChangedItem();
+        const post: StatusPost = statusPosts()[0]!;
+
+        // Against the status it started from, the message is the feed item, as one message.
+        expect((await post.buildMarkdown(SloStatus.Healthy)).toString()).toBe(
+          `${item.feedInfoInMarkdown}\n\n${item.moreInformationInMarkdown}`,
+        );
+
+        // Against what the channels last heard, when that is another status.
+        const heldBack: string = (
+          await post.buildMarkdown(SloStatus.BudgetExhausted)
+        ).toString();
+
+        expect(heldBack).toContain(
+          `🟡 ${SLO_MARKDOWN_LINK} is now **At Risk** (was Budget Exhausted).`,
+        );
+        expect(heldBack).toContain("**SLI**: 99.0741% against a 99% target");
+      });
+
+      test("an evaluation that holds its status still asks, so a change held back for the interval is said", async () => {
+        sloService.getDueSlos.mockResolvedValue([
+          makeSlo({ sloStatus: SloStatus.Healthy }),
+        ]);
+        stubHealthy();
+
+        await runWorkerTick();
+
+        expect(statusPosts()).toHaveLength(1);
+        expect(statusPosts()[0]!.previousStatus).toBe(SloStatus.Healthy);
+        expect(statusPosts()[0]!.newStatus).toBe(SloStatus.Healthy);
+      });
+
+      test("a guard - Waiting, Misconfigured, Paused - posts no status change", async () => {
+        sloService.getDueSlos.mockResolvedValue([makeSlo({ monitors: [] })]);
+
+        await runWorkerTick();
+
+        expect(persistedSloStatus()).toBe(SloStatus.Misconfigured);
+        expect(workspaceNotifications.postStatusChange).not.toHaveBeenCalled();
+      });
+
+      test("a send that fails costs the evaluation nothing: history, metrics and owners go on", async () => {
+        workspaceNotifications.postStatusChange.mockRejectedValue(
+          new Error("Slack is down"),
+        );
+        sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+        stubAtRisk();
+
+        await runWorkerTick();
+
+        expect(historyService.insertHistoryRows).toHaveBeenCalledTimes(1);
+        expect(sloMetricUtil.saveSloMetrics).toHaveBeenCalledTimes(1);
+        expect(persistedSloStatus()).toBe(SloStatus.AtRisk);
+      });
+    });
+
     describe("guard transitions", () => {
       test("a transition into Paused posts once, gray, with the reason - and a second tick posts nothing", async () => {
         const monitor: Monitor = enabledMonitor(MONITOR_A_ID);
@@ -5894,12 +6918,21 @@ describe("Slo:EvaluateSlos worker", () => {
           reason: "No monitors are attached to this SLO",
         },
         {
+          label: "an SLI type OneUptime does not measure",
+          slo: (): ServiceLevelObjective => {
+            return makeSlo({ sliType: "Availability" as SliType });
+          },
+          arrange: (): void => {},
+          reason: "SLI type is not one OneUptime measures",
+        },
+        // Measured from its metric (#8445): this one has no services to read it from.
+        {
           label: "a Metric SLI",
           slo: (): ServiceLevelObjective => {
             return makeSlo({ sliType: SliType.Metric });
           },
           arrange: (): void => {},
-          reason: "SLI type is not Monitor Uptime",
+          reason: "so there is no metric to measure",
         },
         {
           label: "monitors whose rows no longer exist",
@@ -5941,6 +6974,37 @@ describe("Slo:EvaluateSlos worker", () => {
         },
       );
 
+      /*
+       * Issue #9031: the status it was created in is no time to measure.
+       * Such an SLO is set up right, so it is Waiting, a status of its own
+       * (#9354), blue as its pill, and its item names that exact reason.
+       */
+      test("Waiting for monitors nothing has checked yet names that exact reason, in blue", async () => {
+        sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+        dataMigrationService.findOneBy.mockResolvedValue(new DataMigration());
+        const neverChecked: Monitor = enabledMonitor(MONITOR_A_ID);
+        neverChecked.monitorType = MonitorType.Website;
+        (
+          neverChecked as unknown as { firstMeasuredAt: Date | null }
+        ).firstMeasuredAt = null;
+        monitorService.findBy.mockResolvedValue([neverChecked]);
+        stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
+
+        await runWorkerTick();
+
+        const item: FeedItemArgs = onlyStatusChangedItem();
+
+        expect(item.displayColor).toBe(Blue500);
+        expect(item.feedInfoInMarkdown).toBe(
+          `⏳ ${SLO_MARKDOWN_LINK} is now **Waiting** (was Healthy).`,
+        );
+        expect(item.moreInformationInMarkdown).toContain(
+          "Nothing has checked the monitors attached to this SLO yet, so it has no time to measure. It is measured automatically from their first check.",
+        );
+        // No measurement was taken, so none is claimed.
+        expect(item.moreInformationInMarkdown).not.toContain("**SLI**");
+      });
+
       test("an SLO that is already Misconfigured posts nothing", async () => {
         sloService.getDueSlos.mockResolvedValue([
           makeSlo({ monitors: [], sloStatus: SloStatus.Misconfigured }),
@@ -5975,6 +7039,2309 @@ describe("Slo:EvaluateSlos worker", () => {
         expect(
           sloService.resolveOpenBurnRateAlertsAndIncidentsForSlo,
         ).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+  /*
+   * The default slow-leak rule: the SRE Workbook's ticket tier, 10% of the
+   * budget over 3 days at 1x, confirmed over 6 hours. Driven here as the SLO
+   * is seeded - all three default rules side by side - so each test also
+   * pins what the two page tiers do with the same burn.
+   */
+  describe("burn rate rules: the slow-leak ticket tier", () => {
+    const FAST_RULE_ID: ObjectID = new ObjectID("rule-fast-burn");
+    const SLOW_RULE_ID: ObjectID = new ObjectID("rule-slow-burn");
+    const LEAK_RULE_ID: ObjectID = new ObjectID("rule-slow-leak");
+    const LEAST_SEVERE_ID: ObjectID = new ObjectID("severity-least-severe");
+
+    const RULE_IDS: Record<string, ObjectID> = {
+      [SLO_FAST_BURN_RULE_NAME]: FAST_RULE_ID,
+      [SLO_SLOW_BURN_RULE_NAME]: SLOW_RULE_ID,
+      [SLO_SLOW_LEAK_RULE_NAME]: LEAK_RULE_ID,
+    };
+
+    // The three default rules a 99.9% / 30-day SLO is created with.
+    function seededRules(
+      overrides: Record<
+        string,
+        Partial<ServiceLevelObjectiveBurnRateRule>
+      > = {},
+      windowDays: number = 30,
+    ): Array<ServiceLevelObjectiveBurnRateRule> {
+      return getSloRecommendedBurnRateRules({
+        windowType: SloWindowType.Rolling,
+        windowDays: windowDays,
+      }).map(
+        (
+          recommended: SloRecommendedBurnRateRule,
+        ): ServiceLevelObjectiveBurnRateRule => {
+          const rule: ServiceLevelObjectiveBurnRateRule =
+            new ServiceLevelObjectiveBurnRateRule(RULE_IDS[recommended.name]!);
+          rule.projectId = PROJECT_ID;
+          rule.serviceLevelObjectiveId = SLO_ID;
+          rule.name = recommended.name;
+          rule.isEnabled = true;
+          rule.burnRateThreshold = recommended.burnRateThreshold;
+          rule.longWindowInMinutes = recommended.longWindowInMinutes;
+          rule.shortWindowInMinutes = recommended.shortWindowInMinutes;
+
+          if (recommended.refireSuppressionMinutes !== null) {
+            rule.refireSuppressionMinutes =
+              recommended.refireSuppressionMinutes;
+          }
+
+          rule.alertSeverityId =
+            recommended.alertSeverity ===
+            SloRecommendedAlertSeverity.LeastSevere
+              ? LEAST_SEVERE_ID
+              : SEVERITY_ID;
+          rule.onCallDutyPolicies = [];
+          rule.incidentOnCallDutyPolicies = [];
+
+          Object.assign(rule, overrides[recommended.name] || {});
+
+          return rule;
+        },
+      );
+    }
+
+    /*
+     * A steady burn: from `fromHoursAgo` on, the monitor is down for
+     * `downSecondsPerOutage` at the start of every `everyMinutes` (an hour
+     * unless said), until `stoppedHoursAgo` - its last outage starts one
+     * period before that - or now.
+     *
+     * At 99.9% the budget allows 3.6 seconds of downtime an hour, so 11
+     * seconds an hour is a steady 3.06x - a budget gone in under 10 days -
+     * and 3 seconds an hour is 0.83x, on track to meet the objective.
+     */
+    function steadyBurn(data: {
+      fromHoursAgo: number;
+      downSecondsPerOutage: number;
+      everyMinutes?: number | undefined;
+      stoppedHoursAgo?: number | undefined;
+    }): Array<MonitorStatusTimeline> {
+      const rows: Array<MonitorStatusTimeline> = [];
+      const every: number = data.everyMinutes ?? 60;
+      const lastMinutesAgo: number = (data.stoppedHoursAgo ?? 0) * 60 + every;
+
+      for (
+        let minutes: number = data.fromHoursAgo * 60;
+        minutes >= lastMinutesAgo;
+        minutes -= every
+      ) {
+        const downFrom: Date = minutesAgo(minutes);
+        const downTo: Date = new Date(
+          downFrom.getTime() + data.downSecondsPerOutage * 1000,
+        );
+
+        rows.push(down(downFrom, downTo));
+        rows.push(
+          up(
+            downTo,
+            minutes - every < lastMinutesAgo
+              ? undefined
+              : minutesAgo(minutes - every),
+          ),
+        );
+      }
+
+      return rows;
+    }
+
+    function stubSteadyBurn(data: {
+      fromHoursAgo: number;
+      downSecondsPerOutage: number;
+      everyMinutes?: number | undefined;
+      stoppedHoursAgo?: number | undefined;
+    }): void {
+      stubTimelines({ [MONITOR_A_ID.toString()]: steadyBurn(data) });
+    }
+
+    function stubThirtyDaySlo(): void {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ targetPercentage: 99.9, windowDays: 30 }),
+      ]);
+    }
+
+    // The rules a tick stamped as having opened an alert.
+    function rulesThatRaisedAnAlert(): Array<string> {
+      return burnRuleService.updateOneById.mock.calls
+        .filter((call: Array<unknown>): boolean => {
+          return Object.prototype.hasOwnProperty.call(
+            (call[0] as UpdateCallArgs).data,
+            "lastAlertCreatedAt",
+          );
+        })
+        .map((call: Array<unknown>): string => {
+          return (call[0] as UpdateCallArgs).id.toString();
+        });
+    }
+
+    beforeEach(() => {
+      stubThirtyDaySlo();
+    });
+
+    test("a steady 3x burn of a 99.9% / 30-day SLO raises a Slow leak alert, which Fast burn and Slow burn never would", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      // One alert, for the ticket tier only.
+      expect(rulesThatRaisedAnAlert()).toEqual([LEAK_RULE_ID.toString()]);
+      expect(createdAlert().title).toContain("Slow leak");
+    });
+
+    test("the Slow leak alert is a ticket: raised at the project's least severe severity, with no incident declared", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(createdAlert().alertSeverityId?.toString()).toBe(
+        LEAST_SEVERE_ID.toString(),
+      );
+      expect(incidentService.create).not.toHaveBeenCalled();
+      // It names its own severity: the project-wide fallback is never asked for.
+      expect(severityService.findOneBy).not.toHaveBeenCalled();
+    });
+
+    test("a burn under 1x - on track to meet the objective - fires nothing", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 3 });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(rulesThatRaisedAnAlert()).toEqual([]);
+    });
+
+    test("a burn that stopped hours ago is held back by the 6-hour short window", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      // 3x for days, but nothing in the last 7 hours: the 3-day window still reads 2.76x.
+      stubSteadyBurn({
+        fromHoursAgo: 240,
+        downSecondsPerOutage: 11,
+        stoppedHoursAgo: 7,
+      });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+    });
+
+    test("an open Slow leak alert is held, not resolved, while only the short window has recovered", async () => {
+      burnRuleService.findBy.mockResolvedValue(
+        seededRules({
+          [SLO_SLOW_LEAK_RULE_NAME]: { lastAlertCreatedAt: daysAgo(2) },
+        }),
+      );
+      stubSteadyBurn({
+        fromHoursAgo: 240,
+        downSecondsPerOutage: 11,
+        stoppedHoursAgo: 7,
+      });
+
+      await runWorkerTick();
+
+      expect(burnRuleService.resolveOpenAlertsForRule).not.toHaveBeenCalled();
+      expect(alertService.create).not.toHaveBeenCalled();
+    });
+
+    test("an open Slow leak alert resolves once the 3-day burn is back under 1x", async () => {
+      burnRuleService.findBy.mockResolvedValue(
+        seededRules({
+          [SLO_SLOW_LEAK_RULE_NAME]: { lastAlertCreatedAt: daysAgo(2) },
+        }),
+      );
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 3 });
+
+      await runWorkerTick();
+
+      expect(burnRuleService.resolveOpenAlertsForRule).toHaveBeenCalledTimes(1);
+      expect(
+        (
+          burnRuleService.resolveOpenAlertsForRule.mock.calls[0]![0] as {
+            burnRateRuleId: ObjectID;
+          }
+        ).burnRateRuleId.toString(),
+      ).toBe(LEAK_RULE_ID.toString());
+    });
+
+    test("a new SLO cannot fire Slow leak before it has three days of history", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      // The same 3x burn, measured for two days only.
+      stubSteadyBurn({ fromHoursAgo: 48, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(
+        (logger as unknown as { debug: jest.Mock }).debug.mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes(
+              "not enough history to evaluate a 4320-minute burn window",
+            );
+          },
+        ),
+      ).toBe(true);
+    });
+
+    test("with just over three days of history the same burn fires", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubSteadyBurn({ fromHoursAgo: 73, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(rulesThatRaisedAnAlert()).toEqual([LEAK_RULE_ID.toString()]);
+    });
+
+    /*
+     * A 7-day SLO's slow leak looks back a tenth of its window, 16.8 hours,
+     * confirmed over 84 minutes, at 1x. One second of downtime every 12
+     * minutes is a steady 1.39x: over Slow leak's 1x, under the 7-day Slow
+     * burn's 1.4x and Fast burn's 3.36x.
+     */
+    test("a 7-day SLO's slow leak looks back 16.8 hours, and fires once the SLO has that much history", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ targetPercentage: 99.9, windowDays: 7 }),
+      ]);
+      burnRuleService.findBy.mockResolvedValue(seededRules({}, 7));
+      stubSteadyBurn({
+        fromHoursAgo: 17,
+        downSecondsPerOutage: 1,
+        everyMinutes: 12,
+      });
+
+      await runWorkerTick();
+
+      expect(rulesThatRaisedAnAlert()).toEqual([LEAK_RULE_ID.toString()]);
+    });
+
+    test("a 7-day SLO's slow leak waits for its 16.8 hours of history, not three days", async () => {
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({ targetPercentage: 99.9, windowDays: 7 }),
+      ]);
+      burnRuleService.findBy.mockResolvedValue(seededRules({}, 7));
+      stubSteadyBurn({
+        fromHoursAgo: 16,
+        downSecondsPerOutage: 1,
+        everyMinutes: 12,
+      });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(
+        (logger as unknown as { debug: jest.Mock }).debug.mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes(
+              "not enough history to evaluate a 1008-minute burn window",
+            );
+          },
+        ),
+      ).toBe(true);
+    });
+
+    /*
+     * Time-based SLIs have no sample count - every second of the window is a
+     * sample - so a Slow leak rule someone gave one fires on the same burn.
+     * The worker reads the column for request SLIs, whose requests are their
+     * samples, and a Monitor Uptime SLO's burn windows ignore it.
+     */
+    test("a minimum sample count does not hold back a time-based SLI's slow leak", async () => {
+      burnRuleService.findBy.mockResolvedValue(
+        seededRules({
+          [SLO_SLOW_LEAK_RULE_NAME]: { minimumSampleCount: 1000000000 },
+        }),
+      );
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(rulesThatRaisedAnAlert()).toEqual([LEAK_RULE_ID.toString()]);
+
+      const select: Record<string, unknown> = (
+        burnRuleService.findBy.mock.calls[0]![0] as {
+          select: Record<string, unknown>;
+        }
+      ).select;
+
+      expect(select["minimumSampleCount"]).toBe(true);
+      expect(select["refireSuppressionMinutes"]).toBe(true);
+    });
+
+    test("waits its 24 hours of re-fire suppression after an alert resolves", async () => {
+      burnRuleService.findBy.mockResolvedValue(
+        seededRules({
+          [SLO_SLOW_LEAK_RULE_NAME]: {
+            lastAlertCreatedAt: daysAgo(3),
+            lastAlertResolvedAt: hoursAgo(23),
+          },
+        }),
+      );
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+      expect(
+        (logger as unknown as { debug: jest.Mock }).debug.mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes(
+              "within the 1440-minute re-fire suppression window",
+            );
+          },
+        ),
+      ).toBe(true);
+    });
+
+    test("raises the next alert once those 24 hours have passed", async () => {
+      burnRuleService.findBy.mockResolvedValue(
+        seededRules({
+          [SLO_SLOW_LEAK_RULE_NAME]: {
+            lastAlertCreatedAt: daysAgo(3),
+            lastAlertResolvedAt: hoursAgo(25),
+          },
+        }),
+      );
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(rulesThatRaisedAnAlert()).toEqual([LEAK_RULE_ID.toString()]);
+    });
+
+    /*
+     * Why the seeded rule carries 24 hours: left empty, the suppression is
+     * one long window - three days - and a leak that came back the next day
+     * would go unreported for two more.
+     */
+    test("left at the column default, the same rule would stay quiet for its whole 3-day long window", async () => {
+      const rules: Array<ServiceLevelObjectiveBurnRateRule> = seededRules({
+        [SLO_SLOW_LEAK_RULE_NAME]: {
+          lastAlertCreatedAt: daysAgo(3),
+          lastAlertResolvedAt: hoursAgo(25),
+        },
+      });
+      // The column left empty, as Fast burn and Slow burn have it.
+      delete rules[2]!.refireSuppressionMinutes;
+      burnRuleService.findBy.mockResolvedValue(rules);
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      expect(alertService.create).not.toHaveBeenCalled();
+    });
+
+    test("on a rolling 30-day SLO it reads no history beyond the compliance window", async () => {
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubSteadyBurn({ fromHoursAgo: 240, downSecondsPerOutage: 11 });
+
+      await runWorkerTick();
+
+      const fetchArgs: { query: { endsAt: unknown } } = timelineService
+        .findAllBy.mock.calls[0]![0] as { query: { endsAt: unknown } };
+
+      // The 30-day window starts further back than the 3-day long window.
+      expect(boundDateOf(fetchArgs.query.endsAt).getTime()).toBe(
+        daysAgo(30).getTime(),
+      );
+    });
+
+    /*
+     * The one place the 3-day window costs a read: at the start of a
+     * calendar month the burn window reaches back past the 1st, so the fetch
+     * takes up to three days of the month before - never more.
+     */
+    test("on the 1st of a calendar month it reads back exactly three days before now", async () => {
+      const firstOfMonth: Date = new Date("2026-07-01T12:00:00.000Z");
+
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(firstOfMonth);
+      jest
+        .spyOn(OneUptimeDate, "getCurrentMomentDate")
+        .mockImplementation(() => {
+          return Moment(firstOfMonth);
+        });
+
+      sloService.getDueSlos.mockResolvedValue([
+        makeSlo({
+          targetPercentage: 99.9,
+          windowType: SloWindowType.CalendarMonth,
+          timezone: "UTC",
+        }),
+      ]);
+      burnRuleService.findBy.mockResolvedValue(seededRules());
+      stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(40))] });
+
+      await runWorkerTick();
+
+      const fetchArgs: { query: { endsAt: unknown } } = timelineService
+        .findAllBy.mock.calls[0]![0] as { query: { endsAt: unknown } };
+
+      expect(boundDateOf(fetchArgs.query.endsAt).getTime()).toBe(
+        firstOfMonth.getTime() - 3 * 24 * 60 * 60 * 1000,
+      );
+    });
+  });
+
+  /*
+   * THE ERROR BUDGET POLICY.
+   *
+   * The SLO here is the rolling 1-day / 99% one of makeSlo(): 864 seconds of
+   * budget, so seconds of downtime two hours ago set the budget left exactly -
+   * 432 seconds down is 50% left, 864 is 0%. No burn rate rules, so nothing
+   * else raises anything. The policy is the recommended one: Caution at 50%,
+   * Reliability first at 25%, Budget exhausted at 0%.
+   */
+  describe("error budget policy tiers", () => {
+    const CAUTION_ID: ObjectID = new ObjectID("tier-caution");
+    const RELIABILITY_FIRST_ID: ObjectID = new ObjectID("tier-reliability");
+    const EXHAUSTED_ID: ObjectID = new ObjectID("tier-exhausted");
+
+    interface TierOverrides {
+      isEnabled?: boolean | undefined;
+      name?: string | undefined;
+      thresholdPercentage?: number | undefined;
+      freezesDeployments?: boolean | undefined;
+      shouldCreateAlert?: boolean | undefined;
+      shouldCreateIncident?: boolean | undefined;
+      autoResolveAlert?: boolean | undefined;
+      autoResolveIncident?: boolean | undefined;
+      isAlertPrivate?: boolean | undefined;
+      alertTitleTemplate?: string | undefined;
+      lastAlertCreatedAt?: Date | undefined;
+      lastAlertResolvedAt?: Date | undefined;
+      lastIncidentCreatedAt?: Date | undefined;
+    }
+
+    function makeTier(
+      id: ObjectID,
+      name: string,
+      thresholdPercentage: number,
+      overrides: TierOverrides = {},
+    ): ServiceLevelObjectiveErrorBudgetPolicyTier {
+      const tier: ServiceLevelObjectiveErrorBudgetPolicyTier =
+        new ServiceLevelObjectiveErrorBudgetPolicyTier(id);
+      tier.projectId = PROJECT_ID;
+      tier.serviceLevelObjectiveId = SLO_ID;
+      tier.name = overrides.name ?? name;
+      tier.thresholdPercentage =
+        overrides.thresholdPercentage ?? thresholdPercentage;
+      tier.whatWeDo = `${name}: what the team agreed to do.`;
+      tier.freezesDeployments = overrides.freezesDeployments ?? false;
+      tier.isEnabled = overrides.isEnabled ?? true;
+      tier.alertSeverityId = SEVERITY_ID;
+      tier.incidentSeverityId = INCIDENT_SEVERITY_ID;
+      tier.onCallDutyPolicies = [];
+      tier.incidentOnCallDutyPolicies = [];
+      // Read back from the database, a tier carries its column defaults.
+      tier.shouldCreateAlert = overrides.shouldCreateAlert ?? false;
+      tier.shouldCreateIncident = overrides.shouldCreateIncident ?? false;
+      tier.autoResolveAlert = overrides.autoResolveAlert ?? true;
+      tier.autoResolveIncident = overrides.autoResolveIncident ?? true;
+      tier.isAlertPrivate = overrides.isAlertPrivate ?? false;
+
+      if (overrides.alertTitleTemplate) {
+        tier.alertTitleTemplate = overrides.alertTitleTemplate;
+      }
+
+      if (overrides.lastAlertCreatedAt) {
+        tier.lastAlertCreatedAt = overrides.lastAlertCreatedAt;
+      }
+
+      if (overrides.lastAlertResolvedAt) {
+        tier.lastAlertResolvedAt = overrides.lastAlertResolvedAt;
+      }
+
+      if (overrides.lastIncidentCreatedAt) {
+        tier.lastIncidentCreatedAt = overrides.lastIncidentCreatedAt;
+      }
+
+      return tier;
+    }
+
+    function recommendedPolicy(
+      overrides: {
+        caution?: TierOverrides;
+        reliabilityFirst?: TierOverrides;
+        exhausted?: TierOverrides;
+      } = {},
+    ): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> {
+      // In no useful order, as a findBy without a sort returns them.
+      return [
+        makeTier(
+          RELIABILITY_FIRST_ID,
+          "Reliability first",
+          25,
+          overrides.reliabilityFirst,
+        ),
+        makeTier(EXHAUSTED_ID, "Budget exhausted", 0, overrides.exhausted),
+        makeTier(CAUTION_ID, "Caution", 50, overrides.caution),
+      ];
+    }
+
+    // The SLO, in the tier it was left in by the last evaluation.
+    function sloInTier(
+      tierId: ObjectID | null,
+      tierName: string | null,
+      overrides: SloOverrides = {},
+    ): ServiceLevelObjective {
+      const slo: ServiceLevelObjective = makeSlo(overrides);
+
+      if (tierId) {
+        slo.currentErrorBudgetPolicyTierId = tierId;
+        slo.currentErrorBudgetPolicyTierName = tierName || "";
+        slo.currentErrorBudgetPolicyTierEnteredAt = daysAgo(1);
+      }
+
+      return slo;
+    }
+
+    // A full day of data, with this many seconds down two hours ago.
+    function stubBudgetSpent(secondsDown: number): void {
+      const downAt: Date = hoursAgo(2);
+      const upAt: Date = new Date(downAt.getTime() + secondsDown * 1000);
+
+      stubTimelines({
+        [MONITOR_A_ID.toString()]:
+          secondsDown > 0
+            ? [up(daysAgo(10), downAt), down(downAt, upAt), up(upAt)]
+            : [up(daysAgo(10))],
+      });
+    }
+
+    // Budget left, in the 864-second budget: 100 * (864 - down) / 864.
+    const BUDGET_37_PERCENT_SECONDS: number = 540; // 37.5% left
+    const BUDGET_27_PERCENT_SECONDS: number = 630; // 27.08% left
+    const BUDGET_31_PERCENT_SECONDS: number = 596; // 31.02% left
+    const BUDGET_23_PERCENT_SECONDS: number = 660; // 23.61% left
+    const BUDGET_OVERSPENT_SECONDS: number = 900; // -4.17% left
+
+    interface FeedCall {
+      serviceLevelObjectiveFeedEventType: string;
+      feedInfoInMarkdown: string;
+      moreInformationInMarkdown?: string | undefined;
+      displayColor?: unknown;
+      postedAt?: Date | undefined;
+    }
+
+    function feedItemsOfType(eventType: string): Array<FeedCall> {
+      return feedService.createServiceLevelObjectiveFeedItem.mock.calls
+        .map((args: Array<unknown>): FeedCall => {
+          return args[0] as FeedCall;
+        })
+        .filter((item: FeedCall): boolean => {
+          return item.serviceLevelObjectiveFeedEventType === eventType;
+        });
+    }
+
+    function tierChangeItems(): Array<FeedCall> {
+      return feedItemsOfType(
+        ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyTierChanged,
+      );
+    }
+
+    function tierUpdates(): Array<{
+      id: ObjectID;
+      data: Record<string, unknown>;
+    }> {
+      return tierService.updateOneById.mock.calls.map(
+        (args: Array<unknown>) => {
+          return args[0] as { id: ObjectID; data: Record<string, unknown> };
+        },
+      );
+    }
+
+    function tierFingerprint(tierId: ObjectID): string {
+      return `slo:${SLO_ID.toString()}:policy-tier:${tierId.toString()}`;
+    }
+
+    async function evaluate(
+      slo: ServiceLevelObjective,
+      tiers: Array<ServiceLevelObjectiveErrorBudgetPolicyTier>,
+      secondsDown: number,
+    ): Promise<void> {
+      sloService.getDueSlos.mockResolvedValue([slo]);
+      tierService.findBy.mockResolvedValue(tiers);
+      stubBudgetSpent(secondsDown);
+
+      await runWorkerTick();
+    }
+
+    describe("which tier the SLO is in", () => {
+      test("reads the SLO's tiers, all of them, pinned to its project", async () => {
+        await evaluate(sloInTier(null, null), recommendedPolicy(), 0);
+
+        expect(tierService.findBy).toHaveBeenCalledTimes(1);
+
+        const args: {
+          query: Record<string, unknown>;
+          props: { isRoot?: boolean };
+        } = tierService.findBy.mock.calls[0]![0] as {
+          query: Record<string, unknown>;
+          props: { isRoot?: boolean };
+        };
+
+        expect(args.query["serviceLevelObjectiveId"]).toEqual(SLO_ID);
+        expect(args.query["projectId"]).toEqual(PROJECT_ID);
+        // Disabled ones too: a change says how severe the tier it left was.
+        expect(args.query["isEnabled"]).toBeUndefined();
+        expect(args.props.isRoot).toBe(true);
+      });
+
+      test("enters the tier the budget is in, in the SLO's one hooked state write", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toEqual(CAUTION_ID);
+        expect(state["currentErrorBudgetPolicyTierName"]).toBe("Caution");
+        expect(
+          (state["currentErrorBudgetPolicyTierEnteredAt"] as Date).getTime(),
+        ).toBe(NOW.getTime());
+        // Never through the hookless path: the change is user-facing state.
+        expect(
+          payloadsContaining(
+            sloHooklessUpdatePayloads(),
+            "currentErrorBudgetPolicyTierId",
+          ),
+        ).toEqual([]);
+      });
+
+      test("posts one ErrorBudgetPolicyTierChanged item, with the tier's agreement", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "📉 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) entered the **Caution** tier of its error budget policy.",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Error budget policy tier**: none → Caution",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Error budget remaining**: 37.5%",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "Caution: what the team agreed to do.",
+        );
+        expect(items[0]!.displayColor).toEqual(Yellow);
+        expect(items[0]!.postedAt?.getTime()).toBe(NOW.getTime());
+      });
+
+      test("an SLO already in its tier writes no tier column and posts nothing", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierId");
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierName");
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("jumps across several tiers in one evaluation", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(EXHAUSTED_ID);
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "📉 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) entered the **Budget exhausted** tier of its error budget policy (was **Caution**).",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain("over budget by");
+        // A tier at 0% is red, like Budget Exhausted.
+        expect(items[0]!.displayColor).toEqual(Red);
+      });
+
+      test("hysteresis: stays in Reliability first at 27%, below its 30% exit", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy(),
+          BUDGET_27_PERCENT_SECONDS,
+        );
+
+        expect(persistedStateUpdate()).not.toHaveProperty(
+          "currentErrorBudgetPolicyTierId",
+        );
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("recovers to Caution once the budget is 5 points above Reliability first", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy(),
+          BUDGET_31_PERCENT_SECONDS,
+        );
+
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(CAUTION_ID);
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "📈 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) recovered to the **Caution** tier of its error budget policy (was **Reliability first**).",
+        );
+      });
+
+      test("leaves every tier as the window rolls, clearing all three columns", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy(),
+          0,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toBeNull();
+        expect(state["currentErrorBudgetPolicyTierName"]).toBeNull();
+        expect(state["currentErrorBudgetPolicyTierEnteredAt"]).toBeNull();
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "✅ [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) left the **Caution** tier of its error budget policy: its error budget is above every tier again.",
+        );
+        expect(items[0]!.displayColor).toEqual(Green);
+      });
+
+      test("a disabled tier never applies", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ caution: { isEnabled: false } }),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(persistedStateUpdate()).not.toHaveProperty(
+          "currentErrorBudgetPolicyTierId",
+        );
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("the tier the SLO is in, switched off, is left - and the item still says which one", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy({ caution: { isEnabled: false } }),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toBeNull();
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toContain(
+          "left the **Caution** tier",
+        );
+      });
+
+      test("a tier that was deleted is left for the tier the budget is in, named by its snapshot", async () => {
+        const deletedTierId: ObjectID = new ObjectID("tier-deleted");
+
+        await evaluate(
+          sloInTier(deletedTierId, "Freeze"),
+          recommendedPolicy(),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(RELIABILITY_FIRST_ID);
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toContain(
+          "entered the **Reliability first** tier of its error budget policy (was **Freeze**)",
+        );
+      });
+
+      test("a renamed tier refreshes the name quietly", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Careful"),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierName"]).toBe("Caution");
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierId");
+        expect(state).not.toHaveProperty(
+          "currentErrorBudgetPolicyTierEnteredAt",
+        );
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("an SLO with no policy writes no tier column and posts nothing", async () => {
+        await evaluate(sloInTier(null, null), [], BUDGET_OVERSPENT_SECONDS);
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierId");
+        expect(tierChangeItems()).toEqual([]);
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("a feed write that fails is logged and costs nothing else", async () => {
+        feedService.createServiceLevelObjectiveFeedItem.mockRejectedValue(
+          new Error("feed is down"),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Error posting the error budget policy tier change feed item",
+          ),
+          expect.anything(),
+        );
+        expect(alertService.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe("what a tier raises", () => {
+      test("a tier left at its defaults raises nothing, and asks nothing more", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(incidentService.create).not.toHaveBeenCalled();
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+        // No output to create: not even the maintenance check runs.
+        expect(maintenanceService.findBy).not.toHaveBeenCalled();
+      });
+
+      test("the tier the SLO enters raises its alert, with the tier's default text", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        const alert: Alert = createdAlert();
+
+        expect(alert.seriesFingerprint).toBe(
+          tierFingerprint(RELIABILITY_FIRST_ID),
+        );
+        expect(alert.title).toBe(
+          "SLO error budget policy: Checkout availability — Reliability first",
+        );
+        expect(alert.description).toContain(
+          'SLO "Checkout availability" is in the "Reliability first" tier of its error budget policy: 23.61% of its error budget is left',
+        );
+        expect(alert.description).toContain(
+          "**What we do:** Reliability first: what the team agreed to do.",
+        );
+        expect(alert.rootCause).toContain(
+          'is at or below 25%, the "Reliability first" tier of its error budget policy',
+        );
+        expect(alert.alertSeverityId).toEqual(SEVERITY_ID);
+        expect(alert.isCreatedAutomatically).toBe(true);
+        // The SLO as the affected resource, never its monitors.
+        expect(
+          (alert.serviceLevelObjectives || []).map(
+            (slo: ServiceLevelObjective) => {
+              return slo.id?.toString();
+            },
+          ),
+        ).toEqual([SLO_ID.toString()]);
+
+        expect(tierUpdates()).toEqual([
+          {
+            id: RELIABILITY_FIRST_ID,
+            data: { lastAlertCreatedAt: NOW },
+            props: { isRoot: true },
+          },
+        ]);
+        // Burn rate rules' stamps are untouched.
+        expect(burnRuleService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("the raised alert gets its own feed item", async () => {
+        alertService.create.mockResolvedValue(
+          (() => {
+            const created: Alert = new Alert(new ObjectID("alert-1"));
+            created.alertNumber = 12;
+            return created;
+          })(),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        const raised: Array<FeedCall> = feedItemsOfType(
+          ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyAlertRaised,
+        );
+
+        expect(raised).toHaveLength(1);
+        expect(raised[0]!.feedInfoInMarkdown).toBe(
+          "Error budget policy tier **Reliability first** raised [Alert #12](https://oneuptime.com/dashboard/project-1/alerts/alert-1).",
+        );
+        expect(raised[0]!.moreInformationInMarkdown).toContain(
+          "**Tier applies while:** the error budget left is at or below 25%",
+        );
+        expect(
+          feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.BurnRateAlertRaised,
+          ),
+        ).toEqual([]);
+      });
+
+      test("a private tier alert is redacted on the feed", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({
+            reliabilityFirst: { shouldCreateAlert: true, isAlertPrivate: true },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(createdAlert().isPrivate).toBe(true);
+
+        const raised: Array<FeedCall> = feedItemsOfType(
+          ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyAlertRaised,
+        );
+
+        expect(raised[0]!.feedInfoInMarkdown).toBe(
+          "Error budget policy tier **Reliability first** raised a private alert.",
+        );
+      });
+
+      test("the tier's incident is declared when it is switched on, off status pages", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ exhausted: { shouldCreateIncident: true } }),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const incident: Incident = createdIncident();
+
+        expect(incident.seriesFingerprint).toBe(tierFingerprint(EXHAUSTED_ID));
+        expect(incident.isVisibleOnStatusPage).toBe(false);
+        expect(
+          incident.shouldStatusPageSubscribersBeNotifiedOnIncidentCreated,
+        ).toBe(false);
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(tierUpdates()).toEqual([
+          {
+            id: EXHAUSTED_ID,
+            data: { lastIncidentCreatedAt: NOW },
+            props: { isRoot: true },
+          },
+        ]);
+      });
+
+      test("only the tier the SLO is in raises: a less severe tier set to raise stays quiet", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({
+            caution: { shouldCreateAlert: true, shouldCreateIncident: true },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(incidentService.create).not.toHaveBeenCalled();
+      });
+
+      test("a custom title template can name the tier with {{policyTier}}", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              alertTitleTemplate:
+                "{{sloName}}: {{policyTier}} at {{policyTierThresholdPercentage}}%",
+            },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(createdAlert().title).toBe(
+          "Checkout availability: Reliability first at 25%",
+        );
+      });
+
+      test("an output already open is not raised again while the SLO stays in the tier", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("an output that never opened is raised while the SLO stays in the tier - a failed create is retried", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).toHaveBeenCalledTimes(1);
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("an open alert the tier had not recorded is adopted, not duplicated", async () => {
+        alertService.findOneBy.mockResolvedValue(
+          new Alert(new ObjectID("alert-open")),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(tierUpdates()[0]!.data).toEqual({ lastAlertCreatedAt: NOW });
+      });
+
+      test("scheduled maintenance holds the alert back, not the tier change", async () => {
+        mockMaintenanceEventsInStates([
+          { stateId: ONGOING_STATE_ID, monitorId: MONITOR_A_ID },
+        ]);
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(alertService.create).not.toHaveBeenCalled();
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(RELIABILITY_FIRST_ID);
+        expect(tierChangeItems()).toHaveLength(1);
+      });
+
+      test("entering a more severe tier resolves what the previous tier raised, whatever its auto-resolve says", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy({
+            caution: {
+              shouldCreateAlert: true,
+              autoResolveAlert: false,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+            reliabilityFirst: { shouldCreateIncident: true },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(tierService.resolveOpenAlertsForTier).toHaveBeenCalledTimes(1);
+
+        const resolveArgs: {
+          policyTierId: ObjectID;
+          serviceLevelObjectiveId: ObjectID;
+          projectId: ObjectID;
+          rootCause: string;
+        } = tierService.resolveOpenAlertsForTier.mock.calls[0]![0] as {
+          policyTierId: ObjectID;
+          serviceLevelObjectiveId: ObjectID;
+          projectId: ObjectID;
+          rootCause: string;
+        };
+
+        expect(resolveArgs.policyTierId).toEqual(CAUTION_ID);
+        expect(resolveArgs.serviceLevelObjectiveId).toEqual(SLO_ID);
+        expect(resolveArgs.projectId).toEqual(PROJECT_ID);
+        expect(resolveArgs.rootCause).toBe(
+          'Superseded: SLO "Checkout availability" entered the more severe "Reliability first" tier of its error budget policy.',
+        );
+        // Not asked whether a human closed it: superseded is not a recovery.
+        expect(alertService.findOneBy).not.toHaveBeenCalled();
+
+        // The old tier's record is closed before the new tier's is opened.
+        expect(tierUpdates()).toEqual([
+          {
+            id: CAUTION_ID,
+            data: { lastAlertResolvedAt: NOW },
+            props: { isRoot: true },
+          },
+          {
+            id: RELIABILITY_FIRST_ID,
+            data: { lastIncidentCreatedAt: NOW },
+            props: { isRoot: true },
+          },
+        ]);
+        expect(incidentService.create).toHaveBeenCalledTimes(1);
+        expect(
+          feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyAlertResolved,
+          )[0]!.feedInfoInMarkdown,
+        ).toBe(
+          "The alert raised by error budget policy tier **Caution** was resolved.",
+        );
+      });
+
+      test("recovering out of every tier resolves the open alert when auto-resolve is on", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          0,
+        );
+
+        expect(tierService.resolveOpenAlertsForTier).toHaveBeenCalledWith({
+          serviceLevelObjectiveId: SLO_ID,
+          policyTierId: RELIABILITY_FIRST_ID,
+          projectId: PROJECT_ID,
+          rootCause:
+            'The error budget of SLO "Checkout availability" recovered out of the "Reliability first" tier of its error budget policy.',
+        });
+        expect(tierUpdates()).toEqual([
+          {
+            id: RELIABILITY_FIRST_ID,
+            data: { lastAlertResolvedAt: NOW },
+            props: { isRoot: true },
+          },
+        ]);
+      });
+
+      test("recovering to a less severe tier resolves too", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          BUDGET_31_PERCENT_SECONDS,
+        );
+
+        expect(tierService.resolveOpenAlertsForTier).toHaveBeenCalledTimes(1);
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(CAUTION_ID);
+      });
+
+      test("with auto-resolve off, a recovered tier's alert stays open until someone resolves it", async () => {
+        alertService.findOneBy.mockResolvedValue(
+          new Alert(new ObjectID("alert-open")),
+        );
+
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              autoResolveAlert: false,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          0,
+        );
+
+        expect(tierService.resolveOpenAlertsForTier).not.toHaveBeenCalled();
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("with auto-resolve off, one resolved by hand ends the lifecycle and says so", async () => {
+        alertService.findOneBy.mockResolvedValue(null);
+
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              autoResolveAlert: false,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          0,
+        );
+
+        expect(tierService.resolveOpenAlertsForTier).not.toHaveBeenCalled();
+        expect(tierUpdates()[0]!.data).toEqual({ lastAlertResolvedAt: NOW });
+        expect(
+          feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyAlertResolved,
+          )[0]!.feedInfoInMarkdown,
+        ).toBe(
+          "The alert raised by error budget policy tier **Reliability first** was resolved by hand. The SLO has left the tier, so the tier can raise it again.",
+        );
+      });
+
+      test("a tier whose resolve fails is logged and does not stop the next tier", async () => {
+        tierService.resolveOpenAlertsForTier.mockRejectedValue(
+          new Error("state timeline write failed"),
+        );
+
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy({
+            caution: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+            reliabilityFirst: { shouldCreateAlert: true },
+          }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining("Error evaluating error budget policy tier"),
+          expect.anything(),
+        );
+        // Caution keeps its stamp (it failed); Reliability first still raises.
+        expect(alertService.create).toHaveBeenCalledTimes(1);
+        expect(
+          tierUpdates().map((update: { id: ObjectID }) => {
+            return update.id.toString();
+          }),
+        ).toEqual([RELIABILITY_FIRST_ID.toString()]);
+      });
+    });
+
+    describe("an SLO that is not measured", () => {
+      test("a Paused SLO keeps its tier, and what the tier raised stays open", async () => {
+        const paused: Monitor = enabledMonitor(MONITOR_A_ID);
+        paused.disableActiveMonitoring = true;
+        monitorService.findBy.mockResolvedValue([paused]);
+
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          0,
+        );
+
+        expect(
+          payloadsContaining(
+            sloUpdatePayloads(),
+            "currentErrorBudgetPolicyTierId",
+          ),
+        ).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+        expect(tierService.resolveOpenAlertsForTier).not.toHaveBeenCalled();
+        expect(tierService.resolveOpenIncidentsForTier).not.toHaveBeenCalled();
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("a Misconfigured SLO keeps its tier, and what the tier raised stays open", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first", {
+            monitors: [],
+          }),
+          recommendedPolicy({
+            reliabilityFirst: {
+              shouldCreateAlert: true,
+              lastAlertCreatedAt: hoursAgo(6),
+            },
+          }),
+          0,
+        );
+
+        expect(
+          payloadsContaining(
+            sloUpdatePayloads(),
+            "currentErrorBudgetPolicyTierId",
+          ),
+        ).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+        expect(tierService.resolveOpenAlertsForTier).not.toHaveBeenCalled();
+        expect(tierService.updateOneById).not.toHaveBeenCalled();
+      });
+
+      test("an SLO disabled after the sweep started changes no tier and raises nothing", async () => {
+        sloService.findOneById.mockImplementation(
+          (): Promise<ServiceLevelObjective> => {
+            const current: ServiceLevelObjective = new ServiceLevelObjective(
+              SLO_ID,
+            );
+            current.isEnabled = false;
+            current.isArchived = false;
+            return Promise.resolve(current);
+          },
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(
+          payloadsContaining(
+            sloUpdatePayloads(),
+            "currentErrorBudgetPolicyTierId",
+          ),
+        ).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+        expect(alertService.create).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("the deploy gate", () => {
+      const FROZEN_SINCE: Date = daysAgo(1);
+
+      // 848 of the 864-second budget down: 1.85% left, below the 2% exit.
+      const BUDGET_1_85_PERCENT_SECONDS: number = 848;
+
+      // The recommended policy as it is added now: Budget exhausted freezes.
+      function freezingPolicy(
+        overrides: {
+          caution?: TierOverrides;
+          reliabilityFirst?: TierOverrides;
+          exhausted?: TierOverrides;
+        } = {},
+      ): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> {
+        return recommendedPolicy({
+          ...overrides,
+          exhausted: { freezesDeployments: true, ...overrides.exhausted },
+        });
+      }
+
+      // The SLO as the last evaluation left it: in this tier, deployments frozen.
+      function frozenSloInTier(
+        tierId: ObjectID,
+        tierName: string,
+        overrides: SloOverrides = {},
+      ): ServiceLevelObjective {
+        const slo: ServiceLevelObjective = sloInTier(
+          tierId,
+          tierName,
+          overrides,
+        );
+        slo.deploymentsAllowed = false;
+        slo.deploymentsFrozenAt = FROZEN_SINCE;
+        return slo;
+      }
+
+      function gateItems(): Array<FeedCall> {
+        return [
+          ...feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsFrozen,
+          ),
+          ...feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsAllowed,
+          ),
+        ];
+      }
+
+      test("reads whether each tier freezes deployments", async () => {
+        await evaluate(sloInTier(null, null), freezingPolicy(), 0);
+
+        const args: { select: Record<string, unknown> } = tierService.findBy
+          .mock.calls[0]![0] as { select: Record<string, unknown> };
+
+        expect(args.select["freezesDeployments"]).toBe(true);
+      });
+
+      test("entering a tier that freezes deployments shuts the gate, in the one hooked state write that enters it", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toEqual(EXHAUSTED_ID);
+        expect(state["deploymentsAllowed"]).toBe(false);
+        expect((state["deploymentsFrozenAt"] as Date).getTime()).toBe(
+          NOW.getTime(),
+        );
+        // Never through the hookless path: CI and workflows follow it.
+        expect(
+          payloadsContaining(sloHooklessUpdatePayloads(), "deploymentsAllowed"),
+        ).toEqual([]);
+      });
+
+      test("the tier change item says deployments are frozen - and is the only item", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "📉 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) entered the **Budget exhausted** tier of its error budget policy (was **Caution**). Deployments are frozen.",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Deployments**: allowed → frozen",
+        );
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("staying in the tier writes neither gate column and posts nothing", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("deploymentsAllowed");
+        expect(state).not.toHaveProperty("deploymentsFrozenAt");
+        expect(tierChangeItems()).toEqual([]);
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("hysteresis: still frozen with 1.85% back, below the tier's 2% exit", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_1_85_PERCENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierId");
+        expect(state).not.toHaveProperty("deploymentsAllowed");
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("leaving the tier allows deployments again, in the item that says the SLO recovered", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toEqual(
+          RELIABILITY_FIRST_ID,
+        );
+        expect(state["deploymentsAllowed"]).toBe(true);
+        expect(state["deploymentsFrozenAt"]).toBeNull();
+
+        const items: Array<FeedCall> = tierChangeItems();
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "📈 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) recovered to the **Reliability first** tier of its error budget policy (was **Budget exhausted**). Deployments are allowed again.",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Deployments**: frozen → allowed",
+        );
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("leaving every tier from it allows deployments again too", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          0,
+        );
+
+        expect(persistedStateUpdate()["deploymentsAllowed"]).toBe(true);
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toBe(
+          "✅ [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) left the **Budget exhausted** tier of its error budget policy: its error budget is above every tier again. Deployments are allowed again.",
+        );
+      });
+
+      test("between two tiers that both freeze, deployments stay frozen, since the first", async () => {
+        await evaluate(
+          frozenSloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          freezingPolicy({ reliabilityFirst: { freezesDeployments: true } }),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toEqual(EXHAUSTED_ID);
+        expect(state).not.toHaveProperty("deploymentsAllowed");
+        expect(state).not.toHaveProperty("deploymentsFrozenAt");
+
+        const item: FeedCall = tierChangeItems()[0]!;
+
+        expect(item.feedInfoInMarkdown).not.toContain("Deployments are");
+        expect(item.moreInformationInMarkdown).toContain(
+          "**Deployments**: still frozen",
+        );
+      });
+
+      test("a tier change that leaves deployments allowed says nothing about them", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          freezingPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const item: FeedCall = tierChangeItems()[0]!;
+
+        expect(item.feedInfoInMarkdown).not.toContain("Deployments");
+        expect(item.moreInformationInMarkdown).not.toContain("Deployments");
+        expect(persistedStateUpdate()).not.toHaveProperty("deploymentsAllowed");
+      });
+
+      test("the freezing tier switched off while the SLO is in it allows deployments on the next evaluation", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy({ exhausted: { isEnabled: false } }),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        // A disabled tier holds nothing: the budget puts it in Reliability first.
+        expect(state["currentErrorBudgetPolicyTierId"]).toEqual(
+          RELIABILITY_FIRST_ID,
+        );
+        expect(state["deploymentsAllowed"]).toBe(true);
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toContain(
+          "Deployments are allowed again.",
+        );
+      });
+
+      test("the freezing tier deleted while the SLO is in it: the budget decides, and the gate opens", async () => {
+        await evaluate(
+          frozenSloInTier(new ObjectID("tier-deleted"), "Freeze"),
+          freezingPolicy(),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(persistedStateUpdate()["deploymentsAllowed"]).toBe(true);
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toBe(
+          "📉 [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) entered the **Reliability first** tier of its error budget policy (was **Freeze**). Deployments are allowed again.",
+        );
+      });
+
+      test("Freeze Deployments switched on for the tier the SLO is in freezes them, with an item of its own", async () => {
+        await evaluate(
+          sloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("currentErrorBudgetPolicyTierId");
+        expect(state["deploymentsAllowed"]).toBe(false);
+        expect((state["deploymentsFrozenAt"] as Date).getTime()).toBe(
+          NOW.getTime(),
+        );
+        expect(tierChangeItems()).toEqual([]);
+
+        const items: Array<FeedCall> = feedItemsOfType(
+          ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsFrozen,
+        );
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "🔒 Deployments of [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) are frozen: its **Budget exhausted** tier now freezes deployments.",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Deployments**: allowed → frozen",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Error budget policy tier**: Budget exhausted",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain("over budget by");
+        expect(items[0]!.displayColor).toEqual(Red);
+        expect(items[0]!.postedAt?.getTime()).toBe(NOW.getTime());
+        expect(gateItems()).toHaveLength(1);
+      });
+
+      test("switched off again, they are allowed again, with an item of its own", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          recommendedPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["deploymentsAllowed"]).toBe(true);
+        expect(state["deploymentsFrozenAt"]).toBeNull();
+        expect(tierChangeItems()).toEqual([]);
+
+        const items: Array<FeedCall> = feedItemsOfType(
+          ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsAllowed,
+        );
+
+        expect(items).toHaveLength(1);
+        expect(items[0]!.feedInfoInMarkdown).toBe(
+          "🔓 Deployments of [SLO Checkout availability](https://oneuptime.com/dashboard/slo/slo-1) are allowed again: its **Budget exhausted** tier no longer freezes deployments.",
+        );
+        expect(items[0]!.moreInformationInMarkdown).toContain(
+          "**Deployments**: frozen → allowed",
+        );
+        expect(items[0]!.displayColor).toEqual(Green);
+        expect(gateItems()).toHaveLength(1);
+      });
+
+      test("a renamed tier whose switch moved too posts the gate item under its new name", async () => {
+        await evaluate(
+          sloInTier(EXHAUSTED_ID, "Out of budget"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierName"]).toBe(
+          "Budget exhausted",
+        );
+        expect(state["deploymentsAllowed"]).toBe(false);
+        expect(tierChangeItems()).toEqual([]);
+        expect(gateItems()[0]!.feedInfoInMarkdown).toContain(
+          "its **Budget exhausted** tier now freezes deployments.",
+        );
+      });
+
+      test("an SLO with no policy is always allowed: no gate column, no gate item", async () => {
+        await evaluate(sloInTier(null, null), [], BUDGET_OVERSPENT_SECONDS);
+
+        expect(persistedStateUpdate()).not.toHaveProperty("deploymentsAllowed");
+        expect(gateItems()).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("an SLO left frozen by a policy since deleted is allowed again", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          [],
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state["currentErrorBudgetPolicyTierId"]).toBeNull();
+        expect(state["deploymentsAllowed"]).toBe(true);
+        expect(state["deploymentsFrozenAt"]).toBeNull();
+        expect(tierChangeItems()[0]!.feedInfoInMarkdown).toContain(
+          "Deployments are allowed again.",
+        );
+      });
+
+      test("a freeze time left over on an allowed SLO is cleared quietly", async () => {
+        const slo: ServiceLevelObjective = sloInTier(null, null);
+        slo.deploymentsAllowed = true;
+        slo.deploymentsFrozenAt = FROZEN_SINCE;
+
+        await evaluate(slo, freezingPolicy(), 0);
+
+        const state: Record<string, unknown> = persistedStateUpdate();
+
+        expect(state).not.toHaveProperty("deploymentsAllowed");
+        expect(state["deploymentsFrozenAt"]).toBeNull();
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("a gate item that fails to post is logged and costs nothing else", async () => {
+        feedService.createServiceLevelObjectiveFeedItem.mockRejectedValue(
+          new Error("feed is down"),
+        );
+
+        await evaluate(
+          sloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy({ exhausted: { shouldCreateAlert: true } }),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining("Error posting the deploy gate feed item"),
+          expect.anything(),
+        );
+        expect(persistedStateUpdate()["deploymentsAllowed"]).toBe(false);
+        expect(alertService.create).toHaveBeenCalledTimes(1);
+      });
+
+      test("a Paused SLO keeps its answer: the gate is not written, and nothing is posted", async () => {
+        const paused: Monitor = enabledMonitor(MONITOR_A_ID);
+        paused.disableActiveMonitoring = true;
+        monitorService.findBy.mockResolvedValue([paused]);
+
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          recommendedPolicy(),
+          0,
+        );
+
+        expect(
+          payloadsContaining(sloUpdatePayloads(), "deploymentsAllowed"),
+        ).toEqual([]);
+        expect(
+          payloadsContaining(sloUpdatePayloads(), "deploymentsFrozenAt"),
+        ).toEqual([]);
+        expect(gateItems()).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+      });
+
+      test("an SLO that is Paused before it ever froze is not frozen by it either", async () => {
+        const paused: Monitor = enabledMonitor(MONITOR_A_ID);
+        paused.disableActiveMonitoring = true;
+        monitorService.findBy.mockResolvedValue([paused]);
+
+        await evaluate(
+          sloInTier(null, null),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(
+          payloadsContaining(sloUpdatePayloads(), "deploymentsAllowed"),
+        ).toEqual([]);
+      });
+
+      test("a Misconfigured SLO keeps its answer too", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted", { monitors: [] }),
+          recommendedPolicy(),
+          0,
+        );
+
+        expect(
+          payloadsContaining(sloUpdatePayloads(), "deploymentsAllowed"),
+        ).toEqual([]);
+        expect(gateItems()).toEqual([]);
+      });
+
+      test("an SLO disabled after the sweep started does not move the gate", async () => {
+        sloService.findOneById.mockImplementation(
+          (): Promise<ServiceLevelObjective> => {
+            const current: ServiceLevelObjective = new ServiceLevelObjective(
+              SLO_ID,
+            );
+            current.isEnabled = false;
+            current.isArchived = false;
+            return Promise.resolve(current);
+          },
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(
+          payloadsContaining(sloUpdatePayloads(), "deploymentsAllowed"),
+        ).toEqual([]);
+        expect(gateItems()).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+      });
+    });
+
+    /*
+     * The same change, posted to the Slack, Microsoft Teams and Mattermost
+     * channels of the project's Service Level Objective rules
+     * (SloWorkspaceNotifications): once per committed change, after the
+     * state write and the feed item, in the feed item's words, saying what
+     * moved for the rules' Error Budget Policy Change condition. A send that
+     * fails never reaches the evaluation.
+     */
+    describe("posted to Slack, Microsoft Teams and Mattermost", () => {
+      interface WorkspacePost {
+        projectId: ObjectID;
+        sloId: ObjectID;
+        changes: Array<SloErrorBudgetPolicyChange>;
+        markdown: { toString: () => string };
+      }
+
+      function workspacePosts(): Array<WorkspacePost> {
+        return workspaceNotifications.postPolicyChange.mock.calls.map(
+          (args: Array<unknown>): WorkspacePost => {
+            return args[0] as WorkspacePost;
+          },
+        );
+      }
+
+      // The recommended policy as it is added now: Budget exhausted freezes.
+      function freezingPolicy(): Array<ServiceLevelObjectiveErrorBudgetPolicyTier> {
+        return recommendedPolicy({ exhausted: { freezesDeployments: true } });
+      }
+
+      // The SLO as the last evaluation left it: in this tier, deployments frozen.
+      function frozenSloInTier(
+        tierId: ObjectID,
+        tierName: string,
+      ): ServiceLevelObjective {
+        const slo: ServiceLevelObjective = sloInTier(tierId, tierName);
+        slo.deploymentsAllowed = false;
+        slo.deploymentsFrozenAt = daysAgo(1);
+        return slo;
+      }
+
+      // A feed item as one message: its line, then its More Information.
+      function asMessage(item: FeedCall): string {
+        return `${item.feedInfoInMarkdown}\n\n${item.moreInformationInMarkdown}`;
+      }
+
+      test("a tier change is posted once, in the feed item's words, saying the SLO entered a more severe tier", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.projectId).toEqual(PROJECT_ID);
+        expect(posts[0]!.sloId).toEqual(SLO_ID);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.EnteredMoreSevereTier,
+        ]);
+        expect(posts[0]!.markdown.toString()).toBe(
+          asMessage(tierChangeItems()[0]!),
+        );
+        expect(posts[0]!.markdown.toString()).toContain(
+          "Caution: what the team agreed to do.",
+        );
+      });
+
+      test("posted after the state write that committed the change, and after its feed item", async () => {
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const postedAt: number =
+          workspaceNotifications.postPolicyChange.mock.invocationCallOrder[0]!;
+        const writtenAt: number =
+          sloService.updateOneById.mock.invocationCallOrder[0]!;
+        const feedItemAt: number = Math.max(
+          ...feedService.createServiceLevelObjectiveFeedItem.mock
+            .invocationCallOrder,
+        );
+
+        expect(postedAt).toBeGreaterThan(writtenAt);
+        expect(postedAt).toBeGreaterThan(feedItemAt);
+      });
+
+      test("an SLO that holds its tier under the hysteresis posts nothing", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy(),
+          BUDGET_27_PERCENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("an SLO already in its tier posts nothing, however often it is evaluated", async () => {
+        for (let tick: number = 0; tick < 3; tick++) {
+          await evaluate(
+            sloInTier(CAUTION_ID, "Caution"),
+            recommendedPolicy(),
+            BUDGET_37_PERCENT_SECONDS,
+          );
+        }
+
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("recovering to a less severe tier says so", async () => {
+        await evaluate(
+          sloInTier(RELIABILITY_FIRST_ID, "Reliability first"),
+          recommendedPolicy(),
+          BUDGET_31_PERCENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.RecoveredToLessSevereTier,
+        ]);
+        expect(posts[0]!.markdown.toString()).toMatch(
+          /^📈 \[SLO Checkout availability\]\(https:\/\/oneuptime\.com\/dashboard\/slo\/slo-1\) recovered to the \*\*Caution\*\* tier/,
+        );
+      });
+
+      test("leaving every tier says so, with no agreement to quote", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy(),
+          0,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.LeftEveryTier,
+        ]);
+        expect(posts[0]!.markdown.toString()).not.toContain("What we do");
+      });
+
+      test("a jump across several tiers is one post", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          recommendedPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.EnteredMoreSevereTier,
+        ]);
+        expect(posts[0]!.markdown.toString()).toContain(
+          "entered the **Budget exhausted** tier of its error budget policy (was **Caution**).",
+        );
+      });
+
+      test("entering a tier that freezes deployments is one message that says both", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Caution"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.EnteredMoreSevereTier,
+          SloErrorBudgetPolicyChange.DeploymentsFrozen,
+        ]);
+        expect(posts[0]!.markdown.toString()).toContain(
+          "Deployments are frozen.",
+        );
+        expect(posts[0]!.markdown.toString()).toContain(
+          "**Deployments**: allowed → frozen",
+        );
+      });
+
+      test("recovering out of a tier that froze deployments says both", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(
+          workspacePosts().map((post: WorkspacePost) => {
+            return post.changes;
+          }),
+        ).toEqual([
+          [
+            SloErrorBudgetPolicyChange.RecoveredToLessSevereTier,
+            SloErrorBudgetPolicyChange.DeploymentsAllowed,
+          ],
+        ]);
+      });
+
+      test("Freeze Deployments switched on for the tier the SLO is in is posted on its own, in the gate item's words", async () => {
+        await evaluate(
+          sloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+        const gateItems: Array<FeedCall> = feedItemsOfType(
+          ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsFrozen,
+        );
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.DeploymentsFrozen,
+        ]);
+        expect(posts[0]!.markdown.toString()).toBe(asMessage(gateItems[0]!));
+        expect(posts[0]!.markdown.toString()).toMatch(
+          /^🔒 Deployments of \[SLO Checkout availability\]/,
+        );
+      });
+
+      test("and switched off again, deployments allowed again is posted on its own", async () => {
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          recommendedPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.changes).toEqual([
+          SloErrorBudgetPolicyChange.DeploymentsAllowed,
+        ]);
+        expect(posts[0]!.markdown.toString()).toMatch(
+          /^🔓 Deployments of \[SLO Checkout availability\]/,
+        );
+      });
+
+      test("a renamed tier refreshes its name quietly, and posts nothing", async () => {
+        await evaluate(
+          sloInTier(CAUTION_ID, "Careful"),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("an SLO with no policy posts nothing, whatever its status does", async () => {
+        await evaluate(sloInTier(null, null), [], BUDGET_OVERSPENT_SECONDS);
+
+        expect(persistedStateUpdate()["sloStatus"]).toBe(
+          SloStatus.BudgetExhausted,
+        );
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("a Paused SLO keeps its tier and posts nothing", async () => {
+        const paused: Monitor = enabledMonitor(MONITOR_A_ID);
+        paused.disableActiveMonitoring = true;
+        monitorService.findBy.mockResolvedValue([paused]);
+
+        await evaluate(
+          frozenSloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          recommendedPolicy(),
+          0,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("an SLO disabled after the sweep started posts nothing", async () => {
+        sloService.findOneById.mockImplementation(
+          (): Promise<ServiceLevelObjective> => {
+            const current: ServiceLevelObjective = new ServiceLevelObjective(
+              SLO_ID,
+            );
+            current.isEnabled = false;
+            current.isArchived = false;
+            return Promise.resolve(current);
+          },
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+      });
+
+      test("a state write that fails posts nothing, and the next evaluation posts the change once", async () => {
+        sloService.updateOneById.mockRejectedValueOnce(
+          new Error("database is down"),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+        expect(tierChangeItems()).toEqual([]);
+
+        // The next tick meets the same change, as nothing was committed.
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toHaveLength(1);
+      });
+
+      test("a send that fails is logged, and costs the evaluation, its feed item and what the tier raises nothing", async () => {
+        workspaceNotifications.postPolicyChange.mockRejectedValue(
+          new Error("Slack is down"),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy({ reliabilityFirst: { shouldCreateAlert: true } }),
+          BUDGET_23_PERCENT_SECONDS,
+        );
+
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Error posting the error budget policy change of SLO slo-1 to Slack, Microsoft Teams or Mattermost: Error: Slack is down",
+          ),
+          expect.anything(),
+        );
+        // The tier change is committed and in the feed...
+        expect(
+          persistedStateUpdate()["currentErrorBudgetPolicyTierId"],
+        ).toEqual(RELIABILITY_FIRST_ID);
+        expect(tierChangeItems()).toHaveLength(1);
+        // ...the evaluation's history goes on...
+        expect(historyService.insertHistoryRows).toHaveBeenCalledTimes(1);
+        // ...and the tier raises what it is set to raise.
+        expect(alertService.create).toHaveBeenCalledTimes(1);
+      });
+
+      test("a gate flip whose send fails is logged and costs nothing either", async () => {
+        workspaceNotifications.postPolicyChange.mockRejectedValue(
+          new Error("Teams is down"),
+        );
+
+        await evaluate(
+          sloInTier(EXHAUSTED_ID, "Budget exhausted"),
+          freezingPolicy(),
+          BUDGET_OVERSPENT_SECONDS,
+        );
+
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Error posting the error budget policy change of SLO slo-1",
+          ),
+          expect.anything(),
+        );
+        expect(persistedStateUpdate()["deploymentsAllowed"]).toBe(false);
+        expect(
+          feedItemsOfType(
+            ServiceLevelObjectiveFeedEventType.ErrorBudgetPolicyDeploymentsFrozen,
+          ),
+        ).toHaveLength(1);
+      });
+
+      test("a feed item that fails to post is still posted to the channels", async () => {
+        feedService.createServiceLevelObjectiveFeedItem.mockRejectedValue(
+          new Error("feed is down"),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        const posts: Array<WorkspacePost> = workspacePosts();
+
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.markdown.toString()).toMatch(
+          /^📉 \[SLO Checkout availability\]/,
+        );
+      });
+
+      test("a change whose words cannot be written - the SLO's link failed - posts nothing, and is logged", async () => {
+        sloService.getSloMarkdownLink.mockRejectedValue(
+          new Error("no dashboard url"),
+        );
+
+        await evaluate(
+          sloInTier(null, null),
+          recommendedPolicy(),
+          BUDGET_37_PERCENT_SECONDS,
+        );
+
+        expect(workspacePosts()).toEqual([]);
+        expect(mockedLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "Error posting the error budget policy tier change feed item",
+          ),
+          expect.anything(),
+        );
+      });
+
+      test("an agreement that quotes a Slack mention is posted with the mention broken, and the feed keeps it as written", async () => {
+        const tiers: Array<ServiceLevelObjectiveErrorBudgetPolicyTier> =
+          recommendedPolicy();
+        tiers[2]!.whatWeDo = "Page <!channel> and <@U0123ABC>.";
+
+        await evaluate(sloInTier(null, null), tiers, BUDGET_37_PERCENT_SECONDS);
+
+        const message: string = workspacePosts()[0]!.markdown.toString();
+
+        expect(message).not.toContain("<!channel>");
+        expect(message).not.toContain("<@U0123ABC>");
+        expect(message.split("⁠").join("")).toContain(
+          "Page <!channel> and <@U0123ABC>.",
+        );
+        expect(tierChangeItems()[0]!.moreInformationInMarkdown).toContain(
+          "Page <!channel> and <@U0123ABC>.",
+        );
+      });
+    });
+
+    describe("{{policyTier}} in burn rate rules", () => {
+      test("a burn rate alert's template names the tier the evaluation put the SLO in", async () => {
+        const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
+        rule.alertTitleTemplate = "{{ruleName}} while in {{policyTier}}";
+
+        sloService.getDueSlos.mockResolvedValue([sloInTier(null, null)]);
+        burnRuleService.findBy.mockResolvedValue([rule]);
+        tierService.findBy.mockResolvedValue(recommendedPolicy());
+        stubFiringBurn();
+
+        await runWorkerTick();
+
+        expect(createdAlert().title).toBe(
+          "Fast burn while in Budget exhausted",
+        );
+      });
+
+      test("without a policy it reads None", async () => {
+        const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
+        rule.alertTitleTemplate = "{{ruleName}} while in {{policyTier}}";
+
+        sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+        burnRuleService.findBy.mockResolvedValue([rule]);
+        stubFiringBurn();
+
+        await runWorkerTick();
+
+        expect(createdAlert().title).toBe("Fast burn while in None");
+      });
+
+      test("the default burn rate text does not mention the policy", async () => {
+        sloService.getDueSlos.mockResolvedValue([sloInTier(null, null)]);
+        burnRuleService.findBy.mockResolvedValue([makeRule()]);
+        tierService.findBy.mockResolvedValue(recommendedPolicy());
+        stubFiringBurn();
+
+        await runWorkerTick();
+
+        expect(createdAlert().title).toBe(
+          "SLO burn rate: Checkout availability — Fast burn",
+        );
+        expect(createdAlert().description).not.toContain("policy");
       });
     });
   });

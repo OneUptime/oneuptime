@@ -1,4 +1,4 @@
-# Profiling contínuo
+# Perfis
 
 O profiling contínuo mostra como sua aplicação gasta tempo de CPU e memória, função por função. O OneUptime oferece uma **API de ingestão compatível com Pyroscope**, então tudo o que consegue enviar dados a um servidor Pyroscope (o profiler eBPF do Grafana Alloy ou um SDK do Pyroscope para a sua linguagem) consegue enviá-los ao OneUptime, e você lê o resultado como gráficos de chama ao lado dos seus registros, métricas e traces.
 
@@ -11,7 +11,7 @@ O profiling contínuo mostra como sua aplicação gasta tempo de CPU e memória,
 
 ## Como funciona
 
-Um profiler amostra seus processos e envia um perfil a cada poucos segundos para o endpoint `/pyroscope` do OneUptime, com sua chave de ingestão. O OneUptime armazena cada perfil sob o serviço que ele indica e o desenha como gráfico de chama em **Perfis de desempenho**.
+Um profiler amostra seus processos e envia um perfil a cada poucos segundos para o endpoint `/pyroscope` do OneUptime, com sua chave de ingestão. O OneUptime armazena cada perfil sob o serviço que ele indica e o desenha como gráfico de chama em **Perfis**.
 
 ```mermaid title="Como os perfis chegam ao OneUptime"
 flowchart TB
@@ -35,7 +35,7 @@ Você precisa de uma chave de ingestão de telemetria do tipo **Servidor**. Se a
 
 Acesse **Produtos → Configurações do projeto**, abra **Telemetria e APM** no menu lateral e selecione **Chaves de ingestão**.
 
-![A página de chaves de ingestão de telemetria nas configurações do projeto](/docs/static/images/TelemetryIngestionKeys.png)
+![A lista "Chaves de ingestão", com "Criar chave de ingestão" destacado](screen:ingestion-keys)
 
 ### Criar uma chave
 
@@ -270,7 +270,7 @@ Um token válido retorna `200` com `{"valid": true, ...}`, e o `keyType` dele pr
 
 ### Abrir a página de perfis
 
-No painel do OneUptime, acesse **Produtos → Perfis de desempenho**. Com o intervalo de coleta de 15 segundos do Alloy (ou o intervalo de envio de 10 a 15 segundos dos SDKs), os primeiros perfis e os gráficos de chama deles aparecem um ou dois minutos depois que o agente inicia.
+No painel do OneUptime, acesse **Produtos → Perfis**. Com o intervalo de coleta de 15 segundos do Alloy (ou o intervalo de envio de 10 a 15 segundos dos SDKs), os primeiros perfis e os gráficos de chama deles aparecem um ou dois minutos depois que o agente inicia.
 
 ### Conferir o serviço
 
@@ -283,13 +283,26 @@ No profiler .NET, defina `DD_TRACE_DEBUG=1` na aplicação por um minuto: ele pa
 
 ## Explorar perfis no OneUptime
 
-**Produtos → Perfis de desempenho** abre o Profiler na **Visão geral**. Ele responde em palavras antes de qualquer gráfico: para onde vai o tempo («JSON.parse ocupa 42% do total de tempo de CPU em checkout.») e, quando a função mais ocupada é de uma biblioteca ou do runtime, a função do seu próprio código que mais ocupa, com o código de bibliotecas e de runtime que ela chama. No topo, escolha um serviço, um tipo de perfil para o qual ele tem dados (**Tempo de CPU**, **Tempo decorrido**, **Memória**, **Alocações**, **Bloqueios** ou **Goroutines**, ou um tipo em **Mais tipos de perfil**) e um intervalo.
+**Produtos → Perfis** abre o Profiler na **Visão geral**. Ele responde em palavras antes de qualquer gráfico: para onde vai o tempo («JSON.parse ocupa 42% do total de tempo de CPU em checkout.») e, quando a função mais ocupada é de uma biblioteca ou do runtime, a função do seu próprio código que mais ocupa, com o código de bibliotecas e de runtime que ela chama. No topo, escolha um serviço, um tipo de perfil para o qual ele tem dados (**Tempo de CPU**, **Tempo decorrido**, **Memória**, **Alocações**, **Bloqueios** ou **Goroutines**, ou um tipo em **Mais tipos de perfil**) e um intervalo.
 
 | Cartão | O que mostra |
 | --- | --- |
 | **Para onde vai o tempo de CPU** | Todos os perfis do intervalo, combinados em um único gráfico de chama. Quanto mais largo um quadro, maior a sua participação. Clique em um quadro para ampliar. |
 | **Funções** | As funções que mais ocupam, ordenadas por **Próprio** (o tempo no próprio código da função), **Total** (com tudo o que ela chama) ou **Seu código** (suas próprias funções, cada uma com o código de bibliotecas e de runtime que chama: o tempo que uma mudança nela pode recuperar). |
-| **Serviços perfilados** | Cada serviço perfilado, os mais ocupados primeiro. As threads do kernel que o profiler eBPF amostra ficam ocultas. |
+| **Serviços perfilados** | Cada serviço perfilado, os mais ocupados primeiro, cada um com para onde vai o seu próprio tempo: o código próprio que mais ocupa. Com vários serviços e nenhum escolhido, este cartão aparece primeiro. As threads do kernel que o profiler eBPF amostra ficam ocultas. |
+
+### Como ler um gráfico de chama
+
+Um gráfico de chama combina todos os perfis do intervalo numa única imagem. Cada barra é uma função: quanto mais larga, maior a sua parte do tempo, e as barras abaixo são as funções que ela chama. **Como ler isto**, ao lado do título do gráfico, explica-o na própria página.
+
+- **Próprio** é o tempo no próprio código de uma função, e **Total** soma tudo o que ela chama. Uma barra larga com pouco por baixo faz o trabalho ela mesma: comece por aí.
+- As cores dizem de quem é o código de uma barra: **Seu código** (laranja), **Biblioteca** (azul), **Tempo de execução** (cinza), **Sistema** (roxo) e **Sem símbolos** (cinza claro). A lista ao lado do gráfico usa as mesmas palavras.
+- Uma barra mostra o nome curto de uma função, como `aggregate.(*Builder).Sum`. Passe o ponteiro sobre ela para ver o nome completo, o arquivo e as partes própria e total.
+- Clique numa barra para ampliar e pressione Esc para voltar.
+
+### Código sem símbolos
+
+O código nativo compilado sem símbolos chega ao profiler apenas como endereços, como `0x270675`. O gráfico de chama agrupa-os numa única barra **Sem símbolos** sob a função que os chamou, e diz abaixo do gráfico quanto dele não tem símbolos. Para ver essas funções pelo nome, mantenha os símbolos do binário: não os remova (em Go, retire `-ldflags="-s -w"`; em C, C++ e Rust, compile com informações de depuração), ou instale o pacote de símbolos de depuração onde o profiler é executado.
 
 ### Comparar dois intervalos
 
@@ -309,7 +322,7 @@ Quando uma função do seu próprio código ocupa pelo menos 5% do tempo ou da m
 | --- | --- |
 | **Gráfico de chama** | Cada barra é uma função da pilha de chamadas, e a largura dela é proporcional ao tempo ou aos recursos consumidos. Clique em uma função para aplicar zoom e ver quem a chama e quem ela chama. |
 | **Top functions** | As funções do perfil, ordenadas por tempo próprio ou total. **Somente meu código** oculta os frames de bibliotecas. |
-| **Diff vs. baseline** | O perfil comparado com um período anterior (**vs. 1 hora atrás**, **vs. ontem** ou **vs. semana passada**), com as funções **Mais pioraram** e **Mais melhoraram**. |
+| **Diferença em relação à linha de base** | O perfil comparado com um período anterior (**vs. 1 hora atrás**, **vs. ontem** ou **vs. semana passada**), com as funções **Mais pioraram** e **Mais melhoraram**. |
 
 **Baixar pprof** salva o perfil para ferramentas locais como `go tool pprof`.
 
@@ -319,7 +332,7 @@ Quando um perfil traz IDs de trace e de span (por exemplo, como rótulos de amos
 
 A aba **Amostras de perfil** de um span também inclui as amostras vinculadas aos spans aninhados sob ele, porque os profilers costumam atribuir o tempo de CPU de uma requisição a um span filho em vez do próprio span da requisição.
 
-A página de um trace também leva ao Profiler no serviço do trace, para os 15 minutos antes e depois dele, quando esse serviço estava sendo perfilado, e a página **Perfis de desempenho** de um serviço ou de um host abre o Profiler nesse serviço ou host.
+A página de um trace também leva ao Profiler no serviço do trace, para os 15 minutos antes e depois dele, quando esse serviço estava sendo perfilado, e a página **Perfis** de um serviço ou de um host abre o Profiler nesse serviço ou host.
 
 ## Encontrar e corrigir código lento com IA
 
@@ -332,7 +345,7 @@ Uma função do seu código é registrada quando o serviço dela enviou pelo men
 
 ### Ativar
 
-**Produtos → Perfis de desempenho → IA → Configurações** contém a chave **Encontrar e corrigir código lento**, ativada em projetos novos. Com **Habilitar IA** desativado, o código lento continua sendo encontrado, mas o OneUptime AI não faz nada com ele. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
+**Produtos → Perfis → IA → Configurações** contém a chave **Encontrar e corrigir código lento**, ativada em projetos novos. Com **Habilitar IA** desativado, o código lento continua sendo encontrado, mas o OneUptime AI não faz nada com ele. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
 
 O OneUptime AI abre por conta própria no máximo 5 pull requests por dia (UTC), um por constatação, e nunca mais do que o limite de pull requests de IA abertos de um repositório.
 
@@ -350,8 +363,8 @@ Em **Mais campos** uma regra escolhe os repositórios de código, os servidores 
 
 ### Ver o que ele fez
 
-- **Produtos → Perfis de desempenho → IA → Insights** lista o código lento encontrado, cada constatação com suas evidências e **Abrir no Profiler**.
-- **Produtos → Perfis de desempenho → IA → Registros** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou.
+- **Produtos → Perfis → IA → Insights** lista o código lento encontrado, cada constatação com suas evidências e **Abrir em Perfis**.
+- **Produtos → Perfis → IA → Atividade** lista cada investigação e cada pull request, do mais recente, com a situação de cada um e o que cada investigação encontrou. Um pull request diz como a tarefa dele está agora no Code: uma correção pedida de novo com Tentar novamente depois de falhar não aparece mais como falha e mostra o pull request que ela abriu.
 - Em Código, a tarefa diz que o OneUptime a iniciou, com um link para a constatação, e o pull request diz por que foi aberto.
 
 ## Retenção de dados

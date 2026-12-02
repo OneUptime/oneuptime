@@ -9,8 +9,12 @@ import {
 } from "../../../Components/SetupGuide/SetupGuide";
 import { getKubernetesSetupGuide } from "../../Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
-import { HOST_COLLECTOR_FILESYSTEM_EXCLUSION } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
+import {
+  HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  getHostCollectorCloudDetection,
+} from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
 import { getHostAiAgentInstallCommand } from "../../../Components/ResourceAiAgent/ResourceAiAgentInstall";
+import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * How the OpenTelemetry Collector gets onto the host. Every method runs the
@@ -168,6 +172,13 @@ const MACOS_PLIST_PATH: string =
 
 const WINDOWS_INSTALL_DIR: string = "C:\\Program Files\\otelcol-contrib";
 
+/*
+ * The guide's config spells the collector's types the way most configs in
+ * the wild do (resourcedetection), so its cloud step does too: the same
+ * detectors as OneUptime's default (getHostCollectorCloudDetection).
+ */
+const HOST_GUIDE_CLOUD_DETECTION_PROCESSOR: string = "resourcedetection/cloud";
+
 /**
  * The collector config every install method except Kubernetes runs, filled
  * in with the reader's OneUptime URL and ingestion key.
@@ -242,6 +253,7 @@ processors:
           enabled: true
         os.version:
           enabled: true
+${getHostCollectorCloudDetection(HOST_GUIDE_CLOUD_DETECTION_PROCESSOR)}
   # The collector release this config is for. OneUptime shows it as the
   # host's agent version, with a sign beside it once a newer one is out.
   # Change it only together with the collector you install.
@@ -262,7 +274,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, ${HOST_GUIDE_CLOUD_DETECTION_PROCESSOR}, resource, batch]
       exporters: [otlphttp/oneuptime]`;
 }
 
@@ -639,6 +651,7 @@ sc.exe --% create "otelcol-contrib" binPath= "\\"${WINDOWS_INSTALL_DIR}\\otelcol
 sc.exe start "otelcol-contrib"`,
 )}
 
+> [!NOTE]
 > **Note:** The service runs as \`LocalSystem\` so it can read every Windows service. On Windows the \`load\` scraper only emulates a load average from the *Processor Queue Length* counter (it starts at 0); if it can't read the counter it is logged and skipped, so the rest of the \`hostmetrics\` config runs unchanged. The [Host OpenTelemetry Collector docs](/docs/telemetry/host-otel-collector) also cover the signed \`.msi\` installer.`,
       };
   }
@@ -852,10 +865,12 @@ cat /sys/class/dmi/id/bios_version     # device.firmware.version`,
 }
 
 function getHardwareTopic(method: HostInstallMethod): SetupGuideTopic {
-  const title: string =
-    "Record the serial number, make, model and firmware version";
-  const summary: string =
-    "Stamp the hardware facts no detector can read onto the host's Inventory item.";
+  const title: string = translationKey(
+    "Record the serial number, make, model and firmware version",
+  );
+  const summary: string = translationKey(
+    "Stamp the hardware facts no detector can read onto the host's Inventory item.",
+  );
 
   if (method === "windows") {
     return {
@@ -1015,9 +1030,9 @@ function getReportedTopic(method: HostInstallMethod): SetupGuideTopic {
 
 - \`hostmetrics\` receiver metrics (CPU, memory, disk, filesystem, network, load, processes), OR
 - \`process\` scraper metrics (per-process CPU/memory/threads), OR
-- an \`os.type\` or \`container.runtime\` resource attribute, on metrics, logs or traces
+- an \`os.type\` resource attribute, on metrics, logs or traces
 
-…and starts populating the Overview, Metrics, Processes, and Logs tabs. \`host.id\` or \`host.arch\` alone do not register a host, and telemetry that carries a Kubernetes identity (\`k8s.cluster.name\`, \`k8s.node.name\`, \`k8s.pod.name\`, …) is filed under its Kubernetes cluster instead.
+…and starts populating the Overview, Metrics, Processes, and Logs tabs. \`host.id\` or \`host.arch\` alone do not register a host. Telemetry that carries a Kubernetes identity (\`k8s.cluster.name\`, \`k8s.node.name\`, \`k8s.pod.name\`, …) is filed under its Kubernetes cluster instead, and telemetry that names a container runtime (\`container.runtime\`), a container (\`container.id\`) or an application's OpenTelemetry SDK (\`telemetry.sdk.name\`) never registers a host: it is a Docker or Podman host's, a container's or an app's, not the host's own.
 
 **Running on OpenStack?** Use \`detectors: [nova, system, env]\`, so \`host.id\` is the instance's UUID and OneUptime links this host to its instance, and set \`host.name\` to \`enabled: false\` under \`nova: resource_attributes:\` so its name stays the one \`system\` reports.
 
@@ -1064,8 +1079,9 @@ The first line downloads the script as \`install.sh\`, so you can read it before
   };
 }
 
-export const HOST_COLLECTOR_UPGRADE_TOPIC_TITLE: string =
-  "Upgrade the collector";
+export const HOST_COLLECTOR_UPGRADE_TOPIC_TITLE: string = translationKey(
+  "Upgrade the collector",
+);
 
 /*
  * How to move the collector to the release this OneUptime pins. The config

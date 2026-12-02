@@ -1,3 +1,6 @@
+import SubscribeConfirmation, {
+  SubscribeConfirmationTone,
+} from "../../Components/Subscribe/SubscribeConfirmation";
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
@@ -8,6 +11,7 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
+import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -29,13 +33,17 @@ import {
   LINK_NOT_VALID_STATUS_CODES,
   getConfirmationSignUpPage,
 } from "./ConfirmationSignUpPage";
+import {
+  ManageLinkChannels,
+  getManageLinkRequestPage,
+} from "./ManageLinkRequestPage";
 
 export interface ComponentProps extends PageComponentProps {
   /*
    * The channels the page offers that confirm by a link, for the way to a
    * new link when this one has expired or is not valid.
    */
-  signUpChannels: ConfirmationSignUpChannels;
+  signUpChannels: ConfirmationSignUpChannels & Partial<ManageLinkChannels>;
 }
 
 // What opening the link came to.
@@ -113,12 +121,42 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
     throw new BadDataException("Status Page ID is required");
   }
 
-  StatusPageUtil.checkIfUserHasLoggedIn();
+  /*
+   * Like Unsubscribe and UpdateSubscription, token-based confirmation works
+   * without signing in on a private status page: the confirmation code proves
+   * the request came from the subscription's own inbox or phone, and the
+   * master page keeps private page chrome hidden for signed-out visitors.
+   */
+  const isPreview: boolean = Boolean(StatusPageUtil.isPreviewPage());
+
+  const overviewRoute: Route = RouteUtil.populateRouteParams(
+    isPreview
+      ? (RouteMap[PageMap.PREVIEW_OVERVIEW] as Route)
+      : (RouteMap[PageMap.OVERVIEW] as Route),
+  );
 
   // Where to sign up again for a new link.
   const signUpPage: PageMap | null = getConfirmationSignUpPage({
     channels: props.signUpChannels,
-    isPreview: Boolean(StatusPageUtil.isPreviewPage()),
+    isPreview: isPreview,
+  });
+
+  // Where a confirmed subscriber can manage their subscription preferences.
+  const managePreferencesPage: PageMap | null = getManageLinkRequestPage({
+    channels: {
+      enableEmailSubscribers: props.signUpChannels.enableEmailSubscribers,
+      enableSMSSubscribers: props.signUpChannels.enableSMSSubscribers,
+      enableSlackSubscribers: Boolean(
+        props.signUpChannels.enableSlackSubscribers,
+      ),
+      enableMicrosoftTeamsSubscribers: Boolean(
+        props.signUpChannels.enableMicrosoftTeamsSubscribers,
+      ),
+      enableWebhookSubscribers: Boolean(
+        props.signUpChannels.enableWebhookSubscribers,
+      ),
+    },
+    isPreview: isPreview,
   });
 
   const renderBody: () => ReactElement = (): ReactElement => {
@@ -127,7 +165,43 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
     }
 
     if (state === ConfirmationState.Confirmed) {
-      return <ErrorMessage message={t("subscribe.confirm.success")} />;
+      return (
+        <SubscribeConfirmation
+          title={t("subscribe.confirm.successTitle")}
+          message={t("subscribe.confirm.success")}
+          icon={IconProp.CheckCircle}
+          tone={SubscribeConfirmationTone.Done}
+          dataTestId="confirm-subscription-success"
+          actions={
+            <>
+              <Button
+                title={t("subscribe.confirm.returnToStatusPage")}
+                isTitleTranslated={true}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                dataTestId="confirm-subscription-return-to-status-page"
+                onClick={() => {
+                  Navigation.navigate(overviewRoute);
+                }}
+              />
+              {managePreferencesPage ? (
+                <Button
+                  title={t("subscribe.confirm.managePreferences")}
+                  isTitleTranslated={true}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  dataTestId="confirm-subscription-manage-preferences"
+                  onClick={() => {
+                    Navigation.navigate(
+                      RouteUtil.populateRouteParams(
+                        RouteMap[managePreferencesPage] as Route,
+                      ),
+                    );
+                  }}
+                />
+              ) : null}
+            </>
+          }
+        />
+      );
     }
 
     if (state === ConfirmationState.LinkNotValid) {
@@ -139,6 +213,7 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
               signUpPage ? (
                 <Button
                   title={t("subscribe.confirm.subscribeAgain")}
+                  isTitleTranslated={true}
                   buttonStyle={ButtonStyleType.PRIMARY}
                   dataTestId="confirm-subscription-subscribe-again"
                   onClick={() => {
@@ -162,9 +237,11 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
   return (
     <Page
       title={t("subscribe.confirm.title")}
+      isTitleTranslated={true}
       breadcrumbLinks={[
         {
           title: t("nav.overview"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_OVERVIEW] as Route)
@@ -173,6 +250,7 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
         },
         {
           title: t("subscribe.confirm.title"),
+          isTitleTranslated: true,
           to: RouteUtil.populateRouteParams(
             StatusPageUtil.isPreviewPage()
               ? (RouteMap[PageMap.PREVIEW_CONFIRM_SUBSCRIPTION] as Route)

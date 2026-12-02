@@ -44,19 +44,27 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
   };
 });
 
-// Only storeBody makes keys; readBody never does.
+// Only storeBody makes keys; readBody never does. Keep it constructible for transitive EnvironmentConfig imports.
 jest.mock("Common/Types/ObjectID", () => {
+  class MockObjectID {
+    private readonly value: string;
+
+    public constructor(value: string) {
+      this.value = value;
+    }
+
+    public toString(): string {
+      return this.value;
+    }
+
+    public static generate(): MockObjectID {
+      return new MockObjectID("generated");
+    }
+  }
+
   return {
     __esModule: true,
-    default: {
-      generate: (): { toString: () => string } => {
-        return {
-          toString: (): string => {
-            return "generated";
-          },
-        };
-      },
-    },
+    default: MockObjectID,
   };
 });
 

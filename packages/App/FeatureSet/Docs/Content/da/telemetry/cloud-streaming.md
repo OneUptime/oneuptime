@@ -24,13 +24,13 @@ flowchart TB
 
 - **Én stak i hver region.** Kommandoen udruller en CloudFormation-stak i hver region, du streamer fra. Dens metrikstrøm og abonnementsfiltre for logge giver alt videre til to Firehose-strømme, og Firehose leverer det til OneUptime over HTTPS.
 - **Streamnøglen siger, hvis det er.** Firehose sender forbindelsens streamnøgle med hver levering. Nøglen navngiver forbindelsen og dermed projektet: intet i en levering afgør, hvor den skrives. OneUptime gemmer kun nøglens SHA-256.
-- **Læsningerne overlader streamede metrikker til streamen.** Så længe en stream leverer et navnerum i en region, holder forbindelsens læsninger op med at skrive det navnerums metrikker, så intet datapunkt tælles to gange. Læsningerne bliver ved med at finde ressourcer, deres tilstand og deres ændringer, og tager et navnerum tilbage efter 15 minutter uden levering.
+- **Læsningerne overlader streamede metrikker til streamen.** Så længe en stream leverer et navnerum i en region, holder forbindelsens læsninger op med at læse og skrive hver vigtig metrik i det, som streamens stak indeholder, så CloudWatch ikke længere tager betaling for at læse det, streamen sender, og intet datapunkt tælles to gange. En ressources tilstand og felterne øverst på dens side bedømmes også ud fra streamen: hver værdi er den statistik, læsningen bruger, over fem af streamens minutter, så det er den værdi, en læsning ville få. Når en regions stream ikke har leveret noget i 10 minutter, henter læsningerne igen disse metrikker fra CloudWatch, og forbindelsens seneste læsning siger det. De skriver stadig de vigtige metrikker, en stream overlader til dem, såsom en S3-buckets daglige størrelse og dem, en stak oprettet før dem ikke indeholder. Læsningerne bliver ved med at finde ressourcer, deres tilstand og deres ændringer, og tager et navnerum tilbage efter 15 minutter uden levering.
 - **Intet går tabt, mens OneUptime ikke kan tage imod det.** Firehose sender en afvist batch igen i op til en time og gemmer den derefter i 30 dage i stakkens S3-bucket.
 
 ## Før du begynder
 
 - **En forbundet AWS-konto.** Forbind den først under **Cloud → Forbind**: se [Forbind en cloudkonto](/docs/telemetry/cloud-accounts).
-- **En projektejer eller administrator.** Kun de kan oprette en streamnøgle og stoppe streaming.
+- **En Projektejer eller Projektadministrator.** Kun de kan oprette en streamnøgle og stoppe streaming.
 - **AWS CloudShell i den konto**, logget ind som en, der må oprette CloudFormation-stakke og IAM-roller.
 - **En HTTPS-adresse, på en selvhostet OneUptime.** Firehose leverer kun til `https://`-adresser på port 443, med et certifikat, som AWS stoler på, og adressen skal kunne nås fra AWS.
 
@@ -46,6 +46,8 @@ Gå til **Cloud → Forbind**, og vælg **Stream metrikker og logge** i AWS-kont
 **Metrikker** streamer hver nøglemetrik for hver ressource, én gang i minuttet: de metrikker, OneUptime viser i diagrammer og bedømmer hver ressource ud fra. **Metrikker og logge** tilføjer CloudWatch Logs, og **Protokoller** streamer kun CloudWatch Logs.
 
 Til logge angiver du **Loggrupper**, én pr. linje, med navn i **Region** ved siden af eller med ARN i deres egen region, eller du vælger **Alle kontoens loggrupper, også nye**. Én kommando abonnerer på højst 50 loggrupper med navn, i højst 10 regioner.
+
+AWS tillader ét kontodækkende logabonnement pr. region og to abonnementsfiltre pr. loggruppe. Før kommandoen udruller noget, tjekker den begge dele: hvis et andet værktøj, fx en SIEM, allerede har en regions kontodækkende abonnement, eller en loggruppe, du har angivet, ikke findes eller allerede har to abonnementsfiltre, siger den hvilken og sætter intet op.
 
 ### Opret en streamnøgle
 
@@ -66,6 +68,7 @@ Dialogen spørger med få sekunders mellemrum, hvad der er ankommet. Firehose le
 | --- | --- |
 | **Alle metrikker, ikke kun nøglemetrikkerne** | Streamer alle metrikker, CloudWatch har for kontoen, også dine egne. AWS fakturerer hver metrikopdatering, en stream sender, så det kan koste mange gange mere |
 | **Regioner** | Hvorfra der streames: til at begynde med de regioner, hvor forbindelsen fandt ressourcer. Står feltet tomt, streamer kommandoen fra AWS CloudShells egen region. Højst 30 |
+| **Alle konti i organisationen** | For en forbindelse, der læser en AWS Organization: kommandoen, kørt i administrationskontoen, opretter også de samme stakke i hver medlemskonto gennem et StackSet, og i konti, der kommer med senere. Alle loggrupper eller ingen: navngivne loggrupper hører til én konto |
 | **Sæt det op på en anden måde** | Endepunkterne for metrikker og logge og nøglen, til at sætte streamsne op med Terraform eller konsollen |
 
 **Download skabelonen** gemmer den skabelon, kommandoen udruller, så du kan udrulle den på din egen måde.
@@ -77,6 +80,7 @@ Dialogen spørger med få sekunders mellemrum, hvad der er ankommet. Firehose le
 | Metrikker | På de cloudressourcer, de måler, med de navne og attributter, forbindelsens læsninger giver dem |
 | Logge | I protokoludforskeren, under forbindelsens telemetritjeneste, med konto, region og loggruppe som attributter |
 | Logge fra en loggruppe, som AWS navngiver efter en ressource | Også på den ressource: dens side i Cloud får en fane **Protokoller** |
+| Logge fra en App Runner-tjeneste, et Elastic Beanstalk-miljø eller en ECS-opgave eller -klynge | Også på dens miljø i App-platforme: fanen **Protokoller** |
 
 En loggruppe arkiveres under en ressource, når AWS har navngivet den efter en:
 
@@ -93,8 +97,11 @@ En loggruppe arkiveres under en ressource, når AWS har navngivet den efter en:
 | `/aws/apprunner/<service>/<service-id>/<log>` | `AWS::AppRunner::Service` |
 | `/aws/elasticbeanstalk/<environment>/<log>` | `AWS::ElasticBeanstalk::Environment` |
 | `/aws/ecs/containerinsights/<cluster>/performance` | `AWS::ECS::Cluster` |
+| `/aws/vendedlogs/states/<state-machine>-Logs` | `AWS::StepFunctions::StateMachine` |
 
-Hver log bærer ressourcens ID som `cloud.resource_id`, og en Lambda-funktions logge bærer også `faas.name`, så de også vises på funktionen under Serverless. En loggruppe med et andet navn streames alligevel, under sin konto og region. En logs alvorsgrad er den, dens besked angiver, sådan som Lambda skriver den.
+Hver log bærer ressourcens ID som `cloud.resource_id`, og en Lambda-funktions logge bærer også `faas.name`, så de også vises på funktionen under Serverless. En loggruppe med et andet navn streames alligevel, under sin konto og region. En logs alvorsgrad er den, dens besked angiver, sådan som Lambda, PostgreSQL eller MySQL skriver den.
+
+Logge fra en App Runner-tjeneste, et Elastic Beanstalk-miljø og en ECS-klynge bærer også `cloud.platform`, og det gør en ECS-opgaves logge også, fra den loggruppe, ECS-konsollen kalder `/ecs/<task-definition-family>`, med `aws.ecs.task.family`. Med kontoen og regionen havner de dermed på deres miljø i App-platforme, som dukker op med dem, hvis ingen app har rapporteret til det endnu. De laver ingen app: en app navngives efter sin egen telemetri, som [Cloud-miljøer](/docs/telemetry/cloud-environments) forklarer.
 
 ## Hvad stakken opretter
 
@@ -127,9 +134,13 @@ for REGION in us-east-1 eu-west-1; do
   aws cloudformation delete-stack --region "$REGION" --stack-name OneUptimeStream-6f1c3a2e
 done
 ```
+
+For en forbindelse, der læser en AWS Organization, skal du køre dialogens kommando i administrationskontoen: Hvis organisationen blev streamet, sletter den også hver medlemskontos stakke og StackSettet.
 :::
 
 For at ændre, hvad en stak streamer, åbner du **Stream metrikker og logge** igen, vælger **Opret en ny nøgle** og kører den nye kommando. Den nøgle, den erstatter, virker i 24 timer endnu, så ingen levering afvises, mens stakkene opdateres. Højst 3 erstattede nøgler virker på én gang.
+
+Når kontoens række viser **Opdater streamen**, blev dens stakke oprettet, før OneUptime streamede alle vigtige metrikker, og indtil de er opdateret, læser forbindelsen de vigtige metrikker, de ikke indeholder, fra CloudWatch, så ingen mangler. Vælg denne mulighed: dialogen viser en kommando, der opdaterer hver stak på stedet, uden en ny nøgle. Den læser stakkens egen skabelon tilbage fra CloudFormation, giver dens metrikstrøm dagens filtre for vigtige metrikker og dens Firehose-strøm for metrikker skabelonens fælles attributter og udruller den med den nøgle, den har, så stakken beholder sine loggrupper. Den kræver `jq`, som AWS CloudShell har. For en forbindelse, der læser en AWS Organization, skal du køre den i administrationskontoen: den opdaterer StackSettet og dermed også hver medlemskontos stakke. AWS genstarter en metrikstrøm, hvis filtre ændres, og sender kun de datapunkter, der kommer bagefter.
 
 ## Sæt det op på en anden måde
 
@@ -143,8 +154,9 @@ Giv hver Firehose-strøm en HTTP-endepunktsdestination med disse værdier, og me
 | Indholdskodning | `GZIP` |
 | Buffer | 1 MiB eller 60 sekunder |
 | Varighed af genforsøg | 3600 sekunder, med en S3-bucket til det, der ikke kunne leveres |
+| Fælles attributter | På Firehose-strømmen for metrikker sættes `oneuptime-stream-template` til `3` og `oneuptime-stream-metrics` til `key`, eller `all` for en stream af alle metrikker. Kun når metrikstrømmens filtre er skabelonens, som du kan kopiere fra **Download skabelonen** |
 
-På en selvhostet OneUptime erstatter du `https://oneuptime.com` med din OneUptimes HTTPS-adresse. Endepunktet for metrikker tager også imod en metrikstrøm i JSON-formatet.
+På en selvhostet OneUptime erstatter du `https://oneuptime.com` med din OneUptimes HTTPS-adresse. Endepunktet for metrikker tager også imod en metrikstrøm i JSON-formatet. Uden de fælles attributter går OneUptime ud fra, at en metrikstrøm sat op på denne måde kun indeholder de vigtige metrikker, som streams begyndte med, og læser de øvrige fra CloudWatch. Med dem overlader OneUptime hver vigtig metrik, skabelonen indeholder, til streamen, som det gør for en stak, kommandoen har oprettet.
 
 OneUptime besvarer hver levering, som Firehose forventer:
 
@@ -166,6 +178,10 @@ Tjek, at kommandoen blev færdig i hver region uden fejl: `aws cloudformation de
 
 :::details Forbindelsen siger Stream afvist
 Dialogen og rækkens værktøjstip siger hvorfor. En forkert nøgle betyder, at stakkene kører med en nøgle, der ikke virker længere: opret en ny nøgle, og kør kommandoen igen. Firehose bliver ved med at sende det, den holder på, og det tages imod, så snart nøglen er rigtig.
+:::
+
+:::details Kommandoen siger `Nothing was set up`
+Linjerne over den siger hvorfor, hver med sin region eller loggruppe. Når et andet værktøj har en regions kontodækkende logabonnement, så angiv i stedet de loggrupper, der skal streames, eller fjern det værktøjs politik. Når en loggruppe allerede har to abonnementsfiltre, så fjern et af dem eller udelad gruppen. Når loggruppen ikke findes, så tjek dens navn og region, eller angiv dens ARN. Kør derefter kommandoen igen.
 :::
 
 :::details En Lambda-funktions logge vises ikke på dens side

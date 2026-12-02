@@ -192,7 +192,6 @@ describe("what the monitor would read now", () => {
         <ProfileMonitorStepForm
           monitorStepProfileMonitor={monitor()}
           onMonitorStepProfileMonitorChanged={() => {}}
-          telemetryServices={[]}
         />,
       );
     });
@@ -243,7 +242,6 @@ describe("what the monitor would read now", () => {
         <ProfileMonitorStepForm
           monitorStepProfileMonitor={monitor()}
           onMonitorStepProfileMonitorChanged={() => {}}
-          telemetryServices={[]}
         />,
       );
     });
@@ -284,7 +282,6 @@ describe("what the monitor would read now", () => {
           <ProfileMonitorStepForm
             monitorStepProfileMonitor={monitor({ profileTypes })}
             onMonitorStepProfileMonitorChanged={() => {}}
-            telemetryServices={[]}
           />,
         );
       });
@@ -326,14 +323,13 @@ describe("short words", () => {
         <ProfileMonitorStepForm
           monitorStepProfileMonitor={monitor()}
           onMonitorStepProfileMonitorChanged={() => {}}
-          telemetryServices={[]}
         />,
       );
     });
 
     expect(
       screen.getByText(
-        "Its name, or part of its file or package path, as the Profiler shows it.",
+        "Its name, or part of its file or package path, as shown in Profiles.",
       ),
     ).toBeInTheDocument();
     expect(

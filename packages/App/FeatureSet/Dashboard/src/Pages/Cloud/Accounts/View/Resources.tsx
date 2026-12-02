@@ -14,19 +14,16 @@ import CloudResourceStatusCell, {
   CLOUD_STATUS_COLUMN_CLASS_NAME,
 } from "../../../../Components/Cloud/CloudResourceStatusCell";
 import { CLOUD_HEALTH_FILTER_OPTIONS } from "../../../../Components/Cloud/CloudResourceAttention";
+import { getCloudResourceTypeOptions } from "../../../../Components/Cloud/CloudResourceTypeOptions";
 import OneUptimeDate from "Common/Types/Date";
-import {
-  CLOUD_RESOURCE_TYPES,
-  CloudResourceTypeDescriptor,
-  getCloudResourceTypeDisplayName,
-} from "Common/Types/Cloud/CloudResourceCatalog";
+import { getCloudResourceTypeDisplayName } from "Common/Types/Cloud/CloudResourceCatalog";
 import ObjectID from "Common/Types/ObjectID";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import LabelsElement from "Common/UI/Components/Label/Labels";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -34,6 +31,7 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * A cloud account's Resources: every live Cloud Resource of its cloud and
@@ -80,7 +78,7 @@ const CloudAccountResources: FunctionComponent<
   });
 
   if (read.isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (read.error || !read.account || !projectId) {
@@ -89,18 +87,12 @@ const CloudAccountResources: FunctionComponent<
 
   const provider: string = (read.account.provider as string) || "";
 
-  // The types of this account's cloud, for the Type filter.
-  const typeOptions: Array<DropdownOption> = CLOUD_RESOURCE_TYPES.filter(
-    (descriptor: CloudResourceTypeDescriptor): boolean => {
-      return descriptor.provider === provider;
-    },
-  )
-    .map((descriptor: CloudResourceTypeDescriptor): DropdownOption => {
-      return { label: descriptor.label, value: descriptor.type };
-    })
-    .sort((a: DropdownOption, b: DropdownOption): number => {
-      return a.label.localeCompare(b.label);
-    });
+  /*
+   * The types of this account's cloud, for the Type filter: named as the
+   * rows under it name them, in its menu and its chip alike.
+   */
+  const typeOptions: Array<DropdownOption> =
+    getCloudResourceTypeOptions(provider);
 
   const viewRoute: (item: CloudResource) => Route = (
     item: CloudResource,
@@ -203,6 +195,10 @@ const CloudAccountResources: FunctionComponent<
             title: "Name",
             type: FieldType.Element,
             isNotCustomizable: true,
+            // Its name, and its own data under it: the cell reads the name's way.
+            getLineText: (item: CloudResource): string | undefined => {
+              return item.name;
+            },
             /*
              * What it is and where, under its name - the way the accounts
              * list says each account's cloud and id - not a Region column
@@ -230,7 +226,7 @@ const CloudAccountResources: FunctionComponent<
                     to={viewRoute(item)}
                     className="text-sm font-medium text-gray-900 truncate hover:underline"
                   >
-                    {(item.name as string) || "—"}
+                    {(item.name as string) || <TableEmptyValue />}
                   </AppLink>
                   {where ? (
                     <div

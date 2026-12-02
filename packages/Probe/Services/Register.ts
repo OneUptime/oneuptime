@@ -7,7 +7,10 @@ import {
   PROBE_NAME,
 } from "../Config";
 import OnlineCheck from "../Utils/OnlineCheck";
-import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeAPIRequest, {
+  getProbeBuildDeclaration,
+} from "../Utils/ProbeAPIRequest";
+import ProbeReadiness from "../Utils/ProbeReadiness";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -24,6 +27,7 @@ import {
 } from "Common/Server/EnvironmentConfig";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import logger from "Common/Server/Utils/Logger";
+import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
 
 /*
  * Said, before any request, by a probe holding a key the OneUptime
@@ -231,10 +235,11 @@ export default class Register {
       }
 
       LocalCache.setString("PROBE", "PROBE_ID", probeId as string);
+      ProbeReadiness.markRegistered(probeId as string);
     } else {
       // validate probe.
       if (!PROBE_ID) {
-        logger.error("PROBE_ID or REGISTER_PROBE_KEY should be set");
+        logger.error(ProbeStartupMessages.noProbeId);
         return process.exit(1);
       }
 
@@ -242,12 +247,17 @@ export default class Register {
         PROBE_INGEST_URL.toString(),
       ).addRoute("/alive");
 
+      /*
+       * With the build this probe runs, so OneUptime knows the release at
+       * the first request (issue #9759), not a minute later.
+       */
       const aliveResult: HTTPResponse<JSONObject> | HTTPErrorResponse =
         await API.post({
           url: aliveUrl,
           data: {
             probeKey: PROBE_KEY.toString(),
             probeId: PROBE_ID.toString(),
+            ...getProbeBuildDeclaration(),
           },
           options: ProbeAPIRequest.getDefaultRequestOptions(aliveUrl),
         });
@@ -265,6 +275,7 @@ export default class Register {
       }
 
       LocalCache.setString("PROBE", "PROBE_ID", PROBE_ID.toString() as string);
+      ProbeReadiness.markRegistered(PROBE_ID.toString() as string);
     }
 
     logger.debug(

@@ -11,11 +11,14 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UserEvent } from "@testing-library/user-event/dist/types/setup/setup";
 import * as React from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
-import { JSONObject } from "../../../Types/JSON";
-import { SignInMethods } from "../../../Types/SSO/SignInMethods";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
+import {
+  PROJECT_SSO_SIGN_IN_PATH,
+  SignInMethods,
+} from "../../../Types/SSO/SignInMethods";
 import User from "../../../Models/DatabaseModels/User";
 import API from "../../../UI/Utils/API/API";
 import LoginUtil from "../../../UI/Utils/Login";
@@ -103,6 +106,28 @@ jest.mock("../../../UI/Config", () => {
   };
 });
 
+/*
+ * The QR code's image is the real one, but for the test that draws the
+ * setup screen as it looks when the code cannot be made (issue #6638).
+ */
+const mockQRCodeImage: { shouldFail: boolean } = { shouldFail: false };
+
+jest.mock("../../../UI/Components/QR/QRCodeImage", () => {
+  const actual: { default: (text: string) => Promise<string> } =
+    jest.requireActual("../../../UI/Components/QR/QRCodeImage") as {
+      default: (text: string) => Promise<string>;
+    };
+
+  return {
+    __esModule: true,
+    default: (text: string): Promise<string> => {
+      return mockQRCodeImage.shouldFail
+        ? Promise.reject(new Error("The QR code could not be drawn."))
+        : actual.default(text);
+    },
+  };
+});
+
 // Page chrome that reads the instance's license on mount.
 jest.mock("../../../UI/Components/EditionLabel/EditionLabel", () => {
   return {
@@ -116,19 +141,30 @@ jest.mock("../../../UI/Components/EditionLabel/EditionLabel", () => {
 // Registers the Accounts locale resources on the shared i18next instance.
 import "../../../../App/FeatureSet/Accounts/src/Utils/i18n";
 import Footer from "../../../../App/FeatureSet/Accounts/src/Components/Footer/Footer";
-import PasswordRequirements from "../../../../App/FeatureSet/Accounts/src/Components/PasswordRequirements/PasswordRequirements";
+import PasswordRequirements from "../../../UI/Components/PasswordRequirements/PasswordRequirements";
 import VerifyEmailPending from "../../../../App/FeatureSet/Accounts/src/Components/VerifyEmailPending/VerifyEmailPending";
 import ForbiddenPage from "../../../../App/FeatureSet/Accounts/src/Pages/Forbidden";
 import ForgotPasswordPage from "../../../../App/FeatureSet/Accounts/src/Pages/ForgotPassword";
 import LoginPage from "../../../../App/FeatureSet/Accounts/src/Pages/Login";
 import LoginWithSSOPage from "../../../../App/FeatureSet/Accounts/src/Pages/LoginWithSSO";
+import LoginWithProjectSsoPage, {
+  PROJECT_SSO_NO_PROVIDER_TEST_ID,
+} from "../../../../App/FeatureSet/Accounts/src/Pages/LoginWithProjectSso";
 import MarketplacePurchasePage from "../../../../App/FeatureSet/Accounts/src/Pages/MarketplacePurchase";
 import McpAuthorizePage from "../../../../App/FeatureSet/Accounts/src/Pages/McpAuthorize";
 import MobilePasskeyPage from "../../../../App/FeatureSet/Accounts/src/Pages/MobilePasskey";
+import MobilePasskeyEnrolmentPage from "../../../../App/FeatureSet/Accounts/src/Pages/MobilePasskeyEnrolment";
 import NotFoundPage from "../../../../App/FeatureSet/Accounts/src/Pages/NotFound";
 import RegisterPage from "../../../../App/FeatureSet/Accounts/src/Pages/Register";
 import ResetPasswordPage from "../../../../App/FeatureSet/Accounts/src/Pages/ResetPassword";
 import VerifyEmailPage from "../../../../App/FeatureSet/Accounts/src/Pages/VerifyEmail";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
+import { MORE_WAYS_TO_SIGN_IN_OPEN_KEY } from "../../../../App/FeatureSet/Accounts/src/Components/MoreWaysToSignIn/MoreWaysToSignIn";
+
+// The server's global config, answered here rather than over the network.
+beforeEach((): void => {
+  standInForGlobalConfig();
+});
 
 const USER_JSON: JSONObject = {
   _id: "33333333-3333-4333-8333-333333333333",
@@ -234,6 +270,7 @@ const lightOnlyColours: () => Array<string> = (): Array<string> => {
 };
 
 beforeEach(() => {
+  mockQRCodeImage.shouldFail = false;
   mockSignInMethods = {
     isSsoRequired: false,
     ssoProviders: [],
@@ -255,6 +292,12 @@ beforeEach(() => {
 
   window.localStorage.clear();
   window.localStorage.setItem("oneuptime-dashboard-theme", "dark");
+  /*
+   * "More ways to sign in" left open in this browser: single sign-on, a
+   * sign-in link and the passkey are folded under it on a first visit
+   * (#9023). LoginSignInOptions tests the fold itself.
+   */
+  window.localStorage.setItem(MORE_WAYS_TO_SIGN_IN_OPEN_KEY, "true");
   ThemeUtil.initialize();
 
   jest.spyOn(UserUtil, "isLoggedIn").mockReturnValue(false);
@@ -367,8 +410,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
-
     expect(await screen.findByTestId("code")).toBeInTheDocument();
     expect(lightOnlyColours()).toEqual([]);
 
@@ -412,6 +453,96 @@ describe("signing in", () => {
     expect(lightOnlyColours()).toEqual([]);
   });
 
+  test("a second step the administrator requires: the setup key unfolded under the QR code", async () => {
+    loginAnswer = {
+      twoFactorEnrolmentRequired: true,
+      twoFactorAuthId: TOTP["_id"] as string,
+      twoFactorOtpUrl: "otpauth://totp/OneUptime:ada?secret=ABCDEFGH",
+    };
+    draw(<LoginPage />, "/accounts/login");
+
+    await signInWithPassword();
+
+    expect(await screen.findByTestId("qr-code")).toBeInTheDocument();
+
+    const user: UserEvent = setupUser();
+
+    await user.click(screen.getByTestId("authenticator-setup-key-toggle"));
+
+    expect(
+      screen.getByTestId("authenticator-setup-key-panel"),
+    ).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a second step the administrator requires: the setup key in place of a QR code that cannot be drawn", async () => {
+    mockQRCodeImage.shouldFail = true;
+    loginAnswer = {
+      twoFactorEnrolmentRequired: true,
+      twoFactorAuthId: TOTP["_id"] as string,
+      twoFactorOtpUrl: "otpauth://totp/OneUptime:ada?secret=ABCDEFGH",
+    };
+    draw(<LoginPage />, "/accounts/login");
+
+    await signInWithPassword();
+
+    expect(await screen.findByTestId("qr-code-failed")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("authenticator-setup-key-panel"),
+    ).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a second step the administrator requires, on a phone: Add to Authenticator App under the QR code", async () => {
+    const matchMedia: PropertyDescriptor | undefined =
+      Object.getOwnPropertyDescriptor(window, "matchMedia");
+
+    // A finger is the phone's pointer (#6651).
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string): MediaQueryList => {
+        return {
+          matches: query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => {
+            return false;
+          },
+        } as MediaQueryList;
+      },
+    });
+
+    try {
+      loginAnswer = {
+        twoFactorEnrolmentRequired: true,
+        twoFactorAuthId: TOTP["_id"] as string,
+        twoFactorOtpUrl: "otpauth://totp/OneUptime:ada?secret=ABCDEFGH",
+      };
+      draw(<LoginPage />, "/accounts/login");
+
+      await signInWithPassword();
+
+      expect(await screen.findByTestId("qr-code")).toBeInTheDocument();
+      expect(screen.getByTestId("authenticator-app-link")).toBeInTheDocument();
+      expect(lightOnlyColours()).toEqual([]);
+    } finally {
+      if (matchMedia) {
+        Object.defineProperty(window, "matchMedia", matchMedia);
+      } else {
+        Object.defineProperty(window, "matchMedia", {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
   test("the backup codes an enrolment minted, shown once", async () => {
     loginAnswer = {
       totpAuthList: [TOTP],
@@ -425,7 +556,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
     await user.type(await screen.findByTestId("code"), "123456");
 
     await act(async () => {
@@ -448,7 +578,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
     await user.type(await screen.findByTestId("code"), "123456");
 
     await act(async () => {
@@ -493,6 +622,77 @@ describe("single sign-on", () => {
     draw(<LoginPage />, "/accounts/login");
 
     expect(await screen.findByText("Okta")).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  /*
+   * A project's SSO sign-in link (/accounts/sso/<project id>, #9918): its
+   * providers, one filled button for one, and what it says with none or
+   * when they cannot be read.
+   */
+  const drawProjectSsoLink: () => void = (): void => {
+    draw(
+      <Routes>
+        <Route
+          path={PROJECT_SSO_SIGN_IN_PATH}
+          element={<LoginWithProjectSsoPage />}
+        />
+      </Routes>,
+      "/accounts/sso/11111111-1111-4111-8111-111111111111",
+    );
+  };
+
+  test("a project's SSO sign-in link: its providers", async () => {
+    apiGetAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        { ssoProviders: PROVIDERS as unknown as JSONArray },
+        {},
+      );
+    };
+    drawProjectSsoLink();
+
+    expect(await screen.findByText("Okta")).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a project's SSO sign-in link: one provider, the page's one filled button", async () => {
+    apiGetAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        { ssoProviders: [PROVIDERS[1]!] as unknown as JSONArray },
+        {},
+      );
+    };
+    drawProjectSsoLink();
+
+    expect(
+      await screen.findByText("Sign in with Google Workspace"),
+    ).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a project's SSO sign-in link with no provider to sign in with", async () => {
+    apiGetAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(200, { ssoProviders: [] }, {});
+    };
+    drawProjectSsoLink();
+
+    expect(
+      await screen.findByTestId(PROJECT_SSO_NO_PROVIDER_TEST_ID),
+    ).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("a project's SSO sign-in link whose providers cannot be read", async () => {
+    apiGetAnswer = (): HTTPErrorResponse => {
+      return new HTTPErrorResponse(500, { message: "Server Error" }, {});
+    };
+    drawProjectSsoLink();
+
+    expect(
+      await screen.findByRole("button", { name: /try again/i }),
+    ).toBeInTheDocument();
     expect(lightOnlyColours()).toEqual([]);
   });
 });
@@ -698,6 +898,13 @@ describe("pages other apps send a person to", () => {
 
   test("signing in to the mobile app with a passkey, from a link that is wrong", () => {
     draw(<MobilePasskeyPage />, "/accounts/mobile-passkey");
+
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  // #9817: the page the mobile app opens to set up a passkey.
+  test("setting up a passkey for the mobile app, from a link that is wrong", () => {
+    draw(<MobilePasskeyEnrolmentPage />, "/accounts/mobile-passkey-enrolment");
 
     expect(lightOnlyColours()).toEqual([]);
   });

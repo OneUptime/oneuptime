@@ -11,7 +11,7 @@
 
 ## 開始之前
 
-專案擁有者和管理員可以建立和編輯所有儀表板。其他人需要團隊權限：建立儀表板需要 `CreateDashboard` ，修改儀表板需要 `EditDashboard` 。專案成員和檢視者不需要這兩個權限也能閱讀儀表板。無權編輯儀表板的人仍可開啟它的 **⋯** 選單，其中的 **編輯儀表板** 會被鎖定，並說明需要哪個權限。
+專案擁有者和專案管理員可以建立和編輯所有儀表板。其他人需要團隊權限：建立儀表板需要 `CreateDashboard` ，修改儀表板需要 `EditDashboard` 。專案成員和檢視者不需要這兩個權限也能閱讀儀表板。無權編輯儀表板的人仍可開啟它的 **⋯** 選單，其中的 **編輯儀表板** 會被鎖定，並說明需要哪個權限。
 
 ## 新建儀表板
 
@@ -37,11 +37,13 @@
 
 | 類別 | 範本 |
 | --- | --- |
-| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
+| 監控與 APM | Monitor Dashboard, Metrics Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件應變 | Incident Dashboard, Alert Dashboard |
-| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基礎設施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推薦** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。範本只是起點，而不是連動：儀表板建立後，你可以隨意修改。之後範本不會再更新它。
+
+每個基礎設施範本都會透過其變數的 [資源類型](/docs/dashboards/variables#telemetry-attribute) 只顯示自己那一類資源：在沒有 swarm 的專案中，Docker Swarm Dashboard 會保持空白並說明這一點，而不是顯示其他所有內容的容器和日誌。
 
 ## 編輯與儲存
 
@@ -56,10 +58,12 @@ flowchart TB
     dropped --> back
 ```
 
-在你儲存之前，變更只屬於你自己。編輯期間不會儲存任何內容，所以其他人看到的仍是原本的儀表板。
+在你儲存之前，變更只屬於你自己。編輯期間不會儲存任何內容，所以其他人看到的仍是原本的儀表板。一旦有任何變更，工具列上的 **編輯中** 就會變為 **未儲存的變更** 。
 
 - **儲存變更** 會一次儲存小工具、它們的位置和大小、變數以及預設時間範圍和自動重新整理，然後回到檢視模式。如果儲存遭到拒絕，例如因為你在這段期間失去了權限，你會帶著變更留在編輯模式，格線上方會顯示原因。
-- **取消** 會先詢問，因為它會丟棄你的變更： **捨棄變更** 回到已儲存的儀表板， **繼續編輯** 則讓你回到工作中。
+- **取消** 會回到檢視模式。如果你變更了內容，它會先詢問，因為它會丟棄你的變更： **捨棄變更** 回到已儲存的儀表板， **繼續編輯** 則讓你回到工作中。
+
+帶著未儲存的變更離開儀表板時，也會先詢問。點選側邊選單、麵包屑導覽或頂端列中的連結，或是瀏覽器的上一頁和下一頁按鈕，會開啟 **不儲存就離開？** 對話方塊，提供三個選擇： **儲存變更** 會儲存儀表板，然後繼續前往你要開啟的頁面， **繼續編輯** 留在儀表板上並保留你的變更， **捨棄變更** 則不儲存就繼續前往。如果儲存被拒絕，你會留在儀表板上，對話方塊會說明原因。關閉或重新載入分頁時，瀏覽器會用自己的對話方塊詢問。為了編輯而開啟但沒有任何變更的儀表板不會詢問，剛剛儲存過的儀表板也不會。
 
 編輯期間，自動重新整理會暫停，放大後的時間範圍會回到你選擇的範圍。
 
@@ -76,7 +80,7 @@ flowchart TB
 
 ### 設定顯示內容
 
-設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **完成** 。
+設定對話方塊會在設定上方顯示小工具的 **Live Preview** ，預覽會跟著你的每一次修改更新。選擇小工具讀取的內容（指標查詢、篩選器、文字）和外觀，然後點選 **套用** 以保留變更，或點選 **取消** 以放棄對該小工具的編輯。
 
 ### 擺到定位
 
@@ -132,7 +136,13 @@ flowchart TB
 
 ## 全螢幕
 
-**⋯ → 全螢幕** 會在整個螢幕上顯示儀表板的小工具，適合牆上的顯示器或會議。按 Esc 離開。
+全螢幕只在整個螢幕上顯示儀表板：它的工具列和小工具，周圍沒有頂端列、側邊選單或麵包屑導覽。一切都和在儀表板頁面上一樣可用，可用的人也一樣：編輯、新增和移除小工具、時間範圍、自動重新整理和變數。
+
+- 儀表板工具列末端的方形按鈕 **全螢幕**，或 **⋯ → 全螢幕**，會以全螢幕顯示儀表板。瀏覽器允許時，瀏覽器也會進入全螢幕。
+- 儀表板的 **⋯** 選單，或 **儀表板** 清單中每一列的 **⋯** 選單裡的 **在新分頁中開啟**，會在獨立的分頁中以全螢幕開啟儀表板。在那個分頁中，**填滿螢幕** 會讓瀏覽器也進入全螢幕。
+- **結束全螢幕** 或 Esc 會回到儀表板頁面，同時讓瀏覽器結束全螢幕。使用 **填滿螢幕** 之後，第一次按 Esc 只會讓瀏覽器結束全螢幕。
+
+全螢幕顯示的儀表板有自己的網址，以 `?view=full-screen` 結尾：把它加入書籤，或在牆上的顯示器上開啟，儀表板就會以全螢幕開啟。要在一個螢幕上依序顯示多個儀表板，請使用[播放清單](/docs/dashboards/playlists)。
 
 ## 讓儀表板經得起時間考驗的建議
 

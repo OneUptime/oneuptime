@@ -23,20 +23,21 @@ flowchart TB
     chart --> dash["A dashboard widget"]
 ```
 
-The explorer has five tabs:
+The explorer has six tabs:
 
 | Tab | What it is for |
 | --- | --- |
 | **Viewer** | The list of metrics, each with a small chart and its latest value. It opens on the past hour. |
 | **Insights** | Which services report metrics, and how many. |
 | **AI** | The problems OneUptime finds in your metrics (too many values, histogram buckets that do not fit, missing metrics), and what OneUptime AI did about them. See [Improve metrics and add missing ones with AI](#improve-metrics-and-add-missing-ones-with-ai). |
+| **PromQL** | Query your metrics with PromQL, the query language of Prometheus, and connect Grafana to them. See [Query Metrics with PromQL](/docs/telemetry/promql). |
 | **Setup Guide** | How to send metrics with OpenTelemetry, using one of your ingestion keys. |
 | **Settings** | **Pipeline Rules** and **Recording Rules**: what happens to metrics as they arrive. |
 
 ## Before you begin
 
-- **Metrics arriving.** Send them with [OpenTelemetry](/docs/telemetry/open-telemetry), or from an agent such as the [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector) or the [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
-- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Telemetry Service Metrics permission. See [Telemetry](/docs/permissions/index#telemetry) for which metrics it reads.
+- **Metrics arriving.** Send them with [OpenTelemetry](/docs/telemetry/open-telemetry), or from an agent such as the [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector) or the [Kubernetes Agent](/docs/telemetry/kubernetes-agent). Until the first data arrives, this page offers **Guided setup**, which takes you from your first logs, metrics and traces to alerts on them, beside **Send your first metrics**, the setup guide alone.
+- **A role that reads telemetry.** Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member or Telemetry Viewer, or a custom role with the Read Metrics permission. See [Telemetry](/docs/permissions/index#telemetry) for which metrics it reads.
 
 ## Find a metric
 
@@ -71,6 +72,8 @@ Open **Display Settings** to pick the **Chart type** (Line, Area or Bar), set a 
 
 Each query draws its own chart. To draw a query on the same chart as the one before it, turn on **Overlay with previous query** in its **Display Settings**.
 
+An overlaid chart reads its left value axis in its first query's unit, and converts a query in another unit of the same kind into it, such as megabytes on a chart in gigabytes. A query in a unit of another kind, such as bytes on a chart in percent, is drawn against a second value axis on the chart's right, in its own unit, and the legend under the chart says which axis each series is drawn against. Only a third kind of unit fits neither axis: it is drawn to a scale of its own, with no axis, and the chart and the switch both say so. Read its values in the legend and the tooltip.
+
 ## Combine queries with a formula
 
 :::steps
@@ -84,6 +87,10 @@ Click **Add Formula** and write the **Formula** with the queries' variables, the
 :::
 
 A variable can be written with or without its `$`, in any case. A formula that names a query you have not defined says so instead of drawing.
+
+A query that counts what happened, the sum or the count of a counter or a histogram, has no data point in a step where nothing happened, so a formula reads it as 0 there: `$b / $a * 100` draws 0 in a step with no failure. A gauge, an average or a percentile with no data point is unknown, and the formula leaves that step out. It also leaves out a step none of its queries has a data point in, and one that ended less than a minute ago, whose last data points may still be arriving.
+
+A series a collector marked stale, because its scrape failed or the series is gone, has no data point from that moment until its next value. A chart shows a gap there, never a 0, and an average, a minimum or a count of the step reads only the real values.
 
 ## Explore around a chart
 
@@ -146,7 +153,7 @@ Under **More fields** a rule picks the code repositories, the MCP servers and th
 ### See what it did
 
 - **Metrics → AI → Insights** lists what OneUptime found, each finding with its evidence and **Open in Metrics**, which opens its metric for its service, from the hour it was found in. A service with no metrics, or none for its requests, offers **Open in Traces** instead: the spans its metrics would measure.
-- **Metrics → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.
+- **Metrics → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found. A pull request says how its task in Code stands now: a fix asked again with Try again after it failed no longer reads as failed, and names the pull request it opened.
 - In Code, the task says OneUptime started it, with a link to its finding, and the pull request says why it was opened.
 
 ### Record request metrics without changing code
@@ -188,6 +195,8 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 | Remove Attribute | Removes an attribute, such as one with too many values to be useful. |
 | Redact Attribute | Replaces an attribute's value with a placeholder. |
 | Sample | Keeps a percentage of matching data points. |
+
+A rule acts on every data point, or only on those its filters match. A filter compares the metric's name or one attribute with a value or a regular expression, or asks with **Matches Pattern Type** whether it holds an email address, a credit card number, a Social Security number, a phone number, an IP address, a postal code or a coordinate, found as a log or trace scrub rule of that **Pattern Type** finds one, under the attribute's key: a national phone number alone under `user.phone` is one, and so is a US ZIP code alone under `address.zip`. An attribute that holds a list or a map is read as the JSON text it is stored as, by **Matches Pattern Type** and by a regular expression, so a phone number sent as a number in `[{"system": "phone", "value": 2012345678}]` is one. The **Redact Attribute** rule [Data Security](/docs/data-security/telemetry) makes for an IP address, an email address, a card number, a phone number, a Social Security number, a postal code or a precise location in an attribute uses it. A Drop, Remove Attribute or Redact Attribute rule, which hides data, also matches its regular expression in a value read as Data Security reads it: with its percent-escapes read, as a form writes a URL's query string, with a plus sign for each space, with every script's digits read as ASCII digits, with a number's fullwidth signs and separators and the other dashes between its digits read as ASCII ones, and with fullwidth letters read as ASCII ones. The other rules match the value as it is written.
 
 **Metrics → Settings → Recording Rules** works out new metrics from other metrics, every minute. See [Log Recording Rules](/docs/telemetry/log-recording-rules) for how recording rules work.
 

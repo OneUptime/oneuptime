@@ -67,6 +67,7 @@ import EntitySource from "../../../Types/Telemetry/EntitySource";
 import EntityType from "../../../Types/Telemetry/EntityType";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import UserUtil from "../../../UI/Utils/User";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const ITEM_ID: string = "40000000-0000-4000-8000-000000000002";
 const DEVICE_ID: string = "50000000-0000-4000-8000-000000000002";
@@ -256,7 +257,7 @@ describe("Inventory's Asset Details card says where each detail came from (issue
     });
 
     expect(textOf("inventory-asset-details-source")).toBe(
-      "Read over SNMP by discovery scan Store subnets, 2 hours ago.",
+      "Read over SNMP by discovery scan Store subnets, 2\u00A0hours ago.",
     );
     for (const field of [
       "hostname",
@@ -338,10 +339,10 @@ describe("Inventory's Asset Details card says where each detail came from (issue
     });
 
     expect(textOf("inventory-asset-details-source")).toBe(
-      "Read over SNMP by discovery scan Store subnets, 2 hours ago.",
+      "Read over SNMP by discovery scan Store subnets, 2\u00A0hours ago.",
     );
     expect(textOf("inventory-asset-details-found-by")).toBe(
-      "Last found at its address by discovery scan Store subnets, 10 minutes ago.",
+      "Last found at its address by discovery scan Store subnets, 10\u00A0minutes ago.",
     );
 
     const order: Array<string> = Array.from(
@@ -395,7 +396,7 @@ describe("Inventory's Asset Details card says where each detail came from (issue
 
     await waitFor((): void => {
       expect(textOf("inventory-asset-details-source")).toBe(
-        "Read over SNMP by discovery scan Store subnets, 2 hours ago.",
+        "Read over SNMP by discovery scan Store subnets, 2\u00A0hours ago.",
       );
     });
 
@@ -403,7 +404,7 @@ describe("Inventory's Asset Details card says where each detail came from (issue
       expect({
         field,
         line: textOf(`inventory-asset-${field}-value-source`),
-      }).toEqual({ field, line: "Its SNMP poll · 3 days ago" });
+      }).toEqual({ field, line: "Its SNMP poll · 3\u00A0days ago" });
     }
     expect(
       screen.queryByTestId("inventory-asset-hostname-value-source"),
@@ -682,7 +683,7 @@ describe("Inventory's Asset Details card says where each detail came from (issue
 
     expect(getItemMock).not.toHaveBeenCalled();
     expect(textOf("inventory-asset-details-source")).toBe(
-      "Reported by its collector, 3 minutes ago.",
+      "Reported by its collector, 3\u00A0minutes ago.",
     );
     expect(
       screen.queryByTestId("inventory-asset-hostname-value-source"),
@@ -731,7 +732,7 @@ describe("the device's own Inventory card says where each value came from (issue
 
     expect(screen.getByText("Discovery")).toBeInTheDocument();
     expect(textOf("device-inventory-source")).toBe(
-      "Read over SNMP by discovery scan Store subnets, 2 hours ago.",
+      "Read over SNMP by discovery scan Store subnets, 2\u00A0hours ago.",
     );
     // The scan that read it found it: not said a second time.
     expect(
@@ -762,11 +763,11 @@ describe("the device's own Inventory card says where each value came from (issue
 
     await waitFor((): void => {
       expect(textOf("device-inventory-found-by")).toBe(
-        "Last found at its address by discovery scan Store subnets, 10 minutes ago.",
+        "Last found at its address by discovery scan Store subnets, 10\u00A0minutes ago.",
       );
     });
     expect(textOf("device-inventory-source")).toBe(
-      "Read over SNMP by discovery scan Store subnets, 2 hours ago.",
+      "Read over SNMP by discovery scan Store subnets, 2\u00A0hours ago.",
     );
   });
 
@@ -937,24 +938,7 @@ describe("the device's own Inventory card says where each value came from (issue
   });
 
   test("the line is in every Dashboard language", () => {
-    for (const code of [
-      "de",
-      "fr",
-      "es",
-      "it",
-      "pt",
-      "nl",
-      "da",
-      "no",
-      "sv",
-      "ru",
-      "ja",
-      "ko",
-      "zh-CN",
-      "zh-TW",
-      "hi",
-      "fa",
-    ]) {
+    for (const code of [...DASHBOARD_LANGUAGES]) {
       const locale: Record<string, unknown> = JSON.parse(
         fs.readFileSync(
           path.join(
@@ -1041,7 +1025,7 @@ describe("why a device's details are unknown", () => {
      * was first read, and nothing under the MAC.
      */
     expect(textOf("inventory-asset-details-source")).toContain(
-      "Read over SNMP by its probe, 3 minutes ago.",
+      "Read over SNMP by its probe, 3\u00A0minutes ago.",
     );
     expect(
       screen.queryByTestId("inventory-asset-macAddress-value-source"),

@@ -41,7 +41,7 @@ Le SCIM de projet permet aux fournisseurs d'identité de gérer les membres des 
 
 ### Configurer le SCIM de projet
 
-Seul un propriétaire du projet peut ajouter ou modifier la connexion SCIM d'un projet, ou voir ou réinitialiser son jeton bearer : via SCIM, votre fournisseur d'identité peut ajouter des personnes à n'importe quelle équipe du projet.
+Seul un Propriétaire du projet peut ajouter ou modifier la connexion SCIM d'un projet, ou réinitialiser son jeton bearer : via SCIM, votre fournisseur d'identité peut ajouter des personnes à n'importe quelle équipe du projet. Personne ne peut relire un jeton bearer, pas même un Propriétaire du projet : OneUptime n'en conserve qu'un hachage.
 :::steps
 1. **Ouvrir les paramètres du projet**
 
@@ -52,16 +52,16 @@ Seul un propriétaire du projet peut ajouter ou modifier la connexion SCIM d'un 
 
    - Saisissez un **Nom**. **Équipes par défaut** commence par l'équipe des membres de votre projet : les nouveaux utilisateurs sont ajoutés à ces équipes
    - Sous **Plus de champs**, **Provisionner automatiquement les utilisateurs** (ajouter les utilisateurs quand ils sont attribués dans votre IdP) et **Déprovisionner automatiquement les utilisateurs** (retirer les utilisateurs quand leur attribution est retirée dans votre IdP) sont activés, et **Activer les groupes Push** est désactivé. Modifiez-les là si besoin
-   - Enregistrez. La boîte de dialogue avec la **SCIM Base URL** et le **Bearer Token** pour la configuration de votre IdP s'ouvre immédiatement
+   - Enregistrez. OneUptime affiche le **Jeton Bearer** de la connexion une seule fois : copiez-le avant de cliquer sur **Terminé**, car OneUptime n'en conserve qu'un hachage et aucune page ne l'affiche à nouveau. La boîte de dialogue avec l'**URL de base SCIM** pour la configuration de votre IdP s'ouvre ensuite
 
 3. **Configurer votre fournisseur d'identité**
 
-   - Utilisez la **SCIM Base URL** de la boîte de dialogue. Sur OneUptime Cloud, c'est `https://oneuptime.com/identity/scim/v2/<scim-id>` ; une installation auto-hébergée affiche son propre hôte
-   - Configurez l'authentification par jeton bearer avec le **Bearer Token** de la boîte de dialogue. Si votre fournisseur d'identité demande plutôt des identifiants client OAuth 2.0, utilisez les [identifiants client OAuth 2.0](#identifiants-client-oauth-20) de la même boîte de dialogue
+   - Utilisez l'**URL de base SCIM** de la boîte de dialogue. Sur OneUptime Cloud, c'est `https://oneuptime.com/identity/scim/v2/<scim-id>` ; une installation auto-hébergée affiche son propre hôte
+   - Configurez l'authentification par jeton bearer avec le **Jeton Bearer** que vous avez copié. Si votre fournisseur d'identité demande plutôt des identifiants client OAuth 2.0, utilisez les [identifiants client OAuth 2.0](#identifiants-client-oauth-20) de la boîte de dialogue avec l'**URL de base SCIM**
    - Mappez les attributs utilisateur (l'e-mail est obligatoire). [Configurer votre fournisseur d'identité](#configurer-votre-fournisseur-didentité) donne les détails pour Microsoft Entra ID et Okta
 :::
 
-Pour revoir les URL, sélectionnez **Voir les URL SCIM** sur la ligne de la connexion. **Réinitialiser le jeton Bearer** remplace le jeton ; mettez à jour votre fournisseur d'identité avec le nouveau.
+Pour revoir les URL, sélectionnez **Voir les URL SCIM** sur la ligne de la connexion. Le jeton bearer ne s'affiche plus : si vous ne l'avez plus, ou s'il a fuité, **Réinitialiser le jeton Bearer** en crée un nouveau, affiché une seule fois de la même manière, et l'ancien cesse aussitôt de fonctionner. Mettez à jour votre fournisseur d'identité avec le nouveau.
 
 ### Provisionnement d'un utilisateur de projet
 
@@ -70,25 +70,25 @@ sequenceDiagram
     participant IdP as Fournisseur d'identité
     participant O as OneUptime
     IdP->>O: Créer l'utilisateur,<br/>quand vous l'attribuez
-    Note over O: Ajouté aux équipes par défaut.<br/>Sur OneUptime Cloud,<br/>un compte existant<br/>est invité à la place
+    Note over O: Ajouté aux équipes par défaut.<br/>Sur OneUptime Cloud,<br/>toute personne pas encore<br/>dans le projet est invitée<br/>à la place
     IdP->>O: Mettre à jour l'utilisateur,<br/>quand son profil change
     IdP->>O: Supprimer ou désactiver, quand<br/>vous retirez l'attribution
     Note over O: Retiré des équipes par défaut
 ```
 
-Une personne qui avait déjà un compte OneUptime rejoint le projet une fois qu'elle accepte l'invitation sur OneUptime Cloud (voir la [FAQ](#questions-fréquentes)). L'accès accordé par des équipes autres que les équipes par défaut de la connexion n'est pas touché.
+Sur OneUptime Cloud, une personne qui n'est pas encore dans votre projet le rejoint une fois qu'elle accepte l'invitation, que SCIM ait créé son compte OneUptime ou qu'elle en ait déjà eu un (voir la [FAQ](#questions-fréquentes)). L'accès accordé par des équipes autres que les équipes par défaut de la connexion n'est pas touché.
 
 ### Identifiants client OAuth 2.0
 
-Certains fournisseurs d'identité ne conservent pas de jeton bearer et demandent plutôt des identifiants client OAuth 2.0. Chaque connexion, d'un projet ou d'une page de statut, les a dans la même boîte de dialogue que sa **SCIM Base URL**, sous **OAuth 2.0 Client Credentials** :
+Certains fournisseurs d'identité ne conservent pas de jeton bearer et demandent plutôt des identifiants client OAuth 2.0. Chaque connexion, d'un projet ou d'une page de statut, les a dans la même boîte de dialogue que son **URL de base SCIM**, sous **Identifiants client OAuth 2.0** :
 
-- **Token Endpoint** : l'adresse où votre fournisseur d'identité obtient ses jetons d'accès. Elle est la même pour toutes les connexions : `https://oneuptime.com/identity/scim/oauth/token` sur OneUptime Cloud.
-- **Client ID** : l'ID de la connexion.
-- **Client Secret** : cliquez sur **Make Client Secret** et copiez le secret tout de suite. OneUptime n'en conserve qu'un hachage et ne peut pas l'afficher de nouveau. Il est valable un an.
+- **Point de terminaison du jeton** : l'adresse où votre fournisseur d'identité obtient ses jetons d'accès. Elle est la même pour toutes les connexions : `https://oneuptime.com/identity/scim/oauth/token` sur OneUptime Cloud.
+- **ID client** : l'ID de la connexion.
+- **Secret client** : cliquez sur **Créer un secret client** et copiez le secret tout de suite. OneUptime n'en conserve qu'un hachage et ne peut pas l'afficher de nouveau. Il est valable un an.
 
 Votre fournisseur d'identité envoie l'ID client et le secret au point de terminaison de jeton, et obtient un jeton d'accès valable une heure. Le jeton bearer de la connexion continue de fonctionner à côté.
 
-Pour remplacer un secret, cliquez sur **Make New Client Secret**. Le secret précédent continue de fonctionner jusqu'à son expiration ou jusqu'à ce que vous cliquiez sur **Delete Previous Secret** : vous pouvez ainsi donner le nouveau à votre fournisseur d'identité sans interrompre le provisionnement. Supprimez l'ancien une fois que votre fournisseur utilise le nouveau. Un secret qui expire ou qui est supprimé met fin aussitôt aux jetons d'accès émis avec lui. Les personnes autorisées à modifier le jeton bearer d'une connexion peuvent créer et supprimer ses secrets : un propriétaire du projet ou, pour une page de statut, toute personne autorisée à modifier son authentification unique.
+Pour remplacer un secret, cliquez sur **Créer un nouveau secret client**. Le secret précédent continue de fonctionner jusqu'à son expiration ou jusqu'à ce que vous cliquiez sur **Supprimer le secret précédent** : vous pouvez ainsi donner le nouveau à votre fournisseur d'identité sans interrompre le provisionnement. Supprimez l'ancien une fois que votre fournisseur utilise le nouveau. Un secret qui expire ou qui est supprimé met fin aussitôt aux jetons d'accès émis avec lui. Les personnes autorisées à modifier le jeton bearer d'une connexion peuvent créer et supprimer ses secrets : un Propriétaire du projet ou, pour une page de statut, toute personne autorisée à modifier son authentification unique.
 
 ## SCIM pour les pages de statut
 
@@ -100,21 +100,21 @@ Le SCIM de page de statut permet aux fournisseurs d'identité de provisionner et
 1. **Ouvrir les paramètres de la page de statut**
 
    - Ouvrez **Pages de statut** et sélectionnez votre page de statut
-   - Allez dans **Sécurité** > **SCIM**
+   - Accédez à **Avancé** > **Accès et sécurité** et ouvrez l'onglet **SCIM**
 
 2. **Configurer les paramètres SCIM**
 
    - Saisissez un **Nom**. Sous **Plus de champs**, **Provisionner automatiquement les utilisateurs** (ajouter des utilisateurs privés quand ils sont attribués dans votre IdP) et **Déprovisionner automatiquement les utilisateurs** (supprimer les utilisateurs privés quand leur attribution est retirée dans votre IdP) sont activés. Modifiez-les là si besoin
-   - Enregistrez. La boîte de dialogue avec la **SCIM Base URL** et le **Bearer Token** pour la configuration de votre IdP s'ouvre immédiatement
+   - Enregistrez. OneUptime affiche le **Jeton Bearer** de la connexion une seule fois : copiez-le avant de cliquer sur **Terminé**, car OneUptime n'en conserve qu'un hachage et aucune page ne l'affiche à nouveau. La boîte de dialogue avec l'**URL de base SCIM** pour la configuration de votre IdP s'ouvre ensuite
 
 3. **Configurer votre fournisseur d'identité**
 
-   - Utilisez la **SCIM Base URL** de la boîte de dialogue. Sur OneUptime Cloud, c'est `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>`
-   - Configurez l'authentification par jeton bearer avec le jeton fourni, ou utilisez les [identifiants client OAuth 2.0](#identifiants-client-oauth-20) de la même boîte de dialogue
+   - Utilisez l'**URL de base SCIM** de la boîte de dialogue. Sur OneUptime Cloud, c'est `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>`
+   - Configurez l'authentification par jeton bearer avec le **Jeton Bearer** que vous avez copié, ou utilisez les [identifiants client OAuth 2.0](#identifiants-client-oauth-20) de la boîte de dialogue avec l'**URL de base SCIM**
    - Mappez les attributs utilisateur (l'e-mail est obligatoire)
 :::
 
-Pour revoir les URL, sélectionnez **Afficher les URL des points de terminaison SCIM** sur la ligne de la connexion.
+Pour revoir les URL, sélectionnez **Afficher les URL des points de terminaison SCIM** sur la ligne de la connexion. Si vous n'avez plus le jeton bearer, **Réinitialiser le jeton Bearer** en crée un nouveau, affiché une seule fois.
 
 Le SCIM de page de statut ne prend en charge que les utilisateurs. Il ne prend en charge ni les groupes ni leur provisionnement.
 
@@ -159,7 +159,7 @@ L'application OneUptime de la galerie d'applications Microsoft Entra est destin�
    - **Provisionner automatiquement les utilisateurs** et **Déprovisionner automatiquement les utilisateurs** : activés, sous **Plus de champs**
    - **Activer les groupes Push** : sous **Plus de champs** ; activez-le si vous voulez gérer l'appartenance aux équipes via les groupes Entra ID
 6. Enregistrez la configuration
-7. Copiez la **SCIM Base URL** et le **Bearer Token** depuis la boîte de dialogue qui s'ouvre — vous en aurez besoin pour Entra ID
+7. Copiez le **Jeton Bearer** que OneUptime affiche une seule fois, puis l'**URL de base SCIM** depuis la boîte de dialogue qui s'ouvre ensuite — vous en aurez besoin pour Entra ID
 
 #### Créer une application d'entreprise dans Entra ID
 
@@ -173,7 +173,7 @@ L'application OneUptime de la galerie d'applications Microsoft Entra est destin�
 
 1. Dans votre application d'entreprise OneUptime, allez dans **Provisioning** et cliquez sur **Get started**
 2. Réglez **Provisioning Mode** sur **Automatic**
-3. Sous **Admin Credentials**, réglez **Tenant URL** sur la **SCIM Base URL** d'OneUptime (par exemple `https://oneuptime.com/identity/scim/v2/<scim-id>`) et **Secret Token** sur le **Bearer Token**
+3. Sous **Admin Credentials**, réglez **Tenant URL** sur l'**URL de base SCIM** d'OneUptime (par exemple `https://oneuptime.com/identity/scim/v2/<scim-id>`) et **Secret Token** sur le **Jeton Bearer**
 4. Cliquez sur **Test Connection** pour vérifier la configuration, puis sur **Save**
 
 #### Mapper les attributs utilisateur dans Entra ID
@@ -237,7 +237,7 @@ Sur OneUptime Cloud, si l'Okta Integration Network propose OneUptime, ajoutez l'
    - **Provisionner automatiquement les utilisateurs** et **Déprovisionner automatiquement les utilisateurs** : activés, sous **Plus de champs**
    - **Activer les groupes Push** : sous **Plus de champs** ; activez-le si vous voulez gérer l'appartenance aux équipes via les groupes Okta
 6. Enregistrez la configuration
-7. Copiez la **SCIM Base URL** et le **Bearer Token** depuis la boîte de dialogue qui s'ouvre — vous en aurez besoin pour Okta
+7. Copiez le **Jeton Bearer** que OneUptime affiche une seule fois, puis l'**URL de base SCIM** depuis la boîte de dialogue qui s'ouvre ensuite — vous en aurez besoin pour Okta
 
 #### Créer ou ouvrir l'application Okta
 
@@ -249,18 +249,18 @@ Dans l'Okta Admin Console, allez dans **Applications** > **Applications** :
 #### Activer le provisionnement SCIM dans Okta
 
 1. Dans votre application OneUptime, allez dans l'onglet **General**
-2. Dans la section **App Settings**, cliquez sur **Edit**. Pour l'application de l'Okta Integration Network, réglez **OneUptime SCIM Connection ID** sur la dernière partie de la **SCIM Base URL**, `<scim-id>`. Pour votre propre application, sélectionnez **SCIM** sous **Provisioning**. Cliquez sur **Save**
+2. Dans la section **App Settings**, cliquez sur **Edit**. Pour l'application de l'Okta Integration Network, réglez **OneUptime SCIM Connection ID** sur la dernière partie de l'**URL de base SCIM**, `<scim-id>`. Pour votre propre application, sélectionnez **SCIM** sous **Provisioning**. Cliquez sur **Save**
 3. L'application a maintenant un onglet **Provisioning**
 
 #### Connecter Okta à OneUptime
 
 1. Dans l'onglet **Provisioning**, cliquez sur **Integration**, puis sur **Configure API Integration**, et cochez **Enable API integration**
-2. Pour l'application de l'Okta Integration Network, saisissez le **Bearer Token** d'OneUptime comme **API Token**. Pour votre propre application, configurez ce qui suit :
-   - **SCIM connector base URL** : la **SCIM Base URL** d'OneUptime (par exemple `https://oneuptime.com/identity/scim/v2/<scim-id>`)
+2. Pour l'application de l'Okta Integration Network, saisissez le **Jeton Bearer** d'OneUptime comme **API Token**. Pour votre propre application, configurez ce qui suit :
+   - **SCIM connector base URL** : l'**URL de base SCIM** d'OneUptime (par exemple `https://oneuptime.com/identity/scim/v2/<scim-id>`)
    - **Unique identifier field for users** : `userName`
    - **Supported provisioning actions** : Import New Users and Profile Updates, Push New Users, Push Profile Updates, ainsi que Push Groups si vous utilisez le provisionnement par groupes
    - **Authentication Mode** : **HTTP Header**
-   - **Authorization** : le **Bearer Token** d'OneUptime. OneUptime attend l'en-tête `Authorization: Bearer <token>` ; si Okta affiche déjà le mot Bearer devant le champ, saisissez le jeton seul
+   - **Authorization** : le **Jeton Bearer** d'OneUptime. OneUptime attend l'en-tête `Authorization: Bearer <token>` ; si Okta affiche déjà le mot Bearer devant le champ, saisissez le jeton seul
 3. Cliquez sur **Test API Credentials** pour vérifier la connexion, puis sur **Save**
 
 #### Choisir ce qu'Okta provisionne
@@ -305,14 +305,14 @@ L'implémentation SCIM d'OneUptime suit la spécification SCIM v2.0 et fonctionn
 
 | Paramètre | Valeur |
 | --- | --- |
-| SCIM Base URL | La **SCIM Base URL** d'OneUptime : `https://oneuptime.com/identity/scim/v2/<scim-id>` pour un projet, ou `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>` pour une page de statut |
+| SCIM Base URL | L'**URL de base SCIM** d'OneUptime : `https://oneuptime.com/identity/scim/v2/<scim-id>` pour un projet, ou `https://oneuptime.com/identity/status-page-scim/v2/<scim-id>` pour une page de statut |
 | Authentification | Jeton HTTP Bearer, ou [identifiants client OAuth 2.0](#identifiants-client-oauth-20) |
 | Identifiant unique d'utilisateur | `userName`, qui doit être une adresse e-mail valide |
 | Opérations | GET, POST, PUT, PATCH et DELETE pour les Users, en SCIM de projet comme de page de statut. Les Groups ne sont pris en charge qu'en SCIM de projet. |
 
 ## Référence de l'API SCIM
 
-Les chemins sont relatifs à la **SCIM Base URL** de la connexion.
+Les chemins sont relatifs à l'**URL de base SCIM** de la connexion.
 
 | Point de terminaison     | Méthodes                | Description                                               |
 | ------------------------ | ----------------------- | --------------------------------------------------------- |
@@ -339,7 +339,7 @@ Ce que renvoie `/ServiceProviderConfig` :
 | ETag | Non |
 | Authentification | Jeton HTTP Bearer, ou un jeton d'accès OAuth 2.0 |
 
-Un groupe créé par votre fournisseur d'identité devient une équipe du même nom dans le projet ; une équipe qui porte déjà ce nom est utilisée au lieu d'en créer une nouvelle.
+Un groupe créé par votre fournisseur d'identité devient une équipe du même nom dans le projet. Une équipe dont le nom se lit de la même façon, quels que soient sa casse ou ses espaces, est utilisée au lieu d'en créer une nouvelle, et prend l'orthographe du groupe, sauf si un fournisseur d'identité tient déjà cette équipe comme un autre de ses groupes : deux groupes dont les noms ne diffèrent que par la casse ou les espaces, ce que Microsoft Entra ID autorise, reçoivent chacun leur propre équipe, et ne sont jamais fusionnés. Les équipes Owners et Admin, qui ne peuvent pas être renommées, ne sont reprises que sous leur nom exact. Un groupe renommé dans votre fournisseur d'identité renomme sa propre équipe, même vers un nom que porte une autre équipe.
 
 :::details Schéma utilisateur SCIM
 ```json
@@ -394,14 +394,14 @@ Sur OneUptime Cloud, le provisionnement SCIM ne fonctionne pleinement que tant q
 
 Rien n'est supprimé. Passez au plan **Scale** et les connexions fonctionnent de nouveau pleinement, telles quelles, avec le même jeton bearer et rien à reconfigurer dans votre fournisseur d'identité ; un changement de plan prend effet en moins d'une minute. Les fournisseurs d'identité continuent d'appeler selon leur propre calendrier : Okta liste les refus parmi ses erreurs de provisionnement, et Entra ID les affiche dans ses journaux de provisionnement et peut mettre en quarantaine une tâche qui échoue sans cesse, ce qui ralentit ses synchronisations — retraits compris — à environ une par jour. Relancez-y le provisionnement après la mise à niveau, pour que les personnes ajoutées entre-temps soient provisionnées.
 
-En dessous de **Scale**, **Paramètres du projet** > **Sécurité** > **SCIM**, ainsi que la page **SCIM** d'une page de statut, listent les connexions sous l'offre de mise à niveau du plan (**Connexions SCIM encore configurées**) et indiquent qu'elles ne font que retirer des personnes. Supprimez une connexion pour la retirer. Ajouter une connexion, en modifier une ou remplacer son jeton bearer nécessite **Scale**. La liste n'affiche pas les jetons bearer, et seuls les propriétaires du projet peuvent lire un jeton, quel que soit le plan.
+En dessous de **Scale**, **Paramètres du projet** > **Sécurité** > **SCIM**, ainsi que la page **SCIM** d'une page de statut, listent les connexions sous l'offre de mise à niveau du plan (**Connexions SCIM encore configurées**) et indiquent qu'elles ne font que retirer des personnes. Supprimez une connexion pour la retirer. Ajouter une connexion, en modifier une ou remplacer son jeton bearer nécessite **Scale**. La liste n'affiche pas les jetons bearer : OneUptime n'en conserve qu'un hachage, quel que soit le plan.
 
 ## Dépannage
 
 Commencez par l'onglet **Journaux** de **Paramètres du projet** > **Sécurité** > **SCIM** (ou de la page **SCIM** de la page de statut). Il liste les requêtes SCIM envoyées par votre fournisseur d'identité, avec leur statut, et **Voir les détails** montre la requête et la réponse d'OneUptime.
 
 :::details Entra ID : Test Connection échoue
-Vérifiez que **Tenant URL** est exactement la **SCIM Base URL** affichée par OneUptime, et que **Secret Token** est le **Bearer Token** actuel. Après **Réinitialiser le jeton Bearer**, l'ancien jeton ne fonctionne plus.
+Vérifiez que **Tenant URL** est exactement l'**URL de base SCIM** affichée par OneUptime, et que **Secret Token** est le **Jeton Bearer** actuel. Après **Réinitialiser le jeton Bearer**, l'ancien jeton ne fonctionne plus.
 :::
 
 :::details Okta : le test des identifiants API échoue, ou les requêtes reçoivent 401 Unauthorized
@@ -437,20 +437,24 @@ Le déprovisionnement peut être demandé par une requête DELETE ou en réglant
 Oui, SCIM et SSO sont des fonctionnalités indépendantes. Vous pouvez utiliser SCIM pour le provisionnement des utilisateurs tout en leur permettant de se connecter avec leurs mots de passe OneUptime ou toute autre méthode d'authentification.
 :::
 
+:::details Où puis-je revoir le jeton bearer d'une connexion ?
+Nulle part : OneUptime n'en conserve qu'un hachage, donc ni le tableau de bord ni l'API ne peuvent l'afficher à nouveau, à un Propriétaire du projet comme à quiconque. Il est affiché une seule fois, quand la connexion est ajoutée ou que son jeton est réinitialisé. Si vous ne l'avez plus, sélectionnez **Réinitialiser le jeton Bearer** : le nouveau jeton est affiché une seule fois, et l'ancien cesse aussitôt de fonctionner, donnez donc le nouveau à votre fournisseur d'identité. Via l'API, la réponse à la création contient le jeton une seule fois, une écriture de `bearerToken` le remplace, et aucune lecture ne le renvoie.
+:::
+
 :::details Comment gérer les utilisateurs qui existent déjà dans OneUptime ?
 Lorsque SCIM tente de créer un utilisateur qui existe déjà (correspondance par e-mail), OneUptime ne crée pas d'utilisateur en double. La suite dépend de l'endroit où OneUptime s'exécute :
 
 - **Auto-hébergé** : l'utilisateur existant est ajouté immédiatement aux équipes par défaut configurées (ou à l'équipe du groupe, avec les groupes Push).
-- **OneUptime Cloud** : Un compte OneUptime appartient à la personne, et non à un projet en particulier ; SCIM ne peut donc pas faire de quelqu'un un membre de votre projet de sa propre autorité. L'utilisateur existant est plutôt **invité** dans les équipes et reçoit l'e-mail d'invitation habituel. Il rejoint le projet lorsqu'il accepte les invitations depuis **Invitations au projet** dans OneUptime, ou lorsqu'il confirme l'authentification unique (SSO) de votre projet depuis l'e-mail que OneUptime envoie lors de sa première connexion SSO. D'ici là, il apparaît comme en attente. Il en va de même lorsqu'un groupe ajoute un utilisateur existant qui n'est pas encore membre de votre projet.
+- **OneUptime Cloud** : Un compte OneUptime appartient à la personne, et non à un projet en particulier ; SCIM ne peut donc pas faire de quelqu'un un membre de votre projet de sa propre autorité. L'utilisateur existant est plutôt **invité** dans les équipes et reçoit l'e-mail d'invitation habituel, comme un utilisateur que SCIM crée. Il rejoint le projet lorsqu'il accepte les invitations depuis **Invitations au projet** dans OneUptime, ou lorsqu'il confirme l'authentification unique (SSO) de votre projet depuis l'e-mail que OneUptime envoie lors de sa première connexion SSO. D'ici là, il apparaît comme en attente, sous le nom envoyé par votre fournisseur d'identité, si bien que la liste des utilisateurs de votre projet est la même, que la personne ait déjà eu un compte OneUptime ou non. Il en va de même lorsqu'un groupe ajoute une personne qui n'est pas encore membre de votre projet.
 
-Les utilisateurs que SCIM crée lui-même et les utilisateurs qui sont membres de votre projet sont ajoutés immédiatement dans les deux cas. Confirmer le SSO de votre projet fait de quelqu'un un membre ; il est donc lui aussi ajouté immédiatement. Une personne qui a quitté votre projet depuis est invitée de nouveau.
+Les utilisateurs qui sont membres de votre projet sont ajoutés immédiatement dans les deux cas, et, sur une installation auto-hébergée, les utilisateurs que SCIM crée lui-même le sont aussi. Confirmer le SSO de votre projet fait de quelqu'un un membre ; il est donc lui aussi ajouté immédiatement. Une personne qui a quitté votre projet depuis est invitée de nouveau.
 :::
 
 :::details SCIM peut-il modifier l'adresse e-mail ou le nom d'un utilisateur ?
 L'adresse e-mail d'un compte OneUptime est celle avec laquelle cette personne se connecte à chacun des projets dont elle fait partie, et celle où arrivent ses liens de réinitialisation du mot de passe. Par conséquent :
 
 - **OneUptime Cloud** : SCIM ne modifie jamais une adresse e-mail. Une requête qui en modifierait une aboutit quand même : la connexion conserve l'adresse envoyée par votre fournisseur d'identité, et répond avec elle, tandis que le compte garde l'adresse avec laquelle il se connecte. Les journaux SCIM de la connexion indiquent que la modification n'a pas été appliquée. Demandez à l'utilisateur de modifier son adresse depuis son propre profil OneUptime.
-- **Auto-hébergé** : SCIM ne modifie l'adresse e-mail que d'un utilisateur qui a rejoint ce projet, n'appartient à aucun autre projet et n'est pas administrateur OneUptime. Pour tous les autres, la connexion conserve la nouvelle adresse et le compte la sienne, comme sur OneUptime Cloud.
+- **Auto-hébergé** : SCIM ne modifie l'adresse e-mail que d'un utilisateur qui a rejoint ce projet, n'appartient à aucun autre projet et n'est pas administrateur OneUptime. Pour tous les autres, la connexion conserve la nouvelle adresse et le compte la sienne, comme sur OneUptime Cloud. Il en va de même pour une adresse avec laquelle un autre compte OneUptime se connecte déjà.
 
 Les noms suivent partout la même règle : SCIM ne met à jour le nom que d'un utilisateur qui a rejoint ce projet, n'appartient à aucun autre projet et n'est pas administrateur OneUptime. Pour tous les autres, le nom reste tel quel et le reste de la requête aboutit quand même.
 :::

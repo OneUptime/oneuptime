@@ -1,4 +1,6 @@
 import EventStatBar from "../EventView/EventStatBar";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import EventStatTile from "../EventView/EventStatTile";
 import SloBudgetBar, { SLO_BUDGET_TIER_TEXT_CLASS } from "./SloBudgetBar";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -6,19 +8,15 @@ import IconProp from "Common/Types/Icon/IconProp";
 import StatusBadge, {
   StatusBadgeType,
 } from "Common/UI/Components/StatusBadge/StatusBadge";
+import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import {
-  formatDurationCompact,
-  formatErrorBudgetRemainingOfTotal,
-} from "Common/Utils/Slo/SloDuration";
-import { SLO_CURRENT_BURN_RATE_WINDOW_MINUTES } from "Common/Utils/Slo/SloEvaluation";
+  SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES,
+  SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
+} from "Common/Utils/Slo/SloEvaluation";
 import { getSloBudgetTier, SloBudgetTier } from "Common/Utils/Slo/SloHealth";
-import {
-  getSloBudgetRemainingText,
-  getSloTargetText,
-} from "Common/Utils/Slo/SloOverviewText";
+import { getSloBudgetRemainingText } from "Common/Utils/Slo/SloOverviewText";
 import {
   getRollingWindowFill,
-  getSliDeltaText,
   getSloBudgetRunway,
   isBurnRateAtOrAboveThreshold,
   isSliBelowTarget,
@@ -32,21 +30,48 @@ import {
   formatSloPercent,
   SLO_NOT_EVALUATED_TEXT,
 } from "Common/Utils/Slo/SloWidgetFormat";
+import {
+  getInlineSeparator,
+  SentenceOptions,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getErrorBudgetRemainingOfTotalInLanguage,
+  getRollingWindowFillTextInLanguage,
+  getSliDeltaTextInLanguage,
+  getSloBudgetRemainingTextInLanguage,
+  getSloBudgetRunwayTextInLanguage,
+  SloBudgetRunwayText,
+} from "./SloOverviewTextInLanguage";
+import {
+  getRequestBudgetRemainingOfTotalInLanguage,
+  getRequestBudgetRemainingSecondsEquivalent,
+  getRequestWindowFill,
+} from "./SloRequestTextInLanguage";
+import { isEventSliType } from "Common/Utils/Slo/SloRequestSli";
 import React, { FunctionComponent, ReactElement } from "react";
 
 export interface ComponentProps {
   slo: ServiceLevelObjective;
   /*
-   * The lowest threshold among the SLO's ENABLED burn rate rules, or null.
-   * The page already loads the rules for its sidebar, so it is passed in
-   * rather than fetched a second time.
+   * The lowest threshold among the SLO's ENABLED burn rate rules that the
+   * last hour can speak for - those that look back no longer than
+   * SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES - or null. The page
+   * already loads the rules for its sidebar, so it is passed in rather than
+   * fetched a second time.
    */
   lowestEnabledBurnRateThreshold: number | null;
   now: Date;
   className?: string | undefined;
 }
 
-const EM_DASH: string = "—";
+/*
+ * The tiles' notes are drawn and nothing else, so each value in them (a
+ * "99.9%", a "1h") is set apart from the words around it: in an Arabic note
+ * a figure keeps its place in the sentence.
+ */
+const NOTE_OPTIONS: SentenceOptions = { setsValuesApart: true };
 
 const RUNWAY_TONE_TEXT_CLASS: Record<SloProjectionTone, string> = {
   [SloProjectionTone.Neutral]: "text-gray-900",
@@ -68,32 +93,53 @@ const RUNWAY_TONE_TEXT_CLASS: Record<SloProjectionTone, string> = {
 const SloKpiStrip: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const slo: ServiceLevelObjective = props.slo;
 
   // ---- SLI -----------------------------------------------------------------
 
-  const sliText: string | null = formatSloPercent(slo.currentSliPercentage);
+  // Every figure on the strip is written the reader's way: "99,874 %" in German.
+  const sliText: string | null = formatSloPercent(
+    slo.currentSliPercentage,
+    undefined,
+    translator,
+  );
   const isBelowTarget: boolean = isSliBelowTarget({
     currentSliPercentage: slo.currentSliPercentage,
     targetPercentage: slo.targetPercentage,
   });
 
-  const targetText: string | null = getSloTargetText(slo.targetPercentage);
+  const targetText: string | null = formatSloPercent(
+    slo.targetPercentage,
+    undefined,
+    translator,
+  );
 
   const sliDescription: string =
     sliText === null
       ? targetText
-        ? `${targetText} · not evaluated yet`
-        : SLO_NOT_EVALUATED_TEXT
-      : getSliDeltaText({
-          currentSliPercentage: slo.currentSliPercentage,
-          targetPercentage: slo.targetPercentage,
-        }) || "No target set";
+        ? translator.translateTemplate(
+            "Target {{target}} · not evaluated yet",
+            {
+              target: targetText,
+            },
+            NOTE_OPTIONS,
+          )
+        : translator.translateTemplate(SLO_NOT_EVALUATED_TEXT)
+      : getSliDeltaTextInLanguage(
+          {
+            currentSliPercentage: slo.currentSliPercentage,
+            targetPercentage: slo.targetPercentage,
+          },
+          translator,
+          NOTE_OPTIONS,
+        ) || translator.translateTemplate("No target set");
 
   // ---- Error budget ----------------------------------------------------------
 
-  const budgetText: string | null = getSloBudgetRemainingText(
-    slo.errorBudgetRemainingPercentage,
+  const budgetText: string | null = getSloBudgetRemainingTextInLanguage(
+    getSloBudgetRemainingText(slo.errorBudgetRemainingPercentage, translator),
+    translator,
   );
 
   const budgetTier: SloBudgetTier = getSloBudgetTier({
@@ -101,34 +147,76 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
     atRiskThresholdPercentage: slo.atRiskThresholdPercentage,
   });
 
-  const windowFill: SloRollingWindowFill | null = getRollingWindowFill({
+  /*
+   * A request SLO's budget is counted in requests, and its window fills as
+   * OneUptime counts its services' older requests (SloRequestTextInLanguage).
+   */
+  const isRequestSlo: boolean = isEventSliType(slo.sliType);
+
+  const requestCounting: Parameters<typeof getRequestWindowFill>[0] = {
+    sliType: slo.sliType,
     windowType: slo.windowType,
     windowDays: slo.windowDays,
-    targetPercentage: slo.targetPercentage,
-    errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
-    multiMonitorMode: slo.multiMonitorMode,
-  });
+    timezone: slo.timezone,
+    firstAccumulatedBucketStartAt: slo.firstAccumulatedBucketStartAt,
+    lastAccumulatedBucketEndAt: slo.lastAccumulatedBucketEndAt,
+  };
 
-  let budgetFallbackText: string = SLO_NOT_EVALUATED_TEXT;
+  const windowFill: SloRollingWindowFill | null = isRequestSlo
+    ? getRequestWindowFill(requestCounting)
+    : getRollingWindowFill({
+        windowType: slo.windowType,
+        windowDays: slo.windowDays,
+        targetPercentage: slo.targetPercentage,
+        errorBudgetTotalSeconds: slo.errorBudgetTotalSeconds,
+        multiMonitorMode: slo.multiMonitorMode,
+      });
+
+  let budgetFallbackText: string = translator.translateTemplate(
+    SLO_NOT_EVALUATED_TEXT,
+  );
 
   if (budgetText !== null) {
     if (
       typeof slo.errorBudgetRemainingPercentage === "number" &&
       slo.errorBudgetRemainingPercentage < 0
     ) {
-      budgetFallbackText = "Allowed downtime has been exceeded";
+      budgetFallbackText = translator.translateTemplate(
+        "Allowed downtime has been exceeded",
+      );
     } else if (slo.errorBudgetRemainingPercentage === 0) {
-      budgetFallbackText = "All allowed downtime has been used";
+      budgetFallbackText = translator.translateTemplate(
+        "All allowed downtime has been used",
+      );
     } else {
-      budgetFallbackText = "Remaining share of the allowed downtime";
+      budgetFallbackText = translator.translateTemplate(
+        "Remaining share of the allowed downtime",
+      );
     }
   }
 
-  const budgetDurationText: string =
-    formatErrorBudgetRemainingOfTotal({
-      remainingSeconds: slo.errorBudgetRemainingSeconds,
-      totalSeconds: slo.errorBudgetTotalSeconds,
-    }) ?? budgetFallbackText;
+  const requestBudgetText: string | null = isRequestSlo
+    ? getRequestBudgetRemainingOfTotalInLanguage(
+        {
+          sliType: slo.sliType,
+          remainingEvents: slo.errorBudgetRemainingEvents,
+          totalEvents: slo.errorBudgetTotalEvents,
+        },
+        translator,
+        NOTE_OPTIONS,
+      )
+    : null;
+
+  const budgetDurationText: string = isRequestSlo
+    ? requestBudgetText ?? translator.translateTemplate(SLO_NOT_EVALUATED_TEXT)
+    : getErrorBudgetRemainingOfTotalInLanguage(
+        {
+          remainingSeconds: slo.errorBudgetRemainingSeconds,
+          totalSeconds: slo.errorBudgetTotalSeconds,
+        },
+        translator,
+        NOTE_OPTIONS,
+      ) ?? budgetFallbackText;
 
   /*
    * A young rolling window's budget is still growing, which is why its
@@ -136,12 +224,19 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
    */
   const budgetDescription: string =
     budgetText !== null && windowFill && windowFill.isNotYetFull
-      ? `${budgetDurationText} · ${windowFill.label.toLowerCase()}`
+      ? `${budgetDurationText}${getInlineSeparator(
+          translator.language,
+        )}${getRollingWindowFillTextInLanguage(windowFill, translator, {
+          afterOtherWords: true,
+        })}`
       : budgetDurationText;
 
   // ---- Burn rate -------------------------------------------------------------
 
-  const burnRateText: string | null = formatSloBurnRate(slo.currentBurnRate);
+  const burnRateText: string | null = formatSloBurnRate(
+    slo.currentBurnRate,
+    translator,
+  );
 
   const isAtOrAboveRuleThreshold: boolean = isBurnRateAtOrAboveThreshold({
     burnRate: slo.currentBurnRate,
@@ -160,27 +255,78 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
     burnRateClassName = "text-amber-700";
   }
 
-  const burnRateWindowText: string = formatDurationCompact(
+  const burnRateWindowText: string = formatDurationCompactInLanguage(
     SLO_CURRENT_BURN_RATE_WINDOW_MINUTES * 60,
+    translator.language,
   );
+
+  // A rule that looks back further is not compared with the last hour.
+  const comparableLongWindowText: string = formatDurationCompactInLanguage(
+    SLO_CURRENT_BURN_RATE_COMPARABLE_LONG_WINDOW_MINUTES * 60,
+    translator.language,
+  );
+
+  /*
+   * The "1×" is a burn rate like the one above it, so it is written by the
+   * same formatter: "1×" in English, Persian's "۱" with its "×" on the same
+   * side as every other burn rate on the page. Written in the words, a
+   * Persian "۱×" in a sentence read right to left was drawn "×۱" (#6924).
+   */
+  const sustainableBurnRateText: string =
+    formatSloBurnRate(1, translator) || "1×";
 
   const burnRateDescription: string =
     burnRateText === null
-      ? SLO_NOT_EVALUATED_TEXT
-      : `Over the last ${burnRateWindowText} · 1× spends the budget exactly over the window`;
+      ? translator.translateTemplate(SLO_NOT_EVALUATED_TEXT)
+      : translator.translateTemplate(
+          "Over the last {{window}} · {{rate}} spends the budget exactly over the window",
+          { window: burnRateWindowText, rate: sustainableBurnRateText },
+          NOTE_OPTIONS,
+        );
 
   // ---- Runway ----------------------------------------------------------------
+
+  /*
+   * A request SLO's runway is projected from the share of its budget left
+   * over the time its counts cover, as if that share were time - which it
+   * is at steady traffic (getRequestBudgetRemainingSecondsEquivalent).
+   */
+  const runwayRemainingSeconds: number | undefined | null = isRequestSlo
+    ? getRequestBudgetRemainingSecondsEquivalent({
+        ...requestCounting,
+        targetPercentage: slo.targetPercentage,
+        errorBudgetRemainingPercentage: slo.errorBudgetRemainingPercentage,
+      })
+    : slo.errorBudgetRemainingSeconds;
 
   const runway: SloBudgetRunway = getSloBudgetRunway({
     windowType: slo.windowType,
     windowDays: slo.windowDays,
     timezone: slo.timezone,
     targetPercentage: slo.targetPercentage,
-    multiMonitorMode: slo.multiMonitorMode,
-    errorBudgetRemainingSeconds: slo.errorBudgetRemainingSeconds,
+    multiMonitorMode: isRequestSlo ? undefined : slo.multiMonitorMode,
+    errorBudgetRemainingSeconds: runwayRemainingSeconds,
     currentBurnRate: slo.currentBurnRate,
     now: props.now,
   });
+
+  const timeRunwayText: SloBudgetRunwayText = getSloBudgetRunwayTextInLanguage(
+    {
+      runway: runway,
+      errorBudgetRemainingSeconds: runwayRemainingSeconds,
+      windowDays: slo.windowDays,
+    },
+    translator,
+    NOTE_OPTIONS,
+  );
+
+  // An overspent request budget says by how many requests, never a duration.
+  const runwayText: SloBudgetRunwayText =
+    isRequestSlo &&
+    runway.kind === SloBudgetRunwayKind.Overspent &&
+    requestBudgetText
+      ? { ...timeRunwayText, description: requestBudgetText }
+      : timeRunwayText;
 
   const isRunwayPlaceholder: boolean =
     runway.kind === SloBudgetRunwayKind.NotEvaluated ||
@@ -195,9 +341,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
           label="SLI"
           icon={IconProp.Activity}
           value={
-            sliText === null ? (
-              <span className="text-gray-400">{EM_DASH}</span>
-            ) : (
+            sliText === null ? undefined : (
               <span
                 className={isBelowTarget ? "text-red-700" : "text-gray-900"}
               >
@@ -216,7 +360,7 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
           value={
             <div>
               <span className={SLO_BUDGET_TIER_TEXT_CLASS[budgetTier]}>
-                {budgetText ?? EM_DASH}
+                {budgetText ?? <EmptyFigure />}
               </span>
               <SloBudgetBar
                 className="mb-1 mt-2"
@@ -236,17 +380,24 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
           label="Burn rate"
           icon={IconProp.Fire}
           value={
-            burnRateText === null ? (
-              <span className="text-gray-400">{EM_DASH}</span>
-            ) : (
+            burnRateText === null ? undefined : (
               <span className="inline-flex flex-wrap items-center gap-2">
                 <span className={burnRateClassName}>{burnRateText}</span>
                 {isAtOrAboveRuleThreshold ? (
                   <span
                     data-testid="slo-kpi-burn-rate-badge"
-                    title={`The last ${burnRateWindowText}'s burn is at or above ${formatSloBurnRate(
-                      props.lowestEnabledBurnRateThreshold,
-                    )}, the lowest threshold among this SLO's enabled burn rate rules.`}
+                    title={translator.translateTemplate(
+                      "The burn over the last {{window}} is at or above {{threshold}}, the lowest threshold among this SLO's enabled burn rate rules that look back {{longWindow}} or less.",
+                      {
+                        window: burnRateWindowText,
+                        threshold:
+                          formatSloBurnRate(
+                            props.lowestEnabledBurnRateThreshold,
+                            translator,
+                          ) || "",
+                        longWindow: comparableLongWindowText,
+                      },
+                    )}
                   >
                     <StatusBadge
                       text="Rule threshold reached"
@@ -268,17 +419,17 @@ const SloKpiStrip: FunctionComponent<ComponentProps> = (
           label="Budget runway"
           icon={IconProp.Clock}
           value={
-            <span
-              className={
-                isRunwayPlaceholder
-                  ? "text-gray-400"
-                  : RUNWAY_TONE_TEXT_CLASS[runway.tone]
-              }
-            >
-              {runway.value}
-            </span>
+            /*
+             * A runway not worked out is the figure's quiet dash, read out
+             * as "Not set", as the strip's other tiles draw theirs (#8262).
+             */
+            isRunwayPlaceholder ? undefined : (
+              <span className={RUNWAY_TONE_TEXT_CLASS[runway.tone]}>
+                {getValueOrQuietDash(runwayText.value)}
+              </span>
+            )
           }
-          description={runway.description}
+          description={runwayText.description}
         />
       </EventStatBar>
     </div>

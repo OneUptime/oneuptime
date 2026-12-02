@@ -34,19 +34,19 @@ Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Bere
 :::details Was kann ich in der App tun?
 - **Home**: was im Projekt Aufmerksamkeit braucht: aktive Vorfälle und Warnungen, offene Sicherheitsfälle, wenn Ihre Rolle Ihnen Zugriff darauf gibt, Monitore mit Problemen und gruppierte Ereignisse.
 - **Monitors**: alle Monitore, nach Zustand gefiltert, mit ihren Details.
-- **Inbox**: Vorfälle und Warnungen, und die Episoden, die sie gruppieren. Öffnen Sie einen Eintrag, um **Acknowledge**, **Resolve** oder **Add Note** zu wählen. Gibt Ihre Rolle Ihnen Zugriff auf die Sicherheitsfälle des Projekts, listet **Security** die offenen: Öffnen Sie einen, um einen Playbook-Schritt, der auf Genehmigung wartet, mit **Approve** oder **Reject** zu entscheiden, den Fall mit **Assign to me** zu übernehmen oder **Close case** zu wählen.
+- **Inbox**: Vorfälle und Warnungen, und die Episoden, die sie gruppieren. Öffnen Sie einen Eintrag, um **Acknowledge**, **Resolve** oder **Add Note** zu wählen. Gibt Ihre Rolle Ihnen Zugriff auf die Sicherheitsfälle des Projekts, listet **Security** die offenen: Öffnen Sie einen, um einen Playbook-Schritt, der auf Genehmigung wartet, mit **Approve** oder **Reject** zu entscheiden, den Fall mit **Assign to me** zu übernehmen oder **Close case** zu wählen. Ein Schritt, der auf Genehmigung wartet, zeigt, was er tun wird und welche Belege dahinterstehen, und **Undo** gibt frei, was ein Playbook eingedämmt hat.
 - **On-Call**: ob Sie Bereitschaft haben und bis wann, wer sonst, die Alarme, die an Sie gingen, und **Cover for me**, das Ihre Alarme für eine Weile an eine Kollegin oder einen Kollegen übergibt.
-- **Settings**: Ihre Projekte und Single Sign-On, das Aussehen, kritische Warnungen und der Alarmton, **Biometrics Login**, Ihr Bereitschafts-Kalenderfeed und **Log Out**.
+- **Settings**: Ihre Projekte und Single Sign-On, das Aussehen, kritische Warnungen und der Alarmton, **Biometric Unlock**, Ihr Bereitschafts-Kalenderfeed und **Sign Out**.
 
 Alles andere finden Sie im Dashboard.
 :::
 
 :::details Kann ich einen Alarm direkt in der Benachrichtigung bestätigen?
-Nein. Tippen Sie auf die Benachrichtigung: Die App öffnet den Vorfall, die Warnung, die Episode oder den Sicherheitsfall, um den es geht, im richtigen Projekt, und dort bestätigen Sie. Ist die App gesperrt oder sind Sie abgemeldet, öffnet sie den Alarm, sobald Sie drin sind.
+Ja. Drücken Sie auf einem iPhone lange auf die Benachrichtigung, oder klappen Sie sie unter Android auf: Ein Bereitschaftsalarm bietet **Acknowledge** und **Escalate**, eine Alarmierung, die Sie nur auf dem Laufenden hält, bietet **I've seen it**, und ein Testalarm bietet **Acknowledge test page**. Jede Aktion öffnet die App beim Eintrag, sobald das Telefon entsperrt ist, und tut dort, was dessen eigene Schaltfläche tut; vor dem Eskalieren fragt sie nach. Tippen Sie auf die Benachrichtigung selbst, öffnet die App den Vorfall, die Warnung, die Episode oder den Sicherheitsfall, um den es geht, im richtigen Projekt. Ist die App gesperrt oder sind Sie abgemeldet, öffnet sie die Warnung, sobald Sie drin sind.
 :::
 
 :::details Ist meine Anmeldung auf dem Telefon sicher?
-Die App spricht mit Ihrem OneUptime nur über HTTPS. Ihre Anmeldung liegt im eigenen Speicher der App auf dem Telefon, und **Log Out** löscht sie und meldet die Sitzung auch auf dem Server ab. Schalten Sie **Biometrics Login** ein, damit die App bei jedem Start nach Gesicht, Fingerabdruck oder Code fragt.
+Die App spricht mit Ihrem OneUptime nur über HTTPS. Ihre Anmeldung liegt im eigenen Speicher der App auf dem Telefon, und **Sign Out** löscht sie und meldet die Sitzung auch auf dem Server ab. Schalten Sie **Biometric Unlock** ein, damit die App bei jedem Start nach Gesicht, Fingerabdruck oder Code fragt.
 :::
 
 :::details Funktioniert die App offline?
@@ -64,7 +64,7 @@ Das braucht sie nicht. Die App lädt das Dashboard bei jedem Öffnen von Ihrem O
 :::
 
 :::details Kann sie mich wecken wie das Telefon?
-Nein. Browser können „Nicht stören“ oder einen Fokus nicht übergehen, eine Desktop-Benachrichtigung ist also nur so laut, wie der Computer es zulässt. Für Alarme, die Sie wecken müssen, nutzen Sie die mobile App mit kritischen Warnungen.
+Nein. Browser können „Nicht stören“ oder einen Fokus nicht übergehen, eine Desktop-Benachrichtigung ist also nur so laut, wie der Computer es zulässt. Für Warnungen, die Sie wecken müssen, nutzen Sie die mobile App mit kritischen Warnungen.
 :::
 
 :::details Funktioniert sie offline?
@@ -109,7 +109,7 @@ Die App konnte `https://<your-oneuptime>/api/status` nicht erreichen. Prüfen Si
 :::
 
 :::details „No SSO configuration found for the email“
-Keines der Projekte, denen diese E-Mail-Adresse angehört, hat Single Sign-On eingerichtet, oder die Adresse hat kein Konto auf diesem OneUptime. Prüfen Sie die E-Mail-Adresse, oder melden Sie sich mit Ihrem Passwort an. Anbieter, die Ihr Administrator für die ganze Installation eingerichtet hat, stehen vor dem E-Mail-Feld.
+Kein Projekt auf diesem OneUptime bietet bisher Single Sign-On für die Domain dieser E-Mail-Adresse an: Ein Projektinhaber oder Projektadministrator fügt die Domain dem SSO-Anbieter des Projekts hinzu, egal wem die Adresse gehört. Prüfen Sie die E-Mail-Adresse, oder melden Sie sich mit Ihrem Passwort an. Anbieter, die Ihr Administrator für die ganze Installation eingerichtet hat, stehen vor dem E-Mail-Feld.
 :::
 
 :::details Ein Sicherheitsschlüssel ist Ihr einziger zweiter Faktor
@@ -126,7 +126,7 @@ Passkeys brauchen eine Adresse Ihres OneUptime, die mit `https://` beginnt, und 
 - Prüfen Sie, dass das Telefon Benachrichtigungen von OneUptime On-Call erlaubt und dass „Nicht stören“ oder ein Fokus sie nicht zurückhält.
 - Prüfen Sie unter **Benutzereinstellungen → Benachrichtigungsmethoden** auf dem Tab **Push-Benachrichtigungen**, dass das Telefon aufgeführt ist, und senden Sie ihm eine **Testbenachrichtigung**.
 - Ist es mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind: siehe [Wenn sich ein Telefon neu registrieren muss](#wenn-sich-ein-telefon-neu-registrieren-muss).
-- Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Bereitschaftsregeln**: Sie entscheiden, welche Alarme welche Methode erreichen.
+- Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**: Sie entscheiden, welche Alarme welche Methode erreichen.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass der Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).
 :::
 
@@ -135,7 +135,7 @@ Stellen Sie die Akkunutzung der App in den Android-Einstellungen für OneUptime 
 :::
 
 :::details Kritische Warnungen durchbrechen den Stummmodus nicht
-Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was auf diesem Telefon fehlt. Prüfen Sie dann unter **Benutzereinstellungen → Bereitschaftsregeln**, dass die Bereitschaftsregel, die den Alarm geschickt hat, auf **Kritische Warnung** steht, nicht auf **Normal**. Jedes Telefon hat seinen eigenen Schalter.
+Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was auf diesem Telefon fehlt. Prüfen Sie dann unter **Benutzereinstellungen → Wie ich erreichbar bin**, dass die Bereitschaftsregel, die die Warnung geschickt hat, auf **Kritische Warnung** steht, nicht auf **Normal**. Jedes Telefon hat seinen eigenen Schalter.
 :::
 
 ### Desktop-App

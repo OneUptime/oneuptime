@@ -3,14 +3,18 @@ import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import MoreMenuSection from "Common/UI/Components/MoreMenu/MoreMenuSection";
 import Pill from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import useTranslateValue from "Common/UI/Utils/Translation";
 import { StateMoveList } from "Common/Utils/StateMove";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import React, { FunctionComponent, ReactElement } from "react";
 import LiveDuration from "./LiveDuration";
 import { getEventStateMenuStates } from "./EventStateMenu";
@@ -18,15 +22,19 @@ import EventStateTrack from "./EventStateTrack";
 import {
   EVENT_HEADER_BUTTONS_CLASS_NAME,
   EVENT_HEADER_CLASS_NAME,
+  EVENT_HEADER_EDITABLE_FACT_CLASS_NAME,
   EVENT_HEADER_FACT_CLASS_NAME,
+  EVENT_HEADER_FACT_EDIT_HINT_CLASS_NAME,
   EVENT_HEADER_FACT_LABEL_CLASS_NAME,
   EVENT_HEADER_FACT_LABEL_ICON_CLASS_NAME,
+  EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME,
   EVENT_HEADER_FACT_VALUE_CLASS_NAME,
   EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
   EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
   EVENT_HEADER_NOTICE_CLASS_NAMES,
   EVENT_HEADER_NUMBER_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
+  EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
   EVENT_HEADER_TOP_SECTION_CLASS_NAME,
   EventHeaderActionWidthInput,
   EventHeaderNoticeTone,
@@ -104,8 +112,25 @@ export interface EventPanelMenuItem {
  */
 export interface EventStatusFact {
   label: string;
+  /*
+   * The label is a name someone typed, not one of the product's words: the
+   * project's own name for its primary role ("Incident Lead") over the
+   * person who holds it. It is a line of its own that reads the way it is
+   * written (IsolatedLine): on an Arabic or Persian page an English role
+   * name wraps from its own start beside its icon, its brackets and full
+   * stops where they were typed. A built-in name ("Incident Commander") is
+   * still looked up in the reader's language first.
+   */
+  isLabelTyped?: boolean | undefined;
   value: string | ReactElement;
   icon?: IconProp | undefined;
+  /*
+   * The value is a control that changes it right there - the commander's
+   * name, which hands the role on (#10195) - marked with
+   * EVENT_HEADER_FACT_EDITOR_ATTRIBUTE: a pencil fades in after the label
+   * while that control is pointed at, focused or open.
+   */
+  isEditableInPlace?: boolean | undefined;
 }
 
 export interface ComponentProps {
@@ -177,7 +202,7 @@ export interface ComponentProps {
 const EventStatusPanel: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const { translateString } = useTranslateValue();
+  const { translateString, language } = useTranslateValue();
 
   /*
    * The states the panel draws and offers: an archived state only while
@@ -194,6 +219,24 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
     (state: EventStateItem) => {
       return state.id === props.currentStateId;
     },
+  );
+
+  /*
+   * How the state's and the severity's names read: OneUptime's default
+   * names looked up, the project's own as written - a state named "Open"
+   * is never the verb "Abrir" (Common/Utils/DefaultRecordNames). An
+   * incident's severity is one of the incident severities, an alert's of
+   * the alert severities; a scheduled maintenance event has none.
+   */
+  const isStateNameAsWritten: boolean = isRecordNameAsWritten(
+    props.stateList,
+    currentState?.name,
+  );
+  const isSeverityNameAsWritten: boolean = isRecordNameAsWritten(
+    props.stateList === StateListType.AlertState
+      ? StateListType.AlertSeverity
+      : StateListType.IncidentSeverity,
+    props.severity?.name,
   );
 
   /*
@@ -479,6 +522,11 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
               <MoreMenuItem
                 key={state.id}
                 text={state.name}
+                // As the state's badge reads it.
+                isUserContent={isRecordNameAsWritten(
+                  props.stateList,
+                  state.name,
+                )}
                 color={state.color}
                 onClick={() => {
                   props.onStateSelect!(state.id);
@@ -499,11 +547,19 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
   const pillTexts: Array<string> = [];
 
   if (currentState) {
-    pillTexts.push(translateLabel(currentState.name));
+    pillTexts.push(
+      isStateNameAsWritten
+        ? currentState.name
+        : translateLabel(currentState.name),
+    );
   }
 
   if (props.severity) {
-    pillTexts.push(translateLabel(props.severity.name));
+    pillTexts.push(
+      isSeverityNameAsWritten
+        ? props.severity.name
+        : translateLabel(props.severity.name),
+    );
   }
 
   if (props.isPrivate) {
@@ -609,6 +665,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
               <Pill
                 color={currentState.color || Black}
                 text={currentState.name}
+                isUserContent={isStateNameAsWritten}
                 tooltip="Current state"
               />
             )}
@@ -616,6 +673,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
               <Pill
                 color={props.severity.color || Black}
                 text={props.severity.name}
+                isUserContent={isSeverityNameAsWritten}
                 tooltip="Severity"
               />
             )}
@@ -626,7 +684,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                 icon={IconProp.Lock}
                 tooltip={
                   props.privateTooltip ||
-                  "Visible only to owners, owner teams, and project admins."
+                  "Visible only to owners, owner teams, and Project Admins."
                 }
               />
             )}
@@ -642,7 +700,26 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
               className={topRow.title}
               data-testid={EVENT_HEADER_TEST_IDS.title}
             >
-              {props.title}
+              {/*
+               * The title reads the way it is written. One that reads the
+               * other way from the page (an English title on an Arabic
+               * page) is a line of its own inside the heading
+               * (EVENT_HEADER_TITLE_WORDS_CLASS_NAME): it wraps from its
+               * own start and keeps its full stop at its own end, while
+               * the heading keeps its place and its whole width in the
+               * header. One that reads the page's way is drawn as it
+               * always was.
+               */}
+              {getLineDirection(props.title, language) ? (
+                <IsolatedLine
+                  as="span"
+                  text={props.title}
+                  className={EVENT_HEADER_TITLE_WORDS_CLASS_NAME}
+                  dataTestId={EVENT_HEADER_TEST_IDS.titleWords}
+                />
+              ) : (
+                props.title
+              )}
             </h2>
           )}
 
@@ -686,6 +763,7 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
           <div className="mt-4">
             <EventStateTrack
               states={states}
+              stateList={props.stateList}
               currentStateId={props.currentStateId}
             />
           </div>
@@ -701,7 +779,11 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
             return (
               <div
                 key={`${fact.label}-${index}`}
-                className={EVENT_HEADER_FACT_CLASS_NAME}
+                className={
+                  fact.isEditableInPlace
+                    ? `${EVENT_HEADER_FACT_CLASS_NAME} ${EVENT_HEADER_EDITABLE_FACT_CLASS_NAME}`
+                    : EVENT_HEADER_FACT_CLASS_NAME
+                }
               >
                 <dt className={EVENT_HEADER_FACT_LABEL_CLASS_NAME}>
                   {fact.icon && (
@@ -710,9 +792,33 @@ const EventStatusPanel: FunctionComponent<ComponentProps> = (
                       className={EVENT_HEADER_FACT_LABEL_ICON_CLASS_NAME}
                     />
                   )}
-                  <span className="min-w-0 break-words">
-                    {translateLabel(fact.label)}
-                  </span>
+                  {fact.isLabelTyped ? (
+                    <IsolatedLine
+                      as="span"
+                      text={translateLabel(fact.label)}
+                      className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}
+                    />
+                  ) : (
+                    <span className={EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME}>
+                      {translateLabel(fact.label)}
+                    </span>
+                  )}
+                  {/*
+                   * The value can be changed right there: a pencil after the
+                   * label while its control is pointed at, focused or open.
+                   */}
+                  {fact.isEditableInPlace && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="event-header-fact-edit-hint"
+                      className="inline-flex"
+                    >
+                      <Icon
+                        icon={IconProp.Pencil}
+                        className={EVENT_HEADER_FACT_EDIT_HINT_CLASS_NAME}
+                      />
+                    </span>
+                  )}
                 </dt>
                 <dd className={EVENT_HEADER_FACT_VALUE_CLASS_NAME}>
                   {fact.value}

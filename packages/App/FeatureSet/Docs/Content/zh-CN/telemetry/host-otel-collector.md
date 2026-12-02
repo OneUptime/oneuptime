@@ -37,6 +37,7 @@ flowchart TB
 | **Systemd 单元**（Linux） | `systemd` 接收器。 |
 | **服务**（Windows） | `windows_service` 接收器。 |
 | 清单项 | `resourcedetection` 处理器，以及 [你自行打上的属性](#清单属性ipmac序列号厂商型号固件)。 |
+| 它对应的云虚拟机 | `resourcedetection/cloud` 处理器：在 EC2 实例、Compute Engine 虚拟机或 Azure 虚拟机上，标明它是哪个云、账户、区域和实例。参见 [在云虚拟机上](#在云虚拟机上)。 |
 | **代理版本** | `resource` 处理器中的 `oneuptime.agent.version`。 |
 
 当一个携带 `host.name` 的批次同时携带 `hostmetrics` 或 `process` 指标，或 `os.type` 属性时，主机就会被注册。`resourcedetection` 处理器会设置所有这些属性，所以每份配置都把它放在第一位。仅有 `host.id` 或 `host.arch` 不会注册主机；携带 Kubernetes 身份（`k8s.cluster.name`、`k8s.node.name`、`k8s.pod.name`）的遥测会改为归入其集群：请使用 [Kubernetes 代理](/docs/telemetry/kubernetes-agent) 监视 Kubernetes 节点。
@@ -46,7 +47,7 @@ flowchart TB
 - 一个摄取密钥。在 **项目设置 → 遥测与 APM → 摄取密钥** 下创建一个并复制其值。Collector 会将其作为 `x-oneuptime-token` 标头发送。
 - 机器上的管理员权限：Linux 和 macOS 上的 `sudo`，Windows 上以管理员身份运行的 PowerShell。
 - 从机器到你的 OneUptime URL 的出站 HTTPS。
-- Collector 的 contrib 发行版 `otelcol-contrib`。核心 `otelcol` 构建缺少这些配置使用的接收器和处理器。`systemd` 接收器（Linux）从 v0.143.0 起可用，`windows_service` 接收器（Windows）从 v0.155.0 起可用；下面的命令会安装 v0.161.0，即 OneUptime 固定的版本。
+- Collector 的 contrib 发行版 `otelcol-contrib`。核心 `otelcol` 构建缺少这些配置使用的接收器和处理器。`systemd` 接收器（Linux）从 v0.143.0 起可用，`windows_service` 接收器（Windows）从 v0.155.0 起可用；下面的命令会安装 v0.165.0，即 OneUptime 固定的版本。
 
 ## 安装 Collector
 
@@ -99,10 +100,69 @@ receivers:
           process.memory.utilization:
             enabled: true
 
-  # The systemd journal: every unit's logs, info and above.
+  # The systemd journal: every unit's logs, info and above. Each line is sent
+  # as its message, at its level, with the unit it is about and - for a unit
+  # that failed - systemd's own result and exit status, which the Systemd
+  # Units page reads why it failed from. The rest of an entry (its command
+  # line, user and group ids, cursor) stays on this host.
   journald:
-    directory: /var/log/journal
     priority: info
+    # A line holding a control character arrives as text, not as numbers.
+    convert_message_bytes: true
+    operators:
+      # What systemd itself says about a unit comes from PID 1, naming it in UNIT.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT != nil'
+        from: body.UNIT
+        to: attributes["systemd.unit.name"]
+      - type: move
+        if: 'attributes["systemd.unit.name"] == nil and body._SYSTEMD_UNIT != nil'
+        from: body._SYSTEMD_UNIT
+        to: attributes["systemd.unit.name"]
+      # Why a unit failed, in systemd's words: its result and how its process ended.
+      - type: move
+        if: 'body._PID == "1" and body.UNIT_RESULT != nil'
+        from: body.UNIT_RESULT
+        to: attributes["systemd.unit.result"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_CODE != nil'
+        from: body.EXIT_CODE
+        to: attributes["systemd.unit.exit_code"]
+      - type: move
+        if: 'body._PID == "1" and body.EXIT_STATUS != nil'
+        from: body.EXIT_STATUS
+        to: attributes["systemd.unit.exit_status"]
+      - type: move
+        if: 'body.SYSLOG_IDENTIFIER != nil'
+        from: body.SYSLOG_IDENTIFIER
+        to: attributes["syslog.identifier"]
+      - type: move
+        if: 'body._PID != nil'
+        from: body._PID
+        to: attributes["process.pid"]
+      # The journal's priority as the line's severity: syslog's levels.
+      - type: severity_parser
+        if: 'body.PRIORITY != nil'
+        parse_from: body.PRIORITY
+        preset: none
+        overwrite_text: true
+        mapping:
+          fatal: "0"
+          error3: "1"
+          error2: "2"
+          error: "3"
+          warn: "4"
+          info2: "5"
+          info: "6"
+          debug: "7"
+      # Nothing else of the entry leaves the host: the message is the line.
+      - type: retain
+        fields:
+          - body.MESSAGE
+      - type: move
+        from: body.MESSAGE
+        to: body
+        on_error: send_quiet
 
   # Powers the Systemd Units tab (otelcol-contrib v0.143.0+).
   systemd:
@@ -136,11 +196,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -154,11 +231,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -234,11 +311,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -252,11 +346,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -342,11 +436,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -360,19 +471,19 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-每份配置都是仪表板在 **产品 → 基础设施 → 主机 → 文档** 下写出的那份，另外加了一条日志管道：处理器为 `resourcedetection`、`resource` 和 `batch`，导出器为 `otlphttp/oneuptime`。它没有设置 `service.name`，因此主机的遥测属于主机本身，归档为 `host/<hostname>`。只有当你希望它改为归入同名的遥测服务时，才在 `resource` 处理器中添加 `service.name`。
+每份配置都是仪表板在 **产品 → 基础设施 → 主机 → 文档** 下写出的那份，另外加了一条日志管道：处理器为 `resourcedetection`、`resourcedetection/cloud`、`resource` 和 `batch`，导出器为 `otlphttp/oneuptime`。它没有设置 `service.name`，因此主机的遥测属于主机本身，归档为 `host/<hostname>`。只有当你希望它改为归入同名的遥测服务时，才在 `resource` 处理器中添加 `service.name`。
 
 ### 安装并启动 Collector
 
@@ -381,7 +492,7 @@ service:
 在 Debian 或 Ubuntu 上：
 
 ```bash
-VERSION=0.161.0                      # the release OneUptime pins
+VERSION=0.165.0                      # the release OneUptime pins
 ARCH=$(dpkg --print-architecture)   # amd64 or arm64
 
 curl -fL -o /tmp/otelcol-contrib.deb \
@@ -392,7 +503,7 @@ sudo dpkg -i /tmp/otelcol-contrib.deb
 在 RHEL、CentOS、Fedora 或 Amazon Linux 上：
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol-contrib.rpm \
@@ -413,7 +524,7 @@ sudo systemctl status otelcol-contrib
 打包的单元以非特权的 `otelcol-contrib` 用户运行 Collector。`systemd-journal` 组使其能够读取 journal；要跟踪 `/var/log` 中的文件（在 Debian 和 Ubuntu 上可由 `adm` 组读取），也要加入该组。要让 `process` 抓取器看到其他用户的进程，请为它授予 `CAP_SYS_PTRACE` 能力。
 @tab macOS
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/')   # arm64 on Apple silicon, amd64 on Intel
 
 curl -fL -o /tmp/otelcol-contrib.tar.gz \
@@ -458,7 +569,7 @@ sudo launchctl list | grep otelcol-contrib
 在以管理员身份运行的 PowerShell 中，在包含 `config.yaml` 的文件夹里整体运行这段代码：每一行都依赖于其上方的变量。
 
 ```powershell
-$VERSION = "0.161.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
+$VERSION = "0.165.0"                          # the release OneUptime pins; v0.155.0+ has the Services tab
 $ARCH    = "amd64"                            # use "arm64" on ARM hosts
 $dest    = "C:\Program Files\otelcol-contrib"
 $tar     = "$env:TEMP\otelcol-contrib.tar.gz"
@@ -537,24 +648,26 @@ receivers:
 
 `start_at: end` 只读取新行；首次运行时若要从头读取文件，请使用 `beginning`。Collector 会记住在每个文件中的位置，因此重启后能正确继续。
 
-OneUptime 会扫描 error 和 fatal 级别的日志行中的堆栈跟踪，并将它们分组为主机下的 **异常**。为此，多行堆栈跟踪（Java、Python、.NET、Ruby）必须作为一条记录到达，这正是 `multiline` 的作用；没有它，每一帧都会成为单独的一条日志。如果你的应用程序能够自行写入 OpenTelemetry 的 `exception.type`、`exception.message` 和 `exception.stacktrace` 属性，那就更加可靠。
+OneUptime 会扫描 error 和 fatal 级别的日志行中的堆栈追踪，并将它们分组为主机下的 **异常**。为此，多行堆栈追踪（Java、Python、.NET、Ruby）必须作为一条记录到达，这正是 `multiline` 的作用；没有它，每一帧都会成为单独的一条日志。如果你的应用程序能够自行写入 OpenTelemetry 的 `exception.type`、`exception.message` 和 `exception.stacktrace` 属性，那就更加可靠。
 
 在 systemd 主机上，`/var/log/syslog` 和 `/var/log/messages` 重复了 journal 中已有的内容，所以只读其中之一。
 
 ### systemd journal
 
-在 systemd 主机上，`journald` 接收器在一个地方读取所有单元的日志，并带有它们的结构化字段。上面的 Linux 配置读取所有 `info` 及以上级别的日志；要缩小到部分单元：
+在 systemd 主机上，`journald` 接收器在一个地方读取所有单元的日志。上面的 Linux 配置读取所有 `info` 及以上级别的日志，它的 `operators` 把每个条目作为其消息、按其 syslog 级别、归入它所涉及的单元发送（`systemd.unit.name`）。对于失败的单元，它们还会加上 systemd 自己给出的结果和其进程的结束方式（`systemd.unit.result`、`systemd.unit.exit_code`、`systemd.unit.exit_status`），主机的 **Systemd 单元** 页面据此说明该单元失败的原因。条目的其他内容都不会离开机器：没有命令行、用户或游标。
+
+修改接收器时请保留这些 operators：没有它们，每一行都会作为完整的 journal 条目以 JSON 形式到达，不归入任何单元，失败单元的页面也就无法说明它失败的原因。要只读取部分单元，请在 `units` 下列出它们：
 
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       # Drop this list to ingest everything; restrict it to limit volume.
       - ssh.service
       - cron.service
       - nginx.service
     priority: info
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 该接收器运行每台 systemd 主机都有的 `journalctl`，Collector 的用户必须属于 `systemd-journal` 组。
@@ -587,7 +700,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
 ```
 
 该接收器首次随 `otelcol-contrib` v0.142.0 发布，而 v0.143.0 是第一个值得运行的版本。在更早的版本上，添加 `systemd` 会在启动时以 `'receivers' unknown type: "systemd"` 失败；唯独 v0.142.0 将其 CPU 指标命名为 `systemd.unit.cpu.time`，并在每个单元上查找 cgroup 统计信息，这会为每个非 `.service` 单元记录一个抓取错误。
@@ -689,7 +802,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
 标签匹配不区分大小写，因此已有的 `Production` 标签会被复用而不是重复创建，在 OneUptime 中添加的标签也永远不会被 Collector 删除。
@@ -736,7 +849,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
 ```
 
 把 `resource/oneuptime-hardware` 添加到你已有的处理器列表中，而不是把这一行粘贴覆盖原有的那行：去掉 `resource`，主机就会失去它的 **代理版本**。无论哪种方式，都要把 `resourcedetection` 放在第一位：正是它把批次关联到主机。
@@ -852,7 +965,7 @@ docker run -d \
   -e HOST_VAR=/hostfs/var \
   -e HOST_RUN=/hostfs/run \
   -e HOST_DEV=/hostfs/dev \
-  otel/opentelemetry-collector-contrib:0.161.0 \
+  otel/opentelemetry-collector-contrib:0.165.0 \
   --config /etc/otelcol-contrib/config.yaml
 ```
 
@@ -863,7 +976,7 @@ docker run -d \
 无法使用软件包时，解压静态二进制文件并为它创建一个专门的 systemd 单元：
 
 ```bash
-VERSION=0.161.0
+VERSION=0.165.0
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 
 curl -fL -o /tmp/otelcol.tar.gz \
@@ -928,11 +1041,11 @@ Kubernetes 节点在 OneUptime 中不是主机：它们的遥测带有 Kubernete
 ```yaml
 receivers:
   journald:
-    directory: /var/log/journal
     units:
       - ssh.service
       - nginx.service
     priority: warning # info and debug are dropped before export
+    # Keep convert_message_bytes and the operators of the config above.
 ```
 
 - 用 `query:` 把大流量的 `Security` 事件通道缩小到你审计的事件 ID（如 [Windows 事件日志](#windows-事件日志) 中所示），或者干脆去掉该通道。
@@ -1082,11 +1195,11 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [filter/drop-metrics, resourcedetection, resource, batch]
+      processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [filter/drop-low-severity, resourcedetection, resource, batch]
+      processors: [filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1153,11 +1266,28 @@ processors:
           enabled: true
         os.version:
           enabled: true
+  # On a cloud VM, stamps which cloud, account, Region and instance this
+  # host is, so the VM's page and this host's link to each other. Keeps the
+  # host's name; off a cloud it finds nothing and changes nothing.
+  resourcedetection/cloud:
+    detectors: [ec2, gcp, azure]
+    ec2:
+      resource_attributes:
+        host.name:
+          enabled: false
+    gcp:
+      resource_attributes:
+        host.name:
+          enabled: false
+    azure:
+      resource_attributes:
+        host.name:
+          enabled: false
   # The collector release this config is for: the host's Agent Version.
   resource:
     attributes:
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.0"
         action: upsert
   batch:
 
@@ -1171,14 +1301,23 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, resource, batch]
+      processors: [resourcedetection, resourcedetection/cloud, resource, batch]
       exporters: [otlphttp/oneuptime]
 ```
 
 需要时，再加回一条带有较窄 `filelog` 或 `journald` 接收器的 `logs` 管道。
 
 > [!CAUTION]
-> 注意你削减的内容。日志监视器需要日志到达，因此过滤掉某个严重性或通道会让监视它的监视器沉默，而 Host 警报模板需要 `*.utilization` 指标。削减你不会据此采取行动的数据，而不是监视器正在监视的数据，并在调整下一个杠杆之前，于一两天后在 **项目设置 → 账单和发票 → 使用历史** 下检查降幅（用量按天统计）。
+> 注意你削减的内容。日志监视器需要日志到达，因此过滤掉某个严重性或通道会让监视它的监视器沉默，而 Host 警报模板需要 `*.utilization` 指标。削减你不会据此采取行动的数据，而不是监视器正在监视的数据，并在调整下一个杠杆之前，于一两天后在 **项目设置 → 遥测与 APM → 用量** 下检查降幅（用量按天统计）。
+
+## 在云虚拟机上
+
+`resourcedetection/cloud` 处理器向虚拟机自己的元数据服务询问它是哪个云、账户、区域和实例，并打上 `cloud.provider`、`cloud.account.id`、`cloud.region` 和 `host.id`（设为云自己的实例 ID）。随后 OneUptime 会把该主机与其 [云连接](/docs/telemetry/cloud-accounts) 列出的虚拟机关联起来，使两边的页面互相链接，并按主机读取的内存判断虚拟机的规格：参见 [基于 OneUptime 自身读数的规格调整](/docs/telemetry/cloud-costs#基于-oneuptime-自身读数的规格调整)。
+
+- **主机保留自己的名称。** 每个云检测器的 `host.name` 都已关闭，因此 `host.name` 仍是 `system` 检测器打上的值，主机也保留自己的页面。
+- **不在云上时它什么也不做。** 在不属于任何云的机器上，每个检测器都找不到元数据服务，也不会打上任何属性。
+- **它不读取任何凭据。** 它只读取不需要凭据的元数据服务，也不读取虚拟机的任何标记或标签。
+- **容器可能访问不到它。** EC2 实例上 Docker 容器中的收集器，只有在实例允许第二个网络跃点时（其 `HttpPutResponseHopLimit` 为 2）才能访问元数据服务。
 
 ## 自托管 OneUptime 和代理服务器
 

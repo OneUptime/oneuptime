@@ -5,6 +5,7 @@ import ReplayChunkBuffer, {
 } from "./ChunkBuffer";
 import {
   CUSTOM_EVENT_TAG,
+  CUSTOM_SIGNAL_CUSTOM_EVENT_TAG,
   ERROR_CUSTOM_EVENT_TAG,
   IDENTIFY_CUSTOM_EVENT_TAG,
   IDLE_PAUSED_CUSTOM_EVENT_TAG,
@@ -33,6 +34,8 @@ import {
   SessionReplayChunkMeta,
   SessionReplayConsentMode,
   SessionReplayConsentState,
+  SessionReplayCustomSignalConfig,
+  SessionReplayCustomSignalPayload,
   SessionReplayDirective,
   SessionReplayIdlePausedPayload,
   SessionReplayIdleResumedPayload,
@@ -43,11 +46,17 @@ import {
   forgetReplayConfig,
   loadCachedReplayConfig,
   MobileReplayStartOptions,
+  mobileRequestHeaders,
   ResolvedReplayConfig,
   saveReplayConfig,
   ValidatedStartOptions,
   validateStartOptions,
 } from "./Config";
+import {
+  CustomSignalMatcher,
+  MobileCustomSignalHit,
+  readTapTargetTestIds,
+} from "./CustomSignals";
 import {
   createCustomEvent,
   createTouchEvent,
@@ -62,6 +71,18 @@ import {
   NativeViewTreeNode,
 } from "./NativeViewTree";
 import ReplayOutbox from "./Outbox";
+import MobileProductAnalytics, {
+  clearStoredProductAnalytics,
+  ProductAnalyticsDiagnostics,
+  ProductAnalyticsIdentity,
+} from "./ProductAnalytics";
+import {
+  PRODUCT_ANALYTICS_EVENTS_PATH,
+  PRODUCT_ANALYTICS_MAX_CONTEXT_VALUE_LENGTH,
+  PRODUCT_ANALYTICS_TABLET_MIN_SHORT_SIDE,
+  ProductAnalyticsWireContext,
+  toProductAnalyticsAppVersion,
+} from "./ProductAnalyticsContract";
 import {
   MAX_CAPTURE_REASON_LENGTH,
   MAX_CUSTOM_EVENT_NAME_LENGTH,
@@ -123,6 +144,13 @@ export interface MobileReplayDiagnostics {
   triggered: boolean;
   consentState: SessionReplayConsentState;
   pendingEvents: number;
+  /*
+   * Product analytics events (issue #6629): "off" when the application has
+   * them off or nothing runs, "on" while they are sent, else why they
+   * stopped; how many items are held to be sent, and how many events were
+   * dropped because too many were held.
+   */
+  productAnalytics: ProductAnalyticsDiagnostics;
   events: Array<MobileReplayDiagnosticEvent>;
 }
 
@@ -178,7 +206,23 @@ interface GlobalErrorUtils {
 
 const MAX_DIAGNOSTIC_EVENTS: number = 100;
 const TOUCH_MOVE_SAMPLE_MS: number = 50;
+
+/*
+ * A touch that ends within this many points of where it started is a tap,
+ * as React Native's own Pressable decides a press: a finger that slides
+ * further was scrolling or dragging, not tapping.
+ */
+export const TAP_SLOP_POINTS: number = 10;
+
+/* Touches followed at once for tap signals: more fingers than a hand has. */
+const MAX_TAP_CANDIDATES: number = 10;
 export const MOBILE_POLICY_REFRESH_INTERVAL_MS: number = 5 * 60_000;
+/*
+ * Subtract up to 60s of per-device jitter (4m-5m window) so mobile fleets
+ * spread policy refreshes instead of hitting /config in lockstep, while
+ * guaranteeing every active client still refreshes within the 5-minute SLA.
+ */
+export const MOBILE_POLICY_REFRESH_JITTER_MS: number = 60_000;
 type SessionRotationReason = "duration" | "idle" | "chunk-cap" | "identity";
 type PolicyRefreshReason = "consent" | "foreground" | "identity" | "periodic";
 type ChunkAppendOptions = NonNullable<
@@ -241,6 +285,23 @@ const SAFE_ERROR_NAMES: ReadonlySet<string> = new Set<string>([
   "TypeError",
   "URIError",
 ]);
+
+/*
+ * The text an error's signals are matched on: its message as thrown. Only
+ * ever compared on the device; never recorded or sent.
+ */
+function errorText(error: unknown): string {
+  if (typeof error === "string") {
+    return error;
+  }
+  if (error && typeof error === "object") {
+    const message: unknown = (error as { message?: unknown }).message;
+    if (typeof message === "string") {
+      return message;
+    }
+  }
+  return "";
+}
 
 function defaultNow(): number {
   return Date.now();
@@ -325,6 +386,9 @@ export default class MobileReplayRecorder {
   private readonly now: () => number;
   private readonly serializer: ViewTreeSerializer = new ViewTreeSerializer();
   private readonly chunkBuffer: ReplayChunkBuffer = new ReplayChunkBuffer();
+  /* The application's own tap, page, event and error signals (#6443, #6517). */
+  private readonly customSignalMatcher: CustomSignalMatcher =
+    new CustomSignalMatcher();
   private readonly rollingBuffer: RollingReplayBuffer =
     new RollingReplayBuffer();
   private diagnosticsStatus: MobileReplayStatus = "idle";
@@ -419,6 +483,8 @@ export default class MobileReplayRecorder {
   private appStateQueue: Promise<void> = Promise.resolve();
   private acceptingEvents: boolean = false;
   private lastPolicyRefreshAtUnixMs: number = 0;
+  private nextPolicyRefreshIntervalMs: number =
+    MOBILE_POLICY_REFRESH_INTERVAL_MS;
   private policyRefreshPromise: Promise<boolean> | null = null;
   private identityQueue: Promise<void> = Promise.resolve();
   private identityCancellationEpoch: number = 0;
@@ -431,6 +497,17 @@ export default class MobileReplayRecorder {
   private readonly suppressedTouchPointers: Set<string> = new Set<string>();
   private unidentifiedTouchCount: number = 0;
   private unidentifiedTouchPrivate: boolean = false;
+  /*
+   * Each touch still down that may yet be a tap, for the application's tap
+   * signals (issue #6517): where it started and on which view.
+   */
+  private readonly tapCandidates: Map<
+    string,
+    { x: number; y: number; targetTag: number | undefined }
+  > = new Map<
+    string,
+    { x: number; y: number; targetTag: number | undefined }
+  >();
 
   /*
    * When the person last did something: a touch (any touch - one inside a
@@ -483,6 +560,21 @@ export default class MobileReplayRecorder {
    */
   private softKeyboardVisible: boolean = false;
   private keyboardSubscriptions: Array<KeyboardSubscription> = [];
+
+  /*
+   * Product analytics events (issue #6629, src/ProductAnalytics.ts): beside
+   * the recording, from every session the policy lets the recorder run in,
+   * recorded or not. Null while the application has them off.
+   */
+  private analytics: MobileProductAnalytics | null = null;
+
+  /*
+   * The replay sample left the session out under "Always": nothing of it
+   * is recorded, but its product analytics events are still sent - and,
+   * nothing else moving the session, they are what keeps it alive
+   * (ReplaySessionStore.continueSession), as the browser recorder does.
+   */
+  private analyticsOnly: boolean = false;
 
   public constructor(dependencies: MobileReplayRecorderDependencies = {}) {
     this.storage = dependencies.storage ?? defaultReplayStorage;
@@ -583,6 +675,9 @@ export default class MobileReplayRecorder {
     this.resetTouchSequences();
     this.idlePause = null;
     this.idleResumeBacklog = null;
+    this.customSignalMatcher.reset();
+    /* A run before this one (an unsampled session's events) ends here. */
+    this.stopProductAnalytics();
     const validated: ValidatedStartOptions | null =
       validateStartOptions(options);
     if (!validated) {
@@ -659,6 +754,9 @@ export default class MobileReplayRecorder {
     }
     /* A cached policy is refreshed at the first chance, not in five minutes. */
     this.lastPolicyRefreshAtUnixMs = configFromCache ? 0 : this.now();
+    this.nextPolicyRefreshIntervalMs =
+      MOBILE_POLICY_REFRESH_INTERVAL_MS -
+      Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
     this.policyStale = configFromCache;
 
     const sessionStore: ReplaySessionStore = new ReplaySessionStore(
@@ -697,12 +795,31 @@ export default class MobileReplayRecorder {
      * and pause on its very first capture.
      */
     this.lastInputUnixMs = nowUnixMs;
+
+    /*
+     * Product analytics (issue #6629) start before the replay sample is
+     * read: a session it leaves out records nothing, but its events still
+     * count. Their context needs the app's metadata, read first.
+     */
+    let metadataRead: boolean = false;
+    if (config.productAnalytics.enabled) {
+      if (!(await this.readAppMetadata(validated, generation))) {
+        return false;
+      }
+      metadataRead = true;
+      await this.startProductAnalytics(validated, config, namespace);
+      if (!this.isCurrentGeneration(generation)) {
+        return false;
+      }
+    }
+
     if (
       !awaitingConsent &&
       config.captureTrigger === SessionReplayCaptureTrigger.Always &&
       !this.sampled &&
       !config.isTargeted
     ) {
+      this.analyticsOnly = this.analytics !== null;
       this.disable("not-sampled");
       return false;
     }
@@ -711,29 +828,8 @@ export default class MobileReplayRecorder {
     this.transport = this.createTransport(validated, this.outbox);
     this.subscribeConnectivity(validated);
 
-    try {
-      const nativeMetadata: NativeAppMetadata =
-        await this.nativeViewTree.getAppMetadata();
-      if (!this.isCurrentGeneration(generation)) {
-        return false;
-      }
-      this.metadata = {
-        appName: safeMetadataValue(
-          validated.appName,
-          safeMetadataValue(nativeMetadata?.appName, "React Native"),
-        ),
-        appVersion: safeMetadataValue(
-          validated.appVersion,
-          safeMetadataValue(nativeMetadata?.appVersion, "unknown"),
-        ),
-        osName: safeMetadataValue(nativeMetadata?.osName, "unknown"),
-        osVersion: safeMetadataValue(nativeMetadata?.osVersion, "unknown"),
-      };
-    } catch {
-      if (!this.isCurrentGeneration(generation)) {
-        return false;
-      }
-      this.diagnostic("native-metadata-unavailable");
+    if (!metadataRead && !(await this.readAppMetadata(validated, generation))) {
+      return false;
     }
 
     this.route = "/";
@@ -784,6 +880,8 @@ export default class MobileReplayRecorder {
     this.lifecycleCancellationEpoch += 1;
     this.pendingStartCancellation?.cancel();
     this.acceptingEvents = false;
+    /* What product analytics holds goes now, while it can (issue #6629). */
+    this.stopProductAnalytics(true);
     this.quiesceCapture();
     return this.enqueueLifecycleOperation(async (): Promise<void> => {
       await identityBarrier;
@@ -882,6 +980,8 @@ export default class MobileReplayRecorder {
     }
     this.diagnosticsStatus = this.foreground ? "recording" : "background";
     this.diagnostic("consent-granted");
+    /* Held events go now, under the session the grant opened (issue #6629). */
+    this.analytics?.onConsentGranted();
   }
 
   public revokeConsent(): Promise<void> {
@@ -891,6 +991,11 @@ export default class MobileReplayRecorder {
     this.pendingStartCancellation?.cancel();
     this.consentGranted = false;
     this.acceptingEvents = false;
+    /*
+     * Product analytics drops what it held, forgets the session it
+     * announced, and holds nothing until a new grant (issue #6629).
+     */
+    this.analytics?.forget();
     this.haltCapture();
     this.transport?.destroy();
     return this.enqueueLifecycleOperation(async (): Promise<void> => {
@@ -910,6 +1015,7 @@ export default class MobileReplayRecorder {
     await this.outbox?.clear();
     await this.sessionStore?.clear();
     await this.forgetCachedConfig();
+    await this.forgetStoredProductAnalytics();
     this.identity = null;
     this.userRef = null;
     this.traits = {};
@@ -991,8 +1097,21 @@ export default class MobileReplayRecorder {
       return;
     }
 
+    /*
+     * With product analytics on, also an event the application's Events,
+     * Funnels and User Retention pages count, from every session, recorded
+     * or not (issue #6629). Not held back by the recording's own state - a
+     * session paused or left out by the sample still counts what is done
+     * in it - only by an identify() still being applied, as the recording
+     * is: a track() right after a sign-in is the signed-in user's.
+     */
+    this.afterIdentity((): void => {
+      this.analytics?.track(name, properties);
+    });
+
     const sanitizedProperties: Record<string, string> = maskStringMapValues(
       sanitizeEventProperties(properties),
+      this.readableEventPropertyKeys(),
     );
     this.runExternalActivity(this.now(), (): void => {
       this.appendCustom(
@@ -1000,11 +1119,67 @@ export default class MobileReplayRecorder {
         { name: eventName, properties: sanitizedProperties },
         "customEventCount",
       );
+      if (
+        this.recordCustomSignals(
+          this.customSignalMatcher.matchEvent(
+            this.customSignals(),
+            eventName,
+            this.now(),
+          ),
+        )
+      ) {
+        void this.trigger(SessionReplayTriggerReason.Frustration);
+      }
+    });
+  }
+
+  /*
+   * A number the app measured ("cart.value", 42.5), with optional
+   * attributes: a point in the metric store under the RUM application, for
+   * charts, dashboards and Metrics monitors (issue #6629). It needs product
+   * analytics on for the application; its attribute values are masked, as
+   * track()'s property values are.
+   */
+  public metric(
+    name: string,
+    value: number,
+    attributes?: Record<string, unknown>,
+  ): void {
+    if (!this.analytics || !this.analytics.isStarted()) {
+      this.diagnostic("metric-analytics-off");
+      return;
+    }
+
+    this.afterIdentity((): void => {
+      this.analytics?.metric(name, value, attributes);
+    });
+  }
+
+  /*
+   * Runs a product analytics call once every identify() made before it has
+   * been applied - a change of user starts the next session first - or
+   * now, when none is pending. Dropped when consent is withdrawn meanwhile.
+   */
+  private afterIdentity(action: () => void): void {
+    if (this.pendingIdentityOperations === 0) {
+      action();
+      return;
+    }
+    const identityEpoch: number = this.identityCancellationEpoch;
+    void this.identityQueue.then((): void => {
+      if (identityEpoch === this.identityCancellationEpoch) {
+        action();
+      }
     });
   }
 
   public async setRoute(route: string): Promise<void> {
     await this.identityQueue;
+    /*
+     * A page view for product analytics (issue #6629), named by the route
+     * as the recording keeps it, whatever the recording does with it.
+     */
+    this.analytics?.page(sanitizeRoute(route));
     /*
      * Paused for idle, the route the app moves to on its own is not
      * recorded (nor counted) - only remembered, so the snapshot the resume
@@ -1046,9 +1221,24 @@ export default class MobileReplayRecorder {
       },
       "routeCount",
     );
+    /*
+     * Matched on the route as the app passed it, not the recorded copy
+     * whose ids are redacted: a pattern names the app's own screens, and
+     * only the signal's name is recorded.
+     */
+    const frustrated: boolean = this.recordCustomSignals(
+      this.customSignalMatcher.matchPage(
+        this.customSignals(),
+        route,
+        this.now(),
+      ),
+    );
     await this.closeCurrent(false);
     this.forceFullSnapshot = true;
     await this.captureTick(true);
+    if (frustrated) {
+      await this.trigger(SessionReplayTriggerReason.Frustration);
+    }
   }
 
   public async captureSession(reason: string = "manual"): Promise<void> {
@@ -1133,6 +1323,18 @@ export default class MobileReplayRecorder {
       { kind: "error", name, message: "[masked]" },
       "errorCount",
     );
+    /*
+     * The application's error signals are matched on the text the app
+     * threw - compared here, on the device, and never sent: the marker
+     * carries the signal's name.
+     */
+    this.recordCustomSignals(
+      this.customSignalMatcher.matchErrorText(
+        this.customSignals(),
+        errorText(error),
+        this.now(),
+      ),
+    );
     await this.trigger(SessionReplayTriggerReason.Error);
   }
 
@@ -1198,8 +1400,22 @@ export default class MobileReplayRecorder {
     ) {
       return;
     }
-    if (this.updateTouchSuppression(touch, pointIsPrivate)) {
+    const suppressed: boolean = this.updateTouchSuppression(
+      touch,
+      pointIsPrivate,
+    );
+    /* Followed whatever is recorded of it: a tap on an image is a tap. */
+    const tap: { targetTag: number; x: number; y: number } | null =
+      this.followTap(touch);
+    if (suppressed) {
       this.diagnostic("touch-suppressed-private-region");
+      /*
+       * The touch is not recorded, and so neither is where it was: a tap
+       * signal on it carries its name alone.
+       */
+      if (tap) {
+        await this.recordTapSignals(tap, touch.timestamp, generation, false);
+      }
       return;
     }
     if (
@@ -1238,6 +1454,124 @@ export default class MobileReplayRecorder {
         x: touch.x,
         y: touch.y,
       });
+    }
+    if (tap) {
+      await this.recordTapSignals(tap, touch.timestamp, generation, true);
+    }
+  }
+
+  /* The application's signals that fire on a tap. */
+  private tapSignals(): Array<SessionReplayCustomSignalConfig> {
+    return this.customSignals().filter(
+      (signal: SessionReplayCustomSignalConfig): boolean => {
+        return signal.trigger === "tap";
+      },
+    );
+  }
+
+  /*
+   * Follows each touch for the application's tap signals (issue #6517): a
+   * touch that ends within TAP_SLOP_POINTS of where it started is a tap on
+   * the view it started on, and is returned on its end. A touch that slid
+   * further was a scroll or a drag. Nothing is followed while the
+   * application has no tap signal, so a touch costs what it always did.
+   */
+  private followTap(
+    touch: RecordedTouch,
+  ): { targetTag: number; x: number; y: number } | null {
+    const key: string =
+      touch.pointerId === undefined
+        ? "unidentified"
+        : `${typeof touch.pointerId}:${String(touch.pointerId)}`;
+
+    if (touch.phase === "start") {
+      if (
+        this.tapSignals().length === 0 ||
+        (this.tapCandidates.size >= MAX_TAP_CANDIDATES &&
+          !this.tapCandidates.has(key))
+      ) {
+        return null;
+      }
+      this.tapCandidates.set(key, {
+        x: touch.x,
+        y: touch.y,
+        targetTag: touch.targetTag,
+      });
+      return null;
+    }
+
+    const started:
+      | { x: number; y: number; targetTag: number | undefined }
+      | undefined = this.tapCandidates.get(key);
+    if (!started) {
+      return null;
+    }
+    const slid: boolean =
+      Math.hypot(touch.x - started.x, touch.y - started.y) > TAP_SLOP_POINTS;
+    if (touch.phase === "move") {
+      if (slid) {
+        this.tapCandidates.delete(key);
+      }
+      return null;
+    }
+
+    this.tapCandidates.delete(key);
+    return slid || started.targetTag === undefined
+      ? null
+      : { targetTag: started.targetTag, x: touch.x, y: touch.y };
+  }
+
+  /*
+   * A tap's signals: the touched view's testID, and those of the views
+   * around it out to the replay root, matched here on the device - never
+   * recorded or sent. A hit carries the signal's name, where the tap was
+   * when the touch itself is recorded (withPosition), and like a page or
+   * an event signal it starts an "On error or frustration" upload when it
+   * counts as frustration.
+   */
+  private async recordTapSignals(
+    tap: { targetTag: number; x: number; y: number },
+    atUnixMs: number,
+    generation: number,
+    withPosition: boolean,
+  ): Promise<void> {
+    const signals: Array<SessionReplayCustomSignalConfig> = this.tapSignals();
+    if (
+      signals.length === 0 ||
+      !this.rootTag ||
+      typeof this.nativeViewTree.touchTargetTestIds !== "function"
+    ) {
+      return;
+    }
+    let testIds: Array<string> = [];
+    try {
+      testIds = readTapTargetTestIds(
+        await this.nativeViewTree.touchTargetTestIds(
+          tap.targetTag,
+          this.rootTag,
+        ),
+      );
+    } catch {
+      this.diagnostic("tap-target-unreadable");
+      return;
+    }
+    if (
+      !this.running ||
+      !this.acceptingEvents ||
+      !this.isCurrentGeneration(generation)
+    ) {
+      return;
+    }
+    const hits: Array<MobileCustomSignalHit> =
+      this.customSignalMatcher.matchTap(signals, testIds, atUnixMs);
+    if (withPosition) {
+      for (const hit of hits) {
+        hit.x = tap.x;
+        hit.y = tap.y;
+      }
+    }
+    if (this.recordCustomSignals(hits)) {
+      await this.trigger(SessionReplayTriggerReason.Frustration);
     }
   }
 
@@ -1287,6 +1621,9 @@ export default class MobileReplayRecorder {
       consentState: this.consentState(),
       pendingEvents:
         this.rollingBuffer.length + (this.chunkBuffer.isEmpty() ? 0 : 1),
+      productAnalytics: this.analytics
+        ? this.analytics.getDiagnostics()
+        : { state: "off", pending: 0, dropped: 0 },
       events: this.diagnosticsEvents.map(
         (event: MobileReplayDiagnosticEvent): MobileReplayDiagnosticEvent => {
           const copied: MobileReplayDiagnosticEvent = {
@@ -1741,6 +2078,75 @@ export default class MobileReplayRecorder {
     }
   }
 
+  /* The tap, page, event and error signals the application's policy defines. */
+  private customSignals(): ReadonlyArray<SessionReplayCustomSignalConfig> {
+    return this.config?.frustrationSignals.customSignals ?? [];
+  }
+
+  /*
+   * The application's readable event properties (issue #7501): none until
+   * the policy is read, so a track() before it is masked whole.
+   */
+  private readableEventPropertyKeys(): Array<string> {
+    return this.config?.readableEventPropertyKeys ?? [];
+  }
+
+  /*
+   * Marks each hit in the stream and counts it on the chunk, as the browser
+   * recorder does. Returns whether one of them counts as frustration, which
+   * starts an upload under "On error or frustration" like an error does.
+   *
+   * Nothing while the recorder records nothing: before start, while
+   * waiting, paused for idle or after a session ended idle - a hit then
+   * belongs to no recording, and must not start an upload of footage that
+   * ended minutes before it.
+   */
+  private recordCustomSignals(hits: Array<MobileCustomSignalHit>): boolean {
+    if (
+      hits.length === 0 ||
+      !this.running ||
+      !this.acceptingEvents ||
+      this.sealedForIdle ||
+      this.isIdlePaused()
+    ) {
+      return false;
+    }
+    let frustrated: boolean = false;
+    for (const hit of hits) {
+      if (!this.chunkBuffer.hasRoomForCustomSignal()) {
+        this.diagnostic("custom-signal-cap-reached");
+        break;
+      }
+      const payload: SessionReplayCustomSignalPayload = {
+        name: hit.name,
+        trigger: hit.trigger,
+        isFrustration: hit.isFrustration,
+        atUnixMs: hit.atUnixMs,
+      };
+      if (
+        typeof hit.x === "number" &&
+        Number.isFinite(hit.x) &&
+        typeof hit.y === "number" &&
+        Number.isFinite(hit.y)
+      ) {
+        payload.x = hit.x;
+        payload.y = hit.y;
+      }
+      this.appendEvent(
+        createCustomEvent(
+          CUSTOM_SIGNAL_CUSTOM_EVENT_TAG,
+          payload,
+          hit.atUnixMs,
+        ),
+        undefined,
+        false,
+        { name: hit.name, isFrustration: hit.isFrustration },
+      );
+      frustrated = frustrated || hit.isFrustration;
+    }
+    return frustrated;
+  }
+
   private appendCustom(
     tag: string,
     payload: unknown,
@@ -1758,6 +2164,7 @@ export default class MobileReplayRecorder {
     event: RrwebEvent,
     signal?: "errorCount" | "routeCount" | "clickCount" | "customEventCount",
     allowWhenQuiesced: boolean = false,
+    customSignal?: { name: string; isFrustration: boolean },
   ): void {
     if (!this.running || (!this.acceptingEvents && !allowWhenQuiesced)) {
       return;
@@ -1796,6 +2203,9 @@ export default class MobileReplayRecorder {
     }
     if (signal) {
       appendOptions.signal = signal;
+    }
+    if (customSignal) {
+      appendOptions.customSignal = customSignal;
     }
 
     /*
@@ -2419,6 +2829,21 @@ export default class MobileReplayRecorder {
     }
   }
 
+  /*
+   * The product analytics events and metric points the device kept unsent
+   * (issue #9577) go with consent too, as the outbox's chunks do - a
+   * channel running now drops its own (forget(), reset()), and this
+   * removes them whether one runs or not, a previous launch's included.
+   */
+  private async forgetStoredProductAnalytics(): Promise<void> {
+    if (this.options) {
+      await clearStoredProductAnalytics(
+        this.storage,
+        getReplayStorageNamespace(this.options),
+      );
+    }
+  }
+
   private mayPersistUnder(config: ResolvedReplayConfig): boolean {
     return (
       !config.enabled ||
@@ -2566,6 +2991,7 @@ export default class MobileReplayRecorder {
     this.suppressedTouchPointers.clear();
     this.unidentifiedTouchCount = 0;
     this.unidentifiedTouchPrivate = false;
+    this.tapCandidates.clear();
   }
 
   private async applyIdentityChange(
@@ -2577,6 +3003,25 @@ export default class MobileReplayRecorder {
       return;
     }
     if (!this.running) {
+      /*
+       * A session the replay sample left out still sends its events
+       * (#6629), and like a recording it is one person's: another user, or
+       * none, starts the next session, as a recording one does.
+       */
+      if (
+        this.analyticsOnly &&
+        ref !== this.userRef &&
+        this.identityPersisted &&
+        this.sessionStore
+      ) {
+        const identity: ReplaySessionIdentity = await this.sessionStore.rotate(
+          this.now(),
+        );
+        if (identityEpoch !== this.identityCancellationEpoch) {
+          return;
+        }
+        this.identity = identity;
+      }
       this.applyIdentityValues(ref, traits, true);
       return;
     }
@@ -2745,7 +3190,7 @@ export default class MobileReplayRecorder {
     if (
       !forceRefresh &&
       nowUnixMs - this.lastPolicyRefreshAtUnixMs <
-        MOBILE_POLICY_REFRESH_INTERVAL_MS
+        this.nextPolicyRefreshIntervalMs
     ) {
       return true;
     }
@@ -2804,6 +3249,9 @@ export default class MobileReplayRecorder {
       }
 
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (
         !isRetryablePolicyFailure(freshConfig) &&
         this.mayPersistUnder(freshConfig)
@@ -2850,6 +3298,9 @@ export default class MobileReplayRecorder {
         return false;
       }
       this.lastPolicyRefreshAtUnixMs = nowUnixMs;
+      this.nextPolicyRefreshIntervalMs =
+        MOBILE_POLICY_REFRESH_INTERVAL_MS -
+        Math.floor(Math.random() * MOBILE_POLICY_REFRESH_JITTER_MS);
       if (reason !== "consent") {
         this.diagnostic("policy-refresh-failed-using-last-config", {
           reason,
@@ -2878,6 +3329,14 @@ export default class MobileReplayRecorder {
   ): Promise<boolean> {
     this.config = freshConfig;
     this.metaDirty = true;
+    const analyticsStart: Promise<void> | null =
+      this.syncProductAnalytics(freshConfig);
+    if (analyticsStart) {
+      await analyticsStart;
+      if (!this.running || !this.isCurrentGeneration(generation)) {
+        return false;
+      }
+    }
     const hasConsent: boolean =
       freshConfig.consentMode === SessionReplayConsentMode.NotRequired ||
       this.consentGranted;
@@ -2888,6 +3347,11 @@ export default class MobileReplayRecorder {
         this.uploadActive ||
         previousConsentState !== "Unknown";
       if (mustWithdrawPersistedState) {
+        /*
+         * Product analytics lets go of what it held and of the session it
+         * announced, and holds what comes next for the grant (#6629).
+         */
+        this.analytics?.reset();
         this.transport?.destroy();
         this.chunkBuffer.clear();
         this.rollingBuffer.clear();
@@ -2898,6 +3362,7 @@ export default class MobileReplayRecorder {
         await this.outbox?.clear();
         await this.sessionStore?.clear();
         await this.forgetCachedConfig();
+        await this.forgetStoredProductAnalytics();
         if (!this.running || !this.isCurrentGeneration(generation)) {
           return false;
         }
@@ -2995,6 +3460,8 @@ export default class MobileReplayRecorder {
     this.diagnostic("policy-refreshed", {
       configEpoch: freshConfig.configEpoch,
     });
+    /* A session named only now (after consent) takes what was held for it. */
+    this.analytics?.refresh();
     return true;
   }
 
@@ -3020,6 +3487,13 @@ export default class MobileReplayRecorder {
     code: string,
     reason: string,
   ): Promise<void> {
+    if (reason === "not-sampled") {
+      /* Nothing more is recorded, but the session's events still count. */
+      this.analyticsOnly = this.analytics !== null;
+    } else {
+      /* Replay is off: so are the events its recorder sends. */
+      this.stopProductAnalytics();
+    }
     this.disable(code, { reason });
     this.haltCapture();
     this.transport?.destroy();
@@ -3419,6 +3893,8 @@ export default class MobileReplayRecorder {
       !this.sampled &&
       !this.config.isTargeted
     ) {
+      /* Nothing of it is recorded, but its events still count (#6629). */
+      this.analyticsOnly = this.analytics !== null;
       this.disable("not-sampled");
       this.haltCapture();
       return;
@@ -3433,6 +3909,218 @@ export default class MobileReplayRecorder {
     if (this.captureTimer === null && this.running && this.foreground) {
       this.startTimers();
     }
+  }
+
+  /*
+   * The app's name, version and system, as the start options and then the
+   * native module say them. False when a newer start or a stop took over
+   * meanwhile.
+   */
+  private async readAppMetadata(
+    validated: ValidatedStartOptions,
+    generation: number,
+  ): Promise<boolean> {
+    try {
+      const nativeMetadata: NativeAppMetadata =
+        await this.nativeViewTree.getAppMetadata();
+      if (!this.isCurrentGeneration(generation)) {
+        return false;
+      }
+      this.metadata = {
+        appName: safeMetadataValue(
+          validated.appName,
+          safeMetadataValue(nativeMetadata?.appName, "React Native"),
+        ),
+        appVersion: safeMetadataValue(
+          validated.appVersion,
+          safeMetadataValue(nativeMetadata?.appVersion, "unknown"),
+        ),
+        osName: safeMetadataValue(nativeMetadata?.osName, "unknown"),
+        osVersion: safeMetadataValue(nativeMetadata?.osVersion, "unknown"),
+      };
+    } catch {
+      if (!this.isCurrentGeneration(generation)) {
+        return false;
+      }
+      this.diagnostic("native-metadata-unavailable");
+    }
+    return true;
+  }
+
+  /*
+   * Product analytics events (issue #6629, src/ProductAnalytics.ts), when
+   * the application has them on: the channel asks this recorder for the
+   * session, the visitor, consent and who is signed in, so an event and a
+   * recording of the same visit carry the same ids.
+   */
+  private async startProductAnalytics(
+    options: ValidatedStartOptions,
+    config: ResolvedReplayConfig,
+    namespace: string,
+  ): Promise<void> {
+    if (this.analytics || !config.productAnalytics.enabled) {
+      return;
+    }
+
+    const analytics: MobileProductAnalytics = new MobileProductAnalytics(
+      {
+        url: `${options.host}${PRODUCT_ANALYTICS_EVENTS_PATH}`,
+        headers: mobileRequestHeaders(options),
+        fetch: options.fetch,
+        now: this.now,
+        storage: this.storage,
+        namespace,
+        appState: this.appState,
+        connectivity: options.connectivity,
+        getSessionId: (nowUnixMs: number): string => {
+          return this.analyticsSessionId(nowUnixMs, true);
+        },
+        peekSessionId: (): string => {
+          return this.analyticsSessionId(this.now(), false);
+        },
+        getVisitorId: (): string => {
+          return this.identityPersisted ? this.identity?.visitorId ?? "" : "";
+        },
+        getConsentState: (): SessionReplayConsentState => {
+          return this.consentState();
+        },
+        requiresConsent: (): boolean => {
+          return (
+            this.config?.consentMode ===
+            SessionReplayConsentMode.RequireExplicit
+          );
+        },
+        getIdentity: (): ProductAnalyticsIdentity => {
+          return this.analyticsIdentity();
+        },
+        toProperties: (value: unknown): Record<string, string> => {
+          return maskStringMapValues(
+            sanitizeEventProperties(value),
+            this.readableEventPropertyKeys(),
+          );
+        },
+        getContext: (): ProductAnalyticsWireContext => {
+          return this.analyticsContext();
+        },
+        onDiagnostic: (
+          code: string,
+          details?: Record<string, unknown>,
+        ): void => {
+          this.diagnostic(code, details);
+        },
+      },
+      config.productAnalytics,
+    );
+    this.analytics = analytics;
+    await analytics.start();
+  }
+
+  /*
+   * Ends the product analytics channel this recorder started; `flushFirst`
+   * sends what it holds first (stop()).
+   */
+  private stopProductAnalytics(flushFirst: boolean = false): void {
+    const analytics: MobileProductAnalytics | null = this.analytics;
+    this.analytics = null;
+    this.analyticsOnly = false;
+    if (!analytics) {
+      return;
+    }
+    if (flushFirst) {
+      analytics.flush(true);
+    }
+    analytics.stop();
+  }
+
+  /*
+   * A refreshed policy's product analytics: switched off, the channel
+   * stops; switched on, it starts - again, too, after the server said they
+   * were off - and its trait keys follow the policy. A promise only when a
+   * channel has to start.
+   */
+  private syncProductAnalytics(
+    config: ResolvedReplayConfig,
+  ): Promise<void> | null {
+    if (!config.productAnalytics.enabled) {
+      this.stopProductAnalytics();
+      return null;
+    }
+    if (this.analytics && this.analytics.getStopReason() !== "not-enabled") {
+      this.analytics.setConfig(config.productAnalytics);
+      return null;
+    }
+    if (!this.options) {
+      return null;
+    }
+    const options: ValidatedStartOptions = this.currentStartOptions();
+    this.stopProductAnalytics();
+    return this.startProductAnalytics(
+      options,
+      config,
+      getReplayStorageNamespace(options),
+    );
+  }
+
+  /*
+   * The session a product analytics event belongs to (issue #6629). The
+   * recording's own while the recorder runs: it rotates its session
+   * itself, and a session that ended idle keeps its id until the next one
+   * starts. "" before consent, when the session the recorder holds is a
+   * throwaway: the events wait for the one the grant opens. A session the
+   * replay sample left out records nothing, so an event is its activity
+   * (isActivity), and keeps it alive or rolls it over.
+   */
+  private analyticsSessionId(nowUnixMs: number, isActivity: boolean): string {
+    if (!this.identity || !this.identityPersisted) {
+      return "";
+    }
+    if (this.running) {
+      return this.identity.sessionId;
+    }
+    if (this.analyticsOnly && this.sessionStore) {
+      if (isActivity) {
+        const continued: ReplaySessionIdentity | null =
+          this.sessionStore.continueSession(nowUnixMs);
+        if (continued) {
+          this.identity = continued;
+        }
+      }
+      return this.identity.sessionId;
+    }
+    return "";
+  }
+
+  /* Who is signed in, only while the application captures identity. */
+  private analyticsIdentity(): ProductAnalyticsIdentity {
+    if (this.config?.captureUserIdentity !== true || !this.userRef) {
+      return { userRef: "", traits: null };
+    }
+    return { userRef: this.userRef, traits: { ...this.traits } };
+  }
+
+  /*
+   * What the app runs on, as its recorded sessions are filed (Common's
+   * RumProductAnalyticsSession): a phone, or a tablet from a shorter side
+   * of 600 points; no browser; the system the native module names; and the
+   * app's version, from the start options or the native module.
+   */
+  private analyticsContext(): ProductAnalyticsWireContext {
+    const size: { width: number; height: number } = getViewport();
+    const known: (value: string) => string = (value: string): string => {
+      return value === "unknown" ? "" : value;
+    };
+    return {
+      deviceType:
+        Math.min(size.width, size.height) >=
+        PRODUCT_ANALYTICS_TABLET_MIN_SHORT_SIDE
+          ? "tablet"
+          : "mobile",
+      browserName: "",
+      osName: known(this.metadata.osName)
+        .trim()
+        .slice(0, PRODUCT_ANALYTICS_MAX_CONTEXT_VALUE_LENGTH),
+      appVersion: toProductAnalyticsAppVersion(known(this.metadata.appVersion)),
+    };
   }
 
   private disable(code: string, details?: Record<string, unknown>): void {

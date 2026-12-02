@@ -37,7 +37,10 @@ import {
 import AlertTemplateConfiguration from "../AlertTemplatePicker/AlertTemplateConfiguration";
 import { ProxmoxMetricDefinition } from "Common/Types/Monitor/ProxmoxMetricCatalog";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorStepMetricQueries from "Common/Utils/Monitor/MonitorStepMetricQueries";
 import InfrastructureMonitorSetup from "../InfrastructureMonitorSetup/InfrastructureMonitorSetup";
 import InfrastructureResourceField from "../InfrastructureMonitorSetup/InfrastructureResourceField";
 import useInfrastructureResources, {
@@ -86,6 +89,7 @@ const scopeOptions: Array<DropdownOption> = [
 const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const translator: Translator = useTranslator();
   const [rollingTime, setRollingTime] = React.useState<RollingTime | null>(
     null,
   );
@@ -146,6 +150,9 @@ const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
 
   const resources: InfrastructureResources<ProxmoxCluster> =
     useInfrastructureResources<ProxmoxCluster>({
+      valueField: "name",
+      searchFields: ["name"],
+      heldValue: monitorStepProxmoxMonitor.clusterIdentifier,
       modelType: ProxmoxCluster,
       select: {
         _id: true,
@@ -155,6 +162,8 @@ const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
       toOption: (cluster: ProxmoxCluster): DropdownOption => {
         return {
           label: cluster.name || "Unknown",
+          // Its own name as written; "Unknown" in the reader's words.
+          isUserContent: Boolean(cluster.name),
           value: cluster.name || "",
         };
       },
@@ -323,6 +332,7 @@ const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
             props.defaultIncidentSeverityId || ObjectID.generate(),
           defaultAlertSeverityId:
             props.defaultAlertSeverityId || ObjectID.generate(),
+          translator: translator,
         }),
       );
     }
@@ -341,6 +351,7 @@ const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
         onChange={changeResource}
         isLoading={resources.isLoading}
         lastSeenAtByValue={resources.lastSeenAtByValue}
+        onSearchTextChange={resources.onSearchTextChange}
         addResource={{
           title: PROXMOX_CLUSTER_ONBOARDING.addTitle,
           renderModal: (input: {
@@ -646,6 +657,15 @@ const ProxmoxMonitorStepForm: FunctionComponent<ComponentProps> = (
               formulaConfigs:
                 monitorStepProxmoxMonitor.metricViewConfig.formulaConfigs,
             }}
+            /*
+             * Charted as the monitor reads them: narrowed to the resource
+             * picked above and its filters, which the worker adds before
+             * each check and the step never saves (issue #6264).
+             */
+            chartQueryConfigs={MonitorStepMetricQueries.getReadQueryConfigs({
+              monitorType: MonitorType.Proxmox,
+              settings: monitorStepProxmoxMonitor,
+            })}
             hideCardInQueryElements={true}
             hideCardInCharts={true}
             chartCssClass="rounded-lg border border-gray-200 shadow-sm"

@@ -1,8 +1,10 @@
+const path = require("path");
 const { createConfig, build, watch } = require("Common/UI/esbuild-config");
 const {
   resolveEnterpriseBuild,
   describeEnterpriseBuild,
 } = require("Common/UI/esbuild-enterprise");
+const { createRuntimeLocalesPlugin } = require("Common/UI/esbuild-locales");
 
 /*
  * "@oneuptime/ee-admin-dashboard" is ee/AdminDashboard/Index.tsx when this
@@ -22,6 +24,23 @@ const config = createConfig({
   serviceName: "AdminDashboard",
   publicPath: "/admin/dist/",
   additionalAlias: enterprise.alias,
+  /*
+   * The bundle gets only what a reader can tell apart, as the Dashboard's
+   * does: en.json (in the entry chunk) without the keys that map to
+   * themselves, and each lazily loaded locale (Utils/I18nLocaleLoader)
+   * without the strings the English fallback shows anyway (#8146). The
+   * same-as-English lists (i18n/Progress/<code>.json) mark the plural "_one"
+   * forms a language words as English does on purpose: unmarked, such a form
+   * reads as English left in the file, and Portuguese at 0, which it counts
+   * as one, says English's "0 monitors" (Common/UI/esbuild-locales.js).
+   */
+  additionalPlugins: [
+    createRuntimeLocalesPlugin({
+      localesDirectory: path.join(__dirname, "src", "Locales"),
+      fallbackLanguage: "en",
+      progressDirectory: path.join(__dirname, "i18n", "Progress"),
+    }),
+  ],
 });
 
 if (process.argv.includes("--watch")) {

@@ -22,7 +22,7 @@ flowchart TB
     ai -->|"comandi govc<br/>in sola lettura"| vsphere
 ```
 
-Il vCenter si registra con i suoi primi dati, con il nome che l'agent applica a ogni metrica come `vmware.vcenter.name`. Per monitorare un vCenter senza eseguire l'agent, vedi [VMware senza agent](/docs/telemetry/vmware-agentless): una delle tue probe raccoglie gli stessi dati con un account in sola lettura.
+Il vCenter si registra con i suoi primi dati, con il nome che l'agent applica a ogni metrica come `vmware.vcenter.name`. Per monitorare un vCenter senza eseguire l'agent, vedi [VMware senza agent](/docs/telemetry/vmware-agentless): una delle tue sonde raccoglie gli stessi dati con un account in sola lettura.
 
 ## Prima di iniziare
 
@@ -94,13 +94,15 @@ Crea un file `.env` accanto a essi. Contiene una password, quindi tienilo privat
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
 VCENTER_PASSWORD=a-strong-password
 VCENTER_INSECURE_SKIP_VERIFY=true
 VCENTER_COLLECTION_INTERVAL=2m
+VMWARE_AGENT_CONTAINER_NAME=oneuptime-vmware-agent
+VMWARE_AI_AGENT_CONTAINER_NAME=oneuptime-vmware-ai-agent
 ```
 
 Una password con `$`, `#`, spazi o virgolette va tra virgolette singole (vedi [vCenter rifiuta l'accesso](#risoluzione-dei-problemi)). Avvia l'agent:
@@ -115,7 +117,7 @@ Scarica il collector, la configurazione e l'unità, e installali in `/opt/oneupt
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -141,7 +143,7 @@ Inserisci questo:
 
 ```bash
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 VMWARE_VCENTER_NAME=my-vcenter
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -185,7 +187,7 @@ Everything is ready. Begin running and processing data.
 
 ### Trovare il vCenter in OneUptime
 
-Non viene inviato nulla finché non termina il primo giro completo dell'inventario, quindi attendi un intervallo di raccolta (2 minuti per impostazione predefinita). Poi apri **Prodotti → Infrastruttura → VMware → Tutti i vCenter**: il vCenter è lì, con i suoi datacenter, cluster, host ESXi, macchine virtuali, datastore e resource pool. La sua pagina **Topologia** li disegna tutti su un'unica mappa, segnando ciò che richiede attenzione: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
+Non viene inviato nulla finché non termina il primo giro completo dell'inventario, quindi attendi un intervallo di raccolta (2 minuti per impostazione predefinita). Poi apri **Prodotti → Infrastruttura → VMware → Tutti i vCenter**: il vCenter è lì, con i suoi datacenter, cluster, host ESXi, macchine virtuali, datastore e resource pool. La sua pagina **Topologia** li disegna tutti su un'unica mappa, segnando ciò che richiede attenzione: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa). In **Inventario**, ogni VM, host ESXi, cluster e datastore è un elemento con il nome che gli dà vCenter, e sotto il nome è indicato dove si trova: l'host e il cluster di una VM, il cluster e il datacenter di un host.
 :::
 
 ## Variabili d'ambiente
@@ -195,13 +197,15 @@ Docker Compose le legge dal `.env` accanto a `docker-compose.yml`; l'installazio
 | Variabile | Obbligatoria | Descrizione |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sì | Il tuo URL di OneUptime, come `https://oneuptime.com` o la tua istanza self-hosted. Usa `http://` e la sua porta se l'istanza usa solo HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
+| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
 | `VMWARE_VCENTER_NAME` | No | Il nome del vCenter in OneUptime, applicato a ogni metrica come attributo di risorsa `vmware.vcenter.name`. Mantienilo stabile: cambiarlo in seguito registra un secondo vCenter. Il valore predefinito è `vmware-vcenter`. |
 | `VCENTER_ENDPOINT` | Sì | Lo schema e l'host del vCenter Server o di un host ESXi autonomo, **senza** `/sdk`, come `https://vcsa.example.com`. |
 | `VCENTER_USERNAME` | Sì | L'utente vSphere con il ruolo Read-Only, come `oneuptime@vsphere.local` (o `DOMAIN\user` per un'origine di identità Active Directory). |
 | `VCENTER_PASSWORD` | Sì | La password di quell'utente. Se contiene `$`, `#`, spazi o virgolette, mettila tra virgolette singole nel `.env` dell'installazione con Docker (`install.sh` lo fa per te), e tra virgolette doppie in quello dell'installazione con systemd (vedi [Risoluzione dei problemi](#risoluzione-dei-problemi)). |
 | `VCENTER_INSECURE_SKIP_VERIFY` | No | `true` accetta il certificato autofirmato (VMCA) predefinito di vCenter; `false` mantiene attiva la verifica TLS. Il valore predefinito è `false`. |
 | `VCENTER_COLLECTION_INTERVAL` | No | Ogni quanto viene letto l'intero inventario. Portalo a `5m` o `10m` per vCenter molto grandi. Il valore predefinito è `2m`. |
+| `VMWARE_AGENT_CONTAINER_NAME` | No | Il nome del container del collector. Il valore predefinito è `oneuptime-vmware-agent`. L'agent di un secondo vCenter sulla stessa macchina ha bisogno di nomi propri: vedi [Monitorare più vCenter](#monitorare-più-vcenter). Lo script di installazione dà ai container di un nuovo agent il nome della sua cartella, a meno che tu non li imposti, e li mantiene quando esegui di nuovo lo script. |
+| `VMWARE_AI_AGENT_CONTAINER_NAME` | No | Il nome del container dell'agente IA. Il valore predefinito è `oneuptime-vmware-ai-agent` e, per un secondo agent, un nome accanto a quello del suo collector, come `oneuptime-vmware-ai-agent-vcenter2`. |
 
 Le impostazioni proprie dell'agente IA sono in [Agente IA](#agente-ia).
 
@@ -234,6 +238,8 @@ Le metriche di conteggio e di capacità si suddividono per **attributi dei datap
 
 Le unità sono le unità OTLP del receiver, che OneUptime scala per la visualizzazione: `MHz` per uso e capacità della CPU, `%` per utilizzo e CPU ready, `MiBy` per la memoria di host, VM e resource pool, `By` per la memoria di cluster e datacenter e per tutto lo spazio su disco, `ms` per la latenza del disco di host e VM, e `us` (microsecondi) per la latenza vSAN. Nei criteri dei monitor gli attributi di identità prendono il prefisso `resource.` (`resource.vcenter.host.name`, `resource.vmware.vcenter.name`), mentre gli attributi dei datapoint restano senza prefisso (`disk_state`, `power_state`, `status`).
 
+OneUptime scrive anche le velocità di swap con cui valuta ogni VM e ogni resource pool, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` e `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, a partire da ciò che invia il receiver: vedi [Memoria in swap non vuol dire swapping in corso](#memoria-in-swap-non-vuol-dire-swapping-in-corso).
+
 `vcenter.host.memory.capacity` è disattivata per impostazione predefinita upstream; la configurazione fornita la attiva, perché OneUptime divide per essa per l'utilizzo della memoria degli host. Un commento in `otel-collector-config.yaml` elenca le altre metriche facoltative (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): attivane una qualsiasi allo stesso modo.
 
 ### Stato di alimentazione delle VM
@@ -246,7 +252,7 @@ Il receiver non invia alcuna metrica sullo stato di alimentazione di una VM. Inv
 
 La pagina **Panoramica** risponde prima di tutto alla domanda "questo vCenter è in salute?". La sua intestazione dice se i dati arrivano e come sta il vCenter: **Integro**, **Degradato** finché qualcosa richiede un controllo, **Non integro** finché qualcosa richiede qualcuno subito, oppure **Integrità sconosciuta** finché il vCenter è disconnesso, perché il suo ultimo rapporto non è più la verità. I suoi chip contano i datacenter, i cluster, gli host ESXi che vCenter raggiunge sul totale, le VM accese sul totale, i template e i datastore, e tutti tranne i datacenter aprono il proprio elenco.
 
-Poi viene **Richiede attenzione**: tutto ciò che richiede qualcuno, il più urgente per primo, ciascuno con il motivo e a un passo dalla sua pagina. Un host ESXi che vCenter non raggiunge, un datastore pieno oltre il 90 % e una VM la cui memoria viene spostata su disco dal suo host sono critici. Un host occupato oltre il 90 %, un datastore pieno oltre l'80 %, una VM che attende una CPU libera o a cui l'host riprende memoria, un cluster con host non effettivi o senza la memoria per perderne uno, e gli allarmi che vCenter conta in ogni datacenter richiedono un controllo. Ogni soglia è quella a cui scatta il suo [modello di avviso](/docs/monitor/vmware-monitor#modelli-di-avviso-predefiniti). Quando nulla richiede attenzione, la scheda non c'è.
+Poi viene **Richiede attenzione**: tutto ciò che richiede qualcuno, il più urgente per primo, ciascuno con il motivo e a un passo dalla sua pagina. Un host ESXi che vCenter non raggiunge, un datastore pieno oltre il 90 % e una VM la cui memoria il suo host sta spostando nello swap adesso sono critici. Un host occupato oltre il 90 %, un datastore pieno oltre l'80 %, una VM che attende una CPU libera, a cui l'host riprende memoria, o che rilegge memoria dallo swap o ne tiene più di 1 GiB, un cluster con host non effettivi o senza la memoria per perderne uno, e gli allarmi che vCenter conta in ogni datacenter richiedono un controllo. Ogni soglia è una che il tuo progetto può modificare o disattivare: vedi [Regole di integrità](#regole-di-integrità). Quando nulla richiede attenzione, la scheda non c'è.
 
 Sotto ci sono gli host effettivi, CPU e memoria degli host pesate per capacità, il datastore più pieno e il peggior tempo di CPU ready di una VM, con i loro grafici; **Host ESXi**, lo stato e il carico di ogni host a un passo dalla sua pagina; e i maggiori consumatori.
 
@@ -264,6 +270,47 @@ vCenter riporta l'uso di CPU e memoria di un host solo finché l'host è conness
 | **Nessun uso segnalato** | Non riporta alcun uso, e ciò che il suo datacenter conta non dice perché. Richiede un controllo. |
 | **Non segnala** | vCenter non lo riporta da più di 15 minuti. |
 
+### Memoria in swap non vuol dire swapping in corso
+
+`vcenter.vm.memory.swapped` è quanta memoria di una VM si trova nel file di swap del suo host. ESXi lascia lì una pagina in swap finché la VM non vi accede di nuovo, quindi una VM può tenere qualche MiB in swap per settimane dopo che la pressione sulla memoria che li ha messi lì è passata. La memoria rimasta da prima non è un problema di per sé: l'host che sposta memoria nello swap adesso, sì.
+
+Dove una sonda raccoglie il vCenter, legge le velocità di swap proprie di vSphere, `mem.swapoutRate` e `mem.swapinRate`, mediate dalla raccolta precedente: colgono anche la memoria spostata nello swap e riletta tra due rapporti. Il receiver `vcenter` dell'agent non invia alcuna velocità di swap, quindi per un vCenter raccolto dall'agent OneUptime ricava la velocità da come cambia la memoria in swap di una VM tra due rapporti. La pagina di una VM dice in quale direzione si muove la sua memoria, sotto **Swapping in corso**, e da dove viene la velocità: **Misurato da vSphere** o **Ricavato dagli ultimi due rapporti**. Con le regole predefinite:
+
+| Memoria in swap di una VM | Cosa dice Richiede attenzione |
+| --- | --- |
+| L'host la sta spostando nello swap adesso | Critico |
+| La VM rilegge memoria dallo swap più velocemente di 1 MiB/s | Richiede un controllo |
+| Resta uguale, oltre 1 GiB | Richiede un controllo, come in swap da prima |
+| Resta uguale, 1 GiB o meno | Niente |
+
+Una velocità ricavata richiede due rapporti a meno di 15 minuti di distanza, quindi il primo rapporto di una VM, o uno dopo un'interruzione, dice solo quanta memoria è in swap. Un resource pool richiede un controllo solo mentre la sua memoria viene spostata nello swap; vSphere non ha una velocità di swap propria per un pool, quindi la sua velocità è sempre ricavata.
+
+OneUptime scrive la velocità con cui valuta come metriche proprie, `oneuptime.vmware.vm.memory.swap_out.rate` e `oneuptime.vmware.resource_pool.memory.swap_out.rate` (e le loro controparti `swap_in`), che il vCenter sia raccolto da una sonda o dall'agent. I [modelli di avviso](/docs/monitor/vmware-monitor#modelli-di-avviso-predefiniti) **VM Memory Swapping** e **Resource Pool Memory Swapping** le leggono.
+
+### Regole di integrità
+
+Ogni soglia qui sopra è una regola che il tuo progetto può modificare: apri **Prodotti → Infrastruttura → VMware**, poi **Impostazioni → Regole di integrità**. Le regole valgono per ogni vCenter del progetto, a meno che non abbia [regole proprie](#regole-per-un-vcenter-un-cluster-un-host-o-una-vm): **Richiede attenzione**, la pagina di ogni oggetto, la colonna Stato e le barre degli elenchi, e la Topologia. I riquadri della Panoramica che fanno la media su host o VM mantengono soglie proprie. Lascia vuota una soglia per disattivare la sua regola. Ciò che non ha soglia viene sempre mostrato: un host che vCenter non raggiunge, un cluster senza la memoria per perdere un host, e gli allarmi che vCenter conta.
+
+| Scheda | Regola | Predefinito |
+| --- | --- | --- |
+| **Host ESXi sotto carico** | CPU, memoria | Un avviso oltre il 90 % per ciascuna |
+| **Datastore pieni** | Spazio usato | Un avviso oltre l'80 %, critico oltre il 90 % |
+| **Swapping delle VM** | Spostamento nello swap in corso | Critico oltre 0 KiB/s: qualsiasi spostamento |
+| **Swapping delle VM** | Rilettura della memoria dallo swap | Un avviso oltre 1024 KiB/s |
+| **Swapping delle VM** | In swap da prima, nessuno swapping ora | Un avviso oltre 1024 MiB |
+| **Ballooning e CPU Ready delle VM** | Memoria recuperata con il ballooning, CPU ready | Un avviso oltre 0 MiB (qualsiasi ballooning), oltre il 10 % |
+| **Swapping dei pool di risorse** | Spostamento nello swap in corso | Un avviso oltre 0 KiB/s: qualsiasi spostamento |
+
+I valori predefiniti sono le soglie a cui scattano i [modelli di avviso](/docs/monitor/vmware-monitor#modelli-di-avviso-predefiniti): VM Memory Swapping scatta mentre l'host sposta nello swap la memoria di una VM, e VM Swapped Memory High con più di 1 GiB rimasto nel file di swap. Modificare una regola cambia ciò che le pagine segnalano, non i tuoi monitor, che mantengono i propri criteri.
+
+**Durata minima.** Ogni scheda può attendere prima di segnalare un oggetto: apri **Altri campi** sulla scheda e imposta **Durata minima (minuti)**. Un oggetto viene allora segnalato solo quando ogni rapporto di quel periodo ha superato la soglia, così un host sotto carico per un solo rapporto non viene segnalato come uno sotto carico per tutto il tempo. Con 0, il valore predefinito, conta solo l'ultimo rapporto; l'attesa più lunga è di 30 minuti. **Richiede attenzione** indica, per una regola con durata minima, da quando la sua condizione è vera.
+
+#### Regole per un vCenter, un cluster, un host o una VM
+
+In **Sostituzioni**, in fondo alla stessa pagina, **Aggiungi sostituzione** dà a un vCenter, un cluster, un host ESXi o una VM regole proprie: un vCenter di laboratorio che non deve mai allertare nessuno, o un cluster di host per elaborazioni batch pensato per lavorare sotto carico. Scegli dove si applicano, poi le regole che modificano; ogni regola indica cosa sostituisce. Le regole che una sostituzione non contiene restano come sono.
+
+Regola per regola, prevale la sostituzione più specifica: quella di una VM su quella del suo host, quella di un host su quella del suo cluster, quella di un cluster su quella del suo vCenter e quella di un vCenter sulle regole del progetto. Le regole di un cluster valutano anche i suoi host, le loro VM e i suoi resource pool, e le regole di un host valutano le sue VM; un datastore segue quelle del suo vCenter. Ogni riga di **Sostituzioni** indica a cosa si applica, in quale vCenter e cosa modifica. Eliminane una per restituire l'oggetto alle regole più generali.
+
 ### Host ESXi
 
 ![La pagina degli host con ogni host ESXi, il suo cluster, datacenter e l'utilizzo di CPU e memoria](/docs/static/images/VMwareHosts.png)
@@ -273,7 +320,7 @@ L'elenco **Host** mostra lo stato di ogni host, con sotto il motivo per cui rich
 - **Panoramica**: **Richiede attenzione** per l'host e le VM che esegue; CPU, memoria, latenza del disco più lento e throughput di rete nell'intervallo di tempo che scegli, come riquadri e grafici (trascina su un grafico per ingrandire); gli incidenti e gli avvisi aperti sull'host; le sue macchine virtuali più cariche, con segnalate quelle in attesa di una CPU fisica; le sue schede di rete fisiche e i dispositivi di archiviazione, con segnalati gli errori dei pacchetti e i dischi lenti; quali avvisi dell'host sono attivi; e i dettagli dell'host.
 - **Macchine virtuali**: le VM e i modelli sull'host, con stato, pool di risorse, CPU ready, CPU e memoria.
 - **Metriche**: le serie di CPU, memoria, rete e disco dell'host come grafici, per scheda di rete e dispositivo di archiviazione, ciascuno apribile nell'explorer delle metriche.
-- **Registri**: il syslog dell'host stesso, non appena lo invia (vedi [Inviare il syslog di ESXi](#facoltativo-inviare-il-syslog-di-esxi)). Fino ad allora la scheda mostra i comandi che indirizzano questo host, o il suo intero cluster, all'agente. Un vCenter raccolto da una sonda non ha syslog, perché una sonda non lo riceve.
+- **Log**: il syslog dell'host stesso, non appena lo invia (vedi [Inviare il syslog di ESXi](#facoltativo-inviare-il-syslog-di-esxi)). Fino ad allora la scheda mostra i comandi che indirizzano questo host, o il suo intero cluster, all'agente. Un vCenter raccolto da una sonda non ha syslog, perché una sonda non lo riceve.
 
 Quando vCenter smette di riportare un host, la pagina lo dice sopra le sue schede, con il momento in cui vCenter l'ha riportato l'ultima volta. Dopo 15 minuti senza rapporti l'host esce dall'inventario: la sua pagina allora lo dice, e mostra ancora le sue metriche precedenti.
 
@@ -285,7 +332,7 @@ I sei avvisi dell'host (un host che non risponde, saturazione di CPU e memoria, 
 
 Anche le macchine virtuali spente e i template sono elencati. vCenter riporta i contatori della CPU solo per le VM accese, quindi le loro colonne CPU mostrano N/A invece di uno zero fuorviante.
 
-La pagina di una VM dice cosa sta facendo (**In esecuzione**, **Alimentazione spenta**, **Modello**, oppure **Disconnesso** finché vCenter non raggiunge il suo host) e dove gira, con il suo host e il suo cluster a un passo. La sua **Panoramica** contiene **Richiede attenzione** per la VM, la sua CPU, il suo CPU ready, la sua memoria e il suo disco, gli incidenti e gli avvisi aperti su di essa, quali dei sette avvisi delle VM sono attivi, e i suoi dettagli. **Metriche** contiene i suoi grafici.
+La pagina di una VM dice cosa sta facendo (**In esecuzione**, **Alimentazione spenta**, **Modello**, oppure **Disconnesso** finché vCenter non raggiunge il suo host) e dove gira, con il suo host e il suo cluster a un passo. La sua **Panoramica** contiene **Richiede attenzione** per la VM, la sua CPU, il suo CPU ready, la sua memoria e il suo disco, gli incidenti e gli avvisi aperti su di essa, quali degli otto avvisi delle VM sono attivi, e i suoi dettagli, con quanta della sua memoria è in swap e se l'host la sta spostando adesso (**Swapping in corso**). **Metriche** contiene i suoi grafici.
 
 ### Datastore
 
@@ -301,7 +348,7 @@ Una pagina i cui dati non si possono leggere lo dice, con **Riprova**, e un elen
 
 ## Facoltativo — Inviare il syslog di ESXi
 
-Per impostazione predefinita l'agent invia solo metriche, quindi la pagina **Registri** del vCenter resta vuota. Gli host ESXi (e vCenter stesso) possono inoltrare il loro syslog a qualsiasi listener, e l'`otel-collector-config.yaml` fornito contiene una coppia di receiver `syslog` commentati (TCP e UDP sulla porta 5514, RFC 3164: il formato proprio di ESXi), collegati a una pipeline `logs` commentata che applica `vmware.vcenter.name` così che i log arrivino al tuo vCenter.
+Per impostazione predefinita l'agent invia solo metriche, quindi la pagina **Log** del vCenter resta vuota. Gli host ESXi (e vCenter stesso) possono inoltrare il loro syslog a qualsiasi listener, e l'`otel-collector-config.yaml` fornito contiene una coppia di receiver `syslog` commentati (TCP e UDP sulla porta 5514, RFC 3164: il formato proprio di ESXi), collegati a una pipeline `logs` commentata che applica `vmware.vcenter.name` così che i log arrivino al tuo vCenter.
 
 :::steps
 ### Attivare i receiver
@@ -346,6 +393,20 @@ processors:
 
 Il collector legge la sua configurazione solo all'avvio: esegui `docker compose restart oneuptime-vmware-agent`, oppure `sudo systemctl restart oneuptime-vmware-agent` con systemd. Il vCenter mostra quindi le etichette `team:platform` e `env:production`. Le etichette vengono confrontate senza distinguere maiuscole e minuscole, quindi un'etichetta `Production` esistente viene riutilizzata invece che duplicata, e l'agent non rimuove mai un'etichetta che qualcuno ha aggiunto in OneUptime.
 
+## Monitorare più vCenter
+
+Un agent legge un vCenter. Per monitorarne diversi dalla stessa macchina, installa ciascuno nella propria cartella, con il proprio `.env` e nomi di container propri, perché due container non possono condividere un nome:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-vmware-agent-vcenter2 bash install.sh
+```
+
+Lo script dà ai container dell'agent nomi ricavati dalla cartella: `oneuptime-vmware-agent-vcenter2` e `oneuptime-vmware-ai-agent-vcenter2`. Per sceglierli tu, imposta `VMWARE_AGENT_CONTAINER_NAME` e `VMWARE_AI_AGENT_CONTAINER_NAME` quando lo esegui. Lo script salva i nomi nel `.env` di quell'agent, quindi i nomi restano quando esegui di nuovo lo script per aggiornare l'agent, e un agent di cui hai modificato una volta il `container_name` in `docker-compose.yml` mantiene quel nome. Dai a ogni cartella un nome proprio: Docker Compose dà a un progetto il nome della sua sola cartella, quindi lo script rifiuta una cartella che si chiama come un'altra in cui gira già un agent altrove. Con Docker Compose, imposta invece i nomi nel `.env` di ciascun agent.
+
+L'unità systemd presuppone `/opt/oneuptime-vmware-agent`: per un'altra cartella, salvala con un altro nome, come `oneuptime-vmware-agent-vcenter2.service`, e cambia il suo `WorkingDirectory`. Passa la cartella allo script di diagnostica con `-d`.
+
+Se il primo agent pubblica la porta di [syslog](#facoltativo-inviare-il-syslog-di-esxi), pubblica quella del secondo su un'altra, come `5515:5514`, e punta su di essa gli host di quel vCenter. L'installazione senza Docker non esegue alcun container: lì un secondo agent è una seconda unità, salvata con un altro nome, i cui `EnvironmentFile` e `ExecStart` indicano la sua cartella, e il cui collector espone le proprie metriche su una porta diversa da `8890`.
+
 ## Eseguire come servizio systemd
 
 Anche l'installazione con Docker può girare sotto systemd, così che parta con la macchina e si riavvii quando si blocca. La sua unità racchiude Docker Compose e presuppone che l'agent si trovi in `/opt/oneuptime-vmware-agent`, dove lo mette lo script di installazione:
@@ -366,7 +427,7 @@ Il collector è fissato in `docker-compose.yml` (o, senza Docker, dalla release 
 
 :::tabs
 @tab install.sh
-Esegui di nuovo `install.sh`: riutilizza ogni valore del tuo `.env` esistente (non viene chiesto nulla di nuovo), aggiorna `docker-compose.yml` e `otel-collector-config.yaml` e ricrea l'agent così che il collector legga la sua nuova configurazione.
+Esegui di nuovo `install.sh`: riutilizza ogni valore del tuo `.env` esistente (non viene chiesto nulla di nuovo), aggiorna `docker-compose.yml` e `otel-collector-config.yaml` e ricrea l'agent così che il collector legga la sua nuova configurazione. Un agent installato fuori da `/opt/oneuptime-vmware-agent` ha bisogno della sua cartella, `INSTALL_DIR=<folder> bash install.sh`, e mantiene i suoi nomi di container.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/vmware-agent -o install.sh
@@ -386,7 +447,7 @@ Esegui di nuovo i comandi di installazione: scaricano la release fissata da ques
 
 ```bash
 cd "$(mktemp -d)"
-VERSION=0.161.0   # the collector release the agent pins
+VERSION=0.165.0   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \
   https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${VERSION}/otelcol-contrib_${VERSION}_linux_${ARCH}.tar.gz
@@ -433,7 +494,7 @@ Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA VMware**, `oneupti
 - Gira come UID 1000 senza capabilities e non esegue mai operazioni guest, snapshot, `esxcli` o qualsiasi cosa crei o distrugga una VM. Elimina il servizio `oneuptime-vmware-ai-agent` da `docker-compose.yml` se non usi OneUptime AI.
 - L'installazione senza Docker non ha un agente IA: viene distribuito solo come immagine container. Per aggiungerne uno, eseguilo con Docker su una qualsiasi macchina che raggiunga vCenter — scarica `docker-compose.yml`, scrivi accanto un `.env` con le impostazioni di `/opt/oneuptime-vmware-agent/.env`, tra virgolette singole come le vuole Docker Compose, e avvia l'agente IA da solo con `docker compose up -d oneuptime-vmware-ai-agent` (non il collector, che è già in esecuzione).
 
-Cosa può eseguire, come funzionano le correzioni e come risolverne i problemi: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#vmware-vcenter). Il README dell'agent contiene i comandi esatti per il ruolo delle correzioni.
+Cosa può eseguire, come funzionano le correzioni e come risolverne i problemi: [Agenti IA per l'infrastruttura](/docs/ai/infrastructure-ai-agents#vmware-vcenter). Il README dell'agent contiene i comandi esatti per il ruolo delle correzioni.
 
 ## Risoluzione dei problemi
 
@@ -517,7 +578,7 @@ vSphere non ha un push OpenTelemetry proprio, quindi l'agent (o qualsiasi OpenTe
 
 :::cards
 - [Monitor VMware](/docs/monitor/vmware-monitor): Avvisi su host, VM, datastore, cluster, datacenter e vSAN.
-- [VMware senza agent](/docs/telemetry/vmware-agentless): Lascia invece che una probe raccolga il vCenter.
-- [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Cosa può eseguire l'agente IA VMware e come funzionano le correzioni.
+- [VMware senza agent](/docs/telemetry/vmware-agentless): Lascia invece che una sonda raccolga il vCenter.
+- [Agenti IA per l'infrastruttura](/docs/ai/infrastructure-ai-agents): Cosa può eseguire l'agente IA VMware e come funzionano le correzioni.
 - [Collector OpenTelemetry sull'host](/docs/telemetry/host-otel-collector): La vista del sistema operativo all'interno delle VM, o della macchina dell'agent.
 :::

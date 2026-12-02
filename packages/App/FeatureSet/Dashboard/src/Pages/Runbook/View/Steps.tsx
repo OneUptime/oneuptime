@@ -14,6 +14,7 @@ import TextArea from "Common/UI/Components/TextArea/TextArea";
 import CodeEditor from "Common/UI/Components/CodeEditor/CodeEditor";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
@@ -21,7 +22,7 @@ import Dropdown, {
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Runbook from "Common/Models/DatabaseModels/Runbook";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/FoldedSection/FoldedSectionTitles";
@@ -32,6 +33,12 @@ import SshTargetInput from "../../../Components/Runbook/Steps/SshTargetInput";
 import UnknownVariablesNote from "../../../Components/Runbook/Steps/UnknownVariablesNote";
 import { HTTP_STEP_VARIABLES_HELP } from "../../../Components/Runbook/RunbookVariableCopy";
 import { getHttpStepVariableTexts } from "Common/Types/Runbook/HttpStepVariables";
+import {
+  CaCertificateProblem,
+  HttpStepCertificateSettings,
+  getCaCertificateShapeProblem,
+  getHttpStepCertificateSettings,
+} from "Common/Types/Runbook/HttpStepCertificates";
 import {
   ParsedSshHostKeys,
   parseSshHostKeys,
@@ -44,6 +51,12 @@ import RunbookVariableChoicesLoader, {
 import {
   CONTINUE_ON_FAILURE_DESCRIPTION,
   CONTINUE_ON_FAILURE_TITLE,
+  HTTP_ALLOW_SELF_SIGNED_DESCRIPTION,
+  HTTP_ALLOW_SELF_SIGNED_TITLE,
+  HTTP_CA_CERTIFICATE_HELP,
+  HTTP_CA_CERTIFICATE_PLACEHOLDER,
+  HTTP_CA_CERTIFICATE_PROBLEMS,
+  HTTP_CA_CERTIFICATE_TITLE,
   HTTP_HEADERS_TITLE,
   KUBECONFIG_TITLE,
   KUBECTL_EXAMPLES,
@@ -71,6 +84,8 @@ import {
   applyStepConfigChange,
   convertLegacyCredentialStep,
   formatSshTarget,
+  getAllowSelfSignedCertificatesPatch,
+  getCaCertificatePatch,
   getFirstCommand,
   getStepMoreFieldsItems,
   isHttpBodyShown,
@@ -129,6 +144,7 @@ import React, {
   ReactElement,
   ReactNode,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import {
@@ -140,7 +156,11 @@ import {
   DropResult,
 } from "react-beautiful-dnd";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import Toast, { CHANGES_SAVED } from "Common/UI/Utils/Toast";
 import { useUnsavedChanges } from "Common/UI/Utils/NewVersion/UnsavedChanges";
+import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
+import { getRunbookStepsSignature } from "Common/Utils/Runbook/RunbookStepsSignature";
+import LeaveWithoutSavingQuestion from "../../../Components/UnsavedChanges/LeaveWithoutSavingQuestion";
 import {
   composedValue,
   TemplateValue,
@@ -620,11 +640,31 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
-  const [success, setSuccess] = useState<boolean>(false);
-  const [hasUnsaved, setHasUnsaved] = useState<boolean>(false);
+  // The Add Step dialog, which lists the step types to add one from.
+  const [showStepTypePicker, setShowStepTypePicker] = useState<boolean>(false);
+
+  /*
+   * The steps as they were last loaded or saved (getRunbookStepsSignature):
+   * what Save Steps would write is unsaved while it differs from them. A
+   * change undone - a step moved and moved back - leaves nothing unsaved.
+   */
+  const [savedStepsSignature, setSavedStepsSignature] = useState<string>(
+    getRunbookStepsSignature([]),
+  );
+  const hasUnsaved: boolean = useMemo(() => {
+    return getRunbookStepsSignature(steps) !== savedStepsSignature;
+  }, [steps, savedStepsSignature]);
 
   // Steps moved or edited and not saved yet: nothing reloads under them.
   useUnsavedChanges(hasUnsaved);
+
+  /*
+   * And leaving them asks first (LeaveGuard): a side menu entry, a crumb,
+   * the header, the browser's Back and Forward buttons, closing or
+   * reloading the tab. Leaving used to drop every unsaved step without a
+   * word (issue #7401).
+   */
+  const leavePrompt: LeavePrompt = useLeaveGuard(hasUnsaved);
 
   /*
    * Who can run the steps: the project's own Runners, the global Runners
@@ -769,6 +809,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         initialCollapsed[s.id] = true;
       });
       setSteps(loaded);
+      setSavedStepsSignature(getRunbookStepsSignature(loaded));
       setCollapsedState(initialCollapsed);
 
       setRunnerChoices(loadedRunnerChoices);
@@ -814,10 +855,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     }
   }, []);
 
-  const markDirty: () => void = (): void => {
-    setHasUnsaved(true);
-  };
-
   const toggleCollapsed: (id: string) => void = (id: string): void => {
     setCollapsedState((prev: Record<string, boolean>) => {
       return { ...prev, [id]: !prev[id] };
@@ -833,7 +870,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       copy[idx] = { ...copy[idx]!, ...patch };
       return copy;
     });
-    markDirty();
   };
 
   const updateConfig: (idx: number, patch: Record<string, unknown>) => void = (
@@ -849,7 +885,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       copy[idx] = applyStepConfigChange(copy[idx]!, patch);
       return copy;
     });
-    markDirty();
   };
 
   const remove: (idx: number) => void = (idx: number): void => {
@@ -863,7 +898,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         });
       return copy;
     });
-    markDirty();
   };
 
   const add: (type: RunbookStepType) => void = (
@@ -877,7 +911,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       });
       return [...prev, created];
     });
-    markDirty();
   };
 
   const handleDragEnd: (result: DropResult) => void = (
@@ -903,7 +936,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
       });
       return copy;
     });
-    markDirty();
   };
 
   // The examples under a script or a prompt: a label, then one chip each.
@@ -979,9 +1011,13 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     );
   };
 
-  const save: () => Promise<void> = async (): Promise<void> => {
+  /*
+   * The steps, in their order, as Save Steps writes them - and Save Changes
+   * in the question leaving them asks. Rejects with why they were not
+   * saved, which each says its own way.
+   */
+  const saveSteps: () => Promise<void> = async (): Promise<void> => {
     setIsSaving(true);
-    setError("");
     try {
       const normalized: RunbookStep[] = steps.map(
         (s: RunbookStep, i: number) => {
@@ -995,17 +1031,29 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           steps: normalized as unknown as JSONArray,
         },
       });
-      setHasUnsaved(false);
-      setSuccess(true);
-    } catch (err) {
-      setError(API.getFriendlyMessage(err));
+      /*
+       * What was written is saved; a change made while it was on its way
+       * is still unsaved.
+       */
+      setSavedStepsSignature(getRunbookStepsSignature(normalized));
     } finally {
       setIsSaving(false);
     }
   };
 
+  const save: () => Promise<void> = async (): Promise<void> => {
+    setError("");
+    try {
+      await saveSteps();
+      // Said in the corner: a "Saved" dialog had to be clicked away (#9120).
+      Toast.success(translator.translateText(CHANGES_SAVED) || CHANGES_SAVED);
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    }
+  };
+
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   /*
@@ -1070,11 +1118,19 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           .filter(Boolean)
           .join(" · ");
 
+        /*
+         * The provider's name and model as they are called, and the word
+         * for the project's default in the reader's language: put together
+         * here, so never looked up again.
+         */
         return {
           value: provider.id,
           label: `${provider.name}${detail ? ` (${detail})` : ""}${
-            provider.isDefault ? " · default" : ""
+            provider.isDefault
+              ? ` · ${translator.translateText("default") || "default"}`
+              : ""
           }`,
+          isUserContent: true,
         };
       },
     );
@@ -1270,7 +1326,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           {translator.translateText(
             isManual ? MANUAL_INSTRUCTIONS_TITLE : "Description",
           )}
-          <span className="ml-2 text-[10px] font-normal text-gray-400">
+          <span className="ml-2 text-xs font-normal text-gray-500">
             {translator.translateText("Markdown supported")}
           </span>
         </label>
@@ -1314,7 +1370,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
               copy[idx] = setStepRequiresApproval(copy[idx]!, v);
               return copy;
             });
-            markDirty();
           }}
         />
         <Toggle
@@ -1414,7 +1469,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
            * The button lines up with the sentence above it: Button keeps a
            * left margin of its own for a dialog's footer.
            */}
-          <div className="mt-3 [&>button]:ml-0 [&>button]:md:ml-0">
+          <div className="mt-3">
             <Button
               title="Turn into a script step"
               icon={IconProp.Code}
@@ -1427,7 +1482,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   copy[idx] = convertLegacyCredentialStep(copy[idx]!);
                   return copy;
                 });
-                markDirty();
               }}
             />
           </div>
@@ -1529,6 +1583,87 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     );
   };
 
+  /*
+   * How an HTTP request step checks the server's certificate, under More
+   * fields (Common/Types/Runbook/HttpStepCertificates): the switch that
+   * skips the checks, worded as a monitor's, and - while the step checks -
+   * the CA certificate it trusts instead of skipping them, the safer way:
+   * pasted in, or one runbook variable that holds it, so one CA serves
+   * many steps (#10441). Said under the box, while it is neither a
+   * certificate nor one variable alone, why the save will be refused.
+   */
+  const renderHttpCertificateFields: (
+    config: HttpRequestStepConfig,
+    idx: number,
+  ) => ReactElement = (
+    config: HttpRequestStepConfig,
+    idx: number,
+  ): ReactElement => {
+    const certificates: HttpStepCertificateSettings =
+      getHttpStepCertificateSettings(config);
+    const problem: CaCertificateProblem | null = getCaCertificateShapeProblem(
+      config.caCertificate,
+    );
+
+    return (
+      <div className="flex flex-col gap-3">
+        <Toggle
+          title={HTTP_ALLOW_SELF_SIGNED_TITLE}
+          description={HTTP_ALLOW_SELF_SIGNED_DESCRIPTION}
+          value={certificates.skipsCertificateChecks}
+          dataTestId={`runbook-step-${idx}-http-allow-self-signed`}
+          onChange={(v: boolean) => {
+            updateConfig(idx, getAllowSelfSignedCertificatesPatch(v));
+          }}
+        />
+        {certificates.skipsCertificateChecks ? (
+          <></>
+        ) : (
+          <div data-testid={`runbook-step-${idx}-http-ca-certificate-field`}>
+            <label
+              htmlFor={`runbook-step-${idx}-http-ca-certificate`}
+              className="block text-xs font-medium text-gray-700 mb-1.5"
+            >
+              {translator.translateText(HTTP_CA_CERTIFICATE_TITLE)}
+            </label>
+            <TextArea
+              id={`runbook-step-${idx}-http-ca-certificate`}
+              dataTestId={`runbook-step-${idx}-http-ca-certificate`}
+              value={config.caCertificate || ""}
+              placeholder={HTTP_CA_CERTIFICATE_PLACEHOLDER}
+              disableSpellCheck={true}
+              autoGrow={true}
+              rows={2}
+              maxRows={8}
+              ariaDescribedby={`runbook-step-${idx}-http-ca-certificate-help`}
+              error={
+                problem
+                  ? translator.translateText(
+                      HTTP_CA_CERTIFICATE_PROBLEMS[problem],
+                    )
+                  : undefined
+              }
+              onChange={(v: string) => {
+                updateConfig(idx, getCaCertificatePatch(v));
+              }}
+            />
+            <p
+              id={`runbook-step-${idx}-http-ca-certificate-help`}
+              className="text-xs text-gray-500 mt-1.5"
+            >
+              <TranslatedSentence
+                template={HTTP_CA_CERTIFICATE_HELP}
+                slots={{
+                  reference: <code>{"{{global.variables.NAME}}"}</code>,
+                }}
+              />
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderHttpBody: (step: RunbookStep, idx: number) => ReactElement = (
     step: RunbookStep,
     idx: number,
@@ -1605,11 +1740,11 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           <></>
         )}
         {/*
-         * Variables, named as a script names them, in the URL, the headers
-         * or the body. OneUptime sends the request itself - no Runner is
-         * involved - so a secret is filled in too, and hidden in what the
-         * step records. The chips copy what to write; with none yet, the
-         * line above says how one is written.
+         * Variables, named as a script names them, in the URL, the headers,
+         * the body or the CA certificate. OneUptime sends the request itself
+         * - no Runner is involved - so a secret is filled in too, and hidden
+         * in what the step records. The chips copy what to write; with none
+         * yet, the line above says how one is written.
          */}
         <div data-testid={`runbook-step-${idx}-http-variables-field`}>
           <p
@@ -1665,6 +1800,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 placeholder={'{ "Authorization": "Bearer ..." }'}
               />
             </div>
+            {renderHttpCertificateFields(config, idx)}
             {renderDescriptionField(step, idx)}
             {/*
              * Half the width, as every other step's timeouts are: a number
@@ -2194,16 +2330,57 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
     );
   };
 
-  const addMenu: ReactElement = (
-    <Button
-      title="Add Step"
-      icon={IconProp.Add}
-      buttonStyle={ButtonStyleType.NORMAL}
-      onClick={() => {
-        add(RunbookStepType.Manual);
-      }}
-    />
-  );
+  /*
+   * One step type as a choice: its icon, its name and what it does. The
+   * first step's cards and the Add Step picker draw the same choice, so a
+   * type reads the same wherever it is offered.
+   */
+  const renderStepTypeChoice: (
+    type: RunbookStepType,
+    onPick: (type: RunbookStepType) => void,
+  ) => ReactElement = (
+    type: RunbookStepType,
+    onPick: (type: RunbookStepType) => void,
+  ): ReactElement => {
+    const meta: StepTypeMeta = STEP_TYPE_META[type];
+    return (
+      <button
+        key={type}
+        type="button"
+        data-testid={`runbook-step-type-${type}`}
+        onClick={() => {
+          onPick(type);
+        }}
+        /*
+         * A column from the top: a button centres what it holds, so cards
+         * with a longer line had their icon higher than the others in the
+         * row.
+         */
+        className={`group flex flex-col items-start justify-start text-left rounded-lg border border-gray-200 bg-white hover:border-indigo-300 hover:shadow-sm transition p-4 focus:outline-none focus:ring-2 focus:ring-indigo-300`}
+      >
+        <div
+          className={`inline-flex items-center justify-center h-9 w-9 rounded-lg ${meta.bg} ring-1 ${meta.ring} mb-3`}
+        >
+          <Icon
+            icon={meta.icon}
+            size={SizeProp.Regular}
+            className={`h-5 w-5 ${meta.iconColor}`}
+          />
+        </div>
+        <div className="text-sm font-semibold text-gray-900">
+          {meta.shortLabel}
+        </div>
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          {/*
+           * The step's name stays as the editor and the execution page
+           * name it, in English; what it does reads in the reader's
+           * language.
+           */}
+          {translator.translateText(meta.description)}
+        </p>
+      </button>
+    );
+  };
 
   return (
     <Fragment>
@@ -2219,7 +2396,6 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                   {translator.translateText("Unsaved changes")}
                 </span>
               ) : null}
-              {addMenu}
             </div>
           ) : undefined
         }
@@ -2252,43 +2428,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                  */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-5xl mx-auto">
                   {ALL_STEP_TYPES.map((t: RunbookStepType) => {
-                    const meta: StepTypeMeta = STEP_TYPE_META[t];
-                    return (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => {
-                          return add(t);
-                        }}
-                        /*
-                         * A column from the top: a button centres what it
-                         * holds, so cards with a longer line had their icon
-                         * higher than the others in the row.
-                         */
-                        className={`group flex flex-col items-start justify-start text-left rounded-lg border border-gray-200 bg-white hover:border-indigo-300 hover:shadow-sm transition p-4 focus:outline-none focus:ring-2 focus:ring-indigo-300`}
-                      >
-                        <div
-                          className={`inline-flex items-center justify-center h-9 w-9 rounded-lg ${meta.bg} ring-1 ${meta.ring} mb-3`}
-                        >
-                          <Icon
-                            icon={meta.icon}
-                            size={SizeProp.Regular}
-                            className={`h-5 w-5 ${meta.iconColor}`}
-                          />
-                        </div>
-                        <div className="text-sm font-semibold text-gray-900">
-                          {meta.shortLabel}
-                        </div>
-                        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                          {/*
-                           * The step's name stays as the editor and the
-                           * execution page name it, in English; what it
-                           * does reads in the reader's language.
-                           */}
-                          {translator.translateText(meta.description)}
-                        </p>
-                      </button>
-                    );
+                    return renderStepTypeChoice(t, add);
                   })}
                 </div>
               </div>
@@ -2499,6 +2639,7 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
                                             itemName: step.title || meta.label,
                                           },
                                         )}
+                                        isAriaLabelTranslated={true}
                                         onClick={() => {
                                           return remove(idx);
                                         }}
@@ -2533,52 +2674,33 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
               </Droppable>
             </DragDropContext>
 
+            {/*
+             * Once the runbook has steps, one Add Step at the end of the
+             * list opens the step types in a dialog. The seven types used to
+             * sit here as cards under every runbook, as tall as the runbook
+             * itself on a phone (#9138).
+             */}
             {steps.length > 0 && (
-              <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50 px-4 py-4 mt-1">
-                <div className="text-xs font-medium text-gray-500 mb-3 text-center uppercase tracking-wide">
-                  {translator.translateText("Add another step")}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {ALL_STEP_TYPES.map((t: RunbookStepType) => {
-                    const meta: StepTypeMeta = STEP_TYPE_META[t];
-                    return (
-                      <button
-                        key={t}
-                        type="button"
-                        onClick={() => {
-                          return add(t);
-                        }}
-                        /*
-                         * A column from the top, like the first step's
-                         * cards: a button centres what it holds, so a card
-                         * beside a taller one had its icon lower.
-                         */
-                        className={`group flex flex-col items-start justify-start text-left rounded-lg border border-gray-200 bg-white hover:border-indigo-300 hover:shadow-sm transition p-3 focus:outline-none focus:ring-2 focus:ring-indigo-300`}
-                      >
-                        <div
-                          className={`inline-flex items-center justify-center h-8 w-8 rounded-lg ${meta.bg} ring-1 ${meta.ring} mb-2`}
-                        >
-                          <Icon
-                            icon={meta.icon}
-                            size={SizeProp.Regular}
-                            className={`h-4 w-4 ${meta.iconColor}`}
-                          />
-                        </div>
-                        <div className="text-sm font-semibold text-gray-900">
-                          {meta.shortLabel}
-                        </div>
-                        <p className="text-xs text-gray-500 mt-0.5 leading-relaxed">
-                          {translator.translateText(meta.description)}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="mt-1">
+                <Button
+                  title="Add Step"
+                  icon={IconProp.Add}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  ariaHaspopup="dialog"
+                  dataTestId="runbook-add-step"
+                  onClick={() => {
+                    setShowStepTypePicker(true);
+                  }}
+                />
               </div>
             )}
           </div>
 
-          {steps.length > 0 ? (
+          {/*
+           * Under the steps - and under the empty runbook when its last
+           * step was removed, so the removal can be saved too.
+           */}
+          {steps.length > 0 || hasUnsaved ? (
             <div className="mt-6 flex items-center justify-end gap-3">
               {hasUnsaved ? (
                 <span className="text-xs text-amber-600 flex items-center gap-1">
@@ -2599,22 +2721,35 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
         </>
       </Card>
 
-      {success && (
-        <ConfirmModal
-          title="Saved"
-          description="Runbook steps saved successfully."
-          submitButtonText="Got it"
-          submitButtonType={ButtonStyleType.NORMAL}
-          onSubmit={() => {
-            setSuccess(false);
+      {showStepTypePicker && (
+        <Modal
+          title="Add Step"
+          description="Pick what the new step does. You can change its settings once it is added."
+          modalWidth={ModalWidth.Medium}
+          onClose={() => {
+            setShowStepTypePicker(false);
           }}
-        />
+        >
+          <div
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+            data-testid="runbook-step-type-picker"
+          >
+            {ALL_STEP_TYPES.map((t: RunbookStepType) => {
+              return renderStepTypeChoice(t, (type: RunbookStepType) => {
+                add(type);
+                setShowStepTypePicker(false);
+              });
+            })}
+          </div>
+        </Modal>
       )}
 
       {error && (
         <ConfirmModal
           title="Could not save"
           description={error}
+          // Its title says what failed: the explanation does not again (#7680).
+          titleSaysWhatFailed={true}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {
@@ -2622,6 +2757,19 @@ const Steps: FunctionComponent<PageComponentProps> = (): ReactElement => {
           }}
         />
       )}
+
+      {/*
+       * Someone is leaving the steps while they have unsaved changes. Save
+       * Changes saves them as Save Steps does, then goes where they were
+       * going - a refusal is said in the question, not in a second dialog;
+       * Keep Editing stays with the steps as they are; Discard Changes goes
+       * without saving. Last, so it opens above any other dialog.
+       */}
+      <LeaveWithoutSavingQuestion
+        prompt={leavePrompt}
+        description="You have unsaved changes to this runbook's steps. If you leave now, they will be lost."
+        onSaveChanges={saveSteps}
+      />
     </Fragment>
   );
 };

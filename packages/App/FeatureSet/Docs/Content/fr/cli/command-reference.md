@@ -6,7 +6,7 @@ Chaque commande de la CLI `oneuptime`, avec ses arguments, ses options et ses va
 - [Options globales](#options-globales): Les options que prend chaque commande.
 - [Connexion et contextes](#connexion-et-contextes): login et les commandes context.
 - [Commandes des ressources](#commandes-des-ressources): Les opérations, les champs et les actions de chaque ressource.
-- [Autres commandes](#autres-commandes): deploy, dbt upload, data-checks apply, whoami, resources, version et help.
+- [Autres commandes](#autres-commandes): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version et help.
 :::
 
 ## Les commandes
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ Chaque commande accepte `-o` et `--json` : les tableaux ci-dessous les omettent 
 
 ### `oneuptime login`
 
-Enregistre une clé API et une adresse comme contexte, et en fait le contexte actuel. Voir [Se connecter](/docs/cli/authentication#se-connecter).
+Vérifie et enregistre une clé API et une adresse comme contexte, et en fait le contexte actif. Voir [Se connecter](/docs/cli/authentication#se-connecter).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument ou option | Obligatoire | Ce que c'est | Par défaut |
 | --- | --- | --- | --- |
-| `<api-key>` | Oui | Une clé API de votre projet | |
-| `<instance-url>` | Oui | L'adresse de votre OneUptime, comme `https://oneuptime.com` | |
+| `[api-key]` | Non | Une clé API de votre projet (demandée si omise) | |
+| `[instance-url]` | Non | L'adresse de votre OneUptime, comme `https://oneuptime.com` | |
 | `--context-name <name>` | Non | Le nom sous lequel enregistrer le contexte | `default` |
+| `--api-key-stdin` | Non | Lire la clé API depuis l'entrée standard | |
+| `--skip-verify` | Non | Enregistrer les identifiants sans les valider auprès de OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Liste des enregistrements, les plus récents d'abord. Les étiquettes sont plutôt listées par nom, les étiquettes numérotées d'abord (`2. Team` avant `10. Owner`).
+Liste des enregistrements, les plus récents d'abord. Les étiquettes sont plutôt listées par nom, les étiquettes numérotées d'abord (`2. Team` avant `10. Owner`). Les enregistrements que vous ordonnez en les faisant glisser, comme les états d'incident, sont listés dans cet ordre.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Supprime un enregistrement immédiatement, sans demander.
+Supprime un enregistrement. Demande confirmation dans un terminal et exige `--force` ou `-y` en mode non interactif.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument ou option | Obligatoire | Ce que c'est |
 | --- | --- | --- |
 | `<id>` | Oui | L'ID de l'enregistrement |
-| `--force` | Non | Accepté et ne change rien : `delete` ne demande jamais de confirmation |
+| `--force` | Non | Ignorer la confirmation (requis en mode non interactif) |
+| `-y, --yes` | Non | Ignorer la confirmation (alias de `--force`) |
+| `--workflows-run-as <value>` | Non | Rôles personnalisés uniquement : sous quoi s'exécutent, une fois le rôle supprimé, les flux de travail qui s'exécutent sous ce rôle, `Default` ou `CustomRole`. Un rôle sous lequel s'exécutent des flux de travail n'est supprimé qu'avec cette option |
+| `--workflows-run-as-custom-role-id <id>` | Non | Rôles personnalisés uniquement : avec `--workflows-run-as CustomRole`, l'autre rôle personnalisé sous lequel ils s'exécutent |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Fait passer un événement de maintenance planifiée à l'état en cours de votre projet.
+Fait passer un événement de maintenance à l'état en cours de votre projet.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Fait passer un événement de maintenance planifiée à l'état terminé de votre projet.
+Fait passer un événement de maintenance à l'état terminé de votre projet.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Ajoute une note à un incident, une alerte, un épisode de l'un d'eux ou un événement de maintenance planifiée.
+Ajoute une note à un incident, une alerte, un épisode de l'un d'eux ou un événement de maintenance.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | Oui | L'ID de l'enregistrement |
 | `--note <markdown>` | Oui | La note, en Markdown |
 | `--public` | Non | La publie sur les pages de statut de l'enregistrement, où ses abonnés sont prévenus. Incidents, leurs épisodes et maintenances planifiées seulement |
+
+### `oneuptime <resource> breakdown`
+
+`cloud-cost` uniquement. Ce que les clouds ont coûté sur une période, réparti comme **Cloud → Dépenses → Coûts** le répartit, avec la période précédente à côté de chaque ligne : par service, région, compte, ressource, environnement App Platforms, application, valeur d'une étiquette ou groupes d'une vue de coûts. Il lit comme la clé peut lire les coûts. Voir [Rapports et exports](/docs/telemetry/cloud-costs#rapports-et-exports).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Option | Obligatoire | Ce que c'est | Par défaut |
+| --- | --- | --- | --- |
+| `--by <dimension>` | Non | Ce selon quoi répartir les dépenses : `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` ou `group` | `service` |
+| `--tag-key <key>` | Avec `--by tag` | L'étiquette dont les valeurs répartissent les dépenses, par exemple `team` | |
+| `--view <id>` | Avec `--by group` | La vue de coûts dont les groupes répartissent les dépenses | |
+| `--period <period>` | Non | Les jours à lire : `this-month`, `last-month`, `last-week` ou `last-30-days`, selon le calendrier UTC | `this-month` |
+| `--start-date <date>` | Non | Le premier jour, par exemple `2026-11-01`, à la place de `--period` | |
+| `--end-date <date>` | Non | Le dernier jour, par exemple `2026-11-30`, avec `--start-date` | |
+| `--account <id...>` | Non | Uniquement les coûts de ce compte cloud ; répétez-le pour en avoir plusieurs | Tous les comptes |
+| `--currency <code>` | Non | La devise, par exemple `USD` | Celle dans laquelle la plupart de vos comptes sont facturés |
+| `--basis <basis>` | Non | La base de coût : `billed`, `amortized` ou `net` | Celle du projet |
+| `--no-compare` | Non | Laisse de côté la période précédente | |
+| `--csv` | Non | Affiche le CSV que donne **Télécharger le CSV** de la page Coûts | |
+
+### `oneuptime <resource> export`
+
+`cloud-cost` uniquement. Chaque coût d'une période sous forme de fichier FOCUS 1.2, pour les outils financiers qui lisent FOCUS. Au plus 93 jours à la fois. Voir [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Option | Obligatoire | Ce que c'est | Par défaut |
+| --- | --- | --- | --- |
+| `--period <period>` | Non | Les jours à exporter : `this-month`, `last-month`, `last-week` ou `last-30-days` | `last-month` |
+| `--start-date <date>` | Non | Le premier jour, par exemple `2026-10-01`, à la place de `--period` | |
+| `--end-date <date>` | Non | Le dernier jour, par exemple `2026-12-31`, avec `--start-date` | |
+| `--account <id...>` | Non | Uniquement les coûts de ce compte cloud ; répétez-le pour en avoir plusieurs | Tous les comptes |
+| `--file <path>` | Non | Écrit le fichier ici | La sortie standard |
 
 ### Ressources
 
@@ -275,7 +320,7 @@ Chaque opération est une requête à l'API, avec la clé dans l'en-tête `APIKe
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | Aucun |
+| `delete` | `DELETE /api/<path>/<id>/` | Aucun, ou `miscDataProps` avec `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 Une action lit les états de votre projet et l'enregistrement, puis crée une ligne de la chronologie des états de l'enregistrement, comme le fait le bouton du tableau de bord : `acknowledge` sur un incident crée un `incident-state-timeline`. `add-note` crée un `incident-internal-note`, ou avec `--public` un `incident-public-note`. Une option d'e-mail liste d'abord les membres d'équipe du projet qui ont cette adresse. Quand OneUptime refuse un champ que la clé ne peut pas lire, une liste ou une lecture redemande sans lui.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | Non | Le nom du projet dbt, nécessaire seulement quand aucun manifeste n'est envoyé | Le projet du manifeste |
 | `--ingestion-key <key>` | Non | Une clé d'ingestion de télémétrie du projet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Envoie les dSYM d'une application iOS après un build, depuis la CI ou une phase de build Xcode, pour que, dans **Exceptions**, les frames de ses plantages et blocages portent le nom de leur fonction et que ceux-ci soient regroupés par fonction d'une version à la suivante. La commande lit chaque dSYM sur votre machine : un bundle `.dSYM`, un dossier qui en contient, comme le dossier `dSYMs` d'une archive, un zip qui en contient, tel qu'App Store Connect le fournit, ou le fichier DWARF d'un dSYM. Elle n'envoie que l'UUID, l'architecture et les noms de fonctions de chaque binaire, et écrit avec une clé d'ingestion de télémétrie, pas avec une clé API. Un binaire dont les fonctions ont été retirées est ignoré avec un avertissement. Voir [Envoyer vos dSYM](/docs/rum/mobile-setup#envoyer-vos-dsym).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Option | Obligatoire | Ce que c'est | Par défaut |
+| --- | --- | --- | --- |
+| `--app <name>` | Non | L'application à laquelle ils appartiennent, indiquée par son `service.name`, qui est conservé à côté d'eux | |
+| `--ingestion-key <key>` | Non | Une clé d'ingestion de télémétrie du projet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Fait correspondre les contrôles de données du projet à un fichier YAML, afin qu'ils soient conservés dans un dépôt et relus comme du code. Une erreur n'importe où dans le fichier n'applique rien et se termine par une erreur. Le format du fichier est décrit dans [Contrôles et rapprochements](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Liste chaque type d'enregistrement pour lequel la CLI a une commande : sa commande, ses noms au singulier et au pluriel, son type et son chemin d'API, et le total. Le JSON donne pour chacun `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` et `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Option | Obligatoire | Ce que c'est | Par défaut |
 | --- | --- | --- | --- |
 | `--type <type>` | Non | `database` pour les enregistrements, `analytics` pour la télémétrie | Les deux |
+| `--search <term>` | Non | Filtre les ressources par nom de commande, nom au singulier ou au pluriel, ou chemin d'API | |
+
+### `oneuptime doctor`
+
+Vérifie les identifiants CLI, l'accessibilité du serveur, l'alignement des versions CLI et serveur, l'authentification et `/api/admin/health/doctor` avec une clé administrateur.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Interroge et suit en continu les journaux applicatifs avec des filtres par service, gravité, fenêtre temporelle et recherche de texte.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Option | Obligatoire | Ce que c'est | Par défaut |
+| --- | --- | --- | --- |
+| `--service <name>` | Non | Filtrer par nom de service ou UUID | |
+| `--severity <level>` | Non | Filtrer par gravité : `Trace`, `Debug`, `Information`, `Warning`, `Error` ou `Fatal` | |
+| `--since <duration>` | Non | Durée relative telle que `15m`, `1h`, `24h`, `7d`, ou horodatage ISO | `1h` |
+| `--search <text>` | Non | Filtrer les messages de journal contenant ce texte | |
+| `--limit <n>` | Non | Nombre maximal d'entrées de journal par requête | `50` |
+| `-f, --follow` | Non | Continuer à récupérer les nouveaux journaux jusqu'à interruption | |
+| `--interval <seconds>` | Non | Intervalle d'interrogation en secondes lorsque `--follow` est activé | `2` |
+
+### `oneuptime completion`
+
+Génère un script de complétion shell pour `bash`, `zsh` ou `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Obligatoire | Ce que c'est |
+| --- | --- | --- |
+| `<shell>` | Oui | Shell cible : `bash`, `zsh` ou `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | La clé API, quand aucune option `--api-key` n'en donne une |
 | `ONEUPTIME_URL` | L'adresse de votre OneUptime, quand aucune option `--url` n'en donne une |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | La clé d'ingestion de télémétrie avec laquelle `oneuptime deploy` écrit, quand aucune option `--ingestion-key` n'en donne une |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | La clé d'ingestion de télémétrie avec laquelle `oneuptime deploy`, `oneuptime dbt upload` et `oneuptime dsym upload` écrivent, quand aucune option `--ingestion-key` n'en donne une |
 | `NO_COLOR` | Définie avec n'importe quelle valeur, elle désactive les couleurs |
 
 ## Fichiers

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import useInventoryItem, {
   UseInventoryItemResult,
 } from "../../../Components/Inventory/useInventoryItem";
@@ -9,6 +10,9 @@ import {
 } from "../../../Components/Inventory/InventoryBadges";
 import InventoryAttributes from "../../../Components/Inventory/InventoryAttributes";
 import InventoryAssetDetailsCard from "../../../Components/Inventory/InventoryAssetDetailsCard";
+import ManagedDeviceCard from "../../../Components/DeviceManagement/ManagedDeviceCard";
+import ManagedDeviceAppsTable from "../../../Components/DeviceManagement/ManagedDeviceAppsTable";
+import { MANAGED_DEVICE_RESOURCE_TYPE } from "Common/Types/DeviceManagement/ManagedDeviceIdentity";
 import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import {
@@ -20,7 +24,9 @@ import {
   resolveTypedRowLink,
 } from "../../../Components/Inventory/ResolveTypedRowLink";
 import Card from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import RecordActivityLine from "Common/UI/Components/Detail/RecordActivityLine";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import AppLink from "../../../Components/AppLink/AppLink";
@@ -41,6 +47,7 @@ import React, {
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * An inventory item at a glance: what it is, where it came from, whether it
@@ -87,7 +94,7 @@ const InventoryItemOverview: FunctionComponent<
   }, [item]);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -129,6 +136,7 @@ const InventoryItemOverview: FunctionComponent<
             <InventorySourceBadge source={entity.source} />
             <InventoryLivenessBadge
               source={entity.source}
+              resourceType={entity.resourceType}
               lastSeenAt={entity.lastSeenAt}
               showAge={true}
             />
@@ -146,11 +154,13 @@ const InventoryItemOverview: FunctionComponent<
                 {translator.translateText("First seen")}
               </dt>
               <dd className="mt-1 text-sm text-gray-900">
-                {entity.firstSeenAt
-                  ? OneUptimeDate.getDateAsLocalFormattedString(
-                      entity.firstSeenAt,
-                    )
-                  : "-"}
+                {entity.firstSeenAt ? (
+                  OneUptimeDate.getDateAsLocalFormattedString(
+                    entity.firstSeenAt,
+                  )
+                ) : (
+                  <EmptyValue />
+                )}
               </dd>
             </div>
             <div>
@@ -158,11 +168,11 @@ const InventoryItemOverview: FunctionComponent<
                 {translator.translateText("Last seen")}
               </dt>
               <dd className="mt-1 text-sm text-gray-900">
-                {entity.lastSeenAt
-                  ? OneUptimeDate.getDateAsLocalFormattedString(
-                      entity.lastSeenAt,
-                    )
-                  : "-"}
+                {entity.lastSeenAt ? (
+                  OneUptimeDate.getDateAsLocalFormattedString(entity.lastSeenAt)
+                ) : (
+                  <EmptyValue />
+                )}
               </dd>
             </div>
             <div>
@@ -171,7 +181,7 @@ const InventoryItemOverview: FunctionComponent<
               </dt>
               <dd className="mt-1 flex items-center gap-x-2">
                 <span className="font-mono text-sm break-all text-gray-900">
-                  {entity.entityKey || "-"}
+                  {entity.entityKey || <EmptyValue />}
                 </span>
                 {entity.entityKey ? (
                   <CopyTextButton
@@ -192,17 +202,25 @@ const InventoryItemOverview: FunctionComponent<
               <div className="mt-2 flex flex-wrap gap-1">
                 {entity.labels.map((label: string): ReactElement => {
                   return (
-                    <span
+                    <Pill
                       key={label}
-                      className="inline-flex items-center rounded-md bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-500/20"
-                    >
-                      {label}
-                    </span>
+                      text={label}
+                      isUserContent={true}
+                      tone={PillTone.Neutral}
+                      isDotHidden={true}
+                    />
                   );
                 })}
               </div>
             </div>
           ) : null}
+
+          {/* The item's line: its ID, who created it and who last changed it. */}
+          <RecordActivityLine
+            modelType={InventoryItem}
+            recordId={modelId}
+            className="border-t border-gray-100 pt-3"
+          />
         </div>
       </Card>
 
@@ -214,6 +232,21 @@ const InventoryItemOverview: FunctionComponent<
        * onto it - so the attributes below say the same.
        */}
       <InventoryAssetDetailsCard item={entity} onRefreshed={reload} />
+
+      {/*
+       * A device a device management service enrolls (Esper, issue #9586):
+       * what the service knows about it, and its installed apps. The item
+       * points at the device it is the host of.
+       */}
+      {entity.resourceType === MANAGED_DEVICE_RESOURCE_TYPE &&
+      entity.resourceId ? (
+        <Fragment>
+          <ManagedDeviceCard managedDeviceId={entity.resourceId} />
+          <ManagedDeviceAppsTable managedDeviceId={entity.resourceId} />
+        </Fragment>
+      ) : (
+        <></>
+      )}
 
       {/*
        * What Security Events found about the machine this week - by its

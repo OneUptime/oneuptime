@@ -1,10 +1,14 @@
 import {
   OpenAPIRegistry,
   OpenApiGeneratorV3,
+  RouteConfig,
 } from "@asteasolutions/zod-to-openapi";
+import OldestKeyMap from "../../Utils/OldestKeyMap";
 import type {
+  HeadersObject,
   ParameterObject,
   ReferenceObject,
+  SchemaObject,
 } from "@asteasolutions/zod-to-openapi/dist/types";
 import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Models from "../../Models/DatabaseModels/Index";
@@ -19,6 +23,26 @@ import {
 import LocalCache from "../Infrastructure/LocalCache";
 import { Host, HttpProtocol } from "../EnvironmentConfig";
 import Permission from "../../Types/Permission";
+import { getApiSingularName } from "../../Utils/ModelApiName";
+import {
+  ADD_TO_LIST_KEY,
+  REMOVE_FROM_LIST_KEY,
+} from "../../Types/Database/ListChanges";
+import { FIELDS_LEFT_OUT_HEADER } from "../../Types/API/FieldsLeftOut";
+import {
+  DeleteChoicesOfTable,
+  getDeleteChoiceApiName,
+  getDeleteChoices,
+} from "../../Utils/DeveloperDocs/DeleteChoices";
+import {
+  ListOrderFacts,
+  getListOrderFacts,
+  listOrderFactsToJSON,
+} from "../../Utils/DeveloperDocs/ListOrderFacts";
+import {
+  doesTableMatchOpenApiGroups,
+  OpenApiSpecGroupKey,
+} from "../../Utils/ApiResourceCategories";
 import crypto from "crypto";
 import zlib from "zlib";
 
@@ -35,6 +59,11 @@ export interface OpenAPISpecResponse {
 
 export default class OpenAPIUtil {
   private static specResponse: OpenAPISpecResponse | null = null;
+  private static readonly MAX_SCOPED_SPEC_CACHE_ENTRIES: number = 64;
+  private static scopedSpecResponses: OldestKeyMap<
+    string,
+    OpenAPISpecResponse
+  > = new OldestKeyMap<string, OpenAPISpecResponse>();
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -88,39 +117,96 @@ export default class OpenAPIUtil {
    * serves requests, because building it walks every model for about ten
    * seconds of CPU.
    *
-   * Kept gzipped because the document is large and asked for rarely: 33 MB
-   * of objects as generateOpenAPISpec keeps it, and its 16.5 MB of JSON is
-   * as much again as a string (it has characters past Latin-1, so V8 holds
-   * two bytes a character). Gzipped it is 0.6 MB, sent as it is to a client
-   * that accepts gzip (browsers, HTTP libraries, curl --compressed; nginx
-   * passes it on as it is) and gunzipped for one that does not.
+   * Kept gzipped because the document is large and asked for rarely: its
+   * JSON was 22.9 MB on 2026-11-16, twice that as a string (it has
+   * characters past Latin-1, so V8 holds two bytes a character), and more
+   * still as the objects generateOpenAPISpec keeps (33 MB when the JSON was
+   * 16.5 MB). Gzipped it was 1 MB, sent as it is to a client that accepts
+   * gzip (browsers, HTTP libraries, curl --compressed; nginx passes it on as
+   * it is) and gunzipped for one that does not. Tests/Server/Utils/
+   * OpenAPISpecBudget holds both sizes to a budget.
    */
+  private static toGzippedSpecResponse(spec: JSONObject): OpenAPISpecResponse {
+    const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
+    const hash: string = crypto
+      .createHash("sha1")
+      .update(json)
+      .digest("base64")
+      .slice(0, 27);
+
+    return {
+      gzip: zlib.gzipSync(json),
+      // Weak: the gzipped and the plain body are the same document.
+      etag: `W/"${json.length.toString(16)}-${hash}"`,
+      bytes: json.length,
+    };
+  }
+
   public static getOpenAPISpecResponse(): OpenAPISpecResponse {
     if (!OpenAPIUtil.specResponse) {
       // The document scripts or tests built already, or a new one, not kept.
       const spec: JSONObject =
         (LocalCache.getJSON("openapi", "spec") as JSONObject | undefined) ||
         OpenAPIUtil.buildOpenAPISpec();
-      const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
-      const hash: string = crypto
-        .createHash("sha1")
-        .update(json)
-        .digest("base64")
-        .slice(0, 27);
-
-      OpenAPIUtil.specResponse = {
-        gzip: zlib.gzipSync(json),
-        // Weak: the gzipped and the plain body are the same document.
-        etag: `W/"${json.length.toString(16)}-${hash}"`,
-        bytes: json.length,
-      };
+      OpenAPIUtil.specResponse = OpenAPIUtil.toGzippedSpecResponse(spec);
     }
 
     return OpenAPIUtil.specResponse;
   }
 
-  // The spec, built anew from every model. Nothing is kept.
-  public static buildOpenAPISpec(): JSONObject {
+  /*
+   * Category-scoped OpenAPI spec for GET /api/openapi/spec?group=<category>.
+   * Keeps the response small enough for Swagger Editor, Postman, and browser
+   * tools without loading the full 22+ MB spec.
+   */
+  public static getScopedOpenAPISpecResponse(
+    groups: ReadonlyArray<OpenApiSpecGroupKey>,
+  ): OpenAPISpecResponse {
+    const canonicalGroups: Array<OpenApiSpecGroupKey> = Array.from(
+      new Set<OpenApiSpecGroupKey>(groups),
+    ).sort();
+
+    if (canonicalGroups.length === 0) {
+      return OpenAPIUtil.getOpenAPISpecResponse();
+    }
+
+    const cacheKey: string = canonicalGroups.join(",");
+    const cached: OpenAPISpecResponse | undefined =
+      OpenAPIUtil.scopedSpecResponses.get(cacheKey);
+
+    if (cached) {
+      return cached;
+    }
+
+    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
+      groups: canonicalGroups,
+    });
+    const response: OpenAPISpecResponse =
+      OpenAPIUtil.toGzippedSpecResponse(spec);
+
+    if (
+      OpenAPIUtil.scopedSpecResponses.size >=
+      OpenAPIUtil.MAX_SCOPED_SPEC_CACHE_ENTRIES
+    ) {
+      const oldestKey: string | undefined =
+        OpenAPIUtil.scopedSpecResponses.oldestKey();
+      if (oldestKey !== undefined) {
+        OpenAPIUtil.scopedSpecResponses.delete(oldestKey);
+      }
+    }
+
+    OpenAPIUtil.scopedSpecResponses.set(cacheKey, response);
+
+    return response;
+  }
+
+  // The spec, built anew from every model (or only the requested groups). Nothing is kept.
+  public static buildOpenAPISpec(options?: {
+    groups?: ReadonlyArray<OpenApiSpecGroupKey>;
+  }): JSONObject {
+    const requestedGroups: ReadonlyArray<OpenApiSpecGroupKey> =
+      options?.groups || [];
+    const isScoped: boolean = requestedGroups.length > 0;
     const registry: OpenAPIRegistry = new OpenAPIRegistry();
     const tags: Array<{
       name: string;
@@ -128,6 +214,7 @@ export default class OpenAPIUtil {
       "x-former-names"?: Array<string>;
       "x-oneuptime-table": string;
       "x-oneuptime-telemetry"?: boolean;
+      "x-oneuptime-list-order"?: JSONObject;
     }> = [];
 
     // Register schemas and paths for all models
@@ -136,6 +223,13 @@ export default class OpenAPIUtil {
       const modelName: string | null = model.tableName;
 
       if (!modelName) {
+        continue;
+      }
+
+      if (
+        isScoped &&
+        !doesTableMatchOpenApiGroups(modelName, requestedGroups)
+      ) {
         continue;
       }
 
@@ -149,26 +243,42 @@ export default class OpenAPIUtil {
         continue;
       }
 
-      // Add tag for this model
-      const singularModelName: string = model.singularName || modelName;
+      /*
+       * Add tag for this model, by the name the API keeps: a model renamed on
+       * screen keeps its tag, and so its Terraform resource (ModelApiName).
+       */
+      const singularModelName: string = getApiSingularName(model) || modelName;
+      const listOrderFacts: ListOrderFacts | null = getListOrderFacts(model);
       tags.push({
         name: singularModelName,
         description:
           model.tableDescription || `API endpoints for ${singularModelName}`,
         /*
          * The name it had before it was renamed, so the Terraform provider
-         * keeps that name working as a deprecated alias.
+         * keeps that name working as a deprecated alias - or, where another
+         * model's tag has it now, moves a resource's state from it.
          */
         ...(model.formerSingularName
           ? { "x-former-names": [model.formerSingularName] }
           : {}),
         /*
-         * The model the tag is of. Two models can share a singular name - the
-         * subscriber notification template and its link to a status page do
-         * - and a client tells their endpoints apart, and names them
-         * (ClientResourceNames.ts), by it.
+         * The model the tag is of. A client tells a model's endpoints apart,
+         * and names them (ClientResourceNames.ts), by it: two tags had one
+         * name - the subscriber notification template's and its link's to a
+         * status page - until the link got its own (#10664), and no two may
+         * now (ModelNamesAreUnique).
          */
         "x-oneuptime-table": modelName,
+        /*
+         * A drag-ordered list (@ListOrderColumn): which column numbers a
+         * row, which end is the top, what holds the list and where a row
+         * created without a number goes - a write of the number places the
+         * row and moves no other (issue #9609). The Terraform provider
+         * writes the Order section of the resource's page from it.
+         */
+        ...(listOrderFacts
+          ? { "x-oneuptime-list-order": listOrderFactsToJSON(listOrderFacts) }
+          : {}),
       });
 
       // register the model schema
@@ -207,6 +317,13 @@ export default class OpenAPIUtil {
       const modelName: string | null = analyticsModel.tableName;
 
       if (!modelName) {
+        continue;
+      }
+
+      if (
+        isScoped &&
+        !doesTableMatchOpenApiGroups(modelName, requestedGroups)
+      ) {
         continue;
       }
 
@@ -270,10 +387,13 @@ export default class OpenAPIUtil {
     const spec: JSONObject = generator.generateDocument({
       openapi: "3.0.0",
       info: {
-        title: "OneUptime OpenAPI Specification",
+        title: isScoped
+          ? `OneUptime OpenAPI Specification (${requestedGroups.join(", ")})`
+          : "OneUptime OpenAPI Specification",
         version: "1.0.0",
-        description:
-          "OpenAPI specification for OneUptime. This document describes the API endpoints, request and response formats, and other details necessary for developers to interact with the OneUptime API.",
+        description: isScoped
+          ? `Scoped OpenAPI specification for OneUptime covering the ${requestedGroups.join(", ")} resource group(s). Pass ?group=<name> to filter or omit it for the complete specification.`
+          : "OpenAPI specification for OneUptime. This document describes the API endpoints, request and response formats, and other details necessary for developers to interact with the OneUptime API.",
       },
       servers: [
         {
@@ -322,7 +442,7 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Use schema names that are already registered
     const querySchemaName: string = `${tableName}QuerySchema`;
@@ -361,6 +481,13 @@ export default class OpenAPIUtil {
                   default: 0,
                   minimum: 0,
                 },
+                // BaseAPI.getCountUpTo; the cap is getList's countCap.
+                countUpTo: {
+                  type: "integer",
+                  description:
+                    "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
+                  minimum: 1,
+                },
               },
             },
           },
@@ -381,6 +508,11 @@ export default class OpenAPIUtil {
                     },
                   },
                   count: { type: "number" },
+                  isCountCapped: {
+                    type: "boolean",
+                    description:
+                      "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
+                  },
                 },
               },
             },
@@ -398,7 +530,7 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Use schema name that is already registered
     const querySchemaName: string = `${tableName}QuerySchema`;
@@ -450,7 +582,7 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating create API if model has no create permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.createRecordPermissions)) {
@@ -459,14 +591,27 @@ export default class OpenAPIUtil {
 
     // Use schema names that are already registered
     const createSchemaName: string = `${tableName}CreateSchema`;
-    const readSchemaName: string = `${tableName}ReadSchema`;
+    /*
+     * A model with a column its create answers once (a project's API key)
+     * answers with that column too, in <Table>CreatedSchema: nothing else
+     * ever holds it (ModelSchema.getCreatedModelSchema).
+     */
+    const shownOnceColumns: Array<string> =
+      ModelSchema.getShownOnceColumns(modelType);
+    const readSchemaName: string =
+      shownOnceColumns.length > 0
+        ? `${tableName}CreatedSchema`
+        : `${tableName}ReadSchema`;
 
     data.registry.registerPath({
       method: "post",
       path: `${model.crudApiPath}`,
       operationId: `create${tableName}`,
       summary: `Create ${singularModelName}`,
-      description: `Endpoint to create a new ${singularModelName}`,
+      description:
+        shownOnceColumns.length > 0
+          ? `Endpoint to create a new ${singularModelName}. Its answer is the only one that holds ${shownOnceColumns.join(", ")}: keep it from there. OneUptime keeps only its hash.`
+          : `Endpoint to create a new ${singularModelName}`,
       tags: [singularModelName],
       requestBody: {
         required: true,
@@ -487,6 +632,7 @@ export default class OpenAPIUtil {
       responses: {
         "201": {
           description: "Created successfully",
+          headers: OpenAPIUtil.getFieldsLeftOutHeaderSchema(),
           content: {
             "application/json": {
               schema: {
@@ -510,6 +656,23 @@ export default class OpenAPIUtil {
    * answers 404 when the record does not exist, is in another project, or
    * is one the caller may not read: the same answer for each.
    */
+  /*
+   * The header a create answers with the fields it left out because only
+   * OneUptime writes them (Types/API/FieldsLeftOut, #10136).
+   */
+  public static getFieldsLeftOutHeaderSchema(): HeadersObject {
+    return {
+      [FIELDS_LEFT_OUT_HEADER]: {
+        description:
+          "The fields of the request the create left out because only OneUptime writes them, each by the name it was sent under, joined by a comma: the new record has OneUptime's value of each. Sent only when the create left one out.",
+        schema: {
+          type: "string",
+          example: "createdByUserId, lastRollupAt",
+        },
+      },
+    };
+  }
+
   public static getNotFoundResponseSchema(): JSONObject {
     return {
       "404": {
@@ -567,7 +730,7 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating get API if model has no read permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.readRecordPermissions)) {
@@ -645,7 +808,7 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating update API if model has no update permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.updateRecordPermissions)) {
@@ -656,12 +819,22 @@ export default class OpenAPIUtil {
     const updateSchemaName: string = `${tableName}UpdateSchema`;
     const readSchemaName: string = `${tableName}ReadSchema`;
 
+    /*
+     * The lists an update can add single entries to and take them off,
+     * beside `data` (Types/Database/ListChanges, #10135).
+     */
+    const lists: Array<string> =
+      ModelSchema.getListsChangedEntryByEntry(modelType);
+
     data.registry.registerPath({
       method: "put",
       path: `${model.crudApiPath}/{id}`,
       operationId: `update${tableName}`,
       summary: `Update ${singularModelName}`,
-      description: `Endpoint to update an existing ${singularModelName}`,
+      description:
+        lists.length > 0
+          ? `Endpoint to update an existing ${singularModelName}. To add single entries to a list of related records, or take them off, without sending the whole list, send them in ${ADD_TO_LIST_KEY} and ${REMOVE_FROM_LIST_KEY}, by the list's field: only those entries change, so one OneUptime adds at the same moment stays. A list is named in data or in these, not both.`
+          : `Endpoint to update an existing ${singularModelName}`,
       tags: [singularModelName],
       parameters: [
         ...OpenAPIUtil.getDefaultApiHeaders(),
@@ -686,6 +859,20 @@ export default class OpenAPIUtil {
                 data: {
                   $ref: `#/components/schemas/${updateSchemaName}`,
                 },
+                ...(lists.length > 0
+                  ? {
+                      [ADD_TO_LIST_KEY]: OpenAPIUtil.getListChangeSchema({
+                        lists: lists,
+                        description:
+                          "The IDs of related records to add to each list, by the list's field. An entry the record has already changes nothing.",
+                      }),
+                      [REMOVE_FROM_LIST_KEY]: OpenAPIUtil.getListChangeSchema({
+                        lists: lists,
+                        description:
+                          "The IDs of related records to take off each list, by the list's field. An entry the record does not have changes nothing.",
+                      }),
+                    }
+                  : {}),
               },
               required: ["data"],
             },
@@ -714,6 +901,32 @@ export default class OpenAPIUtil {
     });
   }
 
+  /*
+   * The schema of an update's addToList or removeFromList for a model whose
+   * update can change `lists` entry by entry (#10135): each list's IDs, by
+   * its field, and no other field.
+   */
+  public static getListChangeSchema(data: {
+    lists: Array<string>;
+    description: string;
+  }): JSONObject {
+    const properties: JSONObject = {};
+
+    for (const list of data.lists) {
+      properties[list] = {
+        type: "array",
+        items: { type: "string", format: "uuid" },
+      };
+    }
+
+    return {
+      type: "object",
+      description: data.description,
+      properties: properties,
+      additionalProperties: false,
+    };
+  }
+
   public static generateDeleteApiSpec(data: {
     modelType: new () => DatabaseBaseModel;
     registry: OpenAPIRegistry;
@@ -721,20 +934,33 @@ export default class OpenAPIUtil {
     const modelType: new () => DatabaseBaseModel = data.modelType;
     const model: DatabaseBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating delete API if model has no delete permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.deleteRecordPermissions)) {
       return;
     }
 
+    /*
+     * What a delete of it says besides the record (DeleteChoices): a custom
+     * role that workflows run as says what they run as instead. Most
+     * deletes take none, and document no body.
+     */
+    const deleteChoices: DeleteChoicesOfTable | null =
+      getDeleteChoices(tableName);
+
     data.registry.registerPath({
       method: "delete",
       path: `${model.crudApiPath}/{id}`,
       operationId: `delete${tableName}`,
       summary: `Delete ${singularModelName}`,
-      description: `Endpoint to delete a ${singularModelName}`,
+      description: deleteChoices
+        ? `Endpoint to delete a ${singularModelName}. ${deleteChoices.whenNeeded}`
+        : `Endpoint to delete a ${singularModelName}`,
       tags: [singularModelName],
+      ...(deleteChoices
+        ? { requestBody: this.getDeleteRequestBody(deleteChoices) }
+        : {}),
       parameters: [
         ...OpenAPIUtil.getDefaultApiHeaders(),
         {
@@ -756,6 +982,80 @@ export default class OpenAPIUtil {
         ...this.getNotFoundResponseSchema(),
       },
     });
+  }
+
+  /*
+   * The body of a DELETE that takes choices (DeleteChoices): miscDataProps,
+   * each choice with its values or, for the ID of a record, its format.
+   * Optional as a whole: a delete that needs none of them takes none. A
+   * choice another one goes with says so (x-oneuptime-required-with), as
+   * JSON Schema cannot.
+   */
+  public static getDeleteRequestBody(
+    deleteChoices: DeleteChoicesOfTable,
+  ): NonNullable<RouteConfig["requestBody"]> {
+    const properties: Record<string, SchemaObject> = {};
+
+    for (const choice of deleteChoices.choices) {
+      // The record an ID names, as every other relation is marked.
+      const related: DatabaseBaseModel | null = choice.relatedTableName
+        ? this.getModelOfTable(choice.relatedTableName)
+        : null;
+
+      properties[choice.key] = {
+        type: "string",
+        description: choice.describe(getDeleteChoiceApiName),
+        ...(choice.values ? { enum: [...choice.values] } : {}),
+        ...(choice.relatedTableName ? { format: "uuid" } : {}),
+        ...(related && choice.relatedTableName
+          ? {
+              "x-oneuptime-relation": {
+                tag: getApiSingularName(related) || choice.relatedTableName,
+                tableName: choice.relatedTableName,
+              },
+            }
+          : {}),
+        ...(choice.requiredWith
+          ? {
+              "x-oneuptime-required-with": {
+                key: choice.requiredWith.key,
+                value: choice.requiredWith.value,
+              },
+            }
+          : {}),
+      };
+    }
+
+    return {
+      required: false,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            properties: {
+              miscDataProps: {
+                type: "object",
+                description: deleteChoices.whenNeeded,
+                properties: properties,
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  // A model of `tableName`, or null when no model has that table.
+  private static getModelOfTable(tableName: string): DatabaseBaseModel | null {
+    for (const ModelClass of Models) {
+      const model: DatabaseBaseModel = new ModelClass();
+
+      if (model.tableName === tableName) {
+        return model;
+      }
+    }
+
+    return null;
   }
 
   private static registerModelSchemas(
@@ -816,6 +1116,14 @@ export default class OpenAPIUtil {
         modelType,
       });
       registry.register(`${tableName}ReadSchema`, readSchema);
+    }
+
+    // And what a create answers, where it holds what it answers once.
+    if (canCreate && ModelSchema.getShownOnceColumns(modelType).length > 0) {
+      registry.register(
+        `${tableName}CreatedSchema`,
+        ModelSchema.getCreatedModelSchema({ modelType }),
+      );
     }
 
     if (canUpdate) {
@@ -985,7 +1293,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Use schema names that are already registered
     const querySchemaName: string = `${tableName}QuerySchema`;
@@ -1063,7 +1371,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Use schema name that is already registered
     const querySchemaName: string = `${tableName}QuerySchema`;
@@ -1115,7 +1423,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating create API if model has no create permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.getCreatePermissions())) {
@@ -1177,7 +1485,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating get API if model has no read permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.getReadPermissions())) {
@@ -1250,7 +1558,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating update API if model has no update permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.getUpdatePermissions())) {
@@ -1326,7 +1634,7 @@ export default class OpenAPIUtil {
     const modelType: new () => AnalyticsBaseModel = data.modelType;
     const model: AnalyticsBaseModel = new modelType();
     const tableName: string = model.tableName || "UnknownAnalyticsModel";
-    const singularModelName: string = model.singularName || tableName;
+    const singularModelName: string = getApiSingularName(model) || tableName;
 
     // Skip generating delete API if model has no delete permissions or contains Public/CurrentUser permissions
     if (this.shouldExcludeApiForPermissions(model.getDeletePermissions())) {

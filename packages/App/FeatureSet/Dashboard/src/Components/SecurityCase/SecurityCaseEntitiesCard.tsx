@@ -12,6 +12,17 @@ import useEntityRiskSettings, {
 } from "../SecurityEvents/EntityRisk/useEntityRiskSettings";
 import SecurityCaseApi, { EntityActivity } from "./SecurityCaseApi";
 import { SecurityEntityChip } from "./SecurityEntityChips";
+import BlockFromCaseModal from "./Response/BlockFromCaseModal";
+import { BLOCK_FROM_CASE_MENU_ITEM } from "./Response/SecurityCaseResponseCopy";
+import SecurityBlock from "Common/Models/DatabaseModels/SecurityBlock";
+import SecurityPlaybookRun from "Common/Models/DatabaseModels/SecurityPlaybookRun";
+import ObjectID from "Common/Types/ObjectID";
+import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
+import { canonicalAddress } from "Common/Utils/SecurityCase/SecurityConnectionMatch";
 import SecurityEntityRisk from "Common/Models/DatabaseModels/SecurityEntityRisk";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
@@ -34,6 +45,7 @@ import TableEmptyState, {
 } from "Common/UI/Components/Table/TableEmptyState";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
@@ -45,6 +57,8 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 // How far back the card looks: a week, long enough to see an attack's run-up.
 export const ENTITY_ACTIVITY_HOURS: number = 24 * 7;
@@ -101,6 +115,13 @@ export const SECURITY_CASE_ENTITIES_TEST_IDS: {
 
 export interface ComponentProps {
   entities: Array<SecurityEntity>;
+  /*
+   * The case they are on, and the addresses it may be blocked from - its
+   * public ones its requests did not only claim (BlockableAddresses): each
+   * such address's chip offers Block... (#10342).
+   */
+  securityCaseId?: ObjectID | undefined;
+  blockableAddresses?: Array<string> | undefined;
 }
 
 const SkeletonCell: FunctionComponent = (): ReactElement => {
@@ -168,6 +189,67 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  // The address Block... is open for (#10342).
+  const [blocking, setBlocking] = useState<string | null>(null);
+
+  /*
+   * Blocking from the case is a one-step playbook run that writes the
+   * blocklist: it takes the permission to run playbooks and to block.
+   */
+  const runGate: PermissionGateResult = PermissionGate.check(
+    new SecurityPlaybookRun(),
+    ModelAction.Create,
+  );
+  const blockGate: PermissionGateResult = PermissionGate.check(
+    new SecurityBlock(),
+    ModelAction.Create,
+  );
+  const blockLock: string | undefined = !runGate.isAllowed
+    ? runGate.disabledReason || ""
+    : !blockGate.isAllowed
+      ? blockGate.disabledReason || ""
+      : undefined;
+  const blockable: Set<string> = new Set(props.blockableAddresses || []);
+
+  // Block... for an address the case may be blocked from; nothing for any other entity.
+  const getEntityMenuItems: (
+    entity: SecurityEntity,
+  ) => Array<ReactElement> | undefined = (
+    entity: SecurityEntity,
+  ): Array<ReactElement> | undefined => {
+    const address: string | null = canonicalAddress(entity.value);
+
+    if (!props.securityCaseId || !address || !blockable.has(address)) {
+      return undefined;
+    }
+
+    return [
+      <MoreMenuItem
+        key="block"
+        icon={IconProp.NoSymbol}
+        text={BLOCK_FROM_CASE_MENU_ITEM}
+        isDisabled={blockLock !== undefined}
+        tooltip={blockLock}
+        // A permission check's reason, in the reader's words already.
+        isTooltipTranslated={true}
+        dataTestId="security-case-entity-block"
+        onClick={() => {
+          setBlocking(address);
+        }}
+      />,
+    ];
+  };
+
+  // Each header names its column, and its resize edge, in the reader's words.
+  const entityTitle: string = translator.translateText("Entity") || "Entity";
+  const typeTitle: string = translator.translateText("Type") || "Type";
+  const eventsTitle: string = translator.translateText("Events") || "Events";
+  const findingsTitle: string =
+    translator.translateText("Findings") || "Findings";
+  const worstSeverityTitle: string =
+    translator.translateText("Worst Severity") || "Worst Severity";
+  const lastSeenTitle: string =
+    translator.translateText("Last Seen") || "Last Seen";
 
   /*
    * The entities' columns as wide as a person makes them (Common's
@@ -330,7 +412,7 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
             >
               {translator.translateTemplate(
                 "Activity is not available: {{reason}}",
-                { reason: error },
+                { reason: errorInSentence(error) },
               )}
             </p>
           ) : (
@@ -350,24 +432,22 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                     className={headerCellClassName}
                     resize={entityColumns.getResize(
                       "entity",
-                      translator.translateText("Entity") || "Entity",
+                      entityTitle,
                       ColumnWidthKind.Name,
                     )}
                   >
-                    <span>
-                      {translator.translateText("Entity") || "Entity"}
-                    </span>
+                    <span>{entityTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
                     className={`${headerCellClassName} ${ENTITIES_TABLE_WIDE_ONLY_CLASS_NAME}`}
                     resize={entityColumns.getResize(
                       "type",
-                      translator.translateText("Type") || "Type",
+                      typeTitle,
                       ColumnWidthKind.Text,
                     )}
                   >
-                    <span>{translator.translateText("Type") || "Type"}</span>
+                    <span>{typeTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
@@ -377,54 +457,44 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                     )}
                     resize={entityColumns.getResize(
                       "events",
-                      translator.translateText("Events") || "Events",
+                      eventsTitle,
                       ColumnWidthKind.Whole,
                     )}
                   >
-                    <span>
-                      {translator.translateText("Events") || "Events"}
-                    </span>
+                    <span>{eventsTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
                     className={`${headerCellClassName} text-right ${ENTITIES_TABLE_WIDE_ONLY_CLASS_NAME}`}
                     resize={entityColumns.getResize(
                       "findings",
-                      translator.translateText("Findings") || "Findings",
+                      findingsTitle,
                       ColumnWidthKind.Whole,
                     )}
                   >
-                    <span>
-                      {translator.translateText("Findings") || "Findings"}
-                    </span>
+                    <span>{findingsTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
                     className={`${headerCellClassName} ${ENTITIES_TABLE_WIDE_ONLY_CLASS_NAME}`}
                     resize={entityColumns.getResize(
                       "worstSeverity",
-                      translator.translateText("Worst Severity") ||
-                        "Worst Severity",
+                      worstSeverityTitle,
                       ColumnWidthKind.Whole,
                     )}
                   >
-                    <span>
-                      {translator.translateText("Worst Severity") ||
-                        "Worst Severity"}
-                    </span>
+                    <span>{worstSeverityTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
                     className={`${headerCellClassName} ${ENTITIES_TABLE_WIDE_ONLY_CLASS_NAME}`}
                     resize={entityColumns.getResize(
                       "lastSeen",
-                      translator.translateText("Last Seen") || "Last Seen",
+                      lastSeenTitle,
                       ColumnWidthKind.Whole,
                     )}
                   >
-                    <span>
-                      {translator.translateText("Last Seen") || "Last Seen"}
-                    </span>
+                    <span>{lastSeenTitle}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     scope="col"
@@ -507,6 +577,7 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                           <SecurityEntityChip
                             entity={entity}
                             isValueWrapped={true}
+                            menuItems={getEntityMenuItems(entity)}
                           />
                           {/*
                            * The type and when, under the value while their
@@ -522,7 +593,7 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                             {type}
                             {lastSeen ? (
                               <>
-                                {" · "}
+                                <InlineSeparator />
                                 {translator.translateTemplate(
                                   "last seen {{when}}",
                                   { when: lastSeen },
@@ -594,14 +665,18 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                           ) : severityPill ? (
                             severityPill
                           ) : (
-                            <span className="text-gray-400">-</span>
+                            <TableEmptyValue />
                           )}
                         </td>
                         <td
                           className={`whitespace-nowrap px-3 py-2.5 first:pl-0 last:pr-0 align-top text-gray-500 ${ENTITIES_TABLE_WIDE_ONLY_CLASS_NAME}`}
                           data-testid={SECURITY_CASE_ENTITIES_TEST_IDS.lastSeen}
                         >
-                          {isRowLoading ? <SkeletonCell /> : lastSeen || "-"}
+                          {isRowLoading ? (
+                            <SkeletonCell />
+                          ) : (
+                            lastSeen || <TableEmptyValue />
+                          )}
                         </td>
                         <td
                           className={`whitespace-nowrap px-3 py-2.5 first:pl-0 last:pr-0 align-top ${ENTITIES_TABLE_RISK_COLUMN_CLASS_NAME}`}
@@ -609,9 +684,7 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
                             ENTITY_RISK_TEST_IDS.caseEntityRiskColumn
                           }
                         >
-                          {getRiskLink(false) || (
-                            <span className="text-gray-400">-</span>
-                          )}
+                          {getRiskLink(false) || <TableEmptyValue />}
                         </td>
                       </tr>
                     );
@@ -621,6 +694,20 @@ const SecurityCaseEntitiesCard: FunctionComponent<ComponentProps> = (
             </table>
           </div>
         </div>
+      )}
+      {blocking && props.securityCaseId ? (
+        <BlockFromCaseModal
+          securityCaseId={props.securityCaseId}
+          address={blocking}
+          onClose={() => {
+            setBlocking(null);
+          }}
+          onBlocked={() => {
+            setBlocking(null);
+          }}
+        />
+      ) : (
+        <></>
       )}
     </Card>
   );

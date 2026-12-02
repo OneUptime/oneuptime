@@ -9,6 +9,30 @@ export interface GlobalConfigVars {
   disableUserProjectCreation: boolean;
   // Push notifications turned off for the whole server (PushNotificationsTurnedOff).
   disablePushNotifications: boolean;
+  /*
+   * False while the server is known not to be able to send email: its email
+   * is not set up, or has never managed to send (Types/ServerSending/
+   * ServerSendingStatus). The sign-in pages, the invite dialogs, Home and
+   * Create Monitor then say so, instead of promising an email. Read as true
+   * from an answer that does not say false - an older server's, or one that
+   * was refused - so nothing claims the server cannot send when it may.
+   */
+  canSendEmail: boolean;
+  /*
+   * True when the server's global Twilio / SMS-and-Call gateway is set up
+   * and able to send, so project notification settings can surface inherited
+   * server defaults. Optional so older test stubs stay compatible; read as
+   * false when omitted.
+   */
+  canSendSmsOrCall?: boolean | undefined;
+  /*
+   * Whether a project chooses the voice of its calls through the server's
+   * Twilio account (#11065, Types/Call/ProjectCallVoice): only once the
+   * server's master admin let projects, and never on OneUptime Cloud. Read
+   * as false from an answer that does not say true - an older server's - so
+   * no page offers a choice the server would refuse.
+   */
+  canProjectsChooseCallVoice: boolean;
 }
 
 export default class GlobalConfigUtil {
@@ -37,10 +61,7 @@ export default class GlobalConfigUtil {
           ? {}
           : (response.data as JSONObject);
 
-      GlobalConfigUtil.cache = {
-        disableUserProjectCreation: Boolean(data["disableUserProjectCreation"]),
-        disablePushNotifications: Boolean(data["disablePushNotifications"]),
-      };
+      GlobalConfigUtil.cache = GlobalConfigUtil.readVars(data);
 
       return GlobalConfigUtil.cache;
     })();
@@ -50,6 +71,19 @@ export default class GlobalConfigUtil {
     } finally {
       GlobalConfigUtil.fetchPromise = null;
     }
+  }
+
+  // The vars in an answer: booleans only, each from its own field.
+  public static readVars(
+    data: JSONObject | null | undefined,
+  ): GlobalConfigVars {
+    return {
+      disableUserProjectCreation: Boolean(data?.["disableUserProjectCreation"]),
+      disablePushNotifications: Boolean(data?.["disablePushNotifications"]),
+      canSendEmail: data?.["canSendEmail"] !== false,
+      canSendSmsOrCall: data?.["canSendSmsOrCall"] === true,
+      canProjectsChooseCallVoice: data?.["canProjectsChooseCallVoice"] === true,
+    };
   }
 
   public static clearCache(): void {

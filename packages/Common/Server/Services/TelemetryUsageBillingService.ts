@@ -11,6 +11,11 @@ import ObjectID from "../../Types/ObjectID";
 import Model, {
   DEFAULT_RETENTION_IN_DAYS,
 } from "../../Models/DatabaseModels/TelemetryUsageBilling";
+import TelemetryRetentionLimits from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  ProjectTelemetryRetentionLimitsAnswer,
+  clampTelemetryRetentionDays,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import ServiceService from "./ServiceService";
 import ProjectService from "./ProjectService";
 import Project from "../../Models/DatabaseModels/Project";
@@ -32,6 +37,7 @@ import KubernetesClusterService from "./KubernetesClusterService";
 import ProxmoxClusterService from "./ProxmoxClusterService";
 import OpenStackCloudService from "./OpenStackCloudService";
 import VMwareVCenterService from "./VMwareVCenterService";
+import XcpNgPoolService from "./XcpNgPoolService";
 import CephClusterService from "./CephClusterService";
 import StorageArrayService from "./StorageArrayService";
 import DatabaseServerService from "./DatabaseServerService";
@@ -43,6 +49,7 @@ import KubernetesCluster from "../../Models/DatabaseModels/KubernetesCluster";
 import ProxmoxCluster from "../../Models/DatabaseModels/ProxmoxCluster";
 import OpenStackCloud from "../../Models/DatabaseModels/OpenStackCloud";
 import VMwareVCenter from "../../Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "../../Models/DatabaseModels/XcpNgPool";
 import IoTFleet from "../../Models/DatabaseModels/IoTFleet";
 import CephCluster from "../../Models/DatabaseModels/CephCluster";
 import StorageArray from "../../Models/DatabaseModels/StorageArray";
@@ -52,6 +59,12 @@ import RumApplication from "../../Models/DatabaseModels/RumApplication";
 import { getApplicationSessionReplayRetentionInDays } from "../Utils/SessionReplay/SessionReplayRetention";
 import ServiceType from "../../Types/Telemetry/ServiceType";
 import SessionReplayBudgetMetricTypeUtil from "../../Utils/SessionReplay/SessionReplayBudgetMetricType";
+import { PRODUCT_ANALYTICS_DERIVED_METRICS } from "../../Types/Rum/ProductAnalyticsEvents";
+import { KUBERNETES_COST_METRICS } from "../../Types/Kubernetes/KubernetesCostMetrics";
+import { VMWARE_SWAP_RATE_METRICS } from "../../Types/VMware/VMwareSwapRates";
+import { SESSION_REPLAY_SIGNAL_SESSIONS_METRIC } from "../../Types/Rum/SessionReplaySignalMetric";
+import TelemetryIngestionBudgetMetricTypeUtil from "../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
+import TelemetryUsageMetricTypeUtil from "../../Utils/Telemetry/TelemetryUsageMetricType";
 import {
   AverageSpanRowSizeInBytes,
   AverageLogRowSizeInBytes,
@@ -64,10 +77,24 @@ import {
   IsBillingEnabled,
 } from "../EnvironmentConfig";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
+import GlobalConfigService from "./GlobalConfigService";
+import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
+import {
+  TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS,
+  getTelemetryUsageRetentionInDays,
+} from "../../Types/Telemetry/TelemetryUsage";
 import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "./PayAsYouGoBillingService";
+import { TelemetryUsageAttributeFilter } from "./AnalyticsDatabaseService";
+import {
+  EXCEPTION_SOURCE_ATTRIBUTE,
+  ExceptionSource,
+  getExceptionSourceBilledBy,
+  isExceptionBillingProductType,
+} from "../../Types/Telemetry/ExceptionSource";
 
 /*
  * Primary entity types whose telemetry rows are never billed as ingested
@@ -89,6 +116,9 @@ export const TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES: ReadonlyArray<ServiceType>
     ServiceType.DataPipeline,
     ServiceType.DataProduct,
     ServiceType.DataReconciliation,
+    ServiceType.DataBiConnection,
+    // An Esper connection's readings of its devices' check-ins (#9835).
+    ServiceType.DeviceManagementConnection,
   ];
 
 export type IsTelemetryBillingExcludedEntityTypeFunction = (
@@ -127,9 +157,51 @@ export const isTelemetryBillingExcludedEntityType: IsTelemetryBillingExcludedEnt
  * and a metric or trace recording rule cannot be saved with one as its
  * output. So no customer telemetry can be stored under one of these names to
  * be kept for free.
+ *
+ * The telemetry ingestion budget sweep's oneuptime.telemetry.budget.* readings
+ * are left out the same way and for the same reasons: they report on a
+ * project's budget, so counting them as usage would spend the budget they
+ * report on, and only the sweep can write them
+ * (TelemetryIngestionBudgetMetricTypeUtil.isReservedMetricName).
+ *
+ * The product analytics event counts (oneuptime.rum.product.*, issue #6444)
+ * are left out too: they are counted from events the project already sent,
+ * and only the event pipeline can write them
+ * (isProductAnalyticsDerivedMetricName). The application's own metric()
+ * points are ordinary metrics and are billed like any other.
+ *
+ * So are the Kubernetes cost metrics (oneuptime.kubernetes.cost.*, issue
+ * #9548): the cost ingest works them out from the allocation rows a cluster
+ * already sent, and only it can write them (isKubernetesCostMetricName).
+ * The cost engine's own metrics the agent's collector scrapes
+ * (node_total_hourly_cost and the rest) are ordinary metrics.
+ *
+ * And the VMware swap rates (oneuptime.vmware.*, issue #11468): the VMware
+ * ingest writes them from the reports a vCenter already sent - vSphere's
+ * own counters where a probe read them, else worked out from the swapped
+ * amount - and only it can write them (isVMwareSwapRateMetricName). The
+ * probe's vcenter.vm.memory.swap_out.rate and the rest are what it sent, and
+ * are billed like any other metric.
+ *
+ * And the count of sessions that hit each of an application's own signals
+ * (oneuptime.rum.session.replay.signal.sessions, issue #6518): the replay
+ * ingest counts it from recordings the project already sent, under the
+ * session replay prefix only it can write.
+ *
+ * And the telemetry usage readings (oneuptime.telemetry.usage.*, issue
+ * #6355): they report on the usage the project already sent, keyed to each
+ * service or resource, and only the usage sweep can write them
+ * (TelemetryUsageMetricTypeUtil.isReservedMetricName).
  */
-export const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: ReadonlyArray<string> =
-  SessionReplayBudgetMetricTypeUtil.getAll();
+export const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: ReadonlyArray<string> = [
+  ...SessionReplayBudgetMetricTypeUtil.getAll(),
+  ...TelemetryIngestionBudgetMetricTypeUtil.getAll(),
+  ...TelemetryUsageMetricTypeUtil.getAll(),
+  ...PRODUCT_ANALYTICS_DERIVED_METRICS,
+  ...KUBERNETES_COST_METRICS,
+  ...VMWARE_SWAP_RATE_METRICS,
+  SESSION_REPLAY_SIGNAL_SESSIONS_METRIC,
+];
 
 /*
  * How many complete UTC days back each billing run looks for usage it never
@@ -140,12 +212,69 @@ export const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: ReadonlyArray<string> =
  */
 export const TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS: number = 7;
 
+/*
+ * How long a usage row billing has yet to charge - one that costs something
+ * and has not been reported to the payment provider - is kept, whatever the
+ * usage retention says: the 120 days every row was kept for before the
+ * retention could be set (deleteUsageOlderThanRetention).
+ */
+export const TELEMETRY_USAGE_UNREPORTED_BILLING_RETENTION_IN_DAYS: number =
+  TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS;
+
+/*
+ * What one resource sent of one product in a window, as metering counts it:
+ * the estimated bytes, and what kind of resource the id names.
+ */
+export interface TelemetryResourceUsage {
+  primaryEntityType: ServiceType;
+  /*
+   * Everything the product bills: for Traces, the spans and the exceptions
+   * found in them; for Logs, the log records and the exceptions found in
+   * them (ExceptionSource).
+   */
+  bytes: number;
+  /*
+   * For Traces and Logs only: how many of those bytes were exception rows,
+   * so the usage pages can show exceptions apart (issues #6356, #6590).
+   * Already inside `bytes` - never to be added to it.
+   */
+  exceptionBytes?: number | undefined;
+}
+
+/*
+ * The exception rows a product bills, as its usage scan reads them: Logs
+ * the ones found in logs, Traces every other one - the ones found in spans,
+ * and any row written without a source, as every row was before exceptions
+ * were found in logs (ExceptionSource). So each row is billed by exactly one
+ * of them. Undefined for a product that bills no exceptions.
+ */
+export const getBilledExceptionsFilter: (
+  productType: ProductType,
+) => TelemetryUsageAttributeFilter | undefined = (
+  productType: ProductType,
+): TelemetryUsageAttributeFilter | undefined => {
+  if (!isExceptionBillingProductType(productType)) {
+    return undefined;
+  }
+
+  return {
+    key: EXCEPTION_SOURCE_ATTRIBUTE,
+    value: ExceptionSource.Log,
+    isEqual: getExceptionSourceBilledBy(productType) === ExceptionSource.Log,
+  };
+};
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
-    if (IsBillingEnabled) {
-      this.hardDeleteItemsOlderThanInDays("createdAt", 120);
-    }
+    /*
+     * No fixed retention here: the rows are kept for the instance's telemetry
+     * usage retention (GlobalConfig.telemetryUsageRetentionInDays, 120 days
+     * unless changed), with billing on or off, by
+     * deleteUsageOlderThanRetention - the TelemetryUsage:DeleteOldTelemetryUsage
+     * worker job. The 120 days used to be scheduled here, and only where
+     * billing was on.
+     */
   }
 
   @CaptureSpan()
@@ -200,7 +329,8 @@ export class Service extends DatabaseService<Model> {
   /*
    * Stage every complete UTC day of the last
    * TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS that has telemetry for this
-   * product and no staged usage yet, oldest first.
+   * product and no staged usage yet, oldest first - for billing, where
+   * billing is on.
    *
    * A day counts as staged once it has any usage row; staging a day again
    * would only skip the resources already staged for it. Only days that hold
@@ -229,11 +359,74 @@ export class Service extends DatabaseService<Model> {
       return;
     }
 
+    await this.stageUnstagedDays({
+      projectId: data.projectId,
+      productType: data.productType,
+      earliestDay: data.billingStartsAt,
+      stageDay: async (usageDay: Date): Promise<void> => {
+        await this.stageTelemetryUsageForProject({
+          projectId: data.projectId,
+          productType: data.productType,
+          usageDate: usageDay,
+          liveAuthorization: data.liveAuthorization,
+        });
+      },
+    });
+  }
+
+  /*
+   * Metering where billing is off: the same catch-up as
+   * stageUnstagedTelemetryUsageForProject - every complete UTC day of the
+   * last week that has telemetry and no usage yet, oldest first, one failing
+   * day stopping none of the others - with every day staged at no cost
+   * (meterTelemetryUsageForProject). Run for each project by the
+   * TelemetryUsage:MeterTelemetryUsage worker job, so a server without
+   * billing - Community Edition included - shows what each project and
+   * service sends.
+   *
+   * Nothing at all where billing is on: billing stages usage itself
+   * (stageUnstagedTelemetryUsageForProject), for the projects that pay for
+   * it, and a free project's days are left to it - counted here, a day with
+   * a row would never be billed once the project starts paying.
+   */
+  @CaptureSpan()
+  public async meterUnstagedTelemetryUsageForProject(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+  }): Promise<void> {
+    if (IsBillingEnabled) {
+      return;
+    }
+
+    await this.stageUnstagedDays({
+      projectId: data.projectId,
+      productType: data.productType,
+      earliestDay: undefined,
+      stageDay: async (usageDay: Date): Promise<void> => {
+        await this.meterTelemetryUsageForProject({
+          projectId: data.projectId,
+          productType: data.productType,
+          usageDate: usageDay,
+        });
+      },
+    });
+  }
+
+  /*
+   * The catch-up both staging paths share: the days of the window from
+   * `earliestDay` on that have telemetry and no usage row, each handed to
+   * `stageDay`, oldest first.
+   */
+  private async stageUnstagedDays(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+    earliestDay: Date | undefined;
+    stageDay: (usageDay: Date) => Promise<void>;
+  }): Promise<void> {
     const usageDays: Array<Date> = this.getStagingWindowDays().filter(
       (usageDay: Date): boolean => {
         return (
-          !data.billingStartsAt ||
-          usageDay.getTime() >= data.billingStartsAt.getTime()
+          !data.earliestDay || usageDay.getTime() >= data.earliestDay.getTime()
         );
       },
     );
@@ -300,15 +493,10 @@ export class Service extends DatabaseService<Model> {
       }
 
       try {
-        await this.stageTelemetryUsageForProject({
-          projectId: data.projectId,
-          productType: data.productType,
-          usageDate: usageDay,
-          liveAuthorization: data.liveAuthorization,
-        });
+        await data.stageDay(usageDay);
       } catch (error) {
         logger.error(
-          `Failed to stage ${data.productType} usage of ${this.getUsageDayString(usageDay)} for project ${data.projectId.toString()}; the next billing run retries it.`,
+          `Failed to stage ${data.productType} usage of ${this.getUsageDayString(usageDay)} for project ${data.projectId.toString()}; the next run retries it.`,
         );
         logger.error(error as Error);
         firstFailure = firstFailure || error;
@@ -381,6 +569,7 @@ export class Service extends DatabaseService<Model> {
         await ExceptionInstanceService.getDaysWithRows({
           ...window,
           timestampColumnName: "time",
+          attributeFilter: getBilledExceptionsFilter(ProductType.Traces),
         }),
       ];
     } else if (data.productType === ProductType.Logs) {
@@ -388,6 +577,11 @@ export class Service extends DatabaseService<Model> {
         await LogService.getDaysWithRows({
           ...window,
           timestampColumnName: "time",
+        }),
+        await ExceptionInstanceService.getDaysWithRows({
+          ...window,
+          timestampColumnName: "time",
+          attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
         }),
       ];
     } else if (data.productType === ProductType.Metrics) {
@@ -428,6 +622,11 @@ export class Service extends DatabaseService<Model> {
     return new Set(dayLists.flat());
   }
 
+  /*
+   * Stage one day of a product's usage for billing, where billing is on:
+   * only for a project that may pay as it goes (anything else is waived),
+   * and never for a day before its billing cutoff.
+   */
   @CaptureSpan()
   public async stageTelemetryUsageForProject(data: {
     projectId: ObjectID;
@@ -460,7 +659,10 @@ export class Service extends DatabaseService<Model> {
 
     const usageDate: Date = data.usageDate
       ? OneUptimeDate.fromString(data.usageDate)
-      : OneUptimeDate.addRemoveDays(OneUptimeDate.getCurrentDate(), -1);
+      : OneUptimeDate.addRemoveDurationInDays(
+          OneUptimeDate.getCurrentDate(),
+          -1,
+        );
 
     const billingStartsAt: Date | undefined =
       await PayAsYouGoBillingService.getTelemetryBillingStartDate(
@@ -473,6 +675,81 @@ export class Service extends DatabaseService<Model> {
     ) {
       return;
     }
+
+    await this.stageUsageOfDay({
+      projectId: data.projectId,
+      productType: data.productType,
+      usageDate: usageDate,
+      isBillable: true,
+    });
+  }
+
+  /*
+   * Meter one day of a product's usage where billing is off: the same scan,
+   * the same rows and the same retention as billing stages, at no cost.
+   *
+   * Nothing here asks a payment provider - there is none - and nothing here
+   * can ever be charged. Each row is staged with a total cost of 0, and every
+   * path that charges for usage takes only rows that cost something
+   * (getUnreportedUsageBilling, the marketplace usage reports). A day with a
+   * row counts as staged, so if billing is turned on later it never stages
+   * that day again: what was metered without billing is never charged
+   * retroactively.
+   */
+  @CaptureSpan()
+  public async meterTelemetryUsageForProject(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+    usageDate: Date;
+  }): Promise<void> {
+    if (IsBillingEnabled) {
+      return;
+    }
+
+    await this.stageUsageOfDay({
+      projectId: data.projectId,
+      productType: data.productType,
+      usageDate: OneUptimeDate.fromString(data.usageDate),
+      isBillable: false,
+    });
+  }
+
+  /*
+   * How many bytes of a product each resource of a project sent in a window:
+   * the usage both billing and metering stage, for one UTC day at a time.
+   *
+   * Enumerated from ClickHouse by (primaryEntityId, primaryEntityType) in a
+   * single aggregation scan per analytics table. Unlike the old
+   * per-Service-row loop, this surfaces EVERY resource that emitted
+   * telemetry — real Services AND Hosts / Docker hosts / Kubernetes
+   * clusters / unattributed (primaryEntityId = projectId) — so infrastructure
+   * telemetry is no longer ingested for free. `byteSize(*)` gives the
+   * estimated ingested bytes per group; the configured average row size
+   * is only a fallback if the engine returns 0. Each scan keeps the
+   * analytics service's time cap, and fails rather than counting part of a
+   * day.
+   *
+   * OneUptime's own operational rows - monitor, alert, incident, SLO and
+   * Data Observability telemetry, the session replay budget series - are
+   * left out (TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES and _METRIC_NAMES), as
+   * they are left out of billing. A resource with a legacy row of no type is
+   * a real Service (OpenTelemetry).
+   *
+   * Traces are billed for their spans and the exceptions found in them
+   * together, and Logs for their log records and the exceptions found in
+   * them (ExceptionSource, issue #6590), so a resource's traces or logs bytes
+   * are both tables' - and, apart, how many of them the exception rows were
+   * (exceptionBytes), for the usage pages to show exceptions on their own.
+   * That part is inside the bytes, not added to them.
+   */
+  @CaptureSpan()
+  public async getTelemetryUsageByResource(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+    startDate: Date;
+    endDate: Date;
+  }): Promise<Map<string, TelemetryResourceUsage>> {
+    const usageByResource: Map<string, TelemetryResourceUsage> = new Map();
 
     const averageRowSizeInBytes: number = this.getAverageRowSizeForProduct(
       data.productType,
@@ -490,20 +767,20 @@ export class Service extends DatabaseService<Model> {
      * is not a reason to skip the day.
      */
     if (
-      data.productType !== ProductType.Traces &&
+      !isExceptionBillingProductType(data.productType) &&
       data.productType !== ProductType.Profiles &&
       data.productType !== ProductType.SessionReplay &&
       averageRowSizeInBytes <= 0
     ) {
-      return;
+      return usageByResource;
     }
 
     if (
-      data.productType === ProductType.Traces &&
+      isExceptionBillingProductType(data.productType) &&
       averageRowSizeInBytes <= 0 &&
       averageExceptionRowSizeInBytes <= 0
     ) {
-      return;
+      return usageByResource;
     }
 
     if (
@@ -511,26 +788,14 @@ export class Service extends DatabaseService<Model> {
       averageRowSizeInBytes <= 0 &&
       averageProfileSampleRowSizeInBytes <= 0
     ) {
-      return;
+      return usageByResource;
     }
 
-    const usageDayString: string = this.getUsageDayString(usageDate);
-    const startOfDay: Date = OneUptimeDate.getStartOfDay(usageDate, "UTC");
-    const endOfDay: Date = OneUptimeDate.getEndOfDay(usageDate, "UTC");
-
-    /*
-     * Enumerate usage from ClickHouse by (primaryEntityId, primaryEntityType) in a
-     * single aggregation scan per analytics table. Unlike the old
-     * per-Service-row loop, this surfaces EVERY resource that emitted
-     * telemetry — real Services AND Hosts / Docker hosts / Kubernetes
-     * clusters / unattributed (primaryEntityId = projectId) — so infrastructure
-     * telemetry is no longer ingested for free. `byteSize(*)` gives the
-     * estimated ingested bytes per group; the configured average row size
-     * is only a fallback if the engine returns 0.
-     */
     type ServiceUsage = {
       primaryEntityType: string | null;
       bytes: number;
+      // Of `bytes`, those of exception rows (Traces only).
+      exceptionBytes: number;
     };
     const usageByServiceId: Map<string, ServiceUsage> = new Map();
 
@@ -542,6 +807,7 @@ export class Service extends DatabaseService<Model> {
         estimatedBytes: number;
       }>,
       fallbackRowSizeInBytes: number,
+      options?: { isExceptions: boolean },
     ) => void = (
       rows: Array<{
         primaryEntityId: string;
@@ -550,17 +816,25 @@ export class Service extends DatabaseService<Model> {
         estimatedBytes: number;
       }>,
       fallbackRowSizeInBytes: number,
+      options?: { isExceptions: boolean },
     ): void => {
       for (const row of rows) {
         const bytes: number =
           row.estimatedBytes > 0
             ? row.estimatedBytes
             : row.rowCount * fallbackRowSizeInBytes;
+        /*
+         * The same bytes go into the total and, for exception rows, into
+         * the exceptions' part of it: the part is a share of the total,
+         * never more on top of it.
+         */
+        const exceptionBytes: number = options?.isExceptions ? bytes : 0;
         const existing: ServiceUsage | undefined = usageByServiceId.get(
           row.primaryEntityId,
         );
         if (existing) {
           existing.bytes += bytes;
+          existing.exceptionBytes += exceptionBytes;
           if (!existing.primaryEntityType && row.primaryEntityType) {
             existing.primaryEntityType = row.primaryEntityType;
           }
@@ -568,40 +842,57 @@ export class Service extends DatabaseService<Model> {
           usageByServiceId.set(row.primaryEntityId, {
             primaryEntityType: row.primaryEntityType,
             bytes,
+            exceptionBytes,
           });
         }
       }
+    };
+
+    const window: { projectId: ObjectID; startDate: Date; endDate: Date } = {
+      projectId: data.projectId,
+      startDate: data.startDate,
+      endDate: data.endDate,
     };
 
     try {
       if (data.productType === ProductType.Traces) {
         addUsage(
           await SpanService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "startTime",
-            startDate: startOfDay,
-            endDate: endOfDay,
           }),
           averageRowSizeInBytes,
         );
+        // The exceptions found in spans (ExceptionSource).
         addUsage(
           await ExceptionInstanceService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "time",
-            startDate: startOfDay,
-            endDate: endOfDay,
+            attributeFilter: getBilledExceptionsFilter(ProductType.Traces),
           }),
           averageExceptionRowSizeInBytes,
+          { isExceptions: true },
         );
       } else if (data.productType === ProductType.Logs) {
         addUsage(
           await LogService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "time",
-            startDate: startOfDay,
-            endDate: endOfDay,
           }),
           averageRowSizeInBytes,
+        );
+        /*
+         * And the exceptions found in those logs (issue #6590): billed with
+         * the logs they were found in, as a span's are with its traces.
+         */
+        addUsage(
+          await ExceptionInstanceService.groupTelemetryUsageByService({
+            ...window,
+            timestampColumnName: "time",
+            attributeFilter: getBilledExceptionsFilter(ProductType.Logs),
+          }),
+          averageExceptionRowSizeInBytes,
+          { isExceptions: true },
         );
       } else if (data.productType === ProductType.Metrics) {
         /*
@@ -611,10 +902,8 @@ export class Service extends DatabaseService<Model> {
          */
         addUsage(
           await MetricService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "time",
-            startDate: startOfDay,
-            endDate: endOfDay,
             excludeNames: [...TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES],
           }),
           averageRowSizeInBytes,
@@ -622,10 +911,8 @@ export class Service extends DatabaseService<Model> {
       } else if (data.productType === ProductType.SecurityEvents) {
         addUsage(
           await SecurityEventService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "time",
-            startDate: startOfDay,
-            endDate: endOfDay,
           }),
           averageRowSizeInBytes,
         );
@@ -636,29 +923,21 @@ export class Service extends DatabaseService<Model> {
          * must not touch the chunk table or use byteSize(*).
          */
         addUsage(
-          await RumSessionService.groupSessionReplayUsageByEntity({
-            projectId: data.projectId,
-            startDate: startOfDay,
-            endDate: endOfDay,
-          }),
+          await RumSessionService.groupSessionReplayUsageByEntity(window),
           averageRowSizeInBytes,
         );
       } else if (data.productType === ProductType.Profiles) {
         addUsage(
           await ProfileService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "startTime",
-            startDate: startOfDay,
-            endDate: endOfDay,
           }),
           averageRowSizeInBytes,
         );
         addUsage(
           await ProfileSampleService.groupTelemetryUsageByService({
-            projectId: data.projectId,
+            ...window,
             timestampColumnName: "time",
-            startDate: startOfDay,
-            endDate: endOfDay,
           }),
           averageProfileSampleRowSizeInBytes,
         );
@@ -671,13 +950,75 @@ export class Service extends DatabaseService<Model> {
       /*
        * Rethrow so the failure is loud: nothing has been staged for this
        * day yet (staging below is skipped entirely), so the next run's
-       * catch-up (stageUnstagedTelemetryUsageForProject) re-stages the full
-       * day. Swallowing here would silently bill the day as zero.
+       * catch-up (stageUnstagedDays) re-stages the full day. Swallowing here
+       * would silently count the day as zero.
        */
       throw error;
     }
 
-    if (usageByServiceId.size === 0) {
+    for (const [primaryEntityId, usage] of usageByServiceId) {
+      /*
+       * Monitor telemetry is billed via the Active Monitoring plan, and
+       * Alert / Incident / SLO telemetry is OneUptime's own operational
+       * data — none of it is charged as ingested telemetry volume.
+       */
+      if (isTelemetryBillingExcludedEntityType(usage.primaryEntityType)) {
+        continue;
+      }
+
+      /*
+       * Legacy rows (pre-discriminator) and any null primaryEntityType are
+       * treated as OpenTelemetry — historically every billed primaryEntityId
+       * was a real Service.
+       */
+      const resourceUsage: TelemetryResourceUsage = {
+        primaryEntityType:
+          (usage.primaryEntityType as ServiceType | null) ??
+          ServiceType.OpenTelemetry,
+        bytes: usage.bytes,
+      };
+
+      /*
+       * Traces and Logs say how much of their bytes were exceptions - none,
+       * for a resource that recorded no exception, which is a part counted
+       * all the same.
+       */
+      if (isExceptionBillingProductType(data.productType)) {
+        resourceUsage.exceptionBytes = Math.min(
+          usage.exceptionBytes,
+          usage.bytes,
+        );
+      }
+
+      usageByResource.set(primaryEntityId, resourceUsage);
+    }
+
+    return usageByResource;
+  }
+
+  /*
+   * One UTC day of a product's usage, one row per resource that sent any:
+   * billed (isBillable) where billing stages it, at no cost where metering
+   * does. Resources already staged for the day are skipped, so a re-run
+   * never counts one twice (updateUsageBilling adds into the day's row).
+   */
+  private async stageUsageOfDay(data: {
+    projectId: ObjectID;
+    productType: ProductType;
+    usageDate: Date;
+    isBillable: boolean;
+  }): Promise<void> {
+    const usageDayString: string = this.getUsageDayString(data.usageDate);
+
+    const usageByResource: Map<string, TelemetryResourceUsage> =
+      await this.getTelemetryUsageByResource({
+        projectId: data.projectId,
+        productType: data.productType,
+        startDate: OneUptimeDate.getStartOfDay(data.usageDate, "UTC"),
+        endDate: OneUptimeDate.getEndOfDay(data.usageDate, "UTC"),
+      });
+
+    if (usageByResource.size === 0) {
       return;
     }
 
@@ -731,16 +1072,7 @@ export class Service extends DatabaseService<Model> {
         }),
     );
 
-    for (const [serviceIdStr, usage] of usageByServiceId) {
-      /*
-       * Monitor telemetry is billed via the Active Monitoring plan, and
-       * Alert / Incident / SLO telemetry is OneUptime's own operational
-       * data — none of it is charged as ingested telemetry volume.
-       */
-      if (isTelemetryBillingExcludedEntityType(usage.primaryEntityType)) {
-        continue;
-      }
-
+    for (const [serviceIdStr, usage] of usageByResource) {
       if (stagedServiceIds.has(serviceIdStr)) {
         continue;
       }
@@ -753,32 +1085,149 @@ export class Service extends DatabaseService<Model> {
       const retentionInDays: number =
         retentionByServiceId.get(serviceIdStr) ?? defaultRetentionInDays;
 
-      /*
-       * Legacy rows (pre-discriminator) and any null primaryEntityType are
-       * treated as OpenTelemetry — historically every billed primaryEntityId was
-       * a real Service.
-       */
-      const primaryEntityType: ServiceType =
-        (usage.primaryEntityType as ServiceType | null) ??
-        ServiceType.OpenTelemetry;
-
       await this.updateUsageBilling({
         projectId: data.projectId,
         productType: data.productType,
         primaryEntityId: new ObjectID(serviceIdStr),
-        primaryEntityType: primaryEntityType,
+        primaryEntityType: usage.primaryEntityType,
+        // What the row is billed for: for Traces, spans and exceptions.
         dataIngestedInGB: estimatedGigabytes,
+        // Of that, the exceptions' part - shown apart, never billed apart.
+        exceptionDataIngestedInGB:
+          usage.exceptionBytes === undefined
+            ? undefined
+            : DiskSize.byteSizeToGB(usage.exceptionBytes),
         retentionInDays: retentionInDays,
-        usageDate: usageDate,
+        usageDate: data.usageDate,
+        isBillable: data.isBillable,
       });
     }
   }
 
   /*
+   * How many days usage rows are kept: the instance's telemetry usage
+   * retention (Admin Dashboard > Settings > Data Retention), held to its
+   * bounds, 120 days when it is empty (getTelemetryUsageRetentionInDays).
+   */
+  @CaptureSpan()
+  public async getUsageRetentionInDays(): Promise<number> {
+    const globalConfig: GlobalConfig | null =
+      await GlobalConfigService.findOneById({
+        id: ObjectID.getZeroObjectID(),
+        select: {
+          telemetryUsageRetentionInDays: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return getTelemetryUsageRetentionInDays(
+      globalConfig?.telemetryUsageRetentionInDays,
+    );
+  }
+
+  /*
+   * Delete the usage rows of the days past the retention, with billing on or
+   * off. A row's createdAt is the UTC day its usage is for, so a day is kept
+   * for the whole retention after it ended. Never a day of the staging
+   * window: the retention is at least TELEMETRY_USAGE_MIN_RETENTION_IN_DAYS,
+   * well past TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS, and a day deleted
+   * inside the window would be staged - and billed - again.
+   */
+  @CaptureSpan()
+  public async deleteUsageOlderThanRetention(): Promise<{
+    deleted: number;
+    cutoff: Date;
+    retentionInDays: number;
+  }> {
+    const retentionInDays: number = await this.getUsageRetentionInDays();
+    // On the clock staging reads (getStagingWindowDays), whole days back.
+    const daysAgo: (days: number) => Date = (days: number): Date => {
+      return OneUptimeDate.addRemoveSeconds(
+        OneUptimeDate.getCurrentDate(),
+        -days * 24 * 60 * 60,
+      );
+    };
+    const cutoff: Date = daysAgo(retentionInDays);
+
+    if (
+      retentionInDays >= TELEMETRY_USAGE_UNREPORTED_BILLING_RETENTION_IN_DAYS
+    ) {
+      return {
+        deleted: await this.hardDeleteAllWhere((): Query<Model> => {
+          return { createdAt: QueryHelper.lessThan(cutoff) };
+        }),
+        cutoff: cutoff,
+        retentionInDays: retentionInDays,
+      };
+    }
+
+    /*
+     * A shorter retention deletes only what nothing is owed for: a row
+     * reported to the payment provider, or one that costs nothing (all of
+     * them where billing is off). A row billing has yet to charge is kept
+     * for the 120 days every row was kept for before the setting existed,
+     * so turning the retention down never deletes revenue still to be
+     * reported.
+     */
+    let deleted: number = await this.hardDeleteAllWhere((): Query<Model> => {
+      return {
+        createdAt: QueryHelper.lessThan(cutoff),
+        isReportedToBillingProvider: true,
+      };
+    });
+
+    deleted += await this.hardDeleteAllWhere((): Query<Model> => {
+      return {
+        createdAt: QueryHelper.lessThan(cutoff),
+        totalCostInUSD: QueryHelper.lessThanEqualTo(0),
+      };
+    });
+
+    const unreportedCutoff: Date = daysAgo(
+      TELEMETRY_USAGE_UNREPORTED_BILLING_RETENTION_IN_DAYS,
+    );
+
+    deleted += await this.hardDeleteAllWhere((): Query<Model> => {
+      return { createdAt: QueryHelper.lessThan(unreportedCutoff) };
+    });
+
+    return {
+      deleted: deleted,
+      cutoff: cutoff,
+      retentionInDays: retentionInDays,
+    };
+  }
+
+  // Every row the query matches, deleted a batch at a time; how many.
+  private async hardDeleteAllWhere(
+    getQuery: () => Query<Model>,
+  ): Promise<number> {
+    let deleted: number = 0;
+    let deletedInBatch: number = 0;
+
+    do {
+      deletedInBatch = await this.hardDeleteBy({
+        query: getQuery(),
+        props: {
+          isRoot: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+      });
+
+      deleted += deletedInBatch;
+    } while (deletedInBatch > 0);
+
+    return deleted;
+  }
+
+  /*
    * Map of resourceId -> retainTelemetryDataForDays for every resource in
    * the project that can own telemetry (Service, Host, DockerHost,
-   * KubernetesCluster, ProxmoxCluster, VMwareVCenter, CephCluster,
-   * StorageArray, DatabaseServer). Used to scale billed
+   * KubernetesCluster, ProxmoxCluster, VMwareVCenter, XcpNgPool,
+   * CephCluster, StorageArray, DatabaseServer). Used to scale billed
    * cost by the actual retention applied to each resource's telemetry.
    * Resources without an override (and the unattributed bucket) fall back
    * to the project default.
@@ -922,6 +1371,22 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    const xcpNgPools: Array<XcpNgPool> = await XcpNgPoolService.findBy({
+      query: { projectId: projectId },
+      select: { _id: true, retainTelemetryDataForDays: true },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: { isRoot: true },
+    });
+    for (const xcpNgPool of xcpNgPools) {
+      if (xcpNgPool.id && xcpNgPool.retainTelemetryDataForDays) {
+        retentionByServiceId.set(
+          xcpNgPool.id.toString(),
+          xcpNgPool.retainTelemetryDataForDays,
+        );
+      }
+    }
+
     const cephClusters: Array<CephCluster> = await CephClusterService.findBy({
       query: { projectId: projectId },
       select: { _id: true, retainTelemetryDataForDays: true },
@@ -997,6 +1462,18 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    const limits: ProjectTelemetryRetentionLimitsAnswer =
+      await TelemetryRetentionLimits.getEffectiveProjectMax(projectId);
+
+    if (limits.effectiveMaxInDays !== null) {
+      for (const [id, days] of retentionByServiceId.entries()) {
+        retentionByServiceId.set(
+          id,
+          clampTelemetryRetentionDays(days, limits.effectiveMaxInDays),
+        );
+      }
+    }
+
     return retentionByServiceId;
   }
 
@@ -1042,12 +1519,21 @@ export class Service extends DatabaseService<Model> {
   ): Promise<number> {
     const project: Project | null = await ProjectService.findOneById({
       id: projectId,
-      select: { defaultTelemetryRetentionInDays: true },
+      select: {
+        defaultTelemetryRetentionInDays: true,
+        maxTelemetryRetentionInDays: true,
+      },
       props: { isRoot: true },
     });
-    return (
-      project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS
-    );
+    const limits: ProjectTelemetryRetentionLimitsAnswer =
+      await TelemetryRetentionLimits.getEffectiveProjectMax(projectId, {
+        hasProjectOverride: true,
+        projectMaxOverrideInDays: project?.maxTelemetryRetentionInDays ?? null,
+      });
+    const baseDays: number =
+      project?.defaultTelemetryRetentionInDays || DEFAULT_RETENTION_IN_DAYS;
+
+    return clampTelemetryRetentionDays(baseDays, limits.effectiveMaxInDays);
   }
 
   @CaptureSpan()
@@ -1056,9 +1542,28 @@ export class Service extends DatabaseService<Model> {
     productType: ProductType;
     primaryEntityId: ObjectID;
     primaryEntityType?: ServiceType | undefined;
+    /*
+     * Everything the row is billed for. For Traces, the spans and the
+     * exceptions found in them together, and for Logs the log records and
+     * the exceptions found in them: the cost is worked out from this alone.
+     */
     dataIngestedInGB: number;
+    /*
+     * For Traces and Logs only: how much of dataIngestedInGB was exceptions,
+     * kept on the row for the usage pages to show apart (issues #6356,
+     * #6590). It is a part of dataIngestedInGB, never added to it, and
+     * nothing is charged for it - the cost above already covers it. Ignored
+     * for any other product.
+     */
+    exceptionDataIngestedInGB?: number | undefined;
     retentionInDays: number;
     usageDate?: Date;
+    /*
+     * False for usage metered where billing is off: the row is staged at no
+     * cost (meterTelemetryUsageForProject). Left out, or true, the cost is
+     * the product's metered price, as billing stages it.
+     */
+    isBillable?: boolean | undefined;
   }): Promise<void> {
     if (
       data.productType !== ProductType.Traces &&
@@ -1084,11 +1589,21 @@ export class Service extends DatabaseService<Model> {
 
     const usageDayString: string = this.getUsageDayString(usageDate);
 
+    /*
+     * The cost is the product's price for everything the row is billed for
+     * (dataIngestedInGB) - exactly what it was before the exceptions were
+     * counted apart. Their part is never priced on its own.
+     */
     const totalCostOfThisOperationInUSD: number =
-      serverMeteredPlan.getTotalCostInUSD({
-        dataIngestedInGB: data.dataIngestedInGB,
-        retentionInDays: data.retentionInDays,
-      });
+      data.isBillable === false
+        ? 0
+        : serverMeteredPlan.getTotalCostInUSD({
+            dataIngestedInGB: data.dataIngestedInGB,
+            retentionInDays: data.retentionInDays,
+          });
+
+    const exceptionDataIngestedInGB: number | undefined =
+      this.getExceptionPartInGB(data);
 
     const usageBilling: Model | null = await this.findOneBy({
       query: {
@@ -1101,6 +1616,7 @@ export class Service extends DatabaseService<Model> {
       select: {
         _id: true,
         dataIngestedInGB: true,
+        exceptionDataIngestedInGB: true,
         totalCostInUSD: true,
       },
       props: {
@@ -1123,12 +1639,37 @@ export class Service extends DatabaseService<Model> {
         totalCostInUSD = 0;
       }
 
+      /*
+       * The exceptions' part of the row once this is added: both parts
+       * summed when each is known, and none once either is not - a part
+       * that covered only some of the row's bytes would show some of its
+       * exceptions as spans. (Staging never adds to a row it counted: it
+       * skips the resources a day has rows for.)
+       */
+      const existingExceptionDataIngestedInGB: number | null =
+        usageBilling.exceptionDataIngestedInGB instanceof Decimal &&
+        Number.isFinite(usageBilling.exceptionDataIngestedInGB.value)
+          ? usageBilling.exceptionDataIngestedInGB.value
+          : null;
+
       await this.updateOneById({
         id: usageBilling.id,
         data: {
           dataIngestedInGB: new Decimal(
             (usageBilling.dataIngestedInGB?.value || 0) + data.dataIngestedInGB,
           ),
+          ...(isExceptionBillingProductType(data.productType)
+            ? {
+                exceptionDataIngestedInGB:
+                  existingExceptionDataIngestedInGB !== null &&
+                  exceptionDataIngestedInGB !== undefined
+                    ? new Decimal(
+                        existingExceptionDataIngestedInGB +
+                          exceptionDataIngestedInGB,
+                      )
+                    : (null as unknown as Decimal),
+              }
+            : {}),
           totalCostInUSD: new Decimal(
             totalCostInUSD + totalCostOfThisOperationInUSD,
           ),
@@ -1143,6 +1684,11 @@ export class Service extends DatabaseService<Model> {
       usageBilling.projectId = data.projectId;
       usageBilling.productType = data.productType;
       usageBilling.dataIngestedInGB = new Decimal(data.dataIngestedInGB);
+      if (exceptionDataIngestedInGB !== undefined) {
+        usageBilling.exceptionDataIngestedInGB = new Decimal(
+          exceptionDataIngestedInGB,
+        );
+      }
       usageBilling.primaryEntityId = data.primaryEntityId;
       if (data.primaryEntityType) {
         usageBilling.primaryEntityType = data.primaryEntityType;
@@ -1164,6 +1710,38 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  /*
+   * The exceptions' part a row records: only a Traces or Logs row's (the
+   * products exceptions are billed with, ExceptionSource), a finite number
+   * of GB, and never more than all the row is billed for (nor less than
+   * none). Undefined - no part at all - for every other product.
+   */
+  private getExceptionPartInGB(data: {
+    productType: ProductType;
+    dataIngestedInGB: number;
+    exceptionDataIngestedInGB?: number | undefined;
+  }): number | undefined {
+    if (
+      !isExceptionBillingProductType(data.productType) ||
+      typeof data.exceptionDataIngestedInGB !== "number" ||
+      !Number.isFinite(data.exceptionDataIngestedInGB)
+    ) {
+      return undefined;
+    }
+
+    return Math.min(
+      Math.max(0, data.exceptionDataIngestedInGB),
+      Math.max(0, data.dataIngestedInGB),
+    );
+  }
+
+  /*
+   * The usage row's `day`: a stored key, not text for a reader. Staging
+   * skips the days and services it finds under it and adds a day's usage
+   * to the row it finds, so its shape stays "Sep 09, 2026" - written in
+   * any other shape, the rows already stored would not be found and their
+   * usage would be staged, and billed, twice.
+   */
   private getUsageDayString(usageDate: Date): string {
     return OneUptimeDate.getDateAsCustomFormattedStringInTimezone({
       date: usageDate,

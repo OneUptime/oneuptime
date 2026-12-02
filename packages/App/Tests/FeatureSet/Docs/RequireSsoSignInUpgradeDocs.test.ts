@@ -12,6 +12,12 @@ import {
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import {
+  RouteAttributes,
+  pageRoutesIn,
+  routeMapPath,
+  routesAt,
+} from "../../Helpers/PageRoutes";
 
 /*
  * The upgrade note that says what requiring SSO for the whole server now
@@ -35,7 +41,7 @@ import path from "path";
  *   - the page a project that requires SSO sends people to lists the global
  *     providers that reach it (GET /identity/project-sign-in-methods);
  *   - the Admin Dashboard's Global SSO and Global OIDC lists are one Single
- *     Sign-On page, with Require SSO for Login under the providers, and the
+ *     Sign-On page, with Require SSO to Sign In under the providers, and the
  *     old list addresses open it.
  */
 
@@ -117,10 +123,10 @@ describe("the English upgrade note on requiring SSO for the whole server", () =>
 
   it("says what the sign-in pages offer, what the server refuses, where master admins sign in, and where the settings went", () => {
     for (const claim of [
-      "With Require SSO for Login on for the whole server, the sign-in, single sign-on and sign-up pages show a button for each global SSO provider that is on, and no password, passkey, Microsoft sign-in or sign-up.",
+      "With Require SSO to Sign In on for the whole server, the sign-in, single sign-on and sign-up pages show a button for each global SSO provider that is on, and no password, passkey, Microsoft sign-in or sign-up.",
       "The server refuses those too, a script that signs in with a password included, and only a master admin's password or passkey still signs them in, at `/accounts/admin-login`.",
       "Someone signed in with a password signs in with SSO to open a project, on a page that now also offers the global providers that sign people in to it.",
-      "In the Admin Dashboard, the Global SSO and Global OIDC lists are one Single Sign-On page under Settings, with Require SSO for Login under the providers, and their old addresses open it.",
+      "In the Admin Dashboard, the Global SSO and Global OIDC lists are one Single Sign-On page under Settings, with Require SSO to Sign In under the providers, and their old addresses open it.",
     ]) {
       expect({ claim, said: ENGLISH_NOTE.includes(claim) }).toEqual({
         claim,
@@ -139,9 +145,21 @@ describe("the note is true to the change", () => {
   it("names the master admins' address the Accounts app serves", () => {
     expect(MASTER_ADMIN_SIGN_IN_PATH).toBe("/accounts/admin-login");
     expect(ENGLISH_NOTE).toContain(`\`${MASTER_ADMIN_SIGN_IN_PATH}\``);
-    expect(source("App/FeatureSet/Accounts/src/App.tsx")).toMatch(
-      /path=\{MASTER_ADMIN_SIGN_IN_PATH\}\s*element=\{<LoginPage isMasterAdminSignIn=\{true\} \/>\}/,
-    );
+    // The Accounts app mounts react-router's <Route> by its own name.
+    expect(
+      routesAt(
+        pageRoutesIn(
+          path.join(PACKAGES_DIR, "App/FeatureSet/Accounts/src/App.tsx"),
+          "Route",
+        ),
+        "MASTER_ADMIN_SIGN_IN_PATH",
+      ),
+    ).toEqual([
+      {
+        path: "MASTER_ADMIN_SIGN_IN_PATH",
+        element: "<LoginPage isMasterAdminSignIn={true} />",
+      },
+    ]);
   });
 
   it("draws the single sign-on page in place of the sign-in and sign-up pages while SSO is required", () => {
@@ -216,15 +234,17 @@ describe("the note is true to the change", () => {
   });
 
   it("forwards the old list addresses to the Single Sign-On page", () => {
-    const app: string = source("App/FeatureSet/AdminDashboard/src/App.tsx");
+    const routes: Array<RouteAttributes> = pageRoutesIn(
+      path.join(PACKAGES_DIR, "App/FeatureSet/AdminDashboard/src/App.tsx"),
+    );
 
     for (const pageKey of ["SETTINGS_GLOBAL_SSO", "SETTINGS_GLOBAL_OIDC"]) {
-      expect({
-        pageKey,
-        forwards: new RegExp(
-          `path=\\{RouteMap\\[PageMap\\.${pageKey}\\]\\?\\.toString\\(\\) \\|\\| ""\\}\\s*element=\\{\\s*<Navigate\\s+replace=\\{true\\}\\s+to=\\{RouteMap\\[PageMap\\.SETTINGS_SSO\\]`,
-        ).test(app),
-      }).toEqual({ pageKey, forwards: true });
+      expect(routesAt(routes, routeMapPath(pageKey))).toEqual([
+        {
+          path: routeMapPath(pageKey),
+          element: `<Navigate replace={true} to={${routeMapPath("SETTINGS_SSO")}} />`,
+        },
+      ]);
     }
   });
 });
@@ -242,7 +262,7 @@ describe("every translation carries the note", () => {
         `(/docs/${GLOBAL_SSO_PAGE}#${sectionAnchor(language)})`,
       );
       // The setting keeps its English name, as the other SSO notes write it.
-      expect(note).toContain("Require SSO for Login");
+      expect(note).toContain("Require SSO to Sign In");
 
       // A translated lead, not the English words.
       expect(note.startsWith(`- ${NOTE_LEAD}`)).toBe(false);

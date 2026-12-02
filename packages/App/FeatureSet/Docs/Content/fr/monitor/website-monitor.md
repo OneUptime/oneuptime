@@ -2,6 +2,9 @@
 
 Un moniteur de site web vérifie qu'une page web répond. À chaque vérification, une sonde demande l'URL de la page, et le moniteur passe hors ligne et déclare un incident quand la page ne répond pas ou répond avec une erreur. Pour appeler un point de terminaison avec une méthode, des en-têtes ou un corps, utilisez plutôt un [moniteur d'API](/docs/monitor/api-monitor).
 
+> [!TIP]
+> Vous débutez ? Suivez d'abord le guide : [Savoir quand votre site web ou votre API tombe](/docs/guides/website-down).
+
 :::cards
 - [Créer le moniteur](#créer-un-moniteur-de-site-web): Six étapes dans le tableau de bord.
 - [Options de configuration](#options-de-configuration): Espaces réservés d'URL, redirections, certificats, délais d'expiration et nouvelles tentatives.
@@ -25,13 +28,15 @@ flowchart TB
     criteria -->|"2xx ou 3xx"| up["Opérationnel"]
 ```
 
-Quand aucun des critères du moniteur ne lit le corps de la réponse (un filtre **Corps de la réponse** ou **JavaScript Expression**), la sonde envoie une requête `HEAD` au lieu d'un `GET`, et la répète en `GET` si le serveur refuse `HEAD`. Les journaux d'accès de votre serveur peuvent montrer l'un ou l'autre.
+Quand aucun des critères du moniteur ne lit le corps de la réponse (un filtre **Corps de la réponse** ou **Expression JavaScript**), la sonde envoie une requête `HEAD` au lieu d'un `GET`, et la répète en `GET` si le serveur refuse `HEAD`. Les journaux d'accès de votre serveur peuvent montrer l'un ou l'autre.
+
+La sonde vérifie le certificat du site comme le fait un navigateur, y compris si son émetteur l'a révoqué. Un certificat révoqué fait échouer la vérification comme un certificat expiré : le moniteur passe hors ligne, et la cause de l'échec indique que le certificat a été révoqué. **Autoriser les certificats auto-signés** désactive ces vérifications pour le nom d'hôte du moniteur lui-même.
 
 Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre site hors ligne.
 
 ## Avant de commencer
 
-- **Un rôle qui peut créer des moniteurs** : Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou un rôle personnalisé avec l'autorisation Create Monitor.
+- **Un rôle qui peut créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé avec l'autorisation Create Monitor.
 - **Une sonde qui peut joindre le site.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège le site, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses). Un site sur un réseau privé a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau, autorisée à joindre des adresses privées : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
 
 ## Créer un moniteur de site web
@@ -41,21 +46,21 @@ Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, e
 
 Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, choisissez **Site web**.
 
-### Le nommer
-
-Saisissez un **Nom**, comme `Marketing site`, puis cliquez sur **Suivant**.
-
 ### Saisir l'URL
 
-Dans **URL du site web**, saisissez l'adresse complète de la page, y compris `https://`, comme `https://example.com`. Pour changer les redirections, les certificats, le délai d'expiration ou les nouvelles tentatives, ouvrez **Plus de champs** en dessous (voir [Options de configuration](#options-de-configuration)).
+Dans **URL du site web**, saisissez l'adresse complète de la page, y compris `https://`, comme `https://example.com`.
+
+### Le nommer
+
+Le **Nom** se remplit à partir de ce que vous avez saisi, par exemple `example.com`. Gardez-le ou saisissez le vôtre, comme `Marketing site`, puis cliquez sur **Suivant**.
 
 ### Le tester
 
-Cliquez sur **Tester le moniteur**, choisissez une sonde sous **Sélectionner la sonde** et cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre ce que la sonde a reçu.
+Pour changer les redirections, les certificats, le délai d'expiration ou les nouvelles tentatives, ouvrez **Plus de champs** sous **Cible du moniteur** (voir [Options de configuration](#options-de-configuration)). Cliquez sur **Tester le moniteur** : le test démarre sur une sonde qui vérifie le moniteur. Choisissez-en une autre sous **Sélectionner la sonde** si vous le souhaitez, puis cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre ce que la sonde a reçu. Il dit aussi à quel critère la réponse correspond et ce qui s'ensuivrait : le statut, l'incident ou l'alerte, et qui est prévenu.
 
 ### Passer en revue les critères
 
-**Critères du moniteur** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le site ne répond pas ou répond avec une erreur, en ligne pour tout statut `2xx` ou `3xx`. Modifiez-les si besoin, puis cliquez sur **Suivant**.
+**Critères** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le site ne répond pas ou répond avec une erreur, en ligne pour tout statut `2xx` ou `3xx`. Modifiez-les si besoin, puis cliquez sur **Suivant**.
 
 ### Choisir les sondes et créer
 
@@ -66,7 +71,7 @@ Gardez ou changez les **Sondes** et l'**Intervalle de surveillance** (il commenc
 
 ### URL du site web
 
-La page à vérifier, sous forme d'URL complète avec son schéma : `https://example.com`, `https://example.com/pricing` ou `http://example.com:8080/health`. Vous pouvez placer un [secret de moniteur](/docs/monitor/monitor-secrets) dans l'URL sous la forme `{{monitorSecrets.NAME}}`, par exemple un jeton dans la chaîne de requête.
+La page à vérifier, sous forme d'URL complète avec son schéma : `https://example.com`, `https://example.com/pricing` ou `http://example.com:8080/health`. Vous pouvez placer un [secret de moniteur](/docs/monitor/monitor-secrets) dans l'URL sous la forme `{{monitorSecrets.NAME}}`, par exemple un jeton dans la chaîne de requête. L'erreur d'une vérification échouée ne nomme l'URL que par son schéma, son hôte et son port, comme `https://example.com`, si bien que le secret n'est jamais affiché.
 
 ### Espaces réservés d'URL dynamiques
 
@@ -94,7 +99,7 @@ Utilisez `{{random}}` de la même façon : `https://example.com/health?nocache={
 
 ### Plus de champs
 
-Ces réglages sont repliés sous **Plus de champs**, sous l'URL. L'en-tête replié les nomme et montre ceux que vous avez changés.
+Ces réglages sont repliés sous **Plus de champs**, dans **Cible du moniteur**. L'en-tête replié les nomme et montre ceux que vous avez changés.
 
 | Champ | Par défaut | Ce qu'il fait |
 | --- | --- | --- |
@@ -142,14 +147,14 @@ Les critères décident quand le site web compte comme en ligne, dégradé ou ho
 
 | Filtre | Conditions | Ce qu'il vérifie |
 | --- | --- | --- |
-| **Is Online** | **Vrai**, **Faux** | Si le site a répondu, quel que soit le code de statut. |
+| **En ligne** | **Vrai**, **Faux** | Si le site a répondu, quel que soit le code de statut. |
 | **Code de statut de la réponse** | **Égal à**, **Différent de**, **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le code de statut HTTP. |
 | **Temps de réponse (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps qu'a pris la requête, redirections comprises. |
 | **Corps de la réponse** | **Contient**, **Ne contient pas** | Du texte dans le corps de la réponse. La correspondance respecte la casse. |
-| **Response Header** | **Contient**, **Ne contient pas** | Si la réponse a un en-tête avec ce nom. Saisissez le nom en minuscules, comme `x-cache`. |
-| **Response Header Value** | **Contient**, **Ne contient pas** | Si un en-tête a exactement cette valeur, comparée en minuscules, comme `no-store`. |
-| **JavaScript Expression** | **Evaluates To True** | Une expression sur la réponse. Voir [Expressions JavaScript](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Vrai**, **Faux** | Si la requête a expiré à chaque tentative. |
+| **En-tête de réponse** | **Contient**, **Ne contient pas** | Si la réponse a un en-tête avec ce nom. Saisissez le nom en minuscules, comme `x-cache`. |
+| **Valeur de l'en-tête de réponse** | **Contient**, **Ne contient pas** | Si un en-tête a exactement cette valeur, comparée en minuscules, comme `no-store`. |
+| **Expression JavaScript** | **S'évalue à vrai** | Une expression sur la réponse. Voir [Expressions JavaScript](/docs/monitor/javascript-expression). |
+| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si la requête a expiré à chaque tentative. |
 
 **Ajouter un critère** ajoute un critère déjà nommé d'après son filtre, par exemple _Response Time (in ms) is above 3000_. Le nom change avec les filtres jusqu'à ce que vous saisissiez votre propre nom. Une description est facultative : pour en ajouter une, ouvrez les **Paramètres** du critère.
 
@@ -162,7 +167,7 @@ Un nouveau moniteur de site web commence avec deux critères, il fonctionne donc
 - **Hors ligne** — le site web ne répond pas, ou répond avec un code de statut de `400` ou plus (ou inférieur à `200`). Le moniteur est marqué **Hors ligne** et un incident est créé. L'incident se résout de lui-même quand le site web revient.
 - **En ligne** — le site web répond avec n'importe quel code de statut `2xx` ou `3xx`, comme `200`, `204` ou `301`. Le moniteur est marqué **Opérationnel**.
 
-Dans la liste des critères, ils sont nommés d'après le moniteur : _Check if (name) is offline_ et _Check if (name) is online_.
+Dans la liste des critères, ils sont nommés d'après le moniteur : « Vérifier si _nom du moniteur_ est hors ligne » et « Vérifier si _nom du moniteur_ est en ligne ».
 
 Ainsi, une page qui répond `204 No Content`, ou une redirection que vous surveillez avec **Ne pas suivre les redirections** activé, compte comme disponible. Si un seul code de statut signifie « en bonne santé » pour vous, modifiez les deux critères sur la page **Configuration → Critères** du moniteur : par exemple **Code de statut de la réponse** / **Égal à** / `200` dans le critère en ligne et **Différent de** / `200` dans le critère hors ligne, à la place des deux filtres de code de statut de chacun.
 
@@ -174,17 +179,19 @@ Les moniteurs créés avant que OneUptime change ces valeurs par défaut gardent
 
 ### Évaluer sur une période
 
-**Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **Is Online**, **Code de statut de la réponse**, **Temps de réponse (en ms)**, **Corps de la réponse**, **Response Header**, **Response Header Value**, **JavaScript Expression** et **Is Request Timeout**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 à 60 minutes, sous **Pour les dernières (en minutes)**.
+**Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **En ligne**, **Code de statut de la réponse**, **Temps de réponse (en ms)**, **Corps de la réponse**, **En-tête de réponse**, **Valeur de l'en-tête de réponse**, **Expression JavaScript** et **Délai de la requête dépassé**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 minutes à 24 heures, sous **Pour les dernières**.
 
 | Agrégation | Correspond quand |
 | --- | --- |
-| **Moyenne**, **Somme**, **Maximum Value**, **Minimum Value** | Cette valeur, sur la fenêtre, remplit la condition. Filtres numériques seulement. |
-| **All Values** | Chaque vérification de la fenêtre remplit la condition. |
-| **Any Value** | Au moins une vérification de la fenêtre remplit la condition. |
+| **Moyenne**, **Somme**, **Valeur maximale**, **Valeur minimale**, **Centile** | Cette valeur, sur la fenêtre, remplit la condition, comme le temps de réponse p95. Filtres numériques seulement. |
+| **Toutes les valeurs** | Chaque vérification de la fenêtre remplit la condition. |
+| **Au moins une valeur** | Au moins une vérification de la fenêtre remplit la condition. |
+| **Comptage**, **Pourcentage**, **Changements d'état** | Le nombre de vérifications qui ont rempli la condition, leur part, ou le nombre de fois où elles sont passées de la remplir à ne plus la remplir, est comparé au nombre défini en dessous. |
+| **Vérification précédente** | Cette vérification, comparée à la vérification précédente de la sonde comme réglé sous **Écart par rapport à la vérification précédente** : un temps de réponse supérieur de plus de 50 % à celle-ci, par exemple. Un filtre vrai ou faux correspond à la vérification qui a commencé à remplir la condition. |
 
-**All Values** ne correspond qu'une fois la fenêtre réellement couverte par des données. Un moniteur qui vient d'être créé, ou dont les vérifications ont cessé d'être enregistrées, n'a pas assez d'historique pour dire quoi que ce soit des N dernières minutes, donc le critère attend au lieu de correspondre sur la seule mesure qu'il possède. **Any Value** est le réglage pour « prévenez-moi dès qu'une seule vérification dépasse le seuil » et se déclenche toujours immédiatement.
+L'option **Toutes les valeurs** ne correspond qu'une fois la fenêtre réellement couverte par des données. Un moniteur qui vient d'être créé, ou dont les vérifications ont cessé d'être enregistrées, n'a pas assez d'historique pour dire quoi que ce soit des N dernières minutes, donc le critère attend au lieu de correspondre sur la seule mesure qu'il possède. **Au moins une valeur** est le réglage pour « prévenez-moi dès qu'une seule vérification dépasse le seuil » et se déclenche toujours immédiatement.
 
-Un corps, un en-tête, une valeur d'en-tête ou une expression n'est pas un nombre qu'OneUptime enregistre : pour ces filtres et pour **Is Request Timeout**, OneUptime enregistre donc si le filtre a correspondu à chaque vérification, et juge la fenêtre à partir de cet enregistrement avec **All Values** ou **Any Value**. C'est ainsi qu'un moniteur traverse un redémarrage. Une application qui démarre peut répondre `200` avec une page d'attente comme `Application starting...` ; avec **All Values**, un filtre **Corps de la réponse** qui cherche le titre de l'application ne met le moniteur hors ligne qu'une fois que la page d'attente a duré toute la fenêtre.
+Un corps, un en-tête, une valeur d'en-tête ou une expression n'est pas un nombre qu'OneUptime enregistre : pour ces filtres et pour **Délai de la requête dépassé**, OneUptime enregistre donc si le filtre a correspondu à chaque vérification, et juge la fenêtre à partir de cet enregistrement avec **Toutes les valeurs** ou **Au moins une valeur**. OneUptime peut aussi le compter avec **Comptage**, **Pourcentage** ou **Changements d'état**. C'est ainsi qu'un moniteur traverse un redémarrage. Une application qui démarre peut répondre `200` avec une page d'attente comme `Application starting...` ; avec **Toutes les valeurs**, un filtre **Corps de la réponse** qui cherche le titre de l'application ne met le moniteur hors ligne qu'une fois que la page d'attente a duré toute la fenêtre. Avec **Vérification précédente**, le filtre correspond à la vérification où il a commencé à correspondre.
 
 Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'elle contienne plusieurs vérifications : un moniteur vérifié toutes les 5 minutes n'a qu'une seule vérification dans une fenêtre de 5 minutes.
 
@@ -202,10 +209,10 @@ Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'el
 | --- | --- | --- | --- |
 | Marquer le site dégradé quand il est lent | **Temps de réponse (en ms)** | **Supérieur à** | `3000` |
 | Repérer une page d'erreur servie avec `200` | **Corps de la réponse** | **Ne contient pas** | `Welcome` |
-| Vérifier qu'un en-tête de CDN est présent | **Response Header** | **Contient** | `x-cache` |
+| Vérifier qu'un en-tête de CDN est présent | **En-tête de réponse** | **Contient** | `x-cache` |
 | N'accepter que `200` comme sain | **Code de statut de la réponse** | **Égal à** | `200` |
 
-Pour traverser un redémarrage, activez **Évaluer ce critère sur une période donnée** pour le filtre du corps de la réponse et choisissez **All Values** sur 15 minutes.
+Pour traverser un redémarrage, activez **Évaluer ce critère sur une période donnée** pour le filtre du corps de la réponse et choisissez **Toutes les valeurs** sur 15 minutes.
 
 ## Dépannage
 
@@ -218,7 +225,7 @@ La sonde a reçu une autre réponse que votre navigateur. La cause racine de l'i
 :::
 
 :::details La vérification échoue avec « Remote response exceeded the allowed size. »
-La sonde lit au plus 512 Kio d'une réponse, et cette page est plus grande. Pointez le moniteur vers une page plus petite, comme un point de terminaison de santé, ou retirez les filtres **Corps de la réponse** et **JavaScript Expression** pour que la sonde n'ait besoin que des en-têtes.
+La sonde lit au plus 512 Kio d'une réponse, et cette page est plus grande. Pointez le moniteur vers une page plus petite, comme un point de terminaison de santé, ou retirez les filtres **Corps de la réponse** et **Expression JavaScript** pour que la sonde n'ait besoin que des en-têtes.
 :::
 
 :::details La vérification échoue avec « Monitor target exceeded 10 redirects. »

@@ -18,6 +18,7 @@ import React, {
 import { PluralTemplate, Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import joinAriaIds from "../../Utils/AriaIds";
+import InlineSeparator from "../InlineSeparator/InlineSeparator";
 
 export interface CardSelectOption {
   value: string;
@@ -44,6 +45,14 @@ export interface CardSelectOption {
    * would otherwise be shown translated.
    */
   isUserContent?: boolean | undefined;
+  /*
+   * The title is a product's name (Resend, Postmark, Amazon SES): drawn as
+   * given, never looked up, as a brand's name is never translated - and a
+   * name that is interface text too ("Resend") would otherwise be shown as
+   * that text's translation ("Erneut senden"). The description is still
+   * looked up.
+   */
+  isTitleProductName?: boolean | undefined;
 }
 
 export interface CardSelectOptionGroup {
@@ -427,6 +436,15 @@ const CardSelect: FunctionComponent<ComponentProps> = (
     text: string,
   ): string => {
     return option.isUserContent ? text : translator.translateText(text) || text;
+  };
+
+  // A card's title, in the reader's language - or as given, for a product's name.
+  const getOptionTitle: (option: CardSelectOption) => string = (
+    option: CardSelectOption,
+  ): string => {
+    return option.isTitleProductName
+      ? option.title
+      : getOptionText(option, option.title);
   };
 
   const searchInputRef: React.RefObject<HTMLInputElement> =
@@ -936,7 +954,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
                 isSelected ? "text-gray-900" : "text-gray-900"
               }`}
             >
-              {getOptionText(option, option.title)}
+              {getOptionTitle(option)}
             </span>
             <span
               className={`mt-1 block text-sm ${
@@ -999,7 +1017,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
         })}
         <div className="min-w-0 flex-1">
           <span className="block text-sm font-medium text-gray-900">
-            {getOptionText(option, option.title)}
+            {getOptionTitle(option)}
           </span>
           <span className="mt-0.5 block text-xs leading-5 text-gray-500">
             {getOptionText(option, option.description)}
@@ -1054,7 +1072,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
         })}
         <div className="min-w-0 flex-1">
           <span className="block text-sm font-semibold text-gray-900">
-            {getOptionText(option, option.title)}
+            {getOptionTitle(option)}
           </span>
           <span className="mt-0.5 block text-sm text-gray-500">
             {getOptionText(option, option.description)}
@@ -1087,11 +1105,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
     }
 
     return (
-      <FieldError
-        id={errorId}
-        message={props.error}
-        className="mt-2 text-sm text-red-600"
-      />
+      <FieldError id={errorId} message={props.error} className="mt-2 text-sm" />
     );
   };
 
@@ -1137,7 +1151,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
               className="block text-sm font-medium text-gray-900"
               data-testid="card-select-summary-title"
             >
-              {getOptionText(selectedOption, selectedOption.title)}
+              {getOptionTitle(selectedOption)}
             </span>
             <span className="mt-0.5 block text-xs leading-5 text-gray-500">
               {getOptionText(selectedOption, selectedOption.description)}
@@ -1412,7 +1426,12 @@ const CardSelect: FunctionComponent<ComponentProps> = (
                   <span className="min-w-0 break-words">
                     {/*
                      * The words keep the dot after them on their line; the
-                     * choice may wrap onto the next, under them, whole.
+                     * choice may wrap onto the next, under them, whole. A
+                     * choice wider than a line by itself (German's
+                     * "Ausgewählt: Benutzerdefinierter JavaScript-Code" on
+                     * a phone) wraps between its words there, and is never
+                     * cut off: a phone shows no tooltip (#8380,
+                     * FoldedChoiceNamedWholeGuard).
                      */}
                     <span className="whitespace-nowrap">
                       <span
@@ -1429,7 +1448,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
                           aria-hidden="true"
                           className="pe-0.5 ps-1.5 text-gray-400"
                         >
-                          ·
+                          <InlineSeparator markOnly />
                         </span>
                       )}
                     </span>
@@ -1441,11 +1460,12 @@ const CardSelect: FunctionComponent<ComponentProps> = (
                           className="inline-block max-w-full font-medium text-gray-600"
                           data-testid="card-select-more-selection"
                         >
+                          {/*
+                           * Named as its row and the summary name it: a
+                           * product's name as written, never looked up.
+                           */}
                           {translator.translateTemplate("Selected: {{name}}", {
-                            name: getOptionText(
-                              selectedOption,
-                              selectedOption.title,
-                            ),
+                            name: getOptionTitle(selectedOption),
                           })}
                         </span>
                       </>
@@ -1507,7 +1527,7 @@ const CardSelect: FunctionComponent<ComponentProps> = (
                       <div className="w-full border-t border-gray-200"></div>
                     </div>
                     <div className="relative flex justify-start">
-                      <span className="bg-white pr-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
+                      <span className="bg-white pr-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
                         {translator.translateText(group.label)}
                       </span>
                     </div>

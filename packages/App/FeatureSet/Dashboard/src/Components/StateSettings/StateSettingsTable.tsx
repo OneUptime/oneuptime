@@ -11,7 +11,8 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import { Gray500 } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
-import { StateListDefinition } from "Common/Utils/StateOrder";
+import { StateListDefinition, StateListType } from "Common/Utils/StateOrder";
+import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -46,9 +47,19 @@ const selectField: <T extends BaseModel>(
 
 export interface StateSettingsNameCellProps {
   name: string;
+  /*
+   * The list the row is in, for how its name reads: OneUptime's default
+   * names looked up, the project's own as written (DefaultRecordNames).
+   */
+  stateList: StateListType;
   color: Color;
-  // What OneUptime does with this row, when it is a built-in one.
+  /*
+   * What OneUptime does with this row, when it is a built-in one: English,
+   * looked up here - unless isBuiltInTooltipTranslated says the page put it
+   * in the reader's words already, and it is drawn as given (#8423).
+   */
   builtInTooltip?: string | undefined;
+  isBuiltInTooltipTranslated?: boolean | undefined;
 }
 
 /*
@@ -66,7 +77,9 @@ export const StateSettingsNameCell: FunctionComponent<
     StateSettingsSharedCopy.builtInTag;
 
   const builtInTooltip: string | undefined = props.builtInTooltip
-    ? translateString(props.builtInTooltip) || props.builtInTooltip
+    ? props.isBuiltInTooltipTranslated
+      ? props.builtInTooltip
+      : translateString(props.builtInTooltip) || props.builtInTooltip
     : undefined;
 
   /*
@@ -80,14 +93,23 @@ export const StateSettingsNameCell: FunctionComponent<
       className="flex flex-wrap items-center gap-2 md:flex-nowrap"
       data-testid="state-settings-name"
     >
-      <Pill isMinimal={true} color={props.color} text={props.name} />
+      <Pill
+        isMinimal={true}
+        color={props.color}
+        text={props.name}
+        isUserContent={isRecordNameAsWritten(props.stateList, props.name)}
+      />
       {builtInTooltip ? (
         /*
          * Focusable, so the tooltip opens from the keyboard too. What it
          * says is in the tag as well, for a screen reader, which is why the
          * tooltip does not describe the tag a second time.
          */
-        <Tooltip text={builtInTooltip} isTriggerAlreadyDescribed={true}>
+        <Tooltip
+          text={builtInTooltip}
+          isTextTranslated={true}
+          isTriggerAlreadyDescribed={true}
+        >
           <div
             tabIndex={0}
             data-testid="state-settings-built-in"
@@ -135,7 +157,7 @@ export const StateSettingsTextCell: FunctionComponent<
     <span
       className={
         props.isMuted
-          ? "text-sm font-normal text-gray-400"
+          ? "text-sm font-normal text-gray-500"
           : props.isProse
             ? "text-sm font-normal text-gray-600"
             : "text-sm font-medium text-gray-700"
@@ -177,6 +199,7 @@ export const getStateSettingsColumns: <T extends BaseModel>(data: {
         return (
           <StateSettingsNameCell
             name={(record["name"] as string) || ""}
+            stateList={data.definition.type}
             color={(record["color"] as Color) || Gray500}
             builtInTooltip={getStateSettingsBuiltInTooltip({
               definition: data.definition,

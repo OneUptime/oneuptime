@@ -35,6 +35,9 @@ import {
  * - A command on a page - a setting found by the name its card shows - is
  *   never listed before that page: it comes right after it when both match
  *   ("saml" opens SSO, then its SAML card).
+ * - A command found only by its whole name (foundOnlyByWholeName) is found
+ *   by nothing else: "incident.io" finds the import from incident.io, and
+ *   "incident" never does, so it opens Incidents.
  *
  * Plurals and typos are matched by Utils/WordMatch, which the workflow step
  * pickers use too.
@@ -117,10 +120,21 @@ const RANK_SCORES: Readonly<Record<PaletteMatchRank, number>> = {
 // A keyword that is exactly the query is worth more than one it starts.
 const KEYWORD_EXACT_BONUS: number = 8;
 
+/*
+ * A title made of the exact query words in another order ("policies on-call"
+ * -> "On-Call Policies") outranks a longer title with extra words ("Incident
+ * On-Call Policy"), while still ranking below a prefix match.
+ */
+const TITLE_EXACT_WORD_SET_BONUS: number = 4;
+
 // The query inside a keyword is weaker evidence than inside the title.
 const KEYWORD_SUBSTRING_PENALTY: number = 6;
 
-// The shortest query found inside a keyword: one or two letters are anywhere.
+/*
+ * The shortest query found inside a keyword: one or two letters are
+ * anywhere. Inside a title they are still found, but never push a fallback
+ * out (filterPaletteCommands).
+ */
 const KEYWORD_SUBSTRING_MIN_LENGTH: number = 3;
 
 // A context match that found query words in the title is worth more.
@@ -288,6 +302,12 @@ interface PreparedCommand {
    */
   context: Array<PreparedText>;
   hasBreadcrumb: boolean;
+  /*
+   * The names a query has to hold whole for the command to be found at all
+   * (PaletteCommand.foundOnlyByWholeName), run together: "incidentio".
+   * Empty when any query may find it.
+   */
+  wholeNames: Array<string>;
 }
 
 /*
@@ -334,6 +354,11 @@ const prepareCommand: (command: PaletteCommand) => PreparedCommand = (
         : [command.category],
     ),
     hasBreadcrumb,
+    wholeNames: prepareTexts(command.foundOnlyByWholeName || []).map(
+      (name: PreparedText): string => {
+        return name.compact;
+      },
+    ),
   };
 
   preparedCommands.set(command, prepared);
@@ -408,6 +433,29 @@ const isSameWords: (text: PreparedText, query: PreparedQuery) => boolean = (
         query.variants[index],
         text.variants[index],
       );
+    })
+  );
+};
+
+/*
+ * The same words in any order, with no extra words left over: "policies
+ * on-call" covers all of "On-Call Policies", not "Incident On-Call Policy".
+ */
+const isSameWordSet: (text: PreparedText, query: PreparedQuery) => boolean = (
+  text: PreparedText,
+  query: PreparedQuery,
+): boolean => {
+  return (
+    text.words.length === query.words.length &&
+    text.words.every((word: string, index: number): boolean => {
+      return query.words.some((token: string, queryIndex: number): boolean => {
+        return isSameWord(
+          token,
+          word,
+          query.variants[queryIndex],
+          text.variants[index],
+        );
+      });
     })
   );
 };
@@ -542,6 +590,21 @@ const matchPreparedCommand: (data: {
   const query: PreparedQuery = data.query;
   const tokens: Array<string> = query.words;
 
+  /*
+   * A command found only by its whole name (foundOnlyByWholeName): the
+   * query, run together, holds one of its names, or it is not found at all
+   * - "incident.io" and "import from incident io" find the import from
+   * incident.io, "incident" and "incidents" never do (#7034).
+   */
+  if (
+    data.prepared.wholeNames.length > 0 &&
+    !data.prepared.wholeNames.some((name: string): boolean => {
+      return query.compact.includes(name);
+    })
+  ) {
+    return null;
+  }
+
   const penalty: number = data.prepared.hasBreadcrumb
     ? getSharedTitlePenalty(data.sharedBy)
     : 0;
@@ -562,17 +625,32 @@ const matchPreparedCommand: (data: {
 
   // The title, or one of its aliases, matched as the title.
   let bestTitleRank: PaletteMatchRank | null = null;
+  let bestTitleBonus: number = 0;
 
   for (const candidate of data.prepared.titles) {
     const rank: PaletteMatchRank | null = matchName(candidate, query);
 
-    if (rank !== null && (bestTitleRank === null || rank < bestTitleRank)) {
+    if (rank === null) {
+      continue;
+    }
+
+    const bonus: number =
+      rank === PaletteMatchRank.TitleWords && isSameWordSet(candidate, query)
+        ? TITLE_EXACT_WORD_SET_BONUS
+        : 0;
+
+    if (
+      bestTitleRank === null ||
+      rank < bestTitleRank ||
+      (rank === bestTitleRank && bonus > bestTitleBonus)
+    ) {
       bestTitleRank = rank;
+      bestTitleBonus = bonus;
     }
   }
 
   if (bestTitleRank !== null) {
-    return titleMatch(bestTitleRank);
+    return titleMatch(bestTitleRank, bestTitleBonus);
   }
 
   // Keywords: other names for the command, matched like a weaker title.
@@ -819,9 +897,8 @@ interface IndexedMatch {
  * A command on a page (PaletteCommand.onPageCommandId: a setting found by
  * its card's name) comes right after its page when the page is listed
  * too, in the order the two were ranked; and where its page is not listed,
- * where it ranked. "single sign-on" names the SSO page in a keyword and its
- * Test Single Sign On (SSO) card in a title, and the page is what the
- * search was for.
+ * where it ranked. "sso link" names the SSO page in a keyword and its SSO
+ * Sign-in Link card in a title, and the page is what the search was for.
  */
 const placeAfterTheirPages: (
   ranked: Array<PaletteCommandMatch>,
@@ -928,13 +1005,33 @@ export const filterPaletteCommands: (
     });
 
     if (match) {
-      matches.push({ match, index });
+      const penalty: number = command.searchPenalty || 0;
+
+      matches.push({
+        match: penalty ? { ...match, score: match.score - penalty } : match,
+        index,
+      });
     }
   });
 
+  /*
+   * A command that gives way (searchPenalty) never pushes another's
+   * fallback out: "ak" still finds API Keys by its initials although
+   * "Import from StatusCake" holds the letters. Nor do one or two letters
+   * inside a word of a title, which a title that is a sentence nearly always
+   * holds: "ak" is inside "Page the right person when something breaks" too.
+   * They are still listed, after the initials.
+   */
+  const isShortQuery: boolean =
+    preparedQuery.compact.length < KEYWORD_SUBSTRING_MIN_LENGTH;
+
   const hasBetterMatches: boolean = matches.some(
     (entry: IndexedMatch): boolean => {
-      return !FALLBACK_RANKS.has(entry.match.rank);
+      return (
+        !FALLBACK_RANKS.has(entry.match.rank) &&
+        !entry.match.command.searchPenalty &&
+        !(isShortQuery && entry.match.rank === PaletteMatchRank.Substring)
+      );
     },
   );
 

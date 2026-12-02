@@ -25,9 +25,9 @@ Etiketter og eiere er det du filtrerer og grupperer ressurser etter, de avgjør 
 
 ## Hvor du finner reglene
 
-Hvert produkt med etiketter og eiere har begge typene under **Innstillinger** (for hendelser, varsler, planlagt vedlikehold og Datasikkerhet under **Regler**): monitorer, hendelser og hendelsesepisoder, varsler og varselepisoder, planlagte vedlikeholdshendelser, statussider, tjenester, verter, Kubernetes-klynger, Docker-verter, Docker Swarm-klynger, Podman-verter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, Ceph-klynger, lagringsmatriser, databaser, datalagre, tabeller, køer, IoT-flåter, serverløse funksjoner, skyressurser, RUM-applikasjoner, dashbord, vaktpolicyer, vaktplaner, policyer for innkommende anrop, arbeidsflyter, runbooks, nettverksenheter og SLO-er.
+Hvert produkt med etiketter og eiere har begge typene under **Innstillinger** (for monitorer, statussider, hendelser, varsler, planlagt vedlikehold og Datasikkerhet under **Regler**): monitorer, hendelser og hendelsesepisoder, varsler og varselepisoder, vedlikeholdshendelser, statussider, tjenester, verter, Kubernetes-klynger, Docker-verter, Docker Swarm-klynger, Podman-verter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, Ceph-klynger, lagringsmatriser, databaser, datalagre, tabeller, køer, IoT-flåter, serverløse funksjoner, skyressurser, RUM-applikasjoner, dashbord, vaktpolicyer, vaktplaner, policyer for innkommende anrop, arbeidsflyter, runbooks, nettverksenheter og SLO-er.
 
-Etikettregler for monitorer ligger for eksempel under **Monitorer → Innstillinger → Etikettregler**, og etikettregler for hendelser under **Hendelser → Regler → Etikettregler**. **Innstillinger** og **Regler** er slått sammen i sidemenyen fra start: klikk på tittelen til delen for å åpne den. Sidene for hendelser og varsler har en fane **Hendelsesregler** (eller **Alert Rules**) og en fane **Episode Rules**.
+Etikettregler for monitorer ligger for eksempel under **Monitorer → Regler → Etikettregler**, og etikettregler for SLO-er under **SLOs → Innstillinger → Etikettregler**. **Innstillinger** og **Regler** er slått sammen i sidemenyen fra start: klikk på tittelen til delen for å åpne den. Sidene for hendelser og varsler har en fane **Hendelsesregler** (eller **Varselsregler**) og en fane **Episoderegler**.
 
 ## Opprett en regel
 
@@ -50,14 +50,14 @@ I trinnet **Etiketter** velger du **Etiketter å legge til**. I en eierregel het
 
 ### Sjekk de sammenslåtte feltene
 
-**Flere felt** inneholder den valgfrie **Beskrivelse** og, i en eierregel, **Varsle eiere**, som er på som standard: eierne en regel legger til, får det samme varselet «du er lagt til som eier» som en eier som legges til manuelt. Slå det av for å legge til eiere uten å varsle dem.
+**Flere felt** inneholder den valgfrie **Beskrivelse** og, i en eierregel, **Varsle eiere**, som er på som standard: eierne en regel legger til, får den samme varslingen «du er lagt til som eier» som en eier som legges til manuelt. Slå det av for å legge til eiere uten å varsle dem.
 
 ### Lagre regelen
 
 I det siste trinnet klikker du igjen på knappen som er oppkalt etter regelen, for eksempel **Opprett Monitor Label Rule**. Regelen starter som aktivert, og listen viser den med et grønt merke **Aktivert**.
 :::
 
-En ny regel må legge til noe: minst én etikett (eller eier) eller, i en regel for hendelser, varsler eller planlagt vedlikehold, noe den arver (se nedenfor). For å sette en regel på pause uten å slette den slår du av **Aktivert** i redigeringsskjemaet; listen viser da et rødt merke **Deaktivert**. På en eierregel for hendelser eller varsler holder det også med et team under **Oppretterens team**.
+En ny regel må legge til noe: minst én etikett (eller eier) eller, i en regel for hendelser, varsler eller planlagt vedlikehold, noe den arver (se nedenfor). For å sette en regel på pause uten å slette den slår du av **Aktivert** i redigeringsskjemaet; listen viser da et grått merke **Deaktivert**. På en eierregel for hendelser eller varsler holder det også med et team under **Oppretterens team**.
 
 ### Uansett hvordan regelen opprettes
 
@@ -80,18 +80,18 @@ Regler du allerede har, røres ikke: se [Rediger en regel](#rediger-en-regel).
 
 Regler for hendelser, varsler og planlagt vedlikehold kan også gi videre det ressursene en hendelse berører, bærer. Under **Etiketter å legge til** (eller **Eiere**) inneholder den sammenslåtte delen **Arv etiketter** (eller **Arv eiere**) seks brytere:
 
-- **Arv etiketter fra overvåkere**: hver etikett på hendelsens monitorer settes også på hendelsen. Et varsel har én monitor, så i en varselregel heter bryteren **Arv etiketter fra overvåking** (og i en eierregel for varsler **Arv eiere fra overvåking**).
+- **Arv etiketter fra monitorer**: hver etikett på hendelsens monitorer settes også på hendelsen. Et varsel har én monitor, så i en varselregel heter bryteren **Arv etiketter fra monitor** (og i en eierregel for varsler **Arv eiere fra monitor**).
 - **Arv etiketter fra verter**, **Arv etiketter fra Kubernetes-klynger**, **Arv etiketter fra Docker-verter**, **Inherit Labels From Podman Hosts** og **Arv etiketter fra tjenester** gjør det samme for de ressursene.
 
-Eierregler har de samme seks bryterne for eiere (**Arv eiere fra overvåkere** og så videre). Så lenge ingen bryter er på, forteller den sammenslåtte delen hva den er til; i en regel som arver, åpner den seg av seg selv. Episoderegler har ingen arvebrytere.
+Eierregler har de samme seks bryterne for eiere (**Arv eiere fra monitorer** og så videre). Så lenge ingen bryter er på, forteller den sammenslåtte delen hva den er til; i en regel som arver, åpner den seg av seg selv. Episoderegler har ingen arvebrytere.
 
 En regel som arver, kan la **Etiketter å legge til** (eller **Eiere**) stå tom: den legger til det den arver. En slik regel får navn etter det den arver fra:
 
 | Brytere slått på | Navn |
 | --- | --- |
-| **Arv etiketter fra overvåkere** | _Arv etiketter fra: monitorer_ |
-| **Arv etiketter fra overvåkere** og **Arv etiketter fra verter** | _Arv etiketter fra: monitorer, verter_ |
-| **Arv etiketter fra overvåking**, i en varselregel | _Arv etiketter fra: overvåking_ |
+| **Arv etiketter fra monitorer** | _Arv etiketter fra: monitorer_ |
+| **Arv etiketter fra monitorer** og **Arv etiketter fra verter** | _Arv etiketter fra: monitorer, verter_ |
+| **Arv etiketter fra monitor**, i en varselregel | _Arv etiketter fra: monitor_ |
 
 Navnet følger bryterne til du velger en etikett (da får regelen navn etter etikettene sine) eller skriver et eget navn.
 
@@ -106,6 +106,8 @@ Personen som erklærer en hendelse eller oppretter et varsel, blir en av eierne 
 Redigeringsskjemaet til en regel har de samme to trinnene og legger til bryteren **Aktivert**. Det krever ikke det regelen legger til: en regel som ble lagret før OneUptime spurte (via API-et, Terraform, en import eller det gamle skjemaet), legger kanskje ikke til noe i det hele tatt, og en redigering kan fjerne alt en regel legger til.
 
 En slik regel kan fortsatt gis nytt navn, slås av eller slettes, også via API-et og Terraform. Listen merker en regel som ikke legger til noe, med **Legger ikke til noe** ved siden av statusen, og det samme gjør regelens egen side. Rediger den for å velge hva den legger til, eller slett den.
+
+En regel der alle etikettene den samsvarer med, er slettet, slås av i stedet for å samsvare med alle ressurser, og listen merker den med **Begrenset til slettede poster** ved siden av statusen. Rediger den for å velge hva den samsvarer med, og slå den deretter på. Se [Når postene en regel er begrenset til, slettes](/docs/incidents/settings#når-postene-en-regel-er-begrenset-til-slettes).
 
 ## Når regler kjører
 

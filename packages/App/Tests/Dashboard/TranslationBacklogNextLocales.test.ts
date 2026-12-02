@@ -6,6 +6,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import fs from "fs";
 import path from "path";
+import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * THE TRANSLATION BACKLOG, NEXT (#5268-#5294 FOLLOW-UPS): WHAT WAS STILL ENGLISH.
@@ -40,24 +41,7 @@ const DASHBOARD: string = path.resolve(__dirname, "../../FeatureSet/Dashboard");
 const LOCALES: string = path.join(DASHBOARD, "src", "Locales");
 const I18N: string = path.join(DASHBOARD, "i18n");
 
-const LANGUAGES: ReadonlyArray<string> = [
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "nl",
-  "da",
-  "no",
-  "sv",
-  "ru",
-  "ja",
-  "ko",
-  "zh-CN",
-  "zh-TW",
-  "hi",
-  "fa",
-];
+const LANGUAGES: ReadonlyArray<string> = [...DASHBOARD_LANGUAGES];
 
 type Locale = Record<string, unknown>;
 
@@ -135,7 +119,7 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Notify me about incidents on resources I own.",
     "Notify me about activity on alert episodes I own.",
     "Notify me about my on-call schedule and policy membership.",
-    "Notify me about calls to incoming call policies I own.",
+    "Notify me about incoming call policies I own.",
     "Incident reminder",
   ],
   "Still English (#5272, #5281)": [
@@ -186,7 +170,8 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Formatting help",
     "Type your markdown here...",
     "Copy code",
-    "Something went wrong",
+    // The error card's title since it says what happened (#7270).
+    "This page stopped working",
     "Download support bundle",
   ],
   "The Campaigns page": [
@@ -331,19 +316,21 @@ describe("the Products menu's titles", () => {
   });
 
   /*
-   * The menu's AI section and its AI / LLM product say AI the same way: the
-   * section read "AI" in German, French, Italian, Portuguese and Russian
-   * over a product named KI / IA / ИИ (UI review of #5512).
+   * LLM Observability reads identically in the Products menu and on its own
+   * pages/breadcrumbs in every language, and never collides with the AI
+   * category title (#11669).
    */
   test.each(LANGUAGES)(
-    "the AI section says AI as the AI / LLM product beside it does in %s",
+    "LLM Observability matches its page title and stays distinct from the AI section in %s",
     (code: string) => {
-      const navbar: Record<string, Record<string, string>> = readLocale(code)[
+      const locale: Locale = readLocale(code);
+      const navbar: Record<string, Record<string, string>> = locale[
         "navbar"
       ] as Record<string, Record<string, string>>;
       const product: string = navbar["items"]!["llmObservabilityTitle"]!;
 
-      expect(navbar["categories"]!["ai"]).toBe(product.split(" / ")[0]);
+      expect(product).toBe(locale["LLM Observability"]);
+      expect(product).not.toBe(navbar["categories"]!["ai"]);
     },
   );
 });

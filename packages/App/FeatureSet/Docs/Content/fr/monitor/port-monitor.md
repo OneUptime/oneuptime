@@ -31,7 +31,7 @@ Quand une vérification échoue, la sonde trace aussi la route vers l'hôte et r
 
 ## Avant de commencer
 
-- **Un rôle qui peut créer des moniteurs** : Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou un rôle personnalisé avec l'autorisation Create Monitor.
+- **Un rôle qui peut créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé avec l'autorisation Create Monitor.
 - **Une sonde qui peut joindre le port.** Les sondes par défaut de votre projet sont choisies pour chaque nouveau moniteur. Si un pare-feu protège le service, autorisez les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses) à se connecter au port. Un service sur un réseau privé, comme une base de données, a besoin d'une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau.
 
 ## Créer un moniteur de port
@@ -41,21 +41,21 @@ Quand une vérification échoue, la sonde trace aussi la route vers l'hôte et r
 
 Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, choisissez **Port**.
 
-### Le nommer
-
-Saisissez un **Nom**, comme `Orders database`, puis cliquez sur **Suivant**.
-
 ### Saisir l'hôte et le port
 
 Dans **Nom d'hôte ou adresse IP**, saisissez l'hôte sur lequel se trouve le port, comme `db.example.com` ou `10.0.0.12`. Dans **Port**, saisissez le numéro de port, comme `5432`.
 
+### Le nommer
+
+Le **Nom** se remplit à partir de ce que vous avez saisi, par exemple `db.example.com:5432`. Gardez-le ou saisissez le vôtre, comme `Orders database`, puis cliquez sur **Suivant**.
+
 ### Le tester
 
-Cliquez sur **Tester le moniteur**, choisissez une sonde sous **Sélectionner la sonde** et cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre si la connexion s'est ouverte, et combien de temps chaque partie a pris.
+Cliquez sur **Tester le moniteur** : le test démarre sur une sonde qui vérifie le moniteur. Choisissez-en une autre sous **Sélectionner la sonde** si vous le souhaitez, puis cliquez sur **Exécuter le test**. **Résultat du test du moniteur** montre si la connexion s'est ouverte, et combien de temps chaque partie a pris. Il dit aussi à quel critère la réponse correspond et ce qui s'ensuivrait : le statut, l'incident ou l'alerte, et qui est prévenu.
 
 ### Passer en revue les critères
 
-**Critères du moniteur** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le port n'accepte pas de connexion, en ligne quand il en accepte une. Modifiez-les si besoin, puis cliquez sur **Suivant**.
+**Critères** commence avec les [critères par défaut](#critères-par-défaut) : hors ligne quand le port n'accepte pas de connexion, en ligne quand il en accepte une. Modifiez-les si besoin, puis cliquez sur **Suivant**.
 
 ### Choisir les sondes et créer
 
@@ -98,7 +98,7 @@ Pour un nom d'hôte, la sonde mesure la vérification en deux phases :
 | **Résolution DNS** | Le début de la vérification | La première tentative de connexion TCP |
 | **Connexion TCP** | La première tentative de connexion TCP | L'acceptation de la connexion, y compris le temps passé à basculer entre adresses IPv6 et IPv4 |
 
-**Total Connection Time (DNS + TCP)** va du début de la vérification jusqu'à l'acceptation de la connexion. C'est aussi le temps de réponse du moniteur de port, donc les critères, les alertes et les graphiques existants qui utilisent le temps de réponse continuent de fonctionner.
+**Temps de connexion total (DNS + TCP)** va du début de la vérification jusqu'à l'acceptation de la connexion. C'est aussi le temps de réponse du moniteur de port, donc les critères, les alertes et les graphiques existants qui utilisent le temps de réponse continuent de fonctionner.
 
 Quand la cible est une adresse IP, il n'y a pas de résolution DNS, donc cette phase est omise. Les résultats de vérification antérieurs à la mesure par phase ne montrent que le temps de connexion total.
 
@@ -108,11 +108,11 @@ Les critères décident quand le port compte comme en ligne, dégradé ou hors l
 
 | Filtre | Conditions | Ce qu'il vérifie |
 | --- | --- | --- |
-| **Is Online** | **Vrai**, **Faux** | Si le port a accepté une connexion. |
+| **En ligne** | **Vrai**, **Faux** | Si le port a accepté une connexion. |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | Le temps de connexion complet, y compris la résolution DNS pour un nom d'hôte. |
-| **Port DNS Lookup Time (in ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La résolution DNS avant la première tentative TCP. Elle n'a pas de valeur quand la cible est une adresse IP. |
-| **Port TCP Connect Time (in ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | De la première tentative TCP jusqu'à l'acceptation de la connexion, y compris le basculement entre IPv6 et IPv4. |
-| **Is Request Timeout** | **Vrai**, **Faux** | Si la résolution DNS ou la connexion TCP a dépassé le délai, à chaque tentative. |
+| **Temps de résolution DNS du port (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | La résolution DNS avant la première tentative TCP. Elle n'a pas de valeur quand la cible est une adresse IP. |
+| **Temps de connexion TCP du port (en ms)** | **Supérieur à**, **Inférieur à**, **Supérieur ou égal à**, **Inférieur ou égal à** | De la première tentative TCP jusqu'à l'acceptation de la connexion, y compris le basculement entre IPv6 et IPv4. |
+| **Délai de la requête dépassé** | **Vrai**, **Faux** | Si la résolution DNS ou la connexion TCP a dépassé le délai, à chaque tentative. |
 
 Un critère sur la résolution DNS n'a rien à évaluer quand la cible est une adresse IP. Pour des critères qui doivent fonctionner aussi bien avec des noms d'hôte qu'avec des adresses IP, utilisez le temps total ou le temps de connexion TCP.
 
@@ -122,24 +122,26 @@ Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** d
 
 Un nouveau moniteur de port commence avec deux critères :
 
-- **Hors ligne** — le port n'accepte pas de connexion, après chaque nouvelle tentative. Le moniteur est marqué **Hors ligne** et un incident appelé « _monitor name_ is offline » est créé. L'incident se résout de lui-même quand le port accepte de nouveau des connexions.
+- **Hors ligne** — le port n'accepte pas de connexion, après chaque nouvelle tentative. Le moniteur est marqué **Hors ligne** et un incident appelé « _nom du moniteur_ est hors ligne » est créé. L'incident se résout de lui-même quand le port accepte de nouveau des connexions.
 - **En ligne** — le port accepte une connexion. Le moniteur est marqué **Opérationnel**.
 
 Les critères sont vérifiés de haut en bas, et le premier qui correspond décide de ce qui se passe. Quand aucun ne correspond, le moniteur affiche son état par défaut : **Opérationnel**, sauf si vous en choisissez un autre sous **Plus de champs**, sous les critères.
 
 ### Évaluer sur une période
 
-**Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **Is Online**, **Total Connection Time (DNS + TCP) (in ms)**, **Port DNS Lookup Time (in ms)**, **Port TCP Connect Time (in ms)** et **Is Request Timeout**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 à 60 minutes, sous **Pour les dernières (en minutes)**.
+**Évaluer ce critère sur une période donnée** est une case à cocher sous un filtre, proposée pour **En ligne**, **Total Connection Time (DNS + TCP) (in ms)**, **Temps de résolution DNS du port (en ms)**, **Temps de connexion TCP du port (en ms)** et **Délai de la requête dépassé**. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière : choisissez une agrégation sous **Évaluer** et une fenêtre, de 2 minutes à 24 heures, sous **Pour les dernières**.
 
 | Agrégation | Correspond quand |
 | --- | --- |
-| **Moyenne**, **Somme**, **Maximum Value**, **Minimum Value** | Cette valeur, sur la fenêtre, remplit la condition. Filtres numériques seulement. |
-| **All Values** | Chaque vérification de la fenêtre remplit la condition. |
-| **Any Value** | Au moins une vérification de la fenêtre remplit la condition. |
+| **Moyenne**, **Somme**, **Valeur maximale**, **Valeur minimale**, **Centile** | Cette valeur, sur la fenêtre, remplit la condition, comme le temps de réponse p95. Filtres numériques seulement. |
+| **Toutes les valeurs** | Chaque vérification de la fenêtre remplit la condition. |
+| **Au moins une valeur** | Au moins une vérification de la fenêtre remplit la condition. |
+| **Comptage**, **Pourcentage**, **Changements d'état** | Le nombre de vérifications qui ont rempli la condition, leur part, ou le nombre de fois où elles sont passées de la remplir à ne plus la remplir, est comparé au nombre défini en dessous. |
+| **Vérification précédente** | Cette vérification, comparée à la vérification précédente de la sonde comme réglé sous **Écart par rapport à la vérification précédente** : un temps de réponse supérieur de plus de 50 % à celle-ci, par exemple. Un filtre vrai ou faux correspond à la vérification qui a commencé à remplir la condition. |
 
-**All Values** ne correspond qu'une fois la fenêtre réellement couverte par des données. Un moniteur qui vient d'être créé, ou dont les vérifications ont cessé d'être enregistrées, n'a pas assez d'historique pour dire quoi que ce soit des N dernières minutes, donc le critère attend au lieu de correspondre sur la seule mesure qu'il possède. **Any Value** est le réglage pour « prévenez-moi dès qu'une seule vérification dépasse le seuil » et se déclenche toujours immédiatement.
+L'option **Toutes les valeurs** ne correspond qu'une fois la fenêtre réellement couverte par des données. Un moniteur qui vient d'être créé, ou dont les vérifications ont cessé d'être enregistrées, n'a pas assez d'historique pour dire quoi que ce soit des N dernières minutes, donc le critère attend au lieu de correspondre sur la seule mesure qu'il possède. **Au moins une valeur** est le réglage pour « prévenez-moi dès qu'une seule vérification dépasse le seuil » et se déclenche toujours immédiatement.
 
-**Is Request Timeout** n'est pas un nombre qu'OneUptime enregistre : OneUptime enregistre donc si le filtre a correspondu à chaque vérification, et juge la fenêtre à partir de cet enregistrement avec **All Values** ou **Any Value**.
+**Délai de la requête dépassé** n'est pas un nombre qu'OneUptime enregistre : OneUptime enregistre donc si le filtre a correspondu à chaque vérification, et juge la fenêtre à partir de cet enregistrement avec **Toutes les valeurs** ou **Au moins une valeur**. OneUptime peut aussi le compter avec **Comptage**, **Pourcentage** ou **Changements d'état**. Avec **Vérification précédente**, le filtre correspond à la vérification où il a commencé à correspondre.
 
 Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'elle contienne plusieurs vérifications : un moniteur vérifié toutes les 5 minutes n'a qu'une seule vérification dans une fenêtre de 5 minutes.
 
@@ -155,11 +157,11 @@ Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'el
 
 | Objectif | Filtre | Condition | Valeur |
 | --- | --- | --- | --- |
-| Hors ligne quand le port est fermé | **Is Online** | **Faux** | — |
+| Hors ligne quand le port est fermé | **En ligne** | **Faux** | — |
 | Alerter quand la connexion est lente | **Total Connection Time (DNS + TCP) (in ms)** | **Supérieur à** | `500` |
 | Marquer le service dégradé quand il est lent à se connecter | **Total Connection Time (DNS + TCP) (in ms)** | **Supérieur à** | `200` |
-| Alerter quand le DNS est lent | **Port DNS Lookup Time (in ms)** | **Supérieur à** | `100` |
-| Alerter quand la poignée de main TCP est lente | **Port TCP Connect Time (in ms)** | **Supérieur à** | `250` |
+| Alerter quand le DNS est lent | **Temps de résolution DNS du port (en ms)** | **Supérieur à** | `100` |
+| Alerter quand la poignée de main TCP est lente | **Temps de connexion TCP du port (en ms)** | **Supérieur à** | `250` |
 
 ## Dépannage
 
@@ -168,7 +170,7 @@ La sonde n'a pas pu ouvrir de connexion : un pare-feu la rejette, le service n'�
 :::
 
 :::details Le temps de résolution DNS est toujours vide
-La cible est une adresse IP, donc il n'y a rien à résoudre. Utilisez plutôt **Total Connection Time (DNS + TCP) (in ms)** ou **Port TCP Connect Time (in ms)**.
+La cible est une adresse IP, donc il n'y a rien à résoudre. Utilisez plutôt **Total Connection Time (DNS + TCP) (in ms)** ou **Temps de connexion TCP du port (en ms)**.
 :::
 
 :::details Je dois vérifier un service UDP

@@ -9,6 +9,10 @@ import {
 } from "../FormBuilderState";
 import FormsCopy, { FORM_QUESTION_TYPE_TEXT } from "../FormsCopy";
 import QuestionInputPreview from "./QuestionInputPreview";
+import {
+  FORM_RECORD_OPTIONS_SOURCES,
+  FormRecordOptionsSource,
+} from "../FormBuilderData";
 import CustomFieldType from "Common/Types/CustomField/CustomFieldType";
 import {
   FORM_CHOICE_QUESTION_TYPES,
@@ -18,6 +22,8 @@ import {
   FORM_SUBMITTER_FIELD_DEFINITIONS,
   FormField,
   FormFieldSource,
+  FormFieldVisibilityCondition,
+  FormFieldVisibilityOperator,
 } from "Common/Types/Form/FormField";
 import {
   FormCustomFieldDefinition,
@@ -32,22 +38,25 @@ import FormTargetType, {
   FORM_TARGET_TYPE_TEXT,
 } from "Common/Types/Form/FormTargetType";
 import IconProp from "Common/Types/Icon/IconProp";
-import Color from "Common/Types/Color";
 import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import DropdownOptionsInput from "Common/UI/Components/CustomFields/DropdownOptionsInput";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
+import EntityDropdown from "Common/UI/Components/EntityDropdown/EntityDropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Input from "Common/UI/Components/Input/Input";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId } from "react";
 import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
@@ -66,6 +75,8 @@ import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
 export interface ComponentProps {
   field: FormField;
+  // All questions on the form, used to pick the controlling question for visibleWhen.
+  allFields?: Array<FormField> | undefined;
   index: number;
   count: number;
   targetType: FormTargetType;
@@ -91,6 +102,28 @@ const ISSUE_TEXT: Record<FormFieldIssue, string> = {
   [FormFieldIssue.NoLabel]: FormsCopy.issueNoLabel,
 };
 
+const VISIBILITY_OPERATOR_LABELS: Record<FormFieldVisibilityOperator, string> =
+  {
+    [FormFieldVisibilityOperator.Equals]: translationKey("Equals"),
+    [FormFieldVisibilityOperator.NotEquals]: translationKey("Does not equal"),
+    [FormFieldVisibilityOperator.IsNotEmpty]: translationKey("Is answered"),
+    [FormFieldVisibilityOperator.IsEmpty]: translationKey("Is empty"),
+  };
+
+const CONDITIONAL_VISIBILITY_TITLE: string = translationKey(
+  "Conditional visibility",
+);
+const CONDITIONAL_VISIBILITY_DESCRIPTION: string = translationKey(
+  "Show this question only when another question matches a condition.",
+);
+const CONDITIONAL_BADGE_TEXT: string = translationKey("Conditional");
+const CONTROLLING_QUESTION_LABEL: string = translationKey("When question");
+const CONDITION_OPERATOR_LABEL: string = translationKey("Condition");
+const CONDITION_VALUE_LABEL: string = translationKey("Expected answer");
+const CONDITION_VALUE_PLACEHOLDER: string = translationKey(
+  "Enter expected value",
+);
+
 // Move up and Move down; the first question's Move up looks locked.
 const getIconButtonClassName: (isLocked: boolean) => string = (
   isLocked: boolean,
@@ -107,6 +140,7 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const editorId: string = useId();
 
   const tx: (text: string) => string = (text: string): string => {
@@ -240,42 +274,32 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * The records a choice question offers, picked from the server: searched
+   * by name as they are typed in, however many the project has (#10646),
+   * never an archived label or severity for a new pick. The question's own
+   * are named by their ids - one archived since stays, marked Archived, and
+   * one deleted since reads "Deleted" - so none is lost the next time the
+   * list is changed. It used to be the project's first 10,000 of the kind,
+   * and a monitor past them neither could be picked nor kept.
+   */
   const renderChoicesOffered: () => ReactElement = (): ReactElement => {
     if (!targetDefinition || !targetDefinition.optionsSource) {
       return <></>;
     }
 
-    const records: Array<FormRecordOption> | undefined =
-      props.recordOptions[targetDefinition.optionsSource];
+    const source: FormRecordOptionsSource | undefined =
+      FORM_RECORD_OPTIONS_SOURCES[targetDefinition.optionsSource];
+
+    if (!source) {
+      return <></>;
+    }
 
     const label: string = tx(FormsCopy.choicesOffered);
     const hint: string = tx(
       targetDefinition.mustChooseOptions
         ? FormsCopy.choicesOfferedMustChoose
         : FormsCopy.choicesOfferedSeverity,
-    );
-
-    if (!records) {
-      return <ComponentLoader />;
-    }
-
-    const options: Array<DropdownOption> = records.map(
-      (record: FormRecordOption): DropdownOption => {
-        const option: DropdownOption = {
-          value: record.id,
-          label: record.name,
-        };
-
-        if (record.color) {
-          try {
-            option.color = new Color(record.color);
-          } catch {
-            // A color that cannot be drawn is not drawn.
-          }
-        }
-
-        return option;
-      },
     );
 
     const allowed: Array<string> = field.allowedOptionIds || [];
@@ -290,15 +314,17 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
         </label>
         <p className="mt-0.5 text-xs text-gray-500">{hint}</p>
         <div className="mt-1.5">
-          <Dropdown
+          <EntityDropdown
             isMultiSelect={true}
-            options={options}
+            modelType={source.modelType}
+            labelField="name"
+            valueField="_id"
+            query={source.query}
             ariaLabelledby={`${editorId}-choices`}
-            placeholder={tx(FormsCopy.choicesOfferedPlaceholder)}
+            placeholder={FormsCopy.choicesOfferedPlaceholder}
             dataTestId={`form-question-choices-${field.id}`}
-            value={options.filter((option: DropdownOption): boolean => {
-              return allowed.includes(option.value.toString());
-            })}
+            notFoundLabel={FormsCopy.deletedRecord}
+            value={allowed}
             onChange={(
               value: DropdownValue | Array<DropdownValue> | null,
             ): void => {
@@ -333,7 +359,7 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
           <Input
             id={`${editorId}-label`}
             value={field.label}
-            placeholder={tx(FormsCopy.questionLabelPlaceholder)}
+            placeholder={FormsCopy.questionLabelPlaceholder}
             dataTestId={`form-question-label-${field.id}`}
             onChange={(value: string) => {
               props.onChange({
@@ -356,7 +382,7 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
             autoGrow={true}
             maxRows={6}
             value={field.helpText || ""}
-            placeholder={tx(FormsCopy.helpTextPlaceholder)}
+            placeholder={FormsCopy.helpTextPlaceholder}
             dataTestId={`form-question-help-${field.id}`}
             onChange={(value: string) => {
               props.onChange({
@@ -470,6 +496,194 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
           }}
         />
 
+        {!isLocked && !field.isHidden && (props.allFields || []).length > 1 ? (
+          (() => {
+            const candidateControllers: Array<FormField> = (
+              props.allFields || []
+            ).filter((candidate: FormField): boolean => {
+              return candidate.id !== field.id && !candidate.isHidden;
+            });
+
+            if (candidateControllers.length === 0) {
+              return <></>;
+            }
+
+            const condition: FormFieldVisibilityCondition | undefined =
+              field.visibleWhen;
+            const controllingOptions: Array<DropdownOption> =
+              candidateControllers.map(
+                (candidate: FormField): DropdownOption => {
+                  return {
+                    value: candidate.id,
+                    label:
+                      candidate.label.trim() || tx(FormsCopy.newQuestionLabel),
+                    isUserContent: true,
+                  };
+                },
+              );
+            const operatorOptions: Array<DropdownOption> = (
+              Object.keys(
+                VISIBILITY_OPERATOR_LABELS,
+              ) as Array<FormFieldVisibilityOperator>
+            ).map((op: FormFieldVisibilityOperator): DropdownOption => {
+              return {
+                value: op,
+                label: tx(VISIBILITY_OPERATOR_LABELS[op]),
+              };
+            });
+            const needsValue: boolean =
+              condition?.operator === FormFieldVisibilityOperator.Equals ||
+              condition?.operator === FormFieldVisibilityOperator.NotEquals;
+
+            return (
+              <div className="space-y-3 rounded-md border border-gray-200 bg-gray-50/70 p-3">
+                <Toggle
+                  title={CONDITIONAL_VISIBILITY_TITLE}
+                  description={CONDITIONAL_VISIBILITY_DESCRIPTION}
+                  value={Boolean(condition)}
+                  dataTestId={`form-question-conditional-${field.id}`}
+                  onChange={(enabled: boolean) => {
+                    if (!enabled) {
+                      props.onChange({ visibleWhen: undefined });
+                      return;
+                    }
+
+                    props.onChange({
+                      visibleWhen: {
+                        fieldId: candidateControllers[0]!.id,
+                        operator: FormFieldVisibilityOperator.Equals,
+                        value: "",
+                      },
+                    });
+                  }}
+                />
+
+                {condition ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-field`}
+                      >
+                        {tx(CONTROLLING_QUESTION_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-field`}
+                          dataTestId={`form-question-conditional-field-${field.id}`}
+                          options={controllingOptions}
+                          value={controllingOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.fieldId;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              props.onChange({
+                                visibleWhen: {
+                                  ...condition,
+                                  fieldId: selected,
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        className="block text-xs font-medium text-gray-700"
+                        id={`${editorId}-visible-when-operator`}
+                      >
+                        {tx(CONDITION_OPERATOR_LABEL)}
+                      </label>
+                      <div className="mt-1">
+                        <Dropdown
+                          isClearable={false}
+                          ariaLabelledby={`${editorId}-visible-when-operator`}
+                          dataTestId={`form-question-conditional-operator-${field.id}`}
+                          options={operatorOptions}
+                          value={operatorOptions.find(
+                            (opt: DropdownOption): boolean => {
+                              return opt.value === condition.operator;
+                            },
+                          )}
+                          onChange={(
+                            selected:
+                              | DropdownValue
+                              | Array<DropdownValue>
+                              | null,
+                          ): void => {
+                            if (typeof selected === "string") {
+                              const nextOp: FormFieldVisibilityOperator =
+                                selected as FormFieldVisibilityOperator;
+                              props.onChange({
+                                visibleWhen: {
+                                  fieldId: condition.fieldId,
+                                  operator: nextOp,
+                                  ...(nextOp ===
+                                    FormFieldVisibilityOperator.Equals ||
+                                  nextOp ===
+                                    FormFieldVisibilityOperator.NotEquals
+                                    ? { value: condition.value || "" }
+                                    : {}),
+                                },
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {needsValue ? (
+                      <div className="sm:col-span-2">
+                        <label
+                          className="block text-xs font-medium text-gray-700"
+                          htmlFor={`${editorId}-visible-when-value`}
+                        >
+                          {tx(CONDITION_VALUE_LABEL)}
+                        </label>
+                        <div className="mt-1">
+                          <Input
+                            id={`${editorId}-visible-when-value`}
+                            value={condition.value || ""}
+                            placeholder={CONDITION_VALUE_PLACEHOLDER}
+                            dataTestId={`form-question-conditional-value-${field.id}`}
+                            onChange={(val: string) => {
+                              props.onChange({
+                                visibleWhen: {
+                                  ...condition,
+                                  value: val.slice(
+                                    0,
+                                    FORM_FIELD_LABEL_MAX_LENGTH,
+                                  ),
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                ) : (
+                  <></>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <></>
+        )}
+
         {renderLinkNote()}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
@@ -480,7 +694,6 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
                 icon={IconProp.DocumentDuplicate}
                 buttonStyle={ButtonStyleType.NORMAL}
                 buttonSize={ButtonSize.Small}
-                className="!ml-0"
                 dataTestId={`form-question-duplicate-${field.id}`}
                 onClick={props.onDuplicate}
               />
@@ -492,7 +705,6 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
               icon={IconProp.Trash}
               buttonStyle={ButtonStyleType.DANGER_OUTLINE}
               buttonSize={ButtonSize.Small}
-              className="!ml-0"
               disabled={isLocked}
               tooltip={isLocked ? FormsCopy.requiredLocked : undefined}
               dataTestId={`form-question-delete-${field.id}`}
@@ -558,7 +770,7 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
                 className={`text-sm font-medium [overflow-wrap:anywhere] ${
-                  field.label.trim() ? "text-gray-900" : "italic text-gray-400"
+                  field.label.trim() ? "text-gray-900" : "italic text-gray-500"
                 }`}
               >
                 {label}
@@ -570,20 +782,31 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
                   <></>
                 )}
               </span>
-              <span
-                className="inline-flex items-center gap-1 rounded-md bg-gray-50 px-1.5 py-0.5 text-xs font-medium text-gray-600 ring-1 ring-inset ring-gray-200"
-                data-testid={`form-question-badge-${field.id}`}
-              >
-                {badge.text}
-              </span>
+              <Pill
+                dataTestId={`form-question-badge-${field.id}`}
+                text={badge.text}
+                isUserContent={true}
+                tone={PillTone.Neutral}
+                isDotHidden={true}
+              />
               {field.isHidden ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200"
-                  data-testid={`form-question-hidden-badge-${field.id}`}
-                >
-                  <Icon icon={IconProp.EyeSlash} className="h-3 w-3" />
-                  {tx("Hidden")}
-                </span>
+                <Pill
+                  dataTestId={`form-question-hidden-badge-${field.id}`}
+                  text="Hidden"
+                  tone={PillTone.Warning}
+                  icon={IconProp.EyeSlash}
+                />
+              ) : (
+                <></>
+              )}
+              {field.visibleWhen ? (
+                <Pill
+                  dataTestId={`form-question-conditional-badge-${field.id}`}
+                  text={tx(CONDITIONAL_BADGE_TEXT)}
+                  isUserContent={true}
+                  tone={PillTone.Info}
+                  icon={IconProp.Condition}
+                />
               ) : (
                 <></>
               )}
@@ -652,7 +875,9 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
             <button
               type="button"
               className={getIconButtonClassName(props.index === 0)}
-              aria-label={`${tx(FormsCopy.moveUp)}: ${label}`}
+              aria-label={translator.translateTemplate("Move Up: {{name}}", {
+                name: label,
+              })}
               title={tx(FormsCopy.moveUp)}
               disabled={props.index === 0}
               data-testid={`form-question-move-up-${field.id}`}
@@ -667,7 +892,9 @@ const QuestionCard: FunctionComponent<ComponentProps> = (
               className={getIconButtonClassName(
                 props.index === props.count - 1,
               )}
-              aria-label={`${tx(FormsCopy.moveDown)}: ${label}`}
+              aria-label={translator.translateTemplate("Move Down: {{name}}", {
+                name: label,
+              })}
               title={tx(FormsCopy.moveDown)}
               disabled={props.index === props.count - 1}
               data-testid={`form-question-move-down-${field.id}`}

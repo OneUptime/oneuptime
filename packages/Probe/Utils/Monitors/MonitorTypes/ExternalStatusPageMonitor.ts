@@ -1,5 +1,7 @@
 import OnlineCheck from "../../OnlineCheck";
+import MonitorLogUrl from "../MonitorLogUrl";
 import logger from "Common/Server/Utils/Logger";
+import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import Sleep from "Common/Types/Sleep";
@@ -30,6 +32,8 @@ import StatusPageSummaryUtil, {
 } from "Common/Types/StatusPage/StatusPageSummary";
 import ExternalStatusPageReading, {
   AtlassianStatuspageUrls,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
   ExternalStatusPageComponent,
   ExternalStatusPageContents,
   ExternalStatusPageIncident,
@@ -38,12 +42,28 @@ import ExternalStatusPageScope, {
   ExternalStatusPageScopeResult,
 } from "Common/Utils/Monitor/ExternalStatusPageScope";
 import ExternalStatusPageComponentNames from "Common/Utils/Monitor/ExternalStatusPageComponentNames";
+import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
 
 /*
  * A OneUptime page's component's description when the page does not show
  * its status (read in ExternalStatusPageReading).
  */
-export { EXTERNAL_STATUS_PAGE_ONEUPTIME_STATUS_NOT_SHOWN } from "Common/Utils/Monitor/ExternalStatusPageReading";
+export {
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_NOT_MONITORED,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_STATUS_NOT_SHOWN,
+} from "Common/Utils/Monitor/ExternalStatusPageReading";
+
+/*
+ * Why a OneUptime status page could not be read, when that provider was
+ * chosen (tryOneUptimeStatusPage): the page answered, and would not let this
+ * probe in. Translation keys in Common (ExternalStatusPageReading), so the
+ * monitor's summary draws them in the reader's language; the probe stores
+ * the English, which monitor criteria and logs compare.
+ */
+export {
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
+  EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
+};
 
 /*
  * Retries when neither the caller nor the step config sets one: three
@@ -63,23 +83,33 @@ export const EXTERNAL_STATUS_PAGE_XML_MAX_DEPTH: number = 64;
 const HTML_DOCTYPE_PATTERN: RegExp = /^<!doctype\s+html(?:\s|>)/i;
 
 /*
- * Why a OneUptime status page could not be read, when that provider was
- * chosen (tryOneUptimeStatusPage): the page answered, and would not let this
- * probe in.
- */
-export const EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE: string =
-  "This status page is private: only people who sign in to it, or who know its password, can read it. Only a public status page can be watched.";
-
-export const EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE: string =
-  "This status page lets in only the IP addresses on its allowlist, and this probe's address is not one of them. Add the probe's address to the allowlist, or watch the page from a probe inside that network.";
-
-/*
  * A feed's items of the last 24 hours count as active incidents
  * (isRecentFeedItem); an item dated up to 5 minutes ahead counts too.
  */
 export const EXTERNAL_STATUS_PAGE_FEED_ACTIVE_WINDOW_IN_MS: number =
   24 * 60 * 60 * 1000;
 export const EXTERNAL_STATUS_PAGE_FEED_CLOCK_SKEW_IN_MS: number = 5 * 60 * 1000;
+
+/*
+ * A page that answered, and would not let this probe in, when its provider
+ * was chosen: a definite answer, so the check fails at once with why - no
+ * retry, and no reachability check after it (a BadDataException fails
+ * closed). It names the provider that read the page, so the failed check
+ * still says which provider it was: the summary's Provider fact, and its
+ * Error in the reader's language when the words are OneUptime's
+ * (ExternalStatusPageReading.readOneUptimeFailureCause).
+ */
+export class ExternalStatusPageRefusedException extends BadDataException {
+  public readonly provider: ExternalStatusPageProviderType;
+
+  public constructor(
+    provider: ExternalStatusPageProviderType,
+    message: string,
+  ) {
+    super(message);
+    this.provider = provider;
+  }
+}
 
 export interface ExternalStatusPageQueryOptions {
   timeout?: number | undefined;
@@ -129,6 +159,32 @@ export default class ExternalStatusPageMonitorUtil {
       error instanceof BadDataException ||
       ExternalStatusPageMonitorUtil.isTimeoutError(error)
     );
+  }
+
+  /*
+   * An error as the check's failure cause says it, every URL in it by its
+   * scheme, host and port alone (#10785): the server filled the monitor's
+   * secrets into the page's URL, and the cause is shown to everyone who
+   * can read the monitor. A refusal quotes an address that is no URL
+   * whole, so the page's URL - every address the check asks begins with
+   * it - is found exactly first.
+   */
+  public static writeFailureCause(
+    config: MonitorStepExternalStatusPageMonitor,
+    error: unknown,
+  ): string {
+    return MonitorUrlInText.writeUrls(
+      (error as Error)?.message || String(error),
+      [config.statusPageUrl],
+    );
+  }
+
+  // The same, for a log line (#10782).
+  public static writeErrorForLog(
+    config: MonitorStepExternalStatusPageMonitor,
+    error: unknown,
+  ): string {
+    return MonitorLogUrl.scrub(String(error), [config.statusPageUrl]);
   }
 
   private static async readBudgetedResponseBody(
@@ -314,7 +370,7 @@ export default class ExternalStatusPageMonitorUtil {
       options as ExternalStatusPageQueryOptionsWithExecutionContext;
 
     logger.debug(
-      `External Status Page Query: ${options?.monitorId?.toString()} ${config.statusPageUrl} - Retry: ${options?.currentRetryCount}`,
+      `External Status Page Query: ${options?.monitorId?.toString()} ${MonitorLogUrl.write(config.statusPageUrl)} - Retry: ${options?.currentRetryCount}`,
     );
 
     const startTime: [number, number] = process.hrtime();
@@ -468,15 +524,15 @@ export default class ExternalStatusPageMonitorUtil {
       }
 
       logger.debug(
-        `External Status Page Query success: ${options?.monitorId?.toString()} ${config.statusPageUrl} - Response Time: ${responseTimeInMs}ms`,
+        `External Status Page Query success: ${options?.monitorId?.toString()} ${MonitorLogUrl.write(config.statusPageUrl)} - Response Time: ${responseTimeInMs}ms`,
       );
 
       return response;
     } catch (err: unknown) {
       logger.debug(
-        `External Status Page Query error: ${options?.monitorId?.toString()} ${config.statusPageUrl}`,
+        `External Status Page Query error: ${options?.monitorId?.toString()} ${MonitorLogUrl.write(config.statusPageUrl)}`,
       );
-      logger.debug(err);
+      logger.debug(ExternalStatusPageMonitorUtil.writeErrorForLog(config, err));
 
       if (!options) {
         options = {};
@@ -502,7 +558,10 @@ export default class ExternalStatusPageMonitorUtil {
         responseReceivedAt,
         responseTimeInMs,
         isOnline: false,
-        failureCause: (err as Error).message || (err as Error).toString(),
+        failureCause: ExternalStatusPageMonitorUtil.writeFailureCause(
+          config,
+          err,
+        ),
       });
 
       if (
@@ -544,7 +603,7 @@ export default class ExternalStatusPageMonitorUtil {
       if (shouldVerifyProbeIsOnline && !options.isOnlineCheckRequest) {
         if (!(await OnlineCheck.canProbeMonitorWebsiteMonitors())) {
           logger.error(
-            `ExternalStatusPageMonitor - Probe is not online. Cannot fetch ${options?.monitorId?.toString()} ${config.statusPageUrl} - ERROR: ${err}`,
+            `ExternalStatusPageMonitor - Probe is not online. Cannot fetch ${options?.monitorId?.toString()} ${MonitorLogUrl.write(config.statusPageUrl)} - ERROR: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
           );
           return null;
         }
@@ -561,10 +620,9 @@ export default class ExternalStatusPageMonitorUtil {
           componentStatuses: [],
           activeIncidentCount: 0,
           responseTimeInMs: responseTimeInMs,
-          failureCause:
-            "Request was tried " +
-            options.currentRetryCount +
-            " times and it timed out.",
+          failureCause: writeProbeTimeoutFailureCause(
+            options.currentRetryCount,
+          ),
           probeAttempts: options.attempts,
           totalAttempts: options.attempts.length,
         };
@@ -577,7 +635,15 @@ export default class ExternalStatusPageMonitorUtil {
         componentStatuses: [],
         activeIncidentCount: 0,
         responseTimeInMs: responseTimeInMs,
-        failureCause: (err as Error).message || (err as Error).toString(),
+        failureCause: ExternalStatusPageMonitorUtil.writeFailureCause(
+          config,
+          err,
+        ),
+        // The provider that read a page which would not let the probe in.
+        provider:
+          err instanceof ExternalStatusPageRefusedException
+            ? err.provider
+            : undefined,
         probeAttempts: options.attempts,
         totalAttempts: options.attempts.length,
       };
@@ -689,7 +755,7 @@ export default class ExternalStatusPageMonitorUtil {
           throw err;
         }
         logger.debug(
-          `Failed to fetch Atlassian components for ${baseUrl}: ${err}`,
+          `Failed to fetch Atlassian components for ${MonitorLogUrl.write(baseUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
         );
         // Continue without component data
       }
@@ -713,7 +779,7 @@ export default class ExternalStatusPageMonitorUtil {
           throw err;
         }
         logger.debug(
-          `Failed to fetch Atlassian unresolved incidents for ${baseUrl}: ${err}`,
+          `Failed to fetch Atlassian unresolved incidents for ${MonitorLogUrl.write(baseUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
         );
         // Continue without incident data
       }
@@ -731,7 +797,7 @@ export default class ExternalStatusPageMonitorUtil {
         throw err;
       }
       logger.debug(
-        `Atlassian Statuspage API failed for ${config.statusPageUrl}: ${err}`,
+        `Atlassian Statuspage API failed for ${MonitorLogUrl.write(config.statusPageUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
       );
       return null;
     }
@@ -790,7 +856,7 @@ export default class ExternalStatusPageMonitorUtil {
         throw err;
       }
       logger.debug(
-        `incident.io status page API failed for ${config.statusPageUrl}: ${err}`,
+        `incident.io status page API failed for ${MonitorLogUrl.write(config.statusPageUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
       );
       return null;
     }
@@ -803,8 +869,10 @@ export default class ExternalStatusPageMonitorUtil {
    * status is the value the page's status stands for
    * (ExternalStatusPageComponentStatusUtil) - under maintenance while a
    * scheduled maintenance event in progress affects it, whatever its
-   * monitors' status. The summary holds only what the page shows anyone it
-   * lets in, and nothing is asked of the page's project.
+   * monitors' status, and unknown while the page shows it as not monitored
+   * (its monitoring is off), when it decides no overall status. The summary
+   * holds only what the page shows anyone it lets in, and nothing is asked
+   * of the page's project.
    *
    * A page that does not let this probe in - a private page (sign-in or
    * password), or one whose IP allowlist leaves the probe out - says so.
@@ -838,13 +906,15 @@ export default class ExternalStatusPageMonitorUtil {
       });
 
       if (response.status === 401 && data.isChosen) {
-        throw new BadDataException(
+        throw new ExternalStatusPageRefusedException(
+          ExternalStatusPageProviderType.OneUptime,
           EXTERNAL_STATUS_PAGE_ONEUPTIME_PRIVATE_MESSAGE,
         );
       }
 
       if (response.status === 403 && data.isChosen) {
-        throw new BadDataException(
+        throw new ExternalStatusPageRefusedException(
+          ExternalStatusPageProviderType.OneUptime,
           EXTERNAL_STATUS_PAGE_ONEUPTIME_IP_NOT_ALLOWED_MESSAGE,
         );
       }
@@ -885,7 +955,7 @@ export default class ExternalStatusPageMonitorUtil {
         throw err;
       }
       logger.debug(
-        `OneUptime status page summary failed for ${config.statusPageUrl}: ${err}`,
+        `OneUptime status page summary failed for ${MonitorLogUrl.write(config.statusPageUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
       );
       return null;
     }
@@ -968,7 +1038,7 @@ export default class ExternalStatusPageMonitorUtil {
         throw err;
       }
       logger.debug(
-        `RSS/Atom feed parsing failed for ${config.statusPageUrl}: ${err}`,
+        `RSS/Atom feed parsing failed for ${MonitorLogUrl.write(config.statusPageUrl)}: ${ExternalStatusPageMonitorUtil.writeErrorForLog(config, err)}`,
       );
       return null;
     }

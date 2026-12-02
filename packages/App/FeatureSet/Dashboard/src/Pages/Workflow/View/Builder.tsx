@@ -1,11 +1,10 @@
 import PageComponentProps from "../../PageComponentProps";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import EventName from "../../../Utils/EventName";
 import URL from "Common/Types/API/URL";
-import BadDataException from "Common/Types/Exception/BadDataException";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
-import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
 import useRunWatch, {
   FetchLatestRunFunction,
@@ -18,14 +17,9 @@ import {
   fetchLatestWorkflowRun,
   sendRunAgain,
 } from "Common/UI/Components/Workflow/RunAgain/RunAgainSource";
-import ComponentMetadata, {
-  ComponentCategory,
-  ComponentType,
-  NodeDataProp,
-  NodeType,
-} from "Common/Types/Workflow/Component";
+import { NodeDataProp } from "Common/Types/Workflow/Component";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
+import { CARD_FRAME_CLASS_NAME } from "Common/UI/Components/Card/Card";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Dictionary from "Common/Types/Dictionary";
 import { WorkflowLintResult } from "Common/UI/Components/Workflow/GraphLint";
@@ -44,21 +38,55 @@ import {
 } from "Common/UI/Components/Workflow/WorkflowRunGate";
 import PermissionGate, {
   ModelAction,
+  PermissionGateOptions,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import RecordLocks from "Common/UI/Utils/RecordLocks";
+import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
+import { getRecordLabelIds } from "Common/UI/Utils/RecordLabelLock";
 import WorkflowStatusBar, {
   WorkflowSaveState,
 } from "Common/UI/Components/Workflow/WorkflowStatusBar";
-import { loadComponentsAndCategories } from "Common/UI/Components/Workflow/Utils";
+import useWorkflowEditing, {
+  UseWorkflowEditingResult,
+} from "Common/UI/Components/Workflow/UseWorkflowEditing";
+import {
+  WorkflowGraphRevision,
+  WorkflowSavedGraphRead,
+} from "Common/UI/Components/Workflow/WorkflowAutosave";
+import { isWorkflowSaveConflict } from "Common/UI/Components/Workflow/WorkflowSaveConflict";
+import WorkflowSaveConflictModal from "Common/UI/Components/Workflow/WorkflowSaveConflictModal";
+import {
+  WORKFLOW_GRAPH_REVISION_KEY,
+  readWorkflowGraphRevision,
+} from "Common/Types/Workflow/WorkflowGraphRevision";
+import WorkflowUndoRedoButtons from "Common/UI/Components/Workflow/WorkflowUndoRedoButtons";
+import WorkflowVersionHistory from "Common/UI/Components/Workflow/WorkflowVersionHistory";
+import { WorkflowVersionCopy } from "Common/UI/Components/Workflow/WorkflowVersionPresentation";
+import {
+  WorkflowCanvasGraph,
+  toWorkflowCanvasGraph,
+} from "Common/UI/Components/Workflow/WorkflowCanvasGraph";
+import {
+  SavedWorkflowGraph,
+  toSavedWorkflowGraph,
+} from "Common/Utils/Workflow/WorkflowGraphSnapshot";
+import {
+  WorkflowVersionOfSave,
+  getStepsSavedElsewhere,
+  getWorkflowVersionsToRead,
+  isAskAiSaveAlone,
+} from "Common/UI/Components/Workflow/WorkflowSavedElsewhere";
+import WorkflowVersion from "Common/Models/DatabaseModels/WorkflowVersion";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
   WorkflowAddButton,
   getWorkflowAddButton,
   workflowHasTrigger,
 } from "Common/UI/Components/Workflow/WorkflowAddButton";
-import Workflow, {
-  getEdgeDefaultProps,
-  getPlaceholderTriggerNode,
-} from "Common/UI/Components/Workflow/Workflow";
+import Workflow from "Common/UI/Components/Workflow/Workflow";
+import { RunStepOptions } from "Common/UI/Components/Workflow/ComponentSettingsModal";
+import { WorkflowRunOptions } from "Common/UI/Components/Workflow/RunModal";
 import {
   getWebhookSecretKeySelect,
   resetWebhookSecretKey,
@@ -71,14 +99,38 @@ import Select from "Common/Types/BaseDatabase/Select";
 import { WORKFLOW_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
-import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import WorkflowModel from "Common/Models/DatabaseModels/Workflow";
 import { WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE } from "Common/Types/Workflow/WorkflowArchive";
 import { subscribeToArchiveStateChanges } from "../../../Components/Archive/ArchiveStateEvents";
+import {
+  CustomRoleSummary,
+  loadCustomRoleGrants,
+  loadCustomRoles,
+} from "../../../Components/CustomRole/CustomRoleOptions";
+import {
+  WorkflowRunAsLockedReasons,
+  WorkflowRunAsState,
+  canCurrentUserGiveWorkflowRunAs,
+  getWorkflowRunAsLockedReasons,
+} from "Common/UI/Components/Workflow/WorkflowRunAsGate";
+import {
+  WorkflowRunAs,
+  readWorkflowRunAs,
+} from "Common/Types/Workflow/WorkflowRunAs";
+import { TeamPermissionGrant } from "Common/UI/Utils/GrantablePermission";
+import ProjectUtil from "Common/UI/Utils/Project";
 import WorkflowPlanNotice, {
   doesCurrentPlanRunWorkflows,
 } from "../../../Components/Workflow/WorkflowPlanNotice";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getDialogWhatFailed,
+  getLoadWhatFailed,
+  getSaveWhatFailed,
+} from "Common/UI/Utils/DialogWhatFailed";
 import React, {
   Fragment,
   FunctionComponent,
@@ -94,27 +146,57 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 
 /*
- * The toolbar's two buttons: spaced by their row's gap, not by the start
- * margin a button keeps from md up (md:ml-3, the start of the line in
- * either reading direction), which would indent whichever one starts a row
- * once the toolbar wraps.
+ * The toolbar over the canvas, drawn as a card is (CARD_FRAME_CLASS_NAME):
+ * its border, corners, shadow and ground, so the dark theme draws it as it
+ * draws every card. It used to be drawn with inline styles of its own - 10px
+ * corners where a card has 12px, a shadow no card has - and was the one box
+ * on the page whose look did not come from the shared classes (#9194).
+ *
+ * Its two halves - what was done to the workflow, and what can be run -
+ * share a row while they fit and wrap whole on a phone. Every button in it
+ * is the shared Button at its normal size, so Undo, Redo, Version history,
+ * Add and Run Workflow are one height (38px, a card header's control).
  */
-const TOOLBAR_BUTTON_STYLE: React.CSSProperties = {
-  marginInlineStart: "0px",
+export const WORKFLOW_TOOLBAR_CLASS_NAME: string = `${CARD_FRAME_CLASS_NAME} mb-3 flex flex-wrap items-center justify-between gap-3 px-4 py-3`;
+
+// A row of the toolbar's controls; a whole control wraps at a time.
+export const WORKFLOW_TOOLBAR_GROUP_CLASS_NAME: string =
+  "flex flex-wrap items-center gap-x-3 gap-y-2";
+
+// The switch and the buttons: a little more room beside the switch.
+export const WORKFLOW_TOOLBAR_RUN_GROUP_CLASS_NAME: string =
+  "flex flex-wrap items-center gap-x-4 gap-y-3";
+
+/*
+ * Where the canvas will be while the graph loads: a card the canvas's own
+ * height (Workflow's calc(100vh - 220px), at least 400px), so nothing moves
+ * when the canvas takes its place.
+ */
+export const WORKFLOW_CANVAS_LOADING_CLASS_NAME: string = `${CARD_FRAME_CLASS_NAME} flex h-[calc(100vh-220px)] min-h-[400px] items-center justify-center`;
+
+/*
+ * The revision of the graph a workflow was read at (Workflow.graphRevision),
+ * or null when it did not say: a save then says nothing of the graph it was
+ * made to, and is made over whatever the workflow holds, as before.
+ */
+const getGraphRevision: (workflow: WorkflowModel) => WorkflowGraphRevision = (
+  workflow: WorkflowModel,
+): WorkflowGraphRevision => {
+  return readWorkflowGraphRevision(workflow.graphRevision) ?? null;
 };
 
 const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [saveState, setSaveState] = useState<WorkflowSaveState>(
-    WorkflowSaveState.Idle,
-  );
-  const [saveTimeout, setSaveTimeout] = useState<ReturnType<
-    typeof setTimeout
-  > | null>(null);
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
   const [nodes, setNodes] = useState<Array<Node>>([]);
   const [edges, setEdges] = useState<Array<Edge>>([]);
+  const translator: Translator = useTranslator();
   const [error, setError] = useState<string>("");
+  /*
+   * What failed, in the reader's words, said first in the Error dialog when
+   * nobody explained the failure: its title, "Error", names nothing (#7680).
+   */
+  const [errorWhatFailed, setErrorWhatFailed] = useState<string>("");
   /*
    * An archived workflow does not run, from any trigger, whatever its
    * Enabled switch says. The banner above every one of its pages says so and
@@ -149,6 +231,8 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const [showIssuesModal, setShowIssuesModal] = useState<boolean>(false);
 
   const [showRunLogModal, setShowRunLogModal] = useState<boolean>(false);
+  const [showExecutionOverlay, setShowExecutionOverlay] =
+    useState<boolean>(true);
 
   /*
    * The step the builder picked out of the issues list. The canvas owns the
@@ -194,6 +278,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
       });
     },
     onError: (message: string): void => {
+      setErrorWhatFailed(getSaveWhatFailed(translator, "Workflow"));
       setError(message);
     },
   });
@@ -230,14 +315,42 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * there is nothing honest to say, so the switch is offered and the server
    * decides.
    */
+  /*
+   * On the workflow's page, what its labels leave the reader (#11259): a
+   * Workflow Admin limited to some labels changes only the workflows
+   * carrying one of them, and sees any other one as a view, saying why.
+   */
+  const workflowOptions: PermissionGateOptions | undefined =
+    useRecordGateOptions(new WorkflowModel(), modelId);
+
   const enabledSwitchGate: PermissionGateResult = useMemo(() => {
     return PermissionGate.check(new WorkflowModel(), ModelAction.Update, {
+      ...(workflowOptions || {}),
       verb: "edit",
     });
-  }, []);
+  }, [workflowOptions]);
+
+  // Refused on this workflow by its labels, though the reader edits others.
+  const labelLockedReason: string | undefined =
+    enabledSwitchGate.isRefusedOnRecord
+      ? enabledSwitchGate.disabledReason
+      : undefined;
+
+  /*
+   * A workflow that runs as more than Default (#9695) is changed, and run
+   * by hand, only by who holds what it runs as: anyone else gets the
+   * Builder as a view, its run buttons locked, each saying why in the
+   * server's words. Turning it off is still theirs; turning it on is not.
+   * Worked out once the workflow says what it runs as; until then nothing
+   * is locked for it, and the server decides.
+   */
+  const [runAsLock, setRunAsLock] = useState<WorkflowRunAsLockedReasons>({});
 
   const canTurnWorkflowOnOrOff: boolean =
-    enabledSwitchGate.isAllowed || !enabledSwitchGate.disabledReason;
+    (enabledSwitchGate.isAllowed || !enabledSwitchGate.disabledReason) &&
+    !(runAsLock.change && workflowEnabled.isEnabled === false);
+  const enabledSwitchDisabledReason: string | undefined =
+    enabledSwitchGate.disabledReason || runAsLock.change;
 
   /*
    * Run Workflow is for the workflow's editors and for Workflow Members, who
@@ -248,10 +361,9 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * work and the server decides (WorkflowRunGate).
    */
   const runLockedReason: string | undefined =
-    getLockedReason(getWorkflowRunGate());
-  const stepRunLockedReason: string | undefined = getLockedReason(
-    getWorkflowStepRunGate(),
-  );
+    getLockedReason(getWorkflowRunGate()) || runAsLock.run;
+  const stepRunLockedReason: string | undefined =
+    getLockedReason(getWorkflowStepRunGate()) || runAsLock.run;
 
   /*
    * Someone who may open the workflow but not change it - a Workflow Member,
@@ -262,18 +374,93 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * the graph would be refused, and each refusal used to come back as an
    * error dialog. Read on every render, like the run gates.
    */
-  const editLockedReason: string | undefined = getLockedReason(
-    getWorkflowEditGate(),
-  );
+  const editLockedReason: string | undefined =
+    getLockedReason(getWorkflowEditGate()) ||
+    labelLockedReason ||
+    runAsLock.change;
   const isViewOnly: boolean = Boolean(editLockedReason);
 
   /*
+   * Undo, Redo and the autosave (issue #6188): what the canvas reports is
+   * taken into the undo history and saved a moment later, one save at a
+   * time, so what is saved is always what the canvas shows; Undo and Redo
+   * hand the canvas the graph to show, which is saved the same way. A save
+   * that fails is said once, here, and the save pill keeps saying it with a
+   * Try again; the canvas keeps what was not saved. Nothing is saved for a
+   * view, or before the workflow has opened. See UseWorkflowEditing.
+   *
+   * Each save names the revision of the graph it was made to (issue #6257),
+   * so one made to an older graph than the workflow holds - a teammate
+   * saved since, or the API - is refused instead of replacing their change.
+   * The workflow is read then, and the dialog below says what they changed
+   * and lets the person choose. Alone on a workflow, a save is one request,
+   * as it always was: the revision it lands at is one more than it named.
+   */
+  const editing: UseWorkflowEditingResult = useWorkflowEditing({
+    isEnabled: !isViewOnly && !isLoading,
+    save: async (
+      graph: SavedWorkflowGraph,
+      basedOn: WorkflowGraphRevision,
+    ): Promise<WorkflowGraphRevision> => {
+      await ModelAPI.updateById({
+        modelType: WorkflowModel,
+        id: modelId,
+        data: {
+          graph: graph as unknown as JSONObject,
+        },
+        miscDataProps:
+          basedOn === null
+            ? undefined
+            : { [WORKFLOW_GRAPH_REVISION_KEY]: basedOn },
+      });
+
+      return basedOn === null ? null : basedOn + 1;
+    },
+    isConflict: isWorkflowSaveConflict,
+    readSaved: async (): Promise<WorkflowSavedGraphRead | null> => {
+      const workflow: WorkflowModel | null = await ModelAPI.getItem({
+        modelType: WorkflowModel,
+        id: modelId,
+        select: {
+          graph: true,
+          graphRevision: true,
+        },
+        requestOptions: {},
+      });
+
+      return workflow
+        ? {
+            graph: workflow.graph || null,
+            revision: getGraphRevision(workflow),
+          }
+        : null;
+    },
+    describeError: (error: unknown): string => {
+      return API.getFriendlyMessage(error);
+    },
+    onSaveFailed: (message: string): void => {
+      setErrorWhatFailed(getSaveWhatFailed(translator, "Workflow"));
+      setError(message);
+    },
+    onError: (message: string): void => {
+      setError(message);
+    },
+  });
+
+  // The Version history panel, beside the canvas.
+  const [showVersionHistory, setShowVersionHistory] = useState<boolean>(false);
+
+  /*
    * Ask AI changed this workflow, from the panel beside this page: what is on
-   * the canvas is out of date, and the next save would write it back over that
-   * change. A save still waiting for its moment is dropped: what Ask AI read to
-   * change it did not have it, but what was typed a moment before is not worth
-   * losing what was just approved. Read through a ref, as the page's functions
-   * are rebuilt on every render.
+   * the canvas is out of date, and a save made to it would be refused as made
+   * to an older graph. A save still waiting for its moment is dropped: what
+   * Ask AI read to change it did not have it, but what was typed a moment
+   * before is not worth losing what was just approved. Ask AI's change is
+   * drawn where the canvas is, as a step of its own, so Undo takes it back -
+   * and what was dropped with it. It is never asked about as someone else's
+   * change: a save refused for it meanwhile is answered by this, and its
+   * dialog closes. Read through a ref, as the page's functions are rebuilt
+   * on every render.
    */
   const reloadGraph: React.MutableRefObject<() => void> = useRef<() => void>(
     () => {},
@@ -302,6 +489,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   const startWatchingRun: StartWatchingRunFunction = (): void => {
     runWatch.startWatchingRun();
+    setShowExecutionOverlay(true);
 
     /*
      * The run is the thing the user just asked for, so show it rather than
@@ -309,6 +497,72 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
      * watch — the toolbar keeps reporting, and reopens this.
      */
     setShowRunLogModal(true);
+  };
+
+  /*
+   * Why the workflow is locked for the signed-in person, by what it runs as
+   * (WorkflowRunAsGate): nothing for Default. For a custom role, its
+   * permissions and name are read; when they cannot be, nothing is locked
+   * here and the server decides.
+   */
+  const readRunAsLock: (
+    workflow: WorkflowModel,
+  ) => Promise<WorkflowRunAsLockedReasons> = async (
+    workflow: WorkflowModel,
+  ): Promise<WorkflowRunAsLockedReasons> => {
+    const runAs: WorkflowRunAs | null = readWorkflowRunAs(workflow.runAs);
+
+    if (runAs === WorkflowRunAs.Default) {
+      return {};
+    }
+
+    let roleName: string | undefined = undefined;
+    let roleGrants: Array<TeamPermissionGrant> = [];
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (runAs === WorkflowRunAs.CustomRole) {
+      if (!workflow.runAsCustomRoleId || !projectId) {
+        return {};
+      }
+
+      try {
+        const roleId: string = workflow.runAsCustomRoleId
+          .toString()
+          .toLowerCase();
+
+        roleName = (await loadCustomRoles({ projectId: projectId })).find(
+          (role: CustomRoleSummary): boolean => {
+            return role.id.toLowerCase() === roleId;
+          },
+        )?.name;
+
+        for (const [id, grants] of await loadCustomRoleGrants({
+          projectId: projectId,
+          customRoleId: workflow.runAsCustomRoleId,
+        })) {
+          if (id.toLowerCase() === roleId) {
+            roleGrants = grants;
+          }
+        }
+      } catch {
+        return {};
+      }
+
+      if (!roleName) {
+        return {};
+      }
+    }
+
+    const state: WorkflowRunAsState = {
+      runAs: workflow.runAs,
+      roleName: roleName,
+      roleGrants: roleGrants,
+    };
+
+    return getWorkflowRunAsLockedReasons({
+      state: state,
+      mayAct: canCurrentUserGiveWorkflowRunAs(state),
+    });
   };
 
   const loadGraph: PromiseVoidFunction = async (): Promise<void> => {
@@ -331,10 +585,21 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         id: modelId,
         select: {
           graph: true,
+          // Which graph the first save is made to.
+          graphRevision: true,
           name: true,
           // Read by the Enabled switch and the notice shown while it is off.
           isEnabled: true,
           isArchived: true,
+          // Who may change it and run it by hand (#9695).
+          runAs: true,
+          runAsCustomRoleId: true,
+          /*
+           * Its labels' ids: a key read only on the workflows carrying some
+           * labels is left out of the others (#11259), and is hidden there,
+           * not missing.
+           */
+          labels: { _id: true },
           ...webhookSecretKeySelect,
           ...incomingEmailSecretKeySelect,
         },
@@ -342,12 +607,38 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
       });
 
       if (workflow) {
+        const lock: WorkflowRunAsLockedReasons = await readRunAsLock(workflow);
+
+        setRunAsLock(lock);
+
+        /*
+         * The keys of a workflow that runs as more than Default come back
+         * only to who may change it: anyone else is told the address is
+         * hidden, as anyone who may not read the column is.
+         */
+        const workflowLabelIds: Array<string> | null = getRecordLabelIds(
+          workflow,
+          "labels",
+        );
+
         setCanSeeWebhookSecretKey(
-          Boolean(webhookSecretKeySelect.webhookSecretKey),
+          Boolean(webhookSecretKeySelect.webhookSecretKey) &&
+            !lock.change &&
+            RecordLocks.mayReadColumnOnRecord(
+              new WorkflowModel(),
+              "webhookSecretKey",
+              workflowLabelIds,
+            ),
         );
         setWebhookSecretKey(workflow.webhookSecretKey || "");
         setCanSeeIncomingEmailSecretKey(
-          Boolean(incomingEmailSecretKeySelect.incomingEmailSecretKey),
+          Boolean(incomingEmailSecretKeySelect.incomingEmailSecretKey) &&
+            !lock.change &&
+            RecordLocks.mayReadColumnOnRecord(
+              new WorkflowModel(),
+              "incomingEmailSecretKey",
+              workflowLabelIds,
+            ),
         );
         setIncomingEmailSecretKey(
           workflow.incomingEmailSecretKey?.toString() || "",
@@ -358,209 +649,142 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
           typeof workflow.isEnabled === "boolean" ? workflow.isEnabled : null,
         );
 
-        const allComponents: {
-          components: Array<ComponentMetadata>;
-          categories: Array<ComponentCategory>;
-        } = loadComponentsAndCategories();
+        /*
+         * The graph as the canvas draws it: each step with its component's
+         * catalog entry, what its checks said when it was saved cleared (it
+         * is stale by definition, and the checks run again as it is drawn),
+         * and the dashed card where there is no trigger yet
+         * (WorkflowCanvasGraph). It is where Undo starts, and what the
+         * server has.
+         */
+        const canvasGraph: WorkflowCanvasGraph = toWorkflowCanvasGraph({
+          graph: workflow.graph,
+          components: editing.components,
+        });
 
-        if (workflow.graph && (workflow.graph as JSONObject)["nodes"]) {
-          if (((workflow.graph as any)["nodes"] as Array<Node>).length === 0) {
-            // add a placeholder trigger node.
-            setNodes([getPlaceholderTriggerNode()]);
-          } else {
-            let nodes: Array<Node> = (workflow.graph as any)[
-              "nodes"
-            ] as Array<Node>;
-
-            // Fill nodes.
-
-            for (let i: number = 0; i < nodes.length; i++) {
-              if (!nodes[i]) {
-                continue;
-              }
-
-              if (nodes[i]?.data.nodeType === NodeType.PlaceholderNode) {
-                nodes[i] = {
-                  ...nodes[i],
-                  ...getPlaceholderTriggerNode(),
-                };
-                continue;
-              }
-
-              let componentMetdata: ComponentMetadata | undefined = undefined;
-
-              for (const component of allComponents.components) {
-                if (component.id === nodes[i]?.data.metadataId) {
-                  componentMetdata = component;
-                }
-              }
-
-              if (!componentMetdata) {
-                throw new BadDataException(
-                  "Component Metadata not found for node " +
-                    nodes[i]?.data.metadataId,
-                );
-              }
-
-              nodes[i]!.data.metadata = {
-                ...componentMetdata,
-              };
-
-              /*
-               * Any error text in a stored graph is stale by definition — it
-               * describes what the builder said about a draft at some past
-               * moment, and the checks re-run on load anyway. Clearing it here
-               * means a graph that was saved with an error in it (possible
-               * before saveGraph started stripping the field) heals itself
-               * rather than showing a badge for a problem that is long fixed.
-               */
-              nodes[i]!.data.error = "";
-            }
-
-            // see if it has the trigger node.
-
-            if (
-              !nodes.find((node: Node) => {
-                return (
-                  node.data.nodeType === NodeType.PlaceholderNode ||
-                  node.data.componentType === ComponentType.Trigger
-                );
-              })
-            ) {
-              nodes = [...nodes, getPlaceholderTriggerNode()];
-            }
-
-            setNodes(nodes);
-          }
-        } else {
-          // add a placeholder trigger node.
-          setNodes([getPlaceholderTriggerNode()]);
-        }
-
-        if (workflow.graph && (workflow.graph as JSONObject)["edges"]) {
-          const edges: Array<Edge> = (workflow.graph as any)[
-            "edges"
-          ] as Array<Edge>;
-
-          for (let i: number = 0; i < edges.length; i++) {
-            if (!edges[i]) {
-              continue;
-            }
-
-            edges[i] = {
-              ...edges[i],
-              ...getEdgeDefaultProps(false),
-            } as Edge;
-          }
-
-          setEdges(edges);
-        } else {
-          setEdges([]);
-        }
+        editing.start(canvasGraph, getGraphRevision(workflow));
+        setNodes(canvasGraph.nodes);
+        setEdges(canvasGraph.edges);
       } else {
         setError("Workflow not found");
       }
     } catch (err) {
+      setErrorWhatFailed(getLoadWhatFailed(translator, "Workflow"));
       setError(API.getFriendlyMessage(err));
     }
 
     setIsLoading(false);
   };
 
-  reloadGraph.current = (): void => {
-    if (saveTimeout) {
-      clearTimeout(saveTimeout);
-      setSaveTimeout(null);
-    }
+  /*
+   * The newest versions of the workflow, for whose each save was; none when
+   * they cannot be read, and what was saved is then drawn as one step.
+   */
+  const readNewestVersions: (
+    limit: number,
+  ) => Promise<Array<WorkflowVersionOfSave>> = async (
+    limit: number,
+  ): Promise<Array<WorkflowVersionOfSave>> => {
+    try {
+      const result: ListResult<WorkflowVersion> =
+        await ModelAPI.getList<WorkflowVersion>({
+          modelType: WorkflowVersion,
+          query: {
+            workflowId: modelId,
+          },
+          skip: 0,
+          limit: limit,
+          select: {
+            versionNumber: true,
+            graph: true,
+            savedThrough: true,
+          },
+          sort: {
+            versionNumber: SortOrder.Descending,
+          },
+        });
 
-    void loadGraph();
+      return result.data.map(
+        (version: WorkflowVersion): WorkflowVersionOfSave => {
+          return {
+            versionNumber: version.versionNumber || 0,
+            graph: version.graph,
+            savedThrough: version.savedThrough || null,
+          };
+        },
+      );
+    } catch {
+      return [];
+    }
   };
 
-  type SaveGraphFunction = (
-    nodes: Array<Node>,
-    edges: Array<Edge>,
-  ) => Promise<void>;
+  /*
+   * What Ask AI saved, drawn where the canvas is: a step of its own, which
+   * Undo takes back. The workflow is read again for its graph and its name,
+   * all Ask AI changes; before the canvas has opened it is simply opened.
+   *
+   * Saved more than once since this Builder knew it - someone saved before
+   * Ask AI's change was approved, and it was made on top of their save
+   * (issue #6274) - the newest versions say whose each save was, and each
+   * is a step of its own: Undo takes back Ask AI's change alone, and their
+   * work only when the person undoes that too (WorkflowSavedElsewhere).
+   */
+  const showWhatAskAiSaved: PromiseVoidFunction = async (): Promise<void> => {
+    try {
+      const workflow: WorkflowModel | null = await ModelAPI.getItem({
+        modelType: WorkflowModel,
+        id: modelId,
+        select: {
+          graph: true,
+          graphRevision: true,
+          name: true,
+        },
+        requestOptions: {},
+      });
 
-  const saveGraph: SaveGraphFunction = async (
-    nodes: Array<Node>,
-    edges: Array<Edge>,
-  ): Promise<void> => {
-    setSaveState(WorkflowSaveState.Saving);
+      if (!workflow) {
+        setError("Workflow not found");
+        return;
+      }
 
-    if (saveTimeout) {
-      clearTimeout(saveTimeout);
-      setSaveTimeout(null);
+      setWorkflowName(workflow.name || "");
+
+      const revision: WorkflowGraphRevision = getGraphRevision(workflow);
+      const known: WorkflowSavedGraphRead | null = editing.getKnownSaved();
+      const knownRevision: WorkflowGraphRevision = known
+        ? known.revision
+        : null;
+
+      if (isAskAiSaveAlone({ known: knownRevision, server: revision })) {
+        editing.showSavedGraph(workflow.graph || null, revision);
+        return;
+      }
+
+      const versions: Array<WorkflowVersionOfSave> = await readNewestVersions(
+        getWorkflowVersionsToRead({ known: knownRevision, server: revision }),
+      );
+
+      editing.showSavedGraphs(
+        getStepsSavedElsewhere({
+          known: known ? toSavedWorkflowGraph(known.graph) : null,
+          server: workflow.graph || null,
+          versions: versions,
+        }),
+        revision,
+      );
+    } catch (err) {
+      setErrorWhatFailed(getLoadWhatFailed(translator, "Workflow"));
+      setError(API.getFriendlyMessage(err));
+    }
+  };
+
+  reloadGraph.current = (): void => {
+    if (isLoading) {
+      void loadGraph();
+      return;
     }
 
-    setSaveTimeout(
-      setTimeout(async () => {
-        try {
-          const graph: any = JSONFunctions.parse(
-            JSON.stringify({ nodes, edges }),
-          ); // deep copy
-
-          // clean up.
-
-          if (graph["nodes"]) {
-            for (
-              let i: number = 0;
-              i < (graph["nodes"] as Array<Node>).length;
-              i++
-            ) {
-              (graph["nodes"] as Array<Node>)[i] = {
-                ...((graph["nodes"] as Array<Node>)[i] as Node),
-              };
-
-              delete ((graph["nodes"] as Array<Node>)[i] as Node).data.metadata;
-
-              /*
-               * data.error holds whatever the builder's static checks are
-               * saying about this node right now. That is a property of the
-               * current draft, not of the workflow, and saving it means a
-               * message survives the fix that resolved it and comes back on
-               * the next load. Drop it on the way out.
-               */
-              delete ((graph["nodes"] as Array<Node>)[i] as Node).data.error;
-            }
-          }
-
-          if (graph["edges"]) {
-            for (
-              let i: number = 0;
-              i < (graph["edges"] as Array<Edge>).length;
-              i++
-            ) {
-              (graph["edges"] as Array<Edge>)[i] = {
-                ...((graph["edges"] as Array<Edge>)[i] as Edge),
-              };
-
-              delete ((graph["edges"] as Array<Edge>)[i] as Edge).type;
-              delete ((graph["edges"] as Array<Edge>)[i] as Edge).style;
-              delete ((graph["edges"] as Array<Edge>)[i] as Edge).markerEnd;
-            }
-          }
-
-          await ModelAPI.updateById({
-            modelType: WorkflowModel,
-            id: modelId,
-            data: {
-              graph,
-            },
-          });
-
-          setSaveState(WorkflowSaveState.Saved);
-        } catch (err) {
-          setError(API.getFriendlyMessage(err));
-
-          setSaveState(WorkflowSaveState.Error);
-        }
-
-        if (saveTimeout) {
-          clearTimeout(saveTimeout);
-          setSaveTimeout(null);
-        }
-      }, 1000),
-    );
+    void showWhatAskAiSaved();
   };
 
   useAsyncEffect(async () => {
@@ -593,11 +817,13 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
    */
   const hasTrigger: boolean = workflowHasTrigger(nodes);
 
-  type SendRunFunction = (component: NodeDataProp) => Promise<void>;
-
   // Run just this step. Rejects with the API's error when it is refused.
-  const sendStepRun: SendRunFunction = async (
+  const sendStepRun: (
     component: NodeDataProp,
+    options?: RunStepOptions | undefined,
+  ) => Promise<void> = async (
+    component: NodeDataProp,
+    options?: RunStepOptions | undefined,
   ): Promise<void> => {
     await runWatch.captureRunBeforeTrigger();
 
@@ -608,6 +834,13 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ),
         data: {
           componentId: component.id,
+          ...(options?.isDryRun ? { isDryRun: true } : {}),
+          ...(options?.failOnUnresolvedReferences
+            ? { failOnUnresolvedReferences: true }
+            : {}),
+          ...(options?.pinnedStepOutputs
+            ? { pinnedStepOutputs: options.pinnedStepOutputs }
+            : {}),
         },
         headers: ModelAPI.getCommonHeaders(),
       },
@@ -621,8 +854,12 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
   };
 
   // Run Workflow, with the trigger's values from the run panel.
-  const sendWorkflowRun: SendRunFunction = async (
+  const sendWorkflowRun: (
     component: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
+  ) => Promise<void> = async (
+    component: NodeDataProp,
+    options?: WorkflowRunOptions | undefined,
   ): Promise<void> => {
     await runWatch.captureRunBeforeTrigger();
 
@@ -633,6 +870,10 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         ),
         data: {
           data: component.arguments,
+          ...(options?.isDryRun ? { isDryRun: true } : {}),
+          ...(options?.failOnUnresolvedReferences
+            ? { failOnUnresolvedReferences: true }
+            : {}),
         },
         /*
          * /workflow/manual/run is a custom route, so it gets no tenant header
@@ -686,6 +927,12 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
     try {
       await send();
     } catch (err) {
+      setErrorWhatFailed(
+        getDialogWhatFailed(
+          translator,
+          translator.translateText("Run Workflow") || "Run Workflow",
+        ) || "",
+      );
       setError(API.getFriendlyMessage(err));
     }
   };
@@ -695,48 +942,88 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
       <>
         {/* Toolbar */}
         <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "0.75rem",
-            padding: "0.75rem 1rem",
-            backgroundColor: "var(--ou-surface-primary, #ffffff)",
-            borderRadius: "10px",
-            border: "1px solid var(--ou-border-default, #e2e8f0)",
-            marginBottom: "0.75rem",
-            boxShadow: "0 1px 2px 0 rgba(0, 0, 0, 0.03)",
-          }}
+          className={WORKFLOW_TOOLBAR_CLASS_NAME}
+          data-testid="workflow-toolbar"
         >
           {/*
-            Save state, the run this builder started, and what the static
-            checks make of the graph. Both the run and the checks open
-            something: the run its log, the checks the list where a step's
-            problems can be fixed.
-          */}
-          <WorkflowStatusBar
-            saveState={saveState}
-            readOnlyReason={editLockedReason}
-            lintResult={lintResult}
-            runStatusMessage={runWatch.message}
-            runStatusFailed={runWatch.hasFailed}
-            onShowRunLog={() => {
-              setShowRunLogModal(true);
-            }}
-            onShowIssues={() => {
-              setShowIssuesModal(true);
-            }}
-          />
+           * Undo and Redo, the Version history, and then the save state, the
+           * run this builder started, and what the static checks make of the
+           * graph: what has been done to the workflow, on the toolbar's
+           * start, and what can be run, on its end. Undo and Redo are for
+           * whoever may change the workflow; anyone who may open it may read
+           * its history. They wait for the workflow to open, like the add
+           * button.
+           */}
+          <div
+            className={WORKFLOW_TOOLBAR_GROUP_CLASS_NAME}
+            data-testid="workflow-toolbar-history"
+          >
+            {!isLoading && !isViewOnly ? (
+              <WorkflowUndoRedoButtons
+                undoStep={editing.undoStep}
+                redoStep={editing.redoStep}
+                onUndo={editing.undo}
+                onRedo={editing.redo}
+              />
+            ) : (
+              <></>
+            )}
+            {!isLoading ? (
+              <Button
+                title={WorkflowVersionCopy.openButton}
+                icon={IconProp.Clock}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                className="whitespace-nowrap"
+                dataTestId="workflow-version-history-button"
+                ariaHaspopup="dialog"
+                ariaExpanded={showVersionHistory}
+                onClick={() => {
+                  setShowVersionHistory(true);
+                }}
+              />
+            ) : (
+              <></>
+            )}
+            {/*
+              Save state, the run this builder started, and what the static
+              checks make of the graph. Both the run and the checks open
+              something: the run its log, the checks the list where a step's
+              problems can be fixed.
+            */}
+            <WorkflowStatusBar
+              saveState={editing.saveStatus.state}
+              saveError={editing.saveStatus.error}
+              onRetrySave={editing.retrySave}
+              readOnlyReason={editLockedReason}
+              lintResult={lintResult}
+              runStatusMessage={runWatch.message}
+              runStatusFailed={runWatch.hasFailed}
+              onShowRunLog={() => {
+                setShowRunLogModal(true);
+              }}
+              onShowIssues={() => {
+                setShowIssuesModal(true);
+              }}
+            />
+            {runWatch.stepTrace.steps.length > 0 && (
+              <Button
+                title={
+                  showExecutionOverlay ? "Hide Run Overlay" : "Show Run Overlay"
+                }
+                icon={showExecutionOverlay ? IconProp.EyeSlash : IconProp.Eye}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                className="whitespace-nowrap"
+                dataTestId="workflow-execution-overlay-toggle"
+                onClick={() => {
+                  setShowExecutionOverlay(!showExecutionOverlay);
+                }}
+              />
+            )}
+          </div>
 
           <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              // A little more room beside the switch than between the buttons.
-              gap: "0.75rem 1rem",
-            }}
+            className={WORKFLOW_TOOLBAR_RUN_GROUP_CLASS_NAME}
+            data-testid="workflow-toolbar-run"
           >
             {/*
              * Only once the workflow has said whether it is on: a switch
@@ -749,7 +1036,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 disabledReason={
                   canTurnWorkflowOnOrOff
                     ? undefined
-                    : enabledSwitchGate.disabledReason
+                    : enabledSwitchDisabledReason
                 }
                 onChange={(isEnabled: boolean) => {
                   void workflowEnabled.setIsEnabled(isEnabled);
@@ -759,25 +1046,14 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
               <></>
             )}
             {/*
-             * On a phone each button takes a row of its own, as wide as the
-             * toolbar, rather than either label breaking over two lines
-             * inside its button. Neither keeps the left margin a button has
-             * of its own (md:ml-3): the row's gap spaces them, and a button
-             * that starts a row (a tablet, a phone) lines up with the switch
-             * above it instead of starting indented. A locked button sits in
-             * the span that carries its reason (Button's tooltip wrapper),
-             * which is as wide as the button below md too, so a view's
-             * locked Add Trigger is no narrower than Run Workflow.
+             * The buttons share a row while they fit, on a phone too, and
+             * wrap a whole button at a time: a label never breaks inside its
+             * button (whitespace-nowrap). The row's gap spaces them, and a
+             * button that starts a row lines up with the switch above it.
              */}
             <div
-              className="[&>span]:w-full md:[&>span]:w-auto"
               data-testid="workflow-toolbar-buttons"
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                gap: "0.5rem 0.75rem",
-              }}
+              className={WORKFLOW_TOOLBAR_GROUP_CLASS_NAME}
             >
               {/*
                * Only once the graph has loaded, like the Enabled switch:
@@ -799,7 +1075,6 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
                       : ButtonStyleType.PRIMARY
                   }
                   className="whitespace-nowrap"
-                  style={TOOLBAR_BUTTON_STYLE}
                   disabled={isViewOnly}
                   tooltip={editLockedReason}
                   dataTestId="workflow-add-button"
@@ -819,7 +1094,6 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
                 icon={IconProp.Play}
                 buttonStyle={ButtonStyleType.SUCCESS_OUTLINE}
                 className="whitespace-nowrap"
-                style={TOOLBAR_BUTTON_STYLE}
                 disabled={Boolean(runLockedReason)}
                 tooltip={runLockedReason}
                 dataTestId="run-workflow-button"
@@ -850,7 +1124,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         {!doesCurrentPlanRunWorkflows() ? (
           <WorkflowPlanNotice className="mb-3" />
         ) : workflowEnabled.isEnabled === false && !isArchived && hasTrigger ? (
-          <div style={{ marginBottom: "0.75rem" }}>
+          <div className="mb-3">
             <WorkflowTurnedOffNotice
               onTurnOn={
                 canTurnWorkflowOnOrOff
@@ -871,18 +1145,10 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
         {/* Canvas */}
         {isLoading ? (
           <div
-            style={{
-              height: "calc(100vh - 280px)",
-              minHeight: "500px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: "var(--ou-surface-primary, #ffffff)",
-              borderRadius: "10px",
-              border: "1px solid var(--ou-border-default, #e2e8f0)",
-            }}
+            className={WORKFLOW_CANVAS_LOADING_CLASS_NAME}
+            data-testid="workflow-canvas-loading"
           >
-            <ComponentLoader />
+            <ChartSkeleton hasLegend={false} fillsHeight={true} />
           </div>
         ) : (
           <Workflow
@@ -932,36 +1198,41 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
               setStepToOpenNodeId(null);
             }}
             initialEdges={edges}
+            // Undo, Redo, a restored version, what Ask AI saved.
+            graphToShow={editing.graphToShow}
             // A view: nothing on the canvas changes, and nothing is saved.
             editDisabledReason={editLockedReason}
-            onWorkflowUpdated={async (
-              nodes: Array<Node>,
-              edges: Array<Edge>,
-            ) => {
+            onWorkflowUpdated={(nodes: Array<Node>, edges: Array<Edge>) => {
               setNodes(nodes);
               setEdges(edges);
 
               /*
                * The canvas reports its graph as it draws it, a step's
-               * selection included, even where nothing can change: saved,
-               * each report would be refused.
+               * selection included, even where nothing can change: taken in
+               * only where it can (editing.isEnabled), and only what changed
+               * the workflow is saved.
                */
-              if (isViewOnly) {
-                return;
-              }
-
-              await saveGraph(nodes, edges);
+              editing.onCanvasUpdated(nodes, edges);
             }}
             runStepDisabledReason={stepRunLockedReason}
             runDisabledReason={runLockedReason}
-            onRunStep={async (component: NodeDataProp) => {
+            executionOverlayTrace={
+              showExecutionOverlay ? runWatch.stepTrace : null
+            }
+            onRunStep={async (
+              component: NodeDataProp,
+              options?: RunStepOptions | undefined,
+            ) => {
               await startRun(async (): Promise<void> => {
-                await sendStepRun(component);
+                await sendStepRun(component, options);
               });
             }}
-            onRun={async (component: NodeDataProp) => {
+            onRun={async (
+              component: NodeDataProp,
+              options?: WorkflowRunOptions | undefined,
+            ) => {
               await startRun(async (): Promise<void> => {
-                await sendWorkflowRun(component);
+                await sendWorkflowRun(component, options);
               });
             }}
             onRunAgain={sendRunAgainFromBuilder}
@@ -986,6 +1257,7 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     completedAt: runWatch.run.completedAt,
                     isTestRun: runWatch.run.isTestRun,
                     startedBy: runWatch.run.startedBy,
+                    ranAs: runWatch.run.ranAs,
                   }
                 : undefined
             }
@@ -1009,16 +1281,57 @@ const Delete: FunctionComponent<PageComponentProps> = (): ReactElement => {
           />
         )}
 
+        {/*
+         * Someone else saved the workflow first: nothing is saved until the
+         * person chooses. Behind an error, which is read first - one about
+         * their version, say, that cannot be drawn.
+         */}
+        {editing.saveStatus.state === WorkflowSaveState.Conflict &&
+        editing.saveStatus.conflict &&
+        !error ? (
+          <WorkflowSaveConflictModal
+            conflict={editing.saveStatus.conflict}
+            components={editing.components}
+            onShowTheirChanges={() => {
+              editing.showTheirChanges();
+            }}
+            onKeepMine={() => {
+              editing.keepMine();
+            }}
+          />
+        ) : (
+          <></>
+        )}
+
         {error && (
           <ConfirmModal
             title={`Error`}
             description={`${error}`}
+            errorWhatFailed={errorWhatFailed || undefined}
             submitButtonText={"Close"}
             onSubmit={() => {
               setError("");
             }}
             submitButtonType={ButtonStyleType.NORMAL}
           />
+        )}
+
+        {showVersionHistory ? (
+          <WorkflowVersionHistory
+            workflowId={modelId}
+            refreshToken={editing.saveStatus.savedCount}
+            currentGraph={editing.shownGraph}
+            components={editing.components}
+            restoreDisabledReason={editLockedReason}
+            onRestore={(data: { versionNumber: number; graph: JSONObject }) => {
+              editing.restoreVersion(data);
+            }}
+            onClose={() => {
+              setShowVersionHistory(false);
+            }}
+          />
+        ) : (
+          <></>
         )}
 
         {showIssuesModal && lintResult && (

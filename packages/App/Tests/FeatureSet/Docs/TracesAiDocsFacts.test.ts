@@ -1,5 +1,9 @@
 import { readPage } from "./DocsContentSupport";
 import { TRACES_EXPLORER } from "./TelemetryExplorersDocsPages";
+import {
+  drawnExplorerTabs,
+  writtenExplorerTabs,
+} from "./TelemetryExplorersDocsTabs";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -41,9 +45,11 @@ import { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
  * gates each is filed by, the verdict a failing operation's pull request
  * waits for, the switch and where it is, the rules' answers, the way back
  * into the explorer, and how many pull requests OneUptime AI opens on its
- * own. TelemetryExplorersDocsFacts holds the page's tab table (the AI tab
- * included); TelemetryExplorersDocsTranslations carries every line into the
- * other sixteen languages.
+ * own. The page's count of the explorer's tabs, the AI tab among them, is
+ * held to the tabs the Dashboard draws (TelemetryExplorersDocsTabs);
+ * TelemetryExplorersDocsFacts holds the page's tab table (the AI tab
+ * included), and TelemetryExplorersDocsTranslations carries every line into
+ * the other sixteen languages.
  */
 
 const SECTION_HEADING: string =
@@ -108,7 +114,16 @@ describe("the Traces Explorer page's section on finding and fixing slow and fail
       `- [Find and fix slow and failing operations with AI]${anchor}: `,
     );
     expect(tabRow).toContain(anchor);
-    expect(page).toContain("The explorer has five tabs:");
+  });
+
+  it("says how many tabs the explorer has, and names them in the order the Dashboard draws them", () => {
+    expect(writtenExplorerTabs(page)).toEqual(
+      drawnExplorerTabs(
+        readSource(
+          "App/FeatureSet/Dashboard/src/Components/Traces/TracesNavTabs.tsx",
+        ),
+      ),
+    );
   });
 
   it("says OneUptime looks every hour, at each service's last hour", () => {
@@ -228,21 +243,21 @@ describe("the Traces Explorer page's section on finding and fixing slow and fail
     expect(tabs).toContain('label: "AI"');
     expect(sideMenu).toContain('title: "AI"');
 
-    for (const item of ["Insights", "Logs", "Settings"]) {
+    for (const item of ["Insights", "Activity", "Settings"]) {
       expect(sideMenu).toContain(`title: "${item}"`);
       expect(section).toContain(`**Traces → AI → ${item}**`);
     }
   });
 
   /*
-   * Traces' AI → Logs says, under each finished investigation, what it
+   * Traces' AI → Activity says, under each finished investigation, what it
    * found - in each kind's words (TelemetryAiLogsPage, the lane's
    * investigationVerdicts): a failing operation's fault or expected error,
    * a slow operation's avoidable work, missing tracing's tracing to add.
    */
-  it("says AI → Logs tells what each investigation found, as the page does for every kind", () => {
+  it("says AI → Activity tells what each investigation found, as the page does for every kind", () => {
     expect(section).toContain(
-      "- **Traces → AI → Logs** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
+      "- **Traces → AI → Activity** lists every investigation and pull request, newest first, with how each one stands and what each investigation found.",
     );
 
     for (const insightType of TELEMETRY_AI_LANES[TelemetryAiLane.Trace]

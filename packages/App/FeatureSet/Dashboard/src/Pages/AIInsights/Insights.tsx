@@ -24,7 +24,9 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import EmptyState, {
+  EmptyStateSize,
+} from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import API from "Common/UI/Utils/API/API";
@@ -47,6 +49,9 @@ import {
 } from "../../Components/AIInsights/InsightListOrdering";
 import InsightHighlights from "../../Components/AIInsights/InsightHighlights";
 import InsightListItem from "../../Components/AIInsights/InsightListItem";
+import useInsightFixTasks, {
+  InsightFixTasks,
+} from "../../Components/AIInsights/UseInsightFixTasks";
 import InsightListSkeleton from "../../Components/AIInsights/InsightListSkeleton";
 import InsightStatusSummary, {
   InsightStatusBucket,
@@ -59,6 +64,9 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 const INSIGHTS_PER_PAGE: number = 20;
 
@@ -199,6 +207,15 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
   );
 
   const [insights, setInsights] = useState<Array<AIInsight>>([]);
+  /*
+   * The fix tasks of the insights shown, read together: an insight with
+   * one says where it stands ("Task in progress", "Task failed").
+   */
+  const fixTasks: InsightFixTasks = useInsightFixTasks(
+    insights.map((insight: AIInsight): string | undefined => {
+      return insight.fixAiRunId?.toString();
+    }),
+  );
   const [totalCount, setTotalCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
@@ -398,6 +415,8 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
               firstSeenAt: true,
               lastSeenAt: true,
               occurrenceCount: true,
+              // Its fix task's state is its status's words.
+              fixAiRunId: true,
             },
             /*
              * Every order ends on the id, and the id is a tiebreaker, not
@@ -550,9 +569,9 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
    */
   const getListHeader: GetListHeaderFunction = (): ReactElement => {
     return (
-      <div className="max-xl:hidden items-center gap-4 border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-gray-400 xl:flex">
+      <div className="max-xl:hidden items-center gap-4 border-b border-gray-100 bg-gray-50 px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-gray-500 xl:flex">
         <span className="flex-1">{translator.translateText("Insight")}</span>
-        <span className="w-32 flex-shrink-0">
+        <span className="w-52 flex-shrink-0">
           {translator.translateText("Status")}
         </span>
         <span className="w-24 flex-shrink-0 text-right">
@@ -606,7 +625,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
            * The whole page on a first run: tall on a laptop, not a screen
            * and a half of white on a phone.
            */
-          paddingClassName="py-20 md:pt-52 md:pb-52"
+          size={EmptyStateSize.Page}
           title={scope?.emptyTitle || "No insights yet"}
           description={
             scope?.emptyDescription ||
@@ -615,11 +634,9 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
           footer={
             /*
              * The page's one way on, drawn as a button: the OUTLINE style
-             * has no border, so it read as a line of text. The wrapper
-             * takes off the dialog-footer margin Button carries from md,
-             * which set it off centre.
+             * once had no border, so it read as a line of text.
              */
-            <div className="[&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0">
+            <div>
               <Button
                 title={scope ? "Go to AI Settings" : "Go to Insights Settings"}
                 icon={IconProp.Settings}
@@ -671,11 +688,11 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     return (
       <div className="space-y-3">
         {error ? (
-          <p className="text-sm text-red-500">
-            {translator.translateTemplate(
-              "Could not refresh insights: {{error}}",
-              { error: error },
-            )}
+          <p className="text-sm text-red-700">
+            <ErrorSentence
+              template="Could not refresh insights: {{error}}"
+              error={error}
+            />
           </p>
         ) : (
           <></>
@@ -690,6 +707,13 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                 <InsightListItem
                   key={item.id?.toString()}
                   insight={item}
+                  fixTask={
+                    item.fixAiRunId
+                      ? fixTasks.tasks.get(
+                          item.fixAiRunId.toString().toLowerCase(),
+                        )
+                      : undefined
+                  }
                   viewPage={scope?.viewPage}
                   // One kind of insight here: no row says its kind.
                   isTypeShown={insightTypes.length > 1}
@@ -743,11 +767,11 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
         </div>
 
         {loadMoreError ? (
-          <p className="text-center text-sm text-red-500">
-            {translator.translateTemplate(
-              "Could not load more insights: {{error}}",
-              { error: loadMoreError },
-            )}
+          <p className="text-center text-sm text-red-700">
+            <ErrorSentence
+              template="Could not load more insights: {{error}}"
+              error={loadMoreError}
+            />
           </p>
         ) : (
           <></>
@@ -776,7 +800,24 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     return (
       <div className="space-y-5" data-testid="ai-insights-first-run">
         <AIPlanGate />
-        {getContent()}
+        {/*
+         * The product's own page explains the product (ProductOnboarding);
+         * an insights list scoped to one resource keeps its empty state.
+         */}
+        {scope ? (
+          getContent()
+        ) : (
+          <ProductShowcase
+            product={ProductKey.AIInsights}
+            startButton={{
+              title: "Go to Insights Settings",
+              icon: IconProp.Settings,
+              onClick: () => {
+                Navigation.navigate(settingsRoute);
+              },
+            }}
+          />
+        )}
       </div>
     );
   }

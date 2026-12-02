@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#dialogs-and-confirmations
 import {
   listScanRoots,
   listSourceFiles,
@@ -658,7 +659,7 @@ describe("the sentences in every locale", () => {
         entries: Record<string, unknown>;
       }> = readLocales(directory);
 
-      expect(locales).toHaveLength(17);
+      expect(locales).toHaveLength(18);
 
       for (const { locale, entries } of locales) {
         for (const sentence of SHARED_SENTENCES) {

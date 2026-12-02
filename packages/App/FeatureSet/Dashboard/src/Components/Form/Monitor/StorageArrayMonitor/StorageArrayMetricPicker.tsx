@@ -9,6 +9,7 @@ import {
   getStorageArrayMetricsForSystem,
   StorageArrayMetricDefinition,
   StorageArrayMetricCategory,
+  getStorageArrayMetricCategoryLabel,
 } from "Common/Types/Monitor/StorageArrayMetricCatalog";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -54,11 +55,17 @@ const StorageArrayMetricPicker: FunctionComponent<ComponentProps> = (
           return m.category === category;
         });
 
+      // The group's heading, a key of the catalog's (#8653).
+      const heading: string = getStorageArrayMetricCategoryLabel(category);
+
       return {
-        label: category,
+        label: translator.translateText(heading) || heading,
         options: categoryMetrics.map((m: StorageArrayMetricDefinition) => {
           return {
             label: `${translator.translateText(m.friendlyName)}${m.unit ? ` (${m.unit})` : ""}`,
+            // In the reader's words already: never looked up again.
+            isUserContent: true,
+            isInPageDirection: true,
             value: m.id,
           };
         }),
@@ -79,6 +86,9 @@ const StorageArrayMetricPicker: FunctionComponent<ComponentProps> = (
   const selectedOption: DropdownOption | undefined = selectedMetric
     ? {
         label: `${translator.translateText(selectedMetric.friendlyName)}${selectedMetric.unit ? ` (${selectedMetric.unit})` : ""}`,
+        // In the reader's words already: never looked up again.
+        isUserContent: true,
+        isInPageDirection: true,
         value: selectedMetric.id,
       }
     : undefined;

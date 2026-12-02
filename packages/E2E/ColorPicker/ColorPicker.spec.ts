@@ -1,4 +1,5 @@
 import { Locator, Page, TestInfo, expect, test } from "@playwright/test";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * The color field in a real browser, with the app's Tailwind, theme and font.
@@ -159,10 +160,16 @@ test.describe("the Create Label dialog's color", () => {
 
     await expect(panel).toBeVisible();
 
-    // In the body, scrolled into view, never over the footer.
-    const body: Box = await boxOf(page.getByTestId("modal-content"));
-    const footer: Box = await boxOf(page.getByTestId("modal-footer"));
-    const panelBox: Box = await stillBoxOf(panel);
+    /*
+     * In the body, scrolled into view, never over the footer: read once the
+     * panel holds still (as stillBoxOf waits for it), all three in one frame.
+     */
+    await panel.hover({ trial: true });
+    const [body, footer, panelBox] = (await boxesInOneFrame([
+      page.getByTestId("modal-content"),
+      page.getByTestId("modal-footer"),
+      panel,
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expectInside(panelBox, body, "the Custom color panel");
     expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(footer.y + 1);
@@ -313,8 +320,10 @@ test.describe("the Create Label dialog's color", () => {
 
     await expect(runs).toHaveCount(2);
 
-    const first: Box = await boxOf(runs.nth(0));
-    const second: Box = await boxOf(runs.nth(1));
+    const [first, second] = (await boxesInOneFrame([
+      runs.nth(0),
+      runs.nth(1),
+    ])) as [FrameBox, FrameBox];
 
     // Two lines, never nine and one.
     expect(second.y).toBeGreaterThan(first.y);
@@ -391,9 +400,11 @@ test.describe("a custom field's option colors (the popover)", () => {
 
     await expect(popup).toBeVisible();
 
-    const popupBox: Box = await boxOf(popup);
-    const body: Box = await boxOf(page.getByTestId("modal-content"));
-    const footer: Box = await boxOf(page.getByTestId("modal-footer"));
+    const [popupBox, body, footer] = (await boxesInOneFrame([
+      popup,
+      page.getByTestId("modal-content"),
+      page.getByTestId("modal-footer"),
+    ])) as [FrameBox, FrameBox, FrameBox];
     const viewport: { width: number; height: number } = page.viewportSize()!;
 
     expectInside(popupBox, body, "the popover");
@@ -422,11 +433,12 @@ test.describe("a custom field's option colors (the popover)", () => {
     // High's color is a custom one: the popover opens on the fine picker.
     await expect(popup.getByTestId("color-picker-custom-panel")).toBeVisible();
 
-    expectInside(
-      await boxOf(popup),
-      await boxOf(page.getByTestId("modal-content")),
-      "the grown popover",
-    );
+    const [grownBox, contentBox] = (await boxesInOneFrame([
+      popup,
+      page.getByTestId("modal-content"),
+    ])) as [FrameBox, FrameBox];
+
+    expectInside(grownBox, contentBox, "the grown popover");
   });
 
   test("a swatch colors the option and closes the popover", async ({

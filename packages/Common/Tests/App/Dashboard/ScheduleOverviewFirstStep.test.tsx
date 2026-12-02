@@ -181,6 +181,14 @@ import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";
 import { getJestSpyOn } from "../../Spy";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/used-by/on-call-schedule/*"]);
 
 beforeEach(() => {
   layers = [];
@@ -284,16 +292,15 @@ describe("a schedule nobody takes turns on yet", () => {
     const state: HTMLElement = empty.querySelector("#no-layers") as HTMLElement;
 
     expect(state.className.split(" ")).toContain("py-8");
+    expect(state).toHaveAttribute("data-size", "inline");
     expect(state.className).not.toContain("pt-52");
 
-    // Button keeps a dialog footer's md:ml-3; its wrapper clears it.
+    // Truly centred: the Button carries no margin of its own (#9128).
     const go: HTMLElement = within(empty).getByRole("button", {
       name: ScheduleNoLayersCopy.button,
     });
 
-    expect((go.parentElement as HTMLElement).className).toContain(
-      "[&>button]:md:ml-0",
-    );
+    expect(go.className).not.toMatch(/(^|\s)(md:)?!?m[ls]-/u);
   });
 
   test("offers no calendar links or chat groups for shifts nobody has", async () => {

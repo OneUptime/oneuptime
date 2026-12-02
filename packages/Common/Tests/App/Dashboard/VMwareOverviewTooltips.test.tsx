@@ -189,11 +189,15 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/VMwareMetricDescriptions";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
+import { INFO_GLUE_ATTRIBUTE } from "../../../UI/Components/Tooltip/WordsWithInfoTooltip";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { getJestSpyOn } from "../../Spy";
+// A page draws a duration's figure held to its word (#8811).
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 import {
   GIB,
+  asDrawn,
   explainedLabels,
   explanationOnFocus,
   explanationOnHover,
@@ -204,6 +208,18 @@ import {
   inventoryRow,
   vcenterModel,
 } from "./VMwareTooltipHarness";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+import VMwareResourceModel from "../../../Models/DatabaseModels/VMwareResource";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo([
+  "/resource-ai-access/status",
+  "/vmware-resource/inventory-summary/*",
+]);
 
 const PROJECT_ID: string = "22222222-2222-4222-8222-222222222222";
 const VCENTER_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -252,6 +268,28 @@ function labelsOf(pairs: Array<[string, string]>): Array<string> {
   return pairs.map(([label]: [string, string]): string => {
     return label;
   });
+}
+
+/*
+ * The element holding a tile title's words, for the tile's (i). A golden
+ * metric tile draws its (i) after the last word of its title, in a box of
+ * its own inside the element that holds the words (WordsWithInfoTooltip,
+ * issue #7348), never as the title's sibling in a flex row: the (i) is the
+ * box's last element, and the box is the last thing the words hold.
+ */
+function wordsHoldingInfo(button: HTMLElement): HTMLElement {
+  const glue: HTMLElement | null = button.closest<HTMLElement>(
+    `[${INFO_GLUE_ATTRIBUTE}]`,
+  );
+
+  expect(glue).not.toBeNull();
+  expect(glue!.lastElementChild).toBe(button);
+
+  const words: HTMLElement = glue!.parentElement as HTMLElement;
+
+  expect(words.lastChild).toBe(glue);
+
+  return words;
 }
 
 function inventory(): Array<unknown> {
@@ -385,12 +423,9 @@ describe("VMware overview: an (i) beside every number", () => {
   test("each (i) says what its own number means", async () => {
     await renderLoaded();
 
-    expect(await explainedLabels()).toEqual([
-      ...HERO,
-      ...TILES,
-      ...CHARTS,
-      ...TOP,
-    ]);
+    expect(await explainedLabels()).toEqual(
+      asDrawn([...HERO, ...TILES, ...CHARTS, ...TOP]),
+    );
   });
 
   test("the hero's (i) follows its count chips, in the same row", async () => {
@@ -456,23 +491,58 @@ describe("VMware overview: an (i) beside every number", () => {
 
     const [tileCpu, chartCpu, topCpu] = infoButtonsFor("Host CPU");
 
-    expect(await explanationOnFocus(tileCpu!)).toBe(D.overviewHostCpu);
-    expect(await explanationOnFocus(chartCpu!)).toBe(D.overviewHostCpuChart);
-    expect(await explanationOnFocus(topCpu!)).toBe(D.topHostsByCpu);
+    expect(await explanationOnFocus(tileCpu!)).toBe(
+      withDurationWordsHeld(D.overviewHostCpu),
+    );
+    expect(await explanationOnFocus(chartCpu!)).toBe(
+      withDurationWordsHeld(D.overviewHostCpuChart),
+    );
+    expect(await explanationOnFocus(topCpu!)).toBe(
+      withDurationWordsHeld(D.topHostsByCpu),
+    );
   });
 
   test("each (i) sits right beside the title it explains", async () => {
     await renderLoaded();
 
-    for (const label of new Set(labelsOf([...TILES, ...CHARTS, ...TOP]))) {
-      for (const button of infoButtonsFor(label)) {
-        // The (i)'s own row holds the title and nothing else.
-        expect({
+    // In page order: the hero's, the tiles', then the chart cards' and the top-5 sections'.
+    const buttons: Array<HTMLElement> = infoButtons().slice(HERO.length);
+
+    expect(infoLabels().slice(HERO.length)).toEqual(
+      labelsOf([...TILES, ...CHARTS, ...TOP]),
+    );
+
+    /*
+     * A tile's (i) follows its title's last word, inside the title's own
+     * words (GoldenMetricTile draws them with WordsWithInfoTooltip, issue
+     * #7348): the words hold the title and nothing else.
+     */
+    labelsOf(TILES).forEach((label: string, index: number): void => {
+      const words: HTMLElement = wordsHoldingInfo(buttons[index]!);
+
+      expect(words).toHaveAttribute("data-testid", "golden-metric-tile-title");
+      expect({ label, words: words.textContent?.trim() }).toEqual({
+        label,
+        words: label,
+      });
+    });
+
+    /*
+     * A chart card's or a top-5 section's (i) follows its title's last word
+     * too (#8044): the words hold the title and nothing else.
+     */
+    labelsOf([...CHARTS, ...TOP]).forEach(
+      (label: string, index: number): void => {
+        const words: HTMLElement = wordsHoldingInfo(
+          buttons[TILES.length + index]!,
+        );
+
+        expect({ label, words: words.textContent?.trim() }).toEqual({
           label,
-          row: button.parentElement?.textContent?.trim(),
-        }).toEqual({ label, row: label });
-      }
-    }
+          words: label,
+        });
+      },
+    );
   });
 
   test("each pill's (i) sits beside its pill", async () => {
@@ -534,7 +604,7 @@ describe("VMware overview: the chart cards explain themselves while they load", 
 
     expect(texts).toEqual(
       CHARTS.map(([, text]: [string, string]): string => {
-        return text;
+        return withDurationWordsHeld(text);
       }),
     );
 
@@ -549,7 +619,7 @@ describe("VMware overview: the chart cards explain themselves while they load", 
     // Same four (i)s once the charts are in.
     expect(infoButtonsFor("Datastore Used")).toHaveLength(1);
     expect(await explanationOnHover(infoButtonsFor("Datastore Used")[0]!)).toBe(
-      D.overviewDatastoreUsedChart,
+      withDurationWordsHeld(D.overviewDatastoreUsedChart),
     );
   });
 
@@ -572,7 +642,7 @@ describe("VMware overview: the chart cards explain themselves while they load", 
       expect(infoButtonsFor("vCenter Health")).toHaveLength(1);
     });
     expect(await explanationOnHover(infoButtonsFor("vCenter Health")[0]!)).toBe(
-      D.overviewVCenterHealth,
+      withDurationWordsHeld(D.overviewVCenterHealth),
     );
   });
 
@@ -620,6 +690,94 @@ describe("VMware overview: the hero's counts open their lists", () => {
     await renderLoaded();
 
     expect(screen.getByTestId("vmware-hero-datacenters").tagName).toBe("SPAN");
+  });
+
+  /*
+   * "1/2 ESXi hosts connected" said a host was out of reach, never which
+   * or why (#9594). Beside the chip, the hosts not responding open.
+   */
+  test("a host vCenter cannot reach is a count beside the hosts chip that opens it, where it sits", async () => {
+    const now: Date = new Date();
+    mockVCenter = vcenterModel({
+      datacenterCount: 1,
+      clusterCount: 1,
+      hostCount: 2,
+      vmCount: 1,
+      poweredOnVmCount: 1,
+      datastoreCount: 1,
+    });
+    mockRows = [
+      ...inventory().map((row: unknown): unknown => {
+        const model: VMwareResourceModel = row as VMwareResourceModel;
+        return model.kind === "Datacenter"
+          ? inventoryRow({
+              ...model,
+              hostCount: 2,
+              poweredOnHostCount: 1,
+              notRespondingHostCount: 1,
+              standbyHostCount: 0,
+            })
+          : row;
+      }),
+      // vCenter reports no use for it, and its datacenter one host lost.
+      inventoryRow({
+        kind: "Host",
+        externalId: "host/dc1/esx03",
+        name: "esx03",
+        hostName: "esx03",
+        datacenterName: "dc1",
+        clusterName: "cl1",
+        latestCpuPercent: 0,
+        latestCpuMhz: 0,
+        latestMemoryBytes: 0,
+        latestMemoryPercent: 0,
+        maxMemoryBytes: 128 * GIB,
+        metricsUpdatedAt: now,
+      }),
+    ];
+
+    await renderLoaded();
+
+    const chip: HTMLElement = await screen.findByTestId(
+      "vmware-hero-hosts-not-responding",
+    );
+    expect(chip.tagName).toBe("BUTTON");
+    expect(chip).toHaveTextContent("1 not responding");
+    expect(chip).toHaveAttribute("data-tone", "danger");
+    expect(chip).toHaveAttribute("title", "Show which hosts and why");
+    // The hosts chip still opens every host.
+    expect(screen.getByTestId("vmware-hero-hosts").tagName).toBe("A");
+
+    fireEvent.click(chip);
+
+    expect(screen.getByText("1 host not responding")).toBeInTheDocument();
+    const row: HTMLElement = screen.getByTestId(
+      "vmware-hero-hosts-not-responding-dialog-item",
+    );
+    expect(row).toHaveTextContent("esx03");
+    expect(row).toHaveTextContent("Not responding");
+    expect(
+      within(row).getByTestId("vmware-hero-hosts-not-responding-dialog-view"),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/dashboard/${PROJECT_ID}/vmware/${VCENTER_ID}`),
+    );
+    expect(
+      within(row)
+        .getAllByTestId("vmware-hero-hosts-not-responding-dialog-fact")
+        .map((fact: HTMLElement): string => {
+          return fact.textContent || "";
+        }),
+    ).toEqual(["Cluster:cl1", "Datacenter:dc1"]);
+    // Every other host runs: no count of hosts reporting no usage.
+    expect(screen.queryByTestId("vmware-hero-hosts-no-usage")).toBeNull();
+  });
+
+  test("every host connected: nothing beside the hosts chip", async () => {
+    await renderLoaded();
+
+    expect(screen.queryByTestId("vmware-hero-hosts-not-responding")).toBeNull();
+    expect(screen.queryByTestId("vmware-hero-hosts-no-usage")).toBeNull();
   });
 });
 

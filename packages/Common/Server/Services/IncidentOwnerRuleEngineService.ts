@@ -3,15 +3,11 @@ import IncidentOwnerRule from "../../Models/DatabaseModels/IncidentOwnerRule";
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
 import Label from "../../Models/DatabaseModels/Label";
 import Monitor from "../../Models/DatabaseModels/Monitor";
-import Team from "../../Models/DatabaseModels/Team";
-import User from "../../Models/DatabaseModels/User";
 import IncidentFeedService from "./IncidentFeedService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
 import IncidentOwnerTeamService from "./IncidentOwnerTeamService";
 import IncidentOwnerUserService from "./IncidentOwnerUserService";
 import IncidentService from "./IncidentService";
-import TeamService from "./TeamService";
-import UserService from "./UserService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
 import { Indigo500 } from "../../Types/BrandColors";
 import ObjectID from "../../Types/ObjectID";
@@ -20,24 +16,26 @@ import FeedMarkdown, {
   mdText,
 } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
-import LIMIT_MAX from "../../Types/Database/LimitMax";
 import Select from "../Types/Database/Select";
-import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import OwnerRuleAssignment, {
+  OwnersAdded,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleFeed from "../Utils/Rules/OwnerRuleFeed";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import OwnerRulePlanBuilder, {
@@ -45,9 +43,12 @@ import OwnerRulePlanBuilder, {
   OwnerRuleInheritSource,
   OwnerRulePlan,
   OwnerRulePlanEntry,
+  withPendingOwners,
 } from "../Utils/Rules/OwnerRulePlan";
 import CreatorTeams from "../Utils/Rules/CreatorTeams";
-import InheritedOwners from "../Utils/Rules/InheritedOwners";
+import InheritedOwners, {
+  InheritedOwnersReader,
+} from "../Utils/Rules/InheritedOwners";
 
 /*
  * Whether any owner that was actually added came from one inherited source.
@@ -127,22 +128,18 @@ class IncidentOwnerRuleEngineServiceClass
 
   /*
    * The project's enabled rules, as every evaluation of a new incident reads
-   * them - the create and the declare form's preview alike.
+   * them - the create and the declare form's preview alike. Kept until any
+   * of the project's rules changes (RuleSetCache).
    */
   @CaptureSpan()
   public async getEnabledRules(
     projectId: ObjectID,
   ): Promise<Array<IncidentOwnerRule>> {
     const rules: Array<IncidentOwnerRule> =
-      await IncidentOwnerRuleService.findBy({
-        query: {
-          projectId: projectId,
-          isEnabled: true,
-        },
-        props: { isRoot: true },
+      await RuleSetCache.findEnabledRules<IncidentOwnerRule>({
+        service: IncidentOwnerRuleService,
+        projectId: projectId,
         select: this.ruleSelect,
-        limit: MAX_RULES_EVALUATED_PER_PROJECT,
-        skip: 0,
       });
 
     logIfRuleReadWasTruncated({
@@ -158,9 +155,16 @@ class IncidentOwnerRuleEngineServiceClass
    * Evaluates IncidentOwnerRule rows for the given incident and adds matched
    * owner users / teams via IncidentService.addOwners. Rules with notifyOwners
    * set notify the added owners; rules with notifyOwners off add silently.
+   *
+   * `ruleChange` says the incident changed, rather than being declared
+   * (IncidentRulesOnChange): its feed entry then says the rule now matches
+   * it, and why. Owners it has already are not added again.
    */
   @CaptureSpan()
-  public async applyRulesToIncident(incident: Incident): Promise<void> {
+  public async applyRulesToIncident(
+    incident: Incident,
+    ruleChange?: string | undefined,
+  ): Promise<void> {
     if (!incident.id || !incident.projectId) {
       return;
     }
@@ -178,6 +182,7 @@ class IncidentOwnerRuleEngineServiceClass
         incident: incident,
         rules: rules,
         allowOwnerNotification: true,
+        ruleChange: ruleChange,
       });
     } catch (error) {
       logger.error(`Error applying incident owner rules: ${error}`, {
@@ -200,6 +205,7 @@ class IncidentOwnerRuleEngineServiceClass
         incident: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
       logger.error(`Error running incident owner rules: ${error}`, {
@@ -253,6 +259,19 @@ class IncidentOwnerRuleEngineServiceClass
     incident: Incident;
     rules: Array<IncidentOwnerRule>;
     allowOwnerNotification: boolean;
+    /*
+     * Shared by many matchings; a reader of a monitor not saved yet hands
+     * it in seeded with that monitor (WhoIsToldService.getForDraft).
+     */
+    monitorCache?: MonitorRuleCriteriaCache | undefined;
+    // The owners a resource will have once it is created (withPendingOwners).
+    pendingOwners?: Map<OwnerRuleInheritSource, OwnerIdSets> | undefined;
+    /*
+     * Who owns the resources, for a reader that plans many incidents of one
+     * project (WhoIsToldService.resolveProject): read once for all of them
+     * (InheritedOwnersCache). Read for this incident alone otherwise.
+     */
+    inheritedOwners?: InheritedOwnersReader | undefined;
   }): Promise<OwnerRulePlan<IncidentOwnerRule>> {
     const { incident, rules } = data;
 
@@ -264,8 +283,15 @@ class IncidentOwnerRuleEngineServiceClass
       creatorUserId: incident.createdByUserId,
     });
 
+    const monitorCache: MonitorRuleCriteriaCache =
+      data.monitorCache || new MonitorRuleCriteriaCache();
+
     for (const rule of rules) {
-      const matches: boolean = await this.doesIncidentMatchRule(incident, rule);
+      const matches: boolean = await this.doesIncidentMatchRule(
+        incident,
+        rule,
+        monitorCache,
+      );
 
       if (!matches) {
         continue;
@@ -283,7 +309,15 @@ class IncidentOwnerRuleEngineServiceClass
     }
 
     return builder.build(
-      await this.readInheritedOwners(incident, builder.getSourcesToInherit()),
+      withPendingOwners({
+        read: await this.readInheritedOwners(
+          incident,
+          builder.getSourcesToInherit(),
+          data.inheritedOwners,
+        ),
+        pending: data.pendingOwners,
+        sources: builder.getSourcesToInherit(),
+      }),
     );
   }
 
@@ -291,8 +325,9 @@ class IncidentOwnerRuleEngineServiceClass
   private async readInheritedOwners(
     incident: Incident,
     sources: Set<OwnerRuleInheritSource>,
+    reader?: InheritedOwnersReader | undefined,
   ): Promise<Map<OwnerRuleInheritSource, OwnerIdSets>> {
-    return await InheritedOwners.read({
+    return await (reader || InheritedOwners).read({
       sources: sources,
       resources: {
         monitorIds: InheritedOwners.idsOf(incident.monitors),
@@ -311,6 +346,10 @@ class IncidentOwnerRuleEngineServiceClass
     incident: Incident;
     rules: Array<IncidentOwnerRule>;
     allowOwnerNotification: boolean;
+    // Why the rules ran again on a change, when they did (IncidentRulesOnChange).
+    ruleChange?: string | undefined;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { incident, rules } = data;
 
@@ -355,8 +394,13 @@ class IncidentOwnerRuleEngineServiceClass
       }),
     );
 
-    const addedUserIds: Array<string> = [];
-    const addedTeamIds: Array<string> = [];
+    /*
+     * What addOwners actually did: the owners it wrote, and the ones it
+     * skipped and why - a user who has left the project, a team that is not
+     * one of its teams (#9933). The feed item, the log lines and the count
+     * are made from these, never from the ids the rules asked for.
+     */
+    const outcome: OwnersAdded = OwnerRuleAssignment.noOwnersAdded();
 
     /*
      * The notifying set goes first, so an owner two matching rules disagree
@@ -378,33 +422,38 @@ class IncidentOwnerRuleEngineServiceClass
         continue;
       }
 
-      await IncidentService.addOwners(
-        incident.projectId,
-        incident.id,
-        userIds.map((id: string) => {
-          return new ObjectID(id);
-        }),
-        teamIds.map((id: string) => {
-          return new ObjectID(id);
-        }),
-        notify,
-        { isRoot: true },
+      OwnerRuleAssignment.addUp(
+        outcome,
+        await IncidentService.addOwners(
+          incident.projectId,
+          incident.id,
+          userIds.map((id: string) => {
+            return new ObjectID(id);
+          }),
+          teamIds.map((id: string) => {
+            return new ObjectID(id);
+          }),
+          notify,
+          RuleRunWriteProps.get(data.props),
+        ),
       );
-
-      addedUserIds.push(...userIds);
-      addedTeamIds.push(...teamIds);
     }
 
-    const ownersAdded: number = addedUserIds.length + addedTeamIds.length;
+    const addedUserIds: Array<string> = OwnerRuleFeed.idsOf(outcome.userIds);
+    const addedTeamIds: Array<string> = OwnerRuleFeed.idsOf(outcome.teamIds);
 
-    if (ownersAdded === 0) {
+    if (OwnerRuleFeed.isEmpty(outcome)) {
       return RuleApplicationResultUtil.alreadyApplied();
     }
 
-    logger.debug(
-      `IncidentOwnerRuleEngine added owners to incident ${incident.id}`,
-      { projectId: incident.projectId.toString() } as LogAttributes,
-    );
+    OwnerRuleFeed.log({
+      engine: "IncidentOwnerRuleEngine",
+      record: `incident ${incident.id.toString()}`,
+      outcome: outcome,
+      logAttributes: {
+        projectId: incident.projectId.toString(),
+      } as LogAttributes,
+    });
 
     const addedUserIdSet: Set<string> = new Set(addedUserIds);
     const addedTeamIdSet: Set<string> = new Set(addedTeamIds);
@@ -425,8 +474,7 @@ class IncidentOwnerRuleEngineServiceClass
     await this.createRuleExecutedFeedItem({
       incident,
       matchedRules: plan.matchedRules,
-      userIds: addedUserIds,
-      teamIds: addedTeamIds,
+      outcome: outcome,
       inheritedFromMonitors: addedAnyFrom("monitors"),
       inheritedFromHosts: addedAnyFrom("hosts"),
       inheritedFromKubernetesClusters: addedAnyFrom("kubernetesClusters"),
@@ -436,17 +484,18 @@ class IncidentOwnerRuleEngineServiceClass
       addedCreatorTeams: addedTeamIds.some((teamId: string): boolean => {
         return plan.creatorTeamIds.has(teamId);
       }),
+      ruleChange: data.ruleChange,
     });
 
-    return RuleApplicationResultUtil.updated(ownersAdded);
+    return OwnerRuleFeed.getResult(outcome);
   }
 
   @CaptureSpan()
   private async createRuleExecutedFeedItem(data: {
     incident: Incident;
     matchedRules: Array<IncidentOwnerRule>;
-    userIds: Array<string>;
-    teamIds: Array<string>;
+    // The owners added, and the ones skipped with why.
+    outcome: OwnersAdded;
     inheritedFromMonitors: boolean;
     inheritedFromHosts: boolean;
     inheritedFromKubernetesClusters: boolean;
@@ -455,12 +504,13 @@ class IncidentOwnerRuleEngineServiceClass
     inheritedFromServices: boolean;
     // Some owner it added is a team of the person who declared the incident.
     addedCreatorTeams: boolean;
+    // Why the rules ran again on a change, when they did (IncidentRulesOnChange).
+    ruleChange?: string | undefined;
   }): Promise<void> {
     const {
       incident,
       matchedRules,
-      userIds,
-      teamIds,
+      outcome,
       inheritedFromMonitors,
       inheritedFromHosts,
       inheritedFromKubernetesClusters,
@@ -473,40 +523,12 @@ class IncidentOwnerRuleEngineServiceClass
       !incident.id ||
       !incident.projectId ||
       matchedRules.length === 0 ||
-      (userIds.length === 0 && teamIds.length === 0)
+      OwnerRuleFeed.isEmpty(outcome)
     ) {
       return;
     }
 
     try {
-      const userObjectIds: Array<ObjectID> = userIds.map((id: string) => {
-        return new ObjectID(id);
-      });
-      const teamObjectIds: Array<ObjectID> = teamIds.map((id: string) => {
-        return new ObjectID(id);
-      });
-
-      const [users, teams]: [Array<User>, Array<Team>] = await Promise.all([
-        userObjectIds.length > 0
-          ? UserService.findBy({
-              query: { _id: QueryHelper.any(userObjectIds) },
-              select: { name: true, email: true },
-              props: { isRoot: true },
-              limit: LIMIT_MAX,
-              skip: 0,
-            })
-          : Promise.resolve([] as Array<User>),
-        teamObjectIds.length > 0
-          ? TeamService.findBy({
-              query: { _id: QueryHelper.any(teamObjectIds) },
-              select: { name: true },
-              props: { isRoot: true },
-              limit: LIMIT_MAX,
-              skip: 0,
-            })
-          : Promise.resolve([] as Array<Team>),
-      ]);
-
       const ruleNames: Array<string> = matchedRules
         .map((r: IncidentOwnerRule) => {
           return r.name?.toString() || "Unnamed Rule";
@@ -549,9 +571,18 @@ class IncidentOwnerRuleEngineServiceClass
           ruleKind: "Incident Owner Rule",
           ruleNames: ruleNames,
         },
-      )}\n\nAssigned the following owner${
-        users.length + teams.length === 1 ? "" : "s"
-      } to the incident:\n${RuleFeedMarkdown.ownersList({ users: users, teams: teams })}${inheritedNote}${creatorTeamNote}`;
+      )}${
+        data.ruleChange
+          ? mdText`\n\nThe incident now matches ${
+              ruleNames.length > 1 ? "them" : "it"
+            }: ${data.ruleChange}.`
+          : ""
+      }\n\n${await OwnerRuleFeed.readOutcome({
+        projectId: incident.projectId,
+        recordNoun: "incident",
+        outcome: outcome,
+        notesOnAdded: mdText`${inheritedNote}${creatorTeamNote}`,
+      })}`;
 
       await IncidentFeedService.createIncidentFeedItem({
         incidentId: incident.id,
@@ -577,10 +608,8 @@ class IncidentOwnerRuleEngineServiceClass
   private async doesIncidentMatchRule(
     incident: Incident,
     rule: IncidentOwnerRule,
+    monitorCache: MonitorRuleCriteriaCache = new MonitorRuleCriteriaCache(),
   ): Promise<boolean> {
-    const monitorCache: MonitorRuleCriteriaCache =
-      new MonitorRuleCriteriaCache();
-
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
       legacyFields: [

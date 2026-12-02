@@ -12,6 +12,8 @@ import BaseModel, {
 } from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import AnalyticsTableColumn from "../../../Types/AnalyticsDatabase/TableColumn";
 import { EXCEPTION_SPAN_SCOPE_QUERY_KEY } from "../../../Types/Telemetry/ExceptionSpanScope";
+import { SECURITY_EVENT_SCOPE_QUERY_KEY } from "../../../Types/SecurityEvent/SecurityEventScope";
+import { SECURITY_EVENT_ARRIVAL_QUERY_KEY } from "../../../Types/SecurityEvent/SecurityEventArrival";
 import ColumnBillingAccessControl from "../../../Types/BaseDatabase/ColumnBillingAccessControl";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseCommonInteractionPropsUtil, {
@@ -28,6 +30,7 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredException";
+import { getPlanRequiredMessage } from "../../../Types/Billing/PlanRequiredRefusal";
 import { isAnalyticsPlanGatedColumnDefault } from "../../../Types/Billing/PlanGatedColumnDefault";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
@@ -50,6 +53,8 @@ import TelemetryReadScopeUtil, {
 } from "../../Utils/Telemetry/TelemetryReadScope";
 import PromiseCache from "../../Utils/PromiseCache";
 import LlmConversationPrivacy from "../../Utils/LlmObservability/LlmConversationPrivacy";
+import ReadAudiencePermission from "../Database/Permissions/ReadAudiencePermission";
+import ReadAudience from "../../../Types/BaseDatabase/ReadAudience";
 import ArrayUtil from "../../../Utils/Array";
 
 export interface CheckReadPermissionType<TBaseModel extends BaseModel> {
@@ -286,6 +291,7 @@ export default class ModelPermission {
           operation: DatabaseRequestType.Read,
         }),
         recordName: model.singularName,
+        recordsName: HeldPermissionsUtil.getRecordsInSentence(model),
         operation: type,
       },
     );
@@ -646,9 +652,7 @@ export default class ModelPermission {
           )
         ) {
           throw new PaymentRequiredException(
-            "Please upgrade your plan to " +
-              requiredPlan +
-              " to access this feature",
+            getPlanRequiredMessage(requiredPlan),
           );
         }
       }
@@ -658,7 +662,9 @@ export default class ModelPermission {
   /*
    * `write` is set for the read an update makes of the rows it changes
    * (checkUpdatePermissions): its rows are those of the resources both the
-   * read's and the update's grants reach (addWriteScopeToQuery).
+   * read's and the update's grants reach (addWriteScopeToQuery). `sort` is
+   * the order a read asked for, held to the caller's read of each column it
+   * names, as the select is (checkSortPermission, #8839).
    */
   @CaptureSpan()
   public static async checkReadPermission<TBaseModel extends BaseModel>(
@@ -667,6 +673,7 @@ export default class ModelPermission {
     select: Select<TBaseModel> | null,
     props: DatabaseCommonInteractionProps,
     write?: { type: DatabaseRequestType.Update } | undefined,
+    sort?: unknown,
   ): Promise<CheckReadPermissionType<TBaseModel>> {
     // The project's plan, when the read is one a plan decides (CallerPlan).
     props = await CallerPlan.withAnalyticsPlanFor({
@@ -677,6 +684,20 @@ export default class ModelPermission {
 
     if (props.isRoot || props.isMasterAdmin) {
       query = await this.addTenantScopeToQueryAsRoot(modelType, query, props);
+
+      /*
+       * A run of OneUptime's own read for everyone who may see its subject
+       * (#9576): the telemetry of the resources it leaves out is left out
+       * with them (ReadAudiencePermission.getTelemetryScope).
+       */
+      if (ReadAudiencePermission.getAudience(props)) {
+        query = await this.addReadScopeToQuery(
+          modelType,
+          query,
+          props,
+          DatabaseRequestType.Read,
+        );
+      }
     }
 
     if (!props.isRoot && !props.isMasterAdmin) {
@@ -720,6 +741,14 @@ export default class ModelPermission {
         if (select) {
           // check query permission.
           this.checkSelectPermission(modelType, select, props);
+        }
+
+        if (sort) {
+          this.checkSortPermission(
+            modelType as unknown as AnalyticsBaseModelType,
+            sort,
+            props,
+          );
         }
       }
     }
@@ -815,6 +844,24 @@ export default class ModelPermission {
        * in, and the subquery is pinned to the query's own project.
        */
       EXCEPTION_SPAN_SCOPE_QUERY_KEY,
+      /*
+       * Synthetic query key compiled by StatementGenerator to the security
+       * events about one record: (hasAny(observables, ...) OR its attribute
+       * IN ...), or AND 0 when nothing is left to match. Not a real column;
+       * it only narrows a read of security events to a record's own page,
+       * and authorization still runs on the query's project and sources.
+       */
+      SECURITY_EVENT_SCOPE_QUERY_KEY,
+      /*
+       * Synthetic query key compiled by StatementGenerator to the security
+       * events that arrived in a range, within a day of when they happened
+       * (createdAt > ... AND createdAt <= ... AND time >= createdAt - ...),
+       * or AND 0 for a range it cannot read: a scheduled hunt's count and
+       * the events its notification opens on. Not a real column; it only
+       * narrows, and authorization still runs on the query's project and
+       * sources.
+       */
+      SECURITY_EVENT_ARRIVAL_QUERY_KEY,
     ];
 
     return returnArr;
@@ -1040,6 +1087,63 @@ export default class ModelPermission {
     return new Columns(columns);
   }
 
+  /*
+   * A SORT READS THE COLUMNS IT ORDERS BY (#8839): where each row falls in
+   * the order says what it holds, so a telemetry read's sort is held to the
+   * caller's read of every column it names, as its select is - the ids and
+   * times every select may name pass. A key that is not a column is left to
+   * StatementGenerator.toSortStatement, which refuses it as bad data. Root
+   * and a master admin pass, as they pass every check.
+   */
+  public static checkSortPermission(
+    modelType: AnalyticsBaseModelType,
+    sort: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (
+      props.isRoot ||
+      props.isMasterAdmin ||
+      !sort ||
+      typeof sort !== "object" ||
+      Array.isArray(sort)
+    ) {
+      return;
+    }
+
+    const model: BaseModel = new modelType();
+
+    const readable: Columns = this.getModelColumnsByPermissions(
+      modelType,
+      ModelPermission.getColumnCheckRows(props),
+      DatabaseRequestType.Read,
+    );
+
+    const excludedColumnNames: Array<string> =
+      ModelPermission.getExcludedColumnNames();
+
+    for (const key of Object.keys(sort as Record<string, unknown>)) {
+      if (
+        (sort as Record<string, unknown>)[key] === undefined ||
+        excludedColumnNames.includes(key)
+      ) {
+        continue;
+      }
+
+      const column: AnalyticsTableColumn | null = model.getTableColumn(key);
+
+      if (!column || readable.columns.includes(key)) {
+        continue;
+      }
+
+      throw new NotAuthorizedException(
+        ColumnRefusalMessage.getSortRefusal({
+          column: key,
+          permissions: column.accessControl?.read || [],
+        }),
+      );
+    }
+  }
+
   private static checkSelectPermission<TBaseModel extends BaseModel>(
     modelType: AnalyticsBaseModelType,
     select: Select<TBaseModel>,
@@ -1165,6 +1269,23 @@ export default class ModelPermission {
   }
 
   /*
+   * Whose telemetry OneUptime's own read reaches: every resource's - unless
+   * it is a run read for everyone who may see its subject (#9576), which
+   * reads the telemetry of the resources it reads alone
+   * (ReadAudiencePermission.getTelemetryScope).
+   */
+  private static getRootScope(
+    props: DatabaseCommonInteractionProps,
+  ): TelemetryReadScope {
+    const audience: ReadAudience | null =
+      ReadAudiencePermission.getAudience(props);
+
+    return audience
+      ? ReadAudiencePermission.getTelemetryScope(audience)
+      : TelemetryReadScopeUtil.getUnrestrictedScope();
+  }
+
+  /*
    * WHOSE TELEMETRY THE CALLER MAY READ, for one analytics model and
    * operation: the scope the model reads apply (addReadScopeToQuery) and the
    * one the /telemetry/* routes and the AI tools that build their own SQL
@@ -1182,7 +1303,7 @@ export default class ModelPermission {
     type: DatabaseRequestType = DatabaseRequestType.Read,
   ): Promise<TelemetryReadScope> {
     if (props.isRoot || props.isMasterAdmin) {
-      return TelemetryReadScopeUtil.getUnrestrictedScope();
+      return ModelPermission.getRootScope(props);
     }
 
     const model: TBaseModel = new modelType();
@@ -1310,7 +1431,7 @@ export default class ModelPermission {
     const props: DatabaseCommonInteractionProps = data.props;
 
     if (props.isRoot || props.isMasterAdmin) {
-      return TelemetryReadScopeUtil.getUnrestrictedScope();
+      return ModelPermission.getRootScope(props);
     }
 
     const grants: ReadGrants = ModelPermission.getReadGrants(data);
@@ -1421,7 +1542,10 @@ export default class ModelPermission {
     const props: DatabaseCommonInteractionProps = data.props;
 
     if (props.isRoot || props.isMasterAdmin) {
-      return true;
+      return TelemetryReadScopeUtil.isReadable(
+        ModelPermission.getRootScope(props),
+        data.resource.id,
+      );
     }
 
     const grants: ReadGrants = ModelPermission.getReadGrants(data);
@@ -1503,7 +1627,9 @@ export default class ModelPermission {
     data: ReadGrantRequest,
   ): boolean {
     if (data.props.isRoot || data.props.isMasterAdmin) {
-      return true;
+      return TelemetryReadScopeUtil.isProjectWide(
+        ModelPermission.getRootScope(data.props),
+      );
     }
 
     const grants: ReadGrants = ModelPermission.getReadGrants(data);
@@ -1527,12 +1653,17 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock,
+        teamNames: held.blockedTeamNames?.[tableWideBlock],
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${(
           data.operation || DatabaseRequestType.Read
         ).toLowerCase()} ${
           data.recordName || "this telemetry"
-        } because ${tableWideBlock} is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
 
@@ -1662,7 +1793,11 @@ export default class ModelPermission {
     props: DatabaseCommonInteractionProps,
     type: DatabaseRequestType,
   ): Promise<Query<TBaseModel>> {
-    if (props.isRoot || props.isMasterAdmin) {
+    // Root reads all of it - unless it reads for an audience (getRootScope).
+    if (
+      (props.isRoot || props.isMasterAdmin) &&
+      !ReadAudiencePermission.getAudience(props)
+    ) {
       return query;
     }
 
@@ -2026,14 +2161,20 @@ export default class ModelPermission {
 
       if (permissions.length === 0) {
         throw new NotAuthorizedException(
-          `${type} on ${new modelType().singularName} is not allowed.`,
+          HeldPermissionsUtil.getNobodyMayRefusal({
+            recordName: new modelType().singularName,
+            operation: type,
+          }),
         );
       }
 
+      // What the caller may not do, and who can give them what allows it (#11058).
       throw new NotAuthorizedException(
-        `You do not have permissions to ${type} ${
-          new modelType().singularName
-        }. You need one of these permissions: ${permissions.join(", ")}`,
+        HeldPermissionsUtil.getMissingPermissionRefusal({
+          operation: type,
+          records: HeldPermissionsUtil.getRecordsInSentence(new modelType()),
+          permissions: modelPermissions,
+        }),
       );
     }
 
@@ -2045,8 +2186,8 @@ export default class ModelPermission {
      * (TablePermission.checkTableLevelBlockPermissions). A block with labels
      * restricts only records carrying them.
      */
-    const blocked: Array<Permission> =
-      ModelPermission.getHeldPermissions(props).blocked;
+    const held: HeldPermissions = ModelPermission.getHeldPermissions(props);
+    const blocked: Array<Permission> = held.blocked;
 
     const tableWideBlock: Permission | undefined = modelPermissions.find(
       (permission: Permission): boolean => {
@@ -2055,10 +2196,15 @@ export default class ModelPermission {
     );
 
     if (tableWideBlock) {
+      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        permission: tableWideBlock,
+        teamNames: held.blockedTeamNames?.[tableWideBlock],
+      });
+
       throw new NotAuthorizedException(
         `You are not authorized to ${type} ${
           new modelType().singularName
-        } because ${tableWideBlock} is in your team's permission block list.`,
+        } because ${clause}.`,
       );
     }
 
@@ -2111,11 +2257,7 @@ export default class ModelPermission {
         getAllEnvVars(),
       )
     ) {
-      throw new PaymentRequiredException(
-        "Please upgrade your plan to " +
-          requiredPlan +
-          " to access this feature",
-      );
+      throw new PaymentRequiredException(getPlanRequiredMessage(requiredPlan));
     }
   }
 }

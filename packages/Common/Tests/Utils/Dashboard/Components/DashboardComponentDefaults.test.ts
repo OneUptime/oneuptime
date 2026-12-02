@@ -44,6 +44,11 @@ import DashboardPodmanNetworkListComponentUtil from "../../../../Utils/Dashboard
 import DashboardPodmanVolumeListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardPodmanVolumeListComponent";
 import DashboardProxmoxGuestListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardProxmoxGuestListComponent";
 import DashboardProxmoxNodeListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardProxmoxNodeListComponent";
+import DashboardXcpNgHostListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardXcpNgHostListComponent";
+import DashboardXcpNgVmListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardXcpNgVmListComponent";
+import DashboardProductAnalyticsFunnelComponentUtil from "../../../../Utils/Dashboard/Components/DashboardProductAnalyticsFunnelComponent";
+import DashboardProductAnalyticsRetentionComponentUtil from "../../../../Utils/Dashboard/Components/DashboardProductAnalyticsRetentionComponent";
+import DashboardCloudCostComponentUtil from "../../../../Utils/Dashboard/Components/DashboardCloudCostComponent";
 import DashboardSecurityEventsFlowComponentUtil from "../../../../Utils/Dashboard/Components/DashboardSecurityEventsFlowComponent";
 import DashboardSecurityEventsListComponentUtil from "../../../../Utils/Dashboard/Components/DashboardSecurityEventsListComponent";
 import DashboardSloComponentUtil from "../../../../Utils/Dashboard/Components/DashboardSloComponent";
@@ -104,6 +109,11 @@ const TYPE_TO_UTIL: Record<DashboardComponentType, ComponentUtil> = {
     DashboardSecurityEventsListComponentUtil,
   [DashboardComponentType.SecurityEventsFlow]:
     DashboardSecurityEventsFlowComponentUtil,
+  [DashboardComponentType.ProductAnalyticsFunnel]:
+    DashboardProductAnalyticsFunnelComponentUtil,
+  [DashboardComponentType.ProductAnalyticsRetention]:
+    DashboardProductAnalyticsRetentionComponentUtil,
+  [DashboardComponentType.CloudCost]: DashboardCloudCostComponentUtil,
   [DashboardComponentType.TraceList]: DashboardTraceListComponentUtil,
   [DashboardComponentType.TraceChart]: DashboardTraceChartComponentUtil,
   [DashboardComponentType.TraceTable]: DashboardTraceTableComponentUtil,
@@ -154,6 +164,8 @@ const TYPE_TO_UTIL: Record<DashboardComponentType, ComponentUtil> = {
   [DashboardComponentType.VMwareHostList]: DashboardVMwareHostListComponentUtil,
   [DashboardComponentType.VMwareVirtualMachineList]:
     DashboardVMwareVirtualMachineListComponentUtil,
+  [DashboardComponentType.XcpNgHostList]: DashboardXcpNgHostListComponentUtil,
+  [DashboardComponentType.XcpNgVmList]: DashboardXcpNgVmListComponentUtil,
   [DashboardComponentType.DockerSwarmNodeList]:
     DashboardDockerSwarmNodeListComponentUtil,
   [DashboardComponentType.DockerSwarmServiceList]:

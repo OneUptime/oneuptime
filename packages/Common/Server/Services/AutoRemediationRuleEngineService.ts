@@ -97,7 +97,10 @@ import RunbookService from "./RunbookService";
 import RunbookTriggerType from "../../Types/Runbook/RunbookTriggerType";
 import RunnerJobService from "./RunnerJobService";
 import AIInvestigationQueue from "../Utils/AI/SRE/InvestigationQueue";
-import ExternalMcpServerService from "./ExternalMcpServerService";
+import ExternalMcpServerService, {
+  ExternalMcpToolReadOnlyMarkRecord,
+} from "./ExternalMcpServerService";
+import ExternalMcpToolReadOnlyMarkService from "./ExternalMcpToolReadOnlyMarkService";
 import {
   EVERY_EXTERNAL_MCP_SERVER,
   ExternalMcpServerAllowance,
@@ -108,8 +111,9 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
 import IncidentAlertRuleMatcher from "../Utils/Rules/IncidentAlertRuleMatcher";
 import AutoRemediationDecisionRecorder from "../Utils/AutoRemediation/AutoRemediationDecisionRecorder";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
+import Select from "../Types/Database/Select";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import { getFixingAiRules } from "../../Types/AI/AiRule";
@@ -122,6 +126,12 @@ import {
   RemediationTryAgainRefusal,
   RemediationTryAgainResult,
 } from "../../Types/AutoRemediation/RemediationTryAgain";
+import ServerProducts from "../Utils/ServerProducts/ServerProducts";
+import ProductKey from "../../Types/Product/ProductKey";
+import {
+  ServerProductOffReason,
+  getProductOffMessage,
+} from "../../Types/Product/ServerProducts";
 
 /*
  * Deciding again about one incident or alert - after a link of what it is
@@ -714,6 +724,37 @@ function isSameSubject(
   }
   return false;
 }
+
+/*
+ * What deciding a signal's remediation needs of each of the project's AI
+ * rules. A runbook's name is read with it: RuleSetCache reads the rules
+ * again when one is renamed (RELATED_COLUMNS_READ).
+ */
+const AUTO_REMEDIATION_RULE_SELECT: Select<AutoRemediationRule> = {
+  _id: true,
+  name: true,
+  executionMode: true,
+  remediationAction: true,
+  aiSelectsRunbook: true,
+  aiComposesCommands: true,
+  verificationWindowMinutes: true,
+  autoResolveOnVerifiedRecovery: true,
+  criteria: true,
+  titlePattern: true,
+  descriptionPattern: true,
+  monitors: { _id: true },
+  incidentSeverities: { _id: true },
+  alertSeverities: { _id: true },
+  labels: { _id: true },
+  monitorLabels: { _id: true },
+  runbooks: { _id: true, name: true },
+  runnerId: true,
+  externalMcpServers: { _id: true },
+  // The LLM provider the rule picks: none when empty.
+  llmProviderId: true,
+  // Whether the rule fixes what it matches, or only investigates it.
+  fixes: true,
+};
 
 class AutoRemediationRuleEngineServiceClass {
   /*
@@ -1468,6 +1509,11 @@ class AutoRemediationRuleEngineServiceClass {
       return;
     }
 
+    // Nothing is decided for a record of a product switched off (see the helper).
+    if (await this.isSubjectProductOff(ProductKey.Incidents)) {
+      return;
+    }
+
     /*
      * Whatever the evaluation does - acts, finds nothing to do, or stops on
      * an error - the incident's Remediation card says so afterwards.
@@ -1515,6 +1561,10 @@ class AutoRemediationRuleEngineServiceClass {
       return;
     }
 
+    if (await this.isSubjectProductOff(ProductKey.Alerts)) {
+      return;
+    }
+
     // As for an incident: the alert's Remediation card says what happened.
     const recorder: AutoRemediationDecisionRecorder =
       new AutoRemediationDecisionRecorder({
@@ -1542,6 +1592,18 @@ class AutoRemediationRuleEngineServiceClass {
     } finally {
       await recorder.save();
     }
+  }
+
+  /*
+   * OneUptime AI decides no fix for a record of a product the server has
+   * switched off (#9489): it would write to the record - its feed, its
+   * Remediation step - and could start a runbook or a command for it. So a
+   * new incident or alert of a product that is off, one decided again, or
+   * one its investigation hands over, is left as it is, and nothing is
+   * written; a fix already proposed waits for the product to be on again.
+   */
+  private async isSubjectProductOff(product: ProductKey): Promise<boolean> {
+    return Boolean(await ServerProducts.getOffReasonOfServerWork(product));
   }
 
   /*
@@ -2591,41 +2653,15 @@ class AutoRemediationRuleEngineServiceClass {
      * (with the runbooks and the Runner a rule names), or a rule's runbooks
      * every time. A rule that only investigates fixes nothing it matches.
      */
+    // Kept until any of the project's rules changes (RuleSetCache).
     const rules: Array<AutoRemediationRule> =
-      await AutoRemediationRuleService.findBy({
+      await RuleSetCache.findEnabledRules<AutoRemediationRule>({
+        service: AutoRemediationRuleService,
+        projectId: data.projectId,
         query: {
-          projectId: data.projectId,
-          isEnabled: true,
           triggerEntityType: data.triggerEntityType,
         },
-        props: { isRoot: true },
-        select: {
-          _id: true,
-          name: true,
-          executionMode: true,
-          remediationAction: true,
-          aiSelectsRunbook: true,
-          aiComposesCommands: true,
-          verificationWindowMinutes: true,
-          autoResolveOnVerifiedRecovery: true,
-          criteria: true,
-          titlePattern: true,
-          descriptionPattern: true,
-          monitors: { _id: true },
-          incidentSeverities: { _id: true },
-          alertSeverities: { _id: true },
-          labels: { _id: true },
-          monitorLabels: { _id: true },
-          runbooks: { _id: true, name: true },
-          runnerId: true,
-          externalMcpServers: { _id: true },
-          // The LLM provider the rule picks: none when empty.
-          llmProviderId: true,
-          // Whether the rule fixes what it matches, or only investigates it.
-          fixes: true,
-        },
-        limit: MAX_RULES_EVALUATED_PER_PROJECT,
-        skip: 0,
+        select: AUTO_REMEDIATION_RULE_SELECT,
       });
 
     logIfRuleReadWasTruncated({
@@ -4598,7 +4634,17 @@ class AutoRemediationRuleEngineServiceClass {
     allowance: ExternalMcpServerAllowance;
   }): Promise<boolean> {
     try {
-      return await ExternalMcpServerService.hasServersThatMayFix(data);
+      return await ExternalMcpServerService.hasServersThatMayFix({
+        ...data,
+        readMarks: async (
+          externalMcpServerId: ObjectID,
+        ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
+          return await ExternalMcpToolReadOnlyMarkService.findMarksOfServer({
+            projectId: data.projectId,
+            externalMcpServerId,
+          });
+        },
+      });
     } catch (error) {
       logger.error(
         `AutoRemediationRuleEngine: could not read the external MCP servers; fixing without them: ${error}`,
@@ -4700,6 +4746,15 @@ class AutoRemediationRuleEngineServiceClass {
     projectId: ObjectID;
     runbookIds: Array<string>;
   }): Promise<boolean> {
+    /*
+     * None while the server has Runbooks switched off (#9489): OneUptime
+     * AI picks no runbook then, and says nothing, as for a project with
+     * none (RunbookStarter would refuse to start the one it picked).
+     */
+    if (await ServerProducts.getOffReasonOfServerWork(ProductKey.Runbooks)) {
+      return false;
+    }
+
     const count: number = (
       await RunbookService.countBy({
         query: {
@@ -4935,6 +4990,27 @@ class AutoRemediationRuleEngineServiceClass {
     }
     if (data.linkage.alertId) {
       runbookLinkage.alertId = data.linkage.alertId;
+    }
+
+    /*
+     * Auto-remediation starts no runbook while the server has Runbooks
+     * switched off (RunbookStarter, #9489): the record's feed says so, in
+     * the words every refusal of a switched-off product has.
+     */
+    if (await ServerProducts.getOffReasonOfServerWork(ProductKey.Runbooks)) {
+      await this.postFeedItem({
+        projectId: data.projectId,
+        linkage: data.linkage,
+        markdown:
+          mdText`⚡ **AI rule "${data.rule.name}" matched, but runbook "${data.runbook.name}" was not started.** ${getProductOffMessage(
+            {
+              product: ProductKey.Runbooks,
+              reason: ServerProductOffReason.SwitchedOff,
+            },
+          )}`.toString(),
+        pingWorkspace: false,
+      });
+      return false;
     }
 
     const execution: RunbookExecution | null =

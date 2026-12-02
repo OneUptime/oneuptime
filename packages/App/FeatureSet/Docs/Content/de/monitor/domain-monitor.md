@@ -32,7 +32,7 @@ Internationalisierte Domainnamen werden in beiden Formen angenommen: `münchen.d
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Monitore erstellen darf**: Project Owner, Project Admin, Project Member, Monitor Admin oder Monitor Member oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
+- **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
 - **Ausgehender Zugriff von der Sonde** auf die Registries. Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt; eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) muss Folgendes erreichen:
 
 | Ziel | Protokoll | Verwendet für |
@@ -60,11 +60,11 @@ Geben Sie den **Domänenname** ein, etwa `example.com`. Lassen Sie **Abfragemeth
 
 ### Ihn testen
 
-Klicken Sie auf **Monitor testen**, wählen Sie unter **Sonde auswählen** eine Sonde und klicken Sie auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt den Registrierungseintrag, den die Sonde gelesen hat, und ob RDAP oder WHOIS geantwortet hat.
+Klicken Sie auf **Monitor testen**: Der Test beginnt auf einer Sonde, die den Monitor prüft. Wählen Sie bei Bedarf unter **Sonde auswählen** eine andere und klicken Sie dann auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt den Registrierungseintrag, den die Sonde gelesen hat, und ob RDAP oder WHOIS geantwortet hat. Es sagt auch, welches Kriterium die Antwort erfüllt und was folgen würde: der Status, der Vorfall oder die Warnung und wer benachrichtigt wird.
 
 ### Die Kriterien prüfen
 
-**Monitor-Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn die Registrierung abgelaufen ist oder nicht gelesen werden kann, eine Warnung, wenn sie in 30 Tagen oder früher abläuft. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
+**Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn die Registrierung abgelaufen ist oder nicht gelesen werden kann, eine Warnung, wenn sie in 30 Tagen oder früher abläuft. Ändern Sie sie bei Bedarf und klicken Sie dann auf **Weiter**.
 
 ### Sonden wählen und erstellen
 
@@ -104,15 +104,15 @@ Kriterien entscheiden, wann die Domain als in Ordnung oder fehlerhaft gilt und o
 
 | Filter | Bedingungen | Was er prüft |
 | --- | --- | --- |
-| **Is Online** | **Wahr**, **Falsch** | Ob die Registrierungsabfrage selbst erfolgreich war. |
-| **Is Request Timeout** | **Wahr**, **Falsch** | Ob die Abfrage bei jedem Versuch in ein Zeitlimit gelaufen ist. |
-| **Domain Expires In Days** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Tage, bis die Registrierung abläuft, auf einen ganzen Tag aufgerundet. |
-| **Domain Is Expired** | **Wahr**, **Falsch** | Ob das Ablaufdatum überschritten ist. |
-| **Domain Registrar** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Der Name des Registrars. |
-| **Domain Name Server** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Die Nameserver der Domain. Trifft zu, wenn einer von ihnen zutrifft. |
-| **Domain Status Code** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Die EPP-Statuscodes der Domain. Trifft zu, wenn einer von ihnen zutrifft. |
+| **Ist online** | **Wahr**, **Falsch** | Ob die Registrierungsabfrage selbst erfolgreich war. |
+| **Zeitüberschreitung der Anfrage** | **Wahr**, **Falsch** | Ob die Abfrage bei jedem Versuch in ein Zeitlimit gelaufen ist. |
+| **Tage bis zum Ablauf der Domain** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Tage, bis die Registrierung abläuft, auf einen ganzen Tag aufgerundet. |
+| **Domain ist abgelaufen** | **Wahr**, **Falsch** | Ob das Ablaufdatum überschritten ist. |
+| **Domain-Registrar** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Der Name des Registrars. |
+| **Domain-Nameserver** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Die Nameserver der Domain. Trifft zu, wenn einer von ihnen zutrifft. |
+| **Domain-Statuscode** | **Enthält**, **Enthält nicht**, **Beginnt mit**, **Endet mit**, **Gleich**, **Ungleich** | Die EPP-Statuscodes der Domain. Trifft zu, wenn einer von ihnen zutrifft. |
 
-Statuscodes werden auf ihre EPP-Namen (`clientTransferProhibited`) vereinheitlicht, egal welches Protokoll geantwortet hat, sodass ein Kriterium weiter zutrifft, wenn **Auto** zwischen RDAP und WHOIS wechselt. Registrar-_Namen_ sind das, was der antwortende Dienst veröffentlicht, und können sich zwischen den beiden Protokollen leicht unterscheiden. Verwenden Sie für ein Kriterium mit **Domain Registrar** daher lieber **Enthält** als **Gleich**.
+Statuscodes werden auf ihre EPP-Namen (`clientTransferProhibited`) vereinheitlicht, egal welches Protokoll geantwortet hat, sodass ein Kriterium weiter zutrifft, wenn **Auto** zwischen RDAP und WHOIS wechselt. Registrar-_Namen_ sind das, was der antwortende Dienst veröffentlicht, und können sich zwischen den beiden Protokollen leicht unterscheiden. Verwenden Sie für ein Kriterium mit **Domain-Registrar** daher lieber **Enthält** als **Gleich**.
 
 Datumsangaben werden auf ISO 8601 vereinheitlicht. Ein Datum, das eine Registry in einer Form veröffentlicht, die sich nicht auswerten lässt, wird weggelassen statt gespeichert, sodass ein Ablaufkriterium nicht entscheiden kann und nicht zutrifft, statt stillschweigend für immer „nicht abgelaufen“ zu antworten.
 
@@ -122,21 +122,21 @@ Bei zwei oder mehr Filtern entscheidet **Abgleichsbedingung**, ob **Alle** zutre
 
 Ein neuer Domain-Monitor beginnt mit drei Kriterien, sodass er Sie ohne jede Einrichtung warnt, bevor eine Registrierung abläuft:
 
-1. **Domainprüfung fehlgeschlagen** — die Registrierung ist abgelaufen, oder ihre Registrierungsdaten konnten nicht gelesen werden. Der Monitor wird als **Offline** markiert und ein Vorfall namens „_monitor name_ domain check failed“ wird erstellt. Der Vorfall löst sich von selbst auf, sobald die Registrierung wieder gelesen wird und aktuell ist.
-2. **Domain läuft bald ab** — die Registrierung ist nicht abgelaufen, läuft aber in 30 Tagen oder früher ab. Eine **Warnung** namens „_monitor name_ domain expires soon“ wird erstellt.
+1. **Domainprüfung fehlgeschlagen** — die Registrierung ist abgelaufen, oder ihre Registrierungsdaten konnten nicht gelesen werden. Der Monitor wird als **Offline** markiert und ein Vorfall namens „Domainprüfung von _Monitorname_ fehlgeschlagen“ wird erstellt. Der Vorfall löst sich von selbst auf, sobald die Registrierung wieder gelesen wird und aktuell ist.
+2. **Domain läuft bald ab** — die Registrierung ist nicht abgelaufen, läuft aber in 30 Tagen oder früher ab. Eine **Warnung** namens „Domain _Monitorname_ läuft bald ab“ wird erstellt.
 3. **Domain ist nicht abgelaufen** — der Monitor wird als **Betriebsbereit** markiert.
 
 Die Warnung „läuft bald ab“ ist eine Warnung, kein Vorfall: Sie erscheint nicht auf Ihren Statusseiten, sie alarmiert niemanden, solange Sie ihr keine Bereitschaftsrichtlinie hinzufügen, und sie ändert den Status des Monitors nicht. Sie verwendet den zweiten Warnungsschweregrad Ihres Projekts, bei einem neuen Projekt **Niedrig**. Sobald die Verlängerung im Registrierungseintrag erscheint, löst sich die Warnung von selbst auf. Eine Registry, die kein Ablaufdatum veröffentlicht, gibt der Warnung nichts in die Hand, daher bleibt sie still.
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet, was passiert. Deshalb steht „läuft bald ab“ über „ist nicht abgelaufen“: Eine Domain kurz vor dem Ablauf ist noch nicht abgelaufen und würde daher auf beide zutreffen.
 
-Um früher gewarnt zu werden, ändern Sie den Wert des Filters **Domain Expires In Days** im Kriterium „läuft bald ab“, etwa auf `60`. Um stattdessen jemanden zu alarmieren, öffnen Sie die **Aktionen** dieses Kriteriums: Schalten Sie **Wenn Filter übereinstimmen, einen Vorfall deklarieren.** ein, oder behalten Sie die Warnung und fügen Sie ihr unter **Bereitschaftsrichtlinien** eine Bereitschaftsrichtlinie hinzu.
+Um früher gewarnt zu werden, ändern Sie den Wert des Filters **Tage bis zum Ablauf der Domain** im Kriterium „läuft bald ab“, etwa auf `60`. Um stattdessen jemanden zu alarmieren, öffnen Sie die **Aktionen** dieses Kriteriums: Schalten Sie **Wenn Filter übereinstimmen, einen Vorfall deklarieren.** ein, oder behalten Sie die Warnung und fügen Sie ihr unter **Bereitschaftsrichtlinien** eine Bereitschaftsrichtlinie hinzu.
 
 :::details Die Warnung einem Monitor hinzufügen, der vor ihr erstellt wurde
 Monitore, die erstellt wurden, bevor OneUptime diese Warnung eingeführt hat, haben kein Kriterium „läuft bald ab“. So fügen Sie es hinzu:
 
-1. Öffnen Sie beim Monitor **Konfiguration → Kriterien** und klicken Sie auf **Überwachungskriterien bearbeiten**.
-2. Klicken Sie auf **Kriterien hinzufügen**. Setzen Sie seinen Filter auf **Domain Is Expired** / **Falsch**, klicken Sie auf **Filter hinzufügen** und setzen Sie den zweiten auf **Domain Expires In Days** / **Kleiner als oder gleich** / `30`. Lassen Sie **Abgleichsbedingung** auf **Alle** (es erscheint unter den Filtern, sobald es zwei sind).
+1. Öffnen Sie beim Monitor **Konfiguration → Kriterien** und klicken Sie auf **Kriterien bearbeiten**.
+2. Klicken Sie auf **Kriterien hinzufügen**. Setzen Sie seinen Filter auf **Domain ist abgelaufen** / **Falsch**, klicken Sie auf **Filter hinzufügen** und setzen Sie den zweiten auf **Tage bis zum Ablauf der Domain** / **Kleiner als oder gleich** / `30`. Lassen Sie **Abgleichsbedingung** auf **Alle** (es erscheint unter den Filtern, sobald es zwei sind).
 3. Schalten Sie unter **Aktionen** **Wenn Filter übereinstimmen, eine Warnung erstellen.** ein und lassen Sie **Wenn Filter übereinstimmen, Monitorstatus ändern.** ausgeschaltet, sodass es eine Warnung erstellt und den Monitorstatus nicht ändert.
 4. Ziehen Sie das neue Kriterium über das Kriterium, das den Monitor als online markiert, und speichern Sie dann.
 :::
@@ -145,20 +145,20 @@ Monitore, die erstellt wurden, bevor OneUptime diese Warnung eingeführt hat, ha
 
 | Ziel | Filter | Bedingung | Wert |
 | --- | --- | --- | --- |
-| Warnen, wenn die Domain innerhalb von 30 Tagen abläuft (ein Standardkriterium) | **Domain Expires In Days** | **Kleiner als oder gleich** | `30` |
-| Offline, wenn die Domain abgelaufen ist | **Domain Is Expired** | **Wahr** | — |
-| Offline, wenn die Registrierung nicht gelesen werden kann | **Is Online** | **Falsch** | — |
-| Warnen, wenn sich die Nameserver ändern | **Domain Name Server** | **Enthält nicht** | `ns1.example.com` |
-| Warnen, wenn die Domain für einen Transfer entsperrt ist | **Domain Status Code** | **Enthält nicht** | `clientTransferProhibited` |
+| Warnen, wenn die Domain innerhalb von 30 Tagen abläuft (ein Standardkriterium) | **Tage bis zum Ablauf der Domain** | **Kleiner als oder gleich** | `30` |
+| Offline, wenn die Domain abgelaufen ist | **Domain ist abgelaufen** | **Wahr** | — |
+| Offline, wenn die Registrierung nicht gelesen werden kann | **Ist online** | **Falsch** | — |
+| Warnen, wenn sich die Nameserver ändern | **Domain-Nameserver** | **Enthält nicht** | `ns1.example.com` |
+| Warnen, wenn die Domain für einen Transfer entsperrt ist | **Domain-Statuscode** | **Enthält nicht** | `clientTransferProhibited` |
 
-**Domain Name Server** und **Domain Status Code** treffen zu, wenn _irgendein_ einzelner Wert zutrifft, daher trifft **Enthält nicht** zu, sobald ein Nameserver oder ein Statuscode den Text nicht enthält.
+**Domain-Nameserver** und **Domain-Statuscode** treffen zu, wenn _irgendein_ einzelner Wert zutrifft, daher trifft **Enthält nicht** zu, sobald ein Nameserver oder ein Statuscode den Text nicht enthält.
 
 ## Bewährte Vorgehensweisen
 
 1. **Lassen Sie sich Zeit zum Verlängern** — Die Standardwarnung kommt 30 Tage vor dem Ablauf. Braucht die Verlängerung Freigaben oder eine Zahlung, die länger dauert, erhöhen Sie sie auf 60 Tage.
-2. **Decken Sie fehlgeschlagene Abfragen ab** — Nehmen Sie einen Filter **Is Online** / **Falsch** in Ihr Offline-Kriterium auf, damit eine nicht lesbare Registrierung nicht für eine gesunde gehalten wird. Neue Monitore haben ihn in ihren Standardkriterien; ein Monitor, der vorher erstellt wurde, braucht ihn von Hand. Um einen WHOIS-Server zu überstehen, der die Sonde ab und zu drosselt, setzen Sie unter diesem Filter **Diese Kriterien über einen Zeitraum hinweg auswerten** und wählen Sie **All Values**: Die Domain geht dann erst offline, wenn jede Abfrage im Fenster fehlgeschlagen ist.
+2. **Decken Sie fehlgeschlagene Abfragen ab** — Nehmen Sie einen Filter **Ist online** / **Falsch** in Ihr Offline-Kriterium auf, damit eine nicht lesbare Registrierung nicht für eine gesunde gehalten wird. Neue Monitore haben ihn in ihren Standardkriterien; ein Monitor, der vorher erstellt wurde, braucht ihn von Hand. Um einen WHOIS-Server zu überstehen, der die Sonde ab und zu drosselt, setzen Sie unter diesem Filter **Diese Kriterien über einen Zeitraum hinweg auswerten** und wählen Sie **Alle Werte**: Die Domain geht dann erst offline, wenn jede Abfrage im Fenster fehlgeschlagen ist.
 3. **Überwachen Sie alle wichtigen Domains** — Schließen Sie Hauptdomains, separat registrierte Subdomains und alle Domains ein, die für E-Mails oder APIs verwendet werden.
-4. **Verfolgen Sie Registrarwechsel** — Fügen Sie ein Kriterium mit **Domain Registrar** / **Enthält nicht** / dem Namen Ihres Registrars hinzu, um einen unbefugten Transfer zu bemerken.
+4. **Verfolgen Sie Registrarwechsel** — Fügen Sie ein Kriterium mit **Domain-Registrar** / **Enthält nicht** / dem Namen Ihres Registrars hinzu, um einen unbefugten Transfer zu bemerken.
 
 ## Fehlerbehebung
 
@@ -179,7 +179,7 @@ RDAP läuft über die Proxy-Einstellungen der Sonde, WHOIS nicht. Erlauben Sie a
 :::
 
 :::details Das Ablaufdatum ist leer, und die Ablaufkriterien schlagen nie an
-Die Registry veröffentlicht kein Ablaufdatum oder eines in einer Form, die sich nicht auswerten lässt. Ablaufkriterien können ohne Datum nicht entscheiden, daher bleiben sie still. **Is Online** sagt Ihnen weiterhin, ob der Eintrag gelesen werden kann.
+Die Registry veröffentlicht kein Ablaufdatum oder eines in einer Form, die sich nicht auswerten lässt. Ablaufkriterien können ohne Datum nicht entscheiden, daher bleiben sie still. **Ist online** sagt Ihnen weiterhin, ob der Eintrag gelesen werden kann.
 :::
 
 ## Nächste Schritte

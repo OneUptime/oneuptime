@@ -5,9 +5,11 @@ import React, {
   useState,
 } from "react";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
+import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import API from "Common/UI/Utils/API/API";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import FleetBaselineAlertsPanel from "../Recommendations/FleetBaselineAlertsPanel";
 import ResourceAddedModal from "../ResourceOnboarding/ResourceAddedModal";
 import { SetupGuideFrameProps } from "../SetupGuide/SetupGuideCard";
 import DatabaseDocumentationCard from "./DocumentationCard";
@@ -77,6 +79,8 @@ const DatabaseAddedModal: FunctionComponent<ComponentProps> = (
   return (
     <ResourceAddedModal
       title={heading?.title || props.name}
+      // The record's own name, as written, when the documentation has no heading for it.
+      isTitleTranslated={!heading}
       description={heading?.description || ""}
       modelType={DatabaseServer}
       recordId={props.databaseId}
@@ -98,6 +102,17 @@ const DatabaseAddedModal: FunctionComponent<ComponentProps> = (
           />
         );
       }}
+      afterGuide={
+        target?.dbSystem ? (
+          <FleetBaselineAlertsPanel
+            resourceType={MonitorRecommendationResourceType.DatabaseServer}
+            resourceContext={{
+              databaseEngine: target.dbSystem,
+              databaseEngineMetricsReported: true,
+            }}
+          />
+        ) : undefined
+      }
     />
   );
 };

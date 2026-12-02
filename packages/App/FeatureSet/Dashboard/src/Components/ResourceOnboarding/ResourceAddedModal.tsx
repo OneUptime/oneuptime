@@ -26,6 +26,8 @@ import ResourceConnectionWatch from "./ResourceConnectionWatch";
 export interface ComponentProps {
   // Already in the reader's language, or English the dialog translates.
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   description: string;
   modelType: { new (): BaseModel };
   recordId: ObjectID;
@@ -46,6 +48,11 @@ export interface ComponentProps {
    * the dialog draws the step under it.
    */
   drawsLastStep?: boolean | undefined;
+  /*
+   * Optional panel rendered below the guide once loaded (for example,
+   * 1-click fleet baseline alerts when adding a database server).
+   */
+  afterGuide?: ReactElement | undefined;
 }
 
 const ResourceAddedModal: FunctionComponent<ComponentProps> = (
@@ -73,6 +80,7 @@ const ResourceAddedModal: FunctionComponent<ComponentProps> = (
   return (
     <Modal
       title={props.title}
+      isTitleTranslated={props.isTitleTranslated}
       description={props.description}
       modalWidth={ModalWidth.Large}
       onClose={props.onClose}
@@ -119,6 +127,7 @@ const ResourceAddedModal: FunctionComponent<ComponentProps> = (
                 {watch}
               </div>
             )}
+            {props.afterGuide}
           </>
         )}
       </div>

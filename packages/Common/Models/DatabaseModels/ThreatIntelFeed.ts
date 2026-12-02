@@ -1,3 +1,5 @@
+import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import AlertSeverity from "./AlertSeverity";
@@ -15,6 +17,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import RelationReaders from "../../Types/Database/RelationReaders";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -39,6 +42,17 @@ const createPermissions: Array<Permission> = [
   Permission.CreateProjectThreatIntelFeed,
 ];
 
+/*
+ * Through a relation too (#10310). A watchlist names the feed it follows,
+ * and a custom role that reads detection rules reads the watchlists: of the
+ * feed, it reads which feed it is - its name, its kind and whether it is on -
+ * and nothing it is reached by or how it is doing. Every other column a
+ * relation reads is held to the feed's own read
+ * (RelationReaders.ColumnReaders): a list feed's URL or a TAXII API root can
+ * carry a token in its query string, and its cursor, page token, errors and
+ * poll summary say what it last fetched. Before, every reader of a
+ * watchlist read them through it.
+ */
 const readPermissions: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -87,6 +101,18 @@ const updatePermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/threat-intel-feed"))
+/*
+ * Serves the lookup of a name the project requires to be one of its kind
+ * (RequiredUniqueNames, #10761): the project and the name as it reads, an
+ * expression index built by migration 1809187640010-AddUniqueNameIndexes
+ * that @Index() cannot express. Declared here only so the schema builder
+ * leaves it alone (UNSYNCHRONIZED_INDEX).
+ */
+@Index(
+  "IDX_THREATINTELFEED_PROJECT_NAME_KEY",
+  ["projectId", "name"],
+  UNSYNCHRONIZED_INDEX,
+)
 @Entity({
   name: "ThreatIntelFeed",
 })
@@ -162,6 +188,7 @@ export default class ThreatIntelFeed extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
+  @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -206,7 +233,7 @@ export default class ThreatIntelFeed extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Source",
     description:
-      "Where the indicators come from: a TAXII 2.1 collection (taxii), a list at an https address (list) or Google SecOps (google-secops).",
+      "Where the indicators come from: a TAXII 2.1 collection (taxii), a list at an https address (list), Google SecOps (google-secops) or the decisions of a CrowdSec Local API (crowdsec).",
     defaultValue: ThreatIntelFeedType.Taxii,
     isDefaultValueColumn: true,
   })
@@ -227,9 +254,10 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "TAXII API Root URL",
     description:
-      "The TAXII 2.1 API root, e.g. https://taxii.example.com/api1/. Collections are addressed beneath it.",
+      "The TAXII 2.1 API root, e.g. https://taxii.example.com/api1/. Collections are addressed beneath it. For a CrowdSec feed: the Local API's URL, as a bouncer's api_url, e.g. http://127.0.0.1:8080.",
   })
   @Column({
     nullable: true,
@@ -247,6 +275,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "List URL",
     description:
       "For a list feed: the https address of the list, one IP address, domain, URL or file hash a line.",
@@ -267,9 +296,10 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Confidence",
     description:
-      "For a list feed: how sure the list is, 1 to 100, given to each of its indicators. It sets the severity of a match.",
+      "For a list or a CrowdSec feed: how sure its source is, 1 to 100, given to each of its indicators. It sets the severity of a match.",
   })
   @Column({
     nullable: true,
@@ -314,6 +344,7 @@ export default class ThreatIntelFeed extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Google SecOps Connection ID",
     description:
       "For a Google SecOps feed: the ID of the connection whose key reads Google SecOps's indicator matches.",
@@ -334,6 +365,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Collection ID",
     description: "ID of the TAXII collection to poll for indicator objects.",
   })
@@ -355,7 +387,7 @@ export default class ThreatIntelFeed extends BaseModel {
     encrypted: true,
     title: "API Token",
     description:
-      "Bearer token for token-authenticated collections. Encrypted at rest and never returned by the API. Leave empty for anonymous or basic-auth collections.",
+      "Bearer token for token-authenticated collections, or a CrowdSec feed's bouncer API key. Encrypted at rest and never returned by the API. Leave empty for anonymous or basic-auth collections.",
   })
   @Column({
     nullable: true,
@@ -373,7 +405,7 @@ export default class ThreatIntelFeed extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Basic Auth Username",
     description:
-      "Username for basic-auth collections. Leave empty for anonymous or token-authenticated collections.",
+      "Username for a basic-auth collection, or a list behind a sign-in. Leave empty for anonymous or token-authenticated feeds.",
   })
   @Column({
     nullable: true,
@@ -393,7 +425,7 @@ export default class ThreatIntelFeed extends BaseModel {
     encrypted: true,
     title: "Basic Auth Password",
     description:
-      "Password for basic-auth collections. Encrypted at rest and never returned by the API.",
+      "Password for a basic-auth collection, or a list behind a sign-in. Encrypted at rest and never returned by the API.",
   })
   @Column({
     nullable: true,
@@ -433,6 +465,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description: "How often the collection is polled for new indicators.",
     defaultValue: 60,
     isDefaultValueColumn: true,
@@ -454,6 +487,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "Skip indicators whose STIX confidence is below this (0-100). 0 ingests everything; indicators that carry no confidence always pass.",
     defaultValue: 0,
@@ -475,6 +509,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Create Alerts",
     description: "Whether indicator matches open OneUptime alerts.",
     defaultValue: true,
@@ -496,6 +531,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Write Threat Intel Findings",
     description:
       "Whether matches also write a Detection Finding security event back into the events table.",
@@ -524,6 +560,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Create Incidents",
     description:
       "Whether matches also open OneUptime incidents. Off by default: incidents drive on-call, SLAs and status pages, so opt in per feed.",
@@ -547,6 +584,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: true,
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     title: "Open Security Cases",
     description:
       "Whether matches open security cases (or join the open case about the same entity), where the security team works them and playbooks respond.",
@@ -662,6 +700,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description: "When this feed was last polled. Null means it has never run.",
   })
   @Column({
@@ -680,6 +719,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "Poll cursor: for a TAXII feed the added_after timestamp already ingested, for a list feed the hash of the list last written and when, for a Google SecOps feed the end of the window last read.",
   })
@@ -704,6 +744,7 @@ export default class ThreatIntelFeed extends BaseModel {
      */
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "Resume token for a poll that ended mid-pagination on a server that sends no X-TAXII-Date-Added-Last header. Cleared once the collection drains or the cursor advances.",
   })
@@ -723,6 +764,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "What the most recent successful poll did: objects fetched, indicators ingested, unsupported patterns skipped.",
   })
@@ -750,6 +792,7 @@ export default class ThreatIntelFeed extends BaseModel {
      */
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "The most recent poll error, if any. Cleared on the next successful poll.",
   })
@@ -774,6 +817,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "When the matcher last evaluated security events against this feed's indicators. Null means it has never run.",
   })
@@ -793,6 +837,7 @@ export default class ThreatIntelFeed extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "When this feed's indicators most recently matched security events. Null means they never have.",
   })
@@ -816,6 +861,7 @@ export default class ThreatIntelFeed extends BaseModel {
      */
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
     description:
       "The most recent matcher error, if any. Cleared on the next successful evaluation.",
   })
@@ -867,47 +913,4 @@ export default class ThreatIntelFeed extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this feed.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: readPermissions,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this feed.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

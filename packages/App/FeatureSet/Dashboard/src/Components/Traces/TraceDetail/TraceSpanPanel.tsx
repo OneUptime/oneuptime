@@ -1,4 +1,7 @@
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Span, { SpanLink } from "Common/Models/AnalyticsModels/Span";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -14,7 +17,6 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { SpanSelfTime } from "Common/Utils/Traces/CriticalPath";
 import { APP_API_URL } from "Common/UI/Config";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import AttributesJSONView from "Common/UI/Components/AttributesJSON/AttributesJSONView";
 import AttributesViewToggle from "Common/UI/Components/AttributesJSON/AttributesViewToggle";
@@ -64,6 +66,7 @@ import {
   SpanEventRow,
   SpanTiming,
   TraceServiceInfo,
+  UNKNOWN_SERVICE_NAME,
   buildAttributeSearchQuery,
   buildSpanEventRows,
   buildSpanShareUrl,
@@ -76,12 +79,23 @@ import {
   getSpanTiming,
 } from "../../../Utils/TraceDetailPresentation";
 import { getPodNameFromSpanAttributes } from "../../../Utils/TracePodLogs";
+import {
+  TraceInfrastructureCues,
+  TraceInfrastructureKind,
+  TraceInfrastructureLink,
+  TraceInfrastructureResolution,
+  extractInfrastructureCuesFromAttributes,
+  resolveTraceOwningInfrastructure,
+} from "../../../Utils/TraceOwningInfrastructure";
 import { SpanSubtreeIds, WaterfallSpan } from "../../../Utils/TraceWaterfall";
 import { makeSpanSignalId } from "../../SessionReplay/Rail/ReplaySignalTypes";
 import LlmSpanPanel from "../LlmSpanPanel";
 import TraceScopedFlamegraph from "../TraceScopedFlamegraph";
 import SpanPodExceptions from "./SpanPodExceptions";
 import SpanPodLogs from "./SpanPodLogs";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { getTraceServiceRoute } from "../../../Utils/InventoryItemRoute";
 
 export interface ComponentProps {
   traceId: string;
@@ -117,6 +131,12 @@ const LOG_LIMIT: number = 200;
 const EXCEPTION_LIMIT: number = 50;
 const ATTRIBUTE_FILTER_THRESHOLD: number = 8;
 
+const OPEN_INFRA_LABELS: Readonly<Record<TraceInfrastructureKind, string>> = {
+  pod: translationKey("Open Kubernetes Pod"),
+  host: translationKey("Open Host"),
+  database: translationKey("Open Database"),
+};
+
 /*
  * Everything about one span, docked beside the waterfall: timing against the
  * trace, its place in the tree, and tabs for attributes, events, logs,
@@ -149,6 +169,9 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
 
   const [profileSampleCount, setProfileSampleCount] = useState<number>(0);
   const [replayRoute, setReplayRoute] = useState<Route | null>(null);
+  const [spanInfraLinks, setSpanInfraLinks] = useState<
+    Array<TraceInfrastructureLink>
+  >([]);
 
   const profileSpanIdsKey: string = props.subtree.spanIds.join(",");
 
@@ -179,6 +202,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
     setExceptionsError(null);
     setProfileSampleCount(0);
     setReplayRoute(null);
+    setSpanInfraLinks([]);
   }, [spanId]);
 
   useEffect(() => {
@@ -272,6 +296,53 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
   }, [props.traceId, spanId, profileSpanIdsKey]);
 
   const sessionId: string = fullSpan?.sessionId?.toString() || "";
+
+  // Resolve owning Kubernetes Pod, Host, or Database links for span attributes (#11684).
+  useEffect(() => {
+    const attrs: JSONObject | undefined = fullSpan?.attributes as
+      | JSONObject
+      | undefined;
+    if (!attrs) {
+      return;
+    }
+
+    const cues: TraceInfrastructureCues =
+      extractInfrastructureCuesFromAttributes(attrs);
+    if (
+      cues.pods.length === 0 &&
+      cues.hosts.length === 0 &&
+      cues.databases.length === 0
+    ) {
+      return;
+    }
+
+    let cancelled: boolean = false;
+    void resolveTraceOwningInfrastructure({
+      podEntityKeys: span.k8sPodEntityKey ? [span.k8sPodEntityKey] : undefined,
+      attributesList: [attrs],
+    }).then((resolution: TraceInfrastructureResolution) => {
+      if (!cancelled) {
+        setSpanInfraLinks(resolution.links);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fullSpan, span.k8sPodEntityKey]);
+
+  const infraLinkByAttributeKey: Map<string, TraceInfrastructureLink> =
+    useMemo(() => {
+      const map: Map<string, TraceInfrastructureLink> = new Map();
+      for (const link of spanInfraLinks) {
+        for (const attrKey of link.attributeKeys) {
+          if (!map.has(attrKey)) {
+            map.set(attrKey, link);
+          }
+        }
+      }
+      return map;
+    }, [spanInfraLinks]);
 
   // "Watch session at this span" for spans recorded inside a RUM session.
   useEffect(() => {
@@ -559,7 +630,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
   const renderLoader: () => ReactElement = (): ReactElement => {
     return (
       <div className="flex h-24 items-center justify-center">
-        <ComponentLoader />
+        <DetailListSkeleton fields={4} />
       </div>
     );
   };
@@ -586,7 +657,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     {exception.exceptionType && (
-                      <div className="font-mono text-[11px] font-semibold text-red-700">
+                      <div className="font-mono text-xs font-semibold text-red-700">
                         {exception.exceptionType}
                       </div>
                     )}
@@ -599,7 +670,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                     <Link
                       to={groupRoute}
                       openInNewTab={true}
-                      className="flex-none text-[11px] font-medium text-red-700 hover:underline"
+                      className="flex-none text-xs font-medium text-red-700 hover:underline"
                     >
                       {translator.translateText("View exception")}
                     </Link>
@@ -607,7 +678,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                 </div>
                 {exception.stackTrace && (
                   <details className="mt-2">
-                    <summary className="cursor-pointer text-[11px] font-medium text-red-700">
+                    <summary className="cursor-pointer text-xs font-medium text-red-700">
                       {translator.translateText("Stack trace")}
                     </summary>
                     <pre className="mt-1 max-h-60 overflow-auto whitespace-pre rounded bg-white p-2 font-mono text-[11px] text-gray-800">
@@ -646,7 +717,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                 {log.body?.toString() || ""}
               </span>
               {time && (
-                <span className="flex-none text-gray-400">
+                <span className="flex-none text-gray-500">
                   {OneUptimeDate.getLocalTimeString(time, {
                     includeSeconds: true,
                   })}
@@ -680,7 +751,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
           className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
           role="alert"
         >
-          {detailError}
+          <ErrorInSentence message={detailError} showWhereToLook={true} />
         </div>
       );
     }
@@ -718,7 +789,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   />
                 </div>
               ) : (
-                <span className="flex-1 text-[11px] text-gray-500">
+                <span className="flex-1 text-xs text-gray-500">
                   {translator.translatePlural(
                     ATTRIBUTE_COUNT,
                     attributes.length,
@@ -754,6 +825,8 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               >
                 {filteredAttributes.map(
                   (entry: AttributeEntry): ReactElement => {
+                    const infraLink: TraceInfrastructureLink | undefined =
+                      infraLinkByAttributeKey.get(entry.key);
                     return (
                       <div
                         key={entry.key}
@@ -763,9 +836,29 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                           {entry.key}
                         </dt>
                         <dd className="flex min-w-0 items-start justify-between gap-2">
-                          <span className="min-w-0 break-words font-mono text-gray-900">
-                            {entry.value}
-                          </span>
+                          {infraLink ? (
+                            <Link
+                              to={infraLink.route}
+                              dataTestId={`span-attr-infra-link-${infraLink.kind}`}
+                              className="inline-flex min-w-0 items-center gap-1 break-words font-mono text-indigo-600 hover:text-indigo-800 hover:underline"
+                              title={translator.translateText(
+                                OPEN_INFRA_LABELS[infraLink.kind],
+                              )}
+                              isTitleTranslated={true}
+                            >
+                              <span className="min-w-0 break-words">
+                                {entry.value}
+                              </span>
+                              <Icon
+                                icon={IconProp.ExternalLink}
+                                className="h-3 w-3 flex-none"
+                              />
+                            </Link>
+                          ) : (
+                            <span className="min-w-0 break-words font-mono text-gray-900">
+                              {entry.value}
+                            </span>
+                          )}
                           <span className="flex flex-none items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                             <CopyTextButton
                               textToBeCopied={entry.value}
@@ -825,7 +918,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                             : event.title}
                         </span>
                         {event.attributes.length > 0 && (
-                          <span className="text-[11px] text-gray-500">
+                          <span className="text-xs text-gray-500">
                             {translator.translatePlural(
                               ATTRIBUTE_COUNT,
                               event.attributes.length,
@@ -850,7 +943,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                     {event.attributes.length > 0 && (
                       <div className="mt-2 border-t border-gray-100 pt-2">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
-                          <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                          <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                             {translator.translateText("Event attributes")}
                           </span>
                           <CopyAttributesAsJSONButton
@@ -897,7 +990,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
               role="alert"
             >
-              {logsError}
+              <ErrorInSentence message={logsError} showWhereToLook={true} />
             </div>
           );
         }
@@ -934,7 +1027,10 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700"
               role="alert"
             >
-              {exceptionsError}
+              <ErrorInSentence
+                message={exceptionsError}
+                showWhereToLook={true}
+              />
             </div>
           );
         }
@@ -981,7 +1077,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   className="rounded-md border border-gray-200 px-3 py-2 text-xs"
                 >
                   <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-0.5 font-mono text-[11px] text-gray-700">
+                    <div className="min-w-0 space-y-0.5 font-mono text-xs text-gray-700">
                       <div className="truncate">
                         {translator.translateTemplate("trace {{traceId}}", {
                           traceId: link.traceId,
@@ -1007,7 +1103,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   {linkAttributes.length > 0 && (
                     <div className="mt-2 border-t border-gray-100 pt-2">
                       <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                           {translator.translateText("Link attributes")}
                         </span>
                         <CopyAttributesAsJSONButton
@@ -1066,6 +1162,10 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
             attributes={fullSpan?.attributes as JSONObject | undefined}
             events={fullSpan?.events}
             durationLabel={formatDurationNano(span.durationUnixNano)}
+            traceId={props.traceId}
+            spanId={spanId}
+            startTimeUnixNano={span.startTimeUnixNano}
+            endTimeUnixNano={span.endTimeUnixNano}
           />
         );
 
@@ -1073,6 +1173,11 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
         return <></>;
     }
   };
+
+  const spanServiceRoute: Route | undefined =
+    props.service.name !== translator.translateTerm(UNKNOWN_SERVICE_NAME)
+      ? getTraceServiceRoute(props.service.id)
+      : undefined;
 
   return (
     <aside
@@ -1090,7 +1195,17 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   style={{ backgroundColor: props.service.color }}
                   aria-hidden="true"
                 />
-                {props.service.name}
+                {spanServiceRoute ? (
+                  <Link
+                    to={spanServiceRoute}
+                    className="hover:text-indigo-600 hover:underline"
+                    dataTestId="span-panel-service-link"
+                  >
+                    {props.service.name}
+                  </Link>
+                ) : (
+                  props.service.name
+                )}
               </span>
               {span.kind && (
                 <span>
@@ -1105,32 +1220,25 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               {span.name || translator.translateText("(unnamed span)")}
             </h3>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-                  span.isError
-                    ? "bg-red-50 text-red-700 ring-red-600/20"
-                    : "bg-gray-50 text-gray-600 ring-gray-500/15"
-                }`}
-                data-testid="span-panel-status"
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${span.isError ? "bg-red-500" : "bg-emerald-500"}`}
-                  aria-hidden="true"
-                />
-                {translator.translateText(span.isError ? "Error" : "No error")}
-              </span>
+              <Pill
+                text={span.isError ? "Error" : "No error"}
+                tone={span.isError ? PillTone.Danger : PillTone.Success}
+                dataTestId="span-panel-status"
+              />
               {props.isOnCriticalPath && (
                 <span className="inline-flex items-center rounded-full bg-gray-900 px-2 py-0.5 text-[11px] font-medium text-white">
                   {translator.translateText("On critical path")}
                 </span>
               )}
               {exceptionEventCount > 0 && (
-                <span className="inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 ring-1 ring-inset ring-red-600/20">
-                  {translator.translatePlural(
+                <Pill
+                  text={translator.translatePlural(
                     EXCEPTION_COUNT,
                     exceptionEventCount,
                   )}
-                </span>
+                  isUserContent={true}
+                  tone={PillTone.Danger}
+                />
               )}
             </div>
           </div>
@@ -1214,7 +1322,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                 {translator.translateText("Children")}
               </dt>
               <dd className="tabular-nums text-gray-900">
-                {props.childCount.toLocaleString()}
+                {props.childCount.toLocaleString(getReaderNumberLocale())}
               </dd>
             </div>
           </dl>
@@ -1264,7 +1372,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
               </dt>
               <dd className="flex min-w-0 items-center gap-1">
                 <code
-                  className="truncate font-mono text-[11px] text-gray-800"
+                  className="truncate font-mono text-xs text-gray-800"
                   data-testid="span-panel-id"
                 >
                   {spanId}
@@ -1354,9 +1462,9 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                     {translator.translateText(tab.label)}
                     {tab.count !== null && (
                       <span
-                        className={`rounded-full px-1.5 text-[10px] tabular-nums ${isActive ? "bg-indigo-100 text-indigo-700" : "bg-gray-100 text-gray-600"}`}
+                        className={`rounded-full px-1.5 text-xs tabular-nums ${isActive ? "bg-indigo-100 text-indigo-700" : "bg-gray-100 text-gray-600"}`}
                       >
-                        {tab.count.toLocaleString()}
+                        {tab.count.toLocaleString(getReaderNumberLocale())}
                       </span>
                     )}
                   </button>

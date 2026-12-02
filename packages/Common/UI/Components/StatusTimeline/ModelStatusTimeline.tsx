@@ -23,6 +23,8 @@ import {
 import RecordIdModal from "../ObjectID/RecordIdModal";
 import { getRecordIdText, hasRecordId } from "../ObjectID/RecordIdText";
 import SimpleLogViewer from "../SimpleLogViewer/SimpleLogViewer";
+import TrimmedLogNote from "../SimpleLogViewer/TrimmedLogNote";
+import StoredCheckEvidence from "../../../Utils/Monitor/StoredCheckEvidence";
 import StatusTimeline, { StatusTimelineDisplayEntry } from "./StatusTimeline";
 import {
   getStatusTimelineFitWindow,
@@ -33,6 +35,7 @@ import {
   StatusTimelineWindowFollow,
 } from "./StatusTimelineLayout";
 import StatusTimelineWindowControls from "./StatusTimelineWindowControls";
+import ErrorSentence from "../ErrorMessage/ErrorSentence";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
@@ -41,6 +44,7 @@ import Select from "../../../Types/BaseDatabase/Select";
 import Sort from "../../../Types/BaseDatabase/Sort";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
+import { MonitorPausedByUtil } from "../../../Types/Monitor/MonitorPausedBy";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -49,6 +53,7 @@ import RangeStartAndEndDateTime, {
 } from "../../../Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "../../../Types/Time/TimeRange";
 import { getApiReferencePagePath } from "../../../Utils/ApiReferencePage";
+import { translateRecordName } from "../../../Utils/DefaultRecordNames";
 import { BILLING_ENABLED } from "../../Config";
 import API from "../../Utils/API/API";
 import ModelAPI, { ListResult } from "../../Utils/ModelAPI/ModelAPI";
@@ -67,6 +72,10 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
+import {
+  getDeleteWhatFailed,
+  getLoadWhatFailed,
+} from "../../Utils/DialogWhatFailed";
 import React, {
   ReactElement,
   useEffect,
@@ -180,12 +189,37 @@ export interface ComponentProps<TBaseModel extends BaseModel> {
   // The row's cause and log, read when asked for.
   causeColumn?: string | undefined;
   noCauseText?: string | undefined;
+  /*
+   * The cause in the reader's language, from the stored one and the row's
+   * log (logColumn's value, read with it): a monitor's root cause words
+   * OneUptime's labels and the findings its check kept
+   * (StatusChangeCauseWording, #9752). Left out, the cause is drawn as
+   * stored.
+   */
+  wordCause?: ((data: { cause: string; log: unknown }) => string) | undefined;
   logColumn?: string | undefined;
   logsTitle?: string | undefined;
+  // The logsTitle is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isLogsTitleTranslated?: boolean | undefined;
   logsDescription?: string | undefined;
   logViewerTitle?: string | undefined;
   noLogsText?: string | undefined;
   showViewIdButton?: boolean | undefined;
+
+  /*
+   * A boolean column that says nothing checked the record while a row's
+   * status held: a monitor's isMonitoringOff (issue #6480). Its entries are
+   * marked Monitoring Off, and the band and the legend draw and count that
+   * time apart from the statuses'.
+   */
+  monitoringOffColumn?: string | undefined;
+  /*
+   * And the column that says what paused the record's checks, when a pause
+   * rather than its switch left the time out: a monitor's pausedBy
+   * (#11433). Its entries are marked Paused, and the legend names that time
+   * apart from monitoring off.
+   */
+  pausedByColumn?: string | undefined;
 
   // More fields of each row, for renderEntryDetails.
   selectMoreFields?: Select<TBaseModel> | undefined;
@@ -250,6 +284,21 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
   }, [props.modelType]);
 
   /*
+   * The table the states are records of - IncidentState, MonitorStatus -
+   * which says how a state's name reads.
+   */
+  const stateTableName: string | undefined = useMemo(() => {
+    try {
+      const StateType: { new (): BaseModel } | undefined =
+        model.getTableColumnMetadata(props.stateColumn)?.modelType;
+
+      return StateType ? new StateType().tableName || undefined : undefined;
+    } catch {
+      return undefined;
+    }
+  }, [model, props.stateColumn]);
+
+  /*
    * On a private incident, alert or episode's page, what the reader holds
    * on it: its changes are offered only when a team of theirs that owns it
    * may make them (PrivateRecordScope).
@@ -281,14 +330,22 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
     useState<DeleteConfirmation | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [errorModalText, setErrorModalText] = useState<string>("");
+  /*
+   * What the Error dialog's failure was, said first when nobody explained
+   * it: its title, "Error", names nothing (#7680).
+   */
+  const [errorModalWhatFailed, setErrorModalWhatFailed] = useState<string>("");
   const [viewId, setViewId] = useState<string | null>(null);
   const [cause, setCause] = useState<{
     isLoading: boolean;
     text: string;
   } | null>(null);
-  const [logs, setLogs] = useState<{ isLoading: boolean; text: string } | null>(
-    null,
-  );
+  const [logs, setLogs] = useState<{
+    isLoading: boolean;
+    text: string;
+    // The check it kept was cut to its size limit (StoredCheckEvidence).
+    isTrimmed?: boolean | undefined;
+  } | null>(null);
 
   const queryKey: string = JSON.stringify(props.query);
 
@@ -314,11 +371,24 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       fields["createdByUser"] = { _id: true, name: true, email: true };
     }
 
+    if (props.pausedByColumn) {
+      fields[props.pausedByColumn] = true;
+    }
+
+    if (props.monitoringOffColumn) {
+      fields[props.monitoringOffColumn] = true;
+    }
+
     return {
       ...fields,
       ...((props.selectMoreFields as JSONObject | undefined) || {}),
     } as Select<TBaseModel>;
-  }, [props.stateColumn, model]);
+  }, [
+    props.stateColumn,
+    props.monitoringOffColumn,
+    props.pausedByColumn,
+    model,
+  ]);
 
   const sort: Sort<TBaseModel> = {
     startsAt: SortOrder.Descending,
@@ -491,6 +561,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         totalCount: Math.max(older.count, loaded.totalCount),
       });
     } catch (err) {
+      setErrorModalWhatFailed(
+        getLoadWhatFailed(translator, model.pluralName || singularName),
+      );
       setErrorModalText(API.getFriendlyMessage(err));
     }
 
@@ -551,11 +624,13 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         id: getRowId(row),
         statusKey: state["_id"] ? String(state["_id"]) : stateName,
         /*
-         * A status's name as the table's pill showed it: a built-in one in
-         * the reader's language, a project's own as it was typed.
+         * A status's name as the table's pill showed it, read by its list
+         * (Utils/DefaultRecordNames): a built-in one in the reader's
+         * language, a project's own as it was typed - a state named "Open"
+         * is "Open", never "Abrir".
          */
         name: stateName
-          ? translator.translateText(stateName) || stateName
+          ? translateRecordName(translator, stateTableName, stateName)
           : translator.translateText("Unknown status") || "Unknown status",
         color: state["color"]
           ? String(state["color"].toString())
@@ -564,6 +639,12 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         endsAt: readDate(readValue(row, "endsAt")),
         rank: props.getStateRank ? props.getStateRank(state) : undefined,
         changedBy: userName || undefined,
+        isMonitoringOff: props.monitoringOffColumn
+          ? readValue(row, props.monitoringOffColumn) === true
+          : undefined,
+        pausedBy: props.pausedByColumn
+          ? MonitorPausedByUtil.fromValue(readValue(row, props.pausedByColumn))
+          : undefined,
       });
     }
 
@@ -771,6 +852,30 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
   };
 
   // ---- the row's actions ---------------------------------------------------
+  const readColumns: (data: {
+    item: TBaseModel;
+    columns: Array<string>;
+  }) => Promise<Array<unknown>> = async (data: {
+    item: TBaseModel;
+    columns: Array<string>;
+  }): Promise<Array<unknown>> => {
+    const select: JSONObject = {};
+
+    for (const column of data.columns) {
+      select[column] = true;
+    }
+
+    const row: TBaseModel | null = await ModelAPI.getItem<TBaseModel>({
+      modelType: props.modelType,
+      id: new ObjectID(getRowId(data.item)),
+      select: select as Select<TBaseModel>,
+    });
+
+    return data.columns.map((column: string): unknown => {
+      return row ? readValue(row, column) : undefined;
+    });
+  };
+
   const readOneColumn: (data: {
     item: TBaseModel;
     column: string;
@@ -778,13 +883,12 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
     item: TBaseModel;
     column: string;
   }): Promise<unknown> => {
-    const row: TBaseModel | null = await ModelAPI.getItem<TBaseModel>({
-      modelType: props.modelType,
-      id: new ObjectID(getRowId(data.item)),
-      select: { [data.column]: true } as Select<TBaseModel>,
+    const [value]: Array<unknown> = await readColumns({
+      item: data.item,
+      columns: [data.column],
     });
 
-    return row ? readValue(row, data.column) : undefined;
+    return value;
   };
 
   const openCause: (item: TBaseModel) => void = (item: TBaseModel): void => {
@@ -794,20 +898,38 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
 
     setCause({ isLoading: true, text: "" });
 
-    readOneColumn({ item: item, column: props.causeColumn })
-      .then((value: unknown) => {
+    /*
+     * A page that words the cause gets the row's log with it: the check
+     * the change kept, whose findings its wording reads.
+     */
+    const wordCause:
+      | ((data: { cause: string; log: unknown }) => string)
+      | undefined = props.wordCause;
+    const columns: Array<string> =
+      wordCause && props.logColumn
+        ? [props.causeColumn, props.logColumn]
+        : [props.causeColumn];
+
+    readColumns({ item: item, columns: columns })
+      .then(([value, log]: Array<unknown>) => {
         const noCause: string = props.noCauseText || DEFAULT_NO_CAUSE_TEXT;
 
         setCause({
           isLoading: false,
-          // The cause is what was recorded; only our own words translate.
+          /*
+           * The cause is what was recorded: as stored, or in the reader's
+           * language where the page words it. No cause is our own words.
+           */
           text: value
-            ? String(value)
+            ? wordCause
+              ? wordCause({ cause: String(value), log: log })
+              : String(value)
             : translator.translateText(noCause) || noCause,
         });
       })
       .catch((err: unknown) => {
         setCause(null);
+        setErrorModalWhatFailed(getLoadWhatFailed(translator, "Cause"));
         setErrorModalText(API.getFriendlyMessage(err));
       });
   };
@@ -828,10 +950,12 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
           text: value
             ? JSON.stringify(value, null, 2)
             : translator.translateText(noLogs) || noLogs,
+          isTrimmed: StoredCheckEvidence.isTrimmed(value),
         });
       })
       .catch((err: unknown) => {
         setLogs(null);
+        setErrorModalWhatFailed(getLoadWhatFailed(translator, "Logs"));
         setErrorModalText(API.getFriendlyMessage(err));
       });
   };
@@ -932,6 +1056,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       refresh();
     } catch (err) {
       setItemToDelete(null);
+      setErrorModalWhatFailed(
+        getDeleteWhatFailed(translator, singularName || "Item"),
+      );
       setErrorModalText(API.getFriendlyMessage(err));
     }
 
@@ -1030,6 +1157,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
               props.isCreateable && createGate.show ? (
                 <Button
                   title={createButtonTitle}
+                  isTitleTranslated={true}
                   icon={IconProp.Add}
                   buttonStyle={ButtonStyleType.NORMAL}
                   disabled={createGate.disabled}
@@ -1111,10 +1239,10 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
               className="mt-3 text-xs text-red-700"
               data-testid={`${props.id}-refresh-error`}
             >
-              {translator.translateTemplate(
-                "Couldn't load this period. {{error}}",
-                { error: error },
-              )}
+              <ErrorSentence
+                template="Couldn't load this period. {{error}}"
+                error={error}
+              />
             </p>
           )}
         </div>
@@ -1127,6 +1255,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
             template: CREATE_NEW_TEMPLATE,
             itemName: singularName,
           })}
+          isTitleTranslated={true}
           name={`${props.name} > Create New ${singularName}`}
           submitButtonText={createButtonTitle}
           onClose={() => {
@@ -1163,30 +1292,42 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       {itemToDelete && (
         <ConfirmModal
           title={
-            deleteConfirmation?.title ||
-            translateNamedAction(translator, {
-              template: "Delete {{itemName}}",
-              itemName: singularName || "Item",
-            })
+            deleteConfirmation?.title
+              ? translator.translateText(deleteConfirmation.title) ||
+                deleteConfirmation.title
+              : translateNamedAction(translator, {
+                  template: "Delete {{itemName}}",
+                  itemName: singularName || "Item",
+                })
           }
+          isTitleTranslated={true}
           description={
-            deleteConfirmation?.description || (
-              <DeleteConfirmationMessage
-                kind="question"
-                name={getItemLabel(itemToDelete)}
-                typeLabel={singularName || "Item"}
-                warning={joinSentences(
-                  [
-                    getDeleteConsequence(model.tableName || "", translator),
-                    props.deleteConfirmationWarning
-                      ? translator.translateText(
-                          props.deleteConfirmationWarning,
-                        ) || props.deleteConfirmationWarning
-                      : "",
-                  ].filter(Boolean),
-                )}
-              />
-            )
+            <>
+              {deleteConfirmation?.description || (
+                <DeleteConfirmationMessage
+                  kind="question"
+                  name={getItemLabel(itemToDelete)}
+                  typeLabel={singularName || "Item"}
+                  warning={joinSentences(
+                    [
+                      getDeleteConsequence(model.tableName || "", translator),
+                      props.deleteConfirmationWarning
+                        ? translator.translateText(
+                            props.deleteConfirmationWarning,
+                          ) || props.deleteConfirmationWarning
+                        : "",
+                    ].filter(Boolean),
+                  )}
+                />
+              )}
+              {deleteConfirmation?.details ? (
+                <div className="mt-3" data-testid="delete-confirmation-details">
+                  {deleteConfirmation.details}
+                </div>
+              ) : (
+                <></>
+              )}
+            </>
           }
           isLoading={isDeleting}
           onClose={() => {
@@ -1204,6 +1345,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
         <ConfirmModal
           title="Error"
           description={errorModalText}
+          errorWhatFailed={errorModalWhatFailed || undefined}
           submitButtonText="Close"
           submitButtonType={ButtonStyleType.NORMAL}
           onSubmit={() => {
@@ -1245,6 +1387,9 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
       {logs && (
         <Modal
           title={props.logsTitle || DEFAULT_LOGS_TITLE}
+          isTitleTranslated={
+            Boolean(props.logsTitle) && props.isLogsTitleTranslated
+          }
           description={props.logsDescription}
           isLoading={logs.isLoading}
           modalWidth={ModalWidth.Large}
@@ -1254,6 +1399,7 @@ const ModelStatusTimeline: ModelStatusTimelineFunction = <
             setLogs(null);
           }}
         >
+          <TrimmedLogNote isTrimmed={Boolean(logs.isTrimmed)} />
           <SimpleLogViewer
             title={props.logViewerTitle || DEFAULT_LOG_VIEWER_TITLE}
             height="500px"

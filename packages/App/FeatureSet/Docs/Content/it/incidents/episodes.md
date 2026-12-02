@@ -25,7 +25,7 @@ Entrambe accettano fino a 100 incidenti selezionati. Il risultato dice quanti so
 
 ## Cosa fa l'aggiunta
 
-- **Una sola voce nel feed dell'episodio** nomina ogni incidente aggiunto: i primi 20 per numero e titolo, poi quanti altri. Viene pubblicata una sola volta nel canale Slack o Microsoft Teams dell'episodio, non una volta per incidente. Un incidente privato viene indicato solo con il suo numero.
+- **Una sola voce nel feed dell'episodio** nomina ogni incidente aggiunto: i primi 20 per numero e titolo, poi quanti altri. Viene pubblicata una sola volta nel canale Slack o Microsoft Teams dell'episodio, non una volta per incidente, e, per un episodio creato con quegli incidenti, segue lì il messaggio di creazione dell'episodio. Un incidente privato viene indicato solo con il suo numero.
 - **Il feed di ogni incidente** dice a quale episodio è stato aggiunto.
 - **La gravità dell'episodio** sale a quella dell'incidente più grave aggiunto a un episodio esistente, e non scende mai. Un nuovo episodio parte con la gravità che scegliete.
 - **Un episodio risolto resta risolto.** Aggiungervi incidenti non lo riapre, e l'aggiunta non cambia mai lo stato di un incidente.
@@ -37,7 +37,7 @@ In **Incidenti dei membri**, **Rimuovi** su una riga, o sulle righe selezionate 
 
 ## Un solo episodio per incidente
 
-Un incidente può far parte di più episodi contemporaneamente. Perché ogni incidente faccia parte al massimo di un episodio, attivate **Un incidente può far parte di un solo episodio** in **Incidenti → Impostazioni → Appartenenza agli episodi**. Per gli avvisi, l'interruttore è **Un avviso può far parte di un solo episodio**, in **Avvisi → Impostazioni → Appartenenza agli episodi**. Entrambi sono disattivati finché non li attivate, e solo i Project Owners e i Project Admins possono cambiarli.
+Un incidente può far parte di più episodi contemporaneamente. Perché ogni incidente faccia parte al massimo di un episodio, attivate **Un incidente può far parte di un solo episodio** in **Incidenti → Impostazioni → Appartenenza agli episodi**. Per gli avvisi, l'interruttore è **Un avviso può far parte di un solo episodio**, in **Avvisi → Impostazioni → Appartenenza agli episodi**. Entrambi sono disattivati finché non li attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarli.
 
 Finché è attivo, un incidente che fa parte di un episodio non viene aggiunto a nessun altro:
 
@@ -51,7 +51,7 @@ Attivarlo non toglie nessun incidente da un episodio: un incidente che fa già p
 
 ## Chi può aggiungere
 
-Per aggiungere serve il permesso di aggiungere incidenti a un episodio, che hanno i ruoli Project Owner, Project Admin, Project Member, Incident Admin e Incident Member, oltre a un ruolo personalizzato con Create Incident Episode Member. Potete aggiungere solo incidenti che potete vedere: un incidente privato può essere aggiunto solo dai suoi proprietari e dai proprietari e amministratori del progetto. Aggiungi a un nuovo episodio richiede anche il permesso di creare un episodio. Quando non potete usare un'azione, è bloccata e il suo suggerimento nomina il permesso che manca.
+Per aggiungere serve il permesso di aggiungere incidenti a un episodio, che hanno i ruoli Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore degli incidenti e Membro degli incidenti, oltre a un ruolo personalizzato con Create Incident Episode Member. Potete aggiungere solo incidenti che potete vedere: un incidente privato può essere aggiunto solo dai suoi proprietari e dai Proprietari del progetto e Amministratori del progetto. Aggiungi a un nuovo episodio richiede anche il permesso di creare un episodio. Quando non potete usare un'azione, è bloccata e il suo suggerimento nomina il permesso che manca.
 
 ## Con l'API
 
@@ -85,3 +85,11 @@ La risposta nomina ogni incidente inviato, una sola volta: aggiunto, già nell'e
 In un progetto in cui un incidente può far parte di un solo episodio, un incidente che fa parte di un altro episodio torna in `notAdded`, con `Already in another episode. An incident can be in only one episode in this project.` come motivo.
 
 Per gli avvisi, inviate `alertEpisodeId` e `alertIds` a `/api/alert-episode-member/add-alerts`. Per creare un episodio che contiene degli incidenti, inviate i loro ID con la richiesta che crea l'episodio, `POST /api/incident-episode`, come `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; per un episodio di avvisi, `POST /api/alert-episode` con `alertIdsToAdd`. Se uno di essi non può essere aggiunto, non viene creato alcun episodio.
+
+## Chi guida un episodio di incidenti
+
+La **Panoramica** di un episodio di incidenti indica nell'intestazione il suo **Comandante dell'incidente**, chi ha il ruolo principale del vostro progetto nei **Ruoli episodio** dell'episodio, accanto ai suoi **Proprietari**. Finché nessuno ha quel ruolo e l'episodio è aperto, **Assegna** apre subito sotto un elenco delle persone del vostro progetto. Finché l'episodio è aperto, il nome del comandante passa il ruolo a qualcun altro: puntatelo e sotto compare **Fai clic per riassegnare**, poi fate clic, o premete Invio su di esso, e chi scegliete prende il ruolo in un solo passaggio, sull'episodio e su ogni suo incidente. Passare un ruolo richiede il permesso di modificare i ruoli dell'episodio: i ruoli **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore degli incidenti** e **Membro degli incidenti**, oppure **Edit Incident Episode Role Member** in un ruolo personalizzato, quando il suo permesso raggiunge questo episodio. Per chiunque altro, e su un episodio risolto, il nome è testo semplice. Gli episodi di avvisi non hanno ruoli.
+
+## Scrivere la causa principale
+
+La pagina **Causa principale** di un episodio è dove scrivete perché è successo, una volta per tutti i suoi incidenti. Accanto alla causa principale traccia le metriche dietro l'episodio: quelle del suo primo incidente, il primo dichiarato, come le traccia la scheda della telemetria della **Panoramica** dell'episodio, attorno all'inizio dell'episodio e con i momenti dell'episodio stesso segnati. Scegliete un altro intervallo, trascinate su un grafico per ingrandirlo, o cambiate e aggiungete metriche lì stesso; l'indirizzo della pagina conserva ciò che avete cambiato, così un link alla pagina apre gli stessi grafici. Quando quell'incidente non ha conservato un'istantanea di un controllo delle metriche (uno dichiarato a mano su un monitor di metriche, per esempio), la pagina traccia le metriche di quel monitor come il monitor le legge ora, e lo dice. Un episodio il cui primo incidente non ha metriche dietro mostra solo la causa principale.

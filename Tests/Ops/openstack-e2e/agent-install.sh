@@ -147,11 +147,17 @@ wait_for() {
 }
 
 # says <file> <text>...: what a log or a script's output has to hold, word for word.
+# An empty text fails, and so does being given none (#11526): grep finds the
+# empty string in any file, so a text read from a variable that came out empty
+# (a container's name) checked nothing.
 says() {
   local file="$1" needle
   shift
+  [ "$#" -gt 0 ] || fail "says $(basename "$file"): no text to look for"
   for needle in "$@"; do
-    if grep -qF -- "$needle" "$file"; then
+    if [ -z "$needle" ]; then
+      fail "$(basename "$file"): the text to look for is empty, which any text holds"
+    elif grep -qF -- "$needle" "$file"; then
       pass "$(basename "$file") says: $needle"
     else
       fail "$(basename "$file") does not say: $needle"
@@ -162,8 +168,11 @@ says() {
 never_says() {
   local file="$1" needle
   shift
+  [ "$#" -gt 0 ] || fail "never_says $(basename "$file"): no text to look for"
   for needle in "$@"; do
-    if grep -qF -- "$needle" "$file"; then
+    if [ -z "$needle" ]; then
+      fail "$(basename "$file"): the text to look for is empty, which any text holds"
+    elif grep -qF -- "$needle" "$file"; then
       fail "$(basename "$file") says what it must not: $needle"
     else
       pass "$(basename "$file") does not say: $needle"
@@ -542,7 +551,7 @@ phase_plain_docker() {
     "Bytes are leaving the collector and the server is returning 2xx."
 
   section "troubleshoot.sh on a key OneUptime refuses"
-  as_plain "cd '$PLAIN_DIR'; sed -i \"s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY='$BAD_INGESTION_KEY'/\" .env; docker compose up -d" \
+  as_plain "cd '$PLAIN_DIR'; sed -i -E \"s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\\1='$BAD_INGESTION_KEY'/\" .env; grep -qF '$BAD_INGESTION_KEY' .env; docker compose up -d" \
     >"$PHASE_DIR/bad-key.log" 2>&1
   since="$(date +%s)"
   wait_for 140 "a batch with the bad key is refused" asked "$since" refused
@@ -553,7 +562,7 @@ phase_plain_docker() {
     "Collector reports send_failed" \
     "Exporting failed"
   holds_no_secret "$DOCTOR_LOG"
-  as_plain "cd '$PLAIN_DIR'; sed -i \"s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY='$INGESTION_KEY'/\" .env; docker compose up -d" \
+  as_plain "cd '$PLAIN_DIR'; sed -i -E \"s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\\1='$INGESTION_KEY'/\" .env; grep -qF '$INGESTION_KEY' .env; docker compose up -d" \
     >>"$PHASE_DIR/bad-key.log" 2>&1
   since="$(date +%s)"
   wait_reports "$since" 140 openstack_nova_
@@ -891,7 +900,8 @@ phase_without_docker() {
   sudo systemctl start "$EXPORTER_SERVICE"
 
   section "troubleshoot.sh on a key OneUptime refuses"
-  sudo sed -i "s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY=\"$BAD_INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo sed -i -E "s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\1=\"$BAD_INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo grep -qF "$BAD_INGESTION_KEY" "$DEFAULT_DIR/.env"
   sudo systemctl restart "$AGENT_SERVICE"
   since="$(date +%s)"
   wait_for 140 "a batch with the bad key is refused" asked "$since" refused
@@ -899,7 +909,8 @@ phase_without_docker() {
   (cd "$folder" && sudo bash troubleshoot.sh) </dev/null >"$PHASE_DIR/doctor-bad-key.log" 2>&1 || status=$?
   check_equal "troubleshoot.sh exits 1" 1 "$status"
   says "$PHASE_DIR/doctor-bad-key.log" "REJECTED the token" "ROOT CAUSE: the ingestion token is rejected by OneUptime." "Exporting failed"
-  sudo sed -i "s/^ONEUPTIME_TELEMETRY_INGESTION_KEY=.*/ONEUPTIME_TELEMETRY_INGESTION_KEY=\"$INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo sed -i -E "s/^(ONEUPTIME_(TELEMETRY_)?INGESTION_KEY)=.*/\1=\"$INGESTION_KEY\"/" "$DEFAULT_DIR/.env"
+  sudo grep -qF "$INGESTION_KEY" "$DEFAULT_DIR/.env"
   sudo systemctl restart "$AGENT_SERVICE"
 
   section "troubleshoot.sh on a setting the collector refuses to start with"
@@ -1036,6 +1047,9 @@ phase_clean_ubuntu() {
     "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus sudo curl ca-certificates && rm -rf /var/lib/apt/lists/* && useradd -m tester && echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester && chmod 0440 /etc/sudoers.d/tester"
 }
 
+# On an Ubuntu host, unload AppArmor's unix-chkpwd profile first, as the workflow does: it
+# attaches to the Rocky machine's unix_chkpwd too, and keeps it from reading /etc/shadow, so the
+# machine's sudo fails with "PAM account management error".
 ROCKY_MACHINE="dnf install -y systemd sudo tar gzip procps-ng diffutils shadow-utils ca-certificates && (command -v curl >/dev/null || dnf install -y curl-minimal || dnf install -y curl) && dnf clean all && systemctl mask dnf-makecache.timer dnf-makecache.service && useradd -m tester && echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester && chmod 0440 /etc/sudoers.d/tester"
 
 phase_clean_rocky() {

@@ -32,7 +32,7 @@ sequenceDiagram
     AB->>O: POST /api/microsoft-bot/messages
 ```
 
-Un Incoming Webhook ou une URL de workflow Teams ne remplace pas le point de terminaison de messagerie de ce bot.
+Un Incoming Webhook ou une URL de flux de travail Teams ne remplace pas le point de terminaison de messagerie de ce bot.
 
 Les appels vidéo (une réunion Teams pour un incident) n'utilisent pas ce bot : ils ont besoin de leur propre inscription d'application, décrite dans [Appels vidéo](/docs/workspace-connections/video-calls#connexion-en-un-clic-sur-un-serveur-auto-hébergé).
 
@@ -253,7 +253,7 @@ Les [paramètres d'accès au réseau privé](/docs/self-hosted/private-network-a
 
 ### Accès sortant et restrictions d'IP
 
-Autorisez la résolution DNS et le HTTPS sortant depuis l'application OneUptime. Elle utilise `graph.microsoft.com`, `login.microsoftonline.com`, les points de terminaison d'authentification et de canal du Bot Framework, et l'URL du service connecteur fournie pour une conversation. Le connecteur de repli du cloud commercial est `https://smba.trafficmanager.net/teams/` ; les URL de service des conversations peuvent différer. Appliquez les [recommandations de Microsoft sur le pare-feu](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) et examinez le trafic bloqué pendant les tests ; ceci n'est pas une liste exhaustive de noms d'hôte. Dans un [cloud du gouvernement américain](#clouds-du-gouvernement-américain), ce sont les hôtes propres à ce cloud.
+Autorisez la résolution DNS et le HTTPS sortant depuis l'application OneUptime. Elle utilise `graph.microsoft.com`, `login.microsoftonline.com`, les points de terminaison d'authentification et de canal du Bot Framework, et l'URL du service connecteur fournie pour une conversation. Le connecteur de repli du cloud commercial est `https://smba.trafficmanager.net/teams/` ; les URL de service des conversations peuvent différer. Appliquez les [recommandations de Microsoft sur le pare-feu](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0) et examinez le trafic bloqué pendant les tests ; ceci n'est pas une liste exhaustive de noms d'hôte. Dans un [cloud du gouvernement américain](#clouds-du-gouvernement-américain), ce sont les hôtes propres à ce cloud. Derrière un proxy sortant, le bot les joint tous par lui, sauf les hôtes de `NO_PROXY`, comme le reste du serveur : voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
 
 Microsoft ne prend pas en charge de listes fixes d'IP autorisées en entrée pour le Bot Framework, car ses adresses sources changent. Les plages d'IP des médias des clients Teams ne décrivent pas les sources des webhooks des bots. Gardez l'authentification du Bot Framework activée plutôt que de traiter une IP source comme une preuve d'identité.
 
@@ -422,5 +422,5 @@ Nous aimerions améliorer cette intégration : vos retours sont les bienvenus à
 :::cards
 - [Microsoft Teams](/docs/workspace-connections/microsoft-teams): Créer des règles de notification et des résumés pour le projet.
 - [Intégration Slack](/docs/self-hosted/slack-integration): Configurer aussi l'application Slack sur votre serveur.
-- [Accès au réseau privé](/docs/self-hosted/private-network-access): Permettre aux workflows et aux webhooks de joindre les outils internes.
+- [Accès au réseau privé](/docs/self-hosted/private-network-access): Permettre aux flux de travail et aux webhooks de joindre les outils internes.
 :::

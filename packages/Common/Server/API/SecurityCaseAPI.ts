@@ -3,9 +3,11 @@ import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
 import SecurityCase from "../../Models/DatabaseModels/SecurityCase";
 import SecurityDetection from "../../Models/DatabaseModels/SecurityDetection";
 import SecurityEvent from "../../Models/AnalyticsModels/SecurityEvent";
+import AggregationIntervalUtil from "../../Types/BaseDatabase/AggregationIntervalUtil";
 import Includes from "../../Types/BaseDatabase/Includes";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "../../Types/Date";
+import Timezone from "../../Types/Timezone";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -19,10 +21,12 @@ import SecurityCaseValues, {
 } from "../Utils/SecurityCase/SecurityCaseValues";
 import SecurityPlaybookRunStatus from "../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import {
+  CalendarDay,
   OverviewCaseRow,
   OverviewDetectionRow,
   SecurityOverviewMetrics,
   computeSecurityOverviewMetrics,
+  getLastCalendarDays,
 } from "../../Utils/SecurityCase/SecurityOverviewMetrics";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import IncidentSeverityService from "../Services/IncidentSeverityService";
@@ -84,6 +88,7 @@ import { TelemetryServiceFilter } from "../Utils/Telemetry/TelemetryReadScope";
 import {
   IncidentSecurityJson,
   ResourceSecurityJson,
+  ResourceSecurityScopeJson,
   SECURITY_CONNECTION_MAX_ENTITIES,
   SecurityConnectionKind,
   SecurityConnectionsJson,
@@ -93,7 +98,10 @@ import {
   SecurityEntity,
   readSecurityEntities,
 } from "../../Types/SecurityCase/SecurityEntity";
-import { SecurityLogResource } from "../../Utils/SecurityCase/SecurityConnectionMatch";
+import {
+  SecurityLogResource,
+  readSecurityLogOwners,
+} from "../../Utils/SecurityCase/SecurityConnectionMatch";
 import SecurityConnections from "../Utils/SecurityEvent/Connections/SecurityConnections";
 import SecurityTelemetryMentions from "../Utils/SecurityEvent/Connections/SecurityTelemetryMentions";
 import { getLogResourceKind } from "../Utils/SecurityEvent/Connections/SecurityConnectedRecords";
@@ -101,6 +109,25 @@ import ResourceSecurity from "../Utils/SecurityEvent/Connections/ResourceSecurit
 import IncidentSecurity from "../Utils/SecurityEvent/Connections/IncidentSecurity";
 import SecurityRiskiestEntitiesReader from "../Utils/SecurityEvent/EntityRisk/SecurityRiskiestEntities";
 import { SecurityRiskiestEntities } from "../../Types/SecurityCase/SecurityEntityRisk";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import logger from "../Utils/Logger";
+import SecurityCaseResponse, {
+  SECURITY_CASE_RESPONSE_NOT_STARTED_MESSAGES,
+  SecurityCaseResponseStartResult,
+} from "../Utils/AI/Security/Response/SecurityCaseResponse";
+import SecurityCaseResponseDecisions from "../Utils/AI/Security/Response/SecurityCaseResponseDecisions";
+import SecurityCaseResponseStatus from "../Utils/AI/Security/Response/SecurityCaseResponseStatus";
+import SecurityCaseAiHold from "../Utils/SecurityCase/SecurityCaseAiHold";
+import SecurityCaseAiAction from "../../Models/DatabaseModels/SecurityCaseAiAction";
+import SecurityCaseAiActionService from "../Services/SecurityCaseAiActionService";
+import {
+  SecurityAiOverviewActionRow,
+  SecurityAiOverviewCaseRow,
+  computeSecurityAiOverviewMeasures,
+} from "../../Utils/SecurityCase/SecurityAiOverviewMeasures";
+import DetectionRuleException from "../../Models/DatabaseModels/DetectionRuleException";
+import { SecurityCaseAiActionKind } from "../../Types/SecurityCase/SecurityCaseAi";
 
 // The overview's windows: cases over the last 30 days, detections over the last 14.
 export const SECURITY_OVERVIEW_CASE_WINDOW_IN_DAYS: number = 30;
@@ -237,6 +264,9 @@ function readWholeNumber(
  *                                          the logs and traces themselves
  *   POST /security-case/resource-security  what Security Events says about a
  *                                          host, cluster, service or member
+ *   POST /security-case/resource-security-scope
+ *                                          what a record's own Security
+ *                                          Events page reads under
  *   POST /security-case/incident-security  the cases behind an incident and
  *                                          naming what it affects
  *   POST /security-case/:caseId/declare-incident
@@ -281,7 +311,18 @@ export default class SecurityCaseAPI extends BaseAPI<
           return Response.sendJsonObjectResponse(
             req,
             res,
-            await this.getOverview({ projectId, props }),
+            await this.getOverview({
+              projectId,
+              props,
+              /*
+               * The reader's zone, which the page sends: the day bars
+               * count the reader's days (issue #7925). One the list does
+               * not name is dropped, and those days stay UTC's.
+               */
+              timezone: AggregationIntervalUtil.readRequestedTimezone(
+                readBody(req)["timezone"],
+              ),
+            }),
           );
         } catch (error) {
           next(error);
@@ -404,6 +445,8 @@ export default class SecurityCaseAPI extends BaseAPI<
               entities,
               time,
               logResources: readLogResources(body["logResources"]),
+              // The cloud resource and function whose own logs the event was read from (#10033).
+              logOwners: readSecurityLogOwners(body["logOwners"]),
               readLogResources: body["readLogResources"] === true,
               props,
             })) as unknown as JSONObject,
@@ -539,6 +582,65 @@ export default class SecurityCaseAPI extends BaseAPI<
       },
     );
 
+    /*
+     * A record's own Security Events page (issue #5769): the scope its
+     * explorer reads under - the events naming the record's identities, or
+     * read from its own logs. Takes the right to read security events, and
+     * the right to read the record.
+     */
+    this.router.post(
+      `${basePath}/resource-security-scope`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          this.assertCanReadSecurityEvents(props);
+
+          const body: JSONObject = readBody(req);
+          const kind: JSONValue | undefined = body["kind"];
+          const id: JSONValue | undefined = body["id"];
+
+          if (
+            typeof kind !== "string" ||
+            !(Object.values(SecurityConnectionKind) as Array<string>).includes(
+              kind,
+            )
+          ) {
+            throw new BadDataException("Name the kind of record to read.");
+          }
+
+          if (typeof id !== "string" || !ObjectID.isValidUUID(id)) {
+            throw new BadDataException("A valid record ID is required.");
+          }
+
+          const scope: ResourceSecurityScopeJson | null =
+            await ResourceSecurity.readScope({
+              projectId,
+              kind: kind as SecurityConnectionKind,
+              id: new ObjectID(id),
+              props,
+            });
+
+          if (!scope) {
+            throw new NotFoundException("This record could not be found.");
+          }
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            scope as unknown as JSONObject,
+          );
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
     // An incident's Security card: the case that declared it, and the cases naming what it affects.
     this.router.post(
       `${basePath}/incident-security`,
@@ -602,6 +704,7 @@ export default class SecurityCaseAPI extends BaseAPI<
       `${basePath}/:caseId/declare-incident`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const props: DatabaseCommonInteractionProps =
@@ -742,6 +845,7 @@ export default class SecurityCaseAPI extends BaseAPI<
       `${basePath}/setup/turn-on-recommended`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const props: DatabaseCommonInteractionProps =
@@ -810,6 +914,7 @@ export default class SecurityCaseAPI extends BaseAPI<
       `${basePath}/setup/test`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const props: DatabaseCommonInteractionProps =
@@ -908,6 +1013,7 @@ export default class SecurityCaseAPI extends BaseAPI<
       `${basePath}/:caseId/ai-triage/start`,
       UserMiddleware.getUserMiddleware,
       UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const props: DatabaseCommonInteractionProps =
@@ -1072,6 +1178,303 @@ export default class SecurityCaseAPI extends BaseAPI<
         }
       },
     );
+
+    /*
+     * The case's OneUptime AI card, as the responder's log (#10352):
+     * whether OneUptime AI works the case, what it did, asked about or
+     * left and why, and what stops Respond with AI
+     * (SecurityCaseResponseStatus). For whoever may read the case.
+     */
+    this.router.post(
+      `${basePath}/:caseId/ai-response`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: SecurityCase,
+            props,
+            errorMessage:
+              "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
+          });
+
+          const securityCaseId: ObjectID = await this.readCaseForTriage({
+            caseId: req.params["caseId"],
+            projectId,
+            props,
+          });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            await SecurityCaseResponseStatus.read({
+              projectId,
+              securityCaseId,
+            }),
+          );
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * Respond with AI: a person asks OneUptime AI to work the case, within
+     * what the project lets it do. It writes on the case as OneUptime AI,
+     * so it takes a case the person may change (readCaseToChange), and
+     * everything OneUptime AI needs (SecurityCaseResponse). Answers with
+     * the run, or 400 with what stopped it.
+     */
+    this.router.post(
+      `${basePath}/:caseId/ai-response/start`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          const securityCase: SecurityCase = await this.readCaseToWorkWithAi({
+            caseId: req.params["caseId"],
+            projectId,
+            props,
+          });
+
+          const result: SecurityCaseResponseStartResult =
+            await SecurityCaseResponse.startForPerson({
+              projectId,
+              securityCaseId: securityCase.id!,
+            });
+
+          if (!result.started) {
+            throw new BadDataException(
+              SECURITY_CASE_RESPONSE_NOT_STARTED_MESSAGES[result.code],
+            );
+          }
+
+          return Response.sendJsonObjectResponse(req, res, {
+            runId: result.runId.toString(),
+          });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * Take Over: OneUptime AI stops working the case, which is the
+     * person's. Takes a case the person may change.
+     */
+    this.router.post(
+      `${basePath}/:caseId/ai-response/take-over`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          const securityCase: SecurityCase = await this.readCaseToWorkWithAi({
+            caseId: req.params["caseId"],
+            projectId,
+            props,
+          });
+
+          const isTakenOver: boolean =
+            await SecurityCaseResponseDecisions.takeOver({
+              projectId,
+              securityCaseId: securityCase.id!,
+              props,
+            });
+
+          if (!isTakenOver) {
+            throw new BadDataException(
+              "OneUptime AI is not working this case.",
+            );
+          }
+
+          return Response.sendEmptySuccessResponse(req, res);
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * Page now (#10353): the people OneUptime AI holds a new case's alerts
+     * from while it responds first are alerted at once, and the playbooks'
+     * Page On-Call steps that waited page (SecurityCaseAiHold). It alerts
+     * people, so it takes a case the person may change, as working the case
+     * does. Answers 400 when the case is not held - OneUptime AI resolved
+     * it, or people were alerted already.
+     */
+    this.router.post(
+      `${basePath}/:caseId/ai-response/page-now`,
+      UserMiddleware.getUserMiddleware,
+      UserMiddleware.requireUserAuthentication,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertPermittedInProject({
+            databaseProps: props,
+            allowedPermissions: new SecurityCase().getUpdatePermissions(),
+            errorMessage:
+              "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
+          });
+
+          const caseId: string | undefined = req.params["caseId"];
+
+          if (!caseId || !ObjectID.isValidUUID(caseId)) {
+            throw new BadDataException("A valid case ID is required.");
+          }
+
+          const securityCase: SecurityCase = await this.readCaseToChange({
+            caseId: new ObjectID(caseId),
+            projectId,
+            props,
+          });
+
+          const isPaged: boolean = await SecurityCaseAiHold.pageNow({
+            projectId,
+            securityCaseId: securityCase.id!,
+            userId: props.userId,
+          });
+
+          if (!isPaged) {
+            throw new BadDataException(
+              "OneUptime AI is not holding this case's alerts any more, so there is nobody left to alert.",
+            );
+          }
+
+          return Response.sendEmptySuccessResponse(req, res);
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * A person's answer to what OneUptime AI asked on the card - take the
+     * case, mark a step done, an exception for the case's rule
+     * (SecurityCaseResponseDecisions). The rule's exception takes the
+     * right to create the rule's exceptions, and is created as the person;
+     * the rest take a case the person may change.
+     */
+    for (const decision of ["approve", "decline"] as const) {
+      this.router.post(
+        `${basePath}/:caseId/ai-response/actions/:actionId/${decision}`,
+        UserMiddleware.getUserMiddleware,
+        UserMiddleware.requireUserAuthentication,
+        ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
+        async (
+          req: ExpressRequest,
+          res: ExpressResponse,
+          next: NextFunction,
+        ) => {
+          try {
+            const props: DatabaseCommonInteractionProps =
+              await CommonAPI.getDatabaseCommonInteractionProps(req);
+            const projectId: ObjectID =
+              CommonAPI.assertAuthenticatedProjectMember(props);
+            const actionId: string | undefined = req.params["actionId"];
+
+            if (!actionId || !ObjectID.isValidUUID(actionId)) {
+              throw new BadDataException("A valid action ID is required.");
+            }
+
+            const securityCaseId: ObjectID = await this.readCaseForTriage({
+              caseId: req.params["caseId"],
+              projectId,
+              props,
+            });
+
+            const action: SecurityCaseAiAction =
+              await SecurityCaseResponseDecisions.readAskedAction({
+                projectId,
+                securityCaseId,
+                actionId: new ObjectID(actionId),
+              });
+
+            if (action.kind === SecurityCaseAiActionKind.OfferRuleException) {
+              CommonAPI.assertCanCreateTable({
+                modelType: DetectionRuleException,
+                props,
+                errorMessage:
+                  "Accepting or dismissing a rule's exception takes a role that can edit detection rules.",
+              });
+            } else {
+              await this.readCaseToWorkWithAi({
+                caseId: securityCaseId.toString(),
+                projectId,
+                props,
+              });
+            }
+
+            if (decision === "approve") {
+              await SecurityCaseResponseDecisions.approve({
+                projectId,
+                securityCaseId,
+                actionId: action.id!,
+                props,
+              });
+            } else {
+              await SecurityCaseResponseDecisions.decline({
+                projectId,
+                securityCaseId,
+                actionId: action.id!,
+                props,
+              });
+            }
+
+            return Response.sendEmptySuccessResponse(req, res);
+          } catch (error) {
+            next(error);
+          }
+        },
+      );
+    }
+  }
+
+  /*
+   * The case a person asks OneUptime AI to work, takes over, or answers
+   * OneUptime AI's question on: a case they may change, with a role that
+   * can work security cases.
+   */
+  private async readCaseToWorkWithAi(data: {
+    caseId: string | undefined;
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<SecurityCase> {
+    CommonAPI.assertPermittedInProject({
+      databaseProps: data.props,
+      allowedPermissions: new SecurityCase().getUpdatePermissions(),
+      errorMessage:
+        "Asking OneUptime AI to work a case takes a role that can work security cases.",
+    });
+
+    if (!data.caseId || !ObjectID.isValidUUID(data.caseId)) {
+      throw new BadDataException("A valid case ID is required.");
+    }
+
+    return await this.readCaseToChange({
+      caseId: new ObjectID(data.caseId),
+      projectId: data.projectId,
+      props: data.props,
+    });
   }
 
   /*
@@ -1183,17 +1586,31 @@ export default class SecurityCaseAPI extends BaseAPI<
   private async getOverview(data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    // The zone the reader's days are in; UTC's days when undefined.
+    timezone?: Timezone | undefined;
   }): Promise<JSONObject> {
     const { projectId, props } = data;
     const now: Date = OneUptimeDate.getCurrentDate();
-    const windowStart: Date = OneUptimeDate.addRemoveDays(
+    /*
+     * The last 30 and 14 days are the reader's 30 and 14 days, today's the
+     * last, a bar each, and every figure "in the window" counts them: from
+     * the reader's midnight 29 and 13 days before today's, stepped in their
+     * zone, so the same on every server (issue #8236). Read from now - 30 x
+     * 24 hours, the charts drew 31 and 15 bars, the first only the part of
+     * its day after that instant (issue #8474).
+     */
+    const caseDays: Array<CalendarDay> = getLastCalendarDays(
       now,
-      -SECURITY_OVERVIEW_CASE_WINDOW_IN_DAYS,
+      SECURITY_OVERVIEW_CASE_WINDOW_IN_DAYS,
+      data.timezone,
     );
-    const detectionWindowStart: Date = OneUptimeDate.addRemoveDays(
+    const detectionDays: Array<CalendarDay> = getLastCalendarDays(
       now,
-      -SECURITY_OVERVIEW_DETECTION_WINDOW_IN_DAYS,
+      SECURITY_OVERVIEW_DETECTION_WINDOW_IN_DAYS,
+      data.timezone,
     );
+    const windowStart: Date = new Date(caseDays[0]!.startMs);
+    const detectionWindowStart: Date = new Date(detectionDays[0]!.startMs);
 
     // The project's priorities and statuses: what the counts are by.
     const values: ProjectSecurityCaseValues =
@@ -1211,6 +1628,9 @@ export default class SecurityCaseAPI extends BaseAPI<
       containedAt: true,
       closedAt: true,
       mitreTactics: true,
+      // How OneUptime AI worked the window's cases (#10352).
+      aiTookCaseAt: true,
+      aiClosedAt: true,
     };
 
     const [
@@ -1219,12 +1639,14 @@ export default class SecurityCaseAPI extends BaseAPI<
       detections,
       waitingRuns,
       riskiestEntities,
+      aiActions,
     ]: [
       Array<SecurityCase>,
       Array<SecurityCase>,
       Array<SecurityDetection>,
       number,
       SecurityRiskiestEntities | null,
+      Array<SecurityCaseAiAction>,
     ] = await Promise.all([
       SecurityCaseService.findBy({
         query: {
@@ -1278,6 +1700,32 @@ export default class SecurityCaseAPI extends BaseAPI<
        * Null when it could not be read - the card says so, not the page.
        */
       SecurityRiskiestEntitiesReader.read({ projectId, props }),
+      /*
+       * OneUptime AI's actions of the window (#10352): what it asked people
+       * and what they undid, of the cases the reader may read.
+       */
+      SecurityCaseAiActionService.findBy({
+        query: {
+          projectId,
+          createdAt: QueryHelper.greaterThanEqualTo(windowStart),
+        },
+        select: {
+          _id: true,
+          status: true,
+          askedAt: true,
+          decidedAt: true,
+          undoneAt: true,
+        },
+        skip: 0,
+        limit: SECURITY_OVERVIEW_ROW_LIMIT,
+        props,
+      }).catch((error: unknown): Array<SecurityCaseAiAction> => {
+        logger.error(
+          `SecurityCaseAPI: could not read OneUptime AI's actions for the overview of project ${projectId.toString()}:`,
+        );
+        logger.error(error);
+        return [];
+      }),
     ]);
 
     const toCaseRow: (row: SecurityCase) => OverviewCaseRow = (
@@ -1315,6 +1763,7 @@ export default class SecurityCaseAPI extends BaseAPI<
       windowStart,
       detectionWindowStart,
       now,
+      timezone: data.timezone,
     });
 
     const myOpenCases: number = props.userId
@@ -1334,6 +1783,30 @@ export default class SecurityCaseAPI extends BaseAPI<
         casesInWindow.length >= SECURITY_OVERVIEW_ROW_LIMIT ||
         detections.length >= SECURITY_OVERVIEW_ROW_LIMIT,
       metrics: metrics as unknown as JSONObject,
+      // How OneUptime AI works the cases (#10352).
+      aiMeasures: computeSecurityAiOverviewMeasures({
+        cases: casesInWindow.map(
+          (row: SecurityCase): SecurityAiOverviewCaseRow => {
+            return {
+              createdAt: row.createdAt!,
+              containedAt: row.containedAt,
+              closedAt: row.closedAt,
+              aiTookCaseAt: row.aiTookCaseAt,
+              aiClosedAt: row.aiClosedAt,
+            };
+          },
+        ),
+        actions: aiActions.map(
+          (row: SecurityCaseAiAction): SecurityAiOverviewActionRow => {
+            return {
+              status: row.status || "",
+              askedAt: row.askedAt,
+              decidedAt: row.decidedAt,
+              undoneAt: row.undoneAt,
+            };
+          },
+        ),
+      }) as unknown as JSONObject,
       riskiestEntities: riskiestEntities as unknown as JSONObject | null,
       priorities: values.priorities.map(
         (priority: SecurityCasePriority): JSONObject => {

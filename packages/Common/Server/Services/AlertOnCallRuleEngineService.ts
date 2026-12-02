@@ -12,31 +12,95 @@ import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
 import { Indigo500 } from "../../Types/BrandColors";
 import ObjectID from "../../Types/ObjectID";
-import FeedMarkdown, {
-  MarkdownText,
-  mdText,
-} from "../../Utils/Markdown/FeedMarkdown";
+import { MarkdownText, mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
+import PostgresErrorTranslator from "../Utils/Database/PostgresErrorTranslator";
+import WorkspaceRecordOwners from "../Utils/Workspace/WorkspaceRecordOwners";
+import {
+  getOwnersMeetingRuleCriteriaOwnerFilter,
+  matchesRuleCriteriaOwnerFilter,
+} from "../../Utils/Rules/RuleCriteriaOwnerMatch";
+import RuleCriteria, {
+  RuleCriteriaFilter,
+} from "../../Types/Rules/RuleCriteria";
+import { getRuleCriteriaOwnerFieldsForModel } from "../../Types/Rules/RuleCriteriaFieldRegistry";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
 import OnCallRulePolicyScope from "../Utils/Rules/OnCallRulePolicyScope";
-import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLimits";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
+import RuleSetCache from "../Utils/Rules/RuleSetCache";
+import Select from "../Types/Database/Select";
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
+import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import OnCallRulePagingHoldUtil, {
   ON_CALL_RULE_WHEN_TO_PAGE_SELECT,
-  OnCallRulePagingHold,
   OnCallRulePagingHolds,
 } from "../Utils/OnCall/OnCallRulePagingHold";
+import {
+  ON_CALL_RULE_PAGE_AS_SELECT,
+  OnCallRulePageRoles,
+  OnCallRulesPaging,
+  getNoOnCallRulesPaging,
+  splitOnCallRulePolicies,
+} from "../Utils/OnCall/OnCallRulePageAs";
 import OnCallRuleWhenToPage from "../../Types/OnCallDutyPolicy/OnCallRuleWhenToPage";
 import AiFirstResponder from "../Utils/AI/FirstResponder/AiFirstResponder";
 import AiFirstResponderEligibility, {
   AiHoldDecision,
 } from "../Utils/AI/FirstResponder/AiFirstResponderEligibility";
+
+// Why the rules of an alert that changed run again (applyRulesToAlert).
+export interface AlertOnCallRuleChange {
+  // What changed, as the feed says it after "The alert now matches it:".
+  reason: string;
+  // Only the rules with an Alert Owner condition: its owners changed.
+  onlyOwnerRules?: boolean | undefined;
+}
+
+/*
+ * The ids of the people and teams that own an alert, as an Alert Owner
+ * condition matches them (WorkspaceRecordOwners, as a workspace rule's owner
+ * condition reads them): read the first time a rule asks, and kept for the
+ * other rules matched against the alert at the same time.
+ *
+ * An alert not saved yet has no owner rows. "When this goes down" asks
+ * about one a monitor would open (#9407), and hands in the owners its
+ * create will give it - the people and teams its criteria names, the
+ * network device's owners and whom its owner rules add, as owner rows are
+ * written: the members of the project and the project's teams
+ * (WhoIsToldService) - which are read instead. Without them it has none.
+ */
+export class AlertOwnerIdsReader {
+  private ownerIds: Promise<Array<string>> | null = null;
+
+  public constructor(
+    private readonly alert: Alert,
+    private readonly knownOwnerIds?: ReadonlyArray<string> | undefined,
+  ) {}
+
+  public read(): Promise<Array<string>> {
+    if (!this.ownerIds) {
+      const alertId: ObjectID | undefined = this.alert.id || undefined;
+
+      if (this.knownOwnerIds) {
+        this.ownerIds = Promise.resolve([...this.knownOwnerIds]);
+      } else {
+        this.ownerIds = alertId
+          ? WorkspaceRecordOwners.getOwnerIds({
+              recordKey: "alertId",
+              recordId: alertId,
+            })
+          : Promise.resolve([]);
+      }
+    }
+
+    return this.ownerIds;
+  }
+}
 
 class AlertOnCallRuleEngineServiceClass {
   /**
@@ -49,24 +113,36 @@ class AlertOnCallRuleEngineServiceClass {
    * rule that pages only during working hours, matched outside them, holds
    * its policies until they begin (OnCallRulePagingHold). The fan-out passes
    * each to executePolicy. A policy with no hold pages right away.
+   *
+   * `change` is for an alert that changed rather than was created: its
+   * owners did (AlertOnCallRulesOnOwnerChange). Only the rules with an
+   * Alert Owner condition are matched then (onlyOwnerRules) - nothing else
+   * the others match on changed - and the feed entry says the rule now
+   * matches the alert, and why. OneUptime AI responds first to new alerts
+   * only, so a rule set to After OneUptime AI pages right away.
    */
   @CaptureSpan()
   @RuleEvaluation()
   public async applyRulesToAlert(
     alert: Alert,
-  ): Promise<Map<string, OnCallRulePagingHold>> {
-    const noHolds: Map<string, OnCallRulePagingHold> = new Map<
-      string,
-      OnCallRulePagingHold
-    >();
+    change?: AlertOnCallRuleChange | undefined,
+  ): Promise<OnCallRulesPaging> {
+    const noHolds: OnCallRulesPaging = getNoOnCallRulesPaging();
 
     if (!alert.id || !alert.projectId) {
       return noHolds;
     }
 
     try {
-      const rules: Array<AlertOnCallRule> = await this.findEnabledRules(
-        alert.projectId,
+      /*
+       * The rules that match it and page a policy - the one matching "When
+       * this goes down" (WhoIsToldService) reads too, so what it shows a
+       * monitor's alerts would page is what they page.
+       */
+      const rules: Array<AlertOnCallRule> = await this.getMatchingRules(
+        alert,
+        undefined,
+        { onlyOwnerRules: Boolean(change?.onlyOwnerRules) },
       );
 
       if (rules.length === 0) {
@@ -77,6 +153,8 @@ class AlertOnCallRuleEngineServiceClass {
       const matchedRules: Array<AlertOnCallRule> = [];
       // When each matched rule lets its policies page: right away wins.
       const pagingHolds: OnCallRulePagingHolds = new OnCallRulePagingHolds();
+      // What each matched rule pages its policies as: responders win.
+      const pageRoles: OnCallRulePageRoles = new OnCallRulePageRoles();
       /*
        * Whether OneUptime AI may respond first to the alert: asked once, when
        * a rule set to After OneUptime AI matches it (AiFirstResponderEligibility).
@@ -84,17 +162,14 @@ class AlertOnCallRuleEngineServiceClass {
       let aiHold: AiHoldDecision | undefined = undefined;
 
       for (const rule of rules) {
-        const matches: boolean = await this.doesAlertMatchRule(alert, rule);
-        if (!matches) {
-          continue;
-        }
-
         if (rule.onCallDutyPolicies && rule.onCallDutyPolicies.length > 0) {
           if (
             rule.whenToPage === OnCallRuleWhenToPage.AfterOneUptimeAI &&
             !aiHold
           ) {
-            aiHold = await AiFirstResponderEligibility.decideForAlert(alert);
+            aiHold = change
+              ? { canHold: false }
+              : await AiFirstResponderEligibility.decideForAlert(alert);
           }
 
           pagingHolds.addRule(
@@ -103,6 +178,12 @@ class AlertOnCallRuleEngineServiceClass {
               return policy.id?.toString() || "";
             }),
             aiHold,
+          );
+          pageRoles.addRule(
+            rule,
+            rule.onCallDutyPolicies.map((policy: OnCallDutyPolicy): string => {
+              return policy.id?.toString() || "";
+            }),
           );
 
           let ruleAddedAny: boolean = false;
@@ -148,13 +229,31 @@ class AlertOnCallRuleEngineServiceClass {
       const merged: Array<OnCallDutyPolicy> = [
         ...(alert.onCallDutyPolicies || []),
       ];
-      const toAddIds: Array<string> = [];
 
-      for (const [policyId, policy] of matchedPolicies) {
-        if (!existingIds.has(policyId)) {
-          merged.push(policy);
-          toAddIds.push(policyId);
-        }
+      /*
+       * The responder policies are added to the alert; the observer
+       * policies are paged beside it (OnCallRulePageAs).
+       */
+      const { toAddPolicyIds, observerPolicyIds } = splitOnCallRulePolicies({
+        matchedPolicyIds: Array.from(matchedPolicies.keys()),
+        existingPolicyIds: existingIds,
+        roles: pageRoles,
+      });
+
+      /*
+       * Persist the new join rows so the alert detail UI shows the
+       * rule-attached policies alongside any manually-attached ones. A
+       * policy attached already by now - by the rules of an owner change
+       * that ran at the same moment (AlertOnCallRulesOnOwnerChange), or by
+       * the alert's creation - is left out: they page it.
+       */
+      const toAddIds: Array<string> = await this.attachPolicies({
+        alert: alert,
+        policyIds: toAddPolicyIds,
+      });
+
+      for (const policyId of toAddIds) {
+        merged.push(matchedPolicies.get(policyId)!);
       }
 
       /*
@@ -163,41 +262,28 @@ class AlertOnCallRuleEngineServiceClass {
        */
       alert.onCallDutyPolicies = merged;
 
-      /*
-       * Persist the new join rows so the alert detail UI shows the
-       * rule-attached policies alongside any manually-attached ones.
-       */
-      if (toAddIds.length > 0) {
-        try {
-          await AlertService.getRepository()
-            .createQueryBuilder()
-            .relation(Alert, "onCallDutyPolicies")
-            .of(alert.id.toString())
-            .add(toAddIds);
-        } catch (err) {
-          logger.warn(
-            `AlertOnCallRuleEngine: failed to persist join rows for alert ${alert.id}: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      }
-
       logger.debug(
         `AlertOnCallRuleEngine merged ${matchedPolicies.size} matched policies into alert ${alert.id}`,
         { projectId: alert.projectId.toString() } as LogAttributes,
       );
 
-      if (toAddIds.length > 0) {
+      if (toAddIds.length > 0 || observerPolicyIds.length > 0) {
         await this.createRuleExecutedFeedItem({
           alert,
           matchedRules,
           addedPolicyIds: toAddIds,
+          observerPolicyIds: observerPolicyIds,
+          ruleChange: change?.reason,
         });
       }
 
       // A rule set to After OneUptime AI that paged right away says why.
-      if (aiHold && !aiHold.canHold && aiHold.reason && toAddIds.length > 0) {
+      if (
+        aiHold &&
+        !aiHold.canHold &&
+        aiHold.reason &&
+        (toAddIds.length > 0 || observerPolicyIds.length > 0)
+      ) {
         await AiFirstResponder.sayWhyNotHeld({
           projectId: alert.projectId,
           alertId: alert.id,
@@ -206,7 +292,11 @@ class AlertOnCallRuleEngineServiceClass {
       }
 
       // A policy the alert had already pages as it always has: right away.
-      return pagingHolds.getHolds(toAddIds);
+      return {
+        addedPolicyIds: toAddIds,
+        observerPolicyIds: observerPolicyIds,
+        holds: pagingHolds.getHolds([...toAddIds, ...observerPolicyIds]),
+      };
     } catch (error) {
       logger.error(`Error applying alert on-call rules: ${error}`, {
         projectId: alert.projectId?.toString(),
@@ -240,6 +330,9 @@ class AlertOnCallRuleEngineServiceClass {
       return pagingNow;
     }
 
+    // Read once, by the first rule that asks who owns the alert.
+    const owners: AlertOwnerIdsReader = new AlertOwnerIdsReader(alert);
+
     for (const rule of await this.findEnabledRules(alert.projectId)) {
       if (
         !rule.onCallDutyPolicies ||
@@ -249,7 +342,7 @@ class AlertOnCallRuleEngineServiceClass {
         continue;
       }
 
-      if (!(await this.doesAlertMatchRule(alert, rule))) {
+      if (!(await this.doesAlertMatchRule(alert, rule, undefined, owners))) {
         continue;
       }
 
@@ -270,34 +363,208 @@ class AlertOnCallRuleEngineServiceClass {
     return pagingNow;
   }
 
-  // The project's enabled alert on-call rules, with what matching them needs.
+  /*
+   * The project's enabled rules that match the alert and page a policy, in
+   * the order they are read. Reads only: nothing is attached, paged or
+   * written. The engine pages what they name (applyRulesToAlert), and
+   * "When this goes down" (WhoIsToldService) shows them for an alert a
+   * monitor's criteria would open, held in memory - so the two answer from
+   * one matching and never disagree.
+   *
+   * `preloaded` is for a reader that asks about many alerts of one project
+   * at once (Setup health, #6812, through WhoIsToldService.resolveProject):
+   * the project's enabled rules, read once with readEnabledRules, and the
+   * monitors those alerts come from (MonitorRuleCriteriaCache.seed), so the
+   * matching reads nothing per alert. It is the same matching either way. A
+   * reader of one alert hands in only the cache - seeded with a monitor not
+   * saved yet, say - and the rules are read as ever.
+   *
+   * `options.ownerIds` are the owners of an alert not saved yet, as its
+   * create will give them (#9407): an Alert Owner condition is matched on
+   * them, as the real alert's is on its owner rows (AlertOwnerIdsReader).
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async getMatchingRules(
+    alert: Alert,
+    preloaded?:
+      | {
+          rules?: Array<AlertOnCallRule> | undefined;
+          monitorCache: MonitorRuleCriteriaCache;
+        }
+      | undefined,
+    options?: {
+      // Only the rules with an Alert Owner condition (applyRulesToAlert's change).
+      onlyOwnerRules?: boolean | undefined;
+      // Who will own an alert not saved yet, by id: people and teams alike.
+      ownerIds?: ReadonlyArray<string> | undefined;
+    },
+  ): Promise<Array<AlertOnCallRule>> {
+    if (!alert.projectId) {
+      return [];
+    }
+
+    const matching: Array<AlertOnCallRule> = [];
+
+    const rules: Array<AlertOnCallRule> =
+      preloaded?.rules || (await this.findEnabledRules(alert.projectId));
+
+    // Read once, by the first rule that asks who owns the alert.
+    const owners: AlertOwnerIdsReader = new AlertOwnerIdsReader(
+      alert,
+      options?.ownerIds,
+    );
+
+    for (const rule of rules) {
+      if (!rule.onCallDutyPolicies || rule.onCallDutyPolicies.length === 0) {
+        continue;
+      }
+
+      if (options?.onlyOwnerRules && !this.hasOwnerCondition(rule)) {
+        continue;
+      }
+
+      if (
+        await this.doesAlertMatchRule(
+          alert,
+          rule,
+          preloaded?.monitorCache,
+          owners,
+        )
+      ) {
+        matching.push(rule);
+      }
+    }
+
+    return matching;
+  }
+
+  /*
+   * Whether any of the project's enabled rules that page a policy asks who
+   * owns the alert: when none does, an owner change has nothing to run
+   * (AlertOnCallRulesOnOwnerChange). The rules are cached (RuleSetCache).
+   */
+  public async hasRulesWithOwnerCondition(
+    projectId: ObjectID,
+  ): Promise<boolean> {
+    return (await this.findEnabledRules(projectId)).some(
+      (rule: AlertOnCallRule): boolean => {
+        return (
+          Boolean(rule.onCallDutyPolicies?.length) &&
+          this.hasOwnerCondition(rule)
+        );
+      },
+    );
+  }
+
+  /*
+   * Whether a rule asks who owns the alert: an Alert Owner condition
+   * (RULE_CRITERIA_OWNER_FIELDS_BY_MODEL). The only rules an owner change
+   * can make match, or stop matching.
+   */
+  public hasOwnerCondition(rule: AlertOnCallRule): boolean {
+    const criteria: RuleCriteria | null | undefined = rule.criteria as
+      | RuleCriteria
+      | null
+      | undefined;
+
+    if (!criteria || !Array.isArray(criteria.filters)) {
+      return false;
+    }
+
+    const ownerFields: ReadonlyArray<string> =
+      getRuleCriteriaOwnerFieldsForModel("AlertOnCallRule");
+
+    return criteria.filters.some((filter: RuleCriteriaFilter): boolean => {
+      return ownerFields.includes(filter?.field);
+    });
+  }
+
+  /*
+   * THE OWNERS THAT MAKE A RULE MATCH (#9407): of an alert's owners, the
+   * people and teams an Alert Owner condition of the rule picks ("is any of
+   * Payments"), each once, in the order the conditions pick them - what
+   * "When this goes down" says made the rule match, as it names a label rule
+   * whose label did (#7212). None for a rule without such a condition, or
+   * one whose owner condition is "is none of": no owner makes that hold.
+   */
+  public getOwnersMakingRuleMatch(data: {
+    rule: AlertOnCallRule;
+    ownerIds: ReadonlyArray<string>;
+  }): Array<string> {
+    const criteria: RuleCriteria | null | undefined = data.rule.criteria as
+      | RuleCriteria
+      | null
+      | undefined;
+
+    if (!criteria || !Array.isArray(criteria.filters)) {
+      return [];
+    }
+
+    const ownerFields: ReadonlyArray<string> =
+      getRuleCriteriaOwnerFieldsForModel("AlertOnCallRule");
+    const met: Array<string> = [];
+
+    for (const filter of criteria.filters) {
+      if (!filter || !ownerFields.includes(filter.field)) {
+        continue;
+      }
+
+      for (const id of getOwnersMeetingRuleCriteriaOwnerFilter({
+        filter: filter,
+        ownerIds: data.ownerIds,
+      })) {
+        if (!met.includes(id)) {
+          met.push(id);
+        }
+      }
+    }
+
+    return met;
+  }
+
+  /*
+   * The project's enabled rules, read as getMatchingRules reads them: for a
+   * reader that matches many alerts against them (getMatchingRules'
+   * `preloaded`).
+   */
+  public async readEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertOnCallRule>> {
+    return await this.findEnabledRules(projectId);
+  }
+
+  // What matching the project's alert on-call rules needs of each.
+  private readonly ruleSelect: Select<AlertOnCallRule> = {
+    _id: true,
+    name: true,
+    criteria: true,
+    monitors: { _id: true },
+    alertSeverities: { _id: true },
+    alertLabels: { _id: true },
+    monitorLabels: { _id: true },
+    alertTitlePattern: true,
+    alertDescriptionPattern: true,
+    monitorNamePattern: true,
+    monitorDescriptionPattern: true,
+    onCallDutyPolicies: { _id: true },
+    ...ON_CALL_RULE_WHEN_TO_PAGE_SELECT,
+    ...ON_CALL_RULE_PAGE_AS_SELECT,
+  };
+
+  /*
+   * The project's enabled alert on-call rules, with what matching them
+   * needs: kept until any of the project's rules changes (RuleSetCache).
+   */
   private async findEnabledRules(
     projectId: ObjectID,
   ): Promise<Array<AlertOnCallRule>> {
-    const rules: Array<AlertOnCallRule> = await AlertOnCallRuleService.findBy({
-      query: {
+    const rules: Array<AlertOnCallRule> =
+      await RuleSetCache.findEnabledRules<AlertOnCallRule>({
+        service: AlertOnCallRuleService,
         projectId: projectId,
-        isEnabled: true,
-      },
-      props: { isRoot: true },
-      select: {
-        _id: true,
-        name: true,
-        criteria: true,
-        monitors: { _id: true },
-        alertSeverities: { _id: true },
-        alertLabels: { _id: true },
-        monitorLabels: { _id: true },
-        alertTitlePattern: true,
-        alertDescriptionPattern: true,
-        monitorNamePattern: true,
-        monitorDescriptionPattern: true,
-        onCallDutyPolicies: { _id: true },
-        ...ON_CALL_RULE_WHEN_TO_PAGE_SELECT,
-      },
-      limit: MAX_RULES_EVALUATED_PER_PROJECT,
-      skip: 0,
-    });
+        select: this.ruleSelect,
+      });
 
     logIfRuleReadWasTruncated({
       ruleKind: "AlertOnCallRule",
@@ -313,42 +580,61 @@ class AlertOnCallRuleEngineServiceClass {
     alert: Alert;
     matchedRules: Array<AlertOnCallRule>;
     addedPolicyIds: Array<string>;
+    // The policies paged as observers (OnCallRulePageAs), not attached.
+    observerPolicyIds: Array<string>;
+    // Why the rules ran again on a change, when they did.
+    ruleChange?: string | undefined;
   }): Promise<void> {
-    const { alert, matchedRules, addedPolicyIds } = data;
+    const { alert, matchedRules, addedPolicyIds, observerPolicyIds } = data;
     if (
       !alert.id ||
       !alert.projectId ||
       matchedRules.length === 0 ||
-      addedPolicyIds.length === 0
+      (addedPolicyIds.length === 0 && observerPolicyIds.length === 0)
     ) {
       return;
     }
 
     try {
-      const policyObjectIds: Array<ObjectID> = addedPolicyIds.map(
-        (id: string) => {
-          return new ObjectID(id);
-        },
-      );
+      const policyObjectIds: Array<ObjectID> = [
+        ...addedPolicyIds,
+        ...observerPolicyIds,
+      ].map((id: string) => {
+        return new ObjectID(id);
+      });
 
       const policies: Array<OnCallDutyPolicy> =
         await OnCallDutyPolicyService.findBy({
           query: {
             _id: QueryHelper.any(policyObjectIds),
           },
-          select: { name: true },
+          select: { _id: true, name: true },
           props: { isRoot: true },
           limit: LIMIT_MAX,
           skip: 0,
         });
 
-      const policyNames: Array<string> = policies
-        .map((p: OnCallDutyPolicy) => {
-          return p.name?.toString() || "";
-        })
-        .filter((n: string) => {
-          return n !== "";
-        });
+      const policyNameById: Map<string, string> = new Map<string, string>();
+
+      for (const policy of policies) {
+        const name: string = policy.name?.toString() || "";
+
+        if (policy.id && name) {
+          policyNameById.set(policy.id.toString(), name);
+        }
+      }
+
+      const namesOf: (ids: Array<string>) => Array<string> = (
+        ids: Array<string>,
+      ): Array<string> => {
+        return ids
+          .map((id: string): string => {
+            return policyNameById.get(id) || "";
+          })
+          .filter((name: string): boolean => {
+            return name !== "";
+          });
+      };
 
       const ruleNames: Array<string> = matchedRules
         .map((r: AlertOnCallRule) => {
@@ -364,10 +650,16 @@ class AlertOnCallRuleEngineServiceClass {
           ruleKind: "Alert On-Call Rule",
           ruleNames: ruleNames,
         },
-      )}\n\nAttached the following on-call ${
-        policyNames.length === 1 ? "policy" : "policies"
-      } to the alert:\n${FeedMarkdown.bulletList(policyNames, {
-        whenEmpty: "(no named policies)",
+      )}${
+        data.ruleChange
+          ? mdText`\n\nThe alert now matches ${
+              ruleNames.length > 1 ? "them" : "it"
+            }: ${data.ruleChange}.`
+          : ""
+      }\n\n${RuleFeedMarkdown.onCallRulePolicies({
+        recordNoun: "alert",
+        attachedPolicyNames: namesOf(addedPolicyIds),
+        observerPolicyNames: namesOf(observerPolicyIds),
       })}`;
 
       await AlertFeedService.createAlertFeedItem({
@@ -394,9 +686,28 @@ class AlertOnCallRuleEngineServiceClass {
   private async doesAlertMatchRule(
     alert: Alert,
     rule: AlertOnCallRule,
+    // A cache shared by many matchings (getMatchingRules' `preloaded`).
+    sharedMonitorCache?: MonitorRuleCriteriaCache | undefined,
+    // Who owns the alert, read once for every rule matched against it.
+    owners?: AlertOwnerIdsReader | undefined,
   ): Promise<boolean> {
+    const ownerIds: AlertOwnerIdsReader =
+      owners || new AlertOwnerIdsReader(alert);
+
     return await RuleCriteriaMatcher.matchesWithLegacy({
       rule,
+      /*
+       * Alert Owner (#9353): one of the people and teams picked is among the
+       * alert's owners, or none is - read when a rule asks, not before.
+       */
+      recordFields: {
+        alertOwners: async (filter: RuleCriteriaFilter): Promise<boolean> => {
+          return matchesRuleCriteriaOwnerFilter({
+            filter: filter,
+            ownerIds: await ownerIds.read(),
+          });
+        },
+      },
       legacyFields: [
         "monitors",
         "alertSeverities",
@@ -411,7 +722,11 @@ class AlertOnCallRuleEngineServiceClass {
       matchesLegacyRule: async (
         legacyRule: AlertOnCallRule,
       ): Promise<boolean> => {
-        return await this.doesAlertMatchLegacyRule(alert, legacyRule);
+        return await this.doesAlertMatchLegacyRule(
+          alert,
+          legacyRule,
+          sharedMonitorCache,
+        );
       },
     });
   }
@@ -419,6 +734,7 @@ class AlertOnCallRuleEngineServiceClass {
   private async doesAlertMatchLegacyRule(
     alert: Alert,
     rule: AlertOnCallRule,
+    sharedMonitorCache?: MonitorRuleCriteriaCache | undefined,
   ): Promise<boolean> {
     // Monitors: alert must come from one of the rule's monitors
     if (rule.monitors && rule.monitors.length > 0) {
@@ -479,15 +795,17 @@ class AlertOnCallRuleEngineServiceClass {
         return false;
       }
 
-      const monitor: Monitor | null = await MonitorService.findOneById({
-        id: alert.monitorId,
-        select: {
-          name: true,
-          description: true,
-          labels: { _id: true },
-        },
-        props: { isRoot: true },
-      });
+      const monitor: Monitor | null = sharedMonitorCache
+        ? await sharedMonitorCache.getMonitor(alert.monitorId)
+        : await MonitorService.findOneById({
+            id: alert.monitorId,
+            select: {
+              name: true,
+              description: true,
+              labels: { _id: true },
+            },
+            props: { isRoot: true },
+          });
 
       if (!monitor) {
         return false;
@@ -557,6 +875,47 @@ class AlertOnCallRuleEngineServiceClass {
     }
 
     return true;
+  }
+
+  /*
+   * Attaches each policy to the alert, one at a time, and hands back the
+   * ones the alert is to page: a policy attached to it already - attached
+   * by the rules of an owner change that ran at the same moment, or by the
+   * alert's creation (AlertOnCallRulesOnOwnerChange) - is the other's to
+   * page, so it is left out. Any other failure to attach a policy still
+   * pages it, as it always has: a page matters more than the alert's list.
+   */
+  private async attachPolicies(data: {
+    alert: Alert;
+    policyIds: Array<string>;
+  }): Promise<Array<string>> {
+    const toPage: Array<string> = [];
+
+    for (const policyId of data.policyIds) {
+      try {
+        await AlertService.getRepository()
+          .createQueryBuilder()
+          .relation(Alert, "onCallDutyPolicies")
+          .of(data.alert.id!.toString())
+          .add(policyId);
+
+        toPage.push(policyId);
+      } catch (err) {
+        if (PostgresErrorTranslator.isUniqueViolation(err)) {
+          continue;
+        }
+
+        logger.warn(
+          `AlertOnCallRuleEngine: failed to persist join row of policy ${policyId} for alert ${data.alert.id}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+
+        toPage.push(policyId);
+      }
+    }
+
+    return toPage;
   }
 
   private testRegex(

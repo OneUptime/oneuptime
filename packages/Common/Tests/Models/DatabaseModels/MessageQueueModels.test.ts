@@ -218,8 +218,6 @@ const MESSAGE_QUEUE_ROOT_ONLY_COLUMNS: Array<string> = [
   "archivedAt",
   "archivedByUser",
   "archivedByUserId",
-  "deletedByUser",
-  "deletedByUserId",
 ];
 
 const PERMISSION_PROPS: Array<PermissionProps> =
@@ -283,6 +281,13 @@ function manualCreateData(): MessageQueue {
   return data;
 }
 
+/*
+ * Who created the record is DatabaseService's to stamp, not the caller's to
+ * send (UserAttribution): the check of the record as written is told so, as
+ * DatabaseService tells it (columnsSetByServer).
+ */
+const STAMPED_BY_THE_SERVER: Array<string> = ["createdByUserId"];
+
 type CheckFunction = () => void;
 
 function checkCreate(
@@ -295,6 +300,7 @@ function checkCreate(
       modelType,
       data,
       makeProps(permissions),
+      STAMPED_BY_THE_SERVER,
     );
   };
 }
@@ -311,6 +317,7 @@ function checkColumns(
       data,
       makeProps(permissions),
       requestType,
+      STAMPED_BY_THE_SERVER,
     );
   };
 }
@@ -995,6 +1002,7 @@ describe("Queues (MessageQueue) models", () => {
       );
     });
 
+    // Queues' levels (#10289) follow the project-wide roles.
     test("table access control: Settings / project roles plus the granular MessageQueue permissions", () => {
       const writeRoles: Array<Permission> = [
         Permission.ProjectOwner,
@@ -1002,6 +1010,8 @@ describe("Queues (MessageQueue) models", () => {
         Permission.ProjectMember,
         Permission.SettingsAdmin,
         Permission.SettingsMember,
+        Permission.QueueAdmin,
+        Permission.QueueMember,
       ];
 
       expect(sorted(model.getCreatePermissions())).toEqual(
@@ -1023,6 +1033,9 @@ describe("Queues (MessageQueue) models", () => {
           Permission.SettingsMember,
           Permission.SettingsViewer,
           Permission.ReadMessageQueue,
+          Permission.QueueAdmin,
+          Permission.QueueMember,
+          Permission.QueueViewer,
         ]),
       );
     });
@@ -1058,12 +1071,13 @@ describe("Queues (MessageQueue) models", () => {
     );
 
     /*
-     * Who created, archived or deleted it is OneUptime's to say
-     * (UserAttribution): read as declared, written by no request, and
-     * computed, so DatabaseService's own stamps pass the column check while
-     * a value a request sends is taken out before the hooks run.
+     * Who created or archived it is OneUptime's to say (UserAttribution):
+     * read as declared, written by no request, and computed, so
+     * DatabaseService's own stamps pass the column check while a value a
+     * request sends is taken out before the hooks run. Who deleted it is
+     * no column at all: a queue is deleted outright (#10469).
      */
-    test("who created, archived or deleted it is written by no request", () => {
+    test("who created or archived it is written by no request", () => {
       const columns: Array<string> = UserAttribution.getColumns(model);
 
       expect(columns).toEqual(
@@ -1072,10 +1086,9 @@ describe("Queues (MessageQueue) models", () => {
           "createdByUserId",
           "archivedByUser",
           "archivedByUserId",
-          "deletedByUser",
-          "deletedByUserId",
         ]),
       );
+      expect(columns).not.toContain("deletedByUserId");
 
       for (const column of columns) {
         const accessControl: ColumnAccessControl = columnAccess(model, column);
@@ -1243,7 +1256,7 @@ describe("Queues (MessageQueue) models", () => {
         "discoverySource",
         "brokerAddress",
       ])(
-        "an update of %s is refused even for a project owner",
+        "an update of %s is refused even for a Project Owner",
         (column: string) => {
           const data: MessageQueue = new MessageQueue();
           (data as unknown as Record<string, unknown>)[column] = "x";
@@ -1301,7 +1314,6 @@ describe("Queues (MessageQueue) models", () => {
       for (const [property, idColumn] of [
         ["createdByUser", "createdByUserId"],
         ["archivedByUser", "archivedByUserId"],
-        ["deletedByUser", "deletedByUserId"],
       ] as Array<[string, string]>) {
         expect(relationArgs(MessageQueue, property).options.onDelete).toBe(
           "SET NULL",
@@ -1551,12 +1563,13 @@ describe("Queues (MessageQueue) models", () => {
           update: model.getUpdatePermissions(),
         });
 
-        // Rule tables: owners and admins write, members and viewers read.
+        // Rule tables: owners, admins and Queue Admin write, members and viewers read.
         expect(sorted(model.getCreatePermissions())).toEqual(
           sorted([
             Permission.ProjectOwner,
             Permission.ProjectAdmin,
             `CreateMessageQueue${kind}` as Permission,
+            Permission.QueueAdmin,
           ]),
         );
         expect(sorted(model.getReadPermissions())).toEqual(
@@ -1566,6 +1579,9 @@ describe("Queues (MessageQueue) models", () => {
             Permission.ProjectMember,
             Permission.Viewer,
             `ReadMessageQueue${kind}` as Permission,
+            Permission.QueueAdmin,
+            Permission.QueueMember,
+            Permission.QueueViewer,
           ]),
         );
         expect(model.enableWorkflowOn).toBeTruthy();
@@ -1787,7 +1803,8 @@ describe("Queues (MessageQueue) models", () => {
       }
     });
 
-    test("deletedBy columns are hidden on rule tables, like every rule table", () => {
+    // A rule is deleted outright, so nothing says who deleted one (#10469).
+    test("no rule table says who deleted a rule", () => {
       for (const modelType of [
         MessageQueueLabelRule,
         MessageQueueOwnerRule,
@@ -1795,11 +1812,7 @@ describe("Queues (MessageQueue) models", () => {
         const model: BaseModel = new modelType();
 
         for (const column of ["deletedByUser", "deletedByUserId"]) {
-          expect(columnAccess(model, column)).toEqual({
-            create: [],
-            read: [],
-            update: [],
-          });
+          expect([column, model.hasColumn(column)]).toEqual([column, false]);
         }
       }
     });

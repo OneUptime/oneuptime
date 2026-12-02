@@ -3,16 +3,27 @@ import SecurityTelemetrySource from "../../../Models/DatabaseModels/SecurityTele
 import {
   CLOUD_COSTS_INTERVAL_MS,
   CLOUD_SAVINGS_INTERVAL_MS,
-  CLOUD_COST_DEFAULT_CURRENCY,
   CloudAccountCostSummary,
   CloudAccountSavingsSummary,
   CloudCostState,
+  CloudResourceCostsStatus,
+  CloudSavingKind,
+  getCloudCostResourceKey,
   getCloudCostWindow,
   readCloudAccountCostSummary,
   readCloudAccountSavingsSummary,
   summarizeCloudAccountSavings,
 } from "../../../Types/Cloud/CloudCost";
+import { CloudCommitmentSummary } from "../../../Types/Cloud/CloudCommitments";
+import {
+  CloudCostBasis,
+  readCloudCostBases,
+} from "../../../Types/Cloud/CloudCostBasis";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
+import {
+  RESOURCE_COSTS_FIELD_KEY,
+  isCloudConnectionResourceCostsOn,
+} from "../../../Types/CloudConnection/CloudConnectionCatalog";
 import { CloudConnectionFailureKind } from "../../../Types/CloudConnection/CloudConnectionTest";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import { JSONObject } from "../../../Types/JSON";
@@ -25,10 +36,19 @@ import CloudAuditSecurityEvents, {
 import LlmProviderError from "../LlmObservability/LlmProviderError";
 import logger from "../Logger";
 import CloudBudgetEvaluator from "./CloudBudgetEvaluator";
+import CloudCommitmentAlertEvaluator from "./CloudCommitmentAlertEvaluator";
+import CloudCommitmentWriter, {
+  CloudCommitmentWriteResult,
+} from "./CloudCommitmentWriter";
+import CloudSavingsAiEngine from "../CloudSavings/CloudSavingsAiEngine";
+import CloudSavingsBillReader from "../CloudSavings/CloudSavingsBillReader";
 import CloudCostWriter, { CloudCostWriteResult } from "./CloudCostWriter";
 import CloudSavingsWriter, {
   CloudSavingsWriteResult,
 } from "./CloudSavingsWriter";
+import CloudRightSizingWriter, {
+  CloudRightSizingWriteResult,
+} from "./CloudRightSizingWriter";
 import CloudConnectionResourceSync, {
   CloudConnectionSyncResult,
 } from "./CloudConnectionResourceSync";
@@ -41,11 +61,13 @@ import {
   CloudConnectorTransport,
   CloudChangesResult,
   CloudCostAccountOutcome,
+  CloudCostRecord,
   CloudCostsResult,
   CloudInventoryAccount,
   CloudInventoryResult,
   CloudReadBudget,
   CloudSavingsResult,
+  readCloudSetting,
 } from "./CloudConnectorTypes";
 import CloudChangeRecorder, {
   CloudChangeRecordOutcome,
@@ -130,6 +152,64 @@ export const CLOUD_SAVINGS_MAX_DURATION_MS: number = 120 * 1000;
 export const CLOUD_COSTS_RETRY_MS: number = 60 * 60 * 1000;
 
 /*
+ * How long an account's last read of costs is remembered
+ * (costAccountsReadAt): one not read for this long has left the
+ * connection, and is read in full again if it comes back.
+ */
+export const CLOUD_COST_ACCOUNT_MEMORY_MS: number = 45 * 24 * 60 * 60 * 1000;
+
+/*
+ * Which reading of the costs this is (CloudConnectionPullState.costsVersion).
+ * 2: each cost keeps its tags. 3: each cost keeps its amortized and net
+ * figures beside its billed one (CloudCostBasis). A connection whose costs
+ * were read by an older one reads them as far back as a first read does,
+ * once, so the days already kept take what the newer reading keeps too.
+ */
+export const CLOUD_COSTS_READ_VERSION: number = 3;
+
+/*
+ * The costs given the tags OneUptime holds for the resources they are
+ * billed to (its inventory's), where the cloud's billing gave them none of
+ * its own - a Google Cloud billing export's labels are its own.
+ */
+export function tagCloudCostRecords(data: {
+  records: Array<CloudCostRecord>;
+  provider: string;
+  resources: Array<{
+    providerResourceId: string;
+    cloudTags: Record<string, string>;
+  }>;
+}): Array<CloudCostRecord> {
+  const tagsByKey: Map<string, Record<string, string>> = new Map();
+
+  for (const resource of data.resources) {
+    const key: string = getCloudCostResourceKey(
+      data.provider,
+      resource.providerResourceId,
+    );
+
+    if (key && Object.keys(resource.cloudTags || {}).length > 0) {
+      tagsByKey.set(key, resource.cloudTags);
+    }
+  }
+
+  return data.records.map((record: CloudCostRecord): CloudCostRecord => {
+    if (
+      !record.resourceId ||
+      (record.tags && Object.keys(record.tags).length > 0)
+    ) {
+      return record;
+    }
+
+    const tags: Record<string, string> | undefined = tagsByKey.get(
+      record.resourceId,
+    );
+
+    return tags ? { ...record, tags } : record;
+  });
+}
+
+/*
  * How long a lane may run: its own limit, or what is left before the
  * read's deadline when that is sooner - 0 when too little is left to start.
  */
@@ -156,6 +236,16 @@ export interface CloudChangesLaneOutcome {
   securityEventsStored?: number | undefined;
 }
 
+/*
+ * Accounts a read of costs brought in line together: over the same days,
+ * on the same bases (every basis when none are named).
+ */
+export interface CloudCostAccountGroup {
+  window: { start: Date; end: Date };
+  accounts: Set<string>;
+  bases?: Array<CloudCostBasis> | undefined;
+}
+
 export interface CloudCostsLaneOutcome {
   ran: boolean;
   warnings: Array<string>;
@@ -170,6 +260,8 @@ export interface CloudSavingsLaneOutcome {
   warnings: Array<string>;
   // Recommendations the accounts read now have.
   recommendations: number;
+  // Right-sizings OneUptime worked out itself, kept beside them.
+  rightSized?: number | undefined;
 }
 
 export interface CloudInventoryLaneOutcome {
@@ -503,11 +595,54 @@ export default class CloudConnectionLanes {
     }
   }
 
+  /*
+   * Whether the costs are read on this read: every account's, twelve hours
+   * after the last whole read; else the accounts the last read put off, once
+   * the time they may be read has come.
+   */
   public static isCostsDue(
     state: CloudConnectionPullState,
     now: Date,
   ): boolean {
+    return (
+      CloudConnectionLanes.isWholeCostsReadDue(state, now) ||
+      CloudConnectionLanes.isPendingCostsDue(state, now)
+    );
+  }
+
+  // Every account's costs: twelve hours after the last whole read.
+  public static isWholeCostsReadDue(
+    state: CloudConnectionPullState,
+    now: Date,
+  ): boolean {
     return isOlderThan(state.costsReadAt, CLOUD_COSTS_INTERVAL_MS, now);
+  }
+
+  // The accounts the last read put off, from the time they may be read.
+  public static isPendingCostsDue(
+    state: CloudConnectionPullState,
+    now: Date,
+  ): boolean {
+    const pending: CloudConnectionPullState["costsPending"] =
+      state.costsPending;
+
+    if (!pending || pending.accounts.length === 0) {
+      return false;
+    }
+
+    const at: number = Date.parse(pending.at);
+
+    return !Number.isFinite(at) || at <= now.getTime();
+  }
+
+  /*
+   * Whether a read of costs goes back as far as a first read: never read,
+   * or read by an older reading of the costs (CLOUD_COSTS_READ_VERSION).
+   */
+  public static isFirstCostsRead(state: CloudConnectionPullState): boolean {
+    return (
+      !state.costsReadAt || (state.costsVersion || 1) < CLOUD_COSTS_READ_VERSION
+    );
   }
 
   public static isSavingsDue(
@@ -577,13 +712,165 @@ export default class CloudConnectionLanes {
   }
 
   /*
+   * The accounts a read wrote, by the days each was read over and the bases
+   * it brought: an account's own first read covers more days than the read
+   * was asked for, and each group is brought in line over its own days -
+   * never over another's, which would take back the days it did not read -
+   * and on its own bases, the others kept as they are (an Azure
+   * subscription between its daily reads of actual cost).
+   */
+  public static groupCostAccountsByWindow(data: {
+    outcomes: Array<CloudCostAccountOutcome>;
+    window: { start: Date; end: Date };
+  }): Array<CloudCostAccountGroup> {
+    const groups: Map<string, CloudCostAccountGroup> = new Map();
+
+    for (const outcome of data.outcomes) {
+      if (outcome.state !== CloudCostState.Reading) {
+        continue;
+      }
+
+      const window: { start: Date; end: Date } = outcome.window || data.window;
+      const bases: Array<CloudCostBasis> | undefined = readCloudCostBases(
+        outcome.bases,
+      );
+      const key: string = `${window.start.getTime()}|${window.end.getTime()}|${(
+        bases || []
+      ).join(",")}`;
+      const group: CloudCostAccountGroup = groups.get(key) || {
+        window,
+        accounts: new Set<string>(),
+        ...(bases ? { bases } : {}),
+      };
+
+      group.accounts.add(outcome.accountId.trim().toLowerCase());
+      groups.set(key, group);
+    }
+
+    return Array.from(groups.values());
+  }
+
+  /*
+   * When a queued account's costs are read: at the connection's first read
+   * from the time it may be read (its reads come every readIntervalMs from
+   * now), or at that time when the interval is not known.
+   */
+  public static getQueuedCostsReadAt(data: {
+    retryAt: string | undefined;
+    now: Date;
+    readIntervalMs?: number | undefined;
+  }): string {
+    const retryAt: number = Date.parse(data.retryAt || "");
+    const from: number = Number.isFinite(retryAt)
+      ? Math.max(retryAt, data.now.getTime())
+      : data.now.getTime();
+    const interval: number = data.readIntervalMs || 0;
+
+    if (interval <= 0) {
+      return new Date(from).toISOString();
+    }
+
+    const reads: number = Math.max(
+      1,
+      Math.ceil((from - data.now.getTime()) / interval),
+    );
+
+    return new Date(data.now.getTime() + reads * interval).toISOString();
+  }
+
+  /*
+   * What a read of costs got to, kept on the connection once its costs are
+   * written: when each account it read was read, and the accounts it put
+   * off with the earliest time one may be read (costsPending) - none left,
+   * none pending. An account not read for CLOUD_COST_ACCOUNT_MEMORY_MS is
+   * forgotten: it has left the connection.
+   */
+  public static keepCostProgress(data: {
+    state: CloudConnectionPullState;
+    outcomes: Array<CloudCostAccountOutcome>;
+    now: Date;
+  }): void {
+    const readAt: Record<string, string> = {};
+
+    for (const [accountId, at] of Object.entries(
+      data.state.costAccountsReadAt || {},
+    )) {
+      if (!isOlderThan(at, CLOUD_COST_ACCOUNT_MEMORY_MS, data.now)) {
+        readAt[accountId] = at;
+      }
+    }
+
+    for (const outcome of data.outcomes) {
+      if (outcome.state === CloudCostState.Reading) {
+        readAt[outcome.accountId.trim().toLowerCase()] = data.now.toISOString();
+      }
+    }
+
+    if (Object.keys(readAt).length > 0) {
+      data.state.costAccountsReadAt = readAt;
+    } else {
+      delete data.state.costAccountsReadAt;
+    }
+
+    const queued: Array<CloudCostAccountOutcome> = data.outcomes.filter(
+      (outcome: CloudCostAccountOutcome): boolean => {
+        return outcome.state === CloudCostState.Queued;
+      },
+    );
+
+    if (queued.length === 0) {
+      delete data.state.costsPending;
+      return;
+    }
+
+    const times: Array<number> = queued
+      .map((outcome: CloudCostAccountOutcome): number => {
+        return Date.parse(outcome.retryAt || "");
+      })
+      .filter((time: number): boolean => {
+        return Number.isFinite(time);
+      });
+
+    data.state.costsPending = {
+      accounts: queued.map((outcome: CloudCostAccountOutcome): string => {
+        return outcome.accountId.trim().toLowerCase();
+      }),
+      at: new Date(
+        times.length > 0 ? Math.min(...times) : data.now.getTime(),
+      ).toISOString(),
+    };
+  }
+
+  /*
+   * A read that carried on with the accounts put off and failed as a whole
+   * is tried again within CLOUD_COSTS_RETRY_MS, as a whole read is: the
+   * accounts stay pending, and the twelve-hour beat stays as it was.
+   */
+  private static retryPendingSoon(
+    state: CloudConnectionPullState,
+    now: Date,
+  ): void {
+    if (state.costsPending) {
+      state.costsPending = {
+        ...state.costsPending,
+        at: new Date(now.getTime() + CLOUD_COSTS_RETRY_MS).toISOString(),
+      };
+    }
+  }
+
+  /*
    * What the connection's accounts cost, when it is due: read from the
    * cloud's billing, kept exactly (CloudCostWriter), each account's summary
    * written, and the project's budgets checked against it. A first read
-   * goes back further than the ones after it (getCloudCostWindow). An
-   * account whose costs could not be read keeps the figures it had, and its
-   * summary says why. A refused credential fails the read; any other
-   * failure is a warning, tried again within the hour.
+   * goes back further than the ones after it (getCloudCostWindow), and so
+   * does an account's own first read, for a cloud read account by account.
+   * An account whose costs could not be read keeps the figures it had, and
+   * its summary says why. One its cloud's rate limit put off (queued) keeps
+   * its figures and is read at the first read from when it may be - the
+   * read carries on with it there, and the next whole read is still twelve
+   * hours after this one; until it has figures, its summary says when. A
+   * refused credential fails the read; any other failure is a warning,
+   * tried again within the hour.
    */
   public static async runCosts(data: {
     projectId: ObjectID;
@@ -597,6 +884,8 @@ export default class CloudConnectionLanes {
     clock?: (() => Date) | undefined;
     deadlineMs: number;
     sleep?: ((milliseconds: number) => Promise<void>) | undefined;
+    // How often the connection is read: when a queued account is read next.
+    readIntervalMs?: number | undefined;
   }): Promise<CloudCostsLaneOutcome> {
     const durationMs: number = getLaneDurationMs({
       maxDurationMs: CLOUD_COSTS_MAX_DURATION_MS,
@@ -612,18 +901,27 @@ export default class CloudConnectionLanes {
       return { ran: false, warnings: [], rowsWritten: 0, accountsRead: 0 };
     }
 
-    const window: { start: Date; end: Date } = getCloudCostWindow({
+    // Every account's, or only the ones the last read put off.
+    const isWholeRead: boolean = CloudConnectionLanes.isWholeCostsReadDue(
+      data.state,
+      data.now,
+    );
+    const pendingAccounts: Array<string> | undefined = isWholeRead
+      ? undefined
+      : data.state.costsPending?.accounts;
+    let window: { start: Date; end: Date } = getCloudCostWindow({
       now: data.now,
-      isFirstRead: !data.state.costsReadAt,
+      isFirstRead: CloudConnectionLanes.isFirstCostsRead(data.state),
     });
 
     let read: CloudCostsResult;
+    let linked: Awaited<
+      ReturnType<typeof CloudConnectionResourceSync.loadLinked>
+    > = [];
 
     try {
       // A cost given by resource but not by Region takes its resource's.
-      const linked: Awaited<
-        ReturnType<typeof CloudConnectionResourceSync.loadLinked>
-      > = await CloudConnectionResourceSync.loadLinked({
+      linked = await CloudConnectionResourceSync.loadLinked({
         projectId: data.projectId,
         connectionId: data.connectionId,
       });
@@ -645,13 +943,22 @@ export default class CloudConnectionLanes {
         }),
         start: window.start,
         end: window.end,
+        firstReadWindow: getCloudCostWindow({
+          now: data.now,
+          isFirstRead: true,
+        }),
+        ...(pendingAccounts ? { accounts: pendingAccounts } : {}),
       });
     } catch (error) {
       if (isRefusedCredential(error)) {
         throw error;
       }
 
-      CloudConnectionLanes.retrySoon(data.state, "costsReadAt", data.now);
+      if (isWholeRead) {
+        CloudConnectionLanes.retrySoon(data.state, "costsReadAt", data.now);
+      } else {
+        CloudConnectionLanes.retryPendingSoon(data.state, data.now);
+      }
 
       return {
         ran: true,
@@ -668,6 +975,35 @@ export default class CloudConnectionLanes {
     let rowsWritten: number = 0;
     let accountsRead: number = 0;
 
+    /*
+     * A connector that read further back than asked (AWS's first read of
+     * costs per resource) covers more days: the writer brings those in line.
+     */
+    if (
+      read.window &&
+      read.window.start.getTime() < window.start.getTime() &&
+      read.window.end.getTime() === window.end.getTime()
+    ) {
+      window = { start: read.window.start, end: read.window.end };
+    }
+
+    // Whether the connection reads costs per resource (AWS's setting).
+    const isResourceCostsOn: boolean =
+      data.provider === CloudProvider.AWS &&
+      isCloudConnectionResourceCostsOn(
+        readCloudSetting(data.settings.config, RESOURCE_COSTS_FIELD_KEY),
+      );
+    const resourceStatuses: Map<string, CloudResourceCostsStatus> = new Map();
+
+    for (const outcome of read.resourceCosts || []) {
+      resourceStatuses.set(
+        outcome.accountId.trim().toLowerCase(),
+        outcome.message
+          ? { state: outcome.state, message: outcome.message }
+          : { state: outcome.state },
+      );
+    }
+
     try {
       const rows: Map<string, CloudAccount> =
         await CloudConnectionLanes.loadAccountRows({
@@ -677,21 +1013,34 @@ export default class CloudConnectionLanes {
       const readAccounts: Set<string> = CloudConnectionLanes.readAccounts(
         read.accounts,
       );
-
-      const written: CloudCostWriteResult = await CloudCostWriter.write({
-        target: {
-          projectId: data.projectId,
-          connectionId: data.connectionId,
-          provider: data.provider,
-          accountRows: CloudConnectionLanes.toRowIds(rows),
-        },
-        window,
+      // Each cost with its resource's tags, where its billing named none.
+      const records: Array<CloudCostRecord> = tagCloudCostRecords({
         records: read.records,
-        accountsRead: readAccounts,
-        now: data.now,
+        provider: data.provider,
+        resources: linked,
       });
 
-      rowsWritten = written.rowsWritten;
+      // Each account's days brought in line: an account's first read over its own.
+      for (const group of CloudConnectionLanes.groupCostAccountsByWindow({
+        outcomes: read.accounts,
+        window,
+      })) {
+        const written: CloudCostWriteResult = await CloudCostWriter.write({
+          target: {
+            projectId: data.projectId,
+            connectionId: data.connectionId,
+            provider: data.provider,
+            accountRows: CloudConnectionLanes.toRowIds(rows),
+          },
+          window: group.window,
+          records,
+          accountsRead: group.accounts,
+          bases: group.bases,
+          now: data.now,
+        });
+
+        rowsWritten += written.rowsWritten;
+      }
 
       // Each account's summary: its figures, or why they could not be read.
       const summaries: Map<string, CloudAccountCostSummary> =
@@ -717,13 +1066,19 @@ export default class CloudConnectionLanes {
         }
 
         let summary: CloudAccountCostSummary | undefined;
+        const previous: CloudAccountCostSummary | null =
+          readCloudAccountCostSummary(row.costSummary);
 
         if (outcome.state === CloudCostState.Reading) {
           summary = summaries.get(row.id.toString());
           accountsRead++;
+        } else if (
+          outcome.state === CloudCostState.Queued &&
+          previous?.state === CloudCostState.Reading
+        ) {
+          // Its figures still hold, and still count, while its next read waits.
+          continue;
         } else {
-          const previous: CloudAccountCostSummary | null =
-            readCloudAccountCostSummary(row.costSummary);
           summary = {
             ...(previous || {
               currency: "USD",
@@ -738,12 +1093,33 @@ export default class CloudConnectionLanes {
             }),
             state: outcome.state,
             message: outcome.message,
+            nextReadAt:
+              outcome.state === CloudCostState.Queued
+                ? CloudConnectionLanes.getQueuedCostsReadAt({
+                    retryAt: outcome.retryAt,
+                    now: data.now,
+                    readIntervalMs: data.readIntervalMs,
+                  })
+                : undefined,
           };
         }
 
         if (!summary) {
           continue;
         }
+
+        /*
+         * Whether its costs per resource could be read: this read's word,
+         * else - read once a day - the last one's, while the setting is on.
+         */
+        const resources: CloudResourceCostsStatus | undefined =
+          resourceStatuses.get(outcome.accountId.trim().toLowerCase()) ||
+          (isResourceCostsOn
+            ? readCloudAccountCostSummary(row.costSummary)?.resources
+            : undefined);
+
+        // Left out when the setting is off: nothing to say of resources.
+        summary = { ...summary, resources };
 
         await CloudAccountService.updateOneById({
           id: row.id,
@@ -758,12 +1134,32 @@ export default class CloudConnectionLanes {
         "Could not keep the accounts' costs: " +
           (error instanceof Error ? error.message : String(error)),
       );
-      CloudConnectionLanes.retrySoon(data.state, "costsReadAt", data.now);
+
+      if (isWholeRead) {
+        CloudConnectionLanes.retrySoon(data.state, "costsReadAt", data.now);
+      } else {
+        CloudConnectionLanes.retryPendingSoon(data.state, data.now);
+      }
 
       return { ran: true, warnings, rowsWritten, accountsRead };
     }
 
-    data.state.costsReadAt = data.now.toISOString();
+    // What the read got to, now that its costs are kept.
+    CloudConnectionLanes.keepCostProgress({
+      state: data.state,
+      outcomes: read.accounts,
+      now: data.now,
+    });
+
+    if (isWholeRead) {
+      data.state.costsReadAt = data.now.toISOString();
+      data.state.costsVersion = CLOUD_COSTS_READ_VERSION;
+    }
+
+    // The costs per resource read, now kept: read again a day later.
+    if (read.resourceCostsReadAt) {
+      data.state.resourceCostsReadAt = read.resourceCostsReadAt;
+    }
 
     // The project's budgets, against what its accounts cost now.
     try {
@@ -776,6 +1172,15 @@ export default class CloudConnectionLanes {
           (error instanceof Error ? error.message : String(error)),
       );
     }
+
+    /*
+     * The changes made for savings, read against the bill now read (#11010):
+     * a saving is said realised only once the bill shows it. Never throws.
+     */
+    await CloudSavingsBillReader.measureProject({
+      projectId: data.projectId,
+      now: data.now,
+    });
 
     return { ran: true, warnings, rowsWritten, accountsRead };
   }
@@ -876,9 +1281,63 @@ export default class CloudConnectionLanes {
       });
 
       /*
-       * Each account's summary: what its recommendations save now, or -
-       * when they could not be read - what it had, with why.
+       * OneUptime's own right-sizing, from its readings of the CPU and
+       * memory of what no recommender speaks for: after the recommender,
+       * so a resource it now covers is left to it. Never throws.
        */
+      const rightSizing: CloudRightSizingWriteResult =
+        await CloudRightSizingWriter.run({
+          projectId: data.projectId,
+          connectionId: data.connectionId,
+          provider: data.provider,
+          accountRows: CloudConnectionLanes.toRowIds(rows),
+          now: data.now,
+        });
+
+      /*
+       * Each account's summary, from every way to spend less it now holds:
+       * its recommender's and OneUptime's own. One whose recommender could
+       * not be read keeps what it had - its rows stay - with why.
+       */
+      const stored: Map<
+        string,
+        Array<{
+          monthlySavings: number;
+          currency: string;
+          kind: CloudSavingKind;
+        }>
+      > = await CloudSavingsWriter.loadSavingsByAccount({
+        projectId: data.projectId,
+        cloudAccountIds: read.accounts
+          .map((outcome: CloudCostAccountOutcome): ObjectID | null => {
+            return rows.get(outcome.accountId.trim().toLowerCase())?.id || null;
+          })
+          .filter((id: ObjectID | null): boolean => {
+            return Boolean(id);
+          }) as Array<ObjectID>,
+      });
+
+      // Each account's commitments, as this read found them.
+      const commitments: Map<string, CloudCommitmentSummary> = new Map();
+
+      for (const entry of read.commitments || []) {
+        commitments.set(
+          entry.accountId.trim().toLowerCase(),
+          read.commitmentInventory
+            ? {
+                ...entry.summary,
+                // Whether the commitments themselves could be listed, and what was left out.
+                inventory: {
+                  state: read.commitmentInventory.state,
+                  ...(read.commitmentInventory.message
+                    ? { message: read.commitmentInventory.message }
+                    : {}),
+                },
+              }
+            : entry.summary,
+        );
+      }
+
       for (const outcome of read.accounts) {
         const accountKey: string = outcome.accountId.trim().toLowerCase();
         const row: CloudAccount | undefined = rows.get(accountKey);
@@ -887,22 +1346,25 @@ export default class CloudConnectionLanes {
           continue;
         }
 
-        const previous: CloudAccountSavingsSummary | null =
-          readCloudAccountSavingsSummary(row.savingsSummary);
+        const figures: CloudAccountSavingsSummary =
+          summarizeCloudAccountSavings({
+            savings: stored.get(row.id.toString()) || [],
+            now: data.now,
+          });
+        const kept: CloudCommitmentSummary | undefined =
+          CloudConnectionLanes.keepCommitments({
+            read: commitments.get(accountKey),
+            previous: readCloudAccountSavingsSummary(row.savingsSummary)
+              ?.commitments,
+          });
+        const withCommitments: CloudAccountSavingsSummary = kept
+          ? { ...figures, commitments: kept }
+          : figures;
         const summary: CloudAccountSavingsSummary =
           outcome.state === CloudCostState.Reading
-            ? summarizeCloudAccountSavings({
-                savings: written.savingsByAccount.get(accountKey) || [],
-                now: data.now,
-              })
+            ? withCommitments
             : {
-                ...(previous || {
-                  count: 0,
-                  monthlySavings: 0,
-                  byKind: {},
-                  currency: CLOUD_COST_DEFAULT_CURRENCY,
-                  readAt: data.now.toISOString(),
-                }),
+                ...withCommitments,
                 state: outcome.state,
                 message: outcome.message,
               };
@@ -916,12 +1378,65 @@ export default class CloudConnectionLanes {
         });
       }
 
+      /*
+       * Every commitment the read listed, kept in step (CloudCommitmentWriter),
+       * then the project's commitment alerts checked against them. A list
+       * that could not be read at all keeps what it had.
+       */
+      if (
+        read.commitmentInventory &&
+        (read.commitmentInventory.state === CloudCostState.Reading ||
+          read.commitmentInventory.records.length > 0)
+      ) {
+        const kept: CloudCommitmentWriteResult =
+          await CloudCommitmentWriter.write({
+            projectId: data.projectId,
+            provider: data.provider,
+            inventory: read.commitmentInventory,
+            accountRows: CloudConnectionLanes.toRowIds(rows),
+            accountsRead: CloudConnectionLanes.readAccounts(read.accounts),
+            fallbackAccountId:
+              read.commitments?.[0]?.accountId || read.accounts[0]?.accountId,
+            now: data.now,
+          });
+
+        await CloudCommitmentAlertEvaluator.resolveGone({
+          projectId: data.projectId,
+          alertIds: kept.orphanedAlertIds,
+        });
+      }
+
+      // Never throws: a project's commitment alerts are checked hourly too.
+      await CloudCommitmentAlertEvaluator.evaluateProject(data.projectId);
+
+      /*
+       * OneUptime AI on the savings just kept (#11010): each it could act on
+       * proposed to its resource's owner, made without asking where an AI
+       * rule for savings allows it, or left; a proposal of a saving no
+       * longer made expires. Never throws.
+       */
+      await CloudSavingsAiEngine.evaluateAccounts({
+        projectId: data.projectId,
+        cloudAccountIds: read.accounts
+          .filter((outcome: CloudCostAccountOutcome): boolean => {
+            return outcome.state === CloudCostState.Reading;
+          })
+          .map((outcome: CloudCostAccountOutcome): ObjectID | null => {
+            return rows.get(outcome.accountId.trim().toLowerCase())?.id || null;
+          })
+          .filter((id: ObjectID | null): boolean => {
+            return Boolean(id);
+          }) as Array<ObjectID>,
+        now: data.now,
+      });
+
       data.state.savingsReadAt = data.now.toISOString();
 
       return {
         ran: true,
         warnings,
         recommendations: written.created + written.updated,
+        rightSized: rightSizing.kept,
       };
     } catch (error) {
       warnings.push(
@@ -932,6 +1447,35 @@ export default class CloudConnectionLanes {
 
       return { ran: true, warnings, recommendations: 0 };
     }
+  }
+
+  /*
+   * An account's commitments after a read: what the read found - or, when
+   * it could not read them, the figures it had, saying why they are not
+   * new - or, with nothing read for the account this time (an organization's
+   * member, whose are its management account's), what it had.
+   */
+  public static keepCommitments(data: {
+    read: CloudCommitmentSummary | undefined;
+    previous: CloudCommitmentSummary | undefined;
+  }): CloudCommitmentSummary | undefined {
+    if (!data.read) {
+      return data.previous;
+    }
+
+    if (
+      data.read.state === CloudCostState.Reading ||
+      !data.previous ||
+      data.previous.kinds.length === 0
+    ) {
+      return data.read;
+    }
+
+    return {
+      ...data.previous,
+      state: data.read.state,
+      message: data.read.message,
+    };
   }
 
   /*
@@ -950,6 +1494,12 @@ export default class CloudConnectionLanes {
         ? CLOUD_COSTS_INTERVAL_MS
         : CLOUD_SAVINGS_INTERVAL_MS;
 
+    /*
+     * A connection's very first read that failed stays one: it goes back as
+     * far when tried again. One read by an older reading of the costs is
+     * tried again within the hour, as any other, and still reads as far
+     * back when it is (its costsVersion is not moved on).
+     */
     if (!state[key] && key === "costsReadAt") {
       return;
     }

@@ -28,6 +28,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Dictionary from "Common/Types/Dictionary";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   probeMonitorResponses?: Array<MonitorStepProbeResponse> | undefined;
@@ -35,6 +36,11 @@ export interface ComponentProps {
   incomingRequestMonitorHeartbeatCheckedAt?: Date | undefined;
   incomingEmailMonitorRequest?: IncomingEmailMonitorRequest | undefined;
   incomingEmailMonitorHeartbeatCheckedAt?: Date | undefined;
+  /*
+   * The heartbeat sweep is checking the monitor on its schedule, as the
+   * page judges it on the server's clock (HeartbeatSweepSchedule).
+   */
+  isHeartbeatCheckOnSchedule?: boolean | undefined;
   serverMonitorResponse?: ServerMonitorResponse | undefined;
   /*
    * The probes attached to this monitor - NOT every probe in the project.
@@ -262,10 +268,12 @@ const Summary: FunctionComponent<ComponentProps> = (
     if (hasProbeLoadError) {
       return (
         <ErrorMessage
-          message={translator.translateTemplate(
-            "Probe results are unavailable. {{error}}",
-            { error: props.probeLoadError || "" },
-          )}
+          message={
+            <ErrorSentence
+              template="Probe results are unavailable. {{error}}"
+              error={props.probeLoadError || ""}
+            />
+          }
         />
       );
     }
@@ -300,6 +308,11 @@ const Summary: FunctionComponent<ComponentProps> = (
           probeName={selectedProbe?.name?.toString()}
           probeSummaryState={probeSummaryState}
           incomingMonitorRequest={props.incomingMonitorRequest}
+          /*
+           * The monitor's latest request, which the server keeps cut for
+           * readers as the monitor's logs are (#6402).
+           */
+          areIncomingRequestSecretsMasked={true}
           serverMonitorResponse={props.serverMonitorResponse}
           telemetryMonitorSummary={props.telemetryMonitorSummary}
           incomingRequestMonitorHeartbeatCheckedAt={
@@ -309,8 +322,10 @@ const Summary: FunctionComponent<ComponentProps> = (
           incomingEmailMonitorHeartbeatCheckedAt={
             props.incomingEmailMonitorHeartbeatCheckedAt
           }
+          isHeartbeatCheckOnSchedule={props.isHeartbeatCheckOnSchedule}
           evaluationSummary={selectedEvaluationSummary}
           probeStatusMonitorResponse={props.probeStatusMonitorResponse}
+          monitorId={props.monitorId}
         />
         {otherEvaluationProbeName ? (
           <p
@@ -353,12 +368,21 @@ const Summary: FunctionComponent<ComponentProps> = (
                 monitorSteps={props.monitorSteps}
                 monitorType={props.monitorType}
                 probes={props.probes || []}
-                buttonSize={ButtonSize.Normal}
                 /*
-                 * Card already spaces the header's actions, so the default
-                 * wrapper's negative margin would pull this into the picker.
+                 * Starts on the probe whose check the card shows, then the
+                 * monitor's other probes that are switched on (#7985).
                  */
-                className=""
+                preferredProbeIds={[
+                  ...(selectedProbeId ? [selectedProbeId] : []),
+                  ...attachedProbes
+                    .filter((probe: AttachedProbe): boolean => {
+                      return probe.isEnabled;
+                    })
+                    .map((probe: AttachedProbe): string => {
+                      return probe.id;
+                    }),
+                ]}
+                buttonSize={ButtonSize.Normal}
               />,
             ]
           : undefined

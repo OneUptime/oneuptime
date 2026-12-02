@@ -10,6 +10,7 @@ import {
   ValueWidgetTrend,
 } from "Common/Utils/Dashboard/ValueWidgetSeries";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The dashboard Value widget's sparkline and trend arrow, in a real browser,
@@ -282,6 +283,58 @@ const pad: (value: number) => string = (value: number): string => {
   return String(value).padStart(2, "0");
 };
 
+// `date` as the page's Intl writes it in `language`, on the Gregorian calendar, in UTC.
+const localizedDate: (
+  page: Page,
+  date: Date,
+  language: string,
+  options: Intl.DateTimeFormatOptions,
+) => Promise<string> = async (
+  page: Page,
+  date: Date,
+  language: string,
+  options: Intl.DateTimeFormatOptions,
+): Promise<string> => {
+  return await page.evaluate(
+    (data: {
+      iso: string;
+      language: string;
+      options: Intl.DateTimeFormatOptions;
+    }): string => {
+      return new Intl.DateTimeFormat(`${data.language}-u-ca-gregory`, {
+        ...data.options,
+        timeZone: "UTC",
+      }).format(new Date(data.iso));
+    },
+    { iso: date.toISOString(), language, options },
+  );
+};
+
+/*
+ * A trend's percentage, a tenth at most, as the page's Intl writes it in
+ * `language`: the chip says it the reader's way (0b7aae50db5, #7094), so in
+ * German with a decimal comma and a space before the sign ("71,5 %").
+ */
+const localizedPercent: (
+  page: Page,
+  percent: number,
+  language: string,
+) => Promise<string> = async (
+  page: Page,
+  percent: number,
+  language: string,
+): Promise<string> => {
+  return await page.evaluate(
+    (data: { percent: number; language: string }): string => {
+      return new Intl.NumberFormat(data.language, {
+        style: "percent",
+        maximumFractionDigits: 1,
+      }).format(data.percent / 100);
+    },
+    { percent: Math.abs(percent), language },
+  );
+};
+
 /*
  * A day of a week's range, as a chart axis labels it: "15 Oct". The month
  * is named the way the page's browser names it (its Intl, as
@@ -300,19 +353,15 @@ const dayLabel: (
   /*
    * A page in another language writes its dates in it, as the Dashboard
    * does (followLanguageForDates): its Intl's day and month, in the
-   * Gregorian calendar and the language's digits ("۲۸ اکتبر").
+   * Gregorian calendar and the language's digits, and the day without
+   * English's leading zero, which no other language writes ("۳ نوامبر",
+   * OneUptimeDate.getDateAsLocalDayMonthString).
    */
   if (language) {
-    return await page.evaluate(
-      (data: { iso: string; language: string }): string => {
-        return new Intl.DateTimeFormat(`${data.language}-u-ca-gregory`, {
-          day: "2-digit",
-          month: "short",
-          timeZone: "UTC",
-        }).format(new Date(data.iso));
-      },
-      { iso: date.toISOString(), language },
-    );
+    return await localizedDate(page, date, language, {
+      day: "numeric",
+      month: "short",
+    });
   }
 
   const month: string = await page.evaluate((iso: string): string => {
@@ -343,7 +392,10 @@ const inDigitsOf: (language: string | undefined, text: string) => string = (
  * The hovered point of a week's line, an hour's bucket, named as a line
  * chart's tooltip names it and in the order of the line's end labels: day
  * first, "15 Oct, 09:00" (Utils/DashboardDateTime getDashboardBucketLabel),
- * in UTC, the suite's timezone - in the page's language when it has one.
+ * in UTC, the suite's timezone - in the page's language when it has one,
+ * where Intl writes and joins the day and the time as the language does:
+ * "۳ نوامبر، ۱۰:۰۰", with Persian's own comma
+ * (OneUptimeDate.getDateAsLocalDayMonthTimeString).
  */
 const hourLabel: (
   page: Page,
@@ -354,7 +406,17 @@ const hourLabel: (
   date: Date,
   language?: string,
 ): Promise<string> => {
-  return `${await dayLabel(page, date, language)}, ${inDigitsOf(language, `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`)}`;
+  if (language) {
+    return await localizedDate(page, date, language, {
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
+
+  return `${await dayLabel(page, date)}, ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
 };
 
 /*
@@ -1119,20 +1181,51 @@ test.describe("the Value widgets on the dashboard inside OneUptime", () => {
     };
 
     await expect(setup).toHaveCount(1);
-    await expect(setup).toContainText("Click to configure metric");
+    /*
+     * Viewing, a click on the widget opens nothing: it says what is
+     * missing, not to click (issue #7160).
+     */
+    await expect(setup).toContainText("No metric picked yet.");
+    await expect(setup).not.toContainText("Click");
     expect(await linesOutside()).toEqual([]);
+
+    await shoot(page, testInfo, "setup-3x1-viewing", setup);
 
     await page.getByRole("button", { name: "More dashboard options" }).click();
     await page.getByText("Edit Dashboard").click();
 
     // Editing, the drag handle takes 16px more off a tile one unit tall.
     await expect(page.getByText("Save Changes")).toBeVisible();
-    await expect(setup).toContainText("Click to configure metric");
+    // Editing, a click on it opens its settings: it says so.
+    await expect(setup).toContainText("Click to configure a metric");
+    await expect(setup).not.toContainText("No metric picked yet.");
     // The widget's generic name gives way to what to do.
     await expect(setup).not.toContainText("Value Widget");
     expect(await linesOutside()).toEqual([]);
 
     await shoot(page, testInfo, "setup-3x1-editing", setup);
+
+    /*
+     * The click opens its settings, whose Live Preview draws the widget
+     * again: there a click opens nothing, and the settings are right below.
+     * Editing, the board's own layer over the widget takes the click.
+     */
+    const tile: { x: number; y: number; width: number; height: number } | null =
+      await setup.boundingBox();
+
+    expect(tile).not.toBeNull();
+    await page.mouse.click(
+      tile!.x + tile!.width / 2,
+      tile!.y + tile!.height / 2,
+    );
+
+    const preview: Locator = page.getByTestId("widget-settings-preview");
+
+    await expect(preview).toContainText("Pick a metric in the settings below.");
+    await expect(preview).not.toContainText("Click");
+    await expect(preview).not.toContainText("No metric picked yet.");
+
+    await shoot(page, testInfo, "setup-3x1-settings-preview", preview);
   });
 
   test("draw a series that never moves across the middle, with '→ 0%' in grey", async ({
@@ -1265,9 +1358,10 @@ test.describe("the Value widgets on the dashboard inside OneUptime", () => {
     )!;
     const chip: Locator = trendChipOf(widgetTitled(page, "Log errors"));
 
+    // Its figure is German too (0b7aae50db5): "71,5 %", not "71.5%".
     await expect(chip).toHaveAttribute(
       "aria-label",
-      `${trend.percent}% mehr als in der ersten Hälfte des Zeitraums`,
+      `${await localizedPercent(page, trend.percent!, "de")} mehr als in der ersten Hälfte des Zeitraums`,
     );
 
     await chip.hover();
@@ -1425,4 +1519,18 @@ test.describe("the Value widgets on the public dashboard", () => {
 
     await shoot(page, testInfo, "public-dark");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? APP_PATH : `${APP_PATH}?lang=${language}`;
+  },
 });

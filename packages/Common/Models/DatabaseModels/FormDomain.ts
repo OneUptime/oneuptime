@@ -347,52 +347,6 @@ export default class FormDomain extends BaseModel {
   })
   public createdByUserId?: ObjectID = undefined;
 
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
   /*
    * The CNAME sweeps fetch http(s)://<fullDomain>/api/form/custom-domain/
    * cname-verification/<token> (Types/Form/FormCustomDomain), and the form
@@ -507,15 +461,23 @@ export default class FormDomain extends BaseModel {
 
   @ColumnAccessControl({
     create: [...CREATE_PERMISSIONS],
-    read: [...READ_PERMISSIONS],
+    /*
+     * Write-only: nobody reads the key back through the API - not a Viewer,
+     * not the people who may change it. It is written with the certificate
+     * and kept encrypted at rest; nginx reads it as OneUptime to serve the
+     * domain (Nginx/Jobs/WriteCustomCertsToDisk), and the edit form leaves
+     * it blank, keeping the stored one (ModelForm's write-only fields).
+     */
+    read: [],
     update: [...UPDATE_PERMISSIONS],
   })
   @TableColumn({
     secret: true,
+    encrypted: true,
     type: TableColumnType.VeryLongText,
     title: "Custom Certificate Key",
     description:
-      "The custom certificate's private key, in PEM format. Used while isCustomCertificate is on.",
+      "The custom certificate's private key, in PEM format, without a passphrase. Used while isCustomCertificate is on. Write-only: kept encrypted and never returned by the API.",
   })
   @Column({
     type: ColumnType.VeryLongText,

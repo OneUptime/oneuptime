@@ -2,6 +2,9 @@
 
 Ein API-Monitor ruft nach Zeitplan einen HTTP-Endpunkt auf, mit der Methode, den Headern und dem Body, die Sie wählen, und prüft, was zurückkommt: den Statuscode, die Antwortzeit, die Header und den Body. Verwenden Sie ihn für REST-, JSON- und GraphQL-Endpunkte, Integritätsprüfungen und jeden Aufruf, auf den Ihre Benutzer angewiesen sind.
 
+> [!TIP]
+> Neu hier? Folgen Sie zuerst der Anleitung: [Erfahren, wenn Ihre Website oder API ausfällt](/docs/guides/website-down).
+
 :::cards
 - [Den Monitor erstellen](#einen-api-monitor-erstellen): Sechs Schritte im Dashboard.
 - [Konfigurationsoptionen](#konfigurationsoptionen): Methode, Header, Body, Weiterleitungen, Zertifikate, Zeitlimits und Wiederholungen.
@@ -25,11 +28,13 @@ sequenceDiagram
     O->>O: Die Kriterien von<br/>oben nach unten prüfen
 ```
 
+Die Sonde prüft das Zertifikat der API so, wie ein Browser es tut, auch ob seine ausstellende Stelle es widerrufen hat. Ein widerrufenes Zertifikat lässt die Prüfung wie ein abgelaufenes fehlschlagen: Der Monitor geht offline, und die Fehlerursache sagt, dass das Zertifikat widerrufen wurde. **Selbstsignierte Zertifikate zulassen** schaltet diese Prüfungen für den eigenen Hostnamen des Monitors ab.
+
 Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebnis und kann Ihre API daher nicht als offline markieren.
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Monitore erstellen darf**: Project Owner, Project Admin, Project Member, Monitor Admin oder Monitor Member oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
+- **Eine Rolle, die Monitore erstellen darf**: Projektinhaber, Projektadministrator, Projektmitglied, Monitor-Administrator oder Monitor-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Create Monitor.
 - **Eine Sonde, die die API erreicht.** Die Standardsonden Ihres Projekts werden für jeden neuen Monitor ausgewählt. Steht eine Firewall vor der API, lassen Sie die [Sonden-IP-Adressen von OneUptime Cloud](/docs/configuration/ip-addresses) zu. Eine API in einem privaten Netzwerk braucht eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in diesem Netzwerk, die private Adressen erreichen darf: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access).
 - **Anmeldedaten als Monitor-Geheimnisse.** Braucht die API einen Schlüssel oder ein Token, speichern Sie ihn zuerst als [Monitor-Geheimnis](/docs/monitor/monitor-secrets), damit der Monitor nur einen Verweis darauf enthält.
 
@@ -40,21 +45,21 @@ Eine Sonde, die ihre eigene Netzwerkverbindung verloren hat, meldet kein Ergebni
 
 Gehen Sie zu **Monitore** und klicken Sie auf **Monitor erstellen**. Wählen Sie unter **Monitortyp** den Typ **API**.
 
-### Ihn benennen
-
-Geben Sie einen **Name** ein, etwa `Orders API`, und klicken Sie dann auf **Weiter**.
-
 ### Die Anfrage eingeben
 
-Geben Sie unter **API-URL** die vollständige URL des Endpunkts ein, etwa `https://api.example.com/health`. Wählen Sie den **API-Anfragetyp** (**GET**, sofern Sie ihn nicht ändern). Um Header oder einen Body hinzuzufügen, öffnen Sie **Weitere Felder** und füllen Sie **Anfrage-Header** und **Anfrage-Body (in JSON)** aus.
+Geben Sie unter **API-URL** die vollständige URL des Endpunkts ein, etwa `https://api.example.com/health`.
+
+### Ihn benennen
+
+Der **Name** wird aus Ihrer Eingabe gefüllt, etwa mit `api.example.com/health`. Behalten Sie ihn oder geben Sie einen eigenen ein, etwa `Orders API`, und klicken Sie dann auf **Weiter**.
 
 ### Ihn testen
 
-Klicken Sie auf **Monitor testen**, wählen Sie unter **Sonde auswählen** eine Sonde und klicken Sie auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, was die API geantwortet hat.
+Wählen Sie unter **Monitor-Ziel** den **API-Anfragetyp** (**GET**, sofern Sie ihn nicht ändern). Um Header oder einen Body hinzuzufügen, öffnen Sie **Weitere Felder** und füllen Sie **Anfrage-Header** und **Anfragetext** aus. Klicken Sie auf **Monitor testen**: Der Test beginnt auf einer Sonde, die den Monitor prüft. Wählen Sie bei Bedarf unter **Sonde auswählen** eine andere und klicken Sie dann auf **Test ausführen**. **Überwachungs-Testergebnis** zeigt, was die API geantwortet hat. Es sagt auch, welches Kriterium die Antwort erfüllt und was folgen würde: der Status, der Vorfall oder die Warnung und wer benachrichtigt wird.
 
 ### Die Kriterien prüfen
 
-**Monitor-Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn die API nicht oder mit einem Fehler antwortet, online bei jedem Status `2xx` oder `3xx`. Um auch zu prüfen, was die API zurückgibt, fügen Sie einen Filter hinzu und klicken Sie dann auf **Weiter**.
+**Kriterien** beginnt mit den [Standardkriterien](#standardkriterien): offline, wenn die API nicht oder mit einem Fehler antwortet, online bei jedem Status `2xx` oder `3xx`. Um auch zu prüfen, was die API zurückgibt, fügen Sie einen Filter hinzu und klicken Sie dann auf **Weiter**.
 
 ### Sonden wählen und erstellen
 
@@ -65,7 +70,7 @@ Behalten oder ändern Sie die **Sonden** und das **Überwachungsintervall** (es 
 
 ### API-URL
 
-Der aufzurufende Endpunkt, als vollständige URL mit Schema, etwa `https://api.example.com/v1/health`. Sie können ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) als `{{monitorSecrets.NAME}}` in die URL setzen.
+Der aufzurufende Endpunkt, als vollständige URL mit Schema, etwa `https://api.example.com/v1/health`. Sie können ein [Monitor-Geheimnis](/docs/monitor/monitor-secrets) als `{{monitorSecrets.NAME}}` in die URL setzen. Der Fehler einer fehlgeschlagenen Prüfung nennt die URL nur mit Schema, Host und Port, etwa `https://api.example.com`, sodass das Geheimnis nie angezeigt wird.
 
 ### Dynamische URL-Platzhalter
 
@@ -101,15 +106,16 @@ Diese Einstellungen sind unter **Weitere Felder** eingeklappt. Die eingeklappte 
 
 | Feld | Standard | Was es tut |
 | --- | --- | --- |
-| **Anfrage-Header** | Keine | Header, die gesendet werden, als Paare aus Name und Wert. Klicken Sie für jeden auf **Request Header hinzufügen**. |
-| **Anfrage-Body (in JSON)** | Keiner | Ein JSON-Objekt, das als Body gesendet wird, meist mit **POST**, **PUT** oder **PATCH**. Es muss gültiges JSON sein. |
+| **Anfrage-Header** | Keine | Header, die gesendet werden, als Paare aus Name und Wert. Klicken Sie für jeden auf **Anfrage-Header hinzufügen**. |
+| **Format des Anfragetexts** | **JSON** | Wie der Anfragetext gelesen wird. **JSON** nimmt einen beliebigen JSON-Wert, etwa ein Objekt, ein Array, eine Zeichenkette oder eine Zahl. **Text** nimmt alles andere, etwa XML für einen SOAP-Endpunkt, reinen Text oder Formularfelder, geschrieben als `a=1&b=2`, und wird nie als JSON gelesen. |
+| **Anfragetext** | Keiner | Der Body, der gesendet wird, meist mit **POST**, **PUT** oder **PATCH**. Er wird genau so gesendet, wie Sie ihn schreiben: im Format **JSON** als `application/json`, im Format **Text** als `text/plain`, sofern Sie keinen `Content-Type` unter **Anfrage-Header** setzen. Mit `application/x-www-form-urlencoded` oder `multipart/form-data` wird ein Objekt im Format **JSON** als Formularfelder gesendet. |
 | **Weiterleitungen nicht folgen** | Aus | Die erste Antwort beurteilen, statt Weiterleitungen zu folgen. Siehe [unten](#weiterleitungen-nicht-folgen). |
 | **Selbstsignierte Zertifikate zulassen** | Aus | Die Prüfung des TLS-Zertifikats für den eigenen Hostnamen des Monitors überspringen. |
 | **Client-Zertifikat verwenden (mTLS)** | Aus | Ein Client-Zertifikat und einen privaten Schlüssel vorlegen. Siehe [Client-Zertifikat (mTLS)](#client-zertifikat-mtls). |
 | **Anfrage-Zeitlimit (Sekunden)** | `60` | Wie lange auf jeden Versuch gewartet wird. Das Maximum sind 60 Sekunden. |
 | **Wiederholungen bei Fehlschlag** | Standard der Sonde, meist `3` | Wie oft ein fehlgeschlagener Versuch wiederholt wird. Das Maximum ist 3. Siehe [Wiederholungen und Zeitlimits](#wiederholungen-und-zeitlimits). |
 
-Anfrage-Header und der Anfrage-Body können [Monitor-Geheimnisse](/docs/monitor/monitor-secrets) verwenden, zum Beispiel einen Header `Authorization` mit dem Wert `Bearer {{monitorSecrets.ApiKey}}`.
+Anfrage-Header und der Anfrage-Body können [Monitor-Geheimnisse](/docs/monitor/monitor-secrets) verwenden, zum Beispiel einen Header `Authorization` mit dem Wert `Bearer {{monitorSecrets.ApiKey}}`. In einem Body im Format **JSON** wird ein Geheimnis in Anführungszeichen, wie in `{"password": "{{monitorSecrets.Password}}"}`, für seine Zeichenkette maskiert, sodass ein Wert mit einem `"`, einem `\` oder einem Zeilenumbruch eine Zeichenkette bleibt. Ein Geheimnis außerhalb von Anführungszeichen, wie in `[{{monitorSecrets.Ids}}]`, wird so eingesetzt, wie es ist, ebenso jedes Geheimnis in einem Body im Format **Text**.
 
 #### Weiterleitungen nicht folgen
 
@@ -154,14 +160,14 @@ Kriterien entscheiden, wann die API als online, beeinträchtigt oder offline gil
 
 | Filter | Bedingungen | Was er prüft |
 | --- | --- | --- |
-| **Is Online** | **Wahr**, **Falsch** | Ob die API überhaupt geantwortet hat, egal mit welchem Statuscode. |
+| **Ist online** | **Wahr**, **Falsch** | Ob die API überhaupt geantwortet hat, egal mit welchem Statuscode. |
 | **Antwort-Statuscode** | **Gleich**, **Ungleich**, **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Den HTTP-Statuscode. |
 | **Antwortzeit (in ms)** | **Größer als**, **Kleiner als**, **Größer als oder gleich**, **Kleiner als oder gleich** | Wie lange die Anfrage gedauert hat, Weiterleitungen eingeschlossen. |
 | **Antworttext** | **Enthält**, **Enthält nicht** | Text im Antworttext. Groß- und Kleinschreibung wird unterschieden. |
-| **Response Header** | **Enthält**, **Enthält nicht** | Ob die Antwort einen Header mit diesem Namen hat. Geben Sie den Namen kleingeschrieben ein, etwa `x-request-id`. |
-| **Response Header Value** | **Enthält**, **Enthält nicht** | Ob ein Header genau diesen Wert hat, kleingeschrieben verglichen, etwa `application/json`. |
-| **JavaScript Expression** | **Evaluates To True** | Ein Ausdruck über die Antwort. Siehe [JavaScript-Ausdrücke](/docs/monitor/javascript-expression). |
-| **Is Request Timeout** | **Wahr**, **Falsch** | Ob die Anfrage bei jedem Versuch in ein Zeitlimit gelaufen ist. |
+| **Antwort-Header** | **Enthält**, **Enthält nicht** | Ob die Antwort einen Header mit diesem Namen hat. Geben Sie den Namen kleingeschrieben ein, etwa `x-request-id`. |
+| **Antwort-Header-Wert** | **Enthält**, **Enthält nicht** | Ob ein Header genau diesen Wert hat, kleingeschrieben verglichen, etwa `application/json`. |
+| **JavaScript-Ausdruck** | **Ergibt wahr** | Ein Ausdruck über die Antwort. Siehe [JavaScript-Ausdrücke](/docs/monitor/javascript-expression). |
+| **Zeitüberschreitung der Anfrage** | **Wahr**, **Falsch** | Ob die Anfrage bei jedem Versuch in ein Zeitlimit gelaufen ist. |
 
 Eine JSON-Antwort wird in ihrer kompakten Form geprüft, ohne Leerzeichen zwischen Schlüsseln und Werten. Um `"status": "ok"` mit **Antworttext** zu finden, geben Sie `"status":"ok"` ein.
 
@@ -176,9 +182,9 @@ Ein neuer API-Monitor beginnt mit zwei Kriterien, sodass er ohne Änderungen fun
 - **Offline** — die API antwortet nicht oder mit einem Statuscode ab `400` (oder unter `200`). Der Monitor wird als **Offline** markiert und ein Vorfall wird erstellt. Der Vorfall löst sich von selbst auf, wenn die API wieder da ist.
 - **Online** — die API antwortet mit einem beliebigen Statuscode `2xx` oder `3xx`, etwa `200`, `201`, `202` oder `204`. Der Monitor wird als **Betriebsbereit** markiert.
 
-In der Liste der Kriterien sind sie nach dem Monitor benannt: _Check if (name) is offline_ und _Check if (name) is online_.
+In der Liste der Kriterien sind sie nach dem Monitor benannt: „Prüfen, ob _Monitorname_ offline ist“ und „Prüfen, ob _Monitorname_ online ist“.
 
-Ein Endpunkt, der `201 Created` oder `204 No Content` antwortet, zählt also als erreichbar. Wenn für Sie nur ein Statuscode gesund bedeutet, ändern Sie beide Kriterien auf der Seite **Konfiguration → Kriterien** des Monitors: zum Beispiel **Antwort-Statuscode** / **Gleich** / `200` im Online-Kriterium und **Ungleich** / `200` im Offline-Kriterium, anstelle der beiden Statuscode-Filter, die jedes hat. Um auch zu prüfen, was die API zurückgibt, fügen Sie dem Offline-Kriterium einen Filter **Antworttext** oder **JavaScript Expression** hinzu.
+Ein Endpunkt, der `201 Created` oder `204 No Content` antwortet, zählt also als erreichbar. Wenn für Sie nur ein Statuscode gesund bedeutet, ändern Sie beide Kriterien auf der Seite **Konfiguration → Kriterien** des Monitors: zum Beispiel **Antwort-Statuscode** / **Gleich** / `200` im Online-Kriterium und **Ungleich** / `200` im Offline-Kriterium, anstelle der beiden Statuscode-Filter, die jedes hat. Um auch zu prüfen, was die API zurückgibt, fügen Sie dem Offline-Kriterium einen Filter **Antworttext** oder **JavaScript-Ausdruck** hinzu.
 
 Kriterien werden von oben nach unten geprüft, und das erste zutreffende entscheidet, was passiert.
 
@@ -188,17 +194,19 @@ Monitore, die erstellt wurden, bevor OneUptime diese Standards geändert hat, be
 
 ### Über einen Zeitraum auswerten
 
-**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter einem Filter, angeboten für **Is Online**, **Antwort-Statuscode**, **Antwortzeit (in ms)**, **Antworttext**, **Response Header**, **Response Header Value**, **JavaScript Expression** und **Is Request Timeout**. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu beurteilen: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten (in Minuten)** ein Fenster von 2 bis 60 Minuten.
+**Diese Kriterien über einen Zeitraum hinweg auswerten** ist ein Kontrollkästchen unter einem Filter, angeboten für **Ist online**, **Antwort-Statuscode**, **Antwortzeit (in ms)**, **Antworttext**, **Antwort-Header**, **Antwort-Header-Wert**, **JavaScript-Ausdruck** und **Zeitüberschreitung der Anfrage**. Schalten Sie es ein, um ein Fenster vergangener Prüfungen statt nur der letzten zu beurteilen: Wählen Sie unter **Auswerten** eine Aggregation und unter **Für die letzten** ein Fenster von 2 Minuten bis 24 Stunden.
 
 | Aggregation | Trifft zu, wenn |
 | --- | --- |
-| **Durchschnitt**, **Summe**, **Maximum Value**, **Minimum Value** | Dieser Wert über das Fenster die Bedingung erfüllt. Nur für numerische Filter. |
-| **All Values** | Jede Prüfung im Fenster die Bedingung erfüllt. |
-| **Any Value** | Mindestens eine Prüfung im Fenster die Bedingung erfüllt. |
+| **Durchschnitt**, **Summe**, **Maximalwert**, **Minimalwert**, **Perzentil** | Dieser Wert über das Fenster die Bedingung erfüllt, etwa die p95-Antwortzeit. Nur für numerische Filter. |
+| **Alle Werte** | Jede Prüfung im Fenster die Bedingung erfüllt. |
+| **Beliebiger Wert** | Mindestens eine Prüfung im Fenster die Bedingung erfüllt. |
+| **Anzahl**, **Prozentsatz**, **Statuswechsel** | Wie viele Prüfungen die Bedingung erfüllt haben, ihr Anteil oder wie oft sie zwischen Erfüllen und Nichterfüllen gewechselt haben, wird mit der darunter eingestellten Zahl verglichen. |
+| **Vorherige Prüfung** | Diese Prüfung, verglichen mit der vorherigen Prüfung der Sonde, wie unter **Änderung gegenüber der vorherigen Prüfung** eingestellt: etwa eine Antwortzeit, die mehr als 50 % darüber liegt. Ein Filter, der wahr oder falsch ist, trifft bei der Prüfung zu, die die Bedingung zu erfüllen begann. |
 
-**All Values** trifft erst zu, wenn das Fenster wirklich mit Daten gefüllt ist. Ein gerade erstellter Monitor oder einer, dessen Prüfungen nicht mehr aufgezeichnet wurden, hat nicht genug Verlauf, um etwas über die letzten N Minuten zu sagen, daher wartet das Kriterium, statt auf dem einen vorhandenen Messwert anzuschlagen. **Any Value** ist die Einstellung für „sag mir sofort, wenn eine einzige Prüfung den Grenzwert verletzt“ und schlägt weiterhin sofort an.
+Die Option **Alle Werte** trifft erst zu, wenn das Fenster wirklich mit Daten gefüllt ist. Ein gerade erstellter Monitor oder einer, dessen Prüfungen nicht mehr aufgezeichnet wurden, hat nicht genug Verlauf, um etwas über die letzten N Minuten zu sagen, daher wartet das Kriterium, statt auf dem einen vorhandenen Messwert anzuschlagen. **Beliebiger Wert** ist die Einstellung für „sag mir sofort, wenn eine einzige Prüfung den Grenzwert verletzt“ und schlägt weiterhin sofort an.
 
-Ein Body, ein Header, ein Header-Wert oder ein Ausdruck ist keine Zahl, die OneUptime aufzeichnet. Für diese Filter und für **Is Request Timeout** zeichnet OneUptime deshalb auf, ob der Filter bei jeder Prüfung zutraf, und beurteilt das Fenster anhand dieser Aufzeichnung mit **All Values** oder **Any Value**. So übersteht ein Monitor einen Neustart. Eine App, die gerade startet, antwortet womöglich mit `200` und einem Platzhalter wie `Application starting...`; mit **All Values** nimmt ein Filter **Antworttext**, der nach dem Titel der App sucht, den Monitor erst offline, wenn der Platzhalter das ganze Fenster über bestanden hat.
+Ein Body, ein Header, ein Header-Wert oder ein Ausdruck ist keine Zahl, die OneUptime aufzeichnet. Für diese Filter und für **Zeitüberschreitung der Anfrage** zeichnet OneUptime deshalb auf, ob der Filter bei jeder Prüfung zutraf, und beurteilt das Fenster anhand dieser Aufzeichnung mit **Alle Werte** oder **Beliebiger Wert**. Oder OneUptime zählt sie mit **Anzahl**, **Prozentsatz** oder **Statuswechsel**. So übersteht ein Monitor einen Neustart. Eine App, die gerade startet, antwortet womöglich mit `200` und einem Platzhalter wie `Application starting...`; mit **Alle Werte** nimmt ein Filter **Antworttext**, der nach dem Titel der App sucht, den Monitor erst offline, wenn der Platzhalter das ganze Fenster über bestanden hat. Mit **Vorherige Prüfung** trifft der Filter bei der Prüfung zu, bei der er zu passen begann.
 
 Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere Prüfungen enthält: Ein Monitor, der alle 5 Minuten geprüft wird, hat in jedem 5-Minuten-Fenster nur eine einzige Prüfung.
 
@@ -216,10 +224,10 @@ Wählen Sie das Fenster länger als das Überwachungsintervall, damit es mehrere
 | --- | --- | --- | --- |
 | Die API als beeinträchtigt markieren, wenn sie langsam ist | **Antwortzeit (in ms)** | **Größer als** | `1000` |
 | Offline, wenn die Integritätsprüfung ein Problem meldet | **Antworttext** | **Enthält nicht** | `"status":"ok"` |
-| Dasselbe, aus dem geparsten JSON gelesen | **JavaScript Expression** | **Evaluates To True** | `"{{responseBody.status}}" !== "ok"` |
+| Dasselbe, aus dem geparsten JSON gelesen | **JavaScript-Ausdruck** | **Ergibt wahr** | `"{{responseBody.status}}" !== "ok"` |
 | Von einem `POST` nur `201` akzeptieren | **Antwort-Statuscode** | **Gleich** | `201` |
 
-Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Diese Kriterien über einen Zeitraum hinweg auswerten** ein und wählen Sie **All Values** über 15 Minuten.
+Um einen Neustart zu überstehen, schalten Sie für den Antworttext-Filter **Diese Kriterien über einen Zeitraum hinweg auswerten** ein und wählen Sie **Alle Werte** über 15 Minuten.
 
 ## Fehlerbehebung
 
@@ -237,6 +245,14 @@ Die API hat eine Anfrage mit einem Body oder mit einer anderen Methode als `GET`
 
 :::details Die Prüfung schlägt fehl mit „Remote response exceeded the allowed size.“
 Die Sonde liest höchstens 512 KiB einer Antwort, und diese ist größer. Rufen Sie einen Endpunkt auf, der weniger zurückgibt, zum Beispiel mit einer kleineren Seitengröße.
+:::
+
+:::details Die Prüfung schlägt fehl mit „Der Anfragetext ist kein gültiges JSON, daher wurde die Anfrage nicht gesendet.“
+Der Body ist kein JSON, sobald seine [Monitor-Geheimnisse](/docs/monitor/monitor-secrets) eingesetzt sind, daher hat die Sonde die Anfrage nicht gesendet. Korrigieren Sie den Body unter **Weitere Felder** oder den Wert eines Geheimnisses außerhalb von Anführungszeichen darin, das so eingesetzt wird, wie es ist. Um einen Body zu senden, der kein JSON ist, etwa XML oder Formularfelder, stellen Sie **Format des Anfragetexts** auf **Text**.
+:::
+
+:::details Die Prüfung meldet, dass die Sonde zu alt ist, um den Anfragetext zu senden
+Der Body des Monitors ist ein JSON-Array, ein einzelner Wert oder **Text**, und die benutzerdefinierte Sonde, die ihn prüft, läuft mit einem älteren Release, das nur ein JSON-Objekt sendet, daher wurde die Prüfung auf ihr nicht ausgeführt. Das Formular des Monitors und die Seite der Sonde nennen eine solche Sonde. [Aktualisieren Sie die Sonde](/docs/probe/custom-probe#eine-sonde-aktualisieren) auf das neueste Release, oder prüfen Sie den Monitor von einer anderen Sonde aus.
 :::
 
 ## Nächste Schritte

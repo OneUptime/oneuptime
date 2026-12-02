@@ -33,7 +33,7 @@ import {
   CodeAgentTask,
 } from "../../CodeAgents/CodeAgentInterface";
 import SecretRedactor from "../../Utils/SecretRedactor";
-import { LLMToolCall } from "Common/Server/Utils/LLM/LLMService";
+import { LLMMessage, LLMToolCall } from "Common/Server/Utils/LLM/LLMService";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -183,6 +183,24 @@ async function runAgent(workspace: string): Promise<CodeAgentResult> {
   return result;
 }
 
+// The tool results the model was shown on its last call, oldest first.
+function toolResultsShownLast(): Array<string> {
+  const calls: Array<Array<unknown>> = llmCompletionMock.mock.calls;
+  const request: { messages: Array<LLMMessage> } = calls[
+    calls.length - 1
+  ]![0] as {
+    messages: Array<LLMMessage>;
+  };
+
+  return request.messages
+    .filter((message: LLMMessage) => {
+      return message.role === "tool";
+    })
+    .map((message: LLMMessage) => {
+      return message.content;
+    });
+}
+
 // Reap a grandchild a test deliberately left running.
 function reapGrandchild(workspace: string): void {
   const pidFile: string = path.join(workspace, "grandchild.pid");
@@ -226,6 +244,7 @@ describe("write_file", () => {
     const workspace: string = makeWorkspace();
 
     scriptToolsThenSummary([
+      toolCall("read_file", { path: "src/checkout.ts" }),
       toolCall("write_file", {
         path: "src/checkout.ts",
         content: "export function checkout(): number {\n  return 2;\n}\n",
@@ -239,6 +258,37 @@ describe("write_file", () => {
     expect(
       fs.readFileSync(path.join(workspace, "src", "checkout.ts"), "utf-8"),
     ).toContain("return 2;");
+  });
+
+  /*
+   * write_file replaces a whole file. A model that never read the file it
+   * replaces writes it from a guess and throws away whatever it did not
+   * guess - so an existing file is replaced only once it has been read in
+   * this task, and edit_file is how a part of it is changed.
+   */
+  test("replacing a file not read in this task is refused, and the file is untouched", async () => {
+    const workspace: string = makeWorkspace();
+    const before: string = fs.readFileSync(
+      path.join(workspace, "src", "checkout.ts"),
+      "utf-8",
+    );
+
+    scriptToolsThenSummary([
+      toolCall("write_file", {
+        path: "src/checkout.ts",
+        content: "export function checkout(): number {\n  return 2;\n}\n",
+      }),
+    ]);
+
+    const result: CodeAgentResult = await runAgent(workspace);
+
+    expect(
+      fs.readFileSync(path.join(workspace, "src", "checkout.ts"), "utf-8"),
+    ).toBe(before);
+    expect(result.filesModified).toEqual([]);
+    expect(toolResultsShownLast()).toEqual([
+      "Error: src/checkout.ts already exists, and you have not read it in this task. write_file replaces a whole file: read it first with read_file, and change it with edit_file, which replaces only the text you name.",
+    ]);
   });
 
   /*
@@ -371,6 +421,7 @@ describe("run_command and the git guard", () => {
     const workspace: string = makeWorkspace();
 
     scriptToolsThenSummary([
+      toolCall("read_file", { path: "src/checkout.ts" }),
       toolCall("write_file", {
         path: "src/checkout.ts",
         content: "export function checkout(): number {\n  return 7;\n}\n",
@@ -396,6 +447,7 @@ describe("run_command and the git guard", () => {
     const workspace: string = makeWorkspace();
 
     scriptToolsThenSummary([
+      toolCall("read_file", { path: "src/checkout.ts" }),
       toolCall("write_file", {
         path: "src/checkout.ts",
         content: "export function checkout(): number {\n  return 9;\n}\n",
@@ -452,6 +504,7 @@ describe("what counts as the agent's change", () => {
     const workspace: string = makeWorkspace();
 
     scriptToolsThenSummary([
+      toolCall("read_file", { path: "src/checkout.ts" }),
       toolCall("write_file", {
         path: "src/checkout.ts",
         content: "export function checkout(): number {\n  return 3;\n}\n",
@@ -503,6 +556,7 @@ describe("what counts as the agent's change", () => {
     const workspace: string = makeWorkspace();
 
     scriptToolsThenSummary([
+      toolCall("read_file", { path: "src/checkout.ts" }),
       toolCall("write_file", {
         path: "src/checkout.ts",
         content: "export function checkout(): number {\n  return 4;\n}\n",
@@ -535,11 +589,15 @@ describe("what counts as the agent's change", () => {
 
     expect(result.filesModified).toContain("a file with spaces.ts");
 
-    // The real assertion: git accepts it.
-    execFileSync("git", ["add", "--all", "--", ...result.filesModified], {
-      cwd: workspace,
-      stdio: "ignore",
-    });
+    // The real assertion: git accepts it, staged as the pipeline stages it.
+    execFileSync(
+      "git",
+      ["--literal-pathspecs", "add", "--all", "--", ...result.filesModified],
+      {
+        cwd: workspace,
+        stdio: "ignore",
+      },
+    );
 
     expect(
       execFileSync("git", ["diff", "--cached", "--name-only"], {
@@ -635,6 +693,57 @@ describe("secrets in command output", () => {
       delete process.env["ONEUPTIME_GIT_ACCESS_TOKEN"];
     }
   });
+
+  /*
+   * Not the key alone: every setting of the Runner's own, and the other
+   * credentials it may hold, as every command a Runner runs for a project
+   * (RunnerOwnEnvironment). What an operator put there for builds stays -
+   * which is also what shows the command's environment is built from this
+   * process's: jest gives each test file its own copy of process.env, and a
+   * command that inherited the real one would see neither.
+   */
+  test("no setting of the Runner's own reaches a model-composed command; the operator's toolchain settings do", async () => {
+    const workspace: string = makeWorkspace();
+    const settings: Record<string, string> = {
+      ONEUPTIME_RUNNER_NAME: "prod-eu-west-1",
+      ONEUPTIME_RUNNER_ENABLE_CODE_FIXES: "true",
+      ONEUPTIME_INGESTION_KEY: "telemetry-ingestion-key-0123456789",
+      ONEUPTIME_SECRET: "the-servers-cluster-secret-0123456789",
+      ACME_BUILD_MIRROR: "mirror.internal",
+    };
+
+    for (const [name, value] of Object.entries(settings)) {
+      process.env[name] = value;
+    }
+
+    try {
+      scriptToolsThenSummary([
+        toolCall("run_command", {
+          command:
+            'echo "runner=[${ONEUPTIME_RUNNER_ID}${ONEUPTIME_RUNNER_NAME}${ONEUPTIME_RUNNER_ENABLE_CODE_FIXES}] ingest=[${ONEUPTIME_INGESTION_KEY}] secret=[${ONEUPTIME_SECRET}] mirror=[${ACME_BUILD_MIRROR}] ci=[${CI}]"; env | grep -c "^ONEUPTIME_RUNNER_" || true',
+        }),
+      ]);
+
+      const result: CodeAgentResult = await runAgent(workspace);
+      const output: string = toolOutputs(result, "run_command").join("\n");
+
+      /*
+       * The mirror's value reached the command: what it printed is redacted
+       * at capture, as every value of the Runner's environment is
+       * (SecretRedactor), so it reads by its name.
+       */
+      expect(output).toContain(
+        "runner=[] ingest=[] secret=[] mirror=[[redacted:ACME_BUILD_MIRROR]] ci=[true]",
+      );
+      expect(output).not.toContain("telemetry-ingestion-key-0123456789");
+      expect(output).not.toContain("the-servers-cluster-secret-0123456789");
+      expect(output).toMatch(/\n0\b/);
+    } finally {
+      for (const name of Object.keys(settings)) {
+        delete process.env[name];
+      }
+    }
+  });
 });
 
 describe("command lifetime", () => {
@@ -645,8 +754,8 @@ describe("command lifetime", () => {
    * process group and the timeout kills the GROUP.
    *
    * The observable half here is that a backgrounded grandchild holding the
-   * stdio pipes open does not hang the tool call: settling on "exit" rather
-   * than "close" is what makes that true.
+   * stdio pipes open does not hang the tool call: once the command has
+   * exited, its output is waited for only briefly, never for "close".
    */
   test("a backgrounded grandchild holding stdout open does not hang the tool call", async () => {
     const workspace: string = makeWorkspace();
@@ -679,6 +788,62 @@ describe("command lifetime", () => {
       reapGrandchild(workspace);
     }
   }, 30_000);
+
+  /*
+   * The end of a long test run - its failures and its summary - is what the
+   * model needs most. The output is read until the command's pipes close
+   * (or briefly past its exit, while a program it left running holds them),
+   * and a long one is shown as its start and its end.
+   */
+  test("a command that prints a lot and exits at once is read to its end", async () => {
+    const workspace: string = makeWorkspace();
+
+    scriptToolsThenSummary([
+      toolCall("run_command", {
+        command:
+          "node -e \"for (let i = 1; i <= 20000; i++) { console.log('test ' + i + ' passed'); } console.log('20000 tests, 1 failed: checkout rounds down'); process.exitCode = 3;\"",
+      }),
+    ]);
+
+    const result: CodeAgentResult = await runAgent(workspace);
+    const shown: string = toolResultsShownLast()[0]!;
+
+    expect(result.success).toBe(true);
+    expect(
+      shown.startsWith("Exit code: 3\ntest 1 passed\ntest 2 passed\n"),
+    ).toBe(true);
+    expect(
+      shown.endsWith(
+        "test 20000 passed\n20000 tests, 1 failed: checkout rounds down",
+      ),
+    ).toBe(true);
+    // The middle is left out, and says how to read it.
+    expect(shown).toMatch(
+      /are left out here\. read_tool_output with output_id "out-1" reads them/,
+    );
+  });
+
+  /*
+   * Output still arriving just after the command exits - from the pipes it
+   * left to a program that is finishing - is read until the pipes close.
+   */
+  test("output that arrives just after the command exits is kept", async () => {
+    const workspace: string = makeWorkspace();
+
+    scriptToolsThenSummary([
+      toolCall("run_command", {
+        command:
+          "(sleep 0.3; echo the-last-line) & echo the-first-line; exit 4",
+      }),
+    ]);
+
+    const result: CodeAgentResult = await runAgent(workspace);
+
+    expect(result.success).toBe(true);
+    expect(toolResultsShownLast()[0]).toBe(
+      "Exit code: 4\nthe-first-line\nthe-last-line",
+    );
+  });
 
   test("a failing command is reported, not thrown — the model must be able to react", async () => {
     const workspace: string = makeWorkspace();

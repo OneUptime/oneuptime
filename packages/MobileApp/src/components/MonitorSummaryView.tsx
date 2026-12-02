@@ -4,6 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTheme, type Theme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
 import getToggleAccessibilityProps from "../utils/getToggleAccessibilityProps";
+import { formatShortDateTime } from "../utils/date";
 import AppText from "./AppText";
 import EmptyState from "./EmptyState";
 import IconBadge from "./IconBadge";
@@ -47,7 +48,11 @@ interface InfoRowProps {
   iconName: keyof typeof Ionicons.glyphMap;
   /** A failure reason reads in the error colour. */
   tone?: "default" | "danger";
+  /** Allows expanding a long failure cause and copying it. */
+  expandable?: boolean;
 }
+
+const LONG_ERROR_THRESHOLD: number = 120;
 
 /*
  * A labelled fact under the metrics. Rows are separated by a hairline above
@@ -59,14 +64,23 @@ function InfoRow({
   value,
   iconName,
   tone = "default",
+  expandable = false,
 }: InfoRowProps): React.JSX.Element {
   const { theme } = useTheme();
   const displayValue: string = toDisplayString(value);
   const danger: boolean = tone === "danger";
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [measuredOverflow, setMeasuredOverflow] = useState<boolean>(false);
+  const canExpand: boolean =
+    expandable &&
+    (measuredOverflow ||
+      displayValue.length > LONG_ERROR_THRESHOLD ||
+      displayValue.includes("\n"));
+
   return (
     <View
       testID="monitor-summary-info-row"
-      accessible
+      accessible={!expandable}
       accessibilityLabel={`${label}: ${displayValue}`}
       style={{
         flexDirection: "row",
@@ -91,15 +105,52 @@ function InfoRow({
       >
         {label}
       </AppText>
-      <AppText
-        variant="subhead"
-        weight={danger ? "600" : "500"}
-        color={danger ? theme.colors.statusError : theme.colors.textPrimary}
-        style={{ flex: 1 }}
-        numberOfLines={danger ? 4 : 2}
-      >
-        {displayValue}
-      </AppText>
+      <View style={{ flex: 1, gap: spacing.xs }}>
+        <AppText
+          testID={expandable ? "monitor-failure-cause-text" : undefined}
+          variant="subhead"
+          weight={danger ? "600" : "500"}
+          color={danger ? theme.colors.statusError : theme.colors.textPrimary}
+          selectable={expandable || danger}
+          numberOfLines={expandable && expanded ? undefined : danger ? 4 : 2}
+          onTextLayout={
+            expandable
+              ? (event: { nativeEvent: { lines: Array<unknown> } }): void => {
+                  if (event.nativeEvent.lines.length > 4) {
+                    setMeasuredOverflow(true);
+                  }
+                }
+              : undefined
+          }
+        >
+          {displayValue}
+        </AppText>
+        {canExpand ? (
+          <Pressable
+            testID="monitor-failure-cause-toggle"
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            accessibilityLabel={
+              expanded ? "Show less error details" : "Show more error details"
+            }
+            onPress={() => {
+              setExpanded((prev: boolean): boolean => {
+                return !prev;
+              });
+            }}
+            hitSlop={6}
+            style={{ alignSelf: "flex-start" }}
+          >
+            <AppText
+              variant="footnote"
+              weight="600"
+              color={theme.colors.actionPrimary}
+            >
+              {expanded ? "Show less" : "Show more"}
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -291,17 +342,14 @@ function formatDate(dateVal?: unknown): string {
   if (str === "--") {
     return "--";
   }
+  /*
+   * "Nov 5, 5:14 AM" on a 12-hour phone, "5. Nov., 05:14" on a 24-hour one:
+   * the clock every other time in the app is written on (utils/date). Asked
+   * for a two-digit hour on its own, the tile read "Nov 5, 05:14 AM"
+   * (issue #7650).
+   */
   try {
-    const d: Date = new Date(str);
-    if (isNaN(d.getTime())) {
-      return str;
-    }
-    return d.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return formatShortDateTime(str) ?? str;
   } catch {
     return str;
   }
@@ -373,6 +421,7 @@ function FailureRow({
       value={response.failureCause}
       iconName="alert-circle-outline"
       tone="danger"
+      expandable
     />
   );
 }

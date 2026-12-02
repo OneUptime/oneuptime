@@ -18,10 +18,18 @@ export interface AITemplate {
   id: string;
   name: string;
   content?: string;
+  /*
+   * The name is a record's - a template the project wrote - drawn as
+   * written. Left out, it is one of OneUptime's own templates, named in
+   * the product's words and looked up ("Standard Postmortem").
+   */
+  isNameUserContent?: boolean | undefined;
 }
 
 export interface GenerateFromAIModalProps {
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   description?: string;
   onClose: () => void;
   onGenerate: (data: GenerateAIRequestData) => Promise<string>;
@@ -51,6 +59,7 @@ const GenerateFromAIModal: FunctionComponent<GenerateFromAIModalProps> = (
       return {
         label: template.name,
         value: template.id,
+        isUserContent: Boolean(template.isNameUserContent),
       };
     },
   );
@@ -98,6 +107,7 @@ const GenerateFromAIModal: FunctionComponent<GenerateFromAIModalProps> = (
   return (
     <Modal
       title={props.title}
+      isTitleTranslated={props.isTitleTranslated}
       description={
         props.description ||
         "AI will generate content based on the available data."

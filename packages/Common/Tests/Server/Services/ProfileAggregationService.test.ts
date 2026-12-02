@@ -12,6 +12,7 @@ import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { describe, expect, test, afterEach, jest } from "@jest/globals";
+import { decodedQueryParams } from "../../Helpers/StatementEcho";
 
 /*
  * A trace-wide read (traceId, no spanIds) keeps only samples that name one
@@ -21,13 +22,14 @@ import { describe, expect, test, afterEach, jest } from "@jest/globals";
  * span-scoped read binds the span ids it is given instead.
  */
 const TRACE_SPANS_PREDICATE: RegExp =
-  /AND spanId GLOBAL IN \(SELECT spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND traceId = \{p\d+:String\}\)/;
+  /AND spanId GLOBAL IN \(SELECT spanId FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND traceId = \{p\d+:String\} AND startTime >= \{p\d+:DateTime\} AND startTime <= \{p\d+:DateTime\} AND retentionDate >= now\(\)\)/;
 const SPAN_LIST_PREDICATE: RegExp =
   /AND spanId IN \(\{p\d+:Array\(String\)\}\)/;
 
 /*
  * What the trace-wide predicate binds, in order: the span table, then the
- * project and the trace its subquery is scoped to.
+ * project and the trace its subquery is scoped to (followed by the bounded
+ * time window parameters).
  */
 const traceSpansFilterValues: (statement: Statement) => Array<unknown> = (
   statement: Statement,
@@ -37,11 +39,11 @@ const traceSpansFilterValues: (statement: Statement) => Array<unknown> = (
   );
   expect(predicate).not.toBeNull();
 
-  return Array.from(predicate![0].matchAll(/\{(p\d+):[^}]+\}/g)).map(
-    (placeholder: RegExpMatchArray) => {
-      return statement.query_params[placeholder[1]!];
-    },
-  );
+  return Array.from(predicate![0].matchAll(/\{(p\d+):[^}]+\}/g))
+    .slice(0, 3)
+    .map((placeholder: RegExpMatchArray) => {
+      return decodedQueryParams(statement)[placeholder[1]!];
+    });
 };
 
 /*
@@ -350,7 +352,9 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
     });
 
     expect(statement.query).toMatch(/AND traceId = \{p\d+:String\}/);
-    expect(Object.values(statement.query_params)).toContain("trace-abc-123");
+    expect(Object.values(decodedQueryParams(statement))).toContain(
+      "trace-abc-123",
+    );
   });
 
   test("traceId alone keeps only samples that name one of the trace's spans", () => {
@@ -394,7 +398,9 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
 
     expect(statement.query).toMatch(SPAN_LIST_PREDICATE);
     expect(statement.query).not.toContain("SELECT spanId");
-    expect(Object.values(statement.query_params)).not.toContain("SpanItemV3");
+    expect(Object.values(decodedQueryParams(statement))).not.toContain(
+      "SpanItemV3",
+    );
   });
 
   test("spanIds alone add a parameter-bound IN predicate", () => {
@@ -407,7 +413,7 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
       /AND spanId IN \(\{p\d+:Array\(String\)\}\)/,
     );
     expect(statement.query).not.toContain("traceId");
-    expect(Object.values(statement.query_params)).toContainEqual([
+    expect(Object.values(decodedQueryParams(statement))).toContainEqual([
       "span-a",
       "span-b",
     ]);
@@ -424,8 +430,12 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
     expect(statement.query).toMatch(
       /AND spanId IN \(\{p\d+:Array\(String\)\}\)/,
     );
-    expect(Object.values(statement.query_params)).toContain("trace-abc-123");
-    expect(Object.values(statement.query_params)).toContainEqual(["span-a"]);
+    expect(Object.values(decodedQueryParams(statement))).toContain(
+      "trace-abc-123",
+    );
+    expect(Object.values(decodedQueryParams(statement))).toContainEqual([
+      "span-a",
+    ]);
   });
 
   test("an empty spanIds array behaves exactly like an absent filter", () => {
@@ -460,7 +470,7 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
 
     expect(statement.query).toMatch(TRACE_SPANS_PREDICATE);
     expect(statement.query).not.toContain(evilTraceId);
-    expect(Object.values(statement.query_params)).toContain(evilTraceId);
+    expect(Object.values(decodedQueryParams(statement))).toContain(evilTraceId);
   });
 
   test("injection-shaped values never reach the query text", () => {
@@ -475,8 +485,10 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
 
     expect(statement.query).not.toContain(evilTraceId);
     expect(statement.query).not.toContain(evilSpanId);
-    expect(Object.values(statement.query_params)).toContain(evilTraceId);
-    expect(Object.values(statement.query_params)).toContainEqual([evilSpanId]);
+    expect(Object.values(decodedQueryParams(statement))).toContain(evilTraceId);
+    expect(Object.values(decodedQueryParams(statement))).toContainEqual([
+      evilSpanId,
+    ]);
   });
 
   test("the window-total query carries the same trace predicates", () => {
@@ -505,7 +517,9 @@ describe("ProfileAggregationService trace-scoped sample filters", () => {
     });
 
     expect(statement.query).not.toContain("SELECT spanId");
-    expect(Object.values(statement.query_params)).not.toContain("SpanItemV3");
+    expect(Object.values(decodedQueryParams(statement))).not.toContain(
+      "SpanItemV3",
+    );
   });
 });
 
@@ -548,8 +562,10 @@ describe("ProfileAggregationService trace filters through the public reads", () 
     expect(statement.query).toMatch(
       /AND spanId IN \(\{p\d+:Array\(String\)\}\)/,
     );
-    expect(Object.values(statement.query_params)).toContain("trace-9");
-    expect(Object.values(statement.query_params)).toContainEqual(["span-9"]);
+    expect(Object.values(decodedQueryParams(statement))).toContain("trace-9");
+    expect(Object.values(decodedQueryParams(statement))).toContainEqual([
+      "span-9",
+    ]);
   };
 
   test("getFlamegraph threads traceId + spanIds into the grouped query", async () => {
@@ -658,11 +674,11 @@ describe("ProfileAggregationService.getTracePresence", () => {
       /AND spanId IN \(\{p\d+:Array\(String\)\}\)/,
     );
     expect(statement.query).toContain("retentionDate >= now()");
-    expect(Object.values(statement.query_params)).toContain(
+    expect(Object.values(decodedQueryParams(statement))).toContain(
       projectId.toString(),
     );
-    expect(Object.values(statement.query_params)).toContain("trace-1");
-    expect(Object.values(statement.query_params)).toContainEqual([
+    expect(Object.values(decodedQueryParams(statement))).toContain("trace-1");
+    expect(Object.values(decodedQueryParams(statement))).toContainEqual([
       "span-1",
       "span-2",
     ]);
@@ -753,7 +769,7 @@ describe("ProfileAggregationService.getTracePresence", () => {
 
     expect(captured[1]!.query).toBe(captured[0]!.query);
     expect(captured[1]!.query).not.toContain(subtreeSpanIds[999]!);
-    expect(Object.values(captured[1]!.query_params)).toContainEqual(
+    expect(Object.values(decodedQueryParams(captured[1]!))).toContainEqual(
       subtreeSpanIds,
     );
   });
@@ -780,6 +796,31 @@ describe("ProfileAggregationService.getTracePresence", () => {
     });
 
     expect(captured[0]!.query).not.toContain(evilTraceId);
-    expect(Object.values(captured[0]!.query_params)).toContain(evilTraceId);
+    expect(Object.values(decodedQueryParams(captured[0]!))).toContain(
+      evilTraceId,
+    );
+  });
+
+  test("enforces explicit trace time bounds (±5m slack) on both ProfileSample and SpanItemV3 subquery", async () => {
+    const captured: Array<Statement> = stubAndCaptureStatements([
+      { sampleCount: 4 },
+    ]);
+
+    await ProfileAggregationService.getTracePresence({
+      projectId,
+      traceId: "trace-bounded",
+      startTime: new Date("2026-09-10T10:00:00.000Z"),
+      endTime: new Date("2026-09-10T10:02:00.000Z"),
+    });
+
+    const statement: Statement = captured[0]!;
+    expect(statement.query).toMatch(/AND time >= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(/AND time <= \{p\d+:DateTime\}/);
+    expect(statement.query).toMatch(TRACE_SPANS_PREDICATE);
+    expect(statement.query).toContain("max_block_size = 8192");
+    expect(statement.query).toContain("max_bytes_to_read =");
+    const values: Array<unknown> = Object.values(decodedQueryParams(statement));
+    expect(values).toContain("2026-09-10 09:55:00");
+    expect(values).toContain("2026-09-10 10:07:00");
   });
 });

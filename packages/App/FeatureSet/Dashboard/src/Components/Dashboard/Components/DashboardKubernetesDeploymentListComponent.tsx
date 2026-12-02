@@ -3,6 +3,7 @@ import DashboardKubernetesDeploymentListComponent from "Common/Types/Dashboard/D
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardKubernetesResourceListBase from "./DashboardKubernetesResourceListBase";
@@ -21,6 +22,7 @@ import {
   buildReadinessTile,
   READINESS_LEGEND,
 } from "./DashboardKubernetesTileHelpers";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 const ATTRIBUTE_TO_COLUMN: AttributeToColumnMap = {
   "k8s.deployment.name": "name",
@@ -41,9 +43,9 @@ const COLUMNS: Array<ResourceListColumn> = [
 
 function renderRow(r: KubernetesResource): ReactElement {
   const id: string = (r._id as string) || "";
-  const name: string = (r.name as string) || "Unnamed";
-  const namespace: string = (r.namespaceKey as string) || "—";
-  const clusterName: string = (r.kubernetesCluster?.name as string) || "—";
+  const name: string = (r.name as string) || getUnnamedText();
+  const namespace: string | undefined = r.namespaceKey as string;
+  const clusterName: string | undefined = r.kubernetesCluster?.name as string;
   const clusterId: string = (r.kubernetesClusterId?.toString() as string) || "";
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -67,11 +69,20 @@ function renderRow(r: KubernetesResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">{namespace}</td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {clusterName}
-      </td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
+      <ResourceListNameCell
+        name={namespace}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
+      <ResourceListNameCell
+        name={clusterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -104,7 +115,10 @@ const DashboardKubernetesDeploymentListComponentElement: FunctionComponent<
       componentType={DashboardComponentType.KubernetesDeploymentList}
       widgetProps={props}
       title={args.title}
-      pluralLabel="deployments"
+      countLabel={{
+        one: "{{count}} deployment",
+        other: "{{count}} deployments",
+      }}
       emptyMessage="No deployments found"
       emptyIcon={IconProp.ServerStack}
       columns={COLUMNS}

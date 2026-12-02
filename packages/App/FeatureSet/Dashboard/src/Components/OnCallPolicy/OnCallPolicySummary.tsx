@@ -1,4 +1,15 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "./OnCallLabelClasses";
+import {
+  getSummaryRuleId,
+  normalizeSummaryId,
+  OrderedSummaryResponder,
+  orderSummaryResponders,
+  sortEscalationRulesInOrder,
+  SummaryResponderEntry,
+} from "./OnCallPolicySummaryOrder";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
@@ -10,9 +21,10 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -28,6 +40,7 @@ import AcknowledgementTimeoutPolicySentence from "./AcknowledgementTimeout/Ackno
 import { getAcknowledgementTimeoutMinutes } from "./AcknowledgementTimeout/AcknowledgementTimeout";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import useAsyncEffect from "use-async-effect";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   onCallDutyPolicyId: ObjectID;
@@ -45,9 +58,9 @@ interface PolicyOverview {
    * it does not. The narrative ends by saying so.
    */
   acknowledgementTimeoutInMinutes: number | null;
-  scheduleNames: Array<string>;
-  teamNames: Array<string>;
-  userNames: Array<string>;
+  schedules: Array<OrderedSummaryResponder>;
+  teams: Array<OrderedSummaryResponder>;
+  users: Array<OrderedSummaryResponder>;
   levelsWithNoResponders: number;
   /*
    * Levels whose only responders are schedules with nobody on call right now.
@@ -196,15 +209,17 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
       ]);
 
       const orderedRules: Array<OnCallDutyPolicyEscalationRule> =
-        rulesResult.data;
+        sortEscalationRulesInOrder(rulesResult.data);
 
       /*
-       * Distinct responders per type, plus the set of rules that have at least
-       * one responder (to flag levels that would notify no one).
+       * Collect responders per type with their escalation rule ID so they can
+       * be deduplicated and ordered by their earliest escalation level, plus
+       * track the set of rules that have at least one responder (to flag
+       * levels that would notify no one).
        */
-      const scheduleNamesById: Record<string, string> = {};
-      const teamNamesById: Record<string, string> = {};
-      const userNamesById: Record<string, string> = {};
+      const scheduleEntries: Array<SummaryResponderEntry> = [];
+      const teamEntries: Array<SummaryResponderEntry> = [];
+      const userEntries: Array<SummaryResponderEntry> = [];
       const rulesWithResponders: Set<string> = new Set<string>();
 
       /*
@@ -220,14 +235,22 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
       const rulesTargetingSchedules: Set<string> = new Set<string>();
 
       for (const join of scheduleJoins.data) {
-        const id: string = join.onCallDutyPolicySchedule?.id?.toString() || "";
+        const id: string = normalizeSummaryId(
+          join.onCallDutyPolicySchedule?.id ||
+            join.onCallDutyPolicySchedule?._id,
+        );
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
         if (id) {
-          scheduleNamesById[id] =
-            join.onCallDutyPolicySchedule?.name?.toString() ||
-            translator.translateTemplate("On-call schedule");
+          scheduleEntries.push({
+            id,
+            name:
+              join.onCallDutyPolicySchedule?.name?.toString() ||
+              translator.translateTemplate("On-call schedule"),
+            ruleId,
+          });
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           rulesTargetingSchedules.add(ruleId);
@@ -237,13 +260,19 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         }
       }
       for (const join of teamJoins.data) {
-        const id: string = join.team?.id?.toString() || "";
+        const id: string = normalizeSummaryId(join.team?.id || join.team?._id);
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
         if (id) {
-          teamNamesById[id] =
-            join.team?.name?.toString() || translator.translateTemplate("Team");
+          teamEntries.push({
+            id,
+            name:
+              join.team?.name?.toString() ||
+              translator.translateTemplate("Team"),
+            ruleId,
+          });
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           // A team responder is reachable regardless of any schedule's coverage.
@@ -251,15 +280,20 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
         }
       }
       for (const join of userJoins.data) {
-        const id: string = join.user?.id?.toString() || "";
+        const id: string = normalizeSummaryId(join.user?.id || join.user?._id);
+        const ruleId: string = normalizeSummaryId(
+          join.onCallDutyPolicyEscalationRuleId,
+        );
         if (id) {
-          userNamesById[id] =
-            join.user?.name?.toString() ||
-            join.user?.email?.toString() ||
-            translator.translateTemplate("User");
+          userEntries.push({
+            id,
+            name:
+              join.user?.name?.toString() ||
+              join.user?.email?.toString() ||
+              translator.translateTemplate("User"),
+            ruleId,
+          });
         }
-        const ruleId: string =
-          join.onCallDutyPolicyEscalationRuleId?.toString() || "";
         if (ruleId) {
           rulesWithResponders.add(ruleId);
           // A directly-assigned user is reachable regardless of schedule coverage.
@@ -269,7 +303,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
 
       const levelsWithNoResponders: number = orderedRules.filter(
         (rule: OnCallDutyPolicyEscalationRule) => {
-          return !rulesWithResponders.has(rule.id?.toString() || "");
+          return !rulesWithResponders.has(getSummaryRuleId(rule));
         },
       ).length;
 
@@ -281,7 +315,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
        */
       let timeToFinalLevelMinutes: number = 0;
       for (let i: number = 0; i < orderedRules.length - 1; i++) {
-        if (!rulesWithResponders.has(orderedRules[i]!.id?.toString() || "")) {
+        if (!rulesWithResponders.has(getSummaryRuleId(orderedRules[i]!))) {
           continue;
         }
 
@@ -297,7 +331,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
        */
       const levelsUncoveredBySchedule: number = orderedRules.filter(
         (rule: OnCallDutyPolicyEscalationRule) => {
-          const ruleId: string = rule.id?.toString() || "";
+          const ruleId: string = getSummaryRuleId(rule);
           return (
             rulesTargetingSchedules.has(ruleId) &&
             !rulesWithCoveredResponders.has(ruleId)
@@ -314,9 +348,18 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
           acknowledgementTimeoutInMinutes:
             policy?.acknowledgementTimeoutInMinutes,
         }),
-        scheduleNames: Object.values(scheduleNamesById),
-        teamNames: Object.values(teamNamesById),
-        userNames: Object.values(userNamesById),
+        schedules: orderSummaryResponders({
+          orderedRules,
+          entries: scheduleEntries,
+        }),
+        teams: orderSummaryResponders({
+          orderedRules,
+          entries: teamEntries,
+        }),
+        users: orderSummaryResponders({
+          orderedRules,
+          entries: userEntries,
+        }),
         levelsWithNoResponders,
         levelsUncoveredBySchedule,
       });
@@ -329,7 +372,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
 
   useAsyncEffect(async () => {
     await loadData();
-  }, []);
+  }, [props.onCallDutyPolicyId.toString(), props.projectId.toString()]);
 
   /*
    * A single quiet metric cell in the supporting stat strip. valueClassName lets
@@ -361,7 +404,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             params.valueClassName || "text-gray-900"
           }`}
         >
-          {params.value}
+          {getFigure(params.value)}
         </div>
       </div>
     );
@@ -372,15 +415,20 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     icon: IconProp;
     iconColor: string;
     label: string;
-    names: Array<string>;
+    responders: Array<OrderedSummaryResponder>;
+    dataTestId: string;
   }) => ReactElement = (params: {
     icon: IconProp;
     iconColor: string;
     label: string;
-    names: Array<string>;
+    responders: Array<OrderedSummaryResponder>;
+    dataTestId: string;
   }): ReactElement => {
     return (
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-4">
+      <div
+        className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-4"
+        data-testid={params.dataTestId}
+      >
         <span
           className={`${ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME} shrink-0 sm:w-40 sm:pt-0.5`}
         >
@@ -389,20 +437,23 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
             className={`h-3.5 w-3.5 ${params.iconColor}`}
           />
           {translator.translateText(params.label)}
-          <span className="text-gray-300">·</span>
+          <span className="text-gray-300">
+            <InlineSeparator markOnly />
+          </span>
           <span className="tabular-nums text-gray-500">
-            {params.names.length}
+            {params.responders.length}
           </span>
         </span>
         <div className="flex flex-1 flex-wrap gap-1.5">
-          {params.names.map((name: string, i: number) => {
+          {params.responders.map((responder: OrderedSummaryResponder) => {
             return (
-              <span
-                key={`${params.label}-${i}`}
-                className="inline-flex items-center rounded-md bg-gray-50 px-2 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200"
-              >
-                {name}
-              </span>
+              <Pill
+                key={`${params.label}-${responder.id}`}
+                text={responder.name}
+                isUserContent={true}
+                tone={PillTone.Neutral}
+                isDotHidden={true}
+              />
             );
           })}
         </div>
@@ -414,7 +465,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     if (isLoading) {
       return (
         <div className="flex w-full justify-center py-10">
-          <ComponentLoader />
+          <DetailListSkeleton fields={4} />
         </div>
       );
     }
@@ -438,8 +489,7 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               "This policy has no escalation rules yet, so triggering it will not page anyone.",
             )}
           </p>
-          {/* md:-ml-3 takes back the Button's own md:ml-3: truly centred. */}
-          <div className="mt-4 flex justify-center md:-ml-3">
+          <div className="mt-4 flex justify-center">
             {getEscalationRulesButton()}
           </div>
         </div>
@@ -447,15 +497,13 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
     }
 
     const totalResponders: number =
-      overview.scheduleNames.length +
-      overview.teamNames.length +
-      overview.userNames.length;
+      overview.schedules.length + overview.teams.length + overview.users.length;
     const hasResponders: boolean = totalResponders > 0;
     const repeatsEnabled: boolean =
       overview.repeatEnabled && overview.repeatCount > 0;
     const timeToFinalValue: string =
       overview.levels <= 1
-        ? "—"
+        ? EMPTY_VALUE_MARK
         : overview.timeToFinalLevelMinutes > 0
           ? formatDuration(overview.timeToFinalLevelMinutes, translator)
           : translator.translateText("Instant") || "Instant";
@@ -636,26 +684,29 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
               </span>
             </div>
             <div className="space-y-3.5">
-              {overview.scheduleNames.length > 0 &&
+              {overview.schedules.length > 0 &&
                 getResponderGroup({
                   icon: IconProp.Calendar,
                   iconColor: "text-indigo-500",
                   label: "On-call",
-                  names: overview.scheduleNames,
+                  responders: overview.schedules,
+                  dataTestId: "policy-summary-responders-schedules",
                 })}
-              {overview.teamNames.length > 0 &&
+              {overview.teams.length > 0 &&
                 getResponderGroup({
                   icon: IconProp.Team,
                   iconColor: "text-violet-500",
                   label: "Teams",
-                  names: overview.teamNames,
+                  responders: overview.teams,
+                  dataTestId: "policy-summary-responders-teams",
                 })}
-              {overview.userNames.length > 0 &&
+              {overview.users.length > 0 &&
                 getResponderGroup({
                   icon: IconProp.User,
                   iconColor: "text-gray-500",
                   label: "Users",
-                  names: overview.userNames,
+                  responders: overview.users,
+                  dataTestId: "policy-summary-responders-users",
                 })}
             </div>
             {overview.levelsWithNoResponders > 0 ? (
@@ -747,10 +798,8 @@ const OnCallPolicySummary: FunctionComponent<ComponentProps> = (
                     "This policy will not page anyone when it is triggered.",
                   )}
                 </p>
-                {/* Lined up with the text above it (the Button has md:ml-3). */}
-                <div className="mt-3 md:-ml-3">
-                  {getEscalationRulesButton()}
-                </div>
+                {/* Lined up with the text above it. */}
+                <div className="mt-3">{getEscalationRulesButton()}</div>
               </div>
             </div>
           </div>

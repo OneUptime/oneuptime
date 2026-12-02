@@ -459,6 +459,7 @@ Jeder Datenpunkt trägt die Azure-Ressourcen-ID seiner Ressource (`azuremonitor.
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Jede Ressource wird mit ihrem ARN angezeigt, wo ihre Metriken ihn vollständig n
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Jede Ressource wird mit ihrem ARN angezeigt, wo ihre Metriken ihn vollständig n
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ Selbst gehostete Installationen können diese Werte mit Umgebungsvariablen an de
 
 ## Auf eine Ressource alarmieren
 
+Einer Ressource eines [verbundenen Kontos](/docs/telemetry/cloud-accounts) werden auf ihrem Tab **Empfehlungen** die Monitore angeboten, die OneUptime für ihren Typ empfiehlt, jeder in einem Schritt erstellt. Um auf eine andere Metrik zu alarmieren, die sie meldet:
+
 :::steps
 1. Öffnen Sie die Ressource und ihren Tab **Metriken**, der jede Metrik auflistet, die ihr Anbieter über sie meldet.
 2. Öffnen Sie eine Metrik, um sie im Metrik-Explorer darzustellen, bereits auf die Ressource gefiltert.
 3. Klicken Sie auf **Monitor aus dieser Ansicht erstellen**: Der Monitor überwacht diese Metrik für diese Ressource.
 :::
+
+Ein Service-Bus-Namespace meldet seine Metriken einmal pro Warteschlange und Topic, ein Event-Hubs-Namespace einmal pro Event Hub. Wo sie sich addieren lassen, zeigt eine Zeile im Tab **Metriken** des Namespace ihre Summe und darunter **Summe der Reihen**. Ein aus dieser Zeile erstellter Monitor liest ebenfalls die Summe, ebenso einer, der über die API oder Terraform ohne Aggregation erstellt wird. Die übrigen Zeilen zeigen **Durchschnitt der Reihen** und damit die durchschnittliche Warteschlange oder den durchschnittlichen Event Hub: eine Latenz und, über einen Zeitraum von mehr als 3 Stunden, eine Menge, die der Namespace vorhält, etwa wartende Nachrichten.
+
+Die Verbindung liest die Anfragen einer Container App einmal pro Statuscode-Kategorie, um ihre 5xx-Antworten zu unterscheiden, und die Zeile ihrer Anfragen addiert sie ebenso: Sie zeigt ihre Summe, und ein aus dieser Zeile erstellter Monitor liest sie ebenfalls.
 
 > [!IMPORTANT]
 > Die Cloud-Überwachung veröffentlicht jede Zahl Minuten nach dem Zeitpunkt, den sie misst: 10 bis 20 Minuten bei CloudWatch, wie oben abgefragt, wenige Minuten bei Azure Monitor und Cloud Monitoring. Sie wird unter dem Zeitpunkt gespeichert, den sie misst. Geben Sie einem Monitor über diese Metriken ein längeres Zeitfenster (30 Minuten für CloudWatch, 15 für die anderen), sonst sieht er keine Daten und löst nie aus.

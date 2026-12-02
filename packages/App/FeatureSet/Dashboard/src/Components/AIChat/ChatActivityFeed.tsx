@@ -21,17 +21,24 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { RUN_KUBECTL_TOOL_NAME } from "Common/Types/Kubernetes/KubernetesClusterAiAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
+  CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolNames";
 import { RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME } from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
 import Icon from "Common/UI/Components/Icon/Icon";
 import {
   composedValue,
+  createTranslator,
+  DEFAULT_LANGUAGE,
   getGlobalTranslator,
+  PluralTemplate,
   TemplateValue,
+  translatableTerm,
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import useClockTick from "Common/UI/Utils/UseClockTick";
+import { formatDurationInUnit } from "../../Utils/Milliseconds";
 import { formatNameList, getListSeparator } from "../AiAccess/AiAccessModes";
 import {
   EvidenceToolDescription,
@@ -56,7 +63,17 @@ import {
   AiContextViewButton,
 } from "../AI/AiContextActivityView";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import AIRunStatus from "Common/Types/AI/AIRunStatus";
+import { ActivityFeedRun, canRunHaveRunningSteps } from "./ActivityFeedRun";
+import {
+  AIRunAttemptEnd,
+  AIRunAttemptOutcome,
+  parseAIRunAttemptEnd,
+} from "Common/Types/AI/AIRunAttempt";
+import { describeAttemptEnd, formatAiRunTime } from "../AI/AiRunFailureWords";
+import OneUptimeDate from "Common/Types/Date";
 import React, { FunctionComponent, ReactElement, useId, useState } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
  * The AI tools that reach a Kubernetes cluster rather than the project's
@@ -70,9 +87,10 @@ export { CLUSTER_TOOL_NAMES, isClusterToolName } from "../AI/ClusterToolFormat";
  * own events. The server records a command that reached kubectl as a
  * completed call (rowCount 1 when it succeeded, 0 when kubectl returned an
  * error), a command that never reached kubectl — refused, never picked up
- * by the cluster's Runner, or out of budget — as a failed call, and a
- * command a Runner took whose result never came back as a failed call
- * marked "result unknown". The three are never confused for one another.
+ * by the cluster's Runner, or past the run's time limit or a cap the
+ * project set — as a failed call, and a command a Runner took whose result
+ * never came back as a failed call marked "result unknown". The three are
+ * never confused for one another.
  */
 export interface KubectlActivitySummary {
   // run_kubectl calls that ran on the cluster.
@@ -252,18 +270,51 @@ export interface ComponentProps {
    * heading. Defaults to false, so the chat panel is unchanged.
    */
   hideChrome?: boolean | undefined;
+  /*
+   * The run the events belong to (issue #6437). Its status says whether a
+   * step can still be running: a run that is over, or that waits in the
+   * queue, has none, whatever its events left open - an older run's last
+   * "Thinking" spun forever. Its times head the feed (when it started, how
+   * long it took). Omitted, as in Ask AI's answers, the events alone say.
+   */
+  run?: ActivityFeedRun | undefined;
+  /*
+   * Each step's time of day, its full date and time on hover, in the
+   * reader's language and time zone. Defaults to false.
+   */
+  showStepTimes?: boolean | undefined;
+  /*
+   * Whether the run had events before the ones given (issue #6489): the
+   * reads behind a run's activity keep its newest 500, so a longer run's
+   * first steps are left out. A quiet line says so, and the run's summary
+   * leaves out a count of steps that would count only the ones shown.
+   */
+  hasEarlierEvents?: boolean | undefined;
 }
+
+type ActivityStepStatus = "running" | "done" | "failed" | "stopped";
 
 interface ActivityStep {
   key: string;
   text: string;
   detail?: string | undefined;
-  status: "running" | "done" | "failed";
   /*
-   * Distinguishes plain steps from executor log lines (ProgressLog) and
-   * executed actions (ActionExecuted) so they can render differently.
+   * "stopped": the step was open when its attempt or its run ended - it
+   * neither finished nor failed (issue #6437).
    */
-  kind?: "log" | "action" | undefined;
+  status: ActivityStepStatus;
+  /*
+   * Distinguishes plain steps from executor log lines (ProgressLog),
+   * executed actions (ActionExecuted) and how an attempt of the run ended
+   * (AttemptEnded, RunFailed), so they can render differently.
+   */
+  kind?: "log" | "action" | "attemptEnd" | undefined;
+  // When the step started: its first event's time.
+  at?: Date | undefined;
+  // The attempt of the run it belongs to, counted from 1.
+  attempt?: number | undefined;
+  // kind "attemptEnd": how the attempt ended.
+  attemptEnd?: AIRunAttemptEnd | undefined;
   // Log severity for ProgressLog steps (Info/Warning/Error/…).
   severity?: string | undefined;
   /*
@@ -271,6 +322,12 @@ interface ActivityStep {
    * step's View opens it (AiContextActivityDialog).
    */
   aiContext?: AiContextActivity | undefined;
+  /*
+   * A failed call whose detail says the model tries another way ("did not
+   * succeed - retrying differently"): a promise its attempt keeps only if
+   * it goes on after it (settleRetryPromises).
+   */
+  promisesRetry?: boolean | undefined;
 }
 
 /*
@@ -311,21 +368,49 @@ export const friendlyToolNames: { [key: string]: string } = {
     "Checking status page announcements",
   ),
   query_slos: translationKey("Checking SLOs"),
+  // OneUptime itself: its docs, and the page a thing is done on (#6828).
+  search_docs: translationKey("Searching the docs"),
+  read_docs: translationKey("Reading the docs"),
+  find_dashboard_page: translationKey("Finding the page in OneUptime"),
   query_runbooks: translationKey("Checking runbooks"),
   query_workflows: translationKey("Checking workflows"),
   find_workflow_components: translationKey("Looking up workflow steps"),
   check_workflow_draft: translationKey("Checking the workflow"),
   query_probes: translationKey("Checking probes"),
   query_teams: translationKey("Checking teams"),
+  // Who a monitor's going down reaches, and where that breaks (#6810, #6829).
+  who_is_told: translationKey("Checking who is told"),
+  // Whether the project's setup tells the right people (#6812).
+  get_setup_health: translationKey("Checking the setup health"),
   // OneUptime AI's own earlier work.
   get_ai_investigation: translationKey("Reading the AI investigation"),
   query_ai_insights: translationKey("Checking AI insights"),
   // Data Security: the stores, what to fix first, and who can reach what.
   query_data_stores: translationKey("Checking data stores"),
   get_data_table_freshness: translationKey("Checking whether a table is fresh"),
+  get_data_table_lineage: translationKey("Reading a table's lineage"),
   query_data_security_issues: translationKey("Checking data security issues"),
   query_data_store_access: translationKey(
     "Checking who can reach a data store",
+  ),
+  // Data Security's buttons as actions, once allowed (#10378, #10889).
+  scrub_data_security_finding: translationKey("Scrubbing a finding"),
+  judge_data_security_finding: translationKey("Deciding on a finding"),
+  change_data_security_issue: translationKey("Changing a data security issue"),
+  set_data_store_owners: translationKey("Changing a data store's owners"),
+  draft_data_security_rule: translationKey("Drafting a rule from your words"),
+  save_data_security_rule: translationKey("Saving a data security rule"),
+  respond_on_data_store: translationKey(
+    "Changing a data store through its cloud connection",
+  ),
+  fix_data_security_issue_with_ai: translationKey(
+    "Asking OneUptime AI for a fix",
+  ),
+  query_data_security_proposals: translationKey(
+    "Reading what OneUptime AI proposes",
+  ),
+  decide_data_security_proposal: translationKey(
+    "Deciding on a proposal of OneUptime AI's",
   ),
   // Continuous profiling, what a change shipped, and the code behind it.
   get_profile_hotspots: translationKey(
@@ -357,6 +442,7 @@ export const friendlyToolNames: { [key: string]: string } = {
    * this one, what changed just before it, and its own timeline.
    */
   search_incidents: translationKey("Searching past incidents"),
+  search_alerts: translationKey("Searching past alerts"),
   recent_changes: translationKey("Checking recent changes"),
   get_incident_timeline: translationKey("Reading the incident timeline"),
   get_alert_timeline: translationKey("Reading the alert timeline"),
@@ -385,6 +471,26 @@ export const friendlyToolNames: { [key: string]: string } = {
   start_investigation: translationKey("Starting an AI investigation"),
   open_code_pull_request: translationKey("Opening a pull request"),
   commit_code_to_branch: translationKey("Committing code to a branch"),
+  // Setting things up by conversation (#6829), once approved.
+  set_up_website_monitoring: translationKey("Setting up monitoring"),
+  set_up_paging: translationKey("Setting up paging"),
+  publish_status_page: translationKey("Publishing a status page"),
+  add_monitors_to_status_page: translationKey(
+    "Adding monitors to a status page",
+  ),
+  /*
+   * People added to a policy the project has (#7244), how pages reach the
+   * person asking (#7454), invitations (#7242) and a service's recommended
+   * monitors (#7243).
+   */
+  add_to_on_call_policy: translationKey("Adding people to an on-call policy"),
+  set_how_to_reach_me: translationKey("Setting how pages reach you"),
+  invite_people: translationKey("Inviting people to this project"),
+  set_up_service_monitor: translationKey("Creating a recommended monitor"),
+  // Expanded monitor setup, SLOs and Setup Health fixes (#11669).
+  set_up_monitor: translationKey("Setting up a monitor"),
+  set_up_slo: translationKey("Creating an SLO"),
+  apply_setup_health_fix: translationKey("Applying a Setup Health fix"),
   // The rest of a long output a command printed.
   read_tool_output: translationKey("Reading the rest of an output"),
   run_kubectl: translationKey("Running kubectl on the cluster"),
@@ -397,11 +503,17 @@ export const friendlyToolNames: { [key: string]: string } = {
   execute_remediation_command: translationKey("Applying a fix"),
   propose_remediation_commands: translationKey("Proposing a fix for approval"),
   roll_back_change: translationKey("Rolling back a change"),
+  // Why a fix's round ends without a fix (RemediationRound, issue #6436).
+  explain_no_fix: translationKey("Explaining why there is no fix"),
   // The project's external MCP servers (Settings → AI → External MCP Servers).
   [LIST_MCP_TOOLS_TOOL_NAME]: translationKey(
     "Listing the tools of your MCP servers",
   ),
   [CALL_MCP_TOOL_TOOL_NAME]: translationKey("Using a tool of an MCP server"),
+  // A tool that may change something, called once a person approved it (#10879).
+  [CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME]: translationKey(
+    "Using a tool of an MCP server that may change something",
+  ),
 };
 
 function friendlyToolName(
@@ -437,7 +549,24 @@ export const REFUSED_TOOL_CALL_DETAILS: { [key in AIToolRefusal]: string } = {
   [AIToolRefusal.NotAllowed]: translationKey(
     "not done — you are not allowed to do this",
   ),
+  [AIToolRefusal.ProductOff]: translationKey(
+    "not done — this product is switched off on this server",
+  ),
 };
+
+/*
+ * Whether a failed call's step says the model tries another way: a read
+ * that failed - not a refused call, an action, or a command on a cluster or
+ * an infrastructure resource, which say what became of them instead.
+ */
+export function isFailedToolCallRetried(event: AIRunEvent): boolean {
+  return (
+    !isAIToolRefusal(event.resultSummary?.refusal) &&
+    event.toolName !== RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME &&
+    event.toolName !== RUN_KUBECTL_TOOL_NAME &&
+    event.resultSummary?.isAction !== true
+  );
+}
 
 /*
  * The detail for a failed call. A refused call - the person may not make
@@ -478,7 +607,7 @@ export function describeFailedToolCall(
     return translator.translateText("not done") as string;
   }
 
-  if (event.toolName !== RUN_KUBECTL_TOOL_NAME) {
+  if (isFailedToolCallRetried(event)) {
     return translator.translateText(
       "did not succeed — retrying differently",
     ) as string;
@@ -565,6 +694,7 @@ export const LINKED_RESOURCE_KIND_NOUNS: { [kind: string]: string } = {
   ProxmoxCluster: translationKey("Proxmox cluster"),
   OpenStackCloud: translationKey("OpenStack cloud"),
   VMwareVCenter: translationKey("VMware vCenter"),
+  XcpNgPool: translationKey("XCP-ng pool"),
   CephCluster: translationKey("Ceph cluster"),
   StorageArray: translationKey("Storage array"),
   IoTFleet: translationKey("IoT fleet"),
@@ -577,26 +707,31 @@ export const LINKED_RESOURCE_KIND_NOUNS: { [kind: string]: string } = {
 // How many linked resources a line names before "and N more".
 const NAMED_LINKED_RESOURCES: number = 3;
 
-// "Host web-1", in the reader's language.
+/*
+ * "host web-1", in the reader's language. Always said inside a sentence -
+ * "alerts on {{resources}}", "opened on {{resource}}" - so the kind is a
+ * term cased for the middle of one, the reader's way: "host web-1 and
+ * Docker host web-2", never a label's "Host web-1" beside "Docker host
+ * web-2" (#7862); German keeps its nouns' capital ("Host web-1").
+ */
 function describeLinkedResource(
   resource: { kind: string; name: string },
   translator: Translator,
 ): string {
-  const noun: string = translator.translateText(
-    LINKED_RESOURCE_KIND_NOUNS[resource.kind] || translationKey("Resource"),
-  ) as string;
+  const noun: string =
+    LINKED_RESOURCE_KIND_NOUNS[resource.kind] || translationKey("Resource");
 
   return resource.name
     ? translator.translateTemplate("{{kind}} {{name}}", {
-        kind: noun,
+        kind: translatableTerm(noun, { inSentence: true }),
         name: resource.name,
       })
-    : noun;
+    : translator.translateTerm(noun, { inSentence: true });
 }
 
 /*
  * The linked resources a line names, in the language of the sentence they go
- * into: "Host web-1 and Docker host web-1", "Host a, Docker host b and
+ * into: "host web-1 and Docker host web-1", "host a, Docker host b and
  * Kubernetes cluster c", or the first NAMED_LINKED_RESOURCES and "and 2
  * more". A composed value, so a sentence that is still English names them in
  * English too.
@@ -747,39 +882,26 @@ export function describeFollowUpCheck(
 
 /*
  * How long a step took, as its detail says it beside its rows: "0.6s" in
- * English, and in the reader's language its own way ("0,6 Sek.", "۰٫۶s"),
- * so "1.234 Zeilen · 0,6 Sek." writes its two figures alike. An engine
- * without Intl's unit style writes the English.
+ * English, and in the reader's language its own way ("0,6 Sek.", "۰٫۶
+ * ثانیه"), so "1.234 Zeilen · 0,6 Sek." writes its two figures alike. The
+ * Dashboard's seconds (formatDurationInUnit), as every other step and
+ * span writes them (#8455); an engine without Intl's unit style writes the
+ * figure in the reader's digits beside the short "s".
  */
 export function formatStepDuration(
   durationInMs: number,
   language: string | undefined,
 ): string {
   const seconds: number = durationInMs / 1000;
-  const english: string = `${seconds.toFixed(1)}s`;
 
-  if (!language || language === "en" || language.startsWith("en-")) {
-    return english;
-  }
-
-  try {
-    const said: string = new Intl.NumberFormat(language, {
-      style: "unit",
-      unit: "second",
-      unitDisplay: "narrow",
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    } as Intl.NumberFormatOptions).format(seconds);
-    const bare: string = seconds.toLocaleString(language, {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    });
-
-    // The unit style not known: the bare number alone would lose the unit.
-    return said === bare ? english : said;
-  } catch {
-    return english;
-  }
+  return formatDurationInUnit(
+    createTranslator(undefined, language || DEFAULT_LANGUAGE, {
+      drawsOnPage: true,
+    }),
+    seconds,
+    "second",
+    { decimals: 1, english: `${seconds.toFixed(1)}s` },
+  );
 }
 
 // An address an action's line carries, which makes the line its link.
@@ -801,31 +923,82 @@ function buildSteps(
 ): Array<ActivityStep> {
   const steps: Array<ActivityStep> = [];
   const thinking: string = translator.translateText("Thinking") as string;
+  /*
+   * The attempt the events belong to: each RunStarted after the first
+   * starts one, and so does the first event after an attempt's end. An
+   * attempt can end before the engine starts it - its incident's context
+   * could not be built (issue #6490) - so its end is the only event it
+   * has, and the next attempt's steps are still its own.
+   */
+  let attempt: number = 1;
+  let hasRunStarted: boolean = false;
+  let hasAttemptEnded: boolean = false;
 
-  const completeLastRunning: (
-    text: string | undefined,
-    detail: string | undefined,
-    failed: boolean,
-  ) => void = (
-    text: string | undefined,
-    detail: string | undefined,
-    failed: boolean,
+  /*
+   * The steps an attempt left open when it ended - it failed, its server
+   * stopped, or the run finished - end with it: they never ran on.
+   */
+  const settleOpenSteps: (status: ActivityStepStatus) => void = (
+    status: ActivityStepStatus,
   ): void => {
+    for (const step of steps) {
+      if (step.status === "running") {
+        step.status = status;
+      }
+    }
+  };
+
+  /*
+   * A model call that answered is not a step of its own: the steps it
+   * chose follow it, each with its time. Only a call still thinking, or
+   * one that failed, is drawn.
+   */
+  const removeLastThinking: () => void = (): void => {
     for (let i: number = steps.length - 1; i >= 0; i--) {
       const step: ActivityStep = steps[i]!;
-      if (step.status === "running" && (!text || step.text === text)) {
-        step.status = failed ? "failed" : "done";
-        step.detail = detail;
+      if (step.status === "running" && step.text === thinking) {
+        steps.splice(i, 1);
         return;
       }
     }
   };
 
+  // The step completed, if one was open with that text.
+  const completeLastRunning: (
+    text: string | undefined,
+    detail: string | undefined,
+    failed: boolean,
+  ) => ActivityStep | undefined = (
+    text: string | undefined,
+    detail: string | undefined,
+    failed: boolean,
+  ): ActivityStep | undefined => {
+    for (let i: number = steps.length - 1; i >= 0; i--) {
+      const step: ActivityStep = steps[i]!;
+      if (step.status === "running" && (!text || step.text === text)) {
+        step.status = failed ? "failed" : "done";
+        step.detail = detail;
+        return step;
+      }
+    }
+
+    return undefined;
+  };
+
   for (const event of events) {
     const key: string = event.id?.toString() || `${steps.length}`;
+    const stepCountBefore: number = steps.length;
 
     switch (event.eventType) {
       case AIRunEventType.RunStarted:
+        // Another attempt: what the last one left open ended with it.
+        if (hasRunStarted || hasAttemptEnded) {
+          settleOpenSteps("stopped");
+          attempt++;
+        }
+
+        hasRunStarted = true;
+        hasAttemptEnded = false;
         steps.push({
           key,
           text: translator.translateText("Starting investigation") as string,
@@ -836,7 +1009,48 @@ function buildSteps(
         steps.push({ key, text: thinking, status: "running" });
         break;
       case AIRunEventType.LlmCallCompleted:
-        completeLastRunning(thinking, undefined, false);
+        removeLastThinking();
+        break;
+      // The model call failed for good: its Thinking stops thinking.
+      case AIRunEventType.LlmCallFailed:
+        completeLastRunning(
+          thinking,
+          translator.translateText("failed") as string,
+          true,
+        );
+        break;
+      /*
+       * An attempt ended without the run's answer: its open steps end with
+       * it, and a line says how and when the next attempt starts.
+       */
+      case AIRunEventType.AttemptEnded:
+      case AIRunEventType.RunFailed: {
+        settleOpenSteps("stopped");
+
+        const attemptEnd: AIRunAttemptEnd | null = parseAIRunAttemptEnd(
+          event.resultSummary?.attemptEnd,
+        );
+
+        if (attemptEnd) {
+          // The attempt before ended too, before this one ever started.
+          if (hasAttemptEnded) {
+            attempt++;
+          }
+
+          hasAttemptEnded = true;
+          steps.push({
+            key,
+            text: describeAttemptEnd(attemptEnd, translator),
+            status:
+              event.eventType === AIRunEventType.RunFailed ? "failed" : "done",
+            kind: "attemptEnd",
+            attemptEnd,
+          });
+        }
+        break;
+      }
+      case AIRunEventType.RunCompleted:
+        settleOpenSteps("done");
         break;
       case AIRunEventType.ToolCallStarted:
         steps.push({
@@ -877,13 +1091,18 @@ function buildSteps(
         );
         break;
       }
-      case AIRunEventType.ToolCallFailed:
-        completeLastRunning(
+      case AIRunEventType.ToolCallFailed: {
+        const failedStep: ActivityStep | undefined = completeLastRunning(
           friendlyToolName(event.toolName, translator),
           describeFailedToolCall(event, translator),
           true,
         );
+
+        if (failedStep && isFailedToolCallRetried(event)) {
+          failedStep.promisesRetry = true;
+        }
         break;
+      }
       /*
        * Plain progress lines from an external executor (e.g. the code-fix
        * agent container). The display text lives in resultSummary.message.
@@ -1060,9 +1279,29 @@ function buildSteps(
       default:
         break;
     }
+
+    // When each new step started, and the attempt it belongs to.
+    const at: Date | undefined = toDate(event.createdAt);
+
+    for (let index: number = stepCountBefore; index < steps.length; index++) {
+      const step: ActivityStep = steps[index]!;
+      step.at = step.at || at;
+      step.attempt = attempt;
+    }
   }
 
   return steps;
+}
+
+// A time the server sent, as a Date: undefined for none, or for no time.
+function toDate(value: Date | string | undefined): Date | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const date: Date = value instanceof Date ? value : new Date(value);
+
+  return isNaN(date.getTime()) ? undefined : date;
 }
 
 /*
@@ -1118,8 +1357,264 @@ export function describeLiveActivity(
 }
 
 /*
+ * One row of the feed: a step, or the same step done several times in a
+ * row ("Searching code", twelve times over) drawn as one row that opens
+ * into each of them (issue #6437).
+ */
+type ActivityRow =
+  | { type: "step"; key: string; step: ActivityStep }
+  | { type: "repeat"; key: string; steps: Array<ActivityStep> };
+
+// Three or more of the same finished step in a row fold into one row.
+export const MIN_REPEATED_STEPS: number = 3;
+
+function isRepeatableStep(step: ActivityStep): boolean {
+  return (
+    (step.status === "done" || step.status === "failed") &&
+    !step.kind &&
+    !step.aiContext
+  );
+}
+
+function groupRepeatedSteps(steps: Array<ActivityStep>): Array<ActivityRow> {
+  const rows: Array<ActivityRow> = [];
+  let index: number = 0;
+
+  while (index < steps.length) {
+    const step: ActivityStep = steps[index]!;
+    let end: number = index + 1;
+
+    if (isRepeatableStep(step)) {
+      while (
+        end < steps.length &&
+        isRepeatableStep(steps[end]!) &&
+        steps[end]!.text === step.text &&
+        steps[end]!.status === step.status
+      ) {
+        end++;
+      }
+    }
+
+    if (end - index >= MIN_REPEATED_STEPS) {
+      rows.push({
+        type: "repeat",
+        key: `repeat-${step.key}`,
+        steps: steps.slice(index, end),
+      });
+    } else {
+      for (let i: number = index; i < end; i++) {
+        rows.push({ type: "step", key: steps[i]!.key, step: steps[i]! });
+      }
+    }
+
+    index = end;
+  }
+
+  return rows;
+}
+
+/*
+ * The steps that did something, for "12 steps": the line saying how an
+ * attempt ended is not one of them.
+ */
+function countWorkSteps(steps: Array<ActivityStep>): number {
+  return steps.filter((step: ActivityStep): boolean => {
+    return step.kind !== "attemptEnd";
+  }).length;
+}
+
+// The steps of one attempt of the run, and how it ended when it did.
+interface ActivityAttempt {
+  number: number;
+  steps: Array<ActivityStep>;
+  end?: AIRunAttemptEnd | undefined;
+}
+
+/*
+ * A failed call's "retrying differently" is a promise its attempt keeps by
+ * going on: the last step of an attempt that ended - or of a run that is
+ * over (canStepsRun false) - was never followed by another way, so it says
+ * "failed", as a model call that failed does (issue #6437). The run's own
+ * end line says why it stopped.
+ */
+function settleRetryPromises(
+  steps: Array<ActivityStep>,
+  canStepsRun: boolean,
+  failedText: string,
+): Array<ActivityStep> {
+  const lastWorkStepIndexes: Map<number, number> = new Map<number, number>();
+  const endedAttempts: Set<number> = new Set<number>();
+  let latestAttempt: number = 1;
+
+  steps.forEach((step: ActivityStep, index: number): void => {
+    const attempt: number = step.attempt || 1;
+    latestAttempt = Math.max(latestAttempt, attempt);
+
+    if (step.kind === "attemptEnd") {
+      endedAttempts.add(attempt);
+      return;
+    }
+
+    // An executor's log line is not the model going on.
+    if (step.kind !== "log") {
+      lastWorkStepIndexes.set(attempt, index);
+    }
+  });
+
+  return steps.map((step: ActivityStep, index: number): ActivityStep => {
+    const attempt: number = step.attempt || 1;
+
+    if (
+      !step.promisesRetry ||
+      lastWorkStepIndexes.get(attempt) !== index ||
+      !(endedAttempts.has(attempt) || attempt < latestAttempt || !canStepsRun)
+    ) {
+      return step;
+    }
+
+    return { ...step, detail: failedText, promisesRetry: false };
+  });
+}
+
+function groupAttempts(steps: Array<ActivityStep>): Array<ActivityAttempt> {
+  const attempts: Array<ActivityAttempt> = [];
+
+  for (const step of steps) {
+    const number: number = step.attempt || 1;
+    let attempt: ActivityAttempt | undefined = attempts[attempts.length - 1];
+
+    if (!attempt || attempt.number !== number) {
+      attempt = { number, steps: [] };
+      attempts.push(attempt);
+    }
+
+    attempt.steps.push(step);
+
+    if (step.kind === "attemptEnd" && step.attemptEnd) {
+      attempt.end = step.attemptEnd;
+    }
+  }
+
+  return attempts;
+}
+
+const SECONDS: PluralTemplate = {
+  one: "{{count}} second",
+  other: "{{count}} seconds",
+};
+const MINUTES: PluralTemplate = {
+  one: "{{count}} minute",
+  other: "{{count}} minutes",
+};
+const HOURS: PluralTemplate = {
+  one: "{{count}} hour",
+  other: "{{count}} hours",
+};
+const DAYS: PluralTemplate = { one: "{{count}} day", other: "{{count}} days" };
+
+const MINUTES_IN_AN_HOUR: number = 60;
+const MINUTES_IN_A_DAY: number = 24 * MINUTES_IN_AN_HOUR;
+
+/*
+ * How long something took, in the reader's language: "40 seconds", "6
+ * minutes", and past an hour its two largest units - "1 hour and 29
+ * minutes", "2 days and 3 hours" (issue #6493). It rounded to whole hours
+ * before - 89 minutes read "1 hour", two days "48 hours". Each unit is a
+ * plural of the reader's language (Arabic's short units among them,
+ * ARABIC.md), joined as the language joins two things; a smaller unit
+ * past the two is left out, never rounded up into them.
+ */
+export function describeElapsedTime(
+  milliseconds: number,
+  translator: Translator,
+): string {
+  const seconds: number = Math.max(0, Math.round(milliseconds / 1000));
+
+  if (seconds < 60) {
+    return translator.translatePlural(SECONDS, seconds);
+  }
+
+  const minutes: number = Math.round(seconds / 60);
+
+  if (minutes < MINUTES_IN_AN_HOUR) {
+    return translator.translatePlural(MINUTES, minutes);
+  }
+
+  const days: number = Math.floor(minutes / MINUTES_IN_A_DAY);
+  const hours: number = Math.floor(
+    (minutes % MINUTES_IN_A_DAY) / MINUTES_IN_AN_HOUR,
+  );
+  const remainingMinutes: number = minutes % MINUTES_IN_AN_HOUR;
+
+  const larger: string =
+    days > 0
+      ? translator.translatePlural(DAYS, days)
+      : translator.translatePlural(HOURS, hours);
+  const smallerCount: number = days > 0 ? hours : remainingMinutes;
+
+  if (smallerCount === 0) {
+    return larger;
+  }
+
+  return translator.translateTemplate("{{first}} and {{second}}", {
+    first: larger,
+    second: translator.translatePlural(
+      days > 0 ? HOURS : MINUTES,
+      smallerCount,
+    ),
+  });
+}
+
+/*
+ * While a run runs, how long it has been running moves on by itself: read
+ * again each second in its first minute, then each minute (issue #6493).
+ * Between two reads of the run nothing else draws the list again, and a
+ * run waiting on one long model call said "running for 3 minutes" for as
+ * long as the call took. The shared clock (useClockTick), as Code's live
+ * task turns use: its timer stops once the run does.
+ */
+export function useRunningForClock(data: {
+  startedAt: Date | undefined;
+  isRunning: boolean;
+}): Date {
+  const isInItsFirstMinute: boolean = Boolean(
+    data.startedAt &&
+      OneUptimeDate.getCurrentDate().getTime() - data.startedAt.getTime() <
+        60 * 1000,
+  );
+  /*
+   * The tick only draws the list again: what it says is read from the
+   * product's clock as it draws, so a read of the run between two ticks
+   * says how long it has run then too.
+   */
+  useClockTick(isInItsFirstMinute, { isEnabled: data.isRunning });
+
+  return OneUptimeDate.getCurrentDate();
+}
+
+// A step's time of day, and its full date and time for the hover.
+function describeStepTime(date: Date): { short: string; full: string } {
+  return {
+    short: OneUptimeDate.getLocalTimeString(date, {
+      includeSeconds: true,
+      use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+    }),
+    full: OneUptimeDate.getDateAsLocalShortDateTimeString(date, {
+      includeSeconds: true,
+    }),
+  };
+}
+
+/*
  * The live "investigating…" feed: renders the run's real tool activity so
  * the user watches actual queries execute instead of a generic spinner.
+ *
+ * A long run reads as a story, not a wall (issue #6437): each step says
+ * when it happened (showStepTimes), the same step done many times in a row
+ * is one row that opens, only the latest steps show until "Show earlier
+ * steps" is pressed, and a run tried more than once shows each attempt as
+ * a group - the earlier ones folded, with how they ended. Nothing spins
+ * once its run is over (run).
  */
 const ChatActivityFeed: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -1134,11 +1629,68 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
    */
   const [viewedAiContext, setViewedAiContext] =
     useState<AiContextActivity | null>(null);
-  const steps: Array<ActivityStep> = buildSteps(props.events, translator);
-  const maxVisibleSteps: number = props.maxVisibleSteps ?? 7;
-  const hiddenStepCount: number = Math.max(0, steps.length - maxVisibleSteps);
-  const visibleSteps: Array<ActivityStep> = steps.slice(-1 * maxVisibleSteps);
+  /*
+   * What the reader opened: earlier attempts, rows of a repeated step, and
+   * the attempts whose earlier steps they asked to see.
+   */
+  const [openAttempts, setOpenAttempts] = useState<Array<number>>([]);
+  const [openRepeats, setOpenRepeats] = useState<Array<string>>([]);
+  const [attemptsShowingAll, setAttemptsShowingAll] = useState<Array<number>>(
+    [],
+  );
+
+  const canStepsRun: boolean = canRunHaveRunningSteps(props.run);
+  const steps: Array<ActivityStep> = settleRetryPromises(
+    buildSteps(props.events, translator).map(
+      (step: ActivityStep): ActivityStep => {
+        // A run that is over, or waits in the queue, has no step running.
+        return step.status === "running" && !canStepsRun
+          ? { ...step, status: "stopped" }
+          : step;
+      },
+    ),
+    canStepsRun,
+    translator.translateText("failed") as string,
+  );
+  const maxVisibleSteps: number = Math.max(props.maxVisibleSteps ?? 7, 1);
   const showLiveIndicator: boolean = props.showLiveIndicator ?? true;
+  const attempts: Array<ActivityAttempt> = groupAttempts(steps);
+  // When the run started, for its summary: the run's own time, else its first step's.
+  const runStartedAt: Date | undefined = props.run
+    ? toDate(props.run.startedAt) || steps[0]?.at || toDate(props.run.createdAt)
+    : undefined;
+  // What "running for" counts to: it moves on by itself while the run runs.
+  const runningForNow: Date = useRunningForClock({
+    startedAt: runStartedAt,
+    isRunning: Boolean(
+      props.showStepTimes && props.run?.status === AIRunStatus.Running,
+    ),
+  });
+  /*
+   * How many attempts the run gets, as its attempts' ends say ("Attempt 2
+   * of 3"). An older run's events do not say, and its attempts have no
+   * "of".
+   */
+  const maxAttempts: number = Math.max(
+    0,
+    ...attempts.map((attempt: ActivityAttempt): number => {
+      return attempt.end?.maxAttempts || 0;
+    }),
+  );
+
+  const toggle: (
+    list: Array<number | string>,
+    value: number | string,
+  ) => Array<number | string> = (
+    list: Array<number | string>,
+    value: number | string,
+  ): Array<number | string> => {
+    return list.includes(value)
+      ? list.filter((item: number | string): boolean => {
+          return item !== value;
+        })
+      : [...list, value];
+  };
 
   type RenderStepIconFunction = (step: ActivityStep) => ReactElement;
 
@@ -1148,6 +1700,35 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
     if (step.status === "running") {
       return (
         <span className="h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-gray-200 border-t-gray-600"></span>
+      );
+    }
+
+    // A step its attempt or its run ended under: neither done nor failed.
+    if (step.status === "stopped") {
+      return (
+        <Icon
+          icon={IconProp.MinusCircle}
+          className="h-3 w-3 flex-shrink-0 text-gray-400"
+        />
+      );
+    }
+
+    // How an attempt ended: tried again, picked up again, or given up.
+    if (step.kind === "attemptEnd") {
+      if (step.status === "failed") {
+        return (
+          <Icon
+            icon={IconProp.Alert}
+            className="h-3 w-3 flex-shrink-0 text-red-500"
+          />
+        );
+      }
+
+      return (
+        <Icon
+          icon={IconProp.ArrowPath}
+          className="h-3 w-3 flex-shrink-0 text-amber-500"
+        />
       );
     }
 
@@ -1238,6 +1819,19 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
   const renderStepText: RenderStepTextFunction = (
     step: ActivityStep,
   ): ReactElement => {
+    if (step.kind === "attemptEnd") {
+      return (
+        <span
+          data-testid="activity-attempt-end"
+          className={`break-words ${
+            step.status === "failed" ? "text-red-600" : "text-amber-700"
+          }`}
+        >
+          {step.text}
+        </span>
+      );
+    }
+
     if (step.kind === "action") {
       // A line that carries an address is its link (an opened pull request).
       const link: string | null = getActionStepLink(step.text);
@@ -1270,15 +1864,34 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
     }
 
     if (step.kind === "log") {
+      /*
+       * A log line is the server's own sentence, often English on a page in
+       * another language - the line that a limit stopped the run, for one.
+       * dir="auto" reads it in its own direction: on a right-to-left page an
+       * English line keeps its full stop at its end, not before its first
+       * word, and the line still starts beside its mark like every step.
+       */
       if (step.severity === "Error" || step.severity === "Fatal") {
-        return <span className="break-words text-red-600">{step.text}</span>;
+        return (
+          <span dir="auto" className="break-words text-red-600">
+            {step.text}
+          </span>
+        );
       }
 
       if (step.severity === "Warning") {
-        return <span className="break-words text-amber-600">{step.text}</span>;
+        return (
+          <span dir="auto" className="break-words text-amber-600">
+            {step.text}
+          </span>
+        );
       }
 
-      return <span className="break-words text-gray-500">{step.text}</span>;
+      return (
+        <span dir="auto" className="break-words text-gray-500">
+          {step.text}
+        </span>
+      );
     }
 
     return (
@@ -1286,7 +1899,9 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
         className={
           step.status === "running"
             ? "font-medium text-gray-700"
-            : "text-gray-500"
+            : step.status === "stopped"
+              ? "text-gray-500"
+              : "text-gray-500"
         }
       >
         {step.text}
@@ -1295,75 +1910,463 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
     );
   };
 
-  const stepList: ReactElement =
-    visibleSteps.length > 0 ? (
+  // A step's time of day, its full date and time on hover.
+  const renderStepTime: (step: ActivityStep) => ReactElement = (
+    step: ActivityStep,
+  ): ReactElement => {
+    if (!props.showStepTimes || !step.at) {
+      return <></>;
+    }
+
+    const time: { short: string; full: string } = describeStepTime(step.at);
+
+    return (
+      <time
+        dateTime={step.at.toISOString()}
+        title={time.full}
+        data-testid="activity-step-time"
+        className="ms-auto flex-shrink-0 ps-3 tabular-nums text-gray-500"
+      >
+        {time.short}
+      </time>
+    );
+  };
+
+  const renderStepRow: (
+    step: ActivityStep,
+    extraDetail?: ReactElement,
+  ) => ReactElement = (
+    step: ActivityStep,
+    extraDetail?: ReactElement,
+  ): ReactElement => {
+    const aiContext: AiContextActivity | undefined = step.aiContext;
+    // The line's words, which its View is read with.
+    const lineId: string = `${lineIdPrefix}-${step.key}`;
+    // A step that ended under its attempt says so, unless it says more.
+    const detail: string | undefined =
+      step.detail ||
+      (step.status === "stopped"
+        ? (translator.translateText("did not finish") as string)
+        : undefined);
+
+    return (
+      <div key={step.key} className="flex items-start gap-2 text-xs leading-4">
+        {renderStepMark(step)}
+        {/*
+          The words and their detail ("· 3 rows · 0.4s") flow as one
+          line of text: a long step wraps, and its detail follows its
+          last word - whole, or on the next line when it does not fit
+          - instead of standing in a narrow column of its own.
+        */}
+        <div
+          className="min-w-0"
+          data-testid="activity-step-text"
+          {...(aiContext ? { "data-ai-context": "true" } : {})}
+        >
+          {aiContext ? (
+            <span id={lineId}>{renderStepText(step)}</span>
+          ) : (
+            renderStepText(step)
+          )}
+          {detail && (
+            <>
+              {" "}
+              <span className="inline-block max-w-full text-gray-500">
+                <InlineSeparator markOnly /> {detail}
+              </span>
+            </>
+          )}
+          {extraDetail || <></>}
+          {aiContext ? (
+            <>
+              {" "}
+              <span className="inline-block text-gray-500">
+                <InlineSeparator markOnly />{" "}
+                <AiContextViewButton
+                  describedById={lineId}
+                  onClick={() => {
+                    setViewedAiContext(aiContext);
+                  }}
+                />
+              </span>
+            </>
+          ) : (
+            <></>
+          )}
+        </div>
+        {renderStepTime(step)}
+      </div>
+    );
+  };
+
+  /*
+   * The same step done several times in a row: its first time, how many
+   * times, and a toggle that opens each of them under it.
+   */
+  const renderRepeatRow: (row: {
+    key: string;
+    steps: Array<ActivityStep>;
+  }) => ReactElement = (row: {
+    key: string;
+    steps: Array<ActivityStep>;
+  }): ReactElement => {
+    const isOpen: boolean = openRepeats.includes(row.key);
+    const listId: string = `${lineIdPrefix}-${row.key}`;
+    const first: ActivityStep = row.steps[0]!;
+
+    return (
+      <div key={row.key} data-testid="activity-step-repeat">
+        {renderStepRow(
+          { ...first, detail: undefined, key: `${row.key}-first` },
+          <>
+            {" "}
+            <button
+              type="button"
+              data-testid="activity-step-repeat-toggle"
+              aria-expanded={isOpen}
+              aria-controls={listId}
+              className="inline-flex items-center gap-0.5 rounded text-gray-500 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              onClick={() => {
+                setOpenRepeats(toggle(openRepeats, row.key) as Array<string>);
+              }}
+            >
+              {translator.translatePlural(
+                { one: "· {{count}} time", other: "· {{count}} times" },
+                row.steps.length,
+              )}
+              <Icon
+                icon={isOpen ? IconProp.ChevronDown : IconProp.ChevronRight}
+                className="h-3 w-3 flex-shrink-0"
+              />
+            </button>
+          </>,
+        )}
+        <div
+          id={listId}
+          hidden={!isOpen}
+          className="mt-1.5 space-y-1.5 ps-5"
+          data-testid="activity-step-repeat-list"
+        >
+          {isOpen ? (
+            row.steps.map((step: ActivityStep): ReactElement => {
+              return renderStepRow(step);
+            })
+          ) : (
+            <></>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  /*
+   * An attempt's steps: the latest ones, and "Show 40 earlier steps" for
+   * the rest until the reader asks for them.
+   */
+  const renderAttemptSteps: (attempt: ActivityAttempt) => ReactElement = (
+    attempt: ActivityAttempt,
+  ): ReactElement => {
+    const rows: Array<ActivityRow> = groupRepeatedSteps(attempt.steps);
+    const isShowingAll: boolean = attemptsShowingAll.includes(attempt.number);
+    const hiddenRowCount: number = isShowingAll
+      ? 0
+      : Math.max(0, rows.length - maxVisibleSteps);
+    const hiddenStepCount: number = rows
+      .slice(0, hiddenRowCount)
+      .reduce((count: number, row: ActivityRow): number => {
+        return count + (row.type === "repeat" ? row.steps.length : 1);
+      }, 0);
+
+    return (
       <div className="space-y-1.5">
-        {hiddenStepCount > 0 && (
-          <div className="text-[11px] text-gray-400">
+        {hiddenStepCount > 0 ? (
+          <button
+            type="button"
+            data-testid="activity-show-earlier"
+            className="rounded text-xs font-medium leading-4 text-gray-500 hover:text-gray-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            onClick={() => {
+              setAttemptsShowingAll([...attemptsShowingAll, attempt.number]);
+            }}
+          >
             {translator.translatePlural(
               {
-                one: "+ {{count}} earlier step",
-                other: "+ {{count}} earlier steps",
+                one: "Show {{count}} earlier step",
+                other: "Show {{count}} earlier steps",
               },
               hiddenStepCount,
             )}
-          </div>
+          </button>
+        ) : (
+          <></>
         )}
-        {visibleSteps.map((step: ActivityStep) => {
-          const aiContext: AiContextActivity | undefined = step.aiContext;
-          // The line's words, which its View is read with.
-          const lineId: string = `${lineIdPrefix}-${step.key}`;
+        {rows.slice(hiddenRowCount).map((row: ActivityRow): ReactElement => {
+          return row.type === "repeat"
+            ? renderRepeatRow(row)
+            : renderStepRow(row.step);
+        })}
+      </div>
+    );
+  };
 
-          return (
-            <div
-              key={step.key}
-              className="flex items-start gap-2 text-xs leading-4"
+  /*
+   * "Attempt 2 of 3", or "Attempt 2" when how many it gets is not known; its
+   * numbers written as the row's step count is ("۲" in Persian).
+   */
+  const describeAttemptNumber: (number: number) => string = (
+    number: number,
+  ): string => {
+    return maxAttempts >= number && maxAttempts > 1
+      ? translator.translateTemplate("Attempt {{number}} of {{count}}", {
+          number: translator.formatNumber(number),
+          count: translator.formatNumber(maxAttempts),
+        })
+      : translator.translateTemplate("Attempt {{number}}", {
+          number: translator.formatNumber(number),
+        });
+  };
+
+  // How an earlier attempt ended, in a word or two after its number.
+  const describeAttemptOutcome: (attempt: ActivityAttempt) => string = (
+    attempt: ActivityAttempt,
+  ): string => {
+    if (attempt.end?.outcome === AIRunAttemptOutcome.HandedBack) {
+      return translator.translateText(
+        "paused when its server stopped",
+      ) as string;
+    }
+
+    if (attempt.end?.outcome === AIRunAttemptOutcome.Stalled) {
+      return translator.translateText("stopped answering") as string;
+    }
+
+    return translator.translateText("did not finish") as string;
+  };
+
+  // An earlier attempt: one row that opens into its steps.
+  const renderEarlierAttempt: (attempt: ActivityAttempt) => ReactElement = (
+    attempt: ActivityAttempt,
+  ): ReactElement => {
+    const isOpen: boolean = openAttempts.includes(attempt.number);
+    const listId: string = `${lineIdPrefix}-attempt-${attempt.number}`;
+    const startedAt: Date | undefined = attempt.steps[0]?.at;
+
+    return (
+      <div
+        key={`attempt-${attempt.number}`}
+        data-testid="activity-attempt"
+        data-attempt={attempt.number}
+      >
+        <button
+          type="button"
+          data-testid="activity-attempt-toggle"
+          aria-expanded={isOpen}
+          aria-controls={listId}
+          className="flex w-full items-start gap-2 rounded text-start text-xs leading-4 text-gray-500 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          onClick={() => {
+            setOpenAttempts(
+              toggle(openAttempts, attempt.number) as Array<number>,
+            );
+          }}
+        >
+          <span className="flex h-4 flex-shrink-0 items-center">
+            <Icon
+              icon={isOpen ? IconProp.ChevronDown : IconProp.ChevronRight}
+              className="h-3 w-3 flex-shrink-0"
+            />
+          </span>
+          <span className="min-w-0">
+            <span className="font-medium text-gray-600">
+              {describeAttemptNumber(attempt.number)}
+            </span>{" "}
+            {/*
+              Each part whole, as a step's detail is: a phone breaks the
+              row between them, never inside "17 steps" - and a part wider
+              than the row still wraps inside itself.
+            */}
+            <span className="text-gray-500">
+              <span className="inline-block max-w-full">
+                <InlineSeparator markOnly /> {describeAttemptOutcome(attempt)}
+              </span>{" "}
+              <span className="inline-block max-w-full">
+                <InlineSeparator markOnly />{" "}
+                {translator.translatePlural(
+                  { one: "{{count}} step", other: "{{count}} steps" },
+                  countWorkSteps(attempt.steps),
+                )}
+              </span>
+            </span>
+          </span>
+          {props.showStepTimes && startedAt ? (
+            <time
+              dateTime={startedAt.toISOString()}
+              title={describeStepTime(startedAt).full}
+              className="ms-auto flex-shrink-0 ps-3 tabular-nums text-gray-500"
             >
-              {renderStepMark(step)}
-              {/*
-                The words and their detail ("· 3 rows · 0.4s") flow as one
-                line of text: a long step wraps, and its detail follows its
-                last word - whole, or on the next line when it does not fit
-                - instead of standing in a narrow column of its own.
-              */}
-              <div
-                className="min-w-0"
-                data-testid="activity-step-text"
-                {...(aiContext ? { "data-ai-context": "true" } : {})}
-              >
-                {aiContext ? (
-                  <span id={lineId}>{renderStepText(step)}</span>
-                ) : (
-                  renderStepText(step)
-                )}
-                {step.detail && (
-                  <>
-                    {" "}
-                    <span className="inline-block max-w-full text-gray-400">
-                      · {step.detail}
-                    </span>
-                  </>
-                )}
-                {aiContext ? (
-                  <>
-                    {" "}
-                    <span className="inline-block text-gray-400">
-                      ·{" "}
-                      <AiContextViewButton
-                        describedById={lineId}
-                        onClick={() => {
-                          setViewedAiContext(aiContext);
-                        }}
-                      />
-                    </span>
-                  </>
-                ) : (
-                  <></>
-                )}
-              </div>
-            </div>
+              {describeStepTime(startedAt).short}
+            </time>
+          ) : (
+            <></>
+          )}
+        </button>
+        <div id={listId} hidden={!isOpen} className="mt-1.5 ps-5">
+          {isOpen ? renderAttemptSteps(attempt) : <></>}
+        </div>
+      </div>
+    );
+  };
+
+  /*
+   * When the run started and how long it ran, or has been running: the
+   * line that answers "when did this happen?" before any step does.
+   */
+  const renderRunSummary: () => ReactElement = (): ReactElement => {
+    if (!props.run || !props.showStepTimes || !runStartedAt) {
+      return <></>;
+    }
+
+    const startedAt: Date = runStartedAt;
+
+    const isToday: boolean = OneUptimeDate.areOnTheSameLocalDay(
+      startedAt,
+      OneUptimeDate.getCurrentDate(),
+    );
+    const started: string = isToday
+      ? formatAiRunTime(startedAt)
+      : OneUptimeDate.getDateAsLocalShortDateTimeString(startedAt);
+    const completedAt: Date | undefined = toDate(props.run.completedAt);
+    const parts: Array<string> = [
+      translator.translateTemplate("Started {{time}}", { time: started }),
+    ];
+
+    /*
+     * How long, put together in its sentence's language: a sentence still
+     * English says "6 minutes", never "6 Minuten".
+     */
+    const elapsed: (milliseconds: number) => TemplateValue = (
+      milliseconds: number,
+    ): TemplateValue => {
+      return composedValue((sentenceTranslator: Translator): string => {
+        return describeElapsedTime(milliseconds, sentenceTranslator);
+      });
+    };
+
+    if (completedAt) {
+      parts.push(
+        translator.translateTemplate("took {{duration}}", {
+          duration: elapsed(completedAt.getTime() - startedAt.getTime()),
+        }),
+      );
+    } else if (props.run.status === AIRunStatus.Running) {
+      parts.push(
+        translator.translateTemplate("running for {{duration}}", {
+          duration: elapsed(runningForNow.getTime() - startedAt.getTime()),
+        }),
+      );
+    }
+
+    /*
+     * A run whose first steps were left out is not counted from the ones
+     * shown: the line under this one says how many those are.
+     */
+    if (!props.hasEarlierEvents) {
+      parts.push(
+        translator.translatePlural(
+          { one: "{{count}} step", other: "{{count}} steps" },
+          countWorkSteps(steps),
+        ),
+      );
+    }
+
+    /*
+     * In the steps' own size, and a shade darker than their details: it is
+     * the line the list is read from. Each part keeps its words together,
+     * as a step's detail does - a narrow card breaks the line between
+     * them, never inside "6 steps" - and a part wider than the line still
+     * wraps inside itself.
+     */
+    return (
+      <p
+        data-testid="activity-run-summary"
+        className="text-xs leading-5 text-gray-500"
+      >
+        <time
+          dateTime={startedAt.toISOString()}
+          className="inline-block max-w-full"
+        >
+          {parts[0]}
+        </time>
+        {parts.slice(1).map((part: string, index: number): ReactElement => {
+          return (
+            <React.Fragment key={index}>
+              {" "}
+              <span className="inline-block max-w-full">
+                <InlineSeparator markOnly /> {part}
+              </span>
+            </React.Fragment>
           );
         })}
+      </p>
+    );
+  };
+
+  /*
+   * A long run's first steps, left out by the read behind the list (issue
+   * #6489): one quiet line says so, and how many of its latest steps are
+   * shown, so the list is never taken for all of the run.
+   */
+  const renderEarlierStepsNote: () => ReactElement = (): ReactElement => {
+    if (!props.hasEarlierEvents) {
+      return <></>;
+    }
+
+    return (
+      <p
+        data-testid="activity-earlier-steps-left-out"
+        className="text-xs leading-5 text-gray-500"
+      >
+        {translator.translatePlural(
+          {
+            one: "Only the latest {{count}} step of this run is shown.",
+            other: "Only the latest {{count}} steps of this run are shown.",
+          },
+          countWorkSteps(steps),
+        )}
+      </p>
+    );
+  };
+
+  const latestAttempt: ActivityAttempt | undefined =
+    attempts[attempts.length - 1];
+
+  const stepList: ReactElement =
+    steps.length > 0 && latestAttempt ? (
+      <div className="space-y-2">
+        {renderRunSummary()}
+        {renderEarlierStepsNote()}
+        {attempts.length > 1 ? (
+          <>
+            {attempts
+              .slice(0, -1)
+              .map((attempt: ActivityAttempt): ReactElement => {
+                return renderEarlierAttempt(attempt);
+              })}
+            <div
+              data-testid="activity-attempt"
+              data-attempt={latestAttempt.number}
+              className="space-y-1.5"
+            >
+              <p
+                data-testid="activity-attempt-title"
+                className="text-xs font-medium leading-4 text-gray-600"
+              >
+                {describeAttemptNumber(latestAttempt.number)}
+              </p>
+              {renderAttemptSteps(latestAttempt)}
+            </div>
+          </>
+        ) : (
+          renderAttemptSteps(latestAttempt)
+        )}
       </div>
     ) : (
       <></>
@@ -1413,7 +2416,7 @@ const ChatActivityFeed: FunctionComponent<ComponentProps> = (
               </span>
             </div>
 
-            {visibleSteps.length > 0 && (
+            {steps.length > 0 && (
               <div className="mt-3 border-t border-gray-200/70 pt-3">
                 {stepList}
               </div>

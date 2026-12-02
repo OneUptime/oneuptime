@@ -1,6 +1,13 @@
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+import { createTranslator, Translator } from "Common/Types/Translator";
+import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import LessThan from "Common/Types/BaseDatabase/LessThan";
+import LessThanOrEqual from "Common/Types/BaseDatabase/LessThanOrEqual";
 import ObjectID from "Common/Types/ObjectID";
 import Query from "Common/Types/BaseDatabase/Query";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -11,11 +18,41 @@ import { MonitorStepTraceMonitorUtil } from "Common/Types/Monitor/MonitorStepTra
 import TelemetryType from "Common/Types/Telemetry/TelemetryType";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
 import {
+  DURATION_FACET_KEY,
   EMPTY_SPAN_QUERY_SCOPE,
   SpanQueryScope,
   SpanScopeChip,
   buildSpanQueryScope,
+  describeDurationBounds,
+  describeDurationBoundsInLanguage,
+  readStoredDurationFilter,
+  toDurationSearchValue,
 } from "../../FeatureSet/Dashboard/src/Utils/SpanQueryScope";
+import { formatDurationMsInLanguage } from "../../FeatureSet/Dashboard/src/Components/TelemetryResource/telemetryFormat";
+
+// A reader of one of the Dashboard's languages, with its own words.
+function readerOf(language: string): Translator {
+  const words: Record<string, unknown> = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../FeatureSet/Dashboard/src/Locales",
+        `${language}.json`,
+      ),
+      "utf8",
+    ),
+  ) as Record<string, unknown>;
+
+  return createTranslator(
+    (text: string): string | undefined => {
+      const word: unknown = words[text];
+
+      return typeof word === "string" ? word : undefined;
+    },
+    language,
+    { drawsOnPage: true },
+  );
+}
 
 /*
  * The Alert and Incident pages used to render a trace monitor's stored query
@@ -363,6 +400,230 @@ describe("scope the payload cannot express is reported, never dropped", () => {
     expect(scope.notCarried).toEqual([]);
     expect(scope.passthrough).toEqual({});
     expect(scope.hasScope).toBe(false);
+  });
+});
+
+/*
+ * #9714: a Traces monitor's "Takes at least (ms)" - the mobile Slow Cold
+ * Start recommendation's AppStart spans of 5 s or more - used to reach the
+ * explorer as un-carried scope: the list kept the floor, the chart and the
+ * facet counts above it did not, and a hint said so. It is now read once and
+ * rendered into both transports, and drawn as a chip.
+ */
+describe("a Traces monitor's duration floor (Takes at least)", () => {
+  const SLOW_COLD_START_NANOS: number = 5000 * 1_000_000;
+
+  const slowColdStart: Query<Span> = traceMonitorQuery({
+    telemetryServiceIds: [new ObjectID(SERVICE_ID_A)],
+    attributes: { "start.type": "cold" },
+    spanName: "AppStart",
+    minimumDurationInMs: 5000,
+    lastXSecondsOfSpans: 900,
+  });
+
+  test("the monitor stores it on the duration column", () => {
+    expect(Object.keys(slowColdStart).sort()).toEqual([
+      "attributes",
+      "durationUnixNano",
+      "name",
+      "primaryEntityId",
+      "startTime",
+    ]);
+  });
+
+  test("is read as an inclusive floor, whether or not the page deserialized it", () => {
+    for (const stored of [
+      roundTrip(slowColdStart),
+      storedOnly(slowColdStart) as unknown as Query<Span>,
+    ]) {
+      const scope: SpanQueryScope = buildSpanQueryScope(stored);
+
+      expect(scope.duration).toEqual({
+        atLeastDurationNano: SLOW_COLD_START_NANOS,
+      });
+      expect(scope.hasScope).toBe(true);
+    }
+  });
+
+  test("is carried, so nothing is left over and no hint is drawn", () => {
+    const scope: SpanQueryScope = buildSpanQueryScope(roundTrip(slowColdStart));
+
+    expect(scope.passthrough).toEqual({});
+    expect(scope.notCarried).toEqual([]);
+  });
+
+  test("is drawn as a Duration chip whose value is the search bar's spelling", () => {
+    const scope: SpanQueryScope = buildSpanQueryScope(
+      roundTrip(slowColdStart),
+      createTranslator(undefined, "en", { drawsOnPage: true }),
+    );
+
+    expect(chipFor(scope, DURATION_FACET_KEY)).toEqual([
+      {
+        facetKey: DURATION_FACET_KEY,
+        value: ">=5000",
+        displayKey: "Duration",
+        displayValue: "≥\u00A05.00\u00A0s",
+      },
+    ]);
+  });
+
+  /*
+   * The chip used to read "≥ 5000 ms" - a Latin figure glued to English "ms"
+   * by hand, which an Arabic or Persian page lays out from the right - until
+   * the viewer reworded it (MillisecondsInReadersLanguageGuard). It is the
+   * shared formatter's reading now, in the reader's language, wherever the
+   * scope is read.
+   */
+  test("its words are the reader's, through the shared duration formatter", () => {
+    const persian: Translator = readerOf("fa");
+    const german: Translator = readerOf("de");
+
+    for (const reader of [persian, german]) {
+      const scope: SpanQueryScope = buildSpanQueryScope(
+        roundTrip(slowColdStart),
+        reader,
+      );
+      const chip: SpanScopeChip = chipFor(scope, DURATION_FACET_KEY)[0]!;
+
+      expect(chip.displayValue).toBe(
+        `≥\u00A0${formatDurationMsInLanguage(5000, reader)}`,
+      );
+      // The value stays the search bar's, which no language translates.
+      expect(chip.value).toBe(">=5000");
+    }
+
+    const persianChip: SpanScopeChip = chipFor(
+      buildSpanQueryScope(roundTrip(slowColdStart), persian),
+      DURATION_FACET_KEY,
+    )[0]!;
+
+    // Persian digits and its word for seconds, never a Latin figure or "ms".
+    expect(persianChip.displayValue).toContain("۵٫۰۰");
+    expect(persianChip.displayValue).toContain("ثانیه");
+    expect(persianChip.displayValue).not.toMatch(/[0-9]/);
+    expect(persianChip.displayValue).not.toContain("ms");
+
+    // German writes its decimal comma.
+    expect(
+      chipFor(
+        buildSpanQueryScope(roundTrip(slowColdStart), german),
+        DURATION_FACET_KEY,
+      )[0]!.displayValue,
+    ).toContain("5,00");
+  });
+
+  test("read without a translator, the page's own words it: English before the page has one", () => {
+    const scope: SpanQueryScope = buildSpanQueryScope(roundTrip(slowColdStart));
+
+    expect(chipFor(scope, DURATION_FACET_KEY)[0]!.displayValue).toBe(
+      "≥\u00A05.00\u00A0s",
+    );
+  });
+
+  test("the viewer and the scope word a duration's bounds the same way", () => {
+    const english: Translator = createTranslator(undefined, "en", {
+      drawsOnPage: true,
+    });
+
+    expect(
+      describeDurationBoundsInLanguage(
+        { atLeastDurationNano: 1_000_000, atMostDurationNano: 9_000_000 },
+        english,
+      ),
+    ).toBe("≥\u00A01.0\u00A0ms, ≤\u00A09.0\u00A0ms");
+    expect(
+      describeDurationBoundsInLanguage(
+        { maxDurationNano: 250_000_000 },
+        english,
+      ),
+    ).toBe("<\u00A0250\u00A0ms");
+  });
+
+  test("every comparison the explorer writes is read back", () => {
+    expect(readStoredDurationFilter(new GreaterThan<number>(7))).toEqual({
+      minDurationNano: 7,
+    });
+    expect(readStoredDurationFilter(new LessThan<number>(7))).toEqual({
+      maxDurationNano: 7,
+    });
+    expect(readStoredDurationFilter(new LessThanOrEqual<number>(7))).toEqual({
+      atMostDurationNano: 7,
+    });
+    expect(readStoredDurationFilter(new GreaterThanOrEqual<number>(7))).toEqual(
+      { atLeastDurationNano: 7 },
+    );
+    expect(readStoredDurationFilter(new InBetween<number>(1, 9))).toEqual({
+      atLeastDurationNano: 1,
+      atMostDurationNano: 9,
+    });
+    expect(readStoredDurationFilter(750)).toEqual({ exactDurationNano: 750 });
+    // A LongNumber column can come back as its digits.
+    expect(
+      readStoredDurationFilter({ _type: "GreaterThanOrEqual", value: "5000" }),
+    ).toEqual({ atLeastDurationNano: 5000 });
+  });
+
+  test("a comparison it cannot model is still forwarded and named", () => {
+    expect(readStoredDurationFilter(new Includes([1, 2]))).toBeNull();
+    expect(
+      readStoredDurationFilter({ _type: "GreaterThanOrEqual", value: "x" }),
+    ).toBeNull();
+    expect(
+      readStoredDurationFilter({ _type: "GreaterThanOrEqual", value: -1 }),
+    ).toBeNull();
+  });
+
+  test("its search spelling is one comparison, or none for two bounds", () => {
+    expect(
+      toDurationSearchValue({ atLeastDurationNano: SLOW_COLD_START_NANOS }),
+    ).toBe(">=5000");
+    expect(toDurationSearchValue({ minDurationNano: 500_000_000 })).toBe(
+      ">500",
+    );
+    expect(toDurationSearchValue({ atMostDurationNano: 2_500_000 })).toBe(
+      "<=2.5",
+    );
+    expect(toDurationSearchValue({ maxDurationNano: 200_000_000 })).toBe(
+      "<200",
+    );
+    expect(toDurationSearchValue({ exactDurationNano: 750_000_000 })).toBe(
+      "750",
+    );
+    expect(
+      toDurationSearchValue({
+        atLeastDurationNano: 1_000_000,
+        atMostDurationNano: 9_000_000,
+      }),
+    ).toBeNull();
+  });
+
+  test("its words put a symbol before each bound, kept on the number's line", () => {
+    const words: string = describeDurationBounds(
+      { atLeastDurationNano: SLOW_COLD_START_NANOS },
+      (milliseconds: number): string => {
+        return `${milliseconds / 1000}\u00A0s`;
+      },
+    );
+
+    expect(words).toBe("≥\u00A05\u00A0s");
+    expect(
+      describeDurationBounds(
+        { atLeastDurationNano: 1_000_000, atMostDurationNano: 9_000_000 },
+        (milliseconds: number): string => {
+          return `${milliseconds}\u00A0ms`;
+        },
+      ),
+    ).toBe("≥\u00A01\u00A0ms, ≤\u00A09\u00A0ms");
+  });
+
+  test("a monitor with no floor stores no duration, and scopes none", () => {
+    const scope: SpanQueryScope = buildSpanQueryScope(
+      roundTrip(traceMonitorQuery({ spanName: "AppStart" })),
+    );
+
+    expect(scope.duration).toBeNull();
+    expect(chipFor(scope, DURATION_FACET_KEY)).toEqual([]);
   });
 });
 

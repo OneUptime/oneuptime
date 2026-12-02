@@ -133,6 +133,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the person's timezone, from their account: every date in every project is shown in it",
   user_timezone_dismissed:
     "the timezone whose prompt the person put away - theirs, not a project's",
+  user_clock:
+    "the person's 12- or 24-hour clock, from their account: every time in every project is written on it",
   // Sign-up's hand-offs, read once when the account or its first project is made.
   cardRegistered: "whether the person added a payment card at sign-up",
   initialUrl: "the address the person first opened, for sign-up",
@@ -150,6 +152,10 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
   // The session, across tabs.
   "oneuptime-last-activity-at":
     "when the person last used OneUptime in any tab: the idle timeout counts from it across tabs (UserActivity)",
+  "oneuptime-longest-inactivity":
+    "the longest time the person went without OneUptime in any tab since the session was last renewed - a browser closed, a computer asleep - which the next renewal says, so the idle timeout ends a session that was away too long (UserActivity)",
+  "oneuptime-reported-activity-at":
+    "the newest activity a renewal from any tab told the server of: a tab in use renews once it is a few minutes old, so the server knows the person is here and never records an idle timeout while they work (UserActivity)",
   // Which project a new tab opens (UI/Utils/Project).
   last_accessed_project_id:
     "the project this browser opened last - what a new tab opens at /dashboard; each tab then keeps its own in session storage",
@@ -158,12 +164,20 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the language the person reads OneUptime in, on every page and in every project",
   "oneuptime-dashboard-theme":
     "the person's light, dark or system theme, on every page and in every project",
+  "oneuptime-sign-in-more-ways-open":
+    "whether this browser left the sign-in page's More ways to sign in open - read with nobody signed in, so no project's (MoreWaysToSignIn)",
+  "oneuptime-sign-in-sso-last-used":
+    "the project SSO provider this browser last signed in with, which Sign in with SSO offers first - read with nobody signed in, so no project's tab's (RememberedSsoProvider, #9986)",
   "oneuptime-navbar-product-categories":
     "which categories of the products menu the person folded",
+  "oneuptime-side-menu-folds":
+    "which side menu sections the person folded or opened by hand, per menu with record and project ids taken out, so the same in every project (SideMenuSectionState)",
   "oneuptime-navbar-recent-products":
     "the products the person visited: their addresses name the project, so each project's row lists its own (NavBarRecentProducts)",
   "oneuptime-command-palette-recents":
     "the Search commands the person ran: the commands are the same in every project, and each opens in the tab's own",
+  "oneuptime-admin-command-palette-recents":
+    "the Admin Dashboard Search commands this admin ran: the Admin Dashboard is instance-wide with no project scope",
   "oneuptime.status-timeline-view":
     "whether the person reads state timelines as a timeline or a table",
   "metric-explorer-show-events":
@@ -171,6 +185,8 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
   "metric-explorer-compare-previous":
     "whether the person compares metric charts with the period before",
   "oneuptime-network-map-layers": "which layers the person shows on site maps",
+  "network-sites-hierarchy-open":
+    "whether the person keeps the Sites page's hierarchy shown (SiteHierarchyTree)",
   "oneuptime.scheduleTimeline.mode":
     "whether the person reads on-call schedules by week or by month",
   "oneuptime.scheduleTimeline.groupByTeam":
@@ -183,9 +199,6 @@ const KEPT_FOR_THE_PERSON: Record<string, string> = {
     "the way the person last picked on Connect an AI tool",
   "oneuptime.scheduled-maintenance-view":
     "only read once and removed: where the old List | Calendar switch kept the person's pick",
-  // The instance's own, on the Admin Dashboard.
-  "admin-dashboard-server-setup-hidden":
-    "whether the master admin put the setup checklist away - the instance's, not a project's",
 };
 
 /*

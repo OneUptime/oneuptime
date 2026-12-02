@@ -16,6 +16,7 @@ import ComponentMetadata, {
   Port,
   ReturnValue,
 } from "Common/Types/Workflow/Component";
+import ComponentID from "Common/Types/Workflow/ComponentID";
 import {
   TemplateExpression,
   TemplateExpressionKind,
@@ -66,6 +67,7 @@ import {
   getWorkflowTestRunLogLine,
 } from "Common/Types/Workflow/WorkflowEnabled";
 import ProjectService from "Common/Server/Services/ProjectService";
+import RunbookVariableService from "Common/Server/Services/RunbookVariableService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
 import WorkflowService from "Common/Server/Services/WorkflowService";
 import WorkflowVariableService from "Common/Server/Services/WorkflowVariableService";
@@ -75,6 +77,14 @@ import { OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS } from "Common/Server/Utils/Workflow
 import WorkflowVariableOAuthToken, {
   WorkflowVariableAccessToken,
 } from "Common/Server/Utils/Workflow/WorkflowVariableOAuthToken";
+import WorkflowPrincipal, {
+  WorkflowRunAsGrant,
+} from "Common/Server/Utils/Workflow/WorkflowPrincipal";
+import WorkflowRunAsAuthority from "Common/Server/Utils/Workflow/WorkflowRunAsAuthority";
+import {
+  WorkflowRunAs,
+  getWorkflowRunAsRunLogLine,
+} from "Common/Types/Workflow/WorkflowRunAs";
 import {
   WorkflowVariableReference,
   WorkflowVariableScope,
@@ -93,19 +103,93 @@ import Components from "Common/Server/Types/Workflow/Components/Index";
 import QueueWorkflow from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
+import Telemetry, { Span, SpanStatusCode } from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
+import TelemetryContext from "Common/Server/Utils/Telemetry/TelemetryContext";
 import VMAPI from "Common/Server/Utils/VM/VMAPI";
+import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowLog from "Common/Models/DatabaseModels/WorkflowLog";
 import WorkflowVariable from "Common/Models/DatabaseModels/WorkflowVariable";
+import { toStoredBoolean } from "Common/Types/Database/BooleanColumnValue";
 import {
   WORKFLOW_LOG_REDACTED_VALUE,
+  getSecretValuesForRedaction,
   getSecretWorkflowVariableValues,
   redactSecretsFromString,
 } from "../Utils/SecretRedaction";
+import SensitiveValues from "../Utils/SensitiveValues";
+import { cutLogText, cutLogValues } from "Common/Types/Workflow/RunLogValues";
 
 const AllComponents: Dictionary<ComponentMetadata> = loadAllComponentMetadata();
 
 export { WORKFLOW_LOG_REDACTED_VALUE };
+
+/*
+ * Hard upper bounds on WorkflowLog TEXT/JSONB columns so runaway loops or
+ * huge HTTP responses cannot bloat Postgres TOAST tables or OOM workers.
+ */
+export const DEFAULT_MAX_WORKFLOW_LOG_CHARS: number = 512 * 1024;
+export const DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES: number = 1024 * 1024;
+
+export function getMaxWorkflowLogChars(): number {
+  const raw: string | undefined = process.env["WORKFLOW_MAX_LOG_CHARS"];
+  if (!raw) {
+    return DEFAULT_MAX_WORKFLOW_LOG_CHARS;
+  }
+  const parsed: number = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1024) {
+    return DEFAULT_MAX_WORKFLOW_LOG_CHARS;
+  }
+  return parsed;
+}
+
+export function getMaxWorkflowResumeDataBytes(): number {
+  const raw: string | undefined = process.env["WORKFLOW_MAX_RESUME_DATA_BYTES"];
+  if (!raw) {
+    return DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES;
+  }
+  const parsed: number = parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1024) {
+    return DEFAULT_MAX_WORKFLOW_RESUME_DATA_BYTES;
+  }
+  return parsed;
+}
+
+export function capWorkflowLogsText(
+  logsText: string,
+  maxChars: number = getMaxWorkflowLogChars(),
+): string {
+  if (logsText.length <= maxChars) {
+    return logsText;
+  }
+
+  const omitted: number = logsText.length - maxChars;
+  const marker: string = `\n... [truncated ${omitted} characters to fit workflow log size limit] ...\n`;
+  if (maxChars <= marker.length + 16) {
+    return logsText.slice(0, maxChars);
+  }
+
+  const available: number = maxChars - marker.length;
+  const headChars: number = Math.floor(available / 2);
+  const tailChars: number = available - headChars;
+
+  return `${logsText.slice(0, headChars)}${marker}${logsText.slice(logsText.length - tailChars)}`;
+}
+
+export function assertResumeDataWithinLimit(
+  resumeData: JSONObject,
+  maxBytes: number = getMaxWorkflowResumeDataBytes(),
+): void {
+  const serialized: string = JSON.stringify(resumeData);
+  const byteLength: number = Buffer.byteLength(serialized, "utf8");
+
+  if (byteLength > maxBytes) {
+    throw new BadDataException(
+      `Workflow resume state is too large to suspend (${byteLength} bytes exceeds limit of ${maxBytes} bytes). Reduce large outputs stored before the Sleep step.`,
+    );
+  }
+}
 
 type SensitiveWorkflowField =
   | Pick<Argument, "id" | "isSensitive">
@@ -410,9 +494,27 @@ export interface RunStack {
 
 export default class RunWorkflow {
   private logs: Array<string> = [];
+  /*
+   * The secret contents of the run's variables, once they are read: taken
+   * out of every value the log writes before it is cut (#11476), and out of
+   * the whole log again before it is stored (cleanLogs).
+   */
+  private secrets: Array<string> = [];
+  /*
+   * The values steps marked sensitive and returned, carried to the end of
+   * the run so a later step handed one does not log it (SensitiveValues).
+   */
+  private sensitiveValues: SensitiveValues = new SensitiveValues();
   private workflowId: ObjectID | null = null;
   // For the audit trail of what the run's steps change (WorkflowPrincipal).
   private workflowName: string | null = null;
+  /*
+   * What the run's steps act as (#9695): the workflow's Run As, checked
+   * against the person who gave it as the run starts or carries on
+   * (WorkflowRunAsAuthority.resolveForRun). The default permissions until
+   * then.
+   */
+  private runAs: WorkflowRunAsGrant = { runAs: WorkflowRunAs.Default };
   private projectId: ObjectID | null = null;
   private workflowLogId: ObjectID | null = null;
   private callChain: Array<string> = [];
@@ -450,6 +552,81 @@ export default class RunWorkflow {
    * before it is not. A resumed run is a new RunWorkflow, so it fetches again.
    */
   private runStartedAt: Date = new Date();
+  private isDryRun: boolean = false;
+  private failOnUnresolvedReferences: boolean = false;
+
+  /**
+   * Pure / side-effect-free components that execute for real during a Dry-Run
+   * so triggers, branches, conditions, loops, transforms, and template
+   * resolution can be verified end-to-end without touching external systems or
+   * mutating database records.
+   */
+  public static isDryRunSideEffectComponent(node: NodeDataProp): boolean {
+    if (node.componentType === ComponentType.Trigger) {
+      return false;
+    }
+
+    const metadataId: string = node.metadata?.id || node.metadataId || "";
+
+    const safeNonMutatingIds: ReadonlySet<string> = new Set<string>([
+      ComponentID.IfElse,
+      ComponentID.Switch,
+      ComponentID.Log,
+      ComponentID.JsonToText,
+      ComponentID.TextToJson,
+      ComponentID.MergeJson,
+      ComponentID.TransformData,
+      ComponentID.ForEach,
+    ]);
+
+    if (safeNonMutatingIds.has(metadataId)) {
+      return false;
+    }
+
+    // Read-only database queries do not mutate state and let branches inspect records.
+    if (metadataId.endsWith("-find-one") || metadataId.endsWith("-find-many")) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Simulates a side-effect component during a Dry-Run: logs what would have
+   * executed, returns a structured simulated payload, and takes the component's
+   * normal success/out port so downstream steps can continue to be evaluated.
+   */
+  public simulateDryRunComponent(
+    args: JSONObject,
+    node: NodeDataProp,
+  ): RunReturnType {
+    const title: string = node.metadata?.title || node.metadataId;
+    const summary: string = `[Dry run] Would execute ${title} (${node.id})`;
+    this.log(`${summary} — skipped external side effect in dry-run mode.`);
+
+    const outPorts: Array<Port> = node.metadata?.outPorts || [];
+    const executePort: Port | undefined =
+      outPorts.find((p: Port) => {
+        return p.id === "success" || p.id === "out";
+      }) ||
+      outPorts.find((p: Port) => {
+        return p.id !== "error";
+      });
+
+    const returnValues: JSONObject = {
+      dryRun: true,
+      simulatedMessage: summary,
+      resolvedArguments: redactSensitiveComponentValuesForLogs(
+        args,
+        node.metadata?.arguments || [],
+      ),
+    };
+
+    return {
+      returnValues,
+      executePort,
+    };
+  }
 
   private getRemainingExecutionTimeInMs(): number {
     return getRemainingWorkflowTimeInMs(this.workflowDeadlineAtInMs);
@@ -493,7 +670,7 @@ export default class RunWorkflow {
         id: runProps.workflowLogId,
         data: {
           workflowStatus: WorkflowStatus.Error,
-          logs: this.logs.join("\n"),
+          logs: this.formatLogsForPersistence(),
           completedAt: OneUptimeDate.getCurrentDate(),
         },
       });
@@ -550,7 +727,7 @@ export default class RunWorkflow {
       id: runProps.workflowLogId,
       data: {
         workflowStatus: WorkflowStatus.Error,
-        logs: this.logs.join("\n"),
+        logs: this.formatLogsForPersistence(),
         completedAt: OneUptimeDate.getCurrentDate(),
         resumeData: null!,
         resumeAt: null!,
@@ -558,7 +735,121 @@ export default class RunWorkflow {
     });
   }
 
+  private static recordWorkflowRunMetric(data: {
+    outcome: "success" | "error" | "timeout" | "suspended" | "cancelled";
+    mode: "live" | "dry_run" | "test_run";
+    startNs: bigint;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const attrs: Record<string, string> = {
+        outcome: data.outcome,
+        mode: data.mode,
+      };
+      if (typeof AppMetrics.getWorkflowRunCounter === "function") {
+        AppMetrics.getWorkflowRunCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getWorkflowRunDuration === "function") {
+        AppMetrics.getWorkflowRunDuration().record(
+          Number(process.hrtime.bigint() - data.startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break workflow execution.
+    }
+  }
+
+  private static recordWorkflowComponentMetric(data: {
+    componentId: string;
+    outcome: "success" | "error";
+    startNs: bigint;
+  }): void {
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled !== "function" ||
+        !Telemetry.isMetricsEnabled()
+      ) {
+        return;
+      }
+
+      const rawId: string = data.componentId || "unknown";
+      const componentId: string =
+        rawId.length > 64 ? rawId.slice(0, 64) : rawId;
+      const attrs: Record<string, string> = {
+        "workflow.component.id": componentId,
+        outcome: data.outcome,
+      };
+      if (typeof AppMetrics.getWorkflowComponentCounter === "function") {
+        AppMetrics.getWorkflowComponentCounter().add(1, attrs);
+      }
+      if (typeof AppMetrics.getWorkflowComponentDuration === "function") {
+        AppMetrics.getWorkflowComponentDuration().record(
+          Number(process.hrtime.bigint() - data.startNs) / 1e6,
+          attrs,
+        );
+      }
+    } catch {
+      // Metrics must never break workflow component execution.
+    }
+  }
+
   public async runWorkflow(runProps: RunProps): Promise<void> {
+    const runStartNs: bigint = process.hrtime.bigint();
+    const runMode: "live" | "dry_run" | "test_run" =
+      runProps.isDryRun === true
+        ? "dry_run"
+        : runProps.isTestRun === true
+          ? "test_run"
+          : "live";
+
+    TelemetryContext.setAttributes({
+      workflowId: runProps.workflowId?.toString(),
+      workflowLogId: runProps.workflowLogId?.toString(),
+    });
+
+    return Telemetry.startActiveSpan<Promise<void>>({
+      name: "Workflow.runWorkflow",
+      options: {
+        attributes: {
+          "workflow.mode": runMode,
+          "workflow.is_resume": Boolean(runProps.isResume),
+        },
+      },
+      fn: async (span: Span): Promise<void> => {
+        const outcome:
+          | "success"
+          | "error"
+          | "timeout"
+          | "suspended"
+          | "cancelled" = await this.executeWorkflowRun(runProps);
+
+        RunWorkflow.recordWorkflowRunMetric({
+          outcome,
+          mode: runMode,
+          startNs: runStartNs,
+        });
+
+        span.setAttribute("workflow.outcome", outcome);
+        if (outcome === "error" || outcome === "timeout") {
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        } else {
+          span.setStatus({ code: SpanStatusCode.OK });
+        }
+        Telemetry.endSpan(span);
+      },
+    });
+  }
+
+  private async executeWorkflowRun(
+    runProps: RunProps,
+  ): Promise<"success" | "error" | "timeout" | "suspended" | "cancelled"> {
     // get nodes and edges.
 
     let variables: Array<WorkflowVariable> = [];
@@ -568,6 +859,19 @@ export default class RunWorkflow {
       this.workflowLogId = runProps.workflowLogId;
       this.callChain = runProps.callChain || [];
       this.runStartedAt = new Date();
+      this.isDryRun = runProps.isDryRun === true;
+      this.failOnUnresolvedReferences =
+        runProps.failOnUnresolvedReferences === true;
+
+      if (this.isDryRun) {
+        this.stepTrace = {
+          ...this.stepTrace,
+          isDryRun: true,
+        };
+        this.log(
+          "Dry run (simulated): evaluating triggers, conditions, branches, and templates without executing external side effects.",
+        );
+      }
 
       /*
        * A test run - a person ran the workflow from its Builder while it was
@@ -593,6 +897,10 @@ export default class RunWorkflow {
           isEnabled: true,
           isArchived: true,
           name: true,
+          runAs: true,
+          runAsCustomRoleId: true,
+          runAsGivenByUserId: true,
+          runAsGivenByApiKeyId: true,
         },
         props: {
           isRoot: true,
@@ -610,6 +918,12 @@ export default class RunWorkflow {
       }
 
       this.projectId = workflow.projectId || null;
+
+      if (this.projectId) {
+        TelemetryContext.setAttributes({
+          projectId: this.projectId.toString(),
+        });
+      }
 
       /*
        * Resume path: this run was previously suspended by a Sleep step. Load the
@@ -698,13 +1012,13 @@ export default class RunWorkflow {
             id: runProps.workflowLogId,
             data: {
               workflowStatus: WorkflowStatus.Error,
-              logs: this.logs.join("\n"),
+              logs: this.formatLogsForPersistence(),
               completedAt: OneUptimeDate.getCurrentDate(),
               resumeData: null!,
               resumeAt: null!,
             },
           });
-          return;
+          return "cancelled";
         }
 
         /*
@@ -722,13 +1036,13 @@ export default class RunWorkflow {
             id: runProps.workflowLogId,
             data: {
               workflowStatus: WorkflowStatus.Error,
-              logs: this.logs.join("\n"),
+              logs: this.formatLogsForPersistence(),
               completedAt: OneUptimeDate.getCurrentDate(),
               resumeData: null!,
               resumeAt: null!,
             },
           });
-          return;
+          return "cancelled";
         }
       }
 
@@ -740,7 +1054,7 @@ export default class RunWorkflow {
        */
       if (workflow.isArchived && !runProps.isResume) {
         await this.stopRunOfArchivedWorkflow(runProps);
-        return;
+        return "cancelled";
       }
 
       /*
@@ -755,13 +1069,14 @@ export default class RunWorkflow {
         (await ProjectService.isProjectBlocked(workflow.projectId))
       ) {
         await this.stopRunOfBlockedProject(runProps);
-        return;
+        return "cancelled";
       }
 
+      let createdRunLogNow: boolean = false;
       if (!runProps.workflowLogId) {
         /*
-         * create a new workflow log here.
-         * if the workflow is to be run immediately.
+         * Create the workflow log already in Running state with startedAt and
+         * default runAs so scheduled runs do not need separate startup UPDATEs.
          */
         const runAgain: RunAgainColumns = getRunAgainColumns({
           returnValues: runProps.arguments,
@@ -771,7 +1086,9 @@ export default class RunWorkflow {
         const runLog: WorkflowLog = new WorkflowLog();
         runLog.workflowId = runProps.workflowId;
         runLog.projectId = workflow.projectId!;
-        runLog.workflowStatus = WorkflowStatus.Scheduled;
+        runLog.workflowStatus = WorkflowStatus.Running;
+        runLog.startedAt = OneUptimeDate.getCurrentDate();
+        runLog.runAs = WorkflowRunAs.Default;
         runLog.canRunAgain = runAgain.canRunAgain;
 
         if (runAgain.triggerValues) {
@@ -791,18 +1108,36 @@ export default class RunWorkflow {
             },
           })
         ).id!;
+        createdRunLogNow = true;
       }
 
-      // update workflow log.
-      await WorkflowLogService.updateColumnsByIdWithoutHooks({
-        id: runProps.workflowLogId,
-        data: {
-          workflowStatus: WorkflowStatus.Running,
-          // Preserve the original start time across suspend/resume cycles.
-          ...(runProps.isResume
-            ? {}
-            : { startedAt: OneUptimeDate.getCurrentDate() }),
+      /*
+       * What the steps act as (#9695): the workflow's Run As as it is now -
+       * for a run carrying on after a Sleep step too, which acts as the
+       * workflow does when it wakes - checked against whoever gave it, a
+       * person or a project API key (#9765), as they are in the project now.
+       * Refused, the run stops here, before any step, and says why and who
+       * can put it right.
+       */
+      this.runAs = await WorkflowRunAsAuthority.resolveForRun({
+        projectId: workflow.projectId!,
+        setting: {
+          runAs: workflow.runAs,
+          customRoleId: workflow.runAsCustomRoleId,
         },
+        givenByUserId: workflow.runAsGivenByUserId,
+        givenByApiKeyId: workflow.runAsGivenByApiKeyId,
+      });
+
+      /*
+       * Coalesce Running status, startedAt, and Run As columns into a single
+       * startup DB write (or skip entirely for newly-created Default scheduled
+       * runs that already persisted those exact values on insert).
+       */
+      await this.recordStartupAndRunAs({
+        workflowLogId: runProps.workflowLogId,
+        isResume: runProps.isResume === true,
+        createdRunLogNow: createdRunLogNow,
       });
 
       // form a run stack.
@@ -868,6 +1203,23 @@ export default class RunWorkflow {
       const storageMap: StorageMap = getVariableResult.storageMap;
       variables = getVariableResult.variables;
 
+      // Taken out of every value the log writes from now on, before it is cut.
+      this.secrets = getSecretWorkflowVariableValues(variables);
+
+      /*
+       * A workflow that runs as more than Default reads only its own
+       * variables (#9695): anyone who may edit workflow variables may change
+       * the project's global ones, and with them what its steps do with its
+       * permissions. Saving such a graph is refused when it names them
+       * (WorkflowService.assertNoGlobalVariables); here they are not there to
+       * read at all, nor refreshed (refreshOAuthVariablesUsedByComponent).
+       * Every variable is still redacted from the run's logs.
+       */
+      RunWorkflow.withholdGlobalVariables({
+        runAs: this.runAs,
+        storageMap: storageMap,
+      });
+
       /*
        * Seed the execution state. On a fresh run we start at the trigger with
        * an empty history. On a resume we restore the accumulated component
@@ -886,8 +1238,55 @@ export default class RunWorkflow {
         };
         fifoStackOfComponentsPendingExecution = [...resumeState.pendingStack];
         componentsExecuted.push(...resumeState.executedComponents);
+
+        /*
+         * What the steps before the Sleep marked sensitive is sensitive still
+         * (#11476): carried again from the values the run kept, by each
+         * step's own metadata.
+         */
+        for (const [componentId, kept] of Object.entries(
+          storageMap.local.components,
+        )) {
+          this.sensitiveValues.carry(
+            kept?.returnValues,
+            runStack.stack[componentId]?.node.metadata?.returnValues,
+          );
+        }
       } else {
         fifoStackOfComponentsPendingExecution = [executeComponentId];
+
+        /*
+         * Pinned upstream step outputs: lets a builder test a single step
+         * (e.g. step #4) using realistic return values captured from an
+         * earlier run (e.g. step #3) or supplied directly as sample JSON.
+         */
+        if (
+          runProps.pinnedStepOutputs &&
+          typeof runProps.pinnedStepOutputs === "object"
+        ) {
+          const pinnedIds: Array<string> = [];
+
+          for (const [pinnedComponentId, pinnedValues] of Object.entries(
+            runProps.pinnedStepOutputs,
+          )) {
+            if (
+              pinnedValues &&
+              typeof pinnedValues === "object" &&
+              !Array.isArray(pinnedValues)
+            ) {
+              storageMap.local.components[pinnedComponentId] = {
+                returnValues: pinnedValues as JSONObject,
+              };
+              pinnedIds.push(pinnedComponentId);
+            }
+          }
+
+          if (pinnedIds.length > 0) {
+            this.log(
+              `Using pinned upstream outputs for steps: ${pinnedIds.join(", ")}.`,
+            );
+          }
+        }
       }
 
       const setDidErrorOut: VoidFunction = () => {
@@ -1002,9 +1401,11 @@ export default class RunWorkflow {
 
         this.log("Component Args:");
         this.log(
-          redactSensitiveComponentValuesForLogs(
-            args,
-            stackItem.node.metadata.arguments,
+          this.sensitiveValues.redactCarriedValues(
+            redactSensitiveComponentValuesForLogs(
+              args,
+              stackItem.node.metadata.arguments,
+            ),
           ),
         );
         this.log("Component Logs: " + executeComponentId);
@@ -1022,13 +1423,14 @@ export default class RunWorkflow {
 
         const stepStartedAt: Date = OneUptimeDate.getCurrentDate();
         let result: RunReturnType;
+        const isSimulatedDryRunStep: boolean =
+          this.isDryRun &&
+          RunWorkflow.isDryRunSideEffectComponent(stackItem.node);
 
         try {
-          result = await this.runComponent(
-            args,
-            stackItem.node,
-            setDidErrorOut,
-          );
+          result = isSimulatedDryRunStep
+            ? this.simulateDryRunComponent(args, stackItem.node)
+            : await this.runComponent(args, stackItem.node, setDidErrorOut);
         } catch (stepError: unknown) {
           /*
            * Record the step that broke before letting the failure travel on.
@@ -1066,6 +1468,7 @@ export default class RunWorkflow {
           errorMessage: didWorkflowErrorOut
             ? "The component reported an error."
             : undefined,
+          isDryRunSimulated: isSimulatedDryRunStep,
         });
 
         /*
@@ -1088,9 +1491,11 @@ export default class RunWorkflow {
         this.log("Completed Execution Component: " + executeComponentId);
         this.log("Data Returned");
         this.log(
-          redactSensitiveComponentValuesForLogs(
-            result.returnValues,
-            stackItem.node.metadata.returnValues,
+          this.sensitiveValues.redactCarriedValues(
+            redactSensitiveComponentValuesForLogs(
+              result.returnValues,
+              stackItem.node.metadata.returnValues,
+            ),
           ),
         );
         this.log("Executing Port: " + (result.executePort?.title || "<None>"));
@@ -1098,6 +1503,12 @@ export default class RunWorkflow {
         storageMap.local.components[stackItem.node.id] = {
           returnValues: result.returnValues,
         };
+
+        // What it marked sensitive stays so in every step after it (#11476).
+        this.sensitiveValues.carry(
+          result.returnValues,
+          stackItem.node.metadata.returnValues,
+        );
 
         const portToBeExecuted: Port | undefined = result.executePort;
 
@@ -1156,7 +1567,7 @@ export default class RunWorkflow {
           });
 
           // The run will continue later via the delayed resume job.
-          return;
+          return "suspended";
         }
       }
 
@@ -1180,7 +1591,7 @@ export default class RunWorkflow {
           workflowStatus: hasUnhandledFailure
             ? WorkflowStatus.Error
             : WorkflowStatus.Success,
-          logs: this.logs.join("\n"),
+          logs: this.formatLogsForPersistence(),
           stepTrace: this.stepTrace as any,
           completedAt: OneUptimeDate.getCurrentDate(),
           // Run finished — drop any leftover suspend state.
@@ -1188,18 +1599,21 @@ export default class RunWorkflow {
           resumeAt: null!,
         },
       });
+      return hasUnhandledFailure ? "error" : "success";
     } catch (err: any) {
       logger.error(err, this.getLogAttributes());
       this.log(err.message || err.toString());
 
+      const isTimeout: boolean = err instanceof TimeoutException;
+
       if (!runProps.workflowLogId) {
-        return;
+        return isTimeout ? "timeout" : "error";
       }
 
       this.recordRunFailure(err);
       this.cleanLogs(variables);
 
-      if (err instanceof TimeoutException) {
+      if (isTimeout) {
         this.log("Workflow Timed out.");
 
         // update workflow log.
@@ -1207,27 +1621,29 @@ export default class RunWorkflow {
           id: runProps.workflowLogId,
           data: {
             workflowStatus: WorkflowStatus.Timeout,
-            logs: this.logs.join("\n"),
+            logs: this.formatLogsForPersistence(),
             stepTrace: this.stepTrace as any,
             completedAt: OneUptimeDate.getCurrentDate(),
             resumeData: null!,
             resumeAt: null!,
           },
         });
-      } else {
-        // update workflow log.
-        await WorkflowLogService.updateColumnsByIdWithoutHooks({
-          id: runProps.workflowLogId,
-          data: {
-            workflowStatus: WorkflowStatus.Error,
-            logs: this.logs.join("\n"),
-            stepTrace: this.stepTrace as any,
-            completedAt: OneUptimeDate.getCurrentDate(),
-            resumeData: null!,
-            resumeAt: null!,
-          },
-        });
+        return "timeout";
       }
+
+      // update workflow log.
+      await WorkflowLogService.updateColumnsByIdWithoutHooks({
+        id: runProps.workflowLogId,
+        data: {
+          workflowStatus: WorkflowStatus.Error,
+          logs: this.formatLogsForPersistence(),
+          stepTrace: this.stepTrace as any,
+          completedAt: OneUptimeDate.getCurrentDate(),
+          resumeData: null!,
+          resumeAt: null!,
+        },
+      });
+      return "error";
     }
   }
 
@@ -1284,11 +1700,13 @@ export default class RunWorkflow {
       unhandledStepFailures: this.unhandledStepFailures,
     } as unknown as JSONObject;
 
+    assertResumeDataWithinLimit(resumeData);
+
     await WorkflowLogService.updateColumnsByIdWithoutHooks({
       id: workflowLogId,
       data: {
         workflowStatus: WorkflowStatus.Waiting,
-        logs: this.logs.join("\n"),
+        logs: this.formatLogsForPersistence(),
         /*
          * Written on suspend as well as on completion: a parked run should be
          * readable while it waits, and the steps it already took are exactly
@@ -1342,7 +1760,8 @@ export default class RunWorkflow {
   }
 
   public cleanLogs(variables: Array<WorkflowVariable>): void {
-    const secrets: Array<string> = getSecretWorkflowVariableValues(variables);
+    // The variables' secrets, and what the run's steps marked sensitive.
+    const secrets: Array<string> = this.getRedactions(variables);
 
     this.logs = this.logs.map((log: string) => {
       return redactSecretsFromString(log, secrets);
@@ -1378,17 +1797,19 @@ export default class RunWorkflow {
     startedAt: Date;
     variables: Array<WorkflowVariable>;
     errorMessage?: string | undefined;
+    isDryRunSimulated?: boolean | undefined;
   }): void {
     const completedAt: Date = OneUptimeDate.getCurrentDate();
-    const secrets: Array<string> = getSecretWorkflowVariableValues(
-      params.variables,
-    );
+    // The variables' secrets, and what earlier steps marked sensitive (#11476).
+    const secrets: Array<string> = this.getRedactions(params.variables);
 
     // What the log may show of the returned values, before any is cut short.
     const loggableReturnValues: JSONObject = redactSecretValues(
-      redactSensitiveComponentValuesForLogs(
-        params.returnValues,
-        params.node.metadata?.returnValues || [],
+      this.sensitiveValues.redactCarriedValues(
+        redactSensitiveComponentValuesForLogs(
+          params.returnValues,
+          params.node.metadata?.returnValues || [],
+        ),
       ),
       secrets,
     ) as JSONObject;
@@ -1426,9 +1847,11 @@ export default class RunWorkflow {
       durationInMs: completedAt.getTime() - params.startedAt.getTime(),
       argumentValues: truncateTraceValues(
         redactSecretValues(
-          redactSensitiveComponentValuesForLogs(
-            params.args,
-            params.node.metadata?.arguments || [],
+          this.sensitiveValues.redactCarriedValues(
+            redactSensitiveComponentValuesForLogs(
+              params.args,
+              params.node.metadata?.arguments || [],
+            ),
           ),
           secrets,
         ) as JSONObject,
@@ -1440,6 +1863,7 @@ export default class RunWorkflow {
         : undefined,
       argumentNames: this.getFieldNames(params.node.metadata?.arguments),
       returnValueNames: this.getFieldNames(params.node.metadata?.returnValues),
+      ...(params.isDryRunSimulated ? { isDryRunSimulated: true } : {}),
     };
 
     if (params.port?.id) {
@@ -1652,26 +2076,32 @@ export default class RunWorkflow {
     const whatToDo: Array<string> = distinct.flatMap((raw: string) => {
       const reading: RecordFieldReading | null = this.readFieldOfRecord(
         params.storageMap,
-        raw.slice(2, -2),
+        raw.slice(2, -2).trim(),
       );
 
       return reading ? [whatToDoAboutRecordField(reading)] : [];
     });
 
+    const warningMessage: string = `${distinct.join(", ")} in "${
+      params.argument.name
+    }" did not resolve to anything and was left as literal text. ${
+      whatToDo.length > 0
+        ? Array.from(new Set(whatToDo)).join(" ")
+        : "Check the step id and the return value name."
+    }`;
+
     this.logStepWarning(
       {
-        message: `${distinct.join(", ")} in "${
-          params.argument.name
-        }" did not resolve to anything and was left as literal text. ${
-          whatToDo.length > 0
-            ? Array.from(new Set(whatToDo)).join(" ")
-            : "Check the step id and the return value name."
-        }`,
+        message: warningMessage,
         argumentId: params.argument.id,
         unresolvedReferences: distinct,
       },
       "Warning: ",
     );
+
+    if (this.failOnUnresolvedReferences) {
+      throw new BadDataException(warningMessage);
+    }
   }
 
   /*
@@ -1794,6 +2224,18 @@ export default class RunWorkflow {
     }
 
     for (const reference of this.getVariableReferencesOfComponent(data.node)) {
+      /*
+       * A workflow that runs as more than Default reads no global variable
+       * (withholdGlobalVariables), so it refreshes none either: the token
+       * would land in the map it was kept out of.
+       */
+      if (
+        reference.scope === WorkflowVariableScope.Global &&
+        WorkflowPrincipal.isRaised(this.runAs.runAs)
+      ) {
+        continue;
+      }
+
       const variable: WorkflowVariable | undefined = findVariableForReference(
         oauthVariables,
         reference,
@@ -2033,6 +2475,61 @@ export default class RunWorkflow {
     node: NodeDataProp,
     onError: VoidFunction,
   ): Promise<RunReturnType> {
+    const componentId: string = node.metadata?.id || "unknown";
+    const startNs: bigint = process.hrtime.bigint();
+    let componentErrored: boolean = false;
+
+    const trackedOnError: VoidFunction = (): void => {
+      componentErrored = true;
+      onError();
+    };
+
+    return Telemetry.startActiveSpan<Promise<RunReturnType>>({
+      name: `Workflow.component ${componentId}`,
+      options: {
+        attributes: {
+          "workflow.component.id": componentId,
+        },
+      },
+      fn: async (span: Span): Promise<RunReturnType> => {
+        try {
+          const result: RunReturnType = await this.executeComponent(
+            args,
+            node,
+            trackedOnError,
+          );
+          const outcome: "success" | "error" = componentErrored
+            ? "error"
+            : "success";
+          RunWorkflow.recordWorkflowComponentMetric({
+            componentId,
+            outcome,
+            startNs,
+          });
+          span.setStatus({
+            code: componentErrored ? SpanStatusCode.ERROR : SpanStatusCode.OK,
+          });
+          return result;
+        } catch (err) {
+          RunWorkflow.recordWorkflowComponentMetric({
+            componentId,
+            outcome: "error",
+            startNs,
+          });
+          Telemetry.recordExceptionOnSpan({ span, exception: err });
+          throw err;
+        } finally {
+          Telemetry.endSpan(span);
+        }
+      },
+    });
+  }
+
+  private async executeComponent(
+    args: JSONObject,
+    node: NodeDataProp,
+    onError: VoidFunction,
+  ): Promise<RunReturnType> {
     // takes in args and returns values.
     const ComponentCode: ComponentCode | undefined =
       Components[node.metadata.id];
@@ -2048,6 +2545,8 @@ export default class RunWorkflow {
         configuredArguments: node.arguments || {},
         workflowId: this.workflowId!,
         workflowName: this.workflowName || undefined,
+        // What the steps act as (#9695), as resolved when the run started.
+        runAs: this.runAs,
         workflowLogId: this.workflowLogId!,
         projectId: callingProjectId,
         getRemainingExecutionTimeInMs: (): number => {
@@ -2105,6 +2604,8 @@ export default class RunWorkflow {
                 isEnabled: true,
                 isArchived: true,
                 name: true,
+                runAs: true,
+                runAsCustomRoleId: true,
               },
               props: {
                 isRoot: true,
@@ -2154,6 +2655,22 @@ export default class RunWorkflow {
             );
           }
 
+          /*
+           * A workflow that runs as more than Default is started by another
+           * only if the other's own permissions include it (#9695): whoever
+           * may change this workflow decides what the other is started
+           * with, and holds only this workflow's permissions.
+           */
+          await WorkflowRunAsAuthority.assertMayStart({
+            projectId: callingProjectId,
+            parent: this.runAs,
+            child: {
+              runAs: targetWorkflow.runAs,
+              customRoleId: targetWorkflow.runAsCustomRoleId,
+            },
+            childName: targetWorkflow.name,
+          });
+
           await QueueWorkflow.addWorkflowToQueue({
             workflowId: child.workflowId,
             returnValues: child.returnValues,
@@ -2164,6 +2681,85 @@ export default class RunWorkflow {
     }
 
     throw new BadDataException("Component " + node.metadata.id + " not found");
+  }
+
+  /*
+   * A run that acts as more than Default reads none of the project's global
+   * variables (#9695): its storage map is left with the workflow's own.
+   * A run that acts as Default reads them all, as it always did.
+   */
+  public static withholdGlobalVariables(data: {
+    runAs: WorkflowRunAsGrant;
+    storageMap: StorageMap;
+  }): void {
+    if (!WorkflowPrincipal.isRaised(data.runAs.runAs)) {
+      return;
+    }
+
+    data.storageMap.global.variables = {};
+  }
+
+  /*
+   * What this run acts as, on its row (WorkflowLog.runAs and the columns
+   * beside it), and - for a run that acts as more than Default - said in
+   * its log as it starts, with whose permissions: a person's, or a project
+   * API key's, by its name now (#9765). Every run says it; a run as Default
+   * leaves its log as it always was.
+   */
+  private async recordStartupAndRunAs(params: {
+    workflowLogId: ObjectID;
+    isResume: boolean;
+    createdRunLogNow: boolean;
+  }): Promise<void> {
+    const isGivenByApiKey: boolean = Boolean(this.runAs.givenByApiKeyId);
+    const isRaised: boolean = WorkflowPrincipal.isRaised(this.runAs.runAs);
+
+    if (isRaised) {
+      this.log(
+        getWorkflowRunAsRunLogLine({
+          choice: {
+            runAs: this.runAs.runAs,
+            customRoleName: this.runAs.customRoleName,
+          },
+          giverName: this.runAs.givenByName || "",
+          isGivenByApiKey: isGivenByApiKey,
+        }),
+      );
+    }
+
+    if (params.createdRunLogNow && !isRaised) {
+      // Newly inserted scheduled log already has Running, startedAt, and Default runAs.
+      return;
+    }
+
+    const updateData: Record<string, unknown> = {
+      runAs: this.runAs.runAs,
+      runAsCustomRoleName: this.runAs.customRoleName || null,
+      runAsGivenByUserId: isGivenByApiKey
+        ? null
+        : this.runAs.givenByUserId || null,
+      runAsGivenByApiKeyId: this.runAs.givenByApiKeyId || null,
+      runAsGivenByApiKeyName: isGivenByApiKey
+        ? this.runAs.givenByName || null
+        : null,
+    };
+
+    if (!params.createdRunLogNow) {
+      updateData["workflowStatus"] = WorkflowStatus.Running;
+      // Preserve the original start time across suspend/resume cycles.
+      if (!params.isResume) {
+        updateData["startedAt"] = OneUptimeDate.getCurrentDate();
+      }
+    }
+
+    await WorkflowLogService.updateColumnsByIdWithoutHooks({
+      id: params.workflowLogId,
+      data: updateData as any,
+    });
+  }
+
+  private formatLogsForPersistence(): string {
+    return capWorkflowLogsText(this.logs.join("\n"));
   }
 
   public async getVariables(
@@ -2237,12 +2833,104 @@ export default class RunWorkflow {
         getWorkflowVariableValue(variable);
     }
 
+    /*
+     * Shared project global variables across Workflows and Runbooks: any
+     * project-global RunbookVariable whose name is not already defined in
+     * WorkflowVariable is also exposed under {{global.variables.NAME}}, and
+     * secret values are included in the returned variables list so secret
+     * redaction always scrubs them from workflow logs and traces.
+     */
+    const sharedRunbookVariables: Array<WorkflowVariable> = [];
+
+    try {
+      const globalRunbookVariables: Array<RunbookVariable> =
+        await RunbookVariableService.findBy({
+          query: {
+            runbookId: QueryHelper.isNull(),
+            projectId: projectId,
+          },
+          select: {
+            _id: true,
+            name: true,
+            isSecret: true,
+            value: true,
+            secretValue: true,
+          },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        });
+
+      for (const runbookVariable of globalRunbookVariables || []) {
+        const variableName: string = runbookVariable.name || "";
+
+        if (
+          !variableName ||
+          Object.prototype.hasOwnProperty.call(
+            newStorageMap.global.variables,
+            variableName,
+          )
+        ) {
+          continue;
+        }
+
+        const isSecret: boolean =
+          toStoredBoolean(runbookVariable.isSecret) === true;
+        const resolvedValue: string = isSecret
+          ? runbookVariable.secretValue || ""
+          : runbookVariable.value || "";
+
+        newStorageMap.global.variables[variableName] = resolvedValue;
+
+        const syntheticVariable: WorkflowVariable = new WorkflowVariable();
+        syntheticVariable.name = variableName;
+        syntheticVariable.isSecret = isSecret;
+        syntheticVariable.content = resolvedValue;
+        sharedRunbookVariables.push(syntheticVariable);
+      }
+    } catch {
+      // Do not block workflow execution if shared RunbookVariable lookup is unavailable.
+    }
+
     return {
       storageMap: newStorageMap,
-      variables: [...localVariables, ...globalVariables],
+      variables: [
+        ...localVariables,
+        ...globalVariables,
+        ...sharedRunbookVariables,
+      ],
     };
   }
 
+  /*
+   * Everything taken out of what the run writes down: the secrets of its
+   * variables (those given, or the run's own once read) and the values its
+   * steps marked sensitive so far. Longest first (getSecretValuesForRedaction).
+   */
+  private getRedactions(variables?: Array<WorkflowVariable>): Array<string> {
+    const secrets: Array<string> = variables
+      ? getSecretWorkflowVariableValues(variables)
+      : this.secrets;
+
+    if (this.sensitiveValues.isEmpty()) {
+      return secrets;
+    }
+
+    return getSecretValuesForRedaction([
+      ...secrets,
+      ...this.sensitiveValues.getTexts(),
+    ]);
+  }
+
+  /*
+   * One line of the run's text log (#11476): a message as it is, a value as
+   * its JSON - an object's values each on its own. Secrets and the values
+   * steps marked sensitive are taken out of all of it first, then each value
+   * is cut to MAX_LOG_VALUE_LENGTH characters with how much was left out,
+   * so a secret the cut would split is still taken out whole.
+   */
   public log(data: string | JSONObject | JSONArray | Error | JSONValue): void {
     if (!this.logs) {
       this.logs = [];
@@ -2252,22 +2940,40 @@ export default class RunWorkflow {
       data = data.getMessage();
     }
 
+    const redactions: Array<string> = this.getRedactions();
+    let line: string;
+
     if (typeof data === "string") {
-      this.logs.push(
-        OneUptimeDate.getCurrentDateAsFormattedString({
-          showSeconds: true,
-        }) +
-          ": " +
-          data,
+      line = cutLogText(redactSecretsFromString(data, redactions));
+    } else if (data && typeof data === "object" && !Array.isArray(data)) {
+      line = JSON.stringify(
+        cutLogValues(
+          redactSecretValues(data as JSONValue, redactions) as JSONObject,
+        ),
       );
     } else {
-      this.logs.push(
-        OneUptimeDate.getCurrentDateAsFormattedString({
-          showSeconds: true,
-        }) +
-          ": " +
-          JSON.stringify(data),
+      line = cutLogText(
+        redactSecretsFromString(String(JSON.stringify(data)), redactions),
       );
+    }
+
+    this.logs.push(
+      OneUptimeDate.getCurrentDateAsFormattedString({
+        showSeconds: true,
+      }) +
+        ": " +
+        line,
+    );
+
+    const maxChars: number = getMaxWorkflowLogChars();
+    if (this.logs.length > 64) {
+      let totalChars: number = 0;
+      for (const entry of this.logs) {
+        totalChars += entry.length + 1;
+      }
+      if (totalChars > maxChars * 2) {
+        this.logs = [capWorkflowLogsText(this.logs.join("\n"), maxChars)];
+      }
     }
   }
 

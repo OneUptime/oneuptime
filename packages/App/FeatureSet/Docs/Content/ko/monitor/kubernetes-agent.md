@@ -1,6 +1,9 @@
 # Kubernetes 에이전트(Helm 설치)
 
-OneUptime Kubernetes 에이전트는 클러스터의 메트릭, 이벤트, 파드 로그, eBPF로 수집한 애플리케이션 트레이스, 노드별 OS 메트릭을 수집해 OneUptime으로 보내는 Helm 차트입니다. `helm install` 한 번으로 배포되며 앱 코드를 바꿀 필요가 없습니다. [Kubernetes 모니터](/docs/monitor/kubernetes-monitor)는 에이전트가 보내는 데이터로 알림을 보냅니다.
+OneUptime Kubernetes 에이전트는 클러스터의 메트릭, 이벤트, 파드 로그, eBPF로 수집한 애플리케이션 트레이스, 노드별 OS 메트릭을 수집해 OneUptime으로 보내는 Helm 차트입니다. `helm install` 한 번으로 배포되며 앱 코드를 바꿀 필요가 없습니다. [Kubernetes 모니터](/docs/monitor/kubernetes-monitor)는 에이전트가 보내는 데이터로 경고를 보냅니다.
+
+> [!NOTE]
+> 이 페이지와 Kubernetes 에이전트는 동일한 OneUptime Kubernetes Agent Helm 차트를 설치합니다. 플랫폼 프리셋을 사용한 빠른 단계별 Helm 설치는 이 페이지를 이용하고, 모든 옵션·Amazon EKS 추가 기능·OpenShift·Kubernetes AI 에이전트가 담긴 공식 전체 참조 문서는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)를 열어 보세요.
 
 :::cards
 - [에이전트 설치](#에이전트-설치): Helm을 사용한 네 단계.
@@ -30,8 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | 클러스터 컬렉터 | Deployment | Kubernetes API에서 클러스터 메트릭, Kubernetes 이벤트, 파드·노드·워크로드의 전체 사양을 수집합니다. | 예 |
 | 노드 컬렉터 | DaemonSet | `/var/log/pods` 의 파드 로그, kubelet 및 cAdvisor 메트릭, 노드의 OS 메트릭. | 예 |
-| eBPF 계측(OBI) | DaemonSet | 모든 파드의 HTTP, gRPC, SQL, Redis 트레이스와 요청 메트릭, 그리고 서비스 맵. | 예 |
-| Kubernetes AI 에이전트 | Deployment | OneUptime AI가 이 클러스터의 인시던트나 알림을 조사하는 동안 읽기 전용 `kubectl` 을 실행할 수 있게 합니다. | 예 |
+| eBPF 계측(OBI) | DaemonSet | 모든 파드의 HTTP, gRPC, SQL, Redis 트레이스와 요청 메트릭, 그리고 서비스 맵. | 아니요 |
+| Kubernetes AI 에이전트 | Deployment | OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 읽기 전용 `kubectl` 을 실행할 수 있게 합니다. | 아니요 |
+| 비용 엔진과 폴러 | Deployments | 각 네임스페이스와 워크로드의 비용: OpenCost, 그에 필요한 작은 Prometheus, 그리고 이들이 계산한 결과를 보내는 비용 에이전트. | 예. 단, `gke-autopilot` 및 `eks-fargate` 프리셋에서는 제외 |
 | 로그 테일러 | Deployment | 노드 컬렉터가 읽을 수 없는 곳에서 Kubernetes API를 통해 파드 로그를 가져옵니다. | `gke-autopilot`, `eks-fargate` 및 `openshift-restricted` 프리셋에서 |
 | eBPF 프로파일러 | DaemonSet | 모든 프로세스의 지속적인 CPU 플레임 그래프. | 아니요 |
 | kube-state-metrics | Deployment | 파드 단계, 컨테이너 대기 사유, 리소스 쿼터. | 아니요 |
@@ -64,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -107,7 +111,7 @@ OpenShift에서는 기본 보안 컨텍스트 제약 조건(SCC)인 `restricted-
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -115,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -124,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -133,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -150,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -162,7 +166,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -314,7 +318,7 @@ ebpf:
 
 | 옵션 | 기본값 | 하는 일 |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | eBPF DaemonSet을 실행합니다. `false` 면 제외합니다. |
+| `ebpf.enabled` | `false` | eBPF DaemonSet을 실행합니다. `false` 면 제외합니다. |
 | `ebpf.image.tag` | `v0.14.0` | OBI 이미지. OBI는 아직 1.0 이전이므로, 시험한 버전으로 고정하고 바꾸기 전에 다시 시험하세요. |
 | `ebpf.autoTargetExe` | `*` | 계측할 실행 파일의 글롭(쉼표로 구분). `*/python,*/java` 처럼 좁히면 계측할 런타임을 줄일 수 있습니다. |
 | `ebpf.excludeExePaths` | 셸, 클러스터 기반 구성 요소, 서비스 메시 사이드카, CNI 에이전트, 브라우저, ClickHouse, 컬렉터, OBI 자신 | 건너뛸 실행 파일의 글롭(쉼표로 구분). 너무 넓은 글롭은 내 바이너리도 건너뜁니다. |
@@ -331,7 +335,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 ## 지속적인 CPU 프로파일링
 
-[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler)도 `otel/opentelemetry-collector-ebpf-profiler` 이미지로 모든 노드에서 실행할 수 있습니다. Go, Java, .NET, Python, Ruby, Node.js, PHP, Perl, C, C++, Rust로 된 모든 프로세스가 실행 중인 내용을 초당 19번 샘플링하고, 프로필을 OneUptime에 보냅니다. 프로필은 **제품 → 성능 프로필** 과 트레이스의 각 스팬에 플레임 그래프로 표시됩니다.
+[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler)도 `otel/opentelemetry-collector-ebpf-profiler` 이미지로 모든 노드에서 실행할 수 있습니다. Go, Java, .NET, Python, Ruby, Node.js, PHP, Perl, C, C++, Rust로 된 모든 프로세스가 실행 중인 내용을 초당 19번 샘플링하고, 프로필을 OneUptime에 보냅니다. 프로필은 **제품 → 프로파일** 과 트레이스의 각 스팬에 플레임 그래프로 표시됩니다.
 
 **프로파일링은 기본적으로 꺼져 있습니다.** 노드당 CPU와 메모리 비용이 eBPF 계측보다 크기 때문입니다. `--set profiling.enabled=true` 로 켜세요.
 
@@ -354,21 +358,21 @@ eBPF 계측도 켜져 있으면(기본값), 각 샘플이 속한 트레이스를
 | --- | --- | --- |
 | `hostMetrics.enabled` | 켜짐 | `/proc` 와 `/sys` 에서 가져오는 각 노드의 OS 메트릭: 디스크 I/O 큐, 파일 시스템 inode, 네트워크 인터페이스 오류, 페이징, 로드 평균. 노드 컬렉터 안에서 실행되며 추가 파드가 없습니다. |
 | `kubeletstats.utilizationMetrics.enabled` | 켜짐 | 컨테이너와 파드의 CPU 및 메모리를 request와 limit 대비 백분율로. Pod CPU Saturating Container Limit 및 Pod Memory Saturating Container Limit 템플릿이 이를 읽습니다. limit(또는 request)이 없는 컨테이너에는 이 시리즈가 없으며, 파드에는 모든 컨테이너에 있을 때만 있습니다. |
-| `kubeletstats.volumeMetrics.enabled` | 켜짐 | 각 PVC의 여유 공간과 전체 공간(`k8s.volume.available`, `k8s.volume.capacity`). 직접 만드는 차트와 메트릭 모니터용이며, 기본 제공 템플릿은 이를 읽지 않습니다. 파드당 PVC당 시리즈 하나입니다. |
+| `kubeletstats.volumeMetrics.enabled` | 켜짐 | 각 PVC의 여유 공간과 전체 공간(`k8s.volume.available`, `k8s.volume.capacity`)을 클레임 이름과 함께 보냅니다. 영구 볼륨 클레임 페이지의 사용량, 여유 공간, 용량과 PVC Almost Full 템플릿이 읽는 값입니다. 80% 이상 찬 클레임은 클러스터의 "확인 필요"에 표시됩니다. 데이터를 담는 볼륨(클레임, emptyDir, hostPath)에 대해 볼륨과 Pod마다 몇 개의 시리즈이며, Pod의 configMap, secret, downwardAPI, 서비스 계정 토큰 볼륨은 노드에서 버려집니다. |
 | `cadvisor.enabled` | 켜짐 | 각 kubelet의 `/metrics/cadvisor` 에서 가져오는 CPU 스로틀링과 OOM 종료: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total`, `container_oom_events_total` 만 수집합니다. |
 | `kubeStateMetrics.enabled` | 꺼짐 | kube-state-metrics에서 가져오는 파드 단계(Pending, Terminating), 스케줄할 수 없는 파드, 컨테이너 대기 사유(CrashLoopBackOff, ImagePullBackOff), 리소스 쿼터 사용량. `kubeStateMetrics.mode: bundled`(기본값)는 작은 kube-state-metrics를 대신 실행하고, `external` 은 이미 실행 중인 것을 `kubeStateMetrics.endpoint` 에서 읽습니다. |
 | `auditLogs.enabled` | 꺼짐 | Kubernetes 감사 로그 `/var/log/kubernetes/audit.log`: API에 대한 모든 요청과 누가 무엇에 요청했는지. 자체 관리형 클러스터만 해당합니다. 관리형 클러스터(EKS, GKE, AKS, DOKS)는 이를 클라우드 공급자에게 보냅니다. |
 | `csi.enabled` | 꺼짐 | `app=csi-driver` 또는 `app.kubernetes.io/component=csi-driver` 레이블이 붙은 파드에서 가져오는 CSI 스토리지 드라이버 메트릭: 볼륨 연결 및 분리 시간, 프로비저닝 실패, IOPS. |
 | `coreDns.enabled` | 꺼짐 | `:9153/metrics` 의 CoreDNS 메트릭: 쿼리 속도, 지연 시간, 캐시 적중, 오류. |
 | `controlPlane.enabled` | 꺼짐 | 클러스터 안의 주소에 있는 API 서버, 그리고 지정한 엔드포인트에 있는 etcd, 스케줄러, 컨트롤러 관리자([컨트롤 플레인 모니터링 활성화](/docs/telemetry/kubernetes-agent#컨트롤-플레인-모니터링-활성화)). 자체 관리형 클러스터만 해당하며, 관리형 클러스터는 이를 노출하지 않습니다. |
-| `cost.enabled` | 꺼짐 | 각 워크로드의 비용. [Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost)를 참고하세요. |
+| `cost.enabled` | `false` | 각 네임스페이스와 워크로드의 비용. 유휴 용량과 효율을 포함하며, 경고를 설정할 수 있는 메트릭으로도 제공됩니다. `gke-autopilot` 및 `eks-fargate` 프리셋을 제외하면 켜지며, `false`로 끕니다. [Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost)를 참고하세요. |
 
 ## 주요 옵션
 
 | 옵션 | 기본값 | 하는 일 |
 | --- | --- | --- |
 | `oneuptime.url` | (필수) | 내 OneUptime URL. |
-| `oneuptime.apiKey` | (필수) | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 에서 만든 수집 키. `x-oneuptime-token` 헤더로 보내며, 프로젝트 API 키는 쓸 수 없습니다. |
+| `oneuptime.ingestionKey` | (필수) | **프로젝트 설정 → 텔레메트리 및 APM → 수집 키** 에서 만든 수집 키. `x-oneuptime-token` 헤더로 보내며, 프로젝트 API 키는 쓸 수 없습니다. 이전 별칭: `oneuptime.apiKey`. |
 | `clusterName` | (필수) | 프로젝트 안에서 고유한 클러스터 이름. 모든 레코드가 이를 `k8s.cluster.name` 으로 담습니다. |
 | `preset` | (비어 있음: `standard`) | `standard`, `gke-autopilot`, `eks-fargate`, `openshift`, `openshift-restricted` 중 하나. [프리셋 선택](#프리셋-선택)을 참고하세요. |
 | `oneuptime.labels` | `{}` | 이 에이전트가 보내는 모든 레코드에 붙는 레이블. [클러스터에 레이블 붙이기](#클러스터에-레이블-붙이기)를 참고하세요. |
@@ -380,12 +384,13 @@ eBPF 계측도 켜져 있으면(기본값), 각 샘플이 속한 트레이스를
 | `logs.mode` | (`preset` 에서) | `daemonset`, `api`, `disabled` 중 하나. 프리셋보다 우선합니다. |
 | `logs.windowsPods.enabled` | `false` | Windows 노드의 파드도 읽습니다. [혼합 OS 클러스터](#혼합-os-클러스터windows-노드-풀)를 참고하세요. |
 | `logs.api.replicas` | `1` | `api` 모드에서 로그 테일러의 복제본 수. |
-| `ebpf.enabled` | `true` | eBPF 트레이스와 요청 메트릭. [eBPF로 수집하는 애플리케이션 트레이스](#ebpf로-수집하는-애플리케이션-트레이스)를 참고하세요. |
+| `logs.extraOperators` | `[]` | 에이전트가 읽지 못하는 로그 형식을 위해 직접 만든 Collector 오퍼레이터(`daemonset` 모드). [자체 로그 형식 읽기](/docs/telemetry/kubernetes-agent#자체-로그-형식-읽기)를 참고하세요. |
+| `ebpf.enabled` | `false` | eBPF 트레이스와 요청 메트릭. [eBPF로 수집하는 애플리케이션 트레이스](#ebpf로-수집하는-애플리케이션-트레이스)를 참고하세요. |
 | `profiling.enabled` | `false` | CPU 플레임 그래프. [지속적인 CPU 프로파일링](#지속적인-cpu-프로파일링)을 참고하세요. |
 | `kubeStateMetrics.enabled` | `false` | kube-state-metrics에서 가져오는 클러스터 상태. |
-| `aiAgent.enabled` | `true` | Kubernetes AI 에이전트. 무엇을 할 수 있는지는 [Kubernetes AI 에이전트](/docs/telemetry/kubernetes-agent#kubernetes-ai-에이전트)를 참고하세요. |
+| `aiAgent.enabled` | `false` | Kubernetes AI 에이전트. 무엇을 할 수 있는지는 [Kubernetes AI 에이전트](/docs/telemetry/kubernetes-agent#kubernetes-ai-에이전트)를 참고하세요. |
 
-차트의 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/kubernetes-agent/values.yaml)에 모든 옵션이 나열되고 설명되어 있으며, [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)에서는 필터링, 샘플링, 데이터 양 줄이기를 다룹니다.
+차트의 [`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml)에 모든 옵션이 나열되고 설명되어 있으며, [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent)에서는 필터링, 샘플링, 데이터 양 줄이기를 다룹니다.
 
 ## 업그레이드
 
@@ -497,8 +502,8 @@ helm install kubernetes-agent-ns-a oneuptime/kubernetes-agent \
 ## 다음 단계
 
 :::cards
-- [Kubernetes 모니터](/docs/monitor/kubernetes-monitor): 에이전트가 보내는 데이터로 알림을 보냅니다.
+- [Kubernetes 모니터](/docs/monitor/kubernetes-monitor): 에이전트가 보내는 데이터로 경고를 보냅니다.
 - [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent): 필터링, 샘플링, AI 에이전트, 데이터 양 줄이기.
 - [Kubernetes 비용 옵저버빌리티](/docs/telemetry/kubernetes-cost): 각 워크로드의 비용을 확인합니다.
-- [트레이스 모니터](/docs/monitor/traces-monitor): eBPF가 수집한 트레이스로 알림을 보냅니다.
+- [트레이스 모니터](/docs/monitor/traces-monitor): eBPF가 수집한 트레이스로 경고를 보냅니다.
 :::

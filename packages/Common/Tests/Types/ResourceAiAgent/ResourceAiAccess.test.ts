@@ -4,7 +4,6 @@ import {
   MAX_POSTURE_LIST_ENTRIES,
   MAX_POSTURE_STRING_LENGTH,
   MAX_RESOURCE_AGENT_OUTPUT_BYTES,
-  MAX_RESOURCE_COMMANDS_PER_INVESTIGATION,
   MAX_RESOURCE_COMMAND_OUTPUT_CHARS_FOR_LLM,
   MAX_RESOURCE_COMMAND_TIMEOUT_MS,
   RESOURCE_AI_AGENT_ALIVE_WINDOW_IN_MINUTES,
@@ -12,9 +11,11 @@ import {
   RESOURCE_AI_AGENT_DEFAULT_HEALTH_PORT,
   RESOURCE_AI_AGENT_IMAGE_REPOSITORY,
   RESOURCE_AI_AGENT_INGEST_PATH,
+  RESOURCE_AI_AGENT_KEY_ENV,
   RESOURCE_AI_AGENT_RESOURCE_NAME_ENV,
   RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV,
   RESOURCE_AI_ALLOW_WRITES_ENV,
+  RESOURCE_AI_GCP_WRITE_SERVICE_ACCOUNT_ENV,
   RESOURCE_AI_WRITE_TARGETS_ENV,
   ResourceAiAgentPosture,
   ResourceAiAgentRegistrationRefusalReason,
@@ -31,11 +32,12 @@ import {
   KUBERNETES_AI_AGENT_ALIVE_WINDOW_IN_MINUTES,
   KubectlCommandTier,
   KubernetesAiRemediationMode,
-  MAX_KUBECTL_COMMANDS_PER_INVESTIGATION,
   MAX_KUBECTL_OUTPUT_CHARS_FOR_LLM,
   MAX_KUBECTL_TIMEOUT_MS,
   UNATTENDED_REMEDIATION_MODES,
 } from "../../../Types/Kubernetes/KubernetesClusterAiAccess";
+import * as ResourceAiAccessModule from "../../../Types/ResourceAiAgent/ResourceAiAccess";
+import * as KubernetesClusterAiAccessModule from "../../../Types/Kubernetes/KubernetesClusterAiAccess";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -96,9 +98,6 @@ describe("tier and mode parity with Kubernetes", () => {
   });
 
   test("the shared caps match the kubectl lane's", () => {
-    expect(MAX_RESOURCE_COMMANDS_PER_INVESTIGATION).toBe(
-      MAX_KUBECTL_COMMANDS_PER_INVESTIGATION,
-    );
     expect(MAX_RESOURCE_COMMAND_TIMEOUT_MS).toBe(MAX_KUBECTL_TIMEOUT_MS);
     expect(MAX_RESOURCE_COMMAND_OUTPUT_CHARS_FOR_LLM).toBe(
       MAX_KUBECTL_OUTPUT_CHARS_FOR_LLM,
@@ -180,16 +179,38 @@ describe("pinned wire and deployment constants", () => {
     );
     expect(RESOURCE_AI_ALLOW_WRITES_ENV).toBe("ONEUPTIME_AI_ALLOW_WRITES");
     expect(RESOURCE_AI_WRITE_TARGETS_ENV).toBe("ONEUPTIME_AI_WRITE_TARGETS");
+    /*
+     * A Cloud AI agent's own key first: its setup command sets it, and no collector does.
+     * ONEUPTIME_INGESTION_KEY is the canonical ingestion key env var; legacy names remain as fallbacks.
+     */
     expect(RESOURCE_AI_AGENT_API_KEY_ENVS).toEqual([
+      "ONEUPTIME_AI_AGENT_KEY",
+      "ONEUPTIME_INGESTION_KEY",
       "ONEUPTIME_API_KEY",
       "ONEUPTIME_TELEMETRY_INGESTION_KEY",
       "ONEUPTIME_SERVICE_TOKEN",
     ]);
+    expect(RESOURCE_AI_AGENT_KEY_ENV).toBe("ONEUPTIME_AI_AGENT_KEY");
+    expect(RESOURCE_AI_GCP_WRITE_SERVICE_ACCOUNT_ENV).toBe(
+      "ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT",
+    );
+  });
+
+  test("no count of commands per run: a run is held only to its own limits (issue #6440)", () => {
+    // The old fixed 200 per investigation is gone from both lanes.
+    expect(
+      (ResourceAiAccessModule as Record<string, unknown>)[
+        "MAX_RESOURCE_COMMANDS_PER_INVESTIGATION"
+      ],
+    ).toBeUndefined();
+    expect(
+      (KubernetesClusterAiAccessModule as Record<string, unknown>)[
+        "MAX_KUBECTL_COMMANDS_PER_INVESTIGATION"
+      ],
+    ).toBeUndefined();
   });
 
   test("the caps", () => {
-    // A runaway guard, not a ration: an investigation runs what it needs.
-    expect(MAX_RESOURCE_COMMANDS_PER_INVESTIGATION).toBe(200);
     expect(DEFAULT_RESOURCE_COMMAND_TIMEOUT_MS).toBe(30_000);
     expect(MAX_RESOURCE_COMMAND_TIMEOUT_MS).toBe(120_000);
     // What a caller that does not page gets; the toolkits page everything.

@@ -70,21 +70,23 @@ Cada reunión se crea como la cuenta con la que inicias sesión, que es su anfit
 
 Una conexión hecha iniciando sesión sigue teniendo los ajustes que deciden quién espera: **Who can join** para Google Meet y **Who skips the lobby** para Microsoft Teams. Cámbialos con **Editar** en la fila de la conexión.
 
-Una conexión de Zoom iniciada antes de que OneUptime leyera transcripciones de llamadas inicia llamadas como antes, pero no puede leer sus transcripciones hasta que vuelva a iniciar sesión: **Reconnect** en su fila pide a Zoom los permisos de transcripción.
+Una conexión de Zoom iniciada antes de que OneUptime leyera transcripciones de llamadas no puede leerlas. Cuando la app de Zoom de OneUptime se actualice para leerlas, Zoom dejará de aceptar el inicio de sesión de esa conexión 90 días después, y la conexión dejará de iniciar llamadas. A partir de entonces, OneUptime te pide que vuelvas a iniciar sesión con ella: **Volver a conectar** en su fila pide a Zoom los permisos de transcripción.
 
-Una conexión de Microsoft Teams iniciada mientras **Grabar y transcribir las llamadas de incidentes** estaba desactivado inicia llamadas como antes, sin grabarlas. Una vez activado ese ajuste, **Reconnect** en su fila también pide a Microsoft los permisos de calendario y de transcripción.
+Una conexión de Microsoft Teams iniciada mientras **Grabar y transcribir las llamadas de incidentes** estaba desactivado inicia llamadas como antes, sin grabarlas. Una vez activado ese ajuste, **Volver a conectar** en su fila también pide a Microsoft los permisos de calendario y de transcripción.
 
 ### Mantener la sesión iniciada
 
-OneUptime guarda el token de actualización del inicio de sesión, cifrado, y lo renueva al menos una vez por semana, así que nunca caduca por falta de uso, por mucho tiempo que el proyecto pase sin un incidente. Si el inicio de sesión deja de funcionar (la cuenta quitó OneUptime, se eliminó o se suspendió, o la política de tu organización le pide volver a iniciar sesión), la fila de la conexión muestra **No funciona** con el motivo el día en que OneUptime lo detecta, no en el próximo incidente. **Reconnect** en la fila vuelve a iniciar sesión.
+OneUptime guarda el token de actualización del inicio de sesión, cifrado, y lo renueva al menos una vez por semana, así que nunca caduca por falta de uso, por mucho tiempo que el proyecto pase sin un incidente. Si el inicio de sesión deja de funcionar (la cuenta quitó OneUptime, se eliminó o se suspendió, o la política de tu organización le pide volver a iniciar sesión), la fila de la conexión muestra **No funciona** con el motivo el día en que OneUptime lo detecta, no en el próximo incidente. **Volver a conectar** en la fila vuelve a iniciar sesión.
 
 Las conexiones que iniciaron sesión con la misma cuenta comparten un único inicio de sesión, en todos los proyectos: Zoom guarda solo un inicio de sesión por cuenta, así que conectar de nuevo el mismo usuario de Zoom lo sustituye para todas ellas.
 
 ### Reconectar y eliminar
 
-**Reconnect** en la fila de una conexión vuelve a iniciar sesión, con la misma cuenta o con otra. Úsalo después de que la cuenta haya quitado OneUptime, o para pasar las reuniones de incidentes a otra cuenta.
+**Volver a conectar** en la fila de una conexión vuelve a iniciar sesión, con la misma cuenta o con otra. Úsalo después de que la cuenta haya quitado OneUptime, o para pasar las reuniones de incidentes a otra cuenta.
 
 Eliminar una conexión retira el acceso de OneUptime en Zoom y Google en cuanto ninguna otra conexión usa ese inicio de sesión. En Microsoft, quita OneUptime en **My Apps** (myapps.microsoft.com) de la cuenta. Quitar OneUptime de tu cuenta de Zoom en el Zoom App Marketplace elimina su inicio de sesión de todas las conexiones que lo usaban con esa cuenta, y muestran **No funciona** hasta que se reconectan.
+
+Quitar OneUptime de tu cuenta de Zoom también elimina, en pocos minutos, las transcripciones de llamadas que OneUptime leyó con su inicio de sesión, y lo que la IA de OneUptime leyó en ellas: de sus llamadas, de los feeds de los incidentes y de los mensajes que OneUptime publicó en los canales de Slack, Microsoft Teams y Mattermost de los incidentes. El feed de cada incidente lo indica, y una transcripción que alguien añadió se queda. Eliminar una conexión conserva las llamadas que inició, con sus transcripciones, y lo mismo pasa al quitar OneUptime de una cuenta de Google o Microsoft. **Eliminar transcripción** en una llamada elimina su transcripción y lo que la IA de OneUptime leyó en ella de esos mismos lugares. Si OneUptime ya no puede eliminar un mensaje allí, porque su espacio de trabajo se desconectó o la app se quitó del canal, indica dónde se queda el mensaje. Una causa raíz o un post mortem que alguien escribió a partir de la llamada se queda. Eliminar un incidente elimina sus llamadas y sus transcripciones.
 
 ### Si Microsoft pide un administrador
 
@@ -98,7 +100,7 @@ Para conectar con una identidad de servicio en lugar del inicio de sesión de un
 
 La tarjeta **Videollamada** de la página de un incidente o de una alerta tiene **Iniciar llamada** (o **Iniciar otra** cuando ya hay una). Elige una de las conexiones del proyecto, la huddle del canal de Slack del incidente, o pega un enlace de reunión propio. La llamada se publica en los canales y el feed del incidente igual que una que inicia una regla.
 
-**Eliminar** en la tarjeta quita una llamada de la página del incidente. La reunión en sí no se elimina, y cualquiera que tenga el enlace puede seguir uniéndose.
+**Eliminar** en la tarjeta quita una llamada de la página del incidente, con su transcripción y lo que la IA de OneUptime leyó en ella. La reunión en sí no se elimina, y cualquiera que tenga el enlace puede seguir uniéndose.
 
 Iniciar y quitar llamadas requiere permiso para trabajar en incidentes (o alertas): **Propietario del proyecto**, **Administrador del proyecto**, **Miembro del proyecto**, **Administrador de incidentes** o **Miembro de incidentes**, o **Create Incident Video Call** y **Delete Incident Video Call** en un rol personalizado. Todas las personas que pueden leer el incidente ven sus llamadas.
 
@@ -133,13 +135,13 @@ Para que nadie tenga que acordarse de grabar una llamada ni de obtener su transc
 
 Está desactivado por defecto, porque graba a personas: todos los que están en esas llamadas ven que se graban o se transcriben, así que comprueba que tu organización lo permite. Zoom solo guarda una transcripción cuando la cuenta graba en la nube con su transcripción de audio activada, y Google Meet solo en una edición de Google Workspace que tenga transcripciones. Las huddles de Slack y los enlaces de reunión no se graban, y tampoco las llamadas de las alertas: añade sus transcripciones a mano.
 
-Microsoft solo deja que las apps lean las transcripciones de las reuniones de Teams que están en un calendario, así que OneUptime pone cada reunión de incidente en el calendario de su organizador y activa la grabación y la transcripción automáticas en las opciones de la reunión. Para ello, la conexión necesita dos permisos más de Microsoft Graph, `Calendars.ReadWrite` y `OnlineMeetingTranscript.Read.All`: añádelos a tu registro de aplicación (consulta [Microsoft Teams](#microsoft-teams)), o usa **Reconnect** en una conexión hecha iniciando sesión. La directiva de reuniones de Teams del organizador debe permitir la grabación en la nube, la transcripción y la grabación automática, y tu organización no debe haber desactivado el acceso de las apps a las transcripciones. Una llamada que OneUptime no puede poner en el calendario se inicia igualmente, sin grabarse, y su tarjeta **Videollamada** indica por qué.
+Microsoft solo deja que las apps lean las transcripciones de las reuniones de Teams que están en un calendario, así que OneUptime pone cada reunión de incidente en el calendario de su organizador y activa la grabación y la transcripción automáticas en las opciones de la reunión. Para ello, la conexión necesita dos permisos más de Microsoft Graph, `Calendars.ReadWrite` y `OnlineMeetingTranscript.Read.All`: añádelos a tu registro de aplicación (consulta [Microsoft Teams](#microsoft-teams)), o usa **Volver a conectar** en una conexión hecha iniciando sesión. La directiva de reuniones de Teams del organizador debe permitir la grabación en la nube, la transcripción y la grabación automática, y tu organización no debe haber desactivado el acceso de las apps a las transcripciones. Una llamada que OneUptime no puede poner en el calendario se inicia igualmente, sin grabarse, y su tarjeta **Videollamada** indica por qué.
 
 ### Qué guarda cada proveedor
 
 | Llamada | Cómo obtiene su transcripción | Qué necesita |
 | --- | --- | --- |
-| Zoom | **Obtener de Zoom** | Una reunión grabada en la nube con su transcripción de audio activada, o con el resumen de reunión de AI Companion activado. La conexión necesita los scopes de transcripción (consulta [Zoom](#zoom)), y una que inició sesión antes de ellos necesita **Reconnect**. Zoom prepara una transcripción después de la reunión, normalmente en menos del doble de su duración. |
+| Zoom | **Obtener de Zoom** | Una reunión grabada en la nube con su transcripción de audio activada, o con el resumen de reunión de AI Companion activado. La conexión necesita los scopes de transcripción (consulta [Zoom](#zoom)), y una que inició sesión antes de ellos necesita **Volver a conectar**. Zoom prepara una transcripción después de la reunión, normalmente en menos del doble de su duración. |
 | Google Meet | **Obtener de Google Meet** | Transcripciones activadas en la llamada, en una edición de Google Workspace que las tenga. No hay nada más que configurar: OneUptime lee las transcripciones de las reuniones que creó. Google conserva una transcripción para que las apps la lean durante 30 días. |
 | Microsoft Teams | **Obtener de Microsoft Teams** | Una reunión que OneUptime inició mientras [cada llamada se graba y se transcribe](#grabar-y-transcribir-cada-llamada): Microsoft solo deja que las apps lean las transcripciones de las reuniones que están en un calendario, y conserva una reunión durante 60 días. Para cualquier otra reunión de Teams, **Añadir transcripción**: en Teams, abre el resumen de la reunión, luego su transcripción, y descárgala como archivo `.vtt`. |
 | Enlace de reunión o huddle de Slack | **Añadir transcripción** | La transcripción que guardan la herramienta de reuniones o las notas del huddle. |
@@ -150,7 +152,7 @@ Obtener, añadir, reemplazar y eliminar una transcripción, hacer que se vuelva 
 
 ### Qué lee la IA de OneUptime
 
-Leer una transcripción es trabajo de IA como una investigación: solo se ejecuta mientras la IA está activada para el proyecto, y cuenta para el uso de IA y los límites diarios del proyecto (consulta [Control de costes](/docs/ai/ai-sre#control-de-costes)). Una transcripción larga se lee por partes. Cuando la IA está desactivada, la transcripción se conserva y la tarjeta dice que no se leyó. Eliminar una transcripción elimina lo que la IA de OneUptime leyó en ella, y conserva la causa raíz del incidente. Un borrador de post mortem de la IA también lee lo que se dijo en las llamadas del incidente (consulta [Post mortems](/docs/incidents/postmortems)).
+Leer una transcripción es trabajo de IA como una investigación: solo se ejecuta mientras la IA está activada para el proyecto, y cuenta para el uso de IA y los límites diarios del proyecto (consulta [Control de costes](/docs/ai/ai-sre#control-de-costes)). Una transcripción larga se lee por partes. Cuando la IA está desactivada, la transcripción se conserva y la tarjeta dice que no se leyó. Eliminar una transcripción elimina lo que la IA de OneUptime leyó en ella, de la llamada, del feed del incidente y de sus canales, y conserva la causa raíz del incidente. Un borrador de post mortem de la IA también lee lo que se dijo en las llamadas del incidente (consulta [Post mortems](/docs/incidents/postmortems)).
 
 ## Proveedores
 
@@ -289,7 +291,7 @@ El proveedor la rechazó, y el feed da su motivo. Mientras tanto, inicia una lla
 :::
 
 :::details Una conexión muestra No funciona
-Su inicio de sesión dejó de funcionar: la cuenta quitó OneUptime, se eliminó o se suspendió, o debe volver a iniciar sesión. Haz clic en **Reconnect** en su fila. Hasta entonces, las llamadas que debería iniciar no pueden iniciarse.
+Su inicio de sesión dejó de funcionar: la cuenta quitó OneUptime, se eliminó o se suspendió, o debe volver a iniciar sesión. Haz clic en **Volver a conectar** en su fila. Hasta entonces, las llamadas que debería iniciar no pueden iniciarse.
 :::
 
 :::details Las personas esperan en una sala de espera
@@ -305,11 +307,11 @@ Cuando termina la llamada, OneUptime se la pide a Zoom, a Google Meet o a Micros
 :::
 
 :::details Una llamada de Microsoft Teams no se grabó
-OneUptime no pudo poner la reunión en el calendario de su organizador, así que inició la llamada de la forma habitual, sin grabarla, y la tarjeta **Videollamada** indica por qué. Normalmente a la conexión le falta `Calendars.ReadWrite` o `OnlineMeetingTranscript.Read.All`: añádelos al registro de aplicación y concede el consentimiento de administrador, o usa **Reconnect** en una conexión hecha iniciando sesión. Las llamadas que se inicien después se graban.
+OneUptime no pudo poner la reunión en el calendario de su organizador, así que inició la llamada de la forma habitual, sin grabarla, y la tarjeta **Videollamada** indica por qué. Normalmente a la conexión le falta `Calendars.ReadWrite` o `OnlineMeetingTranscript.Read.All`: añádelos al registro de aplicación y concede el consentimiento de administrador, o usa **Volver a conectar** en una conexión hecha iniciando sesión. Las llamadas que se inicien después se graban.
 :::
 
 :::details La IA de OneUptime no pudo leer una transcripción
-La tarjeta dice por qué: la IA está desactivada para el proyecto, el proyecto alcanzó un límite diario de IA, o el proveedor de IA se negó. Una vez resuelto, **Volver a intentar** en la tarjeta la vuelve a leer.
+La tarjeta dice por qué: la IA está desactivada para el proyecto, el proyecto alcanzó un límite diario de IA, o el [proveedor de LLM](/docs/ai/llm-provider) del proyecto se negó. Una vez resuelto, **Volver a intentar** en la tarjeta la vuelve a leer.
 :::
 
 ## Próximos pasos

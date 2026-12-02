@@ -138,7 +138,7 @@ const DashboardWidgetFallback: FunctionComponent<ComponentProps> = (
         )}
         {props.isEditMode && !isPublic ? (
           <p
-            className="text-xs text-gray-400 max-w-xs"
+            className="text-xs text-gray-500 max-w-xs"
             data-testid="dashboard-widget-fallback-edit-hint"
           >
             {translator.translateText("Click it to edit or delete it.")}
@@ -152,7 +152,7 @@ const DashboardWidgetFallback: FunctionComponent<ComponentProps> = (
            * phone) for form footers; here the row's gap spaces them, so one
            * button sits exactly in the middle.
            */
-          <div className="flex flex-wrap items-center justify-center gap-2 mt-1 [&_button]:ml-0 [&_button]:w-auto">
+          <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
             {offersRetry ? (
               <Button
                 title="Try again"
@@ -190,7 +190,7 @@ const DashboardWidgetFallback: FunctionComponent<ComponentProps> = (
             className="max-w-full text-left"
             data-testid="dashboard-widget-fallback-details"
           >
-            <summary className="text-xs text-gray-400 cursor-pointer select-none text-center">
+            <summary className="text-xs text-gray-500 cursor-pointer select-none text-center">
               {translator.translateText("Details")}
             </summary>
             <pre className="mt-1 max-h-24 overflow-auto text-xs text-gray-500 whitespace-pre-wrap break-words">

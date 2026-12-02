@@ -26,7 +26,7 @@ flowchart TB
 
 ## Prima di iniziare
 
-- **Un progetto OneUptime e il diritto di creare ciò che importi.** I proprietari e gli amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
+- **Un progetto OneUptime e il diritto di creare ciò che importi.** I Proprietari del progetto e gli Amministratori del progetto possono importare tutto. Anche gli altri ruoli possono eseguire un'importazione e importare i tipi di record che possono creare. Il resto viene mostrato come non importato, con il motivo.
 - **Un token API di Grafana OnCall.** Usa un token API di OnCall, non il token di un service account di Grafana. L'importazione non scrive mai in Grafana OnCall. Elimina il token quando l'importazione è finita.
 - **L'URL dell'API di OnCall.** Le impostazioni di OnCall lo mostrano accanto ai token API. Su Grafana Cloud è simile a `https://oncall-prod-us-central-0.grafana.net/oncall`. Su un'installazione tua, è l'indirizzo del tuo motore OnCall.
 
@@ -56,9 +56,9 @@ Il report conta ciò che è stato creato, invitato e non importato, ed elenca og
 | In Grafana OnCall | In OneUptime | Come |
 | --- | --- | --- |
 | Utenti | Membri del progetto | Abbinati per indirizzo email. Chi non è ancora nel progetto viene invitato nel team che scegli. |
-| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. |
-| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, lo stesso passaggio di consegne e gli stessi orari di reperibilità, nel fuso orario della pianificazione, di proprietà del team della pianificazione. Una rotazione su un livello superiore continua a prevalere su quelle sottostanti. |
-| Catene di escalation | Policy di reperibilità | I passaggi che notificano persone, un team o chi è reperibile in una pianificazione diventano regole di escalation, e un passaggio di attesa diventa l'attesa prima della regola successiva. Un passaggio che ripete la catena diventa le ripetizioni della policy. |
+| Team | Team | Creati con i loro membri. Un team il cui nome è già nel progetto viene usato così com'è, e i suoi membri non vengono toccati. Se due team hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Platform 2`, e il report indica il nome con cui è stato creato. |
+| Pianificazioni | Pianificazioni di reperibilità | Ogni rotazione diventa un livello con le stesse persone, lo stesso inizio, lo stesso passaggio di consegne e gli stessi orari di reperibilità, nel fuso orario della pianificazione, di proprietà del team della pianificazione. Una rotazione su un livello superiore continua a prevalere su quelle sottostanti. Se due pianificazioni hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
+| Catene di escalation | Policy di reperibilità | I passaggi che notificano persone, un team o chi è reperibile in una pianificazione diventano regole di escalation, e un passaggio di attesa diventa l'attesa prima della regola successiva. Un passaggio che ripete la catena diventa le ripetizioni della policy. Se due catene di escalation hanno lo stesso nome, il secondo elemento viene importato con un numero, per esempio `Primary 2`, e il report indica il nome con cui è stato creato. |
 
 Le rotazioni dello stesso livello che sono di reperibilità contemporaneamente, e una rotazione che mette più persone in reperibilità insieme, diventano ciascuna una pianificazione di OneUptime, perché una pianificazione di OneUptime ha una sola persona reperibile alla volta. Ogni policy di reperibilità che avvisava la pianificazione le avvisa tutte.
 
@@ -77,7 +77,7 @@ Un'importazione crea al massimo 2.000 record: al massimo 500 persone, 200 team, 
 
 Su OneUptime Cloud, i record che il tuo piano non include vengono mostrati come non importati, con il piano che richiedono.
 
-Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I proprietari e gli amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
+Un'anteprima viene conservata per un giorno. Solo chi ha letto l'account può selezionare gli elementi e avviarla. I Proprietari del progetto e gli Amministratori del progetto vedono l'avanzamento e il report di ogni importazione.
 
 ## Completa il passaggio
 
@@ -87,6 +87,9 @@ Apri ogni pianificazione in **Reperibilità** > **Pianificazioni di reperibilit�
 
 ### Assicurati che tutti possano essere avvisati
 Le persone invitate accettano l'invito, poi aggiungono un numero di telefono, un indirizzo email o l'app mobile su cui essere avvisate. **Reperibilità** > **Prontezza** mostra chi non è ancora raggiungibile.
+
+### Invia una chiamata di test
+Nel report, seleziona **Testa questa policy** per avvisare una volta una policy importata, senza un incidente: ogni messaggio dice TEST. Se le policy sono più di una, scegline prima una.
 
 ### Prosegui la numerazione dei tuoi incidenti
 Se il tuo team indica gli incidenti per numero, fai partire quelli di OneUptime dopo il tuo ultimo in Grafana OnCall: in **Incidenti** > **Impostazioni** > **Numerazione**, imposta **Numero successivo dell'incidente** nella scheda **Numero successivo** al numero successivo. Così un numero non indica mai due incidenti diversi.

@@ -10,6 +10,7 @@ import SlackActionType from "./ActionTypes";
 import { SlackAction, SlackRequest } from "./Auth";
 import Response from "../../../Response";
 import {
+  WorkspaceCheckboxBlock,
   WorkspaceDropdownBlock,
   WorkspaceMessageBlock,
   WorkspaceModalBlock,
@@ -38,6 +39,10 @@ import LabelService from "../../../../Services/LabelService";
 import Incident from "../../../../../Models/DatabaseModels/Incident";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
 import WorkspaceMemberActions, {
   WorkspaceEventStanding,
   WorkspaceEventStateOption,
@@ -46,6 +51,7 @@ import WorkspaceMemberActions, {
 } from "../../WorkspaceMemberActions";
 import OnCallPersonPageAnswer from "../../../OnCall/OnCallPersonPageAnswer";
 import SlackActionAnswer, { SlackAnswerPlace } from "./Answer";
+import WorkspaceHeldPublicNote from "../../WorkspaceHeldPublicNote";
 import WorkspaceActionAnswers, {
   WorkspaceAnswer,
   WorkspaceLatePress,
@@ -84,6 +90,17 @@ import WorkspaceIncidentFromAlert, {
   WorkspaceDeclaringAlert,
 } from "../../WorkspaceIncidentFromAlert";
 import SlackAffectedResources from "../SlackAffectedResources";
+import WorkspaceIncidentSubscriberNotification, {
+  WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD,
+  WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT,
+  WorkspaceNotifySubscribersField,
+} from "../../WorkspaceIncidentSubscriberNotification";
+import WorkspaceIncidentDeclaredByHand, {
+  WORKSPACE_DECLARED_BY_HAND_TEXT,
+} from "../../WorkspaceIncidentDeclaredByHand";
+import { ProjectDeclareByHandSettings } from "../../../Incident/IncidentOnCallPolicyRequirementReader";
+import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
 
 export default class SlackIncidentActions {
   @CaptureSpan()
@@ -195,6 +212,31 @@ export default class SlackIncidentActions {
         });
 
       if (!props) {
+        return;
+      }
+
+      /*
+       * Notify Status Page Subscribers, as the box was left - or null for a
+       * form that did not ask (WorkspaceIncidentSubscriberNotification). An
+       * answer from a member who may not give one is refused, with why,
+       * before anything else is read: nothing is declared.
+       */
+      const subscriberChoice: boolean | null =
+        WorkspaceIncidentSubscriberNotification.readSubmitted(
+          data.slackRequest.viewValues[WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD],
+        );
+
+      const subscriberChoiceRefusal: string | null =
+        WorkspaceIncidentSubscriberNotification.getRefusal({
+          props: props,
+          choice: subscriberChoice,
+        });
+
+      if (subscriberChoiceRefusal) {
+        await SlackActionAuthorization.sendRefusal({
+          requester: slackRequest,
+          message: subscriberChoiceRefusal,
+        });
         return;
       }
 
@@ -325,6 +367,18 @@ export default class SlackIncidentActions {
       }
 
       /*
+       * Status page subscribers are told as the box was left. A form that
+       * did not ask follows the project's "Notify status page subscribers
+       * by default" (Incidents > Settings > Subscriber Notifications), as
+       * every Slack form did before it asked.
+       */
+      await WorkspaceIncidentSubscriberNotification.applyToIncident({
+        incident: incident,
+        projectId: slackRequest.projectId!,
+        choice: subscriberChoice,
+      });
+
+      /*
        * Created with the member's props, so it is credited to them and
        * held to what they may do and name; a refusal is told to them.
        */
@@ -333,12 +387,18 @@ export default class SlackIncidentActions {
           requester: slackRequest,
           action: "declare the incident",
           run: async (): Promise<Incident> => {
+            /*
+             * Declared by hand, as on Declare Incident: the project's
+             * switch may start it acknowledged (#11137,
+             * WorkspaceIncidentDeclaredByHand) - alongside the alert to
+             * link, when it is declared from one.
+             */
             return await IncidentService.create({
               data: incident,
               props: props,
-              ...(linkedAlert
-                ? { miscDataProps: linkedAlert.miscDataProps }
-                : {}),
+              miscDataProps: WorkspaceIncidentDeclaredByHand.withDeclaredByHand(
+                linkedAlert?.miscDataProps,
+              ),
             });
           },
         });
@@ -389,6 +449,34 @@ export default class SlackIncidentActions {
       if (linkedLine) {
         lines.push(linkedLine);
       }
+
+      /*
+       * Started acknowledged, as the project starts incidents declared by
+       * hand that page no one: so nobody wonders why nobody was paged.
+       */
+      const startedAcknowledgedLine: MarkdownText | null =
+        await WorkspaceIncidentDeclaredByHand.getConfirmationLine({
+          projectId: slackRequest.projectId!,
+          created: createdIncident,
+        });
+
+      if (startedAcknowledgedLine) {
+        lines.push(startedAcknowledgedLine);
+      }
+
+      /*
+       * Whether status page subscribers will be told, and which status
+       * pages', or why not - from the incident as created, and from who it
+       * reaches, read as the member.
+       */
+      lines.push(
+        await WorkspaceIncidentSubscriberNotification.getConfirmationLine({
+          projectId: slackRequest.projectId!,
+          props: props,
+          created: createdIncident,
+          declared: incident,
+        }),
+      );
 
       const confirmation: WorkspacePayloadMarkdown = {
         _type: "WorkspacePayloadMarkdown",
@@ -489,7 +577,7 @@ export default class SlackIncidentActions {
 
   // What a change-state form says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No incident states are available to you in this project. Ask a project admin for access to them.";
+    "No incident states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static async viewNewIncidentModal(data: {
@@ -551,7 +639,10 @@ export default class SlackIncidentActions {
      *   Affected Resources (searched as the person types; optional)
      *   Monitors (multi select; optional - picking one pauses its checks)
      *   Change Monitor Status to (single select; optional)
-     *   Execute On-Call Policies (multi select; optional)
+     *   Notify Status Page Subscribers (a box, starting as the project says)
+     *   Execute On-Call Policies (multi select; optional - with a hint that
+     *     leaving it empty starts the incident acknowledged, where the
+     *     project starts incidents declared by hand acknowledged)
      *   Labels (multi select; optional)
      *
      * Opened in an alert's own channel, it opens with the alert it is
@@ -569,6 +660,8 @@ export default class SlackIncidentActions {
       declaringAlert,
       isAffectedResourcesOffered,
       isAiEnabled,
+      isNotifyTickedByDefault,
+      declareByHandSettings,
     ]: [
       Array<IncidentSeverity>,
       Array<Monitor>,
@@ -578,6 +671,8 @@ export default class SlackIncidentActions {
       WorkspaceDeclaringAlert | null,
       boolean,
       boolean,
+      boolean | null,
+      ProjectDeclareByHandSettings,
     ] = await Promise.all([
       WorkspaceActionAuthorization.findReadable({
         service: IncidentSeverityService,
@@ -632,6 +727,8 @@ export default class SlackIncidentActions {
         },
         select: {
           name: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: LIMIT_PER_PROJECT,
       }),
@@ -645,6 +742,7 @@ export default class SlackIncidentActions {
         },
         select: {
           name: true,
+          ...getSharedNameSelect(Label),
         },
         limit: LIMIT_PER_PROJECT,
       }),
@@ -659,7 +757,32 @@ export default class SlackIncidentActions {
       }),
       // Whether Affected Resources' hint may speak of OneUptime AI.
       AIService.isProjectAIEnabled(projectId),
+      /*
+       * How Notify Status Page Subscribers starts: as the project says, as
+       * on Declare New Incident - null for a member it does not ask.
+       */
+      WorkspaceIncidentSubscriberNotification.readTickedByDefault({
+        projectId: projectId,
+        props: props,
+      }),
+      /*
+       * Declare-by-hand settings (Incidents > Settings): whether an incident
+       * declared here requires an on-call policy (#11488), and whether leaving
+       * it empty starts acknowledged (#11137).
+       */
+      WorkspaceIncidentDeclaredByHand.readSettings(projectId),
     ]);
+
+    if (
+      declareByHandSettings.isOnCallPolicyRequired &&
+      onCallPolicies.length === 0
+    ) {
+      await SlackActionAuthorization.sendRefusal({
+        requester: data.slackRequest,
+        message: WORKSPACE_DECLARED_BY_HAND_TEXT.noAccessibleOnCallPolicies,
+      });
+      return;
+    }
 
     // The alert it is declared from, said first.
     if (declaringAlert) {
@@ -779,15 +902,47 @@ export default class SlackIncidentActions {
       blocks.push(monitorStatusDropdown);
     }
 
+    /*
+     * Notify Status Page Subscribers, right after the monitors, as on
+     * Declare New Incident's Resources Affected: status pages show an
+     * incident through its monitors. The Dashboard's name for the box and
+     * its question, starting ticked or unticked as the project says. Not
+     * asked of a member who may not choose, nor for a private alert's
+     * incident, which no status page shows.
+     */
+    const notifySubscribersField: WorkspaceNotifySubscribersField | null =
+      WorkspaceIncidentSubscriberNotification.getField({
+        isTickedByDefault: isNotifyTickedByDefault,
+        isPrivate: declaringAlert?.isPrivate === true,
+      });
+
+    if (notifySubscribersField) {
+      const notifySubscribersBox: WorkspaceCheckboxBlock = {
+        _type: "WorkspaceCheckboxBlock",
+        label: WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT.label,
+        optionLabel: WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT.box,
+        blockId: WORKSPACE_NOTIFY_SUBSCRIBERS_FIELD,
+        initialValue: notifySubscribersField.isTickedByDefault,
+        description: notifySubscribersField.description,
+        // Unticked is an answer too: Slack submits no required box unticked.
+        optional: true,
+      };
+
+      blocks.push(notifySubscribersBox);
+    }
+
     // add on-call policy dropdown.
 
-    const onCallPolicyDropdownOptions: Array<DropdownOption> =
-      onCallPolicies.map((policy: OnCallDutyPolicy) => {
-        return {
-          label: policy.name || "",
-          value: policy._id?.toString() || "",
-        };
-      });
+    // Two policies of one name told apart in their labels (#10314).
+    const onCallPolicyDropdownOptions: Array<DropdownOption> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+      })
+    ).map((option: WorkspaceNamedOption): DropdownOption => {
+      return { label: option.label, value: option.value };
+    });
 
     if (onCallPolicies.length > 0) {
       const onCallPolicyDropdown: WorkspaceDropdownBlock = {
@@ -796,21 +951,28 @@ export default class SlackIncidentActions {
         blockId: "onCallDutyPolicies",
         placeholder:
           "Select on-call policies to execute when this incident is created",
+        // Left empty, it starts acknowledged where the project says so (unless required).
+        description: WorkspaceIncidentDeclaredByHand.getOnCallPoliciesHint(
+          declareByHandSettings.isDeclaredByHandAcknowledged,
+          declareByHandSettings.isOnCallPolicyRequired,
+        ),
         options: onCallPolicyDropdownOptions,
         multiSelect: true,
-        optional: true,
+        optional: !declareByHandSettings.isOnCallPolicyRequired,
       };
       blocks.push(onCallPolicyDropdown);
     }
 
-    const labelsDropdownOptions: Array<DropdownOption> = labelsForProject.map(
-      (label: Label) => {
-        return {
-          label: label.name || "",
-          value: label._id?.toString() || "",
-        };
-      },
-    );
+    // And two labels of one name.
+    const labelsDropdownOptions: Array<DropdownOption> = (
+      await WorkspaceSharedNames.getOptions({
+        records: labelsForProject,
+        readerUserId: props.userId,
+        maxLength: SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+      })
+    ).map((option: WorkspaceNamedOption): DropdownOption => {
+      return { label: option.label, value: option.value };
+    });
 
     const labelsDropdown: WorkspaceDropdownBlock = {
       _type: "WorkspaceDropdownBlock",
@@ -1195,16 +1357,21 @@ export default class SlackIncidentActions {
         },
         select: {
           name: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: LIMIT_PER_PROJECT,
       });
 
-    const dropdownOption: Array<DropdownOption> = onCallPolicies
-      .map((policy: OnCallDutyPolicy) => {
-        return {
-          label: policy.name || "",
-          value: policy._id?.toString() || "",
-        };
+    const dropdownOption: Array<DropdownOption> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: SlackUtil.MENU_OPTION_TEXT_MAX_LENGTH,
+      })
+    )
+      .map((option: WorkspaceNamedOption): DropdownOption => {
+        return { label: option.label, value: option.value };
       })
       .filter((option: DropdownOption) => {
         return option.label !== "" || option.value !== "";
@@ -1224,6 +1391,10 @@ export default class SlackIncidentActions {
       label: "On-Call Policy",
       blockId: "onCallPolicy",
       placeholder: "Select On-Call Policy",
+      // How long the policy pages, as the Dashboard's form says (#9006).
+      description: getExecuteOnCallPolicyFormDescription(
+        OnCallPageRecordType.Incident,
+      ),
       options: dropdownOption,
     };
 
@@ -1688,19 +1859,20 @@ export default class SlackIncidentActions {
     }
 
     // Posted by the member, as the dashboard posts it for them.
-    const isAdded: boolean | null =
+    const added: { publicNote: IncidentPublicNote | null } | null =
       await SlackActionAuthorization.runForRequester({
         requester: data.slackRequest,
         action: "add the note",
-        run: async (): Promise<boolean> => {
+        run: async (): Promise<{ publicNote: IncidentPublicNote | null }> => {
           if (isPublic) {
-            await IncidentPublicNoteService.addNote({
-              incidentId: incidentId,
-              note: note,
-              projectId: data.slackRequest.projectId!,
-              props: props,
-            });
-            return true;
+            return {
+              publicNote: await IncidentPublicNoteService.addNote({
+                incidentId: incidentId,
+                note: note,
+                projectId: data.slackRequest.projectId!,
+                props: props,
+              }),
+            };
           }
 
           await IncidentInternalNoteService.addNote({
@@ -1709,11 +1881,11 @@ export default class SlackIncidentActions {
             projectId: data.slackRequest.projectId!,
             props: props,
           });
-          return true;
+          return { publicNote: null };
         },
       });
 
-    if (!isAdded) {
+    if (!added) {
       return;
     }
 
@@ -1735,6 +1907,30 @@ export default class SlackIncidentActions {
             props: props,
           }),
         });
+      }
+
+      return;
+    }
+
+    /*
+     * Held for approval: posted to no channel until it is approved, so told
+     * here - where they opened the form, to them alone - that it waits, and
+     * for whom (WorkspaceHeldPublicNote).
+     */
+    const heldAnswer: WorkspaceAnswer | null =
+      await WorkspaceHeldPublicNote.getAnswerForAddedNote({
+        event: { type: WorkspaceEventType.Incident, id: incidentId },
+        note: added.publicNote,
+        props: props,
+      });
+
+    if (heldAnswer) {
+      const place: SlackAnswerPlace | null = SlackActionAnswer.getPlace(
+        data.slackRequest,
+      );
+
+      if (place) {
+        await SlackActionAnswer.answer({ place: place, answer: heldAnswer });
       }
 
       return;
@@ -1791,6 +1987,11 @@ export default class SlackIncidentActions {
               projectId: data.slackRequest.projectId,
             })
           : false,
+        isPublicNoteApprovalRequired:
+          await WorkspaceHeldPublicNote.isApprovalRequired({
+            type: WorkspaceEventType.Incident,
+            projectId: data.slackRequest.projectId,
+          }),
       });
 
     const modalBlock: WorkspaceModalBlock = {

@@ -2,15 +2,14 @@ import React, { FunctionComponent, ReactElement } from "react";
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
-import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import GoldenMetricTile from "../../Infrastructure/GoldenMetricTile";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../MetricDescriptions/VMwareMetricDescriptions";
 import NeedsAttentionCard from "../../ResourcePart/NeedsAttentionCard";
-import { ResourceAttentionItem } from "../../ResourcePart/ResourceAttention";
+import { ResourcePartAttention } from "../../ResourcePart/ResourcePartTypes";
 import ResourcePartAlertsCard from "../../ResourcePart/ResourcePartAlertsCard";
 import ResourcePartDetailsCard, {
   ResourcePartDetailRow,
@@ -18,21 +17,22 @@ import ResourcePartDetailsCard, {
 import ResourcePartOpenEventsCard from "../../ResourcePart/ResourcePartOpenEventsCard";
 import { OpenIssueRecord } from "../../ResourceTopology/ResourceTopologyIssues";
 import {
-  VMWARE_DATASTORE_CRITICAL_PERCENT,
-  VMWARE_DATASTORE_WARNING_PERCENT,
-  getVMwareAttentionItems,
-  getVMwareAttentionKey,
+  getVMwareRulesOf,
   getVMwareDatastorePercent,
+  getVMwareThresholdLine,
   isVMwareIssueAbout,
   toVMwareDate,
   toVMwareNumber,
 } from "../../../Pages/VMware/Utils/VMwareHealth";
 import { VMWARE_DATASTORE_ALERT_TEMPLATE_IDS } from "../../../Pages/VMware/Utils/VMwarePartFacts";
+import { useVMwareHealthRuleBook } from "../../../Pages/VMware/Utils/VMwareHealthRulesStore";
+import { VMwareHealthRules } from "Common/Types/VMware/VMwareHealthRules";
 import {
   formatBytes,
   formatPercent,
 } from "../../../Pages/VMware/Utils/VMwareResourceUtils";
 import { VMwarePartRoutes } from "./VMwarePartRoutes";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * A datastore's Overview: whether it needs attention, how full it is and
@@ -42,14 +42,16 @@ import { VMwarePartRoutes } from "./VMwarePartRoutes";
  * first thing the page says.
  */
 
-// How the datastore's own row reads in its Needs attention card.
-const THIS_DATASTORE: string = translationKey("This datastore");
-
 export interface ComponentProps {
   vcenterId: ObjectID;
   vcenterName: string;
   externalId: string;
   row: VMwareResource | null;
+  /*
+   * What needs attention on the datastore: the page reads it once
+   * (getVMwarePartAttention) for this card and for the hero's status.
+   */
+  attention: ResourcePartAttention;
   routes: VMwarePartRoutes;
   /*
    * Days until the datastore is full at its growth over the forecast
@@ -57,7 +59,6 @@ export interface ComponentProps {
    */
   daysToFull: number | null;
   forecastWindowHours: number;
-  now: Date;
   refreshToken?: number | undefined;
 }
 
@@ -65,6 +66,8 @@ const VMwareDatastoreOverview: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  // Where the bar turns amber and red: the project's datastore rules.
+  const ruleBook: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const tx: (text: string) => string = (text: string): string => {
     return translator.translateText(text) || text;
@@ -85,12 +88,8 @@ const VMwareDatastoreOverview: FunctionComponent<ComponentProps> = (
     );
   }
 
-  const attentionItems: Array<ResourceAttentionItem> = getVMwareAttentionItems({
-    rows: [row],
-    now: props.now,
-    routeFor: props.routes.getPartRoute,
-    listRouteFor: props.routes.getListRoute,
-  });
+  // The datastore's vCenter's rules, where they differ (#11469).
+  const rules: VMwareHealthRules = getVMwareRulesOf(ruleBook, row);
 
   const used: number | null = toVMwareNumber(row.latestDiskBytes);
   const total: number | null = toVMwareNumber(row.maxDiskBytes);
@@ -138,15 +137,9 @@ const VMwareDatastoreOverview: FunctionComponent<ComponentProps> = (
     <div data-testid="vmware-datastore-overview">
       <NeedsAttentionCard
         testId="vmware-datastore-attention"
-        items={attentionItems}
-        current={{
-          key: getVMwareAttentionKey(
-            VMwareResourceKind.Datastore,
-            props.externalId,
-          ),
-          label: THIS_DATASTORE,
-        }}
-        description="What about this datastore is broken or needs a look."
+        items={props.attention.items}
+        current={props.attention.current}
+        description={props.attention.description}
       />
 
       <div
@@ -168,8 +161,8 @@ const VMwareDatastoreOverview: FunctionComponent<ComponentProps> = (
           }
           percent={percent}
           thresholds={{
-            warn: VMWARE_DATASTORE_WARNING_PERCENT,
-            danger: VMWARE_DATASTORE_CRITICAL_PERCENT,
+            warn: getVMwareThresholdLine(rules.datastoreWarningPercent),
+            danger: getVMwareThresholdLine(rules.datastoreCriticalPercent),
           }}
           description={VMWARE_METRIC_DESCRIPTIONS.datastoreUsedPercent}
         />

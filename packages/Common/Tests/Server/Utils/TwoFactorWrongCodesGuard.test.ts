@@ -38,12 +38,21 @@ const CHECKS_AN_AUTHENTICATOR_CODE: Record<string, string> = {
     "signing in: the second step's code, counted for the account first; and the code of a first enrolment, read off the QR code this password holder was just shown",
   "packages/Common/Server/API/UserTotpAuthAPI.ts":
     "a signed-in user confirming an authenticator app they are adding, from the QR code they were just shown",
+  /*
+   * #10155. Never on the sign-in's count: that would let somebody holding
+   * the session make the owner wait at sign-in.
+   */
+  "packages/Common/Server/Utils/Reauthentication/Reauthentication.ts":
+    "a signed-in session confirming it's its person's before a change to how they sign in: only once the password is right, counted for the session first (five wrong attempts sign it out) and rate limited per person and client",
 };
 
 // Every product file that spends a backup code, and why.
 const SPENDS_A_BACKUP_CODE: Record<string, string> = {
   [SIGN_IN]:
     "signing in with a backup code, counted for the account first on a count of its own",
+  // #10155, counted as its authenticator codes are (above).
+  "packages/Common/Server/Utils/Reauthentication/Reauthentication.ts":
+    "a signed-in session confirming it's its person's with a backup code: only once the password is right, counted for the session first and rate limited per person and client",
 };
 
 const CODE_FILE: RegExp = /\.(?:ts|tsx)$/;
@@ -51,8 +60,14 @@ const VERIFIES_A_TOTP_CODE: RegExp = /\bTotpAuth\.verifyToken\s*\(/;
 const SPENDS_A_BACKUP_CODE_CALL: RegExp = /\.consumeCode\s*\(/;
 const MOVES_THE_COUNT: RegExp = /\bTwoFactorWrongCodes\.startCheck\s*\(/;
 
-// What follows the refusal test: its block, which answers and returns at once.
-const REFUSES_AT_ONCE: RegExp = /^[^{]*\{\s*return sendCodeNotChecked\(/;
+/*
+ * What follows the refusal test: its block, which answers and returns at
+ * once - recording first, for a code that waits, the failed sign-in the
+ * audit log keeps (recordFailedSignIn, which writes nothing until the
+ * answer has gone, issue #6788), and nothing else.
+ */
+const REFUSES_AT_ONCE: RegExp =
+  /^[^{]*\{\s*(?:if \(\w+\.outcome === TwoFactorCodeCheckOutcome\.Waiting\) \{\s*recordFailedSignIn\(SignInFailureReason\.TooManyWrongCodes\);\s*\}\s*)?return sendCodeNotChecked\(/;
 
 function sourceOf(relativePath: string): string {
   return fs.readFileSync(path.join(REPOSITORY_DIRECTORY, relativePath), "utf8");
@@ -392,6 +407,16 @@ describe("the guard's own reading", () => {
     expect(
       REFUSES_AT_ONCE.test(
         ") {\n    logger.info(x);\n    return sendCodeNotChecked({",
+      ),
+    ).toBe(false);
+    expect(
+      REFUSES_AT_ONCE.test(
+        ") {\n    if (codeCheck.outcome === TwoFactorCodeCheckOutcome.Waiting) {\n        recordFailedSignIn(SignInFailureReason.TooManyWrongCodes);\n    }\n    return sendCodeNotChecked({",
+      ),
+    ).toBe(true);
+    expect(
+      REFUSES_AT_ONCE.test(
+        ") {\n    if (codeCheck.outcome === TwoFactorCodeCheckOutcome.Waiting) {\n        recordFailedSignIn(SignInFailureReason.TooManyWrongCodes);\n        logger.info(code);\n    }\n    return sendCodeNotChecked({",
       ),
     ).toBe(false);
   });

@@ -1,3 +1,4 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -6,7 +7,6 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
-import { Green, Red } from "Common/Types/BrandColors";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -15,7 +15,6 @@ import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { getAdvancedFormSection } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import RuleTable from "Common/UI/Components/RuleRun/RuleTable";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -35,32 +34,21 @@ import StatusPageMonitorRuleCopy, {
 } from "../../../Components/StatusPage/StatusPageMonitorRuleForm";
 
 const monitorRuleDocumentation: string = `
-### How Status Page Monitor Rules Work
+A monitor rule adds monitors to a group on this status page for you. Describe the monitors once, and every monitor that matches shows up in the group you chose, without picking each one or typing its display name.
 
-A monitor rule adds monitors to this status page for you. Instead of picking every monitor by hand and typing a display name for each, describe the monitors once and every monitor that matches shows up in the group you chose.
+## How Rules Add Monitors
 
-### Match Criteria
+- A rule runs as soon as you create or change it, against every monitor that exists, and again whenever a monitor is created or its labels, name or description change.
+- A monitor already on the page is never added a second time.
+- **Run Now** on a rule's page syncs this status page with it straight away.
 
-A monitor has to pass **all** the criteria you fill in. Criteria you leave empty are skipped.
+## Match Criteria
 
-- **Monitor Labels** — matches a monitor carrying *any one* of the labels you select.
-- **Monitor Name Pattern** — matched against the monitor name.
-- **Monitor Description Pattern** — matched against the monitor description.
+Add conditions on a monitor's labels, name or description. A pattern is a case-insensitive regular expression (\`^api-.*\`) or a \`*\` wildcard (\`*checkout*\`); one that is neither is refused when you save.
 
-Patterns take either syntax, the same as network device rules: a case-insensitive regular expression (\`^api-.*\`) or a \`*\` wildcard (\`*checkout*\`). A pattern that is neither — \`api-(01\` — is rejected when you save, rather than silently matching nothing.
+## Rules and Monitors Added by Hand
 
-At least one criterion is required. Use \`.*\` as the name pattern if you really do want every monitor in the project.
-
-### When Rules Run
-
-- When you create or edit a rule, it runs immediately against every monitor that already exists.
-- When a monitor is created, or its labels, name or description change, every rule on every status page in the project is re-evaluated for it.
-
-### What Rules Own
-
-A rule only ever removes resources it added itself. A monitor you added to this page by hand is never touched — it is not adopted into a rule when it happens to match, and it is not removed when it stops matching or when the rule is deleted.
-
-Disabling or deleting a rule removes the resources that rule added, and leaves everything else alone. A monitor that is already on the page is never added a second time, so rules and manual resources cannot produce duplicates.
+A rule only removes what it added. A monitor you added to this page by hand is never adopted by a rule when it matches, and never removed when it stops matching or when a rule is deleted. Disabling or deleting a rule removes the monitors it added.
 `;
 
 /*
@@ -134,6 +122,8 @@ const StatusPageMonitorRulesPage: FunctionComponent<RuleSettingsPageProps> = (
       return {
         value: group._id?.toString() || "",
         label: [...path, group.name || ""].join(" › "),
+        // The groups' names, as the status page names them.
+        isUserContent: true,
       };
     });
   };
@@ -234,11 +224,7 @@ const StatusPageMonitorRulesPage: FunctionComponent<RuleSettingsPageProps> = (
              */
             type: FieldType.Element,
             getElement: (item: StatusPageMonitorRule): ReactElement => {
-              return item.isEnabled ? (
-                <Pill color={Green} text="Enabled" />
-              ) : (
-                <Pill color={Red} text="Disabled" />
-              );
+              return <EnabledPill isEnabled={item.isEnabled} />;
             },
           },
         ]}

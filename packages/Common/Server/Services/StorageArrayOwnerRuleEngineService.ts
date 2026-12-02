@@ -18,14 +18,18 @@ import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLim
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import OwnerRuleAssignment, {
+  OwnersAdded,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleFeed from "../Utils/Rules/OwnerRuleFeed";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
@@ -115,6 +119,7 @@ class StorageArrayOwnerRuleEngineServiceClass
         storageArray: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
       logger.error(`Error running storage array owner rules: ${error}`, {
@@ -131,6 +136,8 @@ class StorageArrayOwnerRuleEngineServiceClass
     storageArray: StorageArray;
     rules: Array<StorageArrayOwnerRule>;
     allowOwnerNotification: boolean;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { storageArray, rules } = data;
 
@@ -229,7 +236,13 @@ class StorageArrayOwnerRuleEngineServiceClass
       }),
     );
 
-    let ownersAdded: number = 0;
+    /*
+     * What the adds did: the owners written, and the ones skipped and why -
+     * a user who has left the project, a team that is not one of its teams
+     * (#9933). The count, the result and the rules credited are made from
+     * these.
+     */
+    const outcome: OwnersAdded = OwnerRuleAssignment.noOwnersAdded();
 
     /*
      * The notifying set goes first, so an owner two matching rules disagree
@@ -253,15 +266,16 @@ class StorageArrayOwnerRuleEngineServiceClass
         owner.projectId = storageArray.projectId;
         owner.userId = new ObjectID(userId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "userId",
+          id: new ObjectID(userId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: StorageArrayOwnerUserService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
 
       for (const teamId of teamIds) {
@@ -270,21 +284,42 @@ class StorageArrayOwnerRuleEngineServiceClass
         owner.projectId = storageArray.projectId;
         owner.teamId = new ObjectID(teamId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "teamId",
+          id: new ObjectID(teamId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: StorageArrayOwnerTeamService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
     }
 
+    const ownersAdded: number = outcome.userIds.length + outcome.teamIds.length;
+
+    OwnerRuleFeed.logSkipped({
+      engine: "StorageArrayOwnerRuleEngine",
+      record: `storage array ${storageArray.id.toString()}`,
+      outcome: outcome,
+      logAttributes: {
+        projectId: storageArray.projectId.toString(),
+      } as LogAttributes,
+    });
+
+    /*
+     * Nothing added. When every owner its rules name was skipped, the run
+     * could not update this resource: never "already applied", which would
+     * say it has owners it does not (OwnerRuleFeed.getResult).
+     */
     if (ownersAdded === 0) {
-      return RuleApplicationResultUtil.alreadyApplied();
+      return OwnerRuleFeed.getResult(outcome);
     }
+
+    // Credited: the rules that brought an owner this run added (#9933).
+    const rulesThatAdded: Array<StorageArrayOwnerRule> =
+      OwnerRuleFeed.getRulesThatAdded(matchedRules, outcome);
 
     logger.debug(
       `StorageArrayOwnerRuleEngine added owners to storage array ${storageArray.id}`,
@@ -304,10 +339,10 @@ class StorageArrayOwnerRuleEngineServiceClass
         mdText`👥 Owners were added to ${await StorageArrayService.getStorageArrayMarkdownLink(
           storageArray.projectId,
           storageArray.id,
-        )} by ${matchedRules.length} owner ${matchedRules.length === 1 ? "rule" : "rules"}.`.toString(),
+        )} by ${rulesThatAdded.length} owner ${rulesThatAdded.length === 1 ? "rule" : "rules"}.`.toString(),
       moreInformationInMarkdown: RuleFeedMarkdown.matchedRulesLine({
         ruleKind: "Owner",
-        ruleNames: matchedRules.map((rule: StorageArrayOwnerRule): string => {
+        ruleNames: rulesThatAdded.map((rule: StorageArrayOwnerRule): string => {
           return rule.name || rule.id?.toString() || "Unnamed rule";
         }),
       }).toString(),

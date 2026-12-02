@@ -10,10 +10,12 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import { PROJECT_ID, goTo, routeFor } from "./SideMenuHarness";
 
 /*
- * Metrics' tabs: the AI tab sits after Insights - both lenses on the same
- * metrics - and before the Setup Guide and Settings, and opens the AI
- * section on its Insights. Every page of the AI section lights it, the
- * finding's own page too; no other tab's page does.
+ * Metrics' tabs: the everyday views first - the Viewer, Insights and the AI
+ * tab after it, both lenses on the same metrics - then PromQL, a query
+ * language for those who know it (#9133), then the Setup Guide and
+ * Settings. The AI tab opens the AI section on its Insights. Every page of
+ * the AI section lights it, the finding's own page too; no other tab's page
+ * does.
  */
 
 function tabLinks(): Array<{ label: string; href: string }> {
@@ -36,7 +38,7 @@ describe("Metrics' tabs", () => {
     cleanup();
   });
 
-  test("Viewer, Insights, AI, Setup Guide, Settings - AI opening its Insights", () => {
+  test("Viewer, Insights, AI, PromQL, Setup Guide, Settings - AI opening its Insights", () => {
     render(
       <MemoryRouter>
         <MetricsNavTabs active="viewer" />
@@ -49,8 +51,16 @@ describe("Metrics' tabs", () => {
       links.map((link: { label: string; href: string }) => {
         return link.label;
       }),
-    ).toEqual(["Viewer", "Insights", "AI", "Setup Guide", "Settings"]);
+    ).toEqual([
+      "Viewer",
+      "Insights",
+      "AI",
+      "PromQL",
+      "Setup Guide",
+      "Settings",
+    ]);
     expect(links[2]!.href).toBe(routeFor(PageMap.METRICS_AI_INSIGHTS));
+    expect(links[3]!.href).toBe(routeFor(PageMap.METRICS_PROMQL));
   });
 
   test("the AI tab is the one lit on its pages", () => {
@@ -72,6 +82,7 @@ describe("Metrics' tabs", () => {
     [PageMap.METRICS_AI_LOGS, "ai"],
     [PageMap.METRICS_AI_SETTINGS, "ai"],
     [PageMap.METRICS_INSIGHTS, "insights"],
+    [PageMap.METRICS_PROMQL, "promql"],
     [PageMap.METRICS_SETTINGS_PIPELINE_RULES, "settings"],
     [PageMap.METRICS_SETTINGS_RECORDING_RULES, "settings"],
     [PageMap.METRICS_DOCUMENTATION, "setup"],

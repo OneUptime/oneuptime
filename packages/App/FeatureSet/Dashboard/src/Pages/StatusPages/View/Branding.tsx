@@ -1,11 +1,24 @@
 import PageComponentProps from "../../PageComponentProps";
+import StatusPageCustomCode from "./CustomHtmlCss";
 import HistoryChartBarColorPreview from "../../../Components/StatusPage/HistoryChartBarColorPreview";
 import {
   addRecommendedBarColorRules,
   formatRuleUptimePercent,
 } from "../../../Components/StatusPage/HistoryChartBarColorPreviewModel";
 import SearchEngineIndexingCard from "../../../Components/StatusPage/SearchEngineIndexingCard";
+import StatusPageLivePreview from "../../../Components/StatusPage/StatusPageLivePreview";
 import StatusPageThemeCard from "../../../Components/StatusPage/StatusPageThemeCard";
+import StatusPageVisualThemeCard from "../../../Components/StatusPage/StatusPageVisualThemeCard";
+import {
+  STATUS_PAGE_APPEARANCE_TAB_NAMES,
+  STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
+  StatusPageAppearanceTab,
+  readStatusPageAppearanceTab,
+} from "../../../Components/StatusPage/StatusPageViewTabs";
+import {
+  getStatusPageLanguageLabel,
+  STATUS_PAGE_LANGUAGE_OPTIONS,
+} from "../../../Components/StatusPage/StatusPageLanguageOptions";
 import StatusPageBrandingCopy, {
   BRANDING_ADVANCED_SECTION_TEST_ID,
   BrandingAdvancedValues,
@@ -30,6 +43,8 @@ import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import { DetailImageBackdrop } from "Common/UI/Components/Detail/DetailImageBackdrop";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
+import { Tab } from "Common/UI/Components/Tabs/Tab";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -43,8 +58,12 @@ import React, {
   Fragment,
   FunctionComponent,
   ReactElement,
+  useCallback,
+  useEffect,
+  useRef,
   useState,
 } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 
 /*
  * Status Pages -> a page -> Branding -> Branding: everything that makes the
@@ -58,38 +77,87 @@ import React, {
  * one card now, "Status Page > Languages"). First what nearly everyone
  * sets, in the order a visitor meets it: the logo and cover image, the
  * page's theme (light, dark, or as each visitor's device is set), the
- * page's title and description, its favicon, the header's links, the text
- * at the top of the overview, and the footer. Then, folded under Advanced,
- * what few people ever change: the history chart's colors, the languages,
- * and search engine indexing. The section says "Configured" while it holds
- * anything a new status page does not start with.
+ * header's links, the intro text at the top of the overview, and the
+ * footer. Then, folded under More settings, what few people ever change:
+ * the browser tab's title with the search engine description, the favicon,
+ * the history chart's colors, the languages, and search engine indexing
+ * (#9130 folded the first two, and named the descriptions by who reads
+ * them: StatusPageBrandingCopy). The folded header lists every card, the
+ * ones set as chips.
  *
  * The old screens' URLs forward here (Routes/StatusPagesRoutes.tsx). Custom
  * domains and custom HTML, CSS and JavaScript keep their own pages beside
  * this one in the menu. The overall uptime % and the statuses that count as
  * downtime were on Overview Page too; they are about what the page shows,
- * so they are on Advanced Settings.
+ * so they are on Settings.
  */
 
+// The languages as every picker of them names them (StatusPageLanguageOptions).
 const languageDropdownOptions: Array<DropdownOption> =
-  SUPPORTED_STATUS_PAGE_LANGUAGES.map((language: StatusPageLanguage) => {
-    return {
-      value: language.code,
-      label: `${language.nativeName} (${language.englishName})`,
-    };
-  });
+  STATUS_PAGE_LANGUAGE_OPTIONS;
 
 const codeToLabel: Record<string, string> = Object.fromEntries(
   SUPPORTED_STATUS_PAGE_LANGUAGES.map((language: StatusPageLanguage) => {
-    return [language.code, `${language.nativeName} (${language.englishName})`];
+    return [language.code, getStatusPageLanguageLabel(language)];
   }),
 );
 
-const StatusPageBranding: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
+export const STATUS_PAGE_APPEARANCE_TABS_TEST_ID: string =
+  "status-page-appearance-tabs";
+
+const getAppearanceTabByName: (
+  name: string,
+) => StatusPageAppearanceTab | undefined = (
+  name: string,
+): StatusPageAppearanceTab | undefined => {
+  return (
+    Object.keys(
+      STATUS_PAGE_APPEARANCE_TAB_NAMES,
+    ) as Array<StatusPageAppearanceTab>
+  ).find((tab: StatusPageAppearanceTab): boolean => {
+    return STATUS_PAGE_APPEARANCE_TAB_NAMES[tab] === name;
+  });
+};
+
+interface BrandingContentProps extends PageComponentProps {
+  searchFromRouter?: string | undefined;
+}
+
+const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
+  props: BrandingContentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+
+  const rawTab: string | null =
+    props.searchFromRouter !== undefined
+      ? new URLSearchParams(props.searchFromRouter).get(
+          STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM,
+        )
+      : Navigation.getQueryStringByName(STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM);
+  const urlTab: StatusPageAppearanceTab = readStatusPageAppearanceTab(rawTab);
+
+  const [externalTab, setExternalTab] = useState<
+    StatusPageAppearanceTab | undefined
+  >(undefined);
+  const lastSearchRef: React.MutableRefObject<string | undefined> = useRef<
+    string | undefined
+  >(props.searchFromRouter);
+
+  useEffect(() => {
+    if (props.searchFromRouter !== lastSearchRef.current) {
+      lastSearchRef.current = props.searchFromRouter;
+      setExternalTab(urlTab);
+    }
+  }, [props.searchFromRouter, urlTab]);
+
+  const [previewRefreshToken, setPreviewRefreshToken] = useState<number>(0);
+
+  const bumpPreviewRefresh: () => void = useCallback((): void => {
+    setPreviewRefreshToken((current: number): number => {
+      return current + 1;
+    });
+  }, []);
 
   // What the cards under Advanced hold, as each one loads or saves it.
   const [advancedValues, setAdvancedValues] = useState<BrandingAdvancedValues>(
@@ -139,7 +207,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
     setIsAddingRecommendedRules(false);
   };
 
-  return (
+  const visualBrandingContent: ReactElement = (
     <Fragment>
       {/*
        * The logo and the cover image, at the top of the status page. The
@@ -153,6 +221,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           description: StatusPageBrandingCopy.imagesDescription,
         }}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={"Edit Images"}
         editModalTitle={"Edit Images"}
         formSteps={[
@@ -297,110 +366,14 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
        * Light, dark, or as each visitor's device is set: picked once and
        * saved at once, right under the logo it is chosen with.
        */}
-      <StatusPageThemeCard statusPageId={modelId} />
-
-      <CardModelDetail<StatusPage>
-        name="Status Page > Branding > Title and Description"
-        cardProps={{
-          title: "Title and Description",
-          description: StatusPageBrandingCopy.titleDescription,
-        }}
-        editButtonText={"Edit"}
-        /*
-         * The dialog says what the two are for, as the card does, so its
-         * fields need no help of their own: "Title of your Status Page.
-         * This is used for SEO." said less, in a word few people know.
-         */
-        editModalTitle={StatusPageBrandingCopy.titleEditTitle}
-        editModalDescription={StatusPageBrandingCopy.titleDescription}
-        isEditable={true}
-        formFields={[
-          {
-            field: {
-              pageTitle: true,
-            },
-            title: "Page Title",
-            fieldType: FormFieldSchemaType.Text,
-            required: false,
-            placeholder: StatusPageBrandingCopy.pageTitlePlaceholder,
-            hideColumnDescription: true,
-          },
-          {
-            field: {
-              pageDescription: true,
-            },
-            title: "Page Description",
-            fieldType: FormFieldSchemaType.LongText,
-            required: false,
-            placeholder: StatusPageBrandingCopy.pageDescriptionPlaceholder,
-            hideColumnDescription: true,
-          },
-        ]}
-        modelDetailProps={{
-          showDetailsInNumberOfColumns: 1,
-          modelType: StatusPage,
-          id: "model-detail-status-page-title-and-description",
-          fields: [
-            {
-              field: {
-                pageTitle: true,
-              },
-              fieldType: FieldType.Text,
-              title: "Page Title",
-            },
-            {
-              field: {
-                pageDescription: true,
-              },
-              fieldType: FieldType.Text,
-              title: "Page Description",
-            },
-          ],
-          modelId: modelId,
-        }}
+      <StatusPageThemeCard
+        statusPageId={modelId}
+        onThemeSaved={bumpPreviewRefresh}
       />
 
-      <CardModelDetail<StatusPage>
-        name="Status Page > Branding > Favicon"
-        cardProps={{
-          title: "Favicon",
-          description: StatusPageBrandingCopy.faviconDescription,
-        }}
-        isEditable={true}
-        editButtonText={"Edit Favicon"}
-        editModalTitle={"Edit Favicon"}
-        formFields={[
-          {
-            field: {
-              faviconFile: true,
-            },
-            title: "Favicon",
-            // Its column's help ("Status Page Favicon") only names it again.
-            hideColumnDescription: true,
-            fieldType: FormFieldSchemaType.ImageFile,
-            required: false,
-            placeholder: "Upload Favicon.",
-          },
-        ]}
-        modelDetailProps={{
-          showDetailsInNumberOfColumns: 1,
-          modelType: StatusPage,
-          id: "model-detail-status-page-favicon",
-          fields: [
-            {
-              field: {
-                faviconFile: {
-                  file: true,
-                  fileType: true,
-                },
-              },
-              fieldType: FieldType.ImageFile,
-              title: "Favicon",
-              placeholder: "No favicon uploaded.",
-            },
-          ],
-          modelId: modelId,
-        }}
+      <StatusPageVisualThemeCard
+        statusPageId={modelId}
+        onVisualThemeSaved={bumpPreviewRefresh}
       />
 
       <ModelTable<StatusPageHeaderLink>
@@ -431,6 +404,12 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           }
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
+          return Promise.resolve(item);
+        }}
+        onCreateSuccess={(
+          item: StatusPageHeaderLink,
+        ): Promise<StatusPageHeaderLink> => {
+          bumpPreviewRefresh();
           return Promise.resolve(item);
         }}
         singularName={StatusPageBrandingCopy.headerLink}
@@ -506,8 +485,10 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
       />
 
       {/*
-       * The first thing on the status page's overview, above the
-       * announcements, the overall status and the resources.
+       * The intro text: the first thing visitors read on the status page's
+       * overview, above the announcements, the overall status and the
+       * resources. It was "Overview Page Description", one of three
+       * descriptions a status page had (#9130).
        */}
       <CardModelDetail<StatusPage>
         name="Status Page > Branding > Overview Page"
@@ -517,6 +498,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
         }}
         createEditModalWidth={ModalWidth.Large}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={StatusPageBrandingCopy.overviewDescriptionEditButton}
         editModalTitle={StatusPageBrandingCopy.overviewDescriptionEditButton}
         formFields={[
@@ -524,10 +506,11 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
             field: {
               overviewPageDescription: true,
             },
-            title: "Overview Page Description",
+            title: "Intro Text",
             fieldType: FormFieldSchemaType.Markdown,
             required: false,
-            description: "Describe your status page overview here.",
+            description: StatusPageBrandingCopy.introTextFieldDescription,
+            hideColumnDescription: true,
           },
         ]}
         modelDetailProps={{
@@ -540,8 +523,8 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
                 overviewPageDescription: true,
               },
               fieldType: FieldType.Markdown,
-              title: "Overview Page Description",
-              placeholder: "No description set.",
+              title: "Intro Text",
+              placeholder: StatusPageBrandingCopy.introTextEmpty,
             },
           ],
           modelId: modelId,
@@ -556,6 +539,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           description: StatusPageBrandingCopy.copyrightDescription,
         }}
         isEditable={true}
+        onSaveSuccess={bumpPreviewRefresh}
         editButtonText={"Edit Copyright"}
         editModalTitle={"Edit Copyright"}
         formFields={[
@@ -616,6 +600,12 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
           }
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
+          return Promise.resolve(item);
+        }}
+        onCreateSuccess={(
+          item: StatusPageFooterLink,
+        ): Promise<StatusPageFooterLink> => {
+          bumpPreviewRefresh();
           return Promise.resolve(item);
         }}
         singularName={StatusPageBrandingCopy.footerLink}
@@ -691,7 +681,8 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
       />
 
       {/*
-       * What few people change, folded: the history chart's colors, the
+       * What few people change, folded: the browser tab's title and icon,
+       * the search engine description, the history chart's colors, the
        * languages, and whether search engines may list the page. Each card
        * reports what it holds as it loads or saves, so the folded section
        * draws a card as a chip when it differs from a new page's.
@@ -701,6 +692,127 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
         items={getBrandingAdvancedItems(advancedValues)}
         dataTestId={BRANDING_ADVANCED_SECTION_TEST_ID}
       >
+        {/*
+         * What the browser tab and search engines show - not what visitors
+         * read on the page, which is the Intro Text above - and the tab's
+         * icon: set once, if ever, so folded (#9130).
+         */}
+        <CardModelDetail<StatusPage>
+          name="Status Page > Branding > Title and Description"
+          cardProps={{
+            title: StatusPageBrandingCopy.titleCardTitle,
+            description: StatusPageBrandingCopy.titleDescription,
+          }}
+          editButtonText={"Edit"}
+          /*
+           * The dialog says what the two are for, as the card does, so its
+           * fields need no help of their own: "Title of your Status Page.
+           * This is used for SEO." said less, in a word few people know.
+           */
+          editModalTitle={StatusPageBrandingCopy.titleEditTitle}
+          editModalDescription={StatusPageBrandingCopy.titleDescription}
+          isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
+          formFields={[
+            {
+              field: {
+                pageTitle: true,
+              },
+              title: "Page Title",
+              fieldType: FormFieldSchemaType.Text,
+              required: false,
+              placeholder: StatusPageBrandingCopy.pageTitlePlaceholder,
+              hideColumnDescription: true,
+            },
+            {
+              field: {
+                pageDescription: true,
+              },
+              title: "Search Engine Description",
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              placeholder: StatusPageBrandingCopy.pageDescriptionPlaceholder,
+              hideColumnDescription: true,
+            },
+          ]}
+          modelDetailProps={{
+            showDetailsInNumberOfColumns: 1,
+            modelType: StatusPage,
+            id: "model-detail-status-page-title-and-description",
+            onItemLoaded: (item: StatusPage): void => {
+              rememberAdvanced({
+                browserTabTitle: item.pageTitle,
+                searchEngineDescription: item.pageDescription,
+              });
+            },
+            fields: [
+              {
+                field: {
+                  pageTitle: true,
+                },
+                fieldType: FieldType.Text,
+                title: "Page Title",
+                // Without one, the page goes by its name (#7467).
+                placeholder: StatusPageBrandingCopy.pageTitleEmpty,
+              },
+              {
+                field: {
+                  pageDescription: true,
+                },
+                fieldType: FieldType.Text,
+                title: "Search Engine Description",
+              },
+            ],
+            modelId: modelId,
+          }}
+        />
+
+        <CardModelDetail<StatusPage>
+          name="Status Page > Branding > Favicon"
+          cardProps={{
+            title: StatusPageBrandingCopy.faviconTitle,
+            description: StatusPageBrandingCopy.faviconDescription,
+          }}
+          isEditable={true}
+          editButtonText={"Edit Favicon"}
+          editModalTitle={"Edit Favicon"}
+          formFields={[
+            {
+              field: {
+                faviconFile: true,
+              },
+              title: "Favicon",
+              // Its column's help ("Status Page Favicon") only names it again.
+              hideColumnDescription: true,
+              fieldType: FormFieldSchemaType.ImageFile,
+              required: false,
+              placeholder: "Upload Favicon.",
+            },
+          ]}
+          modelDetailProps={{
+            showDetailsInNumberOfColumns: 1,
+            modelType: StatusPage,
+            id: "model-detail-status-page-favicon",
+            onItemLoaded: (item: StatusPage): void => {
+              rememberAdvanced({ hasFavicon: Boolean(item.faviconFile) });
+            },
+            fields: [
+              {
+                field: {
+                  faviconFile: {
+                    file: true,
+                    fileType: true,
+                  },
+                },
+                fieldType: FieldType.ImageFile,
+                title: "Favicon",
+                placeholder: "No favicon uploaded.",
+              },
+            ],
+            modelId: modelId,
+          }}
+        />
+
         <CardModelDetail<StatusPage>
           name="Status Page > Branding > Default Bar Color"
           cardProps={{
@@ -708,6 +820,7 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
             description: StatusPageBrandingCopy.defaultBarColorDescription,
           }}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           editButtonText={"Edit Default Bar Color"}
           editModalTitle={"Edit Default Bar Color"}
           formFields={[
@@ -997,6 +1110,96 @@ const StatusPageBranding: FunctionComponent<PageComponentProps> = (
       </AdvancedPageSection>
     </Fragment>
   );
+
+  const tabs: Array<Tab> = [
+    {
+      name: STATUS_PAGE_APPEARANCE_TAB_NAMES[
+        StatusPageAppearanceTab.VisualBranding
+      ],
+      children: (
+        <div key={StatusPageAppearanceTab.VisualBranding}>
+          {visualBrandingContent}
+        </div>
+      ),
+    },
+    {
+      name: STATUS_PAGE_APPEARANCE_TAB_NAMES[
+        StatusPageAppearanceTab.CustomCode
+      ],
+      children: (
+        <StatusPageCustomCode
+          key={StatusPageAppearanceTab.CustomCode}
+          {...props}
+          onCodeSaved={bumpPreviewRefresh}
+        />
+      ),
+    },
+  ];
+
+  return (
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+      <div
+        className="min-w-0 xl:col-span-7"
+        data-testid={STATUS_PAGE_APPEARANCE_TABS_TEST_ID}
+      >
+        <Tabs
+          label="Appearance"
+          tabs={tabs}
+          initialTabName={STATUS_PAGE_APPEARANCE_TAB_NAMES[urlTab]}
+          selectedTabName={
+            externalTab
+              ? STATUS_PAGE_APPEARANCE_TAB_NAMES[externalTab]
+              : undefined
+          }
+          onTabChange={(tab: Tab): void => {
+            const nextTab: StatusPageAppearanceTab | undefined =
+              getAppearanceTabByName(tab.name);
+
+            if (!nextTab) {
+              return;
+            }
+
+            Navigation.setQueryString({
+              [STATUS_PAGE_APPEARANCE_TAB_QUERY_PARAM]:
+                nextTab === StatusPageAppearanceTab.VisualBranding
+                  ? null
+                  : nextTab,
+            });
+          }}
+        />
+      </div>
+
+      <div className="min-w-0 xl:col-span-5">
+        <StatusPageLivePreview
+          statusPageId={modelId}
+          refreshToken={previewRefreshToken}
+          onRefreshClick={bumpPreviewRefresh}
+        />
+      </div>
+    </div>
+  );
+};
+
+const StatusPageBrandingWithRouter: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const location: { search: string } = useLocation();
+
+  return (
+    <StatusPageBrandingContent {...props} searchFromRouter={location.search} />
+  );
+};
+
+const StatusPageBranding: FunctionComponent<PageComponentProps> = (
+  props: PageComponentProps,
+): ReactElement => {
+  const isInRouter: boolean = useInRouterContext();
+
+  if (isInRouter) {
+    return <StatusPageBrandingWithRouter {...props} />;
+  }
+
+  return <StatusPageBrandingContent {...props} />;
 };
 
 export default StatusPageBranding;

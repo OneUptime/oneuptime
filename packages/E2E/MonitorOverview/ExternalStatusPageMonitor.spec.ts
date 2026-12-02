@@ -8,6 +8,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 /*
  * THE EXTERNAL STATUS PAGE MONITOR'S PROVIDERS, IN A REAL BROWSER.
@@ -492,12 +493,13 @@ test.describe("Create Monitor: an External Status Page monitor's provider", () =
     /*
      * Each optional field says "(Optional)" once, small and grey after its
      * title, the way Timeout and Retries do - not in the title's own words
-     * - and its box is named by its label.
+     * - and its box is named by its label. The grey is the one that can be
+     * read, gray-500 (gray-400 was 2.5:1 on white).
      */
     for (const title of ["Component Group Filter", "Timeout (ms)", "Retries"]) {
       const label: Locator = moreFields.locator("label", { hasText: title });
       await expect(label).toHaveText(`${title} (Optional)`);
-      await expect(label.locator("span.text-gray-400")).toHaveText(
+      await expect(label.locator("span.text-xs.text-gray-500")).toHaveText(
         "(Optional)",
       );
       await expect(
@@ -818,7 +820,12 @@ test.describe("Create Monitor: the components an External Status Page monitor wa
      * The line to act on comes first, right under the box, then what was
      * read; and the box is described by it, so a screen reader hears it.
      */
-    expect((await boxOf(unmatched)).y).toBeLessThan((await boxOf(status)).y);
+    const [unmatchedBox, statusBox] = (await boxesInOneFrame([
+      unmatched,
+      status,
+    ])) as [FrameBox, FrameBox];
+
+    expect(unmatchedBox.y).toBeLessThan(statusBox.y);
     const unmatchedSentenceId: string | null = await unmatched
       .locator("span[id]")
       .getAttribute("id");
@@ -1071,13 +1078,11 @@ test.describe("an External Status Page monitor's Summary", () => {
 
     // The status at the end of its row, on the name's line.
     for (let index: number = 0; index < 2; index++) {
-      const row: Box = await boxOf(components(summary).nth(index));
-      const status: Box = await boxOf(
+      const [row, status, name] = (await boxesInOneFrame([
+        components(summary).nth(index),
         summary.getByTestId("external-status-page-component-status").nth(index),
-      );
-      const name: Box = await boxOf(
         summary.getByTestId("external-status-page-component-name").nth(index),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(row.x + row.width - (status.x + status.width)).toBeLessThan(24);
       expect(status.x).toBeGreaterThan(name.x + name.width);
@@ -1106,13 +1111,11 @@ test.describe("an External Status Page monitor's Summary", () => {
     ).toBe(1);
 
     for (let index: number = 0; index < 2; index++) {
-      const row: Box = await boxOf(components(summary).nth(index));
-      const name: Box = await boxOf(
+      const [row, name, status] = (await boxesInOneFrame([
+        components(summary).nth(index),
         summary.getByTestId("external-status-page-component-name").nth(index),
-      );
-      const status: Box = await boxOf(
         summary.getByTestId("external-status-page-component-status").nth(index),
-      );
+      ])) as [FrameBox, FrameBox, FrameBox];
 
       expect(status.y).toBeGreaterThanOrEqual(name.y + name.height);
       expect(row.x).toBeGreaterThanOrEqual(0);
@@ -1145,13 +1148,11 @@ test.describe("an External Status Page monitor's Summary", () => {
     ).toContainText("Offline");
     await expect(components(summary)).toHaveCount(0);
 
-    const checkFacts: Box = await boxOf(
+    const [checkFacts, errorBox, pageFacts] = (await boxesInOneFrame([
       summary.getByTestId("external-status-page-check-facts"),
-    );
-    const errorBox: Box = await boxOf(error);
-    const pageFacts: Box = await boxOf(
+      error,
       summary.getByTestId("external-status-page-page-facts"),
-    );
+    ])) as [FrameBox, FrameBox, FrameBox];
 
     expect(errorBox.y).toBeGreaterThan(checkFacts.y + checkFacts.height);
     expect(pageFacts.y).toBeGreaterThan(errorBox.y + errorBox.height);

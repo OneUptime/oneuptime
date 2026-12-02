@@ -74,7 +74,7 @@ Adicione o monitor compartilhado a cada página como recurso (veja [Recursos e g
 
 ### Ligar Mostrar apenas incidentes limitados a esta página
 
-Em cada uma dessas páginas, ligue-o. Ele fica no cartão **O que sua página de status mostra** em **Páginas de status → sua página → Avançado → Configurações avançadas**, abaixo de **Mostrar incidentes**, e é salvo no momento em que você o muda. A partir daí, nada chega à página de um local a menos que alguém a escolha.
+Em cada uma dessas páginas, ligue-o. Ele fica no cartão **O que sua página de status mostra** em **Páginas de status → sua página → Avançado → Configurações**, abaixo de **Mostrar incidentes**, e é salvo no momento em que você o muda. A partir daí, nada chega à página de um local a menos que alguém a escolha.
 
 ### Adicionar os assinantes de cada público
 
@@ -206,7 +206,7 @@ Esvaziar a lista inteira é diferente de remover páginas: o incidente deixa de 
 
 Excluir uma página de status a remove de todo incidente que estava limitado a ela. Um incidente cujas páginas escolhidas foram todas excluídas continua limitado, a nada: ele fica oculto de toda página de status em vez de aparecer em toda página que lista os monitores dele. O cartão **Escopo de páginas de status** diz isso. Escolha outras páginas, ou esvazie a lista, para mostrá-lo de novo.
 
-Os modelos de incidente funcionam da mesma forma. Um modelo cujas páginas foram todas excluídas continua limitado: um incidente que um [formulário](/docs/forms/on-submit#o-modelo-de-incidente) ou a etapa **Create One Incident** de um workflow declara a partir dele fica oculto de toda página de status, o cartão **Escopo de páginas de status** do modelo avisa você, e **Declarar incidente** começa sem nenhuma página escolhida e pede que você escolha as páginas a que o incidente se destina. Escolha outras páginas no modelo, ou salve a lista dele vazia para parar de limitar os incidentes declarados a partir dele.
+Os modelos de incidente funcionam da mesma forma. Um modelo cujas páginas foram todas excluídas continua limitado: um incidente que um [formulário](/docs/forms/on-submit#o-modelo-de-incidente) ou a etapa **Criar: Incidente (um registro)** de um workflow declara a partir dele fica oculto de toda página de status, o cartão **Escopo de páginas de status** do modelo avisa você, e **Declarar incidente** começa sem nenhuma página escolhida e pede que você escolha as páginas a que o incidente se destina. Escolha outras páginas no modelo, ou salve a lista dele vazia para parar de limitar os incidentes declarados a partir dele.
 
 ## Um e-mail por pessoa
 
@@ -227,7 +227,7 @@ Toda página que o incidente alcança recebe os mesmos valores: eles pertencem a
 
 ## Como isso difere da manutenção programada
 
-Os eventos de manutenção programada também têm uma lista **Páginas de status**, mas ela funciona de outro jeito:
+Os eventos de manutenção também têm uma lista **Páginas de status**, mas ela funciona de outro jeito:
 
 - **A manutenção programada substitui.** O evento aparece exatamente nas páginas da lista dele, listem elas os monitores dele ou não.
 - **Um incidente restringe.** A lista dele só escolhe entre as páginas que já listam os monitores dele. Escolher uma página que não lista nenhum deles não faz nada, e o formulário diz isso. Coloque o monitor nessa página primeiro.

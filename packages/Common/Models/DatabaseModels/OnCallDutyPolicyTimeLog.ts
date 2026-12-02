@@ -11,6 +11,7 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -75,11 +76,14 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 })
 @TableMetadata({
   tableName: "OnCallDutyPolicyTimeLog",
-  singularName: "On Call Time Log",
-  pluralName: "On Call Time Logs",
+  singularName: "On-Call Time Log",
+  pluralName: "On-Call Time Logs",
+  // Its names before #6817, which the API, the CLI and MCP keep.
+  apiSingularName: "On Call Time Log",
+  apiPluralName: "On Call Time Logs",
   icon: IconProp.Call,
   tableDescription:
-    "Manage on-call duty user overrides, for example if the user is on leave you can override the on-call duty policy for that user so all the alerts will be routed to the other user.",
+    "When each person was on call for an on-call policy, from when their shift started to when it ended: what the User On-Call Time report adds up.",
 })
 export default class OnCallDutyPolicyTimeLog extends BaseModel {
   @ColumnAccessControl({
@@ -222,9 +226,9 @@ export default class OnCallDutyPolicyTimeLog extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
-    title: "On-Call Policy Schedule ID",
+    title: "On-Call Schedule ID",
     description:
-      "ID of your On-Call Policy Schedule where this escalation rule belongs.",
+      "ID of your On-Call Schedule where this escalation rule belongs.",
     example: "f6a7b8c9-d0e1-2345-f012-456789012345",
   })
   @Column({
@@ -297,8 +301,7 @@ export default class OnCallDutyPolicyTimeLog extends BaseModel {
     required: false,
     canReadOnRelationQuery: true,
     title: "Team ID",
-    description:
-      "ID of your On-Call Policy Team ID where this escalation rule belongs.",
+    description: "ID of the team this log belongs to.",
     example: "d4e5f6a7-b8c9-0123-def0-234567890123",
   })
   @Column({
@@ -539,6 +542,7 @@ export default class OnCallDutyPolicyTimeLog extends BaseModel {
     required: false,
     description: "When does this end?",
     example: "2024-01-15T18:00:00.000Z",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @ColumnAccessControl({
     create: [
@@ -565,52 +569,4 @@ export default class OnCallDutyPolicyTimeLog extends BaseModel {
     type: ColumnType.Date,
   })
   public endsAt?: Date = undefined; // this user is still on-call. Then this will be null.
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

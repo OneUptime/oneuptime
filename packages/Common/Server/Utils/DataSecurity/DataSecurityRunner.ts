@@ -10,7 +10,7 @@ import DataSecurityCustomDataTypeService from "../../Services/DataSecurityCustom
 import DataSecurityScanService from "../../Services/DataSecurityScanService";
 import DataSecuritySettingService from "../../Services/DataSecuritySettingService";
 import ChangeEventService from "../../Services/ChangeEventService";
-import { EncryptionSecret } from "../../EnvironmentConfig";
+import { EncryptionSecret, IsBillingEnabled } from "../../EnvironmentConfig";
 import { CloudConnectionSettings } from "../CloudConnection/CloudConnectorTypes";
 import {
   readAwsDataSecurity,
@@ -30,10 +30,20 @@ import {
   CloudDataSecurityReadResult,
   ObjectStoreReader,
 } from "./Cloud/DataSecurityCloudTypes";
-import { sampleObjectStore } from "./Content/ObjectStoreSampler";
+import {
+  capObjectStoreState,
+  MAX_STATE_ENTRIES,
+  sampleObjectStore,
+} from "./Content/ObjectStoreSampler";
 import { DatabaseConnection, sampleDatabase } from "./Content/DatabaseSampler";
+import { sampleSearchStore } from "./Content/SearchStoreSampler";
+import {
+  createSearchTransport,
+  getWorkersPostureReadFrom,
+} from "./Content/SearchStoreHttp";
 import { assertDatabaseConnectionAllowed } from "../DataObservability/DatabaseConnectionGuard";
 import DataSecurityDiscovery from "./DataSecurityDiscovery";
+import { queueDataStoreOwnerProposals } from "./DataSecurityJobs";
 import DataSecurityFindingWriter, {
   CustomDataTypeSummary,
   DataSecurityScanKind,
@@ -48,10 +58,38 @@ import {
   MAX_UNPLACED_FIELDS_PER_SCAN,
 } from "./DataSecurityScanTypes";
 import { buildFingerprint, deriveFingerprintKey } from "./Fingerprint";
-import { scanProjectTelemetry } from "./Telemetry/TelemetryDataScanner";
+import {
+  CONTENT_STORE_KEY,
+  createModelScanContext,
+  getModelWarnings,
+  recognizeFields,
+} from "./Model/ModelScan";
+import { ModelRecognitions } from "../../../Utils/DataSecurity/Model/RecognizedEntity";
+import {
+  ModelTurnTracker,
+  readModelResumeAt,
+  rotateForModel,
+  withModelResumeAt,
+} from "./Model/ModelTurns";
+import {
+  claimDueDataStoresForWorkers,
+  isDataStoreContentScannableByWorkers,
+} from "./DataSecurityWorkerClaim";
+import {
+  getTelemetryOwnersNotScanned,
+  isProjectTelemetryScannable,
+  isTelemetryOwnerNotScanned,
+} from "./DataSecurityTelemetryScanRule";
+import { ClaimedDataStore } from "./DataSecurityProbeClaim";
+import {
+  readMetricRotationCursor,
+  scanProjectTelemetry,
+  TelemetryOwnersNotScanned,
+} from "./Telemetry/TelemetryDataScanner";
 import {
   getScrubCoverage,
   isFindingScrubbed,
+  readFoundByOf,
   ScrubCoverage,
 } from "./Telemetry/TelemetryScrubCoverage";
 import logger from "../Logger";
@@ -81,6 +119,7 @@ import {
   DataStoreKindInfo,
   DataStoreProvider,
   getDataStoreKindInfo,
+  isSearchEngineDataStoreKind,
 } from "../../../Types/DataSecurity/DataStoreKind";
 import {
   compileCustomDataType,
@@ -95,12 +134,18 @@ import {
   FieldClassification,
 } from "../../../Utils/DataSecurity/FieldClassifier";
 import { BUILT_IN_DETECTORS } from "../../../Utils/DataSecurity/Detectors/Index";
+import {
+  countShadowField,
+  mergeShadowCounts,
+  ShadowCounts,
+} from "../../../Utils/DataSecurity/ShadowCount";
 import { ScanDetector } from "../../../Utils/DataSecurity/TextScanner";
 import {
   describeUnplacedField,
   MAX_UNPLACED_LOCATION_LENGTH,
   UnplacedField,
 } from "../../../Utils/DataSecurity/UnplacedFields";
+import DataTypeProving from "./DataTypeProving";
 import { ResponseJSON } from "@clickhouse/client";
 
 /*
@@ -128,17 +173,35 @@ export const CONFIGURATION_READ_INTERVAL_IN_HOURS: number = 24;
 // The most containers of one Azure storage account one scan samples.
 const MAX_CONTAINERS_PER_ACCOUNT: number = 10;
 
+// Where a storage account's state keeps each of its containers' (sampleStorageAccount).
+export const CONTAINER_STATES_KEY: string = "containers";
+
+// Each container's state as an account's last scan kept it, by container.
+export function readContainerStates(state: JSONObject | undefined): JSONObject {
+  const containers: unknown = state?.[CONTAINER_STATES_KEY];
+
+  return containers &&
+    typeof containers === "object" &&
+    !Array.isArray(containers)
+    ? (containers as JSONObject)
+    : {};
+}
+
 /*
  * Cloud audit operations that change a store's exposure, encryption or
- * sharing: one of them makes the connection's next read due at once.
+ * sharing: one of them makes the connection's next read due at once. By
+ * the names the activity log records them under: a bucket's public access
+ * block is PutBucketPublicAccessBlock and DeleteBucketPublicAccessBlock in
+ * CloudTrail, not S3's API names PutPublicAccessBlock and
+ * DeletePublicAccessBlock.
  */
 export const POSTURE_CHANGING_OPERATIONS: ReadonlyArray<string> = [
   "s3:PutBucketPolicy",
   "s3:DeleteBucketPolicy",
   "s3:PutBucketAcl",
   "s3:PutObjectAcl",
-  "s3:PutPublicAccessBlock",
-  "s3:DeletePublicAccessBlock",
+  "s3:PutBucketPublicAccessBlock",
+  "s3:DeleteBucketPublicAccessBlock",
   "s3:PutAccountPublicAccessBlock",
   "s3:DeleteAccountPublicAccessBlock",
   "s3:PutBucketEncryption",
@@ -190,7 +253,13 @@ interface ScanSetup {
 }
 
 export default class DataSecurityRunner {
-  // Every project with something Data Security may watch.
+  /*
+   * Every project with something Data Security may watch - and, so the
+   * stores OneUptime keeps for a project's security are declared without
+   * anyone opening Data Security first (DeclaredDataStores, #10398), every
+   * project whose Security Events reads something or whose devices report
+   * network flows.
+   */
   public static async listProjectIds(): Promise<Array<ObjectID>> {
     const rows: Array<{ projectId: string }> =
       await DataStoreService.getRepository().manager.query(
@@ -198,6 +267,10 @@ export default class DataSecurityRunner {
          UNION SELECT DISTINCT "projectId" FROM "CloudConnection" WHERE "deletedAt" IS NULL
          UNION SELECT DISTINCT "projectId" FROM "DatabaseServer" WHERE "deletedAt" IS NULL
          UNION SELECT DISTINCT "projectId" FROM "Service" WHERE "deletedAt" IS NULL AND "lastSeenAt" > now() - interval '1 day'
+         UNION SELECT DISTINCT "projectId" FROM "SecurityEventConnection" WHERE "deletedAt" IS NULL
+         UNION SELECT DISTINCT "projectId" FROM "SecurityLogSource" WHERE "deletedAt" IS NULL
+         UNION SELECT DISTINCT "projectId" FROM "SecurityTelemetrySource" WHERE "deletedAt" IS NULL
+         UNION SELECT DISTINCT "projectId" FROM "NetworkDevice" WHERE "deletedAt" IS NULL
          LIMIT 20000`,
       );
 
@@ -210,9 +283,16 @@ export default class DataSecurityRunner {
       });
   }
 
+  /*
+   * `model` says which scan the setup is for, and so whether the project's
+   * names-and-addresses switch for it is on: content scans read free text
+   * with the model unless the project turned it off; the hourly telemetry
+   * scan only when the project turned it on.
+   */
   public static async getScanSetup(
     projectId: ObjectID,
     store?: DataStore | undefined,
+    model: "content" | "telemetry" | "none" = "none",
   ): Promise<ScanSetup> {
     const setting: DataSecuritySetting =
       await DataSecuritySettingService.getOrCreateForProject(projectId);
@@ -300,6 +380,21 @@ export default class DataSecurityRunner {
         previousState:
           (store?.contentScanState as JSONObject | undefined) || undefined,
         fingerprintKey: getFingerprintKey(projectId),
+        model: await createModelScanContext({
+          /*
+           * Telemetry needs both switches: its own sits under the content
+           * one on the settings page, and does nothing with that one off.
+           */
+          isEnabled:
+            model === "content"
+              ? setting.isModelScanEnabled !== false
+              : model === "telemetry"
+                ? setting.isModelScanEnabled !== false &&
+                  setting.isTelemetryModelScanEnabled === true
+                : false,
+          scope: model === "telemetry" ? "telemetry" : "content",
+          place: "server",
+        }),
       },
     };
   }
@@ -500,6 +595,8 @@ export default class DataSecurityRunner {
         data: scan,
         props: { isRoot: true },
       });
+
+      await this.proposeOwnersAfterFirstRead({ projectId, cloudConnectionId });
     } catch (error) {
       await DataSecurityFindingWriter.recordFailedScan({
         projectId,
@@ -509,6 +606,43 @@ export default class DataSecurityRunner {
         errorMessage:
           error instanceof Error ? error.message : "The read failed.",
       });
+    }
+  }
+
+  /*
+   * A connection read for the first time: OneUptime AI proposes owners for
+   * the stores it found (#10374), under the project's switches and AI
+   * rules (DataStoreOwnerProposalRun). Only the first read that worked
+   * counts. Never fails the read.
+   */
+  private static async proposeOwnersAfterFirstRead(data: {
+    projectId: ObjectID;
+    cloudConnectionId: ObjectID;
+  }): Promise<void> {
+    try {
+      const reads: number = (
+        await DataSecurityScanService.countBy({
+          query: {
+            projectId: data.projectId,
+            cloudConnectionId: data.cloudConnectionId,
+            kind: DataSecurityScanKind.Configuration,
+            status: QueryHelper.any([
+              DataSecurityScanStatus.Succeeded,
+              DataSecurityScanStatus.PartlySucceeded,
+            ]),
+          },
+          props: { isRoot: true },
+        })
+      ).toNumber();
+
+      if (reads === 1) {
+        await queueDataStoreOwnerProposals(data);
+      }
+    } catch (error) {
+      logger.error(
+        `DataSecurity: could not have OneUptime AI propose owners after connection ${data.cloudConnectionId.toString()}'s first read:`,
+      );
+      logger.error(error);
     }
   }
 
@@ -533,60 +667,58 @@ export default class DataSecurityRunner {
   }
 
   /*
-   * Stores whose content is due, claimed: their next scan time moves
-   * forward before the work is queued, so two workers never take one.
-   * Stores scanned from a probe are the probe's to claim.
+   * Stores whose content is due, claimed in one statement that holds each
+   * an hour on (DataSecurityWorkerClaim): only those a worker may scan -
+   * content scanning on for the store and the project, not archived, of a
+   * kind a worker samples, of a project that is served - the longest
+   * overdue first. Stores scanned from a probe are the probe's to claim.
    */
   public static async claimDueStores(
     limit: number,
   ): Promise<Array<{ projectId: ObjectID; dataStoreId: ObjectID }>> {
-    const now: Date = OneUptimeDate.getCurrentDate();
-    const scannableKinds: Array<string> = [
-      DataStoreKind.AwsS3Bucket,
-      DataStoreKind.AzureStorageAccount,
-      DataStoreKind.GcpStorageBucket,
-      DataStoreKind.GcpBigQueryDataset,
-      DataStoreKind.PostgreSql,
-      DataStoreKind.MySql,
-      DataStoreKind.SqlServer,
-    ];
-    const stores: Array<DataStore> = await DataStoreService.findBy({
-      query: {
-        isArchived: false,
-        isContentScanEnabled: true,
-        kind: new Includes(scannableKinds),
-        nextContentScanAt: QueryHelper.lessThanEqualToOrNull(now),
-        scanProbeId: QueryHelper.isNull(),
-      },
-      select: { _id: true, projectId: true },
-      skip: 0,
-      limit,
-      props: { isRoot: true },
-    });
     const claimed: Array<{ projectId: ObjectID; dataStoreId: ObjectID }> = [];
 
-    for (const store of stores) {
-      if (!store.id || !store.projectId) {
+    const rows: Array<ClaimedDataStore> = await claimDueDataStoresForWorkers({
+      limit,
+    });
+
+    for (const row of rows) {
+      if (
+        !ObjectID.isValidUUID(row._id) ||
+        !ObjectID.isValidUUID(row.projectId)
+      ) {
         continue;
       }
 
-      // An hour's hold: the scan sets the real next time when it ends.
-      await DataStoreService.updateColumnsByIdWithoutHooks({
-        id: store.id,
-        data: { nextContentScanAt: OneUptimeDate.addRemoveHours(now, 1) },
+      claimed.push({
+        projectId: new ObjectID(row.projectId),
+        dataStoreId: new ObjectID(row._id),
       });
-
-      claimed.push({ projectId: store.projectId, dataStoreId: store.id });
     }
 
     return claimed;
   }
 
+  /*
+   * Samples one store's content. Before it reads anything it asks the
+   * claim's rule again (isDataStoreContentScannableByWorkers): a store
+   * whose switch was turned off, or whose project turned content scanning
+   * off or stopped being served, after it was claimed - or one Scan Now
+   * queued - is left alone. It asks once more before it writes what it
+   * read, so the same turned off while it read keeps nothing of the scan.
+   */
   public static async scanStore(
     projectId: ObjectID,
     dataStoreId: ObjectID,
   ): Promise<void> {
     const startedAt: Date = OneUptimeDate.getCurrentDate();
+
+    if (
+      !(await isDataStoreContentScannableByWorkers({ projectId, dataStoreId }))
+    ) {
+      return;
+    }
+
     const store: DataStore | null = await DataStoreService.findOneBy({
       query: { _id: dataStoreId, projectId },
       select: {
@@ -610,11 +742,22 @@ export default class DataSecurityRunner {
       return;
     }
 
-    const setup: ScanSetup = await this.getScanSetup(projectId, store);
+    const setup: ScanSetup = await this.getScanSetup(
+      projectId,
+      store,
+      "content",
+    );
 
     if (setup.setting.isContentScanEnabled === false) {
       return;
     }
+
+    // The data types OneUptime AI drafted from its fields, counted in shadow (#10371).
+    setup.options.shadowDetectors =
+      await DataTypeProving.getShadowDetectorsForStore({
+        projectId,
+        dataStoreId,
+      });
 
     try {
       const result: ContentScanResult | null = await this.sampleStore(
@@ -622,6 +765,35 @@ export default class DataSecurityRunner {
         store,
         setup.options,
       );
+
+      /*
+       * And again before anything of the scan is written. A scan reads for
+       * minutes (8 for a bucket), and a store whose switch, or whose
+       * project's, was turned off in that time, or whose project was
+       * suspended, keeps no finding and no masked sample of it - as a
+       * probe's result is not kept then either (OneUptime issue #8391), and
+       * as the telemetry scan asks again before it writes.
+       */
+      if (
+        !(await isDataStoreContentScannableByWorkers({
+          projectId,
+          dataStoreId,
+        }))
+      ) {
+        return;
+      }
+
+      // What the names-and-addresses model read, and whether its time ran out.
+      if (result) {
+        for (const warning of getModelWarnings(
+          setup.options.model,
+          CONTENT_STORE_KEY,
+        )) {
+          if (!result.warnings.includes(warning)) {
+            result.warnings.push(warning);
+          }
+        }
+      }
 
       if (!result) {
         await DataSecurityFindingWriter.recordFailedScan({
@@ -631,7 +803,7 @@ export default class DataSecurityRunner {
           startedAt,
           status: DataSecurityScanStatus.Skipped,
           errorMessage:
-            "Content scanning needs the connection's content permission, or a connection string for a database.",
+            "Content scanning needs the connection's content permission, or a connection string for a store you run.",
         });
         return;
       }
@@ -676,6 +848,22 @@ export default class DataSecurityRunner {
     if (info.provider === DataStoreProvider.SelfManaged) {
       if (!store.connectionString) {
         return null;
+      }
+
+      /*
+       * A search cluster, over its HTTP API (#11140): every request
+       * guarded as a data source's is, and its exposure checked from
+       * where the workers run.
+       */
+      if (isSearchEngineDataStoreKind(store.kind)) {
+        return await sampleSearchStore(
+          { kind: store.kind!, connectionString: store.connectionString },
+          options,
+          {
+            transport: createSearchTransport(),
+            readFrom: getWorkersPostureReadFrom(IsBillingEnabled),
+          },
+        );
       }
 
       const connection: DatabaseConnection = {
@@ -750,28 +938,18 @@ export default class DataSecurityRunner {
           accountName: name,
         },
       );
-      const merged: ContentScanResult = emptyContentScanResult();
 
-      for (const containerName of containers.slice(
-        0,
-        MAX_CONTAINERS_PER_ACCOUNT,
-      )) {
-        const part: ContentScanResult = await sampleObjectStore(
-          createAzureBlobObjectStoreReader(settings, {
+      return this.sampleStorageAccount({
+        containers,
+        options,
+        readerOf: (containerName: string): ObjectStoreReader => {
+          return createAzureBlobObjectStoreReader(settings, {
             connectionId: connection.id!.toString(),
             accountName: name,
             containerName,
-          }),
-          options,
-        );
-
-        this.mergeInto(merged, part, `${containerName}/`);
-      }
-
-      merged.isComplete =
-        merged.isComplete && containers.length <= MAX_CONTAINERS_PER_ACCOUNT;
-
-      return merged;
+          });
+        },
+      });
     }
 
     if (store.kind === DataStoreKind.GcpBigQueryDataset) {
@@ -784,6 +962,96 @@ export default class DataSecurityRunner {
     }
 
     return null;
+  }
+
+  /*
+   * A storage account's containers, each sampled as a bucket is, as one
+   * store's result. Each container keeps its own state - what it read and
+   * when, what the model had no time for - which used to be lost, so every
+   * scan of an account read the same newest objects again. With the model
+   * on, the containers take turns at its time as tables do (#10928): the
+   * first is the one it stopped in.
+   */
+  public static async sampleStorageAccount(data: {
+    containers: ReadonlyArray<string>;
+    options: ContentScanOptions;
+    readerOf: (containerName: string) => ObjectStoreReader;
+    sample?: typeof sampleObjectStore | undefined;
+  }): Promise<ContentScanResult> {
+    const merged: ContentScanResult = emptyContentScanResult();
+    const previous: JSONObject | undefined = data.options.previousState;
+    const previousContainers: JSONObject = readContainerStates(previous);
+    const resumeAt: string | null = readModelResumeAt(previous);
+    const turn: ModelTurnTracker = new ModelTurnTracker({
+      model: data.options.model,
+      previous: resumeAt,
+    });
+    const sampled: Array<string> = data.containers.slice(
+      0,
+      MAX_CONTAINERS_PER_ACCOUNT,
+    );
+    const ordered: Array<string> = turn.isTurning
+      ? rotateForModel(
+          sampled,
+          (containerName: string): string => {
+            return containerName;
+          },
+          resumeAt,
+        )
+      : sampled;
+    // Every container's state together no larger than one bucket's.
+    const entriesPerContainer: number = Math.max(
+      1,
+      Math.floor(MAX_STATE_ENTRIES / Math.max(1, ordered.length)),
+    );
+    const nextContainers: JSONObject = {};
+
+    for (const [index, containerName] of ordered.entries()) {
+      const containerState: unknown = previousContainers[containerName];
+
+      turn.begin();
+
+      const part: ContentScanResult = await (data.sample || sampleObjectStore)(
+        data.readerOf(containerName),
+        {
+          ...data.options,
+          previousState:
+            containerState &&
+            typeof containerState === "object" &&
+            !Array.isArray(containerState)
+              ? (containerState as JSONObject)
+              : undefined,
+        },
+      );
+
+      turn.end(containerName, ordered[(index + 1) % ordered.length] || null);
+      this.mergeInto(merged, part, `${containerName}/`);
+
+      const capped: JSONObject | undefined = capObjectStoreState(
+        part.nextState,
+        entriesPerContainer,
+      );
+
+      if (capped) {
+        nextContainers[containerName] = capped;
+      }
+    }
+
+    merged.isComplete =
+      merged.isComplete && data.containers.length <= MAX_CONTAINERS_PER_ACCOUNT;
+
+    // An account with no container keeps nothing: there is nothing to skip next time.
+    if (ordered.length === 0) {
+      return merged;
+    }
+
+    merged.nextState = { [CONTAINER_STATES_KEY]: nextContainers };
+
+    if (turn.isTurning) {
+      merged.nextState = withModelResumeAt(merged.nextState, turn.nextResumeAt);
+    }
+
+    return merged;
   }
 
   private static mergeInto(
@@ -813,6 +1081,11 @@ export default class DataSecurityRunner {
     }
 
     target.unplacedFields = unplacedFields;
+
+    if (part.shadowCounts) {
+      target.shadowCounts = target.shadowCounts || {};
+      mergeShadowCounts(target.shadowCounts, part.shadowCounts, prefix);
+    }
 
     target.readLog.push(
       ...part.readLog.map((entry: string) => {
@@ -864,8 +1137,27 @@ export default class DataSecurityRunner {
     const result: ContentScanResult = emptyContentScanResult();
     const highConfidence: Map<string, Array<string>> = new Map();
     const unplacedFields: Array<UnplacedField> = [];
+    const shadowCounts: ShadowCounts = {};
+    /*
+     * With the model on, the dataset's tables take turns at its time
+     * (#10928): read from the one it stopped at last scan.
+     */
+    const resumeAt: string | null = readModelResumeAt(options.previousState);
+    const turn: ModelTurnTracker = new ModelTurnTracker({
+      model: options.model,
+      previous: resumeAt,
+    });
+    const tables: typeof sample.tables = turn.isTurning
+      ? rotateForModel(
+          sample.tables,
+          (table: { table: string }): string => {
+            return table.table;
+          },
+          resumeAt,
+        )
+      : sample.tables;
 
-    for (const table of sample.tables) {
+    for (const [index, table] of tables.entries()) {
       const collector: FieldCollector = new FieldCollector();
 
       for (const row of table.rows) {
@@ -877,7 +1169,27 @@ export default class DataSecurityRunner {
 
       const locations: Array<LocationFindings> = [];
 
+      // The names-and-addresses model reads the table's free-text columns.
+      turn.begin();
+
+      const recognitions: ModelRecognitions | undefined = await recognizeFields(
+        options.model,
+        CONTENT_STORE_KEY,
+        collector.getFields(),
+      );
+
+      turn.end(table.table, tables[(index + 1) % tables.length]?.table || null);
+
       for (const field of collector.getFields()) {
+        // The drafts run in shadow, each alone: counted, never found (#10371).
+        countShadowField({
+          counts: shadowCounts,
+          detectors: options.shadowDetectors || [],
+          location: `${table.table}.${field.path}`,
+          values: field.values,
+          allowedValues: options.allowedValues,
+        });
+
         const classifications: Array<FieldClassification> = classifyField(
           field.path,
           field.values,
@@ -890,6 +1202,7 @@ export default class DataSecurityRunner {
             disabledDataTypeIds: options.disabledDataTypeIds,
             allowedValues: options.allowedValues,
             extraHints: options.extraHints,
+            recognitions,
           },
         );
 
@@ -923,6 +1236,10 @@ export default class DataSecurityRunner {
 
     result.unplacedFields = unplacedFields;
 
+    if ((options.shadowDetectors || []).length > 0) {
+      result.shadowCounts = shadowCounts;
+    }
+
     for (const [dataTypeId, values] of highConfidence) {
       result.fingerprints[dataTypeId] = buildFingerprint(
         values,
@@ -932,6 +1249,10 @@ export default class DataSecurityRunner {
 
     result.warnings.push(...sample.warnings);
     result.isComplete = sample.tables.length < options.limits.maxTables;
+
+    if (turn.isTurning) {
+      result.nextState = withModelResumeAt(result.nextState, turn.nextResumeAt);
+    }
 
     return result;
   }
@@ -960,14 +1281,38 @@ export default class DataSecurityRunner {
 
   /*
    * Scans a project's telemetry: each service's logs, traces, exceptions,
-   * replays and AI conversations become stores of their own, and a finding
-   * a scrub rule already masks is marked so.
+   * replays, AI conversations and metrics become stores of their own, and
+   * a finding a scrub rule or a metric pipeline rule already masks is
+   * marked so.
+   *
+   * Nothing is read of a project that is not served or that turned
+   * telemetry scanning off, nor of a service whose store turned content
+   * scanning off (DataSecurityTelemetryScanRule). Both are asked again
+   * before anything is written, so a switch turned off while the scan ran
+   * keeps what it read out of the findings.
    */
   public static async scanTelemetry(projectId: ObjectID): Promise<void> {
     const startedAt: Date = OneUptimeDate.getCurrentDate();
-    const setup: ScanSetup = await this.getScanSetup(projectId);
+
+    if (!(await isProjectTelemetryScannable(projectId))) {
+      return;
+    }
+
+    const setup: ScanSetup = await this.getScanSetup(
+      projectId,
+      undefined,
+      "telemetry",
+    );
 
     if (setup.setting.isTelemetryScanEnabled === false) {
+      return;
+    }
+
+    const ownersNotScanned: TelemetryOwnersNotScanned | null =
+      await this.readTelemetryOwnersNotScanned(projectId);
+
+    // Which services must be left out is unknown: nothing is read.
+    if (!ownersNotScanned) {
       return;
     }
 
@@ -981,7 +1326,27 @@ export default class DataSecurityRunner {
       sampleSize: setup.setting.telemetrySampleSize || 500,
       since: OneUptimeDate.addRemoveHours(startedAt, -1),
       options: setup.options,
+      ownersNotScanned,
+      // Each service's metrics go on in turn from where the last scan stopped.
+      metricCursors: await this.readMetricCursors(projectId),
+      // The data types OneUptime AI drafted, counted in shadow on their stores (#10371).
+      shadowDetectorsByStore:
+        await DataTypeProving.getTelemetryShadowDetectors(projectId),
     });
+
+    if (results.length === 0) {
+      return;
+    }
+
+    // The switches again, as they are now: one turned off while it read wins.
+    const ownersNotScannedNow: TelemetryOwnersNotScanned | null =
+      (await isProjectTelemetryScannable(projectId))
+        ? await this.readTelemetryOwnersNotScanned(projectId)
+        : null;
+
+    if (!ownersNotScannedNow) {
+      return;
+    }
     /*
      * Which findings ingest already masks. When the scrub rules cannot be
      * read, findings keep the mark they had rather than all turning
@@ -999,7 +1364,14 @@ export default class DataSecurityRunner {
     }
 
     for (const item of results) {
-      if (!ObjectID.isValidUUID(item.serviceId)) {
+      if (
+        !ObjectID.isValidUUID(item.serviceId) ||
+        isTelemetryOwnerNotScanned(
+          ownersNotScannedNow,
+          item.kind,
+          item.serviceId,
+        )
+      ) {
         continue;
       }
 
@@ -1027,24 +1399,103 @@ export default class DataSecurityRunner {
       });
 
       if (coverage) {
-        await this.markScrubbed(dataStoreId, item.kind, coverage);
+        await this.markScrubbed(
+          dataStoreId,
+          item.kind,
+          coverage,
+          item.serviceId,
+        );
       }
     }
   }
 
+  /*
+   * Where each service's metrics' rotation stopped, from its metrics store
+   * (issue #9755): the scan reads the next ones in turn from there. When
+   * the stores cannot be read, each rotation starts again from the start
+   * of its ring - its metrics are still read, in the same order.
+   */
+  public static async readMetricCursors(
+    projectId: ObjectID,
+  ): Promise<Map<string, number>> {
+    const cursors: Map<string, number> = new Map();
+
+    try {
+      const stores: Array<DataStore> = await DataStoreService.findBy({
+        query: { projectId, kind: DataStoreKind.TelemetryMetrics },
+        select: { _id: true, serviceId: true, contentScanState: true },
+        skip: 0,
+        limit: LIMIT_MAX,
+        props: { isRoot: true },
+      });
+
+      for (const store of stores) {
+        const serviceId: string = store.serviceId?.toString() || "";
+        const cursor: number | undefined = readMetricRotationCursor(
+          store.contentScanState,
+        );
+
+        if (serviceId && cursor !== undefined) {
+          cursors.set(serviceId.toLowerCase(), cursor);
+        }
+      }
+    } catch (error) {
+      logger.warn(
+        `DataSecurity: could not read where project ${projectId.toString()}'s metrics were read up to; each service's turn starts again:`,
+      );
+      logger.warn(error);
+    }
+
+    return cursors;
+  }
+
+  /*
+   * The services whose telemetry store of a kind turned content scanning
+   * off, or null when they cannot be read: then the scan reads nothing,
+   * rather than read one a person turned off.
+   */
+  private static async readTelemetryOwnersNotScanned(
+    projectId: ObjectID,
+  ): Promise<TelemetryOwnersNotScanned | null> {
+    try {
+      return await getTelemetryOwnersNotScanned(projectId);
+    } catch (error) {
+      logger.error(
+        `DataSecurity: could not read which telemetry stores of project ${projectId.toString()} turned content scanning off; its telemetry is not scanned this time:`,
+      );
+      logger.error(error);
+      return null;
+    }
+  }
+
+  /*
+   * Which of a telemetry store's findings a rule already hides at ingest:
+   * the store's service is named, as a metric pipeline rule may be its own.
+   */
   private static async markScrubbed(
     dataStoreId: ObjectID,
     kind: DataStoreKind,
     coverage: ScrubCoverage,
+    serviceId: string,
   ): Promise<void> {
     const findings: Array<{
       id?: ObjectID | null;
       dataTypeId?: string;
       location?: string;
       isScrubbed?: boolean;
+      isFoundByContext?: boolean | null;
+      isFoundByModel?: boolean;
     }> = await DataStoreFindingService.findBy({
       query: { dataStoreId },
-      select: { _id: true, dataTypeId: true, location: true, isScrubbed: true },
+      select: {
+        _id: true,
+        dataTypeId: true,
+        location: true,
+        isScrubbed: true,
+        // How its values were found says whether a rule hides them (#11502).
+        isFoundByContext: true,
+        isFoundByModel: true,
+      },
       skip: 0,
       limit: 2000,
       props: { isRoot: true },
@@ -1059,6 +1510,8 @@ export default class DataSecurityRunner {
         kind,
         dataTypeId: finding.dataTypeId,
         location: finding.location,
+        serviceId,
+        ...readFoundByOf(finding),
       });
 
       if (scrubbed !== Boolean(finding.isScrubbed)) {

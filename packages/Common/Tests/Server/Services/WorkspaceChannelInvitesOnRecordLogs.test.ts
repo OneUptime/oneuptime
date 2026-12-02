@@ -27,6 +27,7 @@ import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertOwnerTeamService from "../../../Server/Services/AlertOwnerTeamService";
 import AlertOwnerUserService from "../../../Server/Services/AlertOwnerUserService";
 import AlertService from "../../../Server/Services/AlertService";
+import AlertFeedService from "../../../Server/Services/AlertFeedService";
 import IncidentEpisodeFeedService from "../../../Server/Services/IncidentEpisodeFeedService";
 import IncidentEpisodeOwnerTeamService from "../../../Server/Services/IncidentEpisodeOwnerTeamService";
 import IncidentEpisodeOwnerUserService from "../../../Server/Services/IncidentEpisodeOwnerUserService";
@@ -53,7 +54,7 @@ import TeamService from "../../../Server/Services/TeamService";
 import UserService from "../../../Server/Services/UserService";
 import WorkspaceNotificationLogService from "../../../Server/Services/WorkspaceNotificationLogService";
 import WorkspaceNotificationRuleService, {
-  NotificationFor,
+  NotificationForRecordKey,
 } from "../../../Server/Services/WorkspaceNotificationRuleService";
 import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
@@ -134,12 +135,12 @@ const LINK: URL = URL.fromString("https://oneuptime.example/record/1");
 
 /*
  * The records a channel is created for and its log rows are filed under. A
- * security case and a hunt have neither: their rules only post to channels
- * that exist.
+ * security case, a hunt and an SLO have neither: their rules only post to
+ * channels that exist.
  */
 type RecordField = Exclude<
-  keyof NotificationFor,
-  "securityCaseId" | "securityHuntId"
+  NotificationForRecordKey,
+  "securityCaseId" | "securityHuntId" | "serviceLevelObjectiveId"
 >;
 
 const RECORD_FIELDS: Array<RecordField> = [
@@ -635,6 +636,32 @@ beforeEach(() => {
     .spyOn(IncidentFeedService, "createIncidentFeedItem")
     .mockResolvedValue(undefined);
 
+  /*
+   * An alert's owner is said in its feed whatever their name: a member with
+   * no name used to be added without a word (#10668).
+   */
+  jest.spyOn(AlertService, "getAlertNumber").mockResolvedValue({
+    number: 1,
+    numberWithPrefix: "ALT-1",
+  });
+  jest.spyOn(AlertService, "getAlertLinkInDashboard").mockResolvedValue(LINK);
+  jest
+    .spyOn(AlertFeedService, "createAlertFeedItem")
+    .mockResolvedValue(undefined);
+
+  // A maintenance event's owner lines name it too, as they are posted (#11223).
+  jest
+    .spyOn(ScheduledMaintenanceService, "getScheduledMaintenanceNumber")
+    .mockResolvedValue({
+      number: 1,
+      numberWithPrefix: "SM-1",
+    });
+  jest
+    .spyOn(
+      ScheduledMaintenanceService,
+      "getScheduledMaintenanceLinkInDashboard",
+    )
+    .mockResolvedValue(LINK);
   jest
     .spyOn(
       ScheduledMaintenanceFeedService,

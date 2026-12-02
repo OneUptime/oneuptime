@@ -6,7 +6,7 @@ Varje kommando i CLI:n `oneuptime`, med dess argument, alternativ och standardv�
 - [Globala alternativ](#globala-alternativ): Alternativen som varje kommando tar.
 - [Inloggning och kontexter](#inloggning-och-kontexter): login och context-kommandona.
 - [Resurskommandon](#resurskommandon): Varje resurs operationer, fält och åtgärder.
-- [Andra kommandon](#andra-kommandon): deploy, dbt upload, data-checks apply, whoami, resources, version och help.
+- [Andra kommandon](#andra-kommandon): deploy, dbt upload, dsym upload, data-checks apply, whoami, resources, version och help.
 :::
 
 ## Kommandona
@@ -21,6 +21,8 @@ flowchart LR
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
+    O --> S["dsym"]
+    S --> S1["upload"]
     O --> U["deploy<br/>whoami<br/>resources<br/>version<br/>help"]
 ```
 
@@ -45,17 +47,19 @@ Varje kommando tar `-o` och `--json`, så tabellerna nedan utelämnar dem. Ett k
 
 ### `oneuptime login`
 
-Sparar en API-nyckel och en adress som en kontext, och gör den till den aktuella. Se [Logga in](/docs/cli/authentication#logga-in).
+Verifierar och sparar en API-nyckel och en adress som en kontext och gör den aktiv. Se [Logga in](/docs/cli/authentication#logga-in).
 
 ```bash
-oneuptime login <api-key> <instance-url> [--context-name <name>]
+oneuptime login [api-key] [instance-url] [--context-name <name>] [--api-key-stdin] [--skip-verify]
 ```
 
 | Argument eller alternativ | Krävs | Vad det är | Standard |
 | --- | --- | --- | --- |
-| `<api-key>` | Ja | En API-nyckel till ditt projekt | |
-| `<instance-url>` | Ja | Adressen till ditt OneUptime, till exempel `https://oneuptime.com` | |
+| `[api-key]` | Nej | En API-nyckel till ditt projekt (frågas efter om den utelämnas) | |
+| `[instance-url]` | Nej | Adressen till ditt OneUptime, till exempel `https://oneuptime.com` | |
 | `--context-name <name>` | Nej | Namnet som kontexten sparas under | `default` |
+| `--api-key-stdin` | Nej | Läs API-nyckeln från standardinmatning | |
+| `--skip-verify` | Nej | Spara inloggningsuppgifter utan att validera dem mot OneUptime | |
 
 ### `oneuptime context list`
 
@@ -103,7 +107,7 @@ oneuptime context delete <name>
 
 ### `oneuptime <resource> list`
 
-Listar poster, de nyaste först. Etiketter listas i stället efter namn, numrerade etiketter först (`2. Team` före `10. Owner`).
+Listar poster, de nyaste först. Etiketter listas i stället efter namn, numrerade etiketter först (`2. Team` före `10. Owner`). Poster som du ordnar genom att dra dem, som incidenttillstånd, listas i den ordningen.
 
 ```bash
 oneuptime <resource> list [--query <json>] [--limit <n>] [--skip <n>] [--sort <json>] [--fields <names>] [--all]
@@ -164,16 +168,19 @@ oneuptime <resource> update <id> [--<field> <value>]... [--data <json>] [--file 
 
 ### `oneuptime <resource> delete`
 
-Tar bort en post direkt, utan att fråga.
+Tar bort en post. Ber om bekräftelse i en terminal och kräver `--force` eller `-y` i icke-interaktivt läge.
 
 ```bash
-oneuptime <resource> delete <id> [--force]
+oneuptime <resource> delete <id> [--force] [-y, --yes] [--workflows-run-as <value>] [--workflows-run-as-custom-role-id <id>]
 ```
 
 | Argument eller alternativ | Krävs | Vad det är |
 | --- | --- | --- |
 | `<id>` | Ja | Postens ID |
-| `--force` | Nej | Godtas och ändrar ingenting: `delete` ber aldrig om bekräftelse |
+| `--force` | Nej | Hoppa över bekräftelse (krävs i icke-interaktivt läge) |
+| `-y, --yes` | Nej | Hoppa över bekräftelse (alias för `--force`) |
+| `--workflows-run-as <value>` | Nej | Endast anpassade roller: vad arbetsflödena som körs som rollen ska köras som när den har tagits bort, `Default` eller `CustomRole`. En roll som arbetsflöden körs som tas bara bort med den |
+| `--workflows-run-as-custom-role-id <id>` | Nej | Endast anpassade roller: med `--workflows-run-as CustomRole` den andra anpassade rollen de körs som |
 
 ### `oneuptime <resource> count`
 
@@ -221,7 +228,7 @@ oneuptime <resource> resolve <id>
 
 ### `oneuptime <resource> start`
 
-Flyttar en schemalagd underhållshändelse till ditt projekts pågående tillstånd.
+Flyttar en underhållshändelse till ditt projekts pågående tillstånd.
 
 ```bash
 oneuptime <resource> start <id>
@@ -233,7 +240,7 @@ oneuptime <resource> start <id>
 
 ### `oneuptime <resource> end`
 
-Flyttar en schemalagd underhållshändelse till ditt projekts avslutad-tillstånd.
+Flyttar en underhållshändelse till ditt projekts avslutad-tillstånd.
 
 ```bash
 oneuptime <resource> end <id>
@@ -245,7 +252,7 @@ oneuptime <resource> end <id>
 
 ### `oneuptime <resource> add-note`
 
-Lägger till en anteckning på en incident, ett larm, en episod av något av dem eller en schemalagd underhållshändelse.
+Lägger till en anteckning på en incident, ett larm, en episod av något av dem eller en underhållshändelse.
 
 ```bash
 oneuptime <resource> add-note <id> --note <markdown> [--public]
@@ -256,6 +263,44 @@ oneuptime <resource> add-note <id> --note <markdown> [--public]
 | `<id>` | Ja | Postens ID |
 | `--note <markdown>` | Ja | Anteckningen i Markdown |
 | `--public` | Nej | Publicerar den på postens statussidor, där dess prenumeranter får besked. Bara incidenter, deras episoder och schemalagt underhåll |
+
+### `oneuptime <resource> breakdown`
+
+Endast `cloud-cost`. Vad molnen kostade under en period, uppdelat så som **Moln → Utgifter → Kostnader** delar upp det, med perioden innan bredvid varje rad: efter tjänst, region, konto, resurs, App Platforms-miljö, app, en taggs värde eller en kostnadsvys grupper. Den läser så som nyckeln får läsa kostnaderna. Se [Rapporter och exporter](/docs/telemetry/cloud-costs#rapporter-och-exporter).
+
+```bash
+oneuptime <resource> breakdown [--by <dimension>] [--tag-key <key>] [--view <id>] [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--currency <code>] [--basis <basis>] [--no-compare] [--csv]
+```
+
+| Alternativ | Krävs | Vad det är | Standard |
+| --- | --- | --- | --- |
+| `--by <dimension>` | Nej | Vad utgifterna delas upp efter: `service`, `region`, `account`, `resource`, `environment`, `app`, `tag` eller `group` | `service` |
+| `--tag-key <key>` | Med `--by tag` | Taggen vars värden utgifterna delas upp efter, till exempel `team` | |
+| `--view <id>` | Med `--by group` | Kostnadsvyn vars grupper utgifterna delas upp efter | |
+| `--period <period>` | Nej | Dagarna som läses: `this-month`, `last-month`, `last-week` eller `last-30-days`, enligt UTC-kalendern | `this-month` |
+| `--start-date <date>` | Nej | Den första dagen, till exempel `2026-11-01`, i stället för `--period` | |
+| `--end-date <date>` | Nej | Den sista dagen, till exempel `2026-11-30`, tillsammans med `--start-date` | |
+| `--account <id...>` | Nej | Bara det här molnkontots kostnader; upprepa för fler | Alla konton |
+| `--currency <code>` | Nej | Valutan, till exempel `USD` | Den som de flesta av dina konton faktureras i |
+| `--basis <basis>` | Nej | Kostnadsbasen: `billed`, `amortized` eller `net` | Projektets |
+| `--no-compare` | Nej | Utelämnar perioden innan | |
+| `--csv` | Nej | Skriver ut den CSV som **Ladda ner CSV** på sidan Kostnader ger | |
+
+### `oneuptime <resource> export`
+
+Endast `cloud-cost`. Alla kostnader under en period som en FOCUS 1.2-fil, för ekonomiverktyg som läser FOCUS. Högst 93 dagar åt gången. Se [FOCUS](/docs/telemetry/cloud-costs#focus).
+
+```bash
+oneuptime <resource> export [--period <period>] [--start-date <date>] [--end-date <date>] [--account <id...>] [--file <path>]
+```
+
+| Alternativ | Krävs | Vad det är | Standard |
+| --- | --- | --- | --- |
+| `--period <period>` | Nej | Dagarna som exporteras: `this-month`, `last-month`, `last-week` eller `last-30-days` | `last-month` |
+| `--start-date <date>` | Nej | Den första dagen, till exempel `2026-10-01`, i stället för `--period` | |
+| `--end-date <date>` | Nej | Den sista dagen, till exempel `2026-12-31`, tillsammans med `--start-date` | |
+| `--account <id...>` | Nej | Bara det här molnkontots kostnader; upprepa för fler | Alla konton |
+| `--file <path>` | Nej | Skriver filen hit | Standardutdata |
 
 ### Resurser
 
@@ -275,7 +320,7 @@ Varje operation är en begäran till API:et, med nyckeln i headern `APIKey`. `<p
 | `get` | `POST /api/<path>/<id>/get-item` | `select` |
 | `create` | `POST /api/<path>` | `{"data": ...}` |
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
-| `delete` | `DELETE /api/<path>/<id>/` | Ingen |
+| `delete` | `DELETE /api/<path>/<id>/` | Ingen, eller `miscDataProps` med `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
 
 En åtgärd läser ditt projekts tillstånd och posten och skapar sedan en rad i postens tillståndstidslinje, som knappen i instrumentpanelen gör: `acknowledge` på en incident skapar en `incident-state-timeline`. `add-note` skapar en `incident-internal-note`, eller med `--public` en `incident-public-note`. En e-postflagga listar först projektets teammedlemmar med den adressen. När OneUptime avvisar ett fält som nyckeln inte får läsa frågar en lista eller en läsning igen utan fältet.
@@ -323,6 +368,19 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 | `--project <name>` | Nej | dbt-projektets namn, behövs bara när inget manifest skickas | Manifestets projekt |
 | `--ingestion-key <key>` | Nej | En intagningsnyckel för telemetri från projektet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
 
+### `oneuptime dsym upload`
+
+Skickar en iOS-apps dSYM-filer efter ett bygge, från CI eller en byggfas i Xcode, så att ramarna i dess krascher och häng under **Undantag** namnges efter sina funktioner och grupperas efter dem från en version till nästa. Kommandot läser varje dSYM på din dator: ett `.dSYM`-paket, en mapp med sådana, till exempel ett arkivs `dSYMs`-mapp, en zip med sådana så som App Store Connect lämnar ut dem, eller en dSYM:s DWARF-fil. Det skickar bara varje binärfils UUID, arkitektur och funktionsnamn och skriver med en intagningsnyckel för telemetri, inte med en API-nyckel. En binärfil vars funktioner har tagits bort utelämnas med en varning. Se [Ladda upp dina dSYM-filer](/docs/rum/mobile-setup#ladda-upp-dina-dsym-filer).
+
+```bash
+oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
+```
+
+| Alternativ | Krävs | Vad det är | Standard |
+| --- | --- | --- | --- |
+| `--app <name>` | Nej | Appen de hör till, som dess `service.name`, sparad bredvid dem | |
+| `--ingestion-key <key>` | Nej | En intagningsnyckel för telemetri från projektet | `ONEUPTIME_TELEMETRY_INGESTION_KEY` |
+
 ### `oneuptime data-checks apply`
 
 Gör projektets datakontroller likadana som en YAML-fil, så att de förvaras i ett repository och granskas som kod. Ett fel var som helst i filen gör att ingenting tillämpas och kommandot avslutas med ett fel. Filens format finns i [Kontroller och avstämningar](/docs/data-observability/checks).
@@ -353,12 +411,51 @@ oneuptime whoami [--check]
 Listar varje sorts post som CLI:n har ett kommando för: dess kommando, namn i singular och plural, typ och API-sökväg, och totalen. JSON ger för var och en `name`, `singularName`, `pluralName`, `modelType`, `apiPath`, `operations` och `actions`.
 
 ```bash
-oneuptime resources [--type <type>]
+oneuptime resources [--type <type>] [--search <term>]
 ```
 
 | Alternativ | Krävs | Vad det är | Standard |
 | --- | --- | --- | --- |
 | `--type <type>` | Nej | `database` för poster, `analytics` för telemetri | Båda |
+| `--search <term>` | Nej | Filtrerar resurser efter kommandonamn, singular- eller pluralnamn eller API-sökväg | |
+
+### `oneuptime doctor`
+
+Kontrollerar CLI-inloggningsuppgifter, serverns nåbarhet, versionsöverensstämmelse mellan CLI och server, autentisering och `/api/admin/health/doctor` med en administratörsnyckel.
+
+```bash
+oneuptime doctor
+```
+
+### `oneuptime logs`
+
+Frågar efter och följer applikationsloggar med smidiga filter för tjänst, allvarlighetsgrad, tidsfönster och textsökning.
+
+```bash
+oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--search <text>] [--limit <n>] [-f, --follow] [--interval <seconds>]
+```
+
+| Alternativ | Krävs | Vad det är | Standard |
+| --- | --- | --- | --- |
+| `--service <name>` | Nej | Filtrera efter tjänstnamn eller UUID | |
+| `--severity <level>` | Nej | Filtrera efter allvarlighetsgrad: `Trace`, `Debug`, `Information`, `Warning`, `Error` eller `Fatal` | |
+| `--since <duration>` | Nej | Relativ varaktighet som `15m`, `1h`, `24h`, `7d`, eller en ISO-tidsstämpel | `1h` |
+| `--search <text>` | Nej | Filtrera loggtexter som matchar denna text | |
+| `--limit <n>` | Nej | Maximalt antal loggposter per fråga | `50` |
+| `-f, --follow` | Nej | Fortsätt hämta nya loggar tills avbrott | |
+| `--interval <seconds>` | Nej | Avsökningsintervall i sekunder när `--follow` är aktiverat | `2` |
+
+### `oneuptime completion`
+
+Genererar ett skalkompletteringsskript för `bash`, `zsh` eller `fish`.
+
+```bash
+oneuptime completion <shell>
+```
+
+| Argument | Krävs | Vad det är |
+| --- | --- | --- |
+| `<shell>` | Ja | Målskal: `bash`, `zsh` eller `fish` |
 
 ### `oneuptime version`
 
@@ -382,7 +479,7 @@ oneuptime help [command]
 | --- | --- |
 | `ONEUPTIME_API_KEY` | API-nyckeln, när ingen `--api-key`-flagga anger en |
 | `ONEUPTIME_URL` | Adressen till ditt OneUptime, när ingen `--url`-flagga anger en |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Intagningsnyckeln för telemetri som `oneuptime deploy` skriver med, när ingen `--ingestion-key`-flagga anger en |
+| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Intagningsnyckeln för telemetri som `oneuptime deploy`, `oneuptime dbt upload` och `oneuptime dsym upload` skriver med, när ingen `--ingestion-key`-flagga anger en |
 | `NO_COLOR` | Satt till valfritt värde stänger den av färger |
 
 ## Filer

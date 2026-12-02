@@ -73,7 +73,7 @@ const GENERIC_MESSAGE: string =
 
 // The exact wording checkTableLevelBlockPermissions uses for a create.
 const BLOCKED_MESSAGE: string =
-  "You are not authorized to create Workspace Notification Rule because CreateWorkspaceNotificationRule is in your team's permission block list.";
+  "You are not authorized to create Workspace Notification Rule because Create Workspace Notification Rule is in your team's permission block list.";
 
 function buildRow(data: {
   permission: Permission;
@@ -352,7 +352,7 @@ describe("CommonAPI.assertCanCreateTable", () => {
 
     expect(thrown).toBeInstanceOf(NotAuthorizedException);
     expect((thrown as Exception).message).toContain(
-      "SettingsMember is in your team's permission block list",
+      "Settings Member is in your team's permission block list",
     );
   });
 

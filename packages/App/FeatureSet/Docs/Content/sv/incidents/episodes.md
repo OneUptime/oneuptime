@@ -25,7 +25,7 @@ Båda tar upp till 100 markerade incidenter. Resultatet säger hur många som la
 
 ## Vad tillägget gör
 
-- **En post i episodens flöde** nämner varje tillagd incident: de första 20 med nummer och titel, sedan hur många till. Den publiceras en gång i episodens Slack- eller Microsoft Teams-kanal, inte en gång per incident. En privat incident nämns bara med sitt nummer.
+- **En post i episodens flöde** nämner varje tillagd incident: de första 20 med nummer och titel, sedan hur många till. Den publiceras en gång i episodens Slack- eller Microsoft Teams-kanal, inte en gång per incident, och för en episod som skapas med dem kommer den där efter episodens skapandemeddelande. En privat incident nämns bara med sitt nummer.
 - **Varje incidents eget flöde** säger vilken episod den lades till i.
 - **Episodens allvarlighetsgrad** höjs till den allvarligaste incident som läggs till i en befintlig episod, och sänks aldrig. En ny episod börjar med den allvarlighetsgrad du väljer.
 - **En löst episod förblir löst.** Att lägga till i den öppnar inte den igen, och ett tillägg ändrar aldrig en incidents status.
@@ -37,7 +37,7 @@ Under **Medlemsincidenter** tar **Ta bort** på en rad, eller på de markerade r
 
 ## En episod per incident
 
-En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Project Owners och Project Admins kan ändra dem.
+En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Projektägare och Projektadministratörer kan ändra dem.
 
 Så länge det är påslaget läggs en incident som finns i en episod inte till i någon annan:
 
@@ -51,7 +51,7 @@ Att slå på det tar inte ut någon incident ur en episod: en incident som redan
 
 ## Vem kan lägga till
 
-Att lägga till kräver behörighet att lägga till incidenter i en episod, vilket rollerna Project Owner, Project Admin, Project Member, Incident Admin och Incident Member har, liksom en anpassad roll med Create Incident Episode Member. Du kan bara lägga till incidenter som du kan se: en privat incident kan bara läggas till av sina ägare och av projektets ägare och administratörer. Lägg till i ny episod kräver också behörighet att skapa en episod. När du inte kan använda en åtgärd är den låst, och dess verktygstips nämner behörigheten som saknas.
+Att lägga till kräver behörighet att lägga till incidenter i en episod, vilket rollerna Projektägare, Projektadministratör, Projektmedlem, Incidentadministratör och Incidentmedlem har, liksom en anpassad roll med Create Incident Episode Member. Du kan bara lägga till incidenter som du kan se: en privat incident kan bara läggas till av sina ägare och av Projektägare och Projektadministratörer. Lägg till i ny episod kräver också behörighet att skapa en episod. När du inte kan använda en åtgärd är den låst, och dess verktygstips nämner behörigheten som saknas.
 
 ## Med API:et
 
@@ -85,3 +85,11 @@ Svaret nämner varje skickad incident exakt en gång: tillagd, redan i episoden,
 I ett projekt där en incident bara kan ingå i en episod kommer en incident som finns i en annan episod tillbaka under `notAdded` med `Already in another episode. An incident can be in only one episode in this project.` som skäl.
 
 För larm skickar du `alertEpisodeId` och `alertIds` till `/api/alert-episode-member/add-alerts`. För att skapa en episod med incidenter i skickar du deras id:n med förfrågan som skapar episoden, `POST /api/incident-episode`, som `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; för en larmepisod `POST /api/alert-episode` med `alertIdsToAdd`. Om någon av dem inte kan läggas till skapas ingen episod.
+
+## Vem som leder en incidentepisod
+
+En incidentepisods **Översikt** visar dess **Incidentansvarig** i rubriken, den som har projektets primära roll i episodens **Episodroller**, bredvid dess **Ägare**. Så länge ingen har den rollen och episoden är öppen öppnar **Tilldela** en lista över projektets personer direkt under den. Så länge episoden är öppen lämnar den incidentansvariges namn över rollen: peka på det, så visas **Klicka för att tilldela på nytt** under det, och klicka sedan på det, eller tryck på Enter på det, så tar den du väljer över rollen i ett steg, på episoden och på varje incident i den. Att lämna över en roll kräver behörighet att ändra episodens roller: rollerna **Projektägare**, **Projektadministratör**, **Projektmedlem**, **Incidentadministratör** och **Incidentmedlem**, eller **Edit Incident Episode Role Member** i en anpassad roll, när deras behörighet når den här episoden. För alla andra, och på en löst episod, är namnet vanlig text. Larmepisoder har inga roller.
+
+## Skriva ner rotorsaken
+
+En episods sida **Rotorsak** är där du skriver ner varför den inträffade, en gång för alla dess incidenter. Bredvid rotorsaken visar den mätvärdena bakom episoden: dem från dess första incident, den som deklarerades först, så som telemetrikortet på episodens **Översikt** visar dem, kring när episoden började och med episodens egna ögonblick markerade. Välj ett annat intervall, dra över ett diagram för att zooma in, eller ändra och lägg till mätvärden direkt där; sidans adress minns vad du ändrade, så en länk till den öppnar samma diagram. När den incidenten inte har sparat någon ögonblicksbild av en mätvärdeskontroll (en som deklarerats för hand på en mätvärdesmonitor, till exempel), visar sidan den monitorns mätvärden så som monitorn läser dem nu, och säger det. En episod vars första incident inte har några mätvärden bakom sig visar bara rotorsaken.

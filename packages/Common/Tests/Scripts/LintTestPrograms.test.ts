@@ -36,16 +36,36 @@ const MAX_FILES_PER_PROGRAM: number = 6000;
  * Each lint project, and the compile parts it is the program of. Mostly one
  * part each; Tests/App is one directory, so one lint project (its
  * tsconfig.json extends tsconfig.tests.app.json), while compile-tests checks
- * it in two parts divided by name.
+ * it in twelve parts: Tests/App/Dashboard in eleven divided by name, and
+ * the rest.
  */
 const PARTS_OF_LINT_PROJECT: Record<string, Array<string>> = {
   "Tests/App/tsconfig.json": [
-    "tsconfig.tests.app-dashboard-a-m.json",
+    "tsconfig.tests.app-dashboard-a.json",
+    "tsconfig.tests.app-dashboard-b-c.json",
+    "tsconfig.tests.app-dashboard-d.json",
+    "tsconfig.tests.app-dashboard-e-h.json",
+    "tsconfig.tests.app-dashboard-i-l.json",
+    "tsconfig.tests.app-dashboard-m.json",
+    "tsconfig.tests.app-dashboard-n-o.json",
+    "tsconfig.tests.app-dashboard-p.json",
+    "tsconfig.tests.app-dashboard-q-r.json",
+    "tsconfig.tests.app-dashboard-s.json",
+    "tsconfig.tests.app-dashboard-t-z.json",
     "tsconfig.tests.app-rest.json",
   ],
   "Tests/UI/tsconfig.json": ["tsconfig.tests.ui.json"],
   "Tests/Server/tsconfig.json": ["tsconfig.tests.server.json"],
-  "Tests/Server/Utils/tsconfig.json": ["tsconfig.tests.server-utils.json"],
+  "Tests/Server/Services/tsconfig.json": [
+    "tsconfig.tests.server-services-a-m.json",
+    "tsconfig.tests.server-services-n-z.json",
+  ],
+  "Tests/Server/Utils/tsconfig.json": [
+    "tsconfig.tests.server-utils-a-o.json",
+    "tsconfig.tests.server-utils-p-z.json",
+    "tsconfig.tests.server-utils-ai.json",
+  ],
+  "Tests/Types/tsconfig.json": ["tsconfig.tests.types.json"],
   "Tests/tsconfig.json": ["tsconfig.tests.rest.json"],
 };
 

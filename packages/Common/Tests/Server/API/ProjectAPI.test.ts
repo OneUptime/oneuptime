@@ -5,6 +5,7 @@ import MasterAdminAuthorization from "../../../Server/Middleware/MasterAdminAuth
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
 import BillingService from "../../../Server/Services/BillingService";
+import Errors from "../../../Server/Utils/Errors";
 import ProjectService from "../../../Server/Services/ProjectService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import {
@@ -82,6 +83,13 @@ describe("ProjectAPI", () => {
   });
 
   describe("POST /project/list-user-projects", () => {
+    beforeEach(() => {
+      // Every project's sign-in rules met, unless a test says otherwise.
+      jest
+        .spyOn(UserMiddleware, "getProjectsAwaitingSsoSignIn")
+        .mockResolvedValue(new Set<string>());
+    });
+
     it("should respond with a empty list", async () => {
       const mockUserId: ObjectID = new ObjectID("123");
       mockRequest.userAuthorization = {
@@ -118,9 +126,13 @@ describe("ProjectAPI", () => {
             billingMarketplace: true,
             isFeatureFlagMonitorGroupsEnabled: true,
             enableAi: true,
+            defaultTableColumns: true,
             paymentProviderMeteredSubscriptionStatus: true,
             paymentProviderSubscriptionStatus: true,
             isBlocked: true,
+            createdByUserId: true,
+            // The products the project shows, drawn before any request (#6814).
+            productSettings: true,
           },
         },
         limit: LIMIT_PER_PROJECT,
@@ -204,9 +216,13 @@ describe("ProjectAPI", () => {
             billingMarketplace: true,
             isFeatureFlagMonitorGroupsEnabled: true,
             enableAi: true,
+            defaultTableColumns: true,
             paymentProviderMeteredSubscriptionStatus: true,
             paymentProviderSubscriptionStatus: true,
             isBlocked: true,
+            createdByUserId: true,
+            // The products the project shows, drawn before any request (#6814).
+            productSettings: true,
           },
         },
         limit: LIMIT_PER_PROJECT,
@@ -231,14 +247,129 @@ describe("ProjectAPI", () => {
 
     it("should handle authentication error", async () => {
       const authError: NotAuthenticatedException =
-        new NotAuthenticatedException(
-          "User should be logged in to access this API",
-        );
+        new NotAuthenticatedException("You must be signed in to use this API.");
       await mockRouter
         .match("post", "/project/list-user-projects")
         .handlerFunction(mockRequest, mockResponse, nextFunction);
 
       expect(nextFunction).toHaveBeenCalledWith(authError);
+    });
+
+    /*
+     * A project whose SSO requirement this session has not met (#11653): the
+     * picker draws it by its name, and a blocked one as blocked - nothing of
+     * its plan, trial, products or settings reaches the browser before the
+     * SSO sign-in.
+     */
+    describe("a project whose SSO requirement the session has not met", () => {
+      const awaitingId: ObjectID = new ObjectID(
+        "6b000000-0000-4000-8000-0000000000a1",
+      );
+      const openId: ObjectID = new ObjectID(
+        "6b000000-0000-4000-8000-0000000000a2",
+      );
+
+      const fullProject: (id: ObjectID, name: string) => Project = (
+        id: ObjectID,
+        name: string,
+      ): Project => {
+        const project: Project = new Project();
+        project._id = id.toString();
+        project.name = name;
+        project.trialEndsAt = new Date("2026-12-24T00:00:00.000Z");
+        project.paymentProviderPlanId = "plan_scale";
+        project.enableAi = true;
+        project.productSettings = { hidden: ["Logs"] } as never;
+        project.defaultTableColumns = { Monitor: ["name"] } as never;
+        project.isBlocked = false;
+        project.createdByUserId = new ObjectID(
+          "6b000000-0000-4000-8000-0000000000ff",
+        );
+        return project;
+      };
+
+      const answered: () => Array<Project> = (): Array<Project> => {
+        const call: Array<unknown> | undefined = jest.mocked(
+          Response.sendEntityArrayResponse,
+        ).mock.calls[0];
+
+        return (call?.[2] as Array<Project>) || [];
+      };
+
+      beforeEach(() => {
+        mockRequest.userAuthorization = {
+          userId: new ObjectID("6b000000-0000-4000-8000-0000000000b1"),
+        } as JSONWebTokenData;
+
+        jest.mocked(Response.sendEntityArrayResponse).mockClear();
+
+        TeamMemberService.findBy = jest
+          .fn()
+          .mockResolvedValue([
+            { project: fullProject(awaitingId, "Payments") } as TeamMember,
+            { project: fullProject(openId, "Search") } as TeamMember,
+          ]);
+      });
+
+      it("asks about every project it lists, for the person asking", async () => {
+        await mockRouter
+          .match("post", "/project/list-user-projects")
+          .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+        expect(
+          UserMiddleware.getProjectsAwaitingSsoSignIn,
+        ).toHaveBeenCalledWith({
+          req: mockRequest,
+          userId: mockRequest.userAuthorization!.userId,
+          projectIds: [awaitingId, openId],
+        });
+      });
+
+      it("is answered with its id, its name and whether it is blocked, and nothing else; the others in full", async () => {
+        jest
+          .mocked(UserMiddleware.getProjectsAwaitingSsoSignIn)
+          .mockResolvedValue(new Set<string>([awaitingId.toString()]));
+
+        await mockRouter
+          .match("post", "/project/list-user-projects")
+          .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+        const projects: Array<Project> = answered();
+
+        expect(projects).toHaveLength(2);
+        expect(projects[0]!._id).toBe(awaitingId.toString());
+        expect(projects[0]!.name).toBe("Payments");
+        expect(projects[0]!.isBlocked).toBe(false);
+        expect(projects[0]!.trialEndsAt).toBeUndefined();
+        expect(projects[0]!.paymentProviderPlanId).toBeUndefined();
+        expect(projects[0]!.enableAi).toBeUndefined();
+        expect(projects[0]!.productSettings).toBeUndefined();
+        expect(projects[0]!.defaultTableColumns).toBeUndefined();
+        expect(projects[0]!.createdByUserId).toBeUndefined();
+
+        // The project whose rules are met, as before.
+        expect(projects[1]!.name).toBe("Search");
+        expect(projects[1]!.paymentProviderPlanId).toBe("plan_scale");
+        expect(projects[1]!.enableAi).toBe(true);
+        expect(projects[1]!.trialEndsAt).toEqual(
+          new Date("2026-12-24T00:00:00.000Z"),
+        );
+      });
+
+      it("a sign-in rule that cannot be read refuses the list, as it refuses a request in the project", async () => {
+        const failure: Error = new Error("Connection terminated unexpectedly");
+
+        jest
+          .mocked(UserMiddleware.getProjectsAwaitingSsoSignIn)
+          .mockRejectedValue(failure);
+
+        await mockRouter
+          .match("post", "/project/list-user-projects")
+          .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+        expect(nextFunction).toHaveBeenCalledWith(failure);
+        expect(Response.sendEntityArrayResponse).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -312,6 +443,52 @@ describe("ProjectAPI", () => {
         mockRequest,
         mockResponse,
       );
+    });
+
+    it("should refuse a customer with no payment method on file", async () => {
+      const projectId: ObjectID = ObjectID.generate();
+
+      BillingService.hasPaymentMethods = jest.fn().mockResolvedValue(false);
+      mockRequest.params = { id: projectId.toString() };
+      mockRequest.tenantId = projectId;
+      mockRequest.body = { data: { paymentProviderPlanId: planId } };
+      mockRequest.userTenantAccessPermission = tenantPermissionsFor(projectId, [
+        Permission.ProjectOwner,
+      ]);
+
+      await mockRouter
+        .match("put", "/project/:id/change-plan")
+        .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+      expect(nextFunction).toHaveBeenCalledWith(
+        new BadDataException(Errors.BillingService.NO_PAYMENTS_METHODS),
+      );
+      expect(ProjectService.changePlan).not.toHaveBeenCalled();
+    });
+
+    it("should let a master admin change the plan of a project with no payment method on file", async () => {
+      const projectId: ObjectID = ObjectID.generate();
+
+      BillingService.hasPaymentMethods = jest.fn().mockResolvedValue(false);
+      mockRequest.params = { id: projectId.toString() };
+      mockRequest.tenantId = projectId;
+      mockRequest.body = { data: { paymentProviderPlanId: planId } };
+      mockRequest.userAuthorization = {
+        userId: ObjectID.generate(),
+        isMasterAdmin: true,
+      } as JSONWebTokenData;
+
+      await mockRouter
+        .match("put", "/project/:id/change-plan")
+        .handlerFunction(mockRequest, mockResponse, nextFunction);
+
+      expect(nextFunction).not.toHaveBeenCalled();
+      expect(BillingService.hasPaymentMethods).not.toHaveBeenCalled();
+      expect(ProjectService.changePlan).toHaveBeenCalledWith({
+        projectId: projectId,
+        paymentProviderPlanId: planId,
+        requirePaymentMethod: false,
+      });
     });
 
     it("should refuse an owner whose Project Owner another team blocks", async () => {

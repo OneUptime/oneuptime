@@ -1,3 +1,5 @@
+import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
+import { getLabelRuleHelpMarkdown } from "../../../Utils/Help/ResourceRuleHelp";
 import RuleSettingsPageProps from "../../RuleSettingsPageProps";
 import PageMap from "../../../Utils/PageMap";
 import RuleViewPageUtil from "../../../Utils/RuleViewPage";
@@ -10,11 +12,9 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import LabelRuleTable from "Common/UI/Components/LabelRule/LabelRuleTable";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DataStoreLabelRule from "Common/Models/DatabaseModels/DataStoreLabelRule";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Green, Red } from "Common/Types/BrandColors";
 import Label from "Common/Models/DatabaseModels/Label";
 
 /*
@@ -24,6 +24,10 @@ import Label from "Common/Models/DatabaseModels/Label";
  * The same two-step form as every label rule (Utils/Form/ResourceRuleForm):
  * what the rule matches, then the labels it adds.
  */
+const labelRuleDocumentation: string = getLabelRuleHelpMarkdown({
+  nouns: { singular: "data store", plural: "data stores" },
+});
+
 const DataStoreLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
   props: RuleSettingsPageProps,
 ): ReactElement => {
@@ -52,6 +56,11 @@ const DataStoreLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
         description:
           "Auto-attach labels when matching data stores are discovered.",
       }}
+      helpContent={{
+        title: "How Data Store Label Rules Work",
+        description: "Match data stores and attach labels automatically.",
+        markdown: labelRuleDocumentation,
+      }}
       sortBy="name"
       sortOrder={SortOrder.Ascending}
       selectMoreFields={{ isEnabled: true }}
@@ -75,11 +84,7 @@ const DataStoreLabelRulesPage: FunctionComponent<RuleSettingsPageProps> = (
           title: "Status",
           type: FieldType.Boolean,
           getElement: (item: DataStoreLabelRule): ReactElement => {
-            return item.isEnabled ? (
-              <Pill color={Green} text="Enabled" />
-            ) : (
-              <Pill color={Red} text="Disabled" />
-            );
+            return <EnabledPill isEnabled={item.isEnabled} />;
           },
         },
       ]}

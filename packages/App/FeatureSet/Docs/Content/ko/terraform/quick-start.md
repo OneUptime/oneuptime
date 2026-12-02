@@ -32,7 +32,7 @@ flowchart TB
 
 OneUptime 대시보드에서 **프로젝트 설정 → 고급 → API 키**를 열고 **API 키 만들기**를 클릭합니다. `terraform` 같은 **이름**을 지정하고, **접근**에서 **프로젝트 관리자**를 고르세요. Terraform은 관리하는 모든 종류의 레코드를 만들고, 읽고, 변경하고, 삭제하며, **프로젝트 관리자**는 그 모두를 할 수 있습니다. 범위가 더 좁은 키가 필요하면 **나중에 권한 선택**을 고르고 키 페이지에서 필요한 권한만 추가하세요.
 
-키는 오늘부터 1년 뒤에 만료됩니다. 다른 날짜를 고르려면 만들기 전에 **추가 필드**를 열거나, 나중에 키 페이지에서 날짜를 바꾸세요. 키를 만들면 키 페이지가 열립니다. **API 키 세부 정보** 카드에서 **API 키**를 복사하세요.
+키는 오늘부터 1년 뒤에 만료됩니다. 다른 날짜를 고르려면 만들기 전에 **추가 필드**를 열거나, 나중에 키 페이지에서 날짜를 바꾸세요. 키를 만들면 OneUptime이 키를 **API 키 복사** 대화 상자에 한 번만 표시합니다. **완료**를 누르기 전에 복사하세요.
 
 ### Terraform이 키를 쓸 수 있게 하기
 
@@ -158,7 +158,7 @@ output "monitor_id" {
 }
 ```
 
-모니터의 `monitor_steps`는 무엇을 확인하고 각 결과가 무엇을 뜻하는지 나타냅니다. 각 확인 후에는 처음 일치한 기준이 상태를 정합니다. 각 부분은 [모니터 단계](/docs/terraform/monitor-steps)에서 설명합니다.
+모니터의 `monitor_steps`는 무엇을 확인하고 각 결과가 무엇을 뜻하는지 나타냅니다. 각 확인 후에는 일치하고 상태를 바꾸는 첫 기준이 상태를 정합니다. 각 부분은 [모니터 단계](/docs/terraform/monitor-steps)에서 설명합니다.
 
 ### 계획하고 적용하기
 
@@ -218,14 +218,14 @@ terraform destroy
 :::
 
 :::details 메시지 “the OneUptime API returned status 400: Invalid API Key”
-키를 잘못 입력했거나, 만료되었거나, 삭제되었거나, `oneuptime_url`이 가리키는 것과 다른 OneUptime의 키입니다. 키 페이지에서 키를 다시 복사하거나 새 키를 만드세요.
+키를 잘못 입력했거나, 만료되었거나, 삭제되었거나, `oneuptime_url`이 가리키는 것과 다른 OneUptime의 키입니다. 키 페이지에 표시되는 키의 끝 문자와 맞춰 보거나, 그곳에서 재설정해 새 키를 받으세요.
 :::
 
 :::details 메시지 “the OneUptime API returned status 402: API keys need the Growth plan”
 OneUptime Cloud에서 프로젝트의 API 키는 Growth 플랜 이상에서만 작동합니다. **프로젝트 설정 → 결제 및 청구서 → 결제**에서 프로젝트를 업그레이드하면 같은 키가 다시 작동합니다.
 :::
 
-:::details 메시지 “the OneUptime API returned status 422: You do not have permissions to create Monitor”
+:::details 메시지 “the OneUptime API returned status 422: You do not have permission to create monitors”
 키에 그 종류의 레코드에 대한 권한이 없습니다. 키 페이지에서 **프로젝트 관리자**나 메시지에 나온 권한을 부여하세요.
 :::
 

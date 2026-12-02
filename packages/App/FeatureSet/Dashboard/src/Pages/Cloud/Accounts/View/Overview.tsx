@@ -53,7 +53,7 @@ import Card from "Common/UI/Components/Card/Card";
 import CardGrid from "Common/UI/Components/Card/CardGrid";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -92,7 +92,7 @@ export const ACCOUNT_SPEND_TILE_DESCRIPTION: string = translationKey(
 export function getCloudAccountSpendTile(data: {
   costSummary: unknown;
   translator: Translator;
-}): { value: string; sublabel: string } {
+}): { value?: string | undefined; sublabel: string } {
   const summary: CloudAccountCostSummary | null = readCloudAccountCostSummary(
     data.costSummary,
   );
@@ -109,7 +109,7 @@ export function getCloudAccountSpendTile(data: {
   }
 
   return {
-    value: "—",
+    value: undefined,
     sublabel: summary ? COST_STATE_LABELS[summary.state] : COSTS_NOT_READ_YET,
   };
 }
@@ -286,7 +286,7 @@ const CloudAccountOverview: FunctionComponent<
   }, [modelId.toString()]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -322,10 +322,11 @@ const CloudAccountOverview: FunctionComponent<
     });
   }
 
-  const spend: { value: string; sublabel: string } = getCloudAccountSpendTile({
-    costSummary: account.costSummary,
-    translator,
-  });
+  const spend: { value?: string | undefined; sublabel: string } =
+    getCloudAccountSpendTile({
+      costSummary: account.costSummary,
+      translator,
+    });
 
   /*
    * Four tiles, a row of them: what it holds - its resources (the way to
@@ -363,7 +364,7 @@ const CloudAccountOverview: FunctionComponent<
       title: "Changes",
       value:
         recentChanges.count === null
-          ? "—"
+          ? undefined
           : translator.formatNumber(recentChanges.count),
       loading: recentChanges.count === null && !recentChanges.failed,
       sublabel: "Last 24 hours",
@@ -461,6 +462,7 @@ const CloudAccountOverview: FunctionComponent<
           "Which account it is in its cloud, and the connection that reads it.",
         )}
         recordId={modelId.toString()}
+        recordModelType={CloudAccount}
         settingsRoute={populate(PageMap.CLOUD_ACCOUNT_VIEW_SETTINGS)}
         labels={account.labels}
       />

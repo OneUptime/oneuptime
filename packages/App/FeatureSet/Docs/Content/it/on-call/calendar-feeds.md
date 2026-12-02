@@ -24,7 +24,7 @@ flowchart TB
 - Le sostituzioni vengono rispettate. Quando qualcuno ti sostituisce, l'evento passa a quella persona (viene aggiunto `(covering for <Name>)`) e resta lo stesso evento nella tua app di calendario, così si aggiorna sul posto invece di duplicarsi. Una sostituzione parziale divide il turno in eventi contigui.
 - Due giorni di storico e 90 giorni in avanti per impostazione predefinita. Puoi estenderli a 60 giorni indietro e 180 in avanti; un feed che supererebbe i 5.000 eventi viene accorciato e lo dice nella descrizione del suo calendario.
 - Gli eventi sono segnati come liberi (`TRANSP:TRANSPARENT`), quindi un feed sottoscritto non blocca mai la tua disponibilità, e nulla è segnato come privato, così un calendario di team condiviso mostra i titoli a chiunque possa vederlo.
-- Gli orari sono inviati in UTC e convertiti dalla tua app di calendario; la descrizione riporta l'ora locale nel fuso della pianificazione e nel tuo. Imposta il tuo fuso orario come **Fuso orario** nel tuo **Profilo** (la tua foto in alto a destra nella dashboard), e quello della pianificazione nella scheda **Fuso orario della pianificazione** della sua pagina **Livelli**. Una pianificazione senza fuso orario viene calcolata nel fuso del server, come per gli avvisi, e l'evento lo indica.
+- Gli orari sono inviati in UTC e convertiti dalla tua app di calendario; la descrizione riporta l'ora locale nel fuso della pianificazione e nel tuo. Imposta il tuo fuso orario come **Fuso orario** nel tuo **Profilo utente** (la tua foto in alto a destra nella dashboard), e quello della pianificazione nella scheda **Fuso orario della pianificazione** della sua pagina **Livelli**. Una pianificazione senza fuso orario viene calcolata nel fuso del server, come per gli avvisi, e l'evento lo indica.
 
 Le assegnazioni fisse — un utente o un team nominato direttamente in una regola di una policy di escalation — non hanno inizio né fine e non compaiono in nessun feed. Su OneUptime Cloud i feed seguono lo stesso piano delle pianificazioni di reperibilità (Growth); un progetto sotto quel piano riceve un calendario vuoto invece di un errore.
 
@@ -32,7 +32,7 @@ Le assegnazioni fisse — un utente o un team nominato direttamente in una regol
 
 | Link | Chi lo crea | Che cosa contiene | Dove |
 | --- | --- | --- | --- |
-| **Feed personale** | Ogni utente, uno per progetto | I tuoi turni su tutte le pianificazioni di quel progetto, più i turni in cui sostituisci qualcuno (facoltativo) | **Impostazioni utente** > **Calendario** > **Feed calendario** |
+| **Feed personale** | Ogni utente, uno per progetto | I tuoi turni su tutte le pianificazioni di quel progetto, più i turni in cui sostituisci qualcuno (facoltativo) | **Impostazioni utente** > **Profilo e calendario** > **Feed calendario** |
 | **Feed della pianificazione** | Chiunque possa modificare la pianificazione; chiunque possa leggerla può copiare il link | I turni di tutti su una pianificazione, con eventi facoltativi per i buchi di copertura | La pagina della pianificazione, scheda **Sottoscrivi questo calendario turni** |
 | **Feed del progetto** | Chiunque possa modificare le pianificazioni di reperibilità; chiunque possa leggerle può copiare il link | I turni di tutti su tutte le pianificazioni del progetto, con eventi facoltativi per i buchi di copertura | **Reperibilità** > **Feed calendario** |
 
@@ -54,7 +54,7 @@ I feed personali sono per progetto: un secondo progetto ha un secondo link e un 
 :::steps
 ### Apri il tuo feed calendario
 
-Apri **Impostazioni utente** > **Calendario** > **Feed calendario** nel progetto di cui vuoi i turni. **Calendario** è una sezione del menu laterale che parte chiusa.
+Apri **Impostazioni utente** > **Profilo e calendario** > **Feed calendario** nel progetto di cui vuoi i turni. **Profilo e calendario** è una sezione del menu laterale che parte chiusa.
 
 ### Genera il link
 
@@ -184,7 +184,7 @@ Gli URL dei feed non reindirizzano mai. Rispondono `200` con qualsiasi schema ar
 Le app di calendario non consegnano gli allarmi dei feed sottoscritti (Google li scarta, Apple li rimuove per impostazione predefinita, Outlook li appiattisce), quindi OneUptime invia i propri.
 
 :::steps
-1. Apri **Impostazioni utente** > **Calendario** > **Feed calendario**.
+1. Apri **Impostazioni utente** > **Profilo e calendario** > **Feed calendario**.
 2. Nella scheda **Ricordamelo prima dei turni** scegli gli anticipi: **1 settimana**, **1 giorno**, **1 ora**, **15 min** oppure, con **Personalizzato**, un valore personalizzato tra 15 minuti e 14 giorni. Puoi sceglierne diversi insieme.
 3. Scegli come ti raggiungono i promemoria in **Prima dell'inizio del mio turno di reperibilità** in **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità). Email e push sono attivi per impostazione predefinita.
 :::
@@ -246,7 +246,7 @@ Il feed mostra la rotazione **così come è configurata adesso**, anche per i gi
 Il Nginx di OneUptime tiene le richieste dei feed fuori dai suoi log:
 
 ```nginx title="default.conf.template"
-location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project)/ {
+location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed)/ {
     access_log off;
     error_log /dev/null crit;
     proxy_max_temp_file_size 0;
@@ -261,7 +261,7 @@ Così un token non finisce mai in un file di log accanto all'indirizzo di un cli
 
 ## Configurazione self-hosted
 
-Non c'è nulla da attivare: i feed funzionano su ogni installazione. Quattro variabili d'ambiente li controllano, impostate in `config.env` per Docker Compose o in `onCallCalendarFeed` nei valori Helm (vedi il [riferimento di configurazione](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) del chart):
+Non c'è nulla da attivare: i feed funzionano su ogni installazione. Quattro variabili d'ambiente li controllano, impostate in `config.env` per Docker Compose o in `onCallCalendarFeed` nei valori Helm (vedi il [riferimento di configurazione](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#on-call-calendar-feeds) del chart):
 
 | Variabile | Valore Helm | Predefinito | Effetto |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Non c'è nulla da attivare: i feed funzionano su ogni installazione. Quattro var
 Conta anche:
 
 - **`HOST` e `HTTP_PROTOCOL`** costruiscono i link. Se `HOST` è vuoto o è `localhost`, o se `HTTP_PROTOCOL` è `http`, la pagina del feed mostra un avviso e i link non funzioneranno dall'esterno. Se `HOST` è un indirizzo privato (`10.x`, `172.16–31.x`, `192.168.x`, un nome senza punto come quello di un container, o un nome sotto `.internal`, `.local`, `.lan` e simili), la pagina dice che Google Calendar e Outlook sul web non possono raggiungere il link; le app su un computer della stessa rete invece sì.
-- **`TRUSTED_PROXY_HOPS`** decide quale indirizzo conta per il limite per indirizzo. Il valore predefinito `1` è giusto per le configurazioni standard di Docker Compose e Helm; aggiungine uno per ogni tuo proxy (CDN, WAF o load balancer) che aggiunge a `X-Forwarded-For`, altrimenti ogni client di calendario sembra lo stesso indirizzo e tutti condividono un unico budget. Vedi [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) nella documentazione del chart.
+- **`TRUSTED_PROXY_HOPS`** decide quale indirizzo conta per il limite per indirizzo. Il valore predefinito `1` è giusto per le configurazioni standard di Docker Compose e Helm; aggiungine uno per ogni tuo proxy (CDN, WAF o load balancer) che aggiunge a `X-Forwarded-For`, altrimenti ogni client di calendario sembra lo stesso indirizzo e tutti condividono un unico budget. Vedi [Trusted proxies](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trusted-proxies) nella documentazione del chart.
 - **Redis** sostiene le cache e il limite di frequenza. Entrambi degradano con grazia: senza Redis i feed vengono comunque generati, solo più lentamente, e il limite lascia passare le richieste.
 - Nella modalità divisa del chart Helm (`worker.enabled: true`) i feed vengono generati sul livello API, quindi dimensiona quel livello per un'ondata di client di calendario che interrogano allo scoccare dell'ora.
 - L'esenzione dal log di accesso di Nginx mostrata sopra fa parte del `packages/Nginx/default.conf.template` fornito; mantienila se personalizzi il modello.
@@ -327,7 +327,7 @@ Queste app convalidano TLS sul dispositivo. Importa la tua CA interna nell'archi
 :::
 
 :::details Gli orari sono sbagliati
-Tutti gli orari nel file sono in UTC; l'app di calendario li converte nel proprio fuso. Se i turni sembrano spostati di un intervallo fisso, controlla il fuso della pianificazione (**Fuso orario della pianificazione** nella sua pagina **Livelli**) e il tuo (**Fuso orario** nel tuo **Profilo**). Una pianificazione senza fuso orario viene calcolata nel fuso del server, e l'evento lo indica.
+Tutti gli orari nel file sono in UTC; l'app di calendario li converte nel proprio fuso. Se i turni sembrano spostati di un intervallo fisso, controlla il fuso della pianificazione (**Fuso orario della pianificazione** nella sua pagina **Livelli**) e il tuo (**Fuso orario** nel tuo **Profilo utente**). Una pianificazione senza fuso orario viene calcolata nel fuso del server, e l'evento lo indica.
 :::
 
 :::details Il feed dice di essere stato accorciato

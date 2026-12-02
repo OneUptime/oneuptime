@@ -9,8 +9,17 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
+import {
+  CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+  CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+} from "Common/Types/AI/CodeTaskTryAgain";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import {
+  dashboardWord,
+  expectPageLoadsOnlyItsLanguage,
+} from "../SuiteHelpers/LocaleChunks";
+import { NO_BREAK_SPACE } from "../SuiteHelpers/NoBreakSpaces";
 
 /*
  * Code in a browser, against the offline fixture (Code/Fixture): its first
@@ -70,6 +79,38 @@ const INCIDENT_ID: string = "50000000-0000-4000-8000-0000000000e1";
 const INSIGHT_TASK_ID: string = "40000000-0000-4000-8000-0000000000da";
 const INSIGHT_ID: string = "50000000-0000-4000-8000-0000000000e6";
 
+/*
+ * long=1: a task kept open as a working thread for three weeks, 207 turns.
+ * Its page reads its first turn and its newest 199, so turns 2 to 8 are not
+ * shown and turn 9 (its run below) comes right after the first. Turn 5 is
+ * one of those not shown.
+ */
+const LONG_TASK_ID: string = "40000000-0000-4000-8000-0000000000db";
+const LONG_TASK_TURN_5: string = "41000000-0000-4000-8000-000000000004";
+const LONG_TASK_TURN_9: string = "41000000-0000-4000-8000-000000000008";
+
+/*
+ * long=2: the same task kept open longer, 260 turns. Turns 2 to 61 are not
+ * shown, so turn 62 comes right after the first; Show earlier turns reads
+ * turns 12 to 61, then turns 2 to 11 (50 at a time, #7128).
+ */
+const LONG_TASK_TURN_2: string = "41000000-0000-4000-8000-000000000001";
+const LONG_TASK_TURN_12: string = "41000000-0000-4000-8000-000000000011";
+const LONG_TASK_TURN_30: string = "41000000-0000-4000-8000-000000000029";
+const LONG_TASK_TURN_62: string = "41000000-0000-4000-8000-000000000061";
+
+/*
+ * fixes=1: fixes OneUptime started from exceptions that failed (#6509) -
+ * storefront-web's before it wrote anything, checkout-api's after it
+ * opened pull request #433 - and a request that failed in payments-worker,
+ * which GitHub no longer reaches (#6508).
+ */
+const FIX_TASK: Record<"failed" | "pushed" | "elsewhere", string> = {
+  failed: "40000000-0000-4000-8000-0000000000dc",
+  pushed: "40000000-0000-4000-8000-0000000000dd",
+  elsewhere: "40000000-0000-4000-8000-0000000000de",
+};
+
 // The project's own Runners a repository may pick (Code/Fixture).
 const RUNNER: Record<"prod" | "office" | "agent", string> = {
   prod: "60000000-0000-4000-8000-0000000000f1",
@@ -104,6 +145,10 @@ interface Recorded {
   navigations: Array<string>;
   branchReads: Array<{ repositoryId: string; search: string }>;
   lists: Array<string>;
+  // Each task list read's filter and search.
+  listQueries: Array<{ filter: string; search: string }>;
+  // Each Retry selected: the tasks it asked again.
+  retryManys: Array<Array<string>>;
   // Each production reviews list read, by its repository.
   reviewLists: Array<string>;
   // Each Review again, by its task.
@@ -117,6 +162,10 @@ interface Recorded {
     runId: string;
     afterSequence: number;
   }>;
+  // Each task read that asked for a turn (the Log page's address names one).
+  taskTurnReads: Array<{ taskId: string; turn: string }>;
+  // Each read of a long task's earlier turns: the turn they come before.
+  earlierReads: Array<{ taskId: string; before: string; limit: number }>;
 }
 
 // What a page listens to on the live connection (live=1).
@@ -582,7 +631,18 @@ test.describe("Code opens on the request box, like Claude Code and Codex", () =>
     await expect(
       repositories.filter({ hasText: "payments-worker" }),
     ).toContainText("Not connected");
-    await page.getByTestId("code-repository-picker-search").fill("store");
+    /*
+     * The server searches names, "organization/name" and descriptions
+     * (#10764): "store" finds storefront-web by its name, and checkout-api
+     * by its description, "The checkout and payment API behind the store.".
+     */
+    const search: Locator = page.getByTestId("code-repository-picker-search");
+    await search.fill("store");
+    await expect(repositories).toHaveCount(2);
+    await expect(repositories.filter({ hasText: "checkout-api" })).toHaveCount(
+      1,
+    );
+    await search.fill("storefront");
     await expect(repositories).toHaveCount(1);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("code-repository-picker-button")).toHaveText(
@@ -927,6 +987,72 @@ test.describe("Code opens on the request box, like Claude Code and Codex", () =>
     ).toBeVisible();
     await expect(page.getByTestId("code-ask")).toHaveCount(0);
     expect((await recorded(page)).reads.repositories).toBe(0);
+  });
+
+  /*
+   * The box sizes itself to its text as it mounts, and on a page whose
+   * styles are still being written (the Tailwind runtime) that read came
+   * before its padding and line height, so its first line - the
+   * placeholder - could sit half hidden until something was typed, as the
+   * AI card's composer did. A floor of its drawn lines keeps it whole: four
+   * on Code's first page, two in a task's reply box.
+   */
+  test("the box opens as tall as it is drawn, its first line whole, and still grows and shrinks with the text", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const expectWholeFromTheStart: (floor: number) => Promise<number> = async (
+      floor: number,
+    ): Promise<number> => {
+      const box: Locator = composerInput(page);
+      await expect(box).toHaveValue("");
+
+      // Nothing of its first line is scrolled out of the box.
+      await expect
+        .poll(async (): Promise<number> => {
+          return box.evaluate((element: Element): number => {
+            const area: HTMLTextAreaElement = element as HTMLTextAreaElement;
+            return area.scrollHeight - area.clientHeight;
+          });
+        })
+        .toBeLessThanOrEqual(0);
+
+      const height: number = await box.evaluate((element: Element): number => {
+        return element.getBoundingClientRect().height;
+      });
+      expect(height).toBeGreaterThanOrEqual(floor - 0.5);
+
+      // It grows with the text, then shrinks back to its floor when cleared.
+      await box.fill("One\nTwo\nThree\nFour\nFive\nSix");
+      await expect
+        .poll(async (): Promise<number> => {
+          return box.evaluate((element: Element): number => {
+            return element.getBoundingClientRect().height;
+          });
+        })
+        .toBeGreaterThan(height);
+      await box.fill("");
+      await expect
+        .poll(async (): Promise<number> => {
+          return box.evaluate((element: Element): number => {
+            return Math.round(element.getBoundingClientRect().height);
+          });
+        })
+        .toBe(Math.round(height));
+
+      return height;
+    };
+
+    // Code's first page: four lines of 28px, 16px over and 8px under them.
+    await openCode(page);
+    await expect(composerInput(page)).toBeEditable();
+    await expectWholeFromTheStart(136);
+
+    // A task's reply box: two lines of 24px, 14px over and 8px under them.
+    await openTask(page, TASK.retries);
+    await expect(composerInput(page)).toBeEditable();
+    await expectWholeFromTheStart(70);
   });
 });
 
@@ -1721,7 +1847,9 @@ test.describe("repositories beyond GitHub: GitLab, Forgejo or Gitea, any Git ser
     );
     /*
      * More settings holds only what GitLab has, in GitLab's word: production
-     * review among it, on as the repository connected.
+     * review among it, on as the repository connected. Folded, it names the
+     * first four and counts the rest: the Sensitive Data Check (#10376) and
+     * the reviews' LLM provider.
      */
     const moreSettings: Locator = page.getByTestId(
       "code-repository-more-settings",
@@ -1731,8 +1859,10 @@ test.describe("repositories beyond GitHub: GitLab, Forgejo or Gitea, any Git ser
       "Runner",
       "Merge Requests",
       "Production Review Comment",
-      "Production Review LLM Provider",
     ]);
+    await expect(moreSettings.getByTestId("folded-section-more")).toHaveText(
+      "2 more",
+    );
     await expect(
       page.getByTestId("code-repository-github-commands"),
     ).toHaveCount(0);
@@ -2433,7 +2563,7 @@ test.describe("a repository's settings", () => {
     ]);
     await expect(
       moreSettings(page).getByTestId("folded-section-more"),
-    ).toHaveText("3 more");
+    ).toHaveText("4 more");
     // Nothing folded is in sight: the page is the repository and the fold.
     await expect(commandsSwitch(page)).toBeHidden();
     await expect(page.getByTestId("code-repository-runner")).toBeHidden();
@@ -2459,6 +2589,7 @@ test.describe("a repository's settings", () => {
       "Pull Requests",
       "GitHub Trigger Label",
       "Production Review Comment",
+      "Sensitive Data Check",
       "Production Review LLM Provider",
     ]);
     await expect(
@@ -2819,19 +2950,166 @@ test.describe("a repository's page: ask AI", () => {
     await expect(
       rows.nth(1).getByTestId("code-task-row-repository"),
     ).toHaveCount(0);
-    // The facts read apart, a dot between each.
+    /*
+     * The facts read apart, a dot between each: who asked, when, how long
+     * AI worked on it and its pull request. The number is held to its
+     * unit by a no-break space (#8669), which a pattern matches as written.
+     */
     await expect(
       rows
         .nth(1)
         .getByTestId("code-task-row-meta")
         .getByTestId("code-meta-dot"),
-    ).toHaveCount(2);
+    ).toHaveCount(3);
+    await expect(rows.nth(1).getByTestId("code-task-row-duration")).toHaveText(
+      new RegExp(`^worked \\d+${NO_BREAK_SPACE}minutes?$`),
+    );
 
     await expectNoSidewaysScroll(page);
     await screenshot(page, testInfo, "code-repository");
 
     await rows.nth(1).getByRole("link").click();
     await expect(page).toHaveURL(taskPath(TASK.retries));
+  });
+
+  /*
+   * The task list's filters, with how many tasks each shows, and its search:
+   * a search that matches nothing says so under the filters and keeps the
+   * list - the page once took it for a repository with no task and hid the
+   * list, the search with it.
+   */
+  test("its tasks filter and search; a search that matches nothing keeps the list", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openRepository(page, REPOSITORY.checkout);
+
+    const list: Locator = page.getByTestId("code-tasks");
+    const rows: Locator = list.getByTestId("code-task-row");
+    await expect(rows).toHaveCount(6);
+    await expect(page.getByTestId("code-tasks-count")).toHaveText("6");
+    const pills: Locator = page
+      .getByRole("group", { name: "Filter tasks" })
+      .getByRole("button");
+    await expect(pills).toHaveText([
+      "All6",
+      "In progress1",
+      "Waiting for you1",
+      "Pull request open1",
+      "Failed1",
+      "Done2",
+    ]);
+
+    await page.getByTestId("code-task-filter-failed").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("Upgrade express to version 5");
+    await expect(page.getByTestId("code-task-filter-failed")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    // Why it failed is on its row, under its facts.
+    await expect(rows.first().getByTestId("code-task-row-error")).toHaveText(
+      "npm run build still failed after 2 repair attempts: 14 type errors in src/routes.",
+    );
+
+    await page.getByTestId("code-task-filter-all").click();
+    await expect(rows).toHaveCount(6);
+    // A task's number finds it, "#8" as well as "8".
+    await page.getByTestId("code-task-list-search").fill("#8");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText(
+      "Rename the Order model to Purchase everywhere",
+    );
+
+    await page.getByTestId("code-task-list-search").fill("nothing like this");
+    await expect(page.getByTestId("code-task-list-no-match")).toContainText(
+      "No tasks match.",
+    );
+    // Still the list of a repository with tasks: its search, its count.
+    await expect(list).toBeVisible();
+    await expect(page.getByTestId("code-task-list-search")).toHaveValue(
+      "nothing like this",
+    );
+    await expect(page.getByTestId("code-tasks-count")).toHaveText("6");
+    await expect(page.getByTestId("code-examples")).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-repository-search-none");
+
+    await page.getByTestId("code-task-list-search-clear").click();
+    await expect(rows).toHaveCount(6);
+    const queries: Recorded["listQueries"] = (await recorded(page)).listQueries;
+    expect(queries[queries.length - 1]).toEqual({ filter: "all", search: "" });
+  });
+
+  /*
+   * A failed or stopped request says so on its row, with Try again; the
+   * rows picked are tried again together, and the list says how it went.
+   * A row with no box keeps the box's place, so every row's mark and title
+   * start in one column.
+   */
+  test("failed and stopped tasks are picked and tried again together", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openRepository(page, REPOSITORY.checkout);
+
+    const rows: Locator = page.getByTestId("code-task-row");
+    await expect(rows).toHaveCount(6);
+    const failed: Locator = rows.filter({
+      hasText: "Upgrade express to version 5",
+    });
+    const stopped: Locator = rows.filter({
+      hasText: "Rename the Order model to Purchase everywhere",
+    });
+    await expect(failed.getByTestId("code-task-row-state")).toHaveText(
+      "Failed",
+    );
+    // A stopped task with Try again says why the button is there.
+    await expect(stopped.getByTestId("code-task-row-state")).toHaveText(
+      "Stopped",
+    );
+    await expect(page.getByTestId("code-task-row-retry-button")).toHaveCount(2);
+
+    // Every row's title starts where the others' do.
+    const starts: Array<number> = [];
+    for (let index: number = 0; index < 6; index++) {
+      const box: { x: number } | null = await rows
+        .nth(index)
+        .getByTestId("code-task-row-title")
+        .boundingBox();
+      starts.push(Math.round(box ? box.x : -1));
+    }
+    expect(new Set(starts).size).toBe(1);
+
+    if (isPhone(testInfo)) {
+      // On a phone, Try again sits under the row's words, where its title starts.
+      const [title, button] = await boxesInOneFrame([
+        failed.getByTestId("code-task-row-title"),
+        failed.getByTestId("code-task-row-retry-button"),
+      ]);
+      expect(title && button).toBeTruthy();
+      expect(Math.abs(button!.x - title!.x)).toBeLessThanOrEqual(1);
+      expect(button!.y).toBeGreaterThan(title!.y + title!.height);
+    }
+
+    await failed.getByTestId("code-task-row-select").check();
+    await stopped.getByTestId("code-task-row-select").check();
+    const bulk: Locator = page.getByTestId("code-task-list-bulk");
+    await expect(bulk.getByRole("status")).toHaveText("2 selected");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-repository-retry-selected");
+
+    await bulk.getByTestId("code-task-list-retry-selected").click();
+    await expect(page.getByTestId("code-task-list-retry-result")).toHaveText(
+      "Trying 2 tasks again.",
+    );
+    expect((await recorded(page)).retryManys).toEqual([
+      [TASK.failed, TASK.stopped],
+    ]);
+    // Each is at work again: nothing left to try again.
+    await expect(page.getByTestId("code-task-row-retry-button")).toHaveCount(0);
   });
 
   /*
@@ -3239,7 +3517,7 @@ test.describe("a repository's page: ask AI", () => {
     await expect(notice).toContainText("AI is turned off for this project.");
     await expect(notice.getByTestId("code-blocker-fix")).toHaveCount(0);
     await expect(notice.getByTestId("code-blocker-who-can")).toHaveText(
-      "A project owner or someone with Manage Billing can turn AI on in Project Settings → AI → AI Features.",
+      "A Project Owner or someone with Manage Billing can turn AI on in Project Settings → AI → AI Features.",
     );
     // A box that cannot send says nothing about how to send.
     await expect(page.getByTestId("code-composer-keys")).toHaveCount(0);
@@ -3282,7 +3560,7 @@ test.describe("a repository's page: ask AI", () => {
       "NoPermission",
     );
     await expect(page.getByTestId("code-blocker")).toContainText(
-      "ask a project admin for it",
+      "ask a Project Admin for it",
     );
     await expect(composerInput(page)).toHaveCount(0);
     await expect(page.getByTestId("code-task-row")).toHaveCount(6);
@@ -4085,9 +4363,9 @@ test.describe("a task OneUptime started on its own, from slow code it found", ()
     );
 
     // The request sits under why, inside the same message.
-    const [why, request] = await Promise.all([
-      origin.locator("p").first().boundingBox(),
-      origin.getByTestId("code-turn-request-message").boundingBox(),
+    const [why, request] = await boxesInOneFrame([
+      origin.locator("p").first(),
+      origin.getByTestId("code-turn-request-message"),
     ]);
 
     expect(why).not.toBeNull();
@@ -4101,6 +4379,848 @@ test.describe("a task OneUptime started on its own, from slow code it found", ()
 
     await expectNoSidewaysScroll(page);
     await screenshot(page, testInfo, "code-task-started-by-oneuptime");
+  });
+});
+
+/*
+ * Issue #6529: a task kept open as a working thread passed 200 turns, and
+ * its page stopped at turn 200 - the newest turns, the one AI was working
+ * on among them, were not shown. A long task's page now holds its first
+ * turn and its newest 199 (MAX_TURNS_PER_TASK), and says how many turns
+ * are not shown between them. The fixture reads a task as the server does
+ * (long=1: 207 turns, so 7 are not shown).
+ */
+test.describe("a task of more than 200 turns", () => {
+  test("its page shows the first turn, a line saying how many turns are not shown, then the newest - and the top counts every turn", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openTask(page, LONG_TASK_ID, "long=1");
+
+    const notShown: Locator = page.getByTestId("code-task-turns-not-shown");
+    const requests: Locator = page.getByTestId("code-turn-request-message");
+
+    await expect(
+      notShown.getByTestId("code-task-turns-not-shown-divider"),
+    ).toHaveText("7 earlier turns are not shown");
+    await expect(notShown).toHaveCount(1);
+    // Under the line, what opens them (#7128).
+    await expect(
+      notShown.getByTestId("code-task-show-earlier-turns"),
+    ).toHaveText("Show earlier turns");
+    // One item of the list each, in order: the first turn, the line, turn 9.
+    expect(
+      await page
+        .getByTestId("code-task-turns")
+        .evaluate((list: Element): Array<string | null> => {
+          return Array.from(list.children)
+            .slice(0, 5)
+            .map((item: Element): string | null => {
+              return item.getAttribute("data-testid");
+            });
+        }),
+    ).toEqual([
+      "code-turn-request",
+      "code-turn-reply",
+      "code-task-turns-not-shown",
+      "code-turn-request",
+      "code-turn-reply",
+    ]);
+    await expect(requests).toHaveCount(200);
+    await expect(turnReplies(page)).toHaveCount(200);
+
+    // What the task is about stays on top.
+    await expect(requests.first()).toContainText(
+      "Move checkout-api's handlers to the new error format",
+    );
+    await expect(turnReplies(page).first()).toContainText(
+      "I opened pull request #402",
+    );
+    await expect(requests.nth(1)).toHaveText("Now the inventory handler.");
+    // The newest turn - past where the page used to stop - is the last one.
+    await expect(requests.last()).toHaveText(
+      "Check the sessions handler against the new lint rule for errors.",
+    );
+    await expect(turnReplies(page).last()).toContainText(
+      "Nothing needed changing.",
+    );
+
+    /*
+     * The top counts every turn: 12 hours 3 minutes of work with the 7
+     * turns not shown (11 hours 37 minutes without them). A reply pushes to
+     * the pull request a later turn opened, #455.
+     */
+    await expect(page.getByTestId("code-task-work-time")).toHaveText(
+      "worked 12 hours, 3 minutes",
+    );
+    await expect(page.getByTestId("code-task-composer-footer")).toHaveText(
+      "Changes you ask for are pushed to pull request #455.",
+    );
+
+    // The line runs either side of its words, on a phone as well.
+    const lines: Locator = notShown.getByTestId(
+      "code-task-turns-not-shown-divider-line",
+    );
+    await expect(lines).toHaveCount(2);
+    for (const line of await lines.all()) {
+      expect((await line.boundingBox())!.width).toBeGreaterThanOrEqual(24);
+    }
+    await expectNoSidewaysScroll(page);
+
+    // Seen where it sits: under the first turn, above turn 9.
+    await notShown.scrollIntoViewIfNeeded();
+    await fs.mkdir(SCREENSHOTS, { recursive: true });
+    await page.screenshot({
+      path: path.join(
+        SCREENSHOTS,
+        `code-task-turns-not-shown-${testInfo.project.name}.png`,
+      ),
+      animations: "disabled",
+    });
+  });
+
+  /*
+   * The reply makes the task 208 turns, so its next read sends turns 10 to
+   * 208: turn 9, which the reader saw, is no longer sent. It stays where
+   * it was (#7128) - nothing the reader sees goes away under them - so the
+   * line still says 7.
+   */
+  test("a reply goes at the end, in view, and the turn it moves out of the newest 199 stays where it was", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await openTask(page, LONG_TASK_ID, "long=1");
+    const divider: Locator = page.getByTestId(
+      "code-task-turns-not-shown-divider",
+    );
+    await expect(divider).toHaveText("7 earlier turns are not shown");
+    // Read first, as a person does: AI's replies are drawn.
+    await expect(turnReplies(page).last()).toContainText(
+      "Nothing needed changing.",
+    );
+    // At the top of the page, where a task opens, by its first turn.
+    expect((await scrollPosition(page)).scrollY).toBe(0);
+
+    /*
+     * Sent from the reply box held at the bottom of the window, 199 turns
+     * above the end of the page: the page goes to its end, where the
+     * reply is drawn.
+     */
+    await composerInput(page).fill("Now the ledger handler.");
+    await sendButton(page).click();
+
+    const requests: Locator = page.getByTestId("code-turn-request-message");
+    await expect(requests.last()).toHaveText("Now the ledger handler.");
+    // Turn 208: the newest 199 start at turn 10, and turn 9 stays.
+    await expect(requests).toHaveCount(201);
+    await expect(divider).toHaveText("7 earlier turns are not shown");
+    await expect(requests.nth(1)).toHaveText("Now the inventory handler.");
+    await expect(requests.nth(2)).toHaveText("Now the receipts handler.");
+    await expect(requests.last()).toBeInViewport();
+    expect((await recorded(page)).replies).toEqual([
+      {
+        taskId: LONG_TASK_ID,
+        message: "Now the ledger handler.",
+        context: [],
+      },
+    ]);
+  });
+
+  /*
+   * The page's Tailwind runs in the browser: it writes the styles of
+   * elements it has not drawn before just after React draws them, before
+   * the next frame. A reply sent as this task opened - its replies'
+   * Markdown coming in with the reply - was drawn some 1,100 pixels under
+   * the window, the page short of its end, so AI's steps were not followed
+   * either. Here the conversation grows 1,100 pixels at its end the same
+   * way, the moment the reply is drawn.
+   */
+  test("a reply ends at the end of the page even when more lays out just after it is drawn", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await openTask(page, LONG_TASK_ID, "long=1");
+    await expect(turnReplies(page).last()).toContainText(
+      "Nothing needed changing.",
+    );
+
+    await page.evaluate((): void => {
+      const list: HTMLElement | null = document.querySelector(
+        "[data-testid='code-task-turns']",
+      );
+      const observer: MutationObserver = new MutationObserver((): void => {
+        if (list && list.textContent?.includes("Now the ledger handler.")) {
+          observer.disconnect();
+          list.style.paddingBottom = "1100px";
+        }
+      });
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    });
+
+    await composerInput(page).fill("Now the ledger handler.");
+    await sendButton(page).click();
+
+    await expect(
+      page.getByTestId("code-turn-request-message").last(),
+    ).toHaveText("Now the ledger handler.");
+    await expect(page.getByTestId("code-task-turns")).toHaveCSS(
+      "padding-bottom",
+      "1100px",
+    );
+    // At its end, 1,100 pixels further down than where the reply was drawn.
+    await expect
+      .poll(async (): Promise<number> => {
+        const position: { scrollY: number; maxScrollY: number } =
+          await scrollPosition(page);
+        return position.maxScrollY - position.scrollY;
+      })
+      .toBeLessThanOrEqual(1);
+    expect((await scrollPosition(page)).maxScrollY).toBeGreaterThan(60000);
+  });
+
+  test("its Log numbers each turn where it stands in the task: Turn 1, then Turn 9", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await page.goto(
+      `${taskPath(LONG_TASK_ID)}/log?long=1&turn=${LONG_TASK_ID}`,
+    );
+
+    const picker: Locator = page.getByTestId("code-task-log-turn-picker");
+    await expect(picker).toContainText("Turn 1");
+
+    await picker.getByRole("combobox").click();
+    const options: Locator = page.getByRole("option");
+    // The 200 turns the task's page shows, and the line between them.
+    await expect(options).toHaveCount(201);
+    await expect(options.nth(0)).toContainText("Turn 1");
+    /*
+     * Where the conversation draws its line, the picker says the same, on
+     * a line that is never picked: Turn 1, then Turn 9, is the task's own
+     * numbering, not turns gone missing.
+     */
+    await expect(options.nth(1)).toHaveText("7 earlier turns are not shown");
+    await expect(options.nth(1)).toHaveAttribute("aria-disabled", "true");
+    await expect(options.nth(2)).toContainText("Turn 9");
+    await expect(options.last()).toContainText("Turn 207");
+
+    await options.nth(2).click();
+    await expect(page).toHaveURL(
+      `${taskPath(LONG_TASK_ID)}/log?turn=${LONG_TASK_TURN_9}`,
+    );
+    await expect(picker).toContainText("Turn 9");
+  });
+
+  /*
+   * Issue #7130: a Log link can name a turn the task's page no longer
+   * shows - shared in chat, or bookmarked when the task was shorter. The
+   * page showed the task's first turn as if it were the one linked. It
+   * asks for the turn by name now, shows its record, and lists it at its
+   * place, with a line either side: Turn 1, 3 not shown, Turn 5, 3 not
+   * shown, Turn 9.
+   */
+  test("a link to a turn its page does not show opens that turn, listed at its place", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await page.goto(
+      `${taskPath(LONG_TASK_ID)}/log?long=1&turn=${LONG_TASK_TURN_5}`,
+    );
+
+    const picker: Locator = page.getByTestId("code-task-log-turn-picker");
+    const firstStep: Locator = page
+      .getByTestId("code-task-log-entry-message")
+      .first();
+    await expect(picker).toContainText("Turn 5 ·");
+    // Turn 5's own record: it read the orders handler first.
+    await expect(firstStep).toHaveText("src/handlers/orders.ts");
+    await expect(
+      page.getByTestId("code-task-log-turn-not-of-task"),
+    ).toHaveCount(0);
+    // Asked for by name, once.
+    expect((await recorded(page)).taskTurnReads).toEqual([
+      { taskId: LONG_TASK_ID, turn: LONG_TASK_TURN_5 },
+    ]);
+
+    await picker.getByRole("combobox").click();
+    const options: Locator = page.getByRole("option");
+    // The 200 turns the page shows, turn 5, and a line either side of it.
+    await expect(options).toHaveCount(203);
+    await expect(options.nth(0)).toContainText("Turn 1 ·");
+    await expect(options.nth(1)).toHaveText("3 earlier turns are not shown");
+    await expect(options.nth(1)).toHaveAttribute("aria-disabled", "true");
+    await expect(options.nth(2)).toContainText("Turn 5 ·");
+    await expect(options.nth(2)).toContainText("Now the orders handler.");
+    await expect(options.nth(3)).toHaveText("3 earlier turns are not shown");
+    await expect(options.nth(3)).toHaveAttribute("aria-disabled", "true");
+    await expect(options.nth(4)).toContainText("Turn 9 ·");
+    await expect(options.last()).toContainText("Turn 207 ·");
+    await screenshot(page, testInfo, "code-task-log-linked-turn-picker");
+
+    // Turn 9, then back to turn 5: one pick each, with nothing read again.
+    const taskReads: number = (await recorded(page)).reads.task;
+    await options.nth(4).click();
+    await expect(page).toHaveURL(
+      `${taskPath(LONG_TASK_ID)}/log?turn=${LONG_TASK_TURN_9}`,
+    );
+    await expect(picker).toContainText("Turn 9 ·");
+    await expect(firstStep).toHaveText("src/handlers/inventory.ts");
+
+    await picker.getByRole("combobox").click();
+    await expect(options.nth(2)).toContainText("Turn 5 ·");
+    await options.nth(2).click();
+    await expect(page).toHaveURL(
+      `${taskPath(LONG_TASK_ID)}/log?turn=${LONG_TASK_TURN_5}`,
+    );
+    await expect(picker).toContainText("Turn 5 ·");
+    await expect(firstStep).toHaveText("src/handlers/orders.ts");
+    expect((await recorded(page)).reads.task).toBe(taskReads);
+  });
+
+  /*
+   * Issue #7130: a Log link whose turn is a run of another task - its id
+   * pasted into the wrong task's address - showed that run's record under
+   * this task's name. The page shows this task's first turn instead, and
+   * says so until another turn is picked.
+   */
+  test("a link to another task's turn shows this task's first turn, and says so", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await page.goto(
+      `${taskPath(LONG_TASK_ID)}/log?long=1&turn=${TASK.retries}`,
+    );
+
+    const notice: Locator = page.getByTestId("code-task-log-turn-not-of-task");
+    const picker: Locator = page.getByTestId("code-task-log-turn-picker");
+    await expect(notice).toContainText("That turn is not part of this task");
+    await expect(notice).toContainText(
+      "The task's first turn is shown instead.",
+    );
+    await expect(picker).toContainText("Turn 1 ·");
+    // This task's first turn: it read src/errors.ts first.
+    await expect(
+      page.getByTestId("code-task-log-entry-message").first(),
+    ).toHaveText("src/errors.ts");
+    // Never the other task's record, which starts at src/payments/client.ts.
+    await expect(page.getByText("src/payments/client.ts")).toHaveCount(0);
+    expect((await recorded(page)).taskTurnReads).toEqual([
+      { taskId: LONG_TASK_ID, turn: TASK.retries },
+    ]);
+    await screenshot(page, testInfo, "code-task-log-turn-not-of-task");
+
+    // A turn picked: the address names one of the task's, so the notice goes.
+    await picker.getByRole("combobox").click();
+    await page.getByRole("option").nth(2).click();
+    await expect(page).toHaveURL(
+      `${taskPath(LONG_TASK_ID)}/log?turn=${LONG_TASK_TURN_9}`,
+    );
+    await expect(picker).toContainText("Turn 9 ·");
+    await expect(notice).toHaveCount(0);
+
+    /*
+     * A link cut short when it was pasted - turn 5's id without its last
+     * part - names no run at all: the first turn, said so as well, with
+     * no turn asked for.
+     */
+    await page.goto(
+      `${taskPath(LONG_TASK_ID)}/log?long=1&turn=${LONG_TASK_TURN_5.slice(0, 23)}`,
+    );
+    await expect(notice).toContainText("That turn is not part of this task");
+    await expect(picker).toContainText("Turn 1 ·");
+    await expect(
+      page.getByTestId("code-task-log-entry-message").first(),
+    ).toHaveText("src/errors.ts");
+    expect((await recorded(page)).taskTurnReads).toEqual([]);
+  });
+
+  /*
+   * What was asked under each turn in the picker is as its person wrote it
+   * - English, on an Arabic page. Laid out right to left with the page,
+   * "Now the orders handler." came out as ".Now the orders handler". It
+   * reads left to right now, its full stop at its end, at the page's start.
+   */
+  test("Arabic: the linked turn's request in the picker reads the way it was written", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await page.goto(
+      `${taskPath(LONG_TASK_ID)}/log?long=1&lang=ar&turn=${LONG_TASK_TURN_5}`,
+    );
+    /*
+     * Read once the page has its language: Arabic is a chunk of its own,
+     * loaded after the page's load event (#8366).
+     */
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+
+    const picker: Locator = page.getByTestId("code-task-log-turn-picker");
+    await expect(picker).toContainText("الجولة 5 ·");
+    await picker.getByRole("combobox").click();
+
+    const linked: Locator = page.getByRole("option").nth(2);
+    await expect(linked).toContainText("الجولة 5 ·");
+    const asked: Locator = linked.getByTestId("dropdown-option-description");
+    await expect(asked).toHaveText("Now the orders handler.");
+    await expect(asked).toHaveAttribute("dir", "ltr");
+    expect(
+      await asked.evaluate((element: Element): string => {
+        return window.getComputedStyle(element).direction;
+      }),
+    ).toBe("ltr");
+
+    // At the page's start - the right - under the turn's Arabic name.
+    const [askedBox, nameBox] = await boxesInOneFrame([
+      asked,
+      linked.getByTestId("dropdown-option-label"),
+    ]);
+    expect(
+      Math.abs(askedBox!.x + askedBox!.width - (nameBox!.x + nameBox!.width)),
+    ).toBeLessThan(2);
+    await screenshot(page, testInfo, "code-task-log-linked-turn-picker-ar");
+  });
+
+  test("German: the line and the work time in the reader's language", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await openTask(page, LONG_TASK_ID, "long=1&lang=de");
+
+    await expect(
+      page.getByTestId("code-task-turns-not-shown-divider"),
+    ).toHaveText("7 frühere Durchgänge werden nicht angezeigt");
+    await expect(page.getByTestId("code-task-show-earlier-turns")).toHaveText(
+      "Frühere Durchgänge anzeigen",
+    );
+    await expect(page.getByTestId("code-task-work-time")).toHaveText(
+      "12 Stunden, 3 Minuten gearbeitet",
+    );
+  });
+
+  /*
+   * Issue #7128: the turns a long task's page does not show could not be
+   * opened at all. Show earlier turns, under the line, reads the 50 just
+   * before the oldest turn shown and draws them under the line, which
+   * stays with a smaller count - the page does not move, and the button
+   * keeps the focus - until none is left, when the turns take the line's
+   * place and the first of them the focus: the task opened back to turn
+   * 2. The Log page's picker lists them too, each at its place.
+   */
+  test("Show earlier turns draws them under the line, 50 at a time, where the reader is - back to turn 2 - and the Log lists them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openTask(page, LONG_TASK_ID, "long=2");
+
+    const notShown: Locator = page.getByTestId("code-task-turns-not-shown");
+    const divider: Locator = notShown.getByTestId(
+      "code-task-turns-not-shown-divider",
+    );
+    const show: Locator = notShown.getByTestId("code-task-show-earlier-turns");
+    const requests: Locator = page.getByTestId("code-turn-request-message");
+
+    // 260 turns: the first, the line, then turns 62 to 260.
+    await expect(divider).toHaveText("60 earlier turns are not shown");
+    await expect(requests).toHaveCount(200);
+    await expect(requests.nth(1)).toHaveText(
+      "Log the subscriptions handler's errors at warn, with the request's id.",
+    );
+
+    /*
+     * The page above the line drawn: the first turn's reply is Markdown,
+     * drawn once its chunk has loaded (LazyMarkdownViewer) in place of two
+     * shorter grey lines, and the line moves down as it is. Scrolled to
+     * before that, the line - and turn 2 after it - ended up under the
+     * window.
+     */
+    await expect(turnReplies(page).first()).toContainText("Done for payments:");
+
+    // Pressed from the keyboard, where the reader scrolled to it.
+    await notShown.scrollIntoViewIfNeeded();
+    await show.focus();
+    const lineAt: number = (await notShown.boundingBox())!.y;
+    const scrolledTo: number = (await scrollPosition(page)).scrollY;
+    await page.keyboard.press("Enter");
+
+    // Turns 12 to 61 under the line, which says 10 now; nothing moved.
+    await expect(requests).toHaveCount(250);
+    await expect(divider).toHaveText("10 earlier turns are not shown");
+    await expect(requests.nth(1)).toHaveText("Now the customers handler.");
+    expect(Math.abs((await notShown.boundingBox())!.y - lineAt)).toBeLessThan(
+      2,
+    );
+    expect((await scrollPosition(page)).scrollY).toBe(scrolledTo);
+    await expect(show).toBeFocused();
+
+    await page.keyboard.press("Enter");
+
+    // Turns 2 to 11: none is left, and turn 2 takes the line's place.
+    await expect(requests).toHaveCount(260);
+    await expect(notShown).toHaveCount(0);
+    await expect(requests.nth(1)).toHaveText("Now the carts handler.");
+    await expect(
+      page.locator(
+        `li[data-testid="code-turn-request"][data-turn-id="${LONG_TASK_TURN_2}"]`,
+      ),
+    ).toBeFocused();
+    await expect(requests.nth(1)).toBeInViewport();
+    expect((await scrollPosition(page)).scrollY).toBe(scrolledTo);
+    expect((await recorded(page)).earlierReads).toEqual([
+      { taskId: LONG_TASK_ID, before: LONG_TASK_TURN_62, limit: 50 },
+      { taskId: LONG_TASK_ID, before: LONG_TASK_TURN_12, limit: 50 },
+    ]);
+    await expectNoSidewaysScroll(page);
+
+    // Turn 30's Log: its picker lists every turn now, with no line.
+    await page
+      .locator(
+        `li[data-testid="code-turn-reply"][data-turn-id="${LONG_TASK_TURN_30}"]`,
+      )
+      .getByRole("link", { name: "Log" })
+      .click();
+    await expect(page).toHaveURL(
+      `${taskPath(LONG_TASK_ID)}/log?turn=${LONG_TASK_TURN_30}`,
+    );
+    const picker: Locator = page.getByTestId("code-task-log-turn-picker");
+    await expect(picker).toContainText("Turn 30 ·");
+    await picker.getByRole("combobox").click();
+    const options: Locator = page.getByRole("option");
+    await expect(options).toHaveCount(260);
+    await expect(options.nth(1)).toContainText("Turn 2 ·");
+    await expect(options.nth(29)).toContainText("Turn 30 ·");
+    await expect(options.last()).toContainText("Turn 260 ·");
+  });
+
+  // A read that fails is said under the line, which keeps its button.
+  test("earlier turns that cannot be read are said so under the line, with the button to try again", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await openTask(page, LONG_TASK_ID, "long=1&fail=earlier");
+
+    const notShown: Locator = page.getByTestId("code-task-turns-not-shown");
+    await notShown.getByTestId("code-task-show-earlier-turns").click();
+
+    await expect(
+      notShown.getByTestId("code-task-show-earlier-turns-error"),
+    ).toContainText(
+      "The earlier turns could not be read right now. Try again in a moment.",
+    );
+    await expect(
+      notShown.getByTestId("code-task-turns-not-shown-divider"),
+    ).toHaveText("7 earlier turns are not shown");
+    await expect(
+      notShown.getByTestId("code-task-show-earlier-turns"),
+    ).toBeEnabled();
+    await expect(page.getByTestId("code-turn-request-message")).toHaveCount(
+      200,
+    );
+  });
+
+  /*
+   * Issue #7129: a long task opens at its top - what it is and how it
+   * stands - and its newest turn, the one people come for, is two hundred
+   * turns below. While the newest turn is out of view, Jump to newest
+   * floats above the reply box; it takes the reader there and goes, and
+   * comes back when they scroll up to read. Opening never moves the page.
+   */
+  test("a long task opens at its top, and Jump to newest takes the reader to its newest turn", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openTask(page, LONG_TASK_ID, "long=1");
+    await expect(turnReplies(page).last()).toContainText(
+      "Nothing needed changing.",
+    );
+
+    const jump: Locator = page.getByTestId("code-task-jump-to-newest-button");
+    await expect(jump).toBeVisible();
+    await expect(jump).toHaveText("Jump to newest");
+    expect((await scrollPosition(page)).scrollY).toBe(0);
+    // Above the reply box, never over what is typed in it.
+    const [jumpBox, footerBox] = await boxesInOneFrame([
+      jump,
+      page.getByTestId("code-task-footer"),
+    ]);
+    expect(jumpBox && footerBox).toBeTruthy();
+    expect(jumpBox!.y + jumpBox!.height).toBeLessThanOrEqual(footerBox!.y);
+    await expectNoSidewaysScroll(page);
+    await fs.mkdir(SCREENSHOTS, { recursive: true });
+    await page.screenshot({
+      path: path.join(
+        SCREENSHOTS,
+        `code-task-jump-to-newest-${testInfo.project.name}.png`,
+      ),
+      animations: "disabled",
+    });
+
+    await jump.click();
+
+    // At the newest turn - AI's reply, read from its first line - and gone.
+    await expect(turnReplies(page).last()).toBeInViewport();
+    await expect(jump).toHaveCount(0);
+    expect((await scrollPosition(page)).scrollY).toBeGreaterThan(10000);
+
+    // Scrolled up to read: the page stays there, with the button back.
+    await page.evaluate((): void => {
+      window.scrollBy(0, -4000);
+    });
+    await expect(jump).toBeVisible();
+    const readingAt: number = (await scrollPosition(page)).scrollY;
+    await page.waitForTimeout(500);
+    expect((await scrollPosition(page)).scrollY).toBe(readingAt);
+  });
+});
+
+/*
+ * Issue #6509: a fix OneUptime started on its own - from an exception, an
+ * insight or an investigation - that failed could not be tried again: only
+ * a request could. It is asked again now, with what it started from, as a
+ * turn of its own that says who asked it again - unless it may already have
+ * pushed a branch or opened a pull request, which a new turn could open a
+ * second of: then it says so where Try again would be.
+ */
+test.describe("a fix OneUptime started that failed", () => {
+  test("Try again asks it again with what it started from, said as asked again by the reader - and AI works it", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openTask(page, FIX_TASK.failed, "fixes=1");
+
+    // The finding it started from, then how it failed, with Try again.
+    await expect(page.getByTestId("code-turn-origin")).toContainText(
+      "TypeError: Cannot read properties of null (reading 'code')",
+    );
+    await expect(page.getByTestId("code-turn-try-again-refusal")).toHaveCount(
+      0,
+    );
+    const retry: Locator = page.getByTestId("code-turn-retry");
+    await expect(retry).toHaveText("Try again");
+    await retry.click();
+
+    // A turn of its own, with no words of its own: who asked it again.
+    const askedAgain: Locator = page.getByTestId("code-turn-asked-again");
+    await expect(askedAgain).toContainText(
+      "Ada Lovelace asked OneUptime AI to try again.",
+    );
+    expect((await recorded(page)).retries).toEqual([FIX_TASK.failed]);
+
+    // AI works it, as any turn: to its reply and its pull request.
+    await expect(turnReplies(page).last()).toContainText("Done.", {
+      timeout: 30000,
+    });
+    await expect(page.getByTestId("code-turn-retry")).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-task-fix-asked-again");
+  });
+
+  test("one that may already have opened a pull request is not asked again, and says why where Try again would be", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openTask(page, FIX_TASK.pushed, "fixes=1");
+
+    await expect(page.getByTestId("code-turn-try-again-refusal")).toHaveText(
+      CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+    );
+    await expect(page.getByTestId("code-turn-retry")).toHaveCount(0);
+    // The reply box stays, for what AI should do instead.
+    await expect(composerInput(page)).toBeEditable();
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-task-fix-not-asked-again");
+  });
+
+  test("German: why it is not asked again, in the reader's language", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // What it checks does not depend on the screen's width.
+    test.skip(isPhone(testInfo), "width-independent");
+    await openTask(page, FIX_TASK.pushed, "fixes=1&lang=de");
+
+    const german: string = dashboardWord(
+      "de",
+      CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+    );
+    expect(german).not.toBe(CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE);
+    await expect(page.getByTestId("code-turn-try-again-refusal")).toHaveText(
+      german,
+    );
+  });
+});
+
+/*
+ * Issue #6508: Code's own list of every task offered no Try again, and no
+ * Retry selected - only a repository's page did. It offers both now, on
+ * the rows the reader may try again: a failed or stopped task, a request
+ * or a fix that wrote nothing, in a repository the reader may ask AI in.
+ * Each task picked is asked again in its own repository, and one that
+ * cannot be says why on its own row.
+ */
+test.describe("Retry selected on Code's own list, across repositories", () => {
+  test("the rows that can be tried again - in the repositories the reader may ask AI in - are picked and tried again together", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openCode(page, "fixes=1");
+
+    const rows: Locator = page.getByTestId("code-task-row");
+    await expect(rows).toHaveCount(9);
+    const coupon: Locator = rows.filter({
+      hasText: "TypeError: Cannot read properties of null (reading 'code')",
+    });
+    const failed: Locator = rows.filter({
+      hasText: "Upgrade express to version 5",
+    });
+    const stopped: Locator = rows.filter({
+      hasText: "Rename the Order model to Purchase everywhere",
+    });
+    const refund: Locator = rows.filter({
+      hasText: "RangeError: Invalid refund amount: -0.01",
+    });
+    const elsewhere: Locator = rows.filter({
+      hasText: "Retry payouts the bank rejects for a timeout",
+    });
+
+    await expect(coupon.getByTestId("code-task-row-repository")).toHaveText(
+      "storefront-web",
+    );
+    await expect(elsewhere.getByTestId("code-task-row-repository")).toHaveText(
+      "payments-worker",
+    );
+
+    // Try again and a box to pick: on the three that can be tried again.
+    await expect(page.getByTestId("code-task-row-retry-button")).toHaveCount(3);
+    await expect(page.getByTestId("code-task-row-select")).toHaveCount(3);
+    for (const row of [coupon, failed, stopped]) {
+      await expect(row.getByTestId("code-task-row-retry-button")).toBeVisible();
+    }
+    // Not on a fix that may already have written, nor where AI cannot work.
+    for (const row of [refund, elsewhere]) {
+      await expect(row.getByTestId("code-task-row-state")).toHaveText("Failed");
+      await expect(row.getByTestId("code-task-row-retry-button")).toHaveCount(
+        0,
+      );
+      await expect(row.getByTestId("code-task-row-select")).toHaveCount(0);
+    }
+
+    await coupon.getByTestId("code-task-row-select").check();
+    await failed.getByTestId("code-task-row-select").check();
+    await stopped.getByTestId("code-task-row-select").check();
+    const bulk: Locator = page.getByTestId("code-task-list-bulk");
+    await expect(bulk.getByRole("status")).toHaveText("3 selected");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-retry-selected");
+
+    await bulk.getByTestId("code-task-list-retry-selected").click();
+    await expect(page.getByTestId("code-task-list-retry-result")).toHaveText(
+      "Trying 3 tasks again.",
+    );
+    expect((await recorded(page)).retryManys).toEqual([
+      [FIX_TASK.failed, TASK.failed, TASK.stopped],
+    ]);
+    // Each is at work again: nothing left to try again.
+    await expect(page.getByTestId("code-task-row-retry-button")).toHaveCount(0);
+  });
+
+  test("tasks that changed since the list was read are each said not tried again, with why, on their own rows", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    await openCode(page, "fixes=1");
+
+    const rows: Locator = page.getByTestId("code-task-row");
+    const coupon: Locator = rows.filter({
+      hasText: "TypeError: Cannot read properties of null (reading 'code')",
+    });
+    const failed: Locator = rows.filter({
+      hasText: "Upgrade express to version 5",
+    });
+    const stopped: Locator = rows.filter({
+      hasText: "Rename the Order model to Purchase everywhere",
+    });
+    await expect(page.getByTestId("code-task-row-select")).toHaveCount(3);
+
+    // Since the list was read: Grace tried the upgrade again, and GitHub stopped reaching storefront-web.
+    await page.evaluate(
+      (ids: { taskId: string; repositoryId: string }): void => {
+        const fixture: {
+          tryAgainElsewhere: (taskId: string) => void;
+          disconnect: (repositoryId: string) => void;
+        } = (
+          window as unknown as {
+            __fixture: {
+              tryAgainElsewhere: (taskId: string) => void;
+              disconnect: (repositoryId: string) => void;
+            };
+          }
+        ).__fixture;
+        fixture.tryAgainElsewhere(ids.taskId);
+        fixture.disconnect(ids.repositoryId);
+      },
+      { taskId: TASK.failed, repositoryId: REPOSITORY.web },
+    );
+
+    await coupon.getByTestId("code-task-row-select").check();
+    await failed.getByTestId("code-task-row-select").check();
+    await stopped.getByTestId("code-task-row-select").check();
+    await page
+      .getByTestId("code-task-list-bulk")
+      .getByTestId("code-task-list-retry-selected")
+      .click();
+
+    await expect(page.getByTestId("code-task-list-retry-result")).toHaveText(
+      "Trying 1 task again. 2 tasks could not be tried again: each says why below.",
+    );
+    await expect(
+      failed.getByTestId("code-task-row-not-tried-again"),
+    ).toHaveText(`Not tried again: ${CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE}`);
+    await expect(
+      coupon.getByTestId("code-task-row-not-tried-again"),
+    ).toHaveText(
+      "Not tried again: AI can only work in a GitHub repository connected through the GitHub App, and this one is not. Connect GitHub again from Code.",
+    );
+    await expect(
+      stopped.getByTestId("code-task-row-not-tried-again"),
+    ).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, testInfo, "code-retry-selected-reasons");
   });
 });
 
@@ -5532,7 +6652,7 @@ test.describe("a repository's pull requests, reviewed against production", () =>
     await expect(page.getByTestId("production-review")).toBeVisible();
     await expect(page.getByTestId("production-review-again")).toHaveCount(0);
     await expect(page.getByTestId("production-review-read-only")).toContainText(
-      "You can read this review. Reviewing it again takes permission to edit the repository - ask a project admin for it.",
+      "You can read this review. Reviewing it again takes permission to edit the repository - ask a Project Admin for it.",
     );
 
     // No way to Settings from the reviews page either, nor to ask for one.
@@ -6044,7 +7164,11 @@ test.describe("dark mode and other languages", () => {
     await expect(page.getByTestId("code-task-steps-toggle").first()).toHaveText(
       "7 Schritte · 2 Dateien gelesen · 2 Dateien bearbeitet · 1 Befehl ausgeführt",
     );
-    // A summary that wraps on a phone reads on from the left, not centred.
+    /*
+     * A summary that wraps on a phone reads on from the left, not centred:
+     * text-left, which the reading-direction script (loaded as production
+     * loads it) makes the line's start - the left, on a German page.
+     */
     expect(
       await page
         .getByTestId("code-task-steps-toggle")
@@ -6052,7 +7176,7 @@ test.describe("dark mode and other languages", () => {
         .evaluate((element: Element): string => {
           return window.getComputedStyle(element).textAlign;
         }),
-    ).toBe("left");
+    ).toBe("start");
     await expect(
       page.getByTestId("code-turn-pull-request").first(),
     ).toContainText("Pull Request #418 geöffnet");
@@ -6061,4 +7185,43 @@ test.describe("dark mode and other languages", () => {
       "8 Minuten gearbeitet",
     );
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8366). It imported
+ * German, Japanese and Arabic whole, 23 MB of JSON in every page's scripts,
+ * parsed on every page load of every test. English is in the bundle now, and
+ * each other language a chunk of its own, loaded only by a page drawn in it
+ * (SuiteHelpers/FixtureLocales.js), built as the Dashboard ships it
+ * (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+test.describe("the page's language, loaded as the Dashboard loads it", () => {
+  for (const language of ["en", "de", "ja", "ar"]) {
+    test(`a page in ${language} loads its own locale and no other, in its words`, async ({
+      page,
+    }: {
+      page: Page;
+    }, testInfo: TestInfo) => {
+      test.skip(
+        isPhone(testInfo),
+        "A page loads its language the same at every width.",
+      );
+
+      await expectPageLoadsOnlyItsLanguage(
+        page,
+        {
+          address: (code: string): string => {
+            return code === "en" ? CODE : `${CODE}?lang=${code}`;
+          },
+          ready: (shown: Page, code: string): Locator => {
+            return shown.getByRole("button", {
+              name: dashboardWord(code, "Start task"),
+              exact: true,
+            });
+          },
+        },
+        language,
+      );
+    });
+  }
 });

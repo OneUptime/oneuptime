@@ -74,6 +74,8 @@ import IdentityRateLimit, {
   IdentityRateLimitDecision,
   IdentityRateLimitOutcome,
   IdentityRateLimitScope,
+  SIGN_UP_RATE_LIMITED_MESSAGE,
+  SIGN_UP_UNAVAILABLE_MESSAGE,
   VERIFICATION_EMAIL_RESEND_RATE_LIMITED_MESSAGE,
   VERIFICATION_EMAIL_RESEND_UNAVAILABLE_MESSAGE,
 } from "../../../Server/Middleware/IdentityRateLimit";
@@ -657,6 +659,45 @@ describe("IdentityRateLimit", () => {
 
     it("names the sign-in link bucket with a stable key segment", () => {
       expect(IdentityRateLimitBucket.MagicLink).toBe("magic-link");
+    });
+
+    /*
+     * A hundred and fifty a quarter hour, on BOTH counters. The ask names the
+     * invited address, but its token cannot be guessed, so the account
+     * counter has nothing to hold back and gets the address counter's number
+     * (Types/Accounts/SignUpInvitation).
+     */
+    it("ships the documented sign-up invitation budget", () => {
+      expect(
+        IdentityRateLimit.getBucketConfig(
+          IdentityRateLimitBucket.SignUpInvitation,
+        ),
+      ).toEqual({
+        windowSeconds: 15 * 60,
+        perAccountLimit: 150,
+        perIpLimit: 150,
+      });
+    });
+
+    it("hands the sign-up invitation bucket its own budget, not the login or sign-in link one", () => {
+      const signUpInvitationConfig: ReturnType<
+        typeof IdentityRateLimit.getBucketConfig
+      > = IdentityRateLimit.getBucketConfig(
+        IdentityRateLimitBucket.SignUpInvitation,
+      );
+
+      expect(signUpInvitationConfig).not.toBe(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.Login),
+      );
+      expect(signUpInvitationConfig).not.toBe(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.MagicLink),
+      );
+    });
+
+    it("names the sign-up invitation bucket with a stable key segment", () => {
+      expect(IdentityRateLimitBucket.SignUpInvitation).toBe(
+        "sign-up-invitation",
+      );
     });
   });
 
@@ -1543,7 +1584,13 @@ describe("IdentityRateLimit", () => {
     const SIGN_IN_BUCKETS: Array<IdentityRateLimitBucket> = Object.values(
       IdentityRateLimitBucket,
     ).filter((bucket: IdentityRateLimitBucket) => {
-      return bucket !== IdentityRateLimitBucket.VerificationEmailResend;
+      return (
+        bucket !== IdentityRateLimitBucket.VerificationEmailResend &&
+        bucket !== IdentityRateLimitBucket.SignUp &&
+        // Somebody already signed in, confirming it's them (#10155).
+        bucket !== IdentityRateLimitBucket.Reauthentication &&
+        bucket !== IdentityRateLimitBucket.RefreshToken
+      );
     });
 
     /*
@@ -1568,6 +1615,63 @@ describe("IdentityRateLimit", () => {
       );
     });
 
+    it("words the sign-up refusals about signing up, the same for every address (#9816)", () => {
+      expect(SIGN_UP_RATE_LIMITED_MESSAGE).toBe(
+        "Too many sign-up attempts. Please try again later.",
+      );
+      expect(SIGN_UP_UNAVAILABLE_MESSAGE).toBe(
+        "Unable to sign you up right now. Please try again shortly.",
+      );
+      expect(
+        IdentityRateLimit.getRefusalMessages(IdentityRateLimitBucket.SignUp),
+      ).toEqual({
+        rateLimited: SIGN_UP_RATE_LIMITED_MESSAGE,
+        unavailable: SIGN_UP_UNAVAILABLE_MESSAGE,
+      });
+    });
+
+    it("gives the sign-up bucket a budget of its own, the numbers of /login", () => {
+      const signUp: { windowSeconds: number; perAccountLimit: number } =
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.SignUp);
+
+      expect(signUp).not.toBe(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.Login),
+      );
+      expect(signUp).toEqual(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.Login),
+      );
+    });
+
+    /*
+     * #9989: the request names no account - a code, a verifier and a state -
+     * so both counters get the address budget, as the passkey bucket's do,
+     * on a counter of its own.
+     */
+    it("gives the mobile SSO code bucket a budget of its own, by address", () => {
+      const exchange: {
+        windowSeconds: number;
+        perAccountLimit: number;
+        perIpLimit: number;
+      } = IdentityRateLimit.getBucketConfig(
+        IdentityRateLimitBucket.MobileSsoExchange,
+      );
+
+      expect(IdentityRateLimitBucket.MobileSsoExchange).toBe(
+        "mobile-sso-exchange",
+      );
+      expect(exchange).not.toBe(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.Login),
+      );
+      expect(exchange).not.toBe(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.Passkey),
+      );
+      expect(exchange).toEqual({
+        windowSeconds: 15 * 60,
+        perAccountLimit: 300,
+        perIpLimit: 300,
+      });
+    });
+
     it("knows every sign-in bucket there is", () => {
       /*
        * A floor, so the it.each below cannot pass by iterating nothing. Adding
@@ -1578,15 +1682,39 @@ describe("IdentityRateLimit", () => {
           IdentityRateLimitBucket.Login,
           IdentityRateLimitBucket.TwoFactor,
           IdentityRateLimitBucket.BackupCode,
-          IdentityRateLimitBucket.WebAuthnChallenge,
           IdentityRateLimitBucket.StatusPageLogin,
           IdentityRateLimitBucket.Passkey,
           IdentityRateLimitBucket.MagicLink,
+          // Not a sign-in, but its one caller shows no refusal at all.
+          IdentityRateLimitBucket.SignUpInvitation,
+          // The mobile app redeeming an SSO sign-in's one-time code (#9989).
+          IdentityRateLimitBucket.MobileSsoExchange,
         ]),
       );
       expect(SIGN_IN_BUCKETS).toHaveLength(
-        Object.values(IdentityRateLimitBucket).length - 1,
+        Object.values(IdentityRateLimitBucket).length - 4,
       );
+    });
+
+    it("gives the refresh-token bucket its own per-IP budget and refusal messages", () => {
+      expect(IdentityRateLimitBucket.RefreshToken).toBe("refresh-token");
+      expect(
+        IdentityRateLimit.getBucketConfig(IdentityRateLimitBucket.RefreshToken),
+      ).toEqual({
+        windowSeconds: 15 * 60,
+        perAccountLimit: 300,
+        perIpLimit: 300,
+      });
+      expect(
+        IdentityRateLimit.getRefusalMessages(
+          IdentityRateLimitBucket.RefreshToken,
+        ),
+      ).toEqual({
+        rateLimited:
+          "Too many session refresh requests. Please try again later.",
+        unavailable:
+          "Unable to refresh your session right now. Please try again shortly.",
+      });
     });
 
     it.each(SIGN_IN_BUCKETS)(
@@ -1610,6 +1738,25 @@ describe("IdentityRateLimit", () => {
           "Too many requests for a new verification email. Please try again later.",
         unavailable:
           "Unable to send a verification email right now. Please try again shortly.",
+      });
+    });
+
+    it("answers the reauthentication bucket with its own pair: its person is signed in already", () => {
+      /*
+       * "Too many sign-in attempts" would send somebody who is signed in
+       * looking for a problem they do not have (#10155). The words are the
+       * prompt's own (Types/Accounts/Reauthentication), so the Dashboard
+       * draws them in the reader's language.
+       */
+      expect(
+        IdentityRateLimit.getRefusalMessages(
+          IdentityRateLimitBucket.Reauthentication,
+        ),
+      ).toEqual({
+        rateLimited:
+          "Too many attempts to confirm it's you. Try again in a few minutes.",
+        unavailable:
+          "We could not confirm it's you right now. Try again in a minute.",
       });
     });
 
@@ -1925,6 +2072,147 @@ describe("the sign-in link bucket's configuration", () => {
           IDENTITY_MAGIC_LINK_RATE_LIMIT_WINDOW_SECONDS: value,
           IDENTITY_MAGIC_LINK_RATE_LIMIT_PER_IP_PER_WINDOW: value,
         }).magicLink,
+      ).toEqual({
+        windowSeconds: 900,
+        perAccountLimit: 150,
+        perIpLimit: 150,
+      });
+    },
+  );
+});
+
+/*
+ * The sign-up invitation bucket's budget, from its own settings (POST
+ * /sign-up-invitation). Read once, at module load, so these reload the
+ * module.
+ */
+describe("the sign-up invitation bucket's configuration", () => {
+  type BucketConfigShape = {
+    windowSeconds: number;
+    perAccountLimit: number;
+    perIpLimit: number;
+  };
+
+  type ReloadedConfigs = {
+    signUpInvitation: BucketConfigShape;
+    magicLink: BucketConfigShape;
+    login: BucketConfigShape;
+  };
+
+  interface IdentityRateLimitModule {
+    default: {
+      getBucketConfig: (bucket: IdentityRateLimitBucket) => BucketConfigShape;
+    };
+  }
+
+  const ENV_KEYS: Array<string> = [
+    "IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_WINDOW_SECONDS",
+    "IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW",
+    "IDENTITY_MAGIC_LINK_RATE_LIMIT_PER_IP_PER_WINDOW",
+    "IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW",
+  ];
+
+  const configsUnderEnv: (env: Record<string, string>) => ReloadedConfigs = (
+    env: Record<string, string>,
+  ): ReloadedConfigs => {
+    const previous: Record<string, string | undefined> = {};
+
+    for (const key of ENV_KEYS) {
+      previous[key] = process.env[key];
+
+      const configured: string | undefined = env[key];
+
+      if (configured === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = configured;
+      }
+    }
+
+    let configs: ReloadedConfigs | null = null;
+
+    try {
+      jest.isolateModules((): void => {
+        /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+        const freshModule: IdentityRateLimitModule = require("../../../Server/Middleware/IdentityRateLimit");
+        /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+        configs = {
+          signUpInvitation: freshModule.default.getBucketConfig(
+            IdentityRateLimitBucket.SignUpInvitation,
+          ),
+          magicLink: freshModule.default.getBucketConfig(
+            IdentityRateLimitBucket.MagicLink,
+          ),
+          login: freshModule.default.getBucketConfig(
+            IdentityRateLimitBucket.Login,
+          ),
+        };
+      });
+    } finally {
+      for (const key of ENV_KEYS) {
+        const restored: string | undefined = previous[key];
+
+        if (restored === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = restored;
+        }
+      }
+    }
+
+    if (!configs) {
+      throw new Error("The reloaded module produced no bucket configuration");
+    }
+
+    return configs;
+  };
+
+  it("falls back to the documented defaults when nothing is configured", () => {
+    expect(configsUnderEnv({}).signUpInvitation).toEqual({
+      windowSeconds: 900,
+      perAccountLimit: 150,
+      perIpLimit: 150,
+    });
+  });
+
+  it("reads its window and its limit from its own settings, one limit for both counters", () => {
+    expect(
+      configsUnderEnv({
+        IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_WINDOW_SECONDS: "321",
+        IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW: "7",
+      }).signUpInvitation,
+    ).toEqual({
+      windowSeconds: 321,
+      perAccountLimit: 7,
+      perIpLimit: 7,
+    });
+  });
+
+  it("neither moves with the sign-in link or login settings nor moves them", () => {
+    const signUpInvitation: BucketConfigShape = configsUnderEnv({
+      IDENTITY_MAGIC_LINK_RATE_LIMIT_PER_IP_PER_WINDOW: "1111",
+      IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW: "2222",
+    }).signUpInvitation;
+
+    expect(signUpInvitation.perIpLimit).toBe(150);
+
+    const others: ReloadedConfigs = configsUnderEnv({
+      IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW: "9",
+    });
+
+    expect(others.magicLink.perIpLimit).toBe(150);
+    expect(others.login.perIpLimit).toBe(150);
+  });
+
+  it.each(["0", "-5", "not-a-number", ""])(
+    "ignores an unusable setting (%p) and keeps the default",
+    (value: string) => {
+      expect(
+        configsUnderEnv({
+          IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_WINDOW_SECONDS: value,
+          IDENTITY_SIGN_UP_INVITATION_RATE_LIMIT_PER_IP_PER_WINDOW: value,
+        }).signUpInvitation,
       ).toEqual({
         windowSeconds: 900,
         perAccountLimit: 150,

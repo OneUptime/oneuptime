@@ -2,7 +2,7 @@
 
 Et avbrudd utløser sjelden bare ett varsel. Når primærdatabasen faller ut, slår monitoren for replikeringsforsinkelse ut, monitoren for API-ets feilrate slår ut, og SLO-en for checkoutens ventetid begynner å brenne — tre varsler, ett problem. Å knytte de varslene til hendelsen sier nettopp det: hendelsen er der responsen skjer, og hvert varsel viser hvilken hendelse som forklarer det.
 
-En tilknytting er bare en tilknytting. Varselet beholder sin egen tilstand, sine eiere, vaktpolicyer, notater og sin feed; hendelsen beholder sine. Tilknytting slår ikke sammen og kopierer ingenting, og bekrefter, løser eller demper aldri i seg selv et varsel. (Å erklære en ny hendelse fra varsler er annerledes: den nye hendelsen forhåndsutfylles fra dem, som [beskrevet nedenfor](#erklær-en-hendelse-fra-varsler), og med mindre du fjerner haken på skjemaet, bekreftes varslene mens du erklærer den, noe som stopper eskaleringen deres — se [Bekreft varslene mens du erklærer](#bekreft-varslene-mens-du-erklærer).) To prosjektbrytere, slått på i nye prosjekter, tar de tilknyttede varslene med seg etter hvert som hendelsen bekreftes og løses — se [lenger ned](#hold-varslenes-tilstander-i-takt-med-hendelsen).
+En tilknytting er bare en tilknytting. Varselet beholder sin egen tilstand, sine eiere, vaktpolicyer, notater og sin feed; hendelsen beholder sine. Tilknytting slår ikke sammen og kopierer ingenting, og bekrefter, løser eller demper aldri i seg selv et varsel. (Å erklære en ny hendelse fra varsler er annerledes: den nye hendelsen forhåndsutfylles fra dem og starter med eierne deres, som [beskrevet nedenfor](#erklær-en-hendelse-fra-varsler), og med mindre du fjerner haken på skjemaet, bekreftes varslene mens du erklærer den, noe som stopper eskaleringen deres — se [Bekreft varslene mens du erklærer](#bekreft-varslene-mens-du-erklærer).) To prosjektbrytere, slått på i nye prosjekter, tar de tilknyttede varslene med seg etter hvert som hendelsen bekreftes og løses — se [lenger ned](#hold-varslenes-tilstander-i-takt-med-hendelsen).
 
 :::cards
 - [Knytt varsler til en hendelse](#knytt-varsler-fra-en-hendelse): Fra hendelsen, fra et varsel eller mange på én gang.
@@ -119,11 +119,12 @@ Uansett hvilken du bruker, havner du på det vanlige skjemaet **Erklær ny hende
 | **Hendelsesalvor**     | Alvorlighetsgraden til det mest alvorlige varselet, oversatt til en alvorlighetsgrad for hendelser. En alvorlighetsgrad for hendelser med samme navn, uten hensyn til store og små bokstaver, vinner. Ellers tar OneUptime alvorlighetsgraden for hendelser på samme plass i rekkefølgen av alvorlighetsgrader, eller den siste hvis du har færre alvorlighetsgrader for hendelser. |
 | **Berørte ressurser**  | Hver monitor, vert, Kubernetes-klynge, Docker-vert, Podman-vert og tjeneste fra de valgte varslene, slått sammen. Monitorene havner under **Monitorer**, resten under **Andre berørte ressurser**. Andre ressurser, som SLO-er eller VMware-, Proxmox- og Ceph-klynger, kopieres ikke — legg dem til selv hvis hendelsen berører dem. |
 | **Etiketter**          | Hver etikett fra hvert valgte varsel.                                                                                                                                                                                                                                                  |
-| **Privat hendelse**    | Slått på hvis noen av varslene er private. Skjemaet sier det, og eierne av varslene blir eiere av hendelsen — se nedenfor.                                                                                                                                                              |
+| **Eiere**              | Hver person og hvert team som eier et av varslene, hver én gang — men ikke en person som har forlatt prosjektet. Banneret nevner dem. Se [Varslenes eiere eier hendelsen](#varslenes-eiere-eier-hendelsen). |
+| **Privat hendelse**    | Slått på hvis noen av varslene er private. Skjemaet sier det — se nedenfor.                                                                                                                                                                                                            |
 
-"Mest alvorlig" følger rekkefølgen av alvorlighetsgradene for varsler: den første alvorlighetsgraden for varsler i listen er den mest alvorlige. Med alvorlighetsgradene hvert prosjekt starter med, blir et varsel **Høy** til en **Critical Incident** og et varsel **Lav** til en **Major Incident**.
+"Mest alvorlig" følger rekkefølgen av alvorlighetsgradene for varsler: den første alvorlighetsgraden for varsler i listen er den mest alvorlige. Med alvorlighetsgradene hvert prosjekt starter med, blir et varsel **Høy** til en **Kritisk hendelse** og et varsel **Lav** til en **Større hendelse**.
 
-Alt kan redigeres før du sender. **Etiketter** og **Privat hendelse** ligger under **Flere felt** på skjemaets første trinn, der den sammenbrettede overskriften viser hver av dem mens den er satt.
+Alt kan redigeres før du sender. **Etiketter**, **Privat hendelse** og **Eiere** ligger under **Flere felt** på skjemaets første trinn, der den sammenbrettede overskriften viser hver av dem mens den er satt.
 
 **Et varsel som allerede har en hendelse, merkes.** Med **Erklær hendelse** på siden til hvert varsel kan to vakthavende som tilkalles av det samme avbruddet, hver erklære det. Derfor merker banneret som viser varslene, hvert varsel som allerede er knyttet til en hendelse — "(already linked to Incident INC-42)", med en lenke til den hendelsen — og legger til en merknad, formulert etter hvor mange av varslene som er tilknyttet:
 
@@ -135,9 +136,9 @@ Hendelseslenkene åpnes i en ny fane, så du kan sjekke den eksisterende hendels
 
 **Vaktpolicyer kopieres ikke.** Varslene kjørte sine egne vaktpolicyer da de ble opprettet, så å kopiere dem over på hendelsen ville tilkalle de samme personene en gang til. Hendelsens vaktpolicyer er det du velger på trinnet **Vakt og roller**, pluss det vaktreglene dine for hendelser legger til — nøyaktig som for enhver annen hendelse.
 
-**Varslenes monitorer forhåndsutfylles som berørte monitorer.** Som med enhver hendelse som erklæres for hånd, settes den aktive overvåkingen av hendelsens monitorer på pause til hendelsen er løst. Fjern en monitor fra **Monitorer** på trinnet **Berørte ressurser** før du sender, hvis den skal fortsette å bli kontrollert.
+**Varslenes monitorer forhåndsutfylles som berørte monitorer.** Som med enhver hendelse som erklæres for hånd, settes den aktive overvåkingen av hendelsens monitorer på pause til hendelsen er løst, så monitoren som utløste varslene, slutter å utløse flere. For å holde den sjekket fjerner du krysset i **Sett overvåkingen på pause** på trinnet **Berørte ressurser** før du sender, eller slår på **Fortsett overvåkingen under hendelser** i monitorens **Innstillinger**: hendelsen nevner fortsatt monitoren, og statussidene viser den fortsatt. Se [Overvåking mens en hendelse er åpen](/docs/incidents/declaring-incidents#overvåking-mens-en-hendelse-er-åpen).
 
-**Et privat varsel gir en privat hendelse.** Er noen av varslene private, starter **Privat hendelse** slått på, og banneret som viser varslene, sier det. En privat hendelse er bare synlig for eierne sine, Project Owners og Project Admins, så OneUptime sørger for at personene som kunne se varslene, kan se hendelsen: når den er erklært, legges eierne av hvert varsel det ble erklært fra — brukere og team — til som eiere av hendelsen, uten å få beskjed. De legges til rett etter at hendelsens Slack- og Microsoft Teams-kanaler er opprettet, så de inviteres til de kanalene som enhver annen eier. Du er også eier, som med enhver hendelse du erklærer. Det samme skjer når en personvernregel for hendelser gjør den nye hendelsen privat. Slår du av **Privat hendelse** før du sender, og ingen personvernregel gjelder, er hendelsen ikke privat, og ingen eiere kopieres.
+**Et privat varsel gir en privat hendelse.** Er noen av varslene private, starter **Privat hendelse** slått på, og banneret som viser varslene, sier det. En privat hendelse er bare synlig for eierne sine, Prosjekteiere og Prosjektadministratorer — og varslenes eiere er eiere av den fra start, så personene som kunne se varslene, kan se hendelsen, med mindre du tar dem ut. Du er også eier, som med enhver hendelse du erklærer.
 
 ```mermaid title="Hva som skjer når du erklærer fra varsler"
 sequenceDiagram
@@ -154,11 +155,22 @@ sequenceDiagram
 
 Når du sender, kontrollerer serveren varslene før den oppretter noe: høyst 50 av dem, hvert et varsel i dette prosjektet som du har lov til å se, og du må ha lov til å knytte varsler til hendelser. Feiler en kontroll, avvises forespørselen, og ingen hendelse opprettes — så en feil varsel-ID bruker aldri opp et hendelsesnummer. Når hendelsen finnes — og når personvernreglene har kjørt, slik at tilknyttingene vet om den er privat — knyttes hvert varsel til før forespørselen returnerer, så hendelsens side **Tilknyttede varsler** allerede viser dem. Feiler en enkelt tilknytting — fordi varselet ble slettet et øyeblikk før, for eksempel — erklæres hendelsen likevel, og de andre varslene knyttes likevel til.
 
-Hendelsens feed får én oppføring **Varsel tilknyttet** som nevner varslene, skrevet etter **Hendelse opprettet**, i stedet for én per varsel — se [Feeden, Slack og Microsoft Teams](#feeden-slack-og-microsoft-teams).
+Hendelsens feed får én oppføring **Varsel tilknyttet** som nevner varslene, i stedet for én per varsel, og den er feedens første oppføring, før **Hendelse opprettet** — se [Feeden, Slack og Microsoft Teams](#feeden-slack-og-microsoft-teams).
+
+### Varslenes eiere eier hendelsen
+
+Personene som jobber med varslene, er personene som jobber med hendelsen, så den starter med dem. Feltet **Eiere** under **Flere felt** starter med hver person og hvert team som eier et av varslene — hver én gang, etter eierne til en hendelsesmal hvis du erklærer fra en mal — og banneret som viser varslene, nevner dem: "Varselets eiere eier også hendelsen. Endre dem under Flere felt før du erklærer den." Ta ut noen av dem, eller legg til andre, før du sender; hendelsens eiere er da nøyaktig det feltet inneholder, privat hendelse eller ikke. Sammendraget viser dem sammen med eierreglene som vil legge til flere.
+
+- **En person som har forlatt prosjektet, overføres ikke**, og det gjør heller ikke en som aldri godtok invitasjonen sin. Et team som er slettet, eier ikke lenger varselet, så det overføres heller ikke.
+- **De får beskjed én gang.** Varslenes eiere legges til slik hver eier en hendelse starter med, legges til — rett etter at hendelsens Slack- og Microsoft Teams-kanaler er opprettet, så de inviteres til de kanalene, og før varslingen **Hendelse opprettet** sendes ut — så de hører om hendelsen fra den varslingen, etter sine egne varslingsregler, og får ingen beskjed om at de er "lagt til som eier" i tillegg. En eier som også legges til av en eierregel, eller velges to ganger, legges til én gang.
+- **Hvis du ikke har lov til å legge til eiere av hendelser**, kan du fortsatt erklære hendelsen: feltet blir stående som det var, OneUptime legger selv til varslenes eiere når hendelsen erklæres, og banneret sier "Varselets eiere eier også hendelsen når den er erklært." Det sier det samme, uten å nevne dem, når du ikke har lov til å se hvem som eier varslene.
+- **Varsler uten eiere** legger ikke til noen, og banneret sier ingenting om eiere.
+
+En hendelse som erklæres fra varsler på en annen måte, får også varslenes eiere: via API-et (se [Erklær via API-et](#erklær-via-api-et)), gjennom en [hendelsesregel](/docs/alerts/settings#hendelsesregler) og med `/oneuptime incident` i et varsels [Slack](/docs/workspace-connections/slack)- eller [Microsoft Teams](/docs/workspace-connections/microsoft-teams)-kanal. Å knytte et varsel til en hendelse som allerede finnes, kopierer ingen eiere.
 
 ### Bekreft varslene mens du erklærer
 
-Å erklære en hendelse stopper ikke i seg selv varslene i å tilkalle: et varsels eskalering fra vakten stopper først når selve varselet er bekreftet. Når noen av varslene ikke er bekreftet ennå, har banneret på skjemaet derfor en avkrysningsboks, avkrysset som standard — **Acknowledge this alert to stop its escalation** for ett varsel, **Acknowledge these 3 alerts to stop their escalation** for flere. Er noen av dem allerede bekreftet, nevner den bare de andre og sier at resten blir som de er.
+Å erklære en hendelse stopper ikke i seg selv varslene i å tilkalle: et varsels eskalering fra vakten stopper først når selve varselet er bekreftet. Når noen av varslene ikke er bekreftet ennå, har banneret på skjemaet derfor en avkrysningsboks, avkrysset som standard — **Bekreft dette varselet for å stoppe eskaleringen av det** for ett varsel, **Bekreft disse 3 varslene for å stoppe eskaleringen av dem** for flere. Er noen av dem allerede bekreftet, nevner den bare de andre og sier at resten blir som de er.
 
 La den være avkrysset, og når hendelsen er erklært og varslene er tilknyttet:
 
@@ -168,9 +180,9 @@ La den være avkrysset, og når hendelsen er erklært og varslene er tilknyttet:
 - **Fortsetter en varselepisode å eskalere.** Hører et varsel til en episode som tilkaller via sin egen vaktpolicy, fortsetter episoden å eskalere til selve episoden er bekreftet.
 - **Lar varsler som allerede er bekreftet eller løst, være i fred.** Som overalt ellers sammenlignes tilstander etter rekkefølgen, så et varsel i en egen tilstand etter **Bekreftet** teller som bekreftet, og ingenting flyttes noen gang bakover.
 
-Fjern haken for å erklære uten å bekrefte. Når varsler vil forbli ubekreftede — boksen er uten hake eller låst — sier skjemaet det: "Declaring the incident does not acknowledge the alert: it keeps escalating until it is acknowledged." Og bekrefter du varslene uten å velge en vaktpolicy for hendelsen, påpeker sammendraget for trinnet **Vakt og roller**: "The alerts it is declared from are acknowledged too, so their own escalation stops. An alert episode they belong to keeps escalating until the episode is acknowledged, and an incident on-call rule, if any, may still page."
+Fjern haken for å erklære uten å bekrefte. Når varsler vil forbli ubekreftede — boksen er uten hake eller låst — sier skjemaet det: "Å erklære hendelsen bekrefter ikke varselet: det fortsetter å eskalere til det bekreftes." Og bekrefter du varslene uten å velge en vaktpolicy for hendelsen, påpeker sammendraget for trinnet **Vakt og roller**: "Varslene den erklæres fra, bekreftes også, så deres egen eskalering stopper. En varselsepisode de hører til, fortsetter å eskalere til episoden bekreftes, og en hendelsesvaktregel kan, hvis det finnes en, fortsatt tilkalle."
 
-**Du trenger tillatelse til å bekrefte varslene.** Å bekrefte dem mens du erklærer krever det samme som å bekrefte hvert av dem på dets egen side: **Create Alert State Timeline**, og ingen **Edit Alert** (se [Endre en tilstand](/docs/permissions/index#endre-en-tilstand)). Project Owner, Project Admin, Project Member, Alert Admin og Alert Member har den, mens Incident Admin og Incident Member, som kan erklære hendelser fra varsler, ikke har den. Etiketter, eiere og private varsler begrenser den slik de gjør på et varsels egen side: hvert varsel som skal bekreftes, må være ett du kan lese, og ett tillatelsen din når — bare de som ikke er bekreftet ennå, kontrolleres. Varsler som allerede er bekreftet eller løst, krever ingen tillatelse og blokkerer aldri erklæringen. Uten tillatelsen er boksen låst, med et verktøytips som nevner den, og du kan fortsatt erklære hendelsen. Serveren kontrollerer på nytt før den oppretter noe, for hvert varsel den skal bekrefte: har du ikke lov til å bekrefte ett av dem, opprettes ingen hendelse, og skjemaet sier hvorfor — fjern haken og send på nytt.
+**Du trenger tillatelse til å bekrefte varslene.** Å bekrefte dem mens du erklærer krever det samme som å bekrefte hvert av dem på dets egen side: **Create Alert State Timeline**, og ingen **Edit Alert** (se [Endre en tilstand](/docs/permissions/index#endre-en-tilstand)). Prosjekteier, Prosjektadministrator, Prosjektmedlem, Varseladministrator og Varselmedlem har den, mens Hendelsesadministrator og Hendelsesmedlem, som kan erklære hendelser fra varsler, ikke har den. Etiketter, eiere og private varsler begrenser den slik de gjør på et varsels egen side: hvert varsel som skal bekreftes, må være ett du kan lese, og ett tillatelsen din når — bare de som ikke er bekreftet ennå, kontrolleres. Varsler som allerede er bekreftet eller løst, krever ingen tillatelse og blokkerer aldri erklæringen. Uten tillatelsen er boksen låst, med et verktøytips som nevner den, og du kan fortsatt erklære hendelsen. Serveren kontrollerer på nytt før den oppretter noe, for hvert varsel den skal bekrefte: har du ikke lov til å bekrefte ett av dem, opprettes ingen hendelse, og skjemaet sier hvorfor — fjern haken og send på nytt.
 
 **Prosjektet trenger en varseltilstand Bekreftet.** Hvert prosjekt starter med en. Har ditt ingen, tilbys ikke boksen.
 
@@ -180,7 +192,7 @@ Varslene bekreftes i bakgrunnen, rett etter at de er tilknyttet, noen få om gan
 
 ### Erklær via API-et
 
-`POST /api/incident` tar imot ID-ene til varslene som skal knyttes til, i `miscDataProps` under `alertIdsToLink`, og om de varslene skal bekreftes, under `acknowledgeAlertsToLink`:
+`POST /api/incident` tar imot ID-ene til varslene som skal knyttes til, i `miscDataProps` under `alertIdsToLink`, om de varslene skal bekreftes, under `acknowledgeAlertsToLink`, og om eierne deres blir hendelsens, under `carryOverAlertOwners`:
 
 ```bash
 curl -X POST https://oneuptime.com/api/incident \
@@ -208,6 +220,8 @@ curl -X POST https://oneuptime.com/api/incident \
 - API-nøkkelen ikke har lov til å bekrefte hvert varsel som ikke er bekreftet ennå — det krever **Create Alert State Timeline**, med etiketter og et eieromfang som når hvert av de varslene, slik som når hvert av dem bekreftes.
 
 En API-nøkkel er ikke en bruker, så varsler som bekreftes med en, tilskrives ingen, akkurat som tilknyttingene ikke har noen **Tilknyttet av**.
+
+`carryOverAlertOwners` er valgfri og slått på med mindre du sender `false`: hver person og hvert team som eier et av varslene, blir eier av hendelsen så snart den finnes, som i skjemaet — en person som har forlatt prosjektet, hoppes over — og får beskjed om det én gang, gjennom varslingen **Hendelse opprettet**. De legges til av OneUptime, så API-nøkkelen trenger ingen tillatelse til å legge til eiere for dem. Send `false` for å velge eierne selv, i `ownerUsers` og `ownerTeams`. Den avvises med en 400 når den er noe annet enn `true` eller `false`, og når den er `true` uten `alertIdsToLink`.
 
 ## Knytt til og koble fra via API-et
 
@@ -248,7 +262,7 @@ curl -X DELETE https://oneuptime.com/api/incident-alert/<link-id> \
 
 Begge ID-ene er påkrevd. En forespørsel om tilknytting avvises også når varselet eller hendelsen hører til et annet prosjekt eller er en du ikke kan se. Feilen lyder likt enten varselet eller hendelsen ikke finnes eller bare er skjult for deg, så den aldri avslører at en privat finnes.
 
-Den samme ressursen driver de genererte arbeidsflytkomponentene — **On Create Incident Alert** utløses når et varsel knyttes til, og **On Delete Incident Alert** når det kobles fra — og MCP-serverens Incident Alert-verktøy. [API-referansen](/reference) har den fullstendige formen på forespørsel og svar.
+Den samme ressursen driver de genererte arbeidsflytkomponentene — **Ved oppretting: Incident Alert** utløses når et varsel knyttes til, og **Ved sletting: Incident Alert** når det kobles fra — og MCP-serverens Incident Alert-verktøy. [API-referansen](/reference) har den fullstendige formen på forespørsel og svar.
 
 ## Koble fra
 
@@ -262,15 +276,15 @@ Tilknytting har fire egne finkornede tillatelser, i gruppen **Incident** i [Till
 
 | Tillatelse                | Hva den tillater                                                                                                       | Roller som har den                                                                                       |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| **Create Incident Alert** | Å knytte et varsel til en hendelse, også når en hendelse erklæres fra varsler. Du må også kunne lese begge.            | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
-| **Delete Incident Alert** | Å koble fra.                                                                                                           | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
-| **Read Incident Alert**   | Å se listene **Tilknyttede varsler** og **Tilknyttede hendelser**.                                                     | Alle de ovennevnte, pluss Viewer, Incident Viewer og Alert Viewer                                        |
-| **Edit Incident Alert**   | I praksis ingenting — en tilknytting har ingen felt du kan endre.                                                      | Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Alert Admin, Alert Member |
+| **Create Incident Alert** | Å knytte et varsel til en hendelse, også når en hendelse erklæres fra varsler. Du må også kunne lese begge.            | Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator, Hendelsesmedlem, Varseladministrator, Varselmedlem |
+| **Delete Incident Alert** | Å koble fra.                                                                                                           | Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator, Hendelsesmedlem, Varseladministrator, Varselmedlem |
+| **Read Incident Alert**   | Å se listene **Tilknyttede varsler** og **Tilknyttede hendelser**.                                                     | Alle de ovennevnte, pluss Leser, Hendelsesleser og Varselleser                                        |
+| **Edit Incident Alert**   | I praksis ingenting — en tilknytting har ingen felt du kan endre.                                                      | Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator, Hendelsesmedlem, Varseladministrator, Varselmedlem |
 
 Varselroller er med slik at de som jobber med varsler, kan knytte dem til, og hendelsesroller slik at de som jobber med hendelser, kan det. Ingen av dem er nok alene, fordi en tilknytting bare opprettes når du kan lese begge sider:
 
-- **En varselrolle trenger også lesetilgang til hendelser** — legg til Viewer, Incident Viewer eller Read Incident.
-- **En hendelsesrolle trenger også lesetilgang til varsler** — legg til Viewer, Alert Viewer eller Read Alert.
+- **En varselrolle trenger også lesetilgang til hendelser** — legg til Leser, Hendelsesleser eller Read Incident.
+- **En hendelsesrolle trenger også lesetilgang til varsler** — legg til Leser, Varselleser eller Read Alert.
 
 Tre regler til gjelder i tillegg:
 
@@ -298,13 +312,13 @@ Dette gjelder også når begge er private, fordi et privat varsel og en privat h
 
 **Bare hendelsens oppføringer når Slack og Microsoft Teams.** **Varsel tilknyttet** og **Varsel frakoblet** publiseres der hendelsens andre feedoppdateringer går. Oppføringene på varselets side blir i dashbordet, så en tilknytting gir én melding i stedet for to. Se [Slack](/docs/workspace-connections/slack) og [Microsoft Teams](/docs/workspace-connections/microsoft-teams) for å sette opp de kanalene.
 
-**Å erklære en hendelse fra varsler skriver én oppføring, ikke én per varsel.** Tilknyttingene som lages mens hendelsen erklæres, skriver ingen egne oppføringer **Varsel tilknyttet**. I stedet får hendelsen, når oppføringen **Hendelse opprettet** er ute — og hendelsens egne Slack- og Microsoft Teams-kanaler, hvis du bruker dem, er opprettet — én oppføring **Varsel tilknyttet**: "Declared from 3 alerts:", etterfulgt av én linje per varsel med nummer og tittel (et privat varsel uten tittelen). Det er den ene meldingen som publiseres i Slack og Microsoft Teams. Hvert varsel får fortsatt sin egen oppføring **Tilknyttet hendelse**.
+**Å erklære en hendelse fra varsler skriver én oppføring, ikke én per varsel.** Tilknyttingene som lages mens hendelsen erklæres, skriver ingen egne oppføringer **Varsel tilknyttet**. I stedet får hendelsen én oppføring **Varsel tilknyttet**: "Declared from 3 alerts:", etterfulgt av én linje per varsel med nummer og tittel (et privat varsel uten tittelen). Det var erklæringen fra varslene som skapte hendelsen, så dette er den første oppføringen i hendelsens feed, før **Hendelse opprettet** og før eierne og rollene den får mens den erklæres. Det er den ene meldingen som publiseres i Slack og Microsoft Teams, der den kommer etter **Hendelse opprettet**. Hvert varsel får fortsatt sin egen oppføring **Tilknyttet hendelse**.
 
 Begge feedenes dialoger **Filtrer etter hendelsestype**, i menyen **⋯** for hver feed, viser disse hendelsestypene, så du kan vise eller skjule tilknyttingsaktivitet som enhver annen type oppføring. Mer om hendelsens feed i [Hendelsesnotater, eiere og feed](/docs/incidents/notes-owners-and-feed).
 
 ## Hold varslenes tilstander i takt med hendelsen
 
-To prosjektbrytere lar hendelsen ta de tilknyttede varslene med seg. Begge er slått på i nye prosjekter. Et prosjekt som ble opprettet før de var slått på som standard, beholder innstillingen det hadde, og den er slått av med mindre noen slo dem på. De har sin egen innstillingsside, **Hendelser → Innstillinger → Tilknyttede varsler**, der hver er en bryter på kortet **Tilknyttede varsler** som lagres så snart du slår den om. Bare Project Owners og Project Admins kan endre dem; for alle andre er bryterne låst og sier hvilken tillatelse de krever:
+To prosjektbrytere lar hendelsen ta de tilknyttede varslene med seg. Begge er slått på i nye prosjekter. Et prosjekt som ble opprettet før de var slått på som standard, beholder innstillingen det hadde, og den er slått av med mindre noen slo dem på. De har sin egen innstillingsside, **Hendelser → Innstillinger → Tilknyttede varsler**, der hver er en bryter på kortet **Tilknyttede varsler** som lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre dem; for alle andre er bryterne låst og sier hvilken tillatelse de krever:
 
 - **Bekreft tilknyttede varsler når hendelsen bekreftes** — når hendelsen når den bekreftede tilstanden din, går hvert tilknyttet varsel som ikke er bekreftet ennå, til varseltilstanden din **Bekreftet**. Det er dette som stopper vaktens eskaleringer for de varslene: det neste eskaleringstrinnet ser et bekreftet varsel og stopper innen omtrent ett minutt. Tilkallinger som allerede er sendt, kalles ikke tilbake. Påminnelser for varsler stopper også når varselets påminnelsesregel har **Stopp påminnelser når** satt til **Bekreftet**; ellers fortsetter de til varselet er løst.
 - **Løs tilknyttede varsler når hendelsen løses** — når hendelsen når den løste tilstanden din, går hvert tilknyttet varsel som ikke er løst ennå, til varseltilstanden din **Løst**, unntatt et varsel som fortsatt er knyttet til en annen hendelse som ikke er løst. Det varselet blir stående åpent for den andre hendelsen — bekreftet, hvis bekreftelsesbryteren også er slått på — og løses når den siste av hendelsene er løst.
@@ -330,7 +344,7 @@ Varslene skifter tilstand i bakgrunnen, rett etter at hendelsen gjør det. Hver 
 - **Den som kan endre tilstanden til en hendelse, flytter de tilknyttede varslene.** Å bekrefte eller løse hendelsen bekrefter eller løser dem.
 - **Den som kan knytte til et varsel, kan flytte det.** Å knytte et varsel til en hendelse som allerede er bekreftet eller løst, flytter varselet mens det knyttes til.
 
-Ingen av dem krever tillatelse til å redigere varslene. OneUptime flytter dem selv, og tilknytting krever bare lesetilgang til et varsel. Så med bekreftelsesbryteren slått på kan alle som kan knytte til varsler eller endre tilstanden til hendelser, bekrefte — og stoppe vaktens eskalering av — ethvert varsel de kan se; med løsningsbryteren slått på kan de løse det. Derfor kan bare Project Owners og Project Admins endre bryterne. De er slått på i et nytt prosjekt, så slå dem av hvis tilstandene til varsler bare noen gang skal endres av personer som kan redigere varsler.
+Ingen av dem krever tillatelse til å redigere varslene. OneUptime flytter dem selv, og tilknytting krever bare lesetilgang til et varsel. Så med bekreftelsesbryteren slått på kan alle som kan knytte til varsler eller endre tilstanden til hendelser, bekrefte — og stoppe vaktens eskalering av — ethvert varsel de kan se; med løsningsbryteren slått på kan de løse det. Derfor kan bare Prosjekteiere og Prosjektadministratorer endre bryterne. De er slått på i et nytt prosjekt, så slå dem av hvis tilstandene til varsler bare noen gang skal endres av personer som kan redigere varsler.
 
 ### Løs varsler som kommer fra monitorer
 

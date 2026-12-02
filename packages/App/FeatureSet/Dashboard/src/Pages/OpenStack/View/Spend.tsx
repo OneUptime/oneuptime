@@ -1,3 +1,9 @@
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
+import {
+  writeReaderDay,
+  writeReaderMoment,
+} from "Common/UI/Utils/ReaderMoments";
 import PageComponentProps from "../../PageComponentProps";
 import OpenStackProjectUsage from "Common/Models/DatabaseModels/OpenStackProjectUsage";
 import Route from "Common/Types/API/Route";
@@ -18,7 +24,7 @@ import { OpenStackWasteFinding } from "Common/Types/OpenStack/OpenStackWaste";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
@@ -62,6 +68,8 @@ import {
   getOpenStackCoverageNote,
   getOpenStackSpendCsv,
 } from "../Utils/OpenStackSpendView";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * WHO'S USING WHAT, AND WHAT COULD BE RECLAIMED.
@@ -113,7 +121,9 @@ export function getOpenStackSpendTiles(data: {
     key: "reclaim",
     title: translationKey("Could Be Reclaimed"),
     // The rules run hourly, and a first reading may not have run them yet.
-    value: snapshot.waste ? getWasteCount(snapshot).toLocaleString() : "–",
+    value: snapshot.waste
+      ? getWasteCount(snapshot).toLocaleString(getReaderNumberLocale())
+      : undefined,
     sublabel: translationKey("See Recommendations"),
     icon: IconProp.Archive,
     color: "amber",
@@ -228,9 +238,7 @@ export function getOpenStackSpendTiles(data: {
             sublabel: translator.translateTemplate(
               translationKey("Only counted from {{date}}"),
               {
-                date: new Date(lastMonthFrom as string).toLocaleDateString(
-                  translator.language || "en",
-                ),
+                date: writeReaderDay(new Date(lastMonthFrom as string)),
               },
             ),
             sublabelIsTranslated: true,
@@ -264,7 +272,7 @@ const OpenStackCloudSpend: FunctionComponent<
     }, [modelId.toString()]);
 
   if (read.isLoading && !read.data) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (read.error && !read.data) {
@@ -411,7 +419,7 @@ const OpenStackCloudSpend: FunctionComponent<
           className="mb-4 text-sm text-red-700"
           data-testid="openstack-spend-csv-error"
         >
-          {csvError}
+          <ErrorInSentence message={csvError} showWhereToLook={true} />
         </p>
       ) : (
         <></>
@@ -437,9 +445,7 @@ const OpenStackCloudSpend: FunctionComponent<
               {translator.translateTemplate(
                 translationKey("CloudKitty was last read at {{time}}."),
                 {
-                  time: new Date(snapshot.cloudKittyReadAt).toLocaleString(
-                    translator.language || "en",
-                  ),
+                  time: writeReaderMoment(new Date(snapshot.cloudKittyReadAt)),
                 },
               )}
             </>
@@ -463,7 +469,11 @@ const OpenStackCloudSpend: FunctionComponent<
             translationKey(
               "{{count}} projects used something with no price set, so a total here isn't all of it.",
             ),
-            { count: snapshot.projectsPartlyPriced.toLocaleString() },
+            {
+              count: snapshot.projectsPartlyPriced.toLocaleString(
+                getReaderNumberLocale(),
+              ),
+            },
           )}
         </OpenStackPartNotice>
       ) : (
@@ -597,6 +607,8 @@ const OpenStackCloudSpend: FunctionComponent<
               type: FieldType.Element,
               isNotCustomizable: true,
               wrapContent: true,
+              // Each of its lines already reads its own way.
+              getLineText: drawsItsOwnLines,
               getElement: (item: OpenStackProjectUsage): ReactElement => {
                 return (
                   <div
@@ -659,7 +671,9 @@ const OpenStackCloudSpend: FunctionComponent<
               getElement: (item: OpenStackProjectUsage): ReactElement => {
                 return (
                   <span>
-                    {formatOpenStackUsageNumber(item.vcpuHours, translator)}
+                    {getValueOrQuietDash(
+                      formatOpenStackUsageNumber(item.vcpuHours, translator),
+                    )}
                   </span>
                 );
               },
@@ -672,7 +686,12 @@ const OpenStackCloudSpend: FunctionComponent<
               getElement: (item: OpenStackProjectUsage): ReactElement => {
                 return (
                   <span>
-                    {formatOpenStackUsageNumber(item.memoryGbHours, translator)}
+                    {getValueOrQuietDash(
+                      formatOpenStackUsageNumber(
+                        item.memoryGbHours,
+                        translator,
+                      ),
+                    )}
                   </span>
                 );
               },
@@ -685,7 +704,12 @@ const OpenStackCloudSpend: FunctionComponent<
               getElement: (item: OpenStackProjectUsage): ReactElement => {
                 return (
                   <span>
-                    {formatOpenStackUsageNumber(item.volumeGbHours, translator)}
+                    {getValueOrQuietDash(
+                      formatOpenStackUsageNumber(
+                        item.volumeGbHours,
+                        translator,
+                      ),
+                    )}
                   </span>
                 );
               },
@@ -698,9 +722,11 @@ const OpenStackCloudSpend: FunctionComponent<
               getElement: (item: OpenStackProjectUsage): ReactElement => {
                 return (
                   <span>
-                    {formatOpenStackUsageNumber(
-                      item.floatingIpHours,
-                      translator,
+                    {getValueOrQuietDash(
+                      formatOpenStackUsageNumber(
+                        item.floatingIpHours,
+                        translator,
+                      ),
                     )}
                   </span>
                 );
@@ -765,12 +791,16 @@ const OpenStackCloudSpend: FunctionComponent<
                             {money(domain.lastMonth)}
                           </td>
                           <td className={WIDE_CELL_CLASS_NAME}>
-                            {domain.projectCount.toLocaleString()}
+                            {domain.projectCount.toLocaleString(
+                              getReaderNumberLocale(),
+                            )}
                           </td>
                           <td className={CELL_CLASS_NAME}>
-                            {formatOpenStackUsageNumber(
-                              domain.vcpuHours,
-                              translator,
+                            {getValueOrQuietDash(
+                              formatOpenStackUsageNumber(
+                                domain.vcpuHours,
+                                translator,
+                              ),
                             )}
                           </td>
                         </tr>
@@ -785,8 +815,12 @@ const OpenStackCloudSpend: FunctionComponent<
                 {translator.translateTemplate(
                   translationKey("The largest {{count}} of {{total}}."),
                   {
-                    count: snapshot.domains.length.toLocaleString(),
-                    total: snapshot.domainCount.toLocaleString(),
+                    count: snapshot.domains.length.toLocaleString(
+                      getReaderNumberLocale(),
+                    ),
+                    total: snapshot.domainCount.toLocaleString(
+                      getReaderNumberLocale(),
+                    ),
                   },
                 )}
               </p>
@@ -802,7 +836,6 @@ const OpenStackCloudSpend: FunctionComponent<
       <div className="mb-6">
         <OpenStackBudgetsCard
           openStackCloudId={modelId}
-          month={snapshot.month}
           currency={snapshot.currency}
           isPriced={isPriced}
         />
@@ -882,21 +915,27 @@ const OpenStackCloudSpend: FunctionComponent<
                               </bdi>
                             </td>
                             <td className={CELL_CLASS_NAME}>
-                              {formatOpenStackUsageNumber(
-                                row.instanceHours,
-                                translator,
+                              {getValueOrQuietDash(
+                                formatOpenStackUsageNumber(
+                                  row.instanceHours,
+                                  translator,
+                                ),
                               )}
                             </td>
                             <td className={CELL_CLASS_NAME}>
-                              {formatOpenStackUsageNumber(
-                                row.vcpuHours,
-                                translator,
+                              {getValueOrQuietDash(
+                                formatOpenStackUsageNumber(
+                                  row.vcpuHours,
+                                  translator,
+                                ),
                               )}
                             </td>
                             <td className={WIDE_CELL_CLASS_NAME}>
-                              {formatOpenStackUsageNumber(
-                                row.memoryGbHours,
-                                translator,
+                              {getValueOrQuietDash(
+                                formatOpenStackUsageNumber(
+                                  row.memoryGbHours,
+                                  translator,
+                                ),
                               )}
                             </td>
                             <td className={CELL_CLASS_NAME}>
@@ -945,9 +984,11 @@ const OpenStackCloudSpend: FunctionComponent<
                               </bdi>
                             </td>
                             <td className={CELL_CLASS_NAME}>
-                              {formatOpenStackUsageNumber(
-                                row.gbHours,
-                                translator,
+                              {getValueOrQuietDash(
+                                formatOpenStackUsageNumber(
+                                  row.gbHours,
+                                  translator,
+                                ),
                               )}
                             </td>
                             <td className={CELL_CLASS_NAME}>

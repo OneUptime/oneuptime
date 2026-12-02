@@ -195,7 +195,7 @@ describe("a value that is not filtering", () => {
 
     expect(screen.getByText("web-1")).toHaveClass("text-gray-400");
     // Faded, not a lighter grey: the dark theme brightens gray-300.
-    expect(screen.getByText("0")).toHaveClass("text-gray-400", "opacity-60");
+    expect(screen.getByText("0")).toHaveClass("text-gray-500", "opacity-60");
     expect(screen.getByText("0")).not.toHaveClass("text-gray-300");
   });
 
@@ -378,7 +378,7 @@ describe("the count column", () => {
     expect(count()).toHaveClass(...classesOf(FACET_COUNT_COLUMN_CLASS));
     // A fixed width, never a minimum that a long count could stretch.
     expect(classesOf(FACET_COUNT_COLUMN_CLASS)).toEqual(
-      expect.arrayContaining(["w-7", "flex-none", "text-right"]),
+      expect.arrayContaining(["w-8", "flex-none", "text-right"]),
     );
     expect(FACET_COUNT_COLUMN_CLASS).not.toContain("min-w");
     first.unmount();
@@ -489,7 +489,7 @@ describe("the exclude button lies over the count", () => {
 
     expect(row()).toHaveClass("[container-type:inline-size]");
     expect(screen.getByTestId(FACET_VALUE_BAR_TEST_ID).className).toBe(
-      "w-10 [@media(hover:none)]:[@container(max-width:18rem)]:hidden",
+      "w-9 [@media(hover:none)]:[@container(max-width:18rem)]:hidden",
     );
     // The bar stands right before the count.
     expect(screen.getByTestId(FACET_VALUE_BAR_TEST_ID).nextElementSibling).toBe(
@@ -513,9 +513,7 @@ describe("the exclude button lies over the count", () => {
     ) => {
       mount(overrides, handlers(), options);
 
-      expect(screen.getByTestId(FACET_VALUE_BAR_TEST_ID).className).toBe(
-        "w-10",
-      );
+      expect(screen.getByTestId(FACET_VALUE_BAR_TEST_ID).className).toBe("w-9");
     },
   );
 

@@ -8,6 +8,8 @@ import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
   StatusPageGroupTreeNode,
 } from "./GroupTree";
+import parseGridAxisValues from "./GridAxisValues";
+import { getReaderNumberLocale } from "../../Types/DateLanguage";
 
 /*
  * The model behind the Resources tab: the one screen where an operator both
@@ -604,10 +606,25 @@ export default class StatusPageResourceExplorerUtil {
    */
   public static getResourceName(resource: StatusPageResource): string {
     return (
+      StatusPageResourceExplorerUtil.getKnownResourceName(resource) ||
+      "Unknown resource"
+    );
+  }
+
+  /*
+   * The same name, or none at all for a resource left with no name: the
+   * hover title of a name cut short to fit its row (ResourceList,
+   * ResourceGrid), which says nothing rather than an untranslated
+   * "Unknown resource".
+   */
+  public static getKnownResourceName(
+    resource: StatusPageResource,
+  ): string | undefined {
+    return (
       resource.monitor?.name ||
       resource.monitorGroup?.name ||
       resource.displayName ||
-      "Unknown resource"
+      undefined
     );
   }
 
@@ -867,7 +884,7 @@ export default class StatusPageResourceExplorerUtil {
    * rather than to wonder afterwards.
    */
   public static getBulkRemoveConfirmTitle(data: { count: number }): string {
-    return `Remove ${data.count.toLocaleString()} ${
+    return `Remove ${data.count.toLocaleString("en-US")} ${
       data.count === 1 ? "resource" : "resources"
     }`;
   }
@@ -877,25 +894,27 @@ export default class StatusPageResourceExplorerUtil {
       return "Are you sure you want to remove 1 resource from this status page? The monitor itself is not deleted.";
     }
 
-    return `Are you sure you want to remove ${data.count.toLocaleString()} resources from this status page? The monitors themselves are not deleted.`;
+    return `Are you sure you want to remove ${data.count.toLocaleString("en-US")} resources from this status page? The monitors themselves are not deleted.`;
   }
 
   /*
-   * The `order` to write when a resource is dragged from one position to
-   * another.
+   * The resource whose place a dragged resource takes: the one standing where
+   * it was dropped, by id.
    *
-   * The server renumbers the group's siblings around whatever order it is
-   * given, so the write is "take the place of the resource currently sitting
-   * there" rather than an index - the same write the old table's drag and drop
-   * made, and the only one StatusPageResourceService knows how to rebalance.
+   * The move is "take the place of the resource currently sitting there"
+   * rather than an index - the server moves the resource there and steps the
+   * rest of the group aside (POST /status-page-resource/:id/move,
+   * Types/Database/MoveInList). Named by id, not by that resource's number:
+   * a group numbered through the API can have two resources at one number,
+   * or one with none, and a drop must still land where it was made.
    *
    * Null when the move is a no-op or the positions are not real.
    */
-  public static getReorderTargetOrder(data: {
+  public static getReorderTargetId(data: {
     statusPageResources: Array<StatusPageResource>;
     fromIndex: number;
     toIndex: number;
-  }): number | null {
+  }): string | null {
     const { statusPageResources, fromIndex, toIndex } = data;
 
     if (fromIndex === toIndex) {
@@ -913,11 +932,11 @@ export default class StatusPageResourceExplorerUtil {
 
     const target: StatusPageResource | undefined = statusPageResources[toIndex];
 
-    if (!target || target.order === undefined || target.order === null) {
+    if (!target || !target.id) {
       return null;
     }
 
-    return target.order;
+    return target.id.toString();
   }
 
   /*
@@ -958,23 +977,13 @@ export default class StatusPageResourceExplorerUtil {
   /* ------------------------------------------------------------------ */
 
   /*
-   * The comma separated axis values a grid group is defined by, as a list.
+   * The comma separated axis values a grid group is defined by, as a list:
+   * read as the public status page reads them (GridAxisValues).
    */
   public static parseAxisValues(
     raw?: string | null | undefined,
   ): Array<string> {
-    if (!raw) {
-      return [];
-    }
-
-    return raw
-      .split(",")
-      .map((value: string): string => {
-        return value.trim();
-      })
-      .filter((value: string): boolean => {
-        return value.length > 0;
-      });
+    return parseGridAxisValues(raw);
   }
 
   /*
@@ -1038,17 +1047,6 @@ export default class StatusPageResourceExplorerUtil {
   /* ------------------------------------------------------------------ */
 
   /*
-   * "12 resources", or "1 resource".
-   */
-  public static getResourceCountLabel(data: { count: number }): string {
-    if (data.count === 1) {
-      return "1 resource";
-    }
-
-    return `${data.count.toLocaleString()} resources`;
-  }
-
-  /*
    * What a navigator row's count badge says, which is not always the same
    * number as the pane it opens.
    *
@@ -1070,42 +1068,9 @@ export default class StatusPageResourceExplorerUtil {
       data.row.ownResourceCount === 0 &&
       data.row.subtreeResourceCount > data.row.ownResourceCount
     ) {
-      return `+${data.row.subtreeResourceCount.toLocaleString()}`;
+      return `+${data.row.subtreeResourceCount.toLocaleString(getReaderNumberLocale())}`;
     }
 
-    return data.row.ownResourceCount.toLocaleString();
-  }
-
-  public static getNavigatorCountTooltip(data: {
-    row: StatusPageResourceNavigatorRow;
-    countIndex: StatusPageResourceCountIndex;
-  }): string | undefined {
-    if (!data.countIndex.isComplete) {
-      return undefined;
-    }
-
-    const own: string = `${data.row.ownResourceCount.toLocaleString()} ${
-      data.row.ownResourceCount === 1 ? "resource" : "resources"
-    } in this group`;
-
-    if (data.row.subtreeResourceCount === data.row.ownResourceCount) {
-      return own;
-    }
-
-    return `${own} · ${data.row.subtreeResourceCount.toLocaleString()} including sub groups`;
-  }
-
-  public static getSubGroupCountLabel(data: {
-    subGroupCount: number;
-  }): string | null {
-    if (data.subGroupCount <= 0) {
-      return null;
-    }
-
-    if (data.subGroupCount === 1) {
-      return "1 sub group";
-    }
-
-    return `${data.subGroupCount.toLocaleString()} sub groups`;
+    return data.row.ownResourceCount.toLocaleString(getReaderNumberLocale());
   }
 }

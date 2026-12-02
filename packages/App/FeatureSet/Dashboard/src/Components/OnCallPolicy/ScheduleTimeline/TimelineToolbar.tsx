@@ -11,9 +11,25 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import { TimelineViewMode } from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import {
+  findDropdownOption,
+  getNamedDropdownOption,
+  getTranslatedDropdownOption,
+  readPickedDropdownValue,
+} from "Common/UI/Components/Dropdown/DropdownChoices";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import React, { FunctionComponent, ReactElement } from "react";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  PluralTemplate,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
 
 /*
  * The controls above the grid, in three rows that each answer one question:
@@ -111,7 +127,7 @@ export const NavigationBar: FunctionComponent<NavigationBarProps> = (
         {props.isRefreshing && (
           <span
             data-testid="timeline-refreshing"
-            className="inline-flex items-center gap-1.5 text-xs text-gray-400"
+            className="inline-flex items-center gap-1.5 text-xs text-gray-500"
           >
             <Icon
               icon={IconProp.Spinner}
@@ -213,6 +229,70 @@ export const NavigationBar: FunctionComponent<NavigationBarProps> = (
 
 // -- Summary ----------------------------------------------------------------
 
+/*
+ * Each summary chip is one sentence with its count in it, bold, where the
+ * reader's language puts it. The count was drawn on its own before a
+ * translated phrase ("3" then "schedules"), in English's order (#8483).
+ */
+export const SUMMARY_SCHEDULES: PluralTemplate = {
+  one: "{{count}} schedule",
+  other: "{{count}} schedules",
+};
+
+export const SUMMARY_COVERED_NOW: PluralTemplate = {
+  one: "{{count}} covered now",
+  other: "{{count}} covered now",
+};
+
+export const SUMMARY_NO_ONE_ON_CALL_NOW: PluralTemplate = {
+  one: "{{count}} with no one on call now",
+  other: "{{count}} with no one on call now",
+};
+
+export const SUMMARY_GAPS_THIS_WEEK: PluralTemplate = {
+  one: "{{count}} with coverage gaps this week",
+  other: "{{count}} with coverage gaps this week",
+};
+
+export const SUMMARY_GAPS_THIS_MONTH: PluralTemplate = {
+  one: "{{count}} with coverage gaps this month",
+  other: "{{count}} with coverage gaps this month",
+};
+
+/*
+ * A chip's sentence. The chip is a flex row spaced by its gap, so each
+ * piece of text is a box of its own; the words keep their spaces for a
+ * screen reader.
+ */
+const SummaryCount: FunctionComponent<{
+  template: PluralTemplate;
+  count: number;
+  countClassName: string;
+}> = (props: {
+  template: PluralTemplate;
+  count: number;
+  countClassName: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <TranslatedSentence
+      template={props.template}
+      count={props.count}
+      slots={{
+        count: (
+          <span className={props.countClassName}>
+            {translator.formatNumber(props.count)}
+          </span>
+        ),
+      }}
+      renderText={(text: string): ReactElement => {
+        return <span>{text}</span>;
+      }}
+    />
+  );
+};
+
 export interface SummaryBarProps {
   summary: TimelineSummary;
   mode: TimelineViewMode;
@@ -250,14 +330,11 @@ export const SummaryBar: FunctionComponent<SummaryBarProps> = (
     >
       <span className="inline-flex items-center gap-2 rounded-lg bg-gray-50 px-3 py-1.5 text-sm text-gray-600 ring-1 ring-inset ring-gray-200">
         <Icon icon={IconProp.Calendar} className="h-4 w-4 text-gray-400" />
-        <span className="font-semibold text-gray-900">
-          {props.summary.total}
-        </span>
-        {/* The count is drawn on its own, bold; this is the word beside it. */}
-        {translator.translatePlural(
-          { one: "schedule", other: "schedules" },
-          props.summary.total,
-        )}
+        <SummaryCount
+          template={SUMMARY_SCHEDULES}
+          count={props.summary.total}
+          countClassName="font-semibold text-gray-900"
+        />
       </span>
 
       {props.summary.coveredNow !== null && (
@@ -266,10 +343,11 @@ export const SummaryBar: FunctionComponent<SummaryBarProps> = (
           data-testid="timeline-summary-covered-now"
         >
           <span className="inline-block h-2 w-2 rounded-full bg-green-500" />
-          <span className="font-semibold text-gray-900">
-            {props.summary.coveredNow}
-          </span>
-          {translator.translateText("covered now")}
+          <SummaryCount
+            template={SUMMARY_COVERED_NOW}
+            count={props.summary.coveredNow}
+            countClassName="font-semibold text-gray-900"
+          />
         </span>
       )}
 
@@ -296,10 +374,11 @@ export const SummaryBar: FunctionComponent<SummaryBarProps> = (
           )}
         >
           <Icon icon={IconProp.Alert} className="h-4 w-4 text-amber-500" />
-          <span className="font-semibold">
-            {props.summary.uncoveredNow ?? 0}
-          </span>
-          {translator.translateText("with no one on call now")}
+          <SummaryCount
+            template={SUMMARY_NO_ONE_ON_CALL_NOW}
+            count={props.summary.uncoveredNow ?? 0}
+            countClassName="font-semibold"
+          />
         </button>
       )}
 
@@ -323,12 +402,13 @@ export const SummaryBar: FunctionComponent<SummaryBarProps> = (
           )}
         >
           <span className="oneuptime-schedule-timeline-gap-swatch inline-block h-3 w-3 rounded-sm" />
-          <span className="font-semibold">{props.summary.withGaps}</span>
-          {translator.translateText(
-            isMonth
-              ? "with coverage gaps this month"
-              : "with coverage gaps this week",
-          )}
+          <SummaryCount
+            template={
+              isMonth ? SUMMARY_GAPS_THIS_MONTH : SUMMARY_GAPS_THIS_WEEK
+            }
+            count={props.summary.withGaps}
+            countClassName="font-semibold"
+          />
         </button>
       )}
     </div>
@@ -367,6 +447,31 @@ export const FilterBar: FunctionComponent<FilterBarProps> = (
     return team.isCurrentUserMember;
   });
 
+  // "My teams" first, when the reader is on one, then each team by its name.
+  const teamOptions: Array<DropdownOption> = [
+    ...(hasMyTeams
+      ? [
+          getTranslatedDropdownOption(
+            MY_TEAMS,
+            translator.translateText("My teams") || "My teams",
+          ),
+        ]
+      : []),
+    /*
+     * Two owner teams of one name told apart (#10314): by when each was
+     * made, the most the timeline sends of a team.
+     */
+    ...props.teams.map((team: TimelineTeam): DropdownOption => {
+      return {
+        ...getNamedDropdownOption(team.id, team.name),
+        sharedName: {
+          kind: SharedNameKind.Team,
+          createdAt: team.createdAt,
+        },
+      };
+    }),
+  ];
+
   const showTeamControls: boolean =
     !props.isTeamLocked && props.teams.length > 0;
 
@@ -398,46 +503,30 @@ export const FilterBar: FunctionComponent<FilterBarProps> = (
       </label>
 
       {showTeamControls && (
-        <label className="relative block w-full md:w-56">
-          <span className="sr-only">
-            {translator.translateText("Filter by team")}
-          </span>
-          <Icon
-            icon={IconProp.UserGroup}
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-          />
-          <select
-            data-testid="timeline-team-filter"
-            value={props.filters.team}
-            onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-              props.onFiltersChange({
-                ...props.filters,
-                team: event.target.value,
-              });
+        <div className="w-full md:w-56" data-testid="timeline-team-filter">
+          <Dropdown
+            className="relative w-full overflow-visible"
+            ariaLabel={translator.translateText("Filter by team")}
+            isAriaLabelTranslated={true}
+            // Every team is the placeholder; clearing the filter returns to it.
+            placeholder={translator.translateText("All teams")}
+            isPlaceholderTranslated={true}
+            options={teamOptions}
+            value={findDropdownOption(teamOptions, props.filters.team)}
+            onChange={(
+              next: DropdownValue | Array<DropdownValue> | null,
+            ): void => {
+              const team: string = readPickedDropdownValue(next) ?? ALL_TEAMS;
+
+              if (team !== props.filters.team) {
+                props.onFiltersChange({
+                  ...props.filters,
+                  team: team,
+                });
+              }
             }}
-            className="block h-9 w-full appearance-none rounded-lg border border-gray-200 bg-white pl-9 pr-8 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-          >
-            <option value={ALL_TEAMS}>
-              {translator.translateText("All teams")}
-            </option>
-            {hasMyTeams && (
-              <option value={MY_TEAMS}>
-                {translator.translateText("My teams")}
-              </option>
-            )}
-            {props.teams.map((team: TimelineTeam) => {
-              return (
-                <option key={team.id} value={team.id}>
-                  {team.name}
-                </option>
-              );
-            })}
-          </select>
-          <Icon
-            icon={IconProp.ChevronDown}
-            className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
           />
-        </label>
+        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2">

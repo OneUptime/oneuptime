@@ -540,6 +540,42 @@ describe("what a monitor's timeline reads", () => {
     });
   });
 
+  /*
+   * Issue #6480: turning a monitor's monitoring off or on starts a row with
+   * the same status, marked isMonitoringOff while it is off. The page names
+   * the column; it is read with the list, and its rows are marked.
+   */
+  test("a monitoring-off column is read with the list, and the rows it is true for are marked", async () => {
+    const turnedOff: MonitorStatusTimeline = monitorRow({
+      status: OPERATIONAL,
+      from: -2 * DAY,
+      to: null,
+      changedBy: "Ada Lovelace",
+    });
+    turnedOff.isMonitoringOff = true;
+    rowsInStore = [
+      monitorRow({ status: OPERATIONAL, from: -60 * DAY, to: -2 * DAY }),
+      turnedOff,
+    ];
+
+    await renderMonitor({ monitoringOffColumn: "isMonitoringOff" });
+
+    expect(timelineReads().length).toBeGreaterThan(0);
+    for (const call of timelineReads()) {
+      expect(call.select).toHaveProperty("isMonitoringOff", true);
+    }
+
+    expect(
+      within(entryRow(0)).getByTestId("monitoring-off-indicator"),
+    ).toHaveTextContent(/^Monitoring Off$/);
+    expect(
+      within(entryRow(1)).queryByTestId("monitoring-off-indicator"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("status-timeline-legend-monitoring-off"),
+    ).toHaveTextContent(/^Monitoring Off2 days$/);
+  });
+
   test("the cause and the log are not read with the list: they are read when asked for", async () => {
     await renderMonitor();
 
@@ -831,6 +867,88 @@ describe("an entry's actions", () => {
     );
   });
 
+  /*
+   * #9752: a page that words its causes in the reader's language is handed
+   * the stored cause and the row's log - the check the change kept, whose
+   * findings it words - read together, once, when asked.
+   */
+  test("View cause hands a page's wording the cause and the log, read together", async () => {
+    const worded: Array<{ cause: string; log: unknown }> = [];
+
+    await renderMonitor({
+      wordCause: (data: { cause: string; log: unknown }): string => {
+        worded.push(data);
+        return `Ursache: ${data.cause}`;
+      },
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(entryRow(1)).getByTestId("monitor-status-timeline-view-cause"),
+      );
+    });
+
+    expect(getItemCalls).toEqual([
+      {
+        id: (rowsInStore[1] as MonitorStatusTimeline)._id!,
+        select: { rootCause: true, statusChangeLog: true },
+      },
+    ]);
+    expect(await screen.findByTestId("markdown")).toHaveTextContent(
+      "Ursache: Response status code is **503**.",
+    );
+    expect(worded).toEqual([
+      {
+        cause: "Response status code is **503**.",
+        log: { responseCode: 503 },
+      },
+    ]);
+  });
+
+  test("a page that words the cause with no log column reads the cause alone", async () => {
+    await renderMonitor({
+      logColumn: undefined,
+      wordCause: (data: { cause: string; log: unknown }): string => {
+        return `${data.cause} (${data.log === undefined ? "no log" : "log"})`;
+      },
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(entryRow(1)).getByTestId("monitor-status-timeline-view-cause"),
+      );
+    });
+
+    expect(getItemCalls[0]!.select).toEqual({ rootCause: true });
+    expect(await screen.findByTestId("markdown")).toHaveTextContent(
+      "Response status code is **503**. (no log)",
+    );
+  });
+
+  test("an event with no recorded cause is never handed to the wording: it says so", async () => {
+    const wordCause: MockFunction = getJestMockFunction();
+
+    await renderMonitor({
+      noCauseText:
+        "No root cause. This monitor status could be created manually.",
+      wordCause: wordCause as unknown as (data: {
+        cause: string;
+        log: unknown;
+      }) => string,
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(entryRow(0)).getByTestId("monitor-status-timeline-view-cause"),
+      );
+    });
+
+    expect(await screen.findByTestId("markdown")).toHaveTextContent(
+      "No root cause. This monitor status could be created manually.",
+    );
+    expect(wordCause).not.toHaveBeenCalled();
+  });
+
   test("an event with no recorded cause says so", async () => {
     await renderMonitor({
       noCauseText:
@@ -887,6 +1005,29 @@ describe("an entry's actions", () => {
 
     expect(getItemCalls[0]!.select).toEqual({ statusChangeLog: true });
     expect(await screen.findByText(/"responseCode": 503/)).toBeInTheDocument();
+    // A log kept whole says nothing about its size.
+    expect(screen.queryByTestId("trimmed-log-note")).not.toBeInTheDocument();
+  });
+
+  test("View Logs says so when the check the log kept was trimmed to its size limit (#9189)", async () => {
+    (rowsInStore[1] as MonitorStatusTimeline).statusChangeLog = {
+      responseCode: 503,
+      isEvidenceTruncated: true,
+    } as JSONObject;
+
+    await renderMonitor();
+
+    const menu: HTMLElement = await openEntryMenu(1);
+
+    await act(async () => {
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: "View Logs" }),
+      );
+    });
+
+    expect(await screen.findByTestId("trimmed-log-note")).toHaveTextContent(
+      "This check was too large to keep in full, so it was trimmed.",
+    );
   });
 
   test("Show ID shows the event's id", async () => {
@@ -1209,7 +1350,11 @@ describe("an incident's timeline: its whole history on one band", () => {
         .map((item: HTMLElement): string | null => {
           return item.textContent;
         }),
-    ).toEqual(["Created1 hour", "Acknowledged1 hour", "Resolved21 days"]);
+    ).toEqual([
+      "Created1\u00A0hour",
+      "Acknowledged1\u00A0hour",
+      "Resolved21\u00A0days",
+    ]);
   });
 
   test("still open, it runs on to now, however long ago it last changed", async () => {

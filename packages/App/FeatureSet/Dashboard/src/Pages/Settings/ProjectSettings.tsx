@@ -9,6 +9,10 @@ import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import { BILLING_ENABLED } from "Common/UI/Config";
 import DataResidencyUtil from "Common/Utils/Project/DataResidency";
 import CustomerSupportAccessCard from "../../Components/Project/CustomerSupportAccessCard";
+import RequireUniqueNamesCard from "../../Components/Project/RequireUniqueNamesCard";
+import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import { isDashboardRecordingConfigured } from "../../Utils/DashboardRecording/DashboardRecordingConfig";
+import { PROJECT_RECORDING_COPY } from "../../Components/DashboardRecording/DashboardRecordingCopy";
 
 const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   return (
@@ -87,6 +91,14 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       />
 
       {/*
+       * Whether two monitors, templates or other records of one kind may
+       * share a name (#10761): one switch that saves when flipped, and
+       * under it the names the project already holds more than once, each
+       * linked for renaming.
+       */}
+      <RequireUniqueNamesCard projectId={ProjectUtil.getCurrentProjectId()!} />
+
+      {/*
        * Whether OneUptime's support team may open the project: one switch
        * that saves when flipped, and asks before it lets support in. Only
        * where OneUptime bills - a self-hosted install has no OneUptime
@@ -95,6 +107,29 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
       {BILLING_ENABLED && (
         <CustomerSupportAccessCard
           projectId={ProjectUtil.getCurrentProjectId()!}
+        />
+      )}
+
+      {/*
+       * Whether OneUptime may record members on the setup pages (#6834):
+       * an admin's choice for an organisation that wants none of it. Only
+       * on a server that records at all - OneUptime Cloud, once it is on.
+       */}
+      {isDashboardRecordingConfigured() && (
+        <ModelSwitchCard<Project>
+          modelType={Project}
+          modelId={ProjectUtil.getCurrentProjectId()!}
+          column="disableDashboardRecording"
+          isInverted={true}
+          cardTitle={PROJECT_RECORDING_COPY.cardTitle}
+          cardDescription={PROJECT_RECORDING_COPY.cardDescription}
+          title={PROJECT_RECORDING_COPY.title}
+          getDescription={(isOn: boolean): string => {
+            return isOn
+              ? PROJECT_RECORDING_COPY.onDescription
+              : PROJECT_RECORDING_COPY.offDescription;
+          }}
+          dataTestId="project-settings-dashboard-recording"
         />
       )}
     </Fragment>

@@ -1,5 +1,8 @@
-import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import CephCluster from "Common/Models/DatabaseModels/CephCluster";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import StorageArray from "Common/Models/DatabaseModels/StorageArray";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
@@ -9,6 +12,7 @@ import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import ProxmoxCluster from "Common/Models/DatabaseModels/ProxmoxCluster";
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
+import XcpNgPool from "Common/Models/DatabaseModels/XcpNgPool";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import Host from "Common/Models/DatabaseModels/Host";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -37,6 +41,16 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  SharedNameMark,
+  getSharedNameFacts,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "Common/UI/Utils/SharedNameOptions";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+} from "Common/UI/Components/Dropdown/SharedNameOptionLines";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -60,6 +74,9 @@ import {
   AffectedResourceSearchResult,
 } from "Common/Types/AffectedResources/AffectedResourceSearch";
 import { searchAffectedResources } from "./AffectedResourceSearchApi";
+import useLabelSearch, {
+  LabelSearch,
+} from "Common/UI/Components/EntityDropdown/LabelSearch";
 
 /*
  * Every kind the picker can offer: the kinds the server's one search reads
@@ -105,6 +122,7 @@ export interface AffectedResourcesPayload {
   proxmoxClusters: Array<string> | undefined;
   openStackClouds: Array<string> | undefined;
   vmwareVCenters: Array<string> | undefined;
+  xcpNgPools: Array<string> | undefined;
   cephClusters: Array<string> | undefined;
   storageArrays: Array<string> | undefined;
   dockerSwarmClusters: Array<string> | undefined;
@@ -130,6 +148,7 @@ export interface ComponentProps {
   proxmoxClusters?: Array<ProxmoxCluster> | undefined;
   openStackClouds?: Array<OpenStackCloud> | undefined;
   vmwareVCenters?: Array<VMwareVCenter> | undefined;
+  xcpNgPools?: Array<XcpNgPool> | undefined;
   cephClusters?: Array<CephCluster> | undefined;
   storageArrays?: Array<StorageArray> | undefined;
   dockerSwarmClusters?: Array<DockerSwarmCluster> | undefined;
@@ -255,6 +274,14 @@ const RESOURCE_CONFIG: Record<AffectedResourceType, ResourceConfig> = {
     key: "vmwareVCenters",
     supportsLabels: true,
   },
+  XcpNgPool: {
+    label: "XCP-ng Pool",
+    pluralLabel: "XCP-ng Pools",
+    icon: IconProp.XcpNg,
+    modelType: XcpNgPool,
+    key: "xcpNgPools",
+    supportsLabels: true,
+  },
   CephCluster: {
     label: "Ceph Cluster",
     pluralLabel: "Ceph Clusters",
@@ -326,10 +353,10 @@ const RESOURCE_CONFIG: Record<AffectedResourceType, ResourceConfig> = {
 };
 
 /*
- * The default set. Proxmox / VMware / Ceph / Storage Array / Docker Swarm /
- * IoT / Database / Cloud Resource are deliberately NOT here: a page only
- * gets them by naming them in `resourceTypes`, because offering a type the
- * page's onChange handler does not write back would silently drop the
+ * The default set. Proxmox / VMware / XCP-ng / Ceph / Storage Array / Docker
+ * Swarm / IoT / Database / Cloud Resource are deliberately NOT here: a page
+ * only gets them by naming them in `resourceTypes`, because offering a type
+ * the page's onChange handler does not write back would silently drop the
  * user's selection on save.
  */
 const ALL_TYPES: Array<AffectedResourceType> = [
@@ -363,6 +390,12 @@ const MAX_VISIBLE_CHIPS: number = 50;
  * event, so the `_id IN (...)` list is split rather than sent in one go.
  */
 export const NAME_LOOKUP_BATCH_SIZE: number = 100;
+/*
+ * How many resources of one kind a label's bulk add reads at a time. It
+ * reads page after page until every resource the labels tag is in
+ * (#10921): a project's most, read as one page, stopped there.
+ */
+export const LABEL_BULK_ADD_PAGE_SIZE: number = LIMIT_PER_PROJECT;
 
 // An English key: a chip still waiting for its name shows it translated.
 export const NAME_LOADING_PLACEHOLDER: string = translationKey("Loading...");
@@ -803,6 +836,9 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
         ...toItems(props.vmwareVCenters, "VMwareVCenter", cache, failed),
       );
     }
+    if (resourceTypes.includes("XcpNgPool")) {
+      items.push(...toItems(props.xcpNgPools, "XcpNgPool", cache, failed));
+    }
     if (resourceTypes.includes("CephCluster")) {
       items.push(...toItems(props.cephClusters, "CephCluster", cache, failed));
     }
@@ -851,6 +887,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
     props.proxmoxClusters,
     props.openStackClouds,
     props.vmwareVCenters,
+    props.xcpNgPools,
     props.cephClusters,
     props.storageArrays,
     props.dockerSwarmClusters,
@@ -919,9 +956,6 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   const [activeTab, setActiveTab] = useState<"resources" | "labels">(
     "resources",
   );
-  const [allLabels, setAllLabels] = useState<Array<Label>>([]);
-  const [isLoadingLabels, setIsLoadingLabels] = useState<boolean>(false);
-  const [labelsLoaded, setLabelsLoaded] = useState<boolean>(false);
   const [selectedLabelIds, setSelectedLabelIds] = useState<Array<string>>([]);
   const [isApplyingLabels, setIsApplyingLabels] = useState<boolean>(false);
   const [labelError, setLabelError] = useState<string>("");
@@ -1091,6 +1125,83 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
         });
     } catch {
       return [];
+    }
+  };
+
+  /*
+   * Every resource of one kind a query matches, a page at a time, ordered
+   * by id so no record is skipped or read twice between pages: a label's
+   * bulk add takes every resource it tags, however many there are, where
+   * one read of the first 10,000 by name left the rest out without a word
+   * (#10921).
+   *
+   * A kind whose first page fails is left out, as fetchByQuery leaves it
+   * (one the person may not read, say). A later page that fails fails the
+   * read: a bulk add that took only part of a label's resources would look
+   * complete.
+   */
+  const fetchEveryByQuery: (
+    type: AffectedResourceType,
+    query: Record<string, unknown>,
+  ) => Promise<Array<AffectedResourceItem>> = async (
+    type: AffectedResourceType,
+    query: Record<string, unknown>,
+  ): Promise<Array<AffectedResourceItem>> => {
+    const cfg: ResourceConfig = RESOURCE_CONFIG[type];
+    const items: Array<AffectedResourceItem> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (let skip: number = 0; ; skip += LABEL_BULK_ADD_PAGE_SIZE) {
+      let page: Array<BaseModel>;
+
+      try {
+        const result: { data: Array<BaseModel> } =
+          await ModelAPI.getList<BaseModel>({
+            modelType: cfg.modelType,
+            query: query as never,
+            limit: LABEL_BULK_ADD_PAGE_SIZE,
+            skip: skip,
+            select: { _id: true, name: true } as never,
+            sort: { _id: SortOrder.Ascending } as never,
+          });
+
+        page = result.data || [];
+      } catch (err) {
+        if (skip === 0) {
+          return [];
+        }
+
+        throw err;
+      }
+
+      let added: number = 0;
+
+      for (const item of page) {
+        const id: string | undefined = item._id ? String(item._id) : undefined;
+
+        if (!id || seen.has(id)) {
+          continue;
+        }
+
+        seen.add(id);
+        added += 1;
+
+        const name: unknown = (item as { name?: unknown }).name;
+
+        items.push({
+          _id: id,
+          name:
+            typeof name === "string" && name.length > 0
+              ? name
+              : getUnnamedResourceLabel(type),
+          type,
+        });
+      }
+
+      // The last page, or one that holds nothing new: every one is read.
+      if (page.length < LABEL_BULK_ADD_PAGE_SIZE || added === 0) {
+        return items;
+      }
     }
   };
 
@@ -1450,6 +1561,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
       proxmoxClusters: idsFor("ProxmoxCluster"),
       openStackClouds: idsFor("OpenStackCloud"),
       vmwareVCenters: idsFor("VMwareVCenter"),
+      xcpNgPools: idsFor("XcpNgPool"),
       cephClusters: idsFor("CephCluster"),
       storageArrays: idsFor("StorageArray"),
       dockerSwarmClusters: idsFor("DockerSwarmCluster"),
@@ -1479,57 +1591,15 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Lazy-load labels the first time the user switches to the Labels tab.
-   * The list is cached for the picker's lifetime — switching back and
-   * forth between tabs is instant.
-   *
-   * IMPORTANT: do *not* add `isLoadingLabels` to the dep array. The first
-   * thing the loader does is setIsLoadingLabels(true); if that re-fires
-   * this effect, its cleanup sets `cancelled = true` and the in-flight
-   * request is silently dropped, leaving the popover stuck on
-   * "Loading labels...". `activeTab` + `labelsLoaded` are enough to gate
-   * re-entry.
+   * The Labels tab's labels: the ones whose name holds what is typed,
+   * searched on the server while the tab is open (useLabelSearch, #10646).
+   * It read the project's first 10,000 by name once and filtered them
+   * here, so a label past them could never bulk-add what it tags.
    */
-  useEffect(() => {
-    if (activeTab !== "labels" || labelsLoaded) {
-      return;
-    }
-    let cancelled: boolean = false;
-    const loadLabels: () => Promise<void> = async (): Promise<void> => {
-      setIsLoadingLabels(true);
-      setLabelError("");
-      try {
-        const result: { data: Array<Label> } = await ModelAPI.getList<Label>({
-          modelType: Label,
-          query: {} as never,
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: { _id: true, name: true, color: true } as never,
-          sort: { name: SortOrder.Ascending } as never,
-        });
-        if (cancelled) {
-          return;
-        }
-        setAllLabels(result.data || []);
-        setLabelsLoaded(true);
-      } catch {
-        if (cancelled) {
-          return;
-        }
-        setLabelError(
-          "Failed to load labels. You may not have permission to read labels.",
-        );
-      } finally {
-        if (!cancelled) {
-          setIsLoadingLabels(false);
-        }
-      }
-    };
-    void loadLabels();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, labelsLoaded]);
+  const labelSearch: LabelSearch = useLabelSearch({
+    isActive: isOpen && activeTab === "labels",
+    searchText: searchQuery,
+  });
 
   const toggleLabelId: (id: string) => void = (id: string): void => {
     setSelectedLabelIds((prev: Array<string>): Array<string> => {
@@ -1545,8 +1615,9 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   /*
    * Preview is capped per type so a label tagging thousands of monitors
    * doesn't drown the popover. The actual Add to Selection (in
-   * applyLabelSelection) uses LIMIT_PER_PROJECT, so the preview can show
-   * fewer rows than will eventually be added — the "+" suffix flags that.
+   * applyLabelSelection) reads every resource the labels tag, a page at a
+   * time, so the preview can show fewer rows than will eventually be added
+   * — the "+" suffix flags that.
    */
   const LABEL_PREVIEW_LIMIT_PER_TYPE: number = 50;
 
@@ -1628,21 +1699,31 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * On the Labels tab the same input filters the label list client-side
-   * (we already have all labels in memory). Keeping a single searchQuery
-   * for both tabs keeps the input behavior intuitive — the user types,
-   * the visible list narrows, regardless of which tab they're on.
+   * On the Labels tab the same input searches the labels on the server.
+   * Keeping a single searchQuery for both tabs keeps the input behavior
+   * intuitive — the user types, the visible list narrows, regardless of
+   * which tab they're on.
    */
-  const filteredLabels: Array<Label> = useMemo(() => {
-    const q: string = searchQuery.trim().toLowerCase();
-    if (q === "") {
-      return allLabels;
-    }
-    return allLabels.filter((label: Label): boolean => {
-      const name: string = (label.name || "").toLowerCase();
-      return name.includes(q);
-    });
-  }, [allLabels, searchQuery]);
+  const filteredLabels: Array<Label> = labelSearch.labels;
+
+  /*
+   * Labels named alike before names were held to one label each (#10314):
+   * each wears its list's pill, and what sets it apart under its name.
+   * A label carries what tells it apart, so twins the search shows side
+   * by side are told apart.
+   */
+  const labelMarks: Map<string, SharedNameMark> = useMemo(() => {
+    return getSharedNameMarks(
+      filteredLabels.map((label: Label) => {
+        return {
+          value: label._id ? String(label._id) : "",
+          label: label.name || "",
+          sharedName: getSharedNameFacts(label),
+        };
+      }),
+      translator,
+    );
+  }, [filteredLabels, translator]);
 
   /*
    * Clamp the keyboard cursor when the active list shrinks under it (e.g.
@@ -1659,9 +1740,10 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
 
   /*
    * Pulls every resource (of each enabled type) tagged with any of the chosen
-   * labels and merges them into the current selection. Per-type failures are
-   * swallowed; the cap is generous (LIMIT_PER_PROJECT) since this is an
-   * intentional bulk selection rather than a quick search.
+   * labels and merges them into the current selection: all of them, a page
+   * at a time (fetchEveryByQuery), however many the labels tag. A type that
+   * cannot be read at all is left out; a read that fails part-way adds
+   * nothing, and says so.
    */
   const applyLabelSelection: () => Promise<void> = async (): Promise<void> => {
     if (selectedLabelIds.length === 0) {
@@ -1673,11 +1755,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
       const requests: Array<Promise<Array<AffectedResourceItem>>> = [];
       for (const type of labelSelectableTypes) {
         requests.push(
-          fetchByQuery(
-            type,
-            { labels: new Includes(selectedLabelIds) },
-            LIMIT_PER_PROJECT,
-          ),
+          fetchEveryByQuery(type, { labels: new Includes(selectedLabelIds) }),
         );
       }
       const buckets: Array<Array<AffectedResourceItem>> =
@@ -2001,7 +2079,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                   <span
                     className={`min-w-0 break-words ${
                       item.isNameLoading
-                        ? "italic text-gray-400"
+                        ? "italic text-gray-500"
                         : "text-gray-800"
                     }`}
                     aria-busy={item.isNameLoading ? true : undefined}
@@ -2285,7 +2363,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               <Icon icon={IconProp.Tag} className="h-3.5 w-3.5" />
               {translator.translateText("Labels")}
               {selectedLabelIds.length > 0 && (
-                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-[10px] font-semibold text-indigo-700">
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700">
                   {selectedLabelIds.length}
                 </span>
               )}
@@ -2294,7 +2372,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
              * What each tab is for. Left out on a phone, where it wrapped to
              * three lines beside the tabs and pushed the results down.
              */}
-            <span className="ms-auto pe-1 text-[11px] text-gray-500 max-sm:hidden sm:inline">
+            <span className="ms-auto pe-1 text-xs text-gray-500 max-sm:hidden sm:inline">
               {translator.translateText(
                 activeTab === "resources"
                   ? "Search and add individually"
@@ -2701,7 +2779,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
           {/* Labels tab body. */}
           {activeTab === "labels" && (
             <div className="flex-1 overflow-auto py-1">
-              {isLoadingLabels && (
+              {labelSearch.isLoading && (
                 <div className="flex w-full items-center px-3 py-2 text-start text-gray-500">
                   <svg
                     className="animate-spin -ms-0.5 me-2 h-4 w-4 text-indigo-500"
@@ -2728,16 +2806,19 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                 </div>
               )}
 
-              {!isLoadingLabels && labelError !== "" && (
-                <div className="px-3 py-2 text-red-600">
-                  {translator.translateText(labelError)}
-                </div>
-              )}
+              {!labelSearch.isLoading &&
+                (labelError || labelSearch.error) !== "" && (
+                  <div className="px-3 py-2 text-red-600">
+                    {translator.translateText(labelError || labelSearch.error)}
+                  </div>
+                )}
 
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
                 labelError === "" &&
-                labelsLoaded &&
-                allLabels.length === 0 && (
+                labelSearch.error === "" &&
+                labelSearch.hasLoaded &&
+                filteredLabels.length === 0 &&
+                searchQuery.trim() === "" && (
                   <div className="px-3 py-2 text-gray-500">
                     {translator.translateText(
                       "No labels found in this project. Create labels first to use this shortcut.",
@@ -2745,11 +2826,12 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                   </div>
                 )}
 
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
                 labelError === "" &&
-                labelsLoaded &&
-                allLabels.length > 0 &&
-                filteredLabels.length === 0 && (
+                labelSearch.error === "" &&
+                labelSearch.hasLoaded &&
+                filteredLabels.length === 0 &&
+                searchQuery.trim() !== "" && (
                   <div className="px-3 py-2 text-gray-500">
                     {translator.translateTemplate(
                       "No labels match “{{query}}”.",
@@ -2760,7 +2842,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                   </div>
                 )}
 
-              {!isLoadingLabels &&
+              {!labelSearch.isLoading &&
                 filteredLabels.map(
                   (label: Label, idx: number): ReactElement => {
                     const labelId: string = label._id ? String(label._id) : "";
@@ -2786,6 +2868,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                       : undefined;
                     const previewCapTotal: number =
                       LABEL_PREVIEW_LIMIT_PER_TYPE * resourceTypes.length;
+                    const labelMark: SharedNameMark | undefined =
+                      labelMarks.get(getSharedNameOptionKey(labelId));
 
                     return (
                       <div
@@ -2881,13 +2965,29 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="truncate">
-                              {label.name ||
-                                translator.translateText("Unnamed Label")}
-                            </span>
+                            {labelMark ? (
+                              <span className="flex min-w-0 flex-col">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="truncate">
+                                    {label.name ||
+                                      translator.translateText("Unnamed Label")}
+                                  </span>
+                                  <SharedNamePill mark={labelMark} />
+                                </span>
+                                <SharedNameDetail
+                                  mark={labelMark}
+                                  className="block truncate text-xs text-gray-500"
+                                />
+                              </span>
+                            ) : (
+                              <span className="truncate">
+                                {label.name ||
+                                  translator.translateText("Unnamed Label")}
+                              </span>
+                            )}
                           </button>
                           {previewResources !== undefined && (
-                            <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600">
+                            <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
                               {previewResources.length}
                               {previewResources.length >= previewCapTotal
                                 ? "+"
@@ -2957,7 +3057,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                       RESOURCE_CONFIG[type];
                                     return (
                                       <div key={type}>
-                                        <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-gray-500">
+                                        <div className="mb-1 flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
                                           <Icon
                                             icon={cfg.icon}
                                             className="h-3 w-3 text-gray-400"
@@ -3004,6 +3104,26 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                     );
                   },
                 )}
+
+              {/*
+               * More labels match than one search lists: how many, and how
+               * to find the rest - typing more of a name narrows them.
+               */}
+              {!labelSearch.isLoading &&
+                labelSearch.count > filteredLabels.length && (
+                  <p
+                    className="px-3 py-2 text-xs text-gray-500"
+                    data-testid="affected-resources-more-labels"
+                  >
+                    {translator.translateTemplate(
+                      "Showing {{shown}} of {{total}}. Type to narrow the list.",
+                      {
+                        shown: translator.formatNumber(filteredLabels.length),
+                        total: translator.formatNumber(labelSearch.count),
+                      },
+                    )}
+                  </p>
+                )}
             </div>
           )}
 
@@ -3014,8 +3134,11 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
            */}
           {activeTab === "labels" && selectedLabelIds.length > 0 && (
             <div className="flex flex-shrink-0 items-center justify-between gap-2 border-t border-gray-100 bg-gray-50 px-2 py-1.5">
-              <button
-                type="button"
+              <Button
+                title="Clear"
+                buttonStyle={ButtonStyleType.SECONDARY_LINK}
+                buttonSize={ButtonSize.Small}
+                disabled={isApplyingLabels}
                 onMouseDown={(
                   event: React.MouseEvent<HTMLButtonElement>,
                 ): void => {
@@ -3024,18 +3147,28 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                 onClick={(): void => {
                   setSelectedLabelIds([]);
                 }}
-                disabled={isApplyingLabels}
-                className={`rounded px-2 py-1 text-xs font-medium text-gray-600 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${getHandDrawnButtonStateClassName(
-                  {
-                    isLocked: isApplyingLabels,
-                    hoverClassName: "hover:bg-white hover:text-gray-800",
-                  },
-                )}`}
-              >
-                {translator.translateText("Clear")}
-              </button>
-              <button
-                type="button"
+              />
+              {/*
+                The shared Button, kept from taking the focus as it is
+                pressed (onMouseDown): the search field above keeps it,
+                and the list stays open while the entries are added.
+              */}
+              <Button
+                title={
+                  isApplyingLabels
+                    ? translator.translateText("Adding...")
+                    : translator.translatePlural(
+                        {
+                          one: "Add resources from {{count}} label",
+                          other: "Add resources from {{count}} labels",
+                        },
+                        selectedLabelIds.length,
+                      )
+                }
+                isTitleTranslated={true}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                buttonSize={ButtonSize.Small}
+                isLoading={isApplyingLabels}
                 onMouseDown={(
                   event: React.MouseEvent<HTMLButtonElement>,
                 ): void => {
@@ -3044,47 +3177,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                 onClick={(): void => {
                   void applyLabelSelection();
                 }}
-                disabled={isApplyingLabels}
-                className={`inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1 text-xs font-semibold text-white shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 ${getHandDrawnButtonStateClassName(
-                  {
-                    isBusy: isApplyingLabels,
-                    hoverClassName: "hover:bg-indigo-700",
-                  },
-                )}`}
-              >
-                {isApplyingLabels && (
-                  <svg
-                    className="h-3.5 w-3.5 animate-spin"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                    />
-                  </svg>
-                )}
-                {isApplyingLabels
-                  ? translator.translateText("Adding...")
-                  : translator.translatePlural(
-                      {
-                        one: "Add resources from {{count}} label",
-                        other: "Add resources from {{count}} labels",
-                      },
-                      selectedLabelIds.length,
-                    )}
-              </button>
+              />
             </div>
           )}
         </div>

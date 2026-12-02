@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   Area,
   AreaChart,
@@ -22,15 +23,20 @@ import {
   YAxis,
 } from "recharts";
 import API from "Common/UI/Utils/API/API";
-import Icon from "Common/UI/Components/Icon/Icon";
-import IconProp from "Common/Types/Icon/IconProp";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import URL from "Common/Types/API/URL";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
+import Timezone from "Common/Types/Timezone";
+import {
+  formatHistogramTick,
+  getHistogramRequestTimezone,
+  isDayBar,
+  readHistogramBucketTimezone,
+} from "Common/UI/Components/Charts/Utils/HistogramDayBars";
 import { APP_API_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
@@ -50,6 +56,7 @@ import {
   buildFacetHelp,
 } from "Common/UI/Components/TelemetryViewer/FacetHelp";
 import FacetHelpButton from "Common/UI/Components/TelemetryViewer/components/FacetHelpButton";
+import AnalyticsQueryPicker from "Common/UI/Components/TelemetryViewer/components/AnalyticsQueryPicker";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
@@ -70,6 +77,16 @@ import {
   resolveChartTimeRangeZoom,
   useChartTimeRangeZoom,
 } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatCount as formatTraceChartCount,
+  formatDurationMsInLanguage,
+} from "../Dashboard/Components/TraceChartData";
+import {
+  getChartRowValues,
+  getYAxisWidthForValuesInPx,
+} from "Common/UI/Components/Charts/Utils/YAxisWidth";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 type AnalyticsChartType = "timeseries" | "toplist" | "table";
 
@@ -212,31 +229,19 @@ function isDurationMetric(metric: string): boolean {
   return metric !== "count" && metric !== "errorCount";
 }
 
-export function formatDurationMs(ms: number): string {
-  if (!isFinite(ms)) {
-    return "-";
-  }
-  if (ms < 1) {
-    return `${Math.round(ms * 1000)} µs`;
-  }
-  if (ms < 1000) {
-    return `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
-  }
-  if (ms < 60000) {
-    return `${(ms / 1000).toFixed(2)} s`;
-  }
-  return `${(ms / 60000).toFixed(1)} min`;
-}
+/*
+ * A duration as the trace widgets write it (TraceChartData), in the
+ * reader's words on the chart's value axis, in its tooltip, its top list
+ * and its table alike (issues #7418, #8349).
+ */
+export { formatDurationMsInLanguage };
 
-function formatCount(value: number): string {
-  if (value >= 1000000) {
-    return `${(value / 1000000).toFixed(1)}M`;
-  }
-  if (value >= 1000) {
-    return `${(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K`;
-  }
-  return Math.round(value).toLocaleString();
-}
+/*
+ * A count on the value axis, as the trace widgets write it: "1.5K" in the
+ * page's digits and decimal sign ("1,5K", "۱٫۵K"), as the tooltip beside it
+ * writes its counts (TraceChartData's formatCount).
+ */
+const formatCount: (value: number) => string = formatTraceChartCount;
 
 function computeDefaultBucketSize(startTime: Date, endTime: Date): number {
   const diffMinutes: number =
@@ -269,13 +274,15 @@ interface AnalyticsTooltipProps {
 const AnalyticsTooltip: FunctionComponent<AnalyticsTooltipProps> = (
   props: AnalyticsTooltipProps,
 ): ReactElement | null => {
+  const translator: Translator = useTranslator();
+
   if (!props.active || !props.payload || props.payload.length === 0) {
     return null;
   }
 
   return (
     <div className="rounded-lg border border-gray-200/80 bg-white/95 px-3.5 py-2.5 shadow-lg backdrop-blur-sm">
-      <p className="mb-2 border-b border-gray-100 pb-2 font-mono text-[11px] font-medium text-gray-400">
+      <p className="mb-2 border-b border-gray-100 pb-2 font-mono text-xs font-medium text-gray-500">
         {formatTooltipLabel(props.label)}
       </p>
       <div className="space-y-1">
@@ -296,9 +303,12 @@ const AnalyticsTooltip: FunctionComponent<AnalyticsTooltipProps> = (
                   </span>
                 </div>
                 <span className="font-mono text-xs font-semibold tabular-nums text-gray-800">
-                  {props.isDuration
-                    ? formatDurationMs(entry.value)
-                    : entry.value.toLocaleString()}
+                  {getValueOrQuietDash(
+                    props.isDuration
+                      ? formatDurationMsInLanguage(entry.value, translator)
+                      : entry.value.toLocaleString(getReaderNumberLocale()),
+                    { isSmall: true },
+                  )}
                 </span>
               </div>
             );
@@ -376,6 +386,13 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
    */
   const [timeseriesBucketMs, setTimeseriesBucketMs] = useState<
     number | undefined
+  >(undefined);
+  /*
+   * The zone the server cut the rows' day buckets in (bucketTimezone,
+   * #7923), kept with them: a click on a day bar zooms to its next midnight.
+   */
+  const [timeseriesBucketTimezone, setTimeseriesBucketTimezone] = useState<
+    Timezone | undefined
   >(undefined);
   const [topListData, setTopListData] = useState<Array<TopItem>>([]);
   const [tableData, setTableData] = useState<Array<TableRow>>([]);
@@ -541,11 +558,15 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           endTime,
         );
 
+        // A bucket of a day starts at the reader's midnight (#7923).
+        const timezone: Timezone | undefined = getHistogramRequestTimezone();
+
         const requestData: JSONObject = {
           ...props.baseFilters,
           chartType,
           metric,
           bucketSizeInMinutes: bucketSizeInMinutes,
+          ...(timezone ? { timezone: timezone } : {}),
           limit,
         };
 
@@ -577,6 +598,9 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
         if (chartType === "timeseries") {
           setTimeseriesData(data as Array<TimeseriesRow>);
           setTimeseriesBucketMs(bucketSizeInMinutes * 60 * 1000);
+          setTimeseriesBucketTimezone(
+            readHistogramBucketTimezone(response.data["bucketTimezone"]),
+          );
         } else if (chartType === "toplist") {
           setTopListData(data as Array<TopItem>);
         } else {
@@ -588,6 +612,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
         }
         setTimeseriesData([]);
         setTimeseriesBucketMs(undefined);
+        setTimeseriesBucketTimezone(undefined);
         setTopListData([]);
         setTableData([]);
         setError(API.getFriendlyMessage(err));
@@ -670,7 +695,21 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
     onTimeRangeSelect: zoomHandlers.onTimeRangeSelect,
     onZoomOut: zoomHandlers.onTimeRangeReset,
     bucketIntervalMs: timeseriesBucketMs,
+    bucketTimezone: timeseriesBucketTimezone,
   });
+
+  /*
+   * One function while the bars' width stays: the axis keeps its bars, as a
+   * press waiting to become a click needs (#7923). A day bar names its day,
+   * a shorter one its time.
+   */
+  const formatXAxisTick: (time: string) => string = useMemo(() => {
+    return (time: string): string => {
+      return isDayBar(timeseriesBucketMs)
+        ? formatHistogramTick(time, { bucketIntervalMs: timeseriesBucketMs })
+        : formatTickTime(time);
+    };
+  }, [timeseriesBucketMs]);
 
   const canZoom: boolean = Boolean(zoomHandlers.onTimeRangeSelect);
 
@@ -718,7 +757,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
     return (
       <div className="flex items-center">
         <span
-          className={`${help ? "mr-0.5" : "mr-2"} text-[11px] font-medium uppercase tracking-wider text-gray-400`}
+          className={`${help ? "mr-0.5" : "mr-2"} text-[11px] font-medium uppercase tracking-wider text-gray-500`}
         >
           {caption}
         </span>
@@ -737,34 +776,14 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
         ) : (
           <></>
         )}
-        <div className="relative flex items-center">
-          <select
-            className="appearance-none rounded-md border border-gray-200 bg-white px-2.5 py-1.5 pr-7 text-xs font-medium text-gray-700 shadow-sm transition-all hover:border-gray-300 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
-            aria-label={caption}
-            value={value}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              onChange(e.target.value);
-            }}
-          >
-            {options.map((opt: SelectOption) => {
-              return (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              );
-            })}
-          </select>
-          {/*
-          The select's chevron: the product's own icon, inline and in the grey
-          of a control's icons (the dark theme lightens it), at the end of
-          the line whichever way the page reads - not an image of a grey
-          chevron pinned to the right.
-        */}
-          <Icon
-            icon={IconProp.ChevronDown}
-            className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400"
-          />
-        </div>
+        <AnalyticsQueryPicker
+          ariaLabel={caption}
+          isAriaLabelTranslated={true}
+          value={value}
+          onChange={onChange}
+          options={options}
+          labels="translated"
+        />
       </div>
     );
   };
@@ -924,7 +943,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
      */
     return (
       <span
-        className="ml-auto shrink-0 whitespace-nowrap text-[10px] text-gray-400"
+        className="ml-auto shrink-0 whitespace-nowrap text-xs text-gray-500"
         data-testid={TRACES_ANALYTICS_ZOOM_HINT_TEST_ID}
       >
         {translator.translateText(
@@ -960,7 +979,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
                   backgroundColor: colorForSeries(key, index),
                 }}
               />
-              <span className="max-w-[280px] truncate text-[11px] text-gray-500">
+              <span className="max-w-[280px] truncate text-xs text-gray-500">
                 {key}
               </span>
             </div>
@@ -971,9 +990,29 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
     );
   };
 
-  const yAxisFormatter: (value: number) => string = isDuration
-    ? formatDurationMs
-    : formatCount;
+  /*
+   * The value axis writes a figure as the tooltip and the top list beside
+   * it do, in the reader's language ("۴۲ میلی‌ثانیه", "1,5K"), and is as wide
+   * as its widest tick at its 11 px, never narrower than it was (#8349).
+   */
+  const yAxisFormatter: (value: number) => string = useMemo(() => {
+    return isDuration
+      ? (value: number): string => {
+          return formatDurationMsInLanguage(value, translator);
+        }
+      : formatCount;
+  }, [isDuration, translator.language]);
+
+  const yAxisWidth: number = useMemo(() => {
+    return getYAxisWidthForValuesInPx({
+      values: getChartRowValues(pivotedData, seriesKeys, {
+        isStacked: !isDuration,
+      }),
+      formatter: yAxisFormatter,
+      minWidthInPx: 64,
+      tickFontSizeInPx: 11,
+    });
+  }, [pivotedData, seriesKeys, isDuration, yAxisFormatter]);
 
   const renderTimeseries: () => ReactElement = (): ReactElement => {
     if (pivotedData.length === 0) {
@@ -1018,7 +1057,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
         />
         <XAxis
           dataKey="time"
-          tickFormatter={formatTickTime}
+          tickFormatter={formatXAxisTick}
           tick={{ fontSize: 11, fill: "var(--ou-chart-tick, #94a3b8)" }}
           axisLine={{ stroke: "var(--ou-chart-grid, #e2e8f0)" }}
           tickLine={false}
@@ -1030,7 +1069,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           tick={{ fontSize: 11, fill: "var(--ou-chart-tick, #94a3b8)" }}
           axisLine={false}
           tickLine={false}
-          width={64}
+          width={yAxisWidth}
           allowDecimals={isDuration}
           tickFormatter={yAxisFormatter}
         />
@@ -1217,7 +1256,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
                 key={index}
                 className="group flex items-center gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-gray-50/80"
               >
-                <span className="w-5 text-right font-mono text-[11px] font-medium text-gray-300">
+                <span className="w-5 text-right font-mono text-xs font-medium text-gray-500">
                   {index + 1}
                 </span>
                 <div
@@ -1241,12 +1280,17 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
                 </div>
                 <div className="flex flex-shrink-0 items-center gap-3">
                   <span className="font-mono text-sm font-semibold tabular-nums text-gray-800">
-                    {isDuration
-                      ? formatDurationMs(item.metricValue)
-                      : translator.formatNumber(item.metricValue)}
+                    {getValueOrQuietDash(
+                      isDuration
+                        ? formatDurationMsInLanguage(
+                            item.metricValue,
+                            translator,
+                          )
+                        : translator.formatNumber(item.metricValue),
+                    )}
                   </span>
                   {isDuration && (
-                    <span className="w-20 text-right font-mono text-[11px] tabular-nums text-gray-400">
+                    <span className="w-20 text-right font-mono text-xs tabular-nums text-gray-500">
                       {translator.translateTemplate("{{count}} req", {
                         count: translator.formatNumber(item.count),
                       })}
@@ -1279,7 +1323,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
     };
 
     const headerCell: string =
-      "px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400";
+      "px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500";
 
     return (
       <div className="p-5">
@@ -1336,7 +1380,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
                     key={index}
                     className="border-b border-gray-100/80 transition-colors last:border-b-0 hover:bg-gray-50/50"
                   >
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-gray-300">
+                    <td className="px-4 py-2.5 font-mono text-xs text-gray-500">
                       {index + 1}
                     </td>
                     {groupKeys.map((key: string) => {
@@ -1354,37 +1398,74 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
                       );
                     })}
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm font-semibold tabular-nums text-gray-800">
-                      {row.count.toLocaleString()}
+                      {row.count.toLocaleString(getReaderNumberLocale())}
                     </td>
                     <td
                       className={`whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums ${
                         row.errorCount > 0
                           ? "font-semibold text-red-600"
-                          : "text-gray-400"
+                          : "text-gray-500"
                       }`}
                     >
-                      {row.errorCount.toLocaleString()}
+                      {row.errorCount.toLocaleString(getReaderNumberLocale())}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums text-gray-700">
-                      {formatDurationMs(row.avgDurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.avgDurationMs,
+                          translator,
+                        ),
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums text-gray-700">
-                      {formatDurationMs(row.p50DurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.p50DurationMs,
+                          translator,
+                        ),
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums text-gray-700">
-                      {formatDurationMs(row.p90DurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.p90DurationMs,
+                          translator,
+                        ),
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums text-gray-700">
-                      {formatDurationMs(row.p95DurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.p95DurationMs,
+                          translator,
+                        ),
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-sm tabular-nums text-gray-700">
-                      {formatDurationMs(row.p99DurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.p99DurationMs,
+                          translator,
+                        ),
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs tabular-nums text-gray-500">
-                      {formatDurationMs(row.minDurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.minDurationMs,
+                          translator,
+                        ),
+                        { isSmall: true },
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs tabular-nums text-gray-500">
-                      {formatDurationMs(row.maxDurationMs)}
+                      {getValueOrQuietDash(
+                        formatDurationMsInLanguage(
+                          row.maxDurationMs,
+                          translator,
+                        ),
+                        { isSmall: true },
+                      )}
                     </td>
                   </tr>
                 );
@@ -1413,10 +1494,15 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           />
         </svg>
         <p className="text-sm text-gray-400">
-          {error ||
-            translator.translateText(
-              "No data available for the selected query",
-            )}
+          <ErrorInSentence
+            message={
+              error ||
+              translator.translateText(
+                "No data available for the selected query",
+              )
+            }
+            showWhereToLook={true}
+          />
         </p>
       </div>
     );
@@ -1436,7 +1522,7 @@ const TracesAnalyticsView: FunctionComponent<TracesAnalyticsViewProps> = (
           className="flex h-72 select-none items-center justify-center"
           {...(chartType === "timeseries" ? selection.placeholderProps : {})}
         >
-          <ComponentLoader />
+          <ChartSkeleton heightInPx={288} hasLegend={false} />
         </div>
       );
     }

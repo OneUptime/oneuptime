@@ -22,6 +22,10 @@ import SnmpMonitorResponse, {
 } from "../../../Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
 import SnmpTableTemplateUtil from "./SnmpTableTemplateUtil";
 import SnmpInterface from "../../../Types/Monitor/SnmpMonitor/SnmpInterface";
+import RmonAlarmTrapUtil, {
+  RmonAlarm,
+} from "../../../Utils/NetworkEvent/RmonAlarmTrap";
+import { getSnmpTrapInterfaceLabel } from "../../../Utils/NetworkEvent/SnmpTrapEvent";
 import SnmpTrap, {
   SnmpTrapVarbind,
 } from "../../../Types/Monitor/SnmpMonitor/SnmpTrap";
@@ -125,6 +129,14 @@ export default class MonitorTemplateUtil {
      * Only populated when a metric monitor fires per-series.
      */
     seriesLabels?: JSONObject | undefined;
+    /*
+     * What else is known about the series, for the words only: a device's
+     * name and model beside its install (#9925). Said first by the series
+     * renderings ({{seriesResourceSuffix}} and the rest), and reachable
+     * under `seriesContext`; never folded in beside the labels, which are
+     * the series' identity.
+     */
+    seriesContext?: JSONObject | undefined;
   }): JSONObject {
     let storageMap: JSONObject = {};
 
@@ -484,6 +496,36 @@ export default class MonitorTemplateUtil {
               };
             },
           );
+
+          /*
+           * An RMON alarm (an MDS port-monitor policy's): which counter, on
+           * which interface, at what value past which threshold - so a
+           * title can say "{{trapAlarmCounter}} on {{trapInterface}}".
+           * Empty for any other trap, so a template renders blank rather
+           * than a raw placeholder. {{trapInterface}} also names the
+           * interface of any other trap that carries IF-MIB varbinds - a
+           * link down, Cisco's cieLinkDown - as the trap or the device's
+           * walk names it.
+           */
+          const alarm: RmonAlarm | null =
+            RmonAlarmTrapUtil.decode(snmpTrapResponse);
+
+          storageMap["trapInterface"] =
+            (alarm
+              ? RmonAlarmTrapUtil.describeInterface(
+                  alarm,
+                  snmpTrapResponse.interfaceName,
+                )
+              : getSnmpTrapInterfaceLabel(
+                  snmpTrapResponse,
+                  snmpTrapResponse.interfaceName,
+                )) || "";
+          storageMap["trapAlarmCounter"] = alarm
+            ? alarm.counterName || alarm.variableOid || ""
+            : "";
+          storageMap["trapAlarmValue"] = alarm?.value || "";
+          storageMap["trapAlarmThreshold"] = alarm?.threshold || "";
+          storageMap["trapAlarmDirection"] = alarm?.direction || "";
         }
       }
 
@@ -739,6 +781,9 @@ export default class MonitorTemplateUtil {
           ProbeStatusMonitorUtil.getConnectedProbes({ probes: probes });
         const disconnectedProbes: Array<ProbeStatusMonitorProbe> =
           ProbeStatusMonitorUtil.getDisconnectedProbes({ probes: probes });
+        // Connected, but behind (#9501): "Probe behind: EU Probe".
+        const behindProbes: Array<ProbeStatusMonitorProbe> =
+          ProbeStatusMonitorUtil.getBehindProbes({ probes: probes });
 
         storageMap = {
           probeStatusSummary: ProbeStatusMonitorUtil.describe({
@@ -748,14 +793,17 @@ export default class MonitorTemplateUtil {
           }),
           connectedProbeCount: connectedProbes.length,
           disconnectedProbeCount: disconnectedProbes.length,
+          behindProbeCount: behindProbes.length,
           connectedProbeNames:
             ProbeStatusMonitorUtil.joinProbeNames(connectedProbes),
           disconnectedProbeNames:
             ProbeStatusMonitorUtil.joinProbeNames(disconnectedProbes),
+          behindProbeNames: ProbeStatusMonitorUtil.joinProbeNames(behindProbes),
           probes: probes.map((probe: ProbeStatusMonitorProbe): JSONObject => {
             return {
               probeName: probe.probeName,
               isConnected: probe.isConnected,
+              isBehind: probe.isBehind === true,
               isGlobalProbe: probe.isGlobalProbe,
               lastAliveAt: probe.lastAliveAt
                 ? MonitorTemplateUtil.toTimestamp(probe.lastAliveAt)
@@ -822,59 +870,139 @@ export default class MonitorTemplateUtil {
       storageMap["seriesLabels"] = data.seriesLabels;
     }
 
-    /*
-     * Ready-made renderings of the series identity.
-     *
-     * These are set unconditionally - to "" when the monitor is not
-     * grouped, or when its labels carry no usable value - and that is
-     * the whole point. `VMUtil.replaceValueInPlace` leaves a placeholder
-     * it cannot resolve in the output verbatim, so a title written as
-     * `"Pod CPU high{{seriesResourceSuffix}}"` would otherwise render
-     * with the braces still in it on any monitor without a group-by.
-     * Always defining them makes the variables safe to use in a shipped
-     * template that has to work for grouped and ungrouped monitors
-     * alike.
-     */
-    storageMap["seriesResourceSuffix"] = SeriesLabelDisplay.buildTitleSuffix(
-      data.seriesLabels,
-    );
-    storageMap["seriesResourceSummary"] = SeriesLabelDisplay.buildInlineSummary(
-      data.seriesLabels,
-    );
-    storageMap["seriesResourceBlock"] = SeriesLabelDisplay.buildMarkdownBlock(
-      data.seriesLabels,
-    );
-    storageMap["seriesDebugCommands"] = SeriesDebugHints.buildMarkdownBlock({
+    if (data.seriesContext && Object.keys(data.seriesContext).length > 0) {
+      storageMap["seriesContext"] = data.seriesContext;
+    }
+
+    MonitorTemplateUtil.setSeriesRenderings({
+      storageMap: storageMap,
       monitorType: data.monitorType,
       seriesLabels: data.seriesLabels,
+      seriesContext: data.seriesContext,
+      metricNames: MonitorTemplateUtil.getMetricNamesReadBy(data.dataToProcess),
     });
 
-    /*
-     * Monitor identity fields. Always exposed (when a monitor is provided),
-     * independent of monitorType, so templates like `{{monitorName}}` work
-     * uniformly across Server/VM, Probe, Synthetic, Metric monitors, etc.
-     */
     if (data.monitor) {
-      if (data.monitor.name) {
-        storageMap["monitorName"] = data.monitor.name;
-      }
-      if (data.monitor.id) {
-        storageMap["monitorId"] = data.monitor.id.toString();
-      }
-      if (data.monitor.description) {
-        storageMap["monitorDescription"] = data.monitor.description;
-      }
-      if (data.monitor.slug) {
-        storageMap["monitorSlug"] = data.monitor.slug;
-      }
-      if (data.monitor.monitorType) {
-        storageMap["monitorType"] = data.monitor.monitorType;
-      }
+      MonitorTemplateUtil.setMonitorIdentity({
+        storageMap: storageMap,
+        monitor: data.monitor,
+      });
     }
 
     logger.debug(`Storage Map: ${JSON.stringify(storageMap, null, 2)}`);
 
     return storageMap;
+  }
+
+  /**
+   * The storage map of a monitor before any check has run: what an incident
+   * or alert title and description can say of the monitor itself
+   * ({{monitorName}}, {{monitorId}}, {{monitorDescription}}, {{monitorSlug}},
+   * {{monitorType}}), and the series renderings of a monitor that is not
+   * grouped ({{seriesResourceSuffix}} and the rest, "" each) - every value
+   * set exactly as buildTemplateStorageMap sets it. What a check reports is
+   * not known yet, so a placeholder for it is left as written.
+   *
+   * "When this goes down" (WhoIsToldService) renders a criteria's title and
+   * description with it, to match the project's rules on the words an
+   * incident or alert would get.
+   */
+  public static buildStorageMapBeforeCheck(data: {
+    monitor: Monitor;
+  }): JSONObject {
+    const storageMap: JSONObject = {};
+
+    MonitorTemplateUtil.setSeriesRenderings({
+      storageMap: storageMap,
+      monitorType: data.monitor.monitorType,
+      seriesLabels: undefined,
+    });
+
+    MonitorTemplateUtil.setMonitorIdentity({
+      storageMap: storageMap,
+      monitor: data.monitor,
+    });
+
+    return storageMap;
+  }
+
+  /*
+   * Ready-made renderings of the series identity.
+   *
+   * These are set unconditionally - to "" when the monitor is not grouped,
+   * or when its labels carry no usable value - and that is the whole point.
+   * `VMUtil.replaceValueInPlace` leaves a placeholder it cannot resolve in
+   * the output verbatim, so a title written as
+   * `"Pod CPU high{{seriesResourceSuffix}}"` would otherwise render with the
+   * braces still in it on any monitor without a group-by. Always defining
+   * them makes the variables safe to use in a shipped template that has to
+   * work for grouped and ungrouped monitors alike.
+   */
+  private static setSeriesRenderings(data: {
+    storageMap: JSONObject;
+    monitorType: MonitorType | undefined;
+    seriesLabels: JSONObject | undefined;
+    seriesContext?: JSONObject | undefined;
+    // The metrics the check's step read: its commands are of those (#10209).
+    metricNames?: ReadonlyArray<string> | undefined;
+  }): void {
+    data.storageMap["seriesResourceSuffix"] =
+      SeriesLabelDisplay.buildTitleSuffix(data.seriesLabels, {
+        context: data.seriesContext,
+      });
+    data.storageMap["seriesResourceSummary"] =
+      SeriesLabelDisplay.buildInlineSummary(data.seriesLabels, {
+        context: data.seriesContext,
+      });
+    data.storageMap["seriesResourceBlock"] =
+      SeriesLabelDisplay.buildMarkdownBlock(data.seriesLabels, {
+        context: data.seriesContext,
+      });
+    data.storageMap["seriesDebugCommands"] =
+      SeriesDebugHints.buildMarkdownBlock({
+        monitorType: data.monitorType,
+        seriesLabels: data.seriesLabels,
+        metricNames: data.metricNames,
+      });
+  }
+
+  /*
+   * The metrics a check's step read, as its answer names them: a Metrics
+   * monitor's (MetricMonitorResponse.metricViewConfig). [] for any other
+   * check, whose answer has no metric query.
+   */
+  public static getMetricNamesReadBy(
+    dataToProcess: DataToProcess | undefined,
+  ): Array<string> {
+    return SeriesDebugHints.getMetricNamesOfView(
+      (dataToProcess as MetricMonitorResponse | undefined)?.metricViewConfig,
+    );
+  }
+
+  /*
+   * Monitor identity fields. Always exposed (when a monitor is provided),
+   * independent of monitorType, so templates like `{{monitorName}}` work
+   * uniformly across Server/VM, Probe, Synthetic, Metric monitors, etc.
+   */
+  private static setMonitorIdentity(data: {
+    storageMap: JSONObject;
+    monitor: Monitor;
+  }): void {
+    if (data.monitor.name) {
+      data.storageMap["monitorName"] = data.monitor.name;
+    }
+    if (data.monitor.id) {
+      data.storageMap["monitorId"] = data.monitor.id.toString();
+    }
+    if (data.monitor.description) {
+      data.storageMap["monitorDescription"] = data.monitor.description;
+    }
+    if (data.monitor.slug) {
+      data.storageMap["monitorSlug"] = data.monitor.slug;
+    }
+    if (data.monitor.monitorType) {
+      data.storageMap["monitorType"] = data.monitor.monitorType;
+    }
   }
 
   /**

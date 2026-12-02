@@ -3,7 +3,7 @@
 Send advarsler fra [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) til OneUptime, så hver advarsel, der udløses, bliver en hændelse, der kalder dit vagthold op og løses, når advarslen er kommet sig. Alertmanager poster sine notifikationer til en webhook-modtager, så der er intet at installere på nogen af siderne.
 
 :::cards
-- [Vælg, hvordan OneUptime modtager advarsler](#vælg-hvordan-oneuptime-modtager-advarsler): En Incoming Request-monitor eller dit eget workflow.
+- [Vælg, hvordan OneUptime modtager advarsler](#vælg-hvordan-oneuptime-modtager-advarsler): En monitor for indgående anmodninger eller din egen arbejdsgang.
 - [Modtag advarsler med en monitor](#modtag-advarsler-med-en-monitor): Én hændelse pr. advarsel, løst ved genopretning.
 - [Konfigurer Alertmanager](#konfigurer-alertmanager): En webhook-modtager og den rute, der bruger den.
 - [Fejlfinding](#fejlfinding): Når advarsler ikke kommer frem, eller hændelser bliver ved med at være åbne.
@@ -25,7 +25,7 @@ Prometheus evaluerer dine advarselsregler og sender de advarsler, der udløses, 
 ## Før du går i gang
 
 - En Alertmanager, hvis `alertmanager.yml` du kan redigere, og som kan nå din OneUptime over HTTPS.
-- I OneUptime retten til at oprette monitorer, eller workflows, hvis du vælger den vej.
+- I OneUptime retten til at oprette monitorer, eller arbejdsgange, hvis du vælger den vej.
 
 ## Vælg, hvordan OneUptime modtager advarsler
 
@@ -33,19 +33,19 @@ Sæt OneUptime op først: det giver dig den URL, Alertmanager sender til.
 
 | Vej | Brug den, når |
 | --- | --- |
-| En Incoming Request-monitor (anbefalet) | Du vil have, at hver advarsel bliver en hændelse, der kalder vagten op og løses, når advarslen er kommet sig. Der er intet at bygge. |
-| Et workflow med en Webhook-trigger | Du har brug for din egen logik: filtrere advarsler, omforme dem eller kalde andre systemer først. Et workflow åbner én hændelse pr. notifikation, ikke pr. advarsel, og løser den ikke ved genopretning. |
+| En monitor for indgående anmodninger (anbefalet) | Du vil have, at hver advarsel bliver en hændelse, der kalder vagten op og løses, når advarslen er kommet sig. Der er intet at bygge. |
+| En arbejdsgang med en Webhook-trigger | Du har brug for din egen logik: filtrere advarsler, omforme dem eller kalde andre systemer først. En arbejdsgang åbner én hændelse pr. notifikation, ikke pr. advarsel, og løser den ikke ved genopretning. |
 
 Begge får den samme JSON fra den samme modtager, så du kan begynde med den ene og skifte senere ved at ændre én URL i `alertmanager.yml`.
 
 ## Modtag advarsler med en monitor
 
-En [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) giver dig en URL, og dens kriterier afgør, hvad hver notifikation gør.
+En [monitor for indgående anmodninger](/docs/monitor/incoming-request-monitor) giver dig en URL, og dens kriterier afgør, hvad hver notifikation gør.
 
 :::steps
 ### Opret monitoren
 
-Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **Incoming Request** under **Monitortype**, kald den `Alertmanager`, og klik på **Næste**.
+Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **Indgående anmodning** under **Monitortype**, kald den `Alertmanager`, og klik på **Næste**.
 
 ### Erklær en hændelse for hver udløst advarsel
 
@@ -58,13 +58,13 @@ Gå til **Monitorer**, og klik på **Opret monitor**. Vælg **Incoming Request**
 
 ### Åbn én hændelse pr. advarsel
 
-Åbn **Indstillinger** i samme kriterium, og slå **Group incidents and alerts by a payload field** til. Udfyld den som nedenfor, så hver advarsel får sin egen hændelse, og dens genopretning løser den:
+Åbn **Indstillinger** i samme kriterium, og slå **Gruppér hændelser og advarsler efter et felt i payloaden** til. Udfyld den som nedenfor, så hver advarsel får sin egen hændelse, og dens genopretning løser den:
 
 | Felt | Værdi |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.alerts[*].fingerprint` |
-| **Field that signals recovery** | `requestBody.alerts[*].status` |
-| **Value that means recovered** | `resolved` |
+| **Åbn en separat hændelse for hver…** | `requestBody.alerts[*].fingerprint` |
+| **Felt, der signalerer genopretning** | `requestBody.alerts[*].status` |
+| **Værdi, der betyder genoprettet** | `resolved` |
 
 ### Bring monitoren online igen
 
@@ -81,12 +81,12 @@ https://oneuptime.com/heartbeat/<secret key>
 En selvhostet installation har sin egen vært i stedet for `oneuptime.com`.
 :::
 
-`[*]` læser hver advarsel i en notifikation, så en notifikation med tre advarsler kan åbne tre hændelser, op til **Max incidents per request** (`100`, medmindre du ændrer det). Hver advarsels egen `status` afgør, hvad der sker med dens hændelse: når én advarsel i en notifikation er løst, og to stadig er udløst, lukkes kun den løste advarsels hændelse. Se [Modtagelse af advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør.
+`[*]` læser hver advarsel i en notifikation, så en notifikation med tre advarsler kan åbne tre hændelser, op til **Maks. hændelser pr. anmodning** (`100`, medmindre du ændrer det). Hver advarsels egen `status` afgør, hvad der sker med dens hændelse: når én advarsel i en notifikation er løst, og to stadig er udløst, lukkes kun den løste advarsels hændelse. Se [Modtagelse af advarsler fra et andet system](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system) for, hvad hver indstilling gør.
 
 > [!WARNING]
 > Gruppér efter en værdi, der er forskellig fra advarsel til advarsel inden for én notifikation. Alertmanagers `fingerprint` er en hash af en advarsels samlede etiketsæt, så den er altid forskellig. En etiket i din rutes `group_by` er aldrig forskellig: det er netop den, der samler advarslerne i én notifikation. Gruppering efter `requestBody.alerts[*].labels.alertname` med ruten nedenfor folder hver advarsel i en notifikation sammen til én hændelse, som får den første advarsels status.
 
-På en OpenStack-cloud knytter du også monitoren til cloudens side. En Incoming Request-monitors egne indstillinger nævner ingen cloud, så dens hændelser ville nå **Hændelser** og ikke clouden. Åbn monitorens **Oversigt → Tilknyttede ressourcer** og tilføj OpenStack-clouden: hver hændelse er så også på cloudens **Hændelser**-side. [OpenStack efter udrulningsværktøj](/docs/telemetry/openstack-deployment-tools) har modtageren for hvert værktøj, der kører en Alertmanager, det sted, værktøjet læser den fra.
+På en OpenStack-cloud knytter du også monitoren til cloudens side. En monitor for indgående anmodninger nævner ingen cloud i sine egne indstillinger, så dens hændelser ville nå **Hændelser** og ikke clouden. Åbn monitorens **Oversigt → Tilknyttede ressourcer** og tilføj OpenStack-clouden: hver hændelse er så også på cloudens **Hændelser**-side. [OpenStack efter udrulningsværktøj](/docs/telemetry/openstack-deployment-tools) har modtageren for hvert værktøj, der kører en Alertmanager, det sted, værktøjet læser den fra.
 
 ## Navngiv hændelserne
 
@@ -178,14 +178,14 @@ amtool alert add test_alert severity=warning \
   --alertmanager.url=http://localhost:9093
 ```
 
-## Modtag advarsler med et workflow
+## Modtag advarsler med en arbejdsgang
 
-Brug et [workflow](/docs/workflows/index), når du har brug for dine egne trin mellem Alertmanager og hændelsen.
+Brug et [arbejdsgang](/docs/workflows/index), når du har brug for dine egne trin mellem Alertmanager og hændelsen.
 
 :::steps
-### Opret workflowet
+### Opret arbejdsgangen
 
-Gå til **Arbejdsgange**, klik på **Opret arbejdsgang** og derefter på **Start fra bunden**. Kald det `Alertmanager alerts`, og klik på **Opret arbejdsgang**.
+Gå til **Arbejdsgange**, klik på **Opret arbejdsgang** og derefter på **Start fra bunden**. Kald den `Alertmanager alerts`, og klik på **Opret arbejdsgang**.
 
 ### Tilføj Webhook-triggeren
 
@@ -193,11 +193,11 @@ Klik på den stiplede blok **Vælg, hvad der starter denne arbejdsgang**, og væ
 
 ### Kontrollér, at notifikationen er udløst
 
-Klik på **Tilføj komponent**, tilføj en blok **If / Else**, og forbind triggerens punkt **Out** med den. Sæt **Value to check** til `{{local.components.webhook-1.returnValues.request-body.status}}`, **Comparison** til **is equal to** og **Compare with** til `firing`.
+Klik på **Tilføj komponent**, tilføj en blok **Hvis / Ellers**, og forbind triggerens punkt **Ud** med den. Sæt **Værdi, der skal tjekkes** til `{{local.components.webhook-1.returnValues.request-body.status}}`, **Sammenligning** til **er lig med** og **Sammenlign med** til `firing`.
 
 ### Erklær hændelsen
 
-Tilføj en blok **Create One Incident**, og forbind siden **Yes** af blokken **If / Else** med den. Vælg under **Incident Template** en skabelon, der sætter alvorligheden og de vagtpolitikker, der skal kaldes op (se [Hændelsesskabeloner](/docs/incidents/settings#hændelsesskabeloner)). Angiv under **JSON Object**, hvad der kommer fra Alertmanager:
+Tilføj en blok **Opret Hændelse (én post)**, og forbind siden **Ja** af blokken **Hvis / Ellers** med den. Vælg under **Hændelsesskabelon** en skabelon, der sætter alvorligheden og de vagtpolitikker, der skal kaldes op (se [Hændelsesskabeloner](/docs/incidents/settings#hændelsesskabeloner)). Angiv under **JSON-objekt**, hvad der kommer fra Alertmanager:
 
 ```json
 {
@@ -206,14 +206,14 @@ Tilføj en blok **Create One Incident**, og forbind siden **Yes** af blokken **I
 }
 ```
 
-Uden en skabelon skal **JSON Object** også indeholde `incidentSeverityId`, ID'et på en af projektets hændelsesalvorligheder.
+Uden en skabelon skal **JSON-objekt** også indeholde `incidentSeverityId`, ID'et på en af projektets hændelsesalvorligheder.
 
-### Slå workflowet til
+### Slå arbejdsgangen til
 
-Slå **Aktiveret** til øverst i **Bygger**. Et workflow, der er slået fra, svarer Alertmanager med `400`.
+Slå **Aktiveret** til øverst i **Bygger**. En arbejdsgang, der er slået fra, svarer Alertmanager med `400`.
 :::
 
-En kørsel håndterer én notifikation, så den erklærer én hændelse, uanset hvor mange advarsler notifikationen indeholder. En notifikation, der er `resolved`, tager siden **No** af blokken **If / Else**, hvor intet er forbundet, så kørslen slutter der. Brug monitoren til én hændelse pr. advarsel, der løses ved genopretning.
+En kørsel håndterer én notifikation, så den erklærer én hændelse, uanset hvor mange advarsler notifikationen indeholder. En notifikation, der er `resolved`, tager siden **Nej** af blokken **Hvis / Ellers**, hvor intet er forbundet, så kørslen slutter der. Brug monitoren til én hændelse pr. advarsel, der løses ved genopretning.
 
 ## Overvåg selve Alertmanager
 
@@ -222,7 +222,7 @@ Ingen af vejene opdager, når Prometheus eller Alertmanager holder op med at vir
 :::steps
 ### Opret watchdog-monitoren
 
-Opret en anden Incoming Request-monitor, ved navn `Alertmanager watchdog`. Sæt filteret for dens første kriterium, det, der markerer monitoren som offline, til **Incoming Request**, **Not Recieved In Minutes**, `10`, og filteret for dens andet kriterium til **Incoming Request**, **Recieved In Minutes**, `10`. Dashboardet staver begge sådan. Kopiér den nye monitors **Heartbeat URL**.
+Opret en anden monitor for indgående anmodninger, ved navn `Alertmanager watchdog`. Sæt filteret for dens første kriterium, det, der markerer monitoren som offline, til **Indgående anmodning**, **Ikke modtaget inden for minutter**, `10`, og filteret for dens andet kriterium til **Indgående anmodning**, **Modtaget inden for minutter**, `10`. Dashboardet staver begge sådan. Kopiér den nye monitors **Heartbeat URL**.
 
 ### Send watchdog-advarslen dertil
 
@@ -258,15 +258,15 @@ Når watchdog-advarslen ikke er kommet i ti minutter, går watchdog-monitoren of
 :::details Intet kommer frem til OneUptime
 - Tjek Alertmanagers log for fejl ved levering til modtageren.
 - Monitoren svarer `200` med det samme, før den kontrollerer noget, også ved en forkert hemmelig nøgle. Tjek monitorens tidslinje for at se, om notifikationer kommer frem.
-- Et workflow, der er slået fra, svarer `400`. Slå **Aktiveret** til øverst i dets **Bygger**.
+- En arbejdsgang, der er slået fra, svarer `400`. Slå **Aktiveret** til øverst i dens **Bygger**.
 :::
 
 :::details Hændelser oprettes, men løses aldrig
 - Kontrollér, at ingen modtager sætter `send_resolved: false`: så sender Alertmanager aldrig en genopretning.
 - Kriteriets hændelse skal have **Løs hændelse automatisk**, under **Flere felter**.
-- **Field that signals recovery** skal være `requestBody.alerts[*].status`, og **Value that means recovered** præcis `resolved`. Sammenligningen skelner mellem store og små bogstaver.
-- Advarsler i en notifikation ud over **Max incidents per request** læses slet ikke, så deres genopretninger går også tabt.
-- En genopretning, der springes over i et udbrud (se nedenfor), lader sin hændelse stå åben for altid: Alertmanager gentager udløste advarsler, men aldrig en genopretning. Løs sådan en hændelse manuelt.
+- **Felt, der signalerer genopretning** skal være `requestBody.alerts[*].status`, og **Værdi, der betyder genoprettet** præcis `resolved`. Sammenligningen skelner mellem store og små bogstaver.
+- Advarsler i en notifikation ud over **Maks. hændelser pr. anmodning** læses slet ikke, så deres genopretninger går også tabt.
+- En genopretning, der springes over, fordi for mange notifikationer ventede (se nedenfor), lader sin hændelse stå åben for altid: Alertmanager gentager udløste advarsler, men aldrig en genopretning. Løs sådan en hændelse manuelt.
 :::
 
 :::details Ingen hændelse åbnes
@@ -282,16 +282,16 @@ En henvisning til et felt, som notifikationen ikke har, bliver stående, som den
 :::
 
 :::details For mange hændelser
-Gruppér din rute efter færre etiketter, eller hæv `group_interval`, så Alertmanager sender relaterede advarsler sammen. En lavere **Max incidents per request** begrænser hændelserne fra én notifikation, men advarsler ud over grænsen læses ikke, så deres genopretninger går også tabt.
+Gruppér din rute efter færre etiketter, eller hæv `group_interval`, så Alertmanager sender relaterede advarsler sammen. En lavere **Maks. hændelser pr. anmodning** begrænser hændelserne fra én notifikation, men advarsler ud over grænsen læses ikke, så deres genopretninger går også tabt.
 :::
 
-:::details Notifikationer springes over under et udbrud
-Når en nyere anmodning når en monitor, før en tidligere er evalueret, evaluerer OneUptime kun den nyeste, så én afsender ikke kan oversvømme en monitor. Den sidste notifikation i et udbrud evalueres altid, men en tidligere om andre advarsler kan blive sprunget over, fordi Alertmanager sender hver gruppe til den samme URL. Hæv `group_wait` og `group_interval` for at sprede notifikationerne. På en selvhostet installation sætter du `INCOMING_REQUEST_INGEST_COALESCE_ENABLED=false` i OneUptime-appens miljø for at evaluere hver anmodning.
+:::details Et udbrud af notifikationer
+En monitor, hvis kriterium grupperer efter et felt, som denne vejledning sætter det op, evaluerer hver notifikation, den modtager, én ad gangen og i den rækkefølge, de kom, så et udbrud af udløste og løste advarsler åbner og løser hver advarsels hændelse. Op til 1.000 notifikationer, eller 16 MB af dem, venter på at blive evalueret; derudover springes de ældste ventende over, og kortet **Monitor-resumé** siger hvor mange. Hæv `group_wait` og `group_interval` for at sende færre, større notifikationer. En monitor uden gruppering evaluerer kun den nyeste notifikation, der venter på den.
 :::
 
 ## Sikkerhed
 
-- **Behandl URL'en som en adgangskode.** Alle, der har den, kan åbne hændelser. Hvis den slipper ud, så nulstil den: **Nulstil hemmelig nøgle for indgående anmodning** på monitorens side **Indstillinger**, eller **Nulstil URL** i workflowets **Webhook**-trigger. Opdater derefter modtagerens `url` i `alertmanager.yml`.
+- **Behandl URL'en som en adgangskode.** Alle, der har den, kan åbne hændelser. Hvis den slipper ud, så nulstil den: **Nulstil hemmelig nøgle for indgående anmodning** på monitorens side **Indstillinger**, eller **Nulstil URL** i arbejdsgangens **Webhook**-trigger. Opdater derefter modtagerens `url` i `alertmanager.yml`.
 - **Selvhostet?** Lad Alertmanager nå din OneUptime over HTTPS gennem din firewall.
 
 ## Næste trin

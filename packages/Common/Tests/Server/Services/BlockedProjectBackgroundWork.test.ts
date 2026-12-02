@@ -29,6 +29,15 @@ import McpOAuthGrantAccess, {
 } from "../../../Server/Utils/Mcp/McpOAuthGrantAccess";
 import ProjectMembership from "../../../Server/Utils/TeamMember/ProjectMembership";
 import VMwareProbeCollectionStore from "../../../Server/Utils/VMware/VMwareProbeCollectionStore";
+import OpenStackProbeCollectionStore, {
+  OpenStackCollectionCloudService,
+} from "../../../Server/Utils/OpenStack/OpenStackProbeCollectionStore";
+import OpenStackCheckStore, {
+  OpenStackCheckService,
+} from "../../../Server/Utils/OpenStack/OpenStackCheckStore";
+import DataStoreService from "../../../Server/Services/DataStoreService";
+import { claimDueDataStoresForProbe } from "../../../Server/Utils/DataSecurity/DataSecurityProbeClaim";
+import { claimDueTableHealthStoresForProbe } from "../../../Server/Utils/DataObservability/DataObservabilityProbeClaim";
 import WorkspaceActionAuthorization from "../../../Server/Utils/Workspace/WorkspaceActionAuthorization";
 import Query from "../../../Server/Types/Database/Query";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -44,7 +53,7 @@ import Permission, {
 import TelemetryIngestionKeyPolicy from "../../../Types/Telemetry/TelemetryIngestionKeyPolicy";
 import {
   CapturedStatement,
-  captureClaimStatements,
+  captureClaimQueries,
   normalizeSql,
 } from "../TestingUtils/PastDueMonitoringClaimSql";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
@@ -109,53 +118,147 @@ describe("monitoring", () => {
     expect(query.paymentProviderMeteredSubscriptionStatus).toBeDefined();
   });
 
+  /*
+   * `branches`: an OpenStack check claim locks in two branches - the checks
+   * that name the probe, and those that run on their cloud's - each holding
+   * the whole rule.
+   */
   const expectClaimSkipsBlockedProjects: (
+    statement: CapturedStatement,
+    branches?: number,
+  ) => void = (statement: CapturedStatement, branches: number = 1): void => {
+    const sql: string = normalizeSql(statement.sql);
+
+    expect(sql).toContain('INNER JOIN "Project" p');
+    expect(sql.split('AND p."isBlocked" = false').length - 1).toBe(branches);
+  };
+
+  /*
+   * And the set-aside after a claim (Utils/Probe/ClaimSetAside) moves a
+   * blocked project's due rows on, judged by the same rule: blocked is not
+   * claimable, so IS NOT TRUE.
+   */
+  const expectSetAsideMovesBlockedProjects: (
     statement: CapturedStatement,
   ) => void = (statement: CapturedStatement): void => {
     const sql: string = normalizeSql(statement.sql);
 
-    expect(sql).toContain('INNER JOIN "Project" p');
+    expect(sql).toContain('"unclaimable" AS (');
+    expect(sql).toContain('LEFT JOIN "Project" p');
     expect(sql.split('AND p."isBlocked" = false').length - 1).toBe(1);
+    expect(sql).toContain(") IS NOT TRUE");
   };
 
   test("the probes' monitor claim hands out no monitor of a blocked project", async () => {
     const service: MonitorProbeServiceType = new MonitorProbeServiceType();
-    const statements: Array<CapturedStatement> =
-      captureClaimStatements(service);
+    const statements: Array<CapturedStatement> = captureClaimQueries(service);
 
     await service.claimMonitorProbesForProbing({
       probeId: PROBE_ID,
       limit: 10,
     });
 
-    expectClaimSkipsBlockedProjects(statements[0]!);
+    /*
+     * One statement (#10819): the rows it claims hold the whole rule, and
+     * so does its check for rows it stepped over (IS NOT TRUE there: a
+     * blocked project's due rows are set aside).
+     */
+    expectClaimSkipsBlockedProjects(statements[0]!, 2);
+    expect(normalizeSql(statements[0]!.sql)).toContain(") IS NOT TRUE");
   });
 
   test("the network device poll claim hands out no device of a blocked project", async () => {
     const service: NetworkDeviceServiceType = new NetworkDeviceServiceType();
-    const statements: Array<CapturedStatement> =
-      captureClaimStatements(service);
+    const statements: Array<CapturedStatement> = captureClaimQueries(service);
 
     await service.claimDevicesForPolling({ probeId: PROBE_ID, limit: 10 });
 
     expectClaimSkipsBlockedProjects(statements[0]!);
   });
 
-  test("the VMware collection claim hands out no vCenter of a blocked project", async () => {
-    const service: { executeTransaction: unknown } = {
+  /*
+   * A claim's own connection, for captureClaimQueries: it answers the claim
+   * statement there, and fails any claim that opens a transaction.
+   */
+  const claimingService: () => {
+    getRepository: () => unknown;
+    executeTransaction: () => Promise<unknown>;
+  } = (): {
+    getRepository: () => unknown;
+    executeTransaction: () => Promise<unknown>;
+  } => {
+    return {
+      getRepository: (): unknown => {
+        return undefined;
+      },
       executeTransaction: async (): Promise<unknown> => {
         return [];
       },
     };
-    const statements: Array<CapturedStatement> =
-      captureClaimStatements(service);
+  };
+
+  test("the VMware collection claim hands out no vCenter of a blocked project", async () => {
+    const service: ReturnType<typeof claimingService> = claimingService();
+    const statements: Array<CapturedStatement> = captureClaimQueries(service);
 
     await VMwareProbeCollectionStore.claimDueVCenters(
       service as unknown as DatabaseService<VMwareVCenter>,
       { probeId: PROBE_ID, runningVMwareVCenterIds: [], limit: 10 },
     );
 
+    expect(statements).toHaveLength(2);
     expectClaimSkipsBlockedProjects(statements[0]!);
+    expectSetAsideMovesBlockedProjects(statements[1]!);
+  });
+
+  test("the OpenStack collection claim hands out no cloud of a blocked project", async () => {
+    const service: ReturnType<typeof claimingService> = claimingService();
+    const statements: Array<CapturedStatement> = captureClaimQueries(service);
+
+    await OpenStackProbeCollectionStore.claimDueClouds(
+      service as unknown as OpenStackCollectionCloudService,
+      { probeId: PROBE_ID, runningOpenStackCloudIds: [], limit: 10 },
+    );
+
+    expect(statements).toHaveLength(2);
+    expectClaimSkipsBlockedProjects(statements[0]!);
+    expectSetAsideMovesBlockedProjects(statements[1]!);
+  });
+
+  test("the OpenStack check claims hand out no check of a blocked project", async () => {
+    const service: ReturnType<typeof claimingService> = claimingService();
+    const statements: Array<CapturedStatement> = captureClaimQueries(service);
+
+    await OpenStackCheckStore.claimApiChecks(
+      service as unknown as OpenStackCheckService,
+      { probeId: PROBE_ID, runningIds: [], limit: 10 },
+    );
+    await OpenStackCheckStore.claimLifecycleChecks(
+      service as unknown as OpenStackCheckService,
+      { probeId: PROBE_ID, runningIds: [], limit: 10 },
+    );
+
+    // Each claim, then its set-aside.
+    expect(statements).toHaveLength(4);
+    expectClaimSkipsBlockedProjects(statements[0]!, 2);
+    expectSetAsideMovesBlockedProjects(statements[1]!);
+    expectClaimSkipsBlockedProjects(statements[2]!, 2);
+    expectSetAsideMovesBlockedProjects(statements[3]!);
+  });
+
+  test("the data store claims - content scans and table health - hand out no store of a blocked project", async () => {
+    const statements: Array<CapturedStatement> =
+      captureClaimQueries(DataStoreService);
+
+    await claimDueDataStoresForProbe({ probeId: PROBE_ID, limit: 10 });
+    await claimDueTableHealthStoresForProbe({ probeId: PROBE_ID, limit: 10 });
+
+    // Each claim, then its set-aside.
+    expect(statements).toHaveLength(4);
+    expectClaimSkipsBlockedProjects(statements[0]!);
+    expectSetAsideMovesBlockedProjects(statements[1]!);
+    expectClaimSkipsBlockedProjects(statements[2]!);
+    expectSetAsideMovesBlockedProjects(statements[3]!);
   });
 });
 
@@ -184,7 +287,7 @@ describe("telemetry ingest", () => {
 
   test("a blocked project's key is refused with a 403, before billing is asked", async () => {
     jest
-      .spyOn(TelemetryIngestionKeyService, "findOneBy")
+      .spyOn(TelemetryIngestionKeyService, "findOneByPresentedKey")
       .mockResolvedValue(keyIn(BLOCKED_PROJECT_ID));
 
     await expect(
@@ -199,7 +302,7 @@ describe("telemetry ingest", () => {
   test("is refused on a cache hit too: a block reaches a key already in use", async () => {
     const secret: string = ObjectID.generate().toString();
     jest
-      .spyOn(TelemetryIngestionKeyService, "findOneBy")
+      .spyOn(TelemetryIngestionKeyService, "findOneByPresentedKey")
       .mockResolvedValue(keyIn(BLOCKED_PROJECT_ID));
     isProjectBlocked.mockResolvedValueOnce(false);
 
@@ -214,7 +317,7 @@ describe("telemetry ingest", () => {
 
   test("a project that is not blocked ingests as before", async () => {
     jest
-      .spyOn(TelemetryIngestionKeyService, "findOneBy")
+      .spyOn(TelemetryIngestionKeyService, "findOneByPresentedKey")
       .mockResolvedValue(keyIn(LIVE_PROJECT_ID));
 
     const policy: TelemetryIngestionKeyPolicy | null =
@@ -228,7 +331,7 @@ describe("telemetry ingest", () => {
 
   test("a disabled key still resolves, so its own refusal can be told", async () => {
     jest
-      .spyOn(TelemetryIngestionKeyService, "findOneBy")
+      .spyOn(TelemetryIngestionKeyService, "findOneByPresentedKey")
       .mockResolvedValue(keyIn(BLOCKED_PROJECT_ID, false));
 
     await expect(
@@ -379,12 +482,13 @@ describe("a chat action or a tool import acting as a member", () => {
 });
 
 describe("a private file of a blocked project", () => {
+  // What the person holds in the project, or null when they cannot open it.
   interface FileViewerInternals {
-    canOpenProject: (data: {
+    getProjectPermission: (data: {
       req: OneUptimeRequest;
       userId: ObjectID;
       projectId: ObjectID;
-    }) => Promise<boolean>;
+    }) => Promise<UserTenantAccessPermission | null>;
   }
 
   const internals: FileViewerInternals =
@@ -411,21 +515,21 @@ describe("a private file of a blocked project", () => {
 
   test("is not shown to its members", async () => {
     await expect(
-      internals.canOpenProject({
+      internals.getProjectPermission({
         req: request,
         userId: USER_ID,
         projectId: BLOCKED_PROJECT_ID,
       }),
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
   });
 
   test("a file of a project that is not blocked is shown as before", async () => {
     await expect(
-      internals.canOpenProject({
+      internals.getProjectPermission({
         req: request,
         userId: USER_ID,
         projectId: LIVE_PROJECT_ID,
       }),
-    ).resolves.toBe(true);
+    ).resolves.toEqual(tenantPermission);
   });
 });

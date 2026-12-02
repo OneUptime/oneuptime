@@ -1,9 +1,12 @@
 import "@testing-library/jest-dom";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React, { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import Billing from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/Billing";
+import ProjectPaymentMethods, {
+  ProjectPaymentMethodsState,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectPaymentMethods";
 import ProjectUtil from "../../../UI/Utils/Project";
 import Navigation from "../../../UI/Utils/Navigation";
 import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
@@ -465,7 +468,7 @@ describe("Billing page: choosing the payment method autopay charges", () => {
   });
 
   describe("Set as Default", () => {
-    it("is offered on every non-default card, and the default one offers the re-sync instead", async () => {
+    it("is offered on every non-default card, and no manual Re-sync Autopay button is shown on the default card", async () => {
       tableRows = [
         makeCard({ id: NEW_CARD_ID, last4: "4242", isDefault: true }),
         makeCard({ id: OLD_CARD_ID, last4: "1111", isDefault: false }),
@@ -480,10 +483,10 @@ describe("Billing page: choosing the payment method autopay charges", () => {
         }),
       ).not.toBeInTheDocument();
       expect(
-        within(row(NEW_CARD_ID)).getByRole("button", {
+        within(row(NEW_CARD_ID)).queryByRole("button", {
           name: "Re-sync Autopay",
         }),
-      ).toBeInTheDocument();
+      ).not.toBeInTheDocument();
       expect(
         within(row(OLD_CARD_ID)).getByRole("button", {
           name: "Set as Default",
@@ -609,7 +612,8 @@ describe("Billing page: choosing the payment method autopay charges", () => {
       expect(
         await screen.findByTestId("confirm-modal-description"),
       ).toHaveTextContent(
-        "Error connecting to server. Please try again in few minutes.",
+        // Drawn as what happened and what to do next (#6836).
+        "The OneUptime server did not answer. It may be starting or restarting. Try again in a few minutes.",
       );
       expect(completeActionMock).toHaveBeenCalledTimes(1);
       expect(refreshToggle()).toBe("0");
@@ -641,95 +645,27 @@ describe("Billing page: choosing the payment method autopay charges", () => {
     });
   });
 
-  /*
-   * The state the affected project is actually in, once the Sep-12 invoice has gone away:
-   * the new card IS the customer default, so nothing on this page looks wrong,
-   * while the subscription is still pinned to the old India-issued card and every
-   * renewal keeps going to it. isDefault cannot see that pin - it is derived
-   * from the customer default alone - so the row that looks correct is exactly
-   * the row that needs the repair. Every other trigger (set another card as
-   * default, delete a card, add a card) asks the customer to change something
-   * they do not want to change.
-   */
-  describe("Re-sync Autopay, on the card that already is the default", () => {
-    it("posts the default card to set-default and lets the table re-list itself", async () => {
+  describe("More settings fold on the Billing page", () => {
+    it("starts folded and opens automatically when opened at #business-details-billing-address", async () => {
       renderBilling();
       await screen.findByTestId("payment-methods-table");
-      expect(refreshToggle()).toBe("0");
 
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      await waitFor(() => {
-        expect(refreshToggle()).toBe("1");
-      });
-      expect(setDefaultPostMock).toHaveBeenCalledTimes(1);
-      expectSetDefaultRequest(NEW_CARD_ID);
-      expect(completeActionMock).toHaveBeenCalledTimes(1);
-      expect(tableErrorMock).not.toHaveBeenCalled();
-      expect(
-        screen.queryByTestId("confirm-modal-description"),
-      ).not.toBeInTheDocument();
+      const foldedToggle: HTMLElement = within(
+        screen.getByTestId("billing-more-settings"),
+      ).getByRole("button", { name: /More settings/i });
+      expect(foldedToggle).toHaveAttribute("aria-expanded", "false");
     });
 
-    it("shows the server's reason and releases the row button when the re-sync fails", async () => {
-      setDefaultPostMock.mockResolvedValueOnce(
-        errorResponse(
-          "Could not reach the payment provider to update your default payment method. Please try again.",
-        ),
-      );
+    it("opens automatically when the address names #business-details-billing-address", async () => {
+      const anchor: string = "business-details-billing-address";
+      window.history.replaceState(null, "", `#${anchor}`);
       renderBilling();
       await screen.findByTestId("payment-methods-table");
 
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      expect(
-        await screen.findByTestId("confirm-modal-description"),
-      ).toHaveTextContent("Could not reach the payment provider");
-      expect(completeActionMock).toHaveBeenCalledTimes(1);
-      expect(refreshToggle()).toBe("0");
-    });
-
-    it("is not offered on a default row that carries no provider payment method id", async () => {
-      tableRows = [makeCard({ last4: "9999", isDefault: true })];
-      renderBilling();
-      await screen.findByTestId("payment-methods-table");
-
-      expect(
-        within(row("no-id")).queryByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      ).not.toBeInTheDocument();
-    });
-
-    it("offers the repair on the default row even when it is the only card", async () => {
-      /*
-       * Deleting or adding a card is the only other trigger, and the only
-       * card a customer has cannot be deleted at all.
-       */
-      tableRows = [
-        makeCard({ id: NEW_CARD_ID, last4: "4242", isDefault: true }),
-      ];
-      renderBilling();
-      await screen.findByTestId("payment-methods-table");
-
-      await userEvent.click(
-        within(row(NEW_CARD_ID)).getByRole("button", {
-          name: "Re-sync Autopay",
-        }),
-      );
-
-      await waitFor(() => {
-        expect(setDefaultPostMock).toHaveBeenCalledTimes(1);
-      });
-      expectSetDefaultRequest(NEW_CARD_ID);
+      const openToggle: HTMLElement = within(
+        screen.getByTestId("billing-more-settings"),
+      ).getByRole("button", { name: /More settings/i });
+      expect(openToggle).toHaveAttribute("aria-expanded", "true");
     });
   });
 
@@ -1050,6 +986,83 @@ describe("Billing page: choosing the payment method autopay charges", () => {
       await screen.findByTestId("payment-methods-table");
       expect(retrieveSetupIntentMock).not.toHaveBeenCalled();
       expect(setDefaultPostMock).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * What the page counts, the rest of the Dashboard knows (#11053): Add to
+   * Balance on the other pages says a payment method is needed first while
+   * the project has none, and the header's Add Card Details follows. Each
+   * count here is of the payment methods just read from the payment
+   * provider, so a card added here is known there at once, with no reload.
+   */
+  describe("the count the rest of the Dashboard reads", () => {
+    beforeEach(() => {
+      ProjectPaymentMethods.reset();
+    });
+
+    afterEach(() => {
+      ProjectPaymentMethods.reset();
+    });
+
+    it("a project with none: the Dashboard knows it has none", async () => {
+      tableRows = [];
+      getListMock.mockResolvedValue({ data: [], count: 0 });
+      countMock.mockResolvedValue(0);
+      renderBilling();
+      await screen.findByTestId("payment-methods-table");
+
+      await waitFor(() => {
+        expect(ProjectPaymentMethods.getState(projectId)).toBe(
+          ProjectPaymentMethodsState.None,
+        );
+      });
+    });
+
+    it("a card added here is known at once, before any reload", async () => {
+      tableRows = [];
+      getListMock.mockResolvedValue({ data: [], count: 0 });
+      countMock.mockResolvedValue(0);
+      renderBilling();
+      await screen.findByTestId("payment-methods-table");
+
+      await waitFor(() => {
+        expect(ProjectPaymentMethods.getCount(projectId)).toBe(0);
+      });
+
+      // The card is saved: the page reads the project's cards again.
+      getListMock.mockResolvedValue({ data: [], count: 1 });
+      countMock.mockResolvedValue(1);
+      await openAddPaymentMethodAndSave();
+
+      await waitFor(() => {
+        expect(ProjectPaymentMethods.getState(projectId)).toBe(
+          ProjectPaymentMethodsState.Some,
+        );
+      });
+    });
+
+    it("the table's count after it lists the cards is passed on too", async () => {
+      renderBilling();
+      await screen.findByTestId("payment-methods-table");
+
+      countMock.mockResolvedValue(3);
+
+      await act(async () => {
+        await (lastTableProps?.["onFetchSuccess"] as () => Promise<void>)();
+      });
+
+      expect(ProjectPaymentMethods.getCount(projectId)).toBe(3);
+    });
+
+    it("a count that could not be read leaves what was known", async () => {
+      ProjectPaymentMethods.setCount({ projectId: projectId, count: 1 });
+      getListMock.mockRejectedValue(new Error("Network error"));
+      countMock.mockRejectedValue(new Error("Network error"));
+      renderBilling();
+      await screen.findByTestId("payment-methods-table");
+
+      expect(ProjectPaymentMethods.getCount(projectId)).toBe(1);
     });
   });
 });

@@ -19,14 +19,16 @@ import MetricQueryConfigData, {
 import API from "Common/UI/Utils/API/API";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import DashboardWidgetError from "./DashboardWidgetError";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
 import DashboardChartType from "Common/Types/Dashboard/Chart/ChartType";
 import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig";
 import DataSourceQueryUtil from "../../../Utils/DataSourceQuery";
+import { fillDataSourceVariables } from "../../../Utils/DataSourceVariables";
 import DataSourceQueryText from "Common/Utils/DataSource/DataSourceQueryText";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
-import { getConfiguredDataSourceQueries } from "../Utils/DataSourceWidget";
+import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
 import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import DashboardWidgetTimeRangeZoom, {
@@ -34,6 +36,14 @@ import DashboardWidgetTimeRangeZoom, {
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
+import {
+  DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
+  DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME,
+  DashboardWidgetSetupNeed,
+  getDashboardWidgetSetupLine,
+} from "./DashboardWidgetSetupCopy";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceChartComponentType;
@@ -50,8 +60,9 @@ export interface ComponentProps extends DashboardBaseComponentProps {
  *    metric-exemplar fetches for external data;
  *  - a legend template ("{{label}}") becomes a getSeries naming hook.
  *
- * Public dashboards render a placeholder instead — the anonymous API has
- * no data-source surface, by design.
+ * On a public dashboard (issue #10226) it is drawn only when it reads this
+ * project's metrics: each query is run by the dashboard's public PromQL
+ * route, named by this widget and its place, and drawn the same way.
  */
 const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -61,9 +72,19 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
+  // The queries it runs, signed in or on a public dashboard.
   const queryConfigs: Array<DataSourceQueryConfig> = useMemo(() => {
-    return getConfiguredDataSourceQueries(props.component.arguments.queries);
+    return getRunnableDataSourceQueries(props.component.arguments.queries);
   }, [props.component.arguments.queries]);
+
+  /*
+   * What the chart says until a query is set up, for where it is drawn: a
+   * click opens its settings only on the board being edited (issue #7160).
+   */
+  const setupMessage: string = getDashboardWidgetSetupLine(
+    DashboardWidgetSetupNeed.Query,
+    useDashboardWidgetPlace(props.isEditMode),
+  );
 
   const startAndEndDate: ReturnType<
     typeof RangeStartAndEndDateTimeUtil.getStartAndEndDate
@@ -78,17 +99,20 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   }, [props.dashboardStartAndEndDate, props.refreshTick]);
 
   const fetchStateRef: React.MutableRefObject<{
+    componentId: string;
     queryConfigs: Array<DataSourceQueryConfig>;
     variables: Array<DashboardVariable> | undefined;
     startDate: Date | undefined;
     endDate: Date | undefined;
   }> = useRef({
+    componentId: props.componentId.toString(),
     queryConfigs: queryConfigs,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
     endDate: startAndEndDate?.endValue,
   });
   fetchStateRef.current = {
+    componentId: props.componentId.toString(),
     queryConfigs: queryConfigs,
     variables: props.variables,
     startDate: startAndEndDate?.startValue,
@@ -129,17 +153,45 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
 
     try {
       const fetched: Array<AggregatedResult> = await Promise.all(
-        state.queryConfigs.map((config: DataSourceQueryConfig) => {
-          const interpolatedQuery: string = DataSourceQueryText.applyVariables(
-            config.query,
-            state.variables,
-          );
-          return DataSourceQueryUtil.fetchTimeSeries({
-            queryConfig: { ...config, query: interpolatedQuery },
-            startDate: state.startDate!,
-            endDate: state.endDate!,
-          });
-        }),
+        state.queryConfigs.map(
+          (
+            config: DataSourceQueryConfig,
+            index: number,
+          ): Promise<AggregatedResult> => {
+            // A public dashboard's stored query, by this widget and its place.
+            if (isPublicDashboard()) {
+              return DataSourceQueryUtil.fetchPublicTimeSeries({
+                target: {
+                  componentId: state.componentId,
+                  queryIndex: index,
+                  variables: state.variables,
+                },
+                startDate: state.startDate!,
+                endDate: state.endDate!,
+              });
+            }
+
+            const fetchWith: (query: string) => Promise<AggregatedResult> = (
+              query: string,
+            ): Promise<AggregatedResult> => {
+              return DataSourceQueryUtil.fetchTimeSeries({
+                queryConfig: { ...config, query },
+                startDate: state.startDate!,
+                endDate: state.endDate!,
+              });
+            };
+            const interpolatedQuery: string | Promise<string> =
+              fillDataSourceVariables({
+                queryConfig: config,
+                variables: state.variables,
+              });
+
+            // Sent at once unless the source's type must be read first.
+            return typeof interpolatedQuery === "string"
+              ? fetchWith(interpolatedQuery)
+              : interpolatedQuery.then(fetchWith);
+          },
+        ),
       );
       if (fetchId !== fetchSequenceRef.current) {
         return;
@@ -157,10 +209,6 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   }, []);
 
   useEffect(() => {
-    if (isPublicDashboard()) {
-      setIsLoading(false);
-      return;
-    }
     fetchResults();
   }, [
     startAndEndDate,
@@ -213,7 +261,8 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
                   : translator.translateTemplate("Query {{number}}", {
                       number: index + 1,
                     }),
-            legendUnit: undefined,
+            // The unit the widget names reads the value axis and the tooltip.
+            legendUnit: props.component.arguments.unit?.trim() || undefined,
           },
           metricQueryData: {
             filterData: {},
@@ -221,6 +270,13 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
               attributeKeys.length > 0 ? attributeKeys : undefined,
           },
           chartType: getMetricChartType(),
+          /*
+           * Every query is drawn on the one chart, as the widget's type says
+           * (DashboardDataSourceChartComponent) and as Grafana and every
+           * outside source draw a panel's queries: drawn apart, a panel of
+           * six queries was six charts stacked in the widget (issue #7697).
+           */
+          overlayWithPreviousQuery: index > 0,
         };
 
         if (legendTemplate && legendTemplate.includes("{{")) {
@@ -246,7 +302,13 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
       startAndEndDate: startAndEndDate,
       formulaConfigs: [],
     };
-  }, [queryConfigs, results, startAndEndDate, getMetricChartType]);
+  }, [
+    queryConfigs,
+    results,
+    startAndEndDate,
+    getMetricChartType,
+    props.component.arguments.unit,
+  ]);
 
   /*
    * Drag-to-zoom retimes the whole board, exactly as the metric chart
@@ -257,7 +319,8 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   const timeRangeZoom: DashboardWidgetTimeRangeZoomHandlers =
     DashboardWidgetTimeRangeZoom.getHandlers(props);
 
-  if (isPublicDashboard()) {
+  // A public dashboard is served no query of it to run: nothing to draw.
+  if (isPublicDashboard() && queryConfigs.length === 0) {
     return <DataSourceWidgetPlaceholder icon={IconProp.ChartBar} />;
   }
 
@@ -275,12 +338,15 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
             <Icon icon={IconProp.ChartBar} />
           </div>
         </div>
-        <p className="text-xs font-medium text-gray-500">
+        <p className={DASHBOARD_WIDGET_SETUP_NAME_CLASS_NAME}>
           {props.component.arguments.chartTitle?.trim() ||
             translator.translateText("Data Source Chart")}
         </p>
-        <p className="text-xs text-gray-400 text-center">
-          {translator.translateText("Click to configure a query")}
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {translator.translateText(setupMessage)}
         </p>
       </div>
     );
@@ -309,16 +375,7 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
   }
 
   if (error) {
-    return (
-      <div className="flex flex-col items-center justify-center w-full h-full gap-2">
-        <div className="w-12 h-12 rounded-full bg-gray-50 flex items-center justify-center">
-          <div className="h-5 w-5 text-gray-300">
-            <Icon icon={IconProp.ChartBar} />
-          </div>
-        </div>
-        <p className="text-xs text-gray-400 text-center max-w-48">{error}</p>
-      </div>
-    );
+    return <DashboardWidgetError icon={IconProp.ChartBar} error={error} />;
   }
 
   return (
@@ -331,15 +388,21 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
     >
       {(props.component.arguments.chartTitle ||
         props.component.arguments.chartDescription) && (
-        <div className="px-2 pt-2 pb-1 flex-shrink-0">
+        <div className="px-1 pt-0 pb-1 mb-0.5 border-b border-gray-100 flex-shrink-0">
           <div className="min-w-0">
             {props.component.arguments.chartTitle && (
-              <h3 className="text-sm font-semibold text-gray-700 tracking-tight">
+              <h3
+                className="truncate text-sm font-semibold text-gray-800 tracking-tight"
+                title={props.component.arguments.chartTitle}
+              >
                 {props.component.arguments.chartTitle}
               </h3>
             )}
             {props.component.arguments.chartDescription && (
-              <p className="mt-0.5 text-xs text-gray-400">
+              <p
+                className="mt-0.5 truncate text-xs text-gray-500"
+                title={props.component.arguments.chartDescription}
+              >
                 {props.component.arguments.chartDescription}
               </p>
             )}
@@ -352,15 +415,18 @@ const DashboardDataSourceChartComponent: FunctionComponent<ComponentProps> = (
           metricTypes={[]}
           metricViewData={chartMetricViewData}
           hideCard={true}
+          isCompact={true}
           topNOverrideScope={props.componentId.toString()}
           /*
            * These series come from an EXTERNAL data source through a
            * synthetic query config — OneUptime's logs/traces/exceptions
            * and the Metric Explorer know nothing about them, so the
            * per-series investigate menu would only mislead (and it must
-           * never render on unauthenticated public dashboards).
+           * never render on unauthenticated public dashboards). Nor do
+           * they have OneUptime exemplars to open a trace from.
            */
           enableSeriesActions={false}
+          enableExemplarActions={false}
           chartSyncId={props.chartSyncId}
           onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
           onTimeRangeReset={timeRangeZoom.onTimeRangeReset}

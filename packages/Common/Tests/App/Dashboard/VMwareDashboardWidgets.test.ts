@@ -4,6 +4,7 @@ import { describe, expect, test } from "@jest/globals";
 import PublicDashboardResourceListPolicy, {
   PublicDashboardResourceListPolicyResult,
 } from "../../../Server/Utils/Dashboard/PublicDashboardResourceListPolicy";
+import PublicDashboardViewConfig from "../../../Server/Utils/Dashboard/PublicDashboardViewConfig";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
 import {
   ComponentArgument,
@@ -180,10 +181,11 @@ const buildPolicy: BuildPolicyFunction = (data: {
       componentType: data.componentType,
       arguments: data.argumentsObject || {},
     },
-    dashboardViewConfig: {
+    // The variables as the public page's toolbar draws them.
+    variables: PublicDashboardViewConfig.getDrawnConfig({
       components: [],
       variables: data.storedVariables || [],
-    },
+    }).variables,
     requestedVariables: data.requestedVariables || [],
     requestedQuery: {},
   });
@@ -532,7 +534,7 @@ describe("VMware dashboard widgets", () => {
       );
     });
 
-    test("the widget catalog lists both widgets under VMware, between Proxmox and Ceph", () => {
+    test("the widget catalog lists both widgets under VMware, between Proxmox and XCP-ng", () => {
       const names: Array<string> = WIDGET_CATALOG.map(
         (category: WidgetCatalogCategory) => {
           return category.name;
@@ -540,8 +542,9 @@ describe("VMware dashboard widgets", () => {
       );
       const vmwareIndex: number = names.indexOf("VMware");
       expect(vmwareIndex).toBeGreaterThan(-1);
+      // The hypervisors together: Proxmox, VMware, XCP-ng.
       expect(names[vmwareIndex - 1]).toBe("Proxmox");
-      expect(names[vmwareIndex + 1]).toBe("Ceph");
+      expect(names[vmwareIndex + 1]).toBe("XCP-ng");
 
       const vmware: WidgetCatalogCategory = WIDGET_CATALOG[
         vmwareIndex

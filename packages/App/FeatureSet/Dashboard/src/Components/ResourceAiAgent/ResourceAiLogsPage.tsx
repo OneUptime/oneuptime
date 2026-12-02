@@ -1,4 +1,5 @@
 import PageComponentProps from "../../Pages/PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import { APPROVED_BY_LABEL } from "../Runbook/RunbookExecutionWaitCopy";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -34,10 +35,10 @@ import {
   getResourceInvestigationSummary,
   parseResourceAiLogs,
 } from "./ResourceAiLogs";
-import {
-  canReadResourceCommandJobs,
-  getResourceCommandJobsPermissionTitles,
-} from "./ResourceAiAccessPermissions";
+import { canReadResourceCommandJobs } from "./ResourceAiAccessPermissions";
+import { getCommandJobsNoAccessState } from "./CommandJobsNoAccess";
+import { getCommandJobsEmptyMessage } from "./CommandJobsHidden";
+import CommandJobsHiddenNote from "./CommandJobsHiddenNote";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -56,10 +57,10 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Card from "Common/UI/Components/Card/Card";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
+import TableEmptyState from "Common/UI/Components/Table/TableEmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -94,7 +95,11 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
  * server computes (summaries only, never command output) behind the same
  * read gate as the resource's AI status. The command history is the
  * RunnerJob table filtered on this resource's ResourceCommand jobs, with a
- * permission fallback for the roles that may not read Runner jobs.
+ * permission fallback for the roles that may not read Runner jobs. It lists
+ * the commands the reader may read - another person's AI chat's, or one
+ * about a private incident or alert they don't see, is left out - and says
+ * how many it leaves out, from the logs route's count (CommandJobsHidden,
+ * #9155).
  */
 
 export interface ComponentProps extends PageComponentProps {
@@ -209,7 +214,7 @@ function FixRow(props: {
 }): ReactElement {
   const translator: Translator = useTranslator();
   const look: ResourceAiStatusLook | null = props.fix.status
-    ? getResourceFixStatusLook(props.fix.status)
+    ? getResourceFixStatusLook(props.fix.status, props.fix.firstApprovedAt)
     : null;
   const type: string | null = describeResourceFixType(props.fix.suggestionType);
   const target: { route: Route; label: string } | null = props.fix.incidentId
@@ -421,13 +426,15 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
   const isEmpty: boolean = Boolean(
     logs && logs.investigations.length === 0 && logs.fixes.length === 0,
   );
+  // The commands the reader may not read, which the commands card leaves out.
+  const hiddenCommandCount: number = logs?.hiddenCommandCount || 0;
 
   let body: ReactElement;
 
   if (isLoading) {
     body = (
       <div data-testid="ai-logs-loading">
-        <PageLoader isVisible={true} />
+        <TableSkeleton />
       </div>
     );
   } else if (!logs) {
@@ -450,7 +457,6 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
           title={RESOURCE_AI_LOGS_EMPTY_TITLE}
           description={getResourceAiLogsEmptyDescription(descriptor)}
           showSolidBackground={true}
-          paddingClassName="py-12"
           footer={
             hint ? (
               <AgentPageLink
@@ -593,7 +599,18 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
             exitCode: true,
             errorMessage: true,
           }}
-          noItemsMessage={getResourceCommandsEmptyMessage(descriptor)}
+          noItemsMessage={getCommandJobsEmptyMessage({
+            hiddenCount: hiddenCommandCount,
+            emptyMessage: getResourceCommandsEmptyMessage(descriptor),
+          })}
+          topContent={
+            hiddenCommandCount > 0 ? (
+              <CommandJobsHiddenNote
+                count={hiddenCommandCount}
+                dataTestId="resource-command-jobs-hidden-note"
+              />
+            ) : undefined
+          }
           sortBy="createdAt"
           sortOrder={SortOrder.Descending}
           showRefreshButton={true}
@@ -680,6 +697,7 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
                   <div>
                     {look ? (
                       <Pill
+                        // Worded here either way: drawn as given (#8067).
                         text={
                           typeof item.exitCode === "number"
                             ? translator.translateTemplate(
@@ -689,8 +707,9 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
                                   exitCode: item.exitCode,
                                 },
                               )
-                            : look.label
+                            : translator.translateText(look.label) || look.label
                         }
+                        isUserContent={true}
                         color={look.color}
                       />
                     ) : (
@@ -712,25 +731,18 @@ const ResourceAiLogsPage: FunctionComponent<ComponentProps> = (
       ) : (
         /*
          * Roles that may open this page may not read RunnerJob rows, so
-         * the table could only fail. Explain instead; RunnerJob's ACL
-         * stays as it is.
+         * the table could only fail. The card says so as every list the
+         * reader may not read says it (CommandJobsNoAccess); RunnerJob's
+         * ACL stays as it is.
          */
         <Card
           title={descriptor.commandsCardTitle}
           description={getResourceCommandsCardDescription(descriptor)}
         >
-          <p
-            className="text-sm text-gray-600"
-            data-testid="resource-command-jobs-permission-note"
-          >
-            {translator.translateTemplate(
-              "Seeing the commands needs permission to read Runner jobs (one of: {{permissions}}). Commands AI ran while investigating or fixing an incident or alert also appear on that incident or alert.",
-              {
-                permissions:
-                  getResourceCommandJobsPermissionTitles().join(", "),
-              },
-            )}
-          </p>
+          <TableEmptyState
+            {...getCommandJobsNoAccessState(translator)}
+            dataTestId="resource-command-jobs-permission-note"
+          />
         </Card>
       )}
     </Fragment>

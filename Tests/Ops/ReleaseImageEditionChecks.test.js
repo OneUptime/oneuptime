@@ -50,6 +50,7 @@ const {
   instructions,
 } = require("./Utils/DockerfileTemplate");
 const { releaseTagImages } = require("./Utils/ReleaseWorkflow");
+const { runScript } = require("./Utils/NodeHeapRule");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHECK_SCRIPT = "Scripts/GHA/check_app_image_edition.sh";
@@ -435,7 +436,7 @@ describe("release.yml", () => {
   });
 
   test("the App build and merge publish version tags only, never the release tags", () => {
-    const appRuns = ["app-docker-image-build", "app-docker-image-merge"]
+    const appRuns = ["app-docker-image-build", "merge-core-docker-images"]
       .flatMap((name) => {
         return jobs[name].steps;
       })
@@ -443,7 +444,7 @@ describe("release.yml", () => {
       .join("\n");
 
     expect(appRuns).toContain(
-      '--tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"',
+      '--image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"',
     );
     expect(appRuns).not.toMatch(/--extra(-enterprise)?-tags/);
     expect(appRuns).not.toMatch(/\brelease\b/);
@@ -452,7 +453,7 @@ describe("release.yml", () => {
 
 /*
  * What the boot probe relies on. It runs inside the image as
- *   node <npm start's flags> --require ts-node/register -e <probe>
+ *   node <npm start's flags> --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js -e <probe>
  * from /usr/src/app, so these are checked against packages/App as it is.
  */
 describe("check_app_image_edition.sh's boot probe", () => {
@@ -563,14 +564,26 @@ describe("check_app_image_edition.sh's boot probe", () => {
 
   test("starts node the way `npm start` does", () => {
     const start = JSON.parse(read("packages/App/package.json")).scripts.start;
+    /*
+     * The heap npm start hands node in a container without a memory limit,
+     * which the probe's `docker run` is: the start script run against a
+     * cgroup v2 tree that sets none.
+     */
+    const { nodeOptions } = runScript(start, {
+      cgroups: { procSelfCgroup: "0::/", files: { "memory.max": "max" } },
+    });
+
+    const precompiledSourceMaps =
+      "--require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js";
 
     expect(start).toContain("--no-node-snapshot");
-    expect(start).toContain("--require ts-node/register");
-    expect(start).toContain("--max-old-space-size=8096");
+    expect(start).toContain(`${precompiledSourceMaps} Index.js`);
+    expect(nodeOptions).toBe("--max-old-space-size=8096");
     expect(check).toContain(
-      "--no-node-snapshot --max-old-space-size=8096 --require ts-node/register",
+      `--no-node-snapshot ${nodeOptions} ${precompiledSourceMaps}`,
     );
-    expect(check).toContain("-e TS_NODE_TRANSPILE_ONLY=1");
+    expect(check).not.toContain("ts-node/register");
+    expect(check).not.toContain("TS_NODE_TRANSPILE_ONLY");
   });
 
   test("runs with billing off and without a network, so it never needs a database", () => {

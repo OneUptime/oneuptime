@@ -1,10 +1,15 @@
 import RuleFeedMarkdown from "../../../../Server/Utils/Rules/RuleFeedMarkdown";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../../../../Server/Utils/TeamMember/PendingInviteeProfiles";
 import Team from "../../../../Models/DatabaseModels/Team";
 import User from "../../../../Models/DatabaseModels/User";
 import Email from "../../../../Types/Email";
 import Name from "../../../../Types/Name";
+import ObjectID from "../../../../Types/ObjectID";
 import FeedMarkdown from "../../../../Utils/Markdown/FeedMarkdown";
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * RuleFeedMarkdown writes the lines a rule engine puts into a feed: which
@@ -126,13 +131,14 @@ describe("RuleFeedMarkdown.ownersList", () => {
     ).toBe("- 👤 Ada Lovelace\n- 👤 Alan Turing\n- 👥 Platform\n- 👥 SRE");
   });
 
-  test("names a user by their email when they have no name", () => {
+  // Never the address: the feed is read beyond the project (#10669).
+  test("names a user by the part of their email before the @ when they have no name", () => {
     expect(
       RuleFeedMarkdown.ownersList({
         users: [user({ email: "ada@example.com" })],
         teams: [],
       }).toString(),
-    ).toBe("- 👤 ada@example.com");
+    ).toBe("- 👤 ada");
   });
 
   test("prefers a user's name to their email", () => {
@@ -175,6 +181,74 @@ describe("RuleFeedMarkdown.ownersList", () => {
         teams: [],
       }).toString(),
     ).toBe("- 👤 Ada \\*Love\\*");
+  });
+
+  /*
+   * An owner rule can name someone invited to the project who has not
+   * accepted: the feed names them by the name typed for them, else as
+   * someone who hasn't joined the project yet - never by their own name
+   * (#9823) or any address (#10668).
+   */
+  test("lists someone only invited by the name typed for them, else as someone who hasn't joined the project yet - never an address", async () => {
+    const pending: User = user({
+      name: "Grace Hopper",
+      email: "grace@example.com",
+    });
+    pending.id = new ObjectID("0194d4ba-0000-4000-8000-00000000e101");
+
+    const pendingUnnamed: User = user({
+      name: "Alan Turing",
+      email: "alan@example.com",
+    });
+    pendingUnnamed.id = new ObjectID("0194d4ba-0000-4000-8000-00000000e102");
+
+    const member: User = user({
+      name: "Ada Lovelace",
+      email: "ada@example.com",
+    });
+    member.id = new ObjectID("0194d4ba-0000-4000-8000-00000000e103");
+
+    const projectId: ObjectID = new ObjectID(
+      "0194d4ba-0000-4000-8000-00000000e100",
+    );
+
+    const withheldIn: SpyInstance<
+      typeof PendingInviteeProfiles.readWithheldProfilesInProject
+    > = jest
+      .spyOn(PendingInviteeProfiles, "readWithheldProfilesInProject")
+      .mockResolvedValue(
+        new Map<string, WithheldProfile>([
+          [pending.id.toString(), { inviteeName: "Grace from Payments" }],
+          [pendingUnnamed.id.toString(), { inviteeName: null }],
+        ]),
+      );
+
+    try {
+      const list: string = (
+        await RuleFeedMarkdown.readOwnersList({
+          users: [pending, pendingUnnamed, member],
+          teams: [team("Platform")],
+          projectId: projectId,
+        })
+      ).toString();
+
+      expect(list).toBe(
+        "- 👤 Grace from Payments\n- 👤 someone who hasn't joined the project yet\n- 👤 Ada Lovelace\n- 👥 Platform",
+      );
+
+      // One read for every owner listed, in the project.
+      expect(withheldIn).toHaveBeenCalledTimes(1);
+      expect(withheldIn.mock.calls[0]![0]).toEqual({
+        userIds: [
+          pending.id.toString(),
+          pendingUnnamed.id.toString(),
+          member.id.toString(),
+        ],
+        projectId: projectId,
+      });
+    } finally {
+      withheldIn.mockRestore();
+    }
   });
 
   test("a team's name cannot start a new bullet of its own", () => {

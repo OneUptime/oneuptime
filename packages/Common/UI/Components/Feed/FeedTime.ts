@@ -1,11 +1,17 @@
 import moment from "moment-timezone";
 import OneUptimeDate from "../../../Types/Date";
 import {
+  ReaderDateTimeFormat,
+  formatRelativeAmount,
+  getDateTimeFormat as getReaderDateTimeFormat,
+  getHourOption,
   getDateLocale,
   isEnglishDateLanguage,
   rememberEnglishOf,
   writeDigitsInLocale,
+  writeStandAloneDayName,
 } from "../../../Types/DateLanguage";
+import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import Timezone from "../../../Types/Timezone";
 
 /*
@@ -86,11 +92,7 @@ const rememberedWithEnglish: (data: {
   return data.text;
 };
 
-/*
- * The parts of Intl.RelativeTimeFormat used here. Typed structurally: Common
- * compiles against the ES2017 library, which does not declare it, while
- * every browser the Dashboard supports has it.
- */
+// The units a feed says how long ago in.
 export type RelativeTimeUnit =
   | "second"
   | "minute"
@@ -98,25 +100,6 @@ export type RelativeTimeUnit =
   | "day"
   | "month"
   | "year";
-
-interface RelativeTimeFormatter {
-  format: (value: number, unit: RelativeTimeUnit) => string;
-}
-
-type RelativeTimeFormatConstructor = new (
-  locale: string,
-  options: { numeric: "auto" | "always"; style: "long" | "short" | "narrow" },
-) => RelativeTimeFormatter;
-
-const getRelativeTimeFormatConstructor: () =>
-  | RelativeTimeFormatConstructor
-  | undefined = (): RelativeTimeFormatConstructor | undefined => {
-  return (
-    Intl as unknown as {
-      RelativeTimeFormat?: RelativeTimeFormatConstructor | undefined;
-    }
-  ).RelativeTimeFormat;
-};
 
 /*
  * The Intl locale for a Dashboard language: its own words, order and
@@ -132,46 +115,30 @@ export const getFeedLocale: (language: string | undefined) => string = (
   return getDateLocale(language);
 };
 
-const formatterCache: Map<string, Intl.DateTimeFormat> = new Map<
-  string,
-  Intl.DateTimeFormat
->();
-
 /*
- * Formatters are costly to build and a feed formats every entry, so each
- * one is built once per locale, zone and shape. Null when Intl cannot work
- * in this zone - moment knows a few zones some Intl builds do not - and the
- * caller falls back to moment's English.
+ * A feed's formatter for a shape, built once by DateLanguage, which works
+ * the wall clock out in the reader's zone with OneUptime's own zone data
+ * and has Intl write only the words (#10038): a feed's times were the
+ * browser's, an hour early in Vancouver in an older browser from November
+ * 2026. Null when nothing knows the zone, and the caller falls back to
+ * moment's English.
  */
 const getDateTimeFormat: (data: {
   locale: string;
   timezone: string;
   shape: string;
   options: Intl.DateTimeFormatOptions;
-}) => Intl.DateTimeFormat | null = (data: {
+}) => ReaderDateTimeFormat | null = (data: {
   locale: string;
   timezone: string;
   shape: string;
   options: Intl.DateTimeFormatOptions;
-}): Intl.DateTimeFormat | null => {
-  const cacheKey: string = `${data.locale}|${data.timezone}|${data.shape}`;
-  const cached: Intl.DateTimeFormat | undefined = formatterCache.get(cacheKey);
-
-  if (cached) {
-    return cached;
-  }
-
-  try {
-    const format: Intl.DateTimeFormat = new Intl.DateTimeFormat(data.locale, {
-      ...data.options,
-      timeZone: data.timezone,
-    });
-
-    formatterCache.set(cacheKey, format);
-    return format;
-  } catch {
-    return null;
-  }
+}): ReaderDateTimeFormat | null => {
+  return getReaderDateTimeFormat({
+    locale: data.locale,
+    timezones: [data.timezone],
+    options: data.options,
+  });
 };
 
 const inZone: (date: Date, timezone: string) => moment.Moment = (
@@ -194,6 +161,31 @@ export const getFeedDayKey: (date: Date, timezone: string) => string = (
   return inZone(date, timezone).format("YYYY-MM-DD");
 };
 
+/*
+ * A day's heading above its entries, which starts with the day's name
+ * standing alone: "Martes, 13 de octubre de 2026" in Spanish, "tirsdag 13.
+ * oktober 2026" in Danish, as CLDR has each language write it (#7660).
+ * Inside a sentence the day is formatFeedDay's.
+ */
+export const formatFeedDayHeading: (date: Date, clock: FeedClock) => string = (
+  date: Date,
+  clock: FeedClock,
+): string => {
+  return (
+    rememberedWithEnglish({
+      text: writeStandAloneDayName({
+        name: formatFeedDay(date, clock),
+        language: clock.language,
+        context: "standAlone",
+      }),
+      clock,
+      english: (englishClock: FeedClock): string => {
+        return writeFeedDay(date, englishClock);
+      },
+    }) || ""
+  );
+};
+
 // "Tuesday, October 13, 2026", "Dienstag, 13. Oktober 2026".
 export const formatFeedDay: (date: Date, clock: FeedClock) => string = (
   date: Date,
@@ -214,7 +206,7 @@ const writeFeedDay: (date: Date, clock: FeedClock) => string = (
   date: Date,
   clock: FeedClock,
 ): string => {
-  const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getFeedLocale(clock.language),
     timezone: clock.timezone,
     shape: "day",
@@ -233,17 +225,24 @@ const writeFeedDay: (date: Date, clock: FeedClock) => string = (
   return format.format(date);
 };
 
-// "3:25 PM", "15:25", "午後3:25".
+/*
+ * "3:25 PM", "15:25", "午後3:25"; "5:14 AM" and "05:14" in the morning. The
+ * hour is the clock's (getHourOption): a 24-hour time keeps its zero, as a
+ * table's dates beside the feed write it, and as moment's "HH:mm" does when
+ * Intl cannot write the zone. Asked for a numeric hour on a 24-hour clock,
+ * Intl dropped it in German, French, Japanese and most others: "5:14"
+ * (issue #7649).
+ */
 export const formatFeedTime: (date: Date, clock: FeedClock) => string = (
   date: Date,
   clock: FeedClock,
 ): string => {
-  const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getFeedLocale(clock.language),
     timezone: clock.timezone,
     shape: clock.use12HourClock ? "time-12" : "time-24",
     options: {
-      hour: "numeric",
+      hour: getHourOption(clock.use12HourClock),
       minute: "2-digit",
       hour12: clock.use12HourClock,
     },
@@ -309,7 +308,7 @@ const writeFeedFullTime: (date: Date, clock: FeedClock) => string = (
   date: Date,
   clock: FeedClock,
 ): string => {
-  const format: Intl.DateTimeFormat | null = getDateTimeFormat({
+  const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getFeedLocale(clock.language),
     timezone: clock.timezone,
     shape: clock.use12HourClock ? "full-12" : "full-24",
@@ -318,7 +317,7 @@ const writeFeedFullTime: (date: Date, clock: FeedClock) => string = (
       year: "numeric",
       month: "long",
       day: "numeric",
-      hour: "numeric",
+      hour: getHourOption(clock.use12HourClock),
       minute: "2-digit",
       second: "2-digit",
       hour12: clock.use12HourClock,
@@ -359,47 +358,36 @@ const capitalizeFirst: (text: string, locale: string) => string = (
   }
 };
 
-const relativeFormatterCache: Map<string, RelativeTimeFormatter | null> =
-  new Map<string, RelativeTimeFormatter | null>();
-
 /*
- * `numeric: "auto"` says "now" and "yesterday" where it can, which a day
- * heading and the last hour's hint want; "always" says "1 day ago", which a
- * sentence that already has its own words around the value wants.
+ * A relative time in `locale`, `value` units from now (negative for the
+ * past): Intl's words through DateLanguage's formatRelativeAmount, the
+ * number held to its unit ("12\u00A0min. ago", #8456). `numeric: "auto"`
+ * says "now" and "yesterday" where it can, which a day heading and the
+ * last hour's hint want; "always" says "1 day ago", which a sentence that
+ * already has its own words around the value wants. Null when the browser
+ * has no Intl.RelativeTimeFormat.
  */
-const getRelativeTimeFormatter: (
-  locale: string,
-  style: "long" | "short",
-  numeric?: "auto" | "always",
-) => RelativeTimeFormatter | null = (
-  locale: string,
-  style: "long" | "short",
-  numeric: "auto" | "always" = "auto",
-): RelativeTimeFormatter | null => {
-  const cacheKey: string = `${locale}|${style}|${numeric}`;
-
-  if (relativeFormatterCache.has(cacheKey)) {
-    return relativeFormatterCache.get(cacheKey) || null;
-  }
-
-  let formatter: RelativeTimeFormatter | null = null;
-
-  try {
-    const RelativeTimeFormat: RelativeTimeFormatConstructor | undefined =
-      getRelativeTimeFormatConstructor();
-
-    if (RelativeTimeFormat) {
-      formatter = new RelativeTimeFormat(locale, {
-        numeric: numeric,
-        style: style,
-      });
-    }
-  } catch {
-    formatter = null;
-  }
-
-  relativeFormatterCache.set(cacheKey, formatter);
-  return formatter;
+const writeRelativeTime: (data: {
+  value: number;
+  unit: RelativeTimeUnit;
+  locale: string;
+  style: "long" | "short";
+  numeric?: "auto" | "always" | undefined;
+}) => string | null = (data: {
+  value: number;
+  unit: RelativeTimeUnit;
+  locale: string;
+  style: "long" | "short";
+  numeric?: "auto" | "always" | undefined;
+}): string | null => {
+  return formatRelativeAmount({
+    count: Math.abs(data.value),
+    unit: data.unit,
+    isFuture: data.value > 0,
+    locale: data.locale,
+    style: data.style,
+    numeric: data.numeric || "auto",
+  });
 };
 
 /*
@@ -438,16 +426,18 @@ export const getFeedRelativeDay: (
   }
 
   const locale: string = getFeedLocale(clock.language);
-  const formatter: RelativeTimeFormatter | null = getRelativeTimeFormatter(
-    locale,
-    "long",
-  );
+  const relativeDay: string | null = writeRelativeTime({
+    value: offsetInDays,
+    unit: "day",
+    locale: locale,
+    style: "long",
+  });
 
-  if (!formatter) {
+  if (!relativeDay) {
     return offsetInDays === 0 ? "Today" : "Yesterday";
   }
 
-  return capitalizeFirst(formatter.format(offsetInDays, "day"), locale);
+  return capitalizeFirst(relativeDay, locale);
 };
 
 /*
@@ -477,13 +467,12 @@ export const getFeedRelativeHint: (
   }
 
   const locale: string = getFeedLocale(clock.language);
-  const formatter: RelativeTimeFormatter | null = getRelativeTimeFormatter(
-    locale,
-    "short",
-  );
 
   if (ageInSeconds < JUST_NOW_IN_SECONDS) {
-    return formatter ? formatter.format(0, "second") : "now";
+    return (
+      writeRelativeTime({ value: 0, unit: "second", locale, style: "short" }) ||
+      "now"
+    );
   }
 
   // 45 s to 1 min 29 s is "1 min ago", as a person would round it.
@@ -493,9 +482,14 @@ export const getFeedRelativeHint: (
     return undefined;
   }
 
-  return formatter
-    ? formatter.format(-minutes, "minute")
-    : `${minutes} min ago`;
+  return (
+    writeRelativeTime({
+      value: -minutes,
+      unit: "minute",
+      locale,
+      style: "short",
+    }) || `${minutes}\u00A0min ago`
+  );
 };
 
 /*
@@ -595,19 +589,21 @@ const writeFeedTimeAgo: (date: Date, clock: FeedClock) => string | undefined = (
   }
 
   const distance: TimeAgoDistance = getFeedTimeAgoDistance(ageInSeconds);
-  const formatter: RelativeTimeFormatter | null = getRelativeTimeFormatter(
-    getFeedLocale(clock.language),
-    "long",
-    "always",
-  );
+  const ago: string | null = writeRelativeTime({
+    value: -distance.count,
+    unit: distance.unit,
+    locale: getFeedLocale(clock.language),
+    style: "long",
+    numeric: "always",
+  });
 
-  if (formatter) {
-    return formatter.format(-distance.count, distance.unit);
+  if (ago) {
+    return ago;
   }
 
   const names: [string, string] = ENGLISH_UNIT_NAMES[distance.unit];
 
-  return `${distance.count} ${distance.count === 1 ? names[0] : names[1]} ago`;
+  return `${distance.count}${NO_BREAK_SPACE}${distance.count === 1 ? names[0] : names[1]} ago`;
 };
 
 /*

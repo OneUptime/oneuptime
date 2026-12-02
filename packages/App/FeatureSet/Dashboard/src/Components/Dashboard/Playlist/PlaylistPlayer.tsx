@@ -1,10 +1,10 @@
 import ObjectID from "Common/Types/ObjectID";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import IconProp from "Common/Types/Icon/IconProp";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import KeyboardShortcutsModal from "Common/UI/Components/KeyboardShortcut/KeyboardShortcutsModal";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import API from "Common/UI/Utils/API/API";
 import { hasOpenModalDialog } from "Common/UI/Utils/GlobalKeyboardShortcut";
 import { isPageRightToLeft } from "Common/UI/Utils/PageLanguage";
@@ -35,11 +35,10 @@ import {
 } from "./PlaylistPlayerKeys";
 import { PlaylistPlayerStatus, PlaylistRound } from "./PlaylistPlayerState";
 import { readPlaylistRound } from "./PlaylistRead";
-import {
-  PageFullScreen,
-  usePageFullScreen,
-  useScreenWakeLock,
-} from "./PlaylistScreen";
+import { PageFullScreen, usePageFullScreen } from "../Utils/PageFullScreen";
+import { getCoveredPageInertScope } from "../Utils/CoveredPage";
+import { usePageInert } from "Common/UI/Utils/PageInert";
+import { useScreenWakeLock } from "./PlaylistScreen";
 import usePlaylistPlayer, {
   PlaylistClock,
   PlaylistPlayer as PlaylistPlayerControls,
@@ -71,9 +70,6 @@ export const PLAYLIST_PLAYER_TEST_ID: string = "playlist-player";
 export const PLAYLIST_PLAYER_TRIES_AGAIN: string = translationKey(
   "The player tries again in a minute.",
 );
-
-// A message's room: the whole width, centred in the stage by its wrapper.
-const PLAYER_MESSAGE_PADDING: string = "w-full py-12";
 
 export interface ComponentProps {
   playlistId: ObjectID;
@@ -136,8 +132,13 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
 
   const rootRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
 
-  // The page under the player stays still, and the screen stays on.
+  /*
+   * The page under the player stays still, and out of reach: its header,
+   * menus and footer were still under Tab and a screen reader's cursor,
+   * behind a player that covers them (CoveredPage). And the screen stays on.
+   */
   usePageScrollLock(true);
+  usePageInert(true, rootRef, getCoveredPageInertScope);
   useScreenWakeLock(true);
 
   useEffect(() => {
@@ -310,7 +311,6 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
           icon={IconProp.QueueList}
           title="Nothing to show yet"
           description="This playlist has no dashboards you can see. Add dashboards to it, and they show here."
-          paddingClassName={PLAYER_MESSAGE_PADDING}
           footer={
             <Button
               title="Open playlist"
@@ -330,7 +330,6 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
           icon={IconProp.QueueList}
           title="Playlist not found"
           description="This playlist was deleted, or you do not have access to it."
-          paddingClassName={PLAYER_MESSAGE_PADDING}
           footer={
             <Button
               title="All playlists"
@@ -363,7 +362,6 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
                 ])
               : "Something went wrong. The player tries again in a minute."
           }
-          paddingClassName={PLAYER_MESSAGE_PADDING}
           footer={
             <Button
               title="Try again"
@@ -419,11 +417,7 @@ const PlaylistPlayer: FunctionComponent<ComponentProps> = (
         className="relative min-h-0 flex-1 overflow-auto"
         data-testid="playlist-player-stage"
       >
-        {status === PlaylistPlayerStatus.Loading ? (
-          <PageLoader isVisible={true} />
-        ) : (
-          <></>
-        )}
+        {status === PlaylistPlayerStatus.Loading ? <PageSkeleton /> : <></>}
 
         {boards.map((board: { entry: PlaylistEntry; isOnScreen: boolean }) => {
           return (

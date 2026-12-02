@@ -2,12 +2,17 @@ import { ExpressRequest } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  RumClientKind,
+  getRumClientKindOfResource,
+} from "Common/Types/Rum/RumClientKind";
 import KubernetesClusterService from "Common/Server/Services/KubernetesClusterService";
 import DockerHostService from "Common/Server/Services/DockerHostService";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
 import ProxmoxClusterService from "Common/Server/Services/ProxmoxClusterService";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
 import { isOpenStackCheckResource } from "Common/Utils/OpenStack/OpenStackCheckMetrics";
+import { isProxmoxGuestPowerTaskResource } from "Common/Utils/Proxmox/ProxmoxGuestPowerTask";
 import OpenStackAcrossProducts from "Common/Server/Utils/OpenStack/OpenStackAcrossProducts";
 import { isOpenStackInstanceId } from "Common/Types/OpenStack/OpenStackInstanceMetrics";
 import { OpenStackPlacement } from "Common/Types/OpenStack/OpenStackLinks";
@@ -16,7 +21,14 @@ import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import { stampStoredIoTFleetName } from "../Utils/StoredIoTFleetName";
 import CephClusterService from "Common/Server/Services/CephClusterService";
 import StorageArrayService from "Common/Server/Services/StorageArrayService";
-import { StorageSystemUtil } from "Common/Types/StorageArray/StorageSystem";
+import StorageSystemUtil from "Common/Types/StorageArray/StorageSystemUtil";
+import XcpNgPoolService from "Common/Server/Services/XcpNgPoolService";
+import {
+  XCP_NG_POOL_ID_ATTRIBUTE,
+  XCP_NG_POOL_NAME_ATTRIBUTE,
+  XEN_ORCHESTRA_NAME_ATTRIBUTE,
+  XcpNgTelemetryUtil,
+} from "Common/Types/XcpNg/XcpNgTelemetry";
 import DockerSwarmClusterService from "Common/Server/Services/DockerSwarmClusterService";
 import ProxmoxResourceService from "Common/Server/Services/ProxmoxResourceService";
 import HostService from "Common/Server/Services/HostService";
@@ -26,6 +38,7 @@ import CloudResourceService, {
   CloudMonitoredResourceFindOrCreateResult,
 } from "Common/Server/Services/CloudResourceService";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
+import { RumTelemetrySignal } from "Common/Types/Rum/RumTelemetrySignal";
 import ServerlessFunctionInstanceService from "Common/Server/Services/ServerlessFunctionInstanceService";
 import CloudResourceInstanceService from "Common/Server/Services/CloudResourceInstanceService";
 import CloudAppService from "Common/Server/Services/CloudAppService";
@@ -91,6 +104,10 @@ import {
   keyForDatabaseServerRow,
 } from "Common/Utils/Telemetry/EntityKey";
 import { normalizeHostIpAddresses } from "Common/Utils/Telemetry/HostIpAddresses";
+import {
+  NotAHostReason,
+  getNotAHostReason,
+} from "Common/Utils/Telemetry/HostResource";
 import Dictionary from "Common/Types/Dictionary";
 import {
   FAAS_CLOUD_PLATFORM_VALUES,
@@ -105,11 +122,12 @@ import {
   getKubernetesClusterProvider,
 } from "Common/Types/Kubernetes/KubernetesClusterProvider";
 import { resolveCloudInstanceName } from "Common/Utils/Telemetry/CloudInstanceIdentity";
+import { isCloudConnectionDeliveredResource } from "Common/Types/Cloud/CloudConnectionTelemetry";
 import {
   CloudMonitoredResource,
   buildCloudMonitoredResourceIdentifier,
 } from "Common/Types/Cloud/CloudMonitoredResource";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import SingleFlight from "Common/Server/Utils/SingleFlight";
 import PostgresErrorTranslator from "Common/Server/Utils/Database/PostgresErrorTranslator";
 import DiscoveredResourceIdCache, {
@@ -119,6 +137,7 @@ import DiscoveredResourceIdCache, {
 } from "Common/Server/Utils/Telemetry/DiscoveredResourceIdCache";
 import { ResourceHeartbeatResult } from "Common/Server/Utils/Telemetry/ResourceHeartbeat";
 import OldestKeyMap from "Common/Utils/OldestKeyMap";
+import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
 
 /*
  * A maintenance fence that one autoDiscover* attempt armed, recorded so
@@ -149,6 +168,17 @@ export interface DiscoveredResourceIdentity {
   kindName: DiscoveredResourceKindName;
   projectId: ObjectID;
   identity: string;
+  /*
+   * What an XCP-ng pool is called when it is first created: Xen Orchestra's
+   * name for it (may be empty) and the Xen Orchestra it is read from. Never
+   * part of the key - a pool is found by its UUID alone.
+   */
+  xcpNgPool?:
+    | {
+        reportedName?: string | undefined;
+        xenOrchestraName?: string | undefined;
+      }
+    | undefined;
   cloudEnvironment?:
     | {
         name: string;
@@ -236,6 +266,12 @@ type RumApplicationMatch = {
   clientType: string;
   appIdentifier: string;
 };
+
+/*
+ * The fence for a RUM application's <signal>LastReceivedAt stamp, one per
+ * (application, signal): see OtelIngestBaseService.recordRumSignalArrival.
+ */
+export const RUM_SIGNAL_FENCE_SCOPE: string = "rum-signal";
 
 export default abstract class OtelIngestBaseService {
   private static readonly DOCKER_CONTAINER_NAME_CACHE_NAMESPACE: string =
@@ -678,6 +714,14 @@ export default abstract class OtelIngestBaseService {
         row = await StorageArrayService.findOrCreateByName({
           projectId: projectId,
           name: identity,
+        });
+        break;
+      case "XcpNgPool":
+        row = await XcpNgPoolService.findOrCreateByIdentifier({
+          projectId: projectId,
+          poolIdentifier: identity,
+          reportedName: resource.xcpNgPool?.reportedName,
+          xenOrchestraName: resource.xcpNgPool?.xenOrchestraName,
         });
         break;
       case "ServerlessFunction":
@@ -1133,6 +1177,7 @@ export default abstract class OtelIngestBaseService {
     vmwareVCenterId?: ObjectID | null;
     cephClusterId?: ObjectID | null;
     storageArrayId?: ObjectID | null;
+    xcpNgPoolId?: ObjectID | null;
     dockerSwarmClusterId?: ObjectID | null;
     serverlessFunctionId?: ObjectID | null;
     cloudResourceId?: ObjectID | null;
@@ -1339,6 +1384,7 @@ export default abstract class OtelIngestBaseService {
     vmwareVCenterId?: ObjectID | null;
     cephClusterId?: ObjectID | null;
     storageArrayId?: ObjectID | null;
+    xcpNgPoolId?: ObjectID | null;
     dockerSwarmClusterId?: ObjectID | null;
     serverlessFunctionId?: ObjectID | null;
     cloudResourceId?: ObjectID | null;
@@ -1488,6 +1534,23 @@ export default abstract class OtelIngestBaseService {
         serviceName: vcenterName ? `vmware/${vcenterName}` : "vCenter",
         resourceId: data.vmwareVCenterId,
         primaryEntityType: ServiceType.VMwareVCenter,
+        projectId: data.projectId,
+      });
+    }
+
+    /*
+     * An XCP-ng pool (xcp_ng.pool.id, one resource per pool): the agent's
+     * prometheus receiver synthesizes a service.name, so its config deletes
+     * it and the batch lands here, on the pool, with the pool's retention.
+     */
+    if (data.xcpNgPoolId) {
+      const poolLabel: string | null =
+        this.getXcpNgPoolNameFromAttributes(data.attributes) ||
+        this.getXcpNgPoolIdentifierFromAttributes(data.attributes);
+      return await OTelIngestService.buildResourceMetadataForNonService({
+        serviceName: poolLabel ? `xcp-ng/${poolLabel}` : "XCP-ng Pool",
+        resourceId: data.xcpNgPoolId,
+        primaryEntityType: ServiceType.XcpNgPool,
         projectId: data.projectId,
       });
     }
@@ -2082,9 +2145,26 @@ export default abstract class OtelIngestBaseService {
       }
 
       /*
+       * What the Proxmox AI agent read from the task log (#10017,
+       * ProxmoxGuestPowerTask): it belongs to this cluster, and says
+       * nothing of whether the collector is running. A collector that
+       * stopped has to read as stopped, however often the AI agent reports.
+       */
+      if (isProxmoxGuestPowerTaskResource(data.attributes)) {
+        return new ObjectID(clusterIdStr);
+      }
+
+      /*
        * Same fence rationale as the Kubernetes path — skip the
        * per-batch maintenance UPDATE + label upsert when we
        * already ran it within the fence window.
+       *
+       * Its heartbeat says the agent was heard, never that the cluster
+       * was read: every batch the agent sends names the cluster - its own
+       * scrape metrics and the per-node collectors too, which keep coming
+       * while it cannot read the Proxmox VE API. Connected (lastSeenAt) is
+       * the snapshot flush's to write, for a batch that read the cluster
+       * (issue #7439).
        */
       const liveIdStr: string | null = await this.maintainDiscoveredResource({
         kind: DiscoveredResourceKinds.ProxmoxCluster,
@@ -2098,7 +2178,7 @@ export default abstract class OtelIngestBaseService {
             data.attributes,
             "oneuptime.agent.version",
           );
-          return await ProxmoxClusterService.updateLastSeen(clusterId, {
+          return await ProxmoxClusterService.updateAgentLastSeen(clusterId, {
             agentVersion: agentVersion || undefined,
           });
         },
@@ -3006,10 +3086,10 @@ export default abstract class OtelIngestBaseService {
           );
           /*
            * The platform is deliberately not written here. The metrics
-           * snapshot derives it from the metric names (purefa_ / purefb_),
-           * which a collector config cannot get wrong, and takes the
-           * declared `storage.system` only for a platform it has no
-           * catalog for (OtelMetricsIngestService.
+           * snapshot derives it from the series a platform's extractor
+           * read, which a collector config cannot get wrong, and takes
+           * the declared `storage.system` only for a platform it has no
+           * extractor for (OtelMetricsIngestService.
            * flushStorageArraySnapshotBuffers). Writing it from both made
            * the column flip whenever the two disagreed: a FlashBlade .env
            * without STORAGE_SYSTEM gets the compose default,
@@ -3072,6 +3152,189 @@ export default abstract class OtelIngestBaseService {
     } catch (err) {
       logger.warn(
         `Storage array label promotion failed for ${data.storageArrayId.toString()}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /*
+   * `xcp_ng.pool.id` is the XCP-ng pool join key: Xen Orchestra's pool_id
+   * label (the pool's XAPI UUID), which the XCP-ng Agent's collector moves to
+   * the resource so each pool is one resource (XcpNgTelemetry). Lower-cased,
+   * as XAPI writes UUIDs and the XcpNgPool row stores them.
+   */
+  protected static getXcpNgPoolIdentifierFromAttributes(
+    attributes: JSONArray,
+  ): string | null {
+    const value: string | null = this.getStringAttribute(
+      attributes,
+      XCP_NG_POOL_ID_ATTRIBUTE,
+    );
+    const normalized: string =
+      XcpNgTelemetryUtil.normalizePoolIdentifier(value);
+    return normalized || null;
+  }
+
+  /*
+   * Xen Orchestra's name for the pool: descriptive, never identity. Until
+   * Xen Orchestra has loaded a pool's own object it labels the hosts' RRD
+   * series with the pool's UUID in its name's place (xo-server-openmetrics:
+   * poolLabel falls back to $poolId), so a name that is the pool's UUID is
+   * no name: the pool must not be named, or renamed, after it.
+   */
+  protected static getXcpNgPoolNameFromAttributes(
+    attributes: JSONArray,
+  ): string | null {
+    const name: string = (
+      this.getStringAttribute(attributes, XCP_NG_POOL_NAME_ATTRIBUTE) || ""
+    ).trim();
+    if (!name) {
+      return null;
+    }
+    const poolIdentifier: string | null =
+      this.getXcpNgPoolIdentifierFromAttributes(attributes);
+    if (
+      poolIdentifier &&
+      XcpNgTelemetryUtil.normalizePoolIdentifier(name) === poolIdentifier
+    ) {
+      return null;
+    }
+    return name;
+  }
+
+  // The Xen Orchestra the pool is read from (the agent's XO_NAME).
+  protected static getXenOrchestraNameFromAttributes(
+    attributes: JSONArray,
+  ): string | null {
+    return this.getStringAttribute(attributes, XEN_ORCHESTRA_NAME_ATTRIBUTE);
+  }
+
+  protected static async autoDiscoverXcpNgPool(data: {
+    projectId: ObjectID;
+    attributes: JSONArray;
+  }): Promise<ObjectID | null> {
+    const poolIdentifier: string | null = this.readDiscoveryMatch({
+      resource: "XCP-ng pool",
+      read: (): string | null => {
+        return this.getXcpNgPoolIdentifierFromAttributes(data.attributes);
+      },
+    });
+
+    if (!poolIdentifier) {
+      return null;
+    }
+
+    return await this.discoverMatchedXcpNgPool({
+      projectId: data.projectId,
+      attributes: data.attributes,
+      poolIdentifier: poolIdentifier,
+    });
+  }
+
+  @CaptureSpan({ name: "OtelIngestBaseService.autoDiscoverXcpNgPool" })
+  private static async discoverMatchedXcpNgPool(data: {
+    projectId: ObjectID;
+    attributes: JSONArray;
+    poolIdentifier: string;
+  }): Promise<ObjectID | null> {
+    /*
+     * Fences armed below, released by the catch block. See
+     * releaseMaintenanceFences.
+     */
+    const armedFences: Array<MaintenanceFence> = [];
+    try {
+      const poolIdStr: string | null = await this.resolveDiscoveredResourceId({
+        kindName: "XcpNgPool",
+        projectId: data.projectId,
+        identity: data.poolIdentifier,
+        xcpNgPool: {
+          reportedName:
+            this.getXcpNgPoolNameFromAttributes(data.attributes) || undefined,
+          xenOrchestraName:
+            this.getXenOrchestraNameFromAttributes(data.attributes) ||
+            undefined,
+        },
+      });
+
+      if (!poolIdStr) {
+        return null;
+      }
+
+      /*
+       * Same fence rationale as the other discovered resources: skip the
+       * per-batch maintenance UPDATE and label upsert when it already ran
+       * within the fence window. Its heartbeat says the agent was heard;
+       * Connected (lastSeenAt) is the snapshot flush's to write, for a batch
+       * that read the pool.
+       */
+      const liveIdStr: string | null = await this.maintainDiscoveredResource({
+        kind: DiscoveredResourceKinds.XcpNgPool,
+        id: poolIdStr,
+        fenceScope: "xcp-ng-pool",
+        armedFences: armedFences,
+        heartbeat: async (
+          xcpNgPoolId: ObjectID,
+        ): Promise<ResourceHeartbeatResult> => {
+          const agentVersion: string | null = this.getStringAttribute(
+            data.attributes,
+            "oneuptime.agent.version",
+          );
+          return await XcpNgPoolService.updateAgentLastSeen(xcpNgPoolId, {
+            agentVersion: agentVersion || undefined,
+          });
+        },
+        promoteLabels: async (xcpNgPoolId: ObjectID): Promise<void> => {
+          await this.promoteOneuptimeLabelsToXcpNgPool({
+            projectId: data.projectId,
+            xcpNgPoolId: xcpNgPoolId,
+            attributes: data.attributes,
+          });
+        },
+      });
+
+      return liveIdStr ? new ObjectID(liveIdStr) : null;
+    } catch (err) {
+      await this.releaseMaintenanceFences(armedFences);
+      logger.error(
+        "Error auto-discovering XCP-ng pool: " + (err as Error).message,
+      );
+      return null;
+    }
+  }
+
+  /*
+   * Promote `oneuptime.label.<dim>=<val>` resource attributes into project
+   * labels and attach them to the discovered pool, as for every other
+   * discovered resource. Throttled per pool inside `attachLabels`.
+   */
+  protected static async promoteOneuptimeLabelsToXcpNgPool(data: {
+    projectId: ObjectID;
+    xcpNgPoolId: ObjectID;
+    attributes: JSONArray;
+  }): Promise<void> {
+    try {
+      const labelNames: Array<string> = extractOneuptimeLabelNames(
+        data.attributes,
+      );
+      if (labelNames.length === 0) {
+        return;
+      }
+      const labelIds: Array<ObjectID> =
+        await LabelService.findOrCreateLabelsByNames({
+          projectId: data.projectId,
+          labelNames,
+        });
+      if (labelIds.length === 0) {
+        return;
+      }
+      await XcpNgPoolService.attachLabels({
+        xcpNgPoolId: data.xcpNgPoolId,
+        labelIds,
+      });
+    } catch (err) {
+      logger.warn(
+        `XCP-ng pool label promotion failed for ${data.xcpNgPoolId.toString()}: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
@@ -3459,11 +3722,14 @@ export default abstract class OtelIngestBaseService {
    * every workload running on that platform/account/region (per-service
    * breakdown lives under Services). This deliberately avoids the
    * service.name overlap that would otherwise mirror a Service row. Runs on
-   * every ingest path so the environment's telemetry tabs stay populated.
+   * every ingest path so the environment's telemetry tabs stay populated,
+   * and each path names the kind of telemetry it reads (`signal`), which the
+   * app it finds is marked as sending (CloudAppService.recordApp).
    */
   protected static async autoDiscoverCloudResource(data: {
     projectId: ObjectID;
     attributes: JSONArray;
+    signal: CloudAppTelemetrySignal;
   }): Promise<ObjectID | null> {
     const cloudPlatform: string | null = this.readDiscoveryMatch({
       resource: "Cloud resource",
@@ -3492,6 +3758,7 @@ export default abstract class OtelIngestBaseService {
       projectId: data.projectId,
       attributes: data.attributes,
       cloudPlatform: cloudPlatform,
+      signal: data.signal,
     });
   }
 
@@ -3500,6 +3767,7 @@ export default abstract class OtelIngestBaseService {
     projectId: ObjectID;
     attributes: JSONArray;
     cloudPlatform: string;
+    signal: CloudAppTelemetrySignal;
   }): Promise<ObjectID | null> {
     /*
      * Fences armed below, released by the catch block. See
@@ -3596,6 +3864,12 @@ export default abstract class OtelIngestBaseService {
         return null;
       }
 
+      const getAttribute: (key: string) => string | null = (
+        key: string,
+      ): string | null => {
+        return this.getStringAttribute(data.attributes, key);
+      };
+
       /*
        * The app this resource belongs to - an ECS task definition family,
        * a Cloud Run service, a Container App - and the revision it runs
@@ -3603,13 +3877,13 @@ export default abstract class OtelIngestBaseService {
        * window, its revision once per revision: a revision the app never
        * ran is a deploy, and an older one that outlives the current one is
        * a rollback (CloudAppRevisionService), each written as a change
-       * event and a line in the environment's feed.
+       * event and a line in the environment's feed. What a cloud
+       * connection delivered itself - a stream's App Runner, Beanstalk or
+       * ECS logs - names no app (CloudAppIdentity says why).
        */
       const appIdentity: CloudAppIdentity | null = resolveCloudAppIdentity({
         platform: cloudPlatform,
-        getAttribute: (key: string): string | null => {
-          return this.getStringAttribute(data.attributes, key);
-        },
+        getAttribute,
       });
 
       let cloudAppId: ObjectID | null = null;
@@ -3623,6 +3897,7 @@ export default abstract class OtelIngestBaseService {
           cloudAccountId,
           cloudRegion,
           identity: appIdentity,
+          signal: data.signal,
         });
         liveIdStr = keptApp.environmentId;
         cloudAppId = keptApp.appId;
@@ -3636,13 +3911,15 @@ export default abstract class OtelIngestBaseService {
        * The metrics snapshot fold (OtelMetricsIngestService) resolves the
        * same chain over the same attributes, which is what lets the CPU /
        * memory point land on the row this call creates. The instance names
-       * its app and revision when the resource does.
+       * its app and revision when the resource does. A resource a cloud
+       * connection delivered is a log group's or a read's, never a running
+       * instance's: it records none, whatever it carries.
        */
-      const instanceName: string | null = resolveCloudInstanceName(
-        (key: string): string | null => {
-          return this.getStringAttribute(data.attributes, key);
-        },
-      );
+      const instanceName: string | null = isCloudConnectionDeliveredResource(
+        getAttribute,
+      )
+        ? null
+        : resolveCloudInstanceName(getAttribute);
       if (
         instanceName &&
         (await this.shouldRunMaintenance(
@@ -3665,6 +3942,7 @@ export default abstract class OtelIngestBaseService {
                   cloudResourceId,
                   cloudPlatform,
                   identity: appIdentity,
+                  signal: data.signal,
                 }))
               : null;
 
@@ -3696,6 +3974,11 @@ export default abstract class OtelIngestBaseService {
    * row, which the next window writes again. Returns the environment's id
    * as it stands after the writes (a gone environment is resolved again)
    * and the app's id, when this window learned it.
+   *
+   * The app's fence is one per kind of telemetry (`signal`): an app that
+   * sends traces, logs and metrics is marked as sending each within its
+   * window, not only the kind whose batch came first - at most three writes
+   * of its row a window, where there was one.
    */
   private static async keepCloudAppAndRevision(data: {
     projectId: ObjectID;
@@ -3705,6 +3988,7 @@ export default abstract class OtelIngestBaseService {
     cloudAccountId: string | null;
     cloudRegion: string | null;
     identity: CloudAppIdentity;
+    signal: CloudAppTelemetrySignal;
   }): Promise<KeptCloudApp> {
     const armedFences: Array<MaintenanceFence> = [];
     const kept: KeptCloudApp = {
@@ -3713,7 +3997,7 @@ export default abstract class OtelIngestBaseService {
     };
 
     try {
-      const appFenceId: string = `${kept.environmentId}:${data.identity.appKey}`;
+      const appFenceId: string = `${kept.environmentId}:${data.identity.appKey}:${data.signal}`;
 
       if (await this.shouldRunMaintenance("cloud-app", appFenceId)) {
         armedFences.push({ scope: "cloud-app", id: appFenceId });
@@ -3726,6 +4010,7 @@ export default abstract class OtelIngestBaseService {
               cloudResourceId,
               cloudPlatform: data.cloudPlatform,
               identity: data.identity,
+              signal: data.signal,
             });
             this.cloudAppIdMemo.set(
               `${cloudResourceId.toString()}:${data.identity.appKey}`,
@@ -3763,6 +4048,7 @@ export default abstract class OtelIngestBaseService {
           cloudResourceId: environmentId,
           cloudPlatform: data.cloudPlatform,
           identity: data.identity,
+          signal: data.signal,
         }));
       kept.appId = appId;
 
@@ -3814,6 +4100,7 @@ export default abstract class OtelIngestBaseService {
     cloudResourceId: ObjectID;
     cloudPlatform: string;
     identity: CloudAppIdentity;
+    signal: CloudAppTelemetrySignal;
   }): Promise<ObjectID | null> {
     try {
       return await this.resolveCloudAppId(data);
@@ -3839,12 +4126,16 @@ export default abstract class OtelIngestBaseService {
       maxEntries: 10_000,
     });
 
-  // An app's id: from the memo, else its row (found by key, or created).
+  /*
+   * An app's id: from the memo, else its row (found by key, or created -
+   * marked as sending `signal`, as a kept app is).
+   */
   protected static async resolveCloudAppId(data: {
     projectId: ObjectID;
     cloudResourceId: ObjectID;
     cloudPlatform: string;
     identity: CloudAppIdentity;
+    signal: CloudAppTelemetrySignal;
   }): Promise<ObjectID> {
     const memoKey: string = `${data.cloudResourceId.toString()}:${data.identity.appKey}`;
     const remembered: string | undefined = this.cloudAppIdMemo.get(memoKey);
@@ -3864,6 +4155,7 @@ export default abstract class OtelIngestBaseService {
         cloudResourceId: data.cloudResourceId,
         cloudPlatform: data.cloudPlatform,
         identity: data.identity,
+        signal: data.signal,
       }));
 
     this.cloudAppIdMemo.set(memoKey, appId.toString());
@@ -3971,10 +4263,16 @@ export default abstract class OtelIngestBaseService {
     let resolved: number = 0;
     let failures: number = 0;
     let firstFailure: string = "";
+    /*
+     * Handed back by the time the work took, not every 25 resources: one
+     * the caches know costs a few map reads, one they do not a Postgres
+     * lookup (Common/Server/Utils/EventLoop.ts, #8925).
+     */
+    const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
 
     for (let index: number = 0; index < data.resources.length; index++) {
-      if (index > 0 && index % 25 === 0) {
-        await EventLoop.yieldToEventLoop();
+      if (eventLoopBudget.isSpent()) {
+        await eventLoopBudget.handBack();
       }
 
       const resource: CloudMonitoredResource = data.resources[index]!;
@@ -4780,39 +5078,31 @@ export default abstract class OtelIngestBaseService {
    * is reported for host inventory, so it now needs the host-identity
    * check below to stay unambiguous.
    */
-  protected static getRumClientType(attributes: JSONArray): string | null {
-    const hasBrowser: boolean = Boolean(
-      this.getStringAttribute(attributes, "browser.platform") ||
-        this.getStringAttribute(attributes, "browser.language") ||
-        this.getStringArrayAttribute(attributes, "browser.brands").length > 0,
-    );
-    if (hasBrowser) {
-      return "browser";
-    }
-    const hasDevice: boolean = Boolean(
-      this.getStringAttribute(attributes, "device.id") ||
-        this.getStringAttribute(attributes, "device.model.identifier"),
-    );
-    if (hasDevice) {
-      return "mobile";
-    }
-
+  protected static getRumClientType(
+    attributes: JSONArray,
+  ): RumClientKind | null {
     /*
-     * `device.manufacturer` on its own is no longer proof of a phone.
-     * OneUptime now reads a machine's make and model as host inventory
-     * metadata (issue #3866), and an operator stamps those onto the
-     * collector's resource — often machine-wide through
-     * OTEL_RESOURCE_ATTRIBUTES, which every process on the box inherits.
+     * The reading itself is shared with the Inventory's Host resolver
+     * (getRumClientKindOfResource in Common/Types/Rum/RumClientKind), which
+     * keeps a device the app names in host.name as a host item there:
      *
-     * Classifying those batches as RUM is not a cosmetic mislabel: it
-     * makes `getServiceNameFromAttributes` return null, so the host's
-     * real Service row stops being created, and it makes
-     * `autoDiscoverRum` mint a Mobile RUM Application named after that
-     * service. A genuine mobile resource carries no host identity — the
-     * mobile SDKs set `device.*` and `os.*` and nothing in the `host.*`
-     * namespace — so require its absence before trusting the weaker
-     * signal. `device.id` and `device.model.identifier` above are
-     * unambiguous and stay unconditional.
+     *   - The kind a public ingestion key stamps on everything it writes
+     *     (PinRumClientResource) is read first: a Mobile key's is its app's
+     *     mobile RUM (issue #6457), a Browser key's its page's browser RUM
+     *     (issue #10539), whatever else the resource carried - so a copied
+     *     key's other client's attributes or a resource with no browser.* at
+     *     all never file it as anything else, a backend Service included.
+     *   - `device.manufacturer` on its own is no longer proof of a phone.
+     *     OneUptime reads a machine's make and model as host inventory
+     *     metadata (issue #3866), and an operator stamps those onto the
+     *     collector's resource - often machine-wide through
+     *     OTEL_RESOURCE_ATTRIBUTES, which every process on the box inherits.
+     *     Classifying those batches as RUM is not a cosmetic mislabel: it
+     *     makes `getServiceNameFromAttributes` return null, so the host's
+     *     real Service row stops being created, and it makes
+     *     `autoDiscoverRum` mint a Mobile RUM Application named after that
+     *     service. A genuine mobile resource carries no host identity, so its
+     *     absence is required before the weaker signal is trusted.
      *
      * Host identity is read through `getHostNameFromAttributes` rather than
      * a raw `host.name` lookup, so a node whose collector labels it with
@@ -4821,16 +5111,20 @@ export default abstract class OtelIngestBaseService {
      * accessor, so both host branches of this file agree on what host
      * identity means.
      */
-    const hasDeviceManufacturerOnly: boolean = Boolean(
-      this.getStringAttribute(attributes, "device.manufacturer") &&
-        !this.getHostNameFromAttributes(attributes) &&
-        !this.getStringAttribute(attributes, "host.id"),
-    );
-    if (hasDeviceManufacturerOnly) {
-      return "mobile";
-    }
-
-    return null;
+    return getRumClientKindOfResource({
+      read: (key: string): string | null => {
+        return this.getStringAttribute(attributes, key);
+      },
+      readList: (key: string): Array<string> => {
+        return this.getStringArrayAttribute(attributes, key);
+      },
+      hasHostIdentity: (): boolean => {
+        return Boolean(
+          this.getHostNameFromAttributes(attributes) ||
+            this.getStringAttribute(attributes, "host.id"),
+        );
+      },
+    });
   }
 
   /*
@@ -4840,10 +5134,16 @@ export default abstract class OtelIngestBaseService {
    * every ingest path so the app's telemetry tabs work even when service.name
    * is also a backend service — the discriminator choice happens in
    * resolveTelemetryResource.
+   *
+   * `signal` is what the batch carries - traces, logs or metrics - and
+   * stamps the application's <signal>LastReceivedAt (issue #5770), so the
+   * Dashboard can tell "logs are not set up" from "no logs in this time
+   * range". Left out (the profiles path), nothing is stamped.
    */
   protected static async autoDiscoverRum(data: {
     projectId: ObjectID;
     attributes: JSONArray;
+    signal?: RumTelemetrySignal | undefined;
   }): Promise<ObjectID | null> {
     const application: RumApplicationMatch | null = this.readDiscoveryMatch({
       resource: "RUM application",
@@ -4876,6 +5176,7 @@ export default abstract class OtelIngestBaseService {
       attributes: data.attributes,
       clientType: application.clientType,
       appIdentifier: application.appIdentifier,
+      signal: data.signal,
     });
   }
 
@@ -4885,6 +5186,7 @@ export default abstract class OtelIngestBaseService {
     attributes: JSONArray;
     clientType: string;
     appIdentifier: string;
+    signal?: RumTelemetrySignal | undefined;
   }): Promise<ObjectID | null> {
     /*
      * Fences armed below, released by the catch block. See
@@ -4938,6 +5240,13 @@ export default abstract class OtelIngestBaseService {
         return null;
       }
 
+      if (data.signal) {
+        await this.recordRumSignalArrival({
+          rumApplicationId: liveIdStr,
+          signal: data.signal,
+        });
+      }
+
       // Live inventory: record this client platform (coarse, not per-device).
       const clientName: string | null =
         this.getStringAttribute(data.attributes, "browser.platform") ||
@@ -4973,6 +5282,44 @@ export default abstract class OtelIngestBaseService {
         "Error auto-discovering RUM application: " + (err as Error).message,
       );
       return null;
+    }
+  }
+
+  /*
+   * That a batch of `signal` arrived from this RUM application: its
+   * <signal>LastReceivedAt column (issue #5770), at most once per signal
+   * per application per fence window, under a fence of its own - a logs
+   * batch never waits for the traces stamp's window, nor the other way
+   * round.
+   *
+   * Bookkeeping for the Dashboard's setup check, so it fails alone: a write
+   * that throws releases its own fence, for the next batch to try again,
+   * and is logged. It is never rethrown, because discoverMatchedRum's catch
+   * would turn it into a batch with no RUM application - telemetry filed
+   * under the wrong resource for the sake of a timestamp.
+   */
+  private static async recordRumSignalArrival(data: {
+    rumApplicationId: string;
+    signal: RumTelemetrySignal;
+  }): Promise<void> {
+    const fenceId: string = `${data.rumApplicationId}:${data.signal}`;
+
+    if (!(await this.shouldRunMaintenance(RUM_SIGNAL_FENCE_SCOPE, fenceId))) {
+      return;
+    }
+
+    try {
+      await RumApplicationService.markTelemetrySignalReceived({
+        rumApplicationId: new ObjectID(data.rumApplicationId),
+        signal: data.signal,
+      });
+    } catch (err) {
+      await this.clearMaintenanceFence(RUM_SIGNAL_FENCE_SCOPE, fenceId);
+      logger.warn(
+        `RUM application ${data.rumApplicationId}: could not record that ${data.signal} arrived: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   }
 
@@ -5521,21 +5868,27 @@ export default abstract class OtelIngestBaseService {
   /**
    * Auto-discover a Host (generic OTel host) from resource attributes.
    *
-   * Phantom-host gate: only register a row when the batch carries a
-   * strong signal that this is real host telemetry, not an application
-   * SDK auto-detecting hostname inside a pod and not a Kubernetes node
-   * or pod (those have their own KubernetesCluster home). Requires:
+   * Phantom-host gate: only register a row when the batch is a machine's
+   * own telemetry - its collector's hostmetrics, journald or event log
+   * receivers, or the Android Agent - and not an application, a container,
+   * a container engine or Kubernetes naming the host it runs on
+   * (Common/Utils/Telemetry/HostResource, issue #11257). Requires:
    *
    *   1. Explicit `host.name` resource attribute. The k8s.node.name
    *      fallback used by `getHostNameFromAttributes` for service-name
    *      synthesis is NOT accepted here — kubeletstats labels pod and
    *      node metrics with k8s.node.name only, which would otherwise
    *      flood the Hosts list with k8s node names.
-   *   2. No supported Kubernetes identity resource attribute. This uses the
-   *      same predicate as InventoryItem extraction, including pod/node UIDs,
-   *      namespace and deployment identities as well as pod/node/cluster
-   *      names. Keeping one shared gate prevents one path from suppressing a
-   *      phantom registry Host while this path recreates its typed Host row.
+   *   2. Nothing on the resource that says it is not a host's own
+   *      (getNotAHostReason): a Kubernetes identity (the same keys the
+   *      Inventory's Kubernetes resolvers read, so one path never suppresses
+   *      a registry Host while this one recreates its typed Host row), a
+   *      `container.runtime` (the Docker and Podman agents stamp it on
+   *      everything - read from the resource, so a Docker host that did not
+   *      resolve in this batch, its row gone or its lookup failed, is still
+   *      no Host), a `container.id` (from inside a container), or an
+   *      OpenTelemetry SDK's `telemetry.sdk.*` (an application's resource,
+   *      whose host.name is where it runs - in a pod, the pod).
    *   3. The same batch did not already resolve to a DockerHost or
    *      KubernetesCluster row. Docker hosts and K8s clusters/nodes have
    *      their own dedicated tables; we don't want a duplicate Host row
@@ -5549,12 +5902,12 @@ export default abstract class OtelIngestBaseService {
    *      in one pipeline is still the database's.)
    *   4. One of:
    *        - os.type resource attribute (set by the resourcedetection
-   *          system detector via native OS calls — app SDKs typically
-   *          don't include it)
-   *        - container.runtime resource attribute (non-Docker container
-   *          host — Docker is already excluded by gate (3))
+   *          system detector; the SDKs' OS detectors set it too, which is
+   *          why gate (2) reads the SDK's own attributes first)
    *        - hasInfraSignal=true (caller saw system.* / process.*
-   *          metrics that only a host agent emits)
+   *          metrics, which a host's collector sends - and an SDK's
+   *          runtime metrics, `process.runtime.*`, which gate (2) rules
+   *          out first)
    *
    * Notably we DO NOT accept host.id or host.arch alone — both are
    * commonly auto-detected by application SDKs from inside a container,
@@ -5599,6 +5952,27 @@ export default abstract class OtelIngestBaseService {
       return null;
     }
 
+    /*
+     * A browser's or a mobile app's telemetry is its RUM application's
+     * (getRumClientType), whatever else its resource says. It describes the
+     * device the app runs on - one of thousands, nobody's server - and it
+     * carries no host metrics for a Host page to draw.
+     *
+     * The gate below would not keep it out on its own: the mobile SDKs set
+     * `os.type` themselves (OpenTelemetry Android stamps `os.type=linux` on
+     * every resource), so an app that also names its device in `host.name`
+     * - a kiosk fleet that wants each device in Inventory - minted a Host
+     * per device. That Host then owned the app's telemetry, because
+     * selectPrimaryEntity reads a hostId before a rumApplicationId, and the
+     * RUM application's own pages went empty. The device still reaches
+     * Inventory: its `host.name` is a host entity's identity
+     * (Utils/Telemetry/TelemetryEntity), with the make, model and OS the
+     * SDK reports.
+     */
+    if (this.getRumClientType(data.attributes)) {
+      return null;
+    }
+
     const hostName: string | null = this.getStringAttribute(
       data.attributes,
       "host.name",
@@ -5608,7 +5982,7 @@ export default abstract class OtelIngestBaseService {
       return null;
     }
 
-    if (this.hasKubernetesIdentity(data.attributes)) {
+    if (this.getNotAHostReason(data.attributes)) {
       return null;
     }
 
@@ -5634,18 +6008,26 @@ export default abstract class OtelIngestBaseService {
       data.attributes,
       "os.type",
     );
-    const containerRuntime: string | null = this.getStringAttribute(
-      data.attributes,
-      "container.runtime",
-    );
 
-    const hasResourceSignal: boolean = Boolean(osType || containerRuntime);
-
-    if (!hasResourceSignal && !data.hasInfraSignal) {
+    if (!osType && !data.hasInfraSignal) {
       return null;
     }
 
     return hostName;
+  }
+
+  /*
+   * Why a resource block is not a host's own telemetry (Common/Utils/
+   * Telemetry/HostResource), or null when nothing on it says so. The Host
+   * gate above and the metrics batch enrichment both refuse on it, so they
+   * agree with each other and with the Inventory's Host resolver.
+   */
+  protected static getNotAHostReason(
+    attributes: JSONArray,
+  ): NotAHostReason | null {
+    return getNotAHostReason((key: string): string | null => {
+      return this.getStringAttribute(attributes, key);
+    });
   }
 
   @CaptureSpan({ name: "OtelIngestBaseService.autoDiscoverHost" })
@@ -5680,14 +6062,21 @@ export default abstract class OtelIngestBaseService {
         data.attributes,
         "os.type",
       );
+      // "Android" from an Android device, whose os.type is the kernel's linux (HostOperatingSystem).
+      const osName: string | null = this.getStringAttribute(
+        data.attributes,
+        "os.name",
+      );
       const osVersion: string | null =
         this.getStringAttribute(data.attributes, "os.description") ||
         this.getStringAttribute(data.attributes, "os.version");
-      const containerRuntime: string | null = this.getStringAttribute(
-        data.attributes,
-        "container.runtime",
-      );
 
+      /*
+       * No container runtime, Docker host or Kubernetes cluster is written
+       * onto a Host: the gate refused every resource that carries one
+       * (getNotAHostReason, and the dockerHostId / kubernetesClusterId it
+       * returns early on), so a Host's own telemetry never names them.
+       */
       const hostIdStr: string | null = await this.resolveDiscoveredResourceId({
         kindName: "Host",
         projectId: data.projectId,
@@ -5750,6 +6139,7 @@ export default abstract class OtelIngestBaseService {
           const heartbeat: ResourceHeartbeatResult =
             await HostService.updateLastSeen(hostId, {
               osType: osType || undefined,
+              osName: osName || undefined,
               osVersion: osVersion || undefined,
               hostId: hostIdAttr || undefined,
               hostArch: hostArch || undefined,
@@ -5758,9 +6148,6 @@ export default abstract class OtelIngestBaseService {
               cpuCores: data.cpuCores,
               totalMemoryBytes: data.totalMemoryBytes,
               processCount: data.processCount,
-              containerRuntime: containerRuntime || undefined,
-              dockerHostId: data.dockerHostId || undefined,
-              kubernetesClusterId: data.kubernetesClusterId || undefined,
               agentVersion: agentVersion || undefined,
               deploymentEnvironment: deploymentEnvironment || undefined,
               runtimeName: runtimeName || undefined,

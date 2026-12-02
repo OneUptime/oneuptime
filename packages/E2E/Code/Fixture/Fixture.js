@@ -41,6 +41,27 @@
  *                       (the Profiler's AI section): its request is
  *                       OneUptime's, its origin the finding, and it opened
  *                       pull request #431
+ *   - long=1            checkout-api has a task kept open as a working
+ *                       thread for three weeks (issue #6529): 207 turns,
+ *                       every reply pushed to its pull request - #402 until
+ *                       it was merged, then #455. As the server reads it,
+ *                       its page gets the first turn and the newest 199, and
+ *                       how many turns are not shown between them; Show
+ *                       earlier turns reads those a page of 50 at a time
+ *                       (POST /code-task/turns/:taskId, #7128). long=2: the
+ *                       same task kept open longer, 260 turns, so 60 are not
+ *                       shown - more than one page of them
+ *   - fixes=1           fixes OneUptime started on its own from exceptions,
+ *                       that failed (#6509): storefront-web's failed before
+ *                       it wrote anything, so it can be tried again, and
+ *                       checkout-api's failed after it opened pull request
+ *                       #433, so it is not (it may already have written);
+ *                       and a request that failed in payments-worker, which
+ *                       GitHub no longer reaches, so no list offers to try
+ *                       it again (#6508). window.__fixture.tryAgainElsewhere
+ *                       (taskId) and .disconnect(repositoryId) change a task
+ *                       or a repository between a list's read and Retry
+ *                       selected
  *   - hosts=1           repositories beyond GitHub too, each through its
  *                       connection: billing-service on GitLab (gitlab.com)
  *                       with merge request !12, status-widgets on Forgejo
@@ -86,9 +107,10 @@
  *                       Runner reports (CodeTaskLive); __fixture.announce(id)
  *                       announces a run without a change
  *   - refuse=create|reply  the server refuses that send (its sentence)
- *   - fail=repositories|repository|list|task|branches|log  that read fails
- *                       (log: a turn's Log, the page's record of it;
- *                       logonce: only its first read)
+ *   - fail=repositories|repository|list|task|branches|log|earlier  that read
+ *                       fails (log: a turn's Log, the page's record of it;
+ *                       logonce: only its first read; earlier: a long
+ *                       task's earlier turns, Show earlier turns)
  *   - commands=1        checkout-api has the build and test commands an
  *                       operator set before Code stopped asking for them
  *                       (npm ci, npm run build, npm test); by default none
@@ -115,7 +137,8 @@
  *                       (ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false), as it
  *                       said on its last heartbeat
  *   - delay=<ms>        how long each request takes
- *   - lang=de|ja        the Dashboard's German or Japanese words
+ *   - lang=de|ja|ar     the Dashboard's German, Japanese or Arabic words
+ *                       (Arabic read right to left)
  *   - theme=dark        dark mode (server.js)
  *   - review=off|unset|on  checkout-api's Production Review is off, never
  *                       set (a repository connected before it existed), or
@@ -149,7 +172,9 @@
  * the host knows no other number.
  *
  * What the pages send is recorded on window.__fixture: `creates`,
- * `replies`, `retries`, `stops`, `settings` (each repository update),
+ * `replies`, `retries`, `retryManys` (each Retry selected), `earlierReads`
+ * (each read of a long task's earlier turns), `stops`, `settings` (each
+ * repository update),
  * `deletes`, `navigations` (addresses outside the Dashboard, such as
  * GitHub's), `branchReads` (each read of a repository's branches, with what
  * was searched), `lists` (each task list read, by its scope),
@@ -171,6 +196,7 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
+import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import CodeRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/CodeRoutes";
 import MovedRepositoryRoutes from "../../../App/FeatureSet/Dashboard/src/Routes/MovedRepositoryRoutes";
@@ -187,8 +213,12 @@ import TelemetryException from "Common/Models/DatabaseModels/TelemetryException"
 import AIInsightType from "Common/Types/AI/AIInsightType";
 import AIRunEventType from "Common/Types/AI/AIRunEventType";
 import AIRunStatus from "Common/Types/AI/AIRunStatus";
-import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
+import CodeFixTaskType, {
+  CodeFixTaskTypeHelper,
+} from "Common/Types/AI/CodeFixTaskType";
 import {
+  CodeRepositoryListGroup,
+  CodeRepositoryListOrder,
   CodeTaskBlockerType,
   CodeTaskContextType,
   CodeTaskFileStatus,
@@ -197,8 +227,19 @@ import {
   CodeTaskStateUtil,
   CodeTaskStepKind,
   CodeTaskTitle,
+  MAX_CODE_REPOSITORIES_PER_PAGE,
+  MAX_EARLIER_TURNS_PER_READ,
 } from "Common/Types/AI/CodeTask";
+import {
+  CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE,
+  CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
+  CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE,
+} from "Common/Types/AI/CodeTaskTryAgain";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import {
+  matchesCodeRepositorySearch,
+  readCodeRepositorySearch,
+} from "Common/Types/CodeRepository/CodeRepositorySearch";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import {
   LlmProviderFallbackReason,
@@ -226,8 +267,8 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserUtil from "Common/UI/Utils/User";
-import DE from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
-import JA from "../../../App/FeatureSet/Dashboard/src/Locales/ja.json";
+import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
 
 const PROJECT_ID = "10000000-0000-4000-8000-0000000000c1";
 const ADA_ID = "30000000-0000-4000-8000-0000000000a1";
@@ -256,6 +297,16 @@ const TASK_IDS = {
   terraform: "40000000-0000-4000-8000-0000000000d9",
   // insight=1: started by OneUptime, from slow code it found.
   insight: "40000000-0000-4000-8000-0000000000da",
+  // long=1: a working thread of 207 turns (its first turn's id).
+  long: "40000000-0000-4000-8000-0000000000db",
+  /*
+   * fixes=1: a fix OneUptime started that failed before it wrote, one that
+   * failed after it opened a pull request, and a request that failed in a
+   * repository GitHub no longer reaches.
+   */
+  fixFailed: "40000000-0000-4000-8000-0000000000dc",
+  fixPushed: "40000000-0000-4000-8000-0000000000dd",
+  elsewhere: "40000000-0000-4000-8000-0000000000de",
 };
 
 const RECORD_IDS = {
@@ -266,6 +317,9 @@ const RECORD_IDS = {
   service: "50000000-0000-4000-8000-0000000000e5",
   // The slow-code finding (an AI insight) insight=1's task came from.
   insight: "50000000-0000-4000-8000-0000000000e6",
+  // fixes=1: the exceptions its two fixes came from.
+  couponException: "50000000-0000-4000-8000-0000000000e7",
+  refundException: "50000000-0000-4000-8000-0000000000e8",
 };
 
 /*
@@ -294,6 +348,8 @@ const reposParam = params.get("repos") || "some";
 const isGitHubGone = params.get("connected") === "none";
 const hasNoTasks = params.get("tasks") === "none";
 const hasInsightTask = params.get("insight") === "1";
+const hasLongTask = params.get("long") === "1" || params.get("long") === "2";
+const hasFixTasks = params.get("fixes") === "1";
 const hasManyBranches = params.get("branches") === "many";
 const hasLongNames = params.get("names") === "long";
 const blockerParam = params.get("blocker");
@@ -303,7 +359,7 @@ const failParam = params.get("fail");
 const delay = Math.max(0, Number(params.get("delay") || 0));
 const pace = Math.max(0, Number(params.get("pace") || 1000));
 const isLive = params.get("live") === "1";
-const language = ["de", "ja"].includes(params.get("lang"))
+const language = ["de", "ja", "ar"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
@@ -323,6 +379,10 @@ window.__fixture = {
   navigations: [],
   branchReads: [],
   lists: [],
+  // Each task list read's filter and search, as the list asked them.
+  listQueries: [],
+  // Each Retry selected: the tasks it asked again.
+  retryManys: [],
   reviewLists: [],
   reviewAgains: [],
   reviewAsks: [],
@@ -341,6 +401,10 @@ window.__fixture = {
   },
   // Each read of a working turn's progress: its task, turn and last step.
   progressReads: [],
+  // Each task read that asked for a turn (the Log page's address names one).
+  taskTurnReads: [],
+  // Each read of a long task's earlier turns (Show earlier turns).
+  earlierReads: [],
   // live=1: what the pages listen to on the live connection.
   liveSubscriptions: [],
 };
@@ -2140,6 +2204,378 @@ if (hasInsightTask && !hasNoTasks) {
 }
 
 /*
+ * long=1: a task kept open as a working thread (issue #6529). Grace asked
+ * AI to move checkout-api's handlers to the new error format one at a
+ * time, then kept asking in the same task for three weeks: 207 turns, each
+ * reply pushed to the task's open pull request - #402 until it was merged
+ * after turn 120, then #455, which turn 121 opened. The server reads such
+ * a task's first turn and its newest 199 (conversationOf, below), and the
+ * turns between them a page at a time (earlierTurnsOf). long=2: kept open
+ * longer, 260 turns.
+ */
+const LONG_TASK_TURN_COUNT = params.get("long") === "2" ? 260 : 207;
+
+// The follow-ups are about these handlers, each in turn.
+const LONG_TASK_HANDLERS = [
+  "carts",
+  "coupons",
+  "refunds",
+  "orders",
+  "invoices",
+  "taxes",
+  "shipping",
+  "inventory",
+  "receipts",
+  "webhooks",
+  "customers",
+  "addresses",
+  "discounts",
+  "gift-cards",
+  "subscriptions",
+  "wallets",
+  "payouts",
+  "disputes",
+  "quotes",
+  "returns",
+  "loyalty",
+  "sessions",
+  "prices",
+];
+
+// What Grace asked of each handler, round after round, and what AI said.
+const LONG_TASK_ASKS = [
+  (handler) => {
+    return {
+      message: `Now the ${handler} handler.`,
+      summary: `Done: \`src/handlers/${handler}.ts\` throws \`CheckoutError\` with a code now, and its tests check the codes.`,
+      files: [`src/handlers/${handler}.ts`, `test/handlers/${handler}.test.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Add tests for the ${handler} handler's error paths: a missing field, a bad id and a gateway timeout.`,
+      summary: `Added the three cases to \`test/handlers/${handler}.test.ts\`. Each answers with its own code, and the tests pass.`,
+      files: [`test/handlers/${handler}.test.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Log the ${handler} handler's errors at warn, with the request's id.`,
+      summary: `The ${handler} handler logs each error at warn level now, with the request's id.`,
+      files: [`src/handlers/${handler}.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Validate the ${handler} handler's body before it reads the database.`,
+      summary: `The ${handler} handler checks its body first now, and answers 400 with what is wrong before any read.`,
+      files: [`src/handlers/${handler}.ts`, `test/handlers/${handler}.test.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Put a span around each database call in the ${handler} handler.`,
+      summary: `Each database call in \`src/handlers/${handler}.ts\` runs in a span named after its query now.`,
+      files: [`src/handlers/${handler}.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Remove the ${handler} handler's old error codes if nothing reads them.`,
+      summary: `Nothing read them any more, so I removed the old codes from \`src/handlers/${handler}.ts\`.`,
+      files: [`src/handlers/${handler}.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Make the ${handler} handler's error messages say what to do next.`,
+      summary: `Each of the ${handler} handler's errors ends with what to do next now, such as "Check the card number and try again."`,
+      files: [`src/handlers/${handler}.ts`],
+    };
+  },
+  (handler) => {
+    return {
+      message: `List the ${handler} handler's error codes in docs/errors.md.`,
+      summary: `Added the ${handler} handler's codes to \`docs/errors.md\`, each with when it is sent.`,
+      files: ["docs/errors.md"],
+    };
+  },
+  (handler) => {
+    return {
+      message: `Check the ${handler} handler against the new lint rule for errors.`,
+      summary: `The lint rule passes on \`src/handlers/${handler}.ts\`. Nothing needed changing.`,
+      files: [],
+    };
+  },
+];
+
+const PULL_REQUEST_402 = {
+  number: 402,
+  url: "https://github.com/acme/checkout-api/pull/402",
+  title: "Move checkout-api's handlers to the new error format",
+  state: "merged",
+  branch: "oneuptime-task-5-7e6d5c4b",
+};
+
+const PULL_REQUEST_455 = {
+  number: 455,
+  url: "https://github.com/acme/checkout-api/pull/455",
+  title: "Move the rest of checkout-api's handlers to the new error format",
+  state: "open",
+  branch: "oneuptime-task-5-3f2e1d0c",
+};
+
+// The index'th turn of the long task: the first, then each follow-up.
+function longTaskTurn(index) {
+  // Every two and a half hours, the newest 20 minutes ago.
+  const askedMinutesAgo = (LONG_TASK_TURN_COUNT - 1 - index) * 150 + 20;
+  const took = 2 + (index % 4);
+  const times = {
+    status: AIRunStatus.Completed,
+    createdAt: minutesAgo(askedMinutesAgo),
+    startedAt: minutesAgo(askedMinutesAgo - 1),
+    completedAt: minutesAgo(askedMinutesAgo - 1 - took),
+    userId: GRACE_ID,
+  };
+  if (index === 0) {
+    return turn({
+      ...times,
+      runId: TASK_IDS.long,
+      request: {
+        message:
+          "Move checkout-api's handlers to the new error format (`CheckoutError` in src/errors.ts), one handler at a time. Start with payments, and keep the changes in one pull request.",
+        context: [],
+      },
+      steps: [
+        step(1, CodeTaskStepKind.Read, "src/errors.ts"),
+        step(2, CodeTaskStepKind.Edited, "src/handlers/payments.ts"),
+        step(3, CodeTaskStepKind.Ran, "npm test -- handlers"),
+        step(4, CodeTaskStepKind.PullRequest, "Opened pull request #402"),
+      ],
+      outcome: {
+        summary:
+          "Done for payments: `src/handlers/payments.ts` throws `CheckoutError` with a code now, and its tests check the codes. I opened pull request #402, and I will push each next handler to it.",
+        filesChanged: [
+          {
+            path: "src/handlers/payments.ts",
+            status: CodeTaskFileStatus.Modified,
+            additions: 12,
+            deletions: 7,
+          },
+        ],
+        branchName: PULL_REQUEST_402.branch,
+        pullRequestNumber: 402,
+        pullRequestUrl: PULL_REQUEST_402.url,
+        openedPullRequest: true,
+      },
+      pullRequests: [PULL_REQUEST_402],
+    });
+  }
+  const handler = LONG_TASK_HANDLERS[(index - 1) % LONG_TASK_HANDLERS.length];
+  // Past the last round of asks (long=2), the rounds start again.
+  const ask =
+    LONG_TASK_ASKS[
+      Math.floor((index - 1) / LONG_TASK_HANDLERS.length) %
+        LONG_TASK_ASKS.length
+    ](handler);
+  const opensPullRequest = index === 120;
+  const pullRequest = index < 120 ? PULL_REQUEST_402 : PULL_REQUEST_455;
+  const file = ask.files[0] || `src/handlers/${handler}.ts`;
+  const steps = [step(1, CodeTaskStepKind.Read, file)];
+  if (ask.files.length > 0) {
+    steps.push(step(2, CodeTaskStepKind.Edited, file));
+    steps.push(step(3, CodeTaskStepKind.Ran, "npm test -- handlers"));
+  } else {
+    steps.push(step(2, CodeTaskStepKind.Ran, "npm run lint -- src/handlers"));
+  }
+  if (opensPullRequest) {
+    steps.push(
+      step(
+        steps.length + 1,
+        CodeTaskStepKind.PullRequest,
+        "Opened pull request #455",
+      ),
+    );
+  }
+  let summary = ask.summary;
+  if (opensPullRequest) {
+    summary += ` Pull request #402 is merged, so I opened pull request #455 for this and the handlers after it.`;
+  } else if (ask.files.length > 0) {
+    summary += ` I pushed it to pull request #${pullRequest.number}.`;
+  }
+  const outcome = {
+    summary,
+    filesChanged: ask.files.map((path, position) => {
+      return {
+        path,
+        status: CodeTaskFileStatus.Modified,
+        additions: 2 + ((index + position) % 9),
+        deletions: (index + position) % 4,
+      };
+    }),
+  };
+  if (ask.files.length > 0) {
+    outcome.branchName = pullRequest.branch;
+    outcome.pullRequestNumber = pullRequest.number;
+    outcome.pullRequestUrl = pullRequest.url;
+    outcome.openedPullRequest = opensPullRequest;
+  }
+  return turn({
+    ...times,
+    runId: `41000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    request: { message: ask.message, context: [] },
+    steps,
+    outcome,
+    pullRequests: opensPullRequest ? [PULL_REQUEST_455] : [],
+  });
+}
+
+if (hasLongTask && !hasNoTasks) {
+  tasks.push({
+    id: TASK_IDS.long,
+    repositoryId: REPOSITORY_IDS.checkout,
+    taskNumber: 5,
+    title: "Move checkout-api's handlers to the new error format",
+    turns: Array.from({ length: LONG_TASK_TURN_COUNT }, (_, index) => {
+      return longTaskTurn(index);
+    }),
+  });
+}
+
+/*
+ * fixes=1: fixes OneUptime started on its own, from exceptions, that failed
+ * (#6509). storefront-web's coupon fix failed before it wrote anything -
+ * its tests did not pass - so whoever may ask AI there may ask it again,
+ * with what it started from. checkout-api's refund fix failed after it
+ * opened pull request #433: asked again, it could open a second one, so it
+ * is not (the server's CodeTaskFixRetry). And a request failed in
+ * payments-worker, which GitHub no longer reaches: no list offers to try
+ * it again (#6508).
+ */
+if (hasFixTasks && !hasNoTasks) {
+  tasks.push(
+    {
+      id: TASK_IDS.fixFailed,
+      repositoryId: REPOSITORY_IDS.web,
+      taskNumber: 2,
+      title: "",
+      turns: [
+        turn({
+          runId: TASK_IDS.fixFailed,
+          recipe: CodeFixTaskType.FixException,
+          status: AIRunStatus.Error,
+          createdAt: minutesAgo(30),
+          startedAt: minutesAgo(29),
+          completedAt: minutesAgo(21),
+          steps: [
+            step(1, CodeTaskStepKind.Read, "src/coupons/apply.ts"),
+            step(2, CodeTaskStepKind.Edited, "src/coupons/apply.ts"),
+            step(3, CodeTaskStepKind.Ran, "npm test -- coupons", true),
+          ],
+          errorMessage:
+            "npm test -- coupons still failed after 2 repair attempts: 3 tests in test/coupons expect the old error.",
+        }),
+      ],
+      origin: {
+        type: CodeTaskOriginType.Exception,
+        label: "TypeError: Cannot read properties of null (reading 'code')",
+        recordId: RECORD_IDS.couponException,
+      },
+    },
+    {
+      id: TASK_IDS.fixPushed,
+      repositoryId: REPOSITORY_IDS.checkout,
+      taskNumber: 21,
+      title: "",
+      turns: [
+        turn({
+          runId: TASK_IDS.fixPushed,
+          recipe: CodeFixTaskType.FixException,
+          status: AIRunStatus.Error,
+          createdAt: minutesAgo(45),
+          startedAt: minutesAgo(44),
+          completedAt: minutesAgo(36),
+          steps: [
+            step(1, CodeTaskStepKind.Read, "src/refunds/create.ts"),
+            step(2, CodeTaskStepKind.Edited, "src/refunds/create.ts"),
+            step(3, CodeTaskStepKind.PullRequest, "Opened pull request #433"),
+          ],
+          pullRequests: [
+            {
+              number: 433,
+              url: "https://github.com/acme/checkout-api/pull/433",
+              title: "Fix RangeError in refund amounts",
+              state: "open",
+              branch: "oneuptime-fix-exception-5c6d7e8f",
+            },
+          ],
+          errorMessage:
+            "The Runner lost its connection while it was writing the pull request's description.",
+        }),
+      ],
+      origin: {
+        type: CodeTaskOriginType.Exception,
+        label: "RangeError: Invalid refund amount: -0.01",
+        recordId: RECORD_IDS.refundException,
+      },
+    },
+    {
+      id: TASK_IDS.elsewhere,
+      repositoryId: REPOSITORY_IDS.payments,
+      taskNumber: 3,
+      title: "Retry payouts the bank rejects for a timeout",
+      turns: [
+        turn({
+          runId: TASK_IDS.elsewhere,
+          status: AIRunStatus.Error,
+          createdAt: minutesAgo(60 * 30),
+          startedAt: minutesAgo(60 * 30 - 1),
+          completedAt: minutesAgo(60 * 30 - 4),
+          userId: GRACE_ID,
+          request: {
+            message: "Retry payouts the bank rejects for a timeout.",
+            context: [],
+          },
+          steps: [step(1, CodeTaskStepKind.Read, "src/payouts/bank.ts")],
+          errorMessage:
+            "The Runner could not clone the repository: GitHub no longer lets OneUptime reach it.",
+        }),
+      ],
+    },
+  );
+}
+
+/*
+ * What can change between a list's read and Retry selected, when the spec
+ * says: someone else tried a task again (its latest turn queued, asked by
+ * Grace), or GitHub stopped reaching a repository.
+ */
+window.__fixture.tryAgainElsewhere = (taskId) => {
+  const task = findTask(taskId);
+  const latest = task.turns[task.turns.length - 1];
+  task.turns.push(
+    turn({
+      runId: newRunId(),
+      recipe: latest.recipe,
+      status: AIRunStatus.Queued,
+      createdAt: new Date().toISOString(),
+      userId: GRACE_ID,
+      request: latest.request,
+      stage: "queued",
+      stageAt: Date.now(),
+    }),
+  );
+};
+
+window.__fixture.disconnect = (repositoryId) => {
+  for (const repository of repositories) {
+    if (repository.id === repositoryId) {
+      repository.isConnected = false;
+    }
+  }
+};
+
+/*
  * hosts=1: billing-service's task opened GitLab's merge request !12, and
  * infra-scripts' pushed a branch - OneUptime opens no pull request on a
  * Git server - saying where to open one (Runner PushedBranches).
@@ -2609,6 +3045,43 @@ function originOf(task) {
   };
 }
 
+/*
+ * The one filter a task falls in, as the server buckets it
+ * (Server/Utils/AI/CodeTask/CodeTaskListQuery), in its order: in progress,
+ * waiting for you, a pull request open, failed, and done for the rest.
+ */
+function filterOf(task) {
+  const state = stateOf(task.turns[task.turns.length - 1]);
+  if (state === CodeTaskState.Working) {
+    return "inProgress";
+  }
+  if (state === CodeTaskState.WaitingForYou) {
+    return "waitingForYou";
+  }
+  const hasOpenPullRequest = task.turns.some((item) => {
+    return item.pullRequests.some((pullRequest) => {
+      return !pullRequest.state || pullRequest.state === "open";
+    });
+  });
+  if (hasOpenPullRequest) {
+    return "pullRequestOpen";
+  }
+  return state === CodeTaskState.Failed ? "failed" : "done";
+}
+
+// A search, as the server reads it: the title (case aside) or "12" / "#12".
+function matchesSearch(task, search) {
+  if (!search) {
+    return true;
+  }
+  const title = String(task.title || originOf(task).label || "");
+  if (title.toLowerCase().includes(search.toLowerCase())) {
+    return true;
+  }
+  const number = search.startsWith("#") ? search.substring(1) : search;
+  return /^[0-9]+$/.test(number) && Number(number) === task.taskNumber;
+}
+
 function lastActivityOf(task) {
   let latest = 0;
   for (const item of task.turns) {
@@ -2647,6 +3120,26 @@ function summaryOf(task) {
   if (task.turns[0].userId) {
     summary.requestedBy = PEOPLE[task.turns[0].userId];
   }
+  /*
+   * As the server's summary (CodeTaskPresenter): its latest turn's times,
+   * the attempt AI is on, and why it failed or stopped.
+   */
+  if (latest.startedAt) {
+    summary.startedAt = latest.startedAt;
+  }
+  if (latest.completedAt) {
+    summary.completedAt = latest.completedAt;
+  }
+  if (latest.retry) {
+    summary.retry = latest.retry;
+  }
+  if (
+    latest.errorMessage &&
+    (summary.state === CodeTaskState.Failed ||
+      summary.state === CodeTaskState.Stopped)
+  ) {
+    summary.errorMessage = latest.errorMessage;
+  }
   if (pullRequest) {
     summary.pullRequest = pullRequest;
   }
@@ -2662,7 +3155,157 @@ function summaryOf(task) {
   if (isReview(task) && review) {
     summary.productionReview = ProductionReviewUtil.summarize(review);
   }
+  // As the server: the recipe of a reply, which may not be the first's.
+  if (task.turns.length > 1 && latest.recipe) {
+    summary.latestRecipe = latest.recipe;
+  }
   return summary;
+}
+
+/*
+ * A list's summary, saying whether the reader may try its task again now,
+ * as the server's lists say it (CodeTaskTryAgain): a failed or stopped
+ * task, of a recipe asked again from Code - a request, or a fix OneUptime
+ * started that opened no pull request - in a repository the reader may ask
+ * AI in, with nothing stopping AI there.
+ */
+function listSummaryOf(task) {
+  const summary = summaryOf(task);
+  if (mayTryAgain(summary)) {
+    summary.canTryAgain = true;
+  }
+  return summary;
+}
+
+/*
+ * A row's repository - its name and where it is hosted - on a list across
+ * repositories, as the server names it by the repository's id (#10764).
+ */
+function withRowRepository(summary) {
+  const repository = summary.codeRepositoryId
+    ? repositories.find((item) => {
+        return item.id.toLowerCase() === summary.codeRepositoryId.toLowerCase();
+      })
+    : null;
+  if (!repository) {
+    return summary;
+  }
+  const connection = repository.connectionId
+    ? connectionById(repository.connectionId)
+    : null;
+  return {
+    ...summary,
+    repository: {
+      name: repository.name,
+      provider: repository.provider || CodeRepositoryType.GitHub,
+      ...(connection && connection.hostProduct
+        ? { hostProduct: connection.hostProduct }
+        : {}),
+    },
+  };
+}
+
+function mayTryAgain(summary) {
+  if (
+    summary.state !== CodeTaskState.Failed &&
+    summary.state !== CodeTaskState.Stopped
+  ) {
+    return false;
+  }
+  if (
+    !summary.codeRepositoryId ||
+    CodeFixTaskTypeHelper.isProductionReview(summary.recipe)
+  ) {
+    return false;
+  }
+  const recipe = summary.latestRecipe || summary.recipe;
+  if (!CodeFixTaskTypeHelper.canBeAskedAgain(recipe)) {
+    return false;
+  }
+  if (CodeFixTaskTypeHelper.isFixAskedAgain(recipe) && summary.pullRequest) {
+    return false;
+  }
+  const repository = repositories.find((item) => {
+    return item.id === summary.codeRepositoryId;
+  });
+  return Boolean(repository) && CAN_ASK && !blockerFor(repository);
+}
+
+/*
+ * Why a task's failed or stopped latest turn - a fix OneUptime started -
+ * is not asked again, as the server says it (CodeTaskFixRetry): it may
+ * already have pushed a branch or opened a pull request. Null otherwise.
+ */
+function tryAgainRefusalOf(task) {
+  const latest = task.turns[task.turns.length - 1];
+  const state = stateOf(latest);
+  if (
+    (state !== CodeTaskState.Failed && state !== CodeTaskState.Stopped) ||
+    !CodeFixTaskTypeHelper.isFixAskedAgain(latest.recipe)
+  ) {
+    return null;
+  }
+  const hasWritten = task.turns.some((item) => {
+    return (
+      item.pullRequests.length > 0 ||
+      Boolean(item.outcome && item.outcome.pullRequestNumber)
+    );
+  });
+  return hasWritten ? CODE_TASK_TRY_AGAIN_MAY_HAVE_WRITTEN_MESSAGE : null;
+}
+
+/*
+ * Try again, as the server's CodeTaskRuns.retry asks it: only a failed or
+ * stopped latest turn; a fix OneUptime started is asked again with what it
+ * started from - a new turn of its own, asked by the reader, with no words
+ * - unless it may already have written; a request in its own words and
+ * context. Anything else is not asked again from Code. Returns the new
+ * turn, or the sentence it is refused with.
+ */
+function tryAgain(task) {
+  const repository = repositoryOf(task);
+  if (!repository) {
+    return {
+      refusal:
+        "This task is not linked to a repository, so AI cannot continue it. Start a new task from a repository in Code.",
+    };
+  }
+  const blocker = blockerFor(repository);
+  if (blocker) {
+    return { refusal: blocker.message };
+  }
+  const latest = task.turns[task.turns.length - 1];
+  const state = stateOf(latest);
+  if (state !== CodeTaskState.Failed && state !== CodeTaskState.Stopped) {
+    return { refusal: CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE };
+  }
+  if (CodeFixTaskTypeHelper.isFixAskedAgain(latest.recipe) && !isReview(task)) {
+    const refusal = tryAgainRefusalOf(task);
+    if (refusal) {
+      return { refusal };
+    }
+    const again = turn({
+      runId: newRunId(),
+      recipe: latest.recipe,
+      status: AIRunStatus.Queued,
+      createdAt: new Date().toISOString(),
+      userId: ADA_ID,
+      stage: "queued",
+      stageAt: Date.now(),
+    });
+    task.turns.push(again);
+    return { turn: again };
+  }
+  if (latest.recipe !== CodeFixTaskType.CodeRequest || !latest.request) {
+    return { refusal: CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE };
+  }
+  // The same words and context; the branch stays on the first turn.
+  const again = newRequestTurn({
+    message: latest.request.message,
+    context: latest.request.context,
+  });
+  task.turns.push(again);
+  return { turn: again };
 }
 
 /*
@@ -2727,6 +3370,61 @@ function turnJSON(task, item, index, canSeeChanges) {
     json.errorMessage = item.errorMessage;
   }
   return json;
+}
+
+/*
+ * A task's conversation as the server reads it (CodeTaskThread.getTurns,
+ * MAX_TURNS_PER_TASK): every turn of a task of up to 200, and of a longer
+ * one its first turn and its newest 199, with how many turns are left out
+ * between them and how long AI worked on those (CodeTaskPresenter's
+ * turnsNotShown). The task's summary still counts every turn.
+ */
+const MAX_TURNS_PER_TASK = 200;
+
+function conversationOf(task) {
+  if (task.turns.length <= MAX_TURNS_PER_TASK) {
+    return { turns: task.turns, turnsNotShown: null };
+  }
+  const firstNewest = task.turns.length - (MAX_TURNS_PER_TASK - 1);
+  const notShown = task.turns.slice(1, firstNewest);
+  let workMilliseconds = 0;
+  for (const item of notShown) {
+    if (!item.startedAt || !item.completedAt) {
+      continue;
+    }
+    const took =
+      new Date(item.completedAt).getTime() - new Date(item.startedAt).getTime();
+    if (took > 0) {
+      workMilliseconds += took;
+    }
+  }
+  return {
+    turns: [task.turns[0], ...task.turns.slice(firstNewest)],
+    turnsNotShown: { count: notShown.length, workMilliseconds },
+  };
+}
+
+/*
+ * A page of a long task's turns its page does not show, as the server
+ * reads them (CodeTaskThread.getRepliesBefore): the `limit` turns just
+ * before `before` - one of the task's turns after its first - oldest
+ * first, with the place of the first of them in the task. Null for a run
+ * that is not one of those.
+ */
+function earlierTurnsOf(task, before, limit) {
+  const beforeIndex = task.turns.findIndex((item) => {
+    return idOf(item.runId) === before;
+  });
+  if (beforeIndex < 1) {
+    return null;
+  }
+  const start = Math.max(1, beforeIndex - limit);
+  return {
+    turns: task.turns.slice(start, beforeIndex).map((item, offset) => {
+      return turnJSON(task, item, start + offset, CAN_ASK);
+    }),
+    firstNumber: start + 1,
+  };
 }
 
 function statsOf(repositoryId) {
@@ -2848,6 +3546,124 @@ function contextItemsOf(inputs) {
   });
 }
 
+// A repository as a list draws it: what it is, how it connects, its tasks at a glance.
+function repositoryListItem(repository) {
+  return {
+    ...withProductionReview(repository),
+    stats: statsOf(repository.id),
+  };
+}
+
+// A whole number from a body, held between its bounds, as the server reads one.
+function readWholeNumber(raw, defaultValue, min, max) {
+  const value =
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.floor(raw)
+      : defaultValue;
+  return Math.min(max, Math.max(min, value));
+}
+
+/*
+ * A page of the repositories, as POST /code-task/repositories answers it
+ * (CodeTaskRepositoryList, #10764): every repository read by name, as the
+ * database orders them, searched (CodeRepositorySearch), in one of the two
+ * lists or both, ordered by name or by activity - those AI can work in
+ * first when both are asked for - and paged; with how many the list holds,
+ * what is true of them all and how many of each list the search finds.
+ */
+function repositoriesPage(body) {
+  const search = readCodeRepositorySearch(body.search);
+  const group = Object.values(CodeRepositoryListGroup).includes(body.group)
+    ? body.group
+    : null;
+  const order =
+    body.order === CodeRepositoryListOrder.Activity
+      ? CodeRepositoryListOrder.Activity
+      : CodeRepositoryListOrder.Name;
+  const skip = readWholeNumber(body.skip, 0, 0, Number.MAX_SAFE_INTEGER);
+  const limit = readWholeNumber(
+    body.limit,
+    MAX_CODE_REPOSITORIES_PER_PAGE,
+    1,
+    MAX_CODE_REPOSITORIES_PER_PAGE,
+  );
+
+  const byName = [...repositories].sort((left, right) => {
+    return (
+      left.name.localeCompare(right.name) || left.id.localeCompare(right.id)
+    );
+  });
+  const found = byName.filter((repository) => {
+    return matchesCodeRepositorySearch(repository, search);
+  });
+  const listed = found.filter((repository) => {
+    if (group === CodeRepositoryListGroup.Connected) {
+      return repository.isConnected;
+    }
+    if (group === CodeRepositoryListGroup.NotConnected) {
+      return !repository.isConnected;
+    }
+    return true;
+  });
+  const activityOf = (repository) => {
+    const lastActivityAt = statsOf(repository.id).lastActivityAt;
+    return lastActivityAt ? new Date(lastActivityAt).getTime() : 0;
+  };
+  const ordered = listed
+    .map((repository, index) => {
+      return { repository, index };
+    })
+    .sort((left, right) => {
+      if (
+        group === null &&
+        left.repository.isConnected !== right.repository.isConnected
+      ) {
+        return left.repository.isConnected ? -1 : 1;
+      }
+      if (order === CodeRepositoryListOrder.Activity) {
+        const byActivity =
+          activityOf(right.repository) - activityOf(left.repository);
+        if (byActivity !== 0) {
+          return byActivity;
+        }
+      }
+      return left.index - right.index;
+    })
+    .map((item) => {
+      return item.repository;
+    });
+  const notConnected = byName.filter((repository) => {
+    return !repository.isConnected;
+  });
+  const foundConnected = found.filter((repository) => {
+    return repository.isConnected;
+  }).length;
+
+  return {
+    repositories: ordered.slice(skip, skip + limit).map(repositoryListItem),
+    count: listed.length,
+    facts: {
+      total: byName.length,
+      connected: byName.length - notConnected.length,
+      notConnected: notConnected.length,
+      areAllOnGitHub: byName.every(isOnGitHub),
+      isAnyOnGitHub: byName.some(isOnGitHub),
+      areAllNotConnectedOnGitHub: notConnected.every(isOnGitHub),
+      isAnyNotConnectedOnGitHub: notConnected.some(isOnGitHub),
+    },
+    matches: {
+      connected: foundConnected,
+      notConnected: found.length - foundConnected,
+    },
+    tasksWithoutRepositoryCount:
+      params.get("other") === "1"
+        ? tasks.filter((task) => {
+            return !task.repositoryId;
+          }).length
+        : 0,
+  };
+}
+
 async function answer(path, body) {
   const repositoriesMatch = path === "/repositories";
   if (repositoriesMatch) {
@@ -2855,21 +3671,29 @@ async function answer(path, body) {
     if (failParam === "repositories") {
       return refused(500, "The repositories could not be read right now.");
     }
+    return new HTTPResponse(200, repositoriesPage(body), {});
+  }
+
+  /*
+   * Repositories by their ids, as the server reads them (#10764): the
+   * project's, in its order. An id of no repository of the project's is
+   * left out, as one the reader may not read.
+   */
+  if (path === "/repositories-by-id") {
+    if (!Array.isArray(body.repositoryIds)) {
+      return refused(400, "repositoryIds must be a list of repository ids.");
+    }
+    const ids = body.repositoryIds.map((id) => {
+      return String(id).toLowerCase();
+    });
     return new HTTPResponse(
       200,
       {
-        repositories: repositories.map((repository) => {
-          return {
-            ...withProductionReview(repository),
-            stats: statsOf(repository.id),
-          };
-        }),
-        tasksWithoutRepositoryCount:
-          params.get("other") === "1"
-            ? tasks.filter((task) => {
-                return !task.repositoryId;
-              }).length
-            : 0,
+        repositories: repositories
+          .filter((repository) => {
+            return ids.includes(repository.id.toLowerCase());
+          })
+          .map(repositoryListItem),
       },
       {},
     );
@@ -2932,7 +3756,36 @@ async function answer(path, body) {
     for (const task of own) {
       advance(task, task.turns[task.turns.length - 1]);
     }
-    const sorted = own.slice().sort((a, b) => {
+    /*
+     * The tasks' filter and search, as the server reads them: the counts
+     * are of the search, one per filter; the page shows the filter's.
+     */
+    const filter = isReviews ? "all" : String(body.filter || "all");
+    const search = isReviews ? "" : String(body.search || "").trim();
+    if (!isReviews) {
+      window.__fixture.listQueries.push({ filter, search });
+    }
+    const searched = own.filter((task) => {
+      return matchesSearch(task, search);
+    });
+    const counts = {
+      all: searched.length,
+      inProgress: 0,
+      waitingForYou: 0,
+      pullRequestOpen: 0,
+      failed: 0,
+      done: 0,
+    };
+    for (const task of searched) {
+      counts[filterOf(task)]++;
+    }
+    const listed =
+      filter === "all"
+        ? searched
+        : searched.filter((task) => {
+            return filterOf(task) === filter;
+          });
+    const sorted = listed.slice().sort((a, b) => {
       return (
         new Date(b.turns[0].createdAt).getTime() -
         new Date(a.turns[0].createdAt).getTime()
@@ -2943,13 +3796,43 @@ async function answer(path, body) {
     return new HTTPResponse(
       200,
       {
-        tasks: sorted.slice(skip, skip + limit).map(summaryOf),
+        tasks: sorted.slice(skip, skip + limit).map((task) => {
+          // A list across repositories says which repository each row is in.
+          return body.allRepositories
+            ? withRowRepository(listSummaryOf(task))
+            : listSummaryOf(task);
+        }),
         totalCount: sorted.length,
         skip,
         limit,
+        ...(body.withCounts && !isReviews ? { counts } : {}),
       },
       {},
     );
+  }
+
+  /*
+   * Retry selected: each task asked again as its own Try again asks it
+   * (tryAgain) - in its own repository, by someone who may ask AI there -
+   * and each that cannot be, with why (#6508).
+   */
+  if (path === "/retry-many") {
+    const taskIds = Array.isArray(body.taskIds) ? body.taskIds : [];
+    window.__fixture.retryManys.push(taskIds);
+    let retried = 0;
+    const failed = [];
+    for (const taskId of taskIds) {
+      const task = findTask(taskId);
+      const answer = task
+        ? tryAgain(task)
+        : { refusal: "Task not found, or you do not have access to it." };
+      if (answer.refusal) {
+        failed.push({ taskId, message: answer.refusal });
+        continue;
+      }
+      retried++;
+    }
+    return new HTTPResponse(200, { retried, failed }, {});
   }
 
   /*
@@ -3062,21 +3945,49 @@ async function answer(path, body) {
     }
     advance(task, task.turns[task.turns.length - 1]);
     const repository = repositoryOf(task);
-    return new HTTPResponse(
-      200,
-      {
-        task: summaryOf(task),
-        turns: task.turns.map((item, index) => {
-          return turnJSON(task, item, index, CAN_ASK);
-        }),
-        repository: repository ? withProductionReview(repository) : null,
-        canAsk: Boolean(repository) && CAN_ASK,
-        canSeeChanges: Boolean(repository) && CAN_ASK,
-        canReadLogContent: role === "owner",
-        blocker: repository ? blockerFor(repository) : null,
-      },
-      {},
-    );
+    const conversation = conversationOf(task);
+    const response = {
+      task: summaryOf(task),
+      turns: conversation.turns.map((item, index) => {
+        return turnJSON(task, item, index, CAN_ASK);
+      }),
+      repository: repository ? withProductionReview(repository) : null,
+      canAsk: Boolean(repository) && CAN_ASK,
+      canSeeChanges: Boolean(repository) && CAN_ASK,
+      canReadLogContent: role === "owner",
+      blocker: repository ? blockerFor(repository) : null,
+    };
+    // As the server: said only when the read leaves turns out.
+    if (conversation.turnsNotShown) {
+      response.turnsNotShown = conversation.turnsNotShown;
+    }
+    // As the server: why a failed fix OneUptime started is not asked again.
+    const tryAgainRefusal = tryAgainRefusalOf(task);
+    if (tryAgainRefusal) {
+      response.tryAgainRefusal = tryAgainRefusal;
+    }
+    /*
+     * As the server (issue #7130): a turn the read asks for - a Log link's
+     * - that the conversation does not show comes back with its place in
+     * the task. A turn shown, the first, or a run of another task: nothing.
+     */
+    if (body.turn !== undefined && body.turn !== null && body.turn !== "") {
+      const asked = idOf(body.turn);
+      if (!ObjectID.isValidUUID(asked)) {
+        return refused(400, "A valid turn ID is required.");
+      }
+      window.__fixture.taskTurnReads.push({ taskId: task.id, turn: asked });
+      const index = task.turns.findIndex((item) => {
+        return idOf(item.runId) === asked;
+      });
+      if (index > 0 && !conversation.turns.includes(task.turns[index])) {
+        response.linkedTurn = {
+          number: index + 1,
+          turn: turnJSON(task, task.turns[index], index, CAN_ASK),
+        };
+      }
+    }
+    return new HTTPResponse(200, response, {});
   }
 
   if (path === "/create") {
@@ -3144,14 +4055,51 @@ async function answer(path, body) {
   if (path.startsWith("/retry/")) {
     window.__fixture.retries.push(path.substring("/retry/".length));
     const task = findTask(path.substring("/retry/".length));
-    const latest = task.turns[task.turns.length - 1];
-    // The same words and context; the branch stays on the first turn.
-    const again = newRequestTurn({
-      message: latest.request.message,
-      context: latest.request.context,
-    });
-    task.turns.push(again);
-    return new HTTPResponse(200, { taskId: task.id, runId: again.runId }, {});
+    if (!task) {
+      return refused(404, "Task not found, or you do not have access to it.");
+    }
+    const answer = tryAgain(task);
+    if (answer.refusal) {
+      return refused(400, answer.refusal);
+    }
+    return new HTTPResponse(
+      200,
+      { taskId: task.id, runId: answer.turn.runId },
+      {},
+    );
+  }
+
+  /*
+   * Show earlier turns: a long task's turns its page does not show, the
+   * page of them just before a turn it shows, as the server answers it
+   * (POST /code-task/turns/:taskId, #7128).
+   */
+  if (path.startsWith("/turns/")) {
+    const taskId = path.substring("/turns/".length);
+    const before = idOf(body.before);
+    const limit = Math.min(
+      MAX_EARLIER_TURNS_PER_READ,
+      Math.max(1, Number(body.limit) || MAX_EARLIER_TURNS_PER_READ),
+    );
+    window.__fixture.earlierReads.push({ taskId, before, limit });
+    const task = findTask(taskId);
+    if (!task || failParam === "task") {
+      return refused(404, "Task not found, or you do not have access to it.");
+    }
+    if (!ObjectID.isValidUUID(before)) {
+      return refused(400, "A valid turn ID is required.");
+    }
+    if (failParam === "earlier") {
+      return refused(
+        500,
+        "The earlier turns could not be read right now. Try again in a moment.",
+      );
+    }
+    const earlier = earlierTurnsOf(task, before, limit);
+    if (!earlier) {
+      return refused(404, "Task not found, or you do not have access to it.");
+    }
+    return new HTTPResponse(200, earlier, {});
   }
 
   /*
@@ -3950,21 +4898,44 @@ function idOf(value) {
  * separators i18next reads in a key (the "." and ":" of a sentence) are
  * turned off, as the Dashboard's own setup does.
  */
+/*
+ * English, the fallback, is in the bundle; Arabic, German and Japanese are
+ * each a chunk of its own, loaded only by a page drawn in that language, as
+ * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
+ * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
+ * Imported whole, they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  ar: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ar.json");
+  },
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+  ja: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/ja.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: language,
-  fallbackLng: language,
-  resources: {
-    en: { translation: {} },
-    de: { translation: DE },
-    ja: { translation: JA },
-  },
+  fallbackLng: "en",
+  resources: await localeResources({
+    language: language,
+    english: EN,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
   keySeparator: false,
   nsSeparator: false,
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.
 followLanguageForDates(i18next);
-document.documentElement.lang = language;
+/*
+ * <html> in the reader's language and its direction - Arabic right to left
+ * - as every frontend sets it at start-up.
+ */
+followLanguageForPage(i18next);
 
 /*
  * What App.tsx does around every route group: the Dashboard's navigation

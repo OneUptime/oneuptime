@@ -5,7 +5,7 @@ import Link from "Common/Types/Link";
 
 /*
  * The trail over every Status Pages page. Each page's last crumb is the name
- * its side menu gives it - Custom Domains, Advanced Settings, Subscriber
+ * its side menu gives it - Custom Domains, Settings, Subscriber
  * Templates - so the trail and the menu never call one page two things, and
  * every page the menus open has a trail (Embedded Status, Reports, SCIM and
  * the Slack and Microsoft Teams subscribers had none).
@@ -36,6 +36,13 @@ export function getStatusPagesBreadcrumbs(
         "Notification Logs",
       ],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.ANNOUNCEMENT_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Status Pages",
+      "Announcements",
+      "View Announcement",
+      "Audit Logs",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.ANNOUNCEMENT_VIEW_DELETE, [
       "Project",
       "Status Pages",
@@ -56,6 +63,11 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "Archived",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGES_GUIDED_SETUP, [
+      "Project",
+      "Status Pages",
+      "Guided setup",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_ANNOUNCEMENTS, [
       "Project",
@@ -98,33 +110,12 @@ export function getStatusPagesBreadcrumbs(
         "View Monitor Rule",
       ],
     ),
-    ...BuildBreadcrumbLinksByTitles(
-      PageMap.STATUS_PAGE_VIEW_EMAIL_SUBSCRIBERS,
-      ["Project", "Status Pages", "View Status Page", "Email Subscribers"],
-    ),
-    ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SMS_SUBSCRIBERS, [
+    ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "SMS Subscribers",
+      "Subscribers",
     ]),
-    ...BuildBreadcrumbLinksByTitles(
-      PageMap.STATUS_PAGE_VIEW_SLACK_SUBSCRIBERS,
-      ["Project", "Status Pages", "View Status Page", "Slack Subscribers"],
-    ),
-    ...BuildBreadcrumbLinksByTitles(
-      PageMap.STATUS_PAGE_VIEW_MICROSOFT_TEAMS_SUBSCRIBERS,
-      [
-        "Project",
-        "Status Pages",
-        "View Status Page",
-        "Microsoft Teams Subscribers",
-      ],
-    ),
-    ...BuildBreadcrumbLinksByTitles(
-      PageMap.STATUS_PAGE_VIEW_WEBHOOK_SUBSCRIBERS,
-      ["Project", "Status Pages", "View Status Page", "Webhook Subscribers"],
-    ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGE_VIEW_SUBSCRIBER_SETTINGS,
       ["Project", "Status Pages", "View Status Page", "Subscriber Settings"],
@@ -133,13 +124,13 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Branding",
+      "Appearance",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_CUSTOM_HTML_CSS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "HTML, CSS & JavaScript",
+      "Appearance",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_DOMAINS, [
       "Project",
@@ -151,30 +142,25 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Private Users",
+      "Access & Security",
     ]),
+    // SAML and OIDC, a tab each under Access & Security.
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SSO, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "SSO",
-    ]),
-    ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_OIDC, [
-      "Project",
-      "Status Pages",
-      "View Status Page",
-      "OIDC",
+      "Access & Security",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SCIM, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "SCIM",
+      "Access & Security",
     ]),
-    // "Access": who can see the page (the old Authentication Settings).
+    // "Access & Security": who can see the page, private users, SSO and SCIM.
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGE_VIEW_AUTHENTICATION_SETTINGS,
-      ["Project", "Status Pages", "View Status Page", "Access"],
+      ["Project", "Status Pages", "View Status Page", "Access & Security"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS, [
       "Project",
@@ -186,19 +172,19 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "Embedded Status",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_REPORTS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "Reports",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_SETTINGS, [
       "Project",
       "Status Pages",
       "View Status Page",
-      "Advanced Settings",
+      "Settings",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS, [
       "Project",
@@ -210,7 +196,7 @@ export function getStatusPagesBreadcrumbs(
       "Project",
       "Status Pages",
       "View Status Page",
-      "MCP",
+      "Sharing & Reports",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGE_VIEW_NOTIFICATION_LOGS,
@@ -259,22 +245,26 @@ export function getStatusPagesBreadcrumbs(
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGES_SETTINGS_OWNER_RULES, [
       "Project",
       "Status Pages",
-      "Settings",
+      "Rules",
       "Owner Rules",
     ]),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGES_SETTINGS_OWNER_RULE_VIEW,
-      ["Project", "Status Pages", "Settings", "Owner Rules", "View Rule"],
+      ["Project", "Status Pages", "Rules", "Owner Rules", "View Rule"],
     ),
     ...BuildBreadcrumbLinksByTitles(PageMap.STATUS_PAGES_SETTINGS_LABEL_RULES, [
       "Project",
       "Status Pages",
-      "Settings",
+      "Rules",
       "Label Rules",
     ]),
     ...BuildBreadcrumbLinksByTitles(
+      PageMap.STATUS_PAGES_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "Status Pages", "Rules", "Audit Logs"],
+    ),
+    ...BuildBreadcrumbLinksByTitles(
       PageMap.STATUS_PAGES_SETTINGS_LABEL_RULE_VIEW,
-      ["Project", "Status Pages", "Settings", "Label Rules", "View Rule"],
+      ["Project", "Status Pages", "Rules", "Label Rules", "View Rule"],
     ),
   };
   return breadcrumpLinksMap[path];

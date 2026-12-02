@@ -1,6 +1,9 @@
 import ProjectService from "../../Services/ProjectService";
 import UserOnCallLogTimelineService from "../../Services/UserOnCallLogTimelineService";
 import logger from "../Logger";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
+} from "../Telemetry/NotificationDeliveryMetrics";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import ExceptionMessages from "../../../Types/Exception/ExceptionMessages";
 import ObjectID from "../../../Types/ObjectID";
@@ -32,6 +35,26 @@ export default class BlockedProjectNotifications {
   }
 
   /*
+   * Why nothing may be sent for the project on `channel`: blocked by a
+   * master admin; null when it may send, when none is named, or when it
+   * cannot be told.
+   */
+  public static async getSilencedReason(data: {
+    channel: string;
+    projectId?: ObjectID | null | undefined;
+  }): Promise<string | null> {
+    if (!data.projectId) {
+      return null;
+    }
+
+    if (await BlockedProjectNotifications.isBlocked(data.projectId)) {
+      return BlockedProjectNotifications.getNotSentReason(data.channel);
+    }
+
+    return null;
+  }
+
+  /*
    * What a sender answers instead of sending, for a project a master admin
    * blocked; null when the project is not blocked, when none is named (an
    * account email, a sign-in code), or when it cannot be told.
@@ -40,20 +63,35 @@ export default class BlockedProjectNotifications {
     channel: string;
     projectId?: ObjectID | null | undefined;
     userOnCallLogTimelineId?: ObjectID | null | undefined;
+    /*
+     * The channel as the platform's delivery metrics name it: a refusal is
+     * counted there as not sent (NotificationDeliveryMetrics), since it
+     * never reaches the sender that counts the rest.
+     */
+    deliveryChannel?: NotificationDeliveryChannel | undefined;
   }): Promise<HTTPErrorResponse | null> {
     if (!data.projectId) {
       return null;
     }
 
-    if (!(await BlockedProjectNotifications.isBlocked(data.projectId))) {
+    const reason: string | null =
+      await BlockedProjectNotifications.getSilencedReason({
+        channel: data.channel,
+        projectId: data.projectId,
+      });
+
+    if (!reason) {
       return null;
     }
 
-    const reason: string = BlockedProjectNotifications.getNotSentReason(
-      data.channel,
-    );
-
     logger.debug(reason, { projectId: data.projectId.toString() });
+
+    if (data.deliveryChannel) {
+      NotificationDeliveryMetrics.recordNotSent({
+        channel: data.deliveryChannel,
+        isOnCallPage: Boolean(data.userOnCallLogTimelineId),
+      });
+    }
 
     await UserOnCallLogTimelineService.markNotSent({
       userOnCallLogTimelineId: data.userOnCallLogTimelineId || undefined,

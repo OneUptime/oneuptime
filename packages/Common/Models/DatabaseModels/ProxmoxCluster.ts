@@ -16,6 +16,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
@@ -330,8 +331,9 @@ export default class ProxmoxCluster extends BaseModel {
     canReadOnRelationQuery: true,
     title: "OTel Collector Status",
     description:
-      "Connection status of the OTel Collector agent (connected or disconnected)",
+      "Whether the cluster is being read: connected while it was read in the last 15 minutes, disconnected once it was not (see Agent Last Seen At for whether the agent is still sending)",
     example: "connected",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -367,6 +369,7 @@ export default class ProxmoxCluster extends BaseModel {
     description:
       "Version of the OneUptime Proxmox agent reporting telemetry, as self-reported via the oneuptime.agent.version resource attribute",
     example: "1.0.0",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -400,6 +403,7 @@ export default class ProxmoxCluster extends BaseModel {
     title: "Proxmox VE Version",
     description: "Proxmox VE version reported by this cluster",
     example: "8.2.4",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
@@ -426,18 +430,67 @@ export default class ProxmoxCluster extends BaseModel {
       Permission.EditProxmoxCluster,
     ],
   })
+  /*
+   * When the cluster was last READ - a batch that carried what the Proxmox VE
+   * API says about the cluster (its nodes, guests, storage, version or quorum;
+   * or, over the native push, a node's own status) - not when anything at all
+   * last arrived. An agent whose node went down, or whose token was revoked,
+   * keeps sending its own scrape metrics and the per-node collectors of the
+   * nodes still up; none of that refreshes this, so the cluster turns
+   * Disconnected 15 minutes after its last read (markDisconnectedClusters) and
+   * the stale-inventory prune, anchored here, stops with it. agentLastSeenAt
+   * below says whether the agent is still sending (issue #7439).
+   */
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Seen At",
-    description: "When metrics were last received from this cluster",
+    description:
+      "When the cluster was last read: when the agent last read its nodes, guests or storage from the Proxmox VE API, or a node last pushed its own status",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     nullable: true,
     type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
+
+  /*
+   * When the OneUptime Proxmox agent last sent anything for this cluster - its
+   * own scrape metrics included - whether or not it could read the Proxmox VE
+   * API. Fresh while lastSeenAt is stale: the agent is running but cannot read
+   * the cluster, which the Overview says instead of "stopped sending data".
+   * Written by the ingest heartbeat (ProxmoxClusterService.updateAgentLastSeen),
+   * never by a person. NULL until the agent first reports.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProxmoxCluster,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    canReadOnRelationQuery: true,
+    title: "Agent Last Seen At",
+    description:
+      "When the OneUptime Proxmox agent last sent anything for this cluster, whether or not it could read the Proxmox VE API",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public agentLastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -461,6 +514,7 @@ export default class ProxmoxCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Node Count",
     description: "Cached count of nodes in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -492,6 +546,7 @@ export default class ProxmoxCluster extends BaseModel {
     title: "Online Node Count",
     description:
       "Cached count of nodes currently online (pve_up == 1) in this cluster. Rendered as 'Nodes X/Y online' next to nodeCount.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -522,6 +577,7 @@ export default class ProxmoxCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Guest Count",
     description: "Cached count of guests (VMs and containers) in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -552,6 +608,7 @@ export default class ProxmoxCluster extends BaseModel {
     type: TableColumnType.Number,
     title: "Storage Count",
     description: "Cached count of storage pools in this cluster",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -583,6 +640,7 @@ export default class ProxmoxCluster extends BaseModel {
     title: "Guests Without Backup",
     description:
       "Cached count of guests not covered by ANY backup job (pve_not_backed_up_total). NULL until the exporter's cluster-level backup-info collector reports. Coverage by a job is NOT the same as recent/successful backups — freshness needs the PVE task log or PBS API.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.Number,
@@ -956,70 +1014,6 @@ export default class ProxmoxCluster extends BaseModel {
   public archivedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProxmoxCluster,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadProxmoxCluster,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1053,6 +1047,7 @@ export default class ProxmoxCluster extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1203,6 +1198,7 @@ export default class ProxmoxCluster extends BaseModel {
     description:
       "When on, OneUptime AI runs read-only commands (pvesh get on cluster, node, VM and container status) on this Proxmox cluster, through its Proxmox AI agent, while investigating incidents and alerts linked to it, and uses their output, with secret values redacted, as evidence. Nothing is ever changed by an investigation. On by default. Anyone who may edit the Proxmox cluster can turn it on or off.",
     defaultValue: true,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1247,6 +1243,7 @@ export default class ProxmoxCluster extends BaseModel {
       "Disabled: AI never proposes or runs a change on this Proxmox cluster. RequireApproval: AI composes a command plan and a human approves it with one click before anything runs. Automatic: safe changes (SafeWrite) run without a human; a riskier change is proposed for approval unless the Proxmox cluster's allowlist names its exact shape. BypassApproval: every change the policy allows — safe AND riskier — runs on its own, except what always needs a human. In EVERY mode: Denied commands never run, commands the policy marks requiresHuman always ask, and the agent itself refuses every write unless it was started with ONEUPTIME_AI_ALLOW_WRITES=true (and then only on the targets ONEUPTIME_AI_WRITE_TARGETS allows, never its protected targets). Anyone who may edit the Proxmox cluster can lower the mode; raising it needs Project Owner, Project Admin or Edit AI Rule.",
     defaultValue: ResourceAiRemediationMode.Disabled,
     example: ResourceAiRemediationMode.RequireApproval,
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -1377,4 +1374,39 @@ export default class ProxmoxCluster extends BaseModel {
     nullable: true,
   })
   public aiAccessConfiguredAt?: Date = undefined;
+
+  /*
+   * When someone last reset this Proxmox cluster's AI agent (Reset agent, on
+   * its AI agent page): the Proxmox AI agent's key stopped working at once,
+   * and the agent registers again by itself. Only the server writes it, as
+   * the reset is made, and the reset's audit log entry names it (issue
+   * #6302): the agent's own row is what the agent reports, which the audit
+   * log leaves out.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProxmoxCluster,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "AI Agent Reset At",
+    description:
+      "When this Proxmox cluster's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public aiAgentResetAt?: Date = undefined;
 }

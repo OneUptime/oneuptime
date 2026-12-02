@@ -33,6 +33,8 @@ import FeedMarkdown, {
 } from "../../../../Utils/Markdown/FeedMarkdown";
 import { AiContextActivity } from "../../../../Types/AI/AiContext";
 import AiContextReader from "../AiContext/AiContextReader";
+import ServerProducts from "../../ServerProducts/ServerProducts";
+import ProductKey from "../../../../Types/Product/ProductKey";
 
 /*
  * AI SRE — auto-draft postmortem on resolve (Phase 3, "close the loop").
@@ -75,22 +77,31 @@ const MAX_FEED_PREVIEW_CHARS: number = 6000;
 // The most drafts that wait one run of the Workers job looks at.
 const MAX_WAITING_DRAFTS_PER_RUN: number = 100;
 
-/*
- * What deciding on, and writing, a draft reads of the incident: its
- * postmortem, and what the project's postmortem rules match on.
- */
-const DRAFT_SELECT: {
+type DraftSelect = {
   _id: true;
   incidentNumber: true;
   postmortemNote: true;
   showPostmortemOnStatusPage: true;
-} & typeof POSTMORTEM_RULE_INCIDENT_SELECT = {
-  _id: true,
-  incidentNumber: true,
-  postmortemNote: true,
-  showPostmortemOnStatusPage: true,
-  ...POSTMORTEM_RULE_INCIDENT_SELECT,
-};
+} & typeof POSTMORTEM_RULE_INCIDENT_SELECT;
+
+/*
+ * What deciding on, and writing, a draft reads of the incident: its
+ * postmortem, and what the project's postmortem rules match on. Made when
+ * it is read, never as this module loads: PostmortemRules and this module
+ * import each other through the services, and a select made while
+ * PostmortemRules was still loading spread nothing of the rules' columns,
+ * so every draft was decided on an incident read without its title,
+ * severity, labels or monitors (#11566).
+ */
+function getDraftSelect(): DraftSelect {
+  return {
+    _id: true,
+    incidentNumber: true,
+    postmortemNote: true,
+    showPostmortemOnStatusPage: true,
+    ...POSTMORTEM_RULE_INCIDENT_SELECT,
+  };
+}
 
 export default class AIIncidentPostmortemRunner {
   /*
@@ -158,6 +169,18 @@ export default class AIIncidentPostmortemRunner {
   }
 
   /*
+   * OneUptime AI drafts no postmortem while the server has Incidents
+   * switched off (#9489): the draft is written to the incident. A resolve
+   * then drafts nothing, and a draft that waited for its calls is not
+   * written; the incident is left as it is.
+   */
+  public static async isIncidentsSwitchedOff(): Promise<boolean> {
+    return Boolean(
+      await ServerProducts.getOffReasonOfServerWork(ProductKey.Incidents),
+    );
+  }
+
+  /*
    * The two switches: AI on, and drafting on (=== true: unset reads as
    * off). The cheap half of isEnabledForProject, asked before the incident
    * and its rules are read.
@@ -180,6 +203,11 @@ export default class AIIncidentPostmortemRunner {
     const { incidentId, projectId } = data;
 
     try {
+      // Not while the server has Incidents switched off (see the helper).
+      if (await AIIncidentPostmortemRunner.isIncidentsSwitchedOff()) {
+        return;
+      }
+
       // The switches first: with drafting off, nothing else is read.
       const project: Project | null = await ProjectService.findOneById({
         id: projectId,
@@ -196,7 +224,7 @@ export default class AIIncidentPostmortemRunner {
 
       const incident: Incident | null = await IncidentService.findOneById({
         id: incidentId,
-        select: DRAFT_SELECT,
+        select: getDraftSelect(),
         props: { isRoot: true },
       });
 
@@ -284,10 +312,15 @@ export default class AIIncidentPostmortemRunner {
   }): Promise<void> {
     const now: Date = data.now || new Date();
 
+    // A draft that waited is not written while Incidents is switched off.
+    if (await AIIncidentPostmortemRunner.isIncidentsSwitchedOff()) {
+      return;
+    }
+
     const incident: Incident | null = await IncidentService.findOneById({
       id: data.incidentId,
       select: {
-        ...DRAFT_SELECT,
+        ...getDraftSelect(),
         projectId: true,
         currentIncidentStateId: true,
         postmortemDraftWaitingSince: true,

@@ -2,6 +2,7 @@ import UserMiddleware from "../Middleware/UserAuthorization";
 import MonitorTemplateService, {
   Service as MonitorTemplateServiceType,
   SyncLinkedMonitorsResult,
+  SyncToMonitorResult,
 } from "../Services/MonitorTemplateService";
 import {
   ExpressRequest,
@@ -15,6 +16,16 @@ import MonitorTemplate from "../../Models/DatabaseModels/MonitorTemplate";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
+import { MonitorTemplateLinkResult } from "../../Types/Monitor/MonitorTemplateChange";
+
+/*
+ * A sync's `fields` that is not a list of setting names (#7711): an API
+ * client's mistake, said with what to send.
+ */
+const SYNC_FIELDS_NOT_A_LIST_REFUSAL: string =
+  'The sync did not run: "fields" must be a list of setting names, such as ["monitorDestination"]. Send it as a list, or leave it out to sync every setting.';
 
 /**
  * Pull a `fields` whitelist out of the request body for a sync endpoint.
@@ -29,14 +40,24 @@ function readSyncFields(req: ExpressRequest): Array<string> | undefined {
     return undefined;
   }
   if (!Array.isArray(raw)) {
-    throw new BadDataException("`fields` must be an array of strings");
+    throw new BadDataException(SYNC_FIELDS_NOT_A_LIST_REFUSAL);
   }
   for (const entry of raw) {
     if (typeof entry !== "string") {
-      throw new BadDataException("`fields` must be an array of strings");
+      throw new BadDataException(SYNC_FIELDS_NOT_A_LIST_REFUSAL);
     }
   }
   return raw as Array<string>;
+}
+
+/*
+ * A yes or no a link or an unlink is asked with (issues #11260, #11266):
+ * Link's "bring the template's settings", Unlink's "clear the template's
+ * criteria". Only `true` says yes; anything else - left out, as every client
+ * before sent it - keeps what the route always did.
+ */
+function readSwitch(req: ExpressRequest, name: string): boolean {
+  return (req.body as Record<string, unknown> | undefined)?.[name] === true;
 }
 
 export default class MonitorTemplateAPI extends BaseAPI<
@@ -52,6 +73,7 @@ export default class MonitorTemplateAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/:monitorTemplateId/sync-to-linked-monitors`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Monitors),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const monitorTemplateId: ObjectID = new ObjectID(
@@ -88,6 +110,7 @@ export default class MonitorTemplateAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/:monitorTemplateId/sync-to-monitor/:monitorId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Monitors),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const monitorTemplateId: ObjectID = new ObjectID(
@@ -104,14 +127,18 @@ export default class MonitorTemplateAPI extends BaseAPI<
 
           const fields: Array<string> | undefined = readSyncFields(req);
 
-          await MonitorTemplateService.syncToMonitor({
-            monitorTemplateId,
-            monitorId,
-            props,
-            ...(fields !== undefined ? { fields } : {}),
-          });
+          // What the sync resolved, said only when it resolved any (#11453).
+          const result: SyncToMonitorResult =
+            await MonitorTemplateService.syncToMonitor({
+              monitorTemplateId,
+              monitorId,
+              props,
+              ...(fields !== undefined ? { fields } : {}),
+            });
 
-          return Response.sendEmptySuccessResponse(req, res);
+          return Response.sendJsonObjectResponse(req, res, {
+            ...result,
+          });
         } catch (e) {
           next(e);
         }
@@ -125,6 +152,7 @@ export default class MonitorTemplateAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/:monitorTemplateId/link-monitor/:monitorId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Monitors),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const monitorTemplateId: ObjectID = new ObjectID(
@@ -139,13 +167,17 @@ export default class MonitorTemplateAPI extends BaseAPI<
 
           CommonAPI.assertTenantScoped(props);
 
-          await MonitorTemplateService.linkMonitor({
-            monitorTemplateId,
-            monitorId,
-            props,
-          });
+          const result: MonitorTemplateLinkResult =
+            await MonitorTemplateService.linkMonitor({
+              monitorTemplateId,
+              monitorId,
+              props,
+              applyTemplateSettings: readSwitch(req, "applyTemplateSettings"),
+            });
 
-          return Response.sendEmptySuccessResponse(req, res);
+          return Response.sendJsonObjectResponse(req, res, {
+            ...result,
+          });
         } catch (e) {
           next(e);
         }
@@ -159,6 +191,7 @@ export default class MonitorTemplateAPI extends BaseAPI<
         .getCrudApiPath()
         ?.toString()}/:monitorTemplateId/unlink-monitor/:monitorId`,
       UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Monitors),
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
           const monitorTemplateId: ObjectID = new ObjectID(
@@ -173,13 +206,17 @@ export default class MonitorTemplateAPI extends BaseAPI<
 
           CommonAPI.assertTenantScoped(props);
 
-          await MonitorTemplateService.unlinkMonitor({
-            monitorTemplateId,
-            monitorId,
-            props,
-          });
+          const result: MonitorTemplateLinkResult =
+            await MonitorTemplateService.unlinkMonitor({
+              monitorTemplateId,
+              monitorId,
+              props,
+              clearTemplateSettings: readSwitch(req, "clearTemplateSettings"),
+            });
 
-          return Response.sendEmptySuccessResponse(req, res);
+          return Response.sendJsonObjectResponse(req, res, {
+            ...result,
+          });
         } catch (e) {
           next(e);
         }

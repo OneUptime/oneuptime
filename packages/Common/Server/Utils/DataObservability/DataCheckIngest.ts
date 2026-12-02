@@ -40,6 +40,7 @@ import {
   MAX_CHECK_ERROR_LENGTH,
 } from "./DataCheckResults";
 import { IngestStore } from "./TableHealthIngest";
+import DataCheckHealthSync from "./DataCheckHealthSync";
 
 /*
  * WHAT A COLLECTION'S CHECKS READ, KEPT.
@@ -108,7 +109,10 @@ export function buildCheckMetricRow(data: {
     explicitBounds: [],
     value: data.value.value,
     retentionDate: OneUptimeDate.toClickhouseDateTime(
-      OneUptimeDate.addRemoveDays(data.collectedAt, data.retentionDays),
+      OneUptimeDate.addRemoveDurationInDays(
+        data.collectedAt,
+        data.retentionDays,
+      ),
     ),
   } as JSONObject;
 }
@@ -129,6 +133,35 @@ export function getFailingRowsToWrite(data: {
   return data.failingRows
     ? { failingRowsSample: maskFailingRows(data.failingRows) }
     : {};
+}
+
+/*
+ * What a check's run says beside its status: why it could not run; that it
+ * ran at its second try, the warehouse having failed its first for a moment
+ * (#9679); that it read no value. Null when it ran with nothing to say.
+ */
+export function getLastRunMessage(result: DataCheckRunResult): string | null {
+  if (result.error) {
+    return result.error.slice(0, MAX_CHECK_ERROR_LENGTH);
+  }
+
+  const notes: Array<string> = [];
+
+  if (result.restartedAfter) {
+    notes.push(
+      `Ran at its second try, started again after its first failed for a moment: ${result.restartedAfter}`,
+    );
+  }
+
+  if (result.values.length === 0) {
+    notes.push(
+      "The check read no value: the table, or the rows it reads, are empty.",
+    );
+  }
+
+  return notes.length > 0
+    ? notes.join(" ").slice(0, MAX_CHECK_ERROR_LENGTH)
+    : null;
 }
 
 export default class DataCheckIngest {
@@ -240,11 +273,7 @@ export default class DataCheckIngest {
             lastRunStatus: result.error
               ? DataCheckRunStatus.Failed
               : DataCheckRunStatus.Ran,
-            lastRunMessage: result.error
-              ? result.error.slice(0, MAX_CHECK_ERROR_LENGTH)
-              : result.values.length === 0
-                ? "The check read no value: the table, or the rows it reads, are empty."
-                : null,
+            lastRunMessage: getLastRunMessage(result),
             lastValue: result.values[0]?.value ?? null,
             lastSegmentCount: result.values.length,
             ...getFailingRowsToWrite({
@@ -266,6 +295,18 @@ export default class DataCheckIngest {
     }
 
     await this.writeCheckMetricRows(data.store.projectId, rows);
+
+    /*
+     * How each check stands after its run, kept on it so Checks lists the
+     * failing ones first (DataCheckHealthSync, #6554): a query that failed is
+     * Could Not Run now, and each run reads its alert again. Never throws.
+     */
+    await DataCheckHealthSync.refreshChecks({
+      checkIds: checks.map((check: DataCheck): ObjectID => {
+        return check.id!;
+      }),
+      projectId: data.store.projectId,
+    });
 
     // A reconciliation compares its sides as soon as both have been read together.
     const reconciliationIds: Array<ObjectID> = checks

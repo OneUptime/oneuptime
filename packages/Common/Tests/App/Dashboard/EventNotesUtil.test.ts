@@ -30,6 +30,9 @@ import {
   isComposerOpenRequested,
   isNoteBlank,
   NOTE_COMPOSER_OPEN_QUERY_PARAM,
+  EVENT_NOTE_NOUNS,
+  PRIVATE_NOTE_AUDIENCE_HINTS,
+  getPrivateNoteAudienceHint,
   toDateTimeInputValue,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/EventNotesUtil";
 import Route from "../../../Types/API/Route";
@@ -48,6 +51,10 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import HeldPermissionsUtil from "../../../Types/HeldPermissions";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import {
+  DASHBOARD_LANGUAGES,
+  readDashboardLocale,
+} from "../../Helpers/DashboardLocales";
 
 /*
  * The notes feed's decisions that need no React: where a note is filed in
@@ -166,6 +173,40 @@ describe("groupNotesByDay", () => {
       { label: "Yesterday", notes: ["c"] },
       { label: "Sep 10, 2026", notes: ["d"] },
     ]);
+  });
+
+  /*
+   * The feed looks a day's label up where it draws it, and "Yesterday" and
+   * "Date unknown" were in no locale: a Persian or a German feed headed the
+   * notes of the day before "YESTERDAY", in English.
+   */
+  test("labels days with words every Dashboard language has", () => {
+    const labels: Array<string> = [
+      ...group([
+        dated("today", ago(MINUTE)),
+        dated("yesterday", ago(DAY)),
+        dated("undated", undefined),
+      ]).map((day: { label: string }): string => {
+        return day.label;
+      }),
+    ];
+
+    expect(labels).toEqual(["Today", "Yesterday", "Date unknown"]);
+
+    for (const language of DASHBOARD_LANGUAGES) {
+      const words: Record<string, string> = readDashboardLocale(language);
+
+      for (const label of labels) {
+        expect([language, label, typeof words[label]]).toEqual([
+          language,
+          label,
+          "string",
+        ]);
+
+        // Its own word for it, never the English left in place.
+        expect([language, words[label]]).not.toEqual([language, label]);
+      }
+    }
   });
 
   test("keeps the order it was given, oldest first included", () => {
@@ -671,6 +712,32 @@ describe("hasNotificationInFlight", () => {
     ).toBe(false);
     expect(hasNotificationInFlight([])).toBe(false);
   });
+
+  /*
+   * Issue #5720: a note waiting for approval keeps its notification queued
+   * until it is published - nothing is on its way, so the feed does not
+   * keep asking.
+   */
+  test("is false for a note waiting for approval, its notification queued", () => {
+    expect(
+      hasNotificationInFlight([
+        {
+          isPublished: false,
+          subscriberNotificationStatusOnNoteCreated:
+            StatusPageSubscriberNotificationStatus.Pending,
+        },
+      ]),
+    ).toBe(false);
+    expect(
+      hasNotificationInFlight([
+        {
+          isPublished: true,
+          subscriberNotificationStatusOnNoteCreated:
+            StatusPageSubscriberNotificationStatus.Pending,
+        },
+      ]),
+    ).toBe(true);
+  });
 });
 
 describe("getNotesCopy", () => {
@@ -689,19 +756,110 @@ describe("getNotesCopy", () => {
     expect(copy.submitLabel).toBe("Post update");
   });
 
-  test("private notes say they stay with the team", () => {
+  test("private notes say who can read them: the people who can see the event", () => {
     const copy: ReturnType<typeof getNotesCopy> = getNotesCopy(
       "private",
-      "scheduled maintenance event",
+      "maintenance event",
     );
 
     expect(copy.title).toBe("Private notes");
     expect(copy.audienceLabel).toBe("Private");
-    expect(copy.audienceHint).toBe("Only your team can see this");
-    expect(copy.description).toContain("this scheduled maintenance event");
+    expect(copy.audienceHint).toBe(
+      "Only people who can see this maintenance event can read this",
+    );
+    expect(copy.description).toContain("this maintenance event");
     expect(copy.description).toContain("never shown on a status page");
     expect(copy.deleteDescription).not.toContain("status page");
     expect(copy.submitLabel).toBe("Add note");
+  });
+
+  /*
+   * #7595: "Only your team can see this" read as one of OneUptime's Teams.
+   * A private note is read through its event, so the badge names the event
+   * each feed is for, and never a team.
+   */
+  test.each([
+    ["incident", "Only people who can see this incident can read this"],
+    ["alert", "Only people who can see this alert can read this"],
+    ["episode", "Only people who can see this episode can read this"],
+    [
+      "maintenance event",
+      "Only people who can see this maintenance event can read this",
+    ],
+  ])(
+    "a private %s note's badge names the event: %s",
+    (eventNoun: string, hint: string) => {
+      const copy: ReturnType<typeof getNotesCopy> = getNotesCopy(
+        "private",
+        eventNoun,
+      );
+
+      expect(copy.audienceHint).toBe(hint);
+      expect(getPrivateNoteAudienceHint(eventNoun)).toBe(hint);
+      expect(copy.audienceHint.toLowerCase()).not.toContain("team");
+    },
+  );
+
+  /*
+   * Everything else the private feed and its composer say agrees with the
+   * badge: no "your team" (#7595) in the header, the prompt or the editor's
+   * placeholder right under the badge, and no "people in your project" in
+   * the empty feed, which a role limited to some incidents is not.
+   */
+  test.each(
+    EVENT_NOTE_NOUNS.map((eventNoun: string): [string] => {
+      return [eventNoun];
+    }),
+  )(
+    "a private %s feed and its composer agree with the badge",
+    (eventNoun: string) => {
+      const copy: ReturnType<typeof getNotesCopy> = getNotesCopy(
+        "private",
+        eventNoun,
+      );
+
+      expect(copy.description).toBe(
+        `Internal notes about this ${eventNoun}. They are never shown on a status page or sent to subscribers.`,
+      );
+      expect(copy.emptyDescription).toBe(
+        `Capture what you learn while working on this ${eventNoun}. Only people who can see it can read these notes.`,
+      );
+      expect(copy.composerPrompt).toBe("Write a private note…");
+      expect(copy.composerPlaceholder).toBe(
+        "Share findings, decisions and next steps.",
+      );
+
+      for (const words of Object.values(copy)) {
+        expect(words).not.toMatch(/\bteams?\b|\bproject\b/i);
+      }
+    },
+  );
+
+  test("every event a notes feed is for has its own sentence, and no two say the same", () => {
+    const hints: Array<string> = EVENT_NOTE_NOUNS.map(
+      (eventNoun: string): string => {
+        return getNotesCopy("private", eventNoun).audienceHint;
+      },
+    );
+
+    expect(Object.keys(PRIVATE_NOTE_AUDIENCE_HINTS).sort()).toEqual(
+      [...EVENT_NOTE_NOUNS].sort(),
+    );
+    expect(new Set(hints).size).toBe(EVENT_NOTE_NOUNS.length);
+  });
+
+  test("an event the sentences do not list reads as an incident's, never a blank badge", () => {
+    expect(getNotesCopy("private", "postmortem").audienceHint).toBe(
+      "Only people who can see this incident can read this",
+    );
+  });
+
+  test("a public note's badge still says where it is shown", () => {
+    for (const eventNoun of EVENT_NOTE_NOUNS) {
+      expect(getNotesCopy("public", eventNoun).audienceHint).toBe(
+        "Visible on your status page",
+      );
+    }
   });
 
   test("every string is filled in for both kinds", () => {
@@ -880,6 +1038,10 @@ describe("canReadNoteColumn and buildNotesSelect", () => {
         "subscriberNotificationStatusMessageOnNoteUpdated",
         "subscriberNotificationStatusOnNoteCreated",
         "subscriberNotificationStatusOnNoteUpdated",
+        // Where it stands in approval, and an edit waiting for it (#5720).
+        "isPublished",
+        "approvalStatus",
+        "pendingNote",
       ].sort(),
     );
     expect(select["createdByUser"]).toEqual({
@@ -974,18 +1136,18 @@ describe("date input round trip", () => {
 
 describe("getNoteTimeLabel", () => {
   test("a recent note reads relative to the feed's now, not the wall clock", () => {
-    expect(getNoteTimeLabel(ago(12 * MINUTE), NOW)).toBe("12 minutes ago");
-    expect(getNoteTimeLabel(ago(2 * HOUR), NOW)).toBe("2 hours ago");
+    expect(getNoteTimeLabel(ago(12 * MINUTE), NOW)).toBe("12\u00A0minutes ago");
+    expect(getNoteTimeLabel(ago(2 * HOUR), NOW)).toBe("2\u00A0hours ago");
     expect(getNoteTimeLabel(ago(10 * 1000), NOW)).toBe("just now");
   });
 
   test.each([
     [0, "just now"],
     [59 * 1000, "just now"],
-    [MINUTE, "1 minute ago"],
-    [59 * MINUTE, "59 minutes ago"],
-    [HOUR, "1 hour ago"],
-    [5 * HOUR + 59 * MINUTE, "5 hours ago"],
+    [MINUTE, "1\u00A0minute ago"],
+    [59 * MINUTE, "59\u00A0minutes ago"],
+    [HOUR, "1\u00A0hour ago"],
+    [5 * HOUR + 59 * MINUTE, "5\u00A0hours ago"],
     [-5 * MINUTE, "just now"],
   ])("%p ms reads as %p", (ageMs: number, label: string) => {
     expect(getRelativeTimeLabel(ageMs)).toBe(label);

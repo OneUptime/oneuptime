@@ -364,8 +364,10 @@ export default class MattermostWebhook {
       );
     }
 
+    // Never through a proxy: the checked address is the one dialled.
     const agents: PinnedAgents = DataSourceEgressGuard.createPinnedAgents(
-      target.addresses,
+      target,
+      { direct: true },
     );
 
     const requestConfig: AxiosRequestConfig = {

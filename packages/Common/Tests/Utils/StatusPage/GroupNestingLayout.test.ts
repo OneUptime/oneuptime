@@ -155,10 +155,21 @@ function makeGroup(data: {
   parentId?: ObjectID | undefined;
   order?: number | undefined;
   viewMode?: StatusPageGroupViewMode | undefined;
+  // A grid group's comma separated rows and columns.
+  rowAxisValues?: string | undefined;
+  columnAxisValues?: string | undefined;
 }): StatusPageGroup {
   const group: StatusPageGroup = new StatusPageGroup();
   group._id = data.id.toString();
   group.name = data.name;
+
+  if (data.rowAxisValues !== undefined) {
+    group.rowAxisValues = data.rowAxisValues;
+  }
+
+  if (data.columnAxisValues !== undefined) {
+    group.columnAxisValues = data.columnAxisValues;
+  }
 
   if (data.parentId) {
     group.parentStatusPageGroupId = data.parentId;
@@ -422,12 +433,14 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
   });
 
   describe("getContainerClassName", () => {
-    test("the top level is a card", () => {
+    test("the top level is a bordered card", () => {
       const className: string =
         StatusPageGroupNestingLayoutUtil.getContainerClassName({ depth: 0 });
 
       expect(className).toContain("bg-white");
       expect(className).toContain("rounded-xl");
+      expect(className).toContain("border");
+      expect(className).toContain("border-gray-200");
       expect(className).toContain("shadow");
     });
 
@@ -612,6 +625,17 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
           `w-[calc(100%+${(bleedPerSide * 2) / 16}rem)]`,
         );
       }
+    });
+    test("on narrow phones the header stacks cleanly so group titles stay readable, returning to one row from sm up", () => {
+      const header: string =
+        StatusPageGroupNestingLayoutUtil.getHeaderClassName({ depth: 0 });
+      const rollup: string =
+        StatusPageGroupNestingLayoutUtil.getRollupClassName();
+
+      expect(tokensOf(header)).toContain("flex-col");
+      expect(tokensOf(header)).toContain("sm:flex-row");
+      expect(tokensOf(rollup)).toContain("pl-[34px]");
+      expect(tokensOf(rollup)).toContain("sm:pl-0");
     });
   });
 
@@ -845,6 +869,82 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
         }),
       ).toBe(StatusPageGroupRollupKind.CurrentStatus);
     });
+
+    /*
+     * #6478: every resource beneath the group is drawn as Not monitored -
+     * its monitoring is off, so the status it holds is frozen. The group has
+     * no reading to give: not a status, and not an uptime percent that would
+     * speak for a time nothing checks. It says Not monitored wherever it
+     * would show one.
+     */
+    test("a group nothing beneath which is checked reads Not monitored wherever it shows a reading", () => {
+      for (const showUptimePercent of [true, false]) {
+        for (const showCurrentStatus of [true, false]) {
+          for (const isCurrentlyDown of [true, false]) {
+            const expected: StatusPageGroupRollupKind =
+              showUptimePercent || showCurrentStatus
+                ? StatusPageGroupRollupKind.NotMonitored
+                : StatusPageGroupRollupKind.None;
+
+            expect({
+              showUptimePercent,
+              showCurrentStatus,
+              isCurrentlyDown,
+              kind: StatusPageGroupNestingLayoutUtil.getRollupKind({
+                showUptimePercent: showUptimePercent,
+                showCurrentStatus: showCurrentStatus,
+                isCurrentlyDown: isCurrentlyDown,
+                uptimePercent: 99.9,
+                resourceCountInSubtree: 3,
+                isNotMonitored: true,
+              }),
+            }).toEqual({
+              showUptimePercent,
+              showCurrentStatus,
+              isCurrentlyDown,
+              kind: expected,
+            });
+          }
+        }
+      }
+    });
+
+    test("a group with nothing under it shows nothing, not Not monitored", () => {
+      expect(
+        StatusPageGroupNestingLayoutUtil.getRollupKind({
+          showUptimePercent: true,
+          showCurrentStatus: true,
+          isCurrentlyDown: false,
+          uptimePercent: null,
+          resourceCountInSubtree: 0,
+          isNotMonitored: true,
+        }),
+      ).toBe(StatusPageGroupRollupKind.None);
+    });
+
+    test("a group with any resource checked reads as it always did", () => {
+      expect(
+        StatusPageGroupNestingLayoutUtil.getRollupKind({
+          showUptimePercent: true,
+          showCurrentStatus: true,
+          isCurrentlyDown: false,
+          uptimePercent: 99.9,
+          resourceCountInSubtree: 3,
+          isNotMonitored: false,
+        }),
+      ).toBe(StatusPageGroupRollupKind.UptimePercent);
+
+      expect(
+        StatusPageGroupNestingLayoutUtil.getRollupKind({
+          showUptimePercent: true,
+          showCurrentStatus: true,
+          isCurrentlyDown: true,
+          uptimePercent: 99.9,
+          resourceCountInSubtree: 3,
+          isNotMonitored: false,
+        }),
+      ).toBe(StatusPageGroupRollupKind.CurrentStatus);
+    });
   });
 
   describe("shouldShowSubGroupDivider", () => {
@@ -1064,6 +1164,81 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
     });
   });
 
+  /*
+   * A grid group with no rows or no columns yet has no cells, so it is
+   * drawn as a list group is: its visitors cannot add the axes, and the
+   * error drawn in their place read as the page failing (#9476).
+   */
+  describe("isDrawnAsGrid", () => {
+    function gridGroup(data: {
+      rowAxisValues?: string | undefined;
+      columnAxisValues?: string | undefined;
+      viewMode?: StatusPageGroupViewMode | undefined;
+    }): StatusPageGroup {
+      return makeGroup({
+        id: CORPORATE,
+        name: "Corporate",
+        order: 1,
+        viewMode: data.viewMode || StatusPageGroupViewMode.Grid,
+        rowAxisValues: data.rowAxisValues,
+        columnAxisValues: data.columnAxisValues,
+      });
+    }
+
+    test("a grid group with a row and a column is drawn as a grid", () => {
+      expect(
+        StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(
+          gridGroup({ rowAxisValues: "API", columnAxisValues: "US, EU" }),
+        ),
+      ).toBe(true);
+    });
+
+    test.each([
+      ["rows but no columns", "API, Dashboard", undefined],
+      ["columns but no rows", undefined, "US"],
+      ["neither", undefined, undefined],
+      ["rows and columns that are only commas and spaces", " , ", ",,"],
+      ["rows, and columns that are only spaces", "API", "   "],
+    ] as Array<[string, string | undefined, string | undefined]>)(
+      "a grid group with %s is drawn as a list",
+      (
+        _axes: string,
+        rowAxisValues: string | undefined,
+        columnAxisValues: string | undefined,
+      ) => {
+        expect(
+          StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(
+            gridGroup({
+              rowAxisValues: rowAxisValues,
+              columnAxisValues: columnAxisValues,
+            }),
+          ),
+        ).toBe(false);
+      },
+    );
+
+    test("a list group is drawn as a list, whatever axes it kept from being a grid", () => {
+      expect(
+        StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(
+          gridGroup({
+            viewMode: StatusPageGroupViewMode.List,
+            rowAxisValues: "API",
+            columnAxisValues: "US",
+          }),
+        ),
+      ).toBe(false);
+      expect(
+        StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(
+          makeGroup({ id: CORPORATE, name: "Corporate", order: 1 }),
+        ),
+      ).toBe(false);
+    });
+
+    test("the ungrouped block is a list", () => {
+      expect(StatusPageGroupNestingLayoutUtil.isDrawnAsGrid(null)).toBe(false);
+    });
+  });
+
   describe("shouldRenderTimeAxis", () => {
     const CHARTED: ObjectID = new ObjectID(
       "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -1142,6 +1317,8 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
         name: "Corporate",
         order: 1,
         viewMode: StatusPageGroupViewMode.Grid,
+        rowAxisValues: "API",
+        columnAxisValues: "US, EU",
       });
 
       expect(
@@ -1157,6 +1334,35 @@ describe("StatusPageGroupNestingLayoutUtil", () => {
           ],
         }),
       ).toBe(false);
+    });
+
+    /*
+     * With no rows or no columns yet, a grid group draws its resources as a
+     * list (isDrawnAsGrid, #9476): bars over a window, and the axis that
+     * labels them.
+     */
+    test("a grid view group with no columns yet is drawn as a list, and draws a list's axis", () => {
+      const gridGroup: StatusPageGroup = makeGroup({
+        id: CORPORATE,
+        name: "Corporate",
+        order: 1,
+        viewMode: StatusPageGroupViewMode.Grid,
+        rowAxisValues: "API",
+      });
+
+      expect(
+        StatusPageGroupNestingLayoutUtil.shouldRenderTimeAxis({
+          statusPageGroup: gridGroup,
+          statusPageResources: [
+            makeResource({
+              id: CHARTED,
+              name: "Corporate API",
+              groupId: CORPORATE,
+              showStatusHistoryChart: true,
+            }),
+          ],
+        }),
+      ).toBe(true);
     });
 
     test("a list view group draws one", () => {

@@ -253,7 +253,7 @@ OneUptimes [indstillinger for adgang til private netværk](/docs/self-hosted/pri
 
 ### Udgående adgang og IP-begrænsninger
 
-Tillad DNS-opslag og udgående HTTPS fra OneUptime-appen. Brug `graph.microsoft.com`, `login.microsoftonline.com`, Bot Frameworks godkendelses- og kanalendpoints og den connector-tjeneste-URL, der angives for en samtale. Fallback-connectoren i den kommercielle cloud er `https://smba.trafficmanager.net/teams/`; samtalers tjeneste-URL'er kan være andre. Følg [Microsofts firewallvejledning](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0), og undersøg blokeret trafik under test; dette er ikke en udtømmende liste over værtsnavne. I en [US Government-cloud](#us-government-clouds) er det cloud'ens egne værter.
+Tillad DNS-opslag og udgående HTTPS fra OneUptime-appen. Brug `graph.microsoft.com`, `login.microsoftonline.com`, Bot Frameworks godkendelses- og kanalendpoints og den connector-tjeneste-URL, der angives for en samtale. Fallback-connectoren i den kommercielle cloud er `https://smba.trafficmanager.net/teams/`; samtalers tjeneste-URL'er kan være andre. Følg [Microsofts firewallvejledning](https://learn.microsoft.com/en-us/azure/bot-service/bot-service-resources-faq-security?view=azure-bot-service-4.0), og undersøg blokeret trafik under test; dette er ikke en udtømmende liste over værtsnavne. I en [US Government-cloud](#us-government-clouds) er det cloud'ens egne værter. Bag en udgående proxy når botten alle disse gennem den, bortset fra værterne i `NO_PROXY`, ligesom resten af serveren: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 
 Microsoft understøtter ikke faste IP-tilladelseslister for indgående Bot Framework-trafik, fordi dens kildeadresser ændrer sig. IP-intervallerne for medier fra Teams-klienter beskriver ikke, hvor botwebhooks kommer fra. Hold Bot Framework-godkendelsen slået til i stedet for at behandle en kilde-IP som bevis for identitet.
 
@@ -361,7 +361,7 @@ Giv **TeamsAppInstallation.ReadForTeam.All** (trin 2), så OneUptime fortæller 
 
 Installation sker pr. team. At føje OneUptime til ét team gør intet for andre teams, og det gør det heller ikke at forbinde integrationen: det giver *læseadgang* til Graph i hele tenanten, og derfor kan kanalvælgeren vise dig kanaler fra teams, som botten ikke kan poste i. Gennemfør **trin 9** i hvert team, hvor du vil have notifikationer.
 
-### "Testregel" virker, men rigtige notifikationer kommer aldrig frem
+### "Test regel" virker, men rigtige notifikationer kommer aldrig frem
 
 Kontrollér, hvilke destinationer reglen faktisk har slået til. En regel afprøver kun det, den er sat op til: med **Opret en kanal for hver hændelse** slået til opretter testen en kanal og poster i den, hvilket beviser, at botten kan poste *i det team, hvor den kanal blev oprettet*, og intet om andre teams. **Projektindstillinger > Notifikationer > Notifikationslogs** registrerer hver testafsendelse, inklusive Microsofts nøjagtige fejl, når en mislykkes.
 
@@ -422,5 +422,5 @@ Vi vil gerne forbedre denne integration, så feedback er velkommen på [hello@on
 :::cards
 - [Microsoft Teams](/docs/workspace-connections/microsoft-teams): Opret notifikationsregler og opsummeringer for projektet.
 - [Slack-integration](/docs/self-hosted/slack-integration): Sæt også Slack-appen op på din server.
-- [Adgang til privat netværk](/docs/self-hosted/private-network-access): Lad workflows og webhooks nå interne værktøjer.
+- [Adgang til privat netværk](/docs/self-hosted/private-network-access): Lad arbejdsgange og webhooks nå interne værktøjer.
 :::

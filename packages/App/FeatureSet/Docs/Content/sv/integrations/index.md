@@ -16,7 +16,7 @@ Varje integration flyttar data i en riktning eller i båda. **Inkommande**: ett 
 ```mermaid title="Inkommande och utgående"
 flowchart TB
     tool["Larm- eller<br/>säkerhetsverktyg"] -->|"inkommande"| record["Incident eller larm,<br/>jouren larmad"]
-    record -->|"utgående"| workflow["Arbetsflöde, t.ex.<br/>On Create Incident"]
+    record -->|"utgående"| workflow["Arbetsflöde, t.ex.<br/>Vid skapande: Incident"]
     workflow -->|"API-anrop<br/>eller meddelande"| other["Ärende-, larm-<br/>eller chattverktyg"]
     other -.->|"webhook tillbaka"| record
 ```
@@ -29,7 +29,7 @@ En dubbelriktad integration, som Jira eller Dynamics 365, använder båda riktni
 | --- | --- | --- |
 | En inbyggd anslutning | Verktyg som OneUptime ansluter till själv. Du fyller i ett formulär, och det finns inget att bygga. | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), anslutningarna för [Säkerhetshändelser](/docs/telemetry/security-events) |
 | En arbetsflödesmall | Ärendeverktyg, synkade åt båda hållen, övervakningsproblem, säkerhetsincidentrapporter och chattmeddelanden. Du väljer en mall och fyller i några inställningar. | [Jira](/docs/integrations/jira), [Microsoft Dynamics 365](/docs/integrations/microsoft-dynamics-365), [Huntress](/docs/integrations/huntress), [Zabbix](/docs/integrations/zabbix), [Datadog](/docs/integrations/datadog), [New Relic](/docs/integrations/new-relic) |
-| En Incoming Request-monitor | Larmverktyg som skickar en webhook. Du får en incident per larm, skickad till jouren och löst när larmet återhämtar sig, utan arbetsflöde. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
+| En monitor för inkommande förfrågningar | Larmverktyg som skickar en webhook. Du får en incident per larm, skickad till jouren och löst när larmet återhämtar sig, utan arbetsflöde. | [Zabbix](/docs/integrations/zabbix), [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager), [Grafana](/docs/integrations/grafana) |
 | Ett arbetsflöde som du bygger | Alla verktyg med en webhook eller ett REST API, och all egen logik. | [PagerDuty](/docs/integrations/pagerduty), [Opsgenie](/docs/integrations/opsgenie), [ServiceNow](/docs/integrations/servicenow) |
 
 Börja från toppen av tabellen: ju högre upp ett sätt står, desto mindre finns det att underhålla.
@@ -61,6 +61,9 @@ Börja från toppen av tabellen: ju högre upp ett sätt står, desto mindre fin
 | [Okta System Log](/docs/integrations/okta) | Inkommande | Hämtar inloggningar, kontoändringar och hotdetektioner från Okta till Säkerhetshändelser. |
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Inkommande | Hämtar inloggningar och katalogändringar från Microsoft Entra ID och Microsoft 365-granskningsloggen till Säkerhetshändelser. |
 | [Google Workspace](/docs/integrations/google-workspace) | Inkommande | Hämtar inloggningar, administratörsändringar och detektioner från Google Workspace till Säkerhetshändelser. |
+| [Cloudflare](/docs/integrations/cloudflare) | Inkommande | Hämtar det som Cloudflares brandvägg blockerade, utmanade och loggade till Säkerhetshändelser, bredvid det som nådde din app. |
+| [CrowdSec](/docs/integrations/crowdsec) | Inkommande | Hämtar larm från CrowdSec till Säkerhetshändelser, och bannlyser i CrowdSec adresserna du blockerar. |
+| [NeuVector](/docs/integrations/neuvector) | Inkommande | Hämtar larm från containerkörning och CVE-skanningsrapporter från NeuVector till Säkerhetshändelser, och sätter komprometterade containrar i karantän från playbooks. |
 
 ### Ärendehantering och IT-tjänstehantering
 
@@ -112,14 +115,14 @@ Ett verktyg utan guide passar ändå in i ett av två mönster. Kan det skicka e
 
 ### Inkommande: ett annat verktyg skickar data till OneUptime
 
-För ett larmverktyg börjar du med en [Incoming Request-monitor](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system): den skapar en incident per larm och löser den vid återhämtning, utan att du behöver bygga något. Bygg ett arbetsflöde när du behöver egen logik:
+För ett larmverktyg börjar du med en [monitor för inkommande förfrågningar](/docs/monitor/incoming-request-monitor#ta-emot-larm-från-ett-annat-system): den skapar en incident per larm och löser den vid återhämtning, utan att du behöver bygga något. Bygg ett arbetsflöde när du behöver egen logik:
 
 :::steps
 1. Öppna **Arbetsflöden**, klicka på **Skapa arbetsflöde** och sedan på **Börja från grunden**. Namnge arbetsflödet och klicka på **Skapa arbetsflöde**.
 2. Klicka på det streckade blocket **Välj vad som startar det här arbetsflödet** och välj **Webhook**. Klicka på utlösaren och sedan på **Kopiera URL**.
 3. Skicka det andra verktygets webhook till den URL:en som en `POST` med `Content-Type: application/json`.
-4. Lägg till blocken som agerar på den. De läser begäran med referenser som `{{local.components.webhook-1.returnValues.request-body.status}}`: ett **If / Else**-block för att kontrollera ett fält och sedan **Create One Incident** för att deklarera en incident.
-5. Slå på **Aktiverad** högst upp i **Byggare**, skicka ett test från det andra verktyget och öppna **Loggar → Körningar** för att se vad som kom in.
+4. Lägg till blocken som agerar på den. De läser begäran med referenser som `{{local.components.webhook-1.returnValues.request-body.status}}`: ett **Om / Annars**-block för att kontrollera ett fält och sedan **Skapa Incident (en post)** för att deklarera en incident.
+5. Slå på **Aktiverad** högst upp i **Byggare**, skicka ett test från det andra verktyget och öppna **Körningar** för att se vad som kom in.
 :::
 
 URL:en är den enda autentiseringsuppgiften, så behandla den som ett lösenord. Se [Webhook](/docs/workflows/triggers#webhook).
@@ -128,9 +131,9 @@ URL:en är den enda autentiseringsuppgiften, så behandla den som ett lösenord.
 
 :::steps
 1. Spara verktygets API-nyckel som en hemlig global variabel, som visas [nedan](#skydda-autentiseringsuppgifter).
-2. Skapa ett arbetsflöde, klicka på det streckade blocket och välj en händelseutlösare, t.ex. **On Create Incident**. Klicka på utlösaren: dess **Fields to pass on** börjar med **Titel**, så klicka på **Lägg till fält** och välj de andra fälten som ska skickas, t.ex. **Beskrivning**.
-3. Klicka på **Lägg till komponent** och lägg till ett **API Post (JSON)**-block. Koppla utlösarens **Success**-punkt till det.
-4. Fyll i **URL**, **Request Headers** med rubriken `Authorization` och **Request Body** med incidentens fält, t.ex. `{{local.components.incident-on-create-1.returnValues.model.title}}`.
+2. Skapa ett arbetsflöde, klicka på det streckade blocket och välj en händelseutlösare, t.ex. **Vid skapande: Incident**. Klicka på utlösaren: dess **Fält att skicka vidare** börjar med **Titel**, så klicka på **Lägg till fält** och välj de andra fälten som ska skickas, t.ex. **Beskrivning**.
+3. Klicka på **Lägg till komponent** och lägg till ett **API-anrop POST (JSON)**-block. Koppla utlösarens **Framgång**-punkt till det.
+4. Fyll i **URL**, **Begärandehuvuden** med rubriken `Authorization` och **Begärandekropp** med incidentens fält, t.ex. `{{local.components.incident-on-create-1.returnValues.model.title}}`.
 5. Klicka på **Kör arbetsflöde**, välj en incident under **Incident** och kör det. En testkörning skickar begäran på riktigt. Slå sedan på **Aktiverad**.
 :::
 
@@ -141,9 +144,9 @@ När verktyget behöver datan i en annan form lägger du till ett [Run Custom Ja
 Klistra aldrig in en API-nyckel eller en token i ett block. Spara den en gång som en hemlig global variabel:
 
 :::steps
-1. Gå till **Arbetsflöden → Globala variabler** och klicka på **Skapa Arbetsflöde Variabel**.
+1. Gå till **Arbetsflöden → Globala variabler** och klicka på **Skapa Arbetsflödesvariabel**.
 2. Ge den ett namn, t.ex. `JIRA_AUTH`, och klicka på **Nästa**.
-3. Klistra in nyckeln i **Innehåll**, slå på **Hemlighet** och klicka på **Skapa Arbetsflöde Variabel**.
+3. Klistra in nyckeln i **Innehåll**, slå på **Hemlighet** och klicka på **Skapa Arbetsflödesvariabel**.
 :::
 
 Alla block läser den som `{{global.variables.JIRA_AUTH}}`. En variabels innehåll kan inte läsas igen när det har sparats, och innehållet i en hemlig variabel ersätts med `[REDACTED]` i körningsloggar. För tokens som löper ut, som de från Microsoft Entra ID, hämtar en [OAuth 2.0-variabel](/docs/workflows/variables#oauth-20-variabler-token-som-förnyar-sig-själva) en ny själv. Se [Arbetsflödesvariabler](/docs/workflows/variables#globala-variabler).

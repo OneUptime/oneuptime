@@ -108,7 +108,7 @@ Det returnerar inspelarens version, sessions-ID:t, dess `state` (`recording`, `u
 copy(JSON.stringify(window.__ONEUPTIME_SESSION_REPLAY_DEBUG__.records, null, 2));
 ```
 
-Klistra in någon av dem i ditt supportärende — eller i **Ask the browser** på applikationens sida **Hälsa**, som förklarar varje kod i den. Ofta räcker det i sig.
+Klistra in någon av dem i ditt supportärende — eller i **Fråga webbläsaren** på applikationens sida **Hälsa**, som förklarar varje kod i den. Ofta räcker det i sig.
 
 ## När tystnad är normalt: den felstyrda policyn
 
@@ -185,7 +185,7 @@ Varje rad bär en stabil `code`. Slå upp din här.
 | `disabled-by-default` | `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` på den här driftsättningen. Sätt den till `true` — och sätt först `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` om du kör själv, eftersom uppspelning är den tyngsta tabell du har. |
 | `ingest-disabled` | `SESSION_REPLAY_INGEST_ENABLED=false` på den här driftsättningen. |
 | `policy-unavailable` | Servern kunde inte avgöra policyn — vanligtvis Redis eller Postgres. Misslyckas stängt med avsikt. Kontrollera loggarna för OneUptime-appen. |
-| `not-reported` | Servern är äldre än det här fältet. Använd i stället panelen **Test your installation** i instrumentpanelen, på sidan **Uppspelningspolicy**. |
+| `not-reported` | Servern är äldre än det här fältet. Använd i stället panelen **Testa din installation** i instrumentpanelen, på sidan **Uppspelningspolicy**. |
 
 ### Artefakten
 
@@ -252,6 +252,9 @@ Varje rad bär en stabil `code`. Slå upp din här.
 | `session-ended-idle` | Ingenting hände på sidan under 30 minuter, så sessionen avslutades — med datumet för den senaste aktiviteten, inte för när inspelaren märkte det (`idleForMs` säger hur länge sedan det var). Ingenting mer laddas upp, och förfrågningar till ditt eget ursprung bär inget sessions-ID, förrän användaren kommer tillbaka; en öppen flik utan någon framför startar inte en ny session varje halvtimme. |
 | `recording-paused-idle` | Ingen tryckte på en tangent, klickade, rörde musen, scrollade eller rörde vid sidan under 5 minuter, så inspelningen pausades (`idleForMs` säger hur länge det hade gått). Ingenting fångas eller laddas upp, och förfrågningar till ditt eget ursprung bär inget sessions-ID, förrän nästa inmatning återupptar samma session — se [Inaktiv tid](/docs/telemetry/session-replay#inaktiv-tid). Normalt på varje flik som lämnas ifred. |
 | `recording-resumed` | Användaren kom tillbaka medan inspelningen var pausad, så den återupptogs i samma session på en ny ögonblicksbild (`pausedForMs` säger hur länge den var pausad). Spelaren hoppar över sträckan däremellan. |
+| `recording-paused-page` | Sidan pausade inspelningen med `OneUptimeReplay.pause()`. Inget fångas förrän sidan anropar `OneUptimeReplay.resume()`; besökarens åtgärder håller sessionen öppen men återupptar inte inspelningen. Om den här sidan ska spelas in, leta reda på var den anropar `OneUptimeReplay.pause()`. |
+| `recording-resumed-page` | Sidan återupptog inspelningen med `OneUptimeReplay.resume()`. Inspelningen fortsätter i samma session med en ny ögonblicksbild, eller i en ny session om den förra avslutades under pausen. |
+| `recording-paused-page-rule` | Den här applikationens uppspelningspolicy spelar inte in den här sidan (**Spela bara in de här sidorna** eller **Spela aldrig in de här sidorna** på sidan **Uppspelningspolicy**), så inspelningen pausades, och inget av sidan eller dess adress spelas in. Inspelningen fortsätter i samma session på nästa sida som policyn spelar in. Om den här sidan ska spelas in, kontrollera de två listorna. |
 | `session-rotated` | En ny session började (användaren kom tillbaka efter 30 minuters inaktivitet, sessionen nådde 4 timmar, `identify()` nämnde en annan användare än sessionens — `rotationReason: "identity-change"` — eller en annan flik från samma besökare startade en först — `rotationReason: "adopted"`). Inspelningen fortsätter med ett nytt ID, lyssnare på `onSessionChange` får besked, och från och med då bär förfrågningar till ditt eget ursprung det nya ID:t. |
 | `command-queue-not-an-array` | `window.OneUptimeReplayQueue` är ingen array, så alla kommandon i kön ignorerades. Den måste vara en array av `[command, ...arguments]`-poster. |
 | `command-queue-unknown-command` | Namnet på ett kommando i kön kändes inte igen — kontrollera stavningen mot [JavaScript-API:t](/docs/telemetry/session-replay#javascript-api). |
@@ -284,6 +287,18 @@ De här registrerar vad din egen kod bad inspelaren om. De finns till för att b
 | `api-revoke-consent` | `revokeConsent()` anropades. Allt i bufferten kastades och uppladdningen stoppades; inspelaren fortsätter att köras bara i minnet, så en senare `grantConsent()` fortsätter med en ny session. |
 | `api-stop` | `stop()` anropades. Den sista chunken laddades upp och sessionen förseglades; ingenting spelas in under resten av sidans livstid. |
 | `api-no-recorder` | Ett av anropen ovan kördes utan någon aktiv inspelare — vanligtvis för att det kördes innan inspelarens artefakt hade laddats. Lägg i stället `[command, ...arguments]`-poster i `window.OneUptimeReplayQueue`, så tillämpas de så snart den kommer. |
+
+### Produktanalyshändelser
+
+De här kommer från de händelser som inspelaren skickar för [Produktanalys](/docs/rum/product-analytics#skicka-händelser-och-mätvärden), vid sidan av inspelningen.
+
+| code | vad det betyder |
+| --- | --- |
+| `analytics-started` | Applikationen har produktanalyshändelser på, så inspelaren skickar varje sessions start, dess sidvisningar och dina anrop till `track()` och `metric()`. `userPropertyKeys` säger hur många användaregenskaper den behåller. |
+| `analytics-stopped` | Servern tar inte emot sidans händelser, så inga skickas från den igen. `status` 204 betyder att applikationen har dem eller Sessionsuppspelning av, 403 att sidans ursprung inte är tillåtet, och 400 att den här inspelaren skickade en omgång som servern inte kan läsa; `reason` säger vilket. |
+| `metric-analytics-off` | `metric()` anropades medan applikationen har produktanalyshändelser av. Inget skickades: slå på dem under **Analysinställningar**. |
+| `metric-name-refused` | `metric()` fick ett namn som den inte kan skicka. Ett namn börjar med en bokstav, innehåller bara bokstäver, siffror, `_`, `.`, `-` och `/`, är högst 100 tecken långt och börjar inte med `oneuptime.`. |
+| `metric-value-refused` | `metric()` fick ett värde som inte är ett ändligt tal. Inget skickades. |
 
 ## Ingen förfrågan på fliken Nätverk
 
@@ -358,7 +373,7 @@ Luckor är inte samma sak som inaktiva sträckor: en inaktiv sträcka är inspel
 
 ## Spelaren säger Buffering, eller ett segment kunde inte laddas
 
-Spelaren hämtar inspelningen i segment om 15 sekunder när uppspelningshuvudet närmar sig dem. _Buffering_ betyder att nästa segment inte har kommit än; efter åtta sekunder erbjuder den **Försök igen**. Ett segment som misslyckas för gott visar ett fel med **Försök igen** och **Copy diagnostic** — det senare bär sessions-ID:t, fliken, segmentet och generationen, vilket är vad supporten behöver. En session vars inspelning har gått ut visar en förklaring i stället för scenen, medan flikarna Logs, Traces och Errors fortsätter att fungera på din telemetri.
+Spelaren hämtar inspelningen i segment om 15 sekunder när uppspelningshuvudet närmar sig dem. _Buffering_ betyder att nästa segment inte har kommit än; efter åtta sekunder erbjuder den **Försök igen**. Ett segment som misslyckas för gott visar ett fel med **Försök igen** och **Kopiera diagnostik** — det senare bär sessions-ID:t, fliken, segmentet och generationen, vilket är vad supporten behöver. En session vars inspelning har gått ut visar en förklaring i stället för scenen, medan flikarna Logs, Traces och Errors fortsätter att fungera på din telemetri.
 
 ## Bilder, ikoner eller stilar saknas i uppspelningen
 
@@ -373,7 +388,7 @@ En inspelning behåller adressen till varje bild, och till varje formatmall som 
 
 ### Kontrollera det här först
 
-1. **Läs inspelningsanteckningarna under spelaren.** När bilder eller formatmallar inte kunde laddas i din webbläsare säger den första anteckningen det — till exempel _2 images didn't load in this replay_ — och nämner webbplatserna de kom från. Den täcker varje flik som spelaren har spelat upp sedan du öppnade sessionen. **Sessionsdetaljer** (`I`) → **Fidelity** → **Missing assets** listar varje adress, upp till de första 200. Webbtypsnitt, CSS-bakgrundsbilder och bilder som din sida skapade i webbläsaren (`blob:`-adresser) finns inte i den listan; leta efter dem i DevTools (nedan).
+1. **Läs inspelningsanteckningarna under spelaren.** När bilder eller formatmallar inte kunde laddas i din webbläsare säger den första anteckningen det — till exempel _2 images didn't load in this replay_ — och nämner webbplatserna de kom från. Den täcker varje flik som spelaren har spelat upp sedan du öppnade sessionen. **Sessionsdetaljer** (`I`) → **Återgivning** → **Saknade resurser** listar varje adress, upp till de första 200. Webbtypsnitt, CSS-bakgrundsbilder och bilder som din sida skapade i webbläsaren (`blob:`-adresser) finns inte i den listan; leta efter dem i DevTools (nedan).
 2. **Kontrollera maskeringsläget.** En session som spelades in med _Mask all text_ laddar varken sina bilder eller sina webbtypsnitt, avsiktligt (en bild som sidan hade som `data:`-URL ingår i inspelningen och visas fortfarande), och dess inspelningsanteckningar säger _Images and web fonts are not loaded_. Detsamma gäller en session vars maskeringsläge inte rapporterades, eller inte är ett som instrumentpanelen känner igen. Formatmallar laddas ändå i båda fallen. **Sessionsdetaljer** → **Integritet** visar det läge som sessionen rapporterar, vilket är läget för dess senaste sidladdning.
 3. **Kontrollera om det också misslyckades för din användare.** Öppna händelsepanelens flik **Fel** vid den tidpunkten: en rad _Resource failed to load_ för samma fil betyder att den också var trasig på din användares skärm, och att uppspelningen visar det troget.
 
@@ -402,11 +417,11 @@ En inspelning behåller adressen till varje bild, och till varje formatmall som 
 
 Portalinspelningar som gjordes innan OneUptime laddade de här filerna under uppspelning, de som visade offlinefältet vid varje uppspelning, spelas nu också upp med det dolt, så länge den formatmall som de nämner fortfarande levereras: det finns inget att ändra i en inspelning.
 
-## RUM-appen säger «Frånkopplad»
+## RUM-appen säger «Ingen trafik nyligen»
 
-Statusetiketten och **Senast sedd** på applikationens sida rapporterar när telemetri senast kom in för den applikationen. Sessionsuppspelning räknas: både en inspelare som hämtar sin policy och en accepterad chunk uppdaterar dem, så en applikation som bara är instrumenterad med uppspelningskodsnutten förblir Ansluten. I tidigare versioner gjorde bara RUM-telemetri från OpenTelemetry det, så en applikation med bara uppspelning visade «Frånkopplad» med ett Senast sedd från flera dagar tidigare medan dess inspelare fungerade fint.
+Statusetiketten och **Senast sedd** på applikationens sida rapporterar när telemetri senast kom in för den applikationen. Sessionsuppspelning räknas: både en inspelare som hämtar sin policy och en accepterad chunk uppdaterar dem, så en applikation som bara är instrumenterad med uppspelningskodsnutten visar **Tar emot data** medan folk använder webbplatsen. I tidigare versioner gjorde bara RUM-telemetri från OpenTelemetry det, så en applikation med bara uppspelning såg inaktiv ut, med ett Senast sedd från flera dagar tidigare, medan dess inspelare fungerade fint.
 
-Så «Ansluten» betyder att *något* rapporterar — inte att allt gör det. Sidvisningar, felfrekvens, p95-varaktighet och klienter kommer från OpenTelemetry-SDK:t för webbläsare, som installeras separat; när de står på noll medan inspelningar kommer in säger applikationens sida Översikt det rakt ut.
+Så **Tar emot data** betyder att *något* rapporterar — inte att allt gör det. Sidvisningar, felfrekvens, p95-varaktighet och klienter kommer från OpenTelemetry-SDK:t för webbläsare, som installeras separat; när de står på noll medan inspelningar kommer in säger applikationens sida Översikt det rakt ut.
 
 ## RUM-telemetri är separat
 
@@ -467,8 +482,8 @@ Samla in det här innan du ber om hjälp:
 
 - Utdata från `OneUptimeReplay.getDiagnostics()`.
 - Statusen för förfrågan `session-replay/v1/config`.
-- Vad applikationens sida **Hälsa** och panelen **Test your installation** på **Uppspelningspolicy** säger. De svarar från serversidan, som är den halva som en webbläsare inte kan se.
-- För saknade bilder, ikoner eller stilar: adressen till en fil som inte laddades (**Missing assets** listar dem) och raden som webbläsarkonsolen skrev ut för den.
+- Vad applikationens sida **Hälsa** och panelen **Testa din installation** på **Uppspelningspolicy** säger. De svarar från serversidan, som är den halva som en webbläsare inte kan se.
+- För saknade bilder, ikoner eller stilar: adressen till en fil som inte laddades (**Saknade resurser** listar dem) och raden som webbläsarkonsolen skrev ut för den.
 
 Skriv sedan till support@oneuptime.com eller öppna ett ärende på [GitHub](https://github.com/OneUptime/oneuptime).
 

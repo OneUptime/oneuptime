@@ -1,8 +1,19 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
+import {
+  UsedByListActions,
+  getUsedByListActions,
+} from "../../Components/UsedBy/UsedByListActions";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
+import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import ProjectUtil from "Common/UI/Utils/Project";
 import UserElement from "../../Components/User/User";
-import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import {
+  ON_CALL_SCHEDULES_IMPORT_OFFER,
+  withToolImportOffer,
+} from "../../Components/ToolImport/ToolImportOffer";
 import PageComponentProps from "../PageComponentProps";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
@@ -41,6 +52,10 @@ import PlanLeftoverPage from "../../Components/Billing/PlanLeftoverPage";
 import PlanLeftoverTable from "../../Components/Billing/PlanLeftoverTable";
 import { PlanLeftoverTitle } from "../../Components/Billing/PlanLeftoverCopy";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import useSharedNames, {
+  SharedNamesOfList,
+} from "../../Components/SharedName/UseSharedNames";
+import { SharedNameKind } from "Common/Types/Database/SharedNames";
 
 /*
  * Whether the user may add layers and people to them, which "Who takes
@@ -111,8 +126,32 @@ const OnCallDutyPage: FunctionComponent<
       });
     }, []);
 
+  /*
+   * A row's Delete and the bulk Delete say what still uses the
+   * records first (#7435).
+   */
+  const usedBy: UsedByListActions<OnCallDutySchedule> =
+    getUsedByListActions<OnCallDutySchedule>(UsedByRecordKind.OnCallSchedule);
+
+  /*
+   * Schedules that share a name with another schedule (#9746): made before
+   * a schedule's name was one schedule's (#9742), they keep it, and every
+   * picker draws them alike. Marked beside their name, counted above the
+   * list with how to tell them apart, and each given Rename.
+   */
+  const sharedNames: SharedNamesOfList<OnCallDutySchedule> =
+    useSharedNames<OnCallDutySchedule>({
+      kind: SharedNameKind.OnCallSchedule,
+      modelType: OnCallDutySchedule,
+    });
+
   return (
     <Fragment>
+      {/*
+       * Above the list while records share a name (#9746): how many, and
+       * how to tell them apart. Nothing otherwise.
+       */}
+      {sharedNames.note}
       <ModelTable<OnCallDutySchedule>
         modelType={OnCallDutySchedule}
         /*
@@ -128,30 +167,50 @@ const OnCallDutyPage: FunctionComponent<
          */
         singularName="On-Call Schedule"
         pluralName="On-Call Schedules"
+        /*
+         * Search's Create On-Call Schedule opens this list with ?create=1, and the table
+         * opens its create form from it (#7035).
+         */
+        opensCreateFormFromAddress={true}
+        refreshToggle={sharedNames.refreshToken}
+        actionButtons={[sharedNames.renameAction]}
         topContent={filterBar}
-        emptyState={facetEmptyState}
+        /*
+         * Beside the empty list's Create, a link to bring the schedules over
+         * from PagerDuty, Opsgenie and the rest (ToolImportOffer).
+         */
+        emptyState={withToolImportOffer({
+          emptyState: facetEmptyState,
+          offer: ON_CALL_SCHEDULES_IMPORT_OFFER,
+          translator: translator,
+        })}
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(undefined)}
         onFetchSuccess={(data: Array<OnCallDutySchedule>) => {
           onResourcesFetched(data);
+          sharedNames.onListFetched();
         }}
         saveFilterProps={{
           tableId: "on-call-schedules-table",
         }}
         isDeleteable={true}
+        getDeleteConfirmation={usedBy.getDeleteConfirmation}
         name="On-Call > Schedules"
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
+        showDuplicateButton={true}
         isViewable={true}
         bulkActions={{
           buttons: [...labelBulkActions, ...ownerBulkActions],
+          deleteConfirmationDetails: usedBy.deleteConfirmationDetails,
         }}
         cardProps={{
-          title: "On-Call Duty Schedules",
+          title: "On-Call Schedules",
           description:
             "Rotations that decide who is on call at any moment. Add a schedule to an on-call policy's escalation rules to page whoever is on call.",
+          titleGlossaryTerm: GlossaryTerm.OnCallSchedule,
           buttons: [
             /*
              * Named as the page it opens, which the On-Call Duty menu,
@@ -241,13 +300,8 @@ const OnCallDutyPage: FunctionComponent<
           },
         }}
         columns={[
-          {
-            field: {
-              name: true,
-            },
-            title: "Name",
-            type: FieldType.Text,
-          },
+          // The schedule's name, marked when another schedule shares it (#9746).
+          sharedNames.nameColumn,
           {
             field: {
               currentUserOnRoster: {
@@ -257,7 +311,7 @@ const OnCallDutyPage: FunctionComponent<
                 profilePictureId: true,
               },
             },
-            title: "On Call Now",
+            title: "On-Call Now",
             type: FieldType.Element,
             /*
              * Deliberately NOT `noValueMessage: "-"`. A dash is exactly the
@@ -271,12 +325,14 @@ const OnCallDutyPage: FunctionComponent<
 
               return (
                 <div className="flex flex-col gap-0.5">
-                  <span className="inline-flex w-fit items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-200">
-                    <Icon icon={IconProp.Alert} className="h-3.5 w-3.5" />
-                    {translator.translateText("No one on call")}
-                  </span>
+                  <Pill
+                    text="No one on call"
+                    tone={PillTone.Warning}
+                    icon={IconProp.Alert}
+                    className="w-fit"
+                  />
                   {item.rosterNextStartAt && item.nextUserOnRoster ? (
-                    <span className="text-xs text-gray-400">
+                    <span className="text-xs text-gray-500">
                       {translator.translateTemplate("Resumes {{date}}", {
                         date: OneUptimeDate.getDateAsLocalFormattedString(
                           item.rosterNextStartAt,
@@ -284,7 +340,7 @@ const OnCallDutyPage: FunctionComponent<
                       })}
                     </span>
                   ) : (
-                    <span className="text-xs text-gray-400">
+                    <span className="text-xs text-gray-500">
                       {translator.translateText("No upcoming shifts")}
                     </span>
                   )}
@@ -296,7 +352,6 @@ const OnCallDutyPage: FunctionComponent<
             field: {
               description: true,
             },
-            noValueMessage: "-",
             title: "Description",
             type: FieldType.LongText,
             hideOnMobile: true,
@@ -335,6 +390,7 @@ const OnCallDutyPage: FunctionComponent<
       />
       {labelBulkActionModals}
       {ownerBulkActionModals}
+      {sharedNames.renameModal}
     </Fragment>
   );
 };
@@ -366,7 +422,6 @@ const OnCallSchedulesLeftover: FunctionComponent = (): ReactElement => {
           field: {
             description: true,
           },
-          noValueMessage: "-",
           title: "Description",
           type: FieldType.LongText,
         },

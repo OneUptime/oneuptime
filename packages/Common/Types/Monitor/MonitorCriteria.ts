@@ -2,7 +2,9 @@ import DatabaseProperty from "../Database/DatabaseProperty";
 import BadDataException from "../Exception/BadDataException";
 import { JSONArray, JSONObject, ObjectType } from "../JSON";
 import JSONFunctions from "../JSONFunctions";
+import { joinSerializableObjectDictionary } from "../JoinedSerializableObjects";
 import ObjectID from "../ObjectID";
+import { Translator } from "../Translator";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorType from "./MonitorType";
 import { FindOperator } from "typeorm";
@@ -34,6 +36,11 @@ export default class MonitorCriteria extends DatabaseProperty {
    * project), the one MonitorRecommendationSeverityMapper calls Warning;
    * without it the warning uses defaultAlertSeverityId like every other
    * default alert.
+   *
+   * translator is the reader's: the Dashboard passes it, so the criteria's
+   * names and descriptions and the incidents' and alerts' words are written
+   * in the language of the person creating the monitor. Without one they
+   * are English (MonitorCriteriaInstance.getWordsTranslator).
    */
   public static getDefaultMonitorCriteria(arg: {
     monitorType: MonitorType;
@@ -43,6 +50,7 @@ export default class MonitorCriteria extends DatabaseProperty {
     defaultIncidentSeverityId: ObjectID;
     defaultAlertSeverityId: ObjectID;
     warningAlertSeverityId?: ObjectID | undefined;
+    translator?: Translator | undefined;
   }): MonitorCriteria {
     const monitorCriteria: MonitorCriteria = new MonitorCriteria();
     const offlineCriteria: MonitorCriteriaInstance =
@@ -52,6 +60,7 @@ export default class MonitorCriteria extends DatabaseProperty {
         incidentSeverityId: arg.defaultIncidentSeverityId,
         alertSeverityId: arg.defaultAlertSeverityId,
         monitorName: arg.monitorName,
+        translator: arg.translator,
       });
 
     const warningCriteria: MonitorCriteriaInstance | null =
@@ -60,6 +69,8 @@ export default class MonitorCriteria extends DatabaseProperty {
         alertSeverityId:
           arg.warningAlertSeverityId || arg.defaultAlertSeverityId,
         monitorName: arg.monitorName,
+        onlineMonitorStatusId: arg.onlineMonitorStatusId,
+        translator: arg.translator,
       });
 
     const onlineCriteria: MonitorCriteriaInstance | null =
@@ -67,6 +78,7 @@ export default class MonitorCriteria extends DatabaseProperty {
         monitorType: arg.monitorType,
         monitorStatusId: arg.onlineMonitorStatusId,
         monitorName: arg.monitorName,
+        translator: arg.translator,
       });
 
     monitorCriteria.data = {
@@ -93,11 +105,11 @@ export default class MonitorCriteria extends DatabaseProperty {
     monitorType: MonitorType,
   ): string | null {
     if (!value.data) {
-      return "Monitor Criteria is required";
+      return "Criteria are required";
     }
 
     if (value.data.monitorCriteriaInstanceArray.length === 0) {
-      return "Monitor Criteria is required";
+      return "Criteria are required";
     }
 
     for (const criteria of value.data.monitorCriteriaInstanceArray) {
@@ -207,3 +219,11 @@ export default class MonitorCriteria extends DatabaseProperty {
     return JSON.stringify(this.toJSON());
   }
 }
+
+/*
+ * JSON naming a step's criteria reads back as one wherever this module is loaded: it
+ * joins SerializableObjectDictionary here rather than being imported by it,
+ * so a page that never reads a monitor does not download every monitor type
+ * (JoinedSerializableObjects).
+ */
+joinSerializableObjectDictionary(ObjectType.MonitorCriteria, MonitorCriteria);

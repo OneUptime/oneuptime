@@ -5,6 +5,7 @@ Ein Formular steht allen offen, die seinen Link haben, und jede Einreichung kann
 :::cards
 - [Den Link teilen](#den-link-teilen): Kopieren, öffnen und zurücksetzen, wenn er sich zu weit verbreitet.
 - [Ein Link für jede Vorlage](#ein-link-für-jede-vorlage): Ein Lesezeichen pro Fall, ein Formular dahinter.
+- [Nur angemeldete Personen](#nur-angemeldete-personen): Laden Sie die Personen ein, die das Formular öffnen dürfen, oder lassen Sie Ihr Single Sign-On sie anmelden.
 - [Eigene Domains](#eigene-domains): Das Formular unter Ihrer eigenen Domain ausliefern, mit kostenlosem Zertifikat.
 - [Was ein Formular schützt](#was-ein-formular-schützt): Jede Prüfung, die eine Anfrage besteht, in Reihenfolge.
 - [Fehlerbehebung](#fehlerbehebung): Was jede Meldung auf der Formularseite bedeutet und was zu tun ist.
@@ -16,6 +17,7 @@ Ein Formular steht allen offen, die seinen Link haben, und jede Einreichung kann
 | --- | --- |
 | **Status** | **Nimmt Einreichungen an** — ob der Link des Formulars funktioniert. |
 | **Link zum Teilen** | Jede Adresse, unter der das Formular erreichbar ist, jeweils mit **Link kopieren**, und **Link zurücksetzen**. |
+| **Wer dieses Formular öffnen kann** | **Nur angemeldete Personen** — ob nur die Personen, die Sie wählen, das Formular öffnen können, sobald sie sich anmelden. |
 | **Nach dem Absenden** | Die **Dankesnachricht**, die Leute nach dem Einreichen sehen, unter der Nummer dessen, was das Formular erstellt hat. |
 | **Weitere Einstellungen** | Die **IP-Zulassungsliste**, eingeklappt, bis Sie sie öffnen. |
 
@@ -28,6 +30,8 @@ Die Karte **Link zum Teilen** listet jede Adresse, unter der das Formular erreic
 - **Link zurücksetzen** gibt dem Formular nach Ihrer Bestätigung einen neuen Link. Der alte Link funktioniert sofort nicht mehr und zeigt die Nicht-verfügbar-Meldung, daher brauchen alle, mit denen Sie ihn geteilt haben, den neuen. Nutzen Sie es, wenn sich ein Link weiter verbreitet hat, als er sollte. Die eigenen Domains des Formulars nennen keinen Schlüssel und funktionieren weiter.
 
 Alle mit dem Link können das Formular öffnen und einreichen, ohne OneUptime-Konto und ohne Anmeldung. Angemeldet zu sein ändert nichts: OneUptime weiß, wer eingereicht hat, nur aus dem Namen und der E-Mail, die ins Formular getippt wurden. Behandeln Sie den Link also wie eine Telefonnummer Ihres Bereitschaftsteams. Teilen Sie ihn dort, wo die Leute, die ihn nutzen sollen, ihn finden — eine Intranetseite, ein Support-Runbook, eine angeheftete Chatnachricht — und nicht auf einer öffentlichen Website, außer Sie möchten Einreichungen von allen.
+
+Damit nur die Personen, die Sie wählen, das Formular öffnen und einreichen, schalten Sie **Nur angemeldete Personen** ein — siehe [Nur angemeldete Personen](#nur-angemeldete-personen).
 
 Der Link trägt einen eigenen zufälligen Schlüssel, nicht die ID des Formulars. Auf einer selbst gehosteten Installation wird er von Ihrem eigenen OneUptime-Host ausgeliefert und funktioniert nur unter der Adresse, die `HTTP_PROTOCOL` und `HOST` festlegen: Unter einem anderen Namen des Servers oder unter seiner IP-Adresse geöffnet, werden die Anfragen des Formulars abgelehnt, als kämen sie von einer anderen Website.
 
@@ -49,33 +53,46 @@ Nach einer Einreichung sagt die Seite "Vielen Dank – Ihre Antwort wurde überm
 
 Ein Bild in der Beschreibung oder der Dankesnachricht des Formulars wird allen gezeigt, die den Link öffnen, solange das Formular **Nimmt Einreichungen an** ist. Schalten Sie das Formular aus oder nehmen Sie das Bild heraus, und das Bild ist wieder privat, außer etwas anderes, das alle sehen, enthält es noch.
 
+## Nur angemeldete Personen
+
+Schalten Sie **Nur angemeldete Personen** unter **Wer dieses Formular öffnen kann** auf der Seite **Teilen** des Formulars ein, damit nur die Personen, die Sie wählen, das Formular öffnen und einreichen. Beim Einschalten werden Sie um eine Bestätigung gebeten. Von da an trifft jeder Besucher zuerst auf eine Anmeldeseite, am Link des Formulars und auf jeder eigenen Domain. Sie zeigt den Namen des Formulars und sonst nichts: nicht seine Fragen, seine Vorlagen oder sein Logo und nicht, wer sich anmelden darf. Nach der Anmeldung zeigt das Formular, wer angemeldet ist, mit **Abmelden** daneben.
+
+Öffnen Sie **Private Benutzer** im Seitenmenü des Formulars, um die Personen, die sich anmelden dürfen, per E-Mail hinzuzufügen. Jede erhält eine Einladung per E-Mail, deren Link sie ein Passwort wählen lässt. Der Link funktioniert 24 Stunden, und **Passwort vergessen?** auf der Anmeldeseite sendet einen neuen. Die Tabelle zeigt, wer **Registriert** ist, wessen Einladung **Einladung gesendet** ist und wann jede Person **Zuletzt angemeldet** war. Wer entfernt wird oder ein neues Passwort bekommt, wird bei der nächsten Anfrage überall abgemeldet.
+
+Öffnen Sie **Single Sign-On**, damit Ihr Identitätsanbieter Personen anmeldet, mit SAML oder OpenID Connect. Jeder Anbieter zeigt die Werte, die Sie in Ihren Identitätsanbieter einfügen. Wen Ihr Identitätsanbieter einlässt, wird bei der ersten Anmeldung ein privater Benutzer. Wird ein Anbieter ausgeschaltet oder gelöscht, werden alle abgemeldet, die er angemeldet hat. **SSO für die Anmeldung erzwingen** schaltet die Anmeldung mit Passwort aus: Alle melden sich dann mit Single Sign-On an, und wer mit einem Passwort angemeldet ist, wird bei der nächsten Anfrage abgemeldet.
+
+Eine Anmeldung gilt, bis sie 30 Tage lang nicht genutzt wird. Ihre Cookies werden nur mit den eigenen Anfragen des Formulars gesendet, sodass keine andere Website das Formular damit öffnen oder einreichen oder jemanden abmelden kann. Anmeldeversuche sind für jede Adresse und jedes Konto begrenzt, und die Anmeldeseite und die Seite für vergessene Passwörter antworten gleich, ob sich eine Adresse anmelden darf oder nicht.
+
+Eine Einreichung nennt nur den Namen und die E-Mail-Adresse, die in das Formular eingegeben wurden, wie bei jedem anderen Formular, nicht den privaten Benutzer, der sie gesendet hat. Ein Bild in der Beschreibung oder der Dankesnachricht des Formulars bleibt unter seiner nicht erratbaren Adresse öffentlich, solange das Formular Einreichungen annimmt, wie auf einer Statusseite, die ihre Besucher zur Anmeldung auffordert: So laden die Browser der privaten Benutzer es.
+
+In OneUptime Cloud brauchen Single Sign-On und **SSO für die Anmeldung erzwingen** den Tarif **Scale**. Über die API sind private Benutzer und Single-Sign-On-Anbieter eigene Datensätze: `/form-private-user`, `/form-sso` und `/form-oidc`, jeder mit nach ihm benannten Berechtigungen.
+
 ## Eigene Domains
 
 Standardmäßig wird ein Formular unter seinem Link ausgeliefert, auf der eigenen Adresse von OneUptime. Um es unter einer eigenen Domain wie `report.acme.com` auszuliefern, öffnen Sie die Seite **Benutzerdefinierte Domains** des Formulars, direkt nach **Teilen** in seinem Seitenmenü. Sie funktioniert wie die [eigenen Domains einer Statusseite](/docs/status-pages/branding-and-domains#eigene-domains).
 
 Das Formular auf Ihre eigene Domain zu bringen dauert drei Schritte, und nur die ersten beiden sind Ihre:
 
-1. **Die Domain hinzufügen**: eine Subdomain und eine Ihrer verifizierten Domains.
-2. **Ihren CNAME-Eintrag hinzufügen** bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** öffnet sich mit dem Eintrag, sobald Sie die Domain hinzufügen.
+1. **Die Domain hinzufügen**: Geben Sie die Adresse ein, die Leute öffnen werden, etwa `report.acme.com`.
+2. **Ihre DNS-Einträge hinzufügen** bei Ihrem DNS-Anbieter. Der Dialog **DNS-Einrichtung** zeigt sie: einen CNAME-Eintrag für die Adresse und, wenn das Projekt eine Domain zum ersten Mal verwendet, einen TXT-Eintrag, der zeigt, dass die Domain dem Projekt gehört.
 3. **Das kostenlose SSL-Zertifikat wird automatisch ausgestellt**, sobald der Eintrag gefunden ist. Es gibt keine Schaltfläche dafür.
 
 Sobald die Domain live ist, listet die Karte **Link zum Teilen** sie über dem Link des Formulars. Beide öffnen dasselbe Formular.
 
 ### Eine Domain hinzufügen
 
-Klicken Sie auf **Formular-Domain erstellen**. Der Dialog ist eine Seite:
+Klicken Sie auf **Benutzerdefinierte Domain hinzufügen**. Der Dialog fragt nach einer einzigen Sache:
 
-- **Subdomain**: nur die Bezeichnung, Platzhalter `report (leave blank for root)`. Geben Sie nur `report` ein, nicht den ganzen Hostnamen. Lassen Sie das Feld leer oder geben Sie `@` ein, um die Stammdomain zu verwenden.
-- **Domäne**: eine der Domains, die unter **Projekteinstellungen** > **Erweitert** > **Domänen** verifiziert sind, wo Sie mit einem TXT-Eintrag nachweisen, dass Ihnen eine Domain gehört. Der Link **Domain hinzufügen** neben dem Feld öffnet diese Seite in einem neuen Tab.
-- **Weitere Felder**: eingeklappt. Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie das **Zertifikat** und seinen **Privater Schlüssel des Zertifikats** ein.
+- **Domäne**: die ganze Adresse, die Leute öffnen werden, Platzhalter `report.example.com`. Ein eingefügter Link funktioniert auch: Nur sein Hostname wird übernommen. Um die Stammdomain zu verwenden, geben Sie die Domain selbst ein.
+- **Weitere Felder**: eingeklappt. Öffnen Sie es nur, um ein eigenes Zertifikat zu verwenden: Schalten Sie **Benutzerdefiniertes Zertifikat hochladen** ein und fügen Sie das **Zertifikat** und seinen **Privater Schlüssel des Zertifikats** ein. Der Schlüssel wird verschlüsselt gespeichert und nie wieder angezeigt. Ein Zertifikat und ein Schlüssel, die nicht zusammengehören, werden abgelehnt, mit dem Grund unter dem Feld, das nicht stimmt.
 
-Klicken Sie erneut auf **Formular-Domain erstellen**, um sie hinzuzufügen. Der Dialog schließt sich, und die **DNS-Einrichtung** der neuen Domain öffnet sich. Name und Formular einer Domain stehen fest, sobald sie hinzugefügt ist, daher ändert **Bearbeiten** nur ihr Zertifikat: Um eines davon zu ändern, fügen Sie die neue Domain hinzu und löschen die alte.
+Klicken Sie auf **Weiter**. Hat das Projekt die Domain, auf der die Adresse liegt, unter **Projekteinstellungen** > **Erweitert** > **Domänen** verifiziert, wird die Domain hinzugefügt und ihre **DNS-Einrichtung** öffnet sich. Wenn nicht, fügt OneUptime diese Domain zum Projekt hinzu, und die **DNS-Einrichtung** öffnet sich auch mit ihrem TXT-Eintrag, sodass Sie sie direkt dort verifizieren. Name und Formular einer Domain stehen fest, sobald sie hinzugefügt ist, daher ändert **Bearbeiten** nur ihr Zertifikat: Um eines davon zu ändern, fügen Sie die neue Domain hinzu und löschen die alte. Bei einer Domain, die Ihr eigenes Zertifikat ausliefert, ist **Privater Schlüssel des Zertifikats** im Dialog **Bearbeiten** leer: Lassen Sie das Feld leer, um den gespeicherten Schlüssel zu behalten, was für ein mit demselben Schlüssel erneuertes Zertifikat genügt, oder fügen Sie einen neuen Schlüssel ein. Bei einer Domain mit dem kostenlosen Zertifikat fragt das Einschalten von **Benutzerdefiniertes Zertifikat hochladen** nach dem Schlüssel.
 
 Eine Domain zeigt eine Statusseite, ein Dashboard oder ein Formular, daher wird ein Name abgelehnt, den eines davon schon hat, in welchem Projekt auch immer: "report.acme.com is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove report.acme.com where it is used first."
 
 ### DNS-Einrichtung und Jetzt prüfen
 
-Der Dialog **DNS-Einrichtung** zeigt den Eintrag, den Sie bei Ihrem DNS-Anbieter anlegen, jedes Feld mit einer Kopierschaltfläche: **Typ** `CNAME`, **Name** die vollständige Domain, die Sie hinzugefügt haben, und **Wert** der CNAME-Eintrag Ihrer Installation. Für eine Stammdomain erlauben viele DNS-Anbieter keinen CNAME-Eintrag: Verwenden Sie stattdessen den ALIAS-, ANAME- oder CNAME-Flattening-Eintrag Ihres Anbieters mit demselben Wert.
+Der Dialog **DNS-Einrichtung** zeigt jeden Eintrag, den Sie bei Ihrem DNS-Anbieter anlegen, jedes Feld mit einer Kopierschaltfläche: **Typ** `CNAME`, **Name** die vollständige Domain, die Sie hinzugefügt haben, und **Wert** der CNAME-Eintrag Ihrer Installation, nach dem TXT-Eintrag der Domain, solange das Projekt sie nicht verifiziert hat. Unter jedem Eintrag sagt **Jetzt prüfen**, was OneUptime nachgeschlagen hat und was zurückkam. Für eine Stammdomain erlauben viele DNS-Anbieter keinen CNAME-Eintrag: Verwenden Sie stattdessen den ALIAS-, ANAME- oder CNAME-Flattening-Eintrag Ihres Anbieters mit demselben Wert.
 
 OneUptime prüft jede nicht verifizierte Domain alle 15 Minuten, und wenn es den Eintrag findet, bestellt es in derselben Prüfung das kostenlose Let's-Encrypt-Zertifikat der Domain. Um sofort zu prüfen, klicken Sie auf **Jetzt prüfen**. Bis eine Domain live ist, hat ihre Zeile eine Aktion **DNS-Einrichtung**, die denselben Dialog öffnet; dort bestellt **Jetzt prüfen** auch ein fehlgeschlagenes oder abgelaufenes Zertifikat neu, höchstens einmal pro Domain alle 15 Minuten. Die Verlängerung geschieht automatisch, lange bevor das Zertifikat abläuft.
 
@@ -99,7 +116,7 @@ Der Server muss auf Port 80 antworten, wo Let's Encrypt jede Domain prüft. Eine
 
 ### Wer Domains verwalten kann
 
-Projektinhaber und Administratoren sowie alle mit **Edit Form** können die Domains eines Formulars hinzufügen, prüfen, ihre Zertifikate neu ausstellen und sie löschen. Das können auch die Berechtigungen nur für die Domains eines Formulars, etwa **Edit Form Domain**: Die [Formulare – Übersicht](/docs/forms/index#berechtigungen) listet sie. Alle, die ein Formular lesen können, sehen seine Domains, ihren **Status** und den Eintrag in **DNS-Einrichtung**; für sie sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung sie brauchen. Ein API-Schlüssel funktioniert genauso auf `/form-domain`: `verify-cname`, `order-ssl` und `reissue-ssl` brauchen **Edit Form Domain** oder **Edit Form**.
+Projektinhaber und Projektadministratoren sowie alle mit **Edit Form** können die Domains eines Formulars hinzufügen, prüfen, ihre Zertifikate neu ausstellen und sie löschen. Das können auch die Berechtigungen nur für die Domains eines Formulars, etwa **Edit Form Domain**: Die [Formulare – Übersicht](/docs/forms/index#berechtigungen) listet sie. Alle, die ein Formular lesen können, sehen seine Domains, ihren **Status** und den Eintrag in **DNS-Einrichtung**; für sie sind **Jetzt prüfen** und **SSL neu ausstellen** gesperrt und sagen, welche Berechtigung sie brauchen. Ein API-Schlüssel funktioniert genauso auf `/form-domain`: `verify-cname`, `order-ssl` und `reissue-ssl` brauchen **Edit Form Domain** oder **Edit Form**.
 
 ## Was ein Formular schützt
 
@@ -120,13 +137,14 @@ Jede Anfrage besteht diese Prüfungen, in dieser Reihenfolge:
 2. Sie muss innerhalb der Ratenbegrenzungen liegen.
 3. Das Formular muss existieren, **Nimmt Einreichungen an** sein und zu einem Projekt mit einem Tarif gehören, der Formulare enthält.
 4. Sie muss von einer Adresse auf der **IP-Zulassungsliste** kommen, wenn das Formular eine hat.
-5. Eine Einreichung muss das Captcha bestehen, wenn die Instanz Captcha eingeschaltet hat.
-6. Jede Antwort muss innerhalb der Größengrenzen liegen und zu ihrer Frage passen — siehe [Ein Formular erstellen](/docs/forms/building#größengrenzen).
-7. Was die Antworten und die Einstellungen ergeben, muss erstellbar sein: Ein Vorfall braucht einen Schweregrad, ein Ereignis ein Ende nach seinem Beginn.
-8. Eine Einreichung muss in das stündliche Kontingent des Formulars passen — siehe [Ratenbegrenzungen](#ratenbegrenzungen).
-9. Ihre Dateien müssen in das stündliche Dateikontingent des Formulars passen, unmittelbar bevor sie gespeichert werden.
+5. Sie muss von einem angemeldeten privaten Benutzer des Formulars kommen, wenn das Formular auf **Nur angemeldete Personen** gestellt ist — siehe [Nur angemeldete Personen](#nur-angemeldete-personen).
+6. Eine Einreichung muss das Captcha bestehen, wenn die Instanz Captcha eingeschaltet hat.
+7. Jede Antwort muss innerhalb der Größengrenzen liegen und zu ihrer Frage passen — siehe [Ein Formular erstellen](/docs/forms/building#größengrenzen).
+8. Was die Antworten und die Einstellungen ergeben, muss erstellbar sein: Ein Vorfall oder eine Warnung braucht einen Schweregrad, ein Ereignis ein Ende nach seinem Beginn.
+9. Eine Einreichung muss in das stündliche Kontingent des Formulars passen — siehe [Ratenbegrenzungen](#ratenbegrenzungen).
+10. Ihre Dateien müssen in das stündliche Dateikontingent des Formulars passen, unmittelbar bevor sie gespeichert werden.
 
-Logo und Favicon eines Formulars sind Teil des Formulars: Sie werden in der Antwort mitgesendet, die es öffnet, base64, erst wenn es die ersten vier Prüfungen bestanden hat, und nie von einer eigenen Adresse. Niemand kann sie ohne das Formular abrufen, und keine Datei kann über ein Formular anhand ihrer ID abgerufen werden; die Dateien selbst bleiben privat. Ein Formular zeigt nur Bilder, die in seinem eigenen Projekt hochgeladen wurden: Eine Datei eines anderen Projekts wird beim Speichern des Formulars abgelehnt und nie an seine Seite gesendet.
+Logo und Favicon eines Formulars sind Teil des Formulars: Sie werden in der Antwort mitgesendet, die es öffnet, base64, erst wenn es die ersten fünf Prüfungen bestanden hat, und nie von einer eigenen Adresse. Niemand kann sie ohne das Formular abrufen, und keine Datei kann über ein Formular anhand ihrer ID abgerufen werden; die Dateien selbst bleiben privat. Ein Formular zeigt nur Bilder, die in seinem eigenen Projekt hochgeladen wurden: Eine Datei eines anderen Projekts wird beim Speichern des Formulars abgelehnt und nie an seine Seite gesendet.
 
 ### IP-Zulassungsliste
 
@@ -188,6 +206,12 @@ Jede Variable liest auch ihren alten Namen, mit `INCIDENT_FORM_` statt `FORM_` d
 
 Hat Ihre OneUptime-Instanz hCaptcha eingeschaltet, zeigt das Formular ein Captcha, und eine Einreichung, die es nicht bestanden hat, wird abgelehnt. Es gibt keine Einstellung pro Formular. Eine selbst gehostete Installation schaltet Captcha mit `CAPTCHA_ENABLED`, `CAPTCHA_SITE_KEY` und `CAPTCHA_SECRET_KEY` ein — dieselben Einstellungen, die die Registrierung schützen. Ohne Captcha tragen die Ratenbegrenzungen und die IP-Zulassungsliste die Last.
 
+### Malware-Prüfung
+
+Eine selbst gehostete Installation kann jede Datei, die Personen senden, vor dem Speichern mit ClamAV auf Malware prüfen lassen: die Dateien eines Formulars und die Dateien, die Personen angemeldet oder mit einem API-Schlüssel hochladen. Setzen Sie `CLAMAV_HOST` (und `CLAMAV_PORT`, standardmäßig `3310`) auf einen ClamAV-Daemon. Mit Docker Compose starten `COMPOSE_PROFILES=clamav` und `CLAMAV_HOST=clamav` in `config.env` das mit OneUptime gelieferte ClamAV; mit Helm setzen Sie `clamav.enabled`. Eine Datei, die ClamAV beanstandet, wird mit ihrem Namen abgelehnt, und von der Einsendung wird nichts gespeichert. Solange ClamAV nicht antwortet, wird jede Datei mit "Dateien können gerade nicht auf Viren geprüft werden, deshalb wurden sie nicht angenommen. Bitte versuchen Sie es in ein paar Minuten erneut." (503) abgelehnt, sodass keine Datei ungeprüft gespeichert wird. Ohne `CLAMAV_HOST` werden Dateien wie bisher nicht geprüft.
+
+Das mit OneUptime gelieferte ClamAV lädt seine Signaturen beim Start von `database.clamav.net` herunter und hält sie aktuell: eine Verbindung aus Ihrem Netzwerk heraus. In einem Netzwerk ohne Internetzugang richten Sie `CLAMAV_HOST` (`clamav.host` im Helm-Chart) auf einen eigenen ClamAV-Daemon, den Sie über einen Spiegel innerhalb dieses Netzwerks aktuell halten: siehe [Air-Gapped-Installation](/docs/installation/air-gapped#what-still-reaches-out).
+
 ## Fehlerbehebung
 
 :::details Der Link sagt, das Formular sei nicht verfügbar
@@ -220,6 +244,10 @@ Hat Ihre OneUptime-Instanz hCaptcha eingeschaltet, zeigt das Formular ein Captch
 Das Formular fragt nach keinem Schweregrad, seine Einstellungen nennen keinen — oder der genannte wurde gelöscht — und auch seine Vorfallsvorlage setzt keinen. Wählen Sie auf der Seite **Beim Absenden** des Formulars einen Schweregrad. Siehe [Kein Schweregrad, kein Vorfall](/docs/forms/on-submit#wie-aus-einer-einreichung-ein-vorfall-wird).
 :::
 
+:::details Dieses Formular kann keine Warnung erstellen, weil es keinen Schweregrad hat
+Das Warnungsformular fragt nach keinem Schweregrad, und seine Einstellungen nennen keinen — oder der genannte wurde gelöscht. Wählen Sie auf der Seite **Beim Absenden** des Formulars einen Schweregrad. Siehe [Wie aus einer Einreichung eine Warnung wird](/docs/forms/on-submit#wie-aus-einer-einreichung-eine-warnung-wird).
+:::
+
 :::details Eine Einreichung wird abgelehnt
 Die Meldung sagt, was nicht stimmt: Eine erforderliche Antwort fehlt oder besteht nur aus Leerzeichen, eine Antwort ist zu lang oder passt nicht zu ihrer Frage, die E-Mail-Adresse ist keine gewöhnliche Adresse, oder ein Wartungsfenster endet, bevor es beginnt. "Die Captcha-Überprüfung ist fehlgeschlagen. Bitte versuchen Sie es erneut." bedeutet, dass das Captcha nicht bestanden wurde oder abgelaufen ist: Lösen Sie es erneut. Prüfen Sie auf einer selbst gehosteten Installation, auf der jede Einreichung am Captcha scheitert, dass `CAPTCHA_SITE_KEY` und `CAPTCHA_SECRET_KEY` beide gesetzt sind.
 :::
@@ -237,7 +265,7 @@ Das ist so gewollt: Vorfälle aus einem Formular werden verborgen gemeldet, und 
 :::
 
 :::details Niemand wurde alarmiert
-Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen und seine Vorlage nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall. Ohne all das wird niemand alarmiert. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
+Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine Einstellungen und seine Vorlage nennen, und was Ihre Bereitschaftsregeln hinzufügen, wie jeder andere Vorfall; die Warnung eines Formulars die Richtlinien, die seine Einstellungen nennen, und was Ihre Bereitschaftsregeln für Warnungen hinzufügen. Ohne all das wird niemand alarmiert. Eine Warnung, die in einem späteren Status beginnt, etwa **Bestätigt**, alarmiert absichtlich niemanden. Fügen Sie auf der Seite **Beim Absenden** des Formulars eine Bereitschaftsrichtlinie hinzu, oder schreiben Sie eine Bereitschaftsregel, die auf seine Vorfälle oder Warnungen zutrifft — zum Beispiel über eine Beschriftung, die das Formular immer hinzufügt.
 :::
 
 ## Nächste Schritte
@@ -246,4 +274,5 @@ Der Vorfall eines Formulars führt die Bereitschaftsrichtlinien aus, die seine E
 - [Formulare – Übersicht](/docs/forms/index): Wofür Formulare da sind, Berechtigungen und die API.
 - [Ein Formular erstellen](/docs/forms/building): Die Fragen, ausgeblendete Fragen und Vorlagen.
 - [Was eine Einreichung erstellt](/docs/forms/on-submit): Der Vorfall oder das Ereignis, das jede Einreichung erstellt.
+- [Eine Einreichung nachverfolgen](/docs/forms/follow-ups): Wer sendet, verfolgt die eigene Anfrage, schreibt Ihrem Team und fügt andere hinzu.
 :::

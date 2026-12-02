@@ -1,4 +1,3 @@
-import User from "../../Models/DatabaseModels/User";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import CountBy from "../Types/Database/CountBy";
@@ -19,7 +18,8 @@ import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
+import AlertOnCallRulesOnOwnerChange from "../Utils/Alert/AlertOnCallRulesOnOwnerChange";
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -103,18 +103,19 @@ export class Service extends ProjectReferencesService<Model> {
       const userId: ObjectID | undefined = item.userId;
 
       if (alertId && userId && projectId) {
-        const user: User | null = await UserService.findOneById({
-          id: userId,
-          select: {
-            name: true,
-            email: true,
-          },
-          props: {
-            isRoot: true,
-          },
+        /*
+         * The entry is the channels' line too: the owner is named as the
+         * added entry names them, linked to their page - someone only
+         * invited by the name typed for them, never by an address, and no
+         * address after anybody's name (FeedPersonName, #10668). A member
+         * with no name is no longer taken off without a word.
+         */
+        const owner: MarkdownText = await UserService.getUserMarkdownString({
+          userId: userId,
+          projectId: projectId,
         });
 
-        if (user && user.name) {
+        if (!owner.isEmpty()) {
           const alertNumberResult: {
             number: number | null;
             numberWithPrefix: string | null;
@@ -128,7 +129,7 @@ export class Service extends ProjectReferencesService<Model> {
             alertFeedEventType: AlertFeedEventType.OwnerUserRemoved,
             displayColor: Red500,
             feedInfoInMarkdown:
-              mdText`👨🏻‍💻 Removed **${user.name.toString()}** (${user.email?.toString()}) from the [Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(await AlertService.getAlertLinkInDashboard(projectId!, alertId!)).toString()}) as the owner.`.toString(),
+              mdText`👨🏻‍💻 Removed **${owner}** from the [Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(await AlertService.getAlertLinkInDashboard(projectId!, alertId!)).toString()}) as the owner.`.toString(),
             userId: deleteByUserId || undefined,
             workspaceNotification: {
               sendWorkspaceNotification: true,
@@ -139,7 +140,42 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
+    const changedAlerts: Map<string, Model> = new Map();
+
+    for (const item of itemsToDelete) {
+      if (item.alertId && item.projectId) {
+        changedAlerts.set(item.alertId.toString(), item);
+      }
+    }
+
+    for (const item of changedAlerts.values()) {
+      this.runOnCallRulesAgain({
+        alertId: item.alertId,
+        projectId: item.projectId,
+      });
+    }
+
     return onDelete;
+  }
+
+  /*
+   * An owner added or taken off may make the alert match an on-call rule
+   * with an Alert Owner condition: such rules run again, in the background
+   * - the change is not held up by them, and never fails for them
+   * (AlertOnCallRulesOnOwnerChange).
+   */
+  private runOnCallRulesAgain(data: {
+    alertId: ObjectID | undefined;
+    projectId: ObjectID | undefined;
+  }): void {
+    AlertOnCallRulesOnOwnerChange.onOwnersChanged({
+      alertId: data.alertId,
+      projectId: data.projectId,
+    }).catch((error: Error) => {
+      logger.error(
+        `Running alert on-call rules again after an owner change failed: ${error}`,
+      );
+    });
   }
 
   @CaptureSpan()
@@ -156,18 +192,17 @@ export class Service extends ProjectReferencesService<Model> {
       createdItem.createdByUserId || onCreate.createBy.props.userId;
 
     if (alertId && userId && projectId) {
-      const user: User | null = await UserService.findOneById({
-        id: userId,
-        select: {
-          name: true,
-          email: true,
-        },
-        props: {
-          isRoot: true,
-        },
+      /*
+       * The entry is the channels' line too (FeedPersonName, #10668). A
+       * member with no name used to be added without a word: they are
+       * named by the part of their address before the "@" now.
+       */
+      const owner: MarkdownText = await UserService.getUserMarkdownString({
+        userId: userId,
+        projectId: projectId,
       });
 
-      if (user && user.name) {
+      if (!owner.isEmpty()) {
         const alertNumberResult: {
           number: number | null;
           numberWithPrefix: string | null;
@@ -180,10 +215,7 @@ export class Service extends ProjectReferencesService<Model> {
           alertFeedEventType: AlertFeedEventType.OwnerUserAdded,
           displayColor: Gray500,
           feedInfoInMarkdown:
-            mdText`👨🏻‍💻 Added **${await UserService.getUserMarkdownString({
-              userId: userId,
-              projectId: projectId,
-            })}** to the [Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(await AlertService.getAlertLinkInDashboard(projectId!, alertId!)).toString()}) as the owner.`.toString(),
+            mdText`👨🏻‍💻 Added **${owner}** to the [Alert ${alertNumberResult.numberWithPrefix || "#" + alertNumberResult.number}](${(await AlertService.getAlertLinkInDashboard(projectId!, alertId!)).toString()}) as the owner.`.toString(),
           userId: createdByUserId || undefined,
           workspaceNotification: {
             sendWorkspaceNotification: true,
@@ -219,6 +251,11 @@ export class Service extends ProjectReferencesService<Model> {
       },
     ).catch((error: Error) => {
       logger.error(error);
+    });
+
+    this.runOnCallRulesAgain({
+      alertId: alertId,
+      projectId: projectId,
     });
 
     return createdItem;

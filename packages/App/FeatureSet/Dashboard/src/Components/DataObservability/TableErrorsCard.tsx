@@ -19,6 +19,7 @@ import React, {
   useEffect,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   dataAssetId: ObjectID;
@@ -64,7 +65,7 @@ const TableErrorsCard: FunctionComponent<ComponentProps> = (
       title="Errors Naming This Table"
       description="Open exceptions and the last day's error logs from the services that write this table."
     >
-      <div className="space-y-4 px-6 pb-6 text-sm">
+      <div className="space-y-4 text-sm">
         {errors.exceptions.length > 0 ? (
           <ul className="divide-y divide-gray-100">
             {errors.exceptions.map(
@@ -87,7 +88,7 @@ const TableErrorsCard: FunctionComponent<ComponentProps> = (
                     </p>
                     <p className="text-xs text-gray-500">
                       {exception.serviceName}
-                      {" · "}
+                      <InlineSeparator />
                       {translator.translatePlural(
                         {
                           one: "{{count}} time",
@@ -123,7 +124,7 @@ const TableErrorsCard: FunctionComponent<ComponentProps> = (
                     </p>
                     <p className="text-xs text-gray-500">
                       {log.serviceName}
-                      {" · "}
+                      <InlineSeparator />
                       {OneUptimeDate.fromNow(
                         OneUptimeDate.fromString(log.time),
                       )}

@@ -104,11 +104,11 @@ Os modelos para alertas fazem os mesmos trabalhos para os alertas. Há um a meno
 
 Nenhum dos modelos OneUptime → Dynamics 365 envia ao Dynamics 365 um incidente marcado como **Incidente privado**, nem um alerta marcado como **Alerta privado**: nem o registro, nem o estado, nem as notas dele, a menos que você ative isso. Veja [Mudar o que um modelo faz](#mudar-o-que-um-modelo-faz).
 
-**Os monitores geram alertas sozinhos, e podem gerar muitos.** **Create a Dynamics 365 case when an alert is created** abre um caso para cada um. A menos que cada alerta mereça um caso, coloque um bloco **If / Else** entre o gatilho e o resto do workflow, por exemplo sobre `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, e ligue para a frente só o lado **Yes** dele.
+**Os monitores geram alertas sozinhos, e podem gerar muitos.** **Create a Dynamics 365 case when an alert is created** abre um caso para cada um. A menos que cada alerta mereça um caso, coloque um bloco **Se / Senão** entre o gatilho e o resto do workflow, por exemplo sobre `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, e ligue para a frente só o lado **Sim** dele.
 
 ### O que os modelos pedem
 
-A etapa **Configurar** do assistente de criação pede até sete valores: todo modelo pede os cinco primeiros, as configurações do Dynamics 365, e os dois modelos que criam um caso pedem também os dois últimos. Ela verifica o formato de cada configuração do Dynamics 365 antes de qualquer coisa ser criada e diz o que digitar no lugar, porque um valor no formato errado não dá erro em lugar nenhum até uma execução.
+A etapa **Configurar** do assistente de criação pede até oito valores: todo modelo pede os cinco primeiros, as configurações do Dynamics 365, e os dois modelos que criam um caso pedem também os três últimos, sendo o último opcional. Ela verifica o formato de cada configuração do Dynamics 365 antes de qualquer coisa ser criada e diz o que digitar no lugar, porque um valor no formato errado não dá erro em lugar nenhum até uma execução.
 
 - **Dynamics 365 Environment URL** — o endereço do seu ambiente, como `https://yourorg.crm.dynamics.com`, no [centro de administração do Power Platform](https://admin.powerplatform.microsoft.com/) em **Environments**, o seu ambiente, **Environment URL**. Só o endereço: não o endpoint da Web API, que termina em `/api/data/v9.2`, e sem barra no final.
 - **Directory (Tenant) ID** — da página **Overview** do registro do aplicativo.
@@ -117,10 +117,11 @@ A etapa **Configurar** do assistente de criação pede até sete valores: todo m
 - **Case Link Column** — o nome lógico da coluna de ligação, como `new_oneuptimelink`.
 - **Customer for New Cases** — só os dois modelos que criam um caso pedem isso. Todo caso precisa de um cliente, e um incidente do OneUptime não tem nenhum, então todos os casos novos são abertos em nome de um só: cole o ID de uma conta, ou `contacts(<id>)` para um contato. Abra o registro no Dynamics 365: o ID dele é a parte depois de `id=` no endereço.
 - **OneUptime URL** — só os dois modelos que criam um caso pedem isso: o endereço em que você abre o OneUptime, como `https://oneuptime.com`. A descrição do caso aponta com ele de volta para o incidente ou o alerta.
+- **Configuration Item Column** — opcional, e só os dois modelos que criam um caso pedem isso: o nome lógico de uma coluna de texto da tabela Case, como `new_configurationitem`, para quando o Dynamics 365 precisa de um item de configuração por caso. Cada caso novo escreve ali o nome de um dos recursos afetados do seu incidente ou alerta, escolhido por `CONFIGURATION_ITEM_PRECEDENCE`. Deixe em branco para deixar a coluna de fora.
 
 **Como os modelos entram.** O assistente salva o locatário, o client ID e o segredo em uma única [variável OAuth 2.0](/docs/workflows/variables#variáveis-oauth-20-tokens-que-se-renovam-sozinhos), `dynamicsAccessToken`, em **Variáveis do fluxo** do workflow: Client Credentials, a URL do token `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`, o escopo `<environment URL>/.default` e o segredo do cliente, enviado no corpo da requisição e guardado criptografado. Toda chamada ao Dynamics 365 envia `Authorization: Bearer {{local.variables.dynamicsAccessToken}}`. O OneUptime busca o token na primeira vez que uma etapa precisa dele, busca um novo antes que ele expire e o substitui por `[REDACTED]` nos logs de execução e nos rastros das etapas.
 
-Para verificar a conexão antes de qualquer execução, abra **Variáveis do fluxo**, clique em **Ver** em `dynamicsAccessToken` e clique em **Atualizar agora**. **Access Token Fetched** significa que o registro do aplicativo está certo. Caso contrário, o erro do Microsoft Entra ID diz o que está errado, como `AADSTS7000215: Invalid client secret provided`.
+Para verificar a conexão antes de qualquer execução, abra **Variáveis do fluxo**, clique em **Ver** em `dynamicsAccessToken` e clique em **Atualizar agora**. **Token de acesso obtido** significa que o registro do aplicativo está certo. Caso contrário, o erro do Microsoft Entra ID diz o que está errado, como `AADSTS7000215: Invalid client secret provided`.
 
 Cada workflow guarda a sua própria cópia. Quando você trocar o segredo do cliente, abra `dynamicsAccessToken` em cada workflow do Dynamics 365 e use **Atualizar credenciais**.
 
@@ -133,7 +134,7 @@ Cada workflow guarda a sua própria cópia. Quando você trocar o segredo do cli
 4. Clique em **Criar fluxo de trabalho**. Todo workflow é criado desativado: ative **Habilitado** no topo do **Construtor** dele.
 :::
 
-Comece com **Create a Dynamics 365 case when an incident is declared**, ou com **Create a Dynamics 365 case when an alert is created** para os alertas: todo outro modelo OneUptime → Dynamics 365 do mesmo tipo encontra o caso pela ligação que este grava. Ative-o, declare um incidente de teste ou crie um alerta de teste, e abra **Registros → Execuções** do workflow. A execução deve terminar como **Executado**, e o **Response Body** da sua última etapa, `create-case-1`, traz o `ticketnumber` do novo caso, como `CAS-01001-X1Y2Z3`.
+Comece com **Create a Dynamics 365 case when an incident is declared**, ou com **Create a Dynamics 365 case when an alert is created** para os alertas: todo outro modelo OneUptime → Dynamics 365 do mesmo tipo encontra o caso pela ligação que este grava. Ative-o, declare um incidente de teste ou crie um alerta de teste, e abra **Execuções** do workflow. A execução deve terminar como **Executado**, e o **Corpo da Resposta** da sua última etapa, `create-case-1`, traz o `ticketnumber` do novo caso, como `CAS-01001-X1Y2Z3`.
 
 ### Ligar os modelos Dynamics 365 → OneUptime
 
@@ -181,10 +182,10 @@ Antes de confiar em qualquer um dos dois:
 
 ### Verificar que funciona
 
-As **Etapas** de cada execução dizem o que o modelo fez, então abra a execução em **Registros → Execuções** e veja como ela terminou:
+As **Etapas** de cada execução dizem o que o modelo fez, então abra a execução em **Execuções** e veja como ela terminou:
 
 - **Executado**: ele fez o seu trabalho, e a última etapa cita o caso, o incidente ou o alerta.
-- **Executado**, com a etapa **Check With JavaScript** em **No**: ele ignorou o evento de propósito, e a etapa diz por quê: o caso não está ligado a um registro desse tipo, a nota veio do outro lado, o registro é privado ou o novo estado não fecha o caso.
+- **Executado**, com a etapa **Verificar com JavaScript** em **Não**: ele ignorou o evento de propósito, e a etapa diz por quê: o caso não está ligado a um registro desse tipo, a nota veio do outro lado, o registro é privado ou o novo estado não fecha o caso.
 - **Erro**: uma etapa falhou, e a entrada dela em **Etapas** diz por quê. Para uma chamada ao Dynamics 365, inclui a resposta do Dynamics 365.
 - **Erro** em `link-case-1`: um modelo que cria um registro a partir de um caso o criou, mas o Dynamics 365 não aceitou a ligação, então os outros modelos ainda não conseguem encontrá-lo. Digite a ligação à mão na coluna do caso.
 
@@ -221,7 +222,7 @@ Mantenha os marcadores ao editar os modelos. Eles são as constantes `FROM_ONEUP
 
 ### Mudar o que um modelo faz
 
-Abra o **Construtor** do workflow e clique no bloco que você quer mudar. As configurações que você mais provavelmente vai querer mexer são constantes perto do topo de um script, o **JavaScript Code** de um bloco **Check With JavaScript**, logo abaixo do bloco auxiliar comum. As versões para incidentes e para alertas mantêm as mesmas constantes nos mesmos blocos.
+Abra o **Construtor** do workflow e clique no bloco que você quer mudar. As configurações que você mais provavelmente vai querer mexer são constantes perto do topo de um script, o **Código JavaScript** de um bloco **Verificar com JavaScript**, logo abaixo do bloco auxiliar comum. As versões para incidentes e para alertas mantêm as mesmas constantes nos mesmos blocos.
 
 | Constante | Modelo e bloco | O que controla |
 | --- | --- | --- |
@@ -229,6 +230,7 @@ Abra o **Construtor** do workflow e clique no bloco que você quer mudar. As con
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Criar um caso do Dynamics 365 — `prepare-case-1` | As gravidades do projeto são distribuídas pelas prioridades de caso pela ordem delas: a mais grave abre um caso High (`1`), a menos grave um Low (`3`), e as intermediárias casos Normal (`2`). Cite uma gravidade pelo nome, em minúsculas, para escolher você mesmo a prioridade dela, como `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) é para uma gravidade que a lista do projeto não tem, ou para um projeto com uma só. |
 | `CASE_ORIGIN`, `CASE_TYPE` | Criar um caso do Dynamics 365 — `prepare-case-1` | O `caseorigincode` (`3`, Web) e o `casetypecode` (`2`, Problem) do caso novo. Para definir qualquer outra coluna, adicione-a a `CASE` no mesmo script, pelo nome lógico dela. |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Criar um caso do Dynamics 365 — `prepare-case-1` | Os limites da própria tabela Case, 200 e 2000 caracteres. A descrição mantém o link de volta para o OneUptime, por mais que seja cortada. Aumente-os se a sua tabela Case permitir mais. |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Criar um caso do Dynamics 365 — `prepare-case-1` | Qual recurso afetado vai para a coluna do item de configuração: o primeiro tipo da lista ao qual o registro está ligado, e o primeiro desse tipo por nome. A lista segue a ordem do painel, primeiro os hosts, com o monitor movido para o fim, então um caso do monitor que vigia um cluster Kubernetes nomeia o cluster. Ele é escolhido uma vez, quando o caso é aberto, e para em 100 caracteres. A descrição do caso nomeia todos os recursos afetados de qualquer forma. |
 | `RESOLVED_CASE_STATUS` | Resolver o caso do Dynamics 365 — `plan-case-1` | O status com que um registro resolvido fecha o caso: `5` é Problem Solved, `1000` Information Provided. |
 | `STATE_TO_CASE_STATUS` | Resolver o caso do Dynamics 365 — `plan-case-1` | Fecha o caso com outro status resolvido em um estado resolvido seu, pelo nome do estado: `{ Closed: 1000 }` o fecha como Information Provided. Só resolver o registro muda o caso dele: um status ativo como Researching nunca é definido. |
 | `PRIORITY_RANK` | Criar a partir de um caso do Dynamics 365 — `prepare-incident-1`, `prepare-alert-1` | Mapeia uma prioridade de caso (`1` High, `2` Normal, `3` Low) para `0` (a sua gravidade mais grave), `1` ou `2` (a menos grave). As prioridades não listadas ficam no meio. Com as duas gravidades de alerta que um projeto novo tem, Normal vira Low, a menos que você troque `2: 1` por `2: 0`. |
@@ -258,7 +260,7 @@ Os modelos cobrem os casos comuns. Para montar um sentido você mesmo, esta seç
 
 Crie o token uma vez, para todos os workflows, como uma [variável OAuth 2.0](/docs/workflows/variables#variáveis-oauth-20-tokens-que-se-renovam-sozinhos):
 
-1. Vá para **Fluxos de trabalho → Variáveis globais**, abra o menu **Mais** (**⋯**) ao lado de **Criar: Fluxo de trabalho Variável** e escolha **Create OAuth 2.0 Variable**. Dê o nome `DYNAMICS_TOKEN`.
+1. Vá para **Fluxos de trabalho → Variáveis globais**, abra o menu **Mais** (**⋯**) ao lado de **Criar: Variável do fluxo de trabalho** e escolha **Criar variável OAuth 2.0**. Dê o nome `DYNAMICS_TOKEN`.
 2. Em **Provedor**, escolha **Microsoft Entra ID**, troque `{tenant-id}` na **URL do token** pelo seu Directory (tenant) ID e escolha **Client Credentials**.
 3. Em **Credenciais**, informe o **Client ID** e o **Client Secret**. Em **Avançado**, defina o escopo como `https://yourorg.crm.dynamics.com/.default` e depois crie a variável.
 
@@ -269,9 +271,9 @@ O escopo precisa ser a URL do seu ambiente seguida de `/.default`. Uma URL de am
 ### Abrir um caso para cada incidente
 
 :::steps
-1. Crie do zero um workflow chamado `Incidents to Dynamics 365`. Clique no bloco tracejado e adicione o gatilho **On Create Incident**. Os seus **Fields to pass on** começam com **Título**: clique em **Adicionar campo** e escolha **Descrição** e **Número do incidente**. O ID é sempre repassado.
-2. Clique em **Adicionar componente**, adicione um bloco **API Post (JSON)** e ligue a ele o ponto **Success** do gatilho. Defina o **Identifier** dele como `create-case` e a **URL** como `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
-3. Em **Mais campos**, defina os **Request Headers** dele como:
+1. Crie do zero um workflow chamado `Incidents to Dynamics 365`. Clique no bloco tracejado e adicione o gatilho **Ao criar: Incidente**. Os seus **Campos a repassar** começam com **Título**: clique em **Adicionar campo** e escolha **Descrição** e **Número do incidente**. O ID é sempre repassado.
+2. Clique em **Adicionar componente**, adicione um bloco **Chamada de API POST (JSON)** e ligue a ele o ponto **Sucesso** do gatilho. Defina o **Identifier** dele como `create-case` e a **URL** como `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid,ticketnumber`.
+3. Em **Mais campos**, defina os **Cabeçalhos da Requisição** dele como:
 
    ```json
    {
@@ -284,7 +286,7 @@ O escopo precisa ser a URL do seu ambiente seguida de `/.default`. Uma URL de am
    }
    ```
 
-4. Defina o **Request Body** dele como o caso, com o GUID da conta a que os seus casos pertencem:
+4. Defina o **Corpo da Requisição** dele como o caso, com o GUID da conta a que os seus casos pertencem:
 
    ```json
    {
@@ -297,7 +299,7 @@ O escopo precisa ser a URL do seu ambiente seguida de `/.default`. Uma URL de am
    }
    ```
 
-5. Ative **Habilitado**, declare um incidente de teste e abra **Registros → Execuções**. A etapa `create-case` mostra um `201` e um corpo com o novo `incidentid` e o `ticketnumber`.
+5. Ative **Habilitado**, declare um incidente de teste e abra **Execuções**. A etapa `create-case` mostra um `201` e um corpo com o novo `incidentid` e o `ticketnumber`.
 :::
 
 Todo caso precisa de um cliente, então `customerid` é obrigatório. Ele pode apontar para uma conta ou para um contato, e é por isso que você escreve `customerid_account@odata.bind` ou `customerid_contact@odata.bind`, exatamente assim. `Prefer: return=representation` faz a resposta ser `201` com o próprio caso, para que o bloco seguinte possa ler `{{local.components.create-case.returnValues.response-body.incidentid}}`. Sem ele, o Dynamics 365 responde `204` sem corpo.
@@ -306,7 +308,7 @@ Todo caso precisa de um cliente, então `customerid` é obrigatório. Ele pode a
 
 ### Mapear prioridade e status
 
-O Dynamics 365 vem com `severitycode` com uma única opção, então defina `prioritycode` no lugar, e ramifique pela gravidade do incidente com um bloco **If / Else** para ter uma prioridade por gravidade. Envie estas colunas como números:
+O Dynamics 365 vem com `severitycode` com uma única opção, então defina `prioritycode` no lugar, e ramifique pela gravidade do incidente com um bloco **Se / Senão** para ter uma prioridade por gravidade. Envie estas colunas como números:
 
 | Coluna | Valores |
 | --- | --- |
@@ -323,15 +325,15 @@ O Dynamics 365 vem com `severitycode` com uma única opção, então defina `pri
 Monte isso como um segundo workflow, para que uma falha aqui nunca impeça a abertura dos casos.
 
 :::steps
-1. Crie um workflow chamado `Close Dynamics 365 cases`, com o gatilho **On Update Incident**. Em **Fields to watch**, clique em **Adicionar campo** e escolha **Current Incident State**. Em **Fields to pass on**, clique em **Adicionar campo**, abra **Current Incident State** e escolha **Is Resolved State**.
-2. Adicione um bloco **If / Else**: **Value to check** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Comparison** **is true**.
-3. Depois do lado **Yes** dele, adicione um bloco **API Get (JSON)** com o **Identifier** `find-case`, os mesmos cabeçalhos sem `Prefer` e esta **URL**:
+1. Crie um workflow chamado `Close Dynamics 365 cases`, com o gatilho **Ao atualizar: Incidente**. Em **Campos a observar**, clique em **Adicionar campo** e escolha **Current Incident State**. Em **Campos a repassar**, clique em **Adicionar campo**, abra **Current Incident State** e escolha **Is Resolved State**.
+2. Adicione um bloco **Se / Senão**: **Valor a verificar** `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}`, **Comparação** **é verdadeiro**.
+3. Depois do lado **Sim** dele, adicione um bloco **Chamada de API GET (JSON)** com o **Identifier** `find-case`, os mesmos cabeçalhos sem `Prefer` e esta **URL**:
 
    ```text
    https://yourorg.crm.dynamics.com/api/data/v9.2/incidents?$select=incidentid&$filter=new_oneuptimelink%20eq%20'oneuptime-incident-{{local.components.incident-on-update-1.returnValues.model._id}}'
    ```
 
-4. Adicione depois dele um bloco **API Post (JSON)** para `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, com os mesmos cabeçalhos e este corpo:
+4. Adicione depois dele um bloco **Chamada de API POST (JSON)** para `https://yourorg.crm.dynamics.com/api/data/v9.2/CloseIncident`, com os mesmos cabeçalhos e este corpo:
 
    ```json
    {
@@ -347,7 +349,7 @@ Monte isso como um segundo workflow, para que uma falha aqui nunca impeça a abe
 
 A URL é enviada exatamente como foi escrita, então os espaços em `$filter` são escritos como `%20`. Uma consulta responde com uma lista `value`, e `value[0]` é o primeiro caso dela. `Status` é um `statuscode` do estado Resolved: `5` é Problem Solved.
 
-Use `CloseIncident` para resolver, em vez de um `PATCH` de `statecode`: ele registra a Case Resolution que um caso resolvido deve ter, e um `PATCH` é recusado onde um administrador configurou transições de status. Para qualquer outra coisa, como uma prioridade ou um título, envie um bloco **API Patch (JSON)** para `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` com um cabeçalho `If-Match: *`, que impede que ele crie um caso novo, e só as colunas que você muda.
+Use `CloseIncident` para resolver, em vez de um `PATCH` de `statecode`: ele registra a Case Resolution que um caso resolvido deve ter, e um `PATCH` é recusado onde um administrador configurou transições de status. Para qualquer outra coisa, como uma prioridade ou um título, envie um bloco **Chamada de API PATCH (JSON)** para `https://yourorg.crm.dynamics.com/api/data/v9.2/incidents(<the case id>)` com um cabeçalho `If-Match: *`, que impede que ele crie um caso novo, e só as colunas que você muda.
 
 ### Receber as mudanças do Dynamics 365
 
@@ -362,8 +364,8 @@ Primeiro monte o workflow que recebe:
 
    Em uma instalação auto-hospedada, a URL tem o seu próprio host. Trate a URL como uma senha: quem a tiver pode iniciar o workflow. Se ela vazar, clique em **Redefinir URL** no mesmo lugar, e a URL antiga deixa de funcionar na hora.
 
-3. Adicione um bloco **If / Else** que verifique um segredo compartilhado antes de tudo: **Value to check** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparison** **is equal to**, **Compare with** um valor que você inventar, guardado em uma variável global secreta.
-4. Depois do lado **Yes** dele, adicione um bloco **Update One Incident**. Defina a **Query** dele como `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}` e o **Data (JSON Object)** como a mudança, por exemplo um novo `currentIncidentStateId`. Um bloco **Find One Incident State** com a consulta `{"name": "Resolved"}` dá a você esse ID como `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
+3. Adicione um bloco **Se / Senão** que verifique um segredo compartilhado antes de tudo: **Valor a verificar** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparação** **é igual a**, **Comparar com** um valor que você inventar, guardado em uma variável global secreta.
+4. Depois do lado **Sim** dele, adicione um bloco **Atualizar: Incidente (um registro)**. Defina a **Consulta** dele como `{"_id": "{{local.components.webhook-1.returnValues.request-body.oneuptimeIncidentId}}"}` e o **Dados (objeto JSON)** como a mudança, por exemplo um novo `currentIncidentStateId`. Um bloco **Encontrar: Estado do incidente (um registro)** com a consulta `{"name": "Resolved"}` dá a você esse ID como `{{local.components.incident-state-find-one-1.returnValues.model._id}}`.
 
 Ative-o e depois faça o Dynamics 365 chamá-lo:
 
@@ -378,7 +380,7 @@ O conector do Microsoft Dataverse é premium: o dono do fluxo precisa da licenç
 @tab Dataverse webhook
 1. Registre a URL do workflow com a [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook): **Register New WebHook**, com autenticação **HttpHeader** e o cabeçalho `X-OneUptime-Secret`.
 2. Registre uma etapa para a mensagem **Update** em `incident`, com **Filtering Attributes** limitado às colunas de que você precisa, **PostOperation** e **Asynchronous**.
-3. No workflow, leia o payload: ele é o contexto de execução do plug-in, em que `InputParameters` é uma lista de pares `{key, value}` e a linha alterada fica em `Target`. Um bloco **Run Custom JavaScript** é a forma mais fácil de lê-lo.
+3. No workflow, leia o payload: ele é o contexto de execução do plug-in, em que `InputParameters` é uma lista de pares `{key, value}` e a linha alterada fica em `Target`. Um bloco **Executar JavaScript personalizado** é a forma mais fácil de lê-lo.
 
 O Dataverse só chama as portas 80 e 443, espera 60 segundos por uma resposta e tenta de novo uma vez, só em `502`, `503` e `504`. Uma atualização só traz as colunas que mudaram, então registre uma pós-imagem para as outras.
 :::
@@ -389,17 +391,17 @@ Os alertas funcionam da mesma forma. Troque o tipo de registro, e nada mais muda
 
 | Incidente | Alerta |
 | --- | --- |
-| **On Create Incident** (`incident-on-create-1`) | **On Create Alert** (`alert-on-create-1`) |
-| **On Update Incident** (`incident-on-update-1`) | **On Update Alert** (`alert-on-update-1`) |
+| **Ao criar: Incidente** (`incident-on-create-1`) | **Ao criar: Alerta** (`alert-on-create-1`) |
+| **Ao atualizar: Incidente** (`incident-on-update-1`) | **Ao atualizar: Alerta** (`alert-on-update-1`) |
 | `incidentNumber`, `currentIncidentState`, `incidentSeverity` | `alertNumber`, `currentAlertState`, `alertSeverity` |
-| **Find One Incident State** | **Find One Alert State** |
-| **Update One Incident** | **Update One Alert** |
+| **Encontrar: Estado do incidente (um registro)** | **Encontrar: Estado do alerta (um registro)** |
+| **Atualizar: Incidente (um registro)** | **Atualizar: Alerta (um registro)** |
 
-Um workflow tem exatamente um gatilho, então incidentes e alertas precisam de um workflow cada. Para fazer o mesmo trabalho no Dynamics 365 para os dois, monte-o uma vez em um workflow com um gatilho **Manual** e inicie-o a partir dos dois com um bloco **Execute Workflow**.
+Um workflow tem exatamente um gatilho, então incidentes e alertas precisam de um workflow cada. Para fazer o mesmo trabalho no Dynamics 365 para os dois, monte-o uma vez em um workflow com um gatilho **Manual** e inicie-o a partir dos dois com um bloco **Executar outro fluxo de trabalho**.
 
 ## Solução de problemas
 
-Abra primeiro a etapa que falhou em **Registros → Execuções**. Os dois endpoints da Microsoft respondem com um corpo JSON que explica o problema, e o bloco de API o guarda em `response-body`.
+Abra primeiro a etapa que falhou em **Execuções**. Os dois endpoints da Microsoft respondem com um corpo JSON que explica o problema, e o bloco de API o guarda em `response-body`.
 
 :::details 400 com AADSTS70011, o escopo não é válido
 O escopo não é a URL do seu ambiente seguida de `/.default`. Copie a URL do centro de administração do Power Platform e tire qualquer barra no final e qualquer caminho `/api/data/...`.
@@ -430,15 +432,15 @@ Uma regra de detecção de duplicatas encontrou uma correspondência. Restrinja 
 :::
 
 :::details 429 Too Many Requests
-Os limites de proteção do serviço do Dataverse permitem cerca de 6.000 requisições, e 20 minutos de tempo de execução, por usuário em qualquer intervalo de cinco minutos. A resposta traz `Retry-After`, em segundos. Coloque um bloco **Sleep** em um workflow que faz rajadas, ou leve o trabalho para um workflow agendado.
+Os limites de proteção do serviço do Dataverse permitem cerca de 6.000 requisições, e 20 minutos de tempo de execução, por usuário em qualquer intervalo de cinco minutos. A resposta traz `Retry-After`, em segundos. Coloque um bloco **Pausa** em um workflow que faz rajadas, ou leve o trabalho para um workflow agendado.
 :::
 
 :::details Nada chega ao OneUptime
-Envie você mesmo uma requisição para a URL do webhook com `curl` e procure-a em **Registros → Execuções**. Se a sua chega e a do Dynamics 365 não, olhe antes na cadeia: o histórico de execuções do próprio fluxo, ou os System Jobs com falha de um webhook do Dataverse.
+Envie você mesmo uma requisição para a URL do webhook com `curl` e procure-a em **Execuções**. Se a sua chega e a do Dynamics 365 não, olhe antes na cadeia: o histórico de execuções do próprio fluxo, ou os System Jobs com falha de um webhook do Dataverse.
 :::
 
 :::details O workflow roda, mas o incidente não muda
-Um bloco **Update One Incident** informa `Items Updated: 0` quando a consulta dele não encontrou nada, e isso é um sucesso, não um erro. Verifique se o ID na requisição é mesmo o do incidente do OneUptime e se a consulta é por `_id`.
+Um bloco **Atualizar: Incidente (um registro)** informa `Items Updated: 0` quando a consulta dele não encontrou nada, e isso é um sucesso, não um erro. Verifique se o ID na requisição é mesmo o do incidente do OneUptime e se a consulta é por `_id`.
 :::
 
 ## Próximos passos

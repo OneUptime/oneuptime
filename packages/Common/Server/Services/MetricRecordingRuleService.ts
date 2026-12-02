@@ -1,4 +1,7 @@
 import DatabaseService from "./DatabaseService";
+import TelemetryUsageMetricTypeUtil, {
+  TELEMETRY_USAGE_METRIC_NAME_PREFIX,
+} from "../../Utils/Telemetry/TelemetryUsageMetricType";
 import TraceRecordingRuleService from "./TraceRecordingRuleService";
 import LogRecordingRuleService from "./LogRecordingRuleService";
 import Model from "../../Models/DatabaseModels/MetricRecordingRule";
@@ -12,9 +15,24 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import ObjectID from "../../Types/ObjectID";
 import { generateOutputMetricName } from "../../Types/Metrics/RecordingRuleOutputMetricName";
+import TelemetryIngestionBudgetMetricTypeUtil, {
+  TELEMETRY_INGESTION_BUDGET_METRIC_NAME_PREFIX,
+} from "../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
 import SessionReplayBudgetMetricTypeUtil, {
   SESSION_REPLAY_METRIC_NAME_PREFIX,
 } from "../../Utils/SessionReplay/SessionReplayBudgetMetricType";
+import {
+  PRODUCT_ANALYTICS_DERIVED_METRIC_PREFIX,
+  isProductAnalyticsDerivedMetricName,
+} from "../../Types/Rum/ProductAnalyticsEvents";
+import {
+  KUBERNETES_COST_METRIC_NAME_PREFIX,
+  isKubernetesCostMetricName,
+} from "../../Types/Kubernetes/KubernetesCostMetrics";
+import {
+  VMWARE_SWAP_RATE_METRIC_NAME_PREFIX,
+  isVMwareSwapRateMetricName,
+} from "../../Types/VMware/VMwareSwapRates";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -35,6 +53,47 @@ export class Service extends DatabaseService<Model> {
     ) {
       throw new BadDataException(
         `Metric names that start with "${SESSION_REPLAY_METRIC_NAME_PREFIX}" are reserved for OneUptime's session replay budget metrics. Choose another output metric name.`,
+      );
+    }
+
+    // And the product analytics event counts the event pipeline writes.
+    if (typeof name === "string" && isProductAnalyticsDerivedMetricName(name)) {
+      throw new BadDataException(
+        `Metric names that start with "${PRODUCT_ANALYTICS_DERIVED_METRIC_PREFIX}" are reserved for OneUptime's product analytics event counts. Choose another output metric name.`,
+      );
+    }
+
+    // The same for the telemetry ingestion budget readings, for the same reason.
+    if (
+      typeof name === "string" &&
+      TelemetryIngestionBudgetMetricTypeUtil.isReservedMetricName(name)
+    ) {
+      throw new BadDataException(
+        `Metric names that start with "${TELEMETRY_INGESTION_BUDGET_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry ingestion budget metrics. Choose another output metric name.`,
+      );
+    }
+
+    // And the Kubernetes cost metrics the cost ingest writes (#9548).
+    if (typeof name === "string" && isKubernetesCostMetricName(name)) {
+      throw new BadDataException(
+        `Metric names that start with "${KUBERNETES_COST_METRIC_NAME_PREFIX}" are reserved for OneUptime's Kubernetes cost metrics. Choose another output metric name.`,
+      );
+    }
+
+    // And the VMware swap rates the VMware ingest writes (#11468).
+    if (typeof name === "string" && isVMwareSwapRateMetricName(name)) {
+      throw new BadDataException(
+        `Metric names that start with "${VMWARE_SWAP_RATE_METRIC_NAME_PREFIX}" are reserved for OneUptime's VMware swap rate metrics. Choose another output metric name.`,
+      );
+    }
+
+    // And the telemetry usage readings the usage sweep writes (#6355).
+    if (
+      typeof name === "string" &&
+      TelemetryUsageMetricTypeUtil.isReservedMetricName(name)
+    ) {
+      throw new BadDataException(
+        `Metric names that start with "${TELEMETRY_USAGE_METRIC_NAME_PREFIX}" are reserved for OneUptime's telemetry usage metrics. Choose another output metric name.`,
       );
     }
   }

@@ -48,6 +48,7 @@ import MonitorViewNotificationLogs from "../Pages/Monitor/View/NotificationLogs"
 import MonitorViewAuditLogs from "../Pages/Monitor/View/AuditLogs";
 
 import MonitorCreate from "../Pages/Monitor/Create";
+import MonitorGuidedSetup from "../Pages/Monitor/GuidedSetup";
 
 // Settings Pages
 import MonitorSettingsStatus from "../Pages/Monitor/Settings/MonitorStatus";
@@ -55,6 +56,8 @@ import MonitorSettingsStatus from "../Pages/Monitor/Settings/MonitorStatus";
 import MonitorSettingsCustomFields from "../Pages/Monitor/Settings/MonitorCustomFields";
 
 import MonitorSettingsSecrets from "../Pages/Monitor/Settings/MonitorSecrets";
+
+import MonitorSettingsIncomingRequestSecrets from "../Pages/Monitor/Settings/IncomingRequestSecrets";
 
 import MonitorSettingsTemplates from "../Pages/Monitor/Settings/MonitorTemplates";
 
@@ -67,6 +70,7 @@ import MonitorSettingsLabelRules from "../Pages/Monitor/Settings/MonitorLabelRul
 import MonitorSettingsProbes from "../Pages/Monitor/Settings/MonitorProbes";
 
 import MonitorSettingsProbeView from "../Pages/Monitor/Settings/MonitorProbeView";
+import MonitorRulesAuditLogs from "../Pages/Monitor/Settings/MonitorRulesAuditLogs";
 import MonitorLabelRule from "Common/Models/DatabaseModels/MonitorLabelRule";
 import MonitorOwnerRule from "Common/Models/DatabaseModels/MonitorOwnerRule";
 import MonitorModel from "Common/Models/DatabaseModels/Monitor";
@@ -220,6 +224,17 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
         }
       />
 
+      {/* Guided setup: know when my website or API is down (#6804). */}
+      <PageRoute
+        path={MonitorsRoutePath[PageMap.MONITOR_GUIDED_SETUP] || ""}
+        element={
+          <MonitorGuidedSetup
+            {...props}
+            pageRoute={RouteMap[PageMap.MONITOR_GUIDED_SETUP] as Route}
+          />
+        }
+      />
+
       {/* Settings Routes */}
       <PageRoute
         path={MonitorsRoutePath[PageMap.MONITORS_SETTINGS] || ""}
@@ -249,6 +264,24 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
           <MonitorSettingsSecrets
             {...props}
             pageRoute={RouteMap[PageMap.MONITORS_SETTINGS_SECRETS] as Route}
+          />
+        }
+      />
+
+      <PageRoute
+        path={
+          MonitorsRoutePath[
+            PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS
+          ] || ""
+        }
+        element={
+          <MonitorSettingsIncomingRequestSecrets
+            {...props}
+            pageRoute={
+              RouteMap[
+                PageMap.MONITORS_SETTINGS_INCOMING_REQUEST_SECRETS
+              ] as Route
+            }
           />
         }
       />
@@ -305,6 +338,20 @@ const MonitorRoutes: FunctionComponent<ComponentProps> = (
           <MonitorSettingsLabelRules
             {...props}
             pageRoute={RouteMap[PageMap.MONITORS_SETTINGS_LABEL_RULES] as Route}
+          />
+        }
+      />
+
+      <PageRoute
+        path={
+          MonitorsRoutePath[PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS] || ""
+        }
+        element={
+          <MonitorRulesAuditLogs
+            {...props}
+            pageRoute={
+              RouteMap[PageMap.MONITORS_SETTINGS_RULES_AUDIT_LOGS] as Route
+            }
           />
         }
       />

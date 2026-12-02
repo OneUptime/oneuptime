@@ -1,4 +1,4 @@
-# Agents de runbook
+# Runners
 
 Un **agent de runbook**, que le tableau de bord appelle **Agent Runbook** (le Runner), est un petit processus auto-hébergé qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks **dans votre propre infrastructure**. Le Worker OneUptime n'exécute jamais vos scripts : il les met en file, et l'agent Runbook choisi par l'auteur de l'étape prend chacun en charge, l'exécute et renvoie le résultat. Cette page s'adresse à qui installe et exploite les agents Runbook. Une étape qui ne choisit aucun agent s'exécute sur l'[agent Runbook par défaut du projet](#lagent-runbook-par-défaut-du-projet), si vous en avez défini un ; une étape JavaScript s'exécute sinon sur un [agent Runbook global](#agents-runbook-globaux), l'un de ceux qu'OneUptime fait tourner pour chaque projet.
 
@@ -66,14 +66,16 @@ Les agents Runbook globaux sont les agents qu'OneUptime fait tourner pour chaque
 
 Un agent Runbook global exécute les étapes de nombreux projets, c'est pourquoi chaque étape est tenue à l'écart de toutes les autres :
 
-- Chaque étape s'exécute dans son propre bac à sable `isolated-vm`, créé pour cette étape et jeté après elle : pas de fichiers, pas de processus, pas de variables d'environnement, et rien de conservé d'une étape à l'autre.
+- Chaque étape s'exécute dans son propre bac à sable `isolated-vm`, créé pour cette étape et jeté après elle : pas de fichiers, pas de processus, pas de variables d'environnement, et rien de conservé d'une étape à l'autre. Le bac à sable lui-même s'exécute dans un processus lancé pour cette seule étape, sous un utilisateur qui lui est propre : ce processus ne détient rien de la clé, des réglages ni des fichiers du Runner, et se termine avec l'étape. Le processus de l'étape n'a par ailleurs aucun réseau à lui — il ne peut ouvrir aucun socket —, de sorte que le code qui s'est échappé du bac à sable n'atteint rien de lui-même, ni votre cluster, ni votre réseau Docker Compose, ni l'API Kubernetes ni un point de terminaison de métadonnées cloud ; l'agent Runbook effectue les requêtes HTTP de l'étape à sa place, via la même vérification. Cela vaut sous Docker Compose et dans Kubernetes, y compris le contexte de sécurité restreint d'OpenShift, sans aucune capacité supplémentaire.
 - Ses requêtes HTTP n'atteignent que les adresses publiques d'Internet, jamais une adresse privée, de bouclage ou de lien local ni un point de terminaison de métadonnées cloud, si bien qu'un agent global n'atteint jamais votre réseau.
 - Il ne reçoit une variable secrète que lorsque son réglage **Les agents Runbook globaux peuvent l'utiliser** est activé, et seulement pour une étape du propre projet de la variable.
 - Un projet exécute au plus trois étapes à la fois sur les agents globaux, si bien qu'aucun projet ne les garde pour lui seul.
 
-Un agent Runbook global prend aussi en charge les corrections de code de OneUptime AI, dans chaque dépôt de code qui travaille sur **Agent Runbook global**. Il écrit chaque correction et ouvre la pull request, mais n'exécute aucune commande, pas même les commandes de préparation, de compilation et de test du dépôt, si bien que la pull request indique que sa vérification a été ignorée. Il n'atteint que des serveurs Git sur Internet, en HTTPS, sauf sur un OneUptime auto-hébergé, où il peut aussi atteindre les serveurs Git privés que le serveur lui-même peut atteindre. Il n'agit que pour les corrections qu'il prend, et ne reçoit le jeton d'un dépôt que pendant qu'il y travaille sur une correction. Le jeton d'un dépôt GitHub n'atteint que ce seul dépôt et est révoqué à la fin de la correction.
+Un agent Runbook global prend aussi en charge les corrections de code de OneUptime AI, dans chaque dépôt de code qui travaille sur **Agent Runbook global**. Il écrit chaque correction et pousse sa branche, et OneUptime ouvre la pull request, mais il n'exécute aucune commande, pas même les commandes de préparation, de compilation et de test du dépôt, si bien que la pull request indique que sa vérification a été ignorée. Il n'atteint que des serveurs Git sur Internet, en HTTPS, sauf sur un OneUptime auto-hébergé, où il peut aussi atteindre les serveurs Git privés que le serveur lui-même peut atteindre. Il n'agit que pour les corrections qu'il prend, et ne reçoit le jeton d'un dépôt que pendant qu'il y travaille sur une correction. Le jeton d'un dépôt GitHub n'atteint que ce seul dépôt et y pousse, mais n'ouvre aucune pull request ; celui d'un dépôt GitLab, là où GitLab laisse OneUptime le créer, est un jeton d'accès de projet créé pour cette seule correction, qui n'atteint que ce seul projet, pousse sans appeler aucune API et expire de lui-même au plus tard à la fin du lendemain en UTC. Tous deux sont révoqués à la fin de la correction.
 
 Un agent Runbook global antérieur à 14.0.94, ou démarré avec `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false`, ne prend aucune correction de code, et OneUptime ne le compte pas pour elles. Un dépôt sur **Agent Runbook global** indique alors qu'aucun agent Runbook global en ligne ne prend les corrections de code par IA, et la page **Agents Runbook globaux** du tableau de bord d'administration indique pourquoi sous le statut de cet agent.
+
+Un administrateur principal peut tenir un agent Runbook global entièrement à l'écart des corrections de code : son interrupteur **Exécute les corrections de code par IA**, sous **Plus de champs** sur la page **Agents Runbook globaux** du tableau de bord d'administration, est activé par défaut. Désactivé, OneUptime n'accorde à cet agent aucune correction de code et ne lui remet le jeton d'aucun dépôt : il n'exécute que des étapes JavaScript. Sur OneUptime Cloud, les agents Runbook globaux ne travaillent que dans les dépôts GitHub et GitLab, avec le jeton créé pour chaque correction : un dépôt Forgejo, Gitea ou Git est atteint avec le jeton propre à sa connexion, ses corrections de code s'exécutent donc sur l'un de vos propres agents Runbook, et celles d'un dépôt GitLab aussi quand GitLab ne laisse pas OneUptime créer ce jeton. GitLab n'en crée un que pour le jeton d'une personne ayant le rôle Maintainer et la portée `api`, sur GitLab autogéré ou GitLab.com Premium ou Ultimate. Une installation auto-hébergée qui sert plusieurs locataires dont le code doit rester séparé peut activer la même règle avec `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` ; une installation à locataire unique reste inchangée.
 
 Choisissez l'un de vos propres agents pour une étape qui doit atteindre votre réseau, ou pour garder l'étape sur des hôtes que vous contrôlez. Pour garder chaque étape sur vos propres agents, désactivez **Utiliser les agents Runbook globaux** en bas de **Runbooks → Agents de runbook**. Une étape JavaScript qui ne choisit aucun agent s'exécute alors sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, échoue, en le disant, jusqu'à ce qu'elle choisisse l'un des vôtres ; une étape qui choisit l'un de vos agents le garde dans tous les cas. Un dépôt de code qui ne choisit aucun agent dans ses paramètres dans Code travaille lui aussi sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, sur un agent Runbook global, et a besoin de l'un des vôtres tant que l'option est désactivée ; voir [Code](/docs/ai/ai-agent#choisir-le-runner-du-dépôt).
 
@@ -81,14 +83,14 @@ Choisissez l'un de vos propres agents pour une étape qui doit atteindre votre r
 
 Sur OneUptime Cloud, c'est OneUptime qui les fait tourner. Une installation auto-hébergée en fait tourner un à elle par défaut, comme elle fait tourner ses propres sondes globales : le service `global-runner` dans Docker Compose et le déploiement `globalRunner` dans le chart Helm. Il détient sa propre clé, `GLOBAL_RUNNER_KEY`, et rien d'autre du serveur.
 
-Un administrateur principal peut en ajouter d'autres, pour exécuter des étapes et des corrections de code depuis d'autres hôtes : dans le tableau de bord d'administration, ouvrez **Paramètres**, puis **Agents Runbook globaux**, créez-en un, puis exécutez la commande que donne son **Afficher l'ID et la clé** sur un hôte qui atteint Internet.
+Un administrateur principal peut en ajouter d'autres, pour exécuter des étapes et des corrections de code depuis d'autres hôtes : dans le tableau de bord d'administration, ouvrez **Paramètres**, puis **Agents Runbook globaux**, créez-en un, puis exécutez la commande que donne son **Afficher l'ID et la clé** sur un hôte qui atteint Internet. Gardez les réglages par défaut de ce conteneur : un conteneur lancé avec `no-new-privileges`, ou sans les capacités `SETUID` et `SETGID`, ne peut pas exécuter chaque étape sous un utilisateur qui lui est propre ; ses étapes s'exécutent alors sous l'utilisateur du Runner, chacune toujours dans son propre processus, et son journal le signale.
 
 Pour désactiver celui qui est fourni, définissez `GLOBAL_RUNNER_REPLICAS=0` dans le `config.env` de Docker Compose, ou `globalRunner.enabled` à `false` dans le chart Helm. Sans aucun agent global, **Runbooks → Agents de runbook** ne liste que vos propres agents, et chaque étape JavaScript et chaque dépôt de code en choisit un.
 
 ## Avant de commencer
 
 - **Un hôte avec Docker** dans votre infrastructure, qui joint l'URL de votre OneUptime en HTTPS ainsi que les systèmes sur lesquels agissent vos étapes.
-- **Un rôle qui crée des agents Runbook.** Project Owner, Project Admin, Project Member et Runbook Admin peuvent en créer un. Seuls un Project Owner, un Project Admin ou un Runbook Admin voient la clé d'un agent, que contient la commande d'installation.
+- **Un rôle qui crée des agents Runbook.** Propriétaire du projet, Administrateur du projet, Membre du projet et Administrateur des runbooks peuvent en créer un. Seuls un Propriétaire du projet, un Administrateur du projet ou un Administrateur des runbooks voient la clé d'un agent, que contient la commande d'installation. Eux seuls peuvent aussi choisir la clé d'un agent : un agent que quelqu'un d'autre crée reçoit une clé que OneUptime génère, et sa création ne lui montre pas la clé.
 
 ## Installer un agent Runbook
 
@@ -109,7 +111,7 @@ Un agent Runbook prend en compte un changement de ses capacités à son prochain
 
 Sur la ligne de l'agent, cliquez sur **Afficher les instructions de configuration**. La boîte de dialogue **Configuration de l'agent Runbook** montre une commande `docker run` préremplie avec l'ID et la clé de cet agent. La même commande figure sur la page de l'agent, sous **Instructions de configuration**.
 
-Seuls un Project Owner, un Project Admin ou un Runbook Admin peuvent lire la clé. Les autres voient « Vous n'avez pas l'autorisation d'afficher la clé de cet agent Runbook » à la place de la commande.
+Seuls un Propriétaire du projet, un Administrateur du projet ou un Administrateur des runbooks peuvent lire la clé. Les autres voient « Vous n'avez pas l'autorisation d'afficher la clé de cet agent Runbook » à la place de la commande.
 
 ### 3. La lancer sur un hôte de votre infrastructure
 
@@ -124,6 +126,16 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   -d oneuptime/runner:release
+```
+
+Chaque instance de OneUptime sert le script d'installation de sa propre version : la commande ci-dessous le télécharge depuis `https://oneuptime.com`, donc sur une instance auto-hébergée, remplacez cette adresse par votre URL. Le script d'installation est d'abord enregistré sous `install.sh`, pour que vous puissiez le lire avant de l'exécuter.
+
+```bash
+curl -fsSL https://oneuptime.com/install/runner -o install.sh
+ONEUPTIME_URL=https://oneuptime.yourdomain.com \
+  ONEUPTIME_RUNNER_ID=<runner-id> \
+  ONEUPTIME_RUNNER_KEY=<runner-key> \
+  bash install.sh
 ```
 
 ### 4. Vérifier que l'agent est connecté
@@ -293,7 +305,7 @@ La gestion des agents relève du groupe d'autorisations Runbooks existant :
 
 Déclencher un runbook (et donc envoyer ses étapes aux agents) demande un rôle qui exécute les runbooks — `ProjectOwner`, `ProjectAdmin`, `ProjectMember`, `RunbookAdmin` ou `RunbookMember` — ou `CreateRunbookExecution` ; terminer, ignorer ou annuler une exécution accepte aussi `EditRunbookExecution`. Un rôle n'exécute que les runbooks que sa portée atteint.
 
-La clé d'un agent n'est lisible que par les Project Owners, les Project Admins et les Runbook Admins.
+La clé d'un agent n'est lisible que par les Propriétaires du projet, les Administrateurs du projet et les Administrateurs des runbooks.
 
 ## API côté agent
 

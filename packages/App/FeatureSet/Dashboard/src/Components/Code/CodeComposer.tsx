@@ -1,4 +1,7 @@
-import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import CodeContextModal, { CodeContextDraft } from "./CodeContextModal";
 import {
   CODE_TASK_CONTEXT_KINDS,
@@ -26,6 +29,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 export interface ComponentProps {
   // In the reader's language: the caller translates them.
@@ -74,6 +78,31 @@ export interface ComponentProps {
 const MAX_TEXTAREA_HEIGHT_PX: number = 320;
 
 /*
+ * The box's floor: the lines it is drawn with (rows) and their padding. The
+ * box sizes itself to its text as it mounts, and on a page whose styles are
+ * still being written (the Tailwind runtime) that read came before the
+ * padding and the line height did, so the box was set to the bare lines and
+ * its first line - the placeholder - sat half hidden until something was
+ * typed, as the AI card's composer did (min-h-10 there). With the floor the
+ * box opens as tall as it is drawn whatever was read, and still grows with
+ * the text:
+ *
+ *   - two lines of 24px with 14px over them and 8px under: 70px;
+ *   - Code's first page, four lines of 28px with 16px over and 8px under:
+ *     136px - two of them, 80px, when the box cannot send.
+ */
+export const getCodeComposerFloorClassName: (data: {
+  isLarge: boolean;
+  isDisabled: boolean;
+}) => string = (data: { isLarge: boolean; isDisabled: boolean }): string => {
+  if (!data.isLarge) {
+    return "min-h-[70px]";
+  }
+
+  return data.isDisabled ? "min-h-[80px]" : "min-h-[136px]";
+};
+
+/*
  * What a chip says on hover: the whole of what it stands for - a note's
  * text, a link's address - where the chip itself shows only the start.
  */
@@ -90,9 +119,6 @@ export const getChipTooltip: (draft: CodeContextDraft) => string = (
 
   return draft.label;
 };
-
-const SPINNER_CLASS_NAME: string =
-  "h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin";
 
 /*
  * Where a person asks OneUptime AI to do something, or replies in a task:
@@ -268,9 +294,12 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
               void send();
             }
           }}
-          className={`block w-full resize-none border-0 bg-transparent px-4 pb-2 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-60 ${
-            props.notice ? "" : "rounded-t-2xl"
-          } ${
+          className={`block w-full resize-none border-0 bg-transparent px-4 pb-2 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-60 ${getCodeComposerFloorClassName(
+            {
+              isLarge: Boolean(props.isLarge),
+              isDisabled: Boolean(props.isDisabled),
+            },
+          )} ${props.notice ? "" : "rounded-t-2xl"} ${
             props.isLarge
               ? "pt-4 text-base leading-7 sm:text-[15px]"
               : "pt-3.5 text-sm leading-6"
@@ -362,7 +391,7 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
                 </span>
               </span>
             }
-            ariaLabel={translator.translateText("Add context")}
+            ariaLabel="Add context"
           >
             <MoreMenuSection title="From you">
               {CODE_TASK_CONTEXT_MENU_ORDER.filter(
@@ -441,36 +470,22 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
              * Beside the pickers on a phone, Send is its arrow alone - its
              * word is still read out - so the row stays one line.
              */}
-            <button
-              type="button"
-              data-testid="code-composer-send"
+            <Button
+              title={props.sendLabel}
+              isTitleTranslated={true}
+              icon={IconProp.ArrowUp}
+              buttonStyle={ButtonStyleType.PRIMARY}
+              buttonSize={ButtonSize.Small}
+              className="flex-shrink-0 whitespace-nowrap"
+              isTitleHiddenOnPhone={Boolean(props.tools)}
+              // Faded with nothing to send; as it is while it sends.
               disabled={!canSend}
+              isLoading={isSending}
+              dataTestId="code-composer-send"
               onClick={() => {
                 void send();
               }}
-              className={`inline-flex h-8 flex-shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${
-                props.tools ? "max-sm:w-8 max-sm:px-0" : ""
-              } bg-indigo-600 text-white shadow-sm ${getHandDrawnButtonStateClassName(
-                {
-                  // Faded with nothing to send; as it is while it sends.
-                  isLocked: !canSend,
-                  isBusy: isSending,
-                  hoverClassName: "hover:bg-indigo-500",
-                },
-              )}`}
-            >
-              {isSending ? (
-                <span className={SPINNER_CLASS_NAME} />
-              ) : (
-                <Icon icon={IconProp.ArrowUp} className="h-4 w-4" />
-              )}
-              <span
-                data-testid="code-composer-send-label"
-                className={props.tools ? "max-sm:sr-only" : ""}
-              >
-                {props.sendLabel}
-              </span>
-            </button>
+            />
           </div>
         </div>
       </div>
@@ -485,7 +500,9 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
             icon={IconProp.ExclaimationCircle}
             className="mt-0.5 h-4 w-4 flex-shrink-0"
           />
-          <span>{error}</span>
+          <span>
+            <ErrorInSentence message={error} showWhereToLook={true} />
+          </span>
         </div>
       ) : (
         <></>

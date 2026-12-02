@@ -2,6 +2,10 @@ import OpenStackCloud from "../../../Models/DatabaseModels/OpenStackCloud";
 import { OpenStackCloudFeedEventType } from "../../../Models/DatabaseModels/OpenStackCloudFeed";
 import OpenStackCloudFeedService from "../../../Server/Services/OpenStackCloudFeedService";
 import OpenStackCloudService from "../../../Server/Services/OpenStackCloudService";
+import XcpNgPool from "../../../Models/DatabaseModels/XcpNgPool";
+import { XcpNgPoolFeedEventType } from "../../../Models/DatabaseModels/XcpNgPoolFeed";
+import XcpNgPoolFeedService from "../../../Server/Services/XcpNgPoolFeedService";
+import XcpNgPoolService from "../../../Server/Services/XcpNgPoolService";
 import CephClusterFeedService from "../../../Server/Services/CephClusterFeedService";
 import CephClusterService from "../../../Server/Services/CephClusterService";
 import DatabaseServerFeedService from "../../../Server/Services/DatabaseServerFeedService";
@@ -262,6 +266,19 @@ const WIRING: Array<ServiceWiring> = [
     editPermission: Permission.EditOpenStackCloud,
     readPermission: Permission.ReadOpenStackCloud,
   },
+  {
+    resourceType: AiResourceType.XcpNgPool,
+    service: XcpNgPoolService,
+    modelType: XcpNgPool,
+    feedService: XcpNgPoolFeedService,
+    feedMethod: "createXcpNgPoolFeedItem",
+    idKey: "xcpNgPoolId",
+    eventKey: "xcpNgPoolFeedEventType",
+    updatedEvent: XcpNgPoolFeedEventType.XcpNgPoolUpdated,
+    linkMethod: "getXcpNgPoolMarkdownLink",
+    editPermission: Permission.EditXcpNgPool,
+    readPermission: Permission.ReadXcpNgPool,
+  },
 ];
 
 // The three the full rule runs against (the unit's named coverage).
@@ -350,6 +367,19 @@ function resource(overrides: Record<string, unknown> = {}): BaseModel {
     aiCommandAllowlist: null,
     ...overrides,
   } as unknown as BaseModel;
+}
+
+/*
+ * The resource as the update's own read of it (_findBy) hands it back: an
+ * instance of its model. The update compares each column it writes with
+ * the row by the column's type (getChangedColumns), for the audit log that
+ * records every resource's changes (AuditLogCoverage).
+ */
+function storedResource(
+  wiring: ServiceWiring,
+  overrides: Record<string, unknown> = {},
+): BaseModel {
+  return Object.assign(new wiring.modelType(), resource(overrides));
 }
 
 // Roles that may edit a resource of this type but may not author a FullAuto rule.
@@ -1018,7 +1048,7 @@ describe.each(FULLY_COVERED)(
     beforeEach(() => {
       withoutResourceAiAgents();
       getJestSpyOn(wiring.service, "_findBy").mockResolvedValue([
-        resource({
+        storedResource(wiring, {
           _id: RESOURCE_ID.toString(),
           aiRemediationMode: ResourceAiRemediationMode.RequireApproval,
         }),

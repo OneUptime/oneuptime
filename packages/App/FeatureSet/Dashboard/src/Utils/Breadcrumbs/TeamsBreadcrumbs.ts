@@ -22,6 +22,13 @@ export function getTeamsBreadcrumbs(path: string): Array<Link> | undefined {
       "Roles",
       "View Role",
     ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_ROLE_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Teams",
+      "Roles",
+      "View Role",
+      "Audit Logs",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW, [
       "Project",
       "Teams",
@@ -38,6 +45,12 @@ export function getTeamsBreadcrumbs(path: string): Array<Link> | undefined {
       "Teams",
       "View Team",
       "Permissions",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_EFFECTIVE_PERMISSIONS, [
+      "Project",
+      "Teams",
+      "View Team",
+      "Effective Permissions",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_COMPLIANCE, [
       "Project",
@@ -56,6 +69,12 @@ export function getTeamsBreadcrumbs(path: string): Array<Link> | undefined {
       "Teams",
       "View Team",
       "Custom Fields",
+    ]),
+    ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_AUDIT_LOGS, [
+      "Project",
+      "Teams",
+      "View Team",
+      "Audit Logs",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.TEAM_VIEW_DELETE, [
       "Project",

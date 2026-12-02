@@ -100,13 +100,14 @@ tests:
             seccompProfile:
               type: RuntimeDefault
 
-  - it: lets it escalate nothing and drops every capability
+  - it: lets it escalate nothing, keeps its root filesystem read-only, and drops every capability
     template: templates/daemonset.yaml
     asserts:
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -120,8 +121,11 @@ tests:
           path: spec.template.spec.hostPID
       - notExists:
           path: spec.template.spec.hostIPC
-      - notExists:
+      - lengthEqual:
           path: spec.template.spec.containers[0].ports
+          count: 1
+      - notExists:
+          path: spec.template.spec.containers[0].ports[0].hostPort
 
   - it: mounts nothing of the node, with every option that would
     template: templates/daemonset.yaml
@@ -165,7 +169,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^  kubeletstats:\n    collection_interval: 30s\n    auth_type: serviceAccount\n    endpoint: "https://\$\{env:NODE_IP\}:10250"$'
+          pattern: '(?m)^  kubelet_stats:\n    collection_interval: 30s\n    auth_type: serviceAccount\n    endpoint: "https://\$\{env:NODE_IP\}:10250"$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '(?m)^  prometheus/cadvisor:$'
@@ -184,6 +188,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -267,7 +272,7 @@ tests:
     asserts:
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^(  filelog[a-z/-]*:|        - filelog[a-z/-]*|    logs(/[a-z-]+)?:)$'
+          pattern: '(?m)^(  file_?log[a-z/-]*:|        - file_?log[a-z/-]*|    logs(/[a-z-]+)?:)$'
 
   # --- No hostmetrics, eBPF or profiler -----------------------------------------
   - it: has no hostmetrics receiver, whatever hostMetrics.enabled says
@@ -277,7 +282,7 @@ tests:
     asserts:
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^(  hostmetrics:|        - hostmetrics)$'
+          pattern: '(?m)^(  host_?metrics:|        - host_?metrics)$'
 
   - it: leaves the eBPF instrumentation out, whatever ebpf.enabled says
     set:
@@ -320,11 +325,11 @@ tests:
           pattern: '(?m)^      - key: oneuptime\.kubernetes\.distribution\n        value: openshift\n        action: insert$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^  resourcedetection/openshift:\n    detectors: \[openshift\]\n    override: false$'
+          pattern: '(?m)^  resource_detection/openshift:\n    detectors: \[openshift\]\n    override: false$'
       # metrics and logs: no eBPF, so no traces pipeline.
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?s)^(?:.*?\n        - resource\n        - resourcedetection/openshift\n){2}'
+          pattern: '(?s)^(?:.*?\n        - resource\n        - resource_detection/openshift\n){2}'
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '\n        - resource\n        - (?:[^r]|r[^e])'
@@ -337,7 +342,7 @@ tests:
           pattern: '(?m)^      - key: oneuptime\.kubernetes\.distribution\n        value: openshift\n        action: upsert$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - resource\n        - resourcedetection/openshift\n'
+          pattern: '\n        - resource\n        - resource_detection/openshift\n'
 
   - it: lets the detector read the cluster's Infrastructure object
     template: templates/rbac.yaml
@@ -360,13 +365,13 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^  k8sobjects/openshift:\n    error_mode: ignore\n    objects:\n      - name: clusteroperators$'
+          pattern: '(?m)^  k8s_objects/openshift:\n    error_mode: ignore\n    objects:\n      - name: clusteroperators$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8sobjects\n        - k8sobjects/openshift$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        - k8sattributes$'
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        - k8s_attributes$'
 
   - it: names a pod's DeploymentConfig on both collectors, as the openshift preset does
     asserts:
@@ -413,6 +418,7 @@ tests:
     set:
       kubeStateMetrics.enabled: true
       cost.enabled: true
+      aiAgent.enabled: true
     asserts:
       - equal:
           path: spec.template.spec.securityContext
@@ -473,6 +479,7 @@ tests:
   - it: keeps the openshift preset's SCCs, service accounts and spc_t
     set:
       preset: openshift
+      ebpf.enabled: true
     asserts:
       - hasDocuments:
           count: 6
@@ -485,24 +492,44 @@ tests:
           path: spec.template.spec.securityContext.seLinuxOptions.type
           value: spc_t
         template: templates/daemonset.yaml
-      # And it states nothing new on the cluster collector.
-      - notExists:
+      # The cluster collector states restricted-v2's terms with no pinned UID.
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
         template: templates/deployment.yaml
-      - notExists:
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
         template: templates/deployment.yaml
 
-  - it: states nothing new on any other preset
+  - it: leaves the debug sidecar's default security context untouched on the standard preset
     set:
       preset: standard
       debug.enabled: true
     asserts:
-      - notExists:
+      - equal:
           path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
         template: templates/deployment.yaml
-      - notExists:
+      - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
         template: templates/deployment.yaml
       - notExists:
           path: spec.template.spec.containers[1].securityContext

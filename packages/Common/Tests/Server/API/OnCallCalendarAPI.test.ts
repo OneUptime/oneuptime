@@ -339,6 +339,7 @@ import fs from "fs";
 import http from "http";
 import { AddressInfo } from "net";
 import path from "path";
+import { countRefusals, withoutRefusals } from "./RouteRefusals";
 
 // -- Harness ----------------------------------------------------------------
 
@@ -1150,7 +1151,9 @@ describe("OnCallCalendarAPI: route registration", () => {
     for (const [method, uri] of expected) {
       const route: RegisteredRoute = routeFor(method, uri);
 
-      expect(route.middlewares).toHaveLength(2);
+      // Its chain as it was, beside the refusal while its product is off (#7479).
+      expect(withoutRefusals(route.middlewares)).toHaveLength(2);
+      expect(countRefusals(route.middlewares)).toBe(method === "POST" ? 1 : 0);
       expect(route.uri.startsWith("/on-call-calendar/")).toBe(true);
     }
   });
@@ -4129,9 +4132,15 @@ describe("schedule-feed session routes", () => {
       return 1;
     });
     scheduleRotate.mockImplementation(
-      async (data: { id: ObjectID }): Promise<CalendarFeedRotation> => {
+      async (data: {
+        id: ObjectID;
+        props?: { userId?: ObjectID; isRoot?: boolean };
+      }): Promise<CalendarFeedRotation> => {
         order.push("mint");
         expect(data.id.toString()).toBe(row.id.toString());
+        // The reset is recorded in the audit log as this caller's.
+        expect(data.props?.userId?.toString()).toBe(userId.toString());
+        expect(data.props?.isRoot).toBeUndefined();
 
         row.tokenHash = CalendarFeedToken.hash(newToken);
         row.tokenHint = newToken.slice(-4);
@@ -4469,8 +4478,14 @@ describe("project-feed session routes", () => {
 
     projectFindOneBy.mockImplementation(lookupFrom([row]) as never);
     projectRotate.mockImplementation(
-      async (data: { id: ObjectID }): Promise<CalendarFeedRotation> => {
+      async (data: {
+        id: ObjectID;
+        props?: { userId?: ObjectID; isRoot?: boolean };
+      }): Promise<CalendarFeedRotation> => {
         expect(data.id.toString()).toBe(row.id.toString());
+        // The reset is recorded in the audit log as this caller's.
+        expect(data.props?.userId?.toString()).toBe(userId.toString());
+        expect(data.props?.isRoot).toBeUndefined();
 
         row.tokenHash = CalendarFeedToken.hash(newToken);
         row.tokenHint = newToken.slice(-4);

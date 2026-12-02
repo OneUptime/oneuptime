@@ -19,7 +19,7 @@ receivers:
 
 processors:
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     limit_mib: 256
     spike_limit_mib: 64
   # What a traced call was handed and what it answered, written out as Python would print
@@ -67,7 +67,7 @@ processors:
       # image docker-compose.traces.yml pins, its last number raised when these files
       # change on that collector.
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.1"
         action: upsert
   batch:
     timeout: 5s
@@ -77,8 +77,20 @@ processors:
 exporters:
   otlphttp:
     endpoint: ${env:ONEUPTIME_URL}/otlp
+    compression: gzip
+    timeout: 30s
     headers:
-      x-oneuptime-token: ${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
+      x-oneuptime-ingestion-key: ${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:

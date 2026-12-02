@@ -1,3 +1,11 @@
+import {
+  ReaderDateTimeFormat,
+  formatDurationText,
+  formatRelativeAmount,
+  getDateTimeFormat,
+  getHourOption,
+  writeStandAloneDayName,
+} from "Common/Types/DateLanguage";
 import { Moment } from "Common/Types/Date";
 import {
   FeedClock,
@@ -6,6 +14,7 @@ import {
   getFeedLocale,
   getFeedZoneName,
 } from "Common/UI/Components/Feed/FeedTime";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 /*
  * HOW THE UPCOMING SHIFTS CARD WRITES TIMES.
@@ -32,48 +41,26 @@ import {
 
 type ZonedMoment = ReturnType<typeof Moment>;
 
-const formatCache: Map<string, Intl.DateTimeFormat | null> = new Map<
-  string,
-  Intl.DateTimeFormat | null
->();
-
 /*
- * One formatter per locale, zone, hour cycle and shape, built once: the
- * card formats several times per row. Null where Intl cannot work in the
- * zone (moment knows a few zones some Intl builds do not), and the caller
- * falls back to moment's English.
+ * The card's formatter for a shape, built once by DateLanguage, which
+ * works the wall clock out in the reader's zone with OneUptime's own zone
+ * data (#10038). Null where nothing knows the zone, and the caller falls
+ * back to moment's English.
  */
 const getFormat: (data: {
   clock: FeedClock;
   shape: string;
   options: Intl.DateTimeFormatOptions;
-}) => Intl.DateTimeFormat | null = (data: {
+}) => ReaderDateTimeFormat | null = (data: {
   clock: FeedClock;
   shape: string;
   options: Intl.DateTimeFormatOptions;
-}): Intl.DateTimeFormat | null => {
-  const locale: string = getFeedLocale(data.clock.language);
-  const key: string = `${locale}|${data.clock.timezone}|${data.shape}|${
-    data.clock.use12HourClock ? 12 : 24
-  }`;
-
-  if (formatCache.has(key)) {
-    return formatCache.get(key) || null;
-  }
-
-  let format: Intl.DateTimeFormat | null = null;
-
-  try {
-    format = new Intl.DateTimeFormat(locale, {
-      ...data.options,
-      timeZone: data.clock.timezone,
-    });
-  } catch {
-    format = null;
-  }
-
-  formatCache.set(key, format);
-  return format;
+}): ReaderDateTimeFormat | null => {
+  return getDateTimeFormat({
+    locale: getFeedLocale(data.clock.language),
+    timezones: [data.clock.timezone],
+    options: data.options,
+  });
 };
 
 const inZone: (date: Date, timezone: string) => ZonedMoment = (
@@ -113,12 +100,12 @@ export const getShiftDateTile: (
   date: Date,
   clock: FeedClock,
 ) => ShiftDateTile = (date: Date, clock: FeedClock): ShiftDateTile => {
-  const monthFormat: Intl.DateTimeFormat | null = getFormat({
+  const monthFormat: ReaderDateTimeFormat | null = getFormat({
     clock: clock,
     shape: "tile-month",
     options: { month: "short" },
   });
-  const dayFormat: Intl.DateTimeFormat | null = getFormat({
+  const dayFormat: ReaderDateTimeFormat | null = getFormat({
     clock: clock,
     shape: "tile-day",
     options: { day: "numeric" },
@@ -147,53 +134,6 @@ export const getShiftDateTile: (
 };
 
 /*
- * The parts of Intl.RelativeTimeFormat used here, typed structurally:
- * Common compiles against the ES2017 library, which does not declare it.
- */
-interface RelativeDayFormatter {
-  format: (value: number, unit: "day") => string;
-}
-
-type RelativeDayFormatConstructor = new (
-  locale: string,
-  options: { numeric: "auto" },
-) => RelativeDayFormatter;
-
-const relativeFormatCache: Map<string, RelativeDayFormatter | null> = new Map<
-  string,
-  RelativeDayFormatter | null
->();
-
-const getRelativeDayFormatter: (
-  locale: string,
-) => RelativeDayFormatter | null = (
-  locale: string,
-): RelativeDayFormatter | null => {
-  if (relativeFormatCache.has(locale)) {
-    return relativeFormatCache.get(locale) || null;
-  }
-
-  let formatter: RelativeDayFormatter | null = null;
-
-  try {
-    const RelativeTimeFormat: RelativeDayFormatConstructor | undefined = (
-      Intl as unknown as {
-        RelativeTimeFormat?: RelativeDayFormatConstructor | undefined;
-      }
-    ).RelativeTimeFormat;
-
-    if (RelativeTimeFormat) {
-      formatter = new RelativeTimeFormat(locale, { numeric: "auto" });
-    }
-  } catch {
-    formatter = null;
-  }
-
-  relativeFormatCache.set(locale, formatter);
-  return formatter;
-};
-
-/*
  * The day a span starts on, in words: "Today", "Tomorrow", else its weekday
  * ("Thursday") - a shift list is read against a week, and the tile beside
  * it has the date. Counted in calendar days of the reader's zone.
@@ -214,24 +154,39 @@ export const getShiftDayLabel: (date: Date, clock: FeedClock) => string = (
     dayKey === todayKey ? 0 : dayKey === tomorrowKey ? 1 : null;
 
   if (offset !== null) {
-    const formatter: RelativeDayFormatter | null =
-      getRelativeDayFormatter(locale);
+    // The language's own word for the day: "heute", "morgen".
+    const relative: string | null = formatRelativeAmount({
+      count: offset,
+      unit: "day",
+      isFuture: true,
+      locale: locale,
+      numeric: "auto",
+    });
 
-    if (formatter) {
-      return capitalizeFirst(formatter.format(offset, "day"), locale);
+    if (relative) {
+      return capitalizeFirst(relative, locale);
     }
 
     return offset === 0 ? "Today" : "Tomorrow";
   }
 
-  const weekday: Intl.DateTimeFormat | null = getFormat({
+  const weekday: ReaderDateTimeFormat | null = getFormat({
     clock: clock,
     shape: "weekday",
     options: { weekday: "long" },
   });
 
+  /*
+   * A day's name standing alone, beside its date tile: "Jueves" in
+   * Spanish, "torsdag" in Danish, as CLDR has each language write it
+   * (#7660). It took a capital in every language.
+   */
   return weekday
-    ? capitalizeFirst(weekday.format(date), locale)
+    ? writeStandAloneDayName({
+        name: weekday.format(date),
+        language: clock.language,
+        context: "standAlone",
+      })
     : inZone(date, clock.timezone).format("dddd");
 };
 
@@ -248,14 +203,14 @@ export const formatShiftDateTime: (date: Date, clock: FeedClock) => string = (
   date: Date,
   clock: FeedClock,
 ): string => {
-  const format: Intl.DateTimeFormat | null = getFormat({
+  const format: ReaderDateTimeFormat | null = getFormat({
     clock: clock,
     shape: "date-time",
     options: {
       weekday: "short",
       month: "short",
       day: "numeric",
-      hour: "numeric",
+      hour: getHourOption(clock.use12HourClock),
       minute: "2-digit",
       hour12: clock.use12HourClock,
     },
@@ -303,7 +258,7 @@ export const formatShiftFullDateTime: (
   date: Date,
   clock: FeedClock,
 ) => string = (date: Date, clock: FeedClock): string => {
-  const format: Intl.DateTimeFormat | null = getFormat({
+  const format: ReaderDateTimeFormat | null = getFormat({
     clock: clock,
     shape: "full",
     options: {
@@ -311,7 +266,7 @@ export const formatShiftFullDateTime: (
       year: "numeric",
       month: "long",
       day: "numeric",
-      hour: "numeric",
+      hour: getHourOption(clock.use12HourClock),
       minute: "2-digit",
       hour12: clock.use12HourClock,
     },
@@ -460,25 +415,6 @@ export const roundShiftLength: (
   return { days: 0, hours: 0, minutes: Math.max(1, length.minutes) };
 };
 
-/*
- * The parts of Intl.NumberFormat's unit style and Intl.ListFormat used here,
- * typed structurally for the same reason as the relative day above. Their
- * words are the language's own, plurals included: "21 день", "2 дня", "5
- * дней" - which a translated "{{count}} days" cannot say in Russian.
- */
-interface UnitFormatter {
-  format: (value: number) => string;
-}
-
-interface ListFormatter {
-  format: (items: Array<string>) => string;
-}
-
-type ListFormatConstructor = new (
-  locale: string,
-  options: { type: "unit"; style: "long" },
-) => ListFormatter;
-
 type LengthUnit = "day" | "hour" | "minute";
 
 const ENGLISH_UNITS: Record<LengthUnit, [string, string]> = {
@@ -487,87 +423,14 @@ const ENGLISH_UNITS: Record<LengthUnit, [string, string]> = {
   minute: ["minute", "minutes"],
 };
 
-const unitFormatCache: Map<string, UnitFormatter | null> = new Map<
-  string,
-  UnitFormatter | null
->();
-
-const formatUnit: (
-  value: number,
-  unit: LengthUnit,
-  locale: string,
-) => string = (value: number, unit: LengthUnit, locale: string): string => {
-  const key: string = `${locale}|${unit}`;
-
-  if (!unitFormatCache.has(key)) {
-    let formatter: UnitFormatter | null = null;
-
-    try {
-      formatter = new Intl.NumberFormat(locale, {
-        style: "unit",
-        unit: unit,
-        unitDisplay: "long",
-      } as Intl.NumberFormatOptions);
-
-      // An engine without the unit style ignores it and writes a bare number.
-      if (formatter.format(2) === "2") {
-        formatter = null;
-      }
-    } catch {
-      formatter = null;
-    }
-
-    unitFormatCache.set(key, formatter);
-  }
-
-  const formatter: UnitFormatter | null = unitFormatCache.get(key) || null;
-
-  if (formatter) {
-    return formatter.format(value);
-  }
-
-  const names: [string, string] = ENGLISH_UNITS[unit];
-
-  return `${value} ${value === 1 ? names[0] : names[1]}`;
-};
-
-const listFormatCache: Map<string, ListFormatter | null> = new Map<
-  string,
-  ListFormatter | null
->();
-
-const joinUnits: (items: Array<string>, locale: string) => string = (
-  items: Array<string>,
-  locale: string,
-): string => {
-  if (items.length < 2) {
-    return items[0] || "";
-  }
-
-  if (!listFormatCache.has(locale)) {
-    let formatter: ListFormatter | null = null;
-
-    try {
-      const ListFormat: ListFormatConstructor | undefined = (
-        Intl as unknown as { ListFormat?: ListFormatConstructor | undefined }
-      ).ListFormat;
-
-      if (ListFormat) {
-        formatter = new ListFormat(locale, { type: "unit", style: "long" });
-      }
-    } catch {
-      formatter = null;
-    }
-
-    listFormatCache.set(locale, formatter);
-  }
-
-  const formatter: ListFormatter | null = listFormatCache.get(locale) || null;
-
-  return formatter ? formatter.format(items) : items.join(", ");
-};
-
-// "30 days", "8 hours", "1 day, 6 hours", "45 minutes" - in the reader's words.
+/*
+ * "30 days", "8 hours", "1 day, 6 hours", "45 minutes" - in the reader's
+ * words: Intl's unit names and list (formatDurationText), the language's
+ * own plurals included ("21 день", "2 дня", "5 дней", which a translated
+ * "{{count}} days" cannot say in Russian), each number held to its unit
+ * by a no-break space, in English too (#8456). An engine that cannot
+ * write a unit reads English words.
+ */
 export const formatShiftLength: (
   length: ShiftLength,
   language: string,
@@ -577,21 +440,34 @@ export const formatShiftLength: (
   language: string,
   options?: ShiftLengthOptions | undefined,
 ): string => {
-  const locale: string = getFeedLocale(language);
   const rounded: ShiftLength = roundShiftLength(length, options);
-  const parts: Array<string> = [];
+  const parts: Array<{ count: number; unit: LengthUnit }> = [];
 
   if (rounded.days > 0) {
-    parts.push(formatUnit(rounded.days, "day", locale));
+    parts.push({ count: rounded.days, unit: "day" });
   }
 
   if (rounded.hours > 0) {
-    parts.push(formatUnit(rounded.hours, "hour", locale));
+    parts.push({ count: rounded.hours, unit: "hour" });
   }
 
   if (rounded.minutes > 0) {
-    parts.push(formatUnit(rounded.minutes, "minute", locale));
+    parts.push({ count: rounded.minutes, unit: "minute" });
   }
 
-  return joinUnits(parts, locale);
+  return (
+    formatDurationText({
+      parts: parts,
+      locale: getFeedLocale(language),
+      unitDisplay: "long",
+      listStyle: "long",
+    }) ||
+    parts
+      .map((part: { count: number; unit: LengthUnit }): string => {
+        const names: [string, string] = ENGLISH_UNITS[part.unit];
+
+        return `${part.count}${NO_BREAK_SPACE}${part.count === 1 ? names[0] : names[1]}`;
+      })
+      .join(", ")
+  );
 };

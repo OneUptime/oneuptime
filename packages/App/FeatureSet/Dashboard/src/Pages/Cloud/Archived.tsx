@@ -20,6 +20,9 @@ import { getCloudResourceTypeDisplayName } from "Common/Types/Cloud/CloudResourc
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
+import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Cloud > Archived: the cloud resources archived by a person or by the sweep
@@ -124,6 +127,8 @@ const CloudArchivedPage: FunctionComponent<
             },
             title: "Name",
             type: FieldType.Element,
+            // The page's words beside the name: only the name reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: CloudResource): ReactElement => {
               const account: string = (item.cloudAccountId as string) || "";
               const name: string = (item.name as string) || "";
@@ -135,12 +140,18 @@ const CloudArchivedPage: FunctionComponent<
               );
               return (
                 <div className="min-w-0">
-                  <AppLink
-                    to={route}
-                    className="text-sm font-medium text-gray-900 truncate hover:underline"
+                  {/*
+                   * The name's own line, cut short at its own end
+                   * (IsolatedLine); the link inside it.
+                   */}
+                  <IsolatedLine
+                    text={name}
+                    className="truncate text-sm font-medium text-gray-900"
                   >
-                    {name || "—"}
-                  </AppLink>
+                    <AppLink to={route} className="hover:underline">
+                      {name || <TableEmptyValue />}
+                    </AppLink>
+                  </IsolatedLine>
                   {account && (
                     <div className="text-xs text-gray-500 font-mono truncate">
                       {translator.translateTemplate("account {{account}}", {
@@ -166,7 +177,7 @@ const CloudArchivedPage: FunctionComponent<
               );
               const region: string = (item.cloudRegion as string) || "";
               if (!type && !region) {
-                return <span className="text-sm text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return (
                 <div className="text-sm text-gray-700">
@@ -245,7 +256,7 @@ const CloudArchivedPage: FunctionComponent<
                     </span>
                   );
                 }
-                return <span className="text-gray-400">—</span>;
+                return <TableEmptyValue />;
               }
               return <UserElement user={item["archivedByUser"] as User} />;
             },

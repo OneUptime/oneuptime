@@ -8,16 +8,30 @@
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="On Call Policy:" text=onCallPolicyName }}
-{{> DetailBoxField title="Escalation Rule: " text=escalationRuleName  }}
-{{> DetailBoxField title="Escalation Order: " text=escalationRuleOrder  }}
-{{> DetailBoxField title="More Information:" text=reason  }}
+{{> DetailBoxField title="On-Call Policy:" plainText=onCallPolicyName }}
+{{!-- One email for each policy, naming every rule of it that pages the schedule (OnCallHandoffPolicies). --}}
+{{#if hasSeveralEscalationRules}}
+{{> DetailBoxField title="Escalation Rules: " plainText=escalationRuleName  }}
+{{> DetailBoxField title="Escalation Orders: " plainText=escalationRuleOrder  }}
+{{else}}
+{{> DetailBoxField title="Escalation Rule: " plainText=escalationRuleName  }}
+{{> DetailBoxField title="Escalation Order: " plainText=escalationRuleOrder  }}
+{{/if}}
+{{> DetailBoxField title="More Information:" plainText=reason  }}
 {{> DetailBoxField title="Your On-Call Roster Starts At: " text=rosterStartsAt  }}
 {{> DetailBoxField title="Your On-Call Roster Ends At: " text=rosterEndsAt  }}
+{{!-- A turn of active hours: more windows of it follow this shift (#11270). --}}
+{{#if rosterTurnEndsAt}}
+{{> DetailBoxField title="Your Turn Ends At: " text=rosterTurnEndsAt  }}
+{{/if}}
 
 
 
 {{> DetailBoxEnd this }}
+
+{{#if rosterTurnEndsAt}}
+{{> InfoBlock info="Your turn has active hours: you are on call in each of its windows until your turn ends. You are told once, as it starts, not at every window. To be reminded before each window, choose when on the Remind me before shifts card of your Calendar Feed settings."}}
+{{/if}}
 
 
 {{> InfoBlock info="You can view this on-call policy by clicking on the button below - "}}

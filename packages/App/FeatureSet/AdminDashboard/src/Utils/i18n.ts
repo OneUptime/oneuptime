@@ -1,9 +1,16 @@
-import i18n from "i18next";
+import i18n, { BackendModule, ReadCallback, ResourceKey } from "i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 import { toDetectedLanguage } from "Common/Types/ReaderLanguage";
+import { withNoBreakSpacesInLocale } from "Common/Types/NoBreakSpaces";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
+import {
+  CODE_READS_AS_WRITTEN_POST_PROCESSOR,
+  codeReadsAsWrittenPostProcessor,
+  leaveIsolatesOutOfCopiedText,
+  whenCodeCanBeSetApart,
+} from "Common/UI/Utils/CodeReadsAsWritten";
 
 import {
   AdminDashboardLanguage,
@@ -13,23 +20,28 @@ import {
 } from "Common/Types/AdminDashboard/AdminDashboardLanguage";
 import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "Common/Types/Dashboard/DashboardLanguage";
 
+import { loadLocaleResource, LocaleResource } from "./I18nLocaleLoader";
+
+/*
+ * English is the ONLY locale bundled statically: it is the fallback
+ * language, so it must be there, synchronously, from the very first render.
+ * Every other language is a chunk of its own, fetched on demand by the lazy
+ * backend below (I18nLocaleLoader), so a page load downloads the reader's
+ * language alone, not all eighteen: they were about 4.2 MB of the entry
+ * chunk (#8146).
+ *
+ * What this import bundles is not the whole file: the build drops the keys
+ * that map to themselves ("Save": "Save"), since every lookup passes the
+ * English as its default or is the English itself, and the plural "_one"
+ * forms, which translatePlural is handed by the code; it keeps the nested
+ * keys (Common/UI/esbuild-locales.js). The lazy chunks likewise ship without
+ * the strings English reads the same, which is why English must stay both
+ * the fallback and in this bundle - and why each chunk carries the "_one"
+ * forms its language reads, since this bundle does not.
+ * Common/Tests/App/AdminDashboard/AdminRuntimeLocales proves every lookup
+ * reads the same from the shipped copies as from the files.
+ */
 import en from "../Locales/en.json";
-import de from "../Locales/de.json";
-import fr from "../Locales/fr.json";
-import es from "../Locales/es.json";
-import it from "../Locales/it.json";
-import pt from "../Locales/pt.json";
-import nl from "../Locales/nl.json";
-import da from "../Locales/da.json";
-import no from "../Locales/no.json";
-import sv from "../Locales/sv.json";
-import ru from "../Locales/ru.json";
-import ja from "../Locales/ja.json";
-import ko from "../Locales/ko.json";
-import zhCN from "../Locales/zh-CN.json";
-import zhTW from "../Locales/zh-TW.json";
-import hi from "../Locales/hi.json";
-import fa from "../Locales/fa.json";
 
 export type SupportedLanguage = AdminDashboardLanguage;
 
@@ -70,29 +82,77 @@ const convertDetectedLanguage: (lng: string) => string = (
   return toDetectedLanguage(lng, SUPPORTED_ADMIN_DASHBOARD_LANGUAGE_CODES);
 };
 
-i18n
+/*
+ * i18next backend that resolves a language other than English to its lazily
+ * loaded chunk (I18nLocaleLoader). With `partialBundledLanguages: true`
+ * below, i18next only calls it for a language missing from the static
+ * `resources` - never for English. A chunk that cannot be fetched is
+ * reported back to i18next (which retries, then gives up and serves the
+ * English fallback) rather than thrown, so a flaky network never takes the
+ * page down.
+ */
+const lazyLocaleBackend: BackendModule = {
+  type: "backend",
+  callbackApi: true,
+  init: (): void => {
+    // Nothing to configure: the locale loader keeps no state.
+  },
+  read: (
+    language: string,
+    _namespace: string,
+    callback: ReadCallback,
+  ): void => {
+    /*
+     * An Arabic or Persian locale arrives with the rules that set the code
+     * in its sentences apart, which no other language loads
+     * (Common/UI/Utils/CodeReadsAsWritten).
+     */
+    Promise.all([loadLocaleResource(language), whenCodeCanBeSetApart(language)])
+      .then(([resource]: [LocaleResource, void]): void => {
+        /*
+         * Its words as the language sets a line: each number with its
+         * unit, and French's marks with their words (Common/Types/
+         * NoBreakSpaces).
+         */
+        callback(
+          null,
+          withNoBreakSpacesInLocale({
+            locale: resource,
+            language,
+            english: en,
+          }) as ResourceKey,
+        );
+      })
+      .catch((error: unknown): void => {
+        callback(error as Error, null);
+      });
+  },
+};
+
+/*
+ * Initialization is asynchronous now that every language but English is
+ * fetched on demand: Index.tsx waits for this promise before the first
+ * render, so a reader whose language is (say) Persian never sees a frame of
+ * English first. For English - already in memory - it settles in a
+ * microtask. It always settles: if a chunk cannot be fetched, i18next
+ * exhausts its retries and initialization still completes, in English.
+ */
+export const i18nReady: Promise<void> = i18n
   .use(LanguageDetector)
+  .use(lazyLocaleBackend)
   .use(initReactI18next)
+  .use(codeReadsAsWrittenPostProcessor)
   .init({
+    /*
+     * Code in an Arabic or Persian sentence drawn as it is written. Not
+     * the installation's own name: the license this dashboard manages
+     * names its licensor (ProductNameTranslation).
+     */
+    postProcess: [CODE_READS_AS_WRITTEN_POST_PROCESSOR],
     resources: {
       en: { translation: en },
-      de: { translation: de },
-      fr: { translation: fr },
-      es: { translation: es },
-      it: { translation: it },
-      pt: { translation: pt },
-      nl: { translation: nl },
-      da: { translation: da },
-      no: { translation: no },
-      sv: { translation: sv },
-      ru: { translation: ru },
-      ja: { translation: ja },
-      ko: { translation: ko },
-      "zh-CN": { translation: zhCN },
-      "zh-TW": { translation: zhTW },
-      hi: { translation: hi },
-      fa: { translation: fa },
     },
+    partialBundledLanguages: true,
     fallbackLng: DEFAULT_LANGUAGE,
     supportedLngs: SUPPORTED_ADMIN_DASHBOARD_LANGUAGE_CODES,
     load: "currentOnly",
@@ -105,6 +165,9 @@ i18n
       caches: ["localStorage"],
       convertDetectedLanguage,
     },
+  })
+  .then((): void => {
+    // Resolve with void: callers only care about readiness, not `t`.
   });
 
 // Dates, times and durations in the reader's language too.
@@ -112,8 +175,11 @@ followLanguageForDates(i18n);
 
 /*
  * <html lang> and <html dir> follow the reader's language: a screen reader
- * reads the page in it, and a Persian page reads right to left.
+ * reads the page in it, and a Persian or Arabic page reads right to left.
  */
 followLanguageForPage(i18n);
+
+// Code copied from a sentence pastes without the marks that set it apart.
+leaveIsolatesOutOfCopiedText();
 
 export default i18n;

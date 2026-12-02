@@ -141,7 +141,10 @@ jest.mock("../../../UI/Utils/Translation", () => {
   };
 });
 
-import CloudChangesTable from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudChangesTable";
+import CloudChangesTable, {
+  CLOUD_CHANGE_BY_CONTENT_CLASS_NAME,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudChangesTable";
+import { TABLE_WRAP_CELL_MIN_WIDTH_CLASS_NAME } from "../../../UI/Components/Table/TableLayout";
 import {
   CLOUD_CHANGES_BY_COLUMN_ID,
   CLOUD_CHANGE_AI_ACTOR_TEST_ID,
@@ -721,7 +724,7 @@ describe("the line under a change OneUptime AI made", () => {
     const logs: HTMLElement = within(line).getByTestId(
       `${CLOUD_CHANGE_AI_LINE_TEST_ID}-logs`,
     );
-    expect(logs).toHaveTextContent("AI Logs");
+    expect(logs).toHaveTextContent("AI Activity");
     expect(logs.closest("a")).toHaveAttribute(
       "href",
       `${AI_LOGS_ROUTE}#fix-${SUGGESTION_ID}`,
@@ -740,14 +743,14 @@ describe("the line under a change OneUptime AI made", () => {
     ).toBeNull();
     expect(line).not.toHaveTextContent("OneUptime AI");
     expect(line).not.toHaveTextContent("Approved by");
-    expect(rowsOf(line)).toEqual(["Fix for incident INC-42AI Logs"]);
+    expect(rowsOf(line)).toEqual(["Fix for incident INC-42AI Activity"]);
     expect(
       within(line)
         .getAllByRole("link")
         .map((link: HTMLElement): string => {
           return link.textContent || "";
         }),
-    ).toEqual(["Fix for incident INC-42", "AI Logs"]);
+    ).toEqual(["Fix for incident INC-42", "AI Activity"]);
     // No dot between links: where they wrap, none is left at a line's end.
     expect(within(line).queryByText("·")).toBeNull();
     expect(
@@ -760,7 +763,7 @@ describe("the line under a change OneUptime AI made", () => {
 
     expect(rowsOf(line)).toEqual([
       "OneUptime AI·Approved by Maya Chen",
-      "Fix for incident INC-42AI Logs",
+      "Fix for incident INC-42AI Activity",
     ]);
 
     const mark: HTMLElement = within(line).getByTestId(
@@ -813,7 +816,7 @@ describe("the line under a change OneUptime AI made", () => {
     ).toBeNull();
     expect(rowsOf(line)).toEqual([
       "OneUptime AI",
-      "Fix for an incidentAI Logs",
+      "Fix for an incidentAI Activity",
     ]);
   });
 
@@ -854,7 +857,7 @@ describe("the line under a change OneUptime AI made", () => {
       fix: null,
     });
 
-    expect(rowsOf(line)).toEqual(["OneUptime AI", "AI Logs"]);
+    expect(rowsOf(line)).toEqual(["OneUptime AI", "AI Activity"]);
     expect(
       within(line)
         .getByTestId(`${CLOUD_CHANGE_AI_LINE_TEST_ID}-logs`)
@@ -915,7 +918,7 @@ describe("the line under a change OneUptime AI made", () => {
       expect(withoutIsolateMarks(line.textContent || "")).toContain(
         own["Fix for incident {{number}}"]!.replace("{{number}}", "INC-42"),
       );
-      expect(line).toHaveTextContent(own["AI Logs"]!);
+      expect(line).toHaveTextContent(own["AI Activity"]!);
       expect(line).not.toHaveTextContent("Fix for incident");
       expect(line).not.toHaveTextContent("Approved by");
 
@@ -1181,6 +1184,37 @@ describe("an account's Changes, with OneUptime AI's change beside a person's", (
     return screen.getByText(text).closest("tr") as HTMLElement;
   }
 
+  /*
+   * #5704's review: at 1280 pixels in German, the By column's 10rem floor
+   * (a wrapping column's) held the table 16 pixels past its card. Its
+   * cells wrap or cut on their own, so it gives way to 7rem.
+   */
+  test("who made a change gives way before the table scrolls: a 7rem floor, not a wrapping column's 10rem", async () => {
+    await mountChanges();
+
+    expect(CLOUD_CHANGE_BY_CONTENT_CLASS_NAME).toBe("min-w-[7rem]");
+    expect(TABLE_WRAP_CELL_MIN_WIDTH_CLASS_NAME).toBe("min-w-[10rem]");
+
+    const person: HTMLElement = within(
+      rowOf("ecs:UpdateService on checkout-api (by hand)"),
+    ).getByTestId("cloud-change-actor");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`${CLOUD_CHANGE_AI_ACTOR_TEST_ID}-approval`),
+      ).toBeInTheDocument();
+    });
+    const ai: HTMLElement = screen.getByTestId(CLOUD_CHANGE_AI_ACTOR_TEST_ID);
+
+    for (const cellContent of [person, ai]) {
+      const content: HTMLElement = cellContent.closest("td")!
+        .firstElementChild as HTMLElement;
+      const classes: Array<string> = content.className.split(/\s+/);
+
+      expect(classes).toContain(CLOUD_CHANGE_BY_CONTENT_CLASS_NAME);
+      expect(classes).not.toContain(TABLE_WRAP_CELL_MIN_WIDTH_CLASS_NAME);
+    }
+  });
+
   test("OneUptime AI's change says so and links its fix; the person's is as it was", async () => {
     await mountChanges();
 
@@ -1206,7 +1240,7 @@ describe("an account's Changes, with OneUptime AI's change beside a person's", (
     const line: HTMLElement = within(ai).getByTestId(
       CLOUD_CHANGE_AI_LINE_TEST_ID,
     );
-    expect(line.textContent).toBe("Fix for incident INC-42AI Logs");
+    expect(line.textContent).toBe("Fix for incident INC-42AI Activity");
     expect(within(ai).queryByTestId("cloud-change-actor")).toBeNull();
 
     const person: HTMLElement = rowOf(

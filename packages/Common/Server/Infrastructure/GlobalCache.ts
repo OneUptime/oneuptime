@@ -1,4 +1,6 @@
 import logger from "../Utils/Logger";
+import Telemetry from "../Utils/Telemetry";
+import AppMetrics from "../Utils/Telemetry/AppMetrics";
 import Redis, { ClientType } from "./Redis";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -6,9 +8,19 @@ import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConn
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 
-type CacheSetOptions = {
+export type CacheSetOptions = {
   expiresInSeconds: number;
 };
+
+export type CacheStringEntry = {
+  key: string;
+  value: string;
+  expiresInSeconds?: number | undefined;
+};
+
+const SET_STRING_IF_CHANGED_SCRIPT: string =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 " +
+  "else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end";
 
 /*
  * No @CaptureSpan here. Each method is one round trip to Valkey, and that
@@ -18,6 +30,53 @@ type CacheSetOptions = {
  * TelemetryUtil), hundreds a batch.
  */
 export default abstract class GlobalCache {
+  private static recordCacheMetric(
+    outcome: "hit" | "miss" | "error",
+    count: number = 1,
+  ): void {
+    if (count <= 0) {
+      return;
+    }
+
+    try {
+      if (
+        typeof Telemetry.isMetricsEnabled === "function" &&
+        Telemetry.isMetricsEnabled() &&
+        typeof AppMetrics.getCacheRequestCounter === "function"
+      ) {
+        AppMetrics.getCacheRequestCounter().add(count, {
+          "cache.tier": "redis",
+          outcome,
+        });
+      }
+    } catch {
+      // Metrics must never break cache reads.
+    }
+  }
+
+  private static formatKey(namespace: string, key: string): string {
+    return namespace ? `${namespace}-${key}` : key;
+  }
+
+  private static assertPipelineResults(
+    results: Array<[Error | null, unknown]> | null,
+  ): Array<[Error | null, unknown]> {
+    if (!results) {
+      throw new DatabaseNotConnectedException(
+        "Cache pipeline did not return results.",
+      );
+    }
+
+    for (const entry of results) {
+      const err: Error | null = entry[0];
+
+      if (err) {
+        throw err;
+      }
+    }
+
+    return results;
+  }
   public static async getJSONObject(
     namespace: string,
     key: string,
@@ -88,12 +147,43 @@ export default abstract class GlobalCache {
     return json;
   }
 
+  /*
+   * getJSONObject for several keys of one namespace, in a single round trip
+   * (MGET). The result is positional: one entry per requested key, null
+   * where the key holds nothing or what it holds does not parse, as
+   * getJSONObject answers for each. A key that holds a JSON array throws, as
+   * it does there.
+   */
+  public static async getJSONObjects(
+    namespace: string,
+    keys: Array<string>,
+  ): Promise<Array<JSONObject | null>> {
+    const values: Array<string | null> = await this.getStrings(namespace, keys);
+
+    return values.map((value: string | null): JSONObject | null => {
+      const json: JSONArray | JSONObject | null =
+        this.parseJSONArrayOrObject(value);
+
+      if (json && Array.isArray(json)) {
+        throw new BadDataException(
+          "A cached value is a list where an object was expected. Clear it from the cache and try again.",
+        );
+      }
+
+      return json;
+    });
+  }
+
   private static async getJSONArrayOrObject(
     namespace: string,
     key: string,
   ): Promise<JSONObject | JSONArray | null> {
-    const value: string | null = await this.getString(namespace, key);
+    return this.parseJSONArrayOrObject(await this.getString(namespace, key));
+  }
 
+  private static parseJSONArrayOrObject(
+    value: string | null,
+  ): JSONObject | JSONArray | null {
     if (!value) {
       return null;
     }
@@ -125,15 +215,25 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
+      this.recordCacheMetric("error");
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const value: string | null = await client?.get(`${namespace}-${key}`);
+    let value: string | null;
+
+    try {
+      value = await client?.get(`${namespace}-${key}`);
+    } catch (err) {
+      this.recordCacheMetric("error");
+      throw err;
+    }
 
     if (!value) {
+      this.recordCacheMetric("miss");
       return null;
     }
 
+    this.recordCacheMetric("hit");
     return value;
   }
 
@@ -153,19 +253,46 @@ export default abstract class GlobalCache {
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
+      this.recordCacheMetric("error", keys.length);
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const values: Array<string | null> = await client.mget(
-      keys.map((key: string) => {
-        return `${namespace}-${key}`;
-      }),
+    let values: Array<string | null>;
+
+    try {
+      values = await client.mget(
+        keys.map((key: string) => {
+          return `${namespace}-${key}`;
+        }),
+      );
+    } catch (err) {
+      this.recordCacheMetric("error", keys.length);
+      throw err;
+    }
+
+    let hits: number = 0;
+    let misses: number = 0;
+
+    const results: Array<string | null> = keys.map(
+      (_key: string, index: number) => {
+        const value: string | null | undefined = values[index];
+        if (value) {
+          hits++;
+          return value;
+        }
+        misses++;
+        return null;
+      },
     );
 
-    return keys.map((_key: string, index: number) => {
-      const value: string | null | undefined = values[index];
-      return value ? value : null;
-    });
+    if (hits > 0) {
+      this.recordCacheMetric("hit", hits);
+    }
+    if (misses > 0) {
+      this.recordCacheMetric("miss", misses);
+    }
+
+    return results;
   }
 
   public static async setJSON(
@@ -203,7 +330,57 @@ export default abstract class GlobalCache {
      * keys (e.g. otel-maintenance-fence) a TTL-less key never expires
      * and permanently suppresses the work it gates.
      */
-    await client.set(`${namespace}-${key}`, value, "EX", expiresInSeconds);
+    await client.set(
+      this.formatKey(namespace, key),
+      value,
+      "EX",
+      expiresInSeconds,
+    );
+  }
+
+  /*
+   * Write several keys of one namespace in a single pipelined round trip
+   * (each atomic SET ... EX). Empty input short-circuits before touching
+   * Redis; a single entry delegates to setString without pipeline overhead.
+   */
+  public static async setStrings(
+    namespace: string,
+    entries: Array<CacheStringEntry>,
+    options?: CacheSetOptions,
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+
+    const defaultExpiresInSeconds: number =
+      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+
+    if (entries.length === 1) {
+      const only: CacheStringEntry = entries[0]!;
+      await this.setString(namespace, only.key, only.value, {
+        expiresInSeconds: only.expiresInSeconds ?? defaultExpiresInSeconds,
+      });
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected.");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const entry of entries) {
+      pipeline.set(
+        this.formatKey(namespace, entry.key),
+        entry.value,
+        "EX",
+        entry.expiresInSeconds ?? defaultExpiresInSeconds,
+      );
+    }
+
+    this.assertPipelineResults(await pipeline.exec());
   }
 
   /*
@@ -287,15 +464,68 @@ export default abstract class GlobalCache {
       options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
 
     const result: unknown = await client.eval(
-      "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 " +
-        "else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end",
+      SET_STRING_IF_CHANGED_SCRIPT,
       1,
-      `${namespace}-${key}`,
+      this.formatKey(namespace, key),
       value,
       String(expiresInSeconds),
     );
 
     return result === 1;
+  }
+
+  /*
+   * Pipelined compare-and-claim for several keys in one round trip. The
+   * returned boolean array is positional: true where the key changed (and
+   * was updated atomically), false where it already held `entry.value`.
+   * Each command declares only its own KEYS[1], staying Redis Cluster safe.
+   */
+  public static async setStringsIfChanged(
+    namespace: string,
+    entries: Array<CacheStringEntry>,
+    options?: CacheSetOptions,
+  ): Promise<Array<boolean>> {
+    if (entries.length === 0) {
+      return [];
+    }
+
+    const defaultExpiresInSeconds: number =
+      options?.expiresInSeconds ?? OneUptimeDate.getSecondsInDays(30);
+
+    if (entries.length === 1) {
+      const only: CacheStringEntry = entries[0]!;
+      return [
+        await this.setStringIfChanged(namespace, only.key, only.value, {
+          expiresInSeconds: only.expiresInSeconds ?? defaultExpiresInSeconds,
+        }),
+      ];
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected.");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const entry of entries) {
+      pipeline.eval(
+        SET_STRING_IF_CHANGED_SCRIPT,
+        1,
+        this.formatKey(namespace, entry.key),
+        entry.value,
+        String(entry.expiresInSeconds ?? defaultExpiresInSeconds),
+      );
+    }
+
+    const results: Array<[Error | null, unknown]> = this.assertPipelineResults(
+      await pipeline.exec(),
+    );
+
+    return entries.map((_entry: CacheStringEntry, index: number): boolean => {
+      return results[index]?.[1] === 1;
+    });
   }
 
   /*
@@ -540,11 +770,16 @@ export default abstract class GlobalCache {
    * callers that may take all of them can count against the same key, and
    * the ones refused at the lower limit do not use up what the others still
    * may take.
+   *
+   * `by` adds more than one at once, all or nothing: refused - adding
+   * nothing - when the counter would go past limit. What several units
+   * claimed together need (an on-call fire drill's tests, #7012), where one
+   * add at a time could take some of them and be refused the rest.
    */
   public static async incrementIfBelow(
     namespace: string,
     key: string,
-    options: CacheSetOptions & { limit: number },
+    options: CacheSetOptions & { limit: number; by?: number | undefined },
   ): Promise<number | null> {
     const client: ClientType | null = Redis.getClient();
 
@@ -552,17 +787,34 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    const result: unknown = await client.eval(
-      "local current = tonumber(redis.call('GET', KEYS[1]) or '0') " +
-        "if current >= tonumber(ARGV[1]) then return -1 end " +
-        "local count = redis.call('INCR', KEYS[1]) " +
-        "if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end " +
-        "return count",
-      1,
-      `${namespace}-${key}`,
-      String(Math.floor(options.limit)),
-      String(options.expiresInSeconds),
-    );
+    const by: number = Math.max(1, Math.floor(options.by || 1));
+
+    const result: unknown =
+      by === 1
+        ? await client.eval(
+            "local current = tonumber(redis.call('GET', KEYS[1]) or '0') " +
+              "if current >= tonumber(ARGV[1]) then return -1 end " +
+              "local count = redis.call('INCR', KEYS[1]) " +
+              "if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end " +
+              "return count",
+            1,
+            `${namespace}-${key}`,
+            String(Math.floor(options.limit)),
+            String(options.expiresInSeconds),
+          )
+        : await client.eval(
+            "local current = tonumber(redis.call('GET', KEYS[1]) or '0') " +
+              "local by = tonumber(ARGV[3]) " +
+              "if current + by > tonumber(ARGV[1]) then return -1 end " +
+              "local count = redis.call('INCRBY', KEYS[1], by) " +
+              "if count == by then redis.call('EXPIRE', KEYS[1], ARGV[2]) end " +
+              "return count",
+            1,
+            `${namespace}-${key}`,
+            String(Math.floor(options.limit)),
+            String(options.expiresInSeconds),
+            String(by),
+          );
 
     const count: number = Number(result);
 
@@ -643,6 +895,80 @@ export default abstract class GlobalCache {
       throw new DatabaseNotConnectedException("Cache is not connected");
     }
 
-    await client.del(`${namespace}-${key}`);
+    await client.del(this.formatKey(namespace, key));
+  }
+
+  /*
+   * Delete several keys of one namespace in a single pipelined round trip.
+   * Issues individual pipelined DELs (rather than multi-key DEL) so the call
+   * stays safe on Redis Cluster across hash slots.
+   */
+  public static async deleteKeys(
+    namespace: string,
+    keys: Array<string>,
+  ): Promise<void> {
+    if (keys.length === 0) {
+      return;
+    }
+
+    if (keys.length === 1) {
+      await this.deleteKey(namespace, keys[0]!);
+      return;
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected.");
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const key of keys) {
+      pipeline.del(this.formatKey(namespace, key));
+    }
+
+    this.assertPipelineResults(await pipeline.exec());
+  }
+
+  /*
+   * Check existence of several keys in a single pipelined round trip.
+   * Positional result: true where EXISTS answered 1, false otherwise.
+   * Passing an empty namespace checks the raw keys verbatim.
+   */
+  public static async existsMany(
+    namespace: string,
+    keys: Array<string>,
+  ): Promise<Array<boolean>> {
+    if (keys.length === 0) {
+      return [];
+    }
+
+    const client: ClientType | null = Redis.getClient();
+
+    if (!client || !Redis.isConnected()) {
+      throw new DatabaseNotConnectedException("Cache is not connected.");
+    }
+
+    if (keys.length === 1) {
+      const exists: number = await client.exists(
+        this.formatKey(namespace, keys[0]!),
+      );
+      return [exists === 1];
+    }
+
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const key of keys) {
+      pipeline.exists(this.formatKey(namespace, key));
+    }
+
+    const results: Array<[Error | null, unknown]> = this.assertPipelineResults(
+      await pipeline.exec(),
+    );
+
+    return keys.map((_key: string, index: number): boolean => {
+      return Number(results[index]?.[1]) === 1;
+    });
   }
 }

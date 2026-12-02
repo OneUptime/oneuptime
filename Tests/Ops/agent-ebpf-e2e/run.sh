@@ -33,6 +33,11 @@
 #        chart's receiver settings, run by docker in the HOST's root PID
 #        namespace and pointed at the apps node's traces_ctx_v1 pin (through
 #        /proc/<node>/root). It reads, never writes, and is removed afterwards.
+#        The chart's own profiler pods, whose exports PR-3 counts, resolve on
+#        kind only a process whose PID is the same number in the node as in
+#        the host (on arm64 they drop the samples of the rest), so the apps
+#        node gets one: apps/same-pid.pl, the node's shell in a busy loop at
+#        nice 19, started with clone3's set_tid.
 #   k3s -- k3s installed on the (throwaway, Linux) host itself: hostPID pods
 #        are in the root PID namespace and bpffs is the host's own, as on a
 #        real node, so the chart's own profiler is the one checked. For CI
@@ -89,6 +94,12 @@ REL=e2e
 FULL="${REL}-kubernetes-agent"
 HOST_PROFILER_NAME="${CLUSTER}-host-profiler"
 HOST_PROFILER_STARTED=false
+# In the apps node (apps/same-pid.pl): its script, what it reports, and what
+# perl says on stderr (a script it could not start writes nothing itself).
+SAME_PID_SCRIPT=/tmp/same-pid.pl
+SAME_PID_FILE=/tmp/same-pid.txt
+SAME_PID_ERR=/tmp/same-pid.err
+SAME_PID_STARTED=false
 CREATED=false
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "${OUT}/run.log" >&2; }
@@ -122,12 +133,62 @@ wait_for() { # wait_for <seconds> <kubectl args...>: kubectl ... --timeout=<what
   return 1
 }
 # A workload that never got Ready: nothing downstream of it measures
-# anything, so stop, with what its pods say (e.g. the app's npm install).
+# anything, so stop, with what its pods say (e.g. the app's npm install), what
+# Kubernetes saw (a probe's own error is only in the events), and what the
+# container runtime and the kernel saw (#6184: on k3s under ubuntu-26.04 a
+# container ran, logged nothing and answered no exec probe). Gathered with
+# set -e off, so one failing look never hides the rest.
 not_ready() { # not_ready <namespace> <deploy/name>
   local f="${OUT}/not-ready-$1.txt"
-  kubectl --kubeconfig "${KC}" --request-timeout=60s -n "$1" describe pods >"$f" 2>&1 || true
-  kubectl --kubeconfig "${KC}" --request-timeout=60s -n "$1" logs "$2" --all-containers --prefix >>"$f" 2>&1 || true
-  die "$2 in namespace $1 is not Ready; its pods are described in $f"
+  (
+    set +e
+    not_ready_facts "$1" "$2"
+  ) >"$f" 2>&1
+  die "$2 in namespace $1 is not Ready; what its pods, Kubernetes, the runtime and the kernel said is in $f"
+}
+not_ready_facts() { # not_ready_facts <namespace> <deploy/name>
+  local kc=(kubectl --kubeconfig "${KC}" --request-timeout=60s -n "$1") probe node
+  local -a argv
+  echo "=== kubectl describe pods"
+  "${kc[@]}" describe pods
+  echo "=== events"
+  "${kc[@]}" get events --sort-by=.lastTimestamp -o wide
+  echo "=== logs of $2"
+  "${kc[@]}" logs "$2" --all-containers --prefix --timestamps
+  echo "=== kubectl exec $2 -- true"
+  timeout 60 "${kc[@]}" exec "$2" -- true
+  echo "exit $?"
+  probe="$("${kc[@]}" get "$2" -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.exec.command}')"
+  if [ -n "${probe}" ]; then
+    mapfile -t argv < <(printf '%s' "${probe}" | python3 -I -c 'import json, sys; print("\n".join(json.load(sys.stdin)))')
+    echo "=== its readiness probe, by hand: ${argv[*]}"
+    timeout 60 "${kc[@]}" exec "$2" -- "${argv[@]}"
+    echo "exit $?"
+  fi
+  for node in ${NODES}; do
+    echo "=== ${node}: the runtime's containers in namespace $1"
+    node_sh "${node}" "NS='$1' CRICTL='$(crictl_cmd)'; $(cat "${HERE}/container-facts.sh")"
+  done
+  # Every exec, the readiness probes' included, logs a change_onexec AUDIT line
+  # on ubuntu-26.04: two each probe, so a tail of them alone pushed the lines
+  # from when a container started out of the capture. They are counted, and
+  # the rest kept from the first.
+  echo "=== kernel messages (AppArmor, seccomp, audit, oops)"
+  echo "change_onexec lines: $(sudo dmesg | grep -c 'operation="change_onexec"')"
+  sudo dmesg | grep -iE 'apparmor|audit|denied|seccomp|segfault|oops|call trace' |
+    grep -v 'operation="change_onexec"' | head -n 300
+  case "${PLATFORM}" in
+    k3s)
+      echo "=== k3s's journal"
+      sudo journalctl -u k3s --no-pager -n 300
+      ;;
+    kind)
+      for node in ${NODES}; do
+        echo "=== ${node}: containerd's journal"
+        node_sh "${node}" "journalctl -u containerd --no-pager -n 200"
+      done
+      ;;
+  esac
 }
 h() { helm --kubeconfig "${KC}" "$@"; }
 retry() { # retry <attempts> <cmd...>
@@ -148,7 +209,10 @@ node_sh() { # node_sh <node> <shell command>: run on the node, as root
     k3s) sudo sh -c "$2" ;;
   esac
 }
-node_fetch() { # node_fetch <node> <path on node> <local file>
+# node_fetch <node> <path on node> <local file>. Not for a path under /tmp or
+# /run: KinD mounts a tmpfs there, which `docker cp` cannot reach (node_sh's
+# cat can).
+node_fetch() {
   case "${PLATFORM}" in
     kind) docker cp "$1:$2" "$3" ;;
     k3s) sudo cat "$2" >"$3" ;;
@@ -196,13 +260,43 @@ platform_up() {
   esac
 }
 
+# kind imports an image with `ctr images import --all-platforms`, which needs
+# every platform the image's index names. Docker's containerd image store (the
+# default since Docker 29; ubuntu-latest had 29.4.2 on 2026-11-06) saves a
+# pulled multi-platform image's whole index but holds only this machine's
+# platform, so `kind load docker-image` failed on the first one it lacked:
+# "ctr: content digest sha256:...: not found" (#6180). An archive of this
+# machine's platform alone loads on either image store: a Docker without
+# `save --platform` (before 28) has the classic store, which saves one anyway.
+# Its help is read whole, not piped to grep -q: under pipefail a grep that
+# stops early can fail the pipe.
+save_image_for_nodes() { # save_image_for_nodes <image> <archive>
+  local help
+  help="$(docker image save --help 2>&1)"
+  case "${help}" in
+    *--platform*)
+      docker image save --platform "$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" \
+        -o "$2" "$1"
+      ;;
+    *) docker image save -o "$2" "$1" ;;
+  esac
+}
+kind_load_image() { # kind_load_image <image>
+  local archive status=0
+  archive="$(mktemp "${TMPDIR:-/tmp}/agent-ebpf-e2e-image.XXXXXX")" || return 1
+  save_image_for_nodes "$1" "${archive}" &&
+    kind load image-archive --name "${CLUSTER}" "${archive}" || status=$?
+  rm -f "${archive}"
+  return "${status}"
+}
+
 platform_load_images() {
   local img
   case "${PLATFORM}" in
     kind)
       for img in ${ALL_IMAGES}; do
         log "loading ${img} into the KinD nodes"
-        retry 3 kind load docker-image --name "${CLUSTER}" "${img}" >>"${OUT}/image-load.log" 2>&1 ||
+        retry 3 kind_load_image "${img}" >>"${OUT}/image-load.log" 2>&1 ||
           die "kind load ${img} failed"
       done
       ;;
@@ -371,6 +465,26 @@ for i in $(seq 1 60); do
   case "${obi_log}" in *'Script successfully injected'*) break ;; esac
   sleep 5
 done
+if [ "${PLATFORM}" = kind ] && [ "${PROFILING}" = true ]; then
+  # The same-PID process (apps/same-pid.pl, and the top of this file): one
+  # process in the apps node whose PID there is its PID in the host's root
+  # namespace, as every process's is on a real node, so the chart's profiler
+  # on that node resolves it and PR-3 checks the export path with the samples
+  # of a process it can see. Started before the warmup, so the profiler has
+  # synchronized it before the load; stopped after the flush. Its files go
+  # through the node's shell, never `docker cp`: KinD mounts a tmpfs on the
+  # node's /tmp, which `docker cp` cannot reach (a copy in exits 0 and the
+  # node sees no file; a copy out finds none).
+  node_sh "${APPS_NODE}" "kill \$(sed -n 's/^samePid=//p' ${SAME_PID_FILE} 2>/dev/null) 2>/dev/null; rm -f ${SAME_PID_FILE} ${SAME_PID_ERR}" || true
+  docker exec -i "${APPS_NODE}" sh -c "cat >${SAME_PID_SCRIPT}" <"${HERE}/apps/same-pid.pl"
+  docker exec -d "${APPS_NODE}" sh -c "exec perl ${SAME_PID_SCRIPT} $((WARMUP + LOAD_SECONDS + FLUSH + 900)) ${SAME_PID_FILE} 2>${SAME_PID_ERR}"
+  SAME_PID_STARTED=true
+  for i in $(seq 1 30); do
+    node_sh "${APPS_NODE}" "test -s ${SAME_PID_FILE}" && break
+    sleep 1
+  done
+  log "same-PID process: $(node_sh "${APPS_NODE}" "cat ${SAME_PID_FILE} 2>/dev/null || { echo none; cat ${SAME_PID_ERR}; }" 2>/dev/null | tr '\n' ' ')"
+fi
 if [ "${PLATFORM}" = kind ] && [ "${PROFILING}" = true ] && [ "${HOST_PROFILER}" = true ]; then
   # The root-namespace profiler (see the top of this file): the chart's own
   # receiver settings (configmap-profiling.yaml as rendered), with the pin
@@ -448,6 +562,17 @@ k -n loadgen logs job/loadgen >"${OUT}/loadgen.log" 2>&1 || true
 tail -1 "${OUT}/loadgen.log" | tee -a "${OUT}/run.log" >&2
 log "flush ${FLUSH}s"
 sleep "${FLUSH}"
+if [ "${SAME_PID_STARTED}" = true ]; then
+  node_sh "${APPS_NODE}" "kill \$(sed -n 's/^samePid=//p' ${SAME_PID_FILE} 2>/dev/null) 2>/dev/null" || true
+  # same-pid.pl adds how the process ended once it has seen it go.
+  for i in $(seq 1 10); do
+    node_sh "${APPS_NODE}" "grep -q '^ended=' ${SAME_PID_FILE}" 2>/dev/null && break
+    sleep 1
+  done
+  # Read through the node's shell, as it was written (a tmpfs; see above).
+  node_sh "${APPS_NODE}" "cat ${SAME_PID_FILE}" >"${OUT}/same-pid.txt" 2>/dev/null ||
+    echo "error=same-pid.pl wrote nothing; perl said: $(node_sh "${APPS_NODE}" "head -c 300 ${SAME_PID_ERR}" 2>/dev/null | tr '\n' ' ')" >"${OUT}/same-pid.txt"
+fi
 if [ "${HOST_PROFILER_STARTED}" = true ]; then
   docker stop -t 30 "${HOST_PROFILER_NAME}" >/dev/null 2>&1 || true
   docker logs "${HOST_PROFILER_NAME}" >"${OUT}/host-profiler/profiler.log" 2>&1 || true

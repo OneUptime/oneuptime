@@ -9,9 +9,12 @@ concurrency:
 
 on:
   pull_request:
-  push:
-    branches:
-      - master
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
 
 
 # Every job below runs at least one `npm install`. `cache: npm` keyed on every
@@ -137,6 +140,9 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package-lock.json'
       - uses: actions/setup-go@v5
+        with:
+          go-version-file: agents/InfrastructureAgent/go.mod
+          cache-dependency-path: agents/InfrastructureAgent/go.sum
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install
         with:
@@ -337,9 +343,11 @@ jobs:
       # What a visitor downloads before a public page can draw - the sign-in
       # and sign-up pages, a status page and a public dashboard - held to a
       # ceiling per page (packages/Common/Scripts/first-load-budgets.js,
-      # issue #5608). It builds the three frontends for production, a few
-      # seconds each, and needs every one installed above.
-      - name: Check the public pages' first-load budgets
+      # issue #5608), and one copy of each package a frontend's code imports
+      # in each of the five frontends' bundles (issue #9335). It builds the
+      # five for production, a few seconds each, and needs every one
+      # installed above.
+      - name: Check the public pages' first-load budgets and the frontends' single copies
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: node packages/Common/Scripts/first-load-budgets.js

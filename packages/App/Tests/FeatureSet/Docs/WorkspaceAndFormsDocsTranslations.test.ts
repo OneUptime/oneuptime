@@ -46,7 +46,9 @@ import {
   REMEDIATION_CHAT_WORDS,
 } from "Common/Server/Utils/AutoRemediation/RemediationChatWords";
 import SlackIncidentActions from "Common/Server/Utils/Workspace/Slack/Actions/Incident";
+import { PUBLIC_NOTE_APPROVAL_CHAT_WORDS } from "Common/Server/Utils/Workspace/WorkspacePublicNoteApproval";
 import { WORKSPACE_AFFECTED_RESOURCES_TEXT } from "Common/Server/Utils/Workspace/WorkspaceAffectedResources";
+import { WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT } from "Common/Server/Utils/Workspace/WorkspaceIncidentSubscriberNotification";
 import WorkspaceActionAuthorization from "Common/Server/Utils/Workspace/WorkspaceActionAuthorization";
 import {
   FORM_FAVICON_NOT_FOUND_MESSAGE,
@@ -66,6 +68,7 @@ import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import { isPermissionTitleKeptInEnglish } from "./DocsRoleNames";
+import { drawnStepName } from "./DocsWorkflowStepNames";
 
 /*
  * Docs overhaul task 19: the Slack, Microsoft Teams and Video Calls pages,
@@ -177,6 +180,18 @@ const FIX_MESSAGE_BUTTONS: Array<string> = [
 ];
 
 /*
+ * A public note's approval message - Slack's, and Microsoft Teams' card of
+ * it - and the question the form its Reject opens asks, as the server
+ * writes them, in English (PUBLIC_NOTE_APPROVAL_CHAT_WORDS).
+ */
+const PUBLIC_NOTE_APPROVAL_CHAT: Array<string> = [
+  PUBLIC_NOTE_APPROVAL_CHAT_WORDS.approve,
+  PUBLIC_NOTE_APPROVAL_CHAT_WORDS.approveAndPublish,
+  PUBLIC_NOTE_APPROVAL_CHAT_WORDS.reject,
+  PUBLIC_NOTE_APPROVAL_CHAT_WORDS.rejectReasonLabel,
+];
+
+/*
  * An incident's message - Slack's, and Microsoft Teams' card of it - and its
  * menu, as the apps draw them, in English (WORKSPACE_INCIDENT_BUTTONS,
  * without the emoji).
@@ -198,10 +213,12 @@ const SEEDED_INCIDENT_ROLES: Array<string> = ["Incident Commander"];
 /*
  * The fields of the chats' Declare Incident forms that the pages name, as
  * the server writes them for Slack's modal and Microsoft Teams' card, in
- * English (WORKSPACE_AFFECTED_RESOURCES_TEXT).
+ * English (WORKSPACE_AFFECTED_RESOURCES_TEXT, and the box beside which the
+ * forms ask about status page subscribers, WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT).
  */
 const INCIDENT_FORM_FIELDS: Array<string> = [
   WORKSPACE_AFFECTED_RESOURCES_TEXT.label,
+  WORKSPACE_NOTIFY_SUBSCRIBERS_TEXT.box,
 ];
 
 /*
@@ -213,9 +230,15 @@ const TEAMS_CONNECT_BUTTON: Array<string> = ["Connect Microsoft Teams account"];
 
 /*
  * The form a page from the chat opens - Slack's modal, Microsoft Teams'
- * card - as the server titles it, in English (SlackPageActions.FORM_TITLE).
+ * card - as the server titles it, in English (SlackPageActions.FORM_TITLE),
+ * and its Page them as choice, as the server words it
+ * (WORKSPACE_PAGE_FORM_TEXT).
  */
-const PAGE_FORM: Array<string> = ["Page someone"];
+const PAGE_FORM: Array<string> = [
+  "Page someone",
+  "Page them as",
+  "Observers: keep them informed",
+];
 
 // Slack's own controls and the app's shortcuts, by the names Slack shows.
 const SLACK_CONTROLS: Array<string> = [
@@ -352,6 +375,7 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Growth",
     ...CHAT_BUTTONS,
     ...FIX_MESSAGE_BUTTONS,
+    ...PUBLIC_NOTE_APPROVAL_CHAT,
     ...INCIDENT_MESSAGE_BUTTONS,
     ...INCIDENT_FORM_FIELDS,
     ...SEEDED_INCIDENT_ROLES,
@@ -366,6 +390,7 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Growth",
     ...CHAT_BUTTONS,
     ...FIX_MESSAGE_BUTTONS,
+    ...PUBLIC_NOTE_APPROVAL_CHAT,
     ...INCIDENT_MESSAGE_BUTTONS,
     ...INCIDENT_FORM_FIELDS,
     ...SEEDED_INCIDENT_ROLES,
@@ -381,8 +406,6 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
   [VIDEO]: [...PROVIDER_CONSOLES, ...BRANDS, ...CALL_MESSAGE_BUTTONS],
   [BUILDING]: [],
   [ON_SUBMIT]: [
-    // A workflow component, as the workflow builder names it.
-    "On Create Incident",
     // A state's name as the project stores it.
     "Scheduled",
     // The private note, word for word as the server writes it.
@@ -391,6 +414,15 @@ const KEPT_IN_ENGLISH: Record<string, Array<string>> = {
     "Application Outage",
   ],
   [SHARING]: [...PLANS],
+};
+
+/*
+ * A record step a page names, which the workflow builder draws as the
+ * sentence it was built from, in the reader's words (#8642): a page names it
+ * so (drawnStepName, #8708).
+ */
+const RECORD_STEPS: Record<string, Array<string>> = {
+  [ON_SUBMIT]: ["On Create Incident", "On Create Alert"],
 };
 
 /*
@@ -497,10 +529,15 @@ const COMPOSED_LABELS: Record<string, Record<string, Array<string | null>>> = {
 
 const COMPOSED_SEPARATOR: string = " · ";
 
-// A table's create button: the Dashboard draws it from the row's name.
+/*
+ * A table's create button: the Dashboard draws it from the row's name. The
+ * form's Custom Domains table had one, after its model ("Create Form
+ * Domain"); it opens Add Custom Domain now, a label like any other. An alert
+ * form's alert is made as one created by hand with the Alerts table's
+ * Create Alert button (#10760) - the button, not the permission of that name.
+ */
 const TABLE_CREATE_BUTTONS: Record<string, Array<string>> = {
-  // The form's Custom Domains table, after its model (FormDomain).
-  [SHARING]: ["Create Form Domain"],
+  [ON_SUBMIT]: ["Create Alert"],
 };
 
 // The public form page's labels, by the Accounts locale key it draws them with.
@@ -509,6 +546,11 @@ const ACCOUNTS_LABELS: Record<string, Record<string, string>> = {
     "Start from a template": "form.templateLabel",
     "Submit another response": "form.submitAnother",
     Submit: "common.submit",
+  },
+  // The sign-in page of a form only people who sign in can open (#10249).
+  [SHARING]: {
+    "Forgot password?": "formSignIn.forgotPassword",
+    "Sign Out": "formSignIn.signOut",
   },
 };
 
@@ -520,7 +562,7 @@ const PROSE: Record<string, Array<string>> = {
   [ON_SUBMIT]: [
     // What a submission creates, said in the lead's own sentence.
     "incident",
-    "scheduled maintenance event",
+    "maintenance event",
   ],
 };
 
@@ -536,6 +578,11 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A Slack workspace",
     "The Growth plan on OneUptime Cloud",
     "On a self-hosted server,",
+    // Slack Enterprise organizations: one project in several workspaces.
+    "Which workspace a rule uses.",
+    "A workspace OneUptime was removed from.",
+    "Where OneUptime works.",
+    "A project connected to a single workspace.",
     // Asking everyone to connect.
     "Who gets a message.",
     "What the card says.",
@@ -545,6 +592,10 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // The incident form's Affected Resources, and an alert's own channel.
     "What the incident is about.",
     "In an alert's own channel.",
+    // The incident form's Notify Status Page Subscribers, and its answer.
+    "Status page subscribers.",
+    // Where an incident the form declares starts (#11137).
+    "Where the incident starts.",
     "What a form may name.",
     "Which records.",
     "What Change State offers.",
@@ -572,6 +623,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Paging it.",
     "What Slack needs.",
     "Who may connect one.",
+    "In a Slack Enterprise organization.",
     "Disconnecting.",
     // The app's Home.
     "Your on-call.",
@@ -609,6 +661,10 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // The incident card's Affected Resources, and an alert's own channel.
     "What the incident is about.",
     "In an alert's own channel.",
+    // The incident card's Notify Status Page Subscribers, and its answer.
+    "Status page subscribers.",
+    // Where an incident the card declares starts (#11137).
+    "Where the incident starts.",
     "What a form may name.",
     "Which records.",
     "What Change State offers.",
@@ -658,6 +714,11 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Hidden from status pages.",
     "Declared by nobody.",
     "Its owners are told.",
+    // An alert form's (#10760).
+    "No severity, no alert.",
+    "Its owners are told, once.",
+    "It starts where you say.",
+    "Created by nobody, and not private.",
     "A private note records the submission",
     "Mentions notify nobody.",
     "Images become links.",
@@ -672,7 +733,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Files, per form",
     // Putting a form on a domain of your own: its three steps.
     "Add the domain",
-    "Add its CNAME record",
+    "Add its DNS records",
     "The free SSL certificate is issued automatically",
   ],
 };
@@ -753,7 +814,11 @@ const PUBLIC_PAGE_MESSAGES: Record<string, Array<PublicPageMessage>> = {
     { key: "form.successTitle" },
     { key: "form.reference", values: { reference: "INC-42" } },
   ],
-  [ON_SUBMIT]: [{ key: FormMessage.NoSeverity }],
+  [ON_SUBMIT]: [
+    { key: FormMessage.NoSeverity },
+    // An alert form's, with no severity to give its alerts (#10760).
+    { key: FormMessage.NoAlertSeverity },
+  ],
   [SHARING]: [
     { key: FormMessage.NotAvailable },
     { key: FormMessage.NetworkNotAllowed },
@@ -762,6 +827,8 @@ const PUBLIC_PAGE_MESSAGES: Record<string, Array<PublicPageMessage>> = {
     { key: FormMessage.FormBusy },
     // A form's hourly allowance of files, used up.
     { key: FormMessage.FilesBusy },
+    // Files scanned for malware, and the scanner not answering (#6118).
+    { key: FormMessage.FilesNotChecked },
     { key: FormMessage.SubmissionsUnavailable },
     { key: FormMessage.CaptchaFailed },
     { key: "form.successTitle" },
@@ -780,14 +847,18 @@ const NUMBERS: Record<string, Array<string>> = {
    */
   [SLACK]: ["7", "15", "80", "40"],
   [TEAMS]: ["7", "15", "50", "30"],
-  // And the largest transcript file Add transcript takes, in MB.
-  [VIDEO]: ["40", "30", "5"],
+  /*
+   * And the largest transcript file Add transcript takes, in MB, and the
+   * days Zoom keeps accepting a sign-in made before its app was updated.
+   */
+  [VIDEO]: ["40", "30", "5", "90"],
   [BUILDING]: ["50", "100", "500", "20000", "10000", "512", "128"],
   /*
    * And, for a form's custom domains, how often they are checked, how often
    * a certificate may be reissued, and the port Let's Encrypt checks.
    */
-  [SHARING]: ["429", "503", "15", "24", "80"],
+  // And the days a form's sign-in lasts unused (#10249).
+  [SHARING]: ["429", "503", "15", "24", "80", "30"],
 };
 
 // The products a menu path starts with, by their Products menu key.
@@ -796,7 +867,7 @@ const PRODUCTS_MENU_KEYS: Record<string, string> = {
   Alerts: "alertsTitle",
   "Scheduled Maintenance": "scheduledMaintenanceTitle",
   Monitors: "monitorsTitle",
-  "On-Call Duty": "onCallDutyTitle",
+  "On-Call": "onCallDutyTitle",
 };
 
 const PATH_SEPARATOR: string = " > ";
@@ -1266,6 +1337,7 @@ describe("the lists this test keeps", () => {
       ...PLANS,
       ...CHAT_BUTTONS,
       ...FIX_MESSAGE_BUTTONS,
+      ...PUBLIC_NOTE_APPROVAL_CHAT,
       ...INCIDENT_MESSAGE_BUTTONS,
       ...INCIDENT_FORM_FIELDS,
       ...SEEDED_INCIDENT_ROLES,
@@ -1416,6 +1488,7 @@ describe("the lists this test keeps", () => {
         ...keysOf(ACCOUNTS_LABELS, page),
         ...listed(PROSE, page),
         ...listed(PROSE_LEADS, page),
+        ...listed(RECORD_STEPS, page),
       ];
       const unlisted: Array<string> = boldLabels(englishPage(page)).filter(
         (span: string): boolean => {
@@ -1747,6 +1820,18 @@ describe.each(LANGUAGES)("%s translation", (language: string) => {
       ];
 
       expect(missing).toEqual([]);
+    });
+
+    it("names a record step as this language's workflow builder draws it", () => {
+      const translated: string = readPage(language, entry.page);
+
+      for (const step of listed(RECORD_STEPS, entry.page)) {
+        expect(boldLabels(englishPage(entry.page))).toContain(step);
+        expect({ step, named: true }).toEqual({
+          step,
+          named: translated.includes(`**${drawnStepName(language, step)}**`),
+        });
+      }
     });
 
     it("keeps in English what stays English: roles, permissions, plans, other apps' and consoles' names", () => {

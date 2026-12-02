@@ -36,20 +36,20 @@ Apri **Prodotti → Risorse → Monitoraggio degli utenti reali**. **Tutte le ap
 - **Impostazioni**: **Regole del proprietario**, **Regole etichette** e l'interruttore **Riproduzione delle sessioni** dell'intero progetto.
 - **Avanzato**: **Archiviato**, le applicazioni che hai archiviato.
 
-Il menu laterale di un'applicazione raggruppa le sue pagine così; **Impostazioni**, **Sviluppatori** e **Avanzato** partono chiuse:
+Il menu laterale di un'applicazione raggruppa le sue pagine così; **Sviluppatori** e **Avanzato** partono chiuse:
 
 | Sezione | Pagine |
 | --- | --- |
 | **Base** | **Panoramica**, **Raccomandazioni**, **Documentazione** |
-| **Osservabilità** | **Metriche**, **Registri**, **Tracce**, **Client** |
-| **Riproduzione delle sessioni** | **Riproduzione delle sessioni**, **Flussi utente**, **Utenti delle riproduzioni**, **Integrità**, **Policy di riproduzione**, **Registro degli accessi alle riproduzioni**, **Documentazione** |
-| **Impostazioni** | **Impostazioni** |
-| **Sviluppatori** | **Terraform**, **API**, **CLI**, **Assistenti IA** |
-| **Avanzato** | **Elimina applicazione** |
+| **Osservabilità** | **Metriche**, **Log**, **Tracce**, **Client** |
+| **Analisi del prodotto** | **Utenti**, **Sessioni**, **Eventi**, **Funnel**, **Fidelizzazione degli utenti**, **Flussi utente**, **Impostazioni di analisi** |
+| **Riproduzione delle sessioni** | **Riproduzione delle sessioni**, **Utenti delle riproduzioni**, **Integrità**, **Policy di riproduzione**, **Segnali di frustrazione**, **Log degli accessi alle riproduzioni**, **Documentazione** |
+| **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA** |
+| **Avanzato** | **Impostazioni**, **Log di audit**, **Elimina applicazione** |
 
 ## Come OneUptime riconosce il RUM
 
-La maggior parte delle domande del tipo «la mia app non compare» finisce qui. OneUptime decide, per ogni lotto di telemetria al suo arrivo, in base ai suoi **attributi di risorsa**:
+La maggior parte delle domande del tipo «la mia app non compare» finisce qui. Tutto ciò che invia una chiave **Browser** è RUM del browser, e tutto ciò che invia una chiave **Mobile** è RUM mobile, qualunque cosa dica la sua risorsa. Con qualsiasi altra chiave, OneUptime decide, per ogni lotto di telemetria al suo arrivo, in base ai suoi **attributi di risorsa**:
 
 1. Un lotto la cui risorsa ha `browser.platform`, `browser.language` o un `browser.brands` non vuoto è RUM **browser**.
 2. Altrimenti, un lotto con `device.id` o `device.model.identifier` è RUM **mobile**.
@@ -71,29 +71,30 @@ Gli SDK di backend non impostano mai `browser.*`, `device.id` o `device.model.id
 OneUptime trova l'applicazione tramite `service.name`, senza distinguere maiuscole e minuscole, e la crea quando il progetto non ne ha una. Un nuovo `service.name` avvia una nuova applicazione: tienilo quindi stabile e distingui gli ambienti con un'etichetta anziché con un nuovo nome. [Gestire le applicazioni](/docs/rum/applications) tratta nomi, etichette, proprietari e conservazione.
 
 > [!IMPORTANT]
-> L'SDK OpenTelemetry per browser non aggiunge attributi `browser.*` finché non aggiungi il rilevatore di risorse del browser o li imposti tu. Con il solo `service.name`, la telemetria diventa un servizio backend, non un'applicazione RUM. [Configurazione browser](/docs/rum/browser-setup) mostra entrambi i modi.
+> L'SDK OpenTelemetry per browser non aggiunge attributi `browser.*` finché non aggiungi il rilevatore di risorse del browser o li imposti tu. Inviata con una chiave Browser, la telemetria resta un'applicazione RUM, ma la sua pagina **Client** non elenca alcuna piattaforma; con qualsiasi altra chiave e il solo `service.name`, diventa un servizio backend, non un'applicazione RUM. [Configurazione browser](/docs/rum/browser-setup) mostra entrambi i modi.
 
 ## Cosa ottieni
 
 | Dove | Cosa mostra |
 | --- | --- |
-| **Panoramica** | I riquadri **Caricamenti di pagina**, **Tempo di caricamento della pagina (p95)**, **Eventi**, **Tasso di errore**, **Event duration (p95)**, **Eccezioni**, **Client** e **Sessions recorded**, e grafici di andamento sull'intervallo di tempo che scegli. |
-| **Core Web Vitals** | Una scheda nella panoramica con LCP, INP, CLS, FCP e TTFB, ciascuno valutato secondo le soglie di Google, e l'INP di ogni route di un'app a pagina singola. Vedi [Core Web Vitals](/docs/rum/web-vitals) e [App a pagina singola](/docs/rum/web-vitals#app-a-pagina-singola). |
-| **Metriche**, **Registri**, **Tracce** | Gli explorer della telemetria, limitati a questa applicazione. |
+| **Panoramica** | Per un'app web, i riquadri **Caricamenti di pagina**, **Tempo di caricamento della pagina (p95)**, **Eventi**, **Tasso di errore**, **Durata degli eventi (p95)**, **Eccezioni**, **Client** e **Sessioni registrate**; per un'app mobile, i riquadri **Sessioni**, **Sessioni senza crash** con le sue installazioni senza crash, **Crash**, **ANR**, **Avvii dell'app**, **Avvio a freddo (p95)**, **Frame bloccati** e **Tasso di errore**; e grafici di andamento sull'intervallo di tempo che scegli. |
+| **Core Web Vitals** | Una scheda nella panoramica di un'app web con LCP, INP, CLS, FCP e TTFB, ciascuno valutato secondo le soglie di Google, e l'INP di ogni route di un'app a pagina singola. Vedi [Core Web Vitals](/docs/rum/web-vitals) e [App a pagina singola](/docs/rum/web-vitals#app-a-pagina-singola). |
+| **Metriche**, **Log**, **Tracce** | Gli explorer della telemetria, limitati a questa applicazione. |
 | **Client** | Le piattaforme browser e i modelli di dispositivo su cui l'applicazione è stata usata: un breve elenco per piattaforma, mai una riga per utente. |
+| **Analisi del prodotto** | Utenti attivi, nuovi, di ritorno e inattivi e sessioni per dispositivo, browser, paese e pagina, contati dalle sessioni registrate, e gli eventi che la tua app invia, come andamenti, funnel e fidelizzazione: vedi [Analisi del prodotto](/docs/rum/product-analytics). |
 | **Riproduzione delle sessioni** | Registrazioni di sessioni reali, accanto ai loro errori, tracce e log: vedi [Riproduzione delle sessioni](/docs/telemetry/session-replay). |
-| **Raccomandazioni** | Monitor pronti all'uso per l'applicazione: Core Web Vitals scadenti, richieste fallite, eccezioni del browser e, appena registra, budget della Session Replay. |
+| **Raccomandazioni** | Monitor pronti all'uso adatti all'applicazione: Core Web Vitals scadenti ed eccezioni del browser per un'app web; crash, ANR, avvii a freddo lenti, frame bloccati e un'app che smette di inviare dati per un'app mobile; richieste fallite per entrambe; e, appena registra, budget della Session Replay. |
 
-I conteggi derivano dagli span che la tua strumentazione invia. **Caricamenti di pagina** conta lo span `documentLoad` che la strumentazione di caricamento pagina registra a ogni caricamento completo, quindi un cambio di route dentro un'app a pagina singola non è un caricamento di pagina.
+I conteggi derivano dagli span che la tua strumentazione invia. **Caricamenti di pagina** conta lo span `documentLoad` che la strumentazione di caricamento pagina registra a ogni caricamento completo, quindi un cambio di route dentro un'app a pagina singola non è un caricamento di pagina. I riquadri di un'app mobile contano ciò che [OpenTelemetry Android](/docs/rum/android-setup) invia da solo: le sue sessioni, i crash, gli ANR, gli avvii dell'app e i frame lenti e bloccati.
 
-Un'applicazione mostra **Connesso** finché arriva telemetria e **Disconnesso** dopo 15 minuti senza. Il tempo in cui OneUptime stesso era fermo o stava smaltendo la sua coda di acquisizione non conta in quei 15 minuti.
+Un'applicazione mostra **Riceve dati** finché arriva telemetria e **Nessun traffico recente** dopo 15 minuti senza, il che è normale mentre nessuno usa l'app. Un'applicazione aggiunta a mano mostra **In attesa di dati** finché non arrivano i suoi primi dati. Il tempo in cui OneUptime stesso era fermo o stava smaltendo la sua coda di acquisizione non conta in quei 15 minuti.
 
 ## Per iniziare
 
 :::steps
 ### Creare una chiave di acquisizione
 
-Apri **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione** e fai clic su **Crea chiave di ingestione**. Un'app web ha bisogno di una chiave **Browser**, che funziona solo dalle origini che elenchi. Un'app mobile ha bisogno di una chiave **Server**, perché un SDK mobile non invia l'intestazione `Origin`.
+Apri **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione** e fai clic su **Crea chiave di acquisizione**. Un'app web ha bisogno di una chiave **Browser**, che funziona solo dalle origini che elenchi. Un'app mobile ha bisogno di una chiave **Mobile**, fissata al `service.name` dell'app: viaggia dentro l'app, quindi può inviare solo le tracce, i log, le metriche e le riproduzioni delle sessioni di quell'app.
 
 ### Strumentare la tua app
 

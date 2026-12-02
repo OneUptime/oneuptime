@@ -34,22 +34,30 @@ const access: Dictionary<ColumnAccessControl> =
   playlist.getColumnAccessControlForAllColumns();
 const columns: Dictionary<TableColumnMetadata> = getTableColumns(playlist);
 
+/*
+ * Each list ends with Dashboards' levels (#10289), which follow the
+ * project-wide roles on Dashboards' records: Dashboard Admin makes a
+ * playlist as Project Admin does, Dashboard Viewer plays one as Viewer does.
+ */
 const CREATORS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
   Permission.CreateDashboardPlaylist,
+  Permission.DashboardAdmin,
 ];
 
 const EDITORS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
   Permission.EditDashboardPlaylist,
+  Permission.DashboardAdmin,
 ];
 
 const DELETERS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
   Permission.DeleteDashboardPlaylist,
+  Permission.DashboardAdmin,
 ];
 
 const READERS: Array<Permission> = [
@@ -61,6 +69,9 @@ const READERS: Array<Permission> = [
   Permission.SettingsMember,
   Permission.SettingsViewer,
   Permission.ReadDashboardPlaylist,
+  Permission.DashboardAdmin,
+  Permission.DashboardMember,
+  Permission.DashboardViewer,
 ];
 
 // What the people who set a playlist up write, and everyone who reads it sees.
@@ -149,7 +160,7 @@ describe("DashboardPlaylist: what it is", () => {
 });
 
 describe("DashboardPlaylist: who makes, plays, changes and deletes one", () => {
-  test("project owners and admins, or the playlist permission, make, change and delete playlists", () => {
+  test("Project Owners and Project Admins, or the playlist permission, make, change and delete playlists", () => {
     expect(playlist.getCreatePermissions()).toEqual(CREATORS);
     expect(playlist.getUpdatePermissions()).toEqual(EDITORS);
     expect(playlist.getDeletePermissions()).toEqual(DELETERS);
@@ -212,16 +223,11 @@ describe("DashboardPlaylist: who makes, plays, changes and deletes one", () => {
     }
   });
 
-  test("the project is set once, and who created or deleted it is OneUptime's to write", () => {
+  test("the project is set once, and who created it is OneUptime's to write", () => {
     expect(accessOf("projectId").update).toEqual([]);
     expect(accessOf("project").update).toEqual([]);
 
-    for (const column of [
-      "createdByUser",
-      "createdByUserId",
-      "deletedByUser",
-      "deletedByUserId",
-    ]) {
+    for (const column of ["createdByUser", "createdByUserId"]) {
       expect({ column, create: accessOf(column).create }).toEqual({
         column,
         create: [],

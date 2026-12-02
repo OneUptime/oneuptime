@@ -86,6 +86,69 @@ jest.mock(
   },
 );
 
+/*
+ * OneUptime AI's hold notice (#10353), which reads for itself whether
+ * OneUptime AI holds the case (SecurityCaseAiHoldNotice.test holds what it
+ * does with the answer): a card beside the ones under test, drawn with what
+ * the page hands it, as they are.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/AiResponse/SecurityCaseAiHoldNotice",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: Record<string, unknown>): React.ReactElement => {
+        record("SecurityCaseAiHoldNotice", props);
+        return React.createElement("div", { "data-testid": "ai-hold-notice" });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Matches/SecurityCaseWhyOpenedCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: Record<string, unknown>): React.ReactElement => {
+        record("SecurityCaseWhyOpenedCard", props);
+        return React.createElement("div", { "data-testid": "why-opened" });
+      },
+    };
+  },
+);
+
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Response/SecurityCaseResponsePlanCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: Record<string, unknown>): React.ReactElement => {
+        record("SecurityCaseResponsePlanCard", props);
+        return React.createElement("div", { "data-testid": "response-plan" });
+      },
+    };
+  },
+);
+
+/*
+ * What the case's detections matched, as the Overview reads it once for
+ * the Why card and the Response Plan: answered here with what the calls
+ * name, so a test reads what it was asked for.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/Matches/useSecurityCaseMatches",
+  () => {
+    return {
+      __esModule: true,
+      default: (caseId: unknown, refreshToken: unknown): unknown => {
+        record("useSecurityCaseMatches", { caseId, refreshToken });
+        return MATCHES_STATE;
+      },
+    };
+  },
+);
+
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseFeed",
   () => {
@@ -196,6 +259,19 @@ jest.mock("../../../UI/Components/CustomFields/CustomFieldsDetail", () => {
   };
 });
 
+// The case's line, which reads who opened it and who last changed it itself.
+jest.mock("../../../UI/Components/Detail/RecordActivityLine", () => {
+  return {
+    __esModule: true,
+    default: (props: Record<string, unknown>): React.ReactElement => {
+      record("RecordActivityLine", props);
+      return React.createElement("div", {
+        "data-testid": "record-activity-line",
+      });
+    },
+  };
+});
+
 import SecurityCaseOverviewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/CaseView/Index";
 import SecurityCaseCustomFieldsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/CaseView/CustomFields";
 import SecurityCaseTimelinePage from "../../../../App/FeatureSet/Dashboard/src/Pages/SecurityEvents/CaseView/Timeline";
@@ -213,6 +289,7 @@ import SecurityCaseCustomField from "../../../Models/DatabaseModels/SecurityCase
 import SecurityCaseNote from "../../../Models/DatabaseModels/SecurityCaseNote";
 import SecurityCaseNoteTemplate from "../../../Models/DatabaseModels/SecurityCaseNoteTemplate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import UserUtil from "../../../UI/Utils/User";
 import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePriority";
 import Route from "../../../Types/API/Route";
 import OneUptimeDate from "../../../Types/Date";
@@ -226,8 +303,28 @@ import {
   testPriorityId,
   testStatusId,
 } from "../../Helpers/SecurityCaseValues";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * A read the Overview makes that these tests leave unanswered: the case's
+ * Impact, from the rest of OneUptime (SecurityCaseImpactCard), a card beside
+ * the ones under test. Refused at once, as the network refused it, and taken
+ * as a read the card could not make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/security-case-context/impact"]);
 
 const CASE_ID: string = "20000000-0000-4000-8000-000000000142";
+
+// What the Overview's one read of the case's matches answers in these tests.
+const MATCHES_STATE: {
+  matches: { detections: Array<unknown>; detectionCount: number };
+  error: string;
+  reread: () => void;
+} = {
+  matches: { detections: [], detectionCount: 0 },
+  error: "",
+  reread: (): void => {},
+};
 const PLAYBOOK_ID: string = "24000000-0000-4000-8000-000000000003";
 const NOW: Date = new Date("2026-10-14T12:00:00.000Z");
 
@@ -270,6 +367,8 @@ interface ContextHandlers {
   updateCase: MockFunction;
   runPlaybook: MockFunction;
   requestDelete: MockFunction;
+  requestDeclareIncident: MockFunction;
+  requestClose: MockFunction;
 }
 
 let handlers: ContextHandlers;
@@ -293,6 +392,9 @@ function contextFor(
     runPlaybook:
       handlers.runPlaybook as unknown as SecurityCaseViewContext["runPlaybook"],
     requestDelete: handlers.requestDelete as unknown as () => void,
+    requestDeclareIncident:
+      handlers.requestDeclareIncident as unknown as () => void,
+    requestClose: handlers.requestClose as unknown as () => void,
     ...fields,
   };
 }
@@ -339,6 +441,8 @@ beforeEach(() => {
     updateCase: getJestMockFunction(),
     runPlaybook: getJestMockFunction(),
     requestDelete: getJestMockFunction(),
+    requestDeclareIncident: getJestMockFunction(),
+    requestClose: getJestMockFunction(),
   };
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
 });
@@ -349,6 +453,116 @@ afterEach(() => {
 });
 
 describe("the Overview", () => {
+  /*
+   * Why the case was opened and what to do about it, under its figures
+   * (#9556, #9557): one read of what its detections matched, handed to both.
+   */
+  test("answers why the case was opened, then what to do about it, before OneUptime AI's read", () => {
+    drawPage(
+      <SecurityCaseOverviewPage {...PAGE_PROPS} />,
+      contextFor(buildCase()),
+    );
+
+    const why: HTMLElement = screen.getByTestId("why-opened");
+    const plan: HTMLElement = screen.getByTestId("response-plan");
+    const ai: HTMLElement = screen.getByTestId("ai-card");
+
+    expect(
+      why.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      plan.compareDocumentPosition(ai) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("says whether OneUptime AI holds the case, above its figures, and reads the case again once the hold ends", () => {
+    drawPage(
+      <SecurityCaseOverviewPage {...PAGE_PROPS} />,
+      contextFor(buildCase()),
+    );
+
+    const notice: Record<string, unknown> = lastProps(
+      "SecurityCaseAiHoldNotice",
+    );
+
+    expect(String(notice["caseId"])).toBe(CASE_ID);
+    expect(handlers.refresh).not.toHaveBeenCalled();
+    (notice["onChanged"] as () => void)();
+    expect(handlers.refresh).toHaveBeenCalledTimes(1);
+
+    // Above the case's figures and every card below them.
+    expect(
+      screen
+        .getByTestId("ai-hold-notice")
+        .compareDocumentPosition(screen.getByTestId("why-opened")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("reads what the case's detections matched once, again with the case, for the Why card and the Response Plan", () => {
+    const context: SecurityCaseViewContext = contextFor(buildCase(), {
+      refreshToggle: "after-a-detection",
+    });
+
+    drawPage(<SecurityCaseOverviewPage {...PAGE_PROPS} />, context);
+
+    const read: Record<string, unknown> = lastProps("useSecurityCaseMatches");
+
+    expect(String(read["caseId"])).toBe(CASE_ID);
+    expect(read["refreshToken"]).toBe("after-a-detection");
+    expect(lastProps("SecurityCaseWhyOpenedCard")["state"]).toBe(MATCHES_STATE);
+    expect(String(lastProps("SecurityCaseWhyOpenedCard")["caseId"])).toBe(
+      CASE_ID,
+    );
+
+    const plan: Record<string, unknown> = lastProps(
+      "SecurityCaseResponsePlanCard",
+    );
+
+    expect(plan["matches"]).toBe(MATCHES_STATE.matches);
+    expect(plan["securityCase"]).toBe(context.securityCase);
+    expect(plan["values"]).toBe(context.values);
+    expect(plan["refreshToggle"]).toBe("after-a-detection");
+  });
+
+  test("the Response Plan's buttons press what the case's header presses", () => {
+    jest
+      .spyOn(UserUtil, "getUserId")
+      .mockReturnValue(new ObjectID("aaaaaaaa-aaaa-4aaa-8aaa-000000000001"));
+
+    drawPage(
+      <SecurityCaseOverviewPage {...PAGE_PROPS} />,
+      contextFor(buildCase()),
+    );
+
+    const plan: Record<string, unknown> = lastProps(
+      "SecurityCaseResponsePlanCard",
+    );
+
+    (plan["onAssignToMe"] as () => void)();
+    expect(handlers.updateCase).toHaveBeenCalledWith({
+      assignedToUserId: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+    });
+
+    (plan["onMarkContained"] as () => void)();
+    expect(handlers.updateCase).toHaveBeenCalledWith({
+      securityCaseStatusId: testStatusId(
+        SecurityCaseStage.Contained,
+      ).toString(),
+    });
+
+    (plan["onRunPlaybook"] as (id: ObjectID) => void)(
+      new ObjectID(PLAYBOOK_ID),
+    );
+    expect(String(handlers.runPlaybook.mock.calls[0]![0])).toBe(PLAYBOOK_ID);
+
+    (plan["onDeclareIncident"] as () => void)();
+    expect(handlers.requestDeclareIncident).toHaveBeenCalledTimes(1);
+
+    (plan["onCloseCase"] as () => void)();
+    expect(handlers.requestClose).toHaveBeenCalledTimes(1);
+  });
+
   test("leads with the case's figures: its detections, and how long it has been open, to acknowledge and to contain", () => {
     drawPage(
       <SecurityCaseOverviewPage {...PAGE_PROPS} />,
@@ -391,6 +605,35 @@ describe("the Overview", () => {
     expect(within(figures).queryByText("Open For")).toBeNull();
     expect(within(figures).getByText("2 h")).toBeInTheDocument();
     expect(within(figures).getByText("42 min")).toBeInTheDocument();
+  });
+
+  /*
+   * Who opened the case and who last changed it (#10461): the case's line,
+   * at the foot of the page's first card - its figures - under them all.
+   */
+  test("ends its first card, the case's figures, with the case's line", () => {
+    drawPage(
+      <SecurityCaseOverviewPage {...PAGE_PROPS} />,
+      contextFor(buildCase()),
+    );
+
+    const figures: HTMLElement = screen.getByRole("group", {
+      name: "Case figures",
+    });
+    const foot: HTMLElement = within(figures).getByTestId(
+      "event-stat-bar-footer",
+    );
+
+    expect(
+      within(foot).getByTestId("record-activity-line"),
+    ).toBeInTheDocument();
+    expect(figures.lastElementChild).toBe(foot);
+    expect(screen.getAllByTestId("record-activity-line")).toHaveLength(1);
+
+    const line: Record<string, unknown> = lastProps("RecordActivityLine");
+
+    expect(line["modelType"]).toBe(SecurityCase);
+    expect(String(line["recordId"])).toBe(CASE_ID);
   });
 
   test("hands OneUptime AI's card the case and the project's priorities, and its moves to the layout", async () => {
@@ -690,9 +933,14 @@ describe("each other page of a case", () => {
 
     const props: Record<string, unknown> = lastProps("AuditLogsTable");
 
-    expect(props["resourceType"]).toBe(new SecurityCase().singularName);
-    expect(props["resourceType"]).toBe("Security Case");
-    expect((props["resourceId"] as ObjectID).toString()).toBe(CASE_ID);
+    /*
+     * By what rolls up to the case: its own entries, and its tasks',
+     * evidence's and playbook runs' (AuditLogCoverage, issue #6187).
+     */
+    expect(new SecurityCase().singularName).toBe("Security Case");
+    expect((props["rootResourceId"] as ObjectID).toString()).toBe(CASE_ID);
+    expect(props["resourceType"]).toBeUndefined();
+    expect(props["resourceId"]).toBeUndefined();
     expect(props["title"]).toBe("Case Audit Logs");
   });
 });

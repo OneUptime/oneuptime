@@ -28,7 +28,7 @@ flowchart TB
 OneUptime 一读完请求中的消息就会应答，稍后再解析并保存它们。消息文本保留在日志正文中，其他所有内容都会成为属性。
 
 > [!TIP]
-> 网络设备可以不经中继、直接通过 UDP 或 TCP 把 syslog 发送到 OneUptime 探针，随后 OneUptime 会把各厂商的消息读取为该设备上的事件。参见[网络事件](/docs/monitor/network-events)。
+> 网络设备可以不经中继、直接通过 UDP 或 TCP 把 syslog 发送到 OneUptime 探测器，随后 OneUptime 会把各厂商的消息读取为该设备上的事件。参见[网络事件](/docs/monitor/network-events)。
 
 ## 开始之前
 
@@ -206,8 +206,8 @@ OneUptime 会自动为每条日志添加以下属性：
 
 | syslog 严重级别 | 代码 | OneUptime 严重级别 |
 | --- | --- | --- |
-| Emergency、Alert | `0`、`1` | `Fatal` |
-| Critical、Error | `2`、`3` | `Error` |
+| Emergency | `0` | `Fatal` |
+| Alert、Critical、Error | `1`、`2`、`3` | `Error` |
 | Warning | `4` | `Warning` |
 | Notice、Informational | `5`、`6` | `Information` |
 | Debug | `7` | `Debug` |
@@ -251,5 +251,5 @@ OneUptime 会自动为每条日志添加以下属性：
 :::cards
 - [日志管道](/docs/telemetry/log-pipelines): 把 `key=value` 消息解析成属性。
 - [日志记录规则](/docs/telemetry/log-recording-rules): 把 syslog 中的数字变成指标。
-- [日志监控](/docs/monitor/logs-monitor): 收到匹配的 syslog 消息时发出告警。
+- [日志监控](/docs/monitor/logs-monitor): 收到匹配的 syslog 消息时发出警报。
 :::

@@ -66,8 +66,8 @@ O menu Rede mantém à vista o que você abre todos os dias: **Visão geral**, *
 
 | Seção | Páginas |
 | --- | --- |
-| **Topologia** | **Topologia do dispositivo**, **Endpoints**, **Matriz de latência**, **Links do site**, **Links do dispositivo** |
-| **Regras** | **Regras de importação automática**, **Regras de atribuição de sites**, **Regras de proprietário**, **Regras de Rótulos**, **Regras de links** |
+| **Topologia** | **Topologia do dispositivo**, **Dispositivos descobertos**, **Matriz de latência**, **Links do site**, **Links do dispositivo** |
+| **Regras** | **Regras de importação automática**, **Regras de atribuição de sites**, **Regras de nomenclatura**, **Regras de proprietário**, **Regras de Rótulos**, **Regras de links**, **Registros de auditoria** |
 | **Configurações** | **Políticas de alerta**, **Credenciais SNMP**, **Funções de dispositivo**, **Tipos de site**, **Nomes de endereço**, **Modelos de coleta de OID** |
 | **Avançado** | **Walk SNMP**, **Dispositivos arquivados** |
 
@@ -134,9 +134,10 @@ Deixe recolhido e o dispositivo só recebe ping: a seção recolhida diz isso em
 | SNMP v3 Authentication Key | A frase secreta de autenticação. | Com autenticação |
 | SNMP v3 Privacy Protocol | DES, AES ou AES-256. | Com privacidade |
 | SNMP v3 Privacy Key | A frase secreta de privacidade (criptografia). | Com privacidade |
+| SNMP v3 Context | Somente para um agente que responde por vários dispositivos em um mesmo endereço, cada um em seu próprio contexto: o `VF:128` de um switch lógico da Brocade. | Não |
 :::
 
-As credenciais digitadas no dispositivo prevalecem sobre um perfil de credenciais escolhido ao lado delas, e o site do dispositivo também pode ter um perfil padrão. As credenciais de um perfil são criptografadas em repouso. As credenciais digitadas em um dispositivo são protegidas pelas mesmas permissões de leitura, mas não são criptografadas em repouso: mais um motivo para manter credenciais compartilhadas em um perfil.
+As credenciais digitadas no dispositivo prevalecem sobre um perfil de credenciais escolhido ao lado delas, e o site do dispositivo também pode ter um perfil padrão. As credenciais de um perfil são criptografadas em repouso. As credenciais digitadas em um dispositivo também são criptografadas em repouso e protegidas pelas mesmas permissões de leitura.
 
 ## Alterar muitos dispositivos de uma vez
 
@@ -146,11 +147,14 @@ Uma varredura de descoberta da rede de um cliente traz dezenas de dispositivos q
 | --- | --- |
 | **Definir site** / **Remover do site** | Move cada dispositivo selecionado para o site que você escolher, onde ele conta para a saúde do site; um dispositivo sem sonda própria assume a sonda padrão do site. **Remover do site** os tira dos seus sites. Um dispositivo que uma regra de atribuição de site encontra volta para o site da regra na próxima sondagem, então, para os dispositivos que a descoberta continua encontrando, adicione uma regra em **Rede → Regras → Regras de atribuição de sites**; a caixa de diálogo **Definir site** leva até lá. |
 | **Definir função do dispositivo** / **Remover função do dispositivo** | Dá a mesma função a cada dispositivo selecionado, como os vinte switches que são todos "Access Switch". As funções são as do projeto, em **Rede → Configurações → Funções de dispositivo**, para onde a caixa de diálogo leva. **Remover função do dispositivo** volta a deduzir a função de cada dispositivo a partir da identidade SNMP dele. |
+| **Criar monitores** | Dá a cada dispositivo selecionado um monitor do modelo que você escolher, como faz uma importação: o monitor de um modelo de dispositivo de rede lê as consultas do dispositivo, e o de um modelo Ping, IP, Porta ou NTP verifica o próprio endereço do dispositivo. Um dispositivo que já tem um monitor desse modelo, ou um do mesmo tipo que verifica a mesma coisa, o mantém e não recebe um segundo. |
 | **Aplicar modelo do fabricante** | Adiciona os OIDs de saúde e as tabelas SNMP de um [modelo do fabricante](#modelos-de-saúde-dos-fabricantes) a cada dispositivo selecionado. **De acordo com o fabricante de cada dispositivo**, a primeira opção da caixa de diálogo, escolhe o modelo de cada dispositivo a partir do que o walk SNMP dele informa, para que uma seleção mista receba o modelo certo em todo lugar; ou escolha um único modelo para todos. |
 
 Cada ação é uma caixa de diálogo e um salvamento para a seleção inteira, e cada dispositivo passa pelas mesmas verificações de uma edição na própria página de Configurações: permissões, o escopo de rótulos e de proprietários da sua função e os limites do que um dispositivo pode coletar.
 
 **Aplicar modelo do fabricante** mostra o que vai fazer antes de fazer qualquer coisa: quantos dispositivos recebem qual modelo, e quantos ele deixa como estão e por quê. Ele acrescenta ao que cada dispositivo já coleta e não remove nada, e um dispositivo que já tem tudo o que o modelo traz não é regravado. Ele deixa como estão um dispositivo baseado em monitor (nada o consulta), um dispositivo vinculado a um [OID Collection Template](#modelos-de-coleta-de-oid) (o modelo decide o que ele coleta, então adicione lá os OIDs do fabricante) e, na correspondência, um dispositivo que ainda não passou por walk SNMP ou cujo fabricante não tem modelo.
+
+**Criar monitores** roda no servidor, até 5.000 dispositivos por vez, e fechar a caixa de diálogo não o interrompe. A caixa de diálogo conta os monitores à medida que cada um é criado, encontrado já existente ou falha, e **Parar** interrompe a execução depois do dispositivo que está recebendo o seu monitor. **Tentar novamente** tenta de novo apenas os dispositivos que falharam, e executá-lo de novo nos mesmos dispositivos não cria nada duas vezes. Um dispositivo que recebe o status de um monitor vinculado a ele não recebe um monitor de dispositivo de rede, porque nada o consulta. Cada monitor conta para o seu plano: um plano sem espaço sobrando não deixa a execução começar, e quando ele enche no meio do caminho, os dispositivos restantes são listados como sem monitor, com o motivo, para tentar de novo quando houver espaço.
 
 Quando uma ação termina, ela lista quantos dispositivos mudaram, quais falharam e por quê — um dispositivo que a sua função não pode editar, uma lista acima do limite — e quais não mudaram e por quê: um dispositivo que já estava naquele site ou função, ou um que o modelo do fabricante deixa como está.
 
@@ -182,6 +186,8 @@ Um dispositivo que responde ao ping mas cujo walk falha está **Operacional**, m
 
 Um dispositivo cujo ping e cujo walk falham é simplesmente **Inoperante**, então a marcação só aparece ao lado de um status verde.
 
+Os monitores distinguem os dois casos da mesma forma. **Dispositivo acessível (ICMP)** avalia o ping da sondagem por si só, e um novo monitor de dispositivo de rede gera um alerta, não um incidente, e continua online quando o SNMP falha em um dispositivo que responde ao ping: veja [Os critérios de um novo monitor](#os-critérios-de-um-novo-monitor).
+
 ### Lendo o status de um dispositivo
 
 Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Dispositivos de um site, a visão geral, o mapa — usa os mesmos três veredictos e os mesmos qualificadores ao lado deles.
@@ -190,7 +196,7 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 | --- | --- |
 | **Operacional** | A última sondagem (ping ou SNMP), ou o monitor vinculado, alcançou o dispositivo. |
 | **Inoperante** | A última sondagem (ping ou SNMP), ou o monitor vinculado, não conseguiu alcançar o dispositivo. |
-| **Pendente** | Ainda sem veredicto: nunca consultado, sem sonda atribuída ou sem monitor vinculado. |
+| **Pendente** | Ainda sem veredicto: nunca consultado, sem sonda atribuída, sem monitor vinculado, ou o monitor vinculado está desligado ou arquivado. |
 
 | Qualificador | Aparece quando | O que fazer |
 | --- | --- | --- |
@@ -198,6 +204,8 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 | **Nenhuma sonda** | O dispositivo é consultado pela sonda, mas não tem uma, ou a sondagem dele está desativada. | Atribua uma sonda que consiga alcançá-lo; até lá nada o consulta. |
 | **Sem monitor** | O dispositivo usa a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado) e nada está vinculado. | Vincule um monitor, ou volte a sondagem pela sonda. |
 | **SNMP failing** | Ativo no ping, mas o último walk SNMP falhou. | Confira as credenciais, o agente SNMP ou uma ACL. |
+| **Monitoramento desligado** | O monitoramento do monitor vinculado está desligado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Volte a ligar o monitoramento do monitor, ou vincule outro monitor. |
+| **Monitor arquivado** | O monitor vinculado está arquivado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Desarquive o monitor, ou vincule outro monitor. |
 
 A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (Up / Down)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada.
 
@@ -248,20 +256,26 @@ Selecione dispositivos na lista **Dispositivos** e use:
 
 A página **Dispositivos** mostra um banner quando o projeto tem dispositivos com a substituição por monitor vinculado sem nada vinculado — dispositivos que nada consulta e sobre os quais nada informa — e leva à seleção que os corrige.
 
+### Contextos SNMPv3
+
+Um agente pode responder por vários dispositivos em um mesmo endereço, cada um em seu próprio contexto SNMPv3: um chassi Brocade com Virtual Fabrics responde por cada switch lógico no contexto `VF:` e seu ID de fabric. Adicione um dispositivo por switch lógico nesse endereço, com SNMP v3, e defina em cada um o **Contexto SNMP v3** na página **Configurações** dele; um dispositivo sem contexto é consultado no contexto padrão do agente. O contexto é do dispositivo, não das credenciais dele, então vale com qualquer perfil de credenciais que o dispositivo use.
+
+Uma sonda anterior aos contextos SNMPv3 consultaria o contexto padrão no lugar, então, até ser atualizada, ela apenas faz ping em um dispositivo assim. Cada trap SNMPv3 também nomeia o seu contexto e dispara apenas no dispositivo consultado nesse contexto; uma trap em um contexto em que nenhum dispositivo é consultado é registrada como não associada.
+
 ## Padrões de monitoramento do site
 
 Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega dois padrões para os dispositivos dele. A **Default Probe** dele é copiada para um dispositivo criado no site, ou movido para ele, sem sonda própria. O **Default SNMP Credential Profile** dele é lido a cada sondagem de um dispositivo do site que não tem credenciais próprias. Defina os dois em um site e um dispositivo dali pode ser adicionado só com o endereço, recebendo ping e walk desde a primeira sondagem. O guia de sites diz até onde cada padrão desce pela árvore de sites.
 
 ## A substituição por monitor vinculado
 
-Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar definições** na página **Configurações** do dispositivo tem um **Monitoring Method**:
+Alguns equipamentos nenhuma sonda consegue alcançar ou consultar com ping de forma útil: um dispositivo atrás de um NAT, um appliance cuja saúde é melhor avaliada por uma verificação HTTP, um serviço cujo sinal real é uma verificação de porta. Para esses, **Editar definições** na página **Configurações** do dispositivo tem um **Método de monitoramento**:
 
 | Método | O que significa |
 | --- | --- |
 | **Sonda** | O padrão. Recebe ping da sonda atribuída no agendamento dela, e walk SNMP quando tem credenciais. |
-| **Bound monitor** | O status de um monitor existente é o status deste dispositivo. |
+| **Monitor vinculado** | O status de um monitor existente é o status deste dispositivo. |
 
-Mudar um dispositivo para **Bound monitor** interrompe a sondagem dele. A sonda, o intervalo e o interruptor de sondagem saem do cartão **Polling & Data Collection**, os resultados de sondagem antigos do dispositivo são apagados, e o status dele vem do monitor que você vincular. Vincular um é opcional: até você fazer isso, o dispositivo aparece como **Pendente**, marcado com **Sem monitor**.
+Mudar um dispositivo para **Monitor vinculado** interrompe a sondagem dele. A sonda, o intervalo e o interruptor de sondagem saem do cartão **Polling & Data Collection**, os resultados de sondagem antigos do dispositivo são apagados, e o status dele vem do monitor que você vincular. Vincular um é opcional: até você fazer isso, o dispositivo aparece como **Pendente**, marcado com **Sem monitor**.
 
 Voltar para **Sonda** restaura a sondagem e pede uma sonda. Um monitor que estava vinculado continua vinculado e continua alertando; ele só deixa de decidir o status do dispositivo.
 
@@ -285,6 +299,8 @@ A sondagem fica na página **Configurações** do dispositivo, no cartão **Poll
 
 Tudo de **Walk Interfaces** para baixo precisa de credenciais SNMP: em um dispositivo só com ping essas configurações são mantidas e não têm nenhum walk ao qual se aplicar.
 
+Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos ao mesmo tempo, 25 por padrão, e pede mais assim que tem espaço, então cada dispositivo é consultado no seu intervalo, por maior que seja a frota. A próxima consulta de um dispositivo é contada a partir do minuto cheio mais próximo da anterior. Quando há mais dispositivos pendentes do que a sonda consegue consultar, o **Status** dela mostra **Atrasado** e a página dela mostra **Consultas de dispositivos de rede**: [Uma sonda está atrasada](/docs/probe/custom-probe#uma-sonda-está-atrasada) diz o que a ajuda a se recuperar.
+
 ### Walk das interfaces
 
 Com **Walk Interfaces** ativado e credenciais encontradas, cada sondagem acompanha, em cada interface, o status operacional e administrativo, os bits de entrada e saída, a utilização e os erros. O mesmo walk coleta os vizinhos LLDP e CDP para o mapa.
@@ -299,9 +315,11 @@ No editor **Health OIDs**, **Vendor Health Template** aplica um conjunto pronto 
 | --- | --- | --- |
 | Generic (Host Resources MIB) | Carga da CPU, RAM total e disponível, carga média | Núcleos da CPU (uma linha por núcleo, seja qual for a numeração da plataforma) |
 | Arista EOS | Carga da CPU, carga média, RAM total e disponível | — |
+| Brocade Fabric OS (SAN switches) | Estado do switch, versão do firmware, CPU, memória | Status do switch, sensores (temperatura, ventiladores, fontes de alimentação), unidades substituíveis (FRUs) |
 | Cambium Networks cnMatrix | CPU, RAM, flash, temperatura, tensão de alimentação | Ventoinhas, portas PoE, fonte de alimentação redundante |
 | Cambium Networks Enterprise Wi-Fi (cnPilot, XV, XE, XH) | CPU, memória livre, clientes Wi-Fi, conexão com o cnMaestro | Rádios Wi-Fi (banda, canal, largura, potência de transmissão, clientes, ruído de fundo, airtime, estado), SSIDs |
 | Cisco IOS / IOS-XE | CPU, memória usada e livre, temperatura, estado das ventoinhas, estado das fontes | — |
+| Cisco MDS 9000 (SAN switches) | CPU, memória | Fontes de alimentação, módulos, bandejas de ventiladores, VSANs |
 | Dell Force10 / OS9 | CPU, memória | — |
 | Extreme Networks EXOS / Switch Engine | CPU, temperatura, alarme de superaquecimento, estado da alimentação | Fontes de alimentação, ventoinhas, memória por slot, membros da pilha |
 | Extreme Networks Fabric Engine / VOSS | Sessão vIST, contagem de I-SIDs | Adjacências do fabric (IS-IS) nomeadas pelo vizinho, CPU e memória por slot, sensores de temperatura, ventoinhas, fontes de alimentação |
@@ -378,7 +396,7 @@ Adicione os OIDs que você quiser coletar a cada sondagem, em um modelo ou como 
 | Nome | Um nome amigável para o OID, como sysDescr. | Não |
 | Descrição | O que o OID representa. | Não |
 
-Os valores coletados aparecem em gráficos na página **Métricas** do dispositivo, e os critérios **SNMP OID Value**, **SNMP OID Exists** e **SNMP OID Rate (per second)** alertam sobre eles. Um contador (Counter32 ou Counter64) só cresce, então alerte sobre a rapidez com que ele cresceu desde a sondagem anterior. O seletor de OIDs desses critérios lista os OIDs que o dispositivo escolhido coleta, os do modelo e os dele, então não há nada para digitar.
+Os valores coletados aparecem em gráficos na página **Métricas** do dispositivo, e os critérios **Valor do OID SNMP**, **OID SNMP presente** e **Taxa do OID SNMP (por segundo)** alertam sobre eles. Um contador (Counter32 ou Counter64) só cresce, então alerte sobre a rapidez com que ele cresceu desde a sondagem anterior. O seletor de OIDs desses critérios lista os OIDs que o dispositivo escolhido coleta, os do modelo e os dele, então não há nada para digitar.
 
 Listas longas de OIDs são divididas em várias requisições SNMP GET para que cada uma caiba em um único datagrama UDP. Se você mantinha suas listas de OIDs curtas porque uma versão anterior informava como offline um dispositivo que respondia `tooBig`, não precisa mais.
 
@@ -391,7 +409,7 @@ Digite um OID numérico em **OID inicial** ou clique em um dos pontos de partida
 Cada linha diz onde o OID dela é conhecido: um valor que um modelo de saúde de um fabricante coleta, uma coluna da tabela SNMP de um modelo de fabricante, um contador que o walk das interfaces já exibe em gráfico para cada porta, ou um OID sob a MIB do fabricante. A partir de uma linha:
 
 - **Coletar** adiciona o OID aos **Device-Specific Health OIDs** do dispositivo: cada sondagem o coleta a partir da próxima, e a página **Métricas** do dispositivo o exibe em gráfico. Em um dispositivo vinculado a um OID Collection Template, o menu da linha pode adicioná-lo ao modelo em vez disso, para cada dispositivo que o usa.
-- **Criar alerta**, que aparece quando o OID passa a ser coletado, abre um novo monitor de dispositivo de rede para o dispositivo com um critério no OID. Um contador começa em **SNMP OID Rate (per second)** e um medidor em **SNMP OID Value**, ambos acima de um limite que você define; um tempo de atividade alerta abaixo de dez minutos (o dispositivo reiniciou), qualquer outro valor quando muda em relação ao lido.
+- **Criar alerta**, que aparece quando o OID passa a ser coletado, abre um novo monitor de dispositivo de rede para o dispositivo com um critério no OID. Um contador começa em **Taxa do OID SNMP (por segundo)** e um medidor em **Valor do OID SNMP**, ambos acima de um limite que você define; um tempo de atividade alerta abaixo de dez minutos (o dispositivo reiniciou), qualquer outro valor quando muda em relação ao lido.
 - **Copiar OID**, no menu da linha, copia o OID.
 
 **Baixar**, ao lado do resumo do walk, salva o que o walk leu em um arquivo: **Texto do snmpwalk (.txt)**, um OID por linha como o `snmpwalk -On` imprime, que qualquer ferramenta SNMP e o suporte de qualquer fabricante leem, ou **Planilha CSV (.csv)**, com o nome, a MIB, o tipo e o valor de cada OID. O arquivo traz cada OID que o walk leu, incluindo os walks continuados, seja o que for que o filtro mostre, e recebe o nome do dispositivo, da subárvore e do horário em que foi salvo. Quem pode ler o último walk do dispositivo pode baixá-lo.
@@ -425,7 +443,7 @@ Parte do que um dispositivo sabe é uma lista: uma linha por túnel IPsec, rádi
 | Nomes das linhas | Colunas opcionais cujos valores dão nome a cada linha, como o nome da conexão de um túnel. Sem elas, as linhas recebem o nome do seu índice. Um nome pode vir de uma tabela irmã que compartilha o índice (o Fabric Engine nomeia as adjacências IS-IS a partir de `rcIsisAdjHostName`), ou de uma tabela mãe cujo índice começa o desta tabela (o Aruba Instant nomeia cada rádio pelo seu access point). Uma tabela indexada por um nome (o ArubaOS indexa os seus SSIDs pelo SSID) recebe o nome do seu índice decodificado. |
 | Limite de linhas | Quantas linhas manter: 100 por padrão, 250 no máximo. |
 
-Números são lidos como números, e um texto que começa com um número é lido como esse número (`"36"`, `"-95 dBm"`, `"80MHz"`), porque muitos fabricantes colocam números dentro de strings. Defina o tipo de valor de uma coluna como **Text only** para valores que só parecem numéricos. Os **Value labels** transformam códigos em palavras (`0=inactive, 1=active`): o valor bruto continua sendo o que vai para os gráficos e as comparações, o rótulo é o que é exibido. Os **Healthy values** (`1`) dizem quais valores significam que está tudo bem: eles colorem a linha na página **Tabelas SNMP** do dispositivo e alimentam o critério **SNMP Table Row Is Unhealthy**.
+Números são lidos como números, e um texto que começa com um número é lido como esse número (`"36"`, `"-95 dBm"`, `"80MHz"`), porque muitos fabricantes colocam números dentro de strings. Defina o tipo de valor de uma coluna como **Text only** para valores que só parecem numéricos. Os **Value labels** transformam códigos em palavras (`0=inactive, 1=active`): o valor bruto continua sendo o que vai para os gráficos e as comparações, o rótulo é o que é exibido. Os **Healthy values** (`1`) dizem quais valores significam que está tudo bem: eles colorem a linha na página **Tabelas SNMP** do dispositivo e alimentam o critério **Linha da tabela SNMP não íntegra**.
 
 Algumas colunas dos modelos dos fabricantes também **ajustam** o número que leem, para MIBs que guardam um valor em uma unidade própria: o ArubaOS informa a potência de transmissão dobrada (lida × 0.5), o Aruba Instant o ruído de fundo sem o sinal (× −1), o Aerohive o ruído de fundo mais 256 (− 256), e o controlador da Extreme a largura do canal em passos de 20 MHz (× 20). O número ajustado é o que é exibido, colocado em gráficos e comparado, então **Noise Floor Maior que -80** significa o mesmo em todos os fabricantes, e o editor de tabelas mostra a conta embaixo da coluna.
 
@@ -494,7 +512,7 @@ A página **Interfaces** do dispositivo abre com um cartão **Transceptores**: p
 | Aviso | Uma leitura está no limite de aviso ou além dele. |
 | Alarme | Uma leitura está no limite de alarme ou além dele, ou o dispositivo sinaliza perda de sinal ou falha do transmissor. |
 | Não detectado | A porta tinha um óptico e não informa mais nenhum, enquanto a porta continua habilitada. A página continua mostrando o que havia ali. |
-| Sem limites | O óptico informa leituras, mas o dispositivo não informa limites para avaliá-las. Alerte sobre elas com **SNMP Transceiver Reading**. |
+| Sem limites | O óptico informa leituras, mas o dispositivo não informa limites para avaliá-las. Alerte sobre elas com **Leitura do transceptor SNMP**. |
 | Detectado | O óptico não informa nenhum diagnóstico: comum em SFPs de cobre e cabos direct-attach. |
 | Porta desabilitada | A porta está desligada, então o laser está apagado de propósito: as leituras aparecem, mas nunca são avaliadas. |
 
@@ -509,6 +527,7 @@ O `sysObjectID` do dispositivo escolhe de onde vêm as leituras: primeiro a tabe
 | HPE Aruba ProCurve / ArubaOS-Switch | HP-ICF-TRANSCEIVER-MIB | Sim |
 | MikroTik RouterOS | MIKROTIK-MIB (`mtxrOpticalTable`), com indicadores de perda de sinal e falha do transmissor | Não |
 | Cambium Networks cnMatrix (4.5 e posteriores) | CAMBIUM-NETWORKS-TRANSCEIVER-MIB | Não |
+| Brocade Fabric OS | FA-EXT-MIB (`swSfpStatTable`), lido como texto: `-inf` significa ausência de luz | Não |
 | Todos os outros dispositivos | ENTITY-SENSOR-MIB (RFC 3433), associada às portas pela ENTITY-MIB | Não |
 
 A primeira sondagem lê tudo. As sondagens seguintes leem só o que muda — as leituras, e os números de série que denunciam um óptico trocado —, e o resto (limites, identidade, qual óptico está em qual porta) é lido de novo quando um óptico é inserido, removido ou trocado, e pelo menos uma vez por hora. Um dispositivo sem nenhuma dessas MIBs custa uma requisição por MIB testada. A leitura tem um orçamento próprio de 20 segundos, e uma leitura que expira ou é interrompida mantém os últimos ópticos válidos do dispositivo em vez de informá-los como sumidos.
@@ -529,7 +548,7 @@ Um dispositivo só com ping mantém o nome e o endereço que você, ou uma varre
 - O endereço MAC, da tabela ARP de um roteador percorrido do seu site ou, senão, da primeira porta Ethernet que essa varredura leu.
 - Para um dispositivo consultado por um nome DNS, o endereço para o qual a sonda resolveu esse nome.
 
-Esses valores ficam ao lado dos campos do próprio dispositivo, nunca gravados neles, e cada varredura, walk de roteador ou consulta que lê um deles de novo o atualiza. Uma varredura lê o endereço MAC, o modelo, o número de série, o firmware e a versão do software de um host com mais algumas solicitações depois do grupo de sistema, por no máximo cinco segundos por host. Um host que deixa de responder a elas continua contando como um host que respondeu, e o que a varredura não conseguiu ler mantém o último valor. A visão geral do dispositivo e o seu item no inventário mostram qual varredura, roteador ou sonda leu cada valor, e quando. Um valor que você salvou no dispositivo nunca é substituído. Quando uma varredura encontra outra máquina no endereço do dispositivo, como uma concessão DHCP que mudou, a visão geral avisa, e nada do que essa varredura leu ali é usado.
+Esses valores ficam ao lado dos campos do próprio dispositivo, nunca gravados neles, e cada varredura, walk de roteador ou consulta que lê um deles de novo o atualiza. Uma varredura lê o endereço MAC, o modelo, o número de série, o firmware e a versão do software de um host com mais algumas solicitações depois do grupo de sistema, por no máximo cinco segundos por host. Um host que deixa de responder a elas continua contando como um host que respondeu, e o que a varredura não conseguiu ler mantém o último valor. A visão geral do dispositivo e o seu item no inventário mostram qual varredura, roteador ou sonda leu cada valor, e quando. Um valor que você salvou no dispositivo nunca é substituído. Quando uma varredura encontra outra máquina no endereço do dispositivo, como uma concessão DHCP que mudou, a visão geral avisa, e nada do que essa varredura leu ali é usado. A coluna **Vendor / Model** da lista **Dispositivos** mostra o fabricante que os valores do dispositivo indicam, e o filtro **Fornecedor** da lista e a ordenação da coluna encontram cada dispositivo pelo fabricante que a coluna mostra, seja ele salvo no dispositivo, lido pela sua consulta ou por uma varredura, ou indicado pelo seu controlador de rede ou pela lista de dispositivos descobertos.
 
 Um switch, ponto de acesso ou appliance Meraki não informa por SNMP número de série nem firmware: consultado diretamente, responde ao grupo de sistema e às tabelas de interfaces, que dão o modelo e o endereço MAC dele, e nada mais. Quando uma [conexão do Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) lê a organização dele, o dispositivo obtém esses dados, e tudo o mais que a sua consulta deixa vazio, do painel do Meraki, e o cartão **Inventário** dele nomeia a conexão em uma linha **Meraki**.
 
@@ -571,7 +590,7 @@ Digite a faixa em **Alvo da varredura**, confira a **Sonda** e escolha o **Méto
 Só uma varredura SNMP pede credenciais: escolher **SNMP** acrescenta a etapa **Credenciais SNMP**, com os conjuntos de credenciais a testar. Uma [varredura ICMP](#varreduras-icmp) não tem segunda etapa, e **Iniciar varredura** fica na primeira página.
 
 ### Iniciar a varredura
-Clique em **Iniciar varredura**. A sonda varre a faixa e informa quantos hosts varreu e quantos responderam: quantos responderam ao SNMP ou, em uma varredura ICMP, quantos responderam ao ping.
+Clique em **Iniciar varredura**. A sonda varre a faixa e informa quantos hosts varreu e quantos responderam: quantos responderam ao SNMP ou, em uma varredura ICMP, quantos responderam ao ping. Para varrer a faixa de novo mais tarde, clique em **Executar novamente** na varredura.
 
 ### Importar o que ela encontrou
 Clique em **Revisar resultados** na varredura, escolha os hosts a importar e clique em **Próximo**. Escolha com que frequência eles são verificados e se cada um recebe um monitor, e então importe-os; veja [Importar o que uma varredura encontrou](#importar-o-que-uma-varredura-encontrou).
@@ -591,7 +610,7 @@ Recolhidos em **Mais campos** na primeira etapa, para as varreduras que precisam
 | Nome | Para que serve a varredura, para você diferenciá-la das outras. A lista mostra o alvo da varredura quando ele está vazio. | Vazio |
 | Consultar nomes do Windows (NetBIOS) | Pergunta a cada host sem nome de sistema SNMP o nome NetBIOS dele, o nome do computador Windows, via UDP 137. Esse nome prevalece sobre o nome de DNS reverso do host. Só endereços privados e sondas personalizadas; veja [Como os dispositivos descobertos recebem nome](#como-os-dispositivos-descobertos-recebem-nome). | Ativado |
 | Name devices by their short hostname | Dá aos dispositivos importados o nome da primeira parte de um nome de host totalmente qualificado: `core-sw-01` em vez de `core-sw-01.corp.example.com`. | Desativado |
-| Repeat this scan | Executa a varredura de novo em um intervalo, o **Intervalo de nova varredura (minutos)**, de pelo menos 15 minutos, para manter a descoberta em andamento; veja [as regras de importação automática](#importar-automaticamente-com-regras-de-importação-automática). Os hosts que uma varredura repetida encontra aguardam a sua revisão, a menos que uma regra de importação automática os encontre. | Desativado |
+| Repeat this scan | Executa a varredura de novo em um intervalo, o **Intervalo de nova varredura (minutos)**, de pelo menos 15 minutos, para manter a descoberta em andamento; veja [as regras de importação automática](#importar-automaticamente-com-regras-de-importação-automática). Os hosts que uma varredura repetida encontra aguardam a sua revisão, a menos que uma regra de importação automática os encontre. Desativado, a varredura mostra **Sob demanda** e roda de novo sempre que você clicar em **Executar novamente**. | Desativado |
 
 ### Notação do alvo da varredura
 
@@ -630,7 +649,7 @@ Todo host que uma varredura encontra é importado como dispositivo consultado pe
 - Os hosts que responderam ao SNMP são importados com o endereço que respondeu como nome do host, o nome escolhido como descrito abaixo e as credenciais que responderam, então uma varredura v3 importa dispositivos prontos para o walk v3 que começam a coletar interfaces e inventário na hora.
 - Os hosts que responderam ao ping mas não ao SNMP — todo host que uma [varredura ICMP](#varreduras-icmp) encontra, e os hosts que uma varredura SNMP não conseguiu identificar — são importados sem credenciais. A sonda envia ping a eles no agendamento deles; adicione credenciais depois, no dispositivo ou como um perfil nele ou no site dele, e a mesma sonda também começa a fazer o walk.
 
-Um host já registrado como dispositivo é marcado como **Já adicionado** e nunca é importado duas vezes. A sondagem dá um status a cada dispositivo importado; para saber quando um cair, dê a ele um monitor: escolha **Um monitor para cada dispositivo** ao importar, ou deixe uma [política de alertas](#políticas-de-alertas) dar um a cada dispositivo que ela cobre.
+Um host já registrado como dispositivo é marcado como **Já adicionado** e nunca é importado duas vezes. Um host é associado ao dispositivo que a sonda da varredura conhece: um que ela consulta, ou então o único com esse endereço em um site onde ela consulta dispositivos ou é a sonda padrão. Cada filial pode ter o seu próprio `10.0.0.5`, então o dispositivo de outro site com o mesmo endereço não faz um host aparecer como **Já adicionado**. Uma sonda que não consulta nada e não é a sonda padrão de nenhum site o associa ao único dispositivo do projeto com esse endereço. Quando mais de um dispositivo tem esse endereço, a linha do host diz qual ele é e por quê, ou por que a sonda não consegue distingui-los, com links para os dispositivos. Quando a sonda não consegue saber qual de dois dispositivos com esse endereço encontrou, o host mostra **Já adicionado** e não pode ser selecionado: dê ao dispositivo certo o monitor dele pela página do próprio dispositivo. A sondagem dá um status a cada dispositivo importado; para saber quando um cair, dê a ele um monitor: escolha **Um monitor para cada dispositivo** ao importar, ou deixe uma [política de alertas](#políticas-de-alertas) dar um a cada dispositivo que ela cobre. Um host registrado que já tem um monitor mostra **Já monitorado** em vez disso, com um link para o monitor. Um que não tem monitor pode ser selecionado de novo para receber um: a importação dá ao dispositivo o monitor do modelo e não muda mais nada nele.
 
 Quando os hosts que você importa incluem hosts SNMP, a etapa **Monitoramento** da importação oferece **Aplicar o modelo do fabricante de cada host SNMP na primeira sondagem (recomendado)**, ativado por padrão: cada dispositivo SNMP importado recebe o [modelo do fabricante](#modelos-de-saúde-dos-fabricantes) correspondente ao que o primeiro walk dele informa, os OIDs de saúde e as tabelas SNMP, exatamente como os dispositivos que uma regra de importação automática traz. Um dispositivo cujo fabricante não tem modelo fica como está. Desative o interruptor para um lote que deve começar sem ele.
 
@@ -638,11 +657,17 @@ Quando os hosts que você importa incluem hosts SNMP, a etapa **Monitoramento** 
 
 **Revisar resultados** abre os hosts da varredura, os encontrados até agora se ela ainda estiver em andamento, em uma caixa de diálogo que os importa em três etapas:
 
-1. A etapa **Escolher dispositivos** lista cada host com o nome que o dispositivo dele vai receber, o endereço e o fabricante; todos os hosts ainda não adicionados começam selecionados. Pesquise por nome, nome DNS, endereço ou fabricante, ou digite uma sub-rede (`10.48.11.0/24`) ou uma faixa de octetos (`10.48.11-12.0-255`) para listar os hosts nela. **Resposta** (**SNMP** ou **Sem SNMP**) e **Nome** (**Com nome** ou **Somente endereço**) restringem mais a lista. A caixa de seleção acima da lista marca ou desmarca todos os hosts exibidos, em todas as páginas, e só os hosts selecionados que a lista exibe são importados.
-2. A etapa **Monitoramento** pergunta, com **Verificar a cada**, com que frequência a sonda da varredura verifica os dispositivos, o que vira o **Polling Interval (Minutes)** de cada um, e quem fica sabendo quando um cai. **Somente status** os importa com um status e sem monitor. **Um monitor para cada dispositivo** dá a cada um um monitor a partir do modelo que você escolher em **Modelo de monitor**: o monitor de um modelo de dispositivo de rede lê as consultas do dispositivo, e o de um modelo Ping, IP, Porta ou NTP verifica o próprio endereço do dispositivo com a sonda da varredura, conforme a programação do modelo. Modelos de outros tipos não conseguem verificar um dispositivo e não são listados; **Gerenciar modelos** abre seus modelos em uma nova aba, e um modelo que você adicionar lá aparece na lista quando você voltar. Antes da importação, a etapa mostra o que cada verificação do modelo gera: um incidente, um alerta ou só o status do monitor. As verificações de um modelo de dispositivo de rede que leem um walk SNMP aparecem em **Somente dispositivos SNMP**, porque hosts que responderam só ao ping recebem ping, mas não walk, até terem credenciais SNMP; quando todos os hosts responderam só ao ping, essas verificações cabem em uma linha. O modelo **Network device alert pack (recommended)** é oferecido primeiro, e um projeto que ainda não o tem o recebe ao importar. O resumo ao lado das opções diz o que a importação vai criar, inclusive os dispositivos que seu plano não tem mais espaço para monitorar.
+1. A etapa **Escolher dispositivos** lista cada host com o nome que o dispositivo dele vai receber, o endereço e o fabricante; todos os hosts ainda não adicionados começam selecionados, e um host já adicionado sem monitor também pode ser selecionado, para receber um: ele então mostra **Recebe um monitor**. Pesquise por nome, nome DNS, endereço ou fabricante, ou digite uma sub-rede (`10.48.11.0/24`) ou uma faixa de octetos (`10.48.11-12.0-255`) para listar os hosts nela. **Resposta** (**SNMP** ou **Sem SNMP**) e **Nome** (**Com nome** ou **Somente endereço**) restringem mais a lista. A caixa de seleção acima da lista marca ou desmarca todos os hosts exibidos, em todas as páginas, e só os hosts selecionados que a lista exibe são importados.
+2. A etapa **Monitoramento** pergunta, com **Verificar a cada**, com que frequência a sonda da varredura verifica os dispositivos, o que vira o **Polling Interval (Minutes)** de cada um, e quem fica sabendo quando um cai. **Somente status** os importa com um status e sem monitor. **Um monitor para cada dispositivo** dá a cada um um monitor a partir do modelo que você escolher em **Modelo de monitor**: o monitor de um modelo de dispositivo de rede lê as consultas do dispositivo, o de um modelo Ping, IP, Porta ou NTP verifica o próprio endereço do dispositivo com a sonda da varredura, conforme a programação do modelo, e o de um modelo de Site, API ou Certificado SSL verifica a URL do modelo da mesma forma, com o endereço de cada dispositivo como host e o esquema, a porta, o caminho e a query string como estão escritos. Modelos de outros tipos não conseguem verificar um dispositivo e não são listados; **Gerenciar modelos** abre seus modelos em uma nova aba, e um modelo que você adicionar lá aparece na lista quando você voltar. Antes da importação, a etapa mostra o que cada verificação do modelo gera: um incidente, um alerta ou só o status do monitor. As verificações de um modelo de dispositivo de rede que leem um walk SNMP aparecem em **Somente dispositivos SNMP**, porque hosts que responderam só ao ping recebem ping, mas não walk, até terem credenciais SNMP; quando todos os hosts responderam só ao ping, essas verificações cabem em uma linha. O modelo **Network device alert pack (recommended)** é oferecido primeiro, e um projeto que ainda não o tem o recebe ao importar. O resumo ao lado das opções diz o que a importação vai criar, inclusive os dispositivos que seu plano não tem mais espaço para monitorar, e conta separadamente dos novos os dispositivos já adicionados que recebem um monitor.
 3. A etapa **Importar** conta dispositivos e monitores separadamente, à medida que cada um é criado, encontrado já existente ou falha. No fim, ela leva ao que criou e lista, sob o motivo, cada host que não importou e cada dispositivo que importou sem o monitor dele. Uma nova tentativa tenta de novo só os hosts que falharam e nunca cria nada duas vezes. **Interromper importação** para depois do host que está sendo importado e mantém o que foi criado.
 
 A importação roda no servidor e age em seu nome: cada dispositivo e cada monitor é criado com as suas permissões, e o que você não pode criar é listado com o motivo. Você pode fechar a caixa de diálogo a qualquer momento: a linha da varredura mostra até onde a importação chegou, e **Ver progresso** a abre de novo. **Importar mais dispositivos** recomeça com os hosts que sobraram. Uma importação aceita até 5.000 hosts; importe uma varredura maior em partes, por sub-rede ou pelo que os hosts responderam. As importações de um projeto rodam uma de cada vez: uma pedida enquanto outra roda espera por ela.
+
+### Executar uma varredura novamente
+
+Uma varredura não se esgota na primeira execução. Para varrer a mesma faixa de novo, por exemplo depois de instalar dispositivos novos, clique em **Executar novamente** na linha da varredura, abaixo de quando ela rodou pela última vez. A mesma varredura roda de novo com o seu próprio alvo, a sua sonda, o seu método de varredura e as suas credenciais, então nenhuma segunda varredura é criada: a sua linha mostra **Na fila**, depois **Escaneando**, e os resultados da nova execução substituem os anteriores à medida que chegam. Os dispositivos que você já importou ficam como estão. Uma varredura que não se repete mostra **Sob demanda** na lista, e roda sempre que você clicar em **Executar novamente**.
+
+**Executar novamente** aparece assim que uma execução termina, concluída ou com falha: enquanto uma varredura está na fila ou em andamento, o seu progresso ocupa o lugar do botão, e uma segunda execução é recusada. Uma execução também é recusada enquanto a sonda da varredura não está conectada ao OneUptime, para que a varredura mantenha os seus últimos resultados; inicie a sonda ou escolha outra sonda em **Editar**. Uma varredura que se repete mantém o seu agendamento: ela se repete com a mesma frequência de antes, e a sua próxima execução é contada a partir do fim desta. Executar uma varredura exige permissão para editar varreduras de descoberta; a sua linha mostra quem a executou por último, e os registros de auditoria anotam cada execução como sua. Uma chave de API com essa permissão também pode executar uma varredura, com `POST /api/network-device-discovery-scan/<scan ID>/run`.
 
 ### Como os dispositivos descobertos recebem nome
 
@@ -653,13 +678,13 @@ Um host descoberto recebe o primeiro destes nomes que tiver:
 3. O nome de DNS reverso dele, o registro PTR que a sonda consulta depois da varredura.
 4. O endereço IP dele.
 
-Os nomes do próprio dispositivo vêm primeiro porque são os nomes que os responsáveis por ele usam: um host Windows chamado `WB0024KDS03` mantém esse nome mesmo quando a zona reversa o chama de `wb-0024-kds03.wbhq.com`. O nome de DNS reverso também é mantido: **Revisar resultados** o mostra ao lado do endereço, e o dispositivo o guarda como seu **DNS Name**. O NetBIOS corta o nome de um computador em 15 caracteres, então um nome NetBIOS que é o começo de um nome de DNS reverso mais longo (`WB-0024-KITCHEN` para `wb-0024-kitchen-display-03.wbhq.com`) cede lugar ao nome de DNS reverso.
+Os nomes do próprio dispositivo vêm primeiro porque são os nomes que os responsáveis por ele usam: um host Windows chamado `WB0024KDS03` mantém esse nome mesmo quando a zona reversa o chama de `wb-0024-kds03.wbhq.com`. O nome de DNS reverso também é mantido: **Revisar resultados** o mostra ao lado do endereço, e o dispositivo o guarda como seu **Nome DNS**. O NetBIOS corta o nome de um computador em 15 caracteres, então um nome NetBIOS que é o começo de um nome de DNS reverso mais longo (`WB-0024-KITCHEN` para `wb-0024-kitchen-display-03.wbhq.com`) cede lugar ao nome de DNS reverso.
 
 **Revisar resultados** mostra o nome que um dispositivo vai receber, e ele recebe o mesmo nome quer você o importe dali, quer uma [regra de importação automática](#importar-automaticamente-com-regras-de-importação-automática) o importe. O nome do host do dispositivo é sempre o endereço IP dele. Enquanto o nome de um dispositivo ainda for o que a descoberta deu a ele, a visão geral mostra de onde o nome veio como **Origem do nome**.
 
 **Nomear dispositivos pelo nome curto do host** corta um nome totalmente qualificado no primeiro rótulo: `core-sw-01.corp.example.com` é importado como `core-sw-01`. Vale para um nome de DNS reverso e para um `sysName` que seja um nome de host totalmente qualificado; todo o resto (`Core Switch`, `ubuntu-22.04`, um endereço IP) fica como está. Muda só como os dispositivos se chamam, então nenhuma nova varredura é necessária: **Revisar resultados** e as regras de importação automática o usam na próxima vez que dão nome a um host, e os dispositivos já importados mantêm os seus nomes.
 
-Um dispositivo importado de um host com nome de DNS reverso guarda o nome completo como seu **DNS Name**, use a varredura nomes curtos ou não. Ele aparece na visão geral do dispositivo, a busca da lista **Dispositivos** o encontra, e as regras de atribuição de site comparam padrões de nome de host com ele, então uma regra `*.store-0660.corp.example.com` continua posicionando um dispositivo cujo nome perdeu o domínio. Um nome NetBIOS nunca é guardado como DNS Name: o host o informa sobre si mesmo, e ele não é um registro DNS.
+Um dispositivo importado de um host com nome de DNS reverso guarda o nome completo como seu **Nome DNS**, use a varredura nomes curtos ou não. Ele aparece na visão geral do dispositivo, a busca da lista **Dispositivos** o encontra, e as regras de atribuição de site comparam padrões de nome de host com ele, então uma regra `*.store-0660.corp.example.com` continua posicionando um dispositivo cujo nome perdeu o domínio. Um nome NetBIOS nunca é guardado como DNS Name: o host o informa sobre si mesmo, e ele não é um registro DNS.
 
 > [!WARNING]
 > As regras de rótulos e de proprietários comparam o nome do dispositivo. Um padrão escrito para nomes DNS (`*.wbhq.com`) ou nomes completos (`*.corp.example.com`) não corresponde a um dispositivo com o próprio nome ou com o nome curto. As regras de atribuição de site também tentam o DNS Name, então continuam correspondendo.
@@ -691,25 +716,52 @@ Uma varredura nem sempre encontra o melhor nome de um host na primeira vez. Os r
 
 Por isso, um dispositivo que a descoberta nomeou lembra de onde o nome dele veio. Quando uma varredura concluída do endereço dele encontra um nome melhor — o nome de sistema SNMP ou o nome NetBIOS em vez do nome de DNS reverso, qualquer nome em vez do endereço IP —, o dispositivo é renomeado com o nome que uma importação daria a ele agora, e o DNS Name dele é preenchido se não houver um. Se outro dispositivo já tiver esse nome, o dispositivo recebe o nome com o endereço entre parênteses (`FILESRV01 (10.0.0.5)`), e se esse também estiver ocupado, ele mantém o nome.
 
-Um nome só melhora: um dispositivo mantém o nome quando o registro DNS dele muda, ou quando uma varredura posterior não recebe resposta NetBIOS. Um dispositivo com nome DNS só é renomeado por uma varredura que encontra esse mesmo nome DNS no endereço dele, então, quando o endereço agora pertence a outra máquina (uma concessão DHCP que mudou, por exemplo), o dispositivo não assume o nome dessa máquina. Um dispositivo que você renomeou — na página de Configurações dele, pela API ou com **Shorten Names to Hostname** — nunca é renomeado por uma varredura. Os dispositivos importados antes de a descoberta registrar de onde vinham os nomes mantêm os seus nomes, exceto um que uma varredura ainda em andamento importou pelo endereço IP, que é renomeado quando essa varredura é concluída.
+Um nome só melhora: um dispositivo mantém o nome quando o registro DNS dele muda, ou quando uma varredura posterior não recebe resposta NetBIOS. Um dispositivo com nome DNS só é renomeado por uma varredura que encontra esse mesmo nome DNS no endereço dele, então, quando o endereço agora pertence a outra máquina (uma concessão DHCP que mudou, por exemplo), o dispositivo não assume o nome dessa máquina. Um dispositivo que você renomeou — na página de Configurações dele, pela API ou com **Shorten Names to Hostname** — nunca é renomeado por uma varredura, nem um dispositivo que uma [regra de nomenclatura](#nomear-dispositivos-pela-sua-convenção-de-nomenclatura) nomeou. Os dispositivos importados antes de a descoberta registrar de onde vinham os nomes mantêm os seus nomes, exceto um que uma varredura ainda em andamento importou pelo endereço IP, que é renomeado quando essa varredura é concluída.
 :::
+
+### Nomear dispositivos pela sua convenção de nomenclatura
+
+Quando os seus dispositivos seguem uma convenção de nomenclatura própria — `UN1216MNUPLR01` é o player de menu da unidade 1216 —, escreva-a como **regras de nomenclatura** em **Rede → Regras → Regras de nomenclatura**, e a descoberta passa a dar nome aos dispositivos por ela, e não pelo que encontra. Uma regra diz quais dispositivos (uma faixa de IPs, o nome descoberto, o endereço MAC, o fabricante e o site, com as mesmas condições de todas as regras de rede) e como eles se chamam: um **padrão de nome**, um texto em que as partes que mudam de um dispositivo para outro ficam entre chaves.
+
+| Marcador | É substituído por | Exemplo |
+| --- | --- | --- |
+| `{site.code}` | O **Código do site** do site a que o dispositivo pertence (defina-o nas configurações do site) | `1216` |
+| `{site}` | O nome do site do dispositivo | `Unit 1216` |
+| `{discoveredName}` | O nome que a descoberta encontrou, como descrito acima | `dmb-5` |
+| `{ip}`, `{ip.1}` … `{ip.4}` | O endereço IP, ou uma das suas quatro partes | `51` |
+| `{mac}` | O endereço MAC, 12 dígitos e letras | `00050BB07FFC` |
+| `{vendor}` | Quem fabricou o dispositivo | `SICOM Systems` |
+| `{lookup}` | O valor que a tabela de consulta da regra dá ao dispositivo | `MNUPLR01` |
+| `{n}`, `{nn}`, `{nnn}` | O menor número que torna o nome único: `1`, `01`, `001` | `01` |
+
+Um marcador pode ser seguido de filtros, um depois do outro: `upper`, `lower`, `first:N`, `last:N`, `digits` e `nospaces`. `{vendor|first:3|upper}` é `SIC`, e `{site|digits}` é `1216` para um site chamado "Unit 1216". O formulário da regra oferece cada marcador como um botão e dá nome a um dispositivo de exemplo enquanto você digita.
+
+Algumas convenções são uma tabela, e não uma fórmula: na sub-rede de cada unidade, o dispositivo em `.51` é o player de menu `MNUPLR01`, e o que está em `.151` é a tela esquerda `MNUSCR01`. Abra **Tabela de consulta** na etapa **Nome** da regra, escolha qual é a chave da tabela — a última parte do endereço IP, o endereço IP, o endereço MAC ou o nome descoberto — e digite as linhas, cole duas colunas de uma planilha ou importe um arquivo CSV (**Exportar CSV** salva a tabela de volta em um arquivo). Assim, `UN{site.code}{lookup}` dá nome aos painéis de menu de todas as unidades com uma única regra.
+
+As regras são testadas a partir do topo da lista, e você as arrasta para mudar a ordem. A primeira regra habilitada que corresponde a um dispositivo, e que tem todos os valores de que o padrão dela precisa, dá nome a ele. Um dispositivo que uma regra não consegue nomear — o site dele não tem código, o endereço dele não tem linha na tabela de consulta — fica para a próxima regra. Os nomes de dispositivos são únicos em um projeto, então um padrão com número pega o menor número ainda livre — `UN{site.code}DRTPLR{nn}` conta a partir de `01` em cada unidade — e um padrão sem número cujo nome outro dispositivo já tem deixa o dispositivo com o nome descoberto.
+
+As regras dão nome a um dispositivo quando ele é importado: de **Revisar resultados**, de **Dispositivos descobertos** com **Adicionar ao monitoramento** e pelas regras de importação automática. **Revisar resultados** mostra, sob cada host, o nome com que o dispositivo será criado — **Será chamado** `UN1216DRTPLR02` — ou por que uma regra não consegue nomeá-lo, e **Adicionar ao monitoramento** lista os nomes da mesma forma. Um dispositivo que uma regra nomeia guarda o nome que a descoberta encontrou como seu **Nome descoberto** e é criado no site que as regras de atribuição de site dão a ele, então o nome e o site dele sempre combinam. Uma varredura posterior nunca o renomeia, mesmo quando encontra um nome melhor.
+
+Para adequar às regras os dispositivos que você já tem, aperte **Aplicar aos dispositivos existentes** na página Regras de nomenclatura, ou selecione dispositivos na lista **Dispositivos** e use **Aplicar regras de nomenclatura**. Nada é renomeado até você confirmar: a prévia lista cada dispositivo cujo nome não segue as regras, com o nome que ele receberia, os dispositivos que uma regra ainda não consegue nomear, com o motivo, e conta os dispositivos que já as seguem. Os dispositivos nomeados pela descoberta ou por uma regra vêm marcados; os dispositivos cujos nomes alguém digitou aparecem desmarcados, então um nome que uma pessoa escolheu só muda quando você o marca. Um dispositivo que já leva um número do seu padrão mantém esse número. Aplicar as regras exige permissão para editar as regras de nomenclatura e para editar todos os dispositivos de rede do projeto.
 
 ### Importar automaticamente com regras de importação automática
 
-Revisar cada varredura à mão não escala além das primeiras sub-redes. **Rede → Regras → Regras de importação automática** é onde você escreve a importação uma vez: uma regra diz quais hosts descobertos reivindicar (uma faixa de IPs, e padrões opcionais de nome de sistema, descrição e `sysObjectID`) e, opcionalmente, qual modelo de monitor e qual [OID Collection Template](#modelos-de-coleta-de-oid) os dispositivos que ela importa recebem. Uma regra marcada como exclusão não reivindica nada e veta as outras: é assim que impressoras e telefones são separados de uma regra de sub-rede ampla.
+Revisar cada varredura à mão não escala além das primeiras sub-redes. **Rede → Regras → Regras de importação automática** é onde você escreve a importação uma vez: uma regra diz quais hosts descobertos reivindicar (uma faixa de IPs, e padrões opcionais de nome de sistema, descrição e `sysObjectID`) e, opcionalmente, qual modelo de monitor e qual [OID Collection Template](#modelos-de-coleta-de-oid) os dispositivos que ela importa recebem. O monitor de um modelo de dispositivo de rede lê as consultas de cada dispositivo, o de um modelo Ping, IP, Porta ou NTP verifica o próprio endereço de cada dispositivo, e o de um modelo de Site, API ou Certificado SSL verifica a URL do modelo com o endereço de cada dispositivo como host. Um dispositivo que o projeto já tem também recebe o monitor do modelo, a menos que já tenha um: um monitor do mesmo modelo, ou do mesmo tipo que verifica a mesma coisa, criado para ele, associado a ele, vinculado a ele ou que o vigia. Um monitor de outro tipo, ou um monitor de dispositivo de rede de outro modelo ou de nenhum, nunca impede isso, então um dispositivo nunca recebe o mesmo monitor duas vezes, e nunca fica sem aquele que a regra dá. Um monitor que a regra criou continua contando depois que alguém o move para outro modelo ou o desvincula, então a regra nunca volta a criá-lo. Uma regra marcada como exclusão não reivindica nada e veta as outras: é assim que impressoras e telefones são separados de uma regra de sub-rede ampla.
 
-Em uma regra, **Verificar a cada** define com que frequência a sonda da varredura consulta cada dispositivo que a regra importa, como **Verificar a cada** faz quando você importa de **Revisar resultados**; vazio, é a cada 5 minutos. Uma regra com **Include Ping-Only Hosts** ativado também importa hosts que responderam só ao ping, entre eles todo host que uma [varredura ICMP](#varreduras-icmp) encontra, e também dá a eles o modelo de monitor dela: a sonda envia ping a eles, então as verificações do modelo sobre se um dispositivo está no ar e sobre os traps que ele envia funcionam para eles na hora, e as verificações que leem um walk SNMP, assim que o dispositivo tiver credenciais.
+Apontar uma regra para outro modelo do mesmo tipo oferece mover para lá primeiro os monitores dos dispositivos dela, e essa é a opção recomendada. As outras alterações da regra são salvas na hora, os monitores são movidos no servidor, cada um mantendo nome, histórico, rótulos, proprietários e incidentes, e a regra passa a usar o novo modelo quando todos eles estão nele, então ela nunca dá a um dispositivo um segundo monitor. A página mostra o progresso da mudança, com **Parar** e **Tentar novamente**. **Salvar sem mover** aponta a regra para o novo modelo agora e deixa os monitores como estão: cada dispositivo mantém o seu monitor e recebe o do novo modelo ao lado.
+
+Em uma regra, **Verificar a cada** define com que frequência a sonda da varredura consulta cada dispositivo que a regra importa, como **Verificar a cada** faz quando você importa de **Revisar resultados**; vazio, é a cada 5 minutos. Uma regra com **Incluir hosts só de ping** ativado também importa hosts que responderam só ao ping, entre eles todo host que uma [varredura ICMP](#varreduras-icmp) encontra, e também dá a eles o modelo de monitor dela: a sonda envia ping a eles, então as verificações do modelo sobre se um dispositivo está no ar e sobre os traps que ele envia funcionam para eles na hora, e as verificações que leem um walk SNMP, assim que o dispositivo tiver credenciais.
 
 As regras não têm agendamento próprio e não precisam de um. As regras habilitadas rodam sozinhas sobre os resultados de cada varredura conforme eles chegam, incluindo os resultados parciais que uma varredura longa envia enquanto ainda está em andamento, então os hosts são importados até um minuto depois de encontrados, e não no fim da faixa. Ative **Repetir esta varredura** em uma varredura de descoberta e o par vira um arranjo permanente: a varredura percorre a sua faixa de novo no seu intervalo, e cada host novo que ela encontra é importado sem que ninguém aperte nada.
 
-Salvar uma regra também a aplica aos resultados que o projeto já tem: uma regra que você escreve ou habilita hoje alcança em cerca de um minuto os hosts descobertos nas últimas 24 horas, então uma regra escrita depois de uma varredura avulsa não fica esperando por uma varredura que nunca mais vai rodar. Os resultados mais antigos não são tocados, porque importar um parque descoberto no mês passado é uma decisão, não um efeito colateral de salvar uma regra. Os dois botões de uma regra são a forma de tomar essa decisão, e alcançam cada varredura do projeto, por mais antiga que seja:
+Salvar uma regra também a aplica aos resultados que o projeto já tem: uma regra que você escreve ou habilita hoje alcança em cerca de um minuto os hosts descobertos nas últimas 24 horas, então uma regra escrita depois de uma varredura não fica esperando a varredura rodar de novo. Os resultados mais antigos não são tocados, porque importar um parque descoberto no mês passado é uma decisão, não um efeito colateral de salvar uma regra. Para importar o que uma faixa contém hoje, clique em **Executar novamente** na sua varredura: os resultados novos são recentes, e as regras os importam no minuto seguinte à sua chegada. Para importar os resultados antigos como estão, use os dois botões de uma regra, que alcançam cada varredura do projeto, por mais antiga que seja:
 
-- **Dry Run** avalia cada varredura concluída e informa o que a regra importaria e monitoraria. Nada é gravado, então é a forma segura de ver o que uma regra reivindicaria antes de habilitá-la em um parque em produção. Uma regra desabilitada pode passar por Dry Run; só uma execução real exige que ela esteja habilitada, e é por isso que uma regra criada no painel começa com **Habilitado** desativado: faça o Dry Run e depois a ative.
+- **Simulação** avalia cada varredura concluída e informa o que a regra importaria e monitoraria. Nada é gravado, então é a forma segura de ver o que uma regra reivindicaria antes de habilitá-la em um parque em produção. Uma regra desabilitada pode passar por simulação; só uma execução real exige que ela esteja habilitada, e é por isso que uma regra criada no painel começa com **Habilitado** desativado: faça a simulação e depois a ative.
 - **Executar regra** faz a mesma avaliação e realiza a importação.
 
-**Quem pode executar uma regra.** Uma execução alcança cada varredura do projeto, então apertar **Dry Run** ou **Executar regra** exige permissões que alcancem o projeto inteiro: permissão para editar a regra, para criar dispositivos de rede e - quando a regra tem um modelo de monitor - para criar monitores, cada uma com escopo em todos os recursos do projeto. Uma permissão restrita a rótulos ou a dispositivos próprios não basta, e um bloqueio de equipe com rótulos sobre a criação de dispositivos ou monitores recusa a execução. O **Executar agora** de uma regra de atribuição de site ou de rótulos de dispositivos exige permissão para editar a regra e para editar dispositivos de rede, alcançando o projeto inteiro da mesma forma (veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now#antes-de-começar), que nomeia cada permissão).
+**Quem pode executar uma regra.** Uma execução alcança cada varredura do projeto, então apertar **Simulação** ou **Executar regra** exige permissões que alcancem o projeto inteiro: permissão para editar a regra, para criar dispositivos de rede e - quando a regra tem um modelo de monitor - para criar monitores, cada uma com escopo em todos os recursos do projeto. Uma permissão restrita a rótulos ou a dispositivos próprios não basta, e um bloqueio de equipe com rótulos sobre a criação de dispositivos ou monitores recusa a execução. O **Executar agora** de uma regra de atribuição de site ou de rótulos de dispositivos exige permissão para editar a regra e para editar dispositivos de rede, alcançando o projeto inteiro da mesma forma (veja [Executar regras em recursos existentes](/docs/configuration/run-rules-now#antes-de-começar), que nomeia cada permissão).
 
-Parques grandes são importados em lotes cadenciados. Criar um dispositivo ou um monitor passa por todo o pipeline — atribuição de site, proprietários, rótulos e, nos monitores, o plano, o status e o trabalho das páginas de status —, então uma execução cria algumas centenas de cada vez, e não dezenas de milhares de uma só vez. Um clique em **Executar regra** conduz quantos lotes o parque precisar e informa o total, então uma varredura de 900 roteadores é um clique só. Se uma execução para com trabalho pendente, o relatório diz exatamente quanto ("Stopped at the run cap with 409 active Network Device monitors still to create"), e apertar o botão de novo continua: hosts já importados e monitores já criados são ignorados, então executar de novo nunca adiciona em dobro.
+Parques grandes são importados em lotes cadenciados. Criar um dispositivo ou um monitor passa por todo o pipeline — atribuição de site, proprietários, rótulos e, nos monitores, o plano, o status e o trabalho das páginas de status —, então uma execução cria algumas centenas de cada vez, e não dezenas de milhares de uma só vez. Um clique em **Executar regra** conduz quantos lotes o parque precisar e informa o total, então uma varredura de 900 roteadores é um clique só. Se uma execução para com trabalho pendente, o relatório diz exatamente quanto ("Stopped at the run cap with 409 active monitors still to create"), e apertar o botão de novo continua: hosts já importados e monitores já criados são ignorados, então executar de novo nunca adiciona em dobro.
 
 Dispositivos e monitores são trabalhos separados com limites separados: uma regra que ganha um modelo de monitor depois que os dispositivos dela foram importados não cria nenhum dispositivo, só monitores, e o relatório dela diz isso.
 
@@ -754,9 +806,11 @@ flowchart TB
 
 O OneUptime então mantém um monitor de dispositivo de rede por dispositivo correspondente, criado a partir do modelo, conforme os dispositivos são adicionados, movidos entre sites, rerrotulados, arquivados e removidos; o switch número duzentos e um é coberto no momento em que é descoberto. Uma mudança em poucos dispositivos é aplicada na hora, e uma passada a cada cinco minutos traz as mudanças maiores, como mover mil dispositivos para um site.
 
-- **Escopo** é E entre os tipos e OU dentro de um tipo: um dispositivo precisa corresponder aos sites e às funções e aos rótulos, onde "no site A ou no site B" é atendido por qualquer um dos dois. Um tipo vazio corresponde a tudo, então uma política com todos os tipos vazios cobre cada dispositivo do projeto, e a tabela mostra **All devices** ao lado dela.
+- **Escopo** é E entre os tipos e OU dentro de um tipo: um dispositivo precisa corresponder aos sites e às funções e aos rótulos, onde "no site A ou no site B" é atendido por qualquer um dos dois. Um tipo vazio corresponde a tudo, então uma política com todos os tipos vazios cobre cada dispositivo do projeto, e a tabela mostra **Todos os dispositivos** ao lado dela.
 - Só são cobertos os dispositivos consultados pela sonda que têm uma sonda. Um dispositivo com a substituição por monitor vinculado já tem um monitor próprio, e um dispositivo arquivado é deixado de lado.
 - Os monitores provisionados recebem o nome do dispositivo e são mantidos alinhados ao modelo: edite os critérios do modelo e cada monitor acompanha; edite à mão um monitor provisionado e a próxima sincronização o sobrescreve. Desabilitar uma política coloca os monitores dela em repouso sem excluí-los; excluir uma política exclui os monitores que ela provisionou.
+- Um monitor provisionado que alguém move para outro modelo, ou desvincula do modelo da política, passa a ser dessa pessoa: a política o libera, nunca o substitui nem o exclui, e não dá ao dispositivo dele nenhum outro monitor. Veja [Modelos de monitor](/docs/monitor/monitor-templates).
+- Apontar uma política para outro modelo move os monitores dela para lá em vez de substituí-los. Antes de salvar, o formulário diz quantos monitores são movidos: cada um recebe os critérios, o intervalo e a concordância de sondas do novo modelo, mantém nome, histórico, rótulos, proprietários e incidentes, e continua sendo da política. A mudança é executada no servidor, com o progresso mostrado na página, e um monitor que alguém moveu ou desvinculou nesse meio-tempo fica como essa pessoa escolheu.
 - Um modelo só pode sustentar uma política, e não pode ao mesmo tempo ser escolhido por uma regra de importação automática, porque um monitor provisionado pertence a um dispositivo e a um modelo. O formulário recusa essas escolhas com uma frase. Uma política sobrevive ao seu modelo: ela mantém nome e escopo, não provisiona nada até outro modelo ser escolhido, e aparece sem modelo na tabela.
 
 > [!IMPORTANT]
@@ -768,7 +822,7 @@ Sem nenhuma política ainda, a página oferece **Create the recommended policy**
 
 ### Um dispositivo de cada vez
 
-Abra a página do dispositivo e clique em **Criar monitor** no cartão **Monitors alerting on this device**. O formulário do monitor abre com o tipo Network Device e o dispositivo já escolhidos, e com o [pacote de alertas recomendado](#pacote-de-alertas-recomendado) preenchido: revise, defina as severidades e as políticas de plantão e salve.
+Abra a página do dispositivo e clique em **Criar monitor** no cartão **Monitors alerting on this device**. O formulário do monitor abre com o tipo Dispositivo de rede e o dispositivo já escolhidos, e com o [pacote de alertas recomendado](#pacote-de-alertas-recomendado) preenchido: revise, defina as severidades e as políticas de plantão e salve.
 
 A maioria dos switches, roteadores, firewalls e impressoras também oferece uma interface web no próprio endereço. **Monitorar a interface web**, no mesmo cartão, abre um monitor de **Site** para ela: `https://` no endereço do dispositivo, com **Permitir certificados autoassinados** ativado, já que a interface web de um dispositivo quase sempre usa um, verificado a partir da própria sonda do dispositivo e com o nome do dispositivo. Altere a URL se a interface responder em `http`, em outra porta ou sob um caminho, e então salve. O cartão lista o monitor enquanto o nome dele contiver o nome do dispositivo e a URL estiver no endereço do dispositivo; ele não altera o status do dispositivo.
 
@@ -780,22 +834,24 @@ Para criar um a partir de **Monitores**:
 
 Um monitor de dispositivo de rede não tem intervalo próprio: ele é avaliado sempre que chegam os resultados de sondagem do dispositivo, e sempre que chega um trap do dispositivo.
 
-Quando as sondagens param, o monitor continua sendo avaliado. Quando um dispositivo passa três intervalos de sondagem, e pelo menos dez minutos, sem uma sondagem, seus monitores são avaliados a cada cinco minutos como uma sondagem que não conseguiu alcançá-lo: um critério que corresponde a **SNMP Device Is Online** como False, como **Device unreachable**, dispara, e o incidente diz por que nenhuma sondagem chegou, por exemplo que a sonda está fora do ar ou que o dispositivo não tem sonda. Um dispositivo com a sondagem desativada, ou com a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado), fica de fora. A próxima sondagem avalia o monitor como de costume.
+Quando as sondagens param, o monitor continua sendo avaliado. Quando um dispositivo passa três intervalos de sondagem, e pelo menos dez minutos, sem uma sondagem, seus monitores são avaliados uma vez, a cada vez que as sondagens param, como uma sondagem que não conseguiu alcançá-lo (uma verificação roda a cada cinco minutos): um critério que corresponde a **Dispositivo SNMP online** ou **Dispositivo acessível (ICMP)** como False, como **Device unreachable**, dispara, e o incidente diz por que nenhuma sondagem chegou, por exemplo que a sonda está fora do ar ou que o dispositivo não tem sonda. Um dispositivo com a sondagem desativada, ou com a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado), fica de fora. A próxima sondagem avalia o monitor como de costume.
+
+Um monitor que você cria para um dispositivo fica associado a ele: o que você cria a partir do cartão, e o que você cria a partir de **Monitores** para o endereço de um dispositivo que suas sondas conhecem, encontrado como os hosts de uma varredura: um dispositivo que elas consultam, ou então o único com esse endereço em um site onde elas consultam dispositivos ou são a sonda padrão. Sondas que não consultam nada e não são a sonda padrão de nenhum site só o associam a um dispositivo sem site que seja o único do projeto com esse endereço, então um monitor nunca é associado por palpite ao dispositivo de outro site. Em qualquer outro caso, escolha o dispositivo em **Dispositivo de rede**, na seção **Mais campos** do formulário, ou altere-o depois no cartão **Detalhes** do monitor. **Adicionar monitor existente**, no cartão do dispositivo, associa um monitor que você criou antes. Um monitor associado aparece nas páginas do dispositivo, o que ele gera é vinculado ao dispositivo, e uma importação ou uma regra de importação automática o conta, então o dispositivo nunca recebe um segundo monitor igual. **Remover**, na linha de um monitor associado, desfaz a associação depois que você confirma: ele deixa de aparecer no dispositivo, o que ele gerar daí em diante não fica vinculado ao dispositivo, e as importações e as regras de importação automática deixam de contá-lo. O próprio monitor continua verificando, sem mudanças. Um monitor que o dispositivo lista por outro motivo, como um que uma importação criou para ele ou o monitor ao qual ele está vinculado, não tem **Remover**. Quando as sondas de um monitor mudam, o OneUptime refaz a associação dele da mesma forma. Um monitor sem dispositivo associado é associado ao dispositivo que suas sondas agora veem. Uma associação feita pelo OneUptime passa para esse dispositivo, ou é desfeita quando elas não veem nenhum ou não conseguem distinguir dois. Uma associação que você fez ou desfez fica como você a deixou, assim como uma feita antes de o OneUptime passar a registrar quem a fez. Cada mudança é anotada no feed do monitor. Abaixo dos monitores do dispositivo, o cartão dele lista os monitores que verificam o endereço dele mas não estão associados a nenhum dispositivo. **Adicionar** associa um cujas sondas veem este dispositivo. Um cujas sondas não conseguem distingui-lo de outro dispositivo com esse endereço, ou que não consultam nenhum dispositivo e não são a sonda padrão de nenhum site, diz por quê e nomeia os outros dispositivos: se ele verificar este dispositivo, associe-o com **Adicionar monitor existente**.
 
 ### Incidentes e alertas de um dispositivo
 
-Um incidente ou um alerta pode ser sobre um dispositivo de rede. Escolha o dispositivo em **Outros recursos afetados** ao declarar um incidente ou criar um alerta, ou deixe que um monitor o vincule: o que um monitor gera é vinculado ao dispositivo sobre o qual ele informa — o dispositivo que um monitor de dispositivo de rede vigia, o dispositivo vinculado ao monitor e o dispositivo para o qual uma importação de descoberta criou o monitor.
+Um incidente ou um alerta pode ser sobre um dispositivo de rede. Escolha o dispositivo em **Outros recursos afetados** ao declarar um incidente ou criar um alerta, ou deixe que um monitor o vincule: o que um monitor gera é vinculado ao dispositivo sobre o qual ele informa — o dispositivo que um monitor de dispositivo de rede vigia, o dispositivo vinculado ao monitor, o dispositivo para o qual uma importação de descoberta criou o monitor, e o dispositivo ao qual está associado um monitor que você criou.
 
 As páginas **Incidentes** e **Alertas** do dispositivo, em **Atividade** no menu dele, listam o que está vinculado a ele, e o menu e a visão geral do dispositivo contam os abertos. **Declarar incidente** e **Criar alerta** nessas páginas começam com o dispositivo já escolhido.
 
 ### Padrões de campos personalizados
 
-Se o seu projeto define campos personalizados de monitor — fabricante, item de configuração, serviço responsável, o que o seu CMDB precisar —, um modelo de monitor pode preenchê-los. Abra o modelo em **Monitores → Configurações → Modelos** e defina os **Custom Field Defaults** dele.
+Se o seu projeto define campos personalizados de monitor — fabricante, item de configuração, serviço responsável, o que o seu CMDB precisar —, um modelo de monitor pode preenchê-los. Abra o modelo em **Monitores → Configurações → Modelos** e defina os **Valores padrão de campos personalizados** dele.
 
 Todo monitor criado a partir desse modelo depois disso carrega esses valores: os que você cria com **Criar Monitor a partir de Modelo**, e os que uma regra de importação automática ou uma política de alertas cria quando uma [varredura de descoberta](#descobrir-dispositivos-com-uma-varredura-de-rede) traz mil dispositivos de uma vez.
 
 - Um campo deixado em branco no modelo não é um padrão: cada monitor continua respondendo por ele, então um modelo pode definir o fabricante para uma frota inteira de switches enquanto o item de configuração continua sendo de cada dispositivo.
-- Os padrões valem quando um monitor é criado, não para monitores que já existem. **Sync Custom Fields to Linked Monitors**, no mesmo cartão, os leva para os monitores existentes. Ele sobrescreve os campos que o modelo define, incluindo valores digitados à mão, e a confirmação dele nomeia esses campos antes; os campos que o modelo deixa em branco nunca são tocados.
+- Os padrões valem quando um monitor é criado, não para monitores que já existem. **Sincronizar campos personalizados com os monitores vinculados**, no mesmo cartão, os leva para os monitores existentes. Ele sobrescreve os campos que o modelo define, incluindo valores digitados à mão, e a confirmação dele nomeia esses campos antes; os campos que o modelo deixa em branco nunca são tocados.
 
 Um simples **Sincronizar a partir do Modelo** não mexe nos campos personalizados: enviar critérios ou um intervalo nunca regrava os valores dos seus monitores.
 
@@ -807,7 +863,10 @@ Os critérios verificam cada resultado de sondagem e cada trap, e abrem incident
 
 | Tipo de filtro | O que verifica | Em uma sondagem só com ping |
 | --- | --- | --- |
-| SNMP Device Is Online | Se o dispositivo está acessível, por ping ou SNMP: o mesmo veredicto do status dele. | Avaliado |
+| SNMP Device Is Online | Se o dispositivo está acessível, por ping ou SNMP: o mesmo veredicto do status dele. Apesar do nome, um dispositivo que responde ao ping está online enquanto o SNMP dele falha. | Avaliado |
+| Device Is Reachable (ICMP) | Se o dispositivo respondeu ao ping da sonda dele nesta sondagem, independentemente do que o SNMP fez. | Avaliado |
+| ICMP Response Time (in ms) | O tempo médio de ida e volta do ping da sondagem. Nenhum veredicto em uma sondagem cujo ping não recebeu eco de volta. | Avaliado |
+| ICMP Packet Loss (in %) | A parcela das solicitações de eco do ping às quais o dispositivo não respondeu. | Avaliado |
 | SNMP Walk Is Succeeding | Se o último walk SNMP deu certo. Falso é o estado "SNMP failing": acessível, mas as interfaces e o inventário pararam de ser atualizados. | Não avaliado |
 | SNMP Response Time (in ms) | O tempo de resposta do walk em milissegundos, nunca o do ping. | Não avaliado |
 | SNMP OID Value | O valor que um OID retornou. | Não avaliado |
@@ -816,6 +875,7 @@ Os critérios verificam cada resultado de sondagem e cada trap, e abrem incident
 | SNMP Interface Is Down | Verdadeiro quando uma interface habilitada administrativamente está fora do ar operacionalmente. | Não avaliado |
 | SNMP Interface Utilization (in %) | A utilização do enlace da interface mais carregada. | Não avaliado |
 | SNMP Interface Errors (per second) | A taxa de erros da pior interface. | Não avaliado |
+| SNMP Fibre Channel Counter (per second) | Um contador Fibre Channel das portas de um switch SAN — erros de CRC, quadros descartados, perda de crédito e os demais — por segundo, na pior porta do escopo; `*` dispara um alerta por porta. | Não avaliado |
 | SNMP Transceiver Not Detected | Verdadeiro quando uma porta que tinha um óptico não informa nenhum por duas sondagens seguidas, enquanto a porta está habilitada. | Não avaliado |
 | SNMP Transceiver Past Alarm Threshold | Verdadeiro quando a leitura de um óptico está no limite de alarme que o dispositivo informa ou além dele, ou o dispositivo sinaliza perda de sinal ou falha do transmissor. | Não avaliado |
 | SNMP Transceiver Past Warning Threshold | O mesmo com os limites de aviso; um óptico além de um limite de alarme também conta. | Não avaliado |
@@ -829,11 +889,35 @@ Os critérios verificam cada resultado de sondagem e cada trap, e abrem incident
 
 Em uma sondagem sem walk, os critérios marcados "Não avaliado" não retornam veredicto, em vez de um veredicto de falha. Um critério que abre um incidente quando o tempo de resposta SNMP está alto demais não pode disparar em um dispositivo que só recebe ping, então um dispositivo só com ping vigiado por critérios baseados no walk nunca gera um falso alarme.
 
+As verificações ICMP leem o ping que toda sondagem já envia a partir da sonda do dispositivo, ao lado do walk SNMP dele, então não precisam de monitor Ping nem de atualização da sonda. Elas podem ser avaliadas sobre um período de tempo, como as verificações de tempo de resposta. Uma sondagem de uma sonda antiga demais para fazer ping não tem veredicto sobre elas.
+
 As verificações de interface precisam de **Walk Interfaces** ativado nas configurações de sondagem do dispositivo, como ele vem por padrão. As verificações de OID leem os OIDs de saúde configurados do dispositivo. Interfaces desabilitadas administrativamente estão fora do ar de propósito e nunca contam como falhas.
+
+**Utilização da interface SNMP (em %)** também aceita **Anomalamente alto**, **Anomalamente baixo** e **Anômalo**, com **Sensibilidade** e **Janela de linha de base** como em um [Monitor de métricas](/docs/monitor/metrics-monitor). Cada interface no escopo é comparada com a própria utilização na mesma hora da semana em dias anteriores, como esta etapa do monitor a sondou, então um link de backup que roda no máximo toda noite é julgado pelas próprias noites, não pelas portas tranquilas ao lado. O incidente ou o alerta nomeia a interface mais distante da sua faixa, e quantas outras estão fora da delas. Uma interface ainda está aprendendo, e não gera nada, até que essa hora da semana tenha duas semanas do histórico dela.
+
+A utilização sondada antes de cada etapa ter o próprio histórico não pertence a nenhuma etapa. Um monitor com uma só etapa a lê como sua, então não aprende de novo; um monitor com várias etapas a deixa de fora, e cada etapa aprende com as próprias sondagens. O histórico de uma interface vai tão longe quanto as métricas de monitores são mantidas: 30 dias, a menos que uma instalação auto-hospedada mude isso. Se forem mantidas por menos de duas semanas, um monitor com uma só etapa compara cada interface com a faixa de todas as suas interfaces juntas, e um monitor com várias etapas continua aprendendo.
 
 Os critérios de tabela SNMP escolhem uma tabela, uma coluna (para SNMP Table Value) e um escopo de linhas. Vazio avalia todas as linhas como um único alerta combinado; `*` gera um alerta separado para cada linha, cada um se resolvendo sozinho e com o nome da sua linha; qualquer outra coisa aponta uma linha pelo nome ou pelo índice. Números são comparados como números, e texto tanto com o valor bruto quanto com o rótulo dele, então Diferente de `active` e Diferente de `1` pegam, os dois, um túnel Sophos fora do ar. Uma tabela cujo walk falhou nesta sondagem não é avaliada, em vez de ser lida como vazia, e os critérios de tabela avaliam só o walk atual, não um período de tempo.
 
 Os critérios de transceptor têm escopo como as verificações de interface: vazio avalia todos os ópticos como um único alerta combinado, `*` gera um alerta separado para cada porta com um óptico (cada um se resolvendo sozinho e com o nome da sua porta), e qualquer outra coisa aponta uma porta pelo nome ou pelo alias. Eles avaliam os [transceptores](#transceptores) do dispositivo como estão nesta sondagem, que já carregam o histórico deles — há quantas sondagens um óptico está ausente, um mês de potência recebida —, então também não são avaliados sobre um período de tempo. Uma sondagem cuja leitura de transceptores falhou os deixa avaliando a última leitura válida, então um alerta aberto não se resolve em uma sondagem que não conseguiu olhar.
+
+### Os critérios de um novo monitor
+
+Um novo monitor de dispositivo de rede começa com três critérios. Eles são verificados em ordem, e o primeiro que corresponde define o status do monitor:
+
+| Critério | Corresponde quando | Status | Gera |
+| --- | --- | --- | --- |
+| Offline | O dispositivo não responde nem ao ping nem ao SNMP: **Dispositivo SNMP online** é Falso. | Offline | Um incidente |
+| SNMP falhando | O dispositivo responde ao ping, **Dispositivo acessível (ICMP)** é Verdadeiro, enquanto o walk dele falha, **Walk SNMP bem-sucedido** é Falso. | Online | Um alerta, com a severidade de aviso do projeto |
+| Online | O dispositivo responde ao ping ou ao SNMP. | Online | Nada |
+
+Se o SNMP falha, o dispositivo não está offline. Uma community string alterada, um agente SNMP parado ou uma ACL interrompe o walk em todos os dispositivos que atinge, enquanto cada um deles continua respondendo ao ping e encaminhando tráfego. Um problema de credenciais em 3.000 switches significa 3.000 alertas dizendo que o SNMP está falhando, com uma única coisa a corrigir, em vez de 3.000 dispositivos inoperantes nas suas páginas de status. O alerta se resolve na primeira sondagem cujo walk dá certo.
+
+O critério "SNMP falhando" define ele mesmo o status como Online, então um dispositivo que ficou offline durante uma sondagem e voltou com o SNMP ainda falhando fica Online nessa sondagem, com o alerta.
+
+Offline exige que os dois falhem, e não só o ping, porque um equipamento atrás de uma ACL que descarta o ICMP vindo da sonda ainda responde ao SNMP, e está ativo. Se todos os dispositivos que você vigia respondem ao ping, você pode fazer o seu Offline corresponder a **Dispositivo acessível (ICMP)** como Falso, e adicionar critérios **Tempo de resposta ICMP (em ms)** ou **Perda de pacotes ICMP (em %)** para um enlace lento ou com perdas. Um dispositivo que só recebe ping nunca é informado de que o SNMP dele está falhando: sem walk, esse critério não é avaliado.
+
+Os monitores criados antes disso mantêm os critérios que têm. Para dar os novos critérios a um deles, adicione-os no formulário de critérios do monitor, ou no modelo a partir do qual os monitores são criados, e use **Sincronizar a partir do Modelo**.
 
 ### Pacote de alertas recomendado
 
@@ -842,7 +926,7 @@ Clique em **Add Recommended Alerts** no formulário de critérios para adicionar
 | Critério | Dispara quando | Cria |
 | --- | --- | --- |
 | Device unreachable | O dispositivo para de responder ao ping e ao SNMP. | Incidente |
-| SNMP walk failing | O dispositivo responde ao ping, mas o walk SNMP dele está falhando. | Alerta |
+| SNMP walk failing | O dispositivo responde ao ping, mas o walk SNMP dele está falhando. Ele mantém o monitor online. | Alerta |
 | Interface down | Uma interface habilitada administrativamente fica fora do ar operacionalmente. | Incidente |
 | Interface saturated | Uma interface opera acima de 80% de utilização. | Alerta |
 | Interface errors | Uma interface registra mais de 1 erro por segundo. | Alerta |
@@ -850,9 +934,15 @@ Clique em **Add Recommended Alerts** no formulário de critérios para adicionar
 | Transceiver past its alarm threshold | A leitura de um óptico está além de um limite de alarme que o dispositivo informa, ou o dispositivo sinaliza perda de sinal ou falha do transmissor. | Alerta |
 | Transceiver RX power dropping | Um óptico recebe pelo menos 2 dB a menos de luz do que no melhor dia dos últimos 30. | Alerta |
 
-Quando o dispositivo faz walk de [tabelas SNMP](#tabelas-snmp) que declaram valores saudáveis, o pacote também adiciona um critério **SNMP Table Row Is Unhealthy** para cada tabela assim, com Row `*`: um incidente por linha para túneis, vizinhos de roteamento e os access points de um controlador ("IPsec Tunnels: row unhealthy", ou "Access Points: row unhealthy" para um access point que sumiu do seu controlador), e um alerta por linha para tabelas de hardware e rádios.
+Quando o dispositivo faz walk de [tabelas SNMP](#tabelas-snmp) que declaram valores saudáveis, o pacote também adiciona um critério **Linha da tabela SNMP não íntegra** para cada tabela assim, com Row `*`: um incidente por linha para túneis, vizinhos de roteamento e os access points de um controlador ("IPsec Tunnels: row unhealthy", ou "Access Points: row unhealthy" para um access point que sumiu do seu controlador), e um alerta por linha para tabelas de hardware e rádios.
 
-SNMP walk failing é um alerta, e não um incidente, de propósito: o dispositivo não está fora do ar, então acordar alguém às 2 da manhã por isso seria errado, mas o inventário dele parou de ser atualizado e alguém deveria corrigir as credenciais. Ele nunca dispara em um dispositivo só com ping, porque o critério não é avaliado quando não houve walk.
+SNMP walk failing é um alerta, e não um incidente, de propósito: o dispositivo não está fora do ar, então acordar alguém às 2 da manhã por isso seria errado, mas o inventário dele parou de ser atualizado e alguém deveria corrigir as credenciais. Ele nunca dispara em um dispositivo só com ping, porque o critério não é avaliado quando não houve walk, nem em um dispositivo que não responde a nada, caso que cabe ao **Device unreachable**: ele também verifica **Dispositivo acessível (ICMP)**.
+
+Ele também define o status do monitor como online quando corresponde. O alerta dele se resolve na primeira sondagem cujo walk dá certo.
+
+Os outros alertas do pacote não alteram nenhum status, e um critério que não altera nenhum status não decide nenhum: o status vem dos critérios que o alteram, Device unreachable, Interface down e os incidentes das tabelas, e quando nenhum deles corresponde, o monitor fica no seu status padrão, online. Assim, um dispositivo que perdeu uma sondagem e voltou com uma porta acima de 80%, uma porta registrando erros, um óptico além do seu limite ou um ventilador com falha fica online nessa sondagem, com o alerta aberto. Antes ele ficava offline enquanto algum desses alertas continuasse correspondendo, com o incidente resolvido e a página de status vermelha: só o primeiro critério que correspondia decidia o status. Monitores criados antes a partir do pacote não precisam de nenhuma mudança para isso. Para manter **SNMP walk failing** em silêncio em um dispositivo que não responde a nada, adicione **Dispositivo acessível (ICMP)** como Verdadeiro a esse critério em um modelo ou monitor criado antes a partir do pacote, depois use **Sincronizar a partir do Modelo** nos monitores do modelo; os monitores de uma política de alertas seguem o modelo dela por conta própria.
+
+Cada critério do pacote verifica algo próprio, então cada um abre o seu próprio alerta ou incidente, não importa o que mais corresponda na mesma sondagem: uma porta acima de 80% e uma porta registrando erros na mesma sondagem são **Interface saturated** e **Interface errors**, dois alertas, cada um resolvido quando o seu próprio problema some. Um critério que você adiciona e que verifica a mesma coisa que um dos do pacote com outro limite, como um nível crítico acima de 95% para **Interface saturated**, é um nível dele: o dispositivo ou a porta recebe um só alerta, do que vier primeiro dos dois na lista.
 
 Os três critérios de transceptor geram um alerta por porta (`*`), e são alertas, e não incidentes, pelo mesmo motivo: um óptico apagado já derruba a sua interface, e o Interface down aciona o plantão por isso, enquanto estes dizem por quê, ou avisam antes de acontecer. 2 dB é cerca de um terço da luz perdida: bem além dos poucos décimos de dB que um enlace saudável oscila de um dia para o outro, e cedo o bastante para limpar um conector antes de o enlace perder a sua margem. Nenhum deles pode disparar em um dispositivo que não informa ópticos.
 
@@ -860,7 +950,7 @@ Depois de adicionar o pacote, escolha as severidades e as políticas de plantão
 
 ## Traps SNMP
 
-A sondagem pega um problema na próxima sondagem; os traps o pegam em segundos. Cada sonda executa um receptor de traps SNMP que aceita traps e informs v1 e v2c e os encaminha ao OneUptime.
+A sondagem pega um problema na próxima sondagem; os traps o pegam em segundos. Cada sonda executa um receptor de traps SNMP que aceita traps e informs v1, v2c e v3 e os encaminha ao OneUptime. Ele confirma cada inform, para que o dispositivo pare de reenviá-lo.
 
 ```mermaid title="De um trap a um incidente"
 flowchart TB
@@ -884,6 +974,7 @@ O receptor vem ativado por padrão e escuta em UDP 162. Configure-o na sonda com
 | `PROBE_SNMP_TRAP_RECEIVER_ENABLED` | Defina como `false` para desativar o receptor de traps. | `true` |
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | A porta UDP em que o receptor escuta. | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Quantos traps ele encaminha por minuto antes de descartar o resto. | `300` |
+| `PROBE_SNMP_ENGINE_ID` | O ID de motor SNMPv3 da sonda, em hexadecimal (de 5 a 32 octetos). Defina-o só para manter o ID de motor de um receptor que esta sonda substitui. | Derivado do ID da sonda |
 
 Se a sonda roda no Docker, publique a porta UDP para que os traps possam chegar até ela:
 
@@ -899,15 +990,71 @@ Depois, aponte o destino de traps dos seus dispositivos para a sonda; no Cisco I
 snmp-server host <probe-ip> traps version 2c <community>
 ```
 
+### Traps e informs SNMPv3
+
+Um trap SNMPv3 é assinado, e normalmente criptografado, com as chaves de um usuário, então uma sonda só o aceita de um usuário que ela conhece: as credenciais SNMPv3 dos dispositivos atribuídos a ela e o perfil de credenciais padrão de cada site do qual ela é a **Default Probe**. As credenciais SNMP próprias de cada dispositivo, o perfil de credenciais dele e o padrão do site dele contam, então um dispositivo sondado por v2c ainda pode enviar seus traps como o usuário SNMPv3 do site, e um dispositivo ainda não adicionado pode enviar seus traps como o do site dele. Nada é configurado na sonda:
+
+1. Dê ao dispositivo, ao perfil de credenciais dele ou ao site dele o usuário SNMPv3 com o qual o dispositivo envia seus traps: nome de usuário, nível de segurança e os protocolos e frases secretas de autenticação e de privacidade (veja [Credenciais SNMP e perfis de credenciais](#credenciais-snmp-e-perfis-de-credenciais)).
+2. Aponte os traps SNMPv3 do dispositivo para a sonda. No Cisco IOS, por exemplo:
+
+   ```text
+   snmp-server group TRAPS v3 priv
+   snmp-server user san-monitor TRAPS v3 auth sha <auth-passphrase> priv aes 128 <priv-passphrase>
+   snmp-server host <probe-ip> traps version 3 priv san-monitor
+   ```
+
+O OneUptime entrega a cada sonda os usuários SNMPv3 dela a cada trinta segundos, então uma credencial alterada, um perfil alterado ou um dispositivo movido para outra sonda vale em menos de um minuto, enquanto o receptor continua escutando. As credenciais continuam criptografadas em repouso, como na sondagem, e a sonda as guarda só na memória e nunca as registra.
+
+Cada usuário vem com os endereços dos dispositivos que o carregam, e a sonda tenta primeiro os usuários dos dispositivos que têm o endereço de origem de um trap, depois os outros, no máximo 64 usuários de um mesmo nome por trap. Um dispositivo adicionado pelo nome DNS traz o endereço para o qual o nome dele resolve, consultado de novo a cada cinco minutos, então o usuário dele é tentado primeiro por mais dispositivos que compartilhem o nome de usuário dele, como acontece com um usuário comum a toda a frota com uma frase secreta por site.
+
+**Quais chaves chegam a qual sonda.** Uma sonda recebe exatamente estes usuários SNMPv3, e nenhum outro:
+
+| Credenciais | Entregues a |
+| --- | --- |
+| As credenciais SNMPv3 próprias de um dispositivo | A sonda à qual o dispositivo está atribuído. |
+| O perfil de credenciais que um dispositivo indica | A sonda à qual o dispositivo está atribuído. |
+| O perfil de credenciais padrão de um site | A sonda de cada dispositivo do site, e a própria **Default Probe** do site, mesmo antes de um dispositivo do site ser adicionado. |
+
+Os outros perfis de credenciais de um projeto, o padrão de outro site e o padrão de um site que só herda a sonda de um site pai não chegam a nenhuma sonda. Os usuários de um projeto nunca chegam à sonda de outro projeto. Uma sonda global recebe os usuários de cada projeto que a usa, cada um com os projetos que o têm, e um trap assinado com um deles só é guardado em um projeto cujas próprias credenciais o assinaram: os dispositivos de um projeto nunca recebem os traps de outro projeto, qualquer que seja o endereço de onde enviam.
+
+O receptor aceita os protocolos que a sondagem usa: autenticação MD5, SHA-1, SHA-256 e SHA-512, e privacidade DES, AES-128 e AES-256. Um trap precisa chegar com pelo menos a segurança para a qual o usuário dele está configurado: os traps de um usuário authPriv são recusados se chegarem sem autenticação ou sem criptografia.
+
+**Traps, informs e o ID de motor da sonda.** Um trap é autenticado com o ID de motor SNMP do próprio dispositivo, então não há nada a configurar. Um inform é autenticado com o ID de motor da sonda, que a maioria dos dispositivos descobre sozinha. Alguns precisam que ele seja digitado: no Cisco IOS, informe `snmp-server engineID remote <probe-ip> <engine-id>` antes de criar o usuário. Abra **Monitores → Configurações → Sondas** e escolha a sonda: o cartão **Traps SNMP** dela mostra o ID de motor para copiar. O de uma sonda global está na coluna **ID de motor SNMPv3** da lista **Sondas globais** dessa mesma página, e na página **Registros** de cada dispositivo que a usa. Ele é derivado do ID da sonda, então continua o mesmo após reinicializações, atualizações e entre réplicas da sonda; defina `PROBE_SNMP_ENGINE_ID` para escolher outro.
+
+Os informs são confirmados, tanto em v2c quanto em v3. Um inform reenviado porque a confirmação dele se perdeu é confirmado de novo e registrado uma única vez.
+
+**A janela de tempo.** Como o `snmptrapd` do Net-SNMP, o receptor recusa um trap cujos boots e tempo do motor voltam mais de 150 segundos em relação ao último trap do dispositivo: uma cópia repetida ou atrasada, ou um dispositivo que reiniciou sem contar a reinicialização nos boots do motor. Um inform precisa estar a menos de 150 segundos do tempo da própria sonda.
+
+**Os traps SNMPv3 recusados** nunca são encaminhados, e nada do que continham é guardado ou registrado: só de onde vieram, com qual usuário foram enviados e por quê. O cartão **Traps SNMP** da sonda lista os do último dia, como “12 traps SNMPv3 de 10.20.0.5 falharam: usuário desconhecido “san-monitor””, cada um com os dispositivos de onde veio, com links para as páginas deles, e o que mudar. O cartão só nomeia os dispositivos que você pode ler, então quem pode ler a sonda mas não os dispositivos dela vê cada recusa pelo endereço. As páginas **Visão geral** e **Registros** de um dispositivo dizem o mesmo dos traps que vieram do dispositivo: do nome do host dele, de um dos **Outros endereços** dele ou do endereço para o qual o nome DNS dele resolve, que o OneUptime consulta ao associar os traps aos dispositivos. Ali, um inform enviado a outro ID de motor mostra junto o ID de motor da sonda, para copiar. Um trap aceito desse endereço com esse usuário o apaga.
+
+Uma sonda global atende muitos projetos, então não tem esse cartão. O que ela recusa é dividido por projeto à medida que chega, e cada projeto vê só as recusas dos endereços dos próprios dispositivos, digitados ou resolvidos a partir dos nomes DNS deles, nas páginas desses dispositivos. Uma recusa de um endereço que nenhum dispositivo da sonda tem, ou que dispositivos de mais de um projeto têm, seja como for que cada um o tenha, não é mostrada a nenhum projeto: um nome DNS que resolve para um endereço que o dispositivo de outro projeto tem não mostra a recusa a nenhum dos dois. Um trap enviado com um nome de usuário que o seu projeto não tem aparece como usuário desconhecido, seja o que for que a sonda tenha encontrado além disso, porque é isso que o seu projeto mudaria.
+
+| Motivo | O que mudar |
+| --- | --- |
+| Usuário desconhecido | Nenhum dispositivo da sonda tem um usuário SNMPv3 com esse nome. Adicione-o às credenciais do dispositivo, ao perfil de credenciais dele ou ao padrão do site dele, ou corrija o nome no dispositivo. |
+| Frase secreta ou protocolo de autenticação incorretos | Deixe a frase secreta e o protocolo de autenticação do dispositivo iguais aos que o OneUptime tem para esse usuário. |
+| Frase secreta ou protocolo de privacidade incorretos | Deixe a frase secreta e o protocolo de privacidade do dispositivo iguais aos que o OneUptime tem para esse usuário. |
+| Fora da janela de tempo | O relógio do motor do dispositivo voltou atrás. Os traps dele voltam a ser aceitos assim que ele contar uma reinicialização nos boots do motor. |
+| Enviado a outro ID de motor | Um inform foi enviado a outro ID de motor que não o da sonda. Dê ao dispositivo o ID de motor da sonda. |
+| Menos segurança do que a configurada para o usuário | Ajuste o nível de segurança dos traps do dispositivo para o que o OneUptime tem para o usuário. |
+
+No histórico de traps, um trap SNMPv3 diz o que chegou, ao lado do OID e dos varbinds dele: a versão 3, o usuário com o qual foi autenticado, se também estava criptografado e o ID de motor do dispositivo que o enviou.
+
 ### Como os traps são associados aos monitores
 
 Os traps são associados pelo inventário de dispositivos:
 
 1. Um trap chega ao receptor de uma sonda e é encaminhado ao OneUptime.
-2. O OneUptime procura os dispositivos de rede atribuídos a essa sonda cujo nome do host, ou um dos **Outros endereços**, é o endereço IP de origem do trap.
-3. O trap é registrado no histórico de traps do dispositivo, e cada monitor de dispositivo de rede de um dispositivo correspondente o avalia contra os seus critérios, normalmente um filtro **SNMP Trap Received (Trap OID)**.
+2. O OneUptime procura os dispositivos de rede atribuídos a essa sonda cujo nome do host, ou um dos **Outros endereços**, é o endereço IP de origem do trap, ou cujo nome DNS resolve para ele.
+3. O trap é registrado no histórico de traps do dispositivo, e cada monitor de dispositivo de rede de um dispositivo correspondente o avalia contra os seus critérios, normalmente um filtro **Trap SNMP recebido (OID do trap)**.
 
-A associação é feita pelo endereço, não pelas credenciais, então um dispositivo só com ping também pode receber traps: um dispositivo para o qual você não tem credenciais de leitura ainda pode enviá-los. Registre o dispositivo com o endereço de onde ele envia traps, ou adicione esse endereço aos **Outros endereços** dele na página **Configurações**. Os traps genéricos SNMPv1 (coldStart, linkDown, linkUp e assim por diante) são convertidos nos OIDs de notificação SNMPv2 padrão, então o linkDown corresponde ao OID de trap `1.3.6.1.6.3.1.1.5.3` qualquer que seja a versão do SNMP.
+A associação é feita pelo endereço, não pelas credenciais, então um dispositivo só com ping também pode receber traps v1 e v2c: um dispositivo para o qual você não tem credenciais de leitura ainda pode enviá-los. Um trap SNMPv3 também precisa do usuário com o qual está assinado (veja [Traps e informs SNMPv3](#traps-e-informs-snmpv3)), e depois é associado pelo endereço também, e por quem o assinou quando dispositivos compartilham o endereço. Registre o dispositivo com o endereço de onde ele envia traps, ou adicione esse endereço aos **Outros endereços** dele na página **Configurações**. Os traps genéricos SNMPv1 (coldStart, linkDown, linkUp e assim por diante) são convertidos nos OIDs de notificação SNMPv2 padrão, então o linkDown corresponde ao OID de trap `1.3.6.1.6.3.1.1.5.3` qualquer que seja a versão do SNMP.
+
+Um dispositivo adicionado pelo nome DNS é associado pelo endereço para o qual o nome dele resolve, que o OneUptime consulta com o resolvedor do próprio servidor quando nenhum dispositivo tem o endereço do trap como nome do host nem entre os **Outros endereços** dele. Ele consulta os nomes de uma sonda dois de cada vez, então o resto do servidor nunca espera por eles. Cada resposta é guardada por cinco minutos e depois consultada de novo em segundo plano enquanto ainda vale, e um nome que não recebe resposta é perguntado de novo depois de trinta segundos. Um trap espera no máximo cinco segundos pelos nomes ainda sem resposta, que continuam sendo resolvidos, então os traps seguintes encontram os seus dispositivos. As mensagens de syslog e os registros de fluxo que a sonda encaminha são associados da mesma forma.
+
+**Dispositivos que enviam de um mesmo endereço.** Alguns dispositivos enviam seus traps de um endereço que compartilham: blades a partir do endereço de gerenciamento do chassi, membros de um cluster a partir de um endereço virtual, dispositivos atrás de um NAT. Um trap v1 ou v2c não traz nada além desse endereço, e vai para o primeiro dispositivo que o tem. Um trap SNMPv3 é assinado, e vai para o dispositivo de onde veio. Dos dispositivos que têm o endereço dele, vai só para os de um projeto cujas credenciais o assinaram, depois para aquele cujas sondagens leem o ID de motor de onde ele foi enviado, depois para aquele que carrega as credenciais que o assinaram. A **Visão geral** de um dispositivo mostra o próprio **ID de motor SNMPv3** dele assim que uma sondagem o lê, seja qual for a versão do SNMP com que o dispositivo é sondado: uma sondagem SNMPv3 o obtém do agente do dispositivo, e uma sondagem v1 ou v2c pede ao agente o `snmpEngineID` dele pela community do dispositivo ou, quando a visão SNMP da community o deixa de fora, pela descoberta de motor do SNMPv3 no endereço do dispositivo, que não precisa de credenciais. Só a própria sondagem de um dispositivo o define, nunca um trap. Então dê a cada dispositivo o próprio usuário SNMPv3, ou deixe as sondagens dele lerem o ID de motor dele: dispositivos que compartilham o usuário padrão de um site são diferenciados assim que todos menos um foram sondados. Um trap que nada diferencia vai para o primeiro dispositivo que tem o endereço, como um trap v2c.
+
+**Um dispositivo ainda não adicionado.** Um trap de um endereço que não é de nenhum dispositivo é guardado como vindo de uma origem desconhecida, e a página **Eventos** da rede lista o endereço em **Enviando syslog ou traps SNMP, ainda não é um dispositivo**, seja o trap um evento ou um trap próprio de um fabricante que só está em Registros. **Adicionar como dispositivo**, ali ou no evento dele, abre o formulário com o endereço e a sonda já preenchidos. Na sonda própria de um projeto, cada um desses traps é guardado. Em uma sonda global, só é guardado um trap SNMPv3 assinado com as credenciais de um projeto, nesse projeto, enquanto ele tiver um dispositivo na sonda ou um site do qual ela é a sonda padrão: um trap v1, v2c ou não autenticado pode ser de qualquer um, e não é guardado em lugar nenhum. Um trap assinado com o perfil de credenciais padrão de um site também preenche esse site, então o novo dispositivo é sondado pela sonda padrão do site com esse perfil, como os vizinhos dele.
 
 #### Exemplo: abrir um incidente com linkDown
 
@@ -921,8 +1068,8 @@ O filtro também oferece Contém, Começa com e Termina com, então um único cr
 
 Alguns fabricantes enviam todo evento como o mesmo trap e colocam o evento em um varbind de texto: toda notificação de um Sophos Firewall é `sfosNotification` (`1.3.6.1.4.1.2604.5.1.8.1.1`) com a mensagem em `sfosTrapMessage` (`1.3.6.1.4.1.2604.5.1.8.1.2`). Combine os dois em um critério:
 
-- **SNMP Trap Received (Trap OID)**: Igual a `1.3.6.1.4.1.2604.5.1.8.1.1`
-- **SNMP Trap Varbind Value**: OID do varbind `1.3.6.1.4.1.2604.5.1.8.1.2`, Contém `IPSec`
+- **Trap SNMP recebido (OID do trap)**: Igual a `1.3.6.1.4.1.2604.5.1.8.1.1`
+- **Valor do varbind do trap SNMP**: OID do varbind `1.3.6.1.4.1.2604.5.1.8.1.2`, Contém `IPSec`
 
 Um filtro negativo (Não contém, Diferente de, Está vazio) só é atendido quando nenhum varbind no escopo corresponde à sua forma positiva. Deixe o OID do varbind vazio para buscar em todos os varbinds que o trap carrega.
 
@@ -950,6 +1097,9 @@ Os modelos de incidente e de alerta de um monitor de dispositivo de rede podem u
 | `{{trapOid}}` | O OID do trap, nas verificações que um trap disparou |
 | `{{trapSourceIp}}` | O endereço de onde o trap veio, nas verificações que um trap disparou |
 | `{{trapVarbinds}}` | Os varbinds que o trap carregava, cada um com `oid` e `value` |
+| `{{trapInterface}}` | A interface de que uma trap trata: o nome que ela traz, ou o que a leitura do dispositivo registrou para o seu índice |
+| `{{trapAlarmCounter}}` / `{{trapAlarmDirection}}` | Em um alarme RMON (um alarme de port-monitor do MDS), o contador que ultrapassou o limite, e `rising` ou `falling` |
+| `{{trapAlarmValue}}` / `{{trapAlarmThreshold}}` | Em um alarme RMON, o valor do contador e o limite ultrapassado |
 | `{{tables.<key>.rowCount}}` | As linhas que passaram por walk em uma [tabela SNMP](#tabelas-snmp), pela chave dela: `{{tables.ipsec_tunnels.rowCount}}` |
 | `{{tables.<key>.unhealthyRowCount}}` / `{{tables.<key>.unhealthyRows}}` | As linhas com status fora dos valores saudáveis delas, cada uma com `name`, `index` e `values.<column>` |
 | `{{tables.<key>.rows}}` | Cada linha (até 50), cada uma com `name`, `index` e `values.<column>`, com os nomes das colunas em minúsculas e os espaços como `_` |
@@ -974,13 +1124,38 @@ Para o mapa se preencher:
 - Ative o LLDP, ou o CDP nos dispositivos Cisco, nos próprios dispositivos.
 - Em uma rede Meraki, conecte o painel. Uma [conexão Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) desenha os cabos que o Meraki conhece, incluindo os de um MX que só responde a ping.
 
-Clique em um par não gerenciado e **Add to Monitoring** o registra como dispositivo consultado pela sonda. Ele assume a sonda em que os vizinhos dele concordam, então recebe ping desde a primeira sondagem, e você pode adicionar credenciais depois se ele tiver SNMP.
+Clique em um par não gerenciado e **Adicionar ao monitoramento** o registra como dispositivo consultado pela sonda. Ele assume a sonda em que os vizinhos dele concordam, então recebe ping desde a primeira sondagem, e você pode adicionar credenciais depois se ele tiver SNMP.
+
+### Dispositivos descobertos
+
+**Rede → Topologia → Dispositivos descobertos** lista todos os dispositivos que seus switches, roteadores e controladores de rede viram, monitorados ou não. Ela abre em **Não monitorado**, os dispositivos sobre os quais ainda falta decidir; **Monitorado**, **Oculto no mapa** e **Todos** mostram os demais. O botão **Dispositivos descobertos** do mapa a abre e diz quantos dispositivos não são monitorados; no mapa de um site, ele abre a lista desse site. O **Nome** de um dispositivo é a classificação que você deu a ele com **Editar classificação**, senão o nome do host, o endereço IP ou o endereço MAC dele, nunca o fabricante. Ao lado ficam **Endereço IP**, **Endereço MAC**, **Fornecedor**, **Visto em** (o switch, a porta dele e a VLAN), **Visto pela última vez** e **Estado**: **Monitorado**, com um link para o dispositivo, **Somente descoberto**, **Oculto no mapa** ou **Não visto recentemente**. A busca encontra um dispositivo pelo nome, endereço IP, fornecedor ou endereço MAC, com ou sem separadores. **Visto pela última vez** diz quando um dispositivo esteve lá pela última vez.
+
+Selecione dispositivos, ou todos os que correspondem à busca, e então:
+
+- **Adicionar ao monitoramento** os importa como os hosts de uma varredura são importados (veja [Importar o que uma varredura encontrou](#importar-o-que-uma-varredura-encontrou)), com as mesmas escolhas: com que frequência são verificados e se cada um recebe um monitor de um modelo de monitor. Uma **Função do dispositivo** diz o que eles são, e um **Perfil de credenciais SNMP** os consulta; sem perfil, um dispositivo recebe ping e é consultado com o perfil padrão do site dele quando o site tem um. Cada dispositivo entra no site em que foi visto, mantém o endereço MAC com que foi visto e é consultado pela sonda do switch que o viu. Um dispositivo já adicionado que ainda não tem monitor recebe um do modelo que você escolher, e nada mais muda nele: a janela cita à parte os dispositivos novos e os que recebem um monitor, e abre em **Um monitor para cada dispositivo** quando todos os dispositivos selecionados já foram adicionados. Um dispositivo que já tem um monitor fica de fora, assim como um dispositivo que ainda não tem endereço IP, até que a tabela ARP de um roteador ou um controlador de rede informe um: a janela cita os dois, com o motivo. Nada é adicionado duas vezes: um dispositivo cujo endereço MAC já pertence a um dispositivo do projeto, ou cujo endereço IP já pertence a um dispositivo do site dele, mostra **Já adicionado**. A importação roda no servidor, então você pode fechar a janela: a lista mostra a importação até ela terminar.
+- **Ocultar do mapa** os tira do mapa de topologia para todos no projeto, depois que você confirma. Nada é excluído, e um dispositivo monitorado nunca é ocultado: o mapa o desenha como o dispositivo que ele é, e o monitoramento dele não muda. **Mostrar no mapa** os traz de volta, e **Mostrá-los**, ao lado da contagem de nós ocultos do mapa, mostra de novo de uma só vez todos os nós ocultos do projeto.
+
+Os botões de uma linha fazem o mesmo para um único dispositivo. No mapa, o endereço IP de um nó aparece sob o nome dele, e a busca também encontra um nó pelo endereço IP ou pelo endereço MAC, do jeito que um switch o tenha escrito. Clique em um dispositivo descoberto no mapa e o painel dele oferece **Adicionar ao monitoramento**, que o adiciona da mesma forma, além de **Ocultar do mapa**.
+
+Um dispositivo não visto há 30 dias é removido da lista e do mapa, a menos que esteja monitorado, classificado ou tenha sido adicionado ou alterado por alguém. A linha abaixo da lista diz por quanto tempo os dispositivos ficam; Proprietários do projeto e Administradores do projeto mudam isso em **Mais configurações → Dispositivos não vistos → Remover após**: 7, 14, 30, 60, 90, 180 ou 365 dias, ou **Nunca**. A lista é verificada a cada hora, e nada que um switch ou controlador viu é removido enquanto ele não relatar nada. Um dispositivo removido que é visto de novo volta como um novo, mostrado no mapa mesmo que antes estivesse oculto. Dispositivos removidos ficam no banco de dados por 30 dias e depois são excluídos de vez, em todas as instalações, inclusive nas auto-hospedadas.
 
 ### Escolher o layout com que o mapa abre
 
 **Map options → Arrange the map** organiza o mapa como **Automático**, **By network layer**, **Concentric**, **Hub and spoke** ou **Parent and child**. O mapa abre no layout marcado como **Padrão**: **Automático** para todos os dispositivos e **By network layer** para um site, a menos que o seu projeto tenha escolhido um layout para todos. Qualquer pessoa pode trocar de layout enquanto olha o mapa; na próxima vez, ele abre de novo no padrão.
 
-Proprietários e administradores do projeto escolhem o padrão: mude para um layout e selecione **Make default for everyone**. A partir daí, toda visão do mapa de dispositivos abre nele: **Topologia do dispositivo**, um site no **Mapa** e a aba **Rede** de **Topologia**. No layout padrão, **Clear default** devolve cada mapa ao seu próprio padrão. As posições arrastadas são salvas para cada layout no seu navegador, então o mapa abre com o arranjo que você fez nesse layout.
+Proprietários do projeto e Administradores do projeto escolhem o padrão: mude para um layout e selecione **Make default for everyone**. A partir daí, toda visão do mapa de dispositivos abre nele: **Topologia do dispositivo**, um site no **Mapa** e a aba **Rede** de **Topologia**. No layout padrão, **Clear default** devolve cada mapa ao seu próprio padrão. As posições arrastadas são salvas para cada layout no seu navegador, então o mapa abre com o arranjo que você fez nesse layout.
+
+### Orientar-se em uma rede grande
+
+No layout **Parent and child**, um dispositivo com seis ou mais dispositivos que não têm nada abaixo deles os desenha em uma grade compacta abaixo dele em vez de uma longa fileira, ligados por linhas em ângulo reto que não cruzam nenhum dispositivo nem seu nome. O layout escolhe o formato de grade que mostra o mapa inteiro na tela no maior tamanho.
+
+Um dispositivo com algo abaixo dele tem um botão `−` sob o nome: selecione-o para recolher o ramo ao dispositivo e ao número de dispositivos que ele contém, como `+24`, e selecione o número para expandi-lo novamente. **Recolher todos os ramos** e **Expandir todos os ramos**, ao lado dos botões de zoom, reduzem o mapa ao seu contorno e o abrem de novo. Seu navegador lembra os ramos recolhidos de cada site.
+
+Para ver um ramo sozinho, clique no dispositivo dele e selecione **Mostrar apenas este ramo**. O mapa mostra esse dispositivo e tudo abaixo dele, com o caminho desde o topo da rede no alto do mapa: selecione uma etapa para ampliar a visão ao ramo desse dispositivo, ou **Mostrar o mapa inteiro** para ver tudo de novo.
+
+A pesquisa leva o mapa aos dispositivos que encontra. As setas ao lado do número de correspondências, ou Enter na caixa de pesquisa, vão a cada correspondência por vez e a marcam com um anel. No layout **Parent and child**, o caminho desde o topo da rede até cada correspondência fica destacado, e uma correspondência em um ramo recolhido também é contada, com um botão que abre os ramos em que ela está.
+
+Depois que você arrasta dispositivos, um seletor no topo do mapa alterna entre **Layout personalizado · 2 movidos** e **Layout original**: o layout original é o mapa como o OneUptime o organiza, e seu layout personalizado é mantido até você voltar a ele. **Reset layout** o descarta.
 
 ### Exportar o mapa em PDF
 
@@ -1003,7 +1178,7 @@ Clicar em um dispositivo gerenciado no mapa abre o painel dele, e a seção **Co
 - **Ping** envia cinco requisições de eco ICMP ao dispositivo e informa se ele respondeu, o tempo de ida e volta mínimo, médio e máximo, o jitter e a perda de pacotes. Um dispositivo que responde a algumas delas é informado como acessível, com perda de pacotes.
 - **Traceroute** informa o caminho da sonda até o dispositivo salto a salto — o número do salto, o host que respondeu e o tempo de ida e volta dele —, com os saltos sem resposta marcados como `* * *` e, quando a rota não chegou ao dispositivo, o salto em que ela se interrompeu.
 
-Os dois partem da sonda atribuída ao dispositivo, não do servidor do OneUptime, então a resposta é a visão de onde o dispositivo é realmente monitorado. A sonda pega a requisição em cerca de dez segundos e o resultado aparece assim que ela responde. Se a sonda não responder em dois minutos, o painel avisa e sugere verificar se a sonda está online e roda uma versão compatível com diagnósticos. Um dispositivo sem sonda mostra, no lugar dos botões, uma nota que aponta para a página **Configurações** dele. Executar um diagnóstico exige a permissão **Create Network Device Diagnostic**, que os membros do projeto têm; sem ela os botões ficam ocultos, mas o gráfico de ida e volta continua aparecendo.
+Os dois partem da sonda atribuída ao dispositivo, não do servidor do OneUptime, então a resposta é a visão de onde o dispositivo é realmente monitorado. A sonda pega a requisição em cerca de dez segundos e o resultado aparece assim que ela responde. Se a sonda não responder em dois minutos, o painel avisa e sugere verificar se a sonda está online e roda uma versão compatível com diagnósticos. Um dispositivo sem sonda mostra, no lugar dos botões, uma nota que aponta para a página **Configurações** dele. Executar um diagnóstico exige a permissão **Create Network Device Diagnostic**, que os Membros do projeto têm; sem ela os botões ficam ocultos, mas o gráfico de ida e volta continua aparecendo.
 
 Os resultados são mantidos por dois dias e depois excluídos. As mesmas ferramentas estão na visão geral do dispositivo, no cartão **Connectivity tools**, para quando você chega ao dispositivo em vez de ao mapa.
 
@@ -1018,7 +1193,7 @@ Para isso, o mapa precisa saber qual MAC aprendido é o do dispositivo. Há duas
 
 O switch do qual o dispositivo depende também precisa de **Collect Connected Endpoints** ativado: é de lá que vem a porta. Os endereços são associados dentro do site do dispositivo, já que toda filial tem um `10.0.0.5`; um MAC corresponde seja qual for o site.
 
-Uma [conexão Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) faz tudo isso sem nada para ativar. A lista de clientes do Meraki diz em qual switch e porta cada cliente está, então um dispositivo é posicionado assim que esse switch é um dispositivo de rede aqui, no mesmo site. A lista também dá ao dispositivo seu endereço MAC, e o nome que o Meraki dá a um cliente aparece na coluna **Nome do host** em **Endpoints**. Ela é lida a cada duas horas, então um dispositivo novo pode levar esse tempo para aparecer. Enquanto o Meraki informa um cliente, a porta dele prevalece sobre uma tabela de encaminhamento lida por varredura, porque o Meraki distingue uma porta de acesso de um uplink. Um cliente Wi-Fi só é posicionado no ponto de acesso quando é um dispositivo daqui: os telefones de uma rede de convidados ficam fora do mapa.
+Uma [conexão Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) faz tudo isso sem nada para ativar. A lista de clientes do Meraki diz em qual switch e porta cada cliente está, então um dispositivo é posicionado assim que esse switch é um dispositivo de rede aqui, no mesmo site. A lista também dá ao dispositivo seu endereço MAC, e o nome que o Meraki dá a um cliente é o nome do dispositivo em **Dispositivos descobertos** e no mapa, a menos que você lhe dê uma classificação própria. Ela é lida a cada duas horas, então um dispositivo novo pode levar esse tempo para aparecer. Enquanto o Meraki informa um cliente, a porta dele prevalece sobre uma tabela de encaminhamento lida por varredura, porque o Meraki distingue uma porta de acesso de um uplink. Um cliente Wi-Fi só é posicionado no ponto de acesso quando é um dispositivo daqui: os telefones de uma rede de convidados ficam fora do mapa.
 
 A visão geral do dispositivo tem um cartão **Conectado a** que indica o switch, a porta e a VLAN. Um switch, roteador ou firewall que informa seus vizinhos por LLDP ou CDP os lista ali no lugar: a própria porta, o vizinho (um link quando é um dispositivo daqui) e a porta na outra ponta, com **Abrir o mapa** ao lado. No mapa, o painel do dispositivo mostra o mesmo em **Conectado a**, e o painel do enlace diz que ele foi aprendido da tabela de encaminhamento do switch. A visão Parent-Child desenha o dispositivo abaixo do switch dele. Um enlace que você desenhou à mão em **Links do dispositivo** para o mesmo par se funde com o aprendido em vez de duplicá-lo: a porta aprendida substitui uma digitada errado, e um pai que você definiu no enlace desenhado à mão é mantido.
 
@@ -1110,6 +1285,14 @@ Quando os dispositivos estão todos lá, mas os monitores não: dispositivos e m
 - Publique e libere UDP 162 até a sonda, ou a porta em `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Confira se o nome do host do dispositivo, ou um dos **Outros endereços** dele, é o endereço de onde ele envia traps: é assim que os traps são associados aos dispositivos.
 - Procure nos logs da sonda erros de bind: a porta em uso, ou falta de privilégios para uma porta abaixo de 1024.
+:::
+
+:::details Os traps SNMPv3 são recusados
+- Abra **Monitores → Configurações → Sondas** e escolha a sonda: o cartão **Traps SNMP** dela lista cada origem recusada com o motivo e o que mudar.
+- O usuário SNMPv3 precisa pertencer a um dispositivo atribuído a essa sonda: às credenciais próprias dele, ao perfil de credenciais dele ou ao padrão do site dele. Um usuário de um dispositivo atribuído a outra sonda não conta.
+- Um inform também precisa do ID de motor da sonda, mostrado no mesmo cartão. Um dispositivo que recebeu um ID errado aparece como enviando a outro ID de motor.
+- Em uma sonda global não há esse cartão: as páginas **Visão geral** e **Registros** de cada dispositivo listam as recusas que vieram dele, inclusive as de um dispositivo adicionado pelo nome DNS.
+- Depois de uma alteração, a sonda adota os novos usuários em menos de um minuto.
 :::
 
 :::details Testar o SNMP a partir da rede da sonda

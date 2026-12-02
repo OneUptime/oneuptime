@@ -8,7 +8,7 @@ import {
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
-import EventLoop from "Common/Server/Utils/EventLoop";
+import { EventLoopBudget } from "Common/Server/Utils/EventLoop";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -34,6 +34,12 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import SecurityAddressVaultWriter, {
+  SecurityAddressVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
+import SecurityUserVaultWriter, {
+  SecurityUserVaultBatch,
+} from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserVaultWriter";
 import { TELEMETRY_LOG_FLUSH_BATCH_SIZE } from "../Config";
 import {
   ParsedSyslogMessage,
@@ -49,6 +55,8 @@ import {
 import SyslogEventNormalizer, {
   NormalizedSyslogMessage,
 } from "Common/Utils/Syslog/SyslogEventNormalizer";
+import { syslogStructuredDataAttributeKey } from "Common/Utils/Syslog/SyslogMessageParser";
+import SyslogRawCopies from "Common/Utils/Syslog/SyslogRawCopies";
 import { SyslogParserId } from "Common/Utils/Syslog/SyslogVendorParser";
 import {
   SYSLOG_FACILITY_LABELS,
@@ -63,6 +71,9 @@ import TelemetryFanInWriter, {
   FanInSubmitResult,
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
+import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
+import { measureTelemetryIngestRequest } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 
 class SyslogStorageFlushError extends Error {
   public constructor(error: unknown) {
@@ -107,19 +118,58 @@ export default class SyslogIngestService extends OtelIngestBaseService {
         );
       }
 
+      /*
+       * The size the worker shares the batch out at over its teams' and
+       * labels' budgets and the usage metrics (#10102): what the request
+       * path counted, read before the body is reshaped below. Only for a
+       * project that needs it; two set lookups for any other.
+       */
+      const ingestBytes: number | undefined =
+        await TelemetryIngestAttribution.getRequestBytesToShare({
+          projectId: (req as TelemetryRequest).projectId,
+          charge: (req as TelemetryRequest).telemetryIngestionBudgetCharge,
+          measure: () => {
+            return measureTelemetryIngestRequest({
+              req: req,
+              surface: TelemetryIngestSurface.Syslog,
+            });
+          },
+        });
+
       const messages: Array<string> = this.normalizeMessages(req.body);
 
       if (messages.length === 0) {
         throw new BadRequestException("No syslog messages found in request.");
       }
 
+      if (ingestBytes !== undefined) {
+        (req as TelemetryRequest).telemetryIngestBytes = ingestBytes;
+      }
+
       req.body = {
         messages,
       } satisfies JSONObject;
 
-      Response.sendEmptySuccessResponse(req, res);
+      /*
+       * Acknowledge only after queue admission, as the OTLP endpoints do.
+       * This answered 200 first and queued after, so messages the queue then
+       * refused were lost behind a success; a relay retries a 503. The queue
+       * service logs the failure; the sender is told nothing of the backend
+       * or its payload.
+       */
+      try {
+        await SyslogQueueService.addSyslogIngestJob(req as TelemetryRequest);
+      } catch {
+        return Response.sendCustomResponse(
+          req,
+          res,
+          503,
+          { message: "Telemetry queue unavailable. Please retry." },
+          {},
+        );
+      }
 
-      await SyslogQueueService.addSyslogIngestJob(req as TelemetryRequest);
+      Response.sendEmptySuccessResponse(req, res);
 
       return;
     } catch (error) {
@@ -156,8 +206,19 @@ export default class SyslogIngestService extends OtelIngestBaseService {
       }
 
       const dbLogs: Array<JSONObject> = [];
-      const serviceCache: Dictionary<TelemetryServiceMetadata> = {};
+      /*
+       * By the service name a line gives (its header's, APP-NAME or
+       * HOSTNAME): a Map, which answers only for the names put in it. A
+       * plain object answered "constructor", "toString" or "__proto__"
+       * with what every object inherits, so the lookup was skipped, the
+       * row could not be built, and the line was not stored.
+       */
+      const serviceCache: Map<string, TelemetryServiceMetadata> = new Map();
       let processed: number = 0;
+
+      // Whose lines these are: null for most projects (#10102).
+      const attribution: TelemetryIngestAttribution | null =
+        (req as TelemetryRequest).telemetryIngestAttribution || null;
 
       /*
        * Load pipelines, drop filters, and scrub rules once per batch so
@@ -185,15 +246,43 @@ export default class SyslogIngestService extends OtelIngestBaseService {
         logger.error(loadError);
       }
 
-      let messageCounter: number = 0;
+      /*
+       * The addresses this batch's IP Address Hash rules hide, kept for
+       * Security Events' address vault when Security Events reads the
+       * project's logs (#10395), and written after the batch's logs.
+       */
+      const addressVault: SecurityAddressVaultBatch | null =
+        await SecurityAddressVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        });
+
+      /*
+       * The users this batch's Hash rules hide where Security Events reads a
+       * user, kept for its user vault when Security Events reads the
+       * project's logs (#10632): null - and nothing kept - otherwise. Written
+       * after the batch's logs, never awaited, as the address vault is.
+       */
+      const userVault: SecurityUserVaultBatch | null =
+        await SecurityUserVaultWriter.startBatch({
+          projectId: projectId,
+          signal: "log",
+          scrubRules: loadedScrubRules,
+        });
+
+      /*
+       * Handed back by the time the work took, not every so many messages:
+       * a message's work grows with its scrub rules and what they read
+       * (Common/Server/Utils/EventLoop.ts).
+       */
+      const eventLoopBudget: EventLoopBudget = new EventLoopBudget();
 
       for (const rawMessage of messages) {
         try {
-          if (messageCounter % 500 === 0) {
-            await EventLoop.yieldToEventLoop();
+          if (eventLoopBudget.isSpent()) {
+            await eventLoopBudget.handBack();
           }
-
-          messageCounter++;
 
           const parsed: ParsedSyslogMessage | null =
             parseSyslogMessage(rawMessage);
@@ -207,16 +296,34 @@ export default class SyslogIngestService extends OtelIngestBaseService {
 
           const serviceName: string = this.resolveServiceName(req, parsed);
 
-          if (!serviceCache[serviceName]) {
-            serviceCache[serviceName] =
-              await OTelIngestService.telemetryServiceFromName({
-                serviceName,
-                projectId,
-              });
+          let serviceMetadata: TelemetryServiceMetadata | undefined =
+            serviceCache.get(serviceName);
+
+          if (!serviceMetadata) {
+            serviceMetadata = await OTelIngestService.telemetryServiceFromName({
+              serviceName,
+              projectId,
+            });
+            serviceCache.set(serviceName, serviceMetadata);
           }
 
-          const serviceMetadata: TelemetryServiceMetadata =
-            serviceCache[serviceName]!;
+          /*
+           * Whose line this is (TelemetryIngestAttribution, #10102): offered
+           * with its service, line by line - a service already offered adds
+           * the line to its count. A used-up budget of its team or a label
+           * drops its lines, and the rest of the batch is stored.
+           */
+          if (
+            attribution &&
+            !(await attribution.admitResource({
+              primaryEntityId: serviceMetadata.primaryEntityId,
+              primaryEntityType: serviceMetadata.primaryEntityType,
+              name: serviceName,
+              records: 1,
+            }))
+          ) {
+            continue;
+          }
 
           /*
            * What the message itself says: whose format it is, its fields,
@@ -278,7 +385,7 @@ export default class SyslogIngestService extends OtelIngestBaseService {
             projectConfig: serviceMetadata.projectRetentionConfig,
             projectRetentionInDays: serviceMetadata.projectRetentionInDays,
           });
-          const retentionDate: Date = OneUptimeDate.addRemoveDays(
+          const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
             ingestionDate,
             retentionDays,
           );
@@ -319,8 +426,25 @@ export default class SyslogIngestService extends OtelIngestBaseService {
             continue;
           }
 
+          /*
+           * The line's raw copies, syslog.raw and syslog.structured.raw,
+           * are put together again from what the rules left of its parts,
+           * before a pipeline reads them (Common/Utils/Syslog/
+           * SyslogRawCopies, #9039).
+           */
           if (loadedScrubRules.length > 0) {
-            logRow = LogScrubRuleService.scrubLog(logRow, loadedScrubRules);
+            logRow = SyslogRawCopies.scrubLog({
+              logRow: logRow,
+              line: parsed,
+              scrub: (row: JSONObject): JSONObject => {
+                return LogScrubRuleService.scrubLog(
+                  row,
+                  loadedScrubRules,
+                  addressVault,
+                  { hashedUsers: userVault },
+                );
+              },
+            });
           }
 
           if (loadedPipelines.length > 0) {
@@ -360,6 +484,9 @@ export default class SyslogIngestService extends OtelIngestBaseService {
         }
       }
 
+      // The batch's attribution, counted in one round trip (#10102).
+      await attribution?.settle();
+
       await this.submitLogsBuffer(dbLogs, pendingAcks, true);
 
       /*
@@ -371,7 +498,17 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        */
       await Promise.all(pendingAcks);
 
-      if (processed === 0) {
+      // The logs are stored: their hashed addresses and users go to the vaults, on their own.
+      addressVault?.write();
+      userVault?.write();
+
+      if (attribution && attribution.getDroppedResourceCount() > 0) {
+        logger.debug(
+          `Syslog ingest: dropped the lines of ${attribution.getDroppedResourceCount()} service(s) for project ${projectId.toString()}: a team or label budget is used up.`,
+        );
+      }
+
+      if (processed === 0 && !attribution?.getDroppedResourceCount()) {
         logger.warn("Syslog ingest: no valid messages processed");
       } else {
         logger.debug(
@@ -517,49 +654,49 @@ export default class SyslogIngestService extends OtelIngestBaseService {
         serviceId: data.primaryEntityId,
         serviceName: data.serviceName,
       }),
-      "syslog.raw": parsed.raw,
+      [SyslogAttribute.Raw]: parsed.raw,
     };
 
     if (parsed.hostname) {
-      attributes["syslog.hostname"] = parsed.hostname;
+      attributes[SyslogAttribute.Hostname] = parsed.hostname;
     }
 
     if (parsed.appName) {
-      attributes["syslog.appName"] = parsed.appName;
+      attributes[SyslogAttribute.AppName] = parsed.appName;
     }
 
     if (parsed.procId) {
-      attributes["syslog.processId"] = parsed.procId;
+      attributes[SyslogAttribute.ProcessId] = parsed.procId;
     }
 
     if (parsed.msgId) {
-      attributes["syslog.messageId"] = parsed.msgId;
+      attributes[SyslogAttribute.MessageId] = parsed.msgId;
     }
 
     if (parsed.version !== undefined) {
-      attributes["syslog.version"] = parsed.version;
+      attributes[SyslogAttribute.Version] = parsed.version;
     }
 
     if (parsed.priority !== undefined) {
-      attributes["syslog.priority"] = parsed.priority;
+      attributes[SyslogAttribute.Priority] = parsed.priority;
     }
 
     if (parsed.severity !== undefined) {
-      attributes["syslog.severity.code"] = parsed.severity;
-      attributes["syslog.severity.name"] = this.getSeverityLabel(
+      attributes[SyslogAttribute.SeverityCode] = parsed.severity;
+      attributes[SyslogAttribute.SeverityName] = this.getSeverityLabel(
         parsed.severity,
       );
     }
 
     if (parsed.facility !== undefined) {
-      attributes["syslog.facility.code"] = parsed.facility;
-      attributes["syslog.facility.name"] = this.getFacilityLabel(
+      attributes[SyslogAttribute.FacilityCode] = parsed.facility;
+      attributes[SyslogAttribute.FacilityName] = this.getFacilityLabel(
         parsed.facility,
       );
     }
 
     if (parsed.structuredDataRaw) {
-      attributes["syslog.structured.raw"] = parsed.structuredDataRaw;
+      attributes[SyslogAttribute.StructuredRaw] = parsed.structuredDataRaw;
     }
 
     if (parsed.structuredData) {
@@ -575,8 +712,7 @@ export default class SyslogIngestService extends OtelIngestBaseService {
   ): void {
     for (const [sdId, params] of Object.entries(structuredData)) {
       for (const [key, value] of Object.entries(params)) {
-        const attributeKey: string = `syslog.structured.${this.sanitizeAttributeKey(sdId)}.${this.sanitizeAttributeKey(key)}`;
-        attributes[attributeKey] = value;
+        attributes[syslogStructuredDataAttributeKey(sdId, key)] = value;
       }
     }
   }
@@ -737,9 +873,5 @@ export default class SyslogIngestService extends OtelIngestBaseService {
     }
 
     return [];
-  }
-
-  private static sanitizeAttributeKey(value: string): string {
-    return value.replace(/[^A-Za-z0-9_.-]/g, "_");
   }
 }

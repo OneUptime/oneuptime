@@ -2,6 +2,9 @@
 
 En aviseringsmetod är en adress som OneUptime får nå dig på i ett projekt: en e-postadress, ett telefonnummer för SMS eller samtal, ett WhatsApp-nummer, ett Telegram-konto, ditt Slack-, Microsoft Teams- eller Mattermost-konto, en telefon eller webbläsare för push-aviseringar, eller en webhook. Du lägger till dem under **Användarinställningar → Aviseringsmetoder**, verifierar dem, och OneUptime börjar genast använda dem för dina larm.
 
+> [!TIP]
+> Ny här? Följ guiden först: [Bli larmad via samtal, SMS eller push](/docs/guides/paging).
+
 :::cards
 - [Välj en metod](#välj-en-metod): Vad varje metod behöver, och hur den verifieras.
 - [Lägg till och verifiera en metod](#lägg-till-och-verifiera-en-metod): E-post, SMS, samtal och WhatsApp, med en sexsiffrig kod.
@@ -33,8 +36,8 @@ Varje flik i **Aviseringsmetoder** innehåller ett eller flera kort, ett per typ
 | **Telefonnummer för samtalsaviseringar** | **Direktkontakt** | Ett telefonnummer | En kod som läses upp i ett samtal, eller ingen för ett nummer som är verifierat för SMS |
 | **WhatsApp-nummer för aviseringar** | **Direktkontakt** | Ett WhatsApp-nummer | En kod via WhatsApp |
 | **Telegram-konton för aviseringar** | **Direktkontakt** | Ditt Telegram-konto | Ett meddelande till OneUptime-boten |
-| **Slack Account for Notifications** | **Arbetsyteappar** | Ditt Slack-konto | Att ansluta ditt konto till projektets arbetsyta |
-| **Microsoft Teams Account for Notifications** | **Arbetsyteappar** | Ditt Microsoft Teams-konto | Att ansluta ditt konto till projektets arbetsyta |
+| **Slack-konto för aviseringar** | **Arbetsyteappar** | Ditt Slack-konto | Att ansluta ditt konto till projektets arbetsyta |
+| **Microsoft Teams-konto för aviseringar** | **Arbetsyteappar** | Ditt Microsoft Teams-konto | Att ansluta ditt konto till projektets arbetsyta |
 | **Mattermost-konto för aviseringar** | **Arbetsyteappar** | Ditt Mattermost-konto | Att ansluta ditt konto till projektets arbetsyta |
 | **Enheter för push-aviseringar** | **Push-aviseringar** | En telefon med appen OneUptime On-Call, eller en webbläsare | Att registrera enheten |
 | **Webhooks för aviseringar** | **Webhooks** | En egen HTTPS-slutpunkt | Ingen |
@@ -64,7 +67,7 @@ Raden är nu markerad som **Verifierad**. Stängde du dialogen för tidigt? Klic
 :::
 
 - En kod gäller i 15 minuter. Fem felaktiga försök ogiltigförklarar den, och du behöver en ny.
-- **Send a new code**, eller **Call me with a new code** för ett samtalsnummer, finns i dialogen. Du kan be om en ny en minut efter den förra.
+- **Skicka en ny kod**, eller **Ring mig med en ny kod** för ett samtalsnummer, finns i dialogen. Du kan be om en ny en minut efter den förra.
 - Ett nummer som du har verifierat för SMS är också verifierat för samtal. Att lägga till det under **Telefonnummer för samtalsaviseringar** kräver ingen kod, och att verifiera ett SMS-nummer verifierar också samtalsnumret som du har lagt till för det.
 - Din inloggnings-e-post finns redan där, verifierad, sedan dagen du gick med i projektet.
 
@@ -77,11 +80,11 @@ Klicka på **Lägg till Telegram-konto** i **Telegram-konton för aviseringar**.
 
 ### Skriv till boten
 
-Klicka på **Verifiera** på den nya raden. Dialogen **Verifiera Telegram-konto** ger dig tre sätt att nå OneUptime-boten: skanna QR-koden med telefonen, klicka på **Open in Telegram**, eller sök upp boten i Telegram och skicka den kommandot `/start` som dialogen visar.
+Klicka på **Verifiera** på den nya raden. Dialogen **Verifiera Telegram-konto** ger dig tre sätt att nå OneUptime-boten: skanna QR-koden med telefonen, klicka på **Öppna i Telegram**, eller sök upp boten i Telegram och skicka den kommandot `/start` som dialogen visar.
 
 ### Bekräfta
 
-Tillbaka i OneUptime klickar du på **I've sent the message — check**. Så snart boten har fått ditt meddelande är kontot verifierat.
+Tillbaka i OneUptime klickar du på **Jag har skickat meddelandet – kontrollera**. Så snart boten har fått ditt meddelande är kontot verifierat.
 :::
 
 **Rotera kod** skapar en ny kod för ett konto som ännu inte är verifierat. QR-koden och länken som du öppnade tidigare slutar då fungera. I en självhostad OneUptime ansluter serverns administratör en Telegram-bot innan någon kan ansluta ett konto.
@@ -89,8 +92,8 @@ Tillbaka i OneUptime klickar du på **I've sent the message — check**. Så sna
 ## Slack, Microsoft Teams och Mattermost
 
 1. Anslut ditt eget konto till projektets arbetsyta: **Användarinställningar → Arbetsyta → Slack**, **Microsoft Teams** eller **Mattermost**. Se [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) och [Mattermost](/docs/workspace-connections/mattermost).
-2. Klicka på **Add Slack Account**, **Add Microsoft Teams Account** eller **Lägg till Mattermost-konto** på fliken **Arbetsyteappar**. Kontot är verifierat så snart det har lagts till.
-3. Klicka på **Send Test Message** på dess rad. Larm kommer som direktmeddelanden från OneUptime-appen, eller i Mattermost från projektets bot.
+2. Klicka på **Lägg till Slack-konto**, **Lägg till Microsoft Teams-konto** eller **Lägg till Mattermost-konto** på fliken **Arbetsyteappar**. Kontot är verifierat så snart det har lagts till.
+3. Klicka på **Skicka testmeddelande** på dess rad. Larm kommer som direktmeddelanden från OneUptime-appen, eller i Mattermost från projektets bot.
 
 ## Push-aviseringar
 
@@ -166,11 +169,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 En webhook behöver ingen verifiering, så när du lägger till den läggs dess regler till direkt. Privata och interna adresser avvisas, om inte administratören för en självhostad server tillåter dem: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access#webhooks-och-arbetsflöden).
 
+Din webhooks adress lagras krypterad, och bara du läser den igen: en Slack-, Microsoft Teams- eller Discord-adress innehåller en hemlighet, och alla som har den kan skicka till din slutpunkt. Dina aviseringsregler nämner webhooken vid dess **Namn**, och projektets webhookloggar behåller bara adressens schema och värd.
+
 ## Slå på en kanal för ditt projekt
 
 **SMS**, **Telefonsamtal**, **WhatsApp** och **Telegram** är avstängda i varje nytt projekt, eftersom varje meddelande kostar pengar: i OneUptime Cloud betalas det från projektets saldo, och SMS och samtal går i stället via projektets eget Twilio-konto när standardkontot skickar dem. E-post, push, Slack, Microsoft Teams, Mattermost och webhooks är alltid påslagna.
 
-Så länge en kanal är avstängd kan ingen i projektet lägga till en metod på den: dess kort saknar knapp för att lägga till och berättar vem som kan slå på den. En projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på den, i kortet **Aviseringskanaler** under **Projektinställningar → Aviseringar → Aviseringsinställningar**. En projektadministratör kan inte göra det. I en självhostad OneUptime behöver SMS och samtal dessutom ett Twilio-konto eller en gateway som du driver, och Telegram en bot som serverns administratör ansluter; se [Twilio-integration](/docs/self-hosted/twilio-integration) och [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway).
+Så länge en kanal är avstängd kan ingen i projektet lägga till en metod på den: dess kort saknar knapp för att lägga till och berättar vem som kan slå på den. En Projektägare, en **Faktureringsadministratör** eller någon med **Manage Billing** slår på den, i kortet **Aviseringskanaler** under **Projektinställningar → Aviseringar → Aviseringskanaler**. En Projektadministratör kan inte göra det. I en självhostad OneUptime behöver SMS och samtal dessutom ett Twilio-konto eller en gateway som du driver, och Telegram en bot som serverns administratör ansluter; se [Twilio-integration](/docs/self-hosted/twilio-integration) och [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Ta bort en metod
 
@@ -183,21 +188,25 @@ Den kanalen är avstängd i det här projektet. Kortet berättar vem som kan sl�
 :::
 
 :::details Koden kom aldrig fram
-E-post kan ta några minuter och hamnar ibland i skräpposten; SMS kan ta en minut. Vänta en minut och klicka sedan på **Send a new code** i dialogen. **Projektinställningar → Aviseringar → Aviseringsloggar** visar vad som hände med meddelandet.
+E-post kan ta några minuter och hamnar ibland i skräpposten; SMS kan ta en minut. Vänta en minut och klicka sedan på **Skicka en ny kod** i dialogen. **Projektinställningar → Aviseringar → Aviseringsloggar** visar vad som hände med meddelandet. Den som får läsa loggarna får **Öppna Aviseringsloggar** under koden, som öppnar meddelandets flik; alla andra uppmanas att fråga en Projektägare eller Projektadministratör.
 :::
 
 :::details Det går inte att lägga till mitt Slack-konto
-Anslut först ditt konto under **Användarinställningar → Arbetsyta → Slack**, och klicka sedan på **Add Slack Account** igen. Feldialogen har en knapp som tar dig dit.
+Anslut först ditt konto under **Användarinställningar → Arbetsyta → Slack**, och klicka sedan på **Lägg till Slack-konto** igen. Feldialogen har en knapp som tar dig dit.
 :::
 
 :::details Min telefon får inga push-aviseringar
 Kontrollera att telefonen finns under **Enheter för push-aviseringar**, och skicka den en **Testavisering**. Se [Vanliga frågor och felsökning](/docs/mobile-desktop-apps/faq-troubleshooting#aviseringar).
 :::
 
+### Sidan säger att den här servern inte kan skicka sms
+
+Din server har just nu inget fungerande sätt att skicka sms eller ringa samtal: inget är konfigurerat, eller det som är konfigurerat misslyckas. Tills det fungerar säger sidan det, och du kan inte lägga till ett nummer för det. Fråga serverns administratör, som i stället ser en länk till inställningarna. Ett projekt med en egen Twilio-konfiguration skickar via den och påverkas inte. Detsamma gäller e-post.
+
 ## Nästa steg
 
 :::cards
-- [Personliga jourregler](/docs/notifications/on-call-rules): Bestäm vilken metod varje larm försöker med, och när.
+- [Så når man mig](/docs/notifications/on-call-rules): Bestäm vilken metod varje larm försöker med, och när.
 - [Aviseringsinställningar](/docs/notifications/notification-settings): Välj uppdateringarna du får veta om, och via vilka kanaler.
 - [Appar – Översikt](/docs/mobile-desktop-apps/index): Få larm på din telefon eller dator.
 - [Så når OneUptime dig](/docs/notifications/index): Hur metoder, regler och inställningar hänger ihop.

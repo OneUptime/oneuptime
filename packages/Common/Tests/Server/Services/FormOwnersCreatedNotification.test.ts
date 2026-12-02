@@ -13,9 +13,10 @@ import path from "path";
  * Who hears that an incident reported through a form was created.
  *
  * A form hands its template's owners to IncidentService.create, and the
- * create's own onCreateSuccess chain adds them once the incident's Slack /
- * Microsoft Teams channels exist - seconds after the incident is written,
- * with a workspace connected, and after the submitter has their answer. The
+ * create's own onCreateSuccess chain adds them - after its first state,
+ * before the incident's Slack / Microsoft Teams channels are opened (so
+ * its notification rules see them), and after the submitter has their
+ * answer. The
  * owners' "Incident Created" notification is sent by a job
  * (IncidentOwner:SendCreatedResourceEmail) that runs every minute and takes
  * every incident not yet marked as notified. Had it taken the form's
@@ -26,9 +27,9 @@ import path from "path";
  *
  * This drives the real submitPublicForm, the real IncidentService
  * onBeforeCreate and onCreateSuccess chain and the real owner assignment,
- * with the incident table kept in memory and the chain's Slack / Microsoft
- * Teams step held open for as long as a test likes. Where the job would
- * look, it looks with the job's own query.
+ * with the incident table kept in memory and the chain's first state - the
+ * step before its owners - held open for as long as a test likes. Where
+ * the job would look, it looks with the job's own query.
  */
 
 jest.mock("../../../Server/Utils/Logger", () => {
@@ -78,6 +79,7 @@ import ProjectService from "../../../Server/Services/ProjectService";
 import RunbookRuleEngineService from "../../../Server/Services/RunbookRuleEngineService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import UserService from "../../../Server/Services/UserService";
+import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate } from "../../../Server/Types/Database/Hooks";
 import UpdateByID from "../../../Server/Types/Database/UpdateByID";
@@ -85,6 +87,7 @@ import AIIncidentInvestigationRunner from "../../../Server/Utils/AI/SRE/Incident
 import CaptchaUtil from "../../../Server/Utils/Captcha";
 import ProjectScopedReferenceValidator from "../../../Server/Utils/Database/ProjectScopedReferenceValidator";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
+import CreatedNotificationHold from "../../../Server/Utils/Notification/CreatedNotificationHold";
 import { FormFieldSource } from "../../../Types/Form/FormField";
 import { PublicFormSubmissionResult } from "../../../Types/Form/FormPublic";
 import FormTargetType from "../../../Types/Form/FormTargetType";
@@ -103,6 +106,7 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import OwnerRuleAssignment from "../../../Server/Utils/Rules/OwnerRuleAssignment";
 
 import FeedMarkdown from "../../../Utils/Markdown/FeedMarkdown";
+import { useInMemoryOwnerNotificationDeliveries } from "../../Helpers/InMemoryOwnerNotificationDeliveries";
 type OnBeforeCreate = (
   createBy: CreateBy<Incident>,
 ) => Promise<OnCreate<Incident>>;
@@ -124,13 +128,15 @@ const INCIDENT_ID: string = "e0000000-0000-4000-8000-0000000000f1";
 const TEMPLATE_OWNER_ID: string = "f0000000-0000-4000-8000-0000000000a1";
 const DECLARING_USER_ID: string = "f0000000-0000-4000-8000-0000000000c1";
 
-// The one column of the incident table the job reads, by incident id.
+// The column of the incident table the job reads, by incident id.
 let isOwnerNotified: Map<string, boolean>;
+// And when its hold began, while it is held (createdNotificationHeldAt).
+let heldSince: Map<string, Date | null>;
 // The incident's owner users, as their rows are written.
 let ownerUserIds: Array<string>;
 let templateOwners: Array<IncidentTemplateOwnerUser>;
-let workspaceStarted: boolean;
-let finishWorkspace: () => void;
+let firstStateStarted: boolean;
+let finishFirstState: () => void;
 let ownerRulesApplied: boolean;
 
 // A form that asks for a title only, declaring from a template.
@@ -166,9 +172,10 @@ function templateOwner(userId: string): IncidentTemplateOwnerUser {
 }
 
 /*
- * The incidents the job takes on a run: exactly those whose flag is false -
- * the column's default, for an incident written without it (see the job's
- * query, pinned below).
+ * The incidents the job takes on a run once they were created a minute ago:
+ * exactly those whose flag is false - the column's default, for an incident
+ * written without it - and those held too long, which none here is (see the
+ * job's read, pinned below).
  */
 function incidentsTheJobWouldTake(): Array<string> {
   return Array.from(isOwnerNotified.entries())
@@ -204,11 +211,17 @@ function submit(): Promise<PublicFormSubmissionResult> {
 }
 
 beforeEach(() => {
+  /*
+   * Whom the Created job tells is written down before it takes the record,
+   * and each owner told through it (OwnerNotificationDeliveries, #8199).
+   */
+  useInMemoryOwnerNotificationDeliveries();
   isOwnerNotified = new Map<string, boolean>();
+  heldSince = new Map<string, Date | null>();
   ownerUserIds = [];
   templateOwners = [templateOwner(TEMPLATE_OWNER_ID)];
-  workspaceStarted = false;
-  finishWorkspace = (): void => {};
+  firstStateStarted = false;
+  finishFirstState = (): void => {};
   ownerRulesApplied = false;
 
   // What submitPublicForm reads and writes.
@@ -316,22 +329,67 @@ beforeEach(() => {
       INCIDENT_ID,
       incident.isOwnerNotifiedOfResourceCreation === true,
     );
+    heldSince.set(
+      INCIDENT_ID,
+      incident.createdNotificationHeldAt instanceof Date
+        ? new Date(incident.createdNotificationHeldAt.getTime())
+        : null,
+    );
 
     return await service.onCreateSuccess(onCreate, incident);
   }) as never);
 
-  // The job's mark, and the chain's release of it, on the same row.
+  // No plain update writes the flag: the release is a compare-and-set.
   jest.spyOn(IncidentService, "updateOneById").mockImplementation((async (
     updateBy: UpdateByID<Incident>,
   ): Promise<void> => {
-    const notified: unknown = (updateBy.data as JSONObject)[
-      "isOwnerNotifiedOfResourceCreation"
-    ];
-
-    if (typeof notified === "boolean") {
-      isOwnerNotified.set(updateBy.id.toString(), notified);
+    if ("isOwnerNotifiedOfResourceCreation" in (updateBy.data as JSONObject)) {
+      throw new Error("The flag is written by a compare-and-set.");
     }
   }) as never);
+
+  /*
+   * The chain's release of the hold, on the same row: written only while
+   * the row holds what the release expects, as the database writes it.
+   */
+  jest
+    .spyOn(IncidentService, "compareAndSetColumnsByIdWithoutHooks")
+    .mockImplementation((async (input: {
+      id: ObjectID;
+      data: JSONObject;
+      expectedData: JSONObject;
+    }): Promise<boolean> => {
+      const id: string = input.id.toString();
+      const stored: Record<string, unknown> = {
+        isOwnerNotifiedOfResourceCreation: isOwnerNotified.get(id),
+        createdNotificationHeldAt: heldSince.get(id) || null,
+      };
+
+      const isAsExpected: boolean = Object.entries(input.expectedData).every(
+        ([column, expected]: [string, unknown]): boolean => {
+          const value: unknown = stored[column];
+
+          return value instanceof Date && expected instanceof Date
+            ? value.getTime() === expected.getTime()
+            : value === expected;
+        },
+      );
+
+      if (!isOwnerNotified.has(id) || !isAsExpected) {
+        return false;
+      }
+
+      isOwnerNotified.set(
+        id,
+        input.data["isOwnerNotifiedOfResourceCreation"] === true,
+      );
+      heldSince.set(
+        id,
+        (input.data["createdNotificationHeldAt"] as Date | null) || null,
+      );
+
+      return true;
+    }) as never);
 
   // The chain, with the incident's Slack / Microsoft Teams step held open.
   jest.spyOn(ProductAnalytics, "captureForUser").mockImplementation((() => {
@@ -346,22 +404,28 @@ beforeEach(() => {
     unknown
   >;
 
+  // The chain's first state, before any owner it adds: held open as long as a test likes.
   jest
     .spyOn(
       service as Record<string, () => Promise<void>>,
-      "handleIncidentWorkspaceOperationsAsync",
+      "handleIncidentStateChangeAsync",
     )
     .mockImplementation((): Promise<void> => {
-      workspaceStarted = true;
+      firstStateStarted = true;
 
       return new Promise<void>((resolve: () => void) => {
-        finishWorkspace = resolve;
+        finishFirstState = resolve;
       });
     });
 
+  // No notification rule asks who owns an incident: nothing waits for its owners.
+  jest
+    .spyOn(WorkspaceNotificationRuleService, "hasRulesWithOwnerCondition")
+    .mockResolvedValue(false as never);
+
   for (const method of [
     "createIncidentFeedAsync",
-    "handleIncidentStateChangeAsync",
+    "handleIncidentWorkspaceOperationsAsync",
     "handleMonitorStatusChangeAsync",
     "disableActiveMonitoringIfManualIncident",
     "refreshReminderSchedule",
@@ -426,7 +490,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  finishWorkspace();
+  finishFirstState();
   jest.restoreAllMocks();
 });
 
@@ -434,57 +498,66 @@ describe("the Incident Created notification of an incident reported through a fo
   test("waits for the template's owners: the job cannot take the incident until they are its owners", async () => {
     const result: PublicFormSubmissionResult = await submit();
 
-    // The submitter has their answer; the chain is still creating the channels.
+    // The submitter has their answer; the chain has not added its owners yet.
     expect(result.reference).toBe("INC-7");
     await waitUntil((): boolean => {
-      return workspaceStarted;
+      return firstStateStarted;
     });
 
     // A run of the job now finds nothing to notify, rather than no owners.
     expect(ownerUserIds).toEqual([]);
     expect(incidentsTheJobWouldTake()).toEqual([]);
 
-    finishWorkspace();
+    finishFirstState();
     await waitUntil((): boolean => {
-      return ownerRulesApplied;
+      return incidentsTheJobWouldTake().length > 0;
     });
 
-    // Its next run takes the incident, whose owners are the template's now.
+    // Its next run takes the incident, whose owners are the template's now - and the owner rules'.
+    expect(ownerRulesApplied).toBe(true);
     expect(ownerUserIds).toEqual([TEMPLATE_OWNER_ID]);
     expect(incidentsTheJobWouldTake()).toEqual([INCIDENT_ID]);
   });
 
   /*
-   * With no owners to wait for, nothing is held: the job takes the incident
-   * on its next run and, finding no owners, tells the project's owners - as
-   * it does for every incident nobody owns.
+   * With no owners named, it is held all the same (#7210): the project's
+   * owner rules, further down the chain, may add some. Once they have run,
+   * the job takes the incident on its next run and, should it find no
+   * owners, tells the project's owners - as it does for every incident
+   * nobody owns.
    */
-  test("holds nothing when the form's template names no owners", async () => {
+  test("waits for the owner rules when the form's template names no owners", async () => {
     templateOwners = [];
 
     await submit();
     await waitUntil((): boolean => {
-      return workspaceStarted;
+      return firstStateStarted;
     });
 
-    expect(incidentsTheJobWouldTake()).toEqual([INCIDENT_ID]);
+    expect(incidentsTheJobWouldTake()).toEqual([]);
 
-    finishWorkspace();
+    finishFirstState();
     await waitUntil((): boolean => {
-      return ownerRulesApplied;
+      return incidentsTheJobWouldTake().length > 0;
     });
 
+    expect(ownerRulesApplied).toBe(true);
+    expect(ownerUserIds).toEqual([]);
     expect(incidentsTheJobWouldTake()).toEqual([INCIDENT_ID]);
-    expect(IncidentService.updateOneById).not.toHaveBeenCalled();
+    expect(
+      IncidentService.compareAndSetColumnsByIdWithoutHooks,
+    ).toHaveBeenCalledTimes(1);
+    // Let go: its hold is over.
+    expect(heldSince.get(INCIDENT_ID)).toBeNull();
   });
 
   /*
-   * Only an internal (root) caller can ask for owners to be notified - misc
-   * data is whatever a request body says - so a dashboard declare that asks
-   * is written, and notified, as it always was. Its declarer is a project
-   * member, who may add the owners they pick.
+   * Misc data is whatever a request body says, so a dashboard declare that
+   * asks for its template's owners to be notified changes nothing: its
+   * create's hook holds it as it holds every create (#7210). Its declarer
+   * is a project member, who may add the owners they pick.
    */
-  test("holds nothing for a dashboard declare that asks for its template's owners to be notified", async () => {
+  test("a dashboard declare that asks for its template's owners to be notified is held as every create is", async () => {
     // The root cause names the declaring user.
     jest
       .spyOn(UserService, "getUserMarkdownString")
@@ -495,6 +568,12 @@ describe("the Incident Created notification of an incident reported through a fo
     incident.title = "Checkout is down";
     incident.incidentSeverityId = new ObjectID(FORM_SEVERITY_ID);
     incident.createdIncidentTemplateId = TEMPLATE_ID;
+
+    const held: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      CreatedNotificationHold,
+      "hold",
+    );
+    const before: number = Date.now();
 
     const onCreate: OnCreate<Incident> = await (
       IncidentService as unknown as { onBeforeCreate: OnBeforeCreate }
@@ -524,25 +603,96 @@ describe("the Incident Created notification of an incident reported through a fo
       },
     });
 
-    expect(
-      onCreate.createBy.data.isOwnerNotifiedOfResourceCreation,
-    ).toBeUndefined();
+    expect(onCreate.createBy.data.isOwnerNotifiedOfResourceCreation).toBe(true);
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(held.mock.calls[0]![0]).toBe(onCreate.createBy);
+
+    // When the hold began is written with it, so a hold nobody lets go ends by itself (#7571).
+    const heldAt: Date | undefined =
+      onCreate.createBy.data.createdNotificationHeldAt;
+
+    expect(heldAt).toBeInstanceOf(Date);
+    expect(heldAt!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(heldAt!.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
-  // What the hold relies on: the job takes exactly the incidents not marked.
-  test("the job takes every incident not marked as notified, and nothing else", () => {
-    const job: string = fs
-      .readFileSync(
-        path.join(
-          __dirname,
-          "../../../../App/FeatureSet/Workers/Jobs/IncidentOwners/SendCreatedResourceNotification.ts",
-        ),
-        "utf8",
-      )
-      .replace(/\s+/g, " ");
+  /*
+   * A create that says it was notified already is written as it says, and
+   * held by nobody: nothing ever marks it not notified, so the job never
+   * takes it.
+   */
+  test("a create written as notified already is not held, and never let go", async () => {
+    jest
+      .spyOn(UserService, "getUserMarkdownString")
+      .mockResolvedValue(FeedMarkdown.asMarkdown("Ada") as never);
+    const held: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      CreatedNotificationHold,
+      "hold",
+    );
+
+    const incident: Incident = new Incident();
+    incident.projectId = PROJECT_ID;
+    incident.title = "Checkout is down";
+    incident.incidentSeverityId = new ObjectID(FORM_SEVERITY_ID);
+    incident.createdIncidentTemplateId = TEMPLATE_ID;
+    incident.isOwnerNotifiedOfResourceCreation = true;
+    // A hold of its caller's own, which would have the job take it once old enough: never written.
+    incident.createdNotificationHeldAt = new Date("2026-11-01T00:00:00.000Z");
+
+    await IncidentService.create({
+      data: incident,
+      props: { isRoot: true },
+    });
+    await waitUntil((): boolean => {
+      return firstStateStarted;
+    });
+    finishFirstState();
+    await waitUntil((): boolean => {
+      return ownerRulesApplied;
+    });
+    // Anything the chain set off after its owner rules has had its turn.
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(held).not.toHaveBeenCalled();
+    expect(incidentsTheJobWouldTake()).toEqual([]);
+    expect(heldSince.get(INCIDENT_ID)).toBeNull();
+    expect(
+      IncidentService.compareAndSetColumnsByIdWithoutHooks,
+    ).not.toHaveBeenCalled();
+  });
+
+  /*
+   * What the hold relies on: the job takes the incidents not marked - a
+   * minute after their create - and the holds that ran out, nothing else
+   * (IncidentService.findCreatedNotificationsDue), each only as it read it
+   * (takeCreatedNotification).
+   */
+  test("the job takes every incident not marked as notified, and the holds that ran out, each as it read it", () => {
+    const read: (file: string) => string = (file: string): string => {
+      return fs
+        .readFileSync(path.join(__dirname, file), "utf8")
+        .replace(/\s+/g, " ");
+    };
+
+    const job: string = read(
+      "../../../../App/FeatureSet/Workers/Jobs/IncidentOwners/SendCreatedResourceNotification.ts",
+    );
+    const service: string = read("../../../Server/Services/IncidentService.ts");
 
     expect(job).toContain(
-      "IncidentService.findAllBy({ query: { isOwnerNotifiedOfResourceCreation: false, },",
+      "await IncidentService.findCreatedNotificationsDue({ now: OneUptimeDate.getCurrentDate(),",
+    );
+    expect(job).toContain(
+      "await IncidentService.takeCreatedNotification(incident); if (!isTaken) { continue; }",
+    );
+    expect(job).not.toContain("IncidentService.findAllBy(");
+    expect(service).toContain(
+      "query: { isOwnerNotifiedOfResourceCreation: false, createdAt: QueryHelper.lessThanEqualTo(due.createdBefore), },",
+    );
+    expect(service).toContain(
+      "query: { createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore), },",
     );
   });
 });

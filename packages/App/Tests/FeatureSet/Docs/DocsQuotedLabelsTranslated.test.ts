@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { isRightToLeftLanguage } from "Common/Types/ReadingDirection";
 import fs from "fs";
 import path from "path";
 import {
@@ -39,6 +40,13 @@ import { dashboardLocale, drawnDashboardLabel } from "./DocsDashboardLabels";
  *     draws it;
  *   - the two troubleshooting headings named after a section name it in the
  *     section's own words.
+ *
+ * The window types a criteria filter is judged with - All Values, Any Value,
+ * Maximum Value and Minimum Value - are held the same way (#6473): the
+ * criteria form's Evaluate dropdown draws them in the reader's language, so
+ * do the pages that say which one to pick (the Probe Status page still said
+ * All Values in every language), and so does the form's own description
+ * under the dropdown, which named them in English beside a translated list.
  */
 
 const DASHBOARD: string = path.resolve(
@@ -61,7 +69,18 @@ const LABELS: ReadonlyArray<string> = [
   "Page load time (p95)",
   "Performance",
   "Session Replay",
+  // How a criteria filter's window is judged (EvaluateOverTimeType, #6473).
+  "All Values",
+  "Any Value",
+  "Maximum Value",
+  "Minimum Value",
 ];
+
+// The criteria form's Evaluate description, which names the window types.
+const EVALUATE_DESCRIPTION_CHECK_BY_CHECK: string =
+  "All Values matches only when every check in the window matched. Any Value matches as soon as one check did.";
+const EVALUATE_DESCRIPTION: string =
+  "Average, Sum, Maximum Value and Minimum Value compare one figure for the whole window. All Values needs every check to meet the condition, Any Value just one.";
 
 // The cloud Instances tab's description, which names the Stale pill.
 const INSTANCES_DESCRIPTION: string =
@@ -109,6 +128,28 @@ const SENTENCES_NAMING_A_LABEL: ReadonlyArray<SentenceNamingALabel> = [
       "The broker metrics Broker health charts, and which of them offer Create monitor.",
     label: "Broker health",
   },
+  // The Queues setup guide's broker step, on the product page and a queue's tab.
+  {
+    sentence:
+      "They add the broker's view of each queue to its Overview, under Broker health.",
+    label: "Broker health",
+  },
+  {
+    sentence:
+      "They add the broker's view of this queue to its Overview, under Broker health.",
+    label: "Broker health",
+  },
+  /*
+   * The description under the criteria form's Evaluate dropdown, which
+   * names its choices: "Alle Werte", never "All Values", above a German
+   * dropdown that lists Alle Werte (#6473).
+   */
+  { sentence: EVALUATE_DESCRIPTION_CHECK_BY_CHECK, label: "All Values" },
+  { sentence: EVALUATE_DESCRIPTION_CHECK_BY_CHECK, label: "Any Value" },
+  { sentence: EVALUATE_DESCRIPTION, label: "Maximum Value" },
+  { sentence: EVALUATE_DESCRIPTION, label: "Minimum Value" },
+  { sentence: EVALUATE_DESCRIPTION, label: "All Values" },
+  { sentence: EVALUATE_DESCRIPTION, label: "Any Value" },
 ];
 
 /*
@@ -122,6 +163,10 @@ const LABELS_NAMED_IN_SENTENCES: ReadonlyArray<string> = [
   "Queries from applications",
   "Page loads",
   "Page load time (p95)",
+  "All Values",
+  "Any Value",
+  "Maximum Value",
+  "Minimum Value",
 ];
 
 interface LinkToDocsHeading {
@@ -241,25 +286,28 @@ interface NotTheLabel {
 
 /*
  * English pages whose bold word spells one of the labels without quoting
- * that Dashboard label: their translations word it their own way.
+ * that Dashboard label: their translations word it their own way. The
+ * Database Health page's Queries is the label since the catalog's metric
+ * names are keys (#8354): its metric table names the metric as the
+ * monitor's form and summary draw it.
  */
 const NOT_THE_LABEL: ReadonlyArray<NotTheLabel> = [
-  {
-    page: "monitor/database-health-monitor",
-    label: "Queries",
-    reason:
-      "The metric table names the catalog's metric, which the monitor form draws as written in every language.",
-  },
   ...["api", "dns", "ip", "ntp", "ping", "port", "website"].map(
     (kind: string): NotTheLabel => {
       return {
         page: `monitor/${kind}-monitor`,
         label: "Online",
         reason:
-          "The docs' name for the monitor's default online criteria, which the criteria list calls 'Check if (name) is online'.",
+          "The docs' name for the monitor's default online criteria, which the criteria list calls 'Check if _monitor name_ is online'.",
       };
     },
   ),
+  {
+    page: "telemetry/storage-arrays",
+    label: "Performance",
+    reason:
+      "Unisphere for PowerMax's own menu, Settings → Performance → System Registrations (#11004), which Dell draws in English: the page names no Dashboard Performance.",
+  },
 ];
 
 /*
@@ -279,7 +327,7 @@ const KNOWN_QUOTES: Readonly<Record<string, ReadonlyArray<string>>> = {
     "telemetry/iot-devices",
   ],
   "Broker health": ["telemetry/queues"],
-  Queries: ["telemetry/databases"],
+  Queries: ["monitor/database-health-monitor", "telemetry/databases"],
   "Queries from applications": ["telemetry/databases"],
   Stacks: ["telemetry/docker-swarm"],
   Online: ["monitor/database-health-monitor", "telemetry/proxmox"],
@@ -292,6 +340,28 @@ const KNOWN_QUOTES: Readonly<Record<string, ReadonlyArray<string>>> = {
   "Page loads": ["rum/index"],
   "Page load time (p95)": ["rum/index"],
   "Session Replay": ["rum/index", "telemetry/session-replay"],
+  "All Values": [
+    "monitor/api-monitor",
+    "monitor/criteria-and-statuses",
+    "monitor/database-health-monitor",
+    "monitor/ping-monitor",
+    "monitor/port-monitor",
+    "monitor/probe-status-monitor",
+    "monitor/website-monitor",
+    "telemetry/log-recording-rules",
+  ],
+  "Any Value": [
+    "monitor/api-monitor",
+    "monitor/metrics-monitor",
+    "monitor/port-monitor",
+    "monitor/website-monitor",
+  ],
+  "Maximum Value": [
+    "monitor/docker-monitor",
+    "monitor/port-monitor",
+    "telemetry/session-replay",
+  ],
+  "Minimum Value": ["monitor/docker-monitor", "monitor/port-monitor"],
 };
 
 // Troubleshooting entries named after a Dashboard section.
@@ -321,8 +391,11 @@ const STORAGE_ARRAY_TEMPLATE_TABLES: ReadonlyArray<string> = [
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 const INLINE_CODE: RegExp = /`[^`\n]*`/g;
 const FENCE: RegExp = /^\s*(?:```|~~~)/;
-// A menu path's separators: "Network → Devices", Persian "شبکه > دستگاه‌ها".
-const PATH_SEPARATOR: RegExp = / → | > /;
+/*
+ * A menu path's separators: "Network → Devices", Persian "شبکه > دستگاه‌ها",
+ * or Persian "شبکه ← دستگاه‌ها" in one span (#7611).
+ */
+const PATH_SEPARATOR: RegExp = / → | ← | > /;
 const COLONS: ReadonlyArray<string> = [":", "："];
 
 function valueOf(language: string, key: string): string {
@@ -636,9 +709,15 @@ describe("the Dashboard's own sentences that name a label", () => {
       return;
     }
 
+    /*
+     * And ends with the arrow that leads on in its language: "←" in one read
+     * from the right, where "→" points back (#7610).
+     */
     expect({ language, link: worded }).toEqual({
       language,
-      link: entry.isTheHeading ? `${words} →` : expect.stringContaining(words),
+      link: entry.isTheHeading
+        ? `${words} ${isRightToLeftLanguage(language) ? "←" : "→"}`
+        : expect.stringContaining(words),
     });
   });
 });
@@ -834,6 +913,12 @@ describe("the checks above", () => {
     expect(
       boldWords("Go to **Network → Devices** and click **Add Device**."),
     ).toEqual(["Network", "Devices", "Add Device"]);
+    // A Persian path in one span, its arrows "←" beside Persian steps (#7611).
+    expect(boldWords("به **حوادث ← تنظیمات ← Slack** بروید.")).toEqual([
+      "حوادث",
+      "تنظیمات",
+      "Slack",
+    ]);
     expect(boldWords("- **Stale:** the **Instances** tab")).toEqual([
       "Stale",
       "Instances",

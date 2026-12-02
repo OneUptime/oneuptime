@@ -50,6 +50,21 @@ export const HOST_NAME_ATTRIBUTE_KEYS: Array<string> = [
 export const HOST_ABSENCE_EXPECTED_WINDOW_MINUTES: number = 24 * 60;
 
 /**
+ * If the monitor is grouped by a single attribute matching one of
+ * `acceptedKeys`, return that group-by key; otherwise null.
+ */
+export function getEntityAbsenceGroupByKey(
+  groupByAttributeKeys: Array<string>,
+  acceptedKeys: ReadonlyArray<string>,
+): string | null {
+  if (!groupByAttributeKeys || groupByAttributeKeys.length !== 1) {
+    return null;
+  }
+  const key: string = groupByAttributeKeys[0]!;
+  return acceptedKeys.includes(key) ? key : null;
+}
+
+/**
  * If the monitor is grouped by exactly one host-name attribute, return
  * that group-by key; otherwise null. Absent-host synthesis only makes
  * sense for a pure per-host group-by — a multi-dimensional group-by
@@ -59,11 +74,10 @@ export const HOST_ABSENCE_EXPECTED_WINDOW_MINUTES: number = 24 * 60;
 export function getHostAbsenceGroupByKey(
   groupByAttributeKeys: Array<string>,
 ): string | null {
-  if (!groupByAttributeKeys || groupByAttributeKeys.length !== 1) {
-    return null;
-  }
-  const key: string = groupByAttributeKeys[0]!;
-  return HOST_NAME_ATTRIBUTE_KEYS.includes(key) ? key : null;
+  return getEntityAbsenceGroupByKey(
+    groupByAttributeKeys,
+    HOST_NAME_ATTRIBUTE_KEYS,
+  );
 }
 
 /**
@@ -124,42 +138,49 @@ export function queriesScopeHostSubset(
 }
 
 /**
- * Build synthetic "no data" series for every expected host absent from the
- * current window's series breakdown. Each synthetic series has empty
- * aggregated-result slots (one per query + formula, matching how present
- * series are shaped) so the criteria evaluator's NoDataPolicy path fires
- * for it, and labels/fingerprint identical to what the host's present
- * series would carry so the resulting alert dedupes and auto-resolves when
- * the host returns. Host identity is compared case-insensitively
- * (canonicalized), matching how ingest stores host.name.
+ * Build synthetic "no data" series for every expected fleet entity (host,
+ * cluster, vCenter, pool, database, etc.) absent from the current window's
+ * series breakdown. Each synthetic series carries empty aggregated-result
+ * slots matching present series so the criteria evaluator's NoDataPolicy /
+ * IsEmpty path fires one labeled alert per silent entity and auto-resolves
+ * once that entity reports again.
  */
-export function buildAbsentHostSeries(input: {
+export function buildAbsentEntitySeries(input: {
   presentSeries: Array<MetricSeriesResult>;
-  expectedHostIdentifiers: Array<string>;
-  hostKey: string;
+  expectedEntityIdentifiers: Array<string>;
+  entityKey: string;
   slotCount: number;
+  canonicalize?: boolean | undefined;
 }): Array<MetricSeriesResult> {
-  const presentHosts: Set<string> = new Set<string>();
+  const normalize: (value: string) => string = (value: string): string => {
+    return input.canonicalize ? canonicalizeEntityValue(value) : value.trim();
+  };
+
+  const presentEntities: Set<string> = new Set<string>();
   for (const series of input.presentSeries) {
-    const raw: unknown = series.labels?.[input.hostKey];
+    const raw: unknown = series.labels?.[input.entityKey];
     if (raw === undefined || raw === null || String(raw) === "") {
       continue;
     }
-    presentHosts.add(canonicalizeEntityValue(String(raw)));
+    presentEntities.add(normalize(String(raw)));
   }
 
   const slotCount: number = Math.max(input.slotCount, 1);
   const seen: Set<string> = new Set<string>();
   const absentSeries: Array<MetricSeriesResult> = [];
 
-  for (const identifierRaw of input.expectedHostIdentifiers) {
-    const identifier: string = canonicalizeEntityValue(String(identifierRaw));
-    if (!identifier || presentHosts.has(identifier) || seen.has(identifier)) {
+  for (const identifierRaw of input.expectedEntityIdentifiers) {
+    const identifier: string = normalize(String(identifierRaw));
+    if (
+      !identifier ||
+      presentEntities.has(identifier) ||
+      seen.has(identifier)
+    ) {
       continue;
     }
     seen.add(identifier);
 
-    const labels: JSONObject = { [input.hostKey]: identifier };
+    const labels: JSONObject = { [input.entityKey]: identifier };
     const aggregatedResults: Array<AggregatedResult> = Array.from(
       { length: slotCount },
       (): AggregatedResult => {
@@ -175,4 +196,29 @@ export function buildAbsentHostSeries(input: {
   }
 
   return absentSeries;
+}
+
+/**
+ * Build synthetic "no data" series for every expected host absent from the
+ * current window's series breakdown. Each synthetic series has empty
+ * aggregated-result slots (one per query + formula, matching how present
+ * series are shaped) so the criteria evaluator's NoDataPolicy path fires
+ * for it, and labels/fingerprint identical to what the host's present
+ * series would carry so the resulting alert dedupes and auto-resolves when
+ * the host returns. Host identity is compared case-insensitively
+ * (canonicalized), matching how ingest stores host.name.
+ */
+export function buildAbsentHostSeries(input: {
+  presentSeries: Array<MetricSeriesResult>;
+  expectedHostIdentifiers: Array<string>;
+  hostKey: string;
+  slotCount: number;
+}): Array<MetricSeriesResult> {
+  return buildAbsentEntitySeries({
+    presentSeries: input.presentSeries,
+    expectedEntityIdentifiers: input.expectedHostIdentifiers,
+    entityKey: input.hostKey,
+    slotCount: input.slotCount,
+    canonicalize: true,
+  });
 }

@@ -40,7 +40,7 @@ Open in het Vercel-dashboard **Integrations**, dan **Browse Marketplace**, en zo
 
 ### Een abonnement kiezen
 
-Kies **Gratis**, **Growth** of **Scale**. Het zijn de eigen abonnementen van OneUptime, tegen de prijzen op [oneuptime.com/pricing](https://oneuptime.com/pricing).
+Kies **Free**, **Growth** of **Scale**. Het zijn de eigen abonnementen van OneUptime, tegen de prijzen op [oneuptime.com/pricing](https://oneuptime.com/pricing).
 
 ### De resource een naam geven en de instellingen kiezen
 
@@ -142,13 +142,13 @@ Elke monitor is een actieve monitor, die net als elke andere wordt gefactureerd 
 
 Klik op **Open in OneUptime** bij de resource, of op een van de links ervan in Vercel, en je bent bij OneUptime aangemeld met het e-mailadres van je Vercel-account. De eerste keer kom je in het project van de resource: als beheerder als je eigenaar of lid van het Vercel-team bent, en als lid als je een van de alleen-lezen-rollen van het team hebt.
 
-Bestaat er al een OneUptime-account met dat e-mailadres, dan meld je je bij dat account aan. Een account met tweestapsverificatie aan, of een account van een OneUptime-beheerder, meldt zich in plaats daarvan aan met zijn wachtwoord. Je zit hoe dan ook in het project.
+Bestaat er al een OneUptime-account met dat e-mailadres, dan meld je je bij dat account aan. Een account met tweefactorauthenticatie aan, of een account van een OneUptime-beheerder, meldt zich in plaats daarvan aan met zijn wachtwoord. Je zit hoe dan ook in het project.
 
 ## Abonnementen en facturering
 
 | | Hoe het werkt |
 | --- | --- |
-| Abonnementen | **Gratis**, **Growth** en **Scale**, tegen de prijzen op oneuptime.com: de prijs van het abonnement per gebruiker, actieve monitors voor $1 per monitor per maand, en telemetrie per GB. |
+| Abonnementen | **Free**, **Growth** en **Scale**, tegen de prijzen op oneuptime.com: de prijs van het abonnement per gebruiker, actieve monitors voor $1 per monitor per maand, en telemetrie per GB. |
 | Waar je betaalt | Op je Vercel-factuur, één keer per maand, voor elke resource. Vercel toont bij de resource het gebruik van de maand tot nu toe, elk uur bijgewerkt. |
 | Proefperiodes | Geen kosten zolang de proefperiode van het abonnement loopt: niet voor de gebruikers, niet voor de monitors en niet voor de telemetrie. |
 | Van abonnement wisselen | In Vercel, bij de resource, of in OneUptime onder **Projectinstellingen → Facturering en facturen → Facturering**. Een wijziging op de ene plek geldt voor beide. |
@@ -188,7 +188,7 @@ Dezelfde aangepaste drain werkt ook op OneUptime Cloud, met `oneuptime.com` als 
 Vercel toont het antwoord van OneUptime op de leveringen van de drain:
 
 - `403` met `x-vercel-signature` in het bericht: Vercel heeft de levering niet ondertekend met de sleutel die Vercel meestuurt. Controleer bij een aangepaste drain de `x-oneuptime-token`-header ervan, en stel het ondertekeningsgeheim in op dezelfde sleutel.
-- `401`: OneUptime kent geen project met de sleutel die de drain meestuurt: die is verwijderd, of op beide plekken verkeerd getypt. Gebruik een sleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**.
+- `401`: OneUptime kent geen project met de sleutel die de drain meestuurt: die is verwijderd, of verkeerd getypt. Gebruik een sleutel uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**.
 - `422`: de sleutel is uitgeschakeld. Zet hem op dezelfde pagina weer aan, of gebruik een andere.
 :::
 

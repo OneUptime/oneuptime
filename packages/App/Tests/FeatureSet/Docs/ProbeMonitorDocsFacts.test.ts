@@ -1,4 +1,6 @@
-import CriteriaFilterUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaFilter";
+import CriteriaFilterUtil, {
+  WINDOW_DESCRIPTION,
+} from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaFilter";
 import CriteriaNameUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaName";
 import {
   MonitorDestinationFieldCopy,
@@ -38,6 +40,10 @@ import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/Adva
 import MonitorDestinationUtil, {
   ParsedMonitorDestination,
 } from "Common/Utils/Monitor/MonitorDestinationUtil";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "Common/Utils/Monitor/ProbeFailureCauses";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -77,6 +83,8 @@ const API_CRITERIA_FILE: string =
   "Common/Server/Utils/Monitor/Criteria/APIRequestCriteria.ts";
 const MONITOR_STEP_FORM_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorStep.tsx";
+const MONITOR_ADDRESS_FIELD_FILE: string =
+  "App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorAddressField.tsx";
 const CRITERIA_FILTER_FORM_FILE: string =
   "App/FeatureSet/Dashboard/src/Components/Form/Monitor/CriteriaFilter.tsx";
 const CRITERIA_INSTANCE_FORM_FILE: string =
@@ -436,7 +444,7 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
 
   it("lists exactly the filters the criteria form offers", () => {
     const documented: Array<string> = tableRows(
-      section(page, "## Monitoring Criteria"),
+      section(page, "## Criteria"),
     ).map((row: Array<string>): string => {
       return boldItems(row[0]!)[0]!;
     });
@@ -453,7 +461,7 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
   });
 
   it("lists, for every filter, exactly the conditions the form offers", () => {
-    for (const row of tableRows(section(page, "## Monitoring Criteria"))) {
+    for (const row of tableRows(section(page, "## Criteria"))) {
       const label: string = boldItems(row[0]!)[0]!;
       const filter: DropdownOption | undefined = offeredFilter(
         probePage.monitorType,
@@ -570,7 +578,11 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
       }).toEqual({ label, named: true });
     }
 
-    // ...and offered exactly the two evaluation types the form offers them.
+    /*
+     * ...and offered exactly the evaluation types the form offers them: every
+     * check or any, the counts of their checks (#10355), and whether this
+     * check started to match after the previous one did not (#10821).
+     */
     const offeredTypes: Array<EvaluateOverTimeType> =
       CommonCriteriaFilterUtil.getEvaluateOverTimeTypeByCriteriaFilter({
         checkOn: CheckOn.IsRequestTimeout,
@@ -581,6 +593,10 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
     expect(offeredTypes).toEqual([
       EvaluateOverTimeType.AllValues,
       EvaluateOverTimeType.AnyValue,
+      EvaluateOverTimeType.Count,
+      EvaluateOverTimeType.Percentage,
+      EvaluateOverTimeType.StatusChanges,
+      EvaluateOverTimeType.PreviousCheck,
     ]);
     expect(
       Array.from(
@@ -598,9 +614,14 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
   it("says a window should hold several checks, as the form does", () => {
     const form: string = readRepoFile(CRITERIA_FILTER_FORM_FILE);
 
-    expect(form).toContain(
+    /*
+     * Under For the last, for every window but a comparison with the
+     * previous check, which says how old that check may be (#10821).
+     */
+    expect(WINDOW_DESCRIPTION).toBe(
       "Make it longer than the monitoring interval, so the window holds several checks.",
     );
+    expect(form).toContain(": WINDOW_DESCRIPTION");
     expect(section(page, "### Evaluating over a period of time")).toContain(
       "Make the window longer than the monitoring interval, so it holds several checks: a monitor checked every 5 minutes has a single check in any 5-minute window.",
     );
@@ -645,7 +666,7 @@ describe.each(PROBE_PAGES)("$page", (probePage: ProbePage) => {
     );
 
     expect(section(page, "### Evaluating over a period of time")).toContain(
-      `from ${Math.min(...minutes)} to ${Math.max(...minutes)} minutes, under **For the last (in minutes)**`,
+      `from ${Math.min(...minutes)} minutes to ${Math.max(...minutes) / 60} hours, under **For the last**`,
     );
   });
 
@@ -917,7 +938,7 @@ describe("website and API checks", () => {
     const isHeadRequest: string = sourceBetween(
       readRepoFile(PROBE_MONITOR_FILE),
       "public static isHeadRequest(",
-      "public static async probeMonitorStep(",
+      "public static needsDnssecCheck(",
     );
     const bodyFilters: Array<string> = Array.from(
       isHeadRequest.matchAll(new RegExp("CheckOn\\.(\\w+)", "g")),
@@ -1062,7 +1083,7 @@ describe("website and API checks", () => {
     (probePage: ProbePage) => {
       const criteria: string = readRepoFile(API_CRITERIA_FILE);
       const rows: Array<Array<string>> = tableRows(
-        section(englishPage(probePage), "## Monitoring Criteria"),
+        section(englishPage(probePage), "## Criteria"),
       );
 
       expect(criteria).toContain("return key.toLowerCase();");
@@ -1076,8 +1097,15 @@ describe("website and API checks", () => {
   );
 
   it("the API page says a JSON body is matched in its compact form", () => {
+    /*
+     * redact takes out only the one-time codes the check made, one asterisk
+     * per digit, so the body is still the compact JSON.
+     */
     expect(readRepoFile(PROBE_API_FILE)).toContain(
-      "responseBody: JSON.stringify(result.data || {}),",
+      "responseBody: redact(JSON.stringify(result.data || {})),",
+    );
+    expect(readRepoFile(PROBE_API_FILE)).toContain(
+      "return totpCodes ? totpCodes.redact(value) : value;",
     );
     expect(JSON.stringify({ status: "ok" })).toBe('{"status":"ok"}');
     expect(englishPage(API)).toContain(
@@ -1091,15 +1119,19 @@ describe("website and API checks", () => {
       const names: Array<string> = defaultCriteriaFor(
         probePage.monitorType,
       ).map((criteria: MonitorCriteriaInstance): string => {
-        return (criteria.data?.name || "").replace(SAMPLE_NAME, "(name)");
+        return (criteria.data?.name || "").replace(
+          SAMPLE_NAME,
+          "_monitor name_",
+        );
       });
 
       expect(names).toEqual([
-        "Check if (name) is offline",
-        "Check if (name) is online",
+        "Check if _monitor name_ is offline",
+        "Check if _monitor name_ is online",
       ]);
+      // Quoted, as every monitor page quotes what a new monitor is given (#8526).
       expect(englishPage(probePage)).toContain(
-        `_${names[0]}_ and _${names[1]}_`,
+        `"${names[0]}" and "${names[1]}"`,
       );
     },
   );
@@ -1183,10 +1215,21 @@ describe("ping and IP checks", () => {
     },
   );
 
+  /*
+   * The probe writes the failure through the shared failure causes
+   * (ProbeFailureCauses), so the Dashboard can word it in every language:
+   * the ping monitor names the cause and the host it could not resolve.
+   */
   it("the Ping page quotes the probe's failure when a name does not resolve", () => {
     expect(ping).toMatch(
-      new RegExp("This probe could not resolve \\$\\{hostAddress\\}"),
+      /writeProbeFailureCause\(ProbeFailureCause\.PingCouldNotResolve, \{\s*host: hostAddress,/,
     );
+    expect(
+      writeProbeFailureCause(ProbeFailureCause.PingCouldNotResolve, {
+        host: "db.internal",
+        output: "ping: unknown host",
+      }),
+    ).toBe("This probe could not resolve db.internal: ping: unknown host");
     expect(englishPage(PING)).toContain('"This probe could not resolve"');
   });
 
@@ -1258,14 +1301,34 @@ describe("port checks", () => {
   const page: string = englishPage(PORT);
 
   it("names the port field as the form does, and its upper bound", () => {
+    /*
+     * Create Monitor asks the port with the host, on its first step (#7463);
+     * a saved monitor's Criteria page keeps it beside the host.
+     */
     const form: string = readRepoFile(MONITOR_STEP_FORM_FILE);
     const portField: string = sourceBetween(
       form,
-      "props.monitorType === MonitorType.Port && (",
+      "props.monitorType === MonitorType.Port &&\n              !props.isAddressAskedFirst && (",
       "/>",
     );
 
     expect(portField).toContain('title={"Port"}');
+
+    const createField: string = readRepoFile(MONITOR_ADDRESS_FIELD_FILE);
+    const createPortField: string = sourceBetween(
+      createField,
+      "overrideFieldKey: MONITOR_ADDRESS_PORT_FIELD_KEY,",
+      "customValidation",
+    );
+
+    expect(createPortField).toContain('title: "Port",');
+    expect(createPortField).toContain(
+      "return typeOf(values) === MonitorType.Port;",
+    );
+    expect(createField).toContain(
+      'portInvalid: translationKey("Enter a port from 1 to 65535."),',
+    );
+
     expect(page).toContain("In **Port**, enter the port number");
     expect(Port.isValid(65535)).toBe(true);
     expect(Port.isValid(65536)).toBe(false);
@@ -1319,7 +1382,7 @@ describe("the labels the probe check pages name exist where the pages say", () =
 
     for (const label of [
       "Evaluate this criteria over a period of time",
-      "For the last (in minutes)",
+      "For the last",
       "If No Data",
     ]) {
       expect({ label, inForm: filterForm.includes(`"${label}"`) }).toEqual({
@@ -1342,7 +1405,8 @@ describe("the labels the probe check pages name exist where the pages say", () =
     for (const label of [
       "API Request Type",
       "Request Headers",
-      "Request Body (in JSON)",
+      "Request Body Format",
+      "Request Body",
       "Do not follow redirects",
       "Allow self-signed certificates",
       "Use client certificate (mTLS)",

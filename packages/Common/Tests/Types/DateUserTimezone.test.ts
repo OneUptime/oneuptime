@@ -24,9 +24,17 @@ const KOLKATA: Timezone = Timezone.AsiaKolkata;
 /*
  * The zone this process reports, in the name OneUptimeDate uses for it. On
  * a machine in India the raw guess is "Asia/Calcutta" and the answer is
- * "Asia/Kolkata"; elsewhere the two are usually the same.
+ * "Asia/Kolkata"; elsewhere the two are usually the same. On UTC, Intl's
+ * "UTC" is too short a name for moment, which guesses Africa/Abidjan from
+ * the offsets: the answer is UTC (issue #8475, DateRuntimeTimezoneCases).
  */
 const currentGuess: () => string = (): string => {
+  const intlName: string = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  if (intlName === "UTC") {
+    return "UTC";
+  }
+
   return TimezoneAlias.getCanonicalTimezone(moment.tz.guess());
 };
 
@@ -121,11 +129,23 @@ describe("OneUptimeDate user timezone", () => {
       );
     });
 
+    /*
+     * No real zone is newer than the enum since it lists America/Coyhaique
+     * (tzdata 2025b), so a made-up one stands in for the next.
+     */
     it("passes a guess newer than the enum through untouched", () => {
-      jest.spyOn(moment.tz, "guess").mockReturnValue("America/Coyhaique");
+      jest.spyOn(moment.tz, "guess").mockReturnValue("America/Atlantis");
 
       expect(OneUptimeDate.getCurrentTimezone().toString()).toBe(
-        "America/Coyhaique",
+        "America/Atlantis",
+      );
+    });
+
+    it("reports America/Coyhaique, which tzdata 2025b added, as itself", () => {
+      jest.spyOn(moment.tz, "guess").mockReturnValue("America/Coyhaique");
+
+      expect(OneUptimeDate.getCurrentTimezone()).toBe(
+        Timezone.AmericaCoyhaique,
       );
     });
 
@@ -307,7 +327,7 @@ describe("OneUptimeDate user timezone", () => {
         new Date("2026-07-09T17:00:00Z"),
       );
 
-      expect(formatted).toContain("Jul 09 2026");
+      expect(formatted).toContain("Jul 9, 2026");
       expect(formatted).toContain("13:00");
       expect(formatted).toContain("EDT");
     });

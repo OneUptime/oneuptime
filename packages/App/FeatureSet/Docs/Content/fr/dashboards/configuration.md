@@ -15,15 +15,15 @@ Les tableaux de bord suivent les [autorisations](/docs/permissions/index) de vot
 
 | Pour | Il faut |
 | --- | --- |
-| Lire les tableaux de bord | `ReadDashboard`, ou un rôle de projet : Project Owner, Project Admin, Project Member, Viewer, ou un rôle Settings |
-| Créer des tableaux de bord | `CreateDashboard`, Project Owner ou Project Admin |
-| Modifier un tableau de bord : ses widgets, ses variables, son partage, son image de marque, et l'archiver | `EditDashboard`, Project Owner ou Project Admin |
-| Supprimer un tableau de bord | `DeleteDashboard`, Project Owner ou Project Admin |
-| Ajouter et retirer des propriétaires | Les autorisations sur les propriétaires de tableaux de bord, Project Owner, Project Admin ou Project Member |
-| Ajouter et modifier des domaines personnalisés | Les autorisations sur les domaines de tableaux de bord, Project Owner, Project Admin, Project Member, Settings Admin ou Settings Member |
-| Créer des règles de propriétaire et des règles d'étiquettes | Les autorisations sur les règles, Project Owner ou Project Admin |
+| Lire les tableaux de bord | `ReadDashboard`, ou un rôle de projet : Propriétaire du projet, Administrateur du projet, Membre du projet, Lecteur, ou un rôle Settings |
+| Créer des tableaux de bord | `CreateDashboard`, Propriétaire du projet ou Administrateur du projet |
+| Modifier un tableau de bord : ses widgets, ses variables, son partage, son image de marque, et l'archiver | `EditDashboard`, Propriétaire du projet ou Administrateur du projet |
+| Supprimer un tableau de bord | `DeleteDashboard`, Propriétaire du projet ou Administrateur du projet |
+| Ajouter et retirer des propriétaires | Les autorisations sur les propriétaires de tableaux de bord, Propriétaire du projet, Administrateur du projet ou Membre du projet |
+| Ajouter et modifier des domaines personnalisés | Les autorisations sur les domaines de tableaux de bord, Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des paramètres ou Membre des paramètres |
+| Créer des règles de propriétaire et des règles d'étiquettes | Les autorisations sur les règles, Propriétaire du projet ou Administrateur du projet |
 
-Un Project Member lit donc chaque tableau de bord, mais a besoin de `CreateDashboard` et de `EditDashboard` pour en construire. La lecture, la modification et la suppression peuvent chacune être limitées aux tableaux de bord qu'une équipe possède, ou aux tableaux de bord qui portent certaines étiquettes : voir [Portée : jusqu'où va une autorisation accordée](/docs/permissions/index#portée-jusquoù-va-une-autorisation-accordée).
+Un Membre du projet lit donc chaque tableau de bord, mais a besoin de `CreateDashboard` et de `EditDashboard` pour en construire. La lecture, la modification et la suppression peuvent chacune être limitées aux tableaux de bord qu'une équipe possède, ou aux tableaux de bord qui portent certaines étiquettes : voir [Portée : jusqu'où va une autorisation accordée](/docs/permissions/index#portée-jusquoù-va-une-autorisation-accordée).
 
 Attribuez-les sur la page **Autorisations** d'une équipe : ouvrez **Produits → Équipes** et choisissez l'équipe.
 
@@ -60,6 +60,7 @@ Qui peut voir un tableau de bord hors du projet est un choix unique sur sa page 
 1. **Uniquement les personnes de ce projet** (par défaut) — le tableau de bord n'a pas de lien public ; son adresse publique affiche une page « introuvable ».
 2. **Toute personne disposant du lien** — quiconque a le lien public peut le voir, sans se connecter.
 3. **Toute personne disposant du lien et d'un mot de passe** — les visiteurs saisissent un mot de passe avant que le tableau de bord n'apparaisse.
+4. **Uniquement les personnes qui se connectent** — seuls les utilisateurs privés que vous invitez, et les personnes que votre authentification unique laisse entrer, le voient une fois connectés.
 
 Sous **Plus de paramètres** sur la même page, la **Liste d'autorisation IP** (offre Scale) rejette les requêtes vers le lien public de toute adresse IP qui n'y figure pas. La configuration publique la plus verrouillée est **Toute personne disposant du lien et d'un mot de passe** avec une liste d'autorisation IP — utile pour les portails partenaires où vous voulez les deux protections.
 
@@ -96,7 +97,7 @@ L'archivage est l'alternative réversible à la suppression : choisissez-le d'ab
 
 ## Supprimer un tableau de bord
 
-Ouvrez la page **Supprimer** du tableau de bord. La suppression est irréversible : le tableau de bord, ses widgets et ses variables, et tous les domaines personnalisés qui y sont attachés sont supprimés. Votre télémétrie n'est pas touchée.
+Ouvrez la page **Supprimer le tableau de bord** du tableau de bord. La suppression est irréversible : le tableau de bord, ses widgets et ses variables, et tous les domaines personnalisés qui y sont attachés sont supprimés. Votre télémétrie n'est pas touchée.
 
 Si le tableau de bord est public sur un domaine personnalisé, l'adresse cesse de répondre dès que vous le supprimez. Pour continuer à servir l'adresse, ajoutez le domaine à un autre tableau de bord après avoir supprimé celui-ci : un domaine appartient à un seul tableau de bord à la fois.
 

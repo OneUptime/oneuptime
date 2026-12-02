@@ -62,10 +62,18 @@ export const MOVED_USERS_SETTINGS_PATHS: {
 /*
  * Project Settings > Security > OIDC folded into SSO: one page for single
  * sign-on, the OpenID Connect providers under the SAML ones, with one test
- * link and the Require SSO for Login switch both kinds meet. Relative to
+ * link and the Require SSO to Sign In switch both kinds meet. Relative to
  * …/settings/.
  */
 export const MOVED_OIDC_SETTINGS_PATH: string = "oidc";
+
+/*
+ * Project Settings > Advanced > Feature Flags held one switch, Monitor
+ * Groups, which decides what the Monitors menu shows: it moved to Project
+ * Settings > Products, under Monitors, beside the switches for every other
+ * menu (#7324). Relative to …/settings/.
+ */
+export const MOVED_FEATURE_FLAGS_SETTINGS_PATH: string = "feature-flags";
 
 /*
  * Incident forms became Forms (Incidents > Settings > Forms). Relative to
@@ -171,4 +179,28 @@ export const MOVED_REPOSITORY_PATHS: {
   view: `${RouteParams.ModelID}`,
   settings: `${RouteParams.ModelID}/settings`,
   delete: `${RouteParams.ModelID}/delete`,
+};
+
+/*
+ * Home had a side menu of its own copies of the products' lists - active
+ * incidents and their episodes, active alerts and their episodes, monitors
+ * that are not operational, and maintenance in progress - so Home's Active
+ * Alerts opened a Home page, not the one in Alerts. Home is one page now,
+ * the overview, with no side menu: what it counts opens the product's own
+ * list, and these addresses forward there. Relative to …/home/.
+ */
+export const MOVED_HOME_LIST_PATHS: {
+  activeIncidents: string;
+  activeIncidentEpisodes: string;
+  activeAlerts: string;
+  activeAlertEpisodes: string;
+  notOperationalMonitors: string;
+  ongoingScheduledMaintenance: string;
+} = {
+  activeIncidents: "active-incidents",
+  activeIncidentEpisodes: "active-incident-episodes",
+  activeAlerts: "active-alerts",
+  activeAlertEpisodes: "active-episodes",
+  notOperationalMonitors: "monitors-inoperational",
+  ongoingScheduledMaintenance: "scheduled-maintenance-ongoing",
 };

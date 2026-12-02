@@ -1,6 +1,6 @@
 # Wartungsstatus
 
-Jedes geplante Wartungsereignis ist in genau einem **Status**: wo die Arbeit steht, von geplant bis abgenommen. Status entscheiden, was OneUptime mit dem Ereignis tut: wann seine Monitore nicht mehr geprüft werden, was Ihre Statusseiten zeigen, wann seine Erinnerungen enden. Diese Seite behandelt die vier Status, mit denen jedes Projekt beginnt, was ein Ereignis zwischen ihnen bewegt und wie Sie eigene Schritte hinzufügen.
+Jedes Wartungsereignis ist in genau einem **Status**: wo die Arbeit steht, von geplant bis abgenommen. Status entscheiden, was OneUptime mit dem Ereignis tut: wann seine Monitore nicht mehr geprüft werden, was Ihre Statusseiten zeigen, wann seine Erinnerungen enden. Diese Seite behandelt die vier Status, mit denen jedes Projekt beginnt, was ein Ereignis zwischen ihnen bewegt und wie Sie eigene Schritte hinzufügen.
 
 :::cards
 - [Die vorangelegten Status](#die-vorangelegten-status): Geplant, Laufend, Beendet und Abgeschlossen.
@@ -37,7 +37,7 @@ flowchart TB
 Das Modell `ScheduledMaintenanceState` hat `name`, `description`, `color` und `order`, dazu vier Flags: `isScheduledState`, `isOngoingState`, `isEndedState` und `isResolvedState`. OneUptime liest die Flags und die Reihenfolge, nie den Namen, deshalb können Sie **Abgeschlossen** in „Abgenommen“ umbenennen, ohne dass etwas kaputtgeht.
 
 > [!TIP]
-> Die Liste liegt unter **Geplante Wartung → Einstellungen → Ereignisstatus**. **Einstellungen** ist im Seitenmenü zunächst eingeklappt: Klappen Sie es zuerst auf.
+> Die Liste liegt unter **Geplante Wartung → Einstellungen → Wartungsstatus**. **Einstellungen** ist im Seitenmenü zunächst eingeklappt: Klappen Sie es zuerst auf.
 
 ## Die vorangelegten Status
 
@@ -72,9 +72,9 @@ Die Schaltflächen der Kopfzeile sind nach Ihren Status benannt. Solange das Ere
 
 Ein Ereignis startet, wenn es aus einem Status, in dem es wartet, nach **Laufend** wechselt oder direkt in einen eigenen Status zwischen **Laufend** und **Beendet**. Dann:
 
-- **Seine Monitore werden nicht mehr geprüft** und wechseln zu seinem **Monitor-Status ändern in**, falls es einen hat. Ein Monitor, den Sie dem Ereignis während der Arbeit hinzufügen, wechselt ebenfalls.
+- **Seine Monitore werden nicht mehr geprüft** und wechseln zu seinem **Monitor-Status ändern in**, falls es einen hat, es sei denn, ein von Hand gemeldeter Vorfall oder ein anderes Ereignis hält einen davon in einem schwerwiegenderen Status. Ein Monitor, den Sie dem Ereignis während der Arbeit hinzufügen, wechselt ebenfalls. Ohne einen solchen behalten sie ihren Status, und ihre Verfügbarkeit, ihre Statusseiten und SLOs lassen die Zeit bis zum Ende des Ereignisses heraus.
 - **Seine Statusseiten führen es als laufend**, und seine Abonnenten werden informiert: zur geplanten Zeit, wenn **Wenn das Ereignis beginnt** eingeschaltet ist, und von Hand so, wie es **Statusseiten-Abonnenten benachrichtigen** im Dialog sagt.
-- **Seine Eigentümer werden informiert**, wenn sie die Benachrichtigung über Statusänderungen eingeschaltet haben, und das Ereignis erscheint unter **Laufende Ereignisse**.
+- **Seine Eigentümer werden informiert**, wenn sie die Benachrichtigung über Statusänderungen eingeschaltet haben, und das Ereignis erscheint unter **Laufende Wartungsereignisse**.
 
 Ein Ereignis endet, wenn es aus einem Status, in dem es läuft, nach **Beendet**, **Abgeschlossen** oder in einen eigenen Status nach **Beendet** wechselt. Dann werden seine Monitore wieder geprüft und kehren zu „betriebsbereit“ zurück, es sei denn, ein anderes laufendes Ereignis hält sie noch, und seine Abonnenten werden auf dieselbe Weise informiert: zur geplanten Zeit, wenn **Wenn das Ereignis endet** eingeschaltet ist, und von Hand so, wie es der Dialog sagt.
 
@@ -106,7 +106,7 @@ Ein Status, den Sie hinzufügen, ist ein Schritt, den Ihr Team durchläuft und d
 :::steps
 ### Die Statusliste öffnen
 
-Gehen Sie zu **Geplante Wartung → Einstellungen → Ereignisstatus**. Die Karte **Status der geplanten Wartung** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Name, als was ein Ereignis darin zählt (Spalte **Zählt als**) und ihre Beschreibung.
+Gehen Sie zu **Geplante Wartung → Einstellungen → Wartungsstatus**. Die Karte **Status der geplanten Wartung** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Name, als was ein Ereignis darin zählt (Spalte **Zählt als**) und ihre Beschreibung.
 
 ### Den Status erstellen
 
@@ -137,7 +137,7 @@ Archivieren Sie einen eigenen Status, den Ihr Team nicht mehr verwenden soll, st
 
 - **Archivieren** steht im Menü **⋯** der Zeile. Es fragt zuerst nach und listet die Messungen und Workflows auf, die so eingerichtet sind, dass sie den Status verwenden.
 - **Niemand kann ihn erneut auswählen.** Die Kopfzeile des Ereignisses, **Status ändern**, Slack und Microsoft Teams lassen ihn weg, und die API, Terraform und MCP lehnen ihn ab. Sie können Ereignisse weiterhin danach filtern.
-- **Archivierte Status werden getrennt aufgeführt**, im eingeklappten Abschnitt **Archivierte Status der geplanten Wartung** unter der Tabelle. **Aus Archiv entfernen** stellt einen so wieder her, wie er war.
+- **Archivierte Status werden getrennt aufgeführt**, im eingeklappten Abschnitt **Archivierte Status der geplanten Wartung** unter der Tabelle. **Aus dem Archiv holen** stellt einen so wieder her, wie er war.
 - **Die vier eingebauten Status lassen sich nicht archivieren**: OneUptime bewegt Ereignisse in sie hinein. Ihr **Archivieren** ist gesperrt, mit Begründung.
 
 ## Die Zustands-Zeitachse

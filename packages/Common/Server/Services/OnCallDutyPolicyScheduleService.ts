@@ -17,8 +17,18 @@ import {
 import ScheduleResolution, {
   NextInRotation,
 } from "../../Types/OnCallDutyPolicy/ScheduleResolution";
-import { RestrictionType } from "../../Types/OnCallDutyPolicy/RestrictionTimes";
+import RestrictionTimes, {
+  RestrictionType,
+} from "../../Types/OnCallDutyPolicy/RestrictionTimes";
+import WeeklyWindowDays from "../../Types/OnCallDutyPolicy/WeeklyWindowDays";
+import WorkingHours from "../../Types/OnCallDutyPolicy/WorkingHours";
+import TimezoneAlias from "../../Types/TimezoneAlias";
+import ScheduleRoster, {
+  ScheduleRosterState,
+} from "../../Types/OnCallDutyPolicy/ScheduleRoster";
 import Recurring from "../../Types/Events/Recurring";
+import EventInterval from "../../Types/Events/EventInterval";
+import { JSONObject } from "../../Types/JSON";
 import UserOverrideUtil, {
   OverrideEventMeta,
   UserOverrideRecord,
@@ -35,9 +45,7 @@ import OnCallDutyPolicyEscalationRuleScheduleService from "./OnCallDutyPolicyEsc
 import Dictionary from "../../Types/Dictionary";
 import { EmailEnvelope } from "../../Types/Email/EmailMessage";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
-import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
-import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
-import UserService from "./UserService";
+import UserService, { UserTimeReader } from "./UserService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import { SMSMessage } from "../../Types/SMS/SMS";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
@@ -47,9 +55,6 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import Timezone from "../../Types/Timezone";
 import logger, { LogAttributes } from "../Utils/Logger";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
-import OnCallDutyPolicyFeedService from "./OnCallDutyPolicyFeedService";
-import { OnCallDutyPolicyFeedEventType } from "../../Models/DatabaseModels/OnCallDutyPolicyFeed";
-import { Green500, Red500 } from "../../Types/BrandColors";
 import OnCallDutyPolicyTimeLogService from "./OnCallDutyPolicyTimeLogService";
 import OnCallDutyPolicyScheduleLabelRuleEngineService from "./OnCallDutyPolicyScheduleLabelRuleEngineService";
 import OnCallDutyPolicyScheduleOwnerRuleEngineService from "./OnCallDutyPolicyScheduleOwnerRuleEngineService";
@@ -60,12 +65,33 @@ import PushNotificationUtil from "../Utils/PushNotificationUtil";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 import { MaterializedShiftPolicy } from "../../Types/OnCallDutyPolicy/MaterializedShift";
+import OnCallCalendarFeedUtil from "../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
+import URL from "../../Types/API/URL";
+import DatabaseConfig from "../DatabaseConfig";
 import OnCallCalendarFeedCache from "../Infrastructure/OnCallCalendarFeedCache";
 import OnCallShiftChangeListeners, {
   OnCallShiftChangeEvent,
   OnCallShiftChangeReason,
 } from "../Utils/OnCall/OnCallShiftChangeListeners";
+import OnCallHandoffPosts, {
+  OnCallHandoff,
+} from "../Utils/OnCall/OnCallHandoffPosts";
+import OnCallHandoffPolicies, {
+  OnCallHandoffPolicy,
+  OnCallHandoffRuleVars,
+} from "../Utils/OnCall/OnCallHandoffPolicies";
+import EscalationRuleReach, {
+  HandoffReach,
+} from "../Utils/OnCall/EscalationRuleReach";
 import CreateBy from "../Types/Database/CreateBy";
+import UpdateBy from "../Types/Database/UpdateBy";
+import UniqueNameInProject, {
+  UniqueNameRules,
+} from "../Utils/Database/UniqueNameInProject";
+import {
+  ON_CALL_SCHEDULE_NAME_TAKEN_REFUSAL,
+  ON_CALL_SCHEDULES_RENAMED_TOGETHER_REFUSAL,
+} from "../../Types/Database/UniqueName";
 import CreatePermission from "../Types/Database/Permissions/CreatePermission";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
@@ -78,8 +104,84 @@ import {
   buildNewScheduleLayer,
   getLayerName,
 } from "../../Types/OnCallDutyPolicy/ScheduleLayerDefaults";
-import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import WorkspaceUserGroupSync from "../Utils/Workspace/UserGroups/WorkspaceUserGroupSync";
+import ScheduleLayersSnapshot, {
+  ScheduleLayersSnapshotEntry,
+} from "../Utils/OnCall/ScheduleLayersSnapshot";
+
+/*
+ * A schedule's layers and the people in them, as who is on call is worked
+ * out from them (getScheduleLayerProps): read in one snapshot.
+ */
+export interface ScheduleLayerProps {
+  // Highest priority first, each with its people in turn order.
+  layerProps: Array<LayerProps>;
+  projectId: ObjectID | null;
+  // Everybody in a layer, once each, in layer order.
+  scheduleUserIds: Array<ObjectID>;
+}
+
+/*
+ * The reads of schedules' layers that calls working out who is paged at one
+ * go share, by schedule id (lower case): each schedule's layers are read
+ * once, and every call handed the same reads works from that one read. A
+ * level of a run paging a schedule's on-call person and the next in its
+ * rotation, or a roster refresh working out who is on call and since when,
+ * then never works out one from the layers as they were and the other from
+ * the layers as a save left them (#9316). Made new for each go: a read is
+ * kept as long as the map is.
+ */
+export type ScheduleLayerReads = Map<string, Promise<ScheduleLayerProps>>;
+
+/*
+ * Who is on call in a schedule now and next, since and until when, as its
+ * roster stores and states them (getCurrrentUserIdAndHandoffTimeInSchedule,
+ * ScheduleRoster): from the shifts the schedule timeline shows.
+ */
+export interface ScheduleRosterInformation {
+  currentUserId: ObjectID | null;
+  // When the shift on call began, and when it ends.
+  rosterStartAt: Date | null;
+  handOffTimeAt: Date | null;
+  nextUserId: ObjectID | null;
+  nextRosterStartAt: Date | null;
+  nextHandOffTimeAt: Date | null;
+  /*
+   * The rotation turn of the shift on call, and of the next one
+   * (ScheduleRoster.RosterShift.turnKey): how a turn of active hours is
+   * told once (#11270). Left out, as by callers from before them: none.
+   */
+  currentTurnKey?: string | null | undefined;
+  nextTurnKey?: string | null | undefined;
+  /*
+   * When the turn of the shift on call, and of the next, ends, when more of
+   * its windows follow that shift; null when that shift is its last.
+   */
+  currentTurnEndsAt?: Date | null | undefined;
+  nextTurnEndsAt?: Date | null | undefined;
+}
+
+/*
+ * What a roster refresh knows of the turn of active hours it moved in
+ * (ScheduleRoster, #11270), for the hand-off it tells:
+ *
+ *   - isResuming: the person on call now is resuming the turn they were on
+ *     call for before its last window closed, nobody on call since - they
+ *     are not told "You are now on-call" again;
+ *   - isPausing: whoever was on call is only between two windows of their
+ *     turn, the next shift theirs again - they are not told "You are no
+ *     longer on-call";
+ *   - when the turn of the shift on call, and of the next, ends, when more
+ *     of its windows follow that shift: the emails say so.
+ *
+ * Their on-call time logs start and end with every window all the same.
+ */
+export interface OnCallHandoffTurn {
+  isResuming: boolean;
+  isPausing: boolean;
+  currentTurnEndsAt: Date | null;
+  nextTurnEndsAt: Date | null;
+}
 
 /*
  * Who is on call in a schedule at a moment (getCurrentOnCallInSchedule).
@@ -212,6 +314,14 @@ interface ScheduleResolutionInputs {
   layers: Array<OnCallDutyPolicyScheduleLayer>;
   layerUsers: Array<OnCallDutyPolicyScheduleLayerUser>;
   attachments: Array<OnCallDutyPolicyEscalationRuleSchedule>;
+}
+
+// A schedule moved from one time zone to another (onBeforeUpdate).
+export interface ScheduleTimezoneMove {
+  scheduleId: ObjectID;
+  projectId: ObjectID | null;
+  fromTimezone: string;
+  toTimezone: string;
 }
 
 export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> {
@@ -470,6 +580,267 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     }
   }
 
+  /*
+   * A SCHEDULE'S NAME IS ONE SCHEDULE'S IN ITS PROJECT (#9742), as a team's
+   * is (#9674): a schedule is picked by its name alone - an escalation
+   * rule's schedules, Readiness, the Schedule Timeline, the Slack and
+   * Microsoft Teams commands - so two schedules called "Primary" could not
+   * be told apart in any of them. Compared as it reads, whatever its case or
+   * spacing (Types/Database/UniqueName).
+   *
+   * Asked of a person's or an API key's create and rename - the Dashboard,
+   * Duplicate, the API, Terraform, a workflow, an import - once they may
+   * make it (UniqueNameInProject). OneUptime's own writes are trusted.
+   * Schedules that already share a name keep it, can still be edited, and
+   * are marked on the list so they can be renamed apart.
+   */
+  private getUniqueNameRules(): UniqueNameRules<OnCallDutyPolicySchedule> {
+    return {
+      service: this,
+      takenRefusal: ON_CALL_SCHEDULE_NAME_TAKEN_REFUSAL,
+      renamedTogetherRefusal: ON_CALL_SCHEDULES_RENAMED_TOGETHER_REFUSAL,
+    };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeCreateUniqueCheck(
+    createBy: CreateBy<OnCallDutyPolicySchedule>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseCreateClash({
+      rules: this.getUniqueNameRules(),
+      createBy: createBy,
+    });
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdateUniqueCheck(
+    updateBy: UpdateBy<OnCallDutyPolicySchedule>,
+  ): Promise<void> {
+    await UniqueNameInProject.refuseRenameClash({
+      rules: this.getUniqueNameRules(),
+      updateBy: updateBy,
+    });
+  }
+
+  /*
+   * A NEW TIME ZONE KEEPS EVERY TIME ON THE CLOCK (#11455).
+   *
+   * A layer's times are moments: its rotation start, its first hand-off,
+   * and the windows of its active hours. The engine reads each one on the
+   * clock of the schedule's time zone, so a new zone read them as other
+   * hours - a 09:00 hand-off in Europe/Warsaw became a 03:00 one in
+   * America/New_York - and a window near midnight as another day than it
+   * names: a Monday 01:00 window became a Sunday 19:00 one, while the
+   * Dashboard still showed it under Monday. The Dashboard says the opposite
+   * ("Changing it keeps each time as it reads, in the new timezone: a 09:00
+   * hand-off stays at 09:00"), and an on-call rule's working hours already
+   * do so when their zone changes (WorkingHours.moveToTimezone).
+   *
+   * So a schedule moved from one zone to another has every time of its
+   * layers moved with it, once the move is saved: each reads the same date,
+   * day of the week and time of day in the new zone as it did in the old
+   * one (WeeklyWindowDays.moveMomentToTimezone, moveWindowsToTimezone), and
+   * a window keeps the days it names. A schedule given a zone for the first
+   * time, or none any more, keeps its moments: they were set in the zone of
+   * whoever set them, and read in the server's, so no one zone held them.
+   *
+   * The schedules the update moves are read here, as the rows it writes,
+   * with the zone each is in now.
+   */
+  @CaptureSpan()
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<OnCallDutyPolicySchedule>,
+  ): Promise<OnUpdate<OnCallDutyPolicySchedule>> {
+    // The project's reference checks first, as every service's update runs them.
+    await super.onBeforeUpdate(updateBy);
+
+    const onUpdate: OnUpdate<OnCallDutyPolicySchedule> = {
+      updateBy: updateBy,
+      carryForward: null,
+    };
+
+    const written: unknown = (
+      onUpdate.updateBy.data as unknown as Record<string, unknown>
+    )["timezone"];
+
+    if (written === undefined) {
+      return onUpdate;
+    }
+
+    const toTimezone: string | null =
+      typeof written === "string" && written.trim() ? written.trim() : null;
+
+    if (!toTimezone || !WorkingHours.isKnownTimezone(toTimezone)) {
+      return onUpdate;
+    }
+
+    const schedules: Array<OnCallDutyPolicySchedule> =
+      await this.findRowsAndHoldUpdateToThem(onUpdate.updateBy, {
+        _id: true,
+        projectId: true,
+        timezone: true,
+      });
+
+    const moves: Array<ScheduleTimezoneMove> = [];
+
+    for (const schedule of schedules) {
+      const fromTimezone: string | null =
+        schedule.timezone?.toString().trim() || null;
+
+      if (
+        !schedule.id ||
+        !fromTimezone ||
+        !WorkingHours.isKnownTimezone(fromTimezone) ||
+        TimezoneAlias.getCanonicalTimezone(fromTimezone) ===
+          TimezoneAlias.getCanonicalTimezone(toTimezone)
+      ) {
+        continue;
+      }
+
+      moves.push({
+        scheduleId: schedule.id,
+        projectId: schedule.projectId || null,
+        fromTimezone: fromTimezone,
+        toTimezone: toTimezone,
+      });
+    }
+
+    return {
+      updateBy: onUpdate.updateBy,
+      carryForward: {
+        ...(onUpdate.carryForward || {}),
+        timezoneMoves: moves,
+      },
+    };
+  }
+
+  /*
+   * Every layer of a schedule moved to its new zone's clock
+   * (onBeforeUpdate). Written as OneUptime, hook-free: the move is the
+   * schedule's change, made once its zone is saved, and who is on call is
+   * worked out for the whole schedule after it (onUpdateSuccess).
+   */
+  public async moveLayersToTimezone(move: ScheduleTimezoneMove): Promise<void> {
+    const layers: Array<OnCallDutyPolicyScheduleLayer> =
+      await OnCallDutyPolicyScheduleLayerService.findBy({
+        query: {
+          onCallDutyPolicyScheduleId: move.scheduleId,
+        },
+        select: {
+          _id: true,
+          startsAt: true,
+          handOffTime: true,
+          restrictionTimes: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    for (const layer of layers) {
+      if (!layer.id) {
+        continue;
+      }
+
+      const data: Record<string, unknown> = {};
+
+      if (layer.startsAt) {
+        data["startsAt"] = WeeklyWindowDays.moveMomentToTimezone(
+          OneUptimeDate.fromString(layer.startsAt),
+          move.fromTimezone,
+          move.toTimezone,
+        );
+      }
+
+      if (layer.handOffTime) {
+        data["handOffTime"] = WeeklyWindowDays.moveMomentToTimezone(
+          OneUptimeDate.fromString(layer.handOffTime),
+          move.fromTimezone,
+          move.toTimezone,
+        );
+      }
+
+      if (layer.restrictionTimes) {
+        try {
+          data["restrictionTimes"] = WeeklyWindowDays.moveWindowsToTimezone(
+            RestrictionTimes.fromJSON(
+              layer.restrictionTimes as RestrictionTimes | JSONObject,
+            ),
+            move.fromTimezone,
+            move.toTimezone,
+          );
+        } catch (err) {
+          // A restriction nothing reads: kept as it is.
+          logger.error(err);
+        }
+      }
+
+      if (Object.keys(data).length === 0) {
+        continue;
+      }
+
+      await OnCallDutyPolicyScheduleLayerService.updateOneById({
+        id: layer.id,
+        data: data as never,
+        props: {
+          isRoot: true,
+          ignoreHooks: true,
+        },
+      });
+    }
+  }
+
+  /*
+   * The schedules an update moved to another zone (onBeforeUpdate), once it
+   * is saved: their layers moved to the new zone's clock, and who is on
+   * call worked out again, as after a layer edit. Best effort, each schedule
+   * on its own: the zone is saved already, and a schedule whose layers
+   * could not be moved now reads them as moments, as before this.
+   */
+  private async keepLayersOnTheClock(data: {
+    moves: Array<ScheduleTimezoneMove>;
+    updatedItemIds: Array<ObjectID>;
+  }): Promise<void> {
+    const updated: Set<string> = new Set<string>(
+      data.updatedItemIds.map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    );
+
+    for (const move of data.moves) {
+      if (!updated.has(move.scheduleId.toString())) {
+        continue;
+      }
+
+      try {
+        await this.moveLayersToTimezone(move);
+      } catch (err) {
+        logger.error(
+          `Could not move the layers of schedule ${move.scheduleId.toString()} from ${move.fromTimezone} to ${move.toTimezone}.`,
+          {
+            projectId: move.projectId?.toString(),
+            onCallDutyPolicyScheduleId: move.scheduleId.toString(),
+          } as LogAttributes,
+        );
+        logger.error(err);
+        continue;
+      }
+
+      try {
+        await this.refreshCurrentUserIdAndHandoffTimeInSchedule(
+          move.scheduleId,
+        );
+      } catch (err) {
+        logger.error(
+          "Error refreshing the schedule roster after a timezone change (best-effort).",
+        );
+        logger.error(err);
+      }
+    }
+  }
+
   protected override async onCreateSuccess(
     _onCreate: OnCreate<OnCallDutyPolicySchedule>,
     createdItem: OnCallDutyPolicySchedule,
@@ -688,6 +1059,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       return onUpdate;
     }
 
+    await this.keepLayersOnTheClock({
+      moves: (onUpdate.carryForward?.timezoneMoves ||
+        []) as Array<ScheduleTimezoneMove>,
+      updatedItemIds: updatedItemIds,
+    });
+
     try {
       const schedules: Array<OnCallDutyPolicySchedule> = await this.findBy({
         query: {
@@ -736,13 +1113,22 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     return onUpdate;
   }
 
+  /*
+   * The schedules whose roster has the user on call now, in any of the
+   * projects: one read however many projects (OnCallDutyPolicyService's
+   * on-duty answer, #8124).
+   */
   public async getOnCallSchedulesWhereUserIsOnCallDuty(data: {
-    projectId: ObjectID;
+    projectIds: Array<ObjectID>;
     userId: ObjectID;
   }): Promise<Array<OnCallDutyPolicySchedule>> {
+    if (data.projectIds.length === 0) {
+      return [];
+    }
+
     const schedules: Array<OnCallDutyPolicySchedule> = await this.findBy({
       query: {
-        projectId: data.projectId,
+        projectId: QueryHelper.any(data.projectIds),
         currentUserIdOnRoster: data.userId,
       },
       select: {
@@ -777,7 +1163,16 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
     };
+    // The turn of active hours the roster moved in (#11270). Left out: none.
+    turn?: OnCallHandoffTurn | undefined;
   }): Promise<void> {
+    const turn: OnCallHandoffTurn = data.turn || {
+      isResuming: false,
+      isPausing: false,
+      currentTurnEndsAt: null,
+      nextTurnEndsAt: null,
+    };
+
     // Before we send any notification, we need to check if this schedule is attached to any on-call policy.
 
     const escalationRulesAttachedToSchedule: Array<OnCallDutyPolicyEscalationRuleSchedule> =
@@ -801,6 +1196,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           onCallDutyPolicySchedule: {
             name: true,
             _id: true,
+            timezone: true,
           },
         },
         props: {
@@ -815,42 +1211,121 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       return;
     }
 
-    for (const escalationRule of escalationRulesAttachedToSchedule) {
+    /*
+     * Each policy that pages the schedule hears of the change once, however
+     * many of its escalation rules page it (issue #7549): one entry in its
+     * feed and one line in each of its channels (OnCallHandoffPosts), posted
+     * once every person has been told. It was up to three long messages for
+     * every rule.
+     *
+     * So does each person (issue #7969): whoever is no longer on call, on
+     * call now or next is told once for each policy that pages the schedule
+     * (OnCallHandoffPolicies) - one email, which names every rule of the
+     * policy that pages it, one text, one call, one push - however many of
+     * its rules page it. They were told once for each rule: twice over when
+     * Level 1 and Level 3 both page the schedule. Each rule still keeps its
+     * own on-call time logs.
+     *
+     * Somebody on call, then nobody, has no person to tell: the policy's
+     * feed and channels hear of it (Nobody on call), where whoever owns the
+     * policy sees it - a schedule running off the end of its rotation, or
+     * into restricted hours with no fallback layer, must not open a gap in
+     * silence. So does a turn of somebody nothing pages - only invited to
+     * the project, or no longer in it (#10586): the schedule pages nobody
+     * until it ends, and the feed and channels say so, and why.
+     */
+    const handoffsByPolicy: Map<string, OnCallHandoff> = new Map<
+      string,
+      OnCallHandoff
+    >();
+
+    const { previousInformation, newInformation } = data;
+
+    /*
+     * A rule that pages the next person in this schedule's rotation does
+     * not page whoever is on call in it: a hand-off does not put them on
+     * call, or take them off call, for that rule - no message, no on-call
+     * time log, no feed entry. OnCallHandoffPolicies leaves it out.
+     */
+    const policies: Array<OnCallHandoffPolicy> = OnCallHandoffPolicies.group(
+      escalationRulesAttachedToSchedule,
+    );
+
+    // Only rules that page the next person: nobody to tell, nothing to post.
+    if (policies.length === 0) {
+      return;
+    }
+
+    const isOnCallUserChanged: boolean =
+      previousInformation.currentUserIdOnRoster?.toString() !==
+      newInformation.currentUserIdOnRoster?.toString();
+
+    /*
+     * Each person is told, and logged, for the policy as a whole (#10556):
+     * someone only invited - or who has left - is told nothing and logged
+     * nowhere, and whoever's shift ended hears "no longer on-call" for a
+     * policy only when nothing on it pages them any more - not while one of
+     * its rules names them, one of its teams has them, or another of its
+     * schedules has them on call (EscalationRuleReach.readHandoff).
+     */
+    const handoffReach: HandoffReach = await EscalationRuleReach.readHandoff({
+      // A schedule's rules are all of its project.
+      projectId: policies[0]!.projectId,
+      policyIds: policies.map((policy: OnCallHandoffPolicy): ObjectID => {
+        return policy.policyId;
+      }),
+      endedUserId: isOnCallUserChanged
+        ? previousInformation.currentUserIdOnRoster
+        : null,
+      userIds: [
+        previousInformation.currentUserIdOnRoster,
+        newInformation.currentUserIdOnRoster,
+        newInformation.nextUserIdOnRoster,
+      ],
+    });
+
+    for (const policy of policies) {
+      const projectId: ObjectID = policy.projectId;
+      const onCallPolicyId: ObjectID = policy.policyId;
+      const onCallPolicyName: string = policy.policyName;
+      const onCallScheduleName: string = policy.scheduleName;
+
       /*
-       * A rule that pages the next person in this schedule's rotation does
-       * not page whoever is on call in it: a hand-off does not put them on
-       * call, or take them off call, for that rule - no message, no on-call
-       * time log, no feed entry.
+       * The rule a person's messages are logged against: the policy's first
+       * that pages the schedule. The emails name every one of them.
        */
-      if (escalationRule.pageNextInRotation) {
-        continue;
-      }
+      const firstRuleId: ObjectID =
+        OnCallHandoffPolicies.getFirstRule(policy).id;
+      const ruleVars: OnCallHandoffRuleVars = OnCallHandoffPolicies.getRuleVars(
+        policy.rules,
+      );
 
-      const projectId: ObjectID = escalationRule.projectId!;
-
-      const onCallSchedule: OnCallDutyPolicySchedule | undefined =
-        escalationRule.onCallDutyPolicySchedule;
-
-      if (!onCallSchedule) {
-        continue;
-      }
-
-      const onCallPolicy: OnCallDutyPolicy | undefined =
-        escalationRule.onCallDutyPolicy;
-
-      if (!onCallPolicy) {
-        continue;
-      }
-
-      const onCallDutyPolicyEscalationRule:
-        | OnCallDutyPolicyEscalationRule
-        | undefined = escalationRule.onCallDutyPolicyEscalationRule;
-
-      if (!onCallDutyPolicyEscalationRule) {
-        continue;
-      }
-
-      const { previousInformation, newInformation } = data;
+      handoffsByPolicy.set(onCallPolicyId.toString(), {
+        projectId: projectId,
+        onCallDutyPolicyId: onCallPolicyId,
+        onCallDutyPolicyName: onCallPolicyName,
+        scheduleId: data.scheduleId,
+        scheduleName: onCallScheduleName,
+        scheduleTimezone: policy.scheduleTimezone,
+        previousUserId: previousInformation.currentUserIdOnRoster,
+        previousNextUserId: previousInformation.nextUserIdOnRoster,
+        currentUserId: newInformation.currentUserIdOnRoster,
+        handoffAt: newInformation.rosterHandoffAt,
+        nextUserId: newInformation.nextUserIdOnRoster,
+        nextStartsAt:
+          newInformation.nextRosterStartAt || newInformation.rosterHandoffAt,
+        /*
+         * Nothing pages someone only invited, or who has left (#10586): the
+         * policy's feed and channels hear their turn as the gap it is, not
+         * as somebody on call. Unread, everyone is a member, as before.
+         */
+        currentUserIsMember: newInformation.currentUserIdOnRoster
+          ? handoffReach.isMember(newInformation.currentUserIdOnRoster)
+          : true,
+        nextUserIsMember: newInformation.nextUserIdOnRoster
+          ? handoffReach.isMember(newInformation.nextUserIdOnRoster)
+          : true,
+      });
 
       /*
        * if there's a change, witht he current user, send notification to the new current user.
@@ -869,149 +1344,129 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         ) {
           // the user has changed. Send notifiction to old user that he has been removed.
 
-          // send notification to the new current user.
-
           const sendEmailToUserId: ObjectID =
             previousInformation.currentUserIdOnRoster;
 
-          const userTimezone: Timezone | null =
-            await UserService.getTimezoneForUser(sendEmailToUserId);
+          /*
+           * "No longer on-call" for the policy only when nothing on it
+           * pages them any more (#10556): while one of its rules names
+           * them, one of its teams has them, or another of its schedules
+           * has them on call, the policy still pages them, and their shift
+           * ending here is no news of the policy. Someone only invited, or
+           * who has left, is told nothing either. Their shift's time log
+           * ends all the same, below.
+           *
+           * Nor while their turn is only between two windows of its active
+           * hours, the next shift theirs again in the same turn (#11270):
+           * they hear it when the turn ends, not every morning of it.
+           */
+          const isToldNoLongerOnCall: boolean =
+            handoffReach.isMember(sendEmailToUserId) &&
+            !handoffReach.isStillPagedBy(onCallPolicyId) &&
+            !turn.isPausing;
 
-          const vars: Dictionary<string> = {
-            onCallPolicyName: onCallPolicy.name || "No name provided",
-            escalationRuleName:
-              onCallDutyPolicyEscalationRule.name || "No name provided",
-            escalationRuleOrder:
-              onCallDutyPolicyEscalationRule.order?.toString() || "-",
-            reason:
-              "Your on-call roster on schedule " +
-              onCallSchedule.name +
-              " just ended.",
-            rosterStartsAt:
-              OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-                date: previousInformation.rosterStartAt!,
-                timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-              }),
-            rosterEndsAt:
-              OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-                date: OneUptimeDate.isInTheFuture(
-                  previousInformation.rosterHandoffAt!,
+          if (isToldNoLongerOnCall) {
+            // Their zone and their clock (#10304), read together.
+            const reader: UserTimeReader | null =
+              await UserService.getTimeReaderForUser(sendEmailToUserId);
+            const userTimezone: Timezone | null = reader?.timezone || null;
+
+            const vars: Dictionary<string> = {
+              onCallPolicyName: onCallPolicyName || "No name provided",
+              ...ruleVars,
+              reason:
+                "Your on-call roster on schedule " +
+                onCallScheduleName +
+                " just ended.",
+              rosterStartsAt:
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: previousInformation.rosterStartAt!,
+                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
+                }),
+              rosterEndsAt:
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: OneUptimeDate.isInTheFuture(
+                    previousInformation.rosterHandoffAt!,
+                  )
+                    ? OneUptimeDate.getCurrentDate()
+                    : previousInformation.rosterHandoffAt!,
+                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
+                }),
+              onCallPolicyViewLink: (
+                await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+                  projectId,
+                  onCallPolicyId,
                 )
-                  ? OneUptimeDate.getCurrentDate()
-                  : previousInformation.rosterHandoffAt!,
-                timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-              }),
-            onCallPolicyViewLink: (
-              await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-                projectId,
-                onCallPolicy.id!,
-              )
-            ).toString(),
-          };
+              ).toString(),
+            };
 
-          // current user changed, send alert the new current user.
-          const emailMessage: EmailEnvelope = {
-            templateType: EmailTemplateType.UserNoLongerActiveOnOnCallRoster,
-            vars: vars,
-            subject: "You are no longer on-call for " + onCallPolicy.name!,
-            isSubjectLiteral: true,
-          };
+            // current user changed, send alert the new current user.
+            const emailMessage: EmailEnvelope = {
+              templateType: EmailTemplateType.UserNoLongerActiveOnOnCallRoster,
+              vars: vars,
+              subject: "You are no longer on-call for " + onCallPolicyName,
+              isSubjectLiteral: true,
+            };
 
-          const sms: SMSMessage = {
-            message: buildNotificationSms(
-              `You are no longer on-call for ${onCallPolicy.name!} because your on-call roster on schedule ${onCallSchedule.name} just ended.`,
-            ),
-          };
+            const sms: SMSMessage = {
+              message: buildNotificationSms(
+                `You are no longer on-call for ${onCallPolicyName} because your on-call roster on schedule ${onCallScheduleName} just ended.`,
+              ),
+            };
 
-          const callMessage: CallRequestMessage = {
-            data: [
-              {
-                sayMessage: `This is a message from OneUptime. You are no longer on-call for ${onCallPolicy.name!} because your on-call roster on schedule ${onCallSchedule.name} just ended. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
-              },
-            ],
-          };
+            const callMessage: CallRequestMessage = {
+              data: [
+                {
+                  sayMessage: `This is a message from OneUptime. You are no longer on-call for ${onCallPolicyName} because your on-call roster on schedule ${onCallScheduleName} just ended. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
+                },
+              ],
+            };
 
-          const pushMessage: PushNotificationMessage =
-            PushNotificationUtil.createGenericNotification({
-              title: "On-Call Duty Ended",
-              body: `You are no longer on-call for ${onCallPolicy.name!} as your roster on schedule ${onCallSchedule.name} has ended.`,
-              tag: "on-call-duty-ended",
-              requireInteraction: false,
-            });
+            const pushMessage: PushNotificationMessage =
+              PushNotificationUtil.createGenericNotification({
+                title: "On-Call Shift Ended",
+                body: `You are no longer on-call for ${onCallPolicyName} as your roster on schedule ${onCallScheduleName} has ended.`,
+                tag: "on-call-duty-ended",
+                requireInteraction: false,
+              });
 
-          const eventType: NotificationSettingEventType =
-            NotificationSettingEventType.SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER;
+            const eventType: NotificationSettingEventType =
+              NotificationSettingEventType.SEND_WHEN_USER_IS_NO_LONGER_ACTIVE_ON_ON_CALL_ROSTER;
 
-          const whatsAppMessage: WhatsAppMessagePayload =
-            createWhatsAppMessageFromTemplate({
+            const whatsAppMessage: WhatsAppMessagePayload =
+              createWhatsAppMessageFromTemplate({
+                eventType,
+                templateVariables: {
+                  on_call_policy_name: onCallPolicyName,
+                  schedule_name: onCallScheduleName,
+                  schedule_link: vars["onCallPolicyViewLink"] || "",
+                },
+              });
+
+            await UserNotificationSettingService.sendUserNotification({
+              userId: sendEmailToUserId,
+              projectId: projectId,
+              emailEnvelope: emailMessage,
+              smsMessage: sms,
+              callRequestMessage: callMessage,
+              pushNotificationMessage: pushMessage,
+              whatsAppMessage,
               eventType,
-              templateVariables: {
-                on_call_policy_name: onCallPolicy.name!,
-                schedule_name: onCallSchedule.name!,
-                schedule_link: vars["onCallPolicyViewLink"] || "",
-              },
+              onCallPolicyId: onCallPolicyId,
+              onCallPolicyEscalationRuleId: firstRuleId,
+              onCallScheduleId: data.scheduleId,
             });
+          }
 
-          await UserNotificationSettingService.sendUserNotification({
+          // add end log for user, for each rule.
+          this.endTimeLogsForUserOnHandoff({
             userId: sendEmailToUserId,
-            projectId: projectId,
-            emailEnvelope: emailMessage,
-            smsMessage: sms,
-            callRequestMessage: callMessage,
-            pushNotificationMessage: pushMessage,
-            whatsAppMessage,
-            eventType,
-            onCallPolicyId: escalationRule.onCallDutyPolicy!.id!,
-            onCallPolicyEscalationRuleId:
-              escalationRule.onCallDutyPolicyEscalationRule!.id!,
-            onCallScheduleId: data.scheduleId,
-          });
-
-          // add end log for user.
-          OnCallDutyPolicyTimeLogService.endTimeLogForUser({
-            userId: sendEmailToUserId,
-            onCallDutyPolicyScheduleId: data.scheduleId,
-            onCallDutyPolicyEscalationRuleId:
-              escalationRule.onCallDutyPolicyEscalationRule!.id!,
-            onCallDutyPolicyId: escalationRule.onCallDutyPolicy!.id!,
-            projectId: projectId,
-            endsAt: OneUptimeDate.getCurrentDate(),
-          }).catch((err: Error) => {
-            logger.error(
-              "Error ending time log for user: " +
-                sendEmailToUserId.toString() +
-                " for schedule: " +
-                data.scheduleId.toString(),
-              {
-                projectId: projectId?.toString(),
-                userId: sendEmailToUserId?.toString(),
-              } as LogAttributes,
-            );
-            logger.error(err, {
-              projectId: projectId?.toString(),
-              userId: sendEmailToUserId?.toString(),
-            } as LogAttributes);
-          });
-
-          const onCallDutyPolicyId: ObjectID =
-            escalationRule.onCallDutyPolicy!.id!;
-
-          // Send workspace notifiction as well.
-          await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
-            onCallDutyPolicyId: onCallDutyPolicyId,
-            projectId: projectId!,
-            onCallDutyPolicyFeedEventType:
-              OnCallDutyPolicyFeedEventType.RosterHandoff,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`🚫 **${await UserService.getUserMarkdownString({
-                userId: sendEmailToUserId,
-                projectId: projectId!,
-              })}** is no longer on call for [On-Call Policy ${escalationRule.onCallDutyPolicy?.name}](${(await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(projectId!, onCallDutyPolicyId!)).toString()}) escalation rule **${escalationRule.onCallDutyPolicyEscalationRule?.name}** with order **${escalationRule.onCallDutyPolicyEscalationRule?.order}** because your on-call roster on schedule **${onCallSchedule.name}** just ended.`.toString(),
-            userId: sendEmailToUserId || undefined,
-            workspaceNotification: {
-              sendWorkspaceNotification: true,
-            },
+            scheduleId: data.scheduleId,
+            policy: policy,
           });
         }
 
@@ -1022,219 +1477,140 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
          * rotation period; without this user-changed check a continuing (e.g.
          * single-user) roster was re-sent the full email + SMS + phone call +
          * push + WhatsApp bundle every period. Mirrors the removal branch above.
+         *
+         * Only a member of the project is told, and logged as on call
+         * (#10556): nothing pages someone only invited, so nothing tells
+         * them they are on call, and no time log says so - joining logs the
+         * rest of their shift (EscalationRuleReach.openTimeLogsOfMember).
          */
         if (
           previousInformation.currentUserIdOnRoster?.toString() !==
             newInformation.currentUserIdOnRoster?.toString() &&
-          newInformation.currentUserIdOnRoster?.toString()
+          newInformation.currentUserIdOnRoster?.toString() &&
+          handoffReach.isMember(newInformation.currentUserIdOnRoster)
         ) {
           // send email to the new current user.
           const sendEmailToUserId: ObjectID =
             newInformation.currentUserIdOnRoster;
-          const userTimezone: Timezone | null =
-            await UserService.getTimezoneForUser(sendEmailToUserId);
-
-          const vars: Dictionary<string> = {
-            onCallPolicyName: onCallPolicy.name || "No name provided",
-            escalationRuleName:
-              onCallDutyPolicyEscalationRule.name || "No name provided",
-            escalationRuleOrder:
-              onCallDutyPolicyEscalationRule.order?.toString() || "-",
-            reason:
-              "You are now on-call for the policy " +
-              onCallPolicy.name +
-              " because your on-call roster on schedule " +
-              onCallSchedule.name,
-            rosterStartsAt:
-              OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-                date: newInformation.rosterStartAt!,
-                timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-              }),
-            rosterEndsAt:
-              OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-                date: newInformation.rosterHandoffAt!,
-                timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-              }),
-            onCallPolicyViewLink: (
-              await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-                projectId,
-                onCallPolicy.id!,
-              )
-            ).toString(),
-          };
-
-          const emailMessage: EmailEnvelope = {
-            templateType: EmailTemplateType.UserCurrentlyOnOnCallRoster,
-            vars: vars,
-            subject: "You are now on-call for " + onCallPolicy.name!,
-            isSubjectLiteral: true,
-          };
-
-          const sms: SMSMessage = {
-            message: buildNotificationSms(
-              `You are now on-call for ${onCallPolicy.name!} because you are now on the roster for schedule ${onCallSchedule.name}.`,
-            ),
-          };
-
-          const callMessage: CallRequestMessage = {
-            data: [
-              {
-                sayMessage: `This is a message from OneUptime. You are now on-call for ${onCallPolicy.name!} because you are now on the roster for schedule ${onCallSchedule.name}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
-              },
-            ],
-          };
-
-          const pushMessage: PushNotificationMessage =
-            PushNotificationUtil.createGenericNotification({
-              title: "On-Call Duty Started",
-              body: `You are now on-call for ${onCallPolicy.name!} on schedule ${onCallSchedule.name}.`,
-              tag: "on-call-duty-started",
-              requireInteraction: true,
-            });
-
-          const eventType: NotificationSettingEventType =
-            NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER;
-
-          const whatsAppMessage: WhatsAppMessagePayload =
-            createWhatsAppMessageFromTemplate({
-              eventType,
-              templateVariables: {
-                on_call_policy_name: onCallPolicy.name!,
-                schedule_name: onCallSchedule.name!,
-                schedule_link: vars["onCallPolicyViewLink"] || "",
-              },
-            });
-
-          await UserNotificationSettingService.sendUserNotification({
-            userId: sendEmailToUserId,
-            projectId: projectId,
-            emailEnvelope: emailMessage,
-            smsMessage: sms,
-            callRequestMessage: callMessage,
-            pushNotificationMessage: pushMessage,
-            whatsAppMessage,
-            eventType,
-            onCallPolicyId: escalationRule.onCallDutyPolicy!.id!,
-            onCallPolicyEscalationRuleId:
-              escalationRule.onCallDutyPolicyEscalationRule!.id!,
-            onCallScheduleId: data.scheduleId,
-          });
-
-          // add start log for user.
-          OnCallDutyPolicyTimeLogService.startTimeLogForUser({
-            userId: sendEmailToUserId,
-            onCallDutyPolicyScheduleId: data.scheduleId,
-            onCallDutyPolicyEscalationRuleId:
-              escalationRule.onCallDutyPolicyEscalationRule!.id!,
-            onCallDutyPolicyId: escalationRule.onCallDutyPolicy!.id!,
-            projectId: projectId,
-            startsAt: OneUptimeDate.getCurrentDate(),
-          }).catch((err: Error) => {
-            logger.error(
-              "Error starting time log for user: " +
-                sendEmailToUserId.toString() +
-                " for schedule: " +
-                data.scheduleId.toString(),
-              {
-                projectId: projectId?.toString(),
-                userId: sendEmailToUserId?.toString(),
-              } as LogAttributes,
-            );
-            logger.error(err, {
-              projectId: projectId?.toString(),
-              userId: sendEmailToUserId?.toString(),
-            } as LogAttributes);
-          });
-
-          const onCallDutyPolicyId: ObjectID =
-            escalationRule.onCallDutyPolicy!.id!;
-
-          // Send workspace notifiction as well.
-          await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
-            onCallDutyPolicyId: onCallDutyPolicyId,
-            projectId: projectId!,
-            onCallDutyPolicyFeedEventType:
-              OnCallDutyPolicyFeedEventType.RosterHandoff,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`📞 **${await UserService.getUserMarkdownString({
-                userId: sendEmailToUserId,
-                projectId: projectId!,
-              })}** is currently on call for [On-Call Policy ${escalationRule.onCallDutyPolicy?.name}](${(await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(projectId!, onCallDutyPolicyId!)).toString()}) escalation rule **${escalationRule.onCallDutyPolicyEscalationRule?.name}** with order **${escalationRule.onCallDutyPolicyEscalationRule?.order}** because of schedule **${onCallSchedule.name}** and your on-call roster starts at **${OneUptimeDate.getDateAsFormattedStringInMultipleTimezones(
-                {
-                  date: newInformation.rosterStartAt!,
-                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                },
-              )}** and ends at **${OneUptimeDate.getDateAsFormattedStringInMultipleTimezones(
-                {
-                  date: newInformation.rosterHandoffAt!,
-                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                },
-              )}**.`.toString(),
-            userId: sendEmailToUserId || undefined,
-            workspaceNotification: {
-              sendWorkspaceNotification: true,
-            },
-          });
-        }
-
-        /*
-         * Somebody was on call and now nobody is. This branch is the mirror of
-         * the two above and used to be missing entirely: the "now on-call"
-         * branch requires a NEW user to exist, and the "no longer on-call"
-         * branch notifies only the departing person — who is precisely the one
-         * individual that can no longer do anything about it. So a schedule
-         * running off the end of its rotation, or into restricted hours with no
-         * fallback layer, opened a coverage gap in complete silence.
-         *
-         * Deliberately NOT tied to a user notification bundle (email/SMS/call):
-         * there is no on-call person to send it to. It goes to the policy feed
-         * and out to the workspace channel, where whoever owns the policy sees it.
-         */
-        if (
-          previousInformation.currentUserIdOnRoster?.toString() &&
-          !newInformation.currentUserIdOnRoster?.toString()
-        ) {
-          const onCallDutyPolicyId: ObjectID =
-            escalationRule.onCallDutyPolicy!.id!;
-
-          const policyLink: string = (
-            await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
-              projectId!,
-              onCallDutyPolicyId!,
-            )
-          ).toString();
 
           /*
-           * When a next user is known, say when coverage resumes — that turns
-           * "nobody is on call" from an alarm into an actionable window.
+           * Not again while they resume their own turn after its active
+           * hours closed, nobody else on call since (#11270): they were
+           * told when the turn started, with when it ends. Their time log
+           * starts all the same, below: it is the record of when they were
+           * on call.
            */
-          const resumesClause: MarkdownText = newInformation.nextUserIdOnRoster
-            ? mdText` Coverage resumes at **${OneUptimeDate.getDateAsFormattedStringInMultipleTimezones(
-                {
-                  date:
-                    newInformation.nextRosterStartAt ||
-                    newInformation.nextHandOffTimeAt ||
-                    OneUptimeDate.getCurrentDate(),
-                  timezones: [Timezone.GMT],
-                },
-              )}** with **${await UserService.getUserMarkdownString({
-                userId: newInformation.nextUserIdOnRoster,
-                projectId: projectId!,
-              })}**.`
-            : mdText` No further shifts are scheduled, so this schedule will keep paging no one until it is fixed.`;
+          if (!turn.isResuming) {
+            // Their zone and their clock (#10304), read together.
+            const reader: UserTimeReader | null =
+              await UserService.getTimeReaderForUser(sendEmailToUserId);
+            const userTimezone: Timezone | null = reader?.timezone || null;
 
-          await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
-            onCallDutyPolicyId: onCallDutyPolicyId,
-            projectId: projectId!,
-            onCallDutyPolicyFeedEventType:
-              OnCallDutyPolicyFeedEventType.CoverageGapStarted,
-            displayColor: Red500,
-            feedInfoInMarkdown:
-              mdText`⚠️ **Coverage gap: no one is on call in schedule ${onCallSchedule.name}.** [On-Call Policy ${escalationRule.onCallDutyPolicy?.name}](${policyLink}) escalation rule **${escalationRule.onCallDutyPolicyEscalationRule?.name}** with order **${escalationRule.onCallDutyPolicyEscalationRule?.order}** targets this schedule, so any alert that escalates to it right now will notify nobody.${resumesClause}`.toString(),
-            workspaceNotification: {
-              sendWorkspaceNotification: true,
-            },
+            const vars: Dictionary<string> = {
+              onCallPolicyName: onCallPolicyName || "No name provided",
+              ...ruleVars,
+              reason:
+                "You are now on-call for the policy " +
+                onCallPolicyName +
+                " because your on-call roster on schedule " +
+                onCallScheduleName,
+              rosterStartsAt:
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: newInformation.rosterStartAt!,
+                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
+                }),
+              rosterEndsAt:
+                OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                  date: newInformation.rosterHandoffAt!,
+                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                  use12HourFormat:
+                    OneUptimeDate.getPrefers12HourFormatFor(reader),
+                }),
+              ...(turn.currentTurnEndsAt
+                ? {
+                    rosterTurnEndsAt:
+                      OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                        date: turn.currentTurnEndsAt,
+                        timezones: userTimezone
+                          ? [userTimezone]
+                          : [Timezone.GMT],
+                        use12HourFormat:
+                          OneUptimeDate.getPrefers12HourFormatFor(reader),
+                      }),
+                  }
+                : {}),
+              onCallPolicyViewLink: (
+                await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
+                  projectId,
+                  onCallPolicyId,
+                )
+              ).toString(),
+            };
+
+            const emailMessage: EmailEnvelope = {
+              templateType: EmailTemplateType.UserCurrentlyOnOnCallRoster,
+              vars: vars,
+              subject: "You are now on-call for " + onCallPolicyName,
+              isSubjectLiteral: true,
+            };
+
+            const sms: SMSMessage = {
+              message: buildNotificationSms(
+                `You are now on-call for ${onCallPolicyName} because you are now on the roster for schedule ${onCallScheduleName}.`,
+              ),
+            };
+
+            const callMessage: CallRequestMessage = {
+              data: [
+                {
+                  sayMessage: `This is a message from OneUptime. You are now on-call for ${onCallPolicyName} because you are now on the roster for schedule ${onCallScheduleName}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
+                },
+              ],
+            };
+
+            const pushMessage: PushNotificationMessage =
+              PushNotificationUtil.createGenericNotification({
+                title: "On-Call Shift Started",
+                body: `You are now on-call for ${onCallPolicyName} on schedule ${onCallScheduleName}.`,
+                tag: "on-call-duty-started",
+                requireInteraction: true,
+              });
+
+            const eventType: NotificationSettingEventType =
+              NotificationSettingEventType.SEND_WHEN_USER_IS_ON_CALL_ROSTER;
+
+            const whatsAppMessage: WhatsAppMessagePayload =
+              createWhatsAppMessageFromTemplate({
+                eventType,
+                templateVariables: {
+                  on_call_policy_name: onCallPolicyName,
+                  schedule_name: onCallScheduleName,
+                  schedule_link: vars["onCallPolicyViewLink"] || "",
+                },
+              });
+
+            await UserNotificationSettingService.sendUserNotification({
+              userId: sendEmailToUserId,
+              projectId: projectId,
+              emailEnvelope: emailMessage,
+              smsMessage: sms,
+              callRequestMessage: callMessage,
+              pushNotificationMessage: pushMessage,
+              whatsAppMessage,
+              eventType,
+              onCallPolicyId: onCallPolicyId,
+              onCallPolicyEscalationRuleId: firstRuleId,
+              onCallScheduleId: data.scheduleId,
+            });
+          }
+
+          // add start log for user, for each rule.
+          this.startTimeLogsForUserOnHandoff({
+            userId: sendEmailToUserId,
+            scheduleId: data.scheduleId,
+            policy: policy,
           });
         }
       }
@@ -1255,73 +1631,97 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
          * change, which happens every rotation period; without this
          * user-changed check a continuing (e.g. single-user) roster re-sent the
          * full email + SMS + phone call + push + WhatsApp bundle every period.
-         * Mirrors the current-user "now on-call" branch above.
+         * Mirrors the current-user "now on-call" branch above - a member of
+         * the project only (#10556).
          */
         if (
           previousInformation.nextUserIdOnRoster?.toString() !==
             newInformation.nextUserIdOnRoster?.toString() &&
-          newInformation.nextUserIdOnRoster?.toString()
+          newInformation.nextUserIdOnRoster?.toString() &&
+          handoffReach.isMember(newInformation.nextUserIdOnRoster)
         ) {
           // send email to the next user.
           const sendEmailToUserId: ObjectID = newInformation.nextUserIdOnRoster;
-          const userTimezone: Timezone | null =
-            await UserService.getTimezoneForUser(sendEmailToUserId);
+          // Their zone and their clock (#10304), read together.
+          const reader: UserTimeReader | null =
+            await UserService.getTimeReaderForUser(sendEmailToUserId);
+          const userTimezone: Timezone | null = reader?.timezone || null;
+
+          const getCoverLink: string = await this.getCoverShiftLinkInDashboard({
+            projectId: projectId,
+            startsAt: newInformation.nextRosterStartAt,
+            endsAt: turn.nextTurnEndsAt || newInformation.nextHandOffTimeAt,
+          });
 
           const vars: Dictionary<string> = {
-            onCallPolicyName: onCallPolicy.name || "No name provided",
-            escalationRuleName:
-              onCallDutyPolicyEscalationRule.name || "No name provided",
-            escalationRuleOrder:
-              onCallDutyPolicyEscalationRule.order?.toString() || "-",
+            onCallPolicyName: onCallPolicyName || "No name provided",
+            ...ruleVars,
             reason:
               "You are next on-call for the policy " +
-              onCallPolicy.name +
+              onCallPolicyName +
               " because your on-call roster on schedule " +
-              onCallSchedule.name +
+              onCallScheduleName +
               " will start when the next handoff happens.",
             rosterStartsAt:
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextRosterStartAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
             rosterEndsAt:
               OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
                 date: newInformation.nextHandOffTimeAt!,
                 timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                use12HourFormat:
+                  OneUptimeDate.getPrefers12HourFormatFor(reader),
               }),
+            // When their turn ends, when more windows of it follow that shift (#11270).
+            ...(turn.nextTurnEndsAt
+              ? {
+                  rosterTurnEndsAt:
+                    OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+                      date: turn.nextTurnEndsAt,
+                      timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
+                      use12HourFormat:
+                        OneUptimeDate.getPrefers12HourFormatFor(reader),
+                    }),
+                }
+              : {}),
             onCallPolicyViewLink: (
               await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(
                 projectId,
-                onCallPolicy.id!,
+                onCallPolicyId,
               )
             ).toString(),
+            ...(getCoverLink ? { getCoverLink } : {}),
           };
 
           const emailMessage: EmailEnvelope = {
             templateType: EmailTemplateType.UserNextOnOnCallRoster,
             vars: vars,
-            subject: "You are next on-call for " + onCallPolicy.name!,
+            subject: "You are next on-call for " + onCallPolicyName,
             isSubjectLiteral: true,
           };
 
           const sms: SMSMessage = {
             message: buildNotificationSms(
-              `You are next on-call for ${onCallPolicy.name!} because your on-call roster on schedule ${onCallSchedule.name} will start when the next handoff happens.`,
+              `You are next on-call for ${onCallPolicyName} because your on-call roster on schedule ${onCallScheduleName} will start when the next handoff happens.`,
             ),
           };
 
           const callMessage: CallRequestMessage = {
             data: [
               {
-                sayMessage: `This is a message from OneUptime. You are next on-call for ${onCallPolicy.name!} because your on-call roster on schedule ${onCallSchedule.name} will start when the next handoff happens. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
+                sayMessage: `This is a message from OneUptime. You are next on-call for ${onCallPolicyName} because your on-call roster on schedule ${onCallScheduleName} will start when the next handoff happens. To unsubscribe from this notification go to User Settings in OneUptime Dashboard.  Good bye.`,
               },
             ],
           };
 
           const pushMessage: PushNotificationMessage =
             PushNotificationUtil.createGenericNotification({
-              title: "Next On-Call Duty",
-              body: `You are next on-call for ${onCallPolicy.name!} on schedule ${onCallSchedule.name}.`,
+              title: "Next On-Call Shift",
+              body: `You are next on-call for ${onCallPolicyName} on schedule ${onCallScheduleName}.`,
               tag: "next-on-call-duty",
               requireInteraction: false,
             });
@@ -1333,8 +1733,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
             createWhatsAppMessageFromTemplate({
               eventType,
               templateVariables: {
-                on_call_policy_name: onCallPolicy.name!,
-                schedule_name: onCallSchedule.name!,
+                on_call_policy_name: onCallPolicyName,
+                schedule_name: onCallScheduleName,
                 schedule_link: vars["onCallPolicyViewLink"] || "",
               },
             });
@@ -1348,44 +1748,114 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
             pushNotificationMessage: pushMessage,
             whatsAppMessage,
             eventType,
-            onCallPolicyId: escalationRule.onCallDutyPolicy!.id!,
-            onCallPolicyEscalationRuleId:
-              escalationRule.onCallDutyPolicyEscalationRule!.id!,
+            onCallPolicyId: onCallPolicyId,
+            onCallPolicyEscalationRuleId: firstRuleId,
             onCallScheduleId: data.scheduleId,
-          });
-
-          const onCallDutyPolicyId: ObjectID =
-            escalationRule.onCallDutyPolicy!.id!;
-
-          // Send workspace notifiction as well.
-          await OnCallDutyPolicyFeedService.createOnCallDutyPolicyFeedItem({
-            onCallDutyPolicyId: onCallDutyPolicyId,
-            projectId: projectId!,
-            onCallDutyPolicyFeedEventType:
-              OnCallDutyPolicyFeedEventType.RosterHandoff,
-            displayColor: Green500,
-            feedInfoInMarkdown:
-              mdText`➡️ **${await UserService.getUserMarkdownString({
-                userId: sendEmailToUserId,
-                projectId: projectId!,
-              })}** is next on call for [On-Call Policy ${escalationRule.onCallDutyPolicy?.name}](${(await OnCallDutyPolicyService.getOnCallDutyPolicyLinkInDashboard(projectId!, onCallDutyPolicyId!)).toString()}) escalation rule **${escalationRule.onCallDutyPolicyEscalationRule?.name}** with order **${escalationRule.onCallDutyPolicyEscalationRule?.order}**. The on-call roster on schedule **${onCallSchedule.name}** will start when the next handoff happens which is at **${OneUptimeDate.getDateAsFormattedStringInMultipleTimezones(
-                {
-                  date: newInformation.nextRosterStartAt!,
-                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                },
-              )}** and will end at **${OneUptimeDate.getDateAsFormattedStringInMultipleTimezones(
-                {
-                  date: newInformation.nextHandOffTimeAt!,
-                  timezones: userTimezone ? [userTimezone] : [Timezone.GMT],
-                },
-              )}**.`.toString(),
-            userId: sendEmailToUserId || undefined,
-            workspaceNotification: {
-              sendWorkspaceNotification: true,
-            },
           });
         }
       }
+    }
+
+    // Each policy's feed and channels, once (OnCallHandoffPosts never throws).
+    for (const handoff of handoffsByPolicy.values()) {
+      await OnCallHandoffPosts.post(handoff);
+    }
+  }
+
+  private async getCoverShiftLinkInDashboard(data: {
+    projectId: ObjectID;
+    startsAt?: Date | null | undefined;
+    endsAt?: Date | null | undefined;
+  }): Promise<string> {
+    if (
+      !data.startsAt ||
+      !data.endsAt ||
+      data.endsAt.getTime() <= data.startsAt.getTime()
+    ) {
+      return "";
+    }
+
+    try {
+      const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+      return OnCallCalendarFeedUtil.getCoverShiftUrl({
+        dashboardUrl: dashboardUrl.toString(),
+        projectId: data.projectId.toString(),
+        startsAt: data.startsAt,
+        endsAt: data.endsAt,
+      });
+    } catch {
+      return "";
+    }
+  }
+
+  /*
+   * A person who is no longer on call in the schedule is off call for each
+   * rule of the policy that pages it: each rule's on-call time log for them
+   * ends (the timesheets read them by rule). Not awaited, as it never was:
+   * a time log that cannot be written is logged, and tells nobody anything.
+   */
+  private endTimeLogsForUserOnHandoff(data: {
+    userId: ObjectID;
+    scheduleId: ObjectID;
+    policy: OnCallHandoffPolicy;
+  }): void {
+    for (const rule of data.policy.rules) {
+      OnCallDutyPolicyTimeLogService.endTimeLogForUser({
+        userId: data.userId,
+        onCallDutyPolicyScheduleId: data.scheduleId,
+        onCallDutyPolicyEscalationRuleId: rule.id,
+        onCallDutyPolicyId: data.policy.policyId,
+        projectId: data.policy.projectId,
+        endsAt: OneUptimeDate.getCurrentDate(),
+      }).catch((err: Error) => {
+        logger.error(
+          "Error ending time log for user: " +
+            data.userId.toString() +
+            " for schedule: " +
+            data.scheduleId.toString(),
+          {
+            projectId: data.policy.projectId?.toString(),
+            userId: data.userId?.toString(),
+          } as LogAttributes,
+        );
+        logger.error(err, {
+          projectId: data.policy.projectId?.toString(),
+          userId: data.userId?.toString(),
+        } as LogAttributes);
+      });
+    }
+  }
+
+  // The person now on call starts an on-call time log for each rule, as above.
+  private startTimeLogsForUserOnHandoff(data: {
+    userId: ObjectID;
+    scheduleId: ObjectID;
+    policy: OnCallHandoffPolicy;
+  }): void {
+    for (const rule of data.policy.rules) {
+      OnCallDutyPolicyTimeLogService.startTimeLogForUser({
+        userId: data.userId,
+        onCallDutyPolicyScheduleId: data.scheduleId,
+        onCallDutyPolicyEscalationRuleId: rule.id,
+        onCallDutyPolicyId: data.policy.policyId,
+        projectId: data.policy.projectId,
+        startsAt: OneUptimeDate.getCurrentDate(),
+      }).catch((err: Error) => {
+        logger.error(
+          "Error starting time log for user: " +
+            data.userId.toString() +
+            " for schedule: " +
+            data.scheduleId.toString(),
+          {
+            projectId: data.policy.projectId?.toString(),
+            userId: data.userId?.toString(),
+          } as LogAttributes,
+        );
+        logger.error(err, {
+          projectId: data.policy.projectId?.toString(),
+          userId: data.userId?.toString(),
+        } as LogAttributes);
+      });
     }
   }
 
@@ -1477,6 +1947,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           rosterNextHandoffAt: true,
           rosterStartAt: true,
           rosterNextStartAt: true,
+          rosterTurnKey: true,
         },
         props: {
           isRoot: true,
@@ -1488,7 +1959,9 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         "Schedule not found for scheduleId: " + scheduleId.toString(),
         { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
       );
-      throw new BadDataException("Schedule not found");
+      throw new BadDataException(
+        "This on-call schedule no longer exists. It may have been deleted.",
+      );
     }
 
     logger.debug(
@@ -1504,6 +1977,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       nextHandOffTimeAt: Date | null;
       rosterStartAt: Date | null;
       nextRosterStartAt: Date | null;
+      rosterTurnKey: string | null;
     } = {
       currentUserIdOnRoster: onCallSchedule.currentUserIdOnRoster || null,
       rosterHandoffAt: onCallSchedule.rosterHandoffAt || null,
@@ -1511,6 +1985,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       nextHandOffTimeAt: onCallSchedule.rosterNextHandoffAt || null,
       rosterStartAt: onCallSchedule.rosterStartAt || null,
       nextRosterStartAt: onCallSchedule.rosterNextStartAt || null,
+      rosterTurnKey: onCallSchedule.rosterTurnKey || null,
     };
 
     logger.debug(previousInformation, {
@@ -1535,26 +2010,85 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     const singleAttachedPolicyId: ObjectID | undefined =
       await this.getSingleAttachedPolicyId(scheduleId);
 
-    const newInformation: {
-      currentUserId: ObjectID | null;
-      handOffTimeAt: Date | null;
-      nextUserId: ObjectID | null;
-      nextHandOffTimeAt: Date | null;
-      rosterStartAt: Date | null;
-      nextRosterStartAt: Date | null;
-    } = await this.getCurrrentUserIdAndHandoffTimeInSchedule(scheduleId, {
-      onCallDutyPolicyId: singleAttachedPolicyId,
-    });
+    const newInformation: ScheduleRosterInformation =
+      await this.getCurrrentUserIdAndHandoffTimeInSchedule(scheduleId, {
+        onCallDutyPolicyId: singleAttachedPolicyId,
+      });
 
     logger.debug(newInformation, {
       onCallDutyPolicyScheduleId: scheduleId.toString(),
     } as LogAttributes);
+
+    /*
+     * The turn the roster is in, kept through the hours between a turn's
+     * windows of active hours (ScheduleRoster.getRosterTurnKey): whether the
+     * person on call now is resuming it, and whether whoever was on call is
+     * only between two of its windows (#11270).
+     */
+    // Somebody on call with no turn said is on call all the same: no turn of theirs is kept.
+    const currentShiftTurn: { turnKey: string } | null =
+      newInformation.currentUserId
+        ? { turnKey: newInformation.currentTurnKey || "" }
+        : null;
+    const nextShiftTurn: { turnKey: string } | null = newInformation.nextUserId
+      ? { turnKey: newInformation.nextTurnKey || "" }
+      : null;
+
+    const rosterTurnKey: string | null = ScheduleRoster.getRosterTurnKey({
+      previousTurnKey: previousInformation.rosterTurnKey,
+      current: currentShiftTurn,
+      next: nextShiftTurn,
+    });
+
+    const turn: OnCallHandoffTurn = {
+      isResuming: ScheduleRoster.isTurnResuming({
+        previousUserId: previousInformation.currentUserIdOnRoster?.toString(),
+        previousTurnKey: previousInformation.rosterTurnKey,
+        current: currentShiftTurn,
+      }),
+      isPausing: ScheduleRoster.isTurnPausing({
+        previousUserId: previousInformation.currentUserIdOnRoster?.toString(),
+        previousTurnKey: previousInformation.rosterTurnKey,
+        current: currentShiftTurn,
+        next: nextShiftTurn,
+      }),
+      currentTurnEndsAt: newInformation.currentTurnEndsAt || null,
+      nextTurnEndsAt: newInformation.nextTurnEndsAt || null,
+    };
 
     logger.debug(
       "Updating schedule with new information for scheduleId: " +
         scheduleId.toString(),
       { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
     );
+
+    /*
+     * Nothing changed - the same people, the same times: nobody to tell and
+     * nothing to write. The refresh cron reaches every schedule with no
+     * roster every minute (RefreshHandoffTime), and each used to read who to
+     * tell and write the same NULLs back, a dead row every minute per
+     * schedule.
+     */
+    if (
+      Service.isSameRoster(previousInformation, {
+        currentUserIdOnRoster: newInformation.currentUserId,
+        rosterHandoffAt: newInformation.handOffTimeAt,
+        nextUserIdOnRoster: newInformation.nextUserId,
+        nextHandOffTimeAt: newInformation.nextHandOffTimeAt,
+        rosterStartAt: newInformation.rosterStartAt,
+        nextRosterStartAt: newInformation.nextRosterStartAt,
+        rosterTurnKey: rosterTurnKey,
+      })
+    ) {
+      logger.debug(
+        "Roster unchanged for scheduleId: " +
+          scheduleId.toString() +
+          "; nothing to notify or write.",
+        { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
+      );
+
+      return newInformation;
+    }
 
     logger.debug(
       "Sending notifications for schedule handoff for scheduleId: " +
@@ -1586,6 +2120,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         rosterStartAt: newInformation.rosterStartAt,
         nextRosterStartAt: newInformation.nextRosterStartAt,
       },
+      turn: turn,
     });
 
     logger.debug(
@@ -1603,6 +2138,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         rosterNextHandoffAt: newInformation.nextHandOffTimeAt,
         rosterStartAt: newInformation.rosterStartAt,
         rosterNextStartAt: newInformation.nextRosterStartAt,
+        rosterTurnKey: rosterTurnKey,
       },
       props: {
         isRoot: true,
@@ -1638,164 +2174,105 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     return newInformation;
   }
 
+  /*
+   * WHO IS ON CALL IN THE SCHEDULE NOW AND NEXT, SINCE AND UNTIL WHEN - AS
+   * ITS ROSTER STORES AND STATES THEM (#11268).
+   *
+   * Read from the shifts the schedule timeline shows (ScheduleRoster): the
+   * engine's segments of one person, layer and rotation turn folded into the
+   * shift they are, so a window of active hours from 17:00 to 07:00 ends at
+   * 07:00 the next morning, not at the midnight the engine splits it at, in
+   * the schedule's zone and across daylight saving time. The window resolved
+   * starts two rotation periods back, so the shift on call is read from its
+   * true start (the engine cuts a segment at the window's start), and ends
+   * where the next shift is held (computeResolutionWindowEnd).
+   *
+   * Each shift says the rotation turn it is part of, and when the turn's
+   * last window ends when more of them follow it: what the hand-off tells a
+   * person about a turn of active hours, once (#11270).
+   *
+   * Who is on call and next, and since when, come from one read of the
+   * layers: a save of them landing between two reads would otherwise give
+   * the roster a person from the layers as they were and a start from the
+   * layers as saved (#9316).
+   */
   public async getCurrrentUserIdAndHandoffTimeInSchedule(
     scheduleId: ObjectID,
     options?: { onCallDutyPolicyId?: ObjectID | undefined } | undefined,
-  ): Promise<{
-    rosterStartAt: Date | null;
-    currentUserId: ObjectID | null;
-    handOffTimeAt: Date | null;
-    nextUserId: ObjectID | null;
-    nextHandOffTimeAt: Date | null;
-    nextRosterStartAt: Date | null;
-  }> {
+  ): Promise<ScheduleRosterInformation> {
     logger.debug(
       "getCurrrentUserIdAndHandoffTimeInSchedule called with scheduleId: " +
         scheduleId.toString(),
       { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
     );
 
-    const resultReturn: {
-      rosterStartAt: Date | null;
-      currentUserId: ObjectID | null;
-      handOffTimeAt: Date | null;
-      nextUserId: ObjectID | null;
-      nextHandOffTimeAt: Date | null;
-      nextRosterStartAt: Date | null;
-    } = {
+    const resultReturn: ScheduleRosterInformation = {
       currentUserId: null,
       handOffTimeAt: null,
       nextUserId: null,
       nextHandOffTimeAt: null,
       rosterStartAt: null,
       nextRosterStartAt: null,
+      currentTurnKey: null,
+      nextTurnKey: null,
+      currentTurnEndsAt: null,
+      nextTurnEndsAt: null,
     };
 
-    logger.debug("Fetching events for scheduleId: " + scheduleId.toString(), {
-      onCallDutyPolicyScheduleId: scheduleId.toString(),
-    } as LogAttributes);
-    const events: Array<CalendarEvent> | null =
-      await this.getEventByIndexInSchedule({
-        scheduleId: scheduleId,
-        getNumberOfEvents: 2,
-        onCallDutyPolicyId: options?.onCallDutyPolicyId,
-      });
+    const { layerProps, projectId, scheduleUserIds } =
+      await this.readScheduleLayerProps(scheduleId);
 
-    logger.debug("Events fetched: " + JSON.stringify(events), {
-      onCallDutyPolicyScheduleId: scheduleId.toString(),
-    } as LogAttributes);
-
-    let currentEvent: CalendarEvent | null = events[0] || null;
-    let nextEvent: CalendarEvent | null = events[1] || null;
-
-    logger.debug("Current event: " + JSON.stringify(currentEvent), {
-      onCallDutyPolicyScheduleId: scheduleId.toString(),
-    } as LogAttributes);
-    logger.debug("Next event: " + JSON.stringify(nextEvent), {
-      onCallDutyPolicyScheduleId: scheduleId.toString(),
-    } as LogAttributes);
-
-    // if the current event start time in the future then the current event is the next event.
-    if (currentEvent && OneUptimeDate.isInTheFuture(currentEvent.start)) {
-      logger.debug(
-        "Current event is in the future, treating it as next event.",
-        { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
-      );
-      nextEvent = currentEvent;
-      currentEvent = null;
-    }
-
-    if (currentEvent) {
-      logger.debug(
-        "Processing current event: " + JSON.stringify(currentEvent),
-        { onCallDutyPolicyScheduleId: scheduleId.toString() } as LogAttributes,
-      );
-      const userId: string | undefined = currentEvent?.title; // this is user id in string.
-
-      if (userId) {
-        logger.debug("Current userId: " + userId, {
-          onCallDutyPolicyScheduleId: scheduleId.toString(),
-        } as LogAttributes);
-        resultReturn.currentUserId = new ObjectID(userId);
-      }
-
-      // get handOffTime
-      const handOffTime: Date | undefined = currentEvent?.end; // this is user id in string.
-      if (handOffTime) {
-        logger.debug("Current handOffTime: " + handOffTime.toISOString(), {
-          onCallDutyPolicyScheduleId: scheduleId.toString(),
-        } as LogAttributes);
-        resultReturn.handOffTimeAt = handOffTime;
-      }
-
-      // get start time
-      const startTime: Date | undefined = currentEvent?.start; // this is user id in string.
-      if (startTime) {
-        logger.debug(
-          "Current rosterStartAt (clamped): " + startTime.toISOString(),
-          {
-            onCallDutyPolicyScheduleId: scheduleId.toString(),
-          } as LogAttributes,
-        );
-
-        /*
-         * currentEvent.start is clamped to the resolution window start (now).
-         * Recover the true start of the current coverage window so the
-         * persisted/displayed "on call since" reflects when the shift actually
-         * began, not ~now (audit F12). Best-effort with a fallback to the
-         * clamped value.
-         */
-        if (resultReturn.currentUserId) {
-          resultReturn.rosterStartAt = await this.getTrueRosterStartAt({
-            scheduleId: scheduleId,
-            currentUserId: resultReturn.currentUserId,
-            now: OneUptimeDate.getCurrentDate(),
-            onCallDutyPolicyId: options?.onCallDutyPolicyId,
-            fallbackStart: startTime,
-          });
-        } else {
-          resultReturn.rosterStartAt = startTime;
-        }
-      }
-    }
-
-    // do the same for next event.
-
-    if (nextEvent) {
-      logger.debug("Processing next event: " + JSON.stringify(nextEvent), {
+    if (layerProps.length === 0) {
+      logger.debug("No layers found for scheduleId: " + scheduleId.toString(), {
         onCallDutyPolicyScheduleId: scheduleId.toString(),
       } as LogAttributes);
-      const userId: string | undefined = nextEvent?.title; // this is user id in string.
+      return resultReturn;
+    }
 
-      if (userId) {
-        logger.debug("Next userId: " + userId, {
-          onCallDutyPolicyScheduleId: scheduleId.toString(),
-        } as LogAttributes);
-        resultReturn.nextUserId = new ObjectID(userId);
-      }
+    const now: Date = OneUptimeDate.getCurrentDate();
 
-      // get handOffTime
-      const handOffTime: Date | undefined = nextEvent?.end; // this is user id in string.
-      if (handOffTime) {
-        logger.debug("Next handOffTime: " + handOffTime.toISOString(), {
-          onCallDutyPolicyScheduleId: scheduleId.toString(),
-        } as LogAttributes);
-        resultReturn.nextHandOffTimeAt = handOffTime;
-      }
+    const windowStart: Date = this.computeResolutionWindowStart(
+      layerProps,
+      now,
+      2,
+    );
+    const windowEnd: Date = this.computeResolutionWindowEnd(layerProps, now, 2);
 
-      // get start time
-      const startTime: Date | undefined = nextEvent?.start; // this is user id in string.
-      if (startTime) {
-        logger.debug("Next rosterStartAt: " + startTime.toISOString(), {
-          onCallDutyPolicyScheduleId: scheduleId.toString(),
-        } as LogAttributes);
-        resultReturn.nextRosterStartAt = startTime;
-      }
+    const segments: Array<CalendarEvent> = await this.resolveSchedule({
+      layerProps,
+      projectId,
+      scheduleUserIds,
+      windowStart,
+      windowEnd,
+      onCallDutyPolicyId: options?.onCallDutyPolicyId,
+    });
+
+    const roster: ScheduleRosterState = ScheduleRoster.getRoster({
+      segments: segments,
+      now: now,
+      windowEnd: windowEnd,
+    });
+
+    if (roster.current) {
+      resultReturn.currentUserId = new ObjectID(roster.current.userId);
+      resultReturn.rosterStartAt = roster.current.start;
+      resultReturn.handOffTimeAt = roster.current.end;
+      resultReturn.currentTurnKey = roster.current.turnKey;
+      resultReturn.currentTurnEndsAt = roster.current.turnEndsAt;
+    }
+
+    if (roster.next) {
+      resultReturn.nextUserId = new ObjectID(roster.next.userId);
+      resultReturn.nextRosterStartAt = roster.next.start;
+      resultReturn.nextHandOffTimeAt = roster.next.end;
+      resultReturn.nextTurnKey = roster.next.turnKey;
+      resultReturn.nextTurnEndsAt = roster.next.turnEndsAt;
     }
 
     logger.debug("Returning result: " + JSON.stringify(resultReturn), {
       onCallDutyPolicyScheduleId: scheduleId.toString(),
     } as LogAttributes);
+
     return resultReturn;
   }
 
@@ -1911,88 +2388,87 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     }
   }
 
-  private async getScheduleLayerProps(data: { scheduleId: ObjectID }): Promise<{
-    layerProps: Array<LayerProps>;
-    projectId: ObjectID | null;
-    scheduleUserIds: Array<ObjectID>;
-  }> {
-    // get schedule layers.
-
-    const scheduleId: ObjectID = data.scheduleId;
-
-    const layers: Array<OnCallDutyPolicyScheduleLayer> =
-      await OnCallDutyPolicyScheduleLayerService.findBy({
-        query: {
-          onCallDutyPolicyScheduleId: scheduleId,
-        },
-        select: {
-          order: true,
-          name: true,
-          description: true,
-          startsAt: true,
-          restrictionTimes: true,
-          rotation: true,
-          onCallDutyPolicyScheduleId: true,
-          projectId: true,
-          handOffTime: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        props: {
-          isRoot: true,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-      });
-
-    const layerUsers: Array<OnCallDutyPolicyScheduleLayerUser> =
-      await OnCallDutyPolicyScheduleLayerUserService.findBy({
-        query: {
-          onCallDutyPolicyScheduleId: scheduleId,
-        },
-        select: {
-          user: true,
-          order: true,
-          onCallDutyPolicyScheduleLayerId: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
-
-    /*
-     * The schedule's timezone (if set) is applied to every layer so restriction
-     * wall-clock times resolve in that zone. When null (existing schedules), the
-     * layer engine falls back to server-local time — unchanged legacy behavior.
-     */
-    const schedule: OnCallDutyPolicySchedule | null = await this.findOneById({
-      id: scheduleId,
-      select: {
-        timezone: true,
-      },
-      props: {
-        isRoot: true,
+  /*
+   * The layers of each schedule and the people in them, with the schedule,
+   * read in one statement per batch of schedules (ScheduleLayersSnapshot):
+   * every row as of one moment, so a save of a schedule's layers is seen
+   * whole or not at all - never its layers without its people, or in a new
+   * order with the people they had (#9316). No lock is taken, and nothing
+   * waits for a save under way. By schedule id (lower case); a schedule that
+   * does not exist is not in it. Root read.
+   */
+  @CaptureSpan()
+  public async readLayersOfSchedules(
+    scheduleIds: Array<ObjectID>,
+  ): Promise<Map<string, ScheduleLayersSnapshotEntry>> {
+    return await ScheduleLayersSnapshot.read({
+      scheduleIds: scheduleIds,
+      query: async (
+        sql: string,
+        parameters: Array<unknown>,
+      ): Promise<unknown> => {
+        return await this.getRepository().manager.query(sql, parameters);
       },
     });
+  }
 
-    const scheduleTimezone: string | undefined =
-      schedule?.timezone?.toString() || undefined;
+  /*
+   * A schedule's layers and their people, as who is on call is worked out
+   * from them: read in one snapshot (readLayersOfSchedules), in one round
+   * trip. No layers for a schedule that does not exist.
+   *
+   * The schedule's timezone (if set) is applied to every layer so
+   * restriction wall-clock times resolve in that zone. When null (existing
+   * schedules), the layer engine falls back to server-local time - unchanged
+   * legacy behavior.
+   */
+  public async getScheduleLayerProps(data: {
+    scheduleId: ObjectID;
+  }): Promise<ScheduleLayerProps> {
+    const read: Map<string, ScheduleLayersSnapshotEntry> =
+      await this.readLayersOfSchedules([data.scheduleId]);
+
+    const entry: ScheduleLayersSnapshotEntry | undefined = read.get(
+      data.scheduleId.toString().toLowerCase(),
+    );
+
+    if (!entry) {
+      return { layerProps: [], projectId: null, scheduleUserIds: [] };
+    }
 
     const { layerProps, scheduleUserIds } = this.buildLayerPropsFromRows({
-      layers,
-      layerUsers,
-      scheduleTimezone,
+      layers: entry.layers,
+      layerUsers: entry.layerUsers,
+      scheduleTimezone: entry.schedule.timezone?.toString() || undefined,
     });
 
-    const projectId: ObjectID | null = layers[0]?.projectId || null;
+    const projectId: ObjectID | null = entry.layers[0]?.projectId || null;
 
     return { layerProps, projectId, scheduleUserIds };
+  }
+
+  /*
+   * A schedule's layer props, from `layerReads` when the call is one of
+   * several working out who is paged at one go (ScheduleLayerReads): read
+   * once for all of them, by the first that asks.
+   */
+  private async readScheduleLayerProps(
+    scheduleId: ObjectID,
+    layerReads?: ScheduleLayerReads | undefined,
+  ): Promise<ScheduleLayerProps> {
+    if (!layerReads) {
+      return await this.getScheduleLayerProps({ scheduleId: scheduleId });
+    }
+
+    const key: string = scheduleId.toString().toLowerCase();
+    let read: Promise<ScheduleLayerProps> | undefined = layerReads.get(key);
+
+    if (!read) {
+      read = this.getScheduleLayerProps({ scheduleId: scheduleId });
+      layerReads.set(key, read);
+    }
+
+    return await read;
   }
 
   /*
@@ -2131,7 +2607,9 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       !OneUptimeDate.isBefore(options.windowStart, options.windowEnd) &&
       options.windowStart.getTime() !== options.windowEnd.getTime()
     ) {
-      throw new BadDataException("windowStart must be before windowEnd");
+      throw new BadDataException(
+        "The start of the time window must be before its end.",
+      );
     }
 
     const inputsById: Map<string, ScheduleResolutionInputs> =
@@ -2157,7 +2635,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
 
     for (const scheduleId of scheduleIds) {
       const inputs: ScheduleResolutionInputs | undefined = inputsById.get(
-        scheduleId.toString(),
+        scheduleId.toString().toLowerCase(),
       );
 
       if (!inputs) {
@@ -2252,116 +2730,24 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
   }
 
   /*
-   * Everything the resolver needs for a batch of schedules, in four queries.
-   * Schedules that do not exist simply have no entry.
+   * Everything the resolver needs for a batch of schedules: each schedule
+   * with its layers and their people in one snapshot (readLayersOfSchedules)
+   * - so a feed, a reminder or the timeline never resolves half of a save
+   * of a schedule's layers (#9316) - and, alongside it, the policies the
+   * schedules are attached to. Schedules that do not exist simply have no
+   * entry.
    */
   private async loadResolutionInputsForSchedules(
     scheduleIds: Array<ObjectID>,
   ): Promise<Map<string, ScheduleResolutionInputs>> {
-    const schedules: Array<OnCallDutyPolicySchedule> = await this.findBy({
-      query: {
-        _id: QueryHelper.any(scheduleIds),
-      },
-      select: {
-        _id: true,
-        name: true,
-        timezone: true,
-        projectId: true,
-        shiftConfigVersion: true,
-        createdAt: true,
-      },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    const byId: Map<string, ScheduleResolutionInputs> = new Map<
-      string,
-      ScheduleResolutionInputs
-    >();
-
-    for (const schedule of schedules) {
-      if (!schedule.id) {
-        continue;
-      }
-      byId.set(schedule.id.toString(), {
-        schedule,
-        layers: [],
-        layerUsers: [],
-        attachments: [],
-      });
-    }
-
-    if (byId.size === 0) {
-      return byId;
-    }
-
-    const existingIds: Array<ObjectID> = Array.from(byId.keys()).map(
-      (id: string) => {
-        return new ObjectID(id);
-      },
-    );
-
-    const [layers, layerUsers, attachments]: [
-      Array<OnCallDutyPolicyScheduleLayer>,
-      Array<OnCallDutyPolicyScheduleLayerUser>,
+    const [snapshot, attachments]: [
+      Map<string, ScheduleLayersSnapshotEntry>,
       Array<OnCallDutyPolicyEscalationRuleSchedule>,
     ] = await Promise.all([
-      OnCallDutyPolicyScheduleLayerService.findBy({
-        query: {
-          onCallDutyPolicyScheduleId: QueryHelper.any(existingIds),
-        },
-        select: {
-          _id: true,
-          order: true,
-          name: true,
-          description: true,
-          startsAt: true,
-          restrictionTimes: true,
-          rotation: true,
-          onCallDutyPolicyScheduleId: true,
-          projectId: true,
-          handOffTime: true,
-          updatedAt: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      }),
-      OnCallDutyPolicyScheduleLayerUserService.findBy({
-        query: {
-          onCallDutyPolicyScheduleId: QueryHelper.any(existingIds),
-        },
-        select: {
-          _id: true,
-          user: {
-            _id: true,
-          },
-          userId: true,
-          order: true,
-          onCallDutyPolicyScheduleLayerId: true,
-          onCallDutyPolicyScheduleId: true,
-          updatedAt: true,
-        },
-        sort: {
-          order: SortOrder.Ascending,
-        },
-        limit: LIMIT_PER_PROJECT,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      }),
+      this.readLayersOfSchedules(scheduleIds),
       OnCallDutyPolicyEscalationRuleScheduleService.findBy({
         query: {
-          onCallDutyPolicyScheduleId: QueryHelper.any(existingIds),
+          onCallDutyPolicyScheduleId: QueryHelper.any(scheduleIds),
         },
         select: {
           _id: true,
@@ -2388,22 +2774,18 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       }),
     ]);
 
-    for (const layer of layers) {
-      const entry: ScheduleResolutionInputs | undefined = byId.get(
-        layer.onCallDutyPolicyScheduleId?.toString() || "",
-      );
-      if (entry) {
-        entry.layers.push(layer);
-      }
-    }
+    const byId: Map<string, ScheduleResolutionInputs> = new Map<
+      string,
+      ScheduleResolutionInputs
+    >();
 
-    for (const layerUser of layerUsers) {
-      const entry: ScheduleResolutionInputs | undefined = byId.get(
-        layerUser.onCallDutyPolicyScheduleId?.toString() || "",
-      );
-      if (entry) {
-        entry.layerUsers.push(layerUser);
-      }
+    for (const [scheduleId, entry] of snapshot) {
+      byId.set(scheduleId, {
+        schedule: entry.schedule,
+        layers: entry.layers,
+        layerUsers: entry.layerUsers,
+        attachments: [],
+      });
     }
 
     for (const attachment of attachments) {
@@ -2417,7 +2799,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       }
 
       const entry: ScheduleResolutionInputs | undefined = byId.get(
-        attachment.onCallDutyPolicyScheduleId?.toString() || "",
+        attachment.onCallDutyPolicyScheduleId?.toString().toLowerCase() || "",
       );
       if (entry) {
         entry.attachments.push(attachment);
@@ -2459,8 +2841,15 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         onCallDutyPolicyId: true,
         updatedAt: true,
       },
+      /*
+       * In the order overrides are used where they overlap - saved before
+       * overlaps were refused (issue #7630): the one that starts first,
+       * then the one added first (UserOverrideOverlap.compareUse), as
+       * paging picks.
+       */
       sort: {
         startsAt: SortOrder.Ascending,
+        createdAt: SortOrder.Ascending,
       },
       limit: LIMIT_PER_PROJECT,
       skip: 0,
@@ -2856,6 +3245,58 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     });
   }
 
+  /*
+   * Whether two rosters are the same: the same people on call and next, at
+   * the same times, in the same turn (rosterTurnKey, #11270). Nobody and
+   * nobody are the same; so are no time and no time, and no turn and no
+   * turn - a turn left out is none.
+   */
+  public static isSameRoster(
+    a: {
+      currentUserIdOnRoster: ObjectID | null;
+      rosterHandoffAt: Date | null;
+      nextUserIdOnRoster: ObjectID | null;
+      nextHandOffTimeAt: Date | null;
+      rosterStartAt: Date | null;
+      nextRosterStartAt: Date | null;
+      rosterTurnKey?: string | null | undefined;
+    },
+    b: {
+      currentUserIdOnRoster: ObjectID | null;
+      rosterHandoffAt: Date | null;
+      nextUserIdOnRoster: ObjectID | null;
+      nextHandOffTimeAt: Date | null;
+      rosterStartAt: Date | null;
+      nextRosterStartAt: Date | null;
+      rosterTurnKey?: string | null | undefined;
+    },
+  ): boolean {
+    return (
+      Service.isSameUser(a.currentUserIdOnRoster, b.currentUserIdOnRoster) &&
+      Service.isSameUser(a.nextUserIdOnRoster, b.nextUserIdOnRoster) &&
+      Service.isSameRosterTime(a.rosterHandoffAt, b.rosterHandoffAt) &&
+      Service.isSameRosterTime(a.nextHandOffTimeAt, b.nextHandOffTimeAt) &&
+      Service.isSameRosterTime(a.rosterStartAt, b.rosterStartAt) &&
+      Service.isSameRosterTime(a.nextRosterStartAt, b.nextRosterStartAt) &&
+      (a.rosterTurnKey || null) === (b.rosterTurnKey || null)
+    );
+  }
+
+  // Whether two roster times are the same moment (none and none are).
+  public static isSameRosterTime(
+    a: Date | string | null | undefined,
+    b: Date | string | null | undefined,
+  ): boolean {
+    if (!a || !b) {
+      return !a && !b;
+    }
+
+    const aTime: number = OneUptimeDate.fromString(a).getTime();
+    const bTime: number = OneUptimeDate.fromString(b).getTime();
+
+    return aTime === bTime || (isNaN(aTime) && isNaN(bTime));
+  }
+
   // Whether two roster users are the same person (nobody and nobody are).
   public static isSameUser(
     a: ObjectID | null | undefined,
@@ -3092,8 +3533,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           routeAlertsToUserId: true,
           onCallDutyPolicyId: true,
         },
+        // As loadOverridesForProjects orders them.
         sort: {
           startsAt: SortOrder.Ascending,
+          createdAt: SortOrder.Ascending,
         },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
@@ -3139,17 +3582,9 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         anyLayerRestricted = true;
       }
 
-      if (!layer.rotation) {
-        continue;
-      }
+      const recurring: Recurring | null = this.readSteppableRotation(layer);
 
-      let recurring: Recurring;
-      try {
-        recurring =
-          layer.rotation instanceof Recurring
-            ? layer.rotation
-            : Recurring.fromJSON(layer.rotation as any);
-      } catch {
+      if (!recurring) {
         continue;
       }
 
@@ -3175,9 +3610,13 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
      * an O(n^2) overlap merge over them — a real worker stall (audit H2). For
      * unrestricted layers a small 1-day floor is ample margin.
      */
+    /*
+     * Margins, not calendar days: a year on UTC's calendar and a day of 24
+     * hours, the same on every server (issue #8473).
+     */
     const floor: Date = anyLayerRestricted
-      ? OneUptimeDate.addRemoveYears(from, 1)
-      : OneUptimeDate.addRemoveDays(from, 1);
+      ? OneUptimeDate.addRemoveYears(from, 1, "UTC")
+      : OneUptimeDate.addRemoveDurationInDays(from, 1);
 
     if (OneUptimeDate.isBefore(windowEnd, floor)) {
       windowEnd = floor;
@@ -3188,25 +3627,59 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
 
   /*
    * True when the layer carries an active (non-None) restriction. Handles both a
-   * hydrated RestrictionTimes instance (exposes `restictionType`) and the raw
-   * serialized JSON form ({ _type, value: { restictionType } }) so it is safe
-   * regardless of where the LayerProps came from.
+   * hydrated RestrictionTimes instance and the raw serialized JSON form
+   * ({ _type, value: { restrictionType } }), read as the engine reads it -
+   * either spelling of the key (#11269) - so it is safe regardless of where
+   * the LayerProps came from.
    */
   private isLayerRestricted(layer: LayerProps): boolean {
     const rt: unknown = layer.restrictionTimes;
     if (!rt) {
       return false;
     }
-    const anyRt: {
-      restictionType?: RestrictionType | string;
-      value?: { restictionType?: RestrictionType | string };
-    } = rt as {
-      restictionType?: RestrictionType | string;
-      value?: { restictionType?: RestrictionType | string };
-    };
-    const type: RestrictionType | string | undefined =
-      anyRt.restictionType || anyRt.value?.restictionType;
-    return Boolean(type) && type !== RestrictionType.None;
+
+    try {
+      return (
+        RestrictionTimes.fromJSON(rt as JSONObject | RestrictionTimes)
+          .restrictionType !== RestrictionType.None
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /*
+   * A layer's rotation as the window sizing steps it: as the engine steps
+   * it, which reads an interval type it does not know as days. Stepped
+   * through Recurring.getNextDateInterval, such a type threw, and the
+   * roster refresh failed every minute for the schedule - nobody told who
+   * was on call - while pages went out (#11269). Null for no rotation, or
+   * one that cannot be read.
+   */
+  private readSteppableRotation(layer: LayerProps): Recurring | null {
+    if (!layer.rotation) {
+      return null;
+    }
+
+    let recurring: Recurring;
+
+    try {
+      recurring =
+        layer.rotation instanceof Recurring
+          ? layer.rotation
+          : Recurring.fromJSON(layer.rotation as any);
+    } catch {
+      return null;
+    }
+
+    if (Recurring.isIntervalType(recurring.intervalType)) {
+      return recurring;
+    }
+
+    const asDays: Recurring = new Recurring();
+    asDays.intervalType = EventInterval.Day;
+    asDays.intervalCount = recurring.intervalCount;
+    return asDays;
   }
 
   /*
@@ -3220,20 +3693,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     from: Date,
     periodsBack: number,
   ): Date {
-    let windowStart: Date = OneUptimeDate.addRemoveDays(from, -1);
+    let windowStart: Date = OneUptimeDate.addRemoveDurationInDays(from, -1);
 
     for (const layer of layerProps) {
-      if (!layer.rotation) {
-        continue;
-      }
+      const recurring: Recurring | null = this.readSteppableRotation(layer);
 
-      let recurring: Recurring;
-      try {
-        recurring =
-          layer.rotation instanceof Recurring
-            ? layer.rotation
-            : Recurring.fromJSON(layer.rotation as any);
-      } catch {
+      if (!recurring) {
         continue;
       }
 
@@ -3262,20 +3727,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     from: Date,
     periodsForward: number,
   ): Date {
-    let windowEnd: Date = OneUptimeDate.addRemoveDays(from, 1);
+    let windowEnd: Date = OneUptimeDate.addRemoveDurationInDays(from, 1);
 
     for (const layer of layerProps) {
-      if (!layer.rotation) {
-        continue;
-      }
+      const recurring: Recurring | null = this.readSteppableRotation(layer);
 
-      let recurring: Recurring;
-      try {
-        recurring =
-          layer.rotation instanceof Recurring
-            ? layer.rotation
-            : Recurring.fromJSON(layer.rotation as any);
-      } catch {
+      if (!recurring) {
         continue;
       }
 
@@ -3292,85 +3749,27 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     return windowEnd;
   }
 
-  /*
-   * Recover the TRUE start of the current on-call coverage window for
-   * `currentUserId`. getEventByIndexInSchedule always expands from `now`, and
-   * LayerUtil clamps the first event's start to the window start, so the current
-   * event's start reads ~now rather than when the shift actually began. We
-   * re-expand over a bounded lookback window and return the start of the segment
-   * that covers `now` for the current user. Best-effort: any failure (or no
-   * covering segment found) falls back to the clamped value, so the who-is-paged
-   * path is never affected (audit F12).
-   */
-  private async getTrueRosterStartAt(data: {
-    scheduleId: ObjectID;
-    currentUserId: ObjectID;
-    now: Date;
-    onCallDutyPolicyId?: ObjectID | undefined;
-    fallbackStart: Date;
-  }): Promise<Date> {
-    try {
-      const { layerProps, projectId, scheduleUserIds } =
-        await this.getScheduleLayerProps({ scheduleId: data.scheduleId });
-
-      if (layerProps.length === 0) {
-        return data.fallbackStart;
-      }
-
-      const windowStart: Date = this.computeResolutionWindowStart(
-        layerProps,
-        data.now,
-        2,
-      );
-      const windowEnd: Date = OneUptimeDate.addRemoveSeconds(data.now, 1);
-
-      const events: Array<CalendarEvent> = await this.resolveSchedule({
-        layerProps,
-        projectId,
-        scheduleUserIds,
-        windowStart,
-        windowEnd,
-        onCallDutyPolicyId: data.onCallDutyPolicyId,
-      });
-
-      const currentUserIdStr: string = data.currentUserId.toString();
-
-      for (const event of events) {
-        if (!event) {
-          continue;
-        }
-
-        if (
-          event.title === currentUserIdStr &&
-          OneUptimeDate.isOnOrBefore(event.start, data.now) &&
-          OneUptimeDate.isOnOrAfter(event.end, data.now)
-        ) {
-          return event.start;
-        }
-      }
-    } catch (err) {
-      logger.error(err);
-    }
-
-    return data.fallbackStart;
-  }
-
   public async getEventByIndexInSchedule(data: {
     scheduleId: ObjectID;
     getNumberOfEvents: number; // which event would you like to get. First event, second event, etc.
     onCallDutyPolicyId?: ObjectID | undefined;
+    // Shared with the other calls of one go (ScheduleLayerReads).
+    layerReads?: ScheduleLayerReads | undefined;
   }): Promise<Array<CalendarEvent>> {
     logger.debug(
-      "getEventByIndexInSchedule called with data: " + JSON.stringify(data),
+      "getEventByIndexInSchedule called with data: " +
+        JSON.stringify({
+          scheduleId: data.scheduleId,
+          getNumberOfEvents: data.getNumberOfEvents,
+          onCallDutyPolicyId: data.onCallDutyPolicyId,
+        }),
       {
         onCallDutyPolicyScheduleId: data.scheduleId.toString(),
       } as LogAttributes,
     );
 
     const { layerProps, projectId, scheduleUserIds } =
-      await this.getScheduleLayerProps({
-        scheduleId: data.scheduleId,
-      });
+      await this.readScheduleLayerProps(data.scheduleId, data.layerReads);
 
     logger.debug("Layer properties fetched: " + JSON.stringify(layerProps), {
       onCallDutyPolicyScheduleId: data.scheduleId.toString(),
@@ -3465,6 +3864,11 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
    * Pass `onCallDutyPolicyId` to apply that policy's own overrides as well
    * as the global ones, as paging through that policy does; without it,
    * only global overrides apply.
+   *
+   * The layers and their people are read in one snapshot: a save of them
+   * landing meanwhile is seen whole or not at all (#9316). Pass
+   * `layerReads` to share that read with the other calls of one go
+   * (ScheduleLayerReads).
    */
   @CaptureSpan()
   public async getCurrentOnCallInSchedule(
@@ -3474,13 +3878,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           onCallDutyPolicyId?: ObjectID | undefined;
           // The moment to answer for; now when left out.
           at?: Date | undefined;
+          layerReads?: ScheduleLayerReads | undefined;
         }
       | undefined,
   ): Promise<CurrentOnCallInSchedule | null> {
     const { layerProps, projectId, scheduleUserIds } =
-      await this.getScheduleLayerProps({
-        scheduleId: scheduleId,
-      });
+      await this.readScheduleLayerProps(scheduleId, options?.layerReads);
 
     if (layerProps.length === 0) {
       return null;
@@ -3546,7 +3949,10 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
    * rotation has nobody else in it, or everybody else in it is away.
    *
    * Pass `onCallDutyPolicyId` to apply that policy's own overrides as well
-   * as the global ones, as paging through that policy does.
+   * as the global ones, as paging through that policy does. Pass
+   * `layerReads` to work it out from the same read of the layers as the
+   * other calls of one go - a level paging the schedule's on-call person
+   * too (ScheduleLayerReads).
    */
   @CaptureSpan()
   public async getNextInRotationInSchedule(
@@ -3556,13 +3962,12 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
           onCallDutyPolicyId?: ObjectID | undefined;
           // The moment to answer for; now when left out.
           at?: Date | undefined;
+          layerReads?: ScheduleLayerReads | undefined;
         }
       | undefined,
   ): Promise<NextInRotationInSchedule | null> {
     const { layerProps, projectId, scheduleUserIds } =
-      await this.getScheduleLayerProps({
-        scheduleId: scheduleId,
-      });
+      await this.readScheduleLayerProps(scheduleId, options?.layerReads);
 
     if (layerProps.length === 0) {
       return null;

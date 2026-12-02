@@ -5,7 +5,7 @@ Kubernetes 监视器根据 OneUptime Kubernetes 代理从集群发送的指标�
 :::cards
 - [安装代理](/docs/monitor/kubernetes-agent): 一条 Helm 命令即可把集群接入 OneUptime。
 - [创建监视器](#创建-kubernetes-监视器): 选择集群，然后选择模板、指标或查询。
-- [警报模板](#现成的警报模板): 二十一个现成的警报，从停止报告的集群到 etcd。
+- [警报模板](#现成的警报模板): 二十六个现成的警报，从停止报告的集群到 etcd。
 - [条件](#监控条件): 静态阈值和异常检测。
 :::
 
@@ -24,6 +24,7 @@ flowchart TB
 
 - 集群中运行着 OneUptime Kubernetes 代理。参见 [Kubernetes 代理(Helm 安装)](/docs/monitor/kubernetes-agent)；安装后几分钟，集群就会出现在 **Kubernetes** 下。
 - 对于控制平面模板（**etcd No Leader**、**API Server Request Saturation**、**Scheduler Backlog**）：需要代理的控制平面抓取，即 `controlPlane.enabled`，它开箱即可读取 API 服务器；etcd 和调度器还需要列出它们的端点（参见 [启用控制平面监控](/docs/telemetry/kubernetes-agent#启用控制平面监控)）。托管集群（EKS、GKE、AKS）不公开这些端点，因此在那里这些监视器永远收不到数据。
+- 对于成本模板（**Cluster Daily Cost Over Budget**、**Namespace Daily Cost Over Budget**、**High Idle Spend**）：需要代理的成本监控，它默认开启，但 `gke-autopilot` 和 `eks-fargate` 预设除外（参见 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)）。
 
 ## 创建 Kubernetes 监视器
 
@@ -38,11 +39,11 @@ flowchart TB
 
 ### 选择要监控的内容
 
-新监视器从 **告警内容** 下的 **Cluster Stopped Reporting** 开始；**更改** 可选择另一个模板。**Custom Metric** 和 **高级** 位于 **更多字段** 下：
+新监视器从 **警报内容** 下的 **Cluster Stopped Reporting** 开始；**更改** 可选择另一个模板。**Custom Metric** 和 **高级** 位于 **更多字段** 下：
 
 | 位置 | 你要选择的内容 |
 | --- | --- |
-| **告警内容** | 一个 [现成的警报模板](#现成的警报模板)。它会填好指标、范围、时间范围和条件；你仍然可以更改 **时间范围**。 |
+| **警报内容** | 一个 [现成的警报模板](#现成的警报模板)。它会填好指标、范围、时间范围和条件；你仍然可以更改 **时间范围**。 |
 | **Custom Metric** | [指标目录](#指标目录) 中的一个指标，然后是它的 **资源范围**、过滤器、**聚合**（平均值、最大值、最小值、总和或计数）和 **时间范围**。 |
 | **高级** | **资源范围**、过滤器和 **时间范围**，以及在 **选择指标** 下编写的你自己的指标查询和公式，并附带结果的实时图表。 |
 
@@ -85,21 +86,22 @@ flowchart TB
 
 | 类别 | 指标 |
 | --- | --- |
-| Pod | Pod CPU Usage, Pod Memory Usage, Pod Phase (Code), Pod Filesystem Usage, Pod Memory Limit Utilization, Pod CPU Limit Utilization, Pod Network I/O (Cumulative, Both Directions) |
-| 节点 | Node CPU Usage, Node Allocatable CPU, Node Memory Usage, Node Memory Working Set, Node Filesystem Usage, Node Allocatable Memory, Node Ready Condition, Node Memory Pressure Condition, Node Disk Pressure Condition, Node PID Pressure Condition, Node Filesystem Available |
-| 容器 | Container Restarts, Container Restarts (Increase), Container CPU Limit, Container CPU Request, Container Memory Limit, Container Memory Request, Container Ready |
-| 工作负载 | Deployment Available Replicas, Deployment Desired Replicas, DaemonSet Desired Nodes, DaemonSet Misscheduled Nodes, DaemonSet Ready Nodes, StatefulSet Desired Replicas, StatefulSet Ready Replicas, Job Failed Pods, Job Failed Pods (Increase), Job Successful Pods |
-| HPA | HPA Current Replicas, HPA Desired Replicas, HPA Max Replicas, HPA Min Replicas |
-| 控制平面 | etcd Has Leader, API Server In-Flight Requests, Scheduler Pending Pods |
+| Pod | Pod CPU 使用量, Pod 内存使用, Pod 阶段（代码）, Pod 文件系统使用量, 卷容量, 卷可用空间, Pod 内存限制使用率, Pod CPU 限制使用率, Pod 网络 I/O（累计，双向） |
+| 节点 | 节点 CPU 使用量, 节点可分配 CPU, 节点内存使用率, 节点内存工作集, 节点文件系统使用率, 节点可分配内存, 节点 Ready 状况, 节点 MemoryPressure 状况, 节点 DiskPressure 状况, 节点 PIDPressure 状况, 节点文件系统可用空间, 节点文件系统容量 |
+| 容器 | 容器重启次数, 容器重启次数（增量）, 容器 CPU 限制, 容器 CPU 请求, 容器内存限制, 容器内存请求, 容器就绪, 容器文件系统可用空间, 容器文件系统容量 |
+| 工作负载 | Deployment 可用副本数, Deployment 期望副本数, DaemonSet 期望节点数, DaemonSet 错误调度的节点数, DaemonSet 就绪节点数, StatefulSet 期望副本数, StatefulSet 就绪副本数, Job 失败的 Pod 数, Job 失败的 Pod 数（增量）, Job 成功的 Pod 数 |
+| HPA | HPA 当前副本数, HPA 期望副本数, HPA 最大副本数, HPA 最小副本数 |
+| 控制平面 | etcd 有领导者, API 服务器进行中的请求, 调度器待处理的 Pod |
+| 费用 | 集群费用, 空闲费用, 工作负载费用, 工作负载成本效率 |
 
 > [!NOTE]
-> **Pod CPU Usage** 和 **Node CPU Usage** 的单位是核心而不是百分比：`0.18` 表示 0.18 个核心。**Pod Phase (Code)** 指标是一个代码（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown），请用最大值或最小值聚合，切勿使用总和。只有在代理的控制平面抓取开启时，才会收到控制平面指标。**Node Ready Condition** 在 Ready 时为 1，NotReady 时为 0，Unknown 时为 -1，宕机的节点报告的正是 Unknown：请在小于 1 时告警。 **Container Restarts** 是容器的累计重启计数；**Container Restarts (Increase)** 是代理随每个样本发送的值，即自它上一次采样该容器以来的重启次数，所以它在一个窗口内的总和就是该窗口内的重启次数。它带有 **Container Restarts** 带有的属性，包括容器所在 Pod 的工作负载名称，但不包括每次重启都会变化的容器 ID。**Job Failed Pods** 是 Job 的累计失败 Pod 计数；**Job Failed Pods (Increase)** 是代理随每个样本发送的值，即自它上一次采样该 Job 以来失败的 Pod 数，所以它在一个窗口内的总和就是该窗口内的失败次数。它和 **Job Failed Pods** 一样，带有 Job 的名称和命名空间。
+> **Pod CPU 使用量** 和 **节点 CPU 使用量** 的单位是核心而不是百分比：`0.18` 表示 0.18 个核心。**Pod 阶段（代码）** 指标是一个代码（1 Pending、2 Running、3 Succeeded、4 Failed、5 Unknown），请用最大值或最小值聚合，切勿使用总和。只有在代理的控制平面抓取开启时，才会收到控制平面指标。**节点 Ready 状况** 在 Ready 时为 1，NotReady 时为 0，Unknown 时为 -1，宕机的节点报告的正是 Unknown：请在小于 1 时警报。 **容器重启次数** 是容器的累计重启计数；**容器重启次数（增量）** 是代理随每个样本发送的值，即自它上一次采样该容器以来的重启次数，所以它在一个窗口内的总和就是该窗口内的重启次数。它带有 **容器重启次数** 带有的属性，包括容器所在 Pod 的工作负载名称，但不包括每次重启都会变化的容器 ID。**Job 失败的 Pod 数** 是 Job 的累计失败 Pod 计数；**Job 失败的 Pod 数（增量）** 是代理随每个样本发送的值，即自它上一次采样该 Job 以来失败的 Pod 数，所以它在一个窗口内的总和就是该窗口内的失败次数。它和 **Job 失败的 Pod 数** 一样，带有 Job 的名称和命名空间。
 
 ## 监控条件
 
 ### 评估的内容
 
-这些监视器始终评估 **Metric Value**，即所配置的指标查询或公式的值。条件表单中没有过滤器类型选择器；它显示 **指标**、**聚合**、**条件** 和 **阈值**。
+这些监视器始终评估 **指标值**，即所配置的指标查询或公式的值。条件表单中没有过滤器类型选择器；它显示 **指标**、**聚合**、**条件** 和 **阈值**。
 
 ### 聚合类型
 
@@ -107,22 +109,22 @@ flowchart TB
 | --- | --- |
 | 平均值 | 时间窗口内的平均值 |
 | 总和 | 所有值的总和 |
-| Maximum Value | 时间窗口内的最高值 |
-| Minimum Value | 时间窗口内的最低值 |
-| All Values | 所有值都必须满足条件，并且要覆盖整个时间窗口 |
-| Any Value | 至少有一个值满足即可 |
+| 最大值 | 时间窗口内的最高值 |
+| 最小值 | 时间窗口内的最低值 |
+| 所有值 | 所有值都必须满足条件，并且要覆盖整个时间窗口 |
+| 任一值 | 至少有一个值满足即可 |
 
 ### 条件类型
 
-静态阈值与你输入的 **阈值** 进行比较：**大于**、**小于**、**大于或等于**、**小于或等于** 和 **等于**。**无数据** 在查询于窗口内没有返回任何数据时匹配，**有数据** 在返回了数据时匹配。
+静态阈值与你输入的 **阈值** 进行比较：**大于**、**小于**、**大于或等于**、**小于或等于**、**等于** 和 **不等于**。**无数据** 在查询于窗口内没有返回任何数据时匹配，**有数据** 在返回了数据时匹配。
 
 基于基线的异常检测不需要阈值。选择以下条件之一后，表单会改为显示 **灵敏度** 和 **基线窗口**：
 
 | 条件 | 当值出现以下情况时匹配 |
 | --- | --- |
-| **Anomalously High** | 高于预期范围 |
-| **Anomalously Low** | 低于预期范围 |
-| **Anomalous** | 向任一方向偏离预期范围 |
+| **异常偏高** | 高于预期范围 |
+| **异常偏低** | 低于预期范围 |
+| **异常** | 向任一方向偏离预期范围 |
 
 每个样本都会与按 **基线窗口**（默认 14 天；可选 28、60 或 90 天）构建的、一周中同一小时的基线进行比较。**灵敏度** 决定预期范围的宽度：**低 (4σ — 仅限严重偏差)**、默认的 **中 (3σ — 推荐)**，或 **高 (2σ — 噪声较大，适用于非常稳定的服务)**。在一周中的这一小时积累两周的历史之前，异常条件会保持在“Learning”状态，不会产生警报。 此监视器按属性筛选查询，因此每个查询以及分组查询的每个序列都与自身的历史比较，回溯范围取决于您的指标的保留时长。如果不足两周，总和、计数或针对直方图的查询会一直保持这个状态，其余查询则与该指标的所有序列比较。直方图的百分位数始终保持这个状态。
 
@@ -130,7 +132,7 @@ flowchart TB
 
 ## 现成的警报模板
 
-**告警内容** 列表按类别列出这些模板。每个模板会填写两个条件：一个在条件成立时把监视器标记为离线并打开事件和警报，另一个在条件消除后让监视器恢复在线。
+**警报内容** 列表按类别列出这些模板。每个模板会填写两个条件：一个在条件成立时把监视器标记为离线并打开事件和警报，另一个在条件消除后让监视器恢复在线。
 
 | 模板 | 类别 | 触发时机 | 严重程度 |
 | --- | --- | --- | --- |
@@ -147,7 +149,9 @@ flowchart TB
 | etcd No Leader | 控制平面 | etcd 没有选出的领导者 | 严重 |
 | API Server Request Saturation | 控制平面 | API 服务器在整个窗口内持有 200 个或更多正在处理的请求 | 严重 |
 | Scheduler Backlog | 正在调度 | 调度器的待处理 Pod 队列在 5 分钟内一直不为空 | 警告 |
-| High Node Disk Usage | 存储 | 节点的文件系统使用率超过 90% | 警告 |
+| High Node Disk Usage | 存储 | 节点的文件系统使用率超过 85% | 警告 |
+| Node Image Disk Almost Full | 存储 | 节点存放容器镜像的磁盘使用率超过 85% | 警告 |
+| PVC Almost Full | 存储 | 持久卷声明的使用率超过 90% | 警告 |
 | DaemonSet Pods Not Ready | 工作负载 | DaemonSet 在 15 分钟内一直有节点上没有它的就绪 Pod | 警告 |
 | DaemonSet Misscheduled Nodes | 工作负载 | DaemonSet 在不再匹配其节点选择器、亲和性或容忍度的节点上运行 Pod | 警告 |
 | High Node CPU Request Commitment | 节点 | 节点上容器的 CPU 请求总和超过其可分配 CPU 的 90% | 警告 |
@@ -155,10 +159,17 @@ flowchart TB
 | HPA Saturated at Max Replicas | 工作负载 | 扩容到高于其 `minReplicas` 的 HPA 运行在其 `maxReplicas` 的 90% 或以上 | 严重 |
 | Pod Memory Saturating Container Limit | 工作负载 | Pod 使用了超过其容器内存限制的 90% | 严重 |
 | Pod CPU Saturating Container Limit | 工作负载 | Pod 使用了超过其容器 CPU 限制的 90% | 警告 |
+| Cluster Daily Cost Over Budget | 费用 | 集群过去一天的成本超过 100，这是一个需要你按自己的情况设置的预算 | 警告 |
+| Namespace Daily Cost Over Budget | 费用 | 某个命名空间过去一天的成本超过 20，这是一个需要你按自己的情况设置的预算 | 警告 |
+| High Idle Spend | 费用 | 集群过去一天的成本中有超过 40% 花在了空闲容量上 | 警告 |
 
 基于单个对象指标的模板会分别评估每个节点、Pod、Deployment、Job、DaemonSet 或 HPA，因此有多个不健康 Pod 的集群会为每个 Pod 创建一个事件，而不是为整个集群只创建一个。
 
+成本模板读取 OneUptime 根据代理每小时的成本行写入的指标，每小时一个数据点，因此它们会把过去一天的数据加总；它们的预算以集群的货币计，默认为 USD。
+
 **High Node CPU Request Commitment** 和 **High Node Memory Request Commitment** 与调度器一样，只计算尚未结束的 Pod 的请求（request）。处于 Succeeded 或 Failed 的 Pod（例如已完成的 Job 的 Pod）在被删除之前，集群仍会上报其请求：这些不计入。
+
+**Node Image Disk Almost Full** 读取 kubelet 报告的、每个运行中的容器写入自身文件的磁盘，因为代理本身不上报节点的镜像磁盘。在常见布局中这就是镜像磁盘，但并非每个节点都如此：如果节点像大多数节点一样把镜像放在根文件系统上，它就是根文件系统，因此该模板会与 **High Node Disk Usage** 同时触发；在 kubelet 的拆分镜像文件系统（`KubeletSeparateDiskGC`）下，它是容器写入的磁盘，而不是镜像所在的磁盘；没有运行中容器的节点则不上报任何内容。只有当某个节点把镜像放在自己专用的磁盘上时，集群的建议才会提供它，此时节点列表会显示 **镜像专用磁盘** 列；**警报内容** 列表则对任何集群都列出它。kubelet 默认在存放镜像的磁盘使用率达到 85% 时删除未使用的镜像，并在可用空间低于 15% 时驱逐 Pod，因此该模板和 **High Node Disk Usage** 在 85% 时触发，并在 80% 时让监视器恢复在线，镜像垃圾回收会把磁盘降到这个水平。在镜像有专用磁盘的节点上，kubelet 按根文件系统从 90% 起驱逐 Pod，因此在那里 **High Node Disk Usage** 会在驱逐开始之前触发。
 
 **Cluster Stopped Reporting** 会在集群的代理 10 分钟内没有任何数据到达时触发：代理被卸载或不断崩溃、它的 API 密钥被撤销、它失去了通往 OneUptime 的路由，或者集群的 API 服务器不再响应它。数据恢复后即会解决。数据中断时，其他模板没有可比较的数据，会保持最后的状态，因此要靠这个模板告诉你。
 
@@ -191,7 +202,7 @@ flowchart TB
 :::
 
 :::details CPU 阈值从不触发
-**Pod CPU Usage** 和 **Node CPU Usage** 的单位是核心而不是百分比，所以阈值 `80` 表示 80 个核心。请以核心为单位设置阈值，或者从比较百分比的 **High Node CPU Utilization** 或 **Pod CPU Saturating Container Limit** 开始。
+**Pod CPU 使用量** 和 **节点 CPU 使用量** 的单位是核心而不是百分比，所以阈值 `80` 表示 80 个核心。请以核心为单位设置阈值，或者从比较百分比的 **High Node CPU Utilization** 或 **Pod CPU Saturating Container Limit** 开始。
 :::
 
 :::details CrashLoopBackOff Detection 没有因一次重启而触发
@@ -208,5 +219,5 @@ flowchart TB
 - [Kubernetes 代理(Helm 安装)](/docs/monitor/kubernetes-agent): 使用 Helm 安装、升级和调优代理。
 - [Kubernetes 代理](/docs/telemetry/kubernetes-agent): 命名空间过滤器、控制平面指标、日志严重程度过滤器和 AI 代理。
 - [指标监控](/docs/monitor/metrics-monitor): 对任何指标发出警报，包括代理的自定义指标和 eBPF 指标。
-- [事件与告警模板](/docs/monitor/incident-alert-templating): 把超出阈值的 Pod 或节点写进事件标题。
+- [事件与警报模板](/docs/monitor/incident-alert-templating): 把超出阈值的 Pod 或节点写进事件标题。
 :::

@@ -1,4 +1,5 @@
 import FixProductionVerdict from "../AI/FixProductionVerdict";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import PageComponentProps from "../../Pages/PageComponentProps";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -56,7 +57,6 @@ import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -70,6 +70,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * The AI Logs page of the Incidents and Alerts menus (AI → Logs): the
@@ -216,7 +218,7 @@ function EntryRow(props: {
                 name: entry.runbookName,
               })
             : ""}
-          {entry.runbookName && entry.ruleName ? " · " : ""}
+          {entry.runbookName && entry.ruleName ? <InlineSeparator /> : null}
           {entry.ruleName
             ? translator.translateTemplate("Rule: {{name}}", {
                 name: entry.ruleName,
@@ -434,7 +436,7 @@ const IncidentAlertAiLogsPage: FunctionComponent<ComponentProps> = (
   if (isLoading) {
     body = (
       <div data-testid="ai-logs-loading">
-        <PageLoader isVisible={true} />
+        <TableSkeleton />
       </div>
     );
   } else if (!logs) {
@@ -461,7 +463,6 @@ const IncidentAlertAiLogsPage: FunctionComponent<ComponentProps> = (
           }
           description={AI_LOGS_EMPTY_DESCRIPTIONS[props.subjectKind]}
           showSolidBackground={true}
-          paddingClassName="py-12"
           footer={
             <p className="text-sm text-gray-600">
               <Link
@@ -505,7 +506,7 @@ const IncidentAlertAiLogsPage: FunctionComponent<ComponentProps> = (
               className="text-sm text-rose-600"
               data-testid="ai-logs-load-more-error"
             >
-              {loadMoreError}
+              <ErrorInSentence message={loadMoreError} showWhereToLook={true} />
             </p>
           ) : (
             <></>

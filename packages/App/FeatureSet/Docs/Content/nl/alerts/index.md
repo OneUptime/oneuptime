@@ -1,6 +1,6 @@
 # Waarschuwingen – Overzicht
 
-Een waarschuwing wijst je team op een probleem dat bekeken moet worden voordat je gebruikers het merken: een schijf die volloopt, een certificaat dat bijna verloopt, een foutpercentage dat langzaam stijgt. Een waarschuwing kan wie dienst heeft oproepen en haar eigenaren op de hoogte brengen, maar verschijnt nooit op een statuspagina en informeert nooit je abonnees. Deze pagina legt uit waar waarschuwingen vandaan komen, waar ze in het dashboard staan en hoe je team ermee werkt.
+Een waarschuwing wijst je team op een probleem dat bekeken moet worden voordat je gebruikers het merken: een schijf die volloopt, een certificaat dat bijna verloopt, een foutpercentage dat langzaam stijgt. Een waarschuwing kan wie dienst heeft oproepen en haar eigenaren op de hoogte brengen, maar verschijnt nooit op een statuspagina en informeert nooit je abonnees. Deze pagina legt uit waar waarschuwingen vandaan komen, waar ze in het dashboard staan en hoe je team ermee werkt. Twijfel je of een probleem een waarschuwing of een incident is? [Welke gebruik ik?](/docs/introduction/which-one#incident-waarschuwing-of-een-ander-soort-probleem) zet ze naast elkaar.
 
 :::cards
 - [Waarschuwingen en incidenten](#waarschuwingen-en-incidenten): Wat een probleem moet zijn, en hoe de twee samenhangen.
@@ -33,7 +33,7 @@ Beide leggen een probleem vast, en beide kunnen wie dienst heeft oproepen. Het v
 | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------- |
 | **Wat het is**               | Een probleem dat je team moet bekijken voordat gebruikers er last van hebben | Een probleem dat je gebruikers treft, zoals een storing |
 | **Op statuspagina's**        | Nooit                                                  | Kan verschijnen en informeert abonnees            |
-| **Notities**                 | Privénotities, alleen voor je team                     | Openbare notities voor klanten, en privénotities  |
+| **Notities**                 | Privénotities, alleen voor wie de waarschuwing kan zien                     | Openbare notities voor klanten, en privénotities  |
 | **Beginstatussen**           | **Geïdentificeerd**, **Bevestigd**, **Opgelost**            | **Geïdentificeerd**, **Bevestigd**, **Opgelost**       |
 | **Beginernstniveaus**        | **Hoog**, **Laag**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Nummers in een nieuw project** | `ALT-42`, en `AE-42` voor episodes                 | `INC-42`, en `IE-42` voor episodes                |
@@ -48,7 +48,7 @@ Maak een waarschuwing aan wanneer je team moet kijken voordat iemand buiten het 
 - **De verbruikssnelheid van een SLO.** Een regel voor de verbruikssnelheid kan een waarschuwing aanmaken wanneer een SLO zijn foutbudget te snel verbruikt. Zie [Waarschuwingen en incidenten voor verbruikssnelheid](/docs/slo/burn-rate-alerts).
 - **Netwerklocaties en beveiligingsgebeurtenissen.** Een netwerklocatie die is ingesteld om te waarschuwen wanneer ze ongezond is, opent een waarschuwing zodra haar overzicht niet meer operationeel is, en je detectieregels voor beveiligingsgebeurtenissen openen ook waarschuwingen. Zie [Netwerklocaties (gezondheidsoverzicht en uptime)](/docs/monitor/network-sites) en [Beveiligingsgebeurtenissen (SIEM)](/docs/telemetry/security-events).
 - **Een oproep.** `/oneuptime page` in Slack of Microsoft Teams, overal behalve in het eigen kanaal van een incident of een waarschuwing, opent een waarschuwing met je bericht als titel en roept de mensen op die je noemt. De oproepblokken van een workflow doen hetzelfde met de titel en het bericht die je ze meegeeft. Zie [Iemand oproepen vanuit Slack](/docs/workspace-connections/slack#iemand-oproepen-vanuit-slack) en [Paging](/docs/workflows/components#paging).
-- **De API, Terraform en workflows.** Waarschuwingen zijn een gewone resource: `/api/alert`, de Terraform-resource `oneuptime_alert` en de stap **Create One Alert** van een workflow.
+- **De API, Terraform en workflows.** Waarschuwingen zijn een gewone resource: `/api/alert`, de Terraform-resource `oneuptime_alert` en de stap **Waarschuwing aanmaken (één record)** van een workflow.
 
 ## Waar waarschuwingen in het dashboard staan
 
@@ -58,10 +58,10 @@ Open **Waarschuwingen** via het menu **Producten** in de bovenste balk. De lijst
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Waarschuwingen** | **Alle waarschuwingen** en **Actieve waarschuwingen**, waarvan de rode badge de waarschuwingen telt die nog niet zijn opgelost. |
 | **Episoden** | **Alle episodes** en **Actieve episodes**: gerelateerde waarschuwingen, gebundeld tot één probleem om aan te werken. |
-| **AI**            | **Inzichten**, **Logboeken** en **Instellingen**: wat OneUptime AI van je waarschuwingen heeft geleerd, alles wat het heeft gedaan en wat het mag doen. |
+| **AI**            | **Inzichten**, **Activiteit** en **Instellingen**: wat OneUptime AI van je waarschuwingen heeft geleerd, alles wat het heeft gedaan en wat het mag doen. |
 | **Werkruimte**    | **Slack**, **Microsoft Teams** en **Mattermost**, afhankelijk van wat het project heeft gekoppeld, of **Werkruimte koppelen** als het er geen heeft. |
-| **Regels**        | **Groeperingsregels**, **Bereikbaarheidsregels**, **Incidentregels**, **Eigenaarsregels**, **Runbook-regels**, **Privacyregels**, **Labelregels**, **Herinneringsregels**. |
-| **Instellingen**  | **Status waarschuwing**, **Ernst van waarschuwing**, **Notitie-sjablonen**, **Aangepaste velden**, **Metingen**, **Lidmaatschap van episodes**, **Nummering**. |
+| **Regels** | **Alle regels**, **Groeperingsregels**, **Bereikbaarheidsregels**, **Incidentregels**, **Eigenaarsregels**, **Runbook-regels**, **Privacyregels**, **Labelregels**, **Herinneringsregels**, **Auditlogboeken**. |
+| **Instellingen** | **Statussen en ernst**, **Sjablonen en velden**, **Nummering**, **Gegevensbewaring**. |
 
 **Waarschuwingen** en **Episoden** zijn open; **AI**, **Werkruimte**, **Regels**, **Instellingen** en **Ontwikkelaars** beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. De configuratie van waarschuwingen staat hier, niet in **Projectinstellingen**.
 
@@ -97,14 +97,16 @@ Zodra een waarschuwing wordt aangemaakt, doorloopt OneUptime deze stappen, in de
 
 1. **Ze krijgt een nummer en een status.** Het waarschuwingsnummer komt van een teller per project en wordt met je voorvoegsel getoond (`ALT-42`). De waarschuwing begint in je aanmaakstatus, tenzij het formulier, de API, een workflow of AI vragen een andere koos.
 2. **Privacyregels draaien eerst**, zodat alles daarna weet of de waarschuwing privé is.
-3. **De feed en je chattools horen ervan.** Een vermelding **Waarschuwing aangemaakt** wordt in **Waarschuwing Feed** geschreven, en de kanalen die je Slack- en Microsoft Teams-regels noemen, worden ingelicht; een regel kan een kanaal voor de waarschuwing aanmaken.
-4. **Eigenaren en labels worden toegevoegd**: die welke de criteria van de monitor of het verzoek noemen, daarna die van overeenkomende eigenaars- en labelregels.
+3. **Eigenaren en labels worden toegevoegd**: die welke de criteria van de monitor of het verzoek noemen, daarna die van overeenkomende eigenaars- en labelregels.
+4. **De feed en je chattools horen ervan.** Een vermelding **Waarschuwing aangemaakt** wordt als eerste vermelding in **Waarschuwingsfeed** geschreven, en de kanalen die je Slack- en Microsoft Teams-regels noemen, worden ingelicht; een regel kan een kanaal voor de waarschuwing aanmaken. De regels zien de eigenaren en labels waarmee de waarschuwing is aangemaakt, dus een regel die vraagt wie eigenaar is van een waarschuwing, of welke labels ze heeft, plaatst haar ook. Wat er intussen over de waarschuwing is gezegd, zoals de zojuist toegevoegde eigenaren, volgt in die kanalen op **Waarschuwing aangemaakt**.
 5. **Bereikbaarheidsregels voegen hun beleid toe**, daarna starten runbook-regels de runbooks die overeenkomen.
 6. **Bereikbaarheidsbeleid draait.** Elk beleid op de waarschuwing roept zijn mensen tegelijk op; als er één faalt, stopt dat de andere niet. Daarna meldt de eerste passende incidentregel een incident uit de waarschuwing, meteen of zodra de wachttijd om is.
 7. **Groeperingsregels plaatsen haar in een episode**, wanneer er een overeenkomt. Zie [Waarschuwingsepisoden en groeperingsregels](/docs/alerts/episodes).
 8. **Herinneringen worden ingepland**, wanneer een herinneringsregel overeenkomt, en **OneUptime AI** onderzoekt de waarschuwing wanneer **Nieuwe waarschuwingen onderzoeken** aan staat onder **Waarschuwingen → AI → Instellingen**, en herstelt haar wanneer **Nieuwe waarschuwingen automatisch herstellen** aan staat. Zie [AI SRE](/docs/ai/ai-sre).
 
-Een achtergrondtaak licht de eigenaren van de waarschuwing binnen een minuut in, en de workflowtrigger **On Create Alert** start elke workflow die erop is gebouwd.
+Een achtergrondtaak licht de eigenaren van de waarschuwing ongeveer een minuut na het aanmaken in, iedere eigenaar die ze dan heeft, en de workflowtrigger **Bij aanmaken: Waarschuwing** start elke workflow die erop is gebouwd.
+
+Om personen en teams al bij het aanmaken eigenaar van de waarschuwing te maken, zodat deze melding hen bereikt en niet de Projecteigenaren, geef je ze mee met het aanmaken: via de API stuur je hun id's in `miscDataProps`, als `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, met `POST /api/alert`; in een workflow kies je ze onder **Eigenaarsgebruikers** en **Eigenaarsteams** van **Waarschuwing aanmaken (één record)**; via MCP geef je `ownerUsers` en `ownerTeams` door aan `create_alert`. Een verzoek waarvan de afzender die eigenaren niet mag toevoegen, wordt geweigerd voordat er iets wordt opgeslagen. Eigenaren die een apart verzoek na het aanmaken toevoegt, horen er alleen van als ze binnen die minuut zijn toegevoegd.
 
 ### Al bevestigd of opgelost aangemaakt
 
@@ -124,32 +126,32 @@ Open de waarschuwing. De kop toont haar status, haar ernst, hoe lang ze al duurt
 - **Status wijzigen naar**, in het menu **⋯** ernaast, zet haar in een eigen status, zoals "In onderzoek".
 - **Incident melden** opent een nieuw incident, vooraf ingevuld vanuit de waarschuwing, wanneer blijkt dat het probleem gebruikers treft. Zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
-Een overgang naar een andere status vraagt om bevestiging, met een optionele privénotitie ingeklapt onder **Privénotitie toevoegen**. Wat elke status doet, staat op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities).
+Een overgang naar een andere status vraagt om bevestiging, met een optionele privénotitie ingeklapt onder **Privénotitie toevoegen**. Oplossen vanuit de kop klapt ook **Hoofdoorzaak toevoegen** in: waarom het gebeurde, wat de hoofdoorzaak van de waarschuwing wordt en waaraan het onderzoek van OneUptime AI wordt getoetst. Wat elke status doet, staat op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities).
 
-Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je de pagina's **Hoofdoorzaak** en **Herstel** in en voeg je **Eigenaren** toe. Het menu **Acties** van **Waarschuwing Feed** voert ook een runbook uit met **Execute Runbook**, of roept meer mensen op met **Bereikbaarheidsdienstbeleid uitvoeren**.
+Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je de pagina's **Hoofdoorzaak** en **Herstel** in en voeg je **Eigenaren** toe. Het menu **Acties** van **Waarschuwingsfeed** voert ook een runbook uit met **Runbook uitvoeren**, of roept meer mensen op met **Bereikbaarheidsdienstbeleid uitvoeren**.
 
 ## Wat elke pagina van een waarschuwing toont
 
 | Sectie in het zijmenu | Pagina's                                                                                                   |
 | --------------------- | ---------------------------------------------------------------------------------------------------------- |
 | **Overzicht** | **Overzicht** en **Statustijdlijn** |
-| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstel**, **Runbooks**, **Gekoppelde incidenten** |
+| **Onderzoek** | **Beschrijving**, **Hoofdoorzaak**, **Herstel**, **Runbooks**, **Gekoppelde incidenten**, **Privénotities** |
 | **Team** | **Bereikbaarheidsuitvoeringen** en **Eigenaren**: wie er voor de waarschuwing werd opgeroepen, en wie haar eigenaar is |
-| **Meldingen**         | **Meldingslogboeken** en **AI-logboeken**: elk bericht dat over de waarschuwing is verstuurd, en alles wat AI ervoor deed |
-| **Notities** | **Privénotities**                                                                                      |
-| **Ontwikkelaars**     | **Terraform**, **API**, **CLI** en **AI-assistenten**: de waarschuwing vanuit code beheerd                 |
+| **Meldingen**         | **Meldingslogboeken** en **AI-activiteit**: elk bericht dat over de waarschuwing is verstuurd, en alles wat AI ervoor deed |
+| **Ontwikkelaars**     | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: de waarschuwing vanuit code beheerd                 |
 | **Geavanceerd** | **Aangepaste velden**, **Instellingen**, **Auditlogboeken**, **Waarschuwing verwijderen** |
 
-**Overzicht**, **Onderzoek**, **Team** en **Notities** zijn open; de andere secties blijven ingeklapt tot je erop klikt.
+**Overzicht**, **Onderzoek** en **Team** zijn open; de andere secties blijven ingeklapt tot je erop klikt.
 
-- **Overzicht** — de kop noemt de **Eigenaren** van de waarschuwing, teams eerst, naast haar monitor en episode. De tegel **Aangemaakt** toont wanneer en waardoor ze werd aangemaakt, twee andere hoe lang het duurde voordat ze werd bevestigd en opgelost; hoe lang ze duurt staat als eerste in de kop. De kaart **Wat er gebeurde** staat bovenaan de pagina — de beschrijving van de waarschuwing en haar **Hoofdoorzaak** — dan de kaart **OneUptime AI**, met **OneUptime AI vragen** onderaan, en **Waarschuwing Feed** legt alles vast wat met de waarschuwing gebeurde. Daarnaast staan de kaart **Getroffen resources**, de kaart **Waarschuwingsdetails** en de metingen van de waarschuwing.
+- **Overzicht** — de kop noemt de **Eigenaren** van de waarschuwing, teams eerst, naast haar monitor en episode. De tegel **Aangemaakt** toont wanneer en waardoor ze werd aangemaakt, twee andere hoe lang het duurde voordat ze werd bevestigd en opgelost; hoe lang ze duurt staat als eerste in de kop. De kaart **Wat er gebeurde** staat bovenaan de pagina — de beschrijving van de waarschuwing en haar **Hoofdoorzaak** — dan de kaart **OneUptime AI**, met **OneUptime AI vragen** onderaan, en **Waarschuwingsfeed** legt alles vast wat met de waarschuwing gebeurde. Heeft een monitor de waarschuwing aangemaakt, dan noemt **Evaluatiedetails** onder de hoofdoorzaak de filters die overeenkwamen en wat elk vond, en **Details tonen** voegt een fragment van het antwoord en de controle zelf toe. Zie [Wat een incident of waarschuwing van de controle bewaart](/docs/monitor/criteria-and-statuses#wat-een-incident-of-waarschuwing-van-de-controle-bewaart). Heeft een metriekmonitor de waarschuwing aangemaakt, dan toont de telemetriekaart de metrieken die de monitor bewaakte rond het begin van de waarschuwing, met de waarde waarmee de monitor ze vergeleek als lijn en de eigen momenten van de waarschuwing gemarkeerd: kies een ander tijdsbereik, sleep over een grafiek om in te zoomen, of wijzig en voeg metrieken toe op die plek, en de andere tabbladen volgen hetzelfde bereik. Heeft een logboek-, trace- of uitzonderingsmonitor haar aangemaakt, dan toont de kaart wat de query van de monitor vond in het venster dat hij evalueerde: kies een ander bereik rond de waarschuwing, of een eigen bereik, en elk tabblad volgt; sleep over de volumegrafiek om in te zoomen, en **Opnieuw instellen** gaat terug naar wat de monitor zag. Daarnaast staan de kaart **Getroffen resources**, de kaart **Waarschuwingsdetails** en de metingen van de waarschuwing.
 - **Statustijdlijn** — elke status waarin de waarschuwing heeft gestaan, wanneer en hoe lang. Zie [De statustijdlijn](/docs/alerts/states-and-severities#de-statustijdlijn).
+- **Beschrijving**, **Hoofdoorzaak**, **Herstel** — drie Markdown-pagina's. De pagina Hoofdoorzaak toont ook de metrieken achter de waarschuwing, zoals de telemetriekaart van het overzicht doet, zodat je ze over elk bereik rond de waarschuwing kunt lezen terwijl je opschrijft waarom ze afging. Heeft de waarschuwing geen momentopname van een metriekcontrole bewaard (een waarschuwing die met de hand op een metriekmonitor is gemaakt, bijvoorbeeld), dan toont de pagina de metrieken van die monitor zoals de monitor ze nu leest, en zegt dat.
 - **Gekoppelde incidenten** — de incidenten waar deze waarschuwing deel van uitmaakt, met **Incident koppelen** en **Incident melden**.
 - **Instellingen** — **Wie deze waarschuwing kan zien**, met de schakelaar **Privéwaarschuwing**, en **Herinneringen**, met **Herinneringen sturen**. Elke schakelaar slaat op zodra je hem omzet.
 
 ## Privéwaarschuwingen
 
-Een privéwaarschuwing is alleen zichtbaar voor haar eigenaren, de eigenaar-gebruikers en de leden van haar eigenaar-teams, en voor de beheerders en eigenaren van je project. Niemand anders in het project kan haar openen.
+Een privéwaarschuwing is alleen zichtbaar voor haar eigenaren, de eigenaar-gebruikers en de leden van haar eigenaar-teams, en voor de Projectbeheerders en Projecteigenaren. Niemand anders in het project kan haar openen.
 
 Maak een waarschuwing privé met **Privéwaarschuwing** onder **Meer velden** in het aanmaakformulier of in de criteria van een monitor, met **Waarschuwingen → Regels → Privacyregels**, of later op haar pagina **Instellingen**, die **Deze waarschuwing privé maken?** vraagt voordat de waarschuwing wordt verborgen. Hoor je bij geen van deze mensen, dan verlies je zelf ook de toegang.
 
@@ -157,9 +159,10 @@ Een episode die door een privéwaarschuwing wordt geopend, is niet privé en too
 
 ## Wie van een waarschuwing hoort
 
-- **Wie dienst heeft.** Het bereikbaarheidsbeleid van de waarschuwing roept zijn mensen op, elk zoals die het heeft ingesteld onder **Gebruikersinstellingen → Bereikbaarheidsregels**, op het tabblad **Waarschuwingen**. Wie de oproep beantwoordt, bevestigt de waarschuwing, en het oproepen stopt.
-- **Haar eigenaren.** Per e-mail, tenzij ze andere kanalen kozen onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Waarschuwingen**: **Waarschuwing aangemaakt**, **Status van waarschuwing gewijzigd** en **Waarschuwingsherinnering** staan standaard aan, en **Notitie bij waarschuwing geplaatst** en **Toegevoegd als eigenaar van waarschuwing** staan uit tot iemand ze aanzet. Een waarschuwing zonder eigenaren licht in plaats daarvan de eigenaren van het project in.
+- **Wie dienst heeft.** Het bereikbaarheidsbeleid van de waarschuwing roept zijn mensen op, elk zoals die het heeft ingesteld onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**, op het tabblad **Waarschuwingen**. Wie de oproep beantwoordt, bevestigt de waarschuwing, en het oproepen stopt.
+- **Haar eigenaren.** Per e-mail, tenzij ze andere kanalen kozen onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Waarschuwingen**: **Waarschuwing aangemaakt**, **Status van waarschuwing gewijzigd** en **Waarschuwingsherinnering** staan standaard aan, en **Notitie bij waarschuwing geplaatst** en **Toegevoegd als eigenaar van waarschuwing** staan uit tot iemand ze aanzet. Een waarschuwing zonder eigenaren licht in plaats daarvan de Projecteigenaren in. Wie al door de dienstoproep van de waarschuwing is bereikt, krijgt geen tweede melding dat ze is aangemaakt. Stopt OneUptime terwijl het een melding verstuurt, dan krijgen de mensen bij wie het nog niet was aangekomen die zodra OneUptime terug is, een paar minuten later, en niemand krijgt hem twee keer.
 - **Je chattools.** **Waarschuwingen → Werkruimte** bevat de Slack- en Microsoft Teams-regels die waarschuwingen en episodes in kanalen plaatsen. Zie [Slack](/docs/workspace-connections/slack) en [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
+- **Wie bericht kreeg.** Het **Overzicht** van een waarschuwing heeft een kaart **Wie bericht kreeg**: wie OneUptime over de waarschuwing bericht heeft gestuurd, waarmee en wat mislukte, zoals het gebeurde, één regel per persoon en kanaal, met elke oproep en melding onder **Details tonen**. Ze leest zich opnieuw in zolang de waarschuwing open is en toont alleen wat u al kunt lezen: meldingen die u niet kunt openen, worden geteld, nooit genoemd.
 
 ## Probleemoplossing
 
@@ -172,7 +175,7 @@ Een criterium houdt één open waarschuwing tegelijk aan. Tot die waarschuwing i
 :::
 
 :::details Een collega kan een waarschuwing openen die ik niet kan vinden
-De waarschuwing is waarschijnlijk privé. Vraag een projectbeheerder om je als eigenaar toe te voegen, of om **Privéwaarschuwing** uit te zetten op de pagina **Instellingen** van de waarschuwing.
+De waarschuwing is waarschijnlijk privé. Vraag een Projectbeheerder om je als eigenaar toe te voegen, of om **Privéwaarschuwing** uit te zetten op de pagina **Instellingen** van de waarschuwing.
 :::
 
 ## Volgende stappen
